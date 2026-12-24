@@ -29,10 +29,18 @@ class PlatformFileHandle {
 		throw SystemError(SystemErrorKind.Unsupported, 0, "File.create", path, "host filesystem is not supported on WebAssembly");
 	}
 
+	static PlatformFileHandle createNew(string path, u32 mode) {
+		throw SystemError(SystemErrorKind.Unsupported, 0, "File.createNew", path, "host filesystem is not supported on WebAssembly");
+	}
+
 	@inline @realtime bool isClosed { get => self.closedFlag; }
 
 	i64 read(MemoryRange<u8> buffer) {
 		throw SystemError(SystemErrorKind.Unsupported, 0, "File.read", "", "host filesystem is not supported on WebAssembly");
+	}
+
+	i64 readAt(i64 offset, MemoryRange<u8> buffer) {
+		throw SystemError(SystemErrorKind.Unsupported, 0, "File.readAt", "", "host filesystem is not supported on WebAssembly");
 	}
 
 	i64 write(MemoryRange<u8> data) {
@@ -86,6 +94,10 @@ void platformFileRename(string from, string to) {
 
 void platformFileSetPermissions(string path, u32 mode) {
 	throw SystemError(SystemErrorKind.Unsupported, 0, "File.setPermissions", path, "host filesystem is not supported on WebAssembly");
+}
+
+void platformFileHardLink(string path, string newName) {
+	throw SystemError(SystemErrorKind.Unsupported, 0, "File.hardLink", newName, "host filesystem is not supported on WebAssembly");
 }
 
 void platformFileSymlink(string target, string linkPath) {

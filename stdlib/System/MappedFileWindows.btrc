@@ -1,6 +1,6 @@
 //! Mapping a file into memory with `MapViewOfFile`.
 
-import Interop.Windows.WideString;
+import Interop.Windows.WidePath;
 import Library.System.Error;
 import Library.System.MappedFile;
 import Library.System.RawWinMapping;
@@ -27,7 +27,7 @@ class WinMapping implements MappedMemory {
 
 /// Maps the file at `path`. An empty file has no mapping, because Windows can't map zero bytes.
 MappedFile platformMapFile(string path) {
-	MemoryRange<u16> wide = utf8ToWideNullTerminated(path);
+	MemoryRange<u16> wide = widePath(path);
 	u32 share = u32(FILE_SHARE_READ() | FILE_SHARE_WRITE() | FILE_SHARE_DELETE());
 	try {
 		// `FILE_FLAG_BACKUP_SEMANTICS` also opens a folder, so the handle itself says what it is.

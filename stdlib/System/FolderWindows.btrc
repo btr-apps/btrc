@@ -1,7 +1,9 @@
 //! Removing folders and replacing files on Windows through open handles, so that a name or a link that changes meanwhile can't lead anywhere else.
 
+import Interop.Windows.WidePath;
 import Interop.Windows.WideString;
 import Interop.Windows.Win32;
+import Library.Core.Bytes.Bytes;
 import Library.System.Clock;
 import Library.System.Error;
 import Library.System.ErrorTable;
@@ -13,6 +15,7 @@ import Library.System.RawWinFs;
 
 const i64 WIN_MAX_TEMP_NAMES = 64;
 const i32 WIN_MAX_LINKS = 40;
+const u32 PRIVATE_FILE_MODE = 0o600;
 
 /// A folder that is being emptied, and what is left to remove in it. While it's open nobody can rename or remove it, so its path
 /// keeps leading to the same folder.
@@ -53,12 +56,10 @@ class WinFolder {
 
 /// Opens what `path` names. A link at its end is not followed.
 WinHandle winOpenEntry(string path, u32 access, u32 share) {
-	return CreateFileW(utf8ToWideNullTerminated(path), access, share, null, u32(OPEN_EXISTING()), u32(FILE_FLAG_BACKUP_SEMANTICS() | FILE_FLAG_OPEN_REPARSE_POINT()), null);
+	return CreateFileW(widePath(path), access, share, null, u32(OPEN_EXISTING()), u32(FILE_FLAG_BACKUP_SEMANTICS() | FILE_FLAG_OPEN_REPARSE_POINT()), null);
 }
 
-/// Removes the file, link or empty folder at `path`, if it's still there and, given an `id`, still the same one. A file that is
-/// marked read-only is removed too, as on other systems. Windows before 10 and some file systems know only the older call, which
-/// leaves such a file and reports an error.
+/// Removes the file, link or empty folder at `path`, if it's still there and, given an `id`, still the same one.
 void winRemoveEntry(string path, FileId? id = null) {
 	try {
 		WinHandle handle = winOpenEntry(path, u32(DELETE() | FILE_READ_ATTRIBUTES() | SYNCHRONIZE()), winDefaultShareMode());
@@ -68,14 +69,7 @@ void winRemoveEntry(string path, FileId? id = null) {
 			if (id != null && winIdByHandle(info) != id) {
 				throw SystemError(SystemErrorKind.Other, 0, "Directory.removeAll", path, "something else took the folder's place while it was being removed");
 			}
-			WinDisposition disposition = WinDisposition();
-			disposition.setFlags(u32(FILE_DISPOSITION_FLAG_DELETE() | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS() | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE()));
-			try {
-				SetFileInformationByHandle(handle, i32(FileDispositionInfoEx()), disposition.asView(), u32(WinDisposition.byteSize()));
-			} catch (PlatformError newer) {
-				disposition.setFlags(1);
-				SetFileInformationByHandle(handle, i32(FileDispositionInfo()), disposition.asView(), u32(WinDisposition.byteSize()));
-			}
+			winDelete(handle);
 		} finally {
 			handle.close();
 		}
@@ -84,6 +78,53 @@ void winRemoveEntry(string path, FileId? id = null) {
 			throw e;
 		}
 	}
+}
+
+/// Removes an open file, link or empty folder. A file that is marked read-only is removed too, as on other systems. Windows before
+/// 10 and some file systems know only the older call, which leaves such a file and reports an error.
+void winDelete(WinHandle handle) {
+	ByteBuffer flags = ByteBuffer(4);
+	flags.writeU32LE(u32(FILE_DISPOSITION_FLAG_DELETE() | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS() | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE()));
+	try {
+		SetFileInformationByHandle(handle, i32(FileDispositionInfoEx()), flags.toMemoryRange());
+	} catch (PlatformError newer) {
+		ByteBuffer yes = ByteBuffer(1);
+		yes.writeU8(1);
+		SetFileInformationByHandle(handle, i32(FileDispositionInfo()), yes.toMemoryRange());
+	}
+}
+
+/// Gives an open file or folder the name `to` in one step. A file that has the name loses it, and who is reading that file can go on.
+/// Returns `false` where only the older call exists (`winMove`): on Windows before 10 and on some file systems.
+///
+/// The data is a `FILE_RENAME_INFO`: flags, a folder to start from (none), the length of the name in bytes, the name. It ends with
+/// the name, which no record can describe.
+bool winTakeName(WinHandle handle, string to) {
+	MemoryRange<u16> name = widePath(to);
+	ByteBuffer info = ByteBuffer(WinRenameInfo.byteSize() + name.length * 2);
+	info.writeU64LE(u64(FILE_RENAME_FLAG_REPLACE_IF_EXISTS() | FILE_RENAME_FLAG_POSIX_SEMANTICS()));
+	info.writeU64LE(0);
+	info.writeU32LE(u32((name.length - 1) * 2));
+	for unit in name {
+		info.writeU16LE(unit);
+	}
+	while (info.length < WinRenameInfo.byteSize()) {
+		info.writeU8(0);
+	}
+	try {
+		SetFileInformationByHandle(handle, i32(FileRenameInfoEx()), info.toMemoryRange());
+		return true;
+	} catch (PlatformError e) {
+		if (!winIsUnknownCall(e)) {
+			throw e;
+		}
+		return false;
+	}
+}
+
+/// Like `winTakeName`, for older systems. It fails while another program has the file `to` open.
+void winMove(string from, string to) {
+	MoveFileExW(widePath(from), widePath(to), u32(MOVEFILE_REPLACE_EXISTING() | MOVEFILE_WRITE_THROUGH()));
 }
 
 bool winIsMissing(PlatformError e) {
@@ -182,11 +223,18 @@ string winResolve(string folder, string target) {
 	return Path.normalize(f"{real}\\{target}");
 }
 
-PlatformFileHandle winCreateTempFile(string stem) {
+/// A new file in the folder of `target`, with a name of its own and nothing in it yet. It has the rights and attributes that it needs
+/// from the start. `null` if this program may not create a file there.
+PlatformFileHandle? winCreateTempFile(string target, u32 mode, u32 attributes) {
+	string stem = Path.join(Path.parent(target), f".btrc-{processId()}-{Clock.monotonicNanos()}");
 	for (i64 attempt = 0; attempt < WIN_MAX_TEMP_NAMES; attempt += 1) {
+		string name = f"{stem}-{attempt}.tmp";
 		try {
-			return PlatformFileHandle.createNew(f"{stem}-{attempt}.tmp");
+			return PlatformFileHandle(CreateFileW(widePath(name), u32(GENERIC_WRITE() | DELETE()), winDefaultShareMode(), winRightsForMode(mode, false), u32(CREATE_NEW()), attributes, null), name);
 		} catch (PlatformError e) {
+			if (e.code == i32(ERROR_ACCESS_DENIED())) {
+				return null;
+			}
 			if (e.code != i32(ERROR_FILE_EXISTS())) {
 				throw e;
 			}
@@ -195,72 +243,91 @@ PlatformFileHandle winCreateTempFile(string stem) {
 	throw PlatformError("CreateFileW", i32(ERROR_FILE_EXISTS()));
 }
 
+/// What a file is that this program may write to. The error is "access denied" for one that is protected against writing.
+WinByHandleFileInfo winAskWritable(string path) {
+	WinByHandleFileInfo info = WinByHandleFileInfo();
+	WinHandle handle = CreateFileW(widePath(path), u32(FILE_WRITE_DATA() | FILE_READ_ATTRIBUTES()), winDefaultShareMode(), null, u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL()), null);
+	try {
+		GetFileInformationByHandle(handle, info);
+	} finally {
+		handle.close();
+	}
+	return info;
+}
+
+/// Gives the file `to` the access list of the file `from`.
+void winCopyRights(string from, string to) {
+	u32 list = u32(DACL_SECURITY_INFORMATION());
+	var (_, _, _, _, rights) = GetNamedSecurityInfoW(widePath(from), i32(SE_FILE_OBJECT()), list);
+	if (rights != null) {
+		SetFileSecurityW(widePath(to), list, rights);
+	}
+}
+
 /// Writes the chunks that `next` returns, until it returns `null`, to a new file beside `path`, and then puts that in the
-/// place of `path` in one step. Whatever fails, `path` has either all of the old content or all of the new.
+/// place of `path` in one step. Whatever fails, `path` has either all of the old content or all of the new. Returns `false`, with
+/// nothing done, if this program may not create a file there.
 ///
-/// A file that is already there keeps its access list, attributes and creation time (`ReplaceFileW`). `mode` or `newMode`
-/// without a right to write makes the new file read-only. A replaced or `durable` file is on the disk before it takes its place.
-void platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Function<MemoryRange<u8>?()> next) {
+/// A file that is already there keeps its access list, its creation time and whether it's hidden, a system file, encrypted or
+/// indexed. `mode`, or `newMode` for a new file, without a right to write makes it read-only, and without a right for others
+/// gives it an access list for its owner. A replaced or `durable` file is on the disk before it takes its place.
+bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Function<MemoryRange<u8>?()> next) {
 	string target = winFollowLinks(path);
+	if (winIsDevice(target)) {
+		throw SystemError(SystemErrorKind.InvalidPath, 0, "File.replace", path, "only a regular file can be replaced");
+	}
 	bool isNew = !platformFileExists(target);
 	if (Path.hasTrailingSeparator(path) || (!isNew && platformFileInfo(target).isDirectory)) {
 		throw SystemError(SystemErrorKind.IsDirectory, 0, "File.replace", path);
 	}
 	string temp = "";
 	try {
-		PlatformFileHandle file = winCreateTempFile(Path.join(Path.parent(target), f".btrc-{processId()}-{Clock.monotonicNanos()}"));
+		WinByHandleFileInfo? old = isNew ? null : winAskWritable(target);
+		u32 bits = mode || (isNew ? newMode : PRIVATE_FILE_MODE);
+		u32 attributes = (bits & WRITE_BITS) == 0 ? u32(FILE_ATTRIBUTE_READONLY()) : 0;
+		if (old != null) {
+			attributes |= old.fileAttributes() & u32(FILE_ATTRIBUTE_HIDDEN() | FILE_ATTRIBUTE_SYSTEM() | FILE_ATTRIBUTE_ENCRYPTED() | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED());
+		}
+		PlatformFileHandle? file = winCreateTempFile(target, isNew ? bits : PRIVATE_FILE_MODE, attributes == 0 ? u32(FILE_ATTRIBUTE_NORMAL()) : attributes);
+		if (file == null) {
+			return false;
+		}
 		temp = file.filePath;
+		bool done = false;
 		try {
+			if (old != null) {
+				if (mode == null || (mode & GROUP_AND_OTHER_BITS) != 0) {
+					winCopyRights(target, temp);
+				}
+				file.setCreated(old.createdLow(), old.createdHigh());
+			}
 			MemoryRange<u8>? chunk = next();
 			while (chunk != null) {
-				i64 done = 0;
-				while (done < chunk.length) {
-					done += file.write(chunk.slice(done, chunk.length - done));
+				i64 written = 0;
+				while (written < chunk.length) {
+					written += file.write(chunk.slice(written, chunk.length - written));
 				}
 				chunk = next();
 			}
 			if (durable || !isNew) {
 				file.sync();
 			}
+			done = file.takeName(target);
 		} finally {
 			file.close();
 		}
-		if (!isNew) {
-			winReplaceExisting(target, temp);
-		}
-		u32? bits = isNew && mode == null ? newMode : mode;
-		if (bits != null) {
-			platformFileSetPermissions(isNew ? temp : target, bits);
-		}
-		if (isNew) {
-			platformFileRename(temp, target);
+		if (!done) {
+			winMove(temp, target);
 		}
 		temp = "";
+		return true;
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, path);
 	} finally {
-		// Without the old file, the new one is all there is.
-		if (!temp.isEmpty && (isNew || platformFileExists(target))) {
+		if (!temp.isEmpty) {
 			try {
 				platformFileRemove(temp);
 			} catch (IError ignored) {}
-		}
-	}
-}
-
-/// Puts `temp` in the place of `target`. `ReplaceFileW` has a step in which `target` is gone. If it stops there, `temp` is the
-/// only copy left, so it's moved into place, or stays and the error names it.
-void winReplaceExisting(string target, string temp) {
-	try {
-		ReplaceFileW(utf8ToWideNullTerminated(target), utf8ToWideNullTerminated(temp), null, 0, null, null);
-	} catch (PlatformError e) {
-		if (platformFileExists(target)) {
-			throw e;
-		}
-		try {
-			platformFileRename(temp, target);
-		} catch (SystemError failed) {
-			throw SystemError(failed.kind, failed.osCode, "File.replace", target, f"the old file is gone, and the new content is in '{temp}'");
 		}
 	}
 }

@@ -28,7 +28,12 @@ class PosixFolder {
 	}
 
 	static i32 flags(bool followLink) {
-		return i32(O_RDONLY() | O_DIRECTORY() | O_CLOEXEC() | (followLink ? 0 : O_NOFOLLOW()));
+		return searchFlag() | i32(O_DIRECTORY() | O_CLOEXEC() | (followLink ? 0 : O_NOFOLLOW()));
+	}
+
+	/// This folder opened for reading, which needs the right to read it.
+	private i32 openToRead() {
+		return openat(self.fd.raw(), ".", i32(O_RDONLY() | O_DIRECTORY() | O_CLOEXEC()), 0);
 	}
 
 	/// Opens the folder at `path` as the system reads it, links included.
@@ -48,7 +53,14 @@ class PosixFolder {
 
 	/// Fails if this program may not write to the file `name`.
 	void requireWritable(string name) {
-		close(openat(self.fd.raw(), name, i32(O_WRONLY() | O_NOFOLLOW() | O_CLOEXEC()), 0));
+		try {
+			close(openat(self.fd.raw(), name, i32(O_WRONLY() | O_NOFOLLOW() | O_CLOEXEC()), 0));
+		} catch (PlatformError e) {
+			// A program that is running can't be written to, but it can be replaced.
+			if (e.code != i32(ETXTBSY())) {
+				throw e;
+			}
+		}
 	}
 
 	/// What `name` is, without following it when it is a link, or `null` when there is no such name.
@@ -76,7 +88,7 @@ class PosixFolder {
 	Vector<string> names() {
 		Vector<string> found = Vector<string>();
 		// The stream closes the descriptor it reads, so it gets one of its own.
-		DirectoryStream stream = PosixFolder.streamOf(openat(self.fd.raw(), ".", PosixFolder.flags(true), 0));
+		DirectoryStream stream = PosixFolder.streamOf(self.openToRead());
 		try {
 			FolderEntry? entry = readdir(stream);
 			while (entry != null) {
@@ -145,12 +157,17 @@ class PosixFolder {
 		renameat(self.fd.raw(), from, self.fd.raw(), to);
 	}
 
-	/// Makes the names in the folder last through a power cut, where the file system can.
+	/// Makes the names in the folder last through a power cut, where the file system can and this program may read the folder.
 	void sync() {
 		try {
-			syncDescriptor(self.fd.raw());
+			FileDescriptor readable = FileDescriptor(self.openToRead());
+			try {
+				syncDescriptor(readable.raw());
+			} finally {
+				readable.close();
+			}
 		} catch (PlatformError e) {
-			if (e.code != i32(EINVAL()) && e.code != i32(EOPNOTSUPP())) {
+			if (e.code != i32(EINVAL()) && e.code != i32(EOPNOTSUPP()) && !isRefused(e)) {
 				throw e;
 			}
 		}
@@ -161,8 +178,13 @@ class PosixFolder {
 	return (info.mode() & u32(S_IFMT())) == u32(kind);
 }
 
+/// Whether this program may not do what it asked for.
+@inline bool isRefused(PlatformError e) {
+	return e.code == i32(EACCES()) || e.code == i32(EPERM()) || e.code == i32(EROFS());
+}
+
 /// A folder that is being emptied, and what is left to remove in it.
-class FolderLevel {
+struct FolderLevel {
 	string name;
 	FileId id;
 	Vector<string> left;
@@ -303,26 +325,62 @@ void keepOwnerAndMode(i32 fd, FileStat old, u32? mode) {
 	fchmod(fd, mode || bits);
 }
 
+/// A new file beside the one that it's going to replace.
+class PosixReplacement {
+	PosixFolder folder;
+	string name;
+	FileStat? old;
+	PosixTempFile temp;
+
+	PosixReplacement(PosixFolder folder, string name, FileStat? old, @closes PosixTempFile temp) {
+		self.folder = folder;
+		self.name = name;
+		self.old = old;
+		self.temp = temp;
+	}
+
+	/// `null` if this program may not look into the folder or create a file there. It throws if the file is protected against writing.
+	static PosixReplacement? begin(string path, u32 newMode, u32? mode) {
+		try {
+			var (folder, name) = posixFollowLinks(path);
+			FileStat? old = folder.stat(name);
+			if (old != null && isKind(old, S_IFDIR())) {
+				throw SystemError.fromErrno("File.replace", i32(EISDIR()), path);
+			}
+			if (old != null && !isKind(old, S_IFREG())) {
+				throw SystemError(SystemErrorKind.InvalidPath, 0, "File.replace", path, "only a regular file can be replaced");
+			}
+			if (old != null) {
+				// The folder's rights would be enough to replace a file that is protected against writing.
+				try {
+					folder.requireWritable(name);
+				} catch (PlatformError e) {
+					throw SystemError.fromPlatformError(e, path);
+				}
+			}
+			return PosixReplacement(folder, name, old, PosixTempFile.create(folder, old == null && mode == null ? newMode : PRIVATE_FILE_MODE));
+		} catch (PlatformError e) {
+			if (!isRefused(e)) {
+				throw e;
+			}
+			return null;
+		}
+	}
+}
+
 /// Writes the chunks that `next` returns, until it returns `null`, to a new file beside `path`, and then puts that in the
-/// place of `path` in one step. Whatever fails, `path` has either all of the old content or all of the new.
+/// place of `path` in one step. Whatever fails, `path` has either all of the old content or all of the new. Returns `false`, with
+/// nothing done, if this program may not create a file there.
 ///
 /// A file that is already there keeps its owner and permission bits, unless `mode` says otherwise. A new one gets `mode`,
 /// or `newMode` less the umask. A replaced or `durable` file is on the disk before it takes its place.
-void platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Function<MemoryRange<u8>?()> next) {
+bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Function<MemoryRange<u8>?()> next) {
 	try {
-		var (folder, name) = posixFollowLinks(path);
-		FileStat? old = folder.stat(name);
-		if (old != null && isKind(old, S_IFDIR())) {
-			throw SystemError.fromErrno("File.replace", i32(EISDIR()), path);
+		PosixReplacement? started = PosixReplacement.begin(path, newMode, mode);
+		if (started == null) {
+			return false;
 		}
-		if (old != null && !isKind(old, S_IFREG())) {
-			throw SystemError(SystemErrorKind.InvalidPath, 0, "File.replace", path, "only a regular file can be replaced");
-		}
-		if (old != null) {
-			// The folder's rights would be enough to replace a file that is protected against writing.
-			folder.requireWritable(name);
-		}
-		PosixTempFile temp = PosixTempFile.create(folder, old == null && mode == null ? newMode : PRIVATE_FILE_MODE);
+		PosixTempFile temp = started.temp;
 		try {
 			MemoryRange<u8>? chunk = next();
 			while (chunk != null) {
@@ -330,6 +388,7 @@ void platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Func
 				chunk = next();
 			}
 			i32 fd = temp.file.raw();
+			FileStat? old = started.old;
 			if (old != null) {
 				keepOwnerAndMode(fd, old, mode);
 			} else if (mode != null) {
@@ -338,13 +397,14 @@ void platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Func
 			if (durable || old != null) {
 				syncDescriptor(fd);
 			}
-			temp.takeName(name);
+			temp.takeName(started.name);
 			if (durable) {
-				folder.sync();
+				started.folder.sync();
 			}
 		} finally {
 			temp.close();
 		}
+		return true;
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, path);
 	}

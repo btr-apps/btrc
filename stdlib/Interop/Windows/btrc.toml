@@ -94,6 +94,19 @@ name = "Overlapped"
 c-type = "OVERLAPPED"
 alloc = false
 
+[[native.bindings]]
+module = "Interop.Windows.RawPath"
+os = ["windows"]
+conventions = "win_path"
+conventions-file = "win_path.btrd"
+sdk-header = ["windows.h"]
+symbols = ["GetFullPathNameW"]
+
+[native.bindings.overrides.GetFullPathNameW.parameters]
+arg0 = "wide_text"
+arg2 = "buffer:arg1"
+arg3 = "nullable"
+
 [[platform.modules]]
 os = ["windows"]
-modules = ["Win32.btrc"]
+modules = ["WidePath.btrc", "Win32.btrc"]

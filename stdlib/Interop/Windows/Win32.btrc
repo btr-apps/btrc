@@ -1,20 +1,20 @@
 //! Safe Windows Win32, SRWLOCK, QPC, Power, and CNG RNG wrappers.
 
 import Interop.Windows.Raw;
-import Interop.Windows.WideString;
+import Interop.Windows.WidePath;
 
 const u32 FILE_SHARE_READ = 1;
 const u8 AC_LINE_ONLINE = 1;
 
 /// Opens an existing file for reading via `CreateFileW`.
 public WinHandle openRead(string path) {
-	MemoryRange<u16> wide = utf8ToWideNullTerminated(path);
+	MemoryRange<u16> wide = widePath(path);
 	return CreateFileW(wide, u32(GENERIC_READ()), FILE_SHARE_READ, null, u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL()), null);
 }
 
 /// Creates or truncates a file for reading and writing via `CreateFileW`.
 public WinHandle createFile(string path) {
-	MemoryRange<u16> wide = utf8ToWideNullTerminated(path);
+	MemoryRange<u16> wide = widePath(path);
 	return CreateFileW(wide, u32(GENERIC_READ() | GENERIC_WRITE()), 0, null, u32(CREATE_ALWAYS()), u32(FILE_ATTRIBUTE_NORMAL()), null);
 }
 
@@ -30,17 +30,17 @@ public u32 writeFile(WinHandle handle, MemoryRange<u8> data) {
 
 /// Removes a file at `path`.
 public void removeFile(string path) {
-	DeleteFileW(utf8ToWideNullTerminated(path));
+	DeleteFileW(widePath(path));
 }
 
 /// Creates a directory at `path`.
 public void createDirectory(string path) {
-	CreateDirectoryW(utf8ToWideNullTerminated(path), null);
+	CreateDirectoryW(widePath(path), null);
 }
 
 /// Removes an empty directory at `path`.
 public void removeDirectory(string path) {
-	RemoveDirectoryW(utf8ToWideNullTerminated(path));
+	RemoveDirectoryW(widePath(path));
 }
 
 /// Returns the current Win32 process identifier.

@@ -1,5 +1,6 @@
-//! Windows native directory enumeration, creation, removal, and working-directory provider via `FindFirstFileW`/`FindNextFileW`/`FindClose`, `CreateDirectoryW`, `RemoveDirectoryW`, `GetCurrentDirectoryW`, and `SetCurrentDirectoryW`.
+//! Folders on Windows: their names, making and removing them, and the current one.
 
+import Interop.Windows.WidePath;
 import Interop.Windows.WideString;
 import Interop.Windows.Win32;
 import Library.System.Error;
@@ -43,7 +44,7 @@ Vector<WinEntry> winListEntries(string path) {
 	string pattern = (hasTrail || driveRelative) ? f"{path}*" : f"{path}\\*";
 	WinFindData data = WinFindData();
 	try {
-		WinFindHandle h = FindFirstFileW(utf8ToWideNullTerminated(pattern), data);
+		WinFindHandle h = FindFirstFileW(widePath(pattern), data);
 		try {
 			Vector<WinEntry> entries = [];
 			while (true) {
@@ -77,10 +78,10 @@ Vector<WinEntry> winListEntries(string path) {
 	}
 }
 
-/// Creates a single directory at `path` via `CreateDirectoryW`.
+/// Creates the folder `path`. If `mode` gives a right to nobody but the owner, its access list says the same.
 void platformCreateDirectory(string path, u32 mode) {
 	try {
-		createDirectory(path);
+		CreateDirectoryW(widePath(path), winRightsForMode(mode, true));
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, path);
 	}
@@ -126,7 +127,7 @@ void platformSetCurrentDirectory(string path) {
 i64 platformFreeBytes(string path) {
 	string folder = platformFileInfo(path).isDirectory ? path : Path.parent(path);
 	try {
-		var (free, _, _) = GetDiskFreeSpaceExW(utf8ToWideNullTerminated(Path.hasTrailingSeparator(folder) ? folder : f"{folder}\\"));
+		var (free, _, _) = GetDiskFreeSpaceExW(widePath(Path.hasTrailingSeparator(folder) ? folder : f"{folder}\\"));
 		return i64(free.quadPart);
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, path);

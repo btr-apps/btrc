@@ -13,3 +13,18 @@ handle win_fs_env_block;
 
 @map(kind = "enum_scalar", foreign = "FILE_INFO_BY_HANDLE_CLASS", to = "i32")
 rule win_fs_info_class;
+
+@map(kind = "enum_scalar", foreign = "SE_OBJECT_TYPE", to = "i32")
+rule win_fs_object_type;
+
+@map(pattern = "^PSECURITY_DESCRIPTOR$", name = "WinSecurityDescriptor", ownership = "unique",
+	release = "LocalFree", rawType = "Address<u8>", cType = "PSECURITY_DESCRIPTOR", recTag = "*")
+handle win_fs_security_descriptor;
+
+@map(pattern = "^PSID$", name = "WinSecurityId", ownership = "borrowed",
+	rawType = "Address<u8>", cType = "PSID", recTag = "*")
+handle win_fs_security_id;
+
+@map(pattern = "^PACL$", name = "WinAccessList", ownership = "borrowed",
+	rawType = "Address<u8>", cType = "PACL", recTag = "*")
+handle win_fs_access_list;

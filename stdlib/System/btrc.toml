@@ -112,7 +112,7 @@ symbols = [
 	"posix_spawnattr_setpgroup", "POSIX_SPAWN_SETPGROUP", "posix_spawnp",
 	"F_GETFL", "F_SETFL", "F_SETFD", "FD_CLOEXEC", "F_DUPFD_CLOEXEC", "O_NONBLOCK", "O_EXCL", "O_CLOEXEC", "_SC_PAGESIZE",
 	"EPERM", "ENOENT", "ESRCH", "EIO", "EBADF", "EAGAIN", "EWOULDBLOCK", "ENOMEM", "EACCES", "EBUSY",
-	"EEXIST", "EXDEV", "ENOTDIR", "EISDIR", "EINVAL", "EMFILE", "ENOSPC", "EROFS", "EPIPE", "EDEADLK",
+	"EEXIST", "EXDEV", "ENOTDIR", "EISDIR", "EINVAL", "EMFILE", "ENOSPC", "EROFS", "ETXTBSY", "EPIPE", "EDEADLK",
 	"ENAMETOOLONG", "ENOTEMPTY", "ELOOP", "EADDRINUSE", "EADDRNOTAVAIL", "ENETUNREACH", "ECONNRESET",
 	"ENOTCONN", "ETIMEDOUT", "EOPNOTSUPP", "ECONNREFUSED", "EHOSTUNREACH", "EINPROGRESS",
 	"SIGHUP", "SIGINT", "SIGQUIT", "SIGILL", "SIGTRAP", "SIGABRT", "SIGBUS", "SIGFPE", "SIGKILL",
@@ -158,7 +158,14 @@ module = "Library.System.RawAppleFcntl"
 os = ["macos", "ios", "ipados"]
 conventions = "posix"
 sdk-header = ["fcntl.h"]
-symbols = ["F_SETNOSIGPIPE", "F_FULLFSYNC"]
+symbols = ["F_SETNOSIGPIPE", "F_FULLFSYNC", "O_SEARCH"]
+
+[[native.bindings]]
+module = "Library.System.RawLinuxFcntl"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["fcntl.h"]
+symbols = ["O_PATH"]
 
 # Calls that look a name up in an open folder instead of following a whole path again.
 [[native.bindings]]
@@ -167,7 +174,7 @@ os = ["macos", "ios", "ipados", "linux", "android"]
 conventions = "posix"
 sdk-header = ["fcntl.h", "unistd.h", "stdio.h", "dirent.h", "sys/stat.h"]
 symbols = [
-	"openat", "unlinkat", "readlinkat", "renameat", "fdopendir", "readdir", "fchmod", "fchown",
+	"openat", "unlinkat", "readlinkat", "renameat", "link", "fdopendir", "readdir", "fchmod", "fchown",
 	"O_DIRECTORY", "O_NOFOLLOW", "AT_SYMLINK_NOFOLLOW", "AT_REMOVEDIR",
 ]
 
@@ -381,25 +388,30 @@ module = "Library.System.RawWinFs"
 os = ["windows"]
 conventions = "win_fs"
 conventions-file = "win_fs.btrd"
-sdk-header = ["windows.h", "winioctl.h"]
+sdk-header = ["windows.h", "winioctl.h", "sddl.h", "aclapi.h"]
 symbols = [
-	"CreateFileW", "ReadFile", "WriteFile", "GetFileSizeEx", "SetFilePointerEx", "FlushFileBuffers",
-	"SetEndOfFile", "GetFileInformationByHandle", "MoveFileExW", "SetFileAttributesW",
+	"CreateFileW", "CreateDirectoryW", "CreateHardLinkW", "GetFileType", "FILE_TYPE_DISK", "FILE_TYPE_PIPE", "ReadFile", "WriteFile", "GetFileSizeEx", "SetFilePointerEx", "FlushFileBuffers",
+	"SetEndOfFile", "GetFileInformationByHandle", "MoveFileExW", "SetFileAttributesW", "SetFileTime",
+	"ConvertStringSecurityDescriptorToSecurityDescriptorW", "SDDL_REVISION_1", "GetNamedSecurityInfoW", "SetFileSecurityW",
+	"SE_FILE_OBJECT", "DACL_SECURITY_INFORMATION",
 	"CreateSymbolicLinkW", "GetFinalPathNameByHandleW", "GetCurrentDirectoryW", "SetCurrentDirectoryW",
-	"GetFileInformationByHandleEx", "FileAttributeTagInfo", "GetDiskFreeSpaceExW", "ReplaceFileW",
+	"GetFileInformationByHandleEx", "FileAttributeTagInfo", "GetDiskFreeSpaceExW",
 	"DeviceIoControl", "FSCTL_GET_REPARSE_POINT", "MAXIMUM_REPARSE_DATA_BUFFER_SIZE", "ERROR_NOT_A_REPARSE_POINT",
 	"IO_REPARSE_TAG_SYMLINK", "IO_REPARSE_TAG_MOUNT_POINT",
-	"SetFileInformationByHandle", "FileDispositionInfo", "FileDispositionInfoEx", "FILE_DISPOSITION_FLAG_DELETE",
+	"SetFileInformationByHandle", "FileRenameInfoEx", "FILE_RENAME_FLAG_REPLACE_IF_EXISTS", "FILE_RENAME_FLAG_POSIX_SEMANTICS",
+	"FileDispositionInfo", "FileDispositionInfoEx", "FILE_DISPOSITION_FLAG_DELETE",
 	"FILE_DISPOSITION_FLAG_POSIX_SEMANTICS", "FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE",
-	"DELETE", "FILE_LIST_DIRECTORY", "FILE_FLAG_OPEN_REPARSE_POINT", "ERROR_ACCESS_DENIED", "ERROR_FILE_EXISTS",
+	"DELETE", "FILE_LIST_DIRECTORY", "FILE_WRITE_DATA", "FILE_FLAG_OPEN_REPARSE_POINT",
+	"ERROR_ACCESS_DENIED", "ERROR_FILE_EXISTS", "ERROR_INVALID_FUNCTION", "ERROR_INVALID_PARAMETER", "ERROR_NOT_SUPPORTED", "ERROR_CALL_NOT_IMPLEMENTED", "ERROR_HANDLE_EOF",
 	"GetSystemPowerStatus",
 	"GetSystemTimePreciseAsFileTime", "GetEnvironmentVariableW", "SetEnvironmentVariableW",
 	"GetEnvironmentStringsW", "GetComputerNameW", "GetSystemInfo", "GetModuleFileNameW",
 	"GetLastError", "SetLastError",
 	"GENERIC_READ", "GENERIC_WRITE", "FILE_SHARE_READ", "FILE_SHARE_WRITE", "FILE_SHARE_DELETE",
-	"CREATE_NEW", "CREATE_ALWAYS", "OPEN_EXISTING", "OPEN_ALWAYS",
+	"CREATE_NEW", "OPEN_EXISTING", "OPEN_ALWAYS",
 	"FILE_APPEND_DATA", "FILE_READ_ATTRIBUTES", "SYNCHRONIZE",
 	"FILE_ATTRIBUTE_NORMAL", "FILE_ATTRIBUTE_READONLY", "FILE_ATTRIBUTE_DIRECTORY", "FILE_ATTRIBUTE_REPARSE_POINT",
+	"FILE_ATTRIBUTE_HIDDEN", "FILE_ATTRIBUTE_SYSTEM", "FILE_ATTRIBUTE_ENCRYPTED", "FILE_ATTRIBUTE_NOT_CONTENT_INDEXED",
 	"FILE_FLAG_BACKUP_SEMANTICS", "FILE_BEGIN", "FILE_CURRENT", "FILE_END",
 	"MOVEFILE_REPLACE_EXISTING", "MOVEFILE_WRITE_THROUGH",
 	"SYMBOLIC_LINK_FLAG_DIRECTORY", "SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE",
@@ -430,16 +442,32 @@ arg2 = "nullable_raw_buffer"
 arg4 = "buffer:arg5"
 arg6 = "out"
 arg7 = "nullable"
-[native.bindings.overrides.ReplaceFileW.parameters]
+[native.bindings.overrides.CreateDirectoryW.parameters]
+arg0 = "wide_text"
+arg1 = "nullable"
+[native.bindings.overrides.CreateHardLinkW.parameters]
 arg0 = "wide_text"
 arg1 = "wide_text"
-arg2 = "nullable_wide_text"
-arg4 = "nullable_raw_buffer"
-arg5 = "nullable_raw_buffer"
+arg2 = "nullable"
+[native.bindings.overrides.ConvertStringSecurityDescriptorToSecurityDescriptorW.parameters]
+arg0 = "wide_text"
+arg2 = "out"
+arg3 = "nullable_raw_buffer"
+[native.bindings.overrides.GetNamedSecurityInfoW]
+status = "nonZero"
+[native.bindings.overrides.GetNamedSecurityInfoW.parameters]
+arg0 = "wide_text"
+arg3 = "out"
+arg4 = "out"
+arg5 = "out"
+arg6 = "out"
+arg7 = "out"
+[native.bindings.overrides.SetFileSecurityW.parameters]
+arg0 = "wide_text"
 [native.bindings.overrides.GetFileInformationByHandleEx.parameters]
 arg2 = "view:WinTagInfoView"
 [native.bindings.overrides.SetFileInformationByHandle.parameters]
-arg2 = "view:WinDispositionView"
+arg2 = "buffer:arg3"
 [native.bindings.overrides.GetDiskFreeSpaceExW.parameters]
 arg0 = "wide_text"
 arg1 = "out"
@@ -507,13 +535,18 @@ fields = [
 [[native.bindings.records]]
 name = "WinOverlapped"
 c-type = "OVERLAPPED"
-alloc = false
+fields = [
+	{ name = "Offset", btrc = "offsetLow", type = "u32", c-type = "DWORD" },
+	{ name = "OffsetHigh", btrc = "offsetHigh", type = "u32", c-type = "DWORD" },
+]
 
 [[native.bindings.records]]
 name = "WinByHandleFileInfo"
 c-type = "BY_HANDLE_FILE_INFORMATION"
 fields = [
 	{ name = "dwFileAttributes", btrc = "fileAttributes", type = "u32", read-only = true },
+	{ name = "ftCreationTime.dwLowDateTime", btrc = "createdLow", type = "u32", read-only = true },
+	{ name = "ftCreationTime.dwHighDateTime", btrc = "createdHigh", type = "u32", read-only = true },
 	{ name = "ftLastWriteTime.dwLowDateTime", btrc = "writeLow", type = "u32", read-only = true },
 	{ name = "ftLastWriteTime.dwHighDateTime", btrc = "writeHigh", type = "u32", read-only = true },
 	{ name = "nFileSizeHigh", btrc = "sizeHigh", type = "u32", read-only = true },
@@ -538,17 +571,19 @@ fields = [
 	{ name = "ReparseTag", btrc = "reparseTag", type = "u32", c-type = "DWORD" },
 ]
 
-# FILE_DISPOSITION_INFO_EX is one DWORD of flags. FILE_DISPOSITION_INFO, for older systems, is one byte that says whether to delete.
 [[native.bindings.records]]
-name = "WinDisposition"
-c-type = "FILE_DISPOSITION_INFO_EX"
+name = "WinRenameInfo"
+c-type = "FILE_RENAME_INFO"
 view = true
-fields = [{ name = "Flags", btrc = "flags", type = "u32", c-type = "DWORD" }]
+fields = [{ name = "FileNameLength", btrc = "nameBytes", type = "u32", c-type = "DWORD" }]
 
 [[native.bindings.records]]
 name = "WinSecurityAttributes"
 c-type = "SECURITY_ATTRIBUTES"
-alloc = false
+fields = [
+	{ name = "nLength", btrc = "length", type = "u32", c-type = "DWORD" },
+	{ name = "lpSecurityDescriptor", btrc = "descriptor", kind = "handle", handle = "WinSecurityDescriptor", c-type = "LPVOID", write-only = true },
+]
 
 [[native.bindings]]
 module = "Library.System.RawWinProc"

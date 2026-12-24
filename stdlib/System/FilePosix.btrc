@@ -6,7 +6,9 @@ import Interop.Posix.Raw;
 import Library.System.Error;
 import Library.System.File;
 import Library.System.FileSync;
+import Library.System.FolderBackend;
 import Library.System.RawFileStat;
+import Library.System.RawFolder;
 import Library.System.RawPosix;
 
 const i32 POSIX_SEEK_START = 0;
@@ -41,8 +43,18 @@ class PlatformFileHandle {
 		}
 	}
 
+	/// The system opens a folder for reading too, and then fails to read it.
 	static PlatformFileHandle openRead(string path) {
-		return PlatformFileHandle.openChecked(path, i32(O_RDONLY()), 0);
+		PlatformFileHandle file = PlatformFileHandle.openChecked(path, i32(O_RDONLY()), 0);
+		try {
+			if (file.fileInfo().isDirectory) {
+				throw SystemError.fromErrno("open", i32(EISDIR()), path);
+			}
+		} catch (IError e) {
+			file.close();
+			throw e;
+		}
+		return file;
 	}
 
 	static PlatformFileHandle openReadWrite(string path) {
@@ -61,6 +73,10 @@ class PlatformFileHandle {
 		return PlatformFileHandle.openChecked(path, i32(O_CREAT() | O_RDWR() | O_TRUNC()), mode);
 	}
 
+	static PlatformFileHandle createNew(string path, u32 mode) {
+		return PlatformFileHandle.openChecked(path, i32(O_CREAT() | O_EXCL() | O_RDWR()), mode);
+	}
+
 	@inline @realtime bool isClosed { get => self.fd.isClosed; }
 
 	i64 read(MemoryRange<u8> buffer) {
@@ -75,6 +91,19 @@ class PlatformFileHandle {
 					continue;
 				}
 				throw SystemError.fromPlatformError(e, self.filePath);
+			}
+		}
+		return 0;
+	}
+
+	i64 readAt(i64 offset, MemoryRange<u8> buffer) {
+		while (!buffer.isEmpty) {
+			try {
+				return self.fd.preadBytes(buffer, offset);
+			} catch (PlatformError e) {
+				if (e.code != i32(EINTR())) {
+					throw SystemError.fromPlatformError(e, self.filePath);
+				}
 			}
 		}
 		return 0;
@@ -197,6 +226,14 @@ void platformFileRemove(string path) {
 	try {
 		unlink(path);
 	} catch (PlatformError e) {
+		// A folder is "is a directory" on Linux and "not permitted" on other systems.
+		FileStat info = FileStat();
+		try {
+			lstat(path, info);
+		} catch (PlatformError ignored) {}
+		if (isKind(info, S_IFDIR())) {
+			throw SystemError.fromErrno("unlink", i32(EISDIR()), path);
+		}
 		throw SystemError.fromPlatformError(e, path);
 	}
 }
@@ -214,6 +251,14 @@ void platformFileSetPermissions(string path, u32 mode) {
 		chmod(path, mode);
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, path);
+	}
+}
+
+void platformFileHardLink(string path, string newName) {
+	try {
+		link(path, newName);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, newName);
 	}
 }
 

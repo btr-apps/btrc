@@ -363,34 +363,44 @@ public class Path {
 		return string.join(out, "/");
 	}
 
+	/// Whether Windows can take `name` for a device instead of a file, whatever comes after its first dot: `NUL`, `con`, `aux.txt`, `COM1`.
+	static bool isDeviceName(string name) {
+		i64 dot = name.indexOf(".");
+		string stem = (dot < 0 ? name : name.slice(0, dot)).trimEnd().toUpperAscii();
+		if (stem.length < 3 || stem.length > 7) {
+			return false;
+		}
+		if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" || stem == "CONIN$" || stem == "CONOUT$") {
+			return true;
+		}
+		if (!stem.startsWith("COM") && !stem.startsWith("LPT")) {
+			return false;
+		}
+		string number = stem.slice(3, stem.length);
+		return (number.length == 1 && number.byteAt(0) >= '0' && number.byteAt(0) <= '9') || number == "¹" || number == "²" || number == "³";
+	}
+
 	/// Whether `path` stays inside the folder it is joined to on every system, as the names in a downloaded archive must: it is
-	/// relative and not empty, has no NUL, `\` or drive (`C:`), and `..` never leads out of it.
+	/// relative and not empty, and `..` never leads out of it. It has no NUL, `\` or `:` (a drive or a second stream of a file), no
+	/// name that is a device on Windows, and none that ends with a dot or a space, which Windows drops.
 	public static bool isSafeRelative(string path) {
 		if (path.isEmpty || path.byteAt(0) == '/') {
 			return false;
 		}
-		if (path.length >= 2 && path.byteAt(1) == ':') {
-			return false;
-		}
 		for (i64 i = 0; i < path.length; i += 1) {
 			u8 ch = path.byteAt(i);
-			if (ch == 0 || ch == '\\') {
+			if (ch == 0 || ch == '\\' || ch == ':') {
 				return false;
 			}
 		}
-		Vector<string> parts = Path.split(path, PathStyle.Posix);
 		i64 depth = 0;
-		for seg in parts {
-			if (seg == ".") {
+		for name in Path.split(path, PathStyle.Posix) {
+			if (name == ".") {
 				continue;
 			}
-			if (seg == "..") {
-				depth -= 1;
-				if (depth < 0) {
-					return false;
-				}
-			} else {
-				depth += 1;
+			depth += name == ".." ? -1 : 1;
+			if (depth < 0 || (name != ".." && (name.endsWith(".") || name.endsWith(" ") || Path.isDeviceName(name)))) {
+				return false;
 			}
 		}
 		return true;

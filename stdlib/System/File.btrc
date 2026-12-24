@@ -111,12 +111,28 @@ public class File {
 		return File(PlatformFileHandle.create(path, mode), path);
 	}
 
+	/// Creates a file for reading and writing that wasn't there before, or throws `SystemErrorKind.AlreadyExists`. Of several
+	/// programs that try at the same time, one succeeds.
+	public static File createNew(string path, u32 mode = 0o644) {
+		return File(PlatformFileHandle.createNew(path, mode), path);
+	}
+
 	/// Whether this file handle has been closed.
 	@inline @realtime public bool isClosed { get => self.inner.isClosed; }
 
 	/// Reads up to `buffer.length` bytes, retrying on `EINTR`. Returns 0 at EOF.
 	public i64 read(MemoryRange<u8> buffer) {
 		return self.inner.read(buffer);
+	}
+
+	/// Reads up to `buffer.length` bytes that start at `offset`, and leaves the position of `read` and `write` where it is. Returns 0
+	/// at the end of the file. This is the way to read a file that another program may shorten meanwhile: memory mapped from it
+	/// can't report that.
+	public i64 readAt(i64 offset, MemoryRange<u8> buffer) {
+		if (offset < 0) {
+			throw InvalidArgumentError("File.readAt offset must not be negative");
+		}
+		return self.inner.readAt(offset, buffer);
 	}
 
 	/// Writes up to `data.length` bytes, retrying on `EINTR`.
@@ -254,39 +270,34 @@ public class File {
 	///
 	/// A new file gets the permission bits of `from` less the umask; a file that is already there keeps its own bits and owner.
 	/// If the copy fails, a file at `to` still has its old content, because the new content is written beside it first and
-	/// then takes its place. So its folder must be writable, and other hard links to it keep the old content. A link at `to`
-	/// is followed. Copying a file onto itself, by whatever name, changes nothing.
+	/// then takes its place, so other hard links to it keep the old content. Where this program may not create files in that
+	/// folder, as in a sandbox that was given just the one file, the copy goes straight into the file, and a failure can leave
+	/// part of it. So it does for a device. A link at `to` is followed. Copying a file onto itself, by whatever name, changes
+	/// nothing.
 	public static i64 copy(string from, string to) {
 		File source = File.openRead(from);
 		try {
 			FileInfo info = source.fileInfo();
-			if (info.isDirectory) {
-				throw SystemError(SystemErrorKind.IsDirectory, 0, "File.copy", from);
-			}
 			bool isDevice = false;
 			if (File.exists(to)) {
-				if (File.id(to) == source.fileId()) {
+				FileInfo there = File.info(to);
+				if (info.isFile && there.isFile && File.id(to) == source.fileId()) {
 					return info.size;
 				}
-				FileInfo there = File.info(to);
 				isDevice = !there.isFile && !there.isDirectory;
 			}
 			FileCopier copier = FileCopier(source);
-			if (isDevice) {
-				File device = File.openWrite(to);
+			if (isDevice || !platformReplaceFile(to, info.mode & PERMISSION_BITS, null, false, () => copier.next())) {
+				File target = File.openWrite(to, info.mode & PERMISSION_BITS);
 				try {
-					while (true) {
-						MemoryRange<u8>? chunk = copier.next();
-						if (chunk == null) {
-							break;
-						}
-						device.writeAll(chunk);
+					MemoryRange<u8>? chunk = copier.next();
+					while (chunk != null) {
+						target.writeAll(chunk);
+						chunk = copier.next();
 					}
 				} finally {
-					device.close();
+					target.close();
 				}
-			} else {
-				platformReplaceFile(to, info.mode & PERMISSION_BITS, null, false, () => copier.next());
 			}
 			return copier.total;
 		} finally {
@@ -294,12 +305,20 @@ public class File {
 		}
 	}
 
-	/// Updates permission bits on `path`.
+	/// Sets the permission bits of `path`. On Windows a mode without a right to write marks it read-only, and a mode without a right
+	/// for others gives it an access list for the owner, the administrators and the system. Any other mode leaves the list as it
+	/// is, and what is already in a folder keeps its own.
 	public static void setPermissions(string path, u32 mode) {
 		platformFileSetPermissions(path, mode);
 	}
 
-	/// Creates a symbolic link at `linkPath` pointing to `target`.
+	/// Gives the file at `path` the second name `newName`, on the same volume. Both then name one file, until each is removed.
+	public static void hardLink(string path, string newName) {
+		platformFileHardLink(path, newName);
+	}
+
+	/// Creates a symbolic link at `linkPath` pointing to `target`. Windows allows it to administrators, and to others when
+	/// Developer Mode is on. Everyone else gets error 1314 there.
 	public static void symlink(string target, string linkPath) {
 		platformFileSymlink(target, linkPath);
 	}
@@ -313,17 +332,20 @@ public class File {
 	/// Replaces the content of `path` in one step: whatever happens, even a power cut, the file has all of the old content or
 	/// all of the new.
 	///
-	/// A file that is already there keeps its permission bits, and its owner and group where the system allows it; access lists
-	/// and other extended attributes are not kept. A new file gets `0o666` less the umask. `mode` sets the permission bits in
+	/// A file that is already there keeps its permission bits, and its owner and group where the system allows it. On Windows it
+	/// keeps its access list; elsewhere access lists, and everywhere extended attributes and second streams, are not kept. A new file gets `0o666` less the umask. `mode` sets the permission bits in
 	/// both cases, and nobody else can read the new content before that. A link at `path` is followed and stays a link. A file
-	/// that this program may not write to is not replaced.
+	/// that this program may not write to is not replaced, and neither is one in a folder where it may not create files.
 	public static void atomicWrite(string path, MemoryRange<u8> data, u32? mode = null) {
 		MemoryRange<u8>? left = data;
-		platformReplaceFile(path, NEW_FILE_MODE, mode, true, () => {
+		bool done = platformReplaceFile(path, NEW_FILE_MODE, mode, true, () => {
 			MemoryRange<u8>? chunk = left;
 			left = null;
 			return chunk;
 		});
+		if (!done) {
+			throw SystemError(SystemErrorKind.PermissionDenied, 0, "File.atomicWrite", path, "only a new file can replace it in one step, and the folder takes none from this program");
+		}
 	}
 
 	/// Replaces the content of `path` with `content` as UTF-8, like `atomicWrite`.
