@@ -7,6 +7,7 @@ counts, global releasing handles, mismatched/unused overrides, and invalid enums
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 from . import bind_com as bcom, bind_handles as bhand, bind_rules as br, bind_valrec as bv
 from .bind_c_decl import parse_variadic_types
@@ -118,7 +119,7 @@ class Classifier:
                 if (h := self.handles.get(hname)) is not None:
                     if self._handle_raw[hname] != sig:
                         raise self._err(f"handle '{hname}' collides for '{self._handle_raw[hname][0]}' and '{raw}'")
-                    return h
+                    return replace(h, out_retain=spec.get("outRetain", "").startswith("t"))
                 h = bhand.make_handle_spec(hname, spec, spec.get("cType", br.format_c_abi(raw, c_tag, ct)), self.unit,
                                            self.surf, sig, self.used_views, raw)
                 self.handles[hname], self._handle_raw[hname] = h, sig
@@ -161,7 +162,7 @@ class Classifier:
             nl = bool(ref.inner_null is True or (bh.raw_type == self._mp("rawPtr") and ref.inner_null is not False))
             at = self._mp("addrType").format(elem=bh.raw_type)
             return BoundParam(pname, "out_handle", self._opt(bh.name, nl), at, self._c_abi(ref), ref.raw, tier, nl,
-                              handle=bh.name, elem_type=bh.raw_type, orig_idx=orig_idx)
+                              "borrowed" if bh.out_retain else "", bh.name, elem_type=bh.raw_type, orig_idx=orig_idx)
         return bv.classify_out_value(self, ref, p, pname, tier, sym_key, orig_idx, nxt)
 
     def classify_func(self, fn: RawFunc, sym_key: str, name: str = "", given: dict[str, str] | None = None,

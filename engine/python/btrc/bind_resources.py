@@ -71,11 +71,15 @@ def _spellings(written: str, conv: Convention, unit: RawUnit) -> tuple[list[tupl
 
 
 def with_resources(conv: Convention, entry: dict, unit: RawUnit, surf: Surface) -> list[dict[str, str]]:
-    """The convention's handles and those of `[native.bindings.resources]`: for each class the C `types` that it holds (without them the one
-    of its own name), and which function ends an object. `release` alone is for an object with one owner, `retain` and
-    `release` for a counted one, and one that something else ends is `ownership = "borrowed"`. Where the table says
-    nothing, it is as the system's convention has it for the first type that it knows. `prefixes` adds each type of the
-    convention whose name begins so. With `closes` a program has to close each object itself."""
+    """The convention's handles and those of `[native.bindings.resources]`: for each class the C `types` that it holds
+    (without them the one of its own name), and which function ends an object. `release` alone is for an object with one
+    owner, `retain` and `release` for a counted one, and one that something else ends is `ownership = "borrowed"`. Where
+    the table says nothing, it is as the system's convention has it for the first type that it knows. `prefixes` adds
+    each type of the convention whose name begins so. With `closes` a program has to close each object itself."""
+    def known(raw: str, tag: str) -> dict[str, str]:
+        return next((h for h in conv.handles if not h.get("catchAll") and re.match(h["pattern"], raw)
+                     and spec_ok(h, raw, tag, conv, unit, surf)), {})
+
     exact, wide, ends = [], [], ("Ref", " *")
     yes = {True: surf.part("wrapper", "trueBool"), False: surf.part("wrapper", "zeroBool")}
     for name, spec in entry.get("resources", {}).items():
@@ -84,8 +88,7 @@ def with_resources(conv: Convention, entry: dict, unit: RawUnit, surf: Surface) 
         spelled, numbers = [each for part, _ in found for each in part], {number for _, number in found}
         check_bind(len(numbers) > 1, f"resource '{name}' has pointers and numbers, or numbers of several types")
         samples = [*spelled, *((f"{each}X{end}", "") for each in prefixes for end in ends)]
-        base = next((h for raw, tag in samples for h in conv.handles if not h.get("catchAll")
-                     and re.match(h["pattern"], raw) and spec_ok(h, raw, tag, conv, unit, surf)), {})
+        base = next(filter(None, (known(raw, tag) for raw, tag in samples)), {})
         said = {"ownership": OWNERSHIP[_said(spec)], "retain": spec.get("retain", ""),
                 "release": spec.get("release", "")} if _said(spec) else base
         check_bind(not said, f"resource '{name}' needs 'release', the function that ends one, or "
@@ -96,10 +99,10 @@ def with_resources(conv: Convention, entry: dict, unit: RawUnit, surf: Surface) 
                     br.format_c_abi(*spelled[0], conv.first_token("const_tok")) if len(found) == 1 or any(numbers)
                     else surf.part("cb", "cVoidPtr")),
                 **{key: said.get(key, "") for key in ("ownership", "retain", "release", "closes")},
-                "outRetain": base.get("outRetain", "") if said.get("retain") == base.get("retain") else "",
                 **{key: yes[spec[key]] for key in ("closes", "nullable", "send") if key in spec}}
         const = f"^(?:{re.escape(conv.first_token('const_tok'))}\\s+)?"
-        exact += [{**rule, "pattern": f"{const}{re.escape(raw)}$", "recTag": tag or "*"} for raw, tag in spelled]
+        exact += [{**rule, "pattern": f"{const}{re.escape(raw)}$", "recTag": tag or "*",
+                   "outRetain": known(raw, tag).get("outRetain", "")} for raw, tag in spelled]
         for prefix in prefixes:
             more = [h for h in conv.handles if any(re.match(h["pattern"], f"{prefix}X{end}") for end in ends)]
             check_bind(not more, f"resource '{name}': the convention '{conv.name}' has no objects whose type begins "

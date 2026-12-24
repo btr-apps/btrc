@@ -8,8 +8,6 @@ stdlib = ["Library.Core"]
 [[native.bindings]]
 module = "Library.Audio.Devices.Android.RawAAudio"
 os = ["android"]
-conventions = "aaudio"
-conventions-file = "aaudio.btrd"
 sdk-header = ["aaudio/AAudio.h"]
 symbols = [
 	"AAudio_createStreamBuilder", "AAudioStreamBuilder_delete", "AAudioStreamBuilder_setDirection",
@@ -30,6 +28,17 @@ symbols = [
 	"AAUDIO_CONTENT_TYPE_SPEECH", "AAUDIO_CONTENT_TYPE_MUSIC", "AAUDIO_CONTENT_TYPE_MOVIE", "AAUDIO_CONTENT_TYPE_SONIFICATION",
 	"AAUDIO_INPUT_PRESET_GENERIC", "AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION", "AAUDIO_INPUT_PRESET_UNPROCESSED",
 ]
+errors = { aaudio_result_t = "negative" }
+infallible = [
+	"AAudioStream_getSampleRate", "AAudioStream_getChannelCount", "AAudioStream_getFramesPerBurst", "AAudioStream_getXRunCount",
+	"AAudioStream_getBufferCapacityInFrames", "AAudioStream_getSharingMode",
+]
+
+[native.bindings.resources]
+AAudioBuilder = { types = ["AAudioStreamBuilder"], release = "AAudioStreamBuilder_delete" }
+# "These calls are also thread safe: [...] `AAudioStream_get*()` except for `AAudioStream_getTimestamp()`" (Android NDK
+# guide, "AAudio", "Thread safety"). Only the data callback asks for the timestamp, and the stream is closed after it.
+AAudioStreamHandle = { types = ["AAudioStream"], release = "AAudioStream_close", closes = true, send = true }
 
 [native.bindings.overrides]
 AAudio_createStreamBuilder = { parameters = { arg0 = "out" } }
