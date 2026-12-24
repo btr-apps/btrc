@@ -267,7 +267,7 @@ public class TOMLTape {
 		if (len == 0) {
 			return "";
 		}
-		return string.fromBytes(self.bytes.slice(off, len));
+		return string.copyOf(self.bytes.slice(off, len));
 	}
 
 	/// Looks up `key` inside `Table` node `tableIdx` with zero allocations, returning `null` if absent.

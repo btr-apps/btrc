@@ -292,6 +292,8 @@ void o() { S x = S([1, 2]); x.v[-1] = 1; }
 @realtime i32 p<N : Number>(i32[N] values) { return values[1]; }
 void main() {}
 void q() { i32[2] n = [1, 2]; Console.print(n.push(4)); }
+const f16[2] HALVES = [1, 2.5];
+const string[1] NAMES = ["a"];
 """, ["Main.btrc:1:24: E0103: 6 elements given, 64 needed",
       f"Main.btrc:3:29: {STORED}",
       f"Main.btrc:5:26: {STORED}",
@@ -311,7 +313,9 @@ void q() { i32[2] n = [1, 2]; Console.print(n.push(4)); }
       "Main.btrc:20:20: E0103: 3 elements given, 2 needed",
       "Main.btrc:21:33: E0142: index -1 is out of range for length 2",
       f"Main.btrc:22:59: {UNPROVEN}",
-      "Main.btrc:24:47: E0101: 'i32[2]' has no member 'push'"])
+      "Main.btrc:24:47: E0101: 'i32[2]' has no member 'push'",
+      "Main.btrc:25:23: E0118: this value is stored in the program, and 'f16[2]' can't be",
+      "Main.btrc:26:25: E0118: this value is stored in the program, and 'string[1]' can't be"])
 
     def test_a_struct_with_arrays_has_the_same_layout_in_c_and_on_a_gpu(self):
         package = self.package(STRUCTS + """

@@ -1,12 +1,20 @@
 //! Engine: high-level sandboxed scripting facade with host callbacks and output capture.
 
 import Library.Scripting.Bytecode;
-import Library.Scripting.Compiler;
+import Library.Scripting.Limits;
 import Library.Scripting.Permissions;
 import Library.Scripting.VM;
 import Library.Scripting.Value;
 
 /// High-level sandboxed scripting engine combining compilation, VM execution, globals, and host callbacks.
+///
+/// Functions of a script share the variables around them. Each iteration of a loop has variables of its own, also the one
+/// that a `for` declares, so a function that is made in a loop keeps those of its iteration.
+///
+/// The host may give values of one engine to another one. A function keeps to the global variables of the engine that made it,
+/// whichever one calls it. All else is that of the engine that runs it: the host functions, the permissions and the limits.
+/// Lists, maps and functions of two engines that refer to each other are not freed, not even by `close`, while the program has
+/// another thread.
 public class ScriptEngine {
 	private ScriptVM vm;
 
@@ -18,10 +26,14 @@ public class ScriptEngine {
 	/// Defensive copy of the active sandbox permissions policy.
 	@inline public ScriptPermissions permissions { get => self.vm.permissions; }
 
-	/// Registers a first-class host callback callable from scripts under `name`.
-	public void registerHostFunction(string name, Function<ScriptValue(Vector<ScriptValue>)> callback) {
-		self.vm.registerHostFunction(name, callback);
+	/// Registers a function of the host that scripts may call as `name` if the policy grants `permission`, which is `name`
+	/// itself unless given. The function may call the engine again: such a call shares the limits of the script around it.
+	public void registerHostFunction(string name, Function<ScriptValue(Vector<ScriptValue>)> callback, string? permission = null) {
+		self.vm.registerHostFunction(name, callback, permission);
 	}
+
+	/// Stops this engine's scripts, from any thread.
+	@inline public ScriptCanceller canceller { get => self.vm.canceller; }
 
 	/// Defines or updates a global variable visible to scripts.
 	public void setGlobal(string name, ScriptValue value) {
@@ -33,9 +45,10 @@ public class ScriptEngine {
 		return self.vm.getGlobal(name);
 	}
 
-	/// Compiles `source` into reusable bytecode without executing it.
+	/// Compiles `source` into reusable bytecode without executing it. The limits and the canceller of the engine hold for
+	/// that as they do for a script that runs.
 	public CompiledScript compile(string source) {
-		return ScriptCompiler.compile(source);
+		return self.vm.compile(source);
 	}
 
 	/// Executes a precompiled `CompiledScript` and returns its result value.
@@ -43,15 +56,26 @@ public class ScriptEngine {
 		return self.vm.run(script);
 	}
 
-	/// Compiles and executes `source` in one call, returning its result value.
+	/// Compiles and executes `source` in one call, returning its result value. The time limit is for both together.
 	public ScriptValue eval(string source) {
-		CompiledScript compiled = self.compile(source);
-		return self.vm.run(compiled);
+		return self.vm.eval(source);
 	}
 
 	/// Calls a script function previously defined in globals with `args`.
 	public ScriptValue call(string fnName, Vector<ScriptValue> args) {
 		return self.vm.callFunction(fnName, args);
+	}
+
+	/// Ends the use of this engine and frees all values of its scripts but those that the host still has, which stay as they
+	/// are. After that there are no globals and no output: `getGlobal` returns `null`, and `output` an empty list. Running,
+	/// calling or compiling a script, setting a global and registering a function are a `StateError`, and so is closing an
+	/// engine whose script is running. When the host has let go of its values, another `close` frees those that refer to each
+	/// other.
+	///
+	/// An engine that nothing refers to closes itself. A host function that refers to its engine keeps it, and only `close`
+	/// ends that.
+	public void close() {
+		self.vm.close();
 	}
 
 	/// Returns all lines captured from script `print(...)` calls.
@@ -64,6 +88,10 @@ public class ScriptEngine {
 		self.vm.clearOutput();
 	}
 
-	/// Number of bytecode instructions executed during the most recent `run`/`eval`/`call`.
+	/// How many memory items the scripts have in use now, of the policy's `maxMemoryItems`. It includes values that the search
+	/// for ones that only refer to each other will free.
+	@inline @realtime @range(min = 0) public i64 memoryItemsUsed { get => self.vm.allocatedItems; }
+
+	/// Number of bytecode instructions executed during the most recent `run`/`eval`/`call`, and as much work of builtins.
 	@inline @realtime @range(min = 0) public i64 instructionsUsed { get => self.vm.instructionsExecuted; }
 }

@@ -12,7 +12,8 @@ from .reader import LITERAL, ONE, REPEAT, qualifiers, split
 # What @bounds calls each step between two whole numbers, and what the step gives, or None.
 STEPS = {"plus": lambda a, b: a + b, "minus": lambda a, b: a - b, "times": lambda a, b: a * b,
          "dividedBy": lambda a, b: a // b if a >= 0 < b else None,
-         "leftShift": lambda a, b: a << b if a >= 0 <= b < 63 else None}
+         "leftShift": lambda a, b: a << b if a >= 0 <= b < 63 else None,
+         "rightShift": lambda a, b: a >> b if a >= 0 <= b < 63 else None}
 STEP = re.compile(r"@(\w+)\((-?\d+);(-?\d+)\)")
 
 

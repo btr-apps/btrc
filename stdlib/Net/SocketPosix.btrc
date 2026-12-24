@@ -1,0 +1,454 @@
+//! SocketPosix: POSIX TCP/UDP socket backend (`macos`, `ios`, `ipados`, `linux`, `android`) with real `SO_ERROR` and `inout` `socklen_t`.
+
+import Library.Interop.Posix.Fd;
+import Library.Net.RawNet;
+import Library.Net.Socket;
+import Library.Net.SocketDeadline;
+import Library.Net.UnixSocketHooks;
+import Library.System.Error;
+
+const u32 POSIX_SO_ERROR_BYTES = 4;
+
+/// `addr` as the system takes it. IPv4 and IPv6 share one record, since both start with the family and the port.
+SockAddrInet encodePosixSockAddr(SocketAddr addr) {
+	SockAddrInet raw = SockAddrInet();
+	raw.setPort(addr.portBytes());
+	if (addr.ipv6 == null) {
+		raw.setFamily(u16(AF_INET()));
+		raw.setIpv4(addr.addressBytes());
+	} else {
+		raw.setFamily(u16(AF_INET6()));
+		raw.setIpv6(addr.addressBytes());
+		raw.setScopeId(addr.scopeId);
+	}
+	return raw;
+}
+
+/// How many bytes of the record from `encodePosixSockAddr` belong to `addr`.
+u32 posixSockAddrLength(SocketAddr addr) {
+	return u32(addr.ipv6 == null ? SockAddrIn.byteSize() : SockAddrInet.byteSize());
+}
+
+/// The address that the system wrote into the first `length` bytes of `raw`.
+SocketAddr decodePosixSockAddr(SockAddrInet raw, u32 length) {
+	u16 family = raw.family();
+	if (family == u16(AF_INET()) && length >= u32(SockAddrIn.byteSize())) {
+		return SocketAddr.fromBytes(raw.ipv4(), raw.port());
+	}
+	if (family == u16(AF_INET6()) && length >= u32(SockAddrInet.byteSize())) {
+		return SocketAddr.fromBytes(raw.ipv6(), raw.port(), raw.scopeId());
+	}
+	throw SystemError(SystemErrorKind.Unsupported, 0, "sockaddr", "", f"not an IPv4 or IPv6 address (family {family}, {length} bytes)");
+}
+
+/// Package-private owned, deterministically closed POSIX TCP/UDP socket (`@closes`).
+///
+/// The descriptor never blocks: every operation tries at once and then waits with `poll`, so that a deadline holds whatever the peer does.
+class PlatformRawSocket {
+	private FileDescriptor fd;
+	/// Whether the last read took all there was, so that the next one waits before it asks.
+	private bool drained = false;
+	/// Whether the last write filled the room there was, so that the next one waits before it asks.
+	private bool full = false;
+	private NetPollFdArray waiting;
+	/// The one entry of `waiting`, kept because asking for it the first time allocates.
+	private NetPollFd awaited;
+
+	PlatformRawSocket(@closes FileDescriptor fd) {
+		self.fd = fd;
+		NetPollFdArray waiting = NetPollFdArray(1);
+		self.waiting = waiting;
+		self.awaited = waiting.at(0);
+	}
+
+	~PlatformRawSocket() {
+		self.fd.close();
+	}
+
+	private static PlatformRawSocket openRaw(SocketAddr addr, i32 sockType, i32 protocol) {
+		i32 domain = addr.ipv6 != null ? i32(AF_INET6()) : i32(AF_INET());
+		try {
+			return PlatformRawSocket.adopt(socket(domain, sockType, protocol));
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	private static PlatformRawSocket adopt(i32 rawFd) {
+		FileDescriptor fd = FileDescriptor(rawFd);
+		PlatformRawSocket? holder = PlatformRawSocket(fd);
+		try {
+			try {
+				fcntl(rawFd, i32(F_SETFD()), i32(FD_CLOEXEC()));
+			} catch (IError ignored) {}
+			fcntl(rawFd, i32(F_SETFL()), fcntl(rawFd, i32(F_GETFL()), 0) | i32(O_NONBLOCK()));
+			PlatformRawSocket sock = holder;
+			holder = null;
+			return sock;
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		} finally {
+			holder?.close();
+		}
+	}
+
+	i32 rawFd() {
+		try {
+			return self.fd.raw();
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	private void setReuseAddr(bool enabled) {
+		Vector<i32> flag = [enabled ? 1 : 0];
+		MemoryRange<i32> view = flag.memoryRange();
+		try {
+			setsockopt(self.rawFd(), i32(SOL_SOCKET()), i32(SO_REUSEADDR()), view.asBytes());
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	/// Enables or disables Nagle's algorithm (`TCP_NODELAY`) on this TCP socket.
+	void setNoDelay(bool enabled) {
+		Vector<i32> flag = [enabled ? 1 : 0];
+		MemoryRange<i32> view = flag.memoryRange();
+		try {
+			setsockopt(self.rawFd(), i32(IPPROTO_TCP()), i32(TCP_NODELAY()), view.asBytes());
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	/// Reads the kernel pending `SO_ERROR` integer via `getsockopt(SOL_SOCKET, SO_ERROR)` using `inout_buffer`.
+	private i32 readSocketError() {
+		MemoryRange<i32> errBuf = MemoryRange.allocate<i32>(1);
+		try {
+			u32 got = getsockopt(self.rawFd(), i32(SOL_SOCKET()), i32(SO_ERROR()), errBuf.asBytes());
+			if (got < POSIX_SO_ERROR_BYTES) {
+				throw SystemError(SystemErrorKind.Other, 0, "getsockopt", "", "short SO_ERROR read");
+			}
+			return errBuf[0];
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	/// Waits for any of `events`, an error or a hang-up, returning what happened or 0 once the deadline has passed.
+	private i16 waitFor(i16 events, i64? deadlineNs) {
+		NetPollFd pfd = self.awaited;
+		while (true) {
+			pfd.setFd(self.rawFd());
+			pfd.setEvents(events);
+			i32 waitMs = SocketDeadline.pollMs(deadlineNs);
+			try {
+				if (poll(self.waiting, 1, waitMs) > 0) {
+					return pfd.revents();
+				}
+				if (waitMs == 0) {
+					return 0;
+				}
+			} catch (PlatformError e) {
+				if (SystemError.kindFromErrno(e.code) != SystemErrorKind.Interrupted) {
+					throw SystemError.fromPlatformError(e);
+				}
+			}
+		}
+		return 0;
+	}
+
+	/// After a failed system call: waits until it is worth trying again. Throws `e` if it never is, and a time-out once the deadline has passed.
+	private void waitToRetry(PlatformError e, i16 events, i64? deadlineNs, string operation, string target = "") {
+		SystemErrorKind kind = SystemError.kindFromErrno(e.code);
+		if (kind == SystemErrorKind.Interrupted) {
+			return;
+		}
+		if (kind != SystemErrorKind.WouldBlock) {
+			throw SystemError.fromPlatformError(e, target);
+		}
+		if (self.waitFor(events, deadlineNs) == 0) {
+			throw SocketDeadline.timeOut(operation, target);
+		}
+	}
+
+	/// Starts to connect to `addr`, without waiting for that. `isConnected` says how it went.
+	static PlatformRawSocket startConnect(SocketAddr addr) {
+		PlatformRawSocket? holder = PlatformRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
+		try {
+			if (holder == null) {
+				throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "socket open failed");
+			}
+			posixConfigureSocketNoSigpipe(holder.rawFd());
+			try {
+				connect(holder.rawFd(), encodePosixSockAddr(addr), posixSockAddrLength(addr));
+			} catch (PlatformError e) {
+				if (e.code != i32(EINPROGRESS()) && e.code != i32(EALREADY()) && e.code != i32(EINTR()) && e.code != i32(EAGAIN()) && e.code != i32(EWOULDBLOCK()) && e.code != i32(EISCONN())) {
+					throw e;
+				}
+			}
+			PlatformRawSocket sock = holder;
+			holder = null;
+			return sock;
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, addr.toString());
+		} finally {
+			holder?.close();
+		}
+	}
+
+	/// Whether the connection to `addr` that `startConnect` began is there by now. Throws if it has failed.
+	bool isConnected(SocketAddr addr) {
+		i16 rev = self.waitFor(i16(POLLOUT()), SocketDeadline.after(0));
+		if (rev == 0) {
+			return false;
+		}
+		if ((rev & i16(POLLNVAL())) != 0) {
+			throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "poll says POLLNVAL: the socket isn't open");
+		}
+		i32 soErr = self.readSocketError();
+		if (soErr != 0) {
+			throw SystemError.fromPlatformError(PlatformError("connect", soErr), addr.toString());
+		}
+		if ((rev & (i16(POLLERR()) | i16(POLLHUP()))) != 0) {
+			self.peerAddr();
+		}
+		return true;
+	}
+
+	/// Binds and listens on IPv4 or IPv6 `addr`.
+	static PlatformRawSocket bindTcpListener(SocketAddr addr, i32 backlog) {
+		PlatformRawSocket? holder = PlatformRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
+		try {
+			if (holder == null) {
+				throw SystemError(SystemErrorKind.Other, 0, "bind", addr.toString(), "socket open failed");
+			}
+			posixConfigureSocketNoSigpipe(holder.rawFd());
+			holder.setReuseAddr(true);
+			bind(holder.rawFd(), encodePosixSockAddr(addr), posixSockAddrLength(addr));
+			listen(holder.rawFd(), backlog);
+			PlatformRawSocket sock = holder;
+			holder = null;
+			return sock;
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, addr.toString());
+		} finally {
+			holder?.close();
+		}
+	}
+
+	/// Binds a connectionless UDP socket to IPv4 or IPv6 `addr`.
+	static PlatformRawSocket bindUdp(SocketAddr addr) {
+		PlatformRawSocket? holder = PlatformRawSocket.openRaw(addr, i32(SOCK_DGRAM()), i32(IPPROTO_UDP()));
+		try {
+			if (holder == null) {
+				throw SystemError(SystemErrorKind.Other, 0, "bind", addr.toString(), "socket open failed");
+			}
+			bind(holder.rawFd(), encodePosixSockAddr(addr), posixSockAddrLength(addr));
+			PlatformRawSocket sock = holder;
+			holder = null;
+			return sock;
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, addr.toString());
+		} finally {
+			holder?.close();
+		}
+	}
+
+	/// Whether `accept` failed for the connection it took, and not for the listener. Linux reports a pending network error of the new
+	/// connection this way, and every system says so if the client gave up first.
+	private static bool lostBeforeAccept(i32 code) {
+		return code == i32(ECONNABORTED()) || code == i32(EPROTO()) || code == i32(ENETDOWN()) || code == i32(ENETUNREACH()) || code == i32(EHOSTUNREACH());
+	}
+
+	/// Accepts the next incoming TCP connection. A client that gives up before then is passed over.
+	PlatformRawSocket accept() {
+		while (true) {
+			i32 clientFd = -1;
+			try {
+				clientFd = accept(self.rawFd(), null, null);
+			} catch (PlatformError e) {
+				if (!PlatformRawSocket.lostBeforeAccept(e.code)) {
+					self.waitToRetry(e, i16(POLLIN()), null, "TcpListener.accept");
+				}
+				continue;
+			}
+			PlatformRawSocket? holder = PlatformRawSocket.adopt(clientFd);
+			try {
+				if (holder == null) {
+					throw SystemError(SystemErrorKind.Other, 0, "accept", "", "socket adopt failed");
+				}
+				posixConfigureSocketNoSigpipe(holder.rawFd(), true);
+				PlatformRawSocket clientSock = holder;
+				holder = null;
+				return clientSock;
+			} catch (PlatformError e) {
+				throw SystemError.fromPlatformError(e);
+			} finally {
+				holder?.close();
+			}
+		}
+		throw SystemError(SystemErrorKind.Other, 0, "accept", "", "unreachable");
+	}
+
+	/// Reads up to `buffer.length` bytes, waiting for the first until `deadlineNs`.
+	i64 read(MemoryRange<u8> buffer, i64? deadlineNs) {
+		if (buffer.length == 0) {
+			return 0;
+		}
+		if (self.drained && self.waitFor(i16(POLLIN()), deadlineNs) == 0) {
+			throw SocketDeadline.timeOut("TcpStream.read");
+		}
+		while (true) {
+			try {
+				i64 got = recv(self.rawFd(), buffer, 0);
+				self.drained = got < buffer.length;
+				return got;
+			} catch (PlatformError e) {
+				self.waitToRetry(e, i16(POLLIN()), deadlineNs, "TcpStream.read");
+			}
+		}
+		return 0;
+	}
+
+	/// Writes as much of `data` as there is room for, waiting for room until `deadlineNs`, without raising `SIGPIPE`.
+	i64 write(MemoryRange<u8> data, i64? deadlineNs) {
+		if (data.length == 0) {
+			return 0;
+		}
+		if (self.full && self.waitFor(i16(POLLOUT()), deadlineNs) == 0) {
+			throw SocketDeadline.timeOut("TcpStream.write");
+		}
+		while (true) {
+			try {
+				i64 wrote = posixWriteSocketNoSigpipe(self.rawFd(), data);
+				self.full = wrote < data.length;
+				return wrote;
+			} catch (PlatformError e) {
+				self.waitToRetry(e, i16(POLLOUT()), deadlineNs, "TcpStream.write");
+			}
+		}
+		return 0;
+	}
+
+	/// Waits until there is room to write or something to read, and returns whether it is the latter: data, the end or an error.
+	bool waitReadableOrWritable(i64? deadlineNs) {
+		i16 rev = self.waitFor(i16(POLLIN()) | i16(POLLOUT()), deadlineNs);
+		if (rev == 0) {
+			throw SocketDeadline.timeOut("TcpStream.write");
+		}
+		self.full = false;
+		return (rev & ~i16(POLLOUT())) != 0;
+	}
+
+	/// Sends a single UDP datagram to `dest`.
+	i64 sendTo(MemoryRange<u8> data, SocketAddr dest) {
+		SockAddrInet raw = encodePosixSockAddr(dest);
+		while (true) {
+			try {
+				return sendto(self.rawFd(), data, 0, raw, posixSockAddrLength(dest));
+			} catch (PlatformError e) {
+				self.waitToRetry(e, i16(POLLOUT()), null, "UdpSocket.sendTo", dest.toString());
+			}
+		}
+		return 0;
+	}
+
+	/// Receives one UDP datagram into `buffer`: its length, or that of `buffer` if the datagram is longer, and its sender.
+	(i64, SocketAddr) recvFrom(MemoryRange<u8> buffer) {
+		while (true) {
+			try {
+				SockAddrInet raw = SockAddrInet();
+				var (length, rawLength) = recvfrom(self.rawFd(), buffer, 0, raw, u32(SockAddrInet.byteSize()));
+				return (length, decodePosixSockAddr(raw, rawLength));
+			} catch (PlatformError e) {
+				self.waitToRetry(e, i16(POLLIN()), null, "UdpSocket.recvFrom");
+			}
+		}
+		throw SystemError(SystemErrorKind.Other, 0, "recvfrom", "", "unreachable");
+	}
+
+	/// Shuts down reading, writing, or both halves of the socket.
+	void shutdown(ShutdownMode mode) {
+		i32 how = i32(SHUT_RDWR());
+		switch (mode) {
+			case ShutdownMode.Read:
+				how = i32(SHUT_RD());
+			case ShutdownMode.Write:
+				how = i32(SHUT_WR());
+			case ShutdownMode.Both:
+				how = i32(SHUT_RDWR());
+		}
+		try {
+			shutdown(self.rawFd(), how);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	/// Queries the local bound endpoint via `getsockname`.
+	SocketAddr localAddr() {
+		SockAddrInet raw = SockAddrInet();
+		try {
+			return decodePosixSockAddr(raw, getsockname(self.rawFd(), raw, u32(SockAddrInet.byteSize())));
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	/// Queries the remote connected peer endpoint via `getpeername`.
+	SocketAddr peerAddr() {
+		SockAddrInet raw = SockAddrInet();
+		try {
+			return decodePosixSockAddr(raw, getpeername(self.rawFd(), raw, u32(SockAddrInet.byteSize())));
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	/// Polls for readability up to `timeoutMs` milliseconds.
+	bool pollReadable(i32 timeoutMs) {
+		return self.waitFor(i16(POLLIN()), SocketDeadline.after(timeoutMs)) != 0;
+	}
+
+	/// Whether this socket has been closed.
+	@inline @realtime bool isClosed { get => self.fd.isClosed; }
+
+	/// Closes the socket descriptor. Safe to call more than once.
+	@closes @noThrow void close() {
+		self.fd.close();
+	}
+}
+
+/// Waits for several connections at once.
+class PlatformConnectPoll {
+	private NetPollFdArray all;
+	private i64 count = 0;
+
+	/// For `most` connections at most.
+	PlatformConnectPoll(i64 most) {
+		self.all = NetPollFdArray(most);
+	}
+
+	void clear() {
+		self.count = 0;
+	}
+
+	void add(PlatformRawSocket sock) {
+		NetPollFd next = self.all.at(self.count);
+		next.setFd(sock.rawFd());
+		next.setEvents(i16(POLLOUT()));
+		self.count += 1;
+	}
+
+	/// Waits until one of them is there or has failed, or until `deadlineNs`. It may return early, so the caller looks at each.
+	void wait(i64? deadlineNs) {
+		try {
+			poll(self.all, u32(self.count), SocketDeadline.pollMs(deadlineNs));
+		} catch (PlatformError e) {
+			if (SystemError.kindFromErrno(e.code) != SystemErrorKind.Interrupted) {
+				throw SystemError.fromPlatformError(e);
+			}
+		}
+	}
+}

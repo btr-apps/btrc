@@ -1,0 +1,25 @@
+//! Windows current executable path lookup via `GetModuleFileNameW(NULL, ...)`.
+
+import Library.Interop.Windows.WideString;
+import Library.System.Error;
+import Library.System.RawWinFs;
+
+const i64 WIN_EXEC_PATH_INITIAL_CAP = 512;
+const i64 WIN_EXEC_PATH_MAX_CAP = 32768;
+
+/// Returns the current executable path on Windows via `GetModuleFileNameW`.
+string currentExecutablePath() {
+	i64 cap = WIN_EXEC_PATH_INITIAL_CAP;
+	while (cap <= WIN_EXEC_PATH_MAX_CAP) {
+		MemoryRange<u16> buf = MemoryRange.allocate<u16>(cap);
+		u32 written = GetModuleFileNameW(null, buf);
+		if (written == 0) {
+			throw SystemError(SystemErrorKind.NotFound, 0, "Process.executablePath", "", "GetModuleFileNameW returned empty path");
+		}
+		if (i64(written) < cap) {
+			return wideToUtf8(buf.slice(0, i64(written)));
+		}
+		cap *= 2;
+	}
+	throw SystemError(SystemErrorKind.InvalidPath, 0, "Process.executablePath", "", "executable path exceeds maximum supported length");
+}

@@ -11,7 +11,6 @@ from . import fields
 from .lexer import number
 from .loader import ACCESS, TYPE, TYPE_NAME, VALUE, Language
 from .parser import LEAF, MANY, MEMBER, NODE
-from .reader import LanguageError
 from .type_names import children, collect_effects, constant, nodes, written
 
 
@@ -112,6 +111,9 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
     eff_label = (next((collect_effects(language, c, found.setdefault("effects", []), found.setdefault("forbids", []))
                        for p, c in parameters[:-1] if p.kind in language.effect_kinds and c[0] == NODE), "")
                  if is_effect_wrap else "")
+    if is_effect_wrap:
+        found.setdefault("promises", []).extend(language.grammar.patterns[c[1]][0].name for p, c in parameters[:-1]
+                                                if p.kind in language.effect_kinds and c[0] == NODE)
     for key, vals in (("effects", feature.effects), ("forbids", feature.forbids)):
         if vals and not is_effect_wrap:
             found.setdefault(key, []).extend(v for v in vals if v not in found.get(key, ()))
@@ -332,6 +334,8 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
     if node[1] in language.pattern_named:
         found.setdefault("Arguments", set()).add("1")
     first = language.grammar.patterns[node[1]][0]
+    if node[1] in language.grammar.word_calls:
+        found.setdefault("Function", set()).add(language.grammar.word_calls[node[1]])
     if first.forbids or any(p.has("forbids") for p in first.parameters):
         found.setdefault("Forbids", set()).add("1")
     skip_read = (first is language.reads and len(node[4]) == 1 and node[4][0][0] == LEAF
@@ -347,7 +351,7 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
     pushed = (first.scoped or first.loops or "Function" in first.declares
               or first.callable in ("expression", "statements"))
     if pushed:
-        scopes.append(set())
+        scopes.append({each.name for each in first.parameters if each.has("self")})
     pending_vars: list[str] = []
     for index, child in zip(first.order, node[4]):
         param = first.parameters[index]
@@ -364,6 +368,9 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
         if pending_vars and param.takes == "code":
             scopes[-1].update(pending_vars)
             pending_vars.clear()
+        if param.has("lvalue") and child[0] == NODE:
+            found.setdefault("Assigned", set()).update(child[4][at][2] for at, kind, _ in language.mentioned[child[1]]
+                                                       if kind == "Member" and child[4][at][0] == LEAF)
         inner_scope = param.has("scope") or param.has("body")
         if inner_scope:
             scopes.append(set())

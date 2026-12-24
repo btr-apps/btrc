@@ -1,0 +1,31 @@
+//! What starting a child takes on Android.
+
+import Library.System.OpenDescriptors;
+import Library.System.ProcessRun;
+import Library.System.RawPosix;
+import Library.System.RawSpawn;
+
+/// None: Android has no flag that keeps the other descriptors from the child.
+@inline i16 spawnFlags() {
+	return 0;
+}
+
+/// Nothing to do: the child gets what isn't marked.
+@inline void shareDescriptor(SpawnFileActions actions, i32 fd) {}
+
+/// Android has a call for it only since version 14, and this package runs from version 9.
+void startInFolder(SpawnFileActions actions, string cwd) {
+	throw noChildFolder(i32(EOPNOTSUPP()), cwd);
+}
+
+/// Closes every other descriptor in the child.
+void closeOthers(SpawnFileActions actions) {
+	for fd in inheritedDescriptors() {
+		posix_spawn_file_actions_addclose(actions, fd);
+	}
+}
+
+/// None: Android's `faccessat` takes no flag, and an app acts as the user that started it.
+@inline i32 accessFlag() {
+	return 0;
+}

@@ -111,6 +111,12 @@ public class IndexError extends Error {
 	}
 }
 
+/// Throws an `IndexError` and gives nothing. An inline read or write returns this where its index is outside: its callers
+/// get only the comparison and the access from it, and nothing has to be read again after a call that can't come back.
+@send T throwOutside<T>(i64 index, i64 length) {
+	throw IndexError(index, length);
+}
+
 /// Thrown when heap allocation fails or requested size overflows.
 public class OutOfMemory extends Error {
 	public i64 requested;
@@ -119,6 +125,27 @@ public class OutOfMemory extends Error {
 		super("out of memory");
 		self.requested = requested;
 	}
+}
+
+/// Thrown when the `count` elements that start at `index` aren't all inside the length. Its message has both numbers,
+/// because either of them can be the wrong one.
+public class RangeError extends IndexError {
+	public i64 count;
+
+	public RangeError(i64 index, i64 count, i64 length) {
+		super(index, length);
+		self.count = count;
+	}
+
+	public override string message() {
+		return f"start {self.index} with count {self.count} is out of range for length {self.length}";
+	}
+}
+
+/// Throws a `RangeError` and gives nothing. A function returns this where the range it was asked for is outside, so that
+/// the code that makes the error is in one place.
+@send T throwOutsideRange<T>(i64 start, i64 count, i64 length) {
+	throw RangeError(start, count, length);
 }
 
 /// Thrown when a foreign OS or SDK call fails, carrying the operation name and status code.
@@ -170,6 +197,21 @@ public class StateError extends Error {
 public class FormatError extends Error {
 	public FormatError(string text = "invalid format") {
 		super(text);
+	}
+}
+
+/// Thrown when bytes that should become text are no UTF-8.
+public class EncodingError extends FormatError {
+	/// The byte where the first part starts that is no character.
+	public i64 index;
+
+	public EncodingError(i64 index) {
+		super("the bytes are no UTF-8");
+		self.index = index;
+	}
+
+	public override string message() {
+		return f"the bytes are no UTF-8 from byte {self.index} on";
 	}
 }
 

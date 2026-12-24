@@ -147,6 +147,12 @@ class Programs(Case):
         for name in ("int__1", "printf__1", "EOF__1", "puts__1"):
             self.assertIn(f"int32_t {name} = ", workspace.c("Hello.Program"))
 
+    def test_a_name_from_a_function_that_the_target_supplies_is_reserved_before_anything_calls_it(self):
+        """So the name of a variable doesn't depend on which of these functions a build has met before."""
+        workspace = self.prints(["3"], "i32 fwrite = 1;", "i32 slot = 2;", "Console.print(fwrite + slot);")
+        for name in ("fwrite__1", "slot__1"):
+            self.assertIn(f"int32_t {name} = ", workspace.c("Hello.Program"))
+
     def test_a_function_can_return_from_every_branch_or_from_a_block(self):
         self.prints(["1"], "Console.print(f(true));",
                     before="i32 f(bool b) {\n\tif (b) {\n\t\treturn 1;\n\t} else {\n\t\treturn 2;\n\t}\n}\n\n")

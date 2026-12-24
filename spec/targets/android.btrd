@@ -3,8 +3,63 @@
 
 @extends(c)
 @flags("-llog", "-ldl", stage = link)
+@flags("-Wl,--gc-sections", stage = link, profile = release)
+@predefined("_LP64", "__AARCH64EL__", "__AARCH64_CMODEL_SMALL__", "__ANDROID_API__=__ANDROID_MIN_SDK_VERSION__",
+	"__ANDROID_MIN_SDK_VERSION__=28", "__ANDROID__", "__ARM_64BIT_STATE", "__ARM_ACLE=202420",
+	"__ARM_ACLE_VERSION(year,quarter,patch)=(100 * (year) + 10 * (quarter) + (patch))", "__ARM_ALIGN_MAX_STACK_PWR=4",
+	"__ARM_ARCH=8", "__ARM_ARCH_ISA_A64", "__ARM_ARCH_PROFILE='A'", "__ARM_FEATURE_CLZ",
+	"__ARM_FEATURE_DIRECTED_ROUNDING", "__ARM_FEATURE_DIV", "__ARM_FEATURE_FMA", "__ARM_FEATURE_IDIV",
+	"__ARM_FEATURE_LDREX=0xF", "__ARM_FEATURE_NUMERIC_MAXMIN", "__ARM_FEATURE_UNALIGNED", "__ARM_FP16_ARGS",
+	"__ARM_FP16_FORMAT_IEEE", "__ARM_FP=0xE", "__ARM_NEON", "__ARM_NEON_FP=0xE", "__ARM_NEON_SVE_BRIDGE",
+	"__ARM_PCS_AAPCS64", "__ARM_SIZEOF_MINIMAL_ENUM=4", "__ARM_SIZEOF_WCHAR_T=4", "__ARM_STATE_ZA", "__ARM_STATE_ZT0",
+	"__BIGGEST_ALIGNMENT__=16", "__BITINT_MAXWIDTH__=128", "__CHAR_UNSIGNED__", "__ELF__", "__FLT16_DECIMAL_DIG__=5",
+	"__FLT16_DENORM_MIN__=5.9604644775390625e-8F16", "__FLT16_DIG__=3", "__FLT16_EPSILON__=9.765625e-4F16",
+	"__FLT16_HAS_DENORM__", "__FLT16_HAS_INFINITY__", "__FLT16_HAS_QUIET_NAN__", "__FLT16_MANT_DIG__=11",
+	"__FLT16_MAX_10_EXP__=4", "__FLT16_MAX_EXP__=16", "__FLT16_MAX__=6.5504e+4F16", "__FLT16_MIN_10_EXP__=(-4)",
+	"__FLT16_MIN_EXP__=(-13)", "__FLT16_MIN__=6.103515625e-5F16", "__FLT16_NORM_MAX__=6.5504e+4F16", "__FP_FAST_FMA",
+	"__FP_FAST_FMAF", "__FUNCTION_MULTI_VERSIONING_SUPPORT_LEVEL=202430", "__GCC_ASM_FLAG_OUTPUTS__",
+	"__GCC_DESTRUCTIVE_SIZE=256", "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16", "__HAVE_FUNCTION_MULTI_VERSIONING",
+	"__INT64_C(c)=c##L", "__INT64_C_SUFFIX__=L", "__INT64_FMTd__=\"ld\"", "__INT64_FMTi__=\"li\"",
+	"__INT64_MAX__=9223372036854775807L", "__INT64_TYPE__=long int", "__INTMAX_C(c)=c##L", "__INTMAX_C_SUFFIX__=L",
+	"__INTMAX_FMTd__=\"ld\"", "__INTMAX_FMTi__=\"li\"", "__INTMAX_MAX__=9223372036854775807L",
+	"__INTMAX_TYPE__=long int", "__INTPTR_FMTd__=\"ld\"", "__INTPTR_FMTi__=\"li\"",
+	"__INTPTR_MAX__=9223372036854775807L", "__INTPTR_TYPE__=long int", "__INTPTR_WIDTH__=64",
+	"__INT_FAST64_FMTd__=\"ld\"", "__INT_FAST64_FMTi__=\"li\"", "__INT_FAST64_MAX__=9223372036854775807L",
+	"__INT_FAST64_TYPE__=long int", "__INT_LEAST64_FMTd__=\"ld\"", "__INT_LEAST64_FMTi__=\"li\"",
+	"__INT_LEAST64_MAX__=9223372036854775807L", "__INT_LEAST64_TYPE__=long int", "__LDBL_DECIMAL_DIG__=36",
+	"__LDBL_DENORM_MIN__=6.47517511943802511092443895822764655e-4966L", "__LDBL_DIG__=33",
+	"__LDBL_EPSILON__=1.92592994438723585305597794258492732e-34L", "__LDBL_MANT_DIG__=113", "__LDBL_MAX_10_EXP__=4932",
+	"__LDBL_MAX_EXP__=16384", "__LDBL_MAX__=1.18973149535723176508575932662800702e+4932L",
+	"__LDBL_MIN_10_EXP__=(-4931)", "__LDBL_MIN_EXP__=(-16381)",
+	"__LDBL_MIN__=3.36210314311209350626267781732175260e-4932L",
+	"__LDBL_NORM_MAX__=1.18973149535723176508575932662800702e+4932L", "__LONG_MAX__=9223372036854775807L",
+	"__LONG_WIDTH__=64", "__LP64__", "__OBJC_BOOL_IS_BOOL=0", "__POINTER_WIDTH__=64", "__PTRDIFF_FMTd__=\"ld\"",
+	"__PTRDIFF_FMTi__=\"li\"", "__PTRDIFF_MAX__=9223372036854775807L", "__PTRDIFF_TYPE__=long int",
+	"__PTRDIFF_WIDTH__=64", "__SIG_ATOMIC_MAX__=2147483647", "__SIZEOF_LONG_DOUBLE__=16", "__SIZEOF_LONG__=8",
+	"__SIZEOF_POINTER__=8", "__SIZEOF_PTRDIFF_T__=8", "__SIZEOF_SIZE_T__=8", "__SIZEOF_WCHAR_T__=4",
+	"__SIZEOF_WINT_T__=4", "__SIZE_FMTX__=\"lX\"", "__SIZE_FMTo__=\"lo\"", "__SIZE_FMTu__=\"lu\"",
+	"__SIZE_FMTx__=\"lx\"", "__SIZE_MAX__=18446744073709551615UL", "__SIZE_TYPE__=long unsigned int",
+	"__SIZE_WIDTH__=64", "__UINT64_C(c)=c##UL", "__UINT64_C_SUFFIX__=UL", "__UINT64_FMTX__=\"lX\"",
+	"__UINT64_FMTo__=\"lo\"", "__UINT64_FMTu__=\"lu\"", "__UINT64_FMTx__=\"lx\"",
+	"__UINT64_MAX__=18446744073709551615UL", "__UINT64_TYPE__=long unsigned int", "__UINTMAX_C(c)=c##UL",
+	"__UINTMAX_C_SUFFIX__=UL", "__UINTMAX_FMTX__=\"lX\"", "__UINTMAX_FMTo__=\"lo\"", "__UINTMAX_FMTu__=\"lu\"",
+	"__UINTMAX_FMTx__=\"lx\"", "__UINTMAX_MAX__=18446744073709551615UL", "__UINTMAX_TYPE__=long unsigned int",
+	"__UINTPTR_FMTX__=\"lX\"", "__UINTPTR_FMTo__=\"lo\"", "__UINTPTR_FMTu__=\"lu\"", "__UINTPTR_FMTx__=\"lx\"",
+	"__UINTPTR_MAX__=18446744073709551615UL", "__UINTPTR_TYPE__=long unsigned int", "__UINTPTR_WIDTH__=64",
+	"__UINT_FAST64_FMTX__=\"lX\"", "__UINT_FAST64_FMTo__=\"lo\"", "__UINT_FAST64_FMTu__=\"lu\"",
+	"__UINT_FAST64_FMTx__=\"lx\"", "__UINT_FAST64_MAX__=18446744073709551615UL",
+	"__UINT_FAST64_TYPE__=long unsigned int", "__UINT_LEAST64_FMTX__=\"lX\"", "__UINT_LEAST64_FMTo__=\"lo\"",
+	"__UINT_LEAST64_FMTu__=\"lu\"", "__UINT_LEAST64_FMTx__=\"lx\"", "__UINT_LEAST64_MAX__=18446744073709551615UL",
+	"__UINT_LEAST64_TYPE__=long unsigned int", "__USER_LABEL_PREFIX__=", "__WCHAR_MAX__=4294967295U",
+	"__WCHAR_TYPE__=unsigned int", "__WCHAR_UNSIGNED__", "__WCHAR_WIDTH__=32", "__WINT_MAX__=4294967295U",
+	"__WINT_TYPE__=unsigned int", "__WINT_UNSIGNED__", "__WINT_WIDTH__=32", "__aarch64__",
+	"__clang_wide_literal_encoding__=\"UTF-32\"", "__linux", "__linux__", "__unix", "__unix__")
 @probe("#if !defined(__ANDROID__)\n#error not Android\n#endif\nint main(void) {\n\treturn 0;\n}\n")
 target android;
+
+// What the devices of this system read: a `@gpu` function that the program calls is compiled for it too.
+@emit("static const _Alignas(16) unsigned char spirv__[] = {{ {compiled.spirv:, } }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"spirv\", spirv__, sizeof spirv__ }}, {{ NULL, NULL, 0U }} }};")
+helper gpuShaders;
 
 @emit("\n#if defined(__ANDROID__)\nstatic _Atomic(JavaVM *) btrc__jni_vm__ = NULL;\nstatic pthread_key_t btrc__jni_key__;\nstatic pthread_once_t btrc__jni_once__ = PTHREAD_ONCE_INIT;\nstatic int btrc__jni_key_ok__ = 0;\nstatic void btrc__jni_detach__(void *val__) {{\n\tJavaVM *cur__ = atomic_load_explicit(&btrc__jni_vm__, memory_order_acquire);\n\tif (cur__ != NULL && cur__ == (JavaVM *)val__) {{\n\t\t(*cur__)->DetachCurrentThread(cur__);\n\t}}\n}}\nstatic void btrc__jni_key_init__(void) {{\n\tbtrc__jni_key_ok__ = (pthread_key_create(&btrc__jni_key__, btrc__jni_detach__) == 0) ? 1 : 0;\n}}\nJNIEnv *btrc__jni_env_impl__(void) {{\n\tJavaVM *vm__ = atomic_load_explicit(&btrc__jni_vm__, memory_order_acquire);\n\tif (vm__ == NULL) {{\n\t\treturn NULL;\n\t}}\n\tJNIEnv *env__ = NULL;\n\tjint rc__ = (*vm__)->GetEnv(vm__, (void **)&env__, JNI_VERSION_1_6);\n\tif (rc__ == JNI_EDETACHED) {{\n\t\t(void)pthread_once(&btrc__jni_once__, btrc__jni_key_init__);\n\t\tif ((*vm__)->AttachCurrentThread(vm__, &env__, NULL) == JNI_OK) {{\n\t\t\tif (btrc__jni_key_ok__ != 0) {{\n\t\t\t\t(void)pthread_setspecific(btrc__jni_key__, (void *)vm__);\n\t\t\t}}\n\t\t}} else {{\n\t\t\tenv__ = NULL;\n\t\t}}\n\t}} else if (rc__ != JNI_OK) {{\n\t\tenv__ = NULL;\n\t}}\n\treturn env__;\n}}\nJNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm__, void *reserved__) {{\n\t(void)reserved__;\n\tatomic_store_explicit(&btrc__jni_vm__, vm__, memory_order_release);\n\treturn JNI_VERSION_1_6;\n}}\nJNIEXPORT void JNICALL JNI_OnUnload(JavaVM *vm__, void *reserved__) {{\n\t(void)vm__;\n\t(void)reserved__;\n\tatomic_store_explicit(&btrc__jni_vm__, NULL, memory_order_release);\n}}\n#endif",
 	types = "#if defined(__ANDROID__)\n#include <jni.h>\n#endif",

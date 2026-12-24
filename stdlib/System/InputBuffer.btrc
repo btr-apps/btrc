@@ -1,0 +1,37 @@
+//! Memory for bytes that are read up to their end.
+
+/// Every read goes straight into one range of memory. It doubles when it's full, so what tells its size beforehand is never copied.
+class InputBuffer {
+	private MemoryRange<u8> memory;
+	i64 length = 0;
+
+	InputBuffer(i64 expected) {
+		self.memory = MemoryRange.allocate<u8>(expected);
+	}
+
+	/// Where the next read goes: `atLeast` bytes or more.
+	MemoryRange<u8> room(i64 atLeast = 1) {
+		if (self.memory.length - self.length < atLeast) {
+			MemoryRange<u8> larger = MemoryRange.allocate<u8>(Math.satAdd(Math.satMul(self.memory.length, 2), atLeast));
+			larger.copyFrom(self.bytes());
+			self.memory = larger;
+		}
+		return self.memory.sliceFrom(self.length);
+	}
+
+	/// Keeps the first `count` bytes that the last read put into `room`.
+	void add(i64 count) {
+		self.length += count;
+	}
+
+	/// What was kept. It's a copy only if most of the memory was never used.
+	MemoryRange<u8> bytes() {
+		MemoryRange<u8> kept = self.memory.sliceTo(self.length);
+		if (self.length >= self.memory.length / 2) {
+			return kept;
+		}
+		MemoryRange<u8> exact = MemoryRange.allocate<u8>(self.length);
+		exact.copyFrom(kept);
+		return exact;
+	}
+}

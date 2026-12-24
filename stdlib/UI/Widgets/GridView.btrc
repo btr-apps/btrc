@@ -16,7 +16,7 @@ const u32 GRID_TILE_TEMPLATE_ID = 2;
 /// Virtualized multi-column tile grid with recycled `Surface` + `Image` + `Label` tile templates
 /// and optional physical-pixel `LodRefinery<T>` integration.
 public class GridView<T> implements IUiWidget, IVirtualView {
-	u64 rootH;
+	u64 rootH = 0;
 	ElementPool slotPool;
 	Viewport viewport;
 	string prefix;
@@ -43,25 +43,16 @@ public class GridView<T> implements IUiWidget, IVirtualView {
 		self.lodRefinery = null;
 		self.formatCaption = captionFormatter || ((i64 idx) => f"#{idx}");
 
-		u64 vpNode = host.createNode(ControlKind.Viewport, scopedTag(tagPrefix, "root"));
-		self.rootH = vpNode;
-		host.tree.setViewportMode(vpNode, ViewportMode.ScrollY);
-		host.tree.setFlexGrow(vpNode, 1.0);
-		if (parentHandle != null) {
-			host.appendChild(parentHandle, vpNode);
-		}
-
 		ElementPool pool = ElementPool();
 		self.slotPool = pool;
-		string pfx = tagPrefix;
 		f64 cw = cellWidth;
 		f64 ch = cellHeight;
-		pool.registerTemplate(GRID_TILE_TEMPLATE_ID, (ControlHost h, u64 container, i64 slotIdx) => {
-			u64 card = h.createNode(ControlKind.Surface, scopedTag(pfx, f"tile_{slotIdx}"));
-			u64 img = h.createNode(ControlKind.Image, scopedTag(pfx, f"tile_{slotIdx}_img"));
-			u64 cap = h.createNode(ControlKind.Label, scopedTag(pfx, f"tile_{slotIdx}_cap"));
+		pool.registerTemplate(GRID_TILE_TEMPLATE_ID, ControlKind.Surface, scopedTag(tagPrefix, "tile"), (ControlHost h, PoolSlot slot) => {
+			u64 card = slot.rootHandle;
+			u64 img = slot.addPart(h, ControlKind.Image, "img");
+			u64 cap = slot.addPart(h, ControlKind.Label, "cap");
 			h.tree.setPreferredSize(card, cw, ch);
-			h.tree.setCornerRadius(card, f64(radiusPx(RadiusToken.Md)));
+			h.tree.setCornerRadius(card, f64(radiusPx(Corner.Medium)));
 			Vector<GridTrack> cTracks = Vector<GridTrack>(1);
 			cTracks.push(GridTrack.fr(1.0));
 			Vector<GridTrack> rTracks = Vector<GridTrack>(2);
@@ -71,14 +62,7 @@ public class GridView<T> implements IUiWidget, IVirtualView {
 			h.tree.setGridTrackRows(card, rTracks, 4.0);
 			h.tree.setGridPlacement(img, 0, 0, 1, 1);
 			h.tree.setGridPlacement(cap, 0, 1, 1, 1);
-			h.tree.setFontSize(cap, f64(typeScaleSize(TypeScale.Caption)));
-			h.appendChild(card, img);
-			h.appendChild(card, cap);
-			h.appendChild(container, card);
-			Vector<u64> parts = Vector<u64>(2);
-			parts.push(img);
-			parts.push(cap);
-			return PoolSlot(GRID_TILE_TEMPLATE_ID, slotIdx, card, parts);
+			h.tree.setFontSize(cap, f64(typeScaleSize(Font.Caption)));
 		}, (ControlHost h, PoolSlot slot) => {
 			u64 img = slot.partHandle(0);
 			if (h.tree.isValid(img)) {
@@ -90,7 +74,11 @@ public class GridView<T> implements IUiWidget, IVirtualView {
 			}
 		});
 		self.viewport = Viewport(ViewportMode.ScrollY, VirtualIndex.uniform(0, cellHeight + gapPx), pool, GRID_TILE_TEMPLATE_ID, 640.0, 480.0, overscanRows, host.backingScale, columns, gapPx);
-		followScroll(host, vpNode, self);
+		self.rootH = host.createChild(parentHandle, ControlKind.Viewport, scopedTag(tagPrefix, "root"), (node) => {
+			host.tree.setViewportMode(node, ViewportMode.ScrollY);
+			host.tree.setFlexGrow(node, 1.0);
+			followScroll(host, node, self);
+		});
 	}
 
 	@inline @realtime public u64 rootHandle { get => self.rootH; }
@@ -131,9 +119,8 @@ public class GridView<T> implements IUiWidget, IVirtualView {
 		if (count < 0) {
 			throw InvalidArgumentError("GridView itemCount must be non-negative");
 		}
+		self.viewport.setItemCount(self.viewport.itemChange, count, self.cellH + self.cellGap);
 		self.itemTotal = count;
-		i64 rows = (count + self.colCount - 1) / self.colCount;
-		self.viewport.index = VirtualIndex.uniform(rows, self.cellH + self.cellGap);
 		self.syncVisible(host, viewportW, viewportH);
 	}
 
@@ -164,10 +151,11 @@ public class GridView<T> implements IUiWidget, IVirtualView {
 
 	/// Shows item `item` in a tile.
 	public void bindCell(ControlHost host, PoolSlot slot, i64 item, Rect _at) {
+		string text = self.formatCaption(item);
 		u64 image = slot.partHandle(0);
 		u64 caption = slot.partHandle(1);
 		if (host.tree.isValid(caption)) {
-			host.tree.setText(caption, self.formatCaption(item));
+			host.tree.setText(caption, text);
 		}
 		Function<void(ControlHost, u64, u64, i64)>? binder = self.tileBinder;
 		if (binder != null) {

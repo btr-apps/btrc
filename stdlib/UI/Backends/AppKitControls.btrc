@@ -5,6 +5,7 @@ import Library.Core.Text.UTF8;
 import Library.System.Env;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
+import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
 import Library.UI.PixelSurface;
 import Library.UI.RawAppKit;
@@ -247,6 +248,12 @@ NSView? rgbaFrameToNsImage(RgbaFrame frame) {
 	if (rep == null) {
 		return null;
 	}
+	f64 scale = frame.backingScale > 0.0 ? frame.backingScale : 1.0;
+	f64 lw = f64(frame.width) / scale;
+	f64 lh = f64(frame.height) / scale;
+	if (!Math.isFinite(lw) || !Math.isFinite(lh)) {
+		return null;
+	}
 	ObjcClass? imgCls = objc_lookUpClass("NSImage");
 	if (imgCls == null) {
 		return null;
@@ -255,18 +262,11 @@ NSView? rgbaFrameToNsImage(RgbaFrame frame) {
 	if (imgRaw == null) {
 		return null;
 	}
-	NSView? img = NSImage_init(imgRaw);
+	NSView? img = NSImage_initWithSize(imgRaw, CgSize(lw, lh));
 	if (img == null) {
 		return null;
 	}
 	NSImage_addRepresentation(img, rep);
-	f64 scale = frame.backingScale > 0.0 ? frame.backingScale : 1.0;
-	f64 lw = f64(frame.width) / scale;
-	f64 lh = f64(frame.height) / scale;
-	if (!Math.isFinite(lw) || !Math.isFinite(lh)) {
-		return null;
-	}
-	NSImage_setSize(img, CgSize(lw, lh));
 	return img;
 }
 
@@ -373,6 +373,10 @@ void syncControlVisualProps(ViewTree tree, u64 handle, ControlKind kind, NSView 
 				NSPopUpButton_selectItemAtIndex(v, 0);
 			}
 		}
+	}
+	if ((dirtyMask & (PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0) {
+		string spoken = spokenNameOf(kind, tree.ariaLabelOf(handle), tree.titleOf(handle));
+		NSAccessibility_setAccessibilityLabel(v, spoken.isEmpty ? null : makeAppKitString(spoken));
 	}
 	if ((dirtyMask & PROP_BIT_CHECKED) != 0 && kind == ControlKind.Switch) {
 		NSSwitch_setState(v, tree.isChecked(handle) ? APPKIT_CONTROL_STATE_ON : APPKIT_CONTROL_STATE_OFF);

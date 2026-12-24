@@ -1,0 +1,43 @@
+//! Package-local Windows WASAPI (`mmdeviceapi.h`, `audioclient.h`) binding convention.
+//!
+//! Inherits `windows` RC COM handles + `comRuntime` (`IUnknown::AddRef`/`Release`) and `WinHandle` (`CloseHandle`),
+//! and binds typed WASAPI COM interfaces via `com-calls` and `IMMNotificationClient` sink.
+
+@extends(windows) @reader(c)
+convention wasapi_audio;
+
+@syntax("__MIDL_CONST", "_CRTIMP", "EXTERN_C")
+syntax bare_ignored;
+
+@map(foreign = "REFERENCE_TIME", to = "i64")
+typeMap wa_ref_time;
+
+@map(foreign = "UINT32", to = "u32")
+typeMap wa_uint32;
+
+@map(foreign = "UINT64", to = "u64")
+typeMap wa_uint64;
+
+// "The handle can be used by any thread of the process" (Microsoft Learn, "Kernel objects"), and `CloseHandle` is
+// called after the worker that waits on the events was joined.
+@map(pattern = "^HANDLE$", name = "WinHandle", ownership = "unique", release = "CloseHandle", closes = "true", send = "true", rawType = "Address<u8>", cType = "HANDLE")
+handle wa_event;
+
+// "All the threads in the process that have been initialized as free-threaded reside in a single apartment.
+// Therefore, there is no need to marshal between threads" (Microsoft Learn, "Multithreaded Apartments"). The worker of a
+// WASAPI stream joins that apartment, and makes, uses and releases these objects there.
+@map(pattern = "^(IUnknown|IMMDevice|IMMDeviceEnumerator|IMalloc|IAudioClient|IAudioClock|IAudioRenderClient|IAudioCaptureClient|IAudioSessionControl)\\s*\\*$", ownership = "rc", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__", send = "true", rawType = "Address<u8>", cType = "void *")
+handle wa_stream_object;
+
+// Keeps the multithreaded apartment there without a thread in it.
+@map(pattern = "^CO_MTA_USAGE_COOKIE$", name = "ComMtaUsage", ownership = "unique", release = "CoDecrementMTAUsage", closes = "true", rawType = "Address<u8>", cType = "CO_MTA_USAGE_COOKIE")
+handle wa_mta_usage;
+
+@map(kind = "infallible", symbols = "CoUninitialize")
+rule wa_infallible;
+
+@map(kind = "link_flags", prefix = "mmdeviceapi.h", flags = "-lole32,-luuid")
+rule wa_link_mmdev;
+
+@map(kind = "link_flags", prefix = "audioclient.h", flags = "-lole32,-luuid")
+rule wa_link_audioclient;

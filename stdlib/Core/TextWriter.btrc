@@ -60,8 +60,9 @@ public struct TextWriter {
 		if (count == 0) {
 			return "";
 		}
-		if (self.room > 0) {
-			if (self.room - count > Math.max(MAX_SPARE_ROOM, count / 4)) {
+		if (self.text.bytes != count) {
+			// Without room, a copy of this writer was finished first, and the text is that one's.
+			if (self.room == 0 || self.room - count > Math.max(MAX_SPARE_ROOM, count / 4)) {
 				self.move(count);
 			}
 			self.text.bytes = count;

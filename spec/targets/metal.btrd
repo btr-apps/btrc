@@ -12,7 +12,7 @@
 @binary("->", precedence = 1, family = "member")
 @binary("?", ":", right, precedence = 13, family = "conditional")
 @unary(cast, precedence = 2)
-@file("// {module}, written by btrc for Metal. Don't edit.\n\n#include <metal_stdlib>\nusing namespace metal;\nstruct btrc_qctx {{ uint3 gid; uint3 lid; uint3 wgid; uint vid; uint iid; float4 fpos; }};\n\n{types:\n}\n\n{layouts:\n\n}\n\n{declarations:\n}\n\n{helpers:\n\n}\n\n{definitions:\n\n}\n",
+@file("// {module}, written by btrc for Metal. Don't edit.\n\n#pragma METAL fp math_mode(safe)\n#pragma METAL fp contract(off)\n#include <metal_stdlib>\nusing namespace metal;\nstruct btrc_qctx {{ uint3 gid; uint3 lid; uint3 wgid; uint vid; uint iid; float4 fpos; }};\n\n{types:\n}\n\n{layouts:\n\n}\n\n{declarations:\n}\n\n{helpers:\n\n}\n\n{definitions:\n\n}\n",
 	extension = "metal")
 target metal;
 
@@ -187,7 +187,19 @@ irreducible indexSet;
 @when(T, bf16) @emit("bfloat3(cross(float3({a}), float3({b})))") irreducible cross3;
 @emit("cross({a}, {b})") irreducible cross3;
 @when(T, bf16) @emit("bfloat(sqrt(float({x})))") irreducible sqrtScalar;
-@emit("sqrt({x})") irreducible sqrtScalar;
+@emit("precise::sqrt({x})") irreducible sqrtScalar;
+@emit("as_type<uint>({value})") irreducible float32Bits;
+@emit("as_type<float>({bits})") irreducible fromFloat32Bits;
+// `fabs` of the header still promises that there is no NaN when an app compiles with fast math.
+@emit("as_type<float>(as_type<uint>({x}) & 0x7FFFFFFFu)") irreducible absF32;
+@emit("precise::floor({x})") irreducible floorF32;
+@emit("precise::ceil({x})") irreducible ceilF32;
+@emit("precise::trunc({x})") irreducible truncF32;
+@emit("precise::rint({x})") irreducible roundF32;
+@emit("popcount({x})") irreducible countOnesU32;
+@emit("clz({x})") irreducible countLeadingU32;
+@emit("ctz({x})") irreducible countTrailingU32;
+@emit("reverse_bits({x})") irreducible reverseU32;
 
 @emit("btrc_q.gid") irreducible gpuGlobalId;
 @emit("btrc_q.lid") irreducible gpuLocalId;
@@ -199,3 +211,31 @@ irreducible indexSet;
 @emit("discard_fragment()") irreducible discardPixel;
 @emit("((long)sizeof({T}))") irreducible sizeOf;
 @emit("((long)alignof({T}))") irreducible alignOf;
+
+@emit("texture2d<{T}>") type Texture2D;
+@emit("texture2d_array<{T}>") type Texture2DArray;
+@emit("texture3d<{T}>") type Texture3D;
+@emit("sampler") type Sampler;
+@emit("{type} {name}", name = "{name}", gpuInit = "", implParam = "{type} {name}", gpuParam = "{type} {name} [[texture({n})]]")
+irreducible gpuTexture2DParam;
+@emit("{type} {name}", name = "{name}", gpuInit = "", implParam = "{type} {name}", gpuParam = "{type} {name} [[texture({n})]]")
+irreducible gpuTexture2DArrayParam;
+@emit("{type} {name}", name = "{name}", gpuInit = "", implParam = "{type} {name}", gpuParam = "{type} {name} [[texture({n})]]")
+irreducible gpuTexture3DParam;
+@emit("{type} {name}", name = "{name}", gpuInit = "", implParam = "{type} {name}", gpuParam = "{type} {name} [[sampler({n})]]")
+irreducible gpuSamplerParam;
+@emit("{texture}.read({at}, {level})") irreducible load2D;
+@emit("{texture}.read({at}, {layer}, {level})") irreducible load2DArray;
+@emit("{texture}.read({at}, {level})") irreducible load3D;
+@emit("{texture}.sample({sampler}, {at})") irreducible sample2D;
+@emit("{texture}.sample({sampler}, {at}, {layer})") irreducible sample2DArray;
+@emit("{texture}.sample({sampler}, {at})") irreducible sample3D;
+@emit("{texture}.sample({sampler}, {at}, level({level}))") irreducible sampleLevel2D;
+@emit("{texture}.sample({sampler}, {at}, {layer}, level({level}))") irreducible sampleLevel2DArray;
+@emit("{texture}.sample({sampler}, {at}, level({level}))") irreducible sampleLevel3D;
+@emit("btrc_qsize", helpers = "template <typename T> static inline uint2 btrc_qsize(T t, uint level) {{\n\treturn uint2(t.get_width(level), t.get_height(level));\n}}") helper size;
+@emit("btrc_qsize3", helpers = "template <typename T> static inline uint3 btrc_qsize3(T t, uint level) {{\n\treturn uint3(t.get_width(level), t.get_height(level), t.get_depth(level));\n}}") helper size3;
+@emit("{helper.size}({texture}, {level})") irreducible size2D;
+@emit("{helper.size}({texture}, {level})") irreducible size2DArray;
+@emit("{helper.size3}({texture}, {level})") irreducible size3D;
+@emit("{texture}.get_array_size()") irreducible layers2DArray;

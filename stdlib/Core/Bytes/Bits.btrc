@@ -1,5 +1,9 @@
 //! Bits: branchless Hacker's Delight bit manipulation utilities.
 
+/// The lowest and the highest bit of each byte. A word times the first has its low byte in every byte.
+const u64 EACH_BYTE_LOW = 0x0101010101010101;
+const u64 EACH_BYTE_HIGH = 0x8080808080808080;
+
 /// Branchless bit-level operations (`clz`, `ctz`, `popcount`, rotations, swaps, power-of-two helpers).
 public class Bits {
 	/// Population count (number of set bits) in a 64-bit unsigned integer.

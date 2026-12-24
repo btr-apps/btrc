@@ -50,14 +50,14 @@ class Constants:
         [decl] = yield [("declaration", path, word, 0)]
         if decl is None or decl["declares"].get("kind") != "Variable":
             return False
-        [made] = yield [("check", path, word, 0)]
+        [made] = yield [(*self.on, "check", path, word, 0)]
         if not made or made["diagnostics"] or not made.get("static_ok"):
             return False
         if not (refs := made.get("const_refs")):
             return True
         vars_map, table = yield [("variables", path), ("table",)]
         asked = [(table["names"][vars_map[r]["module"]], r) for r in refs if r in vars_map]
-        return all((yield [("const init", other, r, (*seen, (path, word))) for other, r in asked]))
+        return all((yield [(*self.on, "const init", other, r, (*seen, (path, word))) for other, r in asked]))
 
 
 def static_init_cat(language: Language, target=None) -> str | None:

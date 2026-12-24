@@ -1,0 +1,19 @@
+//! SystemTrustAppleMobile: iOS and iPadOS judge a chain themselves and don't tell a program which roots they trust or distrust.
+
+import Library.Net.NetOsAppleCommon;
+import Library.Net.TlsKeySchedule;
+
+/// None: the system doesn't list its roots.
+Vector<MemoryRange<u8>> osSystemAnchorDers() {
+	return Vector<MemoryRange<u8>>();
+}
+
+/// None: the system doesn't list what it distrusts, and applies that itself.
+Vector<MemoryRange<u8>> osDistrustedDers() {
+	return Vector<MemoryRange<u8>>();
+}
+
+/// The verifier that asks the system whether it trusts a chain.
+ICertificateVerifier? osDefaultCertVerifier() {
+	return appleDefaultCertVerifier();
+}

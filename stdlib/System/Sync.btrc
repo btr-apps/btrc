@@ -1,231 +1,137 @@
-//! Thread synchronization: `Mutex`, `CondVar`, and multi-threaded `@send` `BlockingQueue<T>`.
-
-import Library.System.SyncBackend;
-
-/// Mutual-exclusion lock backed by the active OS platform provider.
-public class Mutex {
-	SyncMutexBackend inner;
-
-	public Mutex() {
-		self.inner = SyncMutexBackend();
-	}
-
-	/// Acquires the lock (`@send`).
-	@send public void lock() {
-		self.inner.lock();
-	}
-
-	/// Releases the lock (`@send`).
-	@send public void unlock() {
-		self.inner.unlock();
-	}
-
-	/// Runs `action` while holding this mutex, always unlocking in `finally`.
-	public void withLock(Function<void()> action) {
-		self.inner.withLock(action);
-	}
-}
-
-/// Condition variable backed by the active OS platform provider.
-public class CondVar {
-	SyncCondVarBackend inner;
-
-	public CondVar() {
-		self.inner = SyncCondVarBackend();
-	}
-
-	/// Wakes one thread waiting on this condition variable (`@send`).
-	@send public void wakeOne() {
-		self.inner.wakeOne();
-	}
-
-	/// Wakes all threads waiting on this condition variable (`@send`).
-	@send public void wakeAll() {
-		self.inner.wakeAll();
-	}
-
-	/// Atomically unlocks `mutex`, waits for a wakeup, and re-acquires `mutex` (`@send`).
-	/// Throws `StateError` on single-threaded fallback targets that cannot park a thread.
-	@send public void wait(Mutex mutex) {
-		if (!self.inner.wait(mutex.inner)) {
-			throw StateError("CondVar.wait is unsupported without background threads");
-		}
-	}
-}
+//! BlockingQueue: items that threads hand to each other, in order.
 
 class QueueNode<T> {
-	public T value;
-	public QueueNode<T>? next = null;
+	T? item = null;
+	QueueNode<T>? next = null;
 
-	public QueueNode(T value) {
-		self.value = value;
-	}
+	QueueNode() {}
 }
 
-/// Thread-safe `@send` FIFO queue built directly on `Mutex` and `CondVar` (0 OS file descriptors, 0% idle CPU).
-public class BlockingQueue<T> {
-	Mutex mu;
-	CondVar notEmpty;
-	CondVar notFull;
-	QueueNode<T>? head = null;
-	QueueNode<T>? tail = null;
+/// What the mutex of a queue guards by itself. The queue's nodes are objects, so they are fields beside it.
+struct QueueState {
 	i64 count = 0;
-	i64 maxCap;
-	bool closed = false;
+	bool isClosed = false;
+}
 
-	/// Creates a queue; pass `maxCapacity > 0` for bounded backpressure, or `0` for unbounded.
+/// A queue that any thread can add to and take from, first in, first out. A thread that waits for it sleeps.
+public class BlockingQueue<T> {
+	private Mutex<QueueState> state = Mutex<QueueState>(QueueState());
+	private CondVar notEmpty = CondVar();
+	private CondVar notFull = CondVar();
+	/// The number of items again, for a look at the queue that waits for no other thread.
+	private Atomic<i64> count = Atomic<i64>(0);
+	private i64 most;
+	/// The nodes with items, and those that had one, which the next items use: a queue in steady use makes none. Only a
+	/// method that has a guard of `state` uses these three.
+	private QueueNode<T>? first = null;
+	private QueueNode<T>? last = null;
+	private QueueNode<T>? spare = null;
+
+	/// A queue that holds up to `maxCapacity` items, or as many as there is memory for if that is 0.
 	public BlockingQueue(i64 maxCapacity = 0) {
 		if (maxCapacity < 0) {
 			throw InvalidArgumentError("BlockingQueue capacity must be non-negative");
 		}
-		self.mu = Mutex();
-		self.notEmpty = CondVar();
-		self.notFull = CondVar();
-		self.maxCap = maxCapacity;
+		self.most = maxCapacity;
 	}
 
-	~BlockingQueue() {
-		QueueNode<T>? cur = self.head;
-		self.head = null;
-		self.tail = null;
-		while (cur != null) {
-			QueueNode<T>? nxt = cur.next;
-			cur.next = null;
-			cur = nxt;
+	@send private void setCount(MutexGuard<QueueState> guard, i64 count) {
+		QueueState now = guard.value;
+		now.count = count;
+		guard.value = now;
+		self.count.set(count);
+	}
+
+	@send private bool isFull(QueueState now) {
+		return self.most > 0 && now.count >= self.most;
+	}
+
+	@send private bool add(MutexGuard<QueueState> guard, T item) {
+		QueueState now = guard.value;
+		if (now.isClosed || self.isFull(now)) {
+			return false;
 		}
-	}
-
-	@send private void enqueueNodeLocked(QueueNode<T> node) {
-		QueueNode<T>? last = self.tail;
-		if (last != null) {
-			last.next = node;
+		QueueNode<T> node = self.spare || QueueNode<T>();
+		self.spare = node.next;
+		node.next = null;
+		node.item = item;
+		QueueNode<T>? before = self.last;
+		if (before != null) {
+			before.next = node;
 		} else {
-			self.head = node;
+			self.first = node;
 		}
-		self.tail = node;
-		self.count += 1;
+		self.last = node;
+		self.setCount(guard, now.count + 1);
+		self.notEmpty.wakeOne();
+		return true;
 	}
 
-	@send private T? dequeueLocked() {
-		QueueNode<T>? first = self.head;
-		if (first == null) {
+	@send private T? take(MutexGuard<QueueState> guard) {
+		QueueNode<T>? node = self.first;
+		if (node == null) {
 			return null;
 		}
-		QueueNode<T>? nxt = first.next;
-		self.head = nxt;
-		if (nxt == null) {
-			self.tail = null;
+		T? item = node.item;
+		node.item = null;
+		self.first = node.next;
+		if (node.next == null) {
+			self.last = null;
 		}
-		first.next = null;
-		self.count -= 1;
-		return first.value;
+		node.next = self.spare;
+		self.spare = node;
+		self.setCount(guard, guard.value.count - 1);
+		self.notFull.wakeOne();
+		return item;
 	}
 
-	/// Pushes `item`, blocking on `CondVar` while full (bounded queues). Returns `false` if closed.
+	/// Adds `item`, and waits for room while the queue is full. Returns `false` if the queue is closed.
 	@send public bool push(T item) {
-		QueueNode<T> node = QueueNode<T>(item);
-		self.mu.lock();
-		try {
-			while (!self.closed && self.maxCap > 0 && self.count >= self.maxCap) {
-				self.notFull.wait(self.mu);
-			}
-			if (self.closed) {
-				return false;
-			}
-			self.enqueueNodeLocked(node);
-			self.notEmpty.wakeOne();
-			return true;
-		} finally {
-			self.mu.unlock();
+		MutexGuard<QueueState> guard = self.state.lock();
+		while (!guard.value.isClosed && self.isFull(guard.value)) {
+			self.notFull.wait(guard);
 		}
+		return self.add(guard, item);
 	}
 
-	/// Non-blocking push; returns `false` if closed or at bounded capacity.
+	/// Adds `item` unless the queue is full or closed, and returns whether it did.
 	@send public bool tryPush(T item) {
-		QueueNode<T> node = QueueNode<T>(item);
-		self.mu.lock();
-		try {
-			if (self.closed || (self.maxCap > 0 && self.count >= self.maxCap)) {
-				return false;
-			}
-			self.enqueueNodeLocked(node);
-			self.notEmpty.wakeOne();
-			return true;
-		} finally {
-			self.mu.unlock();
-		}
+		return self.add(self.state.lock(), item);
 	}
 
-	/// Removes and returns the oldest item, blocking on `CondVar` until available or returning `null` when closed and empty.
+	/// Takes the oldest item, and waits for one while there is none. Returns `null` once the queue is closed and empty.
 	@send public T? pop() {
-		self.mu.lock();
-		try {
-			while (self.count == 0 && !self.closed) {
-				self.notEmpty.wait(self.mu);
-			}
-			if (self.count == 0) {
-				return null;
-			}
-			T? val = self.dequeueLocked();
-			if (self.maxCap > 0) {
-				self.notFull.wakeOne();
-			}
-			return val;
-		} finally {
-			self.mu.unlock();
+		MutexGuard<QueueState> guard = self.state.lock();
+		while (guard.value.count == 0 && !guard.value.isClosed) {
+			self.notEmpty.wait(guard);
 		}
+		return self.take(guard);
 	}
 
-	/// Non-blocking pop; returns `null` if currently empty.
+	/// Takes the oldest item, or returns `null` if there is none. An empty queue costs one atomic read.
 	@send public T? tryPop() {
-		self.mu.lock();
-		try {
-			if (self.count == 0) {
-				return null;
-			}
-			T? val = self.dequeueLocked();
-			if (self.maxCap > 0) {
-				self.notFull.wakeOne();
-			}
-			return val;
-		} finally {
-			self.mu.unlock();
-		}
+		return self.count.get() == 0 ? null : self.take(self.state.lock());
 	}
 
-	/// Logical EOF signal that marks the queue closed and wakes all blocked producers and consumers.
-	/// Deliberately non-`@closes` so multiple threads can share the queue across `spawn`.
+	/// Lets no further item in and wakes all who wait. The items that are there can still be taken.
+	/// It isn't `@closes`, because the threads that share the queue needn't close it.
 	@noThrow @send public void close() {
 		try {
-			self.mu.lock();
-			try {
-				self.closed = true;
-				self.notEmpty.wakeAll();
-				self.notFull.wakeAll();
-			} finally {
-				self.mu.unlock();
-			}
+			MutexGuard<QueueState> guard = self.state.lock();
+			QueueState now = guard.value;
+			now.isClosed = true;
+			guard.value = now;
 		} catch (IError ignored) {}
+		self.notEmpty.wakeAll();
+		self.notFull.wakeAll();
 	}
 
 	/// Whether the queue has been closed.
-	@send public bool isClosed { get {
-		self.mu.lock();
-		try {
-			return self.closed;
-		} finally {
-			self.mu.unlock();
-		}
-	} }
+	@send public bool isClosed { get => self.state.lock().value.isClosed; }
 
-	/// Current number of buffered items.
+	/// How many items wait in the queue.
 	@send @range(min = 0) public i64 length { get {
-		self.mu.lock();
-		try {
-			i64 c = self.count;
-			return c >= 0 ? c : 0;
-		} finally {
-			self.mu.unlock();
-		}
+		i64 now = self.count.get();
+		return now >= 0 ? now : 0;
 	} }
 }

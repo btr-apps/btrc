@@ -152,9 +152,12 @@ def write_default_target(package: str, target: str) -> None:
     os.replace(tmp, path)
 
 
+def tagged(*parts: str) -> str:
+    return ".".join(filter(None, parts))
+
+
 def record_path(package: str, target: str = "", profile: str = "") -> str:
-    tag = ".".join(part for part in (target, profile) if part)
-    return os.path.join(package, "build", f"last-build.{tag}" if tag else "last-build")
+    return os.path.join(package, "build", tagged("last-build", target, profile))
 
 
 def read_record(package: str, target: str = "", profile: str = "") -> dict | None:

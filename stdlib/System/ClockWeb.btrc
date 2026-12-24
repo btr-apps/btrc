@@ -1,0 +1,39 @@
+//! Web/WASM monotonic and wall clock provider for `Library.System.Clock` via W3C `Performance.now()` and `Date.now()`.
+
+import Library.Interop.Web.WebSystem;
+import Library.System.Error;
+
+const f64 WEB_NANOS_PER_MILLI = 1000000.0;
+const f64 WEB_MAX_SAFE_MILLIS = 9223372036854.0;
+
+@inline @realtime i64 millisToNanosClamped(f64 ms) {
+	if (!(ms > 0.0)) {
+		return 0;
+	}
+	if (ms >= WEB_MAX_SAFE_MILLIS) {
+		return I64_MAX;
+	}
+	return i64(ms * WEB_NANOS_PER_MILLI);
+}
+
+/// High-resolution monotonic clock reading in nanoseconds backed by `Performance.now()`.
+@realtime i64 platformMonotonicNanos() {
+	return millisToNanosClamped(performanceNowMillis());
+}
+
+/// Wall-clock timestamp in nanoseconds since the Unix epoch backed by `Date.now()` / `Performance.timeOrigin`.
+@realtime i64 platformRealtimeNanos() {
+	f64 nowMs = dateNowMillis();
+	if (nowMs > 0.0) {
+		return millisToNanosClamped(nowMs);
+	}
+	return millisToNanosClamped(performanceTimeOriginMillis() + performanceNowMillis());
+}
+
+/// Always throws: a browser page runs on its event loop and cannot block, so code that needs a delay schedules a timer.
+void platformSleepNanos(i64 nanos) {
+	throw SystemError(SystemErrorKind.Unsupported, 0, "Clock.sleep", "", "blocking sleep is not supported on WebAssembly");
+}
+
+/// Returns at once, because a browser page cannot block and `Clock.waitMillis` cannot throw.
+@inline @realtime @noThrow @send void platformWaitMillisSend(i64 millis) {}

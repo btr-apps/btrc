@@ -12,7 +12,7 @@ from . import layout, releases
 from .flow_analysis import declared, every
 from .inference import Core
 from .loader import VALUE
-from .symbol_table import CheckError, Local, TypeParameter, UserType, Word
+from .symbol_table import CheckError, TypeParameter, UserType, Word
 
 
 def matching_forbid(forbids: Iterable[str], effect: str) -> str | None:
@@ -36,6 +36,8 @@ def throws(types, node: Core) -> bool:
         return False
     if node.feature.callable == "apply":
         return err not in types[applied(node).type].forbids
+    if releases.runs_methods(node.feature):
+        return any(err not in function.get("forbids", ()) for _, function in releases.methods(types, node))
     function = releases.called(node)
     if not function or "tag" in function and not node.feature.default_argument:
         return False
@@ -118,18 +120,21 @@ def check_contracts(checker, body_raw: tuple | None) -> None:
         checker.narrowed = saved_narrowed
 
 
-def check_override(word: Word, own_forbids: Iterable[str], own_effects: Iterable[str],
-                   base_forbids: Iterable[str], base_effects: Iterable[str], base_word: str) -> None:
+def check_override(language, word: Word, own: dict, base: dict, base_word: str) -> None:
     """Enforces Liskov subtyping on effects for overrides and interface implementations (`E0137`)."""
-    own_forbid_set, base_list = set(own_forbids), list(base_effects)
-    for required in base_forbids:
-        if required not in own_forbid_set:
+    for required in base.get("forbids", ()):
+        if required not in own.get("forbids", ()):
             raise CheckError(word, "E0137",
                              f"'{word.text}' must keep effect restriction '{required}' from '{base_word}'")
-    for added in own_effects:
-        if not any(added == allowed or added.startswith(allowed + ":") for allowed in base_list):
+    for added in own.get("effects", ()):
+        if not any(added == allowed or added.startswith(allowed + ":") for allowed in base.get("effects", ())):
             raise CheckError(word, "E0137",
                              f"'{word.text}' adds effect '{added}', which '{base_word}' doesn't allow")
+    # One effect has to forbid all that one of the base does: what forbids the same as @realtime isn't realtime code.
+    kept = [language.by_name[each].forbids for each in own.get("promises", ())]
+    for promised in (language.by_name[each] for each in base.get("promises", ())):
+        if promised.forbids and not any({*promised.forbids} <= {*forbids} for forbids in kept):
+            raise CheckError(word, "E0137", f"'{word.text}' must be '{promised.label}', as in '{base_word}'")
 
 
 def risky(type: str | None) -> str:
@@ -320,8 +325,11 @@ def summarize(checker, declaration: Core) -> dict:
                 for eff in cell_effs:
                     record(eff, item.word, feat.label, is_caught)
             if feat.kind not in effect_kinds and "Function" not in feat.declares and "TypeName" not in feat.declares:
-                for eff in feat.effects:
+                for eff in () if releases.runs_methods(feat) else feat.effects:
                     record(eff, item.word, feat.label, is_caught)
+            for has, function in releases.methods(types, item):
+                calls.setdefault(target(function["module"], function.get("declared_in", function["name"]) + "#",
+                                        function["n"], has.arguments.values(), is_caught), origin(item.word))
             if weak_effs and feat.assigns and releases.is_weak_expr(types, item.values[feat.assigns[0][0]]):
                 for eff in weak_effs:
                     record(eff, item.word, feat.label, is_caught)
@@ -343,8 +351,11 @@ def summarize(checker, declaration: Core) -> dict:
                         or not isinstance(val, dict)):
                     continue
                 fn_forbids = val.get("forbids", ())
+                if any(p.takes == "Arguments" for p in params) and set(feat.effects) - set(val.get("effects", ())):
+                    raise CheckError(item.word, "E0136", f"'{feat.label}' takes a function with effect "
+                                                         f"'{feat.effects[0]}', which '{val['name']}' doesn't have")
                 for eff in val.get("effects", ()):
-                    if eff in fn_forbids:
+                    if eff in fn_forbids and eff not in feat.effects:  # only a feature with that effect names it
                         raise CheckError(item.word, "E0136",
                                          f"'{val['name']}' has effect '{eff}', so it can't be called directly")
                 open_ = "names" not in val and val.get("module") and "tag" not in val

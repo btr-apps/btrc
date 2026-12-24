@@ -1,6 +1,14 @@
 //! Owned POSIX file descriptors and anonymous pipes.
 
-import Interop.Posix.Raw;
+import Library.Interop.Posix.Raw;
+
+/// macOS refuses to read or write more than this at once, and Linux stops a little before it.
+const i64 MAX_TRANSFER = 0x7FFFFFFF;
+
+/// As much of `bytes` as one call may read or write.
+@inline @send public MemoryRange<u8> oneTransfer(MemoryRange<u8> bytes) {
+	return bytes.length > MAX_TRANSFER ? bytes.sliceTo(MAX_TRANSFER) : bytes;
+}
 
 /// An owned POSIX file descriptor closed deterministically via `close()` or on destruction.
 public class FileDescriptor {
@@ -18,9 +26,7 @@ public class FileDescriptor {
 
 	@noThrow private void closeInternal() {
 		if (self.closed.trySet(0, 1, MemoryOrder.AcquireRelease)) {
-			try {
-				close(self.fd);
-			} catch (IError e) {}
+			close(self.fd);
 		}
 	}
 
@@ -41,19 +47,27 @@ public class FileDescriptor {
 
 	/// Reads up to `buffer.length` bytes, returning the byte count read (0 at EOF).
 	@send public i64 readBytes(MemoryRange<u8> buffer) {
-		return read(self.raw(), buffer);
+		return read(self.raw(), oneTransfer(buffer));
 	}
 
 	/// Writes up to `data.length` bytes, returning the byte count written.
 	@send public i64 writeBytes(MemoryRange<u8> data) {
-		return write(self.raw(), data);
+		return write(self.raw(), oneTransfer(data));
 	}
 
-	/// Writes every byte in `data`, looping on short writes.
+	/// Writes every byte in `data`, looping on short writes and on writes that a signal interrupts.
 	public void writeAll(MemoryRange<u8> data) {
 		i64 offset = 0;
 		while (offset < data.length) {
-			i64 wrote = write(self.raw(), data.slice(offset, data.length - offset));
+			i64 wrote = 0;
+			try {
+				wrote = self.writeBytes(data.sliceFrom(offset));
+			} catch (PlatformError e) {
+				if (e.code == i32(EINTR())) {
+					continue;
+				}
+				throw e;
+			}
 			if (wrote <= 0) {
 				throw PlatformError("writeAll", 0);
 			}
@@ -63,12 +77,12 @@ public class FileDescriptor {
 
 	/// Reads at an explicit byte offset without moving the file cursor.
 	public i64 preadBytes(MemoryRange<u8> buffer, i64 offset) {
-		return pread(self.raw(), buffer, offset);
+		return pread(self.raw(), oneTransfer(buffer), offset);
 	}
 
 	/// Writes at an explicit byte offset without moving the file cursor.
 	public i64 pwriteBytes(MemoryRange<u8> data, i64 offset) {
-		return pwrite(self.raw(), data, offset);
+		return pwrite(self.raw(), oneTransfer(data), offset);
 	}
 
 	/// Moves the descriptor offset relative to `whence` (`SEEK_SET`, `SEEK_CUR`, `SEEK_END`).
@@ -105,7 +119,7 @@ public class PipePair {
 	public FileDescriptor reader;
 	public FileDescriptor writer;
 
-	PipePair(@closes FileDescriptor reader, @closes FileDescriptor writer) {
+	public PipePair(@closes FileDescriptor reader, @closes FileDescriptor writer) {
 		self.reader = reader;
 		self.writer = writer;
 	}
@@ -126,6 +140,16 @@ public class PipePair {
 		} finally {
 			r?.close();
 		}
+	}
+
+	/// Closes only the end that reads. Writing fails once every copy of it is closed, in other programs too.
+	@noThrow public void closeReader() {
+		self.reader.close();
+	}
+
+	/// Closes only the end that writes. The reader comes to its end once every copy of it is closed, in other programs too.
+	@noThrow public void closeWriter() {
+		self.writer.close();
 	}
 
 	/// Closes both ends of the pipe.

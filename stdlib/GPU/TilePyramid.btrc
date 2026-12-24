@@ -3,6 +3,8 @@
 
 import Library.Core.Collections.WeightedCache;
 import Library.Core.Pools.SlotPool;
+import Library.GPU.CommandEncoder;
+import Library.GPU.TileStore;
 import Library.System.Sync;
 import Library.System.WorkScheduler;
 
@@ -31,8 +33,25 @@ public enum TileLodState : u8 { Empty = 0, LowRes = 1, MidRes = 2, FullRes = 3 }
 	}
 }
 
+/// The mip level that a `TileStore` keeps the pixels of `lod` in: full, half or quarter size.
+@inline @realtime public i32 tileMipLevel(TileLodState lod) {
+	switch (lod) {
+		case TileLodState.Empty:
+			return 2;
+		case TileLodState.LowRes:
+			return 2;
+		case TileLodState.MidRes:
+			return 1;
+		case TileLodState.FullRes:
+			return 0;
+	}
+}
+
+/// What became of a refinement that was ready to commit.
+enum TileCommit : u8 { Done = 0, Refused = 1, Later = 2 }
+
 /// Immutable, hashable, equatable 4D tile coordinate `(level, x, y, layer)` with collision-free packed key bounds.
-public class TileKey implements IHashable {
+public struct TileKey implements IHashable {
 	i32 levelVal;
 	i32 xVal;
 	i32 yVal;
@@ -56,12 +75,7 @@ public class TileKey implements IHashable {
 	/// Strictly injective 45-bit packed integer key for `SlotPool` residency indexing.
 	@inline @realtime public i64 packedKey { get => (i64(self.layerVal) << 37) | (i64(self.levelVal) << 32) | (i64(self.yVal) << 16) | i64(self.xVal); }
 
-	/// Structural coordinate equality (`IEquatable`).
-	@inline @realtime public bool operator ==(TileKey other) {
-		return self.levelVal == other.levelVal && self.xVal == other.xVal && self.yVal == other.yVal && self.layerVal == other.layerVal;
-	}
-
-	/// 64-bit SplitMix-avalanched hash consistent with `operator ==`.
+	/// 64-bit SplitMix-avalanched hash consistent with structural equality.
 	@inline @realtime public u64 hashCode() {
 		u64 h = (u64(self.layerVal) << 48) ^ (u64(self.levelVal) << 40) ^ (u64(self.yVal) << 20) ^ u64(self.xVal);
 		h = (h ^ (h >> 30)) * TILE_HASH_MIX_A;
@@ -71,22 +85,22 @@ public class TileKey implements IHashable {
 }
 
 /// Immutable resident tile slot payload refined in place from `LowRes` -> `MidRes` -> `FullRes`.
-public class TileEntry {
-	TileKey tileKey;
-	TileLodState tileLod;
+public struct TileEntry {
 	i64 slotIdx;
-	u32 slotGen;
 	i64 vpGen;
 	i64 bytesLen;
 	MemoryRange<u8> pixelBuf;
+	TileKey tileKey;
+	u32 slotGen;
+	TileLodState tileLod;
 
-	TileEntry(TileKey key, TileLodState lod, i64 slotIndex, u32 slotGeneration, i64 viewportGeneration, MemoryRange<u8> pixels) {
+	@inline @noThrow TileEntry(TileKey key, TileLodState lod, i64 slotIndex, u32 slotGeneration, i64 viewportGeneration, i64 byteSize, MemoryRange<u8> pixels) {
 		self.tileKey = key;
 		self.tileLod = lod;
 		self.slotIdx = slotIndex;
 		self.slotGen = slotGeneration;
 		self.vpGen = viewportGeneration;
-		self.bytesLen = pixels.length;
+		self.bytesLen = byteSize;
 		self.pixelBuf = pixels;
 	}
 
@@ -102,17 +116,20 @@ public class TileEntry {
 		i64 v = self.bytesLen;
 		return v >= 0 ? v : 0;
 	} }
+	/// The tile's pixels, or an empty range if a `TileStore` has them on the GPU.
 	@inline @realtime public MemoryRange<u8> pixels { get => self.pixelBuf; }
+	/// The mip level of layer `slotIndex` in the `TileStore` that holds the finest pixels of this tile.
+	@inline @realtime public i32 mipLevel { get => tileMipLevel(self.tileLod); }
 }
 
 /// Background-decoded tile refinement waiting for frame-budgeted upload commit.
-class PendingTileUpload {
-	public TileKey key;
-	public TileLodState lod;
+struct PendingTileUpload {
 	public i64 viewportGeneration;
 	public MemoryRange<u8> pixels;
+	public TileKey key;
+	public TileLodState lod;
 
-	public PendingTileUpload(TileKey key, TileLodState lod, i64 viewportGeneration, MemoryRange<u8> pixels) {
+	@inline @noThrow public PendingTileUpload(TileKey key, TileLodState lod, i64 viewportGeneration, MemoryRange<u8> pixels) {
 		self.key = key;
 		self.lod = lod;
 		self.viewportGeneration = viewportGeneration;
@@ -122,7 +139,12 @@ class PendingTileUpload {
 
 /// Virtualized GPU tile pyramid cache combining recycled `SlotPool` residency, `WeightedCache`
 /// byte-budget LRU eviction, per-frame upload budgets, and generation-canceled `WorkScheduler` jobs.
+///
+/// With a `TileStore` the pixels live in GPU memory: a refinement records its upload into the frame's command
+/// encoder, and nothing stays in CPU memory. Without one the cache keeps the pixels for the CPU.
 public class TilePyramidCache {
+	TileStore? store = null;
+	MemoryRange<u8> noPixels;
 	SlotPool<TileEntry> slotPool;
 	WeightedCache<TileKey, TileEntry> byteCache;
 	WorkScheduler scheduler;
@@ -135,7 +157,8 @@ public class TilePyramidCache {
 	BlockingQueue<PendingTileUpload> readyQueue;
 	Vector<PendingTileUpload> deferredUploads;
 	Vector<PendingTileUpload> deferredScratch;
-	Map<i64, TileKey> slotKeys;
+	/// The tile in each slot.
+	Vector<TileKey?> slotKeys;
 	bool closedFlag = false;
 
 	/// Creates a tile pyramid cache with `maxSlots` recycled slots, `maxMemoryBytes` LRU weight budget,
@@ -148,15 +171,17 @@ public class TilePyramidCache {
 			throw InvalidArgumentError("TilePyramidCache lane out of WorkScheduler laneCount");
 		}
 		SlotPool<TileEntry> pool = SlotPool<TileEntry>(maxSlots);
-		Map<i64, TileKey> keys = Map<i64, TileKey>();
+		Vector<TileKey?> keys = Vector<TileKey?>(maxSlots);
+		keys.resize(maxSlots, null);
 		WeightedCache<TileKey, TileEntry> cache = WeightedCache<TileKey, TileEntry>(maxMemoryBytes, (TileKey evictedKey, TileEntry evictedEntry) => {
 			i64 evSlot = evictedEntry.slotIndex;
 			TileKey? curKey = keys[evSlot];
 			if (curKey == evictedKey) {
 				pool.releaseSlot(evSlot);
-				keys.remove(evSlot);
+				keys[evSlot] = null;
 			}
 		});
+		self.noPixels = MemoryRange.allocate<u8>(0);
 		self.slotPool = pool;
 		self.byteCache = cache;
 		self.scheduler = scheduler;
@@ -167,6 +192,14 @@ public class TilePyramidCache {
 		self.deferredUploads = Vector<PendingTileUpload>();
 		self.deferredScratch = Vector<PendingTileUpload>();
 		self.slotKeys = keys;
+	}
+
+	/// Creates a cache like the constructor does, with a slot for each layer of `store`, where the pixels live. The
+	/// caller closes `store` after the cache.
+	public static TilePyramidCache inStore(TileStore store, i64 maxMemoryBytes, i64 frameUploadBudgetBytes, WorkScheduler scheduler, i64 lane = 0) {
+		TilePyramidCache cache = TilePyramidCache(i64(store.slotCount), maxMemoryBytes, frameUploadBudgetBytes, scheduler, lane);
+		cache.store = store;
+		return cache;
 	}
 
 	/// Whether this tile cache has been closed.
@@ -240,60 +273,105 @@ public class TilePyramidCache {
 		return self.byteCache[key];
 	}
 
-	private bool commitRefinement(TileKey key, TileLodState lod, i64 viewportGen, MemoryRange<u8> pixels) {
+	/// The encoder that uploads go into, which a cache with a `TileStore` can't do without.
+	private void requireEncoder(GpuCommandEncoder? enc) {
+		if (self.closedFlag) {
+			throw StateError("TilePyramidCache is closed");
+		}
+		if (self.store != null && enc == null) {
+			throw InvalidArgumentError("TilePyramidCache keeps its tiles on the GPU, so it needs the frame's command encoder to upload them");
+		}
+	}
+
+	/// Whether a refinement is still wanted and can go to the GPU now. `Done` says that nothing is in its way.
+	private TileCommit obstacle(TileKey key, TileLodState lod, i64 viewportGen, MemoryRange<u8> pixels, GpuCommandEncoder? enc) {
 		if (lod == TileLodState.Empty) {
-			return false;
+			return TileCommit.Refused;
 		}
 		if (viewportGen != self.currentViewportGen) {
 			self.staleDropped += 1;
-			return false;
+			return TileCommit.Refused;
 		}
-		if (pixels.length > self.byteCache.maxWeight) {
-			return false;
+		if (pixels.length > self.frameUploadBudget || pixels.length > self.byteCache.maxWeight) {
+			return TileCommit.Refused;
+		}
+		if (pixels.length > self.frameUploadBudget - self.frameBytesUploaded) {
+			return TileCommit.Later;
 		}
 		TileEntry? cur = self.byteCache.peek(key);
 		if (cur != null && tileLodRank(cur.lod) >= tileLodRank(lod)) {
-			return false;
+			return TileCommit.Refused;
+		}
+		TileStore? gpu = self.store;
+		if (gpu != null && enc != null) {
+			if (pixels.length != gpu.tileBytes(tileMipLevel(lod))) {
+				throw InvalidArgumentError(f"tile has {pixels.length} bytes, but its TileStore needs {gpu.tileBytes(tileMipLevel(lod))} at this stage");
+			}
+			if (!gpu.hasRoom(enc, tileMipLevel(lod))) {
+				return TileCommit.Later;
+			}
+		}
+		return TileCommit.Done;
+	}
+
+	private TileCommit commitRefinement(TileKey key, TileLodState lod, i64 viewportGen, MemoryRange<u8> pixels, GpuCommandEncoder? enc) {
+		TileCommit before = self.obstacle(key, lod, viewportGen, pixels, enc);
+		if (before != TileCommit.Done) {
+			return before;
+		}
+		TileStore? gpu = self.store;
+		// Making the entry can run a destructor that refines a tile, so it has no slot yet, and everything is read after it.
+		TileEntry entry = TileEntry(key, lod, -1, 0, viewportGen, pixels.length, gpu != null ? self.noPixels : pixels);
+		TileCommit after = self.obstacle(key, lod, viewportGen, pixels, enc);
+		if (after != TileCommit.Done) {
+			return after;
 		}
 		var (slot, slotGen) = self.slotPool.acquireSlot(key.packedKey);
 		if (slot < 0) {
-			return false;
+			return TileCommit.Refused;
 		}
 		TileKey? displaced = self.slotKeys[slot];
 		if (displaced != null && displaced != key) {
 			self.byteCache.remove(displaced);
-			self.slotKeys.remove(slot);
+			self.slotKeys[slot] = null;
 		}
-		TileEntry entry = TileEntry(key, lod, slot, slotGen, viewportGen, pixels);
-		bool kept = self.byteCache.put(key, entry, pixels.length);
+		entry.slotIdx = slot;
+		entry.slotGen = slotGen;
+		bool kept = false;
+		try {
+			kept = self.byteCache.put(key, entry, pixels.length);
+		} finally {
+			// Without memory a tile that was there stays, with its slot. A new one gives the slot back.
+			if (!self.byteCache.has(key)) {
+				self.slotKeys[slot] = null;
+				self.slotPool.releaseSlot(slot);
+			}
+		}
 		if (!kept) {
-			self.slotPool.releaseSlot(slot);
-			self.slotKeys.remove(slot);
-			return false;
+			return TileCommit.Refused;
 		}
 		if (!self.slotPool.commit(slot, slotGen, entry)) {
 			self.byteCache.remove(key);
+			self.slotKeys[slot] = null;
 			self.slotPool.releaseSlot(slot);
-			self.slotKeys.remove(slot);
 			self.staleDropped += 1;
-			return false;
+			return TileCommit.Refused;
+		}
+		if (gpu != null && enc != null) {
+			gpu.upload(enc, slot, tileMipLevel(lod), pixels);
 		}
 		self.slotKeys[slot] = key;
 		self.frameBytesUploaded += pixels.length;
 		self.committedRefinements += 1;
-		return true;
+		return TileCommit.Done;
 	}
 
 	/// Synchronously refines `key` in place to `lod` if within the current frame's upload budget.
 	/// Returns `true` if committed, or `false` if deferred by budget, oversized, already at `>= lod`, or pinned full.
-	public bool refineTileSync(TileKey key, TileLodState lod, MemoryRange<u8> pixels) {
-		if (self.closedFlag) {
-			throw StateError("TilePyramidCache is closed");
-		}
-		if (pixels.length > self.frameUploadBudget - self.frameBytesUploaded) {
-			return false;
-		}
-		return self.commitRefinement(key, lod, self.currentViewportGen, pixels);
+	/// With a `TileStore`, `enc` is the frame's encoder, outside any pass.
+	public bool refineTileSync(TileKey key, TileLodState lod, MemoryRange<u8> pixels, GpuCommandEncoder? enc = null) {
+		self.requireEncoder(enc);
+		return self.commitRefinement(key, lod, self.currentViewportGen, pixels, enc) == TileCommit.Done;
 	}
 
 	/// Schedules asynchronous background refinement for `key` to `targetLod` on `WorkScheduler`.
@@ -326,27 +404,20 @@ public class TilePyramidCache {
 	/// Drains completed background refinements and commits them in place up to the frame byte upload budget.
 	/// Drops stale viewport generations and tiles larger than `frameUploadBudget` or `maxMemoryBytes`;
 	/// defers remaining over-budget tiles to subsequent frames without steady-state vector allocations.
-	public i64 pumpUploads() {
-		if (self.closedFlag) {
-			throw StateError("TilePyramidCache is closed");
-		}
+	/// With a `TileStore`, `enc` is the frame's encoder, outside any pass.
+	public i64 pumpUploads(GpuCommandEncoder? enc = null) {
+		self.requireEncoder(enc);
 		i64 committed = 0;
 		if (!self.deferredUploads.isEmpty) {
 			self.deferredScratch.clear();
 			for item in self.deferredUploads {
-				if (item.viewportGeneration != self.currentViewportGen) {
-					self.staleDropped += 1;
-					continue;
-				}
-				if (item.pixels.length > self.frameUploadBudget || item.pixels.length > self.byteCache.maxWeight) {
-					continue;
-				}
-				if (item.pixels.length > self.frameUploadBudget - self.frameBytesUploaded) {
-					self.deferredScratch.push(item);
-					continue;
-				}
-				if (self.commitRefinement(item.key, item.lod, item.viewportGeneration, item.pixels)) {
-					committed += 1;
+				switch (self.commitRefinement(item.key, item.lod, item.viewportGeneration, item.pixels, enc)) {
+					case TileCommit.Done:
+						committed += 1;
+					case TileCommit.Later:
+						self.deferredScratch.push(item);
+					case TileCommit.Refused:
+						continue;
 				}
 			}
 			Vector<PendingTileUpload> prev = self.deferredUploads;
@@ -360,19 +431,13 @@ public class TilePyramidCache {
 				break;
 			}
 			PendingTileUpload item = popped;
-			if (item.viewportGeneration != self.currentViewportGen) {
-				self.staleDropped += 1;
-				continue;
-			}
-			if (item.pixels.length > self.frameUploadBudget || item.pixels.length > self.byteCache.maxWeight) {
-				continue;
-			}
-			if (item.pixels.length > self.frameUploadBudget - self.frameBytesUploaded) {
-				self.deferredUploads.push(item);
-				continue;
-			}
-			if (self.commitRefinement(item.key, item.lod, item.viewportGeneration, item.pixels)) {
-				committed += 1;
+			switch (self.commitRefinement(item.key, item.lod, item.viewportGeneration, item.pixels, enc)) {
+				case TileCommit.Done:
+					committed += 1;
+				case TileCommit.Later:
+					self.deferredUploads.push(item);
+				case TileCommit.Refused:
+					continue;
 			}
 		}
 		return committed;

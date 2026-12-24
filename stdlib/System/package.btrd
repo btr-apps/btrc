@@ -3,5 +3,7 @@
 package Library.System;
 
 dependency Library.Core;
-dependency Interop.Posix;
-dependency Interop.Apple;
+dependency Library.Interop.Posix;
+dependency Library.Interop.Apple;
+dependency Library.Interop.Windows;
+dependency Library.Interop.Web;
