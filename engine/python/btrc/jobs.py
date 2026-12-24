@@ -221,7 +221,7 @@ def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
         for feature in language.features:
             for pattern in refs[feature.name]:
                 overloads = language.grammar.patterns[pattern]
-                must = (set() if pattern in language.pattern_operators
+                must = (set() if pattern in language.pattern_operators or overloads[0].name == feature.otherwise
                         else set.intersection(*(required[each.name] for each in overloads)))
                 may = set().union(*(possible[each.name] for each in overloads))
                 op_may = set().union(*(ops[each.name] for each in overloads))

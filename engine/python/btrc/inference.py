@@ -17,7 +17,7 @@ converts to.
 
 from .interface import written
 from .lexer import number
-from .loader import TYPE_NAME, Language, a, split
+from .loader import TYPE_NAME, Language, Type, a, split
 from .parser import MANY, PARAMETER
 from .reader import Feature, Parameter, qualifiers, qualify_type
 from .symbol_table import CheckError, Expansion, SymbolTable, Types, Word
@@ -417,8 +417,10 @@ class Inference:
                 core.deferred.append((wanted, value))
             else:
                 category = core.generics[core.unbound(type)[0]]
-                where = value if isinstance(value, Word) else value.word
-                raise CheckError(where, "E0104", f"can't infer which {category + ' ' if category else ''}type this is")
+                where, others = (value, []) if isinstance(value, Word) else (value.word, value.others)
+                missing = [self.missing_prelude(feature.sig_prelude, where) for feature, *_ in others]
+                raise next(filter(None, missing), None) or CheckError(
+                    where, "E0104", f"can't infer which {category + ' ' if category else ''}type this is")
         if core.pending is None and len(core.generics) > len(core.feature.generics):
             for name in core.generics:  # a type parameter of the function it calls that nothing gives a type
                 if name not in core.types and name not in core.feature.generics:
@@ -490,13 +492,17 @@ class Inference:
         if child[0] == PARAMETER:
             return expansion.arguments[child[1]].text
         qualified = self.qualified_type(child[2], expansion)
-        found = self.types.generic.get(qualified) or dict.get(self.types, qualified)
-        if found and found.native and not (self.table.native or self.table.generated) and expansion.feature is None:
-            raise CheckError(Word(qualified, child[1], expansion), "E0123",
-                             f"only a package that says @native can name '{qualified}'")
+        self.check_native(self.types.generic.get(qualified) or dict.get(self.types, qualified),
+                          Word(qualified, child[1], expansion), expansion)
         if qualified not in self.types.generic:
             self.named(Word(qualified, child[1], expansion))
         return qualified
+
+    def check_native(self, found: Type | None, word: Word, expansion: Expansion) -> None:
+        """Refuses a type that is @native in code that a package without @native wrote."""
+        if found and found.native and not (self.table.native or self.table.generated) and expansion.feature is None:
+            raise CheckError(word, "E0123", f"only a package that says @native can name '"
+                                            f"{found.instance_of or found.name}'")
 
     def qualified_type(self, name: str, expansion: Expansion) -> str:
         """A type name as resolved here: a shorthand's type parameter, a @prelude type inside a

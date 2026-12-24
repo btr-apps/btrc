@@ -12,10 +12,43 @@ from pathlib import Path
 
 from test_bindings import make_package
 from test_build import ROOT
+from test_gpu import find_oracle, in_sandbox, verify_cuda_syntax, verify_metal_live
 
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+
+STRUCTS = """public struct Light { public f32x3 at; public f32 power = 1.0; }
+public struct Scene {
+	public f32[4] weights = [1, 2, 3, 4];
+	public Light[2] lights;
+	public f32x3[3] points;
+	public f32[2][3] rows;
+	public u32 count = 0;
+}
+@align(64) public struct Cell { public f32[3] w; public u32 tag; }
+"""
+KERNEL = STRUCTS + """public const i32[6] ZIGZAG = [0, 1, 8, 16, 9, 2];
+
+f32 total(f32[4] weights) { f32 made = 0; for each in weights { made += each; } return made; }
+
+@gpu(compute)
+public void step(ReadBuffer<Scene> src, ReadWriteBuffer<Scene> state, WriteBuffer<Cell> out, Scene uniform, f32 dt) {
+	u32 i = Gpu.globalId().x;
+	Scene s = src[i];
+	s.weights[1] = dt;
+	s.weights[i & 3] += total(uniform.weights);
+	s.lights[i & 1].power = f32(ZIGZAG[i & 3]);
+	s.rows[1][2] = s.points[2].x;
+	if (s.weights == uniform.weights) { s.count += 1; }
+	if (s.lights == uniform.lights && s.points == uniform.points && s.rows == uniform.rows) { s.count += 2; }
+	state[i] = s;
+	state[i].weights[2] = 4;
+	i32[3] local = [1, 2, 3];
+	local[i & 1] = 7;
+	out[i] = Cell([s.weights[0], 2, f32(local[2])], s.count);
+}
+"""
 
 
 class Programs(unittest.TestCase):
@@ -255,6 +288,61 @@ void main() {}
       "Main.btrc:21:33: E0142: index -1 is out of range for length 2",
       "Main.btrc:22:59: E0136: '@raised' has effect 'throws', forbidden here (throws), in the body of "
       "'@checkedIndex'"])
+
+    def test_a_struct_with_arrays_has_the_same_layout_in_c_and_on_a_gpu(self):
+        package = self.package(STRUCTS + """
+void main() {
+	Cell c = Cell([1, 2, 3], 4);
+	Scene s = Scene([1, 2, 3, 4], [Light(f32x3(1, 2, 3)), Light(f32x3(1, 2, 3))],
+		[f32x3(1, 2, 3), f32x3(1, 2, 3), f32x3(1, 2, 3)], [[1, 2, 3], [4, 5, 6]]);
+	Console.print(f"{@sizeOf<Scene>()} {@alignOf<Scene>()} {@sizeOf<Cell>()} {@sizeOf<f32[2][3]>()} {c.tag} {s.count}");
+}
+""")
+        result = build(package, self.folder / "store")
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(subprocess.check_output([result.executable], text=True, timeout=30), "160 16 64 24 4 0\n")
+        source = next(package.rglob("*Main*.c")).read_text() + "\n#include <stddef.h>\n"
+        for field, offset in (("weights", 0), ("lights", 16), ("points", 80), ("rows", 128), ("count", 152)):
+            source += f'_Static_assert(offsetof({package.name}__Main__Scene, {field}) == {offset}, "{field}");\n'
+        done = subprocess.run(["cc", "-std=c11", "-pedantic-errors", "-fsyntax-only", "-x", "c", "-"], input=source,
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        kernels = make_package(self.folder, "Kernels", {"Main.btrc": KERNEL}, use_core=False)
+        made = {}
+        for target in ("metal", "wgsl", "cuda"):
+            result = build(kernels, self.folder / "store", target=target)
+            self.assertEqual(result.diagnostics, [], target)
+            made[target] = result.outputs[0]
+        for line in ("@align(16) @size(16) weights: array<f32, 4>,", "@align(16) @size(64) lights: array<",
+                     "@align(16) @size(48) points: array<vec3<f32>, 3>,", "@size(24) rows: array<array<f32, 3>, 2>,"):
+            self.assertIn(line, Path(made["wgsl"]).read_text())
+        verify_metal_live(made["metal"])
+        verify_cuda_syntax(made["cuda"])
+        if (naga := find_oracle("/nix/store/*naga*/bin/naga")) and not in_sandbox():
+            done = subprocess.run([naga, made["wgsl"]], capture_output=True, text=True, timeout=30)
+            self.assertEqual(done.returncode, 0, done.stderr)
+        for target in ("spirv", "dxil"):
+            told = build(kernels, self.folder / "store", target=target).diagnostics
+            self.assertIn(f"Main.btrc:2:15: error E0143: target '{target}' doesn't support type 'f32[4]'", told)
+
+    def test_a_package_with_no_prelude_has_arrays_where_one_is_expected(self):
+        package = make_package(self.folder, "Bare", {"Main.btrc": """void main() {
+	i32[2] n = [1, 2];
+	i32 total = 0;
+	for each in n { total += each + n[1]; }
+	Console.print(total);
+}
+"""}, use_core=False)
+        result = build(package, self.folder / "store")
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(subprocess.check_output([result.executable], text=True, timeout=30), "7\n")
+        package = make_package(self.folder, "Unknown", {"Main.btrc": """void a() { var n = [i32(1), 2]; }
+i32 b(i32[2] m, i64 at) { return m[at]; }
+void main() {}
+"""}, use_core=False)
+        self.assertEqual(build(package, self.folder / "store").diagnostics, [
+            "Main.btrc:1:20: error E0133: 'Vector' is needed here, and no prelude of this package declares it",
+            "Main.btrc:2:35: error E0133: 'Error' is needed here, and no prelude of this package declares it"])
 
 
 if __name__ == "__main__":

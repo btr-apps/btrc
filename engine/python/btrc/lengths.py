@@ -1,7 +1,7 @@
 """Whole numbers that belong to a type or to a call: how many items a program wrote, and the index of a
 value whose type has its length, which is proven to be in range or checked."""
 
-from . import intervals, lowering
+from . import intervals
 from .inference import Core
 from .lexer import unescape
 from .parser import MANY
@@ -40,7 +40,7 @@ def check_index(checker, node: Core, env: intervals.Env) -> None:
         made = Core(checker.language.by_name[node.feature.otherwise], [
             index, Word(length, node.word.token, node.word.expansion)], node.word)
         made.type = made.types[made.feature.result] = index.type
-        node.values[at] = lowering.expand(checker, made)
+        node.values[at] = checker.commit(made)
     if key is not None and length.isdecimal():  # the index is in range from here on
         intervals.tighten(env, key, 0, size - 1, checker)
     node.checked = True

@@ -97,8 +97,7 @@ class Checker(Flow):
         over = list(zip(overloads, orders))
         if self.language.pattern_prelude[node[1]]:
             missing = [self.missing_prelude(f.sig_prelude, word) for f in overloads]
-            if missing[0]:  # the first overload is what the pattern makes where nothing says otherwise
-                raise missing[0]
+            tried += filter(None, missing[:1])  # the first overload is what the pattern means where nothing fits
             over = [each for each, m in zip(over, missing) if m is None]
         for group in self.filter_overloads(over, node[1], given):
             for feature, order in group:
@@ -115,15 +114,14 @@ class Checker(Flow):
         fits = [core for core in fits
                 if (len(core.converted), core.feature.derived, len(core.feature.generics)) == best]
         if len(fits) == 1:
-            if (self.types.has_native and not (self.table.native or self.table.generated)
-                    and expansion.feature is None and fits[0].type):
-                found = self.types.get(fits[0].type)
-                if found is not None and found.native:
-                    who = found.instance_of or found.name
-                    raise CheckError(word, "E0123", f"only a package that says @native can name '{who}'")
+            if self.types.has_native:
+                self.check_native(self.types.get(fits[0].type), word, expansion)
             made = self.commit(fits[0])
             if (head := makes.get(fits[0].feature)) is not None:
-                made.others = [(f, o, given) for f, o in over if makes.get(f, head) != head]
+                made.others = [(f, o, given) for f, o in zip(overloads, orders) if (f, o) not in over
+                               or makes.get(f, head) != head]
+                if made.type and (first, orders[0]) not in over:  # only a context that expects this type gives it
+                    made.pending, made.category, made.type = made.type, self.types.generic[head].category, None
             return self.narrow(made) if self.narrowed else made
         if len(fits) > 1 and all(c.pending is not None and c.category is not None for c in fits):
             if (super_cat := self.supercategory([c.category for c in fits])) is not None:
@@ -141,7 +139,7 @@ class Checker(Flow):
         precise, found = [miss for miss in real if miss.code != "E0103"], [
             each for value in given for each in (value if isinstance(value, list) else [value])]
         described = ", ".join(each.described(self.language.spell) for each in found if isinstance(each, Core))
-        alone = first.kind != VALUE or len(real) == 1 and (len(tried) > 1 or real[0].called)
+        alone = first.loops or len(real) == 1 and (len(tried) > 1 or first.kind != VALUE or real[0].called)
         has_named = not real[0].called and any(isinstance(each, Core) and each.feature.named_argument for each in found)
         if precise or not (described or called) or alone or has_named:
             raise max(precise or real, key=lambda miss: miss.reached)

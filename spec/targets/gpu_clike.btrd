@@ -41,7 +41,7 @@ target gpu_clike;
 irreducible inlineDeclaration;
 @emit("", declarations = "{member.inlineDeclarations}", helpers = "{member.inlineHelpers}")
 irreducible inlineMember;
-@when(T, vector, matrix, struct)
+@when(T, vector, matrix, struct, array)
 @emit("", declarations = "#define {name} ({value})")
 irreducible constant;
 @emit("", declarations = "#define {name} (({type})({value}))")
@@ -52,7 +52,7 @@ irreducible constant;
 @emit("{member}") irreducible getterMember;
 @emit("{member}") irreducible setterMember;
 @emit("{member}", deref = "(*{name})") irreducible mutatingMember;
-@when(T, vector, matrix, struct)
+@when(T, vector, matrix, struct, array)
 @emit("", staticDecls = "#define {enclosing}_q{name} ({value})")
 irreducible staticConstant;
 @emit("", staticDecls = "#define {enclosing}_q{name} (({type})({value}))")
@@ -60,10 +60,10 @@ irreducible staticConstant;
 @partial irreducible staticField;
 @emit("{type}_q{field}") irreducible readStatic;
 @when(T, vector) @emit("{type} {name};", start = "(*made).{name} = {value};", eq = "&& all(a__.{name} == b__.{name})") irreducible field;
-@when(T, matrix, struct) @emit("{type} {name};", start = "(*made).{name} = {value};", eq = "&& {T.eq}(a__.{name}, b__.{name})") irreducible field;
+@when(T, matrix, struct, array) @emit("{type} {name};", start = "(*made).{name} = {value};", eq = "&& {T.eq}(a__.{name}, b__.{name})") irreducible field;
 @emit("{type} {name};", start = "(*made).{name} = {value};", eq = "&& (a__.{name} == b__.{name})") irreducible field;
 @when(T, vector) @emit("{type} {name};", start = "", eq = "&& all(a__.{name} == b__.{name})") irreducible uninitializedField;
-@when(T, matrix, struct) @emit("{type} {name};", start = "", eq = "&& {T.eq}(a__.{name}, b__.{name})") irreducible uninitializedField;
+@when(T, matrix, struct, array) @emit("{type} {name};", start = "", eq = "&& {T.eq}(a__.{name}, b__.{name})") irreducible uninitializedField;
 @emit("{type} {name};", start = "", eq = "&& (a__.{name} == b__.{name})") irreducible uninitializedField;
 @emit("{type} {name}") irreducible parameter;
 @emit("{type} {name}",
@@ -233,3 +233,10 @@ irreducible indexSet;
 @emit("{buffer}[{index}]") irreducible rwBufferGet;
 @emit("{buffer}[{index}]") irreducible writeBufferSlot;
 @emit("{buffer}[{index}] = {value}") irreducible writeBufferSet;
+
+// Fixed arrays: a struct around an array.
+
+@emit("{FixedArray<T,N>}{{ {{ {items:, } }} }}") irreducible arrayLiteral;
+@emit("{values}.items[{index}]") irreducible arrayElement;
+@emit("{values}.items[{index}]") irreducible arrayElementI;
+@emit("{FixedArray<T,N>.eq}({a}, {b})") irreducible arrayEqual;

@@ -65,7 +65,7 @@ i64 alignOf<T>(Type<T> type);
 /// it copies its elements, it is stored inside the struct or the array that has it, and it allocates
 /// nothing. `N` is a type parameter that stands for a whole number, so a `u8[16]` isn't a `u8[32]`.
 @is(array, value) @referenceCounted(T) @layout(N)
-@derives(plain, bitwise, staticInit, gpuElement)
+@derives(plain, bitwise, staticInit, gpuElement, gpuParam)
 @derives(structuralEq, grant = structuralEq)
 @derives(structuralEq, grant = IEquatable)
 type FixedArray<T, N : Number>;
