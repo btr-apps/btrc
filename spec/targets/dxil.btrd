@@ -188,7 +188,7 @@ irreducible uninitializedField;
 irreducible uninitializedField;
 @emit("", place = "({type} {fieldOffset})", start = "", eq = "") irreducible uninitializedField;
 
-@emit("(fn %fn_{name}_qstart ((%v_made ref)) (%r %t_void)\n\t{members.start:\n})\n(fn %fn_{name}_qeq ((%v_a %t_{name}) (%v_b %t_{name})) (%r %t_i1)\n\t(st %r (fold and {members.eq: })))",
+@emit("(fn %fn_{name}_qstart ((%v_made ref)) (%r %t_void)\n\t{members.start:\n})\n(fn %fn_{name}_qeq ((%v_a %t_{name}) (%v_b %t_{name})) (%r %t_i1)\n\t(st %r (fold and (int %t_i1 1) {members.eq: })))",
 	layouts = "(type %t_{name} {members.place: })", declarations = "{members.staticDecls:\n}",
 	type = "%t_{name}", symbol = "{name}", stride = "{stride}", align = "{align}", start = "%fn_{name}_qstart", eq = "%fn_{name}_qeq")
 irreducible structDeclaration;

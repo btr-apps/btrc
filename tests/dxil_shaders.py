@@ -55,6 +55,8 @@ struct Small {
 	i64 f;
 }
 
+struct Nothing {}
+
 struct Span {
 	public u32 low;
 	u32 high = 9;
@@ -148,6 +150,7 @@ KERNELS = {
                     (reals("f32x3x3", 9), reals("f32x3", 3, 9))),
     "lanes": Kernel("i32x4", "i32x4 v = a * b - -a; v.w = v.x; return v == a ? v : v.wzyx;", (("i32x4", "i32x4(i32(noise(i, 0)), 3, i32(noise(i, 1)), -9)"),
                                           ("i32x4", "i32x4(i32(noise(i, 2)), 5, 6, i32(noise(i, 3)))"))),
+    "nothing": Kernel("u32", "Nothing x = Nothing(); return x == Nothing() ? a : 0;", (whole("u32"),)),
     "objects": Kernel("Inner", "Inner x = a; x.grow(2.0); if (x == a) { return Inner.square(3.0); } "
                                "x.tag = u32(x.area()); return x;",
                       (("Inner", "Inner(f32x2(real(i, 0), 2.0), i32(i), i)"),)),

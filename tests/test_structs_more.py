@@ -300,10 +300,11 @@ class StructsRound1(unittest.TestCase):
                             p = subprocess.run([spv_val, "--target-env", "vulkan1.2", out], capture_output=True, text=True)
                             self.assertEqual(p.returncode, 0, p.stderr)
                     else:
-                        # The layout is the one of the host: Particle has 32 bytes, with its mass at 16 and its Inner at
-                        # 20, and Transform has 64, with its scale at 48.
+                        # The layout is the one of the host: Particle has 32 bytes, with its pos in three lanes at 0,
+                        # and its mass and its Inner in three at 16. Transform has 64, with its scale at 48.
                         [info] = verify_dxil_files(res.outputs).values()
-                        self.assertLessEqual({16, 20, 48}, info["added"])
+                        self.assertLessEqual({(0, 7), (16, 7)}, info["stored"])
+                        self.assertIn(48, info["added"])
                         self.assertLessEqual({32, 64}, info["multiplied"])
 
             # A8: WriteBuffer<S> rejects reads, field reads, partial field writes, and `@mut` calls (`E0108`).

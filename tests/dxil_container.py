@@ -110,8 +110,8 @@ def bitcode(bc: bytes) -> tuple[list[int], list[tuple[int, int, list[int]]]]:
 
 def module(records: list[tuple[int, int, list[int]]]) -> dict:
     """What the validator wants of a module: scalars only, one function of type `void ()`, which calls every function
-    that is declared, and the named metadata. Gives the entry point's name, what it calls, and the constants that it adds
-    and multiplies with, among which are a buffer's offsets and strides."""
+    that is declared, and the named metadata. Gives the entry point's name, what it calls, the constants that it adds and
+    multiplies with, among which are a buffer's offsets and strides, and the offset and lanes (a mask) of each store."""
     def of(block: int, *codes: int) -> list[list[int]]:
         return [operands for where, code, operands in records if where == block and code in codes]
 
@@ -126,17 +126,21 @@ def module(records: list[tuple[int, int, list[int]]]) -> dict:
     assert set(names) == set(range(len(functions))), "every function has a name"
     constants = [operands[0] >> 1 if code == 4 else None for where, code, operands in records if where == 11 and code != 1]
     known = dict(enumerate(constants, len(functions)))
-    here, called, added, multiplied = len(functions) + len(constants), set(), set(), set()
+    here, called, added, multiplied, offsets, stored = len(functions) + len(constants), set(), set(), set(), {}, set()
     for where, code, operands in records:
         if where != 12 or code == 1:
             continue
         if code == 34:
             callee = here - operands[3]
             called.add(names[callee])
+            if "ufferStore" in names[callee]:
+                _, _, where_to, _, *_, mask = [here - each for each in operands[4:13]]
+                stored.add((offsets.get(where_to, 0), known[mask]))
             here += types[types[operands[2]][1][1]][0] != 2
         else:
             if code == 2 and operands[2] in (0, 2):
                 (multiplied if operands[2] else added).add(known.get(here - operands[1]))
+                offsets[here] = 0 if operands[2] else known.get(here - operands[1], 0)
             here += code not in NO_VALUE
     assert called == set(names.values()) - {names[entry]}, "every declared function is called"
     named = [bytes(operands).decode() for operands in of(15, 4)]
@@ -146,7 +150,7 @@ def module(records: list[tuple[int, int, list[int]]]) -> dict:
     assert len(state) == [code for code, _ in types].count(11) == named.count("dx.viewIdState")
     strings = [bytes(operands).decode() for operands in of(15, 1)]
     assert names[entry] in strings, "the metadata names the entry point"
-    return {"entry": names[entry], "calls": called, "strings": strings, "added": added, "multiplied": multiplied,
+    return {"entry": names[entry], "calls": called, "strings": strings, "added": added, "multiplied": multiplied, "stored": stored,
             "state": state[0] if state else []}
 
 
