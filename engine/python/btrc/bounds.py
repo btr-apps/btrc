@@ -206,9 +206,12 @@ def check(checker, declaration: Core) -> None:
                         if changes(sub_node, checker):
                             drop_matching(cur, lambda k: isinstance(k, tuple))
             return
-        for v in node.values:
-            if isinstance(v, (Core, list)):
-                walk_expr(v, cur)
+        operands = [v for v in node.values if isinstance(v, (Core, list))]
+        for n, v in enumerate(operands):
+            # A read without a check can run after a later operand, because only what can throw goes before a statement.
+            if any(changes(later, checker) for later in operands[n + 1:]):
+                drop_matching(cur, lambda k: isinstance(k, tuple))
+            walk_expr(v, cur)
         orig_proven = ()
         if (parts := call_parts(node)) is not None:
             fn_idx, fn, recv, args = parts
