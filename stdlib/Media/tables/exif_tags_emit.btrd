@@ -14,11 +14,11 @@ render enums;
 render enum_tag;
 
 @render("enum_type",
-	body = "/// Standard TIFF IFD field type codes.\npublic enum ExifFieldType : u16 {{\n{@type_variants}\n}}")
+	body = "/// Standard TIFF IFD field type codes.\npublic enum ExifFieldType : u8 {{\n{@type_variants}\n}}")
 render enum_type;
 
 @render("tag_fns",
-	body = "{@fn_tag_from_code}\n\n{@fn_type_from_code}\n\n{@fn_tag_name}\n\n{@fn_tag_name_from_code}\n\n{@fn_tag_default_type}")
+	body = "{@fn_tag_from_code}\n\n{@fn_type_from_code}\n\n{@fn_tag_name}\n\n{@fn_tag_name_from_code}\n\n{@fn_tag_default_type}\n\n{@fn_tag_directory}")
 render tag_fns;
 
 @render("fn_tag_from_code",
@@ -40,6 +40,10 @@ render fn_tag_name_from_code;
 @render("fn_tag_default_type",
 	body = "/// Returns the canonical `ExifFieldType` for `tag`.\n@inline @realtime public ExifFieldType exifTagDefaultType(ExifTag tag) {{\n\tswitch (tag) {{\n{@tag_default_types}\n\t}}\n}}")
 render fn_tag_default_type;
+
+@render("fn_tag_directory",
+	body = "/// Returns the directory that `tag` belongs to: `IFD0`, `EXIF` or `GPS`.\n@noThrow public string exifTagDirectory(ExifTag tag) {{\n\tswitch (tag) {{\n{@tag_directories}\n\t}}\n}}")
+render fn_tag_directory;
 
 @render("type_fns", body = "{@fn_type_byte_size}\n\n{@fn_type_name}")
 render type_fns;
@@ -79,6 +83,10 @@ render tag_code_names;
 @render("tag_default_types", each = "exif_tag", sort = "tag_id", sep = "\n",
 	body = "\t\tcase ExifTag.{name}: return {@type_enum_by_code};")
 render tag_default_types;
+
+@render("tag_directories", each = "exif_tag", sort = "tag_id", sep = "\n",
+	body = "\t\tcase ExifTag.{name}: return \"{ifd}\";")
+render tag_directories;
 
 @render("type_enum_by_code", when = "type_code=1", body = "ExifFieldType.Byte") render tc1;
 @render("type_enum_by_code", when = "type_code=2", body = "ExifFieldType.Ascii") render tc2;

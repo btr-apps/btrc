@@ -412,8 +412,6 @@ void main() {
 
 
 class ExifArrays(_MediaTestCase):
-    # Today: only the degrees are kept, so 48 degrees 51 minutes 30 seconds reads as 48.
-    @unittest.expectedFailure
     def test_gps_positions_have_minutes_and_seconds(self):
         def entry(tag, kind, count, value):
             return struct.pack(">HHI", tag, kind, count) + value
@@ -430,7 +428,7 @@ void main() {
 	f64? latitude = exif.latitude;
 	f64? longitude = exif.longitude;
 	if (latitude != null && longitude != null) { Console.print(f"{Math.round(latitude * 1e6)} {Math.round(longitude * 1e6)}"); }
-	Vector<f64>? parts = exif.getRationals(ExifTag.GPSLatitude);
+	Vector<f64>? parts = exif.getNumbers(ExifTag.GPSLatitude);
 	if (parts != null) { Console.print(f"{parts.length}: {parts[0]} {parts[1]} {parts[2]}"); }
 }
 """.replace("PATH", self.path("gps.exif")))
