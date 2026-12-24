@@ -95,8 +95,6 @@ class D3d12Encoder {
 	i32 passWidth = 0;
 	i32 passHeight = 0;
 	i64 colorCount = 0;
-	Vector<ColorAttachmentDesc> passColors;
-	DepthStencilAttachmentDesc? passDepth = null;
 	Vector<D3d12Resolve> resolves;
 	GpuCounts counts;
 	MemoryRange<u64> targetHandles;
@@ -127,7 +125,6 @@ class D3d12Encoder {
 		self.key = Vector<u64>(GPU_BINDING_COUNT * SET_KEY_WORDS);
 		self.shaderHeaps = ID3D12DescriptorHeapArray(2);
 		self.variant = D3d12Variant(DepthBias(), D3D12_STRIP_CUT_NONE);
-		self.passColors = Vector<ColorAttachmentDesc>(i64(MAX_COLOR_ATTACHMENTS));
 		self.resolves = Vector<D3d12Resolve>(i64(MAX_COLOR_ATTACHMENTS));
 		self.counts = GpuCounts();
 		self.targetHandles = MemoryRange.allocate<u64>(i64(MAX_COLOR_ATTACHMENTS));
@@ -167,30 +164,15 @@ class D3d12Encoder {
 		self.pass = 0;
 		self.setHeaps(cl);
 		for (i64 i = 0; i < cmdBuf.length; i += 1) {
-			self.record(slot, cl, cmdBuf, cmdBuf[i]);
+			self.record(slot, cl, cmdBuf, cmdBuf.get(i));
 		}
 		return self.counts;
 	}
 
 	private void record(D3d12SubmitSlot slot, ID3D12GraphicsCommandList cl, GpuCommandBuffer cmdBuf, GpuCommand cmd) {
 		switch (cmd) {
-			case GpuCommand.BeginRenderPass(targetId, loadOp, storeOp, r, g, b, a):
-				self.startPass();
-				self.passColors.push(ColorAttachmentDesc(targetId, loadOp, storeOp, r, g, b, a));
-				self.beginPass(cl);
-			case GpuCommand.BeginRenderPassWithDepth(targetId, loadOp, storeOp, r, g, b, a, depthId, depthLoad, depthStore, clearDepth):
-				self.startPass();
-				self.passColors.push(ColorAttachmentDesc(targetId, loadOp, storeOp, r, g, b, a));
-				self.passDepth = DepthStencilAttachmentDesc(depthId, depthLoad, depthStore, clearDepth, depthLoad, depthStore);
-				self.beginPass(cl);
-			case GpuCommand.BeginRenderPassDesc(descIndex):
-				RenderPassDesc desc = cmdBuf.passDescAt(descIndex);
-				self.startPass();
-				for c in desc.colorAttachments {
-					self.passColors.push(c);
-				}
-				self.passDepth = desc.depthStencilAttachment;
-				self.beginPass(cl);
+			case GpuCommand.BeginRenderPass(index):
+				self.beginPass(cl, cmdBuf.passDescAt(index));
 			case GpuCommand.EndRenderPass:
 				self.endPass(cl);
 			case GpuCommand.SetRenderPipeline(pipelineId):
@@ -211,13 +193,13 @@ class D3d12Encoder {
 				self.setViewport(cl, x, y, width, height, minDepth, maxDepth);
 			case GpuCommand.SetScissor(x, y, width, height):
 				self.setScissor(cl, x, y, width, height);
-			case GpuCommand.SetBlendColor(r, g, b, a):
-				self.setBlend(cl, r, g, b, a);
+			case GpuCommand.SetBlendColor(color):
+				self.setBlend(cl, color);
 			case GpuCommand.SetStencilReference(frontRef, backRef):
 				// The device says that it has one for both faces, so these are equal.
 				D3D12CmdList_omSetStencilRef(cl, frontRef);
-			case GpuCommand.SetDepthBias(bias, slopeScale, clamp):
-				self.setVariant(D3d12Variant(DepthBias(bias, slopeScale, clamp), self.variant.stripCut));
+			case GpuCommand.SetDepthBias(bias):
+				self.setVariant(D3d12Variant(bias, self.variant.stripCut));
 			case GpuCommand.SetVertexBuffer(slotIndex, bufferId, offset):
 				self.setVertexBuffer(slotIndex, bufferId, offset);
 			case GpuCommand.SetIndexBuffer(bufferId, offset, index32):
@@ -251,21 +233,15 @@ class D3d12Encoder {
 			case GpuCommand.CopyBufferToBuffer(srcId, srcOffset, dstId, dstOffset, count):
 				self.countCopy();
 				self.copy.bufferToBuffer(cl, self.entries.buffer(srcId), srcOffset, self.entries.buffer(dstId), dstOffset, count);
-			case GpuCommand.CopyBufferToTexture(bufId, offset, rowPitch, texId, mip, x, y, width, height):
+			case GpuCommand.CopyBufferToTexture(source, target):
 				self.countCopy();
-				self.copy.bufferToTexture(cl, self.entries.buffer(bufId), offset, rowPitch, self.entries.texture(texId), TextureRegion(mip, 0, x, y), width, height);
-			case GpuCommand.CopyBufferToTextureLayer(bufId, offset, rowPitch, texId, mip, layer, x, y, width, height):
+				self.copy.bufferToTexture(cl, self.entries.buffer(source.buffer), source, self.entries.texture(target.texture), target);
+			case GpuCommand.CopyTextureToBuffer(source, target):
 				self.countCopy();
-				self.copy.bufferToTexture(cl, self.entries.buffer(bufId), offset, rowPitch, self.entries.texture(texId), TextureRegion(mip, layer, x, y), width, height);
-			case GpuCommand.CopyTextureToBuffer(texId, mip, x, y, width, height, bufId, offset, rowPitch):
+				self.copy.textureToBuffer(cl, self.entries.texture(source.texture), 0, source, self.entries.buffer(target.buffer), target);
+			case GpuCommand.CopyTextureToTexture(source, target):
 				self.countCopy();
-				self.copy.textureToBuffer(cl, self.entries.texture(texId), 0, TextureRegion(mip, 0, x, y), width, height, self.entries.buffer(bufId), offset, rowPitch);
-			case GpuCommand.CopyTextureToBufferLayer(texId, mip, layer, x, y, width, height, bufId, offset, rowPitch):
-				self.countCopy();
-				self.copy.textureToBuffer(cl, self.entries.texture(texId), 0, TextureRegion(mip, layer, x, y), width, height, self.entries.buffer(bufId), offset, rowPitch);
-			case GpuCommand.CopyTextureToTexture(srcId, srcMip, srcLayer, srcX, srcY, dstId, dstMip, dstLayer, dstX, dstY, width, height):
-				self.countCopy();
-				self.copy.textureToTexture(cl, self.entries.texture(srcId), TextureRegion(srcMip, srcLayer, srcX, srcY), self.entries.texture(dstId), TextureRegion(dstMip, dstLayer, dstX, dstY), width, height);
+				self.copy.textureToTexture(cl, self.entries.texture(source.texture), source, self.entries.texture(target.texture), target);
 			case GpuCommand.GenerateMipmaps(textureId):
 				self.countCopy();
 				// The device says that it has no command for this, so only a texture without a use gets here.
@@ -309,39 +285,33 @@ class D3d12Encoder {
 		}
 	}
 
-	private void startPass() {
-		self.passColors.clear();
-		self.passDepth = null;
-		self.resolves.clear();
-	}
-
 	/// Takes the size of the pass from an attachment. They all have the same.
 	private void sizePass(D3d12TextureEntry tex, i32 mipLevel) {
 		self.passWidth = textureMipExtent(tex.width, mipLevel);
 		self.passHeight = textureMipExtent(tex.height, mipLevel);
 	}
 
-	/// Sets the attachments that `passColors` and `passDepth` name, clears them, and sets the pass's
-	/// first viewport and state.
-	private void beginPass(ID3D12GraphicsCommandList cl) {
+	/// Sets the attachments of `desc`, clears them, and sets the pass's first viewport and state.
+	private void beginPass(ID3D12GraphicsCommandList cl, RenderPassDesc desc) {
+		self.resolves.clear();
 		self.colorCount = 0;
 		self.sync.nextCommand();
-		for c in self.passColors {
+		for c in desc.colorAttachments {
 			self.addColor(cl, c);
 		}
-		DepthStencilAttachmentDesc? depth = self.passDepth;
+		DepthStencilAttachmentDesc? depth = desc.depthStencilAttachment;
 		if (depth != null) {
 			self.addDepth(cl, depth);
 		}
 		self.prepareUses(cl);
 		D3D12CmdList_omSetRenderTargets(cl, u32(self.colorCount), self.colorCount > 0 ? self.targetHandles : null, 0, depth != null ? self.depthHandle : null);
-		self.clearAttachments(cl, depth);
+		self.clearAttachments(cl, desc);
 		self.resetBindings();
 		self.renderPipeline = null;
 		self.vertexSources = [D3d12VertexSource(); MAX_VERTEX_BUFFER_SLOTS];
 		self.setViewport(cl, 0.0, 0.0, f32(self.passWidth), f32(self.passHeight), 0.0, 1.0);
 		self.setScissor(cl, 0, 0, self.passWidth, self.passHeight);
-		self.setBlend(cl, 0.0, 0.0, 0.0, 0.0);
+		self.setBlend(cl, f32x4(0.0));
 		D3D12CmdList_omSetStencilRef(cl, 0);
 	}
 
@@ -364,17 +334,23 @@ class D3d12Encoder {
 		tex.prepareSlice(self.sync, cl, d.mipLevel, d.arrayLayer, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 	}
 
-	private void clearAttachments(ID3D12GraphicsCommandList cl, DepthStencilAttachmentDesc? depth) {
+	/// Puts a color where Direct3D 12 reads it from.
+	private void fillColor(f32x4 color) {
+		self.color[0] = color.x;
+		self.color[1] = color.y;
+		self.color[2] = color.z;
+		self.color[3] = color.w;
+	}
+
+	private void clearAttachments(ID3D12GraphicsCommandList cl, RenderPassDesc desc) {
 		for (i64 i = 0; i < self.colorCount; i += 1) {
-			ColorAttachmentDesc c = self.passColors[i];
+			ColorAttachmentDesc c = desc.colorAttachments[i];
 			if (c.loadOp == GpuLoadOp.Clear) {
-				self.color[0] = c.clearR;
-				self.color[1] = c.clearG;
-				self.color[2] = c.clearB;
-				self.color[3] = c.clearA;
+				self.fillColor(c.clearColor);
 				D3D12CmdList_clearRtv(cl, D3d12CpuHandle(i64(self.targetHandles[i])), self.color, 0, null);
 			}
 		}
+		DepthStencilAttachmentDesc? depth = desc.depthStencilAttachment;
 		if (depth == null) {
 			return;
 		}
@@ -422,11 +398,8 @@ class D3d12Encoder {
 		D3D12CmdList_rsSetScissorRects(cl, 1, self.scissor);
 	}
 
-	private void setBlend(ID3D12GraphicsCommandList cl, f32 r, f32 g, f32 b, f32 a) {
-		self.color[0] = r;
-		self.color[1] = g;
-		self.color[2] = b;
-		self.color[3] = a;
+	private void setBlend(ID3D12GraphicsCommandList cl, f32x4 color) {
+		self.fillColor(color);
 		D3D12CmdList_omSetBlendFactor(cl, self.color);
 	}
 

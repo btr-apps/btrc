@@ -3,6 +3,7 @@
 import Library.Core.Collections.Deque;
 import Library.Core.Time.Duration;
 import Library.GPU.CommandEncoder;
+import Library.GPU.Commands;
 import Library.GPU.FormatMath;
 import Library.GPU.FrameClock;
 import Library.GPU.MetalFoundation;
