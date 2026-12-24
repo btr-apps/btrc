@@ -302,7 +302,8 @@ class TestStdlibX509AndCrypto(unittest.TestCase):
         if res.diagnostics:
             raise AssertionError("\n".join(res.diagnostics))
         assert res.executable is not None
-        proc = subprocess.run([res.executable, *args], check=True, capture_output=True, text=True, timeout=60, env=env)
+        proc = subprocess.run([res.executable, *args], check=False, capture_output=True, text=True, timeout=60, env=env)
+        self.assertEqual(proc.returncode, 0, f"{proc.stdout[-2000:]}\n{proc.stderr[-4000:]}")
         return proc.stdout.splitlines()
 
     def test_p384_sha384_rsa_generalized_zero_alloc_aead_and_exporters(self):
@@ -599,7 +600,8 @@ void main() {
 		&& X509Chain.verify(chainEc, [distrustedRoot, rootEc], "localhost", now).status == X509VerifyStatus.ExtendedKeyUsageViolation
 		&& X509Chain.verify([sha1Child], [sha1Root], "localhost", now).isValid
 		&& sha1PeerRejected && !sha1Root.publicKey.verifySignature(X509SignatureAlgorithm.UnsupportedLegacy, sha1Root.tbsRaw, sha1Root.signatureBytes);
-	TrustStore macPem = TrustStore.fromPemFile("/etc/ssl/cert.pem");
+	bool onMac = Runtime.arg(33) == "darwin";
+	TrustStore macPem = onMac ? TrustStore.fromPemFile("/etc/ssl/cert.pem") : TrustStore();
 	TrustStore sys = TrustStore.system();
 	ICertificateVerifier? appleVer = TrustStore.platformVerifier();
 	bool appleRejectsSelfSigned = false;
@@ -650,9 +652,9 @@ void main() {
 		sha1LeafTsRejected = true;
 	}
 	bool macRootsOk = macPem.length == 123 && sys.length >= 123 && appleVer != null
-		&& appleRejectsSelfSigned && appleBadDerTyped && appleNulHostRejected && appleDateHonored
-		&& trailingSha1Ok && sha1LeafTsRejected;
-	Console.print(r2NcOk && r2DistrustAndDnOk && macRootsOk);
+		&& appleRejectsSelfSigned && appleBadDerTyped && appleNulHostRejected && appleDateHonored;
+	bool linuxRootsOk = sys.length > 0 && appleVer == null;
+	Console.print(r2NcOk && r2DistrustAndDnOk && (onMac ? macRootsOk : linuxRootsOk) && trailingSha1Ok && sha1LeafTsRejected);
 }
 """,
             args=[
@@ -666,7 +668,7 @@ void main() {
                 str(p["distrusted_root"]), str(p["deep_chain"]),
                 str(p["nc_mixed_ca"]), str(p["nc_mix_ok"]), str(p["nc_mix_wc"]), str(p["nc_mix_dot"]), str(p["nc_mix_email"]),
                 str(p["email_only_leaf"]), str(p["dn_a"]), str(p["dn_b"]),
-                str(p["sha1_root"]), str(p["sha1_child"]), str(p["distrusted_leaf"]), str(p["sha1_bad_leaf"]),
+                str(p["sha1_root"]), str(p["sha1_child"]), str(p["distrusted_leaf"]), str(p["sha1_bad_leaf"]), sys.platform,
             ],
         )
         self.assertEqual(lines, ["true"] * 5)
