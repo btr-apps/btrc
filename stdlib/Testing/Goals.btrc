@@ -71,38 +71,30 @@ public enum GoalStatus : u8 { Pending = 0, Passed = 1, Failed = 2 }
 	}
 }
 
-/// Immutable milestone descriptor grouping related goals.
+/// A milestone, which goals belong to.
 public struct MilestoneSpec {
-	private string idVal;
-	private string titleVal;
-	private i64 orderVal;
+	public string id;
+	public string title;
+	/// Its place among the milestones when they are shown.
+	public i64 order;
 
 	/// Creates a validated `MilestoneSpec`.
 	public MilestoneSpec(string id, string title, i64 order) {
 		if (id.isEmpty || title.isEmpty) {
 			throw InvalidArgumentError("MilestoneSpec id and title must not be empty");
 		}
-		self.idVal = id;
-		self.titleVal = title;
-		self.orderVal = order;
+		self.id = id;
+		self.title = title;
+		self.order = order;
 	}
-
-	/// Milestone identifier.
-	@inline @realtime public string id { get => self.idVal; }
-
-	/// Human-readable milestone title.
-	@inline @realtime public string title { get => self.titleVal; }
-
-	/// Display sort order.
-	@inline @realtime public i64 order { get => self.orderVal; }
 
 	/// Serializes this milestone into a `JSONValue.Object`.
 	public JSONValue toJSONValue() {
-		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj["id"] = JSONValue.Text(self.idVal);
-		obj["title"] = JSONValue.Text(self.titleVal);
-		obj["order"] = JSONValue.Int(self.orderVal);
-		return JSONValue.Object(obj);
+		return JSONValue.Object({
+			"id": JSONValue.Text(self.id),
+			"title": JSONValue.Text(self.title),
+			"order": JSONValue.Int(self.order)
+		});
 	}
 
 	/// Serializes this milestone to JSON text.
@@ -112,22 +104,28 @@ public struct MilestoneSpec {
 
 	/// Exact milestone equality.
 	@inline @noThrow public bool operator ==(MilestoneSpec other) {
-		return self.orderVal == other.orderVal && self.idVal == other.idVal && self.titleVal == other.titleVal;
+		return self.order == other.order && self.id == other.id && self.title == other.title;
 	}
 }
 
-/// Immutable goal: a metric, and the target that it has to reach.
-public class GoalSpec {
-	private string idVal;
-	private string titleVal;
-	private string categoryVal;
-	private string metricVal;
-	private GoalComparator cmpVal;
-	private f64 targetVal;
-	private string unitVal;
-	private string verifyCmdVal;
-	private string milestoneVal;
-	private i64 weightVal;
+/// A goal: a metric, and the target that it has to reach.
+public struct GoalSpec {
+	public string id;
+	public string title;
+	/// What the goal is about, such as `"performance"`, `"memory"` or `"quality"`.
+	public string category;
+	/// The name of its measurement in `GoalRegistry.evaluate`.
+	public string metric;
+	public GoalComparator comparator;
+	/// What `comparator` compares a measurement with, in `unit`, such as `"ns"`, `"bytes"` or `"%"`.
+	public f64 target;
+	public string unit;
+	/// The command that measures this goal, for a person or a tool to read. Nothing in btrc runs it.
+	public string verifyCmd;
+	/// The `id` of its milestone.
+	public string milestone;
+	/// How much the goal counts in the progress of a report, 1 or more.
+	public i64 weight;
 
 	/// Creates a validated `GoalSpec` with a finite `f64` target threshold.
 	public GoalSpec(string id, string title, string category, string metric, GoalComparator comparator, f64 target, string unit, string verifyCmd, string milestone = "default", i64 weight = 1) {
@@ -140,70 +138,37 @@ public class GoalSpec {
 		if (weight <= 0) {
 			throw InvalidArgumentError("GoalSpec weight must be positive");
 		}
-		self.idVal = id;
-		self.titleVal = title;
-		self.categoryVal = category;
-		self.metricVal = metric;
-		self.cmpVal = comparator;
-		self.targetVal = target;
-		self.unitVal = unit;
-		self.verifyCmdVal = verifyCmd;
-		self.milestoneVal = milestone.isEmpty ? "default" : milestone;
-		self.weightVal = weight;
+		self.id = id;
+		self.title = title;
+		self.category = category;
+		self.metric = metric;
+		self.comparator = comparator;
+		self.target = target;
+		self.unit = unit;
+		self.verifyCmd = verifyCmd;
+		self.milestone = milestone.isEmpty ? "default" : milestone;
+		self.weight = weight;
 	}
-
-	/// Stable goal identifier.
-	@inline @realtime public string id { get => self.idVal; }
-
-	/// Human-readable goal title.
-	@inline @realtime public string title { get => self.titleVal; }
-
-	/// Functional category (for example `"performance"`, `"memory"`, `"quality"`).
-	@inline @realtime public string category { get => self.categoryVal; }
-
-	/// Metric key matched against measurement maps during evaluation.
-	@inline @realtime public string metric { get => self.metricVal; }
-
-	/// Comparison operator against `target`.
-	@inline @realtime public GoalComparator comparator { get => self.cmpVal; }
-
-	/// Numeric `f64` target threshold in `unit` (supports fractional ratios and integer counts).
-	@inline @realtime public f64 target { get => self.targetVal; }
-
-	/// Metric unit label (for example `"ns"`, `"bytes"`, `"ratio"`, `"%"`).
-	@inline @realtime public string unit { get => self.unitVal; }
-
-	/// The command that measures this goal, for a person or a tool to read. Nothing in btrc runs it.
-	@inline @realtime public string verifyCmd { get => self.verifyCmdVal; }
-
-	/// Enclosing milestone identifier.
-	@inline @realtime public string milestone { get => self.milestoneVal; }
-
-	/// Relative completion weight (`>= 1`).
-	@inline @realtime @range(min = 1) public i64 weight { get {
-		i64 v = self.weightVal;
-		return v >= 1 ? v : 1;
-	} }
 
 	/// Evaluates whether `observed` satisfies this goal's threshold.
 	@inline @realtime public bool evaluate(f64 observed) {
-		return goalComparatorMatches(self.cmpVal, observed, self.targetVal);
+		return goalComparatorMatches(self.comparator, observed, self.target);
 	}
 
 	/// Serializes this goal specification into a `JSONValue.Object`.
 	public JSONValue toJSONValue() {
-		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj["id"] = JSONValue.Text(self.idVal);
-		obj["title"] = JSONValue.Text(self.titleVal);
-		obj["category"] = JSONValue.Text(self.categoryVal);
-		obj["metric"] = JSONValue.Text(self.metricVal);
-		obj["comparator"] = JSONValue.Text(goalComparatorName(self.cmpVal));
-		obj["target"] = JSONValue.Number(self.targetVal);
-		obj["unit"] = JSONValue.Text(self.unitVal);
-		obj["verify_cmd"] = JSONValue.Text(self.verifyCmdVal);
-		obj["milestone"] = JSONValue.Text(self.milestoneVal);
-		obj["weight"] = JSONValue.Int(self.weightVal);
-		return JSONValue.Object(obj);
+		return JSONValue.Object({
+			"id": JSONValue.Text(self.id),
+			"title": JSONValue.Text(self.title),
+			"category": JSONValue.Text(self.category),
+			"metric": JSONValue.Text(self.metric),
+			"comparator": JSONValue.Text(goalComparatorName(self.comparator)),
+			"target": JSONValue.Number(self.target),
+			"unit": JSONValue.Text(self.unit),
+			"verify_cmd": JSONValue.Text(self.verifyCmd),
+			"milestone": JSONValue.Text(self.milestone),
+			"weight": JSONValue.Int(self.weight)
+		});
 	}
 
 	/// Serializes this goal specification to JSON text.
@@ -212,49 +177,28 @@ public class GoalSpec {
 	}
 }
 
-/// Immutable evaluation result for one `GoalSpec`.
+/// What a measurement says about one goal.
 public struct GoalEvaluation {
-	private GoalSpec specVal;
-	private GoalStatus statusVal;
-	private f64? observedVal;
-
-	/// Creates an immutable `GoalEvaluation`.
-	public GoalEvaluation(GoalSpec spec, GoalStatus status, f64? observed) {
-		if (observed != null && !Math.isFinite(observed)) {
-			throw InvalidArgumentError("GoalEvaluation observed value must be finite or null");
-		}
-		self.specVal = spec;
-		self.statusVal = status;
-		self.observedVal = observed;
-	}
-
-	/// Evaluated goal specification.
-	@inline @realtime public GoalSpec spec { get => self.specVal; }
-
-	/// Resulting status (`Pending`, `Passed`, or `Failed`).
-	@inline @realtime public GoalStatus status { get => self.statusVal; }
-
-	/// Observed metric value, or `null` when pending.
-	@inline @realtime public f64? observed { get => self.observedVal; }
+	public GoalSpec spec;
+	public GoalStatus status;
+	/// The measurement, or `null` when there is none, or one that isn't a finite number.
+	public f64? observed = null;
 
 	/// Whether this goal passed.
-	@inline @realtime public bool passed { get => self.statusVal == GoalStatus.Passed; }
-
-	/// Wire status token (`"pending"`, `"passed"`, or `"failed"`).
-	@inline @noThrow public string statusName { get => goalStatusName(self.statusVal); }
+	@inline @realtime public bool passed { get => self.status == GoalStatus.Passed; }
 
 	/// Serializes this evaluation into a `JSONValue.Object`.
 	public JSONValue toJSONValue() {
-		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj["id"] = JSONValue.Text(self.specVal.id);
-		obj["metric"] = JSONValue.Text(self.specVal.metric);
-		obj["status"] = JSONValue.Text(self.statusName);
-		obj["target"] = JSONValue.Number(self.specVal.target);
-		obj["comparator"] = JSONValue.Text(goalComparatorName(self.specVal.comparator));
-		obj["weight"] = JSONValue.Int(self.specVal.weight);
-		f64? ov = self.observedVal;
-		obj["observed"] = ov != null ? JSONValue.Number(ov) : JSONValue.Null;
-		return JSONValue.Object(obj);
+		f64? observed = self.observed;
+		return JSONValue.Object({
+			"id": JSONValue.Text(self.spec.id),
+			"metric": JSONValue.Text(self.spec.metric),
+			"status": JSONValue.Text(goalStatusName(self.status)),
+			"target": JSONValue.Number(self.spec.target),
+			"comparator": JSONValue.Text(goalComparatorName(self.spec.comparator)),
+			"weight": JSONValue.Int(self.spec.weight),
+			"observed": observed != null ? JSONValue.Number(observed) : JSONValue.Null
+		});
 	}
 
 	/// Serializes this evaluation to JSON text.
@@ -263,97 +207,60 @@ public struct GoalEvaluation {
 	}
 }
 
-/// Immutable aggregate goal evaluation report with weighted progress percentage and JSON export.
-public class GoalReport {
-	private Vector<GoalEvaluation> evalList;
-	private i64 passedCountVal;
-	private i64 failedCountVal;
-	private i64 pendingCountVal;
-	private i64 totalWeightVal;
-	private i64 passedWeightVal;
+/// The evaluations of an app's goals, and how far the app has come.
+public struct GoalReport {
+	private Vector<GoalEvaluation> items;
+	public i64 passedGoals = 0;
+	public i64 failedGoals = 0;
+	/// Goals without a measurement.
+	public i64 pendingGoals = 0;
+	/// The weights of all goals together, and of those that passed.
+	public i64 totalWeight = 0;
+	public i64 passedWeight = 0;
 
-	/// Builds a `GoalReport` from individual `evaluations`.
+	/// Counts `evaluations`.
 	public GoalReport(Vector<GoalEvaluation> evaluations) {
-		self.evalList = evaluations.clone();
-		self.passedCountVal = 0;
-		self.failedCountVal = 0;
-		self.pendingCountVal = 0;
-		self.totalWeightVal = 0;
-		self.passedWeightVal = 0;
-		for ev in self.evalList {
-			i64 w = ev.spec.weight;
-			self.totalWeightVal = Math.satAdd(self.totalWeightVal, w);
-			switch (ev.status) {
+		self.items = evaluations.clone();
+		for evaluation in evaluations {
+			i64 weight = evaluation.spec.weight;
+			self.totalWeight = Math.satAdd(self.totalWeight, weight);
+			switch (evaluation.status) {
 				case GoalStatus.Passed:
-					self.passedCountVal += 1;
-					self.passedWeightVal = Math.satAdd(self.passedWeightVal, w);
+					self.passedGoals += 1;
+					self.passedWeight = Math.satAdd(self.passedWeight, weight);
 				case GoalStatus.Failed:
-					self.failedCountVal += 1;
+					self.failedGoals += 1;
 				case GoalStatus.Pending:
-					self.pendingCountVal += 1;
+					self.pendingGoals += 1;
 			}
 		}
 	}
 
-	/// Individual goal evaluations (defensive copy).
-	public Vector<GoalEvaluation> evaluations { get => self.evalList.clone(); }
+	/// One evaluation for each goal, in the order in which the goals were added, in a vector of the caller's own.
+	public Vector<GoalEvaluation> evaluations { get => self.items.clone(); }
 
 	/// Total number of evaluated goals.
-	@inline @realtime @range(min = 0) public i64 totalGoals { get => self.evalList.length; }
-
-	/// Count of passing goals.
-	@inline @realtime @range(min = 0) public i64 passedGoals { get {
-		i64 v = self.passedCountVal;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Count of failing goals.
-	@inline @realtime @range(min = 0) public i64 failedGoals { get {
-		i64 v = self.failedCountVal;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Count of pending (unmeasured) goals.
-	@inline @realtime @range(min = 0) public i64 pendingGoals { get {
-		i64 v = self.pendingCountVal;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Sum of weights across all goals.
-	@inline @realtime @range(min = 0) public i64 totalWeight { get {
-		i64 v = self.totalWeightVal;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Sum of weights across passing goals.
-	@inline @realtime @range(min = 0) public i64 passedWeight { get {
-		i64 v = self.passedWeightVal;
-		return v >= 0 ? v : 0;
-	} }
+	@inline @realtime public i64 totalGoals { get => self.items.length; }
 
 	/// Weighted completion progress percentage (`0.0..100.0`), which is 0 without goals.
-	@inline @realtime public f64 progressPercent { get => self.totalWeightVal > 0 ? (f64(self.passedWeightVal) * 100.0) / f64(self.totalWeightVal) : 0.0; }
+	@inline @realtime public f64 progressPercent { get => self.totalWeight > 0 ? f64(self.passedWeight) * 100.0 / f64(self.totalWeight) : 0.0; }
 
 	/// Whether there are goals and every one of them passed.
-	@inline @realtime public bool allPassed { get => self.passedCountVal > 0 && self.passedCountVal == self.evalList.length; }
+	@inline @realtime public bool allPassed { get => self.passedGoals > 0 && self.passedGoals == self.totalGoals; }
 
 	/// Serializes this report into a `JSONValue.Object`.
 	public JSONValue toJSONValue() {
-		Vector<JSONValue> arr = Vector<JSONValue>(self.evalList.length);
-		for ev in self.evalList {
-			arr.push(ev.toJSONValue());
-		}
-		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj["total_goals"] = JSONValue.Int(self.evalList.length);
-		obj["passed_goals"] = JSONValue.Int(self.passedCountVal);
-		obj["failed_goals"] = JSONValue.Int(self.failedCountVal);
-		obj["pending_goals"] = JSONValue.Int(self.pendingCountVal);
-		obj["total_weight"] = JSONValue.Int(self.totalWeightVal);
-		obj["passed_weight"] = JSONValue.Int(self.passedWeightVal);
-		obj["progress_percent"] = JSONValue.Number(self.progressPercent);
-		obj["all_passed"] = JSONValue.Bool(self.allPassed);
-		obj["evaluations"] = JSONValue.Array(arr);
-		return JSONValue.Object(obj);
+		return JSONValue.Object({
+			"total_goals": JSONValue.Int(self.totalGoals),
+			"passed_goals": JSONValue.Int(self.passedGoals),
+			"failed_goals": JSONValue.Int(self.failedGoals),
+			"pending_goals": JSONValue.Int(self.pendingGoals),
+			"total_weight": JSONValue.Int(self.totalWeight),
+			"passed_weight": JSONValue.Int(self.passedWeight),
+			"progress_percent": JSONValue.Number(self.progressPercent),
+			"all_passed": JSONValue.Bool(self.allPassed),
+			"evaluations": JSONValue.Array(self.items.map((evaluation) => evaluation.toJSONValue()))
+		});
 	}
 
 	/// Serializes this report to JSON text.
@@ -382,32 +289,27 @@ public class GoalReport {
 /// }
 /// ```
 public class GoalRegistry {
-	private Vector<MilestoneSpec> msList;
-	private Map<string, MilestoneSpec> msById;
-	private Vector<GoalSpec> goalList;
-	private Map<string, GoalSpec> goalsById;
+	private Vector<MilestoneSpec> milestoneList = Vector<MilestoneSpec>();
+	private Vector<GoalSpec> goalList = Vector<GoalSpec>();
+	private Map<string, GoalSpec> goalsById = Map<string, GoalSpec>();
 
 	/// Creates an empty `GoalRegistry`.
-	public GoalRegistry() {
-		self.msList = Vector<MilestoneSpec>();
-		self.msById = Map<string, MilestoneSpec>();
-		self.goalList = Vector<GoalSpec>();
-		self.goalsById = Map<string, GoalSpec>();
-	}
+	public GoalRegistry() {}
 
 	/// Number of registered goals.
-	@inline @realtime @range(min = 0) public i64 goalCount { get => self.goalList.length; }
+	@inline @realtime public i64 goalCount { get => self.goalList.length; }
 
 	/// Number of registered milestones.
-	@inline @realtime @range(min = 0) public i64 milestoneCount { get => self.msList.length; }
+	@inline @realtime public i64 milestoneCount { get => self.milestoneList.length; }
 
 	/// Registers a `MilestoneSpec` (rejects duplicate IDs).
-	public GoalRegistry addMilestone(MilestoneSpec ms) {
-		if (self.msById.has(ms.id)) {
-			throw InvalidArgumentError(f"duplicate milestone id \"{ms.id}\"");
+	public GoalRegistry addMilestone(MilestoneSpec milestone) {
+		for other in self.milestoneList {
+			if (other.id == milestone.id) {
+				throw InvalidArgumentError(f"duplicate milestone id \"{milestone.id}\"");
+			}
 		}
-		self.msById[ms.id] = ms;
-		self.msList.push(ms);
+		self.milestoneList.push(milestone);
 		return self;
 	}
 
@@ -426,80 +328,37 @@ public class GoalRegistry {
 		return self.goalsById[id];
 	}
 
-	/// Returns a defensive copy of all registered milestones.
-	public Vector<MilestoneSpec> milestones { get => self.msList.clone(); }
+	/// The registered milestones, in a vector of the caller's own.
+	public Vector<MilestoneSpec> milestones { get => self.milestoneList.clone(); }
 
-	/// Returns a defensive copy of all registered goals.
+	/// The registered goals, in a vector of the caller's own.
 	public Vector<GoalSpec> goals { get => self.goalList.clone(); }
 
-	/// Filters goals belonging to `category`.
-	public Vector<GoalSpec> goalsInCategory(string category) {
-		Vector<GoalSpec> out = Vector<GoalSpec>();
-		for g in self.goalList {
-			if (g.category == category) {
-				out.push(g);
-			}
+	private static GoalEvaluation evaluated(GoalSpec goal, f64? measured) {
+		if (measured == null) {
+			return GoalEvaluation(goal, GoalStatus.Pending);
 		}
-		return out;
-	}
-
-	/// Filters goals belonging to `milestoneId`.
-	public Vector<GoalSpec> goalsInMilestone(string milestoneId) {
-		Vector<GoalSpec> out = Vector<GoalSpec>();
-		for g in self.goalList {
-			if (g.milestone == milestoneId) {
-				out.push(g);
-			}
+		if (!Math.isFinite(measured)) {
+			return GoalEvaluation(goal, GoalStatus.Failed);
 		}
-		return out;
+		return GoalEvaluation(goal, goal.evaluate(measured) ? GoalStatus.Passed : GoalStatus.Failed, measured);
 	}
 
 	/// Evaluates all registered goals against `measurements` (matching by `spec.metric` first, then `spec.id`).
 	public GoalReport evaluate(Map<string, f64> measurements) {
-		Vector<GoalEvaluation> evals = Vector<GoalEvaluation>(self.goalList.length);
-		for g in self.goalList {
-			f64? mv = measurements[g.metric] || measurements[g.id];
-			if (mv == null) {
-				evals.push(GoalEvaluation(g, GoalStatus.Pending, null));
-			} else if (!Math.isFinite(mv)) {
-				evals.push(GoalEvaluation(g, GoalStatus.Failed, null));
-			} else if (g.evaluate(mv)) {
-				evals.push(GoalEvaluation(g, GoalStatus.Passed, mv));
-			} else {
-				evals.push(GoalEvaluation(g, GoalStatus.Failed, mv));
-			}
-		}
-		return GoalReport(evals);
+		return GoalReport(self.goalList.map((goal) => GoalRegistry.evaluated(goal, measurements[goal.metric] || measurements[goal.id])));
 	}
 
-	/// Serializes all milestones and goal specifications into a `JSONValue.Object`.
+	/// Serializes all milestones and goals into a `JSONValue.Object`.
 	public JSONValue toCatalogJSONValue() {
-		Vector<JSONValue> msArr = Vector<JSONValue>(self.msList.length);
-		for m in self.msList {
-			msArr.push(m.toJSONValue());
-		}
-		Vector<JSONValue> gArr = Vector<JSONValue>(self.goalList.length);
-		for g in self.goalList {
-			gArr.push(g.toJSONValue());
-		}
-		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj["milestones"] = JSONValue.Array(msArr);
-		obj["goals"] = JSONValue.Array(gArr);
-		return JSONValue.Object(obj);
+		return JSONValue.Object({
+			"milestones": JSONValue.Array(self.milestoneList.map((milestone) => milestone.toJSONValue())),
+			"goals": JSONValue.Array(self.goalList.map((goal) => goal.toJSONValue()))
+		});
 	}
 
-	/// Serializes all milestones and goal specifications into a JSON catalog document.
+	/// Serializes all milestones and goals to JSON text.
 	public string toCatalogJSON(bool pretty = false) {
 		return JSON.stringify(self.toCatalogJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
-	}
-
-	/// Alias of `toCatalogJSONValue()` for uniform JSON serialization across `Library.Testing`.
-	public JSONValue toJSONValue() {
-		return self.toCatalogJSONValue();
-	}
-
-	/// Alias of `toCatalogJSON(pretty)` for uniform JSON serialization across `Library.Testing`.
-	public string toJSON(bool pretty = false) {
-		return self.toCatalogJSON(pretty);
 	}
 }

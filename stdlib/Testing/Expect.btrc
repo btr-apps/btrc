@@ -2,55 +2,29 @@
 
 /// Structured assertion failure thrown by `Expect` checks and visual/budget assertions.
 public class AssertionError extends Error {
-	private string checkName;
-	private string expectedDesc;
-	private string actualDesc;
-	private string detailDesc;
+	/// The check that failed, such as `"equal"`, `"near"` or `"throws"`.
+	public string check;
+	/// What the check wanted, and what it got.
+	public string expected;
+	public string actual;
+	/// What the caller said about the check, or `""`.
+	public string detail;
 
 	/// Creates a structured `AssertionError` describing the failed check.
-	public AssertionError(string checkName, string expectedDesc, string actualDesc, string detailDesc = "") {
-		super(AssertionError.composeMessage(checkName, expectedDesc, actualDesc, detailDesc));
-		self.checkName = checkName;
-		self.expectedDesc = expectedDesc;
-		self.actualDesc = actualDesc;
-		self.detailDesc = detailDesc;
+	public AssertionError(string check, string expected, string actual, string detail = "") {
+		super(AssertionError.composeMessage(check, expected, actual, detail));
+		self.check = check;
+		self.expected = expected;
+		self.actual = actual;
+		self.detail = detail;
 	}
 
-	private static string composeMessage(string checkName, string expectedDesc, string actualDesc, string detailDesc) {
-		StringBuilder sb = StringBuilder();
-		sb.append("assertion failed [");
-		sb.append(checkName);
-		sb.append("]");
-		if (!detailDesc.isEmpty) {
-			sb.append(" (");
-			sb.append(detailDesc);
-			sb.append(")");
-		}
-		if (!expectedDesc.isEmpty) {
-			sb.append(": expected ");
-			sb.append(expectedDesc);
-			if (!actualDesc.isEmpty) {
-				sb.append(", got ");
-				sb.append(actualDesc);
-			}
-		} else if (!actualDesc.isEmpty) {
-			sb.append(": ");
-			sb.append(actualDesc);
-		}
-		return sb.toString();
+	private static string composeMessage(string check, string expected, string actual, string detail) {
+		string about = detail.isEmpty ? "" : f" ({detail})";
+		string got = actual.isEmpty ? "" : expected.isEmpty ? f": {actual}" : f", got {actual}";
+		string wanted = expected.isEmpty ? "" : f": expected {expected}";
+		return f"assertion failed [{check}]{about}{wanted}{got}";
 	}
-
-	/// Name of the assertion check that failed (for example `"equal"`, `"near"`, `"throws"`).
-	@inline @realtime public string check { get => self.checkName; }
-
-	/// Human-readable description of the expected value or condition.
-	@inline @realtime public string expected { get => self.expectedDesc; }
-
-	/// Human-readable description of the observed value or state.
-	@inline @realtime public string actual { get => self.actualDesc; }
-
-	/// Optional caller-supplied diagnostic context.
-	@inline @realtime public string detail { get => self.detailDesc; }
 }
 
 /// Structured assertion helpers throwing `AssertionError` on mismatch.
