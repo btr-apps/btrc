@@ -611,7 +611,7 @@ T shiftLeft<T : integer>(T a, T b);
 
 /// Shifts the bits right, and keeps the sign of a signed number. Only the low bits of the count
 /// are used.
-@irreducible("a >> b", precedence = 11)
+@irreducible("a >> b", precedence = 11) @bounds(rightShift)
 T shiftRight<T : integer>(T a, T b);
 
 /// The bits that both have. It binds tighter than a comparison, so `a & b == c` is `(a & b) == c`.

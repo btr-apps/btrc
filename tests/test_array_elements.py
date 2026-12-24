@@ -9,7 +9,7 @@ import subprocess
 import unittest
 
 from test_build import ROOT
-from test_fixed_arrays import Programs
+from test_fixed_arrays import UNPROVEN, Programs
 
 from btrc import jobs
 from btrc.build import build
@@ -394,3 +394,30 @@ void main() { Console.print(f"{at([6, 7, 8, 9])} {share(12)} {size()} {given()} 
                 shown = result.diagnostics if step in (0, 3) else subprocess.run(
                     [result.executable], capture_output=True, text=True, timeout=30).stdout.splitlines()
                 self.assertTrue(any(expected in each for each in shown), shown)
+
+
+class Shifts(Programs):
+    def test_the_upper_bits_of_a_number_are_an_index_in_range(self):
+        self.prints("""const i32 WORDS = 64 >> 3;
+const i32[8] T = [1, 2, 3, 4, 5, 6, 7, 8];
+@realtime i32 top(u32 bits) { return T[bits >> 29]; }
+@realtime i32 high(u8 bits) { return T[bits >> 5]; }
+@realtime i32 half(i32 at) { return at >= 0 && at < 8 ? T[at >> 1] : 0; }
+@realtime i32 any(u8 at, u8 by) { return T[(at & 7) >> by]; }
+@realtime i32 signed(i32 at) { return T[(at >> 30) + 2]; }
+void main() {
+	i32[WORDS] words = [0; WORDS];
+	Console.print(f"{top(0xFFFFFFFF)} {top(0x20000000)} {high(255)} {half(7)} {any(7, 1)} {any(7, 9)} {words.length}");
+	Console.print(f"{signed(-1)} {signed(-2147483648)} {signed(2147483647)}");
+}
+""", ["8 2 8 4 4 4 8", "2 1 4"])
+
+    def test_a_shift_that_keeps_too_many_bits_proves_nothing(self):
+        self.reports("""const i32[8] T = [1, 2, 3, 4, 5, 6, 7, 8];
+@realtime i32 a(u32 bits) { return T[bits >> 28]; }
+@realtime i32 b(i32 bits) { return T[bits >> 29]; }
+@realtime i32 c(u32 bits) { return T[bits >> 32]; }
+@realtime i32 d(u32 bits, u32 by) { return T[bits >> by]; }
+@realtime i32 e(i32 bits) { return T[bits >> -3]; }
+void main() { }
+""", [f"Main.btrc:{line}:{column}: {UNPROVEN}" for line, column in ((2, 37), (3, 37), (4, 37), (5, 45), (6, 37))])

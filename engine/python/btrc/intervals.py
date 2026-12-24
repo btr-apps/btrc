@@ -246,7 +246,7 @@ def form(node: Core, env: Env, checker) -> Sum | None:
     role = cur.feature.bounds
     if (inner := converted(cur)) is not None:
         made = form(inner, env, checker) or number(*t_iv)
-    elif role not in ("plus", "minus", "times", "bitAnd") or len(cur.values) != 2:
+    elif role not in ("plus", "minus", "times", "bitAnd", "rightShift") or len(cur.values) != 2:
         return number(*t_iv)
     else:
         a, b = (form(each, env, checker) for each in cur.values)
@@ -256,6 +256,9 @@ def form(node: Core, env: Env, checker) -> Sum | None:
             made = plus(a, b, 1 if role == "plus" else -1)
         elif role == "times":
             made = times(a, b) if a[1] == a[2] and b[1] == b[2] else number(min(prods), max(prods))
+        elif role == "rightShift":  # by a count that the type has, a value keeps its sign and never grows
+            count = lb[0] if 0 <= lb[0] == lb[1] < (t_iv[1] - t_iv[0]).bit_length() else 0
+            made = number(la[0] >> count, la[1] >> count) if count else number(min(la[0], 0), max(la[1], 0))
         else:
             made = (number(0, min(high for low, high in (la, lb) if low >= 0)) if la[0] >= 0 or lb[0] >= 0
                     else number(*t_iv))
