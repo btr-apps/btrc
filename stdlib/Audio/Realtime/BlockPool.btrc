@@ -81,31 +81,31 @@ public class AudioBlockPool {
 	}
 
 	/// Total preallocated block count.
-	@inline @dsp @send @range(min = 1) public i64 blockCount { get {
+	@inline @dsp @range(min = 1) public i64 blockCount { get {
 		i64 v = self.numBlocks;
 		return v >= 1 ? v : 1;
 	} }
 
 	/// Channels per block.
-	@inline @dsp @send @range(min = 1) public i64 channelCount { get {
+	@inline @dsp @range(min = 1) public i64 channelCount { get {
 		i64 v = self.numChannels;
 		return v >= 1 ? v : 1;
 	} }
 
 	/// Samples per channel in each block.
-	@inline @dsp @send @range(min = 1) public i64 blockFrames { get {
+	@inline @dsp @range(min = 1) public i64 blockFrames { get {
 		i64 v = self.numFrames;
 		return v >= 1 ? v : 1;
 	} }
 
 	/// Approximate number of currently free blocks.
-	@inline @dsp @send @range(min = 0) public i64 availableBlocks { get {
+	@inline @dsp @range(min = 0) public i64 availableBlocks { get {
 		i64 n = self.freeCount.get(MemoryOrder.Acquire);
 		return n > 0 ? n : 0;
 	} }
 
 	/// Lock-free O(1) block acquisition returning a block index in `[0, blockCount)`, or `null` if exhausted.
-	@dsp @send public i64? tryAcquire() {
+	@dsp public i64? tryAcquire() {
 		Vector<BlockSlot> slots = self.slots;
 		i64? acquired = null;
 		while (acquired == null) {
@@ -133,7 +133,7 @@ public class AudioBlockPool {
 	}
 
 	/// Lock-free O(1) block release. Returns `false` if `blockIdx` is invalid or already free.
-	@dsp @send public bool tryRelease(i64 blockIdx) {
+	@dsp public bool tryRelease(i64 blockIdx) {
 		if (blockIdx < 0 || blockIdx >= self.numBlocks) {
 			return false;
 		}
@@ -160,7 +160,7 @@ public class AudioBlockPool {
 	}
 
 	/// Returns the preallocated `MemoryRange<f32>` for `(blockIdx, channelIndex)`, or `null` if out of range.
-	@inline @dsp @send public MemoryRange<f32>? channel(i64 blockIdx, i64 channelIndex) {
+	@inline @dsp public MemoryRange<f32>? channel(i64 blockIdx, i64 channelIndex) {
 		if (blockIdx < 0 || blockIdx >= self.numBlocks || channelIndex < 0 || channelIndex >= self.numChannels) {
 			return null;
 		}
