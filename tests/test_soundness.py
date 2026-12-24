@@ -185,6 +185,49 @@ class Soundness(Case):
         self.refuses_index("if (i < v.length) {", "for (i64 j = 0; j < 2; j += 1) {",
                            "if (j == 1) { return v[i]; }", "Killer mine = Killer(v);", "}", "}")
 
+    # Today only a call that is given an object counts, so the check of the index is left out after each of these.
+    @unittest.expectedFailure
+    def test_the_collector_ends_what_is_proven_wherever_it_can_start(self):
+        ring = """
+        class Ring {
+            Ring? me = null;
+            Vector<i64> v;
+            public Ring(Vector<i64> v) { self.v = v; }
+            public void lose() { self.me = self; }
+            ~Ring() { try { self.v.clear(); self.v.push(7); } catch (IError e) { } }
+        }
+        class Plain { public i64 n = 0; public i64 get() { return self.n; } }
+        struct Pair { public i64 n = 0; public i64 made() { return make(); } }
+        i64 make() { Plain one = Plain(); Runtime.collectCycles(); return one.n; }
+        i64 given(i64 n = make()) { return n; }
+        """
+        self.prints(["checked 1"], "Vector<i64> v = [11, 22, 33];", "Ring(v).lose();",
+                    'try { Console.print(third(v)); } catch (IndexError e) { Console.print(f"checked {v.length}"); }',
+                    before=ring + "i64 third(Vector<i64> v) { i64 i = 2; if (i < v.length) { make(); return v[i]; } return -1; }")
+        for code in ("Function<i64()> f = () => q.n;", "Function<i64()> f = q.get;", "i64 n = 0; Function<void()> f = () => { n += 1; };",
+                     "i64 n = make();", "make();", "i64 n = pair.made();", "i64 n = given();", "i64 n = i > 1 ? make() : 0;",
+                     "if (make() == 0) { }", "while (make() == 1) { }", "i64 n = 0; n += make();", "Runtime.collectCycles();",
+                     "for (i64 k = 0; k < 2; k += 1) { Function<i64()> f = () => q.n; }", "(i64, i64) two = (make(), 1);"):
+            for use in ("return v[i];", "v[i] = 5; return 0;"):
+                with self.subTest(code, use=use):
+                    self.assertIn("throws", self.reports_code(
+                        "E0136", "Console.print(third([11, 22, 33], Plain(), Pair()));", before=ring + (
+                            "@noThrow i64 third(Vector<i64> v, Plain q, Pair pair) {\ni64 i = 2;\n"
+                            f"if (i < v.length) {{ {code} {use} }}\nreturn -1;\n}}\n")))
+        self.prints(["33"], "Console.print(third([11, 22, 33], [1, 2, 3]));", before="""
+        @realtime i64 third(Vector<i64> v, Vector<i64> w) {
+            i64 i = 2;
+            i64 n = 0;
+            if (i < v.length && i < w.length) {
+                n = Math.max(v[i], w[i]);
+                w[i] = n + v[1];
+                if (v.length > 1) { n += v[i] - v[i]; }
+                return v[i] + n - n;
+            }
+            return -1;
+        }
+        """)
+
     def test_a_release_that_runs_no_code_keeps_what_is_proven(self):
         self.prints(["33"], "Vector<i64> v = [11, 22, 33];", "Console.print(third(v));", before="""
         @noThrow i64 third(Vector<i64> v) {
