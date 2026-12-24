@@ -1,0 +1,79 @@
+//! VirtualHidTransport: a HID device in memory, for tests: a program queues its input reports and looks at what was sent.
+
+import Library.Core.Collections.Deque;
+import Library.Hardware.Hid;
+import Library.Hardware.PacketHeaders;
+
+/// A HID device in memory, for tests.
+public class VirtualHidTransport implements IHidTransport {
+	MemoryRange<u8> reportDescriptor;
+	Deque<MemoryRange<u8>> inputQueue;
+	Vector<MemoryRange<u8>> sentReports;
+	Map<u8, MemoryRange<u8>> featureReports;
+	bool closed = false;
+
+	public VirtualHidTransport(MemoryRange<u8> reportDescriptor) {
+		self.reportDescriptor = copyBytes(reportDescriptor);
+		self.inputQueue = Deque<MemoryRange<u8>>();
+		self.sentReports = Vector<MemoryRange<u8>>();
+		self.featureReports = Map<u8, MemoryRange<u8>>();
+	}
+
+	/// Number of output reports captured by this virtual transport.
+	@inline @realtime @range(min = 0) public i64 sentReportCount { get => self.sentReports.length; }
+
+	/// Returns a defensive copy of captured output report at `index`.
+	public MemoryRange<u8> sentReportAt(i64 index) {
+		return copyBytes(self.sentReports[index]);
+	}
+
+	private void requireOpen() {
+		if (self.closed) {
+			throw StateError("VirtualHidTransport is closed");
+		}
+	}
+
+	/// Enqueues a synthetic input report for deterministic host-side reads in O(1) amortized time.
+	public void injectInputReport(MemoryRange<u8> report) {
+		self.requireOpen();
+		self.inputQueue.pushBack(copyBytes(report));
+	}
+
+	public MemoryRange<u8> readDescriptor() {
+		self.requireOpen();
+		return copyBytes(self.reportDescriptor);
+	}
+
+	public MemoryRange<u8>? readReport() {
+		self.requireOpen();
+		return self.inputQueue.popFront();
+	}
+
+	public i64 writeReport(MemoryRange<u8> report) {
+		self.requireOpen();
+		self.sentReports.push(copyBytes(report));
+		return report.length;
+	}
+
+	public void sendFeatureReport(u8 reportId, MemoryRange<u8> payload) {
+		self.requireOpen();
+		self.featureReports[reportId] = copyBytes(payload);
+	}
+
+	public MemoryRange<u8>? getFeatureReport(u8 reportId) {
+		self.requireOpen();
+		MemoryRange<u8>? stored = self.featureReports[reportId];
+		return stored != null ? copyBytes(stored) : null;
+	}
+
+	@noThrow public void closeTransport() {
+		if (!self.closed) {
+			self.closed = true;
+			try {
+				self.inputQueue.clear();
+				self.sentReports.clear();
+				self.featureReports.clear();
+			} catch (IError ignored) {}
+		}
+	}
+}

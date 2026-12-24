@@ -138,22 +138,21 @@ void main() {
 	Console.print(Expect.throws(() => { Expect.equalItems(takes, [1, 2]); }));
 	Console.print(Expect.throws(() => { Expect.equalItems(names, ["kick", "hat"], "drums"); }));
 }
-"""), ["assertion failed [equalItems]: expected equal items, got another item 1",
-       "assertion failed [equalItems]: expected 2 items, got 3 items",
-       "assertion failed [equalItems] (drums): expected equal items, got another item 1"])
+"""), ["assertion failed [equalItems] at Program.Program:8: expected equal items, got another item 1",
+       "assertion failed [equalItems] at Program.Program:9: expected 2 items, got 3 items",
+       "assertion failed [equalItems] at Program.Program:10 (drums): expected equal items, got another item 1"])
 
     # Today it says "expected equal values, got unequal values". A generic function can't make text of a value that it
-    # only knows to be equatable, and nothing tells a function where it was called. Both need a change to the language.
+    # only knows to be equatable, which needs a change to the language.
     @unittest.expectedFailure
-    def test_equal_shows_both_values_and_where_it_was_called(self):
+    def test_equal_shows_both_values(self):
         [said] = self.lines("""import Library.Testing.Expect;
 
 void main() {
 	Console.print(Expect.throws(() => { Expect.equal(i64(3), 4); }));
 }
 """)
-        self.assertRegex(said, r"expected 4, got 3")
-        self.assertIn("Program.btrc:4", said)
+        self.assertRegex(said, r"at Program:4: expected 4, got 3")
 
 
 class Measurements(Programs):
@@ -279,7 +278,8 @@ void main() {
         "true 2/2 1/1"])
 
     def test_allocations_are_counted_for_each_thread(self):
-        self.assertEqual(self.lines("""import Library.Core.Runtime;
+        self.assertEqual(self.lines("""import Library.Core.Concurrency.Task;
+import Library.Core.Memory.Runtime;
 import Library.Testing.Measure;
 
 class Node {
@@ -337,6 +337,71 @@ void main() {
 }
 """), ["0", "1 2 300000000 300000000", "1", "1 7 true true"])
 
+    def test_a_heartbeat_never_waits(self):
+        """What a heartbeat ends goes into a ring. When that is full, the stall is dropped and counted."""
+        self.assertEqual(self.lines("""import Library.Core.Concurrency.Task;
+import Library.Core.Time.Clock;
+import Library.Testing.UiWatchdog;
+
+void beatFromFour(IUiWatchdog shown) {
+	Vector<VoidTask> threads = Vector<VoidTask>();
+	for (i64 t = 0; t < 4; t += 1) {
+		threads.push(spawn(() => {
+			for (i64 i = 0; i < 200000; i += 1) {
+				shown.beat(i);
+			}
+		}));
+	}
+	for thread in threads { thread.join(); }
+}
+
+/// Four threads beat at the same time, while the watchdog's own looks.
+void manyThreads() {
+	UiWatchdog busy = UiWatchdog(200, 1);
+	try {
+		for (i64 round = 0; round < 2; round += 1) {
+			beatFromFour(busy);
+			Console.print(f"{busy.stallCount}");
+			Clock.sleepMillis(400);
+			Console.print(f"{busy.stallCount}");
+		}
+		busy.beat(1);
+		Console.print(f"{busy.stallCount} {busy.stallEvents()[1].stallDurationNanos >= 400000000} {busy.droppedEventCount}");
+	} finally {
+		busy.close();
+	}
+}
+
+void main() {
+	// Only heartbeats, and nobody looks: more stalls end than fit.
+	UiWatchdog dog = UiWatchdog(10, 100000);
+	try {
+		for (i64 i = 0; i < 301; i += 1) {
+			dog.beatAt(1 + i * 100000000, i);
+		}
+		Vector<StallEvent> found = dog.stallEvents();
+		Console.print(f"{dog.stallCount} {dog.droppedEventCount} {found.length} {found[0].frameIndex} {found[255].frameIndex} {found[255].stallDurationNanos}");
+		// Now there is room again.
+		dog.beatAt(1 + 301 * 100000000, 301);
+		found = dog.stallEvents();
+		Console.print(f"{dog.stallCount} {found[found.length - 1].frameIndex} {found.length}");
+	} finally {
+		dog.close();
+	}
+	// A look finds the stall, and the heartbeat that ends it gives it its length.
+	UiWatchdog looked = UiWatchdog(10, 100000);
+	try {
+		looked.beatAt(1000, 7);
+		Console.print(f"{looked.pollOnce(20001000)} {looked.pollOnce(30001000)} {looked.stallCount} {looked.maxStallNanos}");
+		looked.beatAt(90001000, 8);
+		Console.print(f"{looked.stallCount} {looked.stallEvents()[0].stallDurationNanos} {looked.stallEvents()[0].frameIndex} {looked.maxStallNanos}");
+	} finally {
+		looked.close();
+	}
+	manyThreads();
+}
+"""), ["300 44 256 0 255 100000000", "301 300 212", "true false 1 30000000", "1 90000000 7 90000000", "0", "1", "1", "2", "2 true 0"])
+
     def test_nothing_is_timed_on_a_target_whose_clock_reads_0(self):
         package = self.package("Program", {"Program.btrc": self.SUITE.replace("import Library.Testing.QaSuite;", """import Library.Testing.QaSuite;
 import Library.Testing.TestRunner;
@@ -364,7 +429,7 @@ void main() {
             "[PASS] Sums.adds (not measured)", "Summary", "false true"])
 
 
-UI = (*CORE, "Library.Commands", "Library.Geometry", "Library.UI", "Library.Testing.UI")
+UI = (*CORE, "Library.Commands", "Library.Geometry", "Library.Image", "Library.UI", "Library.Testing.UI")
 
 WINDOW = """import Library.Core.Collections.Handle;
 import Library.Testing.UI.AutoQaHarness;
@@ -439,14 +504,15 @@ void main() {
 """, UI), ["0", "200", "200", "true passes", "false true view_rebuild_during_monkey"])
 
     def test_the_audit_sees_unreadable_text_and_buttons_without_a_name(self):
-        self.assertEqual(self.lines(WINDOW + """import Library.Testing.UI.LayoutAudit;
+        self.assertEqual(self.lines(WINDOW + """import Library.Image.Color;
+import Library.Testing.UI.LayoutAudit;
 
 void audit(string what, Function<void(UiSession, Handle<View>)> build) {
 	UiSession session = UiSession.headless(640, 400, 120.0);
 	try {
 		Handle<View> root = window(session, 640.0, 400.0);
 		Handle<View> panel = session.host.createNode(ControlKind.Surface, "panel");
-		session.tree.setBackground(panel, 0xFFFFFFFF);
+		session.tree.setBackground(panel, Color.hex(0xFFFFFFFF));
 		session.tree.setPreferredSize(panel, 400.0, 200.0);
 		session.host.appendChild(root, panel);
 		build(session, panel);
@@ -462,7 +528,7 @@ void audit(string what, Function<void(UiSession, Handle<View>)> build) {
 	}
 }
 
-void label(UiSession session, Handle<View> panel, u32 color, f64 width, string text) {
+void label(UiSession session, Handle<View> panel, Color color, f64 width, string text) {
 	Handle<View> made = session.host.createNode(ControlKind.Label, "label");
 	session.tree.setText(made, text);
 	session.tree.setForeground(made, color);
@@ -471,10 +537,10 @@ void label(UiSession session, Handle<View> panel, u32 color, f64 width, string t
 }
 
 void main() {
-	audit("white on white", (UiSession s, Handle<View> panel) => { label(s, panel, 0xFFFFFFFF, 200.0, "Hello"); });
-	audit("almost clear black", (UiSession s, Handle<View> panel) => { label(s, panel, 0x00000020, 200.0, "Hello"); });
-	audit("black on white", (UiSession s, Handle<View> panel) => { label(s, panel, 0x000000FF, 200.0, "Hello"); });
-	audit("waiting", (UiSession s, Handle<View> panel) => { label(s, panel, 0x000000FF, 200.0, "Loading..."); });
+	audit("white on white", (UiSession s, Handle<View> panel) => { label(s, panel, Color.white, 200.0, "Hello"); });
+	audit("almost clear black", (UiSession s, Handle<View> panel) => { label(s, panel, Color(0, 0, 0, 32), 200.0, "Hello"); });
+	audit("black on white", (UiSession s, Handle<View> panel) => { label(s, panel, Color.black, 200.0, "Hello"); });
+	audit("waiting", (UiSession s, Handle<View> panel) => { label(s, panel, Color.black, 200.0, "Loading..."); });
 	audit("opens a dialog", (UiSession s, Handle<View> panel) => { s.tree.setTitle(button(s, panel, "open"), "Open..."); });
 	audit("no name", (UiSession s, Handle<View> panel) => { s.tree.setTitle(button(s, panel, "open"), " "); });
 }
@@ -483,6 +549,7 @@ void main() {
 
     def test_only_the_allocations_of_the_app_are_counted(self):
         self.assertEqual(self.lines("""import Library.Commands.Commands;
+import Library.Image.Color;
 import Library.Testing.QaSuite;
 import Library.Core.Collections.Handle;
 import Library.Testing.UI.UiMonkey;
@@ -506,7 +573,7 @@ class Idle implements IUiDriverTarget {
 	public bool dispatchEvent(UiSyntheticEvent ev) { self.work(); return true; }
 	private Commands none = Commands();
 	public Commands commands { get => self.none; }
-	public void captureFrame(FrameBuffer into) { self.work(); if (!self.blank) { into.resize(8, 8); into.frame.setPixelRgba(4, 4, 0xFFFFFFFF); } }
+	public void captureFrame(FrameBuffer into) { self.work(); if (!self.blank) { into.resize(8, 8); into.surface.setColorAt(4, 4, Color.white); } }
 	public i64 viewRebuildCount { get => 0; }
 	public f64 displayRefreshHz { get => 120.0; }
 	public f64 backingScale { get => 1.0; }
@@ -536,7 +603,8 @@ void main() {
 """, UI), ["0 0 0", "true  true ", "1 1 3", "false frame_allocs false frame_allocs", "empty_framebuffer"])
 
     def test_a_resize_and_a_captured_frame_allocate_nothing(self):
-        self.assertEqual(self.lines(WINDOW + """import Library.Testing.Measure;
+        self.assertEqual(self.lines(WINDOW + """import Library.Image.Image;
+import Library.Testing.Measure;
 import Library.UI.PixelSurface;
 
 void main() {
@@ -549,7 +617,7 @@ void main() {
 		Console.print(f"{Measure.text(swept.stats.maxAllocDelta)} {Measure.text(played.stats.maxAllocDelta)}");
 		FrameBuffer buffer = FrameBuffer();
 		session.captureFrame(buffer);
-		RgbaFrame kept = buffer.frame.clone();
+		Image kept = buffer.copy();
 		i64 grown = 0;
 		for (i64 width = 320; width < 960; width += 16) { // the window's edge is dragged, and every frame captured
 			session.backend.resizeSurface(f64(width), 400.0);
@@ -557,10 +625,10 @@ void main() {
 			session.captureFrame(buffer);
 			grown += Measure.allocations() > start ? 1 : 0;
 		}
-		Console.print(f"{grown} {buffer.frame.width}x{buffer.frame.height} {buffer.frame.bytes.length}");
+		Console.print(f"{grown} {buffer.width}x{buffer.height} {buffer.copy().bytes.length}");
 		session.backend.resizeSurface(320.0, 240.0);
 		session.captureFrame(buffer);
-		Console.print(f"{kept.width}x{kept.height} {kept.diffPixelCount(buffer.frame)}");
+		Console.print(f"{kept.width}x{kept.height} {kept.differingPixels(buffer.copy())}");
 	} finally {
 		session.close();
 	}
@@ -638,10 +706,11 @@ void main() {
 """, UI), ["true passes 0", "false goals_failed 1", "false goals_failed 1", "false monkey_did_nothing"])
 
     def test_a_list_follows_the_scroll_and_selects_the_clicked_row(self):
-        self.assertEqual(self.lines(WINDOW + """import Library.Geometry.Rect;
+        self.assertEqual(self.lines(WINDOW + """import Library.Core.Reactive.{Selection, StateList};
+import Library.Geometry.Rect;
 import Library.UI.Inspection;
-import Library.UI.ThemeCatalog;
-import Library.UI.Widgets.ListView;
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.View.UI;
 
 UiInspectNode? shown(UiSession session, string text) {
 	for node in session.inspectTree() {
@@ -655,45 +724,47 @@ UiInspectNode? shown(UiSession session, string text) {
 void main() {
 	UiSession session = UiSession.headless(640, 400, 120.0);
 	try {
-		Handle<View> root = window(session, 640.0, 400.0);
-		ListView<string> list = ListView<string>(session.host, root, "songs", 40.0, 2, (i64 _index, string song) => song);
 		Vector<string> songs = Vector<string>();
 		for (i64 i = 0; i < 100000; i += 1) {
 			songs.push(f"Song {i}");
 		}
-		list.setItems(session.host, songs, 640.0, 400.0);
-		list.onSelect((i64 index, string song) => { Console.print(f"picked {index} {song}"); });
+		StateList<string> list = StateList<string>(songs);
+		Selection selection = Selection();
+		View view = UI.items<string>(list, (song) => UI.label(song.value), ItemLayout.Rows(40.0), selection);
+		UI.window("Songs", 640, 400).body(view).mount(session.host);
 		session.sync();
 		Console.print(f"{shown(session, "Song 0") != null} {shown(session, "Song 5000") != null}");
-		Console.print(session.dispatchEvent(UiSyntheticEvent.Scroll(list.rootHandle, 0.0, 200000.0)));
+		Console.print(session.dispatchEvent(UiSyntheticEvent.Scroll(view.handle, 0.0, 200000.0)));
 		UiInspectNode? song = shown(session, "Song 5002");
-		Console.print(f"{shown(session, "Song 0") != null} {song != null} {list.view.visibleFirst}");
+		Console.print(f"{shown(session, "Song 0") != null} {song != null} {shown(session, "Song 4998") != null} {shown(session, "Song 4997") != null}");
 		if (song != null) {
 			Rect at = song.frame;
 			session.dispatchEvent(UiSyntheticEvent.PointerDown(at.x + 4.0, at.y + 4.0, 1));
 			session.dispatchEvent(UiSyntheticEvent.PointerUp(at.x + 4.0, at.y + 4.0, 2));
 			session.sync();
-			u32 accent = themeColorRgba(ThemeMode.Dark, Ink.Accent);
+			string? first = list.first(selection);
+			Console.print(f"picked {selection.length} {first || "none"}");
+			UiInspectNode? before = shown(session, "Song 5001");
 			UiInspectNode? picked = shown(session, "Song 5002");
 			UiInspectNode? other = shown(session, "Song 5003");
-			Console.print(f"{picked != null && picked.bgRgba == accent} {other != null && other.bgRgba == accent}");
+			if (picked != null && other != null && before != null) {
+				Console.print(f"{picked.background != other.background} {before.background == other.background}");
+			}
 		}
-		session.dispatchEvent(UiSyntheticEvent.Scroll(list.rootHandle, 0.0, -400.0));
-		session.dispatchEvent(UiSyntheticEvent.Scroll(list.rootHandle, 0.0, 400.0));
-		Console.print(f"{list.selectedIndex} {list.totalRowSlotCount < 20} {session.viewRebuildCount}");
+		session.dispatchEvent(UiSyntheticEvent.Scroll(view.handle, 0.0, -400.0));
+		session.dispatchEvent(UiSyntheticEvent.Scroll(view.handle, 0.0, 400.0));
+		Console.print(f"{selection.has<string>(list.keyAt(5002))} {session.tree.childCountOf(view.handle) < 20} {session.viewRebuildCount}");
 	} finally {
 		session.close();
 	}
 }
-""", UI), ["true false", "true", "false true 4998", "picked 5002 Song 5002", "true false", "5002 true 0"])
+""", UI), ["true false", "true", "false true true false", "picked 1 Song 5002", "true true", "true true 0"])
 
-    def test_every_virtualized_view_follows_the_scroll(self):
-        self.assertEqual(self.lines(WINDOW + """import Library.UI.Inspection;
-import Library.UI.Widgets.GridView;
-import Library.UI.Widgets.ListView;
-import Library.UI.Widgets.LogView;
-import Library.UI.Widgets.StripView;
-import Library.UI.Widgets.TreeView;
+    def test_every_view_of_items_follows_the_scroll(self):
+        self.assertEqual(self.lines(WINDOW + """import Library.Core.Reactive.{Outline, Selection, StateList, StateRing};
+import Library.UI.Inspection;
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.View.UI;
 
 bool shows(UiSession session, string text) {
 	for node in session.inspectTree() {
@@ -705,9 +776,9 @@ bool shows(UiSession session, string text) {
 }
 
 /// Whether the item at the start and the one far on are shown, before the scroll, after it and after scrolling back.
-void follow(string name, UiSession session, string tag, bool sideways, string first, string far) {
+void follow(string name, UiSession session, Handle<View> root, View made, bool sideways, string first, string far) {
+	Handle<View> view = made.id(name).mount(session.host, root);
 	session.sync();
-	Handle<View> view = session.tree.findByTag(tag);
 	string seen = f"{shows(session, first)} {shows(session, far)}";
 	f64 x = sideways ? 100000.0 : 0.0;
 	f64 y = sideways ? 0.0 : 100000.0;
@@ -715,42 +786,34 @@ void follow(string name, UiSession session, string tag, bool sideways, string fi
 	seen += f", {taken} {shows(session, first)} {shows(session, far)}";
 	session.dispatchEvent(UiSyntheticEvent.Scroll(view, -x, -y));
 	Console.print(f"{name}: {seen}, {shows(session, first)} {shows(session, far)}");
+	made.unmount(session.host);
 }
 
 void main() {
 	Vector<string> songs = Vector<string>();
-	Vector<TreeNodeItem<i64>> nodes = Vector<TreeNodeItem<i64>>();
+	StateRing<string> lines = StateRing<string>(4000);
 	for (i64 i = 0; i < 20000; i += 1) {
 		songs.push(f"Song {i}");
-		nodes.push(TreeNodeItem<i64>(i, -1, f"Song {i}", i));
+		if (i < 4000) {
+			lines.add(songs[i]);
+		}
 	}
+	StateList<string> list = StateList<string>(songs);
 	UiSession session = UiSession.headless(640, 400, 120.0);
 	try {
-		ControlHost host = session.host;
 		Handle<View> root = window(session, 640.0, 400.0);
-		ListView<string> list = ListView<string>(host, root, "list", 40.0, 2, (i64 _index, string song) => song);
-		list.setItems(host, songs, 640.0, 400.0);
-		follow("list", session, "list.root", false, "Song 0", "Song 2502");
-		list.unmount(host);
-		GridView<i64> grid = GridView<i64>(host, root, "grid", 4, 150.0, 92.0, 8.0, 2, (i64 index) => f"Song {index}");
-		grid.setItemCount(host, 20000, 640.0, 400.0);
-		follow("grid", session, "grid.root", false, "Song 0", "Song 4004");
-		grid.unmount(host);
-		StripView<string> strip = StripView<string>(host, root, "strip", 100.0, 84.0, 3, (i64 _index, string song) => song);
-		strip.setItems(host, songs, 640.0);
-		follow("strip", session, "strip.root", true, "Song 0", "Song 1002");
-		strip.unmount(host);
-		TreeView<i64> tree = TreeView<i64>(host, root, "tree", 40.0);
-		tree.setNodes(host, nodes, 640.0, 400.0);
-		follow("tree", session, "tree.root", false, "Song 0", "Song 2502");
-		tree.unmount(host);
-		LogView log = LogView(host, root, "log", 8192, 40.0);
-		log.setFollowTail(host, false);
-		for (i64 i = 0; i < 4000; i += 1) {
-			log.append(host, LogLevel.Info, songs[i]);
+		Function<View(Item<string>)> cell = (song) => UI.label(song.value);
+		follow("list", session, root, UI.items<string>(list, cell, ItemLayout.Rows(40.0)), false, "Song 0", "Song 2502");
+		// Four columns of 154 points, so 100000 points are 617 lines.
+		follow("grid", session, root, UI.items<string>(list, cell, ItemLayout.Grid(150.0), gap = 8.0), false, "Song 0", "Song 2472");
+		follow("strip", session, root, UI.items<string>(list, cell, ItemLayout.Strip(100.0)), true, "Song 0", "Song 1002");
+		Vector<i64> numbers = [];
+		for (i64 i = 0; i < 20000; i += 1) {
+			numbers.push(i);
 		}
-		follow("log", session, "log.vp", false, "Song 0", "Song 2502");
-		log.unmount(host);
+		Outline<i64> tree = StateList<i64>(numbers).outline((number) => number, (_number) => -1, Selection());
+		follow("tree", session, root, UI.items<i64>(tree, (node) => UI.branch<i64>(tree, node, UI.label(songs[node.value])), ItemLayout.Rows(40.0)), false, "Song 0", "Song 2502");
+		follow("log", session, root, UI.items<string>(lines, cell, ItemLayout.Rows(40.0)), false, "Song 0", "Song 2502");
 		Console.print(session.viewRebuildCount);
 	} finally {
 		session.close();
@@ -812,7 +875,7 @@ void main() {
 class Player(Programs):
     """btrc-drive, and a player for it to drive."""
 
-PLAYER = WINDOW + """import Library.Commands.{Command, Commands};
+    PLAYER = WINDOW + """import Library.Commands.{Command, Commands};
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
 import Library.Core.Time.Timer;

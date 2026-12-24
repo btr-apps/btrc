@@ -16,14 +16,15 @@ from test_net_limits import KILL_AFTER, LimitsTestCase
 ROOT = Path(__file__).resolve().parents[1]
 
 # In the package `Library.Net` itself, so that the peer can say whatever it wants. Both ends have the same keys, without a handshake.
-PROGRAM = """import Library.Core.Bytes.Hex;
+PROGRAM = """import Library.Core.Memory.Runtime;
+import Library.Core.Bytes.Hex;
 import Library.Crypto.Errors;
-import Library.Net.{Socket, SocketDeadline, Tcp, Tls, TlsKeySchedule, TlsRecord, TlsWireTable, TlsWireTypes, Transport};
+import Library.Net.{Socket, SocketDeadline, TCP, TLS, TLSKeySchedule, TLSRecord, TLSWireTable, TLSWireTypes, Transport};
 import Library.Core.Time.Clock;
 
 /// The TCP connection below a TLS stream, which a test can also use behind the back of that stream.
 class Line {
-	TcpStream? tcp = null;
+	TCPStream? tcp = null;
 	/// Whether the buffers of both ends are full and nobody reads. Real ones don't stay full: a system makes room by packing them better.
 	bool isFull = false;
 	/// How much of the next record goes out before `meanwhile` happens; -1 for no such thing.
@@ -56,7 +57,7 @@ class Line {
 	void waitForRoom(i64? deadlineNs) {
 		while (self.isFull) {
 			if (SocketDeadline.isOver(deadlineNs)) {
-				throw SocketDeadline.timeOut("TcpStream.write");
+				throw SocketDeadline.timeOut("TCPStream.write");
 			}
 			Clock.sleepMillis(5);
 		}
@@ -64,10 +65,10 @@ class Line {
 }
 
 class Wire implements ITransport {
-	private TcpStream tcp;
+	private TCPStream tcp;
 	private Line line;
 
-	Wire(@closes TcpStream tcp, Line line) {
+	Wire(@closes TCPStream tcp, Line line) {
 		self.tcp = tcp;
 		self.line = line;
 		line.tcp = self.tcp;
@@ -113,9 +114,9 @@ class Wire implements ITransport {
 	}
 }
 
-void ready(TlsRecordEngine engine) {
+void ready(TLSRecordEngine engine) {
 	MemoryRange<u8> secret = MemoryRange.allocate<u8>(32);
-	engine.setNegotiated(TlsCipherSuite.ChaCha20Poly1305Sha256, TlsNamedGroup.X25519);
+	engine.setNegotiated(TLSCipherSuite.ChaCha20Poly1305Sha256, TLSNamedGroup.X25519);
 	engine.changeWriteKey(secret);
 	engine.changeReadKey(secret);
 	engine.establish(secret, "", "", false);
@@ -124,9 +125,9 @@ void ready(TlsRecordEngine engine) {
 string nameOf(IError error) {
 	try {
 		throw error;
-	} catch (TlsAlertError e) {
+	} catch (TLSAlertError e) {
 		return f"told {tlsAlertName(e.wireAlertCode)}";
-	} catch (TlsError e) {
+	} catch (TLSError e) {
 		return tlsAlertName(u8(e.alert));
 	} catch (PlatformError e) {
 		return e.kind == ErrorKind.TimedOut ? "timed out" : e.message();
@@ -138,7 +139,7 @@ string nameOf(IError error) {
 }
 
 /// What so many reads give.
-string reads(TlsRecordEngine from, i64 count, i64 most = 64) {
+string reads(TLSRecordEngine from, i64 count, i64 most = 64) {
 	Vector<string> said = Vector<string>();
 	for (i64 i = 0; i < count; i += 1) {
 		MemoryRange<u8> data = MemoryRange.allocate<u8>(most);
@@ -152,7 +153,7 @@ string reads(TlsRecordEngine from, i64 count, i64 most = 64) {
 	return string.join(said, ", ");
 }
 
-string write(TlsStream stream) {
+string write(TLSStream stream) {
 	try {
 		stream.writeText("x");
 		return "written";
@@ -161,7 +162,7 @@ string write(TlsStream stream) {
 	}
 }
 
-string poll(TlsStream stream, i32 timeoutMs) {
+string poll(TLSStream stream, i32 timeoutMs) {
 	try {
 		return stream.pollReadable(timeoutMs) ? "ready" : "not ready";
 	} catch (IError e) {
@@ -169,13 +170,13 @@ string poll(TlsStream stream, i32 timeoutMs) {
 	}
 }
 
-string watch(TlsStream stream, string text) {
+string watch(TLSStream stream, string text) {
 	var (taken, isOut) = stream.writeUntilReadable(text.toBytes(), null);
 	return f"{taken} {isOut ? "sent" : "taken"}";
 }
 
 /// Runs the case `what` with a `stream` that can't write if the case is about a full buffer, and with its `peer`, which `wire` leads to.
-string act(string what, TlsStream stream, TlsRecordEngine peer, Line wire, Line near) {
+string act(string what, TLSStream stream, TLSRecordEngine peer, Line wire, Line near) {
 	if (what.startsWith("half a record")) {
 		near.stopsAfter = 3;
 		near.meanwhile = () => {
@@ -288,7 +289,7 @@ string act(string what, TlsStream stream, TlsRecordEngine peer, Line wire, Line 
 		peer.writeText("nine bytes");
 	}
 	if (what.startsWith("alert")) {
-		peer.sendProtectedRecord(TlsContentType.Alert, Hex.decode("0230"));
+		peer.sendProtectedRecord(TLSContentType.Alert, Hex.decode("0230"));
 	} else if (what == "close_notify" || what == "half read") {
 		peer.closeWrite();
 	} else if (what == "cut off") {
@@ -305,13 +306,13 @@ string act(string what, TlsStream stream, TlsRecordEngine peer, Line wire, Line 
 }
 
 string run(string what, bool full, i32 writeTimeoutMs) {
-	TcpListener listener = TcpListener.bind(SocketAddr.parse("127.0.0.1:0"));
+	TCPListener listener = TCPListener.bind(SocketAddr.parse("127.0.0.1:0"));
 	try {
 		Line near = Line();
 		Line far = Line();
-		TlsStream stream = TlsStream(Wire(TcpStream.connect(listener.localAddr()), near));
+		TLSStream stream = TLSStream(Wire(TCPStream.connect(listener.localAddr()), near));
 		try {
-			TlsRecordEngine peer = TlsRecordEngine(Wire(listener.accept(), far), true);
+			TLSRecordEngine peer = TLSRecordEngine(Wire(listener.accept(), far), true);
 			try {
 				near.isFull = full;
 				ready(stream.engine);

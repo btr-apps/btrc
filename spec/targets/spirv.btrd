@@ -324,7 +324,7 @@ irreducible function;
 @emit("(once ft_{result}{parameters.paramType+:_} 6 (ins 33 %ft_{result}{parameters.paramType+:_} {result} {parameters.paramType: }))\n(proc 9 {result} %fn_{name} %ft_{result}{parameters.paramType+:_} ({parameters: })\n\t{parameters.paramInit:\n}\n\t{body:\n}\n){parameters.defaults+:\n}")
 irreducible staticMethod;
 
-@emit("{parameters.gpuBind:\n}\n(once ft_%t_void 6 (ins 33 %ft_%t_void %t_void))\n(ent 3 15 5 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 17 64 1 1) (ins 16 %fn_{name} 4461 32))\n(proc 9 %t_void %fn_{name} %ft_%t_void ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)")
+@emit("{parameters.gpuBind:\n}\n(once ft_%t_void 6 (ins 33 %ft_%t_void %t_void))\n(ent 3 15 5 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 17 {x:|64} {y:|1} {z:|1}) (ins 16 %fn_{name} 4461 32))\n(proc 9 %t_void %fn_{name} %ft_%t_void ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)")
 irreducible gpuCompute;
 @emit("{parameters.gpuBind:\n}\n(once ft_%t_void 6 (ins 33 %ft_%t_void %t_void))\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_vpos_{name} 3)\n(once dec_vpos_{name} 5 (ins 71 %g_vpos_{name} 11 0))\n(once ft_{result} 6 (ins 33 %ft_{result} {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result} ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 0 %fn_{name} zstr:\"{name}\")\n(proc 9 %t_void %fn_{name} %ft_%t_void ()\n\t(st %g_vpos_{name} (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
 irreducible gpuVertex;
@@ -348,6 +348,7 @@ irreducible gpuPixel4;
 @emit("(seq (var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) {value}))") irreducible declareConstant;
 @emit("(seq {statements:\n})") irreducible block;
 @emit("{block}") irreducible nested;
+@emit("{loop}") irreducible provenLoop;
 @emit("(sel {condition} ({then}) ())") irreducible ifThen;
 @emit("(sel {condition} ({then}) ({otherwise}))") irreducible ifElse;
 @emit("(rep () {condition} () ({body}))",

@@ -7,7 +7,7 @@
 //! 	Selection selection = Selection();
 //! 	selection.set(names.keyAt(1));
 //! 	names.insert(0, "Hill");
-//! 	names.change(selection, (name) => name.toUpperAscii());
+//! 	names.change(selection, (name) => name.toUpperASCII());
 //! 	Console.print(names[2]); // => LAKE
 //! }
 //! ```
@@ -16,6 +16,7 @@ import Library.Core.Collections.Handle;
 import Library.Core.Error;
 import Library.Core.IIterable;
 import Library.Core.Math;
+import Library.Core.Reactive.{Filtered, Outline};
 import Library.Core.Reactive.Selection;
 import Library.Core.Reactive.State;
 import Library.Core.Vector;
@@ -100,9 +101,11 @@ public class StateList<T> implements IItems<T> {
 	private Vector<i64> placeOfSlot = [];
 	private State<i64> version = State(0);
 	private i64 changes = 0;
+	/// How many items there is room for.
+	private i64 roomOfItems = 0;
 	@weak IUndoLog? log;
 	/// The last change of values, and the step of undo that it's in, to keep the values only once in each step.
-	private ListValues<T>? lastValues = null;
+	@weak ListValues<T>? lastValues = null;
 	private i64 lastRun = -1;
 
 	/// Starts with `items`. With a `log`, each change is recorded there.
@@ -196,6 +199,26 @@ public class StateList<T> implements IItems<T> {
 		return part.keys[0];
 	}
 
+	/// Takes out all items and puts `items` in, which have new keys. It's one step of undo.
+	public void setAll(Vector<T> items) {
+		Vector<i64> places = [];
+		for (i64 i = 0; i < self.items.length; i += 1) {
+			places.push(i);
+		}
+		ListPart<T> before = self.partAt(places);
+		ListPart<T> after = self.partOf(items, 0);
+		self.makeRoom(items.length);
+		self.record(() => {
+			self.takeOut(after);
+			self.putIn(before);
+		}, () => {
+			self.takeOut(before);
+			self.putIn(after);
+		});
+		self.takeOut(before);
+		self.putIn(after);
+	}
+
 	/// Changes the items that are selected to what `change` returns for each.
 	public void change(Selection selection, Function<T(T)> change) {
 		self.changeAt(self.placesOf(selection), change);
@@ -252,6 +275,12 @@ public class StateList<T> implements IItems<T> {
 	/// The items for which `isShown` is true. They're followed, and so are the states that `isShown` reads.
 	public Filtered<T> filtered(Function<bool(T)> isShown) {
 		return Filtered<T>(self, isShown);
+	}
+
+	/// The items as the rows of a tree. `numberOf` returns the number of a node, from 0, and `parentOf` that of the node above
+	/// it, or one that no node has. The nodes in `opened` show what is under them.
+	public Outline<T> outline(Function<i64(T)> numberOf, Function<i64(T)> parentOf, Selection opened) {
+		return Outline<T>(self, numberOf, parentOf, opened);
 	}
 
 	/// The places of the items that are selected, in rising order.
@@ -380,6 +409,14 @@ public class StateList<T> implements IItems<T> {
 		self.putIn(part);
 	}
 
+	/// Makes room for `count` items and all keys, so that nothing fails while items move.
+	private void makeRoom(i64 count) {
+		self.placeOfSlot.resize(Math.max(self.placeOfSlot.length, self.allocator.slotCount), -1);
+		self.items.reserve(count);
+		self.keys.reserve(count);
+		self.revisions.reserve(count);
+	}
+
 	/// Puts the items of `part` at their places. Those behind move up, each of them once.
 	private void putIn(ListPart<T> part) {
 		if (part.isIn || part.keys.isEmpty) {
@@ -388,10 +425,11 @@ public class StateList<T> implements IItems<T> {
 		i64 left = part.keys.length;
 		i64 from = self.items.length;
 		i64 to = from + left;
-		// All the memory first, so that nothing fails in between.
-		self.placeOfSlot.resize(Math.max(self.placeOfSlot.length, self.allocator.slotCount), -1);
-		self.keys.reserve(to);
-		self.revisions.reserve(to);
+		if (to > self.roomOfItems) {
+			// More than is needed, so that adding one by one doesn't copy everything each time.
+			self.roomOfItems = Math.max(to, from * 2);
+		}
+		self.makeRoom(self.roomOfItems);
 		self.items.resize(to, part.items[0]);
 		self.keys.resize(to, part.keys[0]);
 		self.revisions.resize(to, 0);
@@ -446,63 +484,5 @@ public class StateList<T> implements IItems<T> {
 		self.keys[place] = key;
 		self.revisions[place] = revision;
 		self.placeOfSlot[key.slot] = place;
-	}
-}
-
-/// The items of a list that a function picks, in the order of the list. `StateList.filtered` makes one.
-///
-/// The function runs for every item after a change of the list or of a state that it reads, when somebody reads this.
-public class Filtered<T> implements IItems<T> {
-	private StateList<T> list;
-	private Computed<Vector<i64>> places;
-
-	Filtered(StateList<T> list, Function<bool(T)> isShown) {
-		self.list = list;
-		self.places = Computed(() => {
-			Vector<i64> places = [];
-			for (i64 i = 0; i < list.length; i += 1) {
-				if (isShown(list.items[i])) {
-					places.push(i);
-				}
-			}
-			return places;
-		});
-	}
-
-	/// How many items are picked.
-	@range(min = 0) public i64 length { get => self.places.value.length; }
-
-	public bool isEmpty { get => self.length == 0; }
-
-	public T operator [](i64 index) {
-		return self.get(index);
-	}
-
-	public T get(i64 index) {
-		return self.list.get(self.places.value[index]);
-	}
-
-	public Handle<T> keyAt(i64 index) {
-		return self.list.keyAt(self.places.value[index]);
-	}
-
-	public i64 revisionAt(i64 index) {
-		return self.list.revisionAt(self.places.value[index]);
-	}
-
-	public i64 placeOf(Handle<T> key) {
-		Vector<i64> places = self.places.value;
-		i64 wanted = self.list.placeOf(key);
-		i64 low = 0;
-		i64 high = places.length;
-		while (low < high) {
-			i64 middle = (low + high) / 2;
-			if (places[middle] < wanted) {
-				low = middle + 1;
-			} else {
-				high = middle;
-			}
-		}
-		return wanted >= 0 && low < places.length && places[low] == wanted ? low : -1;
 	}
 }

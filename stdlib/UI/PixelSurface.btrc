@@ -1,250 +1,65 @@
-//! PixelSurface: `RgbaFrame`, the pixels of one frame, the `FrameBuffer` that frames are captured into, and `IFrameCapture`.
+//! PixelSurface: the `FrameBuffer` that frames are captured into, and `IFrameCapture`, which draws them.
+
+import Library.Image.Image;
 
 /// How wide and high a window can be, in points and in pixels.
 public const f64 UI_MAX_SURFACE_DIM = 8192.0;
 /// The most pixels that a display can have for each point.
 public const f64 UI_MAX_BACKING_SCALE = 8.0;
 const i64 MAX_SURFACE_DIM = 16384;
-const i64 BYTES_PER_PIXEL = 4;
-/// Less than this of a color can't be seen, so it isn't drawn.
-const f64 MIN_ALPHA = 0.001;
-/// A buffer that has to grow takes half as much again as the frame needs, so dragging a window wider seldom grows it.
+/// A buffer that has to grow gets half as much again as the frame needs, so dragging a window wider seldom grows it.
 const i64 FRAME_BUFFER_ROOM = 2;
-
-/// Writes the packed `0xRRGGBBAA` pixel whose bytes start at `at`, if `pixels` has them.
-@inline @realtime void storePixel(MemoryRange<u8> pixels, i64 at, u32 rgba) {
-	i64 i1 = at + 1;
-	i64 i2 = at + 2;
-	i64 i3 = at + 3;
-	if (at >= 0 && at < pixels.length && i1 >= 0 && i1 < pixels.length && i2 >= 0 && i2 < pixels.length && i3 >= 0 && i3 < pixels.length) {
-		pixels[at] = u8((rgba >> 24) & 0xFF);
-		pixels[i1] = u8((rgba >> 16) & 0xFF);
-		pixels[i2] = u8((rgba >> 8) & 0xFF);
-		pixels[i3] = u8(rgba & 0xFF);
-	}
-}
-
-/// Makes the pixels in the `length` bytes from `at` on the packed `0xRRGGBBAA` color `rgba`.
-@realtime void repeatPixel(MemoryRange<u8> pixels, i64 at, i64 length, u32 rgba) {
-	storePixel(pixels, at, rgba);
-	// Each copy doubles what is done, so a run takes a handful of them.
-	i64 done = BYTES_PER_PIXEL;
-	while (done < length) {
-		i64 more = Math.min(done, length - done);
-		pixels.tryCopyRange(at + done, pixels, at, more);
-		done += more;
-	}
-}
-
-/// Draws the red, green and blue of `rgba` over `count` pixels of an opaque `RGBA8` picture, from the pixel `first` on.
-/// `alpha` is how much of the color shows, from 0 to 1. Pixels that the picture doesn't have are left out.
-@realtime public void blendRun(MemoryRange<u8> pixels, i64 first, i64 count, u32 rgba, f64 alpha) {
-	i64 from = Math.max(0, first * BYTES_PER_PIXEL);
-	i64 to = Math.min((first + count) * BYTES_PER_PIXEL, pixels.length);
-	if (from >= to || !(alpha > MIN_ALPHA)) {
-		return;
-	}
-	if (alpha >= 1.0) {
-		repeatPixel(pixels, from, to - from, rgba | 0xFF);
-		return;
-	}
-	f64 left = 1.0 - alpha;
-	f64 r = f64((rgba >> 24) & 0xFF) * alpha;
-	f64 g = f64((rgba >> 16) & 0xFF) * alpha;
-	f64 b = f64((rgba >> 8) & 0xFF) * alpha;
-	for (i64 i = from; i < to; i += BYTES_PER_PIXEL) {
-		i64 i1 = i + 1;
-		i64 i2 = i + 2;
-		i64 i3 = i + 3;
-		if (i >= 0 && i < pixels.length && i1 >= 0 && i1 < pixels.length && i2 >= 0 && i2 < pixels.length && i3 >= 0 && i3 < pixels.length) {
-			pixels[i] = channel(r + f64(pixels[i]) * left);
-			pixels[i1] = channel(g + f64(pixels[i1]) * left);
-			pixels[i2] = channel(b + f64(pixels[i2]) * left);
-			pixels[i3] = 255;
-		}
-	}
-}
-
-/// `value`, which is from 0 to 255, as a whole number. A half goes up.
-@inline @realtime u8 channel(f64 value) {
-	i32 whole = i32(value);
-	i32 rounded = value - f64(whole) >= 0.5 ? whole + 1 : whole;
-	return u8(rounded > 255 ? 255 : rounded);
-}
-
-/// The `RGBA8` pixels of one frame. A frame refers to its memory: `clone` makes one that nothing else changes.
-public struct RgbaFrame {
-	i64 frameW;
-	i64 frameH;
-	/// The memory that the frame is at the start of. It is longer than the frame in a `FrameBuffer` with room left.
-	MemoryRange<u8> memory;
-	f64 frameScale;
-
-	/// Wraps `bytes` as a `width x height` `RGBA8` frame, validating bounds and `backingScale`.
-	public RgbaFrame(i64 width, i64 height, MemoryRange<u8> bytes, f64 backingScale = 1.0) {
-		if (width < 1 || height < 1 || width > MAX_SURFACE_DIM || height > MAX_SURFACE_DIM) {
-			throw InvalidArgumentError("RgbaFrame dimensions must be in 1..16384");
-		}
-		if (!Math.isFinite(backingScale) || backingScale <= 0.0) {
-			throw InvalidArgumentError("RgbaFrame backingScale must be finite and positive");
-		}
-		i64 expected = width * height * BYTES_PER_PIXEL;
-		if (bytes.length != expected) {
-			throw InvalidArgumentError(f"RgbaFrame byte length {bytes.length} does not match {expected}");
-		}
-		self.frameW = width;
-		self.frameH = height;
-		self.memory = bytes;
-		self.frameScale = backingScale;
-	}
-
-	/// Allocates a zero-initialized `width x height` `RGBA8` frame.
-	public static RgbaFrame allocate(i64 width, i64 height, f64 backingScale = 1.0) {
-		if (width < 1 || height < 1 || width > MAX_SURFACE_DIM || height > MAX_SURFACE_DIM) {
-			throw InvalidArgumentError("RgbaFrame dimensions must be in 1..16384");
-		}
-		MemoryRange<u8> buf = MemoryRange.allocate<u8>(width * height * BYTES_PER_PIXEL);
-		return RgbaFrame(width, height, buf, backingScale);
-	}
-
-	/// Physical pixel width.
-	@inline @realtime @range(min = 1) public i64 width { get {
-		i64 v = self.frameW;
-		return v >= 1 ? v : 1;
-	} }
-
-	/// Physical pixel height.
-	@inline @realtime @range(min = 1) public i64 height { get {
-		i64 v = self.frameH;
-		return v >= 1 ? v : 1;
-	} }
-
-	/// How many bytes the pixels take: `width * height * 4`.
-	@inline @realtime @range(min = 0) public i64 byteLength { get {
-		i64 v = self.frameW * self.frameH * BYTES_PER_PIXEL;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// The frame's pixels, row after row, and nothing else (`width * height * 4` bytes).
-	public MemoryRange<u8> bytes { get {
-		i64 length = self.byteLength;
-		return length == self.memory.length ? self.memory : self.memory.subrange(0, length);
-	} }
-
-	/// Display backing scale factor used when rendering this frame.
-	@inline @realtime public f64 backingScale { get => self.frameScale; }
-
-	/// Row stride in bytes (`width * 4`).
-	@inline @realtime @range(min = 4) public i64 stride { get {
-		i64 v = self.frameW * BYTES_PER_PIXEL;
-		return v >= 4 ? v : 4;
-	} }
-
-	/// Reads packed `0xRRGGBBAA` pixel at `(x, y)`, or `0` if out of bounds (`@realtime`).
-	@inline @realtime public u32 pixelRgba(i64 x, i64 y) {
-		if (x < 0 || x >= self.frameW || y < 0 || y >= self.frameH) {
-			return 0;
-		}
-		i64 i0 = (y * self.frameW + x) * BYTES_PER_PIXEL;
-		i64 i1 = i0 + 1;
-		i64 i2 = i0 + 2;
-		i64 i3 = i0 + 3;
-		MemoryRange<u8> b = self.memory;
-		if (i0 >= 0 && i0 < b.length && i1 >= 0 && i1 < b.length && i2 >= 0 && i2 < b.length && i3 >= 0 && i3 < b.length) {
-			return (u32(b[i0]) << 24) | (u32(b[i1]) << 16) | (u32(b[i2]) << 8) | u32(b[i3]);
-		}
-		return 0;
-	}
-
-	/// Writes packed `0xRRGGBBAA` pixel at `(x, y)` if in bounds (`@realtime`).
-	@inline @realtime public void setPixelRgba(i64 x, i64 y, u32 rgba) {
-		if (x < 0 || x >= self.frameW || y < 0 || y >= self.frameH) {
-			return;
-		}
-		storePixel(self.memory, (y * self.frameW + x) * BYTES_PER_PIXEL, rgba);
-	}
-
-	/// Fills the entire surface with packed `0xRRGGBBAA` color (`@realtime`).
-	@realtime public void clearRgba(u32 rgba) {
-		repeatPixel(self.memory, 0, self.byteLength, rgba);
-	}
-
-	/// Returns an independent deep copy of this frame.
-	public RgbaFrame clone() {
-		MemoryRange<u8> copy = MemoryRange.allocate<u8>(self.byteLength);
-		copy.copyFrom(self.bytes);
-		return RgbaFrame(self.frameW, self.frameH, copy, self.frameScale);
-	}
-
-	/// Counts pixels whose RGB or alpha bytes differ from `other` (returns `-1` on dimension mismatch).
-	@realtime public i64 diffPixelCount(RgbaFrame other) {
-		if (self.frameW != other.frameW || self.frameH != other.frameH) {
-			return -1;
-		}
-		MemoryRange<u8> a = self.memory;
-		MemoryRange<u8> b = other.memory;
-		i64 length = self.byteLength;
-		i64 diff = 0;
-		for (i64 i = 0; i < length; i += BYTES_PER_PIXEL) {
-			i64 i1 = i + 1;
-			i64 i2 = i + 2;
-			i64 i3 = i + 3;
-			if (i >= 0 && i < a.length && i < b.length && i1 >= 0 && i1 < a.length && i1 < b.length && i2 >= 0 && i2 < a.length && i2 < b.length && i3 >= 0 && i3 < a.length && i3 < b.length) {
-				u8 ar = a[i];
-				u8 br = b[i];
-				u8 ag = a[i1];
-				u8 bg = b[i1];
-				u8 ab = a[i2];
-				u8 bb = b[i2];
-				u8 aa = a[i3];
-				u8 ba = b[i3];
-				if (ar != br || ag != bg || ab != bb || aa != ba) {
-					diff += 1;
-				}
-			}
-		}
-		return diff;
-	}
-}
 
 /// Memory for one frame at a time. Whoever captures frames owns it and passes it to every capture.
 ///
 /// ```btrc
+/// import Library.Image.Image;
 /// import Library.UI.PixelSurface;
 ///
 /// void main() {
 /// 	FrameBuffer buffer = FrameBuffer();
 /// 	buffer.resize(640, 400);
-/// 	Console.print(buffer.frame.width); // => 640
-/// 	RgbaFrame kept = buffer.frame.clone(); // `buffer.frame` changes with the next capture
+/// 	Image kept = buffer.copy();
+/// 	Console.print(kept.width); // => 640
 /// }
 /// ```
 public class FrameBuffer {
-	private RgbaFrame current;
+	/// What frames are drawn into, in `RGBA8`. The frame is at its top left, and the rest is room for larger ones: a new size
+	/// needs a new image only if it doesn't fit.
+	public Image surface { get; private set; }
+
+	/// The size of the frame in pixels.
+	public i64 width { get; private set; } = 1;
+	public i64 height { get; private set; } = 1;
+
+	/// How many pixels the frame has for each point of the display.
+	public f64 backingScale { get; private set; } = 1.0;
 
 	public FrameBuffer() {
-		self.current = RgbaFrame.allocate(1, 1);
+		self.surface = Image.allocate(1, 1);
 	}
 
-	/// The frame that was captured last. The next capture replaces its pixels: `clone` it to keep them.
-	@inline @realtime public RgbaFrame frame { get => self.current; }
-
-	/// Makes the buffer hold a `width x height` frame. Its memory stays the same while the frame fits in it, and
-	/// grows with room to spare otherwise. The pixels are undefined until something draws them.
+	/// Makes the buffer hold a frame of `width` x `height` pixels, which are undefined until something draws them.
 	public void resize(i64 width, i64 height, f64 backingScale = 1.0) {
 		if (width < 1 || height < 1 || width > MAX_SURFACE_DIM || height > MAX_SURFACE_DIM) {
-			throw InvalidArgumentError("FrameBuffer dimensions must be in 1..16384");
+			throw InvalidArgumentError(f"a frame has 1 to {MAX_SURFACE_DIM} pixels in each direction");
 		}
 		if (!Math.isFinite(backingScale) || backingScale <= 0.0) {
-			throw InvalidArgumentError("FrameBuffer backingScale must be finite and positive");
+			throw InvalidArgumentError("a frame has more than 0 pixels for each point");
 		}
-		i64 needed = width * height * BYTES_PER_PIXEL;
-		if (needed > self.current.memory.length) {
-			self.current.memory = MemoryRange.allocate<u8>(needed + needed / FRAME_BUFFER_ROOM);
+		i64 wide = self.surface.width;
+		i64 high = self.surface.height;
+		if (width > wide || height > high) {
+			self.surface = Image.allocate(width > wide ? width + width / FRAME_BUFFER_ROOM : wide, height > high ? height + height / FRAME_BUFFER_ROOM : high);
 		}
-		self.current.frameW = width;
-		self.current.frameH = height;
-		self.current.frameScale = backingScale;
+		self.width = width;
+		self.height = height;
+		self.backingScale = backingScale;
+	}
+
+	/// The frame as an image of its own, which stays as it is when the next one is captured.
+	public Image copy() {
+		return self.surface.crop(0, 0, self.width, self.height).forDisplay(self.backingScale);
 	}
 }
 

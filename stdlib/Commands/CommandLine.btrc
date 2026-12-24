@@ -3,7 +3,7 @@
 import Library.Commands.Command;
 import Library.Commands.CommandArguments;
 import Library.Commands.Commands;
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.Core.Data.JSON;
 
 /// Thrown for words that aren't a command with its arguments.
@@ -100,7 +100,7 @@ public class CommandLine {
 				throw CommandLineError(f"'{CommandLine.words(command)}' needs --yes");
 			}
 		} catch (IError error) {
-			string.printError(f"{self.name}: {error.message()}");
+			Console.printError(f"{self.name}: {error.message()}");
 			return 2;
 		}
 		try {
@@ -110,10 +110,10 @@ public class CommandLine {
 			}
 			return 0;
 		} catch (InvalidArgumentError error) {
-			string.printError(f"{self.name}: {error.message()}");
+			Console.printError(f"{self.name}: {error.message()}");
 			return 2;
 		} catch (IError error) {
-			string.printError(f"{self.name}: {error.message()}");
+			Console.printError(f"{self.name}: {error.message()}");
 			return 1;
 		}
 	}
@@ -340,7 +340,7 @@ public class CommandLine {
 				f64? number = word.parseF64();
 				return number == null || !Math.isFinite(number) ? null : JSONValue.Number(number);
 			case ParameterKind.Flag:
-				string answer = word.trim().toLowerAscii();
+				string answer = word.trim().toLowerASCII();
 				if (answer == "yes" || answer == "true" || answer == "on" || answer == "1") {
 					return JSONValue.Bool(true);
 				}
@@ -366,7 +366,7 @@ public class CommandLine {
 				if (i > 0) {
 					made.append("-");
 				}
-				made.appendByte(Ascii.toLowerByte(letter));
+				made.appendByte(ASCII.toLowerByte(letter));
 			} else {
 				made.appendByte(letter == '_' ? '-' : letter);
 			}

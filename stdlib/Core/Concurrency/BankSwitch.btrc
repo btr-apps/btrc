@@ -1,0 +1,259 @@
+//! BankSwitch: lock-free multi-bank parameter snapshot switcher for writer-to-reader handoff.
+//!
+//! Supports double or triple buffering (`bankCount >= 2`). One writer stages into an idle bank
+//! and publishes atomically; concurrent realtime readers pin (`enter`), inspect (`bank`), and
+//! release (`leave`) without ever locking, blocking, or allocating.
+//!
+//! Any thread may call any method at any time. A bank's value is replaced by one thread alone, while no other thread is at the
+//! bank, so a second writer or a reader without a pin is told `false` or `null` and never gets half a value.
+//! ```btrc
+//! import Library.Core.Concurrency.BankSwitch;
+//!
+//! void main() {
+//! 	Vector<i64> init = [10, 20, 30];
+//! 	BankSwitch<i64> sw = BankSwitch<i64>(init, false);
+//! 	i64? st = sw.tryStage();
+//! 	bool ok = false;
+//! 	if (st != null) {
+//! 		sw.publish(st);
+//! 		i64? rd = sw.enter();
+//! 		if (rd != null) {
+//! 			i64? val = sw.bank(rd);
+//! 			sw.leave(rd);
+//! 			ok = rd == st && val == 10;
+//! 		}
+//! 	}
+//! 	Console.print(ok); // => true
+//! }
+//! ```
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Error;
+import Library.Core.Vector;
+
+const i64 NO_PUBLISHED_BANK = -1;
+
+// What the state of a bank counts, each in bits of its own: the times it was published and not replaced yet, the threads that are
+// taking its value out this moment, and the readers that hold it. The top bit is set while a writer puts another value in.
+const u64 BANK_PUBLISHED = 0x1;
+const u64 BANK_PUBLISHED_BITS = 0xFFFF;
+const u64 BANK_TAKEN = 0x10000;
+const u64 BANK_TAKEN_BITS = 0xFFFF0000;
+const u64 BANK_READER = 0x100000000;
+const u64 BANK_READER_BITS = 0x7FFFFFFF00000000;
+const u64 BANK_WRITING = 0x8000000000000000;
+
+/// A bank's value, and who is at it.
+class BankSlot<T> {
+	T value;
+	Atomic<u64> state;
+
+	BankSlot(T value, u64 state) {
+		self.value = value;
+		self.state = Atomic<u64>(state);
+	}
+
+	/// Counts one more `one` in `bits`, or returns false when a writer is at the value or the count is full.
+	@dsp bool tryCount(u64 one, u64 bits) {
+		@proven("some thread always gets ahead") while (true) {
+			u64 seen = self.state.get(MemoryOrder.Acquire);
+			if ((seen & BANK_WRITING) != 0 || (seen & bits) == bits) {
+				return false;
+			}
+			if (self.state.trySet(seen, seen + one, MemoryOrder.AcquireRelease)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// Counts one less. A count of zero stays, so that a call too many takes nothing from the other counts.
+	@dsp void uncount(u64 one, u64 bits) {
+		@proven("some thread always gets ahead") while (true) {
+			u64 seen = self.state.get(MemoryOrder.Acquire);
+			if ((seen & bits) == 0 || self.state.trySet(seen, seen - one, MemoryOrder.AcquireRelease)) {
+				return;
+			}
+		}
+	}
+
+	/// Whether no more readers can be counted.
+	@dsp bool isFull() {
+		return (self.state.get(MemoryOrder.Acquire) & BANK_READER_BITS) == BANK_READER_BITS;
+	}
+
+	/// Counts one more reader, or returns false when the bank isn't the published one any more or is full.
+	@dsp bool tryRead() {
+		@proven("some thread always gets ahead") while (true) {
+			u64 seen = self.state.get(MemoryOrder.Acquire);
+			if ((seen & BANK_PUBLISHED_BITS) == 0 || (seen & BANK_READER_BITS) == BANK_READER_BITS) {
+				return false;
+			}
+			if (self.state.trySet(seen, seen + BANK_READER, MemoryOrder.AcquireRelease)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// The value, or `null` while a writer puts another one in.
+	@dsp T? take() {
+		if (!self.tryCount(BANK_TAKEN, BANK_TAKEN_BITS)) {
+			return null;
+		}
+		T value = self.value;
+		self.uncount(BANK_TAKEN, BANK_TAKEN_BITS);
+		return value;
+	}
+
+	/// Puts `value` in, unless somebody is at the bank.
+	@send bool tryPut(T value) {
+		if (!self.state.trySet(0, BANK_WRITING, MemoryOrder.AcquireRelease)) {
+			return false;
+		}
+		// Ends after the bank is free again, so that its destructor can use the switch.
+		T replaced = self.value;
+		self.value = value;
+		self.state.set(0, MemoryOrder.Release);
+		return true;
+	}
+}
+
+/// Lock-free double/triple-buffered snapshot handoff between one control writer and realtime readers.
+public class BankSwitch<T> {
+	Vector<BankSlot<T>> slots;
+	Atomic<i64> published;
+
+	/// Creates a `BankSwitch<T>` owning `initialBanks` (`length >= 2`).
+	/// When `startPublished` is true, bank `0` is immediately open to readers; otherwise no bank is published yet.
+	public BankSwitch(Vector<T> initialBanks, bool startPublished = true) {
+		if (initialBanks.length < 2) {
+			throw InvalidArgumentError("BankSwitch requires at least 2 banks");
+		}
+		Vector<BankSlot<T>> slots = Vector<BankSlot<T>>(initialBanks.length);
+		for item in initialBanks {
+			slots.push(BankSlot<T>(item, startPublished && slots.isEmpty ? BANK_PUBLISHED : u64(0)));
+		}
+		self.slots = slots;
+		self.published = Atomic<i64>(startPublished ? 0 : NO_PUBLISHED_BANK);
+	}
+
+	/// Number of banks in this switcher (`>= 2`).
+	@inline @dsp @range(min = 2) public i64 bankCount { get {
+		i64 v = self.slots.length;
+		return v >= 2 ? v : 2;
+	} }
+
+	/// Index of the most recently published bank, or `null` if nothing has been published yet.
+	@inline @dsp public i64? publishedBank { get {
+		i64 idx = self.published.get(MemoryOrder.Acquire);
+		return idx >= 0 ? idx : null;
+	} }
+
+	/// Number of active readers currently pinned inside `bankIdx`.
+	@inline @dsp @range(min = 0) public i64 activeReaders(i64 bankIdx) {
+		Vector<BankSlot<T>> slots = self.slots;
+		if (bankIdx < 0 || bankIdx >= slots.length) {
+			return 0;
+		}
+		BankSlot<T> slot = slots[bankIdx];
+		i64 readers = i64((slot.state.get(MemoryOrder.Acquire) & BANK_READER_BITS) / BANK_READER);
+		return readers >= 0 ? readers : 0;
+	}
+
+	/// Whether `bankIdx` is neither published nor in use, so that `setStagingBank` can replace its value.
+	@inline @dsp public bool isIdle(i64 bankIdx) {
+		Vector<BankSlot<T>> slots = self.slots;
+		if (bankIdx < 0 || bankIdx >= slots.length) {
+			return false;
+		}
+		return slots[bankIdx].state.get(MemoryOrder.Acquire) == 0;
+	}
+
+	/// Finds an idle writable bank index for the writer thread, or `null` if every non-published bank is busy.
+	@dsp public i64? tryStage() {
+		i64 next = self.published.get(MemoryOrder.Acquire) + 1;
+		for (i64 checked = 0; checked < self.bankCount; checked += 1) {
+			if (next >= self.bankCount) {
+				next = 0;
+			}
+			if (self.isIdle(next)) {
+				return next;
+			}
+			next += 1;
+		}
+		return null;
+	}
+
+	/// Atomically publishes `bankIdx` as the active bank for readers: whoever enters from now on gets it, and readers that are in
+	/// another bank stay there until they leave.
+	///
+	/// Returns false when there is no such bank or another writer is replacing its value this moment. Then the bank that was
+	/// published still is, and the caller can publish again. With one writer, a bank from `tryStage` can always be published.
+	@dsp public bool publish(i64 bankIdx) {
+		Vector<BankSlot<T>> slots = self.slots;
+		if (bankIdx < 0 || bankIdx >= slots.length || !slots[bankIdx].tryCount(BANK_PUBLISHED, BANK_PUBLISHED_BITS)) {
+			return false;
+		}
+		@proven("some thread always gets ahead") while (true) {
+			i64 before = self.published.get(MemoryOrder.Acquire);
+			if (self.published.trySet(before, bankIdx, MemoryOrder.AcquireRelease)) {
+				// Each bank that was published is counted down once, by the call that replaced it.
+				if (before >= 0 && before < slots.length) {
+					slots[before].uncount(BANK_PUBLISHED, BANK_PUBLISHED_BITS);
+				}
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// Pins the currently published bank for reading without locking or allocating.
+	/// Returns the pinned bank index, or `null` if no bank has been published yet or reader count saturates.
+	@dsp public i64? enter() {
+		Vector<BankSlot<T>> slots = self.slots;
+		@proven("another round needs another bank to be published") while (true) {
+			i64 idx = self.published.get(MemoryOrder.Acquire);
+			if (idx < 0 || idx >= slots.length) {
+				return null;
+			}
+			BankSlot<T> slot = slots[idx];
+			if (slot.isFull()) {
+				return null;
+			}
+			if (slot.tryRead()) {
+				return idx;
+			}
+			// Replaced in between, so there is another one.
+		}
+		return null;
+	}
+
+	/// Releases a reader pin previously acquired from `enter()`. A call without a pin does nothing.
+	@dsp public void leave(i64 bankIdx) {
+		Vector<BankSlot<T>> slots = self.slots;
+		if (bankIdx >= 0 && bankIdx < slots.length) {
+			slots[bankIdx].uncount(BANK_READER, BANK_READER_BITS);
+		}
+	}
+
+	/// Returns the snapshot object stored in `bankIdx`, or `null` if out of range. A bank that the caller hasn't pinned gives `null`
+	/// as well while a writer replaces its value.
+	@dsp public T? bank(i64 bankIdx) {
+		Vector<BankSlot<T>> slots = self.slots;
+		if (bankIdx < 0 || bankIdx >= slots.length) {
+			return null;
+		}
+		return slots[bankIdx].take();
+	}
+
+	/// Replaces the object stored in an idle staging bank, and lets go of the one that was there.
+	///
+	/// Returns false when there is no such bank, when it is published, or when a reader or another writer is at it this moment. Then
+	/// nothing has changed: readers go on with what is published, and the caller can ask `tryStage` for a bank again. With one
+	/// writer, and readers that only look into banks they have pinned, a bank from `tryStage` always takes the value.
+	@send public bool setStagingBank(i64 bankIdx, T value) {
+		Vector<BankSlot<T>> slots = self.slots;
+		return bankIdx >= 0 && bankIdx < slots.length && slots[bankIdx].tryPut(value);
+	}
+}

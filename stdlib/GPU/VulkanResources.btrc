@@ -2,6 +2,7 @@
 //! chosen and bound, and the queue that destroys them after the last submission that used them.
 
 import Library.Core.Collections.Handle;
+import Library.GPU.BindingSets;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
@@ -315,9 +316,9 @@ VkTextureEntry createVkTexture(VkPhysicalDevice physical, VkMemory memory, GpuTe
 class VkStageLayout {
 	VkDescriptorSetLayout handle;
 	// Descriptor type of each binding, or `-1` where the shader has none.
-	MemoryRange<i32> types;
+	i32[GPU_BINDING_COUNT] types;
 	// The bytes that the shader declares for each buffer with a dynamic offset, or 0.
-	MemoryRange<i64> sizes;
+	i64[GPU_BINDING_COUNT] sizes;
 	// The binding numbers in use, in order.
 	Vector<i64> bindings;
 	// Those of them with a dynamic offset, in the same order.
@@ -327,7 +328,7 @@ class VkStageLayout {
 	u64 dynamic = 0;
 	VkSetTable sets;
 
-	VkStageLayout(VkDescriptorSetLayout handle, const MemoryRange<i32> types, const MemoryRange<i64> sizes, Vector<i64> bindings) {
+	VkStageLayout(VkDescriptorSetLayout handle, i32[GPU_BINDING_COUNT] types, i64[GPU_BINDING_COUNT] sizes, Vector<i64> bindings) {
 		self.handle = handle;
 		self.types = types;
 		self.sizes = sizes;

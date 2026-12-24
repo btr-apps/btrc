@@ -3,6 +3,7 @@
 //! No step reads memory at an address, or takes a branch, that depends on a key or a text. SubBytes is the circuit of Boyar and Peralta,
 //! "A depth-16 circuit for the AES S-box" (2011).
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.Bytes;
 import Library.Crypto.Errors;
 
@@ -402,7 +403,7 @@ class AESBlocks {
 	}
 
 	/// XORs `text` with the blocks from `lane` on, which have at least as many bytes.
-	private void xorBlocks(MemoryRange<u8> text, i64 lane) {
+	private void xorBlocks(const MemoryRange<u8> text, i64 lane) {
 		i64 pos = 0;
 		for (i64 b = lane; b < AES_LANES && pos <= text.length - 8; b += 1) {
 			for (i64 half = 0; half < AES_BIT_WORDS && pos <= text.length - 8; half += AES_LANES) {

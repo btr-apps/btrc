@@ -379,6 +379,54 @@ class Enums(Case):
             before=before,
         )
 
+    def test_a_number_as_an_enum_value(self):
+        no = "this enum has no value with this number"
+        self.prints(["1", "7", "-5", "1", "1", no, no, "fine", no, "fine", no, "fine", no],
+                    "Calls calls = Calls();", "Console.print(i64(Color(u8(1))));",
+                    "Console.print(i64(Color(calls.next())));", "Console.print(i64(Signed(i8(-5))));",
+                    "Console.print(calls.count);", "Console.print(i64(Plain(i64(1))));",
+                    "attempt(() => { Color(u8(2)); });", "attempt(() => { Color(i64(256)); });",
+                    "attempt(() => { Color(i64(7)); });", "i64 below = -1;", "u64 top = 0xFFFFFFFFFFFFFFFF;",
+                    "attempt(() => { Wide(below); });", "attempt(() => { Wide(top); });",
+                    "attempt(() => { Signed(u32(4294967291)); });", "attempt(() => { Signed(i64(-5)); });",
+                    "attempt(() => { Plain(i32(-1)); });",
+                    before="import Library.Core.Error;\nenum Color : u8 { Red = 0, Green = 1, Blue = 7 }\n"
+                           "enum Wide : u64 { One = 1, Top = 0xFFFFFFFFFFFFFFFF }\n"
+                           "enum Signed : i32 { Low = -5, High = 9 }\nenum Plain { First, Second }\n"
+                           "class Calls {\n\tpublic i64 count = 0;\n\tpublic Calls() {}\n"
+                           "\tpublic u8 next() { self.count += 1; return 7; }\n}\n"
+                           "void attempt(Function<void()> body) {\n\ttry { body(); Console.print(\"fine\"); }\n"
+                           "\tcatch (InvalidArgumentError error) { Console.print(error.message()); }\n}",
+                    corpus="Gallery")
+        color = "enum Color : u8 { Red, Green }\n"
+        for declared, message in (
+                ("Color made() { return Color(1); }", "2:29: error E0104: can't infer which integer type this is"),
+                ('Color made() { return Color("a"); }', "2:23: error E0106: no 'Color' takes (string)"),
+                ("@realtime Color made(u8 v) { return Color(v); }", "2:37: error E0136: '@raised' has effect 'throws', "
+                 "forbidden here (throws), in the body of '('"),
+                ("bool made(u8 v) { return @hasVariant(Color, v); }",
+                 "2:26: error E0123: only a package with `native = true` can use '@hasVariant'")):
+            with self.subTest(declared=declared):
+                self.reports(f"Program.btrc:{message}", before=color + declared, corpus="Gallery")
+
+    def test_a_list_can_end_with_a_comma(self):
+        self.prints(["3", "2", "5", "7", "2", "1"], "Vector<i64> list = [1, 2, 3,];", "Console.print(list.length);",
+                    'Map<string, i64> plays = {"kick": 1, "snare": 2,};', "Console.print(plays.length);",
+                    "Console.print(sum(2, 3,));", "Console.print(first<i64, bool,>(7, true,));",
+                    "Console.print(i64(Shade.Light));", "Console.print(size(Edit.Trim(1, 2,)));",
+                    before="enum Shade : u8 { Dark, Grey, Light, }\nenum Edit { Trim(i64 start, i64 end,), Reverse, }\n"
+                           "i64 sum(i64 a, i64 b,) { return a + b; }\nA first<A, B,>(A a, B b,) { return a; }\n"
+                           "i64 size(Edit edit) {\n\tswitch (edit) {\n"
+                           "\t\tcase Edit.Trim(start, end,): return end - start;\n"
+                           "\t\tcase Edit.Reverse: return 0;\n\t}\n}", corpus="Gallery")
+        for wrong, message in (("Vector<i64> list = [,];", "2:22: error E0001: expected an expression, found ','"),
+                               ("Vector<i64> list = [1,,];", "2:24: error E0001: expected an expression, found ','"),
+                               ("sum(1,;", "2:8: error E0001: expected an expression, found ';'")):
+            with self.subTest(wrong=wrong):
+                self.reports(f"Program.btrc:{message}", wrong, before="", corpus="Gallery")
+        self.reports("Program.btrc:2:23: error E0001: expected an implemented, found '{'",
+                     before="interface A { }\nclass B implements A, { }")
+
     def test_a_branch_for_several_values(self):
         before = (
             "const i64 TWO = 2;\n"

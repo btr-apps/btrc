@@ -17,25 +17,26 @@ from collections.abc import Iterator
 from test_net_limits import KILL_AFTER, LimitsTestCase
 from test_stdlib_tls import _find_openssl3, _generate_tls_pki
 
-PROGRAM = """import Library.Core.Bytes.Hex;
-import Library.Net.{Http, HttpClient, HttpFraming, Transport};
+PROGRAM = """import Library.Core.Memory.Runtime;
+import Library.Core.Bytes.Hex;
+import Library.Net.{HTTP, HTTPClient, HTTPFraming, Transport};
 import Library.Crypto.X509;
 import Library.Core.Time.Clock;
 import Library.System.File;
 
 string request(string hex) {
-	HttpRequest got = HttpCodec.decodeRequest(Hex.decode(hex));
+	HTTPRequest got = HTTPCodec.decodeRequest(Hex.decode(hex));
 	return f"{httpMethodName(got.method)} {got.target} {got.headers.get("X") || "-"} {got.bodyText()}";
 }
 
-string response(string hex, HttpMethod asked) {
-	HttpResponse got = HttpCodec.decodeResponse(Hex.decode(hex), asked);
+string response(string hex, HTTPMethod asked) {
+	HTTPResponse got = HTTPCodec.decodeResponse(Hex.decode(hex), asked);
 	return f"{got.statusCode} {got.reasonPhrase} {got.headers.get("X") || "-"} {got.bodyText()}";
 }
 
 string encoded(string step) {
 	Vector<string> words = step.split(" ");
-	HttpHeaders headers = HttpHeaders();
+	HTTPHeaders headers = HTTPHeaders();
 	MemoryRange<u8> body = "".toBytes();
 	for (i64 i = 2; i < words.length; i += 1) {
 		Vector<string> pair = words[i].split("=");
@@ -47,7 +48,7 @@ string encoded(string step) {
 	}
 	bool chunked = words.contains("in-chunks");
 	i64? status = words[1].parseI64();
-	MemoryRange<u8> wire = status == null ? HttpCodec.encodeRequest(HttpRequest(parseHttpMethod(words[1]), "/", headers, body), chunked) : HttpCodec.encodeResponse(HttpResponse(i32(status), "", headers, body), chunked, words.contains("to-head") ? HttpMethod.Head : HttpMethod.Get);
+	MemoryRange<u8> wire = status == null ? HTTPCodec.encodeRequest(HTTPRequest(parseHTTPMethod(words[1]), "/", headers, body), chunked) : HTTPCodec.encodeResponse(HTTPResponse(i32(status), "", headers, body), chunked, words.contains("to-head") ? HTTPMethod.Head : HTTPMethod.Get);
 	return string.fromBytes(wire).replace("\\r\\n", "|");
 }
 
@@ -58,9 +59,9 @@ string attempt(string step) {
 		}
 		if (step.startsWith("to-")) {
 			Vector<string> words = step.split(" ");
-			return response(words[1], parseHttpMethod(words[0].slice(3, words[0].length)));
+			return response(words[1], parseHTTPMethod(words[0].slice(3, words[0].length)));
 		}
-		return step.startsWith("response ") ? response(step.slice(9, step.length), HttpMethod.Get) : encoded(step);
+		return step.startsWith("response ") ? response(step.slice(9, step.length), HTTPMethod.Get) : encoded(step);
 	} catch (FormatError e) {
 		return "refused";
 	}
@@ -68,8 +69,8 @@ string attempt(string step) {
 
 /// Sends one request as `options` say and prints the answer.
 void send(string url, string options) {
-	HttpClientConfig config = HttpClientConfig();
-	HttpHeaders headers = HttpHeaders();
+	HTTPClientConfig config = HTTPClientConfig();
+	HTTPHeaders headers = HTTPHeaders();
 	for name in ["Authorization", "Cookie", "Referer", "Content-Type", "Content-Language", "X-Kept"] {
 		headers.set(name, "1");
 	}
@@ -81,11 +82,11 @@ void send(string url, string options) {
 	config.resendBodyToOtherOrigin = options.contains("resend");
 	config.maxRedirects = 3;
 	if (Runtime.args().length > 4) {
-		config.pinnedRootsDer = [X509Certificate.parsePemBundle(File.readText(Runtime.arg(4)))[0].rawDer];
+		config.pinnedRootsDER = [X509Certificate.parsePEMBundle(File.readText(Runtime.arg(4)))[0].rawDER];
 	}
 	i64 start = Clock.monotonicMillis();
 	try {
-		HttpResponse got = options.contains("post") ? HttpClient(config).post(url, "body".toBytes(), headers) : HttpClient(config).get(url, headers);
+		HTTPResponse got = options.contains("post") ? HTTPClient(config).post(url, "body".toBytes(), headers) : HTTPClient(config).get(url, headers);
 		Console.print(f"{got.statusCode} {got.bodyText()}");
 	} catch (PlatformError e) {
 		Console.print(f"{PlatformError.kindLabel(e.kind)}");
@@ -96,15 +97,15 @@ void send(string url, string options) {
 }
 
 /// What a request gets from a server that has already sent `answer`, and what is still there for the caller afterwards.
-string over(HttpMethod method, string answer, bool upgrades = false) {
+string over(HTTPMethod method, string answer, bool upgrades = false) {
 	MemoryTransport transport = MemoryTransport.create();
 	try {
 		transport.injectIncoming(answer.toBytes());
-		HttpHeaders headers = HttpHeaders();
+		HTTPHeaders headers = HTTPHeaders();
 		if (upgrades) {
 			headers.set("Upgrade", "echo");
 		}
-		HttpResponse got = HttpClient().sendOverTransport(transport, method, "http://[::1]:8080/x?y", null, headers);
+		HTTPResponse got = HTTPClient().sendOverTransport(transport, method, "http://[::1]:8080/x?y", null, headers);
 		MemoryRange<u8> rest = MemoryRange.allocate<u8>(16);
 		i64 left = transport.read(rest);
 		string line = string.fromBytes(transport.drainOutgoing()).split("\\r\\n")[0];
@@ -117,7 +118,7 @@ string over(HttpMethod method, string answer, bool upgrades = false) {
 }
 
 /// Whether all of `size` bytes that came right after `answer` are still there for the caller.
-bool leaves(HttpMethod method, string answer, i64 size) {
+bool leaves(HTTPMethod method, string answer, i64 size) {
 	MemoryTransport transport = MemoryTransport.create();
 	try {
 		MemoryRange<u8> after = MemoryRange.allocate<u8>(size);
@@ -126,9 +127,9 @@ bool leaves(HttpMethod method, string answer, i64 size) {
 		}
 		transport.injectIncoming(answer.toBytes());
 		transport.injectIncoming(after);
-		HttpHeaders headers = HttpHeaders();
+		HTTPHeaders headers = HTTPHeaders();
 		headers.set("Upgrade", "echo");
-		HttpClient().sendOverTransport(transport, method, "http://a/", null, headers);
+		HTTPClient().sendOverTransport(transport, method, "http://a/", null, headers);
 		// One more, to see that there is nothing else.
 		MemoryRange<u8> rest = MemoryRange.allocate<u8>(size + 1);
 		i64 count = 0;
@@ -148,18 +149,18 @@ bool leaves(HttpMethod method, string answer, i64 size) {
 void handOver() {
 	Vector<i64> sizes = [0, 1, 4096, 16384, 100000];
 	for size in sizes {
-		Console.print(leaves(HttpMethod.Connect, "HTTP/1.1 200 OK\\r\\n\\r\\n", size));
-		Console.print(leaves(HttpMethod.Get, "HTTP/1.1 103 Early Hints\\r\\n\\r\\nHTTP/1.1 101 Switching Protocols\\r\\n\\r\\n", size));
+		Console.print(leaves(HTTPMethod.Connect, "HTTP/1.1 200 OK\\r\\n\\r\\n", size));
+		Console.print(leaves(HTTPMethod.Get, "HTTP/1.1 103 Early Hints\\r\\n\\r\\nHTTP/1.1 101 Switching Protocols\\r\\n\\r\\n", size));
 	}
 	string interim = "HTTP/1.1 103 Early Hints\\r\\n\\r\\n";
-	Console.print(over(HttpMethod.Connect, "HTTP/1.1 200 OK\\r\\nContent-Length: 5\\r\\n\\r\\nhello"));
-	Console.print(over(HttpMethod.Connect, "HTTP/1.1 403 No\\r\\nContent-Length: 2\\r\\n\\r\\nno"));
-	Console.print(over(HttpMethod.Get, "HTTP/1.1 101 Switching Protocols\\r\\n\\r\\nhello", true));
-	Console.print(over(HttpMethod.Get, "HTTP/1.1 101 Switching Protocols\\r\\n\\r\\nhello"));
-	Console.print(over(HttpMethod.Get, f"{interim.repeat(16)}HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\n\\r\\nok"));
-	Console.print(over(HttpMethod.Get, f"{interim.repeat(17)}HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\n\\r\\nok"));
+	Console.print(over(HTTPMethod.Connect, "HTTP/1.1 200 OK\\r\\nContent-Length: 5\\r\\n\\r\\nhello"));
+	Console.print(over(HTTPMethod.Connect, "HTTP/1.1 403 No\\r\\nContent-Length: 2\\r\\n\\r\\nno"));
+	Console.print(over(HTTPMethod.Get, "HTTP/1.1 101 Switching Protocols\\r\\n\\r\\nhello", true));
+	Console.print(over(HTTPMethod.Get, "HTTP/1.1 101 Switching Protocols\\r\\n\\r\\nhello"));
+	Console.print(over(HTTPMethod.Get, f"{interim.repeat(16)}HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\n\\r\\nok"));
+	Console.print(over(HTTPMethod.Get, f"{interim.repeat(17)}HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\n\\r\\nok"));
 	try {
-		HttpClient().send(HttpMethod.Connect, "http://127.0.0.1:1/");
+		HTTPClient().send(HTTPMethod.Connect, "http://127.0.0.1:1/");
 	} catch (PlatformError e) {
 		Console.print(PlatformError.kindLabel(e.kind));
 	}
@@ -226,7 +227,7 @@ class SlowEnd implements ITransport {
 void slowEnd(i64 size) {
 	SlowEnd transport = SlowEnd();
 	try {
-		HttpResponse got = HttpClient().sendOverTransport(transport, HttpMethod.Post, "http://a/", MemoryRange.allocate<u8>(size));
+		HTTPResponse got = HTTPClient().sendOverTransport(transport, HTTPMethod.Post, "http://a/", MemoryRange.allocate<u8>(size));
 		Console.print(f"{got.statusCode} {got.bodyText()} {transport.got >= size}");
 	} catch (IError e) {
 		Console.print(e.message());

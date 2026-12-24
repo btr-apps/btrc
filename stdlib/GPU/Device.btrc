@@ -561,10 +561,8 @@ public class GpuDevice {
 		return !self.isClosed && !texture.isClosed && self.gpuImpl === texture.ownerBackend;
 	}
 
-	@inline @realtime public i64 executedDraws { get => self.gpuImpl.executedDraws; }
-	@inline @realtime public i64 executedDispatches { get => self.gpuImpl.executedDispatches; }
-	@inline @realtime public i64 executedCopies { get => self.gpuImpl.executedCopies; }
-	@inline @realtime public i64 executedBarriers { get => self.gpuImpl.executedBarriers; }
+	/// The commands that this device has run.
+	@inline @realtime public GpuCounts executed { get => self.gpuImpl.executed; }
 
 	/// What this device can do with textures of `format`.
 	public GpuFormatSupport formatSupport(GpuFormat format) {
@@ -749,13 +747,14 @@ public class GpuDevice {
 		return GpuComputePipeline(self.gpuImpl, id, effLabel, refl.entryPoint, refl.workgroupX, refl.workgroupY, refl.workgroupZ);
 	}
 
-	public IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle = 0) {
+	/// Creates a swapchain that shows its frames in `window`. Without one they are textures that no display shows.
+	public IGpuSwapchain createSwapchain(SwapchainDesc desc, GpuWindow? window = null) {
 		self.requireGraphics("swapchain");
 		if (desc.width > self.limits.maxTextureDimension2D || desc.height > self.limits.maxTextureDimension2D) {
 			throw InvalidArgumentError("swapchain dimensions exceed device maxTextureDimension2D");
 		}
 		self.requireFormat("the swapchain", desc.format, GPU_TEXTURE_USAGE_RENDER_TARGET, 1);
-		return self.gpuImpl.createSwapchain(desc, nativeSurfaceHandle);
+		return self.gpuImpl.createSwapchain(desc, window);
 	}
 
 	public GpuCommandEncoder createCommandEncoder(string label = "") {
@@ -780,6 +779,14 @@ public class GpuDevice {
 			return;
 		}
 		self.closedFlag = true;
+		try {
+			// A thread that writes into mapped memory still needs it. `UploadPool` closes the backend after the last one.
+			GpuResourceTable open = self.gpuImpl.resources;
+			if (open.writers > 0) {
+				open.closesLater = true;
+				return;
+			}
+		} catch (IError ignored) {}
 		self.gpuImpl.closeBackend();
 	}
 

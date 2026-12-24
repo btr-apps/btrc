@@ -5,7 +5,7 @@
 
 import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.AudioProcessor;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 
 /// The next sample of an oscillator or of an input. Goes from plan to plan with its node, and belongs to the audio thread.
 class SampleCursor {

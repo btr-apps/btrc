@@ -1,9 +1,10 @@
 //! Session: backend-agnostic `UiSession` (`@closes`, `IUiDriverTarget`) uniting any `IUiBackend`,
 //! `ControlHost`, `Commands`, `Keymap`, `GestureRecognizer` and `Animator`.
 
+import Library.Core.Memory.Runtime;
 import Library.Commands.Commands;
 import Library.Core.Collections.Handle;
-import Library.Core.JobQueue;
+import Library.Core.Concurrency.JobQueue;
 import Library.Core.Time.Clock;
 import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.GpuSdfBackend;
@@ -460,7 +461,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		cap.captureFrame(into);
 	}
 
-	@range(min = 0) public i64 viewRebuildCount { get {
+	public i64 viewRebuildCount { get {
 		self.ensureOpen();
 		return self.host.viewRebuilds;
 	} }

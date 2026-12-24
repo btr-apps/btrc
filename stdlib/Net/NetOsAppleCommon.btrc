@@ -4,8 +4,8 @@ import Library.Core.Text.UTF8;
 import Library.Crypto.X509;
 import Library.Net.RawApplePool;
 import Library.Net.RawAppleTrust;
-import Library.Net.TlsKeySchedule;
-import Library.Net.TlsWireTable;
+import Library.Net.TLSKeySchedule;
+import Library.Net.TLSWireTable;
 import Library.Core.Time.Clock;
 
 /// Unix timestamp of Apple's `CFAbsoluteTime` epoch (`2001-01-01T00:00:00Z`).
@@ -69,7 +69,7 @@ X509VerifyStatus appleTrustStatus(i64 code) {
 		return X509VerifyStatus.BadSignature;
 	}
 	if (code == APPLE_NO_BASIC_CONSTRAINTS || code == APPLE_NO_BASIC_CONSTRAINTS_CA) {
-		return X509VerifyStatus.NotCa;
+		return X509VerifyStatus.NotCA;
 	}
 	if (code == APPLE_PATH_LENGTH_CONSTRAINT_EXCEEDED) {
 		return X509VerifyStatus.PathLengthExceeded;
@@ -112,20 +112,20 @@ string appleErrorText(SecRef error) {
 public class AppleSecTrustVerifier implements ICertificateVerifier {
 	public AppleSecTrustVerifier() {}
 
-	private static TlsCertificateError internalError(string text) {
-		return TlsCertificateError(text, X509VerifyStatus.UntrustedRoot, TlsAlertDescription.InternalError);
+	private static TLSCertificateError internalError(string text) {
+		return TLSCertificateError(text, X509VerifyStatus.UntrustedRoot, TLSAlertDescription.InternalError);
 	}
 
-	private static void evaluateTrustInPool(Vector<MemoryRange<u8>> certChainDer, string serverName, i64 nowUnixSeconds, bool requireServerAuth) {
-		SecRef? certArr = NSMutableArray_arrayWithCapacity(u64(certChainDer.length));
+	private static void evaluateTrustInPool(Vector<MemoryRange<u8>> certChainDER, string serverName, i64 nowUnixSeconds, bool requireServerAuth) {
+		SecRef? certArr = NSMutableArray_arrayWithCapacity(u64(certChainDER.length));
 		if (certArr == null) {
 			throw AppleSecTrustVerifier.internalError("failed to allocate Apple certificate array");
 		}
-		for der in certChainDer {
+		for der in certChainDER {
 			SecRef? cfData = CFDataCreate(null, der);
 			SecRef? secCert = cfData == null ? null : SecCertificateCreateWithData(null, cfData);
 			if (secCert == null) {
-				throw TlsCertificateError("Apple Security rejected malformed DER certificate", X509VerifyStatus.MalformedCertificate);
+				throw TLSCertificateError("Apple Security rejected malformed DER certificate", X509VerifyStatus.MalformedCertificate);
 			}
 			NSMutableArray_addObject(certArr, secCert);
 		}
@@ -133,7 +133,7 @@ public class AppleSecTrustVerifier implements ICertificateVerifier {
 		if (!serverName.isEmpty) {
 			hostCf = CFStringCreateWithCString(null, serverName, kCFStringEncodingUTF8());
 			if (hostCf == null) {
-				throw TlsCertificateError("failed to encode serverName as CFString", X509VerifyStatus.HostnameMismatch);
+				throw TLSCertificateError("failed to encode serverName as CFString", X509VerifyStatus.HostnameMismatch);
 			}
 		}
 		SecRef? verifyDate = CFDateCreate(null, f64(nowUnixSeconds - APPLE_CF_EPOCH_UNIX_OFFSET));
@@ -153,18 +153,18 @@ public class AppleSecTrustVerifier implements ICertificateVerifier {
 			return;
 		}
 		if (error == null) {
-			throw TlsCertificateError("the system doesn't trust the certificate chain", X509VerifyStatus.UntrustedRoot);
+			throw TLSCertificateError("the system doesn't trust the certificate chain", X509VerifyStatus.UntrustedRoot);
 		}
 		i64 code = CFErrorGetCode(error);
-		throw TlsCertificateError(f"the system doesn't trust the certificate chain: {appleErrorText(error)} (code {code})", appleTrustStatus(code));
+		throw TLSCertificateError(f"the system doesn't trust the certificate chain: {appleErrorText(error)} (code {code})", appleTrustStatus(code));
 	}
 
-	public X509Certificate verifyPeerChain(Vector<MemoryRange<u8>> certChainDer, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
+	public X509Certificate verifyPeerChain(Vector<MemoryRange<u8>> certChainDER, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
 		i64 now = nowUnixSeconds || Clock.unixSeconds();
-		X509Certificate leaf = checkedPeerLeaf(certChainDer, serverName, now, requireServerAuth, requireClientAuth);
+		X509Certificate leaf = checkedPeerLeaf(certChainDER, serverName, now, requireServerAuth, requireClientAuth);
 		PoolRef? pool = applePushAutoreleasePool();
 		try {
-			AppleSecTrustVerifier.evaluateTrustInPool(certChainDer, serverName, now, requireServerAuth);
+			AppleSecTrustVerifier.evaluateTrustInPool(certChainDER, serverName, now, requireServerAuth);
 		} finally {
 			appleDrainAutoreleasePool(pool);
 		}

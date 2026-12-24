@@ -1,5 +1,6 @@
 //! Poly1305: RFC 8439 constant-time one-time authenticator using overflow-free 26-bit limbs.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.Bytes;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
@@ -144,7 +145,7 @@ public class Poly1305 {
 	}
 
 	/// Finalizes and writes the 16-byte authentication tag into `out`, wiping secret state.
-	public void finishInto(MemoryRange<u8> out) {
+	public void finishInto(const MemoryRange<u8> out) {
 		if (out.length < 16) {
 			throw InvalidArgumentError("Poly1305 output buffer must be at least 16 bytes");
 		}

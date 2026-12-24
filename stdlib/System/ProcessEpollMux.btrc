@@ -33,7 +33,7 @@ class QuietPipeWriter {
 		sigaddset(self.brokenPipe, i32(SIGPIPE()));
 	}
 
-	i64 write(const MemoryRange<u8> data) {
+	@send i64 write(const MemoryRange<u8> data) {
 		sigpending(self.found);
 		if (sigismember(self.found, i32(SIGPIPE())) != 0) {
 			// The program holds one back itself, and a second one changes nothing.
@@ -53,7 +53,7 @@ class QuietPipeWriter {
 	}
 
 	/// Takes the signal away. There is none if the program ignores it.
-	private void takeSignal() {
+	@send private void takeSignal() {
 		bool isInterrupted = true;
 		while (isInterrupted) {
 			isInterrupted = false;

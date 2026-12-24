@@ -2,6 +2,7 @@
 //! command: every record is built once and filled in again for each use.
 
 import Library.Core.Collections.Handle;
+import Library.GPU.Backend;
 import Library.GPU.BindingSets;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Commands;
@@ -24,21 +25,6 @@ import Library.GPU.RenderPassDesc;
 import Library.GPU.Resources;
 import Library.GPU.ShaderModule;
 
-/// Commands recorded so far.
-struct D3d12Counts {
-	i64 draws;
-	i64 dispatches;
-	i64 copies;
-	i64 barriers;
-
-	@inline @noThrow D3d12Counts(i64 draws, i64 dispatches, i64 copies, i64 barriers) {
-		self.draws = draws;
-		self.dispatches = dispatches;
-		self.copies = copies;
-		self.barriers = barriers;
-	}
-}
-
 /// A resolve to do when the render pass ends.
 struct D3d12Resolve {
 	D3d12TextureEntry source;
@@ -52,6 +38,12 @@ struct D3d12Resolve {
 		self.target = target;
 		self.targetSubresource = targetSubresource;
 	}
+}
+
+/// The memory that a vertex buffer slot reads. Until a buffer is bound, its address is 0.
+struct D3d12VertexSource {
+	u64 address = 0;
+	i64 bytes = 0;
 }
 
 /// The size of a view of the last `bytes` of a buffer: a view of vertices or indexes counts them in 32 bits.
@@ -96,11 +88,9 @@ class D3d12Encoder {
 	u64 firstReads = 0;
 	u64 pixelReads = 0;
 	ID3D12DescriptorHeapArray shaderHeaps;
-	Vector<D3d12BufferEntry?> vertexBuffers;
-	MemoryRange<i64> vertexOffsets;
+	D3d12VertexSource[MAX_VERTEX_BUFFER_SLOTS] vertexSources = [D3d12VertexSource(); MAX_VERTEX_BUFFER_SLOTS];
 	// A bit for each vertex buffer slot whose view has to be set before the next draw.
 	u32 vertexDirty = 0;
-	D3d12BufferEntry? indexBuffer = null;
 	bool index32 = false;
 	i32 passWidth = 0;
 	i32 passHeight = 0;
@@ -108,7 +98,7 @@ class D3d12Encoder {
 	Vector<ColorAttachmentDesc> passColors;
 	DepthStencilAttachmentDesc? passDepth = null;
 	Vector<D3d12Resolve> resolves;
-	D3d12Counts counts;
+	GpuCounts counts;
 	MemoryRange<u64> targetHandles;
 	MemoryRange<u64> depthHandle;
 	MemoryRange<f32> color;
@@ -136,14 +126,10 @@ class D3d12Encoder {
 		self.samplers = D3d12ShaderHeap(device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, D3D12_FIRST_SAMPLERS, D3D12_MOST_SAMPLERS);
 		self.key = Vector<u64>(GPU_BINDING_COUNT * SET_KEY_WORDS);
 		self.shaderHeaps = ID3D12DescriptorHeapArray(2);
-		Vector<D3d12BufferEntry?> noBuffers = Vector<D3d12BufferEntry?>();
-		noBuffers.resize(i64(MAX_VERTEX_BUFFER_SLOTS), null);
-		self.vertexBuffers = noBuffers;
-		self.vertexOffsets = MemoryRange.allocate<i64>(i64(MAX_VERTEX_BUFFER_SLOTS));
 		self.variant = D3d12Variant(0.0, 0.0, 0.0, D3D12_STRIP_CUT_NONE);
 		self.passColors = Vector<ColorAttachmentDesc>(i64(MAX_COLOR_ATTACHMENTS));
 		self.resolves = Vector<D3d12Resolve>(i64(MAX_COLOR_ATTACHMENTS));
-		self.counts = D3d12Counts(0, 0, 0, 0);
+		self.counts = GpuCounts();
 		self.targetHandles = MemoryRange.allocate<u64>(i64(MAX_COLOR_ATTACHMENTS));
 		self.depthHandle = MemoryRange.allocate<u64>(1);
 		self.color = MemoryRange.allocate<f32>(4);
@@ -176,8 +162,8 @@ class D3d12Encoder {
 	}
 
 	/// Records all of `cmdBuf` for `slot` into `cl` and returns what it recorded.
-	D3d12Counts encode(D3d12SubmitSlot slot, ID3D12GraphicsCommandList cl, GpuCommandBuffer cmdBuf) {
-		self.counts = D3d12Counts(0, 0, 0, 0);
+	GpuCounts encode(D3d12SubmitSlot slot, ID3D12GraphicsCommandList cl, GpuCommandBuffer cmdBuf) {
+		self.counts = GpuCounts();
 		self.pass = 0;
 		self.setHeaps(cl);
 		for (i64 i = 0; i < cmdBuf.length; i += 1) {
@@ -352,10 +338,7 @@ class D3d12Encoder {
 		self.clearAttachments(cl, depth);
 		self.resetBindings();
 		self.renderPipeline = null;
-		self.indexBuffer = null;
-		for (i64 i = 0; i < i64(MAX_VERTEX_BUFFER_SLOTS); i += 1) {
-			self.vertexBuffers[i] = null;
-		}
+		self.vertexSources = [D3d12VertexSource(); MAX_VERTEX_BUFFER_SLOTS];
 		self.setViewport(cl, 0.0, 0.0, f32(self.passWidth), f32(self.passHeight), 0.0, 1.0);
 		self.setScissor(cl, 0, 0, self.passWidth, self.passHeight);
 		self.setBlend(cl, 0.0, 0.0, 0.0, 0.0);
@@ -476,14 +459,14 @@ class D3d12Encoder {
 	}
 
 	private void setVertexBuffer(i32 slot, Handle<GpuBuffer> bufferId, i64 offset) {
-		self.vertexBuffers[i64(slot)] = self.entries.buffer(bufferId);
-		self.vertexOffsets[i64(slot)] = offset;
+		D3d12BufferEntry buf = self.entries.buffer(bufferId);
+		self.vertexSources[slot].address = buf.address + u64(offset);
+		self.vertexSources[slot].bytes = buf.byteLength - offset;
 		self.vertexDirty |= u32(1) << u32(slot);
 	}
 
 	private void setIndexBuffer(ID3D12GraphicsCommandList cl, Handle<GpuBuffer> bufferId, i64 offset, bool index32) {
 		D3d12BufferEntry buf = self.entries.buffer(bufferId);
-		self.indexBuffer = buf;
 		self.index32 = index32;
 		D3d12RenderPipelineEntry? bound = self.renderPipeline;
 		if (bound != null) {
@@ -501,15 +484,14 @@ class D3d12Encoder {
 	private void setVertexViews(ID3D12GraphicsCommandList cl, D3d12RenderPipelineEntry bound) {
 		for (i32 slot = 0; slot < MAX_VERTEX_BUFFER_SLOTS; slot += 1) {
 			u32 bit = u32(1) << u32(slot);
-			D3d12BufferEntry? buf = self.vertexBuffers[i64(slot)];
-			if ((self.vertexDirty & bound.vertexSlots & bit) == 0 || buf == null) {
+			D3d12VertexSource source = self.vertexSources[slot];
+			if ((self.vertexDirty & bound.vertexSlots & bit) == 0 || source.address == 0) {
 				// Without a buffer no attribute reads this slot, or `GpuCommandCheck` would have asked for one.
 				continue;
 			}
-			i64 offset = self.vertexOffsets[i64(slot)];
-			self.vertexView.setBufferLocation(buf.address + u64(offset));
-			self.vertexView.setSizeInBytes(d3d12ViewBytes(buf.byteLength - offset));
-			self.vertexView.setStrideInBytes(bound.strides[i64(slot)]);
+			self.vertexView.setBufferLocation(source.address);
+			self.vertexView.setSizeInBytes(d3d12ViewBytes(source.bytes));
+			self.vertexView.setStrideInBytes(bound.strides[slot]);
 			D3D12CmdList_iaSetVertexBuffers(cl, u32(slot), 1, self.vertexView);
 		}
 		self.vertexDirty &= ~bound.vertexSlots;
@@ -633,7 +615,7 @@ class D3d12Encoder {
 			for (i64 i = 0; i < stage.roots.length; i += 1) {
 				i64 at = i64(stage.roots[i].slot);
 				if ((changed & bindingBit(at)) != 0) {
-					setD3d12Root(cl, compute, stage.firstRoot + u32(i), self.bufferOf(slot, binds, at).address + u64(binds.offsets[at]));
+					setD3d12Root(cl, compute, stage.firstRoot + u32(i), self.bufferOf(slot, binds, at).address + u64(binds.places[at].offset));
 				}
 			}
 		}
@@ -683,7 +665,7 @@ class D3d12Encoder {
 
 	/// The buffer at a slot, or the push constant memory that hides it.
 	private D3d12BufferEntry bufferOf(D3d12SubmitSlot slot, GpuStageBinds binds, i64 at) {
-		i64 memory = binds.pushMemory(at);
+		i64 memory = binds.places[at].pushMemory;
 		return memory >= 0 ? slot.pushes.chunks[memory & 0xFFFFFFFF] : self.entries.buffer(Handle<GpuBuffer>(binds.ids[at]));
 	}
 
@@ -696,8 +678,9 @@ class D3d12Encoder {
 			return;
 		}
 		D3d12BufferEntry buf = self.bufferOf(slot, binds, at);
-		i64 offset = binds.offsets[at];
-		i64 end = binds.pushMemory(at) >= 0 ? offset + binds.pushLengths[at] : buf.byteLength;
+		GpuBufferPlace place = binds.places[at];
+		i64 offset = place.offset;
+		i64 end = place.pushMemory >= 0 ? offset + place.pushLength : buf.byteLength;
 		if (b.kind == ShaderBindingKind.UniformBuffer) {
 			self.constantView.setBufferLocation(buf.address + u64(offset));
 			self.constantView.setSizeInBytes(u32(Math.min(d3d12AlignUp(end - offset, D3D12_CONSTANT_ALIGNMENT), D3D12_MAX_CONSTANT_BYTES)));

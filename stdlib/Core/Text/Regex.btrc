@@ -1,6 +1,6 @@
 //! Regex: regular expressions, searched in time that grows only with the text.
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.Core.Error;
 import Library.Core.String;
 import Library.Core.StringBuilder;
@@ -70,12 +70,13 @@ public struct RegexMatch {
 /// in it in several ways, the first choice of each `|` counts, and repeats take as much as they can.
 ///
 /// No pattern makes a search slow: its time is at most the length of the text times that of the pattern.
-public class Regex {
-	string source;
-	RegexProgram program;
+public struct Regex {
+	/// The text it was compiled from.
+	public const string pattern;
+	const RegexProgram program;
 
-	Regex(string source, RegexProgram program) {
-		self.source = source;
+	Regex(string pattern, RegexProgram program) {
+		self.pattern = pattern;
 		self.program = program;
 	}
 
@@ -85,9 +86,6 @@ public class Regex {
 		compiler.compile();
 		return Regex(pattern, compiler.program);
 	}
-
-	/// The text it was compiled from.
-	@inline @realtime public string pattern { get => self.source; }
 
 	/// Whether there is a match anywhere in `text`.
 	public bool isMatch(string text) {
@@ -144,11 +142,16 @@ public class Regex {
 
 /// The places in a program that a search has reached at one place in the text, the preferred ones first, each with
 /// the bounds of the match and its groups so far.
-class RegexThreads {
-	public Vector<i64> places = Vector<i64>();
-	public Vector<i64> bounds = Vector<i64>();
+struct RegexThreads {
+	const Vector<i64> places;
+	const Vector<i64> bounds;
 
-	public void clear() {
+	RegexThreads() {
+		self.places = Vector<i64>();
+		self.bounds = Vector<i64>();
+	}
+
+	void clear() {
 		self.places.clear();
 		self.bounds.clear();
 	}
@@ -255,7 +258,7 @@ class RegexSearch {
 
 	/// Whether the byte at `pos` belongs to a word. Every such character has one byte.
 	private bool isWord(i64 pos) {
-		return pos >= 0 && pos < self.text.length && (Ascii.isAlphaNum(self.text.byteAt(pos)) || self.text.byteAt(pos) == '_');
+		return pos >= 0 && pos < self.text.length && (ASCII.isAlphaNum(self.text.byteAt(pos)) || self.text.byteAt(pos) == '_');
 	}
 
 	/// Adds every instruction to `threads` that takes a character or ends the match and that `start` leads to at `pos`.

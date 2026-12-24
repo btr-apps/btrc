@@ -2,6 +2,7 @@
 //!
 //! A `BigInt` drops leading zero limbs and `%` branches on every bit, so secrets stay in fixed-width limbs (`Limbs`) and `MontgomeryContext`.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.{Bits, Hash, Hex};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Limbs;
@@ -419,18 +420,6 @@ public struct BigInt implements IHashable {
 		return r;
 	}
 
-	/// Computes `(self + other) mod m` assuming inputs are reduced or arbitrary.
-	public BigInt modAdd(BigInt other, BigInt m) {
-		BigInt sum = self + other;
-		if (sum >= m) {
-			sum -= m;
-			if (sum >= m) {
-				return sum % m;
-			}
-		}
-		return sum;
-	}
-
 	/// Computes `(self - other) mod m`.
 	public BigInt modSub(BigInt other, BigInt m) {
 		BigInt a = self >= m ? self % m : self;
@@ -641,7 +630,7 @@ public class MontgomeryContext {
 
 	/// `out = base^exp mod m` in Montgomery form for a secret exponent of `bits` bits, whose number alone decides the work; `out` may be
 	/// `base`. Four bits at a time choose one of 16 powers.
-	void powInto(const MemoryRange<u64> base, const MemoryRange<u64> exp, i64 bits, MemoryRange<u64> out) {
+	void powInto(const MemoryRange<u64> base, const MemoryRange<u64> exp, i64 bits, const MemoryRange<u64> out) {
 		i64 n = self.n;
 		MemoryRange<u64> work = MemoryRange.allocate<u64>(n * (LIMB_CHOICES + 2));
 		MemoryRange<u64> power = work.slice(LIMB_CHOICES * n, n);
@@ -667,7 +656,7 @@ public class MontgomeryContext {
 	}
 
 	/// `out = base^exp mod m` in Montgomery form for a public exponent, whose bits decide the work; `out` may be `base`.
-	void powPublicInto(const MemoryRange<u64> base, BigInt exp, MemoryRange<u64> out) {
+	void powPublicInto(const MemoryRange<u64> base, BigInt exp, const MemoryRange<u64> out) {
 		MemoryRange<u64> acc = MemoryRange.allocate<u64>(self.n);
 		acc.copyFrom(self.r1Arr);
 		for (i64 i = exp.bitLength - 1; i >= 0; i -= 1) {

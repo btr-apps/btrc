@@ -106,56 +106,56 @@ class TestBtrcDriveAndTestingUI(unittest.TestCase):
             f"expected error {code_id}, got: {res.diagnostics}",
         )
 
-    def test_image_diff_and_rgba_frame_bridge(self):
+    def test_image_diff(self):
         lines = self._run("""import Library.Core.Data.JSON;
-import Library.Image.Color;
-import Library.Image.Image;
+import Library.Geometry.Rect;
+import Library.Image.{Color, Image, PngCodec};
 import Library.Testing.Expect;
 import Library.Testing.UI.ImageDiff;
 import Library.UI.PixelSurface;
 
 void main() {
-	RgbaFrame fA = RgbaFrame.allocate(8, 8, 2.0);
-	RgbaFrame fB = RgbaFrame.allocate(8, 8, 2.0);
-	fA.clearRgba(0x285078FF);
-	fB.clearRgba(0x285078FF);
+	Image fA = Image.allocate(8, 8).forDisplay(2.0);
+	Image fB = Image.allocate(8, 8).forDisplay(2.0);
+	fA.fill(Color.hex(0x285078FF));
+	fB.fill(Color.hex(0x285078FF));
 
-	// 1. RgbaFrame -> Image & PNG round-trip
-	MemoryRange<u8> pngA = ImageDiff.encodeRgbaFramePng(fA);
-	MemoryRange<u8> pngB0 = ImageDiff.encodeRgbaFramePng(fB);
-	ImageDiffResult same = ImageDiff.comparePng(pngA, pngB0);
+	// 1. PNG round-trip
+	MemoryRange<u8> pngA = PngCodec.encode(fA);
+	MemoryRange<u8> pngB0 = PngCodec.encode(fB);
+	ImageDiffResult same = ImageDiff.compare(PngCodec.decode(pngA), PngCodec.decode(pngB0));
 	Expect.equal(same.changedPixels, 0);
 	Expect.equal(same.totalPixels, 64);
 	Expect.equal(same.beforeSha256.length, 64);
 	Expect.equalText(same.beforeSha256, same.afterSha256);
-	Image imgA = ImageDiff.rgbaFrameToImageBuffer(fA);
-	Image imgB = ImageDiff.rgbaFrameToImageBuffer(fB);
+	Image imgA = fA.clone();
+	Image imgB = fB.clone();
 	ImageDiff.assertNoJump(imgA, imgB, 0.0);
 	Expect.throws(() => { ImageDiff.assertVisualChange(imgA, imgB, 0.01); }, "assertVisualChange");
 	Console.print(true);
 
-	// 2. Mutate 4x4 top-left quadrant (16/64 = 0.25) and verify ROI + diff image + compareFrames
+	// 2. Mutate 4x4 top-left quadrant (16/64 = 0.25) and verify ROI + diff image
 	for (i64 y = 0; y < 4; y += 1) {
 		for (i64 x = 0; x < 4; x += 1) {
-			fB.setPixelRgba(x, y, 0x8C5078FF);
+			fB.setColorAt(x, y, Color.hex(0x8C5078FF));
 		}
 	}
-	ImageDiffResult diff = ImageDiff.compareFrames(fA, fB);
+	ImageDiffResult diff = ImageDiff.compare(fA, fB);
 	Expect.equal(diff.changedPixels, 16);
 	Expect.near(diff.changedFraction, 0.25, 1e-6);
 	Expect.equal(diff.maxChannelDelta, 100);
 	Expect.notEqual(diff.beforeSha256, diff.afterSha256);
 	Color atMr = diff.diffImage.colorAt(1, 1); u8 mr = atMr.r; u8 mg = atMr.g; u8 mb = atMr.b; u8 ma = atMr.a;
 	Expect.isTrue(mr == 255 && mg == 0 && mb == 200 && ma == 255);
-	ImageDiffResult roiQuiet = ImageDiff.compareFrames(fA, fB, ImageRegion(4, 4, 4, 4));
+	ImageDiffResult roiQuiet = ImageDiff.compare(fA, fB, Rect(4.0, 4.0, 4.0, 4.0));
 	Expect.equal(roiQuiet.changedPixels, 0);
-	Expect.throws(() => { ImageDiff.compareFrames(fA, fB, ImageRegion(6, 6, 4, 4)); }, "exceeds image bounds");
+	Expect.throws(() => { ImageDiff.compare(fA, fB, Rect(6.0, 6.0, 4.0, 4.0)); }, "exceeds image bounds");
 	Expect.isTrue(JSON.asObject(diff.toJSONValue()) != null);
 	Expect.isTrue(JSON.asObject(JSON.parse(diff.toJSON())) != null);
 	Console.print(true);
 
 	// 3. crop2x exact 2x replication + composeFilmstrip + edge guards
-	Image imgB2 = ImageDiff.rgbaFrameToImageBuffer(fB);
+	Image imgB2 = fB;
 	Image z = ImageDiff.crop2x(imgB2, 3, 3, 2, 2);
 	Expect.equal(z.width, 4);
 	Expect.equal(z.height, 4);
@@ -163,7 +163,7 @@ void main() {
 	Color atR22 = z.colorAt(2, 2); u8 r22 = atR22.r;
 	Expect.isTrue(r00 == 140 && r22 == 40);
 	Image sheet = ImageDiff.composeFilmstrip([imgA, imgB2, diff.diffImage], ["before", "after", "diff"], 2, 36, 16);
-	Image decoded = ImageDiff.decodePng(ImageDiff.encodePng(sheet));
+	Image decoded = PngCodec.decode(PngCodec.encode(sheet));
 	Expect.equal(decoded.width, sheet.width);
 	Expect.equal(decoded.height, sheet.height);
 	// Verify crisp 5x7 ASCII glyph pixels (mixed text ink & label bg, distinct labels, whole-glyph truncation with zero sheared overflow)
@@ -192,6 +192,7 @@ void main() {
     def test_layout_audit_parent_handle_z_layers_text_overflow_and_wcag(self):
         lines = self._run("""import Library.Core.Data.JSON;
 import Library.Core.Collections.Handle;
+import Library.Image.Color;
 import Library.Testing.Expect;
 import Library.Testing.UI.LayoutAudit;
 import Library.UI.ControlCatalog;
@@ -252,9 +253,9 @@ void main() {
 	}
 
 	// 2. Unified synthetic audit: overlap, clip, zero-area interactive & leaf, tiny hit, ellipsis, TextMeasureCache overflow, WCAG low contrast, excessive chrome, Popover/Dialog overlay exemption
-	u32 darkBg = themeColorRgba(ThemeMode.Dark, Ink.Surface);
-	u32 goodFg = themeColorRgba(ThemeMode.Dark, Ink.TextPrimary);
-	u32 badLowContrastFg = packRgba(42, 44, 50, 255);
+	Color darkBg = themeColor(ThemeMode.Dark, Ink.Surface);
+	Color goodFg = themeColor(ThemeMode.Dark, Ink.TextPrimary);
+	Color badLowContrastFg = Color(42, 44, 50);
 	Vector<UiInspectNode> defective = [
 		UiInspectNode(Handle(1), Handle(), "win", ControlKind.Window, "window", "App", "", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 200.0), 8, 13.0, goodFg, darkBg, 0),
 		UiInspectNode(Handle(2), Handle(1), "huge_bar", ControlKind.Toolbar, "toolbar", "", "", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 160.0), 0, 13.0, goodFg, darkBg, 0),
@@ -283,8 +284,8 @@ void main() {
 	Expect.isTrue(codes.has("sibling_overlap") && codes.has("viewport_clip") && codes.has("zero_area_interactive") && codes.has("zero_area_node") && codes.has("undersized_hit_target") && codes.has("truncated_label") && codes.has("text_overflow") && codes.has("low_contrast") && codes.has("excessive_chrome"));
 
 	// HighContrast enforces 7.0:1 AAA contrast (pair passing 4.5 AA fails 7.0 AAA)
-	u32 aaOnlyFg = packRgba(128, 128, 128, 255);
-	u32 blackBg = packRgba(0, 0, 0, 255);
+	Color aaOnlyFg = Color(128, 128, 128);
+	Color blackBg = Color(0, 0, 0);
 	Vector<UiInspectNode> hcNodes = [
 		UiInspectNode(Handle(1), Handle(), "hc_lbl", ControlKind.Label, "text", "", "AA", 0.0, false, true, true, false, Rect(10.0, 10.0, 80.0, 24.0), 0, 13.0, aaOnlyFg, blackBg, 0)
 	];
@@ -315,7 +316,7 @@ void main() {
     def test_ui_monkey_auto_qa_harness_dev_overlays_and_security(self):
         lines = self._run("""import Library.Core.Data.JSON;
 import Library.Core.Collections.Handle;
-import Library.Image.Image;
+import Library.Image.{Color, Image};
 import Library.Image.PngCodec;
 import Library.System.File;
 import Library.System.Path;
@@ -359,7 +360,7 @@ UiSession buildSampleSession(f64 refreshHz) {
 		ses.tree.setPreferredSize(tf, 160.0, 28.0); ses.tree.setPlaceholder(tf, "Search");
 		Handle<View> stage = ses.host.createNode(ControlKind.Surface, "stage");
 		ses.tree.setFlexGrow(stage, 1.0);
-		ses.tree.setBackground(stage, 0x203040FF);
+		ses.tree.setBackground(stage, Color.hex(0x203040FF));
 		ses.host.appendChild(bar, btn);
 		ses.host.appendChild(bar, tf);
 		ses.host.appendChild(win, bar);
@@ -445,9 +446,9 @@ void main() {
 
 				// Filmstrip capture + PNG round-trip
 				Vector<FilmstripStep> steps = [
-					FilmstripStep("init", () => { tree.setBackground(stage, 0x203040FF); }),
-					FilmstripStep("hot", () => { tree.setBackground(stage, 0x20A060FF); }),
-					FilmstripStep("back", () => { tree.setBackground(stage, 0x203040FF); })
+					FilmstripStep("init", () => { tree.setBackground(stage, Color.hex(0x203040FF)); }),
+					FilmstripStep("hot", () => { tree.setBackground(stage, Color.hex(0x20A060FF)); }),
+					FilmstripStep("back", () => { tree.setBackground(stage, Color.hex(0x203040FF)); })
 				];
 				FilmstripJourneyResult film = AutoQaHarness.captureFilmstripJourney(ses, steps, 3, 120, 80);
 				Expect.equal(film.frameCount, 3);
@@ -470,12 +471,12 @@ void main() {
 				Expect.contains(tree.textOf(hud.meanLabelHandle), "144.0Hz");
 				hud.setThemeMode(ses.host, ThemeMode.Light);
 				Expect.equal(hud.themeMode, ThemeMode.Light);
-				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Light, Ink.Success));
-				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Light, Ink.Success));
-				hud.update(ses.host, TelemetryStats(1, 1, 144.0, 6944444, 2, 100000, 100000, 100000, 100000, 100000, 3, 3), null);
+				Expect.isTrue(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).foreground == themeColor(ThemeMode.Light, Ink.Success));
+				Expect.isTrue(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).foreground == themeColor(ThemeMode.Light, Ink.Success));
+				hud.update(ses.host, TelemetryStats(144.0, 6944444, sampleCount = 1, totalFrames = 1, hitchCount = 2, p50Ns = 100000, p95Ns = 100000, p99Ns = 100000, maxNs = 100000, meanNs = 100000, maxAllocDelta = 3, totalAllocDelta = 3), null);
 				hud.setThemeMode(ses.host, ThemeMode.Dark);
-				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Dark, Ink.Danger));
-				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Dark, Ink.Warning));
+				Expect.isTrue(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).foreground == themeColor(ThemeMode.Dark, Ink.Danger));
+				Expect.isTrue(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).foreground == themeColor(ThemeMode.Dark, Ink.Warning));
 
 				GoalsDrawer drawer = GoalsDrawer(ses.host, hudPanel.handle, "goals_a", "Sprint Goals", ThemeMode.Dark);
 				GoalReport gr = Expect.notNull(rep.goalReport);
@@ -526,13 +527,14 @@ void main() {
 
         # Static @closes E0141 leak & double-close verification on UiDriver
         for body in (
-            'UiDriver d = UiDriver.bind("/tmp/b_lk.sock", s); Console.print(d.isBackground);',
+            'UiDriver d = UiDriver.bind("/tmp/b_lk.sock", s); Console.print(d.isClosed);',
             'UiDriver d = UiDriver.bind("/tmp/b_db.sock", s); d.close(); d.close();',
         ):
             self._expect_diag("E0141", f'import Library.Testing.UI.UiDriver;\nimport Library.UI.Tree.Session;\nvoid main() {{ UiSession s = UiSession.headless(64, 64, 120.0); try {{ {body} }} finally {{ s.close(); }} }}\n')
 
     def test_driver_answers_mcp_and_cross_target_web_c11(self):
-        lines = self._run("""import Library.Geometry.Rect;
+        lines = self._run("""import Library.Core.Concurrency.Task;
+import Library.Geometry.Rect;
 import Library.Commands.{Command, Commands, MCPServer};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
@@ -743,9 +745,10 @@ void main() {
             self.assertEqual(r.returncode, 2, f"expected rc=2 for {bad_args}: {r.stdout}")
 
         # 2. Build a real new Library.UI app hosting UiDriver over Library.Net.UnixSocket
-        app_pkg = self._pkg("""import Library.Commands.{Command, CommandParameter, Commands};
+        app_pkg = self._pkg("""import Library.Commands.{Command, Commands, Parameter};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
+import Library.Image.Color;
 import Library.Testing.Goals;
 import Library.Testing.UiTelemetry;
 import Library.Testing.UI.AutoQaHarness;
@@ -792,7 +795,7 @@ i32 main(Vector<string> args) {
 		tree.setFlexGrow(vp, 1.0);
 		Handle<View> stage = host.createNode(ControlKind.Surface, "stage_panel");
 		tree.setFlexGrow(stage, 1.0);
-		tree.setBackground(stage, 0x1E2430FF);
+		tree.setBackground(stage, Color.hex(0x1E2430FF));
 		host.appendChild(bar, btn);
 		host.appendChild(bar, tf);
 		host.appendChild(bar, sl);
@@ -803,7 +806,7 @@ i32 main(Vector<string> args) {
 
 		Function<void(bool)> applyAccent = (bool on) => {
 			st.accentOn = on;
-			tree.setBackground(stage, on ? 0xD84830FF : 0x1E2430FF);
+			tree.setBackground(stage, on ? Color.hex(0xD84830FF) : Color.hex(0x1E2430FF));
 			tree.setTitle(btn, on ? "Accent On" : "Accent Off");
 			host.syncFrame(host.viewportWidth > 0.0 ? host.viewportWidth : 480.0, host.viewportHeight > 0.0 ? host.viewportHeight : 320.0);
 		};
@@ -1021,7 +1024,7 @@ i32 main(Vector<string> args) {
             self.assertTrue(run_json["passed"] and run_json["steps"] == 2)
 
         self.assertFalse((BTRC_DRIVE_PKG / "build").exists(), "tools/btrc-drive left build/ behind")
-        self.assertFalse((ROOT / "stdlib" / "TestingUI" / "build").exists(), "stdlib/TestingUI left build/ behind")
+        self.assertFalse((ROOT / "stdlib" / "Testing" / "UI" / "build").exists(), "stdlib/Testing/UI left build/ behind")
 
 
 if __name__ == "__main__":

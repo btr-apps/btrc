@@ -11,7 +11,7 @@ import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.LinuxAudioClock;
 import Library.Audio.Devices.Android.RawAAudio;
 import Library.Audio.Devices.Linux.RawLinuxClock;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 
 /// Longest a stream that was asked to stop is waited for.
 const i64 AAUDIO_STOP_TIMEOUT_NS = 1000000000;
@@ -55,9 +55,12 @@ class AAudioRenderState {
 			i64 time = self.timeOf(source, now);
 			bool isInput = self.format.inputChannels > 0;
 			i64 stride = (isInput ? self.format.inputChannels : self.format.outputChannels) * 4;
-			i64 longest = Math.max(self.format.maxFrames, 1);
-			for (i64 done = 0; done < frames; done += longest) {
-				i64 count = Math.min(frames - done, longest);
+			i64 done = 0;
+			while (done < frames) {
+				i64 count = Math.min(frames - done, self.format.maxFrames);
+				if (count <= 0) {
+					break;
+				}
 				i64 passes = time == 0 ? 0 : time + i64(f64(done) * 1000000000.0 / self.format.sampleRate);
 				if (isInput) {
 					samples.copyBytesRangeAt(done * stride, callback.inputBytes, 0, count * stride);
@@ -66,6 +69,7 @@ class AAudioRenderState {
 				if (!isInput) {
 					samples.writeBytesRangeAt(done * stride, callback.outputBytes, 0, count * stride);
 				}
+				done += count;
 			}
 		}
 		self.gate.leave();

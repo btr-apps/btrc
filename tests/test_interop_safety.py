@@ -41,7 +41,7 @@ BOX = (
 ONE = "static inline int one(void) { return 1; }\n"
 IN_ORDER = (
     'void main() {\n\tConsole.print(one());\n\tConsole.print("zwei é");\n\tConsole.print(one() + 2);\n'
-    '\tstring.printError("fehler ü");\n\tConsole.print(one() == 1);\n}\n')
+    '\tConsole.printError("fehler ü");\n\tConsole.print(one() == 1);\n}\n')
 PRINTED = "1\nzwei é\n3\nfehler ü\ntrue\n"
 
 
@@ -191,7 +191,7 @@ class LateCallbacks(Interop):
             'void main() {\n\tConsole.print(f"{fireOnce(10)} {fire(2)}");\n\ti32 reached = 0;\n'
             "\tfor (i32 i = 0; i < 100; i += 1) {\n\t\treached += fireBesideAnother() == -7 ? 0 : 1;\n\t}\n"
             '\tConsole.print(f"reached {reached}");\n}\n')
-        manifest = 'symbols = ["fire"]\n' + TICK + self.CALL
+        manifest = 'symbols = ["fire"]\n' + TICK + 'thread = "caller"\n' + self.CALL
         self.prints(["11 -7", "reached 0"], manifest, LATE, program)
         if sys.platform == "darwin":
             guarded = self.prints(["11 -7", "reached 0"], manifest, LATE, program,
@@ -200,7 +200,7 @@ class LateCallbacks(Interop):
 
     def test_late_calls_from_other_threads(self):
         self.prints(
-            ["0 wrong"], 'symbols = ["begin", "finish"]\n' + TICK + self.CALL, RACE,
+            ["0 wrong"], 'symbols = ["begin", "finish"]\n' + TICK + 'thread = "worker"\n' + self.CALL, RACE,
             "void one(i32 own) {\n\tTick tick = Tick((i32 n) => n == own ? n : -1);\n\ttry {\n\t\tkeep(tick);\n\t} finally {\n\t\ttick.close();\n\t}\n}\n\n"
             "void main() {\n\tbegin();\n\tfor (i32 i = 0; i < 4096; i += 1) {\n\t\tone(i);\n\t}\n"
             '\tConsole.print(f"{finish()} wrong");\n}\n')
@@ -216,7 +216,7 @@ class LateCallbacks(Interop):
         manifest = (
             'symbols = ["keep_one", "kept", "note", "wrong_calls"]\n[native.bindings.overrides.keep_one]\n'
             'realtime = true\nparameters = { ctx = "callback_ctx:Tick" }\n' + TICK + "realtime = true\n" + self.CALL
-            + '[[native.bindings.callbacks]]\nname = "Work"\nsig-type = "work_fn"\n'
+            + '[[native.bindings.callbacks]]\nname = "Work"\nthread = "worker"\nsig-type = "work_fn"\n'
             + self.CALL.replace("keep", "run_all"))
         with mock.patch.dict(os.environ, BTRC_CC=str(checked)):
             self.prints(
@@ -229,19 +229,19 @@ class LateCallbacks(Interop):
                 "void main() {\n\tTick first = Tick((i32 n) => n);\n\ttry {\n\t\tkeep(first);\n\t\trun();\n"
                 "\t} finally {\n\t\tfirst.close();\n\t}\n"
                 '\tConsole.print(f"{wrong_calls()} wrong, {kept()} kept");\n}\n')
-            # Each call lets go of a second reference to `pair`, which may be in a cycle, while main looks for cycles. The
-            # ring gives main enough to look at, and the pause lets calls begin while it does.
+            # Each call takes a second reference to `pair` and lets go of it, while main does the same. The pause lets calls
+            # begin while it does.
             self.prints(
                 ["true"], 'symbols = ["end_calls"]\n' + TICK + self.CALL, COLLECT,
                 "class Pair {\n\tpublic Pair? other = null;\n}\n\n"
                 "i32 take(Pair pair) {\n\tPair? second = null;\n\tsecond = pair;\n\treturn second == null ? 0 : 1;\n}\n\n"
                 "void main() {\n\tPair pair = Pair();\n\tfor (i64 n = 0; n < 200; n += 1) {\n\t\tPair made = Pair();\n"
                 "\t\tmade.other = pair.other;\n\t\tpair.other = made;\n\t}\n"
-                "\tTick tick = Tick((i32 n) => take(pair));\n\ti64 freed = 0;\n"
+                "\tTick tick = Tick((i32 n) => take(pair));\n\ti64 taken = 0;\n"
                 "\ttry {\n\t\tkeep(tick);\n\t\tfor (i64 n = 0; n < 1000; n += 1) {\n"
-                "\t\t\tif (n % 8 == 0) {\n\t\t\t\tPair lost = Pair();\n\t\t\t\tlost.other = lost;\n\t\t\t}\n"
-                "\t\t\tfreed += Runtime.collectCycles();\n\t\t}\n\t\tend_calls();\n\t} finally {\n\t\ttick.close();\n"
-                "\t}\n\tConsole.print(freed + Runtime.collectCycles() == 125);\n}\n")
+                "\t\t\tPair mine = Pair();\n\t\t\tmine.other = pair;\n\t\t\ttaken += take(pair);\n"
+                "\t\t}\n\t\tend_calls();\n\t} finally {\n\t\ttick.close();\n"
+                "\t}\n\tConsole.print(taken == 1000);\n}\n")
 
     def test_a_realtime_thread_leaves_the_closure_to_another(self):
         # The callback calls C, and C calls one that isn't realtime, which drops the first. So the realtime thread is
@@ -259,7 +259,7 @@ class LateCallbacks(Interop):
         manifest = (
             'symbols = ["fire_there", "note", "run_poke", "where"]\n[native.bindings.overrides]\n'
             'run_poke = { realtime = true }\n' + TICK + "realtime = true\n" + self.CALL
-            + '[[native.bindings.callbacks]]\nname = "Poke"\nsig-type = "poke_fn"\n'
+            + '[[native.bindings.callbacks]]\nname = "Poke"\nthread = "caller"\nsig-type = "poke_fn"\n'
             + self.CALL.replace("keep", "keep_poke"))
         program = (
             "class Box {\n\tpublic Tick? tick = null;\n}\n\n"
@@ -319,7 +319,7 @@ class CallsWithCallbacks(Interop):
     MANIFEST = (
         '[native.bindings.overrides.each_byte]\nstatus = "negative"\n'
         'parameters = { label = "text", data = "buffer:length", total = "out", hint = "nullable_text" }\n'
-        '[[native.bindings.callbacks]]\nname = "Seen"\nsig-type = "seen_fn"\n'
+        '[[native.bindings.callbacks]]\nname = "Seen"\nthread = "caller"\nsig-type = "seen_fn"\n'
         'calls = [{ symbol = "each_byte", fn = "seen", ctx = "user" }]\n')
 
     def test_a_call_with_a_callback_takes_all_that_others_take(self):
@@ -335,7 +335,7 @@ class CallsWithCallbacks(Interop):
 
     def test_the_context_of_a_callback_is_a_context_argument(self):
         self.refuses(
-            "'name' of 'say'", '[[native.bindings.callbacks]]\nname = "Seen"\nsig-type = "seen_fn"\n'
+            "'name' of 'say'", '[[native.bindings.callbacks]]\nname = "Seen"\nthread = "caller"\nsig-type = "seen_fn"\n'
             'calls = [{ symbol = "say", fn = "seen", ctx = "name" }]\n',
             "#include <stdint.h>\n#include <stdio.h>\ntypedef void (*seen_fn)(void *ctx, int32_t byte);\n"
             "static inline void say(seen_fn seen, const char *name) { seen(NULL, puts(name)); }\n")
@@ -343,7 +343,7 @@ class CallsWithCallbacks(Interop):
     def test_a_context_whose_type_has_a_name(self):
         """GLib names `void *` gpointer, and a convention can have a handle for that name."""
         self.prints(
-            ["7"], '[[native.bindings.callbacks]]\nname = "Seen"\nsig-type = "seen_fn"\n'
+            ["7"], '[[native.bindings.callbacks]]\nname = "Seen"\nthread = "caller"\nsig-type = "seen_fn"\n'
             'calls = [{ symbol = "say", fn = "seen", ctx = "data" }]\n',
             "#include <stdint.h>\n#include <stdio.h>\ntypedef void *pointer;\n"
             "typedef void (*seen_fn)(pointer data, int32_t byte);\n"
@@ -379,13 +379,13 @@ class CallbacksInRecords(Interop):
     BOTH = (
         'symbols = ["object_send"]\n[[native.bindings.records]]\nname = "Names"\nc-type = "struct names"\n'
         "view = true\nalloc = false\n"
-        '[[native.bindings.callbacks]]\nname = "Added"\nc-result = "void"\nparams = [\n'
+        '[[native.bindings.callbacks]]\nname = "Added"\nthread = "caller"\nc-result = "void"\nparams = [\n'
         '    { name = "data", c-type = "void *", role = "context" }, { name = "id", c-type = "unsigned int" },\n'
         '    { name = "names", c-type = "const struct names *", role = "view", view = "NamesView" }]\n'
         '[[native.bindings.callbacks.calls]]\nname = "listenForAdded"\nsymbol = "object_listen"\n'
         'fn = "events.added"\nfn-c-type = "struct object_events"\nctx = "data"\n'
         'values = { version = "OBJECT_VERSION", size = 8, removed = "null", count = "null" }\n'
-        '[[native.bindings.callbacks]]\nname = "Removed"\nc-result = "void"\nparams = [\n'
+        '[[native.bindings.callbacks]]\nname = "Removed"\nthread = "caller"\nc-result = "void"\nparams = [\n'
         '    { name = "data", c-type = "void *", role = "context" }, { name = "id", c-type = "uint32_t" }]\n'
         '[[native.bindings.callbacks.calls]]\nsymbol = "object_watch"\nctx = "data"\nfn = "events.removed"\n'
         'values = { added = "null", count = "null" }\n')
@@ -432,7 +432,7 @@ class CallbacksInRecords(Interop):
     def test_a_function_that_c_would_not_accept_is_refused(self):
         """Two types that btrc has one name for, such as `char` and `signed char`, are two types in C."""
         manifest = (
-            '[[native.bindings.callbacks]]\nname = "Tiny"\nc-result = "void"\nparams = [\n'
+            '[[native.bindings.callbacks]]\nname = "Tiny"\nthread = "caller"\nc-result = "void"\nparams = [\n'
             '    { name = "data", c-type = "void *", role = "context" }, { name = "at", c-type = "signed char" }]\n'
             '[[native.bindings.callbacks.calls]]\nsymbol = "other_watch"\nctx = "data"\nfn = "events.tiny"\n'
             'values = { many = "null", both = "null" }\n')
@@ -450,7 +450,7 @@ class CallbacksInRecords(Interop):
             self.skipTest("no PipeWire headers in the Nix store")
         self.prints(
             ["7 3 true"], f'include-dirs = ["{pipewire}/pipewire-0.3", "{pipewire}/spa-0.2"]\n'
-            '[[native.bindings.callbacks]]\nname = "Global"\nc-result = "void"\nparams = [\n'
+            '[[native.bindings.callbacks]]\nname = "Global"\nthread = "caller"\nc-result = "void"\nparams = [\n'
             '    { name = "data", c-type = "void *", role = "context" }, { name = "id", c-type = "uint32_t" },\n'
             '    { name = "permissions", c-type = "uint32_t" },\n'
             '    { name = "type", c-type = "const char *", role = "view", view = "ForeignReadView" },\n'
@@ -541,7 +541,7 @@ class Lengths(Interop):
     def test_length_from_a_parameter_of_a_callback(self):
         self.prints(
             ["8 7 0", "0 0 0"],
-            '[[native.bindings.callbacks]]\nname = "Send"\nparams = [\n'
+            '[[native.bindings.callbacks]]\nname = "Send"\nthread = "caller"\nparams = [\n'
             '    { name = "context", c-type = "void *", role = "context" },\n    { name = "data", role = "view", '
             'view = "ForeignReadView", c-type = "const void *", length = "size" },\n'
             '    { name = "size", c-type = "uint64_t", type = "u64" },\n]\n'
@@ -1023,7 +1023,7 @@ class OnWindows(Interop):
         self.addCleanup(subprocess.run, ["wineserver", "-k"], env=self.wine, timeout=60, check=False)
         with mock.patch.dict(os.environ, {"BTRC_CC": str(compiler)}):
             result = self.package('symbols = ["one"]\n', ONE, (
-                IN_ORDER[:-2] + "\tfor (i64 i = one(); i < Runtime.args().length; i++) {\n"
+                "import Library.Core.Memory.Runtime;\n\n" + IN_ORDER[:-2] + "\tfor (i64 i = one(); i < Runtime.args().length; i++) {\n"
                 "\t\tstring text = Runtime.arg(i);\n\t\tConsole.print(f\"{text.length} {text}\");\n\t}\n}\n"),
                 target="windows")
         self.assertEqual([], result.diagnostics)

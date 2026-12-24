@@ -138,12 +138,12 @@ public abstract class NistCurve {
 	}
 
 	/// Signs `message`, hashed with `hashAlgorithm`, returning `r || s`.
-	public MemoryRange<u8> sign(MemoryRange<u8> privateKey, const MemoryRange<u8> message) {
+	public MemoryRange<u8> sign(const MemoryRange<u8> privateKey, const MemoryRange<u8> message) {
 		return self.signHash(privateKey, hashWith(self.hashAlgorithm, message));
 	}
 
 	/// Whether `signature` is valid for a hash of `hashAlgorithm`; false for a hash of another length.
-	public bool verifyHash(MemoryRange<u8> publicKey, const MemoryRange<u8> hash, const MemoryRange<u8> signature) {
+	public bool verifyHash(const MemoryRange<u8> publicKey, const MemoryRange<u8> hash, const MemoryRange<u8> signature) {
 		return hash.length == self.bytes && self.verifyDigest(publicKey, hash, signature);
 	}
 
@@ -194,7 +194,7 @@ class NistCurveOf<N : Number> extends NistCurve {
 		return valid;
 	}
 
-	private MemoryRange<u64> privateScalar(MemoryRange<u8> privateKey) {
+	private MemoryRange<u64> privateScalar(const MemoryRange<u8> privateKey) {
 		if (privateKey.length != self.bytes) {
 			throw InvalidKeyError(f"a {self.title} private key must be {self.bytes} bytes");
 		}

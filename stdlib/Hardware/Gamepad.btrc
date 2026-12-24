@@ -1,7 +1,6 @@
-//! Gamepad state, axial/radial deadzone filtering, rumble envelopes, `IGamepadProvider`, and `GamepadManager`.
+//! Gamepad: the buttons and axes of a game controller, the deadzones of its sticks, its rumble, and `IGamepadProvider`, which finds controllers.
 
 import Library.Core.Collections.Handle;
-import Library.Core.Collections.HandleTable;
 import Library.Hardware.GamepadTables;
 
 /// Deadzone filtering geometry for dual-axis analog thumbsticks.
@@ -124,12 +123,13 @@ public struct RumbleCommand {
 
 /// Which physical button a Linux driver means by the codes of the four face buttons.
 public enum EvdevFaceOrder : u8 {
-/// By position, as the kernel documents them: `BTN_NORTH` (0x133) is the top button and `BTN_WEST` (0x134) the left one.
-Position = 0,
-/// By the letters on an Xbox pad: the same two codes as `BTN_X`, the left button, and `BTN_Y`, the top one.
-XboxLetters = 1,
-/// By position with the first two codes swapped: 8BitDo's D-input mode lists its right button before its bottom one.
-RightBeforeBottom = 2 }
+	/// By position, as the kernel documents them: `BTN_NORTH` (0x133) is the top button and `BTN_WEST` (0x134) the left one.
+	Position = 0,
+	/// By the letters on an Xbox pad: the same two codes as `BTN_X`, the left button, and `BTN_Y`, the top one.
+	XboxLetters = 1,
+	/// By position with the first two codes swapped: 8BitDo's D-input mode lists its right button before its bottom one.
+	RightBeforeBottom = 2,
+}
 
 /// Order in which the Linux driver of a pad sends its face buttons. `xpad`, `hid-steam` and Microsoft's own pads follow the
 /// Xbox letters, and an 8BitDo pad does while it plays an Xbox pad, which `isXInputMode` says.
@@ -263,25 +263,23 @@ public struct GamepadState {
 
 /// A game controller that a provider found. Its state goes on changing while it is connected.
 public class GamepadDevice {
-	Handle<GamepadDevice> handle;
+	Handle<GamepadDevice> handle = Handle();
 	public const string name;
 	public const u16 vendorId;
 	public const u16 productId;
 	public const GamepadBackend backend;
 	bool connectedFlag = true;
-	GamepadState liveState;
+	GamepadState liveState = GamepadState();
 	RumbleCommand? rumbleCmd = null;
 
 	public GamepadDevice(string name, u16 vendorId, u16 productId, GamepadBackend backend) {
-		self.handle = Handle<GamepadDevice>();
 		self.name = name;
 		self.vendorId = vendorId;
 		self.productId = productId;
 		self.backend = backend;
-		self.liveState = GamepadState();
 	}
 
-	/// What the provider and `GamepadManager` know it by. After it is disconnected this finds nothing.
+	/// What the provider knows it by. After it is disconnected this finds nothing.
 	@inline @realtime public Handle<GamepadDevice> id { get => self.handle; }
 	@inline @realtime public bool isConnected { get => self.connectedFlag; }
 	@inline @realtime public RumbleCommand? activeRumble { get => self.rumbleCmd; }
@@ -292,7 +290,7 @@ public class GamepadDevice {
 	@inline @realtime public KnownControllerKind? controllerKind { get => identifyController(self.vendorId, self.productId); }
 }
 
-/// Pluggable gamepad enumeration and I/O provider implemented by OS backends or `VirtualGamepadProvider`.
+/// What finds gamepads, reads them and lets them rumble. `VirtualGamepadProvider` has some in memory.
 public interface IGamepadProvider {
 	/// Number of currently connected gamepads.
 	@realtime @range(min = 0) i64 deviceCount { get; }
@@ -310,168 +308,5 @@ public interface IGamepadProvider {
 	void setRumble(Handle<GamepadDevice> id, RumbleCommand command);
 
 	/// The state of device `id`, filtered when `stickDeadzone` is above 0, or `null` for one that isn't connected.
-	GamepadState? state(Handle<GamepadDevice> id, f32 stickDeadzone, DeadzoneMode mode);
-}
-
-const u16 DEFAULT_GAMEPAD_VENDOR_ID = 0x045E;
-const u16 DEFAULT_GAMEPAD_PRODUCT_ID = 0x0B12;
-
-/// The number of a numeric key, or `-1` for a named one.
-i32 codeOf(GamepadBackendKey key) {
-	switch (key) {
-		case GamepadBackendKey.Code(code):
-			return code;
-		default:
-			return -1;
-	}
-}
-
-/// Deterministic in-memory `IGamepadProvider` test double supporting all 6 backends via `GamepadBackendKey`.
-public class VirtualGamepadProvider implements IGamepadProvider {
-	HandleTable<GamepadDevice> devices;
-	/// The handles of `devices`, in the order of connection.
-	Vector<Handle<GamepadDevice>> connected;
-
-	public VirtualGamepadProvider() {
-		self.devices = HandleTable<GamepadDevice>();
-		self.connected = Vector<Handle<GamepadDevice>>();
-	}
-
-	@inline @realtime @range(min = 0) public i64 deviceCount { get => self.devices.length; }
-
-	/// Connects a virtual controller bound to `backend` and returns the handle of it.
-	public Handle<GamepadDevice> connectDevice(string name, u16 vendorId = DEFAULT_GAMEPAD_VENDOR_ID, u16 productId = DEFAULT_GAMEPAD_PRODUCT_ID, GamepadBackend backend = GamepadBackend.Evdev) {
-		if (name.isEmpty) {
-			throw InvalidArgumentError("gamepad name must not be empty");
-		}
-		GamepadDevice device = GamepadDevice(name, vendorId, productId, backend);
-		Handle<GamepadDevice> id = self.devices.insert(device);
-		device.handle = id;
-		self.connected.push(id);
-		return id;
-	}
-
-	public bool disconnect(Handle<GamepadDevice> id) {
-		GamepadDevice? dev = self.devices.remove(id);
-		if (dev == null) {
-			return false;
-		}
-		dev.connectedFlag = false;
-		self.connected.removeAt(self.connected.indexOf(id));
-		return true;
-	}
-
-	public GamepadDevice? device(Handle<GamepadDevice> id) {
-		return self.devices[id];
-	}
-
-	public Vector<Handle<GamepadDevice>> connectedIds() {
-		return self.connected.clone();
-	}
-
-	private GamepadDevice requireDevice(Handle<GamepadDevice> id) {
-		GamepadDevice? dev = self.devices[id];
-		if (dev == null) {
-			throw StateError(f"gamepad {id} is not connected");
-		}
-		return dev;
-	}
-
-	/// Injects a canonical button state change on virtual device `id`.
-	public void injectButton(Handle<GamepadDevice> id, GamepadButton button, bool pressed, i64 timestampNanos = 0) {
-		GamepadDevice dev = self.requireDevice(id);
-		dev.liveState.setButton(button, pressed);
-		dev.liveState.timestampNanos = timestampNanos;
-	}
-
-	/// Injects a canonical axis reading on virtual device `id`.
-	public void injectAxis(Handle<GamepadDevice> id, GamepadAxis axis, f32 value, i64 timestampNanos = 0) {
-		GamepadDevice dev = self.requireDevice(id);
-		dev.liveState[axis] = value;
-		dev.liveState.timestampNanos = timestampNanos;
-	}
-
-	/// Translates a uniform backend-native button `key` (`Code` or `Name`) through `GamepadTables` and applies it to `id`.
-	public bool injectBackendButton(Handle<GamepadDevice> id, GamepadBackendKey key, bool pressed, i64 timestampNanos = 0) {
-		GamepadDevice dev = self.requireDevice(id);
-		GamepadButton? mapped = gamepadButtonFromBackendKey(dev.backend, key);
-		if (dev.backend == GamepadBackend.Evdev) {
-			mapped = evdevButton(codeOf(key), evdevFaceOrder(dev.vendorId));
-		}
-		if (mapped == null) {
-			return false;
-		}
-		dev.liveState.setButton(mapped, pressed);
-		dev.liveState.timestampNanos = timestampNanos;
-		return true;
-	}
-
-	/// Translates a uniform backend-native axis `key` (`Code` or `Name`) through `GamepadTables` and applies it to `id`. The
-	/// value is what `GamepadState` holds, not a raw reading: `EvdevGamepad` turns the raw values of a Linux pad into these.
-	public bool injectBackendAxis(Handle<GamepadDevice> id, GamepadBackendKey key, f32 value, i64 timestampNanos = 0) {
-		GamepadDevice dev = self.requireDevice(id);
-		i32 code = codeOf(key);
-		if (dev.backend == GamepadBackend.Evdev && (code == EVDEV_HAT_X || code == EVDEV_HAT_Y)) {
-			dev.liveState.setHat(code, value);
-			dev.liveState.timestampNanos = timestampNanos;
-			return true;
-		}
-		GamepadAxis? mapped = gamepadAxisFromBackendKey(dev.backend, key);
-		if (mapped == null) {
-			return false;
-		}
-		dev.liveState[mapped] = value;
-		dev.liveState.timestampNanos = timestampNanos;
-		return true;
-	}
-
-	public void setRumble(Handle<GamepadDevice> id, RumbleCommand command) {
-		GamepadDevice dev = self.requireDevice(id);
-		dev.rumbleCmd = command;
-	}
-
-	public GamepadState? state(Handle<GamepadDevice> id, f32 stickDeadzone, DeadzoneMode mode) {
-		GamepadDevice? dev = self.devices[id];
-		if (dev == null) {
-			return null;
-		}
-		return stickDeadzone > f32(0.0) ? dev.liveState.withDeadzone(stickDeadzone, mode) : dev.liveState;
-	}
-}
-
-/// Cross-platform gamepad registry delegating enumeration, rumble, and polling to an `IGamepadProvider`.
-public class GamepadManager {
-	IGamepadProvider provider;
-
-	public GamepadManager(IGamepadProvider provider) {
-		self.provider = provider;
-	}
-
-	/// Number of currently connected gamepads.
-	@inline @realtime @range(min = 0) public i64 deviceCount { get => self.provider.deviceCount; }
-
-	/// Disconnects and removes device `id`, returning whether it existed.
-	public bool disconnect(Handle<GamepadDevice> id) {
-		return self.provider.disconnect(id);
-	}
-
-	/// Looks up a connected device by `id`, or `null`.
-	public GamepadDevice? device(Handle<GamepadDevice> id) {
-		return self.provider.device(id);
-	}
-
-	/// Snapshot of all currently connected device IDs.
-	public Vector<Handle<GamepadDevice>> connectedIds() {
-		return self.provider.connectedIds();
-	}
-
-	/// Schedules a rumble envelope on device `id`.
-	public void setRumble(Handle<GamepadDevice> id, RumbleCommand command) {
-		self.provider.setRumble(id, command);
-	}
-
-	/// The state of device `id`, filtered when `stickDeadzone` is above 0, or `null` for one that isn't connected.
-	public GamepadState? state(Handle<GamepadDevice> id, f32 stickDeadzone = 0.0, DeadzoneMode mode = DeadzoneMode.Radial) {
-		return self.provider.state(id, stickDeadzone, mode);
-	}
+	GamepadState? state(Handle<GamepadDevice> id, f32 stickDeadzone = 0.0, DeadzoneMode mode = DeadzoneMode.Radial);
 }

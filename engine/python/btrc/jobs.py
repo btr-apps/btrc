@@ -283,23 +283,28 @@ class Declarations:
                 # A type's declaration without its members has its tokens numbered as if the members
                 # weren't there, so its tree stays the same when a member's body changes.
                 own = sorted(numbers(whole, set())) if members else None
-                type, constructor = self.add(None, renumber(whole, own.index) if members else whole, base, own), False
+                type, has = self.add(None, renumber(whole, own.index) if members else whole, base, own), []
                 type.update({"end": end[0]} if end else {})
+                plain, declared = loaded.default_constructor, type["declares"]
                 for each, stub in members:  # where a member was, the type's tree names the declaration that it became
                     first = each[3]
                     last = {"end": base + max(numbers(each, set()), default=first) + 1} if end else {}
                     added = self.add(type, renumber(each, lambda token: token - first), base + first, None)
                     added.update(last)
                     stub += [added["label"], added["n"]]
-                    constructor = constructor or added["declares"].get("constructor")
-                default, declared = loaded.default_constructor, type["declares"]
-                if declared.get("kind") == "TypeName" and declared["constructed"] and not constructor:
-                    name, token = declared["name"], declared["token"]  # a type with no constructor gets the default one
-                    tree, acc = (layout.synthesize_memberwise_ctor(loaded, whole, declared)
+                    has.append(added["declares"])
+                first = base + (own[declared["token"]] if own else declared.get("token") or 0)
+                if declared.get("kind") == "TypeName" and declared["constructed"] and not any(
+                        each.get("constructor") for each in has):
+                    tree, acc = (layout.synthesize_memberwise_ctor(loaded, whole, declared)  # it gets the default one
                                  if declared["reference_counted"] is None
-                                 else ([*default[:4], [child or [LEAF, 0, name] for child in default[4]]], "public"))
-                    added = self.add(type, tree, base + (own[token] if own else token), None, acc)
+                                 else ([*plain[:4], [n or [LEAF, 0, declared["name"]] for n in plain[4]]], "public"))
+                    added = self.add(type, tree, first, None, acc)
                     added["declares"]["memberwise"] = declared["reference_counted"] is None
+                    added.update({"implicit": True, "end": added["first"]} if end else {})
+                for each in layout.derived_members(loaded, declared, [each["name"] for each in has]):
+                    added = self.add(type, *lowering.expand_item(loaded, each, None), first, None)
+                    added["declares"]["derived"] = True
                     added.update({"implicit": True, "end": added["first"]} if end else {})
         for each in self.declarations:  # each tree as one string, now that it is whole
             each["tree"] = written(each["tree"])
@@ -361,7 +366,7 @@ class Declarations:
             interface["constraints"] = kept
         layout.finish_member(interface, outer, self.counts, self.again, first, table, loaded)
         interface["fields"], interface["generics"] = fields, generics
-        contracts = {token: self.tokens.bracketed(at(token)) for token in interface.pop("contracts", ())}
+        contracts = {str(token): self.tokens.bracketed(at(token)) for token in interface.pop("contracts", ())}
         self.counts[label] = self.counts.get(label, 0) + 1
         self.declarations.append({"label": label, "n": self.counts[label] - 1, "tree": tree, "declares": interface,
                                   "mentions": {kind: sorted(found) for kind, found in names.items()},
@@ -434,6 +439,8 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
     enclosing = target.symbol(job["module"], own["name"], own["types"], own["n"])
     writer = code_generator.Writer(target, checker.types, enclosing, emit_lines=bool(job.get("lines")),
                                    profile_tpl=job.get("profile_tpl", ""), own=own)
+    if own.get("derived") and own["name"].rpartition(".")[2] not in checker.types[checker.table.owner].functions:
+        return encode({**NOTHING, "diagnostics": [], **checker.table.asked()})  # its type can't have it
     try:
         checked = checker.declaration(tree)
         const_static = rules.check(checker, checked)

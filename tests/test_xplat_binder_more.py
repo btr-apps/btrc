@@ -201,7 +201,7 @@ class XplatBinderRound1Tests(unittest.TestCase):
                 # A6: callback view non-pointer and const on writable view
                 ('[[native.bindings]]\nmodule = "SecApp.Raw"\nconventions = "gconv"\nconventions-file = "good.btrd"\n'
                  'header = ["sec.h"]\nsymbols = []\n'
-                 '[[native.bindings.callbacks]]\nname = "BadViewCb"\n'
+                 '[[native.bindings.callbacks]]\nname = "BadViewCb"\nthread = "caller"\n'
                  'params = [{ name = "c", role = "context", c-type = "void *" }, '
                  '{ name = "v", role = "view", view = "ForeignWriteView", c-type = "const void *" }]\n',
                  "invalid view"),
@@ -237,7 +237,7 @@ class XplatBinderRound1Tests(unittest.TestCase):
                  'params = []\n', "contextless"),
                 ('[[native.bindings]]\nmodule = "SecApp.Raw"\nconventions = "gconv"\nconventions-file = "good.btrd"\n'
                  'header = ["sec.h"]\nsymbols = []\n'
-                 '[[native.bindings.callbacks]]\nname = "BadCtxCall"\ncontextless = true\nparams = []\n'
+                 '[[native.bindings.callbacks]]\nname = "BadCtxCall"\nthread = "caller"\ncontextless = true\nparams = []\n'
                  'calls = [{ symbol = "reg_cb", fn = "fn", ctx = "ctx", fn-c-type = "sec_cb_t" }]\n',
                  "cannot specify 'ctx'"),
                 # Audit #33: out_view const slot (`void * const *`) and const inner on writable view rejected
@@ -272,7 +272,7 @@ class XplatBinderRound1Tests(unittest.TestCase):
                  "writable length/count"),
                 ('[[native.bindings]]\nmodule = "SecApp.Raw"\nconventions = "gconv"\nconventions-file = "good.btrd"\n'
                  'header = ["sec.h"]\nsymbols = []\n'
-                 '[[native.bindings.callbacks]]\nname = "SecCb"\n'
+                 '[[native.bindings.callbacks]]\nname = "SecCb"\nthread = "caller"\n'
                  'params = [{ name = "c", role = "context", c-type = "void *" }]\n'
                  '[[native.bindings.records]]\nname = "BadCtxExp"\nc-type = "rec_t"\n'
                  'fields = [{ name = "cb", kind = "callback", callback = "SecCb", fn-c-type = "sec_cb_t", '
@@ -570,7 +570,7 @@ class XplatBinderRound1Tests(unittest.TestCase):
             '[[native.bindings]]\nmodule = "UiApp.Raw"\nconventions = "uconv"\nconventions-file = "u.btrd"\n'
             'header = ["u.h"]\nsymbols = ["dispatch_wnd", "get_dlg", "get_win", "gtk_win_id", "get_view_mem"]\n\n'
             '[native.bindings.overrides.get_view_mem]\nresult = "view:ForeignWriteView"\n\n'
-            '[[native.bindings.callbacks]]\nname = "WndProcCb"\ncontextless = true\n'
+            '[[native.bindings.callbacks]]\nname = "WndProcCb"\nthread = "caller"\ncontextless = true\n'
             'c-result = "int64_t"\nresult = "i64"\nclosed-value = "-77"\n'
             'params = [\n'
             '    { name = "hwnd", role = "view", view = "ForeignReadView", c-type = "void *" },\n'
@@ -580,7 +580,7 @@ class XplatBinderRound1Tests(unittest.TestCase):
             '[[native.bindings.records]]\nname = "WndClass"\nc-type = "wnd_class_t"\n'
             'fields = [{ name = "lpfnWndProc", btrc = "setProc", kind = "callback", '
             'callback = "WndProcCb", fn-c-type = "wnd_proc_t" }]\n\n'
-            '[[native.bindings.callbacks]]\nname = "GtkDoneCb"\nc-result = "int32_t"\nresult = "i32"\n'
+            '[[native.bindings.callbacks]]\nname = "GtkDoneCb"\nthread = "caller"\nc-result = "int32_t"\nresult = "i32"\n'
             'params = [\n'
             '    { name = "win", role = "handle", handle = "GtkObj", c-type = "GtkWindow *" },\n'
             '    { name = "ctx", role = "context", c-type = "void *" },\n'

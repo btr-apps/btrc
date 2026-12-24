@@ -66,7 +66,7 @@ def _run_gpu_prog(code: str, extra_deps: tuple[str, ...] = ()) -> list[str]:
 
 class TestStdlibGpu(unittest.TestCase):
     def test_formats_and_pipeline_state(self):
-        lines = _run_gpu_prog("""import Library.Core.Bytes.Ascii;
+        lines = _run_gpu_prog("""import Library.Core.Bytes.ASCII;
 import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.GPU.PipelineState;
@@ -164,26 +164,27 @@ void main() {
                     td.cleanup()
 
     def test_container_headers_binary_codecs_and_errors(self):
-        lines = _run_gpu_prog("""import Library.GPU.ContainerHeaders;
+        lines = _run_gpu_prog("""import Library.Core.Bytes.Bytes;
+import Library.GPU.ContainerHeaders;
 
 void main() {
 	SpirvHeader spv = SpirvHeader(0x07230203, 0x00010500, 0x00000000, 64, 0);
 	MemoryRange<u8> spvRaw = spv.encode();
 	SpirvHeader spvDec = SpirvHeader.decode(spvRaw);
-	bool spvOk = SpirvHeader.byteSize() == 20 && spvRaw.length == 20
+	bool spvOk = Bytes.sizeOf<SpirvHeader>() == 20 && spvRaw.length == 20
 		&& spvDec.magic == 0x07230203 && spvDec.version == 0x00010500 && spvDec.bound == 64;
 
-	DxbcHeader dx = DxbcHeader(0x44584243, 0x11223344, 0x55667788, 0x99AABBCC, 0xDDEEFF00, 1, 512, 4);
+	DxbcHeader dx = DxbcHeader(0x43425844, [0x11223344, 0x55667788, 0x99AABBCC, 0xDDEEFF00], 1, 512, 4);
 	MemoryRange<u8> dxRaw = dx.encode();
 	DxbcHeader dxDec = DxbcHeader.decode(dxRaw);
-	bool dxOk = DxbcHeader.byteSize() == 32 && dxRaw.length == 32
+	bool dxOk = Bytes.sizeOf<DxbcHeader>() == 32 && dxRaw.length == 32
 		&& dxRaw[0] == 0x44 && dxRaw[1] == 0x58 && dxRaw[2] == 0x42 && dxRaw[3] == 0x43
-		&& dxDec.version == 1 && dxDec.totalSize == 512 && dxDec.partCount == 4 && dxDec.checksum1 == 0x55667788;
+		&& dxDec.version == 1 && dxDec.totalSize == 512 && dxDec.partCount == 4 && dxDec.checksum[1] == 0x55667788;
 
-	GpuShaderBundleHeader bun = GpuShaderBundleHeader(0x42544753, 1, 5, 0x0003, 4096, 0x123456789ABCDEF0);
+	GpuShaderBundleHeader bun = GpuShaderBundleHeader(0x53475442, 1, 5, 0x0003, 4096, 0x123456789ABCDEF0);
 	MemoryRange<u8> bunRaw = bun.encode();
 	GpuShaderBundleHeader bunDec = GpuShaderBundleHeader.decode(bunRaw);
-	bool bunOk = GpuShaderBundleHeader.byteSize() == 24 && bunRaw.length == 24
+	bool bunOk = Bytes.sizeOf<GpuShaderBundleHeader>() == 24 && bunRaw.length == 24
 		&& bunDec.version == 1 && bunDec.targetCount == 5 && bunDec.payloadBytes == 4096
 		&& bunDec.checksum == 0x123456789ABCDEF0;
 
@@ -207,7 +208,7 @@ void main() {
         self.assertEqual(lines, ["true", "true"])
 
     def test_command_encoder_state_machine_and_software_device(self):
-        lines = _run_gpu_prog("""import Library.Core.Bytes.Ascii;
+        lines = _run_gpu_prog("""import Library.Core.Bytes.ASCII;
 import Library.Core.Math;
 import Library.GPU.Backend;
 import Library.GPU.Commands;
@@ -386,7 +387,7 @@ void main() {
 						&& dev.queue.fence.waitFor(3)
 						&& !rp.isClosed && !cp.isClosed
 						&& built.drawCount == 2 && built.dispatchCount == 1 && built.copyCount == 2 && built.barrierCount == 4
-						&& dev.executedDraws == 2 && dev.executedDispatches == 1
+						&& dev.executed.draws == 2 && dev.executed.dispatches == 1
 						&& back[0] == 255 && back[1] == 128 && back[2] == 0 && back[3] == 255
 						&& dev.textureState(tex.id) == GpuResourceState.CopyDst
 						&& dev.bufferState(padBuf.id) == GpuResourceState.CopySrc
@@ -600,7 +601,9 @@ void main() {
         self.assertEqual(lines, ["true", "true", "true"])
 
     def test_tile_pyramid_and_frame_stream(self):
-        lines = _run_gpu_prog("""import Library.Core.Bytes.Ascii;
+        lines = _run_gpu_prog("""import Library.Core.Concurrency.JobQueue;
+import Library.Core.Memory.Runtime;
+import Library.Core.Bytes.ASCII;
 import Library.GPU.FrameStream;
 import Library.GPU.TilePyramid;
 import Library.Core.Time.Clock;
@@ -912,7 +915,7 @@ void main() {{
 	f32x4 avg = downsampleBox2x2(f32x4(1.0), f32x4(3.0), f32x4(5.0), f32x4(7.0));
 
 	Console.print(sh.magic == 0x07230203 && sh.version == 0x00010500 && sh.bound > 0);
-	Console.print(dh.magic == 0x44584243 && dh.version == 1 && dh.partCount == 5 && dh.totalSize > 32);
+	Console.print(dh.magic == 0x43425844 && dh.version == 1 && dh.partCount == 5 && dh.totalSize > 32);
 	Console.print(toneHi > 0.90 && toneHi <= 1.0 && toneVec.w == 1.0 && avg.x == 4.0);
 }}
 """)

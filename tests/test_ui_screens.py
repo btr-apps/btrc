@@ -11,6 +11,7 @@ import unittest
 import test_stdlib_ui
 
 HEAD = """import Library.Core.Reactive.State;
+import Library.Image.Image;
 import Library.Geometry.{PanZoom, Point, Rect};
 import Library.UI.Input.Drag;
 import Library.UI.Inspection;
@@ -179,7 +180,7 @@ void shapes(string name, Canvas? canvas) {
 }
 
 void showPicture(UiSession session, View view) {
-	RgbaFrame? picture = session.tree.imageOf(view.handle);
+	Image? picture = session.tree.imageOf(view.handle);
 	Console.print(picture != null ? f"picture {picture.width}" : "no picture");
 }
 
@@ -200,8 +201,8 @@ void main() {
 	UiSession session = UiSession.headless(400, 200, 120.0);
 	try {
 		State<bool> second = State(false);
-		RgbaFrame one = RgbaFrame.allocate(16, 12);
-		RgbaFrame two = RgbaFrame.allocate(8, 8);
+		Image one = Image.allocate(16, 12);
+		Image two = Image.allocate(8, 8);
 		State<f64> line = State(0.5);
 		View photo = UI.image(second.value ? two : one);
 		View over = comparison(line, Rect(0.25, 0.5, 0.5, 0.25));
@@ -316,6 +317,7 @@ ITEMS = HEAD + """
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.{Selection, StateList};
+import Library.Image.Color;
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.Tree.ViewTree;
 
@@ -356,7 +358,7 @@ void main() {
 			Handle<View> cell = tree.parentOf(hit);
 			Rect? place = host.layout.frame.rectOf(tree, cell);
 			if (place != null) {
-				first = f"{tree.textOf(hit)} at {place.x} {place.y} {place.width} {place.height}, selected {(tree.backgroundOf(cell) || 0) != 0}";
+				first = f"{tree.textOf(hit)} at {place.x} {place.y} {place.width} {place.height}, selected {(tree.backgroundOf(cell) || Color.transparent) != Color.transparent}";
 			}
 			Console.print(f"{what}: {first}, {cells} cells, {tree.nodeCount} nodes");
 		};
@@ -382,6 +384,55 @@ void main() {
 		say("undone", 5.0);
 		tile.value = 200.0;
 		say("larger", 5.0);
+	} finally {
+		session.close();
+	}
+}
+"""
+
+PALETTE = HEAD + """
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.UI.ControlCatalog;
+
+/// The labels that can be seen in the window, from the top down.
+string shown(UiSession session) {
+	session.sync();
+	string text = "";
+	for node in session.inspectTree() {
+		text = node.kind == ControlKind.Label && !node.text.isEmpty ? f"{text} [{node.text}]" : text;
+	}
+	return text;
+}
+
+void main() {
+	UiSession session = UiSession.headless(800, 600, 120.0);
+	try {
+		Commands commands = session.commands;
+		State<bool> isOpen = State(false);
+		commands.register(Command("song.export", "Export Song", "Writes a WAV file", "Cmd+E"), (_arguments) => {
+			Console.print("exported");
+			return JSONValue.Null;
+		});
+		commands.action("song.play", "Play", () => { Console.print("played"); });
+		UI.window("Song", 800, 600).body(UI.layers([UI.label("Song"), UI.commandPalette(commands, isOpen)])).mount(session.host);
+		Console.print(f"closed:{shown(session)}");
+		isOpen.value = true;
+		Console.print(f"open:{shown(session)}");
+		Handle<View> field = session.host.focusedHandle;
+		Console.print(f"has the focus: {session.tree.kindOf(field) == ControlKind.SearchField}");
+		session.host.dispatchSetText(field, "WAV");
+		Console.print(f"typed:{shown(session)}");
+		for node in session.inspectTree() {
+			if (node.text == "Export Song") {
+				session.dispatchEvent(UiSyntheticEvent.Click(node.handle));
+			}
+		}
+		Console.print(f"after a click:{shown(session)}");
+		commands.action("song.stop", "Stop", () => {});
+		isOpen.value = true;
+		Console.print(f"open again:{shown(session)}");
 	} finally {
 		session.close();
 	}
@@ -548,6 +599,17 @@ class Screens(test_stdlib_ui.UiProgram):
             "removed: photo 1, 1 stars, number 0 at 0 0 100 100, selected false, 32 cells, 66 nodes",
             "undone: photo 0, 9 stars, number 0 at 0 0 100 100, selected true, 32 cells, 66 nodes",
             "larger: photo 0, 9 stars, number 0 at 0 0 200 200, selected true, 32 cells, 66 nodes",
+        ])
+
+    def test_a_command_is_found_by_a_part_of_its_name(self):
+        self.assertEqual(self._run_ui_prog(PALETTE), [
+            "closed: [Song]",
+            "open: [Song] [Export Song] [Writes a WAV file] [Cmd+E] [Play]",
+            "has the focus: true",
+            "typed: [Song] [Export Song] [Writes a WAV file] [Cmd+E]",
+            "exported",
+            "after a click: [Song]",
+            "open again: [Song] [Play] [Export Song] [Writes a WAV file] [Cmd+E] [Stop]",
         ])
 
 

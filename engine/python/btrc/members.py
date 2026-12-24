@@ -139,66 +139,6 @@ class Members(Inference):
             if owner and not self.types[owner].functions:
                 raise CheckError(name, "E0101", f"'{self.language.spell(owner)}' has no member '{name.text}'")
 
-    def arguments(self, core: Core, index: int, function: dict | None, value: list, deferred: list) -> None:
-        """Checks call arguments, reordering named arguments by parameter label and inserting
-        @synthesized(defaultArgument) nodes for omitted parameters with default values."""
-        expected = function["parameters"] if function else []
-        if function is None:
-            if value:
-                raise CheckError(value[0].word, "E0103", f"'{self.types[self.table.owner].word}' extends no "
-                                                         f"type, so nothing takes these")
-            return
-        labels, defaults, lazy = function.get("labels", []), set(function.get("defaults", [])), function.get("lazy", ())
-        named = any(each.feature.named_argument for each in value)
-        if not defaults and not named and len(value) != len(expected):
-            raise CheckError(core.word, "E0103", f"'{function['name']}' takes {len(expected)} argument"
-                                                 f"{'s' * (len(expected) != 1)}, not {len(value)}")
-        ordered, seen_named, pos = [None] * len(expected), False, 0
-        for each in value:
-            if each.feature.named_argument:
-                seen_named, (label_word, expr) = True, each.values
-                if label_word.text not in labels:
-                    raise CheckError(label_word, "E0103", f"'{function['name']}' has no parameter '{label_word.text}'")
-                slot = labels.index(label_word.text)
-                if ordered[slot] is not None:
-                    raise CheckError(label_word, "E0103", f"argument for '{label_word.text}' is already given")
-                ordered[slot], expr.raw = expr, (each.raw[0][4][1], each.raw[1])
-            elif seen_named:
-                raise CheckError(each.word, "E0103", "positional argument can't follow a named argument")
-            elif pos >= len(expected):
-                raise CheckError(core.word, "E0103", f"'{function['name']}' takes at most {len(expected)} "
-                                                     f"argument{'s' * (len(expected) != 1)}, not {len(value)}")
-            else:
-                ordered[pos], pos = each, pos + 1
-        for slot, (wanted, each) in enumerate(zip(expected, ordered)):
-            if each is not None:
-                ordered[slot] = self.closures.lazy(self, core, wanted, each) if slot in lazy else each
-                self.expect(core, wanted, ordered[slot], deferred)
-        for slot, wanted in enumerate(expected):
-            if ordered[slot] is not None:
-                continue
-            if slot not in defaults:
-                least = len(expected) - len(defaults)
-                msg = (f"'{function['name']}' takes at least {least} argument{'s' * (least != 1)}, not {len(value)}"
-                       if not named and defaults else f"'{function['name']}' needs an argument for '{labels[slot]}'")
-                raise CheckError(core.word, "E0103", msg)
-            if (placed := function.get("placed", {}).get(str(slot))) is not None:  # it stands at the call: see @place
-                ordered[slot] = self.node([NODE, placed, *[core.word.token] * 2, []], core.word.expansion)
-                self.expect(core, wanted, ordered[slot], deferred)
-                continue
-            arg = Core(self.language.default_argument,
-                       [function, Word(str(slot), core.word.token, core.word.expansion)], core.word)
-            arg.generics = {**arg.feature.generics, **function.get("generics", {})}
-            known, resolved = core.resolve(wanted)
-            if known:
-                arg.type, arg.types[arg.feature.result] = resolved, resolved
-            else:
-                arg.pending = resolved
-                deferred.append((wanted, arg))
-            ordered[slot] = arg
-        if core.feature.body is None:
-            core.values[index] = ordered
-
     def operator_member(self, recv_type: UserType, name: str, arity: int, word: Word) -> tuple | None:
         """Looks up a program-declared instance operator member by name and arity, or None if absent."""
         try:

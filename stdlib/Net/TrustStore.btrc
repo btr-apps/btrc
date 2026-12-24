@@ -1,14 +1,14 @@
 //! TrustStore: pinned root CA verification, custom `ICertificateVerifier`, fail-closed env overrides, and POSIX/Android PEM & `SSL_CERT_DIR` loader.
 
-import Library.Crypto.Asn1;
+import Library.Crypto.ASN1;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.X509;
 import Library.Crypto.X509Chain;
 import Library.Crypto.X509Key;
 import Library.Net.SystemTrust;
-import Library.Net.TlsKeySchedule;
-import Library.Net.TlsWireTable;
+import Library.Net.TLSKeySchedule;
+import Library.Net.TLSWireTable;
 import Library.Net.TrustFiles;
 import Library.Core.Time.Clock;
 
@@ -33,43 +33,43 @@ public class TrustStore implements ICertificateVerifier {
 		return TrustStore();
 	}
 
-	/// Creates a store of the `CERTIFICATE` and `TRUSTED CERTIFICATE` blocks in `pemText`, as `addPem` adds them.
-	public static TrustStore fromPem(string pemText) {
+	/// Creates a store of the `CERTIFICATE` and `TRUSTED CERTIFICATE` blocks in `pemText`, as `addPEM` adds them.
+	public static TrustStore fromPEM(string pemText) {
 		TrustStore store = TrustStore();
-		store.addPem(pemText);
+		store.addPEM(pemText);
 		return store;
 	}
 
 	/// Creates a store of the certificates in the file `path`, either PEM or one in DER. Throws a `PlatformError` if the file can't be read and
 	/// a `FormatError` if no certificate in it can.
-	public static TrustStore fromPemFile(string path) {
+	public static TrustStore fromPEMFile(string path) {
 		TrustStore store = TrustStore();
 		store.load(osReadFile(path, TRUST_MAX_FILE_BYTES), path);
 		return store;
 	}
 
 	/// Creates a `TrustStore` from raw DER-encoded root CA certificates.
-	public static TrustStore fromDerCertificates(Vector<MemoryRange<u8>> ders) {
+	public static TrustStore fromDERCertificates(Vector<MemoryRange<u8>> ders) {
 		TrustStore store = TrustStore();
 		for der in ders {
-			store.addRootDer(der);
+			store.addRootDER(der);
 		}
 		return store;
 	}
 
 	/// Adds the certificates in `raw`, which came from `source`. Those that can't be read go to `skipped`, and if none can, it throws.
 	private void load(const MemoryRange<u8> raw, string source) {
-		Vector<PemBlock> blocks = Vector<PemBlock>();
+		Vector<PEMBlock> blocks = Vector<PEMBlock>();
 		try {
-			blocks = Asn1.decodePem(raw);
+			blocks = ASN1.decodePEM(raw);
 		} catch (FormatError e) {
 			throw FormatError(f"no certificate in {source} can be used: {e.message()}");
 		}
 		if (blocks.isEmpty && raw.length > 0 && raw[0] == ASN1_TAG_SEQUENCE) {
-			blocks.push(PemBlock("CERTIFICATE", raw));
+			blocks.push(PEMBlock("CERTIFICATE", raw));
 		}
 		Vector<string> problems = Vector<string>();
-		Vector<X509Certificate> found = X509Certificate.parsePemBlocks(blocks, true, problems);
+		Vector<X509Certificate> found = X509Certificate.parsePEMBlocks(blocks, true, problems);
 		if (found.isEmpty) {
 			throw FormatError(f"no certificate in {source} can be used{TrustStore.reasons(problems)}");
 		}
@@ -133,7 +133,7 @@ public class TrustStore implements ICertificateVerifier {
 			throw PlatformError("TrustStore.system", path = path, kind = ErrorKind.NotFound, detail = f"explicit {envName} path does not exist");
 		}
 		try {
-			return TrustStore.fromPemFile(path);
+			return TrustStore.fromPEMFile(path);
 		} catch (FormatError e) {
 			throw PlatformError("TrustStore.system", path = path, kind = ErrorKind.Other, detail = f"explicit {envName}: {e.message()}");
 		}
@@ -195,9 +195,9 @@ public class TrustStore implements ICertificateVerifier {
 			}
 		}
 		// The system's own (macOS `SecTrustCopyAnchorCertificates`, Windows `ROOT`), in part the same as those of the file.
-		for der in osSystemAnchorDers() {
+		for der in osSystemAnchorDERs() {
 			try {
-				store.addRootDer(der);
+				store.addRootDER(der);
 			} catch (IError e) {
 				store.skipped.push(f"a root of the system: {e.message()}");
 			}
@@ -213,25 +213,25 @@ public class TrustStore implements ICertificateVerifier {
 			string looked = places.isEmpty ? "" : f"; looked in {string.join(places, ", ")}";
 			throw PlatformError("TrustStore.system", kind = ErrorKind.NotFound, detail = f"the system has no certificates that can be used{looked}{TrustStore.reasons(store.skipped)}");
 		}
-		for der in osDistrustedDers() {
-			store.addDistrustedDer(der);
+		for der in osDistrustedDERs() {
+			store.addDistrustedDER(der);
 		}
 		return store;
 	}
 
-	/// Number of certificates loaded in this store, counting those added by `addDistrustedDer`.
+	/// Number of certificates loaded in this store, counting those added by `addDistrustedDER`.
 	@inline @realtime @range(min = 0) public i64 length { get => self.roots.length; }
 
 	/// Whether no certificates are loaded.
 	@inline @realtime public bool isEmpty { get => self.roots.isEmpty; }
 
-	/// Adds a parsed `X509Certificate` root CA, deduplicating by `rawDer` while merging any `TRUSTED CERTIFICATE` distrust OIDs.
+	/// Adds a parsed `X509Certificate` root CA, deduplicating by `rawDER` while merging any `TRUSTED CERTIFICATE` distrust OIDs.
 	public void addRoot(X509Certificate cert) {
 		for existing in self.roots {
-			if (ConstantTime.equals(existing.rawDer, cert.rawDer)) {
-				for rej in cert.auxRejectOids {
-					if (!existing.auxRejectOids.contains(rej)) {
-						existing.auxRejectOids.push(rej);
+			if (ConstantTime.equals(existing.rawDER, cert.rawDER)) {
+				for rej in cert.auxRejectOIDs {
+					if (!existing.auxRejectOIDs.contains(rej)) {
+						existing.auxRejectOIDs.push(rej);
 					}
 				}
 				return;
@@ -241,15 +241,15 @@ public class TrustStore implements ICertificateVerifier {
 	}
 
 	/// Parses and adds a single DER-encoded root CA trust anchor (allowing legacy self-signed anchor signatures).
-	public void addRootDer(const MemoryRange<u8> der) {
-		self.addRoot(X509Certificate.parseDer(der, true));
+	public void addRootDER(const MemoryRange<u8> der) {
+		self.addRoot(X509Certificate.parseDER(der, true));
 	}
 
 	/// Rejects every chain that uses the certificate `der`, whether as leaf, intermediate or root. One that can't be read goes to `skipped`:
 	/// it can't be read in a peer's chain either, and that rejects the chain.
-	public void addDistrustedDer(const MemoryRange<u8> der) {
+	public void addDistrustedDER(const MemoryRange<u8> der) {
 		try {
-			X509Certificate cert = X509Certificate.parseDer(der, true);
+			X509Certificate cert = X509Certificate.parseDER(der, true);
 			cert.distrust();
 			self.addRoot(cert);
 		} catch (IError e) {
@@ -259,37 +259,32 @@ public class TrustStore implements ICertificateVerifier {
 
 	/// Adds the `CERTIFICATE` and `TRUSTED CERTIFICATE` blocks in `pemText` as trust anchors. One that can't be read is left out and goes to
 	/// `skipped`. Throws a `FormatError` that says why if none can be.
-	public void addPem(string pemText) {
+	public void addPEM(string pemText) {
 		self.load(pemText.toBytes(), "the PEM text");
-	}
-
-	/// Maps an `X509VerifyStatus` to the RFC 8446 TLS alert description to transmit on verification failure.
-	@inline @realtime public static TlsAlertDescription alertForVerifyStatus(X509VerifyStatus status) {
-		return tlsAlertForVerifyStatus(status);
 	}
 
 	/// Whether `der` is a root that signed itself with an algorithm no longer accepted. Some servers send theirs along, and as the end of
 	/// a chain it proves nothing, so it is passed over.
 	private static bool isLegacyRoot(const MemoryRange<u8> der) {
 		try {
-			X509Certificate cert = X509Certificate.parseDer(der, true);
+			X509Certificate cert = X509Certificate.parseDER(der, true);
 			return cert.isSelfIssued && cert.signatureAlgorithm == X509SignatureAlgorithm.UnsupportedLegacy;
 		} catch (IError malformed) {
 			return false;
 		}
 	}
 
-	/// Parses `certChainDer` (`[0]` = leaf) and verifies it against this store for `serverName`, returning the verified leaf certificate.
-	public X509Certificate verifyPeerChain(Vector<MemoryRange<u8>> certChainDer, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
-		if (certChainDer.isEmpty) {
-			throw TlsCertificateError("peer sent empty certificate chain", X509VerifyStatus.EmptyChain);
+	/// Parses `certChainDER` (`[0]` = leaf) and verifies it against this store for `serverName`, returning the verified leaf certificate.
+	public X509Certificate verifyPeerChain(Vector<MemoryRange<u8>> certChainDER, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
+		if (certChainDER.isEmpty) {
+			throw TLSCertificateError("peer sent empty certificate chain", X509VerifyStatus.EmptyChain);
 		}
-		Vector<X509Certificate> chain = Vector<X509Certificate>(certChainDer.length);
-		for (i64 i = 0; i < certChainDer.length; i += 1) {
-			MemoryRange<u8> der = certChainDer[i];
+		Vector<X509Certificate> chain = Vector<X509Certificate>(certChainDER.length);
+		for (i64 i = 0; i < certChainDER.length; i += 1) {
+			MemoryRange<u8> der = certChainDER[i];
 			try {
 				chain.push(parsePeerCertificate(der));
-			} catch (TlsCertificateError e) {
+			} catch (TLSCertificateError e) {
 				if (i == 0 || !TrustStore.isLegacyRoot(der)) {
 					throw e;
 				}
@@ -299,7 +294,7 @@ public class TrustStore implements ICertificateVerifier {
 		X509VerifyResult res = X509Chain.verify(chain, self.roots, certificateHost(serverName), nowSec, requireServerAuth, requireClientAuth);
 		if (!res.isValid) {
 			string left = res.status == X509VerifyStatus.UntrustedRoot && !self.skipped.isEmpty ? f" ({self.skipped.length} certificates of the trust store couldn't be loaded)" : "";
-			throw TlsCertificateError(f"{res.detail}{left}", res.status);
+			throw TLSCertificateError(f"{res.detail}{left}", res.status);
 		}
 		return chain[0];
 	}

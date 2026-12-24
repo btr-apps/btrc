@@ -30,7 +30,7 @@ class Core:
     refers to: a variable, a function, or the Word itself. A member that is checked by itself has
     no values where its type is declared, and `use` says which declaration it is."""
     __slots__ = ("feature", "values", "word", "generics", "types", "packs", "type", "pending", "category", "deferred",
-                 "loose", "converted", "use", "narrowed", "others", "closure", "checked", "raw")
+                 "loose", "converted", "widened", "use", "narrowed", "others", "closure", "checked", "raw")
 
     def __init__(self, feature: Feature, values: list, word: Word):
         self.feature, self.values, self.word = feature, values, word
@@ -45,10 +45,12 @@ class Core:
         # expression of a wider type can still change. None once the overload is chosen.
         self.loose: tuple | None = ()
         self.converted: tuple = ()  # (expression, the @coercion features it goes inside, each with its types)
+        self.widened = False  # whether a type parameter had to be a wider type than its first expression gave it
         self.narrowed: frozenset | None = None
         self.others: list[tuple] = []  # the overloads that fit too, for a context that expects the type of one
         self.closure: dict | None = None
         self.checked = False  # whether its index is proven to be in range, or checked: see bounds.py
+        self.raw: tuple | None = None  # an argument as it is written, for a @lazy parameter
 
     def become(self, other: Core) -> None:
         """Replaces this node in place with a lowered node once deferred inference finishes."""
@@ -267,6 +269,15 @@ class Inference(TypeCode):
                 return [*steps, (feature, types)]
         return None
 
+    def rank(self, core: Core) -> tuple:
+        """How well an overload fits, where less is better: how many expressions it converts, and how specific it is.
+        A number with no type yet is converted where a type is expected that no number has."""
+        later = [(value.category, self.types.get(core.resolve(wanted)[1])) for wanted, value in core.deferred
+                 if isinstance(value, Core) and value.category is not None]
+        converts = len(core.converted) + sum(
+            type is not None and category not in type.categories for category, type in later)
+        return converts or core.widened, core.feature.derived, len(core.feature.generics)
+
     def makers(self, type: str, word: Word):
         """Each @coercion feature that makes a type, with the types of its type parameters, and what is known
         of the type that it makes it from: see `Core.resolve`."""
@@ -475,7 +486,8 @@ class Inference(TypeCode):
         if not word.text[0].isdecimal():
             return  # a length that is a type parameter: each instance of the generic function has its number
         value = number(word.text)
-        negative = core.feature.parameters[core.values.index(word)].has("negative")
+        negative = next(parameter for parameter, given in zip(core.feature.parameters, core.values)
+                        if given is word or isinstance(given, list) and word in given).has("negative")
         fits = type.lowest is not None and type.lowest <= (-value if negative else value) <= type.highest
         if isinstance(value, float):
             fits = fits and type.mantissa is not None

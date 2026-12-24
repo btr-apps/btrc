@@ -1,5 +1,6 @@
 //! HMAC: RFC 2104 / RFC 4231 keyed-hash message authentication code parameterized by `HashAlgorithm`.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
 import Library.Crypto.Errors;
@@ -62,7 +63,7 @@ public class HMAC {
 	}
 
 	/// Absorbs `data` into the HMAC calculation.
-	public void update(MemoryRange<u8> data) {
+	public void update(const MemoryRange<u8> data) {
 		self.begin();
 		self.inner.update(data);
 	}

@@ -5,7 +5,7 @@
 //! `NSLevelIndicator`, `NSVisualEffectView`, `NSScrollView`, `NSImageView`), wires real
 //! `BtrcUiActionTarget` ObjC delegates into `ControlHost`, pumps AppKit events non-blockingly,
 //! positions views via direct by-value `CgRect`/`CgSize`/`CgPoint` messaging inside `CATransaction` (zero Auto
-//! Layout), and captures live `RgbaFrame` snapshots without Screen Recording permission.
+//! Layout), and captures live snapshots without Screen Recording permission.
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.{PanZoom, Rect};
@@ -15,7 +15,6 @@ import Library.UI.Backends.AppKitControls;
 import Library.UI.ControlCatalog;
 import Library.UI.PixelSurface;
 import Library.UI.RawAppKit;
-import Library.UI.RawCoreAnimation;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ViewTree;
@@ -53,14 +52,15 @@ public (f64, f64?) queryMainDisplayMetrics() {
 public class AppKitWindow {
 	private NSView? win;
 	private UiViewController? controller;
-	private NSView? rootContainer;
+	/// The view that holds all others.
+	NSView? rootView;
 	private bool bgMode;
 	public bool isClosed { get; private set; } = false;
 
 	private AppKitWindow(NSView window, @closes UiViewController controller, NSView rootView, bool backgroundMode) {
 		self.win = window;
 		self.controller = controller;
-		self.rootContainer = rootView;
+		self.rootView = rootView;
 		self.bgMode = backgroundMode;
 	}
 
@@ -69,7 +69,7 @@ public class AppKitWindow {
 		ensureAppKitApplication();
 		ensureFlippedViewClass();
 		bool bg = Env.getBool("BTRC_GUI_BACKGROUND", false);
-		NSView? rootView = allocObjcView("BtrcUiFlippedView");
+		NSView? rootView = makeFlippedView("BtrcUiFlippedView");
 		if (rootView == null) {
 			throw PlatformError("BtrcUiFlippedView.init", -1);
 		}
@@ -101,9 +101,6 @@ public class AppKitWindow {
 		return AppKitWindow(w, vc, rootView, bg);
 	}
 
-	/// Package-internal root `NSView` container hosted by this window.
-	@inline @realtime NSView? rootView { get => self.rootContainer; }
-
 	/// Current backing scale factor of this window.
 	public f64 backingScaleFactor { get {
 		NSView? w = self.win;
@@ -125,7 +122,7 @@ public class AppKitWindow {
 	/// Applies `ThemeMode` appearance (`Aqua`, `DarkAqua`, or HighContrast) to the window and content view.
 	public void setThemeMode(ThemeMode theme) {
 		NSView? w = self.win;
-		NSView? rv = self.rootContainer;
+		NSView? rv = self.rootView;
 		if (self.isClosed || w == null || rv == null) {
 			throw StateError("AppKitWindow is closed");
 		}
@@ -169,7 +166,7 @@ public class AppKitWindow {
 			throw StateError("AppKitWindow is closed");
 		}
 		NSWindow_displayIfNeeded(w);
-		NSView? rv = self.rootContainer;
+		NSView? rv = self.rootView;
 		if (rv != null) {
 			NSView_displayIfNeeded(rv);
 		}
@@ -182,7 +179,7 @@ public class AppKitWindow {
 		self.isClosed = true;
 		NSView? w = self.win;
 		self.win = null;
-		self.rootContainer = null;
+		self.rootView = null;
 		if (w != null) {
 			try {
 				NSWindow_orderOut(w, null);
@@ -226,7 +223,6 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	Handle<View> windowNodeHandle = Handle();
 	public ThemeMode themeMode { get; private set; }
 	f64? scaleOverride = null;
-	ObjcSel selRenderInContext;
 	NSString runLoopDefaultModeStr;
 	public i64 batchArrangeDepth { get; private set; } = 0;
 	public i64 directFrameWriteCount { get; private set; } = 0;
@@ -251,7 +247,6 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		self.hostWindow = null;
 		self.eventHost = null;
 		self.themeMode = theme;
-		self.selRenderInContext = sel_registerName("renderInContext:");
 		self.runLoopDefaultModeStr = makeAppKitString("kCFRunLoopDefaultMode");
 	}
 
@@ -386,7 +381,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	public string? nativeControlClassOf(Handle<View> handle) {
 		self.ensureOpen();
 		NSView? v = self.views[handle];
-		return v != null ? objcClassNameOf(v) : null;
+		return v != null ? appKitText(NSView_className(v)) : null;
 	}
 
 	/// What VoiceOver says for `handle`'s native view: its accessibility label, or `null` when it has none.
@@ -555,11 +550,8 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	public bool triggerNativeAction(Handle<View> handle) {
 		self.ensureOpen();
 		NSView? v = self.views[handle];
-		NSView? targetObj = self.actionTargets.targetObjectOf(handle);
-		if (v == null || targetObj == null) {
-			return false;
-		}
-		return NSControl_sendAction_to(v, self.actionTargets.actionSelector, targetObj);
+		ActionTarget? called = self.actionTargets.targets[handle];
+		return v != null && called != null && NSControl_sendAction_to(v, self.actionTargets.selector, called.target);
 	}
 
 	void handleNativeAction(Handle<View> handle) {
@@ -622,17 +614,11 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 				self.scrollClips[handle] = clip;
 			}
 			if (isInteractiveAppKitControl(kind)) {
-				Handle<View> hCopy = handle;
-				UiActionTarget target = UiActionTarget((u64 _sender) => {
+				self.actionTargets.attach(handle, created, UiActionTarget((u64 _sender) => {
 					try {
-						@weak(self)?.handleNativeAction(hCopy);
+						@weak(self)?.handleNativeAction(handle);
 					} catch (IError ignored) {}
-				});
-				NSView? targetObj = self.actionTargets.attach(handle, target);
-				if (targetObj != null) {
-					NSControl_setTarget(created, targetObj);
-					NSControl_setAction(created, self.actionTargets.actionSelector);
-				}
+				}));
 			}
 		}
 	}
@@ -855,7 +841,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 			logW = self.worldW[self.windowNodeHandle] || logW;
 			logH = self.worldH[self.windowNodeHandle] || logH;
 		}
-		captureNativeView(rootView, logW, logH, scale, self.themeMode, self.selRenderInContext, into);
+		captureNativeView(rootView, logW, logH, scale, self.themeMode, into);
 	}
 
 	@noThrow private void closeInternal() {

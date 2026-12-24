@@ -335,16 +335,18 @@ void writeBufferSet<T : gpuElement>(WriteBuffer<T> buffer, u32 index, T value);
 
 // Checked `@dsp` (realtime SIMD audio) and `@gpu(compute, vertex, pixel)` entry points and intrinsics.
 
-/// Realtime DSP guarantee: no throws, heap/arena allocations, blocking, shared mutable state, or GPU-only intrinsics.
-/// It includes what `@send` promises, so any thread can call a `@dsp` function.
+/// Realtime DSP guarantee: no throws, heap/arena allocations, blocking, shared mutable state, or GPU-only intrinsics,
+/// and every loop ends.
+/// Another thread can call it, but one at a time. With `@send` beside it, several can.
 @irreducible("@dsp")
-@forbids(throws, allocates, arena, blocks, sharedMut, gpuComputeOnly, gpuVertexOnly, gpuPixelOnly, gpuEntry)
+@forbids(throws, allocates, arena, blocks, unboundedLoop, sharedMut, gpuComputeOnly, gpuVertexOnly, gpuPixelOnly,
+	gpuEntry)
 Effect dspEffect();
 
 /// Optional `public` export marker on a `@gpu(...)` entry point.
 node GpuExport;
 
-@irreducible("public")
+@irreducible("public") @public
 GpuExport gpuPublic();
 
 /// A GPU shader entry-point parameter (host-shareable value or storage buffer only: no heap objects or `bool`).
@@ -363,10 +365,14 @@ GpuParameter gpuWriteBufferParam<E : gpuElement>(Type<WriteBuffer<E>> type, @dec
 GpuParameter gpuValueParam<T : gpuElement>(Type<T> type, @declares Variable<T> name);
 
 /// GPU compute shader entry point (must return `void`; not callable from shader code).
-@irreducible("@gpu(compute) [[exported]] result name(parameters, ...) { body ... }") @contextual("compute")
+///
+/// A GPU runs it in groups, whose size is `workgroup`, in columns, rows and layers: `@gpu(compute, workgroup = [8, 8, 1])`.
+/// A constant can stand there too. Without it, a group is a row of 64.
+@irreducible("@gpu(compute[[, workgroup = [x, y, z] ]]) [[exported]] result name(parameters, ...) { body ... }")
+@contextual("compute", "workgroup")
 @effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuVertexOnly, gpuPixelOnly, gpuEntry)
-Declaration gpuCompute(GpuExport exported, Type<void> result, @declares Function<void> name,
-	GpuParameter parameters, @body Statement body);
+Declaration gpuCompute(@constant Number<u16> x, @constant Number<u16> y, @constant Number<u16> z,
+	GpuExport exported, Type<void> result, @declares Function<void> name, GpuParameter parameters, @body Statement body);
 
 /// GPU vertex shader entry point (must return `f32x4`; not callable from shader code).
 @irreducible("@gpu(vertex) [[exported]] result name(parameters, ...) { body ... }") @contextual("vertex")

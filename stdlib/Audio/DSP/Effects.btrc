@@ -18,10 +18,10 @@
 import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.AudioParameters;
 import Library.Audio.DSP.AudioProcessor;
-import Library.Audio.DSP.Biquad;
+import Library.Audio.DSP.BiquadFilter;
 import Library.Audio.DSP.MeterChannel;
 import Library.Audio.DSP.ReverbDelay;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Math.ParameterRange;
 
 /// Nonlinear saturation transfer curve for `WaveshaperProcessor`.

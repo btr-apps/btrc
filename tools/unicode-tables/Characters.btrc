@@ -233,7 +233,7 @@ public class Characters {
 			if (condition == "Final_Sigma" && each.first == CAPITAL_SIGMA && smaller.length == 1 && smaller[0] == FINAL_SIGMA) {
 				continue; // Unicode.toLower does this itself
 			}
-			if (condition.length >= 2 && condition.slice(0, 2) == condition.slice(0, 2).toLowerAscii()) {
+			if (condition.length >= 2 && condition.slice(0, 2) == condition.slice(0, 2).toLowerASCII()) {
 				continue; // for one language
 			}
 			if (condition.length > 0) {

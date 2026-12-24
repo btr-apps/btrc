@@ -1,7 +1,8 @@
 //! Child processes. The program starts itself as the child.
 
+import Library.Core.Concurrency.Task;
 import Library.Core.Time.Clock;
-import Library.System.{Directory, Env, File, Path, Process, ProcessMetrics};
+import Library.System.{ChildPipe, Directory, Env, File, Path, Process, ProcessMetrics};
 import SystemChecks.Checks;
 
 i64 openFiles() {
@@ -122,6 +123,11 @@ void checkBytesAndKinds(Checks check, string own, string top) {
 	check.kind(ErrorKind.Unsupported, "a file that is no program, to spawn", () => {
 		Process.spawn(text, []).close();
 	});
+	i64 before = openFiles();
+	check.kind(ErrorKind.Unsupported, "a file that is no program, to spawn with pipes", () => {
+		Process.spawn(text, [], pipes = true).close();
+	});
+	check.that(openFiles() == before, "a child that didn't start leaves no pipe open");
 	Map<string, string> all = Env.all();
 	check.that(all["BTRC_CHECK_ONE"] == "parent", "all variables");
 	all.remove("BTRC_CHECK_ONE");
@@ -161,6 +167,100 @@ void checkRefusedFolder(Checks check, string own, string top) {
 	}
 }
 
+/// Reads `count` bytes from a child as text, or what there is up to the end.
+string readFrom(ChildPipe pipe, i64 count) {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(count);
+	i64 have = 0;
+	while (have < count) {
+		i64 got = pipe.read(bytes.sliceFrom(have));
+		if (got == 0) {
+			break;
+		}
+		have += got;
+	}
+	return string.fromBytes(bytes, have);
+}
+
+/// A child that this program talks to while it runs.
+void checkPipes(Checks check, string own) {
+	ChildProcess echo = Process.spawn(own, ["cat"], pipes = true);
+	ChildPipe? kept = null;
+	try {
+		ChildPipe input = echo.input;
+		ChildPipe output = echo.output;
+		kept = output;
+		string answers = "";
+		for (i32 i = 100; i < 200; i += 1) {
+			input.writeText(f"message {i}\n");
+			answers = readFrom(output, 12);
+			if (answers != f"message {i}\n") {
+				break;
+			}
+		}
+		check.that(answers == "message 199\n", f"a hundred messages there and back: {answers}");
+		check.kind(ErrorKind.Unsupported, "reading a child's input", () => {
+			input.read(MemoryRange.allocate<u8>(1));
+		});
+		check.kind(ErrorKind.Unsupported, "writing a child's output", () => {
+			output.writeText("x");
+		});
+		// More than both pipes hold, so one thread has to read while the other writes.
+		i64 much = 4000000;
+		Task<i64> reading = spawn(() => {
+			MemoryRange<u8> room = MemoryRange.allocate<u8>(65536);
+			i64 total = 0;
+			i64 got = output.read(room);
+			while (got > 0) {
+				total += got;
+				got = output.read(room);
+			}
+			return total;
+		});
+		input.writeText("x".repeat(much));
+		input.close();
+		i64 total = reading.join();
+		check.that(total == much, f"4 MB there and back at once: {total}");
+		check.that(echo.wait() == 0 && echo.input.isClosed && !output.isClosed, "the child ends with its input");
+	} finally {
+		echo.close();
+	}
+	check.that(kept != null && kept.isClosed, "closing a child closes its pipes");
+	ChildProcess gone = Process.spawn(own, ["code", "3"], pipes = true);
+	try {
+		check.that(gone.wait() == 3 && readFrom(gone.output, 1) == "", "the output of a child that has ended is at its end");
+		try {
+			gone.input.writeText("x");
+			check.that(false, "writing to a child that has ended: no error");
+		} catch (PlatformError e) {
+			check.that(e.kind == ErrorKind.BrokenPipe, f"writing to a child that has ended: {e.message()}");
+		}
+	} finally {
+		gone.close();
+	}
+	// It would wait for ever if another child had a copy of the end that writes.
+	ChildProcess first = Process.spawn(own, ["cat"], pipes = true);
+	try {
+		ChildProcess second = Process.spawn(own, ["cat"], pipes = true);
+		try {
+			first.input.close();
+			check.that(first.wait() == 0, "a child gets no end of another child's pipe");
+		} finally {
+			second.close();
+		}
+	} finally {
+		first.close();
+	}
+	ChildProcess plain = Process.spawn(own, ["code", "0"]);
+	try {
+		plain.output.close();
+		check.that(false, "the pipes of a child without them: no error");
+	} catch (StateError e) {
+		check.that(true, "the pipes of a child without them");
+	} finally {
+		plain.close();
+	}
+}
+
 /// Works in the empty folder `top`. `own` is the path of this program.
 public void checkProcesses(Checks check, string own, string top) {
 	bool windows = hostPathStyle() == PathStyle.Windows;
@@ -188,6 +288,8 @@ public void checkProcesses(Checks check, string own, string top) {
 	check.refuses("both kinds of input", () => {
 		Process.run(own, ["cat"], stdinData = given, shareStdin = true);
 	});
+
+	checkPipes(check, own);
 
 	i64 began = Clock.monotonicNanos();
 	check.kind(ErrorKind.TimedOut, "deadline", () => {
@@ -260,10 +362,10 @@ public void checkProcesses(Checks check, string own, string top) {
 	check.that(found == "none\nNotFound", f"a program in the current folder: {found}");
 	string searched = f"{inner}{windows ? ";" : ":"}{Env.getOr("PATH", "")}";
 	found = Process.run(own, ["find", "btrcplanted"], {"PATH": searched}).stdout.replace("\r\n", "\n").trim();
-	check.that(found.toLowerAscii() == f"{planted.toLowerAscii()}\n0", f"a program in PATH: {found}");
+	check.that(found.toLowerASCII() == f"{planted.toLowerASCII()}\n0", f"a program in PATH: {found}");
 	if (windows) {
 		found = Process.run(own, ["find", "btrcplanted"], {"PATH": f";\"{inner}\";"}, inner).stdout.replace("\r\n", "\n").trim();
-		check.that(found.toLowerAscii() == f"{planted.toLowerAscii()}\n0", f"a program in a quoted folder of PATH: {found}");
+		check.that(found.toLowerASCII() == f"{planted.toLowerASCII()}\n0", f"a program in a quoted folder of PATH: {found}");
 		File.writeText(Path.join(inner, "say it.bat"), "@echo off\r\necho [%1]\r\nexit /b 5\r\n");
 		ProcessOutput batch = Process.run(Path.join(inner, "say it"), ["x&y |z"]);
 		ProcessOutput many = Process.run(Path.join(inner, "say it.bat"), ["&echo oops", "a^b", "!x!", "(", "a\\"]);

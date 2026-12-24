@@ -290,12 +290,17 @@ class SlotList<R, T> {
 	}
 }
 
-/// The open resources of one device, what it can do, and how far it is.
-class GpuResourceTable {
+/// The open resources of one device, what it can do, and how far it is. A program can pass a table on, and only this package
+/// reads and changes one.
+public class GpuResourceTable {
 	/// A backend clears what its device lacks.
 	GpuFeatures features;
 	/// The last ticket that a submission got.
 	i64 submittedTicket = 0;
+	/// How many threads may be writing into mapped memory of this device.
+	i64 writers = 0;
+	/// Whether the device was closed while there were some. The last of them closes the backend.
+	bool closesLater = false;
 	HandleAllocator<GpuBuffer> bufferIds;
 	HandleAllocator<GpuTexture> textureIds;
 	HandleAllocator<GpuSampler> samplerIds;

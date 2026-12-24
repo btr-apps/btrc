@@ -84,6 +84,7 @@ irreducible defaultParameter;
 @emit("const {type} {name} = {value};") irreducible declareConstant;
 @emit("{{\n\t{statements:\n}\n}}") irreducible block;
 @emit("{block}") irreducible nested;
+@emit("{loop}") irreducible provenLoop;
 @emit("if ({condition}) {then}") irreducible ifThen;
 @emit("if ({condition}) {then} else {otherwise}") irreducible ifElse;
 @emit("while ({condition}) {body}",

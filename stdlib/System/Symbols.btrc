@@ -97,10 +97,6 @@ public struct SymbolEntry {
 		self.isExported = isExported;
 	}
 
-	@inline @noThrow public bool operator ==(SymbolEntry other) {
-		return self.name == other.name && self.address == other.address && self.size == other.size && self.isExported == other.isExported;
-	}
-
 	@inline @realtime public bool operator <(SymbolEntry other) {
 		return self.address < other.address;
 	}
@@ -285,7 +281,7 @@ public class BinarySymbols {
 	}
 
 	/// Parses `LC_SYMTAB` (`nlist_64`) entries from a Mach-O 64-bit binary or universal fat slice (overflow-safe).
-	public static Vector<SymbolEntry> parseMachO64(MemoryRange<u8> bytes) {
+	public static Vector<SymbolEntry> parseMachO64(const MemoryRange<u8> bytes) {
 		Vector<SymbolEntry> out = Vector<SymbolEntry>();
 		SymbolLimit limit = SymbolLimit(bytes);
 		u64 totalAll = u64(bytes.length);

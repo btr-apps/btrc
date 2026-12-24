@@ -1,6 +1,7 @@
 //! Transport: portable byte-stream transport abstraction (`ITransport`) and in-process `MemoryTransport`.
 
 import Library.Core.Bytes.ByteStream;
+import Library.Net.ReceiveBuffer;
 
 /// How long connecting takes at most unless the caller says otherwise, in milliseconds.
 public const i32 DEFAULT_CONNECT_TIMEOUT_MS = 10000;
@@ -12,7 +13,10 @@ public const i32 DEFAULT_HANDSHAKE_TIMEOUT_MS = 10000;
 /// that makes no room for it in this time has stopped reading.
 public const i32 DEFAULT_CLOSE_TIMEOUT_MS = 2000;
 
-/// A stream that a protocol runs over: a connection, whose reads and writes can be told when to end. Implemented by `TcpStream`, `TlsStream`
+/// What a direction of a `MemoryTransport` has room for at first.
+const i64 MEMORY_TRANSPORT_BYTES = 1024;
+
+/// A stream that a protocol runs over: a connection, whose reads and writes can be told when to end. Implemented by `TCPStream`, `TLSStream`
 /// and `MemoryTransport`.
 public interface ITransport extends IByteStream {
 	/// When a read that starts now has to have something, as a time of the monotonic clock in nanoseconds, or null for no limit.
@@ -34,74 +38,22 @@ public interface ITransport extends IByteStream {
 	(i64, bool) writeUntilReadable(MemoryRange<u8> data, i64? deadlineNs);
 }
 
-/// Shared unidirectional FIFO byte pipe backing a paired `MemoryTransport`.
-class MemoryPipe {
-	private Vector<u8> buf;
-	private i64 readPos = 0;
-	public bool eof = false;
-
-	MemoryPipe() {
-		self.buf = Vector<u8>(1024);
-	}
-
-	void push(const MemoryRange<u8> data) {
-		if (data.length > 0) {
-			self.buf.extend(data);
-		}
-	}
-
-	i64 available() {
-		return self.buf.length - self.readPos;
-	}
-
-	private void copyFromBuf(const MemoryRange<u8> dst, i64 srcOff, i64 len) {
-		dst.copyRange(0, self.buf.memoryRange(), srcOff, len);
-	}
-
-	i64 popInto(const MemoryRange<u8> out) {
-		i64 avail = self.buf.length - self.readPos;
-		if (avail <= 0) {
-			return 0;
-		}
-		i64 take = Math.min(avail, out.length);
-		self.copyFromBuf(out, self.readPos, take);
-		self.readPos += take;
-		if (self.readPos >= self.buf.length) {
-			self.buf.clear();
-			self.readPos = 0;
-		}
-		return take;
-	}
-
-	MemoryRange<u8> drainAll() {
-		i64 avail = self.buf.length - self.readPos;
-		if (avail <= 0) {
-			return MemoryRange.allocate<u8>(0);
-		}
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(avail);
-		self.copyFromBuf(out, self.readPos, avail);
-		self.buf.clear();
-		self.readPos = 0;
-		return out;
-	}
-}
-
 /// Portable in-process `ITransport` for deterministic TLS 1.3 and HTTP/1.1 framing tests without OS sockets.
 public class MemoryTransport extends ByteStream implements ITransport {
-	private MemoryPipe rx;
-	private MemoryPipe tx;
+	private ReceiveBuffer rx;
+	private ReceiveBuffer tx;
 	private bool closed = false;
 	private bool failWrites = false;
 	private i64 maxChunkSize = 0;
 
-	MemoryTransport(MemoryPipe rx, MemoryPipe tx) {
+	MemoryTransport(ReceiveBuffer rx, ReceiveBuffer tx) {
 		self.rx = rx;
 		self.tx = tx;
 	}
 
 	/// Creates a standalone `MemoryTransport` with scripted incoming bytes and readable outgoing capture.
 	public static MemoryTransport create() {
-		return MemoryTransport(MemoryPipe(), MemoryPipe());
+		return MemoryTransport(ReceiveBuffer(MEMORY_TRANSPORT_BYTES), ReceiveBuffer(MEMORY_TRANSPORT_BYTES));
 	}
 
 	/// Creates the opposite peer endpoint wired bidirectionally to `self` (`self.tx -> peer.rx` and `peer.tx -> self.rx`).
@@ -112,11 +64,6 @@ public class MemoryTransport extends ByteStream implements ITransport {
 	/// Injects raw bytes directly into this transport's inbound receive buffer.
 	public void injectIncoming(const MemoryRange<u8> data) {
 		self.rx.push(data);
-	}
-
-	/// Marks the inbound receive stream as reaching EOF after any buffered bytes are consumed.
-	public void markIncomingEof() {
-		self.rx.eof = true;
 	}
 
 	/// Limits each `read()` call to at most `maxBytes` (`0` = unlimited) to stress partial-read framing.
@@ -131,13 +78,15 @@ public class MemoryTransport extends ByteStream implements ITransport {
 
 	/// Drains and returns all bytes written to this transport's outbound pipe.
 	public MemoryRange<u8> drainOutgoing() {
-		return self.tx.drainAll();
+		MemoryRange<u8> all = MemoryRange.allocate<u8>(self.tx.length);
+		self.tx.moveTo(all);
+		return all;
 	}
 
 	/// Number of unread bytes currently queued in the inbound receive buffer.
 	@range(min = 0) public i64 inboundAvailable { get {
-		i64 n = self.rx.available();
-		return n >= 0 ? n : 0;
+		i64 count = self.rx.length;
+		return count > 0 ? count : 0;
 	} }
 
 	/// Reads up to `buffer.length` bytes from the inbound pipe, returning `0` on EOF or empty queue.
@@ -149,7 +98,7 @@ public class MemoryTransport extends ByteStream implements ITransport {
 			return 0;
 		}
 		MemoryRange<u8> dst = (self.maxChunkSize > 0 && buffer.length > self.maxChunkSize) ? buffer.slice(0, self.maxChunkSize) : buffer;
-		return self.rx.popInto(dst);
+		return self.rx.moveTo(dst);
 	}
 
 	/// Null: reads from memory never wait.
@@ -193,9 +142,8 @@ public class MemoryTransport extends ByteStream implements ITransport {
 	/// Whether this transport has been closed.
 	@inline @realtime public bool isClosed { get => self.closed; }
 
-	/// Closes this transport and marks the outbound pipe at EOF.
+	/// Closes this transport. The peer still gets what was written.
 	@closes @noThrow public void close() {
 		self.closed = true;
-		self.tx.eof = true;
 	}
 }

@@ -3,7 +3,7 @@
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.Windows.RawWasapi;
 import Library.Audio.Devices.WasapiFormat;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Text.UTF8;
 
 /// Windows gives durations and times of audio streams in units of 100 ns.

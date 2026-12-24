@@ -8,6 +8,7 @@ import Library.Core.Time.Duration;
 import Library.Interop.Windows.WidePath;
 import Library.Interop.Windows.WideString;
 import Library.Interop.Windows.Win32;
+import Library.System.ChildPipeBackend;
 import Library.System.Env;
 import Library.System.File;
 import Library.System.HostEnvBackend;
@@ -181,7 +182,7 @@ bool isWinFile(string path) {
 string? winProgramAt(string path, bool isExact) {
 	Vector<string> extensions = [".com", ".exe", ".bat", ".cmd"];
 	for extension in extensions {
-		if (path.length > extension.length && path.slice(path.length - extension.length, path.length).toLowerAscii() == extension && isWinFile(path)) {
+		if (path.length > extension.length && path.slice(path.length - extension.length, path.length).toLowerASCII() == extension && isWinFile(path)) {
 			return path;
 		}
 	}
@@ -256,8 +257,12 @@ MemoryRange<u16>? winChildFolder(string? cwd) {
 	return cwd != null ? utf8ToWideNullTerminated(fullPath(cwd)) : null;
 }
 
-PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, Map<string, string>? env, string? cwd, bool inheritEnv) {
+/// With `input` and `output` the child gets their ends in place of the two streams of this program.
+PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, Map<string, string>? env, string? cwd, bool inheritEnv, PlatformChildPipe? input, PlatformChildPipe? output) {
 	string path = winProgramPath(program);
+	if (input != null && output != null) {
+		return spawnWinPiped(path, program, args, env, cwd, inheritEnv, input, output);
+	}
 	WinStartupInfo startup = WinStartupInfo();
 	startup.setCb(u32(WinStartupInfo.byteSize()));
 	WinProcessInfo started = WinProcessInfo();
@@ -337,14 +342,53 @@ void setWinJobEnd(WinProcHandle job, bool endsProcesses) {
 	SetInformationJobObject(job, i32(JobObjectExtendedLimitInformation()), limits.asView(), u32(WinJobLimits.byteSize()));
 }
 
-/// This program's own input for a child that shares it, or nothing to read if this program has none.
-WinOwnedHandle openWinSharedInput() {
+/// This program's own standard stream `which` for a child that shares it, or `NUL` with `access` if this program has none.
+WinOwnedHandle openWinSharedStream(u32 which, u32 access) {
 	WinProcHandle? process = GetCurrentProcess();
-	WinProcHandle own = GetStdHandle(u32(STD_INPUT_HANDLE()));
+	WinProcHandle own = GetStdHandle(which);
 	if (process == null || own.rawAddress() == 0) {
-		return openWinFile("NUL", u32(GENERIC_READ()));
+		return openWinFile("NUL", access);
 	}
 	return ownedWinHandle(DuplicateHandle(process, own, process, 0, 1, u32(DUPLICATE_SAME_ACCESS())));
+}
+
+/// Starts the program `path` with the three standard streams `ends`, and in `job` if there is one.
+WinProcessInfo createWinChild(string path, Vector<string> args, Map<string, string>? env, string? cwd, bool inheritEnv, WinProcHandleArray ends, WinProcHandle? job) {
+	WinProcessInfo started = WinProcessInfo();
+	WinChildAttributes attributes = WinChildAttributes(ends, job);
+	try {
+		WinStartupInfo startup = WinStartupInfo();
+		startup.setCb(u32(WinStartupInfo.byteSize()));
+		startup.setFlags(u32(STARTF_USESTDHANDLES()));
+		startup.setStdInput(ends.at(0));
+		startup.setStdOutput(ends.at(1));
+		startup.setStdError(ends.at(2));
+		startup.setAttributes(attributes.list());
+		CreateProcessW(winStartedFile(path), utf8ToWideNullTerminated(buildWinCommandLine(path, args)), null, null, 1, winStartFlags(), winChildEnv(env, inheritEnv), winChildFolder(cwd), startup, started);
+	} finally {
+		attributes.close();
+	}
+	return started;
+}
+
+/// Starts a child that reads from `input` and writes to `output`. Its errors go where those of this program go.
+PlatformChildProcess spawnWinPiped(string path, string program, Vector<string> args, Map<string, string>? env, string? cwd, bool inheritEnv, PlatformChildPipe input, PlatformChildPipe output) {
+	WinOwnedHandle errors = openWinSharedStream(u32(STD_ERROR_HANDLE()), u32(GENERIC_WRITE()));
+	try {
+		WinProcHandleArray ends = WinProcHandleArray(3);
+		ends.set(0, input.childEnd());
+		ends.set(1, output.childEnd());
+		ends.set(2, errors.raw());
+		WinProcessInfo started = createWinChild(path, args, env, cwd, inheritEnv, ends, null);
+		ownedWinHandle(started.threadHandle()).close();
+		input.closeChildEnd();
+		output.closeChildEnd();
+		return PlatformChildProcess(ownedWinHandle(started.processHandle()), i32(started.processId()));
+	} catch (PlatformError e) {
+		throw winStartError(e, program, cwd);
+	} finally {
+		errors.close();
+	}
 }
 
 /// One run of a child, with the job that holds the child and what it starts.
@@ -365,7 +409,7 @@ class WinRun {
 		if (data != null) {
 			self.input = WinInputWriter(data);
 		} else {
-			self.otherInput = run.shareStdin ? openWinSharedInput() : openWinFile("NUL", u32(GENERIC_READ()));
+			self.otherInput = run.shareStdin ? openWinSharedStream(u32(STD_INPUT_HANDLE()), u32(GENERIC_READ())) : openWinFile("NUL", u32(GENERIC_READ()));
 		}
 	}
 
@@ -375,28 +419,17 @@ class WinRun {
 
 	/// Starts the child with its three `ends`. Returns whether Windows let it into `job`.
 	private bool startIn(WinProcHandle? job, string path, WinProcHandleArray ends) {
-		WinProcessInfo started = WinProcessInfo();
-		WinChildAttributes attributes = WinChildAttributes(ends, job);
 		try {
-			WinStartupInfo startup = WinStartupInfo();
-			startup.setCb(u32(WinStartupInfo.byteSize()));
-			startup.setFlags(u32(STARTF_USESTDHANDLES()));
-			startup.setStdInput(ends.at(0));
-			startup.setStdOutput(ends.at(1));
-			startup.setStdError(ends.at(2));
-			startup.setAttributes(attributes.list());
-			CreateProcessW(winStartedFile(path), utf8ToWideNullTerminated(buildWinCommandLine(path, self.run.args)), null, null, 1, winStartFlags(), winChildEnv(self.run.env, self.run.inheritEnv), winChildFolder(self.run.cwd), startup, started);
+			WinProcessInfo started = createWinChild(path, self.run.args, self.run.env, self.run.cwd, self.run.inheritEnv, ends, job);
+			self.process = ownedWinHandle(started.processHandle());
+			ownedWinHandle(started.threadHandle()).close();
+			return true;
 		} catch (PlatformError e) {
 			if (job != null && e.code == i32(ERROR_ACCESS_DENIED())) {
 				return false;
 			}
 			throw winStartError(e, self.run.program, self.run.cwd);
-		} finally {
-			attributes.close();
 		}
-		self.process = ownedWinHandle(started.processHandle());
-		ownedWinHandle(started.threadHandle()).close();
-		return true;
 	}
 
 	void start(string path) {

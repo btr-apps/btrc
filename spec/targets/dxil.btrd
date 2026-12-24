@@ -243,7 +243,7 @@ irreducible structConstructor;
 @emit("(fn %fn_{name} ({parameters: }) (%r {result})\n\t{body:\n}){parameters.defaults+:\n}") irreducible function;
 @emit("(fn %fn_{name} ({parameters: }) (%r {result})\n\t{body:\n}){parameters.defaults+:\n}") irreducible staticMethod;
 
-@emit("{helper.dxil}(fn %fn_{name} () (%r {result})\n\t{body:\n})\n(entry {name} ({parameters.resource:\n})\n\t(seq (flags props 1) (expand %fn_{name}))\n\t(container cs {name} 5 0x50060 0 (mi 4) (node %md.threads (mi 64) (mi 1) (mi 1))))")
+@emit("{helper.dxil}(fn %fn_{name} () (%r {result})\n\t{body:\n})\n(entry {name} ({parameters.resource:\n})\n\t(seq (flags props 1) (expand %fn_{name}))\n\t(container cs {name} 5 0x50060 0 (mi 4) (node %md.threads (mi {x:|64}) (mi {y:|1}) (mi {z:|1}))))")
 irreducible gpuCompute;
 @emit("{helper.dxil}(fn %fn_{name} () (%r {result})\n\t{body:\n})\n(entry {name} ({parameters.resource:\n})\n\t(seq (result SV_Position 3 1 9 3 4 4 15 0) (out4 f32 (expand %fn_{name})))\n\t(container vs {name} 1 0x10060 1))")
 irreducible gpuVertex;
@@ -264,6 +264,7 @@ irreducible gpuPixel4;
 @emit("(variable %v_{name} {type} {value})") irreducible declareConstant;
 @emit("(seq {statements:\n})") irreducible block;
 @emit("{block}") irreducible nested;
+@emit("{loop}") irreducible provenLoop;
 @emit("(sel {condition} ({then}) ())") irreducible ifThen;
 @emit("(sel {condition} ({then}) ({otherwise}))") irreducible ifElse;
 @emit("(rep () {condition} () ({body}))",

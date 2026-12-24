@@ -46,7 +46,7 @@ public IDigest createDigest(HashAlgorithm algo) {
 }
 
 /// Computes a one-shot digest of `data` using `algo`.
-public MemoryRange<u8> hashWith(HashAlgorithm algo, MemoryRange<u8> data) {
+public MemoryRange<u8> hashWith(HashAlgorithm algo, const MemoryRange<u8> data) {
 	IDigest d = createDigest(algo);
 	d.update(data);
 	return d.finish();

@@ -1,5 +1,6 @@
 //! KeyPair: typed public/secret key pair wrapper preventing reversed-tuple key leaks.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 

@@ -105,11 +105,11 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface,
     bhand.prepare_handle_arrays(conv, entry, surf, extra_handles, skip, _compile_pat)
     for it in (x for k in ("delegates", "com-sinks") for x in entry.get(k, ())):
         skip.add(it["name"])
-        if pat := it.get("handle-pattern", ""):
-            _compile_pat(pat, it["name"])
-            extra_handles.append({"pattern": pat, "name": it["name"], "ownership": "rec_alloc", "rawType": ptr_t,
-                                  "cType": norm_c_abi(it.get("handle-c-type", c_vp), "handle-c-type"),
-                                  "unify": t_b, "_synthetic": t_b})
+        pat = it.get("handle-pattern", "(?!)")  # without one it's no type's class, and an override can name it
+        _compile_pat(pat, it["name"])
+        extra_handles.append({"pattern": pat, "name": it["name"], "ownership": "rec_alloc", "rawType": ptr_t,
+                              "cType": norm_c_abi(it.get("handle-c-type", c_vp), "handle-c-type"),
+                              "unify": t_b, "_synthetic": t_b, "_sink": t_b})
     handles = with_resources(conv, entry, unit, surf) if entry.get("resources") else conv.handles
     rules = [{"kind": "status", "types": each, **checked(check)} for each, check in entry.get("errors", {}).items()]
     if "infallible" in entry:
@@ -129,9 +129,11 @@ def _objc_encoding(ret_t: str, params: list[dict], enc: dict[str, str], raw_ptr:
     return f"{enc.get(ret_t, enc[raw_ptr])}@:{''.join(codes)}"
 
 
-def _eff_prefix(surf: Surface, realtime: bool, thread: str) -> str:
-    runs = {"ui": "effUi", "worker": "effWorker"}.get(thread, "effNoThrow")
-    return surf.part("cb", "effRealtime" if realtime else runs)
+def _effects(surf: Surface, kind: str, spec: dict) -> str:
+    """What a closure promises, by the thread that C calls it on."""
+    said = spec.get("thread", "")
+    check_bind(bool(said) == bool(spec.get("realtime")), f"{kind} '{spec['name']}' {surf.main('thread')}")
+    return surf.part("thread", said or "realtime")
 
 
 def _norm_closed(val, is_void: bool, surf: Surface) -> str:
@@ -199,7 +201,7 @@ def _emit_callback(surf: Surface, conv: Convention, cb: dict, unit: RawUnit,
                         type_ranges)
     check_bind(has_ctx and not any(p["role"] == "context" for p in ps),
                f"callback '{name}' requires one parameter with role = 'context'")
-    val_ps, eff = [p for p in ps if p["role"] != "context"], _eff_prefix(surf, rt, thread)
+    val_ps, eff = [p for p in ps if p["role"] != "context"], _effects(surf, "callback", cb)
     fn_ps, extra_p, wraps, disp_args = dispatch_params(surf, val_ps)
     fn_type = cp("fnType").format(effects=eff, ret=res_t, params=", ".join(fn_ps))
     disp_n, tramp_n = f"_disp_{name}", f"_tramp_{name}"
@@ -232,7 +234,7 @@ def _emit_multi_sink(surf: Surface, conv: Convention, kind: str, spec: dict, uni
     name, is_objc = spec["name"], kind == "objc"
     check_bind(name in reserved or name in used_top, f"{kind} '{name}' collides with reserved or existing symbol")
     used_top.add(name)
-    thread, eff = spec.get("thread", ""), _eff_prefix(surf, False, spec.get("thread", ""))
+    thread, eff = spec.get("thread", ""), _effects(surf, "delegate" if is_objc else "com-sink", spec)
     enc = _enc_map(surf) if is_objc else {}
     sup = spec.get("super", cp("objcRoot")) if is_objc else ""
     protos = list(spec.get("protocols", ())) if is_objc else []
@@ -254,8 +256,7 @@ def _emit_multi_sink(surf: Surface, conv: Convention, kind: str, spec: dict, uni
         check_bind(is_objc and not OBJC_SEL_RE.match(sel), f"delegate '{name}.{mname}' requires valid ObjC 'selector'")
         c_res, res_t, raw_ps = m.get("c-result", ""), m.get("result", ""), m.get("params")
         if is_objc and raw_ps is None:
-            pfn = next((unit.protocols[pr][sel] for pr in protos if sel in unit.protocols.get(pr, {})), None)
-            pfn = pfn or unit.functions.get(f"{sup}.{sel}")
+            pfn = next(filter(None, (unit.message(f"-{each}.{sel}") for each in (*protos, sup))), None)
             if pfn is None:
                 raise BindingError("E0144", f"delegate '{name}' selector '{sel}' not found in headers")
             dc, db, raw_ps = _from_raw_func(pfn, conv, surf, unit, type_ranges, False, f"delegate '{name}.{mname}'")

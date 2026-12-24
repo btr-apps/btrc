@@ -95,7 +95,7 @@ public class AESGCMScratch {
 	}
 
 	/// Encrypts `buffer` in place, all but its last 16 bytes, which get the tag. The cipher has to have started.
-	void seal(AESGCMKey key, MemoryRange<u8> buffer, const MemoryRange<u8> aad) {
+	void seal(AESGCMKey key, const MemoryRange<u8> buffer, const MemoryRange<u8> aad) {
 		i64 length = buffer.length - AESGCM_TAG_BYTES;
 		MemoryRange<u8> text = buffer.sliceTo(length);
 		self.xor(key, text);
@@ -159,7 +159,7 @@ public class AESGCM {
 	}
 
 	/// Zero-allocation AES-GCM encryption into `out` (`out.length >= plaintext.length + 16`) using preallocated `scratch`.
-	public static void sealIntoWithScratch(AESGCMKey key, const MemoryRange<u8> nonce, const MemoryRange<u8> plaintext, const MemoryRange<u8> aad, MemoryRange<u8> out, AESGCMScratch scratch) {
+	public static void sealIntoWithScratch(AESGCMKey key, const MemoryRange<u8> nonce, const MemoryRange<u8> plaintext, const MemoryRange<u8> aad, const MemoryRange<u8> out, AESGCMScratch scratch) {
 		AESGCM.requireRoom(plaintext.length, out.length);
 		scratch.start(key, nonce);
 		out.copyFrom(plaintext);
@@ -168,7 +168,7 @@ public class AESGCM {
 
 	/// Zero-allocation AES-GCM tag verification and decryption into `out` (`out.length >= ciphertextAndTag.length - 16`).
 	/// A wrong tag throws `AuthenticationError` and leaves zeros in `out`.
-	public static void openIntoWithScratch(AESGCMKey key, const MemoryRange<u8> nonce, const MemoryRange<u8> ciphertextAndTag, const MemoryRange<u8> aad, MemoryRange<u8> out, AESGCMScratch scratch) {
+	public static void openIntoWithScratch(AESGCMKey key, const MemoryRange<u8> nonce, const MemoryRange<u8> ciphertextAndTag, const MemoryRange<u8> aad, const MemoryRange<u8> out, AESGCMScratch scratch) {
 		i64 length = AESGCM.textLength(ciphertextAndTag);
 		if (out.length < length) {
 			throw InvalidArgumentError("AES-GCM plaintext output buffer too small");

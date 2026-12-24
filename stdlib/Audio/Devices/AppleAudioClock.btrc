@@ -2,7 +2,7 @@
 
 import Library.Audio.Devices.Apple.RawAppleClock;
 import Library.Audio.Devices.Apple.RawAppleTime;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 
 /// Converts host times. It asks the system for the length of a host tick once, when it is made.
 class AppleAudioClock {

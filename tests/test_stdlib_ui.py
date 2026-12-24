@@ -1,10 +1,10 @@
 """End-to-end tests for Mount-Once Reactive Retained `Library.UI` (Wave S2A).
 
-Verifies zero `Library.Image` dependency, catalogs that miss nothing,
+Verifies catalogs that miss nothing,
 hardware-rate agnosticism, `ElementPool` recycling & focus/pointer/IME pinning, unified Z-layered
 `Grid`, `Viewport(Camera2D)` at 1,000,000 rows + physical-pixel `LodRefinery`, `@realtime`
 `Animator`, nanosecond `GestureRecognizer` + `Keymap` + `Commands`, bindings that show
-`State` and `Computed`, `GpuSdfBackend` `RgbaFrame` + `UiInspectNode` S2A<->S2B
+`State` and `Computed`, `GpuSdfBackend` frames + `UiInspectNode` S2A<->S2B
 contract, live macOS `AppKitBackend` (zero Auto Layout), all thin composed scaffolds with
 distinct `tagPrefix`es, doc samples, and cross-target ISO C11 `-pedantic-errors` compilation.
 """
@@ -28,7 +28,7 @@ from native_macos import live_macos  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 UI_STDLIB = ROOT / "stdlib" / "UI"
-UI_DEPS = ("Library.Core", "Library.Commands", "Library.Geometry", "Library.System", "Library.UI")
+UI_DEPS = ("Library.Core", "Library.Commands", "Library.Geometry", "Library.System", "Library.Image", "Library.UI")
 
 
 class UiProgram(unittest.TestCase):
@@ -108,9 +108,9 @@ import Library.UI.ThemeCatalog;
 void main() {
 	bool countsOk = CONTROL_KIND_COUNT == 20 && UI_BACKEND_COUNT == 9 && MATERIAL_KIND_COUNT == 7 && ICON_KIND_COUNT == 25;
 	bool rolesOk = controlIsContainer(ControlKind.Grid) && controlIsContainer(ControlKind.Viewport) && !controlIsContainer(ControlKind.Button) && controlIsInteractive(ControlKind.Switch) && controlIsFocusable(ControlKind.TextField) && controlRole(ControlKind.Dialog) == "alertdialog";
-	bool matOk = materialTintRgba(ThemeMode.Light, MaterialKind.Hud) != materialTintRgba(ThemeMode.Dark, MaterialKind.Hud) && rgbaR(materialTintRgba(ThemeMode.Light, MaterialKind.Popover)) > 200 && rgbaR(materialTintRgba(ThemeMode.Dark, MaterialKind.Popover)) < 60 && materialBlurPx(MaterialKind.Sidebar) > 0;
+	bool matOk = materialTint(ThemeMode.Light, MaterialKind.Hud) != materialTint(ThemeMode.Dark, MaterialKind.Hud) && materialTint(ThemeMode.Light, MaterialKind.Popover).r > 200 && materialTint(ThemeMode.Dark, MaterialKind.Popover).r < 60 && materialBlurPx(MaterialKind.Sidebar) > 0;
 	bool wcagOk = verifyContrast(ThemeMode.Light) && verifyContrast(ThemeMode.Dark) && verifyContrast(ThemeMode.HighContrast) && themeMinContrast(ThemeMode.HighContrast) >= 7.0;
-	bool tokensOk = spacingPx(SpacingToken.Md) == 12 && radiusPx(Corner.Small) == 4 && radiusPx(Corner.Full) >= 9999 && contrastRatioRgba(themeColorRgba(ThemeMode.Dark, Ink.TextPrimary), themeColorRgba(ThemeMode.Dark, Ink.Canvas)) >= 4.5;
+	bool tokensOk = spacingPx(SpacingToken.Md) == 12 && radiusPx(Corner.Small) == 4 && radiusPx(Corner.Full) >= 9999 && themeColor(ThemeMode.Dark, Ink.TextPrimary).contrast(themeColor(ThemeMode.Dark, Ink.Canvas)) >= 4.5;
 	bool rateOk = Math.absFloat(displayRefreshPeriodMs(240.0) - (1000.0 / 240.0)) < 1e-9 && Math.absFloat(displayRefreshPeriodMs(144.0) - (1000.0 / 144.0)) < 1e-9;
 	bool rejZero = false;
 	bool rejNeg = false;
@@ -140,7 +140,8 @@ void main() {
 	ses.close();
 }
 """),
-            ("LodRefineryLeak", """import Library.UI.Virtual.LodRefinery;
+            ("LodRefineryLeak", """import Library.Core.Concurrency.JobQueue;
+import Library.UI.Virtual.LodRefinery;
 void main() {
 	LodRefinery<i64> r = LodRefinery<i64>(2, 2, 2, 2, JobGroup(1, 1), 0);
 }
@@ -343,7 +344,9 @@ void main() {
 
     def test_viewport_1m_rows_camera2d_and_physical_lod_refinery(self):
         """Verifies Viewport(Camera2D) at 1,000,000 rows (viewport-relative coords) and physical-pixel LodRefinery."""
-        lines = self._run_ui_prog("""import Library.UI.Backends.GpuSdfBackend;
+        lines = self._run_ui_prog("""import Library.Core.Concurrency.JobQueue;
+import Library.Image.Color;
+import Library.UI.Backends.GpuSdfBackend;
 import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
 import Library.Geometry.{PanZoom, Point, Rect};
@@ -391,9 +394,9 @@ void main() {
 	Point after = cam.toContent(Point(200.0, 150.0));
 	MemoryRange<Rect> rectBuf = MemoryRange.allocate<Rect>(1);
 	rectBuf[0] = Rect(1.0, 2.0, 3.0, 4.0);
-	MemoryRange<ThemeColor> tcBuf = MemoryRange.allocate<ThemeColor>(1);
+	MemoryRange<Color> tcBuf = MemoryRange.allocate<Color>(1);
 	tcBuf[0] = themeColor(ThemeMode.Dark, Ink.Accent);
-	bool camOk = before.equalsApprox(after, 1e-6) && Math.absFloat(cam.zoom - 2.5) < 1e-6 && Math.absFloat(camCopy.x - 109.0) < 1e-6 && rectBuf[0] == Rect(1.0, 2.0, 3.0, 4.0) && f"{rectBuf[0]}".startsWith("Rect(") && tcBuf[0] == themeColor(ThemeMode.Dark, Ink.Accent) && f"{tcBuf[0]}".startsWith("ThemeColor(");
+	bool camOk = before.equalsApprox(after, 1e-6) && Math.absFloat(cam.zoom - 2.5) < 1e-6 && Math.absFloat(camCopy.x - 109.0) < 1e-6 && rectBuf[0] == Rect(1.0, 2.0, 3.0, 4.0) && f"{rectBuf[0]}".startsWith("Rect(") && tcBuf[0] == themeColor(ThemeMode.Dark, Ink.Accent) && f"{tcBuf[0]}" == "#4C9AFF";
 
 	// Physical-pixel LodRefinery (LodStage.Full in the jobs of a JobGroup).
 	i64 physPx = lodTargetPhysicalPixels(160.0, 1.5, 2.0);
@@ -526,10 +529,11 @@ void main() {
         self.assertEqual(lines, ["true:true:true:true:true"])
 
     def test_gpu_sdf_rgba_frame_scaling_and_inspection_contract(self):
-        """Tests GpuSdfBackend RgbaFrame at 1x & 2x backingScale, Light vs Dark tints, undo pixel restore, and UiInspectNode.parentHandle."""
+        """Tests GpuSdfBackend's frames at 1x & 2x backingScale, Light vs Dark tints, undo pixel restore, and UiInspectNode.parentHandle."""
         lines = self._run_ui_prog("""import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
+import Library.Image.Image;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
@@ -539,7 +543,7 @@ import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
-RgbaFrame shot(UiSession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.frame; }
+Image shot(UiSession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.copy(); }
 void main() {
 	UiSession ses = UiSession.headless(240, 160, 144.0, ThemeMode.Dark, 1.0, 32, true);
 	try {
@@ -573,37 +577,37 @@ void main() {
 
 		// 1. Focus button and capture 1x Dark baseline + verify clone isolation.
 		ses.host.setFocus(btn);
-		RgbaFrame dark1x = shot(ses);
+		Image dark1x = shot(ses);
 		u8 orig0 = dark1x.bytes[0];
 		dark1x.bytes[0] = u8(orig0 ^ 0xFF);
-		RgbaFrame dark1xClean = shot(ses);
+		Image dark1xClean = shot(ses);
 		bool isoOk = dark1xClean.bytes[0] == orig0 && dark1xClean.width == 240 && dark1xClean.height == 160 && dark1xClean.backingScale == 1.0;
 
 		// 2. Click button -> pixels change; undo -> exact byte-for-byte restore!
 		ses.dispatchEvent(UiSyntheticEvent.Click(btn));
-		RgbaFrame afterClick = shot(ses);
-		i64 clickDiff = dark1xClean.diffPixelCount(afterClick);
+		Image afterClick = shot(ses);
+		i64 clickDiff = dark1xClean.differingPixels(afterClick);
 		ses.commands.undo();
-		RgbaFrame afterUndo = shot(ses);
-		bool undoOk = clickDiff > 50 && dark1xClean.diffPixelCount(afterUndo) == 0;
+		Image afterUndo = shot(ses);
+		bool undoOk = clickDiff > 50 && dark1xClean.differingPixels(afterUndo) == 0;
 
 		// 3. Switch Light vs Dark -> Light material tint renders distinctly.
 		ses.dispatchEvent(UiSyntheticEvent.SetTheme(ThemeMode.Light));
-		RgbaFrame light1x = shot(ses);
-		bool themeDiffOk = dark1xClean.diffPixelCount(light1x) > 5000 && ses.themeMode == ThemeMode.Light;
+		Image light1x = shot(ses);
+		bool themeDiffOk = dark1xClean.differingPixels(light1x) > 5000 && ses.themeMode == ThemeMode.Light;
 
 		// 4. Scale to 2x backingScale (1.0 / backingScale AA feather, 480x320 physical pixels) and inspect frozen S2A<->S2B contract.
 		ses.dispatchEvent(UiSyntheticEvent.SetScale(2.0));
-		RgbaFrame light2x = shot(ses);
-		RgbaFrame blank2x = RgbaFrame.allocate(480, 320, 2.0);
-		blank2x.clearRgba(themeColorRgba(ThemeMode.Light, Ink.Canvas));
-		bool scaleOk = light2x.width == 480 && light2x.height == 320 && light2x.backingScale == 2.0 && ses.backingScale == 2.0 && light2x.diffPixelCount(blank2x) > 5000;
+		Image light2x = shot(ses);
+		Image blank2x = Image.allocate(480, 320).forDisplay(2.0);
+		blank2x.fill(themeColor(ThemeMode.Light, Ink.Canvas));
+		bool scaleOk = light2x.width == 480 && light2x.height == 320 && light2x.backingScale == 2.0 && ses.backingScale == 2.0 && light2x.differingPixels(blank2x) > 5000;
 
 		Vector<UiInspectNode> nodes = ses.inspectTree();
 		UiInspectNode? winSnap = ses.inspectNode(win);
 		UiInspectNode? btnSnap = ses.inspectNode(btn);
 		UiInspectNode? hidSnap = ses.inspectNode(hiddenChild);
-		bool inspectOk = nodes.length == 4 && winSnap != null && winSnap.parentHandle.isNone && btnSnap != null && btnSnap.parentHandle == surf && btnSnap.fontSize > 0.0 && btnSnap.fgRgba != 0 && btnSnap.bgRgba != 0 && hidSnap != null && hidSnap.parentHandle == win && !hidSnap.visible && ses.viewRebuildCount == 0;
+		bool inspectOk = nodes.length == 4 && winSnap != null && winSnap.parentHandle.isNone && btnSnap != null && btnSnap.parentHandle == surf && btnSnap.fontSize > 0.0 && btnSnap.foreground != null && btnSnap.background != null && hidSnap != null && hidSnap.parentHandle == win && !hidSnap.visible && ses.viewRebuildCount == 0;
 		Console.print(f"{isoOk}:{undoOk}:{themeDiffOk}:{scaleOk}:{inspectOk}");
 	} finally { ses.close(); }
 }
@@ -615,6 +619,7 @@ void main() {
         lines = self._run_ui_prog("""import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
+import Library.Image.Color;
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
 import Library.Geometry.Rect;
@@ -627,15 +632,9 @@ import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ElementPool;
 import Library.UI.View.View;
 import Library.UI.Widgets.Chrome;
-import Library.UI.Widgets.CommandPalette;
 import Library.UI.Widgets.CurveEditor;
-import Library.UI.Widgets.GridView;
 import Library.UI.Widgets.Inspector;
 import Library.UI.Widgets.Knob;
-import Library.UI.Widgets.ListView;
-import Library.UI.Widgets.LogView;
-import Library.UI.Widgets.StripView;
-import Library.UI.Widgets.TreeView;
 
 Handle<View> part(ControlHost host, Handle<View> parent, string tag) {
 	Handle<View> made = host.createNode(ControlKind.Grid, tag);
@@ -659,44 +658,18 @@ void main() {
 
 	Handle<View> root = host.createNode(ControlKind.Window, "app");
 
-	// Layouts. Splits, layers, zoomed views and pictures are in test_ui_screens.py.
+	// Layouts. Splits, layers, zoomed views, pictures and the command palette are in test_ui_screens.py, and items in
+	// test_ui_items.py.
 	Handle<View> sidebar = part(host, root, "sidebar");
 	Handle<View> stage = part(host, root, "stage");
 	Handle<View> facts = part(host, root, "facts");
 	ColumnGrid colGrid = ColumnGrid(host, stage, "cg12");
 	TrayPopover tray = TrayPopover(host, root, "tray", "Sync", "Idle", 280.0, 260.0, ThemeMode.Light);
 	AlertDialog dlgLight = AlertDialog(host, root, "dlgL", "Delete?", "Confirm action", "Delete", "Cancel", true, ThemeMode.Light);
-	u32 lightSheetBg = host.tree.backgroundOf(host.tree.findByTag("dlgL.sheet")) || 0;
+	Color lightSheetBg = host.tree.backgroundOf(host.tree.findByTag("dlgL.sheet")) || Color.transparent;
 	dlgLight.setThemeMode(host, ThemeMode.Dark);
-	u32 darkSheetBg = host.tree.backgroundOf(host.tree.findByTag("dlgL.sheet")) || 0;
+	Color darkSheetBg = host.tree.backgroundOf(host.tree.findByTag("dlgL.sheet")) || Color.transparent;
 	bool layoutsOk = lightSheetBg != darkSheetBg && colGrid.maxColumns == 12 && !tray.rootHandle.isNone;
-
-	// Virtualized ListView, GridView, StripView, TreeView, LogView.
-	ListView<string> lv = ListView<string>(host, sidebar, "lv", 28.0, 2, (i64 i, string s) => f"{i}:{s}");
-	Vector<string> lvItems = Vector<string>();
-	for (i64 i = 0; i < 40; i += 1) { lvItems.push(f"item-{i}"); }
-	lv.setItems(host, lvItems, 240.0, 200.0);
-
-	GridView<i64> gv = GridView<i64>(host, stage, "gv", 4, 100.0, 100.0);
-	gv.setItemCount(host, 500, 440.0, 300.0);
-
-	StripView<string> sv = StripView<string>(host, stage, "sv", 80.0, 64.0);
-	sv.setItems(host, lvItems, 400.0);
-
-	TreeView<string> tv = TreeView<string>(host, sidebar, "tv");
-	Vector<TreeNodeItem<string>> tNodes = Vector<TreeNodeItem<string>>();
-	tNodes.push(TreeNodeItem<string>(1, -1, "src", "dir", IconKind.Folder, "2", false));
-	tNodes.push(TreeNodeItem<string>(2, 1, "Main.btrc", "file", IconKind.File, "1KB", false));
-	tv.setNodes(host, tNodes, 240.0, 200.0);
-	i64 beforeExp = tv.visibleRowCount;
-	tv.toggleExpanded(host, 1, 240.0, 200.0);
-	i64 afterExp = tv.visibleRowCount;
-
-	LogView logV = LogView(host, sidebar, "log", 64);
-	logV.append(host, LogLevel.Info, "boot complete", 10);
-	logV.append(host, LogLevel.Error, "disk warning", 20);
-	logV.setFilter(host, "disk");
-	bool virtWidgetsOk = lv.activeRowSlotCount > 0 && gv.activeTileSlotCount > 0 && gv.targetTilePhysicalPixels(2.0) == 200 && sv.activeCellSlotCount > 0 && beforeExp == 1 && afterExp == 2 && logV.storedEntryCount == 2 && logV.visibleEntryCount == 1;
 
 	// CurveEditor.
 	CurveEditor ce = CurveEditor(host, facts, "curve");
@@ -709,7 +682,7 @@ void main() {
 	}
 	bool curveOk = ce.pointCount == 3 && monotonic && Math.absFloat(ce.evaluate(0.5) - 0.8) < 1e-6;
 
-	// Knob, LabeledSlider, Inspector, CommandPalette, StatusBar, StatusCard.
+	// Knob, LabeledSlider, Inspector, StatusBar, StatusCard.
 	Inspector insp = Inspector(host, facts, "insp", cmds);
 	insp.addSectionHeader(host, "Parameters");
 	LabeledSlider ls = insp.addSlider(host, "Gain", 0.0, 100.0, 50.0, "app.gain", "v", "%");
@@ -723,10 +696,7 @@ void main() {
 	insp.addPicker(host, "Mode", "Fast", 0);
 	insp.addTextField(host, "Name", "Track 1", "Enter name");
 
-	CommandPalette pal = CommandPalette(host, root, "pal", cmds);
-	pal.setOpen(host, true);
-	pal.setQuery(host, "export");
-	pal.executeMatch(host, 0);
+	cmds.execute("app.export");
 
 	StatusBar sb = StatusBar(host, root, "sb", 26.0, ThemeMode.Light);
 	sb.addSegment(host, "state", "Ready", 1.0);
@@ -736,14 +706,13 @@ void main() {
 	Handle<View> partA = host.tree.findByTag("cardA.grid");
 	StatusCard cardB = StatusCard(host, facts, "cardB", "Network", "Warn", StatusTone.Warning, ThemeMode.Dark);
 	cardA.addMetric(host, "lat", "Latency", "1.2ms");
-	u32 cardALight = host.tree.backgroundOf(cardA.rootHandle) || 0;
-	u32 cardBDark = host.tree.backgroundOf(cardB.rootHandle) || 0;
+	Color cardALight = host.tree.backgroundOf(cardA.rootHandle) || Color.transparent;
+	Color cardBDark = host.tree.backgroundOf(cardB.rootHandle) || Color.transparent;
 	Handle<View> partB = host.tree.findByTag("cardB.grid");
 	bool tagsApart = !partA.isNone && !partB.isNone && partA != partB && host.tree.findByTag("cardA.grid") == partA;
-	bool chromeOk = tagsApart && knobOk && pal.matchCount == 1 && cmdRuns >= 2 && sb.segmentCount == 1 && cardALight != cardBDark && cardA.metricCount == 1 && host.tree.nodeCount >= 60;
+	bool chromeOk = tagsApart && knobOk && cmdRuns >= 2 && sb.segmentCount == 1 && cardALight != cardBDark && cardA.metricCount == 1 && host.tree.nodeCount >= 60;
 
-	// Audit behavioral proofs: ColumnGrid 4->8->12 breakpoints, GridView K-col + non-overlapping tile children,
-	// StripView distinct X cells, CurveEditor compact Reset + positioned handles, LogView O(1) ring eviction.
+	// Audit behavioral proofs: ColumnGrid 4->8->12 breakpoints, CurveEditor compact Reset + positioned handles.
 	ControlHost lh = ControlHost(GpuSdfBackend(1200, 600, ThemeMode.Dark), 128);
 	ColumnGrid cgTest = ColumnGrid(lh, Handle(), "cgT", 0.0, 12, 0.0);
 	Handle<View> cgItem = lh.createNode(ControlKind.Surface, "cgItem");
@@ -757,30 +726,6 @@ void main() {
 	f64 cgW12 = lh.layout.frame.rectOf(lh.tree, cgItem).width || 0.0;
 	bool cgBpOk = Math.absFloat(cgW4 - 100.0) < 0.6 && Math.absFloat(cgW8 - 100.0) < 0.6 && Math.absFloat(cgW12 - 100.0) < 0.6;
 
-	GridView<i64> gvTest = GridView<i64>(lh, Handle(), "gvT", 3, 100.0, 100.0, 10.0, 0);
-	gvTest.setItemCount(lh, 9, 320.0, 320.0);
-	lh.root = gvTest.rootHandle;
-	lh.syncFrame(320.0, 320.0);
-	PoolSlot? gs0 = gvTest.pool.slotForItem(0);
-	PoolSlot? gs1 = gvTest.pool.slotForItem(1);
-	PoolSlot? gs3 = gvTest.pool.slotForItem(3);
-	Rect? gr0 = gs0 != null ? lh.layout.frame.rectOf(lh.tree, gs0.rootHandle) : null;
-	Rect? gr1 = gs1 != null ? lh.layout.frame.rectOf(lh.tree, gs1.rootHandle) : null;
-	Rect? gr3 = gs3 != null ? lh.layout.frame.rectOf(lh.tree, gs3.rootHandle) : null;
-	Rect? gi0 = gs0 != null ? lh.layout.frame.rectOf(lh.tree, gs0.partHandle(0)) : null;
-	Rect? gc0 = gs0 != null ? lh.layout.frame.rectOf(lh.tree, gs0.partHandle(1)) : null;
-	bool gvLayoutOk = gr0 != null && gr1 != null && gr3 != null && gi0 != null && gc0 != null && gr1.x > gr0.x + 90.0 && gr3.y > gr0.y + 90.0 && gc0.y > gi0.y + 40.0;
-
-	StripView<string> svTest = StripView<string>(lh, Handle(), "svT", 80.0, 60.0, 0);
-	svTest.setItems(lh, lvItems, 320.0);
-	lh.root = svTest.rootHandle;
-	lh.syncFrame(320.0, 60.0);
-	PoolSlot? ss0 = svTest.pool.slotForItem(0);
-	PoolSlot? ss1 = svTest.pool.slotForItem(1);
-	Rect? sr0 = ss0 != null ? lh.layout.frame.rectOf(lh.tree, ss0.rootHandle) : null;
-	Rect? sr1 = ss1 != null ? lh.layout.frame.rectOf(lh.tree, ss1.rootHandle) : null;
-	bool svLayoutOk = sr0 != null && sr1 != null && Math.absFloat((sr1.x - sr0.x) - 80.0) < 1.0;
-
 	CurveEditor ceTest = CurveEditor(lh, Handle(), "ceT", 8, 200.0, 200.0);
 	ceTest.addPoint(lh, 0.5, 0.75);
 	lh.root = ceTest.rootHandle;
@@ -790,27 +735,15 @@ void main() {
 	Rect? p1R = lh.layout.frame.rectOf(lh.tree, ceTest.pointNodeHandle(1));
 	bool ceLayoutOk = rstR != null && p0R != null && p1R != null && rstR.width <= 60.0 && p1R.x > p0R.x + 50.0 && p1R.y < p0R.y - 50.0;
 
-	LogView ringLog = LogView(lh, Handle(), "rlT", 16);
-	for (i64 k = 0; k < 24; k += 1) { ringLog.append(lh, LogLevel.Info, f"line-{k}", k); }
-	bool logRingOk = ringLog.storedEntryCount == 16 && ringLog.visibleEntryCount == 16;
-
-	// Round-1 regression checks: cyclic TreeView guard, CurveEditor spacing/order.
-	TreeView<i64> cycTv = TreeView<i64>(lh, Handle(), "cyc");
-	Vector<TreeNodeItem<i64>> cycNodes = Vector<TreeNodeItem<i64>>();
-	cycNodes.push(TreeNodeItem<i64>(1, -1, "root", 1, IconKind.Folder, "", true));
-	cycNodes.push(TreeNodeItem<i64>(2, 1, "child", 2, IconKind.Folder, "", true));
-	cycNodes.push(TreeNodeItem<i64>(1, 2, "cycle", 3, IconKind.Folder, "", true));
-	cycNodes.push(TreeNodeItem<i64>(-1, -1, "bad", 4, IconKind.File, "", true));
-	cycTv.setNodes(lh, cycNodes, 200.0, 200.0);
 	i64 dupPt = ceTest.addPoint(lh, 0.501, 0.4);
 	ceTest.movePoint(lh, 1, 0.9999, 0.5);
 	var (cx0, _cy0) = ceTest.pointAt(0); var (cx1, _cy1) = ceTest.pointAt(1); var (cx2, _cy2) = ceTest.pointAt(2);
 	bool curveGuardOk = dupPt == -1 && cx0 < cx1 && cx1 < cx2;
-	bool auditOk = cgBpOk && gvLayoutOk && svLayoutOk && ceLayoutOk && logRingOk && cycTv.visibleRowCount == 2 && curveGuardOk;
-	Console.print(f"{layoutsOk}:{virtWidgetsOk}:{curveOk}:{chromeOk}:{auditOk}");
+	bool auditOk = cgBpOk && ceLayoutOk && curveGuardOk;
+	Console.print(f"{layoutsOk}:{curveOk}:{chromeOk}:{auditOk}");
 }
 """)
-        self.assertEqual(lines, ["true:true:true:true:true"])
+        self.assertEqual(lines, ["true:true:true:true"])
 
     @live_macos
     def test_macos_live_appkit_backend(self):
@@ -896,12 +829,13 @@ void main() {
         self.assertEqual(lines, ["true:true:true:true"])
 
     def test_docs_samples_and_cross_target_c11(self):
-        """Runs all stdlib/UI doc samples (zero Library.Image!) and checks ISO C11 `-pedantic-errors` + cross-targets."""
+        """Runs all stdlib/UI doc samples and checks ISO C11 `-pedantic-errors` + cross-targets."""
         deps = [
             ("Library.Core", ROOT / "stdlib" / "Core"),
             ("Library.Commands", ROOT / "stdlib" / "Commands"),
             ("Library.Geometry", ROOT / "stdlib" / "Geometry"),
             ("Library.System", ROOT / "stdlib" / "System"),
+            ("Library.Image", ROOT / "stdlib" / "Image"),
             ("Library.UI", UI_STDLIB),
         ]
         results = docs.run_samples([UI_STDLIB], self._store, deps=deps, parallel=4)

@@ -11,7 +11,7 @@ BlockingKind blockIo();
 @irreducible("gpuWait") @contextual("gpuWait") @effect(blocks)
 BlockingKind blockGpuWait();
 
-@irreducible("threadWait") @contextual("threadWait") @effect(blocks)
+@irreducible("threadWait") @contextual("threadWait") @effect(blocks) @waits
 BlockingKind blockThreadWait();
 
 @irreducible("compute") @contextual("compute") @effect(blocks)
@@ -27,12 +27,12 @@ node Effect;
 @irreducible("@noThrow") @forbids(throws)
 Effect noThrowEffect();
 
-/// Guarantees no throws, heap/arena allocations, or blocking operations are reachable.
+/// Guarantees no throws, heap/arena allocations, or blocking operations are reachable, and that every loop ends.
 ///
 /// An object whose last reference realtime code drops doesn't end there: neither its destructor nor `free` runs. It ends
 /// when ordinary code of its thread makes its next object, or with the thread. If other threads could reach the object,
 /// its thread is the one that runs `main`, which also ends such objects after each call from C.
-@irreducible("@realtime") @forbids(throws, allocates, arena, blocks)
+@irreducible("@realtime") @forbids(throws, allocates, arena, blocks, unboundedLoop)
 Effect realtimeEffect();
 
 /// Guarantees no heap or arena allocations are reachable.

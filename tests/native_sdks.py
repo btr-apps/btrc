@@ -107,9 +107,26 @@ def apple(test: unittest.TestCase, platform: str) -> Sdk:
     return Sdk(Path(root), ["/usr/bin/env", "-u", "SDKROOT", "-u", "DEVELOPER_DIR", "/usr/bin/clang", "-isysroot", root])
 
 
-def emits_only(test: unittest.TestCase, folder: Path) -> dict[str, str]:
-    """What a build's environment needs so that it writes C and stops: a C compiler for a system that isn't the target."""
-    return {"BTRC_CC": _script(folder / "cc-elsewhere", [str(_zig(test)), "cc", "-target", "wasm32-freestanding"])}
+def emits_only(test: unittest.TestCase, folder: Path, sdk: Sdk | None = None) -> dict[str, str]:
+    """What a build's environment needs so that it writes C and stops: a C compiler for a system that isn't the target.
+
+    For the system of this computer a build asks the compiler where the headers are, not SDKROOT. Then it gets the one of
+    `sdk`, which writes an empty file in place of each program, because the libraries of `sdk` aren't here.
+    """
+    if sdk is None:
+        return {"BTRC_CC": _script(folder / "cc-elsewhere", [str(_zig(test)), "cc", "-target", "wasm32-freestanding"])}
+    path = folder / "cc-headers"
+    path.write_text(f"""#!/bin/sh
+for each in "$@"; do
+    case "$each" in -c | -E | -S | -v | -print* | -dump* | --version) exec {shlex.join(sdk.compiler)} "$@" ;; esac
+done
+while [ $# -gt 1 ]; do
+    [ "$1" = -o ] && : > "$2"
+    shift
+done
+""")
+    path.chmod(0o755)
+    return {"BTRC_CC": str(path)}
 
 
 def host_audio(test: unittest.TestCase, folder: Path) -> dict[str, str]:

@@ -1,0 +1,86 @@
+//! Safe connectionless UDP datagram sockets (`@closes`, IPv4 + IPv6, portable across all 6 native OS targets).
+
+import Library.Core.Text.UTF8;
+import Library.Net.NetSocketBackend;
+import Library.Net.Socket;
+
+const i64 MAX_UDP_DATAGRAM_BYTES = 65535;
+
+/// A received UDP datagram paired with its sender's `SocketAddr`.
+public struct UDPDatagram {
+	public SocketAddr sender;
+	public MemoryRange<u8> data;
+	/// Whether the datagram was longer than the receiver allowed: `data` is its start, and the rest is lost.
+	public bool truncated;
+
+	@inline @noThrow public UDPDatagram(const MemoryRange<u8> data, SocketAddr sender, bool truncated = false) {
+		self.sender = sender;
+		self.data = data;
+		self.truncated = truncated;
+	}
+
+	/// The payload as text. What isn't UTF-8 becomes U+FFFD, since anyone can send anything.
+	public string bodyText() {
+		return UTF8.decodeLossy(self.data);
+	}
+}
+
+/// Owned, deterministically closed UDP datagram socket (`@closes`, IPv4 + IPv6).
+public class UDPSocket {
+	private PlatformRawSocket sock;
+
+	UDPSocket(@closes PlatformRawSocket sock) {
+		self.sock = sock;
+	}
+
+	~UDPSocket() {
+		self.sock.close();
+	}
+
+	/// Creates and binds a UDP socket to IPv4 or IPv6 `addr` (pass port `0` for an ephemeral OS port).
+	public static UDPSocket bind(SocketAddr addr) {
+		return UDPSocket(PlatformRawSocket.bindUDP(addr));
+	}
+
+	/// Returns the actual bound local address and port.
+	public SocketAddr localAddr() {
+		return self.sock.localAddr();
+	}
+
+	/// Sends `data` as a single datagram to `dest`, returning the number of bytes sent.
+	public i64 sendTo(const MemoryRange<u8> data, SocketAddr dest) {
+		return self.sock.sendTo(data, dest);
+	}
+
+	/// Sends UTF-8 `text` as a datagram to `dest`.
+	public i64 sendTextTo(string text, SocketAddr dest) {
+		return self.sendTo(text.toBytes(), dest);
+	}
+
+	/// Receives one datagram along with the sender's `SocketAddr`. Of a longer one the first `maxBytes` arrive, marked as `truncated`.
+	public UDPDatagram recvFrom(i64 maxBytes = MAX_UDP_DATAGRAM_BYTES) {
+		if (maxBytes <= 0) {
+			throw InvalidArgumentError("recvFrom maxBytes must be positive");
+		}
+		// One byte more than wanted, so that a longer datagram shows on every system.
+		i64 wanted = Math.min(maxBytes, MAX_UDP_DATAGRAM_BYTES);
+		MemoryRange<u8> buffer = MemoryRange.allocate<u8>(wanted + 1);
+		var (length, sender) = self.sock.recvFrom(buffer);
+		MemoryRange<u8> data = MemoryRange.allocate<u8>(Math.min(length, wanted));
+		data.copyFrom(buffer);
+		return UDPDatagram(data, sender, length > wanted);
+	}
+
+	/// Polls for an incoming datagram up to `timeoutMs` milliseconds.
+	public bool pollReadable(i32 timeoutMs) {
+		return self.sock.pollReadable(timeoutMs);
+	}
+
+	/// Whether this UDP socket has been closed.
+	@inline @realtime public bool isClosed { get => self.sock.isClosed; }
+
+	/// Closes the UDP socket. Safe to call more than once.
+	@closes @noThrow public void close() {
+		self.sock.close();
+	}
+}

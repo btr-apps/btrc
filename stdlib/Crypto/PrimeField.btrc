@@ -21,7 +21,7 @@ struct LimbArray<N : Number> {
 	}
 
 	/// Writes its `8 N` bytes to `out` from `at` on, the highest first.
-	void writeBigEndian(MemoryRange<u8> out, i64 at) {
+	void writeBigEndian(const MemoryRange<u8> out, i64 at) {
 		i64 last = at + self.limbs.length * LIMB_BYTES - 1;
 		for (i64 i = 0; i < self.limbs.length * LIMB_BYTES; i += 1) {
 			out[last - i] = u8((self.limbs[i >> 3] >> u64((i & 7) * 8)) & 0xff);

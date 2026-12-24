@@ -1,0 +1,86 @@
+//! HTTPTransportNative: HTTP over a TCP connection (`http`) or over TLS 1.3 (`https`), one connection for each request.
+
+import Library.Net.HTTP;
+import Library.Net.HTTPExchange;
+import Library.Net.HTTPFraming;
+import Library.Net.SocketDeadline;
+import Library.Net.TCP;
+import Library.Net.TLS;
+import Library.Net.TLSConfig;
+import Library.Net.TrustStore;
+import Library.Net.URL;
+
+/// Per-`HTTPClient` native transport session, sharing the parsed OS trust store across its requests.
+class PlatformHTTPTransportSession {
+	private SystemTrustCache systemTrust = SystemTrustCache();
+
+	PlatformHTTPTransportSession() {}
+
+	private TLSConfig tlsConfig(string host, HTTPClientConfig config, bool showsIdentity) {
+		TLSConfig tls = TLSConfig(host);
+		tls.verifyCertificates = config.verifyCertificates;
+		tls.verificationTimeUnix = config.verificationTimeUnix;
+		tls.certificateVerifier = config.certificateVerifier;
+		Vector<MemoryRange<u8>>? pinned = config.pinnedRootsDER;
+		if (pinned != null) {
+			tls.trustStore = TrustStore.fromDERCertificates(pinned);
+		}
+		tls.systemTrust = self.systemTrust;
+		tls.identity = showsIdentity ? config.identity : null;
+		tls.alpnProtocols = ["http/1.1"];
+		tls.requestOCSPStapling = config.requestOCSPStapling;
+		tls.handshakeTimeoutMs = config.handshakeTimeoutMs;
+		tls.closeTimeoutMs = config.closeTimeoutMs;
+		return tls;
+	}
+
+	/// Sends one request and reads its answer, all before `deadlineNs`, a time of `Clock.monotonicNanos()`.
+	HTTPResponse exchange(URL url, u16 port, HTTPMethod method, const MemoryRange<u8>? body, HTTPHeaders headers, HTTPClientConfig config, bool showsIdentity, i64? deadlineNs) {
+		var (wireRequest, addedAcceptEncoding) = HTTPFraming.buildWireRequest(method, url, port, body, headers, config);
+		// Whatever can't work with this configuration fails before anything is sent.
+		TLSConfig? tlsConfig = url.scheme == "https" ? self.tlsConfig(url.host, config, showsIdentity) : null;
+		TCPStream tcp = PlatformHTTPTransportSession.connect(url.host, port, config, deadlineNs);
+		HTTPResponse response = tlsConfig == null ? PlatformHTTPTransportSession.overTCP(tcp, method, wireRequest, config, deadlineNs) : PlatformHTTPTransportSession.overTLS(tcp, tlsConfig, url.host, method, wireRequest, config, deadlineNs);
+		return addedAcceptEncoding ? HTTPFraming.decompressIfEncoded(response, config.maxBodyBytes) : response;
+	}
+
+	private static TCPStream connect(string host, u16 port, HTTPClientConfig config, i64? deadlineNs) {
+		TCPStream? holder = TCPStream.connectHostBefore(host, port, SocketDeadline.earlier(deadlineNs, SocketDeadline.after(config.connectTimeoutMs)));
+		try {
+			holder.setDeadline(deadlineNs);
+			holder.setReadTimeout(config.readTimeoutMs);
+			holder.setWriteTimeout(config.writeTimeoutMs);
+			holder.setNoDelay(true);
+			TCPStream tcp = holder;
+			holder = null;
+			return tcp;
+		} finally {
+			holder?.close();
+		}
+	}
+
+	private static HTTPResponse overTCP(@closes TCPStream tcp, HTTPMethod method, const MemoryRange<u8> wireRequest, HTTPClientConfig config, i64? deadlineNs) {
+		try {
+			HTTPExchange exchange = HTTPExchange(tcp, method, config.limits(), false, deadlineNs);
+			exchange.send(wireRequest, true);
+			return exchange.receive();
+		} finally {
+			tcp.close();
+		}
+	}
+
+	private static HTTPResponse overTLS(@closes TCPStream tcp, TLSConfig tlsConfig, string host, HTTPMethod method, const MemoryRange<u8> wireRequest, HTTPClientConfig config, i64? deadlineNs) {
+		TLSStream tls = TLSStream.clientOverTCP(tcp, tlsConfig, host);
+		try {
+			HTTPExchange exchange = HTTPExchange(tls, method, config.limits(), false, deadlineNs);
+			exchange.send(wireRequest, true);
+			if (!exchange.sentAll) {
+				// A server that has refused the request may read nothing more, so closing doesn't wait for it.
+				tls.setCloseTimeout(0);
+			}
+			return exchange.receive();
+		} finally {
+			tls.close();
+		}
+	}
+}

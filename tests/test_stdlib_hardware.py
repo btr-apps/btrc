@@ -70,6 +70,7 @@ import Library.Hardware.Gamepad;
 import Library.Hardware.GamepadTables;
 import Library.Hardware.HidTables;
 import Library.Hardware.UsbTables;
+import Library.Hardware.Virtual.VirtualGamepadProvider;
 
 bool isCode(GamepadBackendKey k, i32 expected) {
 	switch (k) {
@@ -142,17 +143,16 @@ void main() {
 	var (loEnd, _) = r.intensitiesAt(1000);
 	Console.print(Math.absFloat(f64(loMid) - 0.8) < 1e-5 && hiMid == f32(0.0) && Math.absFloat(f64(loAtk) - 0.4) < 1e-5 && loEnd == f32(0.0));
 
-	// GamepadManager backed by VirtualGamepadProvider with uniform GamepadBackendKey injection
+	// Pads in memory, whose buttons and axes are named by the keys of their backends
 	VirtualGamepadProvider provider = VirtualGamepadProvider();
-	GamepadManager mgr = GamepadManager(provider);
 	Handle<GamepadDevice> p1 = provider.connectDevice("DualSense Virtual", 0x054C, 0x0CE6, GamepadBackend.Evdev);
 	Handle<GamepadDevice> p2 = provider.connectDevice("Apple Controller", 0x045E, 0x0B12, GamepadBackend.AppleGC);
-	GamepadDevice? d1 = mgr.device(p1);
-	Console.print(mgr.deviceCount == 2 && d1 != null && d1.isConnected && d1.controllerKind == KnownControllerKind.DualSense);
+	GamepadDevice? d1 = provider.device(p1);
+	Console.print(provider.deviceCount == 2 && d1 != null && d1.isConnected && d1.controllerKind == KnownControllerKind.DualSense);
 	Console.print(provider.injectBackendButton(p1, GamepadBackendKey.Code(0x130), true) && provider.injectBackendAxis(p1, GamepadBackendKey.Code(0x00), f32(0.6)));
 	Console.print(provider.injectBackendButton(p2, GamepadBackendKey.Name("buttonX"), true) && provider.injectBackendAxis(p2, GamepadBackendKey.Name("leftTrigger"), f32(0.75)));
-	GamepadState? s1 = mgr.state(p1, f32(0.2), DeadzoneMode.Radial);
-	GamepadState? s2 = mgr.state(p2);
+	GamepadState? s1 = provider.state(p1, f32(0.2), DeadzoneMode.Radial);
+	GamepadState? s2 = provider.state(p2);
 	bool copyStateOk = false;
 	if (d1 != null) {
 		GamepadState snap = d1.state;
@@ -163,11 +163,11 @@ void main() {
 		copyStateOk = snapMatches && snap2.isPressed(GamepadButton.A) && Math.absFloat(f64(snap2.leftX) - 0.6) < 1e-5;
 	}
 	Console.print(copyStateOk && s1 != null && s1.isPressed(GamepadButton.A) && Math.absFloat(f64(s1.leftX) - 0.5) < 1e-5);
-	Console.print(s2 != null && s2.isPressed(GamepadButton.X) && Math.absFloat(f64(s2[GamepadAxis.LeftTrigger]) - 0.75) < 1e-5 && mgr.disconnect(p2) && mgr.deviceCount == 1);
+	Console.print(s2 != null && s2.isPressed(GamepadButton.X) && Math.absFloat(f64(s2[GamepadAxis.LeftTrigger]) - 0.75) < 1e-5 && provider.disconnect(p2) && provider.deviceCount == 1);
 	// The handle of a disconnected pad finds nothing, also when another pad has its place in the table.
 	Handle<GamepadDevice> p3 = provider.connectDevice("Third");
-	Vector<Handle<GamepadDevice>> ids = mgr.connectedIds();
-	Console.print(mgr.device(p2) == null && mgr.state(p2) == null && !mgr.disconnect(p2) && p3 != p2 && ids.length == 2 && ids[0] == p1 && ids[1] == p3);
+	Vector<Handle<GamepadDevice>> ids = provider.connectedIds();
+	Console.print(provider.device(p2) == null && provider.state(p2) == null && !provider.disconnect(p2) && p3 != p2 && ids.length == 2 && ids[0] == p1 && ids[1] == p3);
 }
 """)
         self.assertEqual(lines, ["true"] * 33)
@@ -178,13 +178,14 @@ import Library.Core.Bytes.Hex;
 import Library.Hardware.Hid;
 import Library.Hardware.HidTables;
 import Library.Hardware.PacketHeaders;
+import Library.Hardware.Virtual.VirtualHidTransport;
 
 void main() {
 	// Real USB HID 1.11 mouse report descriptor (50B)
 	string mouseHex = "05010902A1010901A100050919012903150025019503750181029501750581010501093009311581257F750895028106C0C0";
 	MemoryRange<u8> mouseDesc = Hex.decode(mouseHex);
 	HidParsedDescriptor mp = HidReportDescriptorParser.parse(mouseDesc);
-	Console.print(mp.fields.length == 3 && mp.maxCollectionDepth == 2 && mp.totalInputBits == u64(24));
+	Console.print(mp.fields.length == 3 && mp.maxCollectionDepth == 2 && mp.totalBitsForKind(HidReportKind.Input) == u64(24));
 	Console.print(mp.fields[0].usagePage == 0x09 && mp.fields[0].isVariable && !mp.fields[0].isConstant);
 	Console.print(mp.fields[1].isConstant && mp.fields[1].totalBits == u64(5));
 	Console.print(mp.fields[2].logicalMin == -127 && mp.fields[2].logicalMax == 127 && mp.fields[2].isRelative);
@@ -192,7 +193,7 @@ void main() {
 	// Gamepad descriptor with Report ID, Push/Pop, 16 buttons + 2 axes + Output rumble
 	string padHex = "05010905A1018501A405091901291015002501750195108102B409300931150026FF00750895028102750895029102C0";
 	HidParsedDescriptor gp = HidReportDescriptorParser.parse(Hex.decode(padHex));
-	Console.print(gp.fields.length == 3 && gp.totalInputBits == u64(32) && gp.totalOutputBits == u64(16));
+	Console.print(gp.fields.length == 3 && gp.totalBitsForKind(HidReportKind.Input) == u64(32) && gp.totalBitsForKind(HidReportKind.Output) == u64(16));
 
 	// Overflow-free u64 totalBits on max u32 field
 	HidReportField huge = HidReportField(HidReportKind.Input, 0, 1, 0, 0, 0, 1, 4000000000, 3, 0, 0);
@@ -230,7 +231,7 @@ void main() {
 		MemoryRange<u8>? feat2 = dev.getFeatureReport(5);
 		Console.print(feat2 != null && Hex.encode(feat2, true) == "CAFE");
 		MemoryRange<u8> frame = HidDevice.encodeReportFrame(1, HidReportKind.Input, Hex.decode("AABBCC"));
-		HidReportHeader hdr = HidReportHeader.decode(frame, 0);
+		HidReportHeader hdr = frame.read<HidReportHeader>(0);
 		Console.print(hdr.reportId == 1 && hdr.reportType == 1 && hdr.payloadLength == 3 && frame.length == 7);
 	} finally {
 		dev.close();
@@ -270,20 +271,24 @@ import Library.Hardware.BluetoothTables;
 import Library.Hardware.PacketHeaders;
 import Library.Hardware.Usb;
 import Library.Hardware.UsbTables;
+import Library.Hardware.Virtual.VirtualUsbTransport;
+import Library.Hardware.Virtual.VirtualBleTransport;
 
 void main() {
 	// USB Device Descriptor + full config tree parsed via UsbDescriptorHeader
 	UsbDeviceDescriptor rawDev = UsbDeviceDescriptor(18, 1, 0x0200, 0x00, 0, 0, 64, 0x054C, 0x0CE6, 0x0100, 1, 2, 3, 1);
-	MemoryRange<u8> devBytes = rawDev.encode();
+	ByteWriter devBuf = ByteWriter();
+	devBuf.write(rawDev);
+	MemoryRange<u8> devBytes = devBuf.toMemoryRange();
 	UsbDeviceInfo devInfo = UsbDeviceInfo.fromDescriptor(UsbDescriptorParser.parseDeviceDescriptor(devBytes), 1, 4, UsbSpeed.High, "Sony", "DualSense");
 	Console.print(devBytes.length == 18 && devInfo.vendorId == 0x054C && devInfo.speed == UsbSpeed.High);
 
 	ByteWriter cfgBuf = ByteWriter(41);
-	cfgBuf.writeBytes(UsbConfigDescriptor(9, 2, 41, 1, 1, 0, 0xA0, 250).encode());
-	cfgBuf.writeBytes(UsbInterfaceDescriptor(9, 4, 0, 0, 2, 0x03, 0, 0, 0).encode());
+	cfgBuf.write(UsbConfigDescriptor(9, 2, 41, 1, 1, 0, 0xA0, 250));
+	cfgBuf.write(UsbInterfaceDescriptor(9, 4, 0, 0, 2, 0x03, 0, 0, 0));
 	cfgBuf.writeBytes(Hex.decode("092111010001223200"));
-	cfgBuf.writeBytes(UsbEndpointDescriptor(7, 5, 0x81, 0x03, 64, 4).encode());
-	cfgBuf.writeBytes(UsbEndpointDescriptor(7, 5, 0x02, 0x02, 512, 0).encode());
+	cfgBuf.write(UsbEndpointDescriptor(7, 5, 0x81, 0x03, 64, 4));
+	cfgBuf.write(UsbEndpointDescriptor(7, 5, 0x02, 0x02, 512, 0));
 	UsbConfigurationInfo tree = UsbDescriptorParser.parseConfigurationTree(cfgBuf.toMemoryRange());
 	Console.print(tree.maxPowerMa == 500 && tree.supportsRemoteWakeup && !tree.isSelfPowered && tree.interfaces.length == 1);
 	UsbInterfaceInfo iface0 = tree.interfaces[0];
@@ -336,7 +341,9 @@ void main() {
 	BleUuid hidUuid2 = BleUuid.fromService(BleGattService.HidService);
 	BleUuid midiUuid = BleUuid.fromService(BleGattService.MidiOverBle);
 	HidReportHeader tryHdr = HidReportHeader(1, 2, 16);
-	HidReportHeader? tryDec = HidReportHeader.tryDecode(tryHdr.encode(), 0);
+	ByteWriter tryBuf = ByteWriter();
+	tryBuf.write(tryHdr);
+	HidReportHeader? tryDec = HidReportHeader.tryDecode(tryBuf.toMemoryRange(), 0);
 	Console.print(hidUuid == hidUuid2 && hidUuid.hashCode() == hidUuid2.hashCode() && hidUuid.shortId == 0x1812 && hidUuid.knownServiceName == "Human Interface Device" && midiUuid.shortId == 0 && midiUuid.knownServiceName == "MIDI over BLE" && tryDec != null && tryDec == tryHdr);
 
 	// BLE AD TLV decode, full PDU decode, and negative length rejection
@@ -359,7 +366,7 @@ void main() {
 	Console.print(bleNegLen && bleTruncTlv && bleOddUuid && bleTruncPdu);
 
 	ByteWriter pduBuf = ByteWriter(2 + 6 + adBytes.length);
-	pduBuf.writeBytes(BleAdvHeader(0x40, u8(6 + adBytes.length)).encode());
+	pduBuf.write(BleAdvHeader(0x40, u8(6 + adBytes.length)));
 	pduBuf.writeBytes(Hex.decode("FFEEDDCCBBAA"));
 	pduBuf.writeBytes(adBytes);
 	BleAdvPacket pduPkt = BleAdvPacket.parsePdu(pduBuf.toMemoryRange());
@@ -422,20 +429,20 @@ void main() {
         leak_programs = [
             (
                 "HidDevice",
-                'import Library.Hardware.Hid;\nvoid main() {\n'
+                'import Library.Hardware.Hid;\nimport Library.Hardware.Virtual.VirtualHidTransport;\nvoid main() {\n'
                 '\tHidDevice d = HidDevice.open(HidDeviceInfo("/dev/hid0", 1, 2, 1, 5), VirtualHidTransport(MemoryRange.allocate<u8>(0)));\n'
                 '\tConsole.print(d.isClosed);\n}\n',
             ),
             (
                 "UsbDevice",
-                'import Library.Hardware.Usb;\nvoid main() {\n'
+                'import Library.Hardware.Usb;\nimport Library.Hardware.Virtual.VirtualUsbTransport;\nvoid main() {\n'
                 '\tUsbDeviceInfo info = UsbDeviceInfo(1, 1, 1, 2, 0x0200, 0x0100, 0, 0, 0, 64, 1);\n'
                 '\tUsbDevice u = UsbDevice.open(info, Vector<UsbConfigurationInfo>(), VirtualUsbTransport());\n'
                 '\tConsole.print(u.isClosed);\n}\n',
             ),
             (
                 "BleDevice",
-                'import Library.Hardware.Bluetooth;\nvoid main() {\n'
+                'import Library.Hardware.Bluetooth;\nimport Library.Hardware.Virtual.VirtualBleTransport;\nvoid main() {\n'
                 '\tBleDevice b = BleDevice.connect(BleAddress.parse("AA:BB:CC:DD:EE:FF"), "Pad", VirtualBleTransport());\n'
                 '\tConsole.print(b.isClosed);\n}\n',
             ),
@@ -448,20 +455,20 @@ void main() {
         double_close_programs = [
             (
                 "HidDevice",
-                'import Library.Hardware.Hid;\nvoid main() {\n'
+                'import Library.Hardware.Hid;\nimport Library.Hardware.Virtual.VirtualHidTransport;\nvoid main() {\n'
                 '\tHidDevice d = HidDevice.open(HidDeviceInfo("/dev/hid0", 1, 2, 1, 5), VirtualHidTransport(MemoryRange.allocate<u8>(0)));\n'
                 '\td.close();\n\td.close();\n}\n',
             ),
             (
                 "UsbDevice",
-                'import Library.Hardware.Usb;\nvoid main() {\n'
+                'import Library.Hardware.Usb;\nimport Library.Hardware.Virtual.VirtualUsbTransport;\nvoid main() {\n'
                 '\tUsbDeviceInfo info = UsbDeviceInfo(1, 1, 1, 2, 0x0200, 0x0100, 0, 0, 0, 64, 1);\n'
                 '\tUsbDevice u = UsbDevice.open(info, Vector<UsbConfigurationInfo>(), VirtualUsbTransport());\n'
                 '\tu.close();\n\tu.close();\n}\n',
             ),
             (
                 "BleDevice",
-                'import Library.Hardware.Bluetooth;\nvoid main() {\n'
+                'import Library.Hardware.Bluetooth;\nimport Library.Hardware.Virtual.VirtualBleTransport;\nvoid main() {\n'
                 '\tBleDevice b = BleDevice.connect(BleAddress.parse("AA:BB:CC:DD:EE:FF"), "Pad", VirtualBleTransport());\n'
                 '\tb.close();\n\tb.close();\n}\n',
             ),

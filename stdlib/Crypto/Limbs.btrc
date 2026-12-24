@@ -132,7 +132,7 @@ class Limbs {
 
 	/// `out` = the entry with the number `choice`, below `LIMB_CHOICES`, of a table that starts at `from`, whose entries are as long as
 	/// `out`. Every entry is read, so the memory accesses don't tell which one it was.
-	static void pickInto(const MemoryRange<u64> table, i64 from, u64 choice, MemoryRange<u64> out) {
+	static void pickInto(const MemoryRange<u64> table, i64 from, u64 choice, const MemoryRange<u64> out) {
 		i64 width = out.length;
 		if (from < 0 || from > table.length - LIMB_CHOICES * width) {
 			throw IndexError(from, table.length);
@@ -148,7 +148,7 @@ class Limbs {
 	}
 
 	/// `out = a * b + c`, where `out` has the limbs of `a` and `b` together and `c` no more than `a`.
-	static void mulAddInto(const MemoryRange<u64> a, const MemoryRange<u64> b, const MemoryRange<u64> c, MemoryRange<u64> out) {
+	static void mulAddInto(const MemoryRange<u64> a, const MemoryRange<u64> b, const MemoryRange<u64> c, const MemoryRange<u64> out) {
 		out.fill(0);
 		out.copyRange(0, c, 0, c.length);
 		for (i64 j = 0; j < b.length; j += 1) {

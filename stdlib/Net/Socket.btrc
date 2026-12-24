@@ -1,9 +1,9 @@
 //! Portable `SocketAddr` value struct and `ShutdownMode` enum (available on all 7 OS targets).
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.Hash;
-import Library.Net.IpAddr;
+import Library.Net.IPAddr;
 
 const i64 MAX_SCOPE_ID_DIGITS = 9;
 const i64 SOCKADDR_PORT_BYTES = 2;
@@ -18,7 +18,7 @@ u32? tryParseScopeId(string text) {
 	u32 id = 0;
 	for (i64 i = 0; i < text.length; i += 1) {
 		u8 digit = text.byteAt(i);
-		if (!Ascii.isDigit(digit)) {
+		if (!ASCII.isDigit(digit)) {
 			return null;
 		}
 		id = id * 10 + u32(digit - '0');

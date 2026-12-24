@@ -69,9 +69,10 @@ EXPECTED = (
     ("client alert", "21 2 bytes, sealed alike"),
     ("server alert", "21 2 bytes, sealed alike"),
 )
-PROGRAM = """import Library.Core.Bytes.{ByteWriter, Hex};
+PROGRAM = """import Library.Core.Memory.Runtime;
+import Library.Core.Bytes.{ByteWriter, Hex};
 import Library.Crypto.{ConstantTime, Errors, SHA256, X25519};
-import Library.Net.{TlsKeySchedule, TlsWireTable, TlsWireTypes};
+import Library.Net.{TLSKeySchedule, TLSWireTable, TLSWireTypes};
 
 void show(string what, MemoryRange<u8> value) {
 	Console.print(f"{what}: {Hex.encode(value)}");
@@ -79,12 +80,12 @@ void show(string what, MemoryRange<u8> value) {
 
 /// The two ends of one direction of the connection.
 class Direction {
-	private TlsRecordCipher sender;
-	private TlsRecordCipher receiver;
+	private TLSRecordCipher sender;
+	private TLSRecordCipher receiver;
 
 	Direction(MemoryRange<u8> secret) {
-		self.sender = TlsRecordCipher(TlsCipherSuite.Aes128GcmSha256, secret);
-		self.receiver = TlsRecordCipher(TlsCipherSuite.Aes128GcmSha256, secret);
+		self.sender = TLSRecordCipher(TLSCipherSuite.Aes128GcmSha256, secret);
+		self.receiver = TLSRecordCipher(TLSCipherSuite.Aes128GcmSha256, secret);
 	}
 
 	/// Opens the record in argument `index` and seals its content again, which must give the same record.
@@ -94,7 +95,7 @@ class Direction {
 		var (kind, content) = self.receiver.open(opened);
 		MemoryRange<u8> again = MemoryRange.allocate<u8>(sealed.length);
 		again.copyRange(5, content, 0, content.length);
-		TlsContentType contentType = kind == 21 ? TlsContentType.Alert : kind == 22 ? TlsContentType.Handshake : TlsContentType.ApplicationData;
+		TLSContentType contentType = kind == 21 ? TLSContentType.Alert : kind == 22 ? TLSContentType.Handshake : TLSContentType.ApplicationData;
 		MemoryRange<u8> record = self.sender.seal(contentType, again, content.length);
 		bool alike = record.length == sealed.length && ConstantTime.equals(again, sealed);
 		Console.print(f"{what}: {kind} {content.length} bytes, {alike ? "sealed alike" : "sealed otherwise"}");
@@ -110,7 +111,7 @@ void main() {
 	transcript.writeBytes(Hex.decode(Runtime.arg(3)));
 	transcript.writeBytes(Hex.decode(Runtime.arg(4)));
 	MemoryRange<u8> shared = X25519.scalarMult(clientKey, X25519.publicKey(serverKey));
-	TlsKeySchedule schedule = TlsKeySchedule(TlsCipherSuite.Aes128GcmSha256);
+	TLSKeySchedule schedule = TLSKeySchedule(TLSCipherSuite.Aes128GcmSha256);
 	try {
 		var (clientHandshake, serverHandshake) = schedule.deriveHandshakeSecrets(shared, SHA256.hash(transcript.toMemoryRange()));
 		show("client handshake traffic secret", clientHandshake);
@@ -118,7 +119,7 @@ void main() {
 		MemoryRange<u8> flight = Direction(serverHandshake).pass("server flight", 5);
 		transcript.writeBytes(flight.slice(0, flight.length - 36));
 		show("server finished", flight.sliceFrom(flight.length - 32));
-		show("server finished, computed", TlsKeySchedule.computeFinishedVerifyData(hash, serverHandshake, SHA256.hash(transcript.toMemoryRange())));
+		show("server finished, computed", TLSKeySchedule.computeFinishedVerifyData(hash, serverHandshake, SHA256.hash(transcript.toMemoryRange())));
 		transcript.writeBytes(flight.sliceFrom(flight.length - 36));
 		MemoryRange<u8> untilServerFinished = SHA256.hash(transcript.toMemoryRange());
 		var (clientData, serverData, exporter) = schedule.deriveApplicationSecretsWithExporter(untilServerFinished);
@@ -127,11 +128,11 @@ void main() {
 		show("exporter master secret", exporter);
 		MemoryRange<u8> finished = Direction(clientHandshake).pass("client flight", 6);
 		show("client finished", finished.sliceFrom(4));
-		show("client finished, computed", TlsKeySchedule.computeFinishedVerifyData(hash, clientHandshake, untilServerFinished));
+		show("client finished, computed", TLSKeySchedule.computeFinishedVerifyData(hash, clientHandshake, untilServerFinished));
 		transcript.writeBytes(finished);
 		MemoryRange<u8> resumption = schedule.deriveResumptionMasterSecret(SHA256.hash(transcript.toMemoryRange()));
 		show("resumption master secret", resumption);
-		show("resumption secret", TlsKeySchedule.hkdfExpandLabel(hash, resumption, "resumption", MemoryRange.allocate<u8>(2), 32));
+		show("resumption secret", TLSKeySchedule.hkdfExpandLabel(hash, resumption, "resumption", MemoryRange.allocate<u8>(2), 32));
 		Direction fromClient = Direction(clientData);
 		Direction fromServer = Direction(serverData);
 		fromServer.pass("session ticket", 7);

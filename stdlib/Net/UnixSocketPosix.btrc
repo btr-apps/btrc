@@ -1,5 +1,6 @@
 //! UnixSocketPosix: live POSIX `AF_UNIX` `SOCK_STREAM` listener and stream transport with `FD_CLOEXEC`, `SIGPIPE` suppression, `poll()` deadlines, and safe unlink-before-close cleanup.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Net.RawNet;
 import Library.Net.RawUnixSock;
 import Library.Net.UnixSocket;

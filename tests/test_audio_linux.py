@@ -68,6 +68,8 @@ SESSION = "wireplumber.profiles = { main = { hardware.audio = disabled hardware.
 # Plays a level of its own on each channel, and counts the blocks in which every input channel has the level of the output
 # channel that it is wired to. `rounds` makes every 40th block late.
 LEVELS = """
+import Library.Core.Concurrency.Atomic;
+
 class Levels implements IAudioCallback {
 	public Atomic<i64> heard = Atomic<i64>(0);
 	public Atomic<i64> late = Atomic<i64>(0);
@@ -352,7 +354,8 @@ class AlsaTests(Program):
                 f'  playback.pcm {{ type file slave.pcm nothing file "{raw}/out" format raw }}\n'
                 f'  capture.pcm {{ type file slave.pcm nothing file "/dev/null" infile "{raw}/in" format raw }} }}\n')
             with unittest.mock.patch.dict(os.environ, {"ALSA_CONFIG_PATH": f"{raw}/asound.conf"}):
-                lines = self.run_lines("""import Library.Audio.Devices.AlsaBackend;
+                lines = self.run_lines("""import Library.Core.Concurrency.Atomic;
+import Library.Audio.Devices.AlsaBackend;
 
 /// Plays what it records, the two channels exchanged.
 class Swap implements IAudioCallback {

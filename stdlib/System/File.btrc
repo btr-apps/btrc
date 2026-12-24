@@ -381,7 +381,7 @@ public class File {
 	/// file gets `0o666` less the umask. `mode` sets the permission bits in both cases, and nobody else can read the new content
 	/// before that. A link at `path` is followed and stays a link. A file that this program may not write to is not replaced, and
 	/// neither is one in a folder where it may not create files.
-	public static void atomicWrite(string path, MemoryRange<u8> data, u32? mode = null) {
+	public static void atomicWrite(string path, const MemoryRange<u8> data, u32? mode = null) {
 		MemoryRange<u8>? left = data;
 		bool done = platformReplaceFile(path, NEW_FILE_MODE, mode, true, () => {
 			MemoryRange<u8>? chunk = left;

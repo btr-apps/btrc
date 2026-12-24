@@ -1,5 +1,6 @@
 //! SHA512: FIPS 180-4 SHA-512 and SHA-384 sharing one 64-bit compression core.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.{Bits, Bytes, Hex};
 import Library.Crypto.Digest;
 
@@ -144,7 +145,7 @@ class SHA512Core {
 		}
 	}
 
-	void finishWordsInto(i64 wordCount, MemoryRange<u8> out) {
+	void finishWordsInto(i64 wordCount, const MemoryRange<u8> out) {
 		i64 outBytes = wordCount * 8;
 		if (out.length < outBytes) {
 			throw InvalidArgumentError(f"SHA output buffer must be at least {outBytes} bytes");

@@ -201,18 +201,17 @@ PLACES = [(f"Vector<i64> old = o.{old}; {place} {store} Console.print(show(old))
      "Vector<i64> old = v; v[i] = go(); Console.print(show(old));", "40 2 3"),
 ]
 PLACES = [(f"Grid o = Grid(); Grid.total = 0; {line}", printed) for line, printed in PLACES]
-# `cut` empties the list, and so does the destructor of what `leave` made when the cycle collector runs.
+# `cut` empties the list, and so does the destructor of what `Held` has, where `work` or `calm` lets go of it.
 CUT = """
-class Ring {
-    public Ring? me = null;
+class Last {
     public Vector<Leaf> v;
-    public Ring(Vector<Leaf> v) { self.v = v; }
-    public ~Ring() { try { cut(self.v); } catch (IError e) { } }
+    public Last(Vector<Leaf> v) { self.v = v; }
+    public ~Last() { try { cut(self.v); } catch (IError e) { } }
 }
-void leave(Vector<Leaf> v) { Ring ring = Ring(v); ring.me = ring; }
+class Held { public Last? last; public Held(Vector<Leaf> v) { self.last = Last(v); } }
 i64 cut(Vector<Leaf> v) { v[2].n = 44; v[2] = Leaf(55); v.clear(); v.push(Leaf(7)); return 0; }
-i64 work() { return Runtime.collectCycles() * 0; }
-@noThrow i64 calm() { return Runtime.collectCycles() * 0; }
+i64 work(Held h) { h.last = null; return 0; }
+@noThrow i64 calm(Held h) { h.last = null; return 0; }
 i64 first(i64 a, i64 b) { return a; }
 Key key(i64 n) { return Key(n); }
 """
@@ -277,17 +276,17 @@ class Order(Programs):
         self.shows(PLACES)
 
     def test_a_proven_element_is_read_before_the_code_that_can_remove_it(self):
-        for value, printed in (("v[i].n + work()", 33), ("v[i].n + calm()", 33), ("first(v[i].n, work())", 33),
-                               ("first(v[i].n, calm())", 33), ("v[i].n + cut(v)", 33), ("v[i].plus(cut(v))", 440),
+        for value, printed in (("v[i].n + work(h)", 33), ("v[i].n + calm(h)", 33), ("first(v[i].n, work(h))", 33),
+                               ("first(v[i].n, calm(h))", 33), ("v[i].n + cut(v)", 33), ("v[i].plus(cut(v))", 440),
                                ("first(a = v[i].n, b = cut(v))", 33), ("first(b = cut(v), a = v[i].n)", "refused"),
                                ("cut(v) + v[i].n", "refused"), ("key(cut(v)) > key(v[i].n) ? 1 : 2", "refused"),
                                ("key(v[i].n) > key(cut(v)) ? 1 : 2", 1)):
             with self.subTest(value):
-                self.prints([str(printed), "1"], "Vector<Leaf> v = [Leaf(11), Leaf(22), Leaf(33)];", "leave(v);",
-                            "try { Console.print(third(v)); } catch (IndexError e) { Console.print(\"refused\"); }",
+                self.prints([str(printed), "1"], "Vector<Leaf> v = [Leaf(11), Leaf(22), Leaf(33)];", "Held h = Held(v);",
+                            "try { Console.print(third(v, h)); } catch (IndexError e) { Console.print(\"refused\"); }",
                             "Console.print(v.length);", before=f"""
                 {BOX}{CUT}
-                i64 third(Vector<Leaf> v) {{ i64 i = 2; if (i < v.length) {{ return {value}; }} return -1; }}
+                i64 third(Vector<Leaf> v, Held h) {{ i64 i = 2; if (i < v.length) {{ return {value}; }} return -1; }}
                 """)
 
     def test_every_c_compiler_gives_the_same_result(self):
@@ -378,7 +377,7 @@ class Shaders(unittest.TestCase):
 
 KINDS = """
 import Library.Core.MemoryRange;
-import Library.Core.Mutex;
+import Library.Core.Concurrency.Mutex;
 struct Spot {
 	public i64 n = 0;
 	public Vec2<f32> v = @vec2(0.0, 0.0);
@@ -478,8 +477,8 @@ f32x3 made(i64 n) { step(); return f32x3(f32(n), 2.0, 3.0); }
         shutil.copytree(ROOT / "stdlib/Core", core, ignore=shutil.ignore_patterns("build"))
         (core / "Raised.btrc").write_text("""//! Raised: a flag that threads share.
 
-import Library.Core.Atomic;
-import Library.Core.Memory;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Memory.Memory;
 
 /// A flag that any thread can raise.
 public class Raised {

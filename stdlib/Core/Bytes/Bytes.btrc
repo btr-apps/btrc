@@ -3,7 +3,7 @@
 import Library.Core.Bytes.Bits;
 import Library.Core.Error;
 import Library.Core.Math;
-import Library.Core.Memory;
+import Library.Core.Memory.Memory;
 import Library.Core.MemoryRange;
 
 /// Reads and writes numbers at an offset in bytes: `Bytes.readU32BE(file, 0)`. `LE` has the lowest byte first, `BE` the
@@ -498,11 +498,5 @@ public class Bytes {
 
 	@inline @realtime public static bool tryWriteF64BE(MemoryRange<u8> buf, i64 off, f64 v) {
 		return Bytes.tryWriteU64BE(buf, off, Math.f64ToBits(v));
-	}
-
-	/// Fills `buf` with zeros, in a way that the C compiler doesn't leave out.
-	@realtime static void wipe(MemoryRange<u8> buf) {
-		buf.fill(0);
-		buf.fence();
 	}
 }

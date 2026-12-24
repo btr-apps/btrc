@@ -5,8 +5,7 @@ import Library.Core.Time.Duration;
 import Library.GPU.CommandEncoder;
 import Library.GPU.FormatMath;
 import Library.GPU.FrameClock;
-import Library.GPU.MetalBlit;
-import Library.GPU.MetalPool;
+import Library.GPU.MetalFoundation;
 import Library.GPU.MetalResources;
 import Library.GPU.RawApplePool;
 import Library.GPU.RawMetal;
@@ -26,7 +25,7 @@ const u64 MTL_STATUS_ERROR = 5;
 
 /// What a program is told of a command buffer that the GPU gave up.
 string metalFailure(MtlObject cmdBuf) {
-	string reason = MetalInvocationBridge.describeError(MTLCommandBuffer_error(cmdBuf), "Metal gives no reason");
+	string reason = describeError(MTLCommandBuffer_error(cmdBuf), "Metal gives no reason");
 	return f"the GPU gave up a command buffer: {reason}";
 }
 
@@ -43,7 +42,6 @@ struct MetalSubmission {
 
 /// The command queue, and its command buffers that the GPU still works on. They have numbers, from 1.
 class MetalQueueTracker {
-	MetalAutoreleaseHelper pools;
 	// Null once the device is closed.
 	MtlObject? queue;
 	// The last ones that were committed, the oldest first. Those that have finished stay until the next commit.
@@ -55,8 +53,7 @@ class MetalQueueTracker {
 	i64 completedTicket = 0;
 	string? pendingError = null;
 
-	MetalQueueTracker(MetalAutoreleaseHelper pools, MtlObject queue) {
-		self.pools = pools;
+	MetalQueueTracker(MtlObject queue) {
 		self.queue = queue;
 		self.submissions = Deque<MetalSubmission>(MTL_MAX_INFLIGHT_CMDBUFS);
 		self.finishTimes = FinishTimes();
@@ -114,11 +111,11 @@ class MetalQueueTracker {
 		if (self.pendingError != null) {
 			return;
 		}
-		PoolRef? pool = self.pools.pushPool();
+		PoolRef? pool = pushPool();
 		try {
 			self.pendingError = metalFailure(cmdBuf);
 		} finally {
-			self.pools.drainPool(pool);
+			drainPool(pool);
 		}
 	}
 

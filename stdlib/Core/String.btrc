@@ -1,15 +1,15 @@
 //! Text: an immutable sequence of UTF-8 bytes.
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.Core.Bytes.Hash;
 import Library.Core.Bytes.SipHash;
 import Library.Core.Error;
 import Library.Core.IFormattable;
 import Library.Core.IHashable;
 import Library.Core.Math;
-import Library.Core.Memory;
+import Library.Core.Memory.Memory;
 import Library.Core.MemoryRange;
-import Library.Core.Storage;
+import Library.Core.Memory.Storage;
 import Library.Core.StringBuilder;
 import Library.Core.Text.FloatFormat;
 import Library.Core.Text.NumberReader;
@@ -89,19 +89,19 @@ public class string implements IFormattable, IHashable {
 		self.copyInto(dst.address, dstOffset);
 	}
 
-	/// Throws `NulError` if this string has a NUL, since C would take that for its end.
-	@ui void requireNoNul() {
+	/// Throws `NULError` if this string has a NUL, since C would take that for its end.
+	@ui void requireNoNUL() {
 		for (i64 i = 0; i < self.bytes; i += 1) {
 			if (Memory.read(self.start, i) == 0) {
-				throw NulError(i);
+				throw NULError(i);
 			}
 		}
 	}
 
 	/// Copies this string's bytes into a fresh zero-terminated `MemoryRange<u8>`, as C takes text. Throws
-	/// `NulError` if one of them is a NUL: bytes with a NUL inside go to C as a `MemoryRange<u8>`.
+	/// `NULError` if one of them is a NUL: bytes with a NUL inside go to C as a `MemoryRange<u8>`.
 	@ui public MemoryRange<u8> toNullTerminatedBytes() {
-		self.requireNoNul();
+		self.requireNoNUL();
 		Storage<u8> storage = Storage.zeroed<u8>(self.bytes + 1);
 		self.copyInto(storage.start, 0);
 		return MemoryRange<u8>(storage, storage.start, self.bytes + 1);
@@ -158,16 +158,6 @@ public class string implements IFormattable, IHashable {
 		string text = string.withRoom(1);
 		Memory.initialize(text.start, 0, byte);
 		return text;
-	}
-
-	/// Prints text on a line of its own.
-	public static void printLine(string value) {
-		Memory.writeLine(value.start, value.bytes, false);
-	}
-
-	/// Prints text to standard error on a line of its own.
-	public static void printError(string value) {
-		Memory.writeLine(value.start, value.bytes, true);
 	}
 
 	/// A string is already text.
@@ -285,14 +275,14 @@ public class string implements IFormattable, IHashable {
 		return self.indexOf(needle, 0) >= 0;
 	}
 
-	private static bool isAsciiSpace(u8 ch) {
-		return Ascii.isSpace(ch) || ch == 0x0B || ch == 0x0C;
+	private static bool isASCIISpace(u8 ch) {
+		return ASCII.isSpace(ch) || ch == 0x0B || ch == 0x0C;
 	}
 
 	/// Zero-copy slice with leading ASCII whitespace removed.
 	public string trimStart() {
 		i64 i = 0;
-		while (i < self.bytes && string.isAsciiSpace(Memory.read(self.start, i))) {
+		while (i < self.bytes && string.isASCIISpace(Memory.read(self.start, i))) {
 			i += 1;
 		}
 		return self.slice(i, self.bytes);
@@ -301,7 +291,7 @@ public class string implements IFormattable, IHashable {
 	/// Zero-copy slice with trailing ASCII whitespace removed.
 	public string trimEnd() {
 		i64 end = self.bytes;
-		while (end > 0 && string.isAsciiSpace(Memory.read(self.start, end - 1))) {
+		while (end > 0 && string.isASCIISpace(Memory.read(self.start, end - 1))) {
 			end -= 1;
 		}
 		return self.slice(0, end);
@@ -310,30 +300,30 @@ public class string implements IFormattable, IHashable {
 	/// Zero-copy slice with leading and trailing ASCII whitespace removed.
 	public string trim() {
 		i64 i = 0;
-		while (i < self.bytes && string.isAsciiSpace(Memory.read(self.start, i))) {
+		while (i < self.bytes && string.isASCIISpace(Memory.read(self.start, i))) {
 			i += 1;
 		}
 		i64 end = self.bytes;
-		while (end > i && string.isAsciiSpace(Memory.read(self.start, end - 1))) {
+		while (end > i && string.isASCIISpace(Memory.read(self.start, end - 1))) {
 			end -= 1;
 		}
 		return self.slice(i, end);
 	}
 
 	/// Returns a copy with ASCII uppercase bytes (`A`..`Z`) lowered.
-	public string toLowerAscii() {
+	public string toLowerASCII() {
 		string lower = string.withRoom(self.bytes);
 		for (i64 i = 0; i < self.bytes; i += 1) {
-			Memory.initialize(lower.start, i, Ascii.toLowerByte(Memory.read(self.start, i)));
+			Memory.initialize(lower.start, i, ASCII.toLowerByte(Memory.read(self.start, i)));
 		}
 		return lower;
 	}
 
 	/// Returns a copy with ASCII lowercase bytes (`a`..`z`) uppercased.
-	public string toUpperAscii() {
+	public string toUpperASCII() {
 		string upper = string.withRoom(self.bytes);
 		for (i64 i = 0; i < self.bytes; i += 1) {
-			Memory.initialize(upper.start, i, Ascii.toUpperByte(Memory.read(self.start, i)));
+			Memory.initialize(upper.start, i, ASCII.toUpperByte(Memory.read(self.start, i)));
 		}
 		return upper;
 	}
@@ -449,7 +439,7 @@ public class string implements IFormattable, IHashable {
 		u64 acc = 0;
 		while (i < end) {
 			u8 ch = Memory.read(self.start, i);
-			if (!Ascii.isDigit(ch)) {
+			if (!ASCII.isDigit(ch)) {
 				return null;
 			}
 			u64 d = u64(ch - '0');
@@ -481,7 +471,7 @@ public class string implements IFormattable, IHashable {
 		u64 acc = 0;
 		for (i64 i = 0; i < self.bytes; i += 1) {
 			u8 ch = Memory.read(self.start, i);
-			if (!Ascii.isDigit(ch)) {
+			if (!ASCII.isDigit(ch)) {
 				return null;
 			}
 			u64 d = u64(ch - '0');

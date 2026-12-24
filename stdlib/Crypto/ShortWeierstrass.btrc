@@ -3,6 +3,7 @@
 //! They use the complete projective formulas of Renes, Costello and Batina (2015), which hold for any two points. Coordinates and scalars
 //! decide no branch and no memory address.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.Limbs;

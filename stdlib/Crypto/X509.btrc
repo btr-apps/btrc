@@ -1,12 +1,13 @@
 //! X509: strict RFC 5280 X.509 v3 certificate parser, extension validation, and OpenSSL `TRUSTED CERTIFICATE` support.
 
+import Library.Core.Bytes.ByteReader;
 import Library.Core.Set;
-import Library.Crypto.Asn1;
+import Library.Crypto.ASN1;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.X509Key;
 import Library.Crypto.X509Name;
-import Library.Crypto.X509Oids;
+import Library.Crypto.X509OIDs;
 import Library.Crypto.X509Policy;
 
 const u8 ASN1_TAG_CTX0_CONSTRUCTED = 0xA0;
@@ -23,20 +24,20 @@ const i64 X509_KEY_USAGE_DIGITAL_SIG_BIT = 0;
 const i64 X509_KEY_USAGE_KEY_CERT_SIGN_BIT = 5;
 
 /// Outcome status of X.509 certificate chain verification.
-public enum X509VerifyStatus : u8 { Valid, EmptyChain, MalformedCertificate, Expired, NotYetValid, HostnameMismatch, UntrustedRoot, BadSignature, NotCa, PathLengthExceeded, KeyUsageViolation, ExtendedKeyUsageViolation, UnsupportedAlgorithm, CriticalExtensionUnsupported, NameConstraintsViolation, ChainTooLong, SignatureBudgetExceeded, Revoked, PolicyViolation }
+public enum X509VerifyStatus : u8 { Valid, EmptyChain, MalformedCertificate, Expired, NotYetValid, HostnameMismatch, UntrustedRoot, BadSignature, NotCA, PathLengthExceeded, KeyUsageViolation, ExtendedKeyUsageViolation, UnsupportedAlgorithm, CriticalExtensionUnsupported, NameConstraintsViolation, ChainTooLong, SignatureBudgetExceeded, Revoked, PolicyViolation }
 
 /// Parsed X.509 v1/v2/v3 certificate preserving exact DER slices, canonical DNs, extensions, and OpenSSL aux trust.
 public class X509Certificate {
 	/// Complete original DER encoding of this certificate.
-	public const MemoryRange<u8> rawDer;
+	public const MemoryRange<u8> rawDER;
 	/// Exact DER bytes of `tbsCertificate` covered by the issuer's signature.
 	public const MemoryRange<u8> tbsRaw;
 	/// X.509 version (`1`, `2`, or `3`).
 	public const i64 version;
 	/// Exact DER bytes of `issuer` Name.
-	public const MemoryRange<u8> issuerDer;
+	public const MemoryRange<u8> issuerDER;
 	/// Exact DER bytes of `subject` Name.
-	public const MemoryRange<u8> subjectDer;
+	public const MemoryRange<u8> subjectDER;
 	/// RFC 5280 §7.1 canonicalized string form of `issuer` DN.
 	public const string canonicalIssuer;
 	/// RFC 5280 §7.1 canonicalized string form of `subject` DN.
@@ -59,7 +60,7 @@ public class X509Certificate {
 	/// Whether `BasicConstraints` extension was present.
 	public bool hasBasicConstraints = false;
 	/// `BasicConstraints.cA` flag.
-	public bool isCa = false;
+	public bool isCA = false;
 	/// Optional `BasicConstraints.pathLenConstraint`.
 	public i64? pathLenConstraint = null;
 	/// Whether `KeyUsage` extension was present.
@@ -75,9 +76,9 @@ public class X509Certificate {
 	/// Whether `SubjectAltName` extension (`2.5.29.17`) was present.
 	public bool hasSanExtension = false;
 	/// Subject Alternative Name `dNSName` entries.
-	public Vector<string> sanDnsNames = Vector<string>();
+	public Vector<string> sanDNSNames = Vector<string>();
 	/// Subject Alternative Name `iPAddress` entries (4 bytes for IPv4, 16 bytes for IPv6).
-	public Vector<MemoryRange<u8>> sanIpAddresses = Vector<MemoryRange<u8>>();
+	public Vector<MemoryRange<u8>> sanIPAddresses = Vector<MemoryRange<u8>>();
 	/// Subject Alternative Name `directoryName` entries in canonical DN form.
 	public Vector<string> sanDirectoryNames = Vector<string>();
 	/// Tags of the other kinds of `GeneralName` that this certificate has, in `SubjectAltName` or, for a mail address, in its subject.
@@ -89,30 +90,30 @@ public class X509Certificate {
 	/// Optional `NameConstraints` extension (`2.5.29.30`).
 	public X509NameConstraints? nameConstraints = null;
 	/// First unrecognized critical extension OID encountered (non-empty causes chain verification to reject).
-	public string unsupportedCriticalOid = "";
+	public string unsupportedCriticalOID = "";
 	/// OpenSSL `TRUSTED CERTIFICATE` aux permitted trust purpose OIDs (empty means unrestricted).
-	public Vector<string> auxTrustOids = Vector<string>();
+	public Vector<string> auxTrustOIDs = Vector<string>();
 	/// OpenSSL `TRUSTED CERTIFICATE` aux explicitly distrusted purpose OIDs.
-	public Vector<string> auxRejectOids = Vector<string>();
+	public Vector<string> auxRejectOIDs = Vector<string>();
 	/// What its policy extensions say.
 	X509Policies policies = X509Policies();
 	/// Whether subject and issuer are the same name.
 	public const bool isSelfIssued;
 
-	/// Reads the certificate in `certificate`, whose bytes are `rawDer`.
-	private X509Certificate(Asn1Element certificate, const MemoryRange<u8> rawDer, bool forTrustAnchor) {
+	/// Reads the certificate in `certificate`, whose bytes are `rawDER`.
+	private X509Certificate(ASN1Element certificate, const MemoryRange<u8> rawDER, bool forTrustAnchor) {
 		certificate.expectTag(ASN1_TAG_SEQUENCE);
-		Vector<Asn1Element> top = certificate.children();
+		Vector<ASN1Element> top = certificate.children();
 		if (top.length != 3) {
 			throw FormatError("X.509 Certificate must contain tbsCertificate, signatureAlgorithm, and signatureValue");
 		}
 		top[0].expectTag(ASN1_TAG_SEQUENCE);
 		var (algorithm, saltLen) = parseX509SignatureAlgorithm(top[1], forTrustAnchor);
-		Vector<Asn1Element> tbs = top[0].children();
+		Vector<ASN1Element> tbs = top[0].children();
 		i64 at = 0;
 		i64 version = 1;
 		if (tbs.length > 0 && tbs[0].tag == ASN1_TAG_CTX0_CONSTRUCTED) {
-			Vector<Asn1Element> inner = tbs[0].children();
+			Vector<ASN1Element> inner = tbs[0].children();
 			if (inner.length != 1) {
 				throw FormatError("X.509 version wrapper must contain 1 INTEGER");
 			}
@@ -135,7 +136,7 @@ public class X509Certificate {
 		}
 		X509DistinguishedName issuer = X509DistinguishedName(tbs[at + 2]);
 		tbs[at + 3].expectTag(ASN1_TAG_SEQUENCE);
-		Vector<Asn1Element> times = tbs[at + 3].children();
+		Vector<ASN1Element> times = tbs[at + 3].children();
 		if (times.length != 2) {
 			throw FormatError("X.509 Validity must contain notBefore and notAfter");
 		}
@@ -143,17 +144,17 @@ public class X509Certificate {
 		if (algorithm == X509SignatureAlgorithm.UnsupportedLegacy && subject.canonical != issuer.canonical) {
 			throw FormatError("unsupported legacy signature algorithm allowed only on self-signed trust anchors");
 		}
-		self.rawDer = rawDer;
+		self.rawDER = rawDER;
 		self.tbsRaw = top[0].raw;
 		self.version = version;
-		self.issuerDer = tbs[at + 2].raw;
-		self.subjectDer = tbs[at + 4].raw;
+		self.issuerDER = tbs[at + 2].raw;
+		self.subjectDER = tbs[at + 4].raw;
 		self.canonicalIssuer = issuer.canonical;
 		self.canonicalSubject = subject.canonical;
 		self.subjectCommonName = subject.commonName;
 		self.notBeforeUnix = times[0].asUnixSeconds();
 		self.notAfterUnix = times[1].asUnixSeconds();
-		self.publicKey = parseX509Spki(tbs[at + 5]);
+		self.publicKey = parsePublicKeyInfo(tbs[at + 5]);
 		self.signatureAlgorithm = algorithm;
 		self.pssSaltLen = saltLen;
 		self.signatureBytes = top[2].asBitStringBytes();
@@ -179,24 +180,24 @@ public class X509Certificate {
 		}
 	}
 
-	private void readExtensions(Asn1Element wrapper) {
-		Vector<Asn1Element> inner = wrapper.children();
+	private void readExtensions(ASN1Element wrapper) {
+		Vector<ASN1Element> inner = wrapper.children();
 		if (inner.length != 1) {
 			throw FormatError("X.509 extensions wrapper must contain 1 SEQUENCE");
 		}
 		inner[0].expectTag(ASN1_TAG_SEQUENCE);
-		Vector<Asn1Element> extensions = inner[0].children();
+		Vector<ASN1Element> extensions = inner[0].children();
 		if (extensions.isEmpty) {
 			throw FormatError("empty X.509 v3 Extensions SEQUENCE");
 		}
 		Set<string> seen = Set<string>();
 		for extension in extensions {
 			extension.expectTag(ASN1_TAG_SEQUENCE);
-			Vector<Asn1Element> fields = extension.children();
+			Vector<ASN1Element> fields = extension.children();
 			if (fields.length < 2 || fields.length > 3) {
 				throw FormatError("malformed X.509 Extension");
 			}
-			string oid = fields[0].asOidString();
+			string oid = fields[0].asOIDString();
 			if (!seen.add(oid)) {
 				throw FormatError(f"duplicate X.509 extension OID '{oid}'");
 			}
@@ -204,8 +205,8 @@ public class X509Certificate {
 			if (critical && !fields[1].asBool()) {
 				throw FormatError("non-canonical explicit critical=FALSE in DER X.509 extension");
 			}
-			if (!self.readExtension(oid, fields[fields.length - 1].asOctetString()) && critical && self.unsupportedCriticalOid.isEmpty) {
-				self.unsupportedCriticalOid = oid;
+			if (!self.readExtension(oid, fields[fields.length - 1].asOctetString()) && critical && self.unsupportedCriticalOID.isEmpty) {
+				self.unsupportedCriticalOID = oid;
 			}
 		}
 	}
@@ -215,7 +216,7 @@ public class X509Certificate {
 		if (oid == oidExtBasicConstraints()) {
 			self.readBasicConstraints(value);
 		} else if (oid == oidExtKeyUsage()) {
-			var (unused, bits) = Asn1.parseExact(value).asBitStringRaw();
+			var (unused, bits) = ASN1.parseExact(value).asBitStringRaw();
 			if (bits.length == 0) {
 				throw FormatError("empty KeyUsage BIT STRING");
 			}
@@ -224,15 +225,15 @@ public class X509Certificate {
 			self.keyUsageKeyCertSign = X509Certificate.bitStringHasBit(bits, unused, X509_KEY_USAGE_KEY_CERT_SIGN_BIT);
 		} else if (oid == oidExtExtendedKeyUsage()) {
 			self.hasExtendedKeyUsage = true;
-			for purpose in Asn1.parseItems(value, "ExtendedKeyUsage") {
-				self.extendedKeyUsages.push(purpose.asOidString());
+			for purpose in ASN1.parseItems(value, "ExtendedKeyUsage") {
+				self.extendedKeyUsages.push(purpose.asOIDString());
 			}
 		} else if (oid == oidExtSubjectAltName()) {
 			self.readAlternativeNames(value);
 		} else if (oid == oidExtSubjectKeyId()) {
-			self.subjectKeyId = Asn1.parseExact(value).asOctetString();
+			self.subjectKeyId = ASN1.parseExact(value).asOctetString();
 		} else if (oid == oidExtAuthorityKeyId()) {
-			Asn1Element sequence = Asn1.parseExact(value);
+			ASN1Element sequence = ASN1.parseExact(value);
 			sequence.expectTag(ASN1_TAG_SEQUENCE);
 			for field in sequence.children() {
 				if (field.tag == ASN1_TAG_CTX0_PRIMITIVE) {
@@ -241,7 +242,7 @@ public class X509Certificate {
 				}
 			}
 		} else if (oid == oidExtNameConstraints()) {
-			self.nameConstraints = X509NameConstraints.parseDer(value);
+			self.nameConstraints = X509NameConstraints.parseDER(value);
 		} else if (oid == oidExtCertificatePolicies()) {
 			return self.policies.readPolicies(value);
 		} else if (oid == oidExtPolicyMappings()) {
@@ -257,16 +258,16 @@ public class X509Certificate {
 	}
 
 	private void readBasicConstraints(const MemoryRange<u8> value) {
-		Asn1Element sequence = Asn1.parseExact(value);
+		ASN1Element sequence = ASN1.parseExact(value);
 		sequence.expectTag(ASN1_TAG_SEQUENCE);
-		Vector<Asn1Element> fields = sequence.children();
+		Vector<ASN1Element> fields = sequence.children();
 		if (fields.length > 2) {
 			throw FormatError("BasicConstraints has trailing elements");
 		}
 		self.hasBasicConstraints = true;
 		if (fields.length >= 1) {
-			self.isCa = fields[0].asBool();
-			if (!self.isCa) {
+			self.isCA = fields[0].asBool();
+			if (!self.isCA) {
 				throw FormatError("BasicConstraints says cA=FALSE outright or has a pathLenConstraint without cA");
 			}
 		}
@@ -277,14 +278,14 @@ public class X509Certificate {
 
 	private void readAlternativeNames(const MemoryRange<u8> value) {
 		self.hasSanExtension = true;
-		for name in Asn1.parseItems(value, "SubjectAltName") {
+		for name in ASN1.parseItems(value, "SubjectAltName") {
 			if (name.tag == X509_GN_DNS_TAG) {
-				self.sanDnsNames.push(name.asIa5Text());
+				self.sanDNSNames.push(name.asIA5Text());
 			} else if (name.tag == X509_GN_IP_TAG) {
 				if (name.content.length != X509_IPV4_BYTES && name.content.length != X509_IPV6_BYTES) {
 					throw FormatError("malformed SAN iPAddress byte length (must be 4 or 16)");
 				}
-				self.sanIpAddresses.push(name.content);
+				self.sanIPAddresses.push(name.content);
 			} else if (name.tag == X509_GN_DIRECTORY_NAME_TAG) {
 				self.sanDirectoryNames.push(X509DistinguishedName.ofGeneralName(name).canonical);
 			} else if (!self.sanOtherTags.contains(name.tag)) {
@@ -305,12 +306,12 @@ public class X509Certificate {
 
 	/// Reads the purposes that OpenSSL's `X509_CERT_AUX` trusts and rejects the certificate for.
 	private void readTrust(const MemoryRange<u8> value) {
-		Asn1Element sequence = Asn1.parseExact(value);
+		ASN1Element sequence = ASN1.parseExact(value);
 		sequence.expectTag(ASN1_TAG_SEQUENCE);
 		for list in sequence.children() {
 			if (list.tag == ASN1_TAG_SEQUENCE || list.tag == ASN1_TAG_CTX0_CONSTRUCTED) {
 				for purpose in list.children() {
-					(list.tag == ASN1_TAG_SEQUENCE ? self.auxTrustOids : self.auxRejectOids).push(purpose.asOidString());
+					(list.tag == ASN1_TAG_SEQUENCE ? self.auxTrustOIDs : self.auxRejectOIDs).push(purpose.asOIDString());
 				}
 			}
 		}
@@ -318,29 +319,30 @@ public class X509Certificate {
 
 	/// Parses a DER-encoded X.509 certificate (strict RFC 5280 structural & extension validation).
 	/// Set `forTrustAnchor = true` ONLY when loading trust anchors so legacy SHA-1 self-signatures parse without ever passing `verifySignature`.
-	public static X509Certificate parseDer(const MemoryRange<u8> der, bool forTrustAnchor = false) {
-		return X509Certificate(Asn1.parseExact(der), der, forTrustAnchor);
+	public static X509Certificate parseDER(const MemoryRange<u8> der, bool forTrustAnchor = false) {
+		return X509Certificate(ASN1.parseExact(der), der, forTrustAnchor);
 	}
 
 	/// Parses an OpenSSL `TRUSTED CERTIFICATE` DER payload (`Certificate || optional X509_CERT_AUX`).
-	public static X509Certificate parseTrustedDer(const MemoryRange<u8> der, bool forTrustAnchor = false) {
-		var (element, end) = Asn1.parseAt(der, 0);
+	public static X509Certificate parseTrustedDER(const MemoryRange<u8> der, bool forTrustAnchor = false) {
+		ByteReader reader = ASN1.readerOf(der);
+		ASN1Element element = ASN1.read(reader, 0);
 		X509Certificate certificate = X509Certificate(element, element.raw, forTrustAnchor);
-		if (end < der.length) {
-			certificate.readTrust(der.sliceFrom(end));
+		if (!reader.isEOF) {
+			certificate.readTrust(reader.readBytes(reader.remaining));
 		}
 		return certificate;
 	}
 
 	/// Parses the first `CERTIFICATE` or `TRUSTED CERTIFICATE` PEM block from `pemText`.
-	public static X509Certificate parsePem(string pemText, bool forTrustAnchor = false) {
-		Vector<PemBlock> blocks = Asn1.decodePemBlocks(pemText);
+	public static X509Certificate parsePEM(string pemText, bool forTrustAnchor = false) {
+		Vector<PEMBlock> blocks = ASN1.decodePEMBlocks(pemText);
 		for blk in blocks {
 			if (blk.label == "CERTIFICATE") {
-				return X509Certificate.parseDer(blk.der, forTrustAnchor);
+				return X509Certificate.parseDER(blk.der, forTrustAnchor);
 			}
 			if (blk.label == "TRUSTED CERTIFICATE") {
-				return X509Certificate.parseTrustedDer(blk.der, forTrustAnchor);
+				return X509Certificate.parseTrustedDER(blk.der, forTrustAnchor);
 			}
 		}
 		throw FormatError("no CERTIFICATE PEM block found");
@@ -348,19 +350,19 @@ public class X509Certificate {
 
 	/// Parses all `CERTIFICATE` and `TRUSTED CERTIFICATE` PEM blocks in `pemText`. One that is malformed or uses something unsupported
 	/// throws, unless there is a list of `problems`: then it is left out and the list gets the reason.
-	public static Vector<X509Certificate> parsePemBundle(string pemText, bool forTrustAnchor = false, Vector<string>? problems = null) {
-		return X509Certificate.parsePemBlocks(Asn1.decodePemBlocks(pemText), forTrustAnchor, problems);
+	public static Vector<X509Certificate> parsePEMBundle(string pemText, bool forTrustAnchor = false, Vector<string>? problems = null) {
+		return X509Certificate.parsePEMBlocks(ASN1.decodePEMBlocks(pemText), forTrustAnchor, problems);
 	}
 
-	/// Like `parsePemBundle`, for blocks that are decoded already. Those with another label are passed over.
-	public static Vector<X509Certificate> parsePemBlocks(Vector<PemBlock> blocks, bool forTrustAnchor = false, Vector<string>? problems = null) {
+	/// Like `parsePEMBundle`, for blocks that are decoded already. Those with another label are passed over.
+	public static Vector<X509Certificate> parsePEMBlocks(Vector<PEMBlock> blocks, bool forTrustAnchor = false, Vector<string>? problems = null) {
 		Vector<X509Certificate> out = Vector<X509Certificate>(blocks.length);
 		for block in blocks {
 			try {
 				if (block.label == "TRUSTED CERTIFICATE") {
-					out.push(X509Certificate.parseTrustedDer(block.der, forTrustAnchor));
+					out.push(X509Certificate.parseTrustedDER(block.der, forTrustAnchor));
 				} else if (block.label == "CERTIFICATE") {
-					out.push(X509Certificate.parseDer(block.der, forTrustAnchor));
+					out.push(X509Certificate.parseDER(block.der, forTrustAnchor));
 				}
 			} catch (IError e) {
 				if (problems == null) {
@@ -374,17 +376,17 @@ public class X509Certificate {
 
 	/// Marks this certificate as distrusted for every purpose.
 	public void distrust() {
-		self.auxRejectOids.push(oidEkuAny());
+		self.auxRejectOIDs.push(oidEkuAny());
 	}
 
 	/// Whether this certificate explicitly rejects `serverAuth` (or `anyExtendedKeyUsage`) via OpenSSL `TRUSTED CERTIFICATE` aux distrust.
 	public bool isDistrustedForServerAuth() {
-		return self.auxRejectOids.contains(oidEkuServerAuth()) || self.auxRejectOids.contains(oidEkuAny());
+		return self.auxRejectOIDs.contains(oidEkuServerAuth()) || self.auxRejectOIDs.contains(oidEkuAny());
 	}
 
 	/// Whether this certificate explicitly rejects `clientAuth` (or `anyExtendedKeyUsage`) via OpenSSL `TRUSTED CERTIFICATE` aux distrust.
 	public bool isDistrustedForClientAuth() {
-		return self.auxRejectOids.contains(oidEkuClientAuth()) || self.auxRejectOids.contains(oidEkuAny());
+		return self.auxRejectOIDs.contains(oidEkuClientAuth()) || self.auxRejectOIDs.contains(oidEkuAny());
 	}
 
 	/// Whether this certificate permits TLS server authentication (`serverAuth` or `anyExtendedKeyUsage`, respecting OpenSSL aux distrust).
@@ -392,7 +394,7 @@ public class X509Certificate {
 		if (self.isDistrustedForServerAuth()) {
 			return false;
 		}
-		if (!self.auxTrustOids.isEmpty && !self.auxTrustOids.contains(oidEkuServerAuth()) && !self.auxTrustOids.contains(oidEkuAny())) {
+		if (!self.auxTrustOIDs.isEmpty && !self.auxTrustOIDs.contains(oidEkuServerAuth()) && !self.auxTrustOIDs.contains(oidEkuAny())) {
 			return false;
 		}
 		if (!self.hasExtendedKeyUsage) {
@@ -406,7 +408,7 @@ public class X509Certificate {
 		if (self.isDistrustedForClientAuth()) {
 			return false;
 		}
-		if (!self.auxTrustOids.isEmpty && !self.auxTrustOids.contains(oidEkuClientAuth()) && !self.auxTrustOids.contains(oidEkuAny())) {
+		if (!self.auxTrustOIDs.isEmpty && !self.auxTrustOIDs.contains(oidEkuClientAuth()) && !self.auxTrustOIDs.contains(oidEkuAny())) {
 			return false;
 		}
 		if (!self.hasExtendedKeyUsage) {
@@ -416,22 +418,22 @@ public class X509Certificate {
 	}
 
 	/// RFC 6125 strict DNS hostname and leftmost-label wildcard matcher.
-	public static bool matchDnsPattern(string pattern, string hostname) {
-		return X509NameUtil.matchDnsPattern(pattern, hostname);
+	public static bool matchDNSPattern(string pattern, string hostname) {
+		return X509NameUtil.matchDNSPattern(pattern, hostname);
 	}
 
 	/// Whether this certificate is for `host`. Only its alternative names count (RFC 9525).
 	public bool isFor(X509Host host) {
 		switch (host) {
-			case X509Host.Dns(name):
-				for mine in self.sanDnsNames {
-					if (X509NameUtil.matchDnsPattern(mine, name)) {
+			case X509Host.DNS(name):
+				for mine in self.sanDNSNames {
+					if (X509NameUtil.matchDNSPattern(mine, name)) {
 						return true;
 					}
 				}
 				return false;
-			case X509Host.Ip(address):
-				for mine in self.sanIpAddresses {
+			case X509Host.IP(address):
+				for mine in self.sanIPAddresses {
 					if (ConstantTime.equals(mine, address)) {
 						return true;
 					}

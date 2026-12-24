@@ -1,0 +1,116 @@
+//! ReceiveBuffer: bytes that have come in and wait until they are used.
+
+import Library.Crypto.ConstantTime;
+
+/// A queue of bytes, for what a stream brings until a whole line, frame or record of it is there.
+///
+/// A stream reads into `room`, and `add` says how much came. `waiting` and `take` give slices of the same memory, which hold until the next
+/// `room`, `push` or `wipe`.
+class ReceiveBuffer {
+	private MemoryRange<u8> memory;
+	private i64 start = 0;
+	private i64 end = 0;
+	/// What `find` looks for, and how many of the bytes that wait it has looked at.
+	private string mark = "";
+	private i64 searched = 0;
+
+	ReceiveBuffer(i64 capacity) {
+		self.memory = MemoryRange.allocate<u8>(capacity);
+	}
+
+	/// A queue whose memory is `bytes`, all of which wait.
+	static ReceiveBuffer over(const MemoryRange<u8> bytes) {
+		ReceiveBuffer made = ReceiveBuffer(0);
+		made.memory = bytes;
+		made.end = bytes.length;
+		return made;
+	}
+
+	/// How many bytes wait.
+	@inline @realtime @send i64 length { get => self.end - self.start; }
+
+	/// The bytes that wait.
+	@send MemoryRange<u8> waiting() {
+		return self.memory.slice(self.start, self.length);
+	}
+
+	/// Memory for `count` more bytes or more, behind those that wait. It moves them to the front only when it has to, and grows if that isn't
+	/// enough.
+	@send MemoryRange<u8> room(i64 count) {
+		i64 length = self.length;
+		if (length == 0) {
+			self.start = 0;
+			self.end = 0;
+		}
+		if (count > self.memory.length - self.end) {
+			MemoryRange<u8> old = self.memory;
+			bool grows = count > old.length - length;
+			MemoryRange<u8> target = grows ? MemoryRange.allocate<u8>(Math.max(old.length * 2, length + count)) : old;
+			target.copyRange(0, old, self.start, length);
+			if (grows) {
+				ConstantTime.wipe(old);
+			}
+			self.memory = target;
+			self.start = 0;
+			self.end = length;
+		}
+		return self.memory.sliceFrom(self.end);
+	}
+
+	/// Takes in the first `count` bytes of `room`.
+	@send void add(i64 count) {
+		if (count < 0 || count > self.memory.length - self.end) {
+			throw IndexError(count, self.memory.length - self.end);
+		}
+		self.end += count;
+	}
+
+	/// Takes in a copy of `bytes`.
+	@send void push(const MemoryRange<u8> bytes) {
+		self.room(bytes.length).copyFrom(bytes);
+		self.add(bytes.length);
+	}
+
+	/// The next `count` bytes, which don't wait any more.
+	@send MemoryRange<u8> take(i64 count) {
+		MemoryRange<u8> taken = self.waiting().sliceTo(count);
+		self.start += count;
+		self.searched = 0;
+		return taken;
+	}
+
+	/// Takes as many bytes as there are and `out` has room for, and returns how many.
+	@send i64 moveTo(const MemoryRange<u8> out) {
+		i64 count = Math.min(out.length, self.length);
+		out.copyFrom(self.take(count));
+		return count;
+	}
+
+	/// How many bytes wait before the next `mark`, or -1 if there is none yet. Asked again, it looks only at what is new.
+	@send i64 find(string mark) {
+		if (mark != self.mark) {
+			self.mark = mark;
+			self.searched = 0;
+		}
+		MemoryRange<u8> bytes = self.waiting();
+		while (self.searched + mark.length <= bytes.length) {
+			i64 same = 0;
+			while (same < mark.length && bytes[self.searched + same] == mark.byteAt(same)) {
+				same += 1;
+			}
+			if (same == mark.length) {
+				return self.searched;
+			}
+			self.searched += 1;
+		}
+		return -1;
+	}
+
+	/// Drops what waits, and leaves nothing of it or of what came before it in memory.
+	@noThrow void wipe() {
+		ConstantTime.wipe(self.memory);
+		self.start = 0;
+		self.end = 0;
+		self.searched = 0;
+	}
+}

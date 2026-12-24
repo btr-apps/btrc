@@ -1,5 +1,6 @@
 //! Keys: high-level Ed25519 `Ed25519PublicKey`, `Ed25519SigningKey`, and `TrustedKeys` key-ring management.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.{Hash, Hex};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Ed25519;

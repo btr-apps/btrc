@@ -14,7 +14,7 @@ const u8 SURROGATE_FIRST_BYTE = 0xED;
 	return offset + 2 < text.length && text.byteAt(offset) == SURROGATE_FIRST_BYTE && text.byteAt(offset + 1) >= 0xA0 && text.byteAt(offset + 1) <= 0xBF && (text.byteAt(offset + 2) & 0xC0) == 0x80;
 }
 
-/// `text` as UTF-16 with a NUL at the end. Bytes that are no UTF-8 become U+FFFD. Throws `NulError` for text with a NUL in it.
+/// `text` as UTF-16 with a NUL at the end. Bytes that are no UTF-8 become U+FFFD. Throws `NULError` for text with a NUL in it.
 public MemoryRange<u16> utf8ToWideNullTerminated(string text) {
 	bool hasHalf = false;
 	for (i64 i = 0; i < text.length && !hasHalf; i += 1) {
@@ -25,7 +25,7 @@ public MemoryRange<u16> utf8ToWideNullTerminated(string text) {
 	}
 	for (i64 at = 0; at < text.length; at += 1) {
 		if (text.byteAt(at) == 0) {
-			throw NulError(at);
+			throw NULError(at);
 		}
 	}
 	Vector<u16> units = Vector<u16>(text.length + 1);

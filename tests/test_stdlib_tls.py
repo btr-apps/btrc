@@ -219,7 +219,7 @@ class TestStdlibTls13(unittest.TestCase):
 import Library.Core.Bytes.{Bytes, ByteWriter, Hex};
 import Library.Core.Compression.{Brotli, Gzip, Zlib};
 import Library.Crypto.ConstantTime;
-import Library.Net.{Dns, Http, HttpClient, HttpFraming, IpAddr, Socket, Tcp, Tls, TlsConfig, TlsKeySchedule, TlsServer, TlsWireTable, Transport, TrustStore};
+import Library.Net.{DNS, HTTP, HTTPClient, HTTPFraming, IPAddr, Socket, TCP, TLS, TLSConfig, TLSKeySchedule, TLSServer, TLSWireTable, Transport, TrustStore};
 import Library.Core.Time.Clock;
 
 MemoryRange<u8> wrapRecord(u8 rtype, u16 ver, MemoryRange<u8> body) {
@@ -272,10 +272,10 @@ void main() {
 		shExts.writeU16BE(0x0304);
 		peer1.writeAll(makeShRecord(dgRand, MemoryRange.allocate<u8>(0), shExts.toMemoryRange()));
 		try {
-			TlsStream s = TlsStream.clientOverTransport(peer1.makePeer(), TlsConfig("localhost"));
+			TLSStream s = TLSStream.clientOverTransport(peer1.makePeer(), TLSConfig("localhost"));
 			s.close();
-		} catch (TlsError e) {
-			dgOk = e.alert == TlsAlertDescription.IllegalParameter;
+		} catch (TLSError e) {
+			dgOk = e.alert == TLSAlertDescription.IllegalParameter;
 		}
 		MemoryRange<u8> wireBuf = MemoryRange.allocate<u8>(4096);
 		i64 wireN = peer1.read(wireBuf);
@@ -294,10 +294,10 @@ void main() {
 		downgraded.copyRange(24, Hex.decode("444F574E47524401"), 0, 8);
 		peer2.writeAll(makeShRecord(downgraded, MemoryRange.allocate<u8>(0), Hex.decode("002b00020304")));
 		try {
-			TlsStream s = TlsStream.clientOverTransport(peer2.makePeer(), TlsConfig("localhost"));
+			TLSStream s = TLSStream.clientOverTransport(peer2.makePeer(), TLSConfig("localhost"));
 			s.close();
-		} catch (TlsError e) {
-			preCcsOk = e.alert == TlsAlertDescription.IllegalParameter;
+		} catch (TLSError e) {
+			preCcsOk = e.alert == TLSAlertDescription.IllegalParameter;
 		}
 	} finally {
 		peer2.close();
@@ -309,10 +309,10 @@ void main() {
 	try {
 		peer3.writeAll(wrapRecord(21, 0x0303, Hex.decode("0328")));
 		try {
-			TlsStream s = TlsStream.clientOverTransport(peer3.makePeer(), TlsConfig("localhost"));
+			TLSStream s = TLSStream.clientOverTransport(peer3.makePeer(), TLSConfig("localhost"));
 			s.close();
-		} catch (TlsError e) {
-			badAlertLvlOk = e.alert == TlsAlertDescription.IllegalParameter;
+		} catch (TLSError e) {
+			badAlertLvlOk = e.alert == TLSAlertDescription.IllegalParameter;
 		}
 	} finally {
 		peer3.close();
@@ -332,10 +332,10 @@ void main() {
 		badExts.writeU16BE(0);
 		peer4.writeAll(makeShRecord(okRand, MemoryRange.allocate<u8>(0), badExts.toMemoryRange()));
 		try {
-			TlsStream s = TlsStream.clientOverTransport(peer4.makePeer(), TlsConfig("localhost"));
+			TLSStream s = TLSStream.clientOverTransport(peer4.makePeer(), TLSConfig("localhost"));
 			s.close();
-		} catch (TlsError e) {
-			unsolExtOk = e.alert == TlsAlertDescription.UnsupportedExtension;
+		} catch (TLSError e) {
+			unsolExtOk = e.alert == TLSAlertDescription.UnsupportedExtension;
 		}
 	} finally {
 		peer4.close();
@@ -355,10 +355,10 @@ void main() {
 		hrrExts.writeU16BE(0x001D);
 		peer5.writeAll(makeShRecord(hrrRand, MemoryRange.allocate<u8>(0), hrrExts.toMemoryRange()));
 		try {
-			TlsStream s = TlsStream.clientOverTransport(peer5.makePeer(), TlsConfig("localhost"));
+			TLSStream s = TLSStream.clientOverTransport(peer5.makePeer(), TLSConfig("localhost"));
 			s.close();
-		} catch (TlsError e) {
-			noopHrrOk = e.alert == TlsAlertDescription.IllegalParameter;
+		} catch (TLSError e) {
+			noopHrrOk = e.alert == TLSAlertDescription.IllegalParameter;
 		}
 	} finally {
 		peer5.close();
@@ -371,10 +371,10 @@ void main() {
 			peer6.writeAll(wrapRecord(21, 0x0303, Hex.decode("015a")));
 		}
 		try {
-			TlsStream s = TlsStream.clientOverTransport(peer6.makePeer(), TlsConfig("localhost"));
+			TLSStream s = TLSStream.clientOverTransport(peer6.makePeer(), TLSConfig("localhost"));
 			s.close();
-		} catch (TlsError e) {
-			ucFloodOk = e.alert == TlsAlertDescription.UnexpectedMessage;
+		} catch (TLSError e) {
+			ucFloodOk = e.alert == TLSAlertDescription.UnexpectedMessage;
 		}
 	} finally {
 		peer6.close();
@@ -384,9 +384,9 @@ void main() {
 	MemoryRange<u8> padSecret = MemoryRange.allocate<u8>(32);
 	padSecret[0] = 0x42;
 	bool paddedRecOk = false;
-	TlsRecordCipher txC = TlsRecordCipher(TlsCipherSuite.ChaCha20Poly1305Sha256, padSecret);
+	TLSRecordCipher txC = TLSRecordCipher(TLSCipherSuite.ChaCha20Poly1305Sha256, padSecret);
 	try {
-		TlsRecordCipher rxC = TlsRecordCipher(TlsCipherSuite.ChaCha20Poly1305Sha256, padSecret);
+		TLSRecordCipher rxC = TLSRecordCipher(TLSCipherSuite.ChaCha20Poly1305Sha256, padSecret);
 		try {
 			MemoryRange<u8> pt16k = MemoryRange.allocate<u8>(TLS_MAX_PLAINTEXT_BYTES);
 			for (i64 i = 0; i < pt16k.length; i += 1) {
@@ -394,9 +394,9 @@ void main() {
 			}
 			MemoryRange<u8> wire = MemoryRange.allocate<u8>(TLS_RECORD_HEADER_BYTES + TLS_MAX_CIPHERTEXT_BYTES);
 			wire.copyRange(TLS_RECORD_HEADER_BYTES, pt16k, 0, pt16k.length);
-			MemoryRange<u8> padded = txC.seal(TlsContentType.ApplicationData, wire, pt16k.length, 239);
+			MemoryRange<u8> padded = txC.seal(TLSContentType.ApplicationData, wire, pt16k.length, 239);
 			var (inType, decOut) = rxC.open(padded);
-			paddedRecOk = padded.length == TLS_RECORD_HEADER_BYTES + TLS_MAX_CIPHERTEXT_BYTES && inType == u8(TlsContentType.ApplicationData) && decOut.length == TLS_MAX_PLAINTEXT_BYTES && ConstantTime.equals(decOut, pt16k);
+			paddedRecOk = padded.length == TLS_RECORD_HEADER_BYTES + TLS_MAX_CIPHERTEXT_BYTES && inType == u8(TLSContentType.ApplicationData) && decOut.length == TLS_MAX_PLAINTEXT_BYTES && ConstantTime.equals(decOut, pt16k);
 		} finally {
 			rxC.close();
 		}
@@ -410,15 +410,15 @@ void main() {
 
 	// 5. Incremental HTTP/1.1 framing over MemoryTransport with 5-byte chunks:
 	//    100 Continue + 103 Early Hints -> 200 OK chunked + trailer (no EOF!), HEAD, 204, 304, overflow CL, gzip/deflate/br + bomb cap!
-	HttpClient hc = HttpClient();
+	HTTPClient hc = HTTPClient();
 	MemoryTransport ht1 = MemoryTransport.create();
 	try {
 		ht1.setMaxReadChunk(5);
 		ht1.injectIncoming("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a.css>\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6;ext=1\r\n-world\r\n0\r\nX-Trailer: ok\r\n\r\n".toBytes());
-		HttpHeaders badCaller = HttpHeaders();
+		HTTPHeaders badCaller = HTTPHeaders();
 		badCaller.set("Host", "spoofed.evil");
 		badCaller.set("Content-Length", "999");
-		HttpResponse r1 = hc.sendOverTransport(ht1, HttpMethod.Post, "http://api.btrc.test/echo", null, badCaller);
+		HTTPResponse r1 = hc.sendOverTransport(ht1, HTTPMethod.Post, "http://api.btrc.test/echo", null, badCaller);
 		string sent1 = string.fromBytes(ht1.drainOutgoing());
 		bool h1Ok = r1.statusCode == 200 && r1.bodyText() == "hello-world"
 			&& sent1.contains("Host: api.btrc.test\r\n") && !sent1.contains("spoofed.evil")
@@ -432,11 +432,11 @@ void main() {
 	MemoryTransport ht2 = MemoryTransport.create();
 	try {
 		ht2.injectIncoming("HTTP/1.1 200 OK\r\nContent-Length: 99999\r\n\r\n".toBytes());
-		HttpResponse rHead = hc.sendOverTransport(ht2, HttpMethod.Head, "http://api.btrc.test/h");
+		HTTPResponse rHead = hc.sendOverTransport(ht2, HTTPMethod.Head, "http://api.btrc.test/h");
 		ht2.injectIncoming("HTTP/1.1 204 No Content\r\n\r\n".toBytes());
-		HttpResponse r204 = hc.sendOverTransport(ht2, HttpMethod.Get, "http://api.btrc.test/n");
+		HTTPResponse r204 = hc.sendOverTransport(ht2, HTTPMethod.Get, "http://api.btrc.test/n");
 		ht2.injectIncoming("HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\n\r\n".toBytes());
-		HttpResponse r304 = hc.sendOverTransport(ht2, HttpMethod.Get, "http://api.btrc.test/m");
+		HTTPResponse r304 = hc.sendOverTransport(ht2, HTTPMethod.Get, "http://api.btrc.test/m");
 		Console.print(rHead.statusCode == 200 && rHead.body.length == 0 && r204.statusCode == 204 && r304.statusCode == 304);
 	} finally {
 		ht2.close();
@@ -447,7 +447,7 @@ void main() {
 		ht3.injectIncoming("HTTP/1.1 200 OK\r\nContent-Length: 9999999999999999999999\r\n\r\n".toBytes());
 		bool overflowCaught = false;
 		try {
-			hc.sendOverTransport(ht3, HttpMethod.Get, "http://api.btrc.test/ov");
+			hc.sendOverTransport(ht3, HTTPMethod.Get, "http://api.btrc.test/ov");
 		} catch (FormatError e) {
 			overflowCaught = true;
 		}
@@ -459,23 +459,23 @@ void main() {
 		MemoryTransport ht4 = MemoryTransport.create();
 		try {
 			ht4.injectIncoming(rGz.toMemoryRange());
-			HttpResponse respGz = hc.sendOverTransport(ht4, HttpMethod.Get, "http://api.btrc.test/gz");
+			HTTPResponse respGz = hc.sendOverTransport(ht4, HTTPMethod.Get, "http://api.btrc.test/gz");
 			MemoryRange<u8> zl = Zlib.compress("compressed-deflate-ok".toBytes());
 			ByteWriter rZl = ByteWriter(128);
 			rZl.writeString(f"HTTP/1.1 200 OK\r\nContent-Encoding: deflate\r\nContent-Length: {zl.length}\r\n\r\n");
 			rZl.writeBytes(zl);
 			ht4.injectIncoming(rZl.toMemoryRange());
-			HttpResponse respZl = hc.sendOverTransport(ht4, HttpMethod.Get, "http://api.btrc.test/zl");
+			HTTPResponse respZl = hc.sendOverTransport(ht4, HTTPMethod.Get, "http://api.btrc.test/zl");
 			MemoryRange<u8> br = Brotli.compress("compressed-br-ok".toBytes());
 			ByteWriter rBr = ByteWriter(128);
 			rBr.writeString(f"HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nContent-Length: {br.length}\r\n\r\n");
 			rBr.writeBytes(br);
 			ht4.injectIncoming(rBr.toMemoryRange());
-			HttpResponse respBr = hc.sendOverTransport(ht4, HttpMethod.Get, "http://api.btrc.test/br");
+			HTTPResponse respBr = hc.sendOverTransport(ht4, HTTPMethod.Get, "http://api.btrc.test/br");
 			// Zip-bomb cap check: 10-byte limit rejects 40-byte gzip payload!
-			HttpClientConfig tinyCfg = HttpClientConfig();
+			HTTPClientConfig tinyCfg = HTTPClientConfig();
 			tinyCfg.maxBodyBytes = 10;
-			HttpClient tinyHc = HttpClient(tinyCfg);
+			HTTPClient tinyHc = HTTPClient(tinyCfg);
 			MemoryRange<u8> bomb = Gzip.compress("0123456789012345678901234567890123456789".toBytes());
 			ByteWriter rBomb = ByteWriter(128);
 			rBomb.writeString(f"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {bomb.length}\r\n\r\n");
@@ -483,15 +483,15 @@ void main() {
 			bool bombCaught = false;
 			ht4.injectIncoming(rBomb.toMemoryRange());
 			try {
-				tinyHc.sendOverTransport(ht4, HttpMethod.Get, "http://api.btrc.test/bomb");
+				tinyHc.sendOverTransport(ht4, HTTPMethod.Get, "http://api.btrc.test/bomb");
 			} catch (IError e) {
 				bombCaught = true;
 			}
 			// Caller-supplied Accept-Encoding: gzip must NOT auto-decompress!
 			ht4.injectIncoming(rGz.toMemoryRange());
-			HttpHeaders rawAe = HttpHeaders();
+			HTTPHeaders rawAe = HTTPHeaders();
 			rawAe.set("Accept-Encoding", "gzip");
-			HttpResponse rawGzResp = hc.sendOverTransport(ht4, HttpMethod.Get, "http://api.btrc.test/rawgz", null, rawAe);
+			HTTPResponse rawGzResp = hc.sendOverTransport(ht4, HTTPMethod.Get, "http://api.btrc.test/rawgz", null, rawAe);
 			bool noAutoDecompOk = rawGzResp.headers.has("Content-Encoding") && ConstantTime.equals(rawGzResp.body, gz);
 			// Stacked Content-Encoding > 4 layers rejected!
 			ByteWriter rStack = ByteWriter(160);
@@ -499,17 +499,17 @@ void main() {
 			ht4.injectIncoming(rStack.toMemoryRange());
 			bool stackCapCaught = false;
 			try {
-				hc.sendOverTransport(ht4, HttpMethod.Get, "http://api.btrc.test/stack");
+				hc.sendOverTransport(ht4, HTTPMethod.Get, "http://api.btrc.test/stack");
 			} catch (FormatError e) {
 				stackCapCaught = true;
 			}
 			// OS DNS (macOS NSHost) single-shot resolveAddrs resolves localhost quickly (< 500ms, zero 2s UDP AAAA stall)!
 			i64 dnsT0 = Clock.monotonicMillis();
-			Vector<IPAddr> resolved = Dns.resolveAddrs("localhost");
+			Vector<IPAddr> resolved = DNS.resolveAddrs("localhost");
 			i64 dnsElapsedMs = Clock.monotonicMillis() - dnsT0;
 			bool dnsOk = resolved.length >= 1 && dnsElapsedMs < 500;
-			// Non-blocking TcpStream.connect to closed port fails cleanly without hanging!
-			TcpListener tmpL = TcpListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+			// Non-blocking TCPStream.connect to closed port fails cleanly without hanging!
+			TCPListener tmpL = TCPListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
 			u16 closedPort = 0;
 			try {
 				closedPort = tmpL.localAddr().port;
@@ -518,7 +518,7 @@ void main() {
 			}
 			bool refusedOk = false;
 			try {
-				TcpStream dead = TcpStream.connect(SocketAddr.v4(IPv4Addr.localhost(), closedPort), 1000);
+				TCPStream dead = TCPStream.connect(SocketAddr.v4(IPv4Addr.localhost(), closedPort), 1000);
 				dead.close();
 			} catch (IError e) {
 				refusedOk = true;
@@ -540,8 +540,9 @@ void main() {
         lines = self._run(
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             r"""
+import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.{Bytes, ByteWriter, Hex};
-import Library.Net.{Tls, TlsConfig, TlsKeySchedule, TlsServer, TlsWireTable, Transport};
+import Library.Net.{TLS, TLSConfig, TLSKeySchedule, TLSServer, TLSWireTable, Transport};
 import Library.System.File;
 
 /// A server that answers the first ClientHello with one HelloRetryRequest carrying `extensions`, then ends the stream.
@@ -662,10 +663,10 @@ void retry(string name, string extensionsHex) {
 	Vector<u8> received = Vector<u8>();
 	bool illegal = false;
 	try {
-		TlsStream s = TlsStream.clientOverTransport(RetryingServer(received, extensionsHex), TlsConfig("localhost"));
+		TLSStream s = TLSStream.clientOverTransport(RetryingServer(received, extensionsHex), TLSConfig("localhost"));
 		s.close();
-	} catch (TlsError e) {
-		illegal = e.alert == TlsAlertDescription.IllegalParameter;
+	} catch (TLSError e) {
+		illegal = e.alert == TLSAlertDescription.IllegalParameter;
 	}
 	Vector<MemoryRange<u8>> sent = hellos(received.memoryRange());
 	if (sent.length < 2) {
@@ -676,20 +677,20 @@ void retry(string name, string extensionsHex) {
 	Console.print(f"{name}: cookie={extension(sent[1], 44)} sameShare={sameShare} group={extension(sent[1], 51).slice(4, 8)}");
 }
 
-void serve(string name, TlsServerConfig cfg) {
+void serve(string name, TLSServerConfig cfg) {
 	Vector<u8> received = Vector<u8>();
 	try {
-		TlsStream s = TlsStream.clientOverTransport(RetryingServer(received, "002b00020304"), TlsConfig("localhost"));
+		TLSStream s = TLSStream.clientOverTransport(RetryingServer(received, "002b00020304"), TLSConfig("localhost"));
 		s.close();
-	} catch (TlsError ignored) {}
+	} catch (TLSError ignored) {}
 	MemoryRange<u8> firstHello = received.memoryRange().slice(0, 5 + i64(Bytes.readU16BE(received.memoryRange(), 3)));
 	MemoryTransport peer = MemoryTransport.create();
 	try {
 		peer.writeAll(firstHello);
 		try {
-			TlsStream s = TlsServer.handshakeOverTransport(peer.makePeer(), cfg);
+			TLSStream s = TLSServer.handshakeOverTransport(peer.makePeer(), cfg);
 			s.close();
-		} catch (TlsError ignored) {}
+		} catch (TLSError ignored) {}
 		MemoryRange<u8> wire = MemoryRange.allocate<u8>(4096);
 		MemoryRange<u8> request = hellos(wire.slice(0, peer.read(wire)))[0];
 		Console.print(f"{name}: keyShare={extension(request, 51)} cookie={extension(request, 44) != "none"}");
@@ -706,8 +707,8 @@ void main() {
 	retry("cookie", f"002b00020304{cookie}");
 	retry("other group", "002b00020304003300020017");
 
-	TlsServerConfig other = TlsServerConfig.fromPem(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2)));
-	other.supportedGroups = [TlsNamedGroup.Secp384r1];
+	TLSServerConfig other = TLSServerConfig.fromPEM(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2)));
+	other.supportedGroups = [TLSNamedGroup.Secp384r1];
 	serve("server lacks the share", other);
 }
 """,
@@ -727,9 +728,10 @@ void main() {
         exe = self._compile(
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             """
+import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.Hex;
 import Library.Crypto.{ConstantTime, X509, X509Identity};
-import Library.Net.{Http, HttpClient, HttpFraming, IpAddr, Socket, Tcp, Tls, TlsConfig, TlsKeySchedule, TlsServer, TlsWireTable, TrustStore};
+import Library.Net.{HTTP, HTTPClient, HTTPFraming, IPAddr, Socket, TCP, TLS, TLSConfig, TLSKeySchedule, TLSServer, TLSWireTable, TrustStore};
 import Library.System.File;
 
 u16 parsePortArg(string s) {
@@ -752,29 +754,29 @@ void main() {
 	string role = Runtime.arg(1);
 	string sc = Runtime.arg(2);
 	if (role == "server") {
-		TlsServerConfig cfg = TlsServerConfig.fromPem(File.readText(Runtime.arg(3)), File.readText(Runtime.arg(4)));
+		TLSServerConfig cfg = TLSServerConfig.fromPEM(File.readText(Runtime.arg(3)), File.readText(Runtime.arg(4)));
 		string portFile = Runtime.arg(5);
 		SocketAddr bindAddr = SocketAddr.v4(IPv4Addr.localhost(), 0);
 		if (sc == "s1_mtls") {
-			cfg.cipherSuites = [TlsCipherSuite.Aes128GcmSha256];
-			cfg.supportedGroups = [TlsNamedGroup.X25519];
+			cfg.cipherSuites = [TLSCipherSuite.Aes128GcmSha256];
+			cfg.supportedGroups = [TLSNamedGroup.X25519];
 			cfg.alpnProtocols = ["http/1.1", "h2"];
-			cfg.clientTrustStore = TrustStore.fromPem(File.readText(Runtime.arg(6)));
+			cfg.clientTrustStore = TrustStore.fromPEM(File.readText(Runtime.arg(6)));
 			cfg.requireClientCert = true;
 		} else if (sc == "s2_p384_v6") {
-			cfg.cipherSuites = [TlsCipherSuite.Aes256GcmSha384];
-			cfg.supportedGroups = [TlsNamedGroup.Secp384r1];
+			cfg.cipherSuites = [TLSCipherSuite.Aes256GcmSha384];
+			cfg.supportedGroups = [TLSNamedGroup.Secp384r1];
 			bindAddr = SocketAddr.v6(IPv6Addr.localhost(), 0);
 		} else if (sc == "s3_chacha_hrr") {
-			cfg.cipherSuites = [TlsCipherSuite.ChaCha20Poly1305Sha256];
-			cfg.supportedGroups = [TlsNamedGroup.Secp256r1];
+			cfg.cipherSuites = [TLSCipherSuite.ChaCha20Poly1305Sha256];
+			cfg.supportedGroups = [TLSNamedGroup.Secp256r1];
 		} else if (sc == "alpn_fail") {
 			cfg.alpnProtocols = ["only-h2"];
 		} else if (sc == "timeout") {
-			TcpListener rawL = TcpListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+			TCPListener rawL = TCPListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
 			try {
 				File.atomicWriteText(portFile, f"{rawL.localAddr().port}");
-				TcpStream peer = rawL.accept();
+				TCPStream peer = rawL.accept();
 				try {
 					MemoryRange<u8> drain = MemoryRange.allocate<u8>(16);
 					peer.read(drain);
@@ -787,21 +789,21 @@ void main() {
 			Console.print("SRV_OK");
 			return;
 		}
-		TlsServer srv = TlsServer.bind(bindAddr, cfg);
+		TLSServer srv = TLSServer.bind(bindAddr, cfg);
 		try {
 			File.atomicWriteText(portFile, f"{srv.localAddr().port}");
 			if (sc == "alpn_fail") {
 				bool gotNoAlpn = false;
 				try {
-					TlsStream s = srv.acceptAndHandshake();
+					TLSStream s = srv.acceptAndHandshake();
 					s.close();
-				} catch (TlsError e) {
-					gotNoAlpn = e.alert == TlsAlertDescription.NoApplicationProtocol;
+				} catch (TLSError e) {
+					gotNoAlpn = e.alert == TLSAlertDescription.NoApplicationProtocol;
 				}
 				Console.print(gotNoAlpn ? "SRV_OK" : "SRV_FAIL");
 				return;
 			}
-			TlsStream s = srv.acceptAndHandshake();
+			TLSStream s = srv.acceptAndHandshake();
 			try {
 				if (sc == "s1_mtls") {
 					MemoryRange<u8> m1 = s.readExact(14);
@@ -815,12 +817,12 @@ void main() {
 				} else if (sc == "s2_p384_v6") {
 					MemoryRange<u8> got = s.readExact(13);
 					s.writeText("p384v6:" + string.fromBytes(got));
-					bool ok = s.namedGroup == TlsNamedGroup.Secp384r1 && s.cipherSuite == TlsCipherSuite.Aes256GcmSha384 && s.usedHelloRetryRequest;
+					bool ok = s.namedGroup == TLSNamedGroup.Secp384r1 && s.cipherSuite == TLSCipherSuite.Aes256GcmSha384 && s.usedHelloRetryRequest;
 					Console.print(ok ? "SRV_OK" : "SRV_FAIL");
 				} else if (sc == "s3_chacha_hrr") {
 					MemoryRange<u8> got = s.readExact(13);
 					s.writeText("rsa:" + string.fromBytes(got));
-					bool ok = s.cipherSuite == TlsCipherSuite.ChaCha20Poly1305Sha256 && s.namedGroup == TlsNamedGroup.Secp256r1 && s.usedHelloRetryRequest;
+					bool ok = s.cipherSuite == TLSCipherSuite.ChaCha20Poly1305Sha256 && s.namedGroup == TLSNamedGroup.Secp256r1 && s.usedHelloRetryRequest;
 					Console.print(ok ? "SRV_OK" : "SRV_FAIL");
 				}
 			} finally {
@@ -835,7 +837,7 @@ void main() {
 	u16 port = parsePortArg(Runtime.arg(3));
 	string rootPem = File.readText(Runtime.arg(4));
 	if (sc == "timeout") {
-		TcpStream t = TcpStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), 10000);
+		TCPStream t = TCPStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), 10000);
 		try {
 			t.setReadTimeout(120);
 			bool timedOut = false;
@@ -852,12 +854,12 @@ void main() {
 	}
 	if (sc == "s1_mtls") {
 		MemoryRange<u8> big = makeBigPayload();
-		TlsConfig cCfg = TlsConfig.withPinnedRootPem("localhost", rootPem);
-		cCfg.identity = X509Identity.fromPem(File.readText(Runtime.arg(5)), File.readText(Runtime.arg(6)));
-		cCfg.cipherSuites = [TlsCipherSuite.Aes128GcmSha256];
-		cCfg.supportedGroups = [TlsNamedGroup.X25519];
+		TLSConfig cCfg = TLSConfig.withPinnedRootPEM("localhost", rootPem);
+		cCfg.identity = X509Identity.fromPEM(File.readText(Runtime.arg(5)), File.readText(Runtime.arg(6)));
+		cCfg.cipherSuites = [TLSCipherSuite.Aes128GcmSha256];
+		cCfg.supportedGroups = [TLSNamedGroup.X25519];
 		cCfg.alpnProtocols = ["h2", "http/1.1"];
-		TlsStream cli = TlsStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), cCfg);
+		TLSStream cli = TLSStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), cCfg);
 		try {
 			cli.writeText("ping-before-ku");
 			MemoryRange<u8> srvExp = cli.readExact(32);
@@ -871,41 +873,41 @@ void main() {
 			cli.close();
 		}
 	} else if (sc == "s2_p384_v6") {
-		// Connect over IPv6 [::1] via connectHost (must NOT mutate shared TlsConfig.serverName!)
-		TlsConfig cCfg = TlsConfig.withPinnedRootPem("", rootPem);
-		cCfg.cipherSuites = [TlsCipherSuite.Aes256GcmSha384];
-		cCfg.supportedGroups = [TlsNamedGroup.X25519, TlsNamedGroup.Secp384r1];
-		TlsStream cli = TlsStream.connectHost("::1", port, cCfg);
+		// Connect over IPv6 [::1] via connectHost (must NOT mutate shared TLSConfig.serverName!)
+		TLSConfig cCfg = TLSConfig.withPinnedRootPEM("", rootPem);
+		cCfg.cipherSuites = [TLSCipherSuite.Aes256GcmSha384];
+		cCfg.supportedGroups = [TLSNamedGroup.X25519, TLSNamedGroup.Secp384r1];
+		TLSStream cli = TLSStream.connectHost("::1", port, cCfg);
 		try {
 			cli.writeText("hello-p384-v6");
 			MemoryRange<u8> reply = cli.readAll();
-			bool ok = cCfg.serverName.isEmpty && cli.namedGroup == TlsNamedGroup.Secp384r1 && cli.usedHelloRetryRequest && string.fromBytes(reply) == "p384v6:hello-p384-v6";
+			bool ok = cCfg.serverName.isEmpty && cli.namedGroup == TLSNamedGroup.Secp384r1 && cli.usedHelloRetryRequest && string.fromBytes(reply) == "p384v6:hello-p384-v6";
 			Console.print(ok ? "CLI_OK" : "CLI_FAIL");
 		} finally {
 			cli.close();
 		}
 	} else if (sc == "s3_chacha_hrr") {
-		TlsConfig cCfg = TlsConfig.withPinnedRootPem("127.0.0.1", rootPem);
-		cCfg.cipherSuites = [TlsCipherSuite.ChaCha20Poly1305Sha256];
-		cCfg.supportedGroups = [TlsNamedGroup.X25519, TlsNamedGroup.Secp256r1];
-		TlsStream cli = TlsStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), cCfg);
+		TLSConfig cCfg = TLSConfig.withPinnedRootPEM("127.0.0.1", rootPem);
+		cCfg.cipherSuites = [TLSCipherSuite.ChaCha20Poly1305Sha256];
+		cCfg.supportedGroups = [TLSNamedGroup.X25519, TLSNamedGroup.Secp256r1];
+		TLSStream cli = TLSStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), cCfg);
 		try {
 			cli.writeText("chacha-rsa-ok");
 			MemoryRange<u8> reply = cli.readAll();
-			bool ok = cli.cipherSuite == TlsCipherSuite.ChaCha20Poly1305Sha256 && cli.usedHelloRetryRequest && string.fromBytes(reply) == "rsa:chacha-rsa-ok";
+			bool ok = cli.cipherSuite == TLSCipherSuite.ChaCha20Poly1305Sha256 && cli.usedHelloRetryRequest && string.fromBytes(reply) == "rsa:chacha-rsa-ok";
 			Console.print(ok ? "CLI_OK" : "CLI_FAIL");
 		} finally {
 			cli.close();
 		}
 	} else if (sc == "alpn_fail") {
-		TlsConfig cCfg = TlsConfig.withPinnedRootPem("localhost", rootPem);
+		TLSConfig cCfg = TLSConfig.withPinnedRootPEM("localhost", rootPem);
 		cCfg.alpnProtocols = ["http/1.1"];
 		bool gotAlert = false;
 		try {
-			TlsStream cli = TlsStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), cCfg);
+			TLSStream cli = TLSStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), cCfg);
 			cli.close();
-		} catch (TlsAlertError e) {
-			gotAlert = e.wireAlertCode == u8(TlsAlertDescription.NoApplicationProtocol);
+		} catch (TLSAlertError e) {
+			gotAlert = e.wireAlertCode == u8(TLSAlertDescription.NoApplicationProtocol);
 		}
 		Console.print(gotAlert ? "CLI_OK" : "CLI_FAIL");
 	}
@@ -947,9 +949,9 @@ void main() {
 
     def test_closes_obligations_and_cross_target_check_only(self):
         for code in [
-            "import Library.Net.{TlsKeySchedule, TlsWireTable};\nvoid main() { TlsKeySchedule ks = TlsKeySchedule(TlsCipherSuite.Aes128GcmSha256); Console.print(ks.cipherSuite == TlsCipherSuite.Aes128GcmSha256); }\n",
-            "import Library.Net.{TlsKeySchedule, TlsWireTable};\nvoid main() { TlsRecordCipher c = TlsRecordCipher(TlsCipherSuite.Aes128GcmSha256, MemoryRange.allocate<u8>(32)); Console.print(c.isClosed); }\n",
-            "import Library.Net.{IpAddr, Socket, Tls, TlsConfig};\nvoid main() { TlsStream s = TlsStream.connect(SocketAddr.v4(IPv4Addr.localhost(), 443), TlsConfig(\"localhost\")); Console.print(s.isClosed); }\n",
+            "import Library.Net.{TLSKeySchedule, TLSWireTable};\nvoid main() { TLSKeySchedule ks = TLSKeySchedule(TLSCipherSuite.Aes128GcmSha256); Console.print(ks.cipherSuite == TLSCipherSuite.Aes128GcmSha256); }\n",
+            "import Library.Net.{TLSKeySchedule, TLSWireTable};\nvoid main() { TLSRecordCipher c = TLSRecordCipher(TLSCipherSuite.Aes128GcmSha256, MemoryRange.allocate<u8>(32)); Console.print(c.isClosed); }\n",
+            "import Library.Net.{IPAddr, Socket, TLS, TLSConfig};\nvoid main() { TLSStream s = TLSStream.connect(SocketAddr.v4(IPv4Addr.localhost(), 443), TLSConfig(\"localhost\")); Console.print(s.isClosed); }\n",
         ]:
             diags = self._build_diagnostics(["Library.Core", "Library.Crypto", "Library.System", "Library.Net"], code)
             self.assertTrue(any("E0141" in d for d in diags), diags)

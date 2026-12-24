@@ -321,7 +321,6 @@ void run() {
 """)
 
     def test_every_value_ends_once_in_a_map_with_gaps(self):
-        # The collector visits the gaps too, and so does the end of the map.
         self.prints(["structs 33 66 101", "enums 33 66 101", "functions 33 66 101", "objects or null 33 66 101"], "", """
 struct Pair {
 	public Item first;
@@ -337,8 +336,6 @@ void use<V>(string name, Function<V(Item)> valueOf) {
 	for (i64 id = 1; id <= 100; id += 1) { map[id] = valueOf(Item(id, end)); }
 	for (i64 id = 3; id <= 100; id += 3) { map.remove(id); }
 	i64 first = Count.ended;
-	{ Map<i64, V> candidate = map; }
-	Runtime.collectCycles();
 	// The first number closes the gaps, and the next removals make new ones.
 	map.keyAt(0);
 	map[200] = valueOf(Item(200, end));
@@ -355,67 +352,62 @@ void run() {
 }
 """)
 
-    def test_a_map_that_the_collector_changes_while_it_grows_or_gives_up_a_value(self):
-        # In one of these rounds a collection is due inside the call, and the destructor of an object that was lost adds
-        # entries to the same map and removes others. It runs where the call makes an item, and otherwise after the call.
-        for call, added, inside in (("map[100] = Item(100, end)", 1, "true"), ("map.remove(3)", 0, "false"),
-                                    ("map.clear()", 0, "false"), ("map[3] = Item(103, end)", 1, "true")):
+    def test_a_map_that_a_destructor_changes_while_it_grows_or_gives_up_a_value(self):
+        # The destructor of an item adds entries to the same map and removes others. It runs where the value for the map is
+        # made, or where the call ends the item that it takes out.
+        for call, added in (("map[100] = made(100)", 1), ("map[3] = made(103)", 1), ("map.remove(3)", 0),
+                            ("map.clear()", 0), ("map[3] = Item(103, end)", 1)):
             with self.subTest(call=call):
-                self.prints([f"inside {inside}, wrong 0"], "", f"""
+                self.prints(["inside true, wrong 0"], "", f"""
 class Round {{
 	public bool calling = false;
 	public bool inside = false;
 	public i64 ended = 0;
 	public i64 made = 0;
 	public i64 wrong = 0;
-	public bool isOver = false;
 }}
-void lose(Item item) {{ item.other = item; }}
-Round play(i64 candidates, i64 count) {{
+Round play(i64 count) {{
 	Round round = Round();
 	Map<i64, Item> map = Map<i64, Item>();
 	Function<void(i64)> end = (id) => {{ round.ended += 1; }};
-	for (i64 id = 1; id <= count; id += 1) {{ map[id] = Item(id, end); }}
-	if (count > 8) {{ map.remove(2); }}
-	round.made = count + {added};
-	Vector<Item> others = [];
-	for (i64 index = 0; index < candidates; index += 1) {{ others.push(Item(0)); }}
-	// A collection that finds something sets the number of candidates that starts the next one back to its smallest.
-	lose(Item(0));
-	Runtime.collectCycles();
-	lose(Item(5, (id) => {{
+	Function<void(i64)> change = (id) => {{
 		round.inside = round.calling;
-		round.isOver = !round.calling;
+		round.ended += id == 3 ? 1 : 0;
 		map.remove(1);
 		for (i64 id = 201; id <= 230; id += 1) {{
 			map[id] = Item(id, end);
 			round.made += 1;
 		}}
-	}}));
-	for (i64 index = 0; index < candidates; index += 1) {{ others.push(others[index]); }}
+	}};
+	for (i64 id = 1; id <= count; id += 1) {{ map[id] = Item(id, {"end" if "made" in call else "id == 3 ? change : end"}); }}
+	if (count > 8) {{ map.remove(2); }}
+	round.made = count + {added};
+	Item? last = {"Item(5, change)" if "made" in call else "null"};
+	// Makes an item, and ends another one before that.
+	Function<Item(i64)> made = (id) => {{
+		last = null;
+		return Item(id, end);
+	}};
 	round.calling = true;
 	{call};
 	round.calling = false;
-	bool wasBefore = round.isOver;
-	Runtime.collectCycles();
 	for key, value in map {{
 		if (value.id != key && value.id != 103 || idOf(map[key]) != value.id) {{ round.wrong += 1; }}
 	}}
-	if (!wasBefore && idOf(map[230]) != 230 || map.has(1)) {{ round.wrong += 1; }}
+	if (idOf(map[230]) != 230 || map.has(1)) {{ round.wrong += 1; }}
+	map.clear();
 	return round;
 }}
 void run() {{
-	bool inside = false;
+	bool inside = true;
 	i64 wrong = 0;
 	// These many entries fill the room, with the one that was removed.
 	Vector<i64> counts = [8, 12, 24];
 	for count in counts {{
-		for (i64 candidates = 200; candidates < 270; candidates += 1) {{
-			Round round = play(candidates, count);
-			inside = inside || round.inside;
-			wrong += round.wrong;
-			if (round.ended != round.made) {{ wrong += 1; }}
-		}}
+		Round round = play(count);
+		inside = inside && round.inside;
+		wrong += round.wrong;
+		if (round.ended != round.made) {{ wrong += 1; }}
 	}}
 	Console.print(f"inside {{inside}}, wrong {{wrong}}");
 }}
@@ -687,8 +679,8 @@ void run() {
 }
 """)
 
-    def test_containers_of_a_cycle_that_ends(self):
-        # The collector runs the destructors of a cycle one after another, and the keys or the values can end first.
+    def test_containers_that_each_destructor_of_a_list_changes(self):
+        # Each cell takes its entries out of the table, or all of them, and puts its own in again, while the others wait.
         self.prints(["165 destructors, wrong 0"], "Collections.FlatIntMap Collections.WeightedCache", """
 class Table {
 	public Map<i64, Item> map = {};
@@ -742,77 +734,77 @@ class Cell {
 void make(i64 count) {
 	Table table = Table();
 	for (i64 id = 0; id < count; id += 1) { table.cells.push(Cell(table, id)); }
+	table.cells.clear();
 }
 void run() {
 	Vector<i64> counts = [1, 4, 8, 9, 13, 30, 100];
 	for count in counts {
 		make(count);
-		Runtime.collectCycles();
 	}
 	Console.print(f"{Cell.ended} destructors, wrong {Cell.wrong}");
 }
 """)
 
-    def test_a_collection_that_is_due_anywhere_in_a_call(self):
-        # For each number of candidates it is due at another place in the call. It runs where the call makes an object,
-        # and there the destructor of an object that was lost changes the container. Then every entry is there once.
+    def test_a_destructor_that_changes_the_container_where_a_call_makes_its_operand(self):
+        # The key or the value that a call is given is made by a function that ends another object, whose destructor changes
+        # the same container. Then every entry is there once.
         changes = {
             "clear": "map.clear();", "add": "for (i64 id = 200; id < 260; id += 1) { PUT; }",
             "remove": "for (i64 id = 0; id < 12; id += 2) { map.remove(KEY); }",
             "replace": "for (i64 id = 0; id < 12; id += 1) { PUT; }",
         }
         calls = {
-            "get": "GET;", "has": "map.has(KEY);", "update": "PUT;", "new": "id = 300; PUT;", "remove": "map.remove(KEY);",
-            "remove the last": "id = size - 1; map.remove(KEY);", "clear": "map.clear();",
+            "get": "GET;", "has": "map.has(after(held, KEY));", "update": "ADD;", "new": "id = 300; ADD;",
+            "remove": "map.remove(after(held, KEY));", "remove the last": "id = size - 1; map.remove(after(held, KEY));",
+            "clear": "after(held, map).clear();",
         }
         kinds = {
-            "Map<i64, Item>": ("id", "map[id] = Item(id)", "Item? got = map[id]"),
-            "Set<Key>": ("Key(id, 7)", "map.add(Key(id, 7))", "map.get(0)"),
-            "WeightedCache<i64, Item>": ("id", "map.put(id, Item(id))", "Item? got = map.get(id)"),
+            "Map<i64, Item>": ("id", "map[id] = Item(id)", "map[id] = after(held, Item(id))", "Item? got = map[after(held, id)]"),
+            "Set<Key>": ("Key(id, 7)", "map.add(Key(id, 7))", "map.add(after(held, Key(id, 7)))",
+                         "if (after(held, map).length > 0) { map.get(0); }"),
+            "WeightedCache<i64, Item>": ("id", "map.put(id, Item(id))", "map.put(id, after(held, Item(id)))",
+                                         "Item? got = map.get(after(held, id))"),
         }
         code, uses = [], []
-        for kind, (key, put, get) in kinds.items():
+        for kind, (key, put, add, get) in kinds.items():
             made = f"{kind}(50)" if "Cache" in kind else f"{kind}()"
             for change in changes.values():
                 for call in calls.values():
                     name = f"case{len(uses)}"
-                    uses.append(f"\tplay((candidates, size) => {name}(candidates, size));\n")
+                    uses.append(f"\tplay((size) => {name}(size));\n")
                     text = f"""
-void {name}(i64 candidates, i64 size) {{
+void {name}(i64 size) {{
 	{kind} map = {made};
 	for (i64 id = 0; id < size; id += 1) {{ PUT; }}
 	for (i64 id = 4; id < size - 1; id += 2) {{ map.remove(KEY); }}
-	State.isOn = false;
-	Vector<Item> others = [];
-	for (i64 index = 0; index < candidates; index += 1) {{ others.push(Item(0)); }}
-	lose(Item(0));
-	Runtime.collectCycles();
-	lose(Item(0, (ended) => {{ if (State.isOn) {{ State.isOn = false; State.inside += 1; {change} }} }}));
-	for (i64 index = 0; index < candidates; index += 1) {{ others.push(others[index]); }}
-	State.isOn = true;
+	Held held = Held(Item(0, (ended) => {{ State.inside += 1; {change} }}));
 	i64 id = 3;
 	{call}
-	State.isOn = false;
 	i64 seen = 0;
 	for (id = 0; id <= 300; id += 1) {{ if (map.has(KEY)) {{ seen += 1; }} }}
 	if (seen != map.length) {{ State.wrong += 1; }}
 }}"""
-                    code.append(text.replace("PUT", put).replace("GET", get).replace("KEY", key))
-        self.prints(["inside true, wrong 0"], "Collections.WeightedCache", KEY + """
+                    code.append(text.replace("PUT", put).replace("ADD", add).replace("GET", get).replace("KEY", key))
+        self.prints([f"inside {2 * len(uses)}, wrong 0"], "Collections.WeightedCache", KEY + """
+class Held {
+	public Item? item;
+	public Held(Item item) { self.item = item; }
+}
 class State {
-	public static bool isOn = false;
 	public static i64 inside = 0;
 	public static i64 wrong = 0;
 }
-void lose(Item item) { item.other = item; }
-void play(Function<void(i64, i64)> one) {
+/// Gives `value` back, and ends the object that changes the container before that.
+T after<T>(Held held, T value) {
+	held.item = null;
+	return value;
+}
+void play(Function<void(i64)> one) {
 	Vector<i64> sizes = [8, 13];
-	for size in sizes {
-		for (i64 candidates = 225; candidates < 256; candidates += 1) { one(candidates, size); }
-	}
+	for size in sizes { one(size); }
 }
 void run() {
-""" + "".join(uses) + """	Console.print(f"inside {State.inside > 100}, wrong {State.wrong}");
+""" + "".join(uses) + """	Console.print(f"inside {State.inside}, wrong {State.wrong}");
 }
 """ + "\n".join(code))
 

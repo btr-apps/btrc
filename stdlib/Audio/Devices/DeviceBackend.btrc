@@ -6,7 +6,7 @@
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.AudioPurpose;
 import Library.Audio.Devices.StreamProgress;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Time.Clock;
 
 /// How an opened device runs. All frames count at `sampleRate`.

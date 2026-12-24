@@ -543,7 +543,8 @@ class MetalDescriptionTests(unittest.TestCase):
 
 # A frame of draws that differ only in where their part of a buffer starts, written the plain way: each draw sets all
 # that it needs.
-DRAWS_SRC = """import Library.Core.Bytes.Bytes;
+DRAWS_SRC = """import Library.Core.Memory.Runtime;
+import Library.Core.Bytes.Bytes;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;

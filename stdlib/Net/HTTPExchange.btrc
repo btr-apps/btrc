@@ -1,0 +1,153 @@
+//! HTTPExchange: one HTTP/1.1 request over an open connection and its answer, which may come before the whole request is out.
+
+import Library.Net.HTTP;
+import Library.Net.HTTPFraming;
+import Library.Net.HTTPReader;
+import Library.Net.SocketDeadline;
+import Library.Net.Transport;
+
+/// How much of a request goes out before anybody looks for an answer: all of a small one, in one write.
+const i64 HTTP_FIRST_WRITE_BYTES = 16384;
+
+/// Watches for the answer while it sends the request (RFC 9112, 9.5). A server that refuses a large body says so at once, and then either
+/// closes the connection or stops reading, so that a client that first sends everything never gets to see why.
+class HTTPExchange {
+	private ITransport transport;
+	private HTTPReader reader;
+	private HTTPMethod method;
+	private HTTPLimits limits;
+	private bool handsOver;
+	private i64? deadlineNs;
+	private i64 interimAnswers = 0;
+	/// Whether the server has had the whole request. If not, the connection is good for nothing else.
+	bool sentAll = false;
+
+	/// `handsOver` says that the server may turn the connection into something else, so that nothing after the answer may be read from it.
+	/// Everything ends at `deadlineNs`, a time of `Clock.monotonicNanos()`.
+	HTTPExchange(ITransport transport, HTTPMethod method, HTTPLimits limits, bool handsOver = false, i64? deadlineNs = null) {
+		self.transport = transport;
+		self.method = method;
+		self.limits = limits;
+		self.handsOver = handsOver;
+		self.deadlineNs = deadlineNs;
+		self.reader = handsOver ? HTTPReader(transport, 1, deadlineNs) : HTTPReader(transport, HTTP_READ_AHEAD_BYTES, deadlineNs);
+	}
+
+	/// Sends `request`. With `stopsEarly` it sends only as much as the server wants to have, and then the connection is good for nothing else.
+	void send(const MemoryRange<u8> request, bool stopsEarly) {
+		i64? writeNs = SocketDeadline.earlier(self.deadlineNs, self.transport.writeDeadline());
+		try {
+			// Whatever arrives before the server has the head is no answer to it.
+			i64 sent = Math.min(request.length, Math.max(HTTPExchange.headLength(request), HTTP_FIRST_WRITE_BYTES));
+			self.transport.writeAllBefore(request.slice(0, sent), writeNs);
+			bool isOut = sent == request.length;
+			while (!isOut) {
+				var (count, all) = self.transport.writeUntilReadable(request.sliceFrom(sent), writeNs);
+				sent += count;
+				isOut = all;
+				if (!isOut) {
+					bool ended = !self.reader.fill();
+					bool refused = self.isRefusal();
+					if (stopsEarly && (ended || refused)) {
+						return;
+					}
+					// Nothing more may be read before the request is out: there is nothing, or it isn't for this exchange.
+					if (ended || (self.handsOver && self.reader.hasHead())) {
+						self.transport.writeAllBefore(request.sliceFrom(sent), writeNs);
+						isOut = true;
+					}
+				}
+			}
+			self.sentAll = true;
+		} catch (IError e) {
+			// The server may have refused the request and closed the connection. That says more than a broken pipe. After a time-out the
+			// connection may still be there, with half a request in it.
+			if ((HTTPExchange.isTimeOut(e) && !stopsEarly) || !self.wasRefused()) {
+				throw e;
+			}
+		}
+	}
+
+	private static bool isTimeOut(IError error) {
+		try {
+			throw error;
+		} catch (PlatformError e) {
+			return e.kind == ErrorKind.TimedOut;
+		} catch (IError e) {
+			return false;
+		}
+	}
+
+	private static i64 headLength(const MemoryRange<u8> request) {
+		i64 at = 0;
+		while (at + 4 <= request.length && !(request[at] == '\r' && request[at + 1] == '\n' && request[at + 2] == '\r' && request[at + 3] == '\n')) {
+			at += 1;
+		}
+		return at + 4;
+	}
+
+	/// Whether the unread bytes start with an answer that makes the rest of the request pointless, after interim ones, which this drops.
+	///
+	/// One below 300 doesn't: a server may answer with what it is still being sent. It is kept until the request is out.
+	private bool isRefusal() {
+		while (self.reader.hasHead()) {
+			string statusLine = self.reader.firstLine();
+			if (!HTTPExchange.isInterim(statusLine)) {
+				if (self.reader.buffered - self.limits.maxHeaderBytes > self.limits.maxBodyBytes) {
+					throw FormatError("the HTTP answer is over the limit before the request is out");
+				}
+				var (_, statusCode, _) = HTTPCodec.parseStatusLine(statusLine);
+				return statusCode >= HTTP_STATUS_MULTIPLE;
+			}
+			self.passOver(self.reader.readHead(self.limits.maxHeaderBytes));
+		}
+		if (self.reader.buffered > self.limits.maxHeaderBytes) {
+			throw FormatError(f"HTTP header exceeds {self.limits.maxHeaderBytes} bytes");
+		}
+		return false;
+	}
+
+	private static bool isInterim(string statusLine) {
+		var (_, statusCode, _) = HTTPCodec.parseStatusLine(statusLine);
+		return statusCode < HTTP_STATUS_OK && statusCode != HTTP_STATUS_SWITCHING;
+	}
+
+	private void passOver(Vector<string> interimHead) {
+		HTTPReader.headersOf(interimHead, true);
+		self.interimAnswers += 1;
+		if (self.interimAnswers > self.limits.maxInterimResponses) {
+			throw FormatError("exceeded maximum HTTP 1xx interim responses");
+		}
+	}
+
+	/// Whether a refusal is among what has come by now.
+	private bool wasRefused() {
+		try {
+			while (!self.isRefusal()) {
+				if (!self.reader.fill(SocketDeadline.after(0))) {
+					return false;
+				}
+			}
+			return true;
+		} catch (IError nothing) {
+			return false;
+		}
+	}
+
+	/// Reads the answer, passing over interim ones.
+	HTTPResponse receive() {
+		Vector<string> head = self.reader.readHead(self.limits.maxHeaderBytes);
+		while (HTTPExchange.isInterim(head[0])) {
+			self.passOver(head);
+			head = self.reader.readHead(self.limits.maxHeaderBytes);
+		}
+		var (version, statusCode, reason) = HTTPCodec.parseStatusLine(head[0]);
+		if (statusCode == HTTP_STATUS_SWITCHING && !self.handsOver) {
+			throw FormatError("the HTTP server switched protocols without being asked");
+		}
+		HTTPHeaders headers = HTTPReader.headersOf(head, true);
+		bool hasBody = HTTPCodec.mayHaveBody(statusCode, self.method);
+		MemoryRange<u8> body = hasBody ? self.reader.readBody(headers, version, true, self.limits.maxBodyBytes, self.limits.maxTrailerBytes) : MemoryRange.allocate<u8>(0);
+		return HTTPResponse(statusCode, reason, headers, body, version);
+	}
+}

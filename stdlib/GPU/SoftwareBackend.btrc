@@ -3,6 +3,7 @@
 //! mipmap generation, texture blits, and display-paced swapchain rings.
 
 import Library.Core.Collections.Handle;
+import Library.Core.Gpu.CpuShader;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Commands;
@@ -141,10 +142,6 @@ public class SoftwareGpuBackend implements IGpuBackend {
 	SoftwareComputeRunner computeRunner;
 	SoftwareRasterizer rasterizer;
 	MemoryRange<u8> clearScratch;
-	i64 drawsCount = 0;
-	i64 dispatchesCount = 0;
-	i64 copiesCount = 0;
-	i64 barriersCount = 0;
 	i64 completedTicket = 0;
 	FinishTimes finishTimes;
 	bool closedFlag = false;
@@ -179,10 +176,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 	public GpuFormatSupport formatSupport(GpuFormat format) {
 		return everyFormatSupport(format);
 	}
-	@inline @realtime public i64 executedDraws { get => self.drawsCount; }
-	@inline @realtime public i64 executedDispatches { get => self.dispatchesCount; }
-	@inline @realtime public i64 executedCopies { get => self.copiesCount; }
-	@inline @realtime public i64 executedBarriers { get => self.barriersCount; }
+	@realtime public GpuCounts executed { get; private set; } = GpuCounts();
 
 	public void registerVertexShader(string entryName, @send Function<void(SoftwareVertexInput, SoftwareVertexOutput)> shader) {
 		self.requireOpen("register vertex shader");
@@ -240,6 +234,10 @@ public class SoftwareGpuBackend implements IGpuBackend {
 
 	public void writeBufferBytes(Handle<GpuBuffer> bufferId, i64 dstOffset, const MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
 		self.requireBuffer(bufferId).bytes.copyRange(dstOffset, src, srcOffset, byteCount);
+	}
+
+	public MemoryRange<u8>? mappedBytes(Handle<GpuBuffer> bufferId) {
+		return self.requireBuffer(bufferId).bytes;
 	}
 
 	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, const MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
@@ -326,24 +324,24 @@ public class SoftwareGpuBackend implements IGpuBackend {
 
 	public Handle<GpuComputePipeline> createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) {
 		self.requireOpen("create compute pipeline");
-		return self.addCompute(ShaderReflection(entryPoint, GpuShaderStage.Compute, workgroupX, workgroupY, workgroupZ), null);
+		return self.addCompute(ShaderReflection(entryPoint, GpuShaderStage.Compute, workgroupX, workgroupY, workgroupZ), null, null);
 	}
 
 	public Handle<GpuComputePipeline> createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
 		self.requireOpen("create compute pipeline");
-		return self.addCompute(shader.reflection, specializationConstants);
+		return self.addCompute(shader.reflection, shader.cpu, specializationConstants);
 	}
 
-	private Handle<GpuComputePipeline> addCompute(ShaderReflection shader, Vector<ShaderSpecConstant>? specializationConstants) {
+	private Handle<GpuComputePipeline> addCompute(ShaderReflection shader, CpuShader? cpu, Vector<ShaderSpecConstant>? specializationConstants) {
 		Function<void(SoftwareComputeContext)>? kernel = self.computeShaders[shader.entryPoint];
 		GpuPipelineFacts facts = GpuPipelineFacts();
 		facts.addNeeds(shader, STAGE_FIRST);
-		if (kernel == null) {
+		if (kernel == null && cpu == null) {
 			facts.missingShader = shader.entryPoint;
 		}
 		Vector<ShaderSpecConstant> merged = mergeSoftwareSpecConstants(shader.specConstants, specializationConstants);
 		Handle<GpuComputePipeline> id = self.table.addComputePipeline(facts);
-		self.computePipelines[id] = SoftwareComputePipelineData(shader.entryPoint, shader.workgroupX, shader.workgroupY, shader.workgroupZ, kernel, merged);
+		self.computePipelines[id] = SoftwareComputePipelineData(shader, kernel, cpu, merged);
 		return id;
 	}
 
@@ -354,8 +352,11 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		self.table.removeComputePipeline(pipelineId);
 	}
 
-	public IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle) {
+	public IGpuSwapchain createSwapchain(SwapchainDesc desc, GpuWindow? window) {
 		self.requireOpen("create swapchain");
+		if (window != null) {
+			throw InvalidArgumentError("the software device shows no windows: its frames are textures to read or copy");
+		}
 		return SoftwareSwapchain(self, desc);
 	}
 
@@ -479,21 +480,21 @@ public class SoftwareGpuBackend implements IGpuBackend {
 					case GpuCommand.Draw(vertices, instances, firstVertex, firstInstance):
 						if (renderPipe != null) {
 							self.rasterizer.executeDraw(renderPipe, null, 0, true, vertices, instances, firstVertex, 0, firstInstance);
-							self.drawsCount += 1;
+							self.executed += GpuCounts(draws = 1);
 						}
 					case GpuCommand.DrawIndexed(count, instances, firstIndex, baseVertex, firstInstance):
 						if (renderPipe != null) {
 							self.rasterizer.executeDraw(renderPipe, indexes, indexOffset, index32, count, instances, firstIndex, baseVertex, firstInstance);
-							self.drawsCount += 1;
+							self.executed += GpuCounts(draws = 1);
 						}
 					case GpuCommand.Dispatch(x, y, z):
 						if (computePipe != null) {
 							self.computeRunner.dispatch(computePipe, x, y, z);
-							self.dispatchesCount += 1;
+							self.executed += GpuCounts(dispatches = 1);
 						}
 					case GpuCommand.CopyBufferToBuffer(src, srcOffset, dst, dstOffset, count):
 						self.requireBuffer(dst).bytes.copyRange(dstOffset, self.requireBuffer(src).bytes, srcOffset, count);
-						self.copiesCount += 1;
+						self.executed += GpuCounts(copies = 1);
 					case GpuCommand.CopyBufferToTexture(buffer, offset, pitch, texture, mip, x, y, w, h):
 						self.copyRegion(true, buffer, offset, pitch, texture, TextureRegion(mip, 0, x, y), w, h);
 					case GpuCommand.CopyBufferToTextureLayer(buffer, offset, pitch, texture, mip, layer, x, y, w, h):
@@ -504,14 +505,14 @@ public class SoftwareGpuBackend implements IGpuBackend {
 						self.copyRegion(false, buffer, offset, pitch, texture, TextureRegion(mip, layer, x, y), w, h);
 					case GpuCommand.CopyTextureToTexture(src, srcMip, srcLayer, srcX, srcY, dst, dstMip, dstLayer, dstX, dstY, w, h):
 						copySoftwareTextureToTexture(self.requireTexture(src), TextureRegion(srcMip, srcLayer, srcX, srcY), self.requireTexture(dst), TextureRegion(dstMip, dstLayer, dstX, dstY), w, h);
-						self.copiesCount += 1;
+						self.executed += GpuCounts(copies = 1);
 					case GpuCommand.GenerateMipmaps(id):
 						generateSoftwareMipmaps(self.requireTexture(id));
-						self.copiesCount += 1;
+						self.executed += GpuCounts(copies = 1);
 					case GpuCommand.TextureBarrier(_, _, _):
-						self.barriersCount += 1;
+						self.executed += GpuCounts(barriers = 1);
 					case GpuCommand.BufferBarrier(_, _, _):
-						self.barriersCount += 1;
+						self.executed += GpuCounts(barriers = 1);
 				}
 			}
 			if (fenceTicket > self.completedTicket) {
@@ -525,6 +526,6 @@ public class SoftwareGpuBackend implements IGpuBackend {
 
 	private void copyRegion(bool bufToTex, Handle<GpuBuffer> buffer, i64 offset, i64 pitch, Handle<GpuTexture> texture, TextureRegion at, i32 width, i32 height) {
 		copySoftwareTexRegion(bufToTex, self.requireBuffer(buffer), offset, pitch, self.requireTexture(texture), at, width, height);
-		self.copiesCount += 1;
+		self.executed += GpuCounts(copies = 1);
 	}
 }

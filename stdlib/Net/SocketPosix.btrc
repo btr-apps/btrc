@@ -196,7 +196,7 @@ class PlatformRawSocket {
 	}
 
 	/// Binds and listens on IPv4 or IPv6 `addr`.
-	static PlatformRawSocket bindTcpListener(SocketAddr addr, i32 backlog) {
+	static PlatformRawSocket bindTCPListener(SocketAddr addr, i32 backlog) {
 		PlatformRawSocket? holder = PlatformRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
 		try {
 			if (holder == null) {
@@ -217,7 +217,7 @@ class PlatformRawSocket {
 	}
 
 	/// Binds a connectionless UDP socket to IPv4 or IPv6 `addr`.
-	static PlatformRawSocket bindUdp(SocketAddr addr) {
+	static PlatformRawSocket bindUDP(SocketAddr addr) {
 		PlatformRawSocket? holder = PlatformRawSocket.openRaw(addr, i32(SOCK_DGRAM()), i32(IPPROTO_UDP()));
 		try {
 			if (holder == null) {
@@ -248,7 +248,7 @@ class PlatformRawSocket {
 				clientFd = accept(self.rawFd(), null, null);
 			} catch (PlatformError e) {
 				if (!PlatformRawSocket.lostBeforeAccept(e.code)) {
-					self.waitToRetry(e, i16(POLLIN()), null, "TcpListener.accept");
+					self.waitToRetry(e, i16(POLLIN()), null, "TCPListener.accept");
 				}
 				continue;
 			}
@@ -276,7 +276,7 @@ class PlatformRawSocket {
 			return 0;
 		}
 		if (self.drained && self.waitFor(i16(POLLIN()), deadlineNs) == 0) {
-			throw SocketDeadline.timeOut("TcpStream.read");
+			throw SocketDeadline.timeOut("TCPStream.read");
 		}
 		while (true) {
 			try {
@@ -284,7 +284,7 @@ class PlatformRawSocket {
 				self.drained = got < buffer.length;
 				return got;
 			} catch (PlatformError e) {
-				self.waitToRetry(e, i16(POLLIN()), deadlineNs, "TcpStream.read");
+				self.waitToRetry(e, i16(POLLIN()), deadlineNs, "TCPStream.read");
 			}
 		}
 		return 0;
@@ -296,7 +296,7 @@ class PlatformRawSocket {
 			return 0;
 		}
 		if (self.full && self.waitFor(i16(POLLOUT()), deadlineNs) == 0) {
-			throw SocketDeadline.timeOut("TcpStream.write");
+			throw SocketDeadline.timeOut("TCPStream.write");
 		}
 		while (true) {
 			try {
@@ -304,7 +304,7 @@ class PlatformRawSocket {
 				self.full = wrote < data.length;
 				return wrote;
 			} catch (PlatformError e) {
-				self.waitToRetry(e, i16(POLLOUT()), deadlineNs, "TcpStream.write");
+				self.waitToRetry(e, i16(POLLOUT()), deadlineNs, "TCPStream.write");
 			}
 		}
 		return 0;
@@ -314,7 +314,7 @@ class PlatformRawSocket {
 	bool waitReadableOrWritable(i64? deadlineNs) {
 		i16 rev = self.waitFor(i16(POLLIN()) | i16(POLLOUT()), deadlineNs);
 		if (rev == 0) {
-			throw SocketDeadline.timeOut("TcpStream.write");
+			throw SocketDeadline.timeOut("TCPStream.write");
 		}
 		self.full = false;
 		return (rev & ~i16(POLLOUT())) != 0;
@@ -327,7 +327,7 @@ class PlatformRawSocket {
 			try {
 				return sendto(self.rawFd(), data, 0, raw, posixSockAddrLength(dest));
 			} catch (PlatformError e) {
-				self.waitToRetry(e, i16(POLLOUT()), null, "UdpSocket.sendTo", dest.toString());
+				self.waitToRetry(e, i16(POLLOUT()), null, "UDPSocket.sendTo", dest.toString());
 			}
 		}
 		return 0;
@@ -341,7 +341,7 @@ class PlatformRawSocket {
 				var (length, rawLength) = recvfrom(self.rawFd(), buffer, 0, raw, u32(SockAddrInet.byteSize()));
 				return (length, decodePosixSockAddr(raw, rawLength));
 			} catch (PlatformError e) {
-				self.waitToRetry(e, i16(POLLIN()), null, "UdpSocket.recvFrom");
+				self.waitToRetry(e, i16(POLLIN()), null, "UDPSocket.recvFrom");
 			}
 		}
 		throw PlatformError("recvfrom", kind = ErrorKind.Other, detail = "unreachable");

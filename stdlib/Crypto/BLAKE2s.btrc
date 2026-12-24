@@ -1,5 +1,6 @@
 //! BLAKE2s: RFC 7693 constant-time cryptographic digest supporting 1..32 byte output and optional keying.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.{Bits, Bytes, Hex};
 import Library.Crypto.BLAKE2b;
 import Library.Crypto.Digest;
@@ -152,7 +153,7 @@ public class BLAKE2s implements IDigest {
 	}
 
 	/// Finalizes the digest into `out` (must be at least `digestSize` bytes) and resets for reuse with zero allocation.
-	public void finishInto(MemoryRange<u8> out) {
+	public void finishInto(const MemoryRange<u8> out) {
 		if (out.length < self.outLen) {
 			throw InvalidArgumentError(f"BLAKE2s output buffer must be at least {self.outLen} bytes");
 		}
