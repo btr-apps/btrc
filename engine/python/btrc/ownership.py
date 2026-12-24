@@ -329,9 +329,13 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
     else:
         places = [releases.owner(writer.types, core, place, False) for place, _ in feature.assigns]
     kept = next((each for each in places if each and id(each[1]) not in writer.held), None)
-    if kept is not None and runs(core if itself else core.values[1:]):
+    if kept is not None and (runs(core if itself else core.values[1:]) or every(core).count(kept[1]) > 1):
         return kept
     written = [each for given in in_order(core) for each in (indexes(given[1]) if given[0].has("lvalue") else [given])]
+    if not itself:  # the variable whose object or value a method is called on is an operand too
+        written = [(parameter, value if isinstance(value, Core) else reading(writer, value, core.word))
+                   for parameter, value in zip(feature.parameters, core.values) if parameter.takes == "Variable"
+                   and not parameter.has("declares")] + written
     if len(written) < 2 or feature.condition is not None or feature.loops or feature.generated:
         return None
     ran = [runs(each) for _, each in written]
@@ -341,8 +345,19 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
              if ran[at] and any(reads[at + 1:]) or reads[at] and any(ran[at + 1:])]
     while found and in_order(core) == operands(core) and writer.throws(writer.source(found[-1])):
         found.pop()  # it goes before the statement by itself
-    return next(((parameter.name, each) for parameter, each in written if each in found and id(each) not in writer.held
-                 and not (itself and each is core.values[changed])), None)
+    for parameter, each in written:
+        if each in found and id(each) not in writer.held and not (itself and each is core.values[changed]):
+            if parameter.takes == "Variable":
+                core.values[feature.parameters.index(parameter)] = each
+            return parameter.name, each
+    return None
+
+
+def reading(writer, local: Local, word: Word) -> Core:
+    """A node that reads a variable."""
+    made = Core(writer.target.language.reads, [local], word)
+    made.type, made.types = local.type, {made.feature.result: local.type}
+    return made
 
 
 def hold(writer, core: Core, name: str, owner: Core) -> tuple[str, int, str]:
@@ -350,8 +365,7 @@ def hold(writer, core: Core, name: str, owner: Core) -> tuple[str, int, str]:
     feature, kept = writer.target.language.temporary, Core(owner.feature, owner.values, owner.word)
     kept.become(owner)
     local = Local(name, owner.type, False, True)
-    read = writer.held[id(owner)] = Core(writer.target.language.reads, [local], owner.word)
-    read.type, read.types = owner.type, {read.feature.result: owner.type}
+    writer.held[id(owner)] = reading(writer, local, owner.word)
     made = Core(feature, [local, kept, core], core.word)
     made.type, made.types = core.type, {feature.result: core.type, feature.parameters[0].of: owner.type}
     text = writer.emit_core(made)

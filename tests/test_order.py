@@ -53,8 +53,15 @@ struct Spot {
     @mut public i64 after(Function<i64()> work) { self.y = 1; return pair(self.x, work()); }
     @mut public i64 add(Box b) { self.x += b.shift(); return self.x; }
     @mut public void put(Box b) { self.y = 1; b.items[self.x] = b.shift(); }
+    @mut public i64 sends(Box b) { return self.plus(b.slide()) + self.plus(self.move()); }
+    @noThrow public i64 plus(i64 k) { return self.x * 10 + k; }
     public i64 get() { return self.x; }
     public i64 copied(Box b) { return self.x + b.shift(); }
+}
+struct Many<T : number> {
+    public T x;
+    public T plus(T k) { return self.x * 10 + k; }
+    @mut public T set(T k) { self.x = k; return k; }
 }
 struct Pin {
     public Spot spot = Spot();
@@ -124,6 +131,18 @@ ADDRESSES = [
     ("Console.print(b.pin.spot.calm(b));", "12"),
     ("Spot s = Spot(); Console.print(s.after(() => { s.x += 1; return s.x; }));", "12"),
 ]
+# The variable that a method is called on is an operand too. `change` replaces what it has.
+RECEIVERS = [
+    ("Spot s = Spot(); Console.print(s.plus(s.move()));", "12"),
+    ("Spot s = Spot(); Console.print(s.plus(s.plus(s.move())));", "22"),
+    ("Console.print(b.spot.sends(b));", "35"),  # 12 and 23
+    ("Many<i64> m = Many<i64>(1); Console.print(m.plus(m.set(5)));", "15"),
+    ("Leaf c = Leaf(1); Function<i64()> change = () => { c = Leaf(5); return 2; }; Console.print(c.plus(change()));", "12"),
+    ("Leaf c = Leaf(1); @noThrow Function<i64()> change = () => { c = b.leaf; return 2; }; b.leaf = Leaf(5); "
+     "Console.print(c.plus(change()));", "12"),
+    ("Function<i64(i64)> f = (i64 n) => n + 10; Function<i64()> change = () => { f = (i64 n) => n + 50; return 2; }; "
+     "Console.print(f(change()));", "12"),
+]
 # `cut` empties the list, and so does the destructor of what `leave` made when the cycle collector runs.
 CUT = """
 class Ring {
@@ -158,6 +177,15 @@ class Order(Programs):
     def test_a_struct_that_a_method_has_the_address_of_is_read_first(self):
         self.shows(ADDRESSES)
 
+    def test_what_a_method_is_called_on_is_read_before_its_arguments(self):
+        self.shows(RECEIVERS)
+
+    def test_a_store_to_an_element_keeps_the_list_once(self):
+        workspace = self.prints(["12"], "Box b = Box();", "add(b, 0);", "Console.print(b.items[0]);", before=BOX + """
+        void add(Box b, i64 at) { b.items[at] += 2; }
+        """)
+        self.assertEqual(self.code(workspace, "add").count("__retain__("), 1)
+
     def test_a_proven_element_is_read_before_the_code_that_can_remove_it(self):
         for value, printed in (("v[i].n + work()", 33), ("v[i].n + calm()", 33), ("first(v[i].n, work())", 33),
                                ("first(v[i].n, calm())", 33), ("v[i].n + cut(v)", 33), ("v[i].plus(cut(v))", 440),
@@ -173,7 +201,7 @@ class Order(Programs):
                 """)
 
     def test_every_c_compiler_gives_the_same_result(self):
-        programs = [*OPERANDS, *ARGUMENTS, *STORES, *ADDRESSES]
+        programs = [*OPERANDS, *ARGUMENTS, *STORES, *ADDRESSES, *RECEIVERS]
         workspace = self.shows(programs)
         files, program = sorted((workspace.package / "build" / "c").rglob("*.c")), workspace.package / "compiled"
         expected = [each for _, *printed in programs for each in printed]
@@ -197,10 +225,17 @@ class Order(Programs):
                                                  "Console.print(pair(b = end(fence), a = fence.tag()));", before=BOX + fence))
 
     def test_what_nothing_can_change_needs_no_variable(self):
-        text = self.prints(["3", "12"], "Console.print(add(Box(), 1));", before=BOX + """
+        workspace = self.prints(["3", "12", "2", "12"], "Console.print(add(Box(), 1));", "Console.print(alone(Box(), 1));",
+                                before=BOX + """
         i64 add(Box b, i64 x) { i64 y = x; Console.print(y + b.bump()); return pair(x, 1 + 1); }
-        """).c("Gallery.Program")
-        self.assertIn("int64_t y = x;\n\tint64_t call__1 = Gallery__Program__Box__bump(b);", text)
+        i64 alone(Box b, i64 x) { i64 y = x; Console.print(b.bump()); return pair(x, 1 + 1); }
+        """)
+        made, needed = (re.findall(r"^\t\w+ \*?\w+ = .*", self.code(workspace, name), re.MULTILINE) for name in ("add", "alone"))
+        self.assertEqual((len(made), made), (3, needed))  # y and what the two calls give
+
+    def code(self, workspace, name: str) -> str:
+        """The C of a function of the program."""
+        return re.search(rf"^\S.*__{name}\([^;]*\) {{\n(.*?)^}}\n", workspace.c("Gallery.Program"), re.M | re.S)[1]
 
 
 class Shaders(unittest.TestCase):
@@ -215,6 +250,11 @@ class Shaders(unittest.TestCase):
         (package / "Kernels.btrc").write_text(f"""
         u32 bump(ReadWriteBuffer<u32> b, u32 i) {{ b[i] = b[i] + 1; return b[i]; }}
         u32 pair(u32 a, u32 b) {{ return a * 10 + b; }}
+        struct Pos {{
+            public u32 x = 1;
+            public u32 plus(u32 n) {{ return self.x * 10 + n; }}
+            @mut public u32 move() {{ self.x += 1; return self.x; }}
+        }}
         @gpu(compute)
         public void kernel(ReadWriteBuffer<u32> dst, u32x4 g) {{ u32 i = Gpu.globalId().x; {line} }}
         """)

@@ -355,6 +355,8 @@ class Writer(Control):
                 return self.symbol(self.types[type]), 0, ""
             return self.type(type, slot.named), 0, ""
         if parameter.takes == "Variable" or parameter.has("self"):
+            # Or a node that reads it, where ownership.first found it before the rest of the node.
+            value = self.held.get(id(value), value).values[0] if isinstance(value, Core) else value
             if (parameter.takes == "Variable" and parameter.has("declares")
                     and core.feature.kind in self.target.language.structural
                     and core.feature.kind != self.target.language.top):
