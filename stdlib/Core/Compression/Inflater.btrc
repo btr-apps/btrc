@@ -65,7 +65,7 @@ enum InflateNext : u8 { Header = 0, Stored = 1, Codes = 2, End = 3 }
 /// 	Inflater stream = Inflater.zlib([packed]);
 /// 	MemoryRange<u8> row = MemoryRange.allocate<u8>(6);
 /// 	i64 rows = 0;
-/// 	while (stream.read(row, 0, row.length) > 0) {
+/// 	while (stream.read(row) > 0) {
 /// 		rows += 1;
 /// 	}
 /// 	Console.print(rows); // => 6
@@ -147,26 +147,23 @@ public class Inflater {
 	/// How many bytes of the input the stream has used.
 	public i64 inputUsed { get => self.takenBefore + self.pos - self.ready / 8; }
 
-	/// Decompresses the next `count` bytes into `into` from `offset` on. Returns how many there were, which is fewer only at the
-	/// end of the stream. Those of the `count` bytes after it can have changed too.
-	public i64 read(MemoryRange<u8> into, i64 offset, i64 count) {
-		if (offset < 0 || count < 0 || offset > into.length - count) {
-			throw IndexError(offset, into.length);
-		}
+	/// Decompresses as many bytes as `into` has. Returns how many there were, which is fewer only at the end of the stream. The
+	/// bytes of `into` after those can have changed too.
+	public i64 read(MemoryRange<u8> into) {
 		if (self.isDamaged) {
 			throw CompressionError("the stream is damaged");
 		}
 		self.isDamaged = true;
-		i64 end = self.decode(into, offset, offset, offset + count);
-		i64 kept = Math.min(end - offset, self.window.length);
-		i64 first = (self.given + end - offset - kept) & (INFLATE_WINDOW_BYTES - 1);
+		i64 count = self.decode(into, 0, 0, into.length);
+		i64 kept = Math.min(count, self.window.length);
+		i64 first = (self.given + count - kept) & (INFLATE_WINDOW_BYTES - 1);
 		i64 before = Math.min(kept, self.window.length - first);
-		self.window.copyRange(first, into, end - kept, before);
-		self.window.copyRange(0, into, end - kept + before, kept - before);
-		self.given += end - offset;
-		self.check(into, offset, end);
+		self.window.copyRange(first, into, count - kept, before);
+		self.window.copyRange(0, into, count - kept + before, kept - before);
+		self.given += count;
+		self.check(into.sliceTo(count));
 		self.isDamaged = false;
-		return end - offset;
+		return count;
 	}
 
 	/// The whole stream, of which nothing was read before. Throws if it has more than `maxBytes` bytes.
@@ -181,7 +178,7 @@ public class Inflater {
 		while (true) {
 			i64 start = end;
 			end = self.decode(out, 0, start, out.length);
-			self.check(out, start, end);
+			self.check(out.slice(start, end - start));
 			if (self.isFinished) {
 				break;
 			}
@@ -200,11 +197,12 @@ public class Inflater {
 		return exact;
 	}
 
-	private void check(MemoryRange<u8> out, i64 start, i64 end) {
+	/// Adds `bytes`, which were just read, to the checksum, and compares it at the end of the stream.
+	private void check(MemoryRange<u8> bytes) {
 		if (!self.isZlib) {
 			return;
 		}
-		self.checksum.updateRange(out, start, end);
+		self.checksum.update(bytes);
 		if (self.isFinished) {
 			self.isZlib = false;
 			self.take(self.ready & 7);
@@ -342,8 +340,8 @@ public class Inflater {
 			self.lengths[symbol] = symbol < 144 ? 8 : (symbol < 256 ? 9 : (symbol < 280 ? 7 : 8));
 		}
 		self.lengths.fillRange(5, INFLATE_FIXED_LITERALS, INFLATE_MAX_DISTANCES);
-		self.literals.set(self.lengths, 0, INFLATE_FIXED_LITERALS);
-		self.distances.set(self.lengths, INFLATE_FIXED_LITERALS, INFLATE_MAX_DISTANCES);
+		self.literals.set(self.lengths.sliceTo(INFLATE_FIXED_LITERALS));
+		self.distances.set(self.lengths.slice(INFLATE_FIXED_LITERALS, INFLATE_MAX_DISTANCES));
 		self.findRuns();
 		self.hasFixedCodes = true;
 	}
@@ -372,7 +370,7 @@ public class Inflater {
 		for (i64 i = 0; i < given; i += 1) {
 			lengths[i64(CODE_LENGTH_ORDER[i])] = u8(self.take(3));
 		}
-		self.lengthCode.set(lengths, 0, CODE_LENGTH_ORDER.length);
+		self.lengthCode.set(lengths.sliceTo(CODE_LENGTH_ORDER.length));
 		if (self.lengthCode.hasGaps) {
 			throw CompressionError("incomplete Deflate code for code lengths");
 		}
@@ -403,8 +401,8 @@ public class Inflater {
 			at += times;
 		}
 		self.hasFixedCodes = false;
-		self.literals.set(lengths, 0, literalCount);
-		self.distances.set(lengths, literalCount, distanceCount);
+		self.literals.set(lengths.sliceTo(literalCount));
+		self.distances.set(lengths.slice(literalCount, distanceCount));
 		self.findRuns();
 		Inflater.requireWhole(self.literals);
 		Inflater.requireWhole(self.distances);
