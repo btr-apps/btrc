@@ -31,8 +31,7 @@ the names it uses, so the cache serves it across packages, branches and clean ch
 import json
 import os
 
-from . import (bind_lazy, captures, effect_graph, interface as decls, jobs, manifest, ownership, packages, reader,
-               releases)
+from . import captures, effect_graph, interface as decls, jobs, manifest, ownership, packages, reader, releases
 from .annotations import Annotations, settle
 from .build import ENGINE
 from .constant_rules import Constants
@@ -445,7 +444,7 @@ class Stages(Annotations, Constants, Run):
     def diagnostics(self, path: str):
         parsed, module = yield [("parse", path), ("module", path)]
         if parsed is None:
-            return (yield from bind_lazy.missing_diagnostics(self, path))
+            return (yield from self.bound(path)).get("diagnostics", [])
         file = self.display(path)
         found = [[file, *diagnostic] for diagnostic in parsed["diagnostics"]]
         if module is None or found:

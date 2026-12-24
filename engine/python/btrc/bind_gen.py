@@ -19,7 +19,7 @@ from . import (bind_c, bind_cb, bind_checks, bind_emit, bind_foreign, bind_load,
 from .bind_classify import Classifier
 from .bind_com import type_fields
 from .bind_emit import emit_module  # noqa: F401
-from .bind_report import finalize_report
+from .bind_report import dedup_link_flags, finalize_report
 from .conventions import BindingError
 from .scheduler import Again, Job
 from .store import digest, key
@@ -61,117 +61,84 @@ def _own_convention(entry: dict, system: str, surf: conventions.Surface) -> str:
     return own.get("java" if entry.keys() & {"jar", "sdk-jar"} else system, "")
 
 
-def parse_manifest(root: str, data: dict, host_os: str, surf: conventions.Surface,
-                   pkg_files: set[str] | None = None) -> tuple[list[dict], dict[str, str], list[str], list]:
-    """Reads `[[native.bindings]]` and `[[platform.modules]]` of a manifest. The second result has the platform files
-    whose module isn't named after them: "" is a file for other systems."""
-    active, diags, names, own, absent_pm = [], [], {}, set(), []
-    for e in data.get("native", {}).get("bindings", ()):
-        diags += [["btrc.toml", 0, 0, "E0144", f"'{e.get('module')}' has '{each}' in '{k}' and again in 'on.{system}'"]
-                  for system, more in e.get("on", {}).items() for k, part in more.items() if type(part) is not str
-                  for each in sorted(_names(part) & _names(e.get(k, ())))]
-        if host_os in (e.get("os") or [host_os]):
-            active.append({"conventions": _own_convention(e, host_os, surf), **entry_on(e, host_os)})
-    root_res = Path(root).resolve()
-    for pm in data.get("platform", {}).get("modules", ()):
+def stated(wrong: list[str], code: str = "E0144") -> list[list]:
+    return [["btrc.toml", 0, 0, code, why] for why in wrong]
+
+
+def entries_of(data: dict, host: str, surf: conventions.Surface) -> tuple[list[dict], list[str]]:
+    """The `[[native.bindings]]` of a manifest that are for one system, and what is wrong with them."""
+    found = data.get("native", {}).get("bindings", ())
+    wrong = [f"'{each['module']}' has '{name}' in '{key}' and again in 'on.{system}'"
+             for each in found for system, more in each.get("on", {}).items() for key, part in more.items()
+             if type(part) is not str for name in sorted(_names(part) & _names(each.get(key, ())))]
+    return [{"conventions": _own_convention(each, host, surf), **entry_on(each, host)} for each in found
+            if host in (each.get("os") or [host])], wrong
+
+
+def platform_files(root: str, data: dict, host: str, files: list[str]) -> tuple[dict[str, str], list[str]]:
+    """The module that each platform file is if it isn't named after it, "" for a file of other systems, and what is
+    wrong."""
+    names, wrong = {}, []
+    for each in data.get("platform", {}).get("modules", ()):
         # `modules` lists files that keep their own names; `module` and `file` name the module that a file is.
-        files, systems = pm.get("modules", [pm.get("file")]), pm["os"]
-        if not files or not systems or set(pm) not in ({"os", "modules"}, {"os", "module", "file"}):
-            diags.append(["btrc.toml", 0, 0, "E0144",
-                          "invalid btrc.toml: [[platform.modules]] needs 'os' and "
-                          "'modules' string lists, or 'os', a 'module' name and its 'file'"])
+        if each.keys() not in ({"os", "modules"}, {"os", "module", "file"}) or not all(each.values()):
+            wrong.append("invalid btrc.toml: [[platform.modules]] needs 'os' and 'modules' string lists, or 'os', a "
+                         "'module' name and its 'file'")
             continue
-        for rel in files:
-            real = (root_res / rel).resolve()
-            if not real.is_relative_to(root_res):
-                diags.append(["btrc.toml", 0, 0, "E0144", f"platform module '{rel}' escapes package root"])
-            elif host_os not in systems:
-                names.setdefault(str(real), "")
-            else:
-                own.add(str(real))
-                names[str(real)] = pm.get("module", "")
-                if not (str(real) in pkg_files if pkg_files is not None else real.is_file()):
-                    absent_pm.append(str(real))
-                    diags.append(["btrc.toml", 0, 0, "E0144", f"cannot locate platform module '{rel}'"])
-    names = {path: name for path, name in names.items() if name or path not in own}
-    return active, names, sorted(set(absent_pm)), diags
+        for file in each.get("modules", [each.get("file")]):
+            path = str(Path(root, file))
+            if host not in each["os"]:
+                names.setdefault(path, "")
+                continue
+            names[path] = each.get("module")
+            if path not in files:
+                wrong.append(f"cannot locate platform module '{file}'")
+    return {path: name for path, name in names.items() if name is not None}, wrong
 
 
 def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
-        list[tuple[str, bool, str]], list[tuple[str, str]], list[str], list, str]:
-    """Resolves headers/jars/idls, conventions, and absent candidate paths. The last result is the system whose SDK is
-    there, if that isn't `target`."""
-    root_p, files, convs, absent, diags, other = Path(root), [], [], [], [], ""
-    mod = entry.get("module", "<unnamed>")
-    inc_dirs = [root_p / d for d in entry.get("include-dirs", [])]
-    if cf := entry.get("conventions-file", ""):
-        p = (root_p / cf).resolve()
-        if p.is_file():
-            convs.append((cf, str(p)))
-        else:
-            absent.append(str(p))
-            diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: cannot locate conventions file '{cf}'"])
-    conv = None
+        list[tuple[str, bool, str]], list[tuple[str, str]], list[str], list[str], str]:
+    """The files that an entry names, each with whether it is the SDK's and where it is, its conventions, the places
+    where one isn't, and what is wrong. The last result is the system whose SDK is there, if that isn't `target`."""
+    files, absent, wrong, conv, other, sdk = [], [], [], None, target, os.environ.get("SDKROOT", "")
+
+    def locate(name: str, why: str, folder: str = root) -> list[str]:
+        path = os.path.realpath(os.path.join(folder, name))
+        if os.path.isfile(path):
+            return [path]
+        absent.append(path)
+        wrong.append(why)
+        return []
+
+    convs = [(name, path) for name in filter(None, [entry.get("conventions-file")])
+             for path in locate(name, f"cannot locate conventions file '{name}'")]
     try:
-        all_convs = conventions.load_conventions(loaded, [(rel, Path(real)) for rel, real in convs])
-        if (conv := all_convs.get(name := entry.get("conventions", ""))) is None and not diags:
-            diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: unknown convention '{name}'"])
+        conv = conventions.load_conventions(loaded, [(name, Path(real)) for name, real in convs]).get(
+            entry["conventions"])
+        if conv is None and not wrong:
+            wrong.append(f"unknown convention '{entry['conventions']}'")
     except reader.LanguageError as err:
-        diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: {err}"])
-    if conv is not None:
-        allowed = (("sdk-header", "header") if conv.reader == "c"
-                   else (("jar", "sdk-jar") if conv.reader == "java" else ("idl",)))
-        for k in ("sdk-header", "header", "jar", "sdk-jar", "idl"):
-            if entry.get(k) and k not in allowed:
-                diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: '{k}' is not valid for '{conv.reader}' conventions"])
-    if diags:
-        return files, convs, sorted(set(absent)), diags, other
-    if conv.reader == "c":  # the C compiler finds the headers
-        files = [(name, is_sdk, "") for key, is_sdk in (("sdk-header", True), ("header", False))
-                 for name in entry.get(key, [])]
-        for name in entry.get("declarations", ()):
-            files.append((name, False, str(root_p / name)))
-            if not os.path.isfile(files[-1][2]):
-                absent.append(files[-1][2])
-                diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: there's no {name}, and `btrc-build bind` writes it"])
+        wrong.append(str(err))
+    takes = {"c": ("sdk-header", "header"), "java": ("jar", "sdk-jar"), "webidl": ("idl",)}
+    wrong += [f"'{key}' is not valid for '{conv.reader}' conventions" for keys in takes.values() for key in keys
+              if conv and entry.get(key) and key not in takes[conv.reader]]
+    if not wrong and conv.reader == "c":  # the C compiler finds the headers
+        files += [(name, key == "sdk-header", "") for key in takes["c"] for name in entry.get(key, ())]
+        files += [(name, False, path) for name in entry.get("declarations", ())
+                  for path in locate(name, f"there's no {name}, and `btrc-build bind` writes it")]
         other = bind_scan.system_of_headers(conv, target, active_os(conventions.load_surface(loaded)))
-        return files, convs, absent, diags, other if other != target else ""
-    for key_name in ("jar", "idl"):
-        for rel in entry.get(key_name, []):
-            try:
-                p = (root_p / rel).resolve()
-                is_f = p.is_file()
-            except ValueError:
-                diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: invalid {key_name} path"])
-                continue
-            if is_f:
-                files.append((rel, False, str(p)))
+    elif not wrong:
+        files = [(name, False, path) for key in ("jar", "idl") for name in entry.get(key, ())
+                 for path in locate(name, f"cannot locate {key} file '{name}'")]
+        for name in entry.get("sdk-jar", ()):
+            real = Path(os.path.realpath(os.path.join(sdk, name)))
+            if not sdk:
+                wrong.append(f"cannot locate sdk-jar '{name}' (SDKROOT unset)")
+            elif os.path.isabs(name) or not real.is_relative_to(os.path.realpath(sdk)):
+                wrong.append(f"sdk-jar '{name}' escapes SDKROOT")
             else:
-                absent.append(str(p))
-                diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: cannot locate {key_name} file '{rel}'"])
-    for rel in entry.get("sdk-jar", []):
-        sdk = os.environ.get("SDKROOT", "")
-        if not sdk:
-            diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: cannot locate sdk-jar '{rel}' (SDKROOT unset)"])
-            continue
-        try:
-            rel_p, sdk_res = Path(rel), Path(sdk).resolve()
-            raw_p = Path(os.path.normpath(str(sdk_res / rel)))
-            ok_rel = not rel_p.is_absolute() and ".." not in rel_p.parts and raw_p.is_relative_to(sdk_res)
-            real_p = raw_p.resolve() if ok_rel else raw_p
-            ok_path = ok_rel and real_p.is_relative_to(sdk_res)
-            is_f = ok_path and real_p.is_file()
-        except ValueError:
-            diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: invalid sdk-jar path"])
-            continue
-        if not ok_path:
-            diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: sdk-jar '{rel}' escapes SDKROOT"])
-        elif is_f:
-            files.append((rel, True, str(real_p)))
-        else:
-            absent.append(str(raw_p))
-            diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: cannot locate sdk-jar '{rel}'"])
-    return files, convs, sorted(set(absent)), diags, other
+                files += [(name, True, path) for path in locate(name, f"cannot locate sdk-jar '{name}'", sdk)]
+    return files, convs, absent, [f"{entry['module']}: {why}" for why in wrong], other if other != target else ""
 
 
 def sdk_note(target: str, other: str) -> str:
@@ -201,8 +168,11 @@ def read_c(job: dict, conv: conventions.Convention, type_ranges: dict, bool_type
             flags = compiler.command[1:]
             folders += bind_scan.sdk_flags(compiler, job["cc"], system == (other or target))
         try:
-            return bind_c.read_files(replace(compiler, command=(job["cc"], *flags, *folders)), job["files"], wanted,
+            made = bind_c.read_files(replace(compiler, command=(job["cc"], *flags, *folders)), job["files"], wanted,
                                      named, sources, type_ranges, bool_type, statements)
+            for source in sources if job.get("inside") else ():
+                stays_inside(source, job["inside"])
+            return made
         except BindingError as err:
             missing = isinstance(err, conventions.MissingHeader)
             if system == other or not (other and missing):
@@ -214,6 +184,14 @@ def read_c(job: dict, conv: conventions.Convention, type_ranges: dict, bool_type
         finally:
             for source in sources:
                 note_files(source, [Path(each).resolve() for each in own], [name for name, *_ in job["files"]], seen)
+
+
+def stays_inside(source: bind_pp.Source, root: str) -> None:
+    """A header of a package from a repository includes the package's own, and those that the compiler finds."""
+    folders = [root, *(folder for folder, _ in source.folders)]
+    for by, path in source.included:
+        if by and by.is_relative_to(root) and not any(Path(path).is_relative_to(each) for each in folders):
+            raise BindingError("E0144", f"{by.relative_to(root)} includes {path}, which is outside of its package")
 
 
 def note_files(source: bind_pp.Source, own: list[Path], names: list[str], seen: tuple[dict, dict]) -> None:
@@ -310,32 +288,30 @@ def job_of(run, root: str, entry: dict, target: str, inputs: tuple[list, list, s
             "search_dirs": [str(Path(root) / d) for d in entry.get("include-dirs", [])],
             "quote_dirs": [root] if entry.get("header") else [], "symbols": list(entry.get("symbols", ())),
             "overrides": dict(entry.get("overrides", {})), "extras": {k: entry[k] for k in EXTRAS if k in entry},
-            "flags": run.flags, "cc": run.inputs.cc, "native": native, "load": entry.get("load", [])}
+            "flags": run.flags, "cc": run.inputs.cc, "native": native, "load": entry.get("load", []),
+            "inside": root if run.fetched(root) else ""}
 
 
 def bind_entry(run, root: str, host: str, entry_json: str):
     """Query generator executing one `[[native.bindings]]` entry in parallel on `Pool`."""
     entry = json.loads(entry_json)
-    mod_name = entry.get("module", "")
-    if not mod_name or run.unnamed(mod_name.split(".")) is not None:
-        return {"diagnostics": [["btrc.toml", 0, 0, "E0144", f"invalid binding module name '{mod_name}'"]],
-                "deps": [], "absent": [], "link_flags": []}
+    mod_name = entry["module"]
     if "declarations" in entry:  # what `btrc-build bind` wrote from the headers, which can be on another computer
         entry |= {"header": [], "sdk-header": []}
     if entry.get("sdk-header") or entry.get("header") or entry.get("sdk-jar"):
         yield [("sdkroot",)]
     if (entry.get("sdk-header") or entry.get("header") or "declarations" in entry) and run.inputs.cc is None:
         why = f"{mod_name}: {run.no_compiler()}, and a binding's headers are read with the one that builds the program"
-        return {"diagnostics": [["btrc.toml", 0, 0, "E0147", why]], "deps": [], "absent": [], "link_flags": []}
+        return {"diagnostics": stated([why], "E0147")}
     run.settle()  # the job runs the compiler
     known = conventions.load_surface(run.language).part("host", "targets").split(",")
     target = host if host in known else run.target.name
-    files, convs, absent, res_diags, other = resolve_inputs(root, entry, run.language, target)
-    paths = [real for _, real in convs] + ([] if res_diags else [real for _, _, real in files])
+    files, convs, absent, wrong, other = resolve_inputs(root, entry, run.language, target)
+    paths = [real for _, real in convs] + ([] if wrong else [real for _, _, real in files])
     run.stamp(paths)
     digests = yield [("file", p) for p in paths + absent]
-    if res_diags:
-        return {"diagnostics": res_diags, "deps": paths, "absent": absent, "link_flags": []}
+    if wrong:
+        return {"diagnostics": stated(wrong), "deps": paths, "absent": absent}
     [tools] = (yield [("toolchain",)]) if run.compiles and run.foreign else [{}]
     native = tools.get("ok", not run.foreign)
     job = job_of(run, root, entry, target, (files, convs, other), native)
@@ -360,67 +336,50 @@ def bind_entry(run, root: str, host: str, entry_json: str):
     if res.get("report"):
         run.write(rep_path, res["report"].encode("utf-8"))
     if res["diagnostics"]:
-        return {"diagnostics": res["diagnostics"], "deps": paths, "absent": absent, "link_flags": []}
+        return {"diagnostics": res["diagnostics"], "deps": paths, "absent": absent}
     btrc_path = str(out_dir / f"{mod_name}.{run.language.name}")
     src_bytes = res["source"].encode("utf-8")
     run.write(btrc_path, src_bytes)
     run.loaded[btrc_path] = src_bytes
     # A library's own headers needn't be strict C11, as the system's needn't.
     inc_flags = (["-iquote", root] if quote_dirs else []) + [part for d in custom_inc for part in ("-isystem", d)]
-    return {"module": [btrc_path, mod_name], "digest": digest(src_bytes), "deps": paths, "absent": absent,
-            "link_flags": res["link_flags"], "diagnostics": [],
-            "local_inc": [inc_flags, found, [*res["files"]]] if entry.get("sdk-header") or quote_dirs else None}
+    return {"digest": digest(src_bytes), "deps": paths, "absent": absent, "link_flags": res["link_flags"],
+            "local_inc": [inc_flags, found, [*res["files"]]] if entry.get("sdk-header") or quote_dirs else None,
+            "diagnostics": []}
 
 
 def bindings(run, root: str):
-    """Query generator dispatching active `[[native.bindings]]` (eager for root, lazy for deps)."""
-    empty = {"modules": [], "digests": {}, "lazy": {}, "link_flags": [], "local_incs": {}, "deps": [],
-             "absent": [], "names": {}, "diagnostics": []}
+    """What makes each binding module of a package, and the modules that its platform files are. The package that is
+    built has all of its bindings made. One of another package is made for the first module that imports it."""
     surf = conventions.load_surface(run.language)
     host = active_os(surf, run.target.name)
-    found, libraries = yield [("manifest", root), ("libraries", root)]
-    data = found["data"]
-    pkg_files = {str(Path(p).resolve()) for p in (yield [("files", root)])[0]} if "platform" in data else None
-    entries, names, absent_pm, diags = parse_manifest(root, data, host, surf, pkg_files)
-    diags += found["diagnostics"]
-    diags += [["btrc.toml", 0, 0, "E0144", f"invalid platform module name '{name}'"]
-              for name in names.values() if name and run.unnamed(name.split(".")) is not None]
-    if diags or not entries:
-        return {**empty, "names": names, "absent": absent_pm, "diagnostics": diags}
-    seen_mods, unique, out_diags = set(), [], []
-    for entry in entries:
-        mod_name = entry.get("module", "")
-        if not mod_name or run.unnamed(mod_name.split(".")) is not None:
-            out_diags.append(["btrc.toml", 0, 0, "E0144", f"invalid binding module name '{mod_name}'"])
+    found, libraries, files = yield [("manifest", root), ("libraries", root), ("files", root)]
+    active, wrong = entries_of(found["data"], host, surf)
+    names, more = platform_files(root, found["data"], host, files)
+    wrong += more + [f"invalid platform module name '{name}'" for name in names.values()
+                     if name and run.unnamed(name.split(".")) is not None]
+    entries, folder = {}, bind_dir(run, root)
+    for entry in active if not wrong else ():
+        name = entry["module"]
+        path = os.path.join(folder, f"{name}.{run.language.name}")
+        if path in entries or run.unnamed(name.split(".")) is not None:
+            wrong.append(f"{'duplicate binding module' if path in entries else 'invalid binding module name'} '{name}'")
             continue
-        if mod_name in seen_mods:
-            out_diags.append(["btrc.toml", 0, 0, "E0144", f"duplicate binding module '{mod_name}'"])
-            continue
-        seen_mods.add(mod_name)
-        entry["include-dirs"] = [*entry.get("include-dirs", ()), *libraries["includes"].get(mod_name, ())]
-        entry["load"] = libraries["files"].get(mod_name, [])
-        unique.append((mod_name, entry))
-    if root != run.package:
-        out_dir = Path(bind_dir(run, root))
-        modules, lazy = [], {}
-        for mk, entry in unique:
-            btrc_path = str(out_dir / f"{mk}.{run.language.name}")
-            modules.append([btrc_path, mk])
-            lazy[btrc_path] = [mk, host, json.dumps(entry, sort_keys=True)]
-        return {**empty, "modules": modules, "lazy": lazy, "names": names,
-                "absent": sorted(set(absent_pm)), "diagnostics": out_diags}
-    results = yield [("bind entry", root, mk, host, json.dumps(e, sort_keys=True)) for mk, e in unique]
-    modules, digests, flags, local_incs, deps, absent = [], {}, [], {}, [], list(absent_pm)
-    for res in results:
-        out_diags.extend(res["diagnostics"])
-        deps.extend(res["deps"])
-        absent.extend(res.get("absent", ()))
-        flags.extend(res["link_flags"])
-        if "module" in res:
-            btrc_path, mod_name = res["module"]
-            modules.append([btrc_path, mod_name])
-            digests[btrc_path] = res["digest"]
-            if res.get("local_inc") is not None:
-                local_incs[btrc_path] = res["local_inc"]
-    return {"modules": modules, "digests": digests, "lazy": {}, "link_flags": flags, "local_incs": local_incs,
-            "deps": sorted(set(deps)), "absent": sorted(set(absent)), "names": names, "diagnostics": out_diags}
+        entry["include-dirs"] = [*entry.get("include-dirs", ()), *libraries["includes"].get(name, ())]
+        entry["load"] = libraries["files"].get(name, [])
+        entries[path] = [name, host, json.dumps(entry, sort_keys=True)]
+    diagnostics = found["diagnostics"] + stated(wrong)
+    if root == run.package:
+        made = yield [("bind entry", root, *each) for each in entries.values()]
+        diagnostics += [each for one in made for each in one["diagnostics"]]
+        entries = {path: entries[path] for path, one in zip(entries, made) if "digest" in one}
+    return {"entries": entries, "names": names, "diagnostics": diagnostics}
+
+
+def link_flags(run):
+    """What the bindings of the built package need of the linker, and then those that the program uses of others."""
+    *bound, reach = yield [*(("bindings", root) for root in run.roots), ("reachable",)]
+    (*others, own), reach = zip(run.roots, bound), {*reach}
+    made = yield [("bind entry", root, *each) for root, one in (own, *others)
+                  for path, each in one["entries"].items() if root == run.package or path in reach]
+    return dedup_link_flags(each.get("link_flags", ()) for each in made)

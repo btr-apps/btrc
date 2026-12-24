@@ -1,5 +1,6 @@
 //! Safe deterministic file handles (`@closes`) and high-level cross-platform filesystem operations.
 
+import Library.Core.Bytes.ByteStream;
 import Library.System.FileBackend;
 import Library.System.FolderBackend;
 import Library.System.InputBuffer;
@@ -74,8 +75,9 @@ class FileCopier {
 	}
 }
 
-/// Owned, deterministically closed OS file handle (`@closes`) backed by the active OS provider.
-public class File {
+/// Owned, deterministically closed OS file handle (`@closes`) backed by the active OS provider. It is an `IByteStream`, as pipes and
+/// connections are.
+public class File implements IByteStream {
 	private PlatformFileHandle inner;
 	private string filePath;
 	private bool appends;

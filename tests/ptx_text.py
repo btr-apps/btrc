@@ -24,7 +24,8 @@ def shape(name: str) -> list:
         return [64, 32, 32] if "wide" in words else types * {"mad": 4, "fma": 4}.get(base, 2 if base in ("mov", "not", "neg", "abs", "sqrt", "brev") else 3)
     return {"shl": [*types, *types, 32], "shr": [*types, *types, 32], "setp": [0, *types, *types],
             "selp": [*types * 3, 0], "cvt": types, "popc": [32, *types], "clz": [32, *types], "cvta": [64, "any"],
-            "ld": [*types, "memory"], "st": ["memory", *types], "bra": ["label"], "ret": [], "bar": ["any"],
+            "ld": [*types, "memory"], "st": ["memory", *types], "atom": [*types, "memory", *types * (2 if "cas" in words else 1)],
+            "bra": ["label"], "ret": [], "bar": ["any"],
             "tex": [32, "memory", 32] if "level" in words else [32, "memory"],
             "txq": [32, "memory", 32] if "level" in words else [32, "memory"]}[base]
 
@@ -58,8 +59,8 @@ class Text:
         self.scopes[-1][name] = what
 
     def line(self, line: str) -> None:
-        if line.startswith((".local", ".global")):
-            assert (found := re.search(r"\.align \d+ \.\w+ ([%\w]+)\[\d+\]", line)), line
+        if line.startswith((".local", ".global", ".shared")):
+            assert (found := re.search(r"\.align \d+ \.\w+ ([%\w]+)(\[\d+\])+", line)), line
             return self.declare(found[1], "symbol")
         if line.startswith(".reg"):
             _, kind, names = line.split(None, 2)
@@ -96,7 +97,7 @@ class Text:
         elif each not in SPECIAL:
             found = next((scope[each] for scope in reversed(self.scopes) if each in scope), None)
             assert found is not None, f"{line}: {each} isn't declared"
-            assert what in ("any", found), f"{line}: {each} has {found} bits"
+            assert what in ("any", found) or found == "symbol" and line.startswith("mov.b64"), f"{line}: {each} has {found} bits"
             if found != "symbol":
                 (self.written if result else self.read).add(each)
 

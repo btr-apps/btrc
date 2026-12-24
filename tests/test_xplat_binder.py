@@ -106,7 +106,7 @@ class XplatBinderTests(unittest.TestCase):
             self.assertEqual(res2.diagnostics, [], res2.diagnostics)
             self.assertEqual(out2.strip(), "142")
 
-            # 3. Importing the broken lazy dependency surfaces E0144 via missing_diagnostics.
+            # 3. Importing the broken lazy dependency surfaces E0144.
             (app / "Main.btrc").write_text(
                 "import DepLib.UnusedBroken;\n"
                 "void main() {\n"

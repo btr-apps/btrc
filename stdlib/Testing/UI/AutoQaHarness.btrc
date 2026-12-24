@@ -58,7 +58,7 @@ public struct FilmstripJourneyResult {
 			"sheet_width": JSONValue.Int(self.sheet.width),
 			"sheet_height": JSONValue.Int(self.sheet.height),
 			"labels": JSONValue.Array(self.labels.map((label) => JSONValue.Text(label))),
-			"frame_sha256s": JSONValue.Array(self.frameSha256s.map((digest) => JSONValue.Text(digest)))
+			"frame_sha256s": JSONValue.Array(self.frameSha256s.map((digest) => JSONValue.Text(digest))),
 		});
 	}
 
@@ -106,7 +106,7 @@ public class AutoQaReport {
 			"telemetry": self.telemetryStats.toJSONValue(),
 			"watchdog_stalls": Measure.json(self.watchdogStallCount),
 			"view_rebuilds": JSONValue.Int(self.viewRebuildCount),
-			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue()))
+			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue())),
 		};
 		QaCoverageReport? suite = self.suiteReport;
 		if (suite != null) {

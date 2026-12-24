@@ -303,10 +303,13 @@ def check_packed(checker, word: Word) -> None:
     types, owner = checker.types, checker.types[checker.owner]
     around = checker.language.by_name.get(owner.shape.get("layout"))
     needed = {category for needs, *_ in around.derives for category in needs} if around else set()
-    for type, name, _ in packed(types, checker.owner) if needed else ():
+    parts = packed(types, checker.owner) if needed else []
+    if parts and len(parts) > (most := around.annotation("derives").number("maxFields") or len(parts)):
+        raise CheckError(word, "E0103", f"'{around.label}' is for at most {most} fields, not {len(parts)}")
+    for type, name, _ in parts:
         if not needed <= types[type].categories:
-            raise CheckError(word, "E0103", f"'{around.label}' is for numbers, arrays of them and structs that have it "
-                                            f"too, and '{name}' is {types[type].word}")
+            raise CheckError(word, "E0103", f"'{around.label}' is for {around.annotation('derives').named['fields']}, "
+                                            f"and '{name}' is {types[type].word}")
 
 
 def projected(types, core: Core) -> Core | None:

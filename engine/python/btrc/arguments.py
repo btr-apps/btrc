@@ -18,6 +18,14 @@ def check(checker, core: Core, index: int, function: dict | None, value: list, d
             raise CheckError(value[0].word, "E0103", f"'{checker.types[checker.table.owner].word}' extends no "
                                                      f"type, so nothing takes these")
         return
+    if without := core.feature.parameters[index].annotation("without"):
+        kept = [n for n, each in enumerate(expected) if str(without.values[0]) not in checker.types[each].categories]
+        if len(expected) - len(kept) > 1:
+            raise CheckError(value[0].word, "E0103", f"'{function['name']}' has more than one parameter that a call "
+                                                     f"leaves out")
+        function = {**function, **{key: [function[key][n] for n in kept] for key in ("parameters", "labels")
+                                   if key in function}}
+        expected = function["parameters"]
     labels, defaults, again = function.get("labels", []), set(function.get("defaults", [])), function.get("lazy", ())
     named = any(each.feature.named_argument for each in value)
     if not defaults and not named and len(value) != len(expected):

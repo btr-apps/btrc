@@ -3,6 +3,14 @@
 
 @extends(c)
 @default(system = "Windows_NT")
+// The macros of the Windows headers that begin with a small letter. `min` and `max` are there for code that calls a field,
+// and only Microsoft's own SDK has `small`.
+@reserved("near", "far", "pascal", "cdecl", "small", "hyper", "interface", "min", "max", "environ", "w?popen", "pclose",
+	"abnormal_termination", "exception_code", "exception_info", "matherr", "math_errhandling", "onexit_t", "diskfree_t",
+	"sys_errlist", "sys_nerr", "alloca", "isascii", "toascii", "iscsymf?", "wcswcs", "lstr(cat|cmpi?|cpyn?|len)",
+	"wv?sprintf", "ua_.*", "wglUseFont.*", "gai_strerror", "h_addr", "h_errno", "s_(addr|host|impno|imp|lh|net)",
+	"s6_(addr|bytes|words)", "in_addr6", "uuid_t", "uuid_vector_t", "rpc_binding_.*", "midl_user_.*", "atomic_.*",
+	"cbNDRContext", "tag_inner_PROPVARIANT", "c_Dwm.*", "cPRIV_.*", "dwFORCE_.*", "w?sz_?(CERT|OID|KEY|FORCE|PRIV).*")
 @flags("-std=c11", "-pedantic-errors", "-D_CRT_SECURE_NO_WARNINGS", "-DWIN32_LEAN_AND_MEAN",
 	"-Werror=return-type", "-Werror=uninitialized", "-Werror=format", "-Werror=sign-compare",
 	"-Werror=shift-count-overflow", "-Werror=shift-count-negative", "-Werror=strict-prototypes",
