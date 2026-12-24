@@ -308,7 +308,7 @@ def constant(core: Core, code: str = "E0118", message: str = "", types=None, all
              req_cat: str | None = None, target=None, refs: list[str] | None = None) -> None:
     """The value of a module's variable is worked out wherever the variable is read, so it calls
     nothing and reads only other such variables."""
-    msg = message or "the value of a module's constant is made of numbers, operators and other constants"
+    msg = message or "the value of a module's constant is made of numbers, texts, operators and other constants"
     if core.feature.callable or core.feature.effects:
         raise CheckError(core.word, code, msg)
     if req_cat is not None and types is not None and core.type:
@@ -320,7 +320,7 @@ def constant(core: Core, code: str = "E0118", message: str = "", types=None, all
     if has_type and types is not None and (named := layout.static_field(types, core)) and not named[2]:
         raise CheckError(core.word, code, msg)
     ok_ctor = (allow_ctor and types is not None and bool(core.type)
-               and (rt := types.get(core.type)) is not None and not rt.heap and not rt.reference_counted
+               and (rt := types.get(core.type)) is not None and not rt.heap
                and any(p.takes == "Function" and isinstance(v, dict) and v.get("memberwise")
                        and not v.get("effects") for p, v in zip(core.feature.parameters, core.values)))
     if target is not None and not constant_rules.static_node_ok(core, types, target, ok_ctor):

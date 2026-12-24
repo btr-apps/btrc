@@ -11,12 +11,17 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc import formatter, jobs  # noqa: E402
 from btrc.build import LANGUAGE  # noqa: E402
 from btrc.lexer import lex  # noqa: E402
-from btrc.parser import Parser  # noqa: E402
+from btrc.parser import LEAF, NODE, Parser  # noqa: E402
 
 
 def ast_of(source: str, loaded):
+    """The trees without the numbers of their tokens, which change with a comma after a list's last item."""
+    def plain(tree: list) -> tuple:
+        if tree[0] == NODE:
+            return tree[1], *map(plain, tree[4])
+        return tree[2] if tree[0] == LEAF else [plain(each) for each in tree[1]]
     tokens = lex(source, loaded.symbols)
-    return [tree for _, tree in Parser(tokens, loaded.grammar).declarations(loaded.top)]
+    return [plain(tree) for _, tree in Parser(tokens, loaded.grammar).declarations(loaded.top)]
 
 
 class FormatterTests(unittest.TestCase):
@@ -79,10 +84,10 @@ class FormatterTests(unittest.TestCase):
 
     def test_a_list_keeps_the_lines_of_its_items(self):
         """Where its first item starts on a line of its own. Any other list goes on one line, and so do arguments."""
-        table = "Vector<i32> codes() {\n\treturn [\n\t\t1, 2, 3, // three\n\t\t4, 5\n\t];\n}\n"
-        rows = ("void show() {\n\tVector<Vector<i32>> rows = [\n\t\t[1, 2], [3], // end\n\t\t[\n\t\t\t4,\n\t\t\t5\n\t\t]\n"
+        table = "Vector<i32> codes() {\n\treturn [\n\t\t1, 2, 3, // three\n\t\t4, 5,\n\t];\n}\n"
+        rows = ("void show() {\n\tVector<Vector<i32>> rows = [\n\t\t[1, 2], [3], // end\n\t\t[\n\t\t\t4,\n\t\t\t5,\n\t\t],\n"
                 "\t];\n}\n")
-        names = 'void show() {\n\tMap<string, i32> names = {\n\t\t"a": 1,\n\t\t"b": 2\n\t};\n}\n'
+        names = 'void show() {\n\tMap<string, i32> names = {\n\t\t"a": 1,\n\t\t"b": 2,\n\t};\n}\n'
         for source, expected in (
                 (table, table), (rows, rows), (names, names),
                 ("Vector<i32> codes() {\nreturn [\n1,2,  3, // three\n   4,5];\n}\n", table),
@@ -91,6 +96,24 @@ class FormatterTests(unittest.TestCase):
                  "void show() {\n\tf(1, 2);\n\tVector<i32> none = [];\n}\n")):
             with self.subTest(source=source):
                 self.assertEqual(formatter.format_source(source, self.loaded), expected)
+
+    def test_a_list_ends_with_a_comma_where_its_bracket_starts_a_line(self):
+        for source, expected in (
+                ("enum Color { Red, Green, }", "enum Color { Red, Green }"),
+                ("enum Color {\nRed, Green }", "enum Color {\n\tRed, Green,\n}"),
+                ("enum Color {\n/// Warm.\nRed\n, // red\nGreen // green\n}",
+                 "enum Color {\n\t/// Warm.\n\tRed, // red\n\tGreen, // green\n}"),
+                ("import Hello.{\n\tOne,\n\tTwo\n};", "import Hello.{\n\tOne,\n\tTwo,\n};"),
+                ("import Hello.{One, Two,};", "import Hello.{One, Two};"),
+                ("void show(i64 a,\ni64 b,) { f(a, b,); }", "void show(i64 a, i64 b) {\n\tf(a, b);\n}"),
+                ("void show() { f(1, // one\n2 // two\n); }",
+                 "void show() {\n\tf(1, // one\n\t2, // two\n\t);\n}"),
+                ("Box<Box<i64,>,> made(Box<Box<i64>,> box) { return box; }",
+                 "Box<Box<i64>> made(Box<Box<i64>> box) {\n\treturn box;\n}")):
+            with self.subTest(source=source):
+                self.assertEqual(formatter.format_source(source, self.loaded), expected + "\n")
+                self.assertEqual(formatter.format_source(expected, self.loaded), expected + "\n")
+                self.assertEqual(ast_of(source, self.loaded), ast_of(expected, self.loaded))
 
     def test_invalid_syntax_raises_format_error(self):
         with self.assertRaises(formatter.FormatError):
@@ -189,7 +212,7 @@ class FormatterTests(unittest.TestCase):
         self.assertIn("\t@send static Storage<T> withRoom(i64 capacity) {\n\t\tif (capacity < 0) {",
                       formatter.format_source((core / "Storage.btrc").read_text(), self.loaded))
         self.assertIn("SequentiallyConsistent = 4 }",
-                      formatter.format_source((core / "Atomic.btrc").read_text(), self.loaded))
+                      formatter.format_source((core / "Concurrency" / "Atomic.btrc").read_text(), self.loaded))
         self.assertIn("operator []", formatter.format_source((core / "Map.btrc").read_text(), self.loaded))
         self.assertIn("operator []=", formatter.format_source((core / "Map.btrc").read_text(), self.loaded))
         self.assertIn("operator ==", formatter.format_source((core / "String.btrc").read_text(), self.loaded))

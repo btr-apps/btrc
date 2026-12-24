@@ -60,7 +60,7 @@ class UploadPool {
 	// What a thread writes into: the buffer's own memory, or if the device can't map it, memory of the CPU that is copied
 	// to the buffer when a part is recorded.
 	MemoryRange<u8> bytes;
-	bool isMapped;
+	bool isMapped = false;
 	Vector<UploadPartRecord> parts;
 	i64 firstFree = 0;
 	// The slots that the open frame has recorded, and the parts that the GPU may still read, the oldest first.
@@ -81,23 +81,23 @@ class UploadPool {
 			throw InvalidArgumentError(f"an UploadPool can't have {count} parts of {partBytes} bytes on this device");
 		}
 		i64 size = checkedAlignUp(partBytes, TEXTURE_COPY_ALIGNMENT);
-		GpuBuffer made = device.createBuffer(count * size, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE, TEXTURE_COPY_ALIGNMENT, "upload pool");
-		MemoryRange<u8>? mapped = made.ownerBackend.mappedBytes(made.id);
 		Vector<UploadPartRecord> records = Vector<UploadPartRecord>(count);
 		for (i64 slot = 0; slot < count; slot += 1) {
 			UploadPartRecord one = UploadPartRecord();
 			one.next = slot + 1 < count ? slot + 1 : -1;
 			records.push(one);
 		}
-		self.memory = made;
 		self.queue = device.queue;
-		self.isMapped = mapped != null;
-		self.bytes = mapped || MemoryRange.allocate<u8>(count * size);
+		self.bytes = MemoryRange.allocate<u8>(0);
 		self.parts = records;
 		self.recorded = Vector<i64>(count);
 		self.waiting = Deque<UploadWait>(count);
 		self.partBytes = size;
 		self.rowAlignment = uploadRowAlignment(device);
+		self.memory = device.createBuffer(count * size, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE, TEXTURE_COPY_ALIGNMENT, "upload pool");
+		MemoryRange<u8>? mapped = self.memory.ownerBackend.mappedBytes(self.memory.id);
+		self.isMapped = mapped != null;
+		self.bytes = mapped || MemoryRange.allocate<u8>(count * size);
 	}
 
 	/// How many parts there are.
@@ -135,7 +135,8 @@ class UploadPool {
 		record.use += 1;
 		self.parts[slot] = record;
 		self.writableCount += 1;
-		self.memory.ownerBackend.resources.writers += 1;
+		GpuResourceTable open = self.memory.ownerBackend.resources;
+		open.writers += 1;
 		out.slot = slot;
 		out.use = record.use;
 		return out;
@@ -273,8 +274,7 @@ class UploadPool {
 		self.encoder = null;
 	}
 
-	/// Frees the memory, once the GPU is done with it and no thread writes into it any more.
-	@closes @noThrow void close() {
+	@noThrow private void closeInternal() {
 		if (!self.closedFlag) {
 			self.closedFlag = true;
 			if (self.writableCount == 0) {
@@ -283,7 +283,12 @@ class UploadPool {
 		}
 	}
 
+	/// Frees the memory, once the GPU is done with it and no thread writes into it any more.
+	@closes @noThrow void close() {
+		self.closeInternal();
+	}
+
 	~UploadPool() {
-		self.close();
+		self.closeInternal();
 	}
 }

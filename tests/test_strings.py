@@ -36,6 +36,26 @@ class Strings(Case):
         self.assertIn('(uint8_t *)"line1\\012line2", 11', c)
         self.assertIn('(uint8_t *)"\\042quoted\\042 \\134 slash", 16', c)
 
+    def test_a_character_by_its_number(self):
+        self.prints(
+            ["A", "2", "a\u00e9b", "\U0001f600", "4", "x\u20acy 7", "27", "\\u{41}"],
+            'Console.print("\\u{41}");', 'Console.print("\\u{e9}".length);', 'Console.print("a\\u{00E9}b");',
+            'Console.print("\\u{1F600}");', 'Console.print("\\u{10FFFF}".length);', "i64 seven = 7;",
+            'Console.print(f"x\\u{20ac}y {seven}");', "Console.print('\\u{1b}');", 'Console.print("\\\\u\\{41\\}");',
+            before="", corpus="Gallery")
+        by_number = "a backslash is written '\\\\', and a character by its number '\\u{41}'"
+        for text, column, why in (
+                ('"\\u{110000}"', 16, "'\\u{110000}' isn't an escape: there's no character with this number"),
+                ('"\\u{d800}"', 16, "'\\u{d800}' isn't an escape: there's no character with this number"),
+                ('f"\\u{}"', 17, f"'\\u' isn't an escape: {by_number}"),
+                ('"\\u41"', 16, f"'\\u' isn't an escape: {by_number}"),
+                ('"\\u{0000041}"', 16, f"'\\u' isn't an escape: {by_number}"),
+                ('"\\q"', 16, f"'\\q' isn't an escape: {by_number}"),
+                ("'\\u{e9}'", 16, "a character in single quotes is one byte, up to '\\u{7f}'")):
+            with self.subTest(text=text):
+                self.reports(f"Program.btrc:2:{column + 1}: error E0001: {why}", f"Console.print({text});", before="",
+                             corpus="Gallery")
+
     def test_strings_work_in_functions_fields_optionals_and_vectors(self):
         before = (
             "class Label {\n"

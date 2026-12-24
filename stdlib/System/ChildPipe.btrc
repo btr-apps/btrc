@@ -1,0 +1,104 @@
+//! ChildPipe: the input or the output of a child, for a program that talks to it while it runs.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Bytes.ByteStream;
+import Library.System.ChildPipeBackend;
+
+const i32 PIPE_FREE = 0;
+/// A call reads from the pipe or writes to it.
+const i32 PIPE_IN_USE = 1;
+/// Is added to either of the two. A pipe that is closed while a call uses it goes away when that call is done.
+const i32 PIPE_CLOSED = 2;
+
+/// The input or the output of a child that `Process.spawn` started with `pipes = true`. The input can only be written and the output
+/// only be read: the other throws `ErrorKind.Unsupported`.
+///
+/// One thread can read the output while another one writes the input. Each of the two takes one call at a time, and throws a
+/// `StateError` for a second one, or when it's closed.
+public class ChildPipe implements IByteStream {
+	const PlatformChildPipe pipe;
+	private const bool isInput;
+	private const Atomic<i32> state = Atomic<i32>(PIPE_FREE);
+
+	ChildPipe(bool isInput) {
+		self.pipe = PlatformChildPipe(isInput);
+		self.isInput = isInput;
+	}
+
+	~ChildPipe() {
+		self.pipe.close();
+	}
+
+	@send private void begin(string operation, bool writes) {
+		if (writes != self.isInput) {
+			throw PlatformError(operation, kind = ErrorKind.Unsupported, detail = writes ? "the output of a child can only be read" : "the input of a child can only be written");
+		}
+		if (!self.state.trySet(PIPE_FREE, PIPE_IN_USE)) {
+			throw StateError(self.isClosed ? "this pipe of a child is closed" : "another thread is using this pipe of a child");
+		}
+	}
+
+	@noThrow @send private void end() {
+		if (!self.state.trySet(PIPE_IN_USE, PIPE_FREE)) {
+			self.pipe.close();
+		}
+	}
+
+	/// Reads up to `buffer.length` bytes of the output, and waits until there is one. Returns how many, or 0 at the end: when the
+	/// child has closed its output or ended, and so has every process that it gave its output to.
+	@send public i64 read(MemoryRange<u8> buffer) {
+		self.begin("ChildPipe.read", writes = false);
+		try {
+			return buffer.length == 0 ? 0 : self.pipe.read(buffer);
+		} finally {
+			self.end();
+		}
+	}
+
+	/// Writes a part of `data` to the input, and waits until there is room for some of it. Returns how many bytes. Throws
+	/// `ErrorKind.BrokenPipe` when the child has closed its input or ended.
+	@send public i64 write(MemoryRange<u8> data) {
+		self.begin("ChildPipe.write", writes = true);
+		try {
+			return data.length == 0 ? 0 : self.pipe.write(data);
+		} finally {
+			self.end();
+		}
+	}
+
+	/// Writes every byte of `data` to the input, and waits while the child doesn't read. Throws like `write`.
+	@send public void writeAll(MemoryRange<u8> data) {
+		self.begin("ChildPipe.writeAll", writes = true);
+		try {
+			i64 done = 0;
+			while (done < data.length) {
+				done += self.pipe.write(data.sliceFrom(done));
+			}
+		} finally {
+			self.end();
+		}
+	}
+
+	/// Writes `text` as UTF-8.
+	@send public void writeText(string text) {
+		self.writeAll(text.toBytes());
+	}
+
+	/// Whether `close` has been called.
+	@inline @realtime @send public bool isClosed { get => self.state.get() >= PIPE_CLOSED; }
+
+	/// Closes the pipe: a child then finds the end of its input, or can't write its output any more. A call that waits on another
+	/// thread isn't woken, and the pipe stays open until it's done. Safe to call more than once.
+	@closes @noThrow @send public void close() {
+		i32 now = self.state.get();
+		while (now < PIPE_CLOSED) {
+			if (self.state.trySet(now, now + PIPE_CLOSED)) {
+				if (now == PIPE_FREE) {
+					self.pipe.close();
+				}
+				return;
+			}
+			now = self.state.get();
+		}
+	}
+}

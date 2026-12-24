@@ -4,12 +4,25 @@ import json
 import re
 from pathlib import Path
 
+CORE = Path(__file__).resolve().parents[1] / "stdlib" / "Core"
+
 
 def here() -> str:
     """The target that a build without `--target` is for, which is the one for this computer."""
     from btrc.build import LANGUAGE
     from btrc.meta import select_btrd_files
     return select_btrd_files(Path(LANGUAGE))[0]
+
+
+def core_imports(program: str) -> str:
+    """The imports for what a short program uses from Core's folders Concurrency and Memory without one. They have no
+    line of their own, so the errors that a test expects keep their lines."""
+    found = {file: re.findall(r"^(?:@\w+(?:\(.*?\))? )*public (?:class|struct|enum) (\w+)", file.read_text(), re.M)
+             for folder in ("Concurrency", "Memory") for file in sorted((CORE / folder).glob("*.btrc"))}
+    return "".join(f"import Library.Core.{file.parent.name}.{file.stem}; " for file, names in found.items()
+                   if not re.search(rf"^\s*import [^;]*\b{file.stem}\b", program, re.M)
+                   and any(re.search(rf"(?<![.\w]){name}\b", program)
+                           and not re.search(rf"\b(?:class|struct|enum) {name}\b", program) for name in names))
 
 
 def manifest(name: str, *stdlib: str, folders: dict | None = None, **facts: bool) -> str:

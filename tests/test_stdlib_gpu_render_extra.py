@@ -51,7 +51,7 @@ class TestStdlibGpuRenderRound2(unittest.TestCase):
         """Verifies Vulkan/D3D12 color-space constants, PerVertex/attrib/offset validation,
         1D/3D/Cube sampling, ClampToBorder compare sampling, overlapping downward self-copy,
         out-of-range shader IO throws, and Software submitAndPresent atomic pre-validation."""
-        lines = _run_prog("""import Library.Core.Atomic;
+        lines = _run_prog("""import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.Bytes;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;

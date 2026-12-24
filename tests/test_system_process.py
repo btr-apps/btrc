@@ -26,7 +26,9 @@ from btrc import build
 from tests import real_headers
 from manifests import manifest, tables
 
-TOOL = r"""import Library.Core.Time.{Duration, Timer};
+TOOL = r"""import Library.Core.Concurrency.Task;
+import Library.Core.Memory.Runtime;
+import Library.Core.Time.{Duration, Timer};
 import Library.Core.Time.Clock;
 import Library.System.Directory;
 import Library.System.Env;
