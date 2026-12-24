@@ -15,6 +15,7 @@ from unittest import mock
 
 import test_stdlib_gpu_xplat as gpu_apps
 from gpu_rule_scenes import RULES_SRC
+from manifests import here
 from test_stdlib_gpu_faults import library_with_headless_surfaces
 
 OPEN_RESOURCES_SRC = """//! OpenResources: how many resources a device has open, for tests.
@@ -544,8 +545,8 @@ def changed_files(app: Path, generated: Path, extra_c: str, changes: list[Change
 def rebuild(app: Path, extra_c: str, changes: list[Changed], cc: list[str], link: list[str]) -> Path:
     """Links the built program `app` again, with `extra_c` and with the changed files compiled anew."""
     objects = {str(path.relative_to(app / "build" / "objects")): path for path in (app / "build" / "objects").rglob("*.o")}
-    for name, source in changed_files(app, app / "build" / "c", extra_c, changes).items():
-        objects[f"c/{name}.o"] = source.with_suffix(".o")
+    for name, source in changed_files(app, app / "build" / here(), extra_c, changes).items():
+        objects[f"{here()}/{name}.o"] = source.with_suffix(".o")
         run_tool(cc + ["-std=c11", "-pedantic-errors", "-c", str(source), "-o", str(source.with_suffix(".o"))])
     program = app / "changed" / "program"
     run_tool(cc + [*map(str, objects.values()), *link, "-o", str(program)])

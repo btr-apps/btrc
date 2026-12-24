@@ -106,7 +106,6 @@ class Language(Spelling):
         self.lists: set[str] = set()  # the symbols that start a list of what follows their first part
         self.keywords: frozenset[str] = frozenset()  # the words in its patterns, which no name can be
         self.grammar = self.target = None  # parser, lowering, and code generator caches
-        self.pruned_targets = False
         self.flattens: frozenset[str] = frozenset()  # the generic types that have @flattens
         self.pattern_prelude: list[tuple[str, ...]] = []  # for each pattern: the @prelude types it may need
         self.pattern_members: list[tuple[str, ...]] = []  # for each pattern: operator member names it may use

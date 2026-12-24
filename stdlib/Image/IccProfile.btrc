@@ -1,6 +1,6 @@
 //! IccProfile: reads the header and the tags of an ICC profile. `ColorProfile` applies them.
 
-import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Core.Bytes.{Bytes, ByteWriter};
 import Library.Core.Text.UTF8;
 import Library.Image.{ColorProfile, ColorTables, ImageHeaders};
 
@@ -30,7 +30,7 @@ public class IccProfile {
 	}
 
 	private static string fourCC(u32 v) {
-		ByteBuffer buf = ByteBuffer(4);
+		ByteWriter buf = ByteWriter(4);
 		buf.writeU32BE(v);
 		return buf.toString();
 	}
@@ -71,7 +71,7 @@ public class IccProfile {
 		if (profSize < ICC_TAG_TABLE_OFFSET || profSize > bytes.length) {
 			throw FormatError("ICC profile size mismatch or truncated");
 		}
-		u32 tagCountU = CodecOps.readU32BE(bytes, ICC_HEADER_SIZE);
+		u32 tagCountU = Bytes.readU32BE(bytes, ICC_HEADER_SIZE);
 		if (tagCountU > u32(ICC_MAX_TAGS)) {
 			throw FormatError("ICC profile tag count exceeds safe limit");
 		}
@@ -96,8 +96,8 @@ public class IccProfile {
 
 	/// The text of a version 2 description, or the English or else the first text of a version 4 one.
 	private static string descriptionOf(MemoryRange<u8> tag) {
-		u32 type = CodecOps.readU32BE(tag, 0);
-		i64 count = i64(CodecOps.readU32BE(tag, 8));
+		u32 type = Bytes.readU32BE(tag, 0);
+		i64 count = i64(Bytes.readU32BE(tag, 8));
 		if (type == ICC_TAG_DESC && count > 0 && count <= tag.length - 12) {
 			i64 trimmed = tag[12 + count - 1] == 0 ? (count - 1) : count;
 			return UTF8.decodeLossy(tag.slice(12, trimmed));
@@ -105,7 +105,7 @@ public class IccProfile {
 		if (type != ICC_TYPE_TEXTS || tag.length < 16) {
 			return "";
 		}
-		i64 recordSize = i64(CodecOps.readU32BE(tag, 12));
+		i64 recordSize = i64(Bytes.readU32BE(tag, 12));
 		if (recordSize < 12 || count > (tag.length - 16) / recordSize) {
 			return "";
 		}
@@ -113,8 +113,8 @@ public class IccProfile {
 		for (i64 i = 0; i < count; i += 1) {
 			i64 record = 16 + i * recordSize;
 			bool english = tag[record] == 'e' && tag[record + 1] == 'n';
-			i64 length = i64(CodecOps.readU32BE(tag, record + 4));
-			i64 offset = i64(CodecOps.readU32BE(tag, record + 8));
+			i64 length = i64(Bytes.readU32BE(tag, record + 4));
+			i64 offset = i64(Bytes.readU32BE(tag, record + 8));
 			if ((i == 0 || english) && offset <= tag.length && length <= tag.length - offset) {
 				MemoryRange<u8> units = MemoryRange.allocate<u8>(length / 2 * 2);
 				for (i64 k = 0; k + 1 < length; k += 2) {

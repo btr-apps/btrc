@@ -2,12 +2,13 @@
 
 A change to a part of an element, as in `items[0].x = 5` and `items[0].scale(2)`: the element is replaced by the place
 where it is stored. See @assignTarget. And a constant that is set to an array, which a loop over the array has: where
-nothing changes the array while the constant exists, the array itself is read.
+nothing changes the array while the constant exists, the array itself is read. And a cell for atomic numbers, which
+nothing can copy.
 """
 
-from . import layout
+from . import layout, releases
 from .changes import changes, runs_other_code
-from .flow_analysis import declared, every, variable
+from .flow_analysis import declared, every, operands, variable
 from .inference import Core
 from .lowering import constant
 from .symbol_table import CheckError, Local, Word
@@ -94,6 +95,18 @@ def read_in_place(checker, declaration: Core) -> None:
                 if variable(each) is local:
                     each.become(value)
             statements.remove(node)
+
+
+def check_copied(checker, declaration: Core) -> None:
+    """Refuses a copy of a cell. The copy would be another cell, which no other thread writes to or wakes."""
+    for node in every(declaration):
+        if "names" in releases.called(node):  # a native function gets the cell itself
+            continue
+        for parameter, value in operands(node):
+            if not parameter.has("lvalue") and releases.is_place(checker.types, value) and (
+                    releases.called(value) or value.feature.annotation("lvalue") is not None):
+                raise CheckError(value.word, "E0108", f"'{checker.language.spell(value.type)}' can't be copied, because "
+                                                      f"the copy would be another cell: use it where it is")
 
 
 def changed(checker, value: Core, code: list) -> bool:

@@ -2,7 +2,7 @@
 
 import Library.Core.Bytes.BitStream;
 import Library.Core.Bytes.Bits;
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
 import Library.Core.Compression.CodeRange;
 import Library.Core.Compression.Inflater;
 import Library.Core.Error;
@@ -29,7 +29,7 @@ public class Deflate {
 
 	/// Compresses `input` using RFC 1951 stored (uncompressed) Deflate blocks.
 	public static MemoryRange<u8> compressStored(MemoryRange<u8> input) {
-		ByteBuffer out = ByteBuffer(input.length + 16);
+		ByteWriter out = ByteWriter(input.length + 16);
 		i64 n = input.length;
 		if (n == 0) {
 			out.writeU8(0x01);

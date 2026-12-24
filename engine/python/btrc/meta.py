@@ -12,7 +12,8 @@ from .reader import COMMENTS, LENGTH, Annotation, Bare, Declaration, Feature, La
 META = Path(__file__).resolve().parents[3] / "spec" / "schema.btrd"
 ANY = "any"
 TARGET_DECL = re.compile(rb"(?:^|[;})\s])target\s+([A-Za-z_]\w*)\s*;")
-DEFAULT_ANN = re.compile(rb"@default\b")
+DEFAULT_ANN = re.compile(rb'@default\b(?:\s*\(\s*system\s*=\s*"([^"]*)"\s*\))?')
+PLAIN = re.compile(rb'"[^"\\;{}]*"')  # a string that can't be read as code
 EXTENDS_ANN = re.compile(rb"@extends\s*\(\s*([A-Za-z_]\w*)\s*\)")
 SINGLE_TARGET_ANN = frozenset({"separator", "probe", "file", "header", "escape", "format"})
 
@@ -190,22 +191,32 @@ def strip_braces(data: bytes) -> bytes:
     return bytes(out)
 
 
-def resolve_scan(directory: Path, selected: list[Path] | None) -> tuple[list[Path], bool]:
-    """Returns `(files_to_read, pruned_targets)` for full or selectively pruned `.btrd` loads."""
-    all_btrd = [p for p in sorted(directory.rglob("*.btrd")) if str(p.relative_to(directory)) != META.name]
-    return (selected, len(selected) < len(all_btrd)) if selected is not None else (all_btrd, False)
+def system() -> str:
+    """What the operating system of this computer calls itself."""
+    return os.environ.get("OS", "") if os.name == "nt" else os.uname().sysname
+
+
+def defaults(said: dict[str, str | None]) -> list[str]:
+    """The targets that a build without `--target` can mean, by the system in each one's @default: "" without a system
+    in it, and None without @default. Those that name this computer's system come before the ones that name none."""
+    here = system() if system() in said.values() else ""
+    return [name for name, each in said.items() if each == here]
+
+
+def files_of(directory: Path) -> list[Path]:
+    return [p for p in sorted(directory.rglob("*.btrd")) if str(p.relative_to(directory)) != META.name]
 
 
 def select_btrd_files(directory: Path, requested: str = "") -> tuple[str, list[Path]] | None:
     """Finds the `.btrd` files needed for one target without parsing unselected targets. Returns
     `(target_name, paths)`, or None when errors/ambiguity require loading every file."""
-    paths = [p for p in sorted(directory.rglob("*.btrd")) if str(p.relative_to(directory)) != META.name]
-    targets: dict[str, tuple[Path, Path, bool, str]] = {}
+    paths = files_of(directory)
+    targets: dict[str, tuple[Path, Path, str | None, str]] = {}
     for p in paths:
         raw = p.read_bytes()
         if b"target" not in raw:
             continue
-        clean = strip_braces(COMMENTS.sub(lambda m: b'""' if m.group(1) else b"", raw))
+        clean = strip_braces(COMMENTS.sub(lambda m: (m[1] if PLAIN.fullmatch(m[1]) else b'""') if m[1] else b"", raw))
         found = list(TARGET_DECL.finditer(clean))
         if len(found) > 1:
             return None
@@ -215,10 +226,11 @@ def select_btrd_files(directory: Path, requested: str = "") -> tuple[str, list[P
                 return None
             prev = max(clean.rfind(b";", 0, found[0].start()), clean.rfind(b"}", 0, found[0].start()))
             head = clean[prev + 1:found[0].start()]
-            is_def = bool(DEFAULT_ANN.search(head))
+            default = DEFAULT_ANN.search(head)
             em = EXTENDS_ANN.search(head)
             par = em.group(1).decode("ascii") if em else ""
-            targets[name] = (p, p.relative_to(directory).parent / name, is_def, par)
+            targets[name] = (p, p.relative_to(directory).parent / name,
+                             default and (default[1] or b"").decode(), par)
     if not targets:
         return None
     if requested:
@@ -228,7 +240,7 @@ def select_btrd_files(directory: Path, requested: str = "") -> tuple[str, list[P
     elif len(targets) == 1:
         chosen = next(iter(targets))
     else:
-        defs = [name for name, (*_, is_def, _) in targets.items() if is_def]
+        defs = defaults({name: default for name, (*_, default, _) in targets.items()})
         if len(defs) != 1:
             return None
         chosen = defs[0]

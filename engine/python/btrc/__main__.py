@@ -19,7 +19,7 @@ Builds a package, and with `run`, runs the program.
   --store DIR      the cache directory (default: ~/.cache/btrc/store)
   --keep-days N    how long the cache keeps results no package's last build used (default: 30)
   --language DIR   the btrd files that define the language the package is written in (default: btrc)
-  --target NAME    the target to build for (default: the language's @default target)
+  --target NAME    the target to build for (default: the one for this computer)
   --profile NAME   build profile (default, debug, release, live)
   --trace          list every job and whether it ran or came from the cache
 """

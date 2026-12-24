@@ -51,8 +51,8 @@ class Ranges(unittest.TestCase):
         # A word is read as the bytes that are there, so on such a processor each one would be the wrong way round.
         big = "-U__BYTE_ORDER__ -D__BYTE_ORDER__=__ORDER_BIG_ENDIAN__ -Wno-builtin-macro-redefined"
         code = """
-import Library.Core.Bytes.CodecOps;
-void main() { Console.print(CodecOps.readU32LE(MemoryRange.allocate<u8>(4), 0)); }
+import Library.Core.Bytes.Bytes;
+void main() { Console.print(Bytes.readU32LE(MemoryRange.allocate<u8>(4), 0)); }
 """
         with tempfile.TemporaryDirectory() as folder:
             self.assertIn("btrc needs a little-endian processor", "\n".join(self.built(folder, code, big).diagnostics))
@@ -69,31 +69,31 @@ void check{name}{order}(MemoryRange<u8> bytes) {{
 	for (i64 offset = -9; offset <= bytes.length + 9; offset += 1) {{
 		bool isInside = offset >= 0 && offset + {size} <= bytes.length;
 		fill(bytes);
-		{kind}? tried = CodecOps.tryRead{name}{order}(bytes, offset);
-		count((tried != null) == isInside && refuses(() => {{ CodecOps.read{name}{order}(bytes, offset); }}) != isInside);
-		count(refuses(() => {{ CodecOps.write{name}{order}(bytes, offset, 0); }}) != isInside);
+		{kind}? tried = Bytes.tryRead{name}{order}(bytes, offset);
+		count((tried != null) == isInside && refuses(() => {{ Bytes.read{name}{order}(bytes, offset); }}) != isInside);
+		count(refuses(() => {{ Bytes.write{name}{order}(bytes, offset, 0); }}) != isInside);
 		fill(bytes);
 		if (!isInside) {{
-			count(!CodecOps.tryWrite{name}{order}(bytes, offset, 1));
+			count(!Bytes.tryWrite{name}{order}(bytes, offset, 1));
 			count(isFilled(bytes, bytes.length, 0));
 			continue;
 		}}
 		u64 expected = 0;
 		for (i64 index = 0; index < {size}; index += 1) {{ expected |= u64(bytes[offset + index]) << u64({shift}); }}
-		count(tried == {kind}(expected) && CodecOps.read{name}{order}(bytes, offset) == {kind}(expected));
+		count(tried == {kind}(expected) && Bytes.read{name}{order}(bytes, offset) == {kind}(expected));
 		{kind} other = {kind}(expected * 0x9E3779B97F4A7C15 + 77);
-		CodecOps.write{name}{order}(bytes, offset, other);
+		Bytes.write{name}{order}(bytes, offset, other);
 		for (i64 index = 0; index < {size}; index += 1) {{
 			count(bytes[offset + index] == u8(u64(other) >> u64({shift}) & 0xFF));
 		}}
 		count(isFilled(bytes, offset, {size}));
 		fill(bytes);
-		count(CodecOps.tryWrite{name}{order}(bytes, offset, other) && CodecOps.read{name}{order}(bytes, offset) == other);
+		count(Bytes.tryWrite{name}{order}(bytes, offset, other) && Bytes.read{name}{order}(bytes, offset) == other);
 		count(isFilled(bytes, offset, {size}));
 	}}
 }}""")
         calls = "".join(f"\tcheck{name}{order}(bytes);\n" for name, _, _ in KINDS for order in ("LE", "BE"))
-        self.prints(["wrong 0 of 4256", "refused true true"], "import Library.Core.Bytes.CodecOps;\n" + """
+        self.prints(["wrong 0 of 4256", "refused true true"], "import Library.Core.Bytes.Bytes;\n" + """
 class Checks {
 	public static i64 all = 0;
 	public static i64 wrong = 0;
@@ -126,12 +126,12 @@ void main() {
 	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(40).subrange(3, 29);
 """ + calls + """	Console.print(f"wrong {Checks.wrong} of {Checks.all}");
 	i64 last = 9223372036854775807;
-	Console.print(f"refused {refuses(() => { CodecOps.readU64LE(bytes, last); })} {CodecOps.tryReadU64BE(bytes, last - 3) == null}");
+	Console.print(f"refused {refuses(() => { Bytes.readU64LE(bytes, last); })} {Bytes.tryReadU64BE(bytes, last - 3) == null}");
 }
 """)
 
     def test_words_of_three_bytes(self):
-        self.prints(["wrong 0"], """import Library.Core.Bytes.CodecOps;
+        self.prints(["wrong 0"], """import Library.Core.Bytes.Bytes;
 void main() {
 	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(16).subrange(1, 13);
 	i64 wrong = 0;
@@ -139,20 +139,20 @@ void main() {
 		for (i64 index = 0; index < 13; index += 1) { bytes[index] = u8(index * 37 + 200 & 0xFF); }
 		bool isInside = offset >= 0 && offset <= 10;
 		try {
-			u32 low = CodecOps.readU24LE(bytes, offset);
-			u32 high = CodecOps.readU24BE(bytes, offset);
+			u32 low = Bytes.readU24LE(bytes, offset);
+			u32 high = Bytes.readU24BE(bytes, offset);
 			u32 a = u32(bytes[offset]);
 			u32 b = u32(bytes[offset + 1]);
 			u32 c = u32(bytes[offset + 2]);
 			if (!isInside || low != (a | b << 8 | c << 16) || high != (a << 16 | b << 8 | c)) { wrong += 1; }
-			if (CodecOps.tryReadU24BE(bytes, offset) != high) { wrong += 1; }
-			CodecOps.writeU24LE(bytes, offset, high | 0xFF000000);
-			if (CodecOps.readU24LE(bytes, offset) != high || CodecOps.readU24BE(bytes, offset) != low) { wrong += 1; }
-			CodecOps.writeU24BE(bytes, offset, high);
-			if (CodecOps.readU24BE(bytes, offset) != high) { wrong += 1; }
+			if (Bytes.tryReadU24BE(bytes, offset) != high) { wrong += 1; }
+			Bytes.writeU24LE(bytes, offset, high | 0xFF000000);
+			if (Bytes.readU24LE(bytes, offset) != high || Bytes.readU24BE(bytes, offset) != low) { wrong += 1; }
+			Bytes.writeU24BE(bytes, offset, high);
+			if (Bytes.readU24BE(bytes, offset) != high) { wrong += 1; }
 			if (offset + 3 < 13 && bytes[offset + 3] != u8((offset + 3) * 37 + 200 & 0xFF)) { wrong += 1; }
 		} catch (FormatError error) {
-			if (isInside || CodecOps.tryReadU24BE(bytes, offset) != null) { wrong += 1; }
+			if (isInside || Bytes.tryReadU24BE(bytes, offset) != null) { wrong += 1; }
 		}
 	}
 	Console.print(f"wrong {wrong}");

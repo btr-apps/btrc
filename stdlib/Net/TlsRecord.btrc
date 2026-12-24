@@ -1,6 +1,6 @@
 //! TlsRecord: RFC 8446 TLS 1.3 record-layer framing, post-handshake state machine, and exporters.
 
-import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Core.Bytes.Bytes;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.X509;
@@ -426,8 +426,8 @@ class TlsRecordEngine {
 	/// Puts the header before the `length` bytes of content in the send buffer, and returns the length of the record.
 	private i64 plaintextRecord(TlsContentType contentType, i64 length, u16 legacyVersion) {
 		self.txRecordBuf[0] = u8(contentType);
-		CodecOps.writeU16BE(self.txRecordBuf, 1, legacyVersion);
-		CodecOps.writeU16BE(self.txRecordBuf, 3, u16(length));
+		Bytes.writeU16BE(self.txRecordBuf, 1, legacyVersion);
+		Bytes.writeU16BE(self.txRecordBuf, 3, u16(length));
 		return TLS_RECORD_HEADER_BYTES + length;
 	}
 
@@ -489,7 +489,7 @@ class TlsRecordEngine {
 		while (true) {
 			self.receive(TLS_RECORD_HEADER_BYTES, deadlineNs);
 			u8 outerType = self.rx[self.rxStart];
-			i64 length = i64(CodecOps.readU16BE(self.rx, self.rxStart + 3));
+			i64 length = i64(Bytes.readU16BE(self.rx, self.rxStart + 3));
 			if (outerType < u8(TlsContentType.ChangeCipherSpec) || outerType > u8(TlsContentType.ApplicationData)) {
 				throw TlsError(f"not a TLS record: its first byte is {outerType}", TlsAlertDescription.UnexpectedMessage);
 			}
@@ -739,7 +739,7 @@ class TlsRecordEngine {
 			throw StateError("no active TLS write cipher");
 		}
 		// A handshake message of one byte.
-		CodecOps.writeU32BE(self.txRecordBuf, TLS_RECORD_HEADER_BYTES, (u32(TlsHandshakeType.KeyUpdate) << 24) | 1);
+		Bytes.writeU32BE(self.txRecordBuf, TLS_RECORD_HEADER_BYTES, (u32(TlsHandshakeType.KeyUpdate) << 24) | 1);
 		self.txRecordBuf[TLS_RECORD_HEADER_BYTES + TLS_HANDSHAKE_HDR_LEN] = updateRequested ? TLS_KEY_UPDATE_REQUESTED : TLS_KEY_UPDATE_NOT_REQUESTED;
 		i64 wireLen = wc.seal(TlsContentType.Handshake, self.txRecordBuf, TLS_KEY_UPDATE_BYTES);
 		wc.rekey();

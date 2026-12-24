@@ -209,17 +209,14 @@ class D3d12Encoder {
 				self.endPass(cl);
 			case GpuCommand.SetRenderPipeline(pipelineId):
 				self.setRenderPipeline(cl, pipelineId);
-			case GpuCommand.BindBuffer(slotIndex, bufferId, offset):
-				self.first.bindBuffer(i64(slotIndex), bufferId.bits, offset);
-				self.pixel.bindBuffer(i64(slotIndex), bufferId.bits, offset);
+			case GpuCommand.BindBuffer(slotIndex, bufferId, offset, stages):
+				bindBufferIn(stages, self.first, self.pixel, i64(slotIndex), bufferId, offset);
 				self.touched = true;
-			case GpuCommand.BindTexture(slotIndex, textureId):
-				self.first.bind(GPU_BIND_TEXTURES + i64(slotIndex), textureId.bits);
-				self.pixel.bind(GPU_BIND_TEXTURES + i64(slotIndex), textureId.bits);
+			case GpuCommand.BindTexture(slotIndex, textureId, stages):
+				bindIn(stages, self.first, self.pixel, GPU_BIND_TEXTURES + i64(slotIndex), textureId.bits);
 				self.touched = true;
-			case GpuCommand.BindSampler(slotIndex, samplerId):
-				self.first.bind(GPU_BIND_SAMPLERS + i64(slotIndex), samplerId.bits);
-				self.pixel.bind(GPU_BIND_SAMPLERS + i64(slotIndex), samplerId.bits);
+			case GpuCommand.BindSampler(slotIndex, samplerId, stages):
+				bindIn(stages, self.first, self.pixel, GPU_BIND_SAMPLERS + i64(slotIndex), samplerId.bits);
 				self.touched = true;
 			case GpuCommand.SetPushConstants(slotIndex, stageMask, payloadIndex):
 				self.setPushConstants(slot, i64(slotIndex), stageMask, cmdBuf.pushPayloadAt(payloadIndex));
@@ -318,10 +315,10 @@ class D3d12Encoder {
 		i64 number = (slot.number << 32) | slot.pushes.chunk;
 		// A shader that reads more than was pushed finds zeros, and not the constants of an earlier draw.
 		memory.writeBytesRangeAt(place.offset + payload.length, self.padding, 0, size - payload.length);
-		if ((stageMask & (SHADER_STAGE_VERTEX | SHADER_STAGE_COMPUTE)) != 0) {
+		if (hasFirstStage(stageMask)) {
 			self.first.bindPushed(at, number, place.offset, size);
 		}
-		if ((stageMask & SHADER_STAGE_PIXEL) != 0) {
+		if (hasPixelStage(stageMask)) {
 			self.pixel.bindPushed(at, number, place.offset, size);
 		}
 	}
