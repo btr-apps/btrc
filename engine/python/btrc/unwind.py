@@ -4,7 +4,7 @@ Base class for `code_generator.Writer`. Knows no target syntax: every emitted fr
 named templates on the language's `@handles`, `@contract`, and hoisted expression/loop core features.
 """
 
-from . import closure_emit, flow_analysis, ownership, releases
+from . import closure_emit, flow_analysis, layout, ownership, releases
 from .inference import Core
 from .loader import COMPILED, HELPER, VALUE
 from .symbol_table import Local
@@ -44,7 +44,7 @@ class Control(TypeWriter):
     def body_return_type(self, core: Core, name: str | None = None) -> str | None:
         """Non-void return type for a declaration's body, default helper, or start helper."""
         feat = core.feature
-        if feat.default_value and name == "defaults":
+        if feat.default_value and name == "defaults" or feat.effects and name == "statics":
             return core.resolve(next(p for p in feat.parameters if p.has("declares") and p.takes == "Variable").of)[1]
         if name == "start" or not any(p.has("body") for p in feat.parameters):
             return None if name == "start" else self.return_type
@@ -138,7 +138,7 @@ class Control(TypeWriter):
         if core.type is None or self.types[core.type].void:
             return self.fill(emit.named["hoistEmpty"], types=types, **values), 0, ""
         ref = self.fill(emit.named["hoistRef"], types=types, **values)
-        if self.types[core.type].reference_counted:
+        if self.types[core.type].reference_counted and not layout.made_field(self.types, core):
             self.hoisted[core] = self.type(core.type, "release", ref)
             self.statements[-1][1].append(self.hoisted[core])
         return ref, 0, ""

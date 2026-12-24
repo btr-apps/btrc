@@ -6,6 +6,9 @@ From the repository root:
 
 import unittest
 
+from btrc import templates
+from btrc.loader import load
+from test_build import ROOT
 from test_fixed_arrays import Programs
 
 

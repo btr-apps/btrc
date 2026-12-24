@@ -28,7 +28,7 @@ public class Set<T : IEquatable> extends KeyTable<T> implements IIterable<T> {
 	}
 
 	/// Whether `value` is in the set.
-	public bool has(T value) {
+	@inline public bool has(T value) {
 		var (slot, _) = self.find(value);
 		return slot >= 0;
 	}
@@ -44,7 +44,7 @@ public class Set<T : IEquatable> extends KeyTable<T> implements IIterable<T> {
 	}
 
 	/// Element at insertion-order `index`.
-	public T get(i64 index) {
+	@inline public T get(i64 index) {
 		return self.keyNumber(index);
 	}
 

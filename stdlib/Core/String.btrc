@@ -166,7 +166,7 @@ public class string implements IFormattable, IHashable {
 	}
 
 	/// The FNV-1a hash of the UTF-8 bytes, 64 bits. A text has the same one in every run and on every machine.
-	@inline @noThrow public u64 hashCode() {
+	@inline @noThrow @send public u64 hashCode() {
 		return self.hashBytes();
 	}
 
@@ -180,7 +180,7 @@ public class string implements IFormattable, IHashable {
 
 	/// A hash that only this run of the program gives, for a hash table: whoever doesn't know `seed` can't choose many
 	/// texts with the same one, as they can with `hashCode`.
-	@noThrow u64 hashWithSeed(u64 seed) {
+	@noThrow @send u64 hashWithSeed(u64 seed) {
 		return SipHash.hash(self.start, self.bytes, seed, seed * HASH_GOLDEN);
 	}
 

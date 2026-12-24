@@ -536,17 +536,12 @@ helper pause;
 @include("stdatomic.h", "stdbool.h", "stddef.h", "stdint.h")
 helper wake;
 
-// The first thread that comes makes a value, and the others wait: 1 is a value that is being made, 2 one that threads wait
-// for, and 3 one that is there.
-@emit("btrc__first__",
-	helpers = "static inline bool btrc__first__(_Atomic int32_t *state__, bool *mine__) {{\n\tint32_t found__ = 0;\n\tif (atomic_compare_exchange_strong_explicit(state__, &found__, 1, memory_order_acquire, memory_order_acquire)) {{\n\t\t*mine__ = true;\n\t\treturn true;\n\t}}\n\tif (*mine__) {{\n\t\t{helper.contract}(\"a static field needs its own value to be made\");\n\t}}\n\twhile (found__ != 3) {{\n\t\tif (found__ == 2 || atomic_compare_exchange_strong_explicit(state__, &found__, 2, memory_order_acquire, memory_order_acquire)) {{\n\t\t\t(void){helper.wait}(state__, 2, INT64_MAX);\n\t\t\tfound__ = atomic_load_explicit(state__, memory_order_acquire);\n\t\t}}\n\t}}\n\treturn false;\n}}")
+// The first thread that comes makes a value, and the others wait. The state is 1 while it is made, 2 if threads wait for it, and
+// 3 when it is there. After an error it is 0 again, so the next thread tries.
+@emit("btrc__make_first__",
+	helpers = "static void btrc__make_first__(_Atomic int32_t *state__, bool *mine__, void (*store__)(void)) {{\n\tint32_t found__ = 0;\n\twhile (found__ != 3) {{\n\t\tfound__ = 0;\n\t\tif (atomic_compare_exchange_strong_explicit(state__, &found__, 1, memory_order_acquire, memory_order_acquire)) {{\n\t\t\t*mine__ = true;\n\t\t\tstore__();\n\t\t\t*mine__ = false;\n\t\t\tif (atomic_exchange_explicit(state__, {helper.failed}() ? 0 : 3, memory_order_release) == 2) {{\n\t\t\t\t{helper.wake}(state__, true);\n\t\t\t}}\n\t\t\treturn;\n\t\t}}\n\t\tif (*mine__) {{\n\t\t\t{helper.contract}(\"a static field needs its own value to be made\");\n\t\t}}\n\t\tif (found__ == 2 || (found__ == 1 && atomic_compare_exchange_strong_explicit(state__, &found__, 2, memory_order_acquire, memory_order_acquire))) {{\n\t\t\t(void){helper.wait}(state__, 2, INT64_MAX);\n\t\t}}\n\t}}\n}}")
 @include("stdatomic.h", "stdbool.h", "stdint.h")
-helper firstUse;
-
-@emit("btrc__first_over__",
-	helpers = "static inline void btrc__first_over__(_Atomic int32_t *state__, bool *mine__) {{\n\t*mine__ = false;\n\tif (atomic_exchange_explicit(state__, 3, memory_order_release) == 2) {{\n\t\t{helper.wake}(state__, true);\n\t}}\n}}")
-@include("stdatomic.h", "stdbool.h", "stdint.h")
-helper firstUseOver;
+helper makeFirst;
 
 // The work of a new thread. It lets go of the closure before it says that it's over, so whoever waits for that finds none
 // of the thread's objects alive. `owner__` is the object with the cell `over__`.

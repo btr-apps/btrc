@@ -141,6 +141,8 @@ def throws(types, node: Core) -> bool:
         return err not in types[applied(node).type].forbids
     if runs_methods(node.feature):
         return any(err not in function.get("forbids", ()) for _, function in methods(types, node))
+    if layout.made_field(types, node):
+        return True
     function = called(node)
     if not function or "tag" in function and not node.feature.default_argument:
         return False
@@ -289,8 +291,8 @@ def ended(types: Types, node: Core) -> Iterator[Core | Local]:
 
 
 def runs_methods(feature: Feature) -> bool:
-    """Whether an expression has the error effect because it runs methods that it doesn't name: those of an interface that
-    it is given."""
+    """Whether an expression has the error effect because it runs methods that it doesn't name: those of an
+    interface that it is given."""
     return feature.kind == VALUE and feature.language.error_effect in feature.effects and any(
         each.takes == TYPE for each in feature.parameters)
 

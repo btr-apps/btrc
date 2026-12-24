@@ -325,7 +325,8 @@ class Groups:
         if why := self.in_use(node, group):
             self.busy[node] = why
         if held:
-            self.busy[node] = why = f": every thread can have {self.named(held)}, which stays as its first use made it"
+            why = f": every thread can have {self.named(held)} from its first use on"
+            self.busy[node] = f"{why}, so leave that to {self.send}code"
             if node.feature.exits or any(variable(node.values[at]) not in {None, *self.own}
                                          for at, _ in node.feature.assigns):
                 raise CheckError(node.word, "E0136", f"this can't leave the function{why}")
