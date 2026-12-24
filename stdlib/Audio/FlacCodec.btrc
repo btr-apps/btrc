@@ -1,7 +1,7 @@
 //! FlacCodec: pure-btrc RFC 9639 lossless FLAC encoder and decoder (16-bit and 24-bit PCM,
 //! constant and verbatim subframes, CRC-8/CRC-16 frame verification, and STREAMINFO MD5 verification)
 //! built on generated `Library.Audio.ContainerHeaders`.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Audio.FlacCodec;
 //!
 //! void main() {

@@ -1,6 +1,6 @@
 //! Camera: 2D orthographic viewport camera and 3D perspective/orthographic camera with
 //! exact view-projection matrices, 6-plane frustum culling, and screen projection/unprojection.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Game.Camera;
 //! import Library.Game.GameTables;
 //!

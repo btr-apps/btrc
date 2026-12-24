@@ -1,6 +1,6 @@
 //! Smoothing: `@dsp` sample-accurate parameter smoothing (`SmoothParam`) and deterministic
 //! breakpoint automation (`ParamAutomation`) with bit-exact live-vs-offline parity.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Audio.DSP.Smoothing;
 //!
 //! void main() {

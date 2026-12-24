@@ -1,6 +1,6 @@
 //! SceneRenderer: retained render-slot cache, `@realtime` frustum visibility culling, instanced
 //! draw batching, and revision-cached `GpuCommandBuffer` generation over `Library.GPU`.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.GPU.Device;
 //! import Library.GPU.Formats;
 //! import Library.GPU.FrameStream;
