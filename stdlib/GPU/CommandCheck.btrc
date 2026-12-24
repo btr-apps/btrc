@@ -450,10 +450,10 @@ void requireBefore(GpuResourceState tracked, GpuResourceState before) {
 }
 
 void requireSubresource(GpuTextureFacts facts, i32 mipLevel, i32 layer) {
-	if (mipLevel >= facts.mipLevels) {
+	if (mipLevel < 0 || mipLevel >= facts.mipLevels) {
 		throw IndexError(i64(mipLevel), i64(facts.mipLevels));
 	}
-	if (layer >= facts.layersAt(mipLevel)) {
+	if (layer < 0 || layer >= facts.layersAt(mipLevel)) {
 		throw IndexError(i64(layer), i64(facts.layersAt(mipLevel)));
 	}
 }

@@ -126,7 +126,7 @@ class D3d12Encoder {
 		self.samplers = D3d12ShaderHeap(device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, D3D12_FIRST_SAMPLERS, D3D12_MOST_SAMPLERS);
 		self.key = Vector<u64>(GPU_BINDING_COUNT * SET_KEY_WORDS);
 		self.shaderHeaps = ID3D12DescriptorHeapArray(2);
-		self.variant = D3d12Variant(0.0, 0.0, 0.0, D3D12_STRIP_CUT_NONE);
+		self.variant = D3d12Variant(DepthBias(), D3D12_STRIP_CUT_NONE);
 		self.passColors = Vector<ColorAttachmentDesc>(i64(MAX_COLOR_ATTACHMENTS));
 		self.resolves = Vector<D3d12Resolve>(i64(MAX_COLOR_ATTACHMENTS));
 		self.counts = GpuCounts();
@@ -217,7 +217,7 @@ class D3d12Encoder {
 				// The device says that it has one for both faces, so these are equal.
 				D3D12CmdList_omSetStencilRef(cl, frontRef);
 			case GpuCommand.SetDepthBias(bias, slopeScale, clamp):
-				self.setVariant(D3d12Variant(bias, slopeScale, clamp, self.variant.stripCut));
+				self.setVariant(D3d12Variant(DepthBias(bias, slopeScale, clamp), self.variant.stripCut));
 			case GpuCommand.SetVertexBuffer(slotIndex, bufferId, offset):
 				self.setVertexBuffer(slotIndex, bufferId, offset);
 			case GpuCommand.SetIndexBuffer(bufferId, offset, index32):
@@ -384,7 +384,7 @@ class D3d12Encoder {
 			flags |= D3D12_CLEAR_FLAG_STENCIL;
 		}
 		if (flags != 0) {
-			D3D12CmdList_clearDsv(cl, D3d12CpuHandle(i64(self.depthHandle[0])), flags, depth.clearDepth, u8(depth.clearStencil), 0, null);
+			D3D12CmdList_clearDsv(cl, D3d12CpuHandle(i64(self.depthHandle[0])), flags, depth.clearDepth, depth.clearStencil, 0, null);
 		}
 	}
 
@@ -438,7 +438,7 @@ class D3d12Encoder {
 			self.variant = found.own(self.stripCutOf(found));
 			// The strides in the vertex buffer views come from the pipeline.
 			self.vertexDirty = found.vertexSlots;
-			D3D12CmdList_iaSetPrimitiveTopology(cl, d3d12Topology(found.desc.topology));
+			D3D12CmdList_iaSetPrimitiveTopology(cl, d3d12Topology(found.topology));
 			self.setLayout(found.layout);
 		}
 	}
