@@ -230,11 +230,12 @@ public struct IPv6Addr implements IFormattable, IHashable {
 			if (left.length + right.length >= IPV6_GROUPS) {
 				return null;
 			}
-			Vector<u16> full = Vector<u16>(IPV6_GROUPS);
-			full.extend(left);
-			full.resize(IPV6_GROUPS - right.length, 0);
-			full.extend(right);
-			return IPv6Addr(full[0], full[1], full[2], full[3], full[4], full[5], full[6], full[7]);
+			i64 rightStart = IPV6_GROUPS - right.length;
+			left.resize(IPV6_GROUPS, 0);
+			for (i64 i = 0; i < right.length; i += 1) {
+				left[rightStart + i] = right[i];
+			}
+			return IPv6Addr(left[0], left[1], left[2], left[3], left[4], left[5], left[6], left[7]);
 		}
 		Vector<u16> groups = Vector<u16>();
 		if (!IPv6Addr.appendHexGroups(text, groups, true) || groups.length != IPV6_GROUPS) {

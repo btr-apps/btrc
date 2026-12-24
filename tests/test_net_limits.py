@@ -535,5 +535,85 @@ class TestChannelStream(LimitsTestCase):
                 self.assertEqual((done.returncode, done.stdout.splitlines()), (0, ["timed out in time"]), done.stderr)
 
 
+# Work that a task does away from the thread that started it. Every call blocks, so a program with a window makes it from a task.
+SPAWN = """import Library.Crypto.{Channel, Keys};
+import Library.Net.{ChannelStream, Dns, HttpClient, IpAddr, Socket, Tcp, Tls, TlsRecord, Udp};
+
+void main() {
+	u16 port = u16(Runtime.arg(1).parseI64() || 0);
+	BODY
+}
+"""
+SPAWN_TCP = """Task<string> echoed = spawn(() => {
+		TcpStream tcp = TcpStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port));
+		try {
+			tcp.setReadTimeout(5000);
+			tcp.writeText("over tcp");
+			return string.fromBytes(tcp.readExact(8));
+		} finally {
+			tcp.close();
+		}
+	});
+	Console.print(echoed.join());"""
+SPAWN_OTHERS = """Task<i64> datagram = spawn(() => {
+		UdpSocket udp = UdpSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+		try {
+			udp.sendTextTo("over udp", udp.localAddr());
+			return udp.recvFrom().data.length;
+		} finally {
+			udp.close();
+		}
+	});
+	Task<bool> found = spawn(() => Dns.resolveAddrs("localhost").length > 0);
+	Task<i64> signed = spawn(() => Ed25519SigningKey.generate().sign("x".toBytes()).length);
+	Console.print(f"{datagram.join()} {found.join()} {signed.join()}");"""
+SPAWN_TLS = """Task<bool> done = spawn(() => {
+		TlsStream tls = TlsStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), TlsConfig("localhost"));
+		tls.close();
+		return true;
+	});
+	Console.print(done.join());"""
+SPAWN_HTTP = """Task<i64> status = spawn(() => i64(HttpClient().get("http://localhost:1/").statusCode));
+	Console.print(status.join());"""
+SPAWN_CHANNEL = """Task<bool> done = spawn(() => {
+		TcpStream tcp = TcpStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port));
+		ChannelStream channel = ChannelStream.pairAsClient(tcp, ChannelPairing(Ed25519SigningKey.generate()));
+		channel.close();
+		return true;
+	});
+	Console.print(done.join());"""
+
+
+def echoes(conn: socket.socket, done: threading.Event) -> None:
+    while data := conn.recv(4096):
+        conn.sendall(data)
+
+
+class TestInsideSpawn(LimitsTestCase):
+    def test_tcp(self) -> None:
+        executable = self.build("SpawnTcp", SPAWN.replace("BODY", SPAWN_TCP))
+        with peer(echoes) as port:
+            done = subprocess.run([executable, str(port)], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
+        self.assertEqual((done.stdout.strip(), done.stderr), ("over tcp", ""))
+
+    def test_udp_names_and_signatures(self) -> None:
+        executable = self.build("SpawnOthers", SPAWN.replace("BODY", SPAWN_OTHERS))
+        done = subprocess.run([executable, "0"], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
+        self.assertEqual((done.stdout.strip(), done.stderr), ("8 true 64", ""))
+
+    # Today: E0136 for each of these, because they call through an interface (ITransport, IDigest, IError), which a task can't yet.
+    @unittest.expectedFailure
+    def test_tls(self) -> None:
+        self.build("SpawnTls", SPAWN.replace("BODY", SPAWN_TLS))
+
+    @unittest.expectedFailure
+    def test_http(self) -> None:
+        self.build("SpawnHttp", SPAWN.replace("BODY", SPAWN_HTTP))
+
+    @unittest.expectedFailure
+    def test_channel(self) -> None:
+        self.build("SpawnChannel", SPAWN.replace("BODY", SPAWN_CHANNEL))
+
+
 if __name__ == "__main__":
     unittest.main()
