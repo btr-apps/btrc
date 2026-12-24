@@ -87,7 +87,6 @@ public class Inflater {
 	bool isDamaged = false;
 	/// Whether a checksum follows the data, and whether it was wrong.
 	bool isZlib;
-	bool hasWrongSum = false;
 	/// How many bytes of a stored block are left.
 	i64 storedLeft = 0;
 	/// A copy that didn't fit into what was asked for.
@@ -95,8 +94,6 @@ public class Inflater {
 	i64 copyDistance = 0;
 	/// The last bytes that `read` gave out: byte `n` of the stream is at `n` modulo the window's size.
 	private MemoryRange<u8> window;
-	/// How many bytes `read` gave out.
-	i64 given = 0;
 	Adler32 checksum = Adler32();
 	PrefixCode literals = PrefixCode(INFLATE_FIXED_LITERALS);
 	PrefixCode distances = PrefixCode(INFLATE_MAX_DISTANCES);
@@ -139,10 +136,10 @@ public class Inflater {
 	public bool isFinished { get => self.next == InflateNext.End; }
 
 	/// Whether the checksum was there and is not that of the data, so that any of it can be damaged.
-	public bool isChecksumWrong { get => self.hasWrongSum; }
+	public bool isChecksumWrong { get; private set; } = false;
 
 	/// How many bytes `read` has given out. If it threw because of the checksum, those of that call are among them.
-	public i64 outputGiven { get => self.given; }
+	public i64 outputGiven { get; private set; } = 0;
 
 	/// How many bytes of the input the stream has used.
 	public i64 inputUsed { get => self.takenBefore + self.pos - self.ready / 8; }
@@ -156,11 +153,11 @@ public class Inflater {
 		self.isDamaged = true;
 		i64 count = self.decode(into, 0, 0, into.length);
 		i64 kept = Math.min(count, self.window.length);
-		i64 first = (self.given + count - kept) & (INFLATE_WINDOW_BYTES - 1);
+		i64 first = (self.outputGiven + count - kept) & (INFLATE_WINDOW_BYTES - 1);
 		i64 before = Math.min(kept, self.window.length - first);
 		self.window.copyRange(first, into, count - kept, before);
 		self.window.copyRange(0, into, count - kept + before, kept - before);
-		self.given += count;
+		self.outputGiven += count;
 		self.check(into.sliceTo(count));
 		self.isDamaged = false;
 		return count;
@@ -215,7 +212,7 @@ public class Inflater {
 				expected = (expected << 8) | u32(self.take(8));
 			}
 			if (expected != self.checksum.finish()) {
-				self.hasWrongSum = true;
+				self.isChecksumWrong = true;
 				throw CompressionError("Zlib Adler-32 checksum mismatch");
 			}
 		}
@@ -474,7 +471,7 @@ public class Inflater {
 		self.copyLeft -= stop - at;
 		while (to < stop && to - distance < begin) {
 			// From the window, and from its start again where it ends.
-			i64 place = (self.given + to - begin - distance) & (INFLATE_WINDOW_BYTES - 1);
+			i64 place = (self.outputGiven + to - begin - distance) & (INFLATE_WINDOW_BYTES - 1);
 			i64 count = Math.min(Math.min(stop - to, begin + distance - to), INFLATE_WINDOW_BYTES - place);
 			Inflater.copy(out, to, end, self.window, place, count);
 			to += count;
@@ -519,7 +516,7 @@ public class Inflater {
 		if (runs.length < INFLATE_RUN_TABLE_SIZE || literals.length < PREFIX_CODE_TABLE_SIZE || distances.length < PREFIX_CODE_TABLE_SIZE || at < 0 || end > out.length) {
 			throw IndexError(end, out.length);
 		}
-		i64 history = self.given - begin;
+		i64 history = self.outputGiven - begin;
 		MemoryRange<u8> data = self.data;
 		i64 pos = self.pos;
 		u64 bits = self.bits;
