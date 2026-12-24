@@ -66,7 +66,7 @@ def _run_gpu_prog(code: str, extra_deps: tuple[str, ...] = ()) -> list[str]:
 
 class TestStdlibGpu(unittest.TestCase):
     def test_formats_and_pipeline_state(self):
-        lines = _run_gpu_prog("""import Library.Core.Bytes.Ascii;
+        lines = _run_gpu_prog("""import Library.Core.Bytes.ASCII;
 import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.GPU.PipelineState;
@@ -208,7 +208,7 @@ void main() {
         self.assertEqual(lines, ["true", "true"])
 
     def test_command_encoder_state_machine_and_software_device(self):
-        lines = _run_gpu_prog("""import Library.Core.Bytes.Ascii;
+        lines = _run_gpu_prog("""import Library.Core.Bytes.ASCII;
 import Library.Core.Math;
 import Library.GPU.Backend;
 import Library.GPU.Commands;
@@ -603,7 +603,7 @@ void main() {
     def test_tile_pyramid_and_frame_stream(self):
         lines = _run_gpu_prog("""import Library.Core.Concurrency.JobQueue;
 import Library.Core.Memory.Runtime;
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.GPU.FrameStream;
 import Library.GPU.TilePyramid;
 import Library.Core.Time.Clock;

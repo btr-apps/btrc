@@ -1,7 +1,7 @@
 //! MetalRender: makes Metal's samplers and render pipelines, and fills the attachments of render passes.
 
 import Library.GPU.Formats;
-import Library.GPU.MetalBlit;
+import Library.GPU.MetalFoundation;
 import Library.GPU.MetalResources;
 import Library.GPU.MetalShaderCache;
 import Library.GPU.PipelineCheck;
@@ -52,8 +52,8 @@ const u64 MTL_PIPELINE_OPTION_BINDING_INFO = 1;
 	return f64(c);
 }
 
-MtlObject buildMetalSampler(MtlObject dev, MetalInvocationBridge bridge, SamplerDesc desc) {
-	MtlObject sd = bridge.newObjcObject("MTLSamplerDescriptor");
+MtlObject buildMetalSampler(MtlObject dev, SamplerDesc desc) {
+	MtlObject sd = checkMade(MTLSamplerDescriptor_new(), "sampler descriptor");
 	MTLSamplerDescriptor_setMinFilter(sd, u64(metalFilterMode(desc.minFilter)));
 	MTLSamplerDescriptor_setMagFilter(sd, u64(metalFilterMode(desc.magFilter)));
 	MTLSamplerDescriptor_setMipFilter(sd, desc.mipFilter == GpuFilterMode.Linear ? MTL_SAMPLER_MIP_LINEAR : MTL_SAMPLER_MIP_NEAREST);
@@ -78,8 +78,8 @@ MtlObject buildMetalSampler(MtlObject dev, MetalInvocationBridge bridge, Sampler
 	return state;
 }
 
-MtlObject buildMetalStencilDescriptor(MetalInvocationBridge bridge, StencilFaceState face, u32 readMask, u32 writeMask) {
-	MtlObject st = bridge.newObjcObject("MTLStencilDescriptor");
+MtlObject buildMetalStencilDescriptor(StencilFaceState face, u32 readMask, u32 writeMask) {
+	MtlObject st = checkMade(MTLStencilDescriptor_new(), "stencil descriptor");
 	MTLStencilDescriptor_setStencilCompareFunction(st, u64(metalCompareOp(face.compareOp)));
 	MTLStencilDescriptor_setStencilFailureOperation(st, u64(metalStencilOp(face.failOp)));
 	MTLStencilDescriptor_setDepthFailureOperation(st, u64(metalStencilOp(face.depthFailOp)));
@@ -136,23 +136,23 @@ MtlObject buildMetalVertexDescriptor(RenderPipelineDesc desc) {
 }
 
 /// Compiles `desc`, and puts the bindings that its functions use into `facts`.
-MetalRenderPipelineEntry buildMetalRenderPipeline(MtlObject dev, MetalInvocationBridge bridge, MetalShaderCache shaderCache, Vector<MtlObject> libraries, RenderPipelineDesc desc, GpuPipelineFacts facts) {
+MetalRenderPipelineEntry buildMetalRenderPipeline(MtlObject dev, MetalShaderCache shaderCache, Vector<MtlObject> libraries, RenderPipelineDesc desc, GpuPipelineFacts facts) {
 	if (desc.vertexEntry.isEmpty) {
 		throw StateError("Metal render pipeline requires non-empty vertexEntry");
 	}
 	if (!desc.isDepthOnly && desc.pixelEntry.isEmpty) {
 		throw StateError("Metal render pipeline with color targets requires non-empty pixelEntry");
 	}
-	MtlObject vertFn = shaderCache.resolveFunction(dev, bridge, libraries, desc.vertexShader, desc.vertexEntry, GpuShaderStage.Vertex, desc.specializationConstants);
+	MtlObject vertFn = shaderCache.resolveFunction(dev, libraries, desc.vertexShader, desc.vertexEntry, GpuShaderStage.Vertex, desc.specializationConstants);
 	requireInterfaces(desc, metalInputs(vertFn), null, null, null);
 	MtlObject? fragFn = null;
 	if (!desc.pixelEntry.isEmpty) {
-		fragFn = shaderCache.resolveFunction(dev, bridge, libraries, desc.pixelShader, desc.pixelEntry, GpuShaderStage.Pixel, desc.specializationConstants);
+		fragFn = shaderCache.resolveFunction(dev, libraries, desc.pixelShader, desc.pixelEntry, GpuShaderStage.Pixel, desc.specializationConstants);
 	}
 
-	MtlObject rpd = bridge.newObjcObject("MTLRenderPipelineDescriptor");
+	MtlObject rpd = checkMade(MTLRenderPipelineDescriptor_new(), "render pipeline descriptor");
 	if (!desc.label.isEmpty) {
-		MTLRenderPipelineDescriptor_setLabel(rpd, MetalInvocationBridge.makeNSString(desc.label));
+		MTLRenderPipelineDescriptor_setLabel(rpd, makeNSString(desc.label));
 	}
 	MTLRenderPipelineDescriptor_setVertexFunction(rpd, vertFn);
 	if (fragFn != null) {
@@ -198,17 +198,17 @@ MetalRenderPipelineEntry buildMetalRenderPipeline(MtlObject dev, MetalInvocation
 		if (hasStencil(dFmt)) {
 			MTLRenderPipelineDescriptor_setStencilAttachmentPixelFormat(rpd, mtlDepthFmt);
 		}
-		MtlObject dsd = bridge.newObjcObject("MTLDepthStencilDescriptor");
+		MtlObject dsd = checkMade(MTLDepthStencilDescriptor_new(), "depth and stencil descriptor");
 		MTLDepthStencilDescriptor_setDepthCompareFunction(dsd, u64(metalCompareOp(desc.depthCompare)));
 		MTLDepthStencilDescriptor_setDepthWriteEnabled(dsd, desc.depthWrite);
 		if (hasStencil(dFmt)) {
 			StencilFaceState? front = desc.stencilFront;
 			StencilFaceState? back = desc.stencilBack;
 			if (front != null) {
-				MTLDepthStencilDescriptor_setFrontFaceStencil(dsd, buildMetalStencilDescriptor(bridge, front, desc.stencilReadMask, desc.stencilWriteMask));
+				MTLDepthStencilDescriptor_setFrontFaceStencil(dsd, buildMetalStencilDescriptor(front, desc.stencilReadMask, desc.stencilWriteMask));
 			}
 			if (back != null) {
-				MTLDepthStencilDescriptor_setBackFaceStencil(dsd, buildMetalStencilDescriptor(bridge, back, desc.stencilReadMask, desc.stencilWriteMask));
+				MTLDepthStencilDescriptor_setBackFaceStencil(dsd, buildMetalStencilDescriptor(back, desc.stencilReadMask, desc.stencilWriteMask));
 			}
 		}
 		dss = MTLDevice_newDepthStencilStateWithDescriptor(dev, dsd);
@@ -219,7 +219,7 @@ MetalRenderPipelineEntry buildMetalRenderPipeline(MtlObject dev, MetalInvocation
 
 	var (pso, reflection, err) = MTLDevice_newRenderPipelineStateWithDescriptor_options_reflection_error(dev, rpd, MTL_PIPELINE_OPTION_BINDING_INFO);
 	if (pso == null) {
-		string reason = MetalInvocationBridge.describeError(err);
+		string reason = describeError(err);
 		throw StateError(f"Metal render pipeline creation failed: {reason}");
 	}
 	if (reflection == null) {

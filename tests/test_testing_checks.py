@@ -339,6 +339,7 @@ void main() {
 
     def test_a_run_that_did_nothing_fails(self):
         self.assertEqual(self.lines(NODES + """import Library.Commands.Commands;
+import Library.Image.Color;
 import Library.Testing.Goals;
 import Library.Core.Collections.Handle;
 import Library.UI.PixelSurface;
@@ -357,9 +358,8 @@ class Picture implements IUiDriverTarget {
 	public Commands commands { get => self.none; }
 	public void captureFrame(FrameBuffer into) {
 		into.resize(64, 64);
-		MemoryRange<u8> bytes = into.frame.bytes;
-		for (i64 i = 0; i < bytes.length; i += 1) { bytes[i] = 200; }
-		if (!self.blank) { bytes[bytes.length - 4] = 0; }
+		into.surface.fill(Color(200, 200, 200, 200));
+		if (!self.blank) { into.surface.setColorAt(63, 63, Color(0, 200, 200, 200)); }
 	}
 	public i64 viewRebuildCount { get => 0; }
 	public f64 displayRefreshHz { get => 120.0; }
@@ -520,9 +520,10 @@ void main() {
             for how in ("none", "value", "title", "placeholder", "label")])
 
     def test_what_is_in_a_popover_does_not_overlap(self):
-        self.assertEqual(self.lines(AUDIT + """
+        self.assertEqual(self.lines(AUDIT + """import Library.Image.Color;
+
 UiInspectNode shown(Handle<View> handle, Handle<View> parent, ControlKind kind, Rect frame) {
-	return UiInspectNode(handle, parent, f"n{handle}", kind, controlRole(kind), "", "Hi", 0.0, false, true, true, false, frame, 0, 13.0, 0xFFFFFFFF, 0x202020FF);
+	return UiInspectNode(handle, parent, f"n{handle}", kind, controlRole(kind), "", "Hi", 0.0, false, true, true, false, frame, 0, 13.0, Color.white, Color(32, 32, 32));
 }
 
 void overlap(string what, Vector<UiInspectNode> inside) {
@@ -569,12 +570,13 @@ void main() {
            for width in ("40: text_overflow", "4: text_overflow", "60: passes")])
 
     def test_unknown_colors_are_not_measured(self):
-        self.assertEqual(self.lines(AUDIT + """
+        self.assertEqual(self.lines(AUDIT + """import Library.Image.Color;
+
 void main() {
 	audit("clear text", (UiSession session, Handle<View> root) => {
 		Handle<View> label = node(session, root, ControlKind.Label, "label", 200.0, 24.0);
 		session.tree.setText(label, "Hello");
-		session.tree.setForeground(label, 0x00000000);
+		session.tree.setForeground(label, Color.hex(0x00000000));
 	});
 	UiInspectNode unknown = UiInspectNode(Handle(1), Handle(), "label", ControlKind.Label, "text", "", "Hello", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 24.0), 0);
 	Console.print(faults(LayoutAudit.auditNodes([unknown], 640.0, 400.0)));
@@ -688,7 +690,8 @@ void main() {
 
 class Overlay(Programs):
     def test_the_overlay_shows_what_was_measured(self):
-        self.assertEqual(self.lines(NODES + """import Library.Testing.UI.DevOverlays;
+        self.assertEqual(self.lines(NODES + """import Library.Image.Color;
+import Library.Testing.UI.DevOverlays;
 import Library.Core.Collections.Handle;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.View;
@@ -696,7 +699,7 @@ import Library.UI.View.View;
 void main() {
 	opened((UiSession session, Handle<View> root) => {
 		TelemetryOverlay overlay = TelemetryOverlay(session.host, root, "hud");
-		u32 good = themeColorRgba(ThemeMode.Dark, Ink.Success);
+		Color good = themeColor(ThemeMode.Dark, Ink.Success);
 		Vector<i64> times = [-1, 0, 1000000];
 		for nanos in times {
 			UiTelemetry telemetry = UiTelemetry(120.0);

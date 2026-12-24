@@ -2,6 +2,7 @@
 //! (`Surface` + `Grid` of status title, indicator, and key-value metrics; never hardcoded Dark).
 
 import Library.Core.Collections.Handle;
+import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layouts.Widget;
@@ -60,7 +61,7 @@ public class StatusBar implements IUiWidget {
 		try {
 			host.tree.setText(seg, initialText);
 			host.tree.setFontSize(seg, f64(typeScaleSize(Font.Caption)));
-			host.tree.setForeground(seg, themeColorRgba(self.mode, Ink.TextSecondary));
+			host.tree.setForeground(seg, themeColor(self.mode, Ink.TextSecondary));
 			if (flexGrow > 0.0) {
 				host.tree.setFlexGrow(seg, flexGrow);
 			}
@@ -85,9 +86,9 @@ public class StatusBar implements IUiWidget {
 	/// Applies theme-aware toolbar material border and segment text tokens for `themeMode`.
 	public void setThemeMode(ControlHost host, ThemeMode themeMode) {
 		self.mode = themeMode;
-		host.tree.setBackground(self.rootH, materialTintRgba(themeMode, MaterialKind.Toolbar));
-		host.tree.setBorderColor(self.rootH, materialBorderRgba(themeMode, MaterialKind.Toolbar));
-		u32 fg = themeColorRgba(themeMode, Ink.TextSecondary);
+		host.tree.setBackground(self.rootH, materialTint(themeMode, MaterialKind.Toolbar));
+		host.tree.setBorderColor(self.rootH, materialBorder(themeMode, MaterialKind.Toolbar));
+		Color fg = themeColor(themeMode, Ink.TextSecondary);
 		for h in self.segments.values() {
 			if (host.tree.isValid(h)) {
 				host.tree.setForeground(h, fg);
@@ -213,7 +214,7 @@ public class StatusCard implements IUiWidget {
 	public void setState(ControlHost host, string stateText, StatusTone stateTone) {
 		self.tone = stateTone;
 		host.tree.setText(self.stateH, stateText);
-		host.tree.setForeground(self.stateH, themeColorRgba(self.mode, StatusCard.toneColorToken(stateTone)));
+		host.tree.setForeground(self.stateH, themeColor(self.mode, StatusCard.toneColorToken(stateTone)));
 	}
 
 	/// Shows or hides the card's progress bar and updates its `[0, 1]` value.
@@ -242,11 +243,11 @@ public class StatusCard implements IUiWidget {
 			host.tree.setGridTrackRows(row, rows, 0.0);
 			host.tree.setText(kLbl, label);
 			host.tree.setFontSize(kLbl, f64(typeScaleSize(Font.Caption)));
-			host.tree.setForeground(kLbl, themeColorRgba(self.mode, Ink.TextSecondary));
+			host.tree.setForeground(kLbl, themeColor(self.mode, Ink.TextSecondary));
 			host.tree.setGridPlacement(kLbl, 0, 0, 1, 1);
 			host.tree.setText(vLbl, initialValue);
 			host.tree.setFontSize(vLbl, f64(typeScaleSize(Font.Caption)));
-			host.tree.setForeground(vLbl, themeColorRgba(self.mode, Ink.TextPrimary));
+			host.tree.setForeground(vLbl, themeColor(self.mode, Ink.TextPrimary));
 			host.tree.setGridPlacement(vLbl, 1, 0, 1, 1);
 			self.metricLabels.push(kLbl);
 			self.metricValues[key] = vLbl;
@@ -270,12 +271,12 @@ public class StatusCard implements IUiWidget {
 	/// Applies theme-aware surface, border, and text tokens from `ThemeCatalog` for `themeMode`.
 	public void setThemeMode(ControlHost host, ThemeMode themeMode) {
 		self.mode = themeMode;
-		host.tree.setBackground(self.rootH, themeColorRgba(themeMode, Ink.Surface));
-		host.tree.setBorderColor(self.rootH, themeColorRgba(themeMode, Ink.Border));
-		host.tree.setForeground(self.titleH, themeColorRgba(themeMode, Ink.TextPrimary));
-		host.tree.setForeground(self.stateH, themeColorRgba(themeMode, StatusCard.toneColorToken(self.tone)));
-		u32 secFg = themeColorRgba(themeMode, Ink.TextSecondary);
-		u32 priFg = themeColorRgba(themeMode, Ink.TextPrimary);
+		host.tree.setBackground(self.rootH, themeColor(themeMode, Ink.Surface));
+		host.tree.setBorderColor(self.rootH, themeColor(themeMode, Ink.Border));
+		host.tree.setForeground(self.titleH, themeColor(themeMode, Ink.TextPrimary));
+		host.tree.setForeground(self.stateH, themeColor(themeMode, StatusCard.toneColorToken(self.tone)));
+		Color secFg = themeColor(themeMode, Ink.TextSecondary);
+		Color priFg = themeColor(themeMode, Ink.TextPrimary);
 		for kh in self.metricLabels {
 			if (host.tree.isValid(kh)) {
 				host.tree.setForeground(kh, secFg);

@@ -151,7 +151,7 @@ public class View {
 	public View color(Ink ink) {
 		return self.with((host, node) => {
 			host.bind(node, (live) => {
-				live.tree.setForeground(node, themeColorRgba(live.themeMode, ink));
+				live.tree.setForeground(node, themeColor(live.themeMode, ink));
 			});
 		});
 	}
@@ -160,7 +160,7 @@ public class View {
 	public View background(Ink ink) {
 		return self.with((host, node) => {
 			host.bind(node, (live) => {
-				live.tree.setBackground(node, themeColorRgba(live.themeMode, ink));
+				live.tree.setBackground(node, themeColor(live.themeMode, ink));
 			});
 		});
 	}

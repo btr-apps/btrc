@@ -138,22 +138,21 @@ void main() {
 	Console.print(Expect.throws(() => { Expect.equalItems(takes, [1, 2]); }));
 	Console.print(Expect.throws(() => { Expect.equalItems(names, ["kick", "hat"], "drums"); }));
 }
-"""), ["assertion failed [equalItems]: expected equal items, got another item 1",
-       "assertion failed [equalItems]: expected 2 items, got 3 items",
-       "assertion failed [equalItems] (drums): expected equal items, got another item 1"])
+"""), ["assertion failed [equalItems] at Program.Program:8: expected equal items, got another item 1",
+       "assertion failed [equalItems] at Program.Program:9: expected 2 items, got 3 items",
+       "assertion failed [equalItems] at Program.Program:10 (drums): expected equal items, got another item 1"])
 
     # Today it says "expected equal values, got unequal values". A generic function can't make text of a value that it
-    # only knows to be equatable, and nothing tells a function where it was called. Both need a change to the language.
+    # only knows to be equatable, which needs a change to the language.
     @unittest.expectedFailure
-    def test_equal_shows_both_values_and_where_it_was_called(self):
+    def test_equal_shows_both_values(self):
         [said] = self.lines("""import Library.Testing.Expect;
 
 void main() {
 	Console.print(Expect.throws(() => { Expect.equal(i64(3), 4); }));
 }
 """)
-        self.assertRegex(said, r"expected 4, got 3")
-        self.assertIn("Program.btrc:4", said)
+        self.assertRegex(said, r"at Program:4: expected 4, got 3")
 
 
 class Measurements(Programs):
@@ -430,7 +429,7 @@ void main() {
             "[PASS] Sums.adds (not measured)", "Summary", "false true"])
 
 
-UI = (*CORE, "Library.Commands", "Library.Geometry", "Library.UI", "Library.Testing.UI")
+UI = (*CORE, "Library.Commands", "Library.Geometry", "Library.Image", "Library.UI", "Library.Testing.UI")
 
 WINDOW = """import Library.Core.Collections.Handle;
 import Library.Testing.UI.AutoQaHarness;
@@ -505,14 +504,15 @@ void main() {
 """, UI), ["0", "200", "200", "true passes", "false true view_rebuild_during_monkey"])
 
     def test_the_audit_sees_unreadable_text_and_buttons_without_a_name(self):
-        self.assertEqual(self.lines(WINDOW + """import Library.Testing.UI.LayoutAudit;
+        self.assertEqual(self.lines(WINDOW + """import Library.Image.Color;
+import Library.Testing.UI.LayoutAudit;
 
 void audit(string what, Function<void(UiSession, Handle<View>)> build) {
 	UiSession session = UiSession.headless(640, 400, 120.0);
 	try {
 		Handle<View> root = window(session, 640.0, 400.0);
 		Handle<View> panel = session.host.createNode(ControlKind.Surface, "panel");
-		session.tree.setBackground(panel, 0xFFFFFFFF);
+		session.tree.setBackground(panel, Color.hex(0xFFFFFFFF));
 		session.tree.setPreferredSize(panel, 400.0, 200.0);
 		session.host.appendChild(root, panel);
 		build(session, panel);
@@ -528,7 +528,7 @@ void audit(string what, Function<void(UiSession, Handle<View>)> build) {
 	}
 }
 
-void label(UiSession session, Handle<View> panel, u32 color, f64 width, string text) {
+void label(UiSession session, Handle<View> panel, Color color, f64 width, string text) {
 	Handle<View> made = session.host.createNode(ControlKind.Label, "label");
 	session.tree.setText(made, text);
 	session.tree.setForeground(made, color);
@@ -537,10 +537,10 @@ void label(UiSession session, Handle<View> panel, u32 color, f64 width, string t
 }
 
 void main() {
-	audit("white on white", (UiSession s, Handle<View> panel) => { label(s, panel, 0xFFFFFFFF, 200.0, "Hello"); });
-	audit("almost clear black", (UiSession s, Handle<View> panel) => { label(s, panel, 0x00000020, 200.0, "Hello"); });
-	audit("black on white", (UiSession s, Handle<View> panel) => { label(s, panel, 0x000000FF, 200.0, "Hello"); });
-	audit("waiting", (UiSession s, Handle<View> panel) => { label(s, panel, 0x000000FF, 200.0, "Loading..."); });
+	audit("white on white", (UiSession s, Handle<View> panel) => { label(s, panel, Color.white, 200.0, "Hello"); });
+	audit("almost clear black", (UiSession s, Handle<View> panel) => { label(s, panel, Color(0, 0, 0, 32), 200.0, "Hello"); });
+	audit("black on white", (UiSession s, Handle<View> panel) => { label(s, panel, Color.black, 200.0, "Hello"); });
+	audit("waiting", (UiSession s, Handle<View> panel) => { label(s, panel, Color.black, 200.0, "Loading..."); });
 	audit("opens a dialog", (UiSession s, Handle<View> panel) => { s.tree.setTitle(button(s, panel, "open"), "Open..."); });
 	audit("no name", (UiSession s, Handle<View> panel) => { s.tree.setTitle(button(s, panel, "open"), " "); });
 }
@@ -549,6 +549,7 @@ void main() {
 
     def test_only_the_allocations_of_the_app_are_counted(self):
         self.assertEqual(self.lines("""import Library.Commands.Commands;
+import Library.Image.Color;
 import Library.Testing.QaSuite;
 import Library.Core.Collections.Handle;
 import Library.Testing.UI.UiMonkey;
@@ -572,7 +573,7 @@ class Idle implements IUiDriverTarget {
 	public bool dispatchEvent(UiSyntheticEvent ev) { self.work(); return true; }
 	private Commands none = Commands();
 	public Commands commands { get => self.none; }
-	public void captureFrame(FrameBuffer into) { self.work(); if (!self.blank) { into.resize(8, 8); into.frame.setPixelRgba(4, 4, 0xFFFFFFFF); } }
+	public void captureFrame(FrameBuffer into) { self.work(); if (!self.blank) { into.resize(8, 8); into.surface.setColorAt(4, 4, Color.white); } }
 	public i64 viewRebuildCount { get => 0; }
 	public f64 displayRefreshHz { get => 120.0; }
 	public f64 backingScale { get => 1.0; }
@@ -602,7 +603,8 @@ void main() {
 """, UI), ["0 0 0", "true  true ", "1 1 3", "false frame_allocs false frame_allocs", "empty_framebuffer"])
 
     def test_a_resize_and_a_captured_frame_allocate_nothing(self):
-        self.assertEqual(self.lines(WINDOW + """import Library.Testing.Measure;
+        self.assertEqual(self.lines(WINDOW + """import Library.Image.Image;
+import Library.Testing.Measure;
 import Library.UI.PixelSurface;
 
 void main() {
@@ -615,7 +617,7 @@ void main() {
 		Console.print(f"{Measure.text(swept.stats.maxAllocDelta)} {Measure.text(played.stats.maxAllocDelta)}");
 		FrameBuffer buffer = FrameBuffer();
 		session.captureFrame(buffer);
-		RgbaFrame kept = buffer.frame.clone();
+		Image kept = buffer.copy();
 		i64 grown = 0;
 		for (i64 width = 320; width < 960; width += 16) { // the window's edge is dragged, and every frame captured
 			session.backend.resizeSurface(f64(width), 400.0);
@@ -623,10 +625,10 @@ void main() {
 			session.captureFrame(buffer);
 			grown += Measure.allocations() > start ? 1 : 0;
 		}
-		Console.print(f"{grown} {buffer.frame.width}x{buffer.frame.height} {buffer.frame.bytes.length}");
+		Console.print(f"{grown} {buffer.width}x{buffer.height} {buffer.copy().bytes.length}");
 		session.backend.resizeSurface(320.0, 240.0);
 		session.captureFrame(buffer);
-		Console.print(f"{kept.width}x{kept.height} {kept.diffPixelCount(buffer.frame)}");
+		Console.print(f"{kept.width}x{kept.height} {kept.differingPixels(buffer.copy())}");
 	} finally {
 		session.close();
 	}
@@ -746,7 +748,7 @@ void main() {
 			UiInspectNode? picked = shown(session, "Song 5002");
 			UiInspectNode? other = shown(session, "Song 5003");
 			if (picked != null && other != null && before != null) {
-				Console.print(f"{(picked.bgRgba || 0) != (other.bgRgba || 0)} {(before.bgRgba || 0) == (other.bgRgba || 0)}");
+				Console.print(f"{picked.background != other.background} {before.background == other.background}");
 			}
 		}
 		session.dispatchEvent(UiSyntheticEvent.Scroll(view.handle, 0.0, -400.0));

@@ -1,5 +1,6 @@
 //! MaterialCatalog: the translucent surfaces of an app, by the role that each has, and what each system calls them.
 
+import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.ThemeCatalog;
 
@@ -50,7 +51,7 @@ public const i64 MATERIAL_KIND_COUNT = 7;
 }
 
 /// Bright frosted surfaces in light mode, and nearly opaque ones in high contrast.
-@inline @realtime ThemedColor materialTint(MaterialKind mat) {
+@inline @realtime ThemedColor tintOf(MaterialKind mat) {
 	switch (mat) {
 		case MaterialKind.None:
 			return ThemedColor(0x00000000, 0x00000000, 0x00000000);
@@ -70,7 +71,7 @@ public const i64 MATERIAL_KIND_COUNT = 7;
 }
 
 /// Hairlines that are hardly seen, but bright in high contrast.
-@inline @realtime ThemedColor materialBorder(MaterialKind mat) {
+@inline @realtime ThemedColor borderOf(MaterialKind mat) {
 	switch (mat) {
 		case MaterialKind.None:
 			return ThemedColor(0x00000000, 0x00000000, 0x00000000);
@@ -89,14 +90,14 @@ public const i64 MATERIAL_KIND_COUNT = 7;
 	}
 }
 
-/// Packed `0xRRGGBBAA` translucent tint color for `(mode, mat)`.
-@inline @realtime public u32 materialTintRgba(ThemeMode mode, MaterialKind mat) {
-	return materialTint(mat).inMode(mode);
+/// The color, seen through in part, that `mat` has in `mode`.
+@inline @realtime public Color materialTint(ThemeMode mode, MaterialKind mat) {
+	return tintOf(mat).inMode(mode);
 }
 
-/// Packed `0xRRGGBBAA` hairline border color for `(mode, mat)`.
-@inline @realtime public u32 materialBorderRgba(ThemeMode mode, MaterialKind mat) {
-	return materialBorder(mat).inMode(mode);
+/// The color of the hairline around `mat` in `mode`.
+@inline @realtime public Color materialBorder(ThemeMode mode, MaterialKind mat) {
+	return borderOf(mat).inMode(mode);
 }
 
 /// How `NSVisualEffectView` draws a material: an `NSVisualEffectMaterial` and an `NSVisualEffectBlendingMode`.

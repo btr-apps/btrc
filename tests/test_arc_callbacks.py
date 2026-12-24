@@ -1,4 +1,4 @@
-"""The cycle collector in a program whose functions C holds and calls, on the program's thread and on others."""
+"""Objects that end while C holds and calls functions of the program, on the program's thread and on others."""
 from __future__ import annotations
 
 import sys
@@ -10,28 +10,20 @@ from test_bind_callbacks import _make_pkg, _run_pkg
 
 HEADER = """
 #include <pthread.h>
-#include <stdatomic.h>
-#include <stdbool.h>
 #include <stdint.h>
 #include <unistd.h>
 typedef void (*tick_t)(void *ctx, int32_t n);
-struct ticks { tick_t fn; void *ctx; int32_t times; bool in_reading; };
-extern _Atomic bool btrc__gc_reads__;
+struct ticks { tick_t fn; void *ctx; int32_t times; };
 static struct ticks g_ticks;
 static pthread_t g_ticker;
 static inline void *tick_all(void *given) {
     struct ticks *t = given;
-    while (t->in_reading && !atomic_load(&btrc__gc_reads__)) {}
     for (int32_t n = 0; n < t->times; n += 1) { t->fn(t->ctx, n); }
     return 0;
 }
 static inline void tick_here(tick_t fn, void *ctx) { fn(ctx, 0); }
 static inline void tick_there(tick_t fn, void *ctx, int32_t times) {
-    g_ticks = (struct ticks){ fn, ctx, times, false };
-    pthread_create(&g_ticker, 0, tick_all, &g_ticks);
-}
-static inline void tick_in_reading(tick_t fn, void *ctx) {
-    g_ticks = (struct ticks){ fn, ctx, 1, true };
+    g_ticks = (struct ticks){ fn, ctx, times };
     pthread_create(&g_ticker, 0, tick_all, &g_ticks);
 }
 static inline void *tick_once(void *given) { struct ticks *t = given; t->fn(t->ctx, 1); return 0; }
@@ -58,7 +50,6 @@ params = [{ name = "ctx", c-type = "void *", role = "context" }, { name = "n", c
 calls = [
     { symbol = "tick_here", fn = "fn", ctx = "ctx", fn-c-type = "tick_t" },
     { symbol = "tick_there", fn = "fn", ctx = "ctx", fn-c-type = "tick_t" },
-    { symbol = "tick_in_reading", fn = "fn", ctx = "ctx", fn-c-type = "tick_t" },
 ]
 """
 LOOP = """
@@ -66,12 +57,7 @@ import Ticks.Raw;
 class Ends { public static i64 count = 0; }
 class Loop { public Loop? next = null; public i64 n = 0; }
 class Loud extends Loop { ~Loud() { Ends.count += 1; } }
-void lose() {
-	Loop one = Loop();
-	Loop two = Loop();
-	one.next = two;
-	two.next = one;
-}
+void lose() { Loud lost = Loud(); lost.next = Loud(); }
 Loop ring(i64 count) {
 	Loop first = Loop();
 	Loop last = first;
@@ -79,7 +65,6 @@ Loop ring(i64 count) {
 	last.next = first;
 	return first;
 }
-void cut(Loop at) { Loop? was = at.next; at.next = null; at.next = was; }
 i64 lengthOf(Loop first) {
 	i64 count = 1;
 	Loop? at = first.next;
@@ -89,8 +74,8 @@ i64 lengthOf(Loop first) {
 """
 
 
-class CallbackCycles(unittest.TestCase):
-    """`_run_pkg` ends a program after 30 seconds, so a call and a collection that wait for each other fail a test."""
+class CallbackCounts(unittest.TestCase):
+    """`_run_pkg` ends a program after 30 seconds, so two threads that wait for each other fail a test."""
 
     def prints(self, wanted: list[str], program: str) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -101,92 +86,87 @@ class CallbackCycles(unittest.TestCase):
             self.assertEqual(result.diagnostics, [])
             self.assertEqual(out.splitlines(), wanted)
 
-    def test_a_cycle_ends_while_c_holds_a_function(self):
-        self.prints(["held 2", "called 2", "closed 2"], """
-        import Library.Core.Concurrency.Atomic;
-        import Library.Core.Memory.Runtime;
+    def test_objects_end_while_c_holds_a_function(self):
+        self.prints(["held 2", "called 4", "closed 6"], """
         void main() {
-            Atomic<i64> called = Atomic<i64>(0);
-            Tick tick = Tick((i32 n) => { lose(); called.set(Runtime.collectCycles()); });
+            Tick tick = Tick((i32 n) => { lose(); });
             try {
                 lose();
-                Console.print(f"held {Runtime.collectCycles()}");
+                Console.print(f"held {Ends.count}");
                 tick_here(tick);
-                Console.print(f"called {called.get()}");
+                Console.print(f"called {Ends.count}");
             } finally { tick.close(); }
             lose();
-            Console.print(f"closed {Runtime.collectCycles()}");
+            Console.print(f"closed {Ends.count}");
         }
         """)
 
-    def test_nothing_is_collected_while_another_thread_runs_a_function(self):
-        self.prints(["inside 0", "after 2"], """
+    def test_objects_end_while_another_thread_runs_a_function(self):
+        self.prints(["inside 2", "after 2"], """
         import Library.Core.Concurrency.Atomic;
         void main() {
             Atomic<i64> step = Atomic<i64>(0);
             Tick tick = Tick((i32 n) => { step.set(1); while (step.get() == 1) { sleep_ms(1); } });
             try {
-                lose();
                 tick_there(tick, 1);
                 while (step.get() == 0) { sleep_ms(1); }
-                Console.print(f"inside {Runtime.collectCycles()}");
+                lose();
+                Console.print(f"inside {Ends.count}");
                 step.set(2);
                 ticks_end();
-                Console.print(f"after {Runtime.collectCycles()}");
+                Console.print(f"after {Ends.count}");
             } finally { tick.close(); }
         }
         """)
 
-    def test_counts_that_change_on_another_thread_mislead_no_collection(self):
-        self.prints(["7 7 2000"], """
-        import Library.Core.Memory.Runtime;
+    def test_two_threads_that_count_the_same_object_lose_no_reference(self):
+        self.prints(["7 7 2000", "2002"], """
         void main() {
-            Loop one = Loop();
-            Loop two = Loop();
-            one.next = two;
-            two.next = one;
-            one.n = 7;
-            two.n = 7;
-            Tick tick = Tick((i32 n) => { Loop? was = one.next; one.next = null; one.next = was; });
-            try {
-                tick_there(tick, 20000);
-                for (i64 k = 0; k < 2000; k += 1) {
-                    Loud loud = Loud();
-                    loud.next = loud;
-                    lose();
-                    i64 some = Runtime.collectCycles();
-                }
-                ticks_end();
-                i64 rest = Runtime.collectCycles();
-            } finally { tick.close(); }
-            Console.print(f"{one.n} {two.n} {Ends.count}");
+            {
+                Loud one = Loud();
+                Loud two = Loud();
+                one.next = two;
+                one.n = 7;
+                two.n = 7;
+                Tick tick = Tick((i32 n) => { Loop? seen = one.next; Loop made = Loop(); made.next = seen; });
+                try {
+                    tick_there(tick, 20000);
+                    for (i64 k = 0; k < 2000; k += 1) {
+                        Loop? seen = one.next;
+                        Loud loud = Loud();
+                        loud.next = seen;
+                    }
+                    ticks_end();
+                } finally { tick.close(); }
+                Console.print(f"{one.n} {two.n} {Ends.count}");
+            }
+            Console.print(Ends.count);
         }
         """)
 
-    def test_a_first_call_that_comes_while_counts_are_read_waits_for_that(self):
-        self.prints(["20 100000"], """
+    def test_the_first_call_of_a_thread_reads_what_main_made_before(self):
+        self.prints(["20 2000000 100000"], """
         import Library.Core.Concurrency.Atomic;
-        import Library.Core.Memory.Runtime;
         void main() {
             Loop first = ring(100000);
             Atomic<i64> calls = Atomic<i64>(0);
-            Tick tick = Tick((i32 n) => { cut(first); calls.add(1); });
+            Atomic<i64> seen = Atomic<i64>(0);
+            Tick tick = Tick((i32 n) => { seen.add(lengthOf(first)); calls.add(1); });
             try {
                 for (i64 round = 1; round <= 20; round += 1) {
-                    tick_in_reading(tick);
-                    while (calls.get() < round) { lose(); i64 some = Runtime.collectCycles(); }
+                    tick_there(tick, 1);
+                    while (calls.get() < round) { i64 same = lengthOf(first); }
                     ticks_end();
-                    cut(first);
                 }
             } finally { tick.close(); }
-            Console.print(f"{calls.get()} {lengthOf(first)}");
+            Console.print(f"{calls.get()} {seen.get()} {lengthOf(first)}");
+            first.next = null;
         }
         """)
 
-    def test_a_call_that_waited_can_start_a_thread_that_calls_back(self):
+    def test_a_call_can_start_a_thread_that_calls_back(self):
         self.prints(["20 20 100000"], """
         import Library.Core.Concurrency.Atomic;
-        import Library.Core.Memory.Runtime;
         void main() {
             Loop first = ring(100000);
             Atomic<i64> calls = Atomic<i64>(0);
@@ -194,31 +174,29 @@ class CallbackCycles(unittest.TestCase):
             Tick tick = Tick((i32 n) => {
                 if (n == 1) { inner.add(1); return; }
                 tick_again();
-                cut(first);
+                i64 same = lengthOf(first);
                 calls.add(1);
             });
             try {
                 for (i64 round = 1; round <= 20; round += 1) {
-                    tick_in_reading(tick);
-                    while (calls.get() < round) { lose(); i64 some = Runtime.collectCycles(); }
+                    tick_there(tick, 1);
+                    while (calls.get() < round) { i64 same = lengthOf(first); }
                     ticks_end();
-                    cut(first);
                 }
             } finally { tick.close(); }
             Console.print(f"{calls.get()} {inner.get()} {lengthOf(first)}");
+            first.next = null;
         }
         """)
 
-    def test_a_destructor_in_a_collection_can_wait_for_a_thread_that_calls_back(self):
-        self.prints(["1 true"], """
+    def test_a_destructor_can_wait_for_a_thread_that_calls_back(self):
+        self.prints(["1"], """
         import Library.Core.Concurrency.Atomic;
-        import Library.Core.Memory.Runtime;
         class Waiting {
-            public Waiting? me = null;
             public Function<void()>? work = null;
             ~Waiting() { Function<void()>? work = self.work; try { if (work != null) { work(); } } catch (IError e) {} }
         }
-        void loseWaiting(Function<void()> work) { Waiting made = Waiting(); made.work = work; made.me = made; }
+        void loseWaiting(Function<void()> work) { Waiting made = Waiting(); made.work = work; }
         void main() {
             Atomic<i64> calls = Atomic<i64>(0);
             Tick tick = Tick((i32 n) => { calls.add(1); });
@@ -226,19 +204,16 @@ class CallbackCycles(unittest.TestCase):
                 tick_there(tick, 0);
                 ticks_end();
                 loseWaiting(() => tick_again());
-                bool some = Runtime.collectCycles() > 0;
-                Console.print(f"{calls.get()} {some}");
+                Console.print(calls.get());
             } finally { tick.close(); }
         }
         """)
 
-    def test_a_weak_reference_of_a_thread_is_empty_once_the_destructors_of_a_cycle_run(self):
-        # The destructor waits for a call on another thread, which asks for the object. Without a cycle it is gone then.
-        self.prints(["thread true, field true", "thread true, field true"], """
-        import Library.Core.Memory.Runtime;
+    def test_a_weak_reference_of_a_thread_is_empty_once_the_destructor_runs(self):
+        # The destructor waits for a call on another thread, which asks for the object.
+        self.prints(["thread true, field true"], """
         class Gone { public static bool forThread = false; public static bool forField = false; }
         class Item {
-            public Item? me = null;
             @weak public Item? seen = null;
             public Function<void()>? ask = null;
             ~Item() {
@@ -248,26 +223,22 @@ class CallbackCycles(unittest.TestCase):
                 Gone.forField = same == null;
             }
         }
-        Item prepare(bool cycle) {
+        Item prepare() {
             Item item = Item();
             item.seen = item;
             item.ask = () => tick_again();
-            if (cycle) { item.me = item; }
             return item;
         }
         Tick watch(Item item) { return Tick((i32 n) => { Item? one = @weak(item); Gone.forThread = one == null; }); }
         void main() {
-            for (i64 round = 0; round < 2; round += 1) {
-                Item? item = prepare(round == 1);
-                Tick tick = watch(item);
-                try {
-                    tick_there(tick, 0);
-                    ticks_end();
-                    item = null;
-                    i64 some = Runtime.collectCycles();
-                    Console.print(f"thread {Gone.forThread}, field {Gone.forField}");
-                } finally { tick.close(); }
-            }
+            Item? item = prepare();
+            Tick tick = watch(item);
+            try {
+                tick_there(tick, 0);
+                ticks_end();
+                item = null;
+                Console.print(f"thread {Gone.forThread}, field {Gone.forField}");
+            } finally { tick.close(); }
         }
         """)
 

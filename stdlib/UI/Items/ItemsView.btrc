@@ -3,6 +3,7 @@
 import Library.Core.Collections.{FlatIntMap, Handle};
 import Library.Core.Reactive.{Bindings, Selection, State, StateList};
 import Library.Geometry.Rect;
+import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.ThemeCatalog;
@@ -11,7 +12,7 @@ import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
 /// How opaque the colour behind a selected item is, so its text is still easy to read.
-const u32 SELECTED_ALPHA = 0x40;
+const u8 SELECTED_ALPHA = 0x40;
 
 /// A cell, and the item in it. A free slot has no place.
 class ItemSlot<T> {
@@ -250,8 +251,8 @@ class ItemsView<T> {
 			}
 			if (host.tree.backgroundOf(node) == null) {
 				host.bind(node, (live) => {
-					u32 accent = themeColorRgba(live.themeMode, Ink.Accent);
-					live.tree.setBackground(node, item.isSelected ? accent & 0xFFFFFF00 | SELECTED_ALPHA : 0);
+					Color accent = themeColor(live.themeMode, Ink.Accent);
+					live.tree.setBackground(node, item.isSelected ? accent.withAlpha(SELECTED_ALPHA) : Color.transparent);
 				});
 			}
 		});

@@ -1,6 +1,6 @@
 //! Regex: regular expressions, searched in time that grows only with the text.
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.Core.Error;
 import Library.Core.String;
 import Library.Core.StringBuilder;
@@ -258,7 +258,7 @@ class RegexSearch {
 
 	/// Whether the byte at `pos` belongs to a word. Every such character has one byte.
 	private bool isWord(i64 pos) {
-		return pos >= 0 && pos < self.text.length && (Ascii.isAlphaNum(self.text.byteAt(pos)) || self.text.byteAt(pos) == '_');
+		return pos >= 0 && pos < self.text.length && (ASCII.isAlphaNum(self.text.byteAt(pos)) || self.text.byteAt(pos) == '_');
 	}
 
 	/// Adds every instruction to `threads` that takes a character or ends the match and that `start` leads to at `pos`.

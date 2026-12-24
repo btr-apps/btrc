@@ -1,6 +1,6 @@
 //! Shell quoting/splitting, child process handles (`@closes`), typed host signals, and cross-platform captured execution.
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.Core.Text.UTF8;
 import Library.System.ChildPipe;
 import Library.System.ChildPipeBackend;
@@ -14,7 +14,7 @@ import Library.System.SignalTable;
 /// Pure-btrc POSIX shell argument quoting, joining, and splitting utilities.
 public class ShellWords {
 	static bool isSafeChar(u8 ch) {
-		if (Ascii.isAlphaNum(ch)) {
+		if (ASCII.isAlphaNum(ch)) {
 			return true;
 		}
 		return ch == '_' || ch == '@' || ch == '%' || ch == '+' || ch == '=' || ch == ':' || ch == ',' || ch == '.' || ch == '/' || ch == '-';
@@ -67,7 +67,7 @@ public class ShellWords {
 		i64 n = line.length;
 		while (i < n) {
 			u8 ch = line.byteAt(i);
-			if (Ascii.isSpace(ch)) {
+			if (ASCII.isSpace(ch)) {
 				if (inToken) {
 					out.push(cur.toString());
 					cur.clear();

@@ -1,6 +1,6 @@
 //! ExprCompiler: Pratt expression parser and bytecode compiler driven by `TokenTable`.
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.Scripting.Bytecode;
 import Library.Scripting.Error;
 import Library.Scripting.Lexer;
@@ -19,7 +19,7 @@ class ScriptExprCompiler {
 			u64 acc = 0;
 			u64 maxI64 = u64(I64_MAX);
 			for (i64 i = 2; i < text.length; i += 1) {
-				i32 nib = Ascii.hexNibble(text.byteAt(i));
+				i32 nib = ASCII.hexNibble(text.byteAt(i));
 				if (nib < 0) {
 					throw ScriptCompileError(f"invalid hexadecimal literal '{text}'", tok.line, tok.column);
 				}
