@@ -319,5 +319,74 @@ i32 main(Vector<string> args) {{
         self.assertEqual(dict(zip(cases, self.read("JSON", list(cases)), strict=True)), cases)
 
 
+    def test_json_is_read_by_its_keys(self):
+        text = """{"user": {"name": "Ada", "age": 36}, "none": null, "on": true, "big": 9223372036854775808,
+"servers": [{"port": 80}, {"odd key": "yes", "port": 81.5}], "empty": []}"""
+        cases = {
+            'value["user"]["name"].text': "Ada", 'f"{value["user"]["age"].integer}"': "36", 'f"{value["user"]["age"].number}"': "36",
+            'value["servers"].items[1]["odd key"].text': "yes", 'f"{value["on"].boolean} {value["on"].booleanOr(false)}"': "true true",
+            # A missing value is an error only when it is read, and names the first key that isn't there.
+            'value["user"]["mail"].text': "user.mail: this value is missing", 'value["users"]["first"]["mail"].text': "users: this value is missing",
+            'value["users"]["first"]["mail"].textOr("nobody")': "nobody", 'f"{value["none"]["x"].integerOr(7)} {value["none"].integerOr(8)}"': "7 8",
+            'f"{value["none"].exists} {value["none"].isNull} {value["nope"].exists} {value["nope"].isNull}"': "true true false false",
+            # A value of another kind is always an error.
+            'f"{value["user"]["name"].integerOr(1)}"': "user.name: expected a whole number, but it is text",
+            'value["user"]["name"]["x"].textOr("nobody")': "user.name: expected an object, but it is text",
+            'value["servers"].items[1]["port"].text': "servers[1].port: expected text, but it is a number with a fraction or outside i64",
+            'f"{value["big"].integer}"': "big: expected a whole number, but it is a number with a fraction or outside i64",
+            'value["servers"].items[2].path': "servers[2]: expected an item, but there are 2",
+            'f"{value["servers"]["port"].exists}"': "servers: expected an object, but it is an array",
+            'JSON.read("[1]")["a"].text': "expected an object, but it is an array", 'JSON.read("[1, 2]").items[1].path': "[1]",
+            # Loops go forward one value at a time, and an index may also go back.
+            "ports(value)": "servers[0].port=80 servers[1].port=81.5 servers[0].port", "keys(value)": "name:user.name age:user.age ",
+            'JSON.stringify(value["servers"].items[1].value)': '{"odd key": "yes", "port": 81.5}', "JSON.stringify(value.value)": " ".join(
+                text.replace("9223372036854775808", "9.223372036854776e+18").split()),
+        }
+        reads = "\n".join(f"\tlook(() => {code});" for code in cases)
+        self.run_program("JSONRead", f"""
+import Library.Core.Data.{{JSON, JSONNode}};
+
+string ports(JSONNode value) {{
+	JSONItems servers = value["servers"].items;
+	string out = "";
+	for server in servers {{
+		out = out + f"{{server["port"].path}}={{server["port"].number}} ";
+	}}
+	return out + servers[0]["port"].path;
+}}
+
+string keys(JSONNode value) {{
+	string out = "";
+	for field in value["user"].fields {{
+		out = out + f"{{field.key}}:{{field.value.path}} ";
+	}}
+	return out;
+}}
+
+void look(Function<string()> read) {{
+	try {{
+		Console.print(read());
+	}} catch (FormatError error) {{
+		Console.print(error.message());
+	}}
+}}
+
+void all(JSONNode value) {{
+{reads}
+}}
+
+i32 main(Vector<string> args) {{
+	for (i64 at = 1; at < args.length; at += 1) {{
+		all(JSON.read(args[at]));
+		all(JSON.view(JSON.parse(args[at])));
+	}}
+	return 0;
+}}
+""")
+        found = self.run_again([text])
+        self.assertEqual(found[:len(cases)], list(cases.values()))
+        self.assertEqual(found[len(cases):], list(cases.values()))
+
+
 if __name__ == "__main__":
     unittest.main()

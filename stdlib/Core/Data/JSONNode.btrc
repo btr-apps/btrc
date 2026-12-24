@@ -1,0 +1,217 @@
+//! JSONNode: reads a JSON document by its keys, such as `JSON.read(text)["user"]["name"].text`.
+
+import Library.Core.Data.JSON;
+import Library.Core.Data.JSONTape;
+import Library.Core.Data.ParseError;
+import Library.Core.Error;
+import Library.Core.IIterable;
+import Library.Core.String;
+
+/// A value of a JSON document, or the place where a missing one would be.
+///
+/// A step to a missing field is no error, so a whole path can be written at once. Reading a value is an error if it is
+/// missing or of another kind, and the error names its path: `user.name: expected text, but it is null`. `textOr` and the
+/// others give their argument for a value that is missing or null, and are still an error for one of another kind.
+public struct JSONNode {
+	JSONTape tape;
+	/// The value, or the closest one above it that the document has.
+	i64 at;
+	/// The first key on the way that the document doesn't have.
+	string? missing;
+
+	JSONNode(JSONTape tape, i64 at, string? missing = null) {
+		self.tape = tape;
+		self.at = at;
+		self.missing = missing;
+	}
+
+	/// The field `key` of this object, the last one if the object has it twice.
+	public JSONNode operator [](string key) {
+		if (self.missing != null) {
+			return self;
+		}
+		if (self.isNull) {
+			return JSONNode(self.tape, self.at, key);
+		}
+		i64? field = self.tape.findField(self.expect(JSONTapeKind.Object), key);
+		return field == null ? JSONNode(self.tape, self.at, key) : JSONNode(self.tape, field);
+	}
+
+	/// Whether the document has this value. Null is a value.
+	public bool exists { get => self.missing == null; }
+
+	/// Whether the document has this value and it is null.
+	public bool isNull { get => self.missing == null && self.tape.kindAt(self.at) == JSONTapeKind.Null; }
+
+	/// What this value is, or `null` if it is missing.
+	public JSONTapeKind? kind { get => self.missing == null ? self.tape.kindAt(self.at) : null; }
+
+	/// The way to this value from the top of the document, such as `servers[2].port`.
+	public string path { get {
+		string above = self.tape.pathAt(self.at);
+		string? key = self.missing;
+		return key == null ? above : ParseError.join(above, key);
+	} }
+
+	public string text { get => self.tape.textAt(self.expect(JSONTapeKind.Text)); }
+
+	/// A whole number. One that doesn't fit an `i64` is an error, and so is one written with a fraction or an exponent.
+	public i64 integer { get => self.tape.intAt(self.expect(JSONTapeKind.Int)); }
+
+	/// Any number.
+	public f64 number { get {
+		if (self.kind == JSONTapeKind.Int) {
+			return f64(self.integer);
+		}
+		return self.tape.numberAt(self.expect(JSONTapeKind.Number));
+	} }
+
+	public bool boolean { get => self.tape.boolAt(self.expect(JSONTapeKind.Bool)); }
+
+	public string textOr(string other) {
+		return self.isMissingOrNull ? other : self.text;
+	}
+
+	public i64 integerOr(i64 other) {
+		return self.isMissingOrNull ? other : self.integer;
+	}
+
+	public f64 numberOr(f64 other) {
+		return self.isMissingOrNull ? other : self.number;
+	}
+
+	public bool booleanOr(bool other) {
+		return self.isMissingOrNull ? other : self.boolean;
+	}
+
+	/// The items of this array: `for item in node.items` or `node.items[2]`.
+	public JSONItems items { get => JSONItems(self.tape, self.expect(JSONTapeKind.Array)); }
+
+	/// The fields of this object in the order they are written: `for field in node.fields`, with `field.key` and
+	/// `field.value`.
+	public JSONFields fields { get => JSONFields(self.tape, self.expect(JSONTapeKind.Object)); }
+
+	/// This value and everything in it as a `JSONValue`.
+	public JSONValue value { get {
+		self.requirePresent();
+		return self.tape.toValue(self.at);
+	} }
+
+	private bool isMissingOrNull { get => self.missing != null || self.isNull; }
+
+	/// The node of this value, which must be of the kind `wanted`.
+	private i64 expect(JSONTapeKind wanted) {
+		if (self.kind == wanted) {
+			return self.at;
+		}
+		self.requirePresent();
+		string path = self.path;
+		string found = JSONNode.describe(self.tape.kindAt(self.at));
+		throw FormatError(f"{path}{path.isEmpty ? "" : ": "}expected {JSONNode.describe(wanted)}, but it is {found}");
+	}
+
+	private void requirePresent() {
+		if (self.missing != null) {
+			throw FormatError(f"{self.path}: this value is missing");
+		}
+	}
+
+	private static string describe(JSONTapeKind kind) {
+		switch (kind) {
+			case JSONTapeKind.Null:
+				return "null";
+			case JSONTapeKind.Bool:
+				return "true or false";
+			case JSONTapeKind.Int:
+				return "a whole number";
+			case JSONTapeKind.Number:
+				return "a number with a fraction or outside i64";
+			case JSONTapeKind.Text:
+				return "text";
+			case JSONTapeKind.Array:
+				return "an array";
+			case JSONTapeKind.Object:
+				return "an object";
+		}
+	}
+}
+
+/// Goes through the values in an array or object. It remembers where it was, so the next value is one step away.
+class JSONCursor {
+	JSONTape tape;
+	i64 parent;
+	bool hasKeys;
+	i64 index = 0;
+	/// The value at `index`, or the key before it in an object.
+	i64 at;
+
+	JSONCursor(JSONTape tape, i64 parent) {
+		self.tape = tape;
+		self.parent = parent;
+		self.hasKeys = tape.kindAt(parent) == JSONTapeKind.Object;
+		self.at = parent + 1;
+	}
+
+	i64 count { get => self.tape.countAt(self.parent); }
+
+	i64 seek(i64 index) {
+		if (index < 0 || index >= self.count) {
+			throw FormatError(f"{self.tape.pathAt(self.parent)}[{index}]: expected an item, but there are {self.count}");
+		}
+		if (index < self.index) {
+			self.index = 0;
+			self.at = self.parent + 1;
+		}
+		while (self.index < index) {
+			self.at = self.tape.nextSibling(self.hasKeys ? self.at + 1 : self.at);
+			self.index += 1;
+		}
+		return self.at;
+	}
+}
+
+/// The items of a JSON array.
+public class JSONItems implements IIterable<JSONNode> {
+	JSONCursor cursor;
+
+	JSONItems(JSONTape tape, i64 array) {
+		self.cursor = JSONCursor(tape, array);
+	}
+
+	public i64 length { get => self.cursor.count; }
+
+	public JSONNode get(i64 index) {
+		return JSONNode(self.cursor.tape, self.cursor.seek(index));
+	}
+
+	public JSONNode operator [](i64 index) {
+		return self.get(index);
+	}
+}
+
+/// A field of a JSON object.
+public struct JSONField {
+	public string key;
+	public JSONNode value;
+
+	JSONField(string key, JSONNode value) {
+		self.key = key;
+		self.value = value;
+	}
+}
+
+/// The fields of a JSON object.
+public class JSONFields implements IIterable<JSONField> {
+	JSONCursor cursor;
+
+	JSONFields(JSONTape tape, i64 object) {
+		self.cursor = JSONCursor(tape, object);
+	}
+
+	public i64 length { get => self.cursor.count; }
+
+	public JSONField get(i64 index) {
+		i64 key = self.cursor.seek(index);
+		return JSONField(self.cursor.tape.textAt(key), JSONNode(self.cursor.tape, key + 1));
+	}
+}

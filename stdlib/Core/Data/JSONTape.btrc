@@ -6,6 +6,7 @@
 
 import Library.Core.Bytes.Ascii;
 import Library.Core.Data.JSON;
+import Library.Core.Data.JSONNode;
 import Library.Core.Data.ParseError;
 import Library.Core.Error;
 import Library.Core.Map;
@@ -60,6 +61,98 @@ public class JSONTape {
 		}
 		JSONTapeParser p = JSONTapeParser(src, maxDepth);
 		return p.parseRoot();
+	}
+
+	/// Packs `value` into a tape.
+	public static JSONTape pack(JSONValue value) {
+		i64 size = JSONTape.measureBytes(value);
+		MemoryRange<u8> buffer = MemoryRange.allocate<u8>(size + JSON_TAPE_ARENA_PAD);
+		ByteArena arena = ByteArena.fromRange(buffer);
+		JSONTape tape = JSONTape(buffer.slice(0, size), Vector<JSONTapeKind>(), Vector<i64>(), Vector<i64>());
+		tape.packValue(value, arena);
+		return tape;
+	}
+
+	private static i64 measureBytes(JSONValue value) {
+		i64 total = 0;
+		switch (value) {
+			case JSONValue.Text(text):
+				total = text.length;
+			case JSONValue.Array(items):
+				for item in items {
+					total += JSONTape.measureBytes(item);
+				}
+			case JSONValue.Object(fields):
+				for key, field in fields {
+					total += key.length + JSONTape.measureBytes(field);
+				}
+			default:
+				break;
+		}
+		return total;
+	}
+
+	private void packValue(JSONValue value, ByteArena arena) {
+		i64 node = self.kinds.length;
+		switch (value) {
+			case JSONValue.Null:
+				self.pushNode(JSONTapeKind.Null, 0, node + 1);
+			case JSONValue.Bool(flag):
+				self.pushNode(JSONTapeKind.Bool, flag ? 1 : 0, node + 1);
+			case JSONValue.Int(whole):
+				self.pushNode(JSONTapeKind.Int, whole, node + 1);
+			case JSONValue.Number(number):
+				self.pushNode(JSONTapeKind.Number, i64(Math.f64ToBits(number)), node + 1);
+			case JSONValue.Text(text):
+				self.packText(text, arena);
+			case JSONValue.Array(items):
+				self.pushNode(JSONTapeKind.Array, items.length, JSON_TAPE_OPEN);
+				for item in items {
+					self.packValue(item, arena);
+				}
+				self.b[node] = self.kinds.length;
+			case JSONValue.Object(fields):
+				self.pushNode(JSONTapeKind.Object, fields.length, JSON_TAPE_OPEN);
+				for key, field in fields {
+					self.packText(key, arena);
+					self.packValue(field, arena);
+				}
+				self.b[node] = self.kinds.length;
+		}
+	}
+
+	private void packText(string text, ByteArena arena) {
+		self.pushNode(JSONTapeKind.Text, arena.used, text.length);
+		text.copyIntoRange(arena.allocate(text.length, 1), 0);
+	}
+
+	void pushNode(JSONTapeKind kind, i64 first, i64 second) {
+		self.kinds.push(kind);
+		self.a.push(first);
+		self.b.push(second);
+	}
+
+	/// The top of the document, to read it by its keys.
+	public JSONNode root { get => JSONNode(self, 0); }
+
+	/// The way from the top of the document to node `idx`, such as `servers[2].port`.
+	string pathAt(i64 idx) {
+		string path = "";
+		i64 node = 0;
+		while (node < idx) {
+			bool isArray = self.kinds[node] == JSONTapeKind.Array;
+			i64 index = 0;
+			i64 child = node + 1;
+			i64 value = isArray ? child : child + 1;
+			while (self.nextSibling(value) <= idx) {
+				child = self.nextSibling(value);
+				value = isArray ? child : child + 1;
+				index += 1;
+			}
+			path = isArray ? f"{path}[{index}]" : ParseError.join(path, self.textAt(child));
+			node = value;
+		}
+		return path;
 	}
 
 	/// Total number of nodes in the tape.

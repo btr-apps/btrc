@@ -1,6 +1,7 @@
 //! JSON: strict RFC 8259 parser and Python `json.dumps`-compatible serializer.
 
 import Library.Core.Bytes.Hex;
+import Library.Core.Data.JSONNode;
 import Library.Core.Data.JSONTape;
 import Library.Core.Error;
 import Library.Core.Map;
@@ -20,6 +21,16 @@ public class JSON {
 	/// the column and the path of the value for the first mistake. A whole number past `i64` becomes an `f64`.
 	public static JSONValue parse(string text, i64 maxDepth = 128) {
 		return JSONTape.parseRaw(text, maxDepth).toValue();
+	}
+
+	/// Parses `text` as `parse` does, to read it by its keys: `JSON.read(text)["user"]["name"].text`.
+	public static JSONNode read(string text, i64 maxDepth = 128) {
+		return JSONTape.parse(text, maxDepth).root;
+	}
+
+	/// Reads `value` by its keys, as `read` does with a text.
+	public static JSONNode view(JSONValue value) {
+		return JSONTape.pack(value).root;
 	}
 
 	/// Serializes `value` to JSON matching Python `json.dumps(obj, sort_keys=sortKeys, indent=..., ensure_ascii=escapeNonAscii)`.
