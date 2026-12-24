@@ -3,7 +3,6 @@
 import Interop.Windows.WideString;
 import Library.System.Error;
 import Library.System.RawWinMapping;
-import Library.System.WinProcessFormat;
 
 /// Windows memory-mapped read-only file backing (`@closes`), safely handling 0-byte files.
 class WinMappedFile {
@@ -21,9 +20,6 @@ class WinMappedFile {
 	}
 
 	static WinMappedFile openReadOnly(string path) {
-		if (path.isEmpty || stringContainsNul(path)) {
-			throw SystemError(SystemErrorKind.InvalidPath, 0, "MappedFile.openReadOnly", path, "path must be non-empty and must not contain NUL bytes");
-		}
 		MemoryRange<u16> wide = utf8ToWideNullTerminated(path);
 		u32 share = u32(FILE_SHARE_READ() | FILE_SHARE_WRITE() | FILE_SHARE_DELETE());
 		try {

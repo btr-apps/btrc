@@ -7,7 +7,6 @@ import Library.System.FileWindows;
 import Library.System.Path;
 import Library.System.RawWinFind;
 import Library.System.RawWinFs;
-import Library.System.WinProcessFormat;
 
 const i64 WIN_CWD_INITIAL_CAP = 512;
 const i64 WIN_CWD_MAX_CAP = 32768;
@@ -35,8 +34,9 @@ Vector<string> winListDirectory(string path) {
 
 /// Lists what is inside `path` (excluding `.` and `..`) via `FindFirstFileW` / `FindNextFileW` / `FindClose`.
 Vector<WinEntry> winListEntries(string path) {
-	if (path.isEmpty || stringContainsNul(path)) {
-		throw SystemError(SystemErrorKind.InvalidPath, 0, "Directory.list", path, "directory path must be non-empty and must not contain NUL bytes");
+	if (path.isEmpty) {
+		// With the pattern behind it, this would name the root of the drive.
+		throw SystemError.fromWin32("FindFirstFileW", i32(ERROR_PATH_NOT_FOUND()), path);
 	}
 	bool driveRelative = path.length == 2 && path.byteAt(1) == ':';
 	bool hasTrail = path.endsWith("\\") || path.endsWith("/");
@@ -79,9 +79,6 @@ Vector<WinEntry> winListEntries(string path) {
 
 /// Creates a single directory at `path` via `CreateDirectoryW`.
 void winCreateDirectory(string path, u32 mode) {
-	if (path.isEmpty || stringContainsNul(path)) {
-		throw SystemError(SystemErrorKind.InvalidPath, 0, "Directory.create", path, "directory path must be non-empty and must not contain NUL bytes");
-	}
 	try {
 		createDirectory(path);
 	} catch (PlatformError e) {
@@ -91,9 +88,6 @@ void winCreateDirectory(string path, u32 mode) {
 
 /// Removes an empty directory at `path` via `RemoveDirectoryW`.
 void winRemoveDirectory(string path) {
-	if (path.isEmpty || stringContainsNul(path)) {
-		throw SystemError(SystemErrorKind.InvalidPath, 0, "Directory.remove", path, "directory path must be non-empty and must not contain NUL bytes");
-	}
 	try {
 		removeDirectory(path);
 	} catch (PlatformError e) {
@@ -121,9 +115,6 @@ string winCurrentDirectory() {
 
 /// Changes the current working directory via `SetCurrentDirectoryW`.
 void winSetCurrentDirectory(string path) {
-	if (path.isEmpty || stringContainsNul(path)) {
-		throw SystemError(SystemErrorKind.InvalidPath, 0, "Directory.setCurrent", path, "directory path must be non-empty and must not contain NUL bytes");
-	}
 	try {
 		SetCurrentDirectoryW(utf8ToWideNullTerminated(path));
 	} catch (PlatformError e) {

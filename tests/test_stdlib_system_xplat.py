@@ -63,6 +63,9 @@ WIN32_SYSTEM_SDK_HEADERS: dict[str, str] = {
         "#define FILE_DISPOSITION_FLAG_DELETE 1U\n#define FILE_DISPOSITION_FLAG_POSIX_SEMANTICS 2U\n#define FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE 16U\n"
         "BOOL GetFileInformationByHandleEx(HANDLE hFile, FILE_INFO_BY_HANDLE_CLASS FileInformationClass, LPVOID lpFileInformation, DWORD dwBufferSize);\n"
         "BOOL SetFileInformationByHandle(HANDLE hFile, FILE_INFO_BY_HANDLE_CLASS FileInformationClass, LPVOID lpFileInformation, DWORD dwBufferSize);\n"
+        "#define MAXIMUM_REPARSE_DATA_BUFFER_SIZE 16384\n#define ERROR_NOT_A_REPARSE_POINT 4390U\n#define ERROR_PATH_NOT_FOUND 3U\n"
+        "#define IO_REPARSE_TAG_SYMLINK 2684354572U\n#define IO_REPARSE_TAG_MOUNT_POINT 2684354563U\n"
+        "BOOL DeviceIoControl(HANDLE hDevice, DWORD dwIoControlCode, LPVOID lpInBuffer, DWORD nInBufferSize, LPVOID lpOutBuffer, DWORD nOutBufferSize, LPDWORD lpBytesReturned, LPOVERLAPPED lpOverlapped);\n"
         "BOOL ReplaceFileW(LPCWSTR lpReplacedFileName, LPCWSTR lpReplacementFileName, LPCWSTR lpBackupFileName, DWORD dwReplaceFlags, LPVOID lpExclude, LPVOID lpReserved);\n"
         "BOOL GetDiskFreeSpaceExW(LPCWSTR lpDirectoryName, PULARGE_INTEGER lpFreeBytesAvailableToCaller, PULARGE_INTEGER lpTotalNumberOfBytes, PULARGE_INTEGER lpTotalNumberOfFreeBytes);\n"
         "typedef enum _GET_FILEEX_INFO_LEVELS { GetFileExInfoStandard = 0, GetFileExMaxInfoLevel = 1 } GET_FILEEX_INFO_LEVELS;\n"
@@ -217,6 +220,7 @@ WIN32_SYSTEM_SDK_HEADERS: dict[str, str] = {
         "BOOL GetProcessMemoryInfo(HANDLE Process, PPROCESS_MEMORY_COUNTERS ppsmemCounters, DWORD cb);\n"
         "#endif\n"
     ),
+    "usr/include/winioctl.h": "#define FSCTL_GET_REPARSE_POINT 589992U\n",
     "usr/include/bcrypt.h": (
         "#ifndef __BTRC_BCRYPT_H\n#define __BTRC_BCRYPT_H\n"
         "typedef void *BCRYPT_ALG_HANDLE;\n"

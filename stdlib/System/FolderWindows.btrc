@@ -92,7 +92,6 @@ bool winIsMissing(PlatformError e) {
 
 /// Removes the file, link or folder at `path`, and everything in the folder.
 void winRemoveTree(string path) {
-	winRequireValidPath(path, "Directory.removeAll");
 	string root = Path.fileName(path);
 	// Windows drops dots and spaces at the end of a name, so a name of nothing else means the folder it's in.
 	if (Path.isRootOnly(root) || root.replace(".", "").trim().isEmpty) {
@@ -149,9 +148,38 @@ string winFollowLinks(string path) {
 			}
 			throw e;
 		}
-		at = Path.join(Path.parent(at), winFileReadLink(at));
+		at = winResolve(Path.parent(at), winFileReadLink(at));
 	}
 	throw SystemError(SystemErrorKind.InvalidPath, 0, "File.replace", path, "too many links, or a link that leads to itself");
+}
+
+/// The path that `target` in a link in `folder` names. `..` in it counts from the folder that the link is really in.
+string winResolve(string folder, string target) {
+	PathStyle style = PathStyle.Windows;
+	bool onSameDrive = Path.isAbsolute(target) && !Path.hasDrivePrefix(target, style) && !Path.isUnc(target, style);
+	if (Path.isAbsolute(target) && !onSameDrive) {
+		return target;
+	}
+	string real = "";
+	try {
+		WinHandle h = winOpenToAsk(folder, true);
+		try {
+			real = winFinalPath(h, folder);
+		} finally {
+			h.close();
+		}
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, folder);
+	}
+	if (real.startsWith("\\\\?\\UNC\\")) {
+		real = f"\\\\{real.slice(8, real.length)}";
+	}
+	if (onSameDrive) {
+		// `\name` starts at the root the link is on: `\\?\C:` or `\\server\share`.
+		Vector<string> names = Path.split(real);
+		real = f"\\\\{names[0]}\\{names[1]}";
+	}
+	return Path.normalize(f"{real}\\{target}");
 }
 
 WinFileHandle winCreateTempFile(string stem) {
@@ -173,7 +201,6 @@ WinFileHandle winCreateTempFile(string stem) {
 /// A file that is already there keeps its access list, attributes and creation time (`ReplaceFileW`). `mode` or `newMode`
 /// without a right to write makes the new file read-only. A replaced or `durable` file is on the disk before it takes its place.
 void winReplaceFile(string path, u32 newMode, u32? mode, bool durable, Function<MemoryRange<u8>?()> next) {
-	winRequireValidPath(path, "File.replace");
 	string target = winFollowLinks(path);
 	bool isNew = !winFileExists(target);
 	if (Path.hasTrailingSeparator(path) || (!isNew && winFileInfo(target).isDirectory)) {

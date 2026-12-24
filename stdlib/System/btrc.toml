@@ -419,12 +419,14 @@ module = "Library.System.RawWinFs"
 os = ["windows"]
 conventions = "win_fs"
 conventions-file = "win_fs.btrd"
-sdk-header = ["windows.h"]
+sdk-header = ["windows.h", "winioctl.h"]
 symbols = [
 	"CreateFileW", "ReadFile", "WriteFile", "GetFileSizeEx", "SetFilePointerEx", "FlushFileBuffers",
 	"SetEndOfFile", "GetFileInformationByHandle", "MoveFileExW", "SetFileAttributesW",
 	"CreateSymbolicLinkW", "GetFinalPathNameByHandleW", "GetCurrentDirectoryW", "SetCurrentDirectoryW",
 	"GetFileInformationByHandleEx", "FileAttributeTagInfo", "GetDiskFreeSpaceExW", "ReplaceFileW",
+	"DeviceIoControl", "FSCTL_GET_REPARSE_POINT", "MAXIMUM_REPARSE_DATA_BUFFER_SIZE", "ERROR_NOT_A_REPARSE_POINT",
+	"IO_REPARSE_TAG_SYMLINK", "IO_REPARSE_TAG_MOUNT_POINT",
 	"SetFileInformationByHandle", "FileDispositionInfo", "FileDispositionInfoEx", "FILE_DISPOSITION_FLAG_DELETE",
 	"FILE_DISPOSITION_FLAG_POSIX_SEMANTICS", "FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE",
 	"DELETE", "FILE_LIST_DIRECTORY", "FILE_FLAG_OPEN_REPARSE_POINT", "ERROR_ACCESS_DENIED", "ERROR_FILE_EXISTS",
@@ -461,6 +463,11 @@ arg2 = "out"
 [native.bindings.overrides.MoveFileExW.parameters]
 arg0 = "wide_text"
 arg1 = "wide_text"
+[native.bindings.overrides.DeviceIoControl.parameters]
+arg2 = "nullable_raw_buffer"
+arg4 = "buffer:arg5"
+arg6 = "out"
+arg7 = "nullable"
 [native.bindings.overrides.ReplaceFileW.parameters]
 arg0 = "wide_text"
 arg1 = "wide_text"
@@ -789,7 +796,7 @@ os = ["windows"]
 conventions = "win_find"
 conventions-file = "win_find.btrd"
 sdk-header = ["windows.h"]
-symbols = ["FindFirstFileW", "FindNextFileW", "ERROR_NO_MORE_FILES", "ERROR_FILE_NOT_FOUND"]
+symbols = ["FindFirstFileW", "FindNextFileW", "ERROR_NO_MORE_FILES", "ERROR_FILE_NOT_FOUND", "ERROR_PATH_NOT_FOUND"]
 
 [native.bindings.overrides.FindFirstFileW]
 status = "invalidWin"

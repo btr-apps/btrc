@@ -2,12 +2,13 @@
 
 import Interop.Windows.WideString;
 import Interop.Windows.Win32;
+import Library.Core.Bytes.Bytes;
+import Library.Core.Text.UTF8;
 import Library.System.Error;
 import Library.System.File;
 import Library.System.Path;
 import Library.System.RawWinAttr;
 import Library.System.RawWinFs;
-import Library.System.WinProcessFormat;
 
 const u64 WIN_FILE_EPOCH_DIFF_100NS = 116444736000000000;
 const u64 WIN_FILE_100NS_PER_SEC = 10000000;
@@ -19,12 +20,6 @@ const u32 WIN_TAG_NAMES_ANOTHER_FILE = 0x20000000;
 const i32 SEEK_ORIGIN_START = 0;
 const i32 SEEK_ORIGIN_CURRENT = 1;
 const i32 SEEK_ORIGIN_END = 2;
-
-@inline void winRequireValidPath(string path, string op) {
-	if (path.isEmpty || stringContainsNul(path)) {
-		throw SystemError(SystemErrorKind.InvalidPath, 0, op, path, "path must be non-empty and must not contain NUL bytes");
-	}
-}
 
 /// The 100 ns steps from 1970 to a `FILETIME`, or 0 for a time before that.
 @inline u64 winTicksSince1970(u32 low, u32 high) {
@@ -77,7 +72,6 @@ class WinFileHandle {
 	}
 
 	private static WinFileHandle openWin(string path, u32 access, u32 creation) {
-		winRequireValidPath(path, "File.open");
 		try {
 			WinHandle h = CreateFileW(utf8ToWideNullTerminated(path), access, winDefaultShareMode(), null, creation, u32(FILE_ATTRIBUTE_NORMAL()), null);
 			return WinFileHandle(h, path);
@@ -261,9 +255,6 @@ class WinFileHandle {
 
 /// Returns `true` when `path` exists following symlinks (`stat` semantics; returns `false` for dangling symlinks).
 bool winFileExists(string path) {
-	if (path.isEmpty || stringContainsNul(path)) {
-		return false;
-	}
 	try {
 		winFileInfo(path);
 		return true;
@@ -313,7 +304,6 @@ WinByHandleFileInfo winAskFollowing(string path) {
 
 /// Returns file metadata for `path`, following symlinks and junctions (`stat` semantics).
 FileInfo winFileInfo(string path) {
-	winRequireValidPath(path, "File.info");
 	WinFileAttrData attr = WinFileAttrData();
 	try {
 		GetFileAttributesExW(utf8ToWideNullTerminated(path), i32(GetFileExInfoStandard()), attr);
@@ -328,13 +318,11 @@ FileInfo winFileInfo(string path) {
 }
 
 FileId winFileId(string path) {
-	winRequireValidPath(path, "File.id");
 	return winIdByHandle(winAskFollowing(path));
 }
 
 /// Returns metadata for `path` without following a link at its end (`lstat` semantics).
 FileInfo winFileLinkInfo(string path) {
-	winRequireValidPath(path, "File.linkInfo");
 	WinFileAttrData attr = WinFileAttrData();
 	bool isLink = false;
 	try {
@@ -356,7 +344,6 @@ FileInfo winFileLinkInfo(string path) {
 
 /// Deletes the file or link at `path`. A link to a folder counts as a folder here, and removing that leaves what it links to.
 void winFileRemove(string path) {
-	winRequireValidPath(path, "File.remove");
 	try {
 		if (winFileLinkInfo(path).isSymlink && (winAttributes(path) & u32(FILE_ATTRIBUTE_DIRECTORY())) != 0) {
 			removeDirectory(path);
@@ -376,8 +363,6 @@ u32 winAttributes(string path) {
 
 /// Atomically renames or replaces `from` -> `to` via `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`.
 void winFileRename(string from, string to) {
-	winRequireValidPath(from, "File.rename");
-	winRequireValidPath(to, "File.rename");
 	try {
 		MoveFileExW(utf8ToWideNullTerminated(from), utf8ToWideNullTerminated(to), u32(MOVEFILE_REPLACE_EXISTING() | MOVEFILE_WRITE_THROUGH()));
 	} catch (PlatformError e) {
@@ -387,7 +372,6 @@ void winFileRename(string from, string to) {
 
 /// Updates Windows read-only attribute from POSIX-style write bits `(mode & 0o222)`.
 void winFileSetPermissions(string path, u32 mode) {
-	winRequireValidPath(path, "File.setPermissions");
 	MemoryRange<u16> wide = utf8ToWideNullTerminated(path);
 	try {
 		u32 cur = winAttributes(path);
@@ -403,8 +387,6 @@ void winFileSetPermissions(string path, u32 mode) {
 
 /// Creates a symbolic link on Windows via `CreateSymbolicLinkW`, resolving relative targets against `Path.parent(linkPath)`.
 void winFileSymlink(string target, string linkPath) {
-	winRequireValidPath(target, "File.symlink");
-	winRequireValidPath(linkPath, "File.symlink");
 	u32 flags = u32(SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE());
 	string probeTarget = target;
 	if (!Path.isAbsolute(target)) {
@@ -443,24 +425,54 @@ string winFinalPath(WinHandle h, string path) {
 	throw SystemError(SystemErrorKind.InvalidPath, 0, "GetFinalPathNameByHandleW", path, "resolved path exceeds limit");
 }
 
-/// Resolves the final target path of a Windows symlink or junction using `GetFinalPathNameByHandleW`.
+/// Reads where the symbolic link or junction at `path` leads, as it's written in the link. Nothing has to exist there.
 string winFileReadLink(string path) {
-	winRequireValidPath(path, "File.readLink");
-	if (!winFileLinkInfo(path).isSymlink) {
-		throw SystemError(SystemErrorKind.InvalidPath, 0, "File.readLink", path, "path is not a symbolic link");
-	}
+	MemoryRange<u8> data = MemoryRange.allocate<u8>(i64(MAXIMUM_REPARSE_DATA_BUFFER_SIZE()));
+	u32 length = 0;
 	try {
-		WinHandle h = winOpenToAsk(path, true);
+		WinHandle h = winOpenToAsk(path, false);
 		try {
-			string resolved = winFinalPath(h, path);
-			if (resolved.startsWith("\\\\?\\UNC\\")) {
-				return f"\\\\{resolved.slice(8, resolved.length)}";
-			}
-			return resolved.startsWith("\\\\?\\") ? resolved.slice(4, resolved.length) : resolved;
+			length = DeviceIoControl(h, u32(FSCTL_GET_REPARSE_POINT()), null, 0, data, null);
 		} finally {
 			h.close();
 		}
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		if (e.code != i32(ERROR_NOT_A_REPARSE_POINT())) {
+			throw SystemError.fromPlatformError(e, path);
+		}
+	}
+	string? target = winReparseTarget(data.slice(0, i64(length)));
+	if (target == null) {
+		throw SystemError(SystemErrorKind.InvalidPath, 0, "File.readLink", path, "path is not a symbolic link");
+	}
+	return target;
+}
+
+/// The target in the data of a symbolic link or junction, or `null` for any other data. The layout is in [MS-FSCC], sections
+/// 2.1.2.4 and 2.1.2.5: tag, length, then the places of the target and of a name to show, and for a link also its flags.
+string? winReparseTarget(MemoryRange<u8> data) {
+	try {
+		BinaryReader reader = BinaryReader(data);
+		u32 tag = reader.readU32LE();
+		if (tag != u32(IO_REPARSE_TAG_SYMLINK()) && tag != u32(IO_REPARSE_TAG_MOUNT_POINT())) {
+			return null;
+		}
+		reader.skip(4);
+		i64 start = i64(reader.readU16LE());
+		i64 length = i64(reader.readU16LE());
+		reader.skip(tag == u32(IO_REPARSE_TAG_SYMLINK()) ? 8 : 4);
+		reader.skip(start);
+		string target = UTF8.decodeUTF16LE(reader.readBytes(length), true);
+		// `\??\` is how the system itself writes a full path.
+		if (target.startsWith("\\??\\UNC\\")) {
+			return f"\\\\{target.slice(8, target.length)}";
+		}
+		if (target.startsWith("\\??\\")) {
+			string rest = target.slice(4, target.length);
+			return Path.isAbsolute(rest) ? rest : f"\\\\?\\{rest}";
+		}
+		return target;
+	} catch (FormatError ignored) {
+		return null;
 	}
 }
