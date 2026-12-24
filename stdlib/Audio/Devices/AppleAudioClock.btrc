@@ -1,6 +1,7 @@
 //! AppleAudioClock: turns the host times of CoreAudio into times on the system's monotonic clock.
 
-import Library.Audio.Devices.RawAppleClock;
+import Library.Audio.Devices.Apple.RawAppleClock;
+import Library.Audio.Devices.Apple.RawAppleTime;
 import Library.Core.Atomic;
 
 /// Converts host times. It asks the system for the length of a host tick once, when it is made.
@@ -9,10 +10,15 @@ class AppleAudioClock {
 	i64 denominator;
 	/// Nanoseconds that the machine has slept, during which host time stands still and the monotonic clock goes on.
 	Atomic<i64> asleep = Atomic<i64>(0);
+	AppleTimespec reading;
+	AppleTimespecView now;
 
 	public AppleAudioClock() {
 		MachTimebase timebase = MachTimebase();
 		mach_timebase_info(timebase);
+		AppleTimespec record = AppleTimespec();
+		self.reading = record;
+		self.now = record.asView();
 		self.numerator = i64(timebase.numerator());
 		self.denominator = Math.max(i64(timebase.denominator()), 1);
 	}
@@ -21,6 +27,14 @@ class AppleAudioClock {
 	@dsp public i64 nanoseconds(u64 hostTime) {
 		i64 divisor = self.denominator;
 		return divisor < 1 ? 0 : i64(hostTime) * self.numerator / divisor + self.asleep.get(MemoryOrder.Relaxed);
+	}
+
+	/// The monotonic time now, for the audio thread.
+	@dsp public i64 current() {
+		AppleTimespecView read = self.now;
+		// It's the clock of host time, in nanoseconds.
+		clock_gettime(i32(CLOCK_UPTIME_RAW()), read);
+		return read.seconds() * 1000000000 + read.nanoseconds() + self.asleep.get(MemoryOrder.Relaxed);
 	}
 
 	/// Asks again how long the machine has slept. For a control thread.

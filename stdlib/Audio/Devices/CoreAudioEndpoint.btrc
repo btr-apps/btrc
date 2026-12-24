@@ -2,6 +2,14 @@
 
 import Library.Audio.Devices.DeviceBackend;
 
+/// What one stream changed about its device or about the system.
+class CoreAudioHold {
+	CoreAudioHold() {}
+
+	/// Sets it back, as far as no other stream needs it so.
+	@noThrow void release() {}
+}
+
 /// What `CoreAudioPlatform` finds out for a request.
 class CoreAudioEndpoint {
 	public u32 unitSubType;
@@ -12,10 +20,10 @@ class CoreAudioEndpoint {
 	/// when its output passes the speaker.
 	public i64 inputNanoseconds;
 	public i64 outputNanoseconds;
-	/// The rate to set again when the stream closes, or zero.
-	public f64 restoredRate = 0.0;
-	/// Whether this stream keeps other programs off the device.
-	public bool isExclusive = false;
+	/// What the end of the stream sets back.
+	public CoreAudioHold hold = CoreAudioHold();
+	/// Whether the user was still to be asked if this program may record.
+	public bool mayBeRefused = false;
 
 	public CoreAudioEndpoint(u32 unitSubType, u32 deviceId, DeviceFormat format, i64 inputNanoseconds, i64 outputNanoseconds) {
 		self.unitSubType = unitSubType;
@@ -26,8 +34,8 @@ class CoreAudioEndpoint {
 	}
 }
 
-/// The most frames that a slice may have when the device asks for `bufferFrames`. The system asks for more at once when
-/// another program makes the device's buffer larger, or when the screen of a phone is locked.
+/// The most frames that a slice may have when the device's buffer has at most `bufferFrames`. A converter asks for a few
+/// more, and the system for 4096 at once when the screen of a phone is locked.
 i64 largestSlice(i64 bufferFrames) {
-	return Math.max(bufferFrames * 4, 4096);
+	return Math.max(bufferFrames * 2, 4096);
 }

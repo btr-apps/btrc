@@ -1,6 +1,6 @@
 //! CoreAudioText: the names and ids of CoreAudio's objects, which are CFStrings.
 
-import Library.Audio.Devices.RawCoreAudioText;
+import Library.Audio.Devices.Apple.RawCoreAudioText;
 
 /// Bytes of the pointer that such a property is.
 const u32 POINTER_BYTES = 8;

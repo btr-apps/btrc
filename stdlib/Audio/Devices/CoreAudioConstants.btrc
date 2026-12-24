@@ -173,3 +173,64 @@
 @inline @realtime u32 kAudioDeviceProcessorOverload() {
 	return 0x6F766572; // 'over'
 }
+
+@inline @realtime u32 kAudioDevicePropertyPreferredChannelsForStereo() {
+	return 0x64636832; // 'dch2'
+}
+
+@inline @realtime u32 kAudioDevicePropertyPreferredChannelLayout() {
+	return 0x73726E64; // 'srnd'
+}
+
+// Where the channels of a layout play.
+@inline @realtime u32 kAudioChannelLayoutTag_UseChannelDescriptions() {
+	return 0;
+}
+
+@inline @realtime u32 kAudioChannelLayoutTag_UseChannelBitmap() {
+	return 65536;
+}
+
+@inline @realtime u32 kAudioChannelLabel_LeftSurround() {
+	return 5;
+}
+
+@inline @realtime u32 kAudioChannelLabel_RightSurround() {
+	return 6;
+}
+
+@inline @realtime u32 kAudioChannelLabel_TopBackRight() {
+	return 18;
+}
+
+@inline @realtime u32 kAudioChannelLabel_RearSurroundLeft() {
+	return 33;
+}
+
+@inline @realtime u32 kAudioChannelLabel_RearSurroundRight() {
+	return 34;
+}
+
+@inline @realtime u32 kAudioChannelLabel_LeftWide() {
+	return 35;
+}
+
+@inline @realtime u32 kAudioChannelLabel_RightWide() {
+	return 36;
+}
+
+@inline @realtime u32 kAudioChannelLabel_LFE2() {
+	return 37;
+}
+
+@inline @realtime u32 kAudioChannelLabel_Mono() {
+	return 42;
+}
+
+@inline @realtime u32 kAudioChannelLabel_LeftTopMiddle() {
+	return 49;
+}
+
+@inline @realtime u32 kAudioChannelLabel_RightTopMiddle() {
+	return 51;
+}
