@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
@@ -163,6 +164,32 @@ def cross_target_sdkroot(target: str, tmp_dir: Path):
             os.environ["SDKROOT"] = old_sdk
 
 
+def find_vulkan_loader() -> Path | None:
+    """The folder of a 64-bit glibc Vulkan loader that programs on this computer can link."""
+    for hit in ["/usr/lib/libvulkan.so", "/usr/lib/x86_64-linux-gnu/libvulkan.so", *sorted(glob.glob("/nix/store/*-vulkan-loader-*/lib/libvulkan.so"), reverse=True)]:
+        lib = Path(hit)
+        if lib.is_file():
+            data = lib.read_bytes()
+            if data[:5] == b"\x7fELF\x02" and b"libc.so.6\0" in data:
+                return lib.parent
+    return None
+
+
+@contextlib.contextmanager
+def host_gpu_sdk():
+    """Vulkan's headers and loader for a program that runs here, on a Linux whose shell doesn't have them."""
+    sdk = Path(os.environ.get("SDKROOT") or "/")
+    if not sys.platform.startswith("linux") or any((d / "vulkan" / "vulkan_core.h").is_file() for d in (sdk / "usr/include", sdk / "include", Path("/usr/include"))):
+        yield
+        return
+    loader = find_vulkan_loader()
+    if loader is None:
+        raise unittest.SkipTest("found no Vulkan loader, which every program for Linux that uses Library.GPU links")
+    with tempfile.TemporaryDirectory() as td, cross_target_sdkroot("linux", Path(td)) as inc:
+        with mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(loader), "LD_LIBRARY_PATH": str(loader)}):
+            yield
+
+
 def make_gpu_app(tmp: Path, name: str, main_src: str) -> Path:
     pkg = (tmp / name).resolve()
     pkg.mkdir(parents=True, exist_ok=True)
@@ -179,6 +206,7 @@ def make_gpu_app(tmp: Path, name: str, main_src: str) -> Path:
     return pkg
 
 
+@host_gpu_sdk()
 def run_gpu_app(name: str, main_src: str, target: str | None = None) -> list[str]:
     """Builds a program, runs it here, and returns the lines it prints. The C of a `web` program runs here too."""
     with tempfile.TemporaryDirectory() as td:

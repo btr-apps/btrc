@@ -17,6 +17,7 @@ from test_stdlib_gpu_xplat import (
     build,
     cross_target_sdkroot,
     find_ndk_sysroot,
+    find_vulkan_loader,
     find_zig_bin,
     make_gpu_app,
 )
@@ -725,17 +726,6 @@ LIVE_RESULT = [
 ]
 
 
-def find_vulkan_loader() -> Path | None:
-    """The folder of a 64-bit glibc Vulkan loader that programs on this computer can link."""
-    for hit in ["/usr/lib/libvulkan.so", "/usr/lib/x86_64-linux-gnu/libvulkan.so", *sorted(glob.glob("/nix/store/*-vulkan-loader-*/lib/libvulkan.so"), reverse=True)]:
-        lib = Path(hit)
-        if lib.is_file():
-            data = lib.read_bytes()
-            if data[:5] == b"\x7fELF\x02" and b"libc.so.6\0" in data:
-                return lib.parent
-    return None
-
-
 @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a GPU")
 class GpuLinuxLiveTests(unittest.TestCase):
     def test_cuda_gpu_agrees_with_the_software_device(self):
@@ -838,7 +828,7 @@ class GpuD3d12LiveTests(unittest.TestCase):
                 if res.diagnostics:
                     raise RuntimeError("\n".join(map(str, res.diagnostics)))
                 libraries = ["d3d12", "dxgi", "dxguid", "d3dcompiler_47", "dwmapi", "user32", "ole32", "ws2_32", "bcrypt"]
-                link = [str(zig), "cc", "-target", "x86_64-windows-gnu", "-std=c11", "-w", "-isystem", str(inc), *(p for p in res.outputs if p.endswith(".c")), *(f"-l{n}" for n in libraries), "-o", str(exe)]
+                link = [str(zig), "cc", "-target", "x86_64-windows-gnu", "-municode", "-std=c11", "-w", "-isystem", str(inc), *(p for p in res.outputs if p.endswith(".c")), *(f"-l{n}" for n in libraries), "-o", str(exe)]
                 made = subprocess.run(link, capture_output=True, text=True, timeout=300, env={**os.environ, "ZIG_GLOBAL_CACHE_DIR": str(tmp / "zig")})
                 if made.returncode:
                     raise RuntimeError(made.stderr)
