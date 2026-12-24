@@ -638,6 +638,11 @@ annotation trace;
 @on(feature)
 annotation closes;
 
+/// Marks a feature around a parameter whose argument is code that runs later: where a call gives an expression that
+/// the parameter's type doesn't take, the @callable(expression) feature makes a closure of it.
+@on(feature)
+annotation lazy;
+
 /// Marks a member wrapper that constrains an enclosing generic type's type parameter to a
 /// category for that member (such as `@when(T : integer) member`).
 @on(feature)
