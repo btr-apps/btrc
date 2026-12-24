@@ -276,6 +276,68 @@ class CallsWithCallbacks(Interop):
             "static inline void say(seen_fn seen, const char *name) { seen(NULL, puts(name)); }\n")
 
 
+LISTENED = (
+    "#include <stddef.h>\n#include <stdint.h>\n#define OBJECT_VERSION 3\nstruct names { const char *first; };\n"
+    "struct object_events {\n    uint32_t version;\n    void (*added)(void *data, uint32_t id, const struct names *names);\n"
+    "    void (*removed)(void *data, uint32_t id);\n    int32_t (*count)(void *data), size;\n};\n"
+    "typedef struct { const struct object_events *events; void *data; } hook;\nstatic hook hooks[2];\n"
+    "static inline int32_t object_listen(int32_t at, const void *events, void *data) {\n"
+    "    hooks[at] = (hook){ events, data };\n    return (int32_t)hooks[at].events->version;\n}\n"
+    "static inline void object_watch(int32_t at, const struct object_events *events, void *data) {\n"
+    "    object_listen(at, events, data);\n}\n"
+    "static inline void object_change(struct object_events *events, void *data) { (void)events; (void)data; }\n"
+    "static inline void object_send(uint32_t id) {\n    static const struct names names = { \"first\" };\n"
+    "    for (int i = 0; i < 2; i++) {\n        const struct object_events *each = hooks[i].events;\n"
+    "        if (each && each->added) each->added(hooks[i].data, id, &names);\n"
+    "        if (each && each->removed) each->removed(hooks[i].data, id + 1);\n    }\n}\n")
+
+
+class CallbacksInRecords(Interop):
+    """A C function that takes a record of functions, and one context for them."""
+
+    BOTH = (
+        'symbols = ["object_send"]\n[[native.bindings.records]]\nname = "Names"\nc-type = "struct names"\n'
+        "view = true\nalloc = false\n"
+        '[[native.bindings.callbacks]]\nname = "Added"\nc-result = "void"\nparams = [\n'
+        '    { name = "data", c-type = "void *", role = "context" }, { name = "id", c-type = "unsigned int" },\n'
+        '    { name = "names", c-type = "const struct names *", role = "view", view = "NamesView" }]\n'
+        'calls = [{ name = "listenForAdded", symbol = "object_listen", ctx = "data", fn = "events.added",\n'
+        '    fn-c-type = "struct object_events", values = { version = "OBJECT_VERSION", size = 8 } }]\n'
+        '[[native.bindings.callbacks]]\nname = "Removed"\nc-result = "void"\nparams = [\n'
+        '    { name = "data", c-type = "void *", role = "context" }, { name = "id", c-type = "uint32_t" }]\n'
+        'calls = [{ symbol = "object_watch", ctx = "data", fn = "events.removed" }]\n')
+
+    @unittest.expectedFailure  # `fn` has to name a parameter that takes the function itself
+    def test_each_listener_gets_its_own_callback(self):
+        program = (
+            "void listenOnce(Vector<i64> seen) {\n\tAdded added = Added((u32 id, NamesView names) => {\n"
+            "\t\tseen.append(names.isNull() ? -1 : i64(id));\n\t});\n"
+            "\tRemoved removed = Removed((u32 id) => {\n\t\tseen.append(i64(id) * 10);\n\t});\n"
+            "\ttry {\n\t\tConsole.print(listenForAdded(added, 0));\n\t\tobject_watch(removed, 1);\n"
+            "\t\tobject_send(1);\n\t} finally {\n\t\tadded.close();\n\t\tremoved.close();\n\t}\n}\n\n"
+            "void main() {\n\tVector<i64> seen = [];\n\tlistenOnce(seen);\n\tobject_send(5);\n"
+            '\tConsole.print(f"{seen.length} {seen[0]} {seen[1]}");\n}\n')
+        self.prints(["3", "2 1 20"], self.BOTH, LISTENED, program)
+
+    @unittest.expectedFailure  # the error is always that there's no such parameter
+    def test_a_field_that_does_not_fit_is_refused(self):
+        for old, new, message in (
+                ("events.added", "events.moved", "'struct object_events' has no field 'moved'"),
+                ("events.added", "events.version", "'version' of 'struct object_events' is no function"),
+                ("events.added", "events.removed", "'removed' of 'struct object_events' takes (void *, u32), not "
+                                                   "(void *, u32, const struct names *)"),
+                ("events.removed", "events.count", "'count' of 'struct object_events' gives i32, not void"),
+                ("size = 8", "length = 8", "'struct object_events' has no field 'length'"),
+                ("size = 8", 'size = "OBJECT_SIZE"', "'OBJECT_SIZE' is no constant"),
+                ("size = 8", "removed = 8", "'removed' of 'struct object_events' is no number"),
+                ('"struct object_events"', '"struct object_event"', "no record 'struct object_event'"),
+                ("object_watch", "object_change", "C can write to 'events' of 'object_change'"),
+                ('ctx = "data", fn = "events.removed"', 'fn = "events.removed"', "names no 'fn' or 'ctx'")):
+            with self.subTest(new=new):
+                self.assertIn(old, self.BOTH)
+                self.refuses(message, self.BOTH.replace(old, new), LISTENED)
+
+
 SAMPLES = (
     "#include <stddef.h>\n#include <stdint.h>\n#include <string.h>\n"
     "typedef struct Pool Pool;\nstruct Pool { uint8_t bytes[8]; int64_t length; };\n"
