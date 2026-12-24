@@ -1,7 +1,0 @@
-//! Thin POSIX `TerminalBackend` dispatch shim (`TerminalPosix`).
-
-@render("file", body = "//! Generated POSIX TerminalBackend dispatch shim. Do not edit.\n\nimport Library.System.TerminalPosix;\n\n{@fns}\n")
-render file;
-
-@render("fns", body = "bool platformTerminalIsTty(i32 fd) {{ return terminalIsTty(fd); }}\nvoid platformStdioWriteStdout(string text) {{ stdioWriteStdout(text); }}\nvoid platformStdioWriteStderr(string text) {{ stdioWriteStderr(text); }}\nstring platformStdioReadStdin(i64 maxBytes) {{ return stdioReadStdin(maxBytes); }}")
-render fns;

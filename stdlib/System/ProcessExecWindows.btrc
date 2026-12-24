@@ -8,7 +8,7 @@ const i64 WIN_EXEC_PATH_INITIAL_CAP = 512;
 const i64 WIN_EXEC_PATH_MAX_CAP = 32768;
 
 /// Returns the current executable path on Windows via `GetModuleFileNameW`.
-string winExecutablePath() {
+string currentExecutablePath() {
 	i64 cap = WIN_EXEC_PATH_INITIAL_CAP;
 	while (cap <= WIN_EXEC_PATH_MAX_CAP) {
 		MemoryRange<u16> buf = MemoryRange.allocate<u16>(cap);

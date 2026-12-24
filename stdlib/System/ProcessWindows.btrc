@@ -98,18 +98,18 @@ class WinOwnedHandle {
 }
 
 /// Owned Windows child process handle (`@closes`) wrapping `PROCESS_INFORMATION.hProcess` directly (zero `OpenProcess` PID race).
-class WinChildProcess {
+class PlatformChildProcess {
 	private WinOwnedHandle? procHandle;
 	private i32 childPid;
 	private bool waited = false;
 	private i32 cachedExit = 0;
 
-	WinChildProcess(@closes WinOwnedHandle procHandle, i32 pid) {
+	PlatformChildProcess(@closes WinOwnedHandle procHandle, i32 pid) {
 		self.procHandle = procHandle;
 		self.childPid = pid;
 	}
 
-	~WinChildProcess() {
+	~PlatformChildProcess() {
 		self.closeInternal();
 	}
 
@@ -236,12 +236,12 @@ class WinChildProcess {
 }
 
 /// Returns the current Win32 process ID.
-i32 winProcessPid() {
+i32 platformProcessPid() {
 	return i32(processId());
 }
 
 /// Returns the ID of the process that started this one, read from a snapshot of the process list. That process may have ended since.
-i32 winProcessParentPid() {
+i32 platformProcessParentPid() {
 	u32 ownId = processId();
 	try {
 		WinOwnedHandle snapshot = WinOwnedHandle(CreateToolhelp32Snapshot(u32(TH32CS_SNAPPROCESS()), 0));
@@ -268,16 +268,16 @@ SystemError winNoNumericUserId(string op) {
 	return SystemError(SystemErrorKind.Unsupported, 0, op, "", "Windows identifies users by SID, not by number");
 }
 
-u32 winProcessUid() {
+u32 platformProcessUid() {
 	throw winNoNumericUserId("Process.uid");
 }
 
-u32 winProcessEffectiveUid() {
+u32 platformProcessEffectiveUid() {
 	throw winNoNumericUserId("Process.effectiveUid");
 }
 
 /// Checks whether `candidate` is an existing regular file on Windows.
-bool winIsExecutableFile(string candidate) {
+bool platformIsExecutableFile(string candidate) {
 	if (candidate.isEmpty || stringContainsNul(candidate)) {
 		return false;
 	}
@@ -341,7 +341,7 @@ class WinInheritedHandles {
 }
 
 /// Spawns a child process via `CreateProcessW`, taking `PROCESS_INFORMATION.hProcess` and closing `hThread`.
-WinChildProcess winSpawnProcess(string program, Vector<string> args, Vector<string>? env) {
+PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, Vector<string>? env) {
 	string cmdLine = buildWinCommandLine(program, args);
 	MemoryRange<u16> cmdWide = utf8ToWideNullTerminated(cmdLine);
 	WinStartupInfo si = WinStartupInfo();
@@ -356,7 +356,7 @@ WinChildProcess winSpawnProcess(string program, Vector<string> args, Vector<stri
 		if (hProc == null) {
 			throw SystemError(SystemErrorKind.Other, 0, "CreateProcessW", program, "process handle was null");
 		}
-		return WinChildProcess(WinOwnedHandle(hProc), i32(pi.processId()));
+		return PlatformChildProcess(WinOwnedHandle(hProc), i32(pi.processId()));
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, program);
 	}
@@ -511,7 +511,7 @@ SystemError winRunTimedOut(string program, i32? timeoutMs) {
 }
 
 /// Runs `program` to its end, feeding `stdinData` and capturing stdout and stderr. At `timeoutMs` it ends the child and everything in its job.
-(i32, i32, string, string) winRunProcess(string program, Vector<string>? args, Map<string, string>? env, string? cwd, MemoryRange<u8>? stdinData, i32? timeoutMs) {
+(i32, i32, string, string) platformRunProcess(string program, Vector<string>? args, Map<string, string>? env, string? cwd, MemoryRange<u8>? stdinData, i32? timeoutMs) {
 	if (timeoutMs != null && timeoutMs < 0) {
 		throw InvalidArgumentError("Process.run timeoutMs must be non-negative");
 	}

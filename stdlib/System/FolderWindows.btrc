@@ -6,8 +6,8 @@ import Library.System.Clock;
 import Library.System.Error;
 import Library.System.ErrorTable;
 import Library.System.File;
-import Library.System.FileWindows;
-import Library.System.DirectoryWindows;
+import Library.System.FileBackend;
+import Library.System.DirectoryBackend;
 import Library.System.Path;
 import Library.System.RawWinFs;
 
@@ -91,7 +91,7 @@ bool winIsMissing(PlatformError e) {
 }
 
 /// Removes the file, link or folder at `path`, and everything in the folder.
-void winRemoveTree(string path) {
+void platformRemoveTree(string path) {
 	string root = Path.fileName(path);
 	// Windows drops dots and spaces at the end of a name, so a name of nothing else means the folder it's in.
 	if (Path.isRootOnly(root) || root.replace(".", "").trim().isEmpty) {
@@ -139,7 +139,7 @@ string winFollowLinks(string path) {
 	string at = path;
 	for (i32 links = 0; links < WIN_MAX_LINKS; links += 1) {
 		try {
-			if (!winFileLinkInfo(at).isSymlink) {
+			if (!platformFileLinkInfo(at).isSymlink) {
 				return at;
 			}
 		} catch (SystemError e) {
@@ -148,7 +148,7 @@ string winFollowLinks(string path) {
 			}
 			throw e;
 		}
-		at = winResolve(Path.parent(at), winFileReadLink(at));
+		at = winResolve(Path.parent(at), platformFileReadLink(at));
 	}
 	throw SystemError(SystemErrorKind.InvalidPath, 0, "File.replace", path, "too many links, or a link that leads to itself");
 }
@@ -182,10 +182,10 @@ string winResolve(string folder, string target) {
 	return Path.normalize(f"{real}\\{target}");
 }
 
-WinFileHandle winCreateTempFile(string stem) {
+PlatformFileHandle winCreateTempFile(string stem) {
 	for (i64 attempt = 0; attempt < WIN_MAX_TEMP_NAMES; attempt += 1) {
 		try {
-			return WinFileHandle.createNew(f"{stem}-{attempt}.tmp");
+			return PlatformFileHandle.createNew(f"{stem}-{attempt}.tmp");
 		} catch (PlatformError e) {
 			if (e.code != i32(ERROR_FILE_EXISTS())) {
 				throw e;
@@ -200,15 +200,15 @@ WinFileHandle winCreateTempFile(string stem) {
 ///
 /// A file that is already there keeps its access list, attributes and creation time (`ReplaceFileW`). `mode` or `newMode`
 /// without a right to write makes the new file read-only. A replaced or `durable` file is on the disk before it takes its place.
-void winReplaceFile(string path, u32 newMode, u32? mode, bool durable, Function<MemoryRange<u8>?()> next) {
+void platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Function<MemoryRange<u8>?()> next) {
 	string target = winFollowLinks(path);
-	bool isNew = !winFileExists(target);
-	if (Path.hasTrailingSeparator(path) || (!isNew && winFileInfo(target).isDirectory)) {
+	bool isNew = !platformFileExists(target);
+	if (Path.hasTrailingSeparator(path) || (!isNew && platformFileInfo(target).isDirectory)) {
 		throw SystemError(SystemErrorKind.IsDirectory, 0, "File.replace", path);
 	}
 	string temp = "";
 	try {
-		WinFileHandle file = winCreateTempFile(Path.join(Path.parent(target), f".btrc-{processId()}-{Clock.monotonicNanos()}"));
+		PlatformFileHandle file = winCreateTempFile(Path.join(Path.parent(target), f".btrc-{processId()}-{Clock.monotonicNanos()}"));
 		temp = file.filePath;
 		try {
 			MemoryRange<u8>? chunk = next();
@@ -230,19 +230,19 @@ void winReplaceFile(string path, u32 newMode, u32? mode, bool durable, Function<
 		}
 		u32? bits = isNew && mode == null ? newMode : mode;
 		if (bits != null) {
-			winFileSetPermissions(isNew ? temp : target, bits);
+			platformFileSetPermissions(isNew ? temp : target, bits);
 		}
 		if (isNew) {
-			winFileRename(temp, target);
+			platformFileRename(temp, target);
 		}
 		temp = "";
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, path);
 	} finally {
 		// Without the old file, the new one is all there is.
-		if (!temp.isEmpty && (isNew || winFileExists(target))) {
+		if (!temp.isEmpty && (isNew || platformFileExists(target))) {
 			try {
-				winFileRemove(temp);
+				platformFileRemove(temp);
 			} catch (IError ignored) {}
 		}
 	}
@@ -254,11 +254,11 @@ void winReplaceExisting(string target, string temp) {
 	try {
 		ReplaceFileW(utf8ToWideNullTerminated(target), utf8ToWideNullTerminated(temp), null, 0, null, null);
 	} catch (PlatformError e) {
-		if (winFileExists(target)) {
+		if (platformFileExists(target)) {
 			throw e;
 		}
 		try {
-			winFileRename(temp, target);
+			platformFileRename(temp, target);
 		} catch (SystemError failed) {
 			throw SystemError(failed.kind, failed.osCode, "File.replace", target, f"the old file is gone, and the new content is in '{temp}'");
 		}

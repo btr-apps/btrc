@@ -769,7 +769,7 @@ void main() {
             ):
                 self.assertIn(marker, joined_c, f"Expected W3C WebIDL WASM import `{marker}` in emitted C")
             # What a page keeps in localStorage is not an environment variable.
-            env_c = next(Path(p).read_text() for p in r_app.outputs if p.endswith("Library.System.HostEnvWeb.c"))
+            env_c = next(Path(p).read_text() for p in r_app.outputs if p.endswith("Library.System.HostEnvBackend.c"))
             self.assertNotIn("Interop__Web", env_c)
 
             if unw:

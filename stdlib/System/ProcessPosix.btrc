@@ -12,7 +12,8 @@ import Library.System.ErrorTable;
 import Library.System.File;
 import Library.System.HostEnvBackend;
 import Library.System.PosixHostTables;
-import Library.System.ProcessOsHooks;
+import Library.System.ProcessMux;
+import Library.System.ProcessSpawn;
 import Library.System.RawPosix;
 import Library.System.SignalTable;
 
@@ -37,13 +38,13 @@ const i32 MIN_SAFE_PIPE_FD = 3;
 }
 
 /// Owned POSIX child process handle (`@closes`) supporting `wait`, `tryWait`, and typed `kill(Signal)`.
-class PosixChildProcess {
+class PlatformChildProcess {
 	private i32 childPid;
 	private bool waited = false;
 	private i32 cachedExit = 0;
 	private i32 cachedSignal = 0;
 
-	PosixChildProcess(i32 pid) {
+	PlatformChildProcess(i32 pid) {
 		self.childPid = pid;
 	}
 
@@ -57,7 +58,7 @@ class PosixChildProcess {
 		}
 	}
 
-	~PosixChildProcess() {
+	~PlatformChildProcess() {
 		self.reapInternal();
 	}
 
@@ -83,7 +84,7 @@ class PosixChildProcess {
 			try {
 				var (wpid, rawStatus) = waitProcess(self.childPid, 0);
 				if (wpid == self.childPid) {
-					var (code, sig) = PosixChildProcess.decodeWaitStatus(rawStatus);
+					var (code, sig) = PlatformChildProcess.decodeWaitStatus(rawStatus);
 					self.cachedExit = code;
 					self.cachedSignal = sig;
 					self.waited = true;
@@ -108,7 +109,7 @@ class PosixChildProcess {
 			if (wpid == 0) {
 				return null;
 			}
-			var (code, sig) = PosixChildProcess.decodeWaitStatus(rawStatus);
+			var (code, sig) = PlatformChildProcess.decodeWaitStatus(rawStatus);
 			self.cachedExit = code;
 			self.cachedSignal = sig;
 			self.waited = true;
@@ -134,23 +135,23 @@ class PosixChildProcess {
 	}
 }
 
-i32 posixProcessPid() {
+i32 platformProcessPid() {
 	return processId();
 }
 
-i32 posixProcessParentPid() {
+i32 platformProcessParentPid() {
 	return parentProcessId();
 }
 
-u32 posixProcessUid() {
+u32 platformProcessUid() {
 	return uid();
 }
 
-u32 posixProcessEffectiveUid() {
+u32 platformProcessEffectiveUid() {
 	return effectiveUid();
 }
 
-bool posixIsExecutableFile(string candidate) {
+bool platformIsExecutableFile(string candidate) {
 	if (candidate.isEmpty) {
 		return false;
 	}
@@ -529,18 +530,18 @@ bool drainPosixPipeNonBlocking(FileDescriptor reader, ByteBuffer acc, MemoryRang
 	}
 }
 
-PosixChildProcess posixSpawnProcess(string program, Vector<string> args, Vector<string>? env) {
+PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, Vector<string>? env) {
 	Vector<string> argv = posixBuildArgv(program, args);
 	Vector<string> envp = env || posixDefaultEnv();
 	try {
 		i32 childPid = spawnProcessPath(program, argv, envp);
-		return PosixChildProcess(childPid);
+		return PlatformChildProcess(childPid);
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, program);
 	}
 }
 
-(i32, i32, string, string) posixRunProcess(string program, Vector<string>? args, Map<string, string>? env, string? cwd, MemoryRange<u8>? stdinData, i32? timeoutMs) {
+(i32, i32, string, string) platformRunProcess(string program, Vector<string>? args, Map<string, string>? env, string? cwd, MemoryRange<u8>? stdinData, i32? timeoutMs) {
 	if (timeoutMs != null && timeoutMs < 0) {
 		throw InvalidArgumentError("Process.run timeoutMs must be non-negative");
 	}

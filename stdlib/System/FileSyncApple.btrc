@@ -1,0 +1,17 @@
+//! Writing an open file or folder through to the disk on Apple systems.
+
+import Interop.Posix.Raw;
+import Library.System.RawAppleFcntl;
+import Library.System.RawPosix;
+
+/// Writes a file or folder through to the disk. `fsync` alone stops at the drive's own memory here, and some volumes know only that. An error of the disk stays an error.
+void syncDescriptor(i32 fd) {
+	try {
+		fcntl(fd, i32(F_FULLFSYNC()), 0);
+	} catch (PlatformError e) {
+		if (e.code == i32(EIO())) {
+			throw e;
+		}
+		fsync(fd);
+	}
+}

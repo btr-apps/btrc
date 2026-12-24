@@ -57,52 +57,52 @@ FileInfo winInfoFromAttrs(u32 attrs, bool isLink, u32 sizeLow, u32 sizeHigh, u32
 }
 
 /// Owned, deterministically closed Win32 file handle (`@closes`).
-class WinFileHandle {
+class PlatformFileHandle {
 	private WinHandle? inner;
 	string filePath;
 	private bool closedFlag = false;
 
-	WinFileHandle(@closes WinHandle handle, string path) {
+	PlatformFileHandle(@closes WinHandle handle, string path) {
 		self.inner = handle;
 		self.filePath = path;
 	}
 
-	~WinFileHandle() {
+	~PlatformFileHandle() {
 		self.closeInternal();
 	}
 
-	private static WinFileHandle openWin(string path, u32 access, u32 creation) {
+	private static PlatformFileHandle openWin(string path, u32 access, u32 creation) {
 		try {
 			WinHandle h = CreateFileW(utf8ToWideNullTerminated(path), access, winDefaultShareMode(), null, creation, u32(FILE_ATTRIBUTE_NORMAL()), null);
-			return WinFileHandle(h, path);
+			return PlatformFileHandle(h, path);
 		} catch (PlatformError e) {
 			throw SystemError.fromPlatformError(e, path);
 		}
 	}
 
-	static WinFileHandle openRead(string path) {
-		return WinFileHandle.openWin(path, u32(GENERIC_READ()), u32(OPEN_EXISTING()));
+	static PlatformFileHandle openRead(string path) {
+		return PlatformFileHandle.openWin(path, u32(GENERIC_READ()), u32(OPEN_EXISTING()));
 	}
 
-	static WinFileHandle openReadWrite(string path) {
-		return WinFileHandle.openWin(path, u32(GENERIC_READ() | GENERIC_WRITE()), u32(OPEN_EXISTING()));
+	static PlatformFileHandle openReadWrite(string path) {
+		return PlatformFileHandle.openWin(path, u32(GENERIC_READ() | GENERIC_WRITE()), u32(OPEN_EXISTING()));
 	}
 
-	static WinFileHandle openWrite(string path, u32 mode) {
-		return WinFileHandle.openWin(path, u32(GENERIC_WRITE()), u32(CREATE_ALWAYS()));
+	static PlatformFileHandle openWrite(string path, u32 mode) {
+		return PlatformFileHandle.openWin(path, u32(GENERIC_WRITE()), u32(CREATE_ALWAYS()));
 	}
 
-	static WinFileHandle openAppend(string path, u32 mode) {
-		return WinFileHandle.openWin(path, u32(FILE_APPEND_DATA() | FILE_READ_ATTRIBUTES() | SYNCHRONIZE()), u32(OPEN_ALWAYS()));
+	static PlatformFileHandle openAppend(string path, u32 mode) {
+		return PlatformFileHandle.openWin(path, u32(FILE_APPEND_DATA() | FILE_READ_ATTRIBUTES() | SYNCHRONIZE()), u32(OPEN_ALWAYS()));
 	}
 
-	static WinFileHandle create(string path, u32 mode) {
-		return WinFileHandle.openWin(path, u32(GENERIC_READ() | GENERIC_WRITE()), u32(CREATE_ALWAYS()));
+	static PlatformFileHandle create(string path, u32 mode) {
+		return PlatformFileHandle.openWin(path, u32(GENERIC_READ() | GENERIC_WRITE()), u32(CREATE_ALWAYS()));
 	}
 
 	/// Creates a file that wasn't there before, for this handle alone until it's closed.
-	static WinFileHandle createNew(string path) {
-		return WinFileHandle(CreateFileW(utf8ToWideNullTerminated(path), u32(GENERIC_WRITE()), 0, null, u32(CREATE_NEW()), u32(FILE_ATTRIBUTE_NORMAL()), null), path);
+	static PlatformFileHandle createNew(string path) {
+		return PlatformFileHandle(CreateFileW(utf8ToWideNullTerminated(path), u32(GENERIC_WRITE()), 0, null, u32(CREATE_NEW()), u32(FILE_ATTRIBUTE_NORMAL()), null), path);
 	}
 
 	@inline @realtime bool isClosed { get => self.closedFlag; }
@@ -254,9 +254,9 @@ class WinFileHandle {
 }
 
 /// Returns `true` when `path` exists following symlinks (`stat` semantics; returns `false` for dangling symlinks).
-bool winFileExists(string path) {
+bool platformFileExists(string path) {
 	try {
-		winFileInfo(path);
+		platformFileInfo(path);
 		return true;
 	} catch (SystemError ignored) {
 		return false;
@@ -303,7 +303,7 @@ WinByHandleFileInfo winAskFollowing(string path) {
 }
 
 /// Returns file metadata for `path`, following symlinks and junctions (`stat` semantics).
-FileInfo winFileInfo(string path) {
+FileInfo platformFileInfo(string path) {
 	WinFileAttrData attr = WinFileAttrData();
 	try {
 		GetFileAttributesExW(utf8ToWideNullTerminated(path), i32(GetFileExInfoStandard()), attr);
@@ -317,12 +317,12 @@ FileInfo winFileInfo(string path) {
 	return winInfoFromAttrs(attrs, false, attr.sizeLow(), attr.sizeHigh(), attr.writeLow(), attr.writeHigh(), path);
 }
 
-FileId winFileId(string path) {
+FileId platformFileId(string path) {
 	return winIdByHandle(winAskFollowing(path));
 }
 
 /// Returns metadata for `path` without following a link at its end (`lstat` semantics).
-FileInfo winFileLinkInfo(string path) {
+FileInfo platformFileLinkInfo(string path) {
 	WinFileAttrData attr = WinFileAttrData();
 	bool isLink = false;
 	try {
@@ -343,9 +343,9 @@ FileInfo winFileLinkInfo(string path) {
 }
 
 /// Deletes the file or link at `path`. A link to a folder counts as a folder here, and removing that leaves what it links to.
-void winFileRemove(string path) {
+void platformFileRemove(string path) {
 	try {
-		if (winFileLinkInfo(path).isSymlink && (winAttributes(path) & u32(FILE_ATTRIBUTE_DIRECTORY())) != 0) {
+		if (platformFileLinkInfo(path).isSymlink && (winAttributes(path) & u32(FILE_ATTRIBUTE_DIRECTORY())) != 0) {
 			removeDirectory(path);
 		} else {
 			removeFile(path);
@@ -362,7 +362,7 @@ u32 winAttributes(string path) {
 }
 
 /// Atomically renames or replaces `from` -> `to` via `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`.
-void winFileRename(string from, string to) {
+void platformFileRename(string from, string to) {
 	try {
 		MoveFileExW(utf8ToWideNullTerminated(from), utf8ToWideNullTerminated(to), u32(MOVEFILE_REPLACE_EXISTING() | MOVEFILE_WRITE_THROUGH()));
 	} catch (PlatformError e) {
@@ -371,7 +371,7 @@ void winFileRename(string from, string to) {
 }
 
 /// Updates Windows read-only attribute from POSIX-style write bits `(mode & 0o222)`.
-void winFileSetPermissions(string path, u32 mode) {
+void platformFileSetPermissions(string path, u32 mode) {
 	MemoryRange<u16> wide = utf8ToWideNullTerminated(path);
 	try {
 		u32 cur = winAttributes(path);
@@ -386,7 +386,7 @@ void winFileSetPermissions(string path, u32 mode) {
 }
 
 /// Creates a symbolic link on Windows via `CreateSymbolicLinkW`, resolving relative targets against `Path.parent(linkPath)`.
-void winFileSymlink(string target, string linkPath) {
+void platformFileSymlink(string target, string linkPath) {
 	u32 flags = u32(SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE());
 	string probeTarget = target;
 	if (!Path.isAbsolute(target)) {
@@ -396,7 +396,7 @@ void winFileSymlink(string target, string linkPath) {
 		}
 	}
 	try {
-		if (winFileInfo(probeTarget).isDirectory) {
+		if (platformFileInfo(probeTarget).isDirectory) {
 			flags |= u32(SYMBOLIC_LINK_FLAG_DIRECTORY());
 		}
 	} catch (SystemError ignored) {}
@@ -426,7 +426,7 @@ string winFinalPath(WinHandle h, string path) {
 }
 
 /// Reads where the symbolic link or junction at `path` leads, as it's written in the link. Nothing has to exist there.
-string winFileReadLink(string path) {
+string platformFileReadLink(string path) {
 	MemoryRange<u8> data = MemoryRange.allocate<u8>(i64(MAXIMUM_REPARSE_DATA_BUFFER_SIZE()));
 	u32 length = 0;
 	try {

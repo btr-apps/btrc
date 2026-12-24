@@ -1,7 +1,7 @@
 //! Single-threaded WebAssembly synchronization provider for `Library.System.Sync` and `WorkScheduler`.
 
 /// WebAssembly runs single-threaded on the browser event loop without preemptive background OS threads.
-@inline @realtime @send bool syncSupportsBackgroundThreads() {
+@inline @realtime @send bool platformSupportsBackgroundThreads() {
 	return false;
 }
 

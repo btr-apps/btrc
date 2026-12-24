@@ -5,108 +5,70 @@ generate = [
 	{ module = "Library.System.SignalTable", schema = ["tables/signals.btrd"], template = "tables/emit_signals.btrd" },
 	{ module = "Library.System.TerminalTable", schema = ["tables/terminal_vt.btrd"], template = "tables/emit_terminal_vt.btrd" },
 	{ module = "Library.System.PlatformTable", schema = ["tables/platform_dispatch.btrd"], template = "tables/emit_platform.btrd" },
-	{ module = "Library.System.CurrentTarget", os = ["macos"], schema = ["tables/system_backend.btrd"], template = "tables/target_macos.btrd" },
-	{ module = "Library.System.CurrentTarget", os = ["ios"], schema = ["tables/system_backend.btrd"], template = "tables/target_ios.btrd" },
-	{ module = "Library.System.CurrentTarget", os = ["ipados"], schema = ["tables/system_backend.btrd"], template = "tables/target_ipados.btrd" },
-	{ module = "Library.System.CurrentTarget", os = ["linux"], schema = ["tables/system_backend.btrd"], template = "tables/target_linux.btrd" },
-	{ module = "Library.System.CurrentTarget", os = ["windows"], schema = ["tables/system_backend.btrd"], template = "tables/target_windows.btrd" },
-	{ module = "Library.System.CurrentTarget", os = ["android"], schema = ["tables/system_backend.btrd"], template = "tables/target_android.btrd" },
-	{ module = "Library.System.CurrentTarget", os = ["web"], schema = ["tables/system_backend.btrd"], template = "tables/target_web.btrd" },
 	{ module = "Library.System.PosixHostTables", os = ["macos", "ios", "ipados", "linux", "android"], schema = ["tables/platform_errors.btrd", "tables/signals.btrd"], template = "tables/emit_posix_host.btrd" },
-	{ module = "Library.System.PosixHostTables", os = ["windows", "web"], schema = ["tables/system_backend.btrd"], template = "tables/emit_posix_host_nonposix.btrd" },
-	{ module = "Library.System.ProcessOsHooks", os = ["macos"], schema = ["tables/system_backend.btrd"], template = "tables/process_os_macos.btrd" },
-	{ module = "Library.System.ProcessOsHooks", os = ["ios", "ipados"], schema = ["tables/system_backend.btrd"], template = "tables/process_os_ios.btrd" },
-	{ module = "Library.System.ProcessOsHooks", os = ["linux"], schema = ["tables/system_backend.btrd"], template = "tables/process_os_linux.btrd" },
-	{ module = "Library.System.ProcessOsHooks", os = ["android"], schema = ["tables/system_backend.btrd"], template = "tables/process_os_android.btrd" },
-	{ module = "Library.System.HostEnvBackend", os = ["macos", "ios", "ipados"], schema = ["tables/system_backend.btrd"], template = "tables/host_env_apple.btrd" },
-	{ module = "Library.System.HostEnvBackend", os = ["linux", "android"], schema = ["tables/system_backend.btrd"], template = "tables/host_env_linux.btrd" },
-	{ module = "Library.System.HostEnvBackend", os = ["windows"], schema = ["tables/system_backend.btrd"], template = "tables/host_env_windows.btrd" },
-	{ module = "Library.System.HostEnvBackend", os = ["web"], schema = ["tables/system_backend.btrd"], template = "tables/host_env_web.btrd" },
-	{ module = "Library.System.MetricsBackend", os = ["macos", "ios", "ipados"], schema = ["tables/system_backend.btrd"], template = "tables/metrics_apple.btrd" },
-	{ module = "Library.System.MetricsBackend", os = ["linux", "android"], schema = ["tables/system_backend.btrd"], template = "tables/metrics_linux.btrd" },
-	{ module = "Library.System.MetricsBackend", os = ["windows"], schema = ["tables/system_backend.btrd"], template = "tables/metrics_windows.btrd" },
-	{ module = "Library.System.MetricsBackend", os = ["web"], schema = ["tables/system_backend.btrd"], template = "tables/metrics_web.btrd" },
-	{ module = "Library.System.ExecPathBackend", os = ["macos", "ios", "ipados"], schema = ["tables/system_backend.btrd"], template = "tables/exec_path_apple.btrd" },
-	{ module = "Library.System.ExecPathBackend", os = ["linux", "android"], schema = ["tables/system_backend.btrd"], template = "tables/exec_path_linux.btrd" },
-	{ module = "Library.System.ExecPathBackend", os = ["windows"], schema = ["tables/system_backend.btrd"], template = "tables/exec_path_windows.btrd" },
-	{ module = "Library.System.ExecPathBackend", os = ["web"], schema = ["tables/system_backend.btrd"], template = "tables/exec_path_web.btrd" },
-	{ module = "Library.System.ClockBackend", os = ["macos", "ios", "ipados", "linux", "android"], schema = ["tables/system_backend.btrd"], template = "tables/clock_posix.btrd" },
-	{ module = "Library.System.ClockBackend", os = ["windows"], schema = ["tables/system_backend.btrd"], template = "tables/clock_windows.btrd" },
-	{ module = "Library.System.ClockBackend", os = ["web"], schema = ["tables/system_backend.btrd"], template = "tables/clock_web.btrd" },
-	{ module = "Library.System.SyncBackend", os = ["macos", "ios", "ipados", "linux", "android"], schema = ["tables/system_backend.btrd"], template = "tables/sync_posix.btrd" },
-	{ module = "Library.System.SyncBackend", os = ["windows"], schema = ["tables/system_backend.btrd"], template = "tables/sync_windows.btrd" },
-	{ module = "Library.System.SyncBackend", os = ["web"], schema = ["tables/system_backend.btrd"], template = "tables/sync_web.btrd" },
-	{ module = "Library.System.PowerBackend", os = ["macos"], schema = ["tables/system_backend.btrd"], template = "tables/power_mac.btrd" },
-	{ module = "Library.System.PowerBackend", os = ["ios", "ipados"], schema = ["tables/system_backend.btrd"], template = "tables/power_apple_mobile.btrd" },
-	{ module = "Library.System.PowerBackend", os = ["linux", "android"], schema = ["tables/system_backend.btrd"], template = "tables/power_linux.btrd" },
-	{ module = "Library.System.PowerBackend", os = ["windows"], schema = ["tables/system_backend.btrd"], template = "tables/power_windows.btrd" },
-	{ module = "Library.System.PowerBackend", os = ["web"], schema = ["tables/system_backend.btrd"], template = "tables/power_web.btrd" },
-	{ module = "Library.System.MappedFileBackend", os = ["macos", "ios", "ipados", "linux", "android"], schema = ["tables/system_backend.btrd"], template = "tables/mapped_file_posix.btrd" },
-	{ module = "Library.System.MappedFileBackend", os = ["windows"], schema = ["tables/system_backend.btrd"], template = "tables/mapped_file_windows.btrd" },
-	{ module = "Library.System.MappedFileBackend", os = ["web"], schema = ["tables/system_backend.btrd"], template = "tables/mapped_file_web.btrd" },
-	{ module = "Library.System.FileBackend", os = ["macos", "ios", "ipados", "linux", "android"], schema = ["tables/system_backend.btrd"], template = "tables/file_posix.btrd" },
-	{ module = "Library.System.FileSync", os = ["macos", "ios", "ipados"], schema = ["tables/system_backend.btrd"], template = "tables/file_sync_apple.btrd" },
-	{ module = "Library.System.FileSync", os = ["linux", "android"], schema = ["tables/system_backend.btrd"], template = "tables/file_sync_linux.btrd" },
-	{ module = "Library.System.FileBackend", os = ["windows"], schema = ["tables/system_backend.btrd"], template = "tables/file_windows.btrd" },
-	{ module = "Library.System.FileBackend", os = ["web"], schema = ["tables/system_backend.btrd"], template = "tables/file_web.btrd" },
-	{ module = "Library.System.DirectoryBackend", os = ["macos", "ios", "ipados", "linux", "android"], schema = ["tables/system_backend.btrd"], template = "tables/directory_posix.btrd" },
-	{ module = "Library.System.DirectoryBackend", os = ["windows"], schema = ["tables/system_backend.btrd"], template = "tables/directory_windows.btrd" },
-	{ module = "Library.System.DirectoryBackend", os = ["web"], schema = ["tables/system_backend.btrd"], template = "tables/directory_web.btrd" },
-	{ module = "Library.System.ProcessBackend", os = ["macos", "ios", "ipados", "linux", "android"], schema = ["tables/system_backend.btrd"], template = "tables/process_posix.btrd" },
-	{ module = "Library.System.ProcessBackend", os = ["windows"], schema = ["tables/system_backend.btrd"], template = "tables/process_windows.btrd" },
-	{ module = "Library.System.ProcessBackend", os = ["web"], schema = ["tables/system_backend.btrd"], template = "tables/process_web.btrd" },
-	{ module = "Library.System.TerminalBackend", os = ["macos", "ios", "ipados", "linux", "android"], schema = ["tables/system_backend.btrd"], template = "tables/terminal_posix.btrd" },
-	{ module = "Library.System.TerminalBackend", os = ["windows"], schema = ["tables/system_backend.btrd"], template = "tables/terminal_windows.btrd" },
-	{ module = "Library.System.TerminalBackend", os = ["web"], schema = ["tables/system_backend.btrd"], template = "tables/terminal_web.btrd" },
 	{ module = "Library.System.SymbolHeaders", schema = ["@Library.Core:tables/binary_codec.btrd", "tables/symbol_headers.btrd"], template = "@Library.Core:tables/binary_codec_emit.btrd" },
 ]
 
-[[platform.modules]]
-os = ["macos", "ios", "ipados", "linux", "android"]
+# One file per system for each module that differs between them.
+[platform]
 modules = [
-	"ClockPosix.btrc", "SyncPosix.btrc", "FilePosix.btrc", "DirectoryPosix.btrc", "FolderPosix.btrc",
-	"ProcessPosix.btrc", "PosixMetrics.btrc", "MappedFilePosix.btrc", "TerminalPosix.btrc",
+	{ os = ["macos", "ios", "ipados", "linux", "android"], modules = ["PosixMetrics.btrc"] },
+	{ module = "Library.System.ClockBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "ClockPosix.btrc" },
+	{ module = "Library.System.ClockBackend", os = ["windows"], file = "ClockWindows.btrc" },
+	{ module = "Library.System.ClockBackend", os = ["web"], file = "ClockWeb.btrc" },
+	{ module = "Library.System.SyncBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "SyncPosix.btrc" },
+	{ module = "Library.System.SyncBackend", os = ["windows"], file = "SyncWindows.btrc" },
+	{ module = "Library.System.SyncBackend", os = ["web"], file = "SyncWeb.btrc" },
+	{ module = "Library.System.FileBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "FilePosix.btrc" },
+	{ module = "Library.System.FileBackend", os = ["windows"], file = "FileWindows.btrc" },
+	{ module = "Library.System.FileBackend", os = ["web"], file = "FileWeb.btrc" },
+	{ module = "Library.System.DirectoryBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "DirectoryPosix.btrc" },
+	{ module = "Library.System.DirectoryBackend", os = ["windows"], file = "DirectoryWindows.btrc" },
+	{ module = "Library.System.DirectoryBackend", os = ["web"], file = "DirectoryWeb.btrc" },
+	{ module = "Library.System.FolderBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "FolderPosix.btrc" },
+	{ module = "Library.System.FolderBackend", os = ["windows"], file = "FolderWindows.btrc" },
+	{ module = "Library.System.FolderBackend", os = ["web"], file = "FolderWeb.btrc" },
+	{ module = "Library.System.ProcessBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "ProcessPosix.btrc" },
+	{ module = "Library.System.ProcessBackend", os = ["windows"], file = "ProcessWindows.btrc" },
+	{ module = "Library.System.ProcessBackend", os = ["web"], file = "ProcessWeb.btrc" },
+	{ module = "Library.System.TerminalBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "TerminalPosix.btrc" },
+	{ module = "Library.System.TerminalBackend", os = ["windows"], file = "TerminalWindows.btrc" },
+	{ module = "Library.System.TerminalBackend", os = ["web"], file = "TerminalWeb.btrc" },
+	{ module = "Library.System.MappedFileBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "MappedFilePosix.btrc" },
+	{ module = "Library.System.MappedFileBackend", os = ["windows"], file = "MappedFileWindows.btrc" },
+	{ module = "Library.System.MappedFileBackend", os = ["web"], file = "MappedFileWeb.btrc" },
+	{ module = "Library.System.CurrentTarget", os = ["macos"], file = "TargetMacOS.btrc" },
+	{ module = "Library.System.CurrentTarget", os = ["ios"], file = "TargetIOS.btrc" },
+	{ module = "Library.System.CurrentTarget", os = ["ipados"], file = "TargetIPadOS.btrc" },
+	{ module = "Library.System.CurrentTarget", os = ["linux"], file = "TargetLinux.btrc" },
+	{ module = "Library.System.CurrentTarget", os = ["windows"], file = "TargetWindows.btrc" },
+	{ module = "Library.System.CurrentTarget", os = ["android"], file = "TargetAndroid.btrc" },
+	{ module = "Library.System.CurrentTarget", os = ["web"], file = "TargetWeb.btrc" },
+	{ module = "Library.System.PosixHostTables", os = ["windows", "web"], file = "NoPosixHost.btrc" },
+	{ module = "Library.System.HostEnvBackend", os = ["macos", "ios", "ipados"], file = "HostEnvApple.btrc" },
+	{ module = "Library.System.HostEnvBackend", os = ["linux", "android"], file = "HostEnvLinux.btrc" },
+	{ module = "Library.System.HostEnvBackend", os = ["windows"], file = "HostEnvWindows.btrc" },
+	{ module = "Library.System.HostEnvBackend", os = ["web"], file = "HostEnvWeb.btrc" },
+	{ module = "Library.System.MetricsBackend", os = ["macos", "ios", "ipados"], file = "MetricsApple.btrc" },
+	{ module = "Library.System.MetricsBackend", os = ["linux", "android"], file = "MetricsLinux.btrc" },
+	{ module = "Library.System.MetricsBackend", os = ["windows"], file = "MetricsWindows.btrc" },
+	{ module = "Library.System.MetricsBackend", os = ["web"], file = "MetricsWeb.btrc" },
+	{ module = "Library.System.ExecPathBackend", os = ["macos", "ios", "ipados"], file = "ProcessExecApple.btrc" },
+	{ module = "Library.System.ExecPathBackend", os = ["linux", "android"], file = "ProcessExecLinux.btrc" },
+	{ module = "Library.System.ExecPathBackend", os = ["windows"], file = "ProcessExecWindows.btrc" },
+	{ module = "Library.System.ExecPathBackend", os = ["web"], file = "ProcessExecWeb.btrc" },
+	{ module = "Library.System.PowerBackend", os = ["macos"], file = "PowerMac.btrc" },
+	{ module = "Library.System.PowerBackend", os = ["ios", "ipados"], file = "PowerAppleMobile.btrc" },
+	{ module = "Library.System.PowerBackend", os = ["linux", "android"], file = "PowerLinux.btrc" },
+	{ module = "Library.System.PowerBackend", os = ["windows"], file = "PowerWindows.btrc" },
+	{ module = "Library.System.PowerBackend", os = ["web"], file = "PowerWeb.btrc" },
+	{ module = "Library.System.FileSync", os = ["macos", "ios", "ipados"], file = "FileSyncApple.btrc" },
+	{ module = "Library.System.FileSync", os = ["linux", "android"], file = "FileSyncLinux.btrc" },
+	{ module = "Library.System.ProcessMux", os = ["macos", "ios", "ipados"], file = "ProcessKqueueMux.btrc" },
+	{ module = "Library.System.ProcessMux", os = ["linux", "android"], file = "ProcessEpollMux.btrc" },
+	{ module = "Library.System.ProcessSpawn", os = ["macos", "linux"], file = "ProcessSpawnChdir.btrc" },
+	{ module = "Library.System.ProcessSpawn", os = ["ios", "ipados", "android"], file = "ProcessSpawnNoChdir.btrc" },
 ]
-
-[[platform.modules]]
-os = ["macos"]
-modules = ["PowerMac.btrc"]
-
-[[platform.modules]]
-os = ["ios", "ipados"]
-modules = ["PowerAppleMobile.btrc"]
-
-[[platform.modules]]
-os = ["macos", "ios", "ipados"]
-modules = ["HostEnvApple.btrc", "ProcessExecApple.btrc", "ProcessKqueueMux.btrc"]
-
-[[platform.modules]]
-os = ["linux", "android"]
-modules = ["HostEnvLinux.btrc", "ProcessExecLinux.btrc", "ProcessEpollMux.btrc", "PowerLinux.btrc"]
-
-[[platform.modules]]
-os = ["windows"]
-modules = [
-	"ClockWindows.btrc", "SyncWindows.btrc", "PowerWindows.btrc", "HostEnvWindows.btrc",
-	"MetricsWindows.btrc", "ProcessExecWindows.btrc", "MappedFileWindows.btrc",
-	"FileWindows.btrc", "FolderWindows.btrc", "DirectoryWindows.btrc", "ProcessWindows.btrc", "TerminalWindows.btrc",
-]
-
-[[platform.modules]]
-os = ["web"]
-modules = [
-	"ClockWeb.btrc", "SyncWeb.btrc", "PowerWeb.btrc", "HostEnvWeb.btrc",
-	"MetricsWeb.btrc", "ProcessExecWeb.btrc", "MappedFileWeb.btrc", "TerminalWeb.btrc",
-	"FileWeb.btrc", "DirectoryWeb.btrc", "ProcessWeb.btrc",
-]
-
-[[platform.modules]]
-os = ["macos", "linux"]
-modules = ["ProcessSpawnChdir.btrc"]
-
-[[platform.modules]]
-os = ["ios", "ipados", "android"]
-modules = ["ProcessSpawnNoChdir.btrc"]
 
 [[native.bindings]]
 module = "Library.System.RawAppleEnv"

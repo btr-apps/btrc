@@ -7,7 +7,7 @@ const i64 EXEC_PATH_INITIAL_CAP = 4096;
 const i64 EXEC_PATH_MAX_CAP = 65536;
 
 /// Returns the current executable path on Apple platforms via `_NSGetExecutablePath`.
-string appleExecutablePath() {
+string currentExecutablePath() {
 	i64 cap = EXEC_PATH_INITIAL_CAP;
 	MemoryRange<u32> sizeScratch = MemoryRange.allocate<u32>(1);
 	DyldPtr? sizePtr = null;

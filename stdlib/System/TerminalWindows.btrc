@@ -31,7 +31,7 @@ WinPseudoHandle? winStdHandleForFd(i32 fd) {
 }
 
 /// Returns `true` when standard stream `fd` (`0/1/2`) refers to a live Windows console (`FILE_TYPE_CHAR` + `GetConsoleMode`).
-bool terminalIsTty(i32 fd) {
+bool platformTerminalIsTty(i32 fd) {
 	WinPseudoHandle? h = winStdHandleForFd(fd);
 	if (h == null) {
 		return false;
@@ -69,17 +69,17 @@ void writeWinStdStream(i32 fd, string text, string op) {
 }
 
 /// Writes `text` directly to Windows standard output without adding a trailing newline.
-void stdioWriteStdout(string text) {
+void platformStdioWriteStdout(string text) {
 	writeWinStdStream(WIN_STDOUT_FD, text, "Stdio.writeStdout");
 }
 
 /// Writes `text` directly to Windows standard error without adding a trailing newline.
-void stdioWriteStderr(string text) {
+void platformStdioWriteStderr(string text) {
 	writeWinStdStream(WIN_STDERR_FD, text, "Stdio.writeStderr");
 }
 
 /// Reads up to `maxBytes` from Windows standard input as UTF-8 text.
-string stdioReadStdin(i64 maxBytes) {
+string platformStdioReadStdin(i64 maxBytes) {
 	if (maxBytes <= 0) {
 		return "";
 	}

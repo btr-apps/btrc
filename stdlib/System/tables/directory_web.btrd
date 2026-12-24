@@ -1,7 +1,0 @@
-//! Thin WebAssembly `DirectoryBackend` dispatch shim (`DirectoryWeb`).
-
-@render("file", body = "//! Generated Web DirectoryBackend dispatch shim. Do not edit.\n\nimport Library.System.DirectoryWeb;\n\n{@fns}\n")
-render file;
-
-@render("fns", body = "Vector<string> platformListDirectory(string path) {{ return webListDirectory(path); }}\nvoid platformCreateDirectory(string path, u32 mode) {{ webCreateDirectory(path, mode); }}\nvoid platformRemoveDirectory(string path) {{ webRemoveDirectory(path); }}\nstring platformCurrentDirectory() {{ return webCurrentDirectory(); }}\nvoid platformSetCurrentDirectory(string path) {{ webSetCurrentDirectory(path); }}\nvoid platformRemoveTree(string path) {{ webRemoveTree(path); }}\ni64 platformFreeBytes(string path) {{ return webFreeBytes(path); }}\ni32 platformDirCurrentPid() {{ return webDirCurrentPid(); }}")
-render fns;

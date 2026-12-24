@@ -2,35 +2,31 @@
 
 import Library.System.Error;
 
-Vector<string> webListDirectory(string path) {
+Vector<string> platformListDirectory(string path) {
 	throw SystemError(SystemErrorKind.Unsupported, 0, "Directory.list", path, "host directories are not supported on WebAssembly");
 }
 
-void webCreateDirectory(string path, u32 mode) {
+void platformCreateDirectory(string path, u32 mode) {
 	throw SystemError(SystemErrorKind.Unsupported, 0, "Directory.create", path, "host directories are not supported on WebAssembly");
 }
 
-void webRemoveDirectory(string path) {
+void platformRemoveDirectory(string path) {
 	throw SystemError(SystemErrorKind.Unsupported, 0, "Directory.remove", path, "host directories are not supported on WebAssembly");
 }
 
-string webCurrentDirectory() {
+string platformCurrentDirectory() {
 	throw SystemError(SystemErrorKind.Unsupported, 0, "Directory.current", "", "host directories are not supported on WebAssembly");
 }
 
-void webSetCurrentDirectory(string path) {
+void platformSetCurrentDirectory(string path) {
 	throw SystemError(SystemErrorKind.Unsupported, 0, "Directory.setCurrent", path, "host directories are not supported on WebAssembly");
 }
 
 /// Fills the process-ID part of a temporary directory name; creating that directory then throws `Unsupported`.
-@inline @realtime i32 webDirCurrentPid() {
+@inline @realtime i32 platformDirCurrentPid() {
 	return 0;
 }
 
-void webRemoveTree(string path) {
-	throw SystemError(SystemErrorKind.Unsupported, 0, "Directory.removeAll", path, "host filesystem is not supported on WebAssembly");
-}
-
-i64 webFreeBytes(string path) {
+i64 platformFreeBytes(string path) {
 	throw SystemError(SystemErrorKind.Unsupported, 0, "Directory.freeBytes", path, "host filesystem is not supported on WebAssembly");
 }

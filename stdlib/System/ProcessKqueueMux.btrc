@@ -9,12 +9,12 @@ import Library.System.RawAppleFcntl;
 import Library.System.RawPosix;
 
 /// Creates a `(readFd, writeFd)` pipe pair for child stdin on Apple platforms.
-(i32, i32) appleCreateStdinFdPair() {
+(i32, i32) createStdinFdPair() {
 	return pipe();
 }
 
 /// Suppresses `SIGPIPE` on stdin pipe write-end `fd` via Apple `F_SETNOSIGPIPE`.
-void appleConfigureStdinNoSigpipe(i32 fd) {
+void configureStdinNoSigpipe(i32 fd) {
 	try {
 		fcntl(fd, i32(F_SETNOSIGPIPE()), 1);
 	} catch (PlatformError e) {
@@ -23,25 +23,25 @@ void appleConfigureStdinNoSigpipe(i32 fd) {
 }
 
 /// Writes `data` to `fd` without raising `SIGPIPE` (`F_SETNOSIGPIPE` enabled on `fd`).
-@send i64 appleWriteStdinNoSigpipe(i32 fd, MemoryRange<u8> data) {
+@send i64 writeStdinNoSigpipe(i32 fd, MemoryRange<u8> data) {
 	return write(fd, data);
 }
 
 /// Kernel `kqueue` event multiplexer for non-blocking child stdio and wake-pipe dispatch.
-class ProcessKqueueMux {
+class ProcessMux {
 	FileDescriptor kqFd;
 	Kevent changeEv;
 	Kevent outEv;
 	KqTimespec timeoutSpec;
 
-	ProcessKqueueMux(@closes FileDescriptor kqFd) {
+	ProcessMux(@closes FileDescriptor kqFd) {
 		self.kqFd = kqFd;
 		self.changeEv = Kevent();
 		self.outEv = Kevent();
 		self.timeoutSpec = KqTimespec();
 	}
 
-	static ProcessKqueueMux create() {
+	static ProcessMux create() {
 		i32 raw = -1;
 		try {
 			raw = kqueue();
@@ -57,7 +57,7 @@ class ProcessKqueueMux {
 			}
 			FileDescriptor fd = owned;
 			owned = null;
-			return ProcessKqueueMux(fd);
+			return ProcessMux(fd);
 		} finally {
 			owned?.close();
 		}
@@ -133,7 +133,7 @@ class ProcessKqueueMux {
 		self.kqFd.close();
 	}
 
-	~ProcessKqueueMux() {
+	~ProcessMux() {
 		self.kqFd.close();
 	}
 }

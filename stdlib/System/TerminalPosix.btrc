@@ -7,7 +7,7 @@ const i32 POSIX_STDIN_FD = 0;
 const i32 POSIX_STDOUT_FD = 1;
 const i32 POSIX_STDERR_FD = 2;
 
-bool terminalIsTty(i32 fd) {
+bool platformTerminalIsTty(i32 fd) {
 	return isatty(fd) != 0;
 }
 
@@ -30,15 +30,15 @@ void writeAllPosixFd(i32 fd, string text) {
 	}
 }
 
-void stdioWriteStdout(string text) {
+void platformStdioWriteStdout(string text) {
 	writeAllPosixFd(POSIX_STDOUT_FD, text);
 }
 
-void stdioWriteStderr(string text) {
+void platformStdioWriteStderr(string text) {
 	writeAllPosixFd(POSIX_STDERR_FD, text);
 }
 
-string stdioReadStdin(i64 maxBytes) {
+string platformStdioReadStdin(i64 maxBytes) {
 	if (maxBytes <= 0) {
 		return "";
 	}

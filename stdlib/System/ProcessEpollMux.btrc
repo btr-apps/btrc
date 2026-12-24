@@ -8,33 +8,33 @@ import Library.System.RawLinuxEpoll;
 import Library.System.RawLinuxStdinSock;
 
 /// Creates a `(readFd, writeFd)` `AF_UNIX` stream socket pair so `MSG_NOSIGNAL` suppresses `SIGPIPE` per write.
-(i32, i32) linuxCreateStdinFdPair() {
+(i32, i32) createStdinFdPair() {
 	return socketpair(i32(AF_UNIX()), i32(SOCK_STREAM()), 0);
 }
 
 /// No-op on Linux/Android where `MSG_NOSIGNAL` is supplied per `send()` call.
-@inline @noThrow void linuxConfigureStdinNoSigpipe(i32 fd) {}
+@inline @noThrow void configureStdinNoSigpipe(i32 fd) {}
 
 /// Writes `data` to `fd` with `MSG_NOSIGNAL` so closed child stdin returns `EPIPE` instead of `SIGPIPE`.
-@send i64 linuxWriteStdinNoSigpipe(i32 fd, MemoryRange<u8> data) {
+@send i64 writeStdinNoSigpipe(i32 fd, MemoryRange<u8> data) {
 	return send(fd, data, i32(MSG_NOSIGNAL()));
 }
 
 /// Kernel `epoll` event multiplexer for non-blocking child stdio and wake-pipe dispatch.
-class ProcessEpollMux {
+class ProcessMux {
 	FileDescriptor epFd;
 	EpollEvent ctlEv;
 	EpollEvent outEv;
 
-	ProcessEpollMux(@closes FileDescriptor epFd) {
+	ProcessMux(@closes FileDescriptor epFd) {
 		self.epFd = epFd;
 		self.ctlEv = EpollEvent();
 		self.outEv = EpollEvent();
 	}
 
-	static ProcessEpollMux create() {
+	static ProcessMux create() {
 		try {
-			return ProcessEpollMux(FileDescriptor(epoll_create1(i32(EPOLL_CLOEXEC()))));
+			return ProcessMux(FileDescriptor(epoll_create1(i32(EPOLL_CLOEXEC()))));
 		} catch (PlatformError e) {
 			throw SystemError.fromPlatformError(e);
 		}
@@ -101,7 +101,7 @@ class ProcessEpollMux {
 		self.epFd.close();
 	}
 
-	~ProcessEpollMux() {
+	~ProcessMux() {
 		self.epFd.close();
 	}
 }

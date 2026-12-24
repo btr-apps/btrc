@@ -20,45 +20,45 @@ const i32 POSIX_SEEK_END = 2;
 }
 
 /// Owned, deterministically closed POSIX file descriptor handle (`@closes`).
-class PosixFileHandle {
+class PlatformFileHandle {
 	private FileDescriptor fd;
 	private string filePath;
 
-	PosixFileHandle(@closes FileDescriptor fd, string path) {
+	PlatformFileHandle(@closes FileDescriptor fd, string path) {
 		self.fd = fd;
 		self.filePath = path;
 	}
 
-	~PosixFileHandle() {
+	~PlatformFileHandle() {
 		self.fd.close();
 	}
 
-	private static PosixFileHandle openChecked(string path, i32 flags, u32 mode) {
+	private static PlatformFileHandle openChecked(string path, i32 flags, u32 mode) {
 		try {
-			return PosixFileHandle(FileDescriptor(open(path, flags | i32(O_CLOEXEC()), mode)), path);
+			return PlatformFileHandle(FileDescriptor(open(path, flags | i32(O_CLOEXEC()), mode)), path);
 		} catch (PlatformError e) {
 			throw SystemError.fromPlatformError(e, path);
 		}
 	}
 
-	static PosixFileHandle openRead(string path) {
-		return PosixFileHandle.openChecked(path, i32(O_RDONLY()), 0);
+	static PlatformFileHandle openRead(string path) {
+		return PlatformFileHandle.openChecked(path, i32(O_RDONLY()), 0);
 	}
 
-	static PosixFileHandle openReadWrite(string path) {
-		return PosixFileHandle.openChecked(path, i32(O_RDWR()), 0);
+	static PlatformFileHandle openReadWrite(string path) {
+		return PlatformFileHandle.openChecked(path, i32(O_RDWR()), 0);
 	}
 
-	static PosixFileHandle openWrite(string path, u32 mode) {
-		return PosixFileHandle.openChecked(path, i32(O_WRONLY() | O_CREAT() | O_TRUNC()), mode);
+	static PlatformFileHandle openWrite(string path, u32 mode) {
+		return PlatformFileHandle.openChecked(path, i32(O_WRONLY() | O_CREAT() | O_TRUNC()), mode);
 	}
 
-	static PosixFileHandle openAppend(string path, u32 mode) {
-		return PosixFileHandle.openChecked(path, i32(O_WRONLY() | O_CREAT() | O_APPEND()), mode);
+	static PlatformFileHandle openAppend(string path, u32 mode) {
+		return PlatformFileHandle.openChecked(path, i32(O_WRONLY() | O_CREAT() | O_APPEND()), mode);
 	}
 
-	static PosixFileHandle create(string path, u32 mode) {
-		return PosixFileHandle.openChecked(path, i32(O_CREAT() | O_RDWR() | O_TRUNC()), mode);
+	static PlatformFileHandle create(string path, u32 mode) {
+		return PlatformFileHandle.openChecked(path, i32(O_CREAT() | O_RDWR() | O_TRUNC()), mode);
 	}
 
 	@inline @realtime bool isClosed { get => self.fd.isClosed; }
@@ -165,7 +165,7 @@ FileStat posixStat(string path) {
 	return info;
 }
 
-bool posixFileExists(string path) {
+bool platformFileExists(string path) {
 	try {
 		posixStat(path);
 		return true;
@@ -174,16 +174,16 @@ bool posixFileExists(string path) {
 	}
 }
 
-FileInfo posixFileInfo(string path) {
+FileInfo platformFileInfo(string path) {
 	return posixInfo(posixStat(path));
 }
 
-FileId posixFileId(string path) {
+FileId platformFileId(string path) {
 	FileStat info = posixStat(path);
 	return FileId(info.device(), info.file());
 }
 
-FileInfo posixFileLinkInfo(string path) {
+FileInfo platformFileLinkInfo(string path) {
 	FileStat info = FileStat();
 	try {
 		lstat(path, info);
@@ -193,7 +193,7 @@ FileInfo posixFileLinkInfo(string path) {
 	return posixInfo(info);
 }
 
-void posixFileRemove(string path) {
+void platformFileRemove(string path) {
 	try {
 		unlink(path);
 	} catch (PlatformError e) {
@@ -201,7 +201,7 @@ void posixFileRemove(string path) {
 	}
 }
 
-void posixFileRename(string from, string to) {
+void platformFileRename(string from, string to) {
 	try {
 		rename(from, to);
 	} catch (PlatformError e) {
@@ -209,7 +209,7 @@ void posixFileRename(string from, string to) {
 	}
 }
 
-void posixFileSetPermissions(string path, u32 mode) {
+void platformFileSetPermissions(string path, u32 mode) {
 	try {
 		chmod(path, mode);
 	} catch (PlatformError e) {
@@ -217,7 +217,7 @@ void posixFileSetPermissions(string path, u32 mode) {
 	}
 }
 
-void posixFileSymlink(string target, string linkPath) {
+void platformFileSymlink(string target, string linkPath) {
 	try {
 		symlink(target, linkPath);
 	} catch (PlatformError e) {
@@ -225,7 +225,7 @@ void posixFileSymlink(string target, string linkPath) {
 	}
 }
 
-string posixFileReadLink(string path) {
+string platformFileReadLink(string path) {
 	try {
 		return readLink(path);
 	} catch (PlatformError e) {

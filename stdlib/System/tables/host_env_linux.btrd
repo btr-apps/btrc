@@ -1,7 +1,0 @@
-//! Thin Linux/Android host environment dispatch shim (`HostEnvLinux`).
-
-@render("file", body = "//! Generated Linux/Android host environment dispatch shim. Do not edit.\n\nimport Library.System.HostEnvLinux;\n\n{@fns}\n")
-render file;
-
-@render("fns", body = "string? lookupHostEnv(string name) {{ return linuxLookupHostEnv(name); }}\nvoid setHostEnv(string name, string value) {{ linuxSetHostEnv(name, value); }}\nvoid unsetHostEnv(string name) {{ linuxUnsetHostEnv(name); }}\nvoid recordTrackedEnvKey(string key) {{ linuxRecordTrackedEnvKey(key); }}\nvoid removeTrackedEnvKey(string key) {{ linuxRemoveTrackedEnvKey(key); }}\nVector<string> readHostEnvironment() {{ return linuxReadHostEnvironment(); }}\nstring hostMachineName() {{ return linuxHostName(); }}\ni64 hostPageSize() {{ return linuxPageSize(); }}")
-render fns;

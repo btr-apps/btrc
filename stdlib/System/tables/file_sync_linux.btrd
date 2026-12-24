@@ -1,4 +1,0 @@
-//! Writing an open file or folder through to the disk on Linux and Android.
-
-@render("file", body = "//! Generated Linux FileSync backend. Do not edit.\n\nimport Interop.Posix.Raw;\n\n/// Writes a file or folder through to the disk.\nvoid syncDescriptor(i32 fd) {{\n\tfsync(fd);\n}}\n")
-render file;

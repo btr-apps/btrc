@@ -11,7 +11,7 @@ const i64 WIN_HOST_MAX_CAP = 4096;
 const i64 WIN_DEFAULT_PAGE_SIZE = 4096;
 
 /// Reads one live Windows process environment variable via `GetEnvironmentVariableW`: `""` when it is set but empty, `null` only when Windows reports `ERROR_ENVVAR_NOT_FOUND`.
-string? winLookupHostEnv(string name) {
+string? lookupHostEnv(string name) {
 	if (name.isEmpty || name.contains("=") || stringContainsNul(name)) {
 		return null;
 	}
@@ -41,7 +41,7 @@ string? winLookupHostEnv(string name) {
 }
 
 /// Sets a live Windows process environment variable via `SetEnvironmentVariableW`.
-void winSetHostEnv(string name, string value) {
+void setHostEnv(string name, string value) {
 	if (name.isEmpty || name.contains("=")) {
 		throw InvalidArgumentError("environment variable name must be non-empty and must not contain '='");
 	}
@@ -56,7 +56,7 @@ void winSetHostEnv(string name, string value) {
 }
 
 /// Removes a live Windows process environment variable via `SetEnvironmentVariableW(name, NULL)`.
-void winUnsetHostEnv(string name) {
+void unsetHostEnv(string name) {
 	if (name.isEmpty || name.contains("=")) {
 		throw InvalidArgumentError("environment variable name must be non-empty and must not contain '='");
 	}
@@ -71,13 +71,13 @@ void winUnsetHostEnv(string name) {
 }
 
 /// No-op on Windows where `GetEnvironmentStringsW` enumerates the live process environment block directly.
-void winRecordTrackedEnvKey(string key) {}
+void recordTrackedEnvKey(string key) {}
 
 /// No-op on Windows where `GetEnvironmentStringsW` reflects live `SetEnvironmentVariableW(name, NULL)` directly.
-void winRemoveTrackedEnvKey(string key) {}
+void removeTrackedEnvKey(string key) {}
 
 /// Snapshots the entire live Windows process environment via `GetEnvironmentStringsW` / `FreeEnvironmentStringsW`.
-Vector<string> winReadHostEnvironment() {
+Vector<string> readHostEnvironment() {
 	Vector<string> out = Vector<string>();
 	try {
 		WinEnvBlock block = GetEnvironmentStringsW();
@@ -106,7 +106,7 @@ Vector<string> winReadHostEnvironment() {
 }
 
 /// Returns the Windows machine name via `GetComputerNameW` (`inout_buffer` count).
-string winHostName() {
+string hostMachineName() {
 	i64 cap = WIN_HOST_INITIAL_CAP;
 	while (cap <= WIN_HOST_MAX_CAP) {
 		MemoryRange<u16> buf = MemoryRange.allocate<u16>(cap);
@@ -126,7 +126,7 @@ string winHostName() {
 }
 
 /// Returns the Windows virtual memory page size via `GetSystemInfo`.
-i64 winPageSize() {
+i64 hostPageSize() {
 	WinSystemInfo si = WinSystemInfo();
 	GetSystemInfo(si);
 	u32 sz = si.pageSize();

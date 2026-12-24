@@ -1,47 +1,102 @@
-//! Portable read-only memory-mapped file (`@closes`) backed by POSIX `mmap`, Win32 `MapViewOfFile`, or honest Web unsupported provider.
+//! Reading a whole file through the memory that the system maps it into.
 
 import Library.System.MappedFileBackend;
 
-/// Read-only memory-mapped file handle (`@closes`) with deterministic unmap on `close()` or destruction.
-public class MappedFile {
-	private MappedFileHandle inner;
+/// The bytes of a mapped file. `close` gives them back to the system, and nothing may read them after it.
+interface MappedMemory {
+	/// Copies `dst.length` bytes from `offset`.
+	void copyBytesAt(i64 offset, MemoryRange<u8> dst);
 
-	MappedFile(@closes MappedFileHandle inner) {
-		self.inner = inner;
+	/// The byte at `index`.
+	u8 readByteAt(i64 index);
+
+	/// Unmaps the bytes.
+	@noThrow void close();
+}
+
+/// A file that is open for reading as memory (`@closes`). An empty file works like any other.
+public class MappedFile {
+	private MappedMemory? memory;
+	private i64 byteLength;
+	private bool closed = false;
+
+	MappedFile(MappedMemory? memory, i64 byteLength) {
+		self.memory = memory;
+		self.byteLength = byteLength;
 	}
 
 	~MappedFile() {
-		self.inner.close();
+		self.unmap();
 	}
 
-	/// Opens and maps an existing regular file at `path` for read-only access (safely handling 0-byte files).
+	/// Maps the file at `path`. A web page has no files, so there it throws `SystemErrorKind.Unsupported`.
 	public static MappedFile openReadOnly(string path) {
-		return MappedFile(MappedFileHandle.openReadOnly(path));
+		return platformMapFile(path);
 	}
 
-	/// Total byte length of the mapped file.
-	@inline @realtime @range(min = 0) public i64 length { get => self.inner.length; }
+	/// The length of the file in bytes when it was opened.
+	@inline @realtime @range(min = 0) public i64 length { get {
+		i64 n = self.byteLength;
+		return n >= 0 ? n : 0;
+	} }
 
-	/// Whether this mapping has been closed and released.
-	@inline @realtime public bool isClosed { get => self.inner.isClosed; }
+	/// Whether this file has been closed.
+	@inline @realtime public bool isClosed { get => self.closed; }
 
-	/// Returns a fresh `MemoryRange<u8>` copy of `[offset, offset + count)` after bounds validation.
+	/// A copy of the `count` bytes from `offset`.
 	public MemoryRange<u8> readSlice(i64 offset, i64 count) {
-		return self.inner.readSlice(offset, count);
+		if (count < 0) {
+			throw InvalidArgumentError("MappedFile readSlice count must be non-negative");
+		}
+		self.requireInside(offset, count);
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(count);
+		self.memory?.copyBytesAt(offset, out);
+		return out;
 	}
 
-	/// Copies `byteCount` (default remaining `dst` length) bytes from `srcOffset` into `dst[dstOffset..]`.
+	/// Copies `byteCount` bytes from `srcOffset` into `dst` at `dstOffset`. Without `byteCount` it fills `dst` to its end.
 	public void copyInto(i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset = 0, i64? byteCount = null) {
-		self.inner.copyInto(srcOffset, dst, dstOffset, byteCount);
+		if (dstOffset < 0 || dstOffset > dst.length) {
+			throw IndexError(dstOffset, dst.length);
+		}
+		i64 count = byteCount || (dst.length - dstOffset);
+		if (count < 0) {
+			throw InvalidArgumentError("MappedFile copyInto byteCount must be non-negative");
+		}
+		if (count > dst.length - dstOffset) {
+			throw IndexError(dstOffset, dst.length);
+		}
+		self.requireInside(srcOffset, count);
+		self.memory?.copyBytesAt(srcOffset, dst.slice(dstOffset, count));
 	}
 
-	/// Reads the single byte at `index` after bounds validation.
+	/// The byte at `index`.
 	public u8 readByteAt(i64 index) {
-		return self.inner.readByteAt(index);
+		self.requireInside(index, 1);
+		MappedMemory? bytes = self.memory;
+		if (bytes == null) {
+			throw IndexError(index, self.byteLength);
+		}
+		return bytes.readByteAt(index);
 	}
 
-	/// Unmaps and releases the underlying OS mapping. Safe to call more than once.
+	private void requireInside(i64 offset, i64 count) {
+		if (self.closed) {
+			throw StateError("cannot read from closed MappedFile");
+		}
+		if (offset < 0 || offset > self.byteLength || count > self.byteLength - offset) {
+			throw IndexError(offset, self.byteLength);
+		}
+	}
+
+	@noThrow private void unmap() {
+		self.closed = true;
+		self.memory?.close();
+		self.memory = null;
+	}
+
+	/// Unmaps the file. Safe to call more than once.
 	@closes @noThrow public void close() {
-		self.inner.close();
+		self.unmap();
 	}
 }

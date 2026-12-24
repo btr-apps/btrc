@@ -41,7 +41,7 @@ const i64 WIN32_MAX_SLEEP_CHUNK_MS = 4294967294;
 }
 
 /// Monotonic clock reading in nanoseconds backed by by-value `QueryPerformanceCounter` / `QueryPerformanceFrequency` (zero heap allocations).
-i64 clockMonotonicNanos() {
+i64 platformMonotonicNanos() {
 	try {
 		// On Windows Vista+, QueryPerformanceFrequency is a user-mode KUSER_SHARED_DATA read (0 syscalls, 0 allocations).
 		i64 freq = performanceFrequency();
@@ -53,13 +53,13 @@ i64 clockMonotonicNanos() {
 }
 
 /// Real-time wall clock in nanoseconds since the Unix epoch backed by by-value `GetSystemTimePreciseAsFileTime` (zero heap allocations).
-i64 clockRealtimeNanos() {
+i64 platformRealtimeNanos() {
 	WinFileTime ft = GetSystemTimePreciseAsFileTime();
 	return filetimeToUnixNanos(ft.low, ft.high);
 }
 
 /// Suspends the calling thread for at least `nanos` nanoseconds via Win32 `Sleep`.
-void clockSleepNanos(i64 nanos) {
+void platformSleepNanos(i64 nanos) {
 	if (nanos <= 0) {
 		return;
 	}
@@ -73,7 +73,7 @@ void clockSleepNanos(i64 nanos) {
 }
 
 /// Suspends the calling thread for up to `millis` milliseconds in the Windows kernel (`@noThrow @send`).
-@noThrow @send void clockWaitMillisSend(i64 millis) {
+@noThrow @send void platformWaitMillisSend(i64 millis) {
 	if (millis <= 0) {
 		return;
 	}

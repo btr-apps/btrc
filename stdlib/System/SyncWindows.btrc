@@ -3,7 +3,7 @@
 import Interop.Windows.Win32;
 
 /// Windows supports preemptive background OS threads via `CreateThread`.
-@inline @realtime @send bool syncSupportsBackgroundThreads() {
+@inline @realtime @send bool platformSupportsBackgroundThreads() {
 	return true;
 }
 

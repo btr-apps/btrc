@@ -13,7 +13,7 @@ const u8 WIN_BAT_MAX_PERCENT = 100;
 const u8 WIN_BATTERY_SAVER_ON = 1;
 
 /// Queries live Windows AC, battery, and Battery Saver (`SystemStatusFlag`) status via `GetSystemPowerStatus`.
-(BatteryStatus, u8?, bool, bool, bool) queryPlatformPowerState() {
+(BatteryStatus, u8?, bool, bool, bool) platformPowerSnapshot() {
 	WinSystemPowerStatus st = WinSystemPowerStatus();
 	try {
 		st = GetSystemPowerStatus();

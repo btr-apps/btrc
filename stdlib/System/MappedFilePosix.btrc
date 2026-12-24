@@ -1,154 +1,67 @@
-//! POSIX read-only memory-mapped file backing (`mmap` + `munmap` with direct `@realtime` `MmapPtr` memory reads).
+//! Mapping a file into memory with `mmap`.
 
 import Interop.Posix.Fd;
 import Interop.Posix.Raw;
 import Library.System.Error;
 import Library.System.File;
-import Library.System.FilePosix;
+import Library.System.FileBackend;
+import Library.System.MappedFile;
 import Library.System.RawFileStat;
 import Library.System.RawPosix;
 import Library.System.RawPosixMmap;
 
-const u64 POSIX_MAP_FAILED_U64 = 0xFFFFFFFFFFFFFFFF;
-const u64 POSIX_MAP_FAILED_U32 = 0xFFFFFFFF;
+const u64 POSIX_MAP_FAILED = 0xFFFFFFFFFFFFFFFF;
 
-/// POSIX `mmap`-backed read-only file mapping (`@closes`), safely handling 0-byte files without `mmap(len=0)`.
-class PosixMappedFile {
-	private MmapPtr? mappedPtr;
-	private i64 byteLen;
-	private bool closedFlag = false;
+class PosixMapping implements MappedMemory {
+	private MmapPtr memory;
+	private i64 length;
 
-	PosixMappedFile(MmapPtr? ptr, i64 byteLen) {
-		self.mappedPtr = ptr;
-		self.byteLen = byteLen;
+	PosixMapping(MmapPtr memory, i64 length) {
+		self.memory = memory;
+		self.length = length;
 	}
 
-	~PosixMappedFile() {
-		self.closeInternal();
+	public void copyBytesAt(i64 offset, MemoryRange<u8> dst) {
+		self.memory.copyBytesAt(offset, dst);
 	}
 
-	static PosixMappedFile openReadOnly(string path) {
-		i32 rawFd = -1;
+	public u8 readByteAt(i64 index) {
+		return self.memory.readByteAt(index);
+	}
+
+	@noThrow public void close() {
 		try {
-			rawFd = open(path, i32(O_RDONLY() | O_CLOEXEC()), 0);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		}
-		FileDescriptor fd = FileDescriptor(rawFd);
+			munmap(self.memory, self.length);
+		} catch (IError ignored) {}
+	}
+}
+
+/// Maps the file at `path`. An empty file has no mapping, because `mmap` can't map zero bytes.
+MappedFile platformMapFile(string path) {
+	try {
+		FileDescriptor fd = FileDescriptor(open(path, i32(O_RDONLY() | O_CLOEXEC()), 0));
 		try {
-			FileStat st = FileStat();
-			try {
-				fstat(fd.raw(), st);
-			} catch (PlatformError e) {
-				throw SystemError.fromPlatformError(e, path);
-			}
-			FileInfo info = posixInfo(st);
+			FileStat stat = FileStat();
+			fstat(fd.raw(), stat);
+			FileInfo info = posixInfo(stat);
 			if (info.isDirectory) {
 				throw SystemError(SystemErrorKind.IsDirectory, i32(EISDIR()), "MappedFile.openReadOnly", path, "cannot memory-map a directory");
 			}
 			if (!info.isFile) {
 				throw SystemError(SystemErrorKind.InvalidPath, i32(EINVAL()), "MappedFile.openReadOnly", path, "MappedFile requires a regular file");
 			}
-			if (info.size < 0) {
-				throw SystemError(SystemErrorKind.InvalidPath, i32(EINVAL()), "MappedFile.openReadOnly", path, "negative file length");
-			}
 			if (info.size == 0) {
-				return PosixMappedFile(null, 0);
+				return MappedFile(null, 0);
 			}
-			MmapPtr? ptr = mmap(null, info.size, i32(PROT_READ()), i32(MAP_PRIVATE()), fd.raw(), 0);
-			if (ptr == null) {
+			MmapPtr? memory = mmap(null, info.size, i32(PROT_READ()), i32(MAP_PRIVATE()), fd.raw(), 0);
+			if (memory == null || memory.rawAddress() == POSIX_MAP_FAILED) {
 				throw SystemError(SystemErrorKind.Other, i32(EINVAL()), "mmap", path, "failed to memory-map file");
 			}
-			u64 addr = ptr.rawAddress();
-			if (addr == 0 || addr == POSIX_MAP_FAILED_U64 || addr == POSIX_MAP_FAILED_U32) {
-				throw SystemError(SystemErrorKind.Other, i32(EINVAL()), "mmap", path, "failed to memory-map file");
-			}
-			return PosixMappedFile(ptr, info.size);
+			return MappedFile(PosixMapping(memory, info.size), info.size);
 		} finally {
 			fd.close();
 		}
-	}
-
-	@inline @realtime @range(min = 0) i64 length { get {
-		i64 n = self.byteLen;
-		return n >= 0 ? n : 0;
-	} }
-
-	@inline @realtime bool isClosed { get => self.closedFlag; }
-
-	void copyInto(i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64? byteCount) {
-		if (self.closedFlag) {
-			throw StateError("cannot read from closed MappedFile");
-		}
-		if (dstOffset < 0 || dstOffset > dst.length) {
-			throw IndexError(dstOffset, dst.length);
-		}
-		i64 len = byteCount || (dst.length - dstOffset);
-		if (len < 0) {
-			throw InvalidArgumentError("MappedFile copyInto byteCount must be non-negative");
-		}
-		if (len > dst.length - dstOffset) {
-			throw IndexError(dstOffset, dst.length);
-		}
-		if (srcOffset < 0 || srcOffset > self.byteLen || len > self.byteLen - srcOffset) {
-			throw IndexError(srcOffset, self.byteLen);
-		}
-		if (len == 0) {
-			return;
-		}
-		MmapPtr? ptr = self.mappedPtr;
-		if (ptr == null) {
-			throw StateError("MappedFile view is unavailable");
-		}
-		ptr.copyBytesAt(srcOffset, dst.slice(dstOffset, len));
-	}
-
-	MemoryRange<u8> readSlice(i64 offset, i64 count) {
-		if (self.closedFlag) {
-			throw StateError("cannot read from closed MappedFile");
-		}
-		if (count < 0) {
-			throw InvalidArgumentError("MappedFile readSlice count must be non-negative");
-		}
-		if (offset < 0 || offset > self.byteLen || count > self.byteLen - offset) {
-			throw IndexError(offset, self.byteLen);
-		}
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(count);
-		if (count > 0) {
-			self.copyInto(offset, out, 0, count);
-		}
-		return out;
-	}
-
-	u8 readByteAt(i64 index) {
-		if (self.closedFlag) {
-			throw StateError("cannot read from closed MappedFile");
-		}
-		if (index < 0 || index >= self.byteLen) {
-			throw IndexError(index, self.byteLen);
-		}
-		MmapPtr? ptr = self.mappedPtr;
-		if (ptr == null) {
-			throw StateError("MappedFile view is unavailable");
-		}
-		return ptr.readByteAt(index);
-	}
-
-	@noThrow private void closeInternal() {
-		if (self.closedFlag) {
-			return;
-		}
-		self.closedFlag = true;
-		MmapPtr? ptr = self.mappedPtr;
-		self.mappedPtr = null;
-		if (ptr != null && self.byteLen > 0) {
-			try {
-				munmap(ptr, self.byteLen);
-			} catch (IError ignored) {}
-		}
-	}
-
-	@closes @noThrow void close() {
-		self.closeInternal();
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
 	}
 }

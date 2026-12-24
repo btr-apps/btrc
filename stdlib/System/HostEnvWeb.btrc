@@ -12,38 +12,38 @@ void webRequireEnvName(string name) {
 }
 
 /// Always `null`: no variable is ever set.
-@inline string? webLookupHostEnv(string name) {
+@inline string? lookupHostEnv(string name) {
 	return null;
 }
 
 /// Always throws, because nothing could read the variable.
-void webSetHostEnv(string name, string value) {
+void setHostEnv(string name, string value) {
 	webRequireEnvName(name);
 	throw SystemError(SystemErrorKind.Unsupported, 0, "Env.set", "", "a web page has no environment variables");
 }
 
 /// Does nothing: no variable is ever set.
-void webUnsetHostEnv(string name) {
+void unsetHostEnv(string name) {
 	webRequireEnvName(name);
 }
 
 /// Nothing to track, because `Env.set` always throws.
-void webRecordTrackedEnvKey(string key) {}
+void recordTrackedEnvKey(string key) {}
 
 /// Nothing to track, because `Env.set` always throws.
-void webRemoveTrackedEnvKey(string key) {}
+void removeTrackedEnvKey(string key) {}
 
 /// Always empty.
-Vector<string> webReadHostEnvironment() {
+Vector<string> readHostEnvironment() {
 	return [];
 }
 
 /// Always throws: browsers do not reveal the name of the machine they run on.
-string webHostName() {
+string hostMachineName() {
 	throw SystemError(SystemErrorKind.Unsupported, 0, "Env.hostName", "", "the host machine name is not available on WebAssembly");
 }
 
 /// Returns the W3C WebAssembly linear memory page size (64 KiB).
-@inline @realtime i64 webPageSize() {
+@inline @realtime i64 hostPageSize() {
 	return WASM_LINEAR_PAGE_BYTES;
 }

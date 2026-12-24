@@ -1,0 +1,9 @@
+//! Memory and CPU time of this process on Linux and Android, where `ru_maxrss` counts KiB.
+
+import Library.System.PosixMetrics;
+
+const i64 BYTES_PER_KIB = 1024;
+
+(i64, i64, i64) samplePlatformProcessMetrics() {
+	return samplePosixProcessMetrics(BYTES_PER_KIB);
+}

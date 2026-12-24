@@ -1,0 +1,8 @@
+//! Writing an open file or folder through to the disk on Linux and Android.
+
+import Interop.Posix.Raw;
+
+/// Writes a file or folder through to the disk.
+void syncDescriptor(i32 fd) {
+	fsync(fd);
+}

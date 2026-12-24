@@ -3,6 +3,7 @@
 import Library.Core.Bytes.Bytes;
 import Library.System.Error;
 import Library.System.FileBackend;
+import Library.System.FolderBackend;
 
 const i64 FILE_CHUNK_SIZE = 16384;
 const u32 PERMISSION_BITS = 0o777;

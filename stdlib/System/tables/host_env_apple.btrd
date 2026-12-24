@@ -1,7 +1,0 @@
-//! Thin Apple host environment dispatch shim (`HostEnvApple`).
-
-@render("file", body = "//! Generated Apple host environment dispatch shim. Do not edit.\n\nimport Library.System.HostEnvApple;\n\n{@fns}\n")
-render file;
-
-@render("fns", body = "string? lookupHostEnv(string name) {{ return appleLookupHostEnv(name); }}\nvoid setHostEnv(string name, string value) {{ appleSetHostEnv(name, value); }}\nvoid unsetHostEnv(string name) {{ appleUnsetHostEnv(name); }}\nvoid recordTrackedEnvKey(string key) {{ appleRecordTrackedEnvKey(key); }}\nvoid removeTrackedEnvKey(string key) {{ appleRemoveTrackedEnvKey(key); }}\nVector<string> readHostEnvironment() {{ return appleReadHostEnvironment(); }}\nstring hostMachineName() {{ return appleHostName(); }}\ni64 hostPageSize() {{ return applePageSize(); }}")
-render fns;

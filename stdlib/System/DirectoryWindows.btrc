@@ -3,7 +3,7 @@
 import Interop.Windows.WideString;
 import Interop.Windows.Win32;
 import Library.System.Error;
-import Library.System.FileWindows;
+import Library.System.FileBackend;
 import Library.System.Path;
 import Library.System.RawWinFind;
 import Library.System.RawWinFs;
@@ -23,7 +23,7 @@ struct WinEntry {
 }
 
 /// The names inside `path`.
-Vector<string> winListDirectory(string path) {
+Vector<string> platformListDirectory(string path) {
 	Vector<WinEntry> entries = winListEntries(path);
 	Vector<string> names = Vector<string>(entries.length);
 	for entry in entries {
@@ -68,7 +68,7 @@ Vector<WinEntry> winListEntries(string path) {
 		if (e.code == i32(ERROR_FILE_NOT_FOUND())) {
 			// Empty root volumes (e.g. `D:\`) have no `.` or `..` entries, so `FindFirstFileW` reports `ERROR_FILE_NOT_FOUND`.
 			try {
-				if (winFileInfo(path).isDirectory) {
+				if (platformFileInfo(path).isDirectory) {
 					return [];
 				}
 			} catch (IError ignored) {}
@@ -78,7 +78,7 @@ Vector<WinEntry> winListEntries(string path) {
 }
 
 /// Creates a single directory at `path` via `CreateDirectoryW`.
-void winCreateDirectory(string path, u32 mode) {
+void platformCreateDirectory(string path, u32 mode) {
 	try {
 		createDirectory(path);
 	} catch (PlatformError e) {
@@ -87,7 +87,7 @@ void winCreateDirectory(string path, u32 mode) {
 }
 
 /// Removes an empty directory at `path` via `RemoveDirectoryW`.
-void winRemoveDirectory(string path) {
+void platformRemoveDirectory(string path) {
 	try {
 		removeDirectory(path);
 	} catch (PlatformError e) {
@@ -96,7 +96,7 @@ void winRemoveDirectory(string path) {
 }
 
 /// Returns the current working directory via bounds-checked `GetCurrentDirectoryW`.
-string winCurrentDirectory() {
+string platformCurrentDirectory() {
 	i64 cap = WIN_CWD_INITIAL_CAP;
 	while (cap <= WIN_CWD_MAX_CAP) {
 		MemoryRange<u16> buf = MemoryRange.allocate<u16>(cap);
@@ -114,7 +114,7 @@ string winCurrentDirectory() {
 }
 
 /// Changes the current working directory via `SetCurrentDirectoryW`.
-void winSetCurrentDirectory(string path) {
+void platformSetCurrentDirectory(string path) {
 	try {
 		SetCurrentDirectoryW(utf8ToWideNullTerminated(path));
 	} catch (PlatformError e) {
@@ -123,8 +123,8 @@ void winSetCurrentDirectory(string path) {
 }
 
 /// The bytes this user can still write to the volume of `path`, by `GetDiskFreeSpaceExW`, which takes folders only.
-i64 winFreeBytes(string path) {
-	string folder = winFileInfo(path).isDirectory ? path : Path.parent(path);
+i64 platformFreeBytes(string path) {
+	string folder = platformFileInfo(path).isDirectory ? path : Path.parent(path);
 	try {
 		var (free, _, _) = GetDiskFreeSpaceExW(utf8ToWideNullTerminated(Path.hasTrailingSeparator(folder) ? folder : f"{folder}\\"));
 		return i64(free.quadPart);
@@ -134,6 +134,6 @@ i64 winFreeBytes(string path) {
 }
 
 /// Returns the current Win32 process ID as `i32`.
-i32 winDirCurrentPid() {
+i32 platformDirCurrentPid() {
 	return i32(processId());
 }

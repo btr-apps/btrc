@@ -7,7 +7,7 @@ import Library.System.PowerTypes;
 const u8 WEB_BATTERY_FULL_PERCENT = 100;
 
 /// Queries live browser battery state when exposed by the user agent; reports `isSupported = false` otherwise.
-(BatteryStatus, u8?, bool, bool, bool) queryPlatformPowerState() {
+(BatteryStatus, u8?, bool, bool, bool) platformPowerSnapshot() {
 	WebPowerState? snap = queryBattery();
 	if (snap == null) {
 		return (BatteryStatus.Unknown, null, false, false, false);

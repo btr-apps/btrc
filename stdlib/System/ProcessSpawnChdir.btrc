@@ -14,7 +14,7 @@ void addCloseIfAboveStderr(ChdirSpawnFileActions actions, i32 fd) {
 }
 
 /// Spawns `program` in its own process group with piped stdio and kernel-atomic `cwd` via `posix_spawn_file_actions_addchdir_np`.
-i32 spawnChdirProcessWithPipes(string program, Vector<string> argv, Vector<string> envp, i32 inReadFd, i32 inWriteFd, i32 outReadFd, i32 outWriteFd, i32 errReadFd, i32 errWriteFd, string? cwd) {
+i32 spawnChildProcessWithPipes(string program, Vector<string> argv, Vector<string> envp, i32 inReadFd, i32 inWriteFd, i32 outReadFd, i32 outWriteFd, i32 errReadFd, i32 errWriteFd, string? cwd) {
 	ChdirSpawnFileActions actions = ChdirSpawnFileActions();
 	try {
 		posix_spawn_file_actions_init(actions);

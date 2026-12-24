@@ -5,7 +5,7 @@ import Interop.Posix.Process;
 import Library.System.Error;
 import Library.System.RawFileStat;
 
-Vector<string> posixListDirectory(string path) {
+Vector<string> platformListDirectory(string path) {
 	try {
 		return listDirectory(path);
 	} catch (PlatformError e) {
@@ -13,7 +13,7 @@ Vector<string> posixListDirectory(string path) {
 	}
 }
 
-void posixCreateDirectory(string path, u32 mode) {
+void platformCreateDirectory(string path, u32 mode) {
 	try {
 		createDirectory(path, mode);
 	} catch (PlatformError e) {
@@ -21,7 +21,7 @@ void posixCreateDirectory(string path, u32 mode) {
 	}
 }
 
-void posixRemoveDirectory(string path) {
+void platformRemoveDirectory(string path) {
 	try {
 		removeDirectory(path);
 	} catch (PlatformError e) {
@@ -29,7 +29,7 @@ void posixRemoveDirectory(string path) {
 	}
 }
 
-string posixCurrentDirectory() {
+string platformCurrentDirectory() {
 	try {
 		return currentDirectory();
 	} catch (PlatformError e) {
@@ -37,7 +37,7 @@ string posixCurrentDirectory() {
 	}
 }
 
-void posixSetCurrentDirectory(string path) {
+void platformSetCurrentDirectory(string path) {
 	try {
 		changeDirectory(path);
 	} catch (PlatformError e) {
@@ -45,7 +45,7 @@ void posixSetCurrentDirectory(string path) {
 	}
 }
 
-i64 posixFreeBytes(string path) {
+i64 platformFreeBytes(string path) {
 	VolumeStat info = VolumeStat();
 	try {
 		statfs(path, info);
@@ -55,6 +55,6 @@ i64 posixFreeBytes(string path) {
 	return Math.satMul(i64(info.freeBlocks()), i64(info.blockSize()));
 }
 
-i32 posixDirCurrentPid() {
+i32 platformDirCurrentPid() {
 	return processId();
 }

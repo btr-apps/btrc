@@ -1,4 +1,0 @@
-//! Thin Windows executable path dispatch shim (`ProcessExecWindows`).
-
-@render("file", body = "//! Generated Windows executable path dispatch shim. Do not edit.\n\nimport Library.System.ProcessExecWindows;\n\nstring currentExecutablePath() {{\n\treturn winExecutablePath();\n}}\n")
-render file;

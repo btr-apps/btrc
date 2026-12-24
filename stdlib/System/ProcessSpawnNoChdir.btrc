@@ -14,9 +14,9 @@ void addCloseIfAboveStderr(SpawnFileActions actions, i32 fd) {
 }
 
 /// Spawns `program` in its own process group with piped stdio, rejecting non-null `cwd` with `SystemErrorKind.Unsupported`.
-i32 spawnNoChdirProcessWithPipes(string program, Vector<string> argv, Vector<string> envp, i32 inReadFd, i32 inWriteFd, i32 outReadFd, i32 outWriteFd, i32 errReadFd, i32 errWriteFd, string? cwd, string osLabel) {
+i32 spawnChildProcessWithPipes(string program, Vector<string> argv, Vector<string> envp, i32 inReadFd, i32 inWriteFd, i32 outReadFd, i32 outWriteFd, i32 errReadFd, i32 errWriteFd, string? cwd) {
 	if (cwd != null) {
-		throw SystemError(SystemErrorKind.Unsupported, i32(EOPNOTSUPP()), "Process.run", cwd, f"atomic child cwd is unsupported on {osLabel}");
+		throw SystemError(SystemErrorKind.Unsupported, i32(EOPNOTSUPP()), "Process.run", cwd, "this system can't start a program in another folder");
 	}
 	SpawnFileActions actions = SpawnFileActions();
 	try {

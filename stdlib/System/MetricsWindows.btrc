@@ -11,7 +11,7 @@ const i64 WIN32_NANOS_PER_100NS_UNIT = 100;
 }
 
 /// Samples live `(rssBytes, cpuNanos, wallNanos)` for the current Windows process.
-(i64, i64, i64) sampleWinProcessMetrics() {
+(i64, i64, i64) samplePlatformProcessMetrics() {
 	i64 wallNs = Math.max(0, Clock.monotonicNanos());
 	WinPseudoHandle? proc = GetCurrentProcess();
 	if (proc == null) {

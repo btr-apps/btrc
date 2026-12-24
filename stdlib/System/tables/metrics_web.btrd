@@ -1,4 +1,0 @@
-//! Web process metrics backend dispatch shim (`MetricsWeb`).
-
-@render("file", body = "//! Generated Web process metrics backend. Do not edit.\n\nimport Library.System.MetricsWeb;\n\n(i64, i64, i64) samplePlatformProcessMetrics() {{\n\treturn sampleWebProcessMetrics();\n}}\n")
-render file;

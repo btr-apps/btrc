@@ -1,7 +1,0 @@
-//! Thin Web host environment dispatch shim (`HostEnvWeb`).
-
-@render("file", body = "//! Generated Web host environment dispatch shim. Do not edit.\n\nimport Library.System.HostEnvWeb;\n\n{@fns}\n")
-render file;
-
-@render("fns", body = "string? lookupHostEnv(string name) {{ return webLookupHostEnv(name); }}\nvoid setHostEnv(string name, string value) {{ webSetHostEnv(name, value); }}\nvoid unsetHostEnv(string name) {{ webUnsetHostEnv(name); }}\nvoid recordTrackedEnvKey(string key) {{ webRecordTrackedEnvKey(key); }}\nvoid removeTrackedEnvKey(string key) {{ webRemoveTrackedEnvKey(key); }}\nVector<string> readHostEnvironment() {{ return webReadHostEnvironment(); }}\nstring hostMachineName() {{ return webHostName(); }}\ni64 hostPageSize() {{ return webPageSize(); }}")
-render fns;

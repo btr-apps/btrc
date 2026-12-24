@@ -177,7 +177,7 @@ class FolderLevel {
 /// Removes the file, link or folder at `path`, and everything in the folder. It opens each folder without following links and
 /// removes names from the open folder. Only one folder is open at a time, however deep they go: on the way back up it opens
 /// `..`, and stops if that isn't the folder it came from.
-void posixRemoveTree(string path) {
+void platformRemoveTree(string path) {
 	string root = Path.fileName(path);
 	if (root.isEmpty || root == "." || root == ".." || Path.isRootOnly(root)) {
 		throw SystemError(SystemErrorKind.InvalidPath, 0, "Directory.removeAll", path, "the path must end with the name of what to remove");
@@ -308,7 +308,7 @@ void keepOwnerAndMode(i32 fd, FileStat old, u32? mode) {
 ///
 /// A file that is already there keeps its owner and permission bits, unless `mode` says otherwise. A new one gets `mode`,
 /// or `newMode` less the umask. A replaced or `durable` file is on the disk before it takes its place.
-void posixReplaceFile(string path, u32 newMode, u32? mode, bool durable, Function<MemoryRange<u8>?()> next) {
+void platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Function<MemoryRange<u8>?()> next) {
 	try {
 		var (folder, name) = posixFollowLinks(path);
 		FileStat? old = folder.stat(name);

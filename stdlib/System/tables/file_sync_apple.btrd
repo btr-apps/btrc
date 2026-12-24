@@ -1,4 +1,0 @@
-//! Writing an open file or folder through to the disk on Apple systems.
-
-@render("file", body = "//! Generated Apple FileSync backend. Do not edit.\n\nimport Interop.Posix.Raw;\nimport Library.System.RawAppleFcntl;\nimport Library.System.RawPosix;\n\n/// Writes a file or folder through to the disk. `fsync` alone stops at the drive's own memory here, and some volumes know only that. An error of the disk stays an error.\nvoid syncDescriptor(i32 fd) {{\n\ttry {{\n\t\tfcntl(fd, i32(F_FULLFSYNC()), 0);\n\t}} catch (PlatformError e) {{\n\t\tif (e.code == i32(EIO())) {{\n\t\t\tthrow e;\n\t\t}}\n\t\tfsync(fd);\n\t}}\n}}\n")
-render file;

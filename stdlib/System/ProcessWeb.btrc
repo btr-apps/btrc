@@ -4,10 +4,10 @@ import Library.System.Error;
 import Library.System.SignalTable;
 
 /// Placeholder `@closes` child process handle on WebAssembly where OS subprocesses are unavailable.
-class WebChildProcess {
+class PlatformChildProcess {
 	private bool closedFlag = true;
 
-	WebChildProcess() {}
+	PlatformChildProcess() {}
 
 	@inline @realtime i32 pid { get => 0; }
 
@@ -36,30 +36,30 @@ SystemError webNoProcessIdentity(string op) {
 	return SystemError(SystemErrorKind.Unsupported, 0, op, "", "process and user IDs do not exist on WebAssembly");
 }
 
-i32 webProcessPid() {
+i32 platformProcessPid() {
 	throw webNoProcessIdentity("Process.pid");
 }
 
-i32 webProcessParentPid() {
+i32 platformProcessParentPid() {
 	throw webNoProcessIdentity("Process.parentPid");
 }
 
-u32 webProcessUid() {
+u32 platformProcessUid() {
 	throw webNoProcessIdentity("Process.uid");
 }
 
-u32 webProcessEffectiveUid() {
+u32 platformProcessEffectiveUid() {
 	throw webNoProcessIdentity("Process.effectiveUid");
 }
 
-@inline @realtime bool webIsExecutableFile(string candidate) {
+@inline @realtime bool platformIsExecutableFile(string candidate) {
 	return false;
 }
 
-WebChildProcess webSpawnProcess(string program, Vector<string> args, Vector<string>? env) {
+PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, Vector<string>? env) {
 	throw SystemError(SystemErrorKind.Unsupported, 0, "Process.spawn", program, "subprocesses are not supported on WebAssembly");
 }
 
-(i32, i32, string, string) webRunProcess(string program, Vector<string>? args, Map<string, string>? env, string? cwd, MemoryRange<u8>? stdinData, i32? timeoutMs) {
+(i32, i32, string, string) platformRunProcess(string program, Vector<string>? args, Map<string, string>? env, string? cwd, MemoryRange<u8>? stdinData, i32? timeoutMs) {
 	throw SystemError(SystemErrorKind.Unsupported, 0, "Process.run", program, "subprocesses are not supported on WebAssembly");
 }

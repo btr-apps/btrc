@@ -1,7 +1,0 @@
-//! Thin Windows `DirectoryBackend` dispatch shim (`DirectoryWindows`).
-
-@render("file", body = "//! Generated Windows DirectoryBackend dispatch shim. Do not edit.\n\nimport Library.System.DirectoryWindows;\nimport Library.System.FolderWindows;\n\n{@fns}\n")
-render file;
-
-@render("fns", body = "Vector<string> platformListDirectory(string path) {{ return winListDirectory(path); }}\nvoid platformCreateDirectory(string path, u32 mode) {{ winCreateDirectory(path, mode); }}\nvoid platformRemoveDirectory(string path) {{ winRemoveDirectory(path); }}\nstring platformCurrentDirectory() {{ return winCurrentDirectory(); }}\nvoid platformSetCurrentDirectory(string path) {{ winSetCurrentDirectory(path); }}\nvoid platformRemoveTree(string path) {{ winRemoveTree(path); }}\ni64 platformFreeBytes(string path) {{ return winFreeBytes(path); }}\ni32 platformDirCurrentPid() {{ return winDirCurrentPid(); }}")
-render fns;

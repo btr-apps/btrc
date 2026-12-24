@@ -1,0 +1,7 @@
+//! Memory and CPU time of this process on Apple systems, where `ru_maxrss` counts bytes.
+
+import Library.System.PosixMetrics;
+
+(i64, i64, i64) samplePlatformProcessMetrics() {
+	return samplePosixProcessMetrics(1);
+}
