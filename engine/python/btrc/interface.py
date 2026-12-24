@@ -95,13 +95,16 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         found["errors"].append([node[2], f"a declaration says once who can use it, and '{feature.label}' says it "
                                          f"again"])
     access, is_inline, acc = said or access, feature.annotation("inline") is not None, feature.accessor
+    derives = feature.derives and "TypeName" not in feature.declares  # around the declaration of a type
     if (is_inline and inlined) or (feature.closes and closes) or (feature.mutating_wrap and mut) or (
-            feature.align_wrap and align):
+            feature.align_wrap and align) or (derives and found.get("layout")):
         found["errors"].append([node[2], f"'{feature.label}' is already on this declaration"])
     if acc and accessor:
         found["errors"].append([node[2], f"'{feature.label}' can't be combined with another property accessor"])
     inlined, accessor, weak = is_inline or inlined, acc or accessor, feature.weak or weak
     closes, mut, parameters = feature.closes or closes, feature.mutating_wrap or mut, children(language, node)
+    if derives:
+        found["layout"] = feature.name
     if feature.align_wrap:
         raw_a = next((number(c[2]) for p, c in parameters if p.takes == "Number" and c[0] == LEAF), None)
         align = raw_a if isinstance(raw_a, int) and 1 <= raw_a <= 4096 and not (raw_a & (raw_a - 1)) else -1
@@ -219,7 +222,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         {each[0] for each in named} if const else found.get("consts", {}).keys())
     if consts and (const or feature.bounds in ("min", "range")):
         found.setdefault("consts", {}).update(dict.fromkeys(consts, None if const else rng))
-    lazy = feature.annotation("lazy") is not None
+    lazy, alone = feature.annotation("lazy") is not None, feature.annotation("exclusive")
+    takes = alone is not None and (not by_itself(language, node) or found.get("accessor") == "set")
     bad_acc = (acc and len(found["errors"]) == before and (
         found.get("kind") != "Function" or not found["object"] or found.get("constructor")
         or found["generics"] or found["defaults"] or found["name"] in language.operators
@@ -234,7 +238,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
               or found.get("reference_counted") is not True),
          f"'{feature.label}' is for the declaration of a type" if found.get("kind") != "TypeName"
          else f"'{feature.label}' can't go on '{found['name']}'"),
-        (feature.align_wrap and len(found["errors"]) == before
+        ((feature.align_wrap or derives) and len(found["errors"]) == before
          and (found.get("kind") != "TypeName" or found.get("reference_counted") is True),
          f"'{feature.label}' is for a value type declaration"),
         (feature.mutating_wrap and len(found["errors"]) == before and (
@@ -274,6 +278,9 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         (feature.proven and len(found["errors"]) == before and (
             not by_itself(language, node) or found.get("kind") != "Function" or found.get("constructor")),
          f"'{feature.label}' is for a member function"),
+        (alone is not None and not takes and len(found["errors"]) == before and (
+            found.get("kind") != "Function" or found.get("constructor") or found.get("result") == language.void_type),
+         f"'{feature.label}' is for a parameter, or a function with a result"),
         (bad_acc, f"'{feature.label}' is for an object property {role}"),
     ]
     found["errors"].extend([node[2], msg] for bad, msg in checks if bad)
@@ -281,6 +288,10 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         found.setdefault("contracts", []).append(node[2])
     if lazy:
         found.setdefault("lazy", []).append(len(found["parameters"]) - 1)
+    if takes:
+        found.setdefault("exclusive_params", []).append(len(found["parameters"]) - 1)
+    elif alone is not None:
+        found["exclusive"] = "self" if alone.values else "result"
     return found
 
 
