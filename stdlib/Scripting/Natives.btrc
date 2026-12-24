@@ -1,6 +1,6 @@
 //! Natives: the functions that scripts can call without a script having made them, those of the engine and of the host.
 
-import Library.Scripting.{Error, Heap, Layouts, Limits, Operations, Permissions, Slot, Value};
+import Library.Scripting.{Error, Heap, Layouts, Limits, Operations, Permissions, Program, Slot, Usage, Value};
 
 /// How many bytes `find` compares between two counts of its work.
 const i64 NATIVE_FIND_BYTES = 4096;
@@ -42,16 +42,56 @@ struct NativeArguments {
 	}
 }
 
-/// The native functions of one engine, by number, and the lines that scripts printed.
+/// The lines that scripts printed, which count as memory of the engine that they print to.
+class ScriptOutput {
+	private EngineUsage usage;
+	Vector<string> lines = [];
+	private FormatBudget printed = FormatBudget();
+	private i64 items = 0;
+
+	ScriptOutput(EngineUsage usage) {
+		self.usage = usage;
+	}
+
+	/// Adds a line with the texts of the arguments.
+	void printLine(ScriptOperations operations, NativeArguments arguments) {
+		StringBuilder line = StringBuilder();
+		FormatBudget budget = self.printed;
+		budget.steps = 0;
+		for (i64 i = 0; i < arguments.count; i += 1) {
+			operations.usage.work(1);
+			if (i > 0) {
+				budget.add(operations, 1);
+				line.append(" ");
+			}
+			line.append(operations.format(arguments[i], 0, budget));
+		}
+		operations.take(1);
+		i64 taken = operations.ownItems();
+		if (operations.usage !== self.usage) {
+			operations.usage.giveBack(taken);
+			self.usage.take(taken);
+		}
+		self.items += taken;
+		self.lines.push(line.toString());
+	}
+
+	/// Forgets the lines, and gives their memory back.
+	void clear() {
+		self.lines.clear();
+		self.printed = FormatBudget();
+		self.usage.giveBack(self.items);
+		self.items = 0;
+	}
+}
+
+/// The native functions of one engine, by number.
 class ScriptNatives {
 	private Vector<NativeFunction> functions = [];
 	private Map<string, i64> numbers = {};
 
 	/// The texts that `type` returns.
 	private Map<string, Slot> typeNames = {};
-	Vector<string> output = [];
-	private FormatBudget printed = FormatBudget();
-	private i64 printedItems = 0;
 
 	ScriptNatives() {
 		self.add("len", BuiltinKind.Len, 1);
@@ -104,19 +144,27 @@ class ScriptNatives {
 		}
 	}
 
-	/// Forgets the printed lines, and gives their memory back.
-	void clearOutput(ScriptOperations operations) {
-		self.output.clear();
-		self.printed = FormatBudget();
-		operations.usage.giveBack(self.printedItems);
-		self.printedItems = 0;
+	/// The number of the function `name`, or -1 if nothing has named it.
+	i64 knownNumber(string name) {
+		i64? known = self.numbers[name];
+		return known == null ? -1 : known;
+	}
+
+	/// Forgets the functions of the host. Names that only they had mean nothing any more in `globals`.
+	void forgetCallbacks(ScriptGlobals globals) {
+		for function in self.functions {
+			if (function.callback != null && function.builtin == BuiltinKind.None) {
+				globals.removeNative(function.name);
+			}
+			function.callback = null;
+		}
 	}
 
 	/// Calls the function of the engine `function`. What the policy denies, and a limit that is reached, are errors that the
 	/// script can't catch.
 	Slot call(NativeFunction function, ScriptOperations operations, NativeArguments arguments) {
 		if (!operations.permissions.isBuiltinAllowed(function.name)) {
-			throw ScriptSandboxError(f"builtin '{function.name}' is disallowed by sandbox policy", operations.usage.line);
+			throw ScriptSandboxError(f"builtin '{function.name}' is disallowed by sandbox policy", operations.usage.counts.line);
 		}
 		if (function.arity >= 0 && arguments.count != function.arity) {
 			throw ScriptRuntimeError(f"builtin '{function.name}' expects {function.arity} arguments, got {arguments.count}");
@@ -169,7 +217,7 @@ class ScriptNatives {
 			case BuiltinKind.Range:
 				return ScriptNatives.range(operations, arguments);
 			case BuiltinKind.Print:
-				self.printLine(operations, arguments);
+				operations.output.printLine(operations, arguments);
 				return Slot.ofNull();
 			case BuiltinKind.None:
 				throw ScriptRuntimeError(f"unknown native function '{function.name}'");
@@ -197,7 +245,7 @@ class ScriptNatives {
 
 	private static void requireMutation(ScriptOperations operations, string name) {
 		if (!operations.permissions.allowMutation) {
-			throw ScriptSandboxError(f"{name}() is disallowed in read-only sandbox", operations.usage.line);
+			throw ScriptSandboxError(f"{name}() is disallowed in read-only sandbox", operations.usage.counts.line);
 		}
 	}
 
@@ -461,22 +509,5 @@ class ScriptNatives {
 			}
 		}
 		return made;
-	}
-
-	private void printLine(ScriptOperations operations, NativeArguments arguments) {
-		StringBuilder line = StringBuilder();
-		FormatBudget budget = self.printed;
-		budget.steps = 0;
-		for (i64 i = 0; i < arguments.count; i += 1) {
-			operations.usage.work(1);
-			if (i > 0) {
-				budget.add(operations, 1);
-				line.append(" ");
-			}
-			line.append(operations.format(arguments[i], 0, budget));
-		}
-		operations.take(1);
-		self.printedItems += operations.ownItems();
-		self.output.push(line.toString());
 	}
 }
