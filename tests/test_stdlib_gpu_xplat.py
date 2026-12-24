@@ -411,7 +411,11 @@ void buffers(GpuDevice dev) {
 
 void tiles(GpuDevice dev) {
 \tWorkScheduler sched = WorkScheduler(1, 4); try {
-\tTileStore store = TileStore(dev, 8, 8, GpuFormat.RGBA8Unorm, 4, 2560, 2); try {
+\t// Devices pad rows to different lengths. A frame has room for a small and a full tile, and a byte too little for one more.
+\ti64 row = dev.limits.textureRowPitchAlignment;
+\ti64 smallTile = (8 + row - 1) / row * row * 2;
+\ti64 fullTile = (32 + row - 1) / row * row * 8;
+\tTileStore store = TileStore(dev, 8, 8, GpuFormat.RGBA8Unorm, 4, smallTile + 2 * fullTile - 1, 2); try {
 \tTilePyramidCache cache = TilePyramidCache.inStore(store, 65536, 65536, sched); try {
 \t\tTileKey a = TileKey(0, 1, 2, 3);
 \t\tTileKey b = TileKey(0, 1, 2, 4);
