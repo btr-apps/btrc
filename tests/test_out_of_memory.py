@@ -290,8 +290,6 @@ void main() {
 }
 """)
 
-    # Today a tree loses a slot when there is no memory for a node's tag.
-    @unittest.expectedFailure
     def test_a_view_tree_that_cannot_grow(self):
         self.prints(["failed true, wrong 0"], "UI", "UI.Tree.ViewTree UI.ControlCatalog", """
 void main() {
