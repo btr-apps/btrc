@@ -789,7 +789,7 @@ class Errors(Case):
                 (3, "native = 1\n", "'package.native' has to be true or false"),
                 (4, '[dependencies]\nShapes = "../Shapes"\n', "'dependencies.Shapes' has to be a table"),
                 (5, '[dependencies.Shapes]\npath = "../Shapes"\nbranch = "1"\n',
-                 "'dependencies.Shapes.branch' isn't one of its keys, which are path")):
+                 "'dependencies.Shapes.branch' isn't one of its keys, which are path, git, version")):
             workspace.write("btrc.toml", f'[package]\nname = "Hello"\n{declared}')
             self.assertEqual(workspace.build().diagnostics, [f"btrc.toml:{line}:1: error E0144: {expected}"])
         workspace.write("btrc.toml", "")

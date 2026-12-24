@@ -4,9 +4,9 @@ import Library.GPU.RawApplePool;
 
 /// Caches the `NSAutoreleasePool` class and `"new"` KVC selector so Foundation and Metal
 /// autoreleased temporaries are drained deterministically with zero closure allocations.
-class MetalAutoreleaseHelper {
-	PoolClass? poolClass;
-	NSString? keyNew;
+struct MetalAutoreleaseHelper {
+	const PoolClass? poolClass;
+	const NSString? keyNew;
 
 	MetalAutoreleaseHelper() {
 		self.poolClass = objc_lookUpClass("NSAutoreleasePool");
