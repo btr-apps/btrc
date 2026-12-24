@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from btrc.build import build
-from manifests import here
+from manifests import here, manifest
 from test_gpu import verify_spirv
 from test_soundness import Programs
 
@@ -334,7 +334,7 @@ class Shaders(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         package = Path(folder.name) / "Shaders"
         package.mkdir()
-        (package / "package.btrd").write_text("package Shaders;\n")
+        (package / "btrc.toml").write_text(manifest("Shaders"))
         (package / "Kernels.btrc").write_text(f"""
         u32 bump(ReadWriteBuffer<u32> b, u32 i) {{ b[i] = b[i] + 1; return b[i]; }}
         u32 pair(u32 a, u32 b) {{ return a * 10 + b; }}

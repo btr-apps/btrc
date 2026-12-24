@@ -9,6 +9,10 @@
 	"-ffp-contract=off", replace)
 @flags("-lkernel32", "-lws2_32", "-municode", stage = link)
 @flags("-Wl,--gc-sections", stage = link, profile = release)
+@flags("-O2", stage = source, replace)
+@flags("-O2", profile = static, replace)
+@flags("-O2", profile = shared, replace)
+@flags("{name}.dll", stage = name, profile = shared, replace)
 @flags("-municode", stage = link, profile = live, replace)
 @predefined("_WIN32", "_WIN32_WINNT=0x0a00", "_WIN64", "__BIGGEST_ALIGNMENT__=16", "__BITINT_MAXWIDTH__=8388608",
 	"__FLT16_DECIMAL_DIG__=5", "__FLT16_DENORM_MIN__=5.9604644775390625e-8F16", "__FLT16_DIG__=3",
