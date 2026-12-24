@@ -335,7 +335,6 @@ class Threads(Programs):
                     "\tspot.move();", "\tsum.add(spot.x);", "\treturn p;", "});", "Point p = task.join();",
                     'Console.print(f"{p.x} {p.list[0]} {sum.get()}");', before=given)
 
-    @unittest.expectedFailure  # today it only has to be @noThrow or @realtime, so both threads write to `counter`
     def test_a_callback_on_another_thread_changes_nothing_that_it_was_given(self):
         for thread in ('thread = "worker"', "realtime = true"):
             with self.subTest(thread):
