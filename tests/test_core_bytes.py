@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -283,4 +284,64 @@ void main() {
 		return held.id;
 	});
 }
+""")
+
+    def test_checksums(self):
+        # Every length from every start in a word, and then enough bytes that every entry of every table is used.
+        def castagnoli(data: bytes) -> int:
+            state = 0xFFFFFFFF
+            for byte in data:
+                state ^= byte
+                for _ in range(8):
+                    state = state >> 1 ^ (0x82F63B78 if state & 1 else 0)
+            return state ^ 0xFFFFFFFF
+
+        state, data = 7, bytearray()
+        for _ in range(300000):
+            state = (state * 1103515245 + 12345) & 0x7FFFFFFF
+            data.append(state >> 16 & 0xFF)
+        data, short = bytes(data), 0
+        for start in range(17):
+            for length in range(70):
+                piece = data[start:start + length]
+                short = (short * 31 + zlib.crc32(piece) + 7 * castagnoli(piece)) & 0xFFFFFFFFFFFFFFFF
+        text = "naïve " * 11
+        self.prints([str(short), "true", str(zlib.crc32(data)), str(castagnoli(data)),
+                     str(zlib.crc32(text.encode())), str(castagnoli(text.encode()))], f"""
+import Library.Core.Bytes.CRC32;
+/// The checksum of a piece that begins with `cut` bytes, then has five that are added one by one, and then a thousand.
+u32 inPieces(MemoryRange<u8> data, i64 cut, bool isCastagnoli) {{
+	CRC32 sum = CRC32(isCastagnoli);
+	sum.update(data.slice(0, cut));
+	for (i64 index = cut; index < cut + 5; index += 1) {{ sum.updateByte(data[index]); }}
+	sum.update(data.slice(cut + 5, 1000));
+	return sum.finish();
+}}
+void main() {{
+	MemoryRange<u8> data = MemoryRange.allocate<u8>(300000);
+	u32 state = 7;
+	for (i64 index = 0; index < data.length; index += 1) {{
+		state = (state * 1103515245 + 12345) & 0x7FFFFFFF;
+		data[index] = u8((state >> 16) & 0xFF);
+	}}
+	u64 short = 0;
+	for (i64 start = 0; start < 17; start += 1) {{
+		for (i64 length = 0; length < 70; length += 1) {{
+			MemoryRange<u8> piece = data.slice(start, length);
+			short = short * 31 + u64(CRC32.compute(piece)) + 7 * u64(CRC32.computeC(piece));
+		}}
+	}}
+	Console.print(short);
+	bool isRight = true;
+	for (i64 cut = 0; cut < 40; cut += 1) {{
+		MemoryRange<u8> whole = data.slice(0, cut + 1005);
+		isRight = isRight && inPieces(data, cut, false) == CRC32.compute(whole) && inPieces(data, cut, true) == CRC32.computeC(whole);
+	}}
+	Console.print(isRight);
+	Console.print(CRC32.compute(data));
+	Console.print(CRC32.computeC(data));
+	string text = "{text}";
+	Console.print(CRC32.computeString(text));
+	Console.print(CRC32.computeCString(text));
+}}
 """)

@@ -22,7 +22,7 @@ public class CodecOps {
 
 	/// The word at a byte offset that the caller has checked. The address needn't be aligned: an element is loaded byte
 	/// by byte as far as C knows, which is one instruction where the processor allows it. Every target is little-endian.
-	@inline @realtime private static T load<T : bitwise>(Address<u8> start, i64 off) {
+	@inline @realtime static T load<T : bitwise>(Address<u8> start, i64 off) {
 		return @loadElement(@reinterpretAddress<T>(Memory.offset(start, off)), 0);
 	}
 
