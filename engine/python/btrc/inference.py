@@ -529,9 +529,6 @@ class Inference:
         if "@!" in word.text:
             raise CheckError(word, "E0139", self.types.instance(word.text, True), False)
         found = self.types.get(word.text)
-        if found is None and word.text in self.table.variables:
-            raise CheckError(word, "E0102", f"'{word.text}' isn't a constant that is set to a whole number, so it "
-                                            f"can't be a length", False)
         if found is None or (found.void and found.instance_of is not None):
             raise CheckError(word, "E0102", self.types.instance(word.text, True), False)
         return word

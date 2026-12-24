@@ -96,6 +96,7 @@ public class ArithmeticError extends Error {
 
 /// Thrown when an index or capacity is out of range.
 public class IndexError extends Error {
+	/// The index. A `u64` from 2^63 up is negative here.
 	public i64 index;
 	public i64 length;
 

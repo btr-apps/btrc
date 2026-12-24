@@ -435,6 +435,24 @@ void main() { use(); Console.print(Node.live); }
 """, ["0.5 7 1", "1.5 9 7 1", "0"])
         self.assertIn("self->samples = *btrc__fill__into__FixedArray__2__f32__0__4194304__0(&self->samples, ", self.code(name))
 
+    def test_an_array_that_replaces_objects_ends_them_after_it_is_made(self):
+        self.prints("""class Node {
+	public i32 id;
+	public Node(i32 id) { self.id = id; Console.print(id); }
+	~Node() { Console.print(-self.id); }
+}
+class Pair { public Node[2] nodes; public Pair(Node first) { self.nodes = [first; 2]; } }
+void main() {
+	Pair pair = Pair(Node(1));
+	pair.nodes = [Node(2); 2];
+	pair.nodes = [pair.nodes[0]; 2];
+	Console.print(pair.nodes[1].id);
+	Node[2] local = [Node(3); 2];
+	local = [Node(4); 2];
+	Console.print("end");
+}
+""", ["1", "2", "-1", "2", "3", "4", "-3", "end", "-4", "-2"])
+
     def test_a_constant_with_one_value_for_each_element(self):
         self.prints("""const i32 COUNT = 3;
 struct P { public i32 x; public f32[2] y; }
