@@ -435,7 +435,7 @@ irreducible inlineMember;
 @emit("{type} {name};", keep = "object->{name} = {T.keep}(object->{name});",
 	last = "{T.drop}(object->{name});", visit = "{T.visit}(object->{name}, cb__, ctx__);")
 irreducible field;
-@emit("{type} {name};", start = "made->{name} = {value};",
+@emit("{type} {name};", start = "made->{name} = {value};", place = "made->{name}",
 	cleanup = "{before:\n}\nmade->{name} = {value};\n{cleanup:\n}",
 	keep = "", last = "", visit = "",
 	hash = "h__ = {helper.hashCombine}(h__, {T.hash}(object->{name}, h_id__));", eq = "",
@@ -810,7 +810,7 @@ irreducible valueAt;
 	hoisted = "{ret} call__{n};\n{running} += 1;\n{{\n\t{call.before:\n}\n\tcall__{n} = {call};\n\t{call.after:\n}\n}}",
 	hoistedVoid = "{running} += 1;\n{{\n\t{call.before:\n}\n\t{call};\n\t{call.after:\n}\n}}",
 	hoistRef = "call__{n}", hoistEmpty = "(void)0")
-irreducible counted;
+irreducible callCounted;
 @emit("{op}({object}, {index}, {value})",
 	failing = "{op}__try__(&failed__{n}, {object}, {index}, {value})")
 irreducible indexSet;
@@ -1007,5 +1007,5 @@ irreducible or;
 irreducible conditional;
 @when(T, referenceCounted) @emit("{T.store}(&{left}, {value})")
 irreducible assign;
-@emit("{left} = {value}")
+@emit("{left} = {value}", place = "{left}")
 irreducible assign;

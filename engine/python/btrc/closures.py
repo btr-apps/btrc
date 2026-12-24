@@ -146,8 +146,8 @@ def propagate_partial(checker, core: Core, deferred: list, allow_eager: bool = F
         progressed, still = False, []
         for idx, (wanted, value) in enumerate(deferred):
             known, resolved = core.resolve(wanted)
-            others = [*still, *deferred[idx + 1:]]
-            if not known and try_resolve_partial(checker, core, wanted, resolved, value, eager, others):
+            if not known and try_resolve_partial(checker, core, wanted, resolved, value, eager,
+                                                 lambda: [*still, *deferred[idx + 1:]]):
                 progressed = True
                 if core.pending is not None:
                     ok, res = core.resolve(core.feature.result)
@@ -180,11 +180,11 @@ def resolve_eager(checker, value, forbids: frozenset[str] = frozenset()) -> bool
     return False
 
 
-def try_resolve_partial(checker, core: Core, wanted: str, resolved: str, value, eager: bool, others: list) -> bool:
+def try_resolve_partial(checker, core: Core, wanted: str, resolved: str, value, eager: bool, others) -> bool:
     """Resolves a deferred lambda when its parameter types are concrete or eagerly at top-level."""
     if eager and resolved in core.generics and resolve_eager(checker, value):
         target_type = value.type
-        for ow, ov in others:
+        for ow, ov in others():
             if (core.resolve(ow)[1] == resolved and isinstance(ov, inference.Core) and ov.category is not None
                     and ov.category not in checker.types[target_type].categories):
                 for gen in checker.types.generic.values():

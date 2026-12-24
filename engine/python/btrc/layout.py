@@ -2,6 +2,8 @@
 lvalue root tracking, and constant-initializer emission helpers.
 """
 
+import functools
+
 from .inference import Core
 from .loader import ACCESS, HELPER, TYPE, VALUE, Language
 from .parser import LEAF, MANY, NODE
@@ -459,11 +461,16 @@ def static_init_cat(language: Language, target=None) -> str | None:
     return None
 
 
+@functools.cache
+def _inits(target, count: int) -> list:
+    """The templates for one kind of type that have a form for data, of all those that a target has now."""
+    return [e for emits in target.emits.values() for e in emits
+            if not e.partial and len(e.when) == 1 and "init" in e.named]
+
+
 def _needs_init(target, t) -> bool:
-    return (target is not None and t is not None
-            and any(not e.partial and len(e.when) == 1 and "init" in e.named
-                    and e.takes(next(iter(e.when)), t)
-                    for emits in target.emits.values() for e in emits))
+    return target is not None and t is not None and any(
+        e.takes(next(iter(e.when)), t) for e in _inits(target, len(target.emits)))
 
 
 def static_node_ok(core: Core, types, target, ok_ctor: bool) -> bool:

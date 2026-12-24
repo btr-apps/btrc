@@ -59,6 +59,7 @@ class Writer(Control):
         """Starts a function, which has its own names, scopes, handlers and contracts."""
         self.counts, self.scopes, self.statements, self.loops = {}, [], [([], [])], [(0, 0, False)]
         self.return_type, self.temporaries, self.hoisted, self.handlers, self.moved = None, 0, {}, [], None
+        self.places: dict[int, str] = {}  # where a value is made that has a template for that, by its node
         self.kept: dict[Core, tuple] = {}  # what a node is after the lines that it has put before a statement
         self.preconditions, self.postconditions, self.pre_done = [], [], False
         self.pending_locals, self.defer_locals, self.env_map, self.boxed_active = [], False, {}, set()
@@ -134,6 +135,7 @@ class Writer(Control):
         template, main = emit.named.get(name), emit.template
         if template is not None:
             with self.within(core, name):
+                ownership.place(self, core, emit)
                 if core.values and (boxed := closure_emit.emit_boxed_bind(self, core, name, template)) is not None:
                     return boxed
                 self.includes.update(emit.includes)
@@ -204,6 +206,7 @@ class Writer(Control):
         if flags := throws and "failing" in emit.named and function.get("inline") and not (
                 function.get("virtual") or function.get("constructor")):
             template = emit.named["failing"]
+        template = emit.named["into"] if id(core) in self.places else template
         cleanup = emit.named.get("cleanup") if core.feature.exits else None
         self.includes.update(emit.includes)
         self.queue_hooks(core)
@@ -231,6 +234,7 @@ class Writer(Control):
                 self.temporaries += 1
                 self.item_number = str(self.temporaries)
             self.put_around(core, emit)
+            ownership.place(self, core, emit)
             if core.feature.exits:
                 if core.feature.annotation("exits") is not None and (left := self.emit_leave(core)) is not None:
                     return left
@@ -270,8 +274,9 @@ class Writer(Control):
         if index is None:
             if (lv := layout.slot_value(self, core, slot)) is not None:
                 return lv, 0, ""
-            if slot.name in ("n", "enclosing", "visit", "unwind"):
+            if slot.name in ("n", "enclosing", "place", "visit", "unwind"):
                 return (self.item_number if slot.name == "n" else self.enclosing if slot.name == "enclosing"
+                        else self.places[id(core)] if slot.name == "place"
                         else self.visit_slot(core) if slot.name == "visit"
                         else slot.separator.join(self.unwind(core.feature.exits))), 0, ""
             if slot.name == "check":  # effect_graph.forward chooses. Live code can be replaced

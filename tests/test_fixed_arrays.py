@@ -68,6 +68,8 @@ public void step(ReadBuffer<Scene> src, ReadWriteBuffer<Scene> state, WriteBuffe
 
 STORED = ("E0118: this constant is stored in the program, so its value is written out: numbers and other constants, or "
           "structs and arrays of them")
+UNPROVEN = ("E0136: this index isn't proven to be in range, and its check has effect 'throws', forbidden here (throws): "
+            "compare it with the length")
 LENGTH = "E0102: a length is a whole number, or a constant of a module that is one"
 
 
@@ -290,6 +292,7 @@ void n() { S x = S([1, 2, 3]); }
 void o() { S x = S([1, 2]); x.v[-1] = 1; }
 @realtime i32 p<N : Number>(i32[N] values) { return values[1]; }
 void main() {}
+void q() { i32[2] n = [1, 2]; Console.print(n.push(4)); }
 """, ["Main.btrc:1:24: E0103: 6 elements given, 64 needed",
       f"Main.btrc:3:29: {STORED}",
       f"Main.btrc:5:26: {STORED}",
@@ -304,13 +307,12 @@ void main() {}
       "Main.btrc:14:23: E0103: expected i32[2], found a number",
       "Main.btrc:15:47: E0103: expected i32[2], found Vector<i32>",
       "Main.btrc:16:47: E0103: expected Vector<i32>, found i32[2]",
-      "Main.btrc:17:38: E0136: '@raised' has effect 'throws', forbidden here (throws), in the body of "
-      "'@checkedIndex'",
+      f"Main.btrc:17:43: {UNPROVEN}",
       f"Main.btrc:18:15: {LENGTH}, not 'i32'",
       "Main.btrc:20:20: E0103: 3 elements given, 2 needed",
       "Main.btrc:21:33: E0142: index -1 is out of range for length 2",
-      "Main.btrc:22:59: E0136: '@raised' has effect 'throws', forbidden here (throws), in the body of "
-      "'@checkedIndex'"])
+      f"Main.btrc:22:65: {UNPROVEN}",
+      "Main.btrc:24:45: E0101: 'i32[2]' has no member 'push'"])
 
     def test_a_struct_with_arrays_has_the_same_layout_in_c_and_on_a_gpu(self):
         package = self.package(STRUCTS + """
@@ -408,6 +410,30 @@ void text() { i32[4] made = ["s"; 4]; }
 void main() {}
 """, ["Main.btrc:1:30: E0103: 5 elements given, 4 needed", "Main.btrc:2:29: E0103: expected i32[4], found string[4]"])
 
+    def test_a_large_array_of_equal_elements_is_made_in_its_place(self):
+        """In a build without optimization too, where each array on the stack takes its size there."""
+        name = self.prints("""class Node { public static i64 live = 0; public Node() { Node.live += 1; } ~Node() { Node.live -= 1; } }
+class Big {
+	public f32[4194304] samples = [0.5; 4194304];
+	public Node[3] nodes = [Node(); 3];
+	public i32[2][3] rows = [[7; 3]; 2];
+	public Big() {}
+	public void clear() { self.samples = [self.samples[1] * 3; 4194304]; self.nodes = [Node(); 3]; }
+}
+i64 next(Big big) { big.rows[1][0] += 1; return big.rows[1][0] - 7; }
+
+void use() {
+	Big big = Big();
+	Console.print(f"{big.samples[4194303]} {big.rows[1][2]} {Node.live}");
+	big.clear();
+	big.rows[next(big)] = [9; 3];
+	Console.print(f"{big.samples[4194303]} {big.rows[1][0]} {big.rows[0][0]} {Node.live}");
+}
+
+void main() { use(); Console.print(Node.live); }
+""", ["0.5 7 1", "1.5 9 7 1", "0"])
+        self.assertIn("self->samples = *btrc__fill__into__FixedArray__2__f32__0__4194304__0(&self->samples, ", self.code(name))
+
     def test_a_constant_with_one_value_for_each_element(self):
         self.prints("""const i32 COUNT = 3;
 struct P { public i32 x; public f32[2] y; }
@@ -467,7 +493,7 @@ void main() {
 	return total;
 }
 void main() {}
-""", ["Main.btrc:3:63: E0136: '@raised' has effect 'throws', forbidden here (throws), in the body of '@checkedIndex'",
+""", [f"Main.btrc:3:63: {UNPROVEN}",
       "Main.btrc:9:62: E0136: 'all' forbids 'throws', reached 'throws' via all > Vector.operator []",
       "Main.btrc:9:62: E0136: 'all' forbids 'allocates', reached 'allocates' via all > Vector.operator []"])
 
