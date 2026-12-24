@@ -5,7 +5,7 @@ import Library.Crypto.BLAKE2bTable;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
 import Library.Crypto.Errors;
-import Library.Crypto.SHA256Table;
+import Library.Crypto.SHA256;
 
 const i64 BLAKE2S_BLOCK_BYTES = 64;
 const i64 BLAKE2S_MAX_DIGEST_BYTES = 32;
@@ -69,8 +69,8 @@ public class BLAKE2s implements IDigest {
 		ConstantTime.wipeRangeWithFence(self.v, self.wipeFence);
 		ConstantTime.wipeRangeWithFence(self.m, self.wipeFence);
 		MemoryRange<u32> h = self.h;
-		for (i64 i = 0; i < h.length; i += 1) {
-			u32 iv = sha256Iv(i);
+		for (i64 i = 0; i < h.length && i < SHA256_START.length; i += 1) {
+			u32 iv = SHA256_START[i];
 			h[i] = i == 0 ? (iv ^ BLAKE2S_PARAM_BASE ^ (u32(self.keyLen) << 8) ^ u32(self.outLen)) : iv;
 		}
 		ConstantTime.wipeRangeWithFence(self.block, self.wipeFence);
@@ -124,7 +124,7 @@ public class BLAKE2s implements IDigest {
 		}
 		for (i64 i = 0; i < BLAKE2S_STATE_WORDS; i += 1) {
 			v[i] = self.h[i];
-			v[i + BLAKE2S_STATE_WORDS] = sha256Iv(i);
+			v[i + BLAKE2S_STATE_WORDS] = SHA256_START[i];
 		}
 		v[12] ^= self.tLo;
 		v[13] ^= self.tHi;
