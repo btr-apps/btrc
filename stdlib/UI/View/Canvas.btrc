@@ -10,19 +10,19 @@ public enum ShapeKind : u8 { Box = 0, Outline = 1, Line = 2, Text = 3, Picture =
 
 /// One shape of a canvas, in points from the view's top left corner.
 public struct Shape {
-	public ShapeKind kind;
-	public Ink ink;
-	public Font font;
+	public const ShapeKind kind;
+	public const Ink ink;
+	public const Font font;
 	/// The top left corner, or where a line starts.
-	public Point from;
+	public const Point from;
 	/// The bottom right corner, or where a line ends.
-	public Point to;
+	public const Point to;
 	/// How round the corners are.
-	public f64 radius;
+	public const f64 radius;
 	/// How wide a line or an outline is.
-	public f64 width;
+	public const f64 width;
 	/// The place of its text, picture or wave in the canvas's list of those.
-	public i64 content;
+	public const i64 content;
 
 	@realtime Shape(ShapeKind kind, Ink ink, Point from, Point to, f64 radius = 0.0, f64 width = 0.0, Font font = Font.Body, i64 content = -1) {
 		self.kind = kind;

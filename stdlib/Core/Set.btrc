@@ -5,8 +5,8 @@ import Library.Core.KeyTable;
 import Library.Core.Storage;
 import Library.Core.Vector;
 
-/// Unique values, in the order in which they were added. It is a `Map` without values, and a loop over it, `remove` and
-/// `clear` do what they do there.
+/// Unique values, in the order in which they were added, which is the same in every run. It is a `Map` without values,
+/// and a loop over it, `remove`, `clear` and values that somebody chose do what they do there.
 ///
 /// A value whose `hashCode` or `==` changes while it is in the set can get lost: it may not be found any more. It does
 /// nothing else, so every search ends.
