@@ -8,9 +8,7 @@
 //! bit for each list that has a piece. Placing and freeing take the same few steps however much there is, and all of
 //! its own memory is taken at the start.
 //!
-//! # What a backend does
-//!
-//! The allocator has no lock. All calls to it come from the one thread that makes and closes the device's resources and
+//! What a backend does is the same for both. The allocator has no lock: all calls to it come from the one thread that makes and closes the device's resources and
 //! polls its queue, and `openBlock` and `closeBlock` run on that thread, inside `allocate`, `free` and `trim`.
 //!
 //! When the device is opened:
@@ -46,9 +44,7 @@
 //! When the device is closed: wait until it is idle, do these three steps for every resource, and call `trim`, which closes
 //! the blocks that were kept. If `total.reservedBytes` isn't 0 then, a resource was forgotten. Close the device last.
 //!
-//! # Vulkan
-//!
-//! A kind is a memory type. A block that the CPU can see is mapped once, when it is opened, because Vulkan maps a piece of
+//! In Vulkan, a kind is a memory type. A block that the CPU can see is mapped once, when it is opened, because Vulkan maps a piece of
 //! memory only once at a time. A buffer in it is at the address of the block plus `offset`.
 //!
 //!     class VkBlocks implements IGpuBlockSource {
@@ -71,9 +67,7 @@
 //!     else if (at.isAlone) { ... vkAllocateMemory with VkMemoryDedicatedAllocateInfo, and vkBindImageMemory at 0 ... }
 //!     else { vkBindImageMemory(device, image, blocks.memory[i64(at.block)], at.offset); }
 //!
-//! # Direct3D 12
-//!
-//! A kind is a heap type. On heap tier 1 a heap holds only buffers, only textures, or only render targets and depth
+//! In Direct3D 12, a kind is a heap type. On heap tier 1 a heap holds only buffers, only textures, or only render targets and depth
 //! textures, so there a kind is the heap type times three plus which of those it is. The serial number is the value of the
 //! queue's fence. A committed resource has its own memory, so releasing it is all of steps 1 and 2.
 //!
