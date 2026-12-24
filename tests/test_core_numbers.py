@@ -255,7 +255,6 @@ class Functions(unittest.TestCase):
             below, above = ((value(root + step) + value(root)) / 2 for step in (-1, 1))
             self.assertTrue(0 < root < infinity and below ** 2 < value(raw) < above ** 2, f"{name} of bits {raw}: {root}")
 
-    @unittest.expectedFailure  # Today: about one root in four has a wrong last bit.
     def test_square_roots_are_correctly_rounded(self):
         source = random.Random(5)
         doubles = [raw for raw in (source.getrandbits(63) for _ in range(4000)) if raw >> 52 != 2047]

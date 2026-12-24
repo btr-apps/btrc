@@ -60,13 +60,13 @@ helper u64ToF16;
 helper i64ToF16;
 
 @emit("btrc__sqrt_f32__",
-	helpers = "static inline float btrc__sqrt_f32__(float x__) {{\n\tif (x__ != x__ || x__ < 0.0f) {{\n\t\tuint32_t nan__ = 0x7FC00000U;\n\t\tfloat r__ = 0.0f;\n\t\tmemcpy(&r__, &nan__, sizeof r__);\n\t\treturn r__;\n\t}}\n\tif (x__ == 0.0f) {{\n\t\treturn x__;\n\t}}\n\tuint32_t bits__ = 0;\n\tmemcpy(&bits__, &x__, sizeof bits__);\n\tif (bits__ == 0x7F800000U) {{\n\t\treturn x__;\n\t}}\n\tfloat scale__ = 1.0f;\n\tif (bits__ < 0x00800000U) {{\n\t\tx__ = x__ * 16777216.0f;\n\t\tscale__ = 0.000244140625f;\n\t\tmemcpy(&bits__, &x__, sizeof bits__);\n\t}}\n\tuint32_t guess__ = (bits__ >> 1) + 0x1FC00000U;\n\tfloat y__ = 0.0f;\n\tmemcpy(&y__, &guess__, sizeof y__);\n\ty__ = 0.5f * (y__ + x__ / y__);\n\ty__ = 0.5f * (y__ + x__ / y__);\n\ty__ = 0.5f * (y__ + x__ / y__);\n\ty__ = 0.5f * (y__ + x__ / y__);\n\treturn y__ * scale__;\n}}")
-@include("stdint.h", "string.h")
+	helpers = "static inline float btrc__sqrt_f32__(float x__) {{\n\tif (x__ != x__ || x__ < 0.0f) {{\n\t\tuint32_t nan__ = 0x7FC00000U;\n\t\tfloat r__ = 0.0f;\n\t\tmemcpy(&r__, &nan__, sizeof r__);\n\t\treturn r__;\n\t}}\n\treturn sqrtf(x__);\n}}")
+@include("math.h", "stdint.h", "string.h")
 helper sqrtF32;
 
 @emit("btrc__sqrt_f64__",
-	helpers = "static inline double btrc__sqrt_f64__(double x__) {{\n\tif (x__ != x__ || x__ < 0.0) {{\n\t\tuint64_t nan__ = 0x7FF8000000000000ULL;\n\t\tdouble r__ = 0.0;\n\t\tmemcpy(&r__, &nan__, sizeof r__);\n\t\treturn r__;\n\t}}\n\tif (x__ == 0.0) {{\n\t\treturn x__;\n\t}}\n\tuint64_t bits__ = 0;\n\tmemcpy(&bits__, &x__, sizeof bits__);\n\tif (bits__ == 0x7FF0000000000000ULL) {{\n\t\treturn x__;\n\t}}\n\tdouble scale__ = 1.0;\n\tif (bits__ < 0x0010000000000000ULL) {{\n\t\tx__ = x__ * 18014398509481984.0;\n\t\tscale__ = 7.450580596923828e-09;\n\t\tmemcpy(&bits__, &x__, sizeof bits__);\n\t}}\n\tuint64_t guess__ = (bits__ >> 1) + 0x1FF8000000000000ULL;\n\tdouble y__ = 0.0;\n\tmemcpy(&y__, &guess__, sizeof y__);\n\ty__ = 0.5 * (y__ + x__ / y__);\n\ty__ = 0.5 * (y__ + x__ / y__);\n\ty__ = 0.5 * (y__ + x__ / y__);\n\ty__ = 0.5 * (y__ + x__ / y__);\n\ty__ = 0.5 * (y__ + x__ / y__);\n\ty__ = 0.5 * (y__ + x__ / y__);\n\treturn y__ * scale__;\n}}")
-@include("stdint.h", "string.h")
+	helpers = "static inline double btrc__sqrt_f64__(double x__) {{\n\tif (x__ != x__ || x__ < 0.0) {{\n\t\tuint64_t nan__ = 0x7FF8000000000000ULL;\n\t\tdouble r__ = 0.0;\n\t\tmemcpy(&r__, &nan__, sizeof r__);\n\t\treturn r__;\n\t}}\n\treturn sqrt(x__);\n}}")
+@include("math.h", "stdint.h", "string.h")
 helper sqrtF64;
 
 // Aligned SIMD vector and column-major matrix types (canonical 0-copy CPU/GPU alignment).
