@@ -351,10 +351,10 @@ i64 externCstrLenAt(Address<u8> src, i64 byteOffset, i64 maxBytes);
 /// closure: if it is the last to leave a dropped one, the next `@externCbNew` or `@externCbClose` that isn't in realtime
 /// code does. A program that makes and closes no more callbacks keeps that closure until it ends.
 ///
-/// A rule for whoever writes a manifest, because nothing checks it yet: if C can call the closure on a thread of its own
-/// while the program runs, which is what `thread = "worker"` and `realtime` are for, the closure must not change an object
-/// that other code reads. It can set an `Atomic` or hand its work to the program's own thread. A loop reads a length once
-/// and leaves out the checks that it proves, so a list that gets shorter meanwhile would be read outside its memory.
+/// If C can call the closure on a thread of its own while the program runs, the manifest says `thread = "worker"` or
+/// `realtime = true`, and the closure is `@send`: it can't change an object that other code reads. It can set an `Atomic`
+/// or hand its work to the program's own thread. A loop reads a length once and leaves out the checks that it proves, so a
+/// list that gets shorter meanwhile would be read outside its memory.
 ///
 /// A call from C to one that isn't `realtime` can wait on a thread that the program didn't start: while the program looks
 /// for cycles, until it has found them. That takes up to 25 milliseconds for 100,000 objects that it reaches. So where C
@@ -794,6 +794,14 @@ surface value_const;
 	variant = "\t{name} = {value}")
 surface choice_set;
 
+/// What a closure that C calls promises, by the thread that the manifest names.
+@surface("must say which thread C calls it on: thread = \"ui\"; \"caller\" if C calls it only on the thread that gave C the function, and only while that thread is in a call to C, as qsort does; \"worker\" for any other thread; or realtime = true in its place, for a callback on a realtime thread",
+	ui = "@noThrow @ui ",
+	caller = "@noThrow ",
+	worker = "@noThrow @send ",
+	realtime = "@realtime @send ")
+surface thread;
+
 @surface("",
 	fnType = "{effects}Function<{ret}({params})>",
 	foreignFn = "ForeignFn",
@@ -808,10 +816,6 @@ surface choice_set;
 	recordArg = "@externCbRecord(\"{c_type}\", \"{field}\", \"{rest}\", \"{name}\", _tramp_{callback})",
 	tokSlotArg = "{name}.slotRaw()",
 	tokRawArg = "{name}.rawHandle()",
-	effNoThrow = "@noThrow ",
-	effRealtime = "@realtime @send ",
-	effUi = "@noThrow @ui ",
-	effWorker = "@noThrow @send ",
 	objcEnc = "void:v,bool:B,i8:c,u8:C,i16:s,u16:S,i32:i,u32:I,i64:q,u64:Q,f32:f,f64:d,id:@,SEL::,Address<u8>:^v",
 	cbParam = "@cbParam(\"{c_type}\") {raw_type} {name}",
 	cbCtx = "@cbCtx(\"{c_type}\") {name}",

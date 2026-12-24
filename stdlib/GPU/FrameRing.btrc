@@ -4,6 +4,7 @@
 //! has, tells the resource table when their textures can be used, and times them with a `FrameStream`.
 
 import Library.Core.Collections.Handle;
+import Library.GPU.DescriptionCheck;
 import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.GPU.FrameClock;
@@ -31,22 +32,23 @@ class FrameRing {
 	i64 presentedFrames = 0;
 	bool closed = false;
 
-	/// `usage` is what the backend can do with the textures.
-	FrameRing(GpuResourceTable resources, SwapchainDesc desc, f64 displayRateHz, IGpuClock clock, u32 usage = SWAPCHAIN_TEXTURE_USAGE) {
+	/// `usage` is what the backend can do with the textures. `format` and `presentMode` are the ones that the display took
+	/// instead of the description's.
+	FrameRing(GpuResourceTable resources, SwapchainDesc desc, f64 displayRateHz, IGpuClock clock, u32 usage = SWAPCHAIN_TEXTURE_USAGE, GpuFormat? format = null, GpuPresentMode? presentMode = null) {
 		self.resources = resources;
 		self.stream = FrameStream.forDisplay(displayRateHz, desc.bufferCount, FRAMES_TIMED, clock);
 		self.frames = Vector<SwapchainFrame>(i64(desc.bufferCount));
 		self.slots = Vector<FrameSlot?>(i64(desc.bufferCount));
-		self.format = desc.format;
-		self.presentMode = desc.presentMode;
+		self.format = format || desc.format;
+		self.presentMode = presentMode || desc.presentMode;
 		self.colorSpace = desc.colorSpace;
 		self.width = desc.width;
 		self.height = desc.height;
-		GpuTextureDesc texture = GpuTextureDesc(desc.width, desc.height, desc.format, desc.framebufferOnly ? GPU_TEXTURE_USAGE_RENDER_TARGET : usage);
+		GpuTextureDesc texture = GpuTextureDesc(desc.width, desc.height, self.format, desc.framebufferOnly ? GPU_TEXTURE_USAGE_RENDER_TARGET : usage);
 		for (i32 i = 0; i < desc.bufferCount; i += 1) {
 			Handle<GpuTexture> id = resources.addTexture(texture);
 			resources.setAcquired(id, false);
-			self.frames.push(SwapchainFrame(i, id, desc.width, desc.height, desc.format));
+			self.frames.push(SwapchainFrame(0, i, id, desc.width, desc.height, self.format, 0));
 			self.slots.push(null);
 		}
 	}
@@ -82,8 +84,8 @@ class FrameRing {
 		}
 		i64 at = i64(slot.slotIndex);
 		self.slots[at] = slot;
-		SwapchainFrame frame = self.frames[at];
-		frame.beginAcquire(slot.frameIndex, frame.textureId, self.width, self.height, slot.acquireNs);
+		SwapchainFrame frame = SwapchainFrame(slot.frameIndex, slot.slotIndex, self.frames[at].textureId, self.width, self.height, self.format, slot.acquireNs);
+		self.frames[at] = frame;
 		self.resources.setAcquired(frame.textureId, true);
 		return frame;
 	}
@@ -98,15 +100,26 @@ class FrameRing {
 	/// The slot of `frame`, which must be acquired and of this swapchain.
 	FrameSlot required(SwapchainFrame frame) {
 		self.requireOpen();
-		i64 at = i64(frame.slotIndex);
-		if (at >= self.frames.length || self.frames[at] !== frame) {
-			throw StateError("the SwapchainFrame belongs to another swapchain");
-		}
-		FrameSlot? slot = self.slots[at];
-		if (slot == null || !frame.isAcquired) {
+		FrameSlot? slot = self.slotOf(frame);
+		if (slot == null) {
 			throw StateError("the SwapchainFrame isn't acquired");
 		}
 		return slot;
+	}
+
+	/// The slot of `frame`, or null if it was presented or given back. The program can have a later one from the slot.
+	private FrameSlot? slotOf(SwapchainFrame frame) {
+		i64 at = i64(frame.slotIndex);
+		if (at < 0 || at >= self.frames.length || self.frames[at].textureId != frame.textureId) {
+			throw StateError("the SwapchainFrame belongs to another swapchain");
+		}
+		FrameSlot? slot = self.slots[at];
+		return slot != null && slot.frameIndex == frame.frameIndex ? slot : null;
+	}
+
+	/// Whether the program has `frame`, and neither presented it nor gave it back.
+	bool isAcquired(SwapchainFrame frame) {
+		return !self.closed && self.slotOf(frame) != null;
 	}
 
 	/// Checks what `present` is called with, before the backend shows anything.
@@ -136,8 +149,8 @@ class FrameRing {
 
 	/// Whether the program has a frame.
 	bool isHeld { get {
-		for (i64 i = 0; i < self.frames.length; i += 1) {
-			if (self.frames[i].isAcquired) {
+		for slot in self.slots {
+			if (slot != null) {
 				return true;
 			}
 		}
@@ -146,7 +159,7 @@ class FrameRing {
 
 	/// Takes back a frame that won't be presented. One that isn't acquired stays as it is.
 	void cancel(SwapchainFrame frame) {
-		if (self.closed || !frame.isAcquired) {
+		if (!self.isAcquired(frame)) {
 			return;
 		}
 		self.stream.cancelFrame(self.required(frame));
@@ -155,16 +168,13 @@ class FrameRing {
 
 	private void release(SwapchainFrame frame) {
 		self.slots[i64(frame.slotIndex)] = null;
-		frame.markPresented();
 		self.resources.setAcquired(frame.textureId, false);
 	}
 
 	/// Checks a new size. Returns whether it's another one.
 	bool requireResize(i32 width, i32 height, i32 largest) {
 		self.requireOpen();
-		if (width <= 0 || height <= 0 || width > largest || height > largest) {
-			throw InvalidArgumentError(f"a swapchain can't be {width}x{height}: the device allows 1 to {largest} on a side");
-		}
+		requireSwapchainSize(width, height, largest);
 		if (width == self.width && height == self.height) {
 			return false;
 		}
@@ -191,7 +201,6 @@ class FrameRing {
 		try {
 			for (i64 i = 0; i < self.frames.length; i += 1) {
 				self.slots[i] = null;
-				self.frames[i].markPresented();
 				self.resources.removeTexture(self.frames[i].textureId);
 			}
 		} catch (IError ignored) {}

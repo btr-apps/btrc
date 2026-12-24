@@ -81,8 +81,8 @@ void main() {
 \t}
 \tHardwareHost hhost = HardwareHost.system();
 \tHardwareBackendKind hk = HardwareHost.platformBackendKind();
-\tVector<HidDeviceInfo> hids = hhost.enumerateHidDevices();
-\tVector<UsbDeviceInfo> usbs = hhost.enumerateUsbDevices();
+\tVector<HidDeviceInfo> hids = hhost.hidProvider.enumerateDevices();
+\tVector<UsbDeviceInfo> usbs = hhost.usbProvider.enumerateDevices();
 \tConsole.print(f"{u8(ak)},{adevs.length},{defOut != null},{defIn != null},{u8(hk)},{hids.length},{usbs.length}");
 }
 """
@@ -243,8 +243,8 @@ void main() {
 \t}
 
 \tHardwareHost hhost = HardwareHost.system();
-\tVector<HidDeviceInfo> hids = hhost.enumerateHidDevices();
-\tVector<UsbDeviceInfo> usbs = hhost.enumerateUsbDevices();
+\tVector<HidDeviceInfo> hids = hhost.hidProvider.enumerateDevices();
+\tVector<UsbDeviceInfo> usbs = hhost.usbProvider.enumerateDevices();
 \tConsole.print(f"{ahost.backend.name}|{rateValid}|{peak > 0.1}|{ringMatch}|{hhost.hidProvider.name}|{hhost.usbProvider.name}|{adevs.length > 0 == (defOut != null || ahost.defaultInput() != null)}|{hids.length >= 0}|{usbs.length >= 0}");
 }
 """

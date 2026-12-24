@@ -60,18 +60,6 @@ class Constants:
         return all((yield [(*self.on, "const init", other, r, (*seen, (path, word))) for other, r in asked]))
 
 
-def static_init_cat(language: Language, target=None) -> str | None:
-    """Category required by mutable static member variables (for example `staticInit`), if supported."""
-    kinds = {p.kind for f in language.features if "TypeName" in f.declares for p in f.parameters if p.takes == "code"}
-    for each in language.features:
-        value = next((p for p in each.parameters if p.takes == "value"), None)
-        if value is not None and each.body is None and each.kind in kinds and "Variable" in each.declares and not any(
-                p.has("declares") and p.takes == "Variable" and p.has("immutable") for p in each.parameters):
-            missing = target is not None and all(emit.partial for emit in target.emits.get(each.name, ()))
-            return None if missing else each.generics.get(value.kind)
-    return None
-
-
 @functools.cache
 def _inits(target, count: int) -> list:
     """The templates for one kind of type that have a form for data, of all those that a target has now."""

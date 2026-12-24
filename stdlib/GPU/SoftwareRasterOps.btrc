@@ -16,6 +16,7 @@ import Library.GPU.Formats;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
+import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareTexOps;
 
 const u32 PACKED_10_MASK = 1023;
@@ -147,15 +148,14 @@ const i32 SW_STENCIL_BYTE_MAX = 255;
 	return u32x4(r, g, b, a);
 }
 
-/// Whether a vertex format holds whole numbers, and whether they have a sign.
-@realtime (bool, bool) integerAttribute(VertexFormat format) {
-	bool isSigned = format == VertexFormat.Int || format == VertexFormat.Int2 || format == VertexFormat.Int3 || format == VertexFormat.Int4;
-	return (isSigned || format == VertexFormat.Uint || format == VertexFormat.Uint2 || format == VertexFormat.Uint3 || format == VertexFormat.Uint4, isSigned);
+/// Whether a vertex format holds whole numbers.
+bool isWhole(VertexFormat format) {
+	return vertexFormatFacts(format).numbers != ShaderNumberKind.Float;
 }
 
 /// The whole numbers of an attribute, with 0, 0 and 1 for a missing second, third and fourth one.
 u32x4 decodeIntegerAttribute(MemoryRange<u8> mem, i64 off, VertexFormat format) {
-	i64 words = vertexFormatByteSize(format) / 4;
+	i64 words = vertexFormatFacts(format).bytes / 4;
 	return u32x4(Bytes.readU32LE(mem, off), words > 1 ? Bytes.readU32LE(mem, off + 4) : 0, words > 2 ? Bytes.readU32LE(mem, off + 8) : 0, words > 3 ? Bytes.readU32LE(mem, off + 12) : 1);
 }
 
@@ -241,6 +241,9 @@ struct SoftwareAttributeSource {
 	i64 step;
 	i64 location;
 	VertexFormat format;
+	i64 bytes;
+	/// Whether it holds whole numbers.
+	bool whole;
 }
 
 /// Where a draw's vertex attributes are. Looked up once for each draw, so that a vertex only reads bytes.
@@ -252,21 +255,21 @@ class SoftwareVertexFetch {
 	}
 
 	/// Finds the buffers of the pipeline's attributes.
-	void prepare(RenderPipelineDesc desc, Map<Handle<GpuBuffer>, SoftwareBufferData> buffers, MemoryRange<Handle<GpuBuffer>> boundIds, MemoryRange<i64> boundOffsets) {
+	void prepare(Vector<VertexAttributeDesc> attributes, Vector<VertexBufferLayoutDesc> layouts, Map<Handle<GpuBuffer>, SoftwareBufferData> buffers, MemoryRange<Handle<GpuBuffer>> boundIds, MemoryRange<i64> boundOffsets) {
 		self.sources.clear();
-		for attribute in desc.vertexAttributes {
+		for attribute in attributes {
 			i64 slot = i64(attribute.bufferSlot);
 			bool bound = slot >= 0 && slot < boundIds.length;
 			i64 stride = 0;
 			i64 step = 0;
-			for layout in desc.vertexLayouts {
+			for layout in layouts {
 				if (i64(layout.bufferSlot) == slot) {
-					stride = i64(layout.stride);
+					stride = layout.stride;
 					step = layout.stepMode == VertexStepMode.PerInstance ? i64(layout.stepRate) : 0;
 					break;
 				}
 			}
-			self.sources.push(SoftwareAttributeSource(bound ? buffers[boundIds[slot]] : null, (bound ? boundOffsets[slot] : 0) + i64(attribute.offset), stride, step, i64(attribute.location), attribute.format));
+			self.sources.push(SoftwareAttributeSource(bound ? buffers[boundIds[slot]] : null, (bound ? boundOffsets[slot] : 0) + attribute.offset, stride, step, i64(attribute.location), attribute.format, vertexFormatFacts(attribute.format).bytes, isWhole(attribute.format)));
 		}
 	}
 
@@ -286,12 +289,11 @@ class SoftwareVertexFetch {
 				continue;
 			}
 			i64 off = source.first + element * source.stride;
-			if (off < 0 || off > buffer.bytes.length - i64(vertexFormatByteSize(source.format))) {
+			if (off < 0 || off > buffer.bytes.length - source.bytes) {
 				continue;
 			}
 			floats[at] = decodeVertexAttribute(buffer.bytes, off, source.format);
-			var (whole, _) = integerAttribute(source.format);
-			if (whole) {
+			if (source.whole) {
 				bits[at] = decodeIntegerAttribute(buffer.bytes, off, source.format);
 			}
 		}

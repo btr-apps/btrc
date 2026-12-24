@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from native_macos import live_macos
-from test_interop_safety import BINDING, BOX_RULES, ROOT, Interop
+from test_interop_safety import BINDING, BOX_RULES, LATE, ROOT, TICK, Interop
 
 from btrc import bind_gen, conventions, loader
 
@@ -584,6 +584,31 @@ class Statements(unittest.TestCase):
              "hidden": "typedef struct hidden hidden", "twice": "static inline int twice ( int n ) { return 2 * n ; }"},
             {name: " ".join(tokens) for name, tokens in texts.items()})
         self.assertEqual(("area_v2", ""), (unit.functions["area"].symbol, unit.functions["area_v2"].symbol))
+
+
+class Threads(Interop):
+    """Each callback says which thread C calls it on. tests/test_threads.py has what a closure can touch there."""
+
+    FIRE = 'symbols = ["fire"]\n'
+    CALL = 'calls = [{ symbol = "keep", fn = "fn", ctx = "ctx" }]\n'
+
+    def test_a_callback_says_which_thread_calls_it(self):
+        message = "must say which thread C calls it on"
+        for wrong in ("", "realtime = false\n", 'realtime = true\nthread = "worker"\n'):
+            with self.subTest(wrong=wrong):
+                self.refuses(f"callback 'Tick' {message}", self.FIRE + TICK + wrong + self.CALL, LATE)
+        self.refuses("'main' in 'native.bindings.callbacks.thread' isn't one of ui, caller, worker",
+                     self.FIRE + TICK + 'thread = "main"\n' + self.CALL, LATE)
+        for table, more in (("delegate", 'objc-name = "Other"\n'), ("com-sink", "")):
+            with self.subTest(table=table):
+                self.refuses(f"{table} 'Other' {message}",
+                             f'symbols = []\n[[native.bindings.{table}s]]\nname = "Other"\n{more}', LATE)
+
+    def test_a_callback_during_a_call_can_change_what_the_caller_has(self):
+        self.prints(["2"], self.FIRE + TICK + 'thread = "caller"\n' + self.CALL, LATE, (
+            "class Counter {\n\tpublic i32 count = 0;\n}\n\nvoid main() {\n\tCounter counter = Counter();\n"
+            "\tTick tick = Tick((i32 n) => {\n\t\tcounter.count += n;\n\t\treturn n;\n\t});\n\ttry {\n\t\tkeep(tick);\n"
+            "\t\ti32 got = fire(2);\n\t} finally {\n\t\ttick.close();\n\t}\n\tConsole.print(counter.count);\n}\n"))
 
 
 class Tables(Interop):

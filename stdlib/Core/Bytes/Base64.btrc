@@ -1,7 +1,6 @@
 //! Base64: RFC 4648 standard and URL-safe Base64 using branchless constant-time sextet conversion.
 
 import Library.Core.Bytes.ASCII;
-import Library.Core.Bytes.Bytes;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
@@ -177,7 +176,7 @@ public class Base64 {
 				break;
 		}
 		if (allValid == 0) {
-			Bytes.wipe(out);
+			out.wipe();
 			throw FormatError("invalid Base64 data or non-canonical trailing bits");
 		}
 		return out;

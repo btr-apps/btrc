@@ -180,7 +180,7 @@ result = "{text}"
 closed-value = "{literal}"
 realtime = false
 contextless = false
-thread = "|ui|worker"
+thread = "ui|caller|worker"
 params = []
 calls = []
 
@@ -189,7 +189,7 @@ calls = []
 "objc-name!" = "{name}"
 super = "{text}"
 protocols = ["{text}"]
-thread = "|ui|worker"
+thread = "ui|caller|worker"
 handle-pattern = "{text}"
 handle-c-type = "{text}"
 methods = []
@@ -197,6 +197,7 @@ methods = []
 [[native.bindings.com-sinks]]
 "name!" = "{name}"
 iids = ["{uuid}"]
+thread = "ui|caller|worker"
 handle-pattern = "{text}"
 handle-c-type = "{text}"
 methods = []

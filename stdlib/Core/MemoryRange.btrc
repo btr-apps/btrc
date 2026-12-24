@@ -181,6 +181,21 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 		self.tryCopyRange(0, source, 0, n);
 	}
 
+	/// A copy in memory of its own.
+	@when(T : plain) public MemoryRange<T> clone() {
+		MemoryRange<T> copy = MemoryRange.allocate<T>(self.size);
+		copy.copyFrom(self);
+		return copy;
+	}
+
+	/// Fills the range with zeros, for keys and other secrets: the C compiler doesn't leave it out, even if nothing reads the
+	/// memory again. It allocates nothing, so a destructor can call it.
+	@when(T : bitwise) @realtime @send public void wipe() {
+		MemoryRange<u8>(self.owned, @reinterpretAddress<u8>(self.rangeAddr), self.size * @sizeOf<T>()).fill(0);
+		// An atomic operation on the object that has the memory. No compiler moves a write to that object past it.
+		self.fence();
+	}
+
 	/// Zero-copy byte view over bitwise-plain value elements, keeping the underlying storage pinned.
 	@when(T : bitwise) public MemoryRange<u8> asBytes() {
 		i64 elemBytes = @sizeOf<T>();
@@ -209,22 +224,42 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 		return MemoryRange<U>(self.owned, @reinterpretAddress<U>(self.rangeAddr), totalBytes / dstSize);
 	}
 
+	/// Whether a struct with a `@layout` has room at byte `offset`.
+	@when(T : bitwise) @inline @realtime private bool hasRoom<S : record>(i64 offset) {
+		return offset >= 0 && offset <= self.size * @sizeOf<T>() - @layoutSize<S>();
+	}
+
 	/// The struct with a `@layout` that begins at byte `offset`: `ZipEnd end = bytes.read<ZipEnd>(at)`. A `FormatError` if
 	/// it isn't whole. The bytes needn't be aligned.
 	@when(T : bitwise) @inline public S read<S : record>(i64 offset = 0) {
-		if (offset < 0 || offset > self.size * @sizeOf<T>() - @layoutSize<S>()) {
+		if (!self.hasRoom<S>(offset)) {
 			return throwIncomplete<S>();
+		}
+		return @loadLayout<S>(Memory.offset(@reinterpretAddress<u8>(self.rangeAddr), offset));
+	}
+
+	/// The same for code that can't throw, such as an audio callback: `null` if the struct isn't whole.
+	@when(T : bitwise) @inline @realtime public S? tryRead<S : record>(i64 offset = 0) {
+		if (!self.hasRoom<S>(offset)) {
+			return null;
 		}
 		return @loadLayout<S>(Memory.offset(@reinterpretAddress<u8>(self.rangeAddr), offset));
 	}
 
 	/// Puts the bytes of a struct with a `@layout` at byte `offset`. A `FormatError` if they don't fit, and none are changed.
 	@when(T : bitwise) @inline public void write<S : record>(i64 offset, S value) {
-		if (offset < 0 || offset > self.size * @sizeOf<T>() - @layoutSize<S>()) {
+		if (!self.tryWrite<S>(offset, value)) {
 			throwIncomplete<bool>();
-			return;
+		}
+	}
+
+	/// The same for code that can't throw. Says whether the bytes fit.
+	@when(T : bitwise) @inline @realtime public bool tryWrite<S : record>(i64 offset, S value) {
+		if (!self.hasRoom<S>(offset)) {
+			return false;
 		}
 		@storeLayout(Memory.offset(@reinterpretAddress<u8>(self.rangeAddr), offset), value);
+		return true;
 	}
 
 	/// Elementwise equality comparison against `other`.
@@ -253,7 +288,7 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 		return @addressInt(self.rangeAddr);
 	}
 
-	@realtime void fence() {
+	@realtime @send void fence() {
 		self.owned?.fence();
 	}
 

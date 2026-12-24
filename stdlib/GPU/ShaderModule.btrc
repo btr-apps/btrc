@@ -30,182 +30,80 @@ ShaderNumberKind formatNumbers(GpuFormat format) {
 
 /// What a shader takes a texture for. A texture that is bound there has to be the same.
 public struct ShaderTextureShape {
-	public GpuTextureDimension dimension;
-	/// Whether it has several samples.
-	public bool multisampled;
+	public const GpuTextureDimension dimension;
 	/// Null if the compiled shader doesn't tell.
-	public ShaderNumberKind? numbers;
+	public const ShaderNumberKind? numbers = ShaderNumberKind.Float;
+	/// Whether it has several samples.
+	public const bool multisampled = false;
 	/// The format of a storage texture, if the shader names one.
-	public GpuFormat? format;
-
-	@inline @noThrow public ShaderTextureShape(GpuTextureDimension dimension, ShaderNumberKind? numbers = ShaderNumberKind.Float, bool multisampled = false, GpuFormat? format = null) {
-		self.dimension = dimension;
-		self.numbers = numbers;
-		self.multisampled = multisampled;
-		self.format = format;
-	}
+	public const GpuFormat? format = null;
 }
 
 /// A numbered input or output of a shader: a vertex attribute, a value from the vertex shader to the pixel shader, or a
 /// color target.
 public struct ShaderVariable {
-	public i32 location;
-	public ShaderNumberKind numbers;
-
-	@inline @noThrow public ShaderVariable(i32 location, ShaderNumberKind numbers = ShaderNumberKind.Float) {
-		self.location = location;
-		self.numbers = numbers;
-	}
+	public const i32 location;
+	public const ShaderNumberKind numbers = ShaderNumberKind.Float;
 }
 
-/// Reflected shader resource binding slot and kind, whether the shader only reads it, and the bytes that it
-/// declares of a buffer, or 0 if it doesn't say. `texture` says what a texture has to be, or null if it isn't known.
+/// A slot that a shader reads or writes.
 public struct ShaderBindingInfo {
-	string bindName;
-	i64 bytes;
-	i32 bindSlot;
-	ShaderBindingKind bindKind;
-	bool onlyRead;
-	ShaderTextureShape? shape;
-
-	public ShaderBindingInfo(i32 slot, ShaderBindingKind kind, string name = "", bool readOnly = false, i64 byteSize = 0, ShaderTextureShape? texture = null) {
-		if (slot < 0 || byteSize < 0) {
-			throw InvalidArgumentError("ShaderBindingInfo slot and byteSize must be non-negative");
-		}
-		self.bytes = byteSize;
-		self.bindSlot = slot;
-		self.bindKind = kind;
-		self.bindName = name;
-		self.onlyRead = readOnly;
-		self.shape = texture;
-	}
-
-	@inline @realtime @range(min = 0) public i32 slot { get {
-		i32 v = self.bindSlot;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime public ShaderBindingKind kind { get => self.bindKind; }
-	@inline @realtime public string name { get => self.bindName; }
-	@inline @realtime public bool readOnly { get => self.onlyRead; }
-	@inline @realtime public i64 byteSize { get => self.bytes; }
-	@inline @realtime public ShaderTextureShape? texture { get => self.shape; }
+	public const i32 slot;
+	public const ShaderBindingKind kind;
+	public const string name = "";
+	/// Whether the shader only reads it.
+	public const bool readOnly = false;
+	/// The bytes that the shader declares of a buffer, or 0 if it doesn't say.
+	public const i64 byteSize = 0;
+	/// What a texture has to be, or null if it isn't known.
+	public const ShaderTextureShape? texture = null;
 }
 
-/// Reflected specialization constant declaration or pipeline-creation override value.
+/// The value of a shader's specialization constant: the one that the shader brings, or the one that a pipeline gives.
 public struct ShaderSpecConstant {
-	string constName;
-	u32 constId;
-	u32 rawBits;
-	ShaderSpecKind valKind;
+	public const u32 id;
+	public const ShaderSpecKind kind;
+	/// The value's bits, as they are in memory. A bool is 0 or 1.
+	public const u32 bits;
+	public const string name = "";
 
-	private ShaderSpecConstant(u32 id, ShaderSpecKind kind, string name, u32 rawBits) {
-		self.constId = id;
-		self.valKind = kind;
-		self.constName = name;
-		self.rawBits = rawBits;
-	}
-
-	/// Creates a boolean specialization constant entry.
 	public static ShaderSpecConstant fromBool(u32 id, bool value, string name = "") {
-		return ShaderSpecConstant(id, ShaderSpecKind.Bool, name, value ? 1 : 0);
+		return ShaderSpecConstant(id, ShaderSpecKind.Bool, value ? 1 : 0, name);
 	}
 
-	/// Creates an `i32` specialization constant entry.
 	public static ShaderSpecConstant fromI32(u32 id, i32 value, string name = "") {
-		return ShaderSpecConstant(id, ShaderSpecKind.Int32, name, u32(value));
+		return ShaderSpecConstant(id, ShaderSpecKind.Int32, u32(value), name);
 	}
 
-	/// Creates a `u32` specialization constant entry.
 	public static ShaderSpecConstant fromU32(u32 id, u32 value, string name = "") {
-		return ShaderSpecConstant(id, ShaderSpecKind.Uint32, name, value);
+		return ShaderSpecConstant(id, ShaderSpecKind.Uint32, value, name);
 	}
 
-	/// Creates an `f32` specialization constant entry.
 	public static ShaderSpecConstant fromF32(u32 id, f32 value, string name = "") {
-		return ShaderSpecConstant(id, ShaderSpecKind.Float32, name, Math.f32ToBits(value));
+		return ShaderSpecConstant(id, ShaderSpecKind.Float32, Math.f32ToBits(value), name);
 	}
 
-	@inline @realtime public u32 id { get => self.constId; }
-	@inline @realtime public ShaderSpecKind kind { get => self.valKind; }
-	@inline @realtime public string name { get => self.constName; }
-	@inline @realtime public bool asBool { get => self.rawBits != 0; }
-	@inline @realtime public i32 asI32 { get => i32(self.rawBits); }
-	@inline @realtime public u32 asU32 { get => self.rawBits; }
-	@inline @realtime public f32 asF32 { get => Math.f32FromBits(self.rawBits); }
+	@inline @realtime public bool asBool { get => self.bits != 0; }
+	@inline @realtime public i32 asI32 { get => i32(self.bits); }
+	@inline @realtime public f32 asF32 { get => Math.f32FromBits(self.bits); }
 }
 
-/// Immutable reflection metadata describing a shader entry point, workgroup size, bindings, and varyings. It copies the
-/// lists that it's given. `inputs` and `outputs` are the numbered ones, or null if nobody knows them.
-public class ShaderReflection {
-	string entry;
-	Vector<ShaderBindingInfo> bindingList;
-	Vector<ShaderSpecConstant> specList;
-	i32 wgX;
-	i32 wgY;
-	i32 wgZ;
-	i32 attrCount;
-	i32 varyCount;
-	u32 flatMask;
-	GpuShaderStage shaderStage;
-	Vector<ShaderVariable>? inputList;
-	Vector<ShaderVariable>? outputList;
-
-	public ShaderReflection(string entryPoint, GpuShaderStage stage, i32 workgroupX = 1, i32 workgroupY = 1, i32 workgroupZ = 1, Vector<ShaderBindingInfo>? bindings = null, Vector<ShaderSpecConstant>? specConstants = null, i32 vertexAttributeCount = 0, i32 varyingCount = 0, u32 flatVaryingMask = 0, Vector<ShaderVariable>? inputs = null, Vector<ShaderVariable>? outputs = null) {
-		if (entryPoint.isEmpty) {
-			throw InvalidArgumentError("ShaderReflection entryPoint must not be empty");
-		}
-		if (workgroupX <= 0 || workgroupY <= 0 || workgroupZ <= 0) {
-			throw InvalidArgumentError("ShaderReflection workgroup dimensions must be positive");
-		}
-		if (vertexAttributeCount < 0 || varyingCount < 0) {
-			throw InvalidArgumentError("ShaderReflection attribute and varying counts must be non-negative");
-		}
-		self.entry = entryPoint;
-		self.shaderStage = stage;
-		self.wgX = workgroupX;
-		self.wgY = workgroupY;
-		self.wgZ = workgroupZ;
-		self.bindingList = copied(bindings);
-		self.specList = copied(specConstants);
-		self.inputList = inputs?.clone();
-		self.outputList = outputs?.clone();
-		self.attrCount = vertexAttributeCount;
-		self.varyCount = varyingCount;
-		self.flatMask = flatVaryingMask;
-	}
-
-	@inline @realtime public string entryPoint { get => self.entry; }
-	@inline @realtime public GpuShaderStage stage { get => self.shaderStage; }
-	@inline @realtime @range(min = 1) public i32 workgroupX { get {
-		i32 v = self.wgX;
-		return v >= 1 ? v : 1;
-	} }
-	@inline @realtime @range(min = 1) public i32 workgroupY { get {
-		i32 v = self.wgY;
-		return v >= 1 ? v : 1;
-	} }
-	@inline @realtime @range(min = 1) public i32 workgroupZ { get {
-		i32 v = self.wgZ;
-		return v >= 1 ? v : 1;
-	} }
-	@inline @realtime public Vector<ShaderBindingInfo> bindings { get => self.bindingList; }
-	@inline @realtime public Vector<ShaderSpecConstant> specConstants { get => self.specList; }
-	@inline @realtime @range(min = 0) public i32 vertexAttributeCount { get {
-		i32 v = self.attrCount;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i32 varyingCount { get {
-		i32 v = self.varyCount;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime public u32 flatVaryingMask { get => self.flatMask; }
-	@inline @realtime public Vector<ShaderVariable>? inputs { get => self.inputList; }
-	@inline @realtime public Vector<ShaderVariable>? outputs { get => self.outputList; }
-}
-
-/// A list of its own with the items of `list`, so that a description stays as it is when the caller goes on with theirs.
-Vector<T> copied<T>(Vector<T>? list) {
-	return list == null ? Vector<T>() : list.clone();
+/// What a program knows of a shader without compiling it.
+public struct ShaderReflection {
+	public const string entryPoint;
+	public const GpuShaderStage stage;
+	/// The size of a compute shader's groups.
+	public const i32 workgroupX = 1;
+	public const i32 workgroupY = 1;
+	public const i32 workgroupZ = 1;
+	public const Vector<ShaderBindingInfo> bindings = [];
+	/// The values that hold unless the pipeline gives others.
+	public const Vector<ShaderSpecConstant> specConstants = [];
+	/// A bit for each value between the vertex and the pixel shader that all pixels of a triangle get unchanged.
+	public const u32 flatVaryingMask = 0;
+	/// The numbered inputs and outputs, or null if nobody knows them.
+	public const Vector<ShaderVariable>? inputs = null;
+	public const Vector<ShaderVariable>? outputs = null;
 }
 
 MemoryRange<u8> copiedBytes(MemoryRange<u8> bytes) {
@@ -214,44 +112,32 @@ MemoryRange<u8> copiedBytes(MemoryRange<u8> bytes) {
 	return copy;
 }
 
-/// Immutable GPU shader module wrapping target-specific source text, compiler-embedded binary bytes,
-/// or a software-oracle shader reference along with reflection metadata.
-public class ShaderModule {
-	ShaderReflection refl;
-	string? srcText;
-	MemoryRange<u8>? binBytes;
-	string nameLabel;
-	ShaderFormat fmt;
-	CpuShader? cpuShader;
-
-	public ShaderModule(ShaderFormat format, ShaderReflection reflection, string? sourceText = null, MemoryRange<u8>? binaryBytes = null, string label = "", CpuShader? cpu = null) {
-		self.fmt = format;
-		self.cpuShader = cpu;
-		self.refl = reflection;
-		self.srcText = sourceText;
-		self.binBytes = binaryBytes;
-		self.nameLabel = label;
-	}
-
-	@inline @realtime public ShaderFormat format { get => self.fmt; }
-	@inline @realtime public ShaderReflection reflection { get => self.refl; }
-	@inline @realtime public string entryPoint { get => self.refl.entryPoint; }
-	@inline @realtime public GpuShaderStage stage { get => self.refl.stage; }
-	@inline @realtime public string? sourceText { get => self.srcText; }
-	@inline @realtime public MemoryRange<u8>? binaryBytes { get => self.binBytes; }
-	@inline @realtime public bool hasSource { get => self.srcText != null; }
-	@inline @realtime public bool hasBinary { get => self.binBytes != null; }
-	@inline @realtime public string label { get => self.nameLabel; }
+/// A function of a shader, as text or compiled, with what is known of it. One without text and bytes is the function of
+/// that name in the libraries that a Metal device has loaded.
+public struct ShaderModule {
+	public const ShaderFormat format;
+	public const ShaderReflection reflection;
+	public const string? sourceText = null;
+	public const MemoryRange<u8>? binaryBytes = null;
+	public const string label = "";
 	/// The function itself, for the software device.
-	@inline @realtime public CpuShader? cpu { get => self.cpuShader; }
+	public const CpuShader? cpu = null;
+
+	@inline @realtime public string entryPoint { get => self.reflection.entryPoint; }
+	@inline @realtime public GpuShaderStage stage { get => self.reflection.stage; }
 
 	/// Creates a Metal Shading Language (`ShaderFormat.Msl`) shader module from source text.
 	public static ShaderModule fromMsl(string entryPoint, GpuShaderStage stage, string mslSource, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, u32 flatVaryingMask = 0, string label = "") {
 		if (mslSource.isEmpty) {
 			throw InvalidArgumentError("MSL shader source must not be empty");
 		}
-		ShaderReflection r = ShaderReflection(entryPoint, stage, workgroupX, workgroupY, workgroupZ, null, null, 0, 0, flatVaryingMask);
-		return ShaderModule(ShaderFormat.Msl, r, mslSource, null, label);
+		ShaderReflection r = ShaderReflection(entryPoint, stage, workgroupX, workgroupY, workgroupZ, flatVaryingMask = flatVaryingMask);
+		return ShaderModule(ShaderFormat.Msl, r, mslSource, label = label);
+	}
+
+	/// The function `entryPoint` of the libraries that the program loaded into a Metal device.
+	public static ShaderModule fromLibrary(string entryPoint, GpuShaderStage stage, string label = "") {
+		return ShaderModule(ShaderFormat.Msl, ShaderReflection(entryPoint, stage), label = label);
 	}
 
 	/// Creates a WGSL (`ShaderFormat.Wgsl`) shader module from source text.
@@ -260,7 +146,7 @@ public class ShaderModule {
 			throw InvalidArgumentError("WGSL shader source must not be empty");
 		}
 		ShaderReflection r = ShaderReflection(entryPoint, stage, workgroupX, workgroupY, workgroupZ);
-		return ShaderModule(ShaderFormat.Wgsl, r, wgslSource, null, label);
+		return ShaderModule(ShaderFormat.Wgsl, r, wgslSource, label = label);
 	}
 
 	/// Creates a CUDA (`ShaderFormat.Cuda`) shader module from PTX, the text that NVIDIA's driver compiles. It doesn't
@@ -270,7 +156,7 @@ public class ShaderModule {
 			throw InvalidArgumentError("PTX must not be empty");
 		}
 		ShaderReflection r = ShaderReflection(entryPoint, GpuShaderStage.Compute, workgroupX, workgroupY, workgroupZ);
-		return ShaderModule(ShaderFormat.Cuda, r, ptx, null, label);
+		return ShaderModule(ShaderFormat.Cuda, r, ptx, label = label);
 	}
 
 	/// Creates a SPIR-V (`ShaderFormat.Spirv`) shader module from embedded binary words.
@@ -282,7 +168,7 @@ public class ShaderModule {
 			throw InvalidArgumentError("SPIR-V binary payload must be a non-empty multiple of 4 bytes");
 		}
 		ShaderReflection r = ShaderReflection(entryPoint, stage, workgroupX, workgroupY, workgroupZ);
-		return ShaderModule(ShaderFormat.Spirv, r, null, copiedBytes(spirvBytes), label);
+		return ShaderModule(ShaderFormat.Spirv, r, binaryBytes = copiedBytes(spirvBytes), label = label);
 	}
 
 	/// Creates a DXIL (`ShaderFormat.Dxil`) shader module from a DXIL or DXBC container. It copies the bytes.
@@ -291,13 +177,13 @@ public class ShaderModule {
 			throw InvalidArgumentError("DXIL binary payload must not be empty");
 		}
 		ShaderReflection r = ShaderReflection(entryPoint, stage, workgroupX, workgroupY, workgroupZ);
-		return ShaderModule(ShaderFormat.Dxil, r, null, copiedBytes(dxilBytes), label);
+		return ShaderModule(ShaderFormat.Dxil, r, binaryBytes = copiedBytes(dxilBytes), label = label);
 	}
 
 	/// Creates a software-oracle (`ShaderFormat.Software`) shader module referencing a registered CPU entry point.
-	public static ShaderModule fromSoftware(string entryPoint, GpuShaderStage stage, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, u32 flatVaryingMask = 0, i32 varyingCount = 0, string label = "") {
-		ShaderReflection r = ShaderReflection(entryPoint, stage, workgroupX, workgroupY, workgroupZ, null, null, 0, varyingCount, flatVaryingMask);
-		return ShaderModule(ShaderFormat.Software, r, null, null, label);
+	public static ShaderModule fromSoftware(string entryPoint, GpuShaderStage stage, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, u32 flatVaryingMask = 0, string label = "") {
+		ShaderReflection r = ShaderReflection(entryPoint, stage, workgroupX, workgroupY, workgroupZ, flatVaryingMask = flatVaryingMask);
+		return ShaderModule(ShaderFormat.Software, r, label = label);
 	}
 
 	/// Creates a shader module directly from a compiler-embedded payload and reflection table. The payload is a constant of
@@ -306,6 +192,6 @@ public class ShaderModule {
 		if (payload.isEmpty) {
 			throw InvalidArgumentError("embedded shader payload must not be empty");
 		}
-		return ShaderModule(format, reflection, null, payload, label);
+		return ShaderModule(format, reflection, binaryBytes = payload, label = label);
 	}
 }
