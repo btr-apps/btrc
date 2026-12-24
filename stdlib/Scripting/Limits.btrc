@@ -1,7 +1,7 @@
 //! Limits: what a running script has used of its instructions, memory and time, and how the host cancels it.
 
 import Library.Core.Time.Duration;
-import Library.Scripting.{Bytecode, Error, Permissions, VM, Value};
+import Library.Scripting.{Bytecode, Cycles, Error, Permissions, VM, Value};
 
 /// How many bytes of text make one memory item, and one instruction of a builtin's work.
 const i64 LIMITS_BYTES_PER_ITEM = 64;
@@ -13,8 +13,15 @@ const i64 LIMITS_CHECK_INTERVAL = 256;
 const i64 LIMITS_VALUES_PER_ITEM = 16;
 
 /// How many memory items may be in use before the first search for cycles. After each search the next one waits until twice
-/// as much is in use, so all searches together take time in proportion to what the scripts allocate.
+/// as much is in use, so all searches together take time in proportion to what the scripts allocate. If that would be too
+/// close to the limit, it starts with twice the room that a search like the last one takes, or a quarter of the room.
 const i64 LIMITS_FIRST_COLLECTION = 4096;
+
+/// A search goes through this many values in one piece, and waits for this many new memory items before the next one, or for a
+/// quarter of the free room. Each new item pays for as many values as the third number says.
+const i64 LIMITS_SEARCH_PIECE = 16384;
+const i64 LIMITS_SEARCH_WAIT = 512;
+const i64 LIMITS_SEARCH_PACE = 32;
 
 /// Stops a script from any thread. The call that is running ends with a `ScriptCancelledError`, which the script can't catch.
 public class ScriptCanceller {
@@ -54,7 +61,20 @@ class ScriptUsage {
 	/// The VM whose roots the search for cycles starts from.
 	@weak ScriptVM? vm = null;
 	i64 collections = 0;
-	private i64 collectAt;
+
+	/// The search for cycles that is under way. It can take many calls.
+	private CycleCollector? search = null;
+
+	/// How many values the search may still go through because of what has been allocated. Below 0 it has gone through more.
+	private i64 paid = 0;
+
+	/// How many values this search has gone through, and how many the last one did.
+	private i64 searched = 0;
+	private i64 lastSearched = LIMITS_SEARCH_PIECE;
+
+	/// With more than `collectAt` items in use, a search starts or goes on. That is `wait` items more than at the last time.
+	private i64 collectAt = 0;
+	private i64 wait = 0;
 
 	/// The first of all lists, maps and functions, which are a chain from the newest to the oldest.
 	@weak ScriptAllocation? newest = null;
@@ -62,9 +82,9 @@ class ScriptUsage {
 	ScriptUsage(ScriptPermissions permissions) {
 		self.maxInstructions = permissions.maxInstructions;
 		self.maxItems = permissions.maxMemoryItems;
-		self.collectAt = Math.min(LIMITS_FIRST_COLLECTION, permissions.maxMemoryItems);
 		self.maxTime = permissions.maxTime;
 		self.clock = permissions.clock;
+		self.waitForMore(0);
 	}
 
 	/// Starts the counts of a call that the host makes while no script runs.
@@ -130,16 +150,87 @@ class ScriptUsage {
 		self.items += count;
 	}
 
-	/// Frees the values that only refer to each other, and stops the script if there still isn't room for `count` items.
+	private bool hasRoom(i64 count) {
+		return count <= self.maxItems - self.items;
+	}
+
+	/// Frees values that only refer to each other, and stops the script if there still isn't room for `count` items.
+	///
+	/// A search starts while there is room. What scripts allocate from then on pays for it piece by piece, so it never stops a
+	/// call that has room, and doesn't count as its work. Without room the call has to end the search, and all that isn't paid
+	/// for counts. If that is more than the call may do, the next one goes on with it.
 	private void makeRoom(i64 count) {
+		self.paid = Math.satAdd(self.paid, Math.satMul(self.wait, LIMITS_SEARCH_PACE));
+		self.wait = 0;
+		if (self.hasRoom(count)) {
+			self.goOnSearching(Math.min(self.paid, LIMITS_SEARCH_PIECE), false);
+		}
+		while (!self.hasRoom(count)) {
+			// A search that started before this may have missed what the script let go of since then.
+			bool isNew = self.search == null;
+			self.endSearch();
+			if (isNew && !self.hasRoom(count)) {
+				throw ScriptBudgetError(f"memory item budget exceeded ({self.maxItems})", self.line);
+			}
+		}
+		self.waitForMore(self.items + count);
+	}
+
+	/// Chooses when to look for cycles again, with `used` items in use.
+	private void waitForMore(i64 used) {
+		i64 room = self.maxItems - used;
+		if (self.search == null) {
+			i64 latest = Math.max(room / 4, room - 2 * self.lastSearched / LIMITS_SEARCH_PACE);
+			self.wait = Math.min(Math.max(LIMITS_FIRST_COLLECTION - used, used), latest);
+		} else {
+			self.wait = Math.min(LIMITS_SEARCH_WAIT, room / 4);
+		}
+		self.collectAt = used + self.wait;
+	}
+
+	/// Goes through about `limit` values, in a new search if none is under way. A search that is done frees what it has found,
+	/// if that is paid for or `isUrgent`.
+	private void goOnSearching(i64 limit, bool isUrgent) {
 		ScriptVM? vm = self.vm;
-		if (vm != null) {
-			vm.collectCycles();
+		if (vm == null) {
+			return;
 		}
-		self.collectAt = Math.min(self.maxItems, Math.max(LIMITS_FIRST_COLLECTION, Math.satMul(Math.satAdd(self.items, count), 2)));
-		if (count > self.maxItems - self.items) {
-			throw ScriptBudgetError(f"memory item budget exceeded ({self.maxItems})", self.line);
+		CycleCollector search = self.search || vm.searchForCycles();
+		self.search = search;
+		i64 passed = search.goOn(limit);
+		if (search.isDone && (isUrgent || search.cost <= self.paid - passed)) {
+			self.search = null;
+			passed += vm.freeCycles(search);
+			self.lastSearched = self.searched + passed;
+			self.searched = 0;
+			self.paid = Math.min(self.paid - passed, 0);
+		} else {
+			self.searched += passed;
+			self.paid -= passed;
 		}
+	}
+
+	/// Goes on until the search has ended. The clock can call the engine, and such a call may end it too.
+	private void endSearch() {
+		bool isDone = false;
+		while (!isDone) {
+			self.goOnSearching(LIMITS_SEARCH_PIECE, true);
+			isDone = self.search == null;
+			if (self.paid < 0) {
+				i64 owed = -self.paid;
+				self.paid = 0;
+				self.workOnValues(owed);
+			} else {
+				self.check();
+			}
+			isDone = isDone || self.search == null;
+		}
+	}
+
+	/// Forgets the search that is under way.
+	void stopSearching() {
+		self.search = null;
+		self.searched = 0;
 	}
 
 	@inline @noThrow void giveBack(i64 count) {

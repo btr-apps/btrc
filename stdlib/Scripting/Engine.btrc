@@ -81,7 +81,8 @@ public class ScriptEngine {
 		self.vm.clearOutput();
 	}
 
-	/// How many memory items the scripts have in use now, of the policy's `maxMemoryItems`.
+	/// How many memory items the scripts have in use now, of the policy's `maxMemoryItems`. It includes values that the search
+	/// for ones that only refer to each other will free.
 	@inline @realtime @range(min = 0) public i64 memoryItemsUsed { get => self.vm.allocatedItems; }
 
 	/// Number of bytecode instructions executed during the most recent `run`/`eval`/`call`, and as much work of builtins.

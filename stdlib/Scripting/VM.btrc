@@ -162,11 +162,11 @@ public class ScriptVM {
 	/// Sets a global that the script declares.
 	private void defineGlobal(CompiledFunction fn, ScriptInstruction inst) {
 		string name = fn.chunk.constants[inst.a].asText();
+		ScriptGlobal? found = self.globalOf(fn, inst.a);
 		ScriptVM? owner = fn.owner;
 		if (owner == null) {
 			throw ScriptRuntimeError("the engine that made this function is gone");
 		}
-		ScriptGlobal? found = self.globalOf(fn, inst.a);
 		if (found == null || found.value == null) {
 			self.usage.workOnText(name.length);
 			owner.globalNames.add(1);
@@ -766,7 +766,9 @@ public class ScriptVM {
 				Vector<ScriptCell> upvals = Vector<ScriptCell>(targetFn.captures.length);
 				for cap in targetFn.captures {
 					var (slot, isLocal) = cap;
-					upvals.push(isLocal ? frame.locals[slot] : frame.closure.upvalues[slot]);
+					ScriptCell cell = isLocal ? frame.locals[slot] : frame.closure.upvalues[slot];
+					cell.shared = self.usage.collections;
+					upvals.push(cell);
 				}
 				i64 id = self.closureCount;
 				self.closureCount += 1;
@@ -870,8 +872,8 @@ public class ScriptVM {
 		}
 	}
 
-	/// Frees the lists, maps and functions that only refer to each other.
-	void collectCycles() {
+	/// A new search for the lists, maps and functions that only refer to each other, from all that scripts can reach now.
+	CycleCollector searchForCycles() {
 		CycleCollector collector = CycleCollector(self.usage);
 		for (i64 i = 0; i < self.globals.length; i += 1) {
 			collector.reach(self.globals.valueAt(i).value || ScriptValue.ofNull());
@@ -883,14 +885,16 @@ public class ScriptVM {
 			collector.reachCells(frame.locals);
 			collector.reachCells(frame.closure.upvalues);
 		}
-		i64 values = collector.search();
-		while (values > 0) {
-			if (self.runs > 0) {
-				self.usage.workOnValues(values);
-			}
-			values = collector.search();
+		return collector;
+	}
+
+	/// Frees what `search` has found, and returns how many values that took.
+	i64 freeCycles(CycleCollector search) {
+		for frame in self.frames {
+			search.share(frame.locals);
+			search.share(frame.closure.upvalues);
 		}
-		collector.free();
+		return search.free();
 	}
 
 	/// Lets go of all that scripts and the host gave to this VM, and frees what only refers to itself.
@@ -902,8 +906,9 @@ public class ScriptVM {
 		self.globalNames = ScriptAllocation(self.usage);
 		self.hostFns.clear();
 		self.builtins.clearOutput();
+		self.usage.stopSearching();
 		CycleCollector collector = CycleCollector(self.usage);
-		while (collector.search() > 0) {}
+		collector.goOn(I64_MAX);
 		collector.free();
 	}
 

@@ -703,6 +703,9 @@ class ScriptCompileState {
 class ScriptCell {
 	ScriptValue value;
 
+	/// The last search for cycles that found something besides its candidates using the variable.
+	i64 shared = 0;
+
 	ScriptCell(ScriptValue value) {
 		self.value = value;
 	}

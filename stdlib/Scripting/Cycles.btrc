@@ -2,9 +2,6 @@
 
 import Library.Scripting.{Bytecode, Limits, Value};
 
-/// How many values one step of the search goes through, or more if a single list, map or function has more.
-const i64 CYCLES_VALUES_PER_STEP = 1024;
-
 /// A place in a list, map or function that refers to another one. All three are numbers: of the candidate that has the place,
 /// of the place in it, and of the candidate that it refers to.
 struct CycleLink {
@@ -23,18 +20,21 @@ struct CycleLink {
 class CycleCandidate {
 	@weak ScriptAllocation? memory;
 
-	/// What `memory` counted, for one that takes its place.
-	i64 items;
-	i64 hostLength;
+	/// Whether the search has found another candidate in it.
+	bool isLinked = false;
 
-	/// The list, map or function itself. While the collector finds out whether the host has it, only the weak references are
-	/// left, unless it refers to no other candidate.
-	ScriptData? data;
-	ScriptClosure? closure;
+	/// What `memory` counted, for one that takes its place.
+	i64 items = 0;
+	i64 hostLength = 0;
+
+	/// The list, map or function itself, while the collector frees. While it finds out whether the host has it, only the weak
+	/// references are left, unless it refers to no other candidate.
+	ScriptData? data = null;
+	ScriptClosure? closure = null;
 	@weak Vector<ScriptValue>? list = null;
 	@weak Map<string, ScriptValue>? map = null;
 
-	/// A copy of the contents, without what refers to other candidates.
+	/// A copy of the contents, in which the places that refer to other candidates have to be filled again.
 	Vector<string>? keys = null;
 	Vector<ScriptValue> values = [];
 
@@ -53,34 +53,55 @@ class CycleCandidate {
 
 	CycleCandidate(ScriptAllocation memory, i64 number) {
 		self.memory = memory;
+		self.same = number;
+	}
+
+	/// Holds the list, map or function until the collector has found all links.
+	void hold(ScriptAllocation memory) {
 		self.items = memory.items;
 		self.hostLength = memory.hostLength;
 		self.data = memory.data;
 		self.closure = memory.closure;
-		self.same = number;
 	}
 }
 
 /// One collection. Reference counts free most values at once, but never those that refer to each other. The collector finds
 /// them in four steps:
 ///
-/// 1. `reach` and `search` mark what the engine's own roots lead to: globals, the stack, and variables of running functions.
-/// 2. Every other list, map and function is a candidate. `search` copies the contents of each, and notes which places refer to
-///    other candidates. Up to here nothing has changed, so the limits of the script can stop the collection between two steps.
-/// 3. `free` clears these places, and lets go of the candidates. The reference counts then free each candidate that nothing else
-///    refers to. So what is still there is in use outside of the engine: by a value of the host, by the list or map in one, or
-///    by the operation that is running.
+/// 1. `reach` and `goOn` mark what the engine's own roots lead to: globals, the stack, and variables of running functions.
+/// 2. Every other list, map and function is a candidate. `goOn` finds the ones that refer to other candidates.
+/// 3. `free` notes the places that do, copies the contents, clears the places, and lets go of the candidates. The reference
+///    counts then free each candidate that nothing else refers to. So what is still there is in use outside of the engine: by
+///    a value of the host, by the list or map in one, or by the operation that is running.
 /// 4. What these lead to stays, so `free` fills their places again. Lists and maps that are gone by then get new ones with the
 ///    contents of the copies. Nothing else referred to them, so nobody can tell the difference.
+///
+/// The first two steps change nothing, so they may take as many calls as they need, while scripts and the host go on. What
+/// they find can be out of date at the end, and that does no harm. A candidate that a script has reached again has a reference
+/// from outside, so it stays. One that has lost its last reference from outside, but was marked before that, waits for the next
+/// collection. The last two steps happen at once.
+///
+/// Variables are different: a reference count can't tell whether something besides the candidates has a variable. So `free`
+/// leaves each one alone that a marked function has, or a running one, or one that was made meanwhile.
 class CycleCollector {
 	ScriptUsage usage;
 	private i64 number;
-	private i64 passed = 0;
 	private Vector<ScriptAllocation> marked = [];
 	private ScriptAllocation? next;
 	private Vector<CycleCandidate> candidates = [];
 	private i64 examined = 0;
 	private Vector<CycleLink> links = [];
+
+	/// What the search goes through now, and the place where it goes on.
+	private ScriptAllocation? current = null;
+	private i64 place = 0;
+
+	/// How many values the collector went through since `goOn` or `free` last said so.
+	private i64 passed = 0;
+
+	/// Whether the search has ended, and about how many values `free` will go through then.
+	bool isDone = false;
+	i64 cost = 0;
 
 	CycleCollector(ScriptUsage usage) {
 		usage.collections += 1;
@@ -91,6 +112,7 @@ class CycleCollector {
 
 	/// Marks `value` as one that the engine reaches.
 	void reach(ScriptValue value) {
+		self.passed += 1;
 		ScriptAllocation? memory = value.memory;
 		if (memory != null && memory.isTracked && memory.seen != self.number && memory.usage === self.usage) {
 			memory.seen = self.number;
@@ -101,69 +123,134 @@ class CycleCollector {
 
 	/// Marks what is in the variables `cells`.
 	void reachCells(Vector<ScriptCell> cells) {
-		self.passed += cells.length;
 		for cell in cells {
 			self.reach(cell.value);
 		}
 	}
 
-	/// Goes on with the search, after everything that the engine refers to has been marked. Returns how many values this step
-	/// went through, or 0 if the search has ended.
-	i64 search() {
-		self.passed = 0;
-		while (self.passed < CYCLES_VALUES_PER_STEP) {
-			ScriptAllocation? marked = self.marked.pop();
-			ScriptAllocation? memory = self.next;
-			if (marked != null) {
-				self.reachFrom(marked);
-			} else if (memory != null) {
-				self.next = memory.older;
-				if (memory.seen != self.number) {
-					self.addCandidate(memory);
-				}
-			} else if (self.examined < self.candidates.length) {
-				self.examine(self.examined);
-				self.examined += 1;
-			} else {
-				break;
-			}
-			self.passed += 1;
+	/// Notes that something besides the candidates has the variables `cells`.
+	void share(Vector<ScriptCell> cells) {
+		self.passed += cells.length;
+		for cell in cells {
+			cell.shared = self.number;
 		}
-		return self.passed;
 	}
 
-	/// Marks what a marked list, map or function refers to.
-	private void reachFrom(ScriptAllocation memory) {
+	/// Goes on with the search, after everything that the engine refers to has been marked, until it has gone through `limit`
+	/// values or a few more. Returns how many it were, with those of the engine's roots.
+	i64 goOn(i64 limit) {
+		while (!self.isDone && self.passed < limit) {
+			ScriptAllocation? current = self.current;
+			if (current == null) {
+				self.goToNext();
+			} else if (self.goThrough(current, limit - self.passed)) {
+				self.current = null;
+			}
+		}
+		i64 passed = self.passed;
+		self.passed = 0;
+		return passed;
+	}
+
+	/// Chooses what the search goes through next: all that is marked, and then the candidates.
+	private void goToNext() {
+		self.passed += 1;
+		self.place = 0;
+		ScriptAllocation? marked = self.marked.pop();
+		ScriptAllocation? memory = self.next;
+		if (marked != null) {
+			self.current = marked;
+		} else if (memory != null) {
+			self.next = memory.older;
+			if (memory.seen != self.number) {
+				self.addCandidate(memory);
+			}
+		} else if (self.examined < self.candidates.length) {
+			self.current = self.candidates[self.examined].memory;
+			self.examined += 1;
+		} else {
+			self.isDone = true;
+		}
+	}
+
+	/// Goes through the next `limit` values of a list or map, or all variables of a function. Returns whether that was all.
+	private bool goThrough(ScriptAllocation memory, i64 limit) {
+		bool isCandidate = self.isCandidate(memory);
+		i64 start = self.place;
+		i64 length = 0;
 		ScriptClosure? closure = memory.closure;
 		if (closure != null) {
-			self.reachCells(closure.upvalues);
+			for cell in closure.upvalues {
+				self.visit(memory, isCandidate, cell.value, 0);
+			}
+			if (!isCandidate) {
+				self.share(closure.upvalues);
+			}
 		}
 		switch (memory.data) {
 			case ScriptData.List(items):
-				self.passed += items.length;
-				for item in items {
-					self.reach(item);
+				length = items.length;
+				self.place = Math.min(length, start + limit);
+				for (i64 i = start; i < self.place; i += 1) {
+					if (isCandidate && items[i].isUntracked) {
+						items[i] = self.adopt(items[i]);
+					}
+					self.visit(memory, isCandidate, items[i], 0);
 				}
 			case ScriptData.Map(entries):
-				self.passed += entries.length;
-				for (i64 i = 0; i < entries.length; i += 1) {
-					self.reach(entries.valueAt(i));
+				length = entries.length;
+				self.place = Math.min(length, start + limit);
+				for (i64 i = start; i < self.place; i += 1) {
+					if (isCandidate && entries.valueAt(i).isUntracked) {
+						entries[entries.keyAt(i)] = self.adopt(entries.valueAt(i));
+					}
+					self.visit(memory, isCandidate, entries.valueAt(i), entries.keyAt(i).length);
 				}
 			default:
 				break;
 		}
+		if (self.place < length) {
+			return false;
+		}
+		if (isCandidate && self.candidates[memory.candidate].isLinked) {
+			self.cost += length * 2;
+		}
+		return true;
 	}
 
-	/// Frees the candidates that nothing outside of the engine refers to, after the search has ended.
-	void free() {
-		if (self.links.isEmpty) {
-			// Without a link there is no cycle, and reference counts are enough.
+	/// Marks what a marked list, map or function refers to, or notes that a candidate refers to another one.
+	private void visit(ScriptAllocation from, bool isCandidate, ScriptValue value, i64 keyBytes) {
+		if (!isCandidate) {
+			self.reach(value);
 			return;
 		}
-		self.clearLinks();
-		self.letGo();
-		self.keepWhatIsUsed();
-		self.restore();
+		self.passed += 1;
+		if (self.candidateOf(value) >= 0) {
+			self.candidates[from.candidate].isLinked = true;
+			self.cost += CycleCollector.linkCost(keyBytes);
+		}
+	}
+
+	/// How much work it is to clear a place and to fill it again, as a number of values. In a map that takes going through the
+	/// key.
+	private static i64 linkCost(i64 keyBytes) {
+		return 1 + LIMITS_VALUES_PER_ITEM * keyBytes / LIMITS_BYTES_PER_ITEM;
+	}
+
+	/// Frees the candidates that nothing outside of the engine refers to, after the search has ended. Returns how many values
+	/// that took.
+	i64 free() {
+		self.passed += self.candidates.length;
+		for (i64 i = 0; i < self.candidates.length; i += 1) {
+			self.noteLinks(i);
+		}
+		if (!self.links.isEmpty) {
+			self.clearLinks();
+			self.letGo();
+			self.keepWhatIsUsed();
+			self.restore();
+		}
+		return self.passed;
 	}
 
 	private void addCandidate(ScriptAllocation memory) {
@@ -172,72 +259,65 @@ class CycleCollector {
 		self.candidates.push(CycleCandidate(memory, self.candidates.length));
 	}
 
+	private bool isCandidate(ScriptAllocation memory) {
+		return memory.seen == self.number && memory.candidate >= 0;
+	}
+
 	/// The number of the candidate that `value` is, or -1.
 	private i64 candidateOf(ScriptValue value) {
 		ScriptAllocation? memory = value.memory;
 		if (memory == null || !memory.isTracked || memory.usage !== self.usage) {
 			return -1;
 		}
-		return memory.candidate;
+		return self.isCandidate(memory) ? memory.candidate : -1;
 	}
 
-	/// Notes the places of a candidate that refer to others, and copies its contents if there are any.
-	private void examine(i64 number) {
+	/// Notes the places of a candidate that refer to others. A place that the search didn't find stays as it is, so what it
+	/// refers to stays too.
+	private void noteLinks(i64 number) {
 		CycleCandidate candidate = self.candidates[number];
-		candidate.firstLink = self.links.length;
-		ScriptClosure? closure = candidate.closure;
-		if (closure != null) {
-			self.passed += closure.upvalues.length;
-			for (i64 i = 0; i < closure.upvalues.length; i += 1) {
-				self.addLink(number, i, closure.upvalues[i].value);
-			}
+		ScriptAllocation? memory = candidate.memory;
+		if (memory == null) {
+			return;
 		}
-		switch (candidate.data || ScriptData.Null) {
-			case ScriptData.List(items):
-				self.passed += items.length;
-				for (i64 i = 0; i < items.length; i += 1) {
-					if (items[i].isUntracked) {
-						items[i] = self.adopt(items[i]);
+		candidate.hold(memory);
+		candidate.firstLink = self.links.length;
+		if (candidate.isLinked) {
+			ScriptClosure? closure = candidate.closure;
+			if (closure != null) {
+				for (i64 i = 0; i < closure.upvalues.length; i += 1) {
+					if (closure.upvalues[i].shared != self.number) {
+						self.addLink(number, i, closure.upvalues[i].value, 0);
 					}
-					self.addLink(number, i, items[i]);
 				}
-				if (self.links.length > candidate.firstLink) {
+			}
+			switch (memory.data) {
+				case ScriptData.List(items):
 					self.passed += items.length;
-					candidate.values = items.clone();
-				}
-			case ScriptData.Map(entries):
-				self.passed += entries.length;
-				for (i64 i = 0; i < entries.length; i += 1) {
-					if (entries.valueAt(i).isUntracked) {
-						entries[entries.keyAt(i)] = self.adopt(entries.valueAt(i));
+					for (i64 i = 0; i < items.length; i += 1) {
+						self.addLink(number, i, items[i], 0);
 					}
-					self.addLink(number, i, entries.valueAt(i));
-					self.passed += LIMITS_VALUES_PER_ITEM * entries.keyAt(i).length / LIMITS_BYTES_PER_ITEM;
-				}
-				if (self.links.length > candidate.firstLink) {
+				case ScriptData.Map(entries):
 					self.passed += entries.length;
-					candidate.keys = entries.keys();
-					candidate.values = entries.values();
-				}
-			default:
-				break;
+					for (i64 i = 0; i < entries.length; i += 1) {
+						self.addLink(number, i, entries.valueAt(i), entries.keyAt(i).length);
+					}
+				default:
+					break;
+			}
 		}
 		candidate.linkEnd = self.links.length;
-		if (closure == null) {
-			for (i64 i = candidate.firstLink; i < candidate.linkEnd; i += 1) {
-				candidate.values[self.links[i].place] = ScriptValue.ofNull();
-			}
-		}
 	}
 
-	private void addLink(i64 from, i64 place, ScriptValue value) {
+	private void addLink(i64 from, i64 place, ScriptValue value, i64 keyBytes) {
 		i64 target = self.candidateOf(value);
 		if (target >= 0) {
+			self.passed += CycleCollector.linkCost(keyBytes);
 			self.links.push(CycleLink(from, place, target));
 		}
 	}
 
-	/// A list or map that the host made and the script hasn't seen yet is a candidate too, when one leads to it.
+	/// A list or map that the host made and the script hasn't seen yet is a candidate too, if one leads to it.
 	private ScriptValue adopt(ScriptValue value) {
 		ScriptValue adopted = self.usage.adopt(value);
 		ScriptAllocation? memory = adopted.memory;
@@ -296,17 +376,27 @@ class CycleCollector {
 		}
 	}
 
-	/// Keeps only weak references to the lists and maps that had links.
+	/// Copies the lists and maps that had links, and keeps only weak references to them.
 	private void letGo() {
-		for candidate in self.candidates {
+		for (i64 i = 0; i < self.candidates.length; i += 1) {
+			CycleCandidate candidate = self.candidates[i];
 			if (candidate.closure != null || candidate.firstLink == candidate.linkEnd) {
 				continue;
 			}
 			switch (candidate.data || ScriptData.Null) {
 				case ScriptData.List(items):
 					candidate.list = items;
+					if (candidate.same == i) {
+						self.passed += items.length;
+						candidate.values = items.clone();
+					}
 				case ScriptData.Map(entries):
 					candidate.map = entries;
+					if (candidate.same == i) {
+						self.passed += entries.length;
+						candidate.keys = entries.keys();
+						candidate.values = entries.values();
+					}
 				default:
 					break;
 			}
