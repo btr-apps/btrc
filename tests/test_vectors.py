@@ -148,7 +148,7 @@ class Vectors(Case):
             "@gpu(compute) public void saxpy(ReadBuffer<f32> a, ReadWriteBuffer<f32> out, f32 k) {\n"
             "\tu32 i = Gpu.globalId().x;\n"
             "\tout[i] = a[i] * k;\n"
-            "\tworkgroupBarrier();\n"
+            "\tGpu.waitForWorkgroup();\n"
             "}\n\n"
         )
         self.prints(["4", "6"], "f32x4 r = gain(f32x4(2.0, 3.0, 4.0, 5.0), 2.0);",
@@ -158,9 +158,9 @@ class Vectors(Case):
         self.reports("Program.btrc:2:10: error E0136: 'Gpu.globalId' has effect 'gpuComputeOnly', "
                      "forbidden here (gpuComputeOnly)", "", before=bad_dsp)
         # Cross-stage GPU intrinsic misuse is caught at compile time with E0136.
-        bad_pixel = "@gpu(pixel) f32x4 bad() {\n\tworkgroupBarrier();\n\treturn f32x4(1.0);\n}\n\n"
-        self.reports("Program.btrc:2:2: error E0136: 'workgroupBarrier' has effect 'gpuComputeOnly', "
-                     "forbidden here (gpuComputeOnly)", "", before=bad_pixel)
+        bad_pixel = "@gpu(pixel) f32x4 bad() {\n\tGpu.waitForWorkgroup();\n\treturn f32x4(1.0);\n}\n\n"
+        self.reports("Program.btrc:2:2: error E0149: 'Gpu.waitForWorkgroup' is for the body of a compute function or a loop "
+                     "there, where every thread of a workgroup comes", "", before=bad_pixel)
         bad_compute = "@gpu(compute) void bad() {\n\tdiscardPixel();\n}\n\n"
         self.reports("Program.btrc:2:2: error E0136: 'discardPixel' has effect 'gpuPixelOnly', "
                      "forbidden here (gpuPixelOnly)", "", before=bad_compute)
@@ -223,8 +223,8 @@ class Vectors(Case):
         # GPU-only intrinsics in CPU main() fail cleanly with E0143.
         self.reports("Program.btrc:4:10: error E0143: target 'c' doesn't support 'Gpu.globalId'",
                      "u32 i = Gpu.globalId().x;")
-        self.reports("Program.btrc:4:2: error E0143: target 'c' doesn't support 'workgroupBarrier'",
-                     "workgroupBarrier();")
+        self.reports("Program.btrc:4:2: error E0149: 'Gpu.waitForWorkgroup' is for the body of a compute function or a loop "
+                     "there, where every thread of a workgroup comes", "Gpu.waitForWorkgroup();")
         # Buffer element types reject non-host-shareable types (`bool`, RC tuples).
         self.reports("Program.btrc:1:22: error E0102: 'ReadBuffer<bool>' is no type: it takes a gpuelement, not bool",
                      "", before="@gpu(compute) void b(ReadBuffer<bool> x) {}\n\n")

@@ -84,7 +84,7 @@ public class CurveEditor implements IUiWidget {
 				host.tree.setGridPlacement(hBtn, 0, 0, 1, 1);
 				host.tree.setZIndex(hBtn, 10 + i);
 				host.tree.setPreferredSize(hBtn, CURVE_HANDLE_HIT_SIZE, CURVE_HANDLE_HIT_SIZE);
-				host.tree.setCornerRadius(hBtn, f64(radiusPx(Corner.Full)));
+				host.tree.setCornerRadius(hBtn, radiusPx(Corner.Full));
 				host.tree.setVisible(hBtn, false);
 				self.handleNodes[i] = hBtn;
 			}

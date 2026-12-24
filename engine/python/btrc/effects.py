@@ -324,7 +324,10 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                     call(item, target(checker.table.module, label, own["n"], own.get("types", ())))
                 return
             if feat.effects and "Variable" in feat.declares and item is not node:  # a value that is made at its first use
-                nodes.append([f"{own['name']}.{marked(item, 'declares').text}", 0, summary(item, [], False)])
+                label, made = f"{own['name']}.{marked(item, 'declares').text}", summary(item, [], True)
+                itself = f"{WRITE}{checker.table.module}.{label}"  # what its value can't reach
+                nodes.append([label, 0, {**made, "direct": [*made["direct"], [itself, 0]]}])
+                inners.append([[itself], made.get("calls", ()), "", label])
                 return
             if feat.default_value:
                 fn_d = next(v for p, v in zip(params, item.values) if p.has("defaultValue") and isinstance(v, dict))
@@ -343,8 +346,8 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 return
             if feat.endless and item not in checker.bounded:
                 proof = next(each.label for each in checker.language.features if each.proven == "loop")
-                record((feat.endless,), item.word, feat.label, is_caught, f"nothing shows that this '{feat.label}' ends: "
-                       f"compare a number that each round moves with a limit, or say why it ends with '{proof}(\"why\")'")
+                record((feat.endless,), item.word, feat.label, is_caught, f"nothing shows that this '{feat.label}' ends"
+                       f": compare a number that each round moves with a limit, or say why it ends with '{proof}(\"why\")'")
             if any(each.boxed for each in declared(item)):
                 record(cell_effs, item.word, feat.label, is_caught)
             if feat.kind not in effect_kinds and not {"Function", "TypeName"} & {*feat.declares} and (

@@ -51,6 +51,7 @@ class Checker(Flow):
         self.preconditions: list[Core] = []  # checked @contract(precondition) cores for constructor rules
         # What a declaration has, so that rules.py can leave out what doesn't concern it.
         self.has_exhaustive = self.has_handles = self.has_lambdas = self.has_statics = False
+        self.has_places = self.has_workgroup = False
         self.has_exclusive = bool(table.own.get("exclusive") or table.own.get("exclusive_params"))
         self.bounded: set[Core] = set()  # the loops that end: see loop_ends.py
         self.mutated, self.relied = set(), {}  # by token: variables that closures assign, and the names of those that
@@ -221,6 +222,9 @@ class Checker(Flow):
             functions = owner.shape["constructors"] if owner and owner.shape else []
         elif callee is not None and shadows_callee(self, callee):
             functions = []
+        elif callee is not None and callee.text not in self.table.functions and (
+                made := self.types.get(self.table.type_names.get(callee.text))) and made.shape:  # an alias of a type
+            functions, types = made.shape["constructors"], {**made.arguments, **dict(types)}
         else:
             functions = self.table.functions.get(callee.text, []) if callee is not None else [
                 each for type in extended for each in type.shape["constructors"]] or [None]
@@ -362,8 +366,10 @@ class Checker(Flow):
             self.compatible(core, deferred)
             core.deferred = deferred
         except CheckError as error:
-            passed = [each.takes for each in feature.parameters[:index] if not each.has("declares")]
-            error.reached, error.called = index, error.called or "Function" in passed
+            passed = [each for each in feature.parameters[:index] if not each.has("declares")]
+            error.reached, error.called = index, error.called or any(  # what the name means, or `memberOf` says so
+                each.takes == "Function" or each.has("memberOf") and len(each.annotation("memberOf").values) > 1
+                for each in passed)
             return error
         return core
 
@@ -412,6 +418,7 @@ class Checker(Flow):
         scrut = feature.scrutinee
         self.has_exhaustive |= scrut is not None
         self.has_handles |= feature.handles is not None
+        self.has_workgroup |= feature.annotation("workgroup") is not None
         saved_match = (self.matched, self.breaks) if scrut is not None else None
         if scrut is not None:
             self.matched, self.breaks = core.values[scrut].type, self.breaks + 1

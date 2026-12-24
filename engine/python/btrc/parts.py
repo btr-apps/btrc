@@ -6,7 +6,7 @@ from collections.abc import Sequence
 
 from .inference import Core
 from .lexer import lex, location
-from .loader import VALUE, Language, split
+from .loader import Language, split
 from .parser import LEAF, MANY, NODE, PARAMETER
 from .reader import Feature, Parameter
 from .symbol_table import CheckError, Expansion, UserType, Word
@@ -15,9 +15,12 @@ from .symbol_table import CheckError, Expansion, UserType, Word
 def node(language: Language, token: int, feature: Feature, given) -> list:
     """A node of a feature. For each parameter `given` has a node, or the text of a name or a literal."""
     children = [given(feature.parameters[index]) for index in feature.order]
+    children = [each if isinstance(each, list) else [LEAF, token, each] for each in children]
     pattern = next(n for n, found in enumerate(language.grammar.patterns) if feature in found)
-    return [NODE, pattern, token, token, [
-        each if isinstance(each, list) else [LEAF, token, each] for each in children]]
+    if language.grammar.type_first[pattern] and children[0][0] == LEAF:  # an expression can stand there too
+        text = children[0][2]
+        children[0] = node(language, token, language.reads, lambda _: text)
+    return [NODE, pattern, token, token, children]
 
 
 def inside(core: Core) -> Expansion:
@@ -44,9 +47,8 @@ def filled(checker, core: Core, parameter: Parameter) -> Word | tuple:
         def given(one: Parameter) -> list | str:
             if (inner := one.annotation("part")) is not None and inner.values:
                 return [MANY, [part(language.by_name[str(inner.values[0])], each) for each in values]]
-            if one.takes == "TypeName":  # where an expression can stand too, it is read as one
-                return type.name if feature.kind != VALUE else node(
-                    language, token, language.reads, lambda _: type.name)
+            if one.takes == "TypeName":
+                return type.name
             if one.takes in ("String", "Field", "Function", "Variable") and not (
                     one.takes == "String" and one.name in own):
                 return f'"{name}"' if one.takes == "String" else name
@@ -67,9 +69,8 @@ def listed(checker, core: Core, parameter: Parameter) -> list[Core]:
     language, token, found = checker.language, core.word.token, []
     case, function, method = (language.by_name[str(name)] for name in parameter.annotation("tests").values)
     for module, type, name, limit, line in checker.table.tests:
-        kind = node(language, token, language.reads, lambda _: f"{module}.{type}")
-        body = node(language, token, method, lambda one: kind if one.takes == "TypeName" else name) if type else (
-            node(language, token, function, lambda _: f"{module}.{name}"))
+        body = node(language, token, method if type else function, lambda one: (
+            name if one.has("memberOf") else f"{module}.{type or name}"))
         own = f"{type}.{name}" if type else name
         suite = ".".join([module.removeprefix(checker.table.own["package"] + "."), *filter(None, [type])])
         said = {"body": body, "limit": str(limit), "line": str(line),

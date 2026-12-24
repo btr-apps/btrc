@@ -48,9 +48,9 @@ public class AlertDialog implements IUiWidget {
 
 			host.tree.setPreferredSize(dlg, 380.0, 176.0);
 			host.tree.setMaterial(sheet, MaterialKind.Sheet);
-			host.tree.setCornerRadius(sheet, f64(radiusPx(Corner.Large)));
+			host.tree.setCornerRadius(sheet, radiusPx(Corner.Large));
 			host.tree.setFlexGrow(sheet, 1.0);
-			host.tree.setPaddingUniform(sheet, f64(spacingPx(SpacingToken.Lg)));
+			host.tree.setPaddingUniform(sheet, spacingPx(SpacingToken.Lg));
 
 			host.tree.setFlexGrow(grid, 1.0);
 			Vector<GridTrack> cols = Vector<GridTrack>(1);
@@ -60,14 +60,14 @@ public class AlertDialog implements IUiWidget {
 			rows.push(GridTrack.fr(1.0));
 			rows.push(GridTrack.fixed(34.0));
 			host.tree.setGridTrackColumns(grid, cols, 0.0);
-			host.tree.setGridTrackRows(grid, rows, f64(spacingPx(SpacingToken.Md)));
+			host.tree.setGridTrackRows(grid, rows, spacingPx(SpacingToken.Md));
 
 			host.tree.setText(titleLbl, title);
-			host.tree.setFontSize(titleLbl, f64(typeScaleSize(Font.Title)));
+			host.tree.setFontSize(titleLbl, typeScaleSize(Font.Title));
 			host.tree.setGridPlacement(titleLbl, 0, 0, 1, 1);
 
 			host.tree.setText(msgLbl, message);
-			host.tree.setFontSize(msgLbl, f64(typeScaleSize(Font.Body)));
+			host.tree.setFontSize(msgLbl, typeScaleSize(Font.Body));
 			host.tree.setGridPlacement(msgLbl, 0, 1, 1, 1);
 
 			Vector<GridTrack> btnCols = Vector<GridTrack>(2);
@@ -75,7 +75,7 @@ public class AlertDialog implements IUiWidget {
 			btnCols.push(GridTrack.fr(1.0));
 			Vector<GridTrack> btnRows = Vector<GridTrack>(1);
 			btnRows.push(GridTrack.fr(1.0));
-			host.tree.setGridTrackColumns(row, btnCols, f64(spacingPx(SpacingToken.Sm)));
+			host.tree.setGridTrackColumns(row, btnCols, spacingPx(SpacingToken.Sm));
 			host.tree.setGridTrackRows(row, btnRows, 0.0);
 			host.tree.setGridPlacement(row, 0, 2, 1, 1);
 

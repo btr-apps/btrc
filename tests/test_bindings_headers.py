@@ -6,10 +6,10 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from test_bindings_tags import THING, Bindings, binding
+from test_bindings_tags import ROOT, THING, Bindings, binding
 from test_preprocessor import find_header
 
-from btrc import conventions
+from btrc import conventions, loader
 
 
 class Headers(Bindings):
@@ -101,14 +101,24 @@ class Headers(Bindings):
             "\t} finally {\n\t\tfolder.close();\n\t}\n}\n")
 
     def test_headers_in_the_folder_of_one_processor(self):
+        """Debian's folder has the headers of each processor that something is installed for."""
+        targets, posix = loader.load(ROOT / "spec").targets, self.conventions()["posix"]
         with tempfile.TemporaryDirectory(prefix="btrc-sdk-") as sdk:
-            for folder in ("aarch64-linux-android", "x86_64-linux-gnu"):
-                own = Path(sdk, folder, "usr", "include", folder, "asm", "own.h").resolve()
+            headers = {folder: Path(sdk, "usr", "include", folder, "asm", "own.h").resolve()
+                       for folder in ("x86_64-linux-gnu", "aarch64-linux-gnu")}
+            for own in headers.values():
                 own.parent.mkdir(parents=True)
                 own.write_text("#define OWN 7\n")
-                with unittest.mock.patch.dict(os.environ, SDKROOT=str(Path(sdk, folder))):
-                    found = find_header("asm/own.h", self.conventions()["posix"])
-                self.assertEqual(found, own)
+            with unittest.mock.patch.dict(os.environ, SDKROOT=sdk):
+                for processor, folder in (("", "x86_64-linux-gnu"), ("x86_64", "x86_64-linux-gnu"), ("aarch64", "aarch64-linux-gnu")):
+                    found = find_header("asm/own.h", posix.compiled_for(targets, "linux", [], processor=processor))
+                    self.assertEqual(found, headers[folder], processor)
+        with tempfile.TemporaryDirectory(prefix="btrc-sdk-") as sdk:
+            own = Path(sdk, "usr", "include", "aarch64-linux-android", "asm", "own.h").resolve()
+            own.parent.mkdir(parents=True)
+            own.write_text("#define OWN 7\n")
+            with unittest.mock.patch.dict(os.environ, SDKROOT=sdk):
+                self.assertEqual(find_header("asm/own.h", posix.compiled_for(targets, "android", [])), own)
 
     def test_macro_calls_expand_as_c_expands_them(self):
         def constants(text: str) -> dict[str, int]:

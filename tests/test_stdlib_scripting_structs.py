@@ -416,16 +416,20 @@ void main() {
     def test_hardware_media_system_packed_layouts_and_realtime_codecs(self):
         lines = self._run([
             "Library.Core",
+            "Library.Commands",
             "Library.Image",
             "Library.Hardware",
             "Library.System",
             "Library.Scripting",
         ], r"""
+import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Bytes.Bytes;
+import Library.Core.Data.JSON;
+import Library.Core.Math.ParameterRange;
 import Library.Hardware.{Bluetooth, Gamepad, Hid, PacketHeaders, Usb};
 import Library.Image.{Exif, ExifTables, RawPipeline};
 import Library.Scripting.{Bytecode, OpcodeTable};
-import Library.System.{CLI, Env, File, Power, PowerTypes, ProcessMetrics};
+import Library.System.{Env, File, Power, PowerTypes, ProcessMetrics};
 
 u64 hashViaInterface(IHashable h) {
 	return h.hashCode();
@@ -482,7 +486,7 @@ void main() {
 		&& @sizeOf<ScriptInstruction>() == 32;
 	Console.print(sizesOk);
 
-	// 2. 8B BleAddress, zero-alloc parsePdu, IHashable BleUuid in Map, auto structural ==, 24B ExifEntry, ArgSpec ==.
+	// 2. 8B BleAddress, zero-alloc parsePdu, IHashable BleUuid in Map, auto structural ==, 24B ExifEntry, ParameterRange ==.
 	BleAddress pubAddr = BleAddress.parse("AA:BB:CC:DD:EE:FF", BleAddressType.Public);
 	BleAddress rndAddr = BleAddress.parse("AA:BB:CC:DD:EE:FF", BleAddressType.Random);
 	MemoryRange<u8> pdu = MemoryRange.allocate<u8>(8);
@@ -502,13 +506,18 @@ void main() {
 	ExifEntry ex2 = ExifEntry(u16(ExifTag.Orientation), ExifFieldType.Short, u32(1), ExifValue.Unsigned(u64(6)));
 	CameraColorProfile cp1 = CameraColorProfile.linearSrgb(0.0, 65535.0);
 	CameraColorProfile cp2 = CameraColorProfile.linearSrgb(0.0, 65535.0);
+	Commands commands = Commands();
+	CommandParameter src = CommandParameter("src", description = "input", positional = true);
 	bool hwExifOk = pubAddr != rndAddr && pubAddr.toString() == "AA:BB:CC:DD:EE:FF" && f"{pubAddr}" == "AA:BB:CC:DD:EE:FF"
 		&& pduAddr != null && pduAddr == rndAddr && pduAddr.addressType == BleAddressType.Random
 		&& u1 == u2 && u1.hashCode() == u2.hashCode() && hashViaInterface(u1) == u1.hashCode() && (uuidMap[u2] || -1) == 99
 		&& ad1 == ad2 && ex1 == ex2 && ex1.tag == ExifTag.Orientation && ex1.tagName == "Orientation"
 		&& cp1 == cp2 && PlatformInfo.current() == PlatformInfo.current()
 		&& PowerState(BatteryStatus.Full, u8(100), true, false, true) == PowerState(BatteryStatus.Full, u8(100), true, false, true)
-		&& ArgSpec("src", "input", true, false) == ArgSpec("src", "input", true, false);
+		&& commands.number("gain", "Gain", 0.5).range == ParameterRange(0.0, 1.0, 0.5)
+		&& commands.number("cutoff", "Cutoff", 0.5, max = 2.0).range != ParameterRange(0.0, 1.0, 0.5)
+		&& commands.text("title", "Title", "Untitled").value == "Untitled"
+		&& src.name == "src" && src.required && src.positional && src.accepts(JSONValue.Text("a.btrc")) && !src.accepts(JSONValue.Int(1));
 	Console.print(hwExifOk);
 
 	// 3. @realtime Bytes.tryRead/tryWrite, tryWrite and tryRead of a struct with a layout, and @realtime POD constructors.

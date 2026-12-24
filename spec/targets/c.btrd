@@ -96,9 +96,9 @@ type u16;
 type u32;
 @emit("uint64_t", math = "uint64_t", format = "PRIu64", bits = "64", suffix = "U", min = "0", max = "UINT64_MAX", hash = "btrc__hash_int__") @include("stdint.h")
 type u64;
-@emit("float", suffix = "f", digits = "6", exact = "9", parse = "strtof", hash = "btrc__hash_f64w__")
+@emit("float", suffix = "f", min = "-3.40282346638528859812e+38f", max = "3.40282346638528859812e+38f", digits = "6", exact = "9", parse = "strtof", hash = "btrc__hash_f64w__")
 type f32;
-@emit("double", suffix = "", digits = "15", exact = "17", parse = "strtod", hash = "btrc__hash_f64w__")
+@emit("double", suffix = "", min = "-1.79769313486231570815e+308", max = "1.79769313486231570815e+308", digits = "15", exact = "17", parse = "strtod", hash = "btrc__hash_f64w__")
 type f64;
 @emit("void", hash = "")
 type void;
@@ -339,6 +339,7 @@ irreducible constant;
 
 @emit("", declarations = "#define {name} (({type}){value})")
 irreducible constant;
+@emit("") irreducible typeAlias;
 
 // Classes. An object is a struct on the heap that starts with what every object starts with, or
 // with the struct of the parent class, which starts with that. `types`, `layouts` and
@@ -632,11 +633,11 @@ irreducible dataEnum;
 
 @emit("{value};")
 irreducible expressionStatement;
-@emit("{type} {name} = {value};")
+@emit("{type} {name} = {value};", kept = "{name} = {value};", declared = "{type} {name}[{enclosing}__threads__];", at = "room__->{name}[at__]")
 irreducible declare;
-@emit("{T} {name} = {value};")
+@emit("{T} {name} = {value};", kept = "{name} = {value};", declared = "{T} {name}[{enclosing}__threads__];", at = "room__->{name}[at__]")
 irreducible declareInferred;
-@emit("{type} const {name} = {value};")
+@emit("{type} const {name} = {value};", kept = "{name} = {value};", declared = "{type} {name}[{enclosing}__threads__];", at = "room__->{name}[at__]")
 irreducible declareConstant;
 @emit("({Tuple<A,B,R>}){{ {first}, {second}{rest+:, } }}")
 irreducible tupleLiteral;
@@ -651,7 +652,7 @@ irreducible bindVariable;
 irreducible bindVariable;
 @emit("{first.declare}\n{second.declare}\n{rest.declare:\n}\n{{\n\t{Tuple<A,B,R>} value__ = {value};\n\t(void)value__;\n\t{first.assign}\n\t{second.assign}\n\t{rest.assign:\n}\n}}")
 irreducible destructure;
-@emit("{{\n\t{statements:\n}\n}}")
+@emit("{{\n\t{statements:\n}\n}}", waiting = "{statements:\n}\n}}\n{helper.gpuThreads} {{")
 irreducible block;
 @emit("{block}")
 irreducible nested;
@@ -689,15 +690,18 @@ irreducible caseDefault;
 irreducible unreachableCase;
 
 @emit("while ({condition}) {body}",
-	hoisted = "for (;;) {{\n\t{condition.before:\n}\n\tbool loop__{n} = {condition};\n\t{condition.after:\n}\n\tif (!loop__{n}) {{\n\t\tbreak;\n\t}}\n\t{body}\n}}")
+	hoisted = "for (;;) {{\n\t{condition.before:\n}\n\tbool loop__{n} = {condition};\n\t{condition.after:\n}\n\tif (!loop__{n}) {{\n\t\tbreak;\n\t}}\n\t{body}\n}}",
+	waiting = "}}\nfor (;;) {{\n\tuint32_t yes__ = 0U;\n\t{helper.gpuThreads} {{\n\t\t{condition.before:\n}\n\t\tyes__ += {condition};\n\t\t{condition.after:\n}\n\t}}\n\tif ({helper.gpuDone}(btrc__gpu_here__, yes__, btrc__gpu_threads__)) {{\n\t\tbreak;\n\t}}\n\t{helper.gpuThreads} {{\n\t\t{body}\n\t}}\n}}\n{helper.gpuThreads} {{")
 @include("stdbool.h")
 irreducible whileLoop;
 @emit("do {body} while ({condition});",
-	hoisted = "for (bool first__{n} = true; ; first__{n} = false) {{\n\tif (!first__{n}) {{\n\t\t{condition.before:\n}\n\t\tbool loop__{n} = {condition};\n\t\t{condition.after:\n}\n\t\tif (!loop__{n}) {{\n\t\t\tbreak;\n\t\t}}\n\t}}\n\t{body}\n}}")
+	hoisted = "for (bool first__{n} = true; ; first__{n} = false) {{\n\tif (!first__{n}) {{\n\t\t{condition.before:\n}\n\t\tbool loop__{n} = {condition};\n\t\t{condition.after:\n}\n\t\tif (!loop__{n}) {{\n\t\t\tbreak;\n\t\t}}\n\t}}\n\t{body}\n}}",
+	waiting = "}}\nfor (;;) {{\n\tuint32_t yes__ = 0U;\n\t{helper.gpuThreads} {{\n\t\t{body}\n\t\t{condition.before:\n}\n\t\tyes__ += {condition};\n\t\t{condition.after:\n}\n\t}}\n\tif ({helper.gpuDone}(btrc__gpu_here__, yes__, btrc__gpu_threads__)) {{\n\t\tbreak;\n\t}}\n}}\n{helper.gpuThreads} {{")
 @include("stdbool.h")
 irreducible doWhile;
 @emit("for (; {condition}; {step}) {body}",
-	hoisted = "for (bool first__{n} = true; ; first__{n} = false) {{\n\tif (!first__{n}) {{\n\t\t{step.before:\n}\n\t\t{step};\n\t\t{step.after:\n}\n\t}}\n\t{condition.before:\n}\n\tbool loop__{n} = {condition};\n\t{condition.after:\n}\n\tif (!loop__{n}) {{\n\t\tbreak;\n\t}}\n\t{body}\n}}")
+	hoisted = "for (bool first__{n} = true; ; first__{n} = false) {{\n\tif (!first__{n}) {{\n\t\t{step.before:\n}\n\t\t{step};\n\t\t{step.after:\n}\n\t}}\n\t{condition.before:\n}\n\tbool loop__{n} = {condition};\n\t{condition.after:\n}\n\tif (!loop__{n}) {{\n\t\tbreak;\n\t}}\n\t{body}\n}}",
+	waiting = "}}\nfor (;;) {{\n\tuint32_t yes__ = 0U;\n\t{helper.gpuThreads} {{\n\t\t{condition.before:\n}\n\t\tyes__ += {condition};\n\t\t{condition.after:\n}\n\t}}\n\tif ({helper.gpuDone}(btrc__gpu_here__, yes__, btrc__gpu_threads__)) {{\n\t\tbreak;\n\t}}\n\t{helper.gpuThreads} {{\n\t\t{body}\n\t\t{step.before:\n}\n\t\t{step};\n\t\t{step.after:\n}\n\t}}\n}}\n{helper.gpuThreads} {{")
 @include("stdbool.h")
 irreducible forStep;
 @emit("break;", cleanup = "{cleanup:\n}\nbreak;")

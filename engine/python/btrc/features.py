@@ -60,7 +60,7 @@ def resolve(language, feature: Feature, split, a) -> None:
                 raise LanguageError(f"{where}: @overload on a `Function` feature names one or more pattern strings")
             feature.overloads = tuple(texts)
             feature.overload_category = str(category) if category is not None else None
-        elif shorthand is not None and feature.kind in (VALUE, *language.lowers) and not overload.named and (
+        elif (shorthand is not None or feature.kind != VALUE) and not overload.named and (
                 overload.words() == {*overload.values} <= {"last"}):
             feature.derived, feature.last = True, bool(overload.values)
         else:
@@ -372,7 +372,7 @@ def resolve(language, feature: Feature, split, a) -> None:
             raise LanguageError(f"{where}: @proven({feature.proven}) wraps a member with {need_n} `Name` parameter(s)")
     if (ar := ann("arity")) is not None:
         pname, count = ar.values
-        if (feature.body is not None or not isinstance(pname, Bare) or type(count) is not int or count <= 0
+        if (feature.body is not None or not isinstance(pname, Bare) or type(count) is not int or count < 0
                 or str(pname) not in names or names.index(str(pname)) not in feature.repeats):
             raise LanguageError(f"{where}: @arity names a repeating parameter and a positive count on @irreducible")
         feature.exact[names.index(str(pname))] = count

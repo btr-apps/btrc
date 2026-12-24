@@ -7,7 +7,7 @@ import re
 from dataclasses import replace
 
 from .bind_report import check_bind, rt_zero_return
-from .bind_rules import format_c_abi
+from .bind_rules import format_declared
 from .conventions import BoundFunc, ClassifiedModule, Convention, RawUnit, Surface
 
 
@@ -69,7 +69,7 @@ def table(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: RawUnit,
     check_bind(owner is None, f"table '{name}': no function of the module takes or gives a '{entry['owner']}'")
     check_bind(look is None or len(look.params) != 2, f"table '{name}': '{entry['lookup']}' has to be a function that "
                                                       "takes an object and the name of a function")
-    types = [format_c_abi(each.type.raw, each.type.c_tag, conv.first_token("const_tok")) for each in look.params]
+    types = [format_declared(each.type, conv.first_token("const_tok")) for each in look.params]
     own = {fn.safe_name: symbol(unit, fn.sym_key or fn.name) for fn in of}
     absent = part("absent").format(symbol=symbol(unit, look.name))
     inside = lambda text: re.sub("(?m)^(?=.)", "\t", text)
