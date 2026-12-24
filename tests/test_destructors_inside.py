@@ -260,8 +260,6 @@ void main() {
 }
 """)
 
-    # Today a transaction that a destructor begins meanwhile takes the first one's commands, and that can't be undone.
-    @unittest.expectedFailure
     def test_a_transaction_that_ends(self):
         self.none_wrong("", "Core.Commands.Commands", """
 class Done { public i64 undone = 0; public i64 steps = 0; }

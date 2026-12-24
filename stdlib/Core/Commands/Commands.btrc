@@ -272,6 +272,13 @@ public class CommandRecord {
 		self.recSealed = true;
 	}
 
+	/// Says which transaction this step was, once it has ended.
+	void nameStep(i64 id, string name, i64 timestampNanos) {
+		self.recId = id;
+		self.recName = name;
+		self.recTimestampNanos = timestampNanos;
+	}
+
 	void coalesceWith(CommandRecord next) {
 		self.recRedoAction = next.recRedoAction;
 		self.recParamsJson = next.recParamsJson;
@@ -471,17 +478,10 @@ public class CommandHistory {
 
 	/// Commits the open transaction as a single compound undo/redo record.
 	public void commitTransaction() {
-		if (!self.inTransaction) {
-			throw StateError("no open transaction to commit");
-		}
-		self.inTransaction = false;
-		if (self.txBuffer.isEmpty) {
-			return;
-		}
-		Vector<CommandRecord> steps = self.txBuffer.clone();
-		self.txBuffer.clear();
-		string label = self.txName;
-		CommandRecord compound = CommandRecord(self.allocateId(), label, () => {
+		// Making the step can run a destructor that uses this history. So it's made while the transaction is open, and gets
+		// the commands after that.
+		Vector<CommandRecord> steps = Vector<CommandRecord>();
+		CommandRecord compound = CommandRecord(0, "", () => {
 			for (i64 i = steps.length - 1; i >= 0; i -= 1) {
 				steps[i].undoAction();
 			}
@@ -489,22 +489,32 @@ public class CommandHistory {
 			for step in steps {
 				step.redoAction();
 			}
-		}, "{}", "", steps[steps.length - 1].timestampNanos);
+		});
+		if (!self.inTransaction) {
+			throw StateError("no open transaction to commit");
+		}
+		self.inTransaction = false;
+		if (self.txBuffer.isEmpty) {
+			return;
+		}
+		steps.extend(self.txBuffer);
+		self.txBuffer.clear();
+		compound.nameStep(self.allocateId(), self.txName, steps[steps.length - 1].timestampNanos);
 		self.pushCommitted(compound);
 	}
 
 	/// Rolls back the open transaction, undoing every command already buffered in reverse order.
 	public void rollbackTransaction() {
+		// An undo action is the program's code and can begin the next transaction, so that one has a list of its own.
+		Vector<CommandRecord> next = Vector<CommandRecord>();
 		if (!self.inTransaction) {
 			throw StateError("no open transaction to roll back");
 		}
 		self.inTransaction = false;
-		try {
-			for (i64 i = self.txBuffer.length - 1; i >= 0; i -= 1) {
-				self.txBuffer[i].undoAction();
-			}
-		} finally {
-			self.txBuffer.clear();
+		Vector<CommandRecord> steps = self.txBuffer;
+		self.txBuffer = next;
+		for (i64 i = steps.length - 1; i >= 0; i -= 1) {
+			steps[i].undoAction();
 		}
 	}
 
