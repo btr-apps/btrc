@@ -300,8 +300,6 @@ void main() {
 }
 """)
 
-    # Today a tile that a destructor refines meanwhile gets the same slot.
-    @unittest.expectedFailure
     def test_a_tile_that_is_refined(self):
         self.none_wrong("GPU System", "GPU.TilePyramid System.WorkScheduler", """
 class Tiles {
