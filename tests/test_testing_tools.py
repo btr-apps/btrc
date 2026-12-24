@@ -178,7 +178,6 @@ void main() {
 }
 """), ["frame_time_not_measured frame_allocs_not_measured rss_not_measured", "passes", "frame_allocs", "passes"])
 
-    @unittest.expectedFailure  # A process that nobody counted allocations for says that it made 0.
     def test_a_process_says_when_nobody_counted_its_allocations(self):
         self.assertEqual(self.lines("""import Library.Core.Data.JSON;
 import Library.System.ProcessMetrics;

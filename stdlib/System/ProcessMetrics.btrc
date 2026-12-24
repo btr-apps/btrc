@@ -1,23 +1,23 @@
-//! ProcessMetrics: cross-platform live process RSS, CPU time, wall time, and allocation snapshots.
+//! ProcessMetrics: cross-platform live process RSS, CPU time and wall time, with the allocations the caller counted.
 
 import Library.Core.Data.JSON;
 import Library.System.MetricsBackend;
 
 const i64 BYTES_PER_KIB = 1024;
 
-/// Immutable snapshot of current process memory, CPU, wall-clock time, and optional allocation count.
+/// Immutable snapshot of current process memory, CPU, wall-clock time, and allocations if someone counted them.
 public struct ProcessSnapshot {
 	private i64 rssBytesVal;
 	private i64 cpuNanosVal;
 	private i64 wallNanosVal;
-	private i64 heapAllocsVal;
+	private i64? heapAllocsVal;
 
 	/// Creates a validated `ProcessSnapshot`, clamping negative counters to zero.
-	@inline @noThrow public ProcessSnapshot(i64 rssBytes, i64 cpuNanos, i64 wallNanos, i64 heapAllocs = 0) {
+	@inline @noThrow public ProcessSnapshot(i64 rssBytes, i64 cpuNanos, i64 wallNanos, i64? heapAllocs = null) {
 		self.rssBytesVal = Math.max(0, rssBytes);
 		self.cpuNanosVal = Math.max(0, cpuNanos);
 		self.wallNanosVal = Math.max(0, wallNanos);
-		self.heapAllocsVal = Math.max(0, heapAllocs);
+		self.heapAllocsVal = heapAllocs != null ? Math.max(0, heapAllocs) : null;
 	}
 
 	/// Resident set size (peak or current) normalized to bytes.
@@ -38,11 +38,8 @@ public struct ProcessSnapshot {
 		return v >= 0 ? v : 0;
 	} }
 
-	/// Tracked heap allocation count associated with this snapshot.
-	@inline @realtime @range(min = 0) public i64 heapAllocs { get {
-		i64 v = self.heapAllocsVal;
-		return v >= 0 ? v : 0;
-	} }
+	/// How many heap allocations whoever took this snapshot had counted, or null when nobody counted.
+	@inline @realtime public i64? heapAllocs { get => self.heapAllocsVal; }
 
 	/// Serializes this snapshot to a `JSONValue.Object`.
 	public JSONValue toJSONValue() {
@@ -50,7 +47,8 @@ public struct ProcessSnapshot {
 		obj["rss_bytes"] = JSONValue.Int(self.rssBytesVal);
 		obj["cpu_ns"] = JSONValue.Int(self.cpuNanosVal);
 		obj["wall_ns"] = JSONValue.Int(self.wallNanosVal);
-		obj["heap_allocs"] = JSONValue.Int(self.heapAllocsVal);
+		i64? counted = self.heapAllocsVal;
+		obj["heap_allocs"] = counted != null ? JSONValue.Int(counted) : JSONValue.Null;
 		return JSONValue.Object(obj);
 	}
 
@@ -65,10 +63,10 @@ public struct ProcessDelta {
 	private i64 rssDeltaVal;
 	private i64 cpuDeltaVal;
 	private i64 wallDeltaVal;
-	private i64 allocDeltaVal;
+	private i64? allocDeltaVal;
 
 	/// Creates a `ProcessDelta`.
-	@inline @noThrow public ProcessDelta(i64 rssDeltaBytes, i64 cpuDeltaNanos, i64 wallDeltaNanos, i64 allocDelta) {
+	@inline @noThrow public ProcessDelta(i64 rssDeltaBytes, i64 cpuDeltaNanos, i64 wallDeltaNanos, i64? allocDelta) {
 		self.rssDeltaVal = rssDeltaBytes;
 		self.cpuDeltaVal = Math.max(0, cpuDeltaNanos);
 		self.wallDeltaVal = Math.max(0, wallDeltaNanos);
@@ -90,8 +88,8 @@ public struct ProcessDelta {
 		return v >= 0 ? v : 0;
 	} }
 
-	/// Change in tracked heap allocations (`after.heapAllocs - before.heapAllocs`).
-	@inline @realtime public i64 allocDelta { get => self.allocDeltaVal; }
+	/// Heap allocations between the samples (`after.heapAllocs - before.heapAllocs`), or null when either has no count.
+	@inline @realtime public i64? allocDelta { get => self.allocDeltaVal; }
 
 	/// Ratio `cpuDeltaNanos / wallDeltaNanos` (`0.0` when `wallDeltaNanos == 0`).
 	@inline @realtime public f64 cpuUtilization { get => self.wallDeltaVal > 0 ? f64(self.cpuDeltaVal) / f64(self.wallDeltaVal) : 0.0; }
@@ -99,15 +97,19 @@ public struct ProcessDelta {
 
 /// Cross-platform process metrics sampler backed by live `getrusage` + `clock_gettime` on POSIX.
 public class ProcessMetrics {
-	/// Captures a live `ProcessSnapshot` for the current process.
-	public static ProcessSnapshot sample(i64 heapAllocs = 0) {
+	/// Captures a live `ProcessSnapshot` for the current process. Nothing counts the allocations of a whole process, so
+	/// the snapshot has only the count that the caller passes, such as `Runtime.allocationCount()` for its own thread.
+	public static ProcessSnapshot sample(i64? heapAllocs = null) {
 		var (rss, cpuNs, wallNs) = samplePlatformProcessMetrics();
 		return ProcessSnapshot(rss, cpuNs, wallNs, heapAllocs);
 	}
 
 	/// Computes the `ProcessDelta` from `before` to `after`.
 	public static ProcessDelta diff(ProcessSnapshot before, ProcessSnapshot after) {
-		return ProcessDelta(after.rssBytes - before.rssBytes, after.cpuNanos - before.cpuNanos, after.wallNanos - before.wallNanos, after.heapAllocs - before.heapAllocs);
+		i64? first = before.heapAllocs;
+		i64? last = after.heapAllocs;
+		i64? made = first != null && last != null ? last - first : null;
+		return ProcessDelta(after.rssBytes - before.rssBytes, after.cpuNanos - before.cpuNanos, after.wallNanos - before.wallNanos, made);
 	}
 
 	/// Normalizes a raw `ru_maxrss` value to bytes (`rawIsBytes == true` on Apple Darwin, `false` for Linux KiB), saturating at `I64_MAX`.
