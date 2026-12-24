@@ -4,10 +4,11 @@
 import Library.Commands.Commands;
 import Library.Core.Collections.Handle;
 import Library.Core.JobQueue;
-import Library.Geometry.Rect;
 import Library.Core.Time.Clock;
+import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
+import Library.UI.Input.Drag;
 import Library.UI.Input.GestureRecognizer;
 import Library.UI.Input.Keymap;
 import Library.UI.Inspection;
@@ -34,6 +35,9 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 	public Commands commands { get; private set; }
 	public const Keymap keymap;
 	public const GestureRecognizer gestures;
+	/// The view that a press was on or in and that takes a drag, and where the press was.
+	Handle<View> draggedNode = Handle();
+	Point dragStart = Point();
 	public const Animator animator;
 	f64 viewportW;
 	f64 viewportH;
@@ -60,7 +64,11 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		self.backend = backend;
 		self.frameCapture = capture;
 		self.host = host;
-		self.commands = Commands();
+		Commands commands = Commands();
+		self.commands = commands;
+		host.runCommand = (name) => {
+			commands.execute(name);
+		};
 		self.keymap = Keymap();
 		self.gestures = GestureRecognizer();
 		self.animator = Animator();
@@ -214,7 +222,9 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 			return false;
 		}
 		host.setFocus(hit);
-		if (host.pressedBy(hit).isNone) {
+		self.draggedNode = self.dragTakerOf(hit);
+		self.dragStart = Point(x, y);
+		if (host.pressedBy(hit).isNone && self.draggedNode.isNone) {
 			return false;
 		}
 		host.capturedHandle = hit;
@@ -231,10 +241,46 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		return true;
 	}
 
+	/// The nearest view from `target` outwards that takes a drag, as far as its window, or none. A control around it, such
+	/// as a button, keeps its drags.
+	private Handle<View> dragTakerOf(Handle<View> target) {
+		ViewTree tree = self.host.tree;
+		Handle<View> node = target;
+		while (tree.isValid(node)) {
+			if (self.host.dragHandlers.has(node)) {
+				return node;
+			}
+			ControlKind kind = tree.kindOf(node);
+			bool isWindow = kind == ControlKind.Window || kind == ControlKind.Popover || kind == ControlKind.Dialog;
+			node = isWindow || controlIsInteractive(kind) && !controlIsContainer(kind) ? Handle() : tree.parentOf(node);
+		}
+		return Handle();
+	}
+
+	/// Sends the view that is dragged how far the drag is, and returns whether it took it.
+	private bool drag(DragPhase phase, Point at) {
+		Handle<View> dragged = self.draggedNode;
+		if (phase != DragPhase.Move) {
+			self.draggedNode = Handle();
+		}
+		return !dragged.isNone && self.host.dispatchDrag(dragged, Drag(phase, self.dragStart, at));
+	}
+
+	/// Cancels what a person is doing, as Escape does: a drag, or else the change of a field's text.
+	private bool cancel() {
+		bool moved = self.gestures.phase == GesturePhase.Dragging;
+		bool pressed = self.gestures.cancel() != GestureActionKind.None;
+		// Where the drag began, so nothing is moved.
+		bool dragged = moved && self.drag(DragPhase.Cancel, self.dragStart);
+		self.draggedNode = Handle();
+		return self.host.cancelSliderGesture() || dragged || pressed || self.host.cancelTextEditing();
+	}
+
 	/// The node that is pressed now, or none.
 	public Handle<View> pressedNode { get {
 		Handle<View> pressed = self.gestures.isActive ? self.gestures.activeTarget : Handle();
-		return self.host.capturedHandle == pressed && !self.host.pressedBy(pressed).isNone ? pressed : Handle();
+		bool isUsed = !self.host.pressedBy(pressed).isNone || !self.draggedNode.isNone && self.host.isInteractable(pressed);
+		return self.host.capturedHandle == pressed && isUsed ? pressed : Handle();
 	} }
 
 	/// Ends the press at `(x, y)`, and returns whether something took it: a slider that was dragged, or the node that was
@@ -258,6 +304,10 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 			host.endSliderGesture();
 			return ended == GestureActionKind.DoubleClick && host.dispatchDoubleClick(pressed) || host.isInteractable(pressed);
 		}
+		if (ended == GestureActionKind.DragCommit && !self.draggedNode.isNone) {
+			return self.drag(DragPhase.End, Point(x, y));
+		}
+		self.draggedNode = Handle();
 		Handle<View> taker = host.pressedBy(pressed);
 		Handle<View> over = host.hitTest(x, y);
 		if (taker.isNone || over.isNone || host.pressedBy(over) != taker) {
@@ -304,7 +354,10 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 				return self.host.dispatchDoubleClick(target);
 			case UiSyntheticEvent.Drag(target, startX, startY, endX, endY, optionFine, commit):
 				if (!self.host.isSlider(target)) {
-					return false;
+					self.draggedNode = self.host.isInteractable(target) ? self.dragTakerOf(target) : Handle();
+					self.dragStart = Point(startX, startY);
+					bool taken = self.drag(DragPhase.Move, Point(endX, endY));
+					return taken && (!commit || self.drag(DragPhase.End, Point(endX, endY)));
 				}
 				f64 lo = self.host.tree.minValueOf(target);
 				f64 hi = self.host.tree.maxValueOf(target);
@@ -329,6 +382,9 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 				if (moveAct == GestureActionKind.DragPreview && self.host.tree.kindOf(active) == ControlKind.Slider) {
 					return self.host.dispatchSlider(active, self.gestures.previewValue, false);
 				}
+				if (moveAct == GestureActionKind.DragPreview) {
+					self.drag(DragPhase.Move, Point(x, y));
+				}
 				return true;
 			case UiSyntheticEvent.PointerUp(x, y, ts):
 				return self.release(x, y, ts);
@@ -344,8 +400,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 					case KeyDispatchOutcome.FocusPrev:
 						return !self.host.focusPrev().isNone;
 					case KeyDispatchOutcome.Cancel:
-						bool cancelled = self.gestures.cancel() != GestureActionKind.None;
-						return self.host.cancelSliderGesture() || cancelled;
+						return self.cancel();
 					case KeyDispatchOutcome.Command:
 						return true;
 					case KeyDispatchOutcome.Undo:
@@ -415,6 +470,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 			return;
 		}
 		self.isClosed = true;
+		self.host.runCommand = null;
 		try {
 			Handle<View> rootH = self.host.root;
 			if (self.host.tree.isValid(rootH)) {

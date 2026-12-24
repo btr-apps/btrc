@@ -72,11 +72,11 @@ class D3d12CpuHeap {
 }
 
 /// Every kind of descriptor that lives in CPU memory.
-class D3d12CpuHeaps {
-	D3d12CpuHeap views;
-	D3d12CpuHeap samplers;
-	D3d12CpuHeap targets;
-	D3d12CpuHeap depths;
+struct D3d12CpuHeaps {
+	const D3d12CpuHeap views;
+	const D3d12CpuHeap samplers;
+	const D3d12CpuHeap targets;
+	const D3d12CpuHeap depths;
 
 	D3d12CpuHeaps(ID3D12Device dev) {
 		self.views = D3d12CpuHeap(dev, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);

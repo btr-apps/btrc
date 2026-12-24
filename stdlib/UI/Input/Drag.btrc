@@ -15,11 +15,11 @@ Cancel }
 ///
 /// The points are those of the window, so a view that moves along with the pointer doesn't change them.
 public struct Drag {
-	public DragPhase phase;
+	public const DragPhase phase;
 	/// Where the pointer was pressed.
-	public Point start;
+	public const Point start;
 	/// Where it is now.
-	public Point at;
+	public const Point at;
 
 	@realtime public Drag(DragPhase phase, Point start, Point at) {
 		self.phase = phase;
