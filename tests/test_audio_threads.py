@@ -85,14 +85,16 @@ class AudioThreadsTest(unittest.TestCase):
     def test_a_chain_is_edited_and_asked_for_its_processors_while_two_threads_run_it(self):
         lines = self.edited("""
 	EffectChain chain = EffectChain();
-	u64 first = chain.add(DelayProcessor(5.0));
+	Handle<IAudioProcessor> first = chain.add(DelayProcessor(5.0));
 	chain.prepare(48000.0, 64);
 """, "chain.processBlock(left, right, 64);", """
 		IAudioProcessor added = ReverbProcessor();
 		if (edits % 2 == 0) { added = BiquadProcessor(); }
-		u64 stage = chain.add(added);
-		chain[first]?.setParam(DELAY_PARAM_TIME_L_MS, f32(1 + edits % 20));
-		chain[stage]?.setParam(0, f32(edits % 7));
+		Handle<IAudioProcessor> stage = chain.add(added);
+		AudioParameters? delay = chain[first].parameters;
+		if (delay != null) { delay[DELAY_PARAM_TIME_L_MS] = f32(1 + edits % 20); }
+		AudioParameters? other = chain[stage].parameters;
+		if (other != null) { other[0] = f32(edits % 7); }
 		chain.prepare(edits % 3 == 0 ? 44100.0 : 48000.0, 32 + edits % 64);
 		if (edits % 5 == 0) { chain.reset(); }
 		chain.remove(stage);
@@ -104,15 +106,15 @@ class AudioThreadsTest(unittest.TestCase):
     def test_buses_come_and_go_while_two_threads_play_the_mixer(self):
         lines = self.edited("""
 	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
-	u64 master = mixer.createBus("Master");
-	u64 voice = mixer.createBus("Voice", master);
+	Handle<AudioBus> master = mixer.createBus("Master");
+	Handle<AudioBus> voice = mixer.createBus("Voice", master);
 	mixer.addBusProcessor(voice, DelayProcessor(5.0));
 	i64 nodes = mixer.signalGraph.nodeCount;
 	i64 seen = 0;
 """, """mixer.mixVoiceStereo(voice, left, right, 64);
 			mixer.processBlock(left, right, 64);
 			mixer.clearBusInputs();""", """
-		u64 bus = mixer.createBus("Extra", voice);
+		Handle<AudioBus> bus = mixer.createBus("Extra", voice);
 		mixer.addBusProcessor(bus, ReverbProcessor());
 		mixer.addDuckingRule(voice, bus);
 		seen += mixer.signalGraph.topologicalOrder().length - mixer.signalGraph.nodeCount;
@@ -126,16 +128,16 @@ class AudioThreadsTest(unittest.TestCase):
     def test_nodes_come_and_go_while_two_threads_play_the_graph(self):
         lines = self.edited("""
 	SignalGraph graph = SignalGraph(48000.0);
-	u64 sine = graph.addSineOsc(440.0, 0.5);
-	u64 echo = graph.addProcessor(DelayProcessor(5.0));
-	u64 out = graph.addOutput();
+	Handle<SignalNode> sine = graph.addSineOsc(440.0, 0.5);
+	Handle<SignalNode> echo = graph.addProcessor(DelayProcessor(5.0));
+	Handle<SignalNode> out = graph.addOutput();
 	graph.connect(sine, echo);
 	graph.connect(echo, out);
 	graph.prepare(64);
 	i64 rendered = 0;
 """, """graph.processBlock(left, right, 64);
 			graph.rewindBufferInputs();""", """
-		u64 mix = graph.addMixer(0.5);
+		Handle<SignalNode> mix = graph.addMixer(0.5);
 		graph.connect(sine, mix);
 		graph.connect(mix, out);
 		graph.publish();

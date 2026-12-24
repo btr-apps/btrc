@@ -11,14 +11,14 @@
 //!
 //! void main() {
 //! 	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
-//! 	u64 master = mixer.createBus("Master");
-//! 	u64 sfx = mixer.createBus("SFX", master, -6.0);
+//! 	Handle<AudioBus> master = mixer.createBus("Master");
+//! 	Handle<AudioBus> sfx = mixer.createBus("SFX", master, -6.0);
 //! 	Console.print(mixer.effectiveBusGain(sfx) < 0.6); // => true
 //! }
 //! ```
 
 import Library.Audio.DSP.AudioMath;
-import Library.Audio.DSP.Effects;
+import Library.Audio.DSP.AudioProcessor;
 import Library.Audio.DSP.MixerPlan;
 import Library.Audio.DSP.SignalGraph;
 import Library.Audio.DSP.StereoSource;
@@ -28,20 +28,20 @@ import Library.Core.Collections.HandleTable;
 
 const i64 MAX_BUS_DEPTH = 64;
 
-/// A bus. Control thread only: the audio thread has the `signal` alone.
-class BusState {
+/// A bus of an `AudioBusMixer`. A program knows it by its `Handle<AudioBus>` alone.
+public class AudioBus {
 	BusSignal signal;
-	u64 handle = 0;
+	Handle<AudioBus> handle = Handle<AudioBus>();
 	string busName;
-	u64? parentHandle = null;
-	u64 sourceNode;
-	u64 gateNode;
-	u64 sumNode;
-	u64 faderNode;
-	Vector<u64> processorNodes;
+	Handle<AudioBus>? parentHandle = null;
+	Handle<SignalNode> sourceNode;
+	Handle<SignalNode> gateNode;
+	Handle<SignalNode> sumNode;
+	Handle<SignalNode> faderNode;
+	Vector<Handle<SignalNode>> processorNodes;
 
 	/// Adds the nodes of a bus to `graph`: voices, gate, sum and fader, in a row. The fader isn't connected yet.
-	BusState(SignalGraph graph, string name, f32 defaultGainDb, i64 maxBlockFrames) {
+	AudioBus(SignalGraph graph, string name, f32 defaultGainDb, i64 maxBlockFrames) {
 		SignalNode gate = graph.addMixerNode();
 		SignalNode fader = graph.addMixerNode();
 		BusSignal signal = BusSignal(gate.gain, fader.gain, defaultGainDb, maxBlockFrames);
@@ -49,7 +49,7 @@ class BusState {
 		self.busName = name;
 		self.gateNode = gate.handle;
 		self.faderNode = fader.handle;
-		self.processorNodes = Vector<u64>();
+		self.processorNodes = Vector<Handle<SignalNode>>();
 		self.sourceNode = graph.addBufferInput(signal.stageL, signal.stageR);
 		self.sumNode = graph.addMixer(1.0);
 		graph.connect(self.sourceNode, self.gateNode);
@@ -58,7 +58,7 @@ class BusState {
 	}
 
 	/// The node whose output reaches the fader.
-	u64 lastNode() {
+	Handle<SignalNode> lastNode() {
 		return self.processorNodes.isEmpty ? self.sumNode : self.processorNodes[self.processorNodes.length - 1];
 	}
 }
@@ -70,9 +70,9 @@ public class AudioBusMixer implements IStereoSource {
 	f64 rate;
 	i64 blockCap;
 	SignalGraph graph;
-	u64 outputNode;
-	HandleTable<BusState> busTable;
-	Vector<BusState> buses;
+	Handle<SignalNode> outputNode;
+	HandleTable<AudioBus> busTable;
+	Vector<AudioBus> buses;
 	Vector<SidechainDuckRule> duckRules;
 	PlanSwitch<MixerPlan> plans;
 
@@ -88,8 +88,8 @@ public class AudioBusMixer implements IStereoSource {
 		self.blockCap = maxBlockFrames;
 		self.graph = graph;
 		self.outputNode = graph.addOutput();
-		self.busTable = HandleTable<BusState>(8);
-		self.buses = Vector<BusState>();
+		self.busTable = HandleTable<AudioBus>(8);
+		self.buses = Vector<AudioBus>();
 		self.duckRules = Vector<SidechainDuckRule>();
 		self.plans = PlanSwitch<MixerPlan>();
 		self.publish();
@@ -111,19 +111,19 @@ public class AudioBusMixer implements IStereoSource {
 	@inline public ISignalRouting signalGraph { get => self.graph; }
 
 	/// Returns whether `busHandle` refers to a currently live bus.
-	public bool hasBus(u64 busHandle) {
-		return self.busTable.isValid(Handle<BusState>(busHandle));
+	public bool hasBus(Handle<AudioBus> busHandle) {
+		return self.busTable.isValid(busHandle);
 	}
 
 	/// Name of live bus `busHandle`, or `null` if stale.
-	public string? busName(u64 busHandle) {
-		BusState? b = self.busTable[Handle<BusState>(busHandle)];
+	public string? busName(Handle<AudioBus> busHandle) {
+		AudioBus? b = self.busTable[busHandle];
 		return b.busName;
 	}
 
 	/// Parent bus handle for live `busHandle`, or `null` for root buses or stale handles.
-	public u64? busParent(u64 busHandle) {
-		BusState? b = self.busTable[Handle<BusState>(busHandle)];
+	public Handle<AudioBus>? busParent(Handle<AudioBus> busHandle) {
+		AudioBus? b = self.busTable[busHandle];
 		return b.parentHandle;
 	}
 
@@ -133,9 +133,9 @@ public class AudioBusMixer implements IStereoSource {
 	}
 
 	/// The number of buses above `bus`.
-	private i64 depthOf(BusState bus) {
+	private i64 depthOf(AudioBus bus) {
 		i64 depth = 0;
-		BusState? above = self.parentOf(bus);
+		AudioBus? above = self.parentOf(bus);
 		while (above != null) {
 			depth += 1;
 			above = self.parentOf(above);
@@ -143,12 +143,12 @@ public class AudioBusMixer implements IStereoSource {
 		return depth;
 	}
 
-	private BusState? parentOf(BusState bus) {
-		u64? parent = bus.parentHandle;
-		return parent == null ? null : self.busTable[Handle<BusState>(parent)];
+	private AudioBus? parentOf(AudioBus bus) {
+		Handle<AudioBus>? parent = bus.parentHandle;
+		return parent == null ? null : self.busTable[parent];
 	}
 
-	private i64 subtreeHeight(u64 rootHandle) {
+	private i64 subtreeHeight(Handle<AudioBus> rootHandle) {
 		i64 height = 0;
 		for bus in self.buses {
 			if (bus.parentHandle == rootHandle) {
@@ -159,22 +159,22 @@ public class AudioBusMixer implements IStereoSource {
 	}
 
 	/// The node a child of `parentBus` feeds: its sum, or the output for `null`.
-	private u64 sumNodeOf(u64? parentBus) {
-		BusState? parent = parentBus == null ? null : self.busTable[Handle<BusState>(parentBus)];
+	private Handle<SignalNode> sumNodeOf(Handle<AudioBus>? parentBus) {
+		AudioBus? parent = parentBus == null ? null : self.busTable[parentBus];
 		return parent == null ? self.outputNode : parent.sumNode;
 	}
 
 	/// Creates a new bus optionally routed into `parentBus` (`null` routes directly to the master output)
 	/// and returns its generational handle.
-	public u64 createBus(string name = "", u64? parentBus = null, f32 defaultGainDb = 0.0) {
+	public Handle<AudioBus> createBus(string name = "", Handle<AudioBus>? parentBus = null, f32 defaultGainDb = 0.0) {
 		if (!Math.isFinite(f64(defaultGainDb))) {
 			throw InvalidArgumentError("AudioBusMixer.createBus: defaultGainDb must be finite");
 		}
-		BusState bus = BusState(self.graph, name, defaultGainDb, self.blockCap);
-		bus.handle = self.busTable.insert(bus).bits;
+		AudioBus bus = AudioBus(self.graph, name, defaultGainDb, self.blockCap);
+		bus.handle = self.busTable.insert(bus);
 		self.buses.push(bus);
 		// Looked at only now, because a destructor that ran while the bus was made can have removed the parent.
-		BusState? parent = parentBus == null ? null : self.busTable[Handle<BusState>(parentBus)];
+		AudioBus? parent = parentBus == null ? null : self.busTable[parentBus];
 		if (parentBus != null && parent == null) {
 			self.drop(bus);
 			throw InvalidArgumentError("AudioBusMixer.createBus: invalid or stale parentBus handle");
@@ -190,8 +190,8 @@ public class AudioBusMixer implements IStereoSource {
 	}
 
 	/// Removes `busHandle`, reparenting direct children to the removed bus's parent and pruning related ducking rules.
-	public bool removeBus(u64 busHandle) {
-		BusState? removed = self.busTable[Handle<BusState>(busHandle)];
+	public bool removeBus(Handle<AudioBus> busHandle) {
+		AudioBus? removed = self.busTable[busHandle];
 		if (removed == null) {
 			return false;
 		}
@@ -207,13 +207,13 @@ public class AudioBusMixer implements IStereoSource {
 
 	/// Takes `bus`, which has no children, out of everything. Like `route` it makes no object, so that no destructor can run
 	/// halfway and find a mixer that is neither the old one nor the new one.
-	private void drop(BusState bus) {
+	private void drop(AudioBus bus) {
 		for (i64 i = self.buses.length - 1; i >= 0; i -= 1) {
 			if (self.buses[i] === bus) {
 				self.buses.removeAt(i);
 			}
 		}
-		self.busTable.remove(Handle<BusState>(bus.handle));
+		self.busTable.remove(bus.handle);
 		self.graph.removeNode(bus.sourceNode);
 		self.graph.removeNode(bus.gateNode);
 		self.graph.removeNode(bus.sumNode);
@@ -229,17 +229,17 @@ public class AudioBusMixer implements IStereoSource {
 	}
 
 	/// Changes the parent routing of `busHandle`, rejecting cycles and depth overflow with `StateError`.
-	public void setBusParent(u64 busHandle, u64? parentBus) {
-		BusState? bus = self.busTable[Handle<BusState>(busHandle)];
+	public void setBusParent(Handle<AudioBus> busHandle, Handle<AudioBus>? parentBus) {
+		AudioBus? bus = self.busTable[busHandle];
 		if (bus == null) {
 			throw InvalidArgumentError("AudioBusMixer.setBusParent: invalid or stale busHandle");
 		}
 		if (parentBus != null) {
-			BusState? parent = self.busTable[Handle<BusState>(parentBus)];
+			AudioBus? parent = self.busTable[parentBus];
 			if (parent == null) {
 				throw InvalidArgumentError("AudioBusMixer.setBusParent: invalid or stale parentBus handle");
 			}
-			BusState? above = parent;
+			AudioBus? above = parent;
 			while (above != null) {
 				if (above === bus) {
 					throw StateError("AudioBusMixer cycle detected in bus routing");
@@ -255,7 +255,7 @@ public class AudioBusMixer implements IStereoSource {
 	}
 
 	/// Moves the output of `bus` from its parent to another one.
-	private void route(BusState bus, u64? parentBus) {
+	private void route(AudioBus bus, Handle<AudioBus>? parentBus) {
 		self.graph.disconnect(bus.faderNode, self.sumNodeOf(bus.parentHandle));
 		self.graph.link(bus.faderNode, self.sumNodeOf(parentBus));
 		bus.parentHandle = parentBus;
@@ -271,20 +271,20 @@ public class AudioBusMixer implements IStereoSource {
 		i64 count = self.buses.length;
 		i64 slots = 0;
 		for bus in self.buses {
-			slots = Math.max(slots, Handle<BusState>(bus.handle).slot + 1);
+			slots = Math.max(slots, bus.handle.slot + 1);
 		}
 		MemoryRange<i64> bySlot = MemoryRange.allocate<i64>(slots);
 		for (i64 i = 0; i < count; i += 1) {
-			bySlot[Handle<BusState>(self.buses[i].handle).slot] = i;
+			bySlot[self.buses[i].handle.slot] = i;
 		}
 		// Children as linked lists: `firstChild[p]`, then `sibling` of that, up to -1.
 		MemoryRange<i64> firstChild = MemoryRange.allocate<i64>(count);
 		MemoryRange<i64> sibling = MemoryRange.allocate<i64>(count);
 		firstChild.fill(-1);
 		for (i64 i = count - 1; i >= 0; i -= 1) {
-			u64? parent = self.buses[i].parentHandle;
+			Handle<AudioBus>? parent = self.buses[i].parentHandle;
 			if (parent != null) {
-				i64 above = bySlot[Handle<BusState>(parent).slot];
+				i64 above = bySlot[parent.slot];
 				sibling[i] = firstChild[above];
 				firstChild[above] = i;
 			}
@@ -307,10 +307,10 @@ public class AudioBusMixer implements IStereoSource {
 	}
 
 	/// Inserts a pluggable `IAudioProcessor` on `busHandle`, after the ones it has.
-	public void addBusProcessor(u64 busHandle, IAudioProcessor processor) {
-		u64 node = self.graph.addProcessor(processor);
+	public void addBusProcessor(Handle<AudioBus> busHandle, IAudioProcessor processor) {
+		Handle<SignalNode> node = self.graph.addProcessor(processor);
 		// Looked at only now, because a destructor that ran while the node was made can have removed the bus.
-		BusState? bus = self.busTable[Handle<BusState>(busHandle)];
+		AudioBus? bus = self.busTable[busHandle];
 		if (bus == null) {
 			self.graph.removeNode(node);
 			throw InvalidArgumentError("AudioBusMixer.addBusProcessor: invalid or stale busHandle");
@@ -323,9 +323,9 @@ public class AudioBusMixer implements IStereoSource {
 	}
 
 	/// Adds a sidechain ducking rule reducing `targetBus` whenever `triggerBus` exceeds `thresholdLinear`.
-	public void addDuckingRule(u64 triggerBus, u64 targetBus, f32 duckDb = -12.0, f32 thresholdLinear = 0.05, f32 attackMs = 10.0, f32 releaseMs = 150.0) {
-		BusState? trigger = self.busTable[Handle<BusState>(triggerBus)];
-		BusState? target = self.busTable[Handle<BusState>(targetBus)];
+	public void addDuckingRule(Handle<AudioBus> triggerBus, Handle<AudioBus> targetBus, f32 duckDb = -12.0, f32 thresholdLinear = 0.05, f32 attackMs = 10.0, f32 releaseMs = 150.0) {
+		AudioBus? trigger = self.busTable[triggerBus];
+		AudioBus? target = self.busTable[targetBus];
 		if (trigger == null || target == null) {
 			throw InvalidArgumentError("sidechain ducking requires live triggerBus and targetBus handles");
 		}
@@ -350,7 +350,7 @@ public class AudioBusMixer implements IStereoSource {
 	}
 
 	/// Sets dB gain for `busHandle` (`[-180, +60]`, ignores non-finite values or stale handles, `@dsp`).
-	@dsp public void setBusGainDb(u64 busHandle, f32 db) {
+	@dsp public void setBusGainDb(Handle<AudioBus> busHandle, f32 db) {
 		i64? pin = self.plans.enter();
 		if (pin != null) {
 			self.plans.plan(pin)?.setGain(busHandle, db);
@@ -359,7 +359,7 @@ public class AudioBusMixer implements IStereoSource {
 	}
 
 	/// Reads current dB gain for `busHandle` (`AUDIO_MIN_DB` if stale, `@dsp`).
-	@dsp public f32 busGainDb(u64 busHandle) {
+	@dsp public f32 busGainDb(Handle<AudioBus> busHandle) {
 		i64? pin = self.plans.enter();
 		if (pin == null) {
 			return AUDIO_MIN_DB;
@@ -370,7 +370,7 @@ public class AudioBusMixer implements IStereoSource {
 	}
 
 	/// Mutes or unmutes `busHandle` (`@dsp`).
-	@dsp public void setBusMuted(u64 busHandle, bool muted) {
+	@dsp public void setBusMuted(Handle<AudioBus> busHandle, bool muted) {
 		i64? pin = self.plans.enter();
 		if (pin != null) {
 			self.plans.plan(pin)?.setMuted(busHandle, muted);
@@ -379,7 +379,7 @@ public class AudioBusMixer implements IStereoSource {
 	}
 
 	/// Whether `busHandle` is explicitly muted (`@dsp`).
-	@dsp public bool isBusMuted(u64 busHandle) {
+	@dsp public bool isBusMuted(Handle<AudioBus> busHandle) {
 		i64? pin = self.plans.enter();
 		if (pin == null) {
 			return false;
@@ -390,7 +390,7 @@ public class AudioBusMixer implements IStereoSource {
 	}
 
 	/// Solos or unsolos `busHandle` (`@dsp`). When any bus is soloed, non-soloed buses without a soloed ancestor are silenced.
-	@dsp public void setBusSolo(u64 busHandle, bool solo) {
+	@dsp public void setBusSolo(Handle<AudioBus> busHandle, bool solo) {
 		i64? pin = self.plans.enter();
 		if (pin != null) {
 			self.plans.plan(pin)?.setSolo(busHandle, solo);
@@ -399,7 +399,7 @@ public class AudioBusMixer implements IStereoSource {
 	}
 
 	/// Whether `busHandle` is currently soloed (`@dsp`).
-	@dsp public bool isBusSolo(u64 busHandle) {
+	@dsp public bool isBusSolo(Handle<AudioBus> busHandle) {
 		i64? pin = self.plans.enter();
 		if (pin == null) {
 			return false;
@@ -410,7 +410,7 @@ public class AudioBusMixer implements IStereoSource {
 	}
 
 	/// Current dynamic sidechain ducking multiplier in `[0.0, 1.0]` applied to `busHandle` (`@dsp`).
-	@dsp public f32 busDuckMultiplier(u64 busHandle) {
+	@dsp public f32 busDuckMultiplier(Handle<AudioBus> busHandle) {
 		i64? pin = self.plans.enter();
 		if (pin == null) {
 			return 1.0;
@@ -421,7 +421,7 @@ public class AudioBusMixer implements IStereoSource {
 	}
 
 	/// Computes effective linear gain for `busHandle` combining dB gain, mute, solo, ducking, and ancestor buses (`@dsp`).
-	@dsp public f32 effectiveBusGain(u64 busHandle) {
+	@dsp public f32 effectiveBusGain(Handle<AudioBus> busHandle) {
 		i64? pin = self.plans.enter();
 		if (pin == null) {
 			return 0.0;
@@ -444,7 +444,7 @@ public class AudioBusMixer implements IStereoSource {
 	/// Mixes a stereo voice buffer into `busHandle` scaled by `(leftGain, rightGain)` for the block being built (`@dsp`, zero
 	/// alloc). Takes up to `maxBlockFrames` frames. For the thread that plays the mixer; a voice from another one is left out while
 	/// that is at a block.
-	@dsp public void mixVoiceStereo(u64 busHandle, MemoryRange<f32> srcL, MemoryRange<f32> srcR, i64 frames, f32 leftGain = 1.0, f32 rightGain = 1.0) {
+	@dsp public void mixVoiceStereo(Handle<AudioBus> busHandle, MemoryRange<f32> srcL, MemoryRange<f32> srcR, i64 frames, f32 leftGain = 1.0, f32 rightGain = 1.0) {
 		i64? pin = self.plans.enterAlone();
 		if (pin != null) {
 			self.plans.plan(pin)?.addVoice(busHandle, srcL, srcR, frames, leftGain, rightGain);
@@ -453,13 +453,13 @@ public class AudioBusMixer implements IStereoSource {
 	}
 
 	/// Mixes a mono voice into `busHandle` with 2D distance attenuation and equal-power stereo panning (`@dsp`).
-	@dsp public void mixSpatialVoice2D(u64 busHandle, MemoryRange<f32> monoSrc, i64 frames, f32x2 listenerPos, f32x2 sourcePos, f32 refDistance = 1.0, f32 maxDistance = 50.0, f32 rolloff = 1.0, AttenuationModel model = AttenuationModel.InverseDistance) {
+	@dsp public void mixSpatialVoice2D(Handle<AudioBus> busHandle, MemoryRange<f32> monoSrc, i64 frames, f32x2 listenerPos, f32x2 sourcePos, f32 refDistance = 1.0, f32 maxDistance = 50.0, f32 rolloff = 1.0, AttenuationModel model = AttenuationModel.InverseDistance) {
 		var (gL, gR) = spatialStereoGains2D(listenerPos, sourcePos, refDistance, maxDistance, rolloff, model);
 		self.mixVoiceStereo(busHandle, monoSrc, monoSrc, frames, gL, gR);
 	}
 
 	/// Mixes a mono voice into `busHandle` with 3D distance attenuation and equal-power stereo panning (`@dsp`).
-	@dsp public void mixSpatialVoice3D(u64 busHandle, MemoryRange<f32> monoSrc, i64 frames, f32x3 listenerPos, f32x3 listenerRight, f32x3 sourcePos, f32 refDistance = 1.0, f32 maxDistance = 50.0, f32 rolloff = 1.0, AttenuationModel model = AttenuationModel.InverseDistance) {
+	@dsp public void mixSpatialVoice3D(Handle<AudioBus> busHandle, MemoryRange<f32> monoSrc, i64 frames, f32x3 listenerPos, f32x3 listenerRight, f32x3 sourcePos, f32 refDistance = 1.0, f32 maxDistance = 50.0, f32 rolloff = 1.0, AttenuationModel model = AttenuationModel.InverseDistance) {
 		var (gL, gR) = spatialStereoGains3D(listenerPos, listenerRight, sourcePos, refDistance, maxDistance, rolloff, model);
 		self.mixVoiceStereo(busHandle, monoSrc, monoSrc, frames, gL, gR);
 	}

@@ -44,7 +44,7 @@ struct SeenKey {
 
 /// The layouts of one engine, and the names of their keys, which have numbers.
 class KeyLayouts {
-	EntryTable<Layout> layouts = EntryTable<Layout>(MovedFlag());
+	EntryTable<Layout> layouts = EntryTable<Layout>(TableChanges());
 	private Map<string, i64> numbers = {};
 	private Vector<string> names = [];
 	private Vector<i64> freeNumbers = [];
