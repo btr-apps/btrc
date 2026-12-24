@@ -1,5 +1,6 @@
 //! Image: a picture in memory, its pixels one by one or row by row, and copies of it in other formats, colors and directions.
 
+import Library.Core.Memory.Runtime;
 import Library.Image.{Color, ColorConversion, ColorProfile, ColorSpace, PixelFormat, Resize};
 
 /// The most pixels that a side of an image can have.
@@ -349,11 +350,8 @@ public class Image {
 	/// Makes the pixels in the `length` bytes from `at` on `color`. Each copy doubles what is done, so it takes a handful of them.
 	@realtime private void repeat(i64 at, i64 length, Color color) {
 		self.format.setPixelAt(self.bytes, at, color.values);
-		i64 done = self.format.bytesPerPixel;
-		while (done < length) {
-			i64 more = Math.min(done, length - done);
-			self.bytes.tryCopyRange(at + done, self.bytes, at, more);
-			done += more;
+		for (i64 done = self.format.bytesPerPixel; done > 0 && done < length; done += done) {
+			self.bytes.tryCopyRange(at + done, self.bytes, at, Math.min(done, length - done));
 		}
 	}
 

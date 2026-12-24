@@ -5,6 +5,7 @@
 //! that chooses by itself. All memory is taken at the start: a pool of slots for each stage of refinement, a pool of
 //! requests, and a pool of upload memory that they are filled in.
 
+import Library.Core.Concurrency.JobQueue;
 import Library.Core.Bytes.Hash;
 import Library.Core.Collections.FlatIntMap;
 import Library.GPU.CommandEncoder;

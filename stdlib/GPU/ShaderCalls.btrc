@@ -1,15 +1,13 @@
 //! ShaderCalls: runs the `@gpu` functions that host code calls by name.
 
 import Library.Core.Collections.Handle;
+import Library.Core.Gpu.CpuShader;
 import Library.Core.Gpu.GpuArguments;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
-
-/// How many places a group of a `@gpu(compute)` function has, in one row.
-const i32 COMPUTE_GROUP = 64;
 
 /// The pipeline of a function, which ends with this object.
 class ReadyPipeline {
@@ -56,17 +54,19 @@ public class ShaderCalls {
 		self.value = MemoryRange.allocate<u8>(4096);
 	}
 
-	/// The function that `call` names, compiled for the device's GPU: for a render pipeline, or for one of your own.
-	/// Throws if the program has it for no such GPU, as on a software device.
+	/// The function that `call` names, compiled for the device's GPU, or for the CPU if it's a software device: for a render
+	/// pipeline, or for one of your own. Throws if the program has none for it.
 	public ShaderModule module(GpuCall call) {
 		string name = GpuArguments.name(call);
 		string target = self.device.backend.shaderTarget;
 		MemoryRange<u8> shader = GpuArguments.shader(call, target);
-		if (shader.isEmpty) {
+		CpuShader? onCpu = GpuArguments.onCpu(call);
+		if (self.device.backend.kind == GpuBackendKind.Software ? onCpu == null : shader.isEmpty) {
 			throw StateError(f"this program has no {target} shader of {name}");
 		}
 		GpuShaderStage stage = GpuArguments.isCompute(call) ? GpuShaderStage.Compute : (GpuArguments.isVertex(call) ? GpuShaderStage.Vertex : GpuShaderStage.Pixel);
-		ShaderReflection reflection = ShaderReflection(name, stage, COMPUTE_GROUP, 1, 1, slots(call));
+		u32x3 group = GpuArguments.workgroup(call);
+		ShaderReflection reflection = ShaderReflection(name, stage, i32(group.x), i32(group.y), i32(group.z), slots(call));
 		switch (self.device.backend.kind) {
 			case GpuBackendKind.Metal:
 				return ShaderModule(ShaderFormat.Msl, reflection, string.fromBytes(shader), null, name);
@@ -79,7 +79,7 @@ public class ShaderCalls {
 			case GpuBackendKind.D3D12:
 				return ShaderModule.fromEmbedded(ShaderFormat.Dxil, reflection, shader, name);
 			case GpuBackendKind.Software:
-				throw StateError(f"a software device can't run {name}");
+				return ShaderModule(ShaderFormat.Software, reflection, null, null, name, onCpu);
 		}
 	}
 

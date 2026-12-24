@@ -19,6 +19,8 @@
 //! ```
 
 /// Sentinel low-32 index for an empty Treiber free-list head.
+import Library.Core.Concurrency.Atomic;
+
 const u64 EMPTY_HEAD_INDEX = 0xFFFFFFFF;
 /// Sentinel next-slot index terminating the free list.
 const i64 NO_NEXT_BLOCK = -1;
@@ -108,7 +110,7 @@ public class AudioBlockPool {
 	@dsp public i64? tryAcquire() {
 		Vector<BlockSlot> slots = self.slots;
 		i64? acquired = null;
-		while (acquired == null) {
+		@proven("some thread always gets ahead") while (acquired == null) {
 			u64 packed = self.head.get(MemoryOrder.Acquire);
 			u64 low = packed & 0xFFFFFFFF;
 			if (low == EMPTY_HEAD_INDEX) {
@@ -146,7 +148,7 @@ public class AudioBlockPool {
 			return false;
 		}
 		bool pushed = false;
-		while (!pushed) {
+		@proven("some thread always gets ahead") while (!pushed) {
 			u64 packed = self.head.get(MemoryOrder.Acquire);
 			u64 low = packed & 0xFFFFFFFF;
 			i64 curHead = low == EMPTY_HEAD_INDEX ? NO_NEXT_BLOCK : i64(low);

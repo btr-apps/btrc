@@ -72,7 +72,8 @@ class TestMediaTypes(LimitsTestCase):
     @classmethod
     def setUpClass(cls) -> None:
         super().setUpClass()
-        cls.program = cls.build("MediaTypes", """import Library.Net.MimeType;
+        cls.program = cls.build("MediaTypes", """import Library.Core.Memory.Runtime;
+import Library.Net.MimeType;
 
 void main() {
 	Console.print(MimeType.fromExtension(Runtime.arg(1)));

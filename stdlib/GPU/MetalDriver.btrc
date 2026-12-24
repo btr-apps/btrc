@@ -527,8 +527,8 @@ public class MetalDriver implements IGpuBackend {
 		}
 	}
 
-	public IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle) {
-		return self.createMetalSwapchain(desc, nativeSurfaceHandle);
+	public IGpuSwapchain createSwapchain(SwapchainDesc desc, GpuWindow? window) {
+		return self.createMetalSwapchain(desc, windowAddress(window, GpuWindowKind.MetalLayer));
 	}
 
 	@noThrow public void closeBackend() {

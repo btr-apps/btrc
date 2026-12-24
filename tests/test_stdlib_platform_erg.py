@@ -569,7 +569,9 @@ void main() {{
         and live macOS PowerState.current() returns valid structured telemetry."""
         lines = self._run(
             ["Library.Core", "Library.System"],
-            """import Library.System.Path;
+            """import Library.Core.Concurrency.{Atomic, JobQueue, Task};
+import Library.Core.Memory.Runtime;
+import Library.System.Path;
 import Library.System.Power;
 import Library.System.PowerTypes;
 import Library.System.Sync;

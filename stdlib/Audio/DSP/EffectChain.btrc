@@ -21,7 +21,7 @@
 import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.AudioProcessor;
 import Library.Audio.Realtime.PlanSwitch;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Collections.Handle;
 import Library.Core.Collections.HandleTable;
 

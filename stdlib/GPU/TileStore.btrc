@@ -2,7 +2,8 @@
 //! slots, one for each stage of refinement. Workers write pixels straight into upload memory, out of which the GPU copies
 //! them. The records of which tile is in which slot, and of the tiles that were asked for, are here too.
 
-import Library.Core.Atomic;
+import Library.Core.Concurrency.JobQueue;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Collections.FlatIntMap;
 import Library.Core.Collections.Handle;
 import Library.GPU.CommandEncoder;

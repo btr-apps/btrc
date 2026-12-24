@@ -51,7 +51,8 @@ struct Submenu {
 
 /// Owned native or portable menu (`@closes`) dispatching item actions into `Commands`.
 public class Menu {
-	private PlatformMenuPeer peer;
+	/// The system's menu, which a `TrayItem` and a `MenuBar` show too.
+	PlatformMenuPeer peer;
 	private Commands? dispatcher;
 	private Function<void(string)>? customHandler;
 	private Vector<Submenu> submenus = [];
@@ -86,9 +87,6 @@ public class Menu {
 		return self.peer.isSeparatorAt(index);
 	}
 
-	/// Package-internal native/portable menu peer consumed by `TrayItem` and `MenuBar`.
-	@inline @realtime PlatformMenuPeer platformPeer { get => self.peer; }
-
 	private void ensureOpen() {
 		if (self.isClosed) {
 			throw StateError("Menu is closed");
@@ -108,7 +106,7 @@ public class Menu {
 				made.addSeparator();
 			} else if (!spec.submenu.isEmpty) {
 				Menu sub = Menu(spec.label, spec.submenu, self.dispatcher, self.customHandler);
-				PlatformMenuPeer subPeer = sub.platformPeer;
+				PlatformMenuPeer subPeer = sub.peer;
 				subs.push(Submenu(sub));
 				made.addItem(spec.id, spec.label, spec.shortcut, spec.enabled, spec.checked, subPeer);
 			} else {
@@ -193,7 +191,7 @@ public class MenuBar {
 		if (self.isClosed) {
 			throw StateError("MenuBar is closed");
 		}
-		self.rootMenu.platformPeer.installAsMainMenu();
+		self.rootMenu.peer.installAsMainMenu();
 	}
 
 	/// Triggers item `itemId` inside any top-level menu through the native `NSMenu` action target.

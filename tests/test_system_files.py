@@ -24,7 +24,8 @@ from pathlib import Path
 from btrc import build
 from manifests import manifest
 
-TOOL = r"""import Library.System.Directory;
+TOOL = r"""import Library.Core.Memory.Runtime;
+import Library.System.Directory;
 import Library.System.File;
 import Library.System.Path;
 import Library.System.ProcessMetrics;

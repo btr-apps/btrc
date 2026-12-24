@@ -7,6 +7,8 @@ recursive C/ObjC declarators and parameter lists, and collects unbindable declar
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from .bind_c_valid import valid_param_list
 from .bind_scan import (C_TOKEN, match_angles, matched_close, skip_angle, skip_balanced, split_delim, strip_angles,
                         strip_array_dims)
@@ -152,16 +154,19 @@ def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: f
             "ptr" if ptrs else "plain") if not suf else None
 
 
+OWNERS = {"retained": "returns_retained", "not_retained": "returns_not_retained", "consumed": "consumed"}
+
+
 def clean_attrs(toks: list[str], conv: Convention, s_ign: frozenset[str], s_bare: frozenset[str] = frozenset(),
                 allow_angle: bool = False) -> tuple[list[str], dict]:
     """Extracts nullability, ownership, SAL, and availability attrs while keeping pointee vs outer nullability."""
     out = []
     meta = {"nullable": None, "inner_null": None, "own": "", "sal_dir": "", "sal_count": "", "sal_bytes": False,
             "avail": ""}
-    (s_in_r, s_out_w, s_in, s_out, s_opt, s_nl, s_nn, s_sbytes, s_avail, s_bavail, s_stor, s_rr, s_rnr, s_co) = (
+    (s_in_r, s_out_w, s_in, s_out, s_opt, s_nl, s_nn, s_sbytes, s_avail, s_bavail, s_stor) = (
         conv.syntax_set(r) for r in ("sal_in_reads", "sal_out_writes", "sal_in", "sal_out", "sal_opt", "nullable",
-                                     "nonnull", "sal_bytes", "avail_macro", "bare_avail", "storage",
-                                     "returns_retained", "returns_not_retained", "consumed"))
+                                     "nonnull", "sal_bytes", "avail_macro", "bare_avail", "storage"))
+    owners = {each: own for own, role in OWNERS.items() for each in conv.syntax_set(role)}
     s_skip_p = s_ign | s_avail | s_in_r | s_out_w
     ang = match_angles(toks) if (allow_angle and "<" in toks) else {}
     last_star, idx, n, kind, s_mode, s_kind = (
@@ -193,8 +198,8 @@ def clean_attrs(toks: list[str], conv: Convention, s_ign: frozenset[str], s_bare
             else:
                 meta["nullable"] = nv
             i += 1
-        elif t in s_rr or t in s_rnr or t in s_co:
-            meta["own"], i = ("retained" if t in s_rr else ("not_retained" if t in s_rnr else "consumed")), i + 1
+        elif t in owners:
+            meta["own"], i = owners[t], i + 1
         elif t in s_in_r or t in s_out_w or t in s_in or t in s_out:
             meta["sal_dir"] = "out" if (t in s_out_w or t in s_out) else "inp"
             if t in s_opt:
@@ -217,6 +222,10 @@ def clean_attrs(toks: list[str], conv: Convention, s_ign: frozenset[str], s_bare
             i += 1
         elif t in s_ign:
             end = skip_balanced(toks, i + 1, "(", ")") if i + 1 < n and toks[i + 1] == "(" else i + 1
+            meta["own"] = next((owners[tok] for tok in toks[i:end] if tok in owners), meta["own"])
+            since = [" ".join(toks[j + 2:skip_balanced(toks, j + 1, "(", ")") - 1]) for j in range(i, end - 2)
+                     if toks[j] in s_avail and toks[j + 1] == "("]
+            meta["avail"] = "; ".join(filter(None, (meta["avail"], *since)))
             kind, i = next((toks[j + 2 * (toks[j] in s_mode)] for j in range(i, end - 2)
                             if toks[j] in s_kind or toks[j] in s_mode and toks[j + 1] == "("), kind), end
         else:
@@ -271,6 +280,21 @@ def never_null(toks: list[str], count: int, conv: Convention) -> frozenset[int]:
         elif t in names and toks[i - 1] in ("(", ","):
             found.update(range(count))
     return frozenset(found)
+
+
+def declared_again(was: RawFunc | None, now: RawFunc) -> RawFunc:
+    """A function with what each of its declarations says of ownership and null: a later one needn't repeat it."""
+    def both(old: RawTypeRef, new: RawTypeRef) -> RawTypeRef:
+        return replace(new, ownership_attr=new.ownership_attr or old.ownership_attr,
+                       nullable=old.nullable if new.nullable is None else new.nullable,
+                       inner_null=old.inner_null if new.inner_null is None else new.inner_null,
+                       in_nonnull_region=new.in_nonnull_region or old.in_nonnull_region)
+
+    if was is None or len(was.params) != len(now.params):
+        return now
+    return replace(now, result=both(was.result, now.result), availability=now.availability or was.availability,
+                   params=[replace(new, type=both(old.type, new.type)) for old, new in zip(was.params, now.params)],
+                   never_null=was.never_null | now.never_null)
 
 
 def parse_c_params(reader, toks: list[str], assume_nonnull: bool, depth: int = 0) -> tuple[list[RawParam], bool]:

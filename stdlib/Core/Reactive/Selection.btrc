@@ -20,7 +20,7 @@ public class Selection {
 		self.version.value = self.version.peek() + 1;
 	}
 
-	private Set<u64> followed() {
+	Set<u64> followed() {
 		i64 _version = self.version.value;
 		return self.keys;
 	}

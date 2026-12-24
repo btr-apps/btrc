@@ -79,7 +79,8 @@ def x25519(k: int, u: int) -> int:
     return x2 * pow(z2, -1, P25519) % P25519
 
 
-PROGRAM = """import Library.Core.Bytes.Hex;
+PROGRAM = """import Library.Core.Memory.Runtime;
+import Library.Core.Bytes.Hex;
 import Library.Crypto.{BigInt, Errors, NistCurve, X25519};
 
 string answer(string what, string a, string b, string c) {
