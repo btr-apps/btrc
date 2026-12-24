@@ -318,7 +318,7 @@ class LateBackend implements IGpuBackend {
 	public Handle<GpuComputePipeline> createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) { return self.software.createComputePipeline(entryPoint, workgroupX, workgroupY, workgroupZ, label); }
 	public Handle<GpuComputePipeline> createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) { return self.software.createComputePipelineFromShader(shader, label, specializationConstants); }
 	@noThrow public void destroyComputePipeline(Handle<GpuComputePipeline> pipelineId) { self.software.destroyComputePipeline(pipelineId); }
-	public IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle) { return self.software.createSwapchain(desc, nativeSurfaceHandle); }
+	public IGpuSwapchain createSwapchain(SwapchainDesc desc, GpuWindow? window) { return self.software.createSwapchain(desc, window); }
 	public i64 finishedNs(i64 ticket) { return ticket <= self.done ? self.software.finishedNs(ticket) : 0; }
 	public void submitCommandBuffer(GpuCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame) { self.software.submitCommandBuffer(cmdBuf, fenceTicket, frame); }
 	@noThrow public void closeBackend() { self.software.closeBackend(); }
