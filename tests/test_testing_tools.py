@@ -178,6 +178,24 @@ void main() {
 }
 """), ["frame_time_not_measured frame_allocs_not_measured rss_not_measured", "passes", "frame_allocs", "passes"])
 
+    @unittest.expectedFailure  # A process that nobody counted allocations for says that it made 0.
+    def test_a_process_says_when_nobody_counted_its_allocations(self):
+        self.assertEqual(self.lines("""import Library.Core.Data.JSON;
+import Library.System.ProcessMetrics;
+
+string counted(ProcessSnapshot sample) {
+	return JSON.stringify((JSON.asObject(sample.toJSONValue()) || Map<string, JSONValue>())["heap_allocs"] || JSONValue.Text("nothing"));
+}
+
+void main() {
+	ProcessSnapshot alone = ProcessMetrics.sample();
+	ProcessSnapshot before = ProcessMetrics.sample(10);
+	ProcessSnapshot after = ProcessMetrics.sample(25);
+	Console.print(f"{counted(alone)} {counted(before)} {counted(ProcessMetrics.sample(0))}");
+	Console.print(f"{ProcessMetrics.diff(before, after).allocDelta == 15} {ProcessMetrics.diff(before, alone).allocDelta == -10}");
+}
+"""), ["null 10 0", "true false"])
+
     def test_telemetry_without_measurements_is_not_within_budget(self):
         self.assertEqual(self.lines("""import Library.Core.Data.JSON;
 import Library.Testing.UiTelemetry;
