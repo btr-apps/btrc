@@ -1,9 +1,4 @@
-# Declarative table packs, 7-target platform module filters, and POSIX/Apple/Windows/Web bindings for Library.Net.
-
-[[generate]]
-module = "Library.Net.TlsWireTable"
-schema = ["tables/tls_wire.btrd"]
-template = "tables/tls_wire_emit.btrd"
+# The files of each system and the bindings to its headers, for Library.Net.
 
 [[platform.modules]]
 module = "Library.Net.NetSocketBackend"

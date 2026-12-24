@@ -1,0 +1,416 @@
+//! TlsWireTable: the numbers of TLS 1.3 (RFC 8446) and what the protocol says about each.
+
+import Library.Net.TlsWireCodec;
+
+/// What a record holds (RFC 8446, 5.1).
+public enum TlsContentType : u8 { ChangeCipherSpec = 20, Alert = 21, Handshake = 22, ApplicationData = 23 }
+
+/// The messages of a handshake (RFC 8446, 4).
+public enum TlsHandshakeType : u8 { ClientHello = 1, ServerHello = 2, NewSessionTicket = 4, EndOfEarlyData = 5, EncryptedExtensions = 8, Certificate = 11, CertificateRequest = 13, CertificateVerify = 15, Finished = 20, KeyUpdate = 24, MessageHash = 254 }
+
+/// The cipher suites that TLS offers and takes (RFC 8446, B.4).
+public enum TlsCipherSuite : u16 { Aes128GcmSha256 = 0x1301, Aes256GcmSha384 = 0x1302, ChaCha20Poly1305Sha256 = 0x1303 }
+
+/// The groups for the key exchange (RFC 8446, 4.2.7).
+public enum TlsNamedGroup : u16 { Secp256r1 = 0x0017, Secp384r1 = 0x0018, X25519 = 0x001D }
+
+/// The signature schemes (RFC 8446, 4.2.3).
+public enum TlsSignatureScheme : u16 { RsaPkcs1Sha256 = 0x0401, EcdsaSecp256r1Sha256 = 0x0403, RsaPkcs1Sha384 = 0x0501, EcdsaSecp384r1Sha384 = 0x0503, RsaPkcs1Sha512 = 0x0601, RsaPssRsaeSha256 = 0x0804, RsaPssRsaeSha384 = 0x0805, RsaPssRsaeSha512 = 0x0806, Ed25519 = 0x0807, RsaPssPssSha256 = 0x0809, RsaPssPssSha384 = 0x080A, RsaPssPssSha512 = 0x080B }
+
+/// The extensions (RFC 8446, 4.2).
+public enum TlsExtensionType : u16 { ServerName = 0, MaxFragmentLength = 1, StatusRequest = 5, SupportedGroups = 10, SignatureAlgorithms = 13, UseSrtp = 14, Heartbeat = 15, Alpn = 16, SignedCertificateTimestamp = 18, ClientCertificateType = 19, ServerCertificateType = 20, Padding = 21, PreSharedKey = 41, EarlyData = 42, SupportedVersions = 43, Cookie = 44, PskKeyExchangeModes = 45, CertificateAuthorities = 47, OidFilters = 48, PostHandshakeAuth = 49, SignatureAlgorithmsCert = 50, KeyShare = 51 }
+
+/// The alerts (RFC 8446, 6).
+public enum TlsAlertDescription : u8 { CloseNotify = 0, UnexpectedMessage = 10, BadRecordMac = 20, RecordOverflow = 22, HandshakeFailure = 40, BadCertificate = 42, UnsupportedCertificate = 43, CertificateRevoked = 44, CertificateExpired = 45, CertificateUnknown = 46, IllegalParameter = 47, UnknownCa = 48, AccessDenied = 49, DecodeError = 50, DecryptError = 51, ProtocolVersion = 70, InsufficientSecurity = 71, InternalError = 80, InappropriateFallback = 86, UserCanceled = 90, MissingExtension = 109, UnsupportedExtension = 110, UnrecognizedName = 112, CertificateRequired = 116, NoApplicationProtocol = 120 }
+
+/// The cipher suite with this number, or null.
+@realtime public TlsCipherSuite? tlsCipherSuiteFromWire(u16 code) {
+	switch (code) {
+		case 0x1301:
+			return TlsCipherSuite.Aes128GcmSha256;
+		case 0x1302:
+			return TlsCipherSuite.Aes256GcmSha384;
+		case 0x1303:
+			return TlsCipherSuite.ChaCha20Poly1305Sha256;
+		default:
+			return null;
+	}
+}
+
+/// How long the suite's key is.
+@inline @realtime @range(min = 1) public i64 tlsCipherKeyBytes(TlsCipherSuite suite) {
+	switch (suite) {
+		case TlsCipherSuite.Aes128GcmSha256:
+			return 16;
+		case TlsCipherSuite.Aes256GcmSha384:
+			return 32;
+		case TlsCipherSuite.ChaCha20Poly1305Sha256:
+			return 32;
+	}
+}
+
+/// How long the suite's hash is, and with it each secret.
+@inline @realtime @range(min = 1) public i64 tlsCipherHashBytes(TlsCipherSuite suite) {
+	switch (suite) {
+		case TlsCipherSuite.Aes128GcmSha256:
+			return 32;
+		case TlsCipherSuite.Aes256GcmSha384:
+			return 48;
+		case TlsCipherSuite.ChaCha20Poly1305Sha256:
+			return 32;
+	}
+}
+
+/// Whether the suite hashes with SHA-384 and not with SHA-256.
+@inline @realtime public bool tlsCipherUsesSha384(TlsCipherSuite suite) {
+	return tlsCipherHashBytes(suite) == 48;
+}
+
+/// Whether the suite encrypts with ChaCha20-Poly1305 and not with AES-GCM.
+@inline @realtime public bool tlsCipherIsChaCha(TlsCipherSuite suite) {
+	return suite == TlsCipherSuite.ChaCha20Poly1305Sha256;
+}
+
+/// The suite's name in RFC 8446.
+@noThrow public string tlsCipherSuiteName(TlsCipherSuite suite) {
+	switch (suite) {
+		case TlsCipherSuite.Aes128GcmSha256:
+			return "TLS_AES_128_GCM_SHA256";
+		case TlsCipherSuite.Aes256GcmSha384:
+			return "TLS_AES_256_GCM_SHA384";
+		case TlsCipherSuite.ChaCha20Poly1305Sha256:
+			return "TLS_CHACHA20_POLY1305_SHA256";
+	}
+}
+
+/// The group with this number, or null.
+@realtime public TlsNamedGroup? tlsNamedGroupFromWire(u16 code) {
+	switch (code) {
+		case 0x0017:
+			return TlsNamedGroup.Secp256r1;
+		case 0x0018:
+			return TlsNamedGroup.Secp384r1;
+		case 0x001D:
+			return TlsNamedGroup.X25519;
+		default:
+			return null;
+	}
+}
+
+/// The group's name in RFC 8446.
+@noThrow public string tlsNamedGroupName(TlsNamedGroup group) {
+	switch (group) {
+		case TlsNamedGroup.Secp256r1:
+			return "secp256r1";
+		case TlsNamedGroup.Secp384r1:
+			return "secp384r1";
+		case TlsNamedGroup.X25519:
+			return "x25519";
+	}
+}
+
+/// How long a public key of the group is in a key share: a point uncompressed, or 32 bytes for X25519 (RFC 8446, 4.2.8.2).
+@inline @realtime @range(min = 1) public i64 tlsNamedGroupPublicKeyBytes(TlsNamedGroup group) {
+	switch (group) {
+		case TlsNamedGroup.Secp256r1:
+			return 65;
+		case TlsNamedGroup.Secp384r1:
+			return 97;
+		case TlsNamedGroup.X25519:
+			return 32;
+	}
+}
+
+/// The signature scheme with this number, or null.
+@realtime public TlsSignatureScheme? tlsSignatureSchemeFromWire(u16 code) {
+	switch (code) {
+		case 0x0401:
+			return TlsSignatureScheme.RsaPkcs1Sha256;
+		case 0x0403:
+			return TlsSignatureScheme.EcdsaSecp256r1Sha256;
+		case 0x0501:
+			return TlsSignatureScheme.RsaPkcs1Sha384;
+		case 0x0503:
+			return TlsSignatureScheme.EcdsaSecp384r1Sha384;
+		case 0x0601:
+			return TlsSignatureScheme.RsaPkcs1Sha512;
+		case 0x0804:
+			return TlsSignatureScheme.RsaPssRsaeSha256;
+		case 0x0805:
+			return TlsSignatureScheme.RsaPssRsaeSha384;
+		case 0x0806:
+			return TlsSignatureScheme.RsaPssRsaeSha512;
+		case 0x0807:
+			return TlsSignatureScheme.Ed25519;
+		case 0x0809:
+			return TlsSignatureScheme.RsaPssPssSha256;
+		case 0x080A:
+			return TlsSignatureScheme.RsaPssPssSha384;
+		case 0x080B:
+			return TlsSignatureScheme.RsaPssPssSha512;
+		default:
+			return null;
+	}
+}
+
+/// Whether a handshake may be signed with it. RSA with PKCS #1 v1.5 is for certificates only (RFC 8446, 4.2.3).
+@inline @realtime public bool tlsSchemeAllowedInCertVerify(TlsSignatureScheme scheme) {
+	switch (scheme) {
+		case TlsSignatureScheme.RsaPkcs1Sha256:
+			return false;
+		case TlsSignatureScheme.EcdsaSecp256r1Sha256:
+			return true;
+		case TlsSignatureScheme.RsaPkcs1Sha384:
+			return false;
+		case TlsSignatureScheme.EcdsaSecp384r1Sha384:
+			return true;
+		case TlsSignatureScheme.RsaPkcs1Sha512:
+			return false;
+		case TlsSignatureScheme.RsaPssRsaeSha256:
+			return true;
+		case TlsSignatureScheme.RsaPssRsaeSha384:
+			return true;
+		case TlsSignatureScheme.RsaPssRsaeSha512:
+			return true;
+		case TlsSignatureScheme.Ed25519:
+			return true;
+		case TlsSignatureScheme.RsaPssPssSha256:
+			return true;
+		case TlsSignatureScheme.RsaPssPssSha384:
+			return true;
+		case TlsSignatureScheme.RsaPssPssSha512:
+			return true;
+	}
+}
+
+// The messages with extensions, under the abbreviations of RFC 8446, 4.2.
+const u8 CH = u8(TlsExtensionMessage.ClientHello);
+const u8 SH = u8(TlsExtensionMessage.ServerHello);
+const u8 HRR = u8(TlsExtensionMessage.HelloRetryRequest);
+const u8 EE = u8(TlsExtensionMessage.EncryptedExtensions);
+const u8 CT = u8(TlsExtensionMessage.Certificate);
+const u8 CR = u8(TlsExtensionMessage.CertificateRequest);
+const u8 NST = u8(TlsExtensionMessage.NewSessionTicket);
+const u8 ANY_MESSAGE = 0xFF;
+
+/// The extension with this number, or null.
+@realtime TlsExtensionType? tlsExtensionFromWire(u16 code) {
+	switch (code) {
+		case 0:
+			return TlsExtensionType.ServerName;
+		case 1:
+			return TlsExtensionType.MaxFragmentLength;
+		case 5:
+			return TlsExtensionType.StatusRequest;
+		case 10:
+			return TlsExtensionType.SupportedGroups;
+		case 13:
+			return TlsExtensionType.SignatureAlgorithms;
+		case 14:
+			return TlsExtensionType.UseSrtp;
+		case 15:
+			return TlsExtensionType.Heartbeat;
+		case 16:
+			return TlsExtensionType.Alpn;
+		case 18:
+			return TlsExtensionType.SignedCertificateTimestamp;
+		case 19:
+			return TlsExtensionType.ClientCertificateType;
+		case 20:
+			return TlsExtensionType.ServerCertificateType;
+		case 21:
+			return TlsExtensionType.Padding;
+		case 41:
+			return TlsExtensionType.PreSharedKey;
+		case 42:
+			return TlsExtensionType.EarlyData;
+		case 43:
+			return TlsExtensionType.SupportedVersions;
+		case 44:
+			return TlsExtensionType.Cookie;
+		case 45:
+			return TlsExtensionType.PskKeyExchangeModes;
+		case 47:
+			return TlsExtensionType.CertificateAuthorities;
+		case 48:
+			return TlsExtensionType.OidFilters;
+		case 49:
+			return TlsExtensionType.PostHandshakeAuth;
+		case 50:
+			return TlsExtensionType.SignatureAlgorithmsCert;
+		case 51:
+			return TlsExtensionType.KeyShare;
+		default:
+			return null;
+	}
+}
+
+/// The messages that extension `code` may be in, as a sum of `TlsExtensionMessage`: all of them for one that isn't known.
+@realtime u8 tlsExtensionMessages(u16 code) {
+	TlsExtensionType? known = tlsExtensionFromWire(code);
+	if (known == null) {
+		return ANY_MESSAGE;
+	}
+	switch (known) {
+		case TlsExtensionType.ServerName:
+			return CH | EE;
+		case TlsExtensionType.MaxFragmentLength:
+			return CH | EE;
+		case TlsExtensionType.StatusRequest:
+			return CH | CT | CR;
+		case TlsExtensionType.SupportedGroups:
+			return CH | EE;
+		case TlsExtensionType.SignatureAlgorithms:
+			return CH | CR;
+		case TlsExtensionType.UseSrtp:
+			return CH | EE;
+		case TlsExtensionType.Heartbeat:
+			return CH | EE;
+		case TlsExtensionType.Alpn:
+			return CH | EE;
+		case TlsExtensionType.SignedCertificateTimestamp:
+			return CH | CT | CR;
+		case TlsExtensionType.ClientCertificateType:
+			return CH | EE;
+		case TlsExtensionType.ServerCertificateType:
+			return CH | EE;
+		case TlsExtensionType.Padding:
+			return CH;
+		case TlsExtensionType.PreSharedKey:
+			return CH | SH;
+		case TlsExtensionType.EarlyData:
+			return CH | EE | NST;
+		case TlsExtensionType.SupportedVersions:
+			return CH | SH | HRR;
+		case TlsExtensionType.Cookie:
+			return CH | HRR;
+		case TlsExtensionType.PskKeyExchangeModes:
+			return CH;
+		case TlsExtensionType.CertificateAuthorities:
+			return CH | CR;
+		case TlsExtensionType.OidFilters:
+			return CR;
+		case TlsExtensionType.PostHandshakeAuth:
+			return CH;
+		case TlsExtensionType.SignatureAlgorithmsCert:
+			return CH | CR;
+		case TlsExtensionType.KeyShare:
+			return CH | SH | HRR;
+	}
+}
+
+/// The alert with this number, or null.
+@realtime public TlsAlertDescription? tlsAlertFromWire(u8 code) {
+	switch (code) {
+		case 0:
+			return TlsAlertDescription.CloseNotify;
+		case 10:
+			return TlsAlertDescription.UnexpectedMessage;
+		case 20:
+			return TlsAlertDescription.BadRecordMac;
+		case 22:
+			return TlsAlertDescription.RecordOverflow;
+		case 40:
+			return TlsAlertDescription.HandshakeFailure;
+		case 42:
+			return TlsAlertDescription.BadCertificate;
+		case 43:
+			return TlsAlertDescription.UnsupportedCertificate;
+		case 44:
+			return TlsAlertDescription.CertificateRevoked;
+		case 45:
+			return TlsAlertDescription.CertificateExpired;
+		case 46:
+			return TlsAlertDescription.CertificateUnknown;
+		case 47:
+			return TlsAlertDescription.IllegalParameter;
+		case 48:
+			return TlsAlertDescription.UnknownCa;
+		case 49:
+			return TlsAlertDescription.AccessDenied;
+		case 50:
+			return TlsAlertDescription.DecodeError;
+		case 51:
+			return TlsAlertDescription.DecryptError;
+		case 70:
+			return TlsAlertDescription.ProtocolVersion;
+		case 71:
+			return TlsAlertDescription.InsufficientSecurity;
+		case 80:
+			return TlsAlertDescription.InternalError;
+		case 86:
+			return TlsAlertDescription.InappropriateFallback;
+		case 90:
+			return TlsAlertDescription.UserCanceled;
+		case 109:
+			return TlsAlertDescription.MissingExtension;
+		case 110:
+			return TlsAlertDescription.UnsupportedExtension;
+		case 112:
+			return TlsAlertDescription.UnrecognizedName;
+		case 116:
+			return TlsAlertDescription.CertificateRequired;
+		case 120:
+			return TlsAlertDescription.NoApplicationProtocol;
+		default:
+			return null;
+	}
+}
+
+/// The name of alert `code` in RFC 8446, or `unknown_alert`.
+@noThrow public string tlsAlertName(u8 code) {
+	switch (code) {
+		case 0:
+			return "close_notify";
+		case 10:
+			return "unexpected_message";
+		case 20:
+			return "bad_record_mac";
+		case 22:
+			return "record_overflow";
+		case 40:
+			return "handshake_failure";
+		case 42:
+			return "bad_certificate";
+		case 43:
+			return "unsupported_certificate";
+		case 44:
+			return "certificate_revoked";
+		case 45:
+			return "certificate_expired";
+		case 46:
+			return "certificate_unknown";
+		case 47:
+			return "illegal_parameter";
+		case 48:
+			return "unknown_ca";
+		case 49:
+			return "access_denied";
+		case 50:
+			return "decode_error";
+		case 51:
+			return "decrypt_error";
+		case 70:
+			return "protocol_version";
+		case 71:
+			return "insufficient_security";
+		case 80:
+			return "internal_error";
+		case 86:
+			return "inappropriate_fallback";
+		case 90:
+			return "user_canceled";
+		case 109:
+			return "missing_extension";
+		case 110:
+			return "unsupported_extension";
+		case 112:
+			return "unrecognized_name";
+		case 116:
+			return "certificate_required";
+		case 120:
+			return "no_application_protocol";
+		default:
+			return "unknown_alert";
+	}
+}
