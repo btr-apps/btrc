@@ -34,13 +34,13 @@ public const u32 TEXTURE_USAGE_RENDER_TARGET = GPU_TEXTURE_USAGE_RENDER_TARGET;
 }
 
 /// Immutable hardware or software device capability limits.
-public class GpuLimits {
+public struct GpuLimits {
 	i64 maxBufBytes;
-	i32 maxTexDim2D;
-	i32 maxTexLayers;
 	i64 minUniformAlign;
 	i64 minStorageAlign;
 	i64 texRowPitchAlign;
+	i32 maxTexDim2D;
+	i32 maxTexLayers;
 	i32 bindGroupsMax;
 	i32 vertexBuffersMax;
 	i32 wgSizeX;
@@ -81,14 +81,14 @@ public class GpuLimits {
 }
 
 /// Selected immutable GPU backend descriptor and shader-target pairing derived from declarative tables.
-public class GpuBackend {
-	GpuBackendKind backendKind;
+public struct GpuBackend {
 	string targetName;
+	GpuBackendKind backendKind;
 	bool canCompute;
 	bool canGraphics;
 	bool canReadback;
 
-	public GpuBackend(GpuBackendKind kind, string shaderTarget, bool supportsCompute, bool supportsGraphics, bool supportsReadback) {
+	@inline @noThrow public GpuBackend(GpuBackendKind kind, string shaderTarget, bool supportsCompute, bool supportsGraphics, bool supportsReadback) {
 		self.backendKind = kind;
 		self.targetName = shaderTarget;
 		self.canCompute = supportsCompute;
@@ -112,15 +112,15 @@ public class GpuBackend {
 }
 
 /// Immutable identifying metadata for an enumerated GPU adapter.
-public class GpuAdapterInfo {
+public struct GpuAdapterInfo {
+	GpuLimits deviceLimits;
 	string adapterName;
 	string adapterVendor;
 	GpuBackendKind backendKind;
 	bool softwareFlag;
 	bool unifiedFlag;
-	GpuLimits deviceLimits;
 
-	public GpuAdapterInfo(string name, string vendor, GpuBackendKind backend, bool isSoftware, bool unifiedMemory, GpuLimits limits) {
+	@inline @noThrow public GpuAdapterInfo(string name, string vendor, GpuBackendKind backend, bool isSoftware, bool unifiedMemory, GpuLimits limits) {
 		self.adapterName = name;
 		self.adapterVendor = vendor;
 		self.backendKind = backend;
@@ -429,22 +429,22 @@ public class GpuSampler {
 }
 
 /// Immutable legacy render pipeline state configuration descriptor.
-public class GpuPipelineDesc {
+public struct GpuPipelineDesc {
 	string nameLabel;
-	GpuFormat colorFmt;
+	string vertEntry;
+	string pixEntry;
 	GpuFormat? depthFmt;
+	GpuFormat colorFmt;
 	GpuTopology primTopology;
 	GpuCullMode faceCull;
-	bool blendOn;
 	GpuBlendFactor srcBlend;
 	GpuBlendFactor dstBlend;
 	GpuBlendOp blendOp;
 	GpuCompareOp depthCmp;
+	bool blendOn;
 	bool depthWr;
-	string vertEntry;
-	string pixEntry;
 
-	public GpuPipelineDesc(string label = "", GpuFormat colorFormat = GpuFormat.RGBA8Unorm, GpuFormat? depthFormat = null, GpuTopology topology = GpuTopology.TriangleList, GpuCullMode cullMode = GpuCullMode.None, bool blendEnabled = false, GpuBlendFactor srcColorBlend = GpuBlendFactor.SrcAlpha, GpuBlendFactor dstColorBlend = GpuBlendFactor.OneMinusSrcAlpha, GpuBlendOp colorBlendOp = GpuBlendOp.Add, GpuCompareOp depthCompare = GpuCompareOp.Less, bool depthWrite = false, string vertexEntry = "", string pixelEntry = "") {
+	@inline @noThrow public GpuPipelineDesc(string label = "", GpuFormat colorFormat = GpuFormat.RGBA8Unorm, GpuFormat? depthFormat = null, GpuTopology topology = GpuTopology.TriangleList, GpuCullMode cullMode = GpuCullMode.None, bool blendEnabled = false, GpuBlendFactor srcColorBlend = GpuBlendFactor.SrcAlpha, GpuBlendFactor dstColorBlend = GpuBlendFactor.OneMinusSrcAlpha, GpuBlendOp colorBlendOp = GpuBlendOp.Add, GpuCompareOp depthCompare = GpuCompareOp.Less, bool depthWrite = false, string vertexEntry = "", string pixelEntry = "") {
 		self.nameLabel = label;
 		self.colorFmt = colorFormat;
 		self.depthFmt = depthFormat;

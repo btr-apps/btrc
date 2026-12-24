@@ -56,7 +56,7 @@ render fn_be_graphics;
 render fn_be_readback;
 
 @render("target_class",
-	body = "/// Immutable metadata for a btrc GPU shader compilation target, generated from `spec/targets/*.btrd`.\npublic class GpuTargetInfo {{\n{@target_fields}\n\n{@target_ctor}\n\n{@target_props}\n}}")
+	body = "/// Immutable metadata for a btrc GPU shader compilation target, generated from `spec/targets/*.btrd`.\npublic struct GpuTargetInfo {{\n{@target_fields}\n\n{@target_ctor}\n\n{@target_props}\n}}")
 render target_class;
 
 @render("target_fields",
@@ -64,7 +64,7 @@ render target_class;
 render target_fields;
 
 @render("target_ctor",
-	body = "\tGpuTargetInfo(string name, string extension, string format, bool isBinary) {{\n\t\tself.targetName = name;\n\t\tself.targetExt = extension;\n\t\tself.targetFmt = format;\n\t\tself.binaryFlag = isBinary;\n\t}}")
+	body = "\t@inline @noThrow GpuTargetInfo(string name, string extension, string format, bool isBinary) {{\n\t\tself.targetName = name;\n\t\tself.targetExt = extension;\n\t\tself.targetFmt = format;\n\t\tself.binaryFlag = isBinary;\n\t}}")
 render target_ctor;
 
 @render("target_props",

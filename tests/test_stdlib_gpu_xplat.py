@@ -55,6 +55,7 @@ void main() {
 \tGpuBuffer? ibuf = null;
 \tGpuBuffer? ubuf = null;
 \tGpuTexture? colorTex = null;
+\tGpuTexture? sampledMipTex = null;
 \tGpuTexture? depthTex = null;
 \tGpuSampler? samp = null;
 \tGpuRenderPipeline? rp = null;
@@ -68,6 +69,7 @@ void main() {
 \t\tpayload.fill(7);
 \t\tvbuf.writeBytes(0, payload);
 \t\tcolorTex = dev.createTexture(64, 64, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_SRC, 3, 1, "rt");
+\t\tsampledMipTex = dev.createTexture(63, 47, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST, 3, 1, "npot-mip");
 \t\tdepthTex = dev.createTexture(64, 64, GpuFormat.D24PlusStencil8, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "ds");
 \t\tsamp = dev.createSampler(GpuFilterMode.Linear, GpuFilterMode.Linear, GpuFilterMode.Linear, GpuAddressMode.ClampToEdge, GpuAddressMode.ClampToEdge, GpuAddressMode.ClampToEdge, 4, null);
 \t\tShaderModule vs = ShaderModule.fromWgsl("vs_main", GpuShaderStage.Vertex, "@vertex fn vs_main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }");
@@ -115,6 +117,7 @@ void main() {
 \t\tenc.dispatch(2, 1, 1);
 \t\tenc.endComputePass();
 \t\tenc.generateMipmaps(colorTex.id);
+\t\tenc.generateMipmaps(sampledMipTex.id);
 \t\tenc.textureBarrier(colorTex.id, GpuResourceState.RenderTarget, GpuResourceState.ShaderRead);
 \t\tenc.bufferBarrier(ubuf.id, GpuResourceState.ShaderWrite, GpuResourceState.ShaderRead);
 \t\tGpuCommandBuffer cmd = enc.finish();
@@ -126,6 +129,7 @@ void main() {
 \t\tif (rp != null) { rp.close(); }
 \t\tif (samp != null) { samp.close(); }
 \t\tif (depthTex != null) { depthTex.close(); }
+\t\tif (sampledMipTex != null) { sampledMipTex.close(); }
 \t\tif (colorTex != null) { colorTex.close(); }
 \t\tif (ubuf != null) { ubuf.close(); }
 \t\tif (ibuf != null) { ibuf.close(); }
@@ -192,7 +196,10 @@ class GpuXplatTests(unittest.TestCase):
         """On macOS, `GpuDevice.createNative()` selects live Apple Metal and `createForBackend(Software)` selects Software."""
         src = (
             "import Library.GPU.Device;\n"
+            "import Library.GPU.PipelineDesc;\n"
             "import Library.GPU.PipelineState;\n"
+            "import Library.GPU.RenderPassDesc;\n"
+            "import Library.GPU.TilePyramid;\n"
             "void main() {\n"
             "\tGpuBackendKind nat = GpuDevice.nativeBackendKind();\n"
             "\tbool hasMetal = GpuDevice.isBackendAvailable(GpuBackendKind.Metal);\n"
@@ -205,7 +212,13 @@ class GpuXplatTests(unittest.TestCase):
             "\tGpuDevice sw = GpuDevice.createForBackend(GpuBackendKind.Software);\n"
             "\tGpuBackendKind swKind = sw.backend.kind;\n"
             "\tsw.close();\n"
-            "\tConsole.print(f\"{nat == GpuBackendKind.Metal},{hasMetal},{hasWeb},{hasSw},{hwKind == GpuBackendKind.Metal},{hwIsSw},{swKind == GpuBackendKind.Software}\");\n"
+            "\tbool valEq = (GpuLimits() == GpuLimits())\n"
+            "\t\t&& (TileKey(2, 3, 4, 1) == TileKey(2, 3, 4, 1))\n"
+            "\t\t&& (TileKey(2, 3, 4, 1) != TileKey(2, 3, 5, 1))\n"
+            "\t\t&& (ColorAttachmentDesc(1) == ColorAttachmentDesc(1))\n"
+            "\t\t&& (VertexAttributeDesc(0, 0, 0, VertexFormat.Float4) == VertexAttributeDesc(0, 0, 0, VertexFormat.Float4))\n"
+            "\t\t&& (StencilFaceState() == StencilFaceState());\n"
+            "\tConsole.print(f\"{nat == GpuBackendKind.Metal},{hasMetal},{hasWeb},{hasSw},{hwKind == GpuBackendKind.Metal},{hwIsSw},{swKind == GpuBackendKind.Software},{valEq}\");\n"
             "}\n"
         )
         with tempfile.TemporaryDirectory() as td:
@@ -217,7 +230,7 @@ class GpuXplatTests(unittest.TestCase):
             env = {**os.environ, "BTRC_GUI_BACKGROUND": "1"}
             proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=30, env=env)
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual(proc.stdout.strip(), "true,true,false,true,true,false,true")
+            self.assertEqual(proc.stdout.strip(), "true,true,false,true,true,false,true,true")
 
     def test_gpu_stdlib_hygiene_and_line_caps(self):
         """Every hand-written file under `stdlib/GPU/` stays `<= 900` LOC with zero `snprintf`/`sscanf` or closed-enum `default:`."""

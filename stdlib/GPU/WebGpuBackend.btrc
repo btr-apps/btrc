@@ -262,7 +262,7 @@ public class WebGpuBackend implements IGpuBackend {
 		if (totalBytes > maxMemoryBytes) {
 			throw InvalidArgumentError("texture totalBytes exceeds device memory limit");
 		}
-		u32 wUsage = toWebGpuTextureUsage(usage, format, sampleCount);
+		u32 wUsage = toWebGpuTextureUsage(usage, format, dimension, sampleCount, mipLevels);
 		GPUTexture tex = GPUDevice_createTexture(dev, u32(width), u32(height), u32(arrayLayers), u32(mipLevels), u32(sampleCount), webgpuBaseTextureDim(dimension), webgpuFormatName(format), wUsage, label);
 		i64 outId = self.allocateId();
 		self.textures[outId] = WebGpuTextureEntry(tex, null, width, height, arrayLayers, mipLevels, format, mips, GpuResourceState.Undefined, dimension, sampleCount);

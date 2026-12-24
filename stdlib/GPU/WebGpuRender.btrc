@@ -37,7 +37,7 @@ const i64 WGPU_PUSH_SLOT_ALIGN = 256;
 
 /// Returns the WGSL fullscreen-triangle bilinear downsample shader used by `generateMipmaps`.
 @noThrow string webgpuMipBlitWgsl() {
-	return "@vertex fn vs_mip(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {\n\tvar pos = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));\n\treturn vec4<f32>(pos[vid], 0.0, 1.0);\n}\n@group(0) @binding(16) var srcTex: texture_2d<f32>;\n@group(0) @binding(32) var srcSamp: sampler;\n@fragment fn fs_mip(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {\n\tlet dims = vec2<f32>(textureDimensions(srcTex, 0));\n\tlet uv = pos.xy / max(dims * 0.5, vec2<f32>(1.0, 1.0));\n\treturn textureSample(srcTex, srcSamp, uv);\n}\n";
+	return "@vertex fn vs_mip(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {\n\tvar pos = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));\n\treturn vec4<f32>(pos[vid], 0.0, 1.0);\n}\n@group(0) @binding(16) var srcTex: texture_2d<f32>;\n@group(0) @binding(32) var srcSamp: sampler;\n@fragment fn fs_mip(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {\n\tlet dstDims = vec2<f32>(max(textureDimensions(srcTex, 0) / 2u, vec2<u32>(1u)));\n\tlet uv = pos.xy / dstDims;\n\treturn textureSample(srcTex, srcSamp, uv);\n}\n";
 }
 
 /// Maps portable `GPU_BUFFER_USAGE_*` bits to W3C WebGPU `GPUBufferUsage` flags.
@@ -65,12 +65,15 @@ const i64 WGPU_PUSH_SLOT_ALIGN = 256;
 }
 
 /// Maps portable `GPU_TEXTURE_USAGE_*` bits to W3C WebGPU `GPUTextureUsage` flags.
-@inline @realtime u32 toWebGpuTextureUsage(u32 usage, GpuFormat format, i32 sampleCount) {
+/// Includes `RENDER_ATTACHMENT` on filterable mipmapped 2D/2DArray/Cube color textures so `generateMipmaps` validates cleanly.
+@inline @realtime u32 toWebGpuTextureUsage(u32 usage, GpuFormat format, GpuTextureDimension dimension, i32 sampleCount, i32 mipLevels) {
 	u32 out = WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST | WGPU_TEX_TEXTURE_BINDING;
 	if ((usage & GPU_TEXTURE_USAGE_STORAGE) != 0 && !isDepth(format) && !isSrgbFormat(format) && sampleCount == 1) {
 		out |= WGPU_TEX_STORAGE_BINDING;
 	}
-	if ((usage & GPU_TEXTURE_USAGE_RENDER_TARGET) != 0 || isDepth(format) || sampleCount > 1) {
+	bool is2dFamily = dimension == GpuTextureDimension.D2 || dimension == GpuTextureDimension.D2Array || dimension == GpuTextureDimension.Cube;
+	bool autoMipBlit = mipLevels > 1 && is2dFamily && !isDepth(format) && !isInteger(format) && sampleCount == 1;
+	if (dimension != GpuTextureDimension.D1 && ((usage & GPU_TEXTURE_USAGE_RENDER_TARGET) != 0 || isDepth(format) || sampleCount > 1 || autoMipBlit)) {
 		out |= WGPU_TEX_RENDER_ATTACHMENT;
 	}
 	return out;

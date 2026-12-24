@@ -13,10 +13,10 @@ public enum ShaderBindingKind : u8 { UniformBuffer = 0, StorageBuffer = 1, Sampl
 public enum ShaderSpecKind : u8 { Bool = 0, Int32 = 1, Uint32 = 2, Float32 = 3 }
 
 /// Reflected shader resource binding slot and kind.
-public class ShaderBindingInfo {
+public struct ShaderBindingInfo {
+	string bindName;
 	i32 bindSlot;
 	ShaderBindingKind bindKind;
-	string bindName;
 
 	public ShaderBindingInfo(i32 slot, ShaderBindingKind kind, string name = "") {
 		if (slot < 0) {
@@ -36,11 +36,11 @@ public class ShaderBindingInfo {
 }
 
 /// Reflected specialization constant declaration or pipeline-creation override value.
-public class ShaderSpecConstant {
-	u32 constId;
-	ShaderSpecKind valKind;
+public struct ShaderSpecConstant {
 	string constName;
+	u32 constId;
 	u32 rawBits;
+	ShaderSpecKind valKind;
 
 	private ShaderSpecConstant(u32 id, ShaderSpecKind kind, string name, u32 rawBits) {
 		self.constId = id;
@@ -79,17 +79,17 @@ public class ShaderSpecConstant {
 }
 
 /// Immutable reflection metadata describing a shader entry point, workgroup size, bindings, and varyings.
-public class ShaderReflection {
+public struct ShaderReflection {
 	string entry;
-	GpuShaderStage shaderStage;
+	Vector<ShaderBindingInfo> bindingList;
+	Vector<ShaderSpecConstant> specList;
 	i32 wgX;
 	i32 wgY;
 	i32 wgZ;
-	Vector<ShaderBindingInfo> bindingList;
-	Vector<ShaderSpecConstant> specList;
 	i32 attrCount;
 	i32 varyCount;
 	u32 flatMask;
+	GpuShaderStage shaderStage;
 
 	public ShaderReflection(string entryPoint, GpuShaderStage stage, i32 workgroupX = 1, i32 workgroupY = 1, i32 workgroupZ = 1, Vector<ShaderBindingInfo>? bindings = null, Vector<ShaderSpecConstant>? specConstants = null, i32 vertexAttributeCount = 0, i32 varyingCount = 0, u32 flatVaryingMask = 0) {
 		if (entryPoint.isEmpty) {
@@ -142,12 +142,12 @@ public class ShaderReflection {
 
 /// Immutable GPU shader module wrapping target-specific source text, compiler-embedded binary bytes,
 /// or a software-oracle shader reference along with reflection metadata.
-public class ShaderModule {
-	ShaderFormat fmt;
+public struct ShaderModule {
 	ShaderReflection refl;
 	string? srcText;
 	MemoryRange<u8>? binBytes;
 	string nameLabel;
+	ShaderFormat fmt;
 
 	public ShaderModule(ShaderFormat format, ShaderReflection reflection, string? sourceText = null, MemoryRange<u8>? binaryBytes = null, string label = "") {
 		self.fmt = format;

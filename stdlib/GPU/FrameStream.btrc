@@ -6,8 +6,8 @@ import Library.System.Clock;
 /// Lifecycle state of one swapchain ring slot.
 public enum FrameSlotState : u8 { Available = 0, Recording = 1, Submitted = 2 }
 
-/// Immutable completed frame timing telemetry record materialized on demand from `FrameStream`'s SoA history ring.
-public class FrameTiming {
+/// Immutable completed frame timing telemetry value struct materialized on demand from `FrameStream`'s SoA history ring with zero heap allocation.
+public struct FrameTiming {
 	i64 frameIdx;
 	i64 acqNs;
 	i64 presNs;
@@ -15,7 +15,7 @@ public class FrameTiming {
 	i64 budgNs;
 	bool isOver;
 
-	FrameTiming(i64 frameIndex, i64 acquireNs, i64 presentNs, i64 frameDurationNs, i64 budgetNs, bool overBudget) {
+	@inline @noThrow FrameTiming(i64 frameIndex, i64 acquireNs, i64 presentNs, i64 frameDurationNs, i64 budgetNs, bool overBudget) {
 		self.frameIdx = frameIndex;
 		self.acqNs = acquireNs;
 		self.presNs = presentNs;

@@ -56,10 +56,10 @@ const f32 DEFAULT_SAMPLER_LOD_MAX = 32.0;
 }
 
 /// Single vertex shader input attribute binding within a vertex buffer slot (`0..7`).
-public class VertexAttributeDesc {
+public struct VertexAttributeDesc {
+	i64 byteOff;
 	i32 loc;
 	i32 bufSlot;
-	i64 byteOff;
 	VertexFormat attrFmt;
 
 	public VertexAttributeDesc(i32 location, i32 bufferSlot, i64 offset, VertexFormat format) {
@@ -94,11 +94,11 @@ public class VertexAttributeDesc {
 }
 
 /// Stride and step-rate configuration for one vertex buffer binding slot (`0..7`).
-public class VertexBufferLayoutDesc {
-	i32 bufSlot;
+public struct VertexBufferLayoutDesc {
 	i64 byteStride;
-	VertexStepMode mode;
+	i32 bufSlot;
 	i32 rate;
+	VertexStepMode mode;
 
 	public VertexBufferLayoutDesc(i32 bufferSlot, i64 stride, VertexStepMode stepMode = VertexStepMode.PerVertex, i32 stepRate = 1) {
 		if (bufferSlot < 0 || bufferSlot >= MAX_VERTEX_BUFFER_SLOTS) {
@@ -137,21 +137,30 @@ public class VertexBufferLayoutDesc {
 /// Complete cross-backend render pipeline descriptor supporting MRT color targets, depth-only
 /// passes, stencil state, color write masks, depth bias, MSAA sample counts, flat varyings,
 /// and shader specialization constants.
-public class RenderPipelineDesc {
+public struct RenderPipelineDesc {
 	string nameLabel;
-	ShaderModule? vertMod;
-	ShaderModule? pixMod;
 	string vertEntry;
 	string pixEntry;
 	Vector<VertexBufferLayoutDesc> layouts;
 	Vector<VertexAttributeDesc> attribs;
 	Vector<ColorTargetState> targets;
-	GpuFormat colorFmt;
+	Vector<ShaderSpecConstant> specVals;
+	ShaderModule? vertMod;
+	ShaderModule? pixMod;
+	u32 flatMask;
+	i32 samples;
+	u32 sReadMask;
+	u32 sWriteMask;
+	f32 dBias;
+	f32 dBiasSlope;
+	f32 dBiasClamp;
+	StencilFaceState? frontStencil;
+	StencilFaceState? backStencil;
 	GpuFormat? depthFmt;
+	GpuFormat colorFmt;
 	GpuTopology primTopology;
 	GpuCullMode faceCull;
 	FrontFaceWinding winding;
-	bool blendOn;
 	GpuBlendFactor srcColor;
 	GpuBlendFactor dstColor;
 	GpuBlendOp opColor;
@@ -160,17 +169,8 @@ public class RenderPipelineDesc {
 	GpuBlendOp opAlpha;
 	u8 writeMaskVal;
 	GpuCompareOp depthCmp;
+	bool blendOn;
 	bool depthWr;
-	u32 flatMask;
-	Vector<ShaderSpecConstant> specVals;
-	i32 samples;
-	StencilFaceState? frontStencil;
-	StencilFaceState? backStencil;
-	u32 sReadMask;
-	u32 sWriteMask;
-	f32 dBias;
-	f32 dBiasSlope;
-	f32 dBiasClamp;
 
 	public RenderPipelineDesc(string label = "", ShaderModule? vertexShader = null, ShaderModule? pixelShader = null, string vertexEntry = "", string pixelEntry = "", Vector<VertexBufferLayoutDesc>? vertexLayouts = null, Vector<VertexAttributeDesc>? vertexAttributes = null, GpuFormat colorFormat = GpuFormat.RGBA8Unorm, GpuFormat? depthFormat = null, GpuTopology topology = GpuTopology.TriangleList, GpuCullMode cullMode = GpuCullMode.None, FrontFaceWinding frontFace = FrontFaceWinding.CounterClockwise, bool blendEnabled = false, GpuBlendFactor srcColorBlend = GpuBlendFactor.SrcAlpha, GpuBlendFactor dstColorBlend = GpuBlendFactor.OneMinusSrcAlpha, GpuBlendOp colorBlendOp = GpuBlendOp.Add, GpuBlendFactor srcAlphaBlend = GpuBlendFactor.One, GpuBlendFactor dstAlphaBlend = GpuBlendFactor.OneMinusSrcAlpha, GpuBlendOp alphaBlendOp = GpuBlendOp.Add, GpuCompareOp depthCompare = GpuCompareOp.Less, bool depthWrite = false, u32 flatVaryingMask = 0) {
 		if (vertexShader != null && vertexShader.stage != GpuShaderStage.Vertex) {
@@ -312,19 +312,19 @@ public class RenderPipelineDesc {
 }
 
 /// Immutable sampler state configuration passed to `IGpuBackend.createSampler`.
-public class SamplerDesc {
+public struct SamplerDesc {
+	string nameLabel;
+	i32 aniso;
+	f32 lodMin;
+	f32 lodMax;
+	GpuCompareOp? cmpOp;
 	GpuFilterMode minF;
 	GpuFilterMode magF;
 	GpuFilterMode mipF;
 	GpuAddressMode addrU;
 	GpuAddressMode addrV;
 	GpuAddressMode addrW;
-	i32 aniso;
-	GpuCompareOp? cmpOp;
-	f32 lodMin;
-	f32 lodMax;
 	GpuBorderColor border;
-	string nameLabel;
 
 	public SamplerDesc(GpuFilterMode minFilter = GpuFilterMode.Linear, GpuFilterMode magFilter = GpuFilterMode.Linear, GpuFilterMode mipFilter = GpuFilterMode.Linear, GpuAddressMode addressU = GpuAddressMode.ClampToEdge, GpuAddressMode addressV = GpuAddressMode.ClampToEdge, GpuAddressMode addressW = GpuAddressMode.ClampToEdge, i32 maxAnisotropy = 1, GpuCompareOp? compareOp = null, string label = "", f32 lodMinClamp = 0.0, f32 lodMaxClamp = DEFAULT_SAMPLER_LOD_MAX, GpuBorderColor borderColor = GpuBorderColor.TransparentBlack) {
 		if (maxAnisotropy < 1 || maxAnisotropy > MAX_SAMPLER_ANISOTROPY) {
@@ -366,17 +366,17 @@ public class SamplerDesc {
 
 /// Configuration descriptor for creating a display-paced `IGpuSwapchain`.
 /// Callers must pass the live display `refreshRateHz` queried at runtime (no hardcoded 60 Hz default).
-public class SwapchainDesc {
+public struct SwapchainDesc {
+	i64 hz;
+	string nameLabel;
 	i32 w;
 	i32 h;
-	i64 hz;
-	GpuFormat fmt;
 	i32 count;
+	GpuFormat fmt;
 	GpuPresentMode mode;
 	GpuColorSpace space;
 	bool fbOnly;
 	bool opaqueLayer;
-	string nameLabel;
 
 	public SwapchainDesc(i32 width, i32 height, i64 refreshRateHz, GpuFormat format = GpuFormat.BGRA8Unorm, i32 bufferCount = 3, GpuPresentMode presentMode = GpuPresentMode.Fifo, GpuColorSpace colorSpace = GpuColorSpace.Srgb, bool framebufferOnly = false, bool opaque = true, string label = "") {
 		if (width <= 0 || height <= 0) {

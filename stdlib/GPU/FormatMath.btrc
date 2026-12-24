@@ -156,14 +156,14 @@ i64 checkedMulPositive(i64 a, i64 b, string what) {
 }
 
 /// Layout geometry for a single texture mip level shared across software and hardware GPU backends.
-class MipLevelLayout {
+struct MipLevelLayout {
 	i64 byteOffset;
 	i64 rowPitch;
 	i64 byteSize;
 	i64 sliceStride;
 	i32 depthSlices;
 
-	MipLevelLayout(i64 byteOffset, i64 rowPitch, i64 byteSize, i64 sliceStride = 0, i32 depthSlices = 1) {
+	@inline @noThrow MipLevelLayout(i64 byteOffset, i64 rowPitch, i64 byteSize, i64 sliceStride = 0, i32 depthSlices = 1) {
 		self.byteOffset = byteOffset;
 		self.rowPitch = rowPitch;
 		self.byteSize = byteSize;

@@ -32,7 +32,7 @@ public enum TileLodState : u8 { Empty = 0, LowRes = 1, MidRes = 2, FullRes = 3 }
 }
 
 /// Immutable, hashable, equatable 4D tile coordinate `(level, x, y, layer)` with collision-free packed key bounds.
-public class TileKey implements IHashable {
+public struct TileKey implements IHashable {
 	i32 levelVal;
 	i32 xVal;
 	i32 yVal;
@@ -56,12 +56,7 @@ public class TileKey implements IHashable {
 	/// Strictly injective 45-bit packed integer key for `SlotPool` residency indexing.
 	@inline @realtime public i64 packedKey { get => (i64(self.layerVal) << 37) | (i64(self.levelVal) << 32) | (i64(self.yVal) << 16) | i64(self.xVal); }
 
-	/// Structural coordinate equality (`IEquatable`).
-	@inline @realtime public bool operator ==(TileKey other) {
-		return self.levelVal == other.levelVal && self.xVal == other.xVal && self.yVal == other.yVal && self.layerVal == other.layerVal;
-	}
-
-	/// 64-bit SplitMix-avalanched hash consistent with `operator ==`.
+	/// 64-bit SplitMix-avalanched hash consistent with structural equality.
 	@inline @realtime public u64 hashCode() {
 		u64 h = (u64(self.layerVal) << 48) ^ (u64(self.levelVal) << 40) ^ (u64(self.yVal) << 20) ^ u64(self.xVal);
 		h = (h ^ (h >> 30)) * TILE_HASH_MIX_A;
@@ -71,16 +66,16 @@ public class TileKey implements IHashable {
 }
 
 /// Immutable resident tile slot payload refined in place from `LowRes` -> `MidRes` -> `FullRes`.
-public class TileEntry {
-	TileKey tileKey;
-	TileLodState tileLod;
+public struct TileEntry {
+	MemoryRange<u8> pixelBuf;
 	i64 slotIdx;
-	u32 slotGen;
 	i64 vpGen;
 	i64 bytesLen;
-	MemoryRange<u8> pixelBuf;
+	TileKey tileKey;
+	u32 slotGen;
+	TileLodState tileLod;
 
-	TileEntry(TileKey key, TileLodState lod, i64 slotIndex, u32 slotGeneration, i64 viewportGeneration, MemoryRange<u8> pixels) {
+	@inline @noThrow TileEntry(TileKey key, TileLodState lod, i64 slotIndex, u32 slotGeneration, i64 viewportGeneration, MemoryRange<u8> pixels) {
 		self.tileKey = key;
 		self.tileLod = lod;
 		self.slotIdx = slotIndex;
@@ -106,13 +101,13 @@ public class TileEntry {
 }
 
 /// Background-decoded tile refinement waiting for frame-budgeted upload commit.
-class PendingTileUpload {
+struct PendingTileUpload {
+	public MemoryRange<u8> pixels;
+	public i64 viewportGeneration;
 	public TileKey key;
 	public TileLodState lod;
-	public i64 viewportGeneration;
-	public MemoryRange<u8> pixels;
 
-	public PendingTileUpload(TileKey key, TileLodState lod, i64 viewportGeneration, MemoryRange<u8> pixels) {
+	@inline @noThrow public PendingTileUpload(TileKey key, TileLodState lod, i64 viewportGeneration, MemoryRange<u8> pixels) {
 		self.key = key;
 		self.lod = lod;
 		self.viewportGeneration = viewportGeneration;

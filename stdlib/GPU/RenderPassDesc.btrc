@@ -57,19 +57,19 @@ public const i64 MAX_PUSH_CONSTANT_BYTES = 4096;
 }
 
 /// Single color attachment target in a `RenderPassDesc` (supports mip/layer selection and MSAA resolve).
-public class ColorAttachmentDesc {
+public struct ColorAttachmentDesc {
 	i64 texId;
-	GpuLoadOp load;
-	GpuStoreOp store;
+	i64 resolveId;
 	f32 cR;
 	f32 cG;
 	f32 cB;
 	f32 cA;
 	i32 mip;
 	i32 layer;
-	i64 resolveId;
 	i32 resMip;
 	i32 resLayer;
+	GpuLoadOp load;
+	GpuStoreOp store;
 
 	public ColorAttachmentDesc(i64 textureId, GpuLoadOp loadOp = GpuLoadOp.Clear, GpuStoreOp storeOp = GpuStoreOp.Store, f32 clearR = 0.0, f32 clearG = 0.0, f32 clearB = 0.0, f32 clearA = 1.0, i32 mipLevel = 0, i32 arrayLayer = 0, i64 resolveTargetId = 0, i32 resolveMipLevel = 0, i32 resolveArrayLayer = 0) {
 		if (textureId <= 0) {
@@ -119,16 +119,16 @@ public class ColorAttachmentDesc {
 }
 
 /// Depth and optional stencil attachment target in a `RenderPassDesc`.
-public class DepthStencilAttachmentDesc {
+public struct DepthStencilAttachmentDesc {
 	i64 texId;
-	GpuLoadOp dLoad;
-	GpuStoreOp dStore;
 	f32 cDepth;
-	GpuLoadOp sLoad;
-	GpuStoreOp sStore;
 	u32 cStencil;
 	i32 mip;
 	i32 layer;
+	GpuLoadOp dLoad;
+	GpuStoreOp dStore;
+	GpuLoadOp sLoad;
+	GpuStoreOp sStore;
 
 	public DepthStencilAttachmentDesc(i64 textureId, GpuLoadOp depthLoadOp = GpuLoadOp.Clear, GpuStoreOp depthStoreOp = GpuStoreOp.Store, f32 clearDepth = 1.0, GpuLoadOp stencilLoadOp = GpuLoadOp.DontCare, GpuStoreOp stencilStoreOp = GpuStoreOp.DontCare, u32 clearStencil = 0, i32 mipLevel = 0, i32 arrayLayer = 0) {
 		if (textureId <= 0) {
@@ -169,7 +169,7 @@ public class DepthStencilAttachmentDesc {
 }
 
 /// Complete render-pass descriptor supporting up to 8 MRT color targets and depth-only passes.
-public class RenderPassDesc {
+public struct RenderPassDesc {
 	Vector<ColorAttachmentDesc> colors;
 	DepthStencilAttachmentDesc? depthStencil;
 
@@ -190,9 +190,8 @@ public class RenderPassDesc {
 }
 
 /// Per-attachment pixel format, blend equation, and RGBA write-mask state for MRT pipelines.
-public class ColorTargetState {
+public struct ColorTargetState {
 	GpuFormat fmt;
-	bool blendOn;
 	GpuBlendFactor srcC;
 	GpuBlendFactor dstC;
 	GpuBlendOp opC;
@@ -200,6 +199,7 @@ public class ColorTargetState {
 	GpuBlendFactor dstA;
 	GpuBlendOp opA;
 	u8 mask;
+	bool blendOn;
 
 	public ColorTargetState(GpuFormat format = GpuFormat.RGBA8Unorm, bool blendEnabled = false, GpuBlendFactor srcColorBlend = GpuBlendFactor.SrcAlpha, GpuBlendFactor dstColorBlend = GpuBlendFactor.OneMinusSrcAlpha, GpuBlendOp colorBlendOp = GpuBlendOp.Add, GpuBlendFactor srcAlphaBlend = GpuBlendFactor.One, GpuBlendFactor dstAlphaBlend = GpuBlendFactor.OneMinusSrcAlpha, GpuBlendOp alphaBlendOp = GpuBlendOp.Add, u8 writeMask = COLOR_WRITE_ALL) {
 		if (isDepth(format)) {
@@ -228,13 +228,13 @@ public class ColorTargetState {
 }
 
 /// Front or back face stencil comparison and update operations.
-public class StencilFaceState {
+public struct StencilFaceState {
 	GpuCompareOp cmp;
 	GpuStencilOp sFail;
 	GpuStencilOp dFail;
 	GpuStencilOp pass;
 
-	public StencilFaceState(GpuCompareOp compareOp = GpuCompareOp.Always, GpuStencilOp failOp = GpuStencilOp.Keep, GpuStencilOp depthFailOp = GpuStencilOp.Keep, GpuStencilOp passOp = GpuStencilOp.Keep) {
+	@inline @noThrow public StencilFaceState(GpuCompareOp compareOp = GpuCompareOp.Always, GpuStencilOp failOp = GpuStencilOp.Keep, GpuStencilOp depthFailOp = GpuStencilOp.Keep, GpuStencilOp passOp = GpuStencilOp.Keep) {
 		self.cmp = compareOp;
 		self.sFail = failOp;
 		self.dFail = depthFailOp;
@@ -248,17 +248,17 @@ public class StencilFaceState {
 }
 
 /// Combined depth-stencil test, write, stencil face, and polygon depth-bias pipeline state.
-public class DepthStencilState {
-	GpuFormat fmt;
-	GpuCompareOp depthCmp;
-	bool depthWr;
-	StencilFaceState? frontFace;
-	StencilFaceState? backFace;
+public struct DepthStencilState {
 	u32 readMaskVal;
 	u32 writeMaskVal;
 	f32 bias;
 	f32 biasSlope;
 	f32 biasClamp;
+	StencilFaceState? frontFace;
+	StencilFaceState? backFace;
+	GpuFormat fmt;
+	GpuCompareOp depthCmp;
+	bool depthWr;
 
 	public DepthStencilState(GpuFormat format, GpuCompareOp depthCompare = GpuCompareOp.Less, bool depthWrite = false, StencilFaceState? stencilFront = null, StencilFaceState? stencilBack = null, u32 stencilReadMask = STENCIL_MASK_ALL, u32 stencilWriteMask = STENCIL_MASK_ALL, f32 depthBias = 0.0, f32 depthBiasSlopeScale = 0.0, f32 depthBiasClamp = 0.0) {
 		if (!isDepth(format)) {
@@ -292,16 +292,16 @@ public class DepthStencilState {
 }
 
 /// Full texture creation descriptor supporting 1D/2D/2DArray/3D/Cube dimensions and MSAA sample counts.
-public class GpuTextureDesc {
+public struct GpuTextureDesc {
+	string nameLabel;
 	i32 w;
 	i32 h;
-	GpuFormat fmt;
 	u32 usageFlags;
-	GpuTextureDimension dim;
 	i32 layersOrDepth;
 	i32 mips;
 	i32 samples;
-	string nameLabel;
+	GpuFormat fmt;
+	GpuTextureDimension dim;
 
 	public GpuTextureDesc(i32 width, i32 height, GpuFormat format, u32 usage, GpuTextureDimension dimension = GpuTextureDimension.D2, i32 depthOrArrayLayers = 1, i32 mipLevels = 1, i32 sampleCount = 1, string label = "") {
 		if (width <= 0 || height <= 0 || depthOrArrayLayers <= 0 || mipLevels <= 0) {
