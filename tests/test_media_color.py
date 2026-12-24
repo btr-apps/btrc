@@ -582,7 +582,7 @@ class PngKinds(_MediaTestCase):
         for color_type, depth in kinds:
             for keyed in (False, True) if color_type in (0, 2, 3) else (False,):
                 for interlaced in (0, 1):
-                    for width, height in ((11, 9), (1, 1), (3, 2)):
+                    for width, height in ((11, 9), (1, 1), (3, 2), (5, 11)):
                         channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color_type]
                         top = (1 << depth) - 1
                         samples = [[random.randint(0, top) for _ in range(width * channels)] for _ in range(height)]
@@ -623,7 +623,7 @@ void main() {
 	}
 }
 """.replace("DIR", self._tmp.name).replace("NAMES", " ".join(names)))
-        self.assertEqual(len(names), 156)
+        self.assertEqual(len(names), 208)
         for name, line in zip(names, lines, strict=True):
             self.assertEqual((name, line, Path(self.path(f"{name}.raw")).read_bytes()), (name, *wanted[name]))
 

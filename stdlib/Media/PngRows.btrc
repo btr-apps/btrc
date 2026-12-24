@@ -1,7 +1,24 @@
 //! PngRows: the rows of a PNG's image data, decompressed one at a time and without their filters.
 
+import Library.Core.Bytes.CodecOps;
 import Library.Core.Compression.{CompressionError, Inflater};
 import Library.Media.{ColorTables, PixelTables, PngChunks};
+
+/// Pixels of 3 to 8 bytes get their filters undone one at a time, in words of 8 bytes that have the pixel in the lowest ones.
+const i64 PNG_WORD_BYTES = 8;
+const i64 PNG_LEAST_WORD_STEP = 3;
+const u64 PNG_HIGH_BITS = 0x8080808080808080;
+const u64 PNG_LOW_BITS = 0x7F7F7F7F7F7F7F7F;
+
+/// Adds each byte of `b` to that of `a`, with no carry into the next one.
+@inline @noThrow u64 pngAddBytes(u64 a, u64 b) {
+	return ((a & PNG_LOW_BITS) + (b & PNG_LOW_BITS)) ^ ((a ^ b) & PNG_HIGH_BITS);
+}
+
+/// The average of each byte of `a` and that of `b`, rounded down.
+@inline @noThrow u64 pngAverageBytes(u64 a, u64 b) {
+	return (a & b) + (((a ^ b) >> 1) & PNG_LOW_BITS);
+}
 
 /// Reads the rows of one PNG, from the first to the last.
 class PngRows {
@@ -92,6 +109,26 @@ class PngRows {
 		}
 	}
 
+	/// Undoes the filter of the current row from its second pixel on, as far as words reach, and returns where the rest begins. The
+	/// filter is the one that takes the pixel to the left, or if it `isAverage`, the average of that and the one above.
+	private i64 undoWords(MemoryRange<u8> out, i64 to, i64 count, MemoryRange<u8> above, i64 up, bool isAverage) {
+		MemoryRange<u8> stored = self.stored;
+		i64 step = self.step;
+		i64 at = step;
+		if (step < PNG_LEAST_WORD_STEP || count < PNG_WORD_BYTES) {
+			return at;
+		}
+		u64 left = CodecOps.readU64LE(out, to);
+		while (at <= count - PNG_WORD_BYTES) {
+			u64 guess = isAverage ? pngAverageBytes(left, CodecOps.readU64LE(above, up + at)) : left;
+			left = pngAddBytes(CodecOps.readU64LE(stored, 1 + at), guess);
+			// What this writes after the pixel is written again with the next one.
+			CodecOps.writeU64LE(out, to + at, left);
+			at += step;
+		}
+		return at;
+	}
+
 	/// Undoes the filter of the current row. `above` has the row above from `up` on.
 	private void undo(MemoryRange<u8> out, i64 to, i64 count, MemoryRange<u8> above, i64 up) {
 		MemoryRange<u8> stored = self.stored;
@@ -106,7 +143,7 @@ class PngRows {
 				for (i64 i = 0; i < step; i += 1) {
 					out[to + i] = stored[1 + i];
 				}
-				for (i64 i = step; i < count; i += 1) {
+				for (i64 i = self.undoWords(out, to, count, above, up, false); i < count; i += 1) {
 					out[to + i] = u8((i32(stored[1 + i]) + i32(out[to + i - step])) & 0xFF);
 				}
 			case PngWireFilter.Up:
@@ -117,7 +154,7 @@ class PngRows {
 				for (i64 i = 0; i < step; i += 1) {
 					out[to + i] = u8((i32(stored[1 + i]) + (i32(above[up + i]) >> 1)) & 0xFF);
 				}
-				for (i64 i = step; i < count; i += 1) {
+				for (i64 i = self.undoWords(out, to, count, above, up, true); i < count; i += 1) {
 					out[to + i] = u8((i32(stored[1 + i]) + ((i32(out[to + i - step]) + i32(above[up + i])) >> 1)) & 0xFF);
 				}
 			case PngWireFilter.Paeth:
