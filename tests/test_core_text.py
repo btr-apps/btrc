@@ -616,8 +616,6 @@ i32 main(Vector<string> args) {
 
 
 class Searches(Text):
-    # Today: each place compares the needle from its start again, so these take hours.
-    @unittest.expectedFailure
     def test_a_search_takes_as_long_as_the_texts(self):
         # Every place in the text has the start of the needle, and only its other end differs.
         self.run_program("LongSearch", """

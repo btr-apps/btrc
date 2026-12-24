@@ -11,6 +11,7 @@ import Library.Core.Storage;
 import Library.Core.StringBuilder;
 import Library.Core.Text.FloatFormat;
 import Library.Core.Text.NumberReader;
+import Library.Core.Text.TextSearch;
 import Library.Core.Text.UTF8;
 import Library.Core.Vector;
 
@@ -227,23 +228,7 @@ public class string implements IFormattable, IHashable {
 		if (needle.bytes > self.bytes || start > self.bytes - needle.bytes) {
 			return -1;
 		}
-		u8 first = Memory.read(needle.start, 0);
-		i64 limit = self.bytes - needle.bytes;
-		for (i64 i = start; i <= limit; i += 1) {
-			if (Memory.read(self.start, i) == first) {
-				bool ok = true;
-				for (i64 j = 1; j < needle.bytes; j += 1) {
-					if (Memory.read(self.start, i + j) != Memory.read(needle.start, j)) {
-						ok = false;
-						break;
-					}
-				}
-				if (ok) {
-					return i;
-				}
-			}
-		}
-		return -1;
+		return TextSearch.first(self.start, self.bytes, needle.start, needle.bytes, start);
 	}
 
 	/// Last byte offset of `needle`, or `-1` if absent.
@@ -254,22 +239,7 @@ public class string implements IFormattable, IHashable {
 		if (needle.bytes > self.bytes) {
 			return -1;
 		}
-		u8 first = Memory.read(needle.start, 0);
-		for (i64 i = self.bytes - needle.bytes; i >= 0; i -= 1) {
-			if (Memory.read(self.start, i) == first) {
-				bool ok = true;
-				for (i64 j = 1; j < needle.bytes; j += 1) {
-					if (Memory.read(self.start, i + j) != Memory.read(needle.start, j)) {
-						ok = false;
-						break;
-					}
-				}
-				if (ok) {
-					return i;
-				}
-			}
-		}
-		return -1;
+		return TextSearch.last(self.start, self.bytes, needle.start, needle.bytes);
 	}
 
 	/// Whether `needle` occurs anywhere in this string.

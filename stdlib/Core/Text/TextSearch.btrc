@@ -1,0 +1,165 @@
+//! TextSearch: finds text in text. The time grows with the lengths of the two, whatever is in them.
+
+import Library.Core.Bytes.{Bits, CodecOps};
+import Library.Core.Math;
+import Library.Core.Memory;
+
+/// How many bytes a search may compare at places where the needle turns out not to be, before the text searched so far
+/// gives it more: four for each byte.
+const i64 COMPARED_FREELY = 256;
+
+/// The search behind `string.indexOf` and `string.lastIndexOf`. It compares the needle at each place that has its first
+/// byte. In nearly all texts that ends after a byte or two, but where the needle's start is everywhere, it could compare
+/// the whole needle at every place. When it has compared too much, `firstByPeriod` goes on, which never does.
+class TextSearch {
+	/// The index of the first `needle` in `text` at or after `from`, or -1. The needle has at least one byte.
+	@noThrow static i64 first(Address<u8> text, i64 length, Address<u8> needle, i64 size, i64 from) {
+		i64 limit = length - size;
+		u64 starts = u64(Memory.read(needle, 0)) * EACH_BYTE_LOW;
+		u64 ends = u64(Memory.read(needle, size - 1)) * EACH_BYTE_LOW;
+		i64 compared = 0;
+		i64 at = from;
+		// Eight places at a time: a byte of `differ` is zero where the text has both the first and the last byte.
+		while (limit - at >= 7) {
+			u64 differ = (CodecOps.load<u64>(text, at) ^ starts) | (CodecOps.load<u64>(text, at + size - 1) ^ ends);
+			u64 places = (differ - EACH_BYTE_LOW) & ~differ & EACH_BYTE_HIGH;
+			while (places != 0) {
+				i64 place = at + Bits.ctz64(places) / 8;
+				i64 same = TextSearch.sameBytes(Memory.offset(text, place), needle, size);
+				if (same == size) {
+					return place;
+				}
+				compared += same;
+				places &= places - 1;
+			}
+			at += 8;
+			if (compared > COMPARED_FREELY + (at - from) * 4) {
+				i64 found = TextSearch.firstByPeriod(Memory.offset(text, at), length - at, needle, size, false);
+				return found < 0 ? -1 : at + found;
+			}
+		}
+		while (at <= limit) {
+			if (TextSearch.sameBytes(Memory.offset(text, at), needle, size) == size) {
+				return at;
+			}
+			at += 1;
+		}
+		return -1;
+	}
+
+	/// The index of the last `needle` in `text`, or -1. The needle has at least one byte.
+	@noThrow static i64 last(Address<u8> text, i64 length, Address<u8> needle, i64 size) {
+		i64 limit = length - size;
+		i64 compared = 0;
+		for (i64 at = limit; at >= 0; at -= 1) {
+			i64 same = TextSearch.sameBytes(Memory.offset(text, at), needle, size);
+			if (same == size) {
+				return at;
+			}
+			compared += same;
+			if (compared > COMPARED_FREELY + (limit - at) * 4) {
+				i64 found = TextSearch.firstByPeriod(text, at + size - 1, needle, size, true);
+				return found < 0 ? -1 : at - 1 - found;
+			}
+		}
+		return -1;
+	}
+
+	/// How many bytes are the same at the start of both.
+	@noThrow private static i64 sameBytes(Address<u8> left, Address<u8> right, i64 size) {
+		i64 at = 0;
+		while (size - at >= 8) {
+			u64 differ = CodecOps.load<u64>(left, at) ^ CodecOps.load<u64>(right, at);
+			if (differ != 0) {
+				return at + Bits.ctz64(differ) / 8;
+			}
+			at += 8;
+		}
+		while (at < size && Memory.read(left, at) == Memory.read(right, at)) {
+			at += 1;
+		}
+		return at;
+	}
+
+	/// Byte `index` of a text, counted from its end when it is read backwards.
+	@noThrow @inline private static u8 byteOf(Address<u8> text, i64 length, i64 index, bool backwards) {
+		return Memory.read(text, backwards ? length - 1 - index : index);
+	}
+
+	/// Where the largest end of the needle starts, minus 1, and that end's period. `reversed` turns the order of the bytes
+	/// around, which makes another end the largest.
+	@noThrow private static (i64, i64) largestEnd(Address<u8> needle, i64 size, bool backwards, bool reversed) {
+		i64 before = -1;
+		i64 other = 0;
+		i64 step = 1;
+		i64 period = 1;
+		while (other + step < size) {
+			u8 mine = TextSearch.byteOf(needle, size, before + step, backwards);
+			u8 its = TextSearch.byteOf(needle, size, other + step, backwards);
+			if (mine == its) {
+				if (step == period) {
+					other += period;
+					step = 1;
+				} else {
+					step += 1;
+				}
+			} else if ((its < mine) != reversed) {
+				other += step;
+				step = 1;
+				period = other - before;
+			} else {
+				before = other;
+				other = before + 1;
+				step = 1;
+				period = 1;
+			}
+		}
+		return (before, period);
+	}
+
+	/// The first `needle` in `text`, or -1, with both read backwards if `backwards` is true. This is the two-way search of
+	/// Crochemore and Perrin: it splits the needle where the larger of its two largest ends starts, compares the second
+	/// part from left to right and then the first from right to left. Where the second part differs, the needle can move
+	/// past that byte. Where only the first part does, it can move by its period. So it compares each byte of the text at
+	/// most twice, and it needs no memory.
+	@noThrow private static i64 firstByPeriod(Address<u8> text, i64 length, Address<u8> needle, i64 size, bool backwards) {
+		var (split, period) = TextSearch.largestEnd(needle, size, backwards, false);
+		var (otherSplit, otherPeriod) = TextSearch.largestEnd(needle, size, backwards, true);
+		if (otherSplit > split) {
+			split = otherSplit;
+			period = otherPeriod;
+		}
+		// The end's period is the needle's too if the first part repeats it.
+		bool repeats = split + 1 + period <= size;
+		for (i64 index = 0; repeats && index <= split; index += 1) {
+			repeats = TextSearch.byteOf(needle, size, index, backwards) == TextSearch.byteOf(needle, size, index + period, backwards);
+		}
+		if (!repeats) {
+			period = Math.max(split + 1, size - split - 1) + 1;
+		}
+		// How many bytes at the needle's start are known to be the same, since it moved by its period.
+		i64 known = 0;
+		i64 at = 0;
+		while (at <= length - size) {
+			i64 index = Math.max(split + 1, known);
+			while (index < size && TextSearch.byteOf(needle, size, index, backwards) == TextSearch.byteOf(text, length, at + index, backwards)) {
+				index += 1;
+			}
+			if (index < size) {
+				at += index - split;
+				known = 0;
+				continue;
+			}
+			index = split;
+			while (index >= known && TextSearch.byteOf(needle, size, index, backwards) == TextSearch.byteOf(text, length, at + index, backwards)) {
+				index -= 1;
+			}
+			if (index < known) {
+				return at;
+			}
+			at += period;
+			known = repeats ? size - period : 0;
+		}
+		return -1;
+	}
+}
