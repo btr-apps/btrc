@@ -841,6 +841,17 @@ irreducible arrayElement;
 irreducible arrayElementI;
 @emit("({array}).items")
 irreducible arrayStart;
+
+// A C compiler can leave out a memset if nothing reads the memory afterwards. Here it can't know what it calls, since it
+// has to read a volatile variable each time.
+@emit("btrc__wipe__",
+	helpers = "static void *(*const volatile btrc__set_bytes__)(void *, int, size_t) = memset;\n\nstatic inline void btrc__wipe__(void *place__, size_t bytes__) {{\n\tif (bytes__ > 0U) {{\n\t\t(void)btrc__set_bytes__(place__, 0, bytes__);\n\t}}\n}}")
+@include("stddef.h", "string.h")
+helper wipe;
+@emit("{helper.wipe}(&({place}), sizeof({place}))")
+irreducible wipe;
+@emit("{helper.wipe}({start}, (size_t)({length}))")
+irreducible wipeBytes;
 @emit("{FixedArray<T,N>.eq}({a}, {b})")
 irreducible arrayEqual;
 @emit("({helper.raise}({value}, btrc__report__{fn}__), ({T}){{ 0 }})",

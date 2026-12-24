@@ -10,7 +10,7 @@ import Library.Testing.FrameBudget;
 import Library.Testing.Measure;
 
 /// How many frames `UiTelemetry` remembers. The next one takes the place of the oldest.
-public const i64 TELEMETRY_RING_CAPACITY = 2048;
+const i64 TELEMETRY_RING_CAPACITY = 2048;
 
 /// The times of one frame, in nanoseconds, and its heap allocations.
 public struct FrameMetrics {

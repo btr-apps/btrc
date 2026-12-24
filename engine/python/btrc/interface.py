@@ -160,7 +160,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         elif parameter.has("declares") and (parameter.kind in ("Function", "TypeName") or feature.kind == language.top):
             rc = feature.annotation("referenceCounted")
             name = f"@{child[2]}" if parameter.kind == "Annotation" else child[2]  # a function can have its name too
-            found.update(name=name, token=child[1], kind=parameter.kind, access=access, feature=feature.name,
+            found.update(name=name, token=child[1], access=access, feature=feature.name,
+                         kind=parameter.kind if feature.annotation("alias") is None else TYPE,
                          result=types.get(parameter.of, parameter.of),
                          categories=[feature.generics.get(parameter.of), *feature.categories],
                          reference_counted=None if rc is not None and rc.values else (rc is not None),
@@ -169,7 +170,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
                 is_virt = virt and access != "private" and not inlined and not found.get("constraints")
                 found.update({k: v for k, v in (("virtual", is_virt), ("inline", inlined), ("mutating", mut),
                                                 ("accessor", accessor), ("closes", closes),
-                                                ("result_range", rng)) if v})
+                                                ("result_range", accessor != "set" and rng)) if v})
                 closes, rng = False, None
             if parameter.kind == "TypeName":  # each member says its own access, @inline, @accessor, @weak, @closes
                 if align > 0:

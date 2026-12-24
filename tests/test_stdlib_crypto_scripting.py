@@ -229,13 +229,13 @@ void main() {
 	}
 	Console.print(badB64);
 
-	// ConstantTime helpers & wipe
+	// ConstantTime helpers, and a range that is wiped
 	Console.print(ConstantTime.selectU8(true, 0xaa, 0x55) == 0xaa);
 	Console.print(ConstantTime.selectU64(false, 11, 22) == 22);
 	var (sa, sb) = ConstantTime.cswapU64(1, 100, 200);
 	Console.print(sa == 200 && sb == 100);
 	MemoryRange<u8> secret = Hex.decode("deadbeefcafebabe");
-	ConstantTime.wipe(secret);
+	secret.wipe();
 	MemoryRange<u8> z8 = MemoryRange.allocate<u8>(8);
 	Console.print(ConstantTime.equals(secret, z8));
 }

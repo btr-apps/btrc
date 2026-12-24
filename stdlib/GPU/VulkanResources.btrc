@@ -2,11 +2,13 @@
 //! chosen and bound, and the queue that destroys them after the last submission that used them.
 
 import Library.Core.Collections.Handle;
+import Library.Core.Memory.WeakRef;
 import Library.GPU.BindingSets;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
+import Library.GPU.OpenRanges;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RawVulkan;
@@ -33,6 +35,8 @@ class VkBufferEntry {
 	// Whether the CPU can read the memory at full speed.
 	bool cached;
 	VkSyncTrack sync;
+	// What the ranges over the memory hold, while there are any.
+	@weak OpenRanges? ranges = null;
 
 	VkBufferEntry(VkBuffer buffer, VkPlace place, ForeignWriteView mapped, i64 byteLength, i64 alignedByteLength) {
 		self.buffer = buffer;
@@ -42,6 +46,13 @@ class VkBufferEntry {
 		self.alignedByteLength = alignedByteLength;
 		self.cached = (place.flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
 		self.sync = VkSyncTrack(1);
+	}
+
+	/// The buffer's memory, for as long as somebody has the range.
+	MemoryRange<u8> bytes() {
+		OpenRanges owner = self.ranges || OpenRanges();
+		self.ranges = owner;
+		return self.mapped.asRange(owner).slice(self.place.offset, self.byteLength);
 	}
 
 	/// Copies `count` bytes of `src`, from `srcOffset` on, to `offset`.
@@ -460,9 +471,10 @@ class VkObjects {
 	}
 }
 
-/// Handles of one closed resource, destroyed once submission `serial` has finished.
+/// Handles of one closed resource, destroyed once submission `serial` has finished and no range over it is open.
 struct VkRetired {
 	i64 serial;
+	WeakRef<OpenRanges>? ranges = null;
 	VkBuffer? buffer = null;
 	VkImage? image = null;
 	VkPlace? place = null;
@@ -473,6 +485,12 @@ struct VkRetired {
 
 	VkRetired(i64 serial) {
 		self.serial = serial;
+	}
+
+	/// Whether the CPU may still write its memory. Nobody can make a new range over a closed buffer.
+	bool isMapped() {
+		WeakRef<OpenRanges>? open = self.ranges;
+		return open != null && open.isAlive;
 	}
 
 	void destroy(VkMemory memory) {
@@ -507,7 +525,15 @@ struct VkRetired {
 		}
 		// The place comes last: the next resource can get it at once.
 		VkPlace? at = self.place;
-		if (at != null) {
+		if (at == null) {
+			return;
+		}
+		WeakRef<OpenRanges>? ranges = self.ranges;
+		OpenRanges? open = ranges == null ? null : ranges.value;
+		if (open != null) {
+			// Only a backend that closes comes here with an open range.
+			memory.leaveTo(open, at);
+		} else {
 			memory.free(at);
 		}
 	}
@@ -516,6 +542,10 @@ struct VkRetired {
 		VkRetired r = VkRetired(serial);
 		r.buffer = entry.buffer;
 		r.place = entry.place;
+		OpenRanges? open = entry.ranges;
+		if (open != null) {
+			r.ranges = WeakRef<OpenRanges>(open);
+		}
 		return r;
 	}
 
@@ -541,31 +571,46 @@ struct VkRetired {
 	}
 }
 
-/// Closed resources that submissions may still use, oldest first.
+/// Closed resources that submissions or open ranges may still use, oldest first.
 class VkRetireQueue {
 	Vector<VkRetired> waiting;
+	// Whether the GPU is done with one of them, but a range over it was open.
+	bool waitsForRange = false;
 
 	VkRetireQueue() {
 		self.waiting = Vector<VkRetired>();
 	}
 
-	/// Destroys `item` now if its last submission has finished, and otherwise after it has.
+	/// Destroys `item` now if its last submission has finished and no range over it is open, and otherwise later.
 	void retire(VkMemory memory, VkRetired item, i64 finishedSerial) {
-		if (item.serial <= finishedSerial) {
+		bool isMapped = item.isMapped();
+		if (item.serial <= finishedSerial && !isMapped) {
 			item.destroy(memory);
 			return;
 		}
+		self.waitsForRange = self.waitsForRange || isMapped;
 		self.waiting.push(item);
 	}
 
-	/// Destroys everything whose last submission is `finishedSerial` or earlier.
+	/// Destroys everything, because the backend closes. The device must be idle.
+	void destroyAll(VkMemory memory) {
+		for item in self.waiting {
+			item.destroy(memory);
+		}
+		self.waiting.clear();
+	}
+
+	/// Destroys everything whose last submission is `finishedSerial` or earlier, and over which no range is open.
 	void collect(VkMemory memory, i64 finishedSerial) {
 		i64 kept = 0;
+		self.waitsForRange = false;
 		for (i64 i = 0; i < self.waiting.length; i += 1) {
 			VkRetired item = self.waiting[i];
-			if (item.serial <= finishedSerial) {
+			bool isMapped = item.isMapped();
+			if (item.serial <= finishedSerial && !isMapped) {
 				item.destroy(memory);
 			} else {
+				self.waitsForRange = self.waitsForRange || isMapped;
 				self.waiting[kept] = item;
 				kept += 1;
 			}

@@ -8,7 +8,7 @@ import Library.Core.Memory.Memory;
 import Library.Core.Memory.Storage;
 
 /// The most items that a ring can have room for: `2^20`.
-public const i64 MPSC_MAX_CAPACITY = 1048576;
+const i64 MPSC_MAX_CAPACITY = 1048576;
 
 /// The cells of a ring, each alone in its cache line: how many items were taken out, and how many places were given to items.
 const i64 HEAD = 0;

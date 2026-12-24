@@ -14,7 +14,7 @@ import Library.Testing.Measure;
 import Library.Testing.QaTables;
 
 /// How many stalls a watchdog remembers, a power of two. The next one takes the place of the oldest.
-public const i64 WATCHDOG_EVENT_RING_CAPACITY = 256;
+const i64 WATCHDOG_EVENT_RING_CAPACITY = 256;
 
 /// The longest that the watchdog's thread waits before it looks whether it should end.
 const i64 WATCHDOG_STOP_SLICE_MS = 10;

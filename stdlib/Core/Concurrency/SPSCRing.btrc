@@ -8,7 +8,7 @@ import Library.Core.Memory.Memory;
 import Library.Core.Memory.Storage;
 
 /// The most items that a ring can have room for: `2^30`.
-public const i64 SPSC_MAX_CAPACITY = 1073741824;
+const i64 SPSC_MAX_CAPACITY = 1073741824;
 
 /// The cells of a ring, each alone in its cache line: how many items the reader has taken out and the writer has put in, and
 /// what each of the two last saw of the other's number. A thread reads the other's own cell only when the number that it
