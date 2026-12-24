@@ -316,7 +316,8 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
     else:
         places = [releases.owner(writer.types, core, place, False) for place, _ in feature.assigns]
     kept = next((each for each in places if each and each[1] not in writer.held), None)
-    if kept is not None and (runs(core if itself else core.values[1:]) or every(core).count(kept[1]) > 1):
+    if kept is not None and (runs(core if itself else core.values[1:]) or sum(  # or two calls would each keep it
+            bool(releases.called(node)) and kept[1] in node.values for node in every(core)) > 1):
         return kept
     written = [each for given in in_order(core) for each in (indexes(given[1]) if given[0].has("lvalue") else [given])]
     if not itself:  # the variable whose object or value a method is called on is an operand too
