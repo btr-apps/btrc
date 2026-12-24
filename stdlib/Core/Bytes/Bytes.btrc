@@ -281,7 +281,7 @@ public class ByteBuffer {
 		return MemoryRange<u8>(full, full.start, full.count, 0);
 	}
 
-	/// Copies the accumulated bytes into a UTF-8 `string`.
+	/// Copies the accumulated bytes into a `string`. Throws `EncodingError` if they are no UTF-8.
 	public string toString() {
 		return string.fromBytes(self.toMemoryRange());
 	}
@@ -457,7 +457,7 @@ public class BinaryReader {
 		return view;
 	}
 
-	/// Reads the next `count` bytes as a UTF-8 `string`.
+	/// Reads the next `count` bytes as a `string`. Throws `EncodingError` if they are no UTF-8.
 	public string readString(i64 count) {
 		MemoryRange<u8> slice = self.readBytes(count);
 		return string.fromBytes(slice, count);
@@ -481,7 +481,7 @@ public class Bytes {
 		return text.toBytes();
 	}
 
-	/// Copies `data` into a `string`.
+	/// Copies `data` into a `string`. Throws `EncodingError` if it is no UTF-8.
 	public static string toString(MemoryRange<u8> data) {
 		return string.fromBytes(data);
 	}

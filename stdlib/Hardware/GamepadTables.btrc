@@ -1,0 +1,263 @@
+//! GamepadTables: what each system calls the buttons and axes of a gamepad, and the controllers that btrc knows by name.
+
+/// A button of a gamepad. Its number is its bit in `GamepadState.buttons`.
+public enum GamepadButton : u8 { A = 0, B = 1, X = 2, Y = 3, L1 = 4, R1 = 5, L3 = 6, R3 = 7, Select = 8, Start = 9, Guide = 10, DpadUp = 11, DpadDown = 12, DpadLeft = 13, DpadRight = 14 }
+
+/// A stick's direction or a trigger of a gamepad.
+public enum GamepadAxis : u8 { LeftX = 0, LeftY = 1, RightX = 2, RightY = 3, LeftTrigger = 4, RightTrigger = 5 }
+
+/// What reads the gamepad.
+public enum GamepadBackend : u8 { Evdev = 0, AppleGC = 1, XInput = 2, RawInput = 3, Android = 4, WebGamepad = 5 }
+
+/// What a backend calls a button or an axis: a number, or a name on Apple's systems.
+public enum GamepadBackendKey { Code(i32 code), Name(string name) }
+
+/// A controller that btrc knows by its vendor and product number.
+public enum KnownControllerKind : u8 { DualSense = 0, DualShock4 = 1, XboxSeries = 2, SwitchPro = 3, GenericXInput = 4 }
+
+/// How many buttons `GamepadButton` has.
+@inline @realtime @range(min = 0) public i64 gamepadButtonCount() {
+	return 15;
+}
+
+/// How many axes `GamepadAxis` has.
+@inline @realtime @range(min = 0) public i64 gamepadAxisCount() {
+	return 6;
+}
+
+/// How many backends `GamepadBackend` has.
+@inline @realtime @range(min = 0) public i64 gamepadBackendCount() {
+	return 6;
+}
+
+/// The bit of `button` in `GamepadState.buttons`.
+@inline @realtime public u32 gamepadButtonBit(GamepadButton button) {
+	return u32(1) << u32(button);
+}
+
+/// Whether `axis` is a trigger, which goes from 0 to 1. A stick goes from -1 to 1.
+@inline @realtime public bool gamepadAxisIsTrigger(GamepadAxis axis) {
+	return axis == GamepadAxis.LeftTrigger || axis == GamepadAxis.RightTrigger;
+}
+
+/// What each backend calls one button or axis.
+struct GamepadCodes {
+	/// The property of `GCExtendedGamepad`.
+	string apple;
+	/// `BTN_*` or `ABS_*` in Linux's `input-event-codes.h`, by the letters of an Xbox pad.
+	i32 evdev;
+	/// The `XINPUT_GAMEPAD_*` bit of a button. XInput has no numbers for axes, so an axis has its number in `GamepadAxis`.
+	i32 xInput;
+	/// The usage on HID's button page or, for an axis, on its generic desktop page.
+	i32 rawInput;
+	/// `AKEYCODE_*` or `AMOTION_EVENT_AXIS_*`.
+	i32 android;
+	/// The index in `Gamepad.buttons` or `Gamepad.axes` of the W3C's standard gamepad. The triggers, which are buttons 6 and 7
+	/// there, have those numbers as axes.
+	i32 web;
+
+	@noThrow GamepadBackendKey on(GamepadBackend backend) {
+		switch (backend) {
+			case GamepadBackend.Evdev:
+				return GamepadBackendKey.Code(self.evdev);
+			case GamepadBackend.AppleGC:
+				return GamepadBackendKey.Name(self.apple);
+			case GamepadBackend.XInput:
+				return GamepadBackendKey.Code(self.xInput);
+			case GamepadBackend.RawInput:
+				return GamepadBackendKey.Code(self.rawInput);
+			case GamepadBackend.Android:
+				return GamepadBackendKey.Code(self.android);
+			case GamepadBackend.WebGamepad:
+				return GamepadBackendKey.Code(self.web);
+		}
+	}
+
+	@noThrow bool matches(GamepadBackend backend, GamepadBackendKey key) {
+		switch (key) {
+			case GamepadBackendKey.Code(code):
+				switch (self.on(backend)) {
+					case GamepadBackendKey.Code(own):
+						return own == code;
+					default:
+						return false;
+				}
+			case GamepadBackendKey.Name(name):
+				return backend == GamepadBackend.AppleGC && name == self.apple;
+		}
+	}
+}
+
+@noThrow GamepadCodes gamepadButtonCodes(GamepadButton button) {
+	switch (button) {
+		case GamepadButton.A:
+			return GamepadCodes("buttonA", evdev = 0x130, xInput = 0x1000, rawInput = 1, android = 96, web = 0);
+		case GamepadButton.B:
+			return GamepadCodes("buttonB", evdev = 0x131, xInput = 0x2000, rawInput = 2, android = 97, web = 1);
+		case GamepadButton.X:
+			return GamepadCodes("buttonX", evdev = 0x133, xInput = 0x4000, rawInput = 3, android = 99, web = 2);
+		case GamepadButton.Y:
+			return GamepadCodes("buttonY", evdev = 0x134, xInput = 0x8000, rawInput = 4, android = 100, web = 3);
+		case GamepadButton.L1:
+			return GamepadCodes("leftShoulder", evdev = 0x136, xInput = 0x0100, rawInput = 5, android = 102, web = 4);
+		case GamepadButton.R1:
+			return GamepadCodes("rightShoulder", evdev = 0x137, xInput = 0x0200, rawInput = 6, android = 103, web = 5);
+		case GamepadButton.L3:
+			return GamepadCodes("leftThumbstickButton", evdev = 0x13D, xInput = 0x0040, rawInput = 9, android = 106, web = 10);
+		case GamepadButton.R3:
+			return GamepadCodes("rightThumbstickButton", evdev = 0x13E, xInput = 0x0080, rawInput = 10, android = 107, web = 11);
+		case GamepadButton.Select:
+			return GamepadCodes("buttonOptions", evdev = 0x13A, xInput = 0x0020, rawInput = 7, android = 109, web = 8);
+		case GamepadButton.Start:
+			return GamepadCodes("buttonMenu", evdev = 0x13B, xInput = 0x0010, rawInput = 8, android = 108, web = 9);
+		case GamepadButton.Guide:
+			return GamepadCodes("buttonHome", evdev = 0x13C, xInput = 0x0400, rawInput = 11, android = 110, web = 16);
+		case GamepadButton.DpadUp:
+			return GamepadCodes("dpad.up", evdev = 0x220, xInput = 0x0001, rawInput = 12, android = 19, web = 12);
+		case GamepadButton.DpadDown:
+			return GamepadCodes("dpad.down", evdev = 0x221, xInput = 0x0002, rawInput = 13, android = 20, web = 13);
+		case GamepadButton.DpadLeft:
+			return GamepadCodes("dpad.left", evdev = 0x222, xInput = 0x0004, rawInput = 14, android = 21, web = 14);
+		case GamepadButton.DpadRight:
+			return GamepadCodes("dpad.right", evdev = 0x223, xInput = 0x0008, rawInput = 15, android = 22, web = 15);
+	}
+}
+
+@noThrow GamepadCodes gamepadAxisCodes(GamepadAxis axis) {
+	switch (axis) {
+		case GamepadAxis.LeftX:
+			return GamepadCodes("leftThumbstick.xAxis", evdev = 0x00, xInput = 0, rawInput = 0x30, android = 0, web = 0);
+		case GamepadAxis.LeftY:
+			return GamepadCodes("leftThumbstick.yAxis", evdev = 0x01, xInput = 1, rawInput = 0x31, android = 1, web = 1);
+		case GamepadAxis.RightX:
+			return GamepadCodes("rightThumbstick.xAxis", evdev = 0x03, xInput = 2, rawInput = 0x33, android = 11, web = 2);
+		case GamepadAxis.RightY:
+			return GamepadCodes("rightThumbstick.yAxis", evdev = 0x04, xInput = 3, rawInput = 0x34, android = 14, web = 3);
+		case GamepadAxis.LeftTrigger:
+			return GamepadCodes("leftTrigger", evdev = 0x02, xInput = 4, rawInput = 0x32, android = 17, web = 6);
+		case GamepadAxis.RightTrigger:
+			return GamepadCodes("rightTrigger", evdev = 0x05, xInput = 5, rawInput = 0x35, android = 18, web = 7);
+	}
+}
+
+@noThrow GamepadButton? gamepadButtonAt(i64 index) {
+	switch (index) {
+		case 0:
+			return GamepadButton.A;
+		case 1:
+			return GamepadButton.B;
+		case 2:
+			return GamepadButton.X;
+		case 3:
+			return GamepadButton.Y;
+		case 4:
+			return GamepadButton.L1;
+		case 5:
+			return GamepadButton.R1;
+		case 6:
+			return GamepadButton.L3;
+		case 7:
+			return GamepadButton.R3;
+		case 8:
+			return GamepadButton.Select;
+		case 9:
+			return GamepadButton.Start;
+		case 10:
+			return GamepadButton.Guide;
+		case 11:
+			return GamepadButton.DpadUp;
+		case 12:
+			return GamepadButton.DpadDown;
+		case 13:
+			return GamepadButton.DpadLeft;
+		case 14:
+			return GamepadButton.DpadRight;
+		default:
+			return null;
+	}
+}
+
+@noThrow GamepadAxis? gamepadAxisAt(i64 index) {
+	switch (index) {
+		case 0:
+			return GamepadAxis.LeftX;
+		case 1:
+			return GamepadAxis.LeftY;
+		case 2:
+			return GamepadAxis.RightX;
+		case 3:
+			return GamepadAxis.RightY;
+		case 4:
+			return GamepadAxis.LeftTrigger;
+		case 5:
+			return GamepadAxis.RightTrigger;
+		default:
+			return null;
+	}
+}
+
+/// What `backend` calls `button`.
+@noThrow public GamepadBackendKey gamepadButtonKeyForBackend(GamepadBackend backend, GamepadButton button) {
+	return gamepadButtonCodes(button).on(backend);
+}
+
+/// The button that `backend` calls `key`, or `null`.
+@noThrow public GamepadButton? gamepadButtonFromBackendKey(GamepadBackend backend, GamepadBackendKey key) {
+	for (i64 i = 0; i < gamepadButtonCount(); i += 1) {
+		GamepadButton? button = gamepadButtonAt(i);
+		if (button != null && gamepadButtonCodes(button).matches(backend, key)) {
+			return button;
+		}
+	}
+	return null;
+}
+
+/// What `backend` calls `axis`.
+@noThrow public GamepadBackendKey gamepadAxisKeyForBackend(GamepadBackend backend, GamepadAxis axis) {
+	return gamepadAxisCodes(axis).on(backend);
+}
+
+/// The axis that `backend` calls `key`, or `null`.
+@noThrow public GamepadAxis? gamepadAxisFromBackendKey(GamepadBackend backend, GamepadBackendKey key) {
+	for (i64 i = 0; i < gamepadAxisCount(); i += 1) {
+		GamepadAxis? axis = gamepadAxisAt(i);
+		if (axis != null && gamepadAxisCodes(axis).matches(backend, key)) {
+			return axis;
+		}
+	}
+	return null;
+}
+
+/// The controller with these USB or Bluetooth numbers, or `null` for one that `KnownControllerKind` doesn't have.
+@inline @realtime public KnownControllerKind? identifyController(u16 vendorId, u16 productId) {
+	switch ((u32(vendorId) << 16) | u32(productId)) {
+		case 0x054C0CE6:
+			return KnownControllerKind.DualSense;
+		case 0x054C09CC:
+			return KnownControllerKind.DualShock4;
+		case 0x045E0B12:
+			return KnownControllerKind.XboxSeries;
+		case 0x057E2009:
+			return KnownControllerKind.SwitchPro;
+		case 0x045E028E:
+			return KnownControllerKind.GenericXInput;
+		default:
+			return null;
+	}
+}
+
+/// Whose letters and signs are on the buttons of `kind`: `sony`, `xbox` or `nintendo`.
+@noThrow public string controllerLayoutFamily(KnownControllerKind kind) {
+	switch (kind) {
+		case KnownControllerKind.DualSense:
+			return "sony";
+		case KnownControllerKind.DualShock4:
+			return "sony";
+		case KnownControllerKind.XboxSeries:
+			return "xbox";
+		case KnownControllerKind.SwitchPro:
+			return "nintendo";
+		case KnownControllerKind.GenericXInput:
+			return "xbox";
+	}
+}

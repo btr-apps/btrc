@@ -1,0 +1,76 @@
+//! ProcessorState: what an audio thread runs of an audio processor, and the parameters it shares with the threads that set them.
+//!
+//! A processor makes a new state for each place that plays it. The state belongs to the audio thread of that place from then on,
+//! so setting a parameter, moving the processor or preparing it again never touches something that is playing.
+
+import Library.Core.Atomic;
+
+/// The delay lines, filter memories and envelopes of a processor in one place, and the code that runs them.
+public interface IAudioProcessorState {
+	/// Goes back to silence (`@dsp`).
+	@dsp void reset();
+
+	/// Processes `frames` stereo samples in place, without allocating (`@dsp`).
+	@dsp void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames);
+}
+
+/// The range of one parameter, and the value that stands in for one that isn't a number.
+struct ParamBounds {
+	f32 minVal;
+	f32 maxVal;
+	f32 defVal;
+
+	@inline @noThrow ParamBounds(f32 minVal, f32 maxVal, f32 defVal) {
+		self.minVal = minVal;
+		self.maxVal = maxVal;
+		self.defVal = defVal;
+	}
+
+	@inline @dsp f32 clamp(f32 value) {
+		if (!Math.isFinite(f64(value))) {
+			return self.defVal;
+		}
+		return Math.clamp(value, self.minVal, self.maxVal);
+	}
+}
+
+/// The parameters of a processor. Any thread reads and sets them; each state looks at `version` to see that one changed.
+public class ParamValues {
+	MemoryRange<ParamBounds> bounds;
+	Vector<Atomic<f32>> values;
+	Atomic<i64> changes;
+
+	ParamValues(MemoryRange<ParamBounds> bounds) {
+		Vector<Atomic<f32>> values = Vector<Atomic<f32>>(bounds.length);
+		for (i64 i = 0; i < bounds.length; i += 1) {
+			values.push(Atomic<f32>(bounds[i].defVal));
+		}
+		self.bounds = bounds;
+		self.values = values;
+		self.changes = Atomic<i64>(0);
+	}
+
+	/// The value of parameter `index`, or `0.0` when there is none.
+	@dsp public f32 get(i64 index) {
+		Vector<Atomic<f32>> all = self.values;
+		return index >= 0 && index < all.length ? all[index].get() : 0.0;
+	}
+
+	/// Sets parameter `index` to `value`, moved into its range.
+	@dsp void set(i64 index, f32 value) {
+		MemoryRange<ParamBounds> limits = self.bounds;
+		Vector<Atomic<f32>> all = self.values;
+		if (index >= 0 && index < limits.length && index < all.length) {
+			all[index].set(limits[index].clamp(value));
+			self.noteChange();
+		}
+	}
+
+	/// Differs from the last one that was read when a value has been set since. Read it before the values.
+	@inline @dsp public i64 version { get => self.changes.get(MemoryOrder.Acquire); }
+
+	/// Makes `version` differ, for a setting that isn't a parameter.
+	@inline @dsp public void noteChange() {
+		self.changes.add(1, MemoryOrder.Release);
+	}
+}

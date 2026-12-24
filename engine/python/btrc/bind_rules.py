@@ -327,6 +327,13 @@ def is_callback_ref(ref: RawTypeRef, unit: RawUnit) -> bool:
                                       and unit.types[ref.base].kind == "callable_sig")
 
 
+def function_of(ref: RawTypeRef, unit: RawUnit) -> RawFunc | None:
+    """The function that `ref` points to, itself or through a typedef."""
+    known = None if ref.c_tag else unit.types.get(ref.base)
+    return ref.fn_ptr or (known.target.fn_ptr if known is not None and known.kind == "callable_sig" and known.target
+                          else None)
+
+
 def norm_handle_key(raw: str, const_tok: str) -> str:
     """Normalizes a foreign handle type spelling for collision detection across distinct foreign types."""
     s = " ".join(raw.split())

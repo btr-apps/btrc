@@ -536,9 +536,8 @@ class InteropPackagesTests(unittest.TestCase):
                 "\tMemoryRange<u16> badAgain = utf8ToWideNullTerminated(r3);\n"
                 "\tbool halfOk = badAgain.length == 2 && badAgain[0] == 55296 && badAgain[1] == 0;\n"
                 '\tMemoryRange<u16> wempty = utf8ToWideNullTerminated("");\n'
-                "\tMemoryRange<u8> ovl = MemoryRange.allocate<u8>(2);\n"
-                "\tovl[0] = 192; ovl[1] = 175;\n"
-                "\tMemoryRange<u16> wovl = utf8ToWideNullTerminated(string.fromBytes(ovl, 2));\n"
+                '\tstring half = "é".slice(0, 1);\n'
+                "\tMemoryRange<u16> wovl = utf8ToWideNullTerminated(half + half);\n"
                 "\tbool ovlOk = wovl.length == 3 && wovl[0] == 65533 && wovl[1] == 65533 && wovl[2] == 0;\n"
                 '\tstring loc = Locale.normalizeTag("EN_us");\n'
                 '\tstring loc2 = Locale.normalizeTag("zh_Hans_cn");\n'

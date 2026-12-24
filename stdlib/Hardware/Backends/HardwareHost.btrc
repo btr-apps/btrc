@@ -1,0 +1,65 @@
+//! Portable `HardwareHost` factory auto-selecting the native OS HID and USB providers across all 7 targets.
+
+import Library.Hardware.Backends.HardwareTypes;
+import Library.Hardware.Backends.PlatformHardware;
+import Library.Hardware.Hid;
+import Library.Hardware.Usb;
+
+/// Cross-platform hardware host delegating HID and USB enumeration/opening to the active OS backend.
+public class HardwareHost {
+	IHidProvider hidProv;
+	IUsbProvider usbProv;
+
+	HardwareHost(IHidProvider hidProvider, IUsbProvider usbProvider) {
+		self.hidProv = hidProvider;
+		self.usbProv = usbProvider;
+	}
+
+	/// Returns the native OS `HardwareBackendKind` compiled for the current target.
+	@inline @realtime public static HardwareBackendKind platformBackendKind() {
+		return platformHardwareBackendKind();
+	}
+
+	/// Instantiates the current OS's native `IHidProvider`.
+	public static IHidProvider createDefaultHidProvider() {
+		return createPlatformHidProvider();
+	}
+
+	/// Instantiates the current OS's native `IUsbProvider`.
+	public static IUsbProvider createDefaultUsbProvider() {
+		return createPlatformUsbProvider();
+	}
+
+	/// Creates a `HardwareHost` bound to the active OS's native HID and USB providers.
+	public static HardwareHost system() {
+		return HardwareHost(createPlatformHidProvider(), createPlatformUsbProvider());
+	}
+
+	/// Creates a `HardwareHost` with explicit custom or virtual providers.
+	public static HardwareHost withProviders(IHidProvider hidProvider, IUsbProvider usbProvider) {
+		return HardwareHost(hidProvider, usbProvider);
+	}
+
+	@inline @realtime public IHidProvider hidProvider { get => self.hidProv; }
+	@inline @realtime public IUsbProvider usbProvider { get => self.usbProv; }
+
+	/// Enumerates live HID devices through the active OS provider.
+	public Vector<HidDeviceInfo> enumerateHidDevices() {
+		return self.hidProv.enumerateDevices();
+	}
+
+	/// Enumerates live USB devices through the active OS provider.
+	public Vector<UsbDeviceInfo> enumerateUsbDevices() {
+		return self.usbProv.enumerateDevices();
+	}
+
+	/// Opens an owned `@closes` `HidDevice` through the active OS provider.
+	public HidDevice openHidDevice(HidDeviceInfo info) {
+		return self.hidProv.openDevice(info);
+	}
+
+	/// Opens an owned `@closes` `UsbDevice` through the active OS provider.
+	public UsbDevice openUsbDevice(UsbDeviceInfo info) {
+		return self.usbProv.openDevice(info);
+	}
+}
