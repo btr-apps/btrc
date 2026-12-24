@@ -18,6 +18,6 @@ void platformStdioWriteStderr(string text) {
 }
 
 /// Raw stdin descriptor reads are unsupported in WebAssembly.
-string platformStdioReadStdin(i64 maxBytes) {
+MemoryRange<u8> platformStdioRead(i64 maxBytes) {
 	throw SystemError(SystemErrorKind.Unsupported, 0, "Stdio.readStdin", "", "raw stdin descriptor I/O is not supported on WebAssembly");
 }

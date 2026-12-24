@@ -1,11 +1,14 @@
 //! Terminal capability checks, typed VT100/ANSI control sequences via `TerminalTable`, and direct stdio helpers.
 
+import Library.Core.Bytes.Bytes;
+import Library.Core.Text.UTF8;
 import Library.System.TerminalBackend;
 import Library.System.TerminalTable;
 
 const u8 ASCII_ESC = 0x1B;
 const i32 STDOUT_FD = 1;
 const i64 DEFAULT_STDIN_CHUNK = 4096;
+const i64 MAX_CUT_BYTES = 3;
 
 /// Terminal styling, cursor/screen VT100 control sequences, and TTY detection.
 public class Terminal {
@@ -82,20 +85,59 @@ public class Terminal {
 	}
 }
 
-/// Low-level direct standard I/O stream helpers (`stdin=0`, `stdout=1`, `stderr=2`).
+/// The length of the character at the end of `bytes` that isn't complete yet, or 0.
+i64 cutCharacterLength(MemoryRange<u8> bytes) {
+	for (i64 length = 1; length <= Math.min(MAX_CUT_BYTES, bytes.length); length += 1) {
+		u8 first = bytes[bytes.length - length];
+		if (first >= 0xC2 && first <= 0xF4) {
+			var (char, valid) = UTF8.decodeNext(bytes, bytes.length - length);
+			return char < 0 && valid == length ? length : 0;
+		}
+	}
+	return 0;
+}
+
+/// Reading and writing the standard streams as they are, in order with what `Console` prints.
 public class Stdio {
-	/// Writes `text` directly to standard output without adding a trailing newline.
+	/// The bytes of a character that the last read cut off, behind a 1: `0x1C3` is the byte `0xC3`.
+	private static i64 cut = 1;
+
+	/// Writes `text` to standard output without adding a newline.
 	public static void writeStdout(string text) {
 		platformStdioWriteStdout(text);
 	}
 
-	/// Writes `text` directly to standard error without adding a trailing newline.
+	/// Writes `text` to standard error without adding a newline.
 	public static void writeStderr(string text) {
 		platformStdioWriteStderr(text);
 	}
 
-	/// Reads up to `maxBytes` from standard input as UTF-8 text.
+	/// Reads text from standard input: what is there, up to `maxBytes`, and at least one character. Returns an empty text at the end.
+	/// A character that is only partly there yet comes whole with the next call. Bytes that are no UTF-8 become U+FFFD.
 	public static string readStdin(i64 maxBytes = DEFAULT_STDIN_CHUNK) {
-		return platformStdioReadStdin(maxBytes);
+		if (maxBytes <= 0) {
+			return "";
+		}
+		ByteBuffer read = ByteBuffer(maxBytes + MAX_CUT_BYTES);
+		for (i64 at = MAX_CUT_BYTES - 1; at >= 0; at -= 1) {
+			if (Stdio.cut >> (at * 8 + 8) != 0) {
+				read.writeU8(u8((Stdio.cut >> (at * 8)) & 0xFF));
+			}
+		}
+		while (true) {
+			MemoryRange<u8> more = platformStdioRead(Math.max(1, maxBytes - read.length));
+			read.writeBytes(more);
+			MemoryRange<u8> bytes = read.toMemoryRange();
+			i64 cutLength = more.isEmpty ? 0 : cutCharacterLength(bytes);
+			if (more.isEmpty || cutLength < bytes.length) {
+				i64 rest = 1;
+				for (i64 i = bytes.length - cutLength; i < bytes.length; i += 1) {
+					rest = (rest << 8) | i64(bytes[i]);
+				}
+				Stdio.cut = rest;
+				return UTF8.decodeLossy(bytes.slice(0, bytes.length - cutLength));
+			}
+		}
+		return "";
 	}
 }

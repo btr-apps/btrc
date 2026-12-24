@@ -1,6 +1,7 @@
 //! Pure-btrc binary symbol table parser (`BinarySymbols`) and O(log N) address resolver (`SymbolResolver`) for ELF64, Mach-O 64, and PE/COFF binaries.
 
 import Library.Core.Bytes.{CodecOps, Hex};
+import Library.Core.Text.UTF8;
 import Library.System.SymbolHeaders;
 
 const u8 ELF_MAGIC_0 = 0x7F;
@@ -138,7 +139,7 @@ public class BinarySymbols {
 		if (end == off) {
 			return "";
 		}
-		return string.fromBytes(b.slice(off, end - off));
+		return UTF8.decodeLossy(b.slice(off, end - off));
 	}
 
 	/// Detects the container format of `bytes` from its magic header bytes.
@@ -481,7 +482,7 @@ public class BinarySymbols {
 						len += 1;
 					}
 					if (len > 0) {
-						name = string.fromBytes(bytes.slice(recOff, len));
+						name = UTF8.decodeLossy(bytes.slice(recOff, len));
 					}
 				}
 				if (!name.isEmpty) {

@@ -828,6 +828,30 @@ fields = [
 	{ name = "cFileName", btrc = "fileName", kind = "wstr", max-len = 260 },
 ]
 
+# What the C library still holds for its open files: Core's Console writes through it.
+[[native.bindings]]
+module = "Library.System.RawStdio"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix"
+sdk-header = ["stdio.h"]
+symbols = ["fflush"]
+
+[native.bindings.overrides.fflush.parameters]
+arg0 = "nullable"
+
+[[native.bindings]]
+module = "Library.System.RawStdio"
+os = ["windows"]
+conventions = "win_pseudo"
+conventions-file = "win_pseudo.btrd"
+sdk-header = ["stdio.h"]
+symbols = ["fflush"]
+
+[native.bindings.overrides.fflush]
+status = "nonZero"
+[native.bindings.overrides.fflush.parameters]
+arg0 = "nullable"
+
 [[native.bindings]]
 module = "Library.System.RawWinPseudo"
 os = ["windows"]
@@ -836,8 +860,9 @@ conventions-file = "win_pseudo.btrd"
 sdk-header = ["windows.h", "processthreadsapi.h", "psapi.h"]
 symbols = [
 	"GetCurrentProcess", "GetProcessMemoryInfo", "GetProcessTimes",
-	"GetStdHandle", "GetFileType", "GetConsoleMode", "ReadFile", "WriteFile",
+	"GetStdHandle", "GetFileType", "GetConsoleMode", "SetConsoleMode", "ReadConsoleW", "WriteConsoleW", "ReadFile", "WriteFile",
 	"STD_INPUT_HANDLE", "STD_OUTPUT_HANDLE", "STD_ERROR_HANDLE", "FILE_TYPE_CHAR",
+	"ENABLE_PROCESSED_OUTPUT", "ENABLE_VIRTUAL_TERMINAL_PROCESSING",
 ]
 
 [native.bindings.overrides.GetCurrentProcess]
@@ -846,6 +871,15 @@ status = "none"
 status = "none"
 [native.bindings.overrides.GetConsoleMode.parameters]
 arg1 = "out"
+# Both count UTF-16 units, and take the buffer as `void *`.
+[native.bindings.overrides.ReadConsoleW.parameters]
+arg1 = "raw_buffer"
+arg3 = "out"
+arg4 = "nullable"
+[native.bindings.overrides.WriteConsoleW.parameters]
+arg1 = "raw_buffer"
+arg3 = "out"
+arg4 = "nullable_raw_buffer"
 [native.bindings.overrides.ReadFile.parameters]
 arg3 = "out"
 arg4 = "nullable"

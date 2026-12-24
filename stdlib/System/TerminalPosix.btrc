@@ -2,6 +2,7 @@
 
 import Interop.Posix.Raw;
 import Library.System.Error;
+import Library.System.RawStdio;
 
 const i32 POSIX_STDIN_FD = 0;
 const i32 POSIX_STDOUT_FD = 1;
@@ -11,7 +12,17 @@ bool platformTerminalIsTty(i32 fd) {
 	return isatty(fd) != 0;
 }
 
+/// Lets out what `Console` has printed, so that it comes before whatever happens next.
+void flushConsole() {
+	try {
+		fflush(null);
+	} catch (PlatformError ignored) {
+		// The streams that failed say so themselves when they are written to.
+	}
+}
+
 void writeAllPosixFd(i32 fd, string text) {
+	flushConsole();
 	MemoryRange<u8> bytes = text.toBytes();
 	i64 offset = 0;
 	while (offset < bytes.length) {
@@ -38,24 +49,18 @@ void platformStdioWriteStderr(string text) {
 	writeAllPosixFd(POSIX_STDERR_FD, text);
 }
 
-string platformStdioReadStdin(i64 maxBytes) {
-	if (maxBytes <= 0) {
-		return "";
-	}
-	MemoryRange<u8> buf = MemoryRange.allocate<u8>(maxBytes);
+/// What is there to read, up to `maxBytes`. Empty at the end.
+MemoryRange<u8> platformStdioRead(i64 maxBytes) {
+	flushConsole();
+	MemoryRange<u8> buffer = MemoryRange.allocate<u8>(maxBytes);
 	while (true) {
 		try {
-			i64 n = read(POSIX_STDIN_FD, buf);
-			if (n <= 0) {
-				return "";
-			}
-			return string.fromBytes(buf, n);
+			return buffer.slice(0, read(POSIX_STDIN_FD, buffer));
 		} catch (PlatformError e) {
-			if (e.code == i32(EINTR())) {
-				continue;
+			if (e.code != i32(EINTR())) {
+				throw SystemError.fromPlatformError(e);
 			}
-			throw SystemError.fromPlatformError(e);
 		}
 	}
-	return "";
+	return buffer;
 }
