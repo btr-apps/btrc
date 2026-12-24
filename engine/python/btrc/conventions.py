@@ -7,21 +7,12 @@ convention `.btrd` files. Knows no foreign keywords, C types, or btrc syntax.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .bind_report import C_ABI_RE, BindingError, collect_link_flags, finalize_report  # noqa: F401
 from .reader import Bare, Declaration, LanguageError, read
-
-
-class BindingError(RuntimeError):
-    """Error raised when a binding symbol cannot be classified (`E0144`) or lock drifts (`E0145`)."""
-
-    def __init__(self, code: str, message: str):
-        super().__init__(message)
-        self.code = code
 
 
 @dataclass
@@ -37,6 +28,9 @@ class HandleSpec:
     out_retain: bool = False
     explicit_c_type: bool = False
     abi_type: str = ""
+    memory: str = ""
+    sig: tuple[str, str, str] = ("", "", "")
+    is_synthetic: bool = False
 
 
 @dataclass
@@ -84,6 +78,7 @@ class BoundFunc:
     header: str = ""
     safe_name: str = ""
     emitted_result: str = ""
+    realtime: bool = False
 
 
 @dataclass
@@ -108,6 +103,7 @@ class ClassifiedModule:
     consts: list[BoundConst] = field(default_factory=list)
     enums: list[tuple[str, str, list[tuple[str, int]]]] = field(default_factory=list)
     link_flags: list[str] = field(default_factory=list)
+    used_views: set[str] = field(default_factory=set)
     report: dict = field(default_factory=dict)
     report_json: str = ""
     digest: str = ""
@@ -134,6 +130,7 @@ class RawTypeRef:
     inner_null: bool | None = None
     c_tag: str = ""
     top_const: bool = False
+    mid_const: bool = False
 
 
 @dataclass
@@ -206,6 +203,7 @@ class RawUnit:
     objc_paths: set[Path] = field(default_factory=set)
     c_included_paths: set[Path] = field(default_factory=set)
     protocols: dict[str, dict[str, RawFunc]] = field(default_factory=dict)
+    macro_aliases: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -284,13 +282,13 @@ def _group_declarations(declarations: list[Declaration],
     return grouped
 
 
-C_ABI_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:(?: +| *\*+ *)[A-Za-z_][A-Za-z0-9_]*)*(?: *\*)*\Z")
 BTRC_TYPE_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:<[A-Za-z_][A-Za-z0-9_]*>)?\Z")
 DEC_INT_RE = re.compile(r"\A-?(?:0|[1-9][0-9]*)\Z")
 LINK_LIB_RE = re.compile(r"\A-l[A-Za-z0-9_][A-Za-z0-9_+-]*\Z")
 FW_NAME_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
 SDK_PAT_RE = re.compile(r"\A(?:[^{}]|\{(?:name|head|rest)\})+\Z")
 OWN_KINDS = frozenset({"rc", "unique", "borrowed"})
+MEMORY_KINDS = frozenset({"", "readOnly", "readWrite"})
 STATUS_CHECKS = frozenset({"errno", "nonZero", "negative", "winBool", "nullErrno", "jniException",
                            "wsa", "nullWin", "invalidWin"})
 
@@ -353,8 +351,9 @@ def _extract_raw(head: Declaration, items: list[Declaration],
                         "rawType" in entry and not BTRC_TYPE_RE.match(entry["rawType"])):
                     raise LanguageError(f"{item.where}: handle '{item.name}' has invalid `name` or `rawType`")
                 if (any(entry.get(k) and not is_id(entry[k]) for k in ("retain", "release"))
-                        or any(entry.get(k) and not C_ABI_RE.match(entry[k]) for k in ("cType", "abiType"))):
-                    raise LanguageError(f"{item.where}: handle '{item.name}' has unsafe helper or C ABI attribute")
+                        or any(entry.get(k) and not C_ABI_RE.match(entry[k]) for k in ("cType", "abiType"))
+                        or entry.get("memory", "") not in MEMORY_KINDS):
+                    raise LanguageError(f"{item.where}: handle '{item.name}' has unsafe helper, memory, or C ABI attr")
                 handles.append(entry)
             else:
                 rk = entry.get("kind", "")
@@ -373,6 +372,8 @@ def _extract_raw(head: Declaration, items: list[Declaration],
                 if rk == "status" and ((entry.get("check") and entry["check"] not in STATUS_CHECKS) or any(
                         k in entry and not DEC_INT_RE.match(entry[k]) for k in ("ok", "fail"))):
                     raise LanguageError(f"{item.where}: rule '{item.name}' has invalid status `check`/`ok`/`fail`")
+                if rk == "enum_scalar" and (not entry.get("foreign") or not BTRC_TYPE_RE.match(entry.get("to", ""))):
+                    raise LanguageError(f"{item.where}: rule '{item.name}' has invalid `enum_scalar`")
                 rules.append(entry)
     return reader_kind, parent, {k: tuple(v) for k, v in syntax.items()}, type_maps, handles, rules
 
@@ -444,50 +445,6 @@ def load_conventions(language, extra_files: list[Path | tuple[str, Path]] = ()) 
     return resolve_conventions(decls, frozenset(local_ids))
 
 
-def collect_link_flags(conv: Convention, headers: list[tuple[str, bool]]) -> list[str]:
-    """Derives deduplicated linker flags from declarative `link_flags` convention rules."""
-    out, seen_pairs = [], set()
-    for h_name, _ in headers:
-        for r in conv.rules_of("link_flags"):
-            if h_name.startswith(r.get("prefix", "")):
-                toks, i = [x.strip() for x in r.get("flags", "").split(",") if x.strip()], 0
-                while i < len(toks):
-                    two = i + 1 < len(toks) and not toks[i + 1].startswith("-")
-                    pair = (toks[i], toks[i + 1]) if two else (toks[i],)
-                    if pair not in seen_pairs:
-                        seen_pairs.add(pair)
-                        out.extend(pair)
-                    i += len(pair)
-    return out
-
-
-def finalize_report(mod, conv: Convention, overrides: dict[str, dict], extra: dict | None = None) -> None:
-    """Attaches declarative link flags, canonical path-free JSON report, and SHA-256 digest."""
-    mod.link_flags = collect_link_flags(conv, mod.headers)
-    mod.report = {
-        "convention": mod.convention, "module": mod.module, "reader": mod.reader,
-        "headers": [h for h, _ in mod.headers],
-        "handles": [{"name": h.name, "ownership": h.ownership, "raw_type": h.raw_type,
-                     "retain": h.retain, "release": h.release, "closes": h.closes}
-                    for h in sorted(mod.handles.values(), key=lambda x: x.name)],
-        "functions": [{
-            "name": f.sym_key, "kind": f.kind, "result": f.emitted_result or f.ret_type, "result_role": f.ret_role,
-            "result_raw": f.c_result, "result_ownership": f.ret_ownership, "result_tier": f.ret_tier,
-            "status": f.status.get("check", ""), "thread": f.thread, "blocking": f.blocking,
-            "availability": f.availability,
-            "params": [{"name": p.name, "role": p.role, "type": p.btrc_type, "raw": p.raw_c,
-                        "nullable": p.nullable, "ownership": p.ownership, "tier": p.tier} for p in f.params],
-        } for f in mod.functions],
-        "constants": [{"name": c.name, "kind": c.kind, "type": c.btrc_type} for c in mod.consts],
-        "enums": [{"name": n, "underlying": u, "variants": [[vn, vv] for vn, vv in vs]} for n, u, vs in mod.enums],
-        "overrides": {k: overrides[k] for k in sorted(overrides)},
-        "link_flags": list(mod.link_flags),
-        **(extra or {}),
-    }
-    mod.report_json = json.dumps(mod.report, sort_keys=True, indent=2) + "\n"
-    mod.digest = hashlib.sha256(mod.report_json.encode("utf-8")).hexdigest()
-
-
 ENTRY_KEYS = frozenset({"module", "conventions", "conventions-file", "os", "sdk-header", "header",
-                        "jar", "idl", "include-dirs", "symbols", "overrides",
-                        "records", "callbacks", "delegates", "com-sinks", "com-calls"})
+                        "jar", "sdk-jar", "idl", "include-dirs", "symbols", "overrides",
+                        "records", "handle-arrays", "callbacks", "delegates", "com-sinks", "com-calls"})

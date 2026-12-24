@@ -7,6 +7,7 @@ recursive `#include`s, and runs readers + classifier + `bind_emit.emit_module` i
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tomllib
 import zipfile
@@ -15,8 +16,8 @@ from pathlib import Path
 from . import bind_c, bind_cb, bind_emit, bind_foreign, bind_scan, conventions, jobs, reader
 from .bind_classify import Classifier
 from .bind_emit import emit_module  # noqa: F401
-from .bind_rules import validate_override
-from .conventions import ENTRY_KEYS, BindingError, finalize_report
+from .bind_report import finalize_report, validate_override
+from .conventions import ENTRY_KEYS, BindingError
 from .scheduler import Job
 from .store import digest, key
 
@@ -41,7 +42,7 @@ def _valid_entry(entry, blocking_kinds: frozenset[str]) -> str | None:
     for k in ("module", "conventions", "conventions-file"):
         if k in entry and not isinstance(entry[k], str):
             return f"binding field '{k}' must be a string"
-    for k in ("os", "sdk-header", "header", "jar", "idl", "include-dirs", "symbols"):
+    for k in ("os", "sdk-header", "header", "jar", "sdk-jar", "idl", "include-dirs", "symbols"):
         if k in entry and (not isinstance(entry[k], list) or not all(isinstance(x, str) for x in entry[k])):
             return f"binding field '{k}' must be a list of strings"
     if "overrides" in entry:
@@ -178,8 +179,9 @@ def resolve_inputs(root: str, entry: dict, loaded) -> tuple[list[tuple[str, bool
     except reader.LanguageError:
         pass
     if conv is not None:
-        allowed = ("sdk-header", "header") if conv.reader == "c" else (("jar",) if conv.reader == "java" else ("idl",))
-        for k in ("sdk-header", "header", "jar", "idl"):
+        allowed = (("sdk-header", "header") if conv.reader == "c"
+                   else (("jar", "sdk-jar") if conv.reader == "java" else ("idl",)))
+        for k in ("sdk-header", "header", "jar", "sdk-jar", "idl"):
             if entry.get(k) and k not in allowed:
                 diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: '{k}' is not valid for '{conv.reader}' conventions"])
     if diags:
@@ -197,12 +199,39 @@ def resolve_inputs(root: str, entry: dict, loaded) -> tuple[list[tuple[str, bool
                 files.append((h, is_sdk, str(p)))
     for key_name in ("jar", "idl"):
         for rel in entry.get(key_name, []):
-            p = (root_p / rel).resolve()
-            if p.is_file():
+            try:
+                p = (root_p / rel).resolve()
+                is_f = p.is_file()
+            except ValueError:
+                diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: invalid {key_name} path"])
+                continue
+            if is_f:
                 files.append((rel, False, str(p)))
             else:
                 absent.append(str(p))
                 diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: cannot locate {key_name} file '{rel}'"])
+    for rel in entry.get("sdk-jar", []):
+        sdk = os.environ.get("SDKROOT", "")
+        if not sdk:
+            diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: cannot locate sdk-jar '{rel}' (SDKROOT unset)"])
+            continue
+        try:
+            rel_p, sdk_res = Path(rel), Path(sdk).resolve()
+            raw_p = Path(os.path.normpath(str(sdk_res / rel)))
+            ok_rel = not rel_p.is_absolute() and ".." not in rel_p.parts and raw_p.is_relative_to(sdk_res)
+            real_p = raw_p.resolve() if ok_rel else raw_p
+            ok_path = ok_rel and real_p.is_relative_to(sdk_res)
+            is_f = ok_path and real_p.is_file()
+        except ValueError:
+            diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: invalid sdk-jar path"])
+            continue
+        if not ok_path:
+            diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: sdk-jar '{rel}' escapes SDKROOT"])
+        elif is_f:
+            files.append((rel, True, str(real_p)))
+        else:
+            absent.append(str(raw_p))
+            diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: cannot locate sdk-jar '{rel}'"])
     extras, edges = [], []
     if not diags and (has_sdk or has_local_c) and conv is not None and conv.reader == "c":
         roots = [(is_sdk, Path(real)) for _, is_sdk, real in files]
@@ -243,9 +272,10 @@ def run_bind_job(job: dict) -> bytes:
                              | set(loaded.prelude) | set(loaded.generic))
         float_types = frozenset(name for name, t in loaded.types.items() if t.mantissa is not None)
         extras_cfg = job.get("extras", {})
-        aug_conv, skip_h = bind_cb.prepare_convention(conv, extras_cfg, surf)
+        aug_conv, _ = bind_cb.prepare_convention(conv, extras_cfg, surf)
+        valid_views, cb_names = bind_cb.collect_views_and_cbs(extras_cfg, surf)
         clf = Classifier(job["module"], aug_conv, surf, unit, reserved, job.get("overrides", {}),
-                         byte_types, int_types, signed_types, type_ranges)
+                         byte_types, int_types, signed_types, type_ranges, valid_views, cb_names)
         classified = clf.classify_all(job["symbols"], [(name, is_sdk) for name, is_sdk, _ in files])
         native_floats = frozenset(name for name, t in loaded.types.items()
                                   if t.mantissa is not None and t.mantissa >= 24)
@@ -254,7 +284,7 @@ def run_bind_job(job: dict) -> bytes:
         })
         extra_blocks, cb_rep = bind_cb.emit_extras(
             surf, aug_conv, extras_cfg, classified, unit, reserved, scalar_types, type_ranges,
-            signed_types, int_types)
+            signed_types, int_types, float_types, valid_views)
         finalize_report(classified, aug_conv, job.get("overrides", {}), cb_rep)
         expected = job.get("lock_digest", "")
         if expected and expected != classified.digest:
@@ -264,8 +294,9 @@ def run_bind_job(job: dict) -> bytes:
                 "report": classified.report_json, "digest": classified.digest,
                 "diagnostics": [["btrc.lock", 0, 0, "E0145", msg]],
             }, sort_keys=True).encode()
+        skip_syn = frozenset(h.name for h in classified.handles.values() if h.is_synthetic)
         source = bind_emit.emit_module(surf, aug_conv, classified, unit, float_types, type_ranges,
-                                       frozenset(skip_h), extra_blocks)
+                                       skip_syn, extra_blocks)
     except (BindingError, reader.LanguageError, OSError, ValueError, IndexError, KeyError, zipfile.BadZipFile) as err:
         code = err.code if isinstance(err, BindingError) else "E0144"
         return json.dumps({"diagnostics": [["btrc.toml", 0, 0, code, str(err)]]}).encode()
@@ -282,7 +313,7 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
     if not mod_name or run.unnamed(mod_name.split(".")) is not None:
         return {"diagnostics": [["btrc.toml", 0, 0, "E0144", f"invalid binding module name '{mod_name}'"]],
                 "deps": [], "absent": [], "link_flags": []}
-    if entry.get("sdk-header") or entry.get("header"):
+    if entry.get("sdk-header") or entry.get("header") or entry.get("sdk-jar"):
         yield [("sdkroot",)]
     files, extras, convs, absent, edges, has_sdk, has_local_c, res_diags = resolve_inputs(root, entry, run.language)
     conv_paths = [real for _, real in convs]
@@ -301,7 +332,8 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
     f_digs, e_digs, c_digs = dep_digests[:nf], dep_digests[nf:nf + ne], dep_digests[nf + ne:nf + ne + nc]
     custom_inc = [str(Path(root) / d) for d in entry.get("include-dirs", [])]
     quote_dirs = [root] if has_local_c else []
-    extras_cfg = {k: entry[k] for k in ("records", "callbacks", "delegates", "com-sinks", "com-calls") if k in entry}
+    extras_cfg = {k: entry[k] for k in ("records", "handle-arrays", "callbacks", "delegates",
+                                        "com-sinks", "com-calls") if k in entry}
     job = {**run.base, "module": mod_name, "conventions": entry.get("conventions", ""),
            "files": files, "conv_files": convs, "search_dirs": custom_inc, "quote_dirs": quote_dirs,
            "symbols": list(entry.get("symbols", ())), "overrides": dict(entry.get("overrides", {})),
@@ -329,8 +361,8 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
 
 
 def bindings(run, root: str, toml_path: str, lock_path: str, lock_d: str | None):
-    """Query generator dispatching all active `[[native.bindings]]` entries concurrently."""
-    empty = {"modules": [], "digests": {}, "link_flags": [], "local_incs": {}, "deps": [],
+    """Query generator dispatching active `[[native.bindings]]` (eager for root, lazy for deps)."""
+    empty = {"modules": [], "digests": {}, "lazy": {}, "link_flags": [], "local_incs": {}, "deps": [],
              "absent": [], "excluded": [], "diagnostics": []}
     surf = conventions.load_surface(run.language)
     host = active_os(surf, run.target_name)
@@ -347,13 +379,25 @@ def bindings(run, root: str, toml_path: str, lock_path: str, lock_d: str | None)
     if diags or not entries:
         return {**empty, "excluded": excluded, "absent": absent_pm, "diagnostics": diags}
     seen_mods, unique, out_diags = set(), [], []
-    for idx, entry in enumerate(entries):
+    for entry in entries:
         mod_name = entry.get("module", "")
-        if mod_name and mod_name in seen_mods:
+        if not mod_name or run.unnamed(mod_name.split(".")) is not None:
+            out_diags.append(["btrc.toml", 0, 0, "E0144", f"invalid binding module name '{mod_name}'"])
+            continue
+        if mod_name in seen_mods:
             out_diags.append(["btrc.toml", 0, 0, "E0144", f"duplicate binding module '{mod_name}'"])
             continue
         seen_mods.add(mod_name)
-        unique.append((mod_name or str(idx), entry, locks.get(mod_name, "")))
+        unique.append((mod_name, entry, locks.get(mod_name, "")))
+    if root != run.package:
+        out_dir = Path(bind_dir(run, root))
+        modules, lazy = [], {}
+        for mk, entry, lk in unique:
+            btrc_path = str(out_dir / f"{mk}.{run.language.name}")
+            modules.append([btrc_path, mk])
+            lazy[btrc_path] = [mk, host, json.dumps(entry, sort_keys=True), lk]
+        return {**empty, "modules": modules, "lazy": lazy, "excluded": excluded,
+                "absent": sorted(set(absent_pm)), "diagnostics": out_diags}
     results = yield [("bind entry", root, mk, host, json.dumps(e, sort_keys=True), lk) for mk, e, lk in unique]
     modules, digests, flags, local_incs, deps, absent = [], {}, [], {}, [], list(absent_pm)
     for res in results:
@@ -367,5 +411,5 @@ def bindings(run, root: str, toml_path: str, lock_path: str, lock_d: str | None)
             digests[btrc_path] = res["digest"]
             if res.get("local_inc") is not None:
                 local_incs[btrc_path] = res["local_inc"]
-    return {"modules": modules, "digests": digests, "link_flags": flags, "local_incs": local_incs,
+    return {"modules": modules, "digests": digests, "lazy": {}, "link_flags": flags, "local_incs": local_incs,
             "deps": sorted(set(deps)), "absent": sorted(set(absent)), "excluded": excluded, "diagnostics": out_diags}

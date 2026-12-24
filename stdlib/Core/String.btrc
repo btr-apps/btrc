@@ -81,7 +81,7 @@ public class string implements IFormattable, IHashable {
 	}
 
 	/// Copies this string's UTF-8 bytes into a fresh `MemoryRange<u8>` (not null-terminated).
-	public MemoryRange<u8> toBytes() {
+	@ui public MemoryRange<u8> toBytes() {
 		Storage<u8> storage = Storage<u8>(self.bytes);
 		if (self.bytes > 0) {
 			Memory.move(storage.start, self.start, self.bytes);

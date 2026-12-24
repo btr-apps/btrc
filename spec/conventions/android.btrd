@@ -43,17 +43,19 @@ typeMap j_long;
 typeMap j_float;
 @map(foreign = "D", to = "f64")
 typeMap j_double;
-@map(foreign = "Ljava/lang/String;", to = "string")
-typeMap j_string;
-@map(foreign = "[B", to = "MemoryRange<u8>")
-typeMap j_bytes;
-@map(foreign = "[I", to = "MemoryRange<i32>")
-typeMap j_ints;
-@map(foreign = "[F", to = "MemoryRange<f32>")
-typeMap j_floats;
 
-// JVM reference handle pattern (`L...;`).
-@map(pattern = "^L([A-Za-z0-9_/$]+);$", ownership = "rc", retain = "jniRetain", release = "jniRelease", rawType = "Address<u8>")
+// JVM String and byte[] marshaling rules (`jstring` UTF-8 + `jbyteArray` region copies).
+@map(kind = "text", foreign = "Ljava/lang/String;", direction = "inp")
+rule j_string_in;
+@map(kind = "text", foreign = "Ljava/lang/String;", direction = "out")
+rule j_string_out;
+@map(kind = "jni_bytes", foreign = "[B", direction = "inp")
+rule j_bytes_in;
+@map(kind = "jni_bytes", foreign = "[B", direction = "out")
+rule j_bytes_out;
+
+// JVM reference handle pattern (`L...;`): each returned jobject is promoted to an owned GlobalRef.
+@map(pattern = "^L([A-Za-z0-9_/$]+);$", ownership = "unique", release = "jniRelease", rawType = "Address<u8>")
 handle jni_object;
 
 // Java exception status propagation -> PlatformError.

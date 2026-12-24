@@ -33,7 +33,7 @@ from __future__ import annotations
 import json
 import os
 
-from . import gen_btrd, interface as decls, jobs, layout, loader, ownership, reader
+from . import bind_lazy, gen_btrd, interface as decls, jobs, layout, loader, ownership, reader
 from .build import ENGINE
 from .lexer import NAMED, lex, location
 from .loader import split
@@ -452,7 +452,8 @@ class Stages(Run):
     def diagnostics(self, path: str):
         parsed, module = yield [("parse", path), ("module", path)]
         if parsed is None:
-            return (yield from gen_btrd.missing_diagnostics(self, path))
+            return (yield from gen_btrd.missing_diagnostics(self, path)) or (
+                yield from bind_lazy.missing_diagnostics(self, path))
         file = self.display(path)
         found = [[file, *diagnostic] for diagnostic in parsed["diagnostics"]]
         if module is None or found:

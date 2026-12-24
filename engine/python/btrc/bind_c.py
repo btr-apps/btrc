@@ -144,12 +144,17 @@ class CReader:
         if self._raw_macros.get(dn) == (db, hdr, real):
             return
         self.macros[dn], self._raw_macros[dn] = db, (db, hdr, real)
+        if (s_al := db.strip()).isidentifier() and s_al != dn:
+            self.unit.macro_aliases[dn] = s_al
+        else:
+            self.unit.macro_aliases.pop(dn, None)
         self._inv_macro(dn, True)
         self._pending.add(dn)
 
     def _drop_macro(self, dn: str, clear_val: bool = True) -> None:
         had = self._raw_macros.pop(dn, None) is not None
         self.macros.pop(dn, None)
+        self.unit.macro_aliases.pop(dn, None)
         self._pending.discard(dn)
         if had or not clear_val:
             self._inv_macro(dn, clear_val)

@@ -28,6 +28,8 @@ def parse_c_type_ref(toks: list[str], meta: dict, assume_nonnull: bool, conv: Co
     is_const = base_const or mid_const or any(t in s_const for t in (toks[:last_star] if ptrs else toks))
     tc = top_const or (ptrs > 0 and not extra_ptrs and any(t in s_const for t in toks[last_star + 1:]))
     c_tag = next((t for t in toks if t in s_c_tags), "")
+    if c_tag and c_tag in conv.syntax_set("struct_kw"):
+        c_tag = conv.first_token("struct_kw")
     skip = s_const | s_c_tags | conv.syntax_set("ptr_drop_qual")
     base_toks = [t for t in toks if t != "*" and t not in skip]
     base = " ".join(base_toks).strip()
@@ -46,7 +48,8 @@ def parse_c_type_ref(toks: list[str], meta: dict, assume_nonnull: bool, conv: Co
     nullable = False if (nv is None and assume_nonnull and ptrs == 1) else nv
     return RawTypeRef(raw, base, ptrs, is_const, nullable, arr_len, None, meta.get("sal_dir", ""),
                       meta.get("sal_count", ""), meta.get("own", ""), in_nonnull_region=assume_nonnull,
-                      sal_bytes=bool(meta.get("sal_bytes")), inner_null=inner_null, c_tag=c_tag, top_const=tc)
+                      sal_bytes=bool(meta.get("sal_bytes")), inner_null=inner_null, c_tag=c_tag,
+                      top_const=tc, mid_const=mid_const)
 
 
 def split_typedef_base(toks: list[str], conv: Convention, s_const: frozenset[str],

@@ -6,11 +6,13 @@ templates in `spec/language/bindings.btrd`, with zero heap allocation or `NSInvo
 
 from __future__ import annotations
 
-from . import bind_rules as br
+from . import bind_handles as bhand, bind_report as brep, bind_rules as br
 from .bind_rec import C_FIELD_RE, _reverse_c_type, check_scalar_type, is_id, norm_c_abi
+from .bind_report import check_bind
 from .conventions import BindingError, BoundParam, Convention, RawParam, RawTypeRef, Surface
 
-VALREC_FORBID = ("alloc", "destroy", "release", "closes", "handle-pattern", "handle-c-type")
+VALREC_FORBID = ("alloc", "destroy", "release", "closes", "handle-pattern", "handle-c-type",
+                 "view", "array", "array-handle-pattern", "array-handle-c-type")
 VALREC_FIELD_KEYS = frozenset({"name", "btrc", "kind", "type", "c-type"})
 
 
@@ -54,8 +56,9 @@ def classify_out_value(cls, ref: RawTypeRef, p: RawParam, pname: str, tier: str,
                           tm["foreign"], ref.raw, tier, elem_type=to_t, check="out_valrec", orig_idx=orig_idx)
     if (not ref.c_tag and (tm := cls.conv.type_maps.get(ref.base))
             and not tm.get("valueRecord") and (sc := tm["to"]) != cls._mp("rawVoid")):
+        inner_c = cls._c_abi(RawTypeRef(ref.base, ref.base, c_tag=ref.c_tag))
         return BoundParam(pname, "out_scalar", sc, cls._mp("addrType").format(elem=sc),
-                          cls._c_abi(ref), ref.raw, tier, elem_type=sc, orig_idx=orig_idx)
+                          inner_c, ref.raw, tier, elem_type=sc, orig_idx=orig_idx)
     return None
 
 
@@ -72,7 +75,8 @@ def classify_value_param(cls, ref: RawTypeRef, pname: str, p: RawParam, po: str,
         return BoundParam(pname, "scalar", to_t, to_t, ptm["foreign"], ref.raw,
                           "convention", check="const_ptr", orig_idx=idx)
     tm = type_map_for(cls.conv, ref)
-    es = "" if tm or ref.pointers != 0 or ref.c_tag else br.enum_scalar(ref, cls.conv, cls.unit)
+    es = "" if tm or ref.pointers != 0 else br.enum_scalar(ref, cls.conv, cls.unit)
+    es = es if es in cls.int_types else ""
     if not tm and not es:
         return None
     to_t, chk_s = (tm["to"], tm.get("check", "")) if tm else (es, "")
@@ -118,18 +122,15 @@ def register_value_records(conv: Convention, entry: dict) -> tuple[dict[str, dic
     tmaps, has_valrec = dict(conv.type_maps), False
     recs = entry.get("records", ())
     for rec in recs:
-        if "by-value" in rec and type(rec["by-value"]) is not bool:
-            raise BindingError("E0144", f"record '{rec['name']}' field 'by-value' must be boolean")
+        check_bind("by-value" in rec and type(rec["by-value"]) is not bool,
+                   f"record '{rec['name']}' field 'by-value' must be boolean")
         if not rec.get("by-value"):
             continue
-        if conv.reader != "c":
-            raise BindingError("E0144", f"by-value record '{rec['name']}' is only supported for C/ObjC conventions")
+        check_bind(conv.reader != "c", f"by-value record '{rec['name']}' is only supported for C/ObjC conventions")
         name, ct = rec["name"], norm_c_abi(rec["c-type"], "record type")
         bad = next((k for k in VALREC_FORBID if k in rec), "")
-        if bad or ct in tmaps:
-            msg = (f"by-value record '{name}' cannot specify '{bad}'" if bad
-                   else f"by-value record '{name}' collides with C type '{ct}'")
-            raise BindingError("E0144", msg)
+        check_bind(bool(bad) or ct in tmaps, (f"by-value record '{name}' cannot specify '{bad}'" if bad
+                                              else f"by-value record '{name}' collides with C type '{ct}'"))
         tmaps[ct] = {"foreign": ct, "to": name, "valueRecord": "t"}
         has_valrec = True
     if has_valrec:
@@ -142,28 +143,24 @@ def emit_value_record(surf: Surface, conv: Convention, rec: dict, val_recs: dict
                       reserved: frozenset[str]) -> tuple[list[str], dict]:
     """Emits a by-value record declaration and field-mapping block via `@surface` templates."""
     name, ct = rec["name"], norm_c_abi(rec["c-type"], "record type")
-    raw_void = surf.part("module", "rawVoid")
-    raw_bool = surf.part("module", "rawBool")
-    raw_fields = rec.get("fields")
-    if not isinstance(raw_fields, (list, tuple)) or not raw_fields:
-        raise BindingError("E0144", f"by-value record '{name}' requires a non-empty 'fields' list")
-    f_lines: list[str] = []
-    m_lines: list[str] = []
-    rep_fields: list[dict] = []
-    used_f: set[str] = set()
+    raw_void, raw_bool, raw_fields = surf.part("module", "rawVoid"), surf.part("module", "rawBool"), rec.get("fields")
+    check_bind(not isinstance(raw_fields, (list, tuple)) or not raw_fields,
+               f"by-value record '{name}' requires a non-empty 'fields' list")
+    f_lines, m_lines, rep_fields, used_f, seen_c = [], [], [], set(), set()
     for f in raw_fields:
-        if not isinstance(f, dict) or not C_FIELD_RE.match(str(f.get("name", ""))) or (set(f) - VALREC_FIELD_KEYS):
-            raise BindingError("E0144", f"by-value record '{name}' has invalid field entry")
-        fname = f["name"]
+        check_bind(not isinstance(f, dict) or not C_FIELD_RE.match(str(f.get("name", "")))
+                   or bool(set(f) - VALREC_FIELD_KEYS), f"by-value record '{name}' has invalid field entry")
+        fname, bt = f["name"], f.get("type", "")
+        check_bind(fname in seen_c, f"by-value record '{name}' duplicate C field '{fname}'")
+        seen_c.add(fname)
         btrc = f.get("btrc", fname.split(".")[-1])
-        bt = f.get("type", "")
-        if not is_id(btrc) or btrc in reserved or btrc in used_f:
-            raise BindingError("E0144", f"by-value record '{name}.{fname}' has invalid or colliding name '{btrc}'")
+        check_bind(not is_id(btrc) or btrc in reserved or btrc in used_f,
+                   f"by-value record '{name}.{fname}' has invalid or colliding name '{btrc}'")
         used_f.add(btrc)
         kind = f.get("kind", "record" if bt in val_recs else "scalar")
         if kind == "record":
-            if bt not in val_recs or bt == name:
-                raise BindingError("E0144", f"by-value record '{name}.{fname}' references unknown record '{bt}'")
+            check_bind(bt not in val_recs or bt == name,
+                       f"by-value record '{name}.{fname}' references unknown record '{bt}'")
             raw_fc, init = f.get("c-type", "") or val_recs[bt], surf.part("cb", "valRecZeroStruct").format(type=bt)
         elif kind == "scalar":
             check_scalar_type(bt, scalar_types, raw_void, False, f"by-value record '{name}.{fname}'")
@@ -173,8 +170,7 @@ def emit_value_record(surf: Surface, conv: Convention, rec: dict, val_recs: dict
         else:
             raise BindingError("E0144", f"by-value record '{name}.{fname}' does not support kind '{kind}'")
         fct = norm_c_abi(raw_fc, "field type") if raw_fc else ""
-        if not fct or "*" in fct or fct == raw_void:
-            raise BindingError("E0144", f"invalid C type '{fct}' on '{name}.{fname}'")
+        check_bind(not fct or "*" in fct or fct == raw_void, f"invalid C type '{fct}' on '{name}.{fname}'")
         f_lines.append(surf.part("cb", "valRecField").format(type=bt, name=btrc, init=init))
         m_lines.append(surf.part("cb", "valRecMapField").format(
             c_field=fname, c_field_type=fct, owner=name, field=btrc))
@@ -182,3 +178,213 @@ def emit_value_record(surf: Surface, conv: Convention, rec: dict, val_recs: dict
     return ([surf.part("cb", "valRecStruct").format(name=name, fields="\n".join(f_lines)),
              surf.part("cb", "valRecMap").format(c_type=ct, name=name, fields="\n".join(m_lines))],
             {"name": name, "c_type": ct, "by_value": True, "fields": rep_fields})
+
+
+def inout_len_type(cls, p: RawParam) -> str:
+    """Returns integer btrc type if `p` is a non-const 1-pointer integer length out/inout param."""
+    lref = cls._resolve_alias(p.type)
+    if lref.c_tag or lref.pointers != 1 or lref.is_const or lref.array_len is not None or lref.sal_count:
+        return ""
+    tm = cls.conv.type_maps.get(lref.base, {})
+    bt = "" if tm.get("valueRecord") else tm.get("to", "")
+    return bt if bt in cls.int_types else ""
+
+
+def prepass_buf_pairs(cls, raw_params: list[RawParam], pnames: list[str], by_name: dict[str, int],
+                      p_ov: dict[str, str], skip: set[int], sym_key: str) -> dict[int, tuple[str, int]]:
+    """Pre-pass pairing non-adjacent `buffer:<len>` and `[nullable_]inout_buffer:<len>` overrides."""
+    pairs: dict[int, tuple[str, int]] = {}
+    for i, p in enumerate(raw_params):
+        if i in skip:
+            continue
+        okey = next((k for k in (p.name, pnames[i], f"arg{i}") if k in p_ov), "")
+        po = p_ov.get(okey, "")
+        if not po.startswith(("buffer:", "inout_buffer:", "nullable_inout_buffer:")):
+            continue
+        if p.type.sal_count:
+            raise cls._err(f"buffer override conflicts with SAL count on '{p.name or pnames[i]}' in '{sym_key}'")
+        mode, lname = po.split(":", 1)
+        if lname not in by_name:
+            raise cls._err(f"buffer override on '{p.name or pnames[i]}' names unknown length '{lname}' in '{sym_key}'")
+        lidx = by_name[lname]
+        if lidx == i or lidx in skip:
+            raise cls._err(f"invalid paired length parameter '{lname}' in '{sym_key}'")
+        if mode == "buffer":
+            if not cls._int_len_type(raw_params[lidx]):
+                raise cls._err(f"buffer length parameter '{lname}' must be integer in '{sym_key}'")
+        elif not inout_len_type(cls, raw_params[lidx]):
+            raise cls._err(f"inout_buffer length '{lname}' must be non-const integer pointer in '{sym_key}'")
+        skip.add(lidx)
+        pairs[i] = (mode, lidx)
+    return pairs
+
+
+def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str, sym_key: str, idx: int,
+                         raw_void: str, ov_buf_pairs: dict[int, tuple[str, int]],
+                         raw_params: list[RawParam]) -> BoundParam | None:
+    """Classifies `buffer:`, `inout_buffer:`, `inout`, `view:`, `out_view:`, `callback_ctx:`, `raw_buffer`."""
+    if idx in ov_buf_pairs:
+        mode, lidx = ov_buf_pairs[idx]
+        len_p = raw_params[lidx]
+        elem = cls._buf_elem(ref) if (ref.pointers == 1 and ref.array_len is None and ref.fn_ptr is None) else None
+        if elem is None or (mode != "buffer" and ref.is_const):
+            raise cls._err(f"{mode} override on incompatible '{p.name or pname}' of '{sym_key}'")
+        if mode == "buffer":
+            return cls._buf_param(pname, ref, elem, "manifest", idx, lidx, len_p)
+        is_null = mode.startswith("nullable_")
+        rt = cls._opt(cls._mp("rangeType").format(elem=elem), is_null)
+        at = cls._mp("addrType").format(elem=elem)
+        len_c = brep.strip_one_ptr(cls._c_abi(cls._resolve_alias(len_p.type)))
+        return BoundParam(pname, "inout_buffer", rt, at, cls._c_abi(ref), ref.raw, "manifest", is_null,
+                          elem_type=elem, check=cls._buf_elem_check(ref), paired_idx=lidx, orig_idx=idx,
+                          len_type=inout_len_type(cls, len_p), len_c_type=len_c)
+    if po == "inout":
+        if ref.pointers != 1 or ref.is_const or ref.array_len is not None or ref.fn_ptr is not None or ref.sal_count:
+            raise cls._err(f"inout override on incompatible '{p.name or pname}' of '{sym_key}'")
+        tm = {} if ref.c_tag else cls.conv.type_maps.get(ref.base, {})
+        sc = "" if tm.get("valueRecord") else tm.get("to", "")
+        chk_s = tm.get("check", "") if sc else ""
+        if not sc:
+            es = br.enum_scalar(RawTypeRef(ref.base, ref.base, c_tag=ref.c_tag), cls.conv, cls.unit)
+            sc = es if es in cls.int_types else ""
+        if not sc or sc == raw_void:
+            raise cls._err(f"inout override on non-scalar '{p.name or pname}' of '{sym_key}'")
+        inner_c = cls._c_abi(RawTypeRef(ref.base, ref.base, c_tag=ref.c_tag))
+        return BoundParam(pname, "inout_scalar", sc, cls._mp("addrType").format(elem=sc), inner_c, ref.raw,
+                          "manifest", elem_type=sc, check=chk_s, orig_idx=idx)
+    if po.startswith("view:"):
+        vn = po[5:]
+        if (vn not in cls.valid_views or ref.pointers != 1 or ref.array_len is not None
+                or ref.fn_ptr is not None or ref.sal_count or (cls.valid_views[vn] == "ro" and not ref.is_const)):
+            raise cls._err(f"view override '{po}' on incompatible '{p.name or pname}' of '{sym_key}'")
+        cls.used_views.add(vn)
+        return BoundParam(pname, "view", vn, cls._mp("rawPtr"), cls._c_abi(ref), ref.raw, "manifest",
+                          handle=vn, orig_idx=idx)
+    if po.startswith("out_view:"):
+        vn = po[9:]
+        if (vn not in cls.valid_views or ref.pointers != 2 or ref.mid_const or ref.array_len is not None
+                or ref.fn_ptr is not None or ref.sal_count or (cls.valid_views[vn] == "rw" and ref.is_const)):
+            raise cls._err(f"out_view override '{po}' on incompatible '{p.name or pname}' of '{sym_key}'")
+        cls.used_views.add(vn)
+        rp = cls._mp("rawPtr")
+        return BoundParam(pname, "out_view", vn, cls._mp("addrType").format(elem=rp), cls._c_abi(ref), ref.raw,
+                          "manifest", handle=vn, elem_type=rp, orig_idx=idx)
+    if po.startswith(("out_handle:", "nullable_out_handle:")):
+        is_null, hn = po.startswith("nullable_"), po.split(":", 1)[1]
+        is_vpp = (ref.pointers == 2 and not ref.is_const and not ref.mid_const and not ref.c_tag
+                  and ref.array_len is None and ref.fn_ptr is None and not ref.sal_count
+                  and cls.conv.type_maps.get(ref.base, {}).get("to") == raw_void)
+        bh = bhand.materialize_in_classifier(cls, hn) if is_vpp else None
+        if bh is None or bh.ownership == "rec_alloc" or bh.raw_type != cls._mp("rawPtr"):
+            raise cls._err(f"out_handle override '{po}' on incompatible '{p.name or pname}' of '{sym_key}'")
+        at = cls._mp("addrType").format(elem=bh.raw_type)
+        return BoundParam(pname, "out_handle", cls._opt(bh.name, is_null), at, cls._c_abi(ref), ref.raw,
+                          "manifest", is_null, handle=bh.name, elem_type=bh.raw_type, orig_idx=idx)
+    if po.startswith(("callback_ctx:", "nullable_callback_ctx:")):
+        is_null, cbn = po.startswith("nullable_"), po.split(":", 1)[1]
+        is_vp = (ref.pointers == 1 and ref.array_len is None and ref.fn_ptr is None and not ref.c_tag
+                 and not ref.sal_count and cls.conv.type_maps.get(ref.base, {}).get("to") == raw_void)
+        if cbn not in cls.cb_names or not is_vp:
+            raise cls._err(f"callback_ctx override '{po}' on incompatible '{p.name or pname}' of '{sym_key}'")
+        return BoundParam(pname, "callback_ctx", cls._opt(cbn, is_null), cls._mp("rawPtr"), cls._c_abi(ref), ref.raw,
+                          "manifest", is_null, handle=cbn, orig_idx=idx)
+    if po in ("raw_buffer", "nullable_raw_buffer"):
+        if ref.pointers != 1 or ref.array_len is not None or ref.fn_ptr is not None or ref.sal_count:
+            raise cls._err(f"{po} override on incompatible '{p.name or pname}' of '{sym_key}'")
+        elem = cls._buf_elem(ref)
+        if elem is None:
+            raise cls._err(f"{po} override on incompatible '{p.name or pname}' of '{sym_key}'")
+        is_null = po.startswith("nullable_")
+        return BoundParam(pname, "raw_buffer", cls._opt(cls._mp("rangeType").format(elem=elem), is_null),
+                          cls._mp("addrType").format(elem=elem), cls._c_abi(ref), ref.raw, "manifest",
+                          is_null, elem_type=elem, check=cls._buf_elem_check(ref), orig_idx=idx)
+    return None
+
+
+def classify_array_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str, sym_key: str,
+                         idx: int, raw_void: str) -> BoundParam:
+    """Classifies fixed-size C array parameters as `in_array` or `out_array`."""
+    if br.is_valid_in_array(ref, po, cls.conv, raw_void):
+        elem = cls.conv.type_maps[ref.base]["to"]
+        ctok = cls.conv.first_token("const_tok")
+        c_abi = f"{ctok} {ref.base} *" if (ref.is_const and ctok) else f"{ref.base} *"
+        return BoundParam(pname, "in_array", cls._mp("rangeType").format(elem=elem),
+                          cls._mp("addrType").format(elem=elem), c_abi, ref.raw, "manifest",
+                          elem_type=elem, count=ref.array_len, orig_idx=idx)
+    if not br.is_valid_out_array(ref, po, cls.conv, raw_void):
+        raise cls._err(f"fixed-size array '{p.name or pname}' of '{sym_key}' ({p.type.raw}) not bindable")
+    elem = cls.conv.type_maps[ref.base]["to"]
+    return BoundParam(pname, "out_array", elem, cls._mp("addrType").format(elem=elem),
+                      f"{ref.base} *", ref.raw, "manifest" if po else "convention",
+                      elem_type=elem, count=ref.array_len, orig_idx=idx)
+
+
+def classify_view_result(cls, ov_res: str, rref: RawTypeRef, sym_key: str) -> tuple[str, str, str, str, str]:
+    """Validates and classifies a `result = "view:<ViewName>"` override."""
+    vn = ov_res[5:]
+    if (vn not in cls.valid_views or rref.pointers != 1 or rref.array_len is not None
+            or (cls.valid_views[vn] == "rw" and rref.is_const)):
+        raise cls._err(f"result override '{ov_res}' is incompatible with '{sym_key}'")
+    cls.used_views.add(vn)
+    return "view", vn, cls._mp("rawPtr"), vn, "manifest"
+
+
+def validate_realtime_func(cls, fn, sym_key: str, ret_role: str, status: dict, blocking: str,
+                           params: list[BoundParam]) -> None:
+    """Enforces strict `@realtime` safety on C functions marked `realtime = true`."""
+    if fn.kind != "c_fn" or status or blocking or ret_role not in ("unit", "scalar", "view"):
+        raise cls._err(f"realtime override on '{sym_key}' forbids status checks, blocking, or heap/text results")
+    ok_roles = ("scalar", "view", "out_view", "buffer", "inout_buffer", "raw_buffer",
+                "out_scalar", "inout_scalar", "handle", "callback_ctx")
+    for p in params:
+        if p.role not in ok_roles or p.ownership == "consumed" or p.check == "nonNegative":
+            raise cls._err(f"realtime override on '{sym_key}' forbids parameter '{p.name}' ({p.role})")
+        if p.role in ("buffer", "inout_buffer") and p.paired_idx >= 0 and p.len_type:
+            lr = cls.type_ranges.get(p.len_type)
+            if lr is not None and lr[1] < (1 << 63) - 1:
+                raise cls._err(f"realtime override on '{sym_key}' forbids throwing length check on '{p.name}'")
+
+
+def classify_text_like(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str, sym_key: str,
+                       idx: int) -> BoundParam | None:
+    """Classifies `text`, `wide_text`, and `str_array` parameters via overrides or conventions."""
+    kind = (po.removeprefix("nullable_") if po in ("text", "nullable_text", "wide_text", "nullable_wide_text",
+                                                   "str_array", "nullable_str_array")
+            else ("str_array" if not po and cls._has_rule("str_array", ref, "inp") else ""))
+    if not kind:
+        return None
+    u16, rp = cls._mp("rawU16"), cls._mp("rawPtr")
+    ok = (cls._has_rule(kind, ref, "inp")
+          or (kind == "text" and ref.pointers == 1 and not cls._has_handle(ref.raw, c_tag=ref.c_tag)
+              and cls._buf_elem(ref) in cls.byte_types)
+          or (kind == "wide_text" and ref.pointers == 1 and cls._buf_elem(ref) == u16)
+          or (kind == "str_array" and ref.pointers == 2 and cls._buf_elem(ref) in cls.byte_types))
+    if not ok:
+        raise cls._err(f"{kind} override on incompatible '{p.name or pname}' of '{sym_key}'")
+    is_null = po.startswith("nullable_") or bool(ref.nullable is True or (not po and p.optional))
+    bt, raw_t, elem = (
+        (cls._mp("textType"), rp, "") if kind == "text" else
+        (cls._mp("rangeType").format(elem=u16), cls._mp("addrType").format(elem=u16), u16)
+        if kind == "wide_text" else (cls._mp("vecType").format(elem=cls._mp("textType")), cls._mp("ptrListType"), ""))
+    return BoundParam(pname, kind, cls._opt(bt, is_null), raw_t, ref.raw, ref.raw,
+                      "manifest" if po else "convention", is_null, elem_type=elem, orig_idx=idx)
+
+
+def add_receiver(cls, fn, sym_key: str, taken: set[str], params: list[BoundParam]) -> None:
+    """Appends an ObjC/JVM/WebIDL instance receiver parameter when `fn` is non-static."""
+    if not fn.owner or fn.is_static:
+        return
+    raw_own, role = (
+        (f"{fn.owner} *", "objc_self") if fn.kind == "objc_msg"
+        else ((f"L{fn.owner};" if fn.kind == "jvm_fn" else fn.owner), "handle")
+        if fn.kind in ("jvm_fn", "idl_fn") else ("", ""))
+    if not raw_own:
+        return
+    if (oh := cls._match_handle(raw_own)) is None:
+        raise cls._err(f"cannot classify receiver '{fn.owner}' of '{sym_key}'")
+    rh = cls._match_handle((rref := cls._resolve_alias(fn.result)).raw, rref.c_tag) if (
+        role == "objc_self" and oh.retain) else None
+    own = "consumed" if (rh and rh.retain == oh.retain and br.consumes_self(fn, cls.conv)) else "borrowed"
+    c_abi = (cls.conv.first_token("objc_id") or oh.c_type) if role == "objc_self" else oh.raw_type
+    params.append(BoundParam(br.safe_param_name("target", 0, taken), role, oh.name, oh.raw_type, c_abi, raw_own,
+                             "decl", ownership=own, handle=oh.name, orig_idx=-2))

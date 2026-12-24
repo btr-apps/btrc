@@ -85,6 +85,12 @@ irreducible externPtrParam;
 	post = "*({name}) = btrc__from_c__{T}__(btrc__out__{name});")
 irreducible externOutStructParam;
 
+@emit("{T} *{name}", name = "{name}", arg = "&btrc__io__{name}", abi = "{cType} *",
+	objcArg = "&btrc__io__{name}", objcAbi = "{cType} *",
+	pre = "{cType} btrc__io__{name} = ({cType})(*({name}));",
+	post = "*({name}) = ({T})btrc__io__{name};")
+irreducible externInoutParam;
+
 @when(R, void)
 @emit("{result} {name}({parameters:, |void}) {{\n\t{parameters.pre:\n}\n\t(void)({symbol}({parameters.arg:, }));\n\t{parameters.post:\n}\n}}",
 	declarations = "{result} {name}({parameters:, |void});")
@@ -136,6 +142,11 @@ irreducible externObjcMsg;
 @include("objc/runtime.h")
 irreducible externObjcRuntime;
 
+@emit("",
+	helpers = "static inline uint32_t btrc__com_addref_call__(void *p__) {{\n\tif (p__ != NULL) {{\n\t\treturn ((uint32_t (*)(void *)){helper.comIface}((const void *)p__, 1U))(p__);\n\t}}\n\treturn 0U;\n}}\nstatic inline uint32_t btrc__com_release_call__(void *p__) {{\n\tif (p__ != NULL) {{\n\t\treturn ((uint32_t (*)(void *)){helper.comIface}((const void *)p__, 2U))(p__);\n\t}}\n\treturn 0U;\n}}")
+@include("stddef.h", "stdint.h")
+irreducible externComRuntime;
+
 @emit("((uint8_t *)(uintptr_t)sel_registerName(\"{name}\"))")
 @include("objc/runtime.h", "stdint.h")
 irreducible externObjcSel;
@@ -150,66 +161,66 @@ irreducible externObjcClass;
 helper jniEnv;
 
 @when(R, void)
-@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL) {{\n\t\treturn;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, } }};\n\tsize_t argc__ = (sizeof(args__) / sizeof(args__[0])) - 1U;\n\tif (strcmp(\"{owner}\", \"btrc/jni\") == 0) {{\n\t\tif (strcmp(\"{symbol}\", \"jniRelease\") == 0 && argc__ >= 1U && args__[1].l != NULL) {{\n\t\t\t(*env__)->DeleteGlobalRef(env__, args__[1].l);\n\t\t}}\n\t\treturn;\n\t}}\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn;\n\t}}\n\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\tif (sm__ != NULL) {{\n\t\t(*env__)->CallStaticVoidMethodA(env__, cls__, sm__, args__ + 1);\n\t}} else if (argc__ >= 1U && args__[1].l != NULL) {{\n\t\t(*env__)->ExceptionClear(env__);\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\t(*env__)->CallVoidMethodA(env__, args__[1].l, im__, args__ + 2);\n\t\t}}\n\t}}\n\t(*env__)->DeleteLocalRef(env__, cls__);\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n#endif\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL) {{\n\t\treturn;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, }, {{ .j = 0 }} }};\n\tsize_t argc__ = (sizeof(args__) / sizeof(args__[0])) - 2U;\n\tif (strcmp(\"{callKind}\", \"helper\") == 0) {{\n\t\tif (argc__ >= 1U && args__[1].l != NULL && strcmp(\"{symbol}\", \"jniRelease\") == 0) {{\n\t\t\t(*env__)->DeleteGlobalRef(env__, args__[1].l);\n\t\t}}\n\t\treturn;\n\t}}\n\tif ((*env__)->ExceptionCheck(env__)) {{\n\t\treturn;\n\t}}\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn;\n\t}}\n\tif (strcmp(\"{callKind}\", \"static\") == 0) {{\n\t\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (sm__ != NULL) {{\n\t\t\t(*env__)->CallStaticVoidMethodA(env__, cls__, sm__, args__ + 1);\n\t\t}}\n\t}} else if (argc__ >= 1U && args__[1].l != NULL) {{\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\t(*env__)->CallVoidMethodA(env__, args__[1].l, im__, args__ + 2);\n\t\t}}\n\t}}\n\t(*env__)->DeleteLocalRef(env__, cls__);\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n#endif\n}}",
 	declarations = "{result} {name}({parameters:, |void});")
 @include("stddef.h", "stdint.h", "string.h")
 irreducible externJni;
 
 @when(R, address)
-@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL) {{\n\t\treturn NULL;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, } }};\n\tsize_t argc__ = (sizeof(args__) / sizeof(args__[0])) - 1U;\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn NULL;\n\t}}\n\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\tjobject out__ = NULL;\n\tif (sm__ != NULL) {{\n\t\tout__ = (*env__)->CallStaticObjectMethodA(env__, cls__, sm__, args__ + 1);\n\t}} else if (argc__ >= 1U && args__[1].l != NULL) {{\n\t\t(*env__)->ExceptionClear(env__);\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\tout__ = (*env__)->CallObjectMethodA(env__, args__[1].l, im__, args__ + 2);\n\t\t}}\n\t}}\n\tjobject gref__ = out__ != NULL ? (*env__)->NewGlobalRef(env__, out__) : NULL;\n\tif (out__ != NULL) {{\n\t\t(*env__)->DeleteLocalRef(env__, out__);\n\t}}\n\t(*env__)->DeleteLocalRef(env__, cls__);\n\treturn ({result})(uintptr_t)gref__;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL || (*env__)->ExceptionCheck(env__)) {{\n\t\treturn NULL;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, }, {{ .j = 0 }} }};\n\tsize_t argc__ = (sizeof(args__) / sizeof(args__[0])) - 2U;\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn NULL;\n\t}}\n\tjobject out__ = NULL;\n\tif (strcmp(\"{callKind}\", \"ctor\") == 0) {{\n\t\tjmethodID cm__ = (*env__)->GetMethodID(env__, cls__, \"<init>\", \"{sig}\");\n\t\tif (cm__ != NULL) {{\n\t\t\tout__ = (*env__)->NewObjectA(env__, cls__, cm__, args__ + 1);\n\t\t}}\n\t}} else if (strcmp(\"{callKind}\", \"static\") == 0) {{\n\t\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (sm__ != NULL) {{\n\t\t\tout__ = (*env__)->CallStaticObjectMethodA(env__, cls__, sm__, args__ + 1);\n\t\t}}\n\t}} else if (argc__ >= 1U && args__[1].l != NULL) {{\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\tout__ = (*env__)->CallObjectMethodA(env__, args__[1].l, im__, args__ + 2);\n\t\t}}\n\t}}\n\tjobject gref__ = (out__ != NULL && !(*env__)->ExceptionCheck(env__)) ? (*env__)->NewGlobalRef(env__, out__) : NULL;\n\tif (out__ != NULL) {{\n\t\t(*env__)->DeleteLocalRef(env__, out__);\n\t}}\n\t(*env__)->DeleteLocalRef(env__, cls__);\n\treturn ({result})(uintptr_t)gref__;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
 	declarations = "{result} {name}({parameters:, |void});")
 @include("stddef.h", "stdint.h", "string.h")
 irreducible externJni;
 
 @when(R, bool)
-@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL) {{\n\t\treturn false;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, } }};\n\tsize_t argc__ = (sizeof(args__) / sizeof(args__[0])) - 1U;\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn false;\n\t}}\n\tbool res__ = false;\n\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\tif (sm__ != NULL) {{\n\t\tres__ = (*env__)->CallStaticBooleanMethodA(env__, cls__, sm__, args__ + 1) != 0;\n\t}} else if (argc__ >= 1U && args__[1].l != NULL) {{\n\t\t(*env__)->ExceptionClear(env__);\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\tres__ = (*env__)->CallBooleanMethodA(env__, args__[1].l, im__, args__ + 2) != 0;\n\t\t}}\n\t}}\n\t(*env__)->DeleteLocalRef(env__, cls__);\n\treturn res__;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn false;\n#endif\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL || (*env__)->ExceptionCheck(env__)) {{\n\t\treturn false;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, }, {{ .j = 0 }} }};\n\tsize_t argc__ = (sizeof(args__) / sizeof(args__[0])) - 2U;\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn false;\n\t}}\n\tbool res__ = false;\n\tif (strcmp(\"{callKind}\", \"static\") == 0) {{\n\t\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (sm__ != NULL) {{\n\t\t\tres__ = (*env__)->CallStaticBooleanMethodA(env__, cls__, sm__, args__ + 1) != 0;\n\t\t}}\n\t}} else if (argc__ >= 1U && args__[1].l != NULL) {{\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\tres__ = (*env__)->CallBooleanMethodA(env__, args__[1].l, im__, args__ + 2) != 0;\n\t\t}}\n\t}}\n\t(*env__)->DeleteLocalRef(env__, cls__);\n\treturn res__;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn false;\n#endif\n}}",
 	declarations = "{result} {name}({parameters:, |void});")
 @include("stdbool.h", "stddef.h", "stdint.h", "string.h")
 irreducible externJni;
 
 @when(R, i8)
-@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL) {{\n\t\treturn 0;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, } }};\n\tsize_t argc__ = (sizeof(args__) / sizeof(args__[0])) - 1U;\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn 0;\n\t}}\n\t{result} res__ = 0;\n\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\tif (sm__ != NULL) {{\n\t\tres__ = ({result})(*env__)->CallStaticByteMethodA(env__, cls__, sm__, args__ + 1);\n\t}} else if (argc__ >= 1U && args__[1].l != NULL) {{\n\t\t(*env__)->ExceptionClear(env__);\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\tres__ = ({result})(*env__)->CallByteMethodA(env__, args__[1].l, im__, args__ + 2);\n\t\t}}\n\t}}\n\t(*env__)->DeleteLocalRef(env__, cls__);\n\treturn res__;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL || (*env__)->ExceptionCheck(env__)) {{\n\t\treturn 0;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, }, {{ .j = 0 }} }};\n\tsize_t argc__ = (sizeof(args__) / sizeof(args__[0])) - 2U;\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn 0;\n\t}}\n\t{result} res__ = 0;\n\tif (strcmp(\"{callKind}\", \"static\") == 0) {{\n\t\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (sm__ != NULL) {{\n\t\t\tres__ = ({result})(*env__)->CallStaticByteMethodA(env__, cls__, sm__, args__ + 1);\n\t\t}}\n\t}} else if (argc__ >= 1U && args__[1].l != NULL) {{\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\tres__ = ({result})(*env__)->CallByteMethodA(env__, args__[1].l, im__, args__ + 2);\n\t\t}}\n\t}}\n\t(*env__)->DeleteLocalRef(env__, cls__);\n\treturn res__;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
 	declarations = "{result} {name}({parameters:, |void});")
 @include("stddef.h", "stdint.h", "string.h")
 irreducible externJni;
 
 @when(R, i16)
-@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL) {{\n\t\treturn 0;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, } }};\n\tsize_t argc__ = (sizeof(args__) / sizeof(args__[0])) - 1U;\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn 0;\n\t}}\n\t{result} res__ = 0;\n\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\tif (sm__ != NULL) {{\n\t\tres__ = ({result})(*env__)->CallStaticShortMethodA(env__, cls__, sm__, args__ + 1);\n\t}} else if (argc__ >= 1U && args__[1].l != NULL) {{\n\t\t(*env__)->ExceptionClear(env__);\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\tres__ = ({result})(*env__)->CallShortMethodA(env__, args__[1].l, im__, args__ + 2);\n\t\t}}\n\t}}\n\t(*env__)->DeleteLocalRef(env__, cls__);\n\treturn res__;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL || (*env__)->ExceptionCheck(env__)) {{\n\t\treturn 0;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, }, {{ .j = 0 }} }};\n\tsize_t argc__ = (sizeof(args__) / sizeof(args__[0])) - 2U;\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn 0;\n\t}}\n\t{result} res__ = 0;\n\tif (strcmp(\"{callKind}\", \"static\") == 0) {{\n\t\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (sm__ != NULL) {{\n\t\t\tres__ = ({result})(*env__)->CallStaticShortMethodA(env__, cls__, sm__, args__ + 1);\n\t\t}}\n\t}} else if (argc__ >= 1U && args__[1].l != NULL) {{\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\tres__ = ({result})(*env__)->CallShortMethodA(env__, args__[1].l, im__, args__ + 2);\n\t\t}}\n\t}}\n\t(*env__)->DeleteLocalRef(env__, cls__);\n\treturn res__;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
 	declarations = "{result} {name}({parameters:, |void});")
 @include("stddef.h", "stdint.h", "string.h")
 irreducible externJni;
 
 @when(R, u16)
-@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL) {{\n\t\treturn 0;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, } }};\n\tsize_t argc__ = (sizeof(args__) / sizeof(args__[0])) - 1U;\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn 0;\n\t}}\n\t{result} res__ = 0;\n\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\tif (sm__ != NULL) {{\n\t\tres__ = ({result})(*env__)->CallStaticCharMethodA(env__, cls__, sm__, args__ + 1);\n\t}} else if (argc__ >= 1U && args__[1].l != NULL) {{\n\t\t(*env__)->ExceptionClear(env__);\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\tres__ = ({result})(*env__)->CallCharMethodA(env__, args__[1].l, im__, args__ + 2);\n\t\t}}\n\t}}\n\t(*env__)->DeleteLocalRef(env__, cls__);\n\treturn res__;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL || (*env__)->ExceptionCheck(env__)) {{\n\t\treturn 0;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, }, {{ .j = 0 }} }};\n\tsize_t argc__ = (sizeof(args__) / sizeof(args__[0])) - 2U;\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn 0;\n\t}}\n\t{result} res__ = 0;\n\tif (strcmp(\"{callKind}\", \"static\") == 0) {{\n\t\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (sm__ != NULL) {{\n\t\t\tres__ = ({result})(*env__)->CallStaticCharMethodA(env__, cls__, sm__, args__ + 1);\n\t\t}}\n\t}} else if (argc__ >= 1U && args__[1].l != NULL) {{\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\tres__ = ({result})(*env__)->CallCharMethodA(env__, args__[1].l, im__, args__ + 2);\n\t\t}}\n\t}}\n\t(*env__)->DeleteLocalRef(env__, cls__);\n\treturn res__;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
 	declarations = "{result} {name}({parameters:, |void});")
 @include("stddef.h", "stdint.h", "string.h")
 irreducible externJni;
 
 @when(R, i64, u64)
-@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL) {{\n\t\treturn 0;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, } }};\n\tsize_t argc__ = (sizeof(args__) / sizeof(args__[0])) - 1U;\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn 0;\n\t}}\n\t{result} res__ = 0;\n\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\tif (sm__ != NULL) {{\n\t\tres__ = ({result})(*env__)->CallStaticLongMethodA(env__, cls__, sm__, args__ + 1);\n\t}} else if (argc__ >= 1U && args__[1].l != NULL) {{\n\t\t(*env__)->ExceptionClear(env__);\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\tres__ = ({result})(*env__)->CallLongMethodA(env__, args__[1].l, im__, args__ + 2);\n\t\t}}\n\t}}\n\t(*env__)->DeleteLocalRef(env__, cls__);\n\treturn res__;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL || (*env__)->ExceptionCheck(env__)) {{\n\t\treturn 0;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, }, {{ .j = 0 }} }};\n\tsize_t argc__ = (sizeof(args__) / sizeof(args__[0])) - 2U;\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn 0;\n\t}}\n\t{result} res__ = 0;\n\tif (strcmp(\"{callKind}\", \"static\") == 0) {{\n\t\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (sm__ != NULL) {{\n\t\t\tres__ = ({result})(*env__)->CallStaticLongMethodA(env__, cls__, sm__, args__ + 1);\n\t\t}}\n\t}} else if (argc__ >= 1U && args__[1].l != NULL) {{\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\tres__ = ({result})(*env__)->CallLongMethodA(env__, args__[1].l, im__, args__ + 2);\n\t\t}}\n\t}}\n\t(*env__)->DeleteLocalRef(env__, cls__);\n\treturn res__;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
 	declarations = "{result} {name}({parameters:, |void});")
 @include("stddef.h", "stdint.h", "string.h")
 irreducible externJni;
 
 @when(R, f32)
-@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL) {{\n\t\treturn 0.0f;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, } }};\n\tsize_t argc__ = (sizeof(args__) / sizeof(args__[0])) - 1U;\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn 0.0f;\n\t}}\n\t{result} res__ = 0.0f;\n\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\tif (sm__ != NULL) {{\n\t\tres__ = ({result})(*env__)->CallStaticFloatMethodA(env__, cls__, sm__, args__ + 1);\n\t}} else if (argc__ >= 1U && args__[1].l != NULL) {{\n\t\t(*env__)->ExceptionClear(env__);\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\tres__ = ({result})(*env__)->CallFloatMethodA(env__, args__[1].l, im__, args__ + 2);\n\t\t}}\n\t}}\n\t(*env__)->DeleteLocalRef(env__, cls__);\n\treturn res__;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL || (*env__)->ExceptionCheck(env__)) {{\n\t\treturn 0.0f;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, }, {{ .j = 0 }} }};\n\tsize_t argc__ = (sizeof(args__) / sizeof(args__[0])) - 2U;\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn 0.0f;\n\t}}\n\t{result} res__ = 0.0f;\n\tif (strcmp(\"{callKind}\", \"static\") == 0) {{\n\t\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (sm__ != NULL) {{\n\t\t\tres__ = ({result})(*env__)->CallStaticFloatMethodA(env__, cls__, sm__, args__ + 1);\n\t\t}}\n\t}} else if (argc__ >= 1U && args__[1].l != NULL) {{\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\tres__ = ({result})(*env__)->CallFloatMethodA(env__, args__[1].l, im__, args__ + 2);\n\t\t}}\n\t}}\n\t(*env__)->DeleteLocalRef(env__, cls__);\n\treturn res__;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
 	declarations = "{result} {name}({parameters:, |void});")
 @include("stddef.h", "stdint.h", "string.h")
 irreducible externJni;
 
 @when(R, f64)
-@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL) {{\n\t\treturn 0.0;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, } }};\n\tsize_t argc__ = (sizeof(args__) / sizeof(args__[0])) - 1U;\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn 0.0;\n\t}}\n\t{result} res__ = 0.0;\n\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\tif (sm__ != NULL) {{\n\t\tres__ = ({result})(*env__)->CallStaticDoubleMethodA(env__, cls__, sm__, args__ + 1);\n\t}} else if (argc__ >= 1U && args__[1].l != NULL) {{\n\t\t(*env__)->ExceptionClear(env__);\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\tres__ = ({result})(*env__)->CallDoubleMethodA(env__, args__[1].l, im__, args__ + 2);\n\t\t}}\n\t}}\n\t(*env__)->DeleteLocalRef(env__, cls__);\n\treturn res__;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL || (*env__)->ExceptionCheck(env__)) {{\n\t\treturn 0.0;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, }, {{ .j = 0 }} }};\n\tsize_t argc__ = (sizeof(args__) / sizeof(args__[0])) - 2U;\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn 0.0;\n\t}}\n\t{result} res__ = 0.0;\n\tif (strcmp(\"{callKind}\", \"static\") == 0) {{\n\t\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (sm__ != NULL) {{\n\t\t\tres__ = ({result})(*env__)->CallStaticDoubleMethodA(env__, cls__, sm__, args__ + 1);\n\t\t}}\n\t}} else if (argc__ >= 1U && args__[1].l != NULL) {{\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\tres__ = ({result})(*env__)->CallDoubleMethodA(env__, args__[1].l, im__, args__ + 2);\n\t\t}}\n\t}}\n\t(*env__)->DeleteLocalRef(env__, cls__);\n\treturn res__;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
 	declarations = "{result} {name}({parameters:, |void});")
 @include("stddef.h", "stdint.h", "string.h")
 irreducible externJni;
 
 @when(R, integer)
-@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL) {{\n\t\treturn 0;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, } }};\n\tsize_t argc__ = (sizeof(args__) / sizeof(args__[0])) - 1U;\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn 0;\n\t}}\n\t{result} res__ = 0;\n\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\tif (sm__ != NULL) {{\n\t\tres__ = ({result})(*env__)->CallStaticIntMethodA(env__, cls__, sm__, args__ + 1);\n\t}} else if (argc__ >= 1U && args__[1].l != NULL) {{\n\t\t(*env__)->ExceptionClear(env__);\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\tres__ = ({result})(*env__)->CallIntMethodA(env__, args__[1].l, im__, args__ + 2);\n\t\t}}\n\t}}\n\t(*env__)->DeleteLocalRef(env__, cls__);\n\treturn res__;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL || (*env__)->ExceptionCheck(env__)) {{\n\t\treturn 0;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, }, {{ .j = 0 }} }};\n\tsize_t argc__ = (sizeof(args__) / sizeof(args__[0])) - 2U;\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn 0;\n\t}}\n\t{result} res__ = 0;\n\tif (strcmp(\"{callKind}\", \"static\") == 0) {{\n\t\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (sm__ != NULL) {{\n\t\t\tres__ = ({result})(*env__)->CallStaticIntMethodA(env__, cls__, sm__, args__ + 1);\n\t\t}}\n\t}} else if (argc__ >= 1U && args__[1].l != NULL) {{\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\tres__ = ({result})(*env__)->CallIntMethodA(env__, args__[1].l, im__, args__ + 2);\n\t\t}}\n\t}}\n\t(*env__)->DeleteLocalRef(env__, cls__);\n\treturn res__;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
 	declarations = "{result} {name}({parameters:, |void});")
 @include("stddef.h", "stdint.h", "string.h")
 irreducible externJni;
 
-@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL) {{\n\t\treturn ({result}){{ 0 }};\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, } }};\n\tsize_t argc__ = (sizeof(args__) / sizeof(args__[0])) - 1U;\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn ({result}){{ 0 }};\n\t}}\n\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\tjobject out__ = NULL;\n\tif (sm__ != NULL) {{\n\t\tout__ = (*env__)->CallStaticObjectMethodA(env__, cls__, sm__, args__ + 1);\n\t}} else if (argc__ >= 1U && args__[1].l != NULL) {{\n\t\t(*env__)->ExceptionClear(env__);\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\tout__ = (*env__)->CallObjectMethodA(env__, args__[1].l, im__, args__ + 2);\n\t\t}}\n\t}}\n\t(*env__)->DeleteLocalRef(env__, cls__);\n\treturn ({result})(uintptr_t)out__;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL || (*env__)->ExceptionCheck(env__)) {{\n\t\treturn ({result}){{ 0 }};\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, }, {{ .j = 0 }} }};\n\tsize_t argc__ = (sizeof(args__) / sizeof(args__[0])) - 2U;\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn ({result}){{ 0 }};\n\t}}\n\tjobject out__ = NULL;\n\tif (strcmp(\"{callKind}\", \"static\") == 0) {{\n\t\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (sm__ != NULL) {{\n\t\t\tout__ = (*env__)->CallStaticObjectMethodA(env__, cls__, sm__, args__ + 1);\n\t\t}}\n\t}} else if (argc__ >= 1U && args__[1].l != NULL) {{\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\tout__ = (*env__)->CallObjectMethodA(env__, args__[1].l, im__, args__ + 2);\n\t\t}}\n\t}}\n\t(*env__)->DeleteLocalRef(env__, cls__);\n\treturn ({result})(uintptr_t)out__;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
 	declarations = "{result} {name}({parameters:, |void});")
 @include("stddef.h", "stdint.h", "string.h")
 irreducible externJni;
@@ -242,6 +253,46 @@ irreducible externWinError;
 @emit("((int32_t)WSAGetLastError())")
 @include("stdint.h")
 irreducible externWsaError;
+
+@emit("btrc__jni_check_exc__()",
+	helpers = "static inline bool btrc__jni_check_exc__(void) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ != NULL && (*env__)->ExceptionCheck(env__)) {{\n\t\t(*env__)->ExceptionClear(env__);\n\t\treturn true;\n\t}}\n#endif\n\treturn false;\n}}")
+@include("stdbool.h", "stddef.h")
+irreducible externJniCheckException;
+
+@emit("btrc__jni_str_new__(({utf8}), ({byteLen}))",
+	helpers = "static inline uint8_t *btrc__jni_str_new__(const uint8_t *utf8__, int64_t byte_len__) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL || byte_len__ < 0 || byte_len__ > INT32_MAX || (byte_len__ > 0 && utf8__ == NULL) || (*env__)->ExceptionCheck(env__)) {{\n\t\treturn NULL;\n\t}}\n\tsize_t blen__ = (size_t)byte_len__;\n\tjchar stack__[256];\n\tjchar *u16__ = stack__;\n\tif (blen__ > 256U) {{\n\t\tif (blen__ > SIZE_MAX / sizeof(jchar)) {{\n\t\t\treturn NULL;\n\t\t}}\n\t\tu16__ = (jchar *)malloc(blen__ * sizeof(jchar));\n\t\tif (u16__ == NULL) {{\n\t\t\treturn NULL;\n\t\t}}\n\t}}\n\tsize_t i__ = 0U, out__ = 0U;\n\twhile (i__ < blen__) {{\n\t\tuint32_t b0__ = (uint32_t)utf8__[i__];\n\t\tuint32_t cp__ = 0xFFFDU;\n\t\tif (b0__ < 0x80U) {{\n\t\t\tcp__ = b0__;\n\t\t\ti__ = i__ + 1U;\n\t\t}} else if ((b0__ & 0xE0U) == 0xC0U && b0__ >= 0xC2U && i__ + 1U < blen__ && ((uint32_t)utf8__[i__ + 1U] & 0xC0U) == 0x80U) {{\n\t\t\tcp__ = ((b0__ & 0x1FU) << 6) | ((uint32_t)utf8__[i__ + 1U] & 0x3FU);\n\t\t\ti__ = i__ + 2U;\n\t\t}} else if ((b0__ & 0xF0U) == 0xE0U && i__ + 2U < blen__ && ((uint32_t)utf8__[i__ + 1U] & 0xC0U) == 0x80U && ((uint32_t)utf8__[i__ + 2U] & 0xC0U) == 0x80U) {{\n\t\t\tuint32_t c__ = ((b0__ & 0x0FU) << 12) | (((uint32_t)utf8__[i__ + 1U] & 0x3FU) << 6) | ((uint32_t)utf8__[i__ + 2U] & 0x3FU);\n\t\t\tif (c__ >= 0x800U && (c__ < 0xD800U || c__ > 0xDFFFU)) {{\n\t\t\t\tcp__ = c__;\n\t\t\t\ti__ = i__ + 3U;\n\t\t\t}} else {{\n\t\t\t\ti__ = i__ + 1U;\n\t\t\t}}\n\t\t}} else if ((b0__ & 0xF8U) == 0xF0U && i__ + 3U < blen__ && ((uint32_t)utf8__[i__ + 1U] & 0xC0U) == 0x80U && ((uint32_t)utf8__[i__ + 2U] & 0xC0U) == 0x80U && ((uint32_t)utf8__[i__ + 3U] & 0xC0U) == 0x80U) {{\n\t\t\tuint32_t c__ = ((b0__ & 0x07U) << 18) | (((uint32_t)utf8__[i__ + 1U] & 0x3FU) << 12) | (((uint32_t)utf8__[i__ + 2U] & 0x3FU) << 6) | ((uint32_t)utf8__[i__ + 3U] & 0x3FU);\n\t\t\tif (c__ >= 0x10000U && c__ <= 0x10FFFFU) {{\n\t\t\t\tcp__ = c__;\n\t\t\t\ti__ = i__ + 4U;\n\t\t\t}} else {{\n\t\t\t\ti__ = i__ + 1U;\n\t\t\t}}\n\t\t}} else {{\n\t\t\ti__ = i__ + 1U;\n\t\t}}\n\t\tif (cp__ >= 0x10000U) {{\n\t\t\tuint32_t adj__ = cp__ - 0x10000U;\n\t\t\tu16__[out__++] = (jchar)(0xD800U + (adj__ >> 10));\n\t\t\tu16__[out__++] = (jchar)(0xDC00U + (adj__ & 0x3FFU));\n\t\t}} else {{\n\t\t\tu16__[out__++] = (jchar)cp__;\n\t\t}}\n\t}}\n\tjstring loc__ = (*env__)->NewString(env__, u16__, (jsize)out__);\n\tif (u16__ != stack__) {{\n\t\tfree((void *)u16__);\n\t}}\n\tif (loc__ == NULL || (*env__)->ExceptionCheck(env__)) {{\n\t\tif (loc__ != NULL) {{\n\t\t\t(*env__)->DeleteLocalRef(env__, (jobject)loc__);\n\t\t}}\n\t\treturn NULL;\n\t}}\n\tjobject g__ = (*env__)->NewGlobalRef(env__, (jobject)loc__);\n\t(*env__)->DeleteLocalRef(env__, (jobject)loc__);\n\treturn (uint8_t *)(uintptr_t)g__;\n#else\n\t(void)utf8__; (void)byte_len__;\n\treturn NULL;\n#endif\n}}")
+@include("stddef.h", "stdint.h", "stdlib.h")
+irreducible externJniStrNew;
+
+@emit("btrc__jni_str_len__(({jstr}))",
+	helpers = "static inline int64_t btrc__jni_str_len__(const uint8_t *jstr__) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL || jstr__ == NULL || (*env__)->ExceptionCheck(env__)) {{\n\t\treturn 0;\n\t}}\n\tjstring js__ = (jstring)(uintptr_t)jstr__;\n\tjsize n__ = (*env__)->GetStringLength(env__, js__);\n\tif (n__ <= 0) {{\n\t\treturn 0;\n\t}}\n\tconst jchar *u16__ = (*env__)->GetStringChars(env__, js__, NULL);\n\tif (u16__ == NULL) {{\n\t\tif ((*env__)->ExceptionCheck(env__)) {{\n\t\t\t(*env__)->ExceptionClear(env__);\n\t\t}}\n\t\treturn 0;\n\t}}\n\tint64_t out__ = 0;\n\tfor (jsize i__ = 0; i__ < n__; i__ = i__ + 1) {{\n\t\tuint32_t c__ = (uint32_t)u16__[i__];\n\t\tif (c__ >= 0xD800U && c__ <= 0xDBFFU && (i__ + 1) < n__) {{\n\t\t\tuint32_t c2__ = (uint32_t)u16__[i__ + 1];\n\t\t\tif (c2__ >= 0xDC00U && c2__ <= 0xDFFFU) {{\n\t\t\t\tout__ = out__ + 4;\n\t\t\t\ti__ = i__ + 1;\n\t\t\t\tcontinue;\n\t\t\t}}\n\t\t}}\n\t\tif (c__ < 0x80U) {{\n\t\t\tout__ = out__ + 1;\n\t\t}} else if (c__ < 0x800U) {{\n\t\t\tout__ = out__ + 2;\n\t\t}} else {{\n\t\t\tout__ = out__ + 3;\n\t\t}}\n\t}}\n\t(*env__)->ReleaseStringChars(env__, js__, u16__);\n\treturn out__;\n#else\n\t(void)jstr__;\n\treturn 0;\n#endif\n}}")
+@include("stddef.h", "stdint.h")
+irreducible externJniStrLen;
+
+@emit("btrc__jni_copy_str__(({dst}), ({jstr}), ({count}));",
+	helpers = "static inline void btrc__jni_copy_str__(uint8_t *dst__, const uint8_t *jstr__, int64_t count__) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL || dst__ == NULL || jstr__ == NULL || count__ <= 0 || (*env__)->ExceptionCheck(env__)) {{\n\t\treturn;\n\t}}\n\tjstring js__ = (jstring)(uintptr_t)jstr__;\n\tjsize n__ = (*env__)->GetStringLength(env__, js__);\n\tif (n__ <= 0) {{\n\t\treturn;\n\t}}\n\tconst jchar *u16__ = (*env__)->GetStringChars(env__, js__, NULL);\n\tif (u16__ == NULL) {{\n\t\tif ((*env__)->ExceptionCheck(env__)) {{\n\t\t\t(*env__)->ExceptionClear(env__);\n\t\t}}\n\t\treturn;\n\t}}\n\tsize_t cap__ = (size_t)count__, pos__ = 0U;\n\tfor (jsize i__ = 0; i__ < n__; i__ = i__ + 1) {{\n\t\tuint32_t cp__ = (uint32_t)u16__[i__];\n\t\tif (cp__ >= 0xD800U && cp__ <= 0xDBFFU && (i__ + 1) < n__) {{\n\t\t\tuint32_t c2__ = (uint32_t)u16__[i__ + 1];\n\t\t\tif (c2__ >= 0xDC00U && c2__ <= 0xDFFFU) {{\n\t\t\t\tcp__ = 0x10000U + ((cp__ - 0xD800U) << 10) + (c2__ - 0xDC00U);\n\t\t\t\ti__ = i__ + 1;\n\t\t\t}} else {{\n\t\t\t\tcp__ = 0xFFFDU;\n\t\t\t}}\n\t\t}} else if (cp__ >= 0xD800U && cp__ <= 0xDFFFU) {{\n\t\t\tcp__ = 0xFFFDU;\n\t\t}}\n\t\tif (cp__ < 0x80U) {{\n\t\t\tif (cap__ - pos__ < 1U) {{ break; }}\n\t\t\tdst__[pos__++] = (uint8_t)cp__;\n\t\t}} else if (cp__ < 0x800U) {{\n\t\t\tif (cap__ - pos__ < 2U) {{ break; }}\n\t\t\tdst__[pos__++] = (uint8_t)(0xC0U | (cp__ >> 6));\n\t\t\tdst__[pos__++] = (uint8_t)(0x80U | (cp__ & 0x3FU));\n\t\t}} else if (cp__ < 0x10000U) {{\n\t\t\tif (cap__ - pos__ < 3U) {{ break; }}\n\t\t\tdst__[pos__++] = (uint8_t)(0xE0U | (cp__ >> 12));\n\t\t\tdst__[pos__++] = (uint8_t)(0x80U | ((cp__ >> 6) & 0x3FU));\n\t\t\tdst__[pos__++] = (uint8_t)(0x80U | (cp__ & 0x3FU));\n\t\t}} else {{\n\t\t\tif (cap__ - pos__ < 4U) {{ break; }}\n\t\t\tdst__[pos__++] = (uint8_t)(0xF0U | (cp__ >> 18));\n\t\t\tdst__[pos__++] = (uint8_t)(0x80U | ((cp__ >> 12) & 0x3FU));\n\t\t\tdst__[pos__++] = (uint8_t)(0x80U | ((cp__ >> 6) & 0x3FU));\n\t\t\tdst__[pos__++] = (uint8_t)(0x80U | (cp__ & 0x3FU));\n\t\t}}\n\t}}\n\t(*env__)->ReleaseStringChars(env__, js__, u16__);\n#else\n\t(void)dst__; (void)jstr__; (void)count__;\n#endif\n}}")
+@include("stddef.h", "stdint.h")
+irreducible externJniCopyStr;
+
+@emit("btrc__jni_bytes_new__(({src}), ({count}))",
+	helpers = "static inline uint8_t *btrc__jni_bytes_new__(const uint8_t *src__, int64_t count__) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL || count__ < 0 || count__ > INT32_MAX || (*env__)->ExceptionCheck(env__)) {{\n\t\treturn NULL;\n\t}}\n\tjbyteArray loc__ = (*env__)->NewByteArray(env__, (jsize)count__);\n\tif (loc__ == NULL || (*env__)->ExceptionCheck(env__)) {{\n\t\tif (loc__ != NULL) {{\n\t\t\t(*env__)->DeleteLocalRef(env__, (jobject)loc__);\n\t\t}}\n\t\treturn NULL;\n\t}}\n\tif (src__ != NULL && count__ > 0) {{\n\t\t(*env__)->SetByteArrayRegion(env__, loc__, 0, (jsize)count__, (const jbyte *)src__);\n\t}}\n\tjobject g__ = (*env__)->ExceptionCheck(env__) ? NULL : (*env__)->NewGlobalRef(env__, (jobject)loc__);\n\t(*env__)->DeleteLocalRef(env__, (jobject)loc__);\n\treturn (uint8_t *)(uintptr_t)g__;\n#else\n\t(void)src__; (void)count__;\n\treturn NULL;\n#endif\n}}")
+@include("stddef.h", "stdint.h")
+irreducible externJniBytesNew;
+
+@emit("btrc__jni_bytes_len__(({jarr}))",
+	helpers = "static inline int64_t btrc__jni_bytes_len__(const uint8_t *jarr__) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL || jarr__ == NULL || (*env__)->ExceptionCheck(env__)) {{\n\t\treturn 0;\n\t}}\n\tjsize n__ = (*env__)->GetArrayLength(env__, (jarray)(uintptr_t)jarr__);\n\treturn n__ > 0 ? (int64_t)n__ : 0;\n#else\n\t(void)jarr__;\n\treturn 0;\n#endif\n}}")
+@include("stddef.h", "stdint.h")
+irreducible externJniBytesLen;
+
+@emit("btrc__jni_copy_bytes__(({dst}), ({jarr}), ({count}));",
+	helpers = "static inline void btrc__jni_copy_bytes__(uint8_t *dst__, const uint8_t *jarr__, int64_t count__) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL || dst__ == NULL || jarr__ == NULL || count__ <= 0 || count__ > INT32_MAX || (*env__)->ExceptionCheck(env__)) {{\n\t\treturn;\n\t}}\n\t(*env__)->GetByteArrayRegion(env__, (jbyteArray)(uintptr_t)jarr__, 0, (jsize)count__, (jbyte *)dst__);\n\tif ((*env__)->ExceptionCheck(env__)) {{\n\t\t(*env__)->ExceptionClear(env__);\n\t}}\n#else\n\t(void)dst__; (void)jarr__; (void)count__;\n#endif\n}}")
+@include("stddef.h", "stdint.h")
+irreducible externJniCopyBytes;
+
+@emit("btrc__jni_rel_ref__(({jref}));",
+	helpers = "static inline void btrc__jni_rel_ref__(uint8_t *jref__) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ != NULL && jref__ != NULL) {{\n\t\t(*env__)->DeleteGlobalRef(env__, (jobject)(uintptr_t)jref__);\n\t}}\n#else\n\t(void)jref__;\n#endif\n}}")
+@include("stddef.h", "stdint.h")
+irreducible externJniReleaseRef;
 
 @emit("((uintptr_t)({ptr}) == (uintptr_t)-1)")
 @include("stdint.h")
@@ -285,14 +336,85 @@ irreducible externRangeStart;
 @include("stddef.h", "string.h")
 irreducible externCopyBytes;
 
-@emit("btrc__wstr_len__(({ptr}), ({maxLen}))",
-	helpers = "static inline int64_t btrc__wstr_len__(const uint8_t *raw__, int64_t max__) {{\n\tif (raw__ == NULL || max__ <= 0) {{\n\t\treturn 0;\n\t}}\n\tint64_t i__ = 0;\n\twhile (i__ < max__) {{\n\t\tuint16_t ch__ = 0;\n\t\tmemcpy(&ch__, raw__ + (size_t)i__ * 2U, 2U);\n\t\tif (ch__ == 0U) {{\n\t\t\tbreak;\n\t\t}}\n\t\ti__ = i__ + 1;\n\t}}\n\treturn i__;\n}}")
+@emit("btrc__wstr_len__",
+	helpers = "static inline int64_t btrc__wstr_len__(const uint8_t *raw__, int64_t max__) {{\n\tif (raw__ == NULL || max__ <= 0) {{\n\t\treturn 0;\n\t}}\n\tsize_t cap__ = (uint64_t)max__ > (uint64_t)(SIZE_MAX / 2U) ? (SIZE_MAX / 2U) : (size_t)max__;\n\tsize_t i__ = 0U;\n\twhile (i__ < cap__) {{\n\t\tuint16_t ch__ = 0;\n\t\tmemcpy(&ch__, raw__ + i__ * 2U, 2U);\n\t\tif (ch__ == 0U) {{\n\t\t\tbreak;\n\t\t}}\n\t\ti__ = i__ + 1U;\n\t}}\n\treturn (int64_t)i__;\n}}")
 @include("stddef.h", "stdint.h", "string.h")
+helper wstrLen;
+
+@emit("btrc__cstr_len__",
+	helpers = "static inline int64_t btrc__cstr_len__(const uint8_t *raw__, size_t max__) {{\n\tif (raw__ == NULL) {{\n\t\treturn 0;\n\t}}\n\tsize_t i__ = 0U;\n\twhile (i__ < max__ && raw__[i__] != 0U) {{\n\t\ti__ = i__ + 1U;\n\t}}\n\treturn (int64_t)i__;\n}}")
+@include("stddef.h", "stdint.h")
+helper cstrLen;
+
+@emit("{helper.wstrLen}(({ptr}), ({maxLen}))")
 irreducible externWstrLen;
 
 @emit("if (({count}) > 0) {{\n\tmemmove((void *)({dst}), (const void *)({src}), (size_t)({count}) * sizeof(uint16_t));\n}}")
 @include("stddef.h", "stdint.h", "string.h")
 irreducible externCopyU16;
+
+@emit("((uint64_t)(uintptr_t)({ptr}))")
+@include("stdint.h")
+irreducible externPtrAddress;
+
+@emit("((int64_t)sizeof({cType}))")
+@include("stdint.h")
+irreducible externRecordSize;
+
+@emit("((uint8_t *)btrc__rec_arr_alloc__(({count}), sizeof({cType})))",
+	helpers = "static inline void *btrc__rec_arr_alloc__(int64_t count__, size_t elem__) {{\n\tsize_t sz__ = elem__ > 0U ? elem__ : 1U;\n\tif (count__ < 0 || (uint64_t)count__ > (uint64_t)(SIZE_MAX / sz__)) {{\n\t\tabort();\n\t}}\n\tsize_t n__ = count__ > 0 ? (size_t)count__ : 1U;\n\tvoid *p__ = calloc(n__, sz__);\n\tif (p__ == NULL) {{\n\t\tabort();\n\t}}\n\treturn p__;\n}}")
+@include("stddef.h", "stdint.h", "stdlib.h")
+irreducible externRecordArrayAlloc;
+
+@emit("btrc__rec_at__(({ptr}), ({index}), sizeof({cType}))",
+	helpers = "static inline uint8_t *btrc__rec_at__(uint8_t *ptr__, int64_t idx__, size_t elem__) {{\n\tif (ptr__ == NULL || idx__ < 0 || (elem__ > 0U && (uint64_t)idx__ > (uint64_t)(SIZE_MAX / elem__))) {{\n\t\treturn NULL;\n\t}}\n\treturn ptr__ + ((size_t)idx__ * elem__);\n}}")
+@include("stddef.h", "stdint.h")
+irreducible externRecordAt;
+
+@emit("btrc__copy_bytes_at__(({dst}), ({src}), ({byteOffset}), ({count}));",
+	helpers = "static inline void btrc__copy_bytes_at__(uint8_t *dst__, const uint8_t *src__, int64_t off__, int64_t count__) {{\n\tif (dst__ == NULL || src__ == NULL || off__ < 0 || count__ <= 0 || (uint64_t)off__ > (uint64_t)SIZE_MAX || (uint64_t)count__ > (uint64_t)(SIZE_MAX - (size_t)off__)) {{\n\t\treturn;\n\t}}\n\tmemmove((void *)dst__, (const void *)(src__ + (size_t)off__), (size_t)count__);\n}}")
+@include("stddef.h", "stdint.h", "string.h")
+irreducible externCopyBytesAt;
+
+@emit("btrc__write_bytes_at__(({dst}), ({byteOffset}), ({src}), ({count}));",
+	helpers = "static inline void btrc__write_bytes_at__(uint8_t *dst__, int64_t off__, const uint8_t *src__, int64_t count__) {{\n\tif (dst__ == NULL || src__ == NULL || off__ < 0 || count__ <= 0 || (uint64_t)off__ > (uint64_t)SIZE_MAX || (uint64_t)count__ > (uint64_t)(SIZE_MAX - (size_t)off__)) {{\n\t\treturn;\n\t}}\n\tmemmove((void *)(dst__ + (size_t)off__), (const void *)src__, (size_t)count__);\n}}")
+@include("stddef.h", "stdint.h", "string.h")
+irreducible externWriteBytesAt;
+
+@emit("btrc__read_at__{T}__(({src}), ({byteOffset}))",
+	helpers = "static inline {T} btrc__read_at__{T}__(const uint8_t *src__, int64_t off__) {{\n\t{T} v__ = {{ 0 }};\n\tif (src__ == NULL || off__ < 0 || (uint64_t)off__ > (uint64_t)(SIZE_MAX - sizeof(v__))) {{\n\t\treturn v__;\n\t}}\n\tmemcpy((void *)&v__, (const void *)(src__ + (size_t)off__), sizeof(v__));\n\treturn v__;\n}}")
+@include("stddef.h", "stdint.h", "string.h")
+irreducible externReadScalarAt;
+
+@emit("btrc__write_at__{T}__(({dst}), ({byteOffset}), ({value}));",
+	helpers = "static inline void btrc__write_at__{T}__(uint8_t *dst__, int64_t off__, {T} v__) {{\n\tif (dst__ == NULL || off__ < 0 || (uint64_t)off__ > (uint64_t)(SIZE_MAX - sizeof(v__))) {{\n\t\treturn;\n\t}}\n\tmemcpy((void *)(dst__ + (size_t)off__), (const void *)&v__, sizeof(v__));\n}}")
+@include("stddef.h", "stdint.h", "string.h")
+irreducible externWriteScalarAt;
+
+@emit("btrc__wstr_len_at__(({src}), ({unitOffset}), ({maxUnits}))",
+	helpers = "static inline int64_t btrc__wstr_len_at__(const uint8_t *src__, int64_t uoff__, int64_t max__) {{\n\tif (src__ == NULL || uoff__ < 0 || max__ <= 0 || (uint64_t)uoff__ > (uint64_t)(SIZE_MAX / 2U)) {{\n\t\treturn 0;\n\t}}\n\tsize_t rem__ = (SIZE_MAX - ((size_t)uoff__ * 2U)) / 2U;\n\tint64_t cap__ = (uint64_t)max__ > (uint64_t)rem__ ? (int64_t)rem__ : max__;\n\treturn {helper.wstrLen}(src__ + ((size_t)uoff__ * 2U), cap__);\n}}")
+@include("stddef.h", "stdint.h")
+irreducible externWstrLenAt;
+
+@emit("btrc__copy_u16_at__(({dst}), ({src}), ({unitOffset}), ({count}));",
+	helpers = "static inline void btrc__copy_u16_at__(uint16_t *dst__, const uint8_t *src__, int64_t uoff__, int64_t count__) {{\n\tif (dst__ == NULL || src__ == NULL || uoff__ < 0 || count__ <= 0 || (uint64_t)uoff__ > (uint64_t)(SIZE_MAX / 2U) || (uint64_t)count__ > (uint64_t)((SIZE_MAX - ((size_t)uoff__ * 2U)) / 2U)) {{\n\t\treturn;\n\t}}\n\tmemmove((void *)dst__, (const void *)(src__ + ((size_t)uoff__ * 2U)), (size_t)count__ * sizeof(uint16_t));\n}}")
+@include("stddef.h", "stdint.h", "string.h")
+irreducible externCopyU16At;
+
+@emit("btrc__copy_range_at__(({dst}), ({dstOffset}), ({dstLen}), ({src}), ({byteOffset}), ({count}));",
+	helpers = "static inline void btrc__copy_range_at__(uint8_t *dst__, int64_t doff__, int64_t dlen__, const uint8_t *src__, int64_t soff__, int64_t count__) {{\n\tif (dst__ == NULL || src__ == NULL || doff__ < 0 || dlen__ < 0 || soff__ < 0 || count__ <= 0 || doff__ > dlen__ || count__ > dlen__ - doff__ || (uint64_t)soff__ > (uint64_t)SIZE_MAX || (uint64_t)count__ > (uint64_t)(SIZE_MAX - (size_t)soff__)) {{\n\t\treturn;\n\t}}\n\tmemmove((void *)(dst__ + (size_t)doff__), (const void *)(src__ + (size_t)soff__), (size_t)count__);\n}}")
+@include("stddef.h", "stdint.h", "string.h")
+irreducible externCopyBytesRangeAt;
+
+@emit("btrc__write_range_at__(({dst}), ({byteOffset}), ({src}), ({srcOffset}), ({srcLen}), ({count}));",
+	helpers = "static inline void btrc__write_range_at__(uint8_t *dst__, int64_t doff__, const uint8_t *src__, int64_t soff__, int64_t slen__, int64_t count__) {{\n\tif (dst__ == NULL || src__ == NULL || doff__ < 0 || soff__ < 0 || slen__ < 0 || count__ <= 0 || soff__ > slen__ || count__ > slen__ - soff__ || (uint64_t)doff__ > (uint64_t)SIZE_MAX || (uint64_t)count__ > (uint64_t)(SIZE_MAX - (size_t)doff__)) {{\n\t\treturn;\n\t}}\n\tmemmove((void *)(dst__ + (size_t)doff__), (const void *)(src__ + (size_t)soff__), (size_t)count__);\n}}")
+@include("stddef.h", "stdint.h", "string.h")
+irreducible externWriteBytesRangeAt;
+
+@emit("btrc__cstr_len_at__(({src}), ({byteOffset}), ({maxBytes}))",
+	helpers = "static inline int64_t btrc__cstr_len_at__(const uint8_t *src__, int64_t off__, int64_t max__) {{\n\tif (src__ == NULL || off__ < 0 || max__ <= 0 || (uint64_t)off__ > (uint64_t)SIZE_MAX) {{\n\t\treturn 0;\n\t}}\n\tsize_t rem__ = SIZE_MAX - (size_t)off__;\n\tsize_t cap__ = (uint64_t)max__ > (uint64_t)rem__ ? rem__ : (size_t)max__;\n\treturn {helper.cstrLen}(src__ + (size_t)off__, cap__);\n}}")
+@include("stddef.h", "stdint.h")
+irreducible externCstrLenAt;
 
 @emit("((uint8_t *){helper.cbSlot}__new__((void *)({closure}), ({extRefs}), ({realtime})))")
 @include("stdint.h")
@@ -351,6 +473,31 @@ irreducible externCbTrampoline;
 @include("stddef.h")
 irreducible externCbTrampoline;
 
+@when(R, void)
+@emit("static btrc__cb_static__ {name}__st__ = {{ ATOMIC_FLAG_INIT, NULL }};\n{cResult} {name}__tramp__({parameters:, |void}) {{\n\t{helper.cbSlot} *slot__ = NULL;\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = btrc__cb_static_enter__(&{name}__st__, &frame__, &slot__);\n\tif (cl__ == NULL) {{\n\t\t(void)\"{fallback}\";\n\t\treturn;\n\t}}\n\t{dispatch}(cl__{parameters.pass:});\n\tbtrc__cb_leave__(slot__, &frame__);\n}}",
+	declarations = "static btrc__cb_static__ {name}__st__;\n{cResult} {name}__tramp__({parameters:, |void});")
+@include("stdatomic.h", "stddef.h")
+irreducible externCbStaticTrampoline;
+
+@when(R, address)
+@emit("static btrc__cb_static__ {name}__st__ = {{ ATOMIC_FLAG_INIT, NULL }};\n{cResult} {name}__tramp__({parameters:, |void}) {{\n\t{helper.cbSlot} *slot__ = NULL;\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = btrc__cb_static_enter__(&{name}__st__, &frame__, &slot__);\n\tif (cl__ == NULL) {{\n\t\treturn ({cResult})(uintptr_t)({fallback});\n\t}}\n\t{result} res__ = {dispatch}(cl__{parameters.pass:});\n\tbtrc__cb_leave__(slot__, &frame__);\n\treturn ({cResult})(uintptr_t)res__;\n}}",
+	declarations = "static btrc__cb_static__ {name}__st__;\n{cResult} {name}__tramp__({parameters:, |void});")
+@include("stdatomic.h", "stddef.h", "stdint.h")
+irreducible externCbStaticTrampoline;
+
+@emit("static btrc__cb_static__ {name}__st__ = {{ ATOMIC_FLAG_INIT, NULL }};\n{cResult} {name}__tramp__({parameters:, |void}) {{\n\t{helper.cbSlot} *slot__ = NULL;\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = btrc__cb_static_enter__(&{name}__st__, &frame__, &slot__);\n\tif (cl__ == NULL) {{\n\t\treturn ({cResult})({fallback});\n\t}}\n\t{result} res__ = {dispatch}(cl__{parameters.pass:});\n\tbtrc__cb_leave__(slot__, &frame__);\n\treturn ({cResult})res__;\n}}",
+	declarations = "static btrc__cb_static__ {name}__st__;\n{cResult} {name}__tramp__({parameters:, |void});")
+@include("stdatomic.h", "stddef.h")
+irreducible externCbStaticTrampoline;
+
+@emit("btrc__cb_static_set__(&{trampoline}__st__, ({helper.cbSlot} *)(uintptr_t)({slot}))")
+@include("stdbool.h", "stdint.h")
+irreducible externCbStaticSet;
+
+@emit("btrc__cb_static_clear__(&{trampoline}__st__, ({helper.cbSlot} *)(uintptr_t)({slot}));")
+@include("stdint.h")
+irreducible externCbStaticClear;
+
 @emit("((btrc__fn_ptr__){{ .fn = (void (*)(void)){trampoline}__tramp__ }})")
 irreducible externCbFn;
 
@@ -390,18 +537,24 @@ irreducible externComVtbl;
 irreducible externComRelease;
 
 @when(R, void)
-@emit("{result} {name}({selfObj}{parameters+:, }) {{\n\t((void (*)({selfObj.abi}{parameters.abi+:, })){helper.comIface}((const void *)(uintptr_t)({selfObj.name}), (size_t){slotIndex}))({selfObj.arg}{parameters.arg+:, });\n}}",
+@emit("{result} {name}({selfObj}{parameters+:, }) {{\n\t{parameters.pre:\n}\n\t((void (*)({selfObj.abi}{parameters.abi+:, })){helper.comIface}((const void *)(uintptr_t)({selfObj.name}), (size_t){slotIndex}))({selfObj.arg}{parameters.arg+:, });\n\t{parameters.post:\n}\n}}",
 	declarations = "{result} {name}({selfObj}{parameters+:, });")
 @include("stddef.h", "stdint.h")
 irreducible externComCall;
 
 @when(R, address)
-@emit("{result} {name}({selfObj}{parameters+:, }) {{\n\treturn ({result})(uintptr_t)((({cResult} (*)({selfObj.abi}{parameters.abi+:, })){helper.comIface}((const void *)(uintptr_t)({selfObj.name}), (size_t){slotIndex}))({selfObj.arg}{parameters.arg+:, }));\n}}",
+@emit("{result} {name}({selfObj}{parameters+:, }) {{\n\t{parameters.pre:\n}\n\t{result} btrc__res__ = ({result})(uintptr_t)((({cResult} (*)({selfObj.abi}{parameters.abi+:, })){helper.comIface}((const void *)(uintptr_t)({selfObj.name}), (size_t){slotIndex}))({selfObj.arg}{parameters.arg+:, }));\n\t{parameters.post:\n}\n\treturn btrc__res__;\n}}",
 	declarations = "{result} {name}({selfObj}{parameters+:, });")
 @include("stddef.h", "stdint.h")
 irreducible externComCall;
 
-@emit("{result} {name}({selfObj}{parameters+:, }) {{\n\treturn ({result})((({cResult} (*)({selfObj.abi}{parameters.abi+:, })){helper.comIface}((const void *)(uintptr_t)({selfObj.name}), (size_t){slotIndex}))({selfObj.arg}{parameters.arg+:, }));\n}}",
+@when(R, struct)
+@emit("{result} {name}({selfObj}{parameters+:, }) {{\n\t{parameters.pre:\n}\n\t{result} btrc__res__ = btrc__from_c__{result}__((({cResult} (*)({selfObj.abi}{parameters.abi+:, })){helper.comIface}((const void *)(uintptr_t)({selfObj.name}), (size_t){slotIndex}))({selfObj.arg}{parameters.arg+:, }));\n\t{parameters.post:\n}\n\treturn btrc__res__;\n}}",
+	declarations = "{result} {name}({selfObj}{parameters+:, });")
+@include("stddef.h", "stdint.h")
+irreducible externComCall;
+
+@emit("{result} {name}({selfObj}{parameters+:, }) {{\n\t{parameters.pre:\n}\n\t{result} btrc__res__ = ({result})((({cResult} (*)({selfObj.abi}{parameters.abi+:, })){helper.comIface}((const void *)(uintptr_t)({selfObj.name}), (size_t){slotIndex}))({selfObj.arg}{parameters.arg+:, }));\n\t{parameters.post:\n}\n\treturn btrc__res__;\n}}",
 	declarations = "{result} {name}({selfObj}{parameters+:, });")
 @include("stddef.h", "stdint.h")
 irreducible externComCall;
@@ -424,6 +577,41 @@ irreducible externRecordGet;
 @include("stdint.h")
 irreducible externRecordGet;
 
+@emit("btrc__rec_mut_ptr__((({cType} *)(uintptr_t)({ptr}))->{fieldName})",
+	helpers = "static inline uint8_t *btrc__rec_mut_ptr__(void *p__) {{\n\treturn (uint8_t *)p__;\n}}")
+@include("stdint.h")
+irreducible externRecordGetMutPtr;
+
+@emit("btrc__rec_ro_ptr__((({cType} *)(uintptr_t)({ptr}))->{fieldName})",
+	helpers = "static inline uint8_t *btrc__rec_ro_ptr__(const void *p__) {{\n\treturn (uint8_t *)(uintptr_t)p__;\n}}")
+@include("stdint.h")
+irreducible externRecordGetConstPtr;
+
+@when(T, address)
+@emit("(sizeof(char[(sizeof({cType}) == sizeof(uint8_t *)) ? 1 : -1]) ? btrc__harr_get_ptr__(({ptr}), ({index}), sizeof({cType})) : (uint8_t *)0)",
+	helpers = "static inline uint8_t *btrc__harr_get_ptr__(const uint8_t *ptr__, int64_t idx__, size_t elem__) {{\n\tuint8_t *v__ = NULL;\n\tif (ptr__ == NULL || idx__ < 0 || elem__ != sizeof(v__) || (uint64_t)idx__ > (uint64_t)(SIZE_MAX / elem__)) {{\n\t\treturn NULL;\n\t}}\n\tmemcpy((void *)&v__, (const void *)(ptr__ + ((size_t)idx__ * elem__)), sizeof(v__));\n\treturn v__;\n}}")
+@include("stddef.h", "stdint.h", "string.h")
+irreducible externHandleArrayGet;
+
+@emit("(sizeof(char[(sizeof({cType}) == sizeof({T})) ? 1 : -1]) ? btrc__harr_get__{T}__(({ptr}), ({index}), sizeof({cType})) : ({T})0)",
+	helpers = "static inline {T} btrc__harr_get__{T}__(const uint8_t *ptr__, int64_t idx__, size_t elem__) {{\n\t{T} v__ = 0;\n\tif (ptr__ == NULL || idx__ < 0 || elem__ != sizeof(v__) || (uint64_t)idx__ > (uint64_t)(SIZE_MAX / elem__)) {{\n\t\treturn v__;\n\t}}\n\tmemcpy((void *)&v__, (const void *)(ptr__ + ((size_t)idx__ * elem__)), sizeof(v__));\n\treturn v__;\n}}")
+@include("stddef.h", "stdint.h", "string.h")
+irreducible externHandleArrayGet;
+
+@when(T, address)
+@emit("{{\n\t(void)sizeof(char[(sizeof({cType}) == sizeof(uint8_t *)) ? 1 : -1]);\n\tbtrc__harr_set_ptr__(({ptr}), ({index}), sizeof({cType}), ({value}));\n}}",
+	helpers = "static inline void btrc__harr_set_ptr__(uint8_t *ptr__, int64_t idx__, size_t elem__, uint8_t *v__) {{\n\tif (ptr__ == NULL || idx__ < 0 || elem__ != sizeof(v__) || (uint64_t)idx__ > (uint64_t)(SIZE_MAX / elem__)) {{\n\t\treturn;\n\t}}\n\tmemcpy((void *)(ptr__ + ((size_t)idx__ * elem__)), (const void *)&v__, sizeof(v__));\n}}")
+@include("stddef.h", "stdint.h", "string.h")
+irreducible externHandleArraySet;
+
+@emit("{{\n\t(void)sizeof(char[(sizeof({cType}) == sizeof({T})) ? 1 : -1]);\n\tbtrc__harr_set__{T}__(({ptr}), ({index}), sizeof({cType}), ({value}));\n}}",
+	helpers = "static inline void btrc__harr_set__{T}__(uint8_t *ptr__, int64_t idx__, size_t elem__, {T} v__) {{\n\tif (ptr__ == NULL || idx__ < 0 || elem__ != sizeof(v__) || (uint64_t)idx__ > (uint64_t)(SIZE_MAX / elem__)) {{\n\t\treturn;\n\t}}\n\tmemcpy((void *)(ptr__ + ((size_t)idx__ * elem__)), (const void *)&v__, sizeof(v__));\n}}")
+@include("stddef.h", "stdint.h", "string.h")
+irreducible externHandleArraySet;
+
+@emit("_Static_assert(sizeof({cType}) == sizeof({elemType}), \"btrc enum buffer element width mismatch\");")
+irreducible externEnumElemCheck;
+
 @when(T, address)
 @emit("((({cType} *)(uintptr_t)({ptr}))->{fieldName}) = ({fieldCType})(uintptr_t)({value});")
 @include("stdint.h")
@@ -441,8 +629,7 @@ irreducible externRecordSetFn;
 @include("stddef.h", "stdint.h")
 irreducible externRecordFieldAddr;
 
-@emit("(sizeof(char[_Generic(&((({cType} *)0)->{fieldName}), char (*)[sizeof((({cType} *)0)->{fieldName})]: 1, const char (*)[sizeof((({cType} *)0)->{fieldName})]: 1, unsigned char (*)[sizeof((({cType} *)0)->{fieldName})]: 1, const unsigned char (*)[sizeof((({cType} *)0)->{fieldName})]: 1, signed char (*)[sizeof((({cType} *)0)->{fieldName})]: 1, const signed char (*)[sizeof((({cType} *)0)->{fieldName})]: 1, default: -1)]) ? btrc__cstr_len__((const uint8_t *)&((({cType} *)(uintptr_t)({ptr}))->{fieldName}), sizeof((({cType} *)0)->{fieldName})) : 0)",
-	helpers = "static inline int64_t btrc__cstr_len__(const uint8_t *raw__, size_t max__) {{\n\tif (raw__ == NULL) {{\n\t\treturn 0;\n\t}}\n\tsize_t i__ = 0U;\n\twhile (i__ < max__ && raw__[i__] != 0U) {{\n\t\ti__ = i__ + 1U;\n\t}}\n\treturn (int64_t)i__;\n}}")
+@emit("(sizeof(char[_Generic(&((({cType} *)0)->{fieldName}), char (*)[sizeof((({cType} *)0)->{fieldName})]: 1, const char (*)[sizeof((({cType} *)0)->{fieldName})]: 1, unsigned char (*)[sizeof((({cType} *)0)->{fieldName})]: 1, const unsigned char (*)[sizeof((({cType} *)0)->{fieldName})]: 1, signed char (*)[sizeof((({cType} *)0)->{fieldName})]: 1, const signed char (*)[sizeof((({cType} *)0)->{fieldName})]: 1, default: -1)]) ? {helper.cstrLen}((const uint8_t *)&((({cType} *)(uintptr_t)({ptr}))->{fieldName}), sizeof((({cType} *)0)->{fieldName})) : 0)")
 @include("stddef.h", "stdint.h")
 irreducible externRecordCstrLen;
 

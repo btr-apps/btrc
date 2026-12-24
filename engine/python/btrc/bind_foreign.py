@@ -196,9 +196,10 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
     for _ in range(iface_count):
         ii, off = _u(data, off, 2)
         ifaces.append(cp_class(ii))
-    unit.types[simple_cls] = RawType(simple_cls, "contract",
-                                     closeable=bool(set(ifaces) & conv.syntax_set("java_closeable")), header=origin)
-    unit.types[f"L{this_cls};"] = unit.types[simple_cls]
+    rt = RawType(simple_cls, "contract", closeable=bool(set(ifaces) & conv.syntax_set("java_closeable")),
+                 header=origin)
+    unit.types.setdefault(simple_cls, rt)
+    unit.types[f"L{this_cls};"] = rt
 
     s_jstr = conv.syntax_set("java_string_desc")
     f_count, off = _u(data, off, 2)
@@ -223,13 +224,19 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
                 sv = _cp(pool, cval[1], origin)
                 if fdesc not in s_jstr or not isinstance(sv, str):
                     raise ValueError(f"{origin}: invalid JVM text ConstantValue")
-                unit.consts[f"{simple_cls}.{fname}"] = RawConst(fname, _btrc_str_lit(sv, origin), "<cstr>",
-                                                                origin, False, True)
+                try:
+                    lit = _btrc_str_lit(sv, origin)
+                except ValueError:
+                    continue
+                rc = RawConst(fname, lit, "<cstr>", origin, False, True)
+                unit.consts.setdefault(f"{simple_cls}.{fname}", rc)
+                unit.consts[f"{this_cls}.{fname}"] = rc
             elif isinstance(cval, tuple) and cval[0] in ("int", "long"):
                 if fdesc in s_jstr or fdesc not in conv.type_maps:
                     raise ValueError(f"{origin}: mismatched JVM numeric ConstantValue")
-                unit.consts[f"{simple_cls}.{fname}"] = RawConst(fname, str(cval[1]), fdesc, origin, False, True,
-                                                                cval[0])
+                rc = RawConst(fname, str(cval[1]), fdesc, origin, False, True, cval[0])
+                unit.consts.setdefault(f"{simple_cls}.{fname}", rc)
+                unit.consts[f"{this_cls}.{fname}"] = rc
             else:
                 raise ValueError(f"{origin}: invalid JVM ConstantValue entry")
 
@@ -271,10 +278,13 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
         mname, mdesc = _cp(pool, m_name_i, origin), _cp(pool, m_desc_i, origin)
         if not isinstance(mname, str) or not isinstance(mdesc, str) or not JVM_ID_RE.match(mname):
             raise ValueError(f"{origin}: invalid JVM member constant pool reference")
-        if mname in ("<clinit>", "<init>"):
+        if mname == "<clinit>":
             continue
         p_descs, ret_desc = parse_jvm_descriptor(mdesc)
-        ret_null = next((n in s_nl for n, _ in m_anns if n in s_nl or n in s_nn), None)
+        is_ctor = mname == "<init>"
+        exp_name = "new" if is_ctor else mname
+        ret_null = False if is_ctor else next((n in s_nl for n, _ in m_anns if n in s_nl or n in s_nn), None)
+        res_desc = f"L{this_cls};" if is_ctor else ret_desc
         thread = next(("ui" if n in s_ui else "worker" for n, _ in m_anns if n in s_ui or n in s_wk), "")
         avail = next((f"api {v.get('api', v.get('value', ''))}" for n, v in m_anns if n in s_av), "")
         params = [
@@ -286,11 +296,16 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
             )
             for idx, pd in enumerate(p_descs)
         ]
-        unit.functions[f"{simple_cls}.{mname}"] = RawFunc(
-            mname, RawTypeRef(ret_desc, ret_desc, nullable=ret_null), params, kind="jvm_fn",
-            owner=this_cls, is_static=bool(m_acc & 0x0008), jni_sig=mdesc, thread=thread,
-            availability=avail, header=origin,
+        rf = RawFunc(
+            mname, RawTypeRef(res_desc, res_desc, nullable=ret_null,
+                              ownership_attr="retained" if res_desc.startswith("L") else ""),
+            params, kind="jvm_fn", owner=this_cls, is_static=is_ctor or bool(m_acc & 0x0008),
+            jni_sig=mdesc, thread=thread, availability=avail, header=origin,
         )
+        unit.functions.setdefault(f"{simple_cls}.{exp_name}", rf)
+        unit.functions.setdefault(f"{this_cls}.{exp_name}", rf)
+        unit.functions.setdefault(f"{simple_cls}.{exp_name}{mdesc}", rf)
+        unit.functions[f"{this_cls}.{exp_name}{mdesc}"] = rf
 
 
 def read_java_files(conv: Convention, paths: list[Path]) -> RawUnit:
@@ -303,7 +318,9 @@ def read_java_files(conv: Convention, paths: list[Path]) -> RawUnit:
         if real.suffix in jar_exts:
             with zipfile.ZipFile(real, "r") as zf:
                 for entry in sorted(zf.namelist()):
-                    if entry.endswith(cls_exts):
+                    base = entry.rsplit("/", 1)[-1]
+                    if (entry.endswith(cls_exts) and not entry.startswith("META-INF/")
+                            and base.rsplit(".", 1)[0] not in ("package-info", "module-info")):
                         parse_class_bytes(zf.read(entry), conv, unit, f"{real.name}!{entry}")
         else:
             parse_class_bytes(real.read_bytes(), conv, unit, real.name)

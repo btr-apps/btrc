@@ -209,7 +209,8 @@ class Run:
         os.replace(graph + ".new", graph)
         live_extra, live_absent = (
             sorted({p for node, entry in self.engine.graph.items()
-                    if node[0] in ("bindings", "generated", "gen entry") for p in entry[0].get(field, ())})
+                    if node[0] in ("bindings", "bind entry", "generated", "gen entry")
+                    for p in entry[0].get(field, ())})
             for field in ("deps", "absent"))
         base_files = set(self.inputs.files(self.compiles)) | set(live_extra)
         live_stamps = {p: s for p, s in self.stamps.items() if p in base_files}
@@ -277,7 +278,8 @@ class Run:
 
     def file(self, path: str):
         if (owner := self.owned_root(path, "bindings")) is not None:
-            return (yield [("bindings", owner)])[0]["digests"].get(path)
+            from . import bind_lazy
+            return (yield from bind_lazy.bind_file(self, owner, path))
         if (owner := self.owned_root(path, "generated")) is not None:
             from . import gen_btrd
             return (yield from gen_btrd.gen_file(self, owner, path))
@@ -302,7 +304,7 @@ class Run:
         toml_path, lock_path = os.path.join(root, "btrc.toml"), os.path.join(root, "btrc.lock")
         toml_d, lock_d = yield [("file", toml_path), ("file", lock_path)]
         if toml_d is None:
-            return {"modules": [], "digests": {}, "link_flags": [], "local_incs": {}, "deps": [],
+            return {"modules": [], "digests": {}, "lazy": {}, "link_flags": [], "local_incs": {}, "deps": [],
                     "absent": [], "excluded": [], "diagnostics": []}
         return (yield from bind_gen.bindings(self, root, toml_path, lock_path, lock_d))
 
@@ -311,22 +313,13 @@ class Run:
         return (yield from bind_gen.bind_entry(self, root, host, entry_json, lock_expected))
 
     def bind_inc_rule(self, owner: str, path: str):
-        [binfo] = yield [("bindings", owner)]
-        return binfo.get("local_incs", {}).get(path, [[], []])
+        from . import bind_lazy
+        return (yield from bind_lazy.bind_inc(self, owner, path))
 
     def link_flags_rule(self):
-        """Deduplicated linker flags across all packages' bindings, isolated from `table()`."""
-        bound = yield [("bindings", root) for root in self.roots]
-        out, seen = [], set()
-        for binfo in bound:
-            toks, i = binfo["link_flags"], 0
-            while i < len(toks):
-                pair = (toks[i], toks[i + 1]) if i + 1 < len(toks) and not toks[i + 1].startswith("-") else (toks[i],)
-                if pair not in seen:
-                    seen.add(pair)
-                    out.extend(pair)
-                i += len(pair)
-        return out
+        """Deduplicated linker flags across eager and reachable lazy bindings."""
+        from . import bind_lazy
+        return (yield from bind_lazy.link_flags(self))
 
     def files(self, root: str):
         return self.listing.get(root, [])

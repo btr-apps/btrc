@@ -9,10 +9,18 @@ from __future__ import annotations
 import re
 
 from .bind_eval import parse_const_int
-from .conventions import C_ABI_RE, Convention, HandleSpec, RawConst, RawFunc, RawTypeRef, RawUnit, Surface
+from .bind_report import (  # noqa: F401
+    OV_VALUES,
+    PARAM_OV_VALUES,
+    compute_emitted_result,
+    consumes_result,
+    has_multi_closes,
+    validate_override,
+)
+from .conventions import Convention, HandleSpec, RawConst, RawFunc, RawTypeRef, RawUnit, Surface
 
 WORD_SPLIT = re.compile(r"[A-Z]+(?=[A-Z][a-z]|$)|[A-Z]?[a-z0-9]+")
-SYNTH_SUFFIXES = ("raw", "buf", "bufs", "ptrs", "tmp", "out", "arr", "wrap", "len", "i")
+SYNTH_SUFFIXES = ("raw", "buf", "bufs", "ptrs", "tmp", "out", "arr", "wrap", "len", "i", "jref", "h")
 
 
 def safe_ident(raw: str, reserved: frozenset[str], fallback: str = "item") -> str:
@@ -62,24 +70,6 @@ def format_c_abi(raw: str, c_tag: str, const_tok: str) -> str:
     if const_tok and raw.startswith(const_tok + " "):
         return f"{const_tok} {c_tag} {raw[len(const_tok) + 1:]}"
     return f"{c_tag} {raw}"
-
-
-def consumes_result(status: dict[str, str], has_outs: bool) -> bool:
-    """True when `status` consumes the foreign return value into a throw check."""
-    mode = status.get("consumes", "")
-    return mode.startswith("t") or (has_outs and mode == "withOuts")
-
-
-def compute_emitted_result(ret_role: str, ret_type: str, status: dict[str, str],
-                           outs: list, surf: Surface) -> str:
-    """Computes the exact btrc return type emitted by `bind_emit` for `report.json` alignment."""
-    sc = consumes_result(status, bool(outs))
-    if outs:
-        r_types = ([] if ret_role == "unit" or sc else [ret_type])
-        for o in outs:
-            r_types.extend([o.elem_type] * o.count if o.role == "out_array" else [o.btrc_type])
-        return r_types[0] if len(r_types) == 1 else surf.part("module", "pairType").format(elems=", ".join(r_types))
-    return surf.part("module", "rawVoid") if (ret_role == "unit" or sc) else ret_type
 
 
 def _alias_props(name: str, unit: RawUnit) -> tuple[bool, bool | None]:
@@ -149,10 +139,30 @@ def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, bad_toks: frozens
 
 
 def enum_scalar(ref: RawTypeRef, conv: Convention, unit: RawUnit) -> str:
-    """Maps a valid C `choice_set` enum explicitly listed in convention `enum_scalar` rules."""
-    hit = "" if (ref.pointers != 0 or ref.c_tag) else next(
-        (r.get("to", "") for r in conv.rules_of("enum_scalar") if r.get("foreign") == ref.raw), "")
-    return hit if (hit and (td := find_choice_type(ref.base, unit)) and not td.eval_failed) else ""
+    """Maps a valid C `choice_set` enum (typedef or named tag, chasing simple macro aliases)."""
+    ek = conv.first_token("enum_kw")
+    if ref.pointers != 0 or ref.c_tag not in ("", ek):
+        return ""
+    chain, cur = [ref.base], ref.base
+    for _ in range(8):
+        if (nxt := unit.macro_aliases.get(cur, "")) and nxt not in chain:
+            chain.append(nxt)
+            cur = nxt
+        else:
+            break
+    keys = {ref.raw}
+    for nm in chain:
+        keys.add(nm)
+        if ref.c_tag == ek and ek:
+            keys.add(f"{ek} {nm}")
+    hit = next((r.get("to", "") for r in conv.rules_of("enum_scalar") if r.get("foreign") in keys), "")
+    if not hit:
+        return ""
+    if ref.c_tag == ek and ek:
+        td = next((unit.tags[nm] for nm in chain if nm in unit.tags), None)
+    else:
+        td = next((unit.types[nm] for nm in chain if nm in unit.types), None)
+    return hit if (td is not None and td.kind == "choice_set" and not td.eval_failed) else ""
 
 
 def find_choice_type(sym: str, unit: RawUnit):
@@ -184,14 +194,14 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
                 raw = f"{c_tok} {cur.raw}" if mk_c and c_tok and cur.pointers else cur.raw
                 cur = RawTypeRef(raw, cur.base, cur.pointers, cur.is_const or mk_c, nl, cur.array_len, cur.fn_ptr,
                                  cur.sal_dir, cur.sal_count, cur.ownership_attr, cur.is_promise, cur.seq_elem,
-                                 cur.in_nonnull_region, cur.sal_bytes, in_nl, cur.c_tag, cur.top_const)
+                                 cur.in_nonnull_region, cur.sal_bytes, in_nl, cur.c_tag, cur.top_const, cur.mid_const)
             break
         if td.kind != "type_alias" or td.target is None:
             break
         seen.add(cur.base)
         tgt = td.target
         ptrs = cur.pointers + tgt.pointers
-        mid_c = cur.pointers == 1 and cur.is_const and tgt.pointers == 1
+        mid_c = cur.pointers == 1 and tgt.pointers == 1 and (cur.is_const or tgt.top_const)
         is_c = (tgt.is_const or mid_c or (cur.pointers > 0 and tgt.top_const)
                 or (cur.is_const and (cur.pointers > 0 or tgt.pointers == 0)))
         top_c = cur.top_const if cur.pointers > 0 else (cur.top_const or tgt.top_const)
@@ -213,7 +223,7 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
             arr_len, cur.fn_ptr or tgt.fn_ptr, cur.sal_dir, cur.sal_count, cur.ownership_attr,
             cur.is_promise or tgt.is_promise, cur.seq_elem or tgt.seq_elem,
             cur.in_nonnull_region or tgt.in_nonnull_region, cur.sal_bytes or tgt.sal_bytes,
-            in_nl, cur.c_tag or tgt.c_tag, top_c,
+            in_nl, cur.c_tag or tgt.c_tag, top_c, cur.mid_const or tgt.mid_const or mid_c,
         )
     return cur
 
@@ -265,6 +275,14 @@ def is_valid_out_array(ref: RawTypeRef, po: str, conv: Convention, raw_void: str
             and conv.type_maps[ref.base]["to"] != raw_void and (
                 po == "out_array" or any(r.get("elem") == ref.base and int(r.get("count", "0")) == ref.array_len
                                          for r in conv.rules_of("out_array"))))
+
+
+def is_valid_in_array(ref: RawTypeRef, po: str, conv: Convention, raw_void: str) -> bool:
+    """True when a fixed-size C array parameter qualifies as a safe `in_array` override."""
+    return (po == "in_array" and not ref.c_tag and not ref.sal_count and ref.pointers == 0
+            and (ref.array_len or 0) > 0 and ref.base in conv.type_maps
+            and not conv.type_maps[ref.base].get("valueRecord")
+            and conv.type_maps[ref.base]["to"] != raw_void)
 
 
 def check_status_compat(chk: str, fn_kind: str, ret_role: str, raw_res: str, raw_ptr: str,
@@ -381,15 +399,6 @@ def is_ptr_union_val(base: str, c_tag: str, unit: RawUnit) -> bool:
     return False
 
 
-def has_multi_closes(ret_role: str, ret_h: str, status: dict, outs: list,
-                     handles: dict[str, HandleSpec]) -> bool:
-    """True when a multi-value return combines >1 slot with a `@closes` handle."""
-    has_prim = ret_role != "unit" and not consumes_result(status, True)
-    slots = (1 if has_prim else 0) + sum(o.count if o.role == "out_array" else 1 for o in outs)
-    return slots > 1 and ((has_prim and ret_role == "handle" and handles[ret_h].closes)
-                          or any(o.role == "out_handle" and handles[o.handle].closes for o in outs))
-
-
 def validate_choice_set(td, sym: str, conv: Convention, raw_i32: str, int_types: frozenset[str],
                         type_ranges: dict[str, tuple[int, int]], alias_fn,
                         reserved: frozenset[str]) -> tuple[str, list[tuple[str, int]], str | None]:
@@ -441,38 +450,6 @@ def check_helper_headers(handles: dict[str, HandleSpec], conv: Convention, unit:
             if hfn is None or hfn.header_path is None or hfn.header_path in unit.objc_paths or (
                     hfn.header_path not in unit.c_included_paths):
                 return f"handle '{h.name}' helper '{sym}' is not declared in any C11-included header"
-    return None
-
-
-OV_VALUES = {
-    "status": frozenset({"none", "errno", "nonZero", "negative", "winBool", "nullErrno", "jniException",
-                         "wsa", "nullWin", "invalidWin"}),
-    "result": frozenset({"retained", "borrowed", "owned", "text"}),
-    "thread": frozenset({"", "ui", "worker"}),
-}
-PARAM_OV_VALUES = frozenset({"text", "nullable_text", "wide_text", "nullable_wide_text",
-                             "str_array", "nullable_str_array",
-                             "out", "out_array", "consumed", "nullable_consumed", "borrowed", "nonnull", "nullable"})
-
-
-def validate_override(sym: str, ov, blocking_kinds: frozenset[str] = frozenset()) -> str | None:
-    """Validates one `[native.bindings.overrides.<sym>]` table; returns an error message or None."""
-    if not isinstance(ov, dict):
-        return f"override for '{sym}' must be a table"
-    for k, v in ov.items():
-        if k == "parameters":
-            if not isinstance(v, dict):
-                return f"override field '{sym}.parameters' must be a table"
-            if bad := next((pk for pk, pv in v.items() if not isinstance(pv, str) or pv not in PARAM_OV_VALUES), ""):
-                return f"override '{sym}.parameters.{bad}' has unknown value '{v[bad]}'"
-        elif k == "variadic":
-            if not isinstance(v, list) or not all(isinstance(x, str) and C_ABI_RE.match(x) for x in v):
-                return f"override field '{sym}.variadic' must be a list of C ABI types"
-        elif k not in OV_VALUES and k not in ("availability", "blocking"):
-            return f"override for '{sym}' has unknown field '{k}'"
-        elif (not isinstance(v, str) or (k == "blocking" and v and v not in blocking_kinds)
-              or (k in OV_VALUES and v not in OV_VALUES[k])):
-            return f"override field '{sym}.{k}' has unknown value '{v}'"
     return None
 
 

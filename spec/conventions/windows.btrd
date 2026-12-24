@@ -30,6 +30,14 @@ syntax sal_bytes;
 syntax nullable;
 @syntax("_Ret_notnull_", "_COM_Outptr_")
 syntax nonnull;
+@syntax("interface")
+syntax struct_kw;
+@syntax("CONST")
+syntax const_kw;
+@syntax("__LONG32")
+syntax c_type_kw;
+@syntax("__forceinline")
+syntax storage;
 @syntax("WINAPI", "CALLBACK", "APIENTRY", "NTAPI", "STDAPICALLTYPE", "STDMETHODCALLTYPE",
 	"__stdcall", "__cdecl", "__fastcall", "DECLSPEC_IMPORT", "WINBASEAPI", "WINUSERAPI", "FAR", "NEAR")
 syntax bare_ignored;
@@ -47,6 +55,12 @@ typeMap w_c_slong_int;
 typeMap w_c_ulong;
 @map(foreign = "unsigned long int", to = "u32")
 typeMap w_c_ulong_int;
+@map(foreign = "__LONG32", to = "i32")
+typeMap w_long32;
+@map(foreign = "signed __LONG32", to = "i32")
+typeMap w_slong32;
+@map(foreign = "unsigned __LONG32", to = "u32")
+typeMap w_ulong32;
 @map(foreign = "DWORD", to = "u32")
 typeMap w_dword;
 @map(foreign = "ULONG", to = "u32")
@@ -89,6 +103,12 @@ typeMap w_lparam;
 typeMap w_lresult;
 @map(foreign = "HRESULT", to = "i32")
 typeMap w_hresult;
+@map(foreign = "WINOLEAPI", to = "i32")
+typeMap w_winoleapi;
+@map(foreign = "DWMAPI", to = "i32")
+typeMap w_dwmapi;
+@map(foreign = "SHSTDAPI", to = "i32")
+typeMap w_shstdapi;
 @map(foreign = "NTSTATUS", to = "i32")
 typeMap w_ntstatus;
 @map(foreign = "LSTATUS", to = "i32")
@@ -127,7 +147,7 @@ handle win_socket;
 handle win_hinternet;
 @map(pattern = "^HPCON$", name = "PseudoConsole", ownership = "unique", release = "ClosePseudoConsole", closes = "true", rawType = "Address<u8>", cType = "HPCON")
 handle win_hpcon;
-@map(pattern = "^HCERTSTORE$", name = "CertStore", ownership = "unique", release = "CertCloseStore", closes = "true", rawType = "Address<u8>", cType = "HCERTSTORE")
+@map(pattern = "^HCERTSTORE$", name = "CertStore", ownership = "borrowed", rawType = "Address<u8>", cType = "HCERTSTORE")
 handle win_hcertstore;
 @map(pattern = "^HLOCAL$", name = "LocalMem", ownership = "unique", release = "LocalFree", closes = "true", rawType = "Address<u8>", cType = "HLOCAL")
 handle win_hlocal;
@@ -141,11 +161,15 @@ handle win_bcrypt_hash;
 handle win_bcrypt_key;
 @map(pattern = "^(HWND|HMODULE|HINSTANCE|HDC)$", ownership = "borrowed", rawType = "Address<u8>")
 handle win_borrowed_handle;
-@map(pattern = "^I[A-Z][A-Za-z0-9_]*\\s*\\*$", ownership = "rc", retain = "IUnknown_AddRef", release = "IUnknown_Release", rawType = "Address<u8>", cType = "IUnknown *")
+@map(pattern = "^I[A-Z][A-Za-z0-9_]*\\s*\\*$", ownership = "rc", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__", rawType = "Address<u8>", cType = "void *")
 handle win_com_interface;
 
+// Pure-C11 COM AddRef/Release inline vtable prelude when Windows COM handles are emitted.
+@map(kind = "runtime_prelude", symbols = "btrc__com_addref_call__,btrc__com_release_call__", role = "comRuntime")
+rule win_com_runtime_prelude;
+
 // Windows failure status families (`HRESULT < 0`, `NTSTATUS < 0`, `BOOL == 0` + `GetLastError`, `SOCKET == INVALID_SOCKET` + `WSAGetLastError`).
-@map(kind = "status", types = "HRESULT,NTSTATUS", check = "negative", consumes = "true")
+@map(kind = "status", types = "HRESULT,NTSTATUS,WINOLEAPI,DWMAPI,SHSTDAPI", check = "negative", consumes = "true")
 rule win_hr_ntstatus;
 @map(kind = "status", types = "LSTATUS", check = "nonZero", ok = "0", consumes = "true")
 rule win_lstatus_check;

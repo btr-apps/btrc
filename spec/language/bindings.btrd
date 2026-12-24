@@ -58,6 +58,11 @@ ExternParam externPtrParam<T : struct>(String cType, Type<T> type, @declares Var
 ExternParam externOutStructParam<T : struct>(String cType, Type<Address<T>> type,
 	@declares Variable<Address<T>> name);
 
+/// One `T *` in-out scalar parameter bridged via a C11 local of exact C ABI type `cType` (strict-aliasing & 32-bit safe).
+@extern @irreducible("@abiInout(cType) type name")
+ExternParam externInoutParam<T : plain>(String cType, Type<Address<T>> type,
+	@declares Variable<Address<T>> name);
+
 /// Declares a private low-level bridge wrapper calling a foreign C symbol.
 @extern @forbids(throws) @irreducible("@externFn(symbol, cResult) result name(parameters, ...);")
 Declaration externFn<R>(String symbol, String cResult, Type<R> result, @declares Function<R> name,
@@ -72,6 +77,10 @@ Declaration externObjcMsg<R>(String selector, String cResult, Type<R> result, @d
 @extern @irreducible("@externObjcRuntime;")
 Declaration externObjcRuntime();
 
+/// Includes pure-C11 COM `IUnknown::AddRef`/`Release` inline vtable helpers for Windows COM handles.
+@extern @irreducible("@externComRuntime;")
+Declaration externComRuntime();
+
 /// Registers an Objective-C selector (`sel_registerName`) as an opaque address.
 @extern @irreducible("@externObjcSel(name)")
 Address<u8> externObjcSel(String name);
@@ -80,10 +89,10 @@ Address<u8> externObjcSel(String name);
 @extern @irreducible("@externObjcClass(name)")
 Address<u8> externObjcClass(String name);
 
-/// Declares a private JNI method bridge for Android bindings.
-@extern @forbids(throws) @irreducible("@externJni(owner, symbol, sig) result name(parameters, ...);")
-Declaration externJni<R>(String owner, String symbol, String sig, Type<R> result, @declares Function<R> name,
-	ExternParam parameters);
+/// Declares a private JNI method bridge for Android bindings (`callKind`: `"static"`, `"instance"`, `"ctor"`, or `"helper"`).
+@extern @forbids(throws) @irreducible("@externJni(owner, symbol, sig, callKind) result name(parameters, ...);")
+Declaration externJni<R>(String owner, String symbol, String sig, String callKind, Type<R> result,
+	@declares Function<R> name, ExternParam parameters);
 
 /// Declares a private WebAssembly import bridge for Web bindings.
 @extern @forbids(throws) @irreducible("@externWasm(moduleName, symbol) result name(parameters, ...);")
@@ -105,6 +114,38 @@ i32 externWinError();
 /// Reads the calling thread's Winsock last-error code.
 @extern @irreducible("@externWsaError")
 i32 externWsaError();
+
+/// Checks and clears any pending JNI exception on the calling thread (`false` off Android).
+@extern @irreducible("@externJniCheckException")
+bool externJniCheckException();
+
+/// Allocates a JNI global-ref `jstring` from `byteLen` UTF-8 bytes at `utf8` (strict UTF-8 -> UTF-16).
+@extern @irreducible("@externJniStrNew(utf8, byteLen)")
+Address<u8> externJniStrNew(Address<u8> utf8, i64 byteLen);
+
+/// UTF-8 byte length of a JNI `jstring` reference (`0` if null or off Android).
+@extern @irreducible("@externJniStrLen(jstr)")
+i64 externJniStrLen(Address<u8> jstr);
+
+/// Copies `count` UTF-8 bytes from a JNI `jstring` reference into `dst`.
+@extern @irreducible("@externJniCopyStr(dst, jstr, count);")
+Statement externJniCopyStr(Address<u8> dst, Address<u8> jstr, i64 count);
+
+/// Allocates a JNI global-ref `jbyteArray` initialized from `count` bytes at `src`.
+@extern @irreducible("@externJniBytesNew(src, count)")
+Address<u8> externJniBytesNew(Address<u8> src, i64 count);
+
+/// Element length of a JNI `jbyteArray` reference (`0` if null or off Android).
+@extern @irreducible("@externJniBytesLen(jarr)")
+i64 externJniBytesLen(Address<u8> jarr);
+
+/// Copies `count` bytes from a JNI `jbyteArray` reference into `dst`.
+@extern @irreducible("@externJniCopyBytes(dst, jarr, count);")
+Statement externJniCopyBytes(Address<u8> dst, Address<u8> jarr, i64 count);
+
+/// Releases a JNI global reference if non-null (no-op off Android).
+@extern @irreducible("@externJniReleaseRef(jref);")
+Statement externJniReleaseRef(Address<u8> jref);
 
 /// True when a foreign address equals the Win32 `INVALID_HANDLE_VALUE` sentinel (`(uintptr_t)-1`).
 @extern @irreducible("@externIsInvalidHandle(ptr)")
@@ -158,6 +199,58 @@ i64 externWstrLen(Address<u8> ptr, i64 maxLen);
 @extern @irreducible("@externCopyU16(dst, src, count);")
 Statement externCopyU16(Address<u16> dst, Address<u8> src, i64 count);
 
+/// Read-only integer identity of a foreign address (`0` when null).
+@extern @irreducible("@externPtrAddress(ptr)")
+u64 externPtrAddress<T>(Address<T> ptr);
+
+/// Byte size of foreign C type `cType` evaluated by the C compiler (`sizeof(cType)`).
+@extern @irreducible("@externRecordSize(cType)")
+i64 externRecordSize(String cType);
+
+/// Allocates a zero-initialized contiguous array of `count` foreign C records of type `cType`.
+@extern @effect(allocates) @irreducible("@externRecordArrayAlloc(cType, count)")
+Address<u8> externRecordArrayAlloc(String cType, i64 count);
+
+/// Byte address of element `index` in a contiguous array of `cType` records (null on null/negative/overflow).
+@extern @irreducible("@externRecordAt(cType, ptr, index)")
+Address<u8> externRecordAt(String cType, Address<u8> ptr, i64 index);
+
+/// Copies `count` bytes from `src + byteOffset` into `dst` (null/negative/zero/overlap-safe).
+@extern @irreducible("@externCopyBytesAt(dst, src, byteOffset, count);")
+Statement externCopyBytesAt(Address<u8> dst, Address<u8> src, i64 byteOffset, i64 count);
+
+/// Copies `count` bytes from `src` into `dst + byteOffset` (null/negative/zero/overlap-safe).
+@extern @irreducible("@externWriteBytesAt(dst, byteOffset, src, count);")
+Statement externWriteBytesAt(Address<u8> dst, i64 byteOffset, Address<u8> src, i64 count);
+
+/// Reads a plain scalar of `type` at `src + byteOffset` via `memcpy` (zero on null or negative offset).
+@extern @irreducible("@externReadScalarAt<type>(src, byteOffset)")
+T externReadScalarAt<T : plain>(Type<T> type, Address<u8> src, i64 byteOffset);
+
+/// Writes a plain scalar `value` at `dst + byteOffset` via `memcpy` (no-op on null or negative offset).
+@extern @irreducible("@externWriteScalarAt(dst, byteOffset, value);")
+Statement externWriteScalarAt<T : plain>(Address<u8> dst, i64 byteOffset, T value);
+
+/// Length in UTF-16 code units of a NUL-terminated wide string starting at `unitOffset`, bounded by `maxUnits`.
+@extern @irreducible("@externWstrLenAt(src, unitOffset, maxUnits)")
+i64 externWstrLenAt(Address<u8> src, i64 unitOffset, i64 maxUnits);
+
+/// Copies `count` UTF-16 code units from `src + unitOffset * 2` into `dst` (null/negative/overflow-safe).
+@extern @irreducible("@externCopyU16At(dst, src, unitOffset, count);")
+Statement externCopyU16At(Address<u16> dst, Address<u8> src, i64 unitOffset, i64 count);
+
+/// Copies `count` bytes from `src + byteOffset` into `dst + dstOffset`, bounds-checked against `dstLen`.
+@extern @irreducible("@externCopyBytesRangeAt(dst, dstOffset, dstLen, src, byteOffset, count);")
+Statement externCopyBytesRangeAt(Address<u8> dst, i64 dstOffset, i64 dstLen, Address<u8> src, i64 byteOffset, i64 count);
+
+/// Copies `count` bytes from `src + srcOffset` (bounds-checked against `srcLen`) into `dst + byteOffset`.
+@extern @irreducible("@externWriteBytesRangeAt(dst, byteOffset, src, srcOffset, srcLen, count);")
+Statement externWriteBytesRangeAt(Address<u8> dst, i64 byteOffset, Address<u8> src, i64 srcOffset, i64 srcLen, i64 count);
+
+/// Bounded NUL-terminated UTF-8 byte length starting at `src + byteOffset`, bounded by `maxBytes`.
+@extern @irreducible("@externCstrLenAt(src, byteOffset, maxBytes)")
+i64 externCstrLenAt(Address<u8> src, i64 byteOffset, i64 maxBytes);
+
 /// Creates a refcounted ISO C11 callback slot retaining `closure` with `extRefs` external owners.
 @extern @effect(allocates) @irreducible("@externCbNew(closure, extRefs, realtime)")
 Address<u8> externCbNew<T>(T closure, i64 extRefs, bool realtime);
@@ -203,6 +296,19 @@ ExternCbParam externCbComSelf(@declares Variable<Address<u8>> name);
 @extern @forbids(throws) @irreducible("@externCbTrampoline(cResult, fallback, dispatch) result name(parameters, ...);")
 Declaration externCbTrampoline<R>(String cResult, String fallback, Function<R> dispatch, Type<R> result,
 	@declares Function<R> name, ExternCbParam parameters);
+
+/// Declares a contextless C11 callback trampoline backed by a per-trampoline atomic slot.
+@extern @forbids(throws) @irreducible("@externCbStaticTrampoline(cResult, fallback, dispatch) result name(parameters, ...);")
+Declaration externCbStaticTrampoline<R>(String cResult, String fallback, Function<R> dispatch, Type<R> result,
+	@declares Function<R> name, ExternCbParam parameters);
+
+/// Atomically installs `slot` into a contextless trampoline; returns `false` if one is already active.
+@extern @irreducible("@externCbStaticSet(trampoline, slot)")
+bool externCbStaticSet<R>(Function<R> trampoline, Address<u8> slot);
+
+/// Atomically clears `slot` from a contextless trampoline if currently installed.
+@extern @irreducible("@externCbStaticClear(trampoline, slot);")
+Statement externCbStaticClear<R>(Function<R> trampoline, Address<u8> slot);
 
 /// Returns the C11 `ForeignFn` address of an `@externCbTrampoline` declaration.
 @extern @irreducible("@externCbFn(trampoline)")
@@ -267,6 +373,26 @@ Statement externRecordFree(Address<u8> ptr);
 @extern @irreducible("@externRecordGet(cType, fieldName, type, ptr)")
 T externRecordGet<T>(String cType, String fieldName, Type<T> type, Address<u8> ptr);
 
+/// Reads a mutable pointer field `fieldName` on C record `cType` (ISO C11 rejects `const`/non-pointer fields).
+@extern @irreducible("@externRecordGetMutPtr(cType, fieldName, ptr)")
+Address<u8> externRecordGetMutPtr(String cType, String fieldName, Address<u8> ptr);
+
+/// Reads a `const` or mutable pointer field `fieldName` on C record `cType` (ISO C11 rejects non-pointer fields).
+@extern @irreducible("@externRecordGetConstPtr(cType, fieldName, ptr)")
+Address<u8> externRecordGetConstPtr(String cType, String fieldName, Address<u8> ptr);
+
+/// Reads element `index` from a contiguous native handle array of C type `cType` (ISO C11 width-verified).
+@extern @irreducible("@externHandleArrayGet(cType, type, ptr, index)")
+T externHandleArrayGet<T>(String cType, Type<T> type, Address<u8> ptr, i64 index);
+
+/// Writes element `index` into a contiguous native handle array of C type `cType` (ISO C11 width-verified).
+@extern @irreducible("@externHandleArraySet(cType, ptr, index, value);")
+Statement externHandleArraySet<T>(String cType, Address<u8> ptr, i64 index, T value);
+
+/// ISO C11 compile-time assertion that foreign C enum `cType` matches `elemType` width.
+@extern @irreducible("@externEnumElemCheck(cType, elemType);")
+Statement externEnumElemCheck<T>(String cType, Type<T> elemType);
+
 /// Writes scalar or pointer field `fieldName` on a C record of type `cType`.
 @extern @irreducible("@externRecordSet(cType, fieldName, fieldCType, ptr, value);")
 Statement externRecordSet<T>(String cType, String fieldName, String fieldCType, Address<u8> ptr, T value);
@@ -299,15 +425,19 @@ ExternRecordField externRecordField<S : struct, T>(String cField, String cFieldT
 	sysHeader = "@externHeader(\"{header}\");",
 	localHeader = "@externLocalHeader(\"{header}\");",
 	objcRuntime = "@externObjcRuntime;",
+	comRuntime = "@externComRuntime;",
 	cBridge = "@externFn(\"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
 	objcBridge = "@externObjcMsg(\"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
-	jniBridge = "@externJni(\"{owner}\", \"{symbol}\", \"{sig}\") {raw_result} {raw_name}({raw_params});",
-	jniHelperBridge = "@externJni(\"btrc/jni\", \"{symbol}\", \"(J)V\") {raw_result} {raw_name}({raw_params});",
+	jniCtorBridge = "@externJni(\"{owner}\", \"{symbol}\", \"{sig}\", \"ctor\") {raw_result} {raw_name}({raw_params});",
+	jniClsBridge = "@externJni(\"{owner}\", \"{symbol}\", \"{sig}\", \"static\") {raw_result} {raw_name}({raw_params});",
+	jniInstBridge = "@externJni(\"{owner}\", \"{symbol}\", \"{sig}\", \"instance\") {raw_result} {raw_name}({raw_params});",
+	jniHelperBridge = "@externJni(\"btrc/jni\", \"{symbol}\", \"(J)V\", \"helper\") {raw_result} {raw_name}({raw_params});",
 	wasmBridge = "@externWasm(\"{owner}\", \"{symbol}\") {raw_result} {raw_name}({raw_params});",
 	wasmHelperBridge = "@externWasm(\"env\", \"{symbol}\") {raw_result} {raw_name}({raw_params});",
 	abiParam = "@abi(\"{c_type}\") {raw_type} {name}",
 	abiPtrParam = "@abiPtr(\"{c_type}\") {raw_type} {name}",
 	abiOutStructParam = "@abiOutStruct(\"{c_type}\") {raw_type} {name}",
+	abiInoutParam = "@abiInout(\"{c_type}\") {raw_type} {name}",
 	rawPtr = "Address<u8>",
 	rawVoid = "void",
 	rawByte = "u8",
@@ -340,6 +470,10 @@ surface host;
 	noopRelease = "self.closed = true;",
 	closeMethod = "\n\t@closes @noThrow @ui public void close() {{\n\t\t{close_body}\n\t}}\n",
 	rawGetter = "\n\t@ui {raw_type} rawHandle() {{\n\t\tif (self.closed) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n",
+	rawRtGetter = "\n\t@realtime @noThrow {raw_type} rawHandleRt() {{\n\t\tif (self.closed) {{\n\t\t\treturn {zero};\n\t\t}}\n\t\treturn self.raw;\n\t}}\n",
+	rawAddrMethod = "\n\t@realtime @noThrow public u64 rawAddress() {\n\t\tif (self.closed) {\n\t\t\treturn 0;\n\t\t}\n\t\treturn @externPtrAddress(self.raw);\n\t}\n",
+	memReadMethods = "\n\t@realtime @noThrow public ForeignReadView asReadView() {\n\t\treturn ForeignReadView(self.rawHandleRt());\n\t}\n\n\t@realtime @noThrow public void copyBytesAt(i64 byteOffset, MemoryRange<u8> dst) {\n\t\t@externCopyBytesAt(@externRangeStart(dst), self.rawHandleRt(), byteOffset, dst.length);\n\t}\n\n\t@realtime @noThrow public u8 readByteAt(i64 byteOffset) {\n\t\treturn @externReadScalarAt<u8>(self.rawHandleRt(), byteOffset);\n\t}\n\n\t@realtime @noThrow public u32 readU32At(i64 byteOffset) {\n\t\treturn @externReadScalarAt<u32>(self.rawHandleRt(), byteOffset);\n\t}\n\n\t@realtime @noThrow public u64 readU64At(i64 byteOffset) {\n\t\treturn @externReadScalarAt<u64>(self.rawHandleRt(), byteOffset);\n\t}\n\n\t@realtime @noThrow public f32 readF32At(i64 byteOffset) {\n\t\treturn @externReadScalarAt<f32>(self.rawHandleRt(), byteOffset);\n\t}\n\n\tpublic MemoryRange<u16> readWideStringAt(i64 unitOffset, i64 maxUnits) {\n\t\tAddress<u8> p = self.rawHandleRt();\n\t\ti64 n = @externWstrLenAt(p, unitOffset, maxUnits);\n\t\tMemoryRange<u16> buf = MemoryRange.allocate<u16>(n);\n\t\t@externCopyU16At(@externRangeStart(buf), p, unitOffset, n);\n\t\treturn buf;\n\t}\n",
+	memWriteMethods = "\n\t@realtime @noThrow public ForeignWriteView asWriteView() {\n\t\treturn ForeignWriteView(self.rawHandleRt());\n\t}\n\n\t@realtime @noThrow public void writeBytesAt(i64 byteOffset, MemoryRange<u8> src) {\n\t\t@externWriteBytesAt(self.rawHandleRt(), byteOffset, @externRangeStart(src), src.length);\n\t}\n\n\t@realtime @noThrow public void writeByteAt(i64 byteOffset, u8 value) {\n\t\t@externWriteScalarAt(self.rawHandleRt(), byteOffset, value);\n\t}\n\n\t@realtime @noThrow public void writeU32At(i64 byteOffset, u32 value) {\n\t\t@externWriteScalarAt(self.rawHandleRt(), byteOffset, value);\n\t}\n\n\t@realtime @noThrow public void writeU64At(i64 byteOffset, u64 value) {\n\t\t@externWriteScalarAt(self.rawHandleRt(), byteOffset, value);\n\t}\n\n\t@realtime @noThrow public void writeF32At(i64 byteOffset, f32 value) {\n\t\t@externWriteScalarAt(self.rawHandleRt(), byteOffset, value);\n\t}\n",
 	consumeMethod = "\n\t@noThrow @ui {raw_type} takeRaw() {{\n\t\tself.closed = true;\n\t\treturn self.raw;\n\t}}\n",
 	consumeClosesMethod = "\n\t@closes @noThrow @ui {raw_type} takeRaw() {{\n\t\tself.closed = true;\n\t\treturn self.raw;\n\t}}\n")
 surface handle;
@@ -348,6 +482,8 @@ surface handle;
 	param = "{type} {name}",
 	paramCloses = "@closes {type} {name}",
 	nonNegCheck = "\tif ({name} < 0) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
+	choiceElemCheck = "\t@externEnumElemCheck(\"{c_elem}\", {elem});",
+	nullResGuard = "\tif (@externIsNull(raw_res)) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
 	lenMaxCheck = "\tif ({name}.length > {max_val}) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
 	strDecl = "\tMemoryRange<u8>? {name}_buf = null;\n\tAddress<u8> {name}_raw = @externNull<u8>();",
 	strFill = "\tvar {name}_tmp = {name}.toNullTerminatedBytes();\n\t{name}_buf = {name}_tmp;\n\t{name}_raw = @externRangeStart({name}_tmp);",
@@ -397,7 +533,7 @@ surface handle;
 	guardBlock = "\ttry {{\n{body}\n\t}} catch (IError e_prep) {{\n{closes}\n\t\tthrow e_prep;\n\t}}",
 	callVoid = "\t{raw_name}({args});",
 	callAssign = "\t{raw_result} raw_res = {raw_name}({args});",
-	statusKinds = "errno,nonZero,negative,winBool,nullErrno,wsa,nullWin,invalidWin",
+	statusKinds = "errno,nonZero,negative,winBool,nullErrno,wsa,nullWin,invalidWin,jniException",
 	status_errno = "\tif (raw_res == {fail_val}) {{\n\t\ti32 err_code = @externErrno;\n\t\tthrow PlatformError(\"{op}\", err_code);\n\t}}",
 	status_nonZero = "\tif (raw_res != {ok_val}) {{\n\t\tthrow PlatformError(\"{op}\", i32(raw_res));\n\t}}",
 	status_negative = "\tif (raw_res < 0) {{\n\t\tthrow PlatformError(\"{op}\", i32(raw_res));\n\t}}",
@@ -406,6 +542,7 @@ surface handle;
 	status_invalidWin = "\tif (@externIsInvalidHandle(raw_res)) {{\n\t\ti32 err_code = @externWinError;\n\t\tthrow PlatformError(\"{op}\", err_code);\n\t}}",
 	status_wsa = "\tif (raw_res == {fail_val}) {{\n\t\ti32 err_code = @externWsaError;\n\t\tthrow PlatformError(\"{op}\", err_code);\n\t}}",
 	status_nullErrno = "\tif (@externIsNull(raw_res)) {{\n\t\ti32 err_code = @externErrno;\n\t\tthrow PlatformError(\"{op}\", err_code);\n\t}}",
+	status_jniException = "\tif (@externJniCheckException) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
 	retainStmt = "\t{retain_fn}({expr});",
 	wrapHandle = "{type}({expr})",
 	wrapHandleLocal = "\t{type} {out} = {type}({expr});",
@@ -417,6 +554,34 @@ surface handle;
 	wrapOptText = "\tstring? {out} = null;\n\tif (!@externIsNull({expr})) {{\n\t\ti64 {out}_len = @externStrLen({expr});\n\t\tMemoryRange<u8> {out}_buf = MemoryRange.allocate<u8>({out}_len);\n\t\t@externCopyBytes(@externRangeStart({out}_buf), {expr}, {out}_len);\n\t\t{out} = string.fromBytes({out}_buf, {out}_len);\n\t}}",
 	attrUi = "@ui ",
 	attrBlocking = "@blocking({kind}) ",
+	attrRealtime = "@realtime @noThrow ",
+	handleValRt = "\t{name}_raw = {name}.rawHandleRt();",
+	optHandleValRt = "\tif ({name} != null) {{\n\t\t{name}_raw = {name}.rawHandleRt();\n\t}}",
+	rtNullGuard = "\tif (@externIsNull({name}_raw)) {{\n\t\t{ret_zero}\n\t}}",
+	retVoid = "return;",
+	viewArg = "{name}.rawHandleRt()",
+	cbCtxVal = "\t{name}_raw = {name}.slotRaw();",
+	optCbCtxVal = "\tif ({name} != null) {{\n\t\t{name}_raw = {name}.slotRaw();\n\t}}",
+	cbCtxValRt = "\t{name}_raw = {name}.slotRawRt();",
+	optCbCtxValRt = "\tif ({name} != null) {{\n\t\t{name}_raw = {name}.slotRawRt();\n\t}}",
+	inArrCheck = "\tif ({name}.length != {count}) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
+	inoutSet = "\t{name}_out = {len_expr};",
+	inoutScalarInit = "\t{raw_type} {name}_out = {name};",
+	jniRefDecl = "\tAddress<u8> {name}_jref = @externNull<u8>();",
+	jniStrFill = "\tvar {name}_tmp = {name}.toBytes();\n\tif ({name}_tmp.length > 2147483647) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}\n\t{name}_jref = @externJniStrNew(@externRangeStart({name}_tmp), {name}_tmp.length);",
+	jniOptStrFill = "\tif ({name} != null) {{\n\t\tvar {name}_tmp = {name}.toBytes();\n\t\tif ({name}_tmp.length > 2147483647) {{\n\t\t\tthrow PlatformError(\"{op}\", -1);\n\t\t}}\n\t\t{name}_jref = @externJniStrNew(@externRangeStart({name}_tmp), {name}_tmp.length);\n\t}}",
+	jniBytesFill = "\tif ({name}.length > 2147483647) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}\n\t{name}_jref = @externJniBytesNew(@externRangeStart({name}), {name}.length);",
+	jniOptBytesFill = "\tif ({name} != null) {{\n\t\tif ({name}.length > 2147483647) {{\n\t\t\tthrow PlatformError(\"{op}\", -1);\n\t\t}}\n\t\t{name}_jref = @externJniBytesNew(@externRangeStart({name}), {name}.length);\n\t}}",
+	jniRefArg = "{name}_jref",
+	jniRefFree = "\t\t@externJniReleaseRef({name}_jref);",
+	wrapJniText = "\tif (@externIsNull({expr})) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}\n\tstring {out} = \"\";\n\ttry {{\n\t\ti64 {out}_len = @externJniStrLen({expr});\n\t\tMemoryRange<u8> {out}_buf = MemoryRange.allocate<u8>({out}_len);\n\t\t@externJniCopyStr(@externRangeStart({out}_buf), {expr}, {out}_len);\n\t\t{out} = string.fromBytes({out}_buf, {out}_len);\n\t}} finally {{\n\t\t@externJniReleaseRef({expr});\n\t}}",
+	wrapOptJniText = "\tstring? {out} = null;\n\tif (!@externIsNull({expr})) {{\n\t\ttry {{\n\t\t\ti64 {out}_len = @externJniStrLen({expr});\n\t\t\tMemoryRange<u8> {out}_buf = MemoryRange.allocate<u8>({out}_len);\n\t\t\t@externJniCopyStr(@externRangeStart({out}_buf), {expr}, {out}_len);\n\t\t\t{out} = string.fromBytes({out}_buf, {out}_len);\n\t\t}} finally {{\n\t\t\t@externJniReleaseRef({expr});\n\t\t}}\n\t}}",
+	wrapJniBytes = "\tif (@externIsNull({expr})) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}\n\tMemoryRange<u8>? {out}_buf = null;\n\ttry {{\n\t\ti64 {out}_len = @externJniBytesLen({expr});\n\t\tMemoryRange<u8> {out}_tmp = MemoryRange.allocate<u8>({out}_len);\n\t\t@externJniCopyBytes(@externRangeStart({out}_tmp), {expr}, {out}_len);\n\t\t{out}_buf = {out}_tmp;\n\t}} finally {{\n\t\t@externJniReleaseRef({expr});\n\t}}\n\tif ({out}_buf == null) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}\n\tMemoryRange<u8> {out} = {out}_buf;",
+	wrapOptJniBytes = "\tMemoryRange<u8>? {out} = null;\n\tif (!@externIsNull({expr})) {{\n\t\ttry {{\n\t\t\ti64 {out}_len = @externJniBytesLen({expr});\n\t\t\tMemoryRange<u8> {out}_buf = MemoryRange.allocate<u8>({out}_len);\n\t\t\t@externJniCopyBytes(@externRangeStart({out}_buf), {expr}, {out}_len);\n\t\t\t{out} = {out}_buf;\n\t\t}} finally {{\n\t\t\t@externJniReleaseRef({expr});\n\t\t}}\n\t}}",
+	optBufDecl = "\tAddress<{elem}> {name}_raw = @externNull<{elem}>();",
+	optBufFill = "\tif ({name} != null) {{\n\t\t{name}_raw = @externRangeStart({name});\n\t}}",
+	optInoutFill = "\tif ({name} != null) {{\n{max_chk}\t\t{name}_raw = @externRangeStart({name});\n\t\t{name}_out = {len_expr};\n\t}}",
+	optInoutMaxChk = "\t\tif ({name}.length > {max_val}) {{\n\t\t\tthrow PlatformError(\"{op}\", -1);\n\t\t}}\n",
 	retStmt = "\treturn {expr};",
 	zeroInt = "0",
 	zeroFloat = "0.0",
@@ -445,6 +610,11 @@ surface choice_set;
 	fnType = "{effects}Function<{ret}({params})>",
 	foreignFn = "ForeignFn",
 	cVoidPtr = "void *",
+	cConstCharPtr = "const char *",
+	cConstVoidPtr = "const void *",
+	cStrArrPtr = "const char * const *",
+	readViewName = "ForeignReadView",
+	writeViewName = "ForeignWriteView",
 	objcRoot = "NSObject",
 	handlePrep = "\t{raw_type} {name}_raw = {name}.rawHandle();\n",
 	tokFnArg = "{name}.fnPtr()",
@@ -461,9 +631,13 @@ surface choice_set;
 	cbObjcCmd = "@cbObjcCmd {name}",
 	cbComSelf = "@cbComSelf {name}",
 	trampDecl = "@externCbTrampoline(\"{c_result}\", \"{fallback}\", {dispatch}) {raw_result} {name}({params});",
-	dispFn = "{attrs}{raw_result} {name}({ctx_type} {ctx_name}{extra_params}) {{\n\t{ret_pfx}{callee}({args});\n}}",
+	staticTrampDecl = "@externCbStaticTrampoline(\"{c_result}\", \"{fallback}\", {dispatch}) {raw_result} {name}({params});",
+	dispFn = "{attrs}{raw_result} {name}({ctx_type} {ctx_name}{extra_params}) {{\n{pre}\t{ret_pfx}{callee}({args});\n}}",
+	cbWrapHandle = "\t{type}? {name}_h = null;\n\tif ({cond}) {{\n\t\t{name}_h = {type}({name});\n\t}}\n",
+	castExpr = "{type}({expr})",
 	dispRetPfx = "return ",
-	cbClass = "public class {name} {{\n\tprivate Address<u8> slot;\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tself.slot = @externCbNew(cb_handler, 0, {rt_flag});\n\t}}\n\n\t~{name}() {{\n\t\tbool done = @externCbClose(self.slot);\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow @blocking(threadWait) public void close() {{\n\t\tbool done = @externCbClose(self.slot);\n\t}}\n\n\tForeignFn fnPtr() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn @externCbFn({tramp});\n\t}}\n\n\t@ui Address<u8> slotRaw() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.slot;\n\t}}\n}}",
+	cbClass = "public class {name} {{\n\tprivate Address<u8> slot;\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tself.slot = @externCbNew(cb_handler, 0, {rt_flag});\n\t}}\n\n\t~{name}() {{\n\t\tbool done = @externCbClose(self.slot);\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow @blocking(threadWait) public void close() {{\n\t\tbool done = @externCbClose(self.slot);\n\t}}\n\n\tForeignFn fnPtr() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn @externCbFn({tramp});\n\t}}\n\n\t@ui Address<u8> slotRaw() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.slot;\n\t}}\n\n\t@realtime @noThrow Address<u8> slotRawRt() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\treturn @externNull<u8>();\n\t\t}}\n\t\treturn self.slot;\n\t}}\n}}",
+	cbStaticClass = "public class {name} {{\n\tprivate Address<u8> slot;\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tAddress<u8> s = @externCbNew(cb_handler, 0, {rt_flag});\n\t\tif (!@externCbStaticSet({tramp}, s)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t}}\n\n\t~{name}() {{\n\t\t@externCbStaticClear({tramp}, self.slot);\n\t\tbool done = @externCbClose(self.slot);\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow @blocking(threadWait) public void close() {{\n\t\t@externCbStaticClear({tramp}, self.slot);\n\t\tbool done = @externCbClose(self.slot);\n\t}}\n\n\tForeignFn fnPtr() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn @externCbFn({tramp});\n\t}}\n}}",
 	blkClass = "public class {name} {{\n\tprivate Address<u8> slot;\n\tprivate Address<u8> raw;\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tAddress<u8> s = @externCbNew(cb_handler, 0, {rt_flag});\n\t\tAddress<u8> b = @externCbBlockNew({tramp}, s);\n\t\tif (@externIsNull(b)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t\tself.raw = b;\n\t}}\n\n\t~{name}() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t@externCbBlockRelease(self.raw);\n\t\t}}\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow @blocking(threadWait) public void close() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t@externCbBlockRelease(self.raw);\n\t\t}}\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n}}",
 	holdClass = "class {name} {{\n{fields}\n\n\t{name}({params}) {{\n{assigns}\n\t}}\n}}",
 	holdField = "\t{type} {name};",
@@ -478,7 +652,44 @@ surface choice_set;
 	objcRelease = "@externObjcRelease(self.raw);",
 	comRelease = "@externComRelease(self.raw);",
 	comCallBridge = "@externComCall({slot}, \"{c_result}\") {raw_result} {raw_name}({raw_params});",
-	comCallWrap = "public {ret_type} {name}({params}) {{\n{preps}{call}{checks}{ret}}}",
+	comCallWrap = "{attrs}public {ret_type} {name}({params}) {{\n{body}}}",
+	readViewStruct = "public struct ForeignReadView {\n\tprivate Address<u8> raw = @externNull<u8>();\n\n\t@realtime @noThrow ForeignReadView(Address<u8> raw) {\n\t\tself.raw = raw;\n\t}\n\n\t@realtime @noThrow public bool isNull() {\n\t\treturn @externIsNull(self.raw);\n\t}\n\n\t@realtime @noThrow public u64 rawAddress() {\n\t\treturn @externPtrAddress(self.raw);\n\t}\n\n\t@realtime @noThrow public void copyBytesAt(i64 byteOffset, MemoryRange<u8> dst) {\n\t\t@externCopyBytesAt(@externRangeStart(dst), self.raw, byteOffset, dst.length);\n\t}\n\n\t@realtime @noThrow public void copyBytesRangeAt(i64 byteOffset, MemoryRange<u8> dst, i64 dstOffset, i64 count) {\n\t\t@externCopyBytesRangeAt(@externRangeStart(dst), dstOffset, dst.length, self.raw, byteOffset, count);\n\t}\n\n\t@realtime @noThrow public u8 readByteAt(i64 byteOffset) {\n\t\treturn @externReadScalarAt<u8>(self.raw, byteOffset);\n\t}\n\n\t@realtime @noThrow public u16 readU16At(i64 byteOffset) {\n\t\treturn @externReadScalarAt<u16>(self.raw, byteOffset);\n\t}\n\n\t@realtime @noThrow public i32 readI32At(i64 byteOffset) {\n\t\treturn @externReadScalarAt<i32>(self.raw, byteOffset);\n\t}\n\n\t@realtime @noThrow public u32 readU32At(i64 byteOffset) {\n\t\treturn @externReadScalarAt<u32>(self.raw, byteOffset);\n\t}\n\n\t@realtime @noThrow public i64 readI64At(i64 byteOffset) {\n\t\treturn @externReadScalarAt<i64>(self.raw, byteOffset);\n\t}\n\n\t@realtime @noThrow public u64 readU64At(i64 byteOffset) {\n\t\treturn @externReadScalarAt<u64>(self.raw, byteOffset);\n\t}\n\n\t@realtime @noThrow public f32 readF32At(i64 byteOffset) {\n\t\treturn @externReadScalarAt<f32>(self.raw, byteOffset);\n\t}\n\n\t@realtime @noThrow public f64 readF64At(i64 byteOffset) {\n\t\treturn @externReadScalarAt<f64>(self.raw, byteOffset);\n\t}\n\n\tpublic string readCStringAt(i64 byteOffset, i64 maxBytes) {\n\t\ti64 n = @externCstrLenAt(self.raw, byteOffset, maxBytes);\n\t\tMemoryRange<u8> buf = MemoryRange.allocate<u8>(n);\n\t\t@externCopyBytesAt(@externRangeStart(buf), self.raw, byteOffset, n);\n\t\treturn string.fromBytes(buf, n);\n\t}\n\n\tpublic MemoryRange<u16> readWideStringAt(i64 unitOffset, i64 maxUnits) {\n\t\ti64 n = @externWstrLenAt(self.raw, unitOffset, maxUnits);\n\t\tMemoryRange<u16> buf = MemoryRange.allocate<u16>(n);\n\t\t@externCopyU16At(@externRangeStart(buf), self.raw, unitOffset, n);\n\t\treturn buf;\n\t}\n\n\t@realtime @noThrow Address<u8> rawHandleRt() {\n\t\treturn self.raw;\n\t}\n}",
+	writeViewStruct = "public struct ForeignWriteView {\n\tprivate Address<u8> raw = @externNull<u8>();\n\n\t@realtime @noThrow ForeignWriteView(Address<u8> raw) {\n\t\tself.raw = raw;\n\t}\n\n\t@realtime @noThrow public bool isNull() {\n\t\treturn @externIsNull(self.raw);\n\t}\n\n\t@realtime @noThrow public u64 rawAddress() {\n\t\treturn @externPtrAddress(self.raw);\n\t}\n\n\t@realtime @noThrow public void copyBytesAt(i64 byteOffset, MemoryRange<u8> dst) {\n\t\t@externCopyBytesAt(@externRangeStart(dst), self.raw, byteOffset, dst.length);\n\t}\n\n\t@realtime @noThrow public void copyBytesRangeAt(i64 byteOffset, MemoryRange<u8> dst, i64 dstOffset, i64 count) {\n\t\t@externCopyBytesRangeAt(@externRangeStart(dst), dstOffset, dst.length, self.raw, byteOffset, count);\n\t}\n\n\t@realtime @noThrow public u8 readByteAt(i64 byteOffset) {\n\t\treturn @externReadScalarAt<u8>(self.raw, byteOffset);\n\t}\n\n\t@realtime @noThrow public u16 readU16At(i64 byteOffset) {\n\t\treturn @externReadScalarAt<u16>(self.raw, byteOffset);\n\t}\n\n\t@realtime @noThrow public i32 readI32At(i64 byteOffset) {\n\t\treturn @externReadScalarAt<i32>(self.raw, byteOffset);\n\t}\n\n\t@realtime @noThrow public u32 readU32At(i64 byteOffset) {\n\t\treturn @externReadScalarAt<u32>(self.raw, byteOffset);\n\t}\n\n\t@realtime @noThrow public i64 readI64At(i64 byteOffset) {\n\t\treturn @externReadScalarAt<i64>(self.raw, byteOffset);\n\t}\n\n\t@realtime @noThrow public u64 readU64At(i64 byteOffset) {\n\t\treturn @externReadScalarAt<u64>(self.raw, byteOffset);\n\t}\n\n\t@realtime @noThrow public f32 readF32At(i64 byteOffset) {\n\t\treturn @externReadScalarAt<f32>(self.raw, byteOffset);\n\t}\n\n\t@realtime @noThrow public f64 readF64At(i64 byteOffset) {\n\t\treturn @externReadScalarAt<f64>(self.raw, byteOffset);\n\t}\n\n\tpublic string readCStringAt(i64 byteOffset, i64 maxBytes) {\n\t\ti64 n = @externCstrLenAt(self.raw, byteOffset, maxBytes);\n\t\tMemoryRange<u8> buf = MemoryRange.allocate<u8>(n);\n\t\t@externCopyBytesAt(@externRangeStart(buf), self.raw, byteOffset, n);\n\t\treturn string.fromBytes(buf, n);\n\t}\n\n\tpublic MemoryRange<u16> readWideStringAt(i64 unitOffset, i64 maxUnits) {\n\t\ti64 n = @externWstrLenAt(self.raw, unitOffset, maxUnits);\n\t\tMemoryRange<u16> buf = MemoryRange.allocate<u16>(n);\n\t\t@externCopyU16At(@externRangeStart(buf), self.raw, unitOffset, n);\n\t\treturn buf;\n\t}\n\n\t@realtime @noThrow public void writeBytesAt(i64 byteOffset, MemoryRange<u8> src) {\n\t\t@externWriteBytesAt(self.raw, byteOffset, @externRangeStart(src), src.length);\n\t}\n\n\t@realtime @noThrow public void writeBytesRangeAt(i64 byteOffset, MemoryRange<u8> src, i64 srcOffset, i64 count) {\n\t\t@externWriteBytesRangeAt(self.raw, byteOffset, @externRangeStart(src), srcOffset, src.length, count);\n\t}\n\n\t@realtime @noThrow public void writeByteAt(i64 byteOffset, u8 value) {\n\t\t@externWriteScalarAt(self.raw, byteOffset, value);\n\t}\n\n\t@realtime @noThrow public void writeU16At(i64 byteOffset, u16 value) {\n\t\t@externWriteScalarAt(self.raw, byteOffset, value);\n\t}\n\n\t@realtime @noThrow public void writeI32At(i64 byteOffset, i32 value) {\n\t\t@externWriteScalarAt(self.raw, byteOffset, value);\n\t}\n\n\t@realtime @noThrow public void writeU32At(i64 byteOffset, u32 value) {\n\t\t@externWriteScalarAt(self.raw, byteOffset, value);\n\t}\n\n\t@realtime @noThrow public void writeI64At(i64 byteOffset, i64 value) {\n\t\t@externWriteScalarAt(self.raw, byteOffset, value);\n\t}\n\n\t@realtime @noThrow public void writeU64At(i64 byteOffset, u64 value) {\n\t\t@externWriteScalarAt(self.raw, byteOffset, value);\n\t}\n\n\t@realtime @noThrow public void writeF32At(i64 byteOffset, f32 value) {\n\t\t@externWriteScalarAt(self.raw, byteOffset, value);\n\t}\n\n\t@realtime @noThrow public void writeF64At(i64 byteOffset, f64 value) {\n\t\t@externWriteScalarAt(self.raw, byteOffset, value);\n\t}\n\n\t@realtime @noThrow public ForeignReadView asReadOnly() {\n\t\treturn ForeignReadView(self.raw);\n\t}\n\n\t@realtime @noThrow Address<u8> rawHandleRt() {\n\t\treturn self.raw;\n\t}\n}",
+	recByteSize = "\n\tpublic static i64 byteSize() {{\n\t\treturn @externRecordSize(\"{c_type}\");\n\t}}\n",
+	recAsView = "\n\t@realtime @noThrow public {name}View asView() {{\n\t\treturn {name}View(self.rawHandleRt());\n\t}}\n",
+	recViewStruct = "public struct {name}View {{\n\tprivate Address<u8> raw = @externNull<u8>();\n\n\t@realtime @noThrow {name}View(Address<u8> raw) {{\n\t\tself.raw = raw;\n\t}}\n\n\t@realtime @noThrow public bool isNull() {{\n\t\treturn @externIsNull(self.raw);\n\t}}\n\n\t@realtime @noThrow public u64 rawAddress() {{\n\t\treturn @externPtrAddress(self.raw);\n\t}}\n\n\t@realtime @noThrow public {name}View atOffset(i64 index) {{\n\t\treturn {name}View(@externRecordAt(\"{c_type}\", self.raw, index));\n\t}}\n\n\t@realtime @noThrow Address<u8> rawHandleRt() {{\n\t\treturn self.raw;\n\t}}\n{methods}}}",
+	recViewGetScalar = "\n\t@realtime @noThrow public {type} {btrc}() {{\n\t\tif (@externIsNull(self.raw)) {{\n\t\t\treturn {zero};\n\t\t}}\n\t\treturn @externRecordGet(\"{c_type}\", \"{field}\", {type}, self.raw);\n\t}}\n",
+	recViewSetScalar = "\n\t@realtime @noThrow public void {setter}({type} value) {{\n\t\tif (!@externIsNull(self.raw)) {{\n\t\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", self.raw, value);\n\t\t}}\n\t}}\n",
+	recViewGetViewRo = "\n\t@realtime @noThrow public {view} {btrc}() {{\n\t\tif (@externIsNull(self.raw)) {{\n\t\t\treturn {view}(@externNull<u8>());\n\t\t}}\n\t\treturn {view}(@externRecordGetConstPtr(\"{c_type}\", \"{field}\", self.raw));\n\t}}\n",
+	recViewGetViewMut = "\n\t@realtime @noThrow public {view} {btrc}() {{\n\t\tif (@externIsNull(self.raw)) {{\n\t\t\treturn {view}(@externNull<u8>());\n\t\t}}\n\t\treturn {view}(@externRecordGetMutPtr(\"{c_type}\", \"{field}\", self.raw));\n\t}}\n",
+	recViewSetView = "\n\t@realtime @noThrow public void {setter}({view} value) {{\n\t\tif (!@externIsNull(self.raw)) {{\n\t\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", self.raw, value.rawHandleRt());\n\t\t}}\n\t}}\n",
+	recGetViewRo = "\n\t@realtime @noThrow public {view} {btrc}() {{\n\t\tAddress<u8> r = self.rawHandleRt();\n\t\tif (@externIsNull(r)) {{\n\t\t\treturn {view}(@externNull<u8>());\n\t\t}}\n\t\treturn {view}(@externRecordGetConstPtr(\"{c_type}\", \"{field}\", r));\n\t}}\n",
+	recGetViewMut = "\n\t@realtime @noThrow public {view} {btrc}() {{\n\t\tAddress<u8> r = self.rawHandleRt();\n\t\tif (@externIsNull(r)) {{\n\t\t\treturn {view}(@externNull<u8>());\n\t\t}}\n\t\treturn {view}(@externRecordGetMutPtr(\"{c_type}\", \"{field}\", r));\n\t}}\n",
+	recSetView = "\n\tpublic void {setter}({view} value) {{\n\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", self.rawHandle(), value.rawHandleRt());\n\t}}\n",
+	recGetHandle = "\n\tpublic {handle}? {btrc}() {{\n\t\t{raw_type} v = @externRecordGet(\"{c_type}\", \"{field}\", {raw_type}, self.rawHandle());\n\t\tif ({null_cond}) {{\n\t\t\treturn null;\n\t\t}}\n{retain}\t\treturn {handle}(v);\n\t}}\n",
+	recNullPtr = "@externIsNull(v)",
+	recNullScalar = "v == 0",
+	recHandleRetain = "\t\t{retain_fn}(v);\n",
+	recTakeHandle = "\n\tpublic {handle}? {taker}() {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\t{raw_type} v = @externRecordGet(\"{c_type}\", \"{field}\", {raw_type}, r);\n\t\tif ({null_cond}) {{\n\t\t\treturn null;\n\t\t}}\n\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", r, {zero});\n\t\treturn {handle}(v);\n\t}}\n",
+	recGetPin = "\n\tpublic {type}? {btrc}() {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\treturn self.pin_{field};\n\t}}\n",
+	recSetHandle = "\n\tpublic void {setter}({handle}? value) {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\t{raw_type} v = {zero};\n\t\tif (value != null) {{\n\t\t\tv = value.rawHandle();\n\t\t}}\n\t\tself.pin_{pin_id} = value;\n\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", r, v);\n\t}}\n",
+	recGetCstrPtr = "\n\tpublic string? {btrc}() {{\n\t\tAddress<u8> p = @externRecordGet(\"{c_type}\", \"{field}\", Address<u8>, self.rawHandle());\n\t\tif (@externIsNull(p)) {{\n\t\t\treturn null;\n\t\t}}\n\t\ti64 n = @externStrLen(p);\n\t\tMemoryRange<u8> buf = MemoryRange.allocate<u8>(n);\n\t\t@externCopyBytes(@externRangeStart(buf), p, n);\n\t\treturn string.fromBytes(buf, n);\n\t}}\n",
+	recSetCstrPtr = "\n\tpublic void {setter}(string? value) {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\tif (value == null) {{\n\t\t\tself.pin_{pin_id} = null;\n\t\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", r, @externNull<u8>());\n\t\t\treturn;\n\t\t}}\n\t\tMemoryRange<u8> tmp = value.toNullTerminatedBytes();\n\t\tself.pin_{pin_id} = tmp;\n\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", r, @externRangeStart(tmp));\n\t}}\n",
+	recGetWstrPtr = "\n\tpublic MemoryRange<u16>? {btrc}() {{\n\t\tAddress<u8> p = @externRecordGet(\"{c_type}\", \"{field}\", Address<u8>, self.rawHandle());\n\t\tif (@externIsNull(p)) {{\n\t\t\treturn null;\n\t\t}}\n\t\ti64 n = @externWstrLen(p, {max_len});\n\t\tMemoryRange<u16> buf = MemoryRange.allocate<u16>(n);\n\t\t@externCopyU16(@externRangeStart(buf), p, n);\n\t\treturn buf;\n\t}}\n",
+	recSetWstrPtr = "\n\tpublic void {setter}(MemoryRange<u16>? value) {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\tif (value == null) {{\n\t\t\tself.pin_{pin_id} = null;\n\t\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", r, @externNull<u8>());\n\t\t\treturn;\n\t\t}}\n\t\tif (value.length == 0 || value[value.length - 1] != 0) {{\n\t\t\tthrow PlatformError(\"{setter}\", -1);\n\t\t}}\n\t\tself.pin_{pin_id} = value;\n\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", r, @externRangeStart(value));\n\t}}\n",
+	recGetBytesPtrLen = "\n\tpublic MemoryRange<u8>? {btrc}() {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\tAddress<u8> p = @externRecordGet(\"{c_type}\", \"{field}\", Address<u8>, r);\n\t\ti64 n = @externRecordGet(\"{c_type}\", \"{len_field}\", i64, r);\n\t\tif (@externIsNull(p) || n < 0) {{\n\t\t\treturn null;\n\t\t}}\n\t\tMemoryRange<u8> buf = MemoryRange.allocate<u8>(n);\n\t\t@externCopyBytes(@externRangeStart(buf), p, n);\n\t\treturn buf;\n\t}}\n",
+	recSetBytesPtr = "\n\tpublic void {setter}(MemoryRange<u8>? value) {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\tif (value == null) {{\n\t\t\tself.pin_{pin_id} = null;\n\t\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", r, @externNull<u8>());\n{len_zero}\t\t\treturn;\n\t\t}}\n{len_max}\t\tself.pin_{pin_id} = value;\n\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", r, @externRangeStart(value));\n{len_set}\t}}\n",
+	recLenZero = "\t\t\t@externRecordSet(\"{c_type}\", \"{len_field}\", \"{len_c}\", r, i64(0));\n",
+	recLenMax = "\t\tif (value.length > {max_val}) {{\n\t\t\tthrow PlatformError(\"{setter}\", -1);\n\t\t}}\n",
+	recLenSet = "\t\t@externRecordSet(\"{c_type}\", \"{len_field}\", \"{len_c}\", r, value.length);\n",
+	recStrArrPins = "\tprivate Vector<MemoryRange<u8>>? pin_bufs_{pin_id} = null;\n\tprivate Address<Address<u8>> pin_ptrs_{pin_id} = @externNull<Address<u8>>();\n",
+	recSetStrArr = "\n\tpublic void {setter}(Vector<string>? value) {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\tif (value == null) {{\n\t\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", r, @externNull<Address<u8>>());\n{cnt_zero}\t\t\t@externPtrListFree(self.pin_ptrs_{pin_id});\n\t\t\tself.pin_ptrs_{pin_id} = @externNull<Address<u8>>();\n\t\t\tself.pin_bufs_{pin_id} = null;\n\t\t\treturn;\n\t\t}}\n{cnt_max}\t\tVector<MemoryRange<u8>> new_bufs = Vector<MemoryRange<u8>>();\n\t\tAddress<Address<u8>> new_ptrs = @externPtrListAlloc(value.length + 1);\n\t\ttry {{\n\t\t\tfor (i64 idx = 0; idx < value.length; idx += 1) {{\n\t\t\t\tMemoryRange<u8> tmp = value[idx].toNullTerminatedBytes();\n\t\t\t\tnew_bufs.push(tmp);\n\t\t\t\t@externPtrListSet(new_ptrs, idx, @externRangeStart(tmp));\n\t\t\t}}\n\t\t\t@externPtrListSet(new_ptrs, value.length, @externNull<u8>());\n\t\t}} catch (IError e_prep) {{\n\t\t\t@externPtrListFree(new_ptrs);\n\t\t\tthrow e_prep;\n\t\t}}\n\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", r, new_ptrs);\n{cnt_set}\t\t@externPtrListFree(self.pin_ptrs_{pin_id});\n\t\tself.pin_ptrs_{pin_id} = new_ptrs;\n\t\tself.pin_bufs_{pin_id} = new_bufs;\n\t}}\n",
+	recStrArrClean = "\n\t\tif (!@externIsNull(self.pin_ptrs_{pin_id})) {{\n\t\t\t@externPtrListFree(self.pin_ptrs_{pin_id});\n\t\t\tself.pin_ptrs_{pin_id} = @externNull<Address<u8>>();\n\t\t}}\n\t\tself.pin_bufs_{pin_id} = null;",
+	recBackingField = "\tprivate {name}ArrayBacking? backing = null;\n",
+	recArrAllocCtor = "\n\tpublic {name}({name}ArrayBacking? backing = null, i64 index = 0) {{\n\t\tAddress<u8> r = @externNull<u8>();\n\t\tif (backing != null) {{\n\t\t\tif (index < 0 || index >= backing.count) {{\n\t\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t\t}}\n\t\t\tr = @externRecordAt(\"{c_type}\", backing.raw, index);\n\t\t\tif (@externIsNull(r)) {{\n\t\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t\t}}\n\t\t}} else {{\n\t\t\tr = @externRecordAlloc(\"{c_type}\");\n\t\t}}\n\t\tself.raw = r;\n\t\tself.backing = backing;\n\t}}\n",
+	recArrFreeDtor = "if (!self.closed && !@externIsNull(self.raw)) {\n\t\t\tif (self.backing == null) {\n\t\t\t\t@externRecordFree(self.raw);\n\t\t\t}\n\t\t\tself.backing = null;\n\t\t\tself.closed = true;\n\t\t}",
+	recBackingClass = "public class {name}ArrayBacking {{\n\tAddress<u8> raw;\n\ti64 count;\n\n\t@noThrow {name}ArrayBacking(Address<u8> raw, i64 count) {{\n\t\tself.raw = raw;\n\t\tself.count = count;\n\t}}\n\n\t~{name}ArrayBacking() {{\n\t\tif (!@externIsNull(self.raw)) {{\n\t\t\t@externRecordFree(self.raw);\n\t\t}}\n\t}}\n}}",
+	recArrayClass = "public class {name}Array {{\n\tprivate {name}ArrayBacking backing;\n\tprivate i64 count;\n\tprivate Vector<{name}?> views;\n\n\tpublic {name}Array(i64 count) {{\n\t\tif (count < 0) {{\n\t\t\tthrow PlatformError(\"{name}Array\", -1);\n\t\t}}\n\t\tself.backing = {name}ArrayBacking(@externRecordArrayAlloc(\"{c_type}\", count), count);\n\t\tself.count = count;\n\t\tVector<{name}?> vs = Vector<{name}?>();\n\t\tfor (i64 i = 0; i < count; i += 1) {{\n\t\t\tvs.push(null);\n\t\t}}\n\t\tself.views = vs;\n\t}}\n\n\t@realtime @noThrow public i64 length() {{\n\t\treturn self.count;\n\t}}\n\n\tpublic {name} at(i64 index) {{\n\t\tif (index < 0 || index >= self.count) {{\n\t\t\tthrow PlatformError(\"{name}Array\", -1);\n\t\t}}\n\t\t{name}? cur = self.views[index];\n\t\tif (cur != null) {{\n\t\t\treturn cur;\n\t\t}}\n\t\t{name} elem = {name}(self.backing, index);\n\t\tself.views[index] = elem;\n\t\treturn elem;\n\t}}\n\n\t@realtime @noThrow public u64 rawAddress() {{\n\t\treturn @externPtrAddress(self.backing.raw);\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\treturn self.backing.raw;\n\t}}\n\n\t@realtime @noThrow Address<u8> rawHandleRt() {{\n\t\treturn self.backing.raw;\n\t}}\n}}",
 	recClass = "public class {name} {{\n\tprivate Address<u8> raw;\n\tprivate bool closed = false;\n{pins}{ctor}\n\t~{name}() {{\n\t\t{dtor_body}\n\t}}\n{methods}}}",
 	recRawSend = "\n\t@ui @send Address<u8> rawHandle() {{\n\t\tif (self.closed) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n",
 	recRawOwned = "\n\t@ui Address<u8> rawHandle() {{\n\t\tif (self.closed) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n",
@@ -494,11 +705,14 @@ surface choice_set;
 	recGetWstr = "\n\tpublic MemoryRange<u16> {btrc}() {{\n\t\tAddress<u8> ptr = @externRecordFieldAddr(\"{c_type}\", \"{field}\", {min_bytes}, self.rawHandle());\n\t\ti64 n = @externWstrLen(ptr, {max_len});\n\t\tMemoryRange<u16> buf = MemoryRange.allocate<u16>(n);\n\t\t@externCopyU16(@externRangeStart(buf), ptr, n);\n\t\treturn buf;\n\t}}\n",
 	recGetBytes = "\n\tpublic MemoryRange<u8> {btrc}() {{\n\t\tAddress<u8> ptr = @externRecordFieldAddr(\"{c_type}\", \"{field}\", {max_len}, self.rawHandle());\n\t\tMemoryRange<u8> buf = MemoryRange.allocate<u8>({max_len});\n\t\t@externCopyBytes(@externRangeStart(buf), ptr, {max_len});\n\t\treturn buf;\n\t}}\n",
 	recSetBytes = "\n\tpublic void {setter}(MemoryRange<u8> value) {{\n\t\tif (value.length != {max_len}) {{\n\t\t\tthrow PlatformError(\"{setter}\", -1);\n\t\t}}\n\t\tAddress<u8> ptr = @externRecordFieldAddr(\"{c_type}\", \"{field}\", {max_len}, self.rawHandle());\n\t\t@externCopyBytes(ptr, @externRangeStart(value), {max_len});\n\t}}\n",
-	recSetCb = "\n\tpublic void {btrc}({cb_type} cb) {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\tForeignFn f = cb.fnPtr();\n\t\tAddress<u8> ctx = cb.slotRaw();\n\t\tself.pin_{field} = cb;\n\t\t@externRecordSetFn(\"{c_type}\", \"{field}\", \"{fn_c}\", r, f);\n{ctx_set}\t}}\n",
-	recSetCbCtx = "\t\t@externRecordSet(\"{c_type}\", \"{ctx_field}\", \"void *\", r, ctx);\n",
+	recSetCb = "\n\tpublic void {btrc}({cb_type} cb) {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\tForeignFn f = cb.fnPtr();\n{ctx_set}\t\tself.pin_{field} = cb;\n\t\t@externRecordSetFn(\"{c_type}\", \"{field}\", \"{fn_c}\", r, f);\n\t}}\n",
+	recSetCbCtx = "\t\tAddress<u8> ctx = cb.slotRaw();\n\t\t@externRecordSet(\"{c_type}\", \"{ctx_field}\", \"void *\", r, ctx);\n",
 	valRecStruct = "public struct {name} {{\n{fields}\n}}",
 	valRecField = "\tpublic {type} {name} = {init};",
 	valRecZeroStruct = "{type}()",
 	valRecMap = "@externRecordMap(\"{c_type}\", {name}) {{\n{fields}\n}}",
-	valRecMapField = "\t@recField(\"{c_field}\", \"{c_field_type}\", {owner}, {field})")
+	valRecMapField = "\t@recField(\"{c_field}\", \"{c_field_type}\", {owner}, {field})",
+	harrClass = "public class {name} {{\n\tprivate Address<u8> raw;\n\tprivate i64 count;\n\tprivate Vector<{handle}?> pins;\n\n\tpublic {name}(i64 count) {{\n\t\tif (count < 0) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tVector<{handle}?> ps = Vector<{handle}?>();\n\t\tfor (i64 i = 0; i < count; i += 1) {{\n\t\t\tps.push(null);\n\t\t}}\n\t\tself.raw = @externRecordArrayAlloc(\"{c_type}\", count);\n\t\tself.count = count;\n\t\tself.pins = ps;\n\t}}\n\n\t~{name}() {{\n\t\tif (!@externIsNull(self.raw)) {{\n\t\t\t@externRecordFree(self.raw);\n\t\t}}\n\t}}\n\n\t@realtime @noThrow public i64 length() {{\n\t\treturn self.count;\n\t}}\n\n\tpublic {handle}? at(i64 index) {{\n\t\tif (index < 0 || index >= self.count) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n{at_body}\t}}\n\n\tpublic void set(i64 index, {handle}? value) {{\n\t\tif (index < 0 || index >= self.count) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\t{raw_type} v = {zero};\n\t\tif (value != null) {{\n\t\t\tv = value.rawHandle();\n\t\t}}\n\t\tself.pins[index] = value;\n\t\t@externHandleArraySet(\"{c_type}\", self.raw, index, v);\n\t}}\n\n\t@realtime @noThrow public u64 rawAddress() {{\n\t\treturn @externPtrAddress(self.raw);\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\treturn self.raw;\n\t}}\n\n\t@realtime @noThrow Address<u8> rawHandleRt() {{\n\t\treturn self.raw;\n\t}}\n}}",
+	harrAtRaw = "\t\t{raw_type} v = @externHandleArrayGet(\"{c_type}\", {raw_type}, self.raw, index);\n\t\tif ({null_cond}) {{\n\t\t\treturn null;\n\t\t}}\n{retain}\t\treturn {handle}(v);\n",
+	harrAtPin = "\t\treturn self.pins[index];\n")
 surface cb;
