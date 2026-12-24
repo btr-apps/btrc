@@ -242,6 +242,10 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		self.requireBuffer(bufferId).bytes.copyRange(dstOffset, src, srcOffset, byteCount);
 	}
 
+	public MemoryRange<u8>? mappedBytes(Handle<GpuBuffer> bufferId) {
+		return self.requireBuffer(bufferId).bytes;
+	}
+
 	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
 		dst.copyRange(dstOffset, self.requireBuffer(bufferId).bytes, srcOffset, byteCount);
 	}
