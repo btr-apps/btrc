@@ -12,7 +12,7 @@ from .inference import Core
 from .loader import HELPER, VALUE
 from .reader import Parameter
 from .symbol_table import CheckError, Local, UserType, Word
-from .templates import Slot
+from .templates import Emit, Slot
 
 
 def closes_label(language) -> str:
@@ -275,6 +275,29 @@ def hold(writer, core: Core, name: str, owner: Core) -> tuple[str, int, str]:
     text = writer.emit_core(made)
     del writer.held[id(owner)]
     return text
+
+
+def chosen(writer, core: Core, emit: Emit, slot: Slot) -> str:
+    """What goes in a slot. What chooses a branch ends its temporaries before the branch starts, except an object
+    that the branches read, and goes in a variable first if there are any."""
+    index = core.feature.by_name.get(slot.name) if "hoisted" in emit.named else None
+    if index is None or core.feature.parameters[index].takes != "value":
+        return writer.slot(core, slot)[0]
+    writer.statements.append(([], []))
+    text, value = writer.slot(core, slot)[0], core.values[index]
+    before, after = writer.statement()
+    writer.statements[-1][0].extend(before)
+    if after and writer.types[value.type].reference_counted:
+        if releases.owns(writer.source(value).feature) or id(writer.source(value)) in writer.hoisted:
+            writer.statements[-1][1].append(after.pop())  # its own
+        else:
+            text = writer.hold_temp(value.type, text, True)
+    if not after:
+        return text
+    writer.temporaries += 1
+    texts, ends = {"n": str(writer.temporaries), slot.name: text}, {(slot.name, "after"): after}
+    writer.statements[-1][0].append(writer.fill(emit.named["hoisted"], ends, core.types, **texts))
+    return writer.fill(emit.named["hoistRef"], **texts)
 
 
 def fill_weak(writer, named: str, type_name: str = "", **vals: str) -> tuple[str, int, str]:

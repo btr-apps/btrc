@@ -66,6 +66,10 @@ public class AutogradTape {
 			}
 		}
 		VarNode node = VarNode(self.nodes.length, data, true);
+		// With room in the second list, only the first can fail, and then the tape is as it was.
+		if (self.registeredParams.length == self.registeredParams.capacity) {
+			self.registeredParams.reserve(Math.max(8, self.registeredParams.length * 2));
+		}
 		self.nodes.push(node);
 		self.registeredParams.push(node);
 		return node;
@@ -348,7 +352,7 @@ public class AutogradTape {
 					if (a.reqGrad) {
 						MemoryRange<f32> aGrad = a.gradTensor.data;
 						for (i64 i = 0; i < a.valueTensor.elementCount; i += 1) {
-							if (a.valueTensor.data[i] > 0.0) {
+							if (!(a.valueTensor.data[i] <= 0.0)) {
 								aGrad[i] += dy.data[i];
 							}
 						}

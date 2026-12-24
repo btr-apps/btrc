@@ -302,6 +302,14 @@ class Containers(Case):
 
     # Text
 
+    def test_plain_values_end_without_a_step_for_each(self):
+        workspace = self.workspace("Gallery")
+        workspace.main("Vector<u8> bytes = [1, 2, 3];", "bytes.clear();", "Console.print(bytes.length);")
+        self.assertEqual(["0"], workspace.output(workspace.build(jobs=4)))
+        code = "\n".join(each.read_text() for each in (workspace.package / "build" / "c").rglob("*.c"))
+        self.assertIn("uint8_t *", code)
+        self.assertNotRegex(code, r"destroy\w*\(uint8_t \*")
+
     def test_a_finished_text_never_changes(self):
         self.prints(["hello world", "helloXXXXXX", "hello world", "hello world!", "hello world"], """
         TextWriter one = TextWriter(64);

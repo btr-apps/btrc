@@ -1,6 +1,7 @@
 //! Exif: pure-btrc TIFF/EXIF IFD parser supporting little-endian (`II`), big-endian (`MM`), Sub-IFDs, and cycle guards.
 
 import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Core.Text.UTF8;
 import Library.Media.{ExifTables, ImageHeaders, JpegBits};
 
 /// Maximum number of IFD tables traversed in one EXIF block (prevents cyclic DoS).
@@ -506,7 +507,7 @@ public class ExifReader {
 			while (end > 0 && tiff[dataOff + end - 1] == 0) {
 				end -= 1;
 			}
-			string s = end == 0 ? "" : string.fromBytes(tiff.slice(dataOff, end), end);
+			string s = end == 0 ? "" : UTF8.decodeLossy(tiff.slice(dataOff, end));
 			return ExifValue.Ascii(s);
 		}
 		i64 n = i64(count);

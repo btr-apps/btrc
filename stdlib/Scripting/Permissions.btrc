@@ -9,14 +9,18 @@ const i64 DEFAULT_MAX_MEMORY_ITEMS = 10000;
 /// Sandbox policy governing instruction and time budgets, call depth, memory in use, mutations, builtins, and host functions.
 public class ScriptPermissions {
 	/// How many bytecode instructions one call from the host may run. Long work inside one instruction counts too: each list
-	/// item, and each 64 bytes of text, that a builtin or an operator goes through is like an instruction. Compiling a script
-	/// may take as much again: each 64 bytes of its source and each instruction made of them count as one.
+	/// item, and each 64 bytes of text, that a builtin or an operator goes through is like an instruction, and so are 16
+	/// values, variables or instructions that are only copied. Compiling a script may take as much again: each 64 bytes of its
+	/// source or of names that it compares, 16 tokens, and each instruction made of them count as one.
 	public i64 maxInstructions = DEFAULT_MAX_INSTRUCTIONS;
 	public i64 maxCallDepth = DEFAULT_MAX_CALL_DEPTH;
 
 	/// How much memory the script may have in use at once, over all calls: values in lists and maps, variables of running
-	/// functions, and 64 bytes of text count as one each. Memory counts until nothing refers to it any more. A list that
-	/// holds itself counts until the cycle collector frees it.
+	/// functions, and 64 bytes of text count as one each. Memory counts until nothing refers to it any more. Values that only
+	/// refer to each other, like a list that holds itself, count until the engine looks for them. It starts to do that when
+	/// twice as much is in use as after the last time, or sooner if this limit is near, and goes on bit by bit while scripts
+	/// take more memory. Before this limit stops a script the search has to end. Only that part of it counts as work, one
+	/// instruction for each 16 values that it goes through. What one call can't do, the next one goes on with.
 	public i64 maxMemoryItems = DEFAULT_MAX_MEMORY_ITEMS;
 	Duration? maxTime = null;
 	Function<i64()>? clock = null;
@@ -81,7 +85,8 @@ public class ScriptPermissions {
 
 	/// Stops a call from the host that takes longer than `limit`. `clock` gives the time in nanoseconds, and `Library.System`
 	/// has one: `permissions.limitTime(Duration.fromMillis(5), () => Clock.monotonicNanos())`. The time in host functions
-	/// counts, but they aren't stopped.
+	/// counts, but they aren't stopped. The runtime's own cycle collector isn't either: in a program with a single thread it
+	/// can run at any time, and takes longer the more values there are.
 	public void limitTime(Duration limit, Function<i64()> clock) {
 		if (limit.totalNanos <= 0) {
 			throw InvalidArgumentError("a script's time limit must be more than nothing");
