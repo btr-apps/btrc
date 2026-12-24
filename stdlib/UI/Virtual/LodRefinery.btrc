@@ -1,6 +1,8 @@
 //! LodRefinery: refines what is on screen in place, from a placeholder to full quality, without blocking the UI thread.
 
-import Library.Core.Pools.SlotPool;
+import Library.Core.Concurrency.JobQueue;
+import Library.Core.Memory.Runtime;
+import Library.Core.Memory.SlotPool;
 import Library.System.Sync;
 
 /// Progressive visual refinement stages refined in place without blocking the UI thread.

@@ -4,13 +4,14 @@
 //! calls lock, so they stay outside of what the compiler checks as realtime code: `DeviceCallback.process`, which is
 //! everything between the read and the write.
 
+import Library.Core.Concurrency.Task;
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.LinuxAudioClock;
 import Library.Audio.Devices.LinuxChannels;
 import Library.Audio.Devices.LinuxPriorities;
 import Library.Audio.Devices.Linux.RawAlsa;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Text.UTF8;
 import Library.Core.Time.Clock;
 

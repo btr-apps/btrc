@@ -5,11 +5,12 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import tomllib
 from pathlib import Path
 
 from .bind_report import check_lit
 from .bind_scan import C_TOKEN
-from .conventions import Convention
+from .conventions import BindingError, Convention
 
 MANIFEST = "btrc.toml"  # the name of the lines that include the headers
 
@@ -41,10 +42,23 @@ def words(conv: Convention) -> str:
     return "".join([*first, *(f"#undef {name}\n#define {name} {word}\n" for name, word in shown.items())])
 
 
+def rows(path: str) -> list[str]:
+    """What `btrc-build bind` wrote: a library's declarations, one for each name."""
+    try:
+        return [*map(str, tomllib.loads(Path(path).read_text()).values())]
+    except ValueError as err:
+        raise BindingError("E0144", f"{Path(path).name}: {err}") from None
+
+
 def includes(conv: Convention, files: list[tuple[str, bool, str]]) -> str:
-    """The lines of a C file that include these headers, each with whether it is one of the system."""
-    return "".join(conv.syntax["include_system" if is_sdk else "include_own"][0].format(
-        name=check_lit(name, "header", "<>" if is_sdk else "")) + "\n" for name, is_sdk, *_ in files)
+    """The lines of a C file that include these headers, each with whether it is one of the system. A file with a path
+    has declarations, and stands there itself: the first line of it is a comment."""
+    text = ""
+    for line, (name, is_sdk, path) in enumerate(files, 1):
+        text += "\n".join([f'#line 2 "{check_lit(name, "file")}"', *rows(path), f'#line {line + 1} "{MANIFEST}"', ""]
+                          ) if path else conv.syntax["include_system" if is_sdk else "include_own"][0].format(
+            name=check_lit(name, "header", "<>" if is_sdk else "")) + "\n"
+    return text
 
 
 class Source:

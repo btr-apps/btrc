@@ -10,7 +10,7 @@ from test_language import Case
 
 COUNT = """import Library.Core.Collections.PersistentMap;
 import Library.Core.Data.{JSON, JSONNode};
-import Library.Core.Pools.BufferPool;
+import Library.Core.Memory.BufferPool;
 
 i64 made(Function<void()> work) {
     work();

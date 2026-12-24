@@ -31,7 +31,7 @@ import Library.Audio.DSP.AudioProcessor;
 import Library.Audio.DSP.EffectChain;
 import Library.Audio.DSP.Effects;
 import Library.Audio.DSP.SignalGraph;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Collections.Handle;
 import Library.Core.Math.ParameterRange;
 """
@@ -460,6 +460,7 @@ void main() {
                 self.skipTest("no compiler here links a program with ThreadSanitizer that runs")
             with mock.patch.dict(os.environ, {"BTRC_CC": compiler}):
                 lines = _run("""
+import Library.Core.Concurrency.{Atomic, Task};
 void main() {
 	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
 	Handle<AudioBus> master = mixer.createBus("Master");

@@ -168,7 +168,8 @@ class AudioThreadsTest(unittest.TestCase):
     def test_any_thread_may_call_any_method_of_a_bank_switch(self):
         # Two writers, two readers with pins, and one that looks at every bank without a pin and gives up pins that it never had.
         lines = self.runs("""
-import Library.Core.Pools.BankSwitch;
+import Library.Core.Concurrency.{Atomic, Task};
+import Library.Core.Concurrency.BankSwitch;
 
 class Pair {
 	i64 number;

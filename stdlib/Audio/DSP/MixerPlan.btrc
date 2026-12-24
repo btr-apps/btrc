@@ -6,7 +6,7 @@ import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.AudioProcessor;
 import Library.Audio.DSP.AudioBusMixer;
 import Library.Audio.DSP.GraphPlan;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Collections.Handle;
 
 /// The sound of a bus: what goes from plan to plan with it. Except for the switches and the gain, which any thread sets, it belongs

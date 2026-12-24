@@ -31,7 +31,7 @@ import Library.Audio.Devices.AudioDeviceHost;
 import Library.Audio.Devices.AudioStream;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.VirtualAudioBackend;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Time.Clock;
 """
 

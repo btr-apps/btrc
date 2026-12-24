@@ -2,7 +2,7 @@
 
 import Library.Core.Error;
 import Library.Core.Math;
-import Library.Core.Thread;
+import Library.Core.Concurrency.Thread;
 import Library.Core.Time.Duration;
 
 /// The system's two clocks. One counts and nobody can set it: measure with that one, or better with a `Stopwatch`. The other

@@ -25,7 +25,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LOOPS = ("draw", "offset and draw", "texture and draw", "dispatch")
-PROGRAM = """import Library.GPU.CommandEncoder;
+PROGRAM = """import Library.Core.Memory.Runtime;
+import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.Core.Collections.Handle;

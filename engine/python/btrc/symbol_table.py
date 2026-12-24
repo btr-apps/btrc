@@ -301,7 +301,7 @@ class Types(dict):
         extra = set()
         for owner in [user, *self.inherited(user.name)]:
             for op_name, category in self.language.operator_categories.items():
-                if any(fn["object"] and fn["access"] != "private"
+                if any(fn["object"] and fn["access"] != "private" and not fn.get("derived")
                        and len(fn["generics"]) == len(owner.shape["generics"])
                        and [owner.of(p) for p in fn["parameters"]] == [owner.name]
                        for fn in owner.functions.get(op_name, [])):

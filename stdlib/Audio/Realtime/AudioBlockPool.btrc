@@ -19,6 +19,8 @@
 //! ```
 
 /// Sentinel low-32 index for an empty Treiber free-list head.
+import Library.Core.Concurrency.Atomic;
+
 const u64 EMPTY_HEAD_INDEX = 0xFFFFFFFF;
 /// Sentinel next-slot index terminating the free list.
 const i64 NO_NEXT_BLOCK = -1;
