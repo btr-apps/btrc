@@ -341,16 +341,21 @@ public class SignalGraph {
 		return self.insertNode(node);
 	}
 
-	/// Prepares a processor once. One that a block may be running right now, because it was taken out and put back, goes on as it is.
+	/// Prepares the processor of a new node, which is not in a plan yet.
 	private void prepareProcessor(SignalNode node, IAudioProcessor processor) {
 		if (self.blockFrames <= 0 || node.preparedFrames > 0) {
 			return;
 		}
+		SignalNode? playing = self.plans.current()?.nodeOf(processor);
+		if (playing != null) {
+			// Another node of the graph plays the same processor.
+			node.preparedFrames = playing.preparedFrames;
+			return;
+		}
 		for plan in self.plans.plansInUse() {
-			SignalNode? running = plan.nodeOf(processor);
-			if (running != null) {
-				node.preparedFrames = running.preparedFrames;
-				return;
+			if (plan.nodeOf(processor) != null) {
+				// Its old node was just removed, and the block in progress still runs it.
+				self.plans.waitForReplaced();
 			}
 		}
 		processor.prepare(self.rate, self.blockFrames);

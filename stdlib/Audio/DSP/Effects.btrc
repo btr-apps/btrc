@@ -22,6 +22,7 @@
 
 import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.Biquad;
+import Library.Audio.DSP.MeterChannel;
 import Library.Audio.DSP.ReverbDelay;
 import Library.Audio.Realtime.PlanSwitch;
 import Library.Core.Collections.HandleTable;
@@ -314,13 +315,13 @@ public const i64 BIQUAD_PARAM_GAIN_DB = 2;
 
 /// Stereo RBJ biquad filter processor wrapping `BiquadFilter`.
 public class BiquadProcessor extends AudioProcessorBase {
-	Atomic<BiquadType> filterType;
+	Atomic<u8> filterType;
 	BiquadFilter leftFilter;
 	BiquadFilter rightFilter;
 
 	public BiquadProcessor(BiquadType kind = BiquadType.LowPass, f32 freqHz = 1000.0, f32 q = 0.70710678, f32 gainDb = 0.0) {
 		super([ParamSpec(BIQUAD_PARAM_FREQ_HZ, "freq_hz", "Hz", 1.0, f32(AUDIO_MAX_SAMPLE_RATE * 0.5), 1000.0, ParamTaper.Logarithmic), ParamSpec(BIQUAD_PARAM_Q, "q", "Q", 0.05, 40.0, 0.70710678, ParamTaper.Logarithmic), ParamSpec(BIQUAD_PARAM_GAIN_DB, "gain_db", "dB", -60.0, 60.0, 0.0, ParamTaper.Decibel)]);
-		self.filterType = Atomic<BiquadType>(kind);
+		self.filterType = Atomic<u8>(u8(kind));
 		self.leftFilter = BiquadFilter();
 		self.rightFilter = BiquadFilter();
 		self.setParam(BIQUAD_PARAM_FREQ_HZ, freqHz);
@@ -330,11 +331,11 @@ public class BiquadProcessor extends AudioProcessorBase {
 
 	/// Biquad response shape. Like a parameter, a new one is taken up with the next block (`@dsp`).
 	@get @inline @dsp public BiquadType kind() {
-		return self.filterType.get();
+		return biquadTypeOf(self.filterType.get());
 	}
 
 	@set @dsp public void kind(BiquadType value) {
-		self.filterType.set(value);
+		self.filterType.set(u8(value));
 		self.noteParamChange();
 	}
 
@@ -345,7 +346,7 @@ public class BiquadProcessor extends AudioProcessorBase {
 		f64 freq = f64(self.getParam(BIQUAD_PARAM_FREQ_HZ));
 		f64 q = f64(self.getParam(BIQUAD_PARAM_Q));
 		f64 gain = f64(self.getParam(BIQUAD_PARAM_GAIN_DB));
-		BiquadType shape = self.filterType.get();
+		BiquadType shape = self.kind;
 		self.leftFilter.configure(shape, freq, q, gain, self.sampleRate);
 		self.rightFilter.configure(shape, freq, q, gain, self.sampleRate);
 	}
@@ -555,19 +556,28 @@ public const i64 WAVESHAPER_PARAM_OVERSAMPLE_2X = 4;
 
 /// Generic waveshaper transfer-curve saturation processor with optional 2x linear oversampling.
 public class WaveshaperProcessor extends AudioProcessorBase {
-	Atomic<WaveshaperCurve> curveKind;
+	Atomic<u8> curveKind;
 	f32 prevL = 0.0;
 	f32 prevR = 0.0;
 
 	public WaveshaperProcessor(WaveshaperCurve curve = WaveshaperCurve.SoftTanh, f32 drive = 1.0) {
 		super([ParamSpec(WAVESHAPER_PARAM_DRIVE, "drive", "gain", 0.1, 50.0, 1.0, ParamTaper.Logarithmic), ParamSpec(WAVESHAPER_PARAM_BIAS, "bias", "norm", -1.0, 1.0, 0.0, ParamTaper.Linear), ParamSpec(WAVESHAPER_PARAM_OUTPUT_DB, "output_db", "dB", -60.0, 24.0, 0.0, ParamTaper.Decibel), ParamSpec(WAVESHAPER_PARAM_MIX, "mix", "norm", 0.0, 1.0, 1.0, ParamTaper.Linear), ParamSpec(WAVESHAPER_PARAM_OVERSAMPLE_2X, "oversample_2x", "bool", 0.0, 1.0, 0.0, ParamTaper.Toggle)]);
-		self.curveKind = Atomic<WaveshaperCurve>(curve);
+		self.curveKind = Atomic<u8>(u8(curve));
 		self.setParam(WAVESHAPER_PARAM_DRIVE, drive);
 	}
 
-	/// Nonlinear transfer curve applied to input samples, from the next block on (`@inline @dsp`).
-	@inline @dsp public WaveshaperCurve curve { get => self.curveKind.get(); set {
-		self.curveKind.set(value);
+	/// Nonlinear transfer curve applied to input samples, from the next block on (`@dsp`).
+	@dsp public WaveshaperCurve curve { get {
+		switch (self.curveKind.get()) {
+			case 1:
+				return WaveshaperCurve.HardClip;
+			case 2:
+				return WaveshaperCurve.Asymmetric;
+			default:
+				return WaveshaperCurve.SoftTanh;
+		}
+	} set {
+		self.curveKind.set(u8(value));
 	} }
 
 	@inline @dsp private static f32 shapeSample(WaveshaperCurve curve, f32 x, f32 drive, f32 bias) {
@@ -593,7 +603,7 @@ public class WaveshaperProcessor extends AudioProcessorBase {
 		if (n <= 0) {
 			return;
 		}
-		WaveshaperCurve curve = self.curveKind.get();
+		WaveshaperCurve curve = self.curve;
 		f32 drive = self.getParam(WAVESHAPER_PARAM_DRIVE);
 		f32 bias = self.getParam(WAVESHAPER_PARAM_BIAS);
 		f32 outGain = dbToLinear(self.getParam(WAVESHAPER_PARAM_OUTPUT_DB));
@@ -631,65 +641,6 @@ public class WaveshaperProcessor extends AudioProcessorBase {
 public const i64 METER_PARAM_RELEASE_MS = 0;
 public const i64 METER_PARAM_RMS_WINDOW_MS = 1;
 public const i64 METER_PARAM_PEAK_HOLD_MS = 2;
-
-/// One side of a `LevelMeterProcessor`. The envelopes belong to the audio thread, which sets the atomics after each block.
-class MeterChannel {
-	f32 peak = 0.0;
-	f32 hold = 0.0;
-	i64 holdSamplesLeft = 0;
-	f64 meanSquare = 0.0;
-	Atomic<f32> shownPeak;
-	Atomic<f32> shownHold;
-	Atomic<f32> shownRms;
-
-	MeterChannel() {
-		self.shownPeak = Atomic<f32>(0.0);
-		self.shownHold = Atomic<f32>(0.0);
-		self.shownRms = Atomic<f32>(0.0);
-	}
-
-	@dsp void reset() {
-		self.peak = 0.0;
-		self.hold = 0.0;
-		self.holdSamplesLeft = 0;
-		self.meanSquare = 0.0;
-		self.show();
-	}
-
-	@dsp void dropHold() {
-		self.hold = self.peak;
-		self.holdSamplesLeft = 0;
-	}
-
-	@dsp private void show() {
-		self.shownPeak.set(self.peak);
-		self.shownHold.set(self.hold);
-		self.shownRms.set(f32(Math.sqrt(Math.max(self.meanSquare, 0.0))));
-	}
-
-	/// Follows `frames` samples and returns whether one of them clips.
-	@dsp bool measure(MemoryRange<f32> samples, i64 frames, f32 release, f64 rmsCoeff, i64 holdSamples) {
-		bool clipped = false;
-		for (i64 i = 0; i < frames && i < samples.length; i += 1) {
-			f32 level = Math.abs(sanitizeSample(samples[i]));
-			clipped = clipped || level >= 1.0;
-			self.peak = level >= self.peak ? level : sanitizeSample(self.peak * release);
-			if (level >= self.hold) {
-				self.hold = level;
-				self.holdSamplesLeft = holdSamples;
-			} else if (self.holdSamplesLeft > 0) {
-				self.holdSamplesLeft -= 1;
-			} else {
-				self.hold = sanitizeSample(self.hold * release);
-			}
-			f64 square = f64(level) * f64(level);
-			f64 next = square + rmsCoeff * (self.meanSquare - square);
-			self.meanSquare = (Math.isFinite(next) && next > AUDIO_DENORMAL_FLOOR_F64) ? next : 0.0;
-		}
-		self.show();
-		return clipped;
-	}
-}
 
 /// Reusable pass-through ballistic stereo peak, peak-hold, and RMS level meter DSP processor. Any thread may read the levels,
 /// which stand as they were at the end of the last block.
@@ -808,8 +759,9 @@ class ChainPlan {
 	@dsp ChainStage? find(u64 handle) {
 		Vector<ChainStage> list = self.stages;
 		for (i64 i = 0; i < list.length; i += 1) {
-			if (list[i].handleVal == handle) {
-				return list[i];
+			ChainStage stage = list[i];
+			if (stage.handleVal == handle) {
+				return stage;
 			}
 		}
 		return null;
@@ -902,17 +854,21 @@ public class EffectChain {
 		self.plans.publish(ChainPlan(self.activeStages.clone(), frames, false));
 	}
 
-	/// Prepares a processor once per sample rate. One that a block may be running right now, because it was taken out and put
-	/// back, goes on as it is.
+	/// Prepares the processor of a new stage, or of any stage after a change of rate.
 	private void prepareStage(ChainStage stage) {
 		if (self.preparedBlock <= 0 || stage.preparedFrames > 0) {
 			return;
 		}
+		ChainStage? playing = self.plans.current()?.stageOf(stage.proc);
+		if (playing != null) {
+			// Another stage of the chain runs the same processor.
+			stage.preparedFrames = playing.preparedFrames;
+			return;
+		}
 		for plan in self.plans.plansInUse() {
-			ChainStage? running = plan.stageOf(stage.proc);
-			if (running != null && running.preparedFrames > 0) {
-				stage.preparedFrames = running.preparedFrames;
-				return;
+			if (plan.stageOf(stage.proc) != null) {
+				// Its old stage was just removed, and the block in progress still runs it.
+				self.plans.waitForReplaced();
 			}
 		}
 		stage.proc.prepare(self.preparedRate, self.preparedBlock);

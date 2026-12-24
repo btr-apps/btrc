@@ -1,0 +1,62 @@
+//! MeterChannel: peak, held peak and RMS of one channel, for `LevelMeterProcessor`.
+
+import Library.Audio.DSP.AudioMath;
+
+/// One side of a `LevelMeterProcessor`. The envelopes belong to the audio thread, which sets the atomics after each block.
+class MeterChannel {
+	f32 peak = 0.0;
+	f32 hold = 0.0;
+	i64 holdSamplesLeft = 0;
+	f64 meanSquare = 0.0;
+	Atomic<f32> shownPeak;
+	Atomic<f32> shownHold;
+	Atomic<f32> shownRms;
+
+	MeterChannel() {
+		self.shownPeak = Atomic<f32>(0.0);
+		self.shownHold = Atomic<f32>(0.0);
+		self.shownRms = Atomic<f32>(0.0);
+	}
+
+	@dsp void reset() {
+		self.peak = 0.0;
+		self.hold = 0.0;
+		self.holdSamplesLeft = 0;
+		self.meanSquare = 0.0;
+		self.show();
+	}
+
+	@dsp void dropHold() {
+		self.hold = self.peak;
+		self.holdSamplesLeft = 0;
+	}
+
+	@dsp private void show() {
+		self.shownPeak.set(self.peak);
+		self.shownHold.set(self.hold);
+		self.shownRms.set(f32(Math.sqrt(Math.max(self.meanSquare, 0.0))));
+	}
+
+	/// Follows `frames` samples and returns whether one of them clips.
+	@dsp bool measure(MemoryRange<f32> samples, i64 frames, f32 release, f64 rmsCoeff, i64 holdSamples) {
+		bool clipped = false;
+		for (i64 i = 0; i < frames && i < samples.length; i += 1) {
+			f32 level = Math.abs(sanitizeSample(samples[i]));
+			clipped = clipped || level >= 1.0;
+			self.peak = level >= self.peak ? level : sanitizeSample(self.peak * release);
+			if (level >= self.hold) {
+				self.hold = level;
+				self.holdSamplesLeft = holdSamples;
+			} else if (self.holdSamplesLeft > 0) {
+				self.holdSamplesLeft -= 1;
+			} else {
+				self.hold = sanitizeSample(self.hold * release);
+			}
+			f64 square = f64(level) * f64(level);
+			f64 next = square + rmsCoeff * (self.meanSquare - square);
+			self.meanSquare = (Math.isFinite(next) && next > AUDIO_DENORMAL_FLOOR_F64) ? next : 0.0;
+		}
+		self.show();
+		return clipped;
+	}
+}

@@ -62,6 +62,15 @@ public class PlanSwitch<T> {
 		while (!self.freeReplaced()) {}
 	}
 
+	/// The published plan. Control thread only.
+	public T? current() {
+		i64? bank = self.banks.publishedBank;
+		if (bank == null) {
+			return null;
+		}
+		return self.plan(bank);
+	}
+
 	/// The published plan and the replaced ones a block may still be using. Control thread only.
 	public Vector<T> plansInUse() {
 		self.freeReplaced();

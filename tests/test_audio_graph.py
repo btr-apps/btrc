@@ -81,8 +81,6 @@ def _thread_sanitizer(folder: Path) -> str | None:
 
 
 class PlayingGraphTests(unittest.TestCase):
-    # Today an edit outputs silence until the next `prepare`.
-    @unittest.expectedFailure
     def test_a_graph_plays_on_while_it_is_edited(self):
         lines = _run("""
 bool same(MemoryRange<f32> a, MemoryRange<f32> b) {
@@ -129,8 +127,6 @@ void main() {
 """)
         self.assertEqual(lines, ["true"] * 4)
 
-    # Today every edit prepares every processor again, which clears its delay lines.
-    @unittest.expectedFailure
     def test_bus_edits_keep_every_tail_and_prepare_only_new_processors(self):
         lines = _run(PROBE + """
 AudioBusMixer ringing(DelayProcessor delay, PrepareProbe probe) {
@@ -180,8 +176,6 @@ void main() {
 """)
         self.assertEqual(lines, ["true true 1"])
 
-    # Today a block longer than the prepared one leaves the rest of the caller's buffer as it was.
-    @unittest.expectedFailure
     def test_a_block_longer_than_the_prepared_one_is_whole(self):
         lines = _run("""
 void main() {
@@ -191,9 +185,6 @@ void main() {
 	graph.connect(sine, out);
 	var (want, _) = graph.renderOffline(200, 64);
 	graph.reset();
-	EffectChain chain = EffectChain();
-	chain.add(DelayProcessor(100.0));
-	chain.prepare(48000.0, 64);
 	MemoryRange<f32> left = MemoryRange.allocate<f32>(200);
 	MemoryRange<f32> right = MemoryRange.allocate<f32>(200);
 	left.fill(9.0);
@@ -203,12 +194,105 @@ void main() {
 		whole = whole && left[i] == want[i];
 	}
 	Console.print(whole);
+
+	// The same for a chain, which works in place, and a mixer.
+	EffectChain chain = EffectChain();
+	chain.add(GainProcessor(-6.0206));
+	chain.prepare(48000.0, 64);
+	left.fill(1.0);
+	right.fill(1.0);
+	chain.processBlock(left, right, 200);
+	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
+	MemoryRange<f32> mixed = MemoryRange.allocate<f32>(200);
+	mixed.fill(9.0);
+	mixer.processBlock(mixed, mixed, 200);
+	bool halved = true;
+	bool silent = true;
+	for (i64 i = 0; i < 200; i += 1) {
+		halved = halved && Math.absFloat(f64(left[i]) - 0.5) < 1e-4 && left[i] == right[i];
+		silent = silent && mixed[i] == 0.0;
+	}
+	Console.print(halved && silent);
+}
+""")
+        self.assertEqual(lines, ["true", "true"])
+
+    def test_a_chain_keeps_state_until_the_rate_changes(self):
+        lines = _run(PROBE + """
+f32 peakAfter(EffectChain chain, i64 blocks) {
+	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
+	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
+	f32 peak = 0.0;
+	for (i64 block = 0; block < blocks; block += 1) {
+		left.fill(0.0);
+		right.fill(0.0);
+		chain.processBlock(left, right, 64);
+		for (i64 i = 0; i < 64; i += 1) {
+			peak = Math.max(peak, Math.abs(left[i]));
+		}
+	}
+	return peak;
+}
+
+void main() {
+	DelayProcessor delay = DelayProcessor(100.0);
+	delay[DELAY_PARAM_TIME_L_MS] = 2.0;
+	delay[DELAY_PARAM_TIME_R_MS] = 2.0;
+	delay[DELAY_PARAM_FEEDBACK] = 0.9;
+	PrepareProbe probe = PrepareProbe();
+	EffectChain chain = EffectChain();
+	u64 delayStage = chain.add(delay);
+	chain.add(probe);
+	chain.prepare(48000.0, 64);
+	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
+	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
+	left[0] = 1.0;
+	chain.processBlock(left, right, 64);
+
+	// Another stage and another call with the same rate leave the echoes ringing.
+	chain.add(GainProcessor(0.0));
+	chain.prepare(48000.0, 256);
+	Console.print(peakAfter(chain, 4) > 0.3 && probe.prepares == 1);
+
+	// A processor that was taken out and put back starts over, and so does the whole chain after a reset.
+	chain.remove(delayStage);
+	chain.add(delay);
+	Console.print(peakAfter(chain, 4) == 0.0 && probe.prepares == 1);
+	left[0] = 1.0;
+	chain.processBlock(left, right, 64);
+	chain.reset();
+	Console.print(peakAfter(chain, 4) == 0.0);
+	chain.prepare(96000.0, 64);
+	Console.print(probe.prepares == 2 && delay.sampleRate == 96000.0);
+}
+""")
+        self.assertEqual(lines, ["true"] * 4)
+
+    def test_a_filter_takes_a_parameter_up_with_its_next_block(self):
+        lines = _run("""
+void main() {
+	BiquadProcessor filter = BiquadProcessor(BiquadType.LowPass, 100.0);
+	filter.prepare(48000.0, 64);
+	filter[BIQUAD_PARAM_FREQ_HZ] = 200.0;
+	filter.kind = BiquadType.HighPass;
+	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
+	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
+	BiquadFilter want = BiquadFilter();
+	want.configure(BiquadType.HighPass, 200.0, f64(filter[BIQUAD_PARAM_Q]), 0.0, 48000.0);
+	bool same = true;
+	for (i64 block = 0; block < 4; block += 1) {
+		left.fill(0.5);
+		right.fill(0.5);
+		filter.processBlock(left, right, 64);
+		for (i64 i = 0; i < 64; i += 1) {
+			same = same && Math.absFloat(f64(left[i]) - f64(want.processSample(0.5))) < 1e-5;
+		}
+	}
+	Console.print(same && filter[BIQUAD_PARAM_FREQ_HZ] == 200.0 && filter.kind == BiquadType.HighPass);
 }
 """)
         self.assertEqual(lines, ["true"])
 
-    # Today ThreadSanitizer stops the program: `mixVoiceStereo` reads the bus table while `createBus` writes it.
-    @unittest.expectedFailure
     def test_edits_and_parameters_do_not_race_with_the_audio_thread(self):
         with tempfile.TemporaryDirectory() as raw:
             compiler = _thread_sanitizer(Path(raw))
