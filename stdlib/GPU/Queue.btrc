@@ -43,7 +43,6 @@ public class GpuFence {
 				return;
 			}
 			if (self.completed.trySet(cur, value, MemoryOrder.SequentiallyConsistent)) {
-				self.ownerBackend.resources.completedTicket = value;
 				return;
 			}
 		}

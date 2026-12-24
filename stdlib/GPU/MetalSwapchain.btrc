@@ -100,7 +100,7 @@ class MetalSwapchainState {
 		if (nowNs != null && nowNs < 0) {
 			throw InvalidArgumentError("acquireNextDrawable timestamp must be non-negative");
 		}
-		i64 done = Math.max(completedFence, self.queueTracker.pollCompleted());
+		i64 done = self.ring.lastDone(completedFence, self.queueTracker.pollCompleted());
 		if (!self.ring.hasFree(done)) {
 			return null;
 		}
