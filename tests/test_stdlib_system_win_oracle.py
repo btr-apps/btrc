@@ -135,7 +135,7 @@ void main() {
                     raw_c = next(Path(p).read_text() for p in r_app.outputs if p.endswith(f"{mod}.c"))
                     start = raw_c.index(f"__{fn}(void) {{")
                     self.assertNotIn("alloc__", raw_c[start:raw_c.index("\n}\n", start)], fn)
-                proc_c = next(Path(p).read_text() for p in r_app.outputs if p.endswith("Library.System.ProcessBackend.c"))
+                proc_c = "".join(Path(p).read_text() for p in r_app.outputs if p.endswith(("Library.System.ProcessBackend.c", "Library.System.WinChildPipe.c")))
                 self.assertIn("UpdateProcThreadAttribute", proc_c)
                 self.assertIn("DeleteProcThreadAttributeList", proc_c)
                 self.assertNotIn("PeekNamedPipe", proc_c)
