@@ -44,10 +44,6 @@ os = ["macos", "ios", "ipados"]
 modules = ["MetalPool.btrc", "MetalQueue.btrc", "MetalBlit.btrc", "MetalTransfer.btrc", "MetalShaderCache.btrc", "MetalRender.btrc", "MetalSwapchain.btrc", "MetalEncoder.btrc", "MetalDriver.btrc", "MetalBackend.btrc"]
 
 [[platform.modules]]
-os = ["web"]
-modules = ["WebGpuRender.btrc", "WebGpuSwapchain.btrc", "WebGpuBackend.btrc"]
-
-[[platform.modules]]
 os = ["linux", "android", "windows"]
 modules = ["VulkanHelpers.btrc", "VulkanSync.btrc", "VulkanResources.btrc", "VulkanDevice.btrc", "VulkanPipelines.btrc", "VulkanFrames.btrc", "VulkanCopies.btrc", "VulkanRender.btrc", "VulkanSwapchain.btrc", "VulkanBackend.btrc"]
 
@@ -121,26 +117,6 @@ symbols = [
 	"MTLRenderCommandEncoder.setDepthBias:slopeScale:clamp:", "MTLRenderCommandEncoder.setVertexBuffer:offset:atIndex:", "MTLRenderCommandEncoder.setFragmentBuffer:offset:atIndex:", "MTLRenderCommandEncoder.setVertexBytes:length:atIndex:",
 	"MTLRenderCommandEncoder.setFragmentBytes:length:atIndex:", "MTLRenderCommandEncoder.setVertexTexture:atIndex:", "MTLRenderCommandEncoder.setFragmentTexture:atIndex:", "MTLRenderCommandEncoder.setVertexSamplerState:atIndex:", "MTLRenderCommandEncoder.setFragmentSamplerState:atIndex:",
 	"MTLRenderCommandEncoder.drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", "MTLRenderCommandEncoder.drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:",
-]
-
-[[native.bindings]]
-module = "Library.GPU.RawWebGpu"
-os = ["web"]
-conventions = "web"
-idl = ["tables/webgpu.webidl"]
-symbols = [
-	"WebGPU.requestAdapter", "WebGPU.getCanvasContext", "WebGPU.newRenderPipelineDesc", "WebGPU.newComputePipelineDesc", "WebGPU.newRenderPassDesc", "WebGPU.newBindGroupBuilder",
-	"GPUAdapter.name", "GPUAdapter.vendor", "GPUAdapter.isUnifiedMemory", "GPUAdapter.maxBufferSize", "GPUAdapter.requestDevice",
-	"GPUDevice.queue", "GPUDevice.createBuffer", "GPUDevice.createTexture", "GPUDevice.createSampler", "GPUDevice.createShaderModule", "GPUDevice.createRenderPipeline", "GPUDevice.createComputePipeline", "GPUDevice.createBindGroup", "GPUDevice.createCommandEncoder", "GPUDevice.destroy",
-	"GPUQueue.writeBuffer", "GPUQueue.writeTexture", "GPUQueue.submit", "GPUQueue.onSubmittedWorkDone",
-	"GPUBuffer.size", "GPUBuffer.usage", "GPUBuffer.mapAsync", "GPUBuffer.readMappedRange", "GPUBuffer.writeMappedRange", "GPUBuffer.unmap", "GPUBuffer.destroy",
-	"GPUTexture.width", "GPUTexture.height", "GPUTexture.depthOrArrayLayers", "GPUTexture.mipLevelCount", "GPUTexture.sampleCount", "GPUTexture.createView", "GPUTexture.destroy",
-	"GPURenderPipelineDesc.addVertexBuffer", "GPURenderPipelineDesc.addVertexAttribute", "GPURenderPipelineDesc.addColorTarget", "GPURenderPipelineDesc.setDepthStencil", "GPURenderPipelineDesc.setConstant", "GPUComputePipelineDesc.setConstant",
-	"GPUBindGroupBuilder.addBuffer", "GPUBindGroupBuilder.addTextureView", "GPUBindGroupBuilder.addSampler", "GPURenderPassDesc.addColorAttachment", "GPURenderPassDesc.setDepthStencilAttachment",
-	"GPUCommandEncoder.beginRenderPass", "GPUCommandEncoder.beginComputePass", "GPUCommandEncoder.copyBufferToBuffer", "GPUCommandEncoder.copyBufferToTexture", "GPUCommandEncoder.copyTextureToBuffer", "GPUCommandEncoder.copyTextureToTexture", "GPUCommandEncoder.finish",
-	"GPURenderPassEncoder.setPipeline", "GPURenderPassEncoder.setBindGroup", "GPURenderPassEncoder.setVertexBuffer", "GPURenderPassEncoder.setIndexBuffer", "GPURenderPassEncoder.setViewport", "GPURenderPassEncoder.setScissorRect", "GPURenderPassEncoder.setBlendConstant", "GPURenderPassEncoder.setStencilReference", "GPURenderPassEncoder.draw", "GPURenderPassEncoder.drawIndexed", "GPURenderPassEncoder.end",
-	"GPUComputePassEncoder.setPipeline", "GPUComputePassEncoder.setBindGroup", "GPUComputePassEncoder.dispatchWorkgroups", "GPUComputePassEncoder.end",
-	"GPUCanvasContext.configure", "GPUCanvasContext.getCurrentTexture", "GPUCanvasContext.unconfigure",
 ]
 
 [[native.bindings]]

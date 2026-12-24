@@ -180,117 +180,6 @@ def make_gpu_app(tmp: Path, name: str, main_src: str) -> Path:
     return pkg
 
 
-WEBGPU_EXERCISE_SRC = """import Library.GPU.Backend;
-import Library.GPU.CommandEncoder;
-import Library.GPU.Device;
-import Library.GPU.Formats;
-import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
-import Library.GPU.RenderPassDesc;
-import Library.GPU.ShaderModule;
-import Library.GPU.WebGpuBackend;
-import Library.GPU.WebGpuSwapchain;
-
-void main() {
-\tGpuBackendKind nat = GpuDevice.nativeBackendKind();
-\tbool hasWeb = GpuDevice.isBackendAvailable(GpuBackendKind.WebGPU);
-\tbool hasSw = GpuDevice.isBackendAvailable(GpuBackendKind.Software);
-\tGpuDevice dev = GpuDevice.createNative();
-\tGpuBuffer? vbuf = null;
-\tGpuBuffer? ibuf = null;
-\tGpuBuffer? ubuf = null;
-\tGpuTexture? colorTex = null;
-\tGpuTexture? sampledMipTex = null;
-\tGpuTexture? float32MipTex = null;
-\tGpuTexture? depthTex = null;
-\tGpuSampler? samp = null;
-\tGpuRenderPipeline? rp = null;
-\tGpuComputePipeline? cp = null;
-\tIGpuSwapchain? sc = null;
-\ttry {
-\t\tvbuf = dev.createBuffer(256, BUFFER_USAGE_VERTEX | BUFFER_USAGE_COPY_DST, 256, "vb");
-\t\tibuf = dev.createBuffer(64, BUFFER_USAGE_INDEX | BUFFER_USAGE_COPY_DST, 256, "ib");
-\t\tubuf = dev.createBuffer(256, BUFFER_USAGE_UNIFORM | BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST, 256, "ub");
-\t\tMemoryRange<u8> payload = MemoryRange.allocate<u8>(16);
-\t\tpayload.fill(7);
-\t\tvbuf.writeBytes(0, payload);
-\t\tcolorTex = dev.createTexture(64, 64, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_SRC, 3, 1, "rt");
-\t\tsampledMipTex = dev.createTexture(63, 47, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST, 3, 1, "npot-mip");
-\t\tfloat32MipTex = dev.createTexture(32, 32, GpuFormat.R32Float, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST, 3, 1, "r32f-mip");
-\t\tdepthTex = dev.createTexture(64, 64, GpuFormat.D24PlusStencil8, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "ds");
-\t\tsamp = dev.createSampler(GpuFilterMode.Linear, GpuFilterMode.Linear, GpuFilterMode.Linear, GpuAddressMode.ClampToEdge, GpuAddressMode.ClampToEdge, GpuAddressMode.ClampToEdge, 4, null);
-\t\tShaderModule vs = ShaderModule.fromWgsl("vs_main", GpuShaderStage.Vertex, "@vertex fn vs_main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }");
-\t\tShaderModule fs = ShaderModule.fromWgsl("fs_main", GpuShaderStage.Pixel, "@fragment fn fs_main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }");
-\t\tShaderModule cs = ShaderModule.fromWgsl("cs_main", GpuShaderStage.Compute, "@compute @workgroup_size(64) fn cs_main() {}", 64, 1, 1);
-\t\tRenderPipelineDesc rpDesc = RenderPipelineDesc.create(
-\t\t\t"web-pipe",
-\t\t\tvs,
-\t\t\tfs,
-\t\t\t[VertexBufferLayoutDesc(0, 16, VertexStepMode.PerVertex, 1)],
-\t\t\t[VertexAttributeDesc(0, 0, 0, VertexFormat.Float4)],
-\t\t\t[ColorTargetState(GpuFormat.RGBA8Unorm, true, GpuBlendFactor.SrcAlpha, GpuBlendFactor.OneMinusSrcAlpha, GpuBlendOp.Add, GpuBlendFactor.One, GpuBlendFactor.OneMinusSrcAlpha, GpuBlendOp.Add, COLOR_WRITE_ALL)],
-\t\t\tDepthStencilState(GpuFormat.D24PlusStencil8, GpuCompareOp.Less, true, StencilFaceState(), StencilFaceState(), STENCIL_MASK_ALL, STENCIL_MASK_ALL, 0.0, 0.0, 0.0),
-\t\t\tGpuTopology.TriangleList,
-\t\t\tGpuCullMode.Back,
-\t\t\tFrontFaceWinding.CounterClockwise,
-\t\t\t1,
-\t\t\t0,
-\t\t\t[ShaderSpecConstant.fromU32(0, 4, "COUNT")]
-\t\t);
-\t\trp = dev.createRenderPipelineFromDesc(rpDesc);
-\t\tcp = dev.createComputePipelineFromShader(cs, "web-cs", [ShaderSpecConstant.fromBool(1, true, "ENABLED")]);
-\t\tsc = dev.createSwapchain(SwapchainDesc(64, 64, 120, GpuFormat.BGRA8Unorm, 3, GpuPresentMode.Fifo, GpuColorSpace.Srgb), 0);
-\t\tSwapchainFrame? frame = sc.acquireNextDrawable(0, 1000);
-\t\tGpuCommandEncoder enc = dev.createCommandEncoder("frame0");
-\t\tenc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(colorTex.id)], DepthStencilAttachmentDesc(depthTex.id)));
-\t\tenc.setRenderPipeline(rp.id);
-\t\tenc.bindBuffer(0, ubuf.id, 0);
-\t\tenc.bindTexture(0, colorTex.id);
-\t\tenc.bindSampler(0, samp.id);
-\t\tenc.setPushConstants(1, SHADER_STAGE_ALL_GRAPHICS, payload);
-\t\tenc.setVertexBuffer(0, vbuf.id, 0);
-\t\tenc.setIndexBuffer(ibuf.id, 0, true);
-\t\tenc.setViewport(0.0, 0.0, 64.0, 64.0, 0.0, 1.0);
-\t\tenc.setScissor(0, 0, 64, 64);
-\t\tenc.setBlendColor(1.0, 1.0, 1.0, 1.0);
-\t\tenc.setStencilReference(1, 1);
-\t\tenc.setDepthBias(0.0, 0.0, 0.0);
-\t\tenc.draw(3, 1, 0, 0);
-\t\tenc.drawIndexed(3, 1, 0, 0, 0);
-\t\tenc.endRenderPass();
-\t\tenc.beginComputePass();
-\t\tenc.setComputePipeline(cp.id);
-\t\tenc.bindBuffer(0, ubuf.id, 0);
-\t\tenc.dispatch(2, 1, 1);
-\t\tenc.endComputePass();
-\t\tenc.generateMipmaps(colorTex.id);
-\t\tenc.generateMipmaps(sampledMipTex.id);
-\t\tenc.textureBarrier(colorTex.id, GpuResourceState.RenderTarget, GpuResourceState.ShaderRead);
-\t\tenc.bufferBarrier(ubuf.id, GpuResourceState.ShaderWrite, GpuResourceState.ShaderRead);
-\t\tGpuCommandBuffer cmd = enc.finish();
-\t\ti64 ticket = frame != null ? dev.queue.submitAndPresent(cmd, sc, frame, 2000) : dev.queue.submit(cmd);
-\t\tdev.queue.waitFor(ticket);
-\t} finally {
-\t\tif (sc != null) { sc.close(); }
-\t\tif (cp != null) { cp.close(); }
-\t\tif (rp != null) { rp.close(); }
-\t\tif (samp != null) { samp.close(); }
-\t\tif (depthTex != null) { depthTex.close(); }
-\t\tif (float32MipTex != null) { float32MipTex.close(); }
-\t\tif (sampledMipTex != null) { sampledMipTex.close(); }
-\t\tif (colorTex != null) { colorTex.close(); }
-\t\tif (ubuf != null) { ubuf.close(); }
-\t\tif (ibuf != null) { ibuf.close(); }
-\t\tif (vbuf != null) { vbuf.close(); }
-\t\tdev.close();
-\t}
-\tif (nat == GpuBackendKind.WebGPU && hasWeb && hasSw) {
-\t\tConsole.print("webgpu-ok");
-\t}
-}
-"""
-
-
 def run_gpu_app(name: str, main_src: str, target: str | None = None) -> list[str]:
     """Builds a program, runs it here, and returns the lines it prints. The C of a `web` program runs here too."""
     with tempfile.TemporaryDirectory() as td:
@@ -428,37 +317,12 @@ class GpuXplatTests(unittest.TestCase):
             "0 dispatches, 0 draws",
         ])
 
-    # Today the web device calls WebGPU functions that no browser has, so the program doesn't even link.
-    @unittest.expectedFailure
     def test_web_device_says_that_there_is_no_webgpu_backend(self):
         self.assertEqual(run_gpu_app("WebDeviceApp", WEB_DEVICE_SRC, target="web"), [
             "true, false",
             "btrc has no WebGPU backend yet: use GpuDevice.createSoftware() on the web",
             "true",
         ])
-
-    def test_webgpu_backend_full_c11_compile_and_link(self):
-        """Full WebGPU backend + RawWebGpu WebIDL compiles cleanly and passes strict ISO C11 `-pedantic-errors`."""
-        with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td)
-            pkg = make_gpu_app(tmp, "WebGpuCheck", WEBGPU_EXERCISE_SRC)
-            res = build.build(pkg, tmp / "store", jobs=4, language=LANGUAGE, target="web")
-            self.assertEqual(res.diagnostics, [], res.diagnostics)
-            self.assertTrue(res.outputs, "expected emitted C11 outputs for target=web")
-            cc = build.executable_on_path("cc") or build.executable_on_path("clang")
-            self.assertIsNotNone(cc, "C compiler required for strict C11 verification")
-            checked = 0
-            for c_file in res.outputs:
-                if any(tok in c_file for tok in ("RawWebGpu", "WebGpu", "NativeBackend", "Library.GPU.Device", "WebGpuCheck")):
-                    proc = subprocess.run(
-                        [cc, "-std=c11", "-pedantic-errors", "-fsyntax-only", c_file],
-                        capture_output=True,
-                        text=True,
-                        timeout=30,
-                    )
-                    self.assertEqual(proc.returncode, 0, f"{c_file}:\n{proc.stderr}")
-                    checked += 1
-            self.assertGreaterEqual(checked, 6, f"expected >= 6 checked WebGPU C files, got {checked}")
 
     def test_cross_target_check_only_gpu_dispatch(self):
         """`Library.GPU` and `GpuDevice.createNative()` compile cleanly across all 7 OS targets."""

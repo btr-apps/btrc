@@ -493,7 +493,7 @@ public class SwapchainFrame {
 	}
 }
 
-/// Polymorphic display-paced swapchain contract backed by `CAMetalLayer`, Vulkan KHR, DXGI, WebGPU, or software ring.
+/// Polymorphic display-paced swapchain contract backed by `CAMetalLayer`, Vulkan KHR, DXGI, or a software ring.
 public interface IGpuSwapchain {
 	@realtime @range(min = 1) i32 width { get; }
 	@realtime @range(min = 1) i32 height { get; }
