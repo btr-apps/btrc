@@ -227,7 +227,7 @@ public class ByteBuffer {
 			return;
 		}
 		self.reserve(len);
-		Memory.move(Memory.offset(self.storage.start, self.storage.count), data.rangeAddr, len);
+		Memory.move(Memory.offset(self.storage.start, self.storage.count), data.address, len);
 		self.storage.count += len;
 	}
 
@@ -271,14 +271,14 @@ public class ByteBuffer {
 			Memory.move(copy.start, self.storage.start, len);
 			copy.count = len;
 		}
-		return MemoryRange<u8>(copy, copy.start, len, 0);
+		return MemoryRange<u8>(copy, copy.start, len);
 	}
 
 	/// Gives the accumulated bytes away without a copy. The buffer is empty afterwards.
 	public MemoryRange<u8> take() {
 		Storage<u8> full = self.storage;
 		self.storage = Storage.withRoom<u8>(0);
-		return MemoryRange<u8>(full, full.start, full.count, 0);
+		return MemoryRange<u8>(full, full.start, full.count);
 	}
 
 	/// Copies the accumulated bytes into a UTF-8 `string`.

@@ -79,7 +79,7 @@ public class string implements IFormattable, IHashable {
 		if (dstOffset < 0 || dstOffset > dst.length || dst.length - dstOffset < self.bytes) {
 			throw IndexError(dstOffset, dst.length);
 		}
-		self.copyInto(dst.rangeAddr, dstOffset);
+		self.copyInto(dst.address, dstOffset);
 	}
 
 	/// Throws `NulError` if this string has a NUL, since C would take that for its end.
@@ -97,14 +97,14 @@ public class string implements IFormattable, IHashable {
 		self.requireNoNul();
 		Storage<u8> storage = Storage.zeroed<u8>(self.bytes + 1);
 		self.copyInto(storage.start, 0);
-		return MemoryRange<u8>(storage, storage.start, self.bytes + 1, 0);
+		return MemoryRange<u8>(storage, storage.start, self.bytes + 1);
 	}
 
 	/// Copies this string's UTF-8 bytes into a fresh `MemoryRange<u8>` (not null-terminated).
 	@ui public MemoryRange<u8> toBytes() {
 		Storage<u8> storage = Storage.zeroed<u8>(self.bytes);
 		self.copyInto(storage.start, 0);
-		return MemoryRange<u8>(storage, storage.start, self.bytes, 0);
+		return MemoryRange<u8>(storage, storage.start, self.bytes);
 	}
 
 	/// Builds an owned string by copying the first `length` UTF-8 bytes from `bytes` (defaulting to `bytes.length`).
@@ -117,7 +117,7 @@ public class string implements IFormattable, IHashable {
 			return "";
 		}
 		string text = string.withRoom(n);
-		Memory.move(text.start, bytes.rangeAddr, n);
+		Memory.move(text.start, bytes.address, n);
 		return text;
 	}
 

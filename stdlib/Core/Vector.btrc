@@ -390,7 +390,11 @@ public class Vector<T> implements IIterable<T> {
 	/// Returns a bounds-checked `MemoryRange<T>` over the elements currently in this vector. The vector can't change its
 	/// length while the range is open, except when it has never had room for a value: then the range has nothing to read.
 	@send public MemoryRange<T> memoryRange() {
-		return MemoryRange<T>(null, self.storage.start, 0, 0, self);
+		if (self.storage.isShared) {
+			return MemoryRange<T>(self.storage, self.storage.start, 0);
+		}
+		VectorPin<T> pin = VectorPin<T>(self);
+		return MemoryRange<T>(pin, pin.storage.start, pin.storage.count);
 	}
 
 	/// Whether a range over the values is open. While one is, the values stay where they are, and none comes or goes. It
@@ -399,5 +403,33 @@ public class Vector<T> implements IIterable<T> {
 
 	private void grow() {
 		self.reserve(Math.max(8, self.storage.capacity * 2));
+	}
+}
+
+/// What a range over the values of a list keeps alive: until its last copy ends, the list can't change its length.
+class VectorPin<T> implements IStoragePin {
+	Storage<T> storage;
+
+	/// Making this object can start the cycle collector, whose destructors can use the list. That is over when this code
+	/// runs, so it takes the storage that the list has now, and nothing can come between that and the pin.
+	@noThrow VectorPin(Vector<T> list) {
+		self.storage = list.storage;
+		self.storage.pin();
+	}
+
+	~VectorPin() {
+		self.storage.unpin();
+	}
+
+	@realtime @send public void fence() {
+		self.storage.fence();
+	}
+
+	@realtime @send public u64 backingStartAddress() {
+		return self.storage.backingStartAddress();
+	}
+
+	@realtime @send public i64 backingByteCapacity() {
+		return self.storage.backingByteCapacity();
 	}
 }
