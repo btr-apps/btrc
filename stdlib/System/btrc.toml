@@ -1,9 +1,3 @@
-# Declarative table packs, OS-dispatched backends, platform module filters, and native bindings for Library.System.
-
-generate = [
-	{ module = "Library.System.SymbolHeaders", schema = ["@Library.Core:tables/binary_codec.btrd", "tables/symbol_headers.btrd"], template = "@Library.Core:tables/binary_codec_emit.btrd" },
-]
-
 # One file per system for each module that differs between them.
 [platform]
 modules = [

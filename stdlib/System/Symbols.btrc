@@ -1,8 +1,7 @@
 //! Pure-btrc binary symbol table parser (`BinarySymbols`) and O(log N) address resolver (`SymbolResolver`) for ELF64, Mach-O 64, and PE/COFF binaries.
 
-import Library.Core.Bytes.{CodecOps, Hex};
+import Library.Core.Bytes.{Bytes, CodecOps, Hex};
 import Library.Core.Text.UTF8;
-import Library.System.SymbolHeaders;
 
 const u8 ELF_MAGIC_0 = 0x7F;
 const u8 ELF_CLASS_64 = 2;
@@ -31,6 +30,8 @@ const u8 STB_WEAK = 2;
 const u32 MACHO_MAGIC_64 = 0xFEEDFACF;
 const u32 MACHO_CIGAM_64 = 0xCFFAEDFE;
 const u32 MACHO_FAT_MAGIC = 0xCAFEBABE;
+const u64 MACHO_FAT_HDR_SIZE = 8;
+const u64 MACHO_FAT_ARCH_SIZE = 20;
 const u64 MACHO_DETECT_MIN_BYTES = 4;
 const u64 MACHO_FAT_MIN_BYTES = 28;
 const u64 MACHO_HDR64_SIZE = 32;
@@ -55,6 +56,10 @@ const u64 PE_DOS_HDR_MIN_SIZE = 64;
 const i64 PE_LFANEW_OFF = 0x3C;
 const u64 PE_SIG_SIZE = 4;
 const u64 PE_MIN_HDR_SIZE = 24;
+const u64 PE_COFF_HDR_SIZE = 20;
+const u64 PE_SECTION_HDR_SIZE = 40;
+const u64 PE_DATA_DIR_SIZE = 8;
+const u64 PE_EXPORT_DIR_SIZE = 40;
 const u16 PE_OPT_MAGIC_32 = 0x010B;
 const u16 PE_OPT_MAGIC_64 = 0x020B;
 const u64 PE_OPT_MIN_DD_SCAN = 96;
@@ -64,6 +69,7 @@ const i64 PE_OPT64_DD_OFF = 112;
 const u64 PE_OPT64_MIN_DD_SIZE = 120;
 const u64 PE_EXPORT_NAME_ENTRY_SIZE = 4;
 const u64 PE_EXPORT_ORD_ENTRY_SIZE = 2;
+const u64 COFF_SYMBOL_SIZE = 18;
 const u64 COFF_STRTAB_LEN_SIZE = 4;
 const i64 COFF_SHORT_NAME_LEN = 8;
 const u8 COFF_SYM_CLASS_EXTERNAL = 2;
@@ -264,15 +270,17 @@ public class BinarySymbols {
 		}
 		MemoryRange<u8> slice = bytes;
 		if (CodecOps.readU32BE(bytes, 0) == MACHO_FAT_MAGIC) {
-			MachOFatHeader fatHdr = MachOFatHeader.decode(bytes, 0);
-			u64 nfatU = u64(fatHdr.nfatArch);
+			BinaryReader fat = BinaryReader(bytes);
+			fat.skip(4); // the magic number
+			u64 nfatU = u64(fat.readU32BE());
 			bool foundSlice = false;
-			if (BinarySymbols.tableFits(u64(MachOFatHeader.byteSize()), nfatU, u64(MachOFatArchHeader.byteSize()), totalAll)) {
+			if (BinarySymbols.tableFits(MACHO_FAT_HDR_SIZE, nfatU, MACHO_FAT_ARCH_SIZE, totalAll)) {
 				i64 nfat = i64(nfatU);
 				for (i64 i = 0; i < nfat; i += 1) {
-					MachOFatArchHeader arch = MachOFatArchHeader.decode(bytes, MachOFatHeader.byteSize() + i * MachOFatArchHeader.byteSize());
-					u64 offU = u64(arch.offset);
-					u64 szU = u64(arch.size);
+					fat.skip(8); // the processor's type and subtype
+					u64 offU = u64(fat.readU32BE());
+					u64 szU = u64(fat.readU32BE());
+					fat.skip(4); // the alignment
 					if (szU >= MACHO_HDR64_SIZE && BinarySymbols.rangeFits(offU, szU, totalAll)) {
 						i64 off = i64(offU);
 						u32 m = CodecOps.readU32LE(bytes, off);
@@ -380,24 +388,32 @@ public class BinarySymbols {
 			return out;
 		}
 		u64 coffOffU = peOffU + PE_SIG_SIZE;
-		PeCoffHeader coff = PeCoffHeader.decode(bytes, i64(coffOffU));
-		u64 numSectionsU = u64(coff.numSections);
-		u64 symTableOffU = u64(coff.symTableOff);
-		u64 numSymbolsU = u64(coff.numSymbols);
-		u64 optSizeU = u64(coff.optSize);
-		u64 optOffU = coffOffU + u64(PeCoffHeader.byteSize());
+		BinaryReader file = BinaryReader(bytes);
+		file.seek(i64(coffOffU));
+		file.skip(2); // the processor
+		u64 numSectionsU = u64(file.readU16LE());
+		file.skip(4); // the time
+		u64 symTableOffU = u64(file.readU32LE());
+		u64 numSymbolsU = u64(file.readU32LE());
+		u64 optSizeU = u64(file.readU16LE());
+		u64 optOffU = coffOffU + PE_COFF_HDR_SIZE;
 		if (!BinarySymbols.rangeFits(optOffU, optSizeU, total)) {
 			return out;
 		}
 		u64 secTableOffU = optOffU + optSizeU;
 
 		Vector<PeSection> sections = Vector<PeSection>();
-		if (BinarySymbols.tableFits(secTableOffU, numSectionsU, u64(PeSectionHeader.byteSize()), total)) {
-			i64 secTableOff = i64(secTableOffU);
+		if (BinarySymbols.tableFits(secTableOffU, numSectionsU, PE_SECTION_HDR_SIZE, total)) {
 			i64 numSections = i64(numSectionsU);
+			file.seek(i64(secTableOffU));
 			for (i64 i = 0; i < numSections; i += 1) {
-				PeSectionHeader sec = PeSectionHeader.decode(bytes, secTableOff + i * PeSectionHeader.byteSize());
-				sections.push(PeSection(u64(sec.virtualAddress), u64(sec.virtualSize), u64(sec.rawSize), u64(sec.rawOffset)));
+				file.skip(8); // the name
+				u64 virtualSize = u64(file.readU32LE());
+				u64 virtualAddress = u64(file.readU32LE());
+				u64 rawSize = u64(file.readU32LE());
+				u64 rawOffset = u64(file.readU32LE());
+				file.skip(16); // relocations, line numbers and flags
+				sections.push(PeSection(virtualAddress, virtualSize, rawSize, rawOffset));
 			}
 		}
 
@@ -411,19 +427,20 @@ public class BinarySymbols {
 			} else if (optMagic == PE_OPT_MAGIC_64 && optSizeU >= PE_OPT64_MIN_DD_SIZE) {
 				ddOff = optOff + PE_OPT64_DD_OFF;
 			}
-			if (ddOff != null && BinarySymbols.rangeFits(u64(ddOff), u64(PeDataDirectory.byteSize()), total)) {
-				PeDataDirectory dd = PeDataDirectory.decode(bytes, ddOff);
-				u64 expRva = u64(dd.virtualAddress);
-				u64 expSize = u64(dd.size);
-				if (expRva != 0 && expSize >= u64(PeExportDir.byteSize())) {
+			if (ddOff != null && BinarySymbols.rangeFits(u64(ddOff), PE_DATA_DIR_SIZE, total)) {
+				file.seek(ddOff);
+				u64 expRva = u64(file.readU32LE());
+				u64 expSize = u64(file.readU32LE());
+				if (expRva != 0 && expSize >= PE_EXPORT_DIR_SIZE) {
 					i64? expOff = BinarySymbols.rvaToFileOffset(expRva, sections, total);
-					if (expOff != null && BinarySymbols.rangeFits(u64(expOff), u64(PeExportDir.byteSize()), total)) {
-						PeExportDir exp = PeExportDir.decode(bytes, expOff);
-						u64 numFuncsU = u64(exp.numFuncs);
-						u64 numNamesU = u64(exp.numNames);
-						u64 funcsRva = u64(exp.funcsRva);
-						u64 namesRva = u64(exp.namesRva);
-						u64 ordsRva = u64(exp.ordsRva);
+					if (expOff != null && BinarySymbols.rangeFits(u64(expOff), PE_EXPORT_DIR_SIZE, total)) {
+						file.seek(expOff);
+						file.skip(20); // flags, time, version, the library's name and the first ordinal
+						u64 numFuncsU = u64(file.readU32LE());
+						u64 numNamesU = u64(file.readU32LE());
+						u64 funcsRva = u64(file.readU32LE());
+						u64 namesRva = u64(file.readU32LE());
+						u64 ordsRva = u64(file.readU32LE());
 						i64? funcsOff = BinarySymbols.rvaToFileOffset(funcsRva, sections, total);
 						i64? namesOff = BinarySymbols.rvaToFileOffset(namesRva, sections, total);
 						i64? ordsOff = BinarySymbols.rvaToFileOffset(ordsRva, sections, total);
@@ -452,10 +469,9 @@ public class BinarySymbols {
 			}
 		}
 
-		// 2. Parse COFF Symbol Table (`CoffSymbolRecord` + trailing string table) if present.
-		i64 coffSymSize = CoffSymbolRecord.byteSize();
-		if (symTableOffU > 0 && numSymbolsU > 0 && BinarySymbols.tableFits(symTableOffU, numSymbolsU, u64(coffSymSize), total)) {
-			u64 strTabOffU = symTableOffU + numSymbolsU * u64(coffSymSize);
+		// 2. Parse COFF Symbol Table and the string table after it if present.
+		if (symTableOffU > 0 && numSymbolsU > 0 && BinarySymbols.tableFits(symTableOffU, numSymbolsU, COFF_SYMBOL_SIZE, total)) {
+			u64 strTabOffU = symTableOffU + numSymbolsU * COFF_SYMBOL_SIZE;
 			i64 strTabOff = i64(strTabOffU);
 			i64 strTabEnd = bytes.length;
 			if (BinarySymbols.rangeFits(strTabOffU, COFF_STRTAB_LEN_SIZE, total)) {
@@ -468,11 +484,17 @@ public class BinarySymbols {
 			i64 numSymbols = i64(numSymbolsU);
 			i64 idx = 0;
 			while (idx < numSymbols) {
-				i64 recOff = symTableOff + idx * coffSymSize;
-				CoffSymbolRecord rec = CoffSymbolRecord.decode(bytes, recOff);
+				i64 recOff = symTableOff + idx * i64(COFF_SYMBOL_SIZE);
+				file.seek(recOff);
+				u32 shortName = file.readU32LE();
+				u64 sOffU = u64(file.readU32LE());
+				u32 value = file.readU32LE();
+				i16 sectionNumber = file.readI16LE();
+				file.skip(2); // the type
+				u8 storageClass = file.readU8();
+				u8 auxCount = file.readU8();
 				string name = "";
-				if (rec.nameFirst4 == 0) {
-					u64 sOffU = u64(rec.nameSecond4);
+				if (shortName == 0) {
 					if (sOffU >= COFF_STRTAB_LEN_SIZE && strTabOffU <= u64(strTabEnd) && sOffU < u64(strTabEnd) - strTabOffU) {
 						name = BinarySymbols.readCString(bytes, strTabOff + i64(sOffU), strTabEnd);
 					}
@@ -486,10 +508,10 @@ public class BinarySymbols {
 					}
 				}
 				if (!name.isEmpty) {
-					bool exported = rec.storageClass == COFF_SYM_CLASS_EXTERNAL && rec.sectionNumber > 0;
-					out.push(SymbolEntry(name, u64(rec.value), 0, exported));
+					bool exported = storageClass == COFF_SYM_CLASS_EXTERNAL && sectionNumber > 0;
+					out.push(SymbolEntry(name, u64(value), 0, exported));
 				}
-				idx += 1 + i64(rec.auxCount);
+				idx += 1 + i64(auxCount);
 			}
 		}
 
