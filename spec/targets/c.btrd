@@ -219,7 +219,7 @@ helper error;
 @include("stdbool.h", "stddef.h")
 helper failed;
 @emit("btrc__contract__",
-	helpers = "static _Noreturn void btrc__contract__(const char *kind__) {{\n\tfputs(kind__, stderr);\n\tfputc('\\n', stderr);\n\texit(1);\n}}")
+	helpers = "static _Noreturn void btrc__contract__(const char *kind__) {{\n\t(void)fflush(stdout);\n\tfputs(kind__, stderr);\n\tfputc('\\n', stderr);\n\texit(1);\n}}")
 @include("stdio.h", "stdlib.h")
 helper contract;
 

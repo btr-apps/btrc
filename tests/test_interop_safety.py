@@ -639,6 +639,19 @@ class Output(Interop):
         ran = subprocess.run([str(result.executable)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
         self.assertEqual(PRINTED, ran.stdout.decode())
 
+    def test_a_failed_contract_comes_after_what_was_printed_before(self):
+        wrong = {"halved(1)": "halved", "column(u32(9)).x": "matrix column index out of bounds"}
+        for call, told in wrong.items():
+            result = self.package('symbols = ["one"]\n', ONE, (
+                "@requires(n % 2 == 0) i32 halved(i32 n) {\n\treturn n / 2;\n}\n"
+                "f32x4 column(u32 at) {\n\tf32x4x4 m = f32x4x4(1.0);\n\treturn m[at];\n}\n"
+                f'void main() {{\n\tConsole.print("before");\n\tConsole.print({call});\n}}\n'))
+            self.assertEqual([], result.diagnostics)
+            ran = subprocess.run([str(result.executable)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+            first, then = ran.stdout.decode().splitlines()
+            self.assertEqual((1, "before"), (ran.returncode, first))
+            self.assertIn(told, then)
+
 
 @unittest.skipUnless(shutil.which("wine") and shutil.which("zig") and sys.platform == "linux",
                      "needs Wine and zig, as a C compiler for Windows")
