@@ -38,18 +38,16 @@ def written(language: Language, node: list, leaf: Callable = lambda child, conte
     if feature.of is None:  # helper kind inside a Type feature (e.g. a named/unnamed parameter type)
         return next(written(language, child, leaf, context) for index, child in zip(feature.order, node[4])
                     if feature.parameters[index].kind == TYPE)
-    forbids, bad_eff, found = [], False, {}
+    forbids, bad_eff, found = set(), False, {}
     for index, child in zip(feature.order, node[4]):
         param = feature.parameters[index]
         if param.kind in language.effect_kinds:
             for each in nodes(child):
                 if each[0] == NODE:
-                    one_forbids: list[str] = []
-                    collect_effects(language, each, [], one_forbids)
-                    if not one_forbids:
-                        bad_eff = True
-                    else:
-                        forbids.extend(e for e in one_forbids if e not in forbids)
+                    one: dict[str, list] = {}
+                    collect_effects(language, each, one)
+                    forbids.update(one["forbids"])
+                    bad_eff = bad_eff or not one["forbids"]
         else:
             found[param.of] = written(language, child, leaf, context)
     if feature.of in found:
@@ -68,7 +66,7 @@ def written(language: Language, node: list, leaf: Callable = lambda child, conte
         return f"@!{qualifiers(made)[1]}"
     if forbids:
         prev, base = qualifiers(made)
-        return qualify_type(prev | set(forbids), base)
+        return qualify_type(prev | forbids, base)
     return made
 
 
@@ -145,9 +143,12 @@ def operator_arity(language: Language, owner: str | None, declared: dict) -> int
     return len(declared["parameters"]) if owner and declared["name"] in language.operators else None
 
 
-def collect_effects(language: Language, node: list, effects_out: list[str], forbids_out: list[str]) -> str:
-    """Extracts @effect (specialized with child labels when nested) and @forbids tags from an effect node."""
+def collect_effects(language: Language, node: list, found: dict) -> str:
+    """Adds an effect to a declaration's interface: its name, its @forbids tags and its @effect tags (specialized with
+    child labels when nested)."""
     feat = language.grammar.patterns[node[1]][0]
+    promises, effects_out, forbids_out = (found.setdefault(key, []) for key in ("promises", "effects", "forbids"))
+    promises.append(feat.name)
     forbids_out += [f for f in feat.forbids if f not in forbids_out]
     if feat.effects:
         sub = [language.grammar.patterns[e[1]][0].label for p, c in children(language, node)
@@ -184,12 +185,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             found["errors"].append([node[2], f"alignment must be a power of two from 1 to 4096, not {raw_a}"])
     is_effect_wrap = (bool(feature.order) and feature.parameters[feature.order[-1]].kind == feature.kind
                       and any(p.kind in language.effect_kinds for p in feature.parameters[:-1]))
-    eff_label = (next((collect_effects(language, c, found.setdefault("effects", []), found.setdefault("forbids", []))
-                       for p, c in parameters[:-1] if p.kind in language.effect_kinds and c[0] == NODE), "")
-                 if is_effect_wrap else "")
-    if is_effect_wrap:
-        found.setdefault("promises", []).extend(language.grammar.patterns[c[1]][0].name for p, c in parameters[:-1]
-                                                if p.kind in language.effect_kinds and c[0] == NODE)
+    eff_label = (next((collect_effects(language, c, found) for p, c in parameters[:-1]
+                       if p.kind in language.effect_kinds and c[0] == NODE), "") if is_effect_wrap else "")
     for key, vals in (("effects", feature.effects), ("forbids", feature.forbids)):
         if vals and not is_effect_wrap:
             found.setdefault(key, []).extend(v for v in vals if v not in found.get(key, ()))
