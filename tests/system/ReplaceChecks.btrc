@@ -1,6 +1,6 @@
 //! Other programs that read a file while it is replaced.
 
-import Library.System.{Error, File, Path, Process};
+import Library.System.{File, Path, Process};
 import SystemChecks.Checks;
 
 const i32 READERS = 3;
@@ -13,7 +13,7 @@ public void checkReplacing(Checks check, string own, string top) {
 	try {
 		i32 bad = replaceWhileRead(own, path, Path.join(top, "stop"), READERS);
 		check.that(bad == 0, f"{bad} of {READERS} readers found something else than one whole content");
-	} catch (SystemError e) {
+	} catch (PlatformError e) {
 		check.that(false, f"replacing a file while others read it: {e.message()}");
 	}
 }

@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from btrc.build import build  # noqa: E402
 from native_macos import live_session  # noqa: E402
 from ui_views import VIEW_IMPORTS, VIEWS  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 FAILING = """
 const i64 FAIL_AT = i64(1) << 40;
@@ -118,7 +119,7 @@ Subject make(i64 kind, End end) {
 	}
 	if (kind == 4) {
 		HandleTable<Item> table = HandleTable<Item>();
-		MemoryRange<u64> handles = MemoryRange.allocate<u64>(1000);
+		MemoryRange<Handle<Item>> handles = MemoryRange.allocate<Handle<Item>>(1000);
 		return Subject("HandleTable", (id) => { handles[id] = table.insert(Item(id, end)); }, (id) => {
 			Item? item = table.get(handles[id]);
 			return item != null && item.id == id;
@@ -174,8 +175,7 @@ class OutOfMemory(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=self.root) as folder:
             program = Path(folder) / "Failing"
             program.mkdir()
-            declared = "".join(f"dependency Library.{name};\n" for name in ("Core", *packages.split()))
-            (program / "package.btrd").write_text(f"package Failing;\n{declared}")
+            (program / "btrc.toml").write_text(manifest("Failing", *(f"Library.{name}" for name in ("Core", *packages.split()))))
             names = "".join(f"import Library.{name};\n" for name in imports.split())
             (program / "Main.btrc").write_text(f"{names}{FAILING}{code}")
             result = build(program, self.root / "store", jobs=2, language=self.root / "spec")
@@ -183,7 +183,7 @@ class OutOfMemory(unittest.TestCase):
             done = subprocess.run([result.executable], capture_output=True, text=True, timeout=120)
         self.assertEqual((done.stdout.splitlines(), done.stderr, done.returncode), (expected, "", 0))
 
-    COLLECTIONS = "Core.Collections.WeightedCache Core.Collections.FlatIntMap Core.Collections.HandleTable Core.Collections.Deque"
+    COLLECTIONS = "Core.Collections.WeightedCache Core.Collections.FlatIntMap Core.Collections.Handle Core.Collections.HandleTable Core.Collections.Deque"
 
     def test_a_call_that_fails_changes_nothing(self):
         self.prints(["failed true, wrong 0"], "", self.COLLECTIONS, SUBJECTS + """
@@ -741,8 +741,8 @@ void main() {
 """)
 
     def test_a_viewport_that_has_no_room(self):
-        self.prints(["failed true, wrong 0"], "UI", """UI.Backends.GpuSdfBackend UI.ControlCatalog UI.Geometry UI.ThemeCatalog UI.Tree.ControlHost
-                    UI.Tree.ElementPool UI.Virtual.Viewport UI.Virtual.VirtualIndex""", """
+        self.prints(["failed true, wrong 0"], "Geometry UI", """Geometry.Rect UI.Backends.GpuSdfBackend UI.ControlCatalog UI.ThemeCatalog UI.Tree.ControlHost
+                    UI.Tree.ElementPool UI.Virtual.Viewport UI.Virtual.ViewportMode UI.Virtual.VirtualIndex""", """
 class Count { public i64 count = 0; }
 class Shown {
 	public ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 64);

@@ -4,7 +4,6 @@ import Library.Interop.Windows.WidePath;
 import Library.Interop.Windows.WideString;
 import Library.Interop.Windows.Win32;
 import Library.System.Directory;
-import Library.System.Error;
 import Library.System.FileBackend;
 import Library.System.FolderBackend;
 import Library.System.Path;
@@ -27,7 +26,7 @@ void platformCreateDirectory(string path, u32 mode) {
 	try {
 		CreateDirectoryW(widePath(path), winRightsForMode(mode, true));
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 }
 
@@ -36,7 +35,7 @@ void platformRemoveDirectory(string path) {
 	try {
 		removeDirectory(path);
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 }
 
@@ -47,7 +46,7 @@ string platformCurrentDirectory() {
 		MemoryRange<u16> buf = MemoryRange.allocate<u16>(cap);
 		u32 written = GetCurrentDirectoryW(buf);
 		if (written == 0) {
-			throw SystemError.fromWin32("GetCurrentDirectoryW", i32(GetLastError()));
+			throw PlatformError("GetCurrentDirectoryW", i32(GetLastError()));
 		}
 		if (i64(written) < cap) {
 			return wideToUtf8(buf.slice(0, i64(written)));
@@ -55,7 +54,7 @@ string platformCurrentDirectory() {
 		i64 nextCap = i64(written) + 1;
 		cap = nextCap > cap ? nextCap : cap * 2;
 	}
-	throw SystemError(SystemErrorKind.InvalidPath, 0, "GetCurrentDirectoryW", "", "current directory path exceeds limit");
+	throw PlatformError("GetCurrentDirectoryW", kind = ErrorKind.InvalidPath, detail = "current directory path exceeds limit");
 }
 
 string platformTempDirectory() {
@@ -67,7 +66,7 @@ void platformSetCurrentDirectory(string path) {
 	try {
 		SetCurrentDirectoryW(utf8ToWideNullTerminated(path));
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 }
 
@@ -78,7 +77,7 @@ i64 platformFreeBytes(string path) {
 		var (free, _, _) = GetDiskFreeSpaceExW(widePath(Path.hasTrailingSeparator(folder) ? folder : f"{folder}\\"));
 		return i64(free.quadPart);
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 }
 

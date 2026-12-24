@@ -1,8 +1,0 @@
-//! Declarative cross-platform GPU foundation: pixel formats, pipeline state tables,
-//! command recording, streaming upload/readback rings, LOD tile pyramid caching,
-//! frame pacing, shader container headers, and portable `@gpu` shader kernels.
-
-package Library.GPU;
-
-dependency Library.Core;
-dependency Library.System;

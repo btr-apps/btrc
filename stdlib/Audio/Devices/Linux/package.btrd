@@ -1,6 +1,0 @@
-//! The C interfaces of ALSA, PipeWire and the kernel that `Library.Audio.Devices` plays and records through on Linux. Android
-//! shares the clock.
-
-package Library.Audio.Devices.Linux;
-
-dependency Library.Core;

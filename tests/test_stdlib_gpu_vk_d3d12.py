@@ -24,6 +24,7 @@ from test_stdlib_gpu_xplat import (
     find_zig_bin,
     make_gpu_app,
 )
+from manifests import tables
 
 VULKAN_ANDROID_SRC = """import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
@@ -368,7 +369,7 @@ import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.GPU.FrameStream;
-import Library.GPU.Handles;
+import Library.Core.Collections.Handle;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
@@ -877,7 +878,7 @@ def find_wine() -> Path | None:
 def build_d3d12_program(tmp: Path, name: str, source: str) -> Path:
     """A Windows program of `source`, which can import `<name>.RawHlsl` to compile HLSL, and `<name>.DebugLayer`."""
     app = make_gpu_app(tmp, name, source)
-    (app / "btrc.toml").write_text(HLSL_TOML.replace("LiveD3d12", name))
+    tables(app, HLSL_TOML.replace("LiveD3d12", name))
     (app / "hlsl.btrd").write_text(HLSL_CONVENTION)
     add_debug_layer(app, name, STDLIB_GPU / "d3d12_gpu.btrd")
     exe = tmp / f"{name}.exe"

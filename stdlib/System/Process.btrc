@@ -199,7 +199,7 @@ public class ChildProcess {
 	}
 
 	/// Sends typed signal `sig` (default `Signal.SIGTERM`). Windows ends the process for a signal that ends one by default,
-	/// and throws `SystemErrorKind.Unsupported` for any other.
+	/// and throws `ErrorKind.Unsupported` for any other.
 	public void kill(Signal sig = Signal.SIGTERM) {
 		self.inner.kill(sig);
 	}
@@ -212,22 +212,22 @@ public class ChildProcess {
 
 /// Cross-platform process identity, signal metadata, spawning, and captured execution.
 public class Process {
-	/// Process ID of the current process. Throws `SystemErrorKind.Unsupported` on Web.
+	/// Process ID of the current process. Throws `ErrorKind.Unsupported` on Web.
 	public static i32 pid() {
 		return platformProcessPid();
 	}
 
-	/// Parent process ID of the current process. Throws `SystemErrorKind.Unsupported` on Web.
+	/// Parent process ID of the current process. Throws `ErrorKind.Unsupported` on Web.
 	public static i32 parentPid() {
 		return platformProcessParentPid();
 	}
 
-	/// Real user ID of the current process. Throws `SystemErrorKind.Unsupported` on Windows and Web, which have no numeric user IDs.
+	/// Real user ID of the current process. Throws `ErrorKind.Unsupported` on Windows and Web, which have no numeric user IDs.
 	public static u32 uid() {
 		return platformProcessUid();
 	}
 
-	/// Effective user ID of the current process. Throws `SystemErrorKind.Unsupported` on Windows and Web, which have no numeric user IDs.
+	/// Effective user ID of the current process. Throws `ErrorKind.Unsupported` on Windows and Web, which have no numeric user IDs.
 	public static u32 effectiveUid() {
 		return platformProcessEffectiveUid();
 	}
@@ -285,7 +285,7 @@ public class Process {
 
 	/// Runs `program` in the folder `cwd` and returns what it wrote. It's looked up as `findExecutable` does. A relative path starts from
 	/// the folder of this program, not from `cwd`, and so does a relative folder in `PATH`. `args` don't include the program itself.
-	/// Android, iOS and iPadOS can't start a child in another folder, so `cwd` throws `SystemErrorKind.Unsupported` there. Windows
+	/// Android, iOS and iPadOS can't start a child in another folder, so `cwd` throws `ErrorKind.Unsupported` there. Windows
 	/// starts none in a folder whose full path is longer than 258 characters. The error for a folder that the child can't start in names
 	/// that folder.
 	///
@@ -303,7 +303,7 @@ public class Process {
 	/// This returns when the child has ended and both of its output streams are at their end. A process that the child leaves behind
 	/// in the background may hold those open for longer than the child itself. On Windows one that `cmd` started always does.
 	///
-	/// After `timeoutMs` this throws `SystemErrorKind.TimedOut`, and `SystemErrorKind.TooMuchOutput` when the child writes more than
+	/// After `timeoutMs` this throws `ErrorKind.TimedOut`, and `ErrorKind.TooMuchOutput` when the child writes more than
 	/// `maxOutputBytes` to one of its two output streams: 64 MiB (67,108,864 bytes) unless you say otherwise. Either one ends the child
 	/// and the processes that it started. The search for those takes a second at most, even if they keep starting others.
 	///

@@ -135,7 +135,7 @@ class GpuCalls(GpuCase):
     def test_a_wrong_argument_is_an_error_of_the_build(self):
         wrong = {
             "Gpu.call(clear, picture)": "E0103: expected ReadWriteBuffer<f32x4>, found Texture2D<f32>",
-            "Gpu.call(clear, GpuArguments.buffer<f32, Stored>(Handle<Stored>()))":
+            "Gpu.call(clear, GpuArguments.buffer<ReadWriteBuffer<f32>, Stored>(Handle<Stored>()))":
                 "E0103: expected ReadWriteBuffer<f32x4>, found ReadWriteBuffer<f32>",
             "Gpu.call(clear)": "E0103: 'clear' takes 1 argument, not 0",
             "Gpu.call(shade, picture, smooth, true)": "E0103: expected f32, found bool",

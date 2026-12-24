@@ -1,7 +1,7 @@
 //! Compiler-generated safe foreign SDK binding bridge (`@extern`) and declarative surface templates.
 //!
 //! Every `@extern` feature here is allowed only inside compiler-generated binding modules (`E0123`
-//! in hand-written code, even in `@native` packages). `surface` declarations supply the btrc source
+//! in hand-written code, even in a package with `native = true`). `surface` declarations supply the btrc source
 //! templates used by the binding generator so Python contains no btrc syntax or type names.
 
 /// Platform failure error carrying the failing operation name and status code, supplied by the prelude.
@@ -54,6 +54,15 @@ Declaration externProcessor(String macro);
 /// build it `$SDKROOT` has to name the SDK of the target.
 @extern @irreducible("@externHeadersOf(system);")
 Declaration externHeadersOf(String system);
+
+/// Declares the C structure `cType` with these `fields`, as an Objective-C header does that no C file can include. A
+/// file that has it from two modules takes the first, by the name `guard`.
+@extern @irreducible("@externRecordCopy(cType, guard, fields);")
+Declaration externRecordCopy(String cType, String guard, String fields);
+
+/// Declares the C structure that `tag` names, as `externRecordCopy` does.
+@extern @irreducible("@externTagCopy(tag, guard, fields);")
+Declaration externTagCopy(String tag, String guard, String fields);
 
 /// Lets the C compiler check that a number of the C type `cType` is one of `type`, as the binder read it.
 @extern @irreducible("@externNumberCheck(cType, type);")
@@ -495,6 +504,9 @@ ExternRecordField externRecordField<S : struct, T>(String cField, String cFieldT
 	numberCheck = "@externNumberCheck(\"{c_type}\", {type});",
 	valueCheck = "@externValueCheck(\"{symbol}\", \"{value}\");",
 	variableCheck = "@externVariableCheck(\"{symbol}\", \"{c_type}\");",
+	recordCopy = "@externRecordCopy(\"{c_type}\", \"{guard}\", \"{fields}\");",
+	recordCopyTag = "@externTagCopy(\"{c_type}\", \"{guard}\", \"{fields}\");",
+	recordCopyField = " {c_type} {name}{length};",
 	functionCheck = "@externFunctionCheck(\"{symbol}\", \"{c_result}\", \"{c_types}\");",
 	cPositive = "{value}ULL",
 	cNegative = "(-{value}LL - 1)",
@@ -539,6 +551,7 @@ surface module;
 	darwin = "macos",
 	linux = "linux",
 	win32 = "windows",
+	compilerChoice = "/var/db/xcode_select_link",
 	leftOut = "null",
 	blockingKinds = "io,gpuWait,threadWait,compute,spawn",
 	defaultBlocking = "io")
@@ -716,8 +729,9 @@ surface choice_set;
 	tokSlotArg = "{name}.slotRaw()",
 	tokRawArg = "{name}.rawHandle()",
 	effNoThrow = "@noThrow ",
-	effRealtime = "@realtime ",
+	effRealtime = "@realtime @send ",
 	effUi = "@noThrow @ui ",
+	effWorker = "@noThrow @send ",
 	objcEnc = "void:v,bool:B,i8:c,u8:C,i16:s,u16:S,i32:i,u32:I,i64:q,u64:Q,f32:f,f64:d,id:@,SEL::,Address<u8>:^v",
 	cbParam = "@cbParam(\"{c_type}\") {raw_type} {name}",
 	cbCtx = "@cbCtx(\"{c_type}\") {name}",

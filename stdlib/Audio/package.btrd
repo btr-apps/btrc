@@ -1,7 +1,0 @@
-//! Declarative audio standard library: preallocated audio block pool, composable `@dsp` processors,
-//! topological signal graph, hierarchical bus mixer, sample-accurate transport, WAV/FLAC codecs, and MIDI/MPE.
-
-package Library.Audio;
-
-dependency Library.Core;
-dependency Library.Crypto;

@@ -5,8 +5,8 @@ import BtrcDrive.Expected;
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
 import Library.Core.Time.Timer;
-import Library.Media.Image;
-import Library.Media.PngCodec;
+import Library.Image.Image;
+import Library.Image.PngCodec;
 import Library.System.Clock;
 import Library.System.File;
 import Library.System.Path;
@@ -97,8 +97,8 @@ public class CujRunner {
 	/// Crops `(x, y, w, h)` from `inPath`, magnifies 2x nearest-neighbor, writes `outPath`, and returns `(outW, outH)`.
 	public static (i64, i64) crop2xPngFile(string inPath, i64 x, i64 y, i64 w, i64 h, string outPath) {
 		validateDriverOutputPath(outPath);
-		ImageBuffer img = PngCodec.decode(File.readBytes(inPath));
-		ImageBuffer zoomed = ImageDiff.crop2x(img, x, y, w, h);
+		Image img = PngCodec.decode(File.readBytes(inPath));
+		Image zoomed = ImageDiff.crop2x(img, x, y, w, h);
 		File.writeBytes(outPath, PngCodec.encode(zoomed));
 		return (zoomed.width, zoomed.height);
 	}
@@ -127,11 +127,11 @@ public class CujRunner {
 		if (!labels.isEmpty && labels.length != imagePaths.length) {
 			throw InvalidArgumentError("composeFilmstripFromFiles labels count must match imagePaths count");
 		}
-		Vector<ImageBuffer> frames = Vector<ImageBuffer>(imagePaths.length);
+		Vector<Image> frames = Vector<Image>(imagePaths.length);
 		for p in imagePaths {
 			frames.push(PngCodec.decode(File.readBytes(p)));
 		}
-		ImageBuffer sheet = ImageDiff.composeFilmstrip(frames, labels, cols, thumbW, thumbH);
+		Image sheet = ImageDiff.composeFilmstrip(frames, labels, cols, thumbW, thumbH);
 		File.writeBytes(outPath, PngCodec.encode(sheet));
 		return (sheet.width, sheet.height);
 	}

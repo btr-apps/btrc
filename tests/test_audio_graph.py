@@ -22,13 +22,18 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from tests import native_sdks  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 IMPORTS = """import Library.Audio.DSP.Biquad;
 import Library.Audio.DSP.BusMixer;
+import Library.Audio.DSP.AudioParameters;
+import Library.Audio.DSP.AudioProcessor;
+import Library.Audio.DSP.EffectChain;
 import Library.Audio.DSP.Effects;
-import Library.Audio.DSP.ProcessorState;
 import Library.Audio.DSP.SignalGraph;
 import Library.Core.Atomic;
+import Library.Core.Collections.Handle;
+import Library.Core.Math.ParameterRange;
 """
 
 # Counts the states it makes and notes the rate of the last one, and passes its input on.
@@ -38,7 +43,7 @@ class PrepareProbe extends AudioProcessorBase {
 	public f64 lastRate = 0.0;
 
 	public PrepareProbe() {
-		super([ParamSpec(0, "unused", "norm", 0.0, 1.0, 0.0, ParamTaper.Linear)]);
+		super([AudioParameter("unused", "", ParameterRange(0.0, 1.0, 0.0))]);
 	}
 
 	public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
@@ -101,7 +106,7 @@ def _run(code: str, environment: dict[str, str] | None = None, memory: int = 0) 
         td = Path(raw)
         pkg = td / "AudioGraph"
         pkg.mkdir()
-        (pkg / "package.btrd").write_text("package AudioGraph;\ndependency Library.Core;\ndependency Library.Audio;\ndependency Library.Audio.Devices;\ndependency Library.System;\n")
+        (pkg / "btrc.toml").write_text(manifest("AudioGraph", "Library.Core", "Library.Audio", "Library.Audio.Devices", "Library.System"))
         (pkg / "Main.btrc").write_text(IMPORTS + code)
         res = build(pkg, td / "store", jobs=2)
         if res.diagnostics:
@@ -199,8 +204,8 @@ bool same(MemoryRange<f32> a, MemoryRange<f32> b) {
 
 void main() {
 	SignalGraph graph = SignalGraph(48000.0);
-	u64 sine = graph.addSineOsc(440.0, 0.5);
-	u64 out = graph.addOutput();
+	Handle<SignalNode> sine = graph.addSineOsc(440.0, 0.5);
+	Handle<SignalNode> out = graph.addOutput();
 	graph.connect(sine, out);
 	graph.prepare(64);
 	var (wantLeft, _) = graph.renderOffline(256, 64);
@@ -210,7 +215,7 @@ void main() {
 	Console.print(same(left, wantLeft.slice(0, 64)));
 
 	// An unconnected node changes nothing, before or after the edit is prepared.
-	u64 mixer = graph.addMixer(0.5);
+	Handle<SignalNode> mixer = graph.addMixer(0.5);
 	graph.processBlock(left, right, 64);
 	Console.print(same(left, wantLeft.slice(64, 64)));
 	graph.prepare(64);
@@ -236,8 +241,8 @@ void main() {
         lines = _run(PROBE + """
 AudioBusMixer ringing(DelayProcessor delay, PrepareProbe probe) {
 	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
-	u64 master = mixer.createBus("Master");
-	u64 wet = mixer.createBus("Wet", master);
+	Handle<AudioBus> master = mixer.createBus("Master");
+	Handle<AudioBus> wet = mixer.createBus("Wet", master);
 	delay[DELAY_PARAM_TIME_L_MS] = 2.0;
 	delay[DELAY_PARAM_TIME_R_MS] = 3.0;
 	delay[DELAY_PARAM_FEEDBACK] = 0.7;
@@ -261,7 +266,7 @@ void main() {
 	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
 	bool exact = true;
 	bool audible = false;
-	u64 last = u64(0);
+	Handle<AudioBus> last = Handle<AudioBus>();
 	for (i64 block = 0; block < 100; block += 1) {
 		still.processBlock(wantLeft, wantRight, 64);
 		edited.processBlock(left, right, 64);
@@ -285,8 +290,8 @@ void main() {
         lines = _run("""
 void main() {
 	SignalGraph graph = SignalGraph(48000.0);
-	u64 sine = graph.addSineOsc(440.0, 0.5);
-	u64 out = graph.addOutput();
+	Handle<SignalNode> sine = graph.addSineOsc(440.0, 0.5);
+	Handle<SignalNode> out = graph.addOutput();
 	graph.connect(sine, out);
 	graph.prepare(64);
 	var (want, _) = graph.renderOffline(200, 64);
@@ -346,7 +351,7 @@ void main() {
 	delay[DELAY_PARAM_FEEDBACK] = 0.9;
 	PrepareProbe probe = PrepareProbe();
 	EffectChain chain = EffectChain();
-	u64 delayStage = chain.add(delay);
+	Handle<IAudioProcessor> delayStage = chain.add(delay);
 	chain.add(probe);
 	chain.prepare(48000.0, 64);
 	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
@@ -411,7 +416,7 @@ DelayProcessor echo() {
 /// The sample at which each echo of an impulse on the first of two buses comes, for the first six blocks.
 string echoes(IAudioProcessor first, IAudioProcessor second) {
 	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
-	u64 one = mixer.createBus("One");
+	Handle<AudioBus> one = mixer.createBus("One");
 	mixer.addBusProcessor(one, first);
 	mixer.addBusProcessor(mixer.createBus("Two"), second);
 	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
@@ -447,23 +452,23 @@ void main() {
                 lines = _run("""
 void main() {
 	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
-	u64 master = mixer.createBus("Master");
-	u64 voice = mixer.createBus("Voice", master);
+	Handle<AudioBus> master = mixer.createBus("Master");
+	Handle<AudioBus> voice = mixer.createBus("Voice", master);
 	BiquadProcessor filter = BiquadProcessor();
 	LevelMeterProcessor meter = LevelMeterProcessor();
 	DynamicsProcessor limiter = DynamicsProcessor();
 	mixer.addBusProcessor(voice, filter);
 	mixer.addBusProcessor(voice, limiter);
 	mixer.addBusProcessor(voice, meter);
-	u64 moved = mixer.createBus("Moved", master);
+	Handle<AudioBus> moved = mixer.createBus("Moved", master);
 	EffectChain chain = EffectChain();
 	chain.add(GainProcessor(-6.0));
 	chain.prepare(48000.0, 64);
 	ReverbProcessor reverb = ReverbProcessor();
 	SignalGraph graph = SignalGraph(48000.0);
-	u64 sine = graph.addSineOsc(440.0, 0.5);
-	u64 wet = graph.addProcessor(reverb);
-	u64 out = graph.addOutput();
+	Handle<SignalNode> sine = graph.addSineOsc(440.0, 0.5);
+	Handle<SignalNode> wet = graph.addProcessor(reverb);
+	Handle<SignalNode> out = graph.addOutput();
 	graph.connect(sine, wet);
 	graph.connect(sine, out, 0.5);
 	graph.connect(wet, out, 0.5);
@@ -502,8 +507,8 @@ void main() {
 	i64 edits = 0;
 	f64 seen = 0.0;
 	while (edits < 60 || blocks.get() < 200) {
-		u64 bus = mixer.createBus("Extra", master);
-		u64 stage = chain.add(DelayProcessor(5.0));
+		Handle<AudioBus> bus = mixer.createBus("Extra", master);
+		Handle<IAudioProcessor> stage = chain.add(DelayProcessor(5.0));
 		mixer.addBusProcessor(bus, reverb);
 		mixer.addBusProcessor(moved, reverb);
 		graph.prepare(8 + edits % 60);

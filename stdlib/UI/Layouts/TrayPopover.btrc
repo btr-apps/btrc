@@ -1,34 +1,36 @@
 //! TrayPopover: menu-bar / system-tray popover built from `Popover` + `Surface(Popover)` + `Grid`.
 
+import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layouts.Widget;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
+import Library.UI.View.View;
 
 /// System-tray popover scaffold with translucent material backdrop, status header, body, and actions.
 public class TrayPopover implements IUiWidget {
-	u64 rootH;
-	u64 surfaceH;
-	u64 titleH;
-	u64 statusH;
-	u64 contentH;
-	u64 actionsH;
+	Handle<View> rootH;
+	Handle<View> surfaceH;
+	Handle<View> titleH;
+	Handle<View> statusH;
+	Handle<View> contentH;
+	Handle<View> actionsH;
 	string prefix;
 	i64 actionCount = 0;
 	bool unmounted = false;
 
 	/// Mounts a `Popover` + `Surface(MaterialKind.Popover)` + `Grid` under `parentHandle`.
-	public TrayPopover(ControlHost host, u64? parentHandle, string tagPrefix, string title, string statusText = "", f64 widthPx = 300.0, f64 heightPx = 340.0, ThemeMode mode = ThemeMode.Dark) {
+	public TrayPopover(ControlHost host, Handle<View> parentHandle, string tagPrefix, string title, string statusText = "", f64 widthPx = 300.0, f64 heightPx = 340.0, ThemeMode mode = ThemeMode.Dark) {
 		self.prefix = tagPrefix;
-		u64 pop = host.createNode(ControlKind.Popover, scopedTag(tagPrefix, "root"));
-		u64 surf = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "surface"));
-		u64 grid = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "grid"));
-		u64 titleLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "title"));
-		u64 statusLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "status"));
-		u64 body = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "content"));
-		u64 footer = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "actions"));
+		Handle<View> pop = host.createNode(ControlKind.Popover, scopedTag(tagPrefix, "root"));
+		Handle<View> surf = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "surface"));
+		Handle<View> grid = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "grid"));
+		Handle<View> titleLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "title"));
+		Handle<View> statusLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "status"));
+		Handle<View> body = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "content"));
+		Handle<View> footer = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "actions"));
 
 		self.rootH = pop;
 		self.surfaceH = surf;
@@ -75,17 +77,17 @@ public class TrayPopover implements IUiWidget {
 		host.appendChild(grid, body);
 		host.appendChild(grid, footer);
 		self.setThemeMode(host, mode);
-		if (parentHandle != null) {
+		if (!parentHandle.isNone) {
 			host.appendChild(parentHandle, pop);
 		}
 	}
 
-	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @realtime public Handle<View> rootHandle { get => self.rootH; }
 	@inline @noThrow public string tagPrefix { get => self.prefix; }
-	@inline @realtime public u64 contentHandle { get => self.contentH; }
-	@inline @realtime public u64 titleHandle { get => self.titleH; }
-	@inline @realtime public u64 statusHandle { get => self.statusH; }
-	@inline @realtime public u64 actionsHandle { get => self.actionsH; }
+	@inline @realtime public Handle<View> contentHandle { get => self.contentH; }
+	@inline @realtime public Handle<View> titleHandle { get => self.titleH; }
+	@inline @realtime public Handle<View> statusHandle { get => self.statusH; }
+	@inline @realtime public Handle<View> actionsHandle { get => self.actionsH; }
 
 	/// Updates theme-aware text and border tokens for `mode` (Light, Dark, or HighContrast).
 	public void setThemeMode(ControlHost host, ThemeMode mode) {
@@ -100,10 +102,10 @@ public class TrayPopover implements IUiWidget {
 	}
 
 	/// Appends a footer action `Button` wired to `onClick` and returns its handle.
-	public u64 addAction(ControlHost host, string label, Function<void(u64)> onClick) {
+	public Handle<View> addAction(ControlHost host, string label, Function<void(Handle<View>)> onClick) {
 		i64 idx = self.actionCount;
 		self.actionCount += 1;
-		u64 btn = host.createNode(ControlKind.Button, scopedTag(self.prefix, f"action_{idx}"));
+		Handle<View> btn = host.createNode(ControlKind.Button, scopedTag(self.prefix, f"action_{idx}"));
 		host.tree.setTitle(btn, label);
 		host.tree.setFlexGrow(btn, 1.0);
 		host.tree.setPreferredSize(btn, 0.0, 28.0);

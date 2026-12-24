@@ -2,7 +2,6 @@
 
 import Library.Interop.Posix.Fd;
 import Library.Interop.Posix.Raw;
-import Library.System.Error;
 import Library.System.RawStdio;
 
 const i32 POSIX_STDIN_FD = 0;
@@ -30,14 +29,14 @@ void writeAllPosixFd(i32 fd, string text) {
 		try {
 			i64 wrote = write(fd, oneTransfer(bytes.sliceFrom(offset)));
 			if (wrote <= 0) {
-				throw SystemError(SystemErrorKind.Other, 0, "write", "", "short write to stdio");
+				throw PlatformError("write", kind = ErrorKind.Other, detail = "short write to stdio");
 			}
 			offset += wrote;
 		} catch (PlatformError e) {
 			if (e.code == i32(EINTR())) {
 				continue;
 			}
-			throw SystemError.fromPlatformError(e);
+			throw e;
 		}
 	}
 }
@@ -59,7 +58,7 @@ MemoryRange<u8> platformStdioRead(i64 maxBytes) {
 			return buffer.slice(0, read(POSIX_STDIN_FD, oneTransfer(buffer)));
 		} catch (PlatformError e) {
 			if (e.code != i32(EINTR())) {
-				throw SystemError.fromPlatformError(e);
+				throw e;
 			}
 		}
 	}

@@ -9,6 +9,7 @@ From the repository root:
 import unittest
 
 from test_language import Case
+from manifests import manifest
 
 # An animal, a dog that is one, and a puppy that is a dog. Each prints a number when it is destroyed.
 ANIMALS = """class Animal {
@@ -486,7 +487,7 @@ class Inheritance(Case):
     def test_a_class_inherits_from_another_package(self):
         imports = "import Shapes.Boxes;\nimport Shapes.Solids;\n\n"
         workspace = self.workspace("Gallery")
-        workspace.add("Shapes", "package Shapes;\n", Solids=SOLIDS)
+        workspace.add("Shapes", manifest("Shapes"), Solids=SOLIDS)
         workspace.main("Prism prism = Prism(2);", "Console.print(twice(prism));", "Solid solid = prism;",
                        "Console.print(solid.volume() + solid.height);", "Tall tall = Tall();",
                        "Console.print(area(tall) * tall.height);",

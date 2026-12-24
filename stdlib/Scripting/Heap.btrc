@@ -1,18 +1,21 @@
 //! Heap: the texts, lists, maps, functions and captured variables of one engine, in tables.
 
-import Library.Scripting.{EntryTable, Layouts, Slot, Value};
+import Library.Scripting.{EntryTable, Error, Layouts, Limits, Machine, Natives, Shared, Slot, Usage, Value};
 
 /// The first room of a list or map that has values, and of the array that has the values of all of them.
 const i64 HEAP_FIRST_LIST = 4;
 const i64 HEAP_FIRST_VALUES = 1024;
 
-/// Where the contents of a map are if they aren't in the order of a layout: in a hash table, or in a map that the host has.
-/// A list that the host has is `HEAP_SHARED` too.
+/// Where the contents of a map are if they aren't in the order of a layout: in a hash table, or outside of the tables, see
+/// `SharedContents`.
 const i32 HEAP_HASHED = -1;
 const i32 HEAP_SHARED = -2;
 
-/// A list: where its values are in the array of all values. One that the host has is somewhere else, see `HostValues`: its
-/// `length` and `room` are 0, and `first` is -1 less the number that it has there.
+/// The function that a function value runs if it isn't one of this engine: none.
+const i32 FUNCTION_ELSEWHERE = 0;
+
+/// A list: where its values are in the array of all values. If they are outside of the tables, `length` and `room` are 0, and
+/// `first` is -1 less the number of the `SharedContents`.
 struct ListEntry {
 	i32 first;
 	i32 length;
@@ -26,8 +29,9 @@ struct ListEntry {
 		self.generation = generation;
 	}
 
-	/// Whether the host has it.
+	/// Whether its contents are outside of the tables, and their number there.
 	@inline @noThrow bool isShared { get => self.first < 0; }
+	@inline @noThrow i64 shared { get => i64(-1 - self.first); }
 }
 
 /// A map: its layout and where its values are, or `HEAP_HASHED` or `HEAP_SHARED` and the number that it has there.
@@ -46,7 +50,8 @@ struct MapEntry {
 }
 
 /// A function value: its number among all function values, the function that it runs, and where the places of the variables
-/// that it captured are in the array of all values.
+/// that it captured are in the array of all values. One that runs `FUNCTION_ELSEWHERE` stands for a function of another
+/// engine: `first` is the number of its `LinkContents`, or -1 if the host made it from a number and nothing can call it.
 struct FunctionValue {
 	i32 number;
 	i32 function;
@@ -84,8 +89,12 @@ struct TextEntry {
 /// functions are in one array, one list after the other. A list that needs more room gets a new place at the end of it, and
 /// its old one is free when a collection copies the array.
 class ScriptHeap {
-	/// Set whenever an array has moved.
-	MovedFlag moved;
+	TableChanges changes;
+	EngineUsage usage;
+	ScriptNatives natives = ScriptNatives();
+
+	/// The engine that this belongs to.
+	@weak ScriptMachine? machine = null;
 
 	MemoryRange<Slot> values = MemoryRange.allocate<Slot>(HEAP_FIRST_VALUES);
 	i64 valuesEnd = 0;
@@ -108,16 +117,38 @@ class ScriptHeap {
 	/// The number of the collection that is under way, or 0. While it marks, what is stored and what is new has to be marked.
 	i32 marking = 0;
 
+	/// Whether several engines collect together. Then what a link stands for is marked with it.
+	bool marksOthers = false;
+
 	/// Entries that are marked, and whose contents aren't yet.
 	Vector<Slot> marked = [];
 
-	ScriptHeap(MovedFlag moved) {
-		self.moved = moved;
-		self.lists = EntryTable<ListEntry>(moved);
-		self.maps = EntryTable<MapEntry>(moved);
-		self.functions = EntryTable<FunctionValue>(moved);
-		self.cells = EntryTable<Slot>(moved);
-		self.texts = EntryTable<TextEntry>(moved);
+	/// Contents that are outside of the tables.
+	SharedTable shared = SharedTable();
+
+	/// What the host has opened since the engine ran the last time, and longer ones since the last collection.
+	private Vector<HostContents> opened = [];
+	private Vector<HostContents> openedLong = [];
+	private LostContents lost = LostContents();
+
+	/// How many references the host has to lists, maps and functions.
+	i64 references = 0;
+
+	/// The newest of all links of other engines that stand for something of this one.
+	@weak LinkContents? newestLink = null;
+
+	/// The texts of a single byte that scripts have read, and their numbers in there plus 1, by the byte.
+	Vector<Slot> byteTexts = [];
+	private MemoryRange<i32> byteNumbers = MemoryRange.allocate<i32>(256);
+
+	ScriptHeap(TableChanges changes, EngineUsage usage) {
+		self.changes = changes;
+		self.usage = usage;
+		self.lists = EntryTable<ListEntry>(changes);
+		self.maps = EntryTable<MapEntry>(changes);
+		self.functions = EntryTable<FunctionValue>(changes);
+		self.cells = EntryTable<Slot>(changes);
+		self.texts = EntryTable<TextEntry>(changes);
 	}
 
 	/// How many entries there are.
@@ -134,7 +165,7 @@ class ScriptHeap {
 				throw OutOfMemory(room);
 			}
 			self.values = largerRange<Slot>(self.values, room);
-			self.moved.isSet = true;
+			self.changes.haveMoved = true;
 		}
 		self.valuesEnd = first + count;
 		return first;
@@ -183,6 +214,16 @@ class ScriptHeap {
 		return self.makeText(part, 0, owner == i64(TEXT_OWN) ? whole.bits : owner);
 	}
 
+	/// The text of the byte number `at` of `text`. There is one for each of the 256 bytes.
+	Slot byteText(string text, i64 at) {
+		i64 byte = i64(text.byteAt(at));
+		if (self.byteNumbers[byte] == 0) {
+			self.byteTexts.push(self.makeText(string.fromBytes(text.slice(at, at + 1).toBytes()), 0, TEXT_FREE));
+			self.byteNumbers[byte] = i32(self.byteTexts.length);
+		}
+		return self.byteTexts[i64(self.byteNumbers[byte]) - 1];
+	}
+
 	/// Whether a text is a constant, or the host gave it.
 	bool isFree(Slot text) {
 		return self.texts.entries[text.bits].owner == TEXT_FREE;
@@ -199,7 +240,10 @@ class ScriptHeap {
 		if (value.isInt) {
 			return Slot.ofInt(value.asInt());
 		}
-		return value.isFloat ? Slot.ofFloat(value.asNumber()) : Slot.ofNull();
+		if (value.isFloat) {
+			return Slot.ofFloat(value.asNumber());
+		}
+		return value.isNull ? Slot.ofNull() : self.slotOf(value, Slot.ofNull());
 	}
 
 	// Checks.
@@ -220,7 +264,10 @@ class ScriptHeap {
 
 	/// A new list of `length` values, which the caller sets. It takes `items` of memory.
 	Slot makeList(i64 length, i64 items) {
-		i64 first = self.takeValues(length);
+		return self.newList(self.takeValues(length), length, items);
+	}
+
+	private Slot newList(i64 first, i64 length, i64 items) {
 		i64 place = self.lists.take(self.marking);
 		i32 generation = self.lists.generation(place);
 		self.lists.items[place] = i32(items);
@@ -234,9 +281,14 @@ class ScriptHeap {
 		return entry;
 	}
 
-	/// Adds a value to the end of a list that the host doesn't have.
+	/// Adds a value to the end of a list.
 	void append(Slot slot, Slot value) {
 		ListEntry entry = self.list(slot);
+		if (entry.isShared) {
+			self.shared.get(entry.shared).append(self, value);
+			self.markStored(value);
+			return;
+		}
 		if (entry.length == entry.room) {
 			i64 room = Math.max(HEAP_FIRST_LIST, i64(entry.room) * 2);
 			entry.first = i32(self.moveValues(i64(entry.first), i64(entry.length), i64(entry.room), room));
@@ -250,6 +302,9 @@ class ScriptHeap {
 	/// Takes the last value away from a list, or returns null if it is empty. The list keeps its room.
 	Slot removeLast(Slot slot) {
 		ListEntry entry = self.list(slot);
+		if (entry.isShared) {
+			return self.shared.get(entry.shared).removeLast(self);
+		}
 		if (entry.length == 0) {
 			return Slot.ofNull();
 		}
@@ -261,6 +316,11 @@ class ScriptHeap {
 	/// Puts a value into the array of all values.
 	@inline void store(i64 at, Slot value) {
 		self.values[at] = value;
+		self.markStored(value);
+	}
+
+	/// Marks a value that has been stored in a list, a map or a variable, which a collection may have gone through already.
+	@inline void markStored(Slot value) {
 		if (self.marking != 0) {
 			self.mark(value);
 		}
@@ -319,6 +379,9 @@ class ScriptHeap {
 		if (entry.layout == HEAP_HASHED) {
 			return self.hash(entry)[key] || Slot(SlotKind.Undefined, 0);
 		}
+		if (entry.layout == HEAP_SHARED) {
+			return self.shared.get(i64(entry.first)).read(self, key);
+		}
 		i64 place = self.layouts.find(i64(entry.layout), self.layouts.knownNumber(key));
 		return place < 0 ? Slot(SlotKind.Undefined, 0) : self.values[i64(entry.first) + place];
 	}
@@ -327,6 +390,11 @@ class ScriptHeap {
 	/// Only such a key makes a new layout; with another one the map becomes a hash table.
 	void write(Slot slot, string key, Slot value, bool isWritten) {
 		MapEntry entry = self.map(slot);
+		if (entry.layout == HEAP_SHARED) {
+			self.shared.get(i64(entry.first)).write(self, key, value);
+			self.markStored(value);
+			return;
+		}
 		if (entry.layout != HEAP_HASHED) {
 			i64 number = self.layouts.knownNumber(key);
 			i64 place = self.layouts.find(i64(entry.layout), number);
@@ -344,9 +412,7 @@ class ScriptHeap {
 			entry = self.toHash(slot.bits);
 		}
 		self.hash(entry)[key] = value;
-		if (self.marking != 0) {
-			self.mark(value);
-		}
+		self.markStored(value);
 	}
 
 	/// Gives a map the layout `layout`, which has one key more, and the value of that.
@@ -381,39 +447,74 @@ class ScriptHeap {
 	/// How many values a list or map has.
 	i64 lengthOf(Slot slot) {
 		if (slot.kind == SlotKind.List) {
-			return i64(self.list(slot).length);
+			ListEntry list = self.list(slot);
+			return list.isShared ? self.shared.get(list.shared).length(self) : i64(list.length);
 		}
 		MapEntry entry = self.map(slot);
-		return entry.layout == HEAP_HASHED ? self.hash(entry).length : self.layouts.countOf(i64(entry.layout));
+		if (entry.layout == HEAP_HASHED) {
+			return self.hash(entry).length;
+		}
+		return entry.layout == HEAP_SHARED ? self.shared.get(i64(entry.first)).length(self) : self.layouts.countOf(i64(entry.layout));
 	}
 
 	/// The value number `at` of a list or map.
 	Slot itemOf(Slot slot, i64 at) {
 		if (slot.kind == SlotKind.List) {
-			return self.values[i64(self.list(slot).first) + at];
+			ListEntry list = self.list(slot);
+			return list.isShared ? self.shared.get(list.shared).itemAt(self, at) : self.values[i64(list.first) + at];
 		}
 		MapEntry entry = self.map(slot);
-		return entry.layout == HEAP_HASHED ? self.hash(entry).valueAt(at) : self.values[i64(entry.first) + at];
+		if (entry.layout == HEAP_HASHED) {
+			return self.hash(entry).valueAt(at);
+		}
+		return entry.layout == HEAP_SHARED ? self.shared.get(i64(entry.first)).itemAt(self, at) : self.values[i64(entry.first) + at];
 	}
 
 	/// The key number `at` of a map.
 	string keyOf(Slot map, i64 at) {
 		MapEntry entry = self.map(map);
-		return entry.layout == HEAP_HASHED ? self.hash(entry).keyAt(at) : self.layouts.nameAt(i64(entry.layout), at);
+		if (entry.layout == HEAP_HASHED) {
+			return self.hash(entry).keyAt(at);
+		}
+		return entry.layout == HEAP_SHARED ? self.shared.get(i64(entry.first)).keyAt(self, at) : self.layouts.nameAt(i64(entry.layout), at);
 	}
 
 	/// Sets the value number `at` of a list.
-	void setItem(Slot list, i64 at, Slot value) {
-		self.store(i64(self.list(list).first) + at, value);
+	void setItem(Slot slot, i64 at, Slot value) {
+		ListEntry list = self.list(slot);
+		if (list.isShared) {
+			self.shared.get(list.shared).setItem(self, at, value);
+			self.markStored(value);
+		} else {
+			self.store(i64(list.first) + at, value);
+		}
 	}
 
-	/// How many memory items a list has taken.
-	i64 itemsOf(Slot list) {
-		return i64(self.lists.items[list.bits]);
+	/// How many memory items a list has taken, with those that don't count.
+	i64 itemsOf(Slot slot) {
+		LinkContents? link = self.linkOf(slot);
+		if (link != null) {
+			ScriptMachine? other = link.machine;
+			return other == null ? self.itemsOf(link.target) : other.heap.itemsOf(link.target);
+		}
+		return i64(self.lists.items[slot.bits]) + i64(self.lists.uncounted[slot.bits]);
 	}
 
 	/// Counts `count` more memory items for a list or map.
 	void addItems(Slot slot, i64 count) {
+		LinkContents? link = self.linkOf(slot);
+		if (link != null) {
+			ScriptMachine? other = link.machine;
+			if (other == null) {
+				self.addItems(link.target, count);
+			} else {
+				// They count for the engine that has the list or map, whose limit holds for them.
+				self.usage.giveBack(count);
+				other.usage.take(count);
+				other.heap.addItems(link.target, count);
+			}
+			return;
+		}
 		if (slot.kind == SlotKind.List) {
 			self.lists.items[slot.bits] += i32(count);
 		} else {
@@ -425,12 +526,16 @@ class ScriptHeap {
 
 	/// A new function value with room for `captures` variables, whose places the caller sets.
 	Slot makeFunction(i64 function, i64 captures, i64 items) {
-		i64 first = self.takeValues(captures);
+		Slot made = self.newFunction(self.functionCount, function, self.takeValues(captures), items);
+		self.functionCount += 1;
+		return made;
+	}
+
+	private Slot newFunction(i64 number, i64 function, i64 first, i64 items) {
 		i64 place = self.functions.take(self.marking);
 		i32 generation = self.functions.generation(place);
 		self.functions.items[place] = i32(items);
-		self.functions.entries[place] = FunctionValue(self.functionCount, function, first, generation);
-		self.functionCount += 1;
+		self.functions.entries[place] = FunctionValue(number, function, first, generation);
 		return self.made(Slot(SlotKind.Closure, place, generation));
 	}
 
@@ -444,23 +549,386 @@ class ScriptHeap {
 	Slot makeCell(Slot value) {
 		i64 place = self.cells.take(self.marking);
 		self.cells.entries[place] = value;
-		if (self.marking != 0) {
-			self.mark(value);
-		}
+		self.markStored(value);
 		return Slot(SlotKind.Cell, place, self.cells.generation(place));
 	}
 
 	void setCell(Slot cell, Slot value) {
 		self.check(cell, self.cells.generation(cell.bits));
 		self.cells.entries[cell.bits] = value;
-		if (self.marking != 0) {
-			self.mark(value);
-		}
+		self.markStored(value);
 	}
 
 	Slot cellValue(Slot cell) {
 		self.check(cell, self.cells.generation(cell.bits));
 		return self.cells.entries[cell.bits];
+	}
+
+	// Contents outside of the tables.
+
+	/// The contents of a list, map or function if they are outside of the tables.
+	SharedContents? sharedIn(Slot slot) {
+		switch (slot.kind) {
+			case SlotKind.List:
+				ListEntry list = self.list(slot);
+				return list.isShared ? self.shared.all[list.shared] : null;
+			case SlotKind.Map:
+				MapEntry map = self.map(slot);
+				return map.layout == HEAP_SHARED ? self.shared.all[i64(map.first)] : null;
+			case SlotKind.Closure:
+				FunctionValue function = self.function(slot);
+				return function.function == FUNCTION_ELSEWHERE && function.first >= 0 ? self.shared.all[i64(function.first)] : null;
+			default:
+				return null;
+		}
+	}
+
+	/// What a list, map or function stands for if it isn't one itself.
+	LinkContents? linkOf(Slot slot) {
+		SharedContents? contents = self.sharedIn(slot);
+		return contents == null ? null : contents as LinkContents?;
+	}
+
+	/// Whether the entry that `slot` meant is still there.
+	bool isCurrent(Slot slot) {
+		switch (slot.kind) {
+			case SlotKind.Text:
+				return self.texts.has(slot.bits) && self.texts.generation(slot.bits) == slot.generation;
+			case SlotKind.List:
+				return self.lists.has(slot.bits) && self.lists.generation(slot.bits) == slot.generation;
+			case SlotKind.Map:
+				return self.maps.has(slot.bits) && self.maps.generation(slot.bits) == slot.generation;
+			case SlotKind.Closure:
+				return self.functions.has(slot.bits) && self.functions.generation(slot.bits) == slot.generation;
+			default:
+				return true;
+		}
+	}
+
+	/// Whether `slot` is what `value`, which isn't a value of a script, had here the last time.
+	private bool isSlotOf(Slot slot, ScriptValue value) {
+		if (slot.isSimple || !self.isCurrent(slot)) {
+			return false;
+		}
+		switch (value.own) {
+			case ScriptData.Text(text):
+				return slot.kind == SlotKind.Text && self.strings[slot.bits] == text;
+			case ScriptData.List(items):
+				ListContents? contents = slot.kind == SlotKind.List ? self.sharedIn(slot) as ListContents? : null;
+				return contents != null && contents.has(items);
+			case ScriptData.Map(entries):
+				MapContents? contents = slot.kind == SlotKind.Map ? self.sharedIn(slot) as MapContents? : null;
+				return contents != null && contents.has(entries);
+			default:
+				return false;
+		}
+	}
+
+	/// The slot of a value of the host. `known` is the one that it had the last time, or null.
+	Slot slotOf(ScriptValue value, Slot known) {
+		HostReference? reference = value.reference;
+		if (reference != null) {
+			return self.received(reference.machine, reference.slot);
+		}
+		if (self.isSlotOf(known, value)) {
+			return known;
+		}
+		switch (value.own) {
+			case ScriptData.Bool(b):
+				return Slot.ofBool(b);
+			case ScriptData.Int(i):
+				return Slot.ofInt(i);
+			case ScriptData.Float(f):
+				return Slot.ofFloat(f);
+			case ScriptData.Text(text):
+				return self.makeText(text, 0, TEXT_FREE);
+			case ScriptData.Func(number):
+				return self.newFunction(number, i64(FUNCTION_ELSEWHERE), -1, 0);
+			case ScriptData.Native(name):
+				return Slot(SlotKind.Native, self.natives.numberOf(name));
+			case ScriptData.List(items):
+				SharedList? opened = items as SharedList?;
+				HostReference? script = opened == null ? null : opened.reference;
+				return script == null ? self.adoptList(items) : self.received(script.machine, script.slot);
+			case ScriptData.Map(entries):
+				SharedMap? opened = entries as SharedMap?;
+				HostReference? script = opened == null ? null : opened.reference;
+				return script == null ? self.adoptMap(entries) : self.received(script.machine, script.slot);
+			default:
+				return Slot.ofNull();
+		}
+	}
+
+	/// An entry for a list that the host made. What the list has now doesn't count as memory of the scripts.
+	private Slot adoptList(Vector<ScriptValue> items) {
+		ListContents contents = ListContents(items, true);
+		Slot slot = self.newList(-1 - self.shared.add(contents), 0, 0);
+		self.lists.uncounted[slot.bits] = i32(Math.min(items.length + 1, I32_MAX));
+		contents.slot = slot;
+		return slot;
+	}
+
+	private Slot adoptMap(Map<string, ScriptValue> entries) {
+		MapContents contents = MapContents(entries, true);
+		Slot slot = self.newMap(i64(HEAP_SHARED), self.shared.add(contents), 0, 0);
+		contents.slot = slot;
+		return slot;
+	}
+
+	/// The slot that a value of the engine `from` has here.
+	Slot received(ScriptMachine from, Slot slot) {
+		if (from.heap === self || slot.isSimple || slot.kind == SlotKind.Undefined) {
+			return slot;
+		}
+		if (slot.kind == SlotKind.Native) {
+			return Slot(SlotKind.Native, self.natives.numberOf(from.heap.natives.get(slot.bits).name));
+		}
+		if (slot.kind == SlotKind.Text) {
+			string text = from.heap.textOf(slot);
+			i64 items = (text.length + LIMITS_BYTES_PER_ITEM - 1) / LIMITS_BYTES_PER_ITEM;
+			self.usage.items += items;
+			return self.makeText(text, items);
+		}
+		LinkContents? link = from.heap.linkOf(slot);
+		if (link != null) {
+			ScriptMachine? other = link.machine;
+			return self.received(other || from, link.target);
+		}
+		i64 number = slot.kind == SlotKind.Closure ? i64(from.heap.function(slot).number) : 0;
+		if (slot.kind == SlotKind.Closure && from.heap.function(slot).function == FUNCTION_ELSEWHERE) {
+			return self.newFunction(number, i64(FUNCTION_ELSEWHERE), -1, 0);
+		}
+		LinkContents contents = LinkContents(self.machine, from, slot);
+		i64 place = self.shared.add(contents);
+		if (slot.kind == SlotKind.List) {
+			contents.slot = self.newList(-1 - place, 0, 0);
+		} else if (slot.kind == SlotKind.Map) {
+			contents.slot = self.newMap(i64(HEAP_SHARED), place, 0, 0);
+		} else {
+			contents.slot = self.newFunction(number, i64(FUNCTION_ELSEWHERE), place, 0);
+		}
+		return contents.slot;
+	}
+
+	/// The value that the host gets for a slot.
+	ScriptValue valueOf(Slot slot) {
+		switch (slot.kind) {
+			case SlotKind.Bool:
+				return ScriptValue.ofBool(slot.bits != 0);
+			case SlotKind.Int:
+				return ScriptValue.ofInt(slot.bits);
+			case SlotKind.Float:
+				return ScriptValue.ofFloat(slot.float);
+			case SlotKind.Text:
+				return ScriptValue.ofText(self.textOf(slot));
+			case SlotKind.Native:
+				return ScriptValue.ofNative(self.natives.get(slot.bits).name);
+			case SlotKind.Closure:
+				FunctionValue function = self.function(slot);
+				ScriptData data = ScriptData.Func(i64(function.number));
+				if (function.function == FUNCTION_ELSEWHERE && function.first < 0) {
+					return ScriptValue(data);
+				}
+				return ScriptValue.referring(data, self.referenceTo(slot));
+			case SlotKind.List:
+				return ScriptValue.referring(ScriptData.Null, self.referenceTo(slot));
+			case SlotKind.Map:
+				return ScriptValue.referring(ScriptData.Null, self.referenceTo(slot));
+			default:
+				return ScriptValue.ofNull();
+		}
+	}
+
+	private HostReference referenceTo(Slot slot) {
+		LinkContents? link = self.linkOf(slot);
+		ScriptMachine? machine = link == null ? null : link.machine;
+		ScriptMachine? own = machine || self.machine;
+		if (own == null) {
+			throw StateError("the script engine is gone");
+		}
+		return HostReference(own, link == null ? slot : link.target);
+	}
+
+	// What the host opens.
+
+	/// The list that a reference of the host means, for the host to use. The contents are in it from now on.
+	Vector<ScriptValue> openList(HostReference reference) {
+		LinkContents? link = self.linkOf(reference.slot);
+		Slot slot = link == null ? reference.slot : link.target;
+		ListEntry entry = self.list(slot);
+		if (entry.isShared) {
+			ListContents? contents = self.shared.all[entry.shared] as ListContents?;
+			if (contents == null) {
+				throw ScriptRuntimeError("a list or map was lost when memory ran out");
+			}
+			return contents.items;
+		}
+		i64 length = i64(entry.length);
+		SharedList opened = SharedList(link == null ? reference : HostReference(reference.machine, slot), length);
+		ListContents contents = ListContents(opened, false);
+		for (i64 i = 0; i < length; i += 1) {
+			Slot value = self.values[i64(entry.first) + i];
+			opened.push(self.valueOf(value));
+			contents.remember(i, value);
+		}
+		contents.slot = slot;
+		i64 number = self.shared.add(contents);
+		self.lists.entries[slot.bits] = ListEntry(-1 - number, 0, 0, entry.generation);
+		opened.isShared = true;
+		self.keepOpened(contents, length);
+		return opened;
+	}
+
+	/// The map that a reference of the host means, for the host to use. The contents are in it from now on.
+	Map<string, ScriptValue> openMap(HostReference reference) {
+		LinkContents? link = self.linkOf(reference.slot);
+		Slot slot = link == null ? reference.slot : link.target;
+		MapEntry entry = self.map(slot);
+		if (entry.layout == HEAP_SHARED) {
+			MapContents? contents = self.shared.all[i64(entry.first)] as MapContents?;
+			if (contents == null) {
+				throw ScriptRuntimeError("a list or map was lost when memory ran out");
+			}
+			return contents.entries;
+		}
+		i64 length = self.lengthOf(slot);
+		SharedMap opened = SharedMap(link == null ? reference : HostReference(reference.machine, slot), length);
+		MapContents contents = MapContents(opened, false, i64(entry.layout));
+		for (i64 i = 0; i < length; i += 1) {
+			Slot value = self.itemOf(slot, i);
+			string key = self.keyOf(slot, i);
+			opened[key] = self.valueOf(value);
+			contents.remember(key, value);
+		}
+		contents.slot = slot;
+		i64 number = self.shared.add(contents);
+		if (entry.layout == HEAP_HASHED) {
+			self.freeHash(i64(entry.first));
+		}
+		self.maps.entries[slot.bits] = MapEntry(i64(HEAP_SHARED), number, 0, entry.generation);
+		opened.isShared = true;
+		self.keepOpened(contents, length);
+		return opened;
+	}
+
+	/// Keeps what the host has opened until the engine runs again, or until the next collection. An engine that is closed doesn't
+	/// run again, so it keeps nothing.
+	private void keepOpened(HostContents contents, i64 length) {
+		ScriptMachine? machine = self.machine;
+		if (machine == null || !machine.isOpen) {
+			contents.letGo();
+		} else if (length <= SHARED_SHORT_LENGTH) {
+			self.opened.push(contents);
+		} else {
+			self.openedLong.push(contents);
+		}
+	}
+
+	/// Lets go of what the host has opened. What the host doesn't have any more goes back into the tables.
+	void releaseOpened(bool longOnesToo) {
+		if (!self.opened.isEmpty) {
+			Vector<HostContents> opened = self.opened;
+			self.opened = [];
+			for contents in opened {
+				contents.letGo();
+			}
+		}
+		if (longOnesToo && !self.openedLong.isEmpty) {
+			Vector<HostContents> opened = self.openedLong;
+			self.openedLong = [];
+			for contents in opened {
+				contents.letGo();
+			}
+		}
+	}
+
+	/// Notes that the contents of a list are in the array of all values again.
+	void takeBackList(Slot slot, i64 first, i64 length) {
+		ListEntry entry = self.lists.entries[slot.bits];
+		self.lists.entries[slot.bits] = ListEntry(first, length, length, entry.generation);
+		if (entry.isShared) {
+			self.shared.drop(entry.shared);
+		}
+	}
+
+	/// Notes that the contents of a map with the layout `layout` are in the array of all values again.
+	void takeBackMap(Slot slot, i64 layout, i64 first, i64 length) {
+		MapEntry entry = self.maps.entries[slot.bits];
+		self.maps.entries[slot.bits] = MapEntry(layout, first, length, entry.generation);
+		if (entry.layout == HEAP_SHARED) {
+			self.shared.drop(i64(entry.first));
+		}
+	}
+
+	/// Notes that the contents of a list or map are gone, because there was no memory to take them back.
+	@noThrow void lose(Slot slot) {
+		try {
+			SharedContents? contents = self.sharedIn(slot);
+			if (contents == null) {
+				self.maps.entries[slot.bits] = MapEntry(i64(HEAP_SHARED), self.shared.add(self.lost), 0, slot.generation);
+			} else if (slot.kind == SlotKind.List) {
+				self.shared.all[self.lists.entries[slot.bits].shared] = self.lost;
+			} else {
+				self.shared.all[i64(self.maps.entries[slot.bits].first)] = self.lost;
+			}
+		} catch (IError ignored) {}
+	}
+
+	/// With how many references an engine that has ended has to collect again. Those that lists and maps of the host have, which
+	/// the tables keep, don't go by themselves. Of the others half may go first, so that all collections together take time in
+	/// proportion to the references. Without any such list and without another engine nothing has to be collected.
+	i64 referencesToWaitFor() {
+		i64 inside = 0;
+		bool isKept = self.newestLink != null;
+		for contents in self.shared.all {
+			isKept = isKept || contents != null;
+			HostContents? host = contents as HostContents?;
+			for (i64 i = 0; host != null && i < host.length(self); i += 1) {
+				inside += host.valueAt(i).reference == null ? 0 : 1;
+			}
+		}
+		i64 outside = Math.max(self.references - inside, 1);
+		return isKept ? inside + outside / 2 : -1;
+	}
+
+	/// Counts a reference of the host, or one less.
+	@noThrow void countReference(Slot slot, i32 change) {
+		if (slot.isSimple) {
+			return;
+		}
+		self.references += i64(change);
+		try {
+			if (slot.kind == SlotKind.List) {
+				self.lists.references[slot.bits] += change;
+			} else if (slot.kind == SlotKind.Map) {
+				self.maps.references[slot.bits] += change;
+			} else {
+				self.functions.references[slot.bits] += change;
+			}
+		} catch (IError ignored) {}
+	}
+
+	/// Adds a link of another engine that stands for something of this one.
+	@noThrow void addLink(LinkContents link) {
+		LinkContents? second = self.newestLink;
+		link.older = second;
+		if (second != null) {
+			second.newer = link;
+		}
+		self.newestLink = link;
+	}
+
+	@noThrow void removeLink(LinkContents link) {
+		LinkContents? newer = link.newer;
+		LinkContents? older = link.older;
+		if (newer == null) {
+			self.newestLink = older;
+		} else {
+			newer.older = older;
+		}
+		if (older != null) {
+			older.newer = newer;
+		}
 	}
 
 	// Marks.
@@ -471,6 +939,18 @@ class ScriptHeap {
 			self.marked.push(slot);
 		}
 		return slot;
+	}
+
+	/// Marks what a value of the host refers to. `known` is the slot that it had the last time.
+	void markValue(ScriptValue value, Slot known) {
+		HostReference? reference = value.reference;
+		if (reference != null) {
+			if (reference.machine.heap === self) {
+				self.mark(reference.slot);
+			}
+		} else if (self.isSlotOf(known, value)) {
+			self.mark(known);
+		}
 	}
 
 	/// Marks what `slot` refers to, if a collection is under way that hasn't found it yet.

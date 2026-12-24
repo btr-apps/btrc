@@ -5,7 +5,6 @@ import Library.Net.RawUnixSock;
 import Library.Net.UnixSocket;
 import Library.Net.UnixSocketHooks;
 import Library.System.Clock;
-import Library.System.Error;
 
 const i64 SUN_PATH_STORAGE_BYTES = 104;
 const i64 SOCKADDR_UN_HEADER_BYTES = 2;
@@ -15,9 +14,9 @@ i64 unixSocketMonotonicNanos() {
 	return Clock.monotonicNanos();
 }
 
-/// Throws a structured `SystemErrorKind.TimedOut` error for POSIX Unix socket timeouts.
+/// Throws a structured `ErrorKind.TimedOut` error for POSIX Unix socket timeouts.
 void throwUnixSocketTimeout(string op, i32 timeoutMs) {
-	throw SystemError(SystemErrorKind.TimedOut, 0, op, "", f"timed out after {timeoutMs}ms");
+	throw PlatformError(op, kind = ErrorKind.TimedOut, detail = f"timed out after {timeoutMs}ms");
 }
 
 /// Closes raw descriptor `fd`, absorbing errors on constructor OOM cleanup paths.
@@ -78,7 +77,7 @@ i16 pollUnixFdRevents(i32 rawFd, i16 events, i32 timeoutMs) {
 			if (e.code == i32(EINTR())) {
 				continue;
 			}
-			throw SystemError.fromPlatformError(e);
+			throw e;
 		}
 	}
 	return 0;
@@ -110,10 +109,10 @@ i32 posixUnixConnectFd(string path) {
 					i16 rev = pollUnixFdRevents(fd, i16(POLLOUT()), -1);
 					if ((rev & i16(POLLERR())) != 0) {
 						connect(fd, addr, addrLen);
-						throw SystemError(SystemErrorKind.ConnectionRefused, 0, "UnixStream.connect", path, "poll says POLLERR, without an error code");
+						throw PlatformError("UnixStream.connect", path = path, kind = ErrorKind.ConnectionRefused, detail = "poll says POLLERR, without an error code");
 					}
 					if ((rev & (i16(POLLOUT()) | i16(POLLHUP()))) == 0) {
-						throw SystemError(SystemErrorKind.ConnectionRefused, 0, "UnixStream.connect", path, "the socket is neither connected nor failed");
+						throw PlatformError("UnixStream.connect", path = path, kind = ErrorKind.ConnectionRefused, detail = "the socket is neither connected nor failed");
 					}
 					continue;
 				}
@@ -124,7 +123,7 @@ i32 posixUnixConnectFd(string path) {
 		fd = -1;
 		return owned;
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	} finally {
 		if (fd >= 0) {
 			try {
@@ -154,7 +153,7 @@ i32 posixUnixBindFd(string path, i32 backlog) {
 		didBind = false;
 		return owned;
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	} finally {
 		if (didBind) {
 			try {
@@ -236,8 +235,8 @@ class PlatformUnixStream {
 				if (e.code == i32(EINTR())) {
 					continue;
 				}
-				SystemErrorKind kind = (e.code == i32(EAGAIN()) || e.code == i32(EWOULDBLOCK())) ? SystemErrorKind.WouldBlock : SystemErrorKind.Other;
-				throw SystemError(kind, e.code, "UnixStream.read");
+				ErrorKind kind = (e.code == i32(EAGAIN()) || e.code == i32(EWOULDBLOCK())) ? ErrorKind.WouldBlock : ErrorKind.Other;
+				throw PlatformError("UnixStream.read", e.code, kind = kind);
 			}
 		}
 		return 0;
@@ -264,7 +263,7 @@ class PlatformUnixStream {
 				if (e.code == i32(EINTR())) {
 					continue;
 				}
-				throw SystemError.fromPlatformError(e);
+				throw e;
 			}
 		}
 		return 0;
@@ -283,8 +282,8 @@ class PlatformUnixStream {
 				if (e.code == i32(EINTR())) {
 					continue;
 				}
-				SystemErrorKind kind = (e.code == i32(EAGAIN()) || e.code == i32(EWOULDBLOCK())) ? SystemErrorKind.WouldBlock : SystemErrorKind.BrokenPipe;
-				throw SystemError(kind, e.code, "UnixStream.write");
+				ErrorKind kind = (e.code == i32(EAGAIN()) || e.code == i32(EWOULDBLOCK())) ? ErrorKind.WouldBlock : ErrorKind.BrokenPipe;
+				throw PlatformError("UnixStream.write", e.code, kind = kind);
 			}
 		}
 		return 0;
@@ -296,7 +295,7 @@ class PlatformUnixStream {
 		while (offset < data.length) {
 			i64 wrote = self.write(offset == 0 ? data : data.sliceFrom(offset));
 			if (wrote <= 0) {
-				throw SystemError(SystemErrorKind.BrokenPipe, 0, "UnixStream.writeAll", "", "short zero write on UnixStream");
+				throw PlatformError("UnixStream.writeAll", kind = ErrorKind.BrokenPipe, detail = "short zero write on UnixStream");
 			}
 			offset += wrote;
 		}
@@ -404,7 +403,7 @@ class PlatformUnixListener {
 				if (e.code == i32(EINTR())) {
 					continue;
 				}
-				throw SystemError.fromPlatformError(e, self.boundPath);
+				throw e.at(self.boundPath);
 			}
 		}
 		return null;

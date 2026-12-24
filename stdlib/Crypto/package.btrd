@@ -1,5 +1,0 @@
-//! Library.Crypto: pure-btrc constant-time cryptography, digests, AEAD, key exchange, and signatures.
-
-package Library.Crypto;
-
-dependency Library.Core;

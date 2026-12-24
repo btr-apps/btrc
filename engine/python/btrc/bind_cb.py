@@ -185,8 +185,8 @@ def _objc_encoding(ret_t: str, params: list[dict], enc: dict[str, str], raw_ptr:
 
 
 def _eff_prefix(surf: Surface, realtime: bool, thread: str) -> str:
-    return (surf.part("cb", "effRealtime") if realtime
-            else (surf.part("cb", "effUi") if thread == "ui" else surf.part("cb", "effNoThrow")))
+    runs = {"ui": "effUi", "worker": "effWorker"}.get(thread, "effNoThrow")
+    return surf.part("cb", "effRealtime" if realtime else runs)
 
 
 def _norm_closed(val, is_void: bool, surf: Surface) -> str:

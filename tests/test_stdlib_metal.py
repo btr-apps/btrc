@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from native_macos import live_metal  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 class TestStdlibMetal(unittest.TestCase):
@@ -34,12 +35,7 @@ class TestStdlibMetal(unittest.TestCase):
             td = Path(raw)
             pkg = td / "MetalApp"
             pkg.mkdir()
-            (pkg / "package.btrd").write_text(
-                "package MetalApp;\n"
-                "dependency Library.Core;\n"
-                "dependency Library.System;\n"
-                "dependency Library.GPU;\n"
-            )
+            (pkg / "btrc.toml").write_text(manifest("MetalApp", "Library.Core", "Library.System", "Library.GPU"))
             (pkg / "Main.btrc").write_text(code)
             res = build(pkg, td / "store", jobs=4)
             if res.diagnostics:
@@ -63,11 +59,7 @@ class TestStdlibMetal(unittest.TestCase):
             shutil.copytree(ROOT / "stdlib" / "GPU", gpu_copy)
             app = td / "CrossGpuApp"
             app.mkdir()
-            (app / "package.btrd").write_text(
-                "package CrossGpuApp;\n"
-                "dependency Library.Core;\n"
-                "dependency Library.GPU;\n"
-            )
+            (app / "btrc.toml").write_text(manifest("CrossGpuApp", "Library.Core", "Library.GPU"))
             (app / "Main.btrc").write_text(
                 "import Library.GPU.Device;\n"
                 "import Library.GPU.Formats;\n"
@@ -97,7 +89,7 @@ class TestStdlibMetal(unittest.TestCase):
             td = Path(raw)
             sh_pkg = td / "LiveShader"
             sh_pkg.mkdir()
-            (sh_pkg / "package.btrd").write_text("package LiveShader;\n")
+            (sh_pkg / "btrc.toml").write_text(manifest("LiveShader"))
             (sh_pkg / "MathKernel.btrc").write_text(
                 "@gpu(compute)\n"
                 "public void fmaKernel(ReadBuffer<f32> a, ReadBuffer<f32> b, ReadWriteBuffer<f32> out) {\n"
@@ -138,7 +130,7 @@ import Library.Core.Bytes.CodecOps;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
-import Library.GPU.Handles;
+import Library.Core.Collections.Handle;
 import Library.GPU.MetalBackend;
 import Library.GPU.PipelineState;
 
@@ -255,7 +247,7 @@ void main() {{
 				i64 cbBeforeAbort = metal.executedCommandBuffers;
 				bool midBatchAbortOk = false;
 				GpuBuffer gone = dev.createBuffer(16, BUFFER_USAGE_COPY_DST);
-				GpuBufferId goneId = gone.id;
+				Handle<GpuBuffer> goneId = gone.id;
 				gone.close();
 				GpuCommandEncoder abortEnc = dev.createCommandEncoder("mid-batch-abort");
 				abortEnc.beginComputePass();
@@ -273,7 +265,7 @@ void main() {{
 				}}
 
 				// 2. Direct dispatchComputeThreads with inline constant uniform bytes (non-multiple-of-16 grid = 37 threads)
-				GpuComputePipelineId scalePid = metal.compileComputePipeline({scale_msl}, "scaleAdd", 32, 1, 1);
+				Handle<GpuComputePipeline> scalePid = metal.compileComputePipeline({scale_msl}, "scaleAdd", 32, 1, 1);
 				MemoryRange<u8> factorBytes = MemoryRange.allocate<u8>(4);
 				CodecOps.writeF32LE(factorBytes, 0, 4.0);
 				metal.dispatchComputeThreads(scalePid, [bufA.id, bufOut.id], 37, 1, 1, 16, 1, 1, factorBytes, 2);
@@ -346,7 +338,7 @@ void main() {{
 
 		// 4. Non-buffer-backed mipmapped MTLTexture (mipLevels = 2, arrayLayers = 1):
 		//    GPU compute write + blitTextureToBuffer readback AND CopyBufferToTexture sub-rect blitBufferToTexture on mip 1!
-		GpuComputePipelineId fillPid = metal.compileComputePipeline({tex_fill_msl}, "fillTex", 4, 4, 1);
+		Handle<GpuComputePipeline> fillPid = metal.compileComputePipeline({tex_fill_msl}, "fillTex", 4, 4, 1);
 		GpuTexture mipTex = dev.createTexture(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_RENDER_TARGET, 2, 1, "mip2");
 		try {{
 			metal.dispatchComputeResources(fillPid, [], [mipTex.id], 8, 8, 1, 4, 4, 1);
@@ -477,7 +469,7 @@ import Library.Core.Bytes.CodecOps;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
-import Library.GPU.Handles;
+import Library.Core.Collections.Handle;
 import Library.GPU.MetalBackend;
 import Library.GPU.PipelineState;
 
@@ -547,7 +539,7 @@ void main() {{
 						// 3. Passing a closed buffer's ID to dispatchComputeResources must throw StateError,
 						//    and invalid dimensions must report dispatchComputeResources in InvalidArgumentError
 						GpuBuffer gone = dev.createBuffer(16, BUFFER_USAGE_UNIFORM);
-						GpuBufferId goneId = gone.id;
+						Handle<GpuBuffer> goneId = gone.id;
 						gone.close();
 						bool closedRejected = false;
 						try {{
@@ -612,7 +604,7 @@ void main() {{
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
-import Library.GPU.Handles;
+import Library.Core.Collections.Handle;
 import Library.GPU.MetalBackend;
 import Library.GPU.PipelineState;
 

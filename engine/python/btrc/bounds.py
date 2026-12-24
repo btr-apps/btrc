@@ -8,7 +8,7 @@ verification. Delegates the abstract interval/relational domain to `intervals.py
 
 from . import layout, lengths, ownership
 from .changes import assigned_fields, call_parts, changes, ends_objects, field, owner, runs_other_code
-from .flow_analysis import declared, ends, every, variable
+from .flow_analysis import ends, every, given, marked, steps, variable
 from .inequalities import Env, join, only
 from .inference import Core
 from .intervals import (
@@ -28,7 +28,7 @@ def matching_fast_path(kind: UserType | None, fn: dict, name: str) -> dict | Non
                  and kind.signature(each) == kind.signature(fn)), None)
 
 
-def steps(loc: Local, loop_node: Core, env: Env, checker) -> list[tuple[int, int]]:
+def growth(loc: Local, loop_node: Core, env: Env, checker) -> list[tuple[int, int]]:
     """The least and the most that each assignment to a variable in a loop adds to it. Empty if one does
     anything else, or can run more than once in a round."""
     found = []
@@ -54,7 +54,7 @@ def loop_range(loc: Local, loop_node: Core, cond: Core, start: Env, env: Env, ch
     if (limits := type_iv(checker, loc.type)) is None or loc in assigned_locals(cond):
         return None
     start.types[loc] = limits
-    moves, first = steps(loc, loop_node, env, checker), start.range((loc,))
+    moves, first = growth(loc, loop_node, env, checker), start.range((loc,))
     least, most = sum(min(low, 0) for low, _ in moves), sum(max(high, 0) for _, high in moves)
     way = 1 if least >= 0 else -1 if most <= 0 else 0
     if not moves or not way:
@@ -140,9 +140,7 @@ def seed_env(checker, declaration: Core, fn_node: Core | None) -> Env:
     own = checker.table.own
     env = Env()
     word = checker.declared or declaration.word
-    params = [each for p, v in (zip(fn_node.feature.parameters, fn_node.values) if fn_node is not None else ())
-              if p.takes == "code" and not p.has("body") for n in every(v) for each in declared(n)]
-    targets = ([(p.type, f"'{p.text}'", p) for p in params] if fn_node is not None
+    targets = ([(p.type, f"'{p.text}'", p) for p in given(fn_node)] if fn_node is not None
                else [(t, f"parameter {i}", None) for i, t in enumerate(own.get("parameters", ()))])
     for idx, lo, hi in own.get("param_ranges", ()):
         if idx < len(targets):
@@ -178,15 +176,22 @@ def check(checker, declaration: Core) -> None:
     res_rng = own.get("result_range")
     break_envs: list[list[Env] | None] = []
     walked: dict[int, Core] = {}  # the expressions that were checked where they run, by id
+    ended: dict[int, tuple] = {}  # which nodes of the statements so far end an object, by id
     instead: dict[int, list] = {}  # the statements that a list has for one of its own
 
     def walk_operands(values: list, cur: Env) -> None:
-        """The target can run a later operand first, so what that changes isn't known for an earlier one."""
+        """The target can run the operands in any order, so what one of them changes isn't known for the others."""
+        moved = [(assigned_locals([each], checker.types), changes(checker.types, [each])) for each in values]
         for index, each in enumerate(values):
-            later = values[index + 1:]
-            cur.drop(rooted(*assigned_locals(later, checker.types)))
-            forget(cur, changes(checker.types, later))
-            walk_expr(each, cur)
+            others = [change for place, change in enumerate(moved) if place != index and change != (set(), set())]
+            own = cur.copy() if others else cur
+            for local, fields in others:
+                own.drop(rooted(*local))
+                forget(own, fields)
+            walk_expr(each, own)
+        for local, fields in moved:
+            cur.drop(rooted(*local))
+            forget(cur, fields)
 
     def walk_expr(node, cur: Env) -> None:
         if isinstance(node, list):
@@ -198,7 +203,7 @@ def check(checker, declaration: Core) -> None:
         if feat.callable == "statements" and node.closure is not None:
             sub, captures = cur.copy(), node.closure.get("captures", ())
             sub.drop(lambda each: each not in captures or each.boxed)
-            walk_code(next(v for p, v in zip(feat.parameters, node.values) if p.has("body")), sub, None)
+            walk_code(marked(node, "body"), sub, None)
             if captures:
                 forget(cur, None)
             return
@@ -252,7 +257,7 @@ def check(checker, declaration: Core) -> None:
         if isinstance(code, list):
             for item in code:
                 cur = walk_code(item, cur, ret_min)
-                if ends_objects(checker.types, item):  # what the statement ends goes now
+                if ends_objects(checker.types, item, ended):  # what the statement ends goes now
                     forget(cur, None)
             code[:] = [each for item in code for each in instead.get(id(item), [item])]
             return cur
@@ -279,17 +284,14 @@ def check(checker, declaration: Core) -> None:
             return cur
         if feat.scrutinee is not None:
             walk_expr(code.values[feat.scrutinee], cur)
-            arms = next(v for p, v in zip(feat.parameters, code.values) if p.has("matches") and p.takes == "code")
             outs, whole = [], False
             break_envs.append(outs)
-            for arm in arms:
+            for arm in marked(code, "matches", "code"):
                 exhaustive = arm.feature.annotation("exhaustive")
                 whole |= arm.feature.generated == "unreachable" or (
                     exhaustive is not None and "wildcard" in exhaustive.words())
                 if arm.feature.generated != "unreachable":
-                    arm_stmts = next((v for p, v in zip(arm.feature.parameters, arm.values)
-                                      if p.takes == "code" and not p.has("binds")), [])
-                    arm_env = cur.copy()
+                    arm_stmts, arm_env = steps(arm), cur.copy()
                     forget(arm_env, changes(checker.types, [v for p, v in zip(arm.feature.parameters, arm.values)
                                                             if p.has("binds")]))
                     arm_env = walk_code(arm_stmts, arm_env, ret_min)
@@ -347,10 +349,8 @@ def check(checker, declaration: Core) -> None:
                 walk_expr(v, cur)
             elif p.takes == "code" and isinstance(v, (Core, list)):
                 cur = walk_code(v, cur, ret_min)
-        if ret_min is not None and returns(code) and not native:
-            rv = next((v for p, v in zip(feat.parameters, code.values) if p.has("result")), None)
-            if isinstance(rv, Core):
-                proven(checker, rv, ret_min, None, cur, "value")
+        if ret_min is not None and returns(code) and not native and isinstance(rv := marked(code, "result"), Core):
+            proven(checker, rv, ret_min, None, cur, "value")
         ran(code, cur, checker)
         return cur
 
