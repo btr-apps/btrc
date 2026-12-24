@@ -29,7 +29,7 @@ const i32 D3D12_MAX_DEPTH_BIAS = 1000000;
 const i64 D3D12_ROOT_UNIFORMS = 14;
 
 /// A compiled shader and the registers it uses.
-class D3d12StageSource {
+struct D3d12StageSource {
 	MemoryRange<u8> code;
 	string entryPoint;
 	DxilShader shader;

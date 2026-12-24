@@ -97,6 +97,32 @@ public class RingWindow<T> implements IIterable<T> {
 		return Memory.read(self.slots.start, pos);
 	}
 
+	/// The slot of the element that was pushed as number `serial`, or -1 if it isn't in the window.
+	@inline @realtime private i64 slotOfPushed(i64 serial) {
+		if (serial >= self.pushed || serial < self.pushed - self.count) {
+			return -1;
+		}
+		i64 slot = self.writePos - (self.pushed - serial);
+		return slot < 0 ? slot + self.cap : slot;
+	}
+
+	/// The element that was pushed as number `serial`, counted from 0 as `totalPushed` counts, or null if a newer one has
+	/// its place.
+	@inline @realtime public T? pushedAt(i64 serial) {
+		i64 slot = self.slotOfPushed(serial);
+		return slot < 0 ? null : Memory.read(self.slots.start, slot);
+	}
+
+	/// Replaces the element that was pushed as number `serial`, and returns whether it is still in the window.
+	@realtime public bool setPushed(i64 serial, T value) {
+		i64 slot = self.slotOfPushed(serial);
+		if (slot < 0) {
+			return false;
+		}
+		Memory.replace(self.slots, self.slots.start, slot, value);
+		return true;
+	}
+
 	/// Clears all elements from the window and releases stored references.
 	@realtime public void clear() {
 		i64 slot = self.oldestSlot();
