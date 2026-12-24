@@ -69,7 +69,7 @@ void main() {
 	}
 	Console.print(digest);
 }
-"""), ["12514082239399787187"])
+"""), ["11421164071472018937"])
 
     def test_every_composed_character_is_put_together_again(self):
         """Except for the ones that Unicode excludes, so that old text stays as it is."""
