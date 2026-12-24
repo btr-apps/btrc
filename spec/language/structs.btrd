@@ -68,7 +68,8 @@ i64 offsetOf<S : struct, T>(Type<S> type, @memberOf(type) Field<T> field);
 /// Values of type T, one after the other, N of them. An `i32[64]` is a value like an `i32`: assigning
 /// it copies its elements, it is stored inside the struct or the array that has it, and it allocates
 /// nothing. `N` is a type parameter that stands for a whole number, so a `u8[16]` isn't a `u8[32]`.
-@is(array, value) @referenceCounted(T) @layout(N)
+/// A thread's stack can be as small as 64 KB, so 16 KB is the most that a local variable can take.
+@is(array, value) @referenceCounted(T) @layout(N, most = 2147483647, local = 16384)
 @derives(plain, bitwise, staticInit, gpuElement, gpuParam)
 @derives(structuralEq, grant = structuralEq)
 @derives(structuralEq, grant = IEquatable)

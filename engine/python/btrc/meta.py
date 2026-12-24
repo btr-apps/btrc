@@ -412,7 +412,7 @@ def read_type_meta(declaration: Declaration, made, where: str) -> None:
                 len(lay) > 1 or any(type(v) is not int or v <= 0 for v in (size, align)) or (align & (align - 1))
                 or (made.generics and (len(made.generics) != 1 or made.variadic is not None))):
             raise LanguageError(f"{where}: @layout takes a positive size and power-of-two alignment, or a length")
-        made.layout = (size, align)
+        made.layout = (size, align, lay[0].number("most"), lay[0].number("local"))
     if der := declaration.all("derives"):
         if not made.generics:
             raise LanguageError(f"{where}: @derives on a type goes on a generic type")

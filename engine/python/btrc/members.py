@@ -4,7 +4,7 @@ Resolves fields, methods, properties, operators, named/default arguments, assign
 declaration bindings, and @assignTarget redirections on an object's type.
 """
 
-from . import layout
+from . import layout, sizes
 from .inference import Core, Inference
 from .lexer import number
 from .loader import TYPE, a, split
@@ -288,6 +288,9 @@ class Members(Inference):
                      if not self.in_body and parameter.takes == "Variable" and self.table.own.get("accessor") == "set"
                      else value.text)
             raise CheckError(value, "E0103", f"'{shown}' can't be {types[type].word}, which has no values")
+        if type is not None and parameter.takes in ("Variable", "Field", "Function"):
+            sizes.check(self, value, type, constructor or parameter.takes == "Field" or parameter.takes == "Variable"
+                        and not self.in_body and feature.kind in self.language.structural)
         if parameter.takes == "Function":
             if feature.annotation("variant") is not None and self.owner is not None:
                 fn = self.types[self.owner].functions[value.text][0]

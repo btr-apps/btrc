@@ -723,7 +723,9 @@ annotation mutating;
 /// Declares canonical POD byte `(size, align)` on a primitive type, or `(sizeMul, alignMul)`
 /// multipliers of the element type's size on a generic vector or matrix type. With one value, a type
 /// parameter that is a number: that many elements, one after the other, aligned as one of them is.
-@on(type) @takes(1, 2)
+/// `most` is how many bytes any type that is made with it can take, and `local` how many a variable, a
+/// parameter or a result of a function can, since those are on the stack of the thread that runs it.
+@on(type) @takes(1, 2) @named(most, local)
 annotation layout;
 
 // A target.

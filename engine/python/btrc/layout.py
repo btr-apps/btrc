@@ -109,9 +109,9 @@ def type_layout(types, name: str, visiting: set[str] | None = None) -> tuple[int
     if name in vis or (t := types.get(name)) is None:
         return None
     if t.layout is not None:
-        return t.layout
+        return t.layout[:2]
     if t.instance_of is not None and (gen := types.generic.get(t.instance_of)) and gen.layout:
-        sub, (count, align) = type_layout(types, next(iter(t.arguments.values())), vis), gen.layout
+        sub, (count, align) = type_layout(types, next(iter(t.arguments.values())), vis), gen.layout[:2]
         if count in t.arguments:
             return (sub[0] * int(t.arguments[count]), sub[1]) if sub else None
         return (sub[0] * count, sub[0] * align) if sub else None

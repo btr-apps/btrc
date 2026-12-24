@@ -18,9 +18,10 @@ from test_gpu import find_oracle, in_sandbox, verify_cuda_syntax, verify_metal_l
 
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import jobs  # noqa: E402
+from btrc import jobs, templates  # noqa: E402
 from btrc.build import build  # noqa: E402
 from btrc.formatter import format_source  # noqa: E402
+from btrc.loader import load  # noqa: E402
 
 STRUCTS = """public struct Light { public f32x3 at; public f32 power = 1.0; }
 public struct Scene {
@@ -603,6 +604,45 @@ void main() {
 	try { Console.print(f"{third(two)}"); } catch (IndexError e) { Console.print(e.message()); }
 }
 """, ["4 3 7 false 3", "index 2 out of range for length 2"])
+
+
+class Sizes(Programs):
+    """A large array is part of an object or a constant, never on a thread's stack."""
+
+    def test_an_array_too_large_for_the_stack_or_for_any_place(self):
+        advice = "16384 is the most on the stack: put it in a class's field, or use a MemoryRange"
+        self.reports("""struct Page { public string[1000] names = [""; 1000]; public f32[60][40] rows = [[0.0; 40]; 60]; }
+Page make() { return Page(); }
+void show(Page page) {}
+void main() {
+	f32[4096] fine = [0.0; 4096];
+	f32[4097] taps = [fine[0]; 4097];
+	show(make());
+}
+""", [f"Main.btrc:2:6: E0103: 'make' takes 17600 bytes, and {advice}",
+      f"Main.btrc:3:16: E0103: 'page' takes 17600 bytes, and {advice}",
+      f"Main.btrc:6:12: E0103: 'taps' takes 16388 bytes, and {advice}"])
+        self.reports("""class Big { public f32[536870912] taps = [0.0; 536870912]; public f64[268435455] fine = [0.0; 268435455]; }
+class Rows { public u8[4294967296][4294967296] all = [[0; 4294967296]; 4294967296]; }
+void main() {}
+""", ["Main.btrc:1:35: E0103: 'taps' takes 2147483648 bytes, and 2147483647 is the most a type can have",
+      "Main.btrc:2:48: E0103: 'all' takes 18446744073709551616 bytes, and 2147483647 is the most a type can have"])
+
+    def test_a_large_array_in_an_object_a_constant_and_a_type(self):
+        self.prints("""const u8[20000] TABLE = [7; 20000];
+class Page { public static u8[40000] marks = [1; 40000]; public u8[40000] own = [2; 40000]; }
+void main() {
+	var page = Page();
+	Page.marks[3] = 9;
+	page.own[39999] += 1;
+	Console.print(f"{TABLE[19999]} {Page.marks[3]} {page.own[39999]}");
+}
+""", ["7 9 3"])
+
+    def test_a_thread_that_runs_out_of_stack_stops_there(self):
+        language = load(ROOT / "spec")
+        for system in ("c", "linux", "android", "macos", "ios"):
+            self.assertIn("-fstack-clash-protection", templates.load(language, system).flags_for(""))
 
 
 class Ranges(Programs):
