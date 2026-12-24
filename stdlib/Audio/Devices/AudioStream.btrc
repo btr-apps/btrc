@@ -14,7 +14,7 @@ import Library.Audio.Devices.StreamProgress;
 public enum AudioStreamState : u8 { Stopped = 0, Running = 1, Closed = 2, Failed = 3 }
 
 /// A device and the channels of it that a stream uses.
-public class AudioEndpoint {
+public struct AudioEndpoint {
 	/// Empty for the default device, whichever that is at the moment: the stream moves along when it changes.
 	public string deviceId;
 	/// Indexes into the names of the device's channels, in the order the callback gets them. Empty for all channels.
@@ -72,7 +72,7 @@ public class AudioEndpoint {
 }
 
 /// What to open. A stream needs an output, an input or both.
-public class AudioStreamConfig {
+public struct AudioStreamConfig {
 	public AudioEndpoint? output;
 	public AudioEndpoint? input;
 	/// Zero for the rate the output, or the input alone, runs at when the stream opens.
