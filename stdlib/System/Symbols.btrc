@@ -89,13 +89,6 @@ public struct SymbolEntry {
 	public u64 size;
 	public bool isExported;
 
-	public SymbolEntry(string name, u64 address, u64 size, bool isExported) {
-		self.name = name;
-		self.address = address;
-		self.size = size;
-		self.isExported = isExported;
-	}
-
 	@inline @realtime public bool operator <(SymbolEntry other) {
 		return self.address < other.address;
 	}
@@ -106,13 +99,6 @@ struct PeSection {
 	public u64 virtualSize;
 	public u64 rawSize;
 	public u64 rawOffset;
-
-	@inline @noThrow public PeSection(u64 virtualAddress, u64 virtualSize, u64 rawSize, u64 rawOffset) {
-		self.virtualAddress = virtualAddress;
-		self.virtualSize = virtualSize;
-		self.rawSize = rawSize;
-		self.rawOffset = rawOffset;
-	}
 }
 
 /// Stops a damaged file in which every symbol has the same long name, or many tables have the same symbols: it would take

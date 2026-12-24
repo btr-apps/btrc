@@ -17,12 +17,6 @@ struct ChildStreams {
 	i32 input;
 	i32 output;
 	i32 errors;
-
-	ChildStreams(i32 input, i32 output, i32 errors) {
-		self.input = input;
-		self.output = output;
-		self.errors = errors;
-	}
 }
 
 void addStream(SpawnFileActions actions, i32 from, i32 to) {

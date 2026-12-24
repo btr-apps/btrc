@@ -50,11 +50,6 @@ public struct FileId {
 	public u64 volume;
 	/// The number of the file on that volume.
 	public u64 file;
-
-	@inline @noThrow public FileId(u64 volume, u64 file) {
-		self.volume = volume;
-		self.file = file;
-	}
 }
 
 /// Reads a file chunk by chunk for `File.copy`.

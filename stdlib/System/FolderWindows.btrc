@@ -22,12 +22,6 @@ struct WinEntry {
 	const string name;
 	const bool isFolder;
 	const bool isLink;
-
-	WinEntry(string name, bool isFolder, bool isLink) {
-		self.name = name;
-		self.isFolder = isFolder;
-		self.isLink = isLink;
-	}
 }
 
 /// An open folder. What is in it is listed, opened and removed through the folder itself and never by a path. So it doesn't matter
