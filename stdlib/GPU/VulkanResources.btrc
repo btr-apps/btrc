@@ -331,7 +331,9 @@ class VkStageLayout {
 	MemoryRange<i64> sizes;
 	// The binding numbers in use, in order.
 	Vector<i64> bindings;
-	// The same as one bit for each, and those with a dynamic offset.
+	// Those of them with a dynamic offset, in the same order.
+	Vector<i64> movable;
+	// Both as one bit for each binding.
 	u64 reads = 0;
 	u64 dynamic = 0;
 	VkSetTable sets;
@@ -341,10 +343,14 @@ class VkStageLayout {
 		self.types = types;
 		self.sizes = sizes;
 		self.bindings = bindings;
+		self.movable = Vector<i64>();
 		self.sets = VkSetTable(bindings.length);
 		for b in bindings {
 			self.reads |= u64(1) << u64(b);
-			self.dynamic |= sizes[b] > 0 ? u64(1) << u64(b) : 0;
+			if (sizes[b] > 0) {
+				self.dynamic |= u64(1) << u64(b);
+				self.movable.push(b);
+			}
 		}
 	}
 
