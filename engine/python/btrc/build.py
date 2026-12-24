@@ -1,11 +1,12 @@
 """Builds a package. This module decides, from one stat of each file, whether anything changed
 since the package's last build. Only when something did does it load the rest of the engine (run.py
-and the queries on top of it), so a build that changes nothing imports nothing but `os`, `time` and
-`marshal`.
+and the queries on top of it), so a build that changes nothing imports nothing but `os`, `sys`, `time`
+and `marshal`.
 """
 
 import marshal
 import os
+import sys
 import time
 
 ENGINE = os.path.dirname(os.path.abspath(__file__))
@@ -106,7 +107,36 @@ def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 3
             return Result(steps, last["diagnostics"], last["executable"], 0, 0, time.perf_counter() - started,
                           outputs=last.get("outputs_list", ()))
     from .program import Program
-    return Program(package, store, jobs, inputs, keep_days * 86400, last).run(started)
+    lock = None if check_only else alone(os.path.join(package, "build"))
+    try:
+        return Program(package, store, jobs, inputs, keep_days * 86400, last).run(started)
+    finally:
+        if lock is not None:
+            os.close(lock)
+
+
+def alone(folder: str) -> int:
+    """Waits until no other build writes to this folder. The next one waits until the file that this returns is closed,
+    and the system closes it when the process dies."""
+    os.makedirs(folder, exist_ok=True)
+    path, tries, refused = os.path.join(folder, "lock"), 0, 0
+    lock = None if os.name == "nt" else os.open(path, os.O_CREAT | os.O_RDWR)
+    while True:
+        try:
+            if lock is None:  # Windows deletes the file when it's closed, and until then nobody else can make it
+                return os.open(path, os.O_CREAT | os.O_EXCL | os.O_TEMPORARY)
+            os.lockf(lock, os.F_TLOCK, 0)
+            return lock
+        except (FileExistsError, BlockingIOError, PermissionError) as error:
+            # Windows deletes the file of a build that has ended, and refuses it (errno 13) until that is done. A folder
+            # where nobody can write refuses it every time.
+            refused = refused + 1 if isinstance(error, PermissionError) else 0
+            if refused == 20:
+                raise
+            tries += 1
+            if tries == 100:
+                print("waiting for another build of this package", file=sys.stderr)
+            time.sleep(0.015)
 
 
 def unchanged(last: dict, inputs: Inputs, store: str, target: str, profile: str = "") -> bool:

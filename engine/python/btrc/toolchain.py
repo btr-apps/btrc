@@ -122,7 +122,6 @@ def compile_c(job: dict) -> bytes:
         process = start(command, text, cwd=directory)
         if process.returncode != 0:
             raise RuntimeError(f"the C compiler rejected {job['module']}:\n{process.stderr}")
-        check(job["digests"] if job["text"] is None else {})
         return output.read_bytes()
 
 
@@ -145,15 +144,7 @@ def link(job: dict) -> bytes:
         process = start(command)
         if process.returncode != 0:
             raise RuntimeError(f"the linker failed:\n{process.stderr}")
-        check(job["digests"])
         return output.read_bytes()
-
-
-def check(digests: dict[str, str]) -> None:
-    """After a job read files: another build of the package, by another checkout, can have written them meanwhile."""
-    for path, expected in digests.items():
-        if digest(Path(path).read_bytes()) != expected:
-            raise RuntimeError(f"another build wrote {path} while this one read it")
 
 
 def start(command: list[str], stdin: str | None = None,

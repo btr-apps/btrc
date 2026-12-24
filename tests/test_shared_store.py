@@ -20,6 +20,9 @@ from btrc.build import executable_on_path
 BUILD = ("import sys\nsys.path.insert(0, sys.argv[1])\nfrom btrc.build import build\n"
          "result = build(sys.argv[2], sys.argv[3])\nprint(*result.diagnostics, sep='\\n', end='')\n"
          "print(result.executable, end='')\n")
+HOLD = ("import sys, time\nsys.path.insert(0, sys.argv[1])\nfrom btrc.build import alone\n"
+        "lock = alone(sys.argv[2])\nprint('alone', flush=True)\ntime.sleep(600)\n")
+WAITS = "waiting for another build of this package\n"
 
 
 class SharedStore(unittest.TestCase):
@@ -240,8 +243,23 @@ class SharedStore(unittest.TestCase):
                                          str(self.package), str(self.store)], stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, text=True) for n in range(4)]
             said = [each.communicate(timeout=300) for each in running]
-            self.assertEqual(said, [(str(next((self.package / "build" / "bin").glob("*/Hello"))), "")] * 4)
+            self.assertEqual([(out, error.replace(WAITS, "")) for out, error in said],
+                             [(str(next((self.package / "build" / "bin").glob("*/Hello"))), "")] * 4)
             self.assertEqual(self.prints(), f"turn {turn}")
+
+    # The other build is a process here that only takes the package's build folder, and then it dies.
+    def test_a_build_waits_for_another_one_and_not_for_a_dead_one(self):
+        engine = str(ROOT / "engine" / "python")
+        with subprocess.Popen([sys.executable, "-B", "-c", HOLD, engine, str(self.package / "build")],
+                              stdout=subprocess.PIPE, text=True) as other:
+            self.assertEqual(other.stdout.readline(), "alone\n")
+            waits = subprocess.Popen([sys.executable, "-B", "-c", BUILD, engine, str(self.package), str(self.store)],
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertEqual(waits.stderr.readline(), WAITS)
+            self.assertIsNone(waits.poll())
+            other.kill()
+        said, errors = waits.communicate(timeout=300)
+        self.assertEqual((said, errors), (str(next((self.package / "build" / "bin").glob("*/Hello"))), ""))
 
     # Neither the folder of the package's headers nor the temporary one that the compiler ran in.
     def test_a_program_has_no_folder_of_this_computer_in_it(self):
