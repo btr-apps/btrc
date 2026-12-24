@@ -41,6 +41,41 @@ Member mutatingMember(Member member);
 @irreducible("@align(alignment) declaration") @align
 Declaration alignDeclaration(Number<i64> alignment, Declaration declaration);
 
+/// A struct that is a record of a file or of a packet. The bytes have its fields in the order that they are written in,
+/// with nothing between them, and the lowest byte of a number first. A field is a number, an array of them, or another
+/// struct with a layout, which has its own byte order. The record is named once, and both read and written with it:
+///
+///     @layout(little)
+///     public struct ZipEnd {
+///         public u32 signature = 0x06054B50;
+///         public u16 disk = 0;
+///         public u16 entries = 0;
+///     }
+///
+///     ZipEnd end = bytes.read<ZipEnd>(at);
+///
+/// In memory it is like any other struct, so its fields are read and changed at full speed.
+@irreducible("@layout(little) declaration") @contextual("little")
+@derives(packed) @derives(packed, grant = record, minFields = 1)
+Declaration littleEndianLayout(Declaration declaration);
+
+/// The same with the highest byte of a number first, as the headers of networks have it: `@layout(big) struct UdpHeader`.
+@irreducible("@layout(big) declaration") @contextual("big")
+@derives(packed) @derives(packed, grant = record, minFields = 1) @derives(packed, grant = bigEndian)
+Declaration bigEndianLayout(Declaration declaration);
+
+/// How many bytes a struct with a layout has in a file, which can be fewer than in memory.
+@irreducible("@layoutSize<type>()")
+i64 layoutSize<T : record>(Type<T> type);
+
+/// Reads a struct with a layout from the bytes at an address, which needn't be aligned.
+@native @irreducible("@loadLayout<type>(address)")
+T loadLayout<T : record>(Type<T> type, Address<u8> address);
+
+/// Writes one there.
+@native @irreducible("@storeLayout(address, value)")
+void storeLayout<T : record>(Address<u8> address, T value);
+
 /// A compile-time static constant on a class or struct: `public static const f64 ZERO = 0.0;`.
 @irreducible("static const type name = value;")
 Member staticConstant<T : value>(Type<T> type, @declares @immutable Variable<T> name, T value);
@@ -78,7 +113,7 @@ i64 offsetOf<S : struct, T>(Type<S> type, @memberOf(type) Field<T> field);
 /// nothing. `N` is a type parameter that stands for a whole number, so a `u8[16]` isn't a `u8[32]`.
 /// A thread's stack can be as small as 64 KB, so 16 KB is the most that a local variable can take.
 @is(array, value) @referenceCounted(T) @layout(N, most = 2147483647, local = 16384)
-@derives(plain, bitwise, staticInit, gpuElement, gpuParam)
+@derives(plain, bitwise, packed, staticInit, gpuElement, gpuParam)
 @derives(structuralEq, grant = structuralEq)
 @derives(structuralEq, grant = IEquatable)
 type FixedArray<T, N : Number>;
