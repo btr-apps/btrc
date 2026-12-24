@@ -42,6 +42,7 @@ i64 run(string name, i64 items, i64 rounds) {
 	Vector<string> texts = words.clone();
 	Array<i64> array = Array<i64>(items, 0);
 	Map<string, i64> counts = Map<string, i64>();
+	for word in words { counts[word] = 0; }
 	FlatIntMap flat = FlatIntMap();
 	Deque<i64> queue = Deque<i64>();
 	for (i64 round = 0; round < rounds; round += 1) {
@@ -83,6 +84,20 @@ i64 run(string name, i64 items, i64 rounds) {
 		} else if (name == "Map set") {
 			for word in words { counts[word] = round; }
 			sum += counts.length;
+		} else if (name == "Map get") {
+			for word in words { sum += counts[word] || 1; }
+		} else if (name == "new map") {
+			for (i64 i = 0; i < items; i += 1) {
+				Map<i64, i64> made = {};
+				made[i] = round;
+				sum += made.length;
+			}
+		} else if (name == "f-string") {
+			for (i64 i = 0; i < items; i += 1) { sum += f"item {i} of {items}".length; }
+		} else if (name == "text + text") {
+			for word in words { sum += (word + " more").length; }
+		} else if (name == "find text") {
+			sum += words.indexOf(words[items - 1]);
 		} else if (name == "FlatIntMap set") {
 			for (i64 i = 0; i < items; i += 1) { flat[i] = round; }
 			sum += flat.getOr(round % items, 0);
@@ -104,7 +119,8 @@ void main() {
 }
 """
 CASES = ("new object", "new chain", "new vector", "Vector push", "Vector set number", "Vector set object",
-         "Vector set string", "Array set number", "Map set", "FlatIntMap set", "Deque turn", "sort")
+         "Vector set string", "Array set number", "Map set", "Map get", "new map", "f-string", "text + text", "find text",
+         "FlatIntMap set", "Deque turn", "sort")
 BUILD = """import json, sys
 from btrc.build import build
 made = build(sys.argv[1], sys.argv[2], jobs=int(sys.argv[3]), profile="release")
