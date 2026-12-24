@@ -11,10 +11,10 @@ import Library.UI.View.View;
 /// A window. `UI.window` makes one, and it opens when the app runs.
 public class Window {
 	/// What the title bar says.
-	public string title { get; private set; }
+	public const string title;
 	/// The size that the window opens with, in points.
-	public f64 width { get; private set; }
-	public f64 height { get; private set; }
+	public const f64 width;
+	public const f64 height;
 	View? content = null;
 	Vector<View> tools = [];
 	View? mounted = null;

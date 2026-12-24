@@ -1,5 +1,5 @@
 //! View: one node of a screen. An app builds its views once, with the functions of `UI`, and mounts them. After that only
-//! the functions run again that read a state which has changed.
+//! what read a state that has changed is read again.
 
 import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
@@ -10,8 +10,8 @@ import Library.UI.Tree.NodeStorage;
 /// One node of a screen: a control, a container, a canvas or a window. What is true of every view is a method here, and
 /// what is true of one kind only is an argument of the function that builds it.
 ///
-/// A method that takes a function binds a property: the function runs when the view is mounted, and again before the next
-/// frame after a state that it read has changed.
+/// What may change is written as it is read: `.visible(open.value)`. It is read when the view is mounted, and again before
+/// the next frame after a state in it has changed.
 public class View {
 	ControlKind kind;
 	Vector<View> children;
@@ -108,29 +108,29 @@ public class View {
 		return self;
 	}
 
-	/// Shows the view only while `shown` returns true. A hidden view takes no room.
-	public View visible(Function<bool()> shown) {
+	/// Shows the view only while `shown` is true. A hidden view takes no room.
+	public View visible(@lazy Function<bool()> shown) {
 		return self.bind<bool>(shown, (host, node, now) => {
 			host.tree.setVisible(node, now);
 		});
 	}
 
-	/// Lets the view be used only while `usable` returns true.
-	public View enabled(Function<bool()> usable) {
+	/// Lets the view be used only while `usable` is true.
+	public View enabled(@lazy Function<bool()> usable) {
 		return self.bind<bool>(usable, (host, node, now) => {
 			host.tree.setEnabled(node, now);
 		});
 	}
 
 	/// What a screen reader says for the view. A control with a label has one already.
-	public View describe(Function<string()> text) {
+	public View describe(@lazy Function<string()> text) {
 		return self.bind<string>(text, (host, node, now) => {
 			host.tree.setAriaLabel(node, now);
 		});
 	}
 
 	/// How opaque the view is, from 0 to 1.
-	public View opacity(Function<f64()> amount) {
+	public View opacity(@lazy Function<f64()> amount) {
 		return self.bind<f64>(amount, (host, node, now) => {
 			host.tree.setOpacity(node, now);
 		});

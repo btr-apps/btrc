@@ -29,7 +29,8 @@ Menu = 0,
 /// All options beside each other, for two to five short ones.
 Segments = 1 }
 
-/// Builds views. What may change is given as a function, which runs again when a state that it read has changed.
+/// Builds views. What may change is written as it is read, such as `UI.label(photo.value.name)`. It is read again when a
+/// state in it has changed.
 ///
 /// A container without a `gap` leaves the room that the system leaves.
 public class UI {
@@ -119,7 +120,7 @@ public class UI {
 			if (view.caption.isEmpty) {
 				cells.push(UI.place(view, 0, line, 2));
 			} else {
-				cells.push(UI.place(UI.text(view.caption), 0, line, 1));
+				cells.push(UI.place(UI.label(view.caption), 0, line, 1));
 				cells.push(UI.place(view, 1, line, 1));
 			}
 			line += 1;
@@ -146,24 +147,15 @@ public class UI {
 		});
 	}
 
-	/// Text that stays the same.
-	public static View text(string text) {
-		return View(ControlKind.Label).with((host, node) => {
-			host.tree.setText(node, text);
-		});
-	}
-
-	/// Text that changes: `UI.label(() => f"{tracks.value} tracks")`.
-	public static View label(Function<string()> text) {
+	/// Text: `UI.label("Tracks")`, or `UI.label(f"{tracks.value} tracks")`, which follows the state.
+	public static View label(@lazy Function<string()> text) {
 		return View(ControlKind.Label).bind<string>(text, (host, node, now) => {
 			host.tree.setText(node, now);
 		});
 	}
 
 	private static View heading(string text) {
-		return UI.text(text).with((host, node) => {
-			host.tree.setFontSize(node, f64(typeScaleSize(Font.Headline)));
-		});
+		return UI.label(text).font(Font.Headline);
 	}
 
 	/// A button that runs `command` and has its label.
@@ -306,8 +298,8 @@ public class UI {
 		return scrollView(content, Axis.Both, camera, size);
 	}
 
-	/// A picture, or nothing while `picture` returns none: `UI.image(() => photo.value.picture)`.
-	public static View image(Function<RgbaFrame?()> picture, ImageFit fit = ImageFit.Fit) {
+	/// A picture, or nothing while `picture` is null: `UI.image(photo.value.picture)`.
+	public static View image(@lazy Function<RgbaFrame?()> picture, ImageFit fit = ImageFit.Fit) {
 		return View(ControlKind.Image).with((host, node) => {
 			host.tree.setImageFit(node, fit);
 		}).bind<RgbaFrame?>(picture, (host, node, now) => {
