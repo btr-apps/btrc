@@ -14,6 +14,8 @@ class Widgets(Programs):
         """Each widget is made with a backend that fails at its first call, then with one that fails at its second, and so on."""
         self.assertEqual(self.lines("""import Library.Commands.Commands;
 import Library.Core.Collections.Handle;
+import Library.Testing.Goals;
+import Library.Testing.UI.DevOverlays;
 import Library.UI.ControlCatalog;
 import Library.UI.Layouts.AlertDialog;
 import Library.UI.Layouts.ColumnGrid;
@@ -117,10 +119,21 @@ void main() {
 		TrayPopover tray = TrayPopover(host, root, "a", "title");
 		return () => { tray.addAction(host, "label", (_node) => {}); };
 	});
+	tryAll("TelemetryOverlay", (host, root) => () => { TelemetryOverlay(host, root, "a"); });
+	tryAll("GoalsDrawer", (host, root) => () => { GoalsDrawer(host, root, "a"); });
+	GoalRegistry goals = GoalRegistry()
+		.addMilestone(MilestoneSpec("m1", "Core", 1))
+		.addGoal(GoalSpec("one", "One", "perf", "metric", GoalComparator.Equal, 0.0, "count", "test", "m1"))
+		.addGoal(GoalSpec("two", "Two", "perf", "other", GoalComparator.Equal, 0.0, "count", "test", ""));
+	tryAll("goals", (host, root) => {
+		GoalsDrawer drawer = GoalsDrawer(host, root, "a");
+		return () => { drawer.applyReport(host, goals.evaluate({"metric": 0.0}), goals.milestones); };
+	});
 }
-""", (*UI, "Library.Commands")), [
+""", UI), [
             f"{name}: true 0" for name in ("StatusBar", "segment", "StatusCard", "metric", "CommandPalette", "CurveEditor", "Inspector", "header",
-                                           "switch", "picker", "text", "Knob", "LabeledSlider", "AlertDialog", "ColumnGrid", "TrayPopover", "action")])
+                                           "switch", "picker", "text", "Knob", "LabeledSlider", "AlertDialog", "ColumnGrid", "TrayPopover", "action",
+                                           "TelemetryOverlay", "GoalsDrawer", "goals")])
 
 
 if __name__ == "__main__":
