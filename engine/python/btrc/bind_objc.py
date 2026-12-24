@@ -13,6 +13,33 @@ def _prop_attr(pattrs: list[str], keys: frozenset[str]) -> str:
                  if pattrs[j] in keys and pattrs[j + 1] == "=" and pattrs[j + 2].isidentifier()), "")
 
 
+def _extended(toks: list[str], pos: int) -> tuple[list[str], str]:
+    """The words between angle brackets after the name of a class or protocol, and the superclass."""
+    words, above = [], ""
+    while pos < len(toks):
+        if (angle := skip_angle(toks, pos)) is not None:
+            pos, words = angle[0], words + angle[1]
+        elif toks[pos] == "(":
+            pos = skip_balanced(toks, pos, "(", ")")
+        elif toks[pos] == ":" and pos + 1 < len(toks):
+            above, pos = toks[pos + 1], pos + 2
+        else:
+            break
+    return words, above
+
+
+def _keep(reader, fn: RawFunc, name: str = "") -> None:
+    """Takes a method. A property goes by its `name` too, where nothing else has that. If a class and its objects each
+    have a method by the same name, both are kept."""
+    functions, key = reader.unit.functions, f"{fn.owner}.{fn.name}".lstrip(".")
+    known = functions.get(key)
+    if known is not None and known.name == fn.name and known.is_static != fn.is_static:
+        functions["-+"[known.is_static] + key], functions["-+"[fn.is_static] + key] = known, fn
+    functions[key] = fn
+    if name:
+        functions.setdefault(f"{fn.owner}.{name}".lstrip("."), fn)
+
+
 def _forget_parameters(reader, toks: list[str], pos: int, inner: list[str]) -> None:
     """Every object is an `id` for the type parameters of a class, as in `NSArray<ObjectType>`, once it's compiled."""
     names = {name for name, after in zip(inner, [*inner[1:], ","]) if name.isidentifier() and after in (",", ":")
@@ -42,12 +69,14 @@ def parse_objc_block(reader, toks: list[str], pos: int, header: str, assume_nonn
         reader.objc_types.update(fwd)
         return k + 1, assume_nonnull
     owner = toks[pos] if pos < len(toks) and toks[pos].isidentifier() else ""
-    if not is_proto and (made_for := skip_angle(toks, pos + 1)) is not None:
-        _forget_parameters(reader, toks, *made_for)
     if owner:
         reader.objc_types.add(owner)
-        if is_proto:
-            reader.unit.protocols.setdefault(owner, {})
+        reader.unit.protocols |= {owner} if is_proto else set()
+        (words, above), known = _extended(toks, pos + 1), reader.unit.extends.setdefault(owner, [])
+        known[:0] = [each for each in words if each in reader.unit.protocols and each not in known]
+        known += [above] if above else []
+    if not is_proto and (made_for := skip_angle(toks, pos + 1)) is not None:
+        _forget_parameters(reader, toks, *made_for)
     s_end, s_prop, s_getter, s_setter, s_ro = (
         reader.conv.syntax_set(r) for r in ("objc_end", "objc_property", "objc_getter", "objc_setter", "objc_readonly"))
     s_nb, s_ne = reader.conv.syntax_set("assume_nonnull_begin"), reader.conv.syntax_set("assume_nonnull_end")
@@ -59,7 +88,7 @@ def parse_objc_block(reader, toks: list[str], pos: int, header: str, assume_nonn
             assume_nonnull, pos = (t in s_nb), pos + 1
         elif t in ("-", "+") and pos + 1 < len(toks) and toks[pos + 1] == "(":
             end = find_decl_end(toks, pos, reader.s_tags, reader.s_attr_paren, s_end)
-            _parse_objc_method(reader, toks[pos + 1:end], owner, t == "+", header, assume_nonnull, real, is_proto)
+            _parse_objc_method(reader, toks[pos + 1:end], owner, t == "+", header, assume_nonnull, real)
             pos = end + (1 if end < len(toks) and toks[end] == ";" else 0)
         elif t in s_prop:
             end = find_decl_end(toks, pos, reader.s_tags, reader.s_attr_paren, s_end)
@@ -76,18 +105,16 @@ def parse_objc_block(reader, toks: list[str], pos: int, header: str, assume_nonn
                         getter or cl[-1], reader._parse_type_ref(cl[:-1], meta, assume_nonnull), [], kind="objc_msg",
                         owner=owner, is_static=bool(set(pattrs) & reader.conv.syntax_set("objc_class_prop")),
                         header=header, header_path=real)
-                    reader.unit.functions[f"{owner}.{cl[-1]}" if owner else cl[-1]] = fn
-                    if is_proto and owner:
-                        reader.unit.protocols.setdefault(owner, {})[fn.name] = fn
+                    _keep(reader, fn, cl[-1])
                     if not (set(pattrs) & s_ro) and (void_t := reader.conv.first_token("void_tok")):
                         cust = _prop_attr(pattrs, s_setter)
                         setter = (cust + ":") if cust else f"set{cl[-1][0].upper()}{cl[-1][1:]}:"
                         sfn = RawFunc(setter, RawTypeRef(void_t, void_t), [RawParam(cl[-1], fn.result)],
                                       kind="objc_msg", owner=owner, is_static=fn.is_static, header=header,
                                       header_path=real)
-                        reader.unit.functions.setdefault(f"{owner}.{setter}" if owner else setter, sfn)
-                        if is_proto and owner:
-                            reader.unit.protocols.setdefault(owner, {}).setdefault(setter, sfn)
+                        known = reader.unit.functions.get(f"{owner}.{setter}".lstrip("."))
+                        if known is None or known.is_static != fn.is_static:
+                            _keep(reader, sfn)
             pos = end + (1 if end < len(toks) and toks[end] == ";" else 0)
         else:
             pos += 1
@@ -117,11 +144,11 @@ def _eat_param_attrs(reader, rest: list[str], i: int, s_p_paren: frozenset[str],
 
 
 def _parse_objc_method(reader, toks: list[str], owner: str, is_static: bool, header: str,
-                       assume_nonnull: bool, real: Path | None, is_proto: bool = False) -> None:
+                       assume_nonnull: bool, real: Path | None) -> None:
     if (rp := matched_close(toks, 0, "(", ")")) < 0:
         return
     ret_clean, ret_meta = reader._clean_attrs(toks[1:rp - 1])
-    if owner and len(ret_clean) == 1 and ret_clean[0] in reader.conv.syntax_set("objc_instancetype"):
+    if own := bool(owner) and len(ret_clean) == 1 and ret_clean[0] in reader.conv.syntax_set("objc_instancetype"):
         ret_clean = [owner, "*"]
     rest, sel_parts, params, pre_attrs, tail, i = toks[rp:], [], [], [], [], 0
     s_skip = reader.s_attr_paren | reader.s_bare | reader.s_bare_avail | reader.s_stor | reader.s_bare_attr
@@ -168,9 +195,6 @@ def _parse_objc_method(reader, toks: list[str], owner: str, is_static: bool, hea
             ret_meta["nullable"] = src["nullable"]
     if sel_parts:
         sel = "".join(sel_parts)
-        fn = RawFunc(
-            sel, reader._parse_type_ref(ret_clean, ret_meta, assume_nonnull), params, variadic, "objc_msg",
-            owner=owner, is_static=is_static, availability=ret_meta["avail"], header=header, header_path=real)
-        reader.unit.functions[f"{owner}.{sel}" if owner else sel] = fn
-        if is_proto and owner:
-            reader.unit.protocols.setdefault(owner, {})[sel] = fn
+        _keep(reader, RawFunc(
+            sel, reader._parse_type_ref(ret_clean, ret_meta, assume_nonnull), params, variadic, "objc_msg", owner=owner,
+            is_static=is_static, availability=ret_meta["avail"], header=header, header_path=real, returns_own=own))
