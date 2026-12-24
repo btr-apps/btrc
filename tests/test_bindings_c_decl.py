@@ -560,14 +560,13 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             "typedef void f(int " + "(*" * 1200 + "p" + ")" * 1200 + ");\n",
             "typedef int MY_ATTR " + "(" * 1200 + "16" + ")" * 1200 + ";\n",
             "void f(" + "void (*a)(" * 1200 + "int x" + ")" * 1200 + ");\n",
+            "#if " + "(" * 1500 + "1" + ")" * 1500 + "\nint x;\n#endif\n",
+            "#if " + "!" * 1500 + "1\nint x;\n#endif\n",
         ):
             t0 = time.process_time()
             r = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
             r.read_text(src)
             self.assertLess(time.process_time() - t0, 0.5, src[:40])
-        for src in ("#if " + "(" * 1500 + "1" + ")" * 1500 + "\nint x;\n#endif\n", "#if " + "!" * 1500 + "1\nint x;\n#endif\n"):
-            with self.assertRaisesRegex(conventions.BindingError, "cannot decide"):  # C11 5.2.4.1 asks for 63 levels
-                bind_c.CReader(self.convs["apple"], type_ranges=self.tr).read_text(src)
         # Adversarial O(N) scaling guards (no cubic/quadratic blowup).
         nested = "16"
         for k in range(200):
@@ -763,7 +762,7 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             ("interleaved_demand_1600", "windows", "#define BASE 1\n#define U (BASE + 0)\n"
              + "\n".join(f"#define C_{i} (U + 0)" for i in range(1600)) + "\n#define B_0 (BASE + 0)\n"
              + "\n".join(f"#define B_{i} (B_{i-1} + 0)" for i in range(1, 1600)) + "\n"
-             + "".join(f"#define U (B_{t % 40} + 0)\nenum {{ E_{t} = U }};\n#define U (BASE + 0)\n"
+             + "".join(f"#define U (B_{t} + 0)\nenum {{ E_{t} = U }};\n#define U (BASE + 0)\n"
                        for t in range(1600)), ("E_1599", "1")),
             ("unclosed_str_3000", "windows", '"' + '\\"' * 3000 + '\\', None),
         ):

@@ -10,8 +10,8 @@ import re
 from functools import partial
 from pathlib import Path
 
-from .bind_eval import MAX_NESTING, MAX_TOKENS, eval_int, parse_char_lit
-from .bind_scan import C_TOKEN, header_places, strip_comments
+from .bind_eval import MAX_NESTING, MAX_TOKENS, eval_int_typed, parse_char_lit
+from .bind_scan import C_TOKEN, header_places, matched_close, strip_comments
 from .conventions import BindingError, Convention
 from .store import digest
 
@@ -75,21 +75,60 @@ def take_call(todo: list, hidden: set[str]) -> list[str]:
     return [each for each in call if each.__class__ is str]
 
 
-def expand(toks: list[str], macros: dict, hidden: frozenset[str] = frozenset(), depth: int = 0) -> list[str]:
+class Values(dict):
+    """Macros that are a constant expression in parentheses, each with its value in C, which stands for its text.
+
+    A macro has a value until it changes, or one that it uses does. So a value is worked out once for each change.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.users = {}
+
+    def keep(self, name: str, body: list[str], toks: list[str]) -> list[str]:
+        """What stands for `toks`, all that `body` of `name` expands to: the value if there is one of the same type."""
+        value = eval_int_typed(toks, {}) if matched_close(toks, 0, "(", ")") == len(toks) else None
+        if value is None or value[1] < 0:  # how wide a `long` is depends on the target
+            return toks
+        short = ["(", *["-"][:value[0] < 0], f"{abs(value[0])}{('', 'u', 'LL', 'ULL')[value[1]]}", ")"]
+        if eval_int_typed(short, {}) != value:
+            return toks
+        self[name] = short
+        for used in filter(str.isidentifier, body):
+            self.users.setdefault(used, set()).add(name)
+        return short
+
+    def forget(self, name: str) -> None:
+        todo = [name]
+        while todo:
+            self.pop(name := todo.pop(), None)
+            todo += self.users.pop(name, ())
+
+
+def expand(toks: list[str], macros: dict, hidden: frozenset[str] = frozenset(), depth: int = 0,
+           values: Values | None = None) -> list[str]:
     """`toks` with each macro of `macros` replaced by its body and arguments (C11 6.10.3).
 
     A question to the compiler, such as `__has_attribute(x)`, has the function that answers it as its parameters.
     A macro inside its own expansion stays as it is.
     So does a use of a macro that takes more than MAX_TOKENS steps, or one that doesn't fit the macro's parameters.
     `todo` has the tokens to come, last one first, and a tuple where the expansion of the macro in it ends.
+    `values` gets what is a constant, and not in an argument, whose text can matter. A macro with a call in it isn't
+    kept, since what a call gives can depend on where it stands.
     """
     if macros.keys().isdisjoint(toks) or depth > MAX_NESTING:
         return toks
-    out, todo, inside, start, begin, floor, steps = [], toks[::-1], set(hidden), 0, 0, 0, 0
+    out, todo, inside, start, begin, floor, steps, called = [], toks[::-1], set(hidden), 0, 0, 0, 0, -1
     while todo:
         name, steps = todo.pop(), steps + 1
         if name.__class__ is tuple:
-            inside.discard(name[0])
+            name, at = name
+            inside.discard(name)
+            if values is not None and at > called:
+                out[at:] = values.keep(name, macros[name][1], out[at:])
+            continue
+        if values and name in values:
+            out += values[name]
             continue
         if name not in macros:
             out.append(name)
@@ -103,7 +142,7 @@ def expand(toks: list[str], macros: dict, hidden: frozenset[str] = frozenset(), 
             continue
         params, body = (None, None) if name in inside else macros[name][:2]
         if params is not None:
-            call = take_call(todo, inside)
+            call, called = take_call(todo, inside), len(out)
             if callable(params):
                 out.append(str(int(params("".join(call[1:-1])))) if call else name)
                 continue
@@ -122,7 +161,7 @@ def expand(toks: list[str], macros: dict, hidden: frozenset[str] = frozenset(), 
         if len(inside) == len(hidden):
             floor = len(todo)
         inside.add(name)
-        todo += [(name,), *body[::-1]]
+        todo += [(name, len(out)), *body[::-1]]
     return out
 
 
@@ -140,7 +179,7 @@ class Preprocessor:
             *(role for role in conv.syntax if not NO_MEANING.match(role))) | {
             name for rule in (*conv.rules_of("handle_macro"), *conv.rules_of("const_macro"))
             for name in rule.get("macros", rule.get("macro", "")).split(",")}
-        self.macros, self.once, self.places, self.place = {}, set(), {}, ("", None)
+        self.macros, self.values, self.once, self.places, self.place = {}, Values(), set(), {}, ("", None)
         self.shown = {word: (None, [rule["word"]], "", None) for rule in conv.rules_of("spelling")
                       for word in rule["words"].split(",")}
         self.files, self.missing, self.children, self.parents = {}, {}, {}, {}
@@ -184,7 +223,7 @@ class Preprocessor:
         parts, live, outer = [*DIRECTIVE.split(strip_comments(text)), "", ""], True, []
         for code, word, rest in zip(parts[::3], parts[1::3], parts[2::3]):
             if live and code:
-                self.toks += expand(C_TOKEN.findall(code), self.shown)
+                self.toks += expand(C_TOKEN.findall(code), self.shown, values=self.values)
             role, rest = self.roles.get(word), rest.strip()
             if role in ("pp_if", "pp_ifdef", "pp_ifndef"):
                 outer.append((live, holds := live and self._holds(role, rest)))
@@ -203,6 +242,7 @@ class Preprocessor:
                 name = C_TOKEN.findall(rest)[0]
                 self.macros.pop(name, None)
                 self.shown.pop(name, None)
+                self.values.forget(name)
             elif role in ("pp_include", "pp_include_next"):
                 self._include(word, rest, here, depth)
             elif role == "pp_pragma" and rest in self.s_once and here is not None:
@@ -221,6 +261,7 @@ class Preprocessor:
         self.macros[name] = params, body, *self.place
         if name not in self.named:
             self.shown[name] = self.macros[name]
+            self.values.forget(name)
 
     def _edge(self, kind: str, value) -> None:
         """Marks where a header starts or ends. A statement goes on there only if a bracket is still open."""
@@ -279,9 +320,9 @@ class Preprocessor:
                 tok = "0"
             number = tok.rstrip("uUlL")  # every integer here is as wide as they get (C11 6.10.1)
             out.append(number + "ULL"[tok.count("u") + tok.count("U") == 0:] if tok[0].isdigit() else tok)
-        if (value := eval_int(out, {})) is None:
+        if (value := eval_int_typed(out, {}, max_nesting=MAX_TOKENS)) is None:
             raise BindingError("E0144", f"{self.place[0]}: cannot decide '#if {rest}'")
-        return value != 0
+        return value[0] != 0
 
     def _says(self, ask: str, name: str) -> bool:
         """The answer to `defined` and to `__has_include`, which only a condition asks."""

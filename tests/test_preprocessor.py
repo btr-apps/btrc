@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import bind_pp, bind_scan, conventions, loader  # noqa: E402
+from btrc import bind_c, bind_pp, bind_scan, conventions, loader  # noqa: E402
 
 CLANG = shutil.which("clang") or ""
 TRIPLES = {"linux": "x86_64-linux-gnu", "windows": "x86_64-windows-gnu", "android": "aarch64-linux-android28",
@@ -128,6 +128,37 @@ class Preprocessor(unittest.TestCase):
             found, says = self.macros(reader), self.macros(says)
             self.assertEqual({}, {name: (says.get(name), found.get(name)) for name in (says.keys() | found.keys()) - brought
                                   if says.get(name) != found.get(name)}, header)
+
+
+class ValuesOfMacros(unittest.TestCase):
+    """A macro that is a constant is worked out once, and that changes nothing."""
+
+    SOURCE = (
+        "#define ONE 1\n#define TWO (ONE + 1)\n#define FOUR (TWO * 2)\nenum { FIRST = FOUR };\n"
+        "#undef ONE\n#define ONE 5\nenum { SECOND = FOUR };\n#define TWO_ TWO\n#undef TWO\n#define TWO (7)\n"
+        "enum { THIRD = FOUR, FOURTH = TWO_ };\n"
+        "#define LARGEST (0xffffffff)\n#define NEXT (LARGEST + 1)\n#define LOWEST (-2147483647 - 1)\n#define FAR (1LL)\n"
+        "enum { WRAPS = NEXT, AGAIN = NEXT + 3, BELOW = LOWEST < 0, IS_FAR = (FAR << 40) > 0, LESS = (TWO - 9) * 2 };\n"
+        "#if NEXT\nenum { WIDE = 1 };\n#endif\n"  # a condition works with 64 bits
+        "#define SUM (1) + (2)\nenum { SUMS = SUM * 2, SUMS_AGAIN = SUM * 2 };\n"
+        "#define TEXT_(x) #x\n#define TEXT(x) TEXT_(x)\n#define HEX (0x10)\nenum { SIXTEEN = HEX };\n")
+    WORTH = {"FIRST": 4, "SECOND": 12, "THIRD": 14, "FOURTH": 7, "WRAPS": 0, "AGAIN": 3, "BELOW": 1, "IS_FAR": 1,
+             "LESS": -4, "WIDE": 1, "SUMS": 5, "SUMS_AGAIN": 5, "SIXTEEN": 16}
+
+    def test_a_value_lasts_until_a_macro_that_it_uses_changes(self):
+        reader = bind_c.CReader(conventions.load_conventions(loader.load(ROOT / "spec"))["posix"])
+        reader.read_text(self.SOURCE)
+        self.assertEqual({name: str(value) for name, value in self.WORTH.items()},
+                         {name: each.value for name, each in reader.unit.consts.items() if name in self.WORTH})
+        reader.pp.text("const char *text = TEXT(HEX);\n")
+        self.assertIn("0x10", next(tok for tok in reader.pp.toks if tok[0] == '"'))
+
+    @unittest.skipUnless(shutil.which("cc"), "needs a C compiler")
+    def test_the_compiler_has_the_same_values(self):
+        checks = "".join(f'_Static_assert({name} == {value}, "");\n' for name, value in self.WORTH.items())
+        ran = subprocess.run(["cc", "-std=c11", "-fsyntax-only", "-x", "c", "-"], input=self.SOURCE + checks,
+                             capture_output=True, text=True)
+        self.assertEqual(0, ran.returncode, ran.stderr)
 
 
 if __name__ == "__main__":
