@@ -12,7 +12,7 @@ const i64 CUDA_CHUNK_BYTES = 1048576;
 class CudaTimeline {
 	CUstream stream;
 	Vector<CUevent> events;
-	MemoryRange<i64> tickets;
+	i64[CUDA_MAX_MARKS] tickets = [0; CUDA_MAX_MARKS];
 	i64 placed = 0;
 	i64 reached = 0;
 	i64 completedTicket = 0;
@@ -31,7 +31,6 @@ class CudaTimeline {
 		}
 		self.stream = stream;
 		self.events = made;
-		self.tickets = MemoryRange.allocate<i64>(CUDA_MAX_MARKS);
 	}
 
 	/// The number of the mark that comes after work added now.
