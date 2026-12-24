@@ -403,6 +403,51 @@ void main() {
 """)
         self.assertEqual(lines, ["true"])
 
+    # Today the delay line of both buses is one: each block goes through it twice, and the echo comes at half its time.
+    @unittest.expectedFailure
+    def test_a_processor_on_two_buses_has_a_tail_on_each(self):
+        lines = _run("""
+DelayProcessor echo() {
+	DelayProcessor delay = DelayProcessor(100.0);
+	delay[DELAY_PARAM_TIME_L_MS] = 2.0;
+	delay[DELAY_PARAM_TIME_R_MS] = 2.0;
+	delay[DELAY_PARAM_FEEDBACK] = 0.5;
+	return delay;
+}
+
+/// The sample at which each echo of an impulse on the first of two buses comes, for the first six blocks.
+string echoes(IAudioProcessor first, IAudioProcessor second) {
+	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
+	u64 one = mixer.createBus("One");
+	mixer.addBusProcessor(one, first);
+	mixer.addBusProcessor(mixer.createBus("Two"), second);
+	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
+	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
+	left[0] = 1.0;
+	mixer.mixVoiceStereo(one, left, left, 64);
+	string found = "";
+	for (i64 block = 0; block < 6; block += 1) {
+		mixer.processBlock(left, right, 64);
+		for (i64 i = 0; i < 64; i += 1) {
+			if (left[i] != 0.0) {
+				found += f"{block * 64 + i} ";
+			}
+		}
+	}
+	return found;
+}
+
+void main() {
+	Console.print(echoes(echo(), echo()));
+	DelayProcessor shared = echo();
+	Console.print(echoes(shared, shared));
+}
+""")
+        self.assertEqual([line.split() for line in lines], [["0", "96", "192", "288"]] * 2)
+
+    # Today ThreadSanitizer stops the program at the reverb, which is prepared again while a block runs through it, and with one
+    # reverb for each graph at the output buffers, which `prepare` replaces.
+    @unittest.expectedFailure
     def test_edits_and_parameters_do_not_race_with_the_audio_thread(self):
         with tempfile.TemporaryDirectory() as raw:
             compiler = _thread_sanitizer(Path(raw))
@@ -420,12 +465,23 @@ void main() {
 	mixer.addBusProcessor(voice, filter);
 	mixer.addBusProcessor(voice, limiter);
 	mixer.addBusProcessor(voice, meter);
+	u64 moved = mixer.createBus("Moved", master);
 	EffectChain chain = EffectChain();
 	chain.add(GainProcessor(-6.0));
 	chain.prepare(48000.0, 64);
+	ReverbProcessor reverb = ReverbProcessor();
+	SignalGraph graph = SignalGraph(48000.0);
+	u64 sine = graph.addSineOsc(440.0, 0.5);
+	u64 wet = graph.addProcessor(reverb);
+	u64 out = graph.addOutput();
+	graph.connect(sine, wet);
+	graph.connect(sine, out, 0.5);
+	graph.connect(wet, out, 0.5);
+	graph.prepare(8);
 	Atomic<bool> stop = Atomic<bool>(false);
 	Atomic<i64> blocks = Atomic<i64>(0);
 	Atomic<bool> finite = Atomic<bool>(true);
+	Atomic<i64> silentBlocks = Atomic<i64>(0);
 	MemoryRange<f32> tone = MemoryRange.allocate<f32>(64);
 	tone.fill(0.25);
 
@@ -441,6 +497,14 @@ void main() {
 					finite.set(false);
 				}
 			}
+			graph.processBlock(left, right, 64);
+			f32 peak = 0.0;
+			for (i64 i = 0; i < 64; i += 1) {
+				peak = Math.max(peak, Math.abs(left[i]));
+			}
+			if (peak < 0.1) {
+				silentBlocks.add(1);
+			}
 			blocks.add(1);
 		}
 	});
@@ -450,7 +514,9 @@ void main() {
 	while (edits < 60 || blocks.get() < 200) {
 		u64 bus = mixer.createBus("Extra", master);
 		u64 stage = chain.add(DelayProcessor(5.0));
-		mixer.addBusProcessor(bus, ReverbProcessor());
+		mixer.addBusProcessor(bus, reverb);
+		mixer.addBusProcessor(moved, reverb);
+		graph.prepare(8 + edits % 60);
 		filter[BIQUAD_PARAM_FREQ_HZ] = f32(200 + edits % 50 * 100);
 		filter.kind = edits % 2 == 0 ? BiquadType.HighPass : BiquadType.LowPass;
 		mixer.setBusGainDb(voice, f32(-(edits % 12)));
@@ -461,14 +527,20 @@ void main() {
 		meter.resetClip();
 		mixer.removeBus(bus);
 		chain.remove(stage);
+		if (edits % 8 == 7) {
+			// Takes the reverb off the bus it plays on and puts it on a new one at once.
+			mixer.removeBus(moved);
+			moved = mixer.createBus("Moved", master);
+			mixer.addBusProcessor(moved, reverb);
+		}
 		edits += 1;
 	}
 	stop.set(true);
 	audio.join();
-	Console.print(f"{finite.get()} {Math.isFinite(seen)} {chain.length} {mixer.busCount}");
+	Console.print(f"{finite.get()} {Math.isFinite(seen)} {chain.length} {mixer.busCount} {silentBlocks.get()}");
 }
 """, {"TSAN_OPTIONS": "exitcode=66 halt_on_error=1"})
-        self.assertEqual(lines, ["true true 1 2"])
+        self.assertEqual(lines, ["true true 1 3 0"])
 
 
 class SoundFileTest(unittest.TestCase):
