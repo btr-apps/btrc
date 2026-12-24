@@ -1,7 +1,0 @@
-//! Marker schema for OS-dispatched CSPRNG backend generation.
-
-@schema(fields = "backend", required = "backend")
-schema rng;
-
-@row("rng", backend = "os")
-row active;
