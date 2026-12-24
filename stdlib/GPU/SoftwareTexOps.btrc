@@ -436,10 +436,14 @@ void generateSoftwareMipmaps(SoftwareTextureData tex) {
 		i32 fromH = textureMipExtent(tex.height, m - 1);
 		i32 toW = textureMipExtent(tex.width, m);
 		i32 toH = textureMipExtent(tex.height, m);
-		bool halves = hasPlainBytes(tex.format) && tex.dimension != GpuTextureDimension.D3 && (fromW & 1) == 0 && (fromH & 1) == 0;
+		bool plain = hasPlainBytes(tex.format) && tex.dimension != GpuTextureDimension.D3;
 		for (i32 layer = 0; layer < layers; layer += 1) {
-			if (halves) {
+			if (plain && (fromW & 1) == 0 && (fromH & 1) == 0) {
 				halveSoftwareLevel(tex, m, layer, toW, toH);
+				continue;
+			}
+			if (plain) {
+				averageSoftwareLevel(tex, m, layer, fromW, fromH, toW, toH);
 				continue;
 			}
 			i32 slices = tex.dimension == GpuTextureDimension.D3 ? tex.sliceCountForMip(m) : 1;
@@ -483,6 +487,37 @@ void halveSoftwareLevel(SoftwareTextureData tex, i32 mip, i32 layer, i32 width, 
 				bytes[to + c] = u8((sum + 2) >> 2);
 			}
 			from += texel * 2;
+			to += texel;
+		}
+	}
+}
+
+/// Fills a level from one with any size, byte by byte. The weights are whole numbers over twice the new size, so a value
+/// in the middle between two codes is seen as that, and rounded up.
+void averageSoftwareLevel(SoftwareTextureData tex, i32 mip, i32 layer, i32 fromW, i32 fromH, i32 toW, i32 toH) {
+	MemoryRange<u8> bytes = tex.bytes;
+	i64 texel = tex.texelBytes;
+	i64 stepX = i64(toW) * 2;
+	i64 stepY = i64(toH) * 2;
+	i64 whole = stepX * stepY;
+	for (i32 y = 0; y < toH; y += 1) {
+		i64 atY = i64(y * 2 + 1) * i64(fromH) - i64(toH);
+		i32 y0 = i32(atY / stepY);
+		i64 down = atY - i64(y0) * stepY;
+		i64 upper = tex.texelOffset(0, y0, mip - 1, layer);
+		i64 lower = tex.texelOffset(0, Math.min(y0 + 1, fromH - 1), mip - 1, layer);
+		i64 to = tex.texelOffset(0, y, mip, layer);
+		for (i32 x = 0; x < toW; x += 1) {
+			i64 atX = i64(x * 2 + 1) * i64(fromW) - i64(toW);
+			i64 x0 = atX / stepX;
+			i64 across = atX - x0 * stepX;
+			i64 left = x0 * texel;
+			i64 right = Math.min(x0 + 1, i64(fromW) - 1) * texel;
+			for (i64 c = 0; c < texel; c += 1) {
+				i64 above = i64(bytes[upper + left + c]) * (stepX - across) + i64(bytes[upper + right + c]) * across;
+				i64 below = i64(bytes[lower + left + c]) * (stepX - across) + i64(bytes[lower + right + c]) * across;
+				bytes[to + c] = u8(((above * (stepY - down) + below * down) * 2 + whole) / (whole * 2));
+			}
 			to += texel;
 		}
 	}

@@ -24,7 +24,7 @@ from typing import NamedTuple
 from unittest import mock
 
 from gpu_software_scenes import (
-    BLEND_FACTORS, BLEND_OPS, BLENDS, CELL, COMPARED, COORDINATES, CUBE, CUBE_TEXELS, DEPTHS, DIRECTIONS, EXACT, HLSL, HUGE, LARGEST, LEVEL_TEXELS, LINES,
+    BLEND_FACTORS, BLEND_OPS, BLENDS, CELL, COMPARED, COORDINATES, CUBE, CUBE_TEXELS, DEPTHS, DIRECTIONS, ENDS, EXACT, HLSL, HUGE, LARGEST, LEVEL_TEXELS, LINES,
     MIP_TEXELS, MIPS, MODES, PERSPECTIVE, POINTS, RAW, SIZE, SLOPE, SPECIAL, STEPS, STORED, TEXTURE, TRIANGLES, VALUES, VIEWS, VOLUME, VOLUME_PLACES,
     VOLUME_TEXELS, WILD, bits, f32, packed, program,
 )  # fmt: skip
@@ -523,6 +523,15 @@ class SoftwareDeviceTests(unittest.TestCase):
             with self.subTest((view, scissor, corners)):
                 self.assertEqual(words(line), want)
 
+    def test_the_largest_viewport_shows_each_pixel_once_wherever_it_starts(self):
+        """The two triangles over it share its diagonal: together they cover what is inside, and no pixel twice."""
+        lines = [words(line) for line in printed()["view"][len(VIEWS) - 2 * len(ENDS) : len(VIEWS)]]
+        for (left, _, side, _), (one, other) in zip(ENDS, batched(lines, 2), strict=True):
+            inside = sum(1 << x for x in range(SIZE) if left <= x < left + side)
+            with self.subTest(left):
+                self.assertEqual([a & b for a, b in zip(one, other)], [0] * SIZE)
+                self.assertEqual([a | b for a, b in zip(one, other)], [inside if inside >> y & 1 else 0 for y in range(SIZE)])
+
     def test_a_position_that_is_not_finite_draws_nothing(self):
         for corner, line in zip(WILD, printed()["view"][len(VIEWS) :]):
             with self.subTest(corner):
@@ -845,7 +854,8 @@ class DeviceTests(unittest.TestCase):
         self.assertEqual({number for line in self.lines["levels chained"] for number in numbers_of(line)[::4]}, {2.0})
 
     def check_mipmaps(self) -> None:
-        """A level is the filtered one above it, whose sRGB texels have an error of half a step, stored with the error of a store."""
+        """A level is a filtered sample of the one above it, whose weights can be off by 1/512 for each axis, or whose sRGB
+        texels by half a step, and is stored with the error of a store."""
         for name, (width, height) in MIPS.items():
             raw = MIP_TEXELS[name]
             lines = iter(self.lines[f"mips {name}"])
@@ -857,7 +867,7 @@ class DeviceTests(unittest.TestCase):
                     for (got,), color in zip(struct.iter_unpack("<f", raw), want, strict=True):
                         self.assertAlmostEqual(got, float(color[0]), delta=2 / 256)
                 else:
-                    self.assertLessEqual(steps_off(name, raw, want), 0.5 + self.freedom.store, name)
+                    self.assertLessEqual(steps_off(name, raw, want), (0.5 if name.endswith("Srgb") else 255 * 2 / 512) + self.freedom.store, name)
 
     def check_depths(self) -> None:
         """Depths of 32 bits are equal. For 24 bits, Vulkan lets a unit of the bias be up to 2 steps, and a depth be

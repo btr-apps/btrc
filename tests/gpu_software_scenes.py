@@ -638,6 +638,8 @@ STORED = (
 )  # fmt: skip
 VALUES = [f32(v) for v in (0.0, 1.0, 0.5, -1.0, 2.0, 1 / 3, 0.9999, 0.18, 0.04, 0.0031308, 0.002, 1e-8, 0.73, 2.5, 100.7, -3.9, 65504.0, 65519.0, 65520.0, 65535.4, 65536.0, 3e9, 5e9, -5e9, 0.4995117, 127.5 / 255, 0.2, 0.6)]
 SPECIAL = [math.nan, math.inf, -math.inf, 0.25]
+# 0xFEDCBA98 and the three numbers above it, and one of the lowest signed numbers, for each of three vertices.
+EXACT = [*range(0xFEDCBA98, 0xFEDCBA9C), 2**31 + 1] * 3
 
 # The texels that the loads read: every code of 8 bits, and random ones of the others.
 RAW = {
@@ -766,7 +768,7 @@ def spread(right: float, down: float) -> list[int]:
     return [w for x, y in ((0, 0), (32, 0), (0, 32)) for w in vertex(Fraction(x), Fraction(y), 0.5, 1.0, (x * right / 64, y * down / 64, 0.0, 1.0))]
 
 
-MIPS = {"RGBA8Unorm": (8, 4), "RGBA8UnormSrgb": (4, 4), "R32Float": (5, 3)}
+MIPS = {"RGBA8Unorm": (12, 6), "RGBA8UnormSrgb": (4, 4), "R32Float": (5, 3)}
 MIP_TEXELS = {name: random.Random(10).randbytes(w * h * 4) if name != "R32Float" else struct.pack(f"<{w * h}f", *texel_values(w * h, 11)) for name, (w, h) in MIPS.items()}
 
 
@@ -852,7 +854,11 @@ def view_cases(count: int, seed: int) -> list[tuple[tuple[float, ...], tuple[int
     return cases
 
 
-VIEWS = view_cases(400, 18)
+# The largest viewport over the target, from its first pixel to its last one, and at the lowest and the highest start that
+# WebGPU allows, where it shows nothing. The two triangles share the diagonal, which goes through centers of pixels.
+ENDS = [(float(at), float(at), float(LARGEST), float(LARGEST)) for at in (0, -LARGEST // 2, 8 - LARGEST, 16 - LARGEST, -2 * LARGEST, LARGEST - 1)]
+HALVES = [[(-1.0, -1.0, 1.0), (1.0, -1.0, 1.0), (-1.0, 1.0, 1.0)], [(1.0, 1.0, 1.0), (-1.0, 1.0, 1.0), (1.0, -1.0, 1.0)]]
+VIEWS = view_cases(400, 18) + [(view, (0, 0, 16, 16), corners) for view in ENDS for corners in HALVES]
 # Positions (x, y, z, w) with a number that isn't finite, or so large that only an f64 holds what the viewport makes of it.
 ODD = [math.inf, -math.inf, math.nan]
 WILD = [[(odd if k == n else c) for k, c in enumerate((-1.0, -1.0, 0.5, 1.0))] for odd in ODD for n in range(4)]
@@ -968,10 +974,6 @@ def scene_calls(software: bool) -> list[str]:
 def screen_triangle(shape: tuple[tuple[int, int, float], ...]) -> list[int]:
     """The vertices of a triangle in a target of 4 x 4 pixels."""
     return [w for x, y, z in shape for w in vertex(Fraction(x), Fraction(y), z, 1.0, (1.0,) * 4, 4)]
-
-
-# 0xFEDCBA98 and the three numbers above it, and one of the lowest signed numbers, for each of three vertices.
-EXACT = [*range(0xFEDCBA98, 0xFEDCBA9C), 2**31 + 1] * 3
 
 
 def guarded(call: str) -> str:
