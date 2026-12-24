@@ -127,7 +127,8 @@ def _emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], flo
                 arg_by_idx[p.orig_idx] = wp("outArrArg").format(name=p.name)
             outs.append(p)
             continue
-        safe_params.append(wp("paramCloses" if p in closes_ps else "param").format(type=p.btrc_type, name=p.name))
+        if p.role != "callback_fn" or not p.elem_type:  # else its context is the parameter that takes it
+            safe_params.append(wp("paramCloses" if p in closes_ps else "param").format(type=p.btrc_type, name=p.name))
         if p.check == "nonNegative":
             preps.append(wp("nonNegCheck").format(name=p.name, op=fn.name))
         elif p.check.startswith("choice_elem:"):

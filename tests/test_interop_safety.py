@@ -247,7 +247,6 @@ class CallsWithCallbacks(Interop):
         '[[native.bindings.callbacks]]\nname = "Seen"\nsig-type = "seen_fn"\n'
         'calls = [{ symbol = "each_byte", fn = "seen", ctx = "user" }]\n')
 
-    @unittest.expectedFailure  # an override can't name 'each_byte', and without one "param 'label' not bindable"
     def test_a_call_with_a_callback_takes_all_that_others_take(self):
         self.prints(
             ["6 6", "9 12", "refused"], self.MANIFEST, EACH,
@@ -259,7 +258,6 @@ class CallsWithCallbacks(Interop):
             '\t\ttotal = each_byte(seen, "wrong", data, null);\n\t} catch (PlatformError e) {\n'
             '\t\tConsole.print("refused");\n\t} finally {\n\t\tseen.close();\n\t}\n}\n')
 
-    @unittest.expectedFailure  # this builds, and C reads the callback's context as text
     def test_the_context_of_a_callback_is_a_context_argument(self):
         self.refuses(
             "'name' of 'say'", '[[native.bindings.callbacks]]\nname = "Seen"\nsig-type = "seen_fn"\n'

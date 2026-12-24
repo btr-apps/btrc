@@ -1,10 +1,10 @@
-"""Expanded `[[native.bindings.com-calls]]` and direct callback-taking C call emitters."""
+"""`[[native.bindings.com-calls]]`, and the C functions that take a declared callback."""
 
 from __future__ import annotations
 
 from . import bind_handles as bhand, bind_rec as brec, bind_report as brep, bind_rules as br
 from .bind_report import check_bind
-from .conventions import BindingError, BoundParam, ClassifiedModule, Convention, RawUnit, Surface
+from .conventions import BindingError, BoundFunc, BoundParam, ClassifiedModule, Convention, RawUnit, Surface
 
 COM_PARAM_KEYS = frozenset({"name", "role", "c-type", "type", "handle", "view", "elem", "nullable"})
 COM_FORBID = frozenset({"target", "target_raw", "raw_res", "err_code", "res_out", "e_prep"})
@@ -281,93 +281,23 @@ def emit_com_call(surf: Surface, conv: Convention, spec: dict, scalar_types: fro
                             **({"realtime": True} if rt else {})}
 
 
-def emit_cb_call(surf: Surface, conv: Convention, cb_name: str, mode: str, call_spec: dict,
-                 mod: ClassifiedModule, unit: RawUnit, reserved: frozenset[str],
-                 type_ranges: dict[str, tuple[int, int]], used_top: set[str],
-                 handle_meta: dict[str, dict] | None = None) -> tuple[list[str], dict]:
-    """Emits a safe wrapper for a C function accepting a declared callback token `(fn, ctx)` or block."""
-    check_bind(not isinstance(call_spec, dict) or bool(set(call_spec) - CALL_KEYS),
-               f"callback '{cb_name}' call entry is invalid")
-    nl_list = call_spec.get("nullable", ())
-    check_bind(not isinstance(nl_list, (list, tuple)) or not all(isinstance(x, str) for x in nl_list),
-               f"callback '{cb_name}' call 'nullable' must be string list")
-    nl_names, used_nl, sym = set(nl_list), set(), call_spec.get("symbol", "")
-    brec.check_c_helper(sym, f"callback '{cb_name}' call", unit)
-    fn, fn_p, ctx_p = unit.functions[sym], call_spec.get("fn", ""), call_spec.get("ctx", "")
-    check_bind(fn.variadic, f"callback call '{sym}' cannot target variadic C entry")
-    cp, wp = lambda k: surf.part("cb", k), lambda k: surf.part("wrapper", k)
-    raw_void, raw_ptr, rb = (surf.part("module", k) for k in ("rawVoid", "rawPtr", "rawBool"))
-    c_tok, ap = conv.first_token("const_tok"), surf.part("module", "abiParam")
-    hmeta = handle_meta if handle_meta is not None else {}
-    has_h = lambda r, _ct="": bhand.has_pattern_handle(conv, r)
-    abi_ps, safe_ps, call_args, preps, rep_ps = [], [wp("param").format(type=cb_name, name="cb_tok")], [], [], []
-    seen_fn, seen_ctx, fn_c_used, taken = False, not bool(ctx_p), "", set(reserved) | {"cb_tok", "raw_res"}
-    for idx, p in enumerate(fn.params):
-        pname = p.name or f"arg{idx}"
-        sname = br.safe_param_name(pname, idx, taken)
-        if pname == fn_p:
-            seen_fn = True
-            if mode == "objcBlock":
-                fn_c_used = cp("cVoidPtr")
-                abi_ps.append(ap.format(c_type=fn_c_used, raw_type=raw_ptr, name=sname))
-                call_args.append(cp("tokRawArg").format(name="cb_tok"))
-            else:
-                fct = call_spec.get("fn-c-type", "") or p.type.raw
-                check_bind(not brec.valid_fnptr(fct), f"callback call '{sym}' has unsafe fn C type '{fct}'")
-                fn_c_used = " ".join(fct.split())
-                abi_ps.append(ap.format(c_type=fn_c_used, raw_type=cp("foreignFn"), name=sname))
-                call_args.append(cp("tokFnArg").format(name="cb_tok"))
-        elif ctx_p and pname == ctx_p:
-            seen_ctx = True
-            pr = br.resolve_alias(p.type, unit, conv, lambda _r, _ct="": False, type_ranges, rb)
-            check_bind(pr.pointers < 1 or pr.array_len is not None,
-                       f"callback call '{sym}' ctx '{pname}' requires pointer C type")
-            abi_ps.append(ap.format(c_type=brec.norm_c_abi(br.format_c_abi(pr.raw, pr.c_tag, c_tok), "ctx"),
-                                    raw_type=raw_ptr, name=sname))
-            call_args.append(cp("tokSlotArg").format(name="cb_tok"))
-        else:
-            pr = br.resolve_alias(p.type, unit, conv, has_h, type_ranges, rb)
-            ct = brec.norm_c_abi(br.format_c_abi(pr.raw, pr.c_tag, c_tok), "param")
-            if (pr.pointers == 0 and not pr.c_tag and (tm := conv.type_maps.get(pr.raw))
-                    and not tm.get("valueRecord") and (bt := tm["to"]) != raw_void):
-                abi_ps.append(ap.format(c_type=ct, raw_type=bt, name=sname))
-                safe_ps.append(wp("param").format(type=bt, name=sname))
-                call_args.append(sname)
-                rep_ps.append({"name": sname, "c_type": ct, "type": bt})
-            elif (hm := bhand.match_conv_handle_c(ct, pr.raw, pr.c_tag, conv, mod, surf,
-                                                  hmeta, unit, used_top, reserved)) is not None:
-                is_nl = (pname in nl_names or sname in nl_names or pr.nullable is True
-                         or (pr.nullable is not False and hm.get("nullable") and not pr.in_nonnull_region))
-                used_nl.update(x for x in (pname, sname) if x in nl_names)
-                bt = _opt(surf, hm["name"], is_nl)
-                abi_ps.append(ap.format(c_type=hm.get("abi_type") or ct, raw_type=hm["raw_type"], name=sname))
-                safe_ps.append(wp("param").format(type=bt, name=sname))
-                preps.append((wp("handleDecl").format(raw_type=hm["raw_type"], name=sname,
-                                                      zero=wp("zeroPtr" if hm["is_ptr"] else "zeroInt")) + "\n"
-                              + wp("optHandleVal").format(name=sname) + "\n") if is_nl
-                             else cp("handlePrep").format(raw_type=hm["raw_type"], name=sname))
-                call_args.append(f"{sname}_raw")
-                rep_ps.append({"name": sname, "c_type": ct, "type": bt, **({"nullable": True} if is_nl else {})})
-            else:
-                raise BindingError("E0144", f"callback call '{sym}' param '{pname}' ({p.type.raw}) not bindable")
-    check_bind(not seen_fn or not seen_ctx or bool(nl_names - used_nl),
-               f"callback call '{sym}' missing fn/ctx or unknown nullable parameter")
-    rr = br.resolve_alias(fn.result, unit, conv, lambda _r, _ct="": False, type_ranges, rb)
-    check_bind(rr.pointers > 0 or bool(rr.c_tag) or rr.raw not in conv.type_maps
-               or bool(conv.type_maps[rr.raw].get("valueRecord")),
-               f"callback call '{sym}' result '{fn.result.raw}' not bindable")
-    r_ct, r_bt = brec.norm_c_abi(br.format_c_abi(rr.raw, rr.c_tag, c_tok), "result"), conv.type_maps[rr.raw]["to"]
-    out_name = call_spec.get("name", sym)
-    check_bind(not brec.is_id(out_name) or out_name in reserved or out_name in used_top,
-               f"invalid or colliding callback call name '{out_name}'")
-    used_top.add(out_name)
-    raw_name = f"raw_cb_{out_name}"
-    bridge = surf.part("module", "cBridge").format(symbol=sym, c_result=r_ct, raw_result=r_bt,
-                                                   raw_name=raw_name, raw_params=", ".join(abi_ps))
-    call_s = (wp("callVoid").format(raw_name=raw_name, args=", ".join(call_args)) + "\n" if r_bt == raw_void
-              else wp("callAssign").format(raw_result=r_bt, raw_name=raw_name, args=", ".join(call_args)) + "\n"
-              + wp("retStmt").format(expr="raw_res") + "\n")
-    wrap = cp("comCallWrap").format(attrs="", ret_type=r_bt, name=out_name, params=", ".join(safe_ps),
-                                    body="".join(preps) + call_s)
-    return [bridge, wrap], {"name": out_name, "symbol": sym, "fn": fn_p, "ctx": ctx_p,
-                            "fn_c_type": fn_c_used, "c_result": r_ct, "result": r_bt, "params": rep_ps}
+def classify_call(cls, cb: dict, call: dict) -> BoundFunc:
+    """The C function of an entry in a callback's `calls`: its `fn` and `ctx` take that callback, which comes first."""
+    name, fn_only = cb["name"], not brep.takes_context(cb)
+    check_bind(not isinstance(call, dict) or bool(set(call) - CALL_KEYS), f"callback '{name}' call entry is invalid")
+    sym, nulls, ctx = call.get("symbol", ""), call.get("nullable", ()), call.get("ctx", "")
+    check_bind(not isinstance(nulls, (list, tuple)) or not all(isinstance(x, str) for x in nulls),
+               f"callback '{name}' call 'nullable' must be string list")
+    check_bind(fn_only and bool(ctx), f"callback '{name}' has no context, so its call cannot specify 'ctx'")
+    check_bind(not call.get("fn") or not (ctx or fn_only), f"callback '{name}' call '{sym}' names no 'fn' or 'ctx'")
+    brec.check_c_helper(sym, f"callback '{name}' call", cls.unit)
+    out = call.get("name", sym)
+    check_bind(not brec.is_id(out) or out in cls.reserved or out in cls.used_fns,
+               f"invalid or colliding callback call name '{out}'")
+    fn = cls.classify_func(cls.unit.functions[sym], sym, out, {
+        **{x: "nullable" for x in nulls}, call["fn"]: f"callback_fn:{name}",
+        **({ctx: f"callback_ctx:{name}"} if ctx else {})}, call.get("fn-c-type", ""))
+    fn.params.sort(key=lambda p: ("callback_ctx", "callback_fn", p.role).index(p.role))
+    if ctx:
+        fn.params[1].elem_type = fn.params[0].name
+    return fn

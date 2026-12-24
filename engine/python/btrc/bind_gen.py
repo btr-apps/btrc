@@ -276,9 +276,9 @@ def run_bind_job(job: dict) -> bytes:
         float_types = frozenset(name for name, t in loaded.types.items() if t.mantissa is not None)
         extras_cfg = job.get("extras", {})
         aug_conv, _ = bind_cb.prepare_convention(conv, extras_cfg, surf, unit)
-        valid_views, cb_names = bind_cb.collect_views_and_cbs(extras_cfg, surf)
+        valid_views = bind_cb.collect_views(extras_cfg, surf)
         clf = Classifier(job["module"], aug_conv, surf, unit, reserved, job.get("overrides", {}),
-                         byte_types, int_types, signed_types, type_ranges, valid_views, cb_names)
+                         byte_types, int_types, signed_types, type_ranges, valid_views, extras_cfg.get("callbacks", ()))
         classified = clf.classify_all(job["symbols"], [(name, is_sdk) for name, is_sdk, _ in files])
         native_floats = frozenset(name for name, t in loaded.types.items()
                                   if t.mantissa is not None and t.mantissa >= 24)
