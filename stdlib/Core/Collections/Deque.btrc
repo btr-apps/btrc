@@ -16,10 +16,7 @@ public class Deque<T> implements IIterable<T> {
 	i64 count = 0;
 
 	/// Creates an empty deque with room for at least `capacity` elements.
-	public Deque(i64 capacity = 0) {
-		if (capacity < 0) {
-			throw IndexError(capacity, 0);
-		}
+	@requires(capacity >= 0) public Deque(i64 capacity = 0) {
 		if (capacity > DEQUE_MAX_CAPACITY) {
 			throw OutOfMemory(capacity);
 		}
