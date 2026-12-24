@@ -1,6 +1,6 @@
 //! Exif: pure-btrc TIFF/EXIF IFD parser supporting little-endian (`II`), big-endian (`MM`), Sub-IFDs, and cycle guards.
 
-import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Core.Bytes.{Bytes, ByteWriter};
 import Library.Core.Text.UTF8;
 import Library.Image.{ExifTables, ImageHeaders, JpegBits};
 
@@ -486,19 +486,19 @@ class ExifDirectories {
 /// Pure-btrc TIFF/EXIF reader.
 public class ExifReader {
 	@inline static u16 readU16(MemoryRange<u8> buf, i64 off, bool be) {
-		return be ? CodecOps.readU16BE(buf, off) : CodecOps.readU16LE(buf, off);
+		return be ? Bytes.readU16BE(buf, off) : Bytes.readU16LE(buf, off);
 	}
 
 	@inline static u32 readU32(MemoryRange<u8> buf, i64 off, bool be) {
-		return be ? CodecOps.readU32BE(buf, off) : CodecOps.readU32LE(buf, off);
+		return be ? Bytes.readU32BE(buf, off) : Bytes.readU32LE(buf, off);
 	}
 
 	@inline private static i16 readI16(MemoryRange<u8> buf, i64 off, bool be) {
-		return be ? CodecOps.readI16BE(buf, off) : CodecOps.readI16LE(buf, off);
+		return be ? Bytes.readI16BE(buf, off) : Bytes.readI16LE(buf, off);
 	}
 
 	@inline private static i32 readI32(MemoryRange<u8> buf, i64 off, bool be) {
-		return be ? CodecOps.readI32BE(buf, off) : CodecOps.readI32LE(buf, off);
+		return be ? Bytes.readI32BE(buf, off) : Bytes.readI32LE(buf, off);
 	}
 
 	static ExifValue decodeValue(MemoryRange<u8> tiff, i64 dataOff, ExifFieldType ft, u32 count, i64 byteLen, bool be) {
@@ -544,9 +544,9 @@ public class ExifReader {
 			case ExifFieldType.SRational:
 				return ExifValue.SRational(ExifReader.readI32(tiff, at, be), ExifReader.readI32(tiff, at + 4, be));
 			case ExifFieldType.Float:
-				return ExifValue.Float(f64(be ? CodecOps.readF32BE(tiff, at) : CodecOps.readF32LE(tiff, at)));
+				return ExifValue.Float(f64(be ? Bytes.readF32BE(tiff, at) : Bytes.readF32LE(tiff, at)));
 			case ExifFieldType.Double:
-				return ExifValue.Float(be ? CodecOps.readF64BE(tiff, at) : CodecOps.readF64LE(tiff, at));
+				return ExifValue.Float(be ? Bytes.readF64BE(tiff, at) : Bytes.readF64LE(tiff, at));
 			default:
 				return ExifValue.Bytes(tiff.slice(at, 1));
 		}
@@ -572,7 +572,7 @@ public class ExifReader {
 	}
 
 	/// Writes a directory's entry for the orientation, a SHORT. It stands at the start of the four bytes for the value.
-	private static void writeOrientation(ByteBuffer out, i64 orientation, bool isBigEndian) {
+	private static void writeOrientation(ByteWriter out, i64 orientation, bool isBigEndian) {
 		if (isBigEndian) {
 			out.writeU16BE(u16(ExifTag.Orientation));
 			out.writeU16BE(u16(ExifFieldType.Short));
@@ -590,7 +590,7 @@ public class ExifReader {
 
 	/// An EXIF block that says nothing but the orientation.
 	static MemoryRange<u8> onlyOrientation(i64 orientation) {
-		ByteBuffer out = ByteBuffer(26);
+		ByteWriter out = ByteWriter(26);
 		out.writeBytes(TiffHeader(false, 8).encode());
 		out.writeU16LE(1);
 		ExifReader.writeOrientation(out, orientation, false);
@@ -611,7 +611,7 @@ public class ExifReader {
 			if (at == null) {
 				return null;
 			}
-			ByteBuffer out = ByteBuffer(bytes.length);
+			ByteWriter out = ByteWriter(bytes.length);
 			out.writeBytes(bytes.slice(0, start + at));
 			ExifReader.writeOrientation(out, orientation, directories.isBigEndian);
 			out.writeBytes(bytes.sliceFrom(start + at + ExifRecord.byteSize()));
@@ -652,7 +652,7 @@ public class ExifReader {
 			if (pos + 2 > jpegBytes.length) {
 				throw FormatError("EXIF: truncated JPEG segment length");
 			}
-			i64 segLen = i64(CodecOps.readU16BE(jpegBytes, pos));
+			i64 segLen = i64(Bytes.readU16BE(jpegBytes, pos));
 			if (segLen < 2 || pos + segLen > jpegBytes.length) {
 				throw FormatError("EXIF: JPEG segment length out of bounds");
 			}

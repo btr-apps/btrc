@@ -151,12 +151,12 @@ class Compressed(Text):
         calls = "".join(f'\tshow("{name}", "{data.hex()}", null);\n' for name, data in streams.items())
         calls += "".join(f'\tshow("at most {most}", "{(first + second).hex()}", {most});\n' for most in (12, 11, 6, 5))
         lines = self.run_program("Joined", f"""
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.Hex;
 import Library.Core.Compression.{{CompressionError, Gzip}};
 
 void show(string name, string hex, i64? most) {{
 	try {{
-		Console.print(f"{{name}}: {{string.fromBytes(Gzip.decompress(Bytes.hexDecode(hex), most))}}");
+		Console.print(f"{{name}}: {{string.fromBytes(Gzip.decompress(Hex.decode(hex), most))}}");
 	}} catch (CompressionError error) {{
 		Console.print(f"{{name}}: error, {{error.message()}}");
 	}}
@@ -176,7 +176,7 @@ void main() {{
 class ZipNames(Text):
     def test_other_programs_read_the_names(self):
         self.run_program("ZipNames", """
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.Hex;
 import Library.Core.Compression.Zip;
 
 i32 main(Vector<string> args) {
@@ -184,10 +184,10 @@ i32 main(Vector<string> args) {
 	for name in ["plain.txt", "é/中.txt", "😀", "half" + "é".slice(0, 1)] {
 		writer.addText(name, name);
 	}
-	Console.print(Bytes.hexEncode(writer.finish()));
+	Console.print(Hex.encode(writer.finish()));
 	if (args.length > 1) {
-		for entry in ZipReader.open(Bytes.hexDecode(args[1])).entries() {
-			Console.print(Bytes.hexEncode(entry.name.toBytes()));
+		for entry in ZipReader.open(Hex.decode(args[1])).entries() {
+			Console.print(Hex.encode(entry.name.toBytes()));
 		}
 	}
 	return 0;
@@ -206,13 +206,13 @@ i32 main(Vector<string> args) {
 
     def test_a_count_of_entries_that_the_directory_has_no_room_for(self):
         self.run_program("ZipCount", """
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.Hex;
 import Library.Core.Compression.{CompressionError, Zip};
 
 i32 main(Vector<string> args) {
 	for (i64 i = 1; i < args.length; i += 1) {
 		try {
-			Console.print(ZipReader.open(Bytes.hexDecode(args[i])).entries().length);
+			Console.print(ZipReader.open(Hex.decode(args[i])).entries().length);
 		} catch (CompressionError error) {
 			Console.print(error.message());
 		}
@@ -524,13 +524,13 @@ class DeflateCodes(Text):
             self.block({a: 1, ord("b"): 1, end: 1}, [0], [(0, 1), (1, 1)]), self.block({a: 1, ord("b"): 1}, [0], [(0, 1), (0, 32)]),
         ]
         self.run_program("DeflateCodes", """
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.Hex;
 import Library.Core.Compression.{Deflate, CompressionError};
 
 i32 main(Vector<string> args) {
 	for (i64 at = 1; at < args.length; at += 1) {
 		try {
-			Console.print("=" + Bytes.toString(Deflate.decompress(Bytes.hexDecode(args[at]))));
+			Console.print("=" + string.fromBytes(Deflate.decompress(Hex.decode(args[at]))));
 		} catch (CompressionError error) {
 			Console.print("error");
 		}
@@ -587,13 +587,13 @@ class BrotliStreams(Text):
 
     def decompress(self, streams: list[bytes]) -> list[bytes | str]:
         self.run_program("BrotliStreams", """
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.Hex;
 import Library.Core.Compression.{Brotli, CompressionError};
 
 i32 main(Vector<string> args) {
 	for (i64 at = 1; at < args.length; at += 1) {
 		try {
-			Console.print("=" + Bytes.hexEncode(Brotli.decompress(Bytes.hexDecode(args[at]))));
+			Console.print("=" + Hex.encode(Brotli.decompress(Hex.decode(args[at]))));
 		} catch (CompressionError error) {
 			Console.print(error.message());
 		}
@@ -844,7 +844,7 @@ Vector<string> halves() {
 
     def test_a_broken_part_is_one_character_everywhere(self):
         lines = self.run_program("BrokenParts", self.HALVES + """
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.Hex;
 import Library.Core.Data.JSON;
 import Library.Core.Text.{Unicode, UTF8};
 
@@ -880,12 +880,12 @@ void main() {
 class TextFromBytes(Text):
     def test_only_utf_8_becomes_a_string(self):
         self.run_program("StrictText", """
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.Hex;
 
 void look(string hex) {
 	try {
-		string text = string.fromBytes(Bytes.hexDecode(hex));
-		Console.print(Bytes.hexEncode(text.toBytes()));
+		string text = string.fromBytes(Hex.decode(hex));
+		Console.print(Hex.encode(text.toBytes()));
 	} catch (FormatError error) {
 		Console.print(error.message());
 	}
@@ -902,7 +902,7 @@ i32 main(Vector<string> args) {
 			Console.print(error.message());
 		}
 	}
-	Console.print(string.fromBytes(Bytes.hexDecode("61ff"), 1));
+	Console.print(string.fromBytes(Hex.decode("61ff"), 1));
 	return 0;
 }
 """)
@@ -925,11 +925,11 @@ i32 main(Vector<string> args) {
         caption = b"caf\xe9\0"
         photo = b"II*\0" + (8).to_bytes(4, "little") + b"\1\0" + struct.pack("<HHII", 0x010E, 2, len(caption), 26) + bytes(4) + caption
         lines = self.run_program("Caption", f"""
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.Hex;
 import Library.Image.{{Exif, ExifTables}};
 
 void main() {{
-	Console.print(ExifReader.parse(Bytes.hexDecode("{photo.hex()}")).getString(ExifTag.ImageDescription) || "none");
+	Console.print(ExifReader.parse(Hex.decode("{photo.hex()}")).getString(ExifTag.ImageDescription) || "none");
 }}
 """, {"btrc.toml": manifest("Caption", "Library.Core", "Library.Image")})
         self.assertEqual(lines, ["caf\ufffd"])
@@ -938,17 +938,17 @@ void main() {{
 class SystemText(Text):
     def test_a_name_keeps_the_bytes_that_the_system_gave(self):
         self.run_program("SystemNames", """
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.Hex;
 import Library.System.{Directory, Env, File};
 
 i32 main(Vector<string> args) {
 	if (args.length < 2) {
 		return 0;
 	}
-	Console.print(Bytes.hexEncode((Env.get("NAME_OF_BYTES") || "").toBytes()));
+	Console.print(Hex.encode((Env.get("NAME_OF_BYTES") || "").toBytes()));
 	for entry in Directory.list(args[1]) {
 		string content = entry.isSymlink ? File.readLink(entry.path) : File.readText(entry.path);
-		Console.print(f"{Bytes.hexEncode(entry.name.toBytes())} {Bytes.hexEncode(content.toBytes())}");
+		Console.print(f"{Hex.encode(entry.name.toBytes())} {Hex.encode(content.toBytes())}");
 		File.remove(entry.path);
 	}
 	return 0;
@@ -976,12 +976,12 @@ i32 main(Vector<string> args) {
         image = b"MZ" + bytes(58) + struct.pack("<I", 64) + b"PE\0\0" + struct.pack("<HHIIIHH", 0x8664, 0, 0, header, 2, 0, 0)
         image += records + struct.pack("<I", 4 + len(names[1]) + 1) + names[1] + b"\0"
         lines = self.run_program("SymbolNames", f"""
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.Hex;
 import Library.System.Symbols;
 
 void main() {{
-	for symbol in BinarySymbols.parse(Bytes.hexDecode("{image.hex()}")) {{
-		Console.print(f"{{symbol.address}} {{Bytes.hexEncode(symbol.name.toBytes())}}");
+	for symbol in BinarySymbols.parse(Hex.decode("{image.hex()}")) {{
+		Console.print(f"{{symbol.address}} {{Hex.encode(symbol.name.toBytes())}}");
 	}}
 }}
 """, {"btrc.toml": manifest("SymbolNames", "Library.Core", "Library.System")})

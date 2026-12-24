@@ -43,7 +43,7 @@ class GpuDrawCheck {
 	GpuLimits limits;
 	i64 slots;
 	// By stage and slot: the bound buffer and its offset, or none and how many bytes of push constants the slot has. Then
-	// the buffer's length and usage.
+	// the buffer's length and usage, and the bound texture and sampler.
 	Vector<Handle<GpuBuffer>> buffers;
 	Vector<bool> isPushed;
 	Vector<i64> bufferOffsets;
@@ -85,9 +85,9 @@ class GpuDrawCheck {
 		self.bufferOffsets = listOf(slots * 2, i64(0));
 		self.bufferBytes = listOf(slots * 2, i64(0));
 		self.bufferUsages = listOf(slots * 2, u32(0));
-		self.textures = listOf(slots, Handle<GpuTexture>());
+		self.textures = listOf(slots * 2, Handle<GpuTexture>());
 		self.texturesSeen = Vector<GpuTextureSeen>();
-		self.samplers = listOf(slots, Handle<GpuSampler>());
+		self.samplers = listOf(slots * 2, Handle<GpuSampler>());
 		self.vertexBuffers = listOf(i64(limits.maxVertexBuffers), Handle<GpuBuffer>());
 		self.vertexBytes = listOf(i64(limits.maxVertexBuffers), i64(0));
 	}
@@ -196,10 +196,10 @@ class GpuDrawCheck {
 	/// Notes `bytes` of push constants in `slot` for the stages of the mask.
 	void pushConstants(i32 slot, u32 stages, i64 bytes) {
 		self.requireSlot(slot);
-		if ((stages & (SHADER_STAGE_VERTEX | SHADER_STAGE_COMPUTE)) != 0) {
+		if (hasFirstStage(stages)) {
 			self.pushStage(STAGE_FIRST, slot, bytes);
 		}
-		if ((stages & SHADER_STAGE_PIXEL) != 0) {
+		if (hasPixelStage(stages)) {
 			self.pushStage(STAGE_PIXEL, slot, bytes);
 		}
 	}
@@ -213,34 +213,50 @@ class GpuDrawCheck {
 		self.settled = false;
 	}
 
-	void bindBuffer(i32 slot, Handle<GpuBuffer> id, i64 offset) {
+	void bindBuffer(i32 slot, Handle<GpuBuffer> id, i64 offset, u32 stages) {
 		self.requireSlot(slot);
-		i64 first = i64(slot);
-		i64 pixel = self.slots + first;
-		if (id.isNone || self.buffers[first] != id || self.buffers[pixel] != id) {
+		bool first = hasFirstStage(stages);
+		bool pixel = hasPixelStage(stages);
+		i64 firstAt = i64(slot);
+		i64 pixelAt = self.slots + firstAt;
+		if (id.isNone || (first && self.buffers[firstAt] != id) || (pixel && self.buffers[pixelAt] != id)) {
 			GpuBufferFacts facts = self.table.usedBuffer(id, "the bound buffer", GPU_BUFFER_USAGE_UNIFORM | GPU_BUFFER_USAGE_STORAGE, "UNIFORM or BUFFER_USAGE_STORAGE");
-			self.buffers[first] = id;
-			self.buffers[pixel] = id;
-			self.isPushed[first] = false;
-			self.isPushed[pixel] = false;
-			self.bufferBytes[first] = facts.byteLength;
-			self.bufferBytes[pixel] = facts.byteLength;
-			self.bufferUsages[first] = facts.usage;
-			self.bufferUsages[pixel] = facts.usage;
+			if (first) {
+				self.putBuffer(firstAt, id, facts);
+			}
+			if (pixel) {
+				self.putBuffer(pixelAt, id, facts);
+			}
 			self.newBuffers |= u64(1) << u64(slot);
 		}
-		if (offset >= self.bufferBytes[first]) {
-			throw IndexError(offset, self.bufferBytes[first]);
+		i64 length = self.bufferBytes[first ? firstAt : pixelAt];
+		if (offset >= length) {
+			throw IndexError(offset, length);
 		}
-		self.bufferOffsets[first] = offset;
-		self.bufferOffsets[pixel] = offset;
+		if (first) {
+			self.bufferOffsets[firstAt] = offset;
+		}
+		if (pixel) {
+			self.bufferOffsets[pixelAt] = offset;
+		}
 		self.movedBuffers |= u64(1) << u64(slot);
 		self.settled = false;
 	}
 
-	void bindTexture(i32 slot, Handle<GpuTexture> id) {
+	private void putBuffer(i64 at, Handle<GpuBuffer> id, GpuBufferFacts facts) {
+		self.buffers[at] = id;
+		self.isPushed[at] = false;
+		self.bufferBytes[at] = facts.byteLength;
+		self.bufferUsages[at] = facts.usage;
+	}
+
+	void bindTexture(i32 slot, Handle<GpuTexture> id, u32 stages) {
 		self.requireSlot(slot);
-		if (!id.isNone && self.textures[i64(slot)] == id) {
+		bool first = hasFirstStage(stages);
+		bool pixel = hasPixelStage(stages);
+		i64 firstAt = i64(slot);
+		i64 pixelAt = self.slots + firstAt;
+		if (!id.isNone && (!first || self.textures[firstAt] == id) && (!pixel || self.textures[pixelAt] == id)) {
 			return;
 		}
 		i64 place = id.slot;
@@ -252,20 +268,34 @@ class GpuDrawCheck {
 			self.table.textureFacts(id, "the bound texture");
 			self.texturesSeen[place] = GpuTextureSeen(id, self.checked, 0);
 		}
-		self.textures[i64(slot)] = id;
+		if (first) {
+			self.textures[firstAt] = id;
+		}
+		if (pixel) {
+			self.textures[pixelAt] = id;
+		}
 		self.newTextures |= u64(1) << u64(slot);
 		self.settled = false;
 	}
 
-	void bindSampler(i32 slot, Handle<GpuSampler> id) {
+	void bindSampler(i32 slot, Handle<GpuSampler> id, u32 stages) {
 		self.requireSlot(slot);
-		if (!id.isNone && self.samplers[i64(slot)] == id) {
+		bool first = hasFirstStage(stages);
+		bool pixel = hasPixelStage(stages);
+		i64 firstAt = i64(slot);
+		i64 pixelAt = self.slots + firstAt;
+		if (!id.isNone && (!first || self.samplers[firstAt] == id) && (!pixel || self.samplers[pixelAt] == id)) {
 			return;
 		}
 		if (self.table.samplerIds.slotOf(id) < 0) {
 			throw refused(self.table.samplerIds, id, "the bound sampler");
 		}
-		self.samplers[i64(slot)] = id;
+		if (first) {
+			self.samplers[firstAt] = id;
+		}
+		if (pixel) {
+			self.samplers[pixelAt] = id;
+		}
 	}
 
 	private GpuPipelineFacts requirePipeline(string what, string kind) {
@@ -300,7 +330,7 @@ class GpuDrawCheck {
 				if ((self.newTextures & bit) != 0) {
 					self.checkTexture(need, (self.pipelinesSet << 16) | (i + 1));
 				}
-			} else if (self.samplers[i64(need.slot)].isNone) {
+			} else if (self.samplers[i64(need.stage) * self.slots + i64(need.slot)].isNone) {
 				throw StateError(f"the shader's sampler {need.slot} isn't bound");
 			}
 		}
@@ -360,7 +390,7 @@ class GpuDrawCheck {
 	/// that was right for them once stays it, however often a draw binds it again.
 	private void checkTexture(GpuBindingNeed need, i64 purpose) {
 		string what = "the shader's texture";
-		Handle<GpuTexture> id = self.textures[i64(need.slot)];
+		Handle<GpuTexture> id = self.textures[i64(need.stage) * self.slots + i64(need.slot)];
 		if (id.isNone) {
 			throw StateError(f"{named(what, need.slot)} isn't bound");
 		}

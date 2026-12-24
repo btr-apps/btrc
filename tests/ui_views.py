@@ -1,7 +1,7 @@
 """The five views that show items in recycled rows, made and checked in one way for the tests of the UI library."""
 
-VIEW_IMPORTS = """Core.Reactive.Reactive UI.Backends.GpuSdfBackend UI.ControlCatalog UI.ThemeCatalog UI.Tree.ControlHost UI.Tree.ElementPool
-    UI.Virtual.Viewport UI.Widgets.GridView UI.Widgets.ListView UI.Widgets.LogView UI.Widgets.StripView UI.Widgets.TreeView"""
+VIEW_IMPORTS = """Core.Collections.Handle Core.Reactive.State UI.Backends.GpuSdfBackend UI.ControlCatalog UI.ThemeCatalog
+    UI.Tree.ControlHost UI.Tree.ElementPool UI.View.View UI.Virtual.Viewport UI.Widgets.GridView UI.Widgets.ListView UI.Widgets.LogView UI.Widgets.StripView UI.Widgets.TreeView"""
 
 VIEWS = """
 /// What runs once while the text of an item is made, in the views that take a function for it.
@@ -92,7 +92,7 @@ Vector<TreeNodeItem<i64>> nodesOf(i64 size) {
 	return nodes;
 }
 /// Makes a view between `start` and `end`, which are for failures of the view alone.
-Shown makeView(ControlHost host, u64 root, i64 kind, Function<void()> start, Function<void()> end) {
+Shown makeView(ControlHost host, Handle<View> root, i64 kind, Function<void()> start, Function<void()> end) {
 	Inside inside = Inside();
 	start();
 	try {

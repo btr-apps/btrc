@@ -20,7 +20,7 @@
 import Library.Audio.ContainerHeaders;
 import Library.Audio.DSP.AudioMath;
 import Library.Audio.Formats;
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 
 const u32 FOURCC_FMT = 0x666D7420;
 const u32 FOURCC_DATA = 0x64617461;
@@ -107,15 +107,15 @@ public class WavCodec {
 			case SampleFormat.U8:
 				out[at] = u8(WavCodec.quantize(sample, 128.0) + 128);
 			case SampleFormat.I16:
-				CodecOps.writeI16LE(out, at, i16(WavCodec.quantize(sample, 32768.0)));
+				Bytes.writeI16LE(out, at, i16(WavCodec.quantize(sample, 32768.0)));
 			case SampleFormat.I24:
-				CodecOps.writeI24LE(out, at, i32(WavCodec.quantize(sample, 8388608.0)));
+				Bytes.writeI24LE(out, at, i32(WavCodec.quantize(sample, 8388608.0)));
 			case SampleFormat.I32:
-				CodecOps.writeI32LE(out, at, i32(WavCodec.quantize(sample, 2147483648.0)));
+				Bytes.writeI32LE(out, at, i32(WavCodec.quantize(sample, 2147483648.0)));
 			case SampleFormat.F32:
-				CodecOps.writeF32LE(out, at, sample);
+				Bytes.writeF32LE(out, at, sample);
 			case SampleFormat.F64:
-				CodecOps.writeF64LE(out, at, f64(sample));
+				Bytes.writeF64LE(out, at, f64(sample));
 		}
 	}
 
@@ -124,15 +124,15 @@ public class WavCodec {
 			case SampleFormat.U8:
 				return f32(i64(bytes[at]) - 128) / 128.0;
 			case SampleFormat.I16:
-				return f32(CodecOps.readI16LE(bytes, at)) / 32768.0;
+				return f32(Bytes.readI16LE(bytes, at)) / 32768.0;
 			case SampleFormat.I24:
-				return f32(CodecOps.readI24LE(bytes, at)) / 8388608.0;
+				return f32(Bytes.readI24LE(bytes, at)) / 8388608.0;
 			case SampleFormat.I32:
-				return f32(f64(CodecOps.readI32LE(bytes, at)) / 2147483648.0);
+				return f32(f64(Bytes.readI32LE(bytes, at)) / 2147483648.0);
 			case SampleFormat.F32:
-				return CodecOps.readF32LE(bytes, at);
+				return Bytes.readF32LE(bytes, at);
 			case SampleFormat.F64:
-				return f32(CodecOps.readF64LE(bytes, at));
+				return f32(Bytes.readF64LE(bytes, at));
 		}
 	}
 

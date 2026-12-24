@@ -2,7 +2,7 @@
 
 import Library.Core.Bytes.BitStream;
 import Library.Core.Bytes.Bits;
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
 import Library.Core.Compression.BrotliDictionary;
 import Library.Core.Compression.CodeRange;
 import Library.Core.Compression.CompressionError;
@@ -161,7 +161,7 @@ class BrotliContextMap {
 /// Decompresses one stream.
 class BrotliDecoder {
 	BitReader bits;
-	ByteBuffer out;
+	ByteWriter out;
 	i64? limit;
 	/// How far back a copy can reach. A longer distance is a word of the dictionary.
 	i64 window;
@@ -180,7 +180,7 @@ class BrotliDecoder {
 		self.bits = bits;
 		self.limit = limit;
 		i64 capacity = Math.min(Math.satAdd(Math.satMul(input.length, 2), 16), 65536);
-		self.out = ByteBuffer(limit == null ? capacity : Math.min(capacity, limit));
+		self.out = ByteWriter(limit == null ? capacity : Math.min(capacity, limit));
 	}
 
 	private static i64 readWindowBits(BitReader bits) {
@@ -254,7 +254,7 @@ class BrotliDecoder {
 
 	private void decodeBlock(i64 end) {
 		BitReader bits = self.bits;
-		ByteBuffer out = self.out;
+		ByteWriter out = self.out;
 		BrotliBlocks literals = BrotliBlocks(self);
 		BrotliBlocks commands = BrotliBlocks(self);
 		BrotliBlocks distances = BrotliBlocks(self);
