@@ -35,16 +35,12 @@ class Containers(Case):
         runtime.write_text(text)
         return workspace
 
-    # Today `list.extend(list)` never ends.
-    @unittest.expectedFailure
     def test_a_container_is_whole_wherever_a_destructor_can_run(self):
         workspace = self.eager("Containers")
         result = workspace.build(jobs=4)
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(workspace.output(result), ["done"])
 
-    # Today it starts at the first release.
-    @unittest.expectedFailure
     def test_the_collector_starts_only_where_an_object_or_a_function_value_is_made(self):
         workspace = self.eager()
         workspace.main("Ring ring = Ring(1);", "ring.next = ring;", "leave(2);", "Ring? other = ring.next;",
@@ -63,8 +59,6 @@ class Containers(Case):
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(workspace.output(result), ["released", "2", "made", "1", "4", "true", "3"])
 
-    # Today the second object ends without its destructor.
-    @unittest.expectedFailure
     def test_a_cycle_that_a_destructor_leaves_gets_its_own_destructors(self):
         self.prints(["3", "2", "1", "0", "none"], "Ring(3).close();",
                     "for (i64 i = 0; i < 4; i += 1) { Runtime.collectCycles(); }", 'Console.print("none");', before="""
@@ -80,8 +74,6 @@ class Containers(Case):
         }
         """)
 
-    # Today the objects that a destructor leaves in a cycle end without theirs.
-    @unittest.expectedFailure
     def test_an_object_made_in_a_destructor_starts_no_collection_inside_the_one_that_runs(self):
         workspace = self.eager()
         workspace.main("for (i64 i = 0; i < 20; i += 1) { Ring.leave(3); }", "Runtime.collectCycles();",
@@ -107,8 +99,6 @@ class Containers(Case):
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(workspace.output(result), ["true 1"])
 
-    # Today no `Leaf` ends: the storage was emptied before the collector looked at it.
-    @unittest.expectedFailure
     def test_garbage_in_containers_only_is_collected_as_it_is_made(self):
         self.prints(["true", "0"], "i64 few = most(2000);", "Console.print(most(20000) <= few * 2);",
                     "Runtime.collectCycles();", "Console.print(Count.made - Count.ended);", before=COUNTED + """
@@ -126,8 +116,6 @@ class Containers(Case):
         }
         """)
 
-    # Today the second round frees what the destructors stored without its destructor.
-    @unittest.expectedFailure
     def test_what_a_destructor_of_a_cycle_stores_ends_with_the_cycle(self):
         self.prints(["10 0"], "for (i64 i = 0; i < 5; i += 1) { pair(); }", "Runtime.collectCycles();",
                     'Console.print(f"{Count.made} {Count.made - Count.ended}");', before=COUNTED + """
@@ -139,8 +127,6 @@ class Containers(Case):
         void pair() { Node one = Node(); Node two = Node(); one.other = two; two.other = one; }
         """)
 
-    # Today the containers' storage has ended before the destructors run.
-    @unittest.expectedFailure
     def test_a_destructor_in_a_cycle_finds_what_its_container_has(self):
         for container, put, take in (
                 ("Pools.SlabPool", "ME.peers.acquire(OTHER);", "Node? taken = self.peers.release(0);"),
@@ -172,8 +158,6 @@ class Containers(Case):
         void pair() {{ Node one = Node(1); Node two = Node(2); {both} }}
         """)
 
-    # Today the six values that were made stay.
-    @unittest.expectedFailure
     def test_an_array_made_from_items_that_fail_keeps_none_of_them(self):
         self.prints(["6 at 6", "0"], """
         try { Array.fromIterable<Leaf>(Six()); } catch (IndexError error) { Console.print(f"{Count.made} at {error.index}"); }
@@ -188,15 +172,11 @@ class Containers(Case):
         }
         """)
 
-    # Today it grows until memory runs out.
-    @unittest.expectedFailure
     def test_a_list_can_be_added_to_itself(self):
         self.prints(["1 2 3 1 2 3", "0"], "Vector<i64> list = [1, 2, 3];", "list.extend(list);",
                     'Console.print(f"{list[0]} {list[1]} {list[2]} {list[3]} {list[4]} {list[5]}");',
                     "Vector<i64> none = [];", "none.extend(none);", "Console.print(none.length);")
 
-    # Today `push` keeps and releases the storage to read its pins, and each release makes a possible root.
-    @unittest.expectedFailure
     def test_a_push_does_not_make_the_collector_look_at_the_list_again(self):
         workspace = self.prints(["2"], "Vector<Node> list = [];", "list.push(Node());", "list.push(Node());",
                                 "Console.print(list.length);", before="class Node { public Node? next = null; }")
@@ -206,8 +186,6 @@ class Containers(Case):
 
     # Text
 
-    # Today a copy of the writer still has room, and writes into the string.
-    @unittest.expectedFailure
     def test_a_finished_text_never_changes(self):
         self.prints(["hello world", "helloXXXXXX", "hello world", "hello world!", "hello world"], """
         TextWriter one = TextWriter(64);
@@ -226,8 +204,6 @@ class Containers(Case):
 
     # Threads
 
-    # Today each of the two calls gives the empty list new storage.
-    @unittest.expectedFailure
     def test_tasks_can_read_an_empty_list_and_a_finished_text(self):
         self.prints(["2", "0"], "Vector<i64> list = [];", "i64 before = Runtime.allocationCount();",
                     "MemoryRange<i64> one = list.memoryRange();", "MemoryRange<i64> two = list.memoryRange();",

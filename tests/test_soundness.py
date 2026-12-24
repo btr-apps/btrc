@@ -357,19 +357,23 @@ class Soundness(Case):
         Console.print(f"{all.length} {empty} {long.length}");
         """)
 
-    def test_an_open_range_of_an_empty_list_keeps_it_from_growing(self):
-        self.prints(["open", "1 0", "open"], """
-        Vector<i64> list = [];
-        Vector<i64> other = [];
+    def test_an_open_range_of_a_list_keeps_it_from_growing(self):
+        # A range of a list without room has nothing to keep in place, so that list can grow.
+        self.prints(["open", "open", "1 0", "2"], """
+        Vector<i64> list = [1];
+        Vector<i64> room = Vector<i64>(4);
+        Vector<i64> empty = [];
         {
             MemoryRange<i64> range = list.memoryRange();
-            MemoryRange<i64> again = list.memoryRange();
-            other.push(1);
+            MemoryRange<i64> again = empty.memoryRange();
+            MemoryRange<i64> none = room.memoryRange();
             try { list.push(1); } catch (RangeOpenError error) { Console.print("open"); }
-            Console.print(f"{other.length} {range.length + again.length}");
-            try { list.push(1); } catch (RangeOpenError error) { Console.print("open"); }
+            try { room.push(1); } catch (RangeOpenError error) { Console.print("open"); }
+            empty.push(1);
+            Console.print(f"{range.length} {again.length + none.length}");
         }
         list.push(1);
+        Console.print(list.length);
         """)
 
     def test_what_is_empty_shares_a_constant_that_nothing_writes_to(self):

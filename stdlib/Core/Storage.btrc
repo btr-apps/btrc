@@ -18,11 +18,17 @@ interface IStoragePin {
 /// storage is one allocation. Storage with no room takes none: it is one constant object that all of them share, so
 /// whoever sets `count` or `capacity` checks first that there is room.
 ///
-/// The destructor of a value can use the container that lets the value go, and the cycle collector can run other
-/// destructors at any release. So every container makes itself whole first, without the value and with its counts
-/// right, and lets the value end last. `Memory.take` moves a value out of its slot and runs no code, `Memory.write`
-/// puts the new value in place before the old one ends, and `shorten` ends several values. The destructor ends them
-/// itself and doesn't call `shorten`, because only what a destructor's own code ends doesn't grow the stack.
+/// The values are to the storage what fields are to an object: they end with it. Every destructor of a cycle has run by
+/// then, so none of them finds a container whose values have ended.
+///
+/// A release can end an object, whose destructor can use the container that let it go. An object or a function value
+/// that is made can start the cycle collector, which runs destructors too. A key's `==` is program code as well.
+/// So every container keeps three rules:
+/// - What it read before such a place it reads again after it.
+/// - It writes its whole new state first and lets the old values go last. `Memory.take` moves a value out of its slot,
+///   `Memory.write` puts the new value in place before the old one ends, and `shorten` ends several values.
+/// - One number says how many values there are: `count`.
+/// New storage runs no program code, and neither does a move of values to it.
 class Storage<T> implements IStoragePin {
 	Address<T> start;
 	i64 capacity = 0;
@@ -33,13 +39,6 @@ class Storage<T> implements IStoragePin {
 	/// Storage comes from `withRoom` only: `Memory.allocateObject` sets `start` and runs no constructor.
 	private Storage(Address<T> start) {
 		self.start = start;
-	}
-
-	~Storage() {
-		i64 ending = self.count;
-		self.count = 0;
-		self.capacity = 0;
-		Memory.destroy(self.start, ending);
 	}
 
 	/// Storage with room for `capacity` values, and none in it.
@@ -78,7 +77,8 @@ class Storage<T> implements IStoragePin {
 		return made;
 	}
 
-	/// New storage with room for `capacity` values, which this one's values move to.
+	/// New storage with room for `capacity` values, which this one's values move to. The caller stores it at once:
+	/// `self.storage = self.storage.moved(capacity);`.
 	Storage<T> moved(i64 capacity) {
 		Storage<T> larger = Storage.withRoom<T>(capacity);
 		if (self.count > 0) {
@@ -91,9 +91,6 @@ class Storage<T> implements IStoragePin {
 
 	/// Whether this is the constant object that all storage with no room shares. It can't be pinned.
 	@inline @realtime bool isShared { get => @addressInt(self.start) == 0; }
-
-	/// Whether a range over the values is open.
-	@inline @realtime bool isPinned { get => Memory.atomicLoad(self.pins, i32(MemoryOrder.Acquire)) > 0; }
 
 	@realtime @send public void pin() {
 		self.addPins(1);
