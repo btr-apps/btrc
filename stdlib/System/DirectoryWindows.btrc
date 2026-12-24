@@ -3,19 +3,22 @@
 import Interop.Windows.WideString;
 import Interop.Windows.Win32;
 import Library.System.Error;
+import Library.System.FileWindows;
 import Library.System.RawWinFind;
 import Library.System.RawWinFs;
+import Library.System.WinProcessFormat;
 
 const i64 WIN_CWD_INITIAL_CAP = 512;
 const i64 WIN_CWD_MAX_CAP = 32768;
 
 /// Lists entry names inside `path` (excluding `.` and `..`) via `FindFirstFileW` / `FindNextFileW` / `FindClose`.
 Vector<string> winListDirectory(string path) {
-	if (path.isEmpty) {
-		throw SystemError(SystemErrorKind.InvalidPath, 0, "Directory.list", path, "directory path must not be empty");
+	if (path.isEmpty || stringContainsNul(path)) {
+		throw SystemError(SystemErrorKind.InvalidPath, 0, "Directory.list", path, "directory path must be non-empty and must not contain NUL bytes");
 	}
+	bool driveRelative = path.length == 2 && path.byteAt(1) == ':';
 	bool hasTrail = path.endsWith("\\") || path.endsWith("/");
-	string pattern = hasTrail ? f"{path}*" : f"{path}\\*";
+	string pattern = (hasTrail || driveRelative) ? f"{path}*" : f"{path}\\*";
 	WinFindData data = WinFindData();
 	try {
 		WinFindHandle h = FindFirstFileW(utf8ToWideNullTerminated(pattern), data);
@@ -40,12 +43,24 @@ Vector<string> winListDirectory(string path) {
 			h.close();
 		}
 	} catch (PlatformError e) {
+		if (e.code == i32(ERROR_FILE_NOT_FOUND())) {
+			// Empty root volumes (e.g. `D:\`) have no `.` or `..` entries, so `FindFirstFileW` reports `ERROR_FILE_NOT_FOUND`.
+			try {
+				var (_, _, isDir, _, _, _, _) = winFileInfo(path);
+				if (isDir) {
+					return Vector<string>();
+				}
+			} catch (IError ignored) {}
+		}
 		throw SystemError.fromPlatformError(e, path);
 	}
 }
 
 /// Creates a single directory at `path` via `CreateDirectoryW`.
 void winCreateDirectory(string path, u32 mode) {
+	if (path.isEmpty || stringContainsNul(path)) {
+		throw SystemError(SystemErrorKind.InvalidPath, 0, "Directory.create", path, "directory path must be non-empty and must not contain NUL bytes");
+	}
 	try {
 		createDirectory(path);
 	} catch (PlatformError e) {
@@ -55,6 +70,9 @@ void winCreateDirectory(string path, u32 mode) {
 
 /// Removes an empty directory at `path` via `RemoveDirectoryW`.
 void winRemoveDirectory(string path) {
+	if (path.isEmpty || stringContainsNul(path)) {
+		throw SystemError(SystemErrorKind.InvalidPath, 0, "Directory.remove", path, "directory path must be non-empty and must not contain NUL bytes");
+	}
 	try {
 		removeDirectory(path);
 	} catch (PlatformError e) {
@@ -62,14 +80,14 @@ void winRemoveDirectory(string path) {
 	}
 }
 
-/// Returns the current working directory via `GetCurrentDirectoryW`.
+/// Returns the current working directory via bounds-checked `GetCurrentDirectoryW`.
 string winCurrentDirectory() {
 	i64 cap = WIN_CWD_INITIAL_CAP;
 	while (cap <= WIN_CWD_MAX_CAP) {
 		MemoryRange<u16> buf = MemoryRange.allocate<u16>(cap);
-		u32 written = GetCurrentDirectoryW(u32(cap), buf);
+		u32 written = GetCurrentDirectoryW(buf);
 		if (written == 0) {
-			throw SystemError(SystemErrorKind.Other, 0, "GetCurrentDirectoryW", "", "failed to read current directory");
+			throw SystemError.fromWin32("GetCurrentDirectoryW", i32(GetLastError()));
 		}
 		if (i64(written) < cap) {
 			return wideToUtf8(buf.slice(0, i64(written)));
@@ -82,6 +100,9 @@ string winCurrentDirectory() {
 
 /// Changes the current working directory via `SetCurrentDirectoryW`.
 void winSetCurrentDirectory(string path) {
+	if (path.isEmpty || stringContainsNul(path)) {
+		throw SystemError(SystemErrorKind.InvalidPath, 0, "Directory.setCurrent", path, "directory path must be non-empty and must not contain NUL bytes");
+	}
 	try {
 		SetCurrentDirectoryW(utf8ToWideNullTerminated(path));
 	} catch (PlatformError e) {

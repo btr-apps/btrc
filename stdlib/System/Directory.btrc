@@ -63,7 +63,7 @@ public class Directory {
 	/// Creates `path` and any missing parent directories.
 	public static void createAll(string path, u32 mode = 0o755) {
 		string norm = Path.normalize(path);
-		if (norm.isEmpty || norm == "." || norm == "/") {
+		if (norm.isEmpty || norm == "." || Path.isRootOnly(norm)) {
 			return;
 		}
 		if (File.exists(norm)) {
@@ -84,7 +84,7 @@ public class Directory {
 			}
 		}
 		string parent = Path.parent(norm);
-		if (parent != norm && parent != "." && parent != "/") {
+		if (parent != norm && parent != "." && !Path.isRootOnly(parent)) {
 			Directory.createAll(parent, mode);
 		}
 		try {
@@ -105,11 +105,27 @@ public class Directory {
 		platformRemoveDirectory(path);
 	}
 
+	static void removeSymlinkOrFile(string path, bool isSymlink) {
+		if (isSymlink && currentTargetOs() == TargetOs.Windows) {
+			try {
+				File.remove(path);
+				return;
+			} catch (SystemError e) {
+				if (e.kind == SystemErrorKind.PermissionDenied || e.kind == SystemErrorKind.IsDirectory) {
+					Directory.remove(path);
+					return;
+				}
+				throw e;
+			}
+		}
+		File.remove(path);
+	}
+
 	/// Recursively removes `path` and all contents without following symbolic links.
 	public static void removeAll(string path) {
 		var info = File.linkInfo(path);
 		if (info.isSymlink || !info.isDirectory) {
-			File.remove(path);
+			Directory.removeSymlinkOrFile(path, info.isSymlink);
 			return;
 		}
 		Vector<DirEntry> items = Directory.list(path);
@@ -117,7 +133,7 @@ public class Directory {
 			if (entry.isDirectory && !entry.isSymlink) {
 				Directory.removeAll(entry.path);
 			} else {
-				File.remove(entry.path);
+				Directory.removeSymlinkOrFile(entry.path, entry.isSymlink);
 			}
 		}
 		Directory.remove(path);
@@ -140,7 +156,7 @@ public class Directory {
 		return acc;
 	}
 
-	/// Returns the current working directory.
+	/// Returns the current working directory. Throws `SystemErrorKind.Unsupported` on Web.
 	public static string current() {
 		return platformCurrentDirectory();
 	}

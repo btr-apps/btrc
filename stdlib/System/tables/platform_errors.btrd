@@ -137,6 +137,8 @@ row DarwinEHOSTUNREACH;
 row DarwinENOTEMPTY;
 
 // Win32 GetLastError() codes
+@row("platform_error", platform = "win32", code = 1, kind_id = 12, symbol = "ERROR_INVALID_FUNCTION", message = "incorrect function")
+row Win32InvalidFunction;
 @row("platform_error", platform = "win32", code = 2, kind_id = 0, symbol = "ERROR_FILE_NOT_FOUND", message = "file not found")
 row Win32FileNotFound;
 @row("platform_error", platform = "win32", code = 3, kind_id = 0, symbol = "ERROR_PATH_NOT_FOUND", message = "path not found")
@@ -147,10 +149,14 @@ row Win32AccessDenied;
 row Win32InvalidHandle;
 @row("platform_error", platform = "win32", code = 15, kind_id = 0, symbol = "ERROR_INVALID_DRIVE", message = "invalid drive")
 row Win32InvalidDrive;
+@row("platform_error", platform = "win32", code = 17, kind_id = 11, symbol = "ERROR_NOT_SAME_DEVICE", message = "cross-device link")
+row Win32NotSameDevice;
 @row("platform_error", platform = "win32", code = 19, kind_id = 1, symbol = "ERROR_WRITE_PROTECT", message = "write-protected media")
 row Win32WriteProtect;
 @row("platform_error", platform = "win32", code = 32, kind_id = 1, symbol = "ERROR_SHARING_VIOLATION", message = "sharing violation")
 row Win32SharingViolation;
+@row("platform_error", platform = "win32", code = 39, kind_id = 11, symbol = "ERROR_HANDLE_DISK_FULL", message = "disk full")
+row Win32HandleDiskFull;
 @row("platform_error", platform = "win32", code = 80, kind_id = 2, symbol = "ERROR_FILE_EXISTS", message = "file already exists")
 row Win32FileExists;
 @row("platform_error", platform = "win32", code = 87, kind_id = 5, symbol = "ERROR_INVALID_PARAMETER", message = "invalid parameter")
@@ -161,6 +167,8 @@ row Win32BrokenPipe;
 row Win32DiskFull;
 @row("platform_error", platform = "win32", code = 123, kind_id = 5, symbol = "ERROR_INVALID_NAME", message = "invalid file name syntax")
 row Win32InvalidName;
+@row("platform_error", platform = "win32", code = 131, kind_id = 5, symbol = "ERROR_NEGATIVE_SEEK", message = "attempt to move file pointer before beginning of file")
+row Win32NegativeSeek;
 @row("platform_error", platform = "win32", code = 145, kind_id = 11, symbol = "ERROR_DIR_NOT_EMPTY", message = "directory not empty")
 row Win32DirNotEmpty;
 @row("platform_error", platform = "win32", code = 183, kind_id = 2, symbol = "ERROR_ALREADY_EXISTS", message = "already exists")
@@ -175,8 +183,14 @@ row Win32NotDirectory;
 row Win32OpAborted;
 @row("platform_error", platform = "win32", code = 997, kind_id = 7, symbol = "ERROR_IO_PENDING", message = "overlapped I/O in progress")
 row Win32IoPending;
+@row("platform_error", platform = "win32", code = 1314, kind_id = 1, symbol = "ERROR_PRIVILEGE_NOT_HELD", message = "required privilege is not held")
+row Win32PrivilegeNotHeld;
 @row("platform_error", platform = "win32", code = 1460, kind_id = 9, symbol = "ERROR_TIMEOUT", message = "operation timed out")
 row Win32Timeout;
+@row("platform_error", platform = "win32", code = 1464, kind_id = 12, symbol = "ERROR_SYMLINK_NOT_SUPPORTED", message = "symbolic link not supported")
+row Win32SymlinkNotSupported;
+@row("platform_error", platform = "win32", code = 1921, kind_id = 5, symbol = "ERROR_CANT_RESOLVE_FILENAME", message = "cannot resolve filename")
+row Win32CantResolveFilename;
 
 // Winsock2 WSAGetLastError() codes
 @row("platform_error", platform = "wsa", code = 10004, kind_id = 6, symbol = "WSAEINTR", message = "interrupted socket call")

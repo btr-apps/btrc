@@ -3,8 +3,10 @@
 import Interop.Windows.WideString;
 import Interop.Windows.Win32;
 import Library.System.Error;
+import Library.System.Path;
 import Library.System.RawWinAttr;
 import Library.System.RawWinFs;
+import Library.System.WinProcessFormat;
 
 const u64 WIN_FILE_EPOCH_DIFF_100NS = 116444736000000000;
 const u64 WIN_FILE_100NS_PER_SEC = 10000000;
@@ -14,6 +16,12 @@ const i64 WIN_FINAL_PATH_MAX_CAP = 32768;
 const i32 SEEK_ORIGIN_START = 0;
 const i32 SEEK_ORIGIN_CURRENT = 1;
 const i32 SEEK_ORIGIN_END = 2;
+
+@inline void winRequireValidPath(string path, string op) {
+	if (path.isEmpty || stringContainsNul(path)) {
+		throw SystemError(SystemErrorKind.InvalidPath, 0, op, path, "path must be non-empty and must not contain NUL bytes");
+	}
+}
 
 @inline i64 winFiletimeToUnixSec(u32 low, u32 high) {
 	u64 ticks = (u64(high) << 32) | u64(low);
@@ -29,12 +37,15 @@ const i32 SEEK_ORIGIN_END = 2;
 }
 
 @inline (i64, bool, bool, bool, u32, i64, u32) winInfoTupleFromAttrs(u32 attrs, u32 sizeLow, u32 sizeHigh, u32 writeLow, u32 writeHigh, string path) {
-	bool isDir = (attrs & u32(FILE_ATTRIBUTE_DIRECTORY())) != 0;
 	bool isLink = (attrs & u32(FILE_ATTRIBUTE_REPARSE_POINT())) != 0;
-	bool isFile = !isDir;
+	bool rawDir = (attrs & u32(FILE_ATTRIBUTE_DIRECTORY())) != 0;
+	bool isDir = rawDir && !isLink;
+	bool isFile = !rawDir && !isLink;
 	bool readOnly = (attrs & u32(FILE_ATTRIBUTE_READONLY())) != 0;
 	u32 mode = 0o100644;
-	if (isDir) {
+	if (isLink) {
+		mode = 0o120777;
+	} else if (isDir) {
 		mode = readOnly ? 0o40555 : 0o40755;
 	} else if (winPathHasExecExtension(path)) {
 		mode = readOnly ? 0o100555 : 0o100755;
@@ -54,60 +65,49 @@ const i32 SEEK_ORIGIN_END = 2;
 class WinFileHandle {
 	private WinHandle? inner;
 	private string filePath;
-	private i64 cursorPos;
 	private bool closedFlag = false;
 
-	WinFileHandle(@closes WinHandle handle, string path, i64 initialPos) {
+	WinFileHandle(@closes WinHandle handle, string path) {
 		self.inner = handle;
 		self.filePath = path;
-		self.cursorPos = initialPos;
 	}
 
 	~WinFileHandle() {
 		self.closeInternal();
 	}
 
-	private static WinFileHandle openWin(string path, u32 access, u32 creation, bool seekEnd) {
+	private static WinFileHandle openWin(string path, u32 access, u32 creation) {
+		winRequireValidPath(path, "File.open");
 		try {
 			WinHandle h = CreateFileW(utf8ToWideNullTerminated(path), access, winDefaultShareMode(), null, creation, u32(FILE_ATTRIBUTE_NORMAL()), null);
-			i64 pos = 0;
-			if (seekEnd) {
-				try {
-					WinLargeInteger sz = GetFileSizeEx(h);
-					pos = Math.max(0, sz.quadPart);
-				} catch (PlatformError ignored) {} catch (IError e) {
-					h.close();
-					throw e;
-				}
-			}
-			return WinFileHandle(h, path, pos);
+			return WinFileHandle(h, path);
 		} catch (PlatformError e) {
 			throw SystemError.fromPlatformError(e, path);
 		}
 	}
 
 	static WinFileHandle openRead(string path) {
-		return WinFileHandle.openWin(path, u32(GENERIC_READ()), u32(OPEN_EXISTING()), false);
+		return WinFileHandle.openWin(path, u32(GENERIC_READ()), u32(OPEN_EXISTING()));
 	}
 
 	static WinFileHandle openReadWrite(string path) {
-		return WinFileHandle.openWin(path, u32(GENERIC_READ() | GENERIC_WRITE()), u32(OPEN_EXISTING()), false);
+		return WinFileHandle.openWin(path, u32(GENERIC_READ() | GENERIC_WRITE()), u32(OPEN_EXISTING()));
 	}
 
 	static WinFileHandle openWrite(string path, u32 mode) {
-		return WinFileHandle.openWin(path, u32(GENERIC_WRITE()), u32(CREATE_ALWAYS()), false);
+		return WinFileHandle.openWin(path, u32(GENERIC_WRITE()), u32(CREATE_ALWAYS()));
 	}
 
 	static WinFileHandle openAppend(string path, u32 mode) {
-		return WinFileHandle.openWin(path, u32(FILE_APPEND_DATA()), u32(OPEN_ALWAYS()), true);
+		return WinFileHandle.openWin(path, u32(FILE_APPEND_DATA() | FILE_READ_ATTRIBUTES() | SYNCHRONIZE()), u32(OPEN_ALWAYS()));
 	}
 
 	static WinFileHandle create(string path, u32 mode) {
-		return WinFileHandle.openWin(path, u32(GENERIC_READ() | GENERIC_WRITE()), u32(CREATE_ALWAYS()), false);
+		return WinFileHandle.openWin(path, u32(GENERIC_READ() | GENERIC_WRITE()), u32(CREATE_ALWAYS()));
 	}
 
 	static WinFileHandle createExclusive(string path, u32 mode) {
-		return WinFileHandle.openWin(path, u32(GENERIC_READ() | GENERIC_WRITE()), u32(CREATE_NEW()), false);
+		return WinFileHandle.openWin(path, u32(GENERIC_READ() | GENERIC_WRITE()), u32(CREATE_NEW()));
 	}
 
 	@inline @realtime bool isClosed { get => self.closedFlag; }
@@ -123,7 +123,6 @@ class WinFileHandle {
 		i64 cap = Math.min(buffer.length, WIN_FILE_IO_MAX_CHUNK);
 		try {
 			u32 got = ReadFile(h, buffer.slice(0, cap), null);
-			self.cursorPos += i64(got);
 			return i64(got);
 		} catch (PlatformError e) {
 			if (e.code == i32(ERROR_BROKEN_PIPE())) {
@@ -144,23 +143,7 @@ class WinFileHandle {
 		i64 cap = Math.min(data.length, WIN_FILE_IO_MAX_CHUNK);
 		try {
 			u32 wrote = WriteFile(h, data.slice(0, cap), null);
-			self.cursorPos += i64(wrote);
 			return i64(wrote);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, self.filePath);
-		}
-	}
-
-	private i64 seekAbsolute(WinHandle h, i64 target) {
-		if (target < 0) {
-			throw SystemError(SystemErrorKind.InvalidPath, 0, "File.seek", self.filePath, "resulting file offset is negative");
-		}
-		WinLargeInteger dist = WinLargeInteger();
-		dist.quadPart = target;
-		try {
-			WinLargeInteger newPos = SetFilePointerEx(h, dist, u32(FILE_BEGIN()));
-			self.cursorPos = newPos.quadPart;
-			return newPos.quadPart;
 		} catch (PlatformError e) {
 			throw SystemError.fromPlatformError(e, self.filePath);
 		}
@@ -171,23 +154,27 @@ class WinFileHandle {
 		if (self.closedFlag || h == null) {
 			throw StateError("cannot seek on closed File");
 		}
-		i64 target = offset;
+		u32 method = 0;
 		if (origin == SEEK_ORIGIN_START) {
-			target = offset;
-		} else if (origin == SEEK_ORIGIN_CURRENT) {
-			target = Math.satAdd(self.cursorPos, offset);
-		} else if (origin == SEEK_ORIGIN_END) {
-			WinLargeInteger sz = WinLargeInteger();
-			try {
-				sz = GetFileSizeEx(h);
-			} catch (PlatformError e) {
-				throw SystemError.fromPlatformError(e, self.filePath);
+			if (offset < 0) {
+				throw SystemError(SystemErrorKind.InvalidPath, 0, "File.seek", self.filePath, "resulting file offset is negative");
 			}
-			target = Math.satAdd(sz.quadPart, offset);
+			method = u32(FILE_BEGIN());
+		} else if (origin == SEEK_ORIGIN_CURRENT) {
+			method = u32(FILE_CURRENT());
+		} else if (origin == SEEK_ORIGIN_END) {
+			method = u32(FILE_END());
 		} else {
 			throw InvalidArgumentError("invalid seek origin");
 		}
-		return self.seekAbsolute(h, target);
+		WinLargeInteger dist = WinLargeInteger();
+		dist.quadPart = offset;
+		try {
+			WinLargeInteger newPos = SetFilePointerEx(h, dist, method);
+			return newPos.quadPart;
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, self.filePath);
+		}
 	}
 
 	void sync() {
@@ -210,15 +197,26 @@ class WinFileHandle {
 		if (self.closedFlag || h == null) {
 			throw StateError("cannot truncate on closed File");
 		}
-		i64 savedPos = self.cursorPos;
-		self.seekAbsolute(h, length);
+		WinLargeInteger zero = WinLargeInteger();
+		zero.quadPart = 0;
+		WinLargeInteger target = WinLargeInteger();
+		target.quadPart = length;
+		i64 savedPos = 0;
+		try {
+			savedPos = SetFilePointerEx(h, zero, u32(FILE_CURRENT())).quadPart;
+			SetFilePointerEx(h, target, u32(FILE_BEGIN()));
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, self.filePath);
+		}
 		try {
 			SetEndOfFile(h);
 		} catch (PlatformError e) {
 			throw SystemError.fromPlatformError(e, self.filePath);
 		} finally {
 			try {
-				self.seekAbsolute(h, savedPos);
+				WinLargeInteger restore = WinLargeInteger();
+				restore.quadPart = savedPos;
+				SetFilePointerEx(h, restore, u32(FILE_BEGIN()));
 			} catch (IError ignored) {}
 		}
 	}
@@ -234,7 +232,8 @@ class WinFileHandle {
 		} catch (PlatformError e) {
 			throw SystemError.fromPlatformError(e, self.filePath);
 		}
-		return winInfoTupleFromAttrs(info.fileAttributes(), info.sizeLow(), info.sizeHigh(), info.writeLow(), info.writeHigh(), self.filePath);
+		u32 targetAttrs = info.fileAttributes() & ~u32(FILE_ATTRIBUTE_REPARSE_POINT());
+		return winInfoTupleFromAttrs(targetAttrs, info.sizeLow(), info.sizeHigh(), info.writeLow(), info.writeHigh(), self.filePath);
 	}
 
 	@noThrow private void closeInternal() {
@@ -252,22 +251,48 @@ class WinFileHandle {
 	}
 }
 
-/// Returns `true` when `path` exists via `GetFileAttributesExW`.
+/// Returns `true` when `path` exists following symlinks (`stat` semantics; returns `false` for dangling symlinks).
 bool winFileExists(string path) {
-	if (path.isEmpty) {
+	if (path.isEmpty || stringContainsNul(path)) {
 		return false;
 	}
-	WinFileAttrData attr = WinFileAttrData();
 	try {
-		GetFileAttributesExW(utf8ToWideNullTerminated(path), i32(GetFileExInfoStandard()), attr);
+		winFileInfo(path);
 		return true;
-	} catch (PlatformError ignored) {
+	} catch (SystemError ignored) {
 		return false;
 	}
 }
 
-/// Returns file metadata for `path` via `GetFileAttributesExW`.
+/// Returns file metadata for `path`, following symlinks and junctions (`stat` semantics).
 (i64, bool, bool, bool, u32, i64, u32) winFileInfo(string path) {
+	winRequireValidPath(path, "File.info");
+	MemoryRange<u16> wide = utf8ToWideNullTerminated(path);
+	WinFileAttrData attr = WinFileAttrData();
+	try {
+		GetFileAttributesExW(wide, i32(GetFileExInfoStandard()), attr);
+		u32 attrs = attr.fileAttributes();
+		if ((attrs & u32(FILE_ATTRIBUTE_REPARSE_POINT())) == 0) {
+			return winInfoTupleFromAttrs(attrs, attr.sizeLow(), attr.sizeHigh(), attr.writeLow(), attr.writeHigh(), path);
+		}
+		// Follow reparse points via `CreateFileW` without `FILE_FLAG_OPEN_REPARSE_POINT` (fails with `NotFound` on dangling links).
+		WinHandle h = CreateFileW(wide, 0, winDefaultShareMode(), null, u32(OPEN_EXISTING()), u32(FILE_FLAG_BACKUP_SEMANTICS()), null);
+		try {
+			WinByHandleFileInfo info = WinByHandleFileInfo();
+			GetFileInformationByHandle(h, info);
+			u32 targetAttrs = info.fileAttributes() & ~u32(FILE_ATTRIBUTE_REPARSE_POINT());
+			return winInfoTupleFromAttrs(targetAttrs, info.sizeLow(), info.sizeHigh(), info.writeLow(), info.writeHigh(), path);
+		} finally {
+			h.close();
+		}
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+}
+
+/// Returns link metadata for `path` via `GetFileAttributesExW` without following reparse points (`lstat` semantics).
+(i64, bool, bool, bool, u32, i64, u32) winFileLinkInfo(string path) {
+	winRequireValidPath(path, "File.linkInfo");
 	WinFileAttrData attr = WinFileAttrData();
 	try {
 		GetFileAttributesExW(utf8ToWideNullTerminated(path), i32(GetFileExInfoStandard()), attr);
@@ -277,13 +302,9 @@ bool winFileExists(string path) {
 	return winInfoTupleFromAttrs(attr.fileAttributes(), attr.sizeLow(), attr.sizeHigh(), attr.writeLow(), attr.writeHigh(), path);
 }
 
-/// Returns link metadata for `path` via `GetFileAttributesExW` (does not follow reparse points).
-(i64, bool, bool, bool, u32, i64, u32) winFileLinkInfo(string path) {
-	return winFileInfo(path);
-}
-
 /// Deletes a file at `path` via `DeleteFileW`.
 void winFileRemove(string path) {
+	winRequireValidPath(path, "File.remove");
 	try {
 		removeFile(path);
 	} catch (PlatformError e) {
@@ -293,6 +314,8 @@ void winFileRemove(string path) {
 
 /// Atomically renames or replaces `from` -> `to` via `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`.
 void winFileRename(string from, string to) {
+	winRequireValidPath(from, "File.rename");
+	winRequireValidPath(to, "File.rename");
 	try {
 		MoveFileExW(utf8ToWideNullTerminated(from), utf8ToWideNullTerminated(to), u32(MOVEFILE_REPLACE_EXISTING() | MOVEFILE_WRITE_THROUGH()));
 	} catch (PlatformError e) {
@@ -302,6 +325,7 @@ void winFileRename(string from, string to) {
 
 /// Updates Windows read-only attribute from POSIX-style write bits `(mode & 0o222)`.
 void winFileSetPermissions(string path, u32 mode) {
+	winRequireValidPath(path, "File.setPermissions");
 	WinFileAttrData attr = WinFileAttrData();
 	MemoryRange<u16> wide = utf8ToWideNullTerminated(path);
 	try {
@@ -317,49 +341,72 @@ void winFileSetPermissions(string path, u32 mode) {
 	}
 }
 
-/// Creates a symbolic link on Windows via `CreateSymbolicLinkW`.
+/// Creates a symbolic link on Windows via `CreateSymbolicLinkW`, resolving relative targets against `Path.parent(linkPath)`.
 void winFileSymlink(string target, string linkPath) {
+	winRequireValidPath(target, "File.symlink");
+	winRequireValidPath(linkPath, "File.symlink");
 	u32 flags = u32(SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE());
-	if (winFileExists(target)) {
-		var (_, _, isDir, _, _, _, _) = winFileInfo(target);
+	string probeTarget = target;
+	if (!Path.isAbsolute(target)) {
+		string linkParent = Path.parent(linkPath);
+		if (!linkParent.isEmpty && linkParent != ".") {
+			probeTarget = Path.join(linkParent, target);
+		}
+	}
+	try {
+		var (_, _, isDir, _, _, _, _) = winFileInfo(probeTarget);
 		if (isDir) {
 			flags |= u32(SYMBOLIC_LINK_FLAG_DIRECTORY());
 		}
-	}
-	bool ok = CreateSymbolicLinkW(utf8ToWideNullTerminated(linkPath), utf8ToWideNullTerminated(target), flags);
-	if (!ok) {
-		throw SystemError(SystemErrorKind.PermissionDenied, 0, "CreateSymbolicLinkW", linkPath, "failed to create symbolic link");
+	} catch (SystemError ignored) {}
+	// Locals, so that nothing frees the strings between the call and `GetLastError`.
+	MemoryRange<u16> wideLink = utf8ToWideNullTerminated(linkPath);
+	MemoryRange<u16> wideTarget = utf8ToWideNullTerminated(target);
+	if (!CreateSymbolicLinkW(wideLink, wideTarget, flags)) {
+		throw SystemError.fromWin32("CreateSymbolicLinkW", i32(GetLastError()), linkPath);
 	}
 }
 
-/// Resolves the final target path of `path` (including directory symlinks and junctions via `FILE_FLAG_BACKUP_SEMANTICS`) using `GetFinalPathNameByHandleW`.
+/// Resolves the final target path of a Windows symlink or junction using `GetFinalPathNameByHandleW`.
 string winFileReadLink(string path) {
-	// `FILE_FLAG_BACKUP_SEMANTICS` allows opening directory symlinks/junctions; intentionally omit
-	// `FILE_FLAG_OPEN_REPARSE_POINT` so `CreateFileW` traverses the link and `GetFinalPathNameByHandleW` returns its target.
-	WinHandle h = CreateFileW(utf8ToWideNullTerminated(path), 0, winDefaultShareMode(), null, u32(OPEN_EXISTING()), u32(FILE_FLAG_BACKUP_SEMANTICS()), null);
+	winRequireValidPath(path, "File.readLink");
+	MemoryRange<u16> wide = utf8ToWideNullTerminated(path);
 	try {
-		i64 cap = WIN_FINAL_PATH_INITIAL_CAP;
-		while (cap <= WIN_FINAL_PATH_MAX_CAP) {
-			MemoryRange<u16> buf = MemoryRange.allocate<u16>(cap);
-			u32 written = GetFinalPathNameByHandleW(h, buf, u32(VOLUME_NAME_DOS()));
-			if (written == 0) {
-				throw SystemError(SystemErrorKind.InvalidPath, 0, "GetFinalPathNameByHandleW", path, "failed to resolve final path");
-			}
-			if (i64(written) < cap) {
-				string resolved = wideToUtf8(buf.slice(0, i64(written)));
-				if (resolved.startsWith("\\\\?\\")) {
-					return resolved.slice(4, resolved.length);
-				}
-				return resolved;
-			}
-			i64 nextCap = i64(written) + 1;
-			cap = nextCap > cap ? nextCap : cap * 2;
+		WinFileAttrData attr = WinFileAttrData();
+		GetFileAttributesExW(wide, i32(GetFileExInfoStandard()), attr);
+		if ((attr.fileAttributes() & u32(FILE_ATTRIBUTE_REPARSE_POINT())) == 0) {
+			throw SystemError(SystemErrorKind.InvalidPath, 0, "File.readLink", path, "path is not a symbolic link");
 		}
-		throw SystemError(SystemErrorKind.InvalidPath, 0, "GetFinalPathNameByHandleW", path, "resolved path exceeds limit");
+		// `FILE_FLAG_BACKUP_SEMANTICS` allows opening directory symlinks/junctions while omitting
+		// `FILE_FLAG_OPEN_REPARSE_POINT` so `CreateFileW` traverses the link to its target.
+		WinHandle h = CreateFileW(wide, 0, winDefaultShareMode(), null, u32(OPEN_EXISTING()), u32(FILE_FLAG_BACKUP_SEMANTICS()), null);
+		try {
+			i64 cap = WIN_FINAL_PATH_INITIAL_CAP;
+			while (cap <= WIN_FINAL_PATH_MAX_CAP) {
+				MemoryRange<u16> buf = MemoryRange.allocate<u16>(cap);
+				u32 written = GetFinalPathNameByHandleW(h, buf, u32(VOLUME_NAME_DOS()));
+				if (written == 0) {
+					throw SystemError.fromWin32("GetFinalPathNameByHandleW", i32(GetLastError()), path);
+				}
+				if (i64(written) < cap) {
+					string resolved = wideToUtf8(buf.slice(0, i64(written)));
+					if (resolved.startsWith("\\\\?\\UNC\\")) {
+						return f"\\\\{resolved.slice(8, resolved.length)}";
+					}
+					if (resolved.startsWith("\\\\?\\")) {
+						return resolved.slice(4, resolved.length);
+					}
+					return resolved;
+				}
+				i64 nextCap = i64(written) + 1;
+				cap = nextCap > cap ? nextCap : cap * 2;
+			}
+			throw SystemError(SystemErrorKind.InvalidPath, 0, "GetFinalPathNameByHandleW", path, "resolved path exceeds limit");
+		} finally {
+			h.close();
+		}
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, path);
-	} finally {
-		h.close();
 	}
 }
 

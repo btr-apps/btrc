@@ -65,18 +65,14 @@ public u32 waitSingleObject(WinHandle handle, u32 timeoutMs) {
 	return WaitForSingleObject(handle, timeoutMs);
 }
 
-/// Returns the current high-resolution performance counter ticks.
+/// Returns the current high-resolution performance counter ticks (zero heap allocation).
 public i64 performanceCounter() {
-	LargeInteger li = LargeInteger();
-	QueryPerformanceCounter(li);
-	return li.quadPart();
+	return QueryPerformanceCounter().quadPart;
 }
 
-/// Returns the high-resolution performance counter frequency in ticks per second.
+/// Returns the high-resolution performance counter frequency in ticks per second (zero heap allocation).
 public i64 performanceFrequency() {
-	LargeInteger li = LargeInteger();
-	QueryPerformanceFrequency(li);
-	return li.quadPart();
+	return QueryPerformanceFrequency().quadPart;
 }
 
 /// Suspends the calling thread for `millis` milliseconds.

@@ -1,36 +1,41 @@
 //! Windows live host environment, hostname, and page-size provider via Win32 Unicode APIs (`GetEnvironmentStringsW` / `FreeEnvironmentStringsW`, `GetEnvironmentVariableW`, `SetEnvironmentVariableW`, `GetComputerNameW`, `GetSystemInfo`).
 
 import Interop.Windows.WideString;
-import Interop.Windows.Win32;
 import Library.System.Error;
 import Library.System.RawWinFs;
+import Library.System.WinProcessFormat;
 
 const i64 WIN_ENV_INITIAL_CAP = 512;
-const i64 WIN_ENV_MAX_CAP = 65536;
-const i64 WIN_ENV_MAX_ENTRY_UNITS = 32768;
-const i64 WIN_ENV_MAX_BLOCK_UNITS = 1048576;
 const i64 WIN_HOST_INITIAL_CAP = 256;
 const i64 WIN_HOST_MAX_CAP = 4096;
 const i64 WIN_DEFAULT_PAGE_SIZE = 4096;
 
-/// Reads a single live Windows process environment variable via `GetEnvironmentVariableW`.
+/// Reads one live Windows process environment variable via `GetEnvironmentVariableW`: `""` when it is set but empty, `null` only when Windows reports `ERROR_ENVVAR_NOT_FOUND`.
 string? winLookupHostEnv(string name) {
-	if (name.isEmpty) {
+	if (name.isEmpty || name.contains("=") || stringContainsNul(name)) {
 		return null;
 	}
 	MemoryRange<u16> wideName = utf8ToWideNullTerminated(name);
 	i64 cap = WIN_ENV_INITIAL_CAP;
-	while (cap <= WIN_ENV_MAX_CAP) {
+	while (true) {
 		MemoryRange<u16> buf = MemoryRange.allocate<u16>(cap);
-		u32 written = GetEnvironmentVariableW(wideName, buf);
+		SetLastError(0);
+		i64 written = i64(GetEnvironmentVariableW(wideName, buf));
 		if (written == 0) {
-			return null;
+			i32 err = i32(GetLastError());
+			if (err == 0) {
+				return "";
+			}
+			if (err == i32(ERROR_ENVVAR_NOT_FOUND())) {
+				return null;
+			}
+			throw SystemError.fromWin32("GetEnvironmentVariableW", err, name);
 		}
-		if (i64(written) < cap) {
-			return wideToUtf8(buf.slice(0, i64(written)));
+		if (written < cap) {
+			return wideToUtf8(buf.slice(0, written));
 		}
-		i64 nextCap = i64(written) + 1;
-		cap = nextCap > cap ? nextCap : cap * 2;
+		// The value did not fit: `written` is the size it needs, and another thread may change it before the next call.
+		cap = written + 1;
 	}
 	return null;
 }
@@ -39,6 +44,9 @@ string? winLookupHostEnv(string name) {
 void winSetHostEnv(string name, string value) {
 	if (name.isEmpty || name.contains("=")) {
 		throw InvalidArgumentError("environment variable name must be non-empty and must not contain '='");
+	}
+	if (stringContainsNul(name) || stringContainsNul(value)) {
+		throw InvalidArgumentError("environment variable name and value must not contain NUL bytes");
 	}
 	try {
 		SetEnvironmentVariableW(utf8ToWideNullTerminated(name), utf8ToWideNullTerminated(value));
@@ -51,6 +59,9 @@ void winSetHostEnv(string name, string value) {
 void winUnsetHostEnv(string name) {
 	if (name.isEmpty || name.contains("=")) {
 		throw InvalidArgumentError("environment variable name must be non-empty and must not contain '='");
+	}
+	if (stringContainsNul(name)) {
+		throw InvalidArgumentError("environment variable name must not contain NUL bytes");
 	}
 	try {
 		SetEnvironmentVariableW(utf8ToWideNullTerminated(name), null);
@@ -68,23 +79,28 @@ void winRemoveTrackedEnvKey(string key) {}
 /// Snapshots the entire live Windows process environment via `GetEnvironmentStringsW` / `FreeEnvironmentStringsW`.
 Vector<string> winReadHostEnvironment() {
 	Vector<string> out = Vector<string>();
-	WinEnvBlock block = GetEnvironmentStringsW();
 	try {
-		i64 unitOffset = 0;
-		while (unitOffset < WIN_ENV_MAX_BLOCK_UNITS) {
-			MemoryRange<u16> entry = block.readWideStringAt(unitOffset, WIN_ENV_MAX_ENTRY_UNITS);
-			if (entry.isEmpty) {
-				break;
+		WinEnvBlock block = GetEnvironmentStringsW();
+		try {
+			// Each entry ends with a NUL and an empty entry ends the block, which Windows does not limit in size.
+			i64 unitOffset = 0;
+			while (true) {
+				MemoryRange<u16> entry = block.readWideStringAt(unitOffset, I32_MAX);
+				if (entry.isEmpty) {
+					break;
+				}
+				unitOffset += entry.length + 1;
+				string decoded = wideToUtf8(entry);
+				// Skip hidden per-drive Windows CWD entries such as `=C:=C:\Users` (leading `=`).
+				if (decoded.indexOf("=") > 0) {
+					out.push(decoded);
+				}
 			}
-			unitOffset += entry.length + 1;
-			string decoded = wideToUtf8(entry);
-			// Skip hidden per-drive Windows CWD entries such as `=C:=C:\Users` (leading `=`).
-			if (!decoded.isEmpty && decoded.indexOf("=") > 0) {
-				out.push(decoded);
-			}
+		} finally {
+			block.close();
 		}
-	} finally {
-		block.close();
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e);
 	}
 	return out;
 }
@@ -115,9 +131,4 @@ i64 winPageSize() {
 	GetSystemInfo(si);
 	u32 sz = si.pageSize();
 	return sz > 0 ? i64(sz) : WIN_DEFAULT_PAGE_SIZE;
-}
-
-/// Returns the current Win32 process identifier via `GetCurrentProcessId`.
-u32 winCurrentProcessId() {
-	return processId();
 }

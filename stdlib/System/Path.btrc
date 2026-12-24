@@ -174,7 +174,8 @@ public class Path {
 		return path.slice(0, end);
 	}
 
-	@inline static bool isRootOnly(string trimmed) {
+	/// Returns `true` when `trimmed` represents a filesystem root (`"/"`, `"\\"`, UNC `"\\\\"` / `"\\\\server\\share"`, or drive root `"C:\\"` / `"C:/"`).
+	@inline public static bool isRootOnly(string trimmed) {
 		if (trimmed == "/" || trimmed == "\\" || trimmed == "\\\\") {
 			return true;
 		}

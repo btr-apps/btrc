@@ -8,18 +8,26 @@ const i32 WIN_STDIN_FD = 0;
 const i32 WIN_STDOUT_FD = 1;
 const i32 WIN_STDERR_FD = 2;
 const i64 WIN_STDIO_MAX_CHUNK = 65536;
+const u64 WIN_INVALID_HANDLE_U64 = 0xFFFFFFFFFFFFFFFF;
+const u64 WIN_INVALID_HANDLE_U32 = 0xFFFFFFFF;
 
 WinPseudoHandle? winStdHandleForFd(i32 fd) {
+	WinPseudoHandle? raw = null;
 	if (fd == WIN_STDIN_FD) {
-		return GetStdHandle(u32(STD_INPUT_HANDLE()));
+		raw = GetStdHandle(u32(STD_INPUT_HANDLE()));
+	} else if (fd == WIN_STDOUT_FD) {
+		raw = GetStdHandle(u32(STD_OUTPUT_HANDLE()));
+	} else if (fd == WIN_STDERR_FD) {
+		raw = GetStdHandle(u32(STD_ERROR_HANDLE()));
 	}
-	if (fd == WIN_STDOUT_FD) {
-		return GetStdHandle(u32(STD_OUTPUT_HANDLE()));
+	if (raw == null) {
+		return null;
 	}
-	if (fd == WIN_STDERR_FD) {
-		return GetStdHandle(u32(STD_ERROR_HANDLE()));
+	u64 addr = raw.rawAddress();
+	if (addr == 0 || addr == WIN_INVALID_HANDLE_U64 || addr == WIN_INVALID_HANDLE_U32) {
+		return null;
 	}
-	return null;
+	return raw;
 }
 
 /// Returns `true` when standard stream `fd` (`0/1/2`) refers to a live Windows console (`FILE_TYPE_CHAR` + `GetConsoleMode`).

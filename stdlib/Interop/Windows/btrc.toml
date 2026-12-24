@@ -46,6 +46,12 @@ arg4 = "nullable"
 [native.bindings.overrides.BCryptGenRandom.parameters]
 arg0 = "nullable"
 
+[native.bindings.overrides.QueryPerformanceCounter.parameters]
+arg0 = "out"
+
+[native.bindings.overrides.QueryPerformanceFrequency.parameters]
+arg0 = "out"
+
 [[native.bindings.records]]
 name = "SrwLock"
 c-type = "SRWLOCK"
@@ -57,6 +63,7 @@ c-type = "CONDITION_VARIABLE"
 [[native.bindings.records]]
 name = "LargeInteger"
 c-type = "LARGE_INTEGER"
+by-value = true
 fields = [
 	{ name = "QuadPart", btrc = "quadPart", type = "i64", c-type = "LONGLONG" },
 ]

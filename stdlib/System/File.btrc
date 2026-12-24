@@ -248,7 +248,7 @@ public class File {
 		platformFileSymlink(target, linkPath);
 	}
 
-	/// Reads the target path of a symbolic link.
+	/// Reads the target path of a symbolic link. On Windows this is the final path after every link, so the target must exist.
 	public static string readLink(string path) {
 		return platformFileReadLink(path);
 	}
