@@ -13,6 +13,12 @@ irreducible externProcessor;
 @emit("", types = "#error \"only the headers of {system} were there to read: SDKROOT needs the SDK of the target\"")
 irreducible externHeadersOf;
 
+@emit("", types = "#ifndef btrc__{guard}__\n#define btrc__{guard}__\ntypedef struct {{{fields} }} {cType};\n#endif")
+irreducible externRecordCopy;
+
+@emit("", types = "#ifndef btrc__{guard}__\n#define btrc__{guard}__\n{tag} {{{fields} }};\n#endif")
+irreducible externTagCopy;
+
 @emit("", types = "#include <{header}>")
 irreducible externHeader;
 

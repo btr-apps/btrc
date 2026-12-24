@@ -1,5 +1,0 @@
-//! Safe Apple platform interop package (macOS, iOS, iPadOS).
-
-package Library.Interop.Apple;
-
-dependency Library.Core;

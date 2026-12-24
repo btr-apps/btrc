@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from tests import real_headers  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 def _run_prog(code: str, deps: tuple[str, ...] = ("Library.Core", "Library.System"), args: list[str] = (), run_in_tempdir: bool = False, extra_env: dict[str, str] | None = None) -> list[str]:
@@ -27,8 +28,7 @@ def _run_prog(code: str, deps: tuple[str, ...] = ("Library.Core", "Library.Syste
         td = Path(raw)
         pkg = td / "SysNetTest"
         pkg.mkdir()
-        dep_lines = "\n".join(f"dependency {d};" for d in deps)
-        (pkg / "package.btrd").write_text(f"package SysNetTest;\n{dep_lines}\n")
+        (pkg / "btrc.toml").write_text(manifest("SysNetTest", *deps))
         (pkg / "Main.btrc").write_text(code)
         res = build(pkg, td / "store", jobs=2)
         if res.diagnostics:
@@ -116,7 +116,8 @@ class TestLibrarySystem(unittest.TestCase):
         lines = _run_prog("""import Library.Core.Time.{Duration, Timer};
 import Library.System.Clock;
 import Library.System.Env;
-import Library.System.Error;
+import Library.Core.Errors.ErrorCodes;
+import Library.Core.Errors.HostErrors;
 import Library.System.File;
 import Library.System.Path;
 import Library.System.PlatformTable;
@@ -126,12 +127,12 @@ import Library.System.SignalTable;
 
 void main() {
 	// Typed ErrorPlatform + live host errno classification
-	Console.print(SystemError.kindFromPlatform(ErrorPlatform.Win32, 2) == SystemErrorKind.NotFound);
-	Console.print(SystemError.kindFromPlatform(ErrorPlatform.Wsa, 10061) == SystemErrorKind.ConnectionRefused);
-	Console.print(SystemError.kindFromPlatform(ErrorPlatform.OsStatus, -43) == SystemErrorKind.NotFound);
-	Console.print(SystemError.symbolFromPlatform(ErrorPlatform.Darwin, 35) == "EAGAIN" && SystemError.symbolFromPlatform(ErrorPlatform.Darwin, 11) == "EDEADLK" && SystemError.symbolFromPlatform(ErrorPlatform.Darwin, 61) == "ECONNREFUSED" && SystemError.symbolFromPlatform(ErrorPlatform.Darwin, 48) == "EADDRINUSE" && SystemError.symbolFromPlatform(ErrorPlatform.Darwin, 54) == "ECONNRESET" && SystemError.symbolFromPlatform(ErrorPlatform.Darwin, 62) == "ELOOP");
-	Console.print(SystemError.symbolFromPlatform(ErrorPlatform.Linux, 11) == "EAGAIN" && SystemError.symbolFromPlatform(ErrorPlatform.Linux, 35) == "EDEADLK" && SystemError.symbolFromPlatform(ErrorPlatform.Linux, 111) == "ECONNREFUSED" && SystemError.symbolFromPlatform(ErrorPlatform.Posix, 35) == "UNKNOWN");
-	Console.print(SystemError.kindFromErrno(i32(EAGAIN())) == SystemErrorKind.WouldBlock && SystemError.kindFromErrno(i32(ECONNREFUSED())) == SystemErrorKind.ConnectionRefused);
+	Console.print(errorFacts(ErrorPlatform.Windows, 2).kind == ErrorKind.NotFound);
+	Console.print(errorFacts(ErrorPlatform.Windows, 10061).kind == ErrorKind.ConnectionRefused);
+	Console.print(errorFacts(ErrorPlatform.Apple, -43).kind == ErrorKind.NotFound);
+	Console.print(errorFacts(ErrorPlatform.Apple, 35).symbol == "EAGAIN" && errorFacts(ErrorPlatform.Apple, 11).symbol == "EDEADLK" && errorFacts(ErrorPlatform.Apple, 61).symbol == "ECONNREFUSED" && errorFacts(ErrorPlatform.Apple, 48).symbol == "EADDRINUSE" && errorFacts(ErrorPlatform.Apple, 54).symbol == "ECONNRESET" && errorFacts(ErrorPlatform.Apple, 62).symbol == "ELOOP");
+	Console.print(errorFacts(ErrorPlatform.Linux, 11).symbol == "EAGAIN" && errorFacts(ErrorPlatform.Linux, 35).symbol == "EDEADLK" && errorFacts(ErrorPlatform.Linux, 111).symbol == "ECONNREFUSED" && errorFacts(ErrorPlatform.Posix, 35).symbol == "UNKNOWN");
+	Console.print(hostErrorFacts(i32(EAGAIN())).kind == ErrorKind.WouldBlock && hostErrorFacts(i32(ECONNREFUSED())).kind == ErrorKind.ConnectionRefused);
 
 	// Typed Signal + SignalAction + TargetOs
 	Console.print(Process.signalNumber(Signal.SIGCHLD) == i32(SIGCHLD()) && Process.signalNumber(Signal.SIGSTOP) == i32(SIGSTOP()));
@@ -186,13 +187,13 @@ void main() {
 	Clock.sleep(Duration.fromMillis(15));
 	Console.print(sw.elapsed().totalNanos >= 10000000 && !dl.isExpired && !bt.isExpired && Clock.unixSeconds() > 1700000000);
 
-	// Structured SystemError from real missing file (portable message format)
+	// Structured PlatformError from real missing file (portable message format)
 	bool caughtNotFound = false;
 	try {
 		File.readText("/nonexistent_btrc_step16_path_xyz");
-	} catch (SystemError e) {
+	} catch (PlatformError e) {
 		string msg = e.message();
-		caughtNotFound = e.kind == SystemErrorKind.NotFound && e.osCode > 0 && e.path == "/nonexistent_btrc_step16_path_xyz" && msg.contains("(code ") && !msg.contains("(errno ");
+		caughtNotFound = e.kind == ErrorKind.NotFound && e.code > 0 && e.path == "/nonexistent_btrc_step16_path_xyz" && msg.contains("(code ") && !msg.contains("(errno ");
 	}
 	Console.print(caughtNotFound);
 }
@@ -201,7 +202,8 @@ void main() {
 
     def test_file_and_directory_lifecycle(self):
         lines = _run_prog("""import Library.System.Directory;
-import Library.System.Error;
+import Library.Core.Errors.ErrorCodes;
+import Library.Core.Errors.HostErrors;
 import Library.System.File;
 import Library.System.Path;
 
@@ -257,7 +259,7 @@ void main() {
 		bool atomicFailed = false;
 		try {
 			File.atomicWriteText(failTargetDir, "should-rollback");
-		} catch (SystemError e) {
+		} catch (PlatformError e) {
 			atomicFailed = true;
 		}
 		Console.print(atomicFailed && Directory.list(root).length == beforeCount);
@@ -268,8 +270,8 @@ void main() {
 		bool caughtDangling = false;
 		try {
 			Directory.createAll(dangling);
-		} catch (SystemError e) {
-			caughtDangling = e.kind == SystemErrorKind.AlreadyExists;
+		} catch (PlatformError e) {
+			caughtDangling = e.kind == ErrorKind.AlreadyExists;
 		}
 		Console.print(caughtDangling);
 
@@ -723,7 +725,8 @@ import Library.Net.Tcp;
 import Library.Net.Udp;
 import Library.Net.UnixSocket;
 import Library.System.Directory;
-import Library.System.Error;
+import Library.Core.Errors.ErrorCodes;
+import Library.Core.Errors.HostErrors;
 import Library.System.File;
 import Library.System.Path;
 
@@ -816,7 +819,7 @@ void main() {
 				Console.print(gotResp.statusCode == 200 && gotResp.headers.get("x-server") == "btrc-net" && gotResp.bodyText() == "pong:hello-tcp");
 			} finally { server.close(); }
 		} finally { client.close(); }
-		// Verify writing to a closed TCP peer raises SystemError (BrokenPipe) without SIGPIPE death (both connect and accept paths).
+		// Verify writing to a closed TCP peer raises PlatformError (BrokenPipe) without SIGPIPE death (both connect and accept paths).
 		bool cliPipeOk = false;
 		bool srvPipeOk = false;
 		MemoryRange<u8> probe = MemoryRange.allocate<u8>(256);
@@ -828,7 +831,7 @@ void main() {
 			c2.pollReadable(2000);
 			c2.read(drain);
 			for (i64 k = 0; k < 64 && !cliPipeOk; k += 1) {
-				try { c2.write(probe); c2.pollReadable(20); } catch (SystemError e) { if (e.kind == SystemErrorKind.BrokenPipe) { cliPipeOk = true; } }
+				try { c2.write(probe); c2.pollReadable(20); } catch (PlatformError e) { if (e.kind == ErrorKind.BrokenPipe) { cliPipeOk = true; } }
 			}
 		} finally { c2.close(); }
 		TcpStream? s3 = null;
@@ -839,7 +842,7 @@ void main() {
 				s3.pollReadable(2000);
 				s3.read(drain);
 				for (i64 k = 0; k < 64 && !srvPipeOk; k += 1) {
-					try { s3.write(probe); s3.pollReadable(20); } catch (SystemError e) { if (e.kind == SystemErrorKind.BrokenPipe) { srvPipeOk = true; } }
+					try { s3.write(probe); s3.pollReadable(20); } catch (PlatformError e) { if (e.kind == ErrorKind.BrokenPipe) { srvPipeOk = true; } }
 				}
 			}
 		} finally { s3?.close(); }
@@ -888,8 +891,8 @@ void main() {
 					bool timedOut = false;
 					try {
 						uServer.recvLine(1024, 20);
-					} catch (SystemError e) {
-						timedOut = e.kind == SystemErrorKind.TimedOut;
+					} catch (PlatformError e) {
+						timedOut = e.kind == ErrorKind.TimedOut;
 					}
 					unixOk = !uListener.isClosed && !uClient.isClosed && gotLine == "hello-unix-line" && gotFrame != null && string.fromBytes(gotFrame) == "bin-frame-42" && gotNegLine == "neg-timeout-line" && gotNegFrame != null && string.fromBytes(gotNegFrame) == "neg-timeout-frame" && sendThreadOk && timedOut;
 				} finally { uServer.close(); }
@@ -906,12 +909,12 @@ void main() {
             td = Path(raw)
             pkg = td / "CrossTargetCheck"
             pkg.mkdir()
-            (pkg / "package.btrd").write_text(
-                "package CrossTargetCheck;\ndependency Library.Core;\ndependency Library.System;\ndependency Library.Net;\n"
-            )
+            (pkg / "btrc.toml").write_text(manifest("CrossTargetCheck", "Library.Core", "Library.System", "Library.Net"))
             (pkg / "Main.btrc").write_text(
                 "import Library.Net.{Http, HttpStatus, IpAddr, MimeType, UnixSocket, Url};\n"
-                "import Library.System.{CLI, Error, Path, PlatformTable, ProcessMetrics, SignalTable, Symbols, TerminalTable};\n\n"
+                "import Library.Core.Errors.ErrorCodes;
+import Library.Core.Errors.HostErrors;
+import Library.System.{CLI, Path, PlatformTable, ProcessMetrics, SignalTable, Symbols, TerminalTable};\n\n"
                 "void main() {\n"
                 "\tstring p = Path.join(\"/a\", \"b.txt\");\n"
                 "\tUrl u = Url.parse(\"https://example.com/\" + p);\n"
@@ -921,12 +924,12 @@ void main() {
                 "\tIPAddr ip = parseIPAddr(\"127.0.0.1\");\n"
                 "\tProcessSnapshot snap = ProcessMetrics.sample();\n"
                 "\tTargetOs osTag = TargetOs.Windows;\n"
-                "\tErrorPlatform ep = ErrorPlatform.Win32;\n"
+                "\tErrorPlatform ep = ErrorPlatform.Windows;\n"
                 "\tSignal sig = Signal.SIGTERM;\n"
                 "\tSgrStyle st = SgrStyle.Bold;\n"
                 "\tvalidateUnixSocketPath(\"/tmp/a.sock\");\n"
                 "\tHttpRequest req = HttpRequest.withText(HttpMethod.Get, u.path, m + r);\n"
-                "\tConsole.print(f\"{req.target}:{okCat}:{snap.rssBytes}:{osTag == TargetOs.Windows}:{ep == ErrorPlatform.Win32}:{sig == Signal.SIGTERM}:{st == SgrStyle.Bold}\");\n"
+                "\tConsole.print(f\"{req.target}:{okCat}:{snap.rssBytes}:{osTag == TargetOs.Windows}:{ep == ErrorPlatform.Windows}:{sig == Signal.SIGTERM}:{st == SgrStyle.Bold}\");\n"
                 "}\n"
             )
             sys_copy = td / "SystemCopy"

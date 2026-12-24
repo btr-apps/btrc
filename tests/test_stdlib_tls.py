@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 # A `clang` triple for each platform whose C this Mac compiles but does not run. Android names API 28, the first with `aligned_alloc`,
 # `getrandom` and `posix_spawn`.
@@ -180,7 +181,7 @@ class TestStdlibTls13(unittest.TestCase):
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"TlsTest_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
-        (pkg / "package.btrd").write_text(f"package {pkg.name};\n" + "".join(f"dependency {d};\n" for d in deps))
+        (pkg / "btrc.toml").write_text(manifest(pkg.name, *deps))
         (pkg / "Main.btrc").write_text(code)
         res = build(pkg, self._store, jobs=4)
         if res.diagnostics:
@@ -197,7 +198,7 @@ class TestStdlibTls13(unittest.TestCase):
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"TlsDiag_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
-        (pkg / "package.btrd").write_text(f"package {pkg.name};\n" + "".join(f"dependency {d};\n" for d in deps))
+        (pkg / "btrc.toml").write_text(manifest(pkg.name, *deps))
         (pkg / "Main.btrc").write_text(code)
         return build(pkg, self._store, jobs=4).diagnostics
 
@@ -729,7 +730,7 @@ void main() {
 import Library.Core.Bytes.Hex;
 import Library.Crypto.{ConstantTime, X509, X509Identity};
 import Library.Net.{Http, HttpClient, HttpFraming, IpAddr, Socket, Tcp, Tls, TlsConfig, TlsKeySchedule, TlsServer, TlsWireTable, TrustStore};
-import Library.System.{Error, File};
+import Library.System.File;
 
 u16 parsePortArg(string s) {
 	i64 n = 0;
@@ -840,8 +841,8 @@ void main() {
 			bool timedOut = false;
 			try {
 				t.read(MemoryRange.allocate<u8>(16));
-			} catch (SystemError e) {
-				timedOut = e.kind == SystemErrorKind.TimedOut;
+			} catch (PlatformError e) {
+				timedOut = e.kind == ErrorKind.TimedOut;
 			}
 			Console.print(timedOut ? "CLI_OK" : "CLI_FAIL");
 		} finally {

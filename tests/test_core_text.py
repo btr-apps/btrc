@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 class Text(unittest.TestCase):
@@ -32,8 +33,10 @@ class Text(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.package = Path(folder.name) / name
         self.package.mkdir()
-        manifest = {"package.btrd": f"package {name};\ndependency Library.Core;\n", "Main.btrc": code}
-        for file, text in (manifest | (files or {})).items():
+        files = {"Main.btrc": code, **(files or {})}
+        if "[package]" not in (said := files.get("btrc.toml", "")):
+            files["btrc.toml"] = f"{said}\n{manifest(name, 'Library.Core')}"
+        for file, text in files.items():
             (self.package / file).write_text(text)
         result = build(self.package, Path(folder.name) / "store", jobs=2)
         self.assertEqual(result.diagnostics, [])
@@ -928,7 +931,7 @@ import Library.Image.{{Exif, ExifTables}};
 void main() {{
 	Console.print(ExifReader.parse(Bytes.hexDecode("{photo.hex()}")).getString(ExifTag.ImageDescription) || "none");
 }}
-""", {"package.btrd": "package Caption;\ndependency Library.Core;\ndependency Library.Image;\n"})
+""", {"btrc.toml": manifest("Caption", "Library.Core", "Library.Image")})
         self.assertEqual(lines, ["caf\ufffd"])
 
 
@@ -950,7 +953,7 @@ i32 main(Vector<string> args) {
 	}
 	return 0;
 }
-""", {"package.btrd": "package SystemNames;\ndependency Library.Core;\ndependency Library.System;\n"})
+""", {"btrc.toml": manifest("SystemNames", "Library.Core", "Library.System")})
         broken = b"a\xffb"
         folder = bytes(self.package) + b"/names"
         os.mkdir(folder)
@@ -981,7 +984,7 @@ void main() {{
 		Console.print(f"{{symbol.address}} {{Bytes.hexEncode(symbol.name.toBytes())}}");
 	}}
 }}
-""", {"package.btrd": "package SymbolNames;\ndependency Library.Core;\ndependency Library.System;\n"})
+""", {"btrc.toml": manifest("SymbolNames", "Library.Core", "Library.System")})
         self.assertEqual(lines, [f"16 {names[0].hex()}", f"32 {names[1].hex()}"])
 
     def test_a_script_error_shows_the_whole_character(self):
@@ -995,7 +998,7 @@ void main() {
 		Console.print(error.message());
 	}
 }
-""", {"package.btrd": "package ScriptCharacter;\ndependency Library.Core;\ndependency Library.Scripting;\n"})
+""", {"btrc.toml": manifest("ScriptCharacter", "Library.Core", "Library.Scripting")})
         self.assertEqual(len(lines), 1)
         self.assertIn("unexpected character 'é'", lines[0])
 

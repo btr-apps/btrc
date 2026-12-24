@@ -25,12 +25,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 def write_package(root: Path, modules: int, functions: int) -> Path:
     package = root / "Generated"
     package.mkdir(parents=True)
-    (package / "package.btrd").write_text("package Generated;\n")
+    (package / "btrc.toml").write_text(manifest("Generated"))
     for module in range(modules):
         lines = [f"import Generated.Module{module - 1};", ""] if module else []
         for function in range(functions):
@@ -55,7 +56,7 @@ def write_realistic_package(root: Path, modules: int, functions: int) -> Path:
     shutil.copytree(ROOT / "stdlib" / "Core", root / "Core", ignore=shutil.ignore_patterns("build"))
     package = root / "Realistic"
     package.mkdir(parents=True)
-    (package / "package.btrd").write_text('package Realistic;\n@path("../Core")\ndependency Library.Core;\n')
+    (package / "btrc.toml").write_text(manifest("Realistic", folders={"Library.Core": "../Core"}))
     for module in range(modules):
         lines = [f"import Realistic.Module{module - 1};", ""] if module else []
         lines += [

@@ -1,0 +1,7 @@
+# A program that uses another package, and the prelude.
+[package]
+name = "Gallery"
+
+[dependencies]
+"Library.Core" = { path = "../Core" }
+Shapes = { path = "../Shapes" }

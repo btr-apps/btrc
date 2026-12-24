@@ -35,6 +35,7 @@ from test_gpu import (  # noqa: E402
     verify_metal_live,
     verify_spirv,
 )
+from manifests import manifest
 
 GPU_STDLIB = ROOT / "stdlib" / "GPU"
 
@@ -45,8 +46,7 @@ def _build_gpu_prog(code: str, extra_deps: tuple[str, ...] = ()):
     pkg = root / "GpuTestApp"
     pkg.mkdir()
     deps = ("Library.Core", "Library.System", "Library.GPU", *extra_deps)
-    dep_lines = "\n".join(f"dependency {d};" for d in deps)
-    (pkg / "package.btrd").write_text(f"package GpuTestApp;\n{dep_lines}\n")
+    (pkg / "btrc.toml").write_text(manifest("GpuTestApp", *deps))
     (pkg / "Main.btrc").write_text(code)
     return td, build(pkg, root / "store", jobs=2)
 
@@ -815,7 +815,7 @@ void main() {
 
             gfx_pkg = td / "GpuKernels"
             gfx_pkg.mkdir()
-            (gfx_pkg / "package.btrd").write_text("package Library.GPU;\n")
+            (gfx_pkg / "btrc.toml").write_text(manifest("Library.GPU"))
             for name in ("KernelMath.btrc", "ComputeKernels.btrc", "Kernels.btrc"):
                 shutil.copy2(GPU_STDLIB / name, gfx_pkg / name)
             spv_path = None
@@ -863,7 +863,7 @@ void main() {
 
             cu_pkg = td / "CudaKernels"
             cu_pkg.mkdir()
-            (cu_pkg / "package.btrd").write_text("package Library.GPU;\n")
+            (cu_pkg / "btrc.toml").write_text(manifest("Library.GPU"))
             for name in ("KernelMath.btrc", "ComputeKernels.btrc"):
                 shutil.copy2(GPU_STDLIB / name, cu_pkg / name)
             r_cu = build(cu_pkg, td / "store_cu", jobs=2, target="cuda")
@@ -874,7 +874,7 @@ void main() {
 
             user_pkg = td / "UserShader"
             user_pkg.mkdir()
-            (user_pkg / "package.btrd").write_text("package UserShader;\ndependency Library.GPU;\n")
+            (user_pkg / "btrc.toml").write_text(manifest("UserShader", "Library.GPU"))
             (user_pkg / "Post.btrc").write_text(
                 "import Library.GPU.KernelMath;\n"
                 "@gpu(compute)\n"

@@ -1,6 +1,0 @@
-//! Lightweight testing, assertions, QA state-graph coverage, live-Hz telemetry, stall watchdog, and declarative goals.
-
-package Library.Testing;
-
-dependency Library.Core;
-dependency Library.System;
