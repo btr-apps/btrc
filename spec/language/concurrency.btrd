@@ -66,7 +66,8 @@ Effect sendEffect();
 Parameter exclusiveParameter(Parameter parameter);
 
 /// Gives the caller an object that nothing else has, so any thread can change what it gets from the function. The function
-/// made the object, or got it through `@exclusive`.
+/// made the object, or got it through `@exclusive`. Of a list the caller has the list alone: its items are those of the list
+/// that it was copied from, so if they are objects, other code can have them too.
 @irreducible("@exclusive member") @exclusive
 Member exclusiveMember(Member member);
 

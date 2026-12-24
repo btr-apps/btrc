@@ -410,10 +410,10 @@ void main() {
 		if (fails) { throw StateError("intentional worker failure"); }
 		okRan.add(1);
 	});
-	bool wasOpen = jobs.add(false, JobPriority.Critical) && jobs.add(true);
+	bool wasOpen = !jobs.add(false, JobPriority.Critical).isNone && !jobs.add(true).isNone;
 	while (group.doneCount < 2) {}
 	jobs.close();
-	Console.print(wasOpen && okRan.get() == 1 && group.failedCount == 1 && !jobs.add(false));
+	Console.print(wasOpen && okRan.get() == 1 && group.failedCount == 1 && jobs.add(false).isNone);
 
 	// 5. ProcessMetrics live sampling, diff, normalizeRssBytes, JSON serialization
 	ProcessSnapshot s0 = ProcessMetrics.sample(10);

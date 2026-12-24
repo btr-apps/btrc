@@ -509,6 +509,14 @@ class Threads(Programs):
         """
         self.prints(["ok"], "show([1]);", "all([1], 2);", "early(3);", "Vector<i64> v = [1];", "v.push(2);",
                     "{ Task<i64> t = spawn(() => sum(v)); }", 'Console.print("ok");', before=before)
+        self.prints(["3", "2"], "Vector<i64> v = [1, 2];", "Console.print(copied(v));", "Console.print(v.length);",
+                    before=self.SUM + """
+            i64 copied(Vector<i64> v) {
+                Vector<i64> own = v.clone();
+                Vector<Task<i64>> tasks = [spawn(() => sum(own))];
+                return tasks[0].join();
+            }
+            """)
         ended, used = "another thread still uses 'v' when this function has ended", "another thread uses 'v', and no variable has its task"
         for code, text in (
                 ("void wrong(Vector<i64> v) { spawn(() => sum(v)); }", ended),
@@ -517,6 +525,8 @@ class Threads(Programs):
                 ("void wrong(Vector<i64> v, i64 n) { Task<i64> t = spawn(() => sum(v)); if (n > 2) { return; } t.join(); }", ended),
                 ("void wrong(Vector<i64> v) { Vector<Task<i64>> all = [spawn(() => sum(v))]; for t in all { t.join(); } }",
                  f"{ended}, and other code could change it then: start the threads with 'parallel for', which waits for them"),
+                ("class Page { public i64 n = 0; public Page() {} } i64 count(Vector<Page> v) { return v.length; } "
+                 "void wrong(Vector<Page> all) { Vector<Page> v = all.clone(); spawn(() => count(v)); }", ended),
                 ("void wrong() { Vector<i64> v = [1]; spawn(() => sum(v)); v.push(2); }", used),
                 ("void wrong() { Vector<i64> v = [1]; { Task<i64> t = spawn(() => sum(v)); } v.push(2); }", used),
                 ("void wrong() { Vector<i64> v = [1]; Task<i64> t = spawn(() => sum(v)); t = spawn(() => 1); t.join(); v.push(2); }", used),
