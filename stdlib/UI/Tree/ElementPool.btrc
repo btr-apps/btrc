@@ -27,12 +27,15 @@ public class PoolSlot {
 	public const Handle<View> rootHandle;
 	private Vector<Handle<View>> parts;
 	i64 place = -1;
-	i64 itemKey = -1;
-	bool active = false;
-	bool used = false;
+	/// The item that has the slot, or -1 when it's free.
+	public i64 boundItemKey { get; private set; } = -1;
+	public bool inUse { get; private set; } = false;
+	/// The `ELEMENT_PIN_` bits that hold the slot.
+	public u32 pinMask { get; private set; } = 0;
+	/// Whether an item has had the slot before.
+	bool used { get; private set; } = false;
 	/// Whether the slot has yet to show the item that it was given.
 	bool unbound = true;
-	u32 pins = 0;
 
 	PoolSlot(u32 templateId, i64 slotIndex, Handle<View> rootHandle) {
 		self.templateId = templateId;
@@ -48,11 +51,27 @@ public class PoolSlot {
 		return part;
 	}
 
-	@inline @realtime public i64 boundItemKey { get => self.itemKey; }
-	@inline @realtime public bool inUse { get => self.active; }
-	@inline @realtime public u32 pinMask { get => self.pins; }
-	@inline @realtime public bool isPinned { get => self.pins != 0; }
+	@inline @realtime public bool isPinned { get => self.pinMask != 0; }
 	@inline @realtime @range(min = 0) public i64 partCount { get => self.parts.length; }
+
+	/// Gives the slot to an item.
+	@inline @realtime void take(i64 itemKey) {
+		self.boundItemKey = itemKey;
+		self.inUse = true;
+		self.used = true;
+		self.unbound = true;
+	}
+
+	/// Takes the slot from its item, pinned or not.
+	@inline @realtime void free() {
+		self.boundItemKey = -1;
+		self.inUse = false;
+		self.pinMask = 0;
+	}
+
+	@inline @realtime void setPin(u32 bit, bool on) {
+		self.pinMask = on ? self.pinMask | bit : self.pinMask & ~bit;
+	}
 
 	/// Returns the retained handle for template child part `index`.
 	public Handle<View> partHandle(i64 index) {
@@ -70,21 +89,12 @@ public class PoolSlot {
 
 /// How `ElementPool` makes the slots of one kind and empties them.
 struct CellTemplate {
-	Function<void(ControlHost, PoolSlot)> mountParts;
-	Function<void(ControlHost, PoolSlot)> resetSubtree;
-	string rootTag;
-	u32 templateId;
-	ControlKind rootKind;
-	bool preserveHandlers;
-
-	CellTemplate(u32 templateId, ControlKind rootKind, string rootTag, Function<void(ControlHost, PoolSlot)> mountParts, Function<void(ControlHost, PoolSlot)> resetSubtree, bool preserveHandlers) {
-		self.templateId = templateId;
-		self.rootKind = rootKind;
-		self.rootTag = rootTag;
-		self.mountParts = mountParts;
-		self.resetSubtree = resetSubtree;
-		self.preserveHandlers = preserveHandlers;
-	}
+	const u32 templateId;
+	const ControlKind rootKind;
+	const string rootTag;
+	const Function<void(ControlHost, PoolSlot)> mountParts;
+	const Function<void(ControlHost, PoolSlot)> resetSubtree;
+	const bool preserveHandlers;
 }
 
 /// Fixed-template retained subtree pool avoiding OS subview churn while pinning focused/captured/IME slots.
@@ -125,7 +135,7 @@ public class ElementPool {
 	@range(min = 0) public i64 pinnedSlotCount { get {
 		i64 n = 0;
 		for slot in self.allSlots {
-			if (slot.active && slot.isPinned) {
+			if (slot.inUse && slot.isPinned) {
 				n += 1;
 			}
 		}
@@ -136,7 +146,7 @@ public class ElementPool {
 	public Vector<PoolSlot> activeSlots() {
 		Vector<PoolSlot> out = Vector<PoolSlot>(self.activeSlotCount);
 		for slot in self.allSlots {
-			if (slot.active) {
+			if (slot.inUse) {
 				out.push(slot);
 			}
 		}
@@ -246,10 +256,7 @@ public class ElementPool {
 		self.slotOfItem[itemKey] = slot.place;
 		free.pop();
 		self.totalRecycledCount += slot.used ? 1 : 0;
-		slot.used = true;
-		slot.itemKey = itemKey;
-		slot.active = true;
-		slot.unbound = true;
+		slot.take(itemKey);
 		return slot;
 	}
 
@@ -264,7 +271,7 @@ public class ElementPool {
 		if (slot == null) {
 			return;
 		}
-		slot.pins = on ? (slot.pins | bit) : (slot.pins & (~bit));
+		slot.setPin(bit, on);
 	}
 
 	/// Pins or unpins `itemKey`'s slot for active keyboard focus (prevents eviction while pinned).
@@ -306,8 +313,7 @@ public class ElementPool {
 			return false;
 		}
 		self.slotOfItem.remove(itemKey);
-		slot.itemKey = -1;
-		slot.active = false;
+		slot.free();
 		CellTemplate? template = self.templates[slot.templateId];
 		bool keepHandlers = template != null && template.preserveHandlers;
 		host.beginQuiet();
@@ -350,7 +356,7 @@ public class ElementPool {
 			if (self.windows != window) {
 				break;
 			}
-			if (slot.active && (slot.itemKey < firstKey || slot.itemKey >= endKey) && self.release(host, slot.itemKey)) {
+			if (slot.inUse && (slot.boundItemKey < firstKey || slot.boundItemKey >= endKey) && self.release(host, slot.boundItemKey)) {
 				released += 1;
 			}
 		}
@@ -367,7 +373,7 @@ public class ElementPool {
 	/// Hides the slots that have an item and don't show it. `acquire` shows them again.
 	void hideUnbound(ControlHost host) {
 		for slot in self.allSlots {
-			if (slot.active && slot.unbound) {
+			if (slot.inUse && slot.unbound) {
 				self.show(host, slot, false);
 			}
 		}
@@ -378,9 +384,7 @@ public class ElementPool {
 	public void destroyAll(ControlHost host) {
 		IError? failed = self.destroyLeaving(host, null);
 		for slot in self.allSlots {
-			slot.pins = 0;
-			slot.active = false;
-			slot.itemKey = -1;
+			slot.free();
 		}
 		self.slotOfItem.clear();
 		for _id, free in self.freeLists {
