@@ -356,6 +356,19 @@ f64 clean(f64 x) { return Math.isFinite(x) ? Math.clamp(x, 0.0, 2.0) : 0.0; }
 @noThrow i64 half(Vector<i64> v, i64 i) { return i >= 0 && i < v.length ? (v[i] & 255) / 2 : 0; }
 """)
 
+    def test_a_function_of_numbers_that_can_throw(self):
+        """`a / b` calls a function that makes an error, which these can't. That is an error of the program."""
+        workspace = self.program(("Console.print(zero() + half());",), """
+@noThrow i64 divide(i64 a, i64 b) { return a / b; }
+@alloc(none) i64 rest(i64 a, i64 b) { return a % b; }
+@realtime i64 fine(i64 a, i64 b) { return b > 0 ? a / b : 0; }
+@noThrow i64 other(i64 a = i64(10) / i64(0)) { return a; }
+i64 zero(i64 a = 10 / 0) { return a; }
+i64 half(i64 a = 10 / 2) { return a; }
+""", "Gallery", {})
+        self.assertEqual([(line.split(":")[1], line.split("'")[1::2][:2]) for line in workspace.build().diagnostics], [
+            ("2", ["divide", "throws"]), ("3", ["rest", "allocates"]), ("5", ["other", "throws"])])
+
     def test_a_call_on_what_may_be_missing(self):
         """It runs after its object is read, and before its own arguments are."""
         self.prints(["1 1"], "Vector<Part> parts = [Part(), Part()];", "Part.addAll(parts);",
