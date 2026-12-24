@@ -289,8 +289,7 @@ class Target:
             for emit in (each for written in self.natives.values() for one in written for each in one.all("emit")):
                 for text in (emit.text(), *emit.named.values()):
                     Template(text, self)
-        active_cores = {n: cores[n] for n in raw_emits}
-        self.escaped = byte_escapes(declaration, name, active_cores)
+        self.escaped = byte_escapes(declaration, name, raw_emits)
 
     def flags_for(self, profile: str = "") -> list[str] | None:
         """Compiler flags for `profile` (or default when empty), or None if `profile` isn't declared."""

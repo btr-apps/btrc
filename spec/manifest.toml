@@ -128,7 +128,8 @@ variadic = ["{c-type}"]
 "*" = """
 text|nullable_text|wide_text|nullable_wide_text|str_array|nullable_str_array|raw_buffer|nullable_raw_buffer\
 |consumed|nullable_consumed|borrowed|nonnull|nullable|{leftOut}|out|inout|out_array|in_array|as:{name}|constant:{name}\
-|view:{name}|out_view:{name}|out_handle:{name}|nullable_out_handle:{name}|callback_ctx:{name}\
+|view:{name}|out_view:{name}|handle:{name}|nullable_handle:{name}|out_handle:{name}|nullable_out_handle:{name}\
+|callback_ctx:{name}\
 |nullable_callback_ctx:{name}|buffer:{name}|inout_buffer:{name}|nullable_inout_buffer:{name}"""
 
 [[native.bindings.records]]

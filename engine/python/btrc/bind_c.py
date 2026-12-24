@@ -193,14 +193,15 @@ class CReader:
             return self._store_alias(nm, RawTypeRef(f"{s} *", s, 1), header)
         if (split := bind_scan.split_fn_proto(stmt, self.s_attr_paren, self._ptr_ops, self._non_fn_names)) is not None:
             head, meta = self._clean_attrs(split[0])
-            meta.update({k: v for k, v in self._clean_attrs(split[2])[1].items()
-                         if k in ("own", "avail", "nullable") and v not in (None, "")})
+            for around in (lead, split[2]):
+                meta.update({k: v for k, v in self._clean_attrs(around)[1].items()
+                             if k in ("own", "avail", "nullable") and v not in (None, "")})
             if len(head) >= 2 and head[-1].isidentifier():
                 params, variadic = bind_c_decl.parse_c_params(self, split[1], assume_nonnull)
-                self.unit.functions[head[-1]] = RawFunc(
+                self.unit.functions[head[-1]] = bind_c_decl.declared_again(self.unit.functions.get(head[-1]), RawFunc(
                     head[-1], self._parse_type_ref(head[:-1], meta, assume_nonnull), params, variadic, "c_fn",
                     availability=meta["avail"], header=header, header_path=real,
-                    never_null=bind_c_decl.never_null(lead + split[0] + split[2], len(params), self.conv))
+                    never_null=bind_c_decl.never_null(lead + split[0] + split[2], len(params), self.conv)))
                 return
         if stmt[0] in self.s_c_tags:
             return (self._parse_enum(stmt, header, real) if stmt[0] in self.s_enum
@@ -424,5 +425,6 @@ def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set
         for here, there in ((unit.types, full.types), (unit.tags, full.tags)):
             unit.objc_types |= (added := there.keys() - here.keys())
             here.update({name: there[name] for name in added})
-        unit.protocols, unit.objc_headers = full.protocols, {(name, is_sdk) for name, is_sdk, _ in others}
+        unit.extends, unit.objc_headers = full.extends, {(name, is_sdk) for name, is_sdk, _ in others}
+        unit.functions |= {name: fn for name in wanted if "." in name and (fn := unit.message(name)) is not None}
     return plain
