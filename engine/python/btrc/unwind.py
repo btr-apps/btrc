@@ -449,10 +449,8 @@ class Control:
         elif (end := feature.annotation("terminates")) is not None and not end.values and not end.named:
             lines = self.cleanup_lines(0, 0, True)
         else:
-            body = next((core.values[i] for i, p in enumerate(feature.parameters) if p.has("body")), None)
-            if body is None:
-                body = next((core.values[i] for i, p in enumerate(feature.parameters)
-                             if p.takes == "code" and not p.has("binds")), [])
+            body = flow_analysis.marked(core, "body")
+            body = flow_analysis.steps(core) if body is None else body
             lines = ([] if not self.scopes or flow_analysis.ends(body, "any")
                      else [self.release(local) for local in reversed(self.scopes[-1])])
             if feature.annotation("constructor") is not None:

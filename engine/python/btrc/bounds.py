@@ -6,8 +6,10 @@ fast paths (such as unchecked indexing and non-zero division) eliminate throws b
 verification. Delegates the abstract interval/relational domain to `intervals.py`.
 """
 
+from functools import reduce
+
 from . import layout, ownership
-from .flow_analysis import declared, ends, every, in_order, variable
+from .flow_analysis import declared, ends, every, in_order, marked, steps, variable
 from .inference import Core
 from .intervals import (
     Env, assigned_locals, call_parts, changes, const_int, drop_local, drop_matching, eval_cond, eval_iv, expr_key,
@@ -158,7 +160,7 @@ def check(checker, declaration: Core) -> None:
     if fn_node is None:
         return
     res_rng = checker.table.own.get("result_range")
-    body = next(v for p, v in zip(fn_node.feature.parameters, fn_node.values) if p.has("body"))
+    body = marked(fn_node, "body")
     ownership.elide_box_struct(body, checker)
     break_envs: list[list[Env] | None] = []
 
@@ -172,7 +174,7 @@ def check(checker, declaration: Core) -> None:
         feat = node.feature
         if feat.callable == "statements" and node.closure is not None:
             sub = Env({c: cur.iv[c] for c in node.closure.get("captures", ()) if not c.boxed and c in cur.iv})
-            walk_code(next(v for p, v in zip(feat.parameters, node.values) if p.has("body")), sub, None)
+            walk_code(marked(node, "body"), sub, None)
             if may_mutate_props(node, checker):
                 drop_matching(cur, lambda k: isinstance(k, tuple))
             return
@@ -284,20 +286,16 @@ def check(checker, declaration: Core) -> None:
             return cur
         if feat.scrutinee is not None:
             walk_expr(code.values[feat.scrutinee], cur)
-            arms = next(v for p, v in zip(feat.parameters, code.values) if p.has("matches") and p.takes == "code")
-            outs = []
-            has_default = False
+            outs, has_default = [], False
             break_envs.append([])
             try:
-                for arm in arms:
-                    if arm.feature.generated == "unreachable":
-                        has_default = True
-                        continue
+                for arm in marked(code, "matches", "code"):
                     exh = arm.feature.annotation("exhaustive")
-                    if exh is not None and "wildcard" in exh.words():
-                        has_default = True
-                    arm_stmts = next((v for p, v in zip(arm.feature.parameters, arm.values)
-                                      if p.takes == "code" and not p.has("binds")), [])
+                    unreachable = arm.feature.generated == "unreachable"
+                    has_default = has_default or unreachable or exh is not None and "wildcard" in exh.words()
+                    if unreachable:
+                        continue
+                    arm_stmts = steps(arm)
                     arm_env = walk_code(arm_stmts, cur.copy(), ret_min)
                     if not ends(arm_stmts, "any"):
                         outs.append(arm_env)
@@ -305,12 +303,7 @@ def check(checker, declaration: Core) -> None:
                 outs.extend(break_envs.pop() or ())
             if not has_default:
                 outs.append(cur.copy())
-            if not outs:
-                return cur
-            merged = outs[0]
-            for nxt in outs[1:]:
-                merged = join_env(merged, nxt)
-            return merged
+            return reduce(join_env, outs) if outs else cur
         if feat.loops:
             cond = code.values[feat.order[feat.condition]] if feat.condition is not None else None
             all_n = every(code)
@@ -370,7 +363,7 @@ def check(checker, declaration: Core) -> None:
             elif p.takes == "code" and isinstance(v, (Core, list)):
                 cur = walk_code(v, cur, ret_min)
         if ret_min is not None and returns(code) and not checker.table.native:
-            rv = next((v for p, v in zip(feat.parameters, code.values) if p.has("result")), None)
+            rv = marked(code, "result")
             if isinstance(rv, Core) and ((riv := eval_iv(rv, cur, checker)) is None or riv[0] < ret_min):
                 raise CheckError(rv.word, "E0142", f"value isn't proven >= {ret_min}")
         if feat.assigns:

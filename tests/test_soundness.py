@@ -839,7 +839,6 @@ class Soundness(Programs):
         workspace = self.prints(["5000"], f'string text = "{"abcdefghij" * 500}";', "Console.print(text.length);")
         self.assertLessEqual(max(map(len, re.findall(r'"((?:[^"\\\\]|\\\\.)*)"', workspace.c("Gallery.Program")))), 4095)
 
-    @unittest.expectedFailure  # E0119: the loop's body reads `keys` for the place that it writes, which counts as writing it
     def test_a_loop_keeps_a_null_check_of_what_it_only_reads(self):
         self.prints(["2"], "Console.print(count([\"a\", \"b\"]));", before="""
         i64 count(Vector<string>? keys) {

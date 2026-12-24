@@ -3,7 +3,7 @@
 from functools import cache, partial, reduce
 
 from . import flow_analysis, releases
-from .flow_analysis import every, marked
+from .flow_analysis import every, marked, steps
 from .inference import Core
 from .loader import VALUE
 from .symbol_table import CheckError, Local, Word
@@ -154,8 +154,7 @@ class ClosesFlow:
         self.expr(node.values[node.feature.scrutinee], env, False)
         frame = {"loop": False, "depth": len(self.loops), "outer": set(env), "brk": [], "cont": []}
         self.loops.append(frame)
-        outs = [self.stmts(next((v for p, v in zip(a.feature.parameters, a.values)
-                                 if p.takes == "code" and not p.has("binds")), []), dict(env), a.word)
+        outs = [self.stmts(steps(a), dict(env), a.word)
                 for a in marked(node, "matches", "code") if a.feature.generated != "unreachable"]
         self.loops.pop()
         return self.join(outs + frame["brk"])
@@ -204,8 +203,7 @@ class ClosesFlow:
         outs = [norm]
         if handlers:
             c_in = self.join([e for e, _ in caught]) if caught else dict(env)
-            outs += [self.stmt(next(v for p, v in zip(h.feature.parameters, h.values) if p.takes == "code"),
-                               dict(c_in), []) for h in handlers]
+            outs += [self.stmt(steps(h), dict(c_in), []) for h in handlers]
         uncaught = caught * (not flow_analysis.catches_all(node)) + frame["err"]
         self.handlers.pop()
         norm_after = self.stmts(cleanup, self.join(outs), node.word)

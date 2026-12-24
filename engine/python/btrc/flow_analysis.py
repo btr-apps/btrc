@@ -346,6 +346,12 @@ def marked(node: Core, mark: str, takes: str = ""):
                  if parameter.has(mark) and parameter.takes == (takes or parameter.takes)), None)
 
 
+def steps(node: Core) -> list:
+    """The statements inside a node, such as those of an arm of a switch."""
+    return next((value for parameter, value in zip(node.feature.parameters, node.values)
+                 if parameter.takes == "code" and not parameter.has("binds")), [])
+
+
 def declared(function: Core) -> list[Local]:
     """The variables for what a function is given."""
     found = []
