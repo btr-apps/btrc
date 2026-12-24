@@ -1,6 +1,5 @@
 //! The standard streams on Windows. A console takes and gives UTF-16; a file or pipe has bytes.
 
-import Library.Core.Errors.ErrorCodes;
 import Library.Interop.Windows.WideString;
 import Library.System.RawStdio;
 import Library.System.RawWinPseudo;
@@ -155,7 +154,7 @@ MemoryRange<u8> platformStdioRead(i64 maxBytes) {
 		}
 		return buffer.slice(0, i64(ReadFile(h, buffer, null)));
 	} catch (PlatformError e) {
-		if (errorFacts(ErrorPlatform.Windows, e.code).kind == ErrorKind.BrokenPipe) {
+		if (e.kind == ErrorKind.BrokenPipe) {
 			return buffer.slice(0, 0);
 		}
 		throw e;

@@ -30,7 +30,7 @@ public struct ScriptInstruction {
 }
 
 /// Where a chunk has each of its numbers and texts. Floating-point numbers go by their bits.
-class ScriptConstantIndex {
+struct ScriptConstantIndex {
 	Map<i64, i64> ints = Map<i64, i64>();
 	Map<i64, i64> floats = Map<i64, i64>();
 	Map<string, i64> texts = Map<string, i64>();
@@ -151,12 +151,8 @@ public class CompiledFunction {
 }
 
 /// Complete compiled bytecode artifact (`functions[0]` is the top-level entry body).
-public class CompiledScript {
-	public Vector<CompiledFunction> functions;
-
-	public CompiledScript(Vector<CompiledFunction> functions) {
-		self.functions = functions;
-	}
+public struct CompiledScript {
+	public const Vector<CompiledFunction> functions;
 
 	/// Disassembles every function in this script.
 	public string disassemble() {
@@ -356,29 +352,13 @@ struct LocalBinding {
 	string name;
 	i64 depth;
 	i64 slot;
-
-	LocalBinding(string name, i64 depth, i64 slot) {
-		self.name = name;
-		self.depth = depth;
-		self.slot = slot;
-	}
-
-	@inline @noThrow bool operator ==(LocalBinding other) {
-		return self.name == other.name && self.depth == other.depth && self.slot == other.slot;
-	}
 }
 
 /// Active loop control metadata for `break` and `continue` patching.
-class LoopScope {
-	Vector<i64> breakJumps;
-	Vector<i64> continueJumps;
+struct LoopScope {
 	i64 tryDepth;
-
-	LoopScope(i64 tryDepth) {
-		self.breakJumps = Vector<i64>();
-		self.continueJumps = Vector<i64>();
-		self.tryDepth = tryDepth;
-	}
+	Vector<i64> breakJumps = [];
+	Vector<i64> continueJumps = [];
 }
 
 /// Per-function compiler scope state tracking locals, upvalues, loops, and enclosing function.

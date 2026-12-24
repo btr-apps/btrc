@@ -44,8 +44,8 @@ public class ViewTree {
 	/// Gives each node its slot. A slot is given back when nothing uses the arrays of its old node any more.
 	HandleAllocator<View> handles;
 	NodeStorage store;
-	i64 liveNodes = 0;
-	i64 dirtyCount = 0;
+	public i64 nodeCount { get; private set; } = 0;
+	public i64 dirtyNodeCount { get; private set; } = 0;
 	bool reconciling = false;
 	Map<string, Handle<View>> tagIndex;
 
@@ -60,19 +60,9 @@ public class ViewTree {
 		self.tagIndex = Map<string, Handle<View>>(c);
 	}
 
-	@inline @realtime @range(min = 0) public i64 nodeCount { get {
-		i64 v = self.liveNodes;
-		return v >= 0 ? v : 0;
-	} }
-
 	@inline @realtime @range(min = 1) public i64 slotCapacity { get {
 		i64 v = self.store.cap;
 		return v >= 1 ? v : 1;
-	} }
-
-	@inline @realtime @range(min = 0) public i64 dirtyNodeCount { get {
-		i64 v = self.dirtyCount;
-		return v >= 0 ? v : 0;
 	} }
 
 	/// Underlying package-internal SoA storage (used directly by `LayoutEngine` for zero-alloc passes).
@@ -141,8 +131,8 @@ public class ViewTree {
 		self.store.dirtyMasks[slot] = self.store.dirtyMasks[slot] | mask;
 		if (self.store.inDirty[slot] == 0) {
 			self.store.inDirty[slot] = 1;
-			self.store.dirtyQueue[self.dirtyCount] = slot;
-			self.dirtyCount += 1;
+			self.store.dirtyQueue[self.dirtyNodeCount] = slot;
+			self.dirtyNodeCount += 1;
 		}
 	}
 
@@ -214,7 +204,7 @@ public class ViewTree {
 		}
 		// Nothing fails from here on, so an error loses no slot.
 		self.store.resetSlot(slot, handle, kind, tag);
-		self.liveNodes += 1;
+		self.nodeCount += 1;
 		self.markDirtySlot(slot, PROP_BIT_LAYOUT | PROP_BIT_VISIBLE | PROP_BIT_ENABLED);
 		return handle;
 	}
@@ -315,7 +305,7 @@ public class ViewTree {
 			}
 			self.store.slotHandles[slot] = Handle();
 			bindings = self.store.takeBindings(slot, bindings);
-			self.liveNodes -= 1;
+			self.nodeCount -= 1;
 			self.store.nextSiblings[slot] = taken;
 			taken = slot;
 			slot = next;
@@ -347,7 +337,7 @@ public class ViewTree {
 		if (self.reconciling) {
 			throw StateError("re-entrant ViewTree.reconcile is not allowed");
 		}
-		i64 count = self.dirtyCount;
+		i64 count = self.dirtyNodeCount;
 		if (count == 0) {
 			return 0;
 		}
@@ -355,7 +345,7 @@ public class ViewTree {
 		MemoryRange<i64> batch = self.store.dirtyQueue;
 		self.store.dirtyQueue = self.store.flushQueue;
 		self.store.flushQueue = batch;
-		self.dirtyCount = 0;
+		self.dirtyNodeCount = 0;
 		i64 flushed = 0;
 		i64 idx = 0;
 		try {
@@ -399,12 +389,12 @@ public class ViewTree {
 
 	/// Clears all pending dirty flags without invoking a sink.
 	@ui public void clearDirty() {
-		for (i64 i = 0; i < self.dirtyCount; i += 1) {
+		for (i64 i = 0; i < self.dirtyNodeCount; i += 1) {
 			i64 s = self.store.dirtyQueue[i];
 			self.store.dirtyMasks[s] = 0;
 			self.store.inDirty[s] = 0;
 		}
-		self.dirtyCount = 0;
+		self.dirtyNodeCount = 0;
 	}
 
 	public Handle<View> parentOf(Handle<View> handle) {

@@ -149,9 +149,9 @@ string objcClassNameOf(NSView view) {
 }
 
 /// Node owning one `@closes UiActionTarget` for a retained control handle.
-class ActionTargetSlot {
-	UiActionTarget target;
-	NSView targetObj;
+struct ActionTargetSlot {
+	const UiActionTarget target;
+	const NSView targetObj;
 
 	ActionTargetSlot(@closes UiActionTarget target, NSView targetObj) {
 		self.target = target;

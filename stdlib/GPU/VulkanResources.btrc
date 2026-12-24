@@ -65,8 +65,11 @@ class VkBufferEntry {
 	}
 }
 
-/// Creates a buffer that the CPU can reach. One that the CPU reads back lies in cached memory, and any other one in the
-/// GPU's memory, where the device has such.
+// The usages of a buffer that only the CPU writes, for the GPU to copy from.
+const u32 VK_UPLOAD_USAGES = GPU_BUFFER_USAGE_COPY_SRC | GPU_BUFFER_USAGE_MAP_WRITE;
+
+/// Creates a buffer that the CPU can reach. One that the CPU reads back lies in cached memory. Any other one lies in the
+/// GPU's memory, where the device has such, unless the GPU only copies from it: a card has little that the CPU can reach.
 VkBufferEntry createVkBuffer(VkMemory memory, i64 byteLength, i64 alignedByteLength, u32 usage) {
 	VkBufferCreateInfo bci = VkBufferCreateInfo();
 	bci.setSType(VK_STYPE_BUFFER_CREATE_INFO);
@@ -79,9 +82,14 @@ VkBufferEntry createVkBuffer(VkMemory memory, i64 byteLength, i64 alignedByteLen
 	}
 	VkPlace? placed = null;
 	try {
-		bool readback = (usage & GPU_BUFFER_USAGE_MAP_READ) != 0;
 		u32 host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-		VkPlace at = memory.placeBuffer(buf, host | (readback ? VK_MEMORY_PROPERTY_HOST_CACHED_BIT : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT), host);
+		u32 preferred = host | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+		if ((usage & GPU_BUFFER_USAGE_MAP_READ) != 0) {
+			preferred = host | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+		} else if ((usage & ~VK_UPLOAD_USAGES) == 0) {
+			preferred = host;
+		}
+		VkPlace at = memory.placeBuffer(buf, preferred, host);
 		placed = at;
 		ForeignWriteView? mapped = at.block.mapped;
 		if (mapped == null) {
@@ -356,12 +364,12 @@ class VkLayoutEntry {
 }
 
 /// Compiled Vulkan graphics pipeline.
-class VkRenderPipelineEntry {
-	VkPipeline pipeline;
-	VkLayoutEntry layout;
-	f32 depthBias;
-	f32 depthBiasSlopeScale;
-	f32 depthBiasClamp;
+struct VkRenderPipelineEntry {
+	const VkPipeline pipeline;
+	const VkLayoutEntry layout;
+	const f32 depthBias;
+	const f32 depthBiasSlopeScale;
+	const f32 depthBiasClamp;
 
 	VkRenderPipelineEntry(VkPipeline pipeline, VkLayoutEntry layout, RenderPipelineDesc desc) {
 		self.pipeline = pipeline;
@@ -373,9 +381,9 @@ class VkRenderPipelineEntry {
 }
 
 /// Compiled Vulkan compute pipeline.
-class VkComputePipelineEntry {
-	VkPipeline pipeline;
-	VkLayoutEntry layout;
+struct VkComputePipelineEntry {
+	const VkPipeline pipeline;
+	const VkLayoutEntry layout;
 
 	VkComputePipelineEntry(VkPipeline pipeline, VkLayoutEntry layout) {
 		self.pipeline = pipeline;

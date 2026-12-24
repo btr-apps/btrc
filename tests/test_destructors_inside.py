@@ -270,33 +270,31 @@ void main() {
 """)
 
     def test_a_transaction_that_ends(self):
-        self.none_wrong("", "Core.Commands.Commands", """
-class Done { public i64 undone = 0; public i64 steps = 0; }
-CommandRecord record(Done done) {
-	return CommandRecord(1, "step", () => { done.undone += 1; }, () => {});
+        self.none_wrong("Commands", "Commands.Commands", """
+class Done { public i64 made = 0; public i64 undone = 0; public i64 steps = 0; }
+void step(Commands commands, Done done) {
+	commands.record(() => { done.undone += 1; }, () => { done.made += 1; });
+	done.made += 1;
 }
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 which, i64 what) {
-	CommandHistory history = CommandHistory();
+	Commands commands = Commands();
 	Done done = Done();
-	CommandRecord later = record(done);
-	history.beginTransaction("outer");
-	history.push(record(done));
-	history.push(record(done));
-	Function<void()> call = () => { history.commitTransaction(); };
-	if (which == 1) { call = () => { history.rollbackTransaction(); }; }
-	Function<void()> change = () => {
-		history.beginTransaction("inner");
-		history.push(later);
-		history.commitTransaction();
+	Function<void()> call = () => {
+		commands.transaction("outer", () => {
+			step(commands, done);
+			step(commands, done);
+			if (which == 1) { throw StateError("stop"); }
+		});
 	};
-	if (what == 1) { change = () => { history.push(later); }; }
-	if (what == 2) { change = () => { history.commitTransaction(); }; }
-	if (what == 3) { change = () => { history.rollbackTransaction(); }; }
+	Function<void()> change = () => { commands.transaction("inner", () => { step(commands, done); }); };
+	if (what == 1) { change = () => { step(commands, done); }; }
+	if (what == 2) { change = () => { commands.undo(); }; }
+	if (what == 3) { change = () => { commands.redo(); }; }
 	Function<bool()> isRight = () => {
-		if (history.isInTransaction) { return false; }
-		while (history.undo()) { done.steps += 1; }
-		// Each command is undone once, and the two of the transaction are one step.
-		return done.undone == (what == 1 ? 3 : 2) && done.steps <= 1;
+		if (commands.isRunning) { return false; }
+		while (commands.undo()) { done.steps += 1; }
+		// Each change is undone once, and the two of the transaction are one step.
+		return done.undone == done.made && done.made >= 2 && done.steps <= (what == 0 ? 2 : 1);
 	};
 	return (call, change, isRight);
 }
