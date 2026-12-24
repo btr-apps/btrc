@@ -86,11 +86,6 @@ public struct AudioStreamTime {
 	public i64 frame = 0;
 	/// On the system's monotonic clock; zero while the device hasn't reported a time.
 	public i64 nanoseconds = 0;
-
-	@inline @noThrow public AudioStreamTime(i64 frame = 0, i64 nanoseconds = 0) {
-		self.frame = frame;
-		self.nanoseconds = nanoseconds;
-	}
 }
 
 /// What an app does with the sound of a stream.

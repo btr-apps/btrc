@@ -185,12 +185,6 @@ struct AAudioKnownDevice {
 	string id;
 	string name;
 	i32 number;
-
-	AAudioKnownDevice(string id, string name, i32 number) {
-		self.id = id;
-		self.name = name;
-		self.number = number;
-	}
 }
 
 /// Native Android backend.

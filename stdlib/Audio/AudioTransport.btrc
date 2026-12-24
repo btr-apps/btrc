@@ -152,21 +152,20 @@ public enum TransportState : u8 { Stopped = 0, Playing = 1, Recording = 2 }
 		return f64(sample) / self.samplesPerBeat;
 	}
 
+	/// The sample nearest to `place`, or 0 for a place before it and for one that is no number (`@dsp`).
+	@inline @dsp @range(min = 0) private static i64 nearestSample(f64 place) {
+		if (!Math.isFinite(place) || place <= 0.0) {
+			return 0;
+		}
+		if (place >= MAX_SAFE_SAMPLE_F64) {
+			return I64_MAX;
+		}
+		return Math.max(0, i64(Math.round(place)));
+	}
+
 	/// Converts 0-based quarter-note beat position to nearest non-negative sample (`@dsp`).
 	@inline @dsp @range(min = 0) public i64 beatToSample(f64 beat) {
-		if (beat <= 0.0 || !Math.isFinite(beat)) {
-			return 0;
-		}
-		f64 raw = beat * self.samplesPerBeat;
-		if (!Math.isFinite(raw) || raw <= 0.0) {
-			return 0;
-		}
-		if (raw >= MAX_SAFE_SAMPLE_F64) {
-			i64 maxVal = I64_MAX;
-			return maxVal >= 0 ? maxVal : 0;
-		}
-		i64 res = i64(Math.round(raw));
-		return res >= 0 ? res : 0;
+		return AudioTransport.nearestSample(beat * self.samplesPerBeat);
 	}
 
 	/// Converts sample offset to seconds (`@dsp`).
@@ -176,19 +175,7 @@ public enum TransportState : u8 { Stopped = 0, Playing = 1, Recording = 2 }
 
 	/// Converts seconds to nearest non-negative sample (`@dsp`).
 	@inline @dsp @range(min = 0) public i64 secondsToSample(f64 seconds) {
-		if (seconds <= 0.0 || !Math.isFinite(seconds)) {
-			return 0;
-		}
-		f64 raw = seconds * self.rate;
-		if (!Math.isFinite(raw) || raw <= 0.0) {
-			return 0;
-		}
-		if (raw >= MAX_SAFE_SAMPLE_F64) {
-			i64 maxVal = I64_MAX;
-			return maxVal >= 0 ? maxVal : 0;
-		}
-		i64 res = i64(Math.round(raw));
-		return res >= 0 ? res : 0;
+		return AudioTransport.nearestSample(seconds * self.rate);
 	}
 
 	/// Converts `sample` into `(bar, beat, tick)` where `bar >= 1`, `beat in [1, numerator]`, `tick in [0, ppqn)`.
