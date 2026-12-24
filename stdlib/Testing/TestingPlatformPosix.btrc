@@ -1,6 +1,6 @@
 //! POSIX platform backend for `Library.Testing` (`Clock`, `Env`, `File.linkInfo`, `Directory`, and `@send` watchdog timing).
 
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.Directory;
 import Library.System.Env;
 import Library.System.File;
@@ -13,7 +13,7 @@ class TestingPlatformBackend {
 		return true;
 	}
 
-	/// Monotonic clock reading in nanoseconds via `Library.System.Clock`.
+	/// Monotonic clock reading in nanoseconds via `Library.Core.Time.Clock`.
 	static i64 monotonicNanos() {
 		return Clock.monotonicNanos();
 	}

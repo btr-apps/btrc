@@ -1,7 +1,7 @@
-//! Linux and Android POSIX watchdog clock hooks (`timerfd` `CLOCK_MONOTONIC` hrtimer and `Library.System.Clock` fallback sleep).
+//! Linux and Android POSIX watchdog clock hooks (`timerfd` `CLOCK_MONOTONIC` hrtimer and `Library.Core.Time.Clock` fallback sleep).
 
 import Library.Core.Time.Duration;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.Testing.RawLinuxHooks;
 
 const i64 MILLIS_PER_SECOND = 1000;

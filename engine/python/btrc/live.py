@@ -1,9 +1,13 @@
 """Live function hot-reload orchestration over target-defined `live` and `patch` profiles.
 
 A patch changes what functions do. Code from before it goes on beside it: a function that runs, one that an
-inline call was given, the main module. So the program starts again after an edit of anything that such code
-was compiled with: a function's parameters, result and restrictions, a type's fields and methods, what fields.py
-says of them, or a constant.
+inline call was given, the main module. So the program starts again after an edit of the main module and of anything
+that such code was compiled with: a function's parameters, result and restrictions, a type's fields and methods,
+what fields.py says of them, or a constant.
+
+A build finds out by itself whether a file that the last one read has changed since, in the package or in one that it
+uses, and is done in a few milliseconds if none has. So a session builds again and again, and looks whether there is a
+new record. Another process can have made that too.
 
 Knows no target compiler flags or C syntax: reads `patch` flags directly from the loaded target
 declaration, rebuilds edited modules incrementally, compiles changed emitted files (including
@@ -19,25 +23,28 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import bind_gen, conventions, jobs, toolchain
-from .build import LANGUAGE, build, kept, resolve_cc, sources, state_path
+from .build import LANGUAGE, Result, build, kept, resolve_cc, state_path
 from .reader import LanguageError
-from .run import stamp_of
-
-
-def snapshot_sources(root: Path, suffix: str) -> dict[str, list | None]:
-    """Each source file and package file under `root`, excluding `build/`, with what changes when it is written."""
-    return {path: stamp_of(path) for path in sources(str(root), str(root), (suffix, "btrc.toml"))}
 
 
 def interfaces(graph: dict) -> dict[tuple, object]:
     """What code outside the bodies of the program's functions was compiled with, by a build's graph: each function
     and each type as the module that declares it shows it to others, and the text of all that a patch doesn't replace,
-    which is everything but a function that isn't inline, a method or one with default arguments."""
+    which is the main module, and everything but a function that isn't inline, a method or one with default
+    arguments."""
+    entry = entries(graph)
     found = {(node, kind, word): said for node, (value, *_) in graph.items() if node[0] == "signatures"
              for kind, all in value.items() for word, said in all.items()}
     return found | {node: value["hash"] for node, (value, *_) in graph.items()
-                    if node[0] == "declaration" and value and "kind" in (said := value["declares"]) and (
-                        said["kind"] != "Function" or said["object"] or said.get("inline") or said["defaults"])}
+                    if node[0] == "declaration" and value and (node[1] in entry or "kind" in (
+                        said := value["declares"]) and (said["kind"] != "Function" or said["object"] or said.get(
+                            "inline") or said["defaults"]))}
+
+
+def entries(graph: dict) -> set[str]:
+    """The files of the main module, which must not be patched."""
+    return {node[1] for node, (value, *_) in graph.items()
+            if node[0] == "declarations" and any(entry for *_, entry in value)}
 
 
 def write_manifest(path: Path, generation: int, patch_libs: list[Path]) -> None:
@@ -68,49 +75,50 @@ class LiveSession:
         self.language = Path(language).resolve()
         self.target = target
         self.parallel = parallel
-        loaded = jobs.language({"language": str(self.language), "identity": "live", "target": target})
         self.tgt = jobs.target_of({"language": str(self.language), "identity": "live", "target": target})
-        self.suffix = f".{loaded.name}"
         self.flags = patch_flags(self.language, target)
         self.out_dir = self.package / "build" / f"{self.tgt.name}-debug"
         self.manifest = self.package / "build" / "live" / "manifest.txt"
         self.generation = 0
         self.proc: subprocess.Popen | None = None
-        self.last_snap: dict[str, tuple[int, int]] = {}
+        self.seen: tuple = ()  # when the build was finished that this has last looked at, and its errors
         self.emitted_digests: dict[Path, str] = {}
         self.interfaces: dict[tuple, object] = {}  # what the running code was compiled with
-        self.entry_mods: set[str] = set()  # which must not be patched
+        self.entry_mods: set[str] = set()
         self.capture = True
 
     def start(self, capture: bool = True) -> list[str]:
         """Builds the live executable, primes debug module sources, and launches the process."""
-        res = build(self.package, self.store, jobs=self.parallel, language=self.language,
-                    target=self.target, profile="live")
-        if res.diagnostics or res.executable is None:
-            return res.diagnostics or ["error E0004: live target produced no executable"]
-        dbg = build(self.package, self.store, jobs=self.parallel, language=self.language,
-                    target=self.target, profile="debug")
-        if dbg.diagnostics:
-            return dbg.diagnostics
+        if (made := self.built("debug")).diagnostics:  # first, so that an edit from here on is one after it
+            return made.diagnostics
         if self.flags is None:
             return [f"target '{self.tgt.name}' has no patch profile"]
-        self.manifest.unlink(missing_ok=True)
-        self.last_snap = snapshot_sources(self.package, self.suffix)
-        self.emitted_digests = self.emitted()
+        self.seen, self.emitted_digests = (self.record()["saved"], []), self.emitted()
         graph = self.graph()
         self.interfaces = interfaces(graph)
-        self.entry_mods = {graph["module", node[1]][0] for node, (value, *_) in graph.items()
-                           if node[0] == "declarations" and any(entry for *_, entry in value)}
+        self.entry_mods = {graph["module", path][0] for path in entries(graph)}
+        res = self.built("live")
+        if res.diagnostics or res.executable is None:
+            return res.diagnostics or ["error E0004: live target produced no executable"]
+        self.manifest.unlink(missing_ok=True)
         self.capture = capture
         env = {**os.environ, "BTRC_LIVE_MANIFEST": str(self.manifest)}
         pipe = subprocess.PIPE if capture else None
         self.proc = subprocess.Popen([res.executable], stdout=pipe, stderr=pipe, text=True, env=env)
         return []
 
+    def built(self, profile: str) -> Result:
+        return build(self.package, self.store, jobs=self.parallel, language=self.language, target=self.target,
+                     profile=profile)
+
     def emitted(self) -> dict[Path, str]:
         """The target's files that the last debug build has, each with the digest of its text."""
-        outputs = kept(state_path(str(self.package), self.tgt.name, "debug"))[0]["outputs"]
-        return {Path(path): entry[3] for path, entry in outputs.items() if path.endswith(f".{self.tgt.extension}")}
+        return {Path(path): entry[3] for path, entry in self.record()["outputs"].items()
+                if path.endswith(f".{self.tgt.extension}")}
+
+    def record(self) -> dict:
+        """What the last debug build has kept about itself."""
+        return kept(state_path(str(self.package), self.tgt.name, "debug"))[0]
 
     def graph(self) -> dict:
         """The queries of the last debug build with their answers: queries.py."""
@@ -119,20 +127,18 @@ class LiveSession:
     def poll(self) -> tuple[bool, list[str]]:
         """Checks for source edits; if changed, rebuilds and publishes all changed live patches atomically, or starts
         the program again."""
-        now = snapshot_sources(self.package, self.suffix)
-        if now == self.last_snap:
+        res = self.built("debug")
+        last, self.seen = self.seen, (self.record()["saved"], res.diagnostics)
+        if last == self.seen:
             return False, []
-        self.last_snap = now
-        res = build(self.package, self.store, jobs=self.parallel, language=self.language,
-                    target=self.target, profile="debug")
         if res.diagnostics:
             return False, res.diagnostics
-        seen = interfaces(self.graph())
-        if any(said != self.interfaces.get(name, said) for name, said in seen.items()):
+        now = interfaces(self.graph())
+        if self.proc is None or any(said != self.interfaces.get(name, said) for name, said in now.items()):
             self.stop()
             errors = self.start(self.capture)
             return not errors, errors
-        self.interfaces = seen
+        self.interfaces = now
         after = self.emitted()
         changed = [p for p, d in after.items() if d != self.emitted_digests.get(p)
                    and not (p.parent == self.out_dir and p.stem in self.entry_mods)]
@@ -165,7 +171,7 @@ class LiveSession:
             return 1
         cycles = 0
         try:
-            while self.proc is not None and self.proc.poll() is None:
+            while self.proc is None or self.proc.poll() is None:  # none after a restart with an error in the code
                 _, poll_errs = self.poll()
                 if poll_errs:
                     print("\n".join(poll_errs), file=sys.stderr)

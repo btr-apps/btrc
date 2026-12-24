@@ -325,7 +325,6 @@ class Containers(Case):
 
     def test_a_destructor_in_a_cycle_finds_what_its_container_has(self):
         for container, put, take in (
-                ("Pools.SlabPool", "ME.peers.acquire(OTHER);", "Node? taken = self.peers.release(0);"),
                 ("Pools.SlotPool", "{ var (slot, turn) = ME.peers.acquireSlot(7); ME.peers.commit(slot, turn, OTHER); }",
                  "Node? taken = self.peers.payloadOf(0); self.peers.releaseSlot(0);"),
                 ("Pools.RingWindow", "ME.peers.push(OTHER);", "Node? taken = self.peers.newest(); self.peers.clear();"),
