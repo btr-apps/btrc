@@ -8,6 +8,7 @@ import Library.Core.Bytes.Bits;
 import Library.GPU.BindingSets;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Commands;
+import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.Handles;
 import Library.GPU.MetalBlit;
