@@ -271,6 +271,7 @@ public class GpuCommandEncoder {
 		if (colorTargetId.isNone) {
 			throw InvalidArgumentError("beginRenderPass requires a colorTargetId");
 		}
+		requireClearColor(clearR, clearG, clearB, clearA);
 		if (!depthTargetId.isNone) {
 			if (!isUnitDepth(clearDepth)) {
 				throw InvalidArgumentError("beginRenderPass clearDepth must be from 0 to 1");

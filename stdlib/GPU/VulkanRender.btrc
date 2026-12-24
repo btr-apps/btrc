@@ -498,7 +498,7 @@ class VkEncoder {
 		binds.fillKey(stage.bindings, stage.dynamic, self.key);
 		i64 at = sets.table.find(self.key);
 		if (at < 0) {
-			at = sets.take(self.gpu.device, stage, slot.finishedSerial);
+			at = sets.take(self.gpu.device, stage, slot.finishedSerial, slot.nextSerial);
 			self.writeSet(slot, sets.sets[at], binds, stage);
 			sets.table.keep(at, self.key);
 		}

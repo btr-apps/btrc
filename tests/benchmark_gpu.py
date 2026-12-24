@@ -53,6 +53,13 @@ class Picture {
 	}
 }
 
+/// How many objects one reading of the clock makes.
+i64 clockAllocations() {
+	i64 before = Runtime.allocationCount();
+	Clock.monotonicNanos();
+	return Runtime.allocationCount() - before;
+}
+
 /// What the loops draw with, open for the whole run.
 class Rig {
 	GpuDevice dev;
@@ -140,16 +147,19 @@ class Rig {
 		Console.print(f"{loop}\\t{recorded - began}\\t{submitted - recorded}");
 	}
 
-	/// Prints what each of the `counters` counted in one frame.
+	/// Prints what each of the `counters` counted in one frame, from recording it until the device finished it.
 	void count(string loop, i64 counters) {
 		Vector<i64> before = Vector<i64>(counters);
 		for (i64 i = 0; i < counters; i += 1) {
 			before.push(counted(i));
 		}
+		// Vulkan reads the clock when it submits, and when it notes that the device finished. Each reading makes objects
+		// until the clock on the system branch, which returns a value, is merged.
+		i64 clock = 2 * clockAllocations();
 		i64 allocated = Runtime.allocationCount();
 		self.record(loop);
-		i64 ticket = self.dev.queue.submit(self.frame);
-		allocated = Runtime.allocationCount() - allocated;
+		self.dev.queue.waitFor(self.dev.queue.submit(self.frame));
+		allocated = Runtime.allocationCount() - allocated - clock;
 		StringBuilder out = StringBuilder();
 		out.append(f"{loop}\\t{allocated}");
 		for (i64 i = 0; i < counters; i += 1) {
@@ -157,7 +167,6 @@ class Rig {
 			out.append(f"\\t{more}");
 		}
 		Console.print(out.toString());
-		self.dev.queue.waitFor(ticket);
 	}
 
 	void close() {
