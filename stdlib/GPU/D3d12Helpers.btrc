@@ -1,0 +1,439 @@
+//! D3d12Helpers: Direct3D 12 / DXGI 1.6 COM interface GUID builders, heap/resource/view/barrier
+//! constants, descriptor-heap bump allocator, and tracked resource entry classes.
+
+import Library.GPU.FormatMath;
+import Library.GPU.Formats;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RawD3d12;
+import Library.GPU.RenderPassDesc;
+
+// Direct3D 12 & DXGI constants (exact values from Windows SDK / MinGW-w64 `d3d12.h` & `dxgi1_4.h`).
+const u32 D3D_FEATURE_LEVEL_12_0 = 0xC000;
+const u32 D3D_ROOT_SIGNATURE_VERSION_1 = 1;
+const u32 D3D12_COMMAND_LIST_TYPE_DIRECT = 0;
+const u32 D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV = 0;
+const u32 D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER = 1;
+const u32 D3D12_DESCRIPTOR_HEAP_TYPE_RTV = 2;
+const u32 D3D12_DESCRIPTOR_HEAP_TYPE_DSV = 3;
+const u32 D3D12_DESCRIPTOR_HEAP_FLAG_NONE = 0;
+const u32 D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE = 1;
+const u32 D3D12_HEAP_TYPE_DEFAULT = 1;
+const u32 D3D12_HEAP_TYPE_UPLOAD = 2;
+const u32 D3D12_HEAP_TYPE_READBACK = 3;
+const u32 D3D12_RESOURCE_DIMENSION_BUFFER = 1;
+const u32 D3D12_RESOURCE_DIMENSION_TEXTURE1D = 2;
+const u32 D3D12_RESOURCE_DIMENSION_TEXTURE2D = 3;
+const u32 D3D12_RESOURCE_DIMENSION_TEXTURE3D = 4;
+const u32 D3D12_TEXTURE_LAYOUT_UNKNOWN = 0;
+const u32 D3D12_TEXTURE_LAYOUT_ROW_MAJOR = 1;
+const u32 D3D12_RESOURCE_FLAG_NONE = 0;
+const u32 D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET = 1;
+const u32 D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL = 2;
+const u32 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS = 4;
+const u32 D3D12_RESOURCE_STATE_COMMON = 0;
+const u32 D3D12_RESOURCE_STATE_GENERIC_READ = 2755;
+const u32 D3D12_RESOURCE_STATE_RENDER_TARGET = 4;
+const u32 D3D12_RESOURCE_STATE_UNORDERED_ACCESS = 8;
+const u32 D3D12_RESOURCE_STATE_DEPTH_WRITE = 16;
+const u32 D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE = 192;
+const u32 D3D12_RESOURCE_STATE_COPY_DEST = 1024;
+const u32 D3D12_RESOURCE_STATE_COPY_SOURCE = 2048;
+const u32 D3D12_RESOURCE_STATE_RESOLVE_DEST = 4096;
+const u32 D3D12_RESOURCE_STATE_RESOLVE_SOURCE = 8192;
+const u32 D3D12_RESOURCE_STATE_PRESENT = 0;
+const u32 D3D12_RESOURCE_BARRIER_TYPE_TRANSITION = 0;
+const u32 D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES = 0xFFFFFFFF;
+const u32 D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX = 0;
+const u32 D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT = 1;
+const u32 D3D12_CLEAR_FLAG_DEPTH = 1;
+const u32 D3D12_CLEAR_FLAG_STENCIL = 2;
+const u32 D3D12_FILL_MODE_SOLID = 3;
+const u32 D3D12_DEPTH_WRITE_MASK_ZERO = 0;
+const u32 D3D12_DEPTH_WRITE_MASK_ALL = 1;
+const u32 D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT = 1;
+const u32 D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE = 0;
+const u32 D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS = 1;
+const u32 D3D12_ROOT_PARAMETER_TYPE_CBV = 2;
+const u32 D3D12_ROOT_PARAMETER_TYPE_SRV = 3;
+const u32 D3D12_ROOT_PARAMETER_TYPE_UAV = 4;
+const u32 D3D12_DESCRIPTOR_RANGE_TYPE_SRV = 0;
+const u32 D3D12_DESCRIPTOR_RANGE_TYPE_UAV = 1;
+const u32 D3D12_DESCRIPTOR_RANGE_TYPE_CBV = 2;
+const u32 D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER = 3;
+const u32 D3D12_SHADER_VISIBILITY_ALL = 0;
+const u32 D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING = 5768;
+const u32 D3D12_FILTER_MIN_MAG_MIP_POINT = 0;
+const u32 D3D12_FILTER_MIN_MAG_MIP_LINEAR = 21;
+const u32 D3D12_FILTER_ANISOTROPIC = 85;
+const u32 D3D12_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR = 149;
+const u32 DXGI_USAGE_RENDER_TARGET_OUTPUT = 32;
+const u32 DXGI_SCALING_STRETCH = 0;
+const u32 DXGI_SWAP_EFFECT_FLIP_DISCARD = 4;
+const u32 DXGI_ALPHA_MODE_IGNORE = 3;
+const u32 DXGI_ALPHA_MODE_PREMULTIPLIED = 1;
+const u32 DXGI_FORMAT_R32_TYPELESS = 39;
+const u32 DXGI_FORMAT_R16_UINT = 57;
+const u32 DXGI_FORMAT_R32_UINT = 42;
+const u32 D3D12_UAV_DIMENSION_BUFFER = 1;
+const u32 D3D12_BUFFER_UAV_FLAG_RAW = 1;
+const u32 D3D12_RTV_DIMENSION_TEXTURE2D = 4;
+const u32 D3D12_RTV_DIMENSION_TEXTURE2DARRAY = 5;
+const u32 D3D12_RTV_DIMENSION_TEXTURE2DMS = 6;
+const u32 D3D12_RTV_DIMENSION_TEXTURE2DMSARRAY = 7;
+const u32 D3D12_DSV_DIMENSION_TEXTURE2D = 3;
+const u32 D3D12_DSV_DIMENSION_TEXTURE2DARRAY = 4;
+const u32 D3D12_DSV_DIMENSION_TEXTURE2DMS = 5;
+const u32 D3D12_DSV_DIMENSION_TEXTURE2DMSARRAY = 6;
+const u32 WAIT_INFINITE = 0xFFFFFFFF;
+const i32 D3D12_MAX_BIND_SLOTS = 16;
+const i64 D3D12_TEXTURE_ROW_ALIGN = 256;
+
+/// Builds a `D3d12Guid` (`GUID`) from standard Microsoft 11-part UUID fields.
+D3d12Guid makeGuid(u32 d1, u16 d2, u16 d3, u8 b0, u8 b1, u8 b2, u8 b3, u8 b4, u8 b5, u8 b6, u8 b7) {
+	D3d12Guid g = D3d12Guid();
+	g.setData1(d1);
+	g.setData2(d2);
+	g.setData3(d3);
+	MemoryRange<u8> d4 = MemoryRange.allocate<u8>(8);
+	d4[0] = b0;
+	d4[1] = b1;
+	d4[2] = b2;
+	d4[3] = b3;
+	d4[4] = b4;
+	d4[5] = b5;
+	d4[6] = b6;
+	d4[7] = b7;
+	g.setData4(d4);
+	return g;
+}
+
+D3d12Guid iidID3D12Device() {
+	return makeGuid(0x189819f1, 0x1db6, 0x4b57, 0xbe, 0x54, 0x18, 0x21, 0x33, 0x9b, 0x85, 0xf7);
+}
+
+D3d12Guid iidID3D12CommandQueue() {
+	return makeGuid(0x0ec870a6, 0x5d7e, 0x4c22, 0x8c, 0xfc, 0x5b, 0xaa, 0xe0, 0x76, 0x16, 0xed);
+}
+
+D3d12Guid iidID3D12CommandAllocator() {
+	return makeGuid(0x6102dee4, 0xaf59, 0x4b09, 0xb9, 0x99, 0xb4, 0x4d, 0x73, 0xf0, 0x9b, 0x24);
+}
+
+D3d12Guid iidID3D12GraphicsCommandList() {
+	return makeGuid(0x5b160d0f, 0xac1b, 0x4185, 0x8b, 0xa8, 0xb3, 0xae, 0x42, 0xa5, 0xa4, 0x55);
+}
+
+D3d12Guid iidID3D12DescriptorHeap() {
+	return makeGuid(0x8efb471d, 0x616c, 0x4f49, 0x90, 0xf7, 0x12, 0x7b, 0xb7, 0x63, 0xfa, 0x51);
+}
+
+D3d12Guid iidID3D12RootSignature() {
+	return makeGuid(0xc54a6b66, 0x72df, 0x4ee8, 0x8b, 0xe5, 0xa9, 0x46, 0xa1, 0x42, 0x92, 0x14);
+}
+
+D3d12Guid iidID3D12PipelineState() {
+	return makeGuid(0x765a30f3, 0xf624, 0x4c6f, 0xa8, 0x28, 0xac, 0xe9, 0x48, 0x62, 0x24, 0x45);
+}
+
+D3d12Guid iidID3D12Resource() {
+	return makeGuid(0x696442be, 0xa72e, 0x4059, 0xbc, 0x79, 0x5b, 0x5c, 0x98, 0x04, 0x0f, 0xad);
+}
+
+D3d12Guid iidID3D12Fence() {
+	return makeGuid(0x0a753dcf, 0xc4d8, 0x4b91, 0xad, 0xf6, 0xbe, 0x5a, 0x60, 0xd9, 0x5a, 0x76);
+}
+
+D3d12Guid iidIDXGIFactory4() {
+	return makeGuid(0x1bc6ea02, 0xef36, 0x464f, 0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a);
+}
+
+D3d12Guid iidIDXGISwapChain3() {
+	return makeGuid(0x94d99bdb, 0xf1f8, 0x4ab0, 0xb2, 0x36, 0x7d, 0xa0, 0x17, 0x0e, 0xda, 0xb1);
+}
+
+/// Maps `GpuTopology` to `D3D12_PRIMITIVE_TOPOLOGY_TYPE` (`Point=1`, `Line=2`, `Triangle=3`).
+@inline @realtime u32 toD3d12TopologyType(GpuTopology topo) {
+	switch (topo) {
+		case GpuTopology.PointList:
+			return 1;
+		case GpuTopology.LineList:
+			return 2;
+		case GpuTopology.LineStrip:
+			return 2;
+		case GpuTopology.TriangleList:
+			return 3;
+		case GpuTopology.TriangleStrip:
+			return 3;
+	}
+}
+
+/// Maps `GpuTextureDimension` to `D3D12_RESOURCE_DIMENSION`.
+@inline @realtime u32 toD3d12ResourceDim(GpuTextureDimension dim) {
+	switch (dim) {
+		case GpuTextureDimension.D1:
+			return D3D12_RESOURCE_DIMENSION_TEXTURE1D;
+		case GpuTextureDimension.D2:
+			return D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+		case GpuTextureDimension.D2Array:
+			return D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+		case GpuTextureDimension.D3:
+			return D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+		case GpuTextureDimension.Cube:
+			return D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+	}
+}
+
+/// Maps portable `GPU_TEXTURE_USAGE_*` bits to `D3D12_RESOURCE_FLAGS`.
+@inline @realtime u32 toD3d12ResourceFlags(u32 usage, GpuFormat fmt, i32 sampleCount) {
+	u32 flags = D3D12_RESOURCE_FLAG_NONE;
+	if ((usage & GPU_TEXTURE_USAGE_RENDER_TARGET) != 0 || isDepth(fmt)) {
+		flags |= isDepth(fmt) ? D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+	}
+	if ((usage & GPU_TEXTURE_USAGE_STORAGE) != 0 && !isDepth(fmt) && !isSrgbFormat(fmt) && sampleCount == 1) {
+		flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+	}
+	return flags;
+}
+
+/// Emits a `D3D12_RESOURCE_TRANSITION_BARRIER` if `beforeState != afterState`.
+void emitD3d12Transition(ID3D12GraphicsCommandList cl, ID3D12Resource res, u32 subresource, u32 beforeState, u32 afterState) {
+	if (beforeState == afterState) {
+		return;
+	}
+	D3d12ResourceBarrier bar = D3d12ResourceBarrier();
+	bar.setType(D3D12_RESOURCE_BARRIER_TYPE_TRANSITION);
+	bar.setFlags(0);
+	bar.setTransResource(res);
+	bar.setTransSubresource(subresource);
+	bar.setTransBefore(beforeState);
+	bar.setTransAfter(afterState);
+	D3D12CmdList_resourceBarrier(cl, 1, bar);
+}
+
+/// Maps `GpuResourceState` to `D3D12_RESOURCE_STATES` with depth-target distinction.
+@inline @realtime u32 toD3d12State(GpuResourceState st, GpuFormat fmt) {
+	if (st == GpuResourceState.RenderTarget && isDepth(fmt)) {
+		return D3D12_RESOURCE_STATE_DEPTH_WRITE;
+	}
+	return d3d12ResourceState(st);
+}
+
+/// Computes validated D3D12 mip layouts (`256`-byte aligned row pitch) and total footprint bytes.
+(Vector<MipLevelLayout>, i64) buildD3d12MipChain(i32 width, i32 height, i32 depthOrArrayLayers, i32 mipLevels, GpuFormat format, i64 rowPitchAlignment, GpuTextureDimension dimension) {
+	i32 maxMips = calculateTextureMipLevels(width, height, dimension == GpuTextureDimension.D3 ? depthOrArrayLayers : 1);
+	if (mipLevels > maxMips) {
+		throw InvalidArgumentError("D3D12 texture mipLevels exceeds maximum mip chain for dimensions");
+	}
+	i64 align = Math.max(rowPitchAlignment, D3D12_TEXTURE_ROW_ALIGN);
+	Vector<MipLevelLayout> mips = Vector<MipLevelLayout>(i64(mipLevels));
+	i64 total = 0;
+	for (i32 m = 0; m < mipLevels; m += 1) {
+		i32 mw = textureMipExtent(width, m);
+		i32 mh = textureMipExtent(height, m);
+		i32 slices = dimension == GpuTextureDimension.D3 ? textureMipExtent(depthOrArrayLayers, m) : depthOrArrayLayers;
+		i64? pitchOpt = rowPitch(format, i64(mw), align);
+		if (pitchOpt == null) {
+			throw InvalidArgumentError("D3D12 texture rowPitch overflow");
+		}
+		i64 pitch = pitchOpt;
+		i64 sliceBytes = checkedMulPositive(pitch, i64(mh), "D3D12 texture mip slice");
+		mips.push(MipLevelLayout(total, pitch, sliceBytes));
+		i64 mipTotal = checkedMulPositive(sliceBytes, i64(slices), "D3D12 texture mip total");
+		if (total > I64_MAX - mipTotal) {
+			throw InvalidArgumentError("D3D12 texture total bytes overflows i64");
+		}
+		total += mipTotal;
+	}
+	return (mips, total);
+}
+
+/// Descriptor heap allocator supporting both recycled free-list slots and resettable contiguous shader-visible rings.
+class D3d12DescriptorPool {
+	ID3D12DescriptorHeap heap;
+	u64 cpuStart;
+	u64 gpuStart;
+	u64 stride;
+	i32 capacity;
+	i32 nextIdx = 0;
+	Vector<i32> freeList;
+
+	D3d12DescriptorPool(ID3D12Device dev, u32 heapType, i32 capacity, bool shaderVisible) {
+		D3d12DescriptorHeapDesc d = D3d12DescriptorHeapDesc();
+		d.setType(heapType);
+		d.setNumDescriptors(u32(capacity));
+		d.setFlags(shaderVisible ? D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE : D3D12_DESCRIPTOR_HEAP_FLAG_NONE);
+		ID3D12DescriptorHeap h = D3D12Device_createDescriptorHeap(dev, d, iidID3D12DescriptorHeap());
+		var (_, cpuH) = D3D12DescriptorHeap_getCpuStart(h);
+		u64 gpuPtr = 0;
+		if (shaderVisible) {
+			var (_, gpuH) = D3D12DescriptorHeap_getGpuStart(h);
+			gpuPtr = gpuH.ptr;
+		}
+		self.heap = h;
+		self.cpuStart = u64(cpuH.ptr);
+		self.gpuStart = gpuPtr;
+		self.stride = u64(D3D12Device_getDescriptorIncrement(dev, heapType));
+		self.capacity = capacity;
+		self.freeList = Vector<i32>();
+	}
+
+	i32 allocIndex() {
+		i32? reused = self.freeList.pop();
+		if (reused != null) {
+			return reused;
+		}
+		if (self.nextIdx >= self.capacity) {
+			throw StateError("D3D12 descriptor heap capacity exhausted");
+		}
+		i32 idx = self.nextIdx;
+		self.nextIdx += 1;
+		return idx;
+	}
+
+	void freeIndex(i32 index) {
+		if (index >= 0 && index < self.nextIdx) {
+			self.freeList.push(index);
+		}
+	}
+
+	i32 allocBlock(i32 count) {
+		if (count <= 0 || self.nextIdx + count > self.capacity) {
+			throw StateError("D3D12 shader-visible descriptor ring exhausted");
+		}
+		i32 base = self.nextIdx;
+		self.nextIdx += count;
+		return base;
+	}
+
+	void resetLinear() {
+		self.nextIdx = 0;
+		self.freeList.clear();
+	}
+
+	@inline @realtime D3d12CpuHandle cpuAt(i32 index) {
+		return D3d12CpuHandle(i64(self.cpuStart + u64(index) * self.stride));
+	}
+
+	@inline @realtime D3d12GpuHandle gpuAt(i32 index) {
+		return D3d12GpuHandle(self.gpuStart + u64(index) * self.stride);
+	}
+}
+
+/// Live Direct3D 12 buffer entry supporting `DEFAULT`-heap UAV storage buffers and mapped `UPLOAD`/`READBACK` buffers.
+class D3d12BufferEntry {
+	ID3D12Resource resource;
+	ForeignWriteView? mapped;
+	bool isDefaultHeap;
+	i32 cbvIndex;
+	i32 uavIndex;
+	u64 gpuAddress;
+	i64 byteLength;
+	i64 alignedLength;
+	u32 usage;
+	GpuResourceState state;
+	u32 nativeState;
+
+	D3d12BufferEntry(ID3D12Resource resource, ForeignWriteView? mapped, bool isDefaultHeap, i32 cbvIndex, i32 uavIndex, u64 gpuAddress, i64 byteLength, i64 alignedLength, u32 usage, u32 nativeState) {
+		self.resource = resource;
+		self.mapped = mapped;
+		self.isDefaultHeap = isDefaultHeap;
+		self.cbvIndex = cbvIndex;
+		self.uavIndex = uavIndex;
+		self.gpuAddress = gpuAddress;
+		self.byteLength = byteLength;
+		self.alignedLength = alignedLength;
+		self.usage = usage;
+		self.state = GpuResourceState.Undefined;
+		self.nativeState = nativeState;
+	}
+}
+
+/// Live Direct3D 12 texture entry tracking RTV/DSV/SRV descriptor indices and barrier state.
+class D3d12TextureEntry {
+	ID3D12Resource? resource;
+	i32 rtvIndex;
+	i32 dsvIndex;
+	i32 srvIndex;
+	i32 width;
+	i32 height;
+	i32 arrayLayers;
+	i32 mipLevels;
+	i32 sampleCount;
+	GpuTextureDimension dimension;
+	GpuFormat format;
+	Vector<MipLevelLayout> mips;
+	GpuResourceState state;
+	u32 nativeState;
+
+	D3d12TextureEntry(ID3D12Resource? resource, i32 rtvIndex, i32 dsvIndex, i32 srvIndex, i32 width, i32 height, i32 arrayLayers, i32 mipLevels, GpuFormat format, Vector<MipLevelLayout> mips, GpuResourceState state, u32 nativeState, GpuTextureDimension dimension = GpuTextureDimension.D2, i32 sampleCount = 1) {
+		self.resource = resource;
+		self.rtvIndex = rtvIndex;
+		self.dsvIndex = dsvIndex;
+		self.srvIndex = srvIndex;
+		self.width = width;
+		self.height = height;
+		self.arrayLayers = arrayLayers;
+		self.mipLevels = mipLevels;
+		self.sampleCount = sampleCount;
+		self.dimension = dimension;
+		self.format = format;
+		self.mips = mips;
+		self.state = state;
+		self.nativeState = nativeState;
+	}
+
+	@inline @realtime i32 sliceCountForMip(i32 mipLevel) {
+		return self.dimension == GpuTextureDimension.D3 ? textureMipExtent(self.arrayLayers, mipLevel) : self.arrayLayers;
+	}
+
+	ID3D12Resource requireResource(string op) {
+		ID3D12Resource? r = self.resource;
+		if (r == null) {
+			throw StateError(f"{op}: D3D12 swapchain backbuffer is not currently acquired");
+		}
+		return r;
+	}
+
+	@inline @realtime u32 subresourceIndex(i32 mipLevel, i32 arrayLayer) {
+		i32 slice = self.dimension == GpuTextureDimension.D3 ? 0 : arrayLayer;
+		return u32(mipLevel + slice * self.mipLevels);
+	}
+}
+
+/// Live Direct3D 12 sampler descriptor entry.
+class D3d12SamplerEntry {
+	i32 heapIndex;
+	SamplerDesc desc;
+
+	D3d12SamplerEntry(i32 heapIndex, SamplerDesc desc) {
+		self.heapIndex = heapIndex;
+		self.desc = desc;
+	}
+}
+
+/// Compiled Direct3D 12 graphics PSO entry.
+class D3d12RenderPipelineEntry {
+	ID3D12PipelineState pso;
+	RenderPipelineDesc desc;
+
+	D3d12RenderPipelineEntry(ID3D12PipelineState pso, RenderPipelineDesc desc) {
+		self.pso = pso;
+		self.desc = desc;
+	}
+}
+
+/// Compiled Direct3D 12 compute PSO entry.
+class D3d12ComputePipelineEntry {
+	ID3D12PipelineState pso;
+	i32 workgroupX;
+	i32 workgroupY;
+	i32 workgroupZ;
+
+	D3d12ComputePipelineEntry(ID3D12PipelineState pso, i32 workgroupX, i32 workgroupY, i32 workgroupZ) {
+		self.pso = pso;
+		self.workgroupX = workgroupX;
+		self.workgroupY = workgroupY;
+		self.workgroupZ = workgroupZ;
+	}
+}

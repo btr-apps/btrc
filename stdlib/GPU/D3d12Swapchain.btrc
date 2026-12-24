@@ -1,0 +1,251 @@
+//! D3d12Swapchain: display-paced `IGpuSwapchain` backed by `IDXGIFactory4` + `IDXGISwapChain3`
+//! (when a live Win32 `HWND` handle is provided) or an offscreen D3D12 texture ring (`nativeSurfaceHandle == 0`),
+//! synchronized with `FrameStream` at runtime `refreshRateHz` with zero per-frame allocations.
+
+import Library.GPU.Backend;
+import Library.GPU.D3d12Helpers;
+import Library.GPU.FormatMath;
+import Library.GPU.Formats;
+import Library.GPU.FrameStream;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RawD3d12;
+
+/// Non-closable backing state for `D3d12Swapchain`.
+class D3d12SwapchainState {
+	IGpuBackend ownerBackend;
+	ID3D12Device device;
+	ID3D12CommandQueue queue;
+	D3d12DescriptorPool rtvPool;
+	Map<i64, D3d12TextureEntry> textures;
+	Map<i64, D3d12SwapchainState> registry;
+	u64 hwndRaw;
+	IDXGISwapChain3? swapchain = null;
+	i32 w;
+	i32 h;
+	i64 hz;
+	i32 count;
+	GpuFormat fmt;
+	GpuPresentMode mode;
+	GpuColorSpace space;
+	bool opaqueLayer;
+	bool closedFlag = false;
+	FrameStream stream;
+	Vector<SwapchainFrame> slotFrames;
+	Vector<FrameSlot?> slotActive;
+	Vector<i64> slotTexIds;
+	Vector<i32> slotRtvIndices;
+
+	D3d12SwapchainState(IGpuBackend ownerBackend, ID3D12Device device, ID3D12CommandQueue queue, D3d12DescriptorPool rtvPool, Map<i64, D3d12TextureEntry> textures, Map<i64, D3d12SwapchainState> registry, SwapchainDesc desc, u64 nativeSurfaceHandle, i64 firstTexId) {
+		self.ownerBackend = ownerBackend;
+		self.device = device;
+		self.queue = queue;
+		self.rtvPool = rtvPool;
+		self.textures = textures;
+		self.registry = registry;
+		self.hwndRaw = nativeSurfaceHandle;
+		self.w = desc.width;
+		self.h = desc.height;
+		self.hz = desc.refreshRateHz;
+		self.count = desc.bufferCount;
+		self.fmt = desc.format;
+		self.mode = desc.presentMode;
+		self.space = desc.colorSpace;
+		self.opaqueLayer = desc.opaque;
+		self.stream = FrameStream(desc.refreshRateHz, desc.bufferCount);
+		Vector<SwapchainFrame> frames = Vector<SwapchainFrame>(i64(desc.bufferCount));
+		Vector<FrameSlot?> active = Vector<FrameSlot?>(i64(desc.bufferCount));
+		Vector<i64> texIds = Vector<i64>(i64(desc.bufferCount));
+		Vector<i32> rtvIdxs = Vector<i32>(i64(desc.bufferCount));
+		for (i32 i = 0; i < desc.bufferCount; i += 1) {
+			i64 tid = firstTexId + i64(i);
+			texIds.push(tid);
+			frames.push(SwapchainFrame(i, tid, desc.width, desc.height, desc.format));
+			active.push(null);
+			rtvIdxs.push(rtvPool.allocIndex());
+		}
+		self.slotFrames = frames;
+		self.slotActive = active;
+		self.slotTexIds = texIds;
+		self.slotRtvIndices = rtvIdxs;
+		for tid in self.slotTexIds {
+			registry[tid] = self;
+		}
+		if (nativeSurfaceHandle != 0) {
+			IDXGIFactory4 factory = CreateDXGIFactory2(0, iidIDXGIFactory4());
+			DxgiSwapChainDesc1 scd = DxgiSwapChainDesc1();
+			scd.setWidth(u32(desc.width));
+			scd.setHeight(u32(desc.height));
+			scd.setFormat(dxgiFormat(desc.format));
+			scd.setSampleCount(1);
+			scd.setBufferUsage(DXGI_USAGE_RENDER_TARGET_OUTPUT);
+			scd.setBufferCount(u32(desc.bufferCount));
+			scd.setScaling(DXGI_SCALING_STRETCH);
+			scd.setSwapEffect(DXGI_SWAP_EFFECT_FLIP_DISCARD);
+			scd.setAlphaMode(desc.opaque ? DXGI_ALPHA_MODE_IGNORE : DXGI_ALPHA_MODE_PREMULTIPLIED);
+			IDXGISwapChain1 sc1 = DXGIFactory4_createSwapChainForHwnd(factory, queue, nativeSurfaceHandle, scd, null, null);
+			IDXGISwapChain3 sc3 = DXGISwapChain1_queryInterface3(sc1, iidIDXGISwapChain3());
+			DXGISwapChain3_setColorSpace1(sc3, d3d12ColorSpace(desc.colorSpace));
+			self.swapchain = sc3;
+		}
+		self.bindBackbuffers();
+	}
+
+	@inline @realtime bool isClosed { get => self.closedFlag || self.ownerBackend.isClosed; }
+
+	private void bindBackbuffers() {
+		var (mips, _) = buildD3d12MipChain(self.w, self.h, 1, 1, self.fmt, D3D12_TEXTURE_ROW_ALIGN, GpuTextureDimension.D2);
+		IDXGISwapChain3? sc = self.swapchain;
+		for (i32 i = 0; i < self.count; i += 1) {
+			ID3D12Resource res = sc != null ? DXGISwapChain3_getBuffer(sc, u32(i), iidID3D12Resource()) : self.allocOffscreenTarget();
+			i32 rtvIdx = self.slotRtvIndices[i64(i)];
+			D3D12Device_createRtv(self.device, res, null, self.rtvPool.cpuAt(rtvIdx));
+			self.textures[self.slotTexIds[i64(i)]] = D3d12TextureEntry(res, rtvIdx, -1, -1, self.w, self.h, 1, 1, self.fmt, mips, GpuResourceState.Present, D3D12_RESOURCE_STATE_PRESENT);
+		}
+	}
+
+	private ID3D12Resource allocOffscreenTarget() {
+		D3d12HeapProperties hp = D3d12HeapProperties();
+		hp.setType(D3D12_HEAP_TYPE_DEFAULT);
+		D3d12ResourceDesc rd = D3d12ResourceDesc();
+		rd.setDimension(D3D12_RESOURCE_DIMENSION_TEXTURE2D);
+		rd.setWidth(u64(self.w));
+		rd.setHeight(u32(self.h));
+		rd.setDepthOrArraySize(1);
+		rd.setMipLevels(1);
+		rd.setFormat(dxgiFormat(self.fmt));
+		rd.setSampleCount(1);
+		rd.setLayout(D3D12_TEXTURE_LAYOUT_UNKNOWN);
+		rd.setFlags(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+		return D3D12Device_createCommittedResource(self.device, hp, 0, rd, D3D12_RESOURCE_STATE_PRESENT, null, iidID3D12Resource());
+	}
+
+	SwapchainFrame? acquireNextDrawable(i64 completedFence, i64? nowNs) {
+		if (self.isClosed) {
+			throw StateError("D3d12Swapchain is closed");
+		}
+		self.stream.retireCompleted(completedFence);
+		if (self.stream.inFlightCount >= i64(self.stream.bufferCount)) {
+			self.stream.recordDroppedFrame();
+			return null;
+		}
+		FrameSlot? fs = self.stream.acquireNextFrame(completedFence, nowNs);
+		if (fs == null) {
+			return null;
+		}
+		i32 fsIdx = fs.slotIndex;
+		i32 bbIdx = fsIdx;
+		IDXGISwapChain3? sc = self.swapchain;
+		if (sc != null) {
+			u32 bb = DXGISwapChain3_getCurrentBackBufferIndex(sc);
+			if (i64(bb) >= i64(self.count)) {
+				self.stream.present(fs, completedFence, nowNs);
+				throw StateError("IDXGISwapChain3::GetCurrentBackBufferIndex out of range");
+			}
+			bbIdx = i32(bb);
+		}
+		self.slotActive[i64(fsIdx)] = fs;
+		SwapchainFrame frame = self.slotFrames[i64(fsIdx)];
+		frame.beginAcquire(fs.frameIndex, self.slotTexIds[i64(bbIdx)], self.w, self.h, fs.acquireNs);
+		return frame;
+	}
+
+	void present(SwapchainFrame frame, i64 submittedFence, i64? nowNs) {
+		if (self.isClosed) {
+			throw StateError("D3d12Swapchain is closed");
+		}
+		i32 idx = frame.slotIndex;
+		if (!frame.isAcquired || idx < 0 || i64(idx) >= self.slotActive.length) {
+			throw StateError("D3d12Swapchain.present called with invalid SwapchainFrame");
+		}
+		FrameSlot? fs = self.slotActive[i64(idx)];
+		if (fs == null || fs.state != FrameSlotState.Recording) {
+			throw StateError("D3d12Swapchain.present called without Recording FrameSlot");
+		}
+		IDXGISwapChain3? sc = self.swapchain;
+		if (sc != null) {
+			u32 syncInterval = self.mode == GpuPresentMode.Immediate ? 0 : 1;
+			DXGISwapChain3_present(sc, syncInterval, 0);
+		}
+		self.stream.present(fs, submittedFence, nowNs);
+		self.slotActive[i64(idx)] = null;
+		frame.markPresented();
+	}
+
+	void resize(i32 width, i32 height) {
+		if (self.isClosed) {
+			throw StateError("D3d12Swapchain is closed");
+		}
+		if (width <= 0 || height <= 0) {
+			throw InvalidArgumentError("D3d12Swapchain.resize dimensions must be positive");
+		}
+		self.ownerBackend.waitUntilIdle();
+		for tid in self.slotTexIds {
+			self.textures.remove(tid);
+		}
+		IDXGISwapChain3? sc = self.swapchain;
+		if (sc != null) {
+			DXGISwapChain3_resizeBuffers(sc, u32(self.count), u32(width), u32(height), dxgiFormat(self.fmt), 0);
+		}
+		self.w = width;
+		self.h = height;
+		self.bindBackbuffers();
+	}
+
+	@noThrow void closeInternal() {
+		if (self.closedFlag) {
+			return;
+		}
+		self.closedFlag = true;
+		try {
+			self.ownerBackend.waitUntilIdle();
+			for tid in self.slotTexIds {
+				self.registry.remove(tid);
+				self.textures.remove(tid);
+			}
+			for rtvIdx in self.slotRtvIndices {
+				self.rtvPool.freeIndex(rtvIdx);
+			}
+			self.slotRtvIndices.clear();
+			self.swapchain = null;
+		} catch (IError ignored) {}
+	}
+}
+
+/// Public `@closes` Direct3D 12 + DXGI 1.6 swapchain implementing `IGpuSwapchain`.
+public class D3d12Swapchain implements IGpuSwapchain {
+	D3d12SwapchainState state;
+
+	D3d12Swapchain(D3d12SwapchainState state) {
+		self.state = state;
+	}
+
+	@inline @realtime @range(min = 1) public i32 width { get => clampMin1I32(self.state.w); }
+	@inline @realtime @range(min = 1) public i32 height { get => clampMin1I32(self.state.h); }
+	@inline @realtime public GpuFormat format { get => self.state.fmt; }
+	@inline @realtime @range(min = 1) public i64 refreshRateHz { get => clampMin1I64(self.state.hz); }
+	@inline @realtime @range(min = 2) public i32 bufferCount { get {
+		i32 v = self.state.count;
+		return v >= 2 ? v : 2;
+	} }
+	@inline @realtime public GpuPresentMode presentMode { get => self.state.mode; }
+	@inline @realtime public GpuColorSpace colorSpace { get => self.state.space; }
+	@inline @realtime public bool isClosed { get => self.state.isClosed; }
+	@inline @realtime public FrameStream frameStream { get => self.state.stream; }
+
+	public SwapchainFrame? acquireNextDrawable(i64 completedFence = 0, i64? nowNs = null) {
+		return self.state.acquireNextDrawable(completedFence, nowNs);
+	}
+
+	public void present(SwapchainFrame frame, i64 submittedFence = 1, i64? nowNs = null) {
+		self.state.present(frame, submittedFence, nowNs);
+	}
+
+	public void resize(i32 width, i32 height) {
+		self.state.resize(width, height);
+	}
+
+	@closes @noThrow public void close() {
+		self.state.closeInternal();
+	}
+}

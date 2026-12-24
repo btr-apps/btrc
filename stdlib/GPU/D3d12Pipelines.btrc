@@ -1,0 +1,516 @@
+//! D3d12Pipelines: Direct3D 12 root signature creation (36 DWORDs <= 64 DWORD limit),
+//! DXIL graphics/compute PSO compilation with full 8-target MRT blend states, sampler descriptor
+//! creation, and contiguous shader-visible descriptor-table flushing (`D3d12BindSlots`).
+
+import Library.Core.Bytes.CodecOps;
+import Library.GPU.D3d12Helpers;
+import Library.GPU.FormatMath;
+import Library.GPU.Formats;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RawD3d12;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.ShaderModule;
+
+// Shared 5-parameter root signature layout (32 + 1 + 1 + 1 + 1 = 36 DWORDs <= 64 DWORD hardware limit):
+//  0: 32-bit inline root constants (32 DWORDs = 128 bytes at b0, space1)
+//  1: UAV descriptor table (u0..u15, space0)
+//  2: CBV descriptor table (b0..b15, space0)
+//  3: SRV descriptor table (t0..t15, space0)
+//  4: Sampler descriptor table (s0..s15, space0)
+const u32 D3D12_ROOT_PARAM_PUSH = 0;
+const u32 D3D12_ROOT_PARAM_UAV_TABLE = 1;
+const u32 D3D12_ROOT_PARAM_CBV_TABLE = 2;
+const u32 D3D12_ROOT_PARAM_SRV_TABLE = 3;
+const u32 D3D12_ROOT_PARAM_SAMP_TABLE = 4;
+const i64 D3D12_PUSH_MAX_BYTES = 128;
+
+/// Serializes and creates the shared 5-parameter D3D12 root signature (36 DWORDs).
+ID3D12RootSignature createD3d12SharedRootSignature(ID3D12Device dev) {
+	D3d12RootParameterArray params = D3d12RootParameterArray(5);
+	D3d12RootParameter p0 = params.at(0);
+	p0.setParameterType(D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS);
+	p0.setConstReg(0);
+	p0.setConstSpace(1);
+	p0.setConstCount(32);
+	p0.setShaderVisibility(D3D12_SHADER_VISIBILITY_ALL);
+
+	D3d12DescriptorRange uavRange = D3d12DescriptorRange();
+	uavRange.setRangeType(D3D12_DESCRIPTOR_RANGE_TYPE_UAV);
+	uavRange.setNumDescriptors(u32(D3D12_MAX_BIND_SLOTS));
+	uavRange.setBaseShaderRegister(0);
+	uavRange.setRegisterSpace(0);
+	D3d12RootParameter pUav = params.at(1);
+	pUav.setParameterType(D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE);
+	pUav.setTableRangeCount(1);
+	pUav.setTableRanges(uavRange);
+	pUav.setShaderVisibility(D3D12_SHADER_VISIBILITY_ALL);
+
+	D3d12DescriptorRange cbvRange = D3d12DescriptorRange();
+	cbvRange.setRangeType(D3D12_DESCRIPTOR_RANGE_TYPE_CBV);
+	cbvRange.setNumDescriptors(u32(D3D12_MAX_BIND_SLOTS));
+	cbvRange.setBaseShaderRegister(0);
+	cbvRange.setRegisterSpace(0);
+	D3d12RootParameter pCbv = params.at(2);
+	pCbv.setParameterType(D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE);
+	pCbv.setTableRangeCount(1);
+	pCbv.setTableRanges(cbvRange);
+	pCbv.setShaderVisibility(D3D12_SHADER_VISIBILITY_ALL);
+
+	D3d12DescriptorRange srvRange = D3d12DescriptorRange();
+	srvRange.setRangeType(D3D12_DESCRIPTOR_RANGE_TYPE_SRV);
+	srvRange.setNumDescriptors(u32(D3D12_MAX_BIND_SLOTS));
+	srvRange.setBaseShaderRegister(0);
+	srvRange.setRegisterSpace(0);
+	D3d12RootParameter pSrv = params.at(3);
+	pSrv.setParameterType(D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE);
+	pSrv.setTableRangeCount(1);
+	pSrv.setTableRanges(srvRange);
+	pSrv.setShaderVisibility(D3D12_SHADER_VISIBILITY_ALL);
+
+	D3d12DescriptorRange sampRange = D3d12DescriptorRange();
+	sampRange.setRangeType(D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER);
+	sampRange.setNumDescriptors(u32(D3D12_MAX_BIND_SLOTS));
+	sampRange.setBaseShaderRegister(0);
+	sampRange.setRegisterSpace(0);
+	D3d12RootParameter pSamp = params.at(4);
+	pSamp.setParameterType(D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE);
+	pSamp.setTableRangeCount(1);
+	pSamp.setTableRanges(sampRange);
+	pSamp.setShaderVisibility(D3D12_SHADER_VISIBILITY_ALL);
+
+	D3d12RootSignatureDesc rsDesc = D3d12RootSignatureDesc();
+	rsDesc.setNumParameters(5);
+	rsDesc.setPParameters(params);
+	rsDesc.setFlags(D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT);
+	var (blobOpt, errOpt) = D3D12SerializeRootSignature(rsDesc, D3D_ROOT_SIGNATURE_VERSION_1);
+	if (blobOpt == null) {
+		throw StateError("D3D12SerializeRootSignature returned null blob");
+	}
+	ForeignReadView ptr = D3D10Blob_getBufferPointer(blobOpt);
+	i64 sz = D3D10Blob_getBufferSize(blobOpt);
+	return D3D12Device_createRootSignature(dev, 0, ptr, sz, iidID3D12RootSignature());
+}
+
+/// Validates and extracts DXIL binary payload from `ShaderModule`.
+MemoryRange<u8> requireDxilBytes(ShaderModule shader, string what) {
+	if (shader.format != ShaderFormat.Dxil) {
+		throw InvalidArgumentError(f"D3D12 {what} requires a ShaderFormat.Dxil ShaderModule");
+	}
+	MemoryRange<u8>? bin = shader.binaryBytes;
+	if (bin == null || bin.isEmpty) {
+		throw InvalidArgumentError(f"D3D12 {what} DXIL bytecode must not be empty");
+	}
+	return bin;
+}
+
+/// Creates a D3D12 sampler descriptor in `cpuSampPool` from `SamplerDesc`.
+D3d12SamplerEntry buildD3d12Sampler(ID3D12Device dev, D3d12DescriptorPool cpuSampPool, SamplerDesc desc) {
+	D3d12SamplerDesc sd = D3d12SamplerDesc();
+	GpuCompareOp? cmp = desc.compareOp;
+	if (cmp != null) {
+		sd.setFilter(D3D12_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR);
+		sd.setComparisonFunc(d3d12CompareOp(cmp));
+	} else if (desc.maxAnisotropy > 1) {
+		sd.setFilter(D3D12_FILTER_ANISOTROPIC);
+		sd.setComparisonFunc(d3d12CompareOp(GpuCompareOp.Never));
+	} else if (desc.minFilter == GpuFilterMode.Nearest && desc.magFilter == GpuFilterMode.Nearest) {
+		sd.setFilter(D3D12_FILTER_MIN_MAG_MIP_POINT);
+		sd.setComparisonFunc(d3d12CompareOp(GpuCompareOp.Never));
+	} else {
+		sd.setFilter(D3D12_FILTER_MIN_MAG_MIP_LINEAR);
+		sd.setComparisonFunc(d3d12CompareOp(GpuCompareOp.Never));
+	}
+	sd.setAddressU(d3d12AddressMode(desc.addressU));
+	sd.setAddressV(d3d12AddressMode(desc.addressV));
+	sd.setAddressW(d3d12AddressMode(desc.addressW));
+	sd.setMaxAnisotropy(u32(desc.maxAnisotropy));
+	sd.setMinLOD(desc.lodMinClamp);
+	sd.setMaxLOD(desc.lodMaxClamp);
+	i32 idx = cpuSampPool.allocIndex();
+	D3D12Device_createSampler(dev, sd, cpuSampPool.cpuAt(idx));
+	return D3d12SamplerEntry(idx, desc);
+}
+
+void applyD3d12RtBlend(D3d12GraphicsPsoDesc pso, i32 idx, ColorTargetState ct) {
+	i32 en = ct.blendEnabled ? 1 : 0;
+	u32 sc = d3d12BlendFactor(ct.srcColorBlend);
+	u32 dc = d3d12BlendFactor(ct.dstColorBlend);
+	u32 co = d3d12BlendOp(ct.colorBlendOp);
+	u32 sa = d3d12BlendFactor(ct.srcAlphaBlend);
+	u32 da = d3d12BlendFactor(ct.dstAlphaBlend);
+	u32 ao = d3d12BlendOp(ct.alphaBlendOp);
+	u8 wm = ct.writeMask;
+	if (idx == 0) {
+		pso.setRt0BlendEnable(en);
+		pso.setRt0SrcBlend(sc);
+		pso.setRt0DstBlend(dc);
+		pso.setRt0BlendOp(co);
+		pso.setRt0SrcBlendAlpha(sa);
+		pso.setRt0DstBlendAlpha(da);
+		pso.setRt0BlendOpAlpha(ao);
+		pso.setRt0WriteMask(wm);
+	} else if (idx == 1) {
+		pso.setRt1BlendEnable(en);
+		pso.setRt1SrcBlend(sc);
+		pso.setRt1DstBlend(dc);
+		pso.setRt1BlendOp(co);
+		pso.setRt1SrcBlendAlpha(sa);
+		pso.setRt1DstBlendAlpha(da);
+		pso.setRt1BlendOpAlpha(ao);
+		pso.setRt1WriteMask(wm);
+	} else if (idx == 2) {
+		pso.setRt2BlendEnable(en);
+		pso.setRt2SrcBlend(sc);
+		pso.setRt2DstBlend(dc);
+		pso.setRt2BlendOp(co);
+		pso.setRt2SrcBlendAlpha(sa);
+		pso.setRt2DstBlendAlpha(da);
+		pso.setRt2BlendOpAlpha(ao);
+		pso.setRt2WriteMask(wm);
+	} else if (idx == 3) {
+		pso.setRt3BlendEnable(en);
+		pso.setRt3SrcBlend(sc);
+		pso.setRt3DstBlend(dc);
+		pso.setRt3BlendOp(co);
+		pso.setRt3SrcBlendAlpha(sa);
+		pso.setRt3DstBlendAlpha(da);
+		pso.setRt3BlendOpAlpha(ao);
+		pso.setRt3WriteMask(wm);
+	} else if (idx == 4) {
+		pso.setRt4BlendEnable(en);
+		pso.setRt4SrcBlend(sc);
+		pso.setRt4DstBlend(dc);
+		pso.setRt4BlendOp(co);
+		pso.setRt4SrcBlendAlpha(sa);
+		pso.setRt4DstBlendAlpha(da);
+		pso.setRt4BlendOpAlpha(ao);
+		pso.setRt4WriteMask(wm);
+	} else if (idx == 5) {
+		pso.setRt5BlendEnable(en);
+		pso.setRt5SrcBlend(sc);
+		pso.setRt5DstBlend(dc);
+		pso.setRt5BlendOp(co);
+		pso.setRt5SrcBlendAlpha(sa);
+		pso.setRt5DstBlendAlpha(da);
+		pso.setRt5BlendOpAlpha(ao);
+		pso.setRt5WriteMask(wm);
+	} else if (idx == 6) {
+		pso.setRt6BlendEnable(en);
+		pso.setRt6SrcBlend(sc);
+		pso.setRt6DstBlend(dc);
+		pso.setRt6BlendOp(co);
+		pso.setRt6SrcBlendAlpha(sa);
+		pso.setRt6DstBlendAlpha(da);
+		pso.setRt6BlendOpAlpha(ao);
+		pso.setRt6WriteMask(wm);
+	} else if (idx == 7) {
+		pso.setRt7BlendEnable(en);
+		pso.setRt7SrcBlend(sc);
+		pso.setRt7DstBlend(dc);
+		pso.setRt7BlendOp(co);
+		pso.setRt7SrcBlendAlpha(sa);
+		pso.setRt7DstBlendAlpha(da);
+		pso.setRt7BlendOpAlpha(ao);
+		pso.setRt7WriteMask(wm);
+	}
+}
+
+/// Compiles a `RenderPipelineDesc` with DXIL shaders into a live `ID3D12PipelineState`.
+D3d12RenderPipelineEntry buildD3d12RenderPipeline(ID3D12Device dev, ID3D12RootSignature rootSig, RenderPipelineDesc desc) {
+	ShaderModule? vMod = desc.vertexShader;
+	if (vMod == null) {
+		throw InvalidArgumentError("D3D12 createRenderPipeline requires a DXIL vertexShader");
+	}
+	MemoryRange<u8> vsBytes = requireDxilBytes(vMod, "vertex shader");
+	D3d12GraphicsPsoDesc psoDesc = D3d12GraphicsPsoDesc();
+	psoDesc.setPRootSignature(rootSig);
+	psoDesc.setVsCode(vsBytes);
+	ShaderModule? pMod = desc.pixelShader;
+	if (pMod != null) {
+		psoDesc.setPsCode(requireDxilBytes(pMod, "pixel shader"));
+	}
+	if (!desc.vertexAttributes.isEmpty) {
+		D3d12InputElementDescArray elems = D3d12InputElementDescArray(desc.vertexAttributes.length);
+		for (i64 i = 0; i < desc.vertexAttributes.length; i += 1) {
+			VertexAttributeDesc a = desc.vertexAttributes[i];
+			u32 stepClass = 0;
+			u32 stepRate = 0;
+			for lay in desc.vertexLayouts {
+				if (lay.bufferSlot == a.bufferSlot && lay.stepMode == VertexStepMode.PerInstance) {
+					stepClass = 1;
+					stepRate = u32(lay.stepRate);
+				}
+			}
+			D3d12InputElementDesc el = elems.at(i);
+			el.setSemanticName("TEXCOORD");
+			el.setSemanticIndex(u32(a.location));
+			el.setFormat(d3d12VertexFormat(a.format));
+			el.setInputSlot(u32(a.bufferSlot));
+			el.setAlignedByteOffset(u32(a.offset));
+			el.setInputSlotClass(stepClass);
+			el.setInstanceDataStepRate(stepRate);
+		}
+		psoDesc.setInputElems(elems);
+		psoDesc.setInputCount(u32(desc.vertexAttributes.length));
+	}
+	psoDesc.setFillMode(D3D12_FILL_MODE_SOLID);
+	psoDesc.setCullMode(d3d12CullMode(desc.cullMode));
+	psoDesc.setFrontCCW(desc.frontFace == FrontFaceWinding.CounterClockwise ? 1 : 0);
+	psoDesc.setDepthBias(clampFiniteToI32(f64(desc.depthBias), -1000000, 1000000));
+	psoDesc.setDepthBiasClamp(desc.depthBiasClamp);
+	psoDesc.setSlopeScaledDepthBias(desc.depthBiasSlopeScale);
+	psoDesc.setDepthClipEnable(1);
+	psoDesc.setSampleMask(0xFFFFFFFF);
+	psoDesc.setPrimitiveTopologyType(toD3d12TopologyType(desc.topology));
+	psoDesc.setSampleCount(u32(desc.sampleCount));
+
+	i64 nColors = desc.colorTargets.length;
+	psoDesc.setNumRenderTargets(u32(nColors));
+	if (nColors > 0) {
+		psoDesc.setIndependentBlend(nColors > 1 ? 1 : 0);
+		MemoryRange<u8> rtvFmts = MemoryRange.allocate<u8>(32);
+		rtvFmts.fill(0);
+		for (i64 i = 0; i < nColors && i < 8; i += 1) {
+			ColorTargetState ct = desc.colorTargets[i];
+			applyD3d12RtBlend(psoDesc, i32(i), ct);
+			CodecOps.writeU32LE(rtvFmts, i * 4, dxgiFormat(ct.format));
+		}
+		psoDesc.setRtvFormats(rtvFmts);
+	}
+	GpuFormat? dFmt = desc.depthFormat;
+	if (dFmt != null) {
+		psoDesc.setDsvFormat(dxgiFormat(dFmt));
+		psoDesc.setDepthEnable(1);
+		psoDesc.setDepthWriteMask(desc.depthWrite ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO);
+		psoDesc.setDepthFunc(d3d12CompareOp(desc.depthCompare));
+		StencilFaceState? stF = desc.stencilFront;
+		StencilFaceState? stB = desc.stencilBack;
+		if (stF != null || stB != null) {
+			StencilFaceState f = stF || StencilFaceState();
+			StencilFaceState b = stB || f;
+			psoDesc.setStencilEnable(1);
+			psoDesc.setStencilReadMask(u8(desc.stencilReadMask));
+			psoDesc.setStencilWriteMask(u8(desc.stencilWriteMask));
+			psoDesc.setFrontFail(d3d12StencilOp(f.failOp));
+			psoDesc.setFrontDepthFail(d3d12StencilOp(f.depthFailOp));
+			psoDesc.setFrontPass(d3d12StencilOp(f.passOp));
+			psoDesc.setFrontFunc(d3d12CompareOp(f.compareOp));
+			psoDesc.setBackFail(d3d12StencilOp(b.failOp));
+			psoDesc.setBackDepthFail(d3d12StencilOp(b.depthFailOp));
+			psoDesc.setBackPass(d3d12StencilOp(b.passOp));
+			psoDesc.setBackFunc(d3d12CompareOp(b.compareOp));
+		}
+	}
+	ID3D12PipelineState pso = D3D12Device_createGraphicsPso(dev, psoDesc, iidID3D12PipelineState());
+	return D3d12RenderPipelineEntry(pso, desc);
+}
+
+/// Compiles a DXIL compute `ShaderModule` into a live `ID3D12PipelineState`.
+D3d12ComputePipelineEntry buildD3d12ComputePipeline(ID3D12Device dev, ID3D12RootSignature rootSig, ShaderModule shader) {
+	MemoryRange<u8> csBytes = requireDxilBytes(shader, "compute shader");
+	ShaderReflection refl = shader.reflection;
+	D3d12ComputePsoDesc desc = D3d12ComputePsoDesc();
+	desc.setPRootSignature(rootSig);
+	desc.setCsCode(csBytes);
+	ID3D12PipelineState pso = D3D12Device_createComputePso(dev, desc, iidID3D12PipelineState());
+	return D3d12ComputePipelineEntry(pso, refl.workgroupX, refl.workgroupY, refl.workgroupZ);
+}
+
+/// Preallocated per-pass D3D12 descriptor table staging and render-pass scratch buffers.
+class D3d12BindSlots {
+	MemoryRange<i64> bufIds;
+	MemoryRange<i64> bufOffsets;
+	MemoryRange<i64> texIds;
+	MemoryRange<i64> sampIds;
+	MemoryRange<u64> rtvHandles;
+	MemoryRange<u64> dsvHandle;
+	MemoryRange<f32> rgba4;
+	MemoryRange<i64> pendingResolveSrc;
+	MemoryRange<i64> pendingResolveDst;
+	MemoryRange<u32> pendingResolveSrcSub;
+	MemoryRange<u32> pendingResolveDstSub;
+	bool dirty = false;
+
+	D3d12BindSlots() {
+		self.bufIds = MemoryRange.allocate<i64>(i64(D3D12_MAX_BIND_SLOTS));
+		self.bufOffsets = MemoryRange.allocate<i64>(i64(D3D12_MAX_BIND_SLOTS));
+		self.texIds = MemoryRange.allocate<i64>(i64(D3D12_MAX_BIND_SLOTS));
+		self.sampIds = MemoryRange.allocate<i64>(i64(D3D12_MAX_BIND_SLOTS));
+		self.rtvHandles = MemoryRange.allocate<u64>(8);
+		self.dsvHandle = MemoryRange.allocate<u64>(1);
+		self.rgba4 = MemoryRange.allocate<f32>(4);
+		self.pendingResolveSrc = MemoryRange.allocate<i64>(8);
+		self.pendingResolveDst = MemoryRange.allocate<i64>(8);
+		self.pendingResolveSrcSub = MemoryRange.allocate<u32>(8);
+		self.pendingResolveDstSub = MemoryRange.allocate<u32>(8);
+		self.reset();
+	}
+
+	void reset() {
+		self.bufIds.fill(0);
+		self.bufOffsets.fill(0);
+		self.texIds.fill(0);
+		self.sampIds.fill(0);
+		self.dirty = false;
+	}
+
+	/// Stages contiguous 16-slot UAV, CBV, SRV, and Sampler tables in the shader-visible rings without slot clobbering.
+	void flush(ID3D12Device dev, ID3D12GraphicsCommandList cl, bool isCompute, D3d12DescriptorPool cpuViewPool, D3d12DescriptorPool cpuSampPool, D3d12DescriptorPool gpuViewRing, D3d12DescriptorPool gpuSampRing, i32 nullSrvIdx, i32 nullUavIdx, i32 nullCbvIdx, i32 nullSampIdx, Map<i64, D3d12BufferEntry> buffers, Map<i64, D3d12TextureEntry> textures, Map<i64, D3d12SamplerEntry> samplers) {
+		if (!self.dirty) {
+			return;
+		}
+		self.dirty = false;
+		bool anyUav = false;
+		bool anyCbv = false;
+		bool anySrv = false;
+		bool anySamp = false;
+		for (i32 s = 0; s < D3D12_MAX_BIND_SLOTS; s += 1) {
+			i64 bid = self.bufIds[i64(s)];
+			if (bid > 0) {
+				D3d12BufferEntry? be = buffers[bid];
+				if (be == null) {
+					throw StateError("D3D12 bindBuffer references unknown or closed buffer");
+				}
+				if (be.uavIndex >= 0) {
+					anyUav = true;
+				}
+				if (be.cbvIndex >= 0) {
+					anyCbv = true;
+				}
+			}
+			if (self.texIds[i64(s)] > 0) {
+				anySrv = true;
+			}
+			if (self.sampIds[i64(s)] > 0) {
+				anySamp = true;
+			}
+		}
+		if (anyUav) {
+			i32 base = gpuViewRing.allocBlock(D3D12_MAX_BIND_SLOTS);
+			for (i32 s = 0; s < D3D12_MAX_BIND_SLOTS; s += 1) {
+				i64 bid = self.bufIds[i64(s)];
+				D3d12BufferEntry? be = bid > 0 ? buffers[bid] : null;
+				if (be != null && be.uavIndex >= 0) {
+					i64 off = self.bufOffsets[i64(s)];
+					if (off < 0 || off >= be.byteLength) {
+						throw IndexError(off, be.byteLength);
+					}
+					if ((off & 3) != 0) {
+						throw InvalidArgumentError("D3D12 UAV buffer byteOffset must be 4-byte aligned");
+					}
+					if (be.isDefaultHeap) {
+						emitD3d12Transition(cl, be.resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, be.nativeState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+						be.nativeState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+						be.state = GpuResourceState.ShaderWrite;
+					}
+					if (off == 0) {
+						D3D12Device_copyDescriptorsSimple(dev, 1, gpuViewRing.cpuAt(base + s), cpuViewPool.cpuAt(be.uavIndex), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+					} else {
+						D3d12UavDesc ud = D3d12UavDesc();
+						ud.setFormat(DXGI_FORMAT_R32_TYPELESS);
+						ud.setViewDimension(D3D12_UAV_DIMENSION_BUFFER);
+						ud.setBufFirstElem(u64(off / 4));
+						ud.setBufNumElems(u32((be.alignedLength - off) / 4));
+						ud.setBufFlags(D3D12_BUFFER_UAV_FLAG_RAW);
+						D3D12Device_createUav(dev, be.resource, null, ud, gpuViewRing.cpuAt(base + s));
+					}
+				} else {
+					D3D12Device_copyDescriptorsSimple(dev, 1, gpuViewRing.cpuAt(base + s), cpuViewPool.cpuAt(nullUavIdx), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+				}
+			}
+			D3d12GpuHandle gh = gpuViewRing.gpuAt(base);
+			if (isCompute) {
+				D3D12CmdList_setComputeRootDescTable(cl, D3D12_ROOT_PARAM_UAV_TABLE, gh);
+			} else {
+				D3D12CmdList_setGraphicsRootDescTable(cl, D3D12_ROOT_PARAM_UAV_TABLE, gh);
+			}
+		}
+		if (anyCbv) {
+			i32 base = gpuViewRing.allocBlock(D3D12_MAX_BIND_SLOTS);
+			for (i32 s = 0; s < D3D12_MAX_BIND_SLOTS; s += 1) {
+				i64 bid = self.bufIds[i64(s)];
+				D3d12BufferEntry? be = bid > 0 ? buffers[bid] : null;
+				if (be != null && be.cbvIndex >= 0) {
+					i64 off = self.bufOffsets[i64(s)];
+					if (off < 0 || off >= be.byteLength) {
+						throw IndexError(off, be.byteLength);
+					}
+					if ((off & 255) != 0) {
+						throw InvalidArgumentError("D3D12 CBV buffer byteOffset must be 256-byte aligned");
+					}
+					if (be.isDefaultHeap) {
+						emitD3d12Transition(cl, be.resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, be.nativeState, D3D12_RESOURCE_STATE_GENERIC_READ);
+						be.nativeState = D3D12_RESOURCE_STATE_GENERIC_READ;
+						be.state = GpuResourceState.ShaderRead;
+					}
+					if (off == 0) {
+						D3D12Device_copyDescriptorsSimple(dev, 1, gpuViewRing.cpuAt(base + s), cpuViewPool.cpuAt(be.cbvIndex), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+					} else {
+						i64 rem = ((be.alignedLength - off) / 256) * 256;
+						if (rem <= 0) {
+							throw IndexError(off, be.alignedLength);
+						}
+						D3d12CbvDesc cd = D3d12CbvDesc();
+						cd.setBufferLocation(be.gpuAddress + u64(off));
+						cd.setSizeInBytes(u32(rem));
+						D3D12Device_createCbv(dev, cd, gpuViewRing.cpuAt(base + s));
+					}
+				} else {
+					D3D12Device_copyDescriptorsSimple(dev, 1, gpuViewRing.cpuAt(base + s), cpuViewPool.cpuAt(nullCbvIdx), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+				}
+			}
+			D3d12GpuHandle gh = gpuViewRing.gpuAt(base);
+			if (isCompute) {
+				D3D12CmdList_setComputeRootDescTable(cl, D3D12_ROOT_PARAM_CBV_TABLE, gh);
+			} else {
+				D3D12CmdList_setGraphicsRootDescTable(cl, D3D12_ROOT_PARAM_CBV_TABLE, gh);
+			}
+		}
+		if (anySrv) {
+			i32 base = gpuViewRing.allocBlock(D3D12_MAX_BIND_SLOTS);
+			for (i32 s = 0; s < D3D12_MAX_BIND_SLOTS; s += 1) {
+				i64 tid = self.texIds[i64(s)];
+				if (tid > 0) {
+					D3d12TextureEntry? te = textures[tid];
+					if (te == null || te.srvIndex < 0) {
+						throw StateError("D3D12 bindTexture references unknown or non-SRV texture");
+					}
+					emitD3d12Transition(cl, te.requireResource("bindTexture"), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, te.nativeState, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+					te.nativeState = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
+					te.state = GpuResourceState.ShaderRead;
+					D3D12Device_copyDescriptorsSimple(dev, 1, gpuViewRing.cpuAt(base + s), cpuViewPool.cpuAt(te.srvIndex), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+				} else {
+					D3D12Device_copyDescriptorsSimple(dev, 1, gpuViewRing.cpuAt(base + s), cpuViewPool.cpuAt(nullSrvIdx), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+				}
+			}
+			D3d12GpuHandle gh = gpuViewRing.gpuAt(base);
+			if (isCompute) {
+				D3D12CmdList_setComputeRootDescTable(cl, D3D12_ROOT_PARAM_SRV_TABLE, gh);
+			} else {
+				D3D12CmdList_setGraphicsRootDescTable(cl, D3D12_ROOT_PARAM_SRV_TABLE, gh);
+			}
+		}
+		if (anySamp) {
+			i32 base = gpuSampRing.allocBlock(D3D12_MAX_BIND_SLOTS);
+			for (i32 s = 0; s < D3D12_MAX_BIND_SLOTS; s += 1) {
+				i64 sid = self.sampIds[i64(s)];
+				if (sid > 0) {
+					D3d12SamplerEntry? se = samplers[sid];
+					if (se == null) {
+						throw StateError("D3D12 bindSampler references unknown or closed sampler");
+					}
+					D3D12Device_copyDescriptorsSimple(dev, 1, gpuSampRing.cpuAt(base + s), cpuSampPool.cpuAt(se.heapIndex), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+				} else {
+					D3D12Device_copyDescriptorsSimple(dev, 1, gpuSampRing.cpuAt(base + s), cpuSampPool.cpuAt(nullSampIdx), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+				}
+			}
+			D3d12GpuHandle sh = gpuSampRing.gpuAt(base);
+			if (isCompute) {
+				D3D12CmdList_setComputeRootDescTable(cl, D3D12_ROOT_PARAM_SAMP_TABLE, sh);
+			} else {
+				D3D12CmdList_setGraphicsRootDescTable(cl, D3D12_ROOT_PARAM_SAMP_TABLE, sh);
+			}
+		}
+	}
+}
