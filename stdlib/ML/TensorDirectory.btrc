@@ -1,0 +1,181 @@
+//! TensorDirectory: the names, keys and tensors in the header of a model file, and where the bytes of each tensor are.
+//!
+//! A header can list hundreds of thousands of them, so each is a few numbers in shared arrays and no object of its own.
+
+import Library.Core.Bytes.Bytes;
+
+/// Texts by number, one after the other in one buffer.
+class TextList {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(64);
+	/// Where each text ends in `bytes`.
+	Vector<i64> ends = Vector<i64>();
+
+	i64 length { get => self.ends.length; }
+
+	private i64 startOf(i64 index) {
+		return index == 0 ? 0 : self.ends[index - 1];
+	}
+
+	void add(string text) {
+		i64 start = self.startOf(self.ends.length);
+		i64 end = start + text.length;
+		if (end > self.bytes.length) {
+			MemoryRange<u8> grown = MemoryRange.allocate<u8>(Math.max(end, self.bytes.length * 2));
+			grown.slice(0, start).copyFrom(self.bytes.slice(0, start));
+			self.bytes = grown;
+		}
+		text.copyIntoRange(self.bytes, start);
+		self.ends.push(end);
+	}
+
+	string operator [](i64 index) {
+		i64 start = self.startOf(index);
+		return string.fromBytes(self.bytes.slice(start, self.ends[index] - start));
+	}
+
+	/// Less than 0 if text `index` comes before `text` in the order of their bytes, 0 if they are the same.
+	i64 compare(i64 index, string text) {
+		i64 start = self.startOf(index);
+		i64 length = self.ends[index] - start;
+		i64 common = Math.min(length, text.length);
+		for (i64 i = 0; i < common; i += 1) {
+			i64 difference = i64(self.bytes[start + i]) - i64(text.byteAt(i));
+			if (difference != 0) {
+				return difference;
+			}
+		}
+		return length - text.length;
+	}
+
+	/// The same for texts `a` and `b`.
+	i64 compareAt(i64 a, i64 b) {
+		i64 startA = self.startOf(a);
+		i64 startB = self.startOf(b);
+		i64 lengthA = self.ends[a] - startA;
+		i64 lengthB = self.ends[b] - startB;
+		i64 common = Math.min(lengthA, lengthB);
+		for (i64 i = 0; i < common; i += 1) {
+			i64 difference = i64(self.bytes[startA + i]) - i64(self.bytes[startB + i]);
+			if (difference != 0) {
+				return difference;
+			}
+		}
+		return lengthA - lengthB;
+	}
+}
+
+/// Names by number, and the number of each by its name. A file chooses the names, so they are sorted: a hash table would be
+/// slow for names that are made to collide in it.
+class NameList {
+	TextList names = TextList();
+	/// The numbers of the names in the order of these, once `sort` has made it.
+	private Vector<i64> order = Vector<i64>();
+
+	i64 length { get => self.names.length; }
+
+	string operator [](i64 index) {
+		return self.names[index];
+	}
+
+	/// Adds a name. `sort` has to come after the last one.
+	void add(string name) {
+		self.names.add(name);
+	}
+
+	/// Sorts the names, so that `find` finds them. Returns the first one that was there before, or `null` if all are different.
+	string? sort() {
+		Vector<i64> order = Vector<i64>(self.length);
+		bool isSorted = true;
+		for (i64 i = 0; i < self.length; i += 1) {
+			isSorted = isSorted && (i == 0 || self.names.compareAt(i - 1, i) <= 0);
+			order.push(i);
+		}
+		if (!isSorted) {
+			order.sortBy((a, b) => self.names.compareAt(a, b));
+		}
+		self.order = order;
+		i64 repeated = self.length;
+		for (i64 i = 1; i < order.length; i += 1) {
+			// Names that are the same are in the order of their numbers.
+			if (order[i] < repeated && self.names.compareAt(order[i - 1], order[i]) == 0) {
+				repeated = order[i];
+			}
+		}
+		return repeated < self.length ? self.names[repeated] : null;
+	}
+
+	/// The number of `name`, or `null` if it isn't in the list.
+	i64? find(string name) {
+		i64 low = 0;
+		i64 high = self.order.length;
+		while (low < high) {
+			i64 middle = (low + high) / 2;
+			i64 difference = self.names.compare(self.order[middle], name);
+			if (difference == 0) {
+				return self.order[middle];
+			}
+			if (difference < 0) {
+				low = middle + 1;
+			} else {
+				high = middle;
+			}
+		}
+		return null;
+	}
+}
+
+/// The tensors that a header lists, by number.
+class TensorDirectory {
+	NameList names = NameList();
+	/// The type of each tensor, as the format numbers it.
+	Vector<u32> types = Vector<u32>();
+	/// Where the bytes of each tensor start in the data, and how many it has.
+	Vector<i64> offsets = Vector<i64>();
+	Vector<i64> sizes = Vector<i64>();
+	/// The extents of all shapes one after the other, and where those of each tensor end.
+	Vector<i64> extents = Vector<i64>();
+	Vector<i64> extentEnds = Vector<i64>();
+
+	i64 length { get => self.names.length; }
+
+	/// Adds a tensor. `names.sort` has to come after the last one.
+	void add(string name, u32 type, Vector<i64> shape, i64 offset, i64 size) {
+		self.names.add(name);
+		self.types.push(type);
+		self.offsets.push(offset);
+		self.sizes.push(size);
+		for extent in shape {
+			self.extents.push(extent);
+		}
+		self.extentEnds.push(self.extents.length);
+	}
+
+	Vector<i64> shape(i64 index) {
+		i64 start = index == 0 ? 0 : self.extentEnds[index - 1];
+		Vector<i64> shape = Vector<i64>(self.extentEnds[index] - start);
+		for (i64 i = start; i < self.extentEnds[index]; i += 1) {
+			shape.push(self.extents[i]);
+		}
+		return shape;
+	}
+
+	/// Less than 0 if the bytes of tensor `a` come before those of tensor `b`. One without bytes comes first at its place.
+	private i64 compare(i64 a, i64 b) {
+		i64 byOffset = self.offsets[a] - self.offsets[b];
+		return byOffset != 0 ? byOffset : self.sizes[a] - self.sizes[b];
+	}
+
+	/// The tensors in the order of their bytes, which is the order of nearly every header.
+	Vector<i64> inOrder() {
+		Vector<i64> order = Vector<i64>(self.length);
+		bool sorted = true;
+		for (i64 i = 0; i < self.length; i += 1) {
+			sorted = sorted && (i == 0 || self.compare(i - 1, i) <= 0);
+			order.push(i);
+		}
+		if (!sorted) {
+			order.sortBy((a, b) => self.compare(a, b));
+		}
+		return order;
+	}
+}

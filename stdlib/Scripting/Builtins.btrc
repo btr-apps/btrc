@@ -19,20 +19,16 @@ enum ScriptBuiltin : u8 { Len, Type, Str, Int, Float, Abs, Min, Max, Push, Pop, 
 class ScriptBuiltins {
 	ScriptPermissions perms;
 	ScriptUsage usage;
-	Map<string, ScriptBuiltin> named;
+	private Map<string, ScriptBuiltin> named;
 
 	/// The lines that scripts printed, and their memory.
 	Vector<string> output = Vector<string>();
 	ScriptAllocation printed;
 
-	/// The memory of what the script adds to lists inside the host's own.
-	ScriptAllocation hostGrowth;
-
 	ScriptBuiltins(ScriptPermissions perms, ScriptUsage usage) {
 		self.perms = perms;
 		self.usage = usage;
 		self.printed = ScriptAllocation(usage);
-		self.hostGrowth = ScriptAllocation(usage);
 		self.named = {"len": ScriptBuiltin.Len, "type": ScriptBuiltin.Type, "str": ScriptBuiltin.Str, "int": ScriptBuiltin.Int, "float": ScriptBuiltin.Float, "abs": ScriptBuiltin.Abs, "min": ScriptBuiltin.Min, "max": ScriptBuiltin.Max, "push": ScriptBuiltin.Push, "pop": ScriptBuiltin.Pop, "keys": ScriptBuiltin.Keys, "values": ScriptBuiltin.Values, "contains": ScriptBuiltin.Contains, "split": ScriptBuiltin.Split, "join": ScriptBuiltin.Join, "slice": ScriptBuiltin.Slice, "range": ScriptBuiltin.Range, "print": ScriptBuiltin.Print};
 	}
 
@@ -40,6 +36,11 @@ class ScriptBuiltins {
 	void clearOutput() {
 		self.output.clear();
 		self.printed = ScriptAllocation(self.usage);
+	}
+
+	/// Whether there is a built-in function `name`.
+	bool has(string name) {
+		return self.named.has(name);
 	}
 
 	/// Calls the built-in function `name`, or returns `null` if there is none. What the policy denies, and a limit that is
@@ -50,7 +51,7 @@ class ScriptBuiltins {
 			return null;
 		}
 		if (!self.perms.isBuiltinAllowed(name)) {
-			throw ScriptSandboxError(f"builtin '{name}' is disallowed by sandbox policy");
+			throw ScriptSandboxError(f"builtin '{name}' is disallowed by sandbox policy", self.usage.line);
 		}
 		i64 expected = ScriptBuiltins.arity(builtin);
 		if (expected >= 0 && args.length != expected) {
@@ -77,7 +78,7 @@ class ScriptBuiltins {
 				return self.push(args[0], args[1]);
 			case ScriptBuiltin.Pop:
 				self.requireMutation(name);
-				return args[0].asList().pop() || ScriptValue.ofNull();
+				return self.usage.adopt(args[0].asList().pop() || ScriptValue.ofNull());
 			case ScriptBuiltin.Keys:
 				return self.entriesOf(args[0], true);
 			case ScriptBuiltin.Values:
@@ -126,7 +127,7 @@ class ScriptBuiltins {
 
 	private void requireMutation(string name) {
 		if (!self.perms.allowMutation) {
-			throw ScriptSandboxError(f"{name}() is disallowed in read-only sandbox");
+			throw ScriptSandboxError(f"{name}() is disallowed in read-only sandbox", self.usage.line);
 		}
 	}
 
@@ -149,6 +150,10 @@ class ScriptBuiltins {
 				return i;
 			}
 			compared += 1;
+			if (compared >= BUILTIN_FIND_BYTES) {
+				usage.workOnText(compared);
+				compared = 0;
+			}
 		}
 		usage.workOnText(compared);
 		return -1;
@@ -157,7 +162,7 @@ class ScriptBuiltins {
 	/// A list of the script's own, with room for `length` values in its memory.
 	private static ScriptValue listOf(Vector<ScriptValue> items, ScriptAllocation memory) {
 		memory.growTo(items.length);
-		return ScriptValue.allocated(ScriptData.List(items), memory);
+		return memory.hold(ScriptData.List(items));
 	}
 
 	private static ScriptValue lengthOf(ScriptValue value) {
@@ -249,10 +254,9 @@ class ScriptBuiltins {
 		Vector<ScriptValue> items = list.asList();
 		ScriptAllocation? memory = list.memory;
 		if (memory == null) {
-			self.hostGrowth.add(1);
-		} else {
-			memory.growTo(items.length + 1);
+			throw ScriptRuntimeError("invalid list reference");
 		}
+		memory.growTo(items.length + 1);
 		items.push(value);
 		return ScriptValue.ofInt(items.length);
 	}
@@ -266,7 +270,11 @@ class ScriptBuiltins {
 		Vector<ScriptValue> out = Vector<ScriptValue>(entries.length);
 		for key, value in entries {
 			if (!wantsKeys) {
-				out.push(value);
+				ScriptValue known = self.usage.adopt(value);
+				if (value.isUntracked) {
+					entries[key] = known;
+				}
+				out.push(known);
 				continue;
 			}
 			ScriptAllocation text = ScriptAllocation(self.usage);

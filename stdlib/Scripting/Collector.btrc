@@ -1,0 +1,244 @@
+//! Collector: finds the values that neither the scripts nor the host have any more, and frees them.
+
+import Library.Scripting.{EntryTable, Heap, Layouts, Machine, Program, Slot, Usage};
+
+/// How many entries the sweep looks at for the work of going through one value.
+const i64 COLLECTOR_ENTRIES_PER_VALUE = 4;
+
+/// The array of all values is copied without its gaps when that makes it at most half as long, from this length on.
+const i64 COLLECTOR_MIN_VALUES = 4096;
+
+/// Mark and sweep, bit by bit.
+///
+/// `goOn` marks what the scripts have in use, and all that this leads to. Scripts can go on in between. Then each value that
+/// is stored in a list, a map or a captured variable is marked too, and what is new counts as found. Global variables,
+/// registers and values that the host has can change without that. So `free` marks them once more, with what they lead to
+/// that nothing else has found, and then frees the rest, all at once.
+///
+/// It makes no objects, so it never starts the runtime's own cycle collector.
+class ScriptCollector implements IScriptCollector {
+	private ScriptMachine machine;
+	private ScriptHeap heap;
+	private i32 last = 0;
+
+	/// The list or map that `goOn` goes through now, and where it goes on.
+	private Slot current = Slot.ofNull();
+	private i64 place = 0;
+	private bool allMarked = false;
+
+	/// The array that the values are copied to. The two take turns.
+	private MemoryRange<Slot> spare = MemoryRange.allocate<Slot>(1);
+
+	ScriptCollector(ScriptMachine machine) {
+		self.machine = machine;
+		self.heap = machine.heap;
+	}
+
+	public bool isUnderWay { get => self.heap.marking != 0; }
+
+	public bool isDone { get => self.allMarked; }
+
+	public i64 costOfFreeing() {
+		return self.machine.globals.count + self.heap.entryCount / COLLECTOR_ENTRIES_PER_VALUE;
+	}
+
+	/// Forgets the collection that is under way.
+	void stop() {
+		self.heap.marked.clear();
+		self.heap.marking = 0;
+		self.current = Slot.ofNull();
+		self.allMarked = false;
+		self.machine.moved.isSet = true;
+	}
+
+	public i64 goOn(i64 limit) {
+		i64 passed = 0;
+		if (self.heap.marking == 0) {
+			self.last = self.last == I32_MAX ? 1 : self.last + 1;
+			self.heap.marking = self.last;
+			self.machine.moved.isSet = true;
+			passed += self.machine.markRoots();
+		}
+		return passed + self.markInside(limit - passed);
+	}
+
+	/// Marks what is inside of marked entries, until it has gone through `limit` values or nothing is left.
+	private i64 markInside(i64 limit) {
+		ScriptHeap heap = self.heap;
+		i64 passed = 0;
+		while (passed < limit) {
+			if (self.current.kind == SlotKind.Null) {
+				Slot? next = heap.marked.pop();
+				if (next == null) {
+					self.allMarked = true;
+					return passed;
+				}
+				self.current = next;
+				self.place = 0;
+			}
+			passed += 1 + self.goThrough(self.current, limit - passed);
+		}
+		self.allMarked = false;
+		return passed;
+	}
+
+	/// Goes through the next `limit` values of `slot` and returns how many it were.
+	private i64 goThrough(Slot slot, i64 limit) {
+		ScriptHeap heap = self.heap;
+		i64 start = self.place;
+		i64 length = 0;
+		switch (slot.kind) {
+			case SlotKind.Cell:
+				heap.mark(heap.cells.entries[slot.bits]);
+			case SlotKind.Closure:
+				FunctionValue function = heap.functions.entries[slot.bits];
+				length = i64(self.machine.program.functions[i64(function.function)].captureCount);
+				for (i64 i = 0; i < length; i += 1) {
+					heap.mark(heap.values[i64(function.first) + i]);
+				}
+				start = length;
+			default:
+				length = heap.lengthOf(slot);
+				i64 end = Math.min(length, start + limit);
+				for (i64 i = start; i < end; i += 1) {
+					heap.mark(heap.itemOf(slot, i));
+				}
+				self.place = end;
+				if (end < length) {
+					return end - start;
+				}
+		}
+		self.current = Slot.ofNull();
+		return Math.max(length - start, 0);
+	}
+
+	public i64 free() {
+		i64 passed = self.machine.markRoots() + self.markInside(I64_MAX);
+		passed += self.machine.program.markUsed(self.heap, self.machine.stack);
+		passed += self.sweep();
+		self.compact();
+		self.cleanLayouts();
+		self.stop();
+		return passed;
+	}
+
+	private i64 sweep() {
+		ScriptHeap heap = self.heap;
+		i64 items = self.sweepTable<ListEntry>(heap.lists) + self.sweepTable<FunctionValue>(heap.functions) + self.sweepTable<Slot>(heap.cells);
+		for (i64 place = 0; place < heap.maps.end; place += 1) {
+			if (heap.maps.isLost(place, heap.marking)) {
+				MapEntry entry = heap.maps.entries[place];
+				if (entry.layout == HEAP_HASHED) {
+					heap.freeHash(i64(entry.first));
+				}
+				items += i64(heap.maps.items[place]);
+				heap.maps.free(place);
+			}
+		}
+		for (i64 place = 0; place < heap.texts.end; place += 1) {
+			if (heap.texts.isLost(place, heap.marking)) {
+				heap.strings[place] = "";
+				items += i64(heap.texts.items[place]);
+				heap.texts.free(place);
+			}
+		}
+		self.machine.usage.giveBack(items);
+		return (heap.lists.end + heap.functions.end + heap.cells.end + heap.maps.end + heap.texts.end) / COLLECTOR_ENTRIES_PER_VALUE;
+	}
+
+	/// Frees the entries of a table that nothing has marked, and returns how many memory items they had.
+	private i64 sweepTable<T : plain>(EntryTable<T> table) {
+		i64 items = 0;
+		for (i64 place = 0; place < table.end; place += 1) {
+			if (table.isLost(place, self.heap.marking)) {
+				items += i64(table.items[place]);
+				table.free(place);
+			}
+		}
+		return items;
+	}
+
+	/// Copies all values into another array without the gaps between them, if they are at least half of it.
+	private void compact() {
+		ScriptHeap heap = self.heap;
+		if (heap.valuesEnd < COLLECTOR_MIN_VALUES) {
+			return;
+		}
+		i64 used = 0;
+		for (i64 place = 0; place < heap.lists.end; place += 1) {
+			if (heap.lists.has(place)) {
+				used += i64(heap.lists.entries[place].length);
+			}
+		}
+		for (i64 place = 0; place < heap.maps.end; place += 1) {
+			if (heap.maps.has(place) && heap.maps.entries[place].layout >= 0) {
+				used += heap.layouts.countOf(i64(heap.maps.entries[place].layout));
+			}
+		}
+		for (i64 place = 0; place < heap.functions.end; place += 1) {
+			if (heap.functions.has(place)) {
+				used += self.captureCount(place);
+			}
+		}
+		if (used > heap.valuesEnd / 2) {
+			return;
+		}
+		MemoryRange<Slot> from = heap.values;
+		MemoryRange<Slot> to = self.spare;
+		if (to.length < Math.max(used * 2, COLLECTOR_MIN_VALUES)) {
+			to = MemoryRange.allocate<Slot>(Math.max(used * 2, COLLECTOR_MIN_VALUES));
+		}
+		i64 end = 0;
+		for (i64 place = 0; place < heap.lists.end; place += 1) {
+			ListEntry entry = heap.lists.entries[place];
+			if (heap.lists.has(place) && entry.first >= 0) {
+				i64 length = i64(entry.length);
+				to.copyRange(end, from, i64(entry.first), length);
+				heap.lists.entries[place] = ListEntry(end, length, length, entry.generation);
+				end += length;
+			}
+		}
+		for (i64 place = 0; place < heap.maps.end; place += 1) {
+			MapEntry entry = heap.maps.entries[place];
+			if (heap.maps.has(place) && entry.layout >= 0) {
+				i64 length = heap.layouts.countOf(i64(entry.layout));
+				to.copyRange(end, from, i64(entry.first), length);
+				heap.maps.entries[place] = MapEntry(i64(entry.layout), end, length, entry.generation);
+				end += length;
+			}
+		}
+		for (i64 place = 0; place < heap.functions.end; place += 1) {
+			FunctionValue entry = heap.functions.entries[place];
+			if (heap.functions.has(place)) {
+				i64 length = self.captureCount(place);
+				to.copyRange(end, from, i64(entry.first), length);
+				entry.first = i32(end);
+				heap.functions.entries[place] = entry;
+				end += length;
+			}
+		}
+		heap.values = to;
+		heap.valuesEnd = end;
+		self.spare = from;
+		self.machine.stack.findCaptures(heap);
+	}
+
+	private i64 captureCount(i64 place) {
+		return i64(self.machine.program.functions[i64(self.heap.functions.entries[place].function)].captureCount);
+	}
+
+	/// Frees the layouts that no map has, if there are many.
+	private void cleanLayouts() {
+		ScriptHeap heap = self.heap;
+		if (heap.layouts.layouts.used < heap.layouts.cleanAt) {
+			return;
+		}
+		for (i64 place = 0; place < heap.maps.end; place += 1) {
+			if (heap.maps.has(place) && heap.maps.entries[place].layout >= 0) {
+				heap.layouts.mark(i64(heap.maps.entries[place].layout), heap.marking);
+			}
+		}
+		heap.layouts.sweep(heap.marking);
+		self.machine.program.forgetLayouts();
+	}
+}

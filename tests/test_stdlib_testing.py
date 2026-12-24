@@ -663,16 +663,13 @@ void main() {
 		ws.close();
 	}
 	if (singleThreaded) {
-		Mutex mu = Mutex();
+		MutexGuard<bool> guard = Mutex<bool>(false).lock();
 		CondVar cv = CondVar();
-		mu.lock();
 		bool threw = false;
 		try {
-			cv.wait(mu);
+			cv.wait(guard);
 		} catch (StateError e) {
 			threw = e.message().contains("unsupported");
-		} finally {
-			mu.unlock();
 		}
 		Expect.isTrue(threw);
 	}
