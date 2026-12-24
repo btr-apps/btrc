@@ -13,6 +13,7 @@ import Library.Crypto.KeyPair;
 import Library.Crypto.P384;
 import Library.Crypto.X25519;
 import Library.Crypto.X509;
+import Library.Crypto.X509Chain;
 import Library.Crypto.X509Key;
 import Library.Net.TlsWireTable;
 
@@ -74,14 +75,65 @@ public class TlsAlertError extends TlsError {
 	}
 }
 
+/// Maps an `X509VerifyStatus` to the alert that tells the peer about it (RFC 8446, 6.2).
+@realtime TlsAlertDescription tlsAlertForVerifyStatus(X509VerifyStatus status) {
+	switch (status) {
+		case X509VerifyStatus.Valid:
+			return TlsAlertDescription.CloseNotify;
+		case X509VerifyStatus.EmptyChain:
+			return TlsAlertDescription.CertificateRequired;
+		case X509VerifyStatus.Expired:
+			return TlsAlertDescription.CertificateExpired;
+		case X509VerifyStatus.NotYetValid:
+			return TlsAlertDescription.CertificateExpired;
+		case X509VerifyStatus.Revoked:
+			return TlsAlertDescription.CertificateRevoked;
+		case X509VerifyStatus.UntrustedRoot:
+			return TlsAlertDescription.UnknownCa;
+		case X509VerifyStatus.UnsupportedAlgorithm:
+			return TlsAlertDescription.UnsupportedCertificate;
+		case X509VerifyStatus.CriticalExtensionUnsupported:
+			return TlsAlertDescription.UnsupportedCertificate;
+		default:
+			return TlsAlertDescription.BadCertificate;
+	}
+}
+
 /// Thrown when X.509 peer certificate or hostname verification fails during a TLS handshake.
 public class TlsCertificateError extends TlsError {
 	/// Underlying X.509 verification failure reason.
 	public X509VerifyStatus verifyStatus;
 
-	public TlsCertificateError(string text, X509VerifyStatus verifyStatus, TlsAlertDescription alert = TlsAlertDescription.BadCertificate) {
-		super(text, alert);
+	/// `alert` is what the peer is told, by default what goes with `verifyStatus`.
+	public TlsCertificateError(string text, X509VerifyStatus verifyStatus, TlsAlertDescription? alert = null) {
+		super(text, alert || tlsAlertForVerifyStatus(verifyStatus));
 		self.verifyStatus = verifyStatus;
+	}
+}
+
+/// Checks everything in the peer's chain `certChainDer` that doesn't depend on whom to trust, for a verifier that leaves that to the
+/// operating system, and returns the peer's own certificate.
+X509Certificate checkedPeerLeaf(Vector<MemoryRange<u8>> certChainDer, string serverName, i64 nowUnixSeconds, bool requireServerAuth, bool requireClientAuth) {
+	if (certChainDer.isEmpty) {
+		throw TlsCertificateError("peer sent empty certificate chain", X509VerifyStatus.EmptyChain);
+	}
+	X509Certificate leaf = parsePeerCertificate(certChainDer[0]);
+	X509VerifyResult? wrong = X509Chain.checkLeaf(leaf, serverName, nowUnixSeconds, requireServerAuth, requireClientAuth);
+	if (wrong != null) {
+		throw TlsCertificateError(wrong.detail, wrong.status);
+	}
+	if ((requireServerAuth || requireClientAuth) && leaf.hasKeyUsage && !leaf.keyUsageDigitalSignature) {
+		throw TlsCertificateError("leaf certificate KeyUsage missing digitalSignature", X509VerifyStatus.KeyUsageViolation);
+	}
+	return leaf;
+}
+
+/// Parses a certificate that the peer sent.
+X509Certificate parsePeerCertificate(MemoryRange<u8> der) {
+	try {
+		return X509Certificate.parseDer(der);
+	} catch (IError e) {
+		throw TlsCertificateError(f"malformed X.509 certificate from the peer: {e.message()}", X509VerifyStatus.MalformedCertificate);
 	}
 }
 

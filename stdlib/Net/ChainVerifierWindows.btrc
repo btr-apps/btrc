@@ -1,0 +1,112 @@
+//! ChainVerifierWindows: asks Windows whether it trusts a certificate chain.
+
+import Library.Core.Bytes.{Bytes, Hex};
+import Library.Crypto.X509;
+import Library.Crypto.X509Oids;
+import Library.Net.NetOsWindows;
+import Library.Net.RawWinCrypt;
+import Library.Net.TlsKeySchedule;
+import Library.Net.TlsWireTable;
+import Library.System.Clock;
+import Library.System.Error;
+import Library.System.ErrorTable;
+
+/// Seconds from the epoch of `FILETIME` (1601) to Unix's, and how many of its ticks a second has.
+const i64 WIN_EPOCH_SECONDS_BEFORE_UNIX = 11644473600;
+const i64 WIN_FILETIME_TICKS_PER_SECOND = 10000000;
+
+/// What the error bits of a chain that Windows built say about it. Whatever isn't listed is a chain that the system doesn't trust: no known
+/// root, one that Microsoft, an administrator or the user distrusts, or a rule of Windows' own.
+X509VerifyStatus windowsTrustStatus(u32 errors) {
+	i64 bits = i64(errors);
+	if ((bits & CERT_TRUST_IS_REVOKED()) != 0) {
+		return X509VerifyStatus.Revoked;
+	}
+	if ((bits & CERT_TRUST_IS_NOT_SIGNATURE_VALID()) != 0) {
+		return X509VerifyStatus.BadSignature;
+	}
+	if ((bits & CERT_TRUST_HAS_NOT_SUPPORTED_CRITICAL_EXT()) != 0) {
+		return X509VerifyStatus.CriticalExtensionUnsupported;
+	}
+	if ((bits & (CERT_TRUST_INVALID_NAME_CONSTRAINTS() | CERT_TRUST_HAS_NOT_SUPPORTED_NAME_CONSTRAINT() | CERT_TRUST_HAS_NOT_DEFINED_NAME_CONSTRAINT() | CERT_TRUST_HAS_NOT_PERMITTED_NAME_CONSTRAINT() | CERT_TRUST_HAS_EXCLUDED_NAME_CONSTRAINT())) != 0) {
+		return X509VerifyStatus.NameConstraintsViolation;
+	}
+	if ((bits & CERT_TRUST_INVALID_BASIC_CONSTRAINTS()) != 0) {
+		return X509VerifyStatus.NotCa;
+	}
+	if ((bits & CERT_TRUST_IS_NOT_VALID_FOR_USAGE()) != 0) {
+		return X509VerifyStatus.ExtendedKeyUsageViolation;
+	}
+	return (bits & CERT_TRUST_IS_NOT_TIME_VALID()) != 0 ? X509VerifyStatus.Expired : X509VerifyStatus.UntrustedRoot;
+}
+
+/// Verifies chains as Windows does, against its own roots, those it downloads when a chain needs them, and its lists of distrusted
+/// certificates. What the certificate says about itself is checked here as well, before the system is asked.
+///
+/// Windows takes an issuer for expired only if it is so both at the time asked about and by the system's own clock.
+///
+/// The system may go to the network for a root or a missing certificate, which can take longer than a handshake is allowed to.
+public class WindowsChainVerifier implements ICertificateVerifier {
+	public WindowsChainVerifier() {}
+
+	/// Has the system build a chain from the peer's certificates to a root that it trusts for `usages`. Returns what is wrong with the best
+	/// one it finds, or 0.
+	private static u32 errorsOf(CertStore store, Vector<MemoryRange<u8>> certChainDer, i64 nowUnixSeconds, Vector<string> usages) {
+		for (i64 i = 1; i < certChainDer.length; i += 1) {
+			CertAddEncodedCertificateToStore(store, u32(X509_ASN_ENCODING()), certChainDer[i], u32(CERT_STORE_ADD_ALWAYS()))?.close();
+		}
+		i64 ticks = (nowUnixSeconds + WIN_EPOCH_SECONDS_BEFORE_UNIX) * WIN_FILETIME_TICKS_PER_SECOND;
+		WinFileTime now = WinFileTime();
+		now.setLow(u32(ticks & 0xFFFFFFFF));
+		now.setHigh(u32(ticks >> 32));
+		WinChainPara wanted = WinChainPara();
+		wanted.setSize(u32(WinChainPara.byteSize()));
+		wanted.setUsageMatch(u32(USAGE_MATCH_TYPE_AND()));
+		wanted.setUsages(usages);
+		WinCertContext leaf = CertCreateCertificateContext(u32(X509_ASN_ENCODING()), certChainDer[0]);
+		try {
+			WinCertChain? chain = CertGetCertificateChain(null, leaf, now, store, wanted, 0, null);
+			try {
+				return chain == null ? u32(CERT_TRUST_IS_PARTIAL_CHAIN()) : chain.errors();
+			} finally {
+				chain?.close();
+			}
+		} finally {
+			leaf.close();
+		}
+	}
+
+	public X509Certificate verifyPeerChain(Vector<MemoryRange<u8>> certChainDer, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
+		i64 now = nowUnixSeconds || Clock.unixSeconds();
+		X509Certificate leaf = checkedPeerLeaf(certChainDer, serverName, now, requireServerAuth, requireClientAuth);
+		Vector<string> usages = Vector<string>();
+		if (requireServerAuth) {
+			usages.push(oidEkuServerAuth());
+		}
+		if (requireClientAuth) {
+			usages.push(oidEkuClientAuth());
+		}
+		u32 errors = 0;
+		try {
+			WinCertStoreGuard others = WinCertStoreGuard(CertOpenStore("Memory", 0, 0, 0, null));
+			try {
+				CertStore? store = others.handle();
+				if (store == null) {
+					throw StateError("the store of the peer's certificates is closed");
+				}
+				errors = WindowsChainVerifier.errorsOf(store, certChainDer, now, usages);
+			} finally {
+				others.close();
+			}
+		} catch (PlatformError e) {
+			string text = SystemError.messageFromPlatform(ErrorPlatform.Win32, e.code);
+			throw TlsCertificateError(f"{e.operation} failed for the peer's certificate chain: {text} (code {e.code})", X509VerifyStatus.UntrustedRoot, TlsAlertDescription.InternalError);
+		}
+		if (errors != 0) {
+			ByteBuffer shown = ByteBuffer(4);
+			shown.writeU32BE(errors);
+			throw TlsCertificateError(f"Windows doesn't trust the certificate chain (dwErrorStatus 0x{Hex.encode(shown.toMemoryRange())})", windowsTrustStatus(errors));
+		}
+		return leaf;
+	}
+}

@@ -113,11 +113,6 @@ Vector<MemoryRange<u8>> winDistrustedDers() {
 	return winEnumSystemStoreDers("DISALLOWED");
 }
 
-/// Returns `null` on Windows so `TrustStore` verifies chains in pure btrc against the loaded Windows `ROOT` anchors.
-ICertificateVerifier? winDefaultCertVerifier() {
-	return null;
-}
-
 /// Reads Windows process environment variable `name` via `GetEnvironmentVariableW`, distinguishing unset (`null`) from empty (`""`).
 string? winEnvGet(string name) {
 	MemoryRange<u16> wName = utf8ToWideNullTerminated(name);

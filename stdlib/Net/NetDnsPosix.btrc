@@ -35,6 +35,8 @@ HostAddresses posixResolveHost(string host) {
 		}
 	} catch (PlatformError e) {
 		SystemErrorKind kind = e.code == i32(EAI_NONAME()) ? SystemErrorKind.NotFound : SystemErrorKind.Other;
-		throw SystemError(kind, e.code, "getaddrinfo", host, gai_strerror(e.code) || "");
+		// Android's header promises a text, and the others don't.
+		string? reason = gai_strerror(e.code);
+		throw SystemError(kind, e.code, "getaddrinfo", host, reason || "");
 	}
 }

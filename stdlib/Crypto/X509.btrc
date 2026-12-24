@@ -24,7 +24,7 @@ const i64 X509_SAN_IPV4_BYTES = 4;
 const i64 X509_SAN_IPV6_BYTES = 16;
 
 /// Outcome status of X.509 certificate chain verification.
-public enum X509VerifyStatus : u8 { Valid, EmptyChain, MalformedCertificate, Expired, NotYetValid, HostnameMismatch, UntrustedRoot, BadSignature, NotCa, PathLengthExceeded, KeyUsageViolation, ExtendedKeyUsageViolation, UnsupportedAlgorithm, CriticalExtensionUnsupported, NameConstraintsViolation, ChainTooLong, SignatureBudgetExceeded }
+public enum X509VerifyStatus : u8 { Valid, EmptyChain, MalformedCertificate, Expired, NotYetValid, HostnameMismatch, UntrustedRoot, BadSignature, NotCa, PathLengthExceeded, KeyUsageViolation, ExtendedKeyUsageViolation, UnsupportedAlgorithm, CriticalExtensionUnsupported, NameConstraintsViolation, ChainTooLong, SignatureBudgetExceeded, Revoked }
 
 /// Parsed X.509 v1/v2/v3 certificate preserving exact DER slices, canonical DNs, extensions, and OpenSSL aux trust.
 public class X509Certificate {

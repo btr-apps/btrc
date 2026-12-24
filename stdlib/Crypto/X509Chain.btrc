@@ -157,6 +157,8 @@ public class X509Chain {
 		switch (status) {
 			case X509VerifyStatus.Valid:
 				return 100;
+			case X509VerifyStatus.Revoked:
+				return 95;
 			case X509VerifyStatus.CriticalExtensionUnsupported:
 				return 90;
 			case X509VerifyStatus.NameConstraintsViolation:
@@ -285,18 +287,15 @@ public class X509Chain {
 		return X509VerifyResult(X509VerifyStatus.UntrustedRoot, "certificate chain does not terminate at a trusted root CA");
 	}
 
-	/// Verifies `chain` (`chain[0]` = leaf, `chain[1..]` = untrusted intermediates) against `trustedRoots` for `hostname` at `nowUnixSeconds`.
-	public static X509VerifyResult verify(Vector<X509Certificate> chain, Vector<X509Certificate> trustedRoots, string hostname, i64 nowUnixSeconds, bool requireServerAuth = true, bool requireClientAuth = false) {
-		if (chain.isEmpty) {
-			return X509VerifyResult(X509VerifyStatus.EmptyChain, "certificate chain is empty");
-		}
-		X509Certificate leaf = chain[0];
+	/// Checks what the peer's own certificate says about itself: its critical extensions, dates, host and purpose. Returns null if all is
+	/// well. Whether to trust the certificate at all is for its issuers.
+	public static X509VerifyResult? checkLeaf(X509Certificate leaf, string hostname, i64 nowUnixSeconds, bool requireServerAuth = true, bool requireClientAuth = false) {
 		if (!leaf.unsupportedCriticalOid.isEmpty) {
 			return X509VerifyResult(X509VerifyStatus.CriticalExtensionUnsupported, f"leaf certificate has unsupported critical extension '{leaf.unsupportedCriticalOid}'");
 		}
-		X509VerifyResult? leafValErr = X509Chain.checkValidity(leaf, nowUnixSeconds);
-		if (leafValErr != null) {
-			return leafValErr;
+		X509VerifyResult? datesErr = X509Chain.checkValidity(leaf, nowUnixSeconds);
+		if (datesErr != null) {
+			return datesErr;
 		}
 		if (requireServerAuth && hostname.isEmpty) {
 			return X509VerifyResult(X509VerifyStatus.HostnameMismatch, "server certificate verification requires a non-empty hostname");
@@ -304,9 +303,18 @@ public class X509Chain {
 		if (!hostname.isEmpty && !leaf.matchesHost(hostname)) {
 			return X509VerifyResult(X509VerifyStatus.HostnameMismatch, f"certificate does not match host '{hostname}'");
 		}
-		X509VerifyResult? leafEkuErr = X509Chain.checkPurposeEku(leaf, requireServerAuth, requireClientAuth);
-		if (leafEkuErr != null) {
-			return leafEkuErr;
+		return X509Chain.checkPurposeEku(leaf, requireServerAuth, requireClientAuth);
+	}
+
+	/// Verifies `chain` (`chain[0]` = leaf, `chain[1..]` = untrusted intermediates) against `trustedRoots` for `hostname` at `nowUnixSeconds`.
+	public static X509VerifyResult verify(Vector<X509Certificate> chain, Vector<X509Certificate> trustedRoots, string hostname, i64 nowUnixSeconds, bool requireServerAuth = true, bool requireClientAuth = false) {
+		if (chain.isEmpty) {
+			return X509VerifyResult(X509VerifyStatus.EmptyChain, "certificate chain is empty");
+		}
+		X509Certificate leaf = chain[0];
+		X509VerifyResult? leafErr = X509Chain.checkLeaf(leaf, hostname, nowUnixSeconds, requireServerAuth, requireClientAuth);
+		if (leafErr != null) {
+			return leafErr;
 		}
 		if (leaf.hasKeyUsage && !leaf.keyUsageDigitalSignature) {
 			return X509VerifyResult(X509VerifyStatus.KeyUsageViolation, "leaf certificate KeyUsage missing digitalSignature");

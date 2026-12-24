@@ -7,6 +7,9 @@
 @extends(apple) @reader(c)
 convention apple_sec;
 
+@map(foreign = "char", to = "u8")
+typeMap a_char_bytes;
+
 @map(foreign = "CFAbsoluteTime", to = "f64")
 typeMap a_cfabsolutetime;
 

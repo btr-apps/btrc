@@ -222,78 +222,40 @@ public class TrustStore implements ICertificateVerifier {
 
 	/// Maps an `X509VerifyStatus` to the RFC 8446 TLS alert description to transmit on verification failure.
 	@inline @realtime public static TlsAlertDescription alertForVerifyStatus(X509VerifyStatus status) {
-		switch (status) {
-			case X509VerifyStatus.Valid:
-				return TlsAlertDescription.CloseNotify;
-			case X509VerifyStatus.EmptyChain:
-				return TlsAlertDescription.CertificateRequired;
-			case X509VerifyStatus.MalformedCertificate:
-				return TlsAlertDescription.BadCertificate;
-			case X509VerifyStatus.Expired:
-				return TlsAlertDescription.CertificateExpired;
-			case X509VerifyStatus.NotYetValid:
-				return TlsAlertDescription.CertificateExpired;
-			case X509VerifyStatus.HostnameMismatch:
-				return TlsAlertDescription.BadCertificate;
-			case X509VerifyStatus.UntrustedRoot:
-				return TlsAlertDescription.UnknownCa;
-			case X509VerifyStatus.BadSignature:
-				return TlsAlertDescription.BadCertificate;
-			case X509VerifyStatus.NotCa:
-				return TlsAlertDescription.BadCertificate;
-			case X509VerifyStatus.PathLengthExceeded:
-				return TlsAlertDescription.BadCertificate;
-			case X509VerifyStatus.KeyUsageViolation:
-				return TlsAlertDescription.BadCertificate;
-			case X509VerifyStatus.ExtendedKeyUsageViolation:
-				return TlsAlertDescription.BadCertificate;
-			case X509VerifyStatus.UnsupportedAlgorithm:
-				return TlsAlertDescription.UnsupportedCertificate;
-			case X509VerifyStatus.CriticalExtensionUnsupported:
-				return TlsAlertDescription.UnsupportedCertificate;
-			case X509VerifyStatus.NameConstraintsViolation:
-				return TlsAlertDescription.BadCertificate;
-			case X509VerifyStatus.ChainTooLong:
-				return TlsAlertDescription.BadCertificate;
-			case X509VerifyStatus.SignatureBudgetExceeded:
-				return TlsAlertDescription.BadCertificate;
+		return tlsAlertForVerifyStatus(status);
+	}
+
+	/// Whether `der` is a root that signed itself with an algorithm no longer accepted. Some servers send theirs along, and as the end of
+	/// a chain it proves nothing, so it is passed over.
+	private static bool isLegacyRoot(MemoryRange<u8> der) {
+		try {
+			X509Certificate cert = X509Certificate.parseDer(der, true);
+			return cert.isSelfIssued && cert.signatureAlgorithm == X509SignatureAlgorithm.UnsupportedLegacy;
+		} catch (IError malformed) {
+			return false;
 		}
 	}
 
 	/// Parses `certChainDer` (`[0]` = leaf) and verifies it against this store for `serverName`, returning the verified leaf certificate.
 	public X509Certificate verifyPeerChain(Vector<MemoryRange<u8>> certChainDer, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
 		if (certChainDer.isEmpty) {
-			throw TlsCertificateError("peer sent empty certificate chain", X509VerifyStatus.EmptyChain, TlsAlertDescription.CertificateRequired);
+			throw TlsCertificateError("peer sent empty certificate chain", X509VerifyStatus.EmptyChain);
 		}
 		Vector<X509Certificate> chain = Vector<X509Certificate>(certChainDer.length);
 		for (i64 i = 0; i < certChainDer.length; i += 1) {
 			MemoryRange<u8> der = certChainDer[i];
 			try {
-				chain.push(X509Certificate.parseDer(der));
-			} catch (FormatError e) {
-				if (i > 0) {
-					bool skippedLegacyRoot = false;
-					try {
-						X509Certificate legacy = X509Certificate.parseDer(der, true);
-						if (legacy.isSelfIssued && legacy.signatureAlgorithm == X509SignatureAlgorithm.UnsupportedLegacy) {
-							skippedLegacyRoot = true;
-						}
-					} catch (FormatError ignored) {} catch (InvalidKeyError ignored) {} catch (InvalidArgumentError ignored) {}
-					if (skippedLegacyRoot) {
-						continue;
-					}
+				chain.push(parsePeerCertificate(der));
+			} catch (TlsCertificateError e) {
+				if (i == 0 || !TrustStore.isLegacyRoot(der)) {
+					throw e;
 				}
-				throw TlsCertificateError(f"malformed X.509 certificate in peer chain: {e.message()}", X509VerifyStatus.MalformedCertificate, TlsAlertDescription.BadCertificate);
-			} catch (InvalidKeyError e) {
-				throw TlsCertificateError(f"invalid X.509 public key in peer chain: {e.message()}", X509VerifyStatus.MalformedCertificate, TlsAlertDescription.BadCertificate);
-			} catch (InvalidArgumentError e) {
-				throw TlsCertificateError(f"invalid X.509 field in peer chain: {e.message()}", X509VerifyStatus.MalformedCertificate, TlsAlertDescription.BadCertificate);
 			}
 		}
 		i64 nowSec = nowUnixSeconds || Clock.unixSeconds();
 		X509VerifyResult res = X509Chain.verify(chain, self.roots, serverName, nowSec, requireServerAuth, requireClientAuth);
 		if (!res.isValid) {
-			throw TlsCertificateError(res.detail, res.status, TrustStore.alertForVerifyStatus(res.status));
+			throw TlsCertificateError(res.detail, res.status);
 		}
 		return chain[0];
 	}

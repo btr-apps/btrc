@@ -1,5 +1,7 @@
 //! Portable non-POSIX Unix domain socket fallback (Windows and Web targets).
 
+import Library.System.Error;
+
 /// Monotonic clock fallback on non-POSIX targets.
 @inline @realtime i64 fallbackUnixSocketMonotonicNanos() {
 	return 0;
@@ -10,9 +12,9 @@ void fallbackThrowUnixSocketTimeout(string op, i32 timeoutMs) {
 	throw StateError(f"{op} timed out after {timeoutMs}ms");
 }
 
-/// Throws an unsupported-target error when attempting to connect or bind an `AF_UNIX` socket.
+/// Says that this target has no `AF_UNIX` sockets here, where one was to be connected or bound.
 void fallbackUnixUnsupported(string path) {
-	throw StateError(f"AF_UNIX sockets are not supported on this target: {path}");
+	throw SystemError(SystemErrorKind.Unsupported, 0, "UnixSocket", path, "AF_UNIX sockets are not supported on this target");
 }
 
 /// Fallback stream placeholder on non-POSIX targets.

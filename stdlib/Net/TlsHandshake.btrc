@@ -331,7 +331,7 @@ class TlsClientHandshake extends TlsHandshake {
 			return X509Certificate.parseDer(chainDer[0]);
 		}
 		if (self.serverName.isEmpty) {
-			throw TlsCertificateError("TLS server certificate verification requires a non-empty serverName", X509VerifyStatus.HostnameMismatch, TlsAlertDescription.BadCertificate);
+			throw TlsCertificateError("TLS server certificate verification requires a non-empty serverName", X509VerifyStatus.HostnameMismatch);
 		}
 		return self.config.peerVerifier().verifyPeerChain(chainDer, self.serverName, self.config.verificationTimeUnix, true, false);
 	}

@@ -120,7 +120,11 @@ modules = [
 
 [[platform.modules]]
 os = ["windows"]
-modules = ["SocketWindows.btrc", "NetOsWindows.btrc"]
+modules = [
+	"SocketWindows.btrc",
+	"NetOsWindows.btrc",
+	"ChainVerifierWindows.btrc",
+]
 
 [[platform.modules]]
 os = ["web"]
@@ -296,7 +300,7 @@ fields = [
 	{ name = "ai_family", btrc = "family", type = "i32", read-only = true },
 	{ name = "ai_socktype", btrc = "socktype", type = "i32", c-type = "int" },
 	{ name = "ai_addrlen", btrc = "addrLen", type = "u32", read-only = true },
-	{ name = "ai_addr", btrc = "addr", kind = "view", view = "ForeignReadView", read-only = true },
+	{ name = "ai_addr", btrc = "addr", kind = "view", view = "ForeignReadView", length = "ai_addrlen", read-only = true },
 	{ name = "ai_next", btrc = "next", kind = "view", view = "AddrInfoView", read-only = true },
 ]
 
@@ -392,6 +396,7 @@ sdk-header = [
 	"CoreFoundation/CFString.h",
 	"CoreFoundation/CFData.h",
 	"CoreFoundation/CFDate.h",
+	"CoreFoundation/CFError.h",
 	"Foundation/NSArray.h",
 	"Security/SecCertificate.h",
 	"Security/SecPolicy.h",
@@ -409,7 +414,13 @@ symbols = [
 	"SecTrustCreateWithCertificates",
 	"SecTrustSetVerifyDate",
 	"SecTrustEvaluateWithError",
+	"CFErrorGetCode",
+	"CFErrorCopyDescription",
+	"CFStringGetCString",
 ]
+
+[native.bindings.overrides.CFStringGetCString.parameters]
+arg1 = "buffer:arg2"
 
 [native.bindings.overrides.SecTrustCreateWithCertificates.parameters]
 arg2 = "out"
@@ -623,15 +634,15 @@ fields = [
 	{ name = "ai_family", btrc = "family", type = "i32", read-only = true },
 	{ name = "ai_socktype", btrc = "socktype", type = "i32", c-type = "int" },
 	{ name = "ai_addrlen", btrc = "addrLen", type = "i64", read-only = true },
-	{ name = "ai_addr", btrc = "addr", kind = "view", view = "ForeignReadView", read-only = true },
+	{ name = "ai_addr", btrc = "addr", kind = "view", view = "ForeignReadView", length = "ai_addrlen", read-only = true },
 	{ name = "ai_next", btrc = "next", kind = "view", view = "WinAddrInfoView", read-only = true },
 ]
 
 [[native.bindings]]
 module = "Library.Net.RawWinCrypt"
 os = ["windows"]
-conventions = "win_net"
-conventions-file = "win_net.btrd"
+conventions = "win_trust"
+conventions-file = "win_trust.btrd"
 sdk-header = [
 	"windows.h",
 	"wincrypt.h",
@@ -640,7 +651,50 @@ symbols = [
 	"CertOpenSystemStoreW",
 	"CertEnumCertificatesInStore",
 	"CertCloseStore",
+	"CertOpenStore",
+	"CertCreateCertificateContext",
+	"CertAddEncodedCertificateToStore",
+	"CertGetCertificateChain",
+	"X509_ASN_ENCODING",
+	"CERT_STORE_ADD_ALWAYS",
+	"USAGE_MATCH_TYPE_AND",
+	"CERT_TRUST_IS_PARTIAL_CHAIN",
+	"CERT_TRUST_IS_REVOKED",
+	"CERT_TRUST_IS_NOT_SIGNATURE_VALID",
+	"CERT_TRUST_IS_NOT_TIME_VALID",
+	"CERT_TRUST_IS_NOT_VALID_FOR_USAGE",
+	"CERT_TRUST_INVALID_BASIC_CONSTRAINTS",
+	"CERT_TRUST_INVALID_NAME_CONSTRAINTS",
+	"CERT_TRUST_HAS_NOT_SUPPORTED_NAME_CONSTRAINT",
+	"CERT_TRUST_HAS_NOT_DEFINED_NAME_CONSTRAINT",
+	"CERT_TRUST_HAS_NOT_PERMITTED_NAME_CONSTRAINT",
+	"CERT_TRUST_HAS_EXCLUDED_NAME_CONSTRAINT",
+	"CERT_TRUST_HAS_NOT_SUPPORTED_CRITICAL_EXT",
 ]
+
+[native.bindings.overrides.CertOpenStore]
+status = "nullWin"
+[native.bindings.overrides.CertOpenStore.parameters]
+arg4 = "nullable_raw_buffer"
+
+[native.bindings.overrides.CertCreateCertificateContext]
+status = "nullWin"
+[native.bindings.overrides.CertCreateCertificateContext.parameters]
+arg1 = "buffer:arg2"
+
+[native.bindings.overrides.CertAddEncodedCertificateToStore]
+status = "winBool"
+[native.bindings.overrides.CertAddEncodedCertificateToStore.parameters]
+arg2 = "buffer:arg3"
+arg5 = "out"
+
+[native.bindings.overrides.CertGetCertificateChain]
+status = "winBool"
+[native.bindings.overrides.CertGetCertificateChain.parameters]
+arg0 = "nullable"
+arg6 = "nullable_raw_buffer"
+arg7 = "out"
+
 
 [native.bindings.overrides.CertOpenSystemStoreW]
 status = "nullWin"
@@ -661,6 +715,34 @@ closes = true
 alloc = false
 fields = [
 	{ name = "pbCertEncoded", btrc = "certEncoded", kind = "bytes_ptr", len-field = "cbCertEncoded", len-c-type = "DWORD", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "WinCertChain"
+c-type = "const CERT_CHAIN_CONTEXT"
+handle-pattern = '^P?C?CERT_CHAIN_CONTEXT$'
+release = "CertFreeCertificateChain"
+closes = true
+alloc = false
+fields = [{ name = "TrustStatus.dwErrorStatus", btrc = "errors", type = "u32", read-only = true }]
+
+[[native.bindings.records]]
+name = "WinFileTime"
+c-type = "FILETIME"
+handle-pattern = '^LPFILETIME$'
+fields = [
+	{ name = "dwLowDateTime", btrc = "low", type = "u32", c-type = "DWORD" },
+	{ name = "dwHighDateTime", btrc = "high", type = "u32", c-type = "DWORD" },
+]
+
+[[native.bindings.records]]
+name = "WinChainPara"
+c-type = "CERT_CHAIN_PARA"
+handle-pattern = '^PCERT_CHAIN_PARA$'
+fields = [
+	{ name = "cbSize", btrc = "size", type = "u32", c-type = "DWORD" },
+	{ name = "RequestedUsage.dwType", btrc = "usageMatch", type = "u32", c-type = "DWORD" },
+	{ name = "RequestedUsage.Usage.rgpszUsageIdentifier", btrc = "usages", kind = "str_array", c-type = "LPSTR *", count-field = "RequestedUsage.Usage.cUsageIdentifier", count-c-type = "DWORD" },
 ]
 
 [[native.bindings]]

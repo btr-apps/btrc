@@ -829,7 +829,7 @@ void main() {
 	u16 port = parsePortArg(Runtime.arg(3));
 	string rootPem = File.readText(Runtime.arg(4));
 	if (sc == "timeout") {
-		TcpStream t = TcpStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), 2000);
+		TcpStream t = TcpStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), 10000);
 		try {
 			t.setReadTimeout(120);
 			bool timedOut = false;

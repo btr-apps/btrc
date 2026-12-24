@@ -1,11 +1,11 @@
 //! Thin Windows CryptoAPI trust, Winsock2 getaddrinfo DNS, and Win32 fs/env dispatch shim.
 
 @render("file",
-	body = "//! Generated Windows Net OS hooks dispatch shim. Do not edit.\n\nimport Library.Net.HostLookup;\nimport Library.Net.NetOsWindows;\nimport Library.Net.SocketWindows;\nimport Library.Net.TlsKeySchedule;\n\n{@hooks}\n")
+	body = "//! Generated Windows Net OS hooks dispatch shim. Do not edit.\n\nimport Library.Net.ChainVerifierWindows;\nimport Library.Net.HostLookup;\nimport Library.Net.NetOsWindows;\nimport Library.Net.SocketWindows;\nimport Library.Net.TlsKeySchedule;\n\n{@hooks}\n")
 render file;
 
 @render("hooks",
-	body = "Vector<MemoryRange<u8>> osSystemAnchorDers() {{ return winSystemAnchorDers(); }}\nVector<MemoryRange<u8>> osDistrustedDers() {{ return winDistrustedDers(); }}\nICertificateVerifier? osDefaultCertVerifier() {{ return winDefaultCertVerifier(); }}\nHostAddresses osResolveHost(string host) {{ return windowsResolveHost(host); }}\n{@fs_hooks}")
+	body = "Vector<MemoryRange<u8>> osSystemAnchorDers() {{ return winSystemAnchorDers(); }}\nVector<MemoryRange<u8>> osDistrustedDers() {{ return winDistrustedDers(); }}\nICertificateVerifier? osDefaultCertVerifier() {{ return WindowsChainVerifier(); }}\nHostAddresses osResolveHost(string host) {{ return windowsResolveHost(host); }}\n{@fs_hooks}")
 render hooks;
 
 @render("fs_hooks",
