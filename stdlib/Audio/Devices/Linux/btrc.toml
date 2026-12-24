@@ -158,9 +158,8 @@ PwThreadLoop = { types = ["struct pw_thread_loop"], release = "pw_thread_loop_de
 PwLoop = { types = ["struct pw_loop"], ownership = "borrowed" }
 PwContext = { types = ["struct pw_context"], release = "pw_context_destroy", closes = true }
 PwDataLoop = { types = ["struct pw_data_loop"], ownership = "borrowed", nullable = true }
-# An object of the daemon, seen from here. PipeWire lets each of them be used as a `pw_proxy`, and `pw_registry_bind`, the
-# one function here that returns a `void *`, gives the proxy of any kind of object.
-PwProxy = { types = ["struct pw_core", "struct pw_registry", "struct pw_proxy", "void *"], ownership = "borrowed", nullable = true }
+# An object of the daemon, seen from here. PipeWire lets each of them be used as a `pw_proxy`.
+PwProxy = { types = ["struct pw_core", "struct pw_registry", "struct pw_proxy"], ownership = "borrowed", nullable = true }
 # PW_STREAM_FLAG_RT_PROCESS: "call process from the realtime thread. You MUST use RT safe functions" (pipewire/stream.h), and
 # that header marks the four functions "RT safe" that `PipeWireCycle` calls there: dequeue_buffer, queue_buffer, get_time_n
 # and trigger_process. The control thread calls all others under the connection's lock.
@@ -186,6 +185,13 @@ parameters = { arg1 = "nullable" }
 
 [native.bindings.overrides.pw_context_connect]
 parameters = { arg1 = "nullable" }
+
+# Both return a `void *`: the proxy of the object, whatever kind it is of, and the pod that was built.
+[native.bindings.overrides.pw_registry_bind]
+result = "nullable_handle:PwProxy"
+
+[native.bindings.overrides.spa_pod_builder_pop]
+result = "nullable_handle:SpaPod"
 
 [native.bindings.overrides.pw_proxy_sync]
 status = "none"

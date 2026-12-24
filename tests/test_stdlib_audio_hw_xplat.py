@@ -114,15 +114,15 @@ class CrossPlatformAudioHardwareTests(unittest.TestCase):
             if sdk is not None:
                 os.environ["SDKROOT"] = str(sdk.root)
             if strict:
-                os.environ.update(native_sdks.emits_only(self, folder))
+                os.environ.update(native_sdks.emits_only(self, folder, sdk if target == here() else None))
             pkg = _make_consumer_pkg(folder, "XplatAudioHwApp", XPLAT_MAIN)
             res = build.build(pkg, folder / "store", language=LANGUAGE, target=target, check_only=not strict)
         self.assertEqual(res.diagnostics, [], res.diagnostics)
         if strict:
-            units = [Path(p) for p in res.outputs if p.endswith(".c")
-                     and any(part in p for part in ("Library.Audio.Devices.", "Library.Hardware.Backends."))]
+            written = pkg / "build" / target
+            units = [*written.glob("Library.Audio.Devices.*.c"), *written.glob("Library.Hardware.Backends.*.c")]
             self.assertTrue(units, "no C for the audio and hardware backends")
-            self.assertEqual("\n".join(native_sdks.refused(sdk, units, pkg / "build" / here(), folder)), "")
+            self.assertEqual("\n".join(native_sdks.refused(sdk, units, written, folder)), "")
 
     def test_windows_builds_and_its_c_is_strict_c11(self):
         with tempfile.TemporaryDirectory() as td:

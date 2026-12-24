@@ -428,60 +428,6 @@ public interface IBleTransport {
 	@noThrow void closeTransport();
 }
 
-/// Deterministic in-memory `IBleTransport` test double for host-independent GATT testing.
-public class VirtualBleTransport implements IBleTransport {
-	Map<BleUuid, BleCharacteristic> characteristics;
-	bool closed = false;
-
-	public VirtualBleTransport() {
-		self.characteristics = Map<BleUuid, BleCharacteristic>();
-	}
-
-	private void requireOpen() {
-		if (self.closed) {
-			throw StateError("VirtualBleTransport is closed");
-		}
-	}
-
-	/// Registers a GATT characteristic exposed by this virtual peripheral.
-	public void registerCharacteristic(BleCharacteristic characteristic) {
-		self.requireOpen();
-		self.characteristics[characteristic.uuid] = characteristic;
-	}
-
-	public BleCharacteristic? characteristic(BleUuid uuid) {
-		self.requireOpen();
-		return self.characteristics[uuid];
-	}
-
-	public MemoryRange<u8> readCharacteristic(BleUuid uuid) {
-		self.requireOpen();
-		BleCharacteristic? ch = self.characteristics[uuid];
-		if (ch == null) {
-			throw StateError("BLE characteristic not found");
-		}
-		return ch.readValue();
-	}
-
-	public void writeCharacteristic(BleUuid uuid, MemoryRange<u8> data) {
-		self.requireOpen();
-		BleCharacteristic? ch = self.characteristics[uuid];
-		if (ch == null) {
-			throw StateError("BLE characteristic not found");
-		}
-		ch.writeValue(data);
-	}
-
-	@noThrow public void closeTransport() {
-		if (!self.closed) {
-			self.closed = true;
-			try {
-				self.characteristics.clear();
-			} catch (IError ignored) {}
-		}
-	}
-}
-
 /// Owned, deterministically closed (`@closes`) Bluetooth LE peripheral session backed by `IBleTransport`.
 public class BleDevice {
 	public const BleAddress address;

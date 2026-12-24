@@ -70,6 +70,7 @@ import Library.Hardware.Gamepad;
 import Library.Hardware.GamepadTables;
 import Library.Hardware.HidTables;
 import Library.Hardware.UsbTables;
+import Library.Hardware.Virtual.VirtualGamepadProvider;
 
 bool isCode(GamepadBackendKey k, i32 expected) {
 	switch (k) {
@@ -178,6 +179,7 @@ import Library.Core.Bytes.Hex;
 import Library.Hardware.Hid;
 import Library.Hardware.HidTables;
 import Library.Hardware.PacketHeaders;
+import Library.Hardware.Virtual.VirtualHidTransport;
 
 void main() {
 	// Real USB HID 1.11 mouse report descriptor (50B)
@@ -270,6 +272,8 @@ import Library.Hardware.BluetoothTables;
 import Library.Hardware.PacketHeaders;
 import Library.Hardware.Usb;
 import Library.Hardware.UsbTables;
+import Library.Hardware.Virtual.VirtualUsbTransport;
+import Library.Hardware.Virtual.VirtualBleTransport;
 
 void main() {
 	// USB Device Descriptor + full config tree parsed via UsbDescriptorHeader
@@ -422,20 +426,20 @@ void main() {
         leak_programs = [
             (
                 "HidDevice",
-                'import Library.Hardware.Hid;\nvoid main() {\n'
+                'import Library.Hardware.Hid;\nimport Library.Hardware.Virtual.VirtualHidTransport;\nvoid main() {\n'
                 '\tHidDevice d = HidDevice.open(HidDeviceInfo("/dev/hid0", 1, 2, 1, 5), VirtualHidTransport(MemoryRange.allocate<u8>(0)));\n'
                 '\tConsole.print(d.isClosed);\n}\n',
             ),
             (
                 "UsbDevice",
-                'import Library.Hardware.Usb;\nvoid main() {\n'
+                'import Library.Hardware.Usb;\nimport Library.Hardware.Virtual.VirtualUsbTransport;\nvoid main() {\n'
                 '\tUsbDeviceInfo info = UsbDeviceInfo(1, 1, 1, 2, 0x0200, 0x0100, 0, 0, 0, 64, 1);\n'
                 '\tUsbDevice u = UsbDevice.open(info, Vector<UsbConfigurationInfo>(), VirtualUsbTransport());\n'
                 '\tConsole.print(u.isClosed);\n}\n',
             ),
             (
                 "BleDevice",
-                'import Library.Hardware.Bluetooth;\nvoid main() {\n'
+                'import Library.Hardware.Bluetooth;\nimport Library.Hardware.Virtual.VirtualBleTransport;\nvoid main() {\n'
                 '\tBleDevice b = BleDevice.connect(BleAddress.parse("AA:BB:CC:DD:EE:FF"), "Pad", VirtualBleTransport());\n'
                 '\tConsole.print(b.isClosed);\n}\n',
             ),
@@ -448,20 +452,20 @@ void main() {
         double_close_programs = [
             (
                 "HidDevice",
-                'import Library.Hardware.Hid;\nvoid main() {\n'
+                'import Library.Hardware.Hid;\nimport Library.Hardware.Virtual.VirtualHidTransport;\nvoid main() {\n'
                 '\tHidDevice d = HidDevice.open(HidDeviceInfo("/dev/hid0", 1, 2, 1, 5), VirtualHidTransport(MemoryRange.allocate<u8>(0)));\n'
                 '\td.close();\n\td.close();\n}\n',
             ),
             (
                 "UsbDevice",
-                'import Library.Hardware.Usb;\nvoid main() {\n'
+                'import Library.Hardware.Usb;\nimport Library.Hardware.Virtual.VirtualUsbTransport;\nvoid main() {\n'
                 '\tUsbDeviceInfo info = UsbDeviceInfo(1, 1, 1, 2, 0x0200, 0x0100, 0, 0, 0, 64, 1);\n'
                 '\tUsbDevice u = UsbDevice.open(info, Vector<UsbConfigurationInfo>(), VirtualUsbTransport());\n'
                 '\tu.close();\n\tu.close();\n}\n',
             ),
             (
                 "BleDevice",
-                'import Library.Hardware.Bluetooth;\nvoid main() {\n'
+                'import Library.Hardware.Bluetooth;\nimport Library.Hardware.Virtual.VirtualBleTransport;\nvoid main() {\n'
                 '\tBleDevice b = BleDevice.connect(BleAddress.parse("AA:BB:CC:DD:EE:FF"), "Pad", VirtualBleTransport());\n'
                 '\tb.close();\n\tb.close();\n}\n',
             ),
