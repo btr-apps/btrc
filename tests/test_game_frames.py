@@ -66,7 +66,7 @@ void check(LateBackend late, Stage stage) {
 
 void main() {
 	LateBackend late = LateBackend();
-	onDevice(late, late.software, (Stage stage) => { check(late, stage); });
+	onDevice(late, (Stage stage) => { check(late, stage); });
 }
 """)
         self.assertEqual(lines, ["failed 300, instance buffers 1", "in flight 0, shown 0, dropped 0", "frame 1", "frame 2", "frame 3", "dropped",

@@ -335,16 +335,18 @@ void writeBufferSet<T : gpuElement>(WriteBuffer<T> buffer, u32 index, T value);
 
 // Checked `@dsp` (realtime SIMD audio) and `@gpu(compute, vertex, pixel)` entry points and intrinsics.
 
-/// Realtime DSP guarantee: no throws, heap/arena allocations, blocking, shared mutable state, or GPU-only intrinsics.
+/// Realtime DSP guarantee: no throws, heap/arena allocations, blocking, shared mutable state, or GPU-only intrinsics,
+/// and every loop ends.
 /// It includes what `@send` promises, so any thread can call a `@dsp` function.
 @irreducible("@dsp")
-@forbids(throws, allocates, arena, blocks, sharedMut, gpuComputeOnly, gpuVertexOnly, gpuPixelOnly, gpuEntry)
+@forbids(throws, allocates, arena, blocks, unboundedLoop, sharedMut, gpuComputeOnly, gpuVertexOnly, gpuPixelOnly,
+	gpuEntry)
 Effect dspEffect();
 
 /// Optional `public` export marker on a `@gpu(...)` entry point.
 node GpuExport;
 
-@irreducible("public")
+@irreducible("public") @public
 GpuExport gpuPublic();
 
 /// A GPU shader entry-point parameter (host-shareable value or storage buffer only: no heap objects or `bool`).

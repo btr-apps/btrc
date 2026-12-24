@@ -8,7 +8,7 @@ LISTS = """
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
-import Library.Core.Reactive.{Bindings, Selection, State, StateList};
+import Library.Core.Reactive.{Bindings, Filtered, Selection, State, StateList};
 
 string all(IItems<string> items) {
 	string text = "";
@@ -102,6 +102,72 @@ void main() {
 """
 
 
+TREES = """
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Filtered, Outline, Selection, StateList, StateRing};
+
+struct Folder {
+	public const i64 number;
+	public const i64 above;
+	public const string name;
+
+	public Folder(i64 number, i64 above, string name) {
+		self.number = number;
+		self.above = above;
+		self.name = name;
+	}
+}
+
+void show(string what, Outline<Folder> tree) {
+	string text = "";
+	for (i64 i = 0; i < tree.length; i += 1) {
+		string depth = "";
+		for (i64 level = 0; level < tree.depthAt(i); level += 1) {
+			depth = f"{depth}-";
+		}
+		text = f"{text} {depth}{tree[i].name}";
+		if (tree.placeOf(tree.keyAt(i)) != i) {
+			text = f"{text} (at a wrong place)";
+		}
+	}
+	Console.print(f"{what}:{text}");
+}
+
+void main() {
+	// 7 and 8 are in each other, the second 1 has the number of another, and -1 is no number.
+	StateList<Folder> folders = StateList<Folder>([Folder(1, -1, "a"), Folder(5, 2, "a2x"), Folder(2, 1, "a2"), Folder(3, -1, "b"), Folder(4, 1, "a4"), Folder(6, 99, "c"),
+		Folder(7, 8, "seven"), Folder(8, 7, "eight"), Folder(1, 2, "again"), Folder(-1, -1, "none")]);
+	Selection opened = Selection();
+	Outline<Folder> tree = folders.outline((folder) => folder.number, (folder) => folder.above, opened);
+	show("closed", tree);
+	tree.toggle(folders.keyAt(0));
+	show("a is open", tree);
+	tree.toggle(folders.keyAt(4));
+	tree.toggle(folders.keyAt(2));
+	show("a2 too", tree);
+	Console.print(f"children: a {tree.hasChildren(folders.keyAt(0))}, b {tree.hasChildren(folders.keyAt(3))}, a4 is open {tree.isOpen(folders.keyAt(4))}");
+	folders.insert(0, Folder(9, 3, "b9"));
+	tree.toggle(folders.keyAt(4));
+	show("one more under b", tree);
+	tree.toggle(folders.keyAt(1));
+	show("a is closed", tree);
+	Console.print(f"a2 is at {tree.placeOf(folders.keyAt(3))}");
+
+	StateRing<string> lines = StateRing<string>(4);
+	Handle<string> first = lines.add("0");
+	Handle<string> second = lines.add("1");
+	for (i64 i = 2; i < 5; i += 1) {
+		lines.add(f"{i}");
+	}
+	Console.print(f"ring: {lines[0]} to {lines[3]}, {lines.length}, the first at {lines.placeOf(first)}, the second at {lines.placeOf(second)}, the last at {lines.placeOf(lines.keyAt(3))}");
+	Filtered<string> odd = lines.filtered((line) => line == "1" || line == "3");
+	Console.print(f"odd: {odd.length}, {odd[1]}");
+	lines.add("5");
+	Console.print(f"odd: {odd.length}, {odd[0]}, the second at {odd.placeOf(second)}");
+}
+"""
+
+
 class StateLists(test_stdlib_ui.UiProgram):
     packages = ("Library.Core", "Library.Commands")
 
@@ -131,6 +197,20 @@ class StateLists(test_stdlib_ui.UiProgram):
             "  shows bcd",
             "runs 14, steps 0",
             "outside a command: refused, 4",
+        ])
+
+    def test_a_tree_is_rows_and_a_ring_loses_its_oldest(self):
+        self.assertEqual(self._run_ui_prog(TREES), [
+            "closed: a b c",
+            "a is open: a -a2 -a4 b c",
+            "a2 too: a -a2 --a2x -a4 b c",
+            "children: a true, b false, a4 is open false",
+            "one more under b: a -a2 --a2x -a4 b -b9 c",
+            "a is closed: a b -b9 c",
+            "a2 is at -1",
+            "ring: 1 to 4, 4, the first at -1, the second at 0, the last at 3",
+            "odd: 2, 3",
+            "odd: 1, 3, the second at -1",
         ])
 
 

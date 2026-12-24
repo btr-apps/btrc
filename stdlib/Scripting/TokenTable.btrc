@@ -209,9 +209,7 @@ struct TokenSyntax {
 			return TokenSyntax(prefix = ScriptPrefixKind.StringLit);
 		case ScriptTokenKind.Ident:
 			return TokenSyntax(prefix = ScriptPrefixKind.Ident);
-		case ScriptTokenKind.KwLet:
-			return TokenSyntax(statement = ScriptStmtKind.VarDecl);
-		case ScriptTokenKind.KwVar:
+		case ScriptTokenKind.KwLet, ScriptTokenKind.KwVar:
 			return TokenSyntax(statement = ScriptStmtKind.VarDecl);
 		case ScriptTokenKind.KwFn:
 			return TokenSyntax(statement = ScriptStmtKind.FnDecl, prefix = ScriptPrefixKind.FnExpr);
@@ -253,9 +251,7 @@ struct TokenSyntax {
 			return TokenSyntax();
 		case ScriptTokenKind.LBracket:
 			return TokenSyntax(precedence = 10, prefix = ScriptPrefixKind.ListLit, infix = ScriptInfixKind.Index);
-		case ScriptTokenKind.RBracket:
-			return TokenSyntax();
-		case ScriptTokenKind.Comma:
+		case ScriptTokenKind.RBracket, ScriptTokenKind.Comma:
 			return TokenSyntax();
 		case ScriptTokenKind.Dot:
 			return TokenSyntax(precedence = 10, infix = ScriptInfixKind.Prop);

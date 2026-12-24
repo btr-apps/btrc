@@ -3,6 +3,7 @@
 //! mipmap generation, texture blits, and display-paced swapchain rings.
 
 import Library.Core.Collections.Handle;
+import Library.Core.Gpu.CpuShader;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Commands;
@@ -242,6 +243,10 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		self.requireBuffer(bufferId).bytes.copyRange(dstOffset, src, srcOffset, byteCount);
 	}
 
+	public MemoryRange<u8>? mappedBytes(Handle<GpuBuffer> bufferId) {
+		return self.requireBuffer(bufferId).bytes;
+	}
+
 	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
 		dst.copyRange(dstOffset, self.requireBuffer(bufferId).bytes, srcOffset, byteCount);
 	}
@@ -326,24 +331,24 @@ public class SoftwareGpuBackend implements IGpuBackend {
 
 	public Handle<GpuComputePipeline> createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) {
 		self.requireOpen("create compute pipeline");
-		return self.addCompute(ShaderReflection(entryPoint, GpuShaderStage.Compute, workgroupX, workgroupY, workgroupZ), null);
+		return self.addCompute(ShaderReflection(entryPoint, GpuShaderStage.Compute, workgroupX, workgroupY, workgroupZ), null, null);
 	}
 
 	public Handle<GpuComputePipeline> createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
 		self.requireOpen("create compute pipeline");
-		return self.addCompute(shader.reflection, specializationConstants);
+		return self.addCompute(shader.reflection, shader.cpu, specializationConstants);
 	}
 
-	private Handle<GpuComputePipeline> addCompute(ShaderReflection shader, Vector<ShaderSpecConstant>? specializationConstants) {
+	private Handle<GpuComputePipeline> addCompute(ShaderReflection shader, CpuShader? cpu, Vector<ShaderSpecConstant>? specializationConstants) {
 		Function<void(SoftwareComputeContext)>? kernel = self.computeShaders[shader.entryPoint];
 		GpuPipelineFacts facts = GpuPipelineFacts();
 		facts.addNeeds(shader, STAGE_FIRST);
-		if (kernel == null) {
+		if (kernel == null && cpu == null) {
 			facts.missingShader = shader.entryPoint;
 		}
 		Vector<ShaderSpecConstant> merged = mergeSoftwareSpecConstants(shader.specConstants, specializationConstants);
 		Handle<GpuComputePipeline> id = self.table.addComputePipeline(facts);
-		self.computePipelines[id] = SoftwareComputePipelineData(shader.entryPoint, shader.workgroupX, shader.workgroupY, shader.workgroupZ, kernel, merged);
+		self.computePipelines[id] = SoftwareComputePipelineData(shader, kernel, cpu, merged);
 		return id;
 	}
 
