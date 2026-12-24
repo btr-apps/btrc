@@ -464,8 +464,8 @@ i64 countFrames(GpuDevice dev, ShaderModule compute, GpuRenderPipeline? draw, Gp
 \t\t\ta.writeBytes(0, bytes);
 \t\t\trecordFrame(enc, cmd, mix, draw, a, b, depth, frame == null ? 0 : frame.textureId, word, tint);
 \t\t\ti64 ticket = frame == null || chain == null ? dev.queue.submit(cmd) : dev.queue.submitAndPresent(cmd, chain, frame);
-\t\t\t// The first frames overlap on the GPU and fill the rings. The others end within their frame.
-\t\t\tdev.queue.waitFor(f < 20 ? ticket - 2 : ticket);
+\t\t\t// The first frames overlap on the GPU and fill the rings. The counted ones each end before the next.
+\t\t\tdev.queue.waitFor(f < 19 ? ticket - 2 : ticket);
 \t\t}
 \t\treturn Runtime.allocationCount() - before - 20 * readings * clock;
 \t} finally { b.close(); } } finally { a.close(); } } finally { mix.close(); }
