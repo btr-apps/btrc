@@ -5,7 +5,9 @@
 //! here has no atomic operations: two workgroups that write the same word would be a data race.
 
 import Library.Core.Bytes.CodecOps;
+import Library.Core.Collections.Handle;
 import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
@@ -61,9 +63,9 @@ class SoftwareShaderError extends StateError {
 /// it is written. Only a texture coordinate can be out of range: a load takes the nearest texel, and a store does
 /// nothing. What a slot stands for is looked up once, when it's bound.
 public class SoftwareResourceTable {
-	Map<i64, SoftwareBufferData> buffers;
-	Map<i64, SoftwareTextureData> textures;
-	Map<i64, SamplerDesc> samplers;
+	Map<Handle<GpuBuffer>, SoftwareBufferData> buffers;
+	Map<Handle<GpuTexture>, SoftwareTextureData> textures;
+	Map<Handle<GpuSampler>, SamplerDesc> samplers;
 	Vector<SoftwareBufferData?> boundBufs;
 	MemoryRange<i64> boundBufOffs;
 	Vector<PushPayload?> vertPushSlots;
@@ -74,7 +76,7 @@ public class SoftwareResourceTable {
 	Vector<ShaderSpecConstant> activeSpecs;
 	u32 activeStage = SHADER_STAGE_COMPUTE;
 
-	SoftwareResourceTable(Map<i64, SoftwareBufferData> buffers, Map<i64, SoftwareTextureData> textures, Map<i64, SamplerDesc> samplers) {
+	SoftwareResourceTable(Map<Handle<GpuBuffer>, SoftwareBufferData> buffers, Map<Handle<GpuTexture>, SoftwareTextureData> textures, Map<Handle<GpuSampler>, SamplerDesc> samplers) {
 		Vector<PushPayload?> vp = Vector<PushPayload?>(SW_MAX_BIND_SLOTS);
 		Vector<PushPayload?> pp = Vector<PushPayload?>(SW_MAX_BIND_SLOTS);
 		Vector<PushPayload?> cp = Vector<PushPayload?>(SW_MAX_BIND_SLOTS);
@@ -121,7 +123,7 @@ public class SoftwareResourceTable {
 		self.activeStage = stage;
 	}
 
-	@inline void bindBufferAt(i32 slot, i64 bufferId, i64 offset = 0) {
+	@inline void bindBufferAt(i32 slot, Handle<GpuBuffer> bufferId, i64 offset = 0) {
 		self.boundBufs[i64(slot)] = self.buffers[bufferId];
 		self.boundBufOffs[i64(slot)] = offset;
 	}
@@ -156,11 +158,11 @@ public class SoftwareResourceTable {
 		}
 	}
 
-	@inline void bindTexture(i32 slot, i64 textureId) {
+	@inline void bindTexture(i32 slot, Handle<GpuTexture> textureId) {
 		self.boundTexs[i64(slot)] = self.textures[textureId];
 	}
 
-	@inline void bindSampler(i32 slot, i64 samplerId) {
+	@inline void bindSampler(i32 slot, Handle<GpuSampler> samplerId) {
 		self.boundSamps[i64(slot)] = self.samplers[samplerId] || plainSampler();
 	}
 

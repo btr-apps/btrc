@@ -58,7 +58,7 @@ class MetalSwapchainState {
 		self.ring = ring;
 		self.drawables = drawables;
 		for frame in ring.frames {
-			objects.swapchains.put(frame.textureId.bits, self);
+			objects.swapchains.put(frame.textureId, self);
 		}
 		self.makeEntries(desc.width, desc.height);
 	}
@@ -68,7 +68,7 @@ class MetalSwapchainState {
 		GpuTextureDesc texture = GpuTextureDesc(width, height, self.ring.format, GPU_TEXTURE_USAGE_RENDER_TARGET);
 		var (mips, _) = buildMipChain(width, height, 1, 1, self.ring.format, MTL_SWAPCHAIN_ROW_ALIGN, GpuTextureDimension.D2);
 		for frame in self.ring.frames {
-			self.objects.textures.put(frame.textureId.bits, MetalTextureEntry(null, texture, mips));
+			self.objects.textures.put(frame.textureId, MetalTextureEntry(null, texture, mips));
 		}
 	}
 
@@ -212,8 +212,8 @@ class MetalSwapchainState {
 
 	@noThrow private void letGo() {
 		for frame in self.ring.frames {
-			self.objects.swapchains.drop(frame.textureId.bits);
-			self.objects.textures.drop(frame.textureId.bits);
+			self.objects.swapchains.drop(frame.textureId);
+			self.objects.textures.drop(frame.textureId);
 		}
 		self.ring.close();
 		try {

@@ -1,5 +1,6 @@
 //! Device: a GPU device with its limits, and the buffers, textures, samplers and pipelines that it makes.
 
+import Library.Core.Collections.Handle;
 import Library.GPU.Backend;
 import Library.GPU.CommandCheck;
 import Library.GPU.CommandEncoder;
@@ -7,7 +8,6 @@ import Library.GPU.Features;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
-import Library.GPU.Handles;
 import Library.GPU.PipelineCheck;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
@@ -207,7 +207,7 @@ public struct GpuAdapterInfo {
 /// GPU linear byte buffer with overflow-safe alignment, immutable metadata, and explicit `@closes` lifecycle.
 public class GpuBuffer {
 	IGpuBackend ownerBackend;
-	GpuBufferId resId;
+	Handle<GpuBuffer> resId;
 	i64 byteLen;
 	i64 alignedLen;
 	i64 alignBytes;
@@ -215,7 +215,7 @@ public class GpuBuffer {
 	string nameLabel;
 	bool closedFlag = false;
 
-	GpuBuffer(IGpuBackend backend, GpuBufferId id, i64 byteLength, i64 alignedByteLength, i64 alignment, u32 usage, string label) {
+	GpuBuffer(IGpuBackend backend, Handle<GpuBuffer> id, i64 byteLength, i64 alignedByteLength, i64 alignment, u32 usage, string label) {
 		self.ownerBackend = backend;
 		self.resId = id;
 		self.byteLen = byteLength;
@@ -225,7 +225,7 @@ public class GpuBuffer {
 		self.nameLabel = label;
 	}
 
-	@inline @realtime public GpuBufferId id { get => self.resId; }
+	@inline @realtime public Handle<GpuBuffer> id { get => self.resId; }
 	@inline @realtime @range(min = 0) public i64 byteLength { get => clampMin0I64(self.byteLen); }
 	@inline @realtime @range(min = 0) public i64 alignedByteLength { get => clampMin0I64(self.alignedLen); }
 	@inline @realtime @range(min = 1) public i64 alignment { get => clampMin1I64(self.alignBytes); }
@@ -309,7 +309,7 @@ public class GpuBuffer {
 /// GPU 1D/2D/2DArray/3D/Cube/MSAA texture with immutable mip geometry and `@closes` lifecycle.
 public class GpuTexture {
 	IGpuBackend ownerBackend;
-	GpuTextureId resId;
+	Handle<GpuTexture> resId;
 	i32 texW;
 	i32 texH;
 	i32 layers;
@@ -322,7 +322,7 @@ public class GpuTexture {
 	string nameLabel;
 	bool closedFlag = false;
 
-	GpuTexture(IGpuBackend backend, GpuTextureId id, GpuTextureDesc desc, i64 totalBytes) {
+	GpuTexture(IGpuBackend backend, Handle<GpuTexture> id, GpuTextureDesc desc, i64 totalBytes) {
 		self.ownerBackend = backend;
 		self.resId = id;
 		self.texW = desc.width;
@@ -337,7 +337,7 @@ public class GpuTexture {
 		self.nameLabel = desc.label;
 	}
 
-	@inline @realtime public GpuTextureId id { get => self.resId; }
+	@inline @realtime public Handle<GpuTexture> id { get => self.resId; }
 	@inline @realtime @range(min = 1) public i32 width { get => clampMin1I32(self.texW); }
 	@inline @realtime @range(min = 1) public i32 height { get => clampMin1I32(self.texH); }
 	@inline @realtime @range(min = 1) public i32 arrayLayers { get => clampMin1I32(self.layers); }
@@ -401,17 +401,17 @@ public class GpuTexture {
 /// Backend-owned texture sampler handle with immutable descriptor and `@closes` lifecycle.
 public class GpuSampler {
 	IGpuBackend ownerBackend;
-	GpuSamplerId resId;
+	Handle<GpuSampler> resId;
 	SamplerDesc samplerDesc;
 	bool closedFlag = false;
 
-	GpuSampler(IGpuBackend backend, GpuSamplerId id, SamplerDesc desc) {
+	GpuSampler(IGpuBackend backend, Handle<GpuSampler> id, SamplerDesc desc) {
 		self.ownerBackend = backend;
 		self.resId = id;
 		self.samplerDesc = desc;
 	}
 
-	@inline @realtime public GpuSamplerId id { get => self.resId; }
+	@inline @realtime public Handle<GpuSampler> id { get => self.resId; }
 	@inline @realtime public SamplerDesc desc { get => self.samplerDesc; }
 	@inline @realtime public GpuFilterMode minFilter { get => self.samplerDesc.minFilter; }
 	@inline @realtime public GpuFilterMode magFilter { get => self.samplerDesc.magFilter; }
@@ -493,19 +493,19 @@ public struct GpuPipelineDesc {
 /// Compiled render pipeline handle registered with a `GpuDevice` and explicit `@closes` lifecycle.
 public class GpuRenderPipeline {
 	IGpuBackend ownerBackend;
-	GpuRenderPipelineId resId;
+	Handle<GpuRenderPipeline> resId;
 	GpuPipelineDesc pipelineDesc;
 	RenderPipelineDesc fullDesc;
 	bool closedFlag = false;
 
-	GpuRenderPipeline(IGpuBackend backend, GpuRenderPipelineId id, GpuPipelineDesc desc, RenderPipelineDesc renderDesc) {
+	GpuRenderPipeline(IGpuBackend backend, Handle<GpuRenderPipeline> id, GpuPipelineDesc desc, RenderPipelineDesc renderDesc) {
 		self.ownerBackend = backend;
 		self.resId = id;
 		self.pipelineDesc = desc;
 		self.fullDesc = renderDesc;
 	}
 
-	@inline @realtime public GpuRenderPipelineId id { get => self.resId; }
+	@inline @realtime public Handle<GpuRenderPipeline> id { get => self.resId; }
 	@inline @realtime public GpuPipelineDesc desc { get => self.pipelineDesc; }
 	@inline @realtime public RenderPipelineDesc renderDesc { get => self.fullDesc; }
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.ownerBackend.isClosed; }
@@ -530,7 +530,7 @@ public class GpuRenderPipeline {
 /// Compiled compute pipeline handle registered with a `GpuDevice` and explicit `@closes` lifecycle.
 public class GpuComputePipeline {
 	IGpuBackend ownerBackend;
-	GpuComputePipelineId resId;
+	Handle<GpuComputePipeline> resId;
 	string nameLabel;
 	string entry;
 	i32 wgX;
@@ -538,7 +538,7 @@ public class GpuComputePipeline {
 	i32 wgZ;
 	bool closedFlag = false;
 
-	GpuComputePipeline(IGpuBackend backend, GpuComputePipelineId id, string label, string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ) {
+	GpuComputePipeline(IGpuBackend backend, Handle<GpuComputePipeline> id, string label, string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ) {
 		self.ownerBackend = backend;
 		self.resId = id;
 		self.nameLabel = label;
@@ -548,7 +548,7 @@ public class GpuComputePipeline {
 		self.wgZ = workgroupZ;
 	}
 
-	@inline @realtime public GpuComputePipelineId id { get => self.resId; }
+	@inline @realtime public Handle<GpuComputePipeline> id { get => self.resId; }
 	@inline @realtime public string label { get => self.nameLabel; }
 	@inline @realtime public string entryPoint { get => self.entry; }
 	@inline @realtime @range(min = 1) public i32 workgroupX { get => clampMin1I32(self.wgX); }
@@ -691,8 +691,8 @@ public class GpuDevice {
 		if (aligned > self.limits.maxBufferBytes) {
 			throw InvalidArgumentError("buffer size exceeds device maxBufferBytes");
 		}
-		self.gpuImpl.resources.bufferIds.reserve();
-		GpuBufferId id = self.gpuImpl.createBuffer(byteLength, aligned, usage, label);
+		reserveOne(self.gpuImpl.resources.bufferIds);
+		Handle<GpuBuffer> id = self.gpuImpl.createBuffer(byteLength, aligned, usage, label);
 		return GpuBuffer(self.gpuImpl, id, byteLength, aligned, alignment, usage, label);
 	}
 
@@ -720,7 +720,7 @@ public class GpuDevice {
 			throw InvalidArgumentError(f"the texture has {desc.mipLevels} mip levels, and its size allows {maxMips}");
 		}
 		GpuFormatSupport can = self.requireFormat("the texture", desc.format, desc.usage, desc.sampleCount);
-		self.gpuImpl.resources.textureIds.reserve();
+		reserveOne(self.gpuImpl.resources.textureIds);
 		var (id, totalBytes) = self.gpuImpl.createTexture(desc, self.limits.textureRowPitchAlignment, self.limits.maxBufferBytes);
 		self.gpuImpl.resources.noteSupport(id, can);
 		return GpuTexture(self.gpuImpl, id, desc, totalBytes);
@@ -728,8 +728,8 @@ public class GpuDevice {
 
 	public GpuSampler createSamplerFromDesc(SamplerDesc desc) {
 		self.requireGraphics("sampler");
-		self.gpuImpl.resources.samplerIds.reserve();
-		GpuSamplerId id = self.gpuImpl.createSampler(desc);
+		reserveOne(self.gpuImpl.resources.samplerIds);
+		Handle<GpuSampler> id = self.gpuImpl.createSampler(desc);
 		return GpuSampler(self.gpuImpl, id, desc);
 	}
 
@@ -750,11 +750,11 @@ public class GpuDevice {
 		if (depth != null) {
 			self.requireFormat("the pipeline's depth", depth, GPU_TEXTURE_USAGE_RENDER_TARGET, desc.sampleCount);
 		}
-		self.gpuImpl.resources.renderIds.reserve();
-		GpuRenderPipelineId id = self.gpuImpl.createRenderPipeline(desc);
+		reserveOne(self.gpuImpl.resources.renderIds);
+		Handle<GpuRenderPipeline> id = self.gpuImpl.createRenderPipeline(desc);
 		GpuResourceTable open = self.gpuImpl.resources;
 		try {
-			requireStages(open.renderPipelines[open.renderIds.find(id.bits)], self.limits, self.features);
+			requireStages(open.renderPipelines[open.renderIds.slotOf(id)], self.limits, self.features);
 		} catch (IError err) {
 			self.gpuImpl.destroyRenderPipeline(id);
 			throw err;
@@ -785,8 +785,8 @@ public class GpuDevice {
 			throw InvalidArgumentError("a compute pipeline needs an entryPoint");
 		}
 		self.requireWorkgroup(workgroupX, workgroupY, workgroupZ);
-		self.gpuImpl.resources.computeIds.reserve();
-		GpuComputePipelineId id = self.gpuImpl.createComputePipeline(entryPoint, workgroupX, workgroupY, workgroupZ, label);
+		reserveOne(self.gpuImpl.resources.computeIds);
+		Handle<GpuComputePipeline> id = self.gpuImpl.createComputePipeline(entryPoint, workgroupX, workgroupY, workgroupZ, label);
 		return GpuComputePipeline(self.gpuImpl, id, label, entryPoint, workgroupX, workgroupY, workgroupZ);
 	}
 
@@ -801,11 +801,11 @@ public class GpuDevice {
 		ShaderReflection refl = shader.reflection;
 		self.requireWorkgroup(refl.workgroupX, refl.workgroupY, refl.workgroupZ);
 		string effLabel = !label.isEmpty ? label : shader.label;
-		self.gpuImpl.resources.computeIds.reserve();
-		GpuComputePipelineId id = self.gpuImpl.createComputePipelineFromShader(shader, effLabel, specializationConstants);
+		reserveOne(self.gpuImpl.resources.computeIds);
+		Handle<GpuComputePipeline> id = self.gpuImpl.createComputePipelineFromShader(shader, effLabel, specializationConstants);
 		GpuResourceTable open = self.gpuImpl.resources;
 		try {
-			requireStages(open.computePipelines[open.computeIds.find(id.bits)], self.limits, self.features);
+			requireStages(open.computePipelines[open.computeIds.slotOf(id)], self.limits, self.features);
 		} catch (IError err) {
 			self.gpuImpl.destroyComputePipeline(id);
 			throw err;
@@ -830,12 +830,12 @@ public class GpuDevice {
 	}
 
 	/// The state that the last submitted barrier left the buffer in, or null if it isn't open on this device.
-	public GpuResourceState? bufferState(GpuBufferId id) {
+	public GpuResourceState? bufferState(Handle<GpuBuffer> id) {
 		return self.gpuImpl.resources.bufferState(id);
 	}
 
 	/// The state that the last submitted barrier left the texture in, or null if it isn't open on this device.
-	public GpuResourceState? textureState(GpuTextureId id) {
+	public GpuResourceState? textureState(Handle<GpuTexture> id) {
 		return self.gpuImpl.resources.textureState(id);
 	}
 

@@ -138,7 +138,7 @@ import Library.Core.Bytes.CodecOps;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
-import Library.GPU.Handles;
+import Library.Core.Collections.Handle;
 import Library.GPU.MetalBackend;
 import Library.GPU.PipelineState;
 
@@ -255,7 +255,7 @@ void main() {{
 				i64 cbBeforeAbort = metal.executedCommandBuffers;
 				bool midBatchAbortOk = false;
 				GpuBuffer gone = dev.createBuffer(16, BUFFER_USAGE_COPY_DST);
-				GpuBufferId goneId = gone.id;
+				Handle<GpuBuffer> goneId = gone.id;
 				gone.close();
 				GpuCommandEncoder abortEnc = dev.createCommandEncoder("mid-batch-abort");
 				abortEnc.beginComputePass();
@@ -273,7 +273,7 @@ void main() {{
 				}}
 
 				// 2. Direct dispatchComputeThreads with inline constant uniform bytes (non-multiple-of-16 grid = 37 threads)
-				GpuComputePipelineId scalePid = metal.compileComputePipeline({scale_msl}, "scaleAdd", 32, 1, 1);
+				Handle<GpuComputePipeline> scalePid = metal.compileComputePipeline({scale_msl}, "scaleAdd", 32, 1, 1);
 				MemoryRange<u8> factorBytes = MemoryRange.allocate<u8>(4);
 				CodecOps.writeF32LE(factorBytes, 0, 4.0);
 				metal.dispatchComputeThreads(scalePid, [bufA.id, bufOut.id], 37, 1, 1, 16, 1, 1, factorBytes, 2);
@@ -346,7 +346,7 @@ void main() {{
 
 		// 4. Non-buffer-backed mipmapped MTLTexture (mipLevels = 2, arrayLayers = 1):
 		//    GPU compute write + blitTextureToBuffer readback AND CopyBufferToTexture sub-rect blitBufferToTexture on mip 1!
-		GpuComputePipelineId fillPid = metal.compileComputePipeline({tex_fill_msl}, "fillTex", 4, 4, 1);
+		Handle<GpuComputePipeline> fillPid = metal.compileComputePipeline({tex_fill_msl}, "fillTex", 4, 4, 1);
 		GpuTexture mipTex = dev.createTexture(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_RENDER_TARGET, 2, 1, "mip2");
 		try {{
 			metal.dispatchComputeResources(fillPid, [], [mipTex.id], 8, 8, 1, 4, 4, 1);
@@ -477,7 +477,7 @@ import Library.Core.Bytes.CodecOps;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
-import Library.GPU.Handles;
+import Library.Core.Collections.Handle;
 import Library.GPU.MetalBackend;
 import Library.GPU.PipelineState;
 
@@ -547,7 +547,7 @@ void main() {{
 						// 3. Passing a closed buffer's ID to dispatchComputeResources must throw StateError,
 						//    and invalid dimensions must report dispatchComputeResources in InvalidArgumentError
 						GpuBuffer gone = dev.createBuffer(16, BUFFER_USAGE_UNIFORM);
-						GpuBufferId goneId = gone.id;
+						Handle<GpuBuffer> goneId = gone.id;
 						gone.close();
 						bool closedRejected = false;
 						try {{
@@ -612,7 +612,7 @@ void main() {{
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
-import Library.GPU.Handles;
+import Library.Core.Collections.Handle;
 import Library.GPU.MetalBackend;
 import Library.GPU.PipelineState;
 

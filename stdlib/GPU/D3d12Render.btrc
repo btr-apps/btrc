@@ -1,6 +1,7 @@
 //! D3d12Render: records a `GpuCommandBuffer` into a Direct3D 12 command list. It allocates nothing per
 //! command: every record is built once and filled in again for each use.
 
+import Library.Core.Collections.Handle;
 import Library.GPU.BindingSets;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Commands;
@@ -11,10 +12,10 @@ import Library.GPU.D3d12Pipelines;
 import Library.GPU.D3d12Resources;
 import Library.GPU.D3d12Sync;
 import Library.GPU.D3d12Tables;
+import Library.GPU.Device;
 import Library.GPU.DxilReflect;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
-import Library.GPU.Handles;
 import Library.GPU.PassUses;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
@@ -76,7 +77,7 @@ class D3d12Encoder {
 	// Where every descriptor table is.
 	D3d12ShaderHeap views;
 	D3d12ShaderHeap samplers;
-	Vector<i64> key;
+	Vector<u64> key;
 	D3d12RenderPipelineEntry? renderPipeline = null;
 	// The variant of it that the next draw needs, and whether it still has to be set.
 	D3d12Variant variant;
@@ -133,7 +134,7 @@ class D3d12Encoder {
 		self.pixel = GpuStageBinds();
 		self.views = D3d12ShaderHeap(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, D3D12_FIRST_VIEWS, D3D12_MOST_VIEWS);
 		self.samplers = D3d12ShaderHeap(device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, D3D12_FIRST_SAMPLERS, D3D12_MOST_SAMPLERS);
-		self.key = Vector<i64>(GPU_BINDING_COUNT * SET_KEY_WORDS);
+		self.key = Vector<u64>(GPU_BINDING_COUNT * SET_KEY_WORDS);
 		self.shaderHeaps = ID3D12DescriptorHeapArray(2);
 		Vector<D3d12BufferEntry?> noBuffers = Vector<D3d12BufferEntry?>();
 		noBuffers.resize(i64(MAX_VERTEX_BUFFER_SLOTS), null);
@@ -251,7 +252,7 @@ class D3d12Encoder {
 			case GpuCommand.BeginComputePass:
 				self.resetBindings();
 			case GpuCommand.SetComputePipeline(pipelineId):
-				D3d12ComputePipelineEntry? found = self.entries.computePipelines.at(pipelineId.bits);
+				D3d12ComputePipelineEntry? found = self.entries.computePipelines.at(pipelineId);
 				if (found != null) {
 					D3D12CmdList_setPipelineState(cl, found.pipeline);
 					self.setLayout(found.layout);
@@ -448,8 +449,8 @@ class D3d12Encoder {
 		D3D12CmdList_omSetBlendFactor(cl, self.color);
 	}
 
-	private void setRenderPipeline(ID3D12GraphicsCommandList cl, GpuRenderPipelineId pipelineId) {
-		D3d12RenderPipelineEntry? found = self.entries.renderPipelines.at(pipelineId.bits);
+	private void setRenderPipeline(ID3D12GraphicsCommandList cl, Handle<GpuRenderPipeline> pipelineId) {
+		D3d12RenderPipelineEntry? found = self.entries.renderPipelines.at(pipelineId);
 		self.renderPipeline = found;
 		self.variantDirty = true;
 		if (found != null) {
@@ -476,13 +477,13 @@ class D3d12Encoder {
 		}
 	}
 
-	private void setVertexBuffer(i32 slot, GpuBufferId bufferId, i64 offset) {
+	private void setVertexBuffer(i32 slot, Handle<GpuBuffer> bufferId, i64 offset) {
 		self.vertexBuffers[i64(slot)] = self.entries.buffer(bufferId);
 		self.vertexOffsets[i64(slot)] = offset;
 		self.vertexDirty |= u32(1) << u32(slot);
 	}
 
-	private void setIndexBuffer(ID3D12GraphicsCommandList cl, GpuBufferId bufferId, i64 offset, bool index32) {
+	private void setIndexBuffer(ID3D12GraphicsCommandList cl, Handle<GpuBuffer> bufferId, i64 offset, bool index32) {
 		D3d12BufferEntry buf = self.entries.buffer(bufferId);
 		self.indexBuffer = buf;
 		self.index32 = index32;
@@ -540,10 +541,10 @@ class D3d12Encoder {
 			}
 			u32 want = d3d12PassState(use.how);
 			if (use.isTexture) {
-				D3d12TextureEntry tex = self.entries.texture(GpuTextureId.of(use.id));
+				D3d12TextureEntry tex = self.entries.texture(use.texture);
 				self.sync.useTexture(cl, tex.sync, tex.live(), want);
 			} else {
-				self.entries.buffer(GpuBufferId.of(use.id)).prepare(self.sync, cl, want);
+				self.entries.buffer(use.buffer).prepare(self.sync, cl, want);
 			}
 		}
 		self.pass += 1;
@@ -670,7 +671,7 @@ class D3d12Encoder {
 		if (at < 0) {
 			at = tables.take(self.samplers, self.submits.finishedSerial, self.submits.nextSerial);
 			for (i64 i = 0; i < tables.bindings.length; i += 1) {
-				i32? sampler = self.entries.samplers.at(binds.ids[tables.bindings[i]]);
+				i32? sampler = self.entries.samplers.at(Handle<GpuSampler>(binds.ids[tables.bindings[i]]));
 				if (sampler == null) {
 					throw StateError("the shader's sampler is closed");
 				}
@@ -685,14 +686,14 @@ class D3d12Encoder {
 	/// The buffer at a slot, or the push constant memory that hides it.
 	private D3d12BufferEntry bufferOf(D3d12SubmitSlot slot, GpuStageBinds binds, i64 at) {
 		i64 memory = binds.pushMemory(at);
-		return memory >= 0 ? slot.pushes.chunks[memory & 0xFFFFFFFF] : self.entries.buffer(GpuBufferId.of(binds.ids[at]));
+		return memory >= 0 ? slot.pushes.chunks[memory & 0xFFFFFFFF] : self.entries.buffer(Handle<GpuBuffer>(binds.ids[at]));
 	}
 
 	/// Writes the descriptor for one register.
 	private void describe(D3d12SubmitSlot slot, GpuStageBinds binds, DxilBinding b, D3d12CpuHandle to) {
 		i64 at = i64(b.slot);
 		if (bindingSpace(b.kind) == SPACE_TEXTURE) {
-			D3d12TextureEntry tex = self.entries.texture(GpuTextureId.of(binds.ids[GPU_BIND_TEXTURES + at]));
+			D3d12TextureEntry tex = self.entries.texture(Handle<GpuTexture>(binds.ids[GPU_BIND_TEXTURES + at]));
 			D3D12Device_copyDescriptorsSimple(self.device, 1, to, self.heaps.views.at(b.kind == ShaderBindingKind.StorageTexture ? tex.storageView : tex.sampledView), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 			return;
 		}
