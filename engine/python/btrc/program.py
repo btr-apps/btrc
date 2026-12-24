@@ -31,6 +31,19 @@ from .store import digest
 LINE_MARKER = re.compile(r"[ \t]*\x00L(\d+)\x00|\x00N(\d+)\x00")
 
 
+def repeated(text: str, start: str) -> str:
+    """The code with each line directive, which begins with `start`, again before every further line of its statement. The
+    compiler counts on from a directive, and one statement can take several lines."""
+    made, directive = [], ""
+    for line in text.split("\n"):
+        if start and line.startswith(start):
+            directive = line
+        elif directive and made[-1] != directive and made[-1].endswith((";", "{", "}")):
+            made.append(directive)
+        made.append(line)
+    return "\n".join(made)
+
+
 def order_section(items: list) -> list[str]:
     """Deduplicates section entries and orders keyed items topologically after their dependencies."""
     unique, by_text, by_key = [], {}, {}
@@ -191,7 +204,7 @@ class Program(Embedded, Stages):
                 idx = first + (table[tok] if table and tok < len(table) else tok)
                 ln = location(source, starts[min(idx, len(starts) - 1)])[0]
                 return tpl.replace("{line}", str(ln)) if m[1] else str(ln)
-            resolved.append({**each, "definition": LINE_MARKER.sub(emit_line, defn)})
+            resolved.append({**each, "definition": repeated(LINE_MARKER.sub(emit_line, defn), tpl.partition("{line}")[0])})
         return resolved
 
     def format_diags(self, path: str, parsed: dict, items: list[tuple], default: str = "") -> list[list]:
