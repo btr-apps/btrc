@@ -76,6 +76,11 @@ class SlotTransport implements ITransport {
 		self.write(data);
 	}
 
+	public (i64, bool) writeUntilReadable(MemoryRange<u8> data, i64? deadlineNs) {
+		self.writeAllBefore(data, deadlineNs);
+		return (data.length, true);
+	}
+
 	@realtime public bool isClosed { get => false; }
 
 	@closes @noThrow public void close() {}
@@ -113,10 +118,16 @@ class End {
 }
 
 public class RecordProbe {
-	/// Sends `data` there and back `rounds` times, and returns how often that allocated, or -1 if something else arrived.
+	/// Sends `data` there and back `rounds` times, reading it in pieces of another length each time, and returns how often that allocated, or -1
+	/// if something else arrived.
 	private static i64 exchange(ITransport one, ITransport other, TlsCipherSuite suite, MemoryRange<u8> data, i64 rounds) {
 		MemoryRange<u8> secret = MemoryRange.allocate<u8>(48);
-		MemoryRange<u8> into = MemoryRange.allocate<u8>(5000);
+		Vector<MemoryRange<u8>> buffers = Vector<MemoryRange<u8>>();
+		// Less than a record, a byte less, just one, more than one.
+		Vector<i64> sizes = [5000, 1, 16383, 16384, 32768];
+		for size in sizes {
+			buffers.push(MemoryRange.allocate<u8>(size));
+		}
 		End client = End(one, false, suite, secret);
 		End server = End(other, true, suite, secret);
 		i64 sum = 0;
@@ -128,6 +139,7 @@ public class RecordProbe {
 			if (round == 1) {
 				before = Runtime.allocationCount();
 			}
+			MemoryRange<u8> into = buffers[round % buffers.length];
 			client.write(data);
 			if (server.read(into, data.length) != sum) {
 				return -1;
@@ -222,21 +234,26 @@ void main() {
 """
 
 
-def relay(listener: socket.socket) -> None:
-    """Joins connections in pairs, and passes on what comes a piece at a time, so that a reader has to wait within each record."""
+def relay(listener: socket.socket, pairs: int) -> None:
+    """Joins connections, `pairs` times two of them, and passes on what comes a piece at a time, so that a reader has to wait within each record."""
     def forward(source: socket.socket, target: socket.socket) -> None:
+        target.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         with contextlib.suppress(OSError):
             while piece := source.recv(3000):
                 target.sendall(piece)
                 time.sleep(0.001)
             target.shutdown(socket.SHUT_WR)
 
+    def join(one: socket.socket, other: socket.socket) -> None:
+        with one, other:
+            back = threading.Thread(target=forward, args=(other, one), daemon=True)
+            back.start()
+            forward(one, other)
+            back.join()
+
     with contextlib.suppress(OSError):
-        while True:
-            one, other = listener.accept()[0], listener.accept()[0]
-            for pair in ((one, other), (other, one)):
-                pair[1].setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                threading.Thread(target=forward, args=pair, daemon=True).start()
+        for _ in range(pairs):
+            threading.Thread(target=join, args=(listener.accept()[0], listener.accept()[0]), daemon=True).start()
 
 
 class TestRecordPath(LimitsTestCase):
@@ -254,7 +271,7 @@ class TestRecordPath(LimitsTestCase):
 
     def test_nothing_is_allocated_for_records_of_one_length(self) -> None:
         with socket.create_server(("127.0.0.1", 0)) as listener:
-            threading.Thread(target=relay, args=(listener,), daemon=True).start()
+            threading.Thread(target=relay, args=(listener, 3), daemon=True).start()
             lines = self.lines(listener.getsockname()[1])
         self.assertEqual(lines, ["records 0, full 0, short 0, TCP 0 and 0", "in pieces 0"] * 3)
 

@@ -130,6 +130,8 @@ HostAddresses windowsResolveHost(string host) {
 
 /// Package-private owned, deterministically closed Windows Winsock2 TCP/UDP socket (`@closes`).
 ///
+	/// The one entry of `waiting`, kept because asking for it the first time allocates.
+	private WinPollFd awaited;
 /// The socket never blocks: every operation tries at once and then waits with `WSAPoll`, so that a deadline holds whatever the peer does.
 class WindowsRawSocket {
 	private Socket sock;
@@ -144,7 +146,9 @@ class WindowsRawSocket {
 	WindowsRawSocket(@closes Socket sock, bool wsaActive) {
 		self.sock = sock;
 		self.wsaActive = wsaActive;
-		self.waiting = WinPollFdArray(1);
+		WinPollFdArray waiting = WinPollFdArray(1);
+		self.waiting = waiting;
+		self.awaited = waiting.at(0);
 	}
 
 	private @noThrow void releaseWsa() {
@@ -237,7 +241,7 @@ class WindowsRawSocket {
 
 	/// Waits for any of `events`, an error or a hang-up, returning what happened or 0 once the deadline has passed.
 	private i16 waitFor(i16 events, i64? deadlineNs) {
-		WinPollFd pfd = self.waiting.at(0);
+		WinPollFd pfd = self.awaited;
 		while (true) {
 			pfd.setFd(self.rawSocketId());
 			pfd.setEvents(events);

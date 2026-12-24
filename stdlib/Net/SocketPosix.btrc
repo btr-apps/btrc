@@ -51,6 +51,8 @@ SocketAddr decodePosixSockAddr(SockAddrInet raw, u32 length) {
 	throw SystemError(SystemErrorKind.Unsupported, 0, "sockaddr", "", f"not an IPv4 or IPv6 address (family {family}, {length} bytes)");
 }
 
+	/// The one entry of `waiting`, kept because asking for it the first time allocates.
+	private NetPollFd awaited;
 /// Package-private owned, deterministically closed POSIX TCP/UDP socket (`@closes`).
 ///
 /// The descriptor never blocks: every operation tries at once and then waits with `poll`, so that a deadline holds whatever the peer does.
@@ -64,7 +66,9 @@ class PosixRawSocket {
 
 	PosixRawSocket(@closes FileDescriptor fd) {
 		self.fd = fd;
-		self.waiting = NetPollFdArray(1);
+		NetPollFdArray waiting = NetPollFdArray(1);
+		self.waiting = waiting;
+		self.awaited = waiting.at(0);
 	}
 
 	~PosixRawSocket() {
@@ -143,7 +147,7 @@ class PosixRawSocket {
 
 	/// Waits for any of `events`, an error or a hang-up, returning what happened or 0 once the deadline has passed.
 	private i16 waitFor(i16 events, i64? deadlineNs) {
-		NetPollFd pfd = self.waiting.at(0);
+		NetPollFd pfd = self.awaited;
 		while (true) {
 			pfd.setFd(self.rawFd());
 			pfd.setEvents(events);
