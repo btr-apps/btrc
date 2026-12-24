@@ -5,6 +5,11 @@ stdlib = ["Library.Core"]
 
 # How AAudio is bound, for Library.Audio.Devices.Android.
 
+[[native.libraries]]
+os = ["android"]
+modules = ["Library.Audio.Devices.Android.RawAAudio"]
+system = "aaudio"
+
 [[native.bindings]]
 module = "Library.Audio.Devices.Android.RawAAudio"
 os = ["android"]

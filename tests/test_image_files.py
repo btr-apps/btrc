@@ -172,7 +172,7 @@ void main() {
                   + chunk(b"IEND", b""))
         self.path("cut.png", head + chunk(b"IDAT", zlib.compress(bytes(first))))
         lines = self.run_media("""
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 i64 fastest(string name) {
 	MemoryRange<u8> file = File.readBytes(f"DIR/{name}.png");

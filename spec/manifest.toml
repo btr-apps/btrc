@@ -1,10 +1,11 @@
-# What a package's btrc.toml can say. This file has the shape of a manifest, and every table and key of a manifest has to
-# be one of these. A text here is a pattern that the value has to match, and {name} in it stands for one of the kinds
-# below or for a part of `surface host`. `false` takes true or false, 0 takes a whole number, and a list takes any number
-# of what it shows. A key with ! has to be there, and "*" is any name.
+# What a package's btrc.toml can say. This file has the shape of a manifest, and every table and key of a manifest has
+# to be one of these. A text here is a pattern that the value has to match, and {name} in it stands for one of the
+# kinds below or for a part of `surface host`. `false` takes true or false, 0 takes a whole number, and a list takes any
+# number of what it shows. A key with ! has to be there, and "*" is any name.
 #
-# An entry with `os` is for these systems, or for all of them without it. It can also have `on.<system>`, with every list
-# and table that the entry itself can have: what it lists comes after the rest, for that system only.
+# An entry with `os` is for these systems, or for all of them without it. It can also have `on.<system>`, with every key
+# that the entry itself can leave out. For that system, what it lists comes after the rest, and its texts take the place
+# of the entry's own.
 
 [kinds]
 text = ['(?s:.*)', "a text"]
@@ -12,9 +13,11 @@ literal = ['(?s:.*)', "a number, or a text with one"]
 name = ['[A-Za-z_][A-Za-z0-9_]*', "a name"]
 c-type = ['[A-Za-z_][A-Za-z0-9_]*(?:(?: +| *\*+ *)[A-Za-z_][A-Za-z0-9_]*)*(?: *\*)*', "a type of C"]
 c-name = ['[A-Za-z_][A-Za-z0-9_]*(?: +[A-Za-z_][A-Za-z0-9_]*)*', "the name of a type of C"]
+library = ['[A-Za-z0-9_][A-Za-z0-9_+.-]*', "the name of a library"]
+path = ['(?:[\w+@][\w+@. -]*/)*[\w+@][\w+@. -]*', "a path inside the package"]
 module = ['[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*', "the name of a module"]
 package = ['[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*', "the name of a package"]
-path = ['[^\\]+', "a path with / between its parts"]
+folder = ['[^\\]+', "a folder, with / between its parts"]
 uuid = ['[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}', "a UUID"]
 
 # What the package is. `stdlib` has the packages that come with btrc and that this one uses. A program that uses this
@@ -27,7 +30,7 @@ native = false
 
 # The other packages that this one uses, each in a folder of this computer.
 [dependencies."*"]
-"path!" = "{path}"
+"path!" = "{folder}"
 
 # A module's file for some systems.
 [[platform.modules]]
@@ -36,9 +39,31 @@ modules = ["{path}"]
 module = "{module}"
 file = "{path}"
 
-# A module that btrc writes from the declarations of a library.
+# A library that a program is linked with: always, or with `modules` only if it uses one of them. An entry has one of
+# these for a system:
+# - system, framework: the system has it.
+# - pkg-config: the same, and pkg-config says where it and its headers are.
+# - file: a static or a shared library in the package. A shared one is copied beside the program and has to have the name
+#   that it gives itself, on macOS with @rpath/ before it.
+# - sources: C that is compiled with the program. It can include the .h files of its package, with `include-dirs` and
+#   `defines` as the compiler's -I and -D.
+[[native.libraries]]
+os = ["{targets}"]
+modules = ["{module}"]
+system = "{library}"
+framework = "{name}"
+pkg-config = "{library}"
+file = "{path}"
+sources = ["{path}"]
+include-dirs = ["{path}"]
+
+[native.libraries.defines]
+"*" = "{text}"
+
+# A module that btrc writes from the declarations of a library. Without `conventions` it reads them by the rules of the
+# system's own headers.
 [[native.bindings]]
-module = "{module}"
+"module!" = "{module}"
 os = ["{targets}"]
 conventions = "{text}"
 conventions-file = "{text}"

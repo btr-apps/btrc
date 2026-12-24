@@ -43,6 +43,11 @@ name = "LinuxPriority"
 c-type = "struct sched_param"
 fields = [{ name = "sched_priority", btrc = "level", type = "i32", c-type = "int" }]
 
+[[native.libraries]]
+os = ["linux"]
+modules = ["Library.Audio.Devices.Linux.RawAlsa"]
+system = "asound"
+
 [[native.bindings]]
 module = "Library.Audio.Devices.Linux.RawAlsa"
 os = ["linux"]
@@ -115,6 +120,11 @@ snd_pcm_delay = { status = "none", parameters = { arg1 = "out" } }
 snd_pcm_recover = { status = "none" }
 snd_pcm_writei = { status = "none", parameters = { arg1 = "raw_buffer" } }
 snd_pcm_readi = { status = "none", parameters = { arg1 = "raw_buffer" } }
+
+[[native.libraries]]
+os = ["linux"]
+modules = ["Library.Audio.Devices.Linux.RawPipeWire"]
+system = "pipewire-0.3"
 
 [[native.bindings]]
 module = "Library.Audio.Devices.Linux.RawPipeWire"

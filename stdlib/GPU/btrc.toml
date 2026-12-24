@@ -166,6 +166,14 @@ c-type = "MTLClearColor"
 by-value = true
 fields = [{ name = "red", type = "f64" }, { name = "green", type = "f64" }, { name = "blue", type = "f64" }, { name = "alpha", type = "f64" }]
 
+[[native.libraries]]
+os = ["linux", "android", "windows"]
+modules = ["Library.GPU.RawVulkan"]
+system = "vulkan"
+
+[native.libraries.on.windows]
+system = "vulkan-1"
+
 [[native.bindings]]
 module = "Library.GPU.RawVulkan"
 os = ["linux", "android", "windows"]
@@ -955,6 +963,11 @@ fields = [{ name = "Description", btrc = "description", kind = "wstr", max-len =
 name = "DwmTimingInfo"
 c-type = "DWM_TIMING_INFO"
 fields = [{ name = "cbSize", type = "u32", c-type = "UINT32" }, { name = "rateRefresh.uiNumerator", btrc = "refreshNumerator", type = "u32", read-only = true }, { name = "rateRefresh.uiDenominator", btrc = "refreshDenominator", type = "u32", read-only = true }]
+
+[[native.libraries]]
+os = ["linux", "windows"]
+modules = ["Library.GPU.RawCuda"]
+system = "cuda"
 
 [[native.bindings]]
 module = "Library.GPU.RawCuda"

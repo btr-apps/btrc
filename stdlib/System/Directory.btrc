@@ -1,6 +1,6 @@
 //! Cross-platform directory listing, recursive creation/removal/traversal, working directory, and temp directories.
 
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.DirectoryBackend;
 import Library.System.File;
 import Library.System.FolderBackend;
