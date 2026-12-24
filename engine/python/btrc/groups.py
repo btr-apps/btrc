@@ -103,7 +103,8 @@ class Groups:
                  alone: Iterable[Local] = (), gives: bool = False, suppose: Iterable[Core | str] = ()):
         self.types, self.language, self.tasks = checker.types, checker.language, Tasks(checker)
         self.send = self.language.spell_forbids(self.language.box_effects)
-        self.shares, self.unsafe = lambda type: shares(type) or self.tasks.has(type), unsafe
+        self.shares = lambda type: shares(type) or self.tasks.has(type)
+        self.unsafe = lambda type: unsafe(type) or present(self.language, type) in self.suppose
         self.groups: dict[Local, set[Local]] = {}
         self.own: set[Local] = {*alone}
         self.fresh: dict[Core, Local] = {}  # what each call gives with @exclusive
@@ -316,7 +317,7 @@ class Groups:
             node.type is not None and self.types[node.type].reference_counted)
         for value, has in operands:
             if self.sent(value) and not (feature.callable == "apply" and value is operands[0][0]):
-                reached = reached - has
+                reached = reached - has.difference(*(other for each, other in operands if not self.sent(each)))
                 if to is None and not self.tasks.has(node.type) and self.types[
                         self.present(value.type)].forbids == self.language.box_effects and (one := self.alone(value)):
                     raise CheckError(node.word, "E0136", f"this function can run it on several threads at once, and "

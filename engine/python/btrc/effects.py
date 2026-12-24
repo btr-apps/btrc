@@ -234,7 +234,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         direct: dict[str, int] = {}
         calls: dict[tuple, int] = {}
         vcalls: list[list] = []
-        new = checker.object if node is declaration and own.get("constructor") else None
+        new = sharing.alone(checker, declaration) if node is declaration else None
         limited = risk != "" and set(box_effs) & set(enforced)
         known = limited or checker.has_lambdas or checker.has_exclusive or own.get("constructor") or any(
             shares(checker, each.type) and not each.borrowed for item in every(node) for each in declared(item))
@@ -265,9 +265,10 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
             function = releases.called(item)
             return set(box_effs) <= set(function.get("forbids", ())) and not sharing.vouches(checker.language, function)
 
-        def call(item: Core, key: tuple) -> None:
-            calls.setdefault((*key[:3], key[3] + OWN * (at(item) == ""), *key[4:]), origin(item.word))
-            if (why := danger(item)) and (item in reach.busy or not single(item)):
+        def call(item: Core, key: tuple, on: Core | None = None) -> None:
+            on = on or item  # what gives the object that a node ends
+            calls.setdefault((*key[:3], key[3] + OWN * (at(on) == ""), *key[4:]), origin(item.word))
+            if (why := danger(on)) and (on in reach.busy or not single(on)):
                 waiting.setdefault(why, set()).add((*key[:4], origin(item.word), *key[4:]))
 
         def record(found: Iterable[str], word: Word, label: str, is_caught: bool, hint: str = "") -> None:
@@ -361,8 +362,8 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
             if (named := layout.static_field(types, item)) is not None and not named[2]:  # any thread can change it
                 record(box_effs, item.word, next(v.text for p, v in zip(params, item.values) if p.takes == "Field"),
                        is_caught)
-            for key in [key for each in ends.get(item, ()) for key in dropped(each)]:
-                call(item, key)
+            for each, key in [(each, key) for each in ends.get(item, ()) for key in dropped(each)]:
+                call(item, key, each if isinstance(each, Core) else None)
             if releases.writes(types, item, new):
                 if at(item) != "":
                     direct.setdefault(WRITE, origin(item.word))

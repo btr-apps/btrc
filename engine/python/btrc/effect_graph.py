@@ -97,11 +97,12 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
     suspects = [key for key, info in nodes.items() if info.get("direct") or info.get("vcalls")]
 
     def after(state: int, to: tuple, made: bool, forbid: str) -> int:
-        """What is known in a function that some code calls. An object that is released is no other thread's
-        any more, and a function with the restriction is checked by itself."""
+        """What is known in a function that some code calls. An object that is released is no other thread's any more,
+        but its destructor can change what it was given. A function that says itself that any thread can call it is
+        checked by itself."""
         if forbid not in shared or state is OWNED:
             return state
-        if ends(to) or nodes.get(to, {}).get("vouches"):
+        if ends(to) and (made or state is not GIVEN) or nodes.get(to, {}).get("vouches"):
             return PLAIN
         if made or state is not SENT or not to[1].endswith("#"):
             return OWNED if made else state
