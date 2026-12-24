@@ -6,6 +6,8 @@ its private fields, so its parse says which these are. What is read from one sta
 program calls or stores: bounds.py keeps its proofs, and loop_reads.py has a loop read it once.
 """
 
+from itertools import chain
+
 from .loader import Language, split
 from .parser import LEAF, MANY, NODE
 
@@ -19,7 +21,8 @@ def uses(language: Language, tree: list, found: dict[str, set]) -> None:
     known to run only what its template has. `Assigned` has those that it
     assigns, without what a constructor assigns to its own object, and with "[]" after one that it only
     assigns a part of. `Self` has the members that it reads of `self`, "" for any other use of `self`, and
-    "." for a function that it calls and for a member of anything else."""
+    "." for a function that it calls and for a member of anything else. A call such as `Math.min(a, b)`, whose object
+    is one word, isn't in that but in `Static`, since the word can be a type."""
     assigned, read = found.setdefault("Assigned", set()), found.setdefault("Self", set())
 
     def visit(node: list, me: str, member: bool, place: str | None, inside: str) -> None:
@@ -36,7 +39,11 @@ def uses(language: Language, tree: list, found: dict[str, set]) -> None:
         direct = any(each[0] == NODE and len(each[4]) == 1 and each[4][0][::2] == [LEAF, me] for _, each in children)
         calls = any(each[0] == LEAF and parameter.takes == "Function" and not parameter.has("declares")
                     and each[2] not in language.types for parameter, each in children)
-        read.update([name if direct else "."] if name or calls else [], [""] if me and own else [])
+        word = next((each[2] for parameter, each in children if name and calls and each[0] == LEAF
+                     and parameter.takes == "Variable"), None)
+        if word is not None:
+            found.setdefault("Static", set()).add(f"{word}.{name}")
+        read.update([name if direct else "."] if (name or calls) and word is None else [], [""] if me and own else [])
         if name and place is not None and not (direct and inside == "constructor"):
             assigned.add(name + place)
         place = "[]" if place is not None and len(children) > 1 else place
@@ -51,34 +58,61 @@ def uses(language: Language, tree: list, found: dict[str, set]) -> None:
 
 
 def imported(path: str):
-    """The names that the modules which a module can use declare."""
+    """The names that the modules which a module can use declare, and the harmless functions of those."""
     [scope] = yield [("scope", path)]
     others = yield [("declarations", other) for other in scope["visible"]]
-    return {label.rpartition(".")[2] for each in others for label, *_ in each}
+    found = yield [("harmless", other) for other in scope["visible"]]
+    return {label.rpartition(".")[2] for each in others for label, *_ in each}, {*chain(*found)}
+
+
+def harmless(run, path: str):
+    """The static functions of a @native module's types that run no code of the program's by the rules of changes.py:
+    they forbid allocation, have no effect and take only numbers."""
+    language = run.language
+    table, parsed = yield [("table",), ("parse", path)]
+    if parsed is None or not language.cell or not table["native"][table["owner"][path]]:
+        return []
+    kinds = [(each.name, each.categories, not (each.reference_counted or each.heap or each.native or each.abstract))
+             for each in language.types.values()]
+    plain = {name for name, _, number in kinds if number} | {
+        word for _, words, number in kinds if number for word in words} - {
+        word for _, words, number in kinds if not number for word in words}
+    found: dict[str, bool] = {}
+    for each in parsed["declarations"]:
+        made = each["declares"]
+        if each["owner"] and made.get("kind") == "Function" and not made.get("constructor"):
+            limits = dict(made["generics"])
+            found[each["label"]] = found.get(each["label"], True) and not (made["object"] or made.get("effects")) and {
+                *language.cell.effects} <= {*made.get("forbids", ())} and all(
+                limits.get(type, type) in plain for type in made["parameters"])
+    return sorted(label for label, holds in found.items() if holds)
 
 
 def mark(language: Language, declared: list[dict], types: dict[str, dict], functions: dict[str, list],
-         others: set[str]) -> None:
+         others: set[str], safe: set[str]) -> None:
     """Adds to each class and structure of a file its fixed fields, each with whether its parts are fixed too.
     And to its functions whether a getter gives nothing else, and whether an inline one reads nothing else of an
     object that has no other fields. A function that has no object, or a structure, is alone if each node of it is
-    one that runs only its template, and each name is one of its own variables, of the structure's fields or of the
-    language's types, which nothing here or in `others` declares again: True if it can't make an object either. One
+    one that runs only its template or calls a function in `safe`, and each name is one of its own variables, of the
+    structure's fields or of the language's types, which nothing here or in `others` declares again: True if it can't
+    make an object either. One
     that reads a module's constant isn't, since that can be a structure with operators of its own. A structure
     is immutable if all its fields are fixed and it has no @mut method, so that only an assignment to its place
     changes it."""
     assigned = {name for each in declared for name in each["mentions"].get("Assigned", ())}
-    known = language.types.keys() - others - {each["declares"]["name"] for each in declared}
+    here = {each["declares"]["name"] for each in declared}
+    known = language.types.keys() - others - here
     members: dict[str, list] = {}
     for each in declared:
         members.setdefault(split(each["owner"] or "")[0], []).append((each, {*each["mentions"].get("Self", ())}))
     for word, type in (*types.items(), ("", {"fields": (), "functions": functions, "reference_counted": False})):
         names, own = {name for name, *_ in type["fields"]}, members.get(word, ())
         for each, used in own:
-            mentions = each["mentions"]
+            mentions, static = each["mentions"], {*each["mentions"].get("Static", ())}
+            owners = {name.partition(".")[0] for name in static}
             plain = "Prelude" not in mentions  # which has what an error is made of
             inside = each["declares"].get("kind") == "Function" and "Other" not in mentions and used <= names and (
-                known >= {*mentions["Function"], *mentions["TypeName"]})
+                static <= safe and not owners & here) and known >= {*mentions["Function"], *mentions["TypeName"]} - owners
             for function in type["functions"].get(each["declares"]["name"], ()):
                 if inside and function["n"] == each["n"] and (plain or function.get("forbids")) and not (
                         type["reference_counted"] and function.get("object")):
