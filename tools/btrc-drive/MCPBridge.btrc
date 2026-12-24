@@ -5,7 +5,7 @@ import BtrcDrive.Client;
 import Library.Commands.MCPServer;
 import Library.Core.Bytes.ASCII;
 import Library.Core.Data.{JSON, ParseError};
-import Library.System.Terminal;
+import Library.System.StdioStream;
 
 const i64 MCP_READ_CHUNK_BYTES = 4096;
 const i64 MCP_MAX_MESSAGE_BYTES = 4194304;
@@ -25,13 +25,17 @@ struct MCPFrame {
 
 /// Connects an MCP client that started this program to an app that is running.
 public class MCPBridge {
+	private const StdioStream stream;
 	private MemoryRange<u8> rxData;
 	private i64 rxPos = 0;
 	private i64 rxLen = 0;
 	private bool eofReached = false;
+	/// Whether the last message came with a `Content-Length:` header.
+	private bool isFramed = false;
 
-	/// Creates a bridge that hasn't read anything.
-	public MCPBridge() {
+	/// Creates a bridge that hasn't read anything. The caller closes `stream`.
+	public MCPBridge(StdioStream stream) {
+		self.stream = stream;
 		self.rxData = MemoryRange.allocate<u8>(MCP_READ_CHUNK_BYTES);
 	}
 
@@ -68,13 +72,7 @@ public class MCPBridge {
 		if (self.eofReached) {
 			return false;
 		}
-		string chunk = Stdio.readStdin(MCP_READ_CHUNK_BYTES);
-		if (chunk.isEmpty) {
-			self.eofReached = true;
-			return false;
-		}
-		MemoryRange<u8> bytes = chunk.toBytes();
-		i64 count = bytes.length;
+		i64 count = MCP_READ_CHUNK_BYTES;
 		if (self.rxLen > self.rxData.length - count) {
 			if (self.rxPos > 0) {
 				i64 rem = self.rxLen - self.rxPos;
@@ -97,9 +95,22 @@ public class MCPBridge {
 				self.rxData = grown;
 			}
 		}
-		self.rxData.copyRange(self.rxLen, bytes, 0, count);
-		self.rxLen += count;
-		return true;
+		i64 got = self.stream.read(self.rxData.slice(self.rxLen, count));
+		self.rxLen += got;
+		self.eofReached = got == 0;
+		return got > 0;
+	}
+
+	/// Takes the next `length` bytes as a text, and drops the `behind` bytes after them. Bytes that are no UTF-8 are gone too, and
+	/// throw an `EncodingError`.
+	private string take(i64 length, i64 behind) {
+		MemoryRange<u8> bytes = self.rxData.slice(self.rxPos, length);
+		self.rxPos += length + behind;
+		try {
+			return string.fromBytes(bytes);
+		} finally {
+			self.compactRx();
+		}
 	}
 
 	private bool ensureBytes(i64 minCount) {
@@ -120,10 +131,7 @@ public class MCPBridge {
 						throw FormatError("MCP input line exceeds maximum message size");
 					}
 					i64 trimLen = (rawLen > 0 && self.rxData[i - 1] == '\r') ? rawLen - 1 : rawLen;
-					string out = string.fromBytes(self.rxData.slice(self.rxPos, trimLen), trimLen);
-					self.rxPos = i + 1;
-					self.compactRx();
-					return out;
+					return self.take(trimLen, rawLen + 1 - trimLen);
 				}
 			}
 			if (self.rxLen - self.rxPos > MCP_MAX_MESSAGE_BYTES) {
@@ -138,10 +146,7 @@ public class MCPBridge {
 					throw FormatError("MCP input line exceeds maximum message size");
 				}
 				i64 trimLen = (rem > 0 && self.rxData[self.rxLen - 1] == '\r') ? rem - 1 : rem;
-				string tail = string.fromBytes(self.rxData.slice(self.rxPos, trimLen), trimLen);
-				self.rxPos = self.rxLen;
-				self.compactRx();
-				return tail;
+				return self.take(trimLen, rem - trimLen);
 			}
 		}
 		return null;
@@ -158,7 +163,8 @@ public class MCPBridge {
 				self.compactRx();
 				continue;
 			}
-			if (peek == '{' || peek == '[') {
+			self.isFramed = peek != '{' && peek != '[';
+			if (!self.isFramed) {
 				string? line = self.readLine();
 				if (line == null) {
 					return null;
@@ -207,20 +213,25 @@ public class MCPBridge {
 			if (!self.ensureBytes(contentLength)) {
 				throw FormatError("unexpected EOF reading Content-Length MCP body");
 			}
-			string body = string.fromBytes(self.rxData.slice(self.rxPos, contentLength), contentLength);
-			self.rxPos += contentLength;
-			self.compactRx();
-			return MCPFrame(body, true);
+			return MCPFrame(self.take(contentLength, 0), true);
 		}
 		return null;
 	}
 
-	private static void writeMessage(string payload, bool useContentLength) {
-		if (useContentLength) {
-			Stdio.writeStdout(f"Content-Length: {payload.length}\r\n\r\n{payload}");
-		} else {
-			Stdio.writeStdout(f"{payload}\n");
+	private void writeMessage(string payload, bool useContentLength) {
+		self.stream.writeText(useContentLength ? f"Content-Length: {payload.length}\r\n\r\n{payload}" : f"{payload}\n");
+	}
+
+	/// The next message, or null at the end. One that is no UTF-8 is answered with an error, and the next one is read.
+	private MCPFrame? nextMessage() {
+		while (true) {
+			try {
+				return self.readMessage();
+			} catch (EncodingError wrong) {
+				self.writeMessage(MCPServer.refusal(JSONValue.Null, RpcError.Parse, wrong.message()), self.isFramed);
+			}
 		}
+		return null;
 	}
 
 	/// Passes a client's message on to the app, and returns the app's answer. A message without an `id` wants no answer, and the
@@ -247,14 +258,14 @@ public class MCPBridge {
 	/// Passes on every message from standard input until it ends, and returns how many there were.
 	public i64 serve(DriverClient client) {
 		i64 passed = 0;
-		MCPFrame? frame = self.readMessage();
+		MCPFrame? frame = self.nextMessage();
 		while (frame != null) {
 			string? answer = MCPBridge.passOn(client, frame.body);
 			if (answer != null) {
-				MCPBridge.writeMessage(answer, frame.useContentLength);
+				self.writeMessage(answer, frame.useContentLength);
 			}
 			passed += 1;
-			frame = self.readMessage();
+			frame = self.nextMessage();
 		}
 		return passed;
 	}
