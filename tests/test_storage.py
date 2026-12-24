@@ -243,6 +243,85 @@ class Containers(Case):
         }
         """)
 
+    def test_an_object_lasts_while_a_method_changes_a_struct_in_it(self):
+        self.prints(["107", "2 0", "205", "500", "3 0", "314", "4 0", "400"], "Outer o = Outer();", *(
+            f'{each}; Console.print(f"{{o.a.id}} {{o.a.slip.n}}");' for each in (
+                "o.a.slip.change(o, Inner(2))", "o.a.slip.size = Inner(5).slip.other(o)", "o.a.slip.from = o")), before="""
+        struct Slip {
+            public i64 n = 0;
+            public i64 size { get => self.n; set { self.n = value; } }
+            public Outer from { get => Outer(); set { value.a = Inner(4); self.n = 14; } }
+            @mut public void change(Outer o, Inner other) { o.a = other; self.n = 7; }
+            public i64 other(Outer o) { o.a = Inner(3); return 5; }
+        }
+        class Inner {
+            public i64 id;
+            public Slip slip = Slip();
+            public Inner(i64 id) { self.id = id; }
+            ~Inner() { Console.print(self.slip.n + self.id * 100); }
+        }
+        class Outer { public Inner a = Inner(1); }
+        """)
+
+    def test_an_object_whose_constructor_throws_lasts_as_long_as_something_has_it(self):
+        make = 'try { Late late = Late(register); Console.print(late.n); } catch (StateError e) { Console.print("caught"); }'
+        self.prints(["caught", "1", "ab 5", "1 1", "null", "0 -1", "caught", "1 0"], "Register register = Register();",
+                    make, "Console.print(register.all.length);",
+                    'Console.print(f"{register.all[0].name} {register.all[0].n}");', "register.last = register.all[0];",
+                    "Count.show();", "register.all.clear();", 'Console.print(register.last == null ? "null" : "kept");',
+                    "Count.show();", "register.full = true;", make, "Count.show();", before=COUNTED + """
+        class Register { public Vector<Late> all = []; @weak public Late? last = null; public bool full = false; }
+        class Late {
+            public string name = "a" + "b";
+            public i64 n = 5;
+            Leaf leaf = Leaf();
+            public Late(Register register) {
+                if (!register.full) { register.all.push(self); }
+                throw StateError("late");
+            }
+            ~Late() { Console.print("never"); }
+        }
+        """)
+
+    def test_a_constant_can_be_an_object(self):
+        self.prints(["5", "6", "6!", "6", "2", "7"], "const Item one = make(5);", "Console.print(one.n);", "one.n = 6;",
+                    "Console.print(use(one));", 'const string text = f"{one.n}!";', "Console.print(text);",
+                    "const Holder holder = Holder(one);", "Console.print(holder.item.n);", "const Vector<i64> list = [1, 2];",
+                    "Console.print(list.length);", "const Item? other = make(7);",
+                    "if (other != null) { Console.print(other.n); }", before="""
+        class Item { public i64 n; public Item(i64 n) { self.n = n; } }
+        struct Holder { public Item item; }
+        Item make(i64 n) { return Item(n); }
+        i64 use(Item item) { return item.n; }
+        """)
+
+    @unittest.expectedFailure  # a realtime function never makes an object a candidate for the collector: phase 2
+    def test_a_cycle_that_a_realtime_function_drops_is_found(self):
+        self.prints(["1 0"], "Player player = Player();", "player.fill();", "Runtime.collectCycles();", "player.drop();",
+                    "Runtime.collectCycles();", "Count.show();", before=COUNTED + """
+        class Voice { public Voice? me = null; Leaf leaf = Leaf(); }
+        class Player {
+            Voice? one = null;
+            public void fill() { Voice voice = Voice(); voice.me = voice; self.one = voice; }
+            @realtime public void drop() { self.one = null; }
+        }
+        """)
+
+    @unittest.expectedFailure  # each destructor ends the next object while it runs, so the stack grows: phase 2
+    def test_a_long_chain_whose_destructors_clear_their_lists_ends(self):
+        self.prints(["made", "done"], "Node? root = chain(100000);", 'Console.print("made");', "root = null;",
+                    'Console.print("done");', before="""
+        class Node {
+            public Vector<Node> next = [];
+            ~Node() { try { self.next.clear(); } catch (IError e) { } }
+        }
+        Node chain(i64 length) {
+            Node root = Node();
+            for (i64 i = 0; i < length; i += 1) { Node next = Node(); next.next.push(root); root = next; }
+            return root;
+        }
+        """)
+
     def test_a_destructor_in_a_cycle_finds_what_its_container_has(self):
         for container, put, take in (
                 ("Pools.SlabPool", "ME.peers.acquire(OTHER);", "Node? taken = self.peers.release(0);"),

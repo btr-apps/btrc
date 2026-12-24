@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -20,6 +21,7 @@ MARK = re.compile(r"^#.*", re.MULTILINE)  # gcc writes them around a value that 
 ASKED = re.compile(rb'__has_include(?:_next)?\s*\(\s*[<"]([^>"\n]+)[>"]')
 NAMED = re.compile(rb'(?:__has_)?(?:include|include_next|import)\s*\(?\s*[<"]([^>"\n]+)[>"]')
 FAILED = re.compile(r"\b(?:fatal )?error: ")
+SEARCH = "search starts here:\n"
 FOLDER = re.compile(r"^ (/.*?)( \(framework directory\))?$", re.MULTILINE)
 VALUES = "btrc values"  # the name of the lines after the headers, one for each macro that is asked for
 
@@ -60,11 +62,12 @@ class Source:
         ends = "".join(f'"{VALUES}:{name}" {name}\n' for name in names)
         whole = f'{words(conv)}#line 1 "{MANIFEST}"\n{text}\n#line 1 "{VALUES}"\n{ends}'
         ran = subprocess.run([*conv.command, "-v", "-E", "-dD", "-dI", "-x", language, "-"], input=whole, cwd="/",
-                             capture_output=True, encoding="utf-8", errors="replace")
+                             env={**os.environ, "LC_ALL": "C"}, capture_output=True, encoding="utf-8", errors="replace")
         errors = [line for line in ran.stderr.splitlines() if FAILED.search(line)]  # a macro may have no value
         self.error = "" if ran.returncode == 0 else next(
             (line for line in errors if not line.startswith(VALUES)), "" if errors else ran.stderr)
-        self.folders = [(Path(path), bool(framework)) for path, framework in FOLDER.findall(ran.stderr)]
+        self.folders = [(Path(path), bool(framework)) for path, framework in FOLDER.findall(
+            ran.stderr.partition(SEARCH)[2])]
         output, _, ends = ran.stdout.partition(f'# 1 "{VALUES}"')
         each = MARK.sub("", ends).split(f'"{VALUES}:')[1:]
         self.values = {name: C_TOKEN.findall(body) for name, _, body in (one.partition('"') for one in each)}
