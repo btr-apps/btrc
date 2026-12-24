@@ -1,0 +1,602 @@
+//! Runs each method of each container while a destructor runs another one on the same container: at the end of each
+//! item, and at each place where the cycle collector starts. It prints only what is wrong, and `done`.
+
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Deque;
+import Library.Core.Collections.HandleTable;
+import Library.Core.Collections.Heap;
+import Library.Core.Collections.IntervalIndex;
+import Library.Core.Collections.WeightedCache;
+import Library.Core.Pools.RingWindow;
+import Library.Core.Pools.SlabPool;
+import Library.Core.Pools.SlotPool;
+
+/// The act that a destructor runs: that of the item, or of the cycle, that ends when `left` others have.
+class Turn {
+	Function<void()>? act = null;
+	bool cyclic = false;
+	i64 left = 0;
+	public bool isTaken { get => self.act != null; }
+	public void take(bool cyclic, i64 left, Function<void()> act) {
+		self.cyclic = cyclic;
+		self.left = left;
+		self.act = act;
+	}
+	public void pass(bool cyclic) {
+		Function<void()>? act = self.act;
+		if (act == null || cyclic != self.cyclic) {
+			return;
+		}
+		if (self.left > 0) {
+			self.left -= 1;
+			return;
+		}
+		self.act = null;
+		act();
+	}
+	/// Whether the act has run.
+	public bool over() {
+		bool ran = self.act == null;
+		self.act = null;
+		return ran;
+	}
+}
+
+class Item {
+	public i64 id;
+	Turn turn;
+	public Item(i64 id, Turn turn) {
+		self.id = id;
+		self.turn = turn;
+	}
+	~Item() {
+		try {
+			self.turn.pass(false);
+		} catch (IError error) {}
+	}
+}
+
+string idOf(Item? item) {
+	return item == null ? "null" : f"{item.id}";
+}
+
+/// An object that only refers to itself, so the collector ends it, and it leaves the next one.
+class Garbage {
+	Garbage? same = null;
+	Turn turn;
+	public Garbage(Turn turn) {
+		self.turn = turn;
+	}
+	public static void leave(Turn turn) {
+		Garbage made = Garbage(turn);
+		made.same = made;
+	}
+	~Garbage() {
+		if (self.turn.isTaken) {
+			Garbage.leave(self.turn);
+		}
+		try {
+			self.turn.pass(true);
+		} catch (IError error) {}
+	}
+}
+
+class Step<C> {
+	public string name;
+	Function<string(C)> act;
+	public Step(string name, Function<string(C)> act) {
+		self.name = name;
+		self.act = act;
+	}
+	public string on(C container) {
+		try {
+			Function<string(C)> act = self.act;
+			return act(container);
+		} catch (IError error) {
+			return "error";
+		}
+	}
+}
+
+/// Runs each step while a destructor runs another step on the same container, with one run for each destructor that the
+/// step can reach. What the two return and leave in the container is what they do one after the other.
+void check<C>(Turn turn, string name, Function<C()> make, Function<string(C)> show, Vector<Step<C>> steps) {
+	i64 items = 0;
+	i64 cycles = 0;
+	for step in steps {
+		for other in steps {
+			C first = make();
+			string stepFirst = step.on(first);
+			string otherSecond = other.on(first);
+			string before = f"{stepFirst}, {otherSecond}:{show(first)}";
+			C second = make();
+			string otherFirst = other.on(second);
+			string stepSecond = step.on(second);
+			string after = f"{stepSecond}, {otherFirst}:{show(second)}";
+			for cyclic in [false, true] {
+				bool again = true;
+				i64 number = 0;
+				while (again) {
+					C container = make();
+					string said = "";
+					Runtime.collectCycles();
+					turn.take(cyclic, number, () => {
+						said = other.on(container);
+					});
+					if (cyclic) {
+						Garbage.leave(turn);
+					}
+					string result = step.on(container);
+					again = turn.over();
+					number += 1;
+					string seen = f"{result}, {said}:{show(container)}";
+					if (!again) {
+						continue;
+					}
+					if (cyclic) {
+						cycles += 1;
+					} else {
+						items += 1;
+					}
+					if (seen != before && seen != after) {
+						Console.print(f"{name}: {other.name} in {step.name}, {cyclic ? "collection" : "end of an item"} {number}, gives {seen}, not {before} or {after}");
+						again = false;
+					}
+				}
+			}
+		}
+	}
+	if (items == 0 || cycles == 0) {
+		Console.print(f"{name}: no destructor ran in any step");
+	}
+}
+
+void vectors(Turn turn) {
+	Vector<Step<Vector<Item>>> steps = [];
+	steps.push(Step<Vector<Item>>("push", (c) => {
+		c.push(Item(9, turn));
+		return "";
+	}));
+	steps.push(Step<Vector<Item>>("pop", (c) => {
+		return idOf(c.pop());
+	}));
+	steps.push(Step<Vector<Item>>("insert", (c) => {
+		c.insert(1, Item(5, turn));
+		return "";
+	}));
+	steps.push(Step<Vector<Item>>("removeAt", (c) => {
+		return idOf(c.removeAt(1));
+	}));
+	steps.push(Step<Vector<Item>>("swapRemove", (c) => {
+		return idOf(c.swapRemove(0));
+	}));
+	steps.push(Step<Vector<Item>>("clear", (c) => {
+		c.clear();
+		return "";
+	}));
+	steps.push(Step<Vector<Item>>("reserve", (c) => {
+		c.reserve(50);
+		return "";
+	}));
+	steps.push(Step<Vector<Item>>("resize", (c) => {
+		c.resize(9, Item(3, turn));
+		return "";
+	}));
+	steps.push(Step<Vector<Item>>("shorten", (c) => {
+		c.resize(1, Item(3, turn));
+		return "";
+	}));
+	steps.push(Step<Vector<Item>>("set", (c) => {
+		c.set(0, Item(4, turn));
+		return "";
+	}));
+	steps.push(Step<Vector<Item>>("reverse", (c) => {
+		c.reverse();
+		return "";
+	}));
+	steps.push(Step<Vector<Item>>("clone", (c) => {
+		return f"{c.clone().length}";
+	}));
+	check(turn, "Vector", () => {
+		Vector<Item> c = Vector<Item>(3);
+		c.push(Item(1, turn));
+		c.push(Item(2, turn));
+		c.push(Item(3, turn));
+		return c;
+	}, (c) => {
+		string text = "";
+		for item in c {
+			text = f"{text} {item.id}";
+		}
+		return text;
+	}, steps);
+}
+
+void deques(Turn turn) {
+	Vector<Step<Deque<Item>>> steps = [];
+	steps.push(Step<Deque<Item>>("pushBack", (c) => {
+		c.pushBack(Item(9, turn));
+		return "";
+	}));
+	steps.push(Step<Deque<Item>>("pushFront", (c) => {
+		c.pushFront(Item(10, turn));
+		return "";
+	}));
+	steps.push(Step<Deque<Item>>("popBack", (c) => {
+		return idOf(c.popBack());
+	}));
+	steps.push(Step<Deque<Item>>("popFront", (c) => {
+		return idOf(c.popFront());
+	}));
+	steps.push(Step<Deque<Item>>("clear", (c) => {
+		c.clear();
+		return "";
+	}));
+	steps.push(Step<Deque<Item>>("reserve", (c) => {
+		c.reserve(50);
+		return "";
+	}));
+	steps.push(Step<Deque<Item>>("set", (c) => {
+		c.set(1, Item(4, turn));
+		return "";
+	}));
+	check(turn, "Deque", () => {
+		Deque<Item> c = Deque<Item>(8);
+		for (i64 i = 3; i <= 8; i += 1) {
+			c.pushBack(Item(i, turn));
+		}
+		c.pushFront(Item(2, turn));
+		c.pushFront(Item(1, turn));
+		return c;
+	}, (c) => {
+		string text = "";
+		for item in c {
+			text = f"{text} {item.id}";
+		}
+		return text;
+	}, steps);
+}
+
+class Handles {
+	public HandleTable<Item> table = HandleTable<Item>(3);
+	public Vector<u64> made = [];
+	public Handles(Turn turn) {
+		for (i64 i = 1; i <= 3; i += 1) {
+			self.made.push(self.table.insert(Item(i, turn)));
+		}
+	}
+}
+
+string handleTable(Handles c) {
+	string text = f"{c.table.length}";
+	for (i64 id = 1; id <= 12; id += 1) {
+		for handle in c.made {
+			Item? item = c.table.get(handle);
+			if (item != null && item.id == id) {
+				text = f"{text} {id}";
+			}
+		}
+	}
+	return text;
+}
+
+void handles(Turn turn) {
+	Vector<Step<Handles>> steps = [];
+	steps.push(Step<Handles>("insert", (c) => {
+		c.made.push(c.table.insert(Item(9, turn)));
+		return "";
+	}));
+	steps.push(Step<Handles>("remove", (c) => {
+		return idOf(c.table.remove(c.made[0]));
+	}));
+	steps.push(Step<Handles>("set", (c) => {
+		return f"{c.table.set(c.made[0], Item(4, turn))}";
+	}));
+	steps.push(Step<Handles>("clear", (c) => {
+		c.table.clear();
+		return "";
+	}));
+	check(turn, "HandleTable", () => {
+		return Handles(turn);
+	}, (c) => {
+		return handleTable(c);
+	}, steps);
+	check(turn, "HandleTable with a free slot", () => {
+		Handles c = Handles(turn);
+		c.table.remove(c.made[2]);
+		return c;
+	}, (c) => {
+		return handleTable(c);
+	}, steps);
+}
+
+void slabs(Turn turn) {
+	Vector<Step<SlabPool<Item>>> steps = [];
+	steps.push(Step<SlabPool<Item>>("acquire", (c) => {
+		return f"{c.acquire(Item(9, turn)) >= 0}";
+	}));
+	steps.push(Step<SlabPool<Item>>("release", (c) => {
+		return idOf(c.release(0));
+	}));
+	steps.push(Step<SlabPool<Item>>("set", (c) => {
+		return f"{c.set(0, Item(4, turn))}";
+	}));
+	steps.push(Step<SlabPool<Item>>("clear", (c) => {
+		c.clear();
+		return "";
+	}));
+	check(turn, "SlabPool", () => {
+		SlabPool<Item> c = SlabPool<Item>(3);
+		c.acquire(Item(1, turn));
+		c.acquire(Item(2, turn));
+		return c;
+	}, (c) => {
+		string text = f"{c.length}";
+		for (i64 id = 1; id <= 9; id += 1) {
+			for (i64 slot = 0; slot < c.capacity; slot += 1) {
+				Item? item = c.get(slot);
+				if (item != null && item.id == id) {
+					text = f"{text} {id}";
+				}
+			}
+		}
+		return text;
+	}, steps);
+}
+
+void slots(Turn turn) {
+	Vector<Step<SlotPool<Item>>> steps = [];
+	steps.push(Step<SlotPool<Item>>("load", (c) => {
+		Item made = Item(70, turn);
+		var (slot, generation) = c.acquireSlot(7);
+		return f"{c.commit(slot, generation, made)}";
+	}));
+	steps.push(Step<SlotPool<Item>>("acquire", (c) => {
+		var (slot, generation) = c.acquireSlot(8);
+		return f"{slot >= 0}";
+	}));
+	steps.push(Step<SlotPool<Item>>("release", (c) => {
+		c.releaseSlot(c.findSlot(1));
+		return "";
+	}));
+	steps.push(Step<SlotPool<Item>>("evict", (c) => {
+		c.evictInvisible();
+		return "";
+	}));
+	check(turn, "SlotPool", () => {
+		SlotPool<Item> c = SlotPool<Item>(3);
+		for (i64 key = 1; key <= 2; key += 1) {
+			var (slot, generation) = c.acquireSlot(key);
+			c.commit(slot, generation, Item(key * 10, turn));
+		}
+		return c;
+	}, (c) => {
+		string text = f"{c.length}";
+		for (i64 key = 1; key <= 9; key += 1) {
+			i64 slot = c.findSlot(key);
+			if (slot >= 0) {
+				text = f"{text} {key}={idOf(c.payloadOf(slot))}";
+			}
+		}
+		return text;
+	}, steps);
+}
+
+void windows(Turn turn) {
+	Vector<Step<RingWindow<Item>>> steps = [];
+	steps.push(Step<RingWindow<Item>>("push", (c) => {
+		c.push(Item(9, turn));
+		return "";
+	}));
+	steps.push(Step<RingWindow<Item>>("push another", (c) => {
+		c.push(Item(8, turn));
+		return "";
+	}));
+	steps.push(Step<RingWindow<Item>>("clear", (c) => {
+		c.clear();
+		return "";
+	}));
+	check(turn, "RingWindow", () => {
+		RingWindow<Item> c = RingWindow<Item>(3);
+		for (i64 i = 1; i <= 4; i += 1) {
+			c.push(Item(i, turn));
+		}
+		return c;
+	}, (c) => {
+		string text = "";
+		for item in c {
+			text = f"{text} {item.id}";
+		}
+		return text;
+	}, steps);
+}
+
+void maps(Turn turn) {
+	Vector<Step<Map<string, Item>>> steps = [];
+	steps.push(Step<Map<string, Item>>("add", (c) => {
+		c["new"] = Item(9, turn);
+		return "";
+	}));
+	steps.push(Step<Map<string, Item>>("add another", (c) => {
+		c["other"] = Item(8, turn);
+		return "";
+	}));
+	steps.push(Step<Map<string, Item>>("replace", (c) => {
+		c["k1"] = Item(7, turn);
+		return "";
+	}));
+	steps.push(Step<Map<string, Item>>("remove", (c) => {
+		return idOf(c.remove("k1"));
+	}));
+	steps.push(Step<Map<string, Item>>("get", (c) => {
+		return idOf(c["k1"]);
+	}));
+	steps.push(Step<Map<string, Item>>("clear", (c) => {
+		c.clear();
+		return "";
+	}));
+	steps.push(Step<Map<string, Item>>("keyAt", (c) => {
+		return c.keyAt(1);
+	}));
+	Function<string(Map<string, Item>)> show = (c) => {
+		string text = f"{c.length}";
+		for key in c.keys() {
+			text = f"{text} {key}={idOf(c[key])}";
+		}
+		return text;
+	};
+	Vector<i64> sizes = [1, 5, 8, 9];
+	for size in sizes {
+		check(turn, f"Map of {size}", () => {
+			Map<string, Item> c = {};
+			for (i64 i = 0; i < size; i += 1) {
+				c[f"k{i}"] = Item(i, turn);
+			}
+			return c;
+		}, show, steps);
+	}
+	check(turn, "Map with removed entries", () => {
+		Map<string, Item> c = {};
+		for (i64 i = 0; i < 17; i += 1) {
+			c[f"k{i}"] = Item(i, turn);
+		}
+		for (i64 i = 2; i < 10; i += 1) {
+			c.remove(f"k{i}");
+		}
+		return c;
+	}, show, steps);
+}
+
+void heaps(Turn turn) {
+	Vector<Step<Heap<Item>>> steps = [];
+	steps.push(Step<Heap<Item>>("push", (c) => {
+		c.push(Item(0, turn));
+		return "";
+	}));
+	steps.push(Step<Heap<Item>>("push another", (c) => {
+		c.push(Item(12, turn));
+		return "";
+	}));
+	steps.push(Step<Heap<Item>>("pop", (c) => {
+		return idOf(c.pop());
+	}));
+	steps.push(Step<Heap<Item>>("clear", (c) => {
+		c.clear();
+		return "";
+	}));
+	check(turn, "Heap", () => {
+		Heap<Item> c = Heap<Item>((a, b) => a.id - b.id);
+		for (i64 i = 8; i > 0; i -= 1) {
+			c.push(Item(i, turn));
+		}
+		return c;
+	}, (c) => {
+		string text = "";
+		while (!c.isEmpty) {
+			text = f"{text} {idOf(c.pop())}";
+		}
+		return text;
+	}, steps);
+}
+
+void caches(Turn turn) {
+	Vector<Step<WeightedCache<string, Item>>> steps = [];
+	steps.push(Step<WeightedCache<string, Item>>("put", (c) => {
+		return f"{c.put("new", Item(9, turn), 2)}";
+	}));
+	steps.push(Step<WeightedCache<string, Item>>("replace", (c) => {
+		return f"{c.put("k1", Item(8, turn), 2)}";
+	}));
+	steps.push(Step<WeightedCache<string, Item>>("get", (c) => {
+		return idOf(c["k0"]);
+	}));
+	steps.push(Step<WeightedCache<string, Item>>("remove", (c) => {
+		return idOf(c.remove("k1"));
+	}));
+	steps.push(Step<WeightedCache<string, Item>>("clear", (c) => {
+		c.clear();
+		return "";
+	}));
+	check(turn, "WeightedCache", () => {
+		WeightedCache<string, Item> c = WeightedCache<string, Item>(8);
+		for (i64 i = 0; i < 8; i += 1) {
+			c.put(f"k{i}", Item(i, turn));
+		}
+		return c;
+	}, (c) => {
+		string text = f"{c.length} {c.totalWeight}";
+		for (i64 i = 0; i < 8; i += 1) {
+			if (c.has(f"k{i}")) {
+				text = f"{text} k{i}={idOf(c.peek(f"k{i}"))}";
+			}
+		}
+		return c.has("new") ? f"{text} new={idOf(c.peek("new"))}" : text;
+	}, steps);
+}
+
+void intervals(Turn turn) {
+	Vector<Step<IntervalIndex<Item>>> steps = [];
+	steps.push(Step<IntervalIndex<Item>>("insert", (c) => {
+		c.insert(0, 9, Item(9, turn));
+		return "";
+	}));
+	steps.push(Step<IntervalIndex<Item>>("clear", (c) => {
+		c.clear();
+		return "";
+	}));
+	steps.push(Step<IntervalIndex<Item>>("query", (c) => {
+		return f"{c.queryPoint(3).length}";
+	}));
+	check(turn, "IntervalIndex", () => {
+		IntervalIndex<Item> c = IntervalIndex<Item>();
+		for (i64 i = 1; i <= 4; i += 1) {
+			c.insert(i, i + 2, Item(i, turn));
+		}
+		return c;
+	}, (c) => {
+		string text = f"{c.length}";
+		for item in c.queryRange(0, 20) {
+			text = f"{text} {item.id}";
+		}
+		return text;
+	}, steps);
+}
+
+void arrays(Turn turn) {
+	Vector<Step<Array<Item>>> steps = [];
+	steps.push(Step<Array<Item>>("set", (c) => {
+		c[1] = Item(9, turn);
+		return "";
+	}));
+	steps.push(Step<Array<Item>>("set another", (c) => {
+		c[0] = Item(8, turn);
+		return "";
+	}));
+	steps.push(Step<Array<Item>>("clone", (c) => {
+		return f"{c.clone().length}";
+	}));
+	check(turn, "Array", () => {
+		return Array.fromIterable<Item>([Item(1, turn), Item(2, turn), Item(3, turn)]);
+	}, (c) => {
+		string text = "";
+		for item in c {
+			text = f"{text} {item.id}";
+		}
+		return text;
+	}, steps);
+}
+
+void main() {
+	vectors(Turn());
+	deques(Turn());
+	handles(Turn());
+	slabs(Turn());
+	slots(Turn());
+	windows(Turn());
+	maps(Turn());
+	heaps(Turn());
+	caches(Turn());
+	intervals(Turn());
+	arrays(Turn());
+	Console.print("done");
+}
