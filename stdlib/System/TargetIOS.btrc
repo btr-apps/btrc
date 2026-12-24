@@ -2,6 +2,6 @@
 
 import Library.System.PlatformTable;
 
-@inline @realtime TargetOs currentTargetOs() {
-	return TargetOs.IOS;
+@inline @realtime TargetOS currentTargetOs() {
+	return TargetOS.IOS;
 }

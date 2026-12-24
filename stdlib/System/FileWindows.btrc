@@ -435,7 +435,7 @@ FileInfo winDeviceInfo(string path) {
 	try {
 		winOpenToAsk(path, true).close();
 	} catch (PlatformError e) {
-		if (winIsMissing(e)) {
+		if (e.kind == ErrorKind.NotFound) {
 			throw e.at(path);
 		}
 	}

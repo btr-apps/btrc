@@ -78,6 +78,21 @@ public class DriverClient {
 		return line;
 	}
 
+	/// The fields of `line`, which the app sent as its answer to the request with this `id`. Throws a `FormatError` when it is
+	/// something else.
+	static Map<string, JSONValue> answerTo(JSONValue id, string line) {
+		Map<string, JSONValue>? answer = JSON.asObject(JSON.parse(line));
+		if (answer != null) {
+			JSONValue answered = answer["id"] || JSONValue.Null;
+			bool isFor = JSON.stringify(answered) == JSON.stringify(id);
+			// An app that couldn't read a request doesn't know its id.
+			if (isFor && answer.has("result") || (isFor || JSON.isNull(answered)) && JSON.asObject(answer["error"]) != null) {
+				return answer;
+			}
+		}
+		throw FormatError("what the app sent isn't an answer to the request");
+	}
+
 	/// Runs a tool of the app, which is one of the driver or a command of the app, and returns what it answers. Throws a
 	/// `StateError` with the app's reason when the app refused or failed.
 	public JSONValue call(string tool, Map<string, JSONValue>? arguments = null) {
@@ -85,10 +100,7 @@ public class DriverClient {
 		self.nextReqId += 1;
 		JSONValue parameters = JSONValue.Object({"name": JSONValue.Text(tool), "arguments": JSONValue.Object(arguments || Map<string, JSONValue>())});
 		string line = self.forward(JSON.stringify(JSONValue.Object({"jsonrpc": JSONValue.Text("2.0"), "id": JSONValue.Int(id), "method": JSONValue.Text("tools/call"), "params": parameters}), sortKeys = true));
-		Map<string, JSONValue>? answer = JSON.asObject(JSON.parse(line));
-		if (answer == null || JSON.asInt(answer["id"]) != id) {
-			throw FormatError(f"the app's answer to '{tool}' isn't one to that request");
-		}
+		Map<string, JSONValue> answer = DriverClient.answerTo(JSONValue.Int(id), line);
 		Map<string, JSONValue>? refused = JSON.asObject(answer["error"]);
 		if (refused != null) {
 			throw StateError(f"'{tool}' failed ({JSON.asInt(refused["code"]) || 0}): {JSON.asString(refused["message"]) || "no reason given"}");
