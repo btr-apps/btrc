@@ -114,13 +114,13 @@ class Effects(Case):
             "bad();",
             before="class Box {\n\tpublic i64 x = 1;\n}\n@alloc(arena)\nvoid bad() {\n\tBox b = Box();\n}\n\n",
             corpus="Gallery")
-        # @ui forbids @blocking(...) and Console.print (including transitive string.printLine -> Memory.writeLine).
+        # @ui forbids @blocking(...) and Console.print (including transitive ConsoleOutput.writeLine -> Memory.writeLine).
         self.reports(
             "Program.btrc:5:2: error E0136: 'ioWork' has effect 'blocks:io', forbidden here (blocks)",
             "bad();",
             before="@blocking(io)\nvoid ioWork() {}\n@ui\nvoid bad() {\n\tioWork();\n}\n\n", corpus="Gallery")
         self.reports(
-            "Program.btrc:3:2: error E0136: 'bad' forbids 'blocks', reached 'blocks:io' via bad > string.printLine",
+            "Program.btrc:3:2: error E0136: 'bad' forbids 'blocks', reached 'blocks:io' via bad > ConsoleOutput.writeLine",
             "bad();",
             before='@ui\nvoid bad() {\n\tConsole.print("hi");\n}\n\n', corpus="Gallery")
         # Self-contradictory annotations.
@@ -404,7 +404,7 @@ class Effects(Case):
             "Console.print(bad());",
             before="@noThrow\ni64 bad(i64 x = i64(10) / i64(0)) { return x; }\n\n", corpus="Gallery")
         self.reports(
-            "Program.btrc:3:19: error E0136: 'badUi' forbids 'blocks', reached 'blocks:io' via badUi > doIo > string.printLine",
+            "Program.btrc:3:19: error E0136: 'badUi' forbids 'blocks', reached 'blocks:io' via badUi > doIo > ConsoleOutput.writeLine",
             "Console.print(badUi());",
             before='i64 doIo() { Console.print("hi"); return 1; }\n@ui\ni64 badUi(i64 x = doIo()) { return x; }\n\n',
             corpus="Gallery")
