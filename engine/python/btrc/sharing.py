@@ -72,12 +72,13 @@ class Fields:
         return not isinstance(self.types[type], UserType) and self.checker.language.box_effects <= self.types[type].forbids
 
     def source(self, node) -> set[tuple]:
-        """The fields that a value's object can have come from, or belong to."""
+        """The fields that a value's object can have come from, or belong to. One that a guard gives is under its lock."""
         if isinstance(node, list):
             return set().union(*map(self.source, node))
         if isinstance(node, Local):
             return self.has.get(node.source or node, set())
-        if not isinstance(node, Core) or node.values is None or not releases.counted(self.types, node.type):
+        if not isinstance(node, Core) or node.values is None or not releases.counted(self.types, node.type) or (
+                releases.called(node).get("exclusive")):
             return set()
         own = self.field(node)
         return {each for each in [own] if each and each[2]}.union(*map(self.source, node.values))

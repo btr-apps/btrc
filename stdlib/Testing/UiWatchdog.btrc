@@ -97,8 +97,23 @@ class StallLog {
 	FoundStall[WATCHDOG_EVENT_RING_CAPACITY] kept = [FoundStall(); WATCHDOG_EVENT_RING_CAPACITY];
 	/// How many stalls there were, as far as this log knows.
 	i64 count = 0;
+	/// The stalls that heartbeats have ended since the log was last used.
+	private SPSCReader<FoundStall> ended;
 
-	StallLog() {}
+	StallLog(SPSCReader<FoundStall> ended) {
+		self.ended = ended;
+	}
+
+	/// Takes in the stalls that heartbeats have ended.
+	void takeEnded() {
+		for (i64 taken = 0; taken < self.ended.capacity; taken += 1) {
+			FoundStall? found = self.ended.tryPop();
+			if (found == null) {
+				return;
+			}
+			self.keep(found);
+		}
+	}
 
 	/// Adds a new stall, or makes the one that is here as long as `found` says.
 	@noThrow void keep(FoundStall found) {
@@ -148,16 +163,19 @@ class WatchdogShared {
 	Atomic<i64> longestSeen = Atomic<i64>(0);
 	const i64 thresholdNanos;
 	const i64 pollIntervalMs;
-	/// Only the thread that is writing a heartbeat puts something in, and only one that has the log takes it out.
-	SPSCRing<FoundStall> ended = SPSCRing<FoundStall>(WATCHDOG_EVENT_RING_CAPACITY);
+	/// Only the thread that is writing a heartbeat uses this. The log has the other end.
+	SPSCWriter<FoundStall> ended;
 	/// How many stalls didn't fit into `ended`.
 	Atomic<i64> droppedCount = Atomic<i64>(0);
-	Mutex<StallLog> log = Mutex<StallLog>(StallLog());
+	Mutex<StallLog> log;
 
 	WatchdogShared(i64 thresholdNanos, i64 pollIntervalMs) {
 		self.thresholdNanos = thresholdNanos;
 		self.pollIntervalMs = pollIntervalMs;
 		self.clockRuns = Atomic<bool>(Clock.monotonicNanos() > 0);
+		SPSCRing<FoundStall> ended = SPSCRing<FoundStall>(WATCHDOG_EVENT_RING_CAPACITY);
+		self.ended = ended.takeWriter();
+		self.log = Mutex<StallLog>(StallLog(ended.takeReader()));
 	}
 
 	/// Tells `watchLoop` to end.
@@ -240,17 +258,6 @@ class WatchdogShared {
 		self.armed.set(true, MemoryOrder.Release);
 	}
 
-	/// Moves the stalls that heartbeats have ended into the log, which the caller has.
-	@send private void takeEnded(MutexGuard<StallLog> log) {
-		for (i64 taken = 0; taken < self.ended.capacity; taken += 1) {
-			FoundStall? found = self.ended.tryPop();
-			if (found == null) {
-				return;
-			}
-			log.value.keep(found);
-		}
-	}
-
 	/// Records that the app has been silent for `silentNanos` since `beat`, and returns whether that is a new stall. One
 	/// stall is one event, whose length grows until the next heartbeat ends it.
 	@send private bool recordSilence(MutexGuard<StallLog> log, Heartbeat beat, i64 silentNanos) {
@@ -267,7 +274,7 @@ class WatchdogShared {
 	Vector<FoundStall> stalls() {
 		Vector<FoundStall> copies = Vector<FoundStall>(WATCHDOG_EVENT_RING_CAPACITY);
 		MutexGuard<StallLog> log = self.log.lock();
-		self.takeEnded(log);
+		log.value.takeEnded();
 		i64 count = log.value.count;
 		for (i64 index = Math.max(0, count - WATCHDOG_EVENT_RING_CAPACITY); index < count; index += 1) {
 			FoundStall stall = log.value.numbered(index);
@@ -281,7 +288,7 @@ class WatchdogShared {
 	/// Looks once whether the app is silent for too long at `nowNanos`, and returns whether that is a new stall.
 	bool check(i64 nowNanos) {
 		MutexGuard<StallLog> log = self.log.lock();
-		self.takeEnded(log);
+		log.value.takeEnded();
 		Heartbeat? beat = self.watchedBeat();
 		return beat != null && beat.atNanos >= 0 && nowNanos > beat.atNanos && self.recordSilence(log, beat, nowNanos - beat.atNanos);
 	}
@@ -303,7 +310,7 @@ class WatchdogShared {
 		i64 silentSince = 0;
 		while (self.waitForNextLook()) {
 			MutexGuard<StallLog> log = self.log.lock();
-			self.takeEnded(log);
+			log.value.takeEnded();
 			Heartbeat? beat = self.watchedBeat();
 			if (beat == null) {
 				continue;

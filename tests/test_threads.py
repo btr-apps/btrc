@@ -535,6 +535,23 @@ class Threads(Programs):
             with self.subTest(code):
                 self.assertIn(text, self.reports_code("E0136", "", before=before + code))
 
+    def test_a_guard_protects_what_a_thread_keeps(self):
+        """A method without `@send` can change the list too, because it has the lock while it does."""
+        self.prints(["true"], "Names names = Names();", "spawn(() => names.count());", "names.add();", "Console.print(names.count() == 3);",
+                    before="""
+        class Names {
+            Mutex<Vector<string>> all = Mutex<Vector<string>>([]);
+            public Names() {}
+            @send public i64 count() { return self.all.lock().value.length; }
+            public void add() {
+                self.all.lock().value.push("a");
+                MutexGuard<Vector<string>> guard = self.all.lock();
+                guard.value.push("b");
+                guard.value.push("c");
+            }
+        }
+        """)
+
     def test_the_program_says_what_a_dropped_task_did(self):
         result = self.program(("Shelf shelf = Shelf();", "shelf.late();", "shelf.before();", "shelf.heard();", "shelf.detached();",
                                "i64 started = Clock.monotonicNanos();", "shelf.slow();",
