@@ -23,10 +23,10 @@ from test_net_limits import KILL_AFTER, LimitsTestCase
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAM = """import Library.Net.{Dns, IpAddr, Socket, Tcp, Udp, UnixSocket};
-import Library.System.{Clock, Error, Process};
+import Library.System.{Clock, Process};
 
-string failure(SystemError e) {
-	return f"{SystemError.kindLabel(e.kind)}, code {e.osCode == 0 ? "missing" : "given"}, {e.operation}";
+string failure(PlatformError e) {
+	return f"{PlatformError.kindLabel(e.kind)}, code {e.code == 0 ? "missing" : "given"}, {e.operation}";
 }
 
 /// Binds to a link-local address, which exists once for each interface, and connects to it.
@@ -89,7 +89,7 @@ void accepts(u16 test) {
 					Console.print("served");
 					return;
 				}
-			} catch (SystemError e) {
+			} catch (PlatformError e) {
 				Console.print("gone");
 			} finally {
 				server.close();
@@ -120,7 +120,7 @@ void alreadyThere(string path) {
 		} finally {
 			near.close();
 		}
-	} catch (SystemError e) {
+	} catch (PlatformError e) {
 		Console.print(e.message());
 	} finally {
 		listener.close();
@@ -140,7 +140,7 @@ void main() {
 	} else if (step == "unknown name") {
 		try {
 			TcpStream.connectHost("no-such-name.invalid", 80).close();
-		} catch (SystemError e) {
+		} catch (PlatformError e) {
 			Console.print(failure(e));
 		}
 	} else if (step == "addresses") {
@@ -168,14 +168,14 @@ HostAddresses osResolveHost(string host) {
 """
 
 NAMES = """import Library.Net.{Dns, IpAddr, Socket, Tcp};
-import Library.System.{Clock, Error, Process, Terminal};
+import Library.System.{Clock, Process, Terminal};
 
 string asks(i32 timeoutMs) {
 	i64 start = Clock.monotonicMillis();
 	string end = "";
 	try {
 		end = Dns.resolveEndpoints("slow.example", 80, timeoutMs)[0].toString();
-	} catch (SystemError e) {
+	} catch (PlatformError e) {
 		end = e.message();
 	}
 	return f"{end} {Clock.monotonicMillis() - start < 700 ? "early" : "late"}";
@@ -189,7 +189,7 @@ void slow() {
 	Clock.sleepMillis(1500);
 	try {
 		TcpStream.connectHost("slow.example", 1, 200).close();
-	} catch (SystemError e) {
+	} catch (PlatformError e) {
 		Console.print(e.message());
 	}
 	Clock.sleepMillis(1500);
@@ -208,8 +208,8 @@ void connects(string host, u16 port, i32 limit) {
 		} finally {
 			tcp.close();
 		}
-	} catch (SystemError e) {
-		Console.print(f"{SystemError.kindLabel(e.kind).replace(" ", "-")} {Clock.monotonicMillis() - start}");
+	} catch (PlatformError e) {
+		Console.print(f"{PlatformError.kindLabel(e.kind).replace(" ", "-")} {Clock.monotonicMillis() - start}");
 	}
 }
 
@@ -222,8 +222,8 @@ void main() {
 	} else {
 		try {
 			Dns.resolveEndpoints(step, 80);
-		} catch (SystemError e) {
-			Console.print(f"{SystemError.kindLabel(e.kind)} {e.osCode}");
+		} catch (PlatformError e) {
+			Console.print(f"{PlatformError.kindLabel(e.kind)} {e.code}");
 		}
 	}
 }

@@ -364,7 +364,7 @@ void main() {
             "[PASS] Sums.adds (not measured)", "Summary", "false true"])
 
 
-UI = (*CORE, "Library.UI", "Library.Testing.UI")
+UI = (*CORE, "Library.Geometry", "Library.UI", "Library.Testing.UI")
 
 WINDOW = """import Library.Testing.UI.AutoQaHarness;
 import Library.Testing.UI.UiMonkey;

@@ -156,7 +156,8 @@ public class BankSwitch<T> {
 		if (bankIdx < 0 || bankIdx >= slots.length) {
 			return 0;
 		}
-		i64 readers = i64((slots[bankIdx].state.get(MemoryOrder.Acquire) & BANK_READER_BITS) / BANK_READER);
+		BankSlot<T> slot = slots[bankIdx];
+		i64 readers = i64((slot.state.get(MemoryOrder.Acquire) & BANK_READER_BITS) / BANK_READER);
 		return readers >= 0 ? readers : 0;
 	}
 

@@ -33,8 +33,8 @@ helper dxilValues;
 helper dxilMath;
 
 /// The functions of DXIL: `(extern name attributes result parameters...)` declares one, `(dx name opcode ...)` calls it
-/// for its value, and `(do name opcode ...)` for what it does.
-@emit("", helpers = "(macro extern ($n $a $r *p) (def %ft.$n ty types (rec 21 0 $r %t_i32 *p)) (def %dx.$n val globals (rec 8 %ft.$n 0 1 0 $a 0 0 0 0 0) (put names (rec 1 val:%dx.$n ascii:dx.op.$n))))\n(macro dx ($n $c *a) (op 34 0 32768 %ft.$n %dx.$n (i $c) *a))\n(macro do ($n $c *a) (eff 34 0 32768 %ft.$n %dx.$n (i $c) *a))\n(extern unary.f32 1 %t_f32 %t_f32)\n(extern unary.f16 1 %t_f16 %t_f16)\n(extern unaryBits.i32 1 %t_i32 %t_i32)\n(extern binary.i32 1 %t_i32 %t_i32 %t_i32)\n(extern unary.i32 1 %t_i32 %t_i32)\n(extern tertiary.f32 1 %t_f32 %t_f32 %t_f32 %t_f32)\n(extern tertiary.f16 1 %t_f16 %t_f16 %t_f16 %t_f16)\n(extern threadId.i32 1 %t_i32 %t_i32)\n(extern threadIdInGroup.i32 1 %t_i32 %t_i32)\n(extern groupId.i32 1 %t_i32 %t_i32)\n(extern barrier 4 %void %t_i32)\n(extern discard 3 %void %t_i1)\n(lazy %thread (parts (dx threadId.i32 93 (i 0)) (dx threadId.i32 93 (i 1)) (dx threadId.i32 93 (i 2))))\n(lazy %inGroup (parts (dx threadIdInGroup.i32 95 (i 0)) (dx threadIdInGroup.i32 95 (i 1)) (dx threadIdInGroup.i32 95 (i 2))))\n(lazy %group (parts (dx groupId.i32 94 (i 0)) (dx groupId.i32 94 (i 1)) (dx groupId.i32 94 (i 2))))")
+/// for its value, and `(do name opcode ...)` for what it does. `exact` marks a call that has to give what IEEE 754 says, as `dx.precise`.
+@emit("", helpers = "(macro extern ($n $a $r *p) (def %ft.$n ty types (rec 21 0 $r %t_i32 *p)) (def %dx.$n val globals (rec 8 %ft.$n 0 1 0 $a 0 0 0 0 0) (put names (rec 1 val:%dx.$n ascii:dx.op.$n))))\n(macro dx ($n $c *a) (op 34 0 32768 %ft.$n %dx.$n (i $c) *a))\n(macro exact ($n $c *a) (noted precise (dx $n $c *a)))\n(def %md.exact md meta (rec 3 (mi 1)))\n(macro precise ($n) (put notes (rec 11 $n 14 md:%md.exact)))\n(macro do ($n $c *a) (eff 34 0 32768 %ft.$n %dx.$n (i $c) *a))\n(extern unary.f32 1 %t_f32 %t_f32)\n(extern unary.f16 1 %t_f16 %t_f16)\n(extern unaryBits.i32 1 %t_i32 %t_i32)\n(extern binary.i32 1 %t_i32 %t_i32 %t_i32)\n(extern unary.i32 1 %t_i32 %t_i32)\n(extern tertiary.f32 1 %t_f32 %t_f32 %t_f32 %t_f32)\n(extern tertiary.f16 1 %t_f16 %t_f16 %t_f16 %t_f16)\n(extern threadId.i32 1 %t_i32 %t_i32)\n(extern threadIdInGroup.i32 1 %t_i32 %t_i32)\n(extern groupId.i32 1 %t_i32 %t_i32)\n(extern barrier 4 %void %t_i32)\n(extern discard 3 %void %t_i1)\n(lazy %thread (parts (dx threadId.i32 93 (i 0)) (dx threadId.i32 93 (i 1)) (dx threadId.i32 93 (i 2))))\n(lazy %inGroup (parts (dx threadIdInGroup.i32 95 (i 0)) (dx threadIdInGroup.i32 95 (i 1)) (dx threadIdInGroup.i32 95 (i 2))))\n(lazy %group (parts (dx groupId.i32 94 (i 0)) (dx groupId.i32 94 (i 1)) (dx groupId.i32 94 (i 2))))")
 helper dxilFunctions;
 
 /// Loads and stores of up to four neighbours in a byte address buffer.
@@ -76,7 +76,7 @@ helper dxilInputs;
 
 /// The bitcode module: attributes (1 reads nothing, 2 only reads, 3 writes, 4 can't be duplicated), types, functions,
 /// constants, metadata, names and the one function that is not external.
-@emit("", helpers = "(def %ft.main ty types (rec 21 0 %void))\n(def %p_main ty types (rec 8 %ft.main 0))\n(macro module ($stage $entry *props) (bits (subblock 8 3 (rec 1 1) (subblock 10 3 (rec 3 1 4294967295 0 18 0 20) (rec 3 2 4294967295 0 18 0 21) (rec 3 3 4294967295 0 18) (rec 3 4 4294967295 0 12 0 18)) (subblock 9 3 (rec 2 1) (rec 2 2) (rec 2 3) (rec 2 4)) (subblock 17 4 (rec 1 count:ty) (each types)) (rec 2 ascii:dxil-ms-dx) (rec 3 ascii:e-m:e-p:32:32-i1:8-i8:8-i16:16-i32:32-i64:64-f16:16-f32:32-f64:64-n8:16:32:64) (each globals) (subblock 11 4 (each constants)) (subblock 15 4 (each meta) (named dx.version (node %md.version (mi 1) (mi (flags minor)))) (named dx.valver (node %md.validator (mi 1) (mi 5))) (named dx.shaderModel (node %md.model (ms $stage) (mi 6) (mi (flags minor)))) (given resources ((named dx.resources (list resources (some srv) (some uav) (some cbv) (some sampler)))) ()) (given signature ((named dx.viewIdState (node %md.state (mv %t_state %state)))) ()) (named dx.entryPoints (node %md.entry (mv %p_main (def %main val globals (rec 8 %ft.main 0 0 0 0 0 0 0 0 0) (put names (rec 1 val:%main ascii:$entry)))) (ms $entry) (given signature ((list signature (some ISG1) (some OSG1) 0)) (0)) (given resources (%md.resources) (0)) (given props ((list props (given flags ((mi 0) (mv %t_m64 (int %t_m64 (flags flags)))) ()) *props)) (0))))) (subblock 14 4 (each names)) (subblock 12 4 (rec 1 count:blk) (each body)))))\n(def %t_m64 ty types (rec 7 64))\n(def %t_state ty types (rec 11 (flags words) %t_i32))\n(def %state val constants (rec 1 %t_state) (rec 22 (flags inputs) (flags lanes) (each state)))\n(macro list ($n *m) (node %md.$n *m))\n(macro some ($n) (given $n.md ((list $n (each $n.md))) (0)))")
+@emit("", helpers = "(def %ft.main ty types (rec 21 0 %void))\n(def %p_main ty types (rec 8 %ft.main 0))\n(macro module ($stage $entry *props) (bits (subblock 8 3 (rec 1 1) (subblock 10 3 (rec 3 1 4294967295 0 18 0 20) (rec 3 2 4294967295 0 18 0 21) (rec 3 3 4294967295 0 18) (rec 3 4 4294967295 0 12 0 18)) (subblock 9 3 (rec 2 1) (rec 2 2) (rec 2 3) (rec 2 4)) (subblock 17 4 (rec 1 count:ty) (each types)) (rec 2 ascii:dxil-ms-dx) (rec 3 ascii:e-m:e-p:32:32-i1:8-i8:8-i16:16-i32:32-i64:64-f16:16-f32:32-f64:64-n8:16:32:64) (each globals) (subblock 11 4 (each constants)) (subblock 15 4 (given notes ((rec 6 14 ascii:dx.precise)) ()) (each meta) (named dx.version (node %md.version (mi 1) (mi (flags minor)))) (named dx.valver (node %md.validator (mi 1) (mi 5))) (named dx.shaderModel (node %md.model (ms $stage) (mi 6) (mi (flags minor)))) (given resources ((named dx.resources (list resources (some srv) (some uav) (some cbv) (some sampler)))) ()) (given signature ((named dx.viewIdState (node %md.state (mv %t_state %state)))) ()) (named dx.entryPoints (node %md.entry (mv %p_main (def %main val globals (rec 8 %ft.main 0 0 0 0 0 0 0 0 0) (put names (rec 1 val:%main ascii:$entry)))) (ms $entry) (given signature ((list signature (some ISG1) (some OSG1) 0)) (0)) (given resources (%md.resources) (0)) (given props ((list props (given flags ((mi 0) (mv %t_m64 (int %t_m64 (flags flags)))) ()) *props)) (0))))) (subblock 14 4 (each names)) (subblock 12 4 (rec 1 count:blk) (each body) (given notes ((subblock 16 3 (each notes))) ())))))\n(def %t_m64 ty types (rec 7 64))\n(def %t_state ty types (rec 11 (flags words) %t_i32))\n(def %state val constants (rec 1 %t_state) (rec 22 (flags inputs) (flags lanes) (each state)))\n(macro list ($n *m) (node %md.$n *m))\n(macro some ($n) (given $n.md ((list $n (each $n.md))) (0)))")
 helper dxilModule;
 
 /// The container: its parts, their offsets and the digest over all that follows it. `reach` is 1 when a vertex shader
@@ -419,16 +419,16 @@ irreducible conditional;
 @emit("(fold plus (mul {a} {b}))") irreducible dot3;
 @emit("(fold plus (mul {a} {b}))") irreducible dot4;
 @emit("(cross {a} {b})") irreducible cross3;
-@emit("(dx unary.{T.over} 24 {x})") irreducible sqrtScalar;
+@emit("(exact unary.{T.over} 24 {x})") irreducible sqrtScalar;
 @emit("(cast {value} %t_i32)") irreducible float32Bits;
 @emit("(cast {bits} %t_f32)") irreducible fromFloat32Bits;
-@emit("(dx tertiary.{T.over} 46 {a} {b} {c})") irreducible fusedMultiplyAdd;
+@emit("(exact tertiary.{T.over} 46 {a} {b} {c})") irreducible fusedMultiplyAdd;
 @emit("(int %t_i1 0)") irreducible regroupsSums;
-@emit("(dx unary.f32 6 {x})") irreducible absF32;
-@emit("(dx unary.f32 27 {x})") irreducible floorF32;
-@emit("(dx unary.f32 28 {x})") irreducible ceilF32;
-@emit("(dx unary.f32 29 {x})") irreducible truncF32;
-@emit("(dx unary.f32 26 {x})") irreducible roundF32;
+@emit("(exact unary.f32 6 {x})") irreducible absF32;
+@emit("(exact unary.f32 27 {x})") irreducible floorF32;
+@emit("(exact unary.f32 28 {x})") irreducible ceilF32;
+@emit("(exact unary.f32 29 {x})") irreducible truncF32;
+@emit("(exact unary.f32 26 {x})") irreducible roundF32;
 @emit("(dx unaryBits.i32 31 {x})") irreducible countOnesU32;
 @emit("(dx binary.i32 40 (dx unaryBits.i32 33 {x}) (i 32))") irreducible countLeadingU32;
 @emit("(dx binary.i32 40 (dx unaryBits.i32 32 {x}) (i 32))") irreducible countTrailingU32;
