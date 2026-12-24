@@ -322,7 +322,7 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
     if not itself:  # the variable whose object or value a method is called on is an operand too
         written = [(parameter, value if isinstance(value, Core) else reading(writer, value, core.word))
                    for parameter, value in zip(feature.parameters, core.values) if parameter.takes == "Variable"
-                   and not parameter.has("declares")] + written
+                   and not parameter.has("declares") and not parameter.has("result")] + written
     if len(written) < 2 or feature.condition is not None or feature.loops or feature.generated:
         return None
     ran = [runs(each) for _, each in written]
