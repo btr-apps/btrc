@@ -173,7 +173,7 @@ public class GoalSpec {
 	/// Metric unit label (for example `"ns"`, `"bytes"`, `"ratio"`, `"%"`).
 	@inline @realtime public string unit { get => self.unitVal; }
 
-	/// Verification command associated with this goal.
+	/// The command that measures this goal, for a person or a tool to read. Nothing in btrc runs it.
 	@inline @realtime public string verifyCmd { get => self.verifyCmdVal; }
 
 	/// Enclosing milestone identifier.
