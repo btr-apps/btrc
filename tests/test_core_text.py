@@ -676,7 +676,6 @@ void main() {
 
 
 class TextFromBytes(Text):
-    @unittest.expectedFailure  # Any bytes become a string.
     def test_only_utf_8_becomes_a_string(self):
         self.run_program("StrictText", """
 import Library.Core.Bytes.Bytes;
