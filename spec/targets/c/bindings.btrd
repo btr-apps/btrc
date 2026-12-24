@@ -511,6 +511,11 @@ irreducible externCbStaticClear;
 @emit("((btrc__fn_ptr__){{ .fn = (void (*)(void)){trampoline}__tramp__ }})")
 irreducible externCbFn;
 
+@emit("((uint8_t *)(uintptr_t)&{trampoline}__{name}__record__)",
+	helpers = "static const {cType} {trampoline}__{name}__record__ = {{ .{fieldName} = {trampoline}__tramp__{rest} }};")
+@include("stdint.h")
+irreducible externCbRecord;
+
 @emit("((void)sizeof({helper.cbBlock}), btrc__cb_block_new__((void (*)(void)){trampoline}__tramp__, ({slot})))")
 irreducible externCbBlockNew;
 

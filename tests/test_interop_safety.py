@@ -301,25 +301,26 @@ class CallbacksInRecords(Interop):
         '[[native.bindings.callbacks]]\nname = "Added"\nc-result = "void"\nparams = [\n'
         '    { name = "data", c-type = "void *", role = "context" }, { name = "id", c-type = "unsigned int" },\n'
         '    { name = "names", c-type = "const struct names *", role = "view", view = "NamesView" }]\n'
-        'calls = [{ name = "listenForAdded", symbol = "object_listen", ctx = "data", fn = "events.added",\n'
-        '    fn-c-type = "struct object_events", values = { version = "OBJECT_VERSION", size = 8 } }]\n'
+        '[[native.bindings.callbacks.calls]]\nname = "listenForAdded"\nsymbol = "object_listen"\n'
+        'fn = "events.added"\nfn-c-type = "struct object_events"\nctx = "data"\n'
+        'values = { version = "OBJECT_VERSION", size = 8 }\n'
         '[[native.bindings.callbacks]]\nname = "Removed"\nc-result = "void"\nparams = [\n'
         '    { name = "data", c-type = "void *", role = "context" }, { name = "id", c-type = "uint32_t" }]\n'
-        'calls = [{ symbol = "object_watch", ctx = "data", fn = "events.removed" }]\n')
+        '[[native.bindings.callbacks.calls]]\nsymbol = "object_watch"\nctx = "data"\nfn = "events.removed"\n')
 
-    @unittest.expectedFailure  # `fn` has to name a parameter that takes the function itself
     def test_each_listener_gets_its_own_callback(self):
         program = (
-            "void listenOnce(Vector<i64> seen) {\n\tAdded added = Added((u32 id, NamesView names) => {\n"
-            "\t\tseen.append(names.isNull() ? -1 : i64(id));\n\t});\n"
-            "\tRemoved removed = Removed((u32 id) => {\n\t\tseen.append(i64(id) * 10);\n\t});\n"
-            "\ttry {\n\t\tConsole.print(listenForAdded(added, 0));\n\t\tobject_watch(removed, 1);\n"
-            "\t\tobject_send(1);\n\t} finally {\n\t\tadded.close();\n\t\tremoved.close();\n\t}\n}\n\n"
-            "void main() {\n\tVector<i64> seen = [];\n\tlistenOnce(seen);\n\tobject_send(5);\n"
-            '\tConsole.print(f"{seen.length} {seen[0]} {seen[1]}");\n}\n')
-        self.prints(["3", "2 1 20"], self.BOTH, LISTENED, program)
+            "class Seen {\n\tpublic i64 added = 0;\n\tpublic i64 removed = 0;\n}\n\n"
+            "void listenOnce(Seen seen) {\n\tAdded added = Added((u32 id, NamesView names) => {\n"
+            "\t\tseen.added += names.isNull() ? -1 : i64(id);\n\t});\n\ttry {\n"
+            "\t\tConsole.print(listenForAdded(added, 0));\n"
+            "\t\tRemoved removed = Removed((u32 id) => {\n\t\t\tseen.removed += i64(id);\n\t\t});\n"
+            "\t\ttry {\n\t\t\tobject_watch(removed, 1);\n\t\t\tobject_send(1);\n"
+            "\t\t} finally {\n\t\t\tremoved.close();\n\t\t}\n\t} finally {\n\t\tadded.close();\n\t}\n}\n\n"
+            "void main() {\n\tSeen seen = Seen();\n\tlistenOnce(seen);\n\tobject_send(5);\n"
+            '\tConsole.print(f"{seen.added} {seen.removed}");\n}\n')
+        self.prints(["3", "1 2"], self.BOTH, LISTENED, program)
 
-    @unittest.expectedFailure  # the error is always that there's no such parameter
     def test_a_field_that_does_not_fit_is_refused(self):
         for old, new, message in (
                 ("events.added", "events.moved", "'struct object_events' has no field 'moved'"),
@@ -330,12 +331,38 @@ class CallbacksInRecords(Interop):
                 ("size = 8", "length = 8", "'struct object_events' has no field 'length'"),
                 ("size = 8", 'size = "OBJECT_SIZE"', "'OBJECT_SIZE' is no constant"),
                 ("size = 8", "removed = 8", "'removed' of 'struct object_events' is no number"),
-                ('"struct object_events"', '"struct object_event"', "no record 'struct object_event'"),
+                ('fn = "events.removed"', 'fn = "events.removed"\nvalues = 8', "'values' are for the other fields"),
+                ('fn = "events.removed"', 'fn = "events"\nvalues = { size = 8 }', "'values' are for the other fields"),
+                (', c-type = "unsigned int"', "", "takes (void *, u32, const struct names *), not (void *, "),
+                ('"struct object_events"', '"struct object_event"', "in no record 'struct object_event'"),
                 ("object_watch", "object_change", "C can write to 'events' of 'object_change'"),
-                ('ctx = "data", fn = "events.removed"', 'fn = "events.removed"', "names no 'fn' or 'ctx'")):
+                ('ctx = "data"\nfn = "events.removed"', 'fn = "events.removed"', "names no 'fn' or 'ctx'")):
             with self.subTest(new=new):
                 self.assertIn(old, self.BOTH)
                 self.refuses(message, self.BOTH.replace(old, new), LISTENED)
+
+    def test_a_listener_of_pipewire(self):
+        if (pipewire := next(iter(sorted(Path("/nix/store").glob("*-pipewire-*-dev/include"))), None)) is None:
+            self.skipTest("no PipeWire headers in the Nix store")
+        self.prints(
+            ["7 3 true"], f'include-dirs = ["{pipewire}/pipewire-0.3", "{pipewire}/spa-0.2"]\n'
+            '[[native.bindings.callbacks]]\nname = "Global"\nc-result = "void"\nparams = [\n'
+            '    { name = "data", c-type = "void *", role = "context" }, { name = "id", c-type = "uint32_t" },\n'
+            '    { name = "permissions", c-type = "uint32_t" },\n'
+            '    { name = "type", c-type = "const char *", role = "view", view = "ForeignReadView" },\n'
+            '    { name = "version", c-type = "uint32_t" },\n'
+            '    { name = "props", c-type = "const struct spa_dict *", role = "view", view = "ForeignReadView" }]\n'
+            '[[native.bindings.callbacks.calls]]\nname = "listen"\nsymbol = "announce"\nctx = "data"\n'
+            'fn = "events.global"\nfn-c-type = "struct pw_registry_events"\n'
+            'values = { version = "PW_VERSION_REGISTRY_EVENTS" }\n',
+            "#include <pipewire/pipewire.h>\nstatic inline void announce(const void *events, void *data) {\n"
+            "    const struct pw_registry_events *each = events;\n"
+            "    if (!each->global_remove) each->global(data, 7, 0, PW_TYPE_INTERFACE_Node, 3, NULL);\n}\n",
+            "class Seen {\n\tpublic i64 id = 0;\n\tpublic i64 version = 0;\n\tpublic bool bare = false;\n}\n\n"
+            "void main() {\n\tSeen seen = Seen();\n\tGlobal all = Global((u32 id, u32 permissions, ForeignReadView type, "
+            "u32 version, ForeignReadView props) => {\n\t\tseen.id = i64(id);\n\t\tseen.version = i64(version);\n"
+            "\t\tseen.bare = props.isNull();\n\t});\n\ttry {\n\t\tlisten(all);\n"
+            '\t\tConsole.print(f"{seen.id} {seen.version} {seen.bare}");\n\t} finally {\n\t\tall.close();\n\t}\n}\n')
 
 
 SAMPLES = (

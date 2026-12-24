@@ -7,7 +7,7 @@ templates in `spec/language/bindings.btrd`, with zero heap allocation or `NSInvo
 from __future__ import annotations
 
 from . import bind_handles as bhand, bind_report as brep, bind_rules as br
-from .bind_rec import C_FIELD_RE, _reverse_c_type, check_scalar_type, is_id, norm_c_abi, valid_fnptr
+from .bind_rec import C_FIELD_RE, _reverse_c_type, check_scalar_type, is_id, norm_c_abi
 from .bind_report import check_bind
 from .conventions import ANON_TAG, BindingError, BoundParam, Convention, RawParam, RawTypeRef, RawUnit, Surface
 
@@ -355,17 +355,6 @@ def classify_array_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
     return BoundParam(pname, "out_array", elem, cls._mp("addrType").format(elem=elem),
                       f"{ref.base} *", ref.raw, "manifest" if po else "convention",
                       elem_type=elem, count=ref.array_len, orig_idx=idx)
-
-
-def classify_callback_fn(cls, pname: str, c_type: str, cbn: str, sym_key: str, idx: int) -> BoundParam:
-    """Classifies the function pointer or block through which a C function takes the declared callback `cbn`."""
-    if next(c for c in cls.callbacks if c["name"] == cbn).get("mode", "c") != "c":
-        return BoundParam(pname, "callback_fn", cbn, cls._mp("rawPtr"), cls.surf.part("cb", "cVoidPtr"), c_type,
-                          "manifest", handle=cbn, orig_idx=idx)
-    if not valid_fnptr(c_type):
-        raise cls._err(f"callback call '{sym_key}' has unsafe fn C type '{c_type}'")
-    return BoundParam(pname, "callback_fn", cbn, cls.surf.part("cb", "foreignFn"), " ".join(c_type.split()), c_type,
-                      "manifest", handle=cbn, orig_idx=idx)
 
 
 def classify_left_out(cls, fn: RawFunc, p: RawParam, ref: RawTypeRef, pname: str, sym_key: str,

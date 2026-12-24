@@ -167,7 +167,7 @@ class Classifier:
         return bv.classify_out_value(self, ref, p, pname, tier, sym_key, orig_idx, nxt)
 
     def classify_func(self, fn: RawFunc, sym_key: str, name: str = "", given: dict[str, str] | None = None,
-                      fn_c_type: str = "") -> BoundFunc:
+                      call: dict | None = None) -> BoundFunc:
         ov = self.overrides.get(ov_key := (sym_key if sym_key in self.overrides else (
             fn.name if fn.name in self.overrides else "")), {})
         if ov_key:
@@ -207,7 +207,7 @@ class Classifier:
                 continue
             nxt = raw_params[i + 1] if i + 1 < n and (i + 1) not in skip else None
             if po.startswith("callback_fn:"):
-                params.append(bv.classify_callback_fn(self, pname, fn_c_type or p.type.raw, po[12:], sym_key, i))
+                params.append(bcom.classify_callback_fn(self, pname, p, ref, call, po[12:], sym_key, i))
                 continue
             if ref.is_promise or br.is_callback_ref(ref, self.unit):
                 k = "Promise" if ref.is_promise else "callback"
