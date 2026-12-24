@@ -1,6 +1,6 @@
 //! Cross-platform pure-btrc IPv4/IPv6 address types (`IPv4Addr`, `IPv6Addr`, `IPAddr`) and shared port/hex helpers.
 
-import Library.Core.Bytes.{Ascii, Hex};
+import Library.Core.Bytes.{Ascii, CodecOps, Hex};
 
 const i64 MAX_PORT_DIGITS = 5;
 const i32 MAX_PORT = 65535;
@@ -71,6 +71,16 @@ public struct IPv4Addr implements IFormattable, IHashable {
 	/// Unspecified bind-all address `0.0.0.0`.
 	@inline @realtime public static IPv4Addr any() {
 		return IPv4Addr(0, 0, 0, 0);
+	}
+
+	/// Reads the 4 bytes at `offset` in network order.
+	public static IPv4Addr fromBytes(MemoryRange<u8> bytes, i64 offset = 0) {
+		return IPv4Addr(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
+	}
+
+	/// Writes the 4 bytes at `offset` in network order.
+	public void writeTo(MemoryRange<u8> bytes, i64 offset = 0) {
+		CodecOps.writeU32BE(bytes, offset, self.toU32());
 	}
 
 	/// Packs this IPv4 address into a big-endian 32-bit unsigned integer.
@@ -153,6 +163,19 @@ public struct IPv6Addr implements IFormattable, IHashable {
 	/// Unspecified bind-all address `::`.
 	@inline @realtime public static IPv6Addr any() {
 		return IPv6Addr(0, 0, 0, 0, 0, 0, 0, 0);
+	}
+
+	/// Reads the 16 bytes at `offset` in network order.
+	public static IPv6Addr fromBytes(MemoryRange<u8> bytes, i64 offset = 0) {
+		u64 hi = CodecOps.readU64BE(bytes, offset);
+		u64 lo = CodecOps.readU64BE(bytes, offset + 8);
+		return IPv6Addr(u16(hi >> 48), u16((hi >> 32) & 0xFFFF), u16((hi >> 16) & 0xFFFF), u16(hi & 0xFFFF), u16(lo >> 48), u16((lo >> 32) & 0xFFFF), u16((lo >> 16) & 0xFFFF), u16(lo & 0xFFFF));
+	}
+
+	/// Writes the 16 bytes at `offset` in network order.
+	public void writeTo(MemoryRange<u8> bytes, i64 offset = 0) {
+		CodecOps.writeU64BE(bytes, offset, self.hiBits);
+		CodecOps.writeU64BE(bytes, offset + 8, self.loBits);
 	}
 
 	/// Reads the 16-bit group at `index` (`0..7`).

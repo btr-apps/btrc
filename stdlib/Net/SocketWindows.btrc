@@ -1,24 +1,61 @@
 //! SocketWindows: native Windows Winsock2 TCP/UDP/IPv4/IPv6/`WSAPoll`/`SO_ERROR`/`getaddrinfo` backend (`target = "windows"`).
 
 import Library.Core.Bytes.CodecOps;
+import Library.Net.HostLookup;
 import Library.Net.IpAddr;
 import Library.Net.RawWinNet;
 import Library.Net.Socket;
 import Library.Net.SocketDeadline;
-import Library.Net.SocketWindows6;
 import Library.System.Error;
 
 const u16 WIN_WINSOCK_VERSION_2_2 = 0x0202;
 /// Winsock2 `FIONBIO` (`_IOW('f', 126, u_long)` = `0x8004667E`, signed 32-bit `long` on Windows LLP64).
 const i32 WIN_FIONBIO = -2147195266;
+/// `SIO_UDP_CONNRESET` of `mswsock.h` (`_WSAIOW(IOC_VENDOR, 12)` = `0x9800000C`).
+const i32 WIN_UDP_CONNRESET = -1744830452;
 const i32 WIN_CONNECT_CHECK_MS = 250;
-const i64 WIN_SOCKADDR_DATA_BYTES = 14;
 const i32 WIN_SO_ERROR_BYTES = 4;
 const i64 WIN_DNS_MAX_RESULTS = 256;
-const i64 WIN_SOCKADDR_IN_MIN_LEN = 8;
-const i64 WIN_SOCKADDR_IN6_MIN_LEN = 24;
-const i64 WIN_IPV4_ADDR_OFFSET = 4;
-const i64 WIN_IPV6_ADDR_OFFSET = 8;
+
+/// `addr` as the system takes it. IPv4 and IPv6 share one record, since both start with the family and the port: after them come the IPv4
+/// address, or the IPv6 flow label, address and scope.
+WinSockAddrInet encodeWinSockAddr(SocketAddr addr) {
+	WinSockAddrInet raw = WinSockAddrInet();
+	MemoryRange<u8> port = MemoryRange.allocate<u8>(SOCKADDR_PORT_BYTES);
+	CodecOps.writeU16BE(port, 0, addr.port);
+	raw.setPort(port);
+	switch (addr.addr) {
+		case IPAddr.V4(ip):
+			raw.setFamily(u16(AF_INET()));
+			MemoryRange<u8> bytes = MemoryRange.allocate<u8>(SOCKADDR_IPV4_BYTES);
+			ip.writeTo(bytes);
+			raw.setIpv4(bytes);
+		case IPAddr.V6(ip):
+			raw.setFamily(u16(AF_INET6()));
+			MemoryRange<u8> bytes = MemoryRange.allocate<u8>(SOCKADDR_IPV6_BYTES);
+			ip.writeTo(bytes);
+			raw.setIpv6(bytes);
+			raw.setScopeId(addr.scopeId);
+	}
+	return raw;
+}
+
+/// How many bytes of the record from `encodeWinSockAddr` belong to `addr`.
+i32 winSockAddrLength(SocketAddr addr) {
+	return i32(addr.ipv6 == null ? WinSockAddrIn.byteSize() : WinSockAddrInet.byteSize());
+}
+
+/// The address that the system wrote into the first `length` bytes of `raw`.
+SocketAddr decodeWinSockAddr(WinSockAddrInet raw, i32 length) {
+	u16 family = raw.family();
+	if (family == u16(AF_INET()) && length >= i32(WinSockAddrIn.byteSize())) {
+		return SocketAddr.v4(IPv4Addr.fromBytes(raw.ipv4()), CodecOps.readU16BE(raw.port(), 0));
+	}
+	if (family == u16(AF_INET6()) && length >= i32(WinSockAddrInet.byteSize())) {
+		return SocketAddr.v6(IPv6Addr.fromBytes(raw.ipv6()), CodecOps.readU16BE(raw.port(), 0), raw.scopeId());
+	}
+	throw SystemError(SystemErrorKind.Unsupported, 0, "sockaddr", "", f"not an IPv4 or IPv6 address (family {family}, {length} bytes)");
+}
 
 /// Maps a Win32 Winsock2 `WSA*` error code to a portable `SystemErrorKind`.
 @inline @realtime SystemErrorKind winWsaErrorKind(i32 code) {
@@ -34,7 +71,7 @@ const i64 WIN_IPV6_ADDR_OFFSET = 8;
 	if (code == i32(WSAETIMEDOUT())) {
 		return SystemErrorKind.TimedOut;
 	}
-	if (code == i32(WSAECONNRESET())) {
+	if (code == i32(WSAECONNRESET()) || code == i32(WSAECONNABORTED())) {
 		return SystemErrorKind.BrokenPipe;
 	}
 	return SystemErrorKind.Other;
@@ -45,73 +82,45 @@ SystemError winSocketError(i32 code, string op, string target = "") {
 	return SystemError(winWsaErrorKind(code), code, op, target, f"Winsock2 {op} failed (WSA error {code})");
 }
 
-/// Resolves `host` natively via Windows Winsock2 `getaddrinfo`/`freeaddrinfo` (IPv4 and IPv6).
-Vector<string> windowsResolveHostIps(string host) {
-	Vector<string> out = Vector<string>();
-	if (host.isEmpty) {
-		return out;
-	}
-	bool started = false;
-	try {
-		WsaData wd = WsaData();
-		WSAStartup(WIN_WINSOCK_VERSION_2_2, wd);
-		started = true;
-	} catch (PlatformError ignored) {
-		return out;
-	}
+/// Asks the system's resolver for the IPv4 and IPv6 addresses of `host`, in its order.
+HostAddresses windowsResolveHost(string host) {
+	WindowsRawSocket.startWinsock();
 	try {
 		// One socket type, so the resolver lists each address once.
 		WinAddrInfo hints = WinAddrInfo();
 		hints.setSocktype(i32(SOCK_STREAM()));
-		WinAddrInfoView? found = null;
+		WinAddrInfoView found = getaddrinfo(host, null, hints);
 		try {
-			found = getaddrinfo(host, null, hints);
-		} catch (PlatformError ignored) {}
-		if (found == null) {
-			return out;
-		}
-		try {
-			WinAddrInfoView cur = found;
-			i64 steps = 0;
-			while (!cur.isNull() && steps < WIN_DNS_MAX_RESULTS) {
-				steps += 1;
-				i32 fam = cur.family();
-				i64 alen = cur.addrLen();
-				ForeignReadView sa = cur.addr();
-				if (!sa.isNull()) {
-					if (fam == i32(AF_INET()) && alen >= WIN_SOCKADDR_IN_MIN_LEN) {
-						string ip4 = IPv4Addr(sa.readByteAt(WIN_IPV4_ADDR_OFFSET), sa.readByteAt(WIN_IPV4_ADDR_OFFSET + 1), sa.readByteAt(WIN_IPV4_ADDR_OFFSET + 2), sa.readByteAt(WIN_IPV4_ADDR_OFFSET + 3)).toString();
-						if (!out.contains(ip4)) {
-							out.push(ip4);
-						}
-					} else if (fam == i32(AF_INET6()) && alen >= WIN_SOCKADDR_IN6_MIN_LEN) {
-						u16 g0 = (u16(sa.readByteAt(WIN_IPV6_ADDR_OFFSET)) << 8) | u16(sa.readByteAt(WIN_IPV6_ADDR_OFFSET + 1));
-						u16 g1 = (u16(sa.readByteAt(WIN_IPV6_ADDR_OFFSET + 2)) << 8) | u16(sa.readByteAt(WIN_IPV6_ADDR_OFFSET + 3));
-						u16 g2 = (u16(sa.readByteAt(WIN_IPV6_ADDR_OFFSET + 4)) << 8) | u16(sa.readByteAt(WIN_IPV6_ADDR_OFFSET + 5));
-						u16 g3 = (u16(sa.readByteAt(WIN_IPV6_ADDR_OFFSET + 6)) << 8) | u16(sa.readByteAt(WIN_IPV6_ADDR_OFFSET + 7));
-						u16 g4 = (u16(sa.readByteAt(WIN_IPV6_ADDR_OFFSET + 8)) << 8) | u16(sa.readByteAt(WIN_IPV6_ADDR_OFFSET + 9));
-						u16 g5 = (u16(sa.readByteAt(WIN_IPV6_ADDR_OFFSET + 10)) << 8) | u16(sa.readByteAt(WIN_IPV6_ADDR_OFFSET + 11));
-						u16 g6 = (u16(sa.readByteAt(WIN_IPV6_ADDR_OFFSET + 12)) << 8) | u16(sa.readByteAt(WIN_IPV6_ADDR_OFFSET + 13));
-						u16 g7 = (u16(sa.readByteAt(WIN_IPV6_ADDR_OFFSET + 14)) << 8) | u16(sa.readByteAt(WIN_IPV6_ADDR_OFFSET + 15));
-						string ip6 = IPv6Addr(g0, g1, g2, g3, g4, g5, g6, g7).toString();
-						if (!out.contains(ip6)) {
-							out.push(ip6);
-						}
-					}
+			Vector<SocketAddr> all = Vector<SocketAddr>();
+			WinAddrInfoView each = found;
+			for (i64 i = 0; !each.isNull() && i < WIN_DNS_MAX_RESULTS; i += 1) {
+				ForeignReadView address = each.addr();
+				bool isIpv6 = each.family() == i32(AF_INET6());
+				i64 size = isIpv6 ? WinSockAddrInet.byteSize() : WinSockAddrIn.byteSize();
+				if (!address.isNull() && (isIpv6 || each.family() == i32(AF_INET())) && each.addrLen() >= size) {
+					MemoryRange<u8> bytes = MemoryRange.allocate<u8>(size);
+					address.copyBytesAt(0, bytes);
+					addHostAddress(all, bytes, isIpv6);
 				}
-				cur = cur.next();
+				each = each.next();
 			}
+			return HostAddresses(all);
 		} finally {
 			freeaddrinfo(found);
 		}
-	} finally {
-		if (started) {
-			try {
-				WSACleanup();
-			} catch (IError ignored) {}
+	} catch (PlatformError e) {
+		if (e.code == i32(WSAHOST_NOT_FOUND()) || e.code == i32(WSANO_DATA())) {
+			throw SystemError(SystemErrorKind.NotFound, e.code, "getaddrinfo", host, "no such host");
 		}
+		if (e.code == i32(WSATRY_AGAIN()) || e.code == i32(WSANO_RECOVERY())) {
+			throw SystemError(SystemErrorKind.Other, e.code, "getaddrinfo", host, "the name server gave no answer");
+		}
+		throw winSocketError(e.code, "getaddrinfo", host);
+	} finally {
+		try {
+			WSACleanup();
+		} catch (IError ignored) {}
 	}
-	return out;
 }
 
 /// Package-private owned, deterministically closed Windows Winsock2 TCP/UDP socket (`@closes`).
@@ -119,13 +128,11 @@ Vector<string> windowsResolveHostIps(string host) {
 /// The socket never blocks: every operation tries at once and then waits with `WSAPoll`, so that a deadline holds whatever the peer does.
 class WindowsRawSocket {
 	private Socket sock;
-	private bool isIpv6;
 	private bool closed = false;
 	private bool wsaActive;
 
-	WindowsRawSocket(@closes Socket sock, bool isIpv6, bool wsaActive) {
+	WindowsRawSocket(@closes Socket sock, bool wsaActive) {
 		self.sock = sock;
-		self.isIpv6 = isIpv6;
 		self.wsaActive = wsaActive;
 	}
 
@@ -146,30 +153,7 @@ class WindowsRawSocket {
 		}
 	}
 
-	private static WinSockAddr encodeIpv4(IPv4Addr ip, u16 port) {
-		WinSockAddr sa = WinSockAddr();
-		sa.setFamily(u16(AF_INET()));
-		MemoryRange<u8> data = MemoryRange.allocate<u8>(WIN_SOCKADDR_DATA_BYTES);
-		CodecOps.writeU16BE(data, 0, port);
-		data[2] = ip.a;
-		data[3] = ip.b;
-		data[4] = ip.c;
-		data[5] = ip.d;
-		sa.setData(data);
-		return sa;
-	}
-
-	private static SocketAddr decodeIpv4(WinSockAddr raw) {
-		u16 fam = raw.family();
-		if (fam != u16(AF_INET())) {
-			throw SystemError(SystemErrorKind.Unsupported, 0, "sockaddr", "", f"unsupported address family {fam} (expected AF_INET)");
-		}
-		MemoryRange<u8> data = raw.data();
-		u16 port = CodecOps.readU16BE(data, 0);
-		return SocketAddr.v4(IPv4Addr(data[2], data[3], data[4], data[5]), port);
-	}
-
-	private static void startWinsock() {
+	static void startWinsock() {
 		WsaData wd = WsaData();
 		try {
 			WSAStartup(WIN_WINSOCK_VERSION_2_2, wd);
@@ -179,8 +163,8 @@ class WindowsRawSocket {
 	}
 
 	/// Takes a new socket and one `WSAStartup` reference, and closes both again if the socket can't be made non-blocking.
-	private static WindowsRawSocket adopt(@closes Socket raw, bool ipv6) {
-		WindowsRawSocket? holder = WindowsRawSocket(raw, ipv6, true);
+	private static WindowsRawSocket adopt(@closes Socket raw) {
+		WindowsRawSocket? holder = WindowsRawSocket(raw, true);
 		try {
 			if (holder == null) {
 				throw SystemError(SystemErrorKind.Other, 0, "ioctlsocket", "", "socket adopt failed");
@@ -196,11 +180,11 @@ class WindowsRawSocket {
 		}
 	}
 
-	private static WindowsRawSocket openRaw(bool ipv6, i32 sockType, i32 protocol) {
+	private static WindowsRawSocket openRaw(SocketAddr addr, i32 sockType, i32 protocol) {
 		WindowsRawSocket.startWinsock();
-		i32 domain = ipv6 ? i32(AF_INET6()) : i32(AF_INET());
+		i32 domain = addr.ipv6 != null ? i32(AF_INET6()) : i32(AF_INET());
 		try {
-			return WindowsRawSocket.adopt(socket(domain, sockType, protocol), ipv6);
+			return WindowsRawSocket.adopt(socket(domain, sockType, protocol));
 		} catch (PlatformError e) {
 			try {
 				WSACleanup();
@@ -276,19 +260,9 @@ class WindowsRawSocket {
 		}
 	}
 
-	private void connectOnce(SocketAddr addr) {
-		switch (addr.addr) {
-			case IPAddr.V4(ip4):
-				WinSockAddr sa = WindowsRawSocket.encodeIpv4(ip4, addr.port);
-				connect(self.sock, sa, i32(WinSockAddr.byteSize()));
-			case IPAddr.V6(ip6):
-				winConnect6(self.rawSocketId(), u16(AF_INET6()), ip6, addr.port);
-		}
-	}
-
 	/// Before Windows 10 version 2004, `WSAPoll` doesn't report a connection that failed. The socket knows its own error, so that is read
 	/// every `WIN_CONNECT_CHECK_MS`; from that version on, the first wait already ends with the connection.
-	private void waitForConnectCompletion(SocketAddr addr, i64? deadlineNs, i32 timeoutMs) {
+	private void waitForConnectCompletion(SocketAddr addr, i64? deadlineNs) {
 		i16 rev = 0;
 		while (rev == 0) {
 			rev = self.waitFor(i16(POLLOUT()), SocketDeadline.earlier(deadlineNs, SocketDeadline.after(WIN_CONNECT_CHECK_MS)));
@@ -297,7 +271,7 @@ class WindowsRawSocket {
 				throw winSocketError(soErr, "connect", addr.toString());
 			}
 			if (rev == 0 && SocketDeadline.pollMs(deadlineNs) == 0) {
-				throw SystemError(SystemErrorKind.TimedOut, 0, "connect", addr.toString(), f"TCP connect timed out after {timeoutMs}ms");
+				throw SystemError(SystemErrorKind.TimedOut, 0, "connect", addr.toString(), "TCP connect timed out");
 			}
 		}
 		if ((rev & i16(POLLNVAL())) != 0) {
@@ -309,18 +283,17 @@ class WindowsRawSocket {
 	}
 
 	/// Connects a new Winsock2 TCP socket to IPv4 or IPv6 `addr` honoring optional monotonic `deadlineNs`.
-	static WindowsRawSocket connectTcp(SocketAddr addr, i64? deadlineNs, i32 timeoutMs) {
-		bool isV6 = addr.ipv6 != null;
-		WindowsRawSocket? holder = WindowsRawSocket.openRaw(isV6, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
+	static WindowsRawSocket connectTcp(SocketAddr addr, i64? deadlineNs) {
+		WindowsRawSocket? holder = WindowsRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
 		try {
 			if (holder == null) {
 				throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "socket open failed");
 			}
 			try {
-				holder.connectOnce(addr);
+				connect(holder.sock, encodeWinSockAddr(addr), winSockAddrLength(addr));
 			} catch (PlatformError e) {
 				if (e.code == i32(WSAEWOULDBLOCK()) || e.code == i32(WSAEINPROGRESS()) || e.code == i32(WSAEALREADY()) || e.code == i32(WSAEINTR())) {
-					holder.waitForConnectCompletion(addr, deadlineNs, timeoutMs);
+					holder.waitForConnectCompletion(addr, deadlineNs);
 				} else if (e.code != i32(WSAEISCONN())) {
 					throw e;
 				}
@@ -337,20 +310,13 @@ class WindowsRawSocket {
 
 	/// Binds and listens on IPv4 or IPv6 `addr`.
 	static WindowsRawSocket bindTcpListener(SocketAddr addr, i32 backlog) {
-		bool isV6 = addr.ipv6 != null;
-		WindowsRawSocket? holder = WindowsRawSocket.openRaw(isV6, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
+		WindowsRawSocket? holder = WindowsRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
 		try {
 			if (holder == null) {
 				throw SystemError(SystemErrorKind.Other, 0, "bind", addr.toString(), "socket open failed");
 			}
 			// Do not set SO_REUSEADDR on Windows listeners (permits port hijacking by other processes).
-			switch (addr.addr) {
-				case IPAddr.V4(ip4):
-					WinSockAddr sa = WindowsRawSocket.encodeIpv4(ip4, addr.port);
-					bind(holder.sock, sa, i32(WinSockAddr.byteSize()));
-				case IPAddr.V6(ip6):
-					winBind6(holder.rawSocketId(), u16(AF_INET6()), ip6, addr.port);
-			}
+			bind(holder.sock, encodeWinSockAddr(addr), winSockAddrLength(addr));
 			listen(holder.sock, backlog);
 			WindowsRawSocket s = holder;
 			holder = null;
@@ -364,19 +330,14 @@ class WindowsRawSocket {
 
 	/// Binds a connectionless UDP socket to IPv4 or IPv6 `addr`.
 	static WindowsRawSocket bindUdp(SocketAddr addr) {
-		bool isV6 = addr.ipv6 != null;
-		WindowsRawSocket? holder = WindowsRawSocket.openRaw(isV6, i32(SOCK_DGRAM()), i32(IPPROTO_UDP()));
+		WindowsRawSocket? holder = WindowsRawSocket.openRaw(addr, i32(SOCK_DGRAM()), i32(IPPROTO_UDP()));
 		try {
 			if (holder == null) {
 				throw SystemError(SystemErrorKind.Other, 0, "bind", addr.toString(), "socket open failed");
 			}
-			switch (addr.addr) {
-				case IPAddr.V4(ip4):
-					WinSockAddr sa = WindowsRawSocket.encodeIpv4(ip4, addr.port);
-					bind(holder.sock, sa, i32(WinSockAddr.byteSize()));
-				case IPAddr.V6(ip6):
-					winBind6(holder.rawSocketId(), u16(AF_INET6()), ip6, addr.port);
-			}
+			// Otherwise a datagram that nobody took makes the next receive fail, although others may have sent something.
+			var (_, _) = ioctlsocket(holder.sock, WIN_UDP_CONNRESET, 0);
+			bind(holder.sock, encodeWinSockAddr(addr), winSockAddrLength(addr));
 			WindowsRawSocket s = holder;
 			holder = null;
 			return s;
@@ -387,7 +348,7 @@ class WindowsRawSocket {
 		}
 	}
 
-	/// Accepts the next incoming TCP connection.
+	/// Accepts the next incoming TCP connection. A client that gives up before then is passed over.
 	WindowsRawSocket accept() {
 		while (true) {
 			try {
@@ -398,9 +359,11 @@ class WindowsRawSocket {
 					client.close();
 					throw err;
 				}
-				return WindowsRawSocket.adopt(client, self.isIpv6);
+				return WindowsRawSocket.adopt(client);
 			} catch (PlatformError e) {
-				self.waitToRetry(e, i16(POLLIN()), null, "accept", "TcpListener.accept");
+				if (e.code != i32(WSAECONNRESET())) {
+					self.waitToRetry(e, i16(POLLIN()), null, "accept", "TcpListener.accept");
+				}
 			}
 		}
 		throw SystemError(SystemErrorKind.Other, 0, "accept", "", "unreachable");
@@ -442,17 +405,11 @@ class WindowsRawSocket {
 
 	/// Sends a single UDP datagram to `dest`.
 	i64 sendTo(MemoryRange<u8> data, SocketAddr dest) {
-		i64 chunkLen = Math.min(data.length, i64(I32_MAX));
-		MemoryRange<u8> chunk = data.slice(0, chunkLen);
+		MemoryRange<u8> chunk = data.slice(0, Math.min(data.length, i64(I32_MAX)));
+		WinSockAddrInet raw = encodeWinSockAddr(dest);
 		while (true) {
 			try {
-				switch (dest.addr) {
-					case IPAddr.V4(ip4):
-						WinSockAddr sa = WindowsRawSocket.encodeIpv4(ip4, dest.port);
-						return i64(sendto(self.sock, chunk, 0, sa, i32(WinSockAddr.byteSize())));
-					case IPAddr.V6(ip6):
-						return winSendTo6(self.rawSocketId(), chunk, u16(AF_INET6()), ip6, dest.port);
-				}
+				return i64(sendto(self.sock, chunk, 0, raw, winSockAddrLength(dest)));
 			} catch (PlatformError e) {
 				self.waitToRetry(e, i16(POLLOUT()), null, "sendto", "UdpSocket.sendTo", dest.toString());
 			}
@@ -460,32 +417,23 @@ class WindowsRawSocket {
 		return 0;
 	}
 
-	/// Receives one UDP datagram up to `maxBytes`.
-	(MemoryRange<u8>, SocketAddr) recvFrom(i64 maxBytes) {
-		i64 capped = Math.min(maxBytes, i64(I32_MAX));
-		MemoryRange<u8> buf = MemoryRange.allocate<u8>(capped);
+	/// Receives one UDP datagram into `buffer`: its length, or that of `buffer` if the datagram is longer, and its sender.
+	(i64, SocketAddr) recvFrom(MemoryRange<u8> buffer) {
 		while (true) {
+			WinSockAddrInet raw = WinSockAddrInet();
+			i32 rawSize = i32(WinSockAddrInet.byteSize());
 			try {
-				if (self.isIpv6) {
-					var (n6, ip6, port6) = winRecvFrom6(self.rawSocketId(), buf, u16(AF_INET6()));
-					MemoryRange<u8> out6 = MemoryRange.allocate<u8>(n6);
-					out6.copyFrom(buf);
-					return (out6, SocketAddr.v6(ip6, port6));
-				}
-				WinSockAddr sa = WinSockAddr();
-				i32 saSize = i32(WinSockAddr.byteSize());
-				var (n, outLen) = recvfrom(self.sock, buf, 0, sa, saSize);
-				if (outLen < saSize) {
-					throw SystemError(SystemErrorKind.Unsupported, 0, "recvfrom", "", f"short IPv4 sockaddr length {outLen}");
-				}
-				MemoryRange<u8> out = MemoryRange.allocate<u8>(i64(n));
-				out.copyFrom(buf);
-				return (out, WindowsRawSocket.decodeIpv4(sa));
+				var (length, rawLength) = recvfrom(self.sock, buffer, 0, raw, rawSize);
+				return (i64(length), decodeWinSockAddr(raw, rawLength));
 			} catch (PlatformError e) {
+				if (e.code == i32(WSAEMSGSIZE())) {
+					// The datagram was longer: Windows filled `buffer`, wrote the sender, and calls that an error.
+					return (buffer.length, decodeWinSockAddr(raw, rawSize));
+				}
 				self.waitToRetry(e, i16(POLLIN()), null, "recvfrom", "UdpSocket.recvFrom");
 			}
 		}
-		return (MemoryRange.allocate<u8>(0), SocketAddr.v4(IPv4Addr.any(), 0));
+		throw SystemError(SystemErrorKind.Other, 0, "recvfrom", "", "unreachable");
 	}
 
 	/// Shuts down reading, writing, or both halves of the socket.
@@ -508,48 +456,24 @@ class WindowsRawSocket {
 
 	/// Queries the local bound endpoint via `getsockname`.
 	SocketAddr localAddr() {
-		if (self.isIpv6) {
-			try {
-				var (ip6, port6) = winQueryAddr6(self.rawSocketId(), u16(AF_INET6()), false);
-				return SocketAddr.v6(ip6, port6);
-			} catch (PlatformError e) {
-				throw winSocketError(e.code, "getsockname");
-			}
-		}
-		WinSockAddr sa = WinSockAddr();
+		WinSockAddrInet raw = WinSockAddrInet();
 		try {
-			i32 saSize = i32(WinSockAddr.byteSize());
-			var (_, outLen) = getsockname(self.sock, sa, saSize);
-			if (outLen < saSize) {
-				throw SystemError(SystemErrorKind.Unsupported, 0, "getsockname", "", f"short IPv4 sockaddr length {outLen}");
-			}
+			var (_, rawLength) = getsockname(self.sock, raw, i32(WinSockAddrInet.byteSize()));
+			return decodeWinSockAddr(raw, rawLength);
 		} catch (PlatformError e) {
 			throw winSocketError(e.code, "getsockname");
 		}
-		return WindowsRawSocket.decodeIpv4(sa);
 	}
 
 	/// Queries the connected remote peer endpoint via `getpeername`.
 	SocketAddr peerAddr() {
-		if (self.isIpv6) {
-			try {
-				var (ip6, port6) = winQueryAddr6(self.rawSocketId(), u16(AF_INET6()), true);
-				return SocketAddr.v6(ip6, port6);
-			} catch (PlatformError e) {
-				throw winSocketError(e.code, "getpeername");
-			}
-		}
-		WinSockAddr sa = WinSockAddr();
+		WinSockAddrInet raw = WinSockAddrInet();
 		try {
-			i32 saSize = i32(WinSockAddr.byteSize());
-			var (_, outLen) = getpeername(self.sock, sa, saSize);
-			if (outLen < saSize) {
-				throw SystemError(SystemErrorKind.Unsupported, 0, "getpeername", "", f"short IPv4 sockaddr length {outLen}");
-			}
+			var (_, rawLength) = getpeername(self.sock, raw, i32(WinSockAddrInet.byteSize()));
+			return decodeWinSockAddr(raw, rawLength);
 		} catch (PlatformError e) {
 			throw winSocketError(e.code, "getpeername");
 		}
-		return WindowsRawSocket.decodeIpv4(sa);
 	}
 
 	/// Polls for readability up to `timeoutMs` milliseconds.

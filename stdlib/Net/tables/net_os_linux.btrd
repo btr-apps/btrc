@@ -1,11 +1,11 @@
 //! Thin Linux/Android trust, POSIX getaddrinfo DNS, and POSIX fs/env dispatch shim.
 
 @render("file",
-	body = "//! Generated Linux/Android Net OS hooks dispatch shim. Do not edit.\n\nimport Library.Net.NetDnsPosix;\nimport Library.Net.NetOsLinux;\nimport Library.Net.NetOsPosixFs;\nimport Library.Net.TlsKeySchedule;\n\n{@hooks}\n")
+	body = "//! Generated Linux/Android Net OS hooks dispatch shim. Do not edit.\n\nimport Library.Net.HostLookup;\nimport Library.Net.NetDnsPosix;\nimport Library.Net.NetOsLinux;\nimport Library.Net.NetOsPosixFs;\nimport Library.Net.TlsKeySchedule;\n\n{@hooks}\n")
 render file;
 
 @render("hooks",
-	body = "Vector<MemoryRange<u8>> osSystemAnchorDers() {{ return linuxSystemAnchorDers(); }}\nVector<MemoryRange<u8>> osDistrustedDers() {{ return Vector<MemoryRange<u8>>(); }}\nICertificateVerifier? osDefaultCertVerifier() {{ return linuxDefaultCertVerifier(); }}\nVector<string> osResolveHostIps(string host) {{ return posixResolveHostIps(host); }}\n{@fs_hooks}")
+	body = "Vector<MemoryRange<u8>> osSystemAnchorDers() {{ return linuxSystemAnchorDers(); }}\nVector<MemoryRange<u8>> osDistrustedDers() {{ return Vector<MemoryRange<u8>>(); }}\nICertificateVerifier? osDefaultCertVerifier() {{ return linuxDefaultCertVerifier(); }}\nHostAddresses osResolveHost(string host) {{ return posixResolveHost(host); }}\n{@fs_hooks}")
 render hooks;
 
 @render("fs_hooks",

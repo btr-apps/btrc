@@ -96,10 +96,10 @@ template = "tables/net_os_windows.btrd"
 os = ["macos", "ios", "ipados", "linux", "android", "windows"]
 modules = [
 	"ChannelStream.btrc",
-	"SocketDeadline.btrc",
 	"Tcp.btrc",
 	"Udp.btrc",
 	"Dns.btrc",
+	"HostLookup.btrc",
 	"TrustStore.btrc",
 	"TlsConfig.btrc",
 	"TlsHandshake.btrc",
@@ -112,7 +112,6 @@ modules = [
 [[platform.modules]]
 os = ["macos", "ios", "ipados", "linux", "android"]
 modules = [
-	"Socket6.btrc",
 	"SocketPosix.btrc",
 	"NetDnsPosix.btrc",
 	"NetOsPosixFs.btrc",
@@ -121,7 +120,7 @@ modules = [
 
 [[platform.modules]]
 os = ["windows"]
-modules = ["SocketWindows6.btrc", "SocketWindows.btrc", "NetOsWindows.btrc"]
+modules = ["SocketWindows.btrc", "NetOsWindows.btrc"]
 
 [[platform.modules]]
 os = ["web"]
@@ -218,6 +217,11 @@ symbols = [
 	"EINPROGRESS",
 	"EALREADY",
 	"EISCONN",
+	"ECONNABORTED",
+	"EPROTO",
+	"ENETDOWN",
+	"ENETUNREACH",
+	"EHOSTUNREACH",
 ]
 
 [native.bindings.overrides.fcntl]
@@ -247,14 +251,21 @@ arg1 = "buffer:arg2"
 arg5 = "inout"
 
 [[native.bindings.records]]
-name = "SockAddr"
-c-type = "struct sockaddr"
+name = "SockAddrInet"
+c-type = "struct sockaddr_in6"
 handle-pattern = '^(?:(?:const\s+)?sockaddr\s*\*|__(?:CONST_)?SOCKADDR_ARG)$'
 handle-c-type = "struct sockaddr *"
 fields = [
-	{ name = "sa_family", btrc = "family", type = "u16", c-type = "sa_family_t" },
-	{ name = "sa_data", btrc = "data", kind = "bytes", max-len = 14 },
+	{ name = "sin6_family", btrc = "family", type = "u16", c-type = "sa_family_t" },
+	{ name = "sin6_port", btrc = "port", kind = "bytes", max-len = 2 },
+	{ name = "sin6_flowinfo", btrc = "ipv4", kind = "bytes", max-len = 4 },
+	{ name = "sin6_addr.s6_addr", btrc = "ipv6", kind = "bytes", max-len = 16 },
+	{ name = "sin6_scope_id", btrc = "scopeId", type = "u32", c-type = "uint32_t" },
 ]
+
+[[native.bindings.records]]
+name = "SockAddrIn"
+c-type = "struct sockaddr_in"
 
 [[native.bindings.records]]
 name = "NetPollFd"
@@ -277,10 +288,13 @@ sdk-header = [
 symbols = [
 	"getaddrinfo",
 	"freeaddrinfo",
-	"AF_INET",
-	"AF_INET6",
-	"SOCK_STREAM",
+	"gai_strerror",
+	"EAI_NONAME",
 ]
+
+[native.bindings.overrides.gai_strerror]
+result = "text"
+status = "none"
 
 [native.bindings.overrides.getaddrinfo]
 status = "nonZero"
@@ -366,49 +380,6 @@ handle-c-type = "struct sockaddr *"
 fields = [
 	{ name = "sun_family", btrc = "family", type = "u16", c-type = "sa_family_t" },
 	{ name = "sun_path", btrc = "path", kind = "bytes", max-len = 104 },
-]
-
-[[native.bindings]]
-module = "Library.Net.RawNet6"
-os = ["macos", "ios", "ipados", "linux", "android"]
-conventions = "posix"
-sdk-header = [
-	"sys/socket.h",
-	"netinet/in.h",
-]
-symbols = [
-	"bind",
-	"connect",
-	"sendto",
-	"recvfrom",
-	"getsockname",
-	"getpeername",
-]
-
-[native.bindings.overrides.sendto.parameters]
-arg1 = "buffer:arg2"
-
-[native.bindings.overrides.getsockname.parameters]
-arg2 = "inout"
-
-[native.bindings.overrides.getpeername.parameters]
-arg2 = "inout"
-
-[native.bindings.overrides.recvfrom.parameters]
-arg1 = "buffer:arg2"
-arg5 = "inout"
-
-[[native.bindings.records]]
-name = "SockAddrIn6"
-c-type = "struct sockaddr_in6"
-handle-pattern = '^(?:(?:const\s+)?sockaddr\s*\*|__(?:CONST_)?SOCKADDR_ARG)$'
-handle-c-type = "struct sockaddr *"
-fields = [
-	{ name = "sin6_family", btrc = "family", type = "u16", c-type = "sa_family_t" },
-	{ name = "sin6_port", btrc = "portBytes", kind = "bytes", max-len = 2 },
-	{ name = "sin6_flowinfo", btrc = "flowinfo", type = "u32", c-type = "uint32_t" },
-	{ name = "sin6_addr.s6_addr", btrc = "addr", kind = "bytes", max-len = 16 },
-	{ name = "sin6_scope_id", btrc = "scopeId", type = "u32", c-type = "uint32_t" },
 ]
 
 [[native.bindings]]
@@ -540,6 +511,12 @@ symbols = [
 	"WSAECONNREFUSED",
 	"WSAETIMEDOUT",
 	"WSAECONNRESET",
+	"WSAECONNABORTED",
+	"WSAEMSGSIZE",
+	"WSAHOST_NOT_FOUND",
+	"WSATRY_AGAIN",
+	"WSANO_RECOVERY",
+	"WSANO_DATA",
 ]
 
 [native.bindings.overrides.WSAStartup]
@@ -629,12 +606,21 @@ handle-pattern = '^LPWSADATA$'
 handle-c-type = "LPWSADATA"
 
 [[native.bindings.records]]
-name = "WinSockAddr"
-c-type = "struct sockaddr"
+name = "WinSockAddrInet"
+c-type = "struct sockaddr_in6"
+handle-pattern = '^(?:const\s+)?sockaddr\s*\*$'
+handle-c-type = "struct sockaddr *"
 fields = [
-	{ name = "sa_family", btrc = "family", type = "u16", c-type = "u_short" },
-	{ name = "sa_data", btrc = "data", kind = "bytes", max-len = 14 },
+	{ name = "sin6_family", btrc = "family", type = "u16", c-type = "short" },
+	{ name = "sin6_port", btrc = "port", kind = "bytes", max-len = 2 },
+	{ name = "sin6_flowinfo", btrc = "ipv4", kind = "bytes", max-len = 4 },
+	{ name = "sin6_addr.s6_addr", btrc = "ipv6", kind = "bytes", max-len = 16 },
+	{ name = "sin6_scope_id", btrc = "scopeId", type = "u32", c-type = "u_long" },
 ]
+
+[[native.bindings.records]]
+name = "WinSockAddrIn"
+c-type = "struct sockaddr_in"
 
 [[native.bindings.records]]
 name = "WinPollFd"
@@ -656,64 +642,6 @@ fields = [
 	{ name = "ai_addrlen", btrc = "addrLen", type = "i64", read-only = true },
 	{ name = "ai_addr", btrc = "addr", kind = "view", view = "ForeignReadView", read-only = true },
 	{ name = "ai_next", btrc = "next", kind = "view", view = "WinAddrInfoView", read-only = true },
-]
-
-[[native.bindings]]
-module = "Library.Net.RawWinNet6"
-os = ["windows"]
-conventions = "win_net6"
-conventions-file = "win_net6.btrd"
-sdk-header = [
-	"winsock2.h",
-	"ws2tcpip.h",
-]
-symbols = [
-	"bind",
-	"connect",
-	"sendto",
-	"recvfrom",
-	"getsockname",
-	"getpeername",
-]
-
-[native.bindings.overrides.bind]
-status = "wsa"
-
-[native.bindings.overrides.connect]
-status = "wsa"
-
-[native.bindings.overrides.sendto]
-status = "wsa"
-[native.bindings.overrides.sendto.parameters]
-arg1 = "buffer:arg2"
-
-[native.bindings.overrides.recvfrom]
-status = "wsa"
-[native.bindings.overrides.recvfrom.parameters]
-arg1 = "buffer:arg2"
-arg5 = "inout"
-
-[native.bindings.overrides.getsockname]
-status = "wsa"
-[native.bindings.overrides.getsockname.parameters]
-arg2 = "inout"
-
-[native.bindings.overrides.getpeername]
-status = "wsa"
-[native.bindings.overrides.getpeername.parameters]
-arg2 = "inout"
-
-[[native.bindings.records]]
-name = "WinSockAddrIn6"
-c-type = "struct sockaddr_in6"
-handle-pattern = '^(?:const\s+)?sockaddr\s*\*$'
-handle-c-type = "struct sockaddr *"
-fields = [
-	{ name = "sin6_family", btrc = "family", type = "u16", c-type = "short" },
-	{ name = "sin6_port", btrc = "port", type = "u16", c-type = "u_short" },
-	{ name = "sin6_flowinfo", btrc = "flowinfo", type = "u32", c-type = "u_long" },
-	{ name = "sin6_addr.s6_addr", btrc = "addr", kind = "bytes", max-len = 16 },
-	{ name = "sin6_scope_id", btrc = "scopeId", type = "u32", c-type = "u_long" },
 ]
 
 [[native.bindings]]

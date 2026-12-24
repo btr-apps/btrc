@@ -1,11 +1,10 @@
-//! NetOsWindows: native Windows CryptoAPI `ROOT` trust-store anchors, Winsock2 DNS, and Win32 env/file/dir hooks.
+//! NetOsWindows: native Windows CryptoAPI `ROOT` trust-store anchors and Win32 env/file/dir hooks.
 
 import Interop.Windows.WideString;
 import Library.Core.Bytes.Bytes;
 import Library.Net.RawWinCrypt;
 import Library.Net.RawWinFind;
 import Library.Net.RawWinFs;
-import Library.Net.SocketWindows;
 import Library.Net.TlsKeySchedule;
 import Library.System.Error;
 import Library.System.ErrorTable;
@@ -117,11 +116,6 @@ Vector<MemoryRange<u8>> winDistrustedDers() {
 /// Returns `null` on Windows so `TrustStore` verifies chains in pure btrc against the loaded Windows `ROOT` anchors.
 ICertificateVerifier? winDefaultCertVerifier() {
 	return null;
-}
-
-/// Resolves `host` natively via Windows Winsock2 `getaddrinfo`/`freeaddrinfo`.
-Vector<string> winResolveHostIps(string host) {
-	return windowsResolveHostIps(host);
 }
 
 /// Reads Windows process environment variable `name` via `GetEnvironmentVariableW`, distinguishing unset (`null`) from empty (`""`).

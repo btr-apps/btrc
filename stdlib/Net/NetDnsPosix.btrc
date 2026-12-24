@@ -1,63 +1,40 @@
-//! NetDnsPosix: native POSIX `getaddrinfo`/`freeaddrinfo` resolver for `macos`, `ios`, `ipados`, `linux`, and `android`.
+//! NetDnsPosix: name lookup through `getaddrinfo` on `macos`, `ios`, `ipados`, `linux`, and `android`.
 
-import Library.Net.IpAddr;
+import Library.Net.HostLookup;
+import Library.Net.RawNet;
 import Library.Net.RawNetDns;
+import Library.Net.Socket;
+import Library.System.Error;
 
 const i64 POSIX_DNS_MAX_RESULTS = 256;
-const u32 POSIX_SOCKADDR_IN_MIN_LEN = 8;
-const u32 POSIX_SOCKADDR_IN6_MIN_LEN = 24;
-const i64 POSIX_IPV4_ADDR_OFFSET = 4;
-const i64 POSIX_IPV6_ADDR_OFFSET = 8;
 
-/// Resolves `host` natively via POSIX `getaddrinfo` across macOS, iOS, iPadOS, Linux, and Android (mDNSResponder, VPN/split-DNS, `/etc/hosts`, IPv4 + IPv6).
-Vector<string> posixResolveHostIps(string host) {
-	Vector<string> out = Vector<string>();
-	if (host.isEmpty) {
-		return out;
-	}
+/// Asks the system's resolver for the IPv4 and IPv6 addresses of `host`, in its order.
+HostAddresses posixResolveHost(string host) {
 	// One socket type, so the resolver lists each address once.
 	AddrInfo hints = AddrInfo();
 	hints.setSocktype(i32(SOCK_STREAM()));
-	AddrInfoView? found = null;
 	try {
-		found = getaddrinfo(host, null, hints);
-	} catch (PlatformError ignored) {}
-	if (found == null) {
-		return out;
-	}
-	try {
-		AddrInfoView cur = found;
-		i64 steps = 0;
-		while (!cur.isNull() && steps < POSIX_DNS_MAX_RESULTS) {
-			steps += 1;
-			i32 fam = cur.family();
-			u32 alen = cur.addrLen();
-			ForeignReadView sa = cur.addr();
-			if (!sa.isNull()) {
-				if (fam == i32(AF_INET()) && alen >= POSIX_SOCKADDR_IN_MIN_LEN) {
-					string ip4 = IPv4Addr(sa.readByteAt(POSIX_IPV4_ADDR_OFFSET), sa.readByteAt(POSIX_IPV4_ADDR_OFFSET + 1), sa.readByteAt(POSIX_IPV4_ADDR_OFFSET + 2), sa.readByteAt(POSIX_IPV4_ADDR_OFFSET + 3)).toString();
-					if (!out.contains(ip4)) {
-						out.push(ip4);
-					}
-				} else if (fam == i32(AF_INET6()) && alen >= POSIX_SOCKADDR_IN6_MIN_LEN) {
-					u16 g0 = (u16(sa.readByteAt(POSIX_IPV6_ADDR_OFFSET)) << 8) | u16(sa.readByteAt(POSIX_IPV6_ADDR_OFFSET + 1));
-					u16 g1 = (u16(sa.readByteAt(POSIX_IPV6_ADDR_OFFSET + 2)) << 8) | u16(sa.readByteAt(POSIX_IPV6_ADDR_OFFSET + 3));
-					u16 g2 = (u16(sa.readByteAt(POSIX_IPV6_ADDR_OFFSET + 4)) << 8) | u16(sa.readByteAt(POSIX_IPV6_ADDR_OFFSET + 5));
-					u16 g3 = (u16(sa.readByteAt(POSIX_IPV6_ADDR_OFFSET + 6)) << 8) | u16(sa.readByteAt(POSIX_IPV6_ADDR_OFFSET + 7));
-					u16 g4 = (u16(sa.readByteAt(POSIX_IPV6_ADDR_OFFSET + 8)) << 8) | u16(sa.readByteAt(POSIX_IPV6_ADDR_OFFSET + 9));
-					u16 g5 = (u16(sa.readByteAt(POSIX_IPV6_ADDR_OFFSET + 10)) << 8) | u16(sa.readByteAt(POSIX_IPV6_ADDR_OFFSET + 11));
-					u16 g6 = (u16(sa.readByteAt(POSIX_IPV6_ADDR_OFFSET + 12)) << 8) | u16(sa.readByteAt(POSIX_IPV6_ADDR_OFFSET + 13));
-					u16 g7 = (u16(sa.readByteAt(POSIX_IPV6_ADDR_OFFSET + 14)) << 8) | u16(sa.readByteAt(POSIX_IPV6_ADDR_OFFSET + 15));
-					string ip6 = IPv6Addr(g0, g1, g2, g3, g4, g5, g6, g7).toString();
-					if (!out.contains(ip6)) {
-						out.push(ip6);
-					}
+		AddrInfoView found = getaddrinfo(host, null, hints);
+		try {
+			Vector<SocketAddr> all = Vector<SocketAddr>();
+			AddrInfoView each = found;
+			for (i64 i = 0; !each.isNull() && i < POSIX_DNS_MAX_RESULTS; i += 1) {
+				ForeignReadView address = each.addr();
+				bool isIpv6 = each.family() == i32(AF_INET6());
+				i64 size = isIpv6 ? SockAddrInet.byteSize() : SockAddrIn.byteSize();
+				if (!address.isNull() && (isIpv6 || each.family() == i32(AF_INET())) && i64(each.addrLen()) >= size) {
+					MemoryRange<u8> bytes = MemoryRange.allocate<u8>(size);
+					address.copyBytesAt(0, bytes);
+					addHostAddress(all, bytes, isIpv6);
 				}
+				each = each.next();
 			}
-			cur = cur.next();
+			return HostAddresses(all);
+		} finally {
+			freeaddrinfo(found);
 		}
-	} finally {
-		freeaddrinfo(found);
+	} catch (PlatformError e) {
+		SystemErrorKind kind = e.code == i32(EAI_NONAME()) ? SystemErrorKind.NotFound : SystemErrorKind.Other;
+		throw SystemError(kind, e.code, "getaddrinfo", host, gai_strerror(e.code) || "");
 	}
-	return out;
 }

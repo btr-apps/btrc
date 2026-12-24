@@ -17,6 +17,7 @@ public class TcpStream implements ITransport {
 	private PlatformRawSocket sock;
 	private i32 readTimeoutMs = -1;
 	private i32 writeTimeoutMs = -1;
+	private i64? deadlineNs = null;
 
 	TcpStream(@closes PlatformRawSocket sock) {
 		self.sock = sock;
@@ -28,34 +29,26 @@ public class TcpStream implements ITransport {
 
 	/// Connects a new TCP stream to IPv4 or IPv6 `addr` within `connectTimeoutMs` (`< 0` for as long as the system tries).
 	public static TcpStream connect(SocketAddr addr, i32 connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
-		i64? deadlineNs = SocketDeadline.after(connectTimeoutMs);
-		return TcpStream(PlatformRawSocket.connectTcp(addr, deadlineNs, connectTimeoutMs));
+		return TcpStream(PlatformRawSocket.connectTcp(addr, SocketDeadline.after(connectTimeoutMs)));
 	}
 
 	/// Resolves `host` (IPv4 and IPv6) and connects to `port`, trying all addresses within one `connectTimeoutMs` (`< 0` for no limit).
-	///
-	/// The time the system takes to resolve the name counts, but can't be cut short.
 	public static TcpStream connectHost(string host, u16 port, i32 connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
-		i64? deadlineNs = SocketDeadline.after(connectTimeoutMs);
-		Vector<IPAddr> addrs = Dns.resolveAddrs(host);
-		if (addrs.length == 0) {
-			throw SystemError(SystemErrorKind.NotFound, 0, "connectHost", host, "host resolution returned no IP addresses");
-		}
-		IError? lastErr = null;
-		for ip in addrs {
-			if (deadlineNs != null && Clock.monotonicNanos() >= deadlineNs) {
-				throw SystemError(SystemErrorKind.TimedOut, 0, "connectHost", host, f"TCP connectHost timed out after {connectTimeoutMs}ms");
-			}
+		return TcpStream.connectHostBefore(host, port, SocketDeadline.after(connectTimeoutMs));
+	}
+
+	/// Like `connectHost`, but until `deadlineNs`, a time of `Clock.monotonicNanos()`.
+	static TcpStream connectHostBefore(string host, u16 port, i64? deadlineNs) {
+		SystemError? failure = null;
+		for addr in Dns.resolveBefore(host, port, deadlineNs) {
+			SocketDeadline.check(deadlineNs, "TcpStream.connectHost");
 			try {
-				return TcpStream(PlatformRawSocket.connectTcp(SocketAddr(ip, port), deadlineNs, connectTimeoutMs));
+				return TcpStream(PlatformRawSocket.connectTcp(addr, deadlineNs));
 			} catch (SystemError e) {
-				lastErr = e;
+				failure = e;
 			}
 		}
-		if (lastErr != null) {
-			throw lastErr;
-		}
-		throw SystemError(SystemErrorKind.NotFound, 0, "connectHost", host, "failed to connect to any resolved address");
+		throw failure || SystemError(SystemErrorKind.NotFound, 0, "connectHost", host, "the name has no IPv4 or IPv6 address");
 	}
 
 	/// Limits how long one `read` waits for data, in milliseconds (`< 0` for no limit). `readExact` and `readAll` make many reads.
@@ -66,6 +59,12 @@ public class TcpStream implements ITransport {
 	/// Limits how long one `write` or a whole `writeAll` takes, in milliseconds (`< 0` for no limit), however slowly the peer reads.
 	@noThrow public void setWriteTimeout(i32 timeoutMs) {
 		self.writeTimeoutMs = timeoutMs;
+	}
+
+	/// Ends every read and write from now on at `deadlineNs`, a time of `Clock.monotonicNanos()`, also where its own time-out is longer. Null
+	/// for no such limit.
+	@noThrow public void setDeadline(i64? deadlineNs) {
+		self.deadlineNs = deadlineNs;
 	}
 
 	/// Enables or disables `TCP_NODELAY` (disabling Nagle buffering when `true`).
@@ -80,7 +79,7 @@ public class TcpStream implements ITransport {
 
 	/// When a read that starts now has to have something, as a time of `Clock.monotonicNanos()`, or null for no limit.
 	public i64? readDeadline() {
-		return SocketDeadline.after(self.readTimeoutMs);
+		return SocketDeadline.earlier(self.deadlineNs, SocketDeadline.after(self.readTimeoutMs));
 	}
 
 	/// Reads up to `buffer.length` bytes, waiting for the first until `deadlineNs`, a time of `Clock.monotonicNanos()`, instead of within
@@ -127,7 +126,7 @@ public class TcpStream implements ITransport {
 
 	/// When a write that starts now has to be done, as a time of `Clock.monotonicNanos()`, or null for no limit.
 	public i64? writeDeadline() {
-		return SocketDeadline.after(self.writeTimeoutMs);
+		return SocketDeadline.earlier(self.deadlineNs, SocketDeadline.after(self.writeTimeoutMs));
 	}
 
 	/// Writes every byte in `data` within the write time-out. After a time-out the peer may have some of it.

@@ -2,8 +2,12 @@
 
 import Library.Core.Bytes.{Ascii, Bytes};
 import Library.Net.DnsPackets;
+import Library.Net.HostLookup;
 import Library.Net.IpAddr;
-import Library.Net.NetOsHooks;
+import Library.Net.Socket;
+import Library.Net.SocketDeadline;
+import Library.Net.Transport;
+import Library.System.Error;
 
 const u16 DNS_FLAG_RD = 0x0100;
 const u16 DNS_FLAG_QR = 0x8000;
@@ -169,7 +173,7 @@ public class Dns {
 				return out;
 			}
 			if (rr.rtype == DNS_TYPE_A && rr.rclass == DNS_CLASS_IN && rdlen == DNS_IPV4_RDATA_LEN) {
-				out.push(IPv4Addr(packet[pos], packet[pos + 1], packet[pos + 2], packet[pos + 3]));
+				out.push(IPv4Addr.fromBytes(packet, pos));
 			}
 			pos += rdlen;
 		}
@@ -212,7 +216,7 @@ public class Dns {
 				return out;
 			}
 			if (rr.rtype == DNS_TYPE_AAAA && rr.rclass == DNS_CLASS_IN && rdlen == DNS_IPV6_RDATA_LEN) {
-				out.push(IPv6Addr((u16(packet[pos]) << 8) | u16(packet[pos + 1]), (u16(packet[pos + 2]) << 8) | u16(packet[pos + 3]), (u16(packet[pos + 4]) << 8) | u16(packet[pos + 5]), (u16(packet[pos + 6]) << 8) | u16(packet[pos + 7]), (u16(packet[pos + 8]) << 8) | u16(packet[pos + 9]), (u16(packet[pos + 10]) << 8) | u16(packet[pos + 11]), (u16(packet[pos + 12]) << 8) | u16(packet[pos + 13]), (u16(packet[pos + 14]) << 8) | u16(packet[pos + 15])));
+				out.push(IPv6Addr.fromBytes(packet, pos));
 			}
 			pos += rdlen;
 		}
@@ -220,9 +224,9 @@ public class Dns {
 	}
 
 	/// Resolves `host` to its IPv4 addresses, in the order of `resolveAddrs`.
-	public static Vector<IPv4Addr> resolveIPv4(string host) {
+	public static Vector<IPv4Addr> resolveIPv4(string host, i32 timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
 		Vector<IPv4Addr> out = Vector<IPv4Addr>();
-		for addr in Dns.resolveAddrs(host) {
+		for addr in Dns.resolveAddrs(host, timeoutMs) {
 			switch (addr) {
 				case IPAddr.V4(v4):
 					out.push(v4);
@@ -234,9 +238,9 @@ public class Dns {
 	}
 
 	/// Resolves `host` to its IPv6 addresses, in the order of `resolveAddrs`.
-	public static Vector<IPv6Addr> resolveIPv6(string host) {
+	public static Vector<IPv6Addr> resolveIPv6(string host, i32 timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
 		Vector<IPv6Addr> out = Vector<IPv6Addr>();
-		for addr in Dns.resolveAddrs(host) {
+		for addr in Dns.resolveAddrs(host, timeoutMs) {
 			switch (addr) {
 				case IPAddr.V4(_):
 					continue;
@@ -247,51 +251,50 @@ public class Dns {
 		return out;
 	}
 
-	/// Resolves `host` (a name, or an IPv4 or IPv6 literal) with one OS resolver query, keeping the RFC 6724 order it returns.
-	/// The hosts file, mDNS, VPN and split DNS are the OS resolver's job, so a name it does not know has no addresses here.
-	public static Vector<IPAddr> resolveAddrs(string host) {
-		Vector<IPAddr> out = Vector<IPAddr>();
+	/// The addresses of `host` without their interface; see `resolveEndpoints`.
+	public static Vector<IPAddr> resolveAddrs(string host, i32 timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
+		return Dns.resolveEndpoints(host, 0, timeoutMs).map((endpoint) => endpoint.addr);
+	}
+
+	/// Resolves `host` (a name, or an IPv4 or IPv6 literal) with one question to the system's resolver, keeping the RFC 6724 order it returns.
+	/// The hosts file, mDNS, VPN and split DNS are its job, and so is the interface in `fe80::1%eth0`.
+	///
+	/// Throws `SystemError` after `timeoutMs` (`< 0` for no limit), or with the system's code: `NotFound` for a name that doesn't exist, and
+	/// another kind if the name server gave no answer.
+	public static Vector<SocketAddr> resolveEndpoints(string host, u16 port, i32 timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
+		return Dns.resolveBefore(host, port, SocketDeadline.after(timeoutMs));
+	}
+
+	static Vector<SocketAddr> resolveBefore(string host, u16 port, i64? deadlineNs) {
 		string clean = host.trim();
 		string bare = (clean.startsWith("[") && clean.endsWith("]") && clean.length > 2) ? clean.slice(1, clean.length - 1) : clean;
 		if (bare.isEmpty) {
-			return out;
+			throw InvalidArgumentError("a host name must not be empty");
 		}
-		IPv4Addr? v4Lit = IPv4Addr.tryParse(bare);
-		if (v4Lit != null) {
-			out.push(IPAddr.V4(v4Lit));
-			return out;
+		IPAddr? literal = tryParseIPAddr(bare);
+		if (literal != null) {
+			return [SocketAddr(literal, port)];
 		}
-		IPv6Addr? v6Lit = IPv6Addr.tryParse(bare);
-		if (v6Lit != null) {
-			out.push(IPAddr.V6(v6Lit));
-			return out;
-		}
-		Vector<string> osHits = osResolveHostIps(bare);
-		if (!osHits.isEmpty) {
-			for hit in osHits {
-				IPv4Addr? v4 = IPv4Addr.tryParse(hit);
-				if (v4 != null) {
-					out.push(IPAddr.V4(v4));
-					continue;
-				}
-				IPv6Addr? v6 = IPv6Addr.tryParse(hit);
-				if (v6 != null) {
-					out.push(IPAddr.V6(v6));
-				}
+		try {
+			Vector<SocketAddr> endpoints = Vector<SocketAddr>();
+			HostAddresses found = lookUpHost(bare, deadlineNs);
+			for (i64 i = 0; i < found.length; i += 1) {
+				endpoints.push(found.at(i, port));
 			}
-			return out;
+			return endpoints;
+		} catch (SystemError e) {
+			if (bare.toLowerAscii() != "localhost") {
+				throw e;
+			}
+			// RFC 6761, 6.3: this name always means the loopback addresses, also where the system doesn't list it.
+			return [SocketAddr.v4(IPv4Addr.localhost(), port), SocketAddr.v6(IPv6Addr.localhost(), port)];
 		}
-		if (bare.toLowerAscii() == "localhost") {
-			out.push(IPAddr.V4(IPv4Addr.localhost()));
-			out.push(IPAddr.V6(IPv6Addr.localhost()));
-		}
-		return out;
 	}
 
 	/// Resolves `host` to canonical IP address strings (IPv4 and IPv6).
-	public static Vector<string> resolve(string host) {
+	public static Vector<string> resolve(string host, i32 timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
 		Vector<string> out = Vector<string>();
-		for addr in Dns.resolveAddrs(host) {
+		for addr in Dns.resolveAddrs(host, timeoutMs) {
 			switch (addr) {
 				case IPAddr.V4(v4):
 					out.push(v4.toString());

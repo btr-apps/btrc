@@ -1,22 +1,48 @@
 //! Portable `SocketAddr` value struct and `ShutdownMode` enum (available on all 7 OS targets).
 
+import Library.Core.Bytes.Ascii;
 import Library.Net.IpAddr;
 
 const u64 SOCKADDR_HASH_GAMMA = 0x9E3779B97F4A7C15;
 const u64 SOCKADDR_SPLITMIX_MUL1 = 0xBF58476D1CE4E5B9;
 const u64 SOCKADDR_SPLITMIX_MUL2 = 0x94D049BB133111EB;
 
+const i64 MAX_SCOPE_ID_DIGITS = 9;
+const i64 SOCKADDR_PORT_BYTES = 2;
+const i64 SOCKADDR_IPV4_BYTES = 4;
+const i64 SOCKADDR_IPV6_BYTES = 16;
+
+/// The number after the `%` of an IPv6 address, or null if it isn't one.
+u32? tryParseScopeId(string text) {
+	if (text.isEmpty || text.length > MAX_SCOPE_ID_DIGITS) {
+		return null;
+	}
+	u32 id = 0;
+	for (i64 i = 0; i < text.length; i += 1) {
+		u8 digit = text.byteAt(i);
+		if (!Ascii.isDigit(digit)) {
+			return null;
+		}
+		id = id * 10 + u32(digit - '0');
+	}
+	return id;
+}
+
 /// Direction to shut down on a connected socket.
 public enum ShutdownMode : i32 { Read = 0, Write = 1, Both = 2 }
 
 /// IP endpoint value struct pairing an IPv4 or IPv6 host address (`IPAddr`) with a 16-bit port number.
+///
+/// `scopeId` says which network interface an IPv6 address such as `fe80::1` belongs to, as the system numbers them; 0 for none.
 public struct SocketAddr implements IFormattable, IHashable {
 	public IPAddr addr;
 	public u16 port;
+	public u32 scopeId;
 
-	@inline @noThrow public SocketAddr(IPAddr addr, u16 port) {
+	@inline @noThrow public SocketAddr(IPAddr addr, u16 port, u32 scopeId = 0) {
 		self.addr = addr;
 		self.port = port;
+		self.scopeId = scopeId;
 	}
 
 	/// Creates an IPv4 socket endpoint.
@@ -25,8 +51,8 @@ public struct SocketAddr implements IFormattable, IHashable {
 	}
 
 	/// Creates an IPv6 socket endpoint.
-	@inline @realtime public static SocketAddr v6(IPv6Addr ip, u16 port) {
-		return SocketAddr(IPAddr.V6(ip), port);
+	@inline @realtime public static SocketAddr v6(IPv6Addr ip, u16 port, u32 scopeId = 0) {
+		return SocketAddr(IPAddr.V6(ip), port, scopeId);
 	}
 
 	/// Returns the IPv4 address if this endpoint is IPv4, or `null` otherwise.
@@ -49,7 +75,7 @@ public struct SocketAddr implements IFormattable, IHashable {
 		}
 	} }
 
-	/// Parses `"a.b.c.d:port"` or `"[ipv6]:port"`, returning `null` on invalid input.
+	/// Parses `"a.b.c.d:port"`, `"[ipv6]:port"` or `"[ipv6%scopeId]:port"`, returning `null` on invalid input.
 	public static SocketAddr? tryParse(string text) {
 		if (text.startsWith("[")) {
 			i64 close = text.indexOf("]:");
@@ -58,12 +84,14 @@ public struct SocketAddr implements IFormattable, IHashable {
 			}
 			string hostStr = text.slice(1, close);
 			string portStr = text.slice(close + 2, text.length);
-			IPv6Addr? ip6 = IPv6Addr.tryParse(hostStr);
+			i64 percent = hostStr.indexOf("%");
+			u32? scope = percent < 0 ? 0 : tryParseScopeId(hostStr.slice(percent + 1, hostStr.length));
+			IPv6Addr? ip6 = IPv6Addr.tryParse(percent < 0 ? hostStr : hostStr.slice(0, percent));
 			u16? pNum = tryParsePortStrict(portStr);
-			if (ip6 == null || pNum == null) {
+			if (ip6 == null || pNum == null || scope == null) {
 				return null;
 			}
-			return SocketAddr.v6(ip6, pNum);
+			return SocketAddr.v6(ip6, pNum, scope);
 		}
 		i64 colon = text.lastIndexOf(":");
 		if (colon <= 0) {
@@ -79,7 +107,7 @@ public struct SocketAddr implements IFormattable, IHashable {
 		return SocketAddr.v4(ip4, pNum);
 	}
 
-	/// Parses `"a.b.c.d:port"` or `"[ipv6]:port"`, throwing `FormatError` on invalid input.
+	/// Parses `"a.b.c.d:port"`, `"[ipv6]:port"` or `"[ipv6%scopeId]:port"`, throwing `FormatError` on invalid input.
 	public static SocketAddr parse(string text) {
 		SocketAddr? parsed = SocketAddr.tryParse(text);
 		if (parsed == null) {
@@ -88,18 +116,18 @@ public struct SocketAddr implements IFormattable, IHashable {
 		return parsed;
 	}
 
-	/// Serializes this endpoint as `"a.b.c.d:port"` or `"[ipv6]:port"`.
+	/// Serializes this endpoint as `"a.b.c.d:port"`, `"[ipv6]:port"` or `"[ipv6%scopeId]:port"`.
 	public string toString() {
 		switch (self.addr) {
 			case IPAddr.V4(ip):
 				return f"{ip}:{self.port}";
 			case IPAddr.V6(ip):
-				return f"[{ip}]:{self.port}";
+				return self.scopeId == 0 ? f"[{ip}]:{self.port}" : f"[{ip}%{self.scopeId}]:{self.port}";
 		}
 	}
 
 	@inline @realtime public bool operator ==(SocketAddr other) {
-		if (self.port != other.port) {
+		if (self.port != other.port || self.scopeId != other.scopeId) {
 			return false;
 		}
 		switch (self.addr) {
@@ -121,7 +149,7 @@ public struct SocketAddr implements IFormattable, IHashable {
 			case IPAddr.V6(a6):
 				addrHash = a6.hashCode() ^ 0x2;
 		}
-		u64 h = addrHash ^ ((u64(self.port) + SOCKADDR_HASH_GAMMA) + (addrHash << 6) + (addrHash >> 2));
+		u64 h = addrHash ^ ((u64(self.port) + (u64(self.scopeId) << 16) + SOCKADDR_HASH_GAMMA) + (addrHash << 6) + (addrHash >> 2));
 		h = (h ^ (h >> 30)) * SOCKADDR_SPLITMIX_MUL1;
 		h = (h ^ (h >> 27)) * SOCKADDR_SPLITMIX_MUL2;
 		return h ^ (h >> 31);
