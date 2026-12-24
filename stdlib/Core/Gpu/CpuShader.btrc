@@ -1,4 +1,4 @@
-//! CpuShader: `@gpu(compute)` functions on the CPU, from the same body that a GPU runs.
+//! CpuShader: `@gpu` functions on the CPU, from the same body that a GPU runs.
 
 import Library.Core.Error;
 import Library.Core.Math;
@@ -11,16 +11,26 @@ import Library.Core.Memory.Storage;
 const i64 CPU_SLOTS = 31;
 /// Where a run has the memory of its slots: after the groups in a row and in a column.
 const i64 FIRST_CPU_SLOT = 2;
-/// What a run returns without a fault. A fault has its kind in the bits from 56 on: a slot, or one of the others here.
-const i64 CPU_DONE = -1;
+/// Where a run has the addresses that a vertex or a pixel function works with: behind the slots.
+const i64 FIRST_CPU_ADDRESS = FIRST_CPU_SLOT + CPU_SLOTS * 2;
+const i64 CPU_ADDRESSES = 7;
+/// What a run returns, beside -1 when it is done. A pixel function that is done gave floats. A fault has its kind in the
+/// bits from 56 on: a slot, or one of the others here.
+const i64 CPU_DISCARDED = -2;
+const i64 CPU_INTEGERS = -3;
 const i64 CPU_SHARED_FAULT = 62;
 const i64 CPU_LOOP_FAULT = 61;
 const i64 CPU_ATOMIC_FAULT = 60;
 
-/// A `@gpu(compute)` function, compiled for the CPU. `GpuArguments.onCpu` has the one that a call names.
+/// A `@gpu` function, compiled for the CPU. `GpuArguments.onCpu` has the one that a call names.
 public struct CpuShader {
 	/// The address of its code.
 	u64 code;
+	/// The fields between a vertex and a pixel function, as bits: those of floats, those of integers, and those that aren't
+	/// interpolated.
+	public u32 floats = 0;
+	public u32 integers = 0;
+	public u32 flat = 0;
 }
 
 /// The textures and samplers that a function on the CPU has in its slots.
@@ -29,6 +39,8 @@ public interface ICpuTextures {
 	@send u32x4 texel(i32 slot, CpuTexel kind, u32x3 at, u32 level);
 	/// The filtered color at a place from 0 to 1 in each direction. `level` can be between two.
 	@send f32x4 filtered(i32 slot, i32 sampler, f32x3 at, i32 layer, f32 level);
+	/// The same at the level that fits how far the place moves from pixel to pixel. Only pixel functions ask for it.
+	@send f32x4 sampled(i32 slot, i32 sampler, f32x3 at, i32 layer);
 	/// The width and the height of a level, and its depth or how many layers there are.
 	@send u32x3 size(i32 slot, u32 level);
 }
@@ -59,9 +71,11 @@ class CpuTextureReader {
 			CpuTexel kind = what == 0 ? CpuTexel.Float : (what == 1 ? CpuTexel.Uint : CpuTexel.Int);
 			return self.textures.texel(slot, kind, u32x3(Memory.read(ask, 3), Memory.read(ask, 4), Memory.read(ask, 5)), Memory.read(ask, 6));
 		}
-		if (what == 3) {
+		if (what == 3 || what == 5) {
 			f32x3 at = f32x3(Math.f32FromBits(Memory.read(ask, 3)), Math.f32FromBits(Memory.read(ask, 4)), Math.f32FromBits(Memory.read(ask, 5)));
-			f32x4 color = self.textures.filtered(slot, i32(Memory.read(ask, 2)), at, i32(Memory.read(ask, 7)), Math.f32FromBits(Memory.read(ask, 6)));
+			i32 sampler = i32(Memory.read(ask, 2));
+			i32 layer = i32(Memory.read(ask, 7));
+			f32x4 color = what == 5 ? self.textures.sampled(slot, sampler, at, layer) : self.textures.filtered(slot, sampler, at, layer, Math.f32FromBits(Memory.read(ask, 6)));
 			return u32x4(Math.f32ToBits(color.x), Math.f32ToBits(color.y), Math.f32ToBits(color.z), Math.f32ToBits(color.w));
 		}
 		u32x3 size = self.textures.size(slot, Memory.read(ask, 2));
@@ -69,15 +83,44 @@ class CpuTextureReader {
 	}
 }
 
-/// A run of a compute function on the CPU, over all cores: what its slots hold, and how many groups there are. An object
-/// is there for one run after another, and a run allocates nothing. Only a function whose threads wait for each other, or
-/// share memory, takes a block for that while it runs on a thread.
+/// The output of a vertex function on the CPU, for one vertex after another: its position, and 16 places for the fields of
+/// each vertex. A field is at its number, in `floats` or in `integers`.
+public struct CpuVertices {
+	public MemoryRange<f32x4> positions;
+	public MemoryRange<f32x4> floats;
+	public MemoryRange<u32x4> integers;
+}
+
+/// What a pixel function on the CPU reads and writes.
+public struct CpuPixel {
+	/// The position of the pixel, and in the next one the weights of the second and the third vertex there.
+	public MemoryRange<f32x4> position;
+	/// The fields of the first vertex, as in `CpuVertices`.
+	public MemoryRange<f32x4> floats;
+	public MemoryRange<u32x4> integers;
+	/// The second and the third vertex minus the first one.
+	public MemoryRange<f32x4> toSecond;
+	public MemoryRange<f32x4> toThird;
+	/// The color, which is in one of the two.
+	public MemoryRange<f32x4> color;
+	public MemoryRange<u32x4> integerColor;
+}
+
+/// Where a pixel function left its color.
+public enum CpuColor : u8 { Floats = 0, Integers = 1, Discarded = 2 }
+
+/// A run of a `@gpu` function on the CPU: what its slots hold, and what its stage works with. An object is there for one run
+/// after another, and a run allocates nothing. Only a compute function whose threads wait for each other, or share memory,
+/// takes a block for that while it runs on a thread.
 ///
-/// Groups run in any order and at the same time, as on a GPU: where two of them write the same element, one of the values
-/// stays. A function that reads or writes outside its memory ends the run with an `IndexError`. A `StateError` ends it when
-/// the threads of a workgroup disagree about a loop in which they wait, or when a `GpuAtomic` isn't at a multiple of its size.
+/// `dispatch` runs a compute function over all cores. Groups run in any order and at the same time, as on a GPU: where two of
+/// them write the same element, one of the values stays. `vertices` and `pixel` run a vertex and a pixel function on the
+/// thread that calls them, so each thread has a run of its own.
+///
+/// A function that reads or writes outside its memory ends the run with an `IndexError`. A `StateError` ends it when the
+/// threads of a workgroup disagree about a loop in which they wait, or when a `GpuAtomic` isn't at a multiple of its size.
 public class CpuRun implements ILoopItems {
-	private Storage<u64> facts = Storage.zeroed<u64>(FIRST_CPU_SLOT + CPU_SLOTS * 2);
+	private Storage<u64> facts = Storage.zeroed<u64>(FIRST_CPU_ADDRESS + CPU_ADDRESSES);
 	private CpuShader? shader = null;
 	private @send Function<void(Address<u32>)> textures;
 
@@ -89,7 +132,7 @@ public class CpuRun implements ILoopItems {
 	}
 
 	/// Gives a slot its memory, until it gets another one. The caller keeps it for as long as the run takes.
-	public void setMemory(i32 slot, MemoryRange<u8> bytes) {
+	@send public void setMemory(i32 slot, MemoryRange<u8> bytes) {
 		if (slot < 0 || i64(slot) >= CPU_SLOTS) {
 			throw IndexError(i64(slot), CPU_SLOTS);
 		}
@@ -114,13 +157,48 @@ public class CpuRun implements ILoopItems {
 	/// Runs the groups from `first` up to `end`, without `end` itself, on this thread.
 	@send public void run(i64 first, i64 end) {
 		CpuShader? shader = self.shader;
-		if (shader == null) {
-			return;
+		if (shader != null) {
+			self.enter(shader, first, end);
 		}
+	}
+
+	@send private void setAddress(i64 number, u64 address) {
+		Memory.initialize(self.facts.start, FIRST_CPU_ADDRESS + number, address);
+	}
+
+	/// Runs a vertex function for the vertices from `first` up to `end`, without `end` itself, of one instance.
+	@send public void vertices(CpuShader shader, CpuVertices results, i64 first, i64 end, u32 instance) {
+		self.setAddress(0, results.positions.addressIdentity());
+		self.setAddress(1, results.floats.addressIdentity());
+		self.setAddress(2, results.integers.addressIdentity());
+		self.setAddress(3, u64(instance));
+		self.enter(shader, first, end);
+	}
+
+	/// Sets what `pixel` works with, until the next call of this. The caller keeps it for as long.
+	public void setPixel(CpuPixel memory) {
+		self.setAddress(0, memory.position.addressIdentity());
+		self.setAddress(1, memory.floats.addressIdentity());
+		self.setAddress(2, memory.integers.addressIdentity());
+		self.setAddress(3, memory.toSecond.addressIdentity());
+		self.setAddress(4, memory.toThird.addressIdentity());
+		self.setAddress(5, memory.color.addressIdentity());
+		self.setAddress(6, memory.integerColor.addressIdentity());
+	}
+
+	/// Runs a pixel function for one pixel.
+	@send public CpuColor pixel(CpuShader shader) {
+		i64 end = self.enter(shader, 0, 1);
+		return end == CPU_DISCARDED ? CpuColor.Discarded : (end == CPU_INTEGERS ? CpuColor.Integers : CpuColor.Floats);
+	}
+
+	/// Calls the code, and throws if it says that it was outside its memory.
+	@send private i64 enter(CpuShader shader, i64 first, i64 end) {
 		i64 fault = @gpuRun(shader.code, self.facts.start, self.textures, first, end);
-		if (fault != CPU_DONE) {
+		if (fault >= 0) {
 			self.report(fault >> 56, fault & ((1 << 56) - 1));
 		}
+		return fault;
 	}
 
 	@send private void report(i64 kind, i64 place) {

@@ -35,42 +35,65 @@ irreducible writeBufferSet;
 // The functions that it calls find it in the variable of the thread with the same name.
 @emit("")
 irreducible gpuPublic;
-@emit("{type} {name}", pass = "{name}", bytes = "0", count = "1U",
+@emit("{type} {name}", has = "{type} {name}", pass = "{name}", bytes = "0", count = "1U",
 	slot = "call__.kinds__[{n}] = 1U;\ncall__.slots__[{n}] = {name};",
 	take = "btrc__gpu_buffer__ {name} = run__->slots__[{n}];")
 irreducible gpuReadBufferParam;
-@emit("{type} {name}", pass = "{name}", bytes = "0", count = "1U",
+@emit("{type} {name}", has = "{type} {name}", pass = "{name}", bytes = "0", count = "1U",
 	slot = "call__.kinds__[{n}] = 3U;\ncall__.slots__[{n}] = {name};",
 	take = "btrc__gpu_buffer__ {name} = run__->slots__[{n}];")
 irreducible gpuRwBufferParam;
-@emit("{type} {name}", pass = "{name}", bytes = "0", count = "1U",
+@emit("{type} {name}", has = "{type} {name}", pass = "{name}", bytes = "0", count = "1U",
 	slot = "call__.kinds__[{n}] = 2U;\ncall__.slots__[{n}] = {name};",
 	take = "btrc__gpu_buffer__ {name} = run__->slots__[{n}];")
 irreducible gpuWriteBufferParam;
-@emit("{type} {name}", pass = "{name}", bytes = "(sizeof({type}) + 15U) / 16U * 16U", count = "1U",
+@emit("{type} {name}", has = "{type} {name}", pass = "{name}", bytes = "(sizeof({type}) + 15U) / 16U * 16U", count = "1U",
 	slot = "call__.kinds__[{n}] = 8U;\n{helper.gpuPut}(&call__, {n}, &{name}, sizeof {name});",
 	take = "{type} {name};\nmemcpy(&{name}, (const void *)(uintptr_t)run__->slots__[{n}].id__, sizeof {name});")
 @include("stdint.h", "string.h")
 irreducible gpuValueParam;
+@emit("{T} {name}", pass = "{name}", bytes = "0", count = "1U",
+	slot = "call__.kinds__[{n}] = 9U;\ncall__.slots__[{n}] = (btrc__gpu_buffer__){{ 0U, 0U }};\ncall__.size__[0] = {T.floats};\ncall__.size__[1] = {T.integers};\ncall__.size__[2] = {T.flats};",
+	take = "{T} {name};\n{T.take}(run__->stage__, &{name});")
+irreducible gpuVertexOutputParam;
+@emit("{T} {name}", has = "btrc__gpu_buffer__ {name}", pass = "{name}", bytes = "0", count = "1U",
+	slot = "call__.kinds__[{n}] = 1U;\ncall__.slots__[{n}] = {name};",
+	each = "{T} {name} = *(btrc__gpu_any_{T}__ *){helper.gpuReach}(&here__, run__->slots__[{n}], here__.global__[0], sizeof({T}), &({T}){{ 0 }});",
+	helpers = "typedef {T} btrc__gpu_any_{T}__ __attribute__((aligned(1), may_alias));")
+irreducible gpuVertexInput;
+@emit("{T} {name}", has = "btrc__gpu_buffer__ {name}", pass = "{name}", bytes = "0", count = "1U",
+	slot = "call__.kinds__[{n}] = 1U;\ncall__.slots__[{n}] = {name};",
+	each = "{T} {name} = *(btrc__gpu_any_{T}__ *){helper.gpuReach}(&here__, run__->slots__[{n}], here__.global__[1], sizeof({T}), &({T}){{ 0 }});",
+	helpers = "typedef {T} btrc__gpu_any_{T}__ __attribute__((aligned(1), may_alias));")
+irreducible gpuInstanceInput;
 @emit("{helper.gpuTypes}static inline void {name}__at__(struct btrc__gpu_place__ *btrc__gpu_here__{parameters+:, }) {{\n\tenum {{ btrc__gpu_x__ = {x:|64}, btrc__gpu_y__ = {y:|1}, btrc__gpu_z__ = {z:|1} }};\n\t(void)btrc__gpu_here__;\n\t{body:\n}\n}}\n\nstatic int64_t {name}__run__(const btrc__gpu_run__ *run__, void *textures__, int64_t first__, int64_t end__) {{\n\tenum {{ btrc__gpu_x__ = {x:|64}, btrc__gpu_y__ = {y:|1}, btrc__gpu_z__ = {z:|1} }};\n\tstruct btrc__gpu_place__ here__;\n\t{parameters.take:\n}\n\t{helper.gpuBegin}(&here__, run__, textures__);\n\tfor (; first__ < end__ && here__.failed__ < 0; first__++) {{\n\t\t{helper.gpuGroup}(&here__, first__, btrc__gpu_x__, btrc__gpu_y__, btrc__gpu_z__);\n\t\tfor (uint32_t z__ = 0U; z__ < btrc__gpu_z__; z__++) {{\n\t\t\tfor (uint32_t y__ = 0U; y__ < btrc__gpu_y__; y__++) {{\n\t\t\t\tfor (uint32_t x__ = 0U; x__ < btrc__gpu_x__ && here__.failed__ < 0; x__++) {{\n\t\t\t\t\t{helper.gpuMove}(&here__, x__, y__, z__);\n\t\t\t\t\t{name}__at__(&here__{parameters.pass+:, });\n\t\t\t\t}}\n\t\t\t}}\n\t\t}}\n\t}}\n\tbtrc__gpu_here__ = NULL;\n\treturn here__.failed__;\n}}\n\nbtrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.count+: + } <= 31U, \"a shader has at most 31 parameters\");\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 0U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\tcall__.run__ = {name}__run__;\n\tcall__.size__[0] = {x:|64}U;\n\tcall__.size__[1] = {y:|1}U;\n\tcall__.size__[2] = {z:|1}U;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
 	waiting = "{helper.gpuTypes}enum {{ {name}__threads__ = {x:|64} * {y:|1} * {z:|1} }};\nstruct {name}__room__ {{\n\tchar none__;\n\t{kept:\n}\n}};\n\nstatic inline void {name}__group__(struct btrc__gpu_place__ *btrc__gpu_here__, struct {name}__room__ *room__{parameters+:, }) {{\n\tenum {{ btrc__gpu_x__ = {x:|64}, btrc__gpu_y__ = {y:|1}, btrc__gpu_z__ = {z:|1}, btrc__gpu_threads__ = {name}__threads__ }};\n\t{helper.gpuThreads} {{\n\t\t{body:\n}\n\t}}\n}}\n\nstatic int64_t {name}__run__(const btrc__gpu_run__ *run__, void *textures__, int64_t first__, int64_t end__) {{\n\tstruct btrc__gpu_place__ here__;\n\tstruct {name}__room__ *room__ = malloc(sizeof *room__);\n\t{parameters.take:\n}\n\tif (room__ == NULL) {{\n\t\tabort();\n\t}}\n\t{helper.gpuBegin}(&here__, run__, textures__);\n\tfor (; first__ < end__ && here__.failed__ < 0; first__++) {{\n\t\t{helper.gpuGroup}(&here__, first__, {x:|64}, {y:|1}, {z:|1});\n\t\t{name}__group__(&here__, room__{parameters.pass+:, });\n\t}}\n\tfree(room__);\n\tbtrc__gpu_here__ = NULL;\n\treturn here__.failed__;\n}}\n\nbtrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.count+: + } <= 31U, \"a shader has at most 31 parameters\");\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 0U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\tcall__.run__ = {name}__run__;\n\tcall__.size__[0] = {x:|64}U;\n\tcall__.size__[1] = {y:|1}U;\n\tcall__.size__[2] = {z:|1}U;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
 	declarations = "btrc__gpu_call__ {name}({parameters:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters:, |void});")
 @include("stdlib.h")
 irreducible gpuCompute;
-@emit("{helper.gpuTypes}btrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.count+: + } <= 31U, \"a shader has at most 31 parameters\");\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 1U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
-	declarations = "btrc__gpu_call__ {name}({parameters:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters:, |void});")
+@emit("{helper.gpuTypes}static inline {result} {name}__at__(struct btrc__gpu_place__ *btrc__gpu_here__{parameters+:, }) {{\n\t(void)btrc__gpu_here__;\n\t{body:\n}\n}}\n\nstatic int64_t {name}__run__(const btrc__gpu_run__ *run__, void *textures__, int64_t first__, int64_t end__) {{\n\tstruct btrc__gpu_place__ here__;\n\t{parameters.take:\n}\n\t{helper.gpuBegin}(&here__, run__, textures__);\n\there__.global__[1] = (uint32_t)run__->stage__[3];\n\tfor (uint64_t at__ = 0U; first__ < end__ && here__.failed__ < 0; first__++, at__++) {{\n\t\there__.global__[0] = (uint32_t)first__;\n\t\t{parameters.each:\n}\n\t\t{result} made__ = {name}__at__(&here__{parameters.pass+:, });\n\t\tmemcpy((float *)(uintptr_t)run__->stage__[0] + 4U * at__, &made__, sizeof made__);\n\t}}\n\tbtrc__gpu_here__ = NULL;\n\treturn here__.failed__;\n}}\n\nbtrc__gpu_call__ {name}({parameters.has:, |void}) {{\n\t_Static_assert(0U{parameters.count+: + } <= 31U, \"a shader has at most 31 parameters\");\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 1U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\tcall__.run__ = {name}__run__;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
+	declarations = "btrc__gpu_call__ {name}({parameters.has:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters.has:, |void});")
+@include("stddef.h", "stdint.h", "string.h")
 irreducible gpuVertex;
-@emit("{helper.gpuTypes}btrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.count+: + } <= 31U, \"a shader has at most 31 parameters\");\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 2U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
-	declarations = "btrc__gpu_call__ {name}({parameters:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters:, |void});")
+@emit("{helper.gpuTypes}static inline {result} {name}__at__(struct btrc__gpu_place__ *btrc__gpu_here__{parameters+:, }) {{\n\t(void)btrc__gpu_here__;\n\t{body:\n}\n}}\n\nstatic int64_t {name}__run__(const btrc__gpu_run__ *run__, void *textures__, int64_t first__, int64_t end__) {{\n\tstruct btrc__gpu_place__ here__;\n\t{parameters.take:\n}\n\t{helper.gpuBegin}(&here__, run__, textures__);\n\there__.global__[1] = (uint32_t)run__->stage__[3];\n\tfor (uint64_t at__ = 0U; first__ < end__ && here__.failed__ < 0; first__++, at__++) {{\n\t\there__.global__[0] = (uint32_t)first__;\n\t\t{parameters.each:\n}\n\t\t{result} made__ = {name}__at__(&here__{parameters.pass+:, });\n\t\t{T.give}(run__->stage__, at__, &made__);\n\t}}\n\tbtrc__gpu_here__ = NULL;\n\treturn here__.failed__;\n}}\n\nbtrc__gpu_call__ {name}({parameters.has:, |void}) {{\n\t_Static_assert(0U{parameters.count+: + } <= 31U, \"a shader has at most 31 parameters\");\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 1U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\tcall__.run__ = {name}__run__;\n\tcall__.size__[0] = {T.floats};\n\tcall__.size__[1] = {T.integers};\n\tcall__.size__[2] = {T.flats};\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
+	declarations = "btrc__gpu_call__ {name}({parameters.has:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters.has:, |void});")
+@include("stddef.h", "stdint.h", "string.h")
+irreducible gpuVertexStruct;
+@emit("{helper.gpuTypes}static inline {result} {name}__at__(struct btrc__gpu_place__ *btrc__gpu_here__{parameters+:, }) {{\n\t(void)btrc__gpu_here__;\n\t{body:\n}\n}}\n\nstatic int64_t {name}__run__(const btrc__gpu_run__ *run__, void *textures__, int64_t first__, int64_t end__) {{\n\tstruct btrc__gpu_place__ here__;\n\t{parameters.take:\n}\n\t{helper.gpuBegin}(&here__, run__, textures__);\n\t(void)first__;\n\t(void)end__;\n\t{result} made__ = {name}__at__(&here__{parameters.pass+:, });\n\tbtrc__gpu_here__ = NULL;\n\t{T.gpuLane} color__[] = {{ {T.gpuWide}(made__) }};\n\tmemcpy((void *)(uintptr_t)run__->stage__[_Generic(color__[0], float: 5, default: 6)], color__, sizeof color__);\n\treturn here__.failed__ == -1 ? _Generic(color__[0], float: INT64_C(-1), default: INT64_C(-3)) : here__.failed__;\n}}\n\nbtrc__gpu_call__ {name}({parameters.has:, |void}) {{\n\t_Static_assert(0U{parameters.count+: + } <= 31U, \"a shader has at most 31 parameters\");\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 2U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\tcall__.run__ = {name}__run__;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
+	declarations = "btrc__gpu_call__ {name}({parameters.has:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters.has:, |void});")
+@include("stddef.h", "stdint.h", "string.h")
 irreducible gpuPixel;
-@emit("{helper.gpuTypes}btrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.count+: + } <= 31U, \"a shader has at most 31 parameters\");\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 2U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
-	declarations = "btrc__gpu_call__ {name}({parameters:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters:, |void});")
+@emit("{helper.gpuTypes}static inline {result} {name}__at__(struct btrc__gpu_place__ *btrc__gpu_here__{parameters+:, }) {{\n\t(void)btrc__gpu_here__;\n\t{body:\n}\n}}\n\nstatic int64_t {name}__run__(const btrc__gpu_run__ *run__, void *textures__, int64_t first__, int64_t end__) {{\n\tstruct btrc__gpu_place__ here__;\n\t{parameters.take:\n}\n\t{helper.gpuBegin}(&here__, run__, textures__);\n\t(void)first__;\n\t(void)end__;\n\t{result} made__ = {name}__at__(&here__{parameters.pass+:, });\n\tbtrc__gpu_here__ = NULL;\n\t{T.gpuLane} color__[] = {{ {T.gpuWide}(made__.lane[0]), {T.gpuWide}(made__.lane[1]) }};\n\tmemcpy((void *)(uintptr_t)run__->stage__[_Generic(color__[0], float: 5, default: 6)], color__, sizeof color__);\n\treturn here__.failed__ == -1 ? _Generic(color__[0], float: INT64_C(-1), default: INT64_C(-3)) : here__.failed__;\n}}\n\nbtrc__gpu_call__ {name}({parameters.has:, |void}) {{\n\t_Static_assert(0U{parameters.count+: + } <= 31U, \"a shader has at most 31 parameters\");\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 2U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\tcall__.run__ = {name}__run__;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
+	declarations = "btrc__gpu_call__ {name}({parameters.has:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters.has:, |void});")
+@include("stddef.h", "stdint.h", "string.h")
 irreducible gpuPixel2;
-@emit("{helper.gpuTypes}btrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.count+: + } <= 31U, \"a shader has at most 31 parameters\");\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 2U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
-	declarations = "btrc__gpu_call__ {name}({parameters:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters:, |void});")
+@emit("{helper.gpuTypes}static inline {result} {name}__at__(struct btrc__gpu_place__ *btrc__gpu_here__{parameters+:, }) {{\n\t(void)btrc__gpu_here__;\n\t{body:\n}\n}}\n\nstatic int64_t {name}__run__(const btrc__gpu_run__ *run__, void *textures__, int64_t first__, int64_t end__) {{\n\tstruct btrc__gpu_place__ here__;\n\t{parameters.take:\n}\n\t{helper.gpuBegin}(&here__, run__, textures__);\n\t(void)first__;\n\t(void)end__;\n\t{result} made__ = {name}__at__(&here__{parameters.pass+:, });\n\tbtrc__gpu_here__ = NULL;\n\t{T.gpuLane} color__[] = {{ {T.gpuWide}(made__.lane[0]), {T.gpuWide}(made__.lane[1]), {T.gpuWide}(made__.lane[2]) }};\n\tmemcpy((void *)(uintptr_t)run__->stage__[_Generic(color__[0], float: 5, default: 6)], color__, sizeof color__);\n\treturn here__.failed__ == -1 ? _Generic(color__[0], float: INT64_C(-1), default: INT64_C(-3)) : here__.failed__;\n}}\n\nbtrc__gpu_call__ {name}({parameters.has:, |void}) {{\n\t_Static_assert(0U{parameters.count+: + } <= 31U, \"a shader has at most 31 parameters\");\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 2U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\tcall__.run__ = {name}__run__;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
+	declarations = "btrc__gpu_call__ {name}({parameters.has:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters.has:, |void});")
+@include("stddef.h", "stdint.h", "string.h")
 irreducible gpuPixel3;
-@emit("{helper.gpuTypes}btrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.count+: + } <= 31U, \"a shader has at most 31 parameters\");\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 2U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
-	declarations = "btrc__gpu_call__ {name}({parameters:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters:, |void});")
+@emit("{helper.gpuTypes}static inline {result} {name}__at__(struct btrc__gpu_place__ *btrc__gpu_here__{parameters+:, }) {{\n\t(void)btrc__gpu_here__;\n\t{body:\n}\n}}\n\nstatic int64_t {name}__run__(const btrc__gpu_run__ *run__, void *textures__, int64_t first__, int64_t end__) {{\n\tstruct btrc__gpu_place__ here__;\n\t{parameters.take:\n}\n\t{helper.gpuBegin}(&here__, run__, textures__);\n\t(void)first__;\n\t(void)end__;\n\t{result} made__ = {name}__at__(&here__{parameters.pass+:, });\n\tbtrc__gpu_here__ = NULL;\n\t{T.gpuLane} color__[] = {{ {T.gpuWide}(made__.lane[0]), {T.gpuWide}(made__.lane[1]), {T.gpuWide}(made__.lane[2]), {T.gpuWide}(made__.lane[3]) }};\n\tmemcpy((void *)(uintptr_t)run__->stage__[_Generic(color__[0], float: 5, default: 6)], color__, sizeof color__);\n\treturn here__.failed__ == -1 ? _Generic(color__[0], float: INT64_C(-1), default: INT64_C(-3)) : here__.failed__;\n}}\n\nbtrc__gpu_call__ {name}({parameters.has:, |void}) {{\n\t_Static_assert(0U{parameters.count+: + } <= 31U, \"a shader has at most 31 parameters\");\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 2U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\tcall__.run__ = {name}__run__;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
+	declarations = "btrc__gpu_call__ {name}({parameters.has:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters.has:, |void});")
+@include("stddef.h", "stdint.h", "string.h")
 irreducible gpuPixel4;
 
 @emit("({Vec3<u32>}){{ {{ {helper.gpuHere}->global__[0], {helper.gpuHere}->global__[1], {helper.gpuHere}->global__[2], 0U }} }}")
@@ -79,9 +102,11 @@ irreducible gpuGlobalId;
 irreducible gpuLocalId;
 @emit("({Vec3<u32>}){{ {{ {helper.gpuHere}->group__[0], {helper.gpuHere}->group__[1], {helper.gpuHere}->group__[2], 0U }} }}")
 irreducible gpuWorkgroupId;
-@partial irreducible gpuVertexIndex;
-@partial irreducible gpuInstanceIndex;
-@partial irreducible gpuPixelPosition;
+@emit("{helper.gpuHere}->global__[0]") irreducible gpuVertexIndex;
+@emit("{helper.gpuHere}->global__[1]") irreducible gpuInstanceIndex;
+@emit("(*(const {Vec4<f32>} *)(uintptr_t){helper.gpuHere}->run__->stage__[0])") @include("stdint.h") irreducible gpuPixelPosition;
+// The rest of the function still runs, as on a GPU. A fault from before stays one.
+@emit("{helper.gpuHere}->failed__ &= INT64_C(-2)") @include("stdint.h") irreducible discardPixel;
 // The threads of a workgroup run one after another, in a loop. A wait ends that loop and starts the next one, and what a
 // thread keeps from one to the next is in `room__`, which also has the shared memory. The first thread clears that.
 @emit("}}\n{helper.gpuThreads} {{") irreducible waitForWorkgroup;
@@ -111,32 +136,31 @@ irreducible atomicMax;
 @emit("atomic_fetch_and_explicit((_Atomic({T}) *){place}, {value}, memory_order_relaxed)") @include("stdatomic.h") irreducible atomicAnd;
 @emit("atomic_fetch_or_explicit((_Atomic({T}) *){place}, {value}, memory_order_relaxed)") @include("stdatomic.h") irreducible atomicOr;
 @emit("atomic_fetch_xor_explicit((_Atomic({T}) *){place}, {value}, memory_order_relaxed)") @include("stdatomic.h") irreducible atomicXor;
-@partial irreducible discardPixel;
 
 // Host code names a texture or a buffer by its number on the device, and can't read one.
 @emit("btrc__gpu_texture__", types = "{helper.gpuTexture}", hash = "{helper.gpuTextureHash}") type Texture2D;
 @emit("btrc__gpu_texture__", types = "{helper.gpuTexture}", hash = "{helper.gpuTextureHash}") type Texture2DArray;
 @emit("btrc__gpu_texture__", types = "{helper.gpuTexture}", hash = "{helper.gpuTextureHash}") type Texture3D;
 @emit("btrc__gpu_texture__", types = "typedef struct {\n\tuint64_t id__;\n} btrc__gpu_texture__;", hash = "btrc__hash_gpu_texture__", helpers = "static inline uint64_t btrc__hash_gpu_texture__(btrc__gpu_texture__ t__, const void *h_id__) {\n\t(void)h_id__;\n\treturn t__.id__ * UINT64_C(0x9e3779b97f4a7c15);\n}") @include("stdint.h") type Sampler;
-@emit("{type} {name}", pass = "{name}", bytes = "0", count = "1U",
+@emit("{type} {name}", has = "{type} {name}", pass = "{name}", bytes = "0", count = "1U",
 	slot = "call__.kinds__[{n}] = 4U;\ncall__.slots__[{n}] = (btrc__gpu_buffer__){{ {name}.id__, 0U }};",
 	take = "btrc__gpu_texture__ {name} = {{ {n} }};")
 irreducible gpuTexture2DParam;
-@emit("{type} {name}", pass = "{name}", bytes = "0", count = "1U",
+@emit("{type} {name}", has = "{type} {name}", pass = "{name}", bytes = "0", count = "1U",
 	slot = "call__.kinds__[{n}] = 5U;\ncall__.slots__[{n}] = (btrc__gpu_buffer__){{ {name}.id__, 0U }};",
 	take = "btrc__gpu_texture__ {name} = {{ {n} }};")
 irreducible gpuTexture2DArrayParam;
-@emit("{type} {name}", pass = "{name}", bytes = "0", count = "1U",
+@emit("{type} {name}", has = "{type} {name}", pass = "{name}", bytes = "0", count = "1U",
 	slot = "call__.kinds__[{n}] = 6U;\ncall__.slots__[{n}] = (btrc__gpu_buffer__){{ {name}.id__, 0U }};",
 	take = "btrc__gpu_texture__ {name} = {{ {n} }};")
 irreducible gpuTexture3DParam;
-@emit("{type} {name}", pass = "{name}", bytes = "0", count = "1U",
+@emit("{type} {name}", has = "{type} {name}", pass = "{name}", bytes = "0", count = "1U",
 	slot = "call__.kinds__[{n}] = 7U;\ncall__.slots__[{n}] = (btrc__gpu_buffer__){{ {name}.id__, 0U }};",
 	take = "btrc__gpu_texture__ {name} = {{ {n} }};")
 irreducible gpuSamplerParam;
 // A texture on the CPU is the number of its slot. What reads it is a closure of the package that runs the function: it takes
 // eight words and leaves its answer in the first four. The first says what to do: 0 to 2 load a texel of floats, unsigned
-// or signed numbers, 3 samples, and 4 asks for a size. `Library.Core.Gpu.CpuShader` has the other end.
+// or signed numbers, 3 samples a level, 4 asks for a size, and 5 samples the level that fits. `Library.Core.Gpu.CpuShader` has the other end.
 @emit("btrc__gpu_load2D_{T}__({helper.gpuHere}, {texture}, {at}, {level})",
 	helpers = "static inline {Vec4<T>} btrc__gpu_load2D_{T}__(struct btrc__gpu_place__ *here__, btrc__gpu_texture__ texture__, {Vec2<u32>} at__, uint32_t level__) {{\n\tuint32_t ask__[8] = {{ _Generic(({T})0, uint32_t: 1U, int32_t: 2U, default: 0U), (uint32_t)texture__.id__, 0U, at__.lane[0], at__.lane[1], 0U, level__, 0U }};\n\t{helper.gpuAsk}(here__, ask__);\n\t{Vec4<T>} made__;\n\tmemcpy(&made__, ask__, sizeof made__);\n\treturn made__;\n}}")
 @include("stdint.h", "string.h")
@@ -149,9 +173,18 @@ irreducible load2DArray;
 	helpers = "static inline {Vec4<T>} btrc__gpu_load3D_{T}__(struct btrc__gpu_place__ *here__, btrc__gpu_texture__ texture__, {Vec3<u32>} at__, uint32_t level__) {{\n\tuint32_t ask__[8] = {{ _Generic(({T})0, uint32_t: 1U, int32_t: 2U, default: 0U), (uint32_t)texture__.id__, 0U, at__.lane[0], at__.lane[1], at__.lane[2], level__, 0U }};\n\t{helper.gpuAsk}(here__, ask__);\n\t{Vec4<T>} made__;\n\tmemcpy(&made__, ask__, sizeof made__);\n\treturn made__;\n}}")
 @include("stdint.h", "string.h")
 irreducible load3D;
-@emit("(({Vec4<f32>} *)((void)({texture}), (void)({sampler}), (void)({at}), {helper.gpuOnly}()))[0]") irreducible sample2D;
-@emit("(({Vec4<f32>} *)((void)({texture}), (void)({sampler}), (void)({at}), (void)({layer}), {helper.gpuOnly}()))[0]") irreducible sample2DArray;
-@emit("(({Vec4<f32>} *)((void)({texture}), (void)({sampler}), (void)({at}), {helper.gpuOnly}()))[0]") irreducible sample3D;
+@emit("btrc__gpu_sample2D__({helper.gpuHere}, {texture}, {sampler}, {at})",
+	helpers = "static inline {Vec4<f32>} btrc__gpu_sample2D__(struct btrc__gpu_place__ *here__, btrc__gpu_texture__ texture__, btrc__gpu_texture__ sampler__, {Vec2<f32>} at__) {{\n\tuint32_t ask__[8] = {{ 5U, (uint32_t)texture__.id__, (uint32_t)sampler__.id__, 0U, 0U, 0U, 0U, 0U }};\n\tfloat at3__[3] = {{ at__.lane[0], at__.lane[1], 0.0f }};\n\tmemcpy(ask__ + 3, at3__, sizeof at3__);\n\t{helper.gpuAsk}(here__, ask__);\n\t{Vec4<f32>} made__;\n\tmemcpy(&made__, ask__, sizeof made__);\n\treturn made__;\n}}")
+@include("stdint.h", "string.h")
+irreducible sample2D;
+@emit("btrc__gpu_sample2DArray__({helper.gpuHere}, {texture}, {sampler}, {at}, {layer})",
+	helpers = "static inline {Vec4<f32>} btrc__gpu_sample2DArray__(struct btrc__gpu_place__ *here__, btrc__gpu_texture__ texture__, btrc__gpu_texture__ sampler__, {Vec2<f32>} at__, uint32_t layer__) {{\n\tuint32_t ask__[8] = {{ 5U, (uint32_t)texture__.id__, (uint32_t)sampler__.id__, 0U, 0U, 0U, 0U, layer__ }};\n\tfloat at3__[3] = {{ at__.lane[0], at__.lane[1], 0.0f }};\n\tmemcpy(ask__ + 3, at3__, sizeof at3__);\n\t{helper.gpuAsk}(here__, ask__);\n\t{Vec4<f32>} made__;\n\tmemcpy(&made__, ask__, sizeof made__);\n\treturn made__;\n}}")
+@include("stdint.h", "string.h")
+irreducible sample2DArray;
+@emit("btrc__gpu_sample3D__({helper.gpuHere}, {texture}, {sampler}, {at})",
+	helpers = "static inline {Vec4<f32>} btrc__gpu_sample3D__(struct btrc__gpu_place__ *here__, btrc__gpu_texture__ texture__, btrc__gpu_texture__ sampler__, {Vec3<f32>} at__) {{\n\tuint32_t ask__[8] = {{ 5U, (uint32_t)texture__.id__, (uint32_t)sampler__.id__, 0U, 0U, 0U, 0U, 0U }};\n\tfloat at3__[3] = {{ at__.lane[0], at__.lane[1], at__.lane[2] }};\n\tmemcpy(ask__ + 3, at3__, sizeof at3__);\n\t{helper.gpuAsk}(here__, ask__);\n\t{Vec4<f32>} made__;\n\tmemcpy(&made__, ask__, sizeof made__);\n\treturn made__;\n}}")
+@include("stdint.h", "string.h")
+irreducible sample3D;
 @emit("btrc__gpu_sampleLevel2D__({helper.gpuHere}, {texture}, {sampler}, {at}, {level})",
 	helpers = "static inline {Vec4<f32>} btrc__gpu_sampleLevel2D__(struct btrc__gpu_place__ *here__, btrc__gpu_texture__ texture__, btrc__gpu_texture__ sampler__, {Vec2<f32>} at__, float level__) {{\n\tuint32_t ask__[8] = {{ 3U, (uint32_t)texture__.id__, (uint32_t)sampler__.id__, 0U, 0U, 0U, 0U, 0U }};\n\tfloat at4__[4] = {{ at__.lane[0], at__.lane[1], 0.0f, level__ }};\n\tmemcpy(ask__ + 3, at4__, sizeof at4__);\n\t{helper.gpuAsk}(here__, ask__);\n\t{Vec4<f32>} made__;\n\tmemcpy(&made__, ask__, sizeof made__);\n\treturn made__;\n}}")
 @include("stdint.h", "string.h")
@@ -170,10 +203,18 @@ irreducible sampleLevel3D;
 @emit("{helper.gpuSize}({helper.gpuHere}, {texture}, 0U).n__[2]") irreducible layers2DArray;
 
 // The call of a `@gpu` function: spec/language/gpu.btrd. A kind is 1 to 3 for a buffer that is read, written or both, 4 to
-// 6 for a texture, 7 for a sampler and 8 for a value, whose slot has its place in `values` and its size.
-@emit("btrc__gpu_call__", types = "typedef struct {\n\tuint64_t id__;\n\tuint64_t offset__;\n} btrc__gpu_buffer__;\ntypedef struct {\n\tconst char *target__;\n\tconst unsigned char *bytes__;\n\tsize_t size__;\n} btrc__gpu_shader__;\ntypedef struct {\n\tuint64_t groups__[2];\n\tbtrc__gpu_buffer__ slots__[31];\n} btrc__gpu_run__;\ntypedef struct {\n\tconst btrc__gpu_shader__ *shaders__;\n\tint64_t (*run__)(const btrc__gpu_run__ *, void *, int64_t, int64_t);\n\tconst char *name__;\n\tuint32_t length__;\n\tuint32_t stage__;\n\tuint32_t count__;\n\tuint32_t used__;\n\tuint32_t size__[3];\n\tuint8_t kinds__[32];\n\tbtrc__gpu_buffer__ slots__[31];\n\t_Alignas(16) unsigned char values__[1024];\n} btrc__gpu_call__;", hash = "btrc__hash_gpu_call__", helpers = "static inline uint64_t btrc__hash_gpu_call__(btrc__gpu_call__ c__, const void *h_id__) {\n\t(void)h_id__;\n\treturn (uint64_t)(uintptr_t)c__.name__ * UINT64_C(0x9e3779b97f4a7c15);\n}") @include("stddef.h", "stdint.h") type GpuCall;
+// 6 for a texture, 7 for a sampler, 8 for a value, whose slot has its place in `values` and its size, and 9 for the
+// output of the vertex function. `size` is that of a group, or the fields between a vertex and a pixel function as bits: those
+// of floats, those of integers, and those that aren't interpolated.
+//
+// `stage` in a run has addresses. A vertex function writes its positions at 0, its fields of floats at 1 and those of integers
+// at 2, with 16 for each vertex, and 3 is the number of the instance. A pixel function reads at 0 its position, and behind it
+// the weights of the second and the third vertex, at 1 and 2 the fields of the first vertex, and at 3 and 4 what the others add
+// to those of floats. It writes its color at 5 as floats or at 6 as integers. It returns -1 for floats, -2 if the pixel is
+// discarded, and -3 for integers.
+@emit("btrc__gpu_call__", types = "typedef struct {\n\tuint64_t id__;\n\tuint64_t offset__;\n} btrc__gpu_buffer__;\ntypedef struct {\n\tconst char *target__;\n\tconst unsigned char *bytes__;\n\tsize_t size__;\n} btrc__gpu_shader__;\ntypedef struct {\n\tuint64_t groups__[2];\n\tbtrc__gpu_buffer__ slots__[31];\n\tuint64_t stage__[7];\n} btrc__gpu_run__;\ntypedef struct {\n\tconst btrc__gpu_shader__ *shaders__;\n\tint64_t (*run__)(const btrc__gpu_run__ *, void *, int64_t, int64_t);\n\tconst char *name__;\n\tuint32_t length__;\n\tuint32_t stage__;\n\tuint32_t count__;\n\tuint32_t used__;\n\tuint32_t size__[3];\n\tuint8_t kinds__[32];\n\tbtrc__gpu_buffer__ slots__[31];\n\t_Alignas(16) unsigned char values__[1024];\n} btrc__gpu_call__;", hash = "btrc__hash_gpu_call__", helpers = "static inline uint64_t btrc__hash_gpu_call__(btrc__gpu_call__ c__, const void *h_id__) {\n\t(void)h_id__;\n\treturn (uint64_t)(uintptr_t)c__.name__ * UINT64_C(0x9e3779b97f4a7c15);\n}") @include("stddef.h", "stdint.h") type GpuCall;
 @emit("", types = "typedef struct {{\n\tuint64_t id__;\n}} btrc__gpu_texture__;") @include("stdint.h") helper gpuTexture;
-@emit("", types = "typedef struct {{\n\tuint64_t id__;\n\tuint64_t offset__;\n}} btrc__gpu_buffer__;\ntypedef struct {{\n\tconst char *target__;\n\tconst unsigned char *bytes__;\n\tsize_t size__;\n}} btrc__gpu_shader__;\ntypedef struct {{\n\tuint64_t groups__[2];\n\tbtrc__gpu_buffer__ slots__[31];\n}} btrc__gpu_run__;\ntypedef struct {{\n\tconst btrc__gpu_shader__ *shaders__;\n\tint64_t (*run__)(const btrc__gpu_run__ *, void *, int64_t, int64_t);\n\tconst char *name__;\n\tuint32_t length__;\n\tuint32_t stage__;\n\tuint32_t count__;\n\tuint32_t used__;\n\tuint32_t size__[3];\n\tuint8_t kinds__[32];\n\tbtrc__gpu_buffer__ slots__[31];\n\t_Alignas(16) unsigned char values__[1024];\n}} btrc__gpu_call__;") @include("stddef.h", "stdint.h") helper gpuTypes;
+@emit("", types = "typedef struct {{\n\tuint64_t id__;\n\tuint64_t offset__;\n}} btrc__gpu_buffer__;\ntypedef struct {{\n\tconst char *target__;\n\tconst unsigned char *bytes__;\n\tsize_t size__;\n}} btrc__gpu_shader__;\ntypedef struct {{\n\tuint64_t groups__[2];\n\tbtrc__gpu_buffer__ slots__[31];\n\tuint64_t stage__[7];\n}} btrc__gpu_run__;\ntypedef struct {{\n\tconst btrc__gpu_shader__ *shaders__;\n\tint64_t (*run__)(const btrc__gpu_run__ *, void *, int64_t, int64_t);\n\tconst char *name__;\n\tuint32_t length__;\n\tuint32_t stage__;\n\tuint32_t count__;\n\tuint32_t used__;\n\tuint32_t size__[3];\n\tuint8_t kinds__[32];\n\tbtrc__gpu_buffer__ slots__[31];\n\t_Alignas(16) unsigned char values__[1024];\n}} btrc__gpu_call__;") @include("stddef.h", "stdint.h") helper gpuTypes;
 @emit("btrc__hash_gpu_buffer__",
 	helpers = "{helper.gpuTypes}static inline uint64_t btrc__hash_gpu_buffer__(btrc__gpu_buffer__ b__, const void *h_id__) {{\n\t(void)h_id__;\n\treturn (b__.id__ ^ (b__.offset__ << 32)) * UINT64_C(0x9e3779b97f4a7c15);\n}}")
 @include("stdint.h")
@@ -245,13 +286,19 @@ helper gpuTurn;
 @include("stdint.h")
 helper gpuThreads;
 @emit("btrc__gpu_start__",
-	helpers = "{helper.gpuTypes}static inline void btrc__gpu_start__(btrc__gpu_call__ *call__, const char *name__, uint32_t stage__, uint32_t count__) {{\n\tcall__->run__ = NULL;\n\tcall__->name__ = name__;\n\tcall__->length__ = (uint32_t)strlen(name__);\n\tcall__->stage__ = stage__;\n\tcall__->count__ = count__;\n\tcall__->used__ = 0U;\n\tcall__->size__[0] = call__->size__[1] = call__->size__[2] = 1U;\n}}")
+	helpers = "{helper.gpuTypes}static inline void btrc__gpu_start__(btrc__gpu_call__ *call__, const char *name__, uint32_t stage__, uint32_t count__) {{\n\tcall__->run__ = NULL;\n\tcall__->name__ = name__;\n\tcall__->length__ = (uint32_t)strlen(name__);\n\tcall__->stage__ = stage__;\n\tcall__->count__ = count__;\n\tcall__->used__ = 0U;\n\tcall__->size__[0] = call__->size__[1] = call__->size__[2] = 0U;\n}}")
 @include("stdint.h", "string.h")
 helper gpuStart;
 @emit("btrc__gpu_put__",
 	helpers = "{helper.gpuTypes}static inline void btrc__gpu_put__(btrc__gpu_call__ *call__, uint32_t n__, const void *value__, size_t size__) {{\n\tcall__->slots__[n__] = (btrc__gpu_buffer__){{ call__->used__, size__ }};\n\tmemcpy(call__->values__ + call__->used__, value__, size__);\n\tcall__->used__ += (uint32_t)((size__ + 15U) / 16U * 16U);\n}}")
 @include("stddef.h", "stdint.h", "string.h")
 helper gpuPut;
+
+// Interpolates a field: that of the first vertex, and what the other two add at this pixel.
+@emit("btrc__gpu_interpolate__",
+	helpers = "static inline void btrc__gpu_interpolate__(const uint64_t *stage__, uint32_t field__, void *made__, size_t size__) {{\n\tconst float *place__ = (const float *)(uintptr_t)stage__[0];\n\tconst float *first__ = (const float *)(uintptr_t)stage__[1] + 4U * field__;\n\tconst float *second__ = (const float *)(uintptr_t)stage__[3] + 4U * field__;\n\tconst float *third__ = (const float *)(uintptr_t)stage__[4] + 4U * field__;\n\tfloat value__[4];\n\tfor (uint32_t n__ = 0U; n__ < 4U; n__++) {{\n\t\tvalue__[n__] = first__[n__] + second__[n__] * place__[4] + third__[n__] * place__[5];\n\t}}\n\tmemcpy(made__, value__, size__);\n}}")
+@include("stddef.h", "stdint.h", "string.h")
+helper gpuInterpolate;
 
 @emit("btrc__gpu_find__",
 	helpers = "{helper.gpuTypes}static inline uint32_t btrc__gpu_find__(btrc__gpu_call__ call__, const uint8_t *name__, int64_t length__) {{\n\tuint32_t n__ = 0U;\n\twhile (call__.shaders__[n__].target__ != NULL && (strlen(call__.shaders__[n__].target__) != (size_t)length__ || memcmp(call__.shaders__[n__].target__, name__, (size_t)length__) != 0)) {{\n\t\tn__++;\n\t}}\n\treturn n__;\n}}")

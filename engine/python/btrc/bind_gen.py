@@ -167,8 +167,11 @@ def read_c(job: dict, conv: conventions.Convention, type_ranges: dict, bool_type
             flags = compiler.command[1:]
             folders += bind_scan.sdk_flags(conv, job["cc"], system == (other or target))
         try:
-            return bind_c.read_files(replace(compiler, command=(job["cc"], *flags, *folders)), job["files"], wanted,
+            made = bind_c.read_files(replace(compiler, command=(job["cc"], *flags, *folders)), job["files"], wanted,
                                      named, sources, type_ranges, bool_type, statements)
+            for source in sources if job.get("inside") else ():
+                stays_inside(source, job["inside"])
+            return made
         except BindingError as err:
             missing = isinstance(err, conventions.MissingHeader)
             if system == other or not (other and missing):
@@ -180,6 +183,14 @@ def read_c(job: dict, conv: conventions.Convention, type_ranges: dict, bool_type
         finally:
             for source in sources:
                 note_files(source, [Path(each).resolve() for each in own], [name for name, *_ in job["files"]], seen)
+
+
+def stays_inside(source: bind_pp.Source, root: str) -> None:
+    """A header of a package from a repository includes the package's own, and those that the compiler finds."""
+    folders = [root, *(folder for folder, _ in source.folders)]
+    for by, path in source.included:
+        if by and by.is_relative_to(root) and not any(Path(path).is_relative_to(each) for each in folders):
+            raise BindingError("E0144", f"{by.relative_to(root)} includes {path}, which is outside of its package")
 
 
 def note_files(source: bind_pp.Source, own: list[Path], names: list[str], seen: tuple[dict, dict]) -> None:
@@ -276,7 +287,8 @@ def job_of(run, root: str, entry: dict, target: str, inputs: tuple[list, list, s
             "search_dirs": [str(Path(root) / d) for d in entry.get("include-dirs", [])],
             "quote_dirs": [root] if entry.get("header") else [], "symbols": list(entry.get("symbols", ())),
             "overrides": dict(entry.get("overrides", {})), "extras": {k: entry[k] for k in EXTRAS if k in entry},
-            "flags": run.flags, "cc": run.inputs.cc, "native": native, "load": entry.get("load", [])}
+            "flags": run.flags, "cc": run.inputs.cc, "native": native, "load": entry.get("load", []),
+            "inside": root if run.fetched(root) else ""}
 
 
 def bind_entry(run, root: str, host: str, entry_json: str):

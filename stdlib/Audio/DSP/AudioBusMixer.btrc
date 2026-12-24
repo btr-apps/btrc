@@ -67,7 +67,8 @@ public class AudioBus {
 /// Each bus routes `voices -> gate -> sum(+ children) -> processors -> fader -> parent/output`,
 /// so muting/ducking silences wet insert tails and parent faders never shift child insert drive.
 public class AudioBusMixer implements IStereoSource {
-	f64 rate;
+	/// Dynamic sample rate in Hz.
+	public const f64 sampleRate;
 	i64 blockCap;
 	SignalGraph graph;
 	Handle<SignalNode> outputNode;
@@ -84,7 +85,7 @@ public class AudioBusMixer implements IStereoSource {
 		}
 		SignalGraph graph = SignalGraph(sampleRate);
 		graph.prepare(maxBlockFrames);
-		self.rate = sampleRate;
+		self.sampleRate = sampleRate;
 		self.blockCap = maxBlockFrames;
 		self.graph = graph;
 		self.outputNode = graph.addOutput();
@@ -94,9 +95,6 @@ public class AudioBusMixer implements IStereoSource {
 		self.plans = PlanSwitch<MixerPlan>();
 		self.publish();
 	}
-
-	/// Dynamic sample rate in Hz.
-	@inline @dsp public f64 sampleRate { get => self.rate; }
 
 	/// Preallocated per-bus block capacity in frames.
 	@inline @dsp @range(min = 1) public i64 maxBlockFrames { get {
@@ -300,7 +298,7 @@ public class AudioBusMixer implements IStereoSource {
 				indices.push(child);
 			}
 		}
-		return MixerPlan(self.rate, self.blockCap, ordered, slots, self.duckRules.clone(), self.graph.compile());
+		return MixerPlan(self.sampleRate, self.blockCap, ordered, slots, self.duckRules.clone(), self.graph.compile());
 	}
 
 	/// Inserts a pluggable `IAudioProcessor` on `busHandle`, after the ones it has.
