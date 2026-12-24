@@ -28,11 +28,8 @@ const i64 FRAME_BUFFER_ROOM = 2;
 @realtime void repeatPixel(MemoryRange<u8> pixels, i64 at, i64 length, u32 rgba) {
 	storePixel(pixels, at, rgba);
 	// Each copy doubles what is done, so a run takes a handful of them.
-	i64 done = BYTES_PER_PIXEL;
-	while (done < length) {
-		i64 more = Math.min(done, length - done);
-		pixels.tryCopyRange(at + done, pixels, at, more);
-		done += more;
+	for (i64 done = BYTES_PER_PIXEL; done > 0 && done < length; done += done) {
+		pixels.tryCopyRange(at + done, pixels, at, Math.min(done, length - done));
 	}
 }
 

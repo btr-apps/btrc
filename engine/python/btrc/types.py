@@ -51,6 +51,7 @@ class Checker(Flow):
         self.preconditions: list[Core] = []  # checked @contract(precondition) cores for constructor rules
         self.has_exhaustive = self.has_handles = self.has_lambdas = False  # fast-path flags for rules.py
         self.has_exclusive = bool(table.own.get("exclusive") or table.own.get("exclusive_params"))
+        self.bounded: set[Core] = set()  # the loops that end: see loop_ends.py
         self.mutated, self.relied = set(), {}  # by token: variables that closures assign, and the names of those that
         # it relied on as ones that no closure assigns
         self.lasting: list = []  # the errors of lambdas that keep an object, unless another function clears a field

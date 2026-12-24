@@ -125,7 +125,7 @@ public class FlatIntMap {
 		}
 		u64 mask = u64(self.cap - 1);
 		i64 cur = i64((u64(hole) + 1) & mask);
-		while (Memory.read(self.states.start, cur) != 0) {
+		for (i64 seen = 0; seen < self.cap && Memory.read(self.states.start, cur) != 0; seen += 1) {
 			i64 curKey = Memory.read(self.keys.start, cur);
 			u64 home = Hash.mix(u64(curKey)) & mask;
 			u64 distToHole = (u64(hole) - home) & mask;

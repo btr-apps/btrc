@@ -116,6 +116,7 @@ class Feature:
         self.align_wrap = self.mutating_wrap = False  # @align declaration wrapper and @mutating member wrapper
         self.scoped = self.owns_result = False  # @scope / @retains on the feature itself
         self.loops = False  # whether it has a loop: a @loop parameter, or a body that uses a feature which has one
+        self.endless = ""  # the effect of such a loop where nothing shows that it ends: see loop_ends.py
         self.condition: int | None = None  # pattern-order index of the expression @whenTrue and @whenFalse name
         # What a core feature assigns: each parameter that is a place, with the one for the value it keeps there.
         self.assigns: list[tuple] = []

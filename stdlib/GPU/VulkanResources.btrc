@@ -50,6 +50,13 @@ class VkBufferEntry {
 		self.mapped.writeBytesRangeAt(self.place.offset + offset, src, srcOffset, count);
 	}
 
+	/// All of the buffer's memory. The CPU and the GPU see it alike, because btrc takes only coherent memory for buffers.
+	MemoryRange<u8> bytes() {
+		i64 start = self.place.offset;
+		ForeignWriteView block = self.mapped;
+		return ArrayPin<u8>(() => block.rawHandleRt(), start + self.byteLength).range().slice(start, self.byteLength);
+	}
+
 	/// Copies `count` bytes from `offset` on to `dst`, at `dstOffset`.
 	void read(i64 offset, MemoryRange<u8> dst, i64 dstOffset, i64 count) {
 		requireByteRange(offset, count, self.alignedByteLength);
