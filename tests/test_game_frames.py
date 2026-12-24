@@ -35,7 +35,6 @@ void counts(FrameStream stream) {
 
 
 class FailingFrames(unittest.TestCase):
-    @unittest.expectedFailure  # The three slots stay taken, and every later frame is dropped.
     def test_a_submission_that_fails_leaves_the_slot_and_the_view_free(self):
         lines = _run_game_prog(FRAMES + """
 void check(LateBackend late, Stage stage) {
@@ -73,7 +72,6 @@ void main() {
         self.assertEqual(lines, ["failed 300, instance buffers 1", "in flight 0, shown 0, dropped 0", "frame 1", "frame 2", "frame 3", "dropped",
                                  "in flight 3, shown 3, dropped 1", "frame 4", "true"])
 
-    @unittest.expectedFailure  # Each of them keeps its view, until 256 views wait to be submitted.
     def test_a_time_that_is_refused_leaves_the_view_free(self):
         lines = _run_game_prog(FRAMES + """
 void check(Stage stage) {

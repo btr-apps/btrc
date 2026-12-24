@@ -27,6 +27,7 @@ import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 import Library.Game.Camera;
 import Library.Game.Scene;
+import Library.System.Clock;
 
 /// Uniform slot that holds the `SceneCamera` for vertex and pixel shaders. Slot 0 is the entity's own resource.
 public const i32 SCENE_CAMERA_SLOT = 1;
@@ -681,21 +682,33 @@ public class SceneRenderer {
 		return view.commands;
 	}
 
-	/// End-to-end display-paced frame render validating & building commands before acquiring from `stream`
-	/// so command-build errors never leak a recording `FrameSlot`.
+	/// Draws `scene` as the next frame of `stream`, and returns the frame's timing with the commands that drew it, or
+	/// null if every slot of the stream is still in flight. A frame that ends with an error or with null holds nothing:
+	/// the stream has its slot and the renderer the memory of the view.
 	public (FrameTiming, GpuCommandBuffer)? renderFrame(Scene scene, Camera3D camera, GpuDevice device, GpuTexture colorTarget, FrameStream stream, i64? nowNs = null, GpuLoadOp loadOp = GpuLoadOp.Clear, f32 clearR = 0.0, f32 clearG = 0.0, f32 clearB = 0.0, f32 clearA = 1.0) {
+		if (nowNs != null && nowNs < 0) {
+			throw InvalidArgumentError("SceneRenderer: the time of a frame must not be negative");
+		}
 		GpuCommandBuffer cmd = self.buildCommandBuffer(scene, camera, device, colorTarget, loadOp, clearR, clearG, clearB, clearA);
-		FrameSlot? slot = stream.acquireNextFrame(device.queue.completedFence, nowNs);
+		i64 startNs = nowNs || Clock.monotonicNanos();
+		i64 completed = device.queue.completedFence;
+		i64 fence = 0;
+		// A slot can't be given back to the stream, so the commands are submitted before the frame takes one.
+		if (stream.retireAndCountInFlight(completed) < i64(stream.bufferCount)) {
+			try {
+				fence = device.queue.submit(cmd);
+			} catch (IError e) {
+				self.discard(cmd);
+				throw e;
+			}
+		}
+		FrameSlot? slot = stream.acquireNextFrame(completed, startNs);
 		if (slot == null) {
 			self.discard(cmd);
 			return null;
 		}
-		i64 fence = device.queue.submit(cmd);
 		stream.present(slot, fence, nowNs);
 		FrameTiming? timing = stream.latestTiming();
-		if (timing == null) {
-			return null;
-		}
-		return (timing, cmd);
+		return timing == null ? null : (timing, cmd);
 	}
 }
