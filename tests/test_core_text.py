@@ -312,6 +312,42 @@ i32 main(Vector<string> args) {
             at = match.end() + (match.end() == match.start())
         return " ".join(lines)
 
+    # Today each `[:` looks for a `]` through the rest of the pattern, which takes far more than the time limit here.
+    @unittest.expectedFailure
+    def test_a_pattern_of_open_classes_takes_as_long_as_it_is(self):
+        self.run_program("OpenClasses", """
+import Library.Core.Text.Regex;
+i32 main(Vector<string> args) {
+	if (args.length < 2) { return 0; }
+	string open = "[" + "[:".repeat(1000000);
+	for pattern in [open, open + "a]"] {
+		try {
+			Console.print(Regex.compile(pattern).find("x[")!.start);
+		} catch (FormatError error) {
+			Console.print(error.message().startsWith("this '[' is never closed"));
+		}
+	}
+	return 0;
+}
+""")
+        done = subprocess.run([self.executable, "all"], capture_output=True, text=True, timeout=30)
+        self.assertEqual((done.stdout.splitlines(), done.returncode), (["true", "1"], 0))
+
+    # Today each `[` looks for its `]` through the rest of the pattern, and makes a list of all characters up to there.
+    @unittest.expectedFailure
+    def test_a_glob_of_open_classes_takes_as_long_as_it_is(self):
+        self.run_program("OpenGlob", """
+import Library.Core.Text.Glob;
+i32 main(Vector<string> args) {
+	if (args.length < 2) { return 0; }
+	string open = "[".repeat(1000000);
+	Console.print(f"{Glob.match(open, "[")} {Glob.match(open + "]", "[")} {Glob.match("[a[b?", "[a[bc")}");
+	return 0;
+}
+""")
+        done = subprocess.run([self.executable, "all"], capture_output=True, text=True, timeout=30)
+        self.assertEqual((done.stdout.splitlines(), done.returncode), (["false true true"], 0))
+
     def test_groups_and_replacements(self):
         self.assertEqual(self.run_program("Groups", """
 import Library.Core.Text.Regex;
@@ -623,6 +659,10 @@ i32 main(Vector<string> args) {
 	if (args.length < 2) { return 0; }
 	string text = "a".repeat(4000000);
 	string pairs = "ab".repeat(2000000);
+	// The needle's ends fit at every place, and a byte beside one of them doesn't, so each place takes a short look.
+	for needle in ["ab" + "a".repeat(20), "a".repeat(20) + "ba", "a" + "b".repeat(20) + "a"] {
+		Console.print(f"{text.indexOf(needle)} {text.lastIndexOf(needle)} {text.contains(needle)} {text.split(needle).length} {text.replace(needle, "") == text}");
+	}
 	for needle in ["a".repeat(2000000) + "b", "b" + "a".repeat(2000000), "ab".repeat(1000000) + "bb", "aa" + "ab".repeat(1000000)] {
 		for where in [text, pairs] {
 			bool isSame = where.replace(needle, "") == where;
@@ -633,7 +673,7 @@ i32 main(Vector<string> args) {
 }
 """)
         done = subprocess.run([self.executable, "all"], capture_output=True, text=True, timeout=30)
-        self.assertEqual((done.stdout.splitlines(), done.returncode), (["-1 -1 false 1 true"] * 8, 0))
+        self.assertEqual((done.stdout.splitlines(), done.returncode), (["-1 -1 false 1 true"] * 11, 0))
 
     def test_a_search_finds_what_comparing_at_each_place_finds(self):
         # All short texts of two letters, and long ones that repeat a word with some letters changed.
@@ -759,6 +799,25 @@ void main() {
         "start 1 with count 4 is out of range for length 4",
         "start 9223372036854775807 with count 1 is out of range for length 4",
         "start 0 with count 3 is out of range for length 2", "start 3 with count 2 is out of range for length 4", "fine"])
+
+
+    # Today the error has only the start: "index 2 out of range for length 4", though 2 is inside the range.
+    @unittest.expectedFailure
+    def test_the_error_of_a_copied_text_names_its_length(self):
+        self.assertEqual(self.run_program("CopiedText", """
+void main() {
+	MemoryRange<u8> four = MemoryRange.allocate<u8>(4);
+	for start in [2, -1, I64_MAX, 1] {
+		try {
+			"abc".copyIntoRange(four, start);
+			Console.print(four[3]);
+		} catch (IndexError error) {
+			Console.print(error.message());
+		}
+	}
+}
+"""), ["start 2 with count 3 is out of range for length 4", "start -1 with count 3 is out of range for length 4",
+        "start 9223372036854775807 with count 3 is out of range for length 4", "99"])
 
 
 class Characters(Text):
