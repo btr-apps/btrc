@@ -85,11 +85,20 @@ ShaderModule dxil(string name, GpuShaderStage stage, Vector<ShaderBindingInfo>? 
 	return ShaderModule.fromEmbedded(ShaderFormat.Dxil, ShaderReflection(name, stage, x, y, z, bindings), compileHlsl(name, profile, sources[name] || ""));
 }}
 
-/// Compiled Direct3D shaders don't tell how long a block of push constants is. A draw that gives less than the shader
-/// reads, without a declaration that tells, gets zeros for the rest, and nothing of an earlier draw.
+/// Without a declaration, a compiled shader of model 5 tells the size of a block in rows of 16 bytes. A draw that leaves
+/// out a row is refused. One that fills the last row in part gets zeros for the rest, and nothing of an earlier draw.
 void leftConstants(Canvas c, Kernels k) {{
 	GpuRenderPipeline pipe = mixedPipeline(c.dev, k.placed, dxil("mixed", GpuShaderStage.Pixel)); try {{
-		drawMixed(c, pipe, [0.2, 0.0, 0.0, 1.0]);
+		drawTooFew(c, pipe);
+		drawWith(c, pipe, (GpuCommandEncoder enc) => {{
+			enc.setPushConstants(0, SHADER_STAGE_VERTEX, floats([2.0]));
+			enc.setPushConstants(0, SHADER_STAGE_PIXEL, floats([0.2, 0.0, 0.0, 1.0, 0.0, 0.4, 0.0, 0.0]));
+			enc.draw(6);
+			enc.setPushConstants(0, SHADER_STAGE_VERTEX, floats([5.0]));
+			enc.setPushConstants(0, SHADER_STAGE_PIXEL, floats([0.2, 0.0, 0.0, 1.0, 0.0]));
+			enc.draw(6);
+		}});
+		Console.print(f"part of a row of push constants: {{picture(c.color, 1)}}");
 	}} finally {{ pipe.close(); }}
 }}
 
@@ -129,6 +138,61 @@ def compile_hlsl(glslang: str, folder: Path) -> None:
         told = subprocess.run(command, cwd=folder, capture_output=True, text=True)
         if told.returncode or "WARNING" in told.stdout:
             raise AssertionError(told.stdout + told.stderr)
+
+
+# A shader asks for a way of computing with floats, and a device that lacks it is told so. Without the first mode NVIDIA's
+# driver takes `abs` for a number, and gives 2.
+FLOAT_MODES = {"SignedZeroInfNanPreserve": (4466, 4461), "DenormPreserve": (4464, 4459)}
+FLOAT_MODE_SHADER = """#version 450
+#extension GL_EXT_spirv_intrinsics : require
+spirv_execution_mode(extensions = ["SPV_KHR_float_controls"], capabilities = [%d], %d, 32);
+layout(local_size_x = 4) in;
+layout(std430, binding = 0) buffer Numbers { float a[]; };
+void main() { uint i = gl_GlobalInvocationID.x; a[i] = isnan(abs(a[i])) ? 1.0 : 2.0; }
+"""
+FLOAT_MODES_SRC = """import Library.Core.Bytes.CodecOps;
+import Library.Core.Math;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.NativeDevice;
+import Library.GPU.PipelineState;
+import Library.GPU.ShaderModule;
+import Library.System.Env;
+import Library.System.File;
+
+void run(GpuDevice dev, GpuBuffer numbers, string mode) {
+	MemoryRange<u8> code = File.readBytes(f"{Env.get("RULES_SPIRV") || "."}/{mode}.spv");
+	try {
+		GpuComputePipeline pipe = dev.createComputePipelineFromShader(ShaderModule.fromSpirv("main", GpuShaderStage.Compute, code, 4)); try {
+			MemoryRange<u8> given = MemoryRange.allocate<u8>(16);
+			CodecOps.writeF32LE(given, 0, f32(Math.nan()));
+			CodecOps.writeF32LE(given, 4, -5.0);
+			numbers.writeBytes(0, given);
+			GpuCommandEncoder enc = dev.createCommandEncoder();
+			enc.beginComputePass();
+			enc.setComputePipeline(pipe.id);
+			enc.bindBuffer(0, numbers.id);
+			enc.dispatch(1);
+			enc.endComputePass();
+			dev.queue.submit(enc.finish());
+			MemoryRange<u8> made = numbers.readBytes(0, 8);
+			Console.print(f"{i32(CodecOps.readF32LE(made, 0))} for NaN, {i32(CodecOps.readF32LE(made, 4))} for -5");
+		} finally { pipe.close(); }
+	} catch (InvalidArgumentError e) {
+		Console.print(e.message());
+	}
+}
+
+void main() {
+	GpuDevice dev = createForBackend(GpuBackendKind.Vulkan); try {
+		GpuBuffer numbers = dev.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST); try {
+			run(dev, numbers, "SignedZeroInfNanPreserve");
+			run(dev, numbers, "DenormPreserve");
+			Console.print(f"keeps NaN: {dev.features.preservesNaN}");
+		} finally { numbers.close(); }
+	} finally { dev.close(); }
+}
+"""
 
 
 def eight(row: str) -> str:
@@ -209,7 +273,7 @@ EXPECTED = [
 D3D12_MISSING = {"first numbers": "first numbers: InvalidArgumentError", "mipmaps": "mipmaps: InvalidArgumentError"}
 D3D12_EXPECTED = [
     D3D12_MISSING.get(line.partition(":")[0], line) for line in EXPECTED if not line.startswith((f"first numbers: {eight('000cc000')}", "mipmaps: 0"))
-] + [STRIDE_EXPECTED, f"push constants of 32 bytes: {eight('00900300')}"]
+] + [STRIDE_EXPECTED, "push constants of 16 bytes: InvalidArgumentError", f"part of a row of push constants: {eight('00600000')}"]
 # Wine copies a texture's depth to a buffer, but leaves its stencil out. Direct3D 12 of Windows 11 copies both.
 WINE_EXPECTED = [line.replace("0000803e07", "0000803e00") for line in D3D12_EXPECTED]
 
@@ -290,6 +354,32 @@ class GpuRuleTests(unittest.TestCase):
             self.skipTest(proc.stderr.strip())
         self.check(without_layer(proc.stdout), D3D12_EXPECTED if sys.platform == "win32" else WINE_EXPECTED, proc.stderr)
         self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a Vulkan driver")
+    def test_vulkan_refuses_a_float_mode_that_the_device_lacks(self):
+        loader, glslang = find_vulkan_loader(), find_glslang()
+        if loader is None or glslang is None or find_lavapipe() is None:
+            self.skipTest("found no Vulkan loader, no glslang or no lavapipe")
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            for name, numbers in FLOAT_MODES.items():
+                (tmp / f"{name}.comp").write_text(FLOAT_MODE_SHADER % numbers)
+                subprocess.run([glslang, "-V", "-o", f"{name}.spv", f"{name}.comp"], cwd=tmp, check=True, capture_output=True)
+            app = make_gpu_app(tmp, "FloatModes", FLOAT_MODES_SRC)
+            with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(loader)}):
+                res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
+            self.assertEqual(res.diagnostics, [])
+            env = {**os.environ, "RULES_SPIRV": str(tmp), "LD_LIBRARY_PATH": str(loader)}
+            own, lavapipe = (subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=300, env=env | driver)
+                             for driver in ({}, {"VK_DRIVER_FILES": find_lavapipe()}))
+        lines = [
+            "1 for NaN, 2 for -5",
+            "the shader 'main' needs shaderDenormPreserveFloat32, which this Vulkan device lacks",
+            "keeps NaN: true",
+        ]
+        self.assertEqual(lavapipe.stdout.splitlines(), lines, lavapipe.stderr)
+        if "Vulkan found no GPU" not in own.stderr:  # another device may have the second mode
+            self.assertEqual(own.stdout.splitlines()[::2], lines[::2], own.stderr)
 
 
 if __name__ == "__main__":
