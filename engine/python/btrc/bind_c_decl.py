@@ -12,6 +12,8 @@ from .bind_scan import (C_TOKEN, match_angles, matched_close, skip_angle, skip_b
                         strip_array_dims)
 from .conventions import Convention, RawFunc, RawParam, RawTypeRef
 
+PARAM_NUMBERS = frozenset("(),0123456789")
+
 
 def parse_c_type_ref(toks: list[str], meta: dict, assume_nonnull: bool, conv: Convention,
                      s_const: frozenset[str], s_c_tags: frozenset[str], arr_len: int | None = None,
@@ -178,6 +180,9 @@ def clean_attrs(toks: list[str], conv: Convention, s_ign: frozenset[str], s_bare
         if i in ang and (sa := skip_angle(toks, i)) is not None:
             out.extend(("<", *clean_attrs(sa[1], conv, s_ign, s_bare, False)[0], ">"))
             i = ang[i]
+        elif t in s_nn and toks[i + 1:i + 2] == ["("] and PARAM_NUMBERS.issuperset(
+                "".join(toks[i + 1:(end := skip_balanced(toks, i + 1, "(", ")"))])):
+            i = end  # glibc's `__nonnull ((1, 2))`: those parameters are never null, and the result still can be
         elif t in s_nl or t in s_nn:
             nv = t in s_nl
             if t in s_out:

@@ -9,7 +9,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from test_build import ROOT
 from tests.test_xplat_binder_round2 import _make_pkg, _run_pkg
+
+from btrc import conventions, loader
+from btrc.bind_c import CReader
 
 PAIR = '{ name = "a", type = "i32", c-type = "int32_t" }, { name = "b", type = "i32", c-type = "int32_t" }'
 
@@ -43,6 +47,14 @@ COM_MAIN = ("void main() {\n\tThing? t = thing_new();\n\ttry {\n\t\tif (t != nul
 
 
 class Bindings(unittest.TestCase):
+    def conventions(self) -> dict:
+        return conventions.load_conventions(loader.load(ROOT / "spec"))
+
+    def read(self, convention: str, text: str):
+        reader = CReader(self.conventions()[convention])
+        reader.read_text(text)
+        return reader.unit
+
     def bind(self, name: str, header: str, toml: str, main: str, check_only: bool = False):
         with tempfile.TemporaryDirectory(prefix="btrc-tags-") as td:
             tmp = Path(td)
