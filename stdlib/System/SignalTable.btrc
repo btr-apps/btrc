@@ -86,5 +86,5 @@ SignalFacts signalFacts(Signal sig) {
 
 /// The number of `sig` on the system that this is built for, or 0 if that has no signals.
 @realtime i32 hostSignalNumber(Signal sig) {
-	return platformIsPosix(currentTargetOs()) ? signalNumberForOs(currentTargetOs(), sig) : 0;
+	return platformFacts(currentTargetOs()).isPosix ? signalNumberForOs(currentTargetOs(), sig) : 0;
 }

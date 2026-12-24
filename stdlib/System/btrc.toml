@@ -2,7 +2,6 @@
 
 generate = [
 	{ module = "Library.System.TerminalTable", schema = ["tables/terminal_vt.btrd"], template = "tables/emit_terminal_vt.btrd" },
-	{ module = "Library.System.PlatformTable", schema = ["tables/platform_dispatch.btrd"], template = "tables/emit_platform.btrd" },
 	{ module = "Library.System.SymbolHeaders", schema = ["@Library.Core:tables/binary_codec.btrd", "tables/symbol_headers.btrd"], template = "@Library.Core:tables/binary_codec_emit.btrd" },
 ]
 
