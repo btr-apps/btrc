@@ -135,6 +135,37 @@ class LateCallbacks(Interop):
             "void main() {\n\tbegin();\n\tfor (i32 i = 0; i < 4096; i += 1) {\n\t\tone(i);\n\t}\n"
             '\tConsole.print(f"{finish()} wrong");\n}\n')
 
+    @unittest.expectedFailure  # the realtime thread releases the closure, so a destructor and free() run there
+    def test_a_realtime_thread_leaves_the_closure_to_another(self):
+        # The callback calls C, and C calls one that isn't realtime, which drops the first. So the realtime thread is
+        # the last to leave a dropped callback, and no check of what btrc code calls can see that.
+        header = LATE + (
+            "#include <pthread.h>\ntypedef void (*poke_fn)(void *ctx);\nstatic poke_fn poke;\nstatic void *poke_ctx;\n"
+            "static pthread_t audio;\nstatic int32_t got;\n"
+            "static inline void keep_poke(poke_fn fn, void *ctx) { poke = fn; poke_ctx = ctx; }\n"
+            "static inline void run_poke(void) { poke(poke_ctx); }\n"
+            "static void *run(void *arg) { (void)arg; audio = pthread_self(); got = fire(1); return NULL; }\n"
+            "static inline int32_t fire_there(void) {\n    pthread_t at;\n    pthread_create(&at, NULL, run, NULL);\n"
+            "    pthread_join(at, NULL);\n    return got;\n}\n"
+            "static int32_t at;\nstatic inline int32_t where(void) { return at; }\n"
+            "static inline void note(void) { at = pthread_equal(audio, pthread_self()) ? 1 : 2; }\n")
+        manifest = (
+            'symbols = ["fire_there", "note", "run_poke", "where"]\n[native.bindings.overrides]\n'
+            'run_poke = { realtime = true }\n' + TICK + "realtime = true\n" + self.CALL
+            + '[[native.bindings.callbacks]]\nname = "Poke"\nsig-type = "poke_fn"\n'
+            + self.CALL.replace("keep", "keep_poke"))
+        program = (
+            "class Box {\n\tpublic Tick? tick = null;\n}\n\n"
+            "class Noisy {\n\tpublic i32 own = 5;\n\n\t~Noisy() {\n\t\tnote();\n\t}\n}\n\n"
+            "void register(Box box) {\n\tNoisy noisy = Noisy();\n\tTick tick = Tick((i32 n) => {\n\t\trun_poke();\n"
+            "\t\treturn n + noisy.own;\n\t});\n\ttry {\n\t\tbox.tick = tick;\n\t\tkeep(tick);\n\t} catch (Error e) {\n"
+            "\t\ttick.close();\n\t}\n}\n\n"
+            "void main() {\n\tBox box = Box();\n\tPoke poke = Poke(() => {\n\t\tbox.tick = null;\n\t});\n\ttry {\n"
+            "\t\tkeep_poke(poke);\n\t\tregister(box);\n"
+            '\t\tConsole.print(f"{fire_there()} {where()}");\n\t} finally {\n\t\tpoke.close();\n\t}\n'
+            '\tConsole.print(f"{where()}");\n}\n')
+        self.prints(["6 0", "2"], manifest, header, program)
+
 
 class Constants(Interop):
     SHOW = 'void main() {\n\tConsole.print(f"{CALL()} {PLAIN()} {CALL() == expected()}");\n}\n'
