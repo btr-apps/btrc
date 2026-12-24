@@ -315,17 +315,26 @@ public class ScriptVM {
 				return;
 			}
 			i64 res = 0;
+			bool fits = true;
 			switch (op) {
 				case ArithOp.Add:
 					res = ai + bi;
+					fits = ((ai ^ res) & (bi ^ res)) >= 0;
 				case ArithOp.Sub:
 					res = ai - bi;
+					fits = ((ai ^ bi) & (ai ^ res)) >= 0;
 				case ArithOp.Mul:
 					res = ai * bi;
+					fits = ai == -1 ? bi != I64_MIN : (ai == 0 || res / ai == bi);
 				case ArithOp.Div:
 					res = ai / bi;
 				case ArithOp.Mod:
 					res = ai % bi;
+			}
+			if (!fits) {
+				string sign = op == ArithOp.Add ? "+" : (op == ArithOp.Sub ? "-" : "*");
+				self.raiseCatchable(f"integer overflow in {ai} {sign} {bi}", line);
+				return;
 			}
 			self.push(ScriptValue.ofInt(res));
 			return;
@@ -620,7 +629,9 @@ public class ScriptVM {
 				self.executeBinaryArith(ArithOp.Mod, inst.line);
 			case ScriptOpcode.Neg:
 				ScriptValue v = self.pop();
-				if (v.isInt) {
+				if (v.isInt && v.asInt() == I64_MIN) {
+					self.raiseCatchable(f"integer overflow in -({I64_MIN})", inst.line);
+				} else if (v.isInt) {
 					self.push(ScriptValue.ofInt(-v.asInt()));
 				} else if (v.isFloat) {
 					self.push(ScriptValue.ofFloat(-v.asNumber()));

@@ -311,7 +311,6 @@ void main() {
         self.assertEqual(lines, [str(sum(range(256))), "compiler: a function has more than 1024 variables",
                                  "compiler: a function uses more than 256 variables of the functions around it"])
 
-    @unittest.expectedFailure  # The results wrap around: the first one is -9223372036854775808.
     def test_an_integer_that_is_too_large_is_an_error(self):
         lines = self.program("""
 void main() {
