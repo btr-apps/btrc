@@ -4,6 +4,7 @@ read past the end of memory that C owns, or give a constant another value than t
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -13,6 +14,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
+
+from test_bindings_tags import Bindings  # noqa: E402
 
 from btrc import build  # noqa: E402
 
@@ -151,6 +154,26 @@ class Constants(Interop):
             [f"{0xC0185502} {0x90044802}"],
             'sdk-header = ["linux/ioctl.h", "linux/usbdevice_fs.h", "linux/hidraw.h"]\nsymbols = ["USBDEVFS_BULK", "HIDIOCGRDESC"]\n',
             "", 'void main() {\n\tConsole.print(f"{USBDEVFS_BULK()} {HIDIOCGRDESC()}");\n}\n')
+
+    # Today: symbol 'V0' not found in declared headers/sources.
+    @unittest.expectedFailure
+    def test_constants_that_compare_and_choose(self):
+        worth = {
+            "(1 ? 4 : 0)": 4, "0 ? 4 : 1 ? 5 : 6": 5, "1 != 0": 1, "1 == 2": 0, "3 > 2": 1, "2 >= 3": 0, "1 < 1": 0,
+            "1 <= 1": 1, "1 && 2": 1, "1 && 0": 0, "0 || 3": 1, "!0": 1, "!7": 0, "-1 < 0U": 0, "-1 < 0": 1,
+            "-7 / 2": -3, "-7 % 2": -1, "1 | 2 == 2": 1, "4 >> 1 > 1": 1, "0 && 1 || 1": 1, "(1 ? 0 : 1U) - 1 > 0": 1,
+            "VALUE(22, 0, 1, 0)": 0x20016}
+        header = "#include <stdint.h>\n#define VALUE(n, t, i, a) (((n) & 0xffff) | ((t != 0) ? 0x10000 : 0)\\\n"
+        header += "    | ((i != 0) ? 0x20000 : 0) | ((a != 0) ? 0x40000 : 0))\n"
+        header += "".join(f"#define V{i} {text}\n" for i, text in enumerate(worth))
+        header += "enum choice { " + ", ".join(f"C{i} = {text}" for i, text in enumerate(worth)) + " };\n"
+        header += "".join(f'_Static_assert(V{i} == {n} && C{i} == {n}, "V{i}");\n' for i, n in enumerate(worth.values()))
+        names = [f"{kind}{i}" for kind in "VC" for i in range(len(worth))]
+        shown = " ".join(f"{{{name}()}}" for name in names)
+        self.prints([" ".join(map(str, [*worth.values()] * 2))], f"symbols = {json.dumps(names)}\n", header,
+                    f'void main() {{\n\tConsole.print(f"{shown}");\n}}\n')
+        known = Bindings().read("c", header).consts
+        self.assertEqual([*map(str, worth.values())] * 2, [known[name].value for name in names])
 
 
 if __name__ == "__main__":
