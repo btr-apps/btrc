@@ -1,154 +1,163 @@
-//! BitStream: LSB-first and MSB-first `BitReader` and `BitWriter` for compression codecs.
+//! BitStream: `BitReader` and `BitWriter`, for formats whose fields aren't whole bytes.
+//!
+//! ```btrc
+//! import Library.Core.Bytes.BitStream;
+//!
+//! void main() {
+//! 	BitWriter writer = BitWriter();
+//! 	writer.writeBitsMSB(5, 3);
+//! 	writer.writeBitsMSB(300, 9);
+//! 	BitReader reader = BitReader(writer.finishMSB());
+//! 	Console.print(reader.readBitsMSB(3) == 5 && reader.readBitsMSB(9) == 300); // => true
+//! }
+//! ```
 
+import Library.Core.Bytes.Bits;
+import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Error;
 import Library.Core.MemoryRange;
+import Library.Core.String;
 
-/// Bit-level stream reader supporting both LSB-first (Deflate, Brotli) and MSB-first orders.
+/// How many bits one call reads at most. From any bit on, 8 bytes hold 57 or more.
+const i64 BITS_AT_ONCE = 56;
+
+/// Reads fields of up to 56 bits. The methods with LSB take the lowest bit of each byte first, as Deflate and Brotli do, and
+/// those with MSB the highest, as FLAC and TIFF do.
+///
+/// It keeps no bits: all it has is the number of the next one, and each call takes 8 bytes from there.
 public class BitReader {
-	private MemoryRange<u8> data;
-	i64 bytePos = 0;
-	u64 bitBuf = 0;
-	i64 bitCount = 0;
+	private const MemoryRange<u8> data;
+	/// How many bits were read. It is never more than the data has.
+	private i64 position;
+	private const string tooShort;
 
-	/// Creates a bit reader starting at bit 0 of `data`.
-	public BitReader(MemoryRange<u8> data) {
+	/// Starts at the first bit of byte `start`. `tooShort` is the message of the `FormatError` where the data ends too early.
+	public BitReader(MemoryRange<u8> data, i64 start = 0, string tooShort = "unexpected end of bit stream") {
+		if (start < 0 || start > data.length) {
+			throw IndexError(start, data.length);
+		}
 		self.data = data;
+		self.position = start * 8;
+		self.tooShort = tooShort;
 	}
 
-	/// Current whole-byte cursor (excluding buffered unread bits).
-	@inline @realtime public i64 bytePosition { get => self.bytePos - (self.bitCount >> 3); }
+	/// The first byte of which no bit was read.
+	@inline @realtime public i64 bytePosition { get => (self.position + 7) >> 3; }
 
-	/// Total unread bits remaining in the input.
-	@inline @realtime public i64 bitsRemaining { get => (self.data.length - self.bytePos) * 8 + self.bitCount; }
+	/// How many bits are left.
+	@inline @realtime public i64 bitsRemaining { get => self.data.length * 8 - self.position; }
 
-	/// Whether zero unread bits remain.
+	/// Whether no bits are left.
 	@inline @realtime public bool isEOF { get => self.bitsRemaining == 0; }
 
-	/// Ensures at least `n` LSB-first bits (`0..56`) are loaded into the buffer (best-effort up to EOF).
-	public void fillLSB(i64 n) {
-		if (n < 0 || n > 56) {
-			throw InvalidArgumentError("fillLSB requires 0 <= n <= 56");
+	/// The next 57 bits or more, the first one lowest, with zeros after the end of the data.
+	@inline private u64 aheadLSB() {
+		i64 from = self.position >> 3;
+		u64 word = 0;
+		if (self.data.length - from >= 8) {
+			word = Bytes.readU64LE(self.data, from);
+		} else {
+			for (i64 i = from; i < self.data.length; i += 1) {
+				word |= u64(self.data[i]) << u64((i - from) * 8);
+			}
 		}
-		while (self.bitCount < n && self.bytePos < self.data.length) {
-			self.bitBuf |= u64(self.data[self.bytePos]) << u64(self.bitCount);
-			self.bytePos += 1;
-			self.bitCount += 8;
+		return word >> u64(self.position & 7);
+	}
+
+	/// The next 57 bits or more, the first one highest, with zeros after the end of the data.
+	@inline private u64 aheadMSB() {
+		i64 from = self.position >> 3;
+		u64 word = 0;
+		if (self.data.length - from >= 8) {
+			word = Bytes.readU64BE(self.data, from);
+		} else {
+			for (i64 i = from; i < self.data.length; i += 1) {
+				word |= u64(self.data[i]) << u64(56 - (i - from) * 8);
+			}
+		}
+		return word << u64(self.position & 7);
+	}
+
+	@inline private void requireCount(i64 count) {
+		if (count < 0 || count > BITS_AT_ONCE) {
+			throw InvalidArgumentError("a bit reader takes 0 to 56 bits at once");
 		}
 	}
 
-	/// Peeks the next `n` LSB-first bits (`0..56`) without advancing; pads missing EOF bits with zero.
-	public u64 peekBitsLSB(i64 n) {
-		if (n <= 0) {
-			return 0;
+	@inline private void advance(i64 count) {
+		if (count > self.bitsRemaining) {
+			throw FormatError(self.tooShort);
 		}
-		if (n > 56) {
-			throw InvalidArgumentError("peekBitsLSB supports at most 56 bits");
-		}
-		self.fillLSB(n);
-		return self.bitBuf & ((u64(1) << u64(n)) - 1);
+		self.position += count;
 	}
 
-	/// Consumes `n` LSB-first bits previously peeked or read, throwing `FormatError` on underflow.
-	public void dropBitsLSB(i64 n) {
-		if (n == 0) {
-			return;
-		}
-		if (n < 0 || n > 56) {
-			throw InvalidArgumentError("dropBitsLSB requires 0 <= n <= 56");
-		}
-		self.fillLSB(n);
-		if (self.bitCount < n) {
-			throw FormatError("unexpected end of bit stream");
-		}
-		self.bitBuf >>= u64(n);
-		self.bitCount -= n;
+	/// The next `count` bits, 0 to 56, which stay. After the end of the data come zeros.
+	@inline public u64 peekBitsLSB(i64 count) {
+		self.requireCount(count);
+		return self.aheadLSB() & ((u64(1) << u64(count)) - 1);
 	}
 
-	/// Reads and consumes `n` LSB-first bits (`0..56`).
-	public u64 readBitsLSB(i64 n) {
-		if (n == 0) {
-			return 0;
-		}
-		if (n < 0 || n > 56) {
-			throw InvalidArgumentError("readBitsLSB requires 0 <= n <= 56");
-		}
-		self.fillLSB(n);
-		if (self.bitCount < n) {
-			throw FormatError("unexpected end of bit stream");
-		}
-		u64 mask = (u64(1) << u64(n)) - 1;
-		u64 val = self.bitBuf & mask;
-		self.bitBuf >>= u64(n);
-		self.bitCount -= n;
-		return val;
+	/// Goes past `count` bits, 0 to 56. Throws `FormatError` if there are fewer.
+	@inline public void dropBitsLSB(i64 count) {
+		self.requireCount(count);
+		self.advance(count);
 	}
 
-	/// Discards `0..7` bits to reach the next byte boundary.
-	public void alignToByte() {
-		i64 rem = self.bitCount & 7;
-		if (rem > 0) {
-			self.bitBuf >>= u64(rem);
-			self.bitCount -= rem;
-		}
+	/// Reads `count` bits, 0 to 56. Throws `FormatError` if there are fewer.
+	@inline public u64 readBitsLSB(i64 count) {
+		u64 value = self.peekBitsLSB(count);
+		self.advance(count);
+		return value;
 	}
 
-	/// Reads one byte from a byte-aligned LSB-first stream.
-	public u8 readAlignedByte() {
-		self.alignToByte();
-		if (self.bitCount >= 8) {
-			u8 b = u8(self.bitBuf & 0xFF);
-			self.bitBuf >>= 8;
-			self.bitCount -= 8;
-			return b;
-		}
-		if (self.bytePos >= self.data.length) {
-			throw FormatError("unexpected end of byte-aligned stream");
-		}
-		u8 b = self.data[self.bytePos];
-		self.bytePos += 1;
-		return b;
+	/// Reads `count` bits, 0 to 56. Throws `FormatError` if there are fewer.
+	@inline public u64 readBitsMSB(i64 count) {
+		self.requireCount(count);
+		// Two shifts, since none by 64 is allowed for a count of 0.
+		u64 value = (self.aheadMSB() >> 1) >> u64(63 - count);
+		self.advance(count);
+		return value;
 	}
 
-	/// Reads `count` bytes from a byte-aligned LSB-first stream.
+	/// Reads `count` bits, 1 to 56, as a two's complement number. Throws `FormatError` if there are fewer.
+	@inline public i64 readSignedBitsMSB(i64 count) {
+		if (count < 1) {
+			throw InvalidArgumentError("a signed number has at least 1 bit");
+		}
+		i64 value = i64(self.readBitsMSB(count));
+		return (value ^ (1 << (count - 1))) - (1 << (count - 1));
+	}
+
+	/// Reads zeros up to the next one, and that one too. Gives the number of zeros, or throws `FormatError` if no one follows.
+	public i64 readZerosMSB() {
+		i64 zeros = 0;
+		while (true) {
+			i64 run = Bits.clz64(self.aheadMSB());
+			if (run <= BITS_AT_ONCE) {
+				self.advance(run + 1);
+				return zeros + run;
+			}
+			self.advance(BITS_AT_ONCE);
+			zeros += BITS_AT_ONCE;
+		}
+		return zeros;
+	}
+
+	/// Goes to the next whole byte.
+	@inline public void alignToByte() {
+		self.position = self.bytePosition * 8;
+	}
+
+	/// Goes to the next whole byte and gives the `count` bytes from there on, which are a part of the data and no copy.
 	public MemoryRange<u8> readAlignedBytes(i64 count) {
 		self.alignToByte();
-		// Rewind any whole buffered bytes back onto the byte cursor.
-		while (self.bitCount >= 8) {
-			self.bytePos -= 1;
-			self.bitCount -= 8;
-		}
-		self.bitBuf = 0;
-		if (count < 0 || count > self.data.length - self.bytePos) {
+		i64 from = self.bytePosition;
+		if (count < 0 || count > self.data.length - from) {
 			throw FormatError("unexpected end of byte-aligned stream");
 		}
-		MemoryRange<u8> out = self.data.slice(self.bytePos, count);
-		self.bytePos += count;
-		return out;
-	}
-
-	/// Reads `n` MSB-first bits (`0..56`) using a dedicated MSB shift convention.
-	public u64 readBitsMSB(i64 n) {
-		if (n == 0) {
-			return 0;
-		}
-		if (n < 0 || n > 56) {
-			throw InvalidArgumentError("readBitsMSB requires 0 <= n <= 56");
-		}
-		while (self.bitCount < n && self.bytePos < self.data.length) {
-			self.bitBuf = (self.bitBuf << 8) | u64(self.data[self.bytePos]);
-			self.bytePos += 1;
-			self.bitCount += 8;
-		}
-		if (self.bitCount < n) {
-			throw FormatError("unexpected end of MSB bit stream");
-		}
-		i64 shift = self.bitCount - n;
-		u64 mask = (u64(1) << u64(n)) - 1;
-		u64 val = (self.bitBuf >> u64(shift)) & mask;
-		self.bitCount = shift;
-		self.bitBuf = shift == 0 ? u64(0) : (self.bitBuf & ((u64(1) << u64(shift)) - 1));
-		return val;
+		self.position += count * 8;
+		return self.data.slice(from, count);
 	}
 }
 

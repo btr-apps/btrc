@@ -177,7 +177,7 @@ void main() {
     def test_pools_all(self):
         lines, _ = _run_prog("""
 import Library.Core.Collections.RingWindow;
-import Library.Core.Memory.{Arena, BufferPool, SlotPool};
+import Library.Core.Memory.{ByteArena, BufferPool, SlotPool};
 @realtime i64 findSlotRt(SlotPool<string> sp, i64 key) { return sp.findSlot(key); }
 
 void main() {
