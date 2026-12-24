@@ -31,9 +31,9 @@ public enum SignalNodeKind : u8 { SineOsc = 0, BufferInput = 1, Processor = 2, M
 
 /// A connection from the node `source` to the node `target`, and how loud it is.
 public struct SignalEdge {
-	public Handle<SignalNode> source;
-	public Handle<SignalNode> target;
-	public f32 gain;
+	public const Handle<SignalNode> source;
+	public const Handle<SignalNode> target;
+	public const f32 gain;
 
 	@noThrow public SignalEdge(Handle<SignalNode> source, Handle<SignalNode> target, f32 gain = 1.0) {
 		self.source = source;
@@ -275,7 +275,6 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 		if (removed == null) {
 			return false;
 		}
-		// In place: making another list could run a destructor that finds the node half gone.
 		for (i64 i = self.nodes.length - 1; i >= 0; i -= 1) {
 			if (self.nodes[i] === removed) {
 				self.nodes.removeAt(i);
@@ -297,8 +296,6 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 		if (!Math.isFinite(f64(gain))) {
 			throw InvalidArgumentError("SignalGraph.connect: edge gain must be finite");
 		}
-		// Made first, so that no destructor can remove a node after the checks.
-		Vector<SignalNode> open = Vector<SignalNode>(self.nodes.length);
 		SignalNode? source = self.nodeTable[fromNode];
 		SignalNode? target = self.nodeTable[toNode];
 		if (source == null || target == null) {
@@ -307,7 +304,7 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 		if (fromNode == toNode) {
 			throw StateError("SignalGraph cycle detected (self-loop)");
 		}
-		if (self.isFedBy(source, target, open)) {
+		if (self.isFedBy(source, target, Vector<SignalNode>(self.nodes.length))) {
 			throw StateError("SignalGraph cycle detected");
 		}
 		target.inputs.push(NodeInput(source, gain));
@@ -315,7 +312,7 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 		self.plans.noteEdit();
 	}
 
-	/// The same as `connect` for two live nodes that make no cycle. It makes no object, so no destructor runs in it.
+	/// The same as `connect` for two live nodes that make no cycle.
 	void link(Handle<SignalNode> fromNode, Handle<SignalNode> toNode) {
 		SignalNode? source = self.nodeTable[fromNode];
 		SignalNode? target = self.nodeTable[toNode];

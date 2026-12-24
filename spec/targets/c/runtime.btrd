@@ -366,6 +366,21 @@ irreducible closesParameter;
 @emit("{parameter}")
 irreducible lazyParameter;
 
+@emit("{parameter}")
+irreducible exclusiveParameter;
+
+@emit("{member}", helpers = "{member.direct}")
+irreducible exclusiveMember;
+
+@emit("{signature}")
+irreducible exclusiveSignature;
+
+@emit("{declaration}")
+irreducible exclusiveDeclaration;
+
+@emit("{member}", helpers = "{member.direct}")
+irreducible exclusiveWithSelf;
+
 // Concurrency types, irreducible templates, and C11 atomic / pthread helpers.
 @emit("_Atomic({T})", hash = "")
 @include("stdatomic.h")

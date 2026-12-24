@@ -17,10 +17,10 @@ import Library.Core.Math.ParameterRange;
 /// A setting of an audio processor: what a knob, a menu, an automation lane and a saved project need to know of it.
 public struct AudioParameter {
 	/// The name in saved projects and commands, such as `cutoff_hz`. It stays the same in every language and version.
-	public string name;
+	public const string name;
 	/// What the numbers count, such as `Hz`, `dB` or `ms`, or nothing.
-	public string unit;
-	public ParameterRange range;
+	public const string unit;
+	public const ParameterRange range;
 
 	public AudioParameter(string name, string unit, ParameterRange range) {
 		self.name = name;

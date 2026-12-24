@@ -252,7 +252,7 @@ class VkSubmitQueue {
 		VkQueryPool? times = free.times;
 		if (times != null) {
 			vkCmdResetQueryPool(free.commands, times, 0, 2);
-			vkCmdWriteTimestamp(free.commands, VK_STAGE_TOP_OF_PIPE_BIT, times, 0);
+			vkCmdWriteTimestamp(free.commands, i32(VK_STAGE_TOP_OF_PIPE_BIT), times, 0);
 		}
 		return free;
 	}
@@ -263,7 +263,7 @@ class VkSubmitQueue {
 		self.sync.finish(slot.commands);
 		VkQueryPool? times = slot.times;
 		if (times != null) {
-			vkCmdWriteTimestamp(slot.commands, VK_STAGE_BOTTOM_OF_PIPE_BIT, times, 1);
+			vkCmdWriteTimestamp(slot.commands, i32(VK_STAGE_BOTTOM_OF_PIPE_BIT), times, 1);
 		}
 		vkEndCommandBuffer(slot.commands);
 		i64 waitCount = 0;

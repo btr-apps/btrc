@@ -10,12 +10,13 @@ import Library.Net.Transport;
 public class TlsPendingConnection {
 	private TcpStream? tcp;
 	private TlsServerConfig config;
-	private SocketAddr? peer;
+	/// The client's address, or null if it has already gone.
+	public const SocketAddr? peerAddress;
 
 	TlsPendingConnection(@closes TcpStream tcp, TlsServerConfig config) {
 		self.tcp = tcp;
 		self.config = config;
-		self.peer = TlsStream.addressOf(tcp);
+		self.peerAddress = TlsStream.addressOf(tcp);
 	}
 
 	~TlsPendingConnection() {
@@ -27,9 +28,6 @@ public class TlsPendingConnection {
 		self.tcp = null;
 		left?.close();
 	}
-
-	/// The client's address, or null if it has already gone.
-	public SocketAddr? peerAddress { get => self.peer; }
 
 	/// Runs the handshake, which waits for the client for up to the configuration's `handshakeTimeoutMs`, and hands on the connection.
 	/// It works once: afterwards, or if it throws, there is nothing left here to close.
@@ -43,7 +41,7 @@ public class TlsPendingConnection {
 			holder.setNoDelay(true);
 			TcpStream mine = holder;
 			holder = null;
-			return TlsStream.serverOverTransport(mine, self.peer, self.config);
+			return TlsStream.serverOverTransport(mine, self.peerAddress, self.config);
 		} finally {
 			holder?.close();
 		}

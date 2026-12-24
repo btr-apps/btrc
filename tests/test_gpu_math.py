@@ -1,7 +1,7 @@
 """Shader math that means the same on every target: see spec/language/gpu.btrd.
 
 Each case is one btrc function of a number. This test runs it in a program on the CPU and in a
-compute kernel on the GPU, and compares the bits: Metal on a Mac, CUDA and Vulkan on a machine with
+compute kernel on the GPU, and compares the bits: Metal on a Mac, PTX and Vulkan on a machine with
 NVIDIA's driver. WGSL runs through naga on Metal, and is held to the bound that the language states.
 """
 
@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 import gpu_devices
+from ptx_text import verify_ptx
 from test_gpu import ROOT, build, find_oracle, in_sandbox, verify_spirv
 from manifests import manifest
 
@@ -226,6 +227,8 @@ void main() {{
 
     def validate(self, target: str, path: str) -> None:
         """Gives the shader to the validator of its format, where this machine has it."""
+        if target == "ptx":
+            verify_ptx(path)
         tool, options = {"spirv": ("/nix/store/*spirv-tools*/bin/spirv-val", ["--target-env", "vulkan1.2"]),
                          "wgsl": ("/nix/store/*naga*/bin/naga", [])}.get(target, ("", []))
         if tool and (validator := find_oracle(tool)) and not in_sandbox():
@@ -255,7 +258,7 @@ public void table(WriteBuffer<u32> output) {{
     def compare(self, cases: dict[str, str], inputs: str) -> None:
         wanted = self.on_the_cpu(cases, inputs)
         self.assertEqual(len(wanted), len(cases) * COUNT)
-        for target, fast in (("metal", False), ("metal", True), ("cuda", False), ("spirv", False)):
+        for target, fast in (("metal", False), ("metal", True), ("ptx", False), ("spirv", False)):
             with self.subTest(target=target, fast=fast):
                 got = self.on_the_gpu(target, cases, inputs, fast)
                 if got is None:
@@ -372,9 +375,11 @@ class GpuTextures(GpuCase):
         texel = lambda first: [float(first + n) for n in range(4)]
         wanted = [*(texel(4 * n) for n in range(16)), *(texel(164 + 4 * n) for n in range(16)), *(texel(1064 + 4 * n) for n in range(16)),
                   *[texel(30)] * 16, *[texel(164 + 16)] * 16, *[[4.0, 4.0, 2.0, 3.0]] * 16, *[texel(60)] * 16]
-        for target in ("metal", "spirv"):
+        for target in ("metal", "ptx", "spirv"):
             with self.subTest(target=target):
-                path = self.built(self.package("Shaders", {"Kernels.btrc": TEXTURES}), target).outputs[0]
+                text = TEXTURES if target != "ptx" else TEXTURES[:TEXTURES.index("@gpu(pixel)")]
+                outputs = self.built(self.package("Shaders", {"Kernels.btrc": text}), target).outputs
+                path = next((path for path in outputs if ".readAll." in path), outputs[0])
                 self.validate(target, path)
                 made = gpu_devices.run(target, path, "Shaders_qKernels_qreadAll", given, 128)
                 if made is None:
@@ -382,10 +387,10 @@ class GpuTextures(GpuCase):
                 numbers = struct.unpack("<512f", made[-1])
                 self.assertEqual([list(numbers[4 * n:4 * n + 4]) for n in range(112)], wanted)
 
-    def test_wgsl_textures_are_valid_and_cuda_refuses_them(self):
+    def test_wgsl_textures_are_valid_and_ptx_has_no_pixel_function(self):
         package = self.package("Shaders", {"Kernels.btrc": TEXTURES})
         self.validate("wgsl", self.built(package, "wgsl").outputs[0])
-        self.assertIn("E0143: target 'cuda' doesn't support", build(package, self.store, target="cuda").diagnostics[0])
+        self.assertIn("E0143: target 'ptx' doesn't support '@gpu'", build(package, self.store, target="ptx").diagnostics[0])
 
 
 # Arrays in a buffer, in a value, in a constant and in a function's own variables, with indexes that only the GPU knows.
@@ -440,7 +445,7 @@ class GpuArrays(GpuCase):
             wanted.append(total + (i if i & 1 else 5))
         given = [scenes, struct.pack("<256f", *rows), bytes(256), gpu_devices.StructValue(struct.pack("<4f", 1, 2, 3, 4)),
                  gpu_devices.Value(struct.pack("<16f", *turn))]
-        for target in ("metal", "cuda", "spirv"):
+        for target in ("metal", "ptx", "spirv"):
             with self.subTest(target=target):
                 path = self.built(self.package("Shaders", {"Kernels.btrc": ARRAYS}), target).outputs[0]
                 self.validate(target, path)

@@ -19,10 +19,10 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from test_build import run_program  # noqa: E402
+from ptx_text import verify_ptx_files  # noqa: E402
 from test_gpu import (  # noqa: E402
     find_oracle,
     in_sandbox,
-    verify_cuda_syntax,
     verify_dxil_files,
     verify_metal_live,
     verify_spirv,
@@ -67,11 +67,11 @@ class _SharedStoreTestCase(unittest.TestCase):
         (pkg / src_path.name).write_text(src_path.read_text())
         naga = find_oracle("/nix/store/*naga*/bin/naga")
         spv_val = find_oracle("/nix/store/*spirv-tools*/bin/spirv-val")
-        for tgt in ("metal", "wgsl", "cuda", "spirv", "dxil"):
+        for tgt in ("metal", "wgsl", "ptx", "spirv", "dxil"):
             with self.subTest(kernel=src_path.name, target=tgt):
                 res = build(pkg, self._store, jobs=2, target=tgt)
                 self.assertEqual(res.diagnostics, [], res.diagnostics)
-                self.assertEqual(len(res.outputs), len(expect_fns) if tgt == "dxil" else 1)  # a file for each entry point
+                self.assertEqual(len(res.outputs), len(expect_fns) if tgt in ("dxil", "ptx") else 1)  # a file for each entry point
                 out = res.outputs[0]
                 if tgt == "metal":
                     msl = Path(out).read_text()
@@ -87,8 +87,8 @@ class _SharedStoreTestCase(unittest.TestCase):
                     if naga and not in_sandbox():
                         p = subprocess.run([naga, out], capture_output=True, text=True, timeout=20)
                         self.assertEqual(p.returncode, 0, f"{p.stdout}\n{p.stderr}\n---\n{wgsl}")
-                elif tgt == "cuda":
-                    verify_cuda_syntax(out)
+                elif tgt == "ptx":
+                    self.assertEqual(set(verify_ptx_files(res.outputs)), set(expect_fns))
                 elif tgt == "spirv":
                     info = verify_spirv(Path(out).read_bytes())
                     entry_names = [nm for _, nm in info["entries"]]
