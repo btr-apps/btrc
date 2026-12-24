@@ -16,77 +16,47 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 
-from . import bind_gen, conventions, jobs, reader, toolchain
-from .build import LANGUAGE, build, resolve_cc, tagged
-from .store import digest
+from . import bind_gen, conventions, jobs, toolchain
+from .build import LANGUAGE, build, read_record, resolve_cc, sources, tagged
+from .reader import LanguageError
+from .run import stamp_of
 
 
-def snapshot_sources(root: Path, suffix: str) -> dict[str, tuple[int, int]]:
-    """Returns `{path: (size, mtime_ns)}` for all source files under `root`, excluding `build/`."""
-    found: dict[str, tuple[int, int]] = {}
-    for base, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d != "build" and not d.startswith(".")]
-        for name in files:
-            if name.endswith(suffix) or name == "package.btrd":
-                p = os.path.join(base, name)
-                try:
-                    st = os.stat(p)
-                    found[p] = (st.st_size, st.st_mtime_ns)
-                except OSError:
-                    pass
-    return found
-
-
-def snapshot_emitted(out_dir: Path, extension: str) -> dict[Path, str]:
-    """Returns `{emitted_file: sha256_digest}` across all emitted target files and `instances/`."""
-    if not out_dir.exists():
-        return {}
-    return {p: digest(p.read_bytes()) for p in sorted(out_dir.rglob(f"*.{extension}")) if p.is_file()}
+def snapshot_sources(root: Path, suffix: str) -> dict[str, list | None]:
+    """Each source file and package file under `root`, excluding `build/`, with what changes when it is written."""
+    return {path: stamp_of(path) for path in sources(str(root), str(root), (suffix, "package.btrd"))}
 
 
 def interfaces(graph: dict) -> dict[tuple, object]:
     """What code outside the bodies of the program's functions was compiled with, by a build's graph: each function
-    and each type as the module that declares it shows it to others, and each constant."""
+    and each type as the module that declares it shows it to others, and the text of all that a patch doesn't replace,
+    which is everything but a function that isn't inline, a method or one with default arguments."""
     found = {(node, kind, word): said for node, (value, *_) in graph.items() if node[0] == "signatures"
              for kind, all in value.items() for word, said in all.items()}
     return found | {node: value["hash"] for node, (value, *_) in graph.items()
-                    if node[0] == "declaration" and value and value["declares"].get("kind") == "Variable"}
+                    if node[0] == "declaration" and value and "kind" in (said := value["declares"]) and (
+                        said["kind"] != "Function" or said["object"] or said.get("inline") or said["defaults"])}
 
 
 def write_manifest(path: Path, generation: int, patch_libs: list[Path]) -> None:
     """Atomically publishes a new live-reload generation and all of its patch library paths."""
-    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.parent / f".{path.name}.{os.getpid()}"
     tmp.write_text(f"{generation}\n" + "".join(f"{lib}\n" for lib in patch_libs))
     os.replace(tmp, path)
 
 
-def compile_patch(source_path: Path, output_lib: Path, language: Path = Path(LANGUAGE),
-                  target_name: str = "", program: str = "") -> str | None:
-    """Compiles one generated target module file into a library that `program` can load, via `toolchain`."""
-    cc = resolve_cc()
-    if cc is None:
-        custom = os.environ.get("BTRC_CC", "").strip()
-        return f"no C compiler '{custom or 'cc'}' found"
-    lang_job = {"language": str(language.resolve()), "identity": "live"}
-    loaded = jobs.language(lang_job)
-    tgt = jobs.target_of({**lang_job, "target": target_name})
-    if not tgt.extends and loaded.surfaces:
-        host = bind_gen.active_os(conventions.load_surface(loaded))
-        try:
-            cand = jobs.target_of({**lang_job, "target": host})
-            if cand.extends == tgt.name:
-                tgt = cand
-        except reader.LanguageError:
-            pass
-    flags = tgt.flags_for("patch")
-    if flags is None:
-        return f"target '{tgt.name}' has no patch profile"
-    output_lib.parent.mkdir(parents=True, exist_ok=True)
-    return toolchain.compile_shared({"cc": cc, "flags": flags, "source": str(source_path), "output": str(output_lib),
-                                     "program": program})
+def patch_flags(language: Path, target: str) -> list[str] | None:
+    """The C compiler's flags for a patch, of this system's own target if that extends the program's."""
+    job = {"language": str(language), "identity": "live"}
+    loaded, chosen = jobs.language(job), jobs.target_of({**job, "target": target})
+    if loaded.surfaces and not chosen.extends:
+        with suppress(LanguageError):  # a system that the language has no target for
+            own = jobs.target_of({**job, "target": bind_gen.active_os(conventions.load_surface(loaded))})
+            chosen = own if own.extends == chosen.name else chosen
+    return chosen.flags_for("patch")
 
 
 class LiveSession:
@@ -102,6 +72,7 @@ class LiveSession:
         loaded = jobs.language({"language": str(self.language), "identity": "live", "target": target})
         self.tgt = jobs.target_of({"language": str(self.language), "identity": "live", "target": target})
         self.suffix = f".{loaded.name}"
+        self.flags = patch_flags(self.language, target)
         self.out_dir = self.package / "build" / f"{self.tgt.name}-debug"
         self.manifest = self.package / "build" / "live" / "manifest.txt"
         self.generation = 0
@@ -122,10 +93,11 @@ class LiveSession:
                     target=self.target, profile="debug")
         if dbg.diagnostics:
             return dbg.diagnostics
-        if self.manifest.exists():
-            self.manifest.unlink()
+        if self.flags is None:
+            return [f"target '{self.tgt.name}' has no patch profile"]
+        self.manifest.unlink(missing_ok=True)
         self.last_snap = snapshot_sources(self.package, self.suffix)
-        self.emitted_digests = snapshot_emitted(self.out_dir, self.tgt.extension)
+        self.emitted_digests = self.emitted()
         graph = self.graph()
         self.interfaces = interfaces(graph)
         self.entry_mods = {graph["module", node[1]][0] for node, (value, *_) in graph.items()
@@ -135,6 +107,11 @@ class LiveSession:
         pipe = subprocess.PIPE if capture else None
         self.proc = subprocess.Popen([res.executable], stdout=pipe, stderr=pipe, text=True, env=env)
         return []
+
+    def emitted(self) -> dict[Path, str]:
+        """The target's files that the last debug build has, each with the digest of its text."""
+        outputs = read_record(str(self.package), self.tgt.name, "debug")["outputs"]
+        return {Path(path): entry[3] for path, entry in outputs.items() if path.endswith(f".{self.tgt.extension}")}
 
     def graph(self) -> dict:
         """The queries of the last debug build with their answers: queries.py."""
@@ -158,19 +135,21 @@ class LiveSession:
             errors = self.start(self.capture)
             return not errors, errors
         self.interfaces = seen
-        after = snapshot_emitted(self.out_dir, self.tgt.extension)
+        after = self.emitted()
         changed = [p for p, d in after.items() if d != self.emitted_digests.get(p)
                    and not (p.parent == self.out_dir and p.stem in self.entry_mods)]
         self.emitted_digests = after
         if not changed:
             return False, []
         self.generation += 1
+        self.manifest.parent.mkdir(parents=True, exist_ok=True)
         errors: list[str] = []
         patches: list[Path] = []
         for idx, mod_file in enumerate(changed):
             tag = mod_file.relative_to(self.out_dir).with_suffix("").as_posix().replace("/", "__")
             patch_lib = self.package / "build" / "live" / f"patch_{self.generation}_{idx}_{tag}.lib"
-            err = compile_patch(mod_file, patch_lib, self.language, self.target, self.proc.args[0])
+            err = toolchain.compile_shared({"cc": resolve_cc(), "flags": self.flags, "source": str(mod_file),
+                                            "output": str(patch_lib), "program": self.proc.args[0]})
             if err is not None:
                 errors.append(err)
             else:

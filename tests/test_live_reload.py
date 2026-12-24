@@ -66,7 +66,6 @@ class LiveReload(unittest.TestCase):
 
     def test_an_edit_of_what_a_function_does_patches_it(self):
         self.assertEqual(self.shown(CLOSED.replace("return false;", "return window.width != 4;")), (True, "4\n5\n"))
-        self.assertEqual(self.shown(CLOSED.replace("self.size > WIDE;", "self.size > 9;")), (True, "4\n5\n"))
 
     def test_an_edit_of_what_a_type_is_starts_the_program_again(self):
         for edit, old, new in (
@@ -76,6 +75,9 @@ class LiveReload(unittest.TestCase):
                 ("another method in the class's table", "public bool wide", "public void first() { } public bool wide"),
                 ("a function that calls something now", "i64 plain() { return 1; }", "i64 plain() { return seven(); }"),
                 ("another value of a constant", "2 * 4", "2 * 5"),
+                ("what a method does", "self.size > WIDE;", "self.size > 9;"),
+                ("what a constructor does", "self.size = size; }", "self.size = size; self.list.push(5); self.list.pop(); }"),
+                ("a field's value at the start", "= [1, 2, 3, 4]", "= [4, 3, 2, 1]"),
                 ("another parameter", "open(Window window)", "open(Window window, i64 at = 0)")):
             with self.subTest(edit=edit):
                 self.assertEqual(CLOSED.count(old), 1)
