@@ -10,6 +10,10 @@ import Library.System.{Sync, WorkScheduler};
 /// The most rows of MCUs in a band. Fewer would repeat more work where colors are smoothed downwards, and more take more memory.
 const i64 JPEG_BAND_ROWS = 8;
 
+/// An image with fewer pixels in the file, such as an icon, is decoded by the caller's thread alone. That takes about a
+/// millisecond, and waking other threads would gain nothing.
+const i64 JPEG_MIN_SHARED_PIXELS = 65536;
+
 /// What one thread needs to work on a band. Only the thread that set `inUse` can use the rest.
 class JpegBandTools {
 	JpegPixels pixels;
@@ -61,7 +65,10 @@ class JpegBands {
 
 	/// How many threads can help with bands of `rows` rows.
 	private i64 helpers(WorkScheduler? workers) {
-		return workers == null || workers.isClosed ? 0 : Math.min(workers.workerCount, (self.frame.mcuRows - 1) / self.rows);
+		if (workers == null || workers.isClosed || self.frame.width * self.frame.height < JPEG_MIN_SHARED_PIXELS) {
+			return 0;
+		}
+		return Math.min(workers.workerCount, (self.frame.mcuRows - 1) / self.rows);
 	}
 
 	/// Makes what `threads` threads need. Each band reads its own coefficients from `scan`, unless that is `null`.

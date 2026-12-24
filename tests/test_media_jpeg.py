@@ -79,9 +79,10 @@ void main() {
 
 class JpegThreads(_MediaTestCase):
     def test_several_threads_give_the_same_pixels_and_errors(self):
-        width, height = 100, 420
+        width, height = 160, 420
         light = [[round(128 + 60 * math.sin(x / 11) + 50 * math.cos(y / 9)) for x in range(width)] for y in range(height)]
         names = []
+        self.path("icon.jpg", dct_jpeg([[row[:128] for row in light[:128]]], [(1, 1)]))
         for h, v in ((1, 1), (2, 1), (1, 2), (2, 2)):
             small = [[[round(128 + sign * 80 * math.sin((x + y) / 7)) for x in range(-(-width // h))] for y in range(-(-height // v))]
                      for sign in (1, -1)]
@@ -111,6 +112,11 @@ string decode(MemoryRange<u8> file, i64 least, WorkScheduler? workers) {
 }
 
 void compare(WorkScheduler four, WorkScheduler one) {
+	// An icon needs no other threads.
+	JpegCodec.decodeWith(four, File.readBytes("DIR/icon.jpg"));
+	Console.print(f"{four.completedCount + four.pendingCount} jobs");
+	JpegCodec.decodeWith(four, File.readBytes("DIR/11plain.jpg"));
+	Console.print(f"{four.completedCount + four.pendingCount > 0}");
 	i64 same = 0;
 	i64 errors = 0;
 	for name in [NAMES] {
@@ -149,8 +155,9 @@ void main() {
 	}
 }
 """.replace("NAMES", ", ".join(f'"{name}"' for name in names)).replace("DIR", self._tmp.name))
-        self.assertRegex(lines[0], r"^100 x 420, \d+ while busy$")
-        self.assertEqual(lines[1:], [f"{len(names) * 15} the same, 36 errors"])
+        self.assertEqual(lines[:2], ["0 jobs", "true"])
+        self.assertRegex(lines[2], r"^160 x 420, \d+ while busy$")
+        self.assertEqual(lines[3:], [f"{len(names) * 15} the same, 36 errors"])
 
 
 def smoothed(plane, x: int, y: int) -> float:

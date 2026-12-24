@@ -79,7 +79,8 @@ public class JpegCodec {
 	}
 
 	/// The same as `decodeScaled`, and as `decode` without sizes, with the threads of `workers` helping this one. Their jobs have
-	/// the given `priority`. It returns when all is done, and does all of it on this thread if they are busy.
+	/// the given `priority`. It returns when all is done, and does all of it on this thread if they are busy, or if the file's
+	/// image has fewer than 65536 pixels (256 x 256). No function here starts a thread.
 	public static ImageBuffer decodeWith(WorkScheduler workers, MemoryRange<u8> bytes, i64 minWidth = I64_MAX, i64 minHeight = I64_MAX, i64 maxBytes = IMAGE_MAX_DECODED_BYTES, WorkPriority priority = WorkPriority.Visible) {
 		return JpegDecoder(bytes).decode(minWidth, minHeight, maxBytes, workers, priority);
 	}
