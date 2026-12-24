@@ -1,7 +1,7 @@
 //! The environment, machine name and page size on Apple systems.
 
-import Interop.Posix.Process;
-import Interop.Posix.Raw;
+import Library.Interop.Posix.Process;
+import Library.Interop.Posix.Raw;
 import Library.System.Error;
 import Library.System.RawAppleEnv;
 import Library.System.RawPosix;

@@ -1,13 +1,13 @@
 //! POSIX mutex and condition variable provider for `Library.System.Sync` and `WorkScheduler`.
 
-import Interop.Posix.Sync;
+import Library.Interop.Posix.Sync;
 
 /// Whether the active `Library.System.Sync` backend supports preemptive background OS threads.
 @inline @realtime @send bool platformSupportsBackgroundThreads() {
 	return true;
 }
 
-/// Platform mutual-exclusion lock backed by `Interop.Posix.Sync.PosixMutex`.
+/// Platform mutual-exclusion lock backed by `Library.Interop.Posix.Sync.PosixMutex`.
 class PlatformMutex {
 	PosixMutex inner;
 
@@ -28,7 +28,7 @@ class PlatformMutex {
 	}
 }
 
-/// Platform condition variable backed by `Interop.Posix.Sync.PosixCondVar`.
+/// Platform condition variable backed by `Library.Interop.Posix.Sync.PosixCondVar`.
 class PlatformCondVar {
 	PosixCondVar inner;
 

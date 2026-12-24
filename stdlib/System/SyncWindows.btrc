@@ -1,13 +1,13 @@
 //! Windows `SRWLOCK` and `CONDITION_VARIABLE` provider for `Library.System.Sync` and `WorkScheduler`.
 
-import Interop.Windows.Win32;
+import Library.Interop.Windows.Win32;
 
 /// Windows supports preemptive background OS threads via `CreateThread`.
 @inline @realtime @send bool platformSupportsBackgroundThreads() {
 	return true;
 }
 
-/// Platform mutual-exclusion lock backed by `Interop.Windows.Win32.WinSrwLock` (`SRWLOCK`).
+/// Platform mutual-exclusion lock backed by `Library.Interop.Windows.Win32.WinSrwLock` (`SRWLOCK`).
 class PlatformMutex {
 	WinSrwLock inner;
 
@@ -28,7 +28,7 @@ class PlatformMutex {
 	}
 }
 
-/// Platform condition variable backed by `Interop.Windows.Win32.WinCondVar` (`CONDITION_VARIABLE`).
+/// Platform condition variable backed by `Library.Interop.Windows.Win32.WinCondVar` (`CONDITION_VARIABLE`).
 class PlatformCondVar {
 	WinCondVar inner;
 

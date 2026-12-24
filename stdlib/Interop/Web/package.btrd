@@ -1,5 +1,5 @@
 //! Safe Web/WASM platform types and Secure Context origin helpers.
 
-package Interop.Web;
+package Library.Interop.Web;
 
 dependency Library.Core;
