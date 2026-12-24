@@ -161,7 +161,6 @@ public class AudioStream {
 	Vector<string> notes = [];
 	/// Set by the first devices, and kept for all that follow.
 	f64 rate = 0.0;
-	i64 longestBlock = 0;
 	/// Blocks of the device that calls the callback, in frames of the stream, and those of an input beside it, in its own.
 	i64 givenBlock = 0;
 	i64 givenInputBlock = 0;
@@ -207,7 +206,7 @@ public class AudioStream {
 	public f64 sampleRate { get => self.rate; }
 
 	/// The longest block that the callback gets. It never changes either.
-	public i64 bufferFrames { get => self.longestBlock; }
+	public i64 bufferFrames { get; private set; } = 0;
 
 	/// The device that plays, or `null`.
 	public AudioDevice? output { get {
@@ -470,8 +469,8 @@ public class AudioStream {
 		f64 ratio = rate / format.sampleRate;
 		self.givenBlock = i64(Math.ceil(f64(format.bufferFrames) * ratio));
 		self.givenInputBlock = 0;
-		if (self.longestBlock == 0) {
-			self.longestBlock = self.givenBlock;
+		if (self.bufferFrames == 0) {
+			self.bufferFrames = self.givenBlock;
 		}
 		DeviceFormat? source = null;
 		if (fed != null) {
@@ -525,7 +524,7 @@ public class AudioStream {
 			left = isChosen ? 0 : output.outputs.stereoLeft;
 			right = isChosen ? Math.min(outputs.length - 1, 1) : output.outputs.stereoRight;
 		}
-		AudioBlock block = AudioBlock(inputs.length, outputs.length, self.longestBlock, self.rate);
+		AudioBlock block = AudioBlock(inputs.length, outputs.length, self.bufferFrames, self.rate);
 		block.place(inputPlaces, outputPlaces, left, right);
 		return BlockRunner(self.callback, format, block, inputs, outputs, self.progress);
 	}
@@ -548,8 +547,8 @@ public class AudioStream {
 		i64 given = self.givenBlock;
 		if (asked > 0 && asked != given) {
 			notes.push(f"asked for blocks of {asked} frames, the device gives {given}");
-		} else if (given > self.longestBlock) {
-			notes.push(f"the device takes {given} frames at a time, which the callback gets in blocks of {self.longestBlock} at most");
+		} else if (given > self.bufferFrames) {
+			notes.push(f"the device takes {given} frames at a time, which the callback gets in blocks of {self.bufferFrames} at most");
 		}
 		self.notes = notes;
 	}
