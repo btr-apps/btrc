@@ -70,7 +70,7 @@ class IdeTests(unittest.TestCase):
         self.assertEqual(server.hover("Broken.btrc", 7, 18)["symbol"], "more")
         # What is left out makes no errors elsewhere: here a variable, a result and a parameter.
         for typed, line in (("i64 count = \n\treturn count;", 2), ("return 1 +", 2), ("", 1)):
-            server.set_buffer("Left.btrc", f"i64 left(i64 a{'' if typed else ', '}) {{\n\t{typed}\n\treturn a;\n}}\n\n"
+            server.set_buffer("Left.btrc", f"i64 left(i64 a{'' if typed else ', i64'}) {{\n\t{typed}\n\treturn a;\n}}\n\n"
                                            "i64 other() {\n\treturn left(1);\n}\n")
             self.assertEqual([d["line"] for d in server.diagnostics("Left.btrc")], [line], typed)
         # A member that isn't finished is left out, and those around it stay.
