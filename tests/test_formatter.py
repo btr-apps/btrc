@@ -189,7 +189,7 @@ class FormatterTests(unittest.TestCase):
         self.assertIn("\t@send static Storage<T> withRoom(i64 capacity) {\n\t\tif (capacity < 0) {",
                       formatter.format_source((core / "Storage.btrc").read_text(), self.loaded))
         self.assertIn("SequentiallyConsistent = 4 }",
-                      formatter.format_source((core / "Atomic.btrc").read_text(), self.loaded))
+                      formatter.format_source((core / "Concurrency" / "Atomic.btrc").read_text(), self.loaded))
         self.assertIn("operator []", formatter.format_source((core / "Map.btrc").read_text(), self.loaded))
         self.assertIn("operator []=", formatter.format_source((core / "Map.btrc").read_text(), self.loaded))
         self.assertIn("operator ==", formatter.format_source((core / "String.btrc").read_text(), self.loaded))

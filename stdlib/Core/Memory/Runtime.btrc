@@ -1,9 +1,9 @@
 //! Runtime: how much memory the program took, how many threads it can have, and its arguments.
 
 import Library.Core.Error;
-import Library.Core.Memory;
+import Library.Core.Memory.Memory;
 import Library.Core.String;
-import Library.Core.Thread;
+import Library.Core.Concurrency.Thread;
 import Library.Core.Vector;
 
 /// What a program can ask about the process that it runs in.

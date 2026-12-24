@@ -16,7 +16,8 @@ from test_net_limits import KILL_AFTER, LimitsTestCase
 ROOT = Path(__file__).resolve().parents[1]
 
 # In the package `Library.Net` itself, so that the peer can say whatever it wants. Both ends have the same keys, without a handshake.
-PROGRAM = """import Library.Core.Bytes.Hex;
+PROGRAM = """import Library.Core.Memory.Runtime;
+import Library.Core.Bytes.Hex;
 import Library.Crypto.Errors;
 import Library.Net.{Socket, SocketDeadline, Tcp, Tls, TlsKeySchedule, TlsRecord, TlsWireTable, TlsWireTypes, Transport};
 import Library.Core.Time.Clock;

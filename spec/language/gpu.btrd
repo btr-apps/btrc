@@ -61,7 +61,7 @@ bool regroupsSums();
 @reducible("a * b", precedence = 13) Mat4<f64> mat4MulMatF64(Mat4<f64> a, Mat4<f64> b) { f64x4x4(a * b[0], a * b[1], a * b[2], a * b[3]) }
 
 /// The functions of an `f32`, supplied by the prelude.
-@prelude(Library.Core.Math32.Math32)
+@prelude(Library.Core.Math.Math32.Math32)
 type Math32;
 
 // Numbers without their fraction, and the parts of a number. Host code has `Math.floor` and the others for `f64`.
@@ -350,6 +350,9 @@ i64 gpuCallNameLength(GpuCall call);
 u32 gpuCallStage(GpuCall call);
 @native @irreducible("@gpuCount(call)")
 u32 gpuCallCount(GpuCall call);
+// The size of a compute function's group: how many columns, rows or layers, by an index of 0 to 2.
+@native @irreducible("@gpuGroup(call, index)")
+u32 gpuCallGroup(GpuCall call, u32 index);
 @native @irreducible("@gpuKind(call, index)")
 u32 gpuCallKind(GpuCall call, u32 index);
 @native @irreducible("@gpuId(call, index)")
@@ -371,7 +374,7 @@ i64 gpuCallShaderSize(GpuCall call, u32 index);
 @native @irreducible("@gpuCode(call)")
 u64 gpuCallCode(GpuCall call);
 // Runs the groups from `first` up to `end`, without `end` itself. `run` says how many groups there are in a row and in a
-// column, the three sizes of a group, and the start and the length of each slot's memory. `textures` reads textures: it
+// column, and the start and the length of each slot's memory. `textures` reads textures: it
 // gets eight words, and leaves its answer in the first four. If it throws, that ends the run. Returns -1. If the function
 // reached outside the memory of a slot, it returns the first such place: the slot in the bits from 56 on and the byte in
 // those below. If it can't run on a CPU because it waits for its group, it returns `I64_MAX`.

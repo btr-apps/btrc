@@ -1,0 +1,85 @@
+//! Pipes to a child on POSIX systems.
+
+import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.Raw;
+import Library.System.ProcessMux;
+import Library.System.RawPosix;
+
+const i32 FIRST_PRIVATE_FD = 3;
+
+/// `fd` under a number that is none of the three standard streams, which this program may have closed, and that no other program inherits.
+FileDescriptor movedAboveStdio(i32 fd) {
+	return FileDescriptor(fcntl(fd, i32(F_DUPFD_CLOEXEC()), FIRST_PRIVATE_FD));
+}
+
+/// A new pipe that a child gets only by name.
+PipePair privatePipe() {
+	var (readFd, writeFd) = createPipeFds();
+	PipePair first = PipePair(FileDescriptor(readFd), FileDescriptor(writeFd));
+	try {
+		return PipePair(movedAboveStdio(readFd), movedAboveStdio(writeFd));
+	} finally {
+		first.close();
+	}
+}
+
+/// Both ends of a pipe on which this program waits. The child's end is closed here once the child has it.
+class PlatformChildPipe {
+	private const bool isInput;
+	private const PipePair ends = privatePipe();
+	private const QuietPipeWriter writer = QuietPipeWriter();
+
+	/// `isInput` is for a pipe that the child reads.
+	PlatformChildPipe(bool isInput) {
+		self.isInput = isInput;
+		if (isInput) {
+			self.writer.open(self.ends.writer.raw());
+		}
+	}
+
+	~PlatformChildPipe() {
+		self.ends.close();
+	}
+
+	i32 childFd() {
+		return self.isInput ? self.ends.reader.raw() : self.ends.writer.raw();
+	}
+
+	@noThrow void closeChildEnd() {
+		if (self.isInput) {
+			self.ends.closeReader();
+		} else {
+			self.ends.closeWriter();
+		}
+	}
+
+	@send i64 read(MemoryRange<u8> buffer) {
+		while (true) {
+			try {
+				return self.ends.reader.readBytes(buffer);
+			} catch (PlatformError e) {
+				if (e.kind != ErrorKind.Interrupted) {
+					throw e;
+				}
+			}
+		}
+		return 0;
+	}
+
+	@send i64 write(MemoryRange<u8> data) {
+		while (true) {
+			try {
+				return self.writer.write(oneTransfer(data));
+			} catch (PlatformError e) {
+				if (e.kind != ErrorKind.Interrupted) {
+					throw e;
+				}
+			}
+		}
+		return 0;
+	}
+
+	@closes @noThrow @send void close() {
+		self.ends.close();
+	}
+}

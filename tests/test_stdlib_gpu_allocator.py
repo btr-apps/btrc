@@ -59,6 +59,7 @@ class Blocks implements IGpuBlockSource {
 """
 
 ALLOCATOR_MODEL_SRC = BLOCKS_SRC + """
+import Library.Core.Memory.Runtime;
 const i64 PAGE = 1024;
 const i64 MOST = 64 << 20;
 const i64 MAX_LIVE = 600;

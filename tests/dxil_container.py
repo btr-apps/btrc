@@ -142,7 +142,7 @@ def needed(types: list[tuple[int, list[int]]], records: list[tuple[int, int, lis
             0x8000 * long | 0x40000 * short | 8 * many | 4 * early)
 
 
-def module(records: list[tuple[int, int, list[int]]]) -> dict:
+def module(records: list[tuple[int, int, list[int]]], threads: tuple[int, int, int]) -> dict:
     """What the validator wants of a module: scalars only, one function of type `void ()`, which calls every function
     that is declared, and the named metadata. Gives the entry point's name, what it calls, the constants that it adds and
     multiplies with, among which are a buffer's offsets and strides, and the offset and lanes (a mask) of each store."""
@@ -201,7 +201,7 @@ def module(records: list[tuple[int, int, list[int]]]) -> dict:
     has = dict(zip((properties or [])[::2], (properties or [])[1::2]))
     flags, features = needed(types, records, functions, stage, [*views, *writes], len(writes))
     assert has.pop(0, 0) == flags, f"the module's flags are {has}, and it needs {flags:#x}"
-    assert has == ({4: [64, 1, 1]} if stage == "cs" else {}), "the threads of a group"
+    assert has == ({4: [*threads]} if stage == "cs" else {}), "the threads of a group"
     resources = [*((2, *row[3:5]) for row in constant_buffers), *((1, *row[3:5]) for row in samplers),
                  *((4 if row[6] == 11 else 3, *row[3:5]) for row in views), *((7, *row[3:5]) for row in writes)]
     return {"entry": names[entry], "calls": called, "strings": strings, "added": added, "multiplied": multiplied, "stored": stored,
@@ -209,9 +209,10 @@ def module(records: list[tuple[int, int, list[int]]]) -> dict:
             "resources": [(*each, each[2]) for each in resources]}
 
 
-def verify_dxil(data: bytes) -> dict:
+def verify_dxil(data: bytes, threads: tuple[int, int, int] = (64, 1, 1)) -> dict:
     """Checks a container: its digest, its five parts in the order and at the offsets that the validator computes, and
-    that the signatures, the pipeline's part, the header and the bitcode say the same about the shader."""
+    that the signatures, the pipeline's part, the header and the bitcode say the same about the shader, whose groups
+    have `threads` if it computes."""
     assert data[:4] == b"DXBC", "missing DXBC magic"
     assert data[4:20] == bitstream.md5_digest(data[20:], "framed"), "DXBC MD5 checksum mismatch"
     version, total, count = words(data[20:32])
@@ -233,7 +234,7 @@ def verify_dxil(data: bytes) -> dict:
     features = int.from_bytes(parts["SFI0"], "little")
     assert minor == (3 if features & 0x8000 else 2 if features & 0x40000 else 0), "the model that its numbers need"
     blocks, records = bitcode(dxil[24:])
-    made = module(records)
+    made = module(records, threads)
     if inputs or outputs:
         lanes_in = 4 * len(inputs[:-1]) + sum(each.lanes.bit_count() for each in inputs[-1:])
         assert made["state"] == [lanes_in, outputs[0].lanes.bit_count(), *reach[:lanes_in]] and not any(reach[lanes_in:])

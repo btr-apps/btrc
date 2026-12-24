@@ -69,7 +69,8 @@ EXPECTED = (
     ("client alert", "21 2 bytes, sealed alike"),
     ("server alert", "21 2 bytes, sealed alike"),
 )
-PROGRAM = """import Library.Core.Bytes.{ByteWriter, Hex};
+PROGRAM = """import Library.Core.Memory.Runtime;
+import Library.Core.Bytes.{ByteWriter, Hex};
 import Library.Crypto.{ConstantTime, Errors, SHA256, X25519};
 import Library.Net.{TlsKeySchedule, TlsWireTable, TlsWireTypes};
 

@@ -9,9 +9,6 @@ import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 
-/// How many places a group of a `@gpu(compute)` function has, in one row.
-const i32 COMPUTE_GROUP = 64;
-
 /// The pipeline of a function, which ends with this object.
 class ReadyPipeline {
 	GpuComputePipeline pipeline;
@@ -68,7 +65,8 @@ public class ShaderCalls {
 			throw StateError(f"this program has no {target} shader of {name}");
 		}
 		GpuShaderStage stage = GpuArguments.isCompute(call) ? GpuShaderStage.Compute : (GpuArguments.isVertex(call) ? GpuShaderStage.Vertex : GpuShaderStage.Pixel);
-		ShaderReflection reflection = ShaderReflection(name, stage, COMPUTE_GROUP, 1, 1, slots(call));
+		u32x3 group = GpuArguments.workgroup(call);
+		ShaderReflection reflection = ShaderReflection(name, stage, i32(group.x), i32(group.y), i32(group.z), slots(call));
 		switch (self.device.backend.kind) {
 			case GpuBackendKind.Metal:
 				return ShaderModule(ShaderFormat.Msl, reflection, string.fromBytes(shader), null, name);
