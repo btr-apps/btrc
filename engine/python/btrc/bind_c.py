@@ -23,7 +23,7 @@ class CReader:
                  bool_type: str = ""):
         self.conv, self.unit, self.bool_type, self.enum_vals, self.consts = conv, RawUnit(), bool_type, {}, {}
         self.pp, self.top_aliases = bind_pp.Preprocessor(conv, search_dirs, quote_dirs), {}
-        self._alias_deps, self._alias_base, self._cast_state, self._aliases = {}, {}, {}, bind_graph.AliasForest()
+        self._alias_deps, self._alias_base, self._cast_state = {}, {}, {}
         self._non_int = set()
         self.objc_types = set(conv.syntax_union("objc_id", "objc_sel", "objc_instancetype"))
         self._objc_res = bind_scan.compile_objc_patterns(conv, self.objc_types)
@@ -189,9 +189,7 @@ class CReader:
         if ((mac := self.handle_macros.get(stmt[0])) and len(stmt) >= 4 and stmt[1] == "(" and stmt[2].isidentifier()
                 and bind_scan.matched_close(stmt, 1, "(", ")") > 0):
             s, nm = mac["tag"].replace("{name}", stmt[2]), mac["alias"].replace("{name}", stmt[2])
-            self.unit.types[nm] = (RawType(nm, "unbindable", header=header) if self._aliases.check(nm, s)
-                                   else RawType(nm, "type_alias", target=RawTypeRef(f"{s} *", s, 1), header=header))
-            return self._sync_cast(nm)
+            return self._store_alias(nm, RawTypeRef(f"{s} *", s, 1), header)
         if (split := bind_scan.split_fn_proto(stmt, self.s_attr_paren, self._ptr_ops, self._non_fn_names)) is not None:
             head, meta = self._clean_attrs(split[0])
             meta.update({k: v for k, v in self._clean_attrs(split[2])[1].items()
@@ -225,10 +223,17 @@ class CReader:
                 self.consts[cn] = RawConst(cn, cn, tref.raw, header, nl, False, tref.c_tag, assume_nonnull, real)
 
     def _sync_cast(self, name: str) -> None:
-        self._aliases.sync(name, self.unit.types.get(name))
-        bind_graph.sync_cast_graph(name, self.unit.types, self.conv, self._base_cast_ranges, self.cast_ranges,
-                                   self._non_int, self.cast_words, self._bad_cast_toks, self._alias_deps,
-                                   self._alias_base, self._cast_state)
+        bind_graph.sync_cast_graph(self, name)
+
+    def _store_alias(self, name: str, tref: RawTypeRef, header: str) -> None:
+        """Takes a typedef. C lets a header repeat one, and the reader looks once whether it leads back to itself."""
+        known = self.unit.types.get(name)
+        if known is not None and known.target == tref:
+            self.unit.types[name] = replace(known, header=header)
+        elif (circle := bind_graph.names_itself(name, tref, self.unit.types, self._alias_deps)) != 1:
+            kind = "unbindable" if circle else "type_alias"
+            self.unit.types[name] = RawType(name, kind, target=tref, header=header)
+        self._sync_cast(name)
 
     def _mark_unbindable(self, toks: list[str], header: str, raw: bool = False) -> None:
         ids = (bind_scan.collect_failed_ids(toks, self._unb_skip) if raw
@@ -267,11 +272,7 @@ class CReader:
             ct = [self.conv.first_token("const_tok")] if p_const and ptrs and self.conv.first_token("const_tok") else []
             tref = self._parse_type_ref(base_spec + ct + ["*"] * ptrs, dm, assume_nonnull,
                                         alen if harr else None, top_const=t_const)
-            if not tref.c_tag and (cyc := self._aliases.check(dname, tref.base)):
-                if not (cyc == 1 and ptrs == 0 and not harr and dname in self.unit.types):
-                    self.unit.types[dname] = RawType(dname, "unbindable", header=header)
-            else:
-                self.unit.types[dname] = RawType(dname, "type_alias", target=tref, header=header)
+            return self._store_alias(dname, tref, header) or ret
         self._sync_cast(dname)
         return ret
 

@@ -690,6 +690,19 @@ class WhatTheCompilerSees(Interop):
             said = "\n".join(self.package('symbols = ["one"]\n', ONE, program, target=target).diagnostics)
         self.assertRegex(said, "the bindings of this program were read for (x86_64|aarch64), not for this compiler's")
 
+    def test_typedefs_that_name_each_other(self):
+        """C can't have such a circle, since a typedef only names what is known by then. A broken header can."""
+        self.prints(["5"], 'symbols = ["half"]\n', (
+            "typedef int whole;\ntypedef whole number;\ntypedef number whole;\ntypedef whole whole;\n"
+            "static inline whole half(number of) { return of / 2; }\n"), "void main() {\n\tConsole.print(half(10));\n}\n")
+        for circle in ("typedef one two;\ntypedef two one;\n", "typedef one one;\n", "typedef one *two;\ntypedef two one;\n",
+                       "typedef one two;\ntypedef two three;\ntypedef three four[2];\ntypedef four one;\ntypedef four one;\n",
+                       "typedef int one;\ntypedef one *two;\ntypedef two one;\n"):
+            for taken in ("one", "one *"):
+                with self.subTest(circle=circle, taken=taken):
+                    self.refuses("cannot classify parameter 'from' of 'take'", 'symbols = ["take"]\n',
+                                 f"{circle}int take({taken}from);\n".replace("onefrom", "one from"))
+
     def test_a_macro_that_a_flag_defines_is_defined_for_the_targets_with_the_flag(self):
         language = loader.load(ROOT / "spec")
         posix = conventions.load_conventions(language)["posix"]
