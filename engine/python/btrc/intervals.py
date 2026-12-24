@@ -380,7 +380,8 @@ def constant(core: Core, code: str = "E0118", message: str = "", types=None, all
     if req_cat is not None and types is not None and core.type:
         ct = types.get(core.type)
         if ct is not None and req_cat not in ct.categories:
-            raise CheckError(core.word, code, msg)
+            raise CheckError(core.word, code, f"this value is stored in the program, and "
+                                              f"'{types.language.spell(core.type)}' can't be")
     has_type = any(p.takes == "TypeName" for p in core.feature.parameters)
     if has_type and types is not None and (named := layout.static_field(types, core)) and not named[2]:
         raise CheckError(core.word, code, msg)

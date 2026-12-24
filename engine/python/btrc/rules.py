@@ -53,16 +53,16 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
                     constant(value, types=checker.types, allow_ctor=True)
                     refs: list[str] = []
                     stored = checker.target.emit(declared, checker.types).template.slots  # it is defined as data
+                    message = ("this constant is stored in the program, so its value is written out: numbers and other "
+                               "constants, or structs and arrays of them")
                     try:
-                        constant(value, types=checker.types, allow_ctor=True,
+                        constant(value, message=message, types=checker.types, allow_ctor=True,
                                  req_cat=constant_rules.static_init_cat(checker.language, checker.target),
                                  target=checker.target, refs=None if stored else refs)
                         return True, sorted(set(refs))
-                    except CheckError as error:
+                    except CheckError:
                         if stored:
-                            raise CheckError(error.word, "E0118", "this constant is stored in the program, so its "
-                                                                  "value is written out: numbers and other "
-                                                                  "constants, or structs and arrays of them") from None
+                            raise
                         return False, []
         return None
     parameters = function.feature.parameters
