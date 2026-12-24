@@ -440,8 +440,6 @@ void addRows(ViewTree tree, u64 root, Vector<u64> rows, i64 count) {
 void main() { tell(atEachPlace("as many rows", () => run(0)) + atEachPlace("more rows", () => run(900))); }
 """)
 
-    # Today the older call puts arrays in place that lack what a newer one added.
-    @unittest.expectedFailure
     def test_an_input_map_that_gets_actions(self):
         self.none_wrong("Game", "Game.InputMap", """
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 what) {

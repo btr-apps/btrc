@@ -105,8 +105,10 @@ public class InputMap {
 		return self.actionSlots.has(i64(actionId));
 	}
 
-	private void growActionStorage(i64 nextCap) {
-		i64 oldLen = self.actionIds.length;
+	/// Makes room for twice as many actions. Making it can run a destructor that adds actions itself, so nothing changes
+	/// before all of it is there, and nothing at all when the map has grown meanwhile.
+	private void growActionStorage() {
+		i64 nextCap = Math.max(8, self.prevDown.length * 2);
 		MemoryRange<u8> nPrev = MemoryRange.allocate<u8>(nextCap);
 		MemoryRange<u8> nCurr = MemoryRange.allocate<u8>(nextCap);
 		MemoryRange<f32> nAxis = MemoryRange.allocate<f32>(nextCap);
@@ -114,14 +116,17 @@ public class InputMap {
 		nAge.fill(STALE_BUFFER_AGE);
 		MemoryRange<f64> nWin = MemoryRange.allocate<f64>(nextCap);
 		MemoryRange<u8> nPend = MemoryRange.allocate<u8>(nextCap);
-		if (oldLen > 0) {
-			nPrev.copyRange(0, self.prevDown, 0, oldLen);
-			nCurr.copyRange(0, self.currDown, 0, oldLen);
-			nAxis.copyRange(0, self.currAxis, 0, oldLen);
-			nAge.copyRange(0, self.pressAgeSec, 0, oldLen);
-			nWin.copyRange(0, self.bufferWindowSec, 0, oldLen);
-			nPend.copyRange(0, self.bufferPending, 0, oldLen);
+		if (self.prevDown.length >= nextCap) {
+			return;
 		}
+		self.actionIds.reserve(nextCap);
+		i64 count = self.actionIds.length;
+		nPrev.copyRange(0, self.prevDown, 0, count);
+		nCurr.copyRange(0, self.currDown, 0, count);
+		nAxis.copyRange(0, self.currAxis, 0, count);
+		nAge.copyRange(0, self.pressAgeSec, 0, count);
+		nWin.copyRange(0, self.bufferWindowSec, 0, count);
+		nPend.copyRange(0, self.bufferPending, 0, count);
 		self.prevDown = nPrev;
 		self.currDown = nCurr;
 		self.currAxis = nAxis;
@@ -132,18 +137,20 @@ public class InputMap {
 
 	private i64 ensureActionSlot(u32 actionId) {
 		i64 existing = self.findSlot(actionId);
+		while (existing < 0 && self.actionIds.length >= self.prevDown.length) {
+			if (self.actionIds.length >= MAX_ACTIONS) {
+				throw StateError("InputMap action capacity exceeded");
+			}
+			self.growActionStorage();
+			existing = self.findSlot(actionId);
+		}
 		if (existing >= 0) {
 			return existing;
 		}
+		// `actionIds` has room, so the action is in both or in neither.
 		i64 slot = self.actionIds.length;
-		if (slot >= MAX_ACTIONS) {
-			throw StateError("InputMap action capacity exceeded");
-		}
-		if (slot >= self.prevDown.length) {
-			self.growActionStorage(Math.max(8, self.prevDown.length * 2));
-		}
-		self.actionIds.push(actionId);
 		self.actionSlots.put(i64(actionId), slot);
+		self.actionIds.push(actionId);
 		return slot;
 	}
 

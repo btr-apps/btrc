@@ -586,8 +586,6 @@ void main() {
 }
 """)
 
-    # Today the action counts then, but the map doesn't find it.
-    @unittest.expectedFailure
     def test_an_input_map_that_has_no_room(self):
         self.prints(["failed true, wrong 0"], "Game", "Game.InputMap", """
 class Count { public i64 count = 0; }
