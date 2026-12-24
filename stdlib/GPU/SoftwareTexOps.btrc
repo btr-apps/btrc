@@ -12,7 +12,8 @@
 //! - A whole number that `R16Uint` has no room for becomes 65535. Vulkan leaves it undefined.
 //! - A depth of `D24PlusStencil8` has the 16777216 steps of a 24-bit whole number, rounded to the nearest.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bits;
+import Library.Core.Bytes.Bytes;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.PipelineDesc;
@@ -101,30 +102,30 @@ struct SoftwareSrgbTable {
 /// Writes the channels that an integer `format` has.
 @send void writeIntegerPixel(MemoryRange<u8> dst, i64 off, GpuFormat format, u32x4 bits) {
 	if (format == GpuFormat.R16Uint) {
-		CodecOps.writeU16LE(dst, off, u16(Math.min(bits.x, SW_U16_MAX)));
+		Bytes.writeU16LE(dst, off, u16(Math.min(bits.x, SW_U16_MAX)));
 		return;
 	}
-	CodecOps.writeU32LE(dst, off, bits.x);
+	Bytes.writeU32LE(dst, off, bits.x);
 	if (format == GpuFormat.RG32Uint || format == GpuFormat.RGBA32Uint) {
-		CodecOps.writeU32LE(dst, off + 4, bits.y);
+		Bytes.writeU32LE(dst, off + 4, bits.y);
 	}
 	if (format == GpuFormat.RGBA32Uint) {
-		CodecOps.writeU32LE(dst, off + 8, bits.z);
-		CodecOps.writeU32LE(dst, off + 12, bits.w);
+		Bytes.writeU32LE(dst, off + 8, bits.z);
+		Bytes.writeU32LE(dst, off + 12, bits.w);
 	}
 }
 
 /// The channels of a texel of an integer format, with 0, 0 and 1 for a missing green, blue and alpha.
 @send u32x4 readIntegerPixel(MemoryRange<u8> src, i64 off, GpuFormat format) {
 	if (format == GpuFormat.R16Uint) {
-		return u32x4(u32(CodecOps.readU16LE(src, off)), 0, 0, 1);
+		return u32x4(u32(Bytes.readU16LE(src, off)), 0, 0, 1);
 	}
-	u32 r = CodecOps.readU32LE(src, off);
+	u32 r = Bytes.readU32LE(src, off);
 	if (format == GpuFormat.RG32Uint) {
-		return u32x4(r, CodecOps.readU32LE(src, off + 4), 0, 1);
+		return u32x4(r, Bytes.readU32LE(src, off + 4), 0, 1);
 	}
 	if (format == GpuFormat.RGBA32Uint) {
-		return u32x4(r, CodecOps.readU32LE(src, off + 4), CodecOps.readU32LE(src, off + 8), CodecOps.readU32LE(src, off + 12));
+		return u32x4(r, Bytes.readU32LE(src, off + 4), Bytes.readU32LE(src, off + 8), Bytes.readU32LE(src, off + 12));
 	}
 	return u32x4(r, 0, 0, 1);
 }
@@ -144,16 +145,16 @@ struct SoftwareSrgbTable {
 }
 
 @inline @send f32 readStoredDepth(MemoryRange<u8> src, i64 off, GpuFormat format) {
-	u32 bits = CodecOps.readU32LE(src, off);
+	u32 bits = Bytes.readU32LE(src, off);
 	return format == GpuFormat.D24PlusStencil8 ? f32(bits & SW_D24_MAX) : Math.f32FromBits(bits);
 }
 
 /// Writes a depth in the steps of `depthToStored`, and leaves the stencil value next to it alone.
 @inline @send void writeStoredDepth(MemoryRange<u8> dst, i64 off, GpuFormat format, f32 stored) {
 	if (format == GpuFormat.D24PlusStencil8) {
-		CodecOps.writeU32LE(dst, off, (CodecOps.readU32LE(dst, off) & SW_STENCIL_MASK) | u32(i64(stored)));
+		Bytes.writeU32LE(dst, off, (Bytes.readU32LE(dst, off) & SW_STENCIL_MASK) | u32(i64(stored)));
 	} else {
-		CodecOps.writeF32LE(dst, off, stored);
+		Bytes.writeF32LE(dst, off, stored);
 	}
 }
 
@@ -234,42 +235,42 @@ class SoftwareTextureData {
 				dst[off] = floatToUnorm8(rgba.x);
 				dst[off + 1] = floatToUnorm8(rgba.y);
 			case GpuFormat.RGBA8Unorm:
-				CodecOps.writeU32LE(dst, off, floatToUnorm(rgba.x, 255) | (floatToUnorm(rgba.y, 255) << 8) | (floatToUnorm(rgba.z, 255) << 16) | (floatToUnorm(rgba.w, 255) << 24));
+				Bytes.writeU32LE(dst, off, floatToUnorm(rgba.x, 255) | (floatToUnorm(rgba.y, 255) << 8) | (floatToUnorm(rgba.z, 255) << 16) | (floatToUnorm(rgba.w, 255) << 24));
 			case GpuFormat.BGRA8Unorm:
-				CodecOps.writeU32LE(dst, off, floatToUnorm(rgba.z, 255) | (floatToUnorm(rgba.y, 255) << 8) | (floatToUnorm(rgba.x, 255) << 16) | (floatToUnorm(rgba.w, 255) << 24));
+				Bytes.writeU32LE(dst, off, floatToUnorm(rgba.z, 255) | (floatToUnorm(rgba.y, 255) << 8) | (floatToUnorm(rgba.x, 255) << 16) | (floatToUnorm(rgba.w, 255) << 24));
 			case GpuFormat.RGBA8UnormSrgb:
 				self.writeSrgb(off, rgba.x, rgba.y, rgba.z, rgba.w);
 			case GpuFormat.BGRA8UnormSrgb:
 				self.writeSrgb(off, rgba.z, rgba.y, rgba.x, rgba.w);
 			case GpuFormat.R16Float:
-				CodecOps.writeU16LE(dst, off, CodecOps.f32ToF16Bits(rgba.x));
+				Bytes.writeU16LE(dst, off, Bits.f32ToF16Bits(rgba.x));
 			case GpuFormat.RG16Float:
-				CodecOps.writeU16LE(dst, off, CodecOps.f32ToF16Bits(rgba.x));
-				CodecOps.writeU16LE(dst, off + 2, CodecOps.f32ToF16Bits(rgba.y));
+				Bytes.writeU16LE(dst, off, Bits.f32ToF16Bits(rgba.x));
+				Bytes.writeU16LE(dst, off + 2, Bits.f32ToF16Bits(rgba.y));
 			case GpuFormat.RGBA16Float:
-				CodecOps.writeU16LE(dst, off, CodecOps.f32ToF16Bits(rgba.x));
-				CodecOps.writeU16LE(dst, off + 2, CodecOps.f32ToF16Bits(rgba.y));
-				CodecOps.writeU16LE(dst, off + 4, CodecOps.f32ToF16Bits(rgba.z));
-				CodecOps.writeU16LE(dst, off + 6, CodecOps.f32ToF16Bits(rgba.w));
+				Bytes.writeU16LE(dst, off, Bits.f32ToF16Bits(rgba.x));
+				Bytes.writeU16LE(dst, off + 2, Bits.f32ToF16Bits(rgba.y));
+				Bytes.writeU16LE(dst, off + 4, Bits.f32ToF16Bits(rgba.z));
+				Bytes.writeU16LE(dst, off + 6, Bits.f32ToF16Bits(rgba.w));
 			case GpuFormat.R32Float:
-				CodecOps.writeF32LE(dst, off, rgba.x);
+				Bytes.writeF32LE(dst, off, rgba.x);
 			case GpuFormat.RG32Float:
-				CodecOps.writeF32LE(dst, off, rgba.x);
-				CodecOps.writeF32LE(dst, off + 4, rgba.y);
+				Bytes.writeF32LE(dst, off, rgba.x);
+				Bytes.writeF32LE(dst, off + 4, rgba.y);
 			case GpuFormat.RGBA32Float:
-				CodecOps.writeF32LE(dst, off, rgba.x);
-				CodecOps.writeF32LE(dst, off + 4, rgba.y);
-				CodecOps.writeF32LE(dst, off + 8, rgba.z);
-				CodecOps.writeF32LE(dst, off + 12, rgba.w);
+				Bytes.writeF32LE(dst, off, rgba.x);
+				Bytes.writeF32LE(dst, off + 4, rgba.y);
+				Bytes.writeF32LE(dst, off + 8, rgba.z);
+				Bytes.writeF32LE(dst, off + 12, rgba.w);
 			case GpuFormat.RGB10A2Unorm:
-				CodecOps.writeU32LE(dst, off, floatToUnorm(rgba.x, SW_RGB10_MAX) | (floatToUnorm(rgba.y, SW_RGB10_MAX) << 10) | (floatToUnorm(rgba.z, SW_RGB10_MAX) << 20) | (floatToUnorm(rgba.w, SW_A2_MAX) << 30));
+				Bytes.writeU32LE(dst, off, floatToUnorm(rgba.x, SW_RGB10_MAX) | (floatToUnorm(rgba.y, SW_RGB10_MAX) << 10) | (floatToUnorm(rgba.z, SW_RGB10_MAX) << 20) | (floatToUnorm(rgba.w, SW_A2_MAX) << 30));
 			case GpuFormat.R16Unorm:
-				CodecOps.writeU16LE(dst, off, u16(floatToUnorm(rgba.x, SW_U16_MAX)));
+				Bytes.writeU16LE(dst, off, u16(floatToUnorm(rgba.x, SW_U16_MAX)));
 			case GpuFormat.RGBA16Unorm:
-				CodecOps.writeU16LE(dst, off, u16(floatToUnorm(rgba.x, SW_U16_MAX)));
-				CodecOps.writeU16LE(dst, off + 2, u16(floatToUnorm(rgba.y, SW_U16_MAX)));
-				CodecOps.writeU16LE(dst, off + 4, u16(floatToUnorm(rgba.z, SW_U16_MAX)));
-				CodecOps.writeU16LE(dst, off + 6, u16(floatToUnorm(rgba.w, SW_U16_MAX)));
+				Bytes.writeU16LE(dst, off, u16(floatToUnorm(rgba.x, SW_U16_MAX)));
+				Bytes.writeU16LE(dst, off + 2, u16(floatToUnorm(rgba.y, SW_U16_MAX)));
+				Bytes.writeU16LE(dst, off + 4, u16(floatToUnorm(rgba.z, SW_U16_MAX)));
+				Bytes.writeU16LE(dst, off + 6, u16(floatToUnorm(rgba.w, SW_U16_MAX)));
 			case GpuFormat.R16Uint:
 				writeIntegerPixel(dst, off, GpuFormat.R16Uint, floatToInteger(rgba, false));
 			case GpuFormat.R32Uint:
@@ -292,7 +293,7 @@ class SoftwareTextureData {
 	@send private void writeSrgb(i64 off, f32 first, f32 second, f32 third, f32 alpha) {
 		SoftwareSrgbTable? table = self.srgb;
 		if (table != null) {
-			CodecOps.writeU32LE(self.bytes, off, u32(table.encode(first)) | (u32(table.encode(second)) << 8) | (u32(table.encode(third)) << 16) | (floatToUnorm(alpha, 255) << 24));
+			Bytes.writeU32LE(self.bytes, off, u32(table.encode(first)) | (u32(table.encode(second)) << 8) | (u32(table.encode(third)) << 16) | (floatToUnorm(alpha, 255) << 24));
 		}
 	}
 
@@ -305,34 +306,34 @@ class SoftwareTextureData {
 			case GpuFormat.RG8Unorm:
 				return f32x4(f32(src[off]) / 255.0, f32(src[off + 1]) / 255.0, 0.0, 1.0);
 			case GpuFormat.RGBA8Unorm:
-				u32 rgba = CodecOps.readU32LE(src, off);
+				u32 rgba = Bytes.readU32LE(src, off);
 				return f32x4(f32(rgba & 255), f32((rgba >> 8) & 255), f32((rgba >> 16) & 255), f32(rgba >> 24)) / 255.0;
 			case GpuFormat.BGRA8Unorm:
-				u32 bgra = CodecOps.readU32LE(src, off);
+				u32 bgra = Bytes.readU32LE(src, off);
 				return f32x4(f32((bgra >> 16) & 255), f32((bgra >> 8) & 255), f32(bgra & 255), f32(bgra >> 24)) / 255.0;
 			case GpuFormat.RGBA8UnormSrgb:
 				return self.readSrgb(off, 0, 2);
 			case GpuFormat.BGRA8UnormSrgb:
 				return self.readSrgb(off, 2, 0);
 			case GpuFormat.R16Float:
-				return f32x4(CodecOps.f16BitsToF32(CodecOps.readU16LE(src, off)), 0.0, 0.0, 1.0);
+				return f32x4(Bits.f16BitsToF32(Bytes.readU16LE(src, off)), 0.0, 0.0, 1.0);
 			case GpuFormat.RG16Float:
-				return f32x4(CodecOps.f16BitsToF32(CodecOps.readU16LE(src, off)), CodecOps.f16BitsToF32(CodecOps.readU16LE(src, off + 2)), 0.0, 1.0);
+				return f32x4(Bits.f16BitsToF32(Bytes.readU16LE(src, off)), Bits.f16BitsToF32(Bytes.readU16LE(src, off + 2)), 0.0, 1.0);
 			case GpuFormat.RGBA16Float:
-				return f32x4(CodecOps.f16BitsToF32(CodecOps.readU16LE(src, off)), CodecOps.f16BitsToF32(CodecOps.readU16LE(src, off + 2)), CodecOps.f16BitsToF32(CodecOps.readU16LE(src, off + 4)), CodecOps.f16BitsToF32(CodecOps.readU16LE(src, off + 6)));
+				return f32x4(Bits.f16BitsToF32(Bytes.readU16LE(src, off)), Bits.f16BitsToF32(Bytes.readU16LE(src, off + 2)), Bits.f16BitsToF32(Bytes.readU16LE(src, off + 4)), Bits.f16BitsToF32(Bytes.readU16LE(src, off + 6)));
 			case GpuFormat.R32Float:
-				return f32x4(CodecOps.readF32LE(src, off), 0.0, 0.0, 1.0);
+				return f32x4(Bytes.readF32LE(src, off), 0.0, 0.0, 1.0);
 			case GpuFormat.RG32Float:
-				return f32x4(CodecOps.readF32LE(src, off), CodecOps.readF32LE(src, off + 4), 0.0, 1.0);
+				return f32x4(Bytes.readF32LE(src, off), Bytes.readF32LE(src, off + 4), 0.0, 1.0);
 			case GpuFormat.RGBA32Float:
-				return f32x4(CodecOps.readF32LE(src, off), CodecOps.readF32LE(src, off + 4), CodecOps.readF32LE(src, off + 8), CodecOps.readF32LE(src, off + 12));
+				return f32x4(Bytes.readF32LE(src, off), Bytes.readF32LE(src, off + 4), Bytes.readF32LE(src, off + 8), Bytes.readF32LE(src, off + 12));
 			case GpuFormat.RGB10A2Unorm:
-				u32 packed = CodecOps.readU32LE(src, off);
+				u32 packed = Bytes.readU32LE(src, off);
 				return f32x4(f32(packed & SW_RGB10_MAX), f32((packed >> 10) & SW_RGB10_MAX), f32((packed >> 20) & SW_RGB10_MAX), f32(packed >> 30)) / f32x4(1023.0, 1023.0, 1023.0, 3.0);
 			case GpuFormat.R16Unorm:
-				return f32x4(f32(CodecOps.readU16LE(src, off)) / 65535.0, 0.0, 0.0, 1.0);
+				return f32x4(f32(Bytes.readU16LE(src, off)) / 65535.0, 0.0, 0.0, 1.0);
 			case GpuFormat.RGBA16Unorm:
-				return f32x4(f32(CodecOps.readU16LE(src, off)), f32(CodecOps.readU16LE(src, off + 2)), f32(CodecOps.readU16LE(src, off + 4)), f32(CodecOps.readU16LE(src, off + 6))) / 65535.0;
+				return f32x4(f32(Bytes.readU16LE(src, off)), f32(Bytes.readU16LE(src, off + 2)), f32(Bytes.readU16LE(src, off + 4)), f32(Bytes.readU16LE(src, off + 6))) / 65535.0;
 			case GpuFormat.R16Uint:
 				return integerToFloat(readIntegerPixel(src, off, GpuFormat.R16Uint), false);
 			case GpuFormat.R32Uint:

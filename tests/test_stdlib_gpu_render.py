@@ -83,7 +83,8 @@ class TestStdlibGpuRender(unittest.TestCase):
         flat/perspective varyings, discard, culling, clipping, scissor, blending, RGBA16Float,
         R32Uint exact ints, R16Unorm, R32Sint, primitive restart, NaN/Inf/w<=0/overflow safety,
         encoder.reset/finishInto reuse, and SoftwareSwapchain rollback/resize/close guards)."""
-        lines = _run_prog("""import Library.Core.Bytes.CodecOps;
+        lines = _run_prog("""import Library.Core.Bytes.Bits;
+import Library.Core.Bytes.Bytes;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
@@ -98,9 +99,9 @@ import Library.GPU.SoftwareRaster;
 
 void pushV(MemoryRange<u8> dst, i64 idx, f32 x, f32 y, f32 z, f32 r, f32 g, f32 b, f32 a, f32 u, f32 v) {
 	i64 o = idx * 36;
-	CodecOps.writeF32LE(dst, o + 0, x); CodecOps.writeF32LE(dst, o + 4, y); CodecOps.writeF32LE(dst, o + 8, z);
-	CodecOps.writeF32LE(dst, o + 12, r); CodecOps.writeF32LE(dst, o + 16, g); CodecOps.writeF32LE(dst, o + 20, b);
-	CodecOps.writeF32LE(dst, o + 24, a); CodecOps.writeF32LE(dst, o + 28, u); CodecOps.writeF32LE(dst, o + 32, v);
+	Bytes.writeF32LE(dst, o + 0, x); Bytes.writeF32LE(dst, o + 4, y); Bytes.writeF32LE(dst, o + 8, z);
+	Bytes.writeF32LE(dst, o + 12, r); Bytes.writeF32LE(dst, o + 16, g); Bytes.writeF32LE(dst, o + 20, b);
+	Bytes.writeF32LE(dst, o + 24, a); Bytes.writeF32LE(dst, o + 28, u); Bytes.writeF32LE(dst, o + 32, v);
 }
 
 void main() {
@@ -123,7 +124,7 @@ void main() {
 			GpuTexture srcTex = dev.createTexture(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET); try {
 			GpuTexture dstTex = dev.createTexture(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_COPY_SRC); try {
 				MemoryRange<u8> initF = MemoryRange.allocate<u8>(64 * 4);
-				for (i64 i = 0; i < 64; i += 1) { CodecOps.writeF32LE(initF, i * 4, f32(i) * 0.25); }
+				for (i64 i = 0; i < 64; i += 1) { Bytes.writeF32LE(initF, i * 4, f32(i) * 0.25); }
 				inBuf.writeBytes(0, initF);
 				GpuCommandEncoder enc = dev.createCommandEncoder("compute");
 				enc.beginRenderPass(srcTex.id, GpuLoadOp.Clear, GpuStoreOp.Store, 1.0, 0.5, 0.0, 1.0);
@@ -145,9 +146,9 @@ void main() {
 				try { dev.queue.submit(reusable); } catch (InvalidArgumentError e) { ovfCaught = true; }
 				MemoryRange<u8> resBuf = outBuf.readBytes(0, 64 * 4);
 				MemoryRange<u8> resTex = dstTex.readMipBytes(0, 0);
-				bool compOk = ovfCaught && Math.absFloat(f64(CodecOps.readF32LE(resBuf, 0) - 1.0)) < 1e-4
-					&& Math.absFloat(f64(CodecOps.readF32LE(resBuf, 20 * 4) - 11.0)) < 1e-4
-					&& Math.absFloat(f64(CodecOps.readF32LE(resBuf, 63 * 4) - 32.5)) < 1e-4
+				bool compOk = ovfCaught && Math.absFloat(f64(Bytes.readF32LE(resBuf, 0) - 1.0)) < 1e-4
+					&& Math.absFloat(f64(Bytes.readF32LE(resBuf, 20 * 4) - 11.0)) < 1e-4
+					&& Math.absFloat(f64(Bytes.readF32LE(resBuf, 63 * 4) - 32.5)) < 1e-4
 					&& resTex[0] == 0 && resTex[1] == 128 && resTex[2] == 128 && resTex[3] == 255;
 				Console.print(compOk);
 			} finally { dstTex.close(); } } finally { srcTex.close(); } } finally { outBuf.close(); } } finally { inBuf.close(); }
@@ -221,16 +222,16 @@ void main() {
 				pushV(vData, 9, 0.0, -0.5, 0.1, 1.0, 0.0, 1.0, 1.0, 0.5, 1.0);
 				vb.writeBytes(0, vData);
 				MemoryRange<u8> idx16 = MemoryRange.allocate<u8>(28);
-				CodecOps.writeU16LE(idx16, 0, 0); CodecOps.writeU16LE(idx16, 2, 1); CodecOps.writeU16LE(idx16, 4, 2);
-				CodecOps.writeU16LE(idx16, 6, 0); CodecOps.writeU16LE(idx16, 8, 2); CodecOps.writeU16LE(idx16, 10, 3);
+				Bytes.writeU16LE(idx16, 0, 0); Bytes.writeU16LE(idx16, 2, 1); Bytes.writeU16LE(idx16, 4, 2);
+				Bytes.writeU16LE(idx16, 6, 0); Bytes.writeU16LE(idx16, 8, 2); Bytes.writeU16LE(idx16, 10, 3);
 				// Strip with primitive restart 0xFFFF separating TL tri (3,4,5) and BR tri (6,7,8): center (8,8) MUST stay black!
-				CodecOps.writeU16LE(idx16, 12, 3); CodecOps.writeU16LE(idx16, 14, 4); CodecOps.writeU16LE(idx16, 16, 5);
-				CodecOps.writeU16LE(idx16, 18, 0xFFFF);
-				CodecOps.writeU16LE(idx16, 20, 6); CodecOps.writeU16LE(idx16, 22, 7); CodecOps.writeU16LE(idx16, 24, 8);
+				Bytes.writeU16LE(idx16, 12, 3); Bytes.writeU16LE(idx16, 14, 4); Bytes.writeU16LE(idx16, 16, 5);
+				Bytes.writeU16LE(idx16, 18, 0xFFFF);
+				Bytes.writeU16LE(idx16, 20, 6); Bytes.writeU16LE(idx16, 22, 7); Bytes.writeU16LE(idx16, 24, 8);
 				ib16.writeBytes(0, idx16);
 				MemoryRange<u8> idx32 = MemoryRange.allocate<u8>(24);
-				CodecOps.writeU32LE(idx32, 0, 0); CodecOps.writeU32LE(idx32, 4, 1); CodecOps.writeU32LE(idx32, 8, 2);
-				CodecOps.writeU32LE(idx32, 12, 7); CodecOps.writeU32LE(idx32, 16, 8); CodecOps.writeU32LE(idx32, 20, 9);
+				Bytes.writeU32LE(idx32, 0, 0); Bytes.writeU32LE(idx32, 4, 1); Bytes.writeU32LE(idx32, 8, 2);
+				Bytes.writeU32LE(idx32, 12, 7); Bytes.writeU32LE(idx32, 16, 8); Bytes.writeU32LE(idx32, 20, 9);
 				ib32.writeBytes(0, idx32);
 
 				GpuCommandEncoder enc = dev.createCommandEncoder("raster");
@@ -264,15 +265,15 @@ void main() {
 				MemoryRange<u8> uB = uintTex.readMipBytes(); MemoryRange<u8> r16B = r16Tex.readMipBytes(); MemoryRange<u8> s32B = s32Tex.readMipBytes();
 				i64 cP = colorTex.mipRowPitch(0); i64 dP = depthTex.mipRowPitch(0); i64 hP = hdrTex.mipRowPitch(0); i64 stP = stripTex.mipRowPitch(0);
 				i64 oTL = 2 * cP + 8; i64 oBl = 6 * cP + 40; i64 oSc = 14 * cP + 40;
-				f32 hdrB = CodecOps.f16BitsToF32(CodecOps.readU16LE(hB, 6 * hP + 84));
-				u32 uCleared = CodecOps.readU32LE(uB, 7 * uintTex.mipRowPitch(0) + 7 * 4);
-				u32 uDrawn = CodecOps.readU32LE(uB, 1 * uintTex.mipRowPitch(0) + 1 * 4);
-				u16 r16v = CodecOps.readU16LE(r16B, 0);
-				i32 s32v = CodecOps.readI32LE(s32B, 0);
+				f32 hdrB = Bits.f16BitsToF32(Bytes.readU16LE(hB, 6 * hP + 84));
+				u32 uCleared = Bytes.readU32LE(uB, 7 * uintTex.mipRowPitch(0) + 7 * 4);
+				u32 uDrawn = Bytes.readU32LE(uB, 1 * uintTex.mipRowPitch(0) + 1 * 4);
+				u16 r16v = Bytes.readU16LE(r16B, 0);
+				i32 s32v = Bytes.readI32LE(s32B, 0);
 				bool rasterOk = cB[oTL] == 255 && cB[oTL + 1] == 255 && cB[oTL + 2] == 255
-					&& Math.absFloat(f64(CodecOps.readF32LE(dB, 2 * dP + 8) - 0.6)) < 1e-3
+					&& Math.absFloat(f64(Bytes.readF32LE(dB, 2 * dP + 8) - 0.6)) < 1e-3
 					&& cB[oBl] >= 127 && cB[oBl] <= 128 && cB[oBl + 1] == 0 && cB[oBl + 2] >= 127 && cB[oBl + 2] <= 128
-					&& Math.absFloat(f64(CodecOps.readF32LE(dB, 6 * dP + 40) - 0.2)) < 1e-3
+					&& Math.absFloat(f64(Bytes.readF32LE(dB, 6 * dP + 40) - 0.2)) < 1e-3
 					&& cB[oSc] == 0 && cB[oSc + 1] == 0 && cB[oSc + 2] == 255 && Math.absFloat(f64(hdrB - 2.25)) < 1e-2
 					&& stB[2 * stP + 2 * 4] == 255 && stB[11 * stP + 11 * 4] == 255 && stB[8 * stP + 8 * 4] == 0
 					&& uCleared == 777 && uDrawn == 123456 && r16v >= 32767 && r16v <= 32768 && s32v == -42;
@@ -325,7 +326,8 @@ void main() {
             "fragment float4 flatFrag(VOut in [[stage_in]]) { return in.flatC; }\n"
             "fragment float4 solidFrag(VOut in [[stage_in]]) { return in.color; }\n"
         )
-        lines = _run_prog(f"""import Library.Core.Bytes.CodecOps;
+        lines = _run_prog(f"""import Library.Core.Bytes.Bits;
+import Library.Core.Bytes.Bytes;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
@@ -341,9 +343,9 @@ import Library.GPU.SoftwareRaster;
 
 void writeV(MemoryRange<u8> dst, i64 idx, f32 x, f32 y, f32 z, f32 r, f32 g, f32 b, f32 a, f32 u, f32 v) {{
 	i64 o = idx * 36;
-	CodecOps.writeF32LE(dst, o + 0, x); CodecOps.writeF32LE(dst, o + 4, y); CodecOps.writeF32LE(dst, o + 8, z);
-	CodecOps.writeF32LE(dst, o + 12, r); CodecOps.writeF32LE(dst, o + 16, g); CodecOps.writeF32LE(dst, o + 20, b);
-	CodecOps.writeF32LE(dst, o + 24, a); CodecOps.writeF32LE(dst, o + 28, u); CodecOps.writeF32LE(dst, o + 32, v);
+	Bytes.writeF32LE(dst, o + 0, x); Bytes.writeF32LE(dst, o + 4, y); Bytes.writeF32LE(dst, o + 8, z);
+	Bytes.writeF32LE(dst, o + 12, r); Bytes.writeF32LE(dst, o + 16, g); Bytes.writeF32LE(dst, o + 20, b);
+	Bytes.writeF32LE(dst, o + 24, a); Bytes.writeF32LE(dst, o + 28, u); Bytes.writeF32LE(dst, o + 32, v);
 }}
 
 (MemoryRange<u8>, MemoryRange<u8>) renderParityScene(GpuDevice dev, ShaderModule vMod, ShaderModule texFMod, ShaderModule flatFMod, ShaderModule solidFMod) {{
@@ -382,13 +384,13 @@ void writeV(MemoryRange<u8> dst, i64 idx, f32 x, f32 y, f32 z, f32 r, f32 g, f32
 			writeV(vData, 10, 0.5, 0.5, 0.1, 1.0, 0.8, 0.1, 0.5, 1.0, 0.0);
 			vb.writeBytes(0, vData);
 			MemoryRange<u8> idx16 = MemoryRange.allocate<u8>(12);
-			CodecOps.writeU16LE(idx16, 0, 0); CodecOps.writeU16LE(idx16, 2, 1); CodecOps.writeU16LE(idx16, 4, 2);
-			CodecOps.writeU16LE(idx16, 6, 0); CodecOps.writeU16LE(idx16, 8, 2); CodecOps.writeU16LE(idx16, 10, 3);
+			Bytes.writeU16LE(idx16, 0, 0); Bytes.writeU16LE(idx16, 2, 1); Bytes.writeU16LE(idx16, 4, 2);
+			Bytes.writeU16LE(idx16, 6, 0); Bytes.writeU16LE(idx16, 8, 2); Bytes.writeU16LE(idx16, 10, 3);
 			ib16.writeBytes(0, idx16);
 			MemoryRange<u8> idx32 = MemoryRange.allocate<u8>(36);
-			CodecOps.writeU32LE(idx32, 0, 4); CodecOps.writeU32LE(idx32, 4, 5); CodecOps.writeU32LE(idx32, 8, 6);
-			CodecOps.writeU32LE(idx32, 12, 7); CodecOps.writeU32LE(idx32, 16, 8); CodecOps.writeU32LE(idx32, 20, 9);
-			CodecOps.writeU32LE(idx32, 24, 7); CodecOps.writeU32LE(idx32, 28, 9); CodecOps.writeU32LE(idx32, 32, 10);
+			Bytes.writeU32LE(idx32, 0, 4); Bytes.writeU32LE(idx32, 4, 5); Bytes.writeU32LE(idx32, 8, 6);
+			Bytes.writeU32LE(idx32, 12, 7); Bytes.writeU32LE(idx32, 16, 8); Bytes.writeU32LE(idx32, 20, 9);
+			Bytes.writeU32LE(idx32, 24, 7); Bytes.writeU32LE(idx32, 28, 9); Bytes.writeU32LE(idx32, 32, 10);
 			ib32.writeBytes(0, idx32);
 
 			GpuCommandEncoder enc = dev.createCommandEncoder("parity");
@@ -528,7 +530,7 @@ void main() {{
 			if (d > 1) {{ pixDiff = true; }}
 		}}
 		if (pixDiff) {{ diffPixels += 1; }}
-		if (Math.absFloat(f64(CodecOps.readF32LE(metalDepth, o) - CodecOps.readF32LE(softDepth, o))) > 1e-4) {{ depthDiffPixels += 1; }}
+		if (Math.absFloat(f64(Bytes.readF32LE(metalDepth, o) - Bytes.readF32LE(softDepth, o))) > 1e-4) {{ depthDiffPixels += 1; }}
 	}}
 	Console.print(f"maxDiff={{maxDiff}} diffPixels={{diffPixels}} depthDiffPixels={{depthDiffPixels}} nonClear={{nonClearPixels}} closedDev={{closedDevRejected}}");
 	Console.print(maxDiff <= 1 && diffPixels == 0 && depthDiffPixels == 0 && nonClearPixels > 400 && softDrawsOk && swapchainOk && closedDevRejected);
@@ -576,7 +578,8 @@ void main() {{
             "    if (gid == 0) { outBuf[0] = tex.sample(s, float2(0.5f, 0.5f)); }\n"
             "}\n"
         )
-        lines = _run_prog(f"""import Library.Core.Bytes.CodecOps;
+        lines = _run_prog(f"""import Library.Core.Bytes.Bits;
+import Library.Core.Bytes.Bytes;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
@@ -593,8 +596,8 @@ import Library.GPU.SoftwareRaster;
 
 void writePackedV(MemoryRange<u8> dst, i64 idx, u16 ux, u16 uy, u32 r10, u32 g10, u32 b10, u32 a2) {{
 	i64 o = idx * 8;
-	CodecOps.writeU16LE(dst, o, ux); CodecOps.writeU16LE(dst, o + 2, uy);
-	CodecOps.writeU32LE(dst, o + 4, (r10 & 1023) | ((g10 & 1023) << 10) | ((b10 & 1023) << 20) | ((a2 & 3) << 30));
+	Bytes.writeU16LE(dst, o, ux); Bytes.writeU16LE(dst, o + 2, uy);
+	Bytes.writeU32LE(dst, o + 4, (r10 & 1023) | ((g10 & 1023) << 10) | ((b10 & 1023) << 20) | ((a2 & 3) << 30));
 }}
 
 MemoryRange<u8> packTight(GpuTexture t, i32 mip = 0, i32 layer = 0) {{
@@ -646,11 +649,11 @@ MemoryRange<u8> packTight(GpuTexture t, i32 mip = 0, i32 layer = 0) {{
 			vb.writeBytes(0, vD);
 			MemoryRange<u8> uD = MemoryRange.allocate<u8>(512);
 			// Offset 0: tint=(1,1,1), z=0.4; Offset 256: tint=(0.5, 1.0, 0.5), z=0.25 (with reverse-Z 1..0 -> depth=0.75 > 0.0!)
-			CodecOps.writeF32LE(uD, 0, 1.0); CodecOps.writeF32LE(uD, 4, 1.0); CodecOps.writeF32LE(uD, 8, 1.0); CodecOps.writeF32LE(uD, 12, 0.4);
-			CodecOps.writeF32LE(uD, 256, 0.5); CodecOps.writeF32LE(uD, 260, 1.0); CodecOps.writeF32LE(uD, 264, 0.5); CodecOps.writeF32LE(uD, 268, 0.25);
+			Bytes.writeF32LE(uD, 0, 1.0); Bytes.writeF32LE(uD, 4, 1.0); Bytes.writeF32LE(uD, 8, 1.0); Bytes.writeF32LE(uD, 12, 0.4);
+			Bytes.writeF32LE(uD, 256, 0.5); Bytes.writeF32LE(uD, 260, 1.0); Bytes.writeF32LE(uD, 264, 0.5); Bytes.writeF32LE(uD, 268, 0.25);
 			ubo.writeBytes(0, uD);
 			MemoryRange<u8> pushD = MemoryRange.allocate<u8>(16);
-			CodecOps.writeF32LE(pushD, 0, 0.0); CodecOps.writeF32LE(pushD, 4, 0.125); CodecOps.writeF32LE(pushD, 8, 0.0); CodecOps.writeF32LE(pushD, 12, 0.0);
+			Bytes.writeF32LE(pushD, 0, 0.0); Bytes.writeF32LE(pushD, 4, 0.125); Bytes.writeF32LE(pushD, 8, 0.0); Bytes.writeF32LE(pushD, 12, 0.0);
 			MemoryRange<u8> upD = MemoryRange.allocate<u8>(8 * 8 * 4);
 			for (i64 p = 0; p < 64; p += 1) {{ upD[p * 4] = 80; upD[p * 4 + 1] = 160; upD[p * 4 + 2] = 240; upD[p * 4 + 3] = 255; }}
 			upTex.writeBytes(0, upD);
@@ -830,9 +833,9 @@ void main() {{
 			cEnc.dispatch(1, 1, 1); cEnc.endComputePass();
 			mDev.queue.submit(cEnc.finish());
 			MemoryRange<u8> cRes = cOut.readBytes(0, 16);
-			computeSampOk = Math.absFloat(f64(CodecOps.readF32LE(cRes, 0) - 0.25)) < 0.02
-				&& Math.absFloat(f64(CodecOps.readF32LE(cRes, 4) - 0.5)) < 0.02
-				&& Math.absFloat(f64(CodecOps.readF32LE(cRes, 8) - 0.75)) < 0.02;
+			computeSampOk = Math.absFloat(f64(Bytes.readF32LE(cRes, 0) - 0.25)) < 0.02
+				&& Math.absFloat(f64(Bytes.readF32LE(cRes, 4) - 0.5)) < 0.02
+				&& Math.absFloat(f64(Bytes.readF32LE(cRes, 8) - 0.75)) < 0.02;
 		}} finally {{ cOut.close(); }} }} finally {{ cSamp.close(); }} }} finally {{ cTex.close(); }} }} finally {{ csPipe.close(); }}
 
 		// Live CAMetalLayer nativeSurfaceHandle adoption test: extract real CAMetalLayer* handle from s1 and adopt into s2!
@@ -890,7 +893,7 @@ void main() {{
 	// Check D32FloatStencil8 depth parity + D24PlusStencil8 stencil byte 0x5A parity!
 	bool d32Parity = true;
 	for (i64 p = 0; p < 256; p += 1) {{
-		if (Math.absFloat(f64(CodecOps.readF32LE(mD32, p * 8) - CodecOps.readF32LE(sD32, p * 8))) > 1e-4) {{ d32Parity = false; }}
+		if (Math.absFloat(f64(Bytes.readF32LE(mD32, p * 8) - Bytes.readF32LE(sD32, p * 8))) > 1e-4) {{ d32Parity = false; }}
 	}}
 	bool d24StencilOk = mD24[probe + 3] == 0x5A && sD24[probe + 3] == 0x5A && mD24[3] == 0 && sD24[3] == 0;
 	Console.print(f"srgb={{srgbParity}} mask={{srgbMaskOk}} mrt1={{mrt1Parity}} st={{stParity}} blend={{blendParity}} d32={{d32Parity}} d24s8={{d24StencilOk}} cs={{computeSampOk}} extra={{mExtra && sExtra}} adopt={{adoptHandleOk}} r3={{mR3Ok && sR3Ok}}");

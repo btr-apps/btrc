@@ -1,6 +1,6 @@
 //! PngCodec: pure-btrc PNG encoder and decoder with all 5 scanline filters, CRC-32/Adler-32 checks, and zip-bomb bounds.
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
 import Library.Core.Compression.Zlib;
 import Library.Image.{Color, ColorTables, Image, ImageHeaders, PixelTables, PngChunks, PngDecoder};
 
@@ -135,7 +135,7 @@ public class PngCodec {
 		}
 
 		MemoryRange<u8> idat = Zlib.compress(raw);
-		ByteBuffer out = ByteBuffer(idat.length + 64);
+		ByteWriter out = ByteWriter(idat.length + 64);
 		out.writeBytes(PngSignature(PNG_SIG_HI, PNG_SIG_LO).encode());
 		PngIhdr ihdr = PngIhdr(u32(w), u32(h), bpp == 8 ? u8(16) : u8(8), u8(colorType), 0, 0, 0);
 		writePngChunk(out, PngChunkType.IHDR, ihdr.encode());

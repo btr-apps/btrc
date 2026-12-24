@@ -52,7 +52,7 @@ class TestStdlibGpuRenderRound2(unittest.TestCase):
         1D/3D/Cube sampling, ClampToBorder compare sampling, overlapping downward self-copy,
         out-of-range shader IO throws, and Software submitAndPresent atomic pre-validation."""
         lines = _run_prog("""import Library.Core.Atomic;
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
@@ -202,10 +202,10 @@ void main() {
 			// Compare texture: mip0 = 0.2, mip1 = 0.8 -> with lodMinClamp=0.5, mipFilter=Linear, ref=0.5: mip0 fails (0.5<0.2=0), mip1 passes (0.5<0.8=1), blend=0.5!
 			MemoryRange<u8> c0 = MemoryRange.allocate<u8>(16);
 			for (i32 i = 0; i < 4; i += 1) {
-				CodecOps.writeF32LE(c0, i64(i) * 4, 0.2);
+				Bytes.writeF32LE(c0, i64(i) * 4, 0.2);
 			}
 			MemoryRange<u8> c1 = MemoryRange.allocate<u8>(4);
-			CodecOps.writeF32LE(c1, 0, 0.8);
+			Bytes.writeF32LE(c1, 0, 0.8);
 			stg.writeBytes(64, c0);
 			stg.writeBytes(96, c1);
 			enc.copyBufferToTexture(stg.id, 64, 8, tCmp.id, 0, 0, 0, 2, 2);
@@ -405,7 +405,7 @@ kernel void specCompute(device float *out [[buffer(0)]], uint gid [[thread_posit
 	out[gid] = kScale * float(gid + 1);
 }
 """
-        code = f"""import Library.Core.Bytes.CodecOps;
+        code = f"""import Library.Core.Bytes.Bytes;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
@@ -421,10 +421,10 @@ import Library.GPU.SoftwareRaster;
 
 MemoryRange<u8> packF32x4(f32 x, f32 y, f32 z, f32 w) {{
 	MemoryRange<u8> b = MemoryRange.allocate<u8>(16);
-	CodecOps.writeF32LE(b, 0, x);
-	CodecOps.writeF32LE(b, 4, y);
-	CodecOps.writeF32LE(b, 8, z);
-	CodecOps.writeF32LE(b, 12, w);
+	Bytes.writeF32LE(b, 0, x);
+	Bytes.writeF32LE(b, 4, y);
+	Bytes.writeF32LE(b, 8, z);
+	Bytes.writeF32LE(b, 12, w);
 	return b;
 }}
 
@@ -681,8 +681,8 @@ Vector<MemoryRange<u8>> runRound2Suite(GpuDevice dev, string msl, bool isMetal) 
 		out.push(colD.readMipBytes(0, 0));
 		MemoryRange<u8> dsBytes = dsTex.readMipBytes(0, 0);
 		i64 dsRp = dsTex.mipRowPitch(0);
-		u8 leftS = u8((CodecOps.readU32LE(dsBytes, 4 * dsRp + 1 * 4) >> 24) & 0xFF);
-		u8 rightS = u8((CodecOps.readU32LE(dsBytes, 4 * dsRp + 6 * 4) >> 24) & 0xFF);
+		u8 leftS = u8((Bytes.readU32LE(dsBytes, 4 * dsRp + 1 * 4) >> 24) & 0xFF);
+		u8 rightS = u8((Bytes.readU32LE(dsBytes, 4 * dsRp + 6 * 4) >> 24) & 0xFF);
 		if (leftS != 0 || rightS != 77) {{
 			throw StateError(f"discard-before-stencil mismatch: left={{leftS}} right={{rightS}}");
 		}}
@@ -775,8 +775,8 @@ Vector<MemoryRange<u8>> runRound2Suite(GpuDevice dev, string msl, bool isMetal) 
 		out.push(ovrPx);
 		MemoryRange<u8> cRes = MemoryRange.allocate<u8>(16);
 		cOut.readInto(0, cRes, 0, 16);
-		f32 c0 = CodecOps.readF32LE(cRes, 0);
-		f32 c3 = CodecOps.readF32LE(cRes, 12);
+		f32 c0 = Bytes.readF32LE(cRes, 0);
+		f32 c3 = Bytes.readF32LE(cRes, 12);
 		if (Math.absFloat(f64(c0 - 3.0)) > 0.01 || Math.absFloat(f64(c3 - 12.0)) > 0.01) {{
 			throw StateError(f"compute spec override mismatch: c0={{c0}} c3={{c3}}");
 		}}

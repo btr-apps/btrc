@@ -257,20 +257,20 @@ void main() {
         big_b = (1 << 40) + 1234567890123
 
         lines, _ = _run_prog("""
-import Library.Core.Bytes.{Bytes, Bits, BitStream, Base64, Hex, CRC32, Fnv1a64};
+import Library.Core.Bytes.{Base64, Bits, BitStream, ByteReader, Bytes, ByteWriter, CRC32, Fnv1a64, Hex};
 import Library.Core.Math.{Int128, Random};
 
 void main() {
-	// BinaryReader/ByteBuffer LE/BE + float round-trip + negative capacity guard
+	// ByteReader/ByteWriter LE/BE + float round-trip + negative capacity guard
 	bool negCapErr = false;
-	try { ByteBuffer(-1); } catch (InvalidArgumentError e) { negCapErr = true; }
-	ByteBuffer bb = ByteBuffer();
+	try { ByteWriter(-1); } catch (InvalidArgumentError e) { negCapErr = true; }
+	ByteWriter bb = ByteWriter();
 	bb.writeU8(0x42);
 	bb.writeU16LE(0x1234); bb.writeU16BE(0x5678);
 	bb.writeU32LE(0xDEADBEEF); bb.writeU32BE(0xCAFEBABE);
 	bb.writeU64LE(0x0123456789ABCDEF); bb.writeU64BE(0xFEDCBA9876543210);
 	bb.writeF32LE(f32(-12.25)); bb.writeF64LE(3.141592653589793);
-	BinaryReader br = BinaryReader(bb.toMemoryRange());
+	ByteReader br = ByteReader(bb.toMemoryRange());
 	bool binOk = negCapErr && br.readU8() == 0x42 && br.readU16LE() == 0x1234 && br.readU16BE() == 0x5678
 		&& br.readU32LE() == 0xDEADBEEF && br.readU32BE() == 0xCAFEBABE
 		&& br.readU64LE() == 0x0123456789ABCDEF && br.readU64BE() == 0xFEDCBA9876543210
@@ -368,7 +368,11 @@ void main() {
 
     def test_text_utf8_unicode_plurals_glob_and_regex_redos(self):
         lines, elapsed_ms = _run_prog("""
+import Library.Core.Bytes.Bits;
+import Library.Core.Bytes.ByteReader;
 import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
+import Library.Core.Bytes.Hex;
 import Library.Core.Text.Locale;
 import Library.Core.Text.UTF8;
 import Library.Core.Text.Unicode;
@@ -378,17 +382,17 @@ import Library.Core.Text.Regex;
 
 void main() {
 	// UTF8 strict validation + Unicode §3.9 maximal-subpart lossy + UTF-16LE surrogate pairs + Locale
-	MemoryRange<u8> overlong = Bytes.hexDecode("c080");
-	MemoryRange<u8> surr = Bytes.hexDecode("eda080");
-	MemoryRange<u8> oob = Bytes.hexDecode("f4908080");
+	MemoryRange<u8> overlong = Hex.decode("c080");
+	MemoryRange<u8> surr = Hex.decode("eda080");
+	MemoryRange<u8> oob = Hex.decode("f4908080");
 	StringBuilder emSb = StringBuilder();
 	emSb.append("Hi "); emSb.appendChar(0x1F600); emSb.appendChar(0x4E2D);
 	string em = emSb.toString();
 	MemoryRange<u8> u16 = UTF8.encodeUTF16LE(em);
 	MemoryRange<u16> u16z = UTF8.encodeUTF16UnitsNullTerminated(em);
-	bool maxSubpartOk = UTF8.toCodePoints(UTF8.decodeLossy(Bytes.hexDecode("e282"))).length == 1
-		&& UTF8.toCodePoints(UTF8.decodeLossy(Bytes.hexDecode("f09f98"))).length == 1
-		&& UTF8.toCodePoints(UTF8.decodeLossy(Bytes.hexDecode("e08080"))).length == 3
+	bool maxSubpartOk = UTF8.toCodePoints(UTF8.decodeLossy(Hex.decode("e282"))).length == 1
+		&& UTF8.toCodePoints(UTF8.decodeLossy(Hex.decode("f09f98"))).length == 1
+		&& UTF8.toCodePoints(UTF8.decodeLossy(Hex.decode("e08080"))).length == 3
 		&& UTF8.toCodePoints(UTF8.decodeLossy(surr)).length == 3
 		&& UTF8.decodeUTF16UnitsNullTerminated(u16z) == em
 		&& UTF8.encode(0x41).length == 1 && UTF8.encode(0x00E9).length == 2
@@ -606,20 +610,24 @@ void main() {
         py_zip = zbuf.getvalue()
 
         lines, _ = _run_prog("""
+import Library.Core.Bytes.Bits;
+import Library.Core.Bytes.ByteReader;
 import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
+import Library.Core.Bytes.Hex;
 import Library.Core.Compression.{Adler32, Brotli, CompressionError, Deflate, Gzip, Zip, Zlib};
 
 @realtime u32 adlerComputeRt(MemoryRange<u8> data) { return Adler32.compute(data); }
 
 void main() {
 	Vector<string> args = Runtime.args();
-	MemoryRange<u8> orig = Bytes.hexDecode(args[1]);
-	MemoryRange<u8> pStored = Bytes.hexDecode(args[2]);
-	MemoryRange<u8> pFixed = Bytes.hexDecode(args[3]);
-	MemoryRange<u8> pDyn = Bytes.hexDecode(args[4]);
-	MemoryRange<u8> pZlib = Bytes.hexDecode(args[5]);
-	MemoryRange<u8> pGzip = Bytes.hexDecode(args[6]);
-	MemoryRange<u8> pZip = Bytes.hexDecode(args[7]);
+	MemoryRange<u8> orig = Hex.decode(args[1]);
+	MemoryRange<u8> pStored = Hex.decode(args[2]);
+	MemoryRange<u8> pFixed = Hex.decode(args[3]);
+	MemoryRange<u8> pDyn = Hex.decode(args[4]);
+	MemoryRange<u8> pZlib = Hex.decode(args[5]);
+	MemoryRange<u8> pGzip = Hex.decode(args[6]);
+	MemoryRange<u8> pZip = Hex.decode(args[7]);
 
 	// Decode all Python-generated streams
 	Console.print(f"adler:{Adler32.compute(orig)}");
@@ -635,13 +643,13 @@ void main() {
 	Console.print(f"py_zip:{pyZipOk}");
 
 	// Emit btrc-compressed streams for Python to verify!
-	Console.print("OUT_DEF:" + Bytes.hexEncode(Deflate.compress(orig)));
-	Console.print("OUT_ZLIB:" + Bytes.hexEncode(Zlib.compress(orig)));
-	Console.print("OUT_GZIP:" + Bytes.hexEncode(Gzip.compress(orig, "payload.bin")));
+	Console.print("OUT_DEF:" + Hex.encode(Deflate.compress(orig)));
+	Console.print("OUT_ZLIB:" + Hex.encode(Zlib.compress(orig)));
+	Console.print("OUT_GZIP:" + Hex.encode(Gzip.compress(orig, "payload.bin")));
 	ZipWriter zw = ZipWriter();
 	zw.addText("hello.txt", "Hello from btrc ZipWriter!", false);
 	zw.addEntry("blob.bin", orig, true);
-	Console.print("OUT_ZIP:" + Bytes.hexEncode(zw.finish()));
+	Console.print("OUT_ZIP:" + Hex.encode(zw.finish()));
 
 	// Brotli round-trip + decompression bomb guards on Gzip, Zlib, Brotli
 	MemoryRange<u8> empty = MemoryRange.allocate<u8>(0);
@@ -842,7 +850,7 @@ void main() {
         )
 
         lines, _ = _run_prog("""
-import Library.Core.Bytes.{Bytes, BitStream, Bits};
+import Library.Core.Bytes.{Bits, BitStream, ByteReader, Bytes, ByteWriter, Hex};
 import Library.Core.Pools.BufferPool;
 import Library.Core.Compression.{Brotli, CompressionError, Deflate, Gzip, Zip, Zlib};
 import Library.Core.{Commands.Commands, Data.JSON, Data.TOML, Math.Int128, Reactive.Reactive};
@@ -904,17 +912,17 @@ void main() {
 		&& Glob.matchPath("a/**/b", "a/x/y/b") && Glob.matchPath("**/foo.btrc", "foo.btrc") && Glob.matchPath("**/foo.btrc", "bar/foo.btrc");
 	Console.print(f"glob_strict:{globOk}");
 
-	bool zipBad = zipFails(Bytes.hexDecode(args[1])) && zipFails(Bytes.hexDecode(args[2]))
-		&& zipFails(Bytes.hexDecode(args[3])) && zipFails(Bytes.hexDecode(args[4]));
+	bool zipBad = zipFails(Hex.decode(args[1])) && zipFails(Hex.decode(args[2]))
+		&& zipFails(Hex.decode(args[3])) && zipFails(Hex.decode(args[4]));
 	Console.print(f"zip_strict:{zipBad}");
 
-	bool brBad = brotliFailsMsg(Bytes.hexDecode(args[8]), "duplicate") && brotliFailsMsg(Bytes.hexDecode(args[9]), "code-length");
-	bool brPos = Bytes.toString(Brotli.decompress(Bytes.hexDecode(args[10]))) == "AZ"
-		&& Bytes.toString(Brotli.decompress(Bytes.hexDecode(args[11]))) == "ABCD";
-	bool defBad = false; try { Deflate.decompress(Bytes.hexDecode("0101000000")); } catch (CompressionError e) { defBad = true; }
-	bool zlBad = false; try { Zlib.decompress(Bytes.hexDecode(args[7])); } catch (CompressionError e) { zlBad = true; }
-	bool gzCrc = false; try { Gzip.decompress(Bytes.hexDecode(args[5])); } catch (CompressionError e) { gzCrc = true; }
-	bool gzHcrc = false; try { Gzip.decompress(Bytes.hexDecode(args[6])); } catch (CompressionError e) { gzHcrc = true; }
+	bool brBad = brotliFailsMsg(Hex.decode(args[8]), "duplicate") && brotliFailsMsg(Hex.decode(args[9]), "code-length");
+	bool brPos = string.fromBytes(Brotli.decompress(Hex.decode(args[10]))) == "AZ"
+		&& string.fromBytes(Brotli.decompress(Hex.decode(args[11]))) == "ABCD";
+	bool defBad = false; try { Deflate.decompress(Hex.decode("0101000000")); } catch (CompressionError e) { defBad = true; }
+	bool zlBad = false; try { Zlib.decompress(Hex.decode(args[7])); } catch (CompressionError e) { zlBad = true; }
+	bool gzCrc = false; try { Gzip.decompress(Hex.decode(args[5])); } catch (CompressionError e) { gzCrc = true; }
+	bool gzHcrc = false; try { Gzip.decompress(Hex.decode(args[6])); } catch (CompressionError e) { gzHcrc = true; }
 	Console.print(f"comp_strict:{brBad && brPos && defBad && zlBad && gzCrc && gzHcrc}");
 
 	Holder st = Holder();
@@ -958,9 +966,9 @@ void main() {
 	bool i128Div0 = false; try { Int128.fromI64(1) / Int128.zero(); } catch (ArithmeticError e) { i128Div0 = true; }
 	string i128Min = Int128(0x8000000000000000, 0).toString();
 	bool dtBad = false; try { DateTime(2023, 2, 29); } catch (InvalidArgumentError e) { dtBad = true; }
-	bool u16Bad = false; try { UTF8.decodeUTF16LE(Bytes.hexDecode("00d8"), false); } catch (FormatError e) { u16Bad = true; }
-	string u16Odd = UTF8.decodeUTF16LE(Bytes.hexDecode("4100ff"), true);
-	bool u8Trunc = !UTF8.isValid(Bytes.hexDecode("e282"));
+	bool u16Bad = false; try { UTF8.decodeUTF16LE(Hex.decode("00d8"), false); } catch (FormatError e) { u16Bad = true; }
+	string u16Odd = UTF8.decodeUTF16LE(Hex.decode("4100ff"), true);
+	bool u8Trunc = !UTF8.isValid(Hex.decode("e282"));
 	bool misc = Bits.bitReverseLow(1, 0) == 0 && Duration(-9223372036854775808).toString().startsWith("-");
 	// Round-1 regression checks: Regex NFA budget, JSON finite/UTF-8, TOML 4-5 quotes/UTF-8, BufferPool double-release.
 	bool reBomb = regexFails("((((a{10}){10}){10}){10})");

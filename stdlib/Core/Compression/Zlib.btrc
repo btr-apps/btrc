@@ -1,6 +1,6 @@
 //! Zlib: RFC 1950 Zlib compression and decompression wrapping `Deflate` + `Adler32`.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.Core.Compression.Adler32;
 import Library.Core.Compression.Deflate;
 import Library.Core.Compression.Inflater;
@@ -18,7 +18,7 @@ public class Zlib {
 		out[0] = 0x78;
 		out[1] = 0x9C;
 		out.copyRange(2, deflated, 0, deflated.length);
-		CodecOps.writeU32BE(out, 2 + deflated.length, adler);
+		Bytes.writeU32BE(out, 2 + deflated.length, adler);
 		return out;
 	}
 

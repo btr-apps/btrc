@@ -12,19 +12,19 @@ import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.Apple.RawAudioUnit;
 import Library.Audio.Devices.Apple.RawCoreAudioHal;
 import Library.Audio.Devices.StreamProgress;
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 
 i64 readHalChannelCount(u32 deviceId, u32 scope) {
 	MemoryRange<u8> raw = readHalProperty(deviceId, kAudioDevicePropertyStreamConfiguration(), scope);
 	if (raw.length < 4) {
 		return 0;
 	}
-	u32 bufferCount = CodecOps.readU32LE(raw, 0);
+	u32 bufferCount = Bytes.readU32LE(raw, 0);
 	i64 stride = AudioBufferRec.byteSize();
 	i64 offset = AudioBufferListRec.byteSize() - stride;
 	i64 total = 0;
 	for (u32 b = 0; b < bufferCount && offset + 4 <= raw.length; b += 1) {
-		total += i64(CodecOps.readU32LE(raw, offset));
+		total += i64(Bytes.readU32LE(raw, offset));
 		offset += stride;
 	}
 	return total;
@@ -45,7 +45,7 @@ Vector<u32> halDeviceIds() {
 	MemoryRange<u8> raw = readHalProperty(kAudioObjectSystemObject(), kAudioHardwarePropertyDevices(), kAudioObjectPropertyScopeGlobal());
 	Vector<u32> ids = Vector<u32>();
 	for (i64 offset = 0; offset + 4 <= raw.length; offset += 4) {
-		ids.push(CodecOps.readU32LE(raw, offset));
+		ids.push(Bytes.readU32LE(raw, offset));
 	}
 	return ids;
 }
@@ -59,17 +59,17 @@ Vector<AudioChannelPosition> halPositions(u32 id, u32 scope, i64 count) {
 	if (raw.length < first) {
 		return [];
 	}
-	u32 kind = CodecOps.readU32LE(raw, 0);
+	u32 kind = Bytes.readU32LE(raw, 0);
 	if (kind == kAudioChannelLayoutTag_UseChannelBitmap()) {
-		return AudioDeviceChannels.fromMask(CodecOps.readU32LE(raw, 4), count);
+		return AudioDeviceChannels.fromMask(Bytes.readU32LE(raw, 4), count);
 	}
 	if (kind != kAudioChannelLayoutTag_UseChannelDescriptions()) {
 		return [];
 	}
 	Vector<u32> labels = [];
 	i64 offset = first;
-	for (u32 i = 0; i < CodecOps.readU32LE(raw, 8) && offset + stride <= raw.length; i += 1) {
-		labels.push(CodecOps.readU32LE(raw, offset));
+	for (u32 i = 0; i < Bytes.readU32LE(raw, 8) && offset + stride <= raw.length; i += 1) {
+		labels.push(Bytes.readU32LE(raw, offset));
 		offset += stride;
 	}
 	return labels.length == count ? positionsOfLabels(labels) : [];
@@ -78,7 +78,7 @@ Vector<AudioChannelPosition> halPositions(u32 id, u32 scope, i64 count) {
 /// The device's channels for stereo sound, which the user chooses in Audio MIDI Setup. The first is 1.
 (i64, i64) halStereoPair(u32 id, u32 scope) {
 	MemoryRange<u8> raw = readHalProperty(id, kAudioDevicePropertyPreferredChannelsForStereo(), scope);
-	return raw.length < 8 ? (0, 0) : (i64(CodecOps.readU32LE(raw, 0)), i64(CodecOps.readU32LE(raw, 4)));
+	return raw.length < 8 ? (0, 0) : (i64(Bytes.readU32LE(raw, 0)), i64(Bytes.readU32LE(raw, 4)));
 }
 
 /// What a device offers in one direction.
@@ -305,7 +305,7 @@ class CoreAudioLateBlocks {
 	i64 hardware = i64(readHalU32(id, kAudioDevicePropertyLatency(), scope));
 	MemoryRange<u8> streams = readHalProperty(id, kAudioDevicePropertyStreams(), scope);
 	if (streams.length >= 4) {
-		hardware += i64(readHalU32(CodecOps.readU32LE(streams, 0), kAudioDevicePropertyLatency(), kAudioObjectPropertyScopeGlobal()));
+		hardware += i64(readHalU32(Bytes.readU32LE(streams, 0), kAudioDevicePropertyLatency(), kAudioObjectPropertyScopeGlobal()));
 	}
 	return (hardware, i64(readHalU32(id, kAudioDevicePropertySafetyOffset(), scope)));
 }
