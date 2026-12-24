@@ -3,7 +3,7 @@
 import Library.Net.NetOsAppleCommon;
 import Library.Net.RawApplePool;
 import Library.Net.RawMacTrust;
-import Library.Net.TlsKeySchedule;
+import Library.Net.TLSKeySchedule;
 import Library.Net.TrustSetting;
 
 /// `errSecNoTrustSettings`: nobody set anything in that domain.
@@ -15,7 +15,7 @@ PlatformError macTrustError(PlatformError e) {
 	return PlatformError(e.operation, e.code, kind = ErrorKind.Other, detail = "macOS doesn't tell which certificates it trusts");
 }
 
-MemoryRange<u8> macCertificateDer(SecRef certificate) {
+MemoryRange<u8> macCertificateDER(SecRef certificate) {
 	SecRef data = SecCertificateCopyData(certificate);
 	MemoryRange<u8> der = MemoryRange.allocate<u8>(i64(NSData_length(data)));
 	NSData_getBytes_length(data, der);
@@ -36,12 +36,12 @@ Vector<SecRef> macItems(SecRef? array) {
 }
 
 /// The roots that Apple ships and those that somebody added to them, in DER. Throws a `PlatformError` if macOS doesn't tell.
-Vector<MemoryRange<u8>> osSystemAnchorDers() {
+Vector<MemoryRange<u8>> osSystemAnchorDERs() {
 	Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
 	PoolRef? pool = applePushAutoreleasePool();
 	try {
 		for certificate in macItems(SecTrustCopyAnchorCertificates()) {
-			out.push(macCertificateDer(certificate));
+			out.push(macCertificateDER(certificate));
 		}
 	} catch (PlatformError e) {
 		throw macTrustError(e);
@@ -96,7 +96,7 @@ Vector<TrustSetting>? macTrustSettings(SecRef certificate, u32 domain) {
 }
 
 /// The certificates that the user or an administrator set to "Never Trust", in DER. Throws a `PlatformError` if macOS doesn't tell.
-Vector<MemoryRange<u8>> osDistrustedDers() {
+Vector<MemoryRange<u8>> osDistrustedDERs() {
 	u32 user = u32(kSecTrustSettingsDomainUser());
 	u32 administrator = u32(kSecTrustSettingsDomainAdmin());
 	Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
@@ -105,7 +105,7 @@ Vector<MemoryRange<u8>> osDistrustedDers() {
 		try {
 			for certificate in macItems(SecTrustSettingsCopyCertificates(domain)) {
 				if (isNeverTrusted(macTrustSettings(certificate, user), macTrustSettings(certificate, administrator))) {
-					out.push(macCertificateDer(certificate));
+					out.push(macCertificateDER(certificate));
 				}
 			}
 		} catch (PlatformError e) {

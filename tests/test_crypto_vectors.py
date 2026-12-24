@@ -209,18 +209,18 @@ import Library.Crypto.{{Errors, RSA}};
 
 /// The signature verifies; another message, salt length or hash, and a change in the first or last byte, don't.
 void check(RSAPublicKey key, MemoryRange<u8> message, MemoryRange<u8> signature) {{
-	bool good = RSA.verifyPss(key, message, signature) && RSA.verifyPssWithHash(key, HashAlgorithm.SHA256, message, signature, 32);
-	bool bad = RSA.verifyPss(key, "other".toBytes(), signature)
-		|| RSA.verifyPssWithHash(key, HashAlgorithm.SHA256, message, signature, 20)
-		|| RSA.verifyPssWithHash(key, HashAlgorithm.SHA256, message, signature, 0)
-		|| RSA.verifyPssWithHash(key, HashAlgorithm.SHA384, message, signature)
-		|| RSA.verifyPss(key, message, signature.slice(1, signature.length - 1));
+	bool good = RSA.verifyPSS(key, message, signature) && RSA.verifyPSSWithHash(key, HashAlgorithm.SHA256, message, signature, 32);
+	bool bad = RSA.verifyPSS(key, "other".toBytes(), signature)
+		|| RSA.verifyPSSWithHash(key, HashAlgorithm.SHA256, message, signature, 20)
+		|| RSA.verifyPSSWithHash(key, HashAlgorithm.SHA256, message, signature, 0)
+		|| RSA.verifyPSSWithHash(key, HashAlgorithm.SHA384, message, signature)
+		|| RSA.verifyPSS(key, message, signature.slice(1, signature.length - 1));
 	signature[0] ^= 1;
-	bad = bad || RSA.verifyPss(key, message, signature);
+	bad = bad || RSA.verifyPSS(key, message, signature);
 	signature[0] ^= 1;
 	i64 end = signature.length - 1;
 	signature[end] ^= 1;
-	bad = bad || RSA.verifyPss(key, message, signature);
+	bad = bad || RSA.verifyPSS(key, message, signature);
 	Console.print(good && !bad);
 }}
 
@@ -235,7 +235,7 @@ void main() {{
 	MemoryRange<u8> last = Hex.decode("{PSS_N}");
 	last[255] -= 1;
 	MemoryRange<u8> none = MemoryRange.allocate<u8>(0);
-	Console.print(RSA.verifyPss(key, none, zero) || RSA.verifyPss(key, none, one) || RSA.verifyPss(key, none, last) || RSA.verifyPss(key, none, n));
+	Console.print(RSA.verifyPSS(key, none, zero) || RSA.verifyPSS(key, none, one) || RSA.verifyPSS(key, none, last) || RSA.verifyPSS(key, none, n));
 }}
 """)
         self.assertEqual(lines, ["true"] * len(PSS_WYCHEPROOF) + ["false"])
@@ -259,14 +259,14 @@ void main() {{
 	MemoryRange<u8> salt = Hex.decode("{salt.hex()}");
 	MemoryRange<u8> message = "btrc".toBytes();
 	RSAPrivateKey plain = RSAPrivateKey(n, e, d);
-	RSAPrivateKey crt = RSAPrivateKey.fromCrt(n, e, d, p, q, dP, dQ, qInv);
+	RSAPrivateKey crt = RSAPrivateKey.fromCRT(n, e, d, p, q, dP, dQ, qInv);
 	// The factors the other way round (qInv then belongs to neither), and one wrong CRT exponent: the signature must still be right.
-	RSAPrivateKey swapped = RSAPrivateKey.fromCrt(n, e, d, q, p, dQ, dP, qInv);
-	RSAPrivateKey wrong = RSAPrivateKey.fromCrt(n, e, d, p, q, dP + BigInt.fromU64(2), dQ, qInv);
-	Console.print(Hex.encode(RSA.signPssWithSalt(plain, message, salt)));
-	Console.print(Hex.encode(RSA.signPssWithSalt(crt, message, salt)));
-	Console.print(Hex.encode(RSA.signPssWithSalt(swapped, message, salt)));
-	Console.print(Hex.encode(RSA.signPssWithSalt(wrong, message, salt)));
+	RSAPrivateKey swapped = RSAPrivateKey.fromCRT(n, e, d, q, p, dQ, dP, qInv);
+	RSAPrivateKey wrong = RSAPrivateKey.fromCRT(n, e, d, p, q, dP + BigInt.fromU64(2), dQ, qInv);
+	Console.print(Hex.encode(RSA.signPSSWithSalt(plain, message, salt)));
+	Console.print(Hex.encode(RSA.signPSSWithSalt(crt, message, salt)));
+	Console.print(Hex.encode(RSA.signPSSWithSalt(swapped, message, salt)));
+	Console.print(Hex.encode(RSA.signPSSWithSalt(wrong, message, salt)));
 }}
 """)
         self.assertEqual(lines, [want] * 4)

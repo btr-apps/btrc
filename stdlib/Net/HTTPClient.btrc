@@ -1,0 +1,167 @@
+//! HTTPClient: HTTP/1.1 requests over TCP or TLS 1.3, with redirects and decompression.
+
+import Library.Net.HTTP;
+import Library.Net.HTTPFraming;
+import Library.Net.HTTPReader;
+import Library.Net.HTTPTransportBackend;
+import Library.Net.SocketDeadline;
+import Library.Net.Transport;
+import Library.Net.URL;
+
+const i32 HTTP_REDIRECT_MOVED = 301;
+const i32 HTTP_REDIRECT_FOUND = 302;
+const i32 HTTP_REDIRECT_SEE_OTHER = 303;
+const i32 HTTP_REDIRECT_TEMP = 307;
+const i32 HTTP_REDIRECT_PERM = 308;
+
+/// Sends HTTP/1.1 requests over TCP or TLS 1.3, follows redirects and decompresses the answers.
+///
+/// Every request opens a connection of its own and closes it again. Proxy settings, of the system or in the environment, aren't read.
+///
+/// On the web only `sendOverTransport` works: a page has no sockets, and `send` and the calls that use it throw a `PlatformError` of kind
+/// `Unsupported`.
+public class HTTPClient {
+	private HTTPClientConfig config;
+	private PlatformHTTPTransportSession session;
+
+	/// Creates an `HTTPClient` using `config` (defaults to cached OS system trust store verification on native targets).
+	public HTTPClient(HTTPClientConfig? config = null) {
+		self.config = config || HTTPClientConfig();
+		self.session = PlatformHTTPTransportSession();
+	}
+
+	private static bool isRedirectStatus(i32 statusCode) {
+		return statusCode == HTTP_REDIRECT_MOVED || statusCode == HTTP_REDIRECT_FOUND || statusCode == HTTP_REDIRECT_SEE_OTHER || statusCode == HTTP_REDIRECT_TEMP || statusCode == HTTP_REDIRECT_PERM;
+	}
+
+	private static bool isSameOrigin(URL a, u16 aPort, URL b, u16 bPort) {
+		return a.scheme == b.scheme && a.host.toLowerAscii() == b.host.toLowerAscii() && aPort == bPort;
+	}
+
+	private static (URL, u16) validateURL(string urlText) {
+		URL url = URL.parse(urlText);
+		if (url.scheme != "http" && url.scheme != "https") {
+			throw InvalidArgumentError(f"unsupported URL scheme '{url.scheme}' (expected 'http' or 'https')");
+		}
+		if (!url.hasAuthority || url.host.isEmpty) {
+			throw FormatError(f"HTTP URL missing host: '{urlText}'");
+		}
+		u16? effPort = url.effectivePort;
+		if (effPort == null) {
+			throw FormatError(f"HTTP URL missing port: '{urlText}'");
+		}
+		return (url, effPort);
+	}
+
+	/// Sends one request over `transport`, which is already connected, and reads its answer. The connection stays open: after CONNECT, or with an
+	/// `Upgrade` header after status 101, everything after the answer is still there for the caller to read. Redirects are not followed.
+	///
+	/// The whole request is sent, whatever the server answers in the meantime; see `HTTPFraming.exchange`.
+	public HTTPResponse sendOverTransport(ITransport transport, HTTPMethod method, string urlText, MemoryRange<u8>? body = null, HTTPHeaders? headers = null) {
+		var (url, port) = HTTPClient.validateURL(urlText);
+		var (wireRequest, addedAcceptEncoding) = HTTPFraming.buildWireRequest(method, url, port, body, headers, self.config);
+		HTTPResponse response = HTTPFraming.exchange(transport, method, wireRequest, self.config.limits(), HTTPClient.handsOver(method, headers));
+		return addedAcceptEncoding ? HTTPFraming.decompressIfEncoded(response, self.config.maxBodyBytes) : response;
+	}
+
+	/// Whether the server may turn the connection into something else.
+	private static bool handsOver(HTTPMethod method, HTTPHeaders? headers) {
+		return method == HTTPMethod.Connect || (headers != null && headers.has("Upgrade"));
+	}
+
+	/// Sends a request to `urlText` (`http` or `https`) and returns the answer, with one `requestTimeoutMs` for everything.
+	///
+	/// Redirects are followed as `config` says. One to another server takes no credentials, cookies or client certificate with it, and one
+	/// that `config` doesn't allow is a `PlatformError` of kind `PermissionDenied`.
+	///
+	/// A server that refuses the request, with a status of 300 or more, before it has all of it gets no more of it.
+	///
+	/// On the web this always throws a `PlatformError` of kind `Unsupported`: the answer of `fetch` arrives only after the code that asked has
+	/// returned to the browser.
+	public HTTPResponse send(HTTPMethod method, string urlText, MemoryRange<u8>? body = null, HTTPHeaders? headers = null) {
+		if (HTTPClient.handsOver(method, headers)) {
+			throw PlatformError("HTTPClient.send", path = urlText, kind = ErrorKind.Unsupported, detail = "this call closes its connection; use sendOverTransport for CONNECT and for an upgrade");
+		}
+		i32? limitMs = self.config.requestTimeoutMs;
+		if (limitMs != null && limitMs < 0) {
+			throw InvalidArgumentError("requestTimeoutMs must not be negative; null is no limit");
+		}
+		i64? deadlineNs = limitMs == null ? null : SocketDeadline.after(limitMs);
+		var (url, port) = HTTPClient.validateURL(urlText);
+		HTTPRequest request = HTTPRequest(method, "", HTTPFraming.copyHeaders(headers), body);
+		bool showsIdentity = true;
+		for (i64 hops = 0; true; hops += 1) {
+			HTTPResponse response = self.session.exchange(url, port, request.method, request.body, request.headers, self.config, showsIdentity, deadlineNs);
+			string location = HTTPReader.trimBlanks(response.headers.get("Location") || "");
+			if (!self.config.followRedirects || !HTTPClient.isRedirectStatus(response.statusCode) || location.isEmpty) {
+				return response;
+			}
+			if (hops >= self.config.maxRedirects) {
+				throw FormatError(f"exceeded maximum HTTP redirect limit ({self.config.maxRedirects})");
+			}
+			var (next, nextPort) = HTTPClient.validateURL(url.resolve(location).toString());
+			if (url.scheme == "https" && next.scheme == "http" && !self.config.followInsecureRedirects) {
+				throw PlatformError("HTTPClient.send", path = next.toString(), kind = ErrorKind.PermissionDenied, detail = "refused a redirect from https to http (see followInsecureRedirects)");
+			}
+			HTTPClient.redirect(request, response.statusCode);
+			if (!HTTPClient.isSameOrigin(url, port, next, nextPort)) {
+				if (request.body.length > 0 && !self.config.resendBodyToOtherOrigin) {
+					throw PlatformError("HTTPClient.send", path = next.toString(), kind = ErrorKind.PermissionDenied, detail = "refused to send the body on to another server (see resendBodyToOtherOrigin)");
+				}
+				HTTPFraming.removeSecrets(request.headers);
+				showsIdentity = false;
+			}
+			url = next;
+			port = nextPort;
+		}
+		throw StateError("unreachable");
+	}
+
+	/// Makes `request` the one that follows a redirect (RFC 9110, 15.4): GET without a body after 303, and for a POST also after 301 and 302.
+	private static void redirect(HTTPRequest request, i32 statusCode) {
+		bool wasPost = request.method == HTTPMethod.Post && (statusCode == HTTP_REDIRECT_MOVED || statusCode == HTTP_REDIRECT_FOUND);
+		if (statusCode != HTTP_REDIRECT_SEE_OTHER && !wasPost) {
+			return;
+		}
+		if (request.method != HTTPMethod.Head) {
+			request.method = HTTPMethod.Get;
+		}
+		request.body = MemoryRange.allocate<u8>(0);
+		HTTPFraming.removeBodyHeaders(request.headers);
+	}
+
+	/// Performs an HTTP/HTTPS `GET` request against `urlText`.
+	public HTTPResponse get(string urlText, HTTPHeaders? headers = null) {
+		return self.send(HTTPMethod.Get, urlText, null, headers);
+	}
+
+	/// Performs an HTTP/HTTPS `HEAD` request against `urlText`.
+	public HTTPResponse head(string urlText, HTTPHeaders? headers = null) {
+		return self.send(HTTPMethod.Head, urlText, null, headers);
+	}
+
+	/// Performs an HTTP/HTTPS `POST` request with raw `body` bytes against `urlText`.
+	public HTTPResponse post(string urlText, MemoryRange<u8> body, HTTPHeaders? headers = null) {
+		return self.send(HTTPMethod.Post, urlText, body, headers);
+	}
+
+	/// Performs an HTTP/HTTPS `PUT` request with raw `body` bytes against `urlText`.
+	public HTTPResponse put(string urlText, MemoryRange<u8> body, HTTPHeaders? headers = null) {
+		return self.send(HTTPMethod.Put, urlText, body, headers);
+	}
+
+	/// Performs an HTTP/HTTPS `PATCH` request with raw `body` bytes against `urlText`.
+	public HTTPResponse patch(string urlText, MemoryRange<u8> body, HTTPHeaders? headers = null) {
+		return self.send(HTTPMethod.Patch, urlText, body, headers);
+	}
+
+	/// Performs an HTTP/HTTPS `DELETE` request against `urlText`.
+	public HTTPResponse delete(string urlText, HTTPHeaders? headers = null) {
+		return self.send(HTTPMethod.Delete, urlText, null, headers);
+	}
+
+	/// Performs an HTTP/HTTPS `POST` request with UTF-8 `bodyText` against `urlText`.
+	public HTTPResponse postText(string urlText, string bodyText, HTTPHeaders? headers = null) {
+		return self.send(HTTPMethod.Post, urlText, bodyText.toBytes(), headers);
+	}
+}

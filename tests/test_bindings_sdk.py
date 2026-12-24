@@ -47,7 +47,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     "\tMemoryRange<i64> nums = MemoryRange.allocate<i64>(5);\n"
                     "\tfor (i64 i = 0; i < 5; i += 1) { nums[i] = i + 1; }\n"
                     "\tnums.slice(1, 3).copyFrom(nums.slice(0, 3));\n"
-                    "\tstring.printLine(f\"{caught} len={v.length} vals={nums[0]},{nums[1]},{nums[2]},{nums[3]},{nums[4]}\");\n"
+                    "\tConsole.print(f\"{caught} len={v.length} vals={nums[0]},{nums[1]},{nums[2]},{nums[3]},{nums[4]}\");\n"
                     "}\n"
                 ),
             })
@@ -67,7 +67,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     '[[native.bindings]]\nmodule = "MissApp.Api"\nconventions = "c"\n'
                     'header = ["later.h"]\nsymbols = ["inc"]\n'
                 ),
-                "Main.btrc": "import MissApp.Api;\nvoid main() {\n\tstring.printLine(f\"{inc(41)}\");\n}\n",
+                "Main.btrc": "import MissApp.Api;\nvoid main() {\n\tConsole.print(f\"{inc(41)}\");\n}\n",
             })
             rm1 = build.build(pkg_miss, store, jobs=1)
             self.assertTrue(any("E0144" in d for d in rm1.diagnostics), rm1.diagnostics)
@@ -85,7 +85,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     '[[native.bindings]]\nmodule = "TransMissApp.Api"\nconventions = "c"\n'
                     'header = ["parent.h"]\nsymbols = ["tinc"]\n'
                 ),
-                "Main.btrc": "import TransMissApp.Api;\nvoid main() {\n\tstring.printLine(f\"{tinc(40)}\");\n}\n",
+                "Main.btrc": "import TransMissApp.Api;\nvoid main() {\n\tConsole.print(f\"{tinc(40)}\");\n}\n",
             })
             rt1 = build.build(pkg_tmiss, store, jobs=1)
             self.assertTrue(any("E0144" in d for d in rt1.diagnostics), rt1.diagnostics)
@@ -104,7 +104,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                         '[[native.bindings]]\nmodule = "ConvFixApp.Alt"\nconventions = "my_alt"\n'
                         'conventions-file = "my_conv.btrd"\nsdk-header = ["unistd.h"]\nsymbols = ["getpid"]\n'
                     ),
-                    "Main.btrc": "import ConvFixApp.Alt;\nvoid main() {\n\tstring.printLine(f\"{getpid() > 0}\");\n}\n",
+                    "Main.btrc": "import ConvFixApp.Alt;\nvoid main() {\n\tConsole.print(f\"{getpid() > 0}\");\n}\n",
                 })
                 rcf1 = build.build(pkg_cfix, store, jobs=1)
                 self.assertTrue(any("E0144" in d for d in rcf1.diagnostics), rcf1.diagnostics)
@@ -120,7 +120,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     '[[native.bindings]]\nmodule = "SdkIncApp.Ext"\nconventions = "c"\n'
                     'include-dirs = ["inc"]\nsdk-header = ["ext_api.h"]\nsymbols = ["ext_val"]\n'
                 ),
-                "Main.btrc": "import SdkIncApp.Ext;\nvoid main() {\n\tstring.printLine(f\"{ext_val()}\");\n}\n",
+                "Main.btrc": "import SdkIncApp.Ext;\nvoid main() {\n\tConsole.print(f\"{ext_val()}\");\n}\n",
             })
             rs1 = build.build(pkg_inc, store, jobs=1)
             self.assertEqual(rs1.diagnostics, [], rs1.diagnostics)
@@ -141,7 +141,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     '[[native.bindings]]\nmodule = "DepthCacheApp.Api"\nconventions = "c"\n'
                     'include-dirs = ["inc"]\nsdk-header = ["a.h", "b.h"]\nsymbols = ["deep_v"]\n'
                 ),
-                "Main.btrc": "import DepthCacheApp.Api;\nvoid main() {\n\tstring.printLine(f\"{deep_v()}\");\n}\n",
+                "Main.btrc": "import DepthCacheApp.Api;\nvoid main() {\n\tConsole.print(f\"{deep_v()}\");\n}\n",
             })
             rd1 = build.build(pkg_dep, store, jobs=1)
             self.assertEqual(rd1.diagnostics, [], rd1.diagnostics)
@@ -158,7 +158,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     '[[native.bindings]]\nmodule = "ShadowApp.Api"\nconventions = "c"\n'
                     'include-dirs = ["inc1", "inc2"]\nheader = ["foo.h"]\nsymbols = ["sh_v"]\n'
                 ),
-                "Main.btrc": "import ShadowApp.Api;\nvoid main() {\n\tstring.printLine(f\"{sh_v()}\");\n}\n",
+                "Main.btrc": "import ShadowApp.Api;\nvoid main() {\n\tConsole.print(f\"{sh_v()}\");\n}\n",
             })
             rsh1 = build.build(pkg_sh, store, jobs=1)
             self.assertEqual(rsh1.diagnostics, [], rsh1.diagnostics)
@@ -175,7 +175,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     '[[native.bindings]]\nmodule = "SdkMissApp.Api"\nconventions = "c"\n'
                     'include-dirs = ["inc"]\nsdk-header = ["a.h"]\nsymbols = ["sm_v"]\n'
                 ),
-                "Main.btrc": "import SdkMissApp.Api;\nvoid main() {\n\tstring.printLine(f\"{sm_v()}\");\n}\n",
+                "Main.btrc": "import SdkMissApp.Api;\nvoid main() {\n\tConsole.print(f\"{sm_v()}\");\n}\n",
             })
             rsm1 = build.build(pkg_sm, store, jobs=1)
             self.assertTrue(any("E0144" in d for d in rsm1.diagnostics), rsm1.diagnostics)
@@ -193,7 +193,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     '[[native.bindings]]\nmodule = "MoveEdgeApp.Api"\nconventions = "apple"\n'
                     'header = ["d1/a.h", "d2/b.h"]\nsymbols = ["mv_fn"]\n'
                 ),
-                "Main.btrc": "import MoveEdgeApp.Api;\nvoid main() {\n\tstring.printLine(f\"{mv_fn()}\");\n}\n",
+                "Main.btrc": "import MoveEdgeApp.Api;\nvoid main() {\n\tConsole.print(f\"{mv_fn()}\");\n}\n",
             })
             rmv1 = build.build(pkg_mv, store, jobs=1)
             self.assertEqual(rmv1.diagnostics, [], rmv1.diagnostics)
@@ -212,7 +212,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     '[[native.bindings]]\nmodule = "CompileMoveApp.Api"\nconventions = "c"\n'
                     'header = ["d1/a.h", "d2/b.h"]\nsymbols = ["cmv_fn"]\n'
                 ),
-                "Main.btrc": "import CompileMoveApp.Api;\nvoid main() {\n\tstring.printLine(f\"{cmv_fn()}\");\n}\n",
+                "Main.btrc": "import CompileMoveApp.Api;\nvoid main() {\n\tConsole.print(f\"{cmv_fn()}\");\n}\n",
             })
             rcm1 = build.build(pkg_cmv, store, jobs=1)
             self.assertEqual(rcm1.diagnostics, [], rcm1.diagnostics)
@@ -251,7 +251,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     'header = ["aux.h"]\nsymbols = ["bump"]\n'
                 ),
                 "Math.btrc": "public i32 compute(i32 v) {\n\treturn triple(v) + 1;\n}\n",
-                "Main.btrc": "import IncApp.Math;\nimport IncApp.Aux;\nvoid main() {\n\tstring.printLine(f\"{compute(7) + bump(0)}\");\n}\n",
+                "Main.btrc": "import IncApp.Math;\nimport IncApp.Aux;\nvoid main() {\n\tConsole.print(f\"{compute(7) + bump(0)}\");\n}\n",
             })
             r1 = build.build(pkg, store, jobs=2)
             self.assertEqual(r1.diagnostics, [], r1.diagnostics)
@@ -306,7 +306,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     "\tCFile? f = fopen(\"/dev/null\", \"r\");\n"
                     "\tbool opened = false;\n"
                     "\tif (f != null) { opened = true; f.close(); }\n"
-                    "\tstring.printLine(f\"pid={pid > 0} wrote={wrote} got={got} back={back} err={caught} devnull={opened}\");\n"
+                    "\tConsole.print(f\"pid={pid > 0} wrote={wrote} got={got} back={back} err={caught} devnull={opened}\");\n"
                     "}\n"
                 ),
             })
@@ -414,7 +414,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     "\t\t\tif (raw != null) { utf8 = raw; }\n"
                     "\t\t}\n"
                     "\t}\n"
-                    "\tstring.printLine(f\"len={len} nlen={nlen} eq={eq} ch0={ch0} utf8={utf8} ab={ab_str} enc={defEnc > 0} cwd={hasCwd} dq={hasDq} dt={dt > 0} fe={foreverOk} asc={ordAsc} url={hasUrl} info={hasInfo}\");\n"
+                    "\tConsole.print(f\"len={len} nlen={nlen} eq={eq} ch0={ch0} utf8={utf8} ab={ab_str} enc={defEnc > 0} cwd={hasCwd} dq={hasDq} dt={dt > 0} fe={foreverOk} asc={ordAsc} url={hasUrl} info={hasInfo}\");\n"
                     "}\n"
                 ),
             })
@@ -513,7 +513,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     "import OrderApp.Rev;\nimport OrderApp.Alias;\nimport OrderApp.CFirst;\n"
                     "import OrderApp.ColSafe;\nimport OrderApp.SameName;\n"
                     "void main() {\n\tu64 tid = CFCharacterSetGetTypeID();\n"
-                    "\tstring.printLine(f\"tid={tid > 0} sub={sub_ok()} fl={kObjcFlag()} u64={kU64Max() > 0} fs={from_sub()} pb={pb_ok()} sh={sh_ok()}\");\n}\n"
+                    "\tConsole.print(f\"tid={tid > 0} sub={sub_ok()} fl={kObjcFlag()} u64={kU64Max() > 0} fs={from_sub()} pb={pb_ok()} sh={sh_ok()}\");\n}\n"
                 ),
             })
             ro = build.build(pkg_ord, store, jobs=2)
@@ -533,7 +533,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     '[[native.bindings]]\nmodule = "SibApp.Mod"\nconventions = "c"\n'
                     'include-dirs = ["inc"]\nsdk-header = ["sub/a.h"]\nsymbols = ["sib_val"]\n'
                 ),
-                "Main.btrc": "import SibApp.Mod;\nvoid main() {\n\tstring.printLine(f\"{sib_val()}\");\n}\n",
+                "Main.btrc": "import SibApp.Mod;\nvoid main() {\n\tConsole.print(f\"{sib_val()}\");\n}\n",
             })
             r1 = build.build(pkg_sib, store, jobs=1)
             self.assertEqual(r1.diagnostics, [], r1.diagnostics)
@@ -573,7 +573,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     '[[native.bindings]]\nmodule = "TargetPkg.Api"\nconventions = "c"\n'
                     'header = ["api.h"]\nsymbols = ["api_num"]\n'
                 ),
-                "Main.btrc": "import TargetPkg.Api;\nvoid main() {\n\tstring.printLine(f\"{api_num()}\");\n}\n",
+                "Main.btrc": "import TargetPkg.Api;\nvoid main() {\n\tConsole.print(f\"{api_num()}\");\n}\n",
             })
             prev_cwd = os.getcwd()
             try:
@@ -592,7 +592,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     '[[native.bindings]]\nmodule = "PragmaApp.Mod"\nconventions = "c"\n'
                     'include-dirs = ["."]\nsdk-header = ["dup.h"]\nheader = ["dup.h"]\nsymbols = ["dup_once"]\n'
                 ),
-                "Main.btrc": "import PragmaApp.Mod;\nvoid main() {\n\tstring.printLine(f\"{dup_once()}\");\n}\n",
+                "Main.btrc": "import PragmaApp.Mod;\nvoid main() {\n\tConsole.print(f\"{dup_once()}\");\n}\n",
             })
             # GCC takes two files for one if their contents and their times are the same.
             os.utime(pkg_po / "inc" / "dup.h", (1, 1))
@@ -628,7 +628,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     "\t} catch (PlatformError e) {\n"
                     "\t\ttrapped = e.operation;\n"
                     "\t}\n"
-                    "\tstring.printLine(f\"sum={s} trap={trapped}\");\n"
+                    "\tConsole.print(f\"sum={s} trap={trapped}\");\n"
                     "}\n"
                 ),
             })
@@ -740,7 +740,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 "api.h": "static inline int f(int x) { return x + 1; }\n",
                 "btrc.toml": ('[[native.bindings]]\nmodule = "LocalCName.Mod"\nconventions = "my_c"\n'
                               'conventions-file = "conventions/c.btrd"\nheader = ["api.h"]\nsymbols = ["f"]\n'),
-                "Main.btrc": "import LocalCName.Mod;\nvoid main() { string.printLine(f\"{f(41)}\"); }\n",
+                "Main.btrc": "import LocalCName.Mod;\nvoid main() { Console.print(f\"{f(41)}\"); }\n",
             })
             r_okc = build.build(p_okc, store, jobs=1)
             self.assertEqual(r_okc.diagnostics, [], r_okc.diagnostics)
@@ -975,7 +975,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     "Main.btrc": (
                         "import DispLive.Mod;\n"
                         "void main() {\n"
-                        "\tstring.printLine(\"disp-ok\");\n"
+                        "\tConsole.print(\"disp-ok\");\n"
                         "}\n"
                     ),
                 })
