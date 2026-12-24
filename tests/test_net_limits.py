@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from btrc.build import build
-from test_stdlib_tls import _find_openssl3, _run_ossl
+from test_stdlib_tls import _find_openssl3, _generate_tls_pki, _run_ossl
 
 # The program's limit is 0.5 s. A run that takes longer than this many seconds has no deadline at all.
 KILL_AFTER = 20
@@ -539,6 +539,18 @@ class TestChannelStream(LimitsTestCase):
 SPAWN = """import Library.Crypto.{Channel, Keys};
 import Library.Net.{ChannelStream, Dns, HttpClient, IpAddr, Socket, Tcp, Tls, TlsConfig, Udp};
 
+Ed25519SigningKey key(u8 number) {
+	MemoryRange<u8> seed = MemoryRange.allocate<u8>(32);
+	seed[0] = number;
+	return Ed25519SigningKey.fromSeed(seed);
+}
+
+TrustedKeys trusting(Ed25519SigningKey peer) {
+	TrustedKeys keys = TrustedKeys();
+	keys.add("peer", peer.publicKey());
+	return keys;
+}
+
 void main() {
 	u16 port = u16(Runtime.arg(1).parseI64() || 0);
 	BODY
@@ -567,21 +579,83 @@ SPAWN_OTHERS = """Task<i64> datagram = spawn(() => {
 	Task<bool> found = spawn(() => Dns.resolveAddrs("localhost").length > 0);
 	Task<i64> signed = spawn(() => Ed25519SigningKey.generate().sign("x".toBytes()).length);
 	Console.print(f"{datagram.join()} {found.join()} {signed.join()}");"""
-SPAWN_TLS = """Task<bool> done = spawn(() => {
-		TlsStream tls = TlsStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), TlsConfig("localhost"));
+# The first client connects and says nothing, and the second one is served all the same. HANDSHAKE says where the second handshake runs.
+SPAWN_TLS = """import Library.Crypto.Errors;
+import Library.Net.{IpAddr, Socket, Tcp, Tls, TlsConfig, TlsServer};
+import Library.System.File;
+
+string serve(TlsPendingConnection connection) {
+	TlsStream tls = connection.handshake();
+	try {
+		tls.writeText(string.fromBytes(tls.readExact(5)).toUpperAscii());
+		return "served";
+	} finally {
 		tls.close();
-		return true;
-	});
-	Console.print(done.join());"""
-SPAWN_HTTP = """Task<i64> status = spawn(() => i64(HttpClient().get("http://localhost:1/").statusCode));
-	Console.print(status.join());"""
-SPAWN_CHANNEL = """Task<bool> done = spawn(() => {
-		TcpStream tcp = TcpStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port));
-		ChannelStream channel = ChannelStream.pairAsClient(tcp, ChannelPairing(Ed25519SigningKey.generate()));
-		channel.close();
-		return true;
-	});
-	Console.print(done.join());"""
+	}
+}
+
+string ask(SocketAddr address, string rootPem) {
+	TlsStream tls = TlsStream.connect(address, TlsConfig.withPinnedRootPem("localhost", rootPem));
+	try {
+		tls.writeText("hello");
+		return string.fromBytes(tls.readExact(5));
+	} finally {
+		tls.close();
+	}
+}
+
+void main() {
+	TlsServer server = TlsServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), TlsServerConfig.fromPem(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2))));
+	try {
+		SocketAddr address = server.localAddr();
+		string rootPem = File.readText(Runtime.arg(3));
+		TcpStream silent = TcpStream.connect(address);
+		try {
+			TlsPendingConnection first = server.accept();
+			try {
+				Task<string> answer = spawn(() => ask(address, rootPem));
+				TlsPendingConnection second = server.accept();
+				try {
+					Console.print(HANDSHAKE);
+					Console.print(answer.join());
+				} finally {
+					second.close();
+				}
+			} finally {
+				first.close();
+			}
+		} finally {
+			silent.close();
+		}
+	} finally {
+		server.close();
+	}
+}
+"""
+SPAWN_HTTP = """Task<string> body = spawn(() => HttpClient().get(f"http://127.0.0.1:{port}/").bodyText());
+	Console.print(body.join());"""
+SPAWN_CHANNEL = """TcpListener listener = TcpListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+	try {
+		SocketAddr address = listener.localAddr();
+		Task<string> client = spawn(() => {
+			ChannelStream channel = ChannelStream.client(TcpStream.connect(address), key(1), trusting(key(2)));
+			try {
+				channel.send("over a channel".toBytes());
+				return string.fromBytes(channel.receive() || MemoryRange.allocate<u8>(0));
+			} finally {
+				channel.close();
+			}
+		});
+		ChannelStream channel = ChannelStream.server(listener.accept(), key(2), trusting(key(1)));
+		try {
+			channel.send(channel.receive() || MemoryRange.allocate<u8>(0));
+			Console.print(client.join());
+		} finally {
+			channel.close();
+		}
+	} finally {
+		listener.close();
+	}"""
 
 
 def echoes(conn: socket.socket, done: threading.Event) -> None:
@@ -590,6 +664,11 @@ def echoes(conn: socket.socket, done: threading.Event) -> None:
 
 
 class TestInsideSpawn(LimitsTestCase):
+    def output(self, name: str, program: str, *arguments: str) -> list[str]:
+        done = subprocess.run([self.build(name, program), *arguments], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        return done.stdout.splitlines()
+
     def test_tcp(self) -> None:
         executable = self.build("SpawnTcp", SPAWN.replace("BODY", SPAWN_TCP))
         with peer(echoes) as port:
@@ -601,18 +680,32 @@ class TestInsideSpawn(LimitsTestCase):
         done = subprocess.run([executable, "0"], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
         self.assertEqual((done.stdout.strip(), done.stderr), ("8 true 64", ""))
 
-    # Today: E0136 for each of these, because they call through an interface (ITransport, IDigest, IError), which a task can't yet.
-    @unittest.expectedFailure
-    def test_tls(self) -> None:
-        self.build("SpawnTls", SPAWN.replace("BODY", SPAWN_TLS))
+    def tls_pair(self, name: str, handshake: str) -> list[str]:
+        openssl = _find_openssl3()
+        if openssl is None:
+            self.skipTest("needs OpenSSL 3 to make a certificate")
+        made = _generate_tls_pki(openssl, self.tmp / f"pki-{name}")
+        files = (str(made[each]) for each in ("leaf_ec_chain", "leaf_ec_key", "root_ec"))
+        return self.output(name, SPAWN_TLS.replace("HANDSHAKE", handshake), *files)
 
+    def test_tls_client(self) -> None:
+        self.assertEqual(self.tls_pair("SpawnTlsClient", "serve(second)"), ["served", "HELLO"])
+
+    # Today: E0141 for the connection. A task can't take over an object that another thread has made, even one that nobody else uses.
     @unittest.expectedFailure
+    def test_tls_handshake_of_an_accepted_connection(self) -> None:
+        self.assertEqual(self.tls_pair("SpawnTlsServer", "spawn(() => serve(second)).join()"), ["served", "HELLO"])
+
     def test_http(self) -> None:
-        self.build("SpawnHttp", SPAWN.replace("BODY", SPAWN_HTTP))
+        def answers(conn: socket.socket, done: threading.Event) -> None:
+            conn.recv(4096)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nover http")
 
-    @unittest.expectedFailure
+        with peer(answers) as port:
+            self.assertEqual(self.output("SpawnHttp", SPAWN.replace("BODY", SPAWN_HTTP), str(port)), ["over http"])
+
     def test_channel(self) -> None:
-        self.build("SpawnChannel", SPAWN.replace("BODY", SPAWN_CHANNEL))
+        self.assertEqual(self.output("SpawnChannel", SPAWN.replace("BODY", SPAWN_CHANNEL), "0"), ["over a channel"])
 
 
 if __name__ == "__main__":
