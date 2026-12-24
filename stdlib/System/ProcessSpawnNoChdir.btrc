@@ -1,55 +1,34 @@
 //! Piped child process spawning for POSIX targets without `posix_spawn_file_actions_addchdir_np` (iOS, iPadOS, Android).
 
+import Interop.Posix.Raw;
 import Library.System.Error;
+import Library.System.ProcessRun;
 import Library.System.RawPosix;
 
-const i32 NO_CHDIR_STDIN_FD = 0;
-const i32 NO_CHDIR_STDOUT_FD = 1;
-const i32 NO_CHDIR_STDERR_FD = 2;
-
-void addCloseIfAboveStderr(SpawnFileActions actions, i32 fd) {
-	if (fd > NO_CHDIR_STDERR_FD) {
-		posix_spawn_file_actions_addclose(actions, fd);
-	}
-}
-
-/// Spawns `program` in its own process group with piped stdio, rejecting non-null `cwd` with `SystemErrorKind.Unsupported`.
-i32 spawnChildProcessWithPipes(string program, Vector<string> argv, Vector<string> envp, i32 inReadFd, i32 inWriteFd, i32 outReadFd, i32 outWriteFd, i32 errReadFd, i32 errWriteFd, string? cwd) {
+/// Starts `run.program` in a process group of its own. `outFd` and `errFd` become its output
+/// streams and `inFd` its input. With -1 for `inFd` it shares the input of this program if `run` says so, or else reads nothing.
+/// Every other descriptor that this package opens closes itself in the new program.
+i32 spawnPosixChild(ProcessRun run, Vector<string> argv, Vector<string> envp, i32 inFd, i32 outFd, i32 errFd) {
+	string? cwd = run.cwd;
 	if (cwd != null) {
 		throw SystemError(SystemErrorKind.Unsupported, i32(EOPNOTSUPP()), "Process.run", cwd, "this system can't start a program in another folder");
 	}
 	SpawnFileActions actions = SpawnFileActions();
-	try {
-		posix_spawn_file_actions_init(actions);
-	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, program);
-	}
+	posix_spawn_file_actions_init(actions);
 	try {
 		SpawnAttr attr = SpawnAttr();
+		posix_spawnattr_init(attr);
 		try {
-			posix_spawnattr_init(attr);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, program);
-		}
-		try {
-			try {
-				posix_spawnattr_setflags(attr, i16(POSIX_SPAWN_SETPGROUP()));
-				posix_spawnattr_setpgroup(attr, 0);
-				if (inReadFd >= 0) {
-					posix_spawn_file_actions_adddup2(actions, inReadFd, NO_CHDIR_STDIN_FD);
-					addCloseIfAboveStderr(actions, inReadFd);
-				}
-				addCloseIfAboveStderr(actions, inWriteFd);
-				posix_spawn_file_actions_adddup2(actions, outWriteFd, NO_CHDIR_STDOUT_FD);
-				posix_spawn_file_actions_adddup2(actions, errWriteFd, NO_CHDIR_STDERR_FD);
-				addCloseIfAboveStderr(actions, outReadFd);
-				addCloseIfAboveStderr(actions, outWriteFd);
-				addCloseIfAboveStderr(actions, errReadFd);
-				addCloseIfAboveStderr(actions, errWriteFd);
-				return posix_spawnp(program, actions, attr, argv, envp);
-			} catch (PlatformError e) {
-				throw SystemError.fromPlatformError(e, program);
+			posix_spawnattr_setflags(attr, i16(POSIX_SPAWN_SETPGROUP()));
+			posix_spawnattr_setpgroup(attr, 0);
+			if (inFd >= 0) {
+				posix_spawn_file_actions_adddup2(actions, inFd, i32(STDIN_FILENO()));
+			} else if (!run.shareStdin) {
+				posix_spawn_file_actions_addopen(actions, i32(STDIN_FILENO()), "/dev/null", i32(O_RDONLY()), 0);
 			}
+			posix_spawn_file_actions_adddup2(actions, outFd, i32(STDOUT_FILENO()));
+			posix_spawn_file_actions_adddup2(actions, errFd, i32(STDERR_FILENO()));
+			return posix_spawnp(run.program, actions, attr, argv, envp);
 		} finally {
 			posix_spawnattr_destroy(attr);
 		}

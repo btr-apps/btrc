@@ -111,7 +111,7 @@ public class PipePair {
 	public FileDescriptor reader;
 	public FileDescriptor writer;
 
-	PipePair(@closes FileDescriptor reader, @closes FileDescriptor writer) {
+	public PipePair(@closes FileDescriptor reader, @closes FileDescriptor writer) {
 		self.reader = reader;
 		self.writer = writer;
 	}
@@ -132,6 +132,16 @@ public class PipePair {
 		} finally {
 			r?.close();
 		}
+	}
+
+	/// Closes only the end that reads. Writing fails once every copy of it is closed, in other programs too.
+	@noThrow public void closeReader() {
+		self.reader.close();
+	}
+
+	/// Closes only the end that writes. The reader comes to its end once every copy of it is closed, in other programs too.
+	@noThrow public void closeWriter() {
+		self.writer.close();
 	}
 
 	/// Closes both ends of the pipe.

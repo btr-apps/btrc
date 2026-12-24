@@ -29,13 +29,14 @@ symbols = [
 	"clock_gettime", "nanosleep",
 	"pthread_mutex_init", "pthread_mutex_destroy", "pthread_mutex_lock", "pthread_mutex_unlock",
 	"pthread_cond_init", "pthread_cond_destroy", "pthread_cond_signal", "pthread_cond_broadcast", "pthread_cond_wait",
-	"posix_spawn", "posix_spawnp", "waitpid", "kill",
+	"posix_spawn", "posix_spawnp", "waitpid", "waitid", "kill",
 	"socket", "shutdown", "poll",
 	"O_RDONLY", "O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND",
 	"EINTR", "ERANGE",
 	"SEEK_SET", "SEEK_CUR", "SEEK_END",
 	"S_IFMT", "S_IFDIR", "S_IFREG", "S_IFLNK",
-	"CLOCK_REALTIME", "CLOCK_MONOTONIC", "WNOHANG",
+	"CLOCK_REALTIME", "CLOCK_MONOTONIC", "WNOHANG", "P_PID", "WEXITED", "WNOWAIT",
+	"STDIN_FILENO", "STDOUT_FILENO", "STDERR_FILENO",
 ]
 
 [native.bindings.overrides.open]
@@ -141,6 +142,11 @@ fields = [
 	{ name = "tv_sec", btrc = "sec", type = "i64", c-type = "time_t" },
 	{ name = "tv_nsec", btrc = "nsec", type = "i64", c-type = "long" },
 ]
+
+[[native.bindings.records]]
+name = "SignalInfo"
+c-type = "siginfo_t"
+fields = [{ name = "si_signo", btrc = "signalNumber", type = "i32", read-only = true }]
 
 [[native.bindings.records]]
 name = "PthreadMutex"

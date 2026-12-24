@@ -3,8 +3,8 @@
 @extends(windows) @reader(c)
 convention win_proc;
 
-@map(pattern = "^HANDLE$", name = "WinProcHandle", ownership = "unique",
-	release = "CloseHandle", closes = "false", rawType = "Address<u8>", cType = "HANDLE")
+@map(pattern = "^HANDLE$", name = "WinProcHandle", ownership = "borrowed",
+	rawType = "Address<u8>", cType = "HANDLE")
 handle win_proc_handle;
 
 @map(kind = "buffer_pair", lenNames = "nBufferSize")

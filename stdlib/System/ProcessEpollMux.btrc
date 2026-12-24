@@ -5,11 +5,18 @@ import Interop.Posix.RawLinux;
 import Library.Core.Time.Duration;
 import Library.System.Error;
 import Library.System.RawLinuxEpoll;
+import Library.System.RawLinuxFcntl;
 import Library.System.RawLinuxStdinSock;
+import Library.System.RawPosix;
 
-/// Creates a `(readFd, writeFd)` `AF_UNIX` stream socket pair so `MSG_NOSIGNAL` suppresses `SIGPIPE` per write.
+/// The two ends of a new pipe, which close themselves in every program that another thread starts meanwhile.
+(i32, i32) createPipeFds() {
+	return pipe2(i32(O_CLOEXEC()));
+}
+
+/// Like `createPipeFds`, but sockets: `MSG_NOSIGNAL`, which keeps `SIGPIPE` away from each write, only works for those.
 (i32, i32) createStdinFdPair() {
-	return socketpair(i32(AF_UNIX()), i32(SOCK_STREAM()), 0);
+	return socketpair(i32(AF_UNIX()), i32(SOCK_STREAM() | SOCK_CLOEXEC()), 0);
 }
 
 /// No-op on Linux/Android where `MSG_NOSIGNAL` is supplied per `send()` call.

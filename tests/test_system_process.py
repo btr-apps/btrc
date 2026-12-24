@@ -43,6 +43,13 @@ void run(string command, string a, string b) {
 		Console.print(f"{out.exitCode} {out.stdout.length} {out.stdout.trim()}");
 	} else if (command == "flood") {
 		Console.print(Process.run("/bin/sh", ["-c", a]).stdout.length);
+	} else if (command == "share") {
+		Console.print(Process.run("cat", shareStdin = true).stdout);
+	} else if (command == "feed") {
+		MemoryRange<u8> given = MemoryRange.allocate<u8>(i64(a.parseI64() || 0));
+		given.fill('x');
+		Console.print(Process.run("cat", stdinData = given).stdout.length);
+		Console.print(Process.runStatus("true", stdinData = given));
 	} else if (command == "memory") {
 		useMemory(200000000);
 		Console.print(ProcessMetrics.sample().rssBytes);
@@ -141,13 +148,9 @@ class TestSystemProcess(unittest.TestCase):
 
     # Child processes
 
-    @unittest.expectedFailure
-    # The child reads the input of the program that started it.
     def test_a_child_reads_nothing_unless_it_is_given_something(self):
         self.assertEqual(self.run_tool("shell", "cat", given="not for the child"), "0 0 ")
 
-    @unittest.expectedFailure
-    # The number is free by then, so another process could have it: SIGKILL would end that one.
     def test_a_child_that_has_ended_keeps_its_number_until_the_deadline(self):
         # The shell ends at once. What it started holds the pipe, so the run goes on until the deadline.
         child = self.start("shell", "echo $$ > number; sleep 60 &", "4000")
@@ -159,12 +162,34 @@ class TestSystemProcess(unittest.TestCase):
         os.kill(int(number.read_text()), 0)
         self.assertEqual(child.communicate(timeout=60)[0], "error TimedOut {}\n".format(60 if sys.platform == "darwin" else 110))
 
-    @unittest.expectedFailure
-    # It keeps all of it, however much that is, and doesn't look at the clock while there is something to read.
     def test_more_output_than_the_limit_is_an_error(self):
         self.assertEqual(self.run_tool("flood", "head -c 500000000 /dev/zero"), "error of kind 11 0")
         self.assertEqual(self.run_tool("flood", "head -c 500000000 /dev/zero >&2"), "error of kind 11 0")
         self.assertEqual(self.run_tool("flood", "head -c 60000000 /dev/zero"), "60000000")
+
+    def test_a_child_reads_what_it_is_given(self):
+        self.assertEqual(self.run_tool("share", "", given="shared"), "shared")
+        # More than a pipe holds in both directions, and then a child that doesn't read it.
+        self.assertEqual(self.run_tool("feed", "5000000"), "5000000\n0")
+        self.assertEqual(self.run_tool("feed", "0"), "0\n0")
+
+    def test_a_deadline_ends_what_the_child_started(self):
+        self.assertRegex(self.run_tool("shell", "sleep 60 & echo $! > number; wait", "1000"), "^error TimedOut")
+        number = int((self.dir / "number").read_text())
+        for _ in range(500):
+            try:
+                os.kill(number, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.01)
+        self.fail("what the child started still runs")
+
+    def test_a_program_that_ignores_its_children_gets_an_error(self):
+        # The system then reaps the child itself, so nobody can say how it ended.
+        ignored = "import os, signal, sys; signal.signal(signal.SIGCHLD, signal.SIG_IGN); os.execv(sys.argv[1], sys.argv[1:])"
+        done = subprocess.run([sys.executable, "-c", ignored, self.tool, "shell", "exit 3"], cwd=self.dir,
+                              capture_output=True, text=True, timeout=60)
+        self.assertRegex(done.stdout, "^error of kind 11 10$")
 
     # Memory and streams
 

@@ -8,7 +8,12 @@ import Library.System.RawAppleKqueue;
 import Library.System.RawAppleFcntl;
 import Library.System.RawPosix;
 
-/// Creates a `(readFd, writeFd)` pipe pair for child stdin on Apple platforms.
+/// The two ends of a new pipe. Apple has no `pipe2`, so a program that another thread starts in the same instant may inherit them.
+(i32, i32) createPipeFds() {
+	return pipe();
+}
+
+/// The pipe for a child's input.
 (i32, i32) createStdinFdPair() {
 	return pipe();
 }

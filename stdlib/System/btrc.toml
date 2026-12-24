@@ -132,7 +132,7 @@ sdk-header = ["stdio.h", "unistd.h", "fcntl.h", "errno.h", "signal.h", "spawn.h"
 symbols = [
 	"rename", "fcntl",
 	"posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy",
-	"posix_spawn_file_actions_adddup2", "posix_spawn_file_actions_addclose",
+	"posix_spawn_file_actions_adddup2", "posix_spawn_file_actions_addopen",
 	"posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags",
 	"posix_spawnattr_setpgroup", "POSIX_SPAWN_SETPGROUP", "posix_spawnp",
 	"F_GETFL", "F_SETFL", "F_SETFD", "FD_CLOEXEC", "F_DUPFD_CLOEXEC", "O_NONBLOCK", "O_EXCL", "O_CLOEXEC", "_SC_PAGESIZE",
@@ -153,7 +153,7 @@ status = "nonZero"
 status = "none"
 [native.bindings.overrides.posix_spawn_file_actions_adddup2]
 status = "nonZero"
-[native.bindings.overrides.posix_spawn_file_actions_addclose]
+[native.bindings.overrides.posix_spawn_file_actions_addopen]
 status = "nonZero"
 [native.bindings.overrides.posix_spawnattr_init]
 status = "nonZero"
@@ -189,8 +189,8 @@ symbols = ["F_SETNOSIGPIPE", "F_FULLFSYNC", "O_SEARCH"]
 module = "Library.System.RawLinuxFcntl"
 os = ["linux", "android"]
 conventions = "posix"
-sdk-header = ["fcntl.h"]
-symbols = ["O_PATH"]
+sdk-header = ["fcntl.h", "unistd.h"]
+symbols = ["O_PATH", "pipe2"]
 
 # Calls that look a name up in an open folder instead of following a whole path again.
 [[native.bindings]]
@@ -313,7 +313,7 @@ conventions = "posix"
 sdk-header = ["spawn.h"]
 symbols = [
 	"posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy",
-	"posix_spawn_file_actions_adddup2", "posix_spawn_file_actions_addclose",
+	"posix_spawn_file_actions_adddup2", "posix_spawn_file_actions_addopen",
 	"posix_spawn_file_actions_addchdir_np",
 	"posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags",
 	"posix_spawnattr_setpgroup", "POSIX_SPAWN_SETPGROUP", "posix_spawnp",
@@ -325,7 +325,7 @@ status = "nonZero"
 status = "none"
 [native.bindings.overrides.posix_spawn_file_actions_adddup2]
 status = "nonZero"
-[native.bindings.overrides.posix_spawn_file_actions_addclose]
+[native.bindings.overrides.posix_spawn_file_actions_addopen]
 status = "nonZero"
 [native.bindings.overrides.posix_spawn_file_actions_addchdir_np]
 status = "nonZero"
@@ -357,7 +357,7 @@ module = "Library.System.RawLinuxStdinSock"
 os = ["linux", "android"]
 conventions = "posix"
 sdk-header = ["sys/socket.h"]
-symbols = ["socketpair", "send", "AF_UNIX", "SOCK_STREAM", "MSG_NOSIGNAL"]
+symbols = ["socketpair", "send", "AF_UNIX", "SOCK_STREAM", "SOCK_CLOEXEC", "MSG_NOSIGNAL"]
 
 [[native.bindings]]
 module = "Library.System.RawLinuxEpoll"
@@ -628,12 +628,13 @@ symbols = [
 	"JobObjectExtendedLimitInformation", "JOB_OBJECT_LIMIT_BREAKAWAY_OK",
 	"CreateToolhelp32Snapshot", "Process32FirstW", "Process32NextW", "TH32CS_SNAPPROCESS",
 	"GetExitCodeProcess", "TerminateProcess", "CloseHandle", "GetLastError",
+	"GetStdHandle", "STD_INPUT_HANDLE", "GetCurrentProcess", "DuplicateHandle", "DUPLICATE_SAME_ACCESS",
 	"GENERIC_READ", "FILE_SHARE_READ", "FILE_SHARE_WRITE", "OPEN_EXISTING", "FILE_ATTRIBUTE_NORMAL",
 	"PIPE_ACCESS_OUTBOUND", "PIPE_TYPE_BYTE", "PIPE_WAIT", "PIPE_REJECT_REMOTE_CLIENTS",
 	"FILE_FLAG_OVERLAPPED", "FILE_FLAG_FIRST_PIPE_INSTANCE",
 	"HANDLE_FLAG_INHERIT", "STARTF_USESTDHANDLES", "CREATE_UNICODE_ENVIRONMENT", "CREATE_SUSPENDED",
 	"INFINITE", "WAIT_OBJECT_0", "WAIT_TIMEOUT", "WAIT_FAILED",
-	"ERROR_ACCESS_DENIED", "ERROR_BROKEN_PIPE", "ERROR_TIMEOUT", "ERROR_IO_INCOMPLETE", "ERROR_IO_PENDING",
+	"ERROR_FILE_NOT_FOUND", "ERROR_ACCESS_DENIED", "ERROR_BROKEN_PIPE", "ERROR_TIMEOUT", "ERROR_IO_INCOMPLETE", "ERROR_IO_PENDING",
 ]
 
 [native.bindings.overrides.CreateFileW]
@@ -696,8 +697,12 @@ arg5 = "nullable"
 arg6 = "nullable_raw_buffer"
 [native.bindings.overrides.GetExitCodeProcess.parameters]
 arg1 = "out"
-[native.bindings.overrides.CloseHandle.parameters]
-arg0 = "consumed"
+[native.bindings.overrides.GetCurrentProcess]
+status = "none"
+[native.bindings.overrides.GetStdHandle]
+status = "invalidWin"
+[native.bindings.overrides.DuplicateHandle.parameters]
+arg3 = "out"
 
 [[native.bindings.handle-arrays]]
 name = "WinProcHandleArray"
@@ -763,8 +768,8 @@ fields = [
 name = "WinProcessInfo"
 c-type = "PROCESS_INFORMATION"
 fields = [
-	{ name = "hProcess", btrc = "processHandle", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", take = true },
-	{ name = "hThread", btrc = "threadHandle", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", take = true },
+	{ name = "hProcess", btrc = "processHandle", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", read-only = true },
+	{ name = "hThread", btrc = "threadHandle", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", read-only = true },
 	{ name = "dwProcessId", btrc = "processId", type = "u32", read-only = true },
 	{ name = "dwThreadId", btrc = "threadId", type = "u32", read-only = true },
 ]

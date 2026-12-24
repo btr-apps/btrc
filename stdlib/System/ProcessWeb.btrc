@@ -1,6 +1,7 @@
 //! WebAssembly process provider honestly reporting unsupported OS subprocess spawning.
 
 import Library.System.Error;
+import Library.System.ProcessRun;
 import Library.System.SignalTable;
 
 /// Placeholder `@closes` child process handle on WebAssembly where OS subprocesses are unavailable.
@@ -52,14 +53,14 @@ u32 platformProcessEffectiveUid() {
 	throw webNoProcessIdentity("Process.effectiveUid");
 }
 
-@inline @realtime bool platformIsExecutableFile(string candidate) {
-	return false;
+string? platformFindExecutable(string name) {
+	return null;
 }
 
 PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, Vector<string>? env) {
 	throw SystemError(SystemErrorKind.Unsupported, 0, "Process.spawn", program, "subprocesses are not supported on WebAssembly");
 }
 
-(i32, i32, string, string) platformRunProcess(string program, Vector<string>? args, Map<string, string>? env, string? cwd, MemoryRange<u8>? stdinData, i32? timeoutMs) {
-	throw SystemError(SystemErrorKind.Unsupported, 0, "Process.run", program, "subprocesses are not supported on WebAssembly");
+(i32, i32, MemoryRange<u8>, MemoryRange<u8>) platformRunProcess(ProcessRun run) {
+	throw SystemError(SystemErrorKind.Unsupported, 0, "Process.run", run.program, "subprocesses are not supported on WebAssembly");
 }

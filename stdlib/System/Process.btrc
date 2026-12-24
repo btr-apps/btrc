@@ -1,13 +1,13 @@
 //! Shell quoting/splitting, child process handles (`@closes`), typed host signals, and cross-platform captured execution.
 
 import Library.Core.Bytes.Ascii;
+import Library.Core.Text.UTF8;
 import Library.System.CurrentTarget;
-import Library.System.Env;
 import Library.System.ExecPathBackend;
-import Library.System.Path;
 import Library.System.PlatformTable;
 import Library.System.PosixHostTables;
 import Library.System.ProcessBackend;
+import Library.System.ProcessRun;
 import Library.System.SignalTable;
 
 /// Pure-btrc POSIX shell argument quoting, joining, and splitting utilities.
@@ -230,62 +230,11 @@ public class Process {
 		return platformProcessEffectiveUid();
 	}
 
-	private static bool hasNulByte(string text) {
-		for (i64 i = 0; i < text.length; i += 1) {
-			if (text.byteAt(i) == 0) {
-				return true;
-			}
-		}
-		return false;
-	}
-
-	private static string? checkExecutableCandidate(string candidate, bool isWin) {
-		if (candidate.isEmpty || Process.hasNulByte(candidate)) {
-			return null;
-		}
-		if (platformIsExecutableFile(candidate)) {
-			return candidate;
-		}
-		if (isWin && Path.extension(candidate).isEmpty) {
-			string pathext = Env.getOr("PATHEXT", ".COM;.EXE;.BAT;.CMD");
-			for ext in pathext.split(";") {
-				string trimmed = ext.trim();
-				if (trimmed.isEmpty) {
-					continue;
-				}
-				string withExt = candidate + trimmed;
-				if (platformIsExecutableFile(withExt)) {
-					return withExt;
-				}
-			}
-		}
-		return null;
-	}
-
-	/// Resolves an executable path directly (when `name` contains a path separator) or by searching `PATH`,
-	/// returning `null` if not found.
+	/// The path of the program that `name` stands for, or `null` if there is none. A name with a path separator is looked up as it is,
+	/// any other in the folders of `PATH`. On Windows the current folder isn't one of them unless `PATH` names it, `.com`, `.exe`,
+	/// `.bat` and `.cmd` may be left out, and nothing else counts as a program in a folder of `PATH`.
 	public static string? findExecutable(string name) {
-		if (name.isEmpty || Process.hasNulByte(name)) {
-			return null;
-		}
-		bool isWin = currentTargetOs() == TargetOs.Windows;
-		if (name.contains("/") || (isWin && name.contains("\\"))) {
-			return Process.checkExecutableCandidate(name, isWin);
-		}
-		string? pathEnv = Env.get("PATH");
-		if (pathEnv == null || pathEnv.isEmpty) {
-			return null;
-		}
-		string sep = PlatformInfo.current().listSep;
-		for entry in pathEnv.split(sep) {
-			string dir = entry.isEmpty ? "." : entry;
-			string candidate = Path.join(dir, name);
-			string? hit = Process.checkExecutableCandidate(candidate, isWin);
-			if (hit != null) {
-				return hit;
-			}
-		}
-		return null;
+		return name.isEmpty || name.contains("\0") ? null : platformFindExecutable(name);
 	}
 
 	/// Returns the filesystem path of the currently running executable.
@@ -324,22 +273,30 @@ public class Process {
 	}
 
 	/// Spawns `program` with `args` (excluding `argv[0]`) inheriting stdio and full parent environment unless `env` is given.
+	/// `program` is looked up as `findExecutable` does.
 	public static ChildProcess spawn(string program, Vector<string> args, Vector<string>? env = null) {
 		return ChildProcess(platformSpawnProcess(program, args, env));
 	}
 
-	/// Runs `program` with optional `args`, `env` overrides, working directory `cwd`, piped `stdinData`, and `timeoutMs` deadline.
-	/// At the deadline it ends the child and the processes the child started, and throws `SystemErrorKind.TimedOut`.
+	/// Runs `program` to its end and returns what it wrote. It's looked up as `findExecutable` does; give a full path together with `cwd`,
+	/// because systems disagree on which folder a relative one starts from. `args` don't include the program itself, and `env`
+	/// adds to this program's own variables.
+	///
+	/// The program reads `stdinData`, or nothing without it. With `shareStdin` it reads the input of this program instead.
+	///
+	/// After `timeoutMs` the child and the processes it started are ended, and this throws `SystemErrorKind.TimedOut`. The same happens
+	/// with `SystemErrorKind.Other` when it writes more than `maxOutputBytes` to one of its two output streams. Bytes that aren't UTF-8
+	/// become U+FFFD.
 	///
 	/// On Windows a `.bat` or `.cmd` program throws `InvalidArgumentError` for an argument that contains `"`, `%` or a line
 	/// break, because `cmd.exe` could run part of it as a command.
-	public static ProcessOutput run(string program, Vector<string>? args = null, Map<string, string>? env = null, string? cwd = null, MemoryRange<u8>? stdinData = null, i32? timeoutMs = null) {
-		var (exitCode, sig, stdoutText, stderrText) = platformRunProcess(program, args, env, cwd, stdinData, timeoutMs);
-		return ProcessOutput(exitCode, sig, stdoutText, stderrText);
+	public static ProcessOutput run(string program, Vector<string>? args = null, Map<string, string>? env = null, string? cwd = null, MemoryRange<u8>? stdinData = null, i32? timeoutMs = null, bool shareStdin = false, i64 maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES) {
+		var (exitCode, sig, output, errors) = platformRunProcess(ProcessRun(program, args || Vector<string>(), env, cwd, stdinData, timeoutMs, shareStdin, maxOutputBytes));
+		return ProcessOutput(exitCode, sig, UTF8.decodeLossy(output), UTF8.decodeLossy(errors));
 	}
 
-	/// Runs `program` with optional `args`, `env`, `cwd`, `stdinData`, and `timeoutMs`, returning its exit status code.
-	public static i32 runStatus(string program, Vector<string>? args = null, Map<string, string>? env = null, string? cwd = null, MemoryRange<u8>? stdinData = null, i32? timeoutMs = null) {
-		return Process.run(program, args, env, cwd, stdinData, timeoutMs).exitCode;
+	/// Like `run`, but returns only the exit code.
+	public static i32 runStatus(string program, Vector<string>? args = null, Map<string, string>? env = null, string? cwd = null, MemoryRange<u8>? stdinData = null, i32? timeoutMs = null, bool shareStdin = false, i64 maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES) {
+		return Process.run(program, args, env, cwd, stdinData, timeoutMs, shareStdin, maxOutputBytes).exitCode;
 	}
 }
