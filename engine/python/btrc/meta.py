@@ -130,8 +130,7 @@ def resolve_targets(language) -> None:
         c_single = {a.name for a in cdecl.annotations if a.name in SINGLE_TARGET_ANN}
         inherited = [a for a in pdecl.annotations if a.name not in ("default", "extends", "partial")
                      and a.name not in c_single]
-        cfile.target = Declaration(cdecl.keyword, cdecl.name, inherited + list(cdecl.annotations),
-                                   cdecl.generics, cdecl.variadic, cdecl.where)
+        cdecl.annotations = inherited + cdecl.annotations
         for group, pmap in pfile.templates.items():
             cmap = cfile.templates[group]
             if group == "helper":
