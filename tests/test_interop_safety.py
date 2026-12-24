@@ -664,6 +664,19 @@ class WhatTheCompilerSees(Interop):
             "static inline count next(count from) { return from + 1; }\n",
             'void main() {\n\ti64 count = next(299);\n\tConsole.print(f"{count}");\n}\n')
 
+    def test_a_vector_is_no_scalar(self):
+        """A type with an attribute that makes it a vector says `float` and holds several."""
+        for made in ("typedef float seen __attribute__((vector_size(16)));", "typedef __attribute__((__ext_vector_type__(3))) float seen;",
+                     "typedef float four __attribute__((__vector_size__(16)));\ntypedef four seen;",
+                     "typedef float __attribute__((ext_vector_type(2), aligned(4))) seen;"):
+            for use, why in (("float take(seen it);", "cannot classify parameter 'it' of 'take': its type 'seen' is not bindable"),
+                             ("seen take(void);", "cannot classify result of 'take' (type 'seen')"),
+                             ("void take(const seen *it, int count);", "cannot classify parameter 'it' of 'take'")):
+                with self.subTest(made=made, use=use):
+                    self.refuses(why, 'symbols = ["take"]\n', f"{made}\n{use}\n")
+        self.refuses("cannot classify parameter 'it' of 'take': its type 'vector_size float' is not bindable", 'symbols = ["take"]\n',
+                     "float take(float it __attribute__((vector_size(16))));\n")
+
     def test_a_function_that_has_the_name_of_a_macro(self):
         """GLib writes the name of g_free in parentheses where it declares it, since a macro has it as well."""
         self.prints(

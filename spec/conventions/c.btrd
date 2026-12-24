@@ -23,6 +23,12 @@ syntax implied;
 // without one the type can't be bound.
 @syntax("mode", "__mode__")
 syntax attribute_mode;
+// These make another type of the one that is written: `float` with a `vector_size(16)` holds four of them. A type
+// that has one can't be bound.
+@syntax("vector_size", "__vector_size__", "ext_vector_type", "__ext_vector_type__", "neon_vector_type",
+	"__neon_vector_type__", "neon_polyvector_type", "__neon_polyvector_type__", "matrix_type", "__matrix_type__",
+	"arm_sve_vector_bits", "__arm_sve_vector_bits__", "address_space", "__address_space__")
+syntax attribute_type;
 @syntax("extern", "static", "inline", "__inline", "__inline__", "_Noreturn")
 syntax storage;
 @syntax("__attribute__", "__asm", "__asm__", "__declspec", "_Alignas", "alignas",
