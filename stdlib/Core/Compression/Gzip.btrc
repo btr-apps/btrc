@@ -1,11 +1,13 @@
 //! Gzip: RFC 1952 Gzip compression and decompression wrapping `Deflate` + `CRC32`.
 
+import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.CRC32;
 import Library.Core.Bytes.CodecOps;
 import Library.Core.Compression.CompressionError;
 import Library.Core.Compression.Deflate;
 import Library.Core.Compression.Headers;
 import Library.Core.Error;
+import Library.Core.Math;
 import Library.Core.MemoryRange;
 import Library.Core.String;
 
@@ -50,19 +52,47 @@ public class Gzip {
 		return out;
 	}
 
-	/// Decompresses an RFC 1952 Gzip stream, validating magic, optional headers, CRC-32, ISIZE, and optional `maxOutputBytes` cap (`null` means uncapped).
+	/// The text of a Gzip stream: that of every member, joined, as `cat a.gz b.gz` makes them. Every header, CRC-32
+	/// and length is checked. Zeros after the last member are padding; anything else there is an error. The
+	/// output may have at most `maxOutputBytes` bytes, or any number if that is `null`.
 	public static MemoryRange<u8> decompress(MemoryRange<u8> input, i64? maxOutputBytes = null) {
 		if (maxOutputBytes != null && maxOutputBytes < 0) {
 			throw InvalidArgumentError("maxOutputBytes must be non-negative");
 		}
 		try {
-			return Gzip.decompressInner(input, maxOutputBytes);
+			var (plain, end) = Gzip.decompressMember(input, maxOutputBytes);
+			i64 next = Gzip.skipPadding(input, end);
+			if (next == input.length) {
+				return plain;
+			}
+			ByteBuffer joined = ByteBuffer(Math.satAdd(plain.length, plain.length));
+			joined.writeBytes(plain);
+			while (next < input.length) {
+				i64? left = maxOutputBytes == null ? null : maxOutputBytes - joined.length;
+				var (more, consumed) = Gzip.decompressMember(input.slice(next, input.length - next), left);
+				joined.writeBytes(more);
+				next = Gzip.skipPadding(input, next + consumed);
+			}
+			return joined.toMemoryRange();
 		} catch (FormatError err) {
 			throw CompressionError(err.message());
 		}
 	}
 
-	private static MemoryRange<u8> decompressInner(MemoryRange<u8> input, i64? maxOutputBytes) {
+	/// Where the next member starts after `end`, or the end of `input` if only zeros follow.
+	private static i64 skipPadding(MemoryRange<u8> input, i64 end) {
+		i64 at = end;
+		while (at < input.length && input[at] == 0) {
+			at += 1;
+		}
+		if (at < input.length && input[at] != GZIP_ID1) {
+			throw CompressionError(f"byte {at} after the last Gzip member is no padding");
+		}
+		return at;
+	}
+
+	/// The text of the member that `input` starts with, and how many bytes the member has.
+	private static (MemoryRange<u8>, i64) decompressMember(MemoryRange<u8> input, i64? maxOutputBytes) {
 		if (input.length < GzipHeader.byteSize() + GzipTrailer.byteSize()) {
 			throw CompressionError("truncated Gzip stream");
 		}
@@ -119,7 +149,7 @@ public class Gzip {
 		if (pos + trailerSize > input.length) {
 			throw CompressionError("truncated Gzip payload");
 		}
-		MemoryRange<u8> payload = input.slice(pos, input.length - pos - trailerSize);
+		MemoryRange<u8> payload = input.slice(pos, input.length - pos);
 		var (plain, consumed) = Deflate.decompressWithConsumed(payload, maxOutputBytes);
 		i64 trailerOff = pos + consumed;
 		if (trailerOff + trailerSize > input.length) {
@@ -132,6 +162,6 @@ public class Gzip {
 		if (u32(plain.length & 0xFFFFFFFF) != trl.isize) {
 			throw CompressionError("Gzip ISIZE mismatch");
 		}
-		return plain;
+		return (plain, trailerOff + trailerSize);
 	}
 }

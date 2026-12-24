@@ -114,7 +114,6 @@ void main() {
 
 
 class Compressed(Text):
-    @unittest.expectedFailure  # Only the first member comes out, and what follows it is ignored.
     def test_every_member_of_a_joined_gzip_file_comes_out(self):
         first, second = gzip.compress(b"first,"), gzip.compress(b"second")
         damaged = second[:-8] + bytes([second[-8] ^ 1]) + second[-7:]
