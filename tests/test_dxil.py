@@ -18,10 +18,11 @@ import unittest
 from pathlib import Path
 
 import direct3d
+import dxil_llvm
 import dxil_shaders as shaders
 from dxil_container import Element, verify_dxil, word
 from test_build import ROOT
-from test_gpu import bitstream, build, verify_dxil_files
+from test_gpu import bitstream, build, find_oracle, in_sandbox, verify_dxil_files
 
 PIXELS = 256  # of a picture of 16 by 16
 
@@ -90,6 +91,11 @@ class Work:
         """The shaders in `MORE`, whose results are easier to write down than to compute with btrc."""
         self.jobs.append("dispatch empty.dxil 1")
         self.dispatch("ids", 4, b"".join(struct.pack("<4I", i % 64, i // 64, 0, i) for i in range(256)), bytes(4096), 0)
+        twisted = lambda x: x * 3 - 7 if x * 3 > 40 else x * 3 + 1
+        twice = [twisted(twisted(i)) for i in range(256)]
+        late = struct.pack("<256I", *(x + 5 if i % 2 else twisted(x) + 14 for i, x in enumerate(twice)))
+        self.dispatch("late", 4, late, bytes(1024), 0, self.bound("b", 1, "late.k", struct.pack("<I", 5)),
+                      self.bound("b", 2, "late.tint", struct.pack("<8f", 1, 2, 3, 4, 9, 0, 0, 0)))
         inner = struct.Struct("<ffiI")
         before = b"".join(inner.pack(1.0, i, i, i + 1) for i in range(256))
         after = b"".join(inner.pack(1.0, i + (255 - i) / 2, i + 1, 2 * i + 2) for i in range(200)) + before[200 * 16:]
@@ -106,6 +112,17 @@ class Work:
         self.picture("pulled", "pulledVert", "plainFrag", 2, (none * 4 + color * 12) * 16, *pulled, first=(3, 2))
 
 
+def prepared(root: Path) -> tuple[Work, dict[str, dict]]:
+    """The jobs in a folder with the containers and every file, and what the containers say."""
+    result = compiled(root, shaders.source())
+    assert not result.diagnostics, result.diagnostics
+    folder = root / "guest"
+    folder.mkdir()
+    for path in map(Path, result.outputs):
+        shutil.copy(path, folder / f"{path.stem.rpartition('.')[2]}.dxil")
+    return Work(folder, on_the_cpu(root)), verify_dxil_files(result.outputs)
+
+
 class Containers(unittest.TestCase):
     """What a container says, on every machine."""
 
@@ -120,7 +137,7 @@ class Containers(unittest.TestCase):
         cls.found = verify_dxil_files(result.outputs)
 
     def test_each_entry_point_has_a_container_of_its_own(self):
-        names = {*shaders.KERNELS, *shaders.PICTURES, "empty", "ids", "buffers", "bytes", "plainVert", "pulledVert",
+        names = {*shaders.KERNELS, *shaders.PICTURES, "empty", "ids", "late", "buffers", "bytes", "plainVert", "pulledVert",
                  "plainFrag", "holedFrag"}
         self.assertEqual(set(self.found), names)
 
@@ -184,6 +201,25 @@ class Containers(unittest.TestCase):
                     verify_dxil(bytes(changed))
 
 
+class OnLlvm(unittest.TestCase):
+    """What the shaders compute, on every machine that has LLVM."""
+
+    def test_every_compute_shader_gives_the_bytes_of_the_cpu(self):
+        lli = find_oracle("/nix/store/*llvm-22*/bin/lli")
+        if not lli or in_sandbox():
+            self.skipTest("NOT TESTED: no LLVM 22 here, which runs a shader without Windows")
+        with tempfile.TemporaryDirectory(prefix="btrc-dxil-") as directory:
+            work, found = prepared(Path(directory))
+            for job in (job for job in work.jobs if job in work.expected and job.startswith("dispatch ")):
+                file, expected = work.expected[job]
+                info = found[job.split()[1].removesuffix(".dxil")]
+                for optimized in (False, True):
+                    with self.subTest(job, optimized=optimized):
+                        made = dxil_llvm.run(Path(lli).parent, info["ir"], info["entry"], work.folder, job, optimized)[file]
+                        wrong = [at for at in range(0, len(expected), 4) if expected[at:at + 4] != made[at:at + 4]]
+                        self.assertEqual(wrong[:8], [], "these bytes differ")
+
+
 class OnWindows(unittest.TestCase):
     """The validator and the software device of Direct3D 12."""
 
@@ -194,14 +230,8 @@ class OnWindows(unittest.TestCase):
             raise unittest.SkipTest("NOT TESTED on Direct3D 12: BTRC_WINDOWS_LIVE has no script that starts a Windows guest")
         directory = tempfile.TemporaryDirectory(prefix="btrc-dxil-")
         cls.addClassCleanup(directory.cleanup)
-        root = Path(directory.name)
-        cls.folder = root / "guest"
-        cls.folder.mkdir()
-        result = compiled(root, shaders.source())
-        assert not result.diagnostics, result.diagnostics
-        for path in map(Path, result.outputs):
-            shutil.copy(path, cls.folder / f"{path.stem.rpartition('.')[2]}.dxil")
-        cls.work = Work(cls.folder, on_the_cpu(root))
+        cls.work, _ = prepared(Path(directory.name))
+        cls.folder = cls.work.folder
         checks = [f"check {path.name}" for path in sorted(cls.folder.glob("*.dxil"))]
         cls.printed = direct3d.run(script, cls.folder, [*checks, *cls.work.jobs])
 

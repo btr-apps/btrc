@@ -70,6 +70,10 @@ struct Span {
 HELPERS = """
 const f32 GAIN = 1.5;
 const f32x4 BIAS = f32x4(0.25, 0.5, 0.75, 1.0) * GAIN;
+const f32 PART = GAIN * 0.25;
+const f32 CHOSEN = GAIN > 1.0 ? PART : 3.0;
+const f32 OTHER = GAIN < 1.0 ? 4.0 : PART * 2.0;
+const f32 BOTH = OTHER > 100.0 ? CHOSEN : OTHER + (PART > 0.0 ? 0.5 : GAIN);
 
 f32 pick(bool first, f32 a, f32 b) { return first ? a : b; }
 
@@ -120,6 +124,10 @@ KERNELS = {
     # Calls that follow one another, which are written in place and share their variables.
     **{name: Kernel("f32", f"f32 x = a; {'x = sumTo(x, 3) * 0.25; ' * calls}return x;", (reals("f32", 1),))
        for name, calls in {"twice": 2, "often": 40}.items()},
+    # Constants that need others, some of them first inside of a branch, and that are first read between calls.
+    "chosen": Kernel("f32", "return a > 0.0 ? CHOSEN * a : PART - a;", (reals("f32", 1),)),
+    "early": Kernel("f32", "f32 x = sumTo(a, 4); x = larger(x, a) + sumTo(x, 2); f32 y = OTHER; x = sumTo(x, 3); return x + y * BOTH + OTHER;",
+                    (reals("f32", 1),)),
     # Every kind of f32 as an integer: it stops at the type's lowest and highest value, and NaN gives 0.
     "stopped": Kernel("i64x4", "f32 x = Math.f32FromBits(a); return i64x4(i64(i32(x)) ^ i64(u32(x)) << 1, i64(x), i64(u64(x)), "
                                "i64(i8(x)) * 7 + i64(u8(x)) * 77777 + i64(i16(x)) * 777777777 + i64(u16(x)) * 7777777777777);",
@@ -195,6 +203,21 @@ public struct Tint { f32x4 color; f32 gain; }
 @gpu(compute) public void ids(WriteBuffer<u32x4> output) {
 	u32 i = Gpu.globalId().x;
 	output[i] = u32x4(Gpu.localId().x, Gpu.workgroupId().x, Gpu.globalId().y, i);
+}
+
+u32 twisted(u32 x) {
+	u32 y = x * 3;
+	if (y > 40) { return y - 7; }
+	return y + 1;
+}
+
+/// Reads its values after calls, whose variables other calls use again.
+@gpu(compute) public void late(WriteBuffer<u32> output, u32 k, Tint tint) {
+	u32 i = Gpu.globalId().x;
+	u32 a = twisted(i);
+	u32 b = twisted(a);
+	output[i] = b + k;
+	if (i % 2 == 0) { output[i] = twisted(b) + k + u32(tint.gain); }
 }
 
 f32 readAt(ReadBuffer<f32> from, u32 i) { return from[i]; }

@@ -87,13 +87,14 @@ class Expansion(Lowerer):
         self.known, self.name, self.defs = known, name, dict(known["def"])
         self.lazy = known["lazy"] | {symbol: value for _, symbol, value in lazies}
         self.lists, self.flags, self.held, self.slot_types, self.calls, self.exit = {}, {}, {}, {}, [], ""
-        self.taken, self.free = [], {ty: [] for ty in known["size"]}  # slots of this call, and of calls that ended
-        self.head, main = [("%_start", [])], self.blocks
+        self.taken, self.free = [], {}  # slots of this call, and by type those of calls that ended
+        self.slots, self.head, main = [], [("%_start", [])], self.blocks
         self.start_block("%_main")
         self.place(body)
         self.emit_tpl("ret_void", {})
         self.blocks, self.term = self.head, False
         self.emit_tpl("br", {"$dst": "%_main"})
+        self.head[0][1][:0] = self.slots
         self.lists["body"] = self.instructions(self.head + main)
         self.nodes = self.plan(nodes)
 
@@ -143,11 +144,22 @@ class Expansion(Lowerer):
     # What the function does.
 
     def at_start(self, node):
-        """Evaluates a form at the start of the entry point."""
-        kept = self.blocks, self.term, self.env
-        self.blocks, self.term, self.env = self.head, False, {}
+        """Evaluates a form at the start of the entry point, after the forms that it refers to, also from a branch.
+        Its variables live until the end, so they are none of a call that ended, which later calls write to again."""
+        kept = self.blocks, self.term, self.env, self.free, self.taken
+        self.blocks, self.term, self.env, self.free, self.taken = [("", [])], False, {}, {}, []
         made = self.place(node)
-        self.blocks, self.term, self.env = kept
+        (_, first), *more = self.blocks
+        self.head[-1][1].extend(first)
+        self.head += more
+        self.blocks, self.term, self.env, self.free, self.taken = kept
+        return made
+
+    def slot(self, ty: str) -> str:
+        """A new slot, which is made before everything else."""
+        kept, self.blocks = self.blocks, [("", self.slots)]
+        made = self.expr(["slot", ty])
+        self.blocks = kept
         return made
 
     def stmt(self, node) -> None:
@@ -247,7 +259,7 @@ class Expansion(Lowerer):
         value = self.expr(result)
         self.calls.pop()
         for slot in self.taken:
-            self.free.get(self.slot_types[slot], []).append(slot)
+            self.free.setdefault(self.slot_types[slot], []).append(slot)
         self.env, self.loops, self.exit, self.taken = kept
         return value
 
@@ -256,8 +268,10 @@ class Expansion(Lowerer):
     def variable(self, ty: str, value=None) -> Slots:
         made = []
         for each, _ in self.leaves(ty):
-            free = self.free.get(each)  # a buffer has no slot, since nothing is stored for it
-            made.append(self.fresh() if free is None else free.pop() if free else self.at_start(["slot", each]))
+            if each not in self.known["size"]:  # a buffer has no slot, since nothing is stored for it
+                made.append(self.fresh())
+            else:
+                made.append(self.free[each].pop() if self.free.get(each) else self.slot(each))
             self.taken.append(made[-1])
             self.slot_types[made[-1]] = each
         slots = Slots(self.shaped(ty, iter(made)))
