@@ -5,6 +5,7 @@ import Library.Core.Gpu.CpuShader;
 import Library.Core.Gpu.GpuArguments;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
+import Library.GPU.Formats;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
@@ -118,6 +119,8 @@ public class ShaderCalls {
 					encoder.bindBuffer(slot, Handle<GpuBuffer>(handle), i64(offset), stage);
 				case GpuArgument.Texture(handle):
 					encoder.bindTexture(slot, Handle<GpuTexture>(handle), stage);
+				case GpuArgument.WriteTexture(handle, format):
+					encoder.bindTexture(slot, Handle<GpuTexture>(handle), stage);
 				case GpuArgument.Sampler(handle):
 					encoder.bindSampler(slot, Handle<GpuSampler>(handle), stage);
 				case GpuArgument.Value(size):
@@ -142,6 +145,17 @@ public class ShaderCalls {
 	}
 }
 
+GpuFormat storedFormat(GpuStoreFormat format) {
+	switch (format) {
+		case GpuStoreFormat.Rgba8Unorm:
+			return GpuFormat.RGBA8Unorm;
+		case GpuStoreFormat.Rgba16Float:
+			return GpuFormat.RGBA16Float;
+		case GpuStoreFormat.Rgba32Float:
+			return GpuFormat.RGBA32Float;
+	}
+}
+
 /// What the function that `call` names has in each slot. The device adds what it finds in the compiled shader.
 Vector<ShaderBindingInfo> slots(GpuCall call) {
 	Vector<ShaderBindingInfo> found = Vector<ShaderBindingInfo>();
@@ -151,6 +165,8 @@ Vector<ShaderBindingInfo> slots(GpuCall call) {
 				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.StorageBuffer, readOnly = !written));
 			case GpuArgument.Texture(handle):
 				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.SampledTexture, readOnly = true));
+			case GpuArgument.WriteTexture(handle, format):
+				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.StorageTexture, texture = ShaderTextureShape(GpuTextureDimension.D2, format = storedFormat(format))));
 			case GpuArgument.Sampler(handle):
 				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.Sampler, readOnly = true));
 			case GpuArgument.Value(size):

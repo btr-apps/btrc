@@ -41,6 +41,8 @@ public interface ICpuTextures {
 	@send f32x4 filtered(i32 slot, i32 sampler, f32x3 at, i32 layer, f32 level);
 	/// The same at the level that fits how far the place moves from pixel to pixel. Only pixel functions ask for it.
 	@send f32x4 sampled(i32 slot, i32 sampler, f32x3 at, i32 layer);
+	/// Writes the texel at a column and a row.
+	@send void store(i32 slot, u32x2 at, f32x4 color);
 	/// The width and the height of a level, and its depth or how many layers there are.
 	@send u32x3 size(i32 slot, u32 level);
 }
@@ -77,6 +79,11 @@ class CpuTextureReader {
 			i32 layer = i32(Memory.read(ask, 7));
 			f32x4 color = what == 5 ? self.textures.sampled(slot, sampler, at, layer) : self.textures.filtered(slot, sampler, at, layer, Math.f32FromBits(Memory.read(ask, 6)));
 			return u32x4(Math.f32ToBits(color.x), Math.f32ToBits(color.y), Math.f32ToBits(color.z), Math.f32ToBits(color.w));
+		}
+		if (what == 6) {
+			f32x4 color = f32x4(Math.f32FromBits(Memory.read(ask, 4)), Math.f32FromBits(Memory.read(ask, 5)), Math.f32FromBits(Memory.read(ask, 6)), Math.f32FromBits(Memory.read(ask, 7)));
+			self.textures.store(slot, u32x2(Memory.read(ask, 2), Memory.read(ask, 3)), color);
+			return u32x4(0);
 		}
 		u32x3 size = self.textures.size(slot, Memory.read(ask, 2));
 		return u32x4(size.x, size.y, size.z, 0);

@@ -10,10 +10,10 @@ import threading
 from pathlib import Path
 
 from . import (bounds, changes, code_generator, effects, interface as declarations, layout, loader, lowering, meta,
-               ownership, reader, rules, symbol_table, templates)
+               ownership, reader, rules, symbol_table, synthesized, templates)
 from .build import kept, packed
 from .interface import renumber
-from .lexer import NAMED, LexError, lex, location, number
+from .lexer import NAMED, LexError, lex, location
 from .parser import LEAF, MANY, NODE, Grammar, ParseError, Parser, below
 from .store import key
 from .types import Checker
@@ -74,6 +74,8 @@ def language(job: dict) -> loader.Language:
     # declaration takes the kind of code that a constructor is.
     constructors = declarations.blank(loaded, "constructor", 1)
     loaded.constructed, loaded.default_constructor = next(iter(constructors.items()), (None, None))
+    loaded.inline_member = next((pattern for pattern, (each, *_) in enumerate(loaded.grammar.patterns)
+                                 if each.annotation("inline") and each.kind == loaded.constructed), None)
     loaded.defaults = declarations.blank(loaded, "default")  # by kind of code: what a program can leave out
     for feature in loaded.features:
         feature.defaulted = [index for index, parameter in enumerate(feature.parameters)
@@ -273,23 +275,27 @@ class Declarations:
                 type, has = self.add(None, renumber(whole, own.index) if members else whole, base, own), []
                 type.update({"end": end[0]} if end else {})
                 plain, declared = loaded.default_constructor, type["declares"]
+                stored = {name.split(".")[1] for name, *_ in declared["fields"] if "." in name}  # with no code to write
                 for each, stub in members:  # where a member was, the type's tree names the declaration that it became
                     first = each[3]
                     last = {"end": base + max(numbers(each, set()), default=first) + 1} if end else {}
                     added = self.add(type, renumber(each, lambda token: token - first), base + first, None)
                     added.update(last)
+                    if (known := added["declares"]).get("accessor") and known["name"] in stored:
+                        added["tree"] = [NODE, loaded.inline_member, *added["tree"][2:4], [added["tree"]]]
+                        known.update(inline=True, stored=known.pop("virtual", False))
                     stub += [added["label"], added["n"]]
                     has.append(added["declares"])
                 first = base + (own[declared["token"]] if own else declared.get("token") or 0)
                 if declared.get("kind") == "TypeName" and declared["constructed"] and not any(
                         each.get("constructor") for each in has):
-                    tree, acc = (layout.synthesize_memberwise_ctor(loaded, whole, declared)  # it gets the default one
+                    tree, acc = (synthesized.memberwise_constructor(loaded, whole, declared)  # it gets the default one
                                  if declared["reference_counted"] is None
                                  else ([*plain[:4], [n or [LEAF, 0, declared["name"]] for n in plain[4]]], "public"))
                     added = self.add(type, tree, first, None, acc)
                     added["declares"]["memberwise"] = declared["reference_counted"] is None
                     added.update({"implicit": True, "end": added["first"]} if end else {})
-                for each in layout.derived_members(loaded, declared, [each["name"] for each in has]):
+                for each in synthesized.derived_members(loaded, declared, [each["name"] for each in has]):
                     added = self.add(type, *lowering.expand_item(loaded, each, None), first, None)
                     added["declares"]["derived"] = True
                     added.update({"implicit": True, "end": added["first"]} if end else {})
@@ -325,7 +331,8 @@ class Declarations:
                                        or loaded.grammar.patterns[tree[1]][0].label]))
         if interface.get("constructor"):
             interface["result"] = owner
-        finish_variants(loaded, interface, self.counts, lambda name, inside, tok: self.again(name, inside, at(tok)))
+        synthesized.finish_variants(loaded, interface, self.counts,
+                                    lambda name, inside, token: self.again(name, inside, at(token)))
         vnames = set(interface.get("variants") or ())
         for name, type, access, uninitialized, token, weak in interface["fields"]:
             if name in vnames:
@@ -376,40 +383,6 @@ def numbers(node: list, found: set[int]) -> set[int]:
     return found
 
 
-def finish_variants(language: loader.Language, found: dict, counts: dict, again) -> None:
-    """Computes variant values or 1-based tags, spare value, and source-order duplicate checks."""
-    raw_variants = found.pop("variants")
-    found.pop("variant_functions", None)
-    spare_cat = found.pop("spare_category", None)
-    if not raw_variants:
-        return
-    owner, underlying = found["name"], found.get("underlying")
-    backing = language.types.get(underlying) if underlying else None
-    is_int = backing is not None and backing.lowest is not None and backing.mantissa is None
-    variants, kept_fns, next_val = {}, [], 0 if underlying else 1
-    for name, token, lit, neg, fn_info in raw_variants:
-        if underlying is not None:
-            parsed = number(lit) if lit is not None else None
-            val = (-parsed if neg else parsed) if isinstance(parsed, int) else next_val
-            next_val = val + 1
-        else:
-            val, next_val = next_val, next_val + 1
-        member = f"{owner}.{name}"
-        counts[member] = counts.get(member, 0) + 1
-        if counts[member] == 1:
-            variants[name] = val
-            if fn_info is not None:
-                kept_fns.append({"name": name, "parameters": fn_info[0], "labels": fn_info[1], "defaults": fn_info[2],
-                                 "tag": val})
-        else:
-            again(name, owner, token)
-    found["variants"] = variants
-    if is_int:
-        layout.finish_enum_categories(backing, variants, found, spare_cat, found.pop("zero_category", None))
-    if kept_fns:
-        found["variant_functions"] = kept_fns
-
-
 def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
     """Type-checks one declaration and generates its code for the target. It sees the functions
     that the build resolved for the names it uses, and nothing else. An error points at a token of
@@ -423,6 +396,8 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
     checker = Checker(loaded, symbol_table.SymbolTable(loaded, job), target)
     checker.mutated |= mutated
     own = job["own"]
+    if tree[1] == loaded.inline_member and not own["inline"]:
+        tree = tree[4][0]  # the program replaces a property of this name
     enclosing = target.symbol(job["module"], own["name"], own["types"], own["n"])
     writer = code_generator.Writer(target, checker.types, enclosing, emit_lines=bool(job.get("lines")),
                                    profile_tpl=job.get("profile_tpl", ""), own=own)
