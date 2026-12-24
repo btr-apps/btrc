@@ -1,5 +1,6 @@
 """What a closure on another thread may do: use what it makes, and change nothing that another thread can change."""
 
+import signal
 import subprocess
 import unittest
 from unittest import mock
@@ -205,6 +206,27 @@ class Threads(Programs):
             with mock.patch.object(effect_graph, "verify", wraps=effect_graph.verify) as search:
                 self.assertEqual([], workspace.build().diagnostics)
             self.assertEqual(searches, search.call_count, new)
+
+    def test_the_search_for_a_broken_restriction_ends_where_releases_go_in_a_circle(self):
+        def late(*_):
+            raise TimeoutError("the search took a minute of CPU time")
+        before = signal.signal(signal.SIGVTALRM, late)
+        signal.setitimer(signal.ITIMER_VIRTUAL, 60)
+        try:
+            found = self.reports_code("E0136", "spawn(() => {}).join();", "throw Late();", before="""
+            class Owner {
+                public Owner? other = null;
+                public Function<i64()>? clock = null;
+                private i64 look() { Function<i64()>? clock = self.clock; return clock == null ? 0 : clock(); }
+                private void finish() { self.other = null; i64 now = self.look(); }
+                ~Owner() { try { self.finish(); } catch (IError ignored) {} }
+            }
+            class Late implements IError { Owner owner = Owner(); public string message() { return "late"; } }
+            """)
+        finally:
+            signal.setitimer(signal.ITIMER_VIRTUAL, 0)
+            signal.signal(signal.SIGVTALRM, before)
+        self.assertIn("Owner.finish", found)
 
     def test_what_a_task_captures_is_checked_again_when_its_type_changes(self):
         workspace = self.prints(["3"], "Fixed three = Fixed();", "Console.print(spawn(() => three.size()).join());",
