@@ -1,10 +1,10 @@
 """End-to-end tests for Mount-Once Reactive Retained `Library.UI` (Wave S2A).
 
-Verifies zero `Library.Image` dependency, catalogs that miss nothing,
+Verifies catalogs that miss nothing,
 hardware-rate agnosticism, `ElementPool` recycling & focus/pointer/IME pinning, unified Z-layered
 `Grid`, `Viewport(Camera2D)` at 1,000,000 rows + physical-pixel `LodRefinery`, `@realtime`
 `Animator`, nanosecond `GestureRecognizer` + `Keymap` + `Commands`, bindings that show
-`State` and `Computed`, `GpuSdfBackend` `RgbaFrame` + `UiInspectNode` S2A<->S2B
+`State` and `Computed`, `GpuSdfBackend` frames + `UiInspectNode` S2A<->S2B
 contract, live macOS `AppKitBackend` (zero Auto Layout), all thin composed scaffolds with
 distinct `tagPrefix`es, doc samples, and cross-target ISO C11 `-pedantic-errors` compilation.
 """
@@ -28,7 +28,7 @@ from native_macos import live_macos  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 UI_STDLIB = ROOT / "stdlib" / "UI"
-UI_DEPS = ("Library.Core", "Library.Commands", "Library.Geometry", "Library.System", "Library.UI")
+UI_DEPS = ("Library.Core", "Library.Commands", "Library.Geometry", "Library.System", "Library.Image", "Library.UI")
 
 
 class UiProgram(unittest.TestCase):
@@ -108,9 +108,9 @@ import Library.UI.ThemeCatalog;
 void main() {
 	bool countsOk = CONTROL_KIND_COUNT == 20 && UI_BACKEND_COUNT == 9 && MATERIAL_KIND_COUNT == 7 && ICON_KIND_COUNT == 25;
 	bool rolesOk = controlIsContainer(ControlKind.Grid) && controlIsContainer(ControlKind.Viewport) && !controlIsContainer(ControlKind.Button) && controlIsInteractive(ControlKind.Switch) && controlIsFocusable(ControlKind.TextField) && controlRole(ControlKind.Dialog) == "alertdialog";
-	bool matOk = materialTintRgba(ThemeMode.Light, MaterialKind.Hud) != materialTintRgba(ThemeMode.Dark, MaterialKind.Hud) && rgbaR(materialTintRgba(ThemeMode.Light, MaterialKind.Popover)) > 200 && rgbaR(materialTintRgba(ThemeMode.Dark, MaterialKind.Popover)) < 60 && materialBlurPx(MaterialKind.Sidebar) > 0;
+	bool matOk = materialTint(ThemeMode.Light, MaterialKind.Hud) != materialTint(ThemeMode.Dark, MaterialKind.Hud) && materialTint(ThemeMode.Light, MaterialKind.Popover).r > 200 && materialTint(ThemeMode.Dark, MaterialKind.Popover).r < 60 && materialBlurPx(MaterialKind.Sidebar) > 0;
 	bool wcagOk = verifyContrast(ThemeMode.Light) && verifyContrast(ThemeMode.Dark) && verifyContrast(ThemeMode.HighContrast) && themeMinContrast(ThemeMode.HighContrast) >= 7.0;
-	bool tokensOk = spacingPx(SpacingToken.Md) == 12 && radiusPx(Corner.Small) == 4 && radiusPx(Corner.Full) >= 9999 && contrastRatioRgba(themeColorRgba(ThemeMode.Dark, Ink.TextPrimary), themeColorRgba(ThemeMode.Dark, Ink.Canvas)) >= 4.5;
+	bool tokensOk = spacingPx(SpacingToken.Md) == 12 && radiusPx(Corner.Small) == 4 && radiusPx(Corner.Full) >= 9999 && themeColor(ThemeMode.Dark, Ink.TextPrimary).contrast(themeColor(ThemeMode.Dark, Ink.Canvas)) >= 4.5;
 	bool rateOk = Math.absFloat(displayRefreshPeriodMs(240.0) - (1000.0 / 240.0)) < 1e-9 && Math.absFloat(displayRefreshPeriodMs(144.0) - (1000.0 / 144.0)) < 1e-9;
 	bool rejZero = false;
 	bool rejNeg = false;
@@ -391,9 +391,9 @@ void main() {
 	Point after = cam.toContent(Point(200.0, 150.0));
 	MemoryRange<Rect> rectBuf = MemoryRange.allocate<Rect>(1);
 	rectBuf[0] = Rect(1.0, 2.0, 3.0, 4.0);
-	MemoryRange<ThemeColor> tcBuf = MemoryRange.allocate<ThemeColor>(1);
+	MemoryRange<Color> tcBuf = MemoryRange.allocate<Color>(1);
 	tcBuf[0] = themeColor(ThemeMode.Dark, Ink.Accent);
-	bool camOk = before.equalsApprox(after, 1e-6) && Math.absFloat(cam.zoom - 2.5) < 1e-6 && Math.absFloat(camCopy.x - 109.0) < 1e-6 && rectBuf[0] == Rect(1.0, 2.0, 3.0, 4.0) && f"{rectBuf[0]}".startsWith("Rect(") && tcBuf[0] == themeColor(ThemeMode.Dark, Ink.Accent) && f"{tcBuf[0]}".startsWith("ThemeColor(");
+	bool camOk = before.equalsApprox(after, 1e-6) && Math.absFloat(cam.zoom - 2.5) < 1e-6 && Math.absFloat(camCopy.x - 109.0) < 1e-6 && rectBuf[0] == Rect(1.0, 2.0, 3.0, 4.0) && f"{rectBuf[0]}".startsWith("Rect(") && tcBuf[0] == themeColor(ThemeMode.Dark, Ink.Accent) && f"{tcBuf[0]}" == "#4C9AFF";
 
 	// Physical-pixel LodRefinery (LodStage.Full in the jobs of a JobGroup).
 	i64 physPx = lodTargetPhysicalPixels(160.0, 1.5, 2.0);
@@ -526,7 +526,7 @@ void main() {
         self.assertEqual(lines, ["true:true:true:true:true"])
 
     def test_gpu_sdf_rgba_frame_scaling_and_inspection_contract(self):
-        """Tests GpuSdfBackend RgbaFrame at 1x & 2x backingScale, Light vs Dark tints, undo pixel restore, and UiInspectNode.parentHandle."""
+        """Tests GpuSdfBackend's frames at 1x & 2x backingScale, Light vs Dark tints, undo pixel restore, and UiInspectNode.parentHandle."""
         lines = self._run_ui_prog("""import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
@@ -539,7 +539,7 @@ import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
-RgbaFrame shot(UiSession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.frame; }
+Image shot(UiSession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.copy(); }
 void main() {
 	UiSession ses = UiSession.headless(240, 160, 144.0, ThemeMode.Dark, 1.0, 32, true);
 	try {
@@ -573,37 +573,37 @@ void main() {
 
 		// 1. Focus button and capture 1x Dark baseline + verify clone isolation.
 		ses.host.setFocus(btn);
-		RgbaFrame dark1x = shot(ses);
+		Image dark1x = shot(ses);
 		u8 orig0 = dark1x.bytes[0];
 		dark1x.bytes[0] = u8(orig0 ^ 0xFF);
-		RgbaFrame dark1xClean = shot(ses);
+		Image dark1xClean = shot(ses);
 		bool isoOk = dark1xClean.bytes[0] == orig0 && dark1xClean.width == 240 && dark1xClean.height == 160 && dark1xClean.backingScale == 1.0;
 
 		// 2. Click button -> pixels change; undo -> exact byte-for-byte restore!
 		ses.dispatchEvent(UiSyntheticEvent.Click(btn));
-		RgbaFrame afterClick = shot(ses);
-		i64 clickDiff = dark1xClean.diffPixelCount(afterClick);
+		Image afterClick = shot(ses);
+		i64 clickDiff = dark1xClean.differingPixels(afterClick);
 		ses.commands.undo();
-		RgbaFrame afterUndo = shot(ses);
-		bool undoOk = clickDiff > 50 && dark1xClean.diffPixelCount(afterUndo) == 0;
+		Image afterUndo = shot(ses);
+		bool undoOk = clickDiff > 50 && dark1xClean.differingPixels(afterUndo) == 0;
 
 		// 3. Switch Light vs Dark -> Light material tint renders distinctly.
 		ses.dispatchEvent(UiSyntheticEvent.SetTheme(ThemeMode.Light));
-		RgbaFrame light1x = shot(ses);
-		bool themeDiffOk = dark1xClean.diffPixelCount(light1x) > 5000 && ses.themeMode == ThemeMode.Light;
+		Image light1x = shot(ses);
+		bool themeDiffOk = dark1xClean.differingPixels(light1x) > 5000 && ses.themeMode == ThemeMode.Light;
 
 		// 4. Scale to 2x backingScale (1.0 / backingScale AA feather, 480x320 physical pixels) and inspect frozen S2A<->S2B contract.
 		ses.dispatchEvent(UiSyntheticEvent.SetScale(2.0));
-		RgbaFrame light2x = shot(ses);
-		RgbaFrame blank2x = RgbaFrame.allocate(480, 320, 2.0);
-		blank2x.clearRgba(themeColorRgba(ThemeMode.Light, Ink.Canvas));
-		bool scaleOk = light2x.width == 480 && light2x.height == 320 && light2x.backingScale == 2.0 && ses.backingScale == 2.0 && light2x.diffPixelCount(blank2x) > 5000;
+		Image light2x = shot(ses);
+		Image blank2x = Image.allocate(480, 320).forDisplay(2.0);
+		blank2x.fill(themeColor(ThemeMode.Light, Ink.Canvas));
+		bool scaleOk = light2x.width == 480 && light2x.height == 320 && light2x.backingScale == 2.0 && ses.backingScale == 2.0 && light2x.differingPixels(blank2x) > 5000;
 
 		Vector<UiInspectNode> nodes = ses.inspectTree();
 		UiInspectNode? winSnap = ses.inspectNode(win);
 		UiInspectNode? btnSnap = ses.inspectNode(btn);
 		UiInspectNode? hidSnap = ses.inspectNode(hiddenChild);
-		bool inspectOk = nodes.length == 4 && winSnap != null && winSnap.parentHandle.isNone && btnSnap != null && btnSnap.parentHandle == surf && btnSnap.fontSize > 0.0 && btnSnap.fgRgba != 0 && btnSnap.bgRgba != 0 && hidSnap != null && hidSnap.parentHandle == win && !hidSnap.visible && ses.viewRebuildCount == 0;
+		bool inspectOk = nodes.length == 4 && winSnap != null && winSnap.parentHandle.isNone && btnSnap != null && btnSnap.parentHandle == surf && btnSnap.fontSize > 0.0 && btnSnap.foreground != null && btnSnap.background != null && hidSnap != null && hidSnap.parentHandle == win && !hidSnap.visible && ses.viewRebuildCount == 0;
 		Console.print(f"{isoOk}:{undoOk}:{themeDiffOk}:{scaleOk}:{inspectOk}");
 	} finally { ses.close(); }
 }
@@ -666,9 +666,9 @@ void main() {
 	ColumnGrid colGrid = ColumnGrid(host, stage, "cg12");
 	TrayPopover tray = TrayPopover(host, root, "tray", "Sync", "Idle", 280.0, 260.0, ThemeMode.Light);
 	AlertDialog dlgLight = AlertDialog(host, root, "dlgL", "Delete?", "Confirm action", "Delete", "Cancel", true, ThemeMode.Light);
-	u32 lightSheetBg = host.tree.backgroundOf(host.tree.findByTag("dlgL.sheet")) || 0;
+	Color lightSheetBg = host.tree.backgroundOf(host.tree.findByTag("dlgL.sheet")) || Color.transparent;
 	dlgLight.setThemeMode(host, ThemeMode.Dark);
-	u32 darkSheetBg = host.tree.backgroundOf(host.tree.findByTag("dlgL.sheet")) || 0;
+	Color darkSheetBg = host.tree.backgroundOf(host.tree.findByTag("dlgL.sheet")) || Color.transparent;
 	bool layoutsOk = lightSheetBg != darkSheetBg && colGrid.maxColumns == 12 && !tray.rootHandle.isNone;
 
 	// Virtualized ListView, GridView, StripView, TreeView, LogView.
@@ -736,8 +736,8 @@ void main() {
 	Handle<View> partA = host.tree.findByTag("cardA.grid");
 	StatusCard cardB = StatusCard(host, facts, "cardB", "Network", "Warn", StatusTone.Warning, ThemeMode.Dark);
 	cardA.addMetric(host, "lat", "Latency", "1.2ms");
-	u32 cardALight = host.tree.backgroundOf(cardA.rootHandle) || 0;
-	u32 cardBDark = host.tree.backgroundOf(cardB.rootHandle) || 0;
+	Color cardALight = host.tree.backgroundOf(cardA.rootHandle) || Color.transparent;
+	Color cardBDark = host.tree.backgroundOf(cardB.rootHandle) || Color.transparent;
 	Handle<View> partB = host.tree.findByTag("cardB.grid");
 	bool tagsApart = !partA.isNone && !partB.isNone && partA != partB && host.tree.findByTag("cardA.grid") == partA;
 	bool chromeOk = tagsApart && knobOk && pal.matchCount == 1 && cmdRuns >= 2 && sb.segmentCount == 1 && cardALight != cardBDark && cardA.metricCount == 1 && host.tree.nodeCount >= 60;
@@ -896,12 +896,13 @@ void main() {
         self.assertEqual(lines, ["true:true:true:true"])
 
     def test_docs_samples_and_cross_target_c11(self):
-        """Runs all stdlib/UI doc samples (zero Library.Image!) and checks ISO C11 `-pedantic-errors` + cross-targets."""
+        """Runs all stdlib/UI doc samples and checks ISO C11 `-pedantic-errors` + cross-targets."""
         deps = [
             ("Library.Core", ROOT / "stdlib" / "Core"),
             ("Library.Commands", ROOT / "stdlib" / "Commands"),
             ("Library.Geometry", ROOT / "stdlib" / "Geometry"),
             ("Library.System", ROOT / "stdlib" / "System"),
+            ("Library.Image", ROOT / "stdlib" / "Image"),
             ("Library.UI", UI_STDLIB),
         ]
         results = docs.run_samples([UI_STDLIB], self._store, deps=deps, parallel=4)

@@ -6,7 +6,7 @@
 # screens made with the functions of `UI`, composed widgets, deterministic `GpuSdfBackend`, and live macOS `AppKitBackend`.
 [package]
 name = "Library.UI"
-stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands"]
+stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image"]
 
 # The services of each system, platform module filtering, and macOS AppKit SDK bindings.
 

@@ -346,6 +346,19 @@ public class Image {
 		self.repeat(0, self.bytes.length, color);
 	}
 
+	/// Makes the `width` x `height` pixels from `(x, y)` on `color`. The part that is outside the image is left out.
+	@realtime public void fillRect(i64 x, i64 y, i64 width, i64 height, Color color) {
+		i64 left = Math.max(x, 0);
+		i64 right = Math.min(x + width, self.width);
+		if (left >= right) {
+			return;
+		}
+		i64 size = self.format.bytesPerPixel;
+		for (i64 row = Math.max(y, 0); row < Math.min(y + height, self.height); row += 1) {
+			self.repeat((row * self.width + left) * size, (right - left) * size, color);
+		}
+	}
+
 	/// Makes the pixels in the `length` bytes from `at` on `color`. Each copy doubles what is done, so it takes a handful of them.
 	@realtime private void repeat(i64 at, i64 length, Color color) {
 		self.format.setPixelAt(self.bytes, at, color.values);
@@ -446,6 +459,23 @@ public class Image {
 		i64 at = Math.clamp(y, 0, self.height - 1) * self.width + Math.clamp(x, 0, self.width - 1);
 		f32x4 pixel = self.format.pixelAt(self.bytes, at * self.format.bytesPerPixel);
 		return f32x4(pixel.r * pixel.a, pixel.g * pixel.a, pixel.b * pixel.a, pixel.a);
+	}
+
+	/// How many pixels differ from those at the same place in `other`, an image of the same size and format.
+	public i64 differingPixels(Image other) {
+		if (self.width != other.width || self.height != other.height || self.format != other.format) {
+			throw InvalidArgumentError("only images of the same size and format can be compared");
+		}
+		MemoryRange<u8> own = self.bytes;
+		MemoryRange<u8> its = other.bytes;
+		i64 size = self.format.bytesPerPixel;
+		i64 count = 0;
+		for (i64 at = 0; at < own.length; at += size) {
+			if (own.subrange(at, size) != its.subrange(at, size)) {
+				count += 1;
+			}
+		}
+		return count;
 	}
 
 	/// An image with a copy of the pixels, which stays as it is when this one changes.

@@ -364,7 +364,7 @@ void main() {
             "[PASS] Sums.adds (not measured)", "Summary", "false true"])
 
 
-UI = (*CORE, "Library.Commands", "Library.Geometry", "Library.UI", "Library.Testing.UI")
+UI = (*CORE, "Library.Commands", "Library.Geometry", "Library.Image", "Library.UI", "Library.Testing.UI")
 
 WINDOW = """import Library.Core.Collections.Handle;
 import Library.Testing.UI.AutoQaHarness;
@@ -446,7 +446,7 @@ void audit(string what, Function<void(UiSession, Handle<View>)> build) {
 	try {
 		Handle<View> root = window(session, 640.0, 400.0);
 		Handle<View> panel = session.host.createNode(ControlKind.Surface, "panel");
-		session.tree.setBackground(panel, 0xFFFFFFFF);
+		session.tree.setBackground(panel, Color.hex(0xFFFFFFFF));
 		session.tree.setPreferredSize(panel, 400.0, 200.0);
 		session.host.appendChild(root, panel);
 		build(session, panel);
@@ -462,7 +462,7 @@ void audit(string what, Function<void(UiSession, Handle<View>)> build) {
 	}
 }
 
-void label(UiSession session, Handle<View> panel, u32 color, f64 width, string text) {
+void label(UiSession session, Handle<View> panel, Color color, f64 width, string text) {
 	Handle<View> made = session.host.createNode(ControlKind.Label, "label");
 	session.tree.setText(made, text);
 	session.tree.setForeground(made, color);
@@ -471,10 +471,10 @@ void label(UiSession session, Handle<View> panel, u32 color, f64 width, string t
 }
 
 void main() {
-	audit("white on white", (UiSession s, Handle<View> panel) => { label(s, panel, 0xFFFFFFFF, 200.0, "Hello"); });
-	audit("almost clear black", (UiSession s, Handle<View> panel) => { label(s, panel, 0x00000020, 200.0, "Hello"); });
-	audit("black on white", (UiSession s, Handle<View> panel) => { label(s, panel, 0x000000FF, 200.0, "Hello"); });
-	audit("waiting", (UiSession s, Handle<View> panel) => { label(s, panel, 0x000000FF, 200.0, "Loading..."); });
+	audit("white on white", (UiSession s, Handle<View> panel) => { label(s, panel, Color.white, 200.0, "Hello"); });
+	audit("almost clear black", (UiSession s, Handle<View> panel) => { label(s, panel, Color(0, 0, 0, 32), 200.0, "Hello"); });
+	audit("black on white", (UiSession s, Handle<View> panel) => { label(s, panel, Color.black, 200.0, "Hello"); });
+	audit("waiting", (UiSession s, Handle<View> panel) => { label(s, panel, Color.black, 200.0, "Loading..."); });
 	audit("opens a dialog", (UiSession s, Handle<View> panel) => { s.tree.setTitle(button(s, panel, "open"), "Open..."); });
 	audit("no name", (UiSession s, Handle<View> panel) => { s.tree.setTitle(button(s, panel, "open"), " "); });
 }
@@ -506,7 +506,7 @@ class Idle implements IUiDriverTarget {
 	public bool dispatchEvent(UiSyntheticEvent ev) { self.work(); return true; }
 	private Commands none = Commands();
 	public Commands commands { get => self.none; }
-	public void captureFrame(FrameBuffer into) { self.work(); if (!self.blank) { into.resize(8, 8); into.frame.setPixelRgba(4, 4, 0xFFFFFFFF); } }
+	public void captureFrame(FrameBuffer into) { self.work(); if (!self.blank) { into.resize(8, 8); into.surface.setColorAt(4, 4, Color.white); } }
 	public i64 viewRebuildCount { get => 0; }
 	public f64 displayRefreshHz { get => 120.0; }
 	public f64 backingScale { get => 1.0; }
@@ -549,7 +549,7 @@ void main() {
 		Console.print(f"{Measure.text(swept.stats.maxAllocDelta)} {Measure.text(played.stats.maxAllocDelta)}");
 		FrameBuffer buffer = FrameBuffer();
 		session.captureFrame(buffer);
-		RgbaFrame kept = buffer.frame.clone();
+		Image kept = buffer.copy();
 		i64 grown = 0;
 		for (i64 width = 320; width < 960; width += 16) { // the window's edge is dragged, and every frame captured
 			session.backend.resizeSurface(f64(width), 400.0);
@@ -557,10 +557,10 @@ void main() {
 			session.captureFrame(buffer);
 			grown += Measure.allocations() > start ? 1 : 0;
 		}
-		Console.print(f"{grown} {buffer.frame.width}x{buffer.frame.height} {buffer.frame.bytes.length}");
+		Console.print(f"{grown} {buffer.width}x{buffer.height} {buffer.copy().bytes.length}");
 		session.backend.resizeSurface(320.0, 240.0);
 		session.captureFrame(buffer);
-		Console.print(f"{kept.width}x{kept.height} {kept.diffPixelCount(buffer.frame)}");
+		Console.print(f"{kept.width}x{kept.height} {kept.differingPixels(buffer.copy())}");
 	} finally {
 		session.close();
 	}
@@ -673,10 +673,10 @@ void main() {
 			session.dispatchEvent(UiSyntheticEvent.PointerDown(at.x + 4.0, at.y + 4.0, 1));
 			session.dispatchEvent(UiSyntheticEvent.PointerUp(at.x + 4.0, at.y + 4.0, 2));
 			session.sync();
-			u32 accent = themeColorRgba(ThemeMode.Dark, Ink.Accent);
+			Color accent = themeColor(ThemeMode.Dark, Ink.Accent);
 			UiInspectNode? picked = shown(session, "Song 5002");
 			UiInspectNode? other = shown(session, "Song 5003");
-			Console.print(f"{picked != null && picked.bgRgba == accent} {other != null && other.bgRgba == accent}");
+			Console.print(f"{picked != null && picked.background == accent} {other != null && other.background == accent}");
 		}
 		session.dispatchEvent(UiSyntheticEvent.Scroll(list.rootHandle, 0.0, -400.0));
 		session.dispatchEvent(UiSyntheticEvent.Scroll(list.rootHandle, 0.0, 400.0));

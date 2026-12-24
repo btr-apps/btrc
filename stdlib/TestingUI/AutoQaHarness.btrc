@@ -260,7 +260,7 @@ public class AutoQaHarness {
 		return AutoQaReport(passed, layoutRep, resizeRep, monkeyRep, suiteRep, goalRep, stats, stallCount, target.viewRebuildCount, violations);
 	}
 
-	/// Executes named `steps` sequentially on `target`, captures each `RgbaFrame`, and stitches a filmstrip via `ImageDiff.composeFilmstrip`.
+	/// Executes named `steps` sequentially on `target`, captures what each one shows, and stitches a filmstrip via `ImageDiff.composeFilmstrip`.
 	public static FilmstripJourneyResult captureFilmstripJourney(IUiDriverTarget target, Vector<FilmstripStep> steps, i64 cols = 4, i64 thumbW = 160, i64 thumbH = 120) {
 		if (steps.isEmpty) {
 			throw InvalidArgumentError("captureFilmstripJourney requires at least one step");
@@ -275,11 +275,10 @@ public class AutoQaHarness {
 		for step in steps {
 			step.invoke();
 			target.captureFrame(buffer);
-			RgbaFrame raw = buffer.frame;
-			Image frame = ImageDiff.rgbaFrameToImageBuffer(raw);
+			Image frame = buffer.copy();
 			frames.push(frame);
 			labels.push(step.name);
-			hashes.push(SHA256.hashHex(raw.bytes));
+			hashes.push(SHA256.hashHex(frame.bytes));
 		}
 		Image sheet = ImageDiff.composeFilmstrip(frames, labels, cols, thumbW, thumbH);
 		return FilmstripJourneyResult(sheet, labels, hashes);

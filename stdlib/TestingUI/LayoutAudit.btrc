@@ -4,6 +4,7 @@
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Geometry.Rect;
+import Library.Image.Color;
 import Library.Testing.QaSuite;
 import Library.Testing.QaTables;
 import Library.UI.ControlCatalog;
@@ -11,7 +12,6 @@ import Library.UI.Inspection;
 import Library.UI.Layout.LayoutEngine;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
-import Library.UI.ThemeMath;
 import Library.UI.Tree.ControlHost;
 import Library.UI.View.View;
 
@@ -287,13 +287,12 @@ public class LayoutAudit {
 		if (vw <= 0.0 || vh <= 0.0) {
 			FrameBuffer buffer = FrameBuffer();
 			target.captureFrame(buffer);
-			RgbaFrame frame = buffer.frame;
 			f64 scale = Math.isFinite(target.backingScale) && target.backingScale > 0.0 ? target.backingScale : 1.0;
 			if (vw <= 0.0) {
-				vw = f64(frame.width) / scale;
+				vw = f64(buffer.width) / scale;
 			}
 			if (vh <= 0.0) {
-				vh = f64(frame.height) / scale;
+				vh = f64(buffer.height) / scale;
 			}
 		}
 		return LayoutAudit.auditNodes(nodes, vw, vh, minHitTargetPx, maxChromeRatio, target.themeMode);
@@ -430,9 +429,9 @@ public class LayoutAudit {
 
 			// 5. WCAG 2.1 contrast check against active `themeMode` minimum contrast threshold.
 			if (isTextBearingKind(node.kind)) {
-				u32? text = node.fgRgba;
-				u32? behind = node.bgRgba;
-				f64? ratio = text != null && behind != null && (behind & 0xFF) == 0xFF ? contrastRatioRgba(colorOver(text, behind), behind) : null;
+				Color? text = node.foreground;
+				Color? behind = node.background;
+				f64? ratio = text != null && behind != null && behind.a == 255 ? text.over(behind).contrast(behind) : null;
 				if (ratio == null) {
 					violations.push(LayoutViolation(QaSeverity.Error, "contrast_not_measured", f"node \"{label}\" doesn't say which color its text has, or which opaque color is behind it", node.handle, node.tag, Handle(), r));
 				} else if (ratio < minContrast) {

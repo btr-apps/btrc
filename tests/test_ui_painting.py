@@ -35,16 +35,16 @@ f64 eighths(PCG32 random, i64 min, i64 max) {
 	return f64(random.nextRange(min * 8, max * 8 + 1)) / 8.0;
 }
 
-u32 color(PCG32 random) {
-	u32 rgb = random.nextU32() & 0xFFFFFF00;
-	return random.nextRange(0, 3) == 0 ? rgb | (random.nextU32() & 0xFF) : rgb | 0xFF;
+Color color(PCG32 random) {
+	Color rgb = Color.hex(random.nextU32());
+	return rgb.withAlpha(random.nextRange(0, 3) == 0 ? u8(random.nextU32() & 0xFF) : 255);
 }
 
-RgbaFrame picture(PCG32 random) {
-	RgbaFrame made = RgbaFrame.allocate(random.nextRange(1, 9), random.nextRange(1, 9));
+Image picture(PCG32 random) {
+	Image made = Image.allocate(random.nextRange(1, 9), random.nextRange(1, 9));
 	for (i64 y = 0; y < made.height; y += 1) {
 		for (i64 x = 0; x < made.width; x += 1) {
-			made.setPixelRgba(x, y, color(random));
+			made.setColorAt(x, y, color(random));
 		}
 	}
 	return made;
@@ -99,7 +99,7 @@ void main() {
 			host.syncFrame(f64(width), f64(height));
 			painter.bindScene(host.tree, host.layout);
 			painter.captureFrame(into);
-			sum.addBytes(into.frame.bytes);
+			sum.addBytes(into.copy().bytes);
 		}
 		Console.print(f"{sum.value}");
 	}
@@ -134,7 +134,7 @@ i64 painting(i64 shapes, f64 width) {
 	Handle<View> root = host.createNode(ControlKind.Viewport, "");
 	host.root = root;
 	for (i64 i = 0; i < shapes; i += 1) {
-		host.tree.setBackground(place(host, root, ControlKind.Grid, f64(i) * width, 0.0, width, 256.0), 0x336699FF);
+		host.tree.setBackground(place(host, root, ControlKind.Grid, f64(i) * width, 0.0, width, 256.0), Color.hex(0x336699FF));
 	}
 	host.syncFrame(256.0, 256.0);
 	painter.bindScene(host.tree, host.layout);

@@ -6,12 +6,12 @@ import Library.Commands.Parameter;
 import Library.Core.Math.ParameterRange;
 import Library.Core.Reactive.{Selection, State, StateList};
 import Library.Geometry.{PanZoom, Rect};
+import Library.Image.Image;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.Drag;
 import Library.UI.Items.{Item, ItemLayout, ItemsView};
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
-import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
@@ -323,10 +323,10 @@ public class UI {
 	}
 
 	/// A picture, or nothing while `picture` is null: `UI.image(photo.value.picture)`.
-	public static View image(@lazy Function<RgbaFrame?()> picture, ImageFit fit = ImageFit.Fit) {
+	public static View image(@lazy Function<Image?()> picture, ImageFit fit = ImageFit.Fit) {
 		return View(ControlKind.Image).with((host, node) => {
 			host.tree.setImageFit(node, fit);
-		}).bind<RgbaFrame?>(picture, (host, node, now) => {
+		}).bind<Image?>(picture, (host, node, now) => {
 			host.tree.setImage(node, now);
 		});
 	}

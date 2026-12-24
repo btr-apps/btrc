@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
 
-UI_DEPS = ("Library.Core", "Library.Commands", "Library.Geometry", "Library.System", "Library.UI")
+UI_DEPS = ("Library.Core", "Library.Commands", "Library.Geometry", "Library.System", "Library.Image", "Library.UI")
 
 
 class TestStdlibUiCycles(unittest.TestCase):
@@ -235,14 +235,14 @@ void main() {
 	vt.clearDirty();
 	vt.setImage(n2, null);
 	bool noDirtyOnNull = vt.dirtyMaskOf(n2) == 0 && vt.imageOf(n1) == null && vt.imageOf(n2) == null;
-	vt.setImage(n1, RgbaFrame.allocate(2, 2));
+	vt.setImage(n1, Image.allocate(2, 2));
 	bool dirtyOnSet = (vt.dirtyMaskOf(n1) & PROP_BIT_IMAGE) != 0;
-	RgbaFrame? got = vt.imageOf(n1);
+	Image? got = vt.imageOf(n1);
 	bool imgSetOk = got != null && got.width == 2 && got.height == 2 && vt.imageOf(n2) == null;
 	vt.clearDirty();
 	vt.setImage(n1, null);
 	bool dirtyOnClear = (vt.dirtyMaskOf(n1) & PROP_BIT_IMAGE) != 0 && vt.imageOf(n1) == null;
-	vt.setImage(n1, RgbaFrame.allocate(1, 1));
+	vt.setImage(n1, Image.allocate(1, 1));
 	vt.destroySubtree(n1);
 	Handle<View> recycled = vt.createNode(ControlKind.Canvas, "c2");
 	bool imgRecycleOk = vt.imageOf(recycled) == null;

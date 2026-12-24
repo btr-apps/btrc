@@ -3,6 +3,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
+import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layouts.Widget;
@@ -22,9 +23,9 @@ void showRowSelected(ControlHost host, PoolSlot slot, bool on) {
 		return;
 	}
 	host.tree.setSelectedIndex(slot.rootHandle, on ? 1 : 0);
-	host.tree.setBackground(slot.rootHandle, on ? themeColorRgba(host.themeMode, Ink.Accent) : 0);
+	host.tree.setBackground(slot.rootHandle, on ? themeColor(host.themeMode, Ink.Accent) : Color.transparent);
 	for (i64 part = 0; part < slot.partCount; part += 1) {
-		host.tree.setForeground(slot.partHandle(part), themeColorRgba(host.themeMode, on ? Ink.AccentForeground : Ink.TextPrimary));
+		host.tree.setForeground(slot.partHandle(part), themeColor(host.themeMode, on ? Ink.AccentForeground : Ink.TextPrimary));
 	}
 }
 

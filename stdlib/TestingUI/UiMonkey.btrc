@@ -3,6 +3,7 @@
 import Library.Core.Data.JSON;
 import Library.Core.Math.Random;
 import Library.Core.Time.Clock;
+import Library.Image.Color;
 import Library.Testing.Measure;
 import Library.Testing.QaSuite;
 import Library.Testing.QaTables;
@@ -15,7 +16,6 @@ import Library.UI.PixelSurface;
 const f64 MONKEY_FALLBACK_VIEWPORT_W = 640.0;
 const f64 MONKEY_FALLBACK_VIEWPORT_H = 400.0;
 const i64 MONKEY_OP_COUNT = 5;
-const i64 RGBA_PIXEL_BYTES = 4;
 const i64 MONKEY_SLIDER_MAX_EXCLUSIVE = 101;
 const i64 MONKEY_RESIZE_MIN_W = 320;
 const i64 MONKEY_RESIZE_SPAN_W = 641;
@@ -221,12 +221,14 @@ public class UiMonkey {
 		return true;
 	}
 
-	/// Whether every pixel of `frame` is the same, as when nothing was drawn. It stops at the first one that isn't.
-	private static bool isOneColor(RgbaFrame frame) {
-		MemoryRange<u8> bytes = frame.bytes;
-		for (i64 i = RGBA_PIXEL_BYTES; i < bytes.length; i += 1) {
-			if (bytes[i] != bytes[i - RGBA_PIXEL_BYTES]) {
-				return false;
+	/// Whether every pixel of the frame is the same, as when nothing was drawn. It stops at the first one that isn't.
+	private static bool isOneColor(FrameBuffer frame) {
+		Color first = frame.surface.colorAt(0, 0);
+		for (i64 y = 0; y < frame.height; y += 1) {
+			for (i64 x = 0; x < frame.width; x += 1) {
+				if (frame.surface.colorAt(x, y) != first) {
+					return false;
+				}
 			}
 		}
 		return true;
@@ -299,7 +301,7 @@ public class UiMonkey {
 			i64? made = Measure.between(allocs, Measure.allocations());
 			i64 taken = Measure.between(start, Measure.nanos()) || 0;
 			telemetry.recordFrame(0, 0, 0, taken, 0, 0, made, taken);
-			if (UiMonkey.isOneColor(buffer.frame)) {
+			if (UiMonkey.isOneColor(buffer)) {
 				violations.push(QaViolation(QaSeverity.Error, "empty_framebuffer", f"frame {i} shows nothing: it is one color throughout"));
 			}
 		}

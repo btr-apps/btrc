@@ -87,9 +87,9 @@ public class TrayPopover implements IUiWidget {
 
 	/// Updates theme-aware text and border tokens for `mode` (Light, Dark, or HighContrast).
 	public void setThemeMode(ControlHost host, ThemeMode mode) {
-		host.tree.setForeground(self.titleH, themeColorRgba(mode, Ink.TextPrimary));
-		host.tree.setForeground(self.statusH, themeColorRgba(mode, Ink.TextSecondary));
-		host.tree.setBorderColor(self.surfaceH, materialBorderRgba(mode, MaterialKind.Popover));
+		host.tree.setForeground(self.titleH, themeColor(mode, Ink.TextPrimary));
+		host.tree.setForeground(self.statusH, themeColor(mode, Ink.TextSecondary));
+		host.tree.setBorderColor(self.surfaceH, materialBorder(mode, MaterialKind.Popover));
 	}
 
 	/// Updates the popover's status subtitle in place.

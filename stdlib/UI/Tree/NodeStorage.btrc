@@ -2,11 +2,11 @@
 
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.Bindings;
+import Library.Image.{Color, Image};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
-import Library.UI.PixelSurface;
 import Library.UI.View.Canvas;
 import Library.UI.View.ImageFit;
 import Library.UI.View.View;
@@ -91,9 +91,9 @@ class NodeStorage {
 	MemoryRange<f64> cornerRadii;
 	MemoryRange<f64> fontSizes;
 	MemoryRange<i64> selectedIndices;
-	MemoryRange<u32> bgColors;
-	MemoryRange<u32> fgColors;
-	MemoryRange<u32> borderColors;
+	MemoryRange<Color> bgColors;
+	MemoryRange<Color> fgColors;
+	MemoryRange<Color> borderColors;
 	Vector<MaterialKind> materials;
 	Vector<IconKind> icons;
 
@@ -132,7 +132,7 @@ class NodeStorage {
 	Vector<string> texts;
 	Vector<string> placeholders;
 	Vector<string> ariaLabels;
-	Map<i64, RgbaFrame> images;
+	Map<i64, Image> images;
 	/// How the picture of an image fills it, where that isn't `Fit`.
 	Map<i64, ImageFit> imageFits = Map<i64, ImageFit>();
 	/// The shapes of the canvases that an app draws.
@@ -168,9 +168,9 @@ class NodeStorage {
 		self.cornerRadii = MemoryRange.allocate<f64>(capacity);
 		self.fontSizes = MemoryRange.allocate<f64>(capacity);
 		self.selectedIndices = MemoryRange.allocate<i64>(capacity);
-		self.bgColors = MemoryRange.allocate<u32>(capacity);
-		self.fgColors = MemoryRange.allocate<u32>(capacity);
-		self.borderColors = MemoryRange.allocate<u32>(capacity);
+		self.bgColors = MemoryRange.allocate<Color>(capacity);
+		self.fgColors = MemoryRange.allocate<Color>(capacity);
+		self.borderColors = MemoryRange.allocate<Color>(capacity);
 		self.materials = Vector<MaterialKind>(capacity);
 		self.icons = Vector<IconKind>(capacity);
 		self.prefW = MemoryRange.allocate<f64>(capacity);
@@ -207,7 +207,7 @@ class NodeStorage {
 		self.texts = Vector<string>(capacity);
 		self.placeholders = Vector<string>(capacity);
 		self.ariaLabels = Vector<string>(capacity);
-		self.images = Map<i64, RgbaFrame>();
+		self.images = Map<i64, Image>();
 		self.optionLists = Vector<Vector<string>?>(capacity);
 		self.bindings = Vector<NodeBinding?>(capacity);
 		self.parentSlots.fill(-1);
@@ -352,9 +352,9 @@ class NodeStorage {
 		self.cornerRadii[s] = DEFAULT_CORNER_RADIUS;
 		self.fontSizes[s] = DEFAULT_FONT_SIZE;
 		self.selectedIndices[s] = 0;
-		self.bgColors[s] = 0;
-		self.fgColors[s] = 0;
-		self.borderColors[s] = 0;
+		self.bgColors[s] = Color.transparent;
+		self.fgColors[s] = Color.transparent;
+		self.borderColors[s] = Color.transparent;
 		self.materials[s] = MaterialKind.None;
 		self.icons[s] = IconKind.None;
 		self.prefW[s] = 0.0;

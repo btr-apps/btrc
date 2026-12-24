@@ -5,7 +5,7 @@
 //! `NSLevelIndicator`, `NSVisualEffectView`, `NSScrollView`, `NSImageView`), wires real
 //! `BtrcUiActionTarget` ObjC delegates into `ControlHost`, pumps AppKit events non-blockingly,
 //! positions views via direct by-value `CgRect`/`CgSize`/`CgPoint` messaging inside `CATransaction` (zero Auto
-//! Layout), and captures live `RgbaFrame` snapshots without Screen Recording permission.
+//! Layout), and captures live snapshots without Screen Recording permission.
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.{PanZoom, Rect};
