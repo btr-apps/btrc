@@ -2,6 +2,7 @@
 //! and display-paced `IGpuSwapchain` / `SwapchainDesc` / `SwapchainFrame` contracts.
 
 import Library.Core.Time.Duration;
+import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.FrameStream;
 import Library.GPU.Handles;
@@ -405,8 +406,8 @@ public struct SwapchainDesc {
 		if (width <= 0 || height <= 0) {
 			throw InvalidArgumentError("SwapchainDesc dimensions must be positive");
 		}
-		if (isDepth(format)) {
-			throw InvalidArgumentError("SwapchainDesc format must be a color format");
+		if (!canPresent(format)) {
+			throw InvalidArgumentError(f"no display shows {webgpuFormatName(format)}: use BGRA8, RGBA8, RGB10A2 or RGBA16Float");
 		}
 		if (bufferCount < 2 || bufferCount > 3) {
 			throw InvalidArgumentError("SwapchainDesc bufferCount must be 2 or 3");
