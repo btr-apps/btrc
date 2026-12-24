@@ -119,6 +119,42 @@ i64 arrayLength<T, N : Number>(FixedArray<T, N> values, @memberOf(values, length
 	return length;
 }
 
+/// The elements of a fixed array as a `MemoryRange`, without a copy: what is written to one is read from
+/// the other. The range keeps the variable that has the array, so it is good for as long as anyone has it:
+///
+///     file.write(@memoryRange(header));
+@reducible("@memoryRange(name)")
+MemoryRange<T> memoryRange<T, N : Number>(Variable<FixedArray<T, N>> name) {
+	ArrayPin<T>(() => @arrayStart(name), name.length).range()
+}
+
+/// The same for an array in a variable's struct.
+@reducible("@memoryRange(name.field)")
+MemoryRange<T> memoryRangeInStruct<S : struct, T, N : Number>(Variable<S> name,
+	@memberOf(name) Field<FixedArray<T, N>> field) {
+	ArrayPin<T>(() => @arrayStart(name.field), name.field.length).range()
+}
+
+/// The same for an array in an object: the range keeps the object.
+@reducible("@memoryRange(name.field)")
+MemoryRange<T> memoryRangeInObject<O : object, T, N : Number>(Variable<O> name,
+	@memberOf(name) Field<FixedArray<T, N>> field) {
+	((O owner) => ArrayPin<T>(() => @arrayStart(owner.field), owner.field.length).range())(name)
+}
+
+/// Any other array is a copy, or is where the range couldn't keep it.
+@reducible("@memoryRange(array)")
+@compileError("a range is over an array in a variable, or in a field of one: put this in a variable first")
+MemoryRange<T> memoryRangeOfValue<T, N : Number>(FixedArray<T, N> array);
+
+/// The address of a fixed array's first element.
+@native @irreducible("@arrayStart(array)")
+Address<T> arrayStart<T, N : Number>(@lvalue FixedArray<T, N> array);
+
+/// What keeps an array for its ranges, supplied by the prelude.
+@prelude(Library.Core.MemoryRange.ArrayPin)
+type ArrayPin<T>;
+
 /// Whether two fixed arrays have equal elements.
 @irreducible("a == b", precedence = 6)
 bool arrayEqual<T : structuralEq, N : Number>(FixedArray<T, N> a, FixedArray<T, N> b);

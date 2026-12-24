@@ -267,7 +267,8 @@ def check_assignable(checker, feature: Feature, target: Core, direct: bool = Fal
         if (named := static_field(checker.types, target)) is None:
             raise CheckError(target.word, "E0108", f"'{feature.label}' needs an expression that can be assigned to")
         if named[2]:
-            raise CheckError(target.word, "E0108", f"'{target.word.text}' is a constant, so it can't be assigned")
+            name = next(value for each, value in zip(ps, target.values) if each.takes == "Field")
+            raise CheckError(target.word, "E0108", f"'{name.text}' is a constant, so it can't be assigned")
     elif target.feature.otherwise or any(p.has("memberOf") and p.takes == "Field" for p in ps):
         base = next((v for p, v in zip(ps, target.values) if p.takes == "value" and isinstance(v, Core)), None)
         if base is not None and base.type and (bt := checker.types.get(base.type)) and not bt.heap:

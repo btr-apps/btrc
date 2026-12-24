@@ -387,6 +387,106 @@ void main() { Holder.KEYS[0] = 1; }
             self.assertEqual(format_source(source, language), expected)
 
 
+class Ranges(Programs):
+    def test_a_range_over_an_array_copies_nothing(self):
+        self.prints("""import Library.Core.MemoryRange;
+
+class Track { public u8[4] name = [1, 2, 3, 4]; }
+struct Digest { public u8[4] bytes; }
+
+i64 sum(MemoryRange<u8> bytes) { i64 total = 0; for (i64 i = 0; i < bytes.length; i += 1) { total += i64(bytes[i]); } return total; }
+void clear(MemoryRange<u8> bytes) { bytes.fill(9); }
+MemoryRange<i32> made() { i32[3] here = [5, 6, 7]; return @memoryRange(here); }
+
+void main() {
+	u8[4] taps = [1, 2, 3, 4];
+	Console.print(f"{sum(@memoryRange(taps))}");
+	clear(@memoryRange(taps));
+	Console.print(f"{taps[0]} {taps[3]}");
+	MemoryRange<u8> view = @memoryRange(taps);
+	taps[1] = 40;
+	Console.print(f"{view[1]} {view.length}");
+	MemoryRange<i32> kept = made();
+	Console.print(f"{kept[0]} {kept[1]} {kept[2]}");
+	Track t = Track();
+	MemoryRange<u8> name = @memoryRange(t.name);
+	name[0] = 77;
+	Console.print(f"{t.name[0]}");
+	t = Track();
+	Console.print(f"{name[0]} {t.name[0]}");
+	Digest d = Digest([3, 3, 3, 3]);
+	clear(@memoryRange(d.bytes));
+	Console.print(f"{d.bytes[2]}");
+}
+""", ["10", "9 9", "40 4", "5 6 7", "77", "77 1", "9"])
+
+    def test_a_range_keeps_what_has_the_array(self):
+        self.prints("""import Library.Core.MemoryRange;
+import Library.Core.Vector;
+
+class Live { public static i64 count = 0; public i64 id; public Live(i64 id) { self.id = id; Live.count += 1; } ~Live() { Live.count -= 1; } }
+class Bag {
+	public Live[2] items;
+	public MemoryRange<Live>? own = null;
+	public Bag() { self.items = [Live(1), Live(2)]; }
+	public MemoryRange<Live> view() { return @memoryRange(self.items); }
+}
+i64 total(u8[4] block) {
+	MemoryRange<u8> view = @memoryRange(block);
+	view[0] = 100;
+	i64 sum = 0;
+	for each in view { sum += i64(each); }
+	return sum + i64(block[0]);
+}
+T last<T : bitwise, N : Number>(T[N] values) { T[N] copy = values; MemoryRange<T> view = @memoryRange(copy); return view[view.length - 1]; }
+void work() {
+	Live[2] pair = [Live(3), Live(4)];
+	MemoryRange<Live> view = @memoryRange(pair);
+	view[0] = Live(9);
+	Console.print(f"{pair[0].id} {pair[1].id} {Live.count}");
+	MemoryRange<Live> kept = Bag().view();
+	Console.print(f"{kept[0].id} {kept[1].id} {Live.count}");
+	Bag bag = Bag();
+	bag.own = @memoryRange(bag.items);
+	MemoryRange<Live> first = @memoryRange(bag.items);
+	bag = Bag();
+	Console.print(f"{first[1].id} {bag.items[0].id}");
+}
+void main() {
+	u8[4] block = [1, 2, 3, 4];
+	Console.print(f"{total(block)} {block[0]}");
+	i32[3] three = [7, 8, 9];
+	Console.print(f"{last(three)}");
+	work();
+	Runtime.collectCycles();
+	Console.print(f"{Live.count}");
+	MemoryRange<u8>[2] parts = [@memoryRange(block), @memoryRange(block)];
+	parts[1][2] = 33;
+	Console.print(f"{block[2]} {parts[0].slice(1, 2)[1]}");
+}
+""", ["209 1", "9", "9 4 2", "1 2 4", "2 1", "0", "33 33"])
+
+    def test_an_array_that_can_have_no_range(self):
+        other = "a range is over an array in a variable, or in a field of one: put this in a variable first"
+        self.reports("""import Library.Core.MemoryRange;
+const u8[4] SIGN = [1, 2, 3, 4];
+struct Digest { public u8[4] bytes; public MemoryRange<u8> view() { return @memoryRange(self.bytes); } }
+class Track { public Digest digest = Digest([5, 6, 7, 8]); }
+void use(MemoryRange<u8> bytes) {}
+void constant() { use(@memoryRange(SIGN)); }
+void nested() { Track t = Track(); use(@memoryRange(t.digest.bytes)); }
+void row() { u8[2][4] rows = [[1, 2, 3, 4], [5, 6, 7, 8]]; use(@memoryRange(rows[1])); }
+void array() { u8[4] a = [1, 2, 3, 4]; use(a); }
+@realtime void quick() { u8[4] a = [1, 2, 3, 4]; use(@memoryRange(a)); }
+void main() {}
+""", ["Main.btrc:3:89: E0108: 'self' is a constant, so it can't be assigned",
+      "Main.btrc:6:36: E0108: 'SIGN' is a constant, so it can't be assigned",
+      f"Main.btrc:7:40: E0121: {other}",
+      f"Main.btrc:8:64: E0121: {other}",
+      "Main.btrc:9:44: E0103: expected MemoryRange<u8>, found u8[4]",
+      "Main.btrc:10:26: E0136: '=' has effect 'allocates', forbidden here (allocates)"])
+
+
 class Offsets(Programs):
     def test_offset_of_a_field(self):
         self.prints("""struct Cell { public u8 kind; public f32[3] w; public u32 tag; public Pair<u8, i64> pair; }

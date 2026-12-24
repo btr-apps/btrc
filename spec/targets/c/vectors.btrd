@@ -832,6 +832,8 @@ irreducible arrayLiteral;
 irreducible arrayElement;
 @emit("{values}.items[{index}]")
 irreducible arrayElementI;
+@emit("({array}).items")
+irreducible arrayStart;
 @emit("{FixedArray<T,N>.eq}({a}, {b})")
 irreducible arrayEqual;
 @emit("({helper.raise}({value}, btrc__report__{fn}__), ({T}){{ 0 }})",

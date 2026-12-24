@@ -1,5 +1,6 @@
 //! MemoryRange: a bounds-checked contiguous view over elements of type `T`.
 
+import Library.Core.Atomic;
 import Library.Core.Error;
 import Library.Core.IIterable;
 import Library.Core.Math;
@@ -229,5 +230,40 @@ public class MemoryRange<T> implements IIterable<T> {
 			return false;
 		}
 		return @addressInt(self.rangeAddr) == s.backingStartAddress() && (self.count * elemBytes) == s.backingByteCapacity();
+	}
+}
+
+/// Keeps what holds a fixed array, a variable or an object, for as long as there is a range over the array.
+public class ArrayPin<T> implements IStoragePin {
+	Function<Address<T>()> place;
+	i64 count;
+	Atomic<i64> fenced = Atomic<i64>(0);
+
+	public ArrayPin(Function<Address<T>()> place, i64 count) {
+		self.place = place;
+		self.count = count;
+	}
+
+	/// The array's elements.
+	public MemoryRange<T> range() {
+		return MemoryRange<T>(self, self.place(), self.count);
+	}
+
+	/// A fixed array never moves or grows, so an open range stops nothing.
+	@realtime @send public void pin() {}
+
+	@realtime @send public void unpin() {}
+
+	@realtime @send public void fence() {
+		self.fenced.add(0, MemoryOrder.SequentiallyConsistent);
+	}
+
+	/// The memory is a part of a variable or an object, so nobody can take all of it over.
+	@realtime @send public u64 backingStartAddress() {
+		return 0;
+	}
+
+	@realtime @send public i64 backingByteCapacity() {
+		return -1;
 	}
 }

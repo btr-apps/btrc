@@ -368,8 +368,9 @@ class SymbolTable:
             lambda found: self.type_names.get(found.group(), found.group()), job["owner"])
 
     def check_feature_access(self, feature, word: Word) -> None:
-        """Rejects `@native` in non-native packages and `@extern` in non-generated modules (`E0123`)."""
-        if feature.annotation("native") is not None and not self.native:
+        """Rejects `@native` in non-native packages, but not in the body of a feature that they use, and
+        `@extern` in non-generated modules (`E0123`)."""
+        if feature.annotation("native") is not None and not self.native and word.expansion.feature is None:
             what = "declare a function with" if "Function" in feature.declares else "use"
             raise CheckError(word, "E0123", f"only a package that says @native can {what} '{feature.label}'")
         if feature.annotation("extern") is not None and not self.generated:

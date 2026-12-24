@@ -174,7 +174,7 @@ def check_uses(language: Language, feature: Feature, where: str) -> None:
             and any(use[0] in feature.repeats and not use[1] for use in found)):
         raise LanguageError(f"{where}: its body uses a parameter that repeats where only one node can go")
     for index, _, assigned, _ in found:
-        if assigned and not feature.parameters[index].has("lvalue"):
+        if assigned and feature.parameters[index].takes == "value" and not feature.parameters[index].has("lvalue"):
             raise LanguageError(f"{where}: its body assigns to '{feature.parameters[index].name}', so that "
                                 f"parameter is @lvalue")
 

@@ -384,10 +384,10 @@ def check(checker, declaration: Core) -> None:
             apply_assigns(code, cur, checker)
         return cur
 
-    for part, param in zip(fn_node.values, fn_node.feature.parameters) if fn_node else [(declaration, None)]:
-        if param is not None and param.has("body"):
-            ownership.elide_box_struct(part, checker)
-            walk_code(part, env, res_rng[0] if res_rng is not None else None)
-        elif isinstance(part, (Core, list)):  # what is outside a body: an initial value, or a parameter's default
-            walk_code(part, Env(), None)
-
+    if fn_node is not None:
+        body = next(v for p, v in zip(fn_node.feature.parameters, fn_node.values) if p.has("body"))
+        ownership.elide_box_struct(body, checker)
+        walk_code(body, env, res_rng[0] if res_rng is not None else None)
+    for node in every(declaration):
+        if node.feature.otherwise and not node.checked:  # outside a body: an initial value, or a parameter's default
+            lengths.check_index(checker, node, Env())
