@@ -260,8 +260,10 @@ class Threads(Programs):
             public i64 n = 0;
             public Vector<i64> list = [];
             public Item? next = null;
+            public Spot spot = Spot();
             public void step() { self.n += 1; self.list.push(self.n); }
         }
+        struct Spot { public i64 x = 0; @mut public void move() { self.x += 1; } }
         struct Slip { public Item item; public i64 n = 0; }
         class Pair { public Item one; public Item two; public Pair(Item one, Item two) { self.one = one; self.two = two; } }
         class Shelf {
@@ -275,7 +277,6 @@ class Threads(Programs):
         }
         """
 
-    @unittest.expectedFailure  # what a closure makes itself counts as what it was given: E0136 at each call
     def test_a_spawned_closure_can_change_what_it_makes_beside_what_it_was_given(self):
         self.prints(["3 items", "12", "8 7 1"], "Shelf shelf = Shelf();", "Atomic<i64> sum = Atomic<i64>(0);", "spawn(() => {",
                     "\tfor (i64 k = 0; k < 3; k += 1) {", "\t\tItem item = Item();", "\t\titem.n = 5 + k;", "\t\titem.step();",
@@ -284,7 +285,30 @@ class Threads(Programs):
                     "Console.print(sum.get());", "var (last, _) = shelf.both();",
                     'Console.print(f"{last.n} {last.list[0]} {last.list.length}");', before=self.SHELF)
 
-    @unittest.expectedFailure  # what a closure makes itself counts as what it was given: E0136 at each call
+    def test_a_spawned_closure_cant_change_what_it_was_given_in_any_way_it_gets_there(self):
+        for code in ("Item item = Item(); shelf.put(item); item.n = 4;",
+                     "Item item = Item(); Item other = item; shelf.put(item); other.step();",
+                     "Item item = Item(); Vector<Item> list = [item]; shelf.put(item); list[0].n = 4;",
+                     "Item item = Item(); for (i64 k = 0; k < 3; k += 1) { item.n = k; shelf.put(item); }",
+                     "Item item = shelf.take(); item.n = 4;", "Pair pair = Pair(Item(), shelf.first); pair.two.n = 4;",
+                     "Pair pair = Pair(Item(), Item()); pair.two = shelf.first; pair.two.step();",
+                     "Item item = Item(); item.next = shelf.first; Item? next = item.next; if (next != null) { next.n = 4; }",
+                     "Function<void()> change = () => { shelf.first.n = 4; }; change();", "var (item, _) = shelf.both(); item.n = 4;",
+                     "Slip slip = Slip(shelf.first); slip.item.n = 4;", "Item item = shelf.text() == \"\" ? Item() : shelf.first; item.n = 4;",
+                     "for item in [shelf.first] { item.n = 4; }", "Item item = Item(); item = shelf.first; item.step();",
+                     "Item item = Item(); spawn(() => { item.step(); }).join();",
+                     "Function<Item()> get = () => shelf.first; get().n = 4;",
+                     "Function<void(Item)> change = (Item each) => { each.n = 4; }; change(shelf.first);",
+                     "Function<Item()> get = () => shelf.first; Item item = get(); item.n = 4;",
+                     "Item item = Item(); Function<void()> change = () => { item.step(); }; shelf.put(item); change();",
+                     "Item item = Item(); try { shelf.put(item); } finally { item.n = 4; }",
+                     "shelf.first.spot.x = 4;", "shelf.first.spot.move();", "Item item = shelf.first; item.spot.x += 1;",
+                     "Item item = Item(); if (shelf.text() == \"\") { shelf.put(item); } else { item.n = 3; } item.n = 4;"):
+            with self.subTest(code):
+                message = self.reports_code("E0136", "Shelf shelf = Shelf();", f"spawn(() => {{ {code} }}).join();",
+                                            "Console.print(shelf.text());", before=self.SHELF)
+                self.assertIn("another thread can change", message)
+
     def test_a_job_can_read_a_picture_and_hand_it_over(self):
         """What an app does with the pictures of a folder: a job for each file, and a queue of what is ready."""
         workspace = self.program(("Console.print(pictures());",), """

@@ -7,14 +7,16 @@ and its per-parameter default helpers, so an edit that changes no summary checks
 """
 
 from collections.abc import Iterable
+from functools import cache
 
-from . import layout, releases
+from . import groups, layout, releases
 from .flow_analysis import every, origin
 from .inference import Core
 from .loader import VALUE
 from .symbol_table import CheckError, Local, TypeParameter, UserType, Word
 
 WRITE = "="  # in a summary, beside the effects of the code: it changes an object
+OWN = 2  # added to a call's `caught`: what the call has can't be changed by another thread
 
 
 def matching_forbid(forbids: Iterable[str], effect: str) -> str | None:
@@ -166,7 +168,7 @@ def shares(checker, name: str, seen: tuple[str, ...] = ()) -> bool:
 def summarize(checker, declaration: Core) -> dict:
     """Checks direct/virtual effect violations locally and returns a compact summary for BFS.
 
-    `calls` are what it calls, each as [module, label, n, caught, token, type arguments...]. Some
+    `calls` are what it calls, each as [module, label, n, caught + OWN, token, type arguments...]. Some
     labels are more than a declaration: `Vector.push#` is whichever method a call of `Vector.push`
     can run, `Task#` a release of a `Task`, `Task.start$` a release of what `Task.start` returns,
     `Vector.resize@1` the default of a parameter, and `main'1` a closure that `main` makes. `nodes`
@@ -236,12 +238,21 @@ def summarize(checker, declaration: Core) -> dict:
 
     def summary(node, enforced: list[str], tokens: bool, risk: str | None = None) -> dict:
         """What some code does by itself, with each fact's first token, or 0 for all without `tokens`.
-        `risk` is the type of what a closure takes that other threads could change: without one, it
-        can change only objects that it made, and call only the closures that it made."""
+        `risk` is the type of what a closure takes that other threads could change, or "" if there is
+        none: then it can change only objects that it made, and call only the closures that it made.
+        So can a node that groups.py finds nothing of the kind for, and each row of `calls` says that."""
         direct: dict[str, int] = {}
         calls: dict[tuple, int] = {}
         vcalls: list[list] = []
         new = checker.object if node is declaration and own.get("constructor") else None
+        shared = groups.at_risk(node, cache(lambda name: shares(checker, name) or types[name].native)) if (
+            risk != "" and set(box_effs) & set(enforced)) else None
+
+        def at(item: Core) -> str | None:
+            return risk if shared is None or id(item) in shared else ""
+
+        def call(item: Core, key: tuple) -> None:
+            calls.setdefault((*key[:3], key[3] + OWN * (at(item) == ""), *key[4:]), origin(item.word))
 
         def record(eff: str, word: Word, label: str, is_caught: bool) -> None:
             if is_caught and eff == err_eff:
@@ -250,14 +261,14 @@ def summarize(checker, declaration: Core) -> dict:
             if (forbid := matching_forbid(enforced, eff)) is not None:
                 raise CheckError(word, "E0136", f"'{label}' has effect '{eff}', forbidden here ({forbid})")
 
-        def unsure(name: str, forbids: Iterable[str], word: Word, is_caught: bool,
+        def unsure(name: str, forbids: Iterable[str], item: Core, is_caught: bool,
                    checked: Iterable[str] = enforced) -> None:
             if checked is enforced:
-                vcalls.append([name, list(forbids), is_caught, origin(word) if tokens else 0])
+                vcalls.append([name, list(forbids), is_caught, origin(item.word) if tokens else 0])
             for forbid in checked:
                 if forbid not in forbids and not (is_caught and forbid == err_eff) and not (
-                        risk == "" and name[-1] in "'#" and forbid in box_effs):
-                    raise CheckError(word, "E0136", "call to '{}' can't guarantee avoiding '{}'{}".format(
+                        at(item) == "" and name[-1] in "'#" and forbid in box_effs):
+                    raise CheckError(item.word, "E0136", "call to '{}' can't guarantee avoiding '{}'{}".format(
                         name.rstrip("'#"), forbid, risky(risk if forbid in box_effs else "")))
 
         def walk(item, is_caught: bool) -> None:
@@ -290,7 +301,7 @@ def summarize(checker, declaration: Core) -> dict:
                     inners.append([lam_forbids, made["calls"], taken])
                 elif made and not lam_forbids:
                     nodes.append([label := f"{own['name']}'{len(nodes)}", own["n"], made])
-                    calls[target(checker.table.module, label, own["n"], own.get("types", ()))] = origin(item.word)
+                    call(item, target(checker.table.module, label, own["n"], own.get("types", ())))
                 return
             if feat.default_value:
                 fn_d = next(v for p, v in zip(params, item.values) if p.has("defaultValue") and isinstance(v, dict))
@@ -299,7 +310,7 @@ def summarize(checker, declaration: Core) -> dict:
                 if sub := summary(val_node, enforced, False):
                     nodes.append([label := f"{fn_d['name']}@{idx_w.text}", fn_d["n"], sub])
                     if enforced:
-                        calls.setdefault((checker.table.module, label, fn_d["n"], False), origin(val_node.word))
+                        call(val_node, (checker.table.module, label, fn_d["n"], False))
                 return
             if feat.handles is not None:
                 eff_name, g_idx, h_idx, c_idx = feat.handles
@@ -318,8 +329,8 @@ def summarize(checker, declaration: Core) -> dict:
                 for eff in () if releases.runs_methods(feat) else feat.effects:
                     record(eff, item.word, feat.label, is_caught)
             for has, function in releases.methods(types, item):
-                calls.setdefault(target(function["module"], function.get("declared_in", function["name"]) + "#",
-                                        function["n"], has.arguments.values(), is_caught), origin(item.word))
+                call(item, target(function["module"], function.get("declared_in", function["name"]) + "#",
+                                  function["n"], has.arguments.values(), is_caught))
             if weak_effs and feat.assigns and releases.is_weak_expr(types, item.values[feat.assigns[0][0]]):
                 for eff in weak_effs:
                     record(eff, item.word, feat.label, is_caught)
@@ -328,17 +339,18 @@ def summarize(checker, declaration: Core) -> dict:
                     record(eff, item.word, next(v.text for p, v in zip(params, item.values) if p.takes == "Field"),
                            is_caught)
             for each in ends.get(id(item), ()):
-                calls.update((key, origin(item.word)) for key in dropped(each) if key not in calls)
+                for key in dropped(each):
+                    call(item, key)
             if releases.writes(types, item, new):
                 direct.setdefault(WRITE, origin(item.word))
-                if risk and set(box_effs) & set(enforced):
+                if at(item) and set(box_effs) & set(enforced):
                     raise CheckError(item.word, "E0136", f"a write to an object isn't allowed here{risky(risk)}")
             if feat.callable == "apply":
-                unsure(f"{feat.label}'", sorted(types[applied(item).type].forbids), item.word, is_caught)
+                unsure(f"{feat.label}'", sorted(types[applied(item).type].forbids), item, is_caught)
             if (feat.name in op_feats and item.values and isinstance(item.values[0], Core)
                     and item.values[0].type and isinstance(tp := types[item.values[0].type], TypeParameter)
                     and tp.reference_counted and not op_cats.isdisjoint(tp.categories)):
-                unsure(feat.label, (), item.word, is_caught)
+                unsure(feat.label, (), item, is_caught)
             is_raise = feat.annotation("terminates") is not None and err_eff and err_eff in feat.effects
             for param, val in zip(params, item.values):
                 if (is_raise or param.takes != "Function" or param.has("declares") or param.has("defaultValue")
@@ -355,25 +367,23 @@ def summarize(checker, declaration: Core) -> dict:
                     if val.get("abstract") and (missing := next((f for f in forbids if f not in fn_forbids), None)):
                         raise CheckError(item.word, "E0136", f"'{val['name']}' can't guarantee avoiding '{missing}'")
                     if open_ and not forbids:
-                        calls.setdefault(callee(item, val, mark="'"), origin(item.word))
+                        call(item, callee(item, val, mark="'"))
                     if forbids and not val.get("abstract"):
-                        key = callee(item, val)
-                        inners.append([forbids, [[*key[:4], origin(item.word), *key[4:]]],
-                                       risk_of(item, val["parameters"])])
+                        key, taken = callee(item, val), risk_of(item, val["parameters"])
+                        inners.append([forbids, [[*key[:3], OWN * (taken == ""), origin(item.word), *key[4:]]], taken])
                     continue
                 for eff in val.get("effects", ()):
                     record(eff, item.word, val["name"], is_caught)
                 if feat.default_argument and "names" not in val and val.get("module"):
-                    calls.setdefault((val["module"], f"{val['name']}@{item.values[1].text}", val["n"], is_caught),
-                                     origin(item.word))
+                    call(item, (val["module"], f"{val['name']}@{item.values[1].text}", val["n"], is_caught))
                 elif val.get("abstract") and not val.get("constructor"):
-                    calls.setdefault(callee(item, val, is_caught), origin(item.word))
-                    unsure(f"{val['name']}#", fn_forbids, item.word, is_caught)
+                    call(item, callee(item, val, is_caught))
+                    unsure(f"{val['name']}#", fn_forbids, item, is_caught)
                 elif open_:
                     key = callee(item, val, is_caught)
-                    calls.setdefault(key, origin(item.word))
-                    if key[1].endswith("#") and risk != "":
-                        unsure(val["name"], fn_forbids, item.word, is_caught, set(enforced) & set(box_effs))
+                    call(item, key)
+                    if key[1].endswith("#") and at(item) != "":
+                        unsure(val["name"], fn_forbids, item, is_caught, set(enforced) & set(box_effs))
             for param, val in zip(params, item.values):
                 if isinstance(val, (Core, list)) and param.kind not in effect_kinds:
                     walk(val, is_caught)
