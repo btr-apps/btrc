@@ -1,6 +1,5 @@
 //! Memory and CPU time of this process on Linux and Android.
 
-import Interop.Posix.Fd;
 import Interop.Posix.Raw;
 import Library.System.Error;
 import Library.System.HostEnvBackend;
@@ -15,12 +14,12 @@ const i64 STATM_BYTES = 192;
 /// The resident memory now, in pages: the second number of `/proc/self/statm`. Zero if it isn't there.
 i64 residentPages() {
 	MemoryRange<u8> text = MemoryRange.allocate<u8>(STATM_BYTES);
-	FileDescriptor file = FileDescriptor(open("/proc/self/statm", i32(O_RDONLY() | O_CLOEXEC()), 0));
+	i32 file = open("/proc/self/statm", i32(O_RDONLY() | O_CLOEXEC()), 0);
 	i64 length = 0;
 	try {
-		length = file.readBytes(text);
+		length = read(file, text);
 	} finally {
-		file.close();
+		close(file);
 	}
 	i64 at = 0;
 	while (at < length && text[at] != ' ') {
