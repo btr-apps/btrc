@@ -8,8 +8,6 @@ From the repository root:
     nix develop -c python3 -B -m unittest tests/test_stdlib_core_extra.py
 """
 
-from __future__ import annotations
-
 import base64
 import datetime
 import gzip
@@ -28,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 def _run_prog(code: str, args: list[str] | None = None) -> tuple[list[str], float]:
@@ -35,7 +34,7 @@ def _run_prog(code: str, args: list[str] | None = None) -> tuple[list[str], floa
         td = Path(raw)
         pkg = td / "CoreExtraTest"
         pkg.mkdir()
-        (pkg / "package.btrd").write_text("package CoreExtraTest;\ndependency Library.Core;\n")
+        (pkg / "btrc.toml").write_text(manifest("CoreExtraTest", "Library.Core"))
         (pkg / "Main.btrc").write_text(code)
         res = build(pkg, td / "store", jobs=4)
         if res.diagnostics:

@@ -9,7 +9,6 @@ import Library.Net.TlsKeySchedule;
 import Library.Net.TlsRecord;
 import Library.Net.TlsWireTable;
 import Library.Net.Transport;
-import Library.System.Error;
 
 /// Owned RFC 8446 TLS 1.3 stream (`@closes`, implements `ITransport`) supporting client, server, mTLS, exporters, and `KeyUpdate`.
 public class TlsStream implements ITransport {
@@ -188,7 +187,7 @@ public class TlsStream implements ITransport {
 	static SocketAddr? addressOf(TcpStream tcp) {
 		try {
 			return tcp.peerAddr();
-		} catch (SystemError gone) {
+		} catch (PlatformError gone) {
 			return null;
 		}
 	}

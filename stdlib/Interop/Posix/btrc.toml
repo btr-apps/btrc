@@ -1,3 +1,8 @@
+# Safe POSIX system call interop package (macOS, iOS, iPadOS, Linux, Android).
+[package]
+name = "Library.Interop.Posix"
+stdlib = ["Library.Core"]
+
 # Safe generated POSIX bindings for macOS, iOS, iPadOS, Linux, and Android.
 
 [[native.bindings]]

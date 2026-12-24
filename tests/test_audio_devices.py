@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from tests import native_sdks  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 IMPORTS = """import Library.Audio.DSP.Resampler;
 import Library.Audio.DSP.StereoSource;
@@ -94,9 +95,8 @@ class Program(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw, mock.patch.dict(os.environ, native_sdks.host_audio(self, Path(raw))):
             pkg = Path(raw) / "App"
             pkg.mkdir()
-            (pkg / "package.btrd").write_text(
-                "package App;\ndependency Library.Core;\ndependency Library.Audio;\ndependency Library.Audio.Devices;\n"
-                "dependency Library.System;\n")
+            (pkg / "btrc.toml").write_text(
+                manifest("App", "Library.Core", "Library.Audio", "Library.Audio.Devices", "Library.System"))
             (pkg / "Main.btrc").write_text(IMPORTS + body)
             res = build(pkg, Path(raw) / "store", jobs=2)
             self.assertEqual(res.diagnostics, [], res.diagnostics)

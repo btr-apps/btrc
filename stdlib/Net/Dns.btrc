@@ -7,7 +7,6 @@ import Library.Net.IpAddr;
 import Library.Net.Socket;
 import Library.Net.SocketDeadline;
 import Library.Net.Transport;
-import Library.System.Error;
 
 const u16 DNS_FLAG_RD = 0x0100;
 const u16 DNS_FLAG_QR = 0x8000;
@@ -227,7 +226,7 @@ public class Dns {
 	/// Resolves `host` (a name, or an IPv4 or IPv6 literal) with one question to the system's resolver, keeping the RFC 6724 order it returns.
 	/// The hosts file, mDNS, VPN and split DNS are its job, and so is the interface in `fe80::1%eth0`.
 	///
-	/// Throws `SystemError` after `timeoutMs` (`< 0` for no limit), or with the system's code: `NotFound` for a name that doesn't exist, and
+	/// Throws `PlatformError` after `timeoutMs` (`< 0` for no limit), or with the system's code: `NotFound` for a name that doesn't exist, and
 	/// another kind if the name server gave no answer.
 	public static Vector<SocketAddr> resolveEndpoints(string host, u16 port, i32 timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
 		return Dns.resolveBefore(host, port, SocketDeadline.after(timeoutMs));
@@ -250,7 +249,7 @@ public class Dns {
 				endpoints.push(found.at(i, port));
 			}
 			return endpoints;
-		} catch (SystemError e) {
+		} catch (PlatformError e) {
 			if (bare.toLowerAscii() != "localhost") {
 				throw e;
 			}

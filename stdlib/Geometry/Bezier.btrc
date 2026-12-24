@@ -21,7 +21,7 @@ const i64 MAX_LINES = 1024;
 ///
 /// void main() {
 /// 	Bezier wire = Bezier(Point(0.0, 0.0), Point(50.0, 0.0), Point(50.0, 100.0), Point(100.0, 100.0));
-/// 	Console.print(wire.at(0.5)); // => (50, 50)
+/// 	Console.print(wire.at(0.5)); // => Point(50, 50)
 /// }
 /// ```
 public struct Bezier {

@@ -143,7 +143,7 @@ class TypeCode:
     def check_native(self, found: Type | None, word: Word, expansion: Expansion) -> None:
         """Refuses a type that is @native in code that a package without @native wrote."""
         if found and found.native and not (self.table.native or self.table.generated) and expansion.feature is None:
-            raise CheckError(word, "E0123", f"only a package that says @native can name '"
+            raise CheckError(word, "E0123", f"only a package with `native = true` can name '"
                                             f"{found.instance_of or found.name}'")
 
     def qualified_type(self, name: str, expansion: Expansion) -> str:
