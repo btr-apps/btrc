@@ -1,30 +1,32 @@
 //! Chrome: theme-aware `StatusBar` (`Surface(Toolbar)` + `Grid` of segments) and `StatusCard`
 //! (`Surface` + `Grid` of status title, indicator, and key-value metrics; never hardcoded Dark).
 
+import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layouts.Widget;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
+import Library.UI.View.View;
 
 /// Horizontal application status bar built on `Surface(MaterialKind.Toolbar)` + `Grid` of segments.
 public class StatusBar implements IUiWidget {
-	u64 rootH;
-	u64 gridH;
+	Handle<View> rootH;
+	Handle<View> gridH;
 	string prefix;
-	Map<string, u64> segments;
+	Map<string, Handle<View>> segments;
 	ThemeMode mode;
 	bool unmounted = false;
 
 	/// Mounts a theme-aware `StatusBar` under `parentHandle`.
-	public StatusBar(ControlHost host, u64? parentHandle, string tagPrefix, f64 heightPx = 26.0, ThemeMode themeMode = ThemeMode.Light) {
+	public StatusBar(ControlHost host, Handle<View> parentHandle, string tagPrefix, f64 heightPx = 26.0, ThemeMode themeMode = ThemeMode.Light) {
 		self.prefix = tagPrefix;
-		self.segments = Map<string, u64>();
+		self.segments = Map<string, Handle<View>>();
 		self.mode = themeMode;
 
-		u64 surf = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "root"));
-		u64 grid = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "segments"));
+		Handle<View> surf = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "root"));
+		Handle<View> grid = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "segments"));
 		self.rootH = surf;
 		self.gridH = grid;
 
@@ -39,12 +41,12 @@ public class StatusBar implements IUiWidget {
 
 		host.appendChild(surf, grid);
 		self.setThemeMode(host, themeMode);
-		if (parentHandle != null) {
+		if (!parentHandle.isNone) {
 			host.appendChild(parentHandle, surf);
 		}
 	}
 
-	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @realtime public Handle<View> rootHandle { get => self.rootH; }
 	@inline @noThrow public string tagPrefix { get => self.prefix; }
 	@inline @realtime @range(min = 0) public i64 segmentCount { get {
 		i64 v = self.segments.length;
@@ -52,8 +54,8 @@ public class StatusBar implements IUiWidget {
 	} }
 
 	/// Adds a named status segment `Label` and returns its node handle.
-	public u64 addSegment(ControlHost host, string key, string initialText, f64 flexGrow = 0.0) {
-		u64 seg = host.createNode(ControlKind.Label, scopedTag(self.prefix, f"seg_{key}"));
+	public Handle<View> addSegment(ControlHost host, string key, string initialText, f64 flexGrow = 0.0) {
+		Handle<View> seg = host.createNode(ControlKind.Label, scopedTag(self.prefix, f"seg_{key}"));
 		host.tree.setText(seg, initialText);
 		host.tree.setFontSize(seg, f64(typeScaleSize(Font.Caption)));
 		host.tree.setForeground(seg, themeColorRgba(self.mode, Ink.TextSecondary));
@@ -67,8 +69,8 @@ public class StatusBar implements IUiWidget {
 
 	/// Updates the text of an existing segment in place.
 	public bool setSegmentText(ControlHost host, string key, string text) {
-		u64? h = self.segments[key];
-		if (h == null || !host.tree.isValid(h)) {
+		Handle<View> h = self.segments[key] || Handle();
+		if (!host.tree.isValid(h)) {
 			return false;
 		}
 		host.tree.setText(h, text);
@@ -105,32 +107,32 @@ public enum StatusTone : u8 { Neutral = 0, Accent = 1, Success = 2, Warning = 3,
 
 /// Theme-aware summary status card built from `Surface` + `Grid` of title, state, progress, and metrics.
 public class StatusCard implements IUiWidget {
-	u64 rootH;
-	u64 titleH;
-	u64 stateH;
-	u64 progressH;
-	u64 metricsH;
+	Handle<View> rootH;
+	Handle<View> titleH;
+	Handle<View> stateH;
+	Handle<View> progressH;
+	Handle<View> metricsH;
 	string prefix;
 	ThemeMode mode;
 	StatusTone tone = StatusTone.Neutral;
-	Map<string, u64> metricValues;
-	Vector<u64> metricLabels;
+	Map<string, Handle<View>> metricValues;
+	Vector<Handle<View>> metricLabels;
 	bool unmounted = false;
 
 	/// Mounts a theme-aware `StatusCard` under `parentHandle` (supports Light, Dark, and HighContrast).
-	public StatusCard(ControlHost host, u64? parentHandle, string tagPrefix, string title, string stateText, StatusTone stateTone = StatusTone.Neutral, ThemeMode themeMode = ThemeMode.Light) {
+	public StatusCard(ControlHost host, Handle<View> parentHandle, string tagPrefix, string title, string stateText, StatusTone stateTone = StatusTone.Neutral, ThemeMode themeMode = ThemeMode.Light) {
 		self.prefix = tagPrefix;
 		self.mode = themeMode;
 		self.tone = stateTone;
-		self.metricValues = Map<string, u64>();
-		self.metricLabels = Vector<u64>();
+		self.metricValues = Map<string, Handle<View>>();
+		self.metricLabels = Vector<Handle<View>>();
 
-		u64 surf = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "root"));
-		u64 grid = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "grid"));
-		u64 titleLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "title"));
-		u64 stateLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "state"));
-		u64 prog = host.createNode(ControlKind.ProgressIndicator, scopedTag(tagPrefix, "progress"));
-		u64 metrics = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "metrics"));
+		Handle<View> surf = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "root"));
+		Handle<View> grid = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "grid"));
+		Handle<View> titleLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "title"));
+		Handle<View> stateLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "state"));
+		Handle<View> prog = host.createNode(ControlKind.ProgressIndicator, scopedTag(tagPrefix, "progress"));
+		Handle<View> metrics = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "metrics"));
 
 		self.rootH = surf;
 		self.titleH = titleLbl;
@@ -175,16 +177,16 @@ public class StatusCard implements IUiWidget {
 		host.appendChild(grid, metrics);
 
 		self.setThemeMode(host, themeMode);
-		if (parentHandle != null) {
+		if (!parentHandle.isNone) {
 			host.appendChild(parentHandle, surf);
 		}
 	}
 
-	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @realtime public Handle<View> rootHandle { get => self.rootH; }
 	@inline @noThrow public string tagPrefix { get => self.prefix; }
-	@inline @realtime public u64 titleHandle { get => self.titleH; }
-	@inline @realtime public u64 stateHandle { get => self.stateH; }
-	@inline @realtime public u64 progressHandle { get => self.progressH; }
+	@inline @realtime public Handle<View> titleHandle { get => self.titleH; }
+	@inline @realtime public Handle<View> stateHandle { get => self.stateH; }
+	@inline @realtime public Handle<View> progressHandle { get => self.progressH; }
 	@inline @realtime public ThemeMode themeMode { get => self.mode; }
 	@inline @realtime @range(min = 0) public i64 metricCount { get {
 		i64 v = self.metricValues.length;
@@ -224,10 +226,10 @@ public class StatusCard implements IUiWidget {
 	}
 
 	/// Adds a key-value metric row (`Grid` + key `Label` + value `Label`) and returns the value label handle.
-	public u64 addMetric(ControlHost host, string key, string label, string initialValue) {
-		u64 row = host.createNode(ControlKind.Grid, scopedTag(self.prefix, f"mrow_{key}"));
-		u64 kLbl = host.createNode(ControlKind.Label, scopedTag(self.prefix, f"mk_{key}"));
-		u64 vLbl = host.createNode(ControlKind.Label, scopedTag(self.prefix, f"mv_{key}"));
+	public Handle<View> addMetric(ControlHost host, string key, string label, string initialValue) {
+		Handle<View> row = host.createNode(ControlKind.Grid, scopedTag(self.prefix, f"mrow_{key}"));
+		Handle<View> kLbl = host.createNode(ControlKind.Label, scopedTag(self.prefix, f"mk_{key}"));
+		Handle<View> vLbl = host.createNode(ControlKind.Label, scopedTag(self.prefix, f"mv_{key}"));
 		host.tree.setPreferredSize(row, 0.0, 20.0);
 		Vector<GridTrack> cols = Vector<GridTrack>(2);
 		cols.push(GridTrack.fr(1.0));
@@ -254,8 +256,8 @@ public class StatusCard implements IUiWidget {
 
 	/// Updates a metric's displayed value in place.
 	public bool setMetricValue(ControlHost host, string key, string valueText) {
-		u64? h = self.metricValues[key];
-		if (h == null || !host.tree.isValid(h)) {
+		Handle<View> h = self.metricValues[key] || Handle();
+		if (!host.tree.isValid(h)) {
 			return false;
 		}
 		host.tree.setText(h, valueText);

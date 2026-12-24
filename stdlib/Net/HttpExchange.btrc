@@ -5,7 +5,6 @@ import Library.Net.HttpFraming;
 import Library.Net.HttpReader;
 import Library.Net.SocketDeadline;
 import Library.Net.Transport;
-import Library.System.Error;
 
 /// How much of a request goes out before anybody looks for an answer: all of a small one, in one write.
 const i64 HTTP_FIRST_WRITE_BYTES = 16384;
@@ -72,8 +71,8 @@ class HttpExchange {
 	private static bool isTimeOut(IError error) {
 		try {
 			throw error;
-		} catch (SystemError e) {
-			return e.kind == SystemErrorKind.TimedOut;
+		} catch (PlatformError e) {
+			return e.kind == ErrorKind.TimedOut;
 		} catch (IError e) {
 			return false;
 		}

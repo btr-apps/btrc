@@ -5,10 +5,10 @@ import re
 import tomllib
 from pathlib import Path
 
+from .build import stdlib_files
 from .reader import LanguageError
 
 MANIFEST, OLD = "btrc.toml", "package.btrd"
-STDLIB = Path(__file__).resolve().parents[3] / "stdlib"
 KINDS = {"name": str, "stdlib": list, "prelude": bool, "native": bool}
 FORM = ("a package has `[package]` with a `name` in its btrc.toml. If it needs them, that also has `prelude = true`, "
         "`native = true` and `stdlib`, a list of packages that come with btrc. For a package in a folder there is "
@@ -45,9 +45,9 @@ def package(text: str, file: str, stdlib: dict[str, str]) -> dict:
 def stdlib_packages() -> dict[str, str]:
     """The folder of each package that comes with btrc, by the package's name."""
     found = {}
-    for file in sorted(STDLIB.rglob(MANIFEST)):
+    for file in filter(os.path.isfile, stdlib_files()):
         try:
-            found[tomllib.loads(file.read_text())["package"]["name"]] = os.path.realpath(file.parent)
+            found[tomllib.loads(Path(file).read_text())["package"]["name"]] = os.path.realpath(os.path.dirname(file))
         except (tomllib.TOMLDecodeError, KeyError):
             pass  # a package that uses it says that there's none of its name
     return found

@@ -11,8 +11,7 @@ import Library.GPU.TileStore;
 
 // How many tiles that couldn't be made are remembered, so that they aren't asked for in every frame.
 const i64 MAX_FAILED_TILES = 1024;
-// The scores of tiles in view start at the first, and those of tiles that the view moves towards at the second. The pool
-// does the jobs of all queues in one order, so what must come before any tile has a score below them.
+// The scores of tiles in view start at the first, and those of tiles that the view moves towards at the second.
 const i64 SHOWN_TILES = 1000000;
 const i64 COMING_TILES = 2000000;
 
@@ -76,10 +75,10 @@ public struct TileKey implements IHashable {
 		self.layerVal = layer;
 	}
 
-	@inline @realtime public i32 level { get => self.levelVal; }
-	@inline @realtime public i32 x { get => self.xVal; }
-	@inline @realtime public i32 y { get => self.yVal; }
-	@inline @realtime public i32 layer { get => self.layerVal; }
+	@inline @realtime @send public i32 level { get => self.levelVal; }
+	@inline @realtime @send public i32 x { get => self.xVal; }
+	@inline @realtime @send public i32 y { get => self.yVal; }
+	@inline @realtime @send public i32 layer { get => self.layerVal; }
 
 	/// A number of 45 bits that no other tile has.
 	@inline @realtime public i64 packedKey { get => (i64(self.layerVal) << 37) | (i64(self.levelVal) << 32) | (i64(self.yVal) << 16) | i64(self.xVal); }

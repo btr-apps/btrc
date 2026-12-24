@@ -9,7 +9,6 @@ import Library.Net.Socket;
 import Library.Net.SocketDeadline;
 import Library.Net.Transport;
 import Library.System.Clock;
-import Library.System.Error;
 
 const i64 TCP_READ_CHUNK = 16384;
 
@@ -89,7 +88,7 @@ public class TcpStream implements ITransport {
 		return self.sock.write(data, self.writeDeadline());
 	}
 
-	/// Reads exactly `count` bytes, throwing `SystemError` if the peer closes early.
+	/// Reads exactly `count` bytes, throwing `PlatformError` if the peer closes early.
 	public MemoryRange<u8> readExact(i64 count) {
 		if (count < 0) {
 			throw InvalidArgumentError("readExact count must be non-negative");
@@ -99,7 +98,7 @@ public class TcpStream implements ITransport {
 		while (offset < count) {
 			i64 n = self.read(offset == 0 ? out : out.sliceFrom(offset));
 			if (n == 0) {
-				throw SystemError(SystemErrorKind.BrokenPipe, 0, "readExact", "", "unexpected EOF on TCP stream");
+				throw PlatformError("readExact", kind = ErrorKind.BrokenPipe, detail = "unexpected EOF on TCP stream");
 			}
 			offset += n;
 		}
@@ -153,7 +152,7 @@ public class TcpStream implements ITransport {
 			}
 			i64 n = self.sock.write(offset == 0 ? data : data.sliceFrom(offset), deadlineNs);
 			if (n <= 0) {
-				throw SystemError(SystemErrorKind.BrokenPipe, 0, "writeAll", "", "short zero write on TCP stream");
+				throw PlatformError("writeAll", kind = ErrorKind.BrokenPipe, detail = "short zero write on TCP stream");
 			}
 			offset += n;
 			// The peer may make room for ever, a little at a time.

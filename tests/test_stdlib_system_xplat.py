@@ -51,7 +51,6 @@ import Library.System.AppDirs;
 import Library.System.Clock;
 import Library.System.Directory;
 import Library.System.Env;
-import Library.System.Error;
 import Library.System.File;
 import Library.System.MappedFile;
 import Library.System.Path;
@@ -64,7 +63,6 @@ import Library.System.SignalTable;
 import Library.System.Sync;
 import Library.System.Terminal;
 import Library.System.TerminalTable;
-import Library.System.WorkScheduler;
 
 void main() {
 	i64 mono = Clock.monotonicNanos();
@@ -72,18 +70,15 @@ void main() {
 	Clock.sleepMillis(1);
 	Clock.waitMillis(1);
 
-	Mutex mu = Mutex();
+	Mutex<bool> isReady = Mutex<bool>(false);
 	CondVar cv = CondVar();
-	mu.withLock(() => { cv.wakeAll(); });
+	{ MutexGuard<bool> guard = isReady.lock(); guard.value = true; cv.wakeAll(); }
 	BlockingQueue<i64> bq = BlockingQueue<i64>(4);
 	bq.tryPush(7);
 	bq.close();
-	WorkScheduler ws = WorkScheduler(1, 2);
-	try {
-		ws.submit(WorkPriority.Visible, () => {});
-	} finally {
-		ws.close();
-	}
+	JobQueue<i64> jobs = JobQueue<i64>(JobGroup(1, 2), 4, (i64 number, RunningJob job) => {});
+	jobs.add(1);
+	jobs.close();
 
 	PowerState ps = PowerState.current();
 	Env.set("BTRC_WIN_TEST", "1");
@@ -245,7 +240,6 @@ import Library.System.AppDirs;
 import Library.System.Clock;
 import Library.System.Directory;
 import Library.System.Env;
-import Library.System.Error;
 import Library.System.File;
 import Library.System.MappedFile;
 import Library.System.PlatformTable;
@@ -256,13 +250,12 @@ import Library.System.ProcessMetrics;
 import Library.System.Sync;
 import Library.System.Terminal;
 import Library.System.TerminalTable;
-import Library.System.WorkScheduler;
 
 bool isUnsupported(Function<void()> action) {
 	try {
 		action();
-	} catch (SystemError e) {
-		return e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		return e.kind == ErrorKind.Unsupported;
 	}
 	return false;
 }
@@ -277,25 +270,21 @@ void main() {
 	bool hostNameUnsupported = isUnsupported(() => { Env.hostName(); });
 	bool cwdUnsupported = isUnsupported(() => { Directory.current(); });
 
-	WorkScheduler ws = WorkScheduler(2, 2);
-	bool singleThread = false;
-	try {
-		singleThread = ws.workerCount == 0;
-		ws.submit(WorkPriority.Visible, () => {});
-	} finally {
-		ws.close();
-	}
+	// Without threads a job runs when the program says that it has time.
+	Atomic<i64> ran = Atomic<i64>(0);
+	JobQueue<i64> jobs = JobQueue<i64>(JobGroup(2, 2), 4, (i64 number, RunningJob job) => { ran.add(number); });
+	jobs.add(5);
+	bool singleThread = !Runtime.hasThreads() && ran.get() == 0 && runNextJob() && !runNextJob() && ran.get() == 5;
+	jobs.close();
 
-	Mutex mu = Mutex();
+	Mutex<bool> isReady = Mutex<bool>(false);
 	CondVar cv = CondVar();
 	bool waitUnsupported = false;
-	mu.lock();
+	MutexGuard<bool> guard = isReady.lock();
 	try {
-		cv.wait(mu);
+		cv.wait(guard);
 	} catch (StateError e) {
 		waitUnsupported = e.message().contains("unsupported");
-	} finally {
-		mu.unlock();
 	}
 
 	PowerState ps = PowerState.current();
@@ -310,8 +299,8 @@ void main() {
 	bool envSetUnsupported = false;
 	try {
 		Env.set("BTRC_WEB_KEY", "ok");
-	} catch (SystemError e) {
-		envSetUnsupported = e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		envSetUnsupported = e.kind == ErrorKind.Unsupported;
 	}
 	bool envBadName = false;
 	try {
@@ -327,26 +316,26 @@ void main() {
 		File f = File.openRead("demo.txt");
 		f.close();
 		fileUnsupported = false;
-	} catch (SystemError e) {
-		fileUnsupported = fileUnsupported && e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		fileUnsupported = fileUnsupported && e.kind == ErrorKind.Unsupported;
 	}
 	bool dirUnsupported = false;
 	try {
 		Directory.list("/");
-	} catch (SystemError e) {
-		dirUnsupported = e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		dirUnsupported = e.kind == ErrorKind.Unsupported;
 	}
 	bool procUnsupported = false;
 	try {
 		Process.run("echo");
-	} catch (SystemError e) {
-		procUnsupported = e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		procUnsupported = e.kind == ErrorKind.Unsupported;
 	}
 	bool exeUnsupported = false;
 	try {
 		Process.executablePath();
-	} catch (SystemError e) {
-		exeUnsupported = e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		exeUnsupported = e.kind == ErrorKind.Unsupported;
 	}
 	bool shellWordsOk = ShellWords.quote("a b") == "'a b'";
 
@@ -354,8 +343,8 @@ void main() {
 	try {
 		MappedFile mf = MappedFile.openReadOnly("demo.bin");
 		mf.close();
-	} catch (SystemError e) {
-		mmapUnsupported = e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		mmapUnsupported = e.kind == ErrorKind.Unsupported;
 	}
 
 	ProcessSnapshot snap = ProcessMetrics.sample();
@@ -427,7 +416,7 @@ void main() {
             app = td / "MmapLiveApp"
             app.mkdir()
             (app / "btrc.toml").write_text(manifest("MmapLiveApp", "Library.Core", "Library.System"))
-            (app / "Main.btrc").write_text("""import Library.System.{Directory, Error, File, MappedFile, Path};
+            (app / "Main.btrc").write_text("""import Library.System.{Directory, File, MappedFile, Path};
 
 void main() {
 	string dir = Directory.makeTempDir("btrc_mmap_");
@@ -482,8 +471,8 @@ void main() {
 		try {
 			MappedFile bad = MappedFile.openReadOnly(dir);
 			bad.close();
-		} catch (SystemError e) {
-			dirErrOk = e.kind == SystemErrorKind.IsDirectory;
+		} catch (PlatformError e) {
+			dirErrOk = e.kind == ErrorKind.IsDirectory;
 		}
 
 		Console.print(f"{lenOk}:{byteOk}:{sliceOk}:{copyOk}:{oobOk}:{negCountOk}:{emptyOk}:{dirErrOk}");

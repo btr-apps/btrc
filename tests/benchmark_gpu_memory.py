@@ -26,7 +26,7 @@ LOOPS = ("draw", "upload and draw", "draw and read back", "place and free")
 PROGRAM = """import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
-import Library.GPU.Handles;
+import Library.Core.Collections.Handle;
 import Library.GPU.MemoryAllocator;
 import Library.GPU.NativeDevice;
 import Library.GPU.PipelineDesc;

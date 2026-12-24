@@ -1,0 +1,361 @@
+//! Curve: a value that follows a number, such as the easing of an animation, a tone curve, or a volume that changes along a song.
+//! ```btrc
+//! import Library.Core.Math.Curve;
+//!
+//! void main() {
+//! 	Curve ease = Curve.bezier(0.2, 0.0, 0.0, 1.0);
+//! 	Console.print(ease.at(0.5) > 0.8); // => true
+//! 	Curve tone = Curve.through([(0.0, 0.0), (0.4, 0.5), (1.0, 1.0)]);
+//! 	Console.print(tone.at(0.4)); // => 0.5
+//! 	// Full volume for a second of 48,000 samples, then silent within half a second.
+//! 	Curve fade = Curve.of([CurvePoint(48000.0, 1.0, CurveShape.Eased), CurvePoint(72000.0, 0.0)]);
+//! 	Console.print(fade.at(60000.0)); // => 0.5
+//! }
+//! ```
+
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.Core.Vector;
+
+/// How close to the asked place a Bezier curve is looked up, and the most steps for that. Halving alone needs 30.
+const f64 BEZIER_CLOSE = 1.0e-9;
+const i64 BEZIER_MOST_STEPS = 32;
+
+/// How a curve goes from one point to the next.
+public enum CurveShape : u8 {
+/// Keeps the value until the next point.
+Step = 0,
+/// A straight line.
+Linear = 1,
+/// By the same factor over the same distance, as loudness and pitch are heard. Between values of different signs, or
+/// from or to 0, there is no such factor: the line then starts flat and bends like a square.
+Exponential = 2,
+/// Starts and ends flat, so that it stands still at both points.
+Eased = 3,
+/// Goes through the points without a corner, and never beyond the two values that it is between.
+Smooth = 4 }
+
+/// A point of a curve, and the shape of the curve from there to the next point.
+public struct CurvePoint {
+	public f64 x;
+	public f64 y;
+	public CurveShape shape;
+
+	@noThrow @realtime public CurvePoint(f64 x, f64 y, CurveShape shape = CurveShape.Linear) {
+		self.x = x;
+		self.y = y;
+		self.shape = shape;
+	}
+}
+
+/// A point, and the curve from there to the next one: y = a + b·t + c·t² + d·t³, where t goes from 0 to 1. After the last
+/// point `perX` is 0, so t stays 0.
+struct CurveSegment {
+	f64 x;
+	f64 perX = 0.0;
+	f64 a;
+	f64 b = 0.0;
+	f64 c = 0.0;
+	f64 d = 0.0;
+	CurveShape shape;
+	/// The curve is a·e^(b·t) instead.
+	bool isPower = false;
+
+	@noThrow CurveSegment(CurvePoint point) {
+		self.x = point.x;
+		self.a = point.y;
+		self.shape = point.shape;
+	}
+
+	@inline @realtime f64 valueAt(f64 t) {
+		return self.isPower ? self.a * Math.exp(self.b * t) : ((self.d * t + self.c) * t + self.b) * t + self.a;
+	}
+
+	@inline @realtime f64 valueFor(f64 x) {
+		f64 t = (x - self.x) * self.perX;
+		// What isn't a number compares false, and becomes 0.
+		return self.valueAt(t > 0.0 ? Math.min(t, 1.0) : 0.0);
+	}
+}
+
+/// A value `y` for every `x`. Before the first point and after the last one it stays as it is there.
+///
+/// A curve never changes, so any thread can read it while another one makes the next. `with`, `without` and `of` give a new
+/// one. An audio thread that follows a curve gets the next one through a `PlanSwitch`.
+public class Curve {
+	/// One for each point. A Bezier curve has two instead: x along the curve, and y along it.
+	MemoryRange<CurveSegment> segments;
+	bool isBezier;
+	/// How many points are in a distance of 1 when they are spaced evenly, or 0.
+	f64 pointsPerX;
+
+	private Curve(MemoryRange<CurveSegment> segments, bool isBezier, f64 pointsPerX) {
+		self.segments = segments;
+		self.isBezier = isBezier;
+		self.pointsPerX = pointsPerX;
+	}
+
+	/// The easing curve from (0, 0) to (1, 1) with the control points (x1, y1) and (x2, y2), as CSS `cubic-bezier` has it.
+	/// Throws `InvalidArgumentError` unless x1 and x2 are from 0 to 1: outside, one x would have several values.
+	public static Curve bezier(f64 x1, f64 y1, f64 x2, f64 y2) {
+		if (!(x1 >= 0.0 && x1 <= 1.0 && x2 >= 0.0 && x2 <= 1.0) || !Math.isFinite(y1) || !Math.isFinite(y2)) {
+			throw InvalidArgumentError("the control points of a Bezier curve have an x from 0 to 1");
+		}
+		MemoryRange<CurveSegment> both = MemoryRange.allocate<CurveSegment>(2);
+		both[0] = Curve.bezierAxis(x1, x2);
+		both[1] = Curve.bezierAxis(y1, y2);
+		return Curve(both, true, 0.0);
+	}
+
+	private static CurveSegment bezierAxis(f64 first, f64 second) {
+		CurveSegment axis = CurveSegment(CurvePoint(0.0, 0.0));
+		axis.perX = 1.0;
+		axis.b = 3.0 * first;
+		axis.c = 3.0 * second - 6.0 * first;
+		axis.d = 3.0 * first - 3.0 * second + 1.0;
+		return axis;
+	}
+
+	/// The curve through `points`, with the same shape everywhere. Throws `InvalidArgumentError` as `of` does.
+	public static Curve through(Vector<(f64, f64)> points, CurveShape shape = CurveShape.Smooth) {
+		Vector<CurvePoint> shaped = Vector<CurvePoint>(points.length);
+		for point in points {
+			var (x, y) = point;
+			shaped.push(CurvePoint(x, y, shape));
+		}
+		return Curve.of(shaped);
+	}
+
+	/// The curve through `points`, each with the shape of what follows it. Throws `InvalidArgumentError` when there are none, when
+	/// x doesn't rise from each to the next, and for what isn't a number.
+	public static Curve of(Vector<CurvePoint> points) {
+		if (points.isEmpty) {
+			throw InvalidArgumentError("a Curve needs a point");
+		}
+		MemoryRange<CurveSegment> segments = MemoryRange.allocate<CurveSegment>(points.length);
+		for (i64 i = 0; i < points.length; i += 1) {
+			CurvePoint point = points[i];
+			if (!Math.isFinite(point.x) || !Math.isFinite(point.y)) {
+				throw InvalidArgumentError(f"point {i} of the Curve isn't a number");
+			}
+			if (i > 0 && !(point.x > points[i - 1].x)) {
+				throw InvalidArgumentError(f"x of point {i} of the Curve isn't above the one before");
+			}
+			segments[i] = CurveSegment(point);
+		}
+		for (i64 i = 0; i + 1 < segments.length; i += 1) {
+			segments[i] = Curve.joined(segments, i);
+		}
+		return Curve(segments, false, 0.0);
+	}
+
+	/// The curve through `values`, spaced evenly from `from` to `to`. It finds a place at once, however many values there are.
+	/// Throws `InvalidArgumentError` for fewer than two values, or when `to` isn't above `from`.
+	public static Curve evenly(Vector<f64> values, f64 from = 0.0, f64 to = 1.0, CurveShape shape = CurveShape.Linear) {
+		if (values.length < 2 || !(to > from)) {
+			throw InvalidArgumentError("an even Curve needs two values, and an end above its start");
+		}
+		f64 last = f64(values.length - 1);
+		Vector<CurvePoint> points = Vector<CurvePoint>(values.length);
+		for (i64 i = 0; i < values.length; i += 1) {
+			points.push(CurvePoint(from + (to - from) * (f64(i) / last), values[i], shape));
+		}
+		return Curve(Curve.of(points).segments, false, last / (to - from));
+	}
+
+	/// The curve that is `y` everywhere.
+	public static Curve flat(f64 y) {
+		return Curve.of([CurvePoint(0.0, y)]);
+	}
+
+	/// Segment `i` with its curve to the next point.
+	private static CurveSegment joined(MemoryRange<CurveSegment> all, i64 i) {
+		CurveSegment made = all[i];
+		f64 width = all[i + 1].x - made.x;
+		f64 rise = all[i + 1].a - made.a;
+		made.perX = 1.0 / width;
+		switch (made.shape) {
+			case CurveShape.Step:
+				return made;
+			case CurveShape.Linear:
+				made.b = rise;
+			case CurveShape.Exponential:
+				f64 factor = all[i + 1].a / made.a;
+				made.isPower = factor > 0.0 && Math.isFinite(factor);
+				if (made.isPower) {
+					made.b = Math.log(factor);
+				} else {
+					made.c = rise;
+				}
+			case CurveShape.Eased:
+				made.c = 3.0 * rise;
+				made.d = -2.0 * rise;
+			case CurveShape.Smooth:
+				f64 start = Curve.slopeAt(all, i) * width;
+				f64 end = Curve.slopeAt(all, i + 1) * width;
+				made.b = start;
+				made.c = 3.0 * rise - 2.0 * start - end;
+				made.d = start + end - 2.0 * rise;
+		}
+		return made;
+	}
+
+	/// The slope in point `i` with which a smooth curve stays between the values of its neighbors (Fritsch and Butland, "A method
+	/// for constructing local monotone piecewise cubic interpolants", 1984).
+	private static f64 slopeAt(MemoryRange<CurveSegment> all, i64 i) {
+		f64 before = i > 0 ? Curve.slopeAfter(all, i - 1) : Curve.slopeAfter(all, i);
+		f64 after = i + 1 < all.length ? Curve.slopeAfter(all, i) : before;
+		if (before * after <= 0.0) {
+			return 0.0;
+		}
+		if (i == 0 || i + 1 >= all.length) {
+			return before;
+		}
+		f64 left = all[i].x - all[i - 1].x;
+		f64 right = all[i + 1].x - all[i].x;
+		f64 weight = (left + 2.0 * right) / (3.0 * (left + right));
+		return before * after / (weight * after + (1.0 - weight) * before);
+	}
+
+	private static f64 slopeAfter(MemoryRange<CurveSegment> all, i64 i) {
+		return (all[i + 1].a - all[i].a) / (all[i + 1].x - all[i].x);
+	}
+
+	/// How many points the curve goes through. A Bezier curve has two, its start and its end.
+	@inline @realtime @range(min = 0) public i64 length { get => self.segments.length; }
+
+	/// The points, in a list of their own.
+	public Vector<CurvePoint> points { get {
+		if (self.isBezier) {
+			return [CurvePoint(0.0, 0.0), CurvePoint(1.0, 1.0)];
+		}
+		Vector<CurvePoint> all = Vector<CurvePoint>(self.segments.length);
+		for (i64 i = 0; i < self.segments.length; i += 1) {
+			CurveSegment segment = self.segments[i];
+			all.push(CurvePoint(segment.x, segment.a, segment.shape));
+		}
+		return all;
+	} }
+
+	/// This curve through `point` too, in place of the point that has the same x, if there is one.
+	public Curve with(CurvePoint point) {
+		Vector<CurvePoint> all = self.points;
+		i64 place = 0;
+		while (place < all.length && all[place].x < point.x) {
+			place += 1;
+		}
+		if (place < all.length && all[place].x == point.x) {
+			all[place] = point;
+		} else {
+			all.insert(place, point);
+		}
+		return Curve.of(all);
+	}
+
+	/// This curve without point `index`. Throws `IndexError` when there is no such point, and `InvalidArgumentError` for the only one.
+	public Curve without(i64 index) {
+		Vector<CurvePoint> all = self.points;
+		all.removeAt(index);
+		return Curve.of(all);
+	}
+
+	/// The value at `x`.
+	@realtime public f64 at(f64 x) {
+		return self.isBezier ? self.bezierAt(x) : self.valueIn(self.segmentNear(self.guess(x), x), x);
+	}
+
+	/// Fills `out` with the values at `from`, `from + step`, `from + 2 * step` and so on: a block of an automation lane, or a table.
+	/// Each is what `at` gives there, so the size of the blocks makes no difference.
+	@realtime public void fill<T : floating>(f64 from, f64 step, MemoryRange<T> out) {
+		i64 segment = self.isBezier ? 0 : self.guess(from);
+		for (i64 i = 0; i < out.length; i += 1) {
+			f64 x = from + f64(i) * step;
+			f64 y = 0.0;
+			if (self.isBezier) {
+				y = self.bezierAt(x);
+			} else {
+				segment = self.segmentNear(segment, x);
+				y = self.valueIn(segment, x);
+			}
+			if (i < out.length) {
+				out[i] = T(y);
+			}
+		}
+	}
+
+	@inline @realtime private f64 valueIn(i64 segment, f64 x) {
+		MemoryRange<CurveSegment> all = self.segments;
+		return segment >= 0 && segment < all.length ? all[segment].valueFor(x) : 0.0;
+	}
+
+	/// Where segment `i` starts. Where there is none it isn't a number, so that every comparison with it is false.
+	@inline @realtime private f64 startOf(i64 i) {
+		MemoryRange<CurveSegment> all = self.segments;
+		return i >= 0 && i < all.length ? all[i].x : Math.nan();
+	}
+
+	/// The segment that `x` is in or close to.
+	@realtime private i64 guess(f64 x) {
+		i64 count = self.segments.length;
+		if (self.pointsPerX > 0.0) {
+			f64 place = (x - self.startOf(0)) * self.pointsPerX;
+			return place > 0.0 ? i64(Math.min(place, f64(count - 1))) : 0;
+		}
+		i64 low = 0;
+		i64 high = count;
+		while (high - low > 1) {
+			i64 middle = low + (high - low) / 2;
+			if (self.startOf(middle) <= x) {
+				low = middle;
+			} else {
+				high = middle;
+			}
+		}
+		return low;
+	}
+
+	/// The segment that `x` is in: the last one that starts at or before it. It looks from segment `start` on, in both directions.
+	@realtime private i64 segmentNear(i64 start, f64 x) {
+		i64 i = start;
+		while (self.startOf(i + 1) <= x) {
+			i += 1;
+		}
+		while (i > 0 && self.startOf(i) > x) {
+			i -= 1;
+		}
+		return i;
+	}
+
+	/// The value of a Bezier curve. It looks for the place along the curve that has this x with Newton's method, and halves the part
+	/// that is left whenever that would leave it.
+	@realtime private f64 bezierAt(f64 x) {
+		MemoryRange<CurveSegment> axes = self.segments;
+		if (axes.length < 2) {
+			return 0.0;
+		}
+		CurveSegment along = axes[0];
+		CurveSegment up = axes[1];
+		if (!(x > 0.0) || x >= 1.0) {
+			return x >= 1.0 ? 1.0 : 0.0;
+		}
+		f64 low = 0.0;
+		f64 high = 1.0;
+		f64 t = x;
+		for (i64 i = 0; i < BEZIER_MOST_STEPS; i += 1) {
+			f64 miss = along.valueAt(t) - x;
+			if (Math.absFloat(miss) < BEZIER_CLOSE) {
+				break;
+			}
+			if (miss > 0.0) {
+				high = t;
+			} else {
+				low = t;
+			}
+			f64 slope = (3.0 * along.d * t + 2.0 * along.c) * t + along.b;
+			f64 next = slope > 0.0 ? t - miss / slope : low;
+			t = next > low && next < high ? next : 0.5 * (low + high);
+		}
+		return up.valueAt(t);
+	}
+}

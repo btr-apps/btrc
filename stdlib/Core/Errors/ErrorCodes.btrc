@@ -1,0 +1,284 @@
+//! What the error numbers of each system mean.
+
+import Library.Core.Error;
+import Library.Core.String;
+
+/// Whose error numbers they are. `Posix` has the ones that every `errno` has in common.
+public enum ErrorPlatform : u8 { Posix = 0, Linux = 1, Apple = 2, Windows = 3 }
+
+/// What an error number means.
+public struct ErrorFacts {
+	public ErrorKind kind;
+	/// The name in the system's headers, like "ENOENT", or "UNKNOWN".
+	public string symbol;
+	public string text;
+}
+
+/// An `errno` that has the same number on Linux, on Apple's systems and in the C library of Windows.
+ErrorFacts posixError(i32 code) {
+	switch (code) {
+		case 1:
+			return ErrorFacts(ErrorKind.PermissionDenied, "EPERM", "operation not permitted");
+		case 2:
+			return ErrorFacts(ErrorKind.NotFound, "ENOENT", "no such file or directory");
+		case 3:
+			return ErrorFacts(ErrorKind.NotFound, "ESRCH", "no such process");
+		case 4:
+			return ErrorFacts(ErrorKind.Interrupted, "EINTR", "interrupted system call");
+		case 5:
+			return ErrorFacts(ErrorKind.Other, "EIO", "input/output error");
+		case 9:
+			return ErrorFacts(ErrorKind.Other, "EBADF", "bad file descriptor");
+		case 12:
+			return ErrorFacts(ErrorKind.Other, "ENOMEM", "out of memory");
+		case 13:
+			return ErrorFacts(ErrorKind.PermissionDenied, "EACCES", "permission denied");
+		case 16:
+			return ErrorFacts(ErrorKind.Other, "EBUSY", "device or resource busy");
+		case 17:
+			return ErrorFacts(ErrorKind.AlreadyExists, "EEXIST", "file already exists");
+		case 18:
+			return ErrorFacts(ErrorKind.Other, "EXDEV", "cross-device link");
+		case 20:
+			return ErrorFacts(ErrorKind.NotDirectory, "ENOTDIR", "not a directory");
+		case 21:
+			return ErrorFacts(ErrorKind.IsDirectory, "EISDIR", "is a directory");
+		case 22:
+			return ErrorFacts(ErrorKind.InvalidPath, "EINVAL", "invalid argument");
+		case 24:
+			return ErrorFacts(ErrorKind.Other, "EMFILE", "too many open files");
+		case 28:
+			return ErrorFacts(ErrorKind.Other, "ENOSPC", "no space left on device");
+		case 30:
+			return ErrorFacts(ErrorKind.PermissionDenied, "EROFS", "read-only file system");
+		case 32:
+			return ErrorFacts(ErrorKind.BrokenPipe, "EPIPE", "broken pipe");
+		case 34:
+			return ErrorFacts(ErrorKind.Other, "ERANGE", "result out of range");
+		default:
+			return ErrorFacts(ErrorKind.Other, "UNKNOWN", "system error");
+	}
+}
+
+/// An `errno` of Linux or Android.
+ErrorFacts linuxError(i32 code) {
+	switch (code) {
+		case 11:
+			return ErrorFacts(ErrorKind.WouldBlock, "EAGAIN", "resource temporarily unavailable");
+		case 26:
+			return ErrorFacts(ErrorKind.Other, "ETXTBSY", "the program in this file is running");
+		case 35:
+			return ErrorFacts(ErrorKind.Other, "EDEADLK", "resource deadlock avoided");
+		case 36:
+			return ErrorFacts(ErrorKind.InvalidPath, "ENAMETOOLONG", "file name too long");
+		case 38:
+			return ErrorFacts(ErrorKind.Unsupported, "ENOSYS", "function not implemented");
+		case 39:
+			return ErrorFacts(ErrorKind.Other, "ENOTEMPTY", "directory not empty");
+		case 40:
+			return ErrorFacts(ErrorKind.InvalidPath, "ELOOP", "too many levels of symbolic links");
+		case 95:
+			return ErrorFacts(ErrorKind.Unsupported, "EOPNOTSUPP", "operation not supported");
+		case 98:
+			return ErrorFacts(ErrorKind.AlreadyExists, "EADDRINUSE", "address already in use");
+		case 99:
+			return ErrorFacts(ErrorKind.InvalidPath, "EADDRNOTAVAIL", "address not available");
+		case 101:
+			return ErrorFacts(ErrorKind.Other, "ENETUNREACH", "network unreachable");
+		case 104:
+			return ErrorFacts(ErrorKind.BrokenPipe, "ECONNRESET", "connection reset by peer");
+		case 107:
+			return ErrorFacts(ErrorKind.Other, "ENOTCONN", "transport endpoint is not connected");
+		case 110:
+			return ErrorFacts(ErrorKind.TimedOut, "ETIMEDOUT", "connection timed out");
+		case 111:
+			return ErrorFacts(ErrorKind.ConnectionRefused, "ECONNREFUSED", "connection refused");
+		case 113:
+			return ErrorFacts(ErrorKind.Other, "EHOSTUNREACH", "no route to host");
+		case 115:
+			return ErrorFacts(ErrorKind.WouldBlock, "EINPROGRESS", "operation now in progress");
+		default:
+			return posixError(code);
+	}
+}
+
+ErrorFacts osStatusError(i32 code) {
+	switch (code) {
+		case -34:
+			return ErrorFacts(ErrorKind.Other, "dskFulErr", "disk full");
+		case -43:
+			return ErrorFacts(ErrorKind.NotFound, "fnfErr", "file not found");
+		case -48:
+			return ErrorFacts(ErrorKind.AlreadyExists, "dupFNErr", "duplicate file name");
+		case -50:
+			return ErrorFacts(ErrorKind.InvalidPath, "paramErr", "invalid parameter");
+		case -54:
+			return ErrorFacts(ErrorKind.PermissionDenied, "permErr", "file permission error");
+		case -120:
+			return ErrorFacts(ErrorKind.NotFound, "dirNFErr", "directory not found");
+		case -128:
+			return ErrorFacts(ErrorKind.Interrupted, "userCanceledErr", "operation canceled by user");
+		case -25291:
+			return ErrorFacts(ErrorKind.NotFound, "errSecNotAvailable", "trust or keychain not available");
+		case -25293:
+			return ErrorFacts(ErrorKind.PermissionDenied, "errSecAuthFailed", "authentication failed");
+		case -25299:
+			return ErrorFacts(ErrorKind.AlreadyExists, "errSecDuplicateItem", "duplicate keychain item");
+		case -25300:
+			return ErrorFacts(ErrorKind.NotFound, "errSecItemNotFound", "item not found");
+		default:
+			return ErrorFacts(ErrorKind.Other, "UNKNOWN", "system error");
+	}
+}
+
+/// An `errno` of Apple's systems, or an `OSStatus`, which is negative.
+ErrorFacts appleError(i32 code) {
+	if (code < 0) {
+		return osStatusError(code);
+	}
+	switch (code) {
+		case 11:
+			return ErrorFacts(ErrorKind.Other, "EDEADLK", "resource deadlock avoided");
+		case 26:
+			return ErrorFacts(ErrorKind.Other, "ETXTBSY", "the program in this file is running");
+		case 35:
+			return ErrorFacts(ErrorKind.WouldBlock, "EAGAIN", "resource temporarily unavailable");
+		case 36:
+			return ErrorFacts(ErrorKind.WouldBlock, "EINPROGRESS", "operation now in progress");
+		case 39:
+			return ErrorFacts(ErrorKind.InvalidPath, "EDESTADDRREQ", "destination address required");
+		case 40:
+			return ErrorFacts(ErrorKind.Other, "EMSGSIZE", "message too long");
+		case 45:
+			return ErrorFacts(ErrorKind.Unsupported, "ENOTSUP", "operation not supported");
+		case 48:
+			return ErrorFacts(ErrorKind.AlreadyExists, "EADDRINUSE", "address already in use");
+		case 49:
+			return ErrorFacts(ErrorKind.InvalidPath, "EADDRNOTAVAIL", "address not available");
+		case 51:
+			return ErrorFacts(ErrorKind.Other, "ENETUNREACH", "network unreachable");
+		case 54:
+			return ErrorFacts(ErrorKind.BrokenPipe, "ECONNRESET", "connection reset by peer");
+		case 57:
+			return ErrorFacts(ErrorKind.Other, "ENOTCONN", "socket is not connected");
+		case 60:
+			return ErrorFacts(ErrorKind.TimedOut, "ETIMEDOUT", "operation timed out");
+		case 61:
+			return ErrorFacts(ErrorKind.ConnectionRefused, "ECONNREFUSED", "connection refused");
+		case 62:
+			return ErrorFacts(ErrorKind.InvalidPath, "ELOOP", "too many levels of symbolic links");
+		case 63:
+			return ErrorFacts(ErrorKind.InvalidPath, "ENAMETOOLONG", "file name too long");
+		case 65:
+			return ErrorFacts(ErrorKind.Other, "EHOSTUNREACH", "no route to host");
+		case 66:
+			return ErrorFacts(ErrorKind.Other, "ENOTEMPTY", "directory not empty");
+		case 78:
+			return ErrorFacts(ErrorKind.Unsupported, "ENOSYS", "function not implemented");
+		case 102:
+			return ErrorFacts(ErrorKind.Unsupported, "EOPNOTSUPP", "operation not supported on socket");
+		default:
+			return posixError(code);
+	}
+}
+
+/// What `GetLastError` and `WSAGetLastError` give, or a COM function that failed for the same reason.
+ErrorFacts windowsError(i32 code) {
+	switch (code) {
+		case 1:
+			return ErrorFacts(ErrorKind.Unsupported, "ERROR_INVALID_FUNCTION", "incorrect function");
+		case 2:
+			return ErrorFacts(ErrorKind.NotFound, "ERROR_FILE_NOT_FOUND", "file not found");
+		case 3:
+			return ErrorFacts(ErrorKind.NotFound, "ERROR_PATH_NOT_FOUND", "path not found");
+		case 5:
+			return ErrorFacts(ErrorKind.PermissionDenied, "ERROR_ACCESS_DENIED", "access denied");
+		case 6:
+			return ErrorFacts(ErrorKind.Other, "ERROR_INVALID_HANDLE", "invalid handle");
+		case 15:
+			return ErrorFacts(ErrorKind.NotFound, "ERROR_INVALID_DRIVE", "invalid drive");
+		case 17:
+			return ErrorFacts(ErrorKind.Other, "ERROR_NOT_SAME_DEVICE", "cross-device link");
+		case 19:
+			return ErrorFacts(ErrorKind.PermissionDenied, "ERROR_WRITE_PROTECT", "write-protected media");
+		case 32:
+			return ErrorFacts(ErrorKind.PermissionDenied, "ERROR_SHARING_VIOLATION", "sharing violation");
+		case 39:
+			return ErrorFacts(ErrorKind.Other, "ERROR_HANDLE_DISK_FULL", "disk full");
+		case 80:
+			return ErrorFacts(ErrorKind.AlreadyExists, "ERROR_FILE_EXISTS", "file already exists");
+		case 87:
+			return ErrorFacts(ErrorKind.InvalidPath, "ERROR_INVALID_PARAMETER", "invalid parameter");
+		case 109:
+			return ErrorFacts(ErrorKind.BrokenPipe, "ERROR_BROKEN_PIPE", "broken pipe");
+		case 112:
+			return ErrorFacts(ErrorKind.Other, "ERROR_DISK_FULL", "disk full");
+		case 123:
+			return ErrorFacts(ErrorKind.InvalidPath, "ERROR_INVALID_NAME", "invalid file name syntax");
+		case 131:
+			return ErrorFacts(ErrorKind.InvalidPath, "ERROR_NEGATIVE_SEEK", "attempt to move file pointer before beginning of file");
+		case 145:
+			return ErrorFacts(ErrorKind.Other, "ERROR_DIR_NOT_EMPTY", "directory not empty");
+		case 183:
+			return ErrorFacts(ErrorKind.AlreadyExists, "ERROR_ALREADY_EXISTS", "already exists");
+		case 206:
+			return ErrorFacts(ErrorKind.InvalidPath, "ERROR_FILENAME_EXCED_RANGE", "file name too long");
+		case 232:
+			return ErrorFacts(ErrorKind.BrokenPipe, "ERROR_NO_DATA", "pipe is being closed");
+		case 267:
+			return ErrorFacts(ErrorKind.NotDirectory, "ERROR_DIRECTORY", "directory name is invalid");
+		case 995:
+			return ErrorFacts(ErrorKind.Interrupted, "ERROR_OPERATION_ABORTED", "operation aborted");
+		case 997:
+			return ErrorFacts(ErrorKind.WouldBlock, "ERROR_IO_PENDING", "overlapped I/O in progress");
+		case 1314:
+			return ErrorFacts(ErrorKind.PermissionDenied, "ERROR_PRIVILEGE_NOT_HELD", "required privilege is not held");
+		case 1460:
+			return ErrorFacts(ErrorKind.TimedOut, "ERROR_TIMEOUT", "operation timed out");
+		case 1464:
+			return ErrorFacts(ErrorKind.Unsupported, "ERROR_SYMLINK_NOT_SUPPORTED", "symbolic link not supported");
+		case 1921:
+			return ErrorFacts(ErrorKind.InvalidPath, "ERROR_CANT_RESOLVE_FILENAME", "cannot resolve filename");
+		case 10004:
+			return ErrorFacts(ErrorKind.Interrupted, "WSAEINTR", "interrupted socket call");
+		case 10013:
+			return ErrorFacts(ErrorKind.PermissionDenied, "WSAEACCES", "socket permission denied");
+		case 10022:
+			return ErrorFacts(ErrorKind.InvalidPath, "WSAEINVAL", "invalid socket argument");
+		case 10035:
+			return ErrorFacts(ErrorKind.WouldBlock, "WSAEWOULDBLOCK", "socket operation would block");
+		case 10048:
+			return ErrorFacts(ErrorKind.AlreadyExists, "WSAEADDRINUSE", "socket address already in use");
+		case 10049:
+			return ErrorFacts(ErrorKind.InvalidPath, "WSAEADDRNOTAVAIL", "cannot assign requested address");
+		case 10051:
+			return ErrorFacts(ErrorKind.Other, "WSAENETUNREACH", "network unreachable");
+		case 10054:
+			return ErrorFacts(ErrorKind.BrokenPipe, "WSAECONNRESET", "connection reset by peer");
+		case 10057:
+			return ErrorFacts(ErrorKind.Other, "WSAENOTCONN", "socket is not connected");
+		case 10060:
+			return ErrorFacts(ErrorKind.TimedOut, "WSAETIMEDOUT", "connection timed out");
+		case 10061:
+			return ErrorFacts(ErrorKind.ConnectionRefused, "WSAECONNREFUSED", "connection refused");
+		case 10065:
+			return ErrorFacts(ErrorKind.Other, "WSAEHOSTUNREACH", "no route to host");
+		default:
+			// An `HRESULT` whose upper half is 0x8007 has one of these numbers in its lower half.
+			return ((code >> 16) & 0xFFFF) == 0x8007 ? windowsError(code & 0xFFFF) : ErrorFacts(ErrorKind.Other, "UNKNOWN", "system error");
+	}
+}
+
+/// What the number `code` means on `platform`.
+@realtime public ErrorFacts errorFacts(ErrorPlatform platform, i32 code) {
+	switch (platform) {
+		case ErrorPlatform.Posix:
+			return posixError(code);
+		case ErrorPlatform.Linux:
+			return linuxError(code);
+		case ErrorPlatform.Apple:
+			return appleError(code);
+		case ErrorPlatform.Windows:
+			return windowsError(code);
+	}
+}

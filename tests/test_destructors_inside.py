@@ -345,8 +345,8 @@ void main() {
 
 
     def test_a_viewport_that_is_shown_again(self):
-        self.none_wrong("UI", """UI.Backends.GpuSdfBackend UI.ControlCatalog UI.Geometry UI.ThemeCatalog UI.Tree.ControlHost
-                        UI.Tree.ElementPool UI.Virtual.Viewport UI.Virtual.VirtualIndex""", """
+        self.none_wrong("Geometry UI", """Geometry.Rect UI.Backends.GpuSdfBackend UI.ControlCatalog UI.ThemeCatalog UI.Tree.ControlHost
+                        UI.Tree.ElementPool UI.Virtual.Viewport UI.Virtual.ViewportMode UI.Virtual.VirtualIndex""", """
 /// The item and the text of each cell, in order.
 string shown(ControlHost host, Viewport view) {
 	StringBuilder text = StringBuilder();
@@ -666,7 +666,7 @@ void main() {
 
     def test_a_backend_that_fails_or_calls_back(self):
         """A backend that fails, moves the nodes or destroys one while the host tells it where they are."""
-        self.none_wrong("UI", "UI.ControlCatalog UI.Geometry UI.ThemeCatalog UI.Tree.ControlHost UI.Tree.ViewTree", """
+        self.none_wrong("Geometry UI", "Geometry.Rect UI.ControlCatalog UI.ThemeCatalog UI.Tree.ControlHost UI.Tree.ViewTree", """
 /// Keeps what the host tells it, and calls `inside` in its call number `at`.
 class Recorder implements IUiBackend {
 	public Map<u64, Rect> places = Map<u64, Rect>();
@@ -809,7 +809,7 @@ void main() {
 """)
 
     def test_a_layout_that_grows(self):
-        self.none_wrong("UI", "UI.Geometry UI.Layout.LayoutEngine UI.Tree.ViewTree UI.ControlCatalog", """
+        self.none_wrong("Geometry UI", "Geometry.Rect UI.Layout.LayoutEngine UI.Tree.ViewTree UI.ControlCatalog", """
 void addRows(ViewTree tree, u64 root, Vector<u64> rows, i64 count) {
 	for (i64 index = 0; index < count; index += 1) {
 		u64 row = tree.createNode(ControlKind.Label);

@@ -21,8 +21,8 @@ def bind_inc(run, owner: str, path: str):
     if path in binfo.get("local_incs", ()):
         return binfo["local_incs"][path]
     if path in binfo.get("lazy", ()):
-        return (yield [("bind entry", owner, *binfo["lazy"][path])])[0].get("local_inc") or [[], []]
-    return [[], []]
+        return (yield [("bind entry", owner, *binfo["lazy"][path])])[0].get("local_inc") or [[], [], []]
+    return [[], [], []]
 
 
 def missing_diagnostics(run, path: str):
