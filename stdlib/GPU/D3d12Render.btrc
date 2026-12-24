@@ -86,6 +86,8 @@ class D3d12Encoder {
 	D3d12Layout? boundLayout = null;
 	// Whether every root parameter has to be set, and the bindings that each stage of the pipeline reads.
 	bool rebind = false;
+	// Whether a command changed the pipeline or a binding since the last draw or dispatch.
+	bool touched = false;
 	u64 firstReads = 0;
 	u64 pixelReads = 0;
 	ID3D12DescriptorHeapArray shaderHeaps;
@@ -205,14 +207,18 @@ class D3d12Encoder {
 			case GpuCommand.BindBuffer(slotIndex, bufferId, offset):
 				self.first.bindBuffer(i64(slotIndex), bufferId.bits, offset);
 				self.pixel.bindBuffer(i64(slotIndex), bufferId.bits, offset);
+				self.touched = true;
 			case GpuCommand.BindTexture(slotIndex, textureId):
 				self.first.bind(GPU_BIND_TEXTURES + i64(slotIndex), textureId.bits);
 				self.pixel.bind(GPU_BIND_TEXTURES + i64(slotIndex), textureId.bits);
+				self.touched = true;
 			case GpuCommand.BindSampler(slotIndex, samplerId):
 				self.first.bind(GPU_BIND_SAMPLERS + i64(slotIndex), samplerId.bits);
 				self.pixel.bind(GPU_BIND_SAMPLERS + i64(slotIndex), samplerId.bits);
+				self.touched = true;
 			case GpuCommand.SetPushConstants(slotIndex, stageMask, payloadIndex):
 				self.setPushConstants(slot, i64(slotIndex), stageMask, cmdBuf.pushPayloadAt(payloadIndex));
+				self.touched = true;
 			case GpuCommand.SetViewport(x, y, width, height, minDepth, maxDepth):
 				self.setViewport(cl, x, y, width, height, minDepth, maxDepth);
 			case GpuCommand.SetScissor(x, y, width, height):
@@ -542,12 +548,17 @@ class D3d12Encoder {
 	private void setLayout(D3d12Layout layout) {
 		self.layout = layout;
 		self.rebind = self.boundLayout !== layout;
+		self.touched = true;
 		self.firstReads = layout.first.reads;
 		self.pixelReads = layout.pixel.reads;
 	}
 
 	/// Binds what changed since the last draw or dispatch and what the pipeline reads.
 	@inline private void prepareBindings(D3d12SubmitSlot slot, ID3D12GraphicsCommandList cl) {
+		if (!self.touched) {
+			return;
+		}
+		self.touched = false;
 		if (self.rebind || self.first.needBinding(self.firstReads) || self.pixel.needBinding(self.pixelReads)) {
 			self.bindLayout(slot, cl);
 		}

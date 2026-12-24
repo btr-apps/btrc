@@ -12,9 +12,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from gpu_debug_layer import add_debug_layer, without_layer
 from test_stdlib_gpu_xplat import (
     FRAME_COUNT_SRC,
     LANGUAGE,
+    STDLIB_GPU,
     build,
     cross_target_sdkroot,
     find_ndk_sysroot,
@@ -578,6 +580,7 @@ MemoryRange<u8> compileHlsl(string name, string profile, string source) {
 """
 
 LIVE_D3D12_SRC = """import Library.GPU.NativeDevice;
+import LiveD3d12.DebugLayer;
 import LiveD3d12.RawHlsl;
 """ + LIVE_SCENES_SRC + HLSL_KERNEL_SRC + """
 ShaderModule kernel(string name, GpuShaderStage stage, string profile, string source, i32 group = 1) {
@@ -585,6 +588,7 @@ ShaderModule kernel(string name, GpuShaderStage stage, string profile, string so
 }
 
 void main() {
+\tDebugLayer layer = DebugLayer.start();
 \tGpuDevice gpu = createForBackend(GpuBackendKind.D3D12); try {
 \t\trunLive(
 \t\t\tgpu,
@@ -595,6 +599,7 @@ void main() {
 \t\t\tfalse
 \t\t);
 \t} finally { gpu.close(); }
+\tlayer.finish();
 }
 """
 
@@ -870,10 +875,11 @@ def find_wine() -> Path | None:
 
 
 def build_d3d12_program(tmp: Path, name: str, source: str) -> Path:
-    """A Windows program of `source`, which can import `<name>.RawHlsl` to compile HLSL."""
+    """A Windows program of `source`, which can import `<name>.RawHlsl` to compile HLSL, and `<name>.DebugLayer`."""
     app = make_gpu_app(tmp, name, source)
     (app / "btrc.toml").write_text(HLSL_TOML.replace("LiveD3d12", name))
     (app / "hlsl.btrd").write_text(HLSL_CONVENTION)
+    add_debug_layer(app, name, STDLIB_GPU / "d3d12_gpu.btrd")
     exe = tmp / f"{name}.exe"
     with cross_target_sdkroot("windows", tmp) as inc:
         res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE, target="windows")
@@ -907,7 +913,7 @@ class GpuD3d12LiveTests(unittest.TestCase):
         if "Direct3D 12 found no GPU" in proc.stderr:
             self.skipTest(proc.stderr.strip())
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        device, *lines = proc.stdout.splitlines()
+        device, *lines = without_layer(proc.stdout)
         print(device, file=sys.stderr)
         # Without the frame times: `Clock` returns 0 on Windows.
         self.assertEqual(lines, LIVE_RESULT[:3] + LIVE_RESULT[4:])

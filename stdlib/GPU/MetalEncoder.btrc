@@ -8,7 +8,6 @@ import Library.Core.Bytes.Bits;
 import Library.GPU.BindingSets;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Commands;
-import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.Handles;
 import Library.GPU.MetalBlit;
@@ -29,17 +28,13 @@ enum MetalFunctionKind { Vertex, Pixel, Kernel }
 /// Records one command buffer after the other into `batch`. It keeps its objects, so a frame allocates nothing. To
 /// make one, Metal needs an autorelease pool, as it does to let go of it.
 class MetalEncoder {
-	MtlObject device;
 	MetalInvocationBridge bridge;
 	MetalGpuFacts gpu;
 	MetalObjects objects;
 	MetalCommandBatch batch;
 	MetalPassTargets targets;
-	MetalByteCopy bytes;
-	// The encoder of the open render pass, and the size of its targets.
+	// The encoder of the open render pass.
 	MtlObject? pass = null;
-	i32 passWidth = 0;
-	i32 passHeight = 0;
 	// What the commands have bound for the vertex function or the kernel, and for the pixel function.
 	GpuStageBinds first;
 	GpuStageBinds pixel;
@@ -63,14 +58,12 @@ class MetalEncoder {
 	i64 copies = 0;
 	i64 barriers = 0;
 
-	MetalEncoder(MtlObject device, MetalInvocationBridge bridge, MetalGpuFacts gpu, MetalObjects objects, MetalCommandBatch batch) {
-		self.device = device;
+	MetalEncoder(MetalInvocationBridge bridge, MetalGpuFacts gpu, MetalObjects objects, MetalCommandBatch batch) {
 		self.bridge = bridge;
 		self.gpu = gpu;
 		self.objects = objects;
 		self.batch = batch;
 		self.targets = MetalPassTargets();
-		self.bytes = MetalByteCopy(device);
 		self.first = GpuStageBinds();
 		self.pixel = GpuStageBinds();
 		self.vertexIds = MemoryRange.allocate<i64>(MTL_VERTEX_BUFFERS);
@@ -170,7 +163,7 @@ class MetalEncoder {
 			case GpuCommand.SetViewport(x, y, width, height, near, far):
 				MTLRenderCommandEncoder_setViewport(self.encoder(), MtlViewport(f64(x), f64(y), f64(width), f64(height), f64(near), f64(far)));
 			case GpuCommand.SetScissor(x, y, width, height):
-				self.setScissor(x, y, width, height);
+				MTLRenderCommandEncoder_setScissorRect(self.encoder(), MtlScissorRect(u64(x), u64(y), u64(width), u64(height)));
 			case GpuCommand.SetBlendColor(r, g, b, a):
 				MTLRenderCommandEncoder_setBlendColorRed_green_blue_alpha(self.encoder(), r, g, b, a);
 			case GpuCommand.SetStencilReference(front, back):
@@ -187,7 +180,7 @@ class MetalEncoder {
 			case GpuCommand.Dispatch(x, y, z):
 				self.dispatch(cmdBuf, x, y, z);
 			case GpuCommand.CopyBufferToBuffer(src, srcOffset, dst, dstOffset, count):
-				self.bytes.encode(self.batch, self.objects.buffer(src), srcOffset, self.objects.buffer(dst), dstOffset, count);
+				self.copyBuffer(self.objects.buffer(src), srcOffset, self.objects.buffer(dst), dstOffset, count);
 				self.copies += 1;
 			case GpuCommand.CopyBufferToTexture(buffer, offset, pitch, texture, mip, x, y, width, height):
 				self.copyBufferTexture(buffer, offset, pitch, texture, TextureRegion(mip, 0, x, y), width, height, true);
@@ -228,21 +221,11 @@ class MetalEncoder {
 	}
 
 	private void color(GpuTextureId id, i32 mipLevel, i32 layer, GpuLoadOp loadOp, GpuStoreOp storeOp, f32 r, f32 g, f32 b, f32 a) {
-		MetalTextureEntry entry = self.objects.texture(id);
-		self.targets.color(entry, mipLevel, layer, loadOp, storeOp, r, g, b, a);
-		self.noteSize(entry, mipLevel);
+		self.targets.color(self.objects.texture(id), mipLevel, layer, loadOp, storeOp, r, g, b, a);
 	}
 
 	private void depth(DepthStencilAttachmentDesc desc) {
-		MetalTextureEntry entry = self.objects.texture(desc.textureId);
-		self.targets.depthStencil(entry, desc);
-		self.noteSize(entry, desc.mipLevel);
-	}
-
-	/// All attachments have the same size.
-	private void noteSize(MetalTextureEntry entry, i32 mipLevel) {
-		self.passWidth = textureMipExtent(entry.desc.width, mipLevel);
-		self.passHeight = textureMipExtent(entry.desc.height, mipLevel);
+		self.targets.depthStencil(self.objects.texture(desc.textureId), desc);
 	}
 
 	private void startPass() {
@@ -419,16 +402,6 @@ class MetalEncoder {
 		}
 	}
 
-	/// Sets the part of the rectangle that lies inside the targets, which is all that Metal allows.
-	private void setScissor(i32 x, i32 y, i32 width, i32 height) {
-		i64 left = Math.clamp(i64(x), 0, i64(self.passWidth));
-		i64 top = Math.clamp(i64(y), 0, i64(self.passHeight));
-		i64 right = Math.clamp(i64(x) + i64(width), left, i64(self.passWidth));
-		i64 bottom = Math.clamp(i64(y) + i64(height), top, i64(self.passHeight));
-		bool empty = right == left || bottom == top;
-		MTLRenderCommandEncoder_setScissorRect(self.encoder(), empty ? MtlScissorRect(0, 0, 0, 0) : MtlScissorRect(u64(left), u64(top), u64(right - left), u64(bottom - top)));
-	}
-
 	private void drawIndexed(GpuCommandBuffer cmdBuf, i32 indexes, i32 instances, i32 firstIndex, i32 baseVertex, i32 firstInstance) {
 		MetalBufferEntry? buffer = self.indexes;
 		if (buffer == null) {
@@ -439,6 +412,12 @@ class MetalEncoder {
 		u64 offset = u64(self.indexOffset + i64(firstIndex) * (self.index32 ? 4 : 2));
 		MTLRenderCommandEncoder_drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount_baseVertex_baseInstance(enc, primitive, u64(indexes), self.index32 ? MTL_INDEX_TYPE_UINT32 : MTL_INDEX_TYPE_UINT16, buffer.buffer, offset, u64(instances), i64(baseVertex), u64(firstInstance));
 		self.draws += 1;
+	}
+
+	private void copyBuffer(MetalBufferEntry src, i64 srcOffset, MetalBufferEntry dst, i64 dstOffset, i64 count) {
+		self.batch.use(src);
+		self.batch.use(dst);
+		MTLBlitCommandEncoder_copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(self.batch.blitEncoder(), src.buffer, u64(srcOffset), dst.buffer, u64(dstOffset), u64(count));
 	}
 
 	private void copyBufferTexture(GpuBufferId buffer, i64 offset, i64 pitch, GpuTextureId texture, TextureRegion region, i32 width, i32 height, bool upload) {

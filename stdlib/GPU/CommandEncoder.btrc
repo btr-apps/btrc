@@ -333,7 +333,16 @@ public class GpuCommandEncoder {
 		self.ops.push(GpuCommand.SetComputePipeline(pipelineId));
 	}
 
-	/// Binds a uniform or storage buffer at `slot` with a 4-byte-aligned dynamic byte `offset`.
+	/// Binds a uniform or storage buffer at `slot`, from byte `offset` on. The offset is a multiple of 4, and of the
+	/// device's `minUniformBufferOffsetAlignment` or `minStorageBufferOffsetAlignment`.
+	///
+	/// To give each draw its own values, put them into one uniform buffer and bind it with another offset. For the first 4
+	/// uniform blocks of a stage that writes no descriptor, as long as the shader names the places in the block itself. If
+	/// it computes an array index, Direct3D 12 needs a descriptor for each new offset, so that the GPU knows where the
+	/// block ends.
+	///
+	/// A dispatch sees what the one before wrote. The draws of one render pass have no such order: when two of them write
+	/// the same place of a storage buffer, either may be last.
 	public void bindBuffer(i32 slot, GpuBufferId bufferId, i64 offset = 0) {
 		self.requireAnyPass("bindBuffer");
 		if (slot < 0 || bufferId.isNone || offset < 0 || (offset & BIND_BUFFER_OFFSET_MASK) != 0) {
@@ -443,7 +452,8 @@ public class GpuCommandEncoder {
 	}
 
 	/// Sets the depth bias, its slope scale and its clamp for the triangles that follow. A clamp needs
-	/// `GpuFeatures.depthBiasClamp`.
+	/// `GpuFeatures.depthBiasClamp`. Direct3D 12 rounds the bias to whole steps, and makes a variant of the pipeline the
+	/// first time that it draws with a new one.
 	public void setDepthBias(f32 bias, f32 slopeScale = 0.0, f32 clamp = 0.0) {
 		self.requireRender("setDepthBias");
 		if (!Math.isFinite(f64(bias)) || !Math.isFinite(f64(slopeScale)) || !Math.isFinite(f64(clamp))) {

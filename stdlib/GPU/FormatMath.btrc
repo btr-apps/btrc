@@ -52,6 +52,12 @@ import Library.GPU.PipelineState;
 	return format == GpuFormat.BGRA8UnormSrgb ? GpuFormat.BGRA8Unorm : format;
 }
 
+/// Whether a display can show frames of this format. The driver of a window's surface may still refuse one of them.
+@realtime bool canPresent(GpuFormat format) {
+	GpuFormat linear = linearFormat(format);
+	return linear == GpuFormat.BGRA8Unorm || linear == GpuFormat.RGBA8Unorm || format == GpuFormat.RGB10A2Unorm || format == GpuFormat.RGBA16Float;
+}
+
 /// Overflow-safe checked alignment helper for positive power-of-two alignments.
 i64 checkedAlignUp(i64 size, i64 alignment) {
 	if (size <= 0 || alignment <= 0 || (alignment & (alignment - 1)) != 0) {
