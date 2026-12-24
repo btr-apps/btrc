@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -87,6 +88,19 @@ FLAC_STEREO_32 = (
     '#017z(8|MH54FC-F00hYZ00jUEM*s{d02EgM6=eV$X8;}DcmO&$02T-U-53Ee2mqj101TJ_4EO*Fhya(!0Lyp)EkFR8d_@2Ws5bZjj)('
     'ww)#tC^Zxdx%KyDbmq9y0*;kqp`jR9j*K0wpk'
 )
+
+
+# A list as CoreAudio hands it to a render callback: one buffer for each channel, here with old samples in them.
+TWO_BUFFERS = """#include <CoreAudio/CoreAudioTypes.h>
+static float samples_of_channel[2][3] = { { 9, 9, 9 }, { 9, 9, 9 } };
+static inline AudioBufferList *two_buffers(void) {
+    static struct { UInt32 count; AudioBuffer buffers[2]; } list = { 2, {
+        { 1, sizeof samples_of_channel[0], samples_of_channel[0] }, { 1, sizeof samples_of_channel[1], samples_of_channel[1] } } };
+    return (AudioBufferList *)&list;
+}
+static inline const AudioTimeStamp *no_time(void) { return 0; }
+static inline double sample_of(int channel, int frame) { return samples_of_channel[channel][frame]; }
+"""
 
 
 def _run(code: str, environment: dict[str, str] | None = None) -> list[str]:
@@ -568,6 +582,48 @@ void main() {
 """)
         self.assertEqual(lines, ["480 0", "2 480 20000000", "true", "the audio stream lost its device; open a new stream",
                                  "false false true false 0", "no audio here"])
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs CoreAudio's headers")
+    def test_coreaudio_fills_the_buffer_of_each_channel(self):
+        # The class that fills the buffers belongs to the package, so the program is a copy of it with a `main`.
+        with tempfile.TemporaryDirectory() as raw:
+            pkg = Path(raw) / "Audio"
+            shutil.copytree(ROOT / "stdlib" / "Audio", pkg)
+            (pkg / "two_buffers.h").write_text(TWO_BUFFERS)
+            manifest = (pkg / "btrc.toml").read_text()
+            bound = 'symbols = [\n\t"CFDataCreate", '
+            self.assertEqual(manifest.count(bound), 1)
+            (pkg / "btrc.toml").write_text(manifest.replace(
+                bound, 'header = ["two_buffers.h"]\nsymbols = [\n\t"two_buffers", "no_time", "sample_of", "CFDataCreate", ').replace(
+                "[native.bindings.overrides.CFDataCreate]",
+                '[native.bindings.overrides.two_buffers]\nresult = "view:AudioBufferListRecView"\n\n'
+                '[native.bindings.overrides.no_time]\nresult = "view:AudioTimeStampRecView"\n\n'
+                "[native.bindings.overrides.CFDataCreate]"))
+            (pkg / "Main.btrc").write_text("""import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.CoreAudioBackend;
+import Library.Audio.Devices.CoreAudioEndpoint;
+import Library.Audio.Devices.RawAudioUnit;
+
+class Halves implements IAudioRenderCallback {
+	@dsp public void render(MemoryRange<f32> outLeft, MemoryRange<f32> outRight, i64 frames) {
+		outLeft.tryFillRange(0.25, 0, frames);
+		outRight.tryFillRange(0.5, 0, frames);
+	}
+
+	@dsp public void capture(MemoryRange<f32> inLeft, MemoryRange<f32> inRight, i64 frames) {}
+}
+
+void main() {
+	CoreAudioRenderState state = CoreAudioRenderState(Halves(), 4, CoreAudioEndpoint(0, 0, 2, 48000.0, 4, 0, 0), false);
+	state.renderSlice(no_time(), 2, two_buffers());
+	Console.print(f"{sample_of(0, 0)} {sample_of(0, 1)} {sample_of(0, 2)} {sample_of(1, 0)} {sample_of(1, 1)} {sample_of(1, 2)}");
+}
+""")
+            res = build(pkg, Path(raw) / "store", jobs=2)
+            self.assertEqual(res.diagnostics, [], res.diagnostics)
+            shown = subprocess.run([res.executable], capture_output=True, text=True, timeout=60, check=True).stdout
+        # Each buffer has room for three frames and gets two; the third is silent.
+        self.assertEqual(shown.split(), ["0.25", "0.25", "0", "0.5", "0.5", "0"])
 
     @unittest.skipUnless(sys.platform == "darwin", "opens this Mac's default output")
     def test_the_default_output_of_this_mac_calls_back_in_step_with_the_clock(self):
