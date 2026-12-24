@@ -391,18 +391,17 @@ import Library.System.Sync;
 import Library.System.WorkScheduler;
 
 void main() {
-	// 1. Mutex withLock, CondVar wakeOne/wakeAll, and @send cross-thread lock/wait/wakeOne
-	Mutex mu = Mutex();
+	// 1. Mutex, CondVar wakeOne/wakeAll, and a lock, a wait and a wake-up on two threads
+	Mutex<i64> counter = Mutex<i64>(0);
+	Mutex<i32> readyFlag = Mutex<i32>(0);
 	CondVar cv = CondVar();
 	cv.wakeOne();
 	cv.wakeAll();
-	i64 counter = 0;
-	mu.withLock(() => { counter += 42; });
-	Atomic<i32> readyFlag = Atomic<i32>(0);
-	var wakeTask = spawn(() => { mu.lock(); try { readyFlag.set(1); cv.wakeOne(); } finally { mu.unlock(); } });
-	mu.lock(); try { while (readyFlag.get() == 0) { cv.wait(mu); } } finally { mu.unlock(); }
+	{ MutexGuard<i64> guard = counter.lock(); guard.value += 42; }
+	var wakeTask = spawn(() => { MutexGuard<i32> guard = readyFlag.lock(); guard.value = 1; cv.wakeOne(); });
+	{ MutexGuard<i32> guard = readyFlag.lock(); while (guard.value == 0) { cv.wait(guard); } }
 	wakeTask.join();
-	Console.print(counter == 42 && readyFlag.get() == 1);
+	Console.print(counter.lock().value == 42 && readyFlag.lock().value == 1);
 
 	// 2. BlockingQueue tryPush / tryPop / close()
 	BlockingQueue<i64> bq = BlockingQueue<i64>(2);

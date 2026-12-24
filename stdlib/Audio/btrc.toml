@@ -3,20 +3,3 @@
 [package]
 name = "Library.Audio"
 stdlib = ["Library.Core", "Library.Crypto"]
-
-# Declarative schema-driven table and binary codec generation for Library.Audio.
-
-[[generate]]
-module = "Library.Audio.Formats"
-schema = ["tables/audio_formats.btrd"]
-template = "tables/audio_formats_emit.btrd"
-
-[[generate]]
-module = "Library.Audio.MidiTables"
-schema = ["tables/midi_messages.btrd"]
-template = "tables/midi_messages_emit.btrd"
-
-[[generate]]
-module = "Library.Audio.ContainerHeaders"
-schema = ["@Library.Core:tables/binary_codec.btrd", "tables/audio_headers.btrd"]
-template = "@Library.Core:tables/binary_codec_emit.btrd"

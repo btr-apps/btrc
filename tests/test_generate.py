@@ -189,15 +189,15 @@ class TestGenerate(unittest.TestCase):
         self.assertTrue(any("E0123" in d for d in res.diagnostics), res.diagnostics)
 
     def test_stdlib_auto_resolution_and_top_level_only_prelude(self):
-        # 1. Dependency on Interop.Web without @path resolves automatically from stdlib/
-        pkg = self._pkg("StdUse", "Interop.Web")
+        # 1. Dependency on Library.Interop.Web resolves automatically from stdlib/
+        pkg = self._pkg("StdUse", "Library.Interop.Web")
         _write(pkg, "Main.btrc",
-               'import Interop.Web.WebPlatform;\nvoid main() {\n'
+               'import Library.Interop.Web.WebPlatform;\nvoid main() {\n'
                '\tConsole.print(isSecureOrigin("https://example.com"));\n}\n')
         res = build(pkg, self.store)
         self.assertEqual(res.diagnostics, [])
         self.assertEqual(_run_exe(res.executable).strip(), "true")
-        # 2. Top-level-only @prelude: subfolder module is NOT auto-imported until explicitly imported.
+        # 2. Top-level-only prelude: subfolder module is NOT auto-imported until explicitly imported.
         pre = self._pkg("MyPre", prelude=True)
         _write(pre, "Top.btrc", "public i64 topVal() { return 7; }\n")
         _write(pre, "Sub/Opt.btrc", "public i64 optVal() { return 35; }\n")

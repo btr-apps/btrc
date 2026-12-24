@@ -1,12 +1,12 @@
 # Safe Apple platform interop package (macOS, iOS, iPadOS).
 [package]
-name = "Interop.Apple"
+name = "Library.Interop.Apple"
 stdlib = ["Library.Core"]
 
 # Safe generated Apple CoreFoundation, Dispatch, Foundation, and macOS IOKit bindings.
 
 [[native.bindings]]
-module = "Interop.Apple.RawCore"
+module = "Library.Interop.Apple.RawCore"
 os = ["macos", "ios", "ipados"]
 conventions = "apple"
 sdk-header = [
@@ -48,7 +48,7 @@ status = "nullErrno"
 status = "nullErrno"
 
 [[native.bindings]]
-module = "Interop.Apple.RawMac"
+module = "Library.Interop.Apple.RawMac"
 os = ["macos"]
 conventions = "apple"
 sdk-header = [
@@ -65,7 +65,7 @@ symbols = [
 ]
 
 [[native.bindings]]
-module = "Interop.Apple.RawMacPower"
+module = "Library.Interop.Apple.RawMacPower"
 os = ["macos"]
 conventions = "apple_power"
 conventions-file = "apple_power.btrd"

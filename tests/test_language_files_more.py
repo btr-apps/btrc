@@ -641,7 +641,8 @@ class LanguageFilesMore(Case):
         for expected, added in (
                 (f"language/btrc.btrd:{ADDED}: 'badWeakCat': @weak names a declared category",
                  '\n@irreducible("badw m") @weak(noSuchCat)\nMember badWeakCat(Member m);\n'),
-                (f"language/btrc.btrd:{ADDED}: 'badWeakExpr': @weak goes on a wrapper or a variable declaration",
+                (f"language/btrc.btrd:{ADDED}: 'badWeakExpr': @weak goes on a wrapper, a variable "
+                 "declaration or a read of a variable",
                  '\n@irreducible("badw2 x") @weak\ni64 badWeakExpr(i64 x);\n'),
                 (f"language/btrc.btrd:{ADDED}: 'badClosesExpr': @closes goes on a feature that wraps a member, signature or parameter",
                  '\n@irreducible("badc x") @closes\ni64 badClosesExpr(i64 x);\n'),

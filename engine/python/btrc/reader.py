@@ -95,6 +95,7 @@ class Feature:
         self.overload_category: str | None = None  # category added to types declaring this operator for themselves
         self.derived = False  # whether this @reducible is a derived @overload that yields to direct overloads
         self.setter_for: str | None = None  # the @lvalue core feature whose assignments redirect here
+        self.part = self.part_call = None  # @assignTarget: the features for a change to a part of the value
         self.contextual: frozenset[str] = frozenset()  # identifier literals that stay free as program names
         self.accessor = ""  # @accessor role: "get", "set", or ""
         self.default_value = self.named_argument = self.default_argument = False  # default and named arguments
@@ -109,6 +110,7 @@ class Feature:
         self.closes = False  # @closes wrapper on a method, interface signature, or parameter
         self.constraint = False  # @constraint wrapper narrowing an enclosing type parameter for one member
         self.bounds = self.proven = ""  # @bounds role and @proven fast-path role
+        self.otherwise: str | None = None  # @proven on an expression: the feature that checks an unproven index
         # @derives (req_cats, grant_cat, min_fields) triples on a type feature
         self.derives: tuple[tuple[tuple[str, ...], str, int], ...] = ()
         self.align_wrap = self.mutating_wrap = False  # @align declaration wrapper and @mutating member wrapper
@@ -372,6 +374,7 @@ def unpack(raw: list) -> list:
 PATTERN = re.compile(r'[A-Za-z_]\w*"|@?[A-Za-z_]\w*|\.\.\.|\[\[|\]\]|[()\[\]{},;]|[^\s\w()\[\]{},;]+')
 LITERAL, ONE, SEVERAL, REPEAT = range(4)
 GROUP = ("[[", "]]")
+LENGTH = "Number"  # the category of a type parameter that is a whole number, as in `N : Number`
 
 
 def part_parameters(part: tuple) -> list[int]:

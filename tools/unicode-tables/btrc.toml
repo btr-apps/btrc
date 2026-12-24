@@ -1,0 +1,4 @@
+# Writes the Unicode tables of `Library.Core.Text` from the files of the Unicode Character Database.
+[package]
+name = "UnicodeTables"
+stdlib = ["Library.Core", "Library.Crypto", "Library.System"]

@@ -1,0 +1,121 @@
+//! TileStore: the GPU memory of a tile cache. Every cache slot is one layer of an array texture, and pixels
+//! reach it through a ring of upload memory.
+
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.FormatMath;
+import Library.GPU.Formats;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.UploadRing;
+
+// Full, half and quarter size, one mip level for each stage of refinement.
+const i32 TILE_MIP_LEVELS = 3;
+
+/// The array texture that a `TilePyramidCache` keeps its tiles in, with the upload memory to fill it.
+///
+/// A tile's full resolution goes to mip level 0 of its layer, half resolution to level 1 and quarter
+/// resolution to level 2, so a finer stage never overwrites the one that is on screen. A shader samples
+/// layer `TileEntry.slotIndex` at level `TileEntry.mipLevel`: the other levels can still hold an older tile.
+///
+/// Call `endFrame` with the ticket of each submission that has uploads in it. The upload memory of a frame is
+/// free again when the GPU has finished that submission.
+public class TileStore {
+	GpuDevice device;
+	GpuTexture tiles;
+	UploadRing ring;
+	// The encoder that the open frame records into.
+	GpuCommandEncoder? encoder = null;
+	i32 width;
+	i32 height;
+	bool closedFlag = false;
+
+	/// Creates `slotCount` tiles of `tileWidth` by `tileHeight` texels, which must be multiples of 4, and memory to
+	/// upload `frameUploadBytes` in each of `framesInFlight` frames.
+	public TileStore(GpuDevice device, i32 tileWidth, i32 tileHeight, GpuFormat format, i32 slotCount, i64 frameUploadBytes, i64 framesInFlight = 3) {
+		if (tileWidth <= 0 || tileHeight <= 0 || (tileWidth & 3) != 0 || (tileHeight & 3) != 0) {
+			throw InvalidArgumentError("TileStore needs a tile width and height that are multiples of 4");
+		}
+		if (framesInFlight < 1 || frameUploadBytes < 1 || frameUploadBytes > I64_MAX / framesInFlight) {
+			throw InvalidArgumentError("TileStore needs a positive upload size for each frame in flight");
+		}
+		UploadRing uploads = UploadRing.forDevice(device, frameUploadBytes * framesInFlight, frameUploadBytes, framesInFlight, 1);
+		if (uploads.textureUploadBytes(format, tileWidth, tileHeight) > frameUploadBytes) {
+			throw InvalidArgumentError("TileStore frameUploadBytes is smaller than one full tile");
+		}
+		self.device = device;
+		self.ring = uploads;
+		self.tiles = device.createTextureWithDesc(GpuTextureDesc(tileWidth, tileHeight, format, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC, GpuTextureDimension.D2Array, TILE_MIP_LEVELS, slotCount, 1, "tiles"));
+		self.width = tileWidth;
+		self.height = tileHeight;
+	}
+
+	/// The array texture to bind for drawing, with one layer per slot.
+	@inline @realtime public GpuTexture texture { get => self.tiles; }
+
+	/// The number of tiles that fit.
+	@inline @realtime public i32 slotCount { get => self.tiles.arrayLayers; }
+
+	/// The number of bytes that a tile has at `mipLevel`, without padding.
+	public i64 tileBytes(i32 mipLevel) {
+		return bytesPerPixel(self.tiles.format) * i64(textureMipExtent(self.width, mipLevel)) * i64(textureMipExtent(self.height, mipLevel));
+	}
+
+	/// Whether this frame can still upload a tile at `mipLevel` into `enc`.
+	bool hasRoom(GpuCommandEncoder enc, i32 mipLevel) {
+		if (!self.openFrame(enc)) {
+			return false;
+		}
+		return self.ring.hasTextureRoom(self.ring.textureUploadBytes(self.tiles.format, textureMipExtent(self.width, mipLevel), textureMipExtent(self.height, mipLevel)));
+	}
+
+	/// Records the upload of a tile's `pixels` at `mipLevel` into `slot`, for which `hasRoom` was true.
+	void upload(GpuCommandEncoder enc, i64 slot, i32 mipLevel, MemoryRange<u8> pixels) {
+		if (!self.ring.uploadToTexture(enc, self.tiles, mipLevel, i32(slot), 0, 0, textureMipExtent(self.width, mipLevel), textureMipExtent(self.height, mipLevel), pixels)) {
+			throw StateError("TileStore has no room for this tile in the frame");
+		}
+	}
+
+	/// Opens the ring's frame at the first upload into `enc`. Returns false while every frame waits for the GPU.
+	private bool openFrame(GpuCommandEncoder enc) {
+		if (self.ring.isFrameOpen) {
+			if (self.encoder !== enc) {
+				throw StateError("TileStore: call endFrame with the ticket of the last submission before uploading into another encoder");
+			}
+			return true;
+		}
+		self.ring.retireFrame(self.device.queue.completedFence);
+		if (self.ring.inFlightFrames >= self.ring.maxFramesInFlight) {
+			return false;
+		}
+		self.ring.beginFrame();
+		self.encoder = enc;
+		return true;
+	}
+
+	/// Tells the store which submission has the uploads that were recorded since the last call. A frame without
+	/// uploads needs no call, but one does no harm.
+	public void endFrame(i64 ticket) {
+		if (self.ring.isFrameOpen) {
+			self.ring.endFrame(ticket);
+			self.encoder = null;
+		}
+	}
+
+	@noThrow private void closeInternal() {
+		if (!self.closedFlag) {
+			self.closedFlag = true;
+			self.tiles.close();
+		}
+	}
+
+	/// Frees the tiles and the upload memory once the GPU is done with them.
+	@closes @noThrow public void close() {
+		self.closeInternal();
+	}
+
+	~TileStore() {
+		self.closeInternal();
+	}
+}

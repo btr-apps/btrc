@@ -1,12 +1,12 @@
 # Safe POSIX system call interop package (macOS, iOS, iPadOS, Linux, Android).
 [package]
-name = "Interop.Posix"
+name = "Library.Interop.Posix"
 stdlib = ["Library.Core"]
 
 # Safe generated POSIX bindings for macOS, iOS, iPadOS, Linux, and Android.
 
 [[native.bindings]]
-module = "Interop.Posix.Raw"
+module = "Library.Interop.Posix.Raw"
 os = ["macos", "ios", "ipados", "linux", "android"]
 conventions = "posix"
 sdk-header = [
@@ -188,7 +188,7 @@ fields = [
 ]
 
 [[native.bindings]]
-module = "Interop.Posix.RawLinux"
+module = "Library.Interop.Posix.RawLinux"
 os = ["linux", "android"]
 conventions = "posix"
 sdk-header = ["sys/eventfd.h", "sys/epoll.h", "sys/random.h"]
@@ -196,14 +196,14 @@ symbols = ["eventfd", "EFD_NONBLOCK", "EFD_CLOEXEC", "epoll_create1", "EPOLL_CLO
 
 # The clock that stands still while the machine sleeps.
 [[native.bindings]]
-module = "Interop.Posix.RawClock"
+module = "Library.Interop.Posix.RawClock"
 os = ["macos", "ios", "ipados"]
 conventions = "posix"
 sdk-header = ["time.h"]
 symbols = ["CLOCK_UPTIME_RAW"]
 
 [[native.bindings]]
-module = "Interop.Posix.RawClock"
+module = "Library.Interop.Posix.RawClock"
 os = ["linux", "android"]
 conventions = "posix"
 sdk-header = ["time.h"]
@@ -211,7 +211,7 @@ symbols = ["CLOCK_MONOTONIC"]
 
 # File metadata. Only the names of the fields differ between the systems.
 [[native.bindings]]
-module = "Interop.Posix.RawStat"
+module = "Library.Interop.Posix.RawStat"
 os = ["macos", "ios", "ipados"]
 conventions = "posix"
 sdk-header = ["sys/stat.h", "sys/param.h", "sys/mount.h"]
@@ -254,7 +254,7 @@ fields = [
 ]
 
 [[native.bindings]]
-module = "Interop.Posix.RawStat"
+module = "Library.Interop.Posix.RawStat"
 os = ["linux", "android"]
 conventions = "posix"
 sdk-header = ["sys/stat.h", "sys/vfs.h"]
@@ -305,11 +305,11 @@ os = ["linux", "android"]
 modules = ["LinuxExtra.btrc"]
 
 [[platform.modules]]
-module = "Interop.Posix.UptimeClock"
+module = "Library.Interop.Posix.UptimeClock"
 os = ["macos", "ios", "ipados"]
 file = "UptimeClockApple.btrc"
 
 [[platform.modules]]
-module = "Interop.Posix.UptimeClock"
+module = "Library.Interop.Posix.UptimeClock"
 os = ["linux", "android"]
 file = "UptimeClockLinux.btrc"

@@ -1,12 +1,12 @@
 # Safe Windows Win32/CNG interop and pure-btrc UTF-16LE codec.
 [package]
-name = "Interop.Windows"
+name = "Library.Interop.Windows"
 stdlib = ["Library.Core"]
 
 # Safe generated Windows Win32 and BCrypt bindings.
 
 [[native.bindings]]
-module = "Interop.Windows.Raw"
+module = "Library.Interop.Windows.Raw"
 os = ["windows"]
 conventions = "windows"
 sdk-header = ["windows.h", "bcrypt.h"]
@@ -113,7 +113,7 @@ c-type = "OVERLAPPED"
 alloc = false
 
 [[native.bindings]]
-module = "Interop.Windows.RawPath"
+module = "Library.Interop.Windows.RawPath"
 os = ["windows"]
 conventions = "win_path"
 conventions-file = "win_path.btrd"

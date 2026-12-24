@@ -7,6 +7,8 @@ A number is decimal, with an optional fraction and exponent, or a whole number i
 errors and not two tokens. The symbols are data: a language's symbols are the
 ones in its patterns, matched longest first, so `<=` is one token in a language that has it and two
 in one that doesn't. A comment runs from `//` to the end of its line and isn't a token.
+A symbol that ends in `(` starts a list, and each item of it stands for a symbol of its own: where
+`@(` is one, `@(a, b(1))` gives the same tokens as `@a @b(1)`.
 """
 
 import re
@@ -15,6 +17,7 @@ NAME, NUMBER, STRING, CHARACTER, SYMBOL, END = range(6)
 ALONE = "()[]{},;"  # each of these is a symbol of its own in every language, so brackets always pair up
 ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0", **{each: each for each in "\"'\\{}"}}
 ESCAPED = re.compile(r"\\(.)")
+BRACKETS = {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}
 NAMED = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 NUMBERS = r"0[xX][0-9A-Fa-f]+|0[bB][01]+|0[oO][0-7]+|(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?"
 _scanners: dict[tuple[str, ...], re.Pattern] = {}
@@ -61,6 +64,47 @@ def check_escapes(source: str, start: int, end: int) -> None:
             raise LexError(found.start(), f"'{found[0]}' isn't an escape: a backslash is written '\\\\'")
 
 
+class Listed(Tokens):
+    """The tokens of a source text that has lists, with the lists written out."""
+
+    def __init__(self, written: Tokens):
+        super().__init__(written.source)
+        self.written = written  # the tokens as the program has them
+        self.places: list[int] = []  # where each token is among those
+        self.texts: dict[int, str] = {}  # the symbol that each item of a list stands for
+
+    def text(self, index: int) -> str:
+        return self.texts.get(index) or super().text(index)
+
+
+def write_out(written: Tokens, lists: frozenset[str], symbols: tuple[str, ...]) -> Listed:
+    """Replaces each list by the symbols that its items stand for. The first starts where the list does."""
+    tokens, start, opener, item, depth = Listed(written), 0, "", False, 0
+    for place, kind in enumerate(written.kinds):
+        text, offset = written.text(place), written.starts[place]
+        if opener and kind == END:
+            raise LexError(offset, f"expected ')' to end the list that '{opener}' starts")
+        if item:
+            symbol = opener[:-1] + text
+            if symbol not in symbols:
+                raise LexError(offset, f"expected a name, found '{text}'" if kind != NAME else f"there's no '{symbol}'")
+            tokens.texts[len(tokens.kinds)] = symbol
+            kind, offset, item = SYMBOL, start or offset, False
+        elif not opener and kind == SYMBOL and text in lists:
+            opener, start, item = text, offset, True
+            continue
+        elif opener and not depth and text != "(":
+            if text not in (",", ")"):
+                raise LexError(offset, f"expected ',' or ')', found '{text}'")
+            opener, start, item = opener if text == "," else "", 0, text == ","
+            continue
+        elif opener and kind == SYMBOL and text in BRACKETS:
+            depth += BRACKETS[text]
+        tokens.places.append(place)
+        tokens.add(kind, offset, written.ends[place])
+    return tokens
+
+
 def scan_text(source: str, offset: int, tokens: Tokens, braces: list[int]) -> int:
     """Scans text of an interpolated string from `offset` up to `{` or the closing `"`."""
     start = offset
@@ -105,8 +149,9 @@ def lex(source: str, symbols: tuple[str, ...]) -> Tokens:
         quoted = r'|("(?:[^"\\\n]|\\.)*")' r"|('(?:[ -&(-\[\]-~]|\\[ -~])')"
         scanner = re.compile(r"(\s+|//[^\n]*)|(" + NAMED.pattern + r")|((?:" + NUMBERS + r")(?!\w))" + quoted
                              + "|(" + alternatives + ")", re.ASCII)
-        cached = _scanners[symbols] = (scanner, name_openers, other_openers)
-    scanner, name_openers, other_openers = cached
+        lists = frozenset(symbol for symbol in symbols if len(symbol) > 1 and symbol.endswith("("))
+        cached = _scanners[symbols] = (scanner, name_openers, other_openers, lists)
+    scanner, name_openers, other_openers, lists = cached
     tokens, offset, braces, size = Tokens(source), 0, [], len(source)
     while offset < size:
         found = scanner.match(source, offset)
@@ -141,7 +186,7 @@ def lex(source: str, symbols: tuple[str, ...]) -> Tokens:
     if braces:
         raise LexError(offset, "a string is in double quotes on one line")
     tokens.add(END, offset, offset)
-    return tokens
+    return write_out(tokens, lists, symbols) if any(symbol in source for symbol in lists) else tokens
 
 
 def wrong(source: str, offset: int) -> str:

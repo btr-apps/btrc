@@ -6,9 +6,9 @@ code generation for closures and capture cells lives in closure_emit.py.
 
 from . import flow_analysis, inference
 from .loader import TYPE, a, split
-from .parser import MANY, PARAMETER
+from .parser import LEAF, MANY, PARAMETER
 from .reader import qualifiers, qualify_type
-from .symbol_table import CheckError, Local, Word
+from .symbol_table import CheckError, Word, shadows_callee
 
 
 def fit(checker, core: Core, function: dict | None) -> Core:
@@ -146,8 +146,8 @@ def propagate_partial(checker, core: Core, deferred: list, allow_eager: bool = F
         progressed, still = False, []
         for idx, (wanted, value) in enumerate(deferred):
             known, resolved = core.resolve(wanted)
-            others = [*still, *deferred[idx + 1:]]
-            if not known and try_resolve_partial(checker, core, wanted, resolved, value, eager, others):
+            if not known and try_resolve_partial(checker, core, wanted, resolved, value, eager,
+                                                 lambda: [*still, *deferred[idx + 1:]]):
                 progressed = True
                 if core.pending is not None:
                     ok, res = core.resolve(core.feature.result)
@@ -180,11 +180,11 @@ def resolve_eager(checker, value, forbids: frozenset[str] = frozenset()) -> bool
     return False
 
 
-def try_resolve_partial(checker, core: Core, wanted: str, resolved: str, value, eager: bool, others: list) -> bool:
+def try_resolve_partial(checker, core: Core, wanted: str, resolved: str, value, eager: bool, others) -> bool:
     """Resolves a deferred lambda when its parameter types are concrete or eagerly at top-level."""
     if eager and resolved in core.generics and resolve_eager(checker, value):
         target_type = value.type
-        for ow, ov in others:
+        for ow, ov in others():
             if (core.resolve(ow)[1] == resolved and isinstance(ov, inference.Core) and ov.category is not None
                     and ov.category not in checker.types[target_type].categories):
                 for gen in checker.types.generic.values():
@@ -251,7 +251,7 @@ def infer(checker, value: Core, expected_type: str) -> None:
 def settle(checker, value: Core, type: str) -> tuple | None:
     """Gives an expression that has no type yet the one that is expected, or one that a @coercion feature makes it
     from, which it then returns with its types."""
-    if value.category is None or value.category in checker.types[type].categories:
+    if value.category is None or value.category in checker.types[type].categories or checker.other(value, type):
         checker.infer(value, type)
         return None
     if (found := checker.through(type, value.category, value.word)) is None:
@@ -261,19 +261,14 @@ def settle(checker, value: Core, type: str) -> tuple | None:
     return feature, types
 
 
-def shadows_callee(checker, callee: Word) -> bool:
-    """Whether a callable local/parameter in scope shadows a top-level function with the same name."""
-    cat = checker.language.closure_category
-    if not cat:
-        return False
-    loc = next((s[(callee.text, callee.expansion.number)]
-                for s in reversed(checker.table.scopes) if (callee.text, callee.expansion.number) in s), None)
-    if loc is None:
-        return False
-    lt = checker.types[loc.type]
-    return cat in lt.categories or (lt.instance_of in checker.language.flattens
-                                    and any(cat in checker.types[a].categories
-                                            for a in lt.arguments.values() if isinstance(a, str)))
+def own_call(checker, node: list, expansion) -> list:
+    """A call of the program's own function or callable local where its name is also a word of a pattern."""
+    grammar = checker.language.grammar
+    name = grammar.word_calls.get(node[1])
+    if name is None or expansion.feature is not None or not (
+            name in checker.table.functions or shadows_callee(checker, Word(name, node[2], expansion))):
+        return node
+    return [node[0], grammar.call, *node[2:4], [[LEAF, node[2], name], [MANY, []], [MANY, node[4]]]]
 
 
 def record_return(checker, core: Core) -> None:
@@ -330,10 +325,10 @@ def resolve_lambda(checker, core: Core, expected_r: str | None, param_types: lis
                     if eager:
                         return False
                     raise CheckError(expr.word, "E0104", "can't infer which type this is")
-                r_type = expr.type
+                r_type = checker.language.void_type if checker.types[expr.type].void else expr.type
             stmt_feat = checker.language.expr_stmt if checker.types[r_type].void else checker.language.return_stmt
             stmt = inference.Core(stmt_feat, [expr], expr.word)
-            stmt.types = {stmt_feat.parameters[0].kind: r_type}
+            stmt.types = {stmt_feat.parameters[0].kind: expr.type}
             body_core = inference.Core(checker.language.block_feat, [[stmt]], expr.word)
         else:
             body_core = checker.checked(*info["body"])
@@ -381,7 +376,7 @@ def check_arrow_result(checker, expr: Core, expected_r: str) -> tuple[str, Core]
     if checker.types[expected_r].void:
         if expr.pending is not None:
             raise CheckError(expr.word, "E0104", "can't infer which type this is")
-        if expr.type != expected_r:
+        if not checker.types[expr.type].void:
             raise checker.mismatch(expr.word, expected_r, expr.type)
         return expected_r, expr
     if expr.pending is not None:

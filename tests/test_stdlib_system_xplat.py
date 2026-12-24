@@ -1,4 +1,4 @@
-"""Comprehensive 7-target verification for `Library.System`, `Interop.Windows`, and `Interop.Web`.
+"""Comprehensive 7-target verification for `Library.System`, `Library.Interop.Windows`, and `Library.Interop.Web`.
 
 Binds and compiles as strict C11 against each system's own headers, which `tests/real_headers.py` finds. A system whose
 headers aren't on this machine is named as NOT TESTED at the end.
@@ -44,9 +44,9 @@ class TestLibrarySystemCrossPlatform(unittest.TestCase):
             shutil.copytree(STDLIB / "System", sys_copy)
             app = td / "WinSysApp"
             app.mkdir()
-            (app / "btrc.toml").write_text(manifest("WinSysApp", "Library.Core", "Library.System", "Interop.Windows"))
-            (app / "Main.btrc").write_text("""import Interop.Windows.WideString;
-import Interop.Windows.Win32;
+            (app / "btrc.toml").write_text(manifest("WinSysApp", "Library.Core", "Library.System", "Library.Interop.Windows"))
+            (app / "Main.btrc").write_text("""import Library.Interop.Windows.WideString;
+import Library.Interop.Windows.Win32;
 import Library.System.AppDirs;
 import Library.System.Clock;
 import Library.System.Directory;
@@ -153,7 +153,7 @@ void main() {
                 self.assertEqual(r_app.diagnostics, [], r_app.diagnostics)
                 self.assertTrue(r_app.outputs)
 
-                joined_c = "\n".join(Path(p).read_text() for p in r_app.outputs if "Library.System" in p or "Interop.Windows" in p)
+                joined_c = "\n".join(Path(p).read_text() for p in r_app.outputs if "Library.System" in p or "Library.Interop.Windows" in p)
                 for api in (
                     "QueryPerformanceCounter",
                     "QueryPerformanceFrequency",
@@ -238,9 +238,9 @@ void main() {
             shutil.copytree(STDLIB / "System", sys_copy)
             app = td / "WebSysApp"
             app.mkdir()
-            (app / "btrc.toml").write_text(manifest("WebSysApp", "Library.Core", "Library.System", "Interop.Web"))
-            (app / "Main.btrc").write_text("""import Interop.Web.WebPlatform;
-import Interop.Web.WebSystem;
+            (app / "btrc.toml").write_text(manifest("WebSysApp", "Library.Core", "Library.System", "Library.Interop.Web"))
+            (app / "Main.btrc").write_text("""import Library.Interop.Web.WebPlatform;
+import Library.Interop.Web.WebSystem;
 import Library.System.AppDirs;
 import Library.System.Clock;
 import Library.System.Directory;
@@ -375,7 +375,7 @@ void main() {
             self.assertEqual(r_app.diagnostics, [], r_app.diagnostics)
             self.assertTrue(r_app.outputs)
 
-            joined_c = "\n".join(Path(p).read_text() for p in r_app.outputs if "Interop.Web" in p or "Library.System" in p)
+            joined_c = "\n".join(Path(p).read_text() for p in r_app.outputs if "Library.Interop.Web" in p or "Library.System" in p)
             for marker in (
                 'import_module("Performance"), import_name("now")',
                 'import_module("Performance"), import_name("timeOrigin")',

@@ -3,7 +3,7 @@
 import Library.Core.Bytes.BitStream;
 import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Bytes;
-import Library.Core.Compression.DeflateTables;
+import Library.Core.Compression.CodeRange;
 import Library.Core.Compression.Inflater;
 import Library.Core.Error;
 import Library.Core.Math;
@@ -74,8 +74,8 @@ public class Deflate {
 		i64 lenIdx = 28;
 		if (length < 258) {
 			for (i64 i = 0; i < 28; i += 1) {
-				i64 base = deflateLenBase(i);
-				i64 nextBase = deflateLenBase(i + 1);
+				i64 base = LENGTHS[i].base;
+				i64 nextBase = LENGTHS[i + 1].base;
 				if (length >= base && length < nextBase) {
 					lenIdx = i;
 					break;
@@ -83,22 +83,22 @@ public class Deflate {
 			}
 		}
 		Deflate.writeFixedLit(bw, 257 + lenIdx);
-		i64 lExtra = deflateLenExtra(lenIdx);
+		i64 lExtra = LENGTHS[lenIdx].extra;
 		if (lExtra > 0) {
-			bw.writeBitsLSB(u64(length - deflateLenBase(lenIdx)), lExtra);
+			bw.writeBitsLSB(u64(length - LENGTHS[lenIdx].base), lExtra);
 		}
 		i64 distIdx = 29;
 		for (i64 i = 0; i < 29; i += 1) {
-			if (dist >= deflateDistBase(i) && dist < deflateDistBase(i + 1)) {
+			if (dist >= DISTANCES[i].base && dist < DISTANCES[i + 1].base) {
 				distIdx = i;
 				break;
 			}
 		}
 		u32 revDist = Bits.bitReverseLow(u32(distIdx), 5);
 		bw.writeBitsLSB(u64(revDist), 5);
-		i64 dExtra = deflateDistExtra(distIdx);
+		i64 dExtra = DISTANCES[distIdx].extra;
 		if (dExtra > 0) {
-			bw.writeBitsLSB(u64(dist - deflateDistBase(distIdx)), dExtra);
+			bw.writeBitsLSB(u64(dist - DISTANCES[distIdx].base), dExtra);
 		}
 	}
 

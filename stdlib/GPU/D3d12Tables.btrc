@@ -1,0 +1,125 @@
+//! D3d12Tables: descriptor tables that stay written from frame to frame, in one heap for every view and one for every
+//! sampler, because a command list can use only one heap of each at a time.
+
+import Library.GPU.BindingSets;
+import Library.GPU.D3d12Helpers;
+import Library.GPU.D3d12Resources;
+import Library.GPU.RawD3d12;
+
+// How many tables of one layout get room together.
+const i64 D3D12_TABLES_AT_ONCE = 8;
+const i64 D3D12_FIRST_VIEWS = 8192;
+const i64 D3D12_FIRST_SAMPLERS = 1024;
+// The most that every device has in a heap that shaders can reach.
+const i64 D3D12_MOST_VIEWS = 1000000;
+const i64 D3D12_MOST_SAMPLERS = 2048;
+
+/// A heap of descriptors that shaders can reach. It hands out room and never takes any back. When it's full, a new heap
+/// takes its place, and every table is written again at its next use.
+class D3d12ShaderHeap {
+	ID3D12Device device;
+	u32 type;
+	i64 capacity;
+	i64 most;
+	i64 stride;
+	ID3D12DescriptorHeap heap;
+	i64 cpuStart;
+	u64 gpuStart;
+	i64 used = 0;
+	// Counts the heaps. A table that was written in an earlier one is lost.
+	i64 number = 0;
+
+	D3d12ShaderHeap(ID3D12Device device, u32 type, i64 capacity, i64 most) {
+		ID3D12DescriptorHeap made = createD3d12Heap(device, type, capacity, true);
+		var (_, cpu) = D3D12DescriptorHeap_getCpuStart(made);
+		var (_, gpu) = D3D12DescriptorHeap_getGpuStart(made);
+		self.device = device;
+		self.type = type;
+		self.capacity = capacity;
+		self.most = most;
+		self.stride = i64(D3D12Device_getDescriptorIncrement(device, type));
+		self.heap = made;
+		self.cpuStart = cpu.ptr;
+		self.gpuStart = gpu.ptr;
+	}
+
+	/// Whether there is room for one more group of tables with `count` descriptors each.
+	@inline @realtime bool hasRoom(i64 count) {
+		return self.used + count * D3D12_TABLES_AT_ONCE <= self.capacity;
+	}
+
+	/// Replaces the heap with a new one, twice as large if the device has that, and returns the old one, which commands
+	/// may still use.
+	ID3D12DescriptorHeap replace() {
+		i64 larger = Math.min(self.capacity * 2, self.most);
+		ID3D12DescriptorHeap made = createD3d12Heap(self.device, self.type, larger, true);
+		var (_, cpu) = D3D12DescriptorHeap_getCpuStart(made);
+		var (_, gpu) = D3D12DescriptorHeap_getGpuStart(made);
+		ID3D12DescriptorHeap before = self.heap;
+		self.heap = made;
+		self.capacity = larger;
+		self.cpuStart = cpu.ptr;
+		self.gpuStart = gpu.ptr;
+		self.used = 0;
+		self.number += 1;
+		return before;
+	}
+
+	D3d12CpuHandle cpuAt(i64 index) {
+		return D3d12CpuHandle(self.cpuStart + index * self.stride);
+	}
+
+	D3d12GpuHandle gpuAt(i64 index) {
+		return D3d12GpuHandle(self.gpuStart + u64(index * self.stride));
+	}
+}
+
+/// The descriptor tables of one stage layout, either those for views or those for samplers.
+class D3d12TableSet {
+	// The binding number of each descriptor in a table, and one bit for each number.
+	Vector<i64> bindings;
+	u64 reads = 0;
+	// The root parameter that points to the table.
+	u32 parameter = 0;
+	GpuSetTable table;
+	// Where each table begins in the heap, by its number in `table`.
+	Vector<i64> starts;
+	i64 heapNumber = 0;
+
+	D3d12TableSet() {
+		self.bindings = Vector<i64>();
+		self.table = GpuSetTable(0);
+		self.starts = Vector<i64>();
+	}
+
+	void addBinding(i64 binding) {
+		self.bindings.push(binding);
+		self.reads |= bindingBit(binding);
+		self.table = GpuSetTable(self.bindings.length);
+	}
+
+	/// The number of the table with `key`, or -1.
+	i64 find(D3d12ShaderHeap heap, Vector<i64> key) {
+		if (self.heapNumber != heap.number) {
+			self.table.clear();
+			self.starts.clear();
+			self.heapNumber = heap.number;
+		}
+		return self.table.find(key);
+	}
+
+	/// The number of a table to write for submission `serial`, after `find`. The heap has room for more tables, and the
+	/// GPU has finished with submission `finished`.
+	i64 take(D3d12ShaderHeap heap, i64 finished, i64 serial) {
+		i64 at = self.table.take(finished, serial);
+		if (at >= 0) {
+			return at;
+		}
+		for (i64 i = 0; i < D3D12_TABLES_AT_ONCE; i += 1) {
+			self.starts.push(heap.used);
+			heap.used += self.bindings.length;
+		}
+		self.table.add(D3D12_TABLES_AT_ONCE);
+		return self.table.take(finished, serial);
+	}
+}

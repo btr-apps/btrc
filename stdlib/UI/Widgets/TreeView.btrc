@@ -49,14 +49,6 @@ struct FlattenedTreeRow {
 	}
 }
 
-class WeakTreeViewRef<T> {
-	@weak TreeView<T>? value;
-
-	WeakTreeViewRef(TreeView<T>? target) {
-		self.value = target;
-	}
-}
-
 /// Virtualized hierarchical tree flattening visible nodes onto `Viewport(ScrollY)` + `ElementPool`.
 public class TreeView<T> implements IUiWidget, IVirtualView {
 	u64 rootH = 0;
@@ -89,8 +81,6 @@ public class TreeView<T> implements IUiWidget, IVirtualView {
 		self.slotPool = pool;
 		self.viewport = Viewport(ViewportMode.ScrollY, VirtualIndex.uniform(0, rowHeight), pool, TREE_ROW_TEMPLATE_ID, 300.0, 400.0, overscan, host.backingScale, 1, 0.0);
 		f64 rh = rowHeight;
-		WeakTreeViewRef<T> weakSelf = WeakTreeViewRef<T>(self);
-		WeakControlHostRef weakHost = WeakControlHostRef(host);
 		pool.registerTemplate(TREE_ROW_TEMPLATE_ID, ControlKind.Grid, scopedTag(tagPrefix, "row"), (ControlHost h, PoolSlot slot) => {
 			u64 row = slot.rootHandle;
 			u64 disc = slot.addPart(h, ControlKind.Button, "disc");
@@ -108,10 +98,10 @@ public class TreeView<T> implements IUiWidget, IVirtualView {
 			h.tree.setGridPlacement(disc, 0, 0, 1, 1);
 			h.tree.setGridPlacement(lbl, 1, 0, 1, 1);
 			h.tree.setGridPlacement(badge, 2, 0, 1, 1);
-			h.tree.setFontSize(badge, f64(typeScaleSize(TypeScale.Caption)));
+			h.tree.setFontSize(badge, f64(typeScaleSize(Font.Caption)));
 			h.onClick(disc, (u64 _clicked) => {
-				ControlHost? live = weakHost.value;
-				TreeView<T>? tree = weakSelf.value;
+				ControlHost? live = @weak(host);
+				TreeView<T>? tree = @weak(self);
 				if (live != null && tree != null) {
 					tree.toggleRow(live, slot.boundItemKey);
 				}

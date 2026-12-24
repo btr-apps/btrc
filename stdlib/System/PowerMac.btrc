@@ -1,7 +1,7 @@
-//! macOS live battery and Low Power Mode provider for `Library.System.Power` via `Interop.Apple`.
+//! macOS live battery and Low Power Mode provider for `Library.System.Power` via `Library.Interop.Apple`.
 
-import Interop.Apple.Foundation;
-import Interop.Apple.MacPowerSources;
+import Library.Interop.Apple.Foundation;
+import Library.Interop.Apple.MacPowerSources;
 import Library.System.PowerTypes;
 
 /// Queries live macOS IOKit power sources and `NSProcessInfo.lowPowerModeEnabled`.

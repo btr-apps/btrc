@@ -77,14 +77,22 @@ def box_params(writer, params: list[Local]) -> list[str]:
 
 
 def emit_boxed_stmt(writer, core: Core, emit) -> tuple[str, int, str] | None:
-    """Emits a variable declaration or handler clause whose declared `Local` is boxed, or None."""
+    """Emits a variable declaration or handler clause whose declared `Local` is boxed, or None. A constant
+    that is set to a module's constant is no variable of its own: from here on it is that one."""
     decl_idx = next((i for i, p in enumerate(core.feature.parameters)
                      if p.has("declares") and p.takes == "Variable"
-                     and isinstance(core.values[i], Local) and core.values[i].boxed
+                     and isinstance(core.values[i], Local) and (core.values[i].boxed or core.values[i].immutable)
                      and not core.values[i].borrowed), None)
     if decl_idx is None:
         return None
     local = core.values[decl_idx]
+    if not local.boxed:
+        source = flow_analysis.variable(core.values[-1])
+        if (source is None or source.module is None or not source.immutable
+                or writer.types[local.type].reference_counted):
+            return None
+        local.text, local.module = source.text, source.module
+        return "", 0, ""
     val_idx = next((i for i, p in enumerate(core.feature.parameters) if p.takes == "value"), None)
     if val_idx is not None:
         val_text = writer.value(core, core.feature.parameters[val_idx], core.values[val_idx],
@@ -119,8 +127,7 @@ def emit_boxed_bind(writer, core: Core, name: str, template) -> str | None:
     """Emits a boxed binding declaration (matching unadorned type-declaring generic slots only)."""
     if not any(s.name in core.feature.generics and s.named is None for s in template.slots):
         return None
-    local = next((v for p, v in zip(core.feature.parameters, core.values)
-                  if p.has("declares") and isinstance(v, Local) and v.boxed), None)
+    local = next((each for each in flow_analysis.declared(core) if each.boxed), None)
     if local is None:
         return None
     raw = boxed_name(writer, local)
@@ -186,58 +193,45 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     param_cores = next(v for p, v in zip(core.feature.parameters, core.values) if not p.has("body"))
     param_locals: list[Local] = core.closure["param_locals"]
     r_type = core.closure["return_type"]
-    saved = (writer.counts, writer.scopes, writer.statements, writer.loops, writer.return_type, writer.temporaries,
-             writer.hoisted, writer.handlers, writer.preconditions, writer.postconditions, writer.pre_done,
-             writer.pending_locals, writer.defer_locals, writer.env_map, writer.boxed_active, writer.fn_params,
-             writer.saved_emitted, writer.fn_hooks, writer.fn_leave, writer.fn_entered, writer.moved)
-    saved_emitted = {loc: loc.emitted for loc in param_locals}
+    inner = writer.nested()
     for loc in param_locals:
         loc.emitted = ""
-    writer.counts, writer.scopes, writer.statements = {}, [], [([], [])]
-    writer.loops, writer.temporaries, writer.hoisted, writer.handlers = [(0, 0, False)], 0, {}, []
-    writer.preconditions, writer.postconditions, writer.pre_done = [], [], False
-    writer.pending_locals, writer.defer_locals, writer.fn_params, writer.saved_emitted = [], False, [], {}
-    c_enter, leave = hooks(writer, lambda each: {*each.forbids} <= {*(core.closure.get("forbids") or ())}).values()
-    writer.fn_hooks, writer.fn_leave, writer.fn_entered, writer.moved = [], leave, bool(c_enter), None
-    writer.return_type = None if writer.types[r_type].void else r_type
-    writer.env_map = {cap: fill_cell(writer, cap.type, "envRead", register=False, name=f"c{sep}{i}")
-                      for i, cap in enumerate(captures)}
-    writer.boxed_active = {cap for cap in captures if cap.boxed}
-    try:
-        param_texts = [writer.emit(p)[0] for p in param_cores]
-        writer.scopes = [[]]
-        stmts = body_core.values[0]
-        body_lines = list(box_params(writer, param_locals)) + c_enter
-        for stmt in stmts:
-            writer.statements.append(([], []))
-            line = writer.emit(stmt)[0]
-            before, after = writer.statement()
-            body_lines.append("\n".join([*before, line, *after]) if line else "")
-            if writer.pending_locals and writer.scopes:
-                writer.scopes[-1].extend(writer.pending_locals)
-                writer.pending_locals.clear()
-        if not flow_analysis.ends(stmts, "any"):
-            body_lines += [writer.release(loc) for loc in reversed(writer.scopes[-1])]
-            body_lines += list(reversed(writer.fn_leave))
-        body_lines = [line for line in body_lines if line]
-    finally:
-        for loc, old in saved_emitted.items():
-            loc.emitted = old
-        (writer.counts, writer.scopes, writer.statements, writer.loops, writer.return_type, writer.temporaries,
-         writer.hoisted, writer.handlers, writer.preconditions, writer.postconditions, writer.pre_done,
-         writer.pending_locals, writer.defer_locals, writer.env_map, writer.boxed_active, writer.fn_params,
-         writer.saved_emitted, writer.fn_hooks, writer.fn_leave, writer.fn_entered, writer.moved) = saved
+    c_enter, inner.fn_leave = hooks(
+        writer, lambda each: {*each.forbids} <= {*(core.closure.get("forbids") or ())}).values()
+    inner.fn_entered = bool(c_enter)
+    inner.return_type = None if writer.types[r_type].void else r_type
+    inner.env_map = {cap: fill_cell(writer, cap.type, "envRead", register=False, name=f"c{sep}{i}")
+                     for i, cap in enumerate(captures)}
+    inner.boxed_active = {cap for cap in captures if cap.boxed}
+    param_texts = [inner.emit(p)[0] for p in param_cores]
+    inner.scopes = [[]]
+    stmts = body_core.values[0]
+    body_lines = list(box_params(inner, param_locals)) + c_enter
+    for stmt in stmts:
+        inner.statements.append(([], []))
+        line = inner.emit(stmt)[0]
+        before, after = inner.statement()
+        body_lines.append("\n".join([*before, line, *after]) if line else "")
+        if inner.pending_locals and inner.scopes:
+            inner.scopes[-1].extend(inner.pending_locals)
+            inner.pending_locals.clear()
+    if not flow_analysis.ends(stmts, "any"):
+        body_lines += [inner.release(loc) for loc in reversed(inner.scopes[-1])]
+        body_lines += list(reversed(inner.fn_leave))
+    body_lines = [line for line in body_lines if line]
+    writer.closure_count = inner.closure_count
     if not captures:
         return written(emit.named["staticDef"], emit.template)
     extra = {name: [] for name in ("fields", "drops", "visits", "envParams", "inits", "captureArgs")}
     for i, cap in enumerate(captures):
         kind = ("weakEnv" if cap.weak else "env") if cap.boxed else "weakPlain" if cap.weak else "plain"
-        boxed = kind == "env"
+        boxed, made = kind == "env", cap.source is not None and cap not in writer.env_map
         for part, texts in zip(("Field", "Drop", "Visit", "Param", "Init"), extra.values()):
             if part != "Visit" or f"{kind}Visit" in cell_emit(writer, cap.type, boxed)[0].named:
-                texts.append(fill_cell(writer, cap.type, kind + part, register=boxed, name=f"c{sep}{i}"))
+                named = {"Param": "plainParam", "Init": "weakPlainMake"}.get(part) if made else None
+                texts.append(fill_cell(writer, cap.type, named or kind + part, register=boxed, name=f"c{sep}{i}"))
         writer.raw_cell = cap.boxed
-        extra["captureArgs"].append(emit_local(writer, cap))
+        extra["captureArgs"].append(emit_local(writer, cap.source if made else cap))
         writer.raw_cell = False
     return written(emit.named["heapDef" if any(extra["drops"] + extra["visits"]) else "heapPlainDef"],
                    emit.named["heapExpr"])

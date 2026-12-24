@@ -1,0 +1,666 @@
+//! SoftwareRasterShapes: turns points, lines and triangles into shapes whose rows of pixels are found without testing
+//! one pixel after the other.
+//!
+//! What a shape covers is decided in whole numbers, so that it's exact:
+//!
+//! - A position is rounded to 1/256 pixel, to the even one of two as near, after the viewport is applied. Vulkan
+//!   leaves the number of bits to the device (`subPixelPrecisionBits` is 8 on most), and Direct3D 12 has these 8. A
+//!   device that applies the viewport as `f32` can round a position to the step next to it.
+//! - A triangle covers a sample that is inside it, or on a top or a left edge: a horizontal edge above the others, or
+//!   one on the left side. So two triangles that share an edge never both cover a sample, and never both leave it.
+//!   A triangle without area covers nothing, with any cull mode.
+//! - A line without samples covers the pixels whose diamond it leaves, from its first point to its second. That is
+//!   Direct3D 12's rule, and Vulkan's Bresenham mode. A Vulkan device in its default mode may instead draw the
+//!   rectangle that is 1 wide around the line, which covers other pixels at its ends and, for steep and flat lines
+//!   alike, one pixel beside it.
+//! - A line in a target with several samples covers the samples in the rectangle that is 1 wide around it, as in
+//!   Vulkan. Direct3D 12 makes it 1.4 wide.
+//! - A point covers the square that is 1 wide around it, with the rule for triangles. It's drawn whole or not at all:
+//!   its center has to be inside the view, as in Vulkan.
+//! - Shapes are cut at the near and the far plane. They aren't cut at the sides of the view, but at 2^20 pixels, so
+//!   that the coordinates of an edge don't change there. The corners that a cut makes are rounded to 1/256 pixel too.
+//!   The viewports of Vulkan and Direct3D 12 end far before that, at 2^15 or 2^16 pixels. A device can cut a triangle
+//!   earlier and less exactly: in triangles over 7000 pixels long, Metal moved an edge by up to 2^-11 of the length.
+//! - A shape with NaN or infinity in a position is dropped. Direct3D 12 says so for NaN, and allows it for infinity.
+//!   Metal and NVIDIA's Vulkan driver do draw a corner whose w is infinite, at the middle of the view.
+//!
+//! Values between the vertices are planes over the rounded positions, computed as `f64`: depth and 1/w are linear on
+//! the screen, and a varying is linear in each vertex's share divided by its w. They're taken at the center of the
+//! pixel, for a target with several samples too, where the center can lie outside of the shape. Along a line, a pixel
+//! gets the values of the point nearest to its center.
+
+import Library.GPU.Formats;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.SoftwareRasterSampler;
+
+/// The steps of a position in a pixel, and half of them.
+const i64 SW_SUBPIXELS = 256;
+const i64 SW_HALF_PIXEL = 128;
+const f64 SW_GUARD_PIXELS = 1048576.0;
+const f64 SW_SMALLEST_W = 1e-30;
+/// Near, far, w above 0, and the four sides at the guard distance.
+const i32 SW_CLIP_PLANES = 7;
+const i64 SW_MAX_CORNERS = 12;
+/// What clipping carries for a corner: x, y and z before the division by w, w, and the shares of the second and the
+/// third vertex.
+const i64 SW_CORNER_VALUES = 6;
+/// The most shapes that one triangle can become.
+const i64 SW_MAX_PARTS = 10;
+
+/// A value that is linear on the screen: at the center of the pixel in column x and row y, it's `at + x * dx + y * dy`.
+struct SoftwarePlane {
+	f64 at;
+	f64 dx;
+	f64 dy;
+
+	@inline @realtime f64 value(f64 x, f64 y) {
+		return self.at + x * self.dx + y * self.dy;
+	}
+}
+
+/// The half of the screen on one side of an edge: `a * x + b * y + c` is 0 or more there, with x and y in 1/256 pixel.
+struct SoftwareEdge {
+	i64 a;
+	i64 b;
+	i64 c;
+}
+
+/// A shape: the pixels in a box that are on the right side of up to four edges.
+struct SoftwareShape {
+	i32 left;
+	i32 top;
+	i32 right;
+	i32 bottom;
+	i32 edgeCount;
+	bool front;
+	/// The numbers of its vertices. The first one gives the flat varyings.
+	i32 first;
+	i32 second;
+	i32 third;
+	SoftwareEdge edge0;
+	SoftwareEdge edge1;
+	SoftwareEdge edge2;
+	SoftwareEdge edge3;
+	SoftwarePlane depth;
+	/// 1/w, and the shares of the second and the third vertex divided by w.
+	SoftwarePlane overW;
+	SoftwarePlane secondOverW;
+	SoftwarePlane thirdOverW;
+
+	/// A shape without edges that covers a box.
+	SoftwareShape(i32 left, i32 top, i32 right, i32 bottom) {
+		SoftwareEdge none = SoftwareEdge(0, 0, 0);
+		SoftwarePlane flat = SoftwarePlane(0.0, 0.0, 0.0);
+		self.left = left;
+		self.top = top;
+		self.right = right;
+		self.bottom = bottom;
+		self.edgeCount = 0;
+		self.front = true;
+		self.first = 0;
+		self.second = 0;
+		self.third = 0;
+		self.edge0 = none;
+		self.edge1 = none;
+		self.edge2 = none;
+		self.edge3 = none;
+		self.depth = flat;
+		self.overW = flat;
+		self.secondOverW = flat;
+		self.thirdOverW = flat;
+	}
+}
+
+/// The columns from `left` to `right`, without `right`, whose sample at (`subX`, `y`) is on the right side of an edge.
+/// `y` counts from the top of the target, and `subX` from the left side of a pixel.
+@inline @send (i64, i64) cutSpan(SoftwareEdge edge, i64 subX, i64 y, i64 left, i64 right) {
+	i64 atZero = edge.a * subX + edge.b * y + edge.c;
+	i64 step = edge.a * SW_SUBPIXELS;
+	if (step > 0) {
+		// The first column whose value isn't negative.
+		i64 first = atZero >= 0 ? -(atZero / step) : (step - 1 - atZero) / step;
+		return (Math.max(left, first), right);
+	}
+	if (step < 0) {
+		return atZero >= 0 ? (left, Math.min(right, atZero / -step + 1)) : (left, Math.min(right, -((-atZero - step - 1) / -step) + 1));
+	}
+	return atZero >= 0 ? (left, right) : (left, left);
+}
+
+/// The columns of a shape whose sample at (`subX`, `subY`) of the pixels in row `y` is covered.
+@send (i64, i64) coveredSpan(SoftwareShape shape, i64 y, i64 subX, i64 subY) {
+	i64 down = y * SW_SUBPIXELS + subY;
+	i64 left = i64(shape.left);
+	i64 right = i64(shape.right);
+	if (shape.edgeCount > 0) {
+		var (l0, r0) = cutSpan(shape.edge0, subX, down, left, right);
+		var (l1, r1) = cutSpan(shape.edge1, subX, down, l0, r0);
+		left = l1;
+		right = r1;
+	}
+	if (shape.edgeCount > 2) {
+		var (l2, r2) = cutSpan(shape.edge2, subX, down, left, right);
+		left = l2;
+		right = r2;
+	}
+	if (shape.edgeCount > 3) {
+		var (l3, r3) = cutSpan(shape.edge3, subX, down, left, right);
+		left = l3;
+		right = r3;
+	}
+	return (left, right);
+}
+
+/// The edge from one corner to the next, clockwise. A sample on it is inside if it's a top or a left edge.
+@inline @realtime SoftwareEdge edgeBetween(i64 x0, i64 y0, i64 x1, i64 y1) {
+	i64 dx = x1 - x0;
+	i64 dy = y1 - y0;
+	bool topLeft = dy < 0 || (dy == 0 && dx > 0);
+	return SoftwareEdge(-dy, dx, dy * x0 - dx * y0 - (topLeft ? 0 : 1));
+}
+
+/// A coordinate in pixels as a whole number of 1/256, rounded to the nearest, and to the even one of two.
+@inline @realtime i64 roundToSubpixel(f64 pixels) {
+	f64 scaled = pixels * 256.0;
+	i64 near = floorToI64(scaled + 0.5);
+	return f64(near) - scaled == 0.5 && (near & 1) != 0 ? near - 1 : near;
+}
+
+/// Whether a line that is at (x, y) is in the diamond of the pixel with the center (cx, cy): nearer than half a pixel,
+/// counting both axes, or on its two lower edges. For a steep line the right corner belongs to it too.
+@inline @realtime bool inDiamond(i64 x, i64 y, i64 cx, i64 cy, bool steep) {
+	i64 reach = Math.abs(x - cx) + Math.abs(y - cy);
+	return reach < SW_HALF_PIXEL || (reach == SW_HALF_PIXEL && (y > cy || (steep && x > cx && y == cy)));
+}
+
+/// The first pixel along an axis, and the one after the last, of a line that goes from `from` to `to` on it.
+///
+/// The line passes the centers between the two. At its start, it also leaves the diamond that it begins in, and at its
+/// end, it doesn't leave the one that it ends in.
+@realtime (i64, i64) lineExtent(i64 from, i64 to, i64 fromOther, i64 toOther, bool steep) {
+	i64 fromRow = (fromOther >> 8) * SW_SUBPIXELS + SW_HALF_PIXEL;
+	i64 toRow = (toOther >> 8) * SW_SUBPIXELS + SW_HALF_PIXEL;
+	i64 first = 0;
+	i64 end = 0;
+	i64 start = 0;
+	i64 last = 0;
+	if (to > from) {
+		first = (from + SW_HALF_PIXEL - 1) >> 8;
+		end = (to + SW_HALF_PIXEL - 1) >> 8;
+		start = first - 1;
+		last = end - 1;
+	} else {
+		first = ((to - SW_HALF_PIXEL) >> 8) + 1;
+		end = ((from - SW_HALF_PIXEL) >> 8) + 1;
+		start = end;
+		last = first;
+	}
+	i64 startCenter = start * SW_SUBPIXELS + SW_HALF_PIXEL;
+	i64 lastCenter = last * SW_SUBPIXELS + SW_HALF_PIXEL;
+	bool begins = steep ? inDiamond(fromOther, from, fromRow, startCenter, true) : inDiamond(from, fromOther, startCenter, fromRow, false);
+	bool ends = steep ? inDiamond(toOther, to, toRow, lastCenter, true) : inDiamond(to, toOther, lastCenter, toRow, false);
+	if (to > from) {
+		return (begins ? first - 1 : first, ends ? end - 1 : end);
+	}
+	return (ends ? first + 1 : first, begins ? end + 1 : end);
+}
+
+/// The shapes of a draw, or of a part of it, in the order in which they are drawn, and what makes them.
+class SoftwareShapes {
+	MemoryRange<SoftwareShape> all;
+	/// The first row of each shape and the one after its last, for finding the shapes of some rows.
+	MemoryRange<i32> tops;
+	MemoryRange<i32> bottoms;
+	i64 count = 0;
+	/// About how many samples the shapes cover: the sum of their boxes.
+	i64 area = 0;
+	/// The corners of a shape while it's cut, twice, and their positions and values once they are on the screen.
+	MemoryRange<f64> corners;
+	MemoryRange<f64> cut;
+	MemoryRange<i64> xs;
+	MemoryRange<i64> ys;
+	MemoryRange<f64> depths;
+	MemoryRange<f64> overWs;
+	// The viewport, as what x, y and z are multiplied with and what is added.
+	f64 scaleX = 1.0;
+	f64 middleX = 0.0;
+	f64 scaleY = 1.0;
+	f64 middleY = 0.0;
+	f64 scaleZ = 1.0;
+	f64 nearZ = 0.0;
+	i32 left = 0;
+	i32 top = 0;
+	i32 right = 0;
+	i32 bottom = 0;
+	i32 samples = 1;
+	GpuCullMode cull = GpuCullMode.None;
+	FrontFaceWinding winding = FrontFaceWinding.CounterClockwise;
+	bool biased = false;
+	bool floatDepth = false;
+	f64 bias = 0.0;
+	f64 biasSlope = 0.0;
+	f64 biasClamp = 0.0;
+
+	SoftwareShapes(i64 room) {
+		self.all = MemoryRange.allocate<SoftwareShape>(room);
+		self.tops = MemoryRange.allocate<i32>(room);
+		self.bottoms = MemoryRange.allocate<i32>(room);
+		self.corners = MemoryRange.allocate<f64>(SW_MAX_CORNERS * SW_CORNER_VALUES);
+		self.cut = MemoryRange.allocate<f64>(SW_MAX_CORNERS * SW_CORNER_VALUES);
+		self.xs = MemoryRange.allocate<i64>(SW_MAX_CORNERS);
+		self.ys = MemoryRange.allocate<i64>(SW_MAX_CORNERS);
+		self.depths = MemoryRange.allocate<f64>(SW_MAX_CORNERS);
+		self.overWs = MemoryRange.allocate<f64>(SW_MAX_CORNERS);
+	}
+
+	void clear() {
+		self.count = 0;
+		self.area = 0;
+	}
+
+	/// Makes room for the shapes of one more triangle.
+	void reserve() {
+		if (self.count + SW_MAX_PARTS > self.all.length) {
+			i64 room = self.all.length * 2;
+			MemoryRange<SoftwareShape> all = MemoryRange.allocate<SoftwareShape>(room);
+			MemoryRange<i32> tops = MemoryRange.allocate<i32>(room);
+			MemoryRange<i32> bottoms = MemoryRange.allocate<i32>(room);
+			all.copyRange(0, self.all, 0, self.count);
+			tops.copyRange(0, self.tops, 0, self.count);
+			bottoms.copyRange(0, self.bottoms, 0, self.count);
+			self.all = all;
+			self.tops = tops;
+			self.bottoms = bottoms;
+		}
+	}
+
+	/// The part of the target that is drawn to: what the scissor and the viewport share. A viewport that ends between
+	/// two pixels has the pixels whose centers are inside it, as in Vulkan. Direct3D 12 rounds its sides down, and Metal
+	/// away from its middle.
+	void setView(f64 x, f64 y, f64 width, f64 height, f64 nearZ, f64 farZ, i64 scissorX, i64 scissorY, i64 scissorWidth, i64 scissorHeight, i32 targetWidth, i32 targetHeight) {
+		self.scaleX = width * 0.5;
+		self.middleX = x + width * 0.5;
+		self.scaleY = height * -0.5;
+		self.middleY = y + height * 0.5;
+		self.scaleZ = farZ - nearZ;
+		self.nearZ = nearZ;
+		self.left = i32(Math.clamp(Math.max(scissorX, -floorToI64(0.5 - x)), 0, i64(targetWidth)));
+		self.top = i32(Math.clamp(Math.max(scissorY, -floorToI64(0.5 - y)), 0, i64(targetHeight)));
+		self.right = i32(Math.clamp(Math.min(scissorX + scissorWidth, -floorToI64(0.5 - (x + width))), 0, i64(targetWidth)));
+		self.bottom = i32(Math.clamp(Math.min(scissorY + scissorHeight, -floorToI64(0.5 - (y + height))), 0, i64(targetHeight)));
+	}
+
+	/// The depth bias of the triangles to come.
+	///
+	/// One unit is the smallest step of the depth format: 2^-24 for `D24PlusStencil8` and without a depth format, and
+	/// for a float format the last bit of the triangle's greatest depth, which is 2^-24 at 0.5 and 2^-34 at 0.001.
+	/// The slope is the greater of the two changes of depth from a pixel to the next one, across and down. Lines and
+	/// points have no bias, as in Direct3D 12.
+	void setBias(GpuFormat? format, f32 units, f32 slopeScale, f32 clamp) {
+		self.biased = units != 0.0 || slopeScale != 0.0;
+		self.floatDepth = format != null && format != GpuFormat.D24PlusStencil8;
+		self.bias = f64(units);
+		self.biasSlope = f64(slopeScale);
+		self.biasClamp = f64(clamp);
+	}
+
+	private f64 biasOf(f64 greatest, f64 slope) {
+		if (!self.biased) {
+			return 0.0;
+		}
+		// The exponent of an f32 is in bits 23 to 30, and a number that is 2^23 times smaller has its last bit's value.
+		i64 exponent = i64((Math.f32ToBits(f32(greatest)) >> 23) & 0xFF) - 127;
+		f64 unit = Math.ldexp(1.0, self.floatDepth ? exponent - 23 : -24);
+		f64 offset = self.bias * unit + (self.biasSlope != 0.0 ? self.biasSlope * slope : 0.0);
+		if (self.biasClamp > 0.0) {
+			return Math.min(offset, self.biasClamp);
+		}
+		return self.biasClamp < 0.0 ? Math.max(offset, self.biasClamp) : offset;
+	}
+
+	/// Puts a vertex among the corners. Returns false if a number of its position isn't finite, before the viewport is
+	/// applied or after it. An `f64` holds every product of two `f32`, so finite ones stay finite.
+	private bool load(i64 corner, f32x4 position, f64 second, f64 third) {
+		f64 x = f64(position.x);
+		f64 y = f64(position.y);
+		f64 z = f64(position.z);
+		f64 w = f64(position.w);
+		f64 across = x * self.scaleX + w * self.middleX;
+		f64 down = y * self.scaleY + w * self.middleY;
+		// The sum of all is only finite if each one is.
+		if (!Math.isFinite(x + y + z + w + across + down)) {
+			return false;
+		}
+		i64 at = corner * SW_CORNER_VALUES;
+		self.corners[at] = across;
+		self.corners[at + 1] = down;
+		self.corners[at + 2] = z;
+		self.corners[at + 3] = w;
+		self.corners[at + 4] = second;
+		self.corners[at + 5] = third;
+		return true;
+	}
+
+	/// How far inside a plane a corner is, or a negative number.
+	@inline private f64 distance(MemoryRange<f64> from, i64 corner, i32 plane) {
+		i64 at = corner * SW_CORNER_VALUES;
+		f64 w = from[at + 3];
+		if (plane == 0) {
+			return w - SW_SMALLEST_W;
+		}
+		if (plane <= 2) {
+			return plane == 1 ? from[at + 2] : w - from[at + 2];
+		}
+		// Left and right are 3 and 4, and the two others 5 and 6.
+		f64 along = from[at + (plane <= 4 ? 0 : 1)];
+		return w * SW_GUARD_PIXELS + ((plane & 1) != 0 ? along : -along);
+	}
+
+	/// The planes that a corner is outside of, as bits.
+	private i32 outside(i64 corner) {
+		i32 bits = 0;
+		for (i32 plane = 0; plane < SW_CLIP_PLANES; plane += 1) {
+			if (self.distance(self.corners, corner, plane) < 0.0) {
+				bits |= 1 << plane;
+			}
+		}
+		return bits;
+	}
+
+	/// Cuts the polygon at the planes of `planes`, and returns how many corners are left.
+	///
+	/// A corner on an edge is always computed from the inside to the outside, so that two triangles which share the
+	/// edge, and go along it in opposite directions, get the same corner.
+	private i64 clip(i64 corners, i32 planes) {
+		i64 count = corners;
+		for (i32 plane = 0; plane < SW_CLIP_PLANES && count > 0; plane += 1) {
+			if ((planes & (1 << plane)) == 0) {
+				continue;
+			}
+			MemoryRange<f64> from = self.corners;
+			MemoryRange<f64> to = self.cut;
+			i64 made = 0;
+			i64 before = count - 1;
+			f64 beforeIn = self.distance(from, before, plane);
+			for (i64 at = 0; at < count; at += 1) {
+				f64 atIn = self.distance(from, at, plane);
+				if ((beforeIn >= 0.0) != (atIn >= 0.0) && made < SW_MAX_CORNERS) {
+					bool leaves = beforeIn >= 0.0;
+					i64 inside = (leaves ? before : at) * SW_CORNER_VALUES;
+					i64 beyond = (leaves ? at : before) * SW_CORNER_VALUES;
+					f64 share = leaves ? beforeIn / (beforeIn - atIn) : atIn / (atIn - beforeIn);
+					for (i64 k = 0; k < SW_CORNER_VALUES; k += 1) {
+						to[made * SW_CORNER_VALUES + k] = from[inside + k] + (from[beyond + k] - from[inside + k]) * share;
+					}
+					made += 1;
+				}
+				if (atIn >= 0.0 && made < SW_MAX_CORNERS) {
+					to.copyRange(made * SW_CORNER_VALUES, from, at * SW_CORNER_VALUES, SW_CORNER_VALUES);
+					made += 1;
+				}
+				before = at;
+				beforeIn = atIn;
+			}
+			self.corners = to;
+			self.cut = from;
+			count = made;
+		}
+		return count;
+	}
+
+	/// Divides the corners by w, and rounds them to 1/256 pixel.
+	private void project(i64 count) {
+		for (i64 corner = 0; corner < count; corner += 1) {
+			i64 at = corner * SW_CORNER_VALUES;
+			f64 overW = 1.0 / self.corners[at + 3];
+			self.xs[corner] = roundToSubpixel(self.corners[at] * overW);
+			self.ys[corner] = roundToSubpixel(self.corners[at + 1] * overW);
+			self.depths[corner] = self.nearZ + self.corners[at + 2] * overW * self.scaleZ;
+			self.overWs[corner] = overW;
+		}
+	}
+
+	/// Twice the area of a triangle in 1/256 pixel squared: positive if its corners go clockwise on the screen.
+	@inline private i64 doubleArea(i64 a, i64 b, i64 c) {
+		return (self.xs[b] - self.xs[a]) * (self.ys[c] - self.ys[a]) - (self.ys[b] - self.ys[a]) * (self.xs[c] - self.xs[a]);
+	}
+
+	/// The box of the pixels with a sample between these positions, cut to what is drawn to. False if there is none.
+	private (bool, SoftwareShape) boxed(i64 minX, i64 minY, i64 maxX, i64 maxY) {
+		// With one sample, a pixel is only touched if its center is inside.
+		i64 before = self.samples == 1 ? SW_HALF_PIXEL - 1 : 0;
+		i64 after = self.samples == 1 ? SW_HALF_PIXEL : 0;
+		i32 left = Math.max(self.left, i32((minX + before) >> 8));
+		i32 top = Math.max(self.top, i32((minY + before) >> 8));
+		i32 right = Math.min(self.right, i32((maxX - after) >> 8) + 1);
+		i32 bottom = Math.min(self.bottom, i32((maxY - after) >> 8) + 1);
+		SoftwareShape shape = SoftwareShape(left, top, right, bottom);
+		return (shape.left < shape.right && shape.top < shape.bottom, shape);
+	}
+
+	private void push(SoftwareShape shape) {
+		i64 at = self.count;
+		self.all[at] = shape;
+		self.tops[at] = shape.top;
+		self.bottoms[at] = shape.bottom;
+		self.count = at + 1;
+		self.area += i64(shape.right - shape.left) * i64(shape.bottom - shape.top);
+	}
+
+	/// Adds the triangle of three vertices.
+	void addTriangle(MemoryRange<f32x4> positions, i32 first, i32 second, i32 third) {
+		if (!self.load(0, positions[i64(first)], 0.0, 0.0) || !self.load(1, positions[i64(second)], 1.0, 0.0) || !self.load(2, positions[i64(third)], 0.0, 1.0)) {
+			return;
+		}
+		i32 out0 = self.outside(0);
+		i32 out1 = self.outside(1);
+		i32 out2 = self.outside(2);
+		if ((out0 & out1 & out2) != 0) {
+			return;
+		}
+		i64 count = (out0 | out1 | out2) == 0 ? 3 : self.clip(3, out0 | out1 | out2);
+		self.project(count);
+		i64 total = 0;
+		for (i64 c = 1; c + 1 < count; c += 1) {
+			total += self.doubleArea(0, c, c + 1);
+		}
+		bool front = self.winding == FrontFaceWinding.CounterClockwise ? total < 0 : total > 0;
+		if (total == 0 || (self.cull == GpuCullMode.Front && front) || (self.cull == GpuCullMode.Back && !front)) {
+			return;
+		}
+		for (i64 c = 1; c + 1 < count; c += 1) {
+			i64 area = self.doubleArea(0, c, c + 1);
+			// Rounding can turn a sliver that a cut made. The parts next to it cover its samples.
+			if (area > 0 && total > 0) {
+				self.addPart(first, second, third, front, 0, c, c + 1);
+			} else if (area < 0 && total < 0) {
+				self.addPart(first, second, third, front, 0, c + 1, c);
+			}
+		}
+	}
+
+	/// Adds the part of a triangle between three of its corners, which go clockwise.
+	private void addPart(i32 first, i32 second, i32 third, bool front, i64 a, i64 b, i64 c) {
+		i64 ax = self.xs[a];
+		i64 ay = self.ys[a];
+		i64 bx = self.xs[b];
+		i64 by = self.ys[b];
+		i64 cx = self.xs[c];
+		i64 cy = self.ys[c];
+		var (some, shape) = self.boxed(Math.min(ax, Math.min(bx, cx)), Math.min(ay, Math.min(by, cy)), Math.max(ax, Math.max(bx, cx)), Math.max(ay, Math.max(by, cy)));
+		if (!some) {
+			return;
+		}
+		shape.front = front;
+		shape.first = first;
+		shape.second = second;
+		shape.third = third;
+		shape.edgeCount = 3;
+		shape.edge0 = edgeBetween(ax, ay, bx, by);
+		shape.edge1 = edgeBetween(bx, by, cx, cy);
+		shape.edge2 = edgeBetween(cx, cy, ax, ay);
+		SoftwarePlane depth = self.planeOver(a, b, c, self.depths[a], self.depths[b], self.depths[c]);
+		depth.at += self.biasOf(Math.max(Math.absFloat(self.depths[a]), Math.max(Math.absFloat(self.depths[b]), Math.absFloat(self.depths[c]))), Math.max(Math.absFloat(depth.dx), Math.absFloat(depth.dy)));
+		shape.depth = depth;
+		shape.overW = self.planeOver(a, b, c, self.overWs[a], self.overWs[b], self.overWs[c]);
+		shape.secondOverW = self.planeOver(a, b, c, self.shareOverW(a, 4), self.shareOverW(b, 4), self.shareOverW(c, 4));
+		shape.thirdOverW = self.planeOver(a, b, c, self.shareOverW(a, 5), self.shareOverW(b, 5), self.shareOverW(c, 5));
+		self.push(shape);
+	}
+
+	@inline private f64 shareOverW(i64 corner, i64 value) {
+		return self.corners[corner * SW_CORNER_VALUES + value] * self.overWs[corner];
+	}
+
+	/// The plane through one value at each of three corners. A value that all three share is the same everywhere.
+	private SoftwarePlane planeOver(i64 a, i64 b, i64 c, f64 atA, f64 atB, f64 atC) {
+		f64 toBx = f64(self.xs[b] - self.xs[a]) / 256.0;
+		f64 toBy = f64(self.ys[b] - self.ys[a]) / 256.0;
+		f64 toCx = f64(self.xs[c] - self.xs[a]) / 256.0;
+		f64 toCy = f64(self.ys[c] - self.ys[a]) / 256.0;
+		f64 area = toBx * toCy - toBy * toCx;
+		f64 dx = ((atB - atA) * toCy - (atC - atA) * toBy) / area;
+		f64 dy = ((atC - atA) * toBx - (atB - atA) * toCx) / area;
+		return SoftwarePlane(atA + dx * (0.5 - f64(self.xs[a]) / 256.0) + dy * (0.5 - f64(self.ys[a]) / 256.0), dx, dy);
+	}
+
+	/// The plane of a value along the line between the first two corners: each pixel has that of the nearest point.
+	private SoftwarePlane planeAlong(f64 atStart, f64 atEnd) {
+		f64 x = f64(self.xs[1] - self.xs[0]) / 256.0;
+		f64 y = f64(self.ys[1] - self.ys[0]) / 256.0;
+		f64 change = (atEnd - atStart) / (x * x + y * y);
+		return SoftwarePlane(atStart + change * x * (0.5 - f64(self.xs[0]) / 256.0) + change * y * (0.5 - f64(self.ys[0]) / 256.0), change * x, change * y);
+	}
+
+	/// Adds the line from one vertex to another.
+	void addLine(MemoryRange<f32x4> positions, i32 first, i32 second) {
+		if (!self.load(0, positions[i64(first)], 0.0, 0.0) || !self.load(1, positions[i64(second)], 1.0, 0.0)) {
+			return;
+		}
+		i32 out0 = self.outside(0);
+		i32 out1 = self.outside(1);
+		if ((out0 & out1) != 0 || !self.clipLine(out0 | out1)) {
+			return;
+		}
+		self.project(2);
+		i64 x0 = self.xs[0];
+		i64 y0 = self.ys[0];
+		i64 x1 = self.xs[1];
+		i64 y1 = self.ys[1];
+		if (x0 == x1 && y0 == y1) {
+			return;
+		}
+		var (some, shape) = self.samples > 1 ? self.wideLine(x0, y0, x1, y1) : self.thinLine(x0, y0, x1, y1);
+		if (!some) {
+			return;
+		}
+		shape.front = true;
+		shape.first = first;
+		shape.second = second;
+		shape.third = first;
+		shape.depth = self.planeAlong(self.depths[0], self.depths[1]);
+		shape.overW = self.planeAlong(self.overWs[0], self.overWs[1]);
+		shape.secondOverW = self.planeAlong(self.shareOverW(0, 4), self.shareOverW(1, 4));
+		shape.thirdOverW = SoftwarePlane(0.0, 0.0, 0.0);
+		self.push(shape);
+	}
+
+	/// Moves the ends of a line that are outside of a plane onto it. False if nothing is left.
+	private bool clipLine(i32 planes) {
+		for (i32 plane = 0; plane < SW_CLIP_PLANES; plane += 1) {
+			if ((planes & (1 << plane)) == 0) {
+				continue;
+			}
+			f64 in0 = self.distance(self.corners, 0, plane);
+			f64 in1 = self.distance(self.corners, 1, plane);
+			if (in0 < 0.0 && in1 < 0.0) {
+				return false;
+			}
+			if (in0 < 0.0 || in1 < 0.0) {
+				i64 inside = in0 < 0.0 ? SW_CORNER_VALUES : 0;
+				i64 beyond = SW_CORNER_VALUES - inside;
+				f64 share = in0 < 0.0 ? in1 / (in1 - in0) : in0 / (in0 - in1);
+				for (i64 k = 0; k < SW_CORNER_VALUES; k += 1) {
+					self.corners[beyond + k] = self.corners[inside + k] + (self.corners[beyond + k] - self.corners[inside + k]) * share;
+				}
+			}
+		}
+		return true;
+	}
+
+	/// The pixels whose diamonds a line leaves. In each column of a flat line, or row of a steep one, that's the pixel
+	/// whose center is less than half a pixel from the line, or exactly half above it or left of it.
+	private (bool, SoftwareShape) thinLine(i64 x0, i64 y0, i64 x1, i64 y1) {
+		bool steep = Math.abs(y1 - y0) > Math.abs(x1 - x0);
+		var (first, end) = steep ? lineExtent(y0, y1, x0, x1, true) : lineExtent(x0, x1, y0, y1, false);
+		// Along the longer axis, the line always goes up here.
+		bool turned = steep ? y1 < y0 : x1 < x0;
+		i64 x = turned ? x1 : x0;
+		i64 y = turned ? y1 : y0;
+		i64 dx = turned ? x0 - x1 : x1 - x0;
+		i64 dy = turned ? y0 - y1 : y1 - y0;
+		i64 half = SW_HALF_PIXEL * (steep ? dy : dx);
+		// The distance of (px, py) from the line along the shorter axis, times the length of the longer one.
+		i64 a = steep ? dy : -dy;
+		i64 b = steep ? -dx : dx;
+		i64 c = -(a * x + b * y);
+		i64 otherFirst = (Math.min(steep ? x0 : y0, steep ? x1 : y1) >> 8) - 1;
+		i64 otherEnd = (Math.max(steep ? x0 : y0, steep ? x1 : y1) >> 8) + 2;
+		i64 left = Math.max(i64(self.left), steep ? otherFirst : first);
+		i64 right = Math.min(i64(self.right), steep ? otherEnd : end);
+		i64 top = Math.max(i64(self.top), steep ? first : otherFirst);
+		i64 bottom = Math.min(i64(self.bottom), steep ? end : otherEnd);
+		SoftwareShape shape = SoftwareShape(i32(left), i32(top), i32(right), i32(bottom));
+		shape.edge0 = SoftwareEdge(a, b, c + half);
+		shape.edge1 = SoftwareEdge(-a, -b, half - 1 - c);
+		shape.edgeCount = 2;
+		return (shape.left < shape.right && shape.top < shape.bottom, shape);
+	}
+
+	/// The rectangle that is 1 pixel wide around a line.
+	private (bool, SoftwareShape) wideLine(i64 x0, i64 y0, i64 x1, i64 y1) {
+		f64 dx = f64(x1 - x0);
+		f64 dy = f64(y1 - y0);
+		f64 toSide = 0.5 / Math.sqrt(dx * dx + dy * dy);
+		i64 sideX = roundToSubpixel(-dy * toSide);
+		i64 sideY = roundToSubpixel(dx * toSide);
+		var (some, shape) = self.boxed(Math.min(x0, x1) - Math.abs(sideX), Math.min(y0, y1) - Math.abs(sideY), Math.max(x0, x1) + Math.abs(sideX), Math.max(y0, y1) + Math.abs(sideY));
+		// Clockwise: along the side that is left of the way, and back along the other.
+		shape.edge0 = edgeBetween(x0 - sideX, y0 - sideY, x1 - sideX, y1 - sideY);
+		shape.edge1 = edgeBetween(x1 - sideX, y1 - sideY, x1 + sideX, y1 + sideY);
+		shape.edge2 = edgeBetween(x1 + sideX, y1 + sideY, x0 + sideX, y0 + sideY);
+		shape.edge3 = edgeBetween(x0 + sideX, y0 + sideY, x0 - sideX, y0 - sideY);
+		shape.edgeCount = 4;
+		return (some, shape);
+	}
+
+	/// Adds the point of a vertex.
+	void addPoint(MemoryRange<f32x4> positions, i32 vertex) {
+		f32x4 p = positions[i64(vertex)];
+		if (!self.load(0, p, 0.0, 0.0) || p.x < -p.w || p.x > p.w || p.y < -p.w || p.y > p.w || self.outside(0) != 0) {
+			return;
+		}
+		self.project(1);
+		i64 left = self.xs[0] - SW_HALF_PIXEL;
+		i64 top = self.ys[0] - SW_HALF_PIXEL;
+		var (some, shape) = self.boxed(left, top, left + SW_SUBPIXELS - 1, top + SW_SUBPIXELS - 1);
+		if (!some) {
+			return;
+		}
+		shape.edge0 = SoftwareEdge(1, 0, -left);
+		shape.edge1 = SoftwareEdge(-1, 0, left + SW_SUBPIXELS - 1);
+		shape.edge2 = SoftwareEdge(0, 1, -top);
+		shape.edge3 = SoftwareEdge(0, -1, top + SW_SUBPIXELS - 1);
+		shape.edgeCount = 4;
+		shape.front = true;
+		shape.first = vertex;
+		shape.second = vertex;
+		shape.third = vertex;
+		shape.depth = SoftwarePlane(self.depths[0], 0.0, 0.0);
+		shape.overW = SoftwarePlane(self.overWs[0], 0.0, 0.0);
+		shape.secondOverW = SoftwarePlane(0.0, 0.0, 0.0);
+		shape.thirdOverW = SoftwarePlane(0.0, 0.0, 0.0);
+		self.push(shape);
+	}
+}

@@ -6,12 +6,12 @@ From the repository root:
 
 from __future__ import annotations
 
-import shutil, subprocess, sys, tempfile, unittest
+import subprocess, sys, tempfile, unittest
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc.build import build  # noqa: E402
-from manifests import manifest, tables  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 def _run_audio(code: str) -> list[str]:
@@ -35,20 +35,11 @@ import Library.Audio.Formats;
 import Library.Core.Math;
 
 void main() {
-	// 1. SampleFormat & AudioStatus complete 6-backend parity.
-	Console.print(sampleFormatCount() == 6 && audioStatusCount() == 10);
+	// 1. SampleFormat.
+	Console.print(sampleFormatCount() == 6);
 	Console.print(sampleFormatBytes(SampleFormat.F32) == 4 && sampleFormatIsFloat(SampleFormat.F32) && sampleFormatBitDepth(SampleFormat.F32) == 32);
 	Console.print(sampleFormatBytes(SampleFormat.I24) == 3 && !sampleFormatIsFloat(SampleFormat.I24) && sampleFormatIsSigned(SampleFormat.I24));
 	Console.print(sampleFormatBytes(SampleFormat.U8) == 1 && !sampleFormatIsSigned(SampleFormat.U8));
-	Console.print(sampleFormatBackendName(SampleFormat.F32, AudioBackend.CoreAudio) == "kAudioFormatLinearPCM_F32"
-		&& sampleFormatBackendName(SampleFormat.I24, AudioBackend.Alsa) == "SND_PCM_FORMAT_S24_3LE"
-		&& sampleFormatBackendName(SampleFormat.F32, AudioBackend.PipeWire) == "SPA_AUDIO_FORMAT_F32_LE");
-	Console.print(sampleFormatBackendName(SampleFormat.I16, AudioBackend.Wasapi) == "WAVE_FORMAT_PCM_16"
-		&& sampleFormatBackendName(SampleFormat.I16, AudioBackend.AAudio) == "AAUDIO_FORMAT_PCM_I16"
-		&& sampleFormatBackendName(SampleFormat.F32, AudioBackend.WebAudio) == "f32-planar");
-	Console.print(audioStatusIsRetryable(AudioStatus.BufferUnderrun) && !audioStatusIsRetryable(AudioStatus.DeviceDisconnected)
-		&& audioStatusBackendSymbol(AudioStatus.BufferUnderrun, AudioBackend.PipeWire) == "PW_XRUN_UNDERRUN"
-		&& audioStatusBackendCode(AudioStatus.DeviceDisconnected, AudioBackend.AAudio) == -899);
 
 	// 2. Centralized AudioMath: -180 dB floor, constant-power pan law, sanitizeSample, softClip/hardClip.
 	var (cL, cR) = equalPowerStereoGains(0.0);
@@ -67,32 +58,24 @@ void main() {
 	Console.print(mathOk);
 }
 """)
-        self.assertEqual(lines, ["true"] * 8)
+        self.assertEqual(lines, ["true"] * 5)
 
-    def test_formats_complete_join_rejects_missing_and_extra_e0146(self):
-        with tempfile.TemporaryDirectory() as raw:
-            td = Path(raw)
-            pkg = td / "BadFormats"
-            (pkg / "tables").mkdir(parents=True)
-            core = ROOT / "stdlib" / "Core"
-            (pkg / "btrc.toml").write_text(manifest("BadFormats", folders={"Library.Core": core}))
-            tables(pkg,
-                '[[generate]]\nmodule = "BadFormats.Fmt"\n'
-                'schema = ["tables/audio_formats.btrd"]\ntemplate = "tables/audio_formats_emit.btrd"\n'
-            )
-            (pkg / "Main.btrc").write_text("import BadFormats.Fmt;\nvoid main() { Console.print(sampleFormatCount()); }\n")
-            shutil.copy2(ROOT / "stdlib/Audio/tables/audio_formats_emit.btrd", pkg / "tables/audio_formats_emit.btrd")
-            orig = (ROOT / "stdlib/Audio/tables/audio_formats.btrd").read_text()
+    def test_a_switch_that_forgets_a_sample_format_names_it(self):
+        with self.assertRaisesRegex(AssertionError, "I24"):
+            _run_audio("""import Library.Audio.Formats;
 
-            missing = orig.replace('@row("webaudio_format", native_name = "s24-packed", native_code = 4) row I24;\n', "")
-            (pkg / "tables/audio_formats.btrd").write_text(missing)
-            res_miss = build(pkg, td / "store1")
-            self.assertTrue(any("E0146" in d and "missing row" in d for d in res_miss.diagnostics), res_miss.diagnostics)
+f64 loudest(SampleFormat fmt) {
+	switch (fmt) {
+		case SampleFormat.F32: return 1.0;
+		case SampleFormat.F64: return 1.0;
+		case SampleFormat.I16: return 32767.0;
+		case SampleFormat.I32: return 2147483647.0;
+		case SampleFormat.U8: return 127.0;
+	}
+}
 
-            extra = orig + '@row("coreaudio_status", native_symbol = "kBogus", native_code = 999) row Bogus;\n'
-            (pkg / "tables/audio_formats.btrd").write_text(extra)
-            res_extra = build(pkg, td / "store2")
-            self.assertTrue(any("E0146" in d and "extra row" in d for d in res_extra.diagnostics), res_extra.diagnostics)
+void main() { Console.print(loudest(SampleFormat.I24)); }
+""")
 
     def test_realtime_core_pools_and_audio_blockpool(self):
         lines = _run_audio("""import Library.Audio.Realtime.BlockPool;

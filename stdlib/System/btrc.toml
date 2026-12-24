@@ -1,7 +1,7 @@
 # Safe cross-platform OS, filesystem, process, terminal, CLI, synchronization, and binary symbol standard library.
 [package]
 name = "Library.System"
-stdlib = ["Library.Core", "Interop.Posix", "Interop.Apple", "Interop.Windows", "Interop.Web"]
+stdlib = ["Library.Core", "Library.Interop.Posix", "Library.Interop.Apple", "Library.Interop.Windows", "Library.Interop.Web"]
 
 # One file per system for each module that differs between them.
 [platform]
@@ -10,9 +10,6 @@ modules = [
 	{ module = "Library.System.ClockBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "ClockPosix.btrc" },
 	{ module = "Library.System.ClockBackend", os = ["windows"], file = "ClockWindows.btrc" },
 	{ module = "Library.System.ClockBackend", os = ["web"], file = "ClockWeb.btrc" },
-	{ module = "Library.System.SyncBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "SyncPosix.btrc" },
-	{ module = "Library.System.SyncBackend", os = ["windows"], file = "SyncWindows.btrc" },
-	{ module = "Library.System.SyncBackend", os = ["web"], file = "SyncWeb.btrc" },
 	{ module = "Library.System.FileBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "FilePosix.btrc" },
 	{ module = "Library.System.FileBackend", os = ["windows"], file = "FileWindows.btrc" },
 	{ module = "Library.System.FileBackend", os = ["web"], file = "FileWeb.btrc" },

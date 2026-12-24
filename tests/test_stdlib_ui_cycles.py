@@ -50,6 +50,7 @@ class TestStdlibUiCycles(unittest.TestCase):
         lines = self._run_prog("""import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.Reactive;
+import Library.Core.WeakRef;
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.Geometry;
@@ -69,10 +70,10 @@ class BoxI64 {
 	public i64 count = 0;
 }
 
-WeakControlHostRef mountAllSixWidgetsAndDrop(CommandDispatcher cmds) {
+WeakRef<ControlHost> mountAllSixWidgetsAndDrop(CommandDispatcher cmds) {
 	GpuSdfBackend be = GpuSdfBackend(640, 480, ThemeMode.Dark);
 	ControlHost host = ControlHost(be, 128);
-	WeakControlHostRef weakHost = WeakControlHostRef(host);
+	WeakRef<ControlHost> weakHost = WeakRef<ControlHost>(host);
 	u64 root = host.createNode(ControlKind.Window, "root");
 
 	CommandPalette pal = CommandPalette(host, root, "pal", cmds);
@@ -124,7 +125,7 @@ void main() {
 	// (a) All 6 widgets + ControlHost collect immediately on scope exit without unmount() or collectCycles().
 	CommandDispatcher cmds = CommandDispatcher();
 	cmds.register(CommandSpec("app.ping", "Ping"), (JSONValue _a) => CommandOutcome(JSONValue.Bool(true)));
-	WeakControlHostRef weakHost = mountAllSixWidgetsAndDrop(cmds);
+	WeakRef<ControlHost> weakHost = mountAllSixWidgetsAndDrop(cmds);
 	bool arcFreedImmediately = weakHost.value == null;
 
 	// (b) Dropping a ViewTree with an attached Subscription immediately closes it and stops reactive callbacks.

@@ -967,7 +967,7 @@ void main() {
 	JSONValue j0 = JSON.parse("0e999");
 	bool j0Ok = JSON.stringify(j0) == "0.0";
 	bool jInfErr = false; try { JSON.parse("1e500"); } catch (FormatError e) { jInfErr = true; }
-	string badUtf8 = string.fromBytes(Bytes.hexDecode("22ff8022"), 4);
+	string badUtf8 = "\\"" + "é".slice(1, 2) + "\\"";
 	bool jUtf8Err = false; try { JSON.parse(badUtf8); } catch (FormatError e) { jUtf8Err = true; }
 	string badTomlUtf8 = "k = " + badUtf8;
 	bool tUtf8Err = false; try { TOML.parse(badTomlUtf8); } catch (FormatError e) { tUtf8Err = true; }

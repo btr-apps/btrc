@@ -1,5 +1,5 @@
 //! ISO C11 companion templates for `f16`/`bf16`, aligned SIMD lane vectors, matrices,
-//! swizzles, `@dsp`, and CPU fallbacks for `@gpu(...)` declarations.
+//! swizzles, `@dsp`, CPU fallbacks for `@gpu(...)` declarations, and fixed arrays.
 
 // 16-bit float types stored as `uint16_t` with strict-aliasing-safe IEEE-754 RNE helpers.
 
@@ -119,6 +119,20 @@ type Vec3;
 @include("stdbool.h", "stdint.h")
 type Vec3;
 
+// Four lanes of 32 bits are the C compiler's own vector, alone in a structure, so it stays in a vector register.
+// `__math__` is the same vector for arithmetic that wraps.
+@when(T, f32)
+@emit("{name}", layouts = "typedef {T} {name}__lanes__ __attribute__((vector_size(4 * sizeof({T}))));\ntypedef {T} {name}__math__ __attribute__((vector_size(4 * sizeof({T}))));\ntypedef struct {name} {{\n\t{name}__lanes__ lane;\n}} {name};",
+	hash = "btrc__hash_{name}__", eq = "btrc__eq_{name}__",
+	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashFloat}((double)v__.lane[0]);\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double)v__.lane[1]));\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double)v__.lane[2]));\n\treturn {helper.hashCombine}(h__, {helper.hashFloat}((double)v__.lane[3]));\n}}\nstatic inline bool btrc__eq_{name}__({name} a__, {name} b__) {{\n\treturn a__.lane[0] == b__.lane[0] && a__.lane[1] == b__.lane[1] && a__.lane[2] == b__.lane[2] && a__.lane[3] == b__.lane[3];\n}}")
+@include("stdbool.h", "stdint.h")
+type Vec4;
+@when(T, i32, u32)
+@emit("{name}", layouts = "typedef {T} {name}__lanes__ __attribute__((vector_size(4 * sizeof({T}))));\ntypedef {T.math} {name}__math__ __attribute__((vector_size(4 * sizeof({T.math}))));\ntypedef struct {name} {{\n\t{name}__lanes__ lane;\n}} {name};",
+	hash = "btrc__hash_{name}__", eq = "btrc__eq_{name}__",
+	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashScalar}((uint64_t)v__.lane[0]);\n\th__ = {helper.hashCombine}(h__, {helper.hashScalar}((uint64_t)v__.lane[1]));\n\th__ = {helper.hashCombine}(h__, {helper.hashScalar}((uint64_t)v__.lane[2]));\n\treturn {helper.hashCombine}(h__, {helper.hashScalar}((uint64_t)v__.lane[3]));\n}}\nstatic inline bool btrc__eq_{name}__({name} a__, {name} b__) {{\n\treturn a__.lane[0] == b__.lane[0] && a__.lane[1] == b__.lane[1] && a__.lane[2] == b__.lane[2] && a__.lane[3] == b__.lane[3];\n}}")
+@include("stdbool.h", "stdint.h")
+type Vec4;
 @when(T, f32, f64)
 @emit("{name}", layouts = "typedef struct {name} {{\n\t_Alignas(4 * sizeof({T})) {T} lane[4];\n}} {name};",
 	hash = "btrc__hash_{name}__", eq = "btrc__eq_{name}__",
@@ -155,13 +169,13 @@ type Mat3;
 @include("stdbool.h", "stdint.h")
 type Mat4;
 
-@emit("const {T} *", hash = "btrc__hash_ptr__")
+@emit("btrc__gpu_buffer__", types = "{helper.gpuTypes}", hash = "{helper.gpuHash}")
 type ReadBuffer;
 
-@emit("{T} *", hash = "btrc__hash_ptr__")
+@emit("btrc__gpu_buffer__", types = "{helper.gpuTypes}", hash = "{helper.gpuHash}")
 type ReadWriteBuffer;
 
-@emit("{T} *", hash = "btrc__hash_ptr__")
+@emit("btrc__gpu_buffer__", types = "{helper.gpuTypes}", hash = "{helper.gpuHash}")
 type WriteBuffer;
 
 // Exact-type overrides for `f16` and `bf16` literals, math, comparisons, conversions, and formatting.
@@ -360,6 +374,10 @@ irreducible vec3Add;
 	helpers = "static inline {Vec3<T>} btrc__add3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn ({Vec3<T>}){{ {{ a__.lane[0] + b__.lane[0], a__.lane[1] + b__.lane[1], a__.lane[2] + b__.lane[2], ({T})0 }} }};\n}}")
 irreducible vec3Add;
 
+@when(T, f32, i32, u32)
+@emit("btrc__add4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__add4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ ({Vec4<T>}__lanes__)(({Vec4<T>}__math__)a__.lane + ({Vec4<T>}__math__)b__.lane) }};\n}}")
+irreducible vec4Add;
 @when(T, f16)
 @emit("btrc__add4__{Vec4<T>}__({a}, {b})",
 	helpers = "static inline {Vec4<T>} btrc__add4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ {helper.f32ToF16}({helper.f16ToF32}(a__.lane[0]) + {helper.f16ToF32}(b__.lane[0])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[1]) + {helper.f16ToF32}(b__.lane[1])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[2]) + {helper.f16ToF32}(b__.lane[2])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[3]) + {helper.f16ToF32}(b__.lane[3])) }} }};\n}}")
@@ -408,6 +426,10 @@ irreducible vec3Sub;
 	helpers = "static inline {Vec3<T>} btrc__sub3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn ({Vec3<T>}){{ {{ a__.lane[0] - b__.lane[0], a__.lane[1] - b__.lane[1], a__.lane[2] - b__.lane[2], ({T})0 }} }};\n}}")
 irreducible vec3Sub;
 
+@when(T, f32, i32, u32)
+@emit("btrc__sub4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__sub4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ ({Vec4<T>}__lanes__)(({Vec4<T>}__math__)a__.lane - ({Vec4<T>}__math__)b__.lane) }};\n}}")
+irreducible vec4Sub;
 @when(T, f16)
 @emit("btrc__sub4__{Vec4<T>}__({a}, {b})",
 	helpers = "static inline {Vec4<T>} btrc__sub4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ {helper.f32ToF16}({helper.f16ToF32}(a__.lane[0]) - {helper.f16ToF32}(b__.lane[0])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[1]) - {helper.f16ToF32}(b__.lane[1])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[2]) - {helper.f16ToF32}(b__.lane[2])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[3]) - {helper.f16ToF32}(b__.lane[3])) }} }};\n}}")
@@ -456,6 +478,10 @@ irreducible vec3Mul;
 	helpers = "static inline {Vec3<T>} btrc__mul3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn ({Vec3<T>}){{ {{ a__.lane[0] * b__.lane[0], a__.lane[1] * b__.lane[1], a__.lane[2] * b__.lane[2], ({T})0 }} }};\n}}")
 irreducible vec3Mul;
 
+@when(T, f32, i32, u32)
+@emit("btrc__mul4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__mul4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ ({Vec4<T>}__lanes__)(({Vec4<T>}__math__)a__.lane * ({Vec4<T>}__math__)b__.lane) }};\n}}")
+irreducible vec4Mul;
 @when(T, f16)
 @emit("btrc__mul4__{Vec4<T>}__({a}, {b})",
 	helpers = "static inline {Vec4<T>} btrc__mul4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ {helper.f32ToF16}({helper.f16ToF32}(a__.lane[0]) * {helper.f16ToF32}(b__.lane[0])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[1]) * {helper.f16ToF32}(b__.lane[1])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[2]) * {helper.f16ToF32}(b__.lane[2])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[3]) * {helper.f16ToF32}(b__.lane[3])) }} }};\n}}")
@@ -496,6 +522,10 @@ irreducible vec3Div;
 	helpers = "static inline {Vec3<T>} btrc__div3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn ({Vec3<T>}){{ {{ a__.lane[0] / b__.lane[0], a__.lane[1] / b__.lane[1], a__.lane[2] / b__.lane[2], ({T})0 }} }};\n}}")
 irreducible vec3Div;
 
+@when(T, f32)
+@emit("btrc__div4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__div4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ ({Vec4<T>}__lanes__)(({Vec4<T>}__math__)a__.lane / ({Vec4<T>}__math__)b__.lane) }};\n}}")
+irreducible vec4Div;
 @when(T, f16)
 @emit("btrc__div4__{Vec4<T>}__({a}, {b})",
 	helpers = "static inline {Vec4<T>} btrc__div4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ {helper.f32ToF16}({helper.f16ToF32}(a__.lane[0]) / {helper.f16ToF32}(b__.lane[0])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[1]) / {helper.f16ToF32}(b__.lane[1])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[2]) / {helper.f16ToF32}(b__.lane[2])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[3]) / {helper.f16ToF32}(b__.lane[3])) }} }};\n}}")
@@ -532,6 +562,10 @@ irreducible vec3Neg;
 	helpers = "static inline {Vec3<T>} btrc__neg3__{Vec3<T>}__({Vec3<T>} a__) {{\n\treturn ({Vec3<T>}){{ {{ -a__.lane[0], -a__.lane[1], -a__.lane[2], ({T})0 }} }};\n}}")
 irreducible vec3Neg;
 
+@when(T, f32)
+@emit("btrc__neg4__{Vec4<T>}__({a})",
+	helpers = "static inline {Vec4<T>} btrc__neg4__{Vec4<T>}__({Vec4<T>} a__) {{\n\treturn ({Vec4<T>}){{ ({Vec4<T>}__lanes__)(-({Vec4<T>}__math__)a__.lane) }};\n}}")
+irreducible vec4Neg;
 @when(T, f16)
 @emit("btrc__neg4__{Vec4<T>}__({a})",
 	helpers = "static inline {Vec4<T>} btrc__neg4__{Vec4<T>}__({Vec4<T>} a__) {{\n\treturn ({Vec4<T>}){{ {{ {helper.f32ToF16}(-{helper.f16ToF32}(a__.lane[0])), {helper.f32ToF16}(-{helper.f16ToF32}(a__.lane[1])), {helper.f32ToF16}(-{helper.f16ToF32}(a__.lane[2])), {helper.f32ToF16}(-{helper.f16ToF32}(a__.lane[3])) }} }};\n}}")
@@ -550,6 +584,10 @@ irreducible vec2NegInt;
 @emit("btrc__neg3i__{Vec3<T>}__({a})",
 	helpers = "static inline {Vec3<T>} btrc__neg3i__{Vec3<T>}__({Vec3<T>} a__) {{\n\treturn ({Vec3<T>}){{ {{ ({T})(({T.math})0 - ({T.math})a__.lane[0]), ({T})(({T.math})0 - ({T.math})a__.lane[1]), ({T})(({T.math})0 - ({T.math})a__.lane[2]), ({T})0 }} }};\n}}")
 irreducible vec3NegInt;
+@when(T, i32)
+@emit("btrc__neg4i__{Vec4<T>}__({a})",
+	helpers = "static inline {Vec4<T>} btrc__neg4i__{Vec4<T>}__({Vec4<T>} a__) {{\n\treturn ({Vec4<T>}){{ ({Vec4<T>}__lanes__)(-({Vec4<T>}__math__)a__.lane) }};\n}}")
+irreducible vec4NegInt;
 @emit("btrc__neg4i__{Vec4<T>}__({a})",
 	helpers = "static inline {Vec4<T>} btrc__neg4i__{Vec4<T>}__({Vec4<T>} a__) {{\n\treturn ({Vec4<T>}){{ {{ ({T})(({T.math})0 - ({T.math})a__.lane[0]), ({T})(({T.math})0 - ({T.math})a__.lane[1]), ({T})(({T.math})0 - ({T.math})a__.lane[2]), ({T})(({T.math})0 - ({T.math})a__.lane[3]) }} }};\n}}")
 irreducible vec4NegInt;
@@ -672,6 +710,10 @@ irreducible mat3MulVec;
 	helpers = "static inline {Vec3<T>} btrc__m3v__{Mat3<T>}__({Mat3<T>} m__, {Vec3<T>} v__) {{\n\t{Vec3<T>} r__ = {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }};\n\tfor (int i__ = 0; i__ < 3; i__ = i__ + 1) {{\n\t\tr__.lane[i__] = m__.col[0].lane[i__] * v__.lane[0] + m__.col[1].lane[i__] * v__.lane[1] + m__.col[2].lane[i__] * v__.lane[2];\n\t}}\n\treturn r__;\n}}")
 irreducible mat3MulVec;
 
+@when(T, f32)
+@emit("btrc__m4v__{Mat4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__m4v__{Mat4<T>}__({Mat4<T>} m__, {Vec4<T>} v__) {{\n\treturn ({Vec4<T>}){{ m__.col[0].lane * v__.lane[0] + m__.col[1].lane * v__.lane[1] + m__.col[2].lane * v__.lane[2] + m__.col[3].lane * v__.lane[3] }};\n}}")
+irreducible mat4MulVec;
 @when(T, f16)
 @emit("btrc__m4v__{Mat4<T>}__({a}, {b})",
 	helpers = "static inline {Vec4<T>} btrc__m4v__{Mat4<T>}__({Mat4<T>} m__, {Vec4<T>} v__) {{\n\t{Vec4<T>} r__ = {{ {{ 0, 0, 0, 0 }} }};\n\tfloat x__ = {helper.f16ToF32}(v__.lane[0]), y__ = {helper.f16ToF32}(v__.lane[1]), z__ = {helper.f16ToF32}(v__.lane[2]), w__ = {helper.f16ToF32}(v__.lane[3]);\n\tfor (int i__ = 0; i__ < 4; i__ = i__ + 1) {{\n\t\tr__.lane[i__] = {helper.f32ToF16}({helper.f16ToF32}(m__.col[0].lane[i__]) * x__ + {helper.f16ToF32}(m__.col[1].lane[i__]) * y__ + {helper.f16ToF32}(m__.col[2].lane[i__]) * z__ + {helper.f16ToF32}(m__.col[3].lane[i__]) * w__);\n\t}}\n\treturn r__;\n}}")
@@ -696,6 +738,10 @@ irreducible mat3MulMat;
 	helpers = "static inline {Mat3<T>} btrc__m3m__{Mat3<T>}__({Mat3<T>} a__, {Mat3<T>} b__) {{\n\t{Mat3<T>} r__ = {{ {{ {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }}, {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }}, {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }} }} }};\n\tfor (int c__ = 0; c__ < 3; c__ = c__ + 1) {{\n\t\tfor (int i__ = 0; i__ < 3; i__ = i__ + 1) {{\n\t\t\tr__.col[c__].lane[i__] = a__.col[0].lane[i__] * b__.col[c__].lane[0] + a__.col[1].lane[i__] * b__.col[c__].lane[1] + a__.col[2].lane[i__] * b__.col[c__].lane[2];\n\t\t}}\n\t}}\n\treturn r__;\n}}")
 irreducible mat3MulMat;
 
+@when(T, f32)
+@emit("btrc__m4m__{Mat4<T>}__({a}, {b})",
+	helpers = "static inline {Mat4<T>} btrc__m4m__{Mat4<T>}__({Mat4<T>} a__, {Mat4<T>} b__) {{\n\treturn ({Mat4<T>}){{ {{ {{ a__.col[0].lane * b__.col[0].lane[0] + a__.col[1].lane * b__.col[0].lane[1] + a__.col[2].lane * b__.col[0].lane[2] + a__.col[3].lane * b__.col[0].lane[3] }}, {{ a__.col[0].lane * b__.col[1].lane[0] + a__.col[1].lane * b__.col[1].lane[1] + a__.col[2].lane * b__.col[1].lane[2] + a__.col[3].lane * b__.col[1].lane[3] }}, {{ a__.col[0].lane * b__.col[2].lane[0] + a__.col[1].lane * b__.col[2].lane[1] + a__.col[2].lane * b__.col[2].lane[2] + a__.col[3].lane * b__.col[2].lane[3] }}, {{ a__.col[0].lane * b__.col[3].lane[0] + a__.col[1].lane * b__.col[3].lane[1] + a__.col[2].lane * b__.col[3].lane[2] + a__.col[3].lane * b__.col[3].lane[3] }} }} }};\n}}")
+irreducible mat4MulMat;
 @when(T, f16)
 @emit("btrc__m4m__{Mat4<T>}__({a}, {b})",
 	helpers = "static inline {Mat4<T>} btrc__m4m__{Mat4<T>}__({Mat4<T>} a__, {Mat4<T>} b__) {{\n\t{Mat4<T>} r__ = {{ {{ {{ {{ 0, 0, 0, 0 }} }}, {{ {{ 0, 0, 0, 0 }} }}, {{ {{ 0, 0, 0, 0 }} }}, {{ {{ 0, 0, 0, 0 }} }} }} }};\n\tfor (int c__ = 0; c__ < 4; c__ = c__ + 1) {{\n\t\tfor (int i__ = 0; i__ < 4; i__ = i__ + 1) {{\n\t\t\tr__.col[c__].lane[i__] = {helper.f32ToF16}({helper.f16ToF32}(a__.col[0].lane[i__]) * {helper.f16ToF32}(b__.col[c__].lane[0]) + {helper.f16ToF32}(a__.col[1].lane[i__]) * {helper.f16ToF32}(b__.col[c__].lane[1]) + {helper.f16ToF32}(a__.col[2].lane[i__]) * {helper.f16ToF32}(b__.col[c__].lane[2]) + {helper.f16ToF32}(a__.col[3].lane[i__]) * {helper.f16ToF32}(b__.col[c__].lane[3]));\n\t\t}}\n\t}}\n\treturn r__;\n}}")
@@ -728,16 +774,16 @@ irreducible mat4Col;
 
 // Buffers, `@dsp`, and CPU fallbacks for `@gpu(...)` declarations and intrinsics.
 
-@emit("{buffer}[{index}]")
+@emit("(({T} *)((void)({buffer}), (void)({index}), {helper.gpuOnly}()))[0]")
 irreducible readBufferGet;
 
-@emit("{buffer}[{index}]")
+@emit("(({T} *)((void)({buffer}), (void)({index}), {helper.gpuOnly}()))[0]")
 irreducible rwBufferGet;
 
 @emit("")
 irreducible writeBufferSlot;
 
-@emit("{buffer}[{index}] = {value}")
+@emit("(({T} *)((void)({buffer}), (void)({index}), {helper.gpuOnly}()))[0] = {value}")
 irreducible writeBufferSet;
 
 @emit("", enter = "{helper.rtEnter}();", leave = "{helper.rtLeave}();")
@@ -745,25 +791,35 @@ irreducible dspEffect;
 
 @emit("")
 irreducible gpuPublic;
-@emit("{type} {name}")
+@emit("{type} {name}", bytes = "0", count = "1U",
+	slot = "_Static_assert({n} < 31, \"a shader has at most 31 parameters\");\ncall__.kinds__[{n}] = 1U;\ncall__.slots__[{n}] = {name};")
 irreducible gpuReadBufferParam;
-@emit("{type} {name}")
+@emit("{type} {name}", bytes = "0", count = "1U",
+	slot = "_Static_assert({n} < 31, \"a shader has at most 31 parameters\");\ncall__.kinds__[{n}] = 3U;\ncall__.slots__[{n}] = {name};")
 irreducible gpuRwBufferParam;
-@emit("{type} {name}")
+@emit("{type} {name}", bytes = "0", count = "1U",
+	slot = "_Static_assert({n} < 31, \"a shader has at most 31 parameters\");\ncall__.kinds__[{n}] = 2U;\ncall__.slots__[{n}] = {name};")
 irreducible gpuWriteBufferParam;
-@emit("{type} {name}")
+@emit("{type} {name}", bytes = "(sizeof({type}) + 15U) / 16U * 16U", count = "1U",
+	slot = "_Static_assert({n} < 31, \"a shader has at most 31 parameters\");\ncall__.kinds__[{n}] = 8U;\n{helper.gpuPut}(&call__, {n}, &{name}, sizeof {name});")
 irreducible gpuValueParam;
-@emit("")
+@emit("{helper.gpuTypes}btrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 0U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
+	declarations = "btrc__gpu_call__ {name}({parameters:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters:, |void});")
 irreducible gpuCompute;
-@emit("")
+@emit("{helper.gpuTypes}btrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 1U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
+	declarations = "btrc__gpu_call__ {name}({parameters:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters:, |void});")
 irreducible gpuVertex;
-@emit("")
+@emit("{helper.gpuTypes}btrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 2U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
+	declarations = "btrc__gpu_call__ {name}({parameters:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters:, |void});")
 irreducible gpuPixel;
-@emit("")
+@emit("{helper.gpuTypes}btrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 2U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
+	declarations = "btrc__gpu_call__ {name}({parameters:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters:, |void});")
 irreducible gpuPixel2;
-@emit("")
+@emit("{helper.gpuTypes}btrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 2U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
+	declarations = "btrc__gpu_call__ {name}({parameters:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters:, |void});")
 irreducible gpuPixel3;
-@emit("")
+@emit("{helper.gpuTypes}btrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 2U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
+	declarations = "btrc__gpu_call__ {name}({parameters:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters:, |void});")
 irreducible gpuPixel4;
 
 @partial irreducible gpuGlobalId;
@@ -774,3 +830,194 @@ irreducible gpuPixel4;
 @partial irreducible gpuPixelPosition;
 @partial irreducible workgroupBarrier;
 @partial irreducible discardPixel;
+
+// Fixed arrays: a struct around a C array, so that assigning one, passing it and returning it copy it.
+
+@when(T, struct, vector, matrix, array) @emit("{T.eq}(a__.items[i__], b__.items[i__])")
+helper equalItem<T>;
+@when(T, f16) @emit("{helper.f16ToF32}(a__.items[i__]) == {helper.f16ToF32}(b__.items[i__])")
+helper equalItem<T>;
+@when(T, bf16) @emit("{helper.bf16ToF32}(a__.items[i__]) == {helper.bf16ToF32}(b__.items[i__])")
+helper equalItem<T>;
+@emit("a__.items[i__] == b__.items[i__]")
+helper equalItem<T>;
+
+@when(T, referenceCounted)
+@emit("{name}", layouts = "typedef struct {name} {{\n\t{T} items[{N}];\n}} {name};",
+	helpers = "static inline {name} {name}__retain__({name} value) {{\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\tvalue.items[i__] = {T.keep}(value.items[i__]);\n\t}}\n\treturn value;\n}}\n\nstatic inline void {name}__release__({name} value) {{\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\t{T.drop}(value.items[i__]);\n\t}}\n}}\n\nstatic inline void {name}__visit__({name} value, {helper.visitFn} cb__, void *ctx__) {{\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\t{T.visit}(value.items[i__], cb__, ctx__);\n\t}}\n}}\n\nstatic inline {name} {name}__store__({name} *target, {name} value) {{\n\t{name} old = *target;\n\t*target = value;\n\t{name}__release__(old);\n\treturn value;\n}}\n\nstatic inline uint64_t {name}__hash__({name} value, const void *h_id__) {{\n\tuint64_t h__ = UINT64_C(0);\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\th__ = {helper.hashCombine}(h__, {T.hash}(value.items[i__], h_id__));\n\t}}\n\treturn h__;\n}}",
+	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", visit = "{name}__visit__", hash = "{name}__hash__", empty = "({name}){{ 0 }}",
+	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
+	temporary = "{name} temporary__{n} = {{ 0 }};",
+	storeTemporary = "{name}__store__(&temporary__{n}, {value})",
+	releaseTemporary = "{name}__store__(&temporary__{n}, ({name}){{ 0 }});")
+@include("stdint.h")
+type FixedArray;
+
+@when(T, structuralEq)
+@emit("{name}", layouts = "typedef struct {name} {{\n\t{T} items[{N}];\n}} {name};",
+	helpers = "static inline uint64_t {name}__hash__({name} value, const void *h_id__) {{\n\tuint64_t h__ = UINT64_C(0);\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\th__ = {helper.hashCombine}(h__, {T.hash}(value.items[i__], h_id__));\n\t}}\n\treturn h__;\n}}\n\nstatic inline bool {name}__eq__({name} a__, {name} b__) {{\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\tif (!({T.equalItem})) {{\n\t\t\treturn false;\n\t\t}}\n\t}}\n\treturn true;\n}}",
+	hash = "{name}__hash__", eq = "{name}__eq__")
+@include("stdbool.h", "stdint.h")
+type FixedArray;
+
+@emit("{name}", layouts = "typedef struct {name} {{\n\t{T} items[{N}];\n}} {name};",
+	helpers = "static inline uint64_t {name}__hash__({name} value, const void *h_id__) {{\n\tuint64_t h__ = UINT64_C(0);\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\th__ = {helper.hashCombine}(h__, {T.hash}(value.items[i__], h_id__));\n\t}}\n\treturn h__;\n}}",
+	hash = "{name}__hash__")
+@include("stdint.h")
+type FixedArray;
+
+@when(T, array)
+@emit("{type} {name};", eq = "&& {T.eq}(a__.{name}, b__.{name})")
+irreducible field;
+@when(T, array)
+@emit("{type} {name};", eq = "&& {T.eq}(a__.{name}, b__.{name})")
+irreducible uninitializedField;
+
+// A module's constant is defined once in the program, in the module's own file.
+@when(T, array)
+@emit("const {type} {name} = {name}__init;", declarations = "#define {name}__init {value.init}\nextern const {type} {name};")
+irreducible constant;
+@when(T, array)
+@emit("", statics = "const {type} {enclosing}__{name} = {enclosing}__{name}__init;",
+	staticDecls = "#define {enclosing}__{name}__init {value.init}\nextern const {type} {enclosing}__{name};")
+irreducible staticConstant;
+
+@emit("({FixedArray<T,N>}){{ {{ {items:, } }} }}", init = "{{ {{ {items.init:, } }} }}")
+irreducible arrayLiteral;
+@when(T, referenceCounted)
+@emit("btrc__fill__{FixedArray<T,N>}({value})",
+	into = "*btrc__fill__into__{FixedArray<T,N>}(&{place}, {value})", init = "{{ {{ {value.init:, } }} }}",
+	helpers = "static inline {FixedArray<T,N>} *btrc__fill__into__{FixedArray<T,N>}({FixedArray<T,N>} *made, {T} value) {{\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\tmade->items[i__] = i__ == 0 ? value : {T.keep}(value);\n\t}}\n\treturn made;\n}}\n\nstatic inline {FixedArray<T,N>} btrc__fill__{FixedArray<T,N>}({T} value) {{\n\t{FixedArray<T,N>} made;\n\treturn *btrc__fill__into__{FixedArray<T,N>}(&made, value);\n}}")
+irreducible arrayFill;
+@emit("btrc__fill__{FixedArray<T,N>}({value})",
+	into = "*btrc__fill__into__{FixedArray<T,N>}(&{place}, {value})", init = "{{ {{ {value.init:, } }} }}",
+	helpers = "static inline {FixedArray<T,N>} *btrc__fill__into__{FixedArray<T,N>}({FixedArray<T,N>} *made, {T} value) {{\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\tmade->items[i__] = value;\n\t}}\n\treturn made;\n}}\n\nstatic inline {FixedArray<T,N>} btrc__fill__{FixedArray<T,N>}({T} value) {{\n\t{FixedArray<T,N>} made;\n\treturn *btrc__fill__into__{FixedArray<T,N>}(&made, value);\n}}")
+irreducible arrayFill;
+@emit("{values}.items[{index}]")
+irreducible arrayElement;
+@emit("{values}.items[{index}]")
+irreducible arrayElementI;
+@emit("({array}).items")
+irreducible arrayStart;
+@emit("{FixedArray<T,N>.eq}({a}, {b})")
+irreducible arrayEqual;
+@emit("({helper.raise}({value}, btrc__report__{fn}__), ({T}){{ 0 }})",
+	helpers = "static inline void btrc__report__{fn}__(void *err__) {{\n\t{fn}(err__);\n}}")
+irreducible raised;
+// Shader math that host code shares: see spec/language/gpu.btrd.
+
+@when(T, f16, bf16) @partial irreducible fusedMultiplyAdd;
+@when(T, f32) @emit("fmaf({a}, {b}, {c})") @include("math.h") irreducible fusedMultiplyAdd;
+@emit("fma({a}, {b}, {c})") @include("math.h") irreducible fusedMultiplyAdd;
+@emit("false") @include("stdbool.h") irreducible regroupsSums;
+@emit("fabsf({x})") @include("math.h") irreducible absF32;
+// Without SSE 4.1, x86-64 has no instruction for these: a sum with 2^23 rounds without a call.
+@emit("btrc__round_f32__",
+	helpers = "static inline float btrc__round_f32__(float x__) {{\n#if defined(__SSE4_1__) || !defined(__x86_64__)\n\treturn rintf(x__);\n#else\n\tfloat a__ = fabsf(x__);\n\treturn copysignf(a__ < 8388608.0f ? (a__ + 8388608.0f) - 8388608.0f : a__, x__);\n#endif\n}}")
+@include("math.h")
+helper roundF32;
+@emit("btrc__floor_f32__({x})",
+	helpers = "static inline float btrc__floor_f32__(float x__) {{\n#if defined(__SSE4_1__) || !defined(__x86_64__)\n\treturn floorf(x__);\n#else\n\tfloat r__ = {helper.roundF32}(x__);\n\treturn copysignf(r__ > x__ ? r__ - 1.0f : r__, x__);\n#endif\n}}")
+irreducible floorF32;
+@emit("btrc__ceil_f32__({x})",
+	helpers = "static inline float btrc__ceil_f32__(float x__) {{\n#if defined(__SSE4_1__) || !defined(__x86_64__)\n\treturn ceilf(x__);\n#else\n\tfloat r__ = {helper.roundF32}(x__);\n\treturn copysignf(r__ < x__ ? r__ + 1.0f : r__, x__);\n#endif\n}}")
+irreducible ceilF32;
+@emit("btrc__trunc_f32__({x})",
+	helpers = "static inline float btrc__trunc_f32__(float x__) {{\n#if defined(__SSE4_1__) || !defined(__x86_64__)\n\treturn truncf(x__);\n#else\n\tfloat a__ = fabsf(x__), r__ = {helper.roundF32}(a__);\n\treturn copysignf(r__ > a__ ? r__ - 1.0f : r__, x__);\n#endif\n}}")
+irreducible truncF32;
+@emit("{helper.roundF32}({x})") irreducible roundF32;
+@emit("(uint32_t)__builtin_popcount({x})") irreducible countOnesU32;
+@emit("btrc__clz_u32__({x})",
+	helpers = "static inline uint32_t btrc__clz_u32__(uint32_t x__) {{\n\treturn x__ ? (uint32_t)__builtin_clz(x__) : 32U;\n}}")
+irreducible countLeadingU32;
+@emit("btrc__ctz_u32__({x})",
+	helpers = "static inline uint32_t btrc__ctz_u32__(uint32_t x__) {{\n\treturn x__ ? (uint32_t)__builtin_ctz(x__) : 32U;\n}}")
+irreducible countTrailingU32;
+@emit("btrc__reverse_u32__({x})",
+	helpers = "static inline uint32_t btrc__reverse_u32__(uint32_t x__) {{\n\tx__ = ((x__ >> 1) & 0x55555555U) | ((x__ & 0x55555555U) << 1);\n\tx__ = ((x__ >> 2) & 0x33333333U) | ((x__ & 0x33333333U) << 2);\n\tx__ = ((x__ >> 4) & 0x0F0F0F0FU) | ((x__ & 0x0F0F0F0FU) << 4);\n\treturn __builtin_bswap32(x__);\n}}")
+irreducible reverseU32;
+
+// Host code names a texture or a buffer by its number on the device, and can't read one: a function that does is for
+// shaders, and is here because its package has host code too.
+@emit("btrc__gpu_texture__", types = "{helper.gpuTexture}", hash = "{helper.gpuTextureHash}") type Texture2D;
+@emit("btrc__gpu_texture__", types = "{helper.gpuTexture}", hash = "{helper.gpuTextureHash}") type Texture2DArray;
+@emit("btrc__gpu_texture__", types = "{helper.gpuTexture}", hash = "{helper.gpuTextureHash}") type Texture3D;
+@emit("btrc__gpu_texture__", types = "typedef struct {\n\tuint64_t id__;\n} btrc__gpu_texture__;", hash = "btrc__hash_gpu_texture__", helpers = "static inline uint64_t btrc__hash_gpu_texture__(btrc__gpu_texture__ t__, const void *h_id__) {\n\t(void)h_id__;\n\treturn t__.id__ * UINT64_C(0x9e3779b97f4a7c15);\n}") @include("stdint.h") type Sampler;
+@emit("{type} {name}", bytes = "0", count = "1U",
+	slot = "_Static_assert({n} < 31, \"a shader has at most 31 parameters\");\ncall__.kinds__[{n}] = 4U;\ncall__.slots__[{n}] = (btrc__gpu_buffer__){{ {name}.id__, 0U }};")
+irreducible gpuTexture2DParam;
+@emit("{type} {name}", bytes = "0", count = "1U",
+	slot = "_Static_assert({n} < 31, \"a shader has at most 31 parameters\");\ncall__.kinds__[{n}] = 5U;\ncall__.slots__[{n}] = (btrc__gpu_buffer__){{ {name}.id__, 0U }};")
+irreducible gpuTexture2DArrayParam;
+@emit("{type} {name}", bytes = "0", count = "1U",
+	slot = "_Static_assert({n} < 31, \"a shader has at most 31 parameters\");\ncall__.kinds__[{n}] = 6U;\ncall__.slots__[{n}] = (btrc__gpu_buffer__){{ {name}.id__, 0U }};")
+irreducible gpuTexture3DParam;
+@emit("{type} {name}", bytes = "0", count = "1U",
+	slot = "_Static_assert({n} < 31, \"a shader has at most 31 parameters\");\ncall__.kinds__[{n}] = 7U;\ncall__.slots__[{n}] = (btrc__gpu_buffer__){{ {name}.id__, 0U }};")
+irreducible gpuSamplerParam;
+@emit("(({Vec4<T>} *)((void)({texture}), (void)({at}), (void)({level}), {helper.gpuOnly}()))[0]") irreducible load2D;
+@emit("(({Vec4<T>} *)((void)({texture}), (void)({at}), (void)({layer}), (void)({level}), {helper.gpuOnly}()))[0]") irreducible load2DArray;
+@emit("(({Vec4<T>} *)((void)({texture}), (void)({at}), (void)({level}), {helper.gpuOnly}()))[0]") irreducible load3D;
+@emit("(({Vec4<f32>} *)((void)({texture}), (void)({sampler}), (void)({at}), {helper.gpuOnly}()))[0]") irreducible sample2D;
+@emit("(({Vec4<f32>} *)((void)({texture}), (void)({sampler}), (void)({at}), (void)({layer}), {helper.gpuOnly}()))[0]") irreducible sample2DArray;
+@emit("(({Vec4<f32>} *)((void)({texture}), (void)({sampler}), (void)({at}), {helper.gpuOnly}()))[0]") irreducible sample3D;
+@emit("(({Vec4<f32>} *)((void)({texture}), (void)({sampler}), (void)({at}), (void)({level}), {helper.gpuOnly}()))[0]") irreducible sampleLevel2D;
+@emit("(({Vec4<f32>} *)((void)({texture}), (void)({sampler}), (void)({at}), (void)({layer}), (void)({level}), {helper.gpuOnly}()))[0]") irreducible sampleLevel2DArray;
+@emit("(({Vec4<f32>} *)((void)({texture}), (void)({sampler}), (void)({at}), (void)({level}), {helper.gpuOnly}()))[0]") irreducible sampleLevel3D;
+@emit("(({Vec2<u32>} *)((void)({texture}), (void)({level}), {helper.gpuOnly}()))[0]") irreducible size2D;
+@emit("(({Vec2<u32>} *)((void)({texture}), (void)({level}), {helper.gpuOnly}()))[0]") irreducible size2DArray;
+@emit("(({Vec3<u32>} *)((void)({texture}), (void)({level}), {helper.gpuOnly}()))[0]") irreducible size3D;
+@emit("((uint32_t *)((void)({texture}), {helper.gpuOnly}()))[0]") irreducible layers2DArray;
+
+// The call of a `@gpu` function: spec/language/gpu.btrd. A kind is 1 to 3 for a buffer that is read, written or both, 4 to
+// 6 for a texture, 7 for a sampler and 8 for a value, whose slot has its place in `values` and its size.
+@emit("btrc__gpu_call__", types = "typedef struct {\n\tuint64_t id__;\n\tuint64_t offset__;\n} btrc__gpu_buffer__;\ntypedef struct {\n\tconst char *target__;\n\tconst unsigned char *bytes__;\n\tsize_t size__;\n} btrc__gpu_shader__;\ntypedef struct {\n\tconst btrc__gpu_shader__ *shaders__;\n\tconst char *name__;\n\tuint32_t length__;\n\tuint32_t stage__;\n\tuint32_t count__;\n\tuint32_t used__;\n\tuint8_t kinds__[32];\n\tbtrc__gpu_buffer__ slots__[31];\n\t_Alignas(16) unsigned char values__[1024];\n} btrc__gpu_call__;", hash = "btrc__hash_gpu_call__", helpers = "static inline uint64_t btrc__hash_gpu_call__(btrc__gpu_call__ c__, const void *h_id__) {\n\t(void)h_id__;\n\treturn (uint64_t)(uintptr_t)c__.name__ * UINT64_C(0x9e3779b97f4a7c15);\n}") @include("stddef.h", "stdint.h") type GpuCall;
+@emit("", types = "typedef struct {{\n\tuint64_t id__;\n}} btrc__gpu_texture__;") @include("stdint.h") helper gpuTexture;
+@emit("", types = "typedef struct {{\n\tuint64_t id__;\n\tuint64_t offset__;\n}} btrc__gpu_buffer__;\ntypedef struct {{\n\tconst char *target__;\n\tconst unsigned char *bytes__;\n\tsize_t size__;\n}} btrc__gpu_shader__;\ntypedef struct {{\n\tconst btrc__gpu_shader__ *shaders__;\n\tconst char *name__;\n\tuint32_t length__;\n\tuint32_t stage__;\n\tuint32_t count__;\n\tuint32_t used__;\n\tuint8_t kinds__[32];\n\tbtrc__gpu_buffer__ slots__[31];\n\t_Alignas(16) unsigned char values__[1024];\n}} btrc__gpu_call__;") @include("stddef.h", "stdint.h") helper gpuTypes;
+@emit("btrc__hash_gpu_buffer__",
+	helpers = "{helper.gpuTypes}static inline uint64_t btrc__hash_gpu_buffer__(btrc__gpu_buffer__ b__, const void *h_id__) {{\n\t(void)h_id__;\n\treturn (b__.id__ ^ (b__.offset__ << 32)) * UINT64_C(0x9e3779b97f4a7c15);\n}}")
+@include("stdint.h")
+helper gpuHash;
+@emit("btrc__hash_gpu_texture__",
+	types = "{helper.gpuTexture}", helpers = "static inline uint64_t btrc__hash_gpu_texture__(btrc__gpu_texture__ t__, const void *h_id__) {{\n\t(void)h_id__;\n\treturn t__.id__ * UINT64_C(0x9e3779b97f4a7c15);\n}}")
+@include("stdint.h")
+helper gpuTextureHash;
+// The compiled shaders of a `@gpu` function, by the name of their GPU target. A file for one system names the one
+// that its devices read. Here the C compiler picks it.
+@emit("#if defined(__APPLE__)\nstatic const _Alignas(16) unsigned char metal__[] = {{ {compiled.metal:, |\n#error \"Metal can't run this function: a build with --target macos says why\"\n0} }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"metal\", metal__, sizeof metal__ }}, {{ NULL, NULL, 0U }} }};\n#elif defined(__linux__)\nstatic const _Alignas(16) unsigned char spirv__[] = {{ {compiled.spirv:, |\n#error \"Vulkan can't run this function: a build with --target linux says why\"\n0} }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"spirv\", spirv__, sizeof spirv__ }}, {{ NULL, NULL, 0U }} }};\n#else\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ NULL, NULL, 0U }} }};\n#endif")
+helper gpuShaders;
+@emit("btrc__gpu_only__",
+	helpers = "static inline _Noreturn void *btrc__gpu_only__(void) {{\n\tfputs(\"btrc: host code called a function that reads a shader's buffer or texture\\n\", stderr);\n\tabort();\n}}")
+@include("stdio.h", "stdlib.h")
+helper gpuOnly;
+@emit("btrc__gpu_start__",
+	helpers = "{helper.gpuTypes}static inline void btrc__gpu_start__(btrc__gpu_call__ *call__, const char *name__, uint32_t stage__, uint32_t count__) {{\n\tcall__->name__ = name__;\n\tcall__->length__ = (uint32_t)strlen(name__);\n\tcall__->stage__ = stage__;\n\tcall__->count__ = count__;\n\tcall__->used__ = 0U;\n}}")
+@include("stdint.h", "string.h")
+helper gpuStart;
+@emit("btrc__gpu_put__",
+	helpers = "{helper.gpuTypes}static inline void btrc__gpu_put__(btrc__gpu_call__ *call__, uint32_t n__, const void *value__, size_t size__) {{\n\tcall__->slots__[n__] = (btrc__gpu_buffer__){{ call__->used__, size__ }};\n\tmemcpy(call__->values__ + call__->used__, value__, size__);\n\tcall__->used__ += (uint32_t)((size__ + 15U) / 16U * 16U);\n}}")
+@include("stddef.h", "stdint.h", "string.h")
+helper gpuPut;
+
+@emit("btrc__gpu_find__",
+	helpers = "{helper.gpuTypes}static inline uint32_t btrc__gpu_find__(btrc__gpu_call__ call__, const uint8_t *name__, int64_t length__) {{\n\tuint32_t n__ = 0U;\n\twhile (call__.shaders__[n__].target__ != NULL && (strlen(call__.shaders__[n__].target__) != (size_t)length__ || memcmp(call__.shaders__[n__].target__, name__, (size_t)length__) != 0)) {{\n\t\tn__++;\n\t}}\n\treturn n__;\n}}")
+@include("stddef.h", "stdint.h", "string.h")
+helper gpuFind;
+
+@emit("{function}({arguments:, })") irreducible gpuCall;
+@emit("{buffer}") irreducible readOnlyBuffer;
+@emit("{buffer}") irreducible writeOnlyBuffer;
+@emit("(btrc__gpu_buffer__){{ {id}, {offset} }}") irreducible gpuBufferOf;
+@emit("(btrc__gpu_texture__){{ {id} }}") irreducible gpuTextureOf;
+@emit("(uint8_t *)(uintptr_t){call}.name__") irreducible gpuCallName;
+@emit("(int64_t){call}.length__") irreducible gpuCallNameLength;
+@emit("{call}.stage__") irreducible gpuCallStage;
+@emit("{helper.gpuFind}({call}, {name}, {length})") irreducible gpuCallShader;
+@emit("(uint8_t *)(uintptr_t){call}.shaders__[{index}].bytes__") irreducible gpuCallShaderStart;
+@emit("(int64_t){call}.shaders__[{index}].size__") irreducible gpuCallShaderSize;
+@emit("{call}.count__") irreducible gpuCallCount;
+@emit("(uint32_t){call}.kinds__[{index}]") irreducible gpuCallKind;
+@emit("{call}.slots__[{index}].id__") irreducible gpuCallId;
+@emit("{call}.slots__[{index}].offset__") irreducible gpuCallOffset;
+@emit("(uint32_t){call}.slots__[{index}].offset__") irreducible gpuCallSize;
+@emit("{call}.values__[{call}.slots__[{index}].id__ + {at}]") irreducible gpuCallByte;

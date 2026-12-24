@@ -116,7 +116,8 @@ def unchanged(last: dict, inputs: Inputs, store: str, target: str, profile: str 
     if (last.get("store") != store or last.get("target", "") != target or last.get("profile", "") != profile
             or last.get("list") != inputs.files(compiles)
             or last.get("environment") != cur_env
-            or any(os.path.exists(p) for p in last.get("absent_inputs", ()))):
+            or any(os.path.exists(p) for p in last.get("absent_inputs", ()))
+            or any(os.path.realpath(path) != folder for path, folder in last.get("places", {}).items())):
         return False
     saved = last["saved"]
     for stamps in (last["inputs"], last["outputs"]):

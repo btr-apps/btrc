@@ -520,7 +520,7 @@ class XplatBinderRound1Tests(unittest.TestCase):
             "\tu32 dn = fill_dirs(null);\n"
             "\tMemoryRange<i32> dbuf = MemoryRange.allocate<i32>(i64(dn));\n"
             "\tu32 dw = fill_dirs(dbuf);\n"
-            "\tMemoryRange<i8> ptx = MemoryRange.allocate<i8>(4);\n"
+            "\tMemoryRange<u8> ptx = MemoryRange.allocate<u8>(4);\n"
             "\twrite_ptx(ptx);\n"
             "\tMemoryRange<u8> rb = MemoryRange.allocate<u8>(1); rb[0] = u8(7);\n"
             "\ti32 k1 = opt_raw(rb);\n"

@@ -1,0 +1,146 @@
+//! AudioCallbacks: ready-made callbacks: a stereo source for any device, and rings for sound that another thread makes.
+
+import Library.Audio.DSP.StereoSource;
+import Library.Audio.Devices.AudioBlock;
+import Library.Core.Atomic;
+
+/// Frames that a mono output is mixed in at a time.
+const i64 MONO_FRAMES = 256;
+
+/// Plays a stereo source through a stream of any channel count: on the two channels that the block names for stereo sound,
+/// while the others stay silent. A mono output gets the mean of both sides.
+public class StereoOutput implements IAudioCallback {
+	IStereoSource source;
+	MemoryRange<f32> left = MemoryRange.allocate<f32>(MONO_FRAMES);
+	MemoryRange<f32> right = MemoryRange.allocate<f32>(MONO_FRAMES);
+
+	public StereoOutput(IStereoSource source) {
+		self.source = source;
+	}
+
+	@dsp public void process(AudioBlock block) {
+		Vector<MemoryRange<f32>> outputs = block.outputs;
+		i64 left = block.stereoLeft;
+		i64 right = block.stereoRight;
+		i64 frames = block.frames;
+		if (left < 0 || left >= outputs.length || right < 0 || right >= outputs.length) {
+			return;
+		}
+		if (left == right) {
+			self.mix(outputs[left], frames);
+		} else {
+			self.source.processBlock(outputs[left], outputs[right], frames);
+		}
+	}
+
+	@dsp private void mix(MemoryRange<f32> mono, i64 frames) {
+		MemoryRange<f32> l = self.left;
+		MemoryRange<f32> r = self.right;
+		for (i64 done = 0; done < frames; done += MONO_FRAMES) {
+			i64 count = Math.min(frames - done, MONO_FRAMES);
+			self.source.processBlock(l, r, count);
+			for (i64 i = 0; i < count && i < l.length && i < r.length; i += 1) {
+				i64 at = done + i;
+				if (at >= 0 && at < mono.length) {
+					mono[at] = (l[i] + r[i]) * 0.5;
+				}
+			}
+		}
+	}
+}
+
+/// A wait-free ring of sound with any number of channels, from one thread to one other.
+public class AudioRing {
+	i64 channelCount;
+	i64 room;
+	/// The samples of each channel in one piece.
+	MemoryRange<f32> samples;
+	Atomic<i64> written = Atomic<i64>(0);
+	Atomic<i64> read = Atomic<i64>(0);
+
+	/// Room for at least `frames` frames.
+	public AudioRing(i64 channels, i64 frames) {
+		if (channels <= 0 || frames <= 0) {
+			throw InvalidArgumentError("AudioRing: channels and frames must be positive");
+		}
+		self.channelCount = channels;
+		i64 room = i64(Math.nextPow2(u64(frames)));
+		self.room = room;
+		self.samples = MemoryRange.allocate<f32>(room * channels);
+	}
+
+	@inline @dsp public i64 capacity { get => self.room; }
+
+	/// Frames that wait to be taken.
+	@inline @dsp public i64 available { get => self.written.get(MemoryOrder.Acquire) - self.read.get(MemoryOrder.Acquire); }
+
+	/// Puts in up to `frames` frames and returns how many had room. A channel that `channels` doesn't have is silent.
+	@dsp public i64 put(Vector<MemoryRange<f32>> channels, i64 frames) {
+		i64 start = self.written.get(MemoryOrder.Relaxed);
+		i64 count = Math.min(frames, self.room - (start - self.read.get(MemoryOrder.Acquire)));
+		MemoryRange<f32> ring = self.samples;
+		for (i64 c = 0; c < self.channelCount; c += 1) {
+			for (i64 i = 0; i < count; i += 1) {
+				i64 at = c * self.room + ((start + i) & (self.room - 1));
+				f32 sample = 0.0;
+				if (c < channels.length) {
+					MemoryRange<f32> source = channels[c];
+					sample = i < source.length ? source[i] : 0.0;
+				}
+				if (at >= 0 && at < ring.length) {
+					ring[at] = sample;
+				}
+			}
+		}
+		self.written.set(start + count, MemoryOrder.Release);
+		return count;
+	}
+
+	/// Takes out up to `frames` frames and returns how many there were. The rest of `channels` stays as it is.
+	@dsp public i64 take(Vector<MemoryRange<f32>> channels, i64 frames) {
+		i64 start = self.read.get(MemoryOrder.Relaxed);
+		i64 count = Math.min(frames, self.written.get(MemoryOrder.Acquire) - start);
+		MemoryRange<f32> ring = self.samples;
+		for (i64 c = 0; c < channels.length && c < self.channelCount; c += 1) {
+			MemoryRange<f32> target = channels[c];
+			for (i64 i = 0; i < count && i < target.length; i += 1) {
+				i64 at = c * self.room + ((start + i) & (self.room - 1));
+				if (at >= 0 && at < ring.length) {
+					target[i] = ring[at];
+				}
+			}
+		}
+		self.read.set(start + count, MemoryOrder.Release);
+		return count;
+	}
+}
+
+/// Plays what another thread puts in one ring, and leaves what the inputs hear in another.
+public class RingCallback implements IAudioCallback {
+	public AudioRing? playback;
+	public AudioRing? recording;
+	Atomic<i64> underruns = Atomic<i64>(0);
+	Atomic<i64> overruns = Atomic<i64>(0);
+
+	public RingCallback(AudioRing? playback = null, AudioRing? recording = null) {
+		self.playback = playback;
+		self.recording = recording;
+	}
+
+	/// Blocks that the other thread didn't fill in time.
+	@inline @dsp public i64 underrunCount { get => self.underruns.get(MemoryOrder.Acquire); }
+
+	/// Blocks of input that found no room.
+	@inline @dsp public i64 overrunCount { get => self.overruns.get(MemoryOrder.Acquire); }
+
+	@dsp public void process(AudioBlock block) {
+		AudioRing? source = self.playback;
+		if (source != null && source.take(block.outputs, block.frames) < block.frames) {
+			self.underruns.add(1, MemoryOrder.Relaxed);
+		}
+		AudioRing? target = self.recording;
+		if (target != null && target.put(block.inputs, block.frames) < block.frames) {
+			self.overruns.add(1, MemoryOrder.Relaxed);
+		}
+	}
+}

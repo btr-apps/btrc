@@ -165,7 +165,7 @@ class DocsTests(unittest.TestCase):
                 deps = [(f"Library.{name}", lib / name) for name in sorted({package, *needs})]
                 for item in docs.run_samples(files, store, deps=deps, parallel=4):
                     with self.subTest(file=Path(item["file"]).name, line=item["line"]):
-                        self.assertTrue(item["ok"], item["message"])
+                        self.assertEqual((item["mode"], item["message"]), ("run", ""))
 
 
 if __name__ == "__main__":

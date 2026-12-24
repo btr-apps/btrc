@@ -14,8 +14,8 @@ def manifest(name: str, *stdlib: str, folders: dict | None = None, **facts: bool
 
 
 def tables(package: Path, text: str) -> None:
-    """Writes `text`, which are the other tables, into the package's `btrc.toml`. What the file says about the package
+    """Writes `text` into the package's `btrc.toml`. If it has only other tables, what the file says about the package
     itself stays, after them, so the lines of `text` have the numbers that they have there."""
     file = package / "btrc.toml"
-    said = file.read_text().partition("[package]\n") if file.exists() else ("", "", "")
+    said = file.read_text().partition("[package]\n") if file.exists() and "[package]\n" not in text else ("", "", "")
     file.write_text("".join([text, "" if text.endswith("\n") or not text else "\n", *said[1:]]))

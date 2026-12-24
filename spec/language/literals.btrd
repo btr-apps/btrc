@@ -80,7 +80,7 @@ void printString(string value) {
 
 /// A vector literal: `[1, 2, 3]`, or `[]` where its type is known.
 @reducible("[items, ...]")
-Vector<T> vectorLiteral<T>(T items, @count(items) Number count) {
+Vector<T> vectorLiteral<T>(@retains T items, @count(items) Number count) {
 	var vector = Vector<T>(count);
 	vector.push(items);
 	return vector;

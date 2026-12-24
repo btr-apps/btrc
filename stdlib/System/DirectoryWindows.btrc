@@ -1,8 +1,8 @@
 //! Folders on Windows: their names, making and removing them, and the current one.
 
-import Interop.Windows.WidePath;
-import Interop.Windows.WideString;
-import Interop.Windows.Win32;
+import Library.Interop.Windows.WidePath;
+import Library.Interop.Windows.WideString;
+import Library.Interop.Windows.Win32;
 import Library.System.Directory;
 import Library.System.Error;
 import Library.System.FileBackend;

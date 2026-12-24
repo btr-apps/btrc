@@ -1,0 +1,109 @@
+//! Files and directories in which the Linux kernel describes devices, read whole. Shared by Linux and Android.
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.Text.UTF8;
+import Library.Hardware.Backends.RawKernelHw;
+
+const i64 KERNEL_FILE_CHUNK_BYTES = 4096;
+
+/// An open file or device of the kernel. One thread uses it: a call in another thread is a compile error, so the number can't
+/// be closed, and given to another file, between a look at it and its use.
+class KernelNode {
+	i32 fd;
+	bool closesFd;
+
+	/// Wraps the open descriptor `fd`, and closes it at the end if `closesFd` says so.
+	KernelNode(i32 fd, bool closesFd) {
+		self.fd = fd;
+		self.closesFd = closesFd;
+	}
+
+	~KernelNode() {
+		self.end();
+	}
+
+	/// Opens `path` with `access` (`O_RDONLY` or `O_RDWR`) in a descriptor that a child process does not inherit.
+	static KernelNode open(string path, i64 access) {
+		return KernelNode(open(path, i32(access | O_CLOEXEC()), 0), true);
+	}
+
+	/// The descriptor's number. Throws when it is closed.
+	i32 number() {
+		if (self.fd < 0) {
+			throw StateError("the device is closed");
+		}
+		return self.fd;
+	}
+
+	/// Reads from the current place to the end.
+	MemoryRange<u8> readToEnd() {
+		i32 fd = self.number();
+		ByteBuffer content = ByteBuffer(KERNEL_FILE_CHUNK_BYTES);
+		MemoryRange<u8> chunk = MemoryRange.allocate<u8>(KERNEL_FILE_CHUNK_BYTES);
+		i64 got = read(fd, chunk);
+		while (got > 0) {
+			content.writeBytes(chunk.slice(0, got));
+			got = read(fd, chunk);
+		}
+		return content.toMemoryRange();
+	}
+
+	@closes @noThrow void close() {
+		self.end();
+	}
+
+	@noThrow private void end() {
+		i32 fd = self.fd;
+		self.fd = -1;
+		if (self.closesFd && fd >= 0) {
+			close(fd);
+		}
+	}
+}
+
+/// Reads the whole file at `path`.
+MemoryRange<u8> readKernelPath(string path) {
+	KernelNode file = KernelNode.open(path, O_RDONLY());
+	try {
+		return file.readToEnd();
+	} finally {
+		file.close();
+	}
+}
+
+/// Reads the sysfs attribute at `path`, which can hold a name as the device sent it, or returns an empty string when the device has no such attribute.
+string readSysfsText(string path) {
+	try {
+		return UTF8.decodeLossy(readKernelPath(path)).trim();
+	} catch (PlatformError absent) {
+		return "";
+	}
+}
+
+/// Names of the entries in the sysfs directory `path`: none when the kernel has no such directory.
+Vector<string> sysfsEntries(string path) {
+	Vector<string> names = Vector<string>();
+	DirectoryStream? opened = null;
+	try {
+		opened = opendir(path);
+	} catch (PlatformError absent) {
+		return names;
+	}
+	if (opened == null) {
+		return names;
+	}
+	DirectoryStream directory = opened;
+	try {
+		KernelDirent? entry = readdir(directory);
+		while (entry != null) {
+			string name = entry.name();
+			if (!name.startsWith(".")) {
+				names.push(name);
+			}
+			entry = readdir(directory);
+		}
+	} finally {
+		directory.close();
+	}
+	return names;
+}

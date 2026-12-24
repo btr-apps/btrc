@@ -1,4 +1,4 @@
-"""End-to-end build, E0146 parity, E0141 @closes, transport polymorphism, and security tests
+"""End-to-end build, E0141 @closes, transport polymorphism, and security tests
 for `Library.Hardware`.
 
 From the repository root:
@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
-from manifests import manifest, tables  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 def _run_prog(code: str, deps: tuple[str, ...] = ("Library.Core", "Library.Hardware")) -> list[str]:
@@ -45,35 +45,23 @@ def _build_diags(code: str, deps: tuple[str, ...] = ("Library.Core", "Library.Ha
         return list(res.diagnostics)
 
 
-def _build_temp_table_pkg(schema_src: str, emit_src: str, module: str, main_src: str) -> list[str]:
-    with tempfile.TemporaryDirectory() as raw:
-        td = Path(raw)
-        pkg = td / "NegTable"
-        (pkg / "tables").mkdir(parents=True)
-        (pkg / "btrc.toml").write_text(manifest("NegTable", "Library.Core"))
-        tables(pkg,
-            f'[[generate]]\nmodule = "{module}"\nschema = ["tables/s.btrd"]\ntemplate = "tables/e.btrd"\n'
-        )
-        (pkg / "tables" / "s.btrd").write_text(schema_src)
-        (pkg / "tables" / "e.btrd").write_text(emit_src)
-        (pkg / "Main.btrc").write_text(main_src)
-        res = build(pkg, td / "store", jobs=2)
-        return list(res.diagnostics)
-
-
 class TestLibraryHardware(unittest.TestCase):
-    def test_gamepad_tables_complete_negative_e0146(self):
-        schema_text = (ROOT / "stdlib/Hardware/tables/gamepad_layouts.btrd").read_text()
-        emit_text = (ROOT / "stdlib/Hardware/tables/gamepad_layouts_emit.btrd").read_text()
-        main_src = "import NegTable.GamepadTables;\nvoid main() { Console.print(gamepadButtonCount()); }\n"
+    def test_a_switch_that_forgets_a_gamepad_axis_names_it(self):
+        diags = _build_diags("""import Library.Hardware.GamepadTables;
 
-        missing = schema_text.replace('@row("web_gamepad_button", code = 16, symbol = "WEB_BTN_16") row Guide;\n', "")
-        diags = _build_temp_table_pkg(missing, emit_text, "NegTable.GamepadTables", main_src)
-        self.assertTrue(any("E0146" in d and "missing row" in d for d in diags), diags)
+bool isPressure(GamepadAxis axis) {
+	switch (axis) {
+		case GamepadAxis.LeftX: return false;
+		case GamepadAxis.LeftY: return false;
+		case GamepadAxis.RightX: return false;
+		case GamepadAxis.RightY: return false;
+		case GamepadAxis.LeftTrigger: return true;
+	}
+}
 
-        extra = schema_text + '@row("android_axis", code = 99, symbol = "EXTRA") row GhostAxis;\n'
-        diags2 = _build_temp_table_pkg(extra, emit_text, "NegTable.GamepadTables", main_src)
-        self.assertTrue(any("E0146" in d and "extra row" in d for d in diags2), diags2)
+void main() { Console.print(isPressure(GamepadAxis.LeftX)); }
+""")
+        self.assertTrue(any("RightTrigger" in d for d in diags), diags)
 
     def test_gamepad_tables_unified_backend_keys_deadzone_rumble_and_provider(self):
         lines = _run_prog("""import Library.Hardware.BluetoothTables;

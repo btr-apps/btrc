@@ -1,12 +1,12 @@
 # Safe Web/WASM platform types and Secure Context origin helpers.
 [package]
-name = "Interop.Web"
+name = "Library.Interop.Web"
 stdlib = ["Library.Core"]
 
 # Safe generated W3C WebIDL bindings for Web/WASM system APIs.
 
 [[native.bindings]]
-module = "Interop.Web.Raw"
+module = "Library.Interop.Web.Raw"
 os = ["web"]
 conventions = "web"
 idl = ["tables/web_system.webidl"]

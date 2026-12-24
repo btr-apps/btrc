@@ -1,0 +1,76 @@
+# The C interface of AAudio that `Library.Audio.Devices` plays and records through on Android.
+[package]
+name = "Library.Audio.Devices.Android"
+stdlib = ["Library.Core"]
+
+# How AAudio is bound, for Library.Audio.Devices.Android.
+
+[[native.bindings]]
+module = "Library.Audio.Devices.Android.RawAAudio"
+os = ["android"]
+conventions = "aaudio"
+conventions-file = "aaudio.btrd"
+sdk-header = ["aaudio/AAudio.h"]
+symbols = [
+	"AAudio_createStreamBuilder", "AAudioStreamBuilder_delete", "AAudioStreamBuilder_setDirection",
+	"AAudioStreamBuilder_setSharingMode", "AAudioStreamBuilder_setSampleRate", "AAudioStreamBuilder_setChannelCount",
+	"AAudioStreamBuilder_setFormat", "AAudioStreamBuilder_setBufferCapacityInFrames",
+	"AAudioStreamBuilder_setPerformanceMode", "AAudioStreamBuilder_openStream", "AAudioStream_close",
+	"AAudioStream_requestStart", "AAudioStream_requestStop", "AAudioStream_getSampleRate",
+	"AAudioStream_getChannelCount", "AAudioStream_getFramesPerBurst", "AAudioStream_getXRunCount",
+	"AAudioStream_getTimestamp", "AAudioStream_getFramesRead", "AAudioStream_getFramesWritten", "AAudioStream_waitForStateChange",
+	"AAudioStreamBuilder_setDeviceId", "AAudioStreamBuilder_setFramesPerDataCallback",
+	"AAudioStream_getBufferCapacityInFrames", "AAudioStream_setBufferSizeInFrames", "AAudioStream_getSharingMode",
+	"AAUDIO_UNSPECIFIED", "AAUDIO_STREAM_STATE_STOPPING", "AAUDIO_CALLBACK_RESULT_CONTINUE", "AAUDIO_CALLBACK_RESULT_STOP",
+	"AAUDIO_DIRECTION_OUTPUT", "AAUDIO_DIRECTION_INPUT", "AAUDIO_FORMAT_PCM_FLOAT",
+	"AAUDIO_PERFORMANCE_MODE_LOW_LATENCY",
+	"AAUDIO_SHARING_MODE_EXCLUSIVE", "AAUDIO_SHARING_MODE_SHARED",
+	"AAudioStreamBuilder_setUsage", "AAudioStreamBuilder_setContentType", "AAudioStreamBuilder_setInputPreset",
+	"AAUDIO_USAGE_MEDIA", "AAUDIO_USAGE_VOICE_COMMUNICATION", "AAUDIO_USAGE_NOTIFICATION", "AAUDIO_USAGE_GAME",
+	"AAUDIO_CONTENT_TYPE_SPEECH", "AAUDIO_CONTENT_TYPE_MUSIC", "AAUDIO_CONTENT_TYPE_MOVIE", "AAUDIO_CONTENT_TYPE_SONIFICATION",
+	"AAUDIO_INPUT_PRESET_GENERIC", "AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION", "AAUDIO_INPUT_PRESET_UNPROCESSED",
+]
+
+[native.bindings.overrides]
+AAudio_createStreamBuilder = { parameters = { arg0 = "out" } }
+AAudioStreamBuilder_openStream = { parameters = { arg1 = "out" } }
+# AAudio.h: "The following are OK to call from the data callback: AAudioStream_get*()".
+AAudioStream_getXRunCount = { status = "none", realtime = true }
+AAudioStream_getFramesRead = { status = "none", realtime = true }
+AAudioStream_getFramesWritten = { status = "none", realtime = true }
+AAudioStream_getTimestamp = { status = "none", realtime = true, parameters = { arg2 = "out", arg3 = "out" } }
+# It returns the size, or an error below zero.
+AAudioStream_setBufferSizeInFrames = { status = "none" }
+AAudioStream_waitForStateChange = { parameters = { arg2 = "out" } }
+
+[[native.bindings.callbacks]]
+name = "AAudioDataCallback"
+c-result = "aaudio_data_callback_result_t"
+result = "i32"
+closed-value = "1"
+realtime = true
+params = [
+	{ name = "stream", c-type = "AAudioStream *", role = "view", view = "ForeignReadView" },
+	{ name = "userData", c-type = "void *", role = "context" },
+	{ name = "audioData", c-type = "void *", role = "view", view = "ForeignWriteView" },
+	{ name = "numFrames", c-type = "int32_t", type = "i32" },
+]
+calls = [
+	{ symbol = "AAudioStreamBuilder_setDataCallback", fn = "callback", ctx = "userData", fn-c-type = "AAudioStream_dataCallback" },
+]
+
+# AAudio calls it on a thread of its own: "If you are notified of the disconnect in an error callback thread then the stopping and
+# closing of the stream must be done from another thread", says the NDK's guide.
+[[native.bindings.callbacks]]
+name = "AAudioErrorCallback"
+c-result = "void"
+result = "void"
+thread = "worker"
+params = [
+	{ name = "stream", c-type = "AAudioStream *", role = "view", view = "ForeignReadView" },
+	{ name = "userData", c-type = "void *", role = "context" },
+	{ name = "error", c-type = "aaudio_result_t", type = "i32" },
+]
+calls = [
+	{ symbol = "AAudioStreamBuilder_setErrorCallback", fn = "callback", ctx = "userData", fn-c-type = "AAudioStream_errorCallback" },
+]

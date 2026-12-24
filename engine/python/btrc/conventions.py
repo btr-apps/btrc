@@ -11,8 +11,9 @@ import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from .bind_report import C_ABI_RE, OV_VALUES, BindingError, collect_link_flags, finalize_report  # noqa: F401
-from .reader import Bare, Declaration, LanguageError, read
+from .bind_report import (C_ABI_RE, OV_VALUES, BindingError, MissingHeader, OtherLanguage,  # noqa: F401
+                          collect_link_flags, finalize_report)
+from .reader import Annotation, Bare, Declaration, LanguageError, read
 
 
 @dataclass
@@ -162,6 +163,7 @@ class RawFunc:
     header: str = ""
     header_path: Path | None = None
     never_null: frozenset[int] = frozenset()
+    symbol: str = ""  # its name in the library, where a macro gives it another one
 
 
 @dataclass
@@ -177,6 +179,7 @@ class RawConst:
     c_tag: str = ""
     in_nonnull: bool = False
     header_path: Path | None = None
+    is_variable: bool = False
 
 
 @dataclass
@@ -203,13 +206,23 @@ class RawUnit:
     types: dict[str, RawType] = field(default_factory=dict)
     tags: dict[str, RawType] = field(default_factory=dict)
     consts: dict[str, RawConst] = field(default_factory=dict)
-    files_read: list[Path] = field(default_factory=list)
-    objc_headers: set[tuple[str, bool]] = field(default_factory=set)
-    objc_paths: set[Path] = field(default_factory=set)
+    objc_headers: set[tuple[str, bool]] = field(default_factory=set)  # the ones that the C file doesn't include
     c_included_paths: set[Path] = field(default_factory=set)
     protocols: dict[str, dict[str, RawFunc]] = field(default_factory=dict)
-    macro_aliases: dict[str, str] = field(default_factory=dict)
     sized: dict[str, RawConst] = field(default_factory=dict)  # macros whose value only the C compiler knows
+    macros: frozenset[str] = frozenset()
+    # The tokens of the declaration of each name, `struct x` for a tag, for those who ask with an empty dict.
+    statements: dict[str, list[str]] | None = None
+
+    def not_in_c(self, path: Path | None) -> bool:
+        """Whether the C file of a binding has nothing from the header at `path`. Without headers nothing is known."""
+        return bool(self.c_included_paths or self.objc_headers) and path not in self.c_included_paths
+
+
+def _macros(row: Annotation) -> list[str]:
+    if wrong := [value for value in row.values if type(value) is not str or not MACRO_RE.match(value)]:
+        raise BindingError("E0144", f"{row.where}: @predefined takes macros as `-D` does, not '{wrong[0]}'")
+    return row.texts()
 
 
 @dataclass
@@ -223,18 +236,36 @@ class Convention:
     type_maps: dict[str, dict[str, str]] = field(default_factory=dict)
     handles: list[dict[str, str]] = field(default_factory=list)
     rules: list[dict[str, str]] = field(default_factory=list)
+    foreign: str = ""
+    command: tuple[str, ...] = ("cc", "-std=c11", "-w")  # the C compiler, and what it always gets
+    char_unsigned: bool = False  # whether a plain `char` has no sign
     _sets: dict[str, frozenset[str]] = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self._sets = {k: frozenset(v) for k, v in self.syntax.items()}
 
-    def compiled_with(self, flags: list[str]) -> Convention:
-        """Counts the macros that a `flag_macro` rule ties to a compiler flag as defined if `flags` has the flag."""
-        syntax = dict(self.syntax)
-        for rule in self.rules_of("flag_macro"):
-            role = "pp_true" if rule["flag"] in flags else "pp_false"
-            syntax[role] = (*syntax.get(role, ()), *rule["macros"].split(","))
-        return replace(self, syntax=syntax)
+    def compiled_for(self, targets: dict, system: str, flags: list[str], foreign: str = "") -> Convention:
+        """The convention with the macros that a compiler for `system` has before the first line, and a command that
+        gives them to the compiler of this computer. It's `foreign` if the program is for another system."""
+        tables = {name: [macro for row in each.target.all("predefined") for macro in _macros(row)]
+                  for name, each in targets.items()}
+        given = [*tables[system], *(flag[2:] for flag in flags if flag.startswith("-D"))]
+        names = {name: {MACRO_RE.match(macro)[1] for macro in table} for name, table in tables.items()}
+        other = sorted(frozenset().union(*names.values()) - names[system])
+        sign = "-funsigned-char" if "__CHAR_UNSIGNED__" in names[system] else "-fsigned-char"
+        return replace(self, syntax={**self.syntax, "predefined": tuple(given)}, foreign=foreign, command=(
+            "cc", "-std=c11", "-w", "-nostdinc", sign, *(f"-U{name}" for name in other),
+            *(f"-D{each}" for each in given)))
+
+    def with_char(self, unsigned: bool) -> Convention:
+        """The convention where a plain `char` has no sign, or has one."""
+        maps = {k: {**each, "to": each.get("unsigned", each["to"])} for k, each in self.type_maps.items()}
+        return replace(self, type_maps=maps, char_unsigned=True) if unsigned else self
+
+    def element_type(self, base: str) -> str:
+        """The type that a buffer of this C type has in btrc, or none if a scalar can't have that type."""
+        entry = self.type_maps.get(base, {})
+        return "" if entry.get("valueRecord") else entry.get("element") or entry.get("to", "")
 
     def syntax_set(self, role: str) -> frozenset[str]:
         return self._sets.get(role, frozenset())
@@ -301,6 +332,7 @@ BTRC_TYPE_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:<[A-Za-z_][A-Za-z0-9_]*>)
 DEC_INT_RE = re.compile(r"\A-?(?:0|[1-9][0-9]*)\Z")
 LINK_LIB_RE = re.compile(r"\A-l[A-Za-z0-9_][A-Za-z0-9_.+-]*\Z")
 FW_NAME_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
+MACRO_RE = re.compile(r"\A([A-Za-z_]\w*)(?:\([\w, .]*\))?(?:=.*)?\Z")
 SDK_PAT_RE = re.compile(r"\A(?:[^{}]|\{(?:name|head|rest)\})+\Z")
 OWN_KINDS = frozenset({"rc", "unique", "borrowed"})
 MEMORY_KINDS = frozenset({"", "readOnly", "readWrite"})
@@ -350,7 +382,8 @@ def _extract_raw(head: Declaration, items: list[Declaration],
                 raise LanguageError(f"{item.where}: {kw} '{item.name}' needs one @map")
             entry = {**{k: str(v) for k, v in anns[0].named.items()}, "_id": item.name, "_where": item.where}
             if kw == "typeMap":
-                if "foreign" not in entry or "to" not in entry or not BTRC_TYPE_RE.match(entry["to"]):
+                if "foreign" not in entry or "to" not in entry or not all(
+                        BTRC_TYPE_RE.match(entry[k]) for k in ("to", "unsigned", "element") if k in entry):
                     raise LanguageError(f"{item.where}: typeMap '{item.name}' requires `foreign` and valid `to`")
                 type_maps[entry["foreign"]] = entry
             elif kw == "handle":
@@ -372,14 +405,12 @@ def _extract_raw(head: Declaration, items: list[Declaration],
                 rk = entry.get("kind", "")
                 if not rk:
                     raise LanguageError(f"{item.where}: rule '{item.name}' requires `kind`")
-                if rk in ("runtime_prelude", "sdk_path", "sdk_depth") and id(item) in local_ids:
+                if rk in ("runtime_prelude", "sdk_path") and id(item) in local_ids:
                     raise LanguageError(f"{item.where}: local convention cannot declare `{rk}`")
-                if rk == "sdk_depth" and not (entry.get("depth", "").isdigit() and 1 <= int(entry["depth"]) <= 8):
-                    raise LanguageError(f"{item.where}: rule '{item.name}' has invalid `sdk_depth`")
                 if rk == "runtime_prelude" and any(
                         not is_id(s.strip()) for s in entry.get("symbols", "").split(",") if s.strip()):
                     raise LanguageError(f"{item.where}: invalid symbol in `runtime_prelude`")
-                if rk == "sdk_path" and (entry.get("root") not in ("sdk", "abs")
+                if rk == "sdk_path" and (entry.get("root") not in ("sdk", "abs", "inside")
                                          or not SDK_PAT_RE.match(entry.get("pattern", ""))):
                     raise LanguageError(f"{item.where}: rule '{item.name}' has invalid `sdk_path`")
                 names = [entry.get(k, "") for k in ("alias", "tag")]
@@ -468,5 +499,5 @@ def load_conventions(language, extra_files: list[Path | tuple[str, Path]] = ()) 
 
 
 ENTRY_KEYS = frozenset({"module", "conventions", "conventions-file", "os", "sdk-header", "header",
-                        "jar", "sdk-jar", "idl", "include-dirs", "symbols", "overrides",
+                        "jar", "sdk-jar", "idl", "include-dirs", "symbols", "overrides", "on",
                         "records", "handle-arrays", "callbacks", "delegates", "com-sinks", "com-calls"})

@@ -5,10 +5,6 @@
 @is(address) @native
 type AtomicCell<T : scalar>;
 
-/// Opaque OS thread state backing `Thread.start` and `Thread.join`. Only packages with `native = true` name it.
-@is(address) @native
-type ThreadSlot;
-
 /// Background task producing a value of type `T`, supplied by the prelude.
 @prelude(Library.Core.Task.Task)
 type Task<T>;
