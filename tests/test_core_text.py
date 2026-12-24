@@ -566,7 +566,6 @@ Vector<string> halves() {
 }
 """
 
-    @unittest.expectedFailure  # toUpper, toLower, displayWidth, graphemes and JSON.stringify take each byte for a broken part.
     def test_a_broken_part_is_one_character_everywhere(self):
         lines = self.run_program("BrokenParts", self.HALVES + """
 import Library.Core.Bytes.Bytes;
@@ -584,7 +583,6 @@ void main() {
 """)
         self.assertEqual(lines, [f"{count} {count} {count} {count} true true" for count in (3, 2, 2, 3)])
 
-    @unittest.expectedFailure  # TOML.stringify writes the bytes of the broken part.
     def test_what_is_written_can_be_read_again(self):
         lines = self.run_program("BrokenWritten", self.HALVES + """
 import Library.Core.Data.{JSON, TOML};

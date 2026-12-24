@@ -72,26 +72,15 @@ public class JSON {
 				i += 1;
 			} else {
 				var (cp, step) = UTF8.decodeNextString(text, i);
-				if (cp < 0 || step <= 0) {
-					if (escapeNonAscii) {
-						JSON.writeHex4(sb, 0xFFFD);
-					} else {
-						sb.appendChar(0xFFFD);
-					}
-					i += 1;
+				i += step;
+				if (!escapeNonAscii) {
+					sb.appendChar(cp);
+				} else if (cp > 0xFFFF) {
+					i32 v = cp - 0x10000;
+					JSON.writeHex4(sb, 0xD800 | (v >> 10));
+					JSON.writeHex4(sb, 0xDC00 | (v & 0x3FF));
 				} else {
-					if (escapeNonAscii) {
-						if (cp <= 0xFFFF) {
-							JSON.writeHex4(sb, cp);
-						} else {
-							i32 v = cp - 0x10000;
-							JSON.writeHex4(sb, 0xD800 | (v >> 10));
-							JSON.writeHex4(sb, 0xDC00 | (v & 0x3FF));
-						}
-					} else {
-						sb.appendChar(cp);
-					}
-					i += step;
+					JSON.writeHex4(sb, cp < 0 ? 0xFFFD : cp);
 				}
 			}
 		}
