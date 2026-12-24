@@ -206,7 +206,7 @@ void scrollThrough(string name, UiSession session, string tag, bool sideways, f6
 }
 """
 
-    @unittest.expectedFailure  # Each frame of a scroll makes hundreds of objects.
+    @unittest.expectedFailure  # Each string literal makes an object, and nothing else does.
     def test_a_scroll_through_a_long_list_allocates_nothing(self):
         self.assertEqual(self.lines(WINDOW + self.ROWS + """
 void main() {

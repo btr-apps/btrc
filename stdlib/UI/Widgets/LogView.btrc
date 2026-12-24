@@ -210,7 +210,7 @@ public class LogView implements IUiWidget, IVirtualView {
 			self.viewport.setViewportSize(viewportW, viewportH, host.backingScale);
 		}
 		self.viewport.scrollTo(0.0, follow ? self.viewport.index.totalHeight : reading);
-		self.showItems(host);
+		self.showItems(host, false);
 	}
 
 	private void rebuildFiltered(ControlHost host, f64 viewportW = 480.0, f64 viewportH = 300.0) {
@@ -268,7 +268,7 @@ public class LogView implements IUiWidget, IVirtualView {
 		host.tree.setChecked(self.followSwH, enabled);
 		if (enabled) {
 			self.viewport.scrollTo(0.0, self.viewport.index.totalHeight);
-			self.showItems(host);
+			self.showItems(host, false);
 		}
 	}
 
@@ -278,29 +278,29 @@ public class LogView implements IUiWidget, IVirtualView {
 		if (self.followTailFlag && self.viewport.isAtEnd) {
 			self.viewport.scrollTo(0.0, self.viewport.index.totalHeight);
 		}
-		return self.showItems(host);
+		return self.showItems(host, false);
 	}
 
-	/// Shows the items that are in the window now, in recycled slots, and returns how many there are.
-	public i64 showItems(ControlHost host) {
-		Vector<LogEntry> rows = self.filtered;
-		i64 head = self.filteredHead;
-		i64 visCount = Math.max(0, rows.length - head);
-		return self.viewport.syncVisible(host, self.vpH, visCount, (ControlHost h, PoolSlot slot, i64 idx, Rect _relRect) => {
-			i64 pos = head + idx;
-			if (idx < 0 || pos >= rows.length) {
-				return;
-			}
-			LogEntry e = rows[pos];
-			u64 lv = slot.partHandle(0);
-			if (h.tree.isValid(lv)) {
-				h.tree.setText(lv, LogView.levelTag(e.level));
-			}
-			u64 ms = slot.partHandle(1);
-			if (h.tree.isValid(ms)) {
-				h.tree.setText(ms, e.message);
-			}
-		});
+	/// Shows the items that are in the window now, in recycled slots, and returns how many there are: see `IVirtualView`.
+	public i64 showItems(ControlHost host, bool scrolled) {
+		return self.viewport.showCells(host, self.vpH, self.visibleEntryCount, self, scrolled);
+	}
+
+	/// Shows the entry `item` rows below the oldest one that passes the filter.
+	public void bindCell(ControlHost host, PoolSlot slot, i64 item, Rect _at) {
+		i64 pos = self.filteredHead + item;
+		if (item < 0 || pos >= self.filtered.length) {
+			return;
+		}
+		LogEntry entry = self.filtered[pos];
+		u64 level = slot.partHandle(0);
+		if (host.tree.isValid(level)) {
+			host.tree.setText(level, LogView.levelTag(entry.level));
+		}
+		u64 message = slot.partHandle(1);
+		if (host.tree.isValid(message)) {
+			host.tree.setText(message, entry.message);
+		}
 	}
 
 	public void unmount(ControlHost host) {

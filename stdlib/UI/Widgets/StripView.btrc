@@ -97,6 +97,7 @@ public class StripView<T> implements IUiWidget, IVirtualView {
 	@inline @realtime @range(min = 0) public i64 itemCount { get => self.items.length; }
 	@inline @realtime public i64 selectedIndex { get => self.selectedIdx; set {
 		self.selectedIdx = value;
+		self.viewport.markChanged();
 	} }
 	@inline @realtime @range(min = 0) public i64 activeCellSlotCount { get {
 		i64 v = self.slotPool.activeSlotCount;
@@ -125,29 +126,29 @@ public class StripView<T> implements IUiWidget, IVirtualView {
 	/// Synchronizes the visible horizontal window in viewport-relative coordinates.
 	public i64 syncVisible(ControlHost host, f64 viewportW) {
 		self.viewport.setViewportSize(viewportW, self.cellH, host.backingScale);
-		return self.showItems(host);
+		return self.showItems(host, false);
 	}
 
-	/// Shows the items that are in the window now, in recycled slots, and returns how many there are.
-	public i64 showItems(ControlHost host) {
-		Vector<T> data = self.items;
-		Function<string(i64, T)> fmt = self.formatLabel;
+	/// Shows the items that are in the window now, in recycled slots, and returns how many there are: see `IVirtualView`.
+	public i64 showItems(ControlHost host, bool scrolled) {
+		return self.viewport.showCells(host, self.rootH, self.items.length, self, scrolled);
+	}
+
+	/// Shows item `item` in a cell.
+	public void bindCell(ControlHost host, PoolSlot slot, i64 item, Rect _at) {
+		if (item < 0 || item >= self.items.length) {
+			return;
+		}
+		u64 image = slot.partHandle(0);
+		u64 label = slot.partHandle(1);
+		if (host.tree.isValid(label)) {
+			host.tree.setText(label, self.formatLabel(item, self.items[item]));
+		}
+		host.tree.setSelectedIndex(slot.rootHandle, item == self.selectedIdx ? 1 : 0);
 		Function<void(ControlHost, u64, u64, i64)>? binder = self.tileBinder;
-		i64 sel = self.selectedIdx;
-		return self.viewport.syncVisible(host, self.rootH, data.length, (ControlHost h, PoolSlot slot, i64 itemKey, Rect _relRect) => {
-			if (itemKey < 0 || itemKey >= data.length) {
-				return;
-			}
-			u64 img = slot.partHandle(0);
-			u64 lbl = slot.partHandle(1);
-			if (h.tree.isValid(lbl)) {
-				h.tree.setText(lbl, fmt(itemKey, data[itemKey]));
-			}
-			h.tree.setSelectedIndex(slot.rootHandle, itemKey == sel ? 1 : 0);
-			if (binder != null) {
-				binder(h, img, lbl, itemKey);
-			}
-		});
+		if (binder != null) {
+			binder(host, image, label, item);
+		}
 	}
 
 	public void unmount(ControlHost host) {
