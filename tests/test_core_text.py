@@ -5,6 +5,8 @@ From the repository root:
 """
 
 import gzip
+import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -150,6 +152,8 @@ void main() {{
 
 
 class RegularExpressions(Text):
+    maxDiff = None
+
     def spans(self, name: str, cases: list[tuple[str, str]], groups: bool = False) -> list[str]:
         """Every match of each pattern in its text as `start-end`, with those of its groups, or `!` for an error."""
         with_groups = """
@@ -185,7 +189,6 @@ i32 main(Vector<string> args) {
 """)
         return self.run_again([part for case in cases for part in case])
 
-    @unittest.expectedFailure  # `\\b` finds the letter b, `\\1` the digit 1, and `.` one byte of a character.
     def test_what_a_pattern_means_or_an_error(self):
         cases = {
             ("\\bcat\\b", "a cat, bcat cat"): "2-5 12-15", ("\\Bcat", "a cat, bcat"): "8-11", ("\\Aa", "aa"): "0-1",
@@ -199,6 +202,62 @@ i32 main(Vector<string> args) {
                  "(?i)a", "[z-a]", "[a-\\d]", "[[:nope:]]", "a{3,2}", "a{257}", "\\x4", "\\u{D800}", "\\", "(", ")", "[a", "[\\b]"]
         found = self.spans("Meaning", [*cases, *((pattern, "a1") for pattern in wrong)])
         self.assertEqual(dict(zip([*cases, *wrong], found, strict=True)), cases | dict.fromkeys(wrong, "!"))
+
+    def test_the_longest_first_match_and_its_groups_are_those_of_an_exact_search(self):
+        source = random.Random(11)
+        cases = [(self.pattern(source, 4), "".join(source.choice("abé 1-\n") for _ in range(source.randrange(9))))
+                 for _ in range(800)]
+        for (pattern, text), found in zip(cases, self.spans("Exact", cases, groups=True), strict=True):
+            expected = self.exact(pattern, text)
+            if re.search(r"\)[*+{]", pattern):  # Engines differ in which round of a repeated group counts if one is empty.
+                found, expected = (re.sub(r",[^ ]*", "", spans) for spans in (found, expected))
+            self.assertEqual(found, expected, f"{pattern!r} in {text!r}")
+
+    def pattern(self, source: random.Random, depth: int) -> str:
+        kind = source.random()
+        if depth == 0 or kind < 0.35:
+            return source.choice(["a", "b", "é", ".", "[ab]", "[^a]", "[a-cé]", "\\w", "\\W", "\\d", "\\s", "\\b", "\\B", "^", "$", "-"])
+        if kind < 0.6:
+            return "".join(self.pattern(source, depth - 1) for _ in range(source.randrange(1, 5)))
+        opening = source.choice(["(", "(?:"])
+        if kind < 0.8:
+            return opening + "|".join(self.pattern(source, depth - 1) for _ in range(source.randrange(1, 4))) + ")"
+        repeat = source.choice(["*", "+", "?", "{2}", "{0,2}", "{1,3}", "{2,}", "{0}"])
+        return f"{opening}{self.pattern(source, depth - 1)}){repeat}"
+
+    def exact(self, pattern: str, text: str) -> str:
+        """What `spans` should give: Python tries every end for every start, the longest first."""
+        python = pattern.replace("$", "\\Z").replace("\\B", "(?!\\b)")  # Python's `\\B` isn't the opposite of `\\b` in "".
+        left = [re.compile(f"(?:{python})(?=(?s:.{{{count}}})\\Z)", re.ASCII) for count in range(len(text) + 1)]
+        lines, at = [], 0
+        while match := next((found for start in range(at, len(text) + 1) for rest in left[:len(text) - start + 1]
+                             if (found := rest.match(text, start))), None):
+            spans = [[len(text[:end].encode()) for end in span] if span[0] >= 0 else None for span in match.regs]
+            lines.append(",".join(f"{span[0]}-{span[1]}" if span else "none" for span in spans))
+            at = match.end() + (match.end() == match.start())
+        return " ".join(lines)
+
+    def test_groups_and_replacements(self):
+        self.assertEqual(self.run_program("Groups", """
+import Library.Core.Text.Regex;
+
+void main() {
+	Regex pair = Regex.compile("(\\\\w+)=(\\\\d+)?");
+	var match = pair.find("é: size=42, name=");
+	if (match != null) {
+		Console.print(f"{match.text} {match.group(0) || ""} {match.group(1) || ""} {match.group(2) || ""} {match.groupCount}");
+		try {
+			match.group(3);
+		} catch (IndexError error) {
+			Console.print(error.message());
+		}
+	}
+	Console.print(pair.replaceEach("é: size=42, name=.", (found) => f"<{found.group(2) || "none"}>"));
+	Console.print(pair.replaceAll("a=1 b=2", "\\\\1"));
+	Console.print(Regex.compile("").replaceAll("né", "-"));
+	Console.print(Regex.compile("\\\\bb").find("abb", 2) == null);
+}
+"""), ["size=42 size=42 size 42 2", "index 3 out of range for length 3", "é: <42>, <none>.", "\\1 \\1", "-n-é-", "true"])
 
 
 if __name__ == "__main__":

@@ -1,771 +1,307 @@
-//! Regex: pure-btrc linear-time Thompson/PikeVM NFA regular expression engine.
+//! Regex: regular expressions, searched in time that grows only with the text.
 
 import Library.Core.Bytes.Ascii;
 import Library.Core.Error;
 import Library.Core.String;
 import Library.Core.StringBuilder;
-import Library.Core.Text.SyntaxTables;
+import Library.Core.Text.RegexProgram;
+import Library.Core.Text.UTF8;
 import Library.Core.Vector;
 
-/// A matched substring span returned by `Regex.find` and `Regex.findAll`.
+/// A match that `Regex` found, from byte `start` to before byte `end`.
 public struct RegexMatch {
 	public i64 start;
 	public i64 end;
 	public string text;
+	/// The text that was searched, and where each numbered group starts and ends in it, or -1 twice.
+	string source;
+	Vector<i64> bounds;
 
-	public RegexMatch(i64 start, i64 end, string text) {
+	public RegexMatch(i64 start, i64 end, string text, string source = "", Vector<i64> bounds = []) {
 		self.start = start;
 		self.end = end;
 		self.text = text;
+		self.source = source;
+		self.bounds = bounds;
 	}
 
-	/// Exact match span and text equality.
+	/// How many numbered groups the pattern has.
+	@inline @range(min = 0) public i64 groupCount { get => self.bounds.length / 2; }
+
+	/// Where group `number` starts and ends, or `null` if it took no part in the match. Group 0 is the whole match.
+	public (i64, i64)? groupSpan(i64 number) {
+		if (number == 0) {
+			return (self.start, self.end);
+		}
+		if (number < 0 || number > self.groupCount) {
+			throw IndexError(number, self.groupCount + 1);
+		}
+		i64 from = self.bounds[number * 2 - 2];
+		return from < 0 ? null : (from, self.bounds[number * 2 - 1]);
+	}
+
+	/// The text of group `number`, or `null` if it took no part in the match. Group 0 is the whole match.
+	public string? group(i64 number) {
+		(i64, i64)? span = self.groupSpan(number);
+		if (span == null) {
+			return null;
+		}
+		var (from, to) = span;
+		return number == 0 ? self.text : self.source.slice(from, to);
+	}
+
+	/// Whether both have the same place and text.
 	@inline @noThrow public bool operator ==(RegexMatch other) {
 		return self.start == other.start && self.end == other.end && self.text == other.text;
 	}
 }
 
-enum RegexInst { Char(u8 ch, i64 out1), Dot(i64 out1), Class(bool negated, Vector<u8> lo, Vector<u8> hi, i64 out1), Split(i64 out1, i64 out2), Jmp(i64 out1), AnchorStart(i64 out1), AnchorEnd(i64 out1), Match }
+/// A compiled regular expression.
+///
+/// The syntax is that of POSIX extended regular expressions, `. * + ? | () [] {m,n} ^ $` and classes such as
+/// `[[:alpha:]]`, with these from Perl: `\d \w \s` and their opposites `\D \W \S`, which know ASCII only; `\b` and
+/// `\B` for the edge of a word and any other place; `\A` and `\z`, which are `^` and `$`; `(?:...)` for a group
+/// without a number; `\n \r \t \f \v`, `\x41`, `\u00E9` and `\u{1F600}`. A '\' before a sign takes away its
+/// meaning. Everything else is a `FormatError`: lazy repeats, references to a group, looking ahead or behind,
+/// `\p{...}` and flags.
+///
+/// `.` is any character but a line feed, and a character may have several bytes. `^` and `$` are the start and the
+/// end of the text. The match is the one that starts first, and the longest of those. If the groups can take part
+/// in it in several ways, the first choice of each `|` counts, and repeats take as much as they can.
+///
+/// No pattern makes a search slow: its time is at most the length of the text times that of the pattern.
+public class Regex {
+	string source;
+	RegexProgram program;
 
-class RegexCompiler {
-	string pat;
-	i64 pos = 0;
-	i64 depth = 0;
-	i64 maxDepth = 64;
-	public Vector<RegexInst> code;
-
-	public RegexCompiler(string pattern) {
-		self.pat = pattern;
-		self.code = Vector<RegexInst>();
+	Regex(string source, RegexProgram program) {
+		self.source = source;
+		self.program = program;
 	}
 
-	@inline @realtime private static i64 shiftTarget(i64 target, i64 fromIdx, i64 toIdx, i64 delta) {
-		return (target >= fromIdx && target < toIdx) ? (target + delta) : target;
+	/// Compiles `pattern`. Throws a `FormatError` that says what is wrong with it and where.
+	public static Regex compile(string pattern) {
+		RegexCompiler compiler = RegexCompiler(pattern);
+		compiler.compile();
+		return Regex(pattern, compiler.program);
 	}
 
-	private static RegexInst offsetInst(RegexInst inst, i64 fromIdx, i64 toIdx, i64 delta) {
-		switch (inst) {
-			case RegexInst.Char(ch, out1):
-				return RegexInst.Char(ch, RegexCompiler.shiftTarget(out1, fromIdx, toIdx, delta));
-			case RegexInst.Dot(out1):
-				return RegexInst.Dot(RegexCompiler.shiftTarget(out1, fromIdx, toIdx, delta));
-			case RegexInst.Class(negated, lo, hi, out1):
-				return RegexInst.Class(negated, lo, hi, RegexCompiler.shiftTarget(out1, fromIdx, toIdx, delta));
-			case RegexInst.Split(out1, out2):
-				return RegexInst.Split(RegexCompiler.shiftTarget(out1, fromIdx, toIdx, delta), RegexCompiler.shiftTarget(out2, fromIdx, toIdx, delta));
-			case RegexInst.Jmp(out1):
-				return RegexInst.Jmp(RegexCompiler.shiftTarget(out1, fromIdx, toIdx, delta));
-			case RegexInst.AnchorStart(out1):
-				return RegexInst.AnchorStart(RegexCompiler.shiftTarget(out1, fromIdx, toIdx, delta));
-			case RegexInst.AnchorEnd(out1):
-				return RegexInst.AnchorEnd(RegexCompiler.shiftTarget(out1, fromIdx, toIdx, delta));
-			case RegexInst.Match:
-				return RegexInst.Match;
+	/// The text it was compiled from.
+	@inline @realtime public string pattern { get => self.source; }
+
+	/// Whether there is a match anywhere in `text`.
+	public bool isMatch(string text) {
+		return RegexSearch(self.program, text).find(0, true) != null;
+	}
+
+	/// The first match that starts at byte `from` or later, or `null`. What is before `from` still counts for `^`
+	/// and `\b`.
+	public RegexMatch? find(string text, i64 from = 0) {
+		if (from < 0 || from > text.length) {
+			return null;
 		}
+		return RegexSearch(self.program, text).find(from);
 	}
 
-	private static RegexInst patchOut1(RegexInst inst, i64 target) {
-		switch (inst) {
-			case RegexInst.Char(ch, _):
-				return RegexInst.Char(ch, target);
-			case RegexInst.Dot(_):
-				return RegexInst.Dot(target);
-			case RegexInst.Class(negated, lo, hi, _):
-				return RegexInst.Class(negated, lo, hi, target);
-			case RegexInst.Split(_, out2):
-				return RegexInst.Split(target, out2);
-			case RegexInst.Jmp(_):
-				return RegexInst.Jmp(target);
-			case RegexInst.AnchorStart(_):
-				return RegexInst.AnchorStart(target);
-			case RegexInst.AnchorEnd(_):
-				return RegexInst.AnchorEnd(target);
-			case RegexInst.Match:
-				return RegexInst.Match;
-		}
-	}
-
-	private static RegexInst patchOut2(RegexInst inst, i64 target) {
-		switch (inst) {
-			case RegexInst.Split(out1, _):
-				return RegexInst.Split(out1, target);
-			case RegexInst.Char(_, _):
-				return inst;
-			case RegexInst.Dot(_):
-				return inst;
-			case RegexInst.Class(_, _, _, _):
-				return inst;
-			case RegexInst.Jmp(_):
-				return inst;
-			case RegexInst.AnchorStart(_):
-				return inst;
-			case RegexInst.AnchorEnd(_):
-				return inst;
-			case RegexInst.Match:
-				return inst;
-		}
-	}
-
-	public void compile() {
-		var (s, e) = self.parseAlt();
-		if (self.pos < self.pat.length) {
-			throw FormatError("unexpected ')' in regex pattern");
-		}
-		i64 m = self.emit(RegexInst.Match);
-		self.patchEnd(e, m);
-		// Ensure entry is instruction 0.
-		if (s != 0) {
-			i64 oldLen = self.code.length;
-			Vector<RegexInst> shifted = Vector<RegexInst>(oldLen + 1);
-			shifted.push(RegexInst.Jmp(s + 1));
-			for inst in self.code {
-				shifted.push(RegexCompiler.offsetInst(inst, 0, oldLen, 1));
-			}
-			self.code = shifted;
-		}
-	}
-
-	private i64 emit(RegexInst inst) {
-		if (self.code.length >= 4096) {
-			throw FormatError("regex pattern exceeds maximum NFA instruction budget");
-		}
-		i64 idx = self.code.length;
-		self.code.push(inst);
-		return idx;
-	}
-
-	private void patchEnd(Vector<i64> exits, i64 target) {
-		for raw in exits {
-			if (raw >= 0) {
-				self.code[raw] = RegexCompiler.patchOut1(self.code[raw], target);
-			} else {
-				i64 idx = -raw - 1;
-				self.code[idx] = RegexCompiler.patchOut2(self.code[idx], target);
-			}
-		}
-	}
-
-	private (i64, Vector<i64>) emptyFrag() {
-		i64 j = self.emit(RegexInst.Jmp(-1));
-		Vector<i64> ex = [j];
-		return (j, ex);
-	}
-
-	private (i64, Vector<i64>) parseAlt() {
-		var (start, exits) = self.parseConcat();
-		while (self.pos < self.pat.length && self.pat.byteAt(self.pos) == '|') {
-			self.pos += 1;
-			var (rStart, rExits) = self.parseConcat();
-			i64 sp = self.emit(RegexInst.Split(start, rStart));
-			start = sp;
-			exits.extend(rExits);
-		}
-		return (start, exits);
-	}
-
-	private (i64, Vector<i64>) parseConcat() {
-		bool hasAny = false;
-		i64 start = 0;
-		Vector<i64> exits = Vector<i64>();
-		while (self.pos < self.pat.length) {
-			u8 ch = self.pat.byteAt(self.pos);
-			if (ch == '|' || ch == ')') {
+	/// Every match from left to right. None overlaps the one before it.
+	public Vector<RegexMatch> findAll(string text) {
+		Vector<RegexMatch> found = Vector<RegexMatch>();
+		RegexSearch search = RegexSearch(self.program, text);
+		i64 from = 0;
+		while (from <= text.length) {
+			RegexMatch? match = search.find(from);
+			if (match == null) {
 				break;
 			}
-			var (aStart, aExits) = self.parseRepeat();
-			if (!hasAny) {
-				start = aStart;
-				exits = aExits;
-				hasAny = true;
-			} else {
-				self.patchEnd(exits, aStart);
-				exits = aExits;
+			found.push(match);
+			from = match.end;
+			if (match.end == match.start) {
+				var (_, size) = search.characterAt(from);
+				from += size;
 			}
 		}
-		if (!hasAny) {
-			return self.emptyFrag();
-		}
-		return (start, exits);
+		return found;
 	}
 
-	private (i64, Vector<i64>) cloneSub(i64 fromIdx, i64 toIdx, Vector<i64> origExits) {
-		i64 subLen = toIdx - fromIdx;
-		if (subLen > 4096 - self.code.length) {
-			throw FormatError("regex pattern exceeds maximum NFA instruction budget");
-		}
-		i64 base = self.code.length;
-		i64 delta = base - fromIdx;
-		for (i64 i = fromIdx; i < toIdx; i += 1) {
-			self.code.push(RegexCompiler.offsetInst(self.code[i], fromIdx, toIdx, delta));
-		}
-		Vector<i64> newExits = Vector<i64>(origExits.length);
-		for raw in origExits {
-			if (raw >= 0) {
-				newExits.push(raw + delta);
-			} else {
-				newExits.push(-((-raw - 1) + delta) - 1);
-			}
-		}
-		return (base, newExits);
+	/// `text` with `replacement` in place of every match. Nothing in `replacement` has a special meaning.
+	public string replaceAll(string text, string replacement) {
+		return self.replaceEach(text, (RegexMatch match) => replacement);
 	}
 
-	private (i64, Vector<i64>) parseRepeat() {
-		i64 atomStartIdx = self.code.length;
-		var (start, exits) = self.parseAtom();
-		i64 atomEndIdx = self.code.length;
-		if (self.pos >= self.pat.length) {
-			return (start, exits);
+	/// `text` with what `replace` returns for each match in its place.
+	public string replaceEach(string text, Function<string(RegexMatch)> replace) {
+		StringBuilder out = StringBuilder(text.length);
+		i64 copied = 0;
+		for match in self.findAll(text) {
+			out.append(text.slice(copied, match.start));
+			out.append(replace(match));
+			copied = match.end;
 		}
-		u8 q = self.pat.byteAt(self.pos);
-		if (q == '*') {
-			self.pos += 1;
-			i64 sp = self.emit(RegexInst.Split(start, -1));
-			self.patchEnd(exits, sp);
-			Vector<i64> out = [-sp - 1];
-			return (sp, out);
-		}
-		if (q == '+') {
-			self.pos += 1;
-			i64 sp = self.emit(RegexInst.Split(start, -1));
-			self.patchEnd(exits, sp);
-			Vector<i64> out = [-sp - 1];
-			return (start, out);
-		}
-		if (q == '?') {
-			self.pos += 1;
-			i64 sp = self.emit(RegexInst.Split(start, -1));
-			exits.push(-sp - 1);
-			return (sp, exits);
-		}
-		if (q == '{') {
-			i64 saved = self.pos;
-			var (ok, minR, maxR) = self.tryParseBraceQuantifier();
-			if (ok) {
-				return self.buildBoundedRepeat(atomStartIdx, atomEndIdx, start, exits, minR, maxR);
-			}
-			self.pos = saved;
-		}
-		return (start, exits);
-	}
-
-	private (bool, i64, i64) tryParseBraceQuantifier() {
-		self.pos += 1;
-		i64 n = self.pat.length;
-		if (self.pos >= n || !Ascii.isDigit(self.pat.byteAt(self.pos))) {
-			return (false, 0, 0);
-		}
-		i64 lo = 0;
-		while (self.pos < n && Ascii.isDigit(self.pat.byteAt(self.pos))) {
-			lo = lo * 10 + i64(self.pat.byteAt(self.pos) - '0');
-			if (lo > 256) {
-				throw FormatError("regex quantifier count exceeds limit (256)");
-			}
-			self.pos += 1;
-		}
-		if (self.pos < n && self.pat.byteAt(self.pos) == '}') {
-			self.pos += 1;
-			return (true, lo, lo);
-		}
-		if (self.pos >= n || self.pat.byteAt(self.pos) != ',') {
-			return (false, 0, 0);
-		}
-		self.pos += 1;
-		if (self.pos < n && self.pat.byteAt(self.pos) == '}') {
-			self.pos += 1;
-			return (true, lo, -1);
-		}
-		if (self.pos >= n || !Ascii.isDigit(self.pat.byteAt(self.pos))) {
-			return (false, 0, 0);
-		}
-		i64 hi = 0;
-		while (self.pos < n && Ascii.isDigit(self.pat.byteAt(self.pos))) {
-			hi = hi * 10 + i64(self.pat.byteAt(self.pos) - '0');
-			if (hi > 256) {
-				throw FormatError("regex quantifier count exceeds limit (256)");
-			}
-			self.pos += 1;
-		}
-		if (self.pos >= n || self.pat.byteAt(self.pos) != '}') {
-			return (false, 0, 0);
-		}
-		if (hi < lo) {
-			throw FormatError("invalid regex quantifier bounds");
-		}
-		self.pos += 1;
-		return (true, lo, hi);
-	}
-
-	private (i64, Vector<i64>) buildBoundedRepeat(i64 fromIdx, i64 toIdx, i64 firstStart, Vector<i64> firstExits, i64 minR, i64 maxR) {
-		if (minR == 0 && maxR == 0) {
-			return self.emptyFrag();
-		}
-		i64 subLen = toIdx - fromIdx;
-		i64 copies = maxR < 0 ? (minR + 1) : maxR;
-		if (copies > 1 && subLen > 0 && (copies - 1) > (4096 - self.code.length) / subLen) {
-			throw FormatError("regex pattern exceeds maximum NFA instruction budget");
-		}
-		bool started = false;
-		i64 chainStart = 0;
-		Vector<i64> chainExits = Vector<i64>();
-		for (i64 i = 0; i < minR; i += 1) {
-			i64 s = firstStart;
-			Vector<i64> ex = firstExits;
-			if (i > 0) {
-				var (cs, cex) = self.cloneSub(fromIdx, toIdx, firstExits);
-				s = cs + (firstStart - fromIdx);
-				ex = cex;
-			}
-			if (!started) {
-				chainStart = s;
-				chainExits = ex;
-				started = true;
-			} else {
-				self.patchEnd(chainExits, s);
-				chainExits = ex;
-			}
-		}
-		if (maxR < 0) {
-			i64 s = firstStart;
-			Vector<i64> ex = firstExits;
-			if (minR > 0) {
-				var (cs, cex) = self.cloneSub(fromIdx, toIdx, firstExits);
-				s = cs + (firstStart - fromIdx);
-				ex = cex;
-			}
-			i64 sp = self.emit(RegexInst.Split(s, -1));
-			self.patchEnd(ex, sp);
-			Vector<i64> tailEx = [-sp - 1];
-			if (!started) {
-				return (sp, tailEx);
-			}
-			self.patchEnd(chainExits, sp);
-			return (chainStart, tailEx);
-		}
-		for (i64 i = minR; i < maxR; i += 1) {
-			i64 s = firstStart;
-			Vector<i64> ex = firstExits;
-			if (i > 0) {
-				var (cs, cex) = self.cloneSub(fromIdx, toIdx, firstExits);
-				s = cs + (firstStart - fromIdx);
-				ex = cex;
-			}
-			i64 sp = self.emit(RegexInst.Split(s, -1));
-			ex.push(-sp - 1);
-			if (!started) {
-				chainStart = sp;
-				chainExits = ex;
-				started = true;
-			} else {
-				self.patchEnd(chainExits, sp);
-				chainExits = ex;
-			}
-		}
-		return (chainStart, chainExits);
-	}
-
-	private static void addClassEscape(Vector<u8> lo, Vector<u8> hi, u8 esc) {
-		switch (esc) {
-			case 'd':
-				lo.push('0');
-				hi.push('9');
-			case 'w':
-				lo.push('0');
-				hi.push('9');
-				lo.push('A');
-				hi.push('Z');
-				lo.push('_');
-				hi.push('_');
-				lo.push('a');
-				hi.push('z');
-			case 's':
-				lo.push('\t');
-				hi.push('\r');
-				lo.push(' ');
-				hi.push(' ');
-			case 'D':
-				lo.push(0);
-				hi.push('0' - 1);
-				lo.push('9' + 1);
-				hi.push(255);
-			case 'W':
-				lo.push(0);
-				hi.push('0' - 1);
-				lo.push('9' + 1);
-				hi.push('A' - 1);
-				lo.push('Z' + 1);
-				hi.push('_' - 1);
-				lo.push('_' + 1);
-				hi.push('a' - 1);
-				lo.push('z' + 1);
-				hi.push(255);
-			case 'S':
-				lo.push(0);
-				hi.push('\t' - 1);
-				lo.push('\r' + 1);
-				hi.push(' ' - 1);
-				lo.push(' ' + 1);
-				hi.push(255);
-			default:
-				u8 b = RegexCompiler.simpleEscapeByte(esc);
-				lo.push(b);
-				hi.push(b);
-		}
-	}
-
-	private static u8 simpleEscapeByte(u8 esc) {
-		switch (esc) {
-			case 'n':
-				return '\n';
-			case 'r':
-				return '\r';
-			case 't':
-				return '\t';
-			default:
-				return esc;
-		}
-	}
-
-	private (i64, Vector<i64>) parseAtom() {
-		u8 c = self.pat.byteAt(self.pos);
-		if (c == '(') {
-			self.depth += 1;
-			if (self.depth > self.maxDepth) {
-				throw FormatError("regex group nesting depth exceeded");
-			}
-			self.pos += 1;
-			var (s, e) = self.parseAlt();
-			if (self.pos >= self.pat.length || self.pat.byteAt(self.pos) != ')') {
-				throw FormatError("unclosed '(' in regex pattern");
-			}
-			self.pos += 1;
-			self.depth -= 1;
-			return (s, e);
-		}
-		if (c == '.') {
-			self.pos += 1;
-			i64 idx = self.emit(RegexInst.Dot(-1));
-			Vector<i64> ex = [idx];
-			return (idx, ex);
-		}
-		if (c == '^') {
-			self.pos += 1;
-			i64 idx = self.emit(RegexInst.AnchorStart(-1));
-			Vector<i64> ex = [idx];
-			return (idx, ex);
-		}
-		if (c == '$') {
-			self.pos += 1;
-			i64 idx = self.emit(RegexInst.AnchorEnd(-1));
-			Vector<i64> ex = [idx];
-			return (idx, ex);
-		}
-		if (c == '[') {
-			return self.parseCharClass();
-		}
-		if (c == '\\') {
-			self.pos += 1;
-			if (self.pos >= self.pat.length) {
-				throw FormatError("trailing backslash in regex pattern");
-			}
-			u8 esc = self.pat.byteAt(self.pos);
-			self.pos += 1;
-			if (esc == 'd' || esc == 'D' || esc == 'w' || esc == 'W' || esc == 's' || esc == 'S') {
-				bool negated = esc == 'D' || esc == 'W' || esc == 'S';
-				u8 low = Ascii.toLowerByte(esc);
-				Vector<u8> lo = Vector<u8>();
-				Vector<u8> hi = Vector<u8>();
-				RegexCompiler.addClassEscape(lo, hi, low);
-				i64 idx = self.emit(RegexInst.Class(negated, lo, hi, -1));
-				Vector<i64> ex = [idx];
-				return (idx, ex);
-			}
-			i64 idx = self.emit(RegexInst.Char(RegexCompiler.simpleEscapeByte(esc), -1));
-			Vector<i64> ex = [idx];
-			return (idx, ex);
-		}
-		if (c == '*' || c == '+' || c == '?') {
-			throw FormatError("nothing to repeat in regex pattern");
-		}
-		self.pos += 1;
-		i64 idx = self.emit(RegexInst.Char(c, -1));
-		Vector<i64> ex = [idx];
-		return (idx, ex);
-	}
-
-	private (i64, Vector<i64>) parseCharClass() {
-		self.pos += 1;
-		bool negated = false;
-		if (self.pos < self.pat.length && self.pat.byteAt(self.pos) == '^') {
-			negated = true;
-			self.pos += 1;
-		}
-		Vector<u8> lo = Vector<u8>();
-		Vector<u8> hi = Vector<u8>();
-		bool first = true;
-		while (self.pos < self.pat.length) {
-			u8 ch = self.pat.byteAt(self.pos);
-			if (ch == ']' && !first) {
-				self.pos += 1;
-				i64 idx = self.emit(RegexInst.Class(negated, lo, hi, -1));
-				Vector<i64> ex = [idx];
-				return (idx, ex);
-			}
-			first = false;
-			// POSIX character class `[:name:]` via SyntaxTables (bounded strictly to next `]`).
-			if (ch == '[' && self.pos + 1 < self.pat.length && self.pat.byteAt(self.pos + 1) == ':') {
-				i64 closePos = self.pat.indexOf(":]", self.pos + 2);
-				i64 nextBracket = self.pat.indexOf("]", self.pos + 2);
-				if (closePos >= 0 && nextBracket == closePos + 1) {
-					string cls = self.pat.slice(self.pos + 2, closePos);
-					for (i64 b = 0; b <= 127; b += 1) {
-						if (posixClassContains(cls, u8(b))) {
-							lo.push(u8(b));
-							hi.push(u8(b));
-						}
-					}
-					self.pos = closePos + 2;
-					continue;
-				}
-			}
-			if (ch == '\\' && self.pos + 1 < self.pat.length) {
-				u8 esc = self.pat.byteAt(self.pos + 1);
-				self.pos += 2;
-				if (esc == 'd' || esc == 'D' || esc == 'w' || esc == 'W' || esc == 's' || esc == 'S') {
-					RegexCompiler.addClassEscape(lo, hi, esc);
-					continue;
-				}
-				ch = RegexCompiler.simpleEscapeByte(esc);
-			} else {
-				self.pos += 1;
-			}
-			if (self.pos + 1 < self.pat.length && self.pat.byteAt(self.pos) == '-' && self.pat.byteAt(self.pos + 1) != ']') {
-				self.pos += 1;
-				u8 endCh = self.pat.byteAt(self.pos);
-				self.pos += 1;
-				if (endCh == '\\' && self.pos < self.pat.length) {
-					endCh = RegexCompiler.simpleEscapeByte(self.pat.byteAt(self.pos));
-					self.pos += 1;
-				}
-				lo.push(ch <= endCh ? ch : endCh);
-				hi.push(ch <= endCh ? endCh : ch);
-			} else {
-				lo.push(ch);
-				hi.push(ch);
-			}
-		}
-		throw FormatError("unclosed '[' character class in regex pattern");
+		out.append(text.slice(copied, text.length));
+		return out.toString();
 	}
 }
 
-/// Compiled linear-time Thompson/PikeVM NFA regular expression (guaranteed immune to ReDoS).
-public class Regex {
-	string rawPattern;
-	Vector<RegexInst> code;
+/// The places in a program that a search has reached at one place in the text, the preferred ones first, each with
+/// the bounds of the match and its groups so far.
+class RegexThreads {
+	public Vector<i64> places = Vector<i64>();
+	public Vector<i64> bounds = Vector<i64>();
 
-	Regex(string rawPattern, Vector<RegexInst> code) {
-		self.rawPattern = rawPattern;
-		self.code = code;
+	public void clear() {
+		self.places.clear();
+		self.bounds.clear();
+	}
+}
+
+/// Searches one text, with lists that it uses again for every step and every match.
+class RegexSearch {
+	RegexProgram program;
+	string text;
+	RegexThreads current = RegexThreads();
+	RegexThreads next = RegexThreads();
+	/// The step at which each instruction was last reached, so that a step takes it once.
+	Vector<i64> reached = Vector<i64>();
+	i64 step = 0;
+	/// The bounds of the thread at hand: two for the whole match, then two for each group.
+	Vector<i64> bounds = Vector<i64>();
+	/// Places still to visit. Below zero, `-1 - n` says that bound n gets back the value beneath it.
+	Vector<i64> pending = Vector<i64>();
+
+	public RegexSearch(RegexProgram program, string text) {
+		self.program = program;
+		self.text = text;
+		self.reached.resize(program.ops.length, 0);
+		self.bounds.resize((program.groups + 1) * 2, -1);
 	}
 
-	/// Compiles `pattern` into a linear-time NFA, throwing `FormatError` on invalid syntax.
-	public static Regex compile(string pattern) {
-		RegexCompiler c = RegexCompiler(pattern);
-		c.compile();
-		return Regex(pattern, c.code);
-	}
-
-	/// Original pattern text.
-	@inline @realtime public string pattern { get => self.rawPattern; }
-
-	/// Whether `pattern` matches anywhere inside `text`.
-	public bool isMatch(string text) {
-		return self.find(text, 0) != null;
-	}
-
-	/// Finds the leftmost match starting at or after byte offset `from`, or returns `null`.
-	public RegexMatch? find(string text, i64 from = 0) {
-		i64 n = text.length;
-		if (from < 0 || from > n) {
+	/// The first match from `from` on, and the longest one there, or with `any` just one that shows there is a match.
+	public RegexMatch? find(i64 from, bool any = false) {
+		Vector<i64> best = [];
+		i64 width = self.bounds.length;
+		i64 pos = from;
+		self.current.clear();
+		self.step += 1;
+		while (true) {
+			if (best.length == 0) {
+				// A match can start here. It comes after every one that started earlier.
+				for (i64 at = 0; at < width; at += 1) {
+					self.bounds[at] = -1;
+				}
+				self.bounds[0] = pos;
+				self.follow(self.program.start, pos, self.current);
+			}
+			var (c, size) = pos < self.text.length ? self.characterAt(pos) : (-1, 0);
+			RegexThreads threads = self.current;
+			self.next.clear();
+			self.step += 1;
+			for (i64 at = 0; at < threads.places.length; at += 1) {
+				i64 place = threads.places[at];
+				i64 row = at * width;
+				i64 start = threads.bounds[row];
+				if (best.length > 0 && start > best[0]) {
+					break;
+				}
+				if (self.program.ops[place] == RegexOp.Match) {
+					best = threads.bounds.slice(row, row + width);
+					best[1] = pos;
+					if (any) {
+						break;
+					}
+				} else if (size > 0 && self.accepts(place, c)) {
+					for (i64 bound = 0; bound < width; bound += 1) {
+						self.bounds[bound] = threads.bounds[row + bound];
+					}
+					self.follow(self.program.next[place], pos + size, self.next);
+				}
+			}
+			self.current = self.next;
+			self.next = threads;
+			if (size == 0 || (best.length > 0 && (any || self.current.places.length == 0))) {
+				break;
+			}
+			pos += size;
+		}
+		if (best.length == 0) {
 			return null;
 		}
-		i64 numStates = self.code.length;
-		Vector<i64> visited = Vector<i64>(numStates);
-		visited.resize(numStates, 0);
-		Vector<i64> curStates = Vector<i64>(numStates);
-		Vector<i64> curStarts = Vector<i64>(numStates);
-		Vector<i64> nextStates = Vector<i64>(numStates);
-		Vector<i64> nextStarts = Vector<i64>(numStates);
-		i64 gen = 0;
-		i64 bestStart = -1;
-		i64 bestEnd = -1;
-		for (i64 pos = from; pos <= n; pos += 1) {
-			gen += 1;
-			// Only seed a fresh match start at `pos` if we haven't already found an earlier match start.
-			if (bestStart < 0) {
-				self.addState(0, pos, pos, n, visited, gen, curStates, curStarts);
-			}
-			// Check for matches at `pos` (leftmost start wins; longer end wins for same start).
-			for (i64 i = 0; i < curStates.length; i += 1) {
-				i64 pc = curStates[i];
-				i64 st = curStarts[i];
-				switch (self.code[pc]) {
-					case RegexInst.Match:
-						if (bestStart < 0 || st < bestStart || (st == bestStart && pos > bestEnd)) {
-							bestStart = st;
-							bestEnd = pos;
-						}
-					case RegexInst.Char(_, _):
-						break;
-					case RegexInst.Dot(_):
-						break;
-					case RegexInst.Class(_, _, _, _):
-						break;
-					case RegexInst.Split(_, _):
-						break;
-					case RegexInst.Jmp(_):
-						break;
-					case RegexInst.AnchorStart(_):
-						break;
-					case RegexInst.AnchorEnd(_):
-						break;
-				}
-			}
-			if (pos == n) {
-				break;
-			}
-			u8 b = text.byteAt(pos);
-			nextStates.clear();
-			nextStarts.clear();
-			gen += 1;
-			for (i64 i = 0; i < curStates.length; i += 1) {
-				i64 pc = curStates[i];
-				i64 st = curStarts[i];
-				if (bestStart >= 0 && st > bestStart) {
-					continue;
-				}
-				switch (self.code[pc]) {
-					case RegexInst.Char(ch, out1):
-						if (b == ch) {
-							self.addState(out1, st, pos + 1, n, visited, gen, nextStates, nextStarts);
-						}
-					case RegexInst.Dot(out1):
-						if (b != '\n') {
-							self.addState(out1, st, pos + 1, n, visited, gen, nextStates, nextStarts);
-						}
-					case RegexInst.Class(negated, lo, hi, out1):
-						bool hit = false;
-						for (i64 k = 0; k < lo.length; k += 1) {
-							if (b >= lo[k] && b <= hi[k]) {
-								hit = true;
-								break;
-							}
-						}
-						if (negated ? !hit : hit) {
-							self.addState(out1, st, pos + 1, n, visited, gen, nextStates, nextStarts);
-						}
-					case RegexInst.Split(_, _):
-						break;
-					case RegexInst.Jmp(_):
-						break;
-					case RegexInst.AnchorStart(_):
-						break;
-					case RegexInst.AnchorEnd(_):
-						break;
-					case RegexInst.Match:
-						break;
-				}
-			}
-			Vector<i64> ts = curStates;
-			curStates = nextStates;
-			nextStates = ts;
-			Vector<i64> tst = curStarts;
-			curStarts = nextStarts;
-			nextStarts = tst;
-			if (bestStart >= 0 && curStates.length == 0) {
-				break;
-			}
-		}
-		if (bestStart < 0) {
-			return null;
-		}
-		return RegexMatch(bestStart, bestEnd, text.slice(bestStart, bestEnd));
+		return RegexMatch(best[0], best[1], self.text.slice(best[0], best[1]), self.text, best.slice(2, width));
 	}
 
-	/// Finds all non-overlapping matches in `text` from left to right.
-	public Vector<RegexMatch> findAll(string text) {
-		Vector<RegexMatch> out = Vector<RegexMatch>();
-		i64 pos = 0;
-		while (pos <= text.length) {
-			RegexMatch? m = self.find(text, pos);
-			if (m == null) {
-				break;
-			}
-			out.push(m);
-			pos = m.end > m.start ? m.end : (m.end + 1);
+	/// The character at `pos` and its size in bytes. Broken UTF-8 is the character -1, and so is the end.
+	public (i64, i64) characterAt(i64 pos) {
+		if (pos >= self.text.length) {
+			return (-1, 1);
 		}
-		return out;
+		u8 byte = self.text.byteAt(pos);
+		if (byte < 128) {
+			return (i64(byte), 1);
+		}
+		var (c, size) = UTF8.decodeNextString(self.text, pos);
+		return (i64(c), size);
 	}
 
-	/// Replaces every non-overlapping match in `text` with `replacement`.
-	public string replaceAll(string text, string replacement) {
-		Vector<RegexMatch> matches = self.findAll(text);
-		if (matches.length == 0) {
-			return text;
+	private bool accepts(i64 place, i64 c) {
+		i64 value = self.program.values[place];
+		switch (self.program.ops[place]) {
+			case RegexOp.Character:
+				return c == value;
+			case RegexOp.Any:
+				return c != '\n';
+			default:
+				return self.program.sets[value].has(c);
 		}
-		StringBuilder sb = StringBuilder(text.length);
-		i64 cursor = 0;
-		for m in matches {
-			if (m.start > cursor) {
-				sb.append(text.slice(cursor, m.start));
-			}
-			sb.append(replacement);
-			cursor = m.end;
-		}
-		if (cursor < text.length) {
-			sb.append(text.slice(cursor, text.length));
-		}
-		return sb.toString();
 	}
 
-	private void addState(i64 pc, i64 matchStart, i64 pos, i64 textLen, Vector<i64> visited, i64 gen, Vector<i64> outPc, Vector<i64> outStart) {
-		Vector<i64> stack = [pc];
-		while (stack.length > 0) {
-			i64? popped = stack.pop();
-			if (popped == null || popped < 0) {
+	/// Whether the byte at `pos` belongs to a word. Every such character has one byte.
+	private bool isWord(i64 pos) {
+		return pos >= 0 && pos < self.text.length && (Ascii.isAlphaNum(self.text.byteAt(pos)) || self.text.byteAt(pos) == '_');
+	}
+
+	/// Adds every instruction to `threads` that takes a character or ends the match and that `start` leads to at `pos`.
+	private void follow(i64 start, i64 pos, RegexThreads threads) {
+		RegexProgram program = self.program;
+		self.pending.push(start);
+		while (true) {
+			i64? popped = self.pending.pop();
+			if (popped == null) {
+				return;
+			}
+			i64 place = popped;
+			if (place < 0) {
+				self.bounds[-1 - place] = self.pending.pop() || -1;
 				continue;
 			}
-			i64 cur = popped;
-			if (visited[cur] == gen) {
+			if (self.reached[place] == self.step) {
 				continue;
 			}
-			visited[cur] = gen;
-			bool emit = false;
-			switch (self.code[cur]) {
-				case RegexInst.Jmp(out1):
-					stack.push(out1);
-				case RegexInst.Split(out1, out2):
-					stack.push(out2);
-					stack.push(out1);
-				case RegexInst.AnchorStart(out1):
-					if (pos == 0) {
-						stack.push(out1);
-					}
-				case RegexInst.AnchorEnd(out1):
-					if (pos == textLen) {
-						stack.push(out1);
-					}
-				case RegexInst.Char(_, _):
-					emit = true;
-				case RegexInst.Dot(_):
-					emit = true;
-				case RegexInst.Class(_, _, _, _):
-					emit = true;
-				case RegexInst.Match:
-					emit = true;
+			self.reached[place] = self.step;
+			bool open = true;
+			switch (program.ops[place]) {
+				case RegexOp.Jump:
+					open = true;
+				case RegexOp.Split:
+					self.pending.push(program.other[place]);
+				case RegexOp.Save:
+					i64 bound = program.values[place];
+					self.pending.push(self.bounds[bound]);
+					self.pending.push(-1 - bound);
+					self.bounds[bound] = pos;
+				case RegexOp.TextStart:
+					open = pos == 0;
+				case RegexOp.TextEnd:
+					open = pos == self.text.length;
+				case RegexOp.WordEdge:
+					open = self.isWord(pos - 1) != self.isWord(pos);
+				case RegexOp.NoWordEdge:
+					open = self.isWord(pos - 1) == self.isWord(pos);
+				default:
+					open = false;
+					threads.places.push(place);
+					threads.bounds.extend(self.bounds);
 			}
-			if (emit) {
-				outPc.push(cur);
-				outStart.push(matchStart);
+			if (open) {
+				self.pending.push(program.next[place]);
 			}
 		}
 	}
