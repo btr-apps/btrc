@@ -287,7 +287,7 @@ void main() {
 	Expect.equal(rep.totalEdges, 5);
 	Expect.equal(rep.visitedEdges, 5);
 	Expect.near(rep.stateCoveragePct, 100.0, 1e-6);
-	Expect.near(rep.edgeCoveragePct, 100.0, 1e-6);
+	Expect.near(rep.edgeCoveragePct || 0.0, 100.0, 1e-6);
 	Expect.isTrue(JSON.asObject(rep.toJSONValue()) != null);
 	Expect.isTrue(JSON.asObject(JSON.parse(rep.toJSON())) != null);
 	Console.print(true);
@@ -296,7 +296,7 @@ void main() {
 	QaCoverageReport mk1 = suite.runMonkey(1337, 30);
 	QaCoverageReport mk2 = suite.runMonkey(1337, 30);
 	QaCoverageReport mk3 = suite.runMonkey(9001, 30);
-	Expect.isTrue(mk1.passed && mk2.passed && mk1.trace.length == 30 && mk2.trace.length == 30);
+	Expect.isTrue(mk1.passed && mk2.passed && mk1.executedSteps == 30 && mk2.executedSteps == 30 && mk1.trace[0] == "<reset>");
 	bool identical = true;
 	bool differs = false;
 	for (i64 i = 0; i < 30; i += 1) {

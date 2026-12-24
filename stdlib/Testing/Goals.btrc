@@ -331,11 +331,11 @@ public class GoalReport {
 		return v >= 0 ? v : 0;
 	} }
 
-	/// Weighted completion progress percentage (`0.0..100.0`).
-	@inline @realtime public f64 progressPercent { get => self.totalWeightVal > 0 ? (f64(self.passedWeightVal) * 100.0) / f64(self.totalWeightVal) : 100.0; }
+	/// Weighted completion progress percentage (`0.0..100.0`), which is 0 without goals.
+	@inline @realtime public f64 progressPercent { get => self.totalWeightVal > 0 ? (f64(self.passedWeightVal) * 100.0) / f64(self.totalWeightVal) : 0.0; }
 
-	/// Whether every goal passed with zero failures and zero pending items.
-	@inline @realtime public bool allPassed { get => self.failedCountVal == 0 && self.pendingCountVal == 0; }
+	/// Whether there are goals and every one of them passed.
+	@inline @realtime public bool allPassed { get => self.passedCountVal > 0 && self.passedCountVal == self.evalList.length; }
 
 	/// Serializes this report into a `JSONValue.Object`.
 	public JSONValue toJSONValue() {

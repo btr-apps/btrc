@@ -191,7 +191,6 @@ void main() {
 class Runs(Programs):
     maxDiff = None
 
-    @unittest.expectedFailure  # the monkey has no budget, the suite gets a frame of the resize sweep, and nobody's stalls are 0
     def test_the_harness_holds_every_part_to_the_budget(self):
         self.assertEqual(self.lines(NODES + """import Library.Testing.Measure;
 
@@ -221,7 +220,7 @@ void main() {
 				}
 			});
 			session.sync();
-			QaSuite steps = suite(budget, what == "slow suite");
+			QaSuite? steps = what == "slow click" ? null : suite(budget, what == "slow suite");
 			AutoQaReport report = AutoQaHarness.runHeadlessSuite(session, 320.0, 240.0, 640.0, 400.0, 3, 5, 12, null, budget, steps);
 			Console.print(f"{what}: {report.passed} {codes(report.violations)} {report.telemetryStats.sampleCount}");
 			Console.print(report.toJSON().contains("\\"watchdog_stalls\\": \\"not measured\\""));
@@ -231,7 +230,6 @@ void main() {
 """, UI), ["fast: true passes 15", "true", "slow suite: false frame_budget hitch_count 15", "true",
            "slow click: false frame_budget hitch_count 15", "true"])
 
-    @unittest.expectedFailure  # each of these passes
     def test_a_run_that_did_nothing_fails(self):
         self.assertEqual(self.lines(NODES + """import Library.Testing.Goals;
 import Library.UI.PixelSurface;
@@ -270,13 +268,14 @@ void main() {
 	show(alone.runMonkey(1, 50));
 	GoalReport none = GoalRegistry().evaluate(Map<string, f64>());
 	Console.print(f"{none.allPassed} {none.progressPercent}");
-	Console.print(codes(UiMonkey.benchmarkPlayback(Picture(true), 1, UiTelemetry(120.0)).violations));
-	Console.print(codes(UiMonkey.benchmarkPlayback(Picture(false), 1, UiTelemetry(120.0)).violations));
+	Vector<bool> each = [true, false];
+	for blank in each {
+		Console.print(codes(UiMonkey.benchmarkPlayback(Picture(blank), 1, UiTelemetry(120.0)).violations).contains("empty_framebuffer"));
+	}
 }
 """, UI), ["false nothing_to_cover 0 true", "false walk_did_nothing 0 true", "false walk_did_nothing 0 false",
-           "true passes 50 false", "false 0", "empty_framebuffer", "passes"])
+           "true passes 50 false", "false 0", "true", "false"])
 
-    @unittest.expectedFailure  # the trace leaves out where the walk started over
     def test_a_walk_can_be_repeated_from_its_trace(self):
         self.assertEqual(self.lines("""import Library.Testing.QaSuite;
 
@@ -305,7 +304,6 @@ void main() {
 }
 """)[-1:], ["12 true true"])
 
-    @unittest.expectedFailure  # the address is 0
     def test_a_stall_says_when_nobody_gave_its_address(self):
         self.assertEqual(self.lines("""import Library.Testing.QaTables;
 import Library.Testing.UiWatchdog;
