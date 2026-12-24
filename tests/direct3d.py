@@ -6,6 +6,8 @@ dxcompiler.dll that comes with Microsoft Edge, so nothing is installed or downlo
 
 from __future__ import annotations
 
+import base64
+import io
 import os
 import shutil
 import subprocess
@@ -213,17 +215,15 @@ Expand-Archive work.zip . -Force
 $dll = Get-ChildItem "C:\Program Files (x86)\Microsoft\Edge*" -Recurse -Filter dxcompiler.dll | Select-Object -First 1
 Get-Content jobs.txt | ForEach-Object { "== $_"; & .\run.exe $dll.FullName $_ }
 Compress-Archive -Path *.out -DestinationPath results.zip -Force
+"== results"
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("$pwd\results.zip"), "InsertLineBreaks")
+cmd /c exit 0
 """
 
 
-def run(script: str, folder: Path, jobs: list[str], seconds: int = 600) -> dict[str, str]:
-    """Runs the jobs in a guest of their own, which is stopped however that ends: what each printed. The files that
-    they wrote are in the folder afterwards. `script` is `windows-live.sh` or one with the same commands."""
-    def guest(*args: str, limit: int = 900) -> str:
-        done = subprocess.run(["bash", script, *args], capture_output=True, text=True, errors="replace", timeout=limit)
-        assert done.returncode == 0, f"{args[0]}: {done.stdout[-2000:]}{done.stderr[-2000:]}"
-        return done.stdout
-
+def run(script: str, folder: Path, jobs: list[str], seconds: int = 600, wait: int = 7200) -> dict[str, str]:
+    """Runs the jobs in a guest of their own: what each printed. The files that they wrote are in the folder afterwards.
+    `script` is `windows-live.sh` or one with the same `once <folder> <seconds> <command>`, which waits for its turn."""
     zig = shutil.which("zig") or find_oracle("/nix/store/*-zig-0*/bin/zig")
     assert zig, "zig compiles the program that runs the shaders"
     (folder / "run.c").write_text(RUNNER)
@@ -235,14 +235,10 @@ def run(script: str, folder: Path, jobs: list[str], seconds: int = 600) -> dict[
     with zipfile.ZipFile(sent / "work.zip", "w", zipfile.ZIP_DEFLATED) as archive:
         for path in sorted(folder.iterdir()):
             archive.write(path, path.name)
-    guest("start")  # it refuses while another guest runs
-    try:
-        guest("send", str(sent))
-        printed = guest("run", str(seconds), COMMAND)
-        guest("get", "C:/btrc/live/results.zip", str(folder))
-    finally:
-        guest("stop")
-    with zipfile.ZipFile(folder / "results.zip") as archive:
+    done = subprocess.run(["bash", script, "once", str(sent), str(seconds), COMMAND], capture_output=True, text=True,
+                          errors="replace", timeout=wait)
+    printed, _, results = done.stdout.replace("\r", "").partition("== results\n")
+    assert done.returncode == 0 and results, f"{printed[-2000:]}{done.stderr[-2000:]}"
+    with zipfile.ZipFile(io.BytesIO(base64.b64decode(results))) as archive:
         archive.extractall(folder)
-    texts = printed.replace("\r", "").split("== ")[1:]
-    return {job: text.partition("\n")[2].strip() for job, text in zip(jobs, texts, strict=True)}
+    return {job: text.partition("\n")[2].strip() for job, text in zip(jobs, printed.split("== ")[1:], strict=True)}
