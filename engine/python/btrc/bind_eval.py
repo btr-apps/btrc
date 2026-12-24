@@ -107,7 +107,7 @@ def eval_pp_cond(toks: list[str], s_true: frozenset[str], s_false: frozenset[str
         if pos < n and toks[pos] == "(":
             pos, val = _skip_parens(toks, pos), 0
         else:
-            val = 1 if t in s_true else (-1 if (t in s_false or t == "0") else 0)
+            val = 1 if (t in s_true or t == "1") else (-1 if (t in s_false or t == "0") else 0)
         if pos < n and toks[pos] in PP_CMP:
             while pos < n and toks[pos] not in ("&&", "||", ")", "?", ":", ","):
                 pos = _skip_parens(toks, pos) if toks[pos] == "(" else pos + 1
@@ -336,7 +336,8 @@ def _wrap_int(val: int, k: int, strict: bool = False) -> tuple[int, int] | None:
 def eval_int_typed(expr: str, known: dict[str, int | tuple[int, int]],
                    cast_types: frozenset[str] = frozenset(),
                    cast_ranges: dict[str, tuple[int, int]] | None = None,
-                   drop_quals: frozenset[str] = frozenset()) -> tuple[int, int] | None:
+                   drop_quals: frozenset[str] = frozenset(),
+                   int_macros: frozenset[str] = frozenset()) -> tuple[int, int] | None:
     """Evaluates C integer constant expressions with C11 §6.3.1.8 conversions and returns `(val, kind)`."""
     toks = EVAL_TOKEN.findall(expr.strip())
     if not toks or len(toks) > 48:
@@ -395,6 +396,13 @@ def eval_int_typed(expr: str, known: dict[str, int | tuple[int, int]],
                     return None
                 return convert_c_const(v[0], rng)
             pos += 1
+            v = parse_level(0)
+            if v is None or pos >= len(toks) or toks[pos] != ")":
+                return None
+            pos += 1
+            return v
+        if t in int_macros and pos + 1 < len(toks) and toks[pos + 1] == "(":
+            pos += 2
             v = parse_level(0)
             if v is None or pos >= len(toks) or toks[pos] != ")":
                 return None

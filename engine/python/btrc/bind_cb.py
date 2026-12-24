@@ -13,7 +13,7 @@ from .bind_com import emit_cb_call, emit_com_call
 from .bind_rec import emit_record, is_id, norm_c_abi, resolve_params, resolve_scalar_result
 from .bind_report import check_bind
 from .bind_rules import format_c_abi, resolve_alias
-from .bind_valrec import emit_value_record, order_records, register_value_records
+from .bind_valrec import emit_value_record, order_records, rec_tag_aliases, register_value_records
 from .conventions import C_ABI_RE, BindingError, ClassifiedModule, Convention, RawFunc, RawUnit, Surface
 
 OBJC_SEL_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_:]*\Z")
@@ -119,11 +119,12 @@ def collect_views_and_cbs(entry: dict, surf: Surface) -> tuple[dict[str, str], f
     return views, cbs
 
 
-def prepare_convention(conv: Convention, entry: dict, surf: Surface) -> tuple[Convention, set[str]]:
+def prepare_convention(conv: Convention, entry: dict, surf: Surface,
+                       unit: RawUnit | None = None) -> tuple[Convention, set[str]]:
     """Augments `conv` with synthetic handle rules for declared records, arrays, delegates, and COM sinks."""
     extra_handles = []
     skip = set()
-    tmaps, has_valrec = register_value_records(conv, entry)
+    tmaps, has_valrec = register_value_records(conv, entry, unit)
     ptr_t, c_vp = surf.part("module", "rawPtr"), surf.part("cb", "cVoidPtr")
     t_b, f_b = surf.part("wrapper", "trueBool"), surf.part("wrapper", "zeroBool")
     st_kw, un_kw, c_tok = conv.first_token("struct_kw"), conv.first_token("union_kw"), conv.first_token("const_tok")
@@ -149,8 +150,8 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface) -> tuple[Co
                                       "cType": ahc, "noAggregate": f_b, "unify": t_b, "_synthetic": t_b})
         elif rec.get("array-handle-pattern") or rec.get("array-handle-c-type"):
             raise BindingError("E0144", f"record '{name}' array-handle-* requires array = true")
-        extra_handles.append({**base, "pattern": f"^{c_pfx}{re.escape(tag)}\\s*\\*$", "cType": f"{ct} *",
-                              "recTag": rtag})
+        alt = "|".join(re.escape(n) for n in rec_tag_aliases(tag, unit))
+        extra_handles.append({**base, "pattern": f"^{c_pfx}(?:{alt})\\s*\\*$", "cType": f"{ct} *", "recTag": rtag})
         if pat := rec.get("handle-pattern", ""):
             _compile_pat(pat, name)
             hc = norm_c_abi(rec.get("handle-c-type", f"{ct} *"), "handle-c-type")

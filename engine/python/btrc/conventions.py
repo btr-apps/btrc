@@ -188,6 +188,7 @@ class RawType:
     closeable: bool = False
     eval_failed: bool = False
     header: str = ""
+    c_tag: str = ""
 
 
 @dataclass

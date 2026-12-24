@@ -9,7 +9,7 @@ from __future__ import annotations
 from . import bind_handles as bhand, bind_report as brep, bind_rules as br
 from .bind_rec import C_FIELD_RE, _reverse_c_type, check_scalar_type, is_id, norm_c_abi
 from .bind_report import check_bind
-from .conventions import BindingError, BoundParam, Convention, RawParam, RawTypeRef, Surface
+from .conventions import BindingError, BoundParam, Convention, RawParam, RawTypeRef, RawUnit, Surface
 
 VALREC_FORBID = ("alloc", "destroy", "release", "closes", "handle-pattern", "handle-c-type",
                  "view", "array", "array-handle-pattern", "array-handle-c-type")
@@ -117,10 +117,27 @@ def order_records(records: list[dict]) -> list[dict]:
     return [*ordered_vals, *(r for r in records if not r.get("by-value"))]
 
 
-def register_value_records(conv: Convention, entry: dict) -> tuple[dict[str, dict[str, str]], bool]:
+def rec_tag_aliases(tag: str, unit: RawUnit | None) -> list[str]:
+    """Collects `tag` plus any underlying C typedef/struct/union tag aliases in `unit`."""
+    names, cur = [tag], tag
+    for _ in range(8):
+        if unit is None or (td := unit.types.get(cur)) is None:
+            break
+        nxt = (td.target.base if td.kind == "type_alias" and td.target and td.target.pointers == 0
+               else (td.c_tag if td.c_tag and td.c_tag != cur else ""))
+        if not nxt or nxt in names:
+            break
+        names.append(nxt)
+        cur = nxt
+    return names
+
+
+def register_value_records(conv: Convention, entry: dict,
+                           unit: RawUnit | None = None) -> tuple[dict[str, dict[str, str]], bool]:
     """Validates `by-value` records and registers each C type in `type_maps` with `valueRecord`."""
     tmaps, has_valrec = dict(conv.type_maps), False
     recs = entry.get("records", ())
+    st_kw, un_kw = conv.first_token("struct_kw"), conv.first_token("union_kw")
     for rec in recs:
         check_bind("by-value" in rec and type(rec["by-value"]) is not bool,
                    f"record '{rec['name']}' field 'by-value' must be boolean")
@@ -131,7 +148,15 @@ def register_value_records(conv: Convention, entry: dict) -> tuple[dict[str, dic
         bad = next((k for k in VALREC_FORBID if k in rec), "")
         check_bind(bool(bad) or ct in tmaps, (f"by-value record '{name}' cannot specify '{bad}'" if bad
                                               else f"by-value record '{name}' collides with C type '{ct}'"))
-        tmaps[ct] = {"foreign": ct, "to": name, "valueRecord": "t"}
+        vr_ent = {"foreign": ct, "to": name, "valueRecord": "t"}
+        tmaps[ct] = vr_ent
+        if unit is not None and " " not in ct:
+            for al in rec_tag_aliases(ct, unit)[1:]:
+                td = unit.tags.get(al) or unit.types.get(al)
+                kw = un_kw if td and td.kind in ("union_agg", "ptr_union") else st_kw
+                tmaps.setdefault(al, vr_ent)
+                if kw:
+                    tmaps.setdefault(f"{kw} {al}", vr_ent)
         has_valrec = True
     if has_valrec:
         order_records(list(recs))

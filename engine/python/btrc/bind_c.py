@@ -32,7 +32,8 @@ class CReader:
         self._objc_no_angle = conv.syntax_union("objc_sel", "objc_instancetype")
         cw, self.cast_ranges, self.drop_quals = bind_eval.cast_spec(conv, type_ranges)
         self.cast_words, self._base_cast_ranges, cs = set(cw), dict(self.cast_ranges), conv.syntax_set
-        self.s_op_mac, self.s_at, self.s_typeof = cs("opaque_ptr_macro"), cs("atomic_kw"), cs("typeof_kw")
+        self.s_op_mac, self.s_at, self.s_typeof, self.s_int_mac = (
+            cs("opaque_ptr_macro"), cs("atomic_kw"), cs("typeof_kw"), cs("int_macro"))
         self.s_ign = conv.syntax_union("ignored", "ignored_blocks")
         self.s_bare = conv.syntax_union("bare_ignored", "transparent_union_macro", "objc_skip")
         self.s_bare_attr = conv.syntax_union("nullable", "nonnull", "returns_retained", "returns_not_retained",
@@ -120,7 +121,8 @@ class CReader:
     def _eval_typed(self, expr: str, resolve: bool = True) -> tuple[int, int] | None:
         if resolve and self._pending and any(ch.isalpha() or ch == "_" for ch in expr):
             self._eval_macros(tk for tk in bind_scan.C_TOKEN.findall(expr) if tk.isidentifier())
-        return bind_eval.eval_int_typed(expr, self.enum_vals, self.cast_words, self.cast_ranges, self.drop_quals)
+        return bind_eval.eval_int_typed(expr, self.enum_vals, self.cast_words, self.cast_ranges,
+                                        self.drop_quals, self.s_int_mac)
 
     def _eval(self, expr: str) -> int | None:
         return None if (res := self._eval_typed(expr)) is None else res[0]
@@ -418,8 +420,9 @@ class CReader:
         is_u = bool(head) and head[0] in self.conv.syntax_set("union_kw")
         is_pu = is_u and bind_c_decl.is_ptr_only_union(raw_m, self, assume_nonnull,
                                                        (raw_pre if raw_pre is not None else toks[:lb]) + toks[rb:])
+        stag = head[1] if len(head) > 1 and head[1].isidentifier() else ""
         mk = lambda nm: RawType(nm, ("ptr_union" if is_pu else "union_agg") if is_u else "aggregate",
-                                fields=fields, header=header)
+                                fields=fields, header=header, c_tag=stag)
         self._finish_tag(head, toks[rb:], "__anon_s", mk, header, assume_nonnull, is_typedef, lead_const, bad_qual)
 
     def _parse_type_ref(self, toks: list[str], meta: dict, assume_nonnull: bool, arr_len: int | None = None,
