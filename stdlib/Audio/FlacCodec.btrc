@@ -286,7 +286,8 @@ public class FlacCodec {
 			throw FormatError("FLAC STREAMINFO gives more samples than the file has room for");
 		}
 
-		i64 capacity = totalSamples;
+		// Most files hold more bytes than samples for a channel. What a header promises beyond that is taken as frames arrive.
+		i64 capacity = totalSamples < bytes.length ? totalSamples : bytes.length;
 		Vector<MemoryRange<i32>> pcm = Vector<MemoryRange<i32>>(channels);
 		for (i64 ch = 0; ch < channels; ch += 1) {
 			pcm.push(MemoryRange.allocate<i32>(capacity));
@@ -300,6 +301,7 @@ public class FlacCodec {
 			}
 			if (count > capacity - written) {
 				capacity = 2 * (written + count);
+				capacity = totalSamples > 0 && capacity > totalSamples ? totalSamples : capacity;
 				FlacCodec.resize(pcm, written, capacity);
 			}
 			for (i64 ch = 0; ch < channels; ch += 1) {

@@ -211,7 +211,8 @@ public class WavCodec {
 		return out;
 	}
 
-	/// Decodes a RIFF/WAVE byte buffer with strict subtraction-safe chunk and format validation.
+	/// Reads a WAV file and checks its sizes. A program that writes into a pipe can't go back to fill in the sizes of the file
+	/// and its data, and leaves the largest number there: both then reach to the end of `bytes`.
 	public static WavAudio decode(MemoryRange<u8> bytes) {
 		i64 riffSize = WavRiffHeader.byteSize();
 		i64 chunkHdrSize = WavChunkHeader.byteSize();
@@ -221,7 +222,7 @@ public class WavCodec {
 			throw FormatError("WAV buffer too short (minimum 44 bytes)");
 		}
 		WavRiffHeader riff = WavRiffHeader.decode(bytes, 0);
-		i64 riffPayload = i64(riff.chunkSize);
+		i64 riffPayload = riff.chunkSize == U32_MAX ? bytes.length - chunkHdrSize : i64(riff.chunkSize);
 		i64 minRiffPayload = minHeaderBytes - chunkHdrSize;
 		if (riffPayload < minRiffPayload || riffPayload > bytes.length - chunkHdrSize) {
 			throw FormatError("WAV RIFF chunkSize out of bounds");
@@ -242,6 +243,9 @@ public class WavCodec {
 			WavChunkHeader hdr = WavChunkHeader.decode(bytes, pos);
 			i64 cSize = i64(hdr.chunkSize);
 			i64 bodyPos = pos + chunkHdrSize;
+			if (hdr.chunkId == FOURCC_DATA && hdr.chunkSize == U32_MAX) {
+				cSize = riffEnd - bodyPos;
+			}
 			if (cSize < 0 || cSize > riffEnd - bodyPos) {
 				throw FormatError("WAV chunk payload exceeds container bounds");
 			}

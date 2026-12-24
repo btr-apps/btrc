@@ -3,6 +3,7 @@
 import Library.Hardware.Backends.HardwareTypes;
 import Library.Hardware.Backends.KernelDevices;
 import Library.Hardware.Backends.UsbfsTransport;
+import Library.Hardware.PacketHeaders;
 import Library.Hardware.Usb;
 
 string threeDigits(u8 value) {
@@ -36,21 +37,22 @@ public class LinuxUsbProvider implements IUsbProvider {
 	@inline @realtime public HardwareBackendKind kind { get => HardwareBackendKind.LinuxNative; }
 	public string name { get => "Linux usbfs"; }
 
-	/// Describes the device in `directory`, or returns `null` when it was unplugged while being read.
+	/// Describes the device in `directory`, or returns `null` when it was unplugged while being read or its descriptor is broken.
 	private static UsbDeviceInfo? describe(string directory) {
-		MemoryRange<u8> descriptors = MemoryRange.allocate<u8>(0);
-		try {
-			descriptors = readKernelPath(f"{directory}/descriptors");
-		} catch (PlatformError unplugged) {
-			return null;
-		}
 		u8? bus = readSysfsU8(f"{directory}/busnum");
 		u8? address = readSysfsU8(f"{directory}/devnum");
 		UsbSpeed speed = usbSpeedFromMegabits(readSysfsText(f"{directory}/speed"));
 		if (bus == null || address == null) {
 			return null;
 		}
-		return UsbDeviceInfo.fromDescriptor(UsbDescriptorParser.parseDeviceDescriptor(descriptors), bus, address, speed, readSysfsText(f"{directory}/manufacturer"), readSysfsText(f"{directory}/product"), readSysfsText(f"{directory}/serial"), f"/dev/bus/usb/{threeDigits(bus)}/{threeDigits(address)}");
+		try {
+			UsbDeviceDescriptor descriptor = UsbDescriptorParser.parseDeviceDescriptor(readKernelPath(f"{directory}/descriptors"));
+			return UsbDeviceInfo.fromDescriptor(descriptor, bus, address, speed, readSysfsText(f"{directory}/manufacturer"), readSysfsText(f"{directory}/product"), readSysfsText(f"{directory}/serial"), f"/dev/bus/usb/{threeDigits(bus)}/{threeDigits(address)}");
+		} catch (PlatformError unplugged) {
+			return null;
+		} catch (FormatError broken) {
+			return null;
+		}
 	}
 
 	public Vector<UsbDeviceInfo> enumerateDevices() {

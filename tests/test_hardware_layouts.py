@@ -183,8 +183,6 @@ void main() {
 """)
         self.assertEqual(lines, ["1 2", "65280 1", "0 0"])
 
-    # Today the program ends with a FormatError, so an app sees no USB device at all.
-    @unittest.expectedFailure
     @unittest.skipUnless(sys.platform.startswith("linux"), "only Linux describes USB devices in files")
     def test_a_usb_device_with_a_broken_descriptor_does_not_hide_the_others(self):
         good = "12010002000000404c05e60c000101020301"

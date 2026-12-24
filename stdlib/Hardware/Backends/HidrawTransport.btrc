@@ -21,37 +21,28 @@ u32 hidrawFeatureRequest(u32 number, i64 length) {
 	return (u32(3) << 30) | (u32(length) << 16) | (u32('H') << 8) | number;
 }
 
-/// Live Linux `/dev/hidrawN` transport implementing `IHidTransport`.
+/// Live Linux `/dev/hidrawN` transport implementing `IHidTransport`. It belongs to one thread: a call in another one is a
+/// compile error.
 public class HidrawTransport implements IHidTransport {
-	i32 fd;
-	string node;
+	KernelNode node;
+	string name;
 	MemoryRange<u8> received;
 
 	/// Opens the hidraw node at `devicePath`, such as `/dev/hidraw0`.
 	public HidrawTransport(string devicePath) {
-		self.fd = openKernelNode(devicePath, O_RDWR() | O_NONBLOCK());
+		self.node = KernelNode.open(devicePath, O_RDWR() | O_NONBLOCK());
 		self.received = MemoryRange.allocate<u8>(HIDRAW_MAX_REPORT_BYTES);
-		self.node = devicePath.slice(devicePath.lastIndexOf("/") + 1, devicePath.length);
-	}
-
-	~HidrawTransport() {
-		self.closeTransport();
-	}
-
-	private i32 requireFd() {
-		if (self.fd < 0) {
-			throw StateError("HidrawTransport is closed");
-		}
-		return self.fd;
+		self.name = devicePath.slice(devicePath.lastIndexOf("/") + 1, devicePath.length);
 	}
 
 	public MemoryRange<u8> readDescriptor() {
-		self.requireFd();
-		return readKernelPath(f"/sys/class/hidraw/{self.node}/device/report_descriptor");
+		// The kernel gives the name of a closed device to the next one.
+		self.node.number();
+		return readKernelPath(f"/sys/class/hidraw/{self.name}/device/report_descriptor");
 	}
 
 	public MemoryRange<u8>? readReport() {
-		i32 fd = self.requireFd();
+		i32 fd = self.node.number();
 		try {
 			i64 got = read(fd, self.received);
 			return got > 0 ? copyBytes(self.received, 0, got) : null;
@@ -64,7 +55,7 @@ public class HidrawTransport implements IHidTransport {
 	}
 
 	public i64 writeReport(MemoryRange<u8> report) {
-		i32 fd = self.requireFd();
+		i32 fd = self.node.number();
 		if (report.isEmpty) {
 			throw InvalidArgumentError("HidrawTransport.writeReport: report must not be empty");
 		}
@@ -72,7 +63,7 @@ public class HidrawTransport implements IHidTransport {
 	}
 
 	public void sendFeatureReport(u8 reportId, MemoryRange<u8> payload) {
-		i32 fd = self.requireFd();
+		i32 fd = self.node.number();
 		if (payload.length >= HIDRAW_MAX_FEATURE_BYTES) {
 			throw InvalidArgumentError(f"feature report payload of {payload.length} bytes exceeds the hidraw limit");
 		}
@@ -86,7 +77,7 @@ public class HidrawTransport implements IHidTransport {
 	/// Reads the feature report `reportId`, or returns `null` when the device answers with no payload. A device that refuses
 	/// the request throws `PlatformError`.
 	public MemoryRange<u8>? getFeatureReport(u8 reportId) {
-		i32 fd = self.requireFd();
+		i32 fd = self.node.number();
 		MemoryRange<u8> framed = MemoryRange.allocate<u8>(HIDRAW_MAX_FEATURE_BYTES);
 		framed[0] = reportId;
 		i64 got = i64(ioctl(fd, hidrawFeatureRequest(HIDRAW_GET_FEATURE, framed.length), framed));
@@ -94,11 +85,7 @@ public class HidrawTransport implements IHidTransport {
 	}
 
 	@noThrow public void closeTransport() {
-		i32 fd = self.fd;
-		self.fd = -1;
-		if (fd >= 0) {
-			close(fd);
-		}
+		self.node.close();
 	}
 }
 

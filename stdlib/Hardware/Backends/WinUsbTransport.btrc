@@ -209,13 +209,15 @@ public class WinUsbProvider implements IUsbProvider {
 		return kind;
 	}
 
-	/// Describes the device at `path`, or returns `null` when WinUSB does not drive it.
+	/// Describes the device at `path`, or returns `null` when WinUSB does not drive it or its descriptor is broken.
 	private static UsbDeviceInfo? describe(string path) {
 		WinUsbTransport? opened = null;
 		try {
 			opened = WinUsbTransport(path);
 			return opened.describe(path);
 		} catch (PlatformError notWinUsb) {
+			return null;
+		} catch (FormatError broken) {
 			return null;
 		} finally {
 			if (opened != null) {

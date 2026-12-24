@@ -17,23 +17,17 @@ const i32 USB_SPEED_HIGH = 3;
 const i32 USB_SPEED_SUPER = 5;
 const i32 USB_SPEED_SUPER_PLUS = 6;
 
-/// Live usbfs transport implementing `IUsbTransport`.
+/// Live usbfs transport implementing `IUsbTransport`. It belongs to one thread: a call in another one is a compile error.
 public class UsbfsTransport implements IUsbTransport {
-	i32 fd;
-	bool ownsFd;
+	KernelNode node;
 
-	UsbfsTransport(i32 fd, bool ownsFd) {
-		self.fd = fd;
-		self.ownsFd = ownsFd;
-	}
-
-	~UsbfsTransport() {
-		self.closeTransport();
+	UsbfsTransport(@closes KernelNode node) {
+		self.node = node;
 	}
 
 	/// Opens the usbfs node at `path`, such as `/dev/bus/usb/001/004`.
 	public static UsbfsTransport openNode(string path) {
-		return UsbfsTransport(openKernelNode(path, O_RDWR()), true);
+		return UsbfsTransport(KernelNode.open(path, O_RDWR()));
 	}
 
 	/// Wraps an open usbfs descriptor, such as the one Android's `UsbDeviceConnection.getFileDescriptor()` returns. The
@@ -42,21 +36,13 @@ public class UsbfsTransport implements IUsbTransport {
 		if (fd < 0) {
 			throw InvalidArgumentError("UsbfsTransport.fromFileDescriptor: fd must be non-negative");
 		}
-		return UsbfsTransport(fd, takeOwnership);
-	}
-
-	private i32 requireFd() {
-		if (self.fd < 0) {
-			throw StateError("UsbfsTransport is closed");
-		}
-		return self.fd;
+		return UsbfsTransport(KernelNode(fd, takeOwnership));
 	}
 
 	/// Reads the device descriptor and every configuration descriptor, which usbfs serves without asking the device.
 	public MemoryRange<u8> readDescriptors() {
-		i32 fd = self.requireFd();
-		lseek(fd, 0, i32(SEEK_SET()));
-		return readKernelFile(fd);
+		lseek(self.node.number(), 0, i32(SEEK_SET()));
+		return self.node.readToEnd();
 	}
 
 	/// The device's configurations, from its own descriptors.
@@ -67,7 +53,7 @@ public class UsbfsTransport implements IUsbTransport {
 	/// The speed the device runs at, or `UsbSpeed.Unknown` on a kernel before 5.2, which cannot say.
 	public UsbSpeed readSpeed() {
 		try {
-			switch (ioctl(self.requireFd(), u32(USBDEVFS_GET_SPEED()), MemoryRange.allocate<u8>(0))) {
+			switch (ioctl(self.node.number(), u32(USBDEVFS_GET_SPEED()), MemoryRange.allocate<u8>(0))) {
 				case USB_SPEED_LOW:
 					return UsbSpeed.Low;
 				case USB_SPEED_FULL:
@@ -87,7 +73,7 @@ public class UsbfsTransport implements IUsbTransport {
 	}
 
 	private void request(i64 number, u32 value) {
-		i32 fd = self.requireFd();
+		i32 fd = self.node.number();
 		MemoryRange<u8> raw = MemoryRange.allocate<u8>(4);
 		CodecOps.writeU32LE(raw, 0, value);
 		ioctl(fd, u32(number), raw);
@@ -106,7 +92,7 @@ public class UsbfsTransport implements IUsbTransport {
 	}
 
 	public MemoryRange<u8>? bulkTransferIn(u8 endpointAddress, i64 maxLength) {
-		i32 fd = self.requireFd();
+		i32 fd = self.node.number();
 		if (maxLength <= 0) {
 			return null;
 		}
@@ -123,16 +109,12 @@ public class UsbfsTransport implements IUsbTransport {
 	}
 
 	public i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload) {
-		i32 fd = self.requireFd();
+		i32 fd = self.node.number();
 		return payload.isEmpty ? 0 : transferUsbfs(fd, endpointAddress, payload);
 	}
 
 	@noThrow public void closeTransport() {
-		i32 fd = self.fd;
-		self.fd = -1;
-		if (self.ownsFd && fd >= 0) {
-			close(fd);
-		}
+		self.node.close();
 	}
 }
 

@@ -596,8 +596,6 @@ void main() {
         self.assertEqual(self._decode_flac([head + body, bytes(damaged), head + body[:-9]]),
                          [f"16000 16 1 60 {_sum([sound])}", "FLAC frame footer CRC-16 mismatch", "FLAC file ends inside a frame"])
 
-    # Today it asks for 6 GB for the samples that the header promises, before it looks at a frame.
-    @unittest.expectedFailure
     @unittest.skipUnless(sys.platform.startswith("linux"), "macOS can't limit the memory of a program")
     def test_a_broken_flac_file_takes_no_memory_for_what_its_header_promises(self):
         info = struct.pack(">HHHIHQ", 16, 65535, 0, 0, 0, 0)[:10] + struct.pack(">Q", 48000 << 44 | 7 << 41 | 15 << 36 | 3000 * 65535) + bytes(16)
@@ -619,8 +617,6 @@ void main() {
 """.replace("HEAD", head.hex()).replace("SIZE", str(len(head))), memory=1 << 30)
         self.assertEqual(lines, ["refused"])
 
-    # Today: "WAV RIFF chunkSize out of bounds". A program that writes into a pipe can't go back to fill in the sizes.
-    @unittest.expectedFailure
     def test_a_wav_file_written_into_a_pipe_decodes_to_its_end(self):
         unknown = struct.pack("<I", 0xFFFFFFFF)
         whole = _wav(1, 16, 16, struct.pack("<4h", 0, 1, 2, 16384), channels=2)
