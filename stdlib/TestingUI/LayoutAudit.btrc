@@ -52,74 +52,46 @@ bool endsWithEllipsis(string text) {
 	return n >= 3 && text.byteAt(n - 3) == UTF8_ELLIPSIS_B0 && text.byteAt(n - 2) == UTF8_ELLIPSIS_B1 && text.byteAt(n - 1) == UTF8_ELLIPSIS_B2;
 }
 
-/// Immutable finding emitted by `LayoutAudit`.
-public class LayoutViolation {
-	private QaSeverity sevVal;
-	private string codeVal;
-	private string msgVal;
-	private Handle<View> handleVal;
-	private string tagVal;
-	private Handle<View> otherHandleVal;
-	private Rect? rectVal;
+/// Something that `LayoutAudit` found.
+public struct LayoutViolation {
+	public const QaSeverity severity;
+	/// Which rule it breaks, such as `viewport_clip`, and what is wrong in words.
+	public const string code;
+	public const string message;
+	/// The node that is wrong and its tag, or none and an empty text when it is about the whole window.
+	public const Handle<View> handle = Handle();
+	public const string tag = "";
+	/// The node that `handle` overlaps, or none.
+	public const Handle<View> otherHandle = Handle();
+	public const Rect? rect = null;
 
-	/// Creates an immutable `LayoutViolation`.
-	public LayoutViolation(QaSeverity severity, string code, string message, Handle<View> handle = Handle(), string tag = "", Handle<View> otherHandle = Handle(), Rect? rect = null) {
-		self.sevVal = severity;
-		self.codeVal = code;
-		self.msgVal = message;
-		self.handleVal = handle;
-		self.tagVal = tag;
-		self.otherHandleVal = otherHandle;
-		self.rectVal = rect;
-	}
+	/// Whether this finding fails the audit.
+	@inline @realtime public bool failsGate { get => qaSeverityFailsGate(self.severity); }
 
-	/// Finding severity level.
-	@inline @realtime public QaSeverity severity { get => self.sevVal; }
-
-	/// Machine-readable layout rule code.
-	@inline @realtime public string code { get => self.codeVal; }
-
-	/// Human-readable description of the layout or design defect.
-	@inline @realtime public string message { get => self.msgVal; }
-
-	/// Primary offending node, or none for a finding about the whole viewport.
-	@inline @realtime public Handle<View> handle { get => self.handleVal; }
-
-	/// Primary offending node tag, if set.
-	@inline @realtime public string tag { get => self.tagVal; }
-
-	/// The sibling that the node overlaps, or none.
-	@inline @realtime public Handle<View> otherHandle { get => self.otherHandleVal; }
-
-	/// Offending layout rectangle, or `null` if viewport-level.
-	@inline @realtime public Rect? rect { get => self.rectVal; }
-
-	/// Whether this finding fails the layout audit gate.
-	@inline @realtime public bool failsGate { get => qaSeverityFailsGate(self.sevVal); }
-
-	/// Converts this layout finding into a generic `QaViolation`.
+	/// This finding as one of a whole suite.
 	public QaViolation toQaViolation() {
-		return QaViolation(self.sevVal, self.codeVal, self.msgVal, self.tagVal);
+		return QaViolation(self.severity, self.code, self.message, self.tag);
 	}
 
 	/// Serializes this finding into a `JSONValue.Object`.
 	public JSONValue toJSONValue() {
-		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj["severity"] = JSONValue.Text(qaSeverityName(self.sevVal));
-		obj["code"] = JSONValue.Text(self.codeVal);
-		obj["message"] = JSONValue.Text(self.msgVal);
-		obj["handle"] = JSONValue.Int(i64(self.handleVal.bits));
-		if (!self.tagVal.isEmpty) {
-			obj["tag"] = JSONValue.Text(self.tagVal);
+		Map<string, JSONValue> fields = {
+			"severity": JSONValue.Text(qaSeverityName(self.severity)),
+			"code": JSONValue.Text(self.code),
+			"message": JSONValue.Text(self.message),
+			"handle": JSONValue.Int(i64(self.handle.bits))
+		};
+		if (!self.tag.isEmpty) {
+			fields["tag"] = JSONValue.Text(self.tag);
 		}
-		if (!self.otherHandleVal.isNone) {
-			obj["other_handle"] = JSONValue.Int(i64(self.otherHandleVal.bits));
+		if (!self.otherHandle.isNone) {
+			fields["other_handle"] = JSONValue.Int(i64(self.otherHandle.bits));
 		}
-		Rect? r = self.rectVal;
-		if (r != null) {
-			obj["rect"] = rectJSON(r);
+		Rect? rect = self.rect;
+		if (rect != null) {
+			fields["rect"] = rectJSON(rect);
 		}
-		return JSONValue.Object(obj);
+		return JSONValue.Object(fields);
 	}
 
 	/// Serializes this finding to JSON text.
@@ -128,88 +100,41 @@ public class LayoutViolation {
 	}
 }
 
-/// Immutable layout and design audit report produced by `LayoutAudit`.
-public class LayoutAuditReport {
-	private bool passedVal;
-	private i64 nodeCountVal;
-	private i64 interactiveCountVal;
-	private f64 viewportWVal;
-	private f64 viewportHVal;
-	private f64 chromeAreaVal;
-	private f64 canvasAreaVal;
-	private f64 chromeRatioVal;
-	private Vector<LayoutViolation> violationsVal;
+/// What `LayoutAudit` found in one look at an app. Lengths are in logical pixels.
+public struct LayoutAuditReport {
+	/// Whether none of the findings fails the audit.
+	public const bool passed;
+	/// How many nodes there were, and how many of them are visible and take input.
+	public const i64 nodeCount;
+	public const i64 interactiveCount;
+	public const f64 viewportWidth;
+	public const f64 viewportHeight;
+	/// The area that toolbars and status bars take, what they leave free, and their part of the whole, from 0 to 1.
+	public const f64 chromeArea;
+	public const f64 canvasArea;
+	public const f64 chromeRatio;
+	public const Vector<LayoutViolation> violations;
 
-	/// Creates an immutable `LayoutAuditReport` with defensive copying of `violations`.
-	public LayoutAuditReport(bool passed, i64 nodeCount, i64 interactiveCount, f64 viewportWidth, f64 viewportHeight, f64 chromeArea, f64 canvasArea, f64 chromeRatio, Vector<LayoutViolation> violations) {
-		self.passedVal = passed;
-		self.nodeCountVal = Math.max(0, nodeCount);
-		self.interactiveCountVal = Math.max(0, interactiveCount);
-		self.viewportWVal = (Math.isFinite(viewportWidth) && viewportWidth >= 0.0) ? viewportWidth : 0.0;
-		self.viewportHVal = (Math.isFinite(viewportHeight) && viewportHeight >= 0.0) ? viewportHeight : 0.0;
-		self.chromeAreaVal = (Math.isFinite(chromeArea) && chromeArea >= 0.0) ? chromeArea : 0.0;
-		self.canvasAreaVal = (Math.isFinite(canvasArea) && canvasArea >= 0.0) ? canvasArea : 0.0;
-		self.chromeRatioVal = Math.isFinite(chromeRatio) ? Math.clamp(chromeRatio, 0.0, 1.0) : 0.0;
-		self.violationsVal = violations.clone();
-	}
+	/// The part of the whole area that is left for content, from 0 to 1.
+	@inline @realtime public f64 contentRatio { get => 1.0 - self.chromeRatio; }
 
-	/// Whether zero gate-failing layout or accessibility defects were detected.
-	@inline @realtime public bool passed { get => self.passedVal; }
-
-	/// Total inspected nodes.
-	@inline @realtime @range(min = 0) public i64 nodeCount { get {
-		i64 v = self.nodeCountVal;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Total visible interactive controls inspected.
-	@inline @realtime @range(min = 0) public i64 interactiveCount { get {
-		i64 v = self.interactiveCountVal;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Audited viewport width in logical pixels.
-	@inline @realtime public f64 viewportWidth { get => self.viewportWVal; }
-
-	/// Audited viewport height in logical pixels.
-	@inline @realtime public f64 viewportHeight { get => self.viewportHVal; }
-
-	/// Total logical pixel area occupied by chrome controls.
-	@inline @realtime public f64 chromeArea { get => self.chromeAreaVal; }
-
-	/// Remaining logical pixel canvas area (`viewportArea - chromeArea`).
-	@inline @realtime public f64 canvasArea { get => self.canvasAreaVal; }
-
-	/// Fraction of viewport area occupied by chrome (`0.0..1.0`).
-	@inline @realtime public f64 chromeRatio { get => self.chromeRatioVal; }
-
-	/// Fraction of viewport area available to primary content (`1.0 - chromeRatio`).
-	@inline @realtime public f64 contentRatio { get => Math.clamp(1.0 - self.chromeRatioVal, 0.0, 1.0); }
-
-	/// All layout and accessibility findings detected during the audit (defensive copy).
-	public Vector<LayoutViolation> violations { get => self.violationsVal.clone(); }
-
-	/// Serializes this audit report into a `JSONValue.Object`.
+	/// Serializes this report into a `JSONValue.Object`.
 	public JSONValue toJSONValue() {
-		Vector<JSONValue> viols = Vector<JSONValue>(self.violationsVal.length);
-		for v in self.violationsVal {
-			viols.push(v.toJSONValue());
-		}
-		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj["passed"] = JSONValue.Bool(self.passedVal);
-		obj["node_count"] = JSONValue.Int(self.nodeCountVal);
-		obj["interactive_count"] = JSONValue.Int(self.interactiveCountVal);
-		obj["viewport_width"] = JSONValue.Number(self.viewportWVal);
-		obj["viewport_height"] = JSONValue.Number(self.viewportHVal);
-		obj["chrome_area"] = JSONValue.Number(self.chromeAreaVal);
-		obj["canvas_area"] = JSONValue.Number(self.canvasAreaVal);
-		obj["chrome_ratio"] = JSONValue.Number(self.chromeRatioVal);
-		obj["content_ratio"] = JSONValue.Number(self.contentRatio);
-		obj["violations"] = JSONValue.Array(viols);
-		return JSONValue.Object(obj);
+		return JSONValue.Object({
+			"passed": JSONValue.Bool(self.passed),
+			"node_count": JSONValue.Int(self.nodeCount),
+			"interactive_count": JSONValue.Int(self.interactiveCount),
+			"viewport_width": JSONValue.Number(self.viewportWidth),
+			"viewport_height": JSONValue.Number(self.viewportHeight),
+			"chrome_area": JSONValue.Number(self.chromeArea),
+			"canvas_area": JSONValue.Number(self.canvasArea),
+			"chrome_ratio": JSONValue.Number(self.chromeRatio),
+			"content_ratio": JSONValue.Number(self.contentRatio),
+			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue()))
+		});
 	}
 
-	/// Serializes this audit report to JSON text.
+	/// Serializes this report to JSON text.
 	public string toJSON(bool pretty = false) {
 		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
@@ -231,6 +156,10 @@ public class LayoutAudit {
 		bool isField = node.kind == ControlKind.TextField || node.kind == ControlKind.SearchField;
 		bool needsOne = isField || node.kind == ControlKind.Slider || node.kind == ControlKind.Switch || node.kind == ControlKind.Picker;
 		return !needsOne || isField && !node.placeholder.trim().isEmpty;
+	}
+
+	private static LayoutViolation wrong(UiInspectNode node, string code, string message) {
+		return LayoutViolation(QaSeverity.Error, code, message, node.handle, node.tag, rect = node.frame);
 	}
 
 	private static Vector<i64> ancestorChain(i64 idx, Vector<i64?> parentIdx, i64 maxDepth) {
@@ -392,18 +321,18 @@ public class LayoutAudit {
 			if (controlIsInteractive(node.kind)) {
 				interactiveCount += 1;
 				if (r.isEmpty) {
-					violations.push(LayoutViolation(QaSeverity.Error, "zero_area_interactive", f"visible interactive node \"{label}\" has zero area ({r.width}x{r.height})", node.handle, node.tag, Handle(), r));
+					violations.push(LayoutAudit.wrong(node, "zero_area_interactive", f"visible interactive node \"{label}\" has zero area ({r.width}x{r.height})"));
 				} else if (r.width < minHitTargetPx || r.height < minHitTargetPx) {
-					violations.push(LayoutViolation(QaSeverity.Error, "undersized_hit_target", f"interactive node \"{label}\" ({r.width}x{r.height}) is below {minHitTargetPx}px hit target", node.handle, node.tag, Handle(), r));
+					violations.push(LayoutAudit.wrong(node, "undersized_hit_target", f"interactive node \"{label}\" ({r.width}x{r.height}) is below {minHitTargetPx}px hit target"));
 				}
 			} else if (!controlIsContainer(node.kind) && r.isEmpty) {
-				violations.push(LayoutViolation(QaSeverity.Error, "zero_area_node", f"visible leaf node \"{label}\" has zero area ({r.width}x{r.height})", node.handle, node.tag, Handle(), r));
+				violations.push(LayoutAudit.wrong(node, "zero_area_node", f"visible leaf node \"{label}\" has zero area ({r.width}x{r.height})"));
 			}
 
 			// 2. Out-of-viewport bounds clipping check (exempt overlays and descendants of clipping Viewports).
 			if (viewportW > 0.0 && viewportH > 0.0 && overlays[i] < 0 && !inViewportClip[i] && !r.isEmpty) {
 				if (r.x < -LAYOUT_CLIP_EPS || r.y < -LAYOUT_CLIP_EPS || r.right > viewportW + LAYOUT_CLIP_EPS || r.bottom > viewportH + LAYOUT_CLIP_EPS) {
-					violations.push(LayoutViolation(QaSeverity.Error, "viewport_clip", f"node \"{label}\" ({r.x},{r.y},{r.width}x{r.height}) clips outside viewport ({viewportW}x{viewportH})", node.handle, node.tag, Handle(), r));
+					violations.push(LayoutAudit.wrong(node, "viewport_clip", f"node \"{label}\" ({r.x},{r.y},{r.width}x{r.height}) clips outside viewport ({viewportW}x{viewportH})"));
 				}
 			}
 
@@ -411,7 +340,7 @@ public class LayoutAudit {
 			string shown = endsWithEllipsis(node.text) ? node.text : node.title;
 			var (shownWidth, _) = textCache.measure(shown, node.fontSize);
 			if (endsWithEllipsis(shown) && shownWidth > r.width + LAYOUT_CLIP_EPS) {
-				violations.push(LayoutViolation(QaSeverity.Error, "truncated_label", f"node \"{label}\" displays truncated label \"{shown}\"", node.handle, node.tag, Handle(), r));
+				violations.push(LayoutAudit.wrong(node, "truncated_label", f"node \"{label}\" displays truncated label \"{shown}\""));
 			}
 
 			// 4. Typography text-overflow check using `TextMeasureCache`.
@@ -422,7 +351,7 @@ public class LayoutAudit {
 				if (!displayed.isEmpty) {
 					var (tw, th) = textCache.measure(displayed, node.fontSize);
 					if (tw > r.width - 2.0 * textInsetOf(node.kind) + LAYOUT_CLIP_EPS || th > r.height + LAYOUT_CLIP_EPS) {
-						violations.push(LayoutViolation(QaSeverity.Error, "text_overflow", f"node \"{label}\" text ({tw}x{th}px at {node.fontSize}pt) overflows bounds ({r.width}x{r.height}px)", node.handle, node.tag, Handle(), r));
+						violations.push(LayoutAudit.wrong(node, "text_overflow", f"node \"{label}\" text ({tw}x{th}px at {node.fontSize}pt) overflows bounds ({r.width}x{r.height}px)"));
 					}
 				}
 			}
@@ -433,16 +362,16 @@ public class LayoutAudit {
 				Color? behind = node.background;
 				f64? ratio = text != null && behind != null && behind.a == 255 ? text.over(behind).contrast(behind) : null;
 				if (ratio == null) {
-					violations.push(LayoutViolation(QaSeverity.Error, "contrast_not_measured", f"node \"{label}\" doesn't say which color its text has, or which opaque color is behind it", node.handle, node.tag, Handle(), r));
+					violations.push(LayoutAudit.wrong(node, "contrast_not_measured", f"node \"{label}\" doesn't say which color its text has, or which opaque color is behind it"));
 				} else if (ratio < minContrast) {
-					violations.push(LayoutViolation(QaSeverity.Error, "low_contrast", f"node \"{label}\" contrast ratio {ratio} is below WCAG minimum {minContrast}", node.handle, node.tag, Handle(), r));
+					violations.push(LayoutAudit.wrong(node, "low_contrast", f"node \"{label}\" contrast ratio {ratio} is below WCAG minimum {minContrast}"));
 				}
 			}
 
 			// 6. A control without a name says nothing to a screen reader.
 			if (!LayoutAudit.hasName(node, named[i])) {
 				string missing = node.kind == ControlKind.Button ? "title, no text and no label inside it" : "accessibility label";
-				violations.push(LayoutViolation(QaSeverity.Error, "unnamed_control", f"{controlKindName(node.kind)} \"{label}\" has no {missing}", node.handle, node.tag, Handle(), r));
+				violations.push(LayoutAudit.wrong(node, "unnamed_control", f"{controlKindName(node.kind)} \"{label}\" has no {missing}"));
 			}
 
 			// 7. Top-level chrome area accumulation (avoid double-counting nested chrome).
@@ -478,14 +407,11 @@ public class LayoutAudit {
 				if (!LayoutAudit.sharesZLayer(i, j, nodes, parentIdx)) {
 					continue;
 				}
-				f64 ox0 = Math.max(a.frame.x, b.frame.x);
-				f64 oy0 = Math.max(a.frame.y, b.frame.y);
-				f64 ox1 = Math.min(a.frame.right, b.frame.right);
-				f64 oy1 = Math.min(a.frame.bottom, b.frame.bottom);
-				if ((ox1 - ox0) > LAYOUT_OVERLAP_EPS && (oy1 - oy0) > LAYOUT_OVERLAP_EPS) {
+				Rect? shared = a.frame.intersection(b.frame);
+				if (shared != null && shared.width > LAYOUT_OVERLAP_EPS && shared.height > LAYOUT_OVERLAP_EPS) {
 					string aName = !a.tag.isEmpty ? a.tag : controlKindName(a.kind);
 					string bName = !b.tag.isEmpty ? b.tag : controlKindName(b.kind);
-					violations.push(LayoutViolation(QaSeverity.Error, "sibling_overlap", f"nodes \"{aName}\" and \"{bName}\" overlap by {ox1 - ox0}x{oy1 - oy0}px", a.handle, a.tag, b.handle, a.frame));
+					violations.push(LayoutViolation(QaSeverity.Error, "sibling_overlap", f"nodes \"{aName}\" and \"{bName}\" overlap by {shared.width}x{shared.height}px", a.handle, a.tag, b.handle, a.frame));
 				}
 			}
 		}

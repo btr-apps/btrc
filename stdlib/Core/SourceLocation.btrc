@@ -1,0 +1,17 @@
+//! SourceLocation: a place in a program, for messages that say where something was called.
+
+import Library.Core.IFormattable;
+import Library.Core.String;
+
+/// A place in a program. `@sourceLocation()` makes one.
+public struct SourceLocation implements IFormattable {
+	/// The module, as `Notes.StoreTest`.
+	public const string module;
+	/// The number of the line in the module's file, from 1.
+	public const i64 line;
+
+	/// The module and the line: `Notes.StoreTest:8`.
+	public string toString() {
+		return f"{self.module}:{self.line}";
+	}
+}

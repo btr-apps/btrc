@@ -1,350 +1,219 @@
-//! ImageDiff: compares two pictures of a user interface, enlarges a part of one, and puts many on one sheet.
+//! ImageDiff: compares two pictures of an app, enlarges a part of one, and puts several on one sheet.
 
 import Library.Core.Data.JSON;
 import Library.Crypto.SHA256;
-import Library.Image.{Color, ColorSpace, Image, PixelFormat, PngCodec, Resize};
+import Library.Geometry.Rect;
+import Library.Image.{Color, Image, PixelFormat, PngCodec, Resize};
 import Library.Testing.Expect;
 import Library.UI.BitmapFont;
 
-/// Maximum per-channel pixel diff tolerance (`255`).
+/// The most that a channel of two pixels can differ by.
 public const i32 DIFF_MAX_CHANNEL_TOLERANCE = 255;
-const i64 DIFF_RGBA_CHANNELS = 4;
-const Color DIFF_HIGHLIGHT = Color(255, 0, 200, 255);
+
+const i64 RGBA_CHANNELS = 4;
+const Color DIFF_CHANGED = Color(255, 0, 200, 255);
+/// Pixels that didn't change are this many times darker in a picture of the differences.
 const i32 DIFF_DIM_DIVISOR = 3;
-const i64 FILMSTRIP_PAD_PX = 8;
-const i64 FILMSTRIP_BORDER_PX = 1;
-const i64 FILMSTRIP_LABEL_HEIGHT_PX = 13;
-const i64 FILMSTRIP_LABEL_GAP_PX = 2;
-const i64 FILMSTRIP_TEXT_PAD_X = 2;
-const i64 FILMSTRIP_TEXT_PAD_Y = 2;
+
+const i64 FILMSTRIP_GAP = 8;
+const i64 FILMSTRIP_BORDER = 1;
+const i64 FILMSTRIP_LABEL_HEIGHT = 11;
+const i64 FILMSTRIP_LABEL_GAP = 2;
+const i64 FILMSTRIP_TEXT_INSET = 2;
 const Color FILMSTRIP_BACKGROUND = Color(20, 22, 26, 255);
-const Color FILMSTRIP_BORDER = Color(68, 74, 86, 255);
-const Color FILMSTRIP_LABEL = Color(34, 38, 46, 255);
-const Color FILMSTRIP_TEXT = Color(235, 240, 248, 255);
+const Color FILMSTRIP_BORDER_COLOR = Color(68, 74, 86, 255);
+const Color FILMSTRIP_LABEL_COLOR = Color(34, 38, 46, 255);
+const Color FILMSTRIP_TEXT_COLOR = Color(235, 240, 248, 255);
 
-/// Validated non-empty rectangular region of interest inside an image.
-public struct ImageRegion {
-	private i64 xVal;
-	private i64 yVal;
-	private i64 wVal;
-	private i64 hVal;
-
-	/// Creates a validated non-empty region `(x, y, width, height)`.
-	public ImageRegion(i64 x, i64 y, i64 width, i64 height) {
-		if (x < 0 || y < 0 || width <= 0 || height <= 0) {
-			throw InvalidArgumentError("ImageRegion requires x >= 0, y >= 0, width > 0, height > 0");
-		}
-		self.xVal = x;
-		self.yVal = y;
-		self.wVal = width;
-		self.hVal = height;
-	}
-
-	/// Returns an `ImageRegion` covering the entire dimensions of `img`.
-	public static ImageRegion full(Image img) {
-		return ImageRegion(0, 0, img.width, img.height);
-	}
-
-	/// Left pixel coordinate.
-	@inline @realtime @range(min = 0) public i64 x { get {
-		i64 v = self.xVal;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Top pixel coordinate.
-	@inline @realtime @range(min = 0) public i64 y { get {
-		i64 v = self.yVal;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Region width in pixels.
-	@inline @realtime @range(min = 1) public i64 width { get {
-		i64 v = self.wVal;
-		return v >= 1 ? v : 1;
-	} }
-
-	/// Region height in pixels.
-	@inline @realtime @range(min = 1) public i64 height { get {
-		i64 v = self.hVal;
-		return v >= 1 ? v : 1;
-	} }
-
-	/// Serializes this region into a `JSONValue.Object`.
-	public JSONValue toJSONValue() {
-		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj["x"] = JSONValue.Int(self.xVal);
-		obj["y"] = JSONValue.Int(self.yVal);
-		obj["width"] = JSONValue.Int(self.wVal);
-		obj["height"] = JSONValue.Int(self.hVal);
-		return JSONValue.Object(obj);
-	}
-
-	/// Serializes this region to JSON text.
-	public string toJSON(bool pretty = false) {
-		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
-	}
-}
-
-/// Immutable result of comparing two images or frames via `ImageDiff`.
-public class ImageDiffResult {
-	private i64 changedPixelsVal;
-	private i64 totalPixelsVal;
-	private i32 maxChannelDeltaVal;
-	private f64 meanAbsErrorVal;
-	private string beforeShaVal;
-	private string afterShaVal;
-	private Image diffImgVal;
-
-	/// Creates an immutable `ImageDiffResult`.
-	public ImageDiffResult(i64 changedPixels, i64 totalPixels, i32 maxChannelDelta, f64 meanAbsError, string beforeSha256, string afterSha256, Image diffImage) {
-		self.changedPixelsVal = Math.max(0, changedPixels);
-		self.totalPixelsVal = Math.max(1, totalPixels);
-		self.maxChannelDeltaVal = Math.max(i32(0), maxChannelDelta);
-		self.meanAbsErrorVal = (Math.isFinite(meanAbsError) && meanAbsError >= 0.0) ? meanAbsError : 0.0;
-		self.beforeShaVal = beforeSha256;
-		self.afterShaVal = afterSha256;
-		self.diffImgVal = diffImage;
-	}
-
-	/// Count of pixels inside the compared region whose max channel delta exceeded tolerance.
-	@inline @realtime @range(min = 0) public i64 changedPixels { get {
-		i64 v = self.changedPixelsVal;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Total pixels inside the compared region.
-	@inline @realtime @range(min = 1) public i64 totalPixels { get {
-		i64 v = self.totalPixelsVal;
-		return v >= 1 ? v : 1;
-	} }
+/// How much two pictures differ.
+public struct ImageDiffResult {
+	/// Pixels of which a channel differs by more than the tolerance, and pixels compared.
+	public const i64 changedPixels;
+	public const i64 totalPixels;
+	/// The most that a channel of any pixel differs by, 0 to 255, and the mean of all channels.
+	public const i32 maxChannelDelta;
+	public const f64 meanAbsError;
+	/// The SHA-256 digests of the pictures' RGBA8 pixels.
+	public const string beforeSha256;
+	public const string afterSha256;
+	/// The second picture, darkened, with the changed pixels in magenta.
+	public const Image diffImage;
 
 	/// Fraction of pixels changed (`0.0..1.0`).
-	@inline @realtime public f64 changedFraction { get => f64(self.changedPixelsVal) / f64(self.totalPixelsVal); }
-
-	/// Maximum per-channel absolute difference (`0..255`).
-	@inline @realtime @range(min = 0) public i32 maxChannelDelta { get {
-		i32 v = self.maxChannelDeltaVal;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Mean absolute per-channel difference across all compared RGBA channels (`0.0..255.0`).
-	@inline @realtime public f64 meanAbsError { get => self.meanAbsErrorVal; }
-
-	/// Lowercase SHA-256 hex digest of the canonical `RGBA8` before image bytes.
-	@inline @realtime public string beforeSha256 { get => self.beforeShaVal; }
-
-	/// Lowercase SHA-256 hex digest of the canonical `RGBA8` after image bytes.
-	@inline @realtime public string afterSha256 { get => self.afterShaVal; }
-
-	/// Visual diff image (`RGBA8`) highlighting changed pixels in magenta over the dimmed original.
-	@inline @realtime public Image diffImage { get => self.diffImgVal; }
+	@inline @realtime public f64 changedFraction { get => f64(self.changedPixels) / f64(self.totalPixels); }
 
 	/// Serializes numeric diff metrics and SHA-256 hashes into a `JSONValue.Object`.
 	public JSONValue toJSONValue() {
-		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj["changed_pixels"] = JSONValue.Int(self.changedPixelsVal);
-		obj["total_pixels"] = JSONValue.Int(self.totalPixelsVal);
-		obj["changed_fraction"] = JSONValue.Number(self.changedFraction);
-		obj["max_channel_delta"] = JSONValue.Int(i64(self.maxChannelDeltaVal));
-		obj["mean_abs_error"] = JSONValue.Number(self.meanAbsErrorVal);
-		obj["before_sha256"] = JSONValue.Text(self.beforeShaVal);
-		obj["after_sha256"] = JSONValue.Text(self.afterShaVal);
-		return JSONValue.Object(obj);
+		return JSONValue.Object({
+			"changed_pixels": JSONValue.Int(self.changedPixels),
+			"total_pixels": JSONValue.Int(self.totalPixels),
+			"changed_fraction": JSONValue.Number(self.changedFraction),
+			"max_channel_delta": JSONValue.Int(i64(self.maxChannelDelta)),
+			"mean_abs_error": JSONValue.Number(self.meanAbsError),
+			"before_sha256": JSONValue.Text(self.beforeSha256),
+			"after_sha256": JSONValue.Text(self.afterSha256)
+		});
 	}
 
 	/// Serializes diff metrics to JSON text.
 	public string toJSON(bool pretty = false) {
 		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
-}
 
-/// Says how two pictures differ, and makes pictures for a person to look at.
-public class ImageDiff {
-	private static Image ensureRgba8(Image img) {
-		return img.format == PixelFormat.RGBA8 ? img : img.toRGBA8();
-	}
-
-	private static void validateRegion(ImageRegion roi, i64 imgW, i64 imgH) {
-		if (roi.width > imgW || roi.height > imgH || roi.x > imgW - roi.width || roi.y > imgH - roi.height) {
-			throw InvalidArgumentError(f"ImageRegion ({roi.x}, {roi.y}, {roi.width}x{roi.height}) exceeds image bounds ({imgW}x{imgH})");
+	/// Fails the check `name` when not `holds`, and says what it asked for.
+	void require(string name, bool holds, string wanted, string detail) {
+		if (!holds) {
+			throw AssertionError(name, wanted, f"{self.changedFraction} ({self.changedPixels}/{self.totalPixels} px, maxDelta={self.maxChannelDelta})", detail);
 		}
 	}
+}
 
-	/// Encodes `img` to a PNG byte stream via `PngCodec`.
-	public static MemoryRange<u8> encodePng(Image img) {
-		return PngCodec.encode(img);
+/// Compares pictures, and makes the ones that a person looks at to see what an app shows.
+///
+/// ```btrc
+/// import Library.Geometry.Rect;
+/// import Library.Image.{Color, Image};
+/// import Library.Testing.UI.ImageDiff;
+///
+/// void main() {
+/// 	Image before = Image.allocate(8, 8);
+/// 	before.fill(Color.white);
+/// 	Image after = before.toRGBA8();
+/// 	after.setColorAt(1, 2, Color.black);
+/// 	Console.print(ImageDiff.compare(before, after).changedPixels); // => 1
+/// 	Console.print(ImageDiff.compare(before, after, Rect(4.0, 4.0, 4.0, 4.0)).changedPixels); // => 0
+/// }
+/// ```
+public class ImageDiff {
+	private static Image rgba8(Image image) {
+		return image.format == PixelFormat.RGBA8 ? image : image.toRGBA8();
 	}
 
-	/// Decodes a PNG byte stream into an `Image` via `PngCodec`.
-	public static Image decodePng(MemoryRange<u8> pngBytes) {
-		return PngCodec.decode(pngBytes);
+	/// The first column and row of the pixels that `region` touches, and those after the last.
+	private static (i64, i64, i64, i64) pixelsOf(Rect region, Image image) {
+		if (region.isEmpty || !(region.x >= 0.0 && region.y >= 0.0 && region.right <= f64(image.width) && region.bottom <= f64(image.height))) {
+			throw InvalidArgumentError(f"region ({region.x}, {region.y}, {region.width}x{region.height}) is empty or exceeds image bounds ({image.width}x{image.height})");
+		}
+		return (i64(Math.floor(region.x)), i64(Math.floor(region.y)), i64(Math.ceil(region.right)), i64(Math.ceil(region.bottom)));
 	}
 
-	/// Compares `before` and `after` over `roi` (default full image) with per-channel tolerance `channelTolerance` (`0..255`).
-	public static ImageDiffResult compare(Image before, Image after, ImageRegion? roi = null, i32 channelTolerance = 0) {
+	/// Compares `after` with `before`, of the same size, in `region` or everywhere. A pixel has changed when one of its channels
+	/// differs by more than `channelTolerance`, 0 to 255.
+	public static ImageDiffResult compare(Image before, Image after, Rect? region = null, i32 channelTolerance = 0) {
 		if (before.width != after.width || before.height != after.height) {
 			throw InvalidArgumentError(f"image dimension mismatch: {before.width}x{before.height} vs {after.width}x{after.height}");
 		}
 		if (channelTolerance < 0 || channelTolerance > DIFF_MAX_CHANNEL_TOLERANCE) {
 			throw InvalidArgumentError(f"channelTolerance must be in 0..{DIFF_MAX_CHANNEL_TOLERANCE}");
 		}
-		ImageRegion activeRoi = roi || ImageRegion.full(before);
-		ImageDiff.validateRegion(activeRoi, before.width, before.height);
-
-		Image a = ImageDiff.ensureRgba8(before);
-		Image b = ImageDiff.ensureRgba8(after);
-		string shaBefore = SHA256.hashHex(a.bytes);
-		string shaAfter = SHA256.hashHex(b.bytes);
-
-		i64 w = a.width;
-		i64 h = a.height;
-		Image diff = Image.allocate(w, h, PixelFormat.RGBA8, a.colorSpace);
-		i64 rx0 = activeRoi.x;
-		i64 ry0 = activeRoi.y;
-		i64 rx1 = rx0 + activeRoi.width;
-		i64 ry1 = ry0 + activeRoi.height;
-
+		var (left, top, right, bottom) = ImageDiff.pixelsOf(region || Rect(0.0, 0.0, f64(before.width), f64(before.height)), before);
+		Image first = ImageDiff.rgba8(before);
+		Image second = ImageDiff.rgba8(after);
+		Image shown = Image.allocate(second.width, second.height, PixelFormat.RGBA8, first.colorSpace);
+		for (i64 i = 0; i < shown.bytes.length; i += 1) {
+			shown.bytes[i] = i % RGBA_CHANNELS == RGBA_CHANNELS - 1 ? 255 : u8(i32(second.bytes[i]) / DIFF_DIM_DIVISOR);
+		}
 		i64 changed = 0;
-		i32 maxDelta = 0;
-		i64 absSum = 0;
-		for (i64 y = 0; y < h; y += 1) {
-			i64 rowBase = y * w * DIFF_RGBA_CHANNELS;
-			bool inRow = y >= ry0 && y < ry1;
-			for (i64 x = 0; x < w; x += 1) {
-				i64 o = rowBase + x * DIFF_RGBA_CHANNELS;
-				u8 br = b.bytes[o];
-				u8 bg = b.bytes[o + 1];
-				u8 bb = b.bytes[o + 2];
-				if (inRow && x >= rx0 && x < rx1) {
-					i32 dr = Math.abs(i32(a.bytes[o]) - i32(br));
-					i32 dg = Math.abs(i32(a.bytes[o + 1]) - i32(bg));
-					i32 db = Math.abs(i32(a.bytes[o + 2]) - i32(bb));
-					i32 da = Math.abs(i32(a.bytes[o + 3]) - i32(b.bytes[o + 3]));
-					i32 pxMax = Math.max(Math.max(dr, dg), Math.max(db, da));
-					if (pxMax > maxDelta) {
-						maxDelta = pxMax;
-					}
-					absSum += i64(dr + dg + db + da);
-					if (pxMax > channelTolerance) {
-						changed += 1;
-						diff.setColorAt(x, y, DIFF_HIGHLIGHT);
-						continue;
-					}
+		i32 most = 0;
+		i64 sum = 0;
+		for (i64 y = top; y < bottom; y += 1) {
+			for (i64 x = left; x < right; x += 1) {
+				i64 at = (y * first.width + x) * RGBA_CHANNELS;
+				i32 largest = 0;
+				for (i64 channel = 0; channel < RGBA_CHANNELS; channel += 1) {
+					i32 delta = Math.abs(i32(first.bytes[at + channel]) - i32(second.bytes[at + channel]));
+					largest = Math.max(largest, delta);
+					sum += i64(delta);
 				}
-				diff.setColorAt(x, y, Color(u8(i32(br) / DIFF_DIM_DIVISOR), u8(i32(bg) / DIFF_DIM_DIVISOR), u8(i32(bb) / DIFF_DIM_DIVISOR)));
+				most = Math.max(most, largest);
+				if (largest > channelTolerance) {
+					changed += 1;
+					shown.setColorAt(x, y, DIFF_CHANGED);
+				}
 			}
 		}
-
-		i64 totalPx = activeRoi.width * activeRoi.height;
-		f64 mae = f64(absSum) / f64(totalPx * DIFF_RGBA_CHANNELS);
-		return ImageDiffResult(changed, totalPx, maxDelta, mae, shaBefore, shaAfter, diff);
+		i64 total = (right - left) * (bottom - top);
+		return ImageDiffResult(changed, total, most, f64(sum) / f64(total * RGBA_CHANNELS), SHA256.hashHex(first.bytes), SHA256.hashHex(second.bytes), shown);
 	}
 
-	/// Decodes two PNG byte streams and compares them via `ImageDiff.compare`.
-	public static ImageDiffResult comparePng(MemoryRange<u8> beforePng, MemoryRange<u8> afterPng, ImageRegion? roi = null, i32 channelTolerance = 0) {
-		return ImageDiff.compare(PngCodec.decode(beforePng), PngCodec.decode(afterPng), roi, channelTolerance);
-	}
-
-	/// Asserts that at least `minChangedFraction` of pixels changed between `before` and `after`, returning the `ImageDiffResult`.
-	public static ImageDiffResult assertVisualChange(Image before, Image after, f64 minChangedFraction, ImageRegion? roi = null, i32 channelTolerance = 0, string detail = "") {
+	/// Fails unless at least `minChangedFraction` of the pixels changed.
+	public static ImageDiffResult assertVisualChange(Image before, Image after, f64 minChangedFraction, Rect? region = null, i32 channelTolerance = 0, string detail = "") {
 		if (!(minChangedFraction > 0.0) || minChangedFraction > 1.0) {
 			throw InvalidArgumentError("minChangedFraction must be more than 0.0, which always holds, and at most 1.0");
 		}
-		ImageDiffResult res = ImageDiff.compare(before, after, roi, channelTolerance);
-		if (res.changedFraction < minChangedFraction) {
-			throw AssertionError("assertVisualChange", f"changedFraction >= {minChangedFraction}", f"{res.changedFraction} ({res.changedPixels}/{res.totalPixels} px, maxDelta={res.maxChannelDelta})", detail);
-		}
-		return res;
+		ImageDiffResult result = ImageDiff.compare(before, after, region, channelTolerance);
+		result.require("assertVisualChange", result.changedFraction >= minChangedFraction, f"changedFraction >= {minChangedFraction}", detail);
+		return result;
 	}
 
-	/// Asserts that at most `maxChangedFraction` of pixels changed between `before` and `after`, returning the `ImageDiffResult`.
-	public static ImageDiffResult assertNoJump(Image before, Image after, f64 maxChangedFraction, ImageRegion? roi = null, i32 channelTolerance = 0, string detail = "") {
+	/// Fails when more than `maxChangedFraction` of the pixels changed.
+	public static ImageDiffResult assertNoJump(Image before, Image after, f64 maxChangedFraction, Rect? region = null, i32 channelTolerance = 0, string detail = "") {
 		if (Math.isNaN(maxChangedFraction) || maxChangedFraction < 0.0 || maxChangedFraction > 1.0) {
 			throw InvalidArgumentError("maxChangedFraction must be in 0.0..1.0");
 		}
-		ImageDiffResult res = ImageDiff.compare(before, after, roi, channelTolerance);
-		if (res.changedFraction > maxChangedFraction) {
-			throw AssertionError("assertNoJump", f"changedFraction <= {maxChangedFraction}", f"{res.changedFraction} ({res.changedPixels}/{res.totalPixels} px, maxDelta={res.maxChannelDelta})", detail);
-		}
-		return res;
+		ImageDiffResult result = ImageDiff.compare(before, after, region, channelTolerance);
+		result.require("assertNoJump", result.changedFraction <= maxChangedFraction, f"changedFraction <= {maxChangedFraction}", detail);
+		return result;
 	}
 
-	/// Crops `(x, y, w, h)` and scales it by exact 2x nearest-neighbor magnification for crisp pixel inspection.
-	public static Image crop2x(Image img, i64 x, i64 y, i64 w, i64 h) {
-		if (x < 0 || y < 0 || w <= 0 || h <= 0 || w > img.width || h > img.height || x > img.width - w || y > img.height - h) {
-			throw InvalidArgumentError("crop2x rectangle out of image bounds");
-		}
-		if (w > IMAGE_MAX_DIM / 2 || h > IMAGE_MAX_DIM / 2) {
-			throw InvalidArgumentError("crop2x output dimensions exceed IMAGE_MAX_DIM");
-		}
-		Image src = ImageDiff.ensureRgba8(img);
-		i64 outW = w * 2;
-		i64 outH = h * 2;
-		Image out = Image.allocate(outW, outH, PixelFormat.RGBA8, src.colorSpace);
-		for (i64 oy = 0; oy < outH; oy += 1) {
-			for (i64 ox = 0; ox < outW; ox += 1) {
-				out.setColorAt(ox, oy, src.colorAt(x + ox / 2, y + oy / 2));
-			}
+	/// The `width` x `height` pixels from `(x, y)` on, each as 2 x 2 equal ones, to look at them closely.
+	public static Image crop2x(Image image, i64 x, i64 y, i64 width, i64 height) {
+		Image part = ImageDiff.rgba8(image).crop(x, y, width, height);
+		Image out = Image.allocate(width * 2, height * 2, PixelFormat.RGBA8, part.colorSpace);
+		MemoryRange<u32> from = part.bytes.reinterpret<u32>();
+		MemoryRange<u32> to = out.bytes.reinterpret<u32>();
+		for (i64 at = 0; at < to.length; at += 1) {
+			to[at] = from[at / out.width / 2 * width + at % out.width / 2];
 		}
 		return out;
 	}
 
-	private static void drawAsciiText5x7(Image dst, string text, i64 x0, i64 y0, i64 maxW, Color color) {
-		i64 availW = Math.min(dst.width, x0 + maxW) - x0;
-		if (text.isEmpty || availW < BITMAP_FONT_WIDTH) {
-			return;
+	/// Copies `image` onto `sheet` with its corner at `(left, top)`. Both are RGBA8.
+	private static void paste(Image sheet, Image image, i64 left, i64 top) {
+		for (i64 y = 0; y < image.height; y += 1) {
+			sheet.bytes.copyRange((top + y) * sheet.strideBytes + left * RGBA_CHANNELS, image.bytes, y * image.strideBytes, image.strideBytes);
 		}
-		i64 clipX1 = x0 + ((availW - BITMAP_FONT_WIDTH) / BITMAP_FONT_ADVANCE) * BITMAP_FONT_ADVANCE + BITMAP_FONT_WIDTH;
-		BitmapFont.drawText5x7(dst, x0, y0, text, color, 1, x0, y0, clipX1, dst.height);
 	}
 
-	/// Composes `frames` into a grid contact sheet (`cols` wide, each tile `thumbW x thumbH`) for filmstrip inspection.
-	public static Image composeFilmstrip(Vector<Image> frames, Vector<string> labels, i64 cols, i64 thumbW, i64 thumbH) {
+	/// Writes as many whole characters of `text` as fit into `width` pixels.
+	private static void write(Image sheet, string text, i64 left, i64 top, i64 width) {
+		if (width < BITMAP_FONT_WIDTH) {
+			return;
+		}
+		i64 right = left + (width - BITMAP_FONT_WIDTH) / BITMAP_FONT_ADVANCE * BITMAP_FONT_ADVANCE + BITMAP_FONT_WIDTH;
+		BitmapFont.drawText5x7(sheet, left, top, text, FILMSTRIP_TEXT_COLOR, 1, left, top, right, sheet.height);
+	}
+
+	/// Puts `frames` on one sheet, `columns` in a row, each `thumbWidth` x `thumbHeight` with its label above it.
+	public static Image composeFilmstrip(Vector<Image> frames, Vector<string> labels, i64 columns, i64 thumbWidth, i64 thumbHeight) {
 		if (frames.isEmpty) {
 			throw InvalidArgumentError("composeFilmstrip requires at least one frame");
 		}
-		if (cols <= 0 || thumbW <= 0 || thumbH <= 0) {
-			throw InvalidArgumentError("composeFilmstrip cols, thumbW, and thumbH must be positive");
+		if (columns <= 0 || thumbWidth <= 0 || thumbHeight <= 0) {
+			throw InvalidArgumentError("composeFilmstrip needs at least one column, and thumbnails of at least one pixel");
 		}
-		i64 pad = FILMSTRIP_PAD_PX;
-		i64 border = FILMSTRIP_BORDER_PX;
-		i64 labelH = labels.isEmpty ? 0 : FILMSTRIP_LABEL_HEIGHT_PX;
-		i64 effCols = Math.min(cols, frames.length);
-		i64 rows = (frames.length + effCols - 1) / effCols;
-		if (thumbW > IMAGE_MAX_DIM - pad * 2 || thumbH > IMAGE_MAX_DIM - pad * 2 - labelH) {
-			throw InvalidArgumentError("composeFilmstrip thumbnail dimensions exceed safe image bounds");
+		i64 labelHeight = labels.isEmpty ? 0 : FILMSTRIP_LABEL_HEIGHT + FILMSTRIP_LABEL_GAP;
+		if (thumbWidth > IMAGE_MAX_DIM || thumbHeight > IMAGE_MAX_DIM) {
+			throw InvalidArgumentError("composeFilmstrip thumbnails exceed IMAGE_MAX_DIM");
 		}
-		i64 cellW = thumbW + border * 2;
-		i64 cellH = thumbH + border * 2 + labelH;
-		if (effCols > (IMAGE_MAX_DIM - pad) / (cellW + pad) || rows > (IMAGE_MAX_DIM - pad) / (cellH + pad)) {
-			throw InvalidArgumentError("composeFilmstrip sheet dimensions exceed IMAGE_MAX_DIM");
-		}
-		i64 sheetW = pad + effCols * (cellW + pad);
-		i64 sheetH = pad + rows * (cellH + pad);
-		Image sheet = Image.allocate(sheetW, sheetH, PixelFormat.RGBA8, ColorSpace.SRGB);
-		sheet.fillRect(0, 0, sheetW, sheetH, FILMSTRIP_BACKGROUND);
-
-		for (i64 idx = 0; idx < frames.length; idx += 1) {
-			i64 row = idx / effCols;
-			i64 col = idx % effCols;
-			i64 cx = pad + col * (cellW + pad);
-			i64 cy = pad + row * (cellH + pad);
-			sheet.fillRect(cx, cy + labelH, cellW, thumbH + border * 2, FILMSTRIP_BORDER);
-			if (labelH > 0) {
-				sheet.fillRect(cx, cy, cellW, labelH - FILMSTRIP_LABEL_GAP_PX, FILMSTRIP_LABEL);
-				i64 maxTextW = cellW - FILMSTRIP_TEXT_PAD_X * 2;
-				if (maxTextW >= BITMAP_FONT_WIDTH && idx < labels.length) {
-					ImageDiff.drawAsciiText5x7(sheet, labels[idx], cx + FILMSTRIP_TEXT_PAD_X, cy + FILMSTRIP_TEXT_PAD_Y, maxTextW, FILMSTRIP_TEXT);
-				}
+		i64 perRow = Math.min(columns, frames.length);
+		i64 rows = (frames.length + perRow - 1) / perRow;
+		i64 cellWidth = thumbWidth + FILMSTRIP_BORDER * 2;
+		i64 cellHeight = labelHeight + thumbHeight + FILMSTRIP_BORDER * 2;
+		// Image.allocate refuses a sheet that is too large.
+		Image sheet = Image.allocate(FILMSTRIP_GAP + perRow * (cellWidth + FILMSTRIP_GAP), FILMSTRIP_GAP + rows * (cellHeight + FILMSTRIP_GAP));
+		sheet.fill(FILMSTRIP_BACKGROUND);
+		for (i64 i = 0; i < frames.length; i += 1) {
+			i64 left = FILMSTRIP_GAP + i % perRow * (cellWidth + FILMSTRIP_GAP);
+			i64 top = FILMSTRIP_GAP + i / perRow * (cellHeight + FILMSTRIP_GAP);
+			if (i < labels.length) {
+				sheet.fillRect(left, top, cellWidth, FILMSTRIP_LABEL_HEIGHT, FILMSTRIP_LABEL_COLOR);
+				ImageDiff.write(sheet, labels[i], left + FILMSTRIP_TEXT_INSET, top + FILMSTRIP_TEXT_INSET, cellWidth - FILMSTRIP_TEXT_INSET * 2);
 			}
-			Image src = ImageDiff.ensureRgba8(frames[idx]);
-			Image thumb = (src.width == thumbW && src.height == thumbH) ? src : src.resized(thumbW, thumbH, ResizeFilter.Bilinear);
-			i64 dstX = cx + border;
-			i64 dstY = cy + labelH + border;
-			i64 rowBytes = thumbW * DIFF_RGBA_CHANNELS;
-			for (i64 y = 0; y < thumbH; y += 1) {
-				sheet.bytes.copyRange(((dstY + y) * sheetW + dstX) * DIFF_RGBA_CHANNELS, thumb.bytes, y * rowBytes, rowBytes);
-			}
+			sheet.fillRect(left, top + labelHeight, cellWidth, thumbHeight + FILMSTRIP_BORDER * 2, FILMSTRIP_BORDER_COLOR);
+			Image frame = ImageDiff.rgba8(frames[i]);
+			Image thumb = frame.width == thumbWidth && frame.height == thumbHeight ? frame : frame.resized(thumbWidth, thumbHeight, ResizeFilter.Bilinear);
+			ImageDiff.paste(sheet, thumb, left + FILMSTRIP_BORDER, top + labelHeight + FILMSTRIP_BORDER);
 		}
 		return sheet;
 	}

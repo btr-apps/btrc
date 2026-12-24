@@ -106,10 +106,10 @@ class TestBtrcDriveAndTestingUI(unittest.TestCase):
             f"expected error {code_id}, got: {res.diagnostics}",
         )
 
-    def test_image_diff_and_rgba_frame_bridge(self):
+    def test_image_diff(self):
         lines = self._run("""import Library.Core.Data.JSON;
-import Library.Image.Color;
-import Library.Image.Image;
+import Library.Geometry.Rect;
+import Library.Image.{Color, Image, PngCodec};
 import Library.Testing.Expect;
 import Library.Testing.UI.ImageDiff;
 import Library.UI.PixelSurface;
@@ -120,42 +120,42 @@ void main() {
 	fA.fill(Color.hex(0x285078FF));
 	fB.fill(Color.hex(0x285078FF));
 
-	// 1. Image -> Image & PNG round-trip
-	MemoryRange<u8> pngA = ImageDiff.encodeImagePng(fA);
-	MemoryRange<u8> pngB0 = ImageDiff.encodeImagePng(fB);
-	ImageDiffResult same = ImageDiff.comparePng(pngA, pngB0);
+	// 1. PNG round-trip
+	MemoryRange<u8> pngA = PngCodec.encode(fA);
+	MemoryRange<u8> pngB0 = PngCodec.encode(fB);
+	ImageDiffResult same = ImageDiff.compare(PngCodec.decode(pngA), PngCodec.decode(pngB0));
 	Expect.equal(same.changedPixels, 0);
 	Expect.equal(same.totalPixels, 64);
 	Expect.equal(same.beforeSha256.length, 64);
 	Expect.equalText(same.beforeSha256, same.afterSha256);
-	Image imgA = ImageDiff.rgbaFrameToImageBuffer(fA);
-	Image imgB = ImageDiff.rgbaFrameToImageBuffer(fB);
+	Image imgA = fA.clone();
+	Image imgB = fB.clone();
 	ImageDiff.assertNoJump(imgA, imgB, 0.0);
 	Expect.throws(() => { ImageDiff.assertVisualChange(imgA, imgB, 0.01); }, "assertVisualChange");
 	Console.print(true);
 
-	// 2. Mutate 4x4 top-left quadrant (16/64 = 0.25) and verify ROI + diff image + compareFrames
+	// 2. Mutate 4x4 top-left quadrant (16/64 = 0.25) and verify ROI + diff image
 	for (i64 y = 0; y < 4; y += 1) {
 		for (i64 x = 0; x < 4; x += 1) {
 			fB.setColorAt(x, y, Color.hex(0x8C5078FF));
 		}
 	}
-	ImageDiffResult diff = ImageDiff.compareFrames(fA, fB);
+	ImageDiffResult diff = ImageDiff.compare(fA, fB);
 	Expect.equal(diff.changedPixels, 16);
 	Expect.near(diff.changedFraction, 0.25, 1e-6);
 	Expect.equal(diff.maxChannelDelta, 100);
 	Expect.notEqual(diff.beforeSha256, diff.afterSha256);
 	Color atMr = diff.diffImage.colorAt(1, 1); u8 mr = atMr.r; u8 mg = atMr.g; u8 mb = atMr.b; u8 ma = atMr.a;
 	Expect.isTrue(mr == 255 && mg == 0 && mb == 200 && ma == 255);
-	ImageDiffResult roiQuiet = ImageDiff.compareFrames(fA, fB, ImageRegion(4, 4, 4, 4));
+	ImageDiffResult roiQuiet = ImageDiff.compare(fA, fB, Rect(4.0, 4.0, 4.0, 4.0));
 	Expect.equal(roiQuiet.changedPixels, 0);
-	Expect.throws(() => { ImageDiff.compareFrames(fA, fB, ImageRegion(6, 6, 4, 4)); }, "exceeds image bounds");
+	Expect.throws(() => { ImageDiff.compare(fA, fB, Rect(6.0, 6.0, 4.0, 4.0)); }, "exceeds image bounds");
 	Expect.isTrue(JSON.asObject(diff.toJSONValue()) != null);
 	Expect.isTrue(JSON.asObject(JSON.parse(diff.toJSON())) != null);
 	Console.print(true);
 
 	// 3. crop2x exact 2x replication + composeFilmstrip + edge guards
-	Image imgB2 = ImageDiff.rgbaFrameToImageBuffer(fB);
+	Image imgB2 = fB;
 	Image z = ImageDiff.crop2x(imgB2, 3, 3, 2, 2);
 	Expect.equal(z.width, 4);
 	Expect.equal(z.height, 4);
@@ -163,7 +163,7 @@ void main() {
 	Color atR22 = z.colorAt(2, 2); u8 r22 = atR22.r;
 	Expect.isTrue(r00 == 140 && r22 == 40);
 	Image sheet = ImageDiff.composeFilmstrip([imgA, imgB2, diff.diffImage], ["before", "after", "diff"], 2, 36, 16);
-	Image decoded = ImageDiff.decodePng(ImageDiff.encodePng(sheet));
+	Image decoded = PngCodec.decode(PngCodec.encode(sheet));
 	Expect.equal(decoded.width, sheet.width);
 	Expect.equal(decoded.height, sheet.height);
 	// Verify crisp 5x7 ASCII glyph pixels (mixed text ink & label bg, distinct labels, whole-glyph truncation with zero sheared overflow)
@@ -472,7 +472,7 @@ void main() {
 				Expect.equal(hud.themeMode, ThemeMode.Light);
 				Expect.isTrue(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).foreground == themeColor(ThemeMode.Light, Ink.Success));
 				Expect.isTrue(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).foreground == themeColor(ThemeMode.Light, Ink.Success));
-				hud.update(ses.host, TelemetryStats(1, 1, 144.0, 6944444, 2, 100000, 100000, 100000, 100000, 100000, 3, 3), null);
+				hud.update(ses.host, TelemetryStats(144.0, 6944444, sampleCount = 1, totalFrames = 1, hitchCount = 2, p50Ns = 100000, p95Ns = 100000, p99Ns = 100000, maxNs = 100000, meanNs = 100000, maxAllocDelta = 3, totalAllocDelta = 3), null);
 				hud.setThemeMode(ses.host, ThemeMode.Dark);
 				Expect.isTrue(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).foreground == themeColor(ThemeMode.Dark, Ink.Danger));
 				Expect.isTrue(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).foreground == themeColor(ThemeMode.Dark, Ink.Warning));

@@ -4,9 +4,6 @@
 import Library.GPU.RawVulkan;
 import Library.GPU.VulkanHelpers;
 
-// Words kept per subresource: layout, write stages, write access, stages and access the last write
-// is visible to, and the batch that holds its latest barrier.
-const i64 VK_SYNC_WORDS = 6;
 // Image barriers recorded together before one `vkCmdPipelineBarrier`.
 const i64 VK_BARRIER_BATCH = 64;
 
@@ -29,14 +26,33 @@ struct VkWait {
 	}
 }
 
+/// Layout and outstanding accesses of one subresource.
+struct VkSyncState {
+	u32 layout = 0;
+	// The last write, and the stages and accesses that it is visible to.
+	u32 writeStages = 0;
+	u32 writeAccess = 0;
+	u32 readStages = 0;
+	u32 readAccess = 0;
+	// The batch that has its latest barrier.
+	u32 batch = 0;
+
+	/// Whether `use` needs no barrier at all.
+	bool covers(VkUse use) {
+		bool sameLayout = use.layout == VK_IMAGE_LAYOUT_UNDEFINED || use.layout == self.layout;
+		bool visible = (self.readStages & use.stages) == use.stages && (self.readAccess & use.access) == use.access;
+		return sameLayout && !use.writes && visible;
+	}
+}
+
 /// Layout and outstanding accesses of one resource. A buffer has one subresource, an image one for
 /// each mip level of each array layer.
 ///
 /// The first use in a command buffer saves the state, so a command buffer that fails to record or
 /// submit can put it back.
 class VkSyncTrack {
-	MemoryRange<u32> words;
-	MemoryRange<u32> saved;
+	MemoryRange<VkSyncState> states;
+	MemoryRange<VkSyncState> saved;
 	bool recording = false;
 	// The read that already covers every subresource, so binding the texture again costs one compare.
 	u32 wholeLayout = 0;
@@ -47,84 +63,69 @@ class VkSyncTrack {
 	VkSemaphore? acquired = null;
 
 	VkSyncTrack(i64 subresources) {
-		MemoryRange<u32> w = MemoryRange.allocate<u32>(subresources * VK_SYNC_WORDS);
-		w.fill(0);
-		MemoryRange<u32> s = MemoryRange.allocate<u32>(subresources * VK_SYNC_WORDS);
-		s.fill(0);
-		self.words = w;
-		self.saved = s;
+		MemoryRange<VkSyncState> now = MemoryRange.allocate<VkSyncState>(subresources);
+		now.fill(VkSyncState());
+		MemoryRange<VkSyncState> before = MemoryRange.allocate<VkSyncState>(subresources);
+		before.fill(VkSyncState());
+		self.states = now;
+		self.saved = before;
 	}
 
 	/// Starts over with a swapchain image whose old contents don't matter. Its first use waits for
 	/// `semaphore`, which blocks `stages`.
 	void restart(VkSemaphore semaphore, u32 stages) {
-		self.words.fill(0);
-		for (i64 w = 1; w < self.words.length; w += VK_SYNC_WORDS) {
-			self.words[w] = stages;
-		}
+		VkSyncState start = VkSyncState();
+		start.writeStages = stages;
+		self.states.fill(start);
 		self.wholeStages = 0;
 		self.acquired = semaphore;
 	}
 
-	/// Whether `use` needs no barrier at all.
-	private bool covers(i64 at, VkUse use) {
-		bool sameLayout = use.layout == VK_IMAGE_LAYOUT_UNDEFINED || use.layout == self.words[at];
-		bool visible = (self.words[at + 3] & use.stages) == use.stages && (self.words[at + 4] & use.access) == use.access;
-		return sameLayout && !use.writes && visible;
+	/// Records `use` of one subresource and returns the barrier it needs, to be emitted with `batch`.
+	VkWait advance(i64 subresource, VkUse use, u32 batch) {
+		VkSyncState now = self.states[subresource];
+		if (now.covers(use)) {
+			return VkWait(false, now.layout, 0, 0, 0, 0);
+		}
+		u32 layout = now.layout;
+		u32 writeStages = now.writeStages;
+		u32 writeAccess = now.writeAccess;
+		bool relayout = use.layout != VK_IMAGE_LAYOUT_UNDEFINED && use.layout != layout;
+		if (!relayout && !use.writes) {
+			// Every stage and access that has read since the write stays covered.
+			now.readStages |= use.stages;
+			now.readAccess |= use.access;
+			now.batch = writeStages == 0 ? now.batch : batch;
+			self.states[subresource] = now;
+			return writeStages == 0 ? VkWait(false, layout, 0, 0, 0, 0) : VkWait(true, layout, writeStages, writeAccess, now.readStages, now.readAccess);
+		}
+		u32 before = writeStages | now.readStages;
+		bool needed = relayout || before != 0;
+		// A layout change writes the image, so a read that needed one takes the place of the last write.
+		now.layout = relayout ? use.layout : layout;
+		now.writeStages = use.stages;
+		now.writeAccess = use.writes ? use.access : 0;
+		now.readStages = use.writes ? 0 : use.stages;
+		now.readAccess = use.writes ? 0 : use.access;
+		now.batch = needed ? batch : now.batch;
+		self.states[subresource] = now;
+		self.wholeStages = 0;
+		return needed ? VkWait(true, layout, before != 0 ? before : VK_STAGE_TOP_OF_PIPE_BIT, writeAccess, use.stages, use.access) : VkWait(false, layout, 0, 0, 0, 0);
 	}
 
 	/// Whether `use` needs a barrier on top of one that waits in `batch`. The two can't share one call.
 	bool clashes(i64 subresource, VkUse use, u32 batch) {
-		i64 at = subresource * VK_SYNC_WORDS;
-		return self.words[at + 5] == batch && !self.covers(at, use);
-	}
-
-	/// Records `use` of one subresource and returns the barrier it needs, to be emitted with `batch`.
-	VkWait advance(i64 subresource, VkUse use, u32 batch) {
-		i64 at = subresource * VK_SYNC_WORDS;
-		u32 layout = self.words[at];
-		if (self.covers(at, use)) {
-			return VkWait(false, layout, 0, 0, 0, 0);
-		}
-		bool relayout = use.layout != VK_IMAGE_LAYOUT_UNDEFINED && use.layout != layout;
-		u32 writeStages = self.words[at + 1];
-		u32 writeAccess = self.words[at + 2];
-		if (!relayout && !use.writes) {
-			// Every stage and access that has read since the write stays covered.
-			u32 stages = self.words[at + 3] | use.stages;
-			u32 access = self.words[at + 4] | use.access;
-			self.words[at + 3] = stages;
-			self.words[at + 4] = access;
-			if (writeStages == 0) {
-				return VkWait(false, layout, 0, 0, 0, 0);
-			}
-			self.words[at + 5] = batch;
-			return VkWait(true, layout, writeStages, writeAccess, stages, access);
-		}
-		u32 before = writeStages | self.words[at + 3];
-		if (relayout) {
-			self.words[at] = use.layout;
-		}
-		// A layout change writes the image, so a read that needed one takes the place of the last write.
-		self.words[at + 1] = use.stages;
-		self.words[at + 2] = use.writes ? use.access : 0;
-		self.words[at + 3] = use.writes ? 0 : use.stages;
-		self.words[at + 4] = use.writes ? 0 : use.access;
-		self.wholeStages = 0;
-		if (!relayout && before == 0) {
-			return VkWait(false, layout, 0, 0, 0, 0);
-		}
-		self.words[at + 5] = batch;
-		return VkWait(true, layout, before != 0 ? before : VK_STAGE_TOP_OF_PIPE_BIT, writeAccess, use.stages, use.access);
+		VkSyncState now = self.states[subresource];
+		return now.batch == batch && !now.covers(use);
 	}
 
 	void save() {
 		self.recording = true;
-		self.saved.copyFrom(self.words);
+		self.saved.copyFrom(self.states);
 	}
 
 	void restore() {
-		self.words.copyFrom(self.saved);
+		self.states.copyFrom(self.saved);
 		self.wholeStages = 0;
 		self.recording = false;
 	}

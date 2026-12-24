@@ -162,10 +162,8 @@ struct VkLayoutCache {
 
 	/// The descriptor set layout for exactly the bindings `source` declares, or an empty one for `null`.
 	private VkStageLayout stageFor(VkOpenDevice gpu, VkStageSource? source) {
-		MemoryRange<i32> types = MemoryRange.allocate<i32>(GPU_BINDING_COUNT);
-		types.fill(-1);
-		MemoryRange<i64> sizes = MemoryRange.allocate<i64>(GPU_BINDING_COUNT);
-		sizes.fill(0);
+		i32[GPU_BINDING_COUNT] types = [-1; GPU_BINDING_COUNT];
+		i64[GPU_BINDING_COUNT] sizes = [0; GPU_BINDING_COUNT];
 		if (source != null) {
 			i32 uniforms = 0;
 			for b in source.declared.bindings {
@@ -231,7 +229,7 @@ struct VkLayoutCache {
 	}
 }
 
-VkDescriptorSetLayout createVkSetLayout(VkDevice dev, MemoryRange<i32> types, Vector<i64> bindings) {
+VkDescriptorSetLayout createVkSetLayout(VkDevice dev, i32[GPU_BINDING_COUNT] types, Vector<i64> bindings) {
 	VkDescriptorSetLayoutCreateInfo ci = VkDescriptorSetLayoutCreateInfo();
 	ci.setSType(VK_STYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
 	if (!bindings.isEmpty) {
