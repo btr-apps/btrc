@@ -146,11 +146,13 @@ public class ViewTree {
 
 	/// Attaches reactive `Subscription` `sub` to `handle`; closed automatically when `handle` is destroyed.
 	public void attachSubscription(u64 handle, @closes Subscription sub) {
+		// Making the entry can run a destructor that uses this tree, so the node is looked up after that.
+		BoundSubNode entry = BoundSubNode(sub, null);
 		if (!self.handles.isValid(handle)) {
-			sub.close();
+			entry.closeAll();
 			throw InvalidArgumentError("stale or invalid ViewTree node handle");
 		}
-		self.nodeSubs.attach(handle, sub);
+		self.nodeSubs.attach(handle, entry);
 	}
 
 	/// Closes and detaches every reactive `Subscription` bound to `handle`.
@@ -174,17 +176,20 @@ public class ViewTree {
 
 	/// Allocates a new node of `kind` with optional unique lookup `tag`, returning its generational handle.
 	public u64 createNode(ControlKind kind, string tag = "") {
+		// Making room can run a destructor that uses this tree, so what is free is read after that.
+		while (self.freeTop == 0 && self.usedSlots == self.store.cap) {
+			i64 capacity = self.store.cap;
+			MemoryRange<i64> nextFree = MemoryRange.allocate<i64>(capacity * 2);
+			if (self.store.grow(capacity)) {
+				nextFree.copyRange(0, self.freeSlots, 0, self.freeTop);
+				self.freeSlots = nextFree;
+			}
+		}
 		i64 slot = 0;
 		if (self.freeTop > 0) {
 			self.freeTop -= 1;
 			slot = self.freeSlots[self.freeTop];
 		} else {
-			if (self.usedSlots == self.store.cap) {
-				i64 nextCap = self.store.grow();
-				MemoryRange<i64> nextFree = MemoryRange.allocate<i64>(nextCap);
-				nextFree.copyRange(0, self.freeSlots, 0, self.freeSlots.length);
-				self.freeSlots = nextFree;
-			}
 			slot = self.usedSlots;
 			self.usedSlots += 1;
 		}
@@ -268,10 +273,12 @@ public class ViewTree {
 
 	/// Destroys `root` and every descendant, closing all attached reactive subscriptions and invalidating handles.
 	public Vector<u64> destroySubtree(u64 root) {
-		i64 rootSlot = self.requireSlot(root);
-		self.detachSlot(rootSlot);
+		// Making a list can run a destructor that uses this tree, so they're made before the first node is read.
 		Vector<i64> stack = Vector<i64>();
 		Vector<i64> order = Vector<i64>();
+		Vector<u64> destroyed = Vector<u64>();
+		i64 rootSlot = self.requireSlot(root);
+		self.detachSlot(rootSlot);
 		stack.push(rootSlot);
 		while (!stack.isEmpty) {
 			i64? popped = stack.pop();
@@ -286,12 +293,10 @@ public class ViewTree {
 				ch = self.store.nextSiblings[ch];
 			}
 		}
-		Vector<u64> destroyed = Vector<u64>(order.length);
 		for (i64 i = order.length - 1; i >= 0; i -= 1) {
 			i64 s = order[i];
 			u64 h = self.store.slotHandles[s];
 			destroyed.push(h);
-			self.clearSubscriptions(h);
 			string t = self.store.tags[s];
 			if (!t.isEmpty) {
 				u64? mapped = self.tagIndex[t];
@@ -304,6 +309,10 @@ public class ViewTree {
 			self.freeSlots[self.freeTop] = s;
 			self.freeTop += 1;
 			self.liveNodes -= 1;
+		}
+		// What a listener kept ends with its subscription, and its destructor can use this tree. So the nodes are gone by then.
+		for (i64 i = 0; i < destroyed.length; i += 1) {
+			self.clearSubscriptions(destroyed[i]);
 		}
 		return destroyed;
 	}

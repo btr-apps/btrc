@@ -130,8 +130,6 @@ class DestructorsInside(unittest.TestCase):
             done = subprocess.run([result.executable], capture_output=True, text=True, timeout=120)
         self.assertEqual((done.stdout.splitlines(), done.stderr, done.returncode), (["wrong 0 inside true"], "", 0))
 
-    # Today a tree that a destructor makes larger while it grows itself reads past its arrays, or gives a slot to two nodes.
-    @unittest.expectedFailure
     def test_a_view_tree_that_grows_or_gives_up_nodes(self):
         self.none_wrong("UI", "UI.Tree.ViewTree UI.ControlCatalog", TREE + """(Function<void()>, Function<void()>, Function<bool()>) run(i64 which, i64 what) {
 	ViewTree tree = ViewTree(4);
@@ -172,8 +170,6 @@ void main() {
 }
 """)
 
-    # Today the node loses the subscription that a destructor adds meanwhile, or keeps one after a destructor destroyed it.
-    @unittest.expectedFailure
     def test_a_node_that_gets_a_subscription(self):
         self.none_wrong("UI", "UI.Tree.ViewTree UI.ControlCatalog Core.Reactive.Reactive", TREE + """
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 what) {
@@ -203,8 +199,6 @@ void main() {
 }
 """)
 
-    # Today a destructor that destroys nodes of the same subtree frees their slots twice.
-    @unittest.expectedFailure
     def test_a_subtree_whose_listeners_use_the_tree_when_they_end(self):
         self.none_wrong("UI", "UI.Tree.ViewTree UI.ControlCatalog Core.Reactive.Reactive", TREE + """
 /// Belongs to a listener, and makes a change when that ends.
