@@ -44,22 +44,22 @@ class Native(Case):
         # parameters, or the type for one of its type parameters.
         vector = workspace.c("Library.Core.Vector", instances=True)
         self.assertIn("\treturn self->storage->start[index];\n", vector)
-        self.assertIn("\tmemmove(larger->start, self->storage->start, (size_t)self->storage->count * sizeof(int64_t));\n",
-                      vector)
-        # A template can put a helper function in the file, and name the headers it needs.
         storage = workspace.c("Library.Core.Storage", instances=True)
+        self.assertIn("\tmemmove(larger->start, self->start, (size_t)self->count * sizeof(int64_t));\n", storage)
+        # A template can put a helper function in the file, and name the headers it needs.
         self.assertIn("#include <stdlib.h>\n", storage)
-        self.assertIn("static inline void *btrc__allocate__(int64_t slots__, size_t size__, size_t align__) {\n", storage)
-        self.assertIn("btrc__allocate__(capacity, sizeof(int64_t), _Alignof(int64_t))", storage)
+        made = "Library__Core__Storage__Storage__1__i64__0__with_room__("
+        self.assertIn(f"static inline Library__Core__Storage__Storage__1__i64__0 * {made}int64_t slots__, ", storage)
+        self.assertIn(f"{made}capacity, sizeof(int64_t), _Alignof(int64_t))", storage)
         # The function has no code of its own, and no declaration.
-        self.assertNotIn("allocateZeroed", storage + vector + workspace.c("Library.Core.Memory"))
+        self.assertNotIn("allocateObject", storage + vector + workspace.c("Library.Core.Memory"))
 
     def test_a_template_for_some_types_keeps_the_references_of_objects(self):
         workspace = self.prints(["6", "-3", "-2", "101", "-1"], "Vector<Note> notes = Vector<Note>(1);",
                                 "notes.push(Note(1));", "notes.push(Note(2));", "Note first = notes.get(0);",
                                 "notes.set(0, Note(3));",
                                 "Console.print(first.pitch + notes.get(0).pitch + notes.get(1).pitch);",
-                                "notes = Vector<Note>(0);", "Console.print(100 + first.pitch);", before=NOTE,
+                                "notes.clear();", "Console.print(100 + first.pitch);", before=NOTE,
                                 corpus="Gallery")
         # What a call is has a reference of its own, so the template that reads an object retains it.
         vector = workspace.c("Library.Core.Vector", instances=True)

@@ -1,0 +1,233 @@
+"""What a container promises: its values end once, each destructor finds the container whole, and it takes no more
+memory or time than it needs. And where the cycle collector starts, because it runs destructors too.
+"""
+
+import os
+import subprocess
+import unittest
+from unittest import mock
+
+from test_build import Workspace
+from test_language import Case
+
+COUNTED = """
+class Count { public static i64 made = 0; public static i64 ended = 0; public static i64 most = 0; }
+class Leaf {
+    public Leaf() { Count.made += 1; Count.most = Math.max(Count.most, Count.made - Count.ended); }
+    ~Leaf() { Count.ended += 1; }
+}
+"""
+
+
+class Containers(Case):
+    def prints(self, expected: list[str], *lines: str, before: str = "", corpus: str = "Gallery", **modules: str):
+        return super().prints(expected, *lines, before=before, corpus=corpus, **modules)
+
+    def eager(self, corpus: str = "Gallery") -> Workspace:
+        """A workspace whose cycle collector starts wherever it can, and not only after 256 possible cycles."""
+        workspace = self.workspace(corpus)
+        runtime = workspace.own_language() / "targets" / "c" / "runtime.btrd"
+        text = runtime.read_text()
+        for often, always, times in (("btrc__gc_threshold__ = 256;", "btrc__gc_threshold__ = 1;", 2),
+                                     ("btrc__gc_threshold__ < 65536", "btrc__gc_threshold__ < 1", 1)):
+            self.assertEqual(text.count(often), times)
+            text = text.replace(often, always)
+        runtime.write_text(text)
+        return workspace
+
+    def test_a_container_is_whole_wherever_a_destructor_can_run(self):
+        workspace = self.eager("Containers")
+        result = workspace.build(jobs=4)
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["done"])
+
+    def test_the_collector_starts_only_where_an_object_or_a_function_value_is_made(self):
+        workspace = self.eager()
+        workspace.main("Ring ring = Ring(1);", "ring.next = ring;", "leave(2);", "Ring? other = ring.next;",
+                       "other = null;", 'Console.print("released");', "ring = Ring(3);", 'Console.print("made");',
+                       "leave(4);", "Function<bool()> get = () => ring.next == null;", "Console.print(get());",
+                       before="""
+        class Ring {
+            public Ring? next = null;
+            i64 id;
+            public Ring(i64 id) { self.id = id; }
+            ~Ring() { Console.print(self.id); }
+        }
+        void leave(i64 id) { Ring ring = Ring(id); ring.next = ring; }
+        """)
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["released", "2", "made", "1", "4", "true", "3"])
+
+    def test_a_cycle_that_a_destructor_leaves_gets_its_own_destructors(self):
+        self.prints(["3", "2", "1", "0", "none"], "Ring(3).close();",
+                    "for (i64 i = 0; i < 4; i += 1) { Runtime.collectCycles(); }", 'Console.print("none");', before="""
+        class Ring {
+            Ring? same = null;
+            i64 left;
+            public Ring(i64 left) { self.left = left; }
+            public void close() { self.same = self; }
+            ~Ring() {
+                Console.print(self.left);
+                if (self.left > 0) { Ring(self.left - 1).close(); }
+            }
+        }
+        """)
+
+    def test_an_object_made_in_a_destructor_starts_no_collection_inside_the_one_that_runs(self):
+        workspace = self.eager()
+        workspace.main("for (i64 i = 0; i < 20; i += 1) { Ring.leave(3); }", "Runtime.collectCycles();",
+                       'Console.print(f"{Ring.ended > 20} {Ring.most}");', before="""
+        class Ring {
+            public static i64 ended = 0;
+            public static i64 most = 0;
+            static i64 running = 0;
+            Ring? same = null;
+            i64 left;
+            public Ring(i64 left) { self.left = left; }
+            public static void leave(i64 left) { Ring ring = Ring(left); ring.same = ring; }
+            ~Ring() {
+                Ring.running += 1;
+                Ring.most = Math.max(Ring.most, Ring.running);
+                Ring.ended += 1;
+                for (i64 i = 0; i < 3; i += 1) { if (self.left > 0) { Ring.leave(self.left - 1); } }
+                Ring.running -= 1;
+            }
+        }
+        """)
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["true 1"])
+
+    def test_garbage_in_containers_only_is_collected_as_it_is_made(self):
+        self.prints(["true", "0"], "i64 few = most(2000);", "Console.print(most(20000) <= few * 2);",
+                    "Runtime.collectCycles();", "Console.print(Count.made - Count.ended);", before=COUNTED + """
+        class Node { public Vector<Node> next = []; public Map<i64, Leaf> leaves = {}; }
+        i64 most(i64 rounds) {
+            Count.most = 0;
+            for (i64 i = 0; i < rounds; i += 1) {
+                Node one = Node();
+                Node two = Node();
+                one.leaves[i] = Leaf();
+                one.next.push(two);
+                two.next.push(one);
+            }
+            return Count.most;
+        }
+        """)
+
+    def test_what_a_destructor_of_a_cycle_stores_ends_with_the_cycle(self):
+        self.prints(["10 0"], "for (i64 i = 0; i < 5; i += 1) { pair(); }", "Runtime.collectCycles();",
+                    'Console.print(f"{Count.made} {Count.made - Count.ended}");', before=COUNTED + """
+        class Node {
+            public Vector<Leaf> leaves = [];
+            public Node? other = null;
+            ~Node() { try { self.leaves.push(Leaf()); } catch (IError error) {} }
+        }
+        void pair() { Node one = Node(); Node two = Node(); one.other = two; two.other = one; }
+        """)
+
+    def test_a_destructor_in_a_cycle_finds_what_its_container_has(self):
+        for container, put, take in (
+                ("Pools.SlabPool", "ME.peers.acquire(OTHER);", "Node? taken = self.peers.release(0);"),
+                ("Pools.SlotPool", "{ var (slot, turn) = ME.peers.acquireSlot(7); ME.peers.commit(slot, turn, OTHER); }",
+                 "Node? taken = self.peers.payloadOf(0); self.peers.releaseSlot(0);"),
+                ("Pools.RingWindow", "ME.peers.push(OTHER);", "Node? taken = self.peers.newest(); self.peers.clear();"),
+                ("Collections.Deque", "ME.peers.pushBack(OTHER);", "Node? taken = self.peers.popFront();"),
+                ("Collections.HandleTable", "ME.peers.insert(OTHER);",
+                 "Node? taken = self.peers.remove(HandleTable.makeHandle<Node>(u32(1), 0));")):
+            name = container.partition(".")[2]
+            both = (put + " " + put.replace("ME", "two").replace("OTHER", "one")).replace("ME", "one").replace("OTHER", "two")
+            with self.subTest(name):
+                self.prints(["20 true", "0"], "for (i64 i = 0; i < 10; i += 1) { pair(); }", "Runtime.collectCycles();",
+                            'Console.print(f"{Count.found} {Count.right}");', "Console.print(Count.left);", before=f"""
+        import Library.Core.{container};
+        class Count {{ public static i64 found = 0; public static bool right = true; public static i64 left = 0; }}
+        class Node {{
+            public {name}<Node> peers = {name}<Node>(2);
+            i64 id;
+            public Node(i64 id) {{ self.id = id; Count.left += 1; }}
+            ~Node() {{
+                Count.left -= 1;
+                try {{
+                    {take}
+                    if (taken != null) {{ Count.found += 1; Count.right = Count.right && taken.id == 3 - self.id; }}
+                }} catch (IError error) {{}}
+            }}
+        }}
+        void pair() {{ Node one = Node(1); Node two = Node(2); {both} }}
+        """)
+
+    def test_an_array_made_from_items_that_fail_keeps_none_of_them(self):
+        self.prints(["6 at 6", "0"], """
+        try { Array.fromIterable<Leaf>(Six()); } catch (IndexError error) { Console.print(f"{Count.made} at {error.index}"); }
+        Console.print(Count.made - Count.ended);
+        """, before="import Library.Core.Collections.Array;" + COUNTED + """
+        class Six implements IIterable<Leaf> {
+            public i64 length { get => 10; }
+            public Leaf get(i64 index) {
+                if (index == 6) { throw IndexError(index, 6); }
+                return Leaf();
+            }
+        }
+        """)
+
+    def test_a_list_can_be_added_to_itself(self):
+        self.prints(["1 2 3 1 2 3", "0"], "Vector<i64> list = [1, 2, 3];", "list.extend(list);",
+                    'Console.print(f"{list[0]} {list[1]} {list[2]} {list[3]} {list[4]} {list[5]}");',
+                    "Vector<i64> none = [];", "none.extend(none);", "Console.print(none.length);")
+
+    def test_a_push_does_not_make_the_collector_look_at_the_list_again(self):
+        workspace = self.prints(["2"], "Vector<Node> list = [];", "list.push(Node());", "list.push(Node());",
+                                "Console.print(list.length);", before="class Node { public Node? next = null; }")
+        text = workspace.c("Library.Core.Vector", instances=True)
+        body = text[text.index("Vector__push__1__Gallery__Program__Node__0__direct__(void *self__, Gallery__Program__Node * value__1) {"):]
+        self.assertNotIn("Storage__1__Gallery__Program__Node__0__re", body[:body.index("\n}\n")])
+
+    # Text
+
+    def test_a_finished_text_never_changes(self):
+        self.prints(["hello world", "helloXXXXXX", "hello world", "hello world!", "hello world"], """
+        TextWriter one = TextWriter(64);
+        one.append("hello");
+        TextWriter two = one;
+        one.append(" world");
+        string text = one.finish();
+        two.append("XXXXXX");
+        Console.print(text);
+        Console.print(two.finish());
+        Console.print(one.finish());
+        one.append("!");
+        Console.print(one.finish());
+        Console.print(text);
+        """)
+
+    # Threads
+
+    def test_tasks_can_read_an_empty_list_and_a_finished_text(self):
+        self.prints(["2", "0"], "Vector<i64> list = [];", "i64 before = Runtime.allocationCount();",
+                    "MemoryRange<i64> one = list.memoryRange();", "MemoryRange<i64> two = list.memoryRange();",
+                    "Console.print(Runtime.allocationCount() - before);", "Console.print(one.length + two.length);")
+        workspace = self.workspace("Gallery")
+        checked = workspace.root / "checked-cc"
+        checked.write_text('#!/bin/sh\nexec cc -fsanitize=thread "$@"\n')
+        checked.chmod(0o755)
+        trial = subprocess.run([str(checked), "-x", "c", "-", "-o", str(workspace.root / "trial")], text=True,
+                               input="int main(void) { return 0; }\n", capture_output=True)
+        if trial.returncode or subprocess.run([str(workspace.root / "trial")], capture_output=True).returncode:
+            self.skipTest("a program with ThreadSanitizer does not build or run here")
+        with mock.patch.dict(os.environ, BTRC_CC=str(checked)):
+            workspace.store = workspace.root / "store"
+            workspace.main("i64 sum = 0;", "for (i64 i = 0; i < 200; i += 1) {", "\tVector<i64> list = [];",
+                           "\tStringBuilder builder = StringBuilder();", '\tbuilder.append("hello");',
+                           "\tstring text = builder.toString();", "\tTask<i64> one = spawn(() => list.memoryRange().length);",
+                           "\tTask<i64> two = spawn(() => list.memoryRange().length + text.length);",
+                           "\tsum += builder.toString().length + one.join() + two.join();", "}", "Console.print(sum);")
+            result = workspace.build(jobs=4)
+        self.assertEqual(result.diagnostics, [])
+        ran = subprocess.run([str(result.executable)], capture_output=True, text=True)
+        self.assertEqual((ran.stdout, ran.stderr[:2000]), ("2000\n", ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

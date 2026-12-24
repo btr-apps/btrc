@@ -187,7 +187,7 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     for stmt in stmts:
         inner.statements.append(([], []))
         line = inner.emit(stmt)[0]
-        before, after = inner.statements.pop()
+        before, after = inner.statement()
         body_lines.append("\n".join([*before, line, *after]) if line else "")
         if inner.pending_locals and inner.scopes:
             inner.scopes[-1].extend(inner.pending_locals)

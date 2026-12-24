@@ -58,7 +58,7 @@ class Writer(Control):
     def begin(self) -> None:
         """Starts a function, which has its own names, scopes, handlers and contracts."""
         self.counts, self.scopes, self.statements, self.loops = {}, [], [([], [])], [(0, 0, False)]
-        self.return_type, self.temporaries, self.hoisted, self.handlers = None, 0, set(), []
+        self.return_type, self.temporaries, self.hoisted, self.handlers, self.moved = None, 0, {}, [], None
         self.kept: dict[Core, tuple] = {}  # what a node is after the lines that it has put before a statement
         self.preconditions, self.postconditions, self.pre_done = [], [], False
         self.pending_locals, self.defer_locals, self.env_map, self.boxed_active = [], False, {}, set()
@@ -148,7 +148,7 @@ class Writer(Control):
                                 if (i := feature.by_name.get(s.name)) is not None)):
                     self.statements.append(([], []))
                     filled = {(s.name, s.named, s.prefix, s.separator): self.slot(core, s)[0] for s in template.slots}
-                    before, after = self.statements.pop()
+                    before, after = self.statement()
                     if (before or after) and clean_key not in emit.named:
                         raise CheckError(core.word, "E0143", f"target '{self.target.name}' doesn't support "
                                          f"'{feature.label}' with hoisted expressions")
@@ -237,13 +237,8 @@ class Writer(Control):
                 if (core.feature.annotation("terminates") is not None and not (err and err in core.feature.effects)
                         and (ret := self.emit_return(core, emit)) is not None):
                     return ret
-            if cleanup is not None:  # evaluate slots once, then pick cleanup or plain exit template
-                filled = {(s.name, s.named): self.slot(core, s)[0] for s in template.slots}
-                text = cleanup.fill(lambda s: filled[(s.name, s.named)] if (s.name, s.named) in filled
-                                    else self.slot(core, s)[0])
-                if self.released:
-                    return text, 0, ""
-                return template.fill(lambda s: filled[(s.name, s.named)]), template.precedence, template.operator
+            if cleanup is not None:
+                return self.emit_exit(core, template, cleanup)
             if template.passthrough:
                 return ownership.maybe_weak_load(self, core, self.slot(core, template.slots[0]))
             ctor_box = core.feature.annotation("constructor") is not None and any(p.boxed for p in self.fn_params)
@@ -321,7 +316,7 @@ class Writer(Control):
                 core, parameter, each, slot)[0]
             self.item_number = prev_num
             if is_stmt:  # a statement: its temporaries are declared before it and released after it
-                before, after = self.statements.pop()
+                before, after = self.statement()
                 text = "\n".join([*before, text, *after]) if text else text
                 if (self.emit_lines and "\n" in slot.separator and isinstance(each, Core) and text
                         and (tok := origin(each.word)) >= 0):
@@ -418,9 +413,10 @@ class Writer(Control):
             from_field = (not hoisted and not new and (boxed_recv or (
                 passed and source.feature.annotation("lvalue") is not None
                 and not any(isinstance(each, Local) and not each.boxed for each in source.values))))
-            if stored and not new and source.feature.parameters:  # what takes nothing, like `null`, has no reference
-                text, precedence, operator = self.type(type.name, "retain", text), 1, ""
-            elif not stored and (new or from_field):
+            if stored:  # what takes nothing, like `null`, has no reference
+                if not new and source.feature.parameters and not ownership.moves(self, core, parameter, source):
+                    text, precedence, operator = self.type(type.name, "retain", text), 1, ""
+            elif new or from_field:
                 text, precedence, operator = self.hold_temp(type.name, text, from_field), 1, ""
         binary, family = self.target.binary, self.target.binary[operator][1] if operator else None
         clarified = any((binary[beside][1], family) in self.target.clarify

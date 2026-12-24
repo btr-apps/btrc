@@ -2,10 +2,14 @@
 release runs, and releasing an object of any size works. Each program here broke one of those.
 """
 
+import os
+import shutil
 import subprocess
+import sys
 import unittest
 from unittest import mock
 
+from test_build import HELLO, ROOT, Workspace
 from test_language import Case
 
 from btrc import effect_graph
@@ -303,6 +307,235 @@ class Soundness(Case):
         public class Kinds { @inline public static string of(i64 n) { return n == 0 ? "none" : "some text"; } }
         """)
 
+    def test_a_container_or_text_takes_one_allocation_until_it_has_values(self):
+        """The object of a container is one allocation, and the memory for its values another. A text is one."""
+        counts = {
+            "Vector<i64> list = Vector<i64>();": 1,
+            "Vector<string> list = [];": 1,
+            "Map<string, i64> map = {};": 1,
+            "Vector<i64> list = [1, 2, 3];": 2,
+            "Vector<i64> list = []; list.push(1); list.push(2);": 2,
+            "Vector<i64> list = []; list.clear(); list.reserve(0); list.reverse(); list.pop();": 1,
+            'Map<string, i64> map = {}; map["a"] = 1; map["b"] = 2; map["a"] = 3; map.remove("b");': 3,
+            'Map<string, i64> map = {"a": 1, "b": 2};': 3,
+            "Atomic<i64> count = Atomic<i64>(1); count.add(1);": 1,
+            "Bag bag = Bag();": 2,
+            'string made = text + "x";': 1,
+            "string made = text.slice(1, 3);": 1,
+            'string made = f"{number}";': 1,
+            'string made = f"n={number} is {number > 1} and {text}, {half} of it";': 1,
+            'string made = f"at {place}";': 2,
+            'StringBuilder out = StringBuilder(40); out.append(text); out.append("x"); string made = out.toString();': 2,
+        }
+        lines = ['string text = "some";', "i64 number = 12;", "Place place = Place();", *(
+            f"{{ i64 before = Runtime.allocationCount(); {{ {code} }} report(before); }}" for code in counts)]
+        self.prints([str(count) for count in counts.values()], *lines, before="""
+        class Bag { public Vector<i64> items = Vector<i64>(); }
+        class Place implements IFormattable { i64 no = 7; public string toString() { return f"no. {self.no}"; } }
+        void report(i64 before) { i64 made = Runtime.allocationCount() - before; Console.print(made); }
+        const f64 half = 0.5;
+        """)
+
+    def test_a_text_never_changes(self):
+        self.prints(["one", "one, two", "three", "one", "ne", "5000 0 5"], """
+        StringBuilder out = StringBuilder();
+        out.append("one");
+        string first = out.toString();
+        out.append(", two");
+        string second = out.toString();
+        out.clear();
+        out.append("three");
+        Console.print(first);
+        Console.print(second);
+        Console.print(out.toString());
+        Console.print(first);
+        string part = "";
+        { string whole = f"{first}"; part = whole.slice(0, 3).slice(1, 3); }
+        Console.print(part);
+        StringBuilder long = StringBuilder(10000);
+        for (i64 i = 0; i < 1000; i += 1) { long.append("12345"); }
+        string all = long.toString();
+        long.clear();
+        i64 empty = long.toString().length;
+        long.append("67890");
+        Console.print(f"{all.length} {empty} {long.length}");
+        """)
+
+    def test_an_open_range_of_a_list_keeps_it_from_growing(self):
+        # A range of a list without room has nothing to keep in place, so that list can grow.
+        self.prints(["open", "open", "1 0", "2"], """
+        Vector<i64> list = [1];
+        Vector<i64> room = Vector<i64>(4);
+        Vector<i64> empty = [];
+        {
+            MemoryRange<i64> range = list.memoryRange();
+            MemoryRange<i64> again = empty.memoryRange();
+            MemoryRange<i64> none = room.memoryRange();
+            try { list.push(1); } catch (RangeOpenError error) { Console.print("open"); }
+            try { room.push(1); } catch (RangeOpenError error) { Console.print("open"); }
+            empty.push(1);
+            Console.print(f"{range.length} {again.length + none.length}");
+        }
+        list.push(1);
+        Console.print(list.length);
+        """)
+
+    def test_what_is_empty_shares_a_constant_that_nothing_writes_to(self):
+        self.prints(["0", "0", "0 1", "0", "0", "0", "0 0", "none", "none", "0 0"], """
+        string none = "";
+        string made = none + none;
+        Console.print(made.length + none.toLowerAscii().length + none.toUpperAscii().length + none.repeat(3).length);
+        Console.print("ab".slice(1, 1).length + none.trim().length + none.replace("a", "b").length + f"{none}{made}".length);
+        StringBuilder builder = StringBuilder();
+        Console.print(f"{builder.toString().length} {none.split(",").length}");
+        builder.append(none);
+        Console.print(builder.toString().length);
+        Vector<i64> list = [];
+        list.clear();
+        list.reserve(0);
+        list.sort();
+        list.reverse();
+        list.resize(0, 1);
+        list.extend(list.clone());
+        Console.print(list.length + list.slice(0, 0).length);
+        Map<string, i64> map = {};
+        map.clear();
+        Console.print(map.keys().length + map.values().length);
+        Console.print(f"{map.remove("a") || 0} {Vector<i64>(0).length}");
+        Console.print(list.pop() == null ? "none" : "some");
+        try { list.removeAt(0); } catch (IndexError error) { Console.print("none"); }
+        Console.print(f"{ByteBuffer().take().length} {MemoryRange.allocate<i64>(0).length}");
+        """, before="import Library.Core.Bytes.Bytes;")
+
+    def test_values_with_a_wide_alignment_are_aligned_in_each_container(self):
+        # reinterpret throws where the memory isn't aligned as the type asks.
+        self.prints(["20", "39 39 39 39", "8 true", "6"], """
+        f32x4 lanes = f32x4(1.0, 2.0, 3.0, 4.0);
+        Console.print(list(f32x4x4(2.0)) + list(lanes) + list(Wide(f32x4x4(3.0), 4)) + list(Line(lanes, 5)) + list(u8(1)));
+        Map<string, Wide> map = {};
+        Map<i64, Line> lines = {};
+        for (i64 i = 0; i < 40; i += 1) {
+            map[f"{i}"] = Wide(f32x4x4(f32(i)), i);
+            lines[i] = Line(f32x4(f32(i), 0.0, 0.0, 0.0), i);
+        }
+        Wide? wide = map["39"];
+        Line? line = lines[39];
+        if (wide != null && line != null) { Console.print(f"{wide.matrix[0].x} {wide.tag} {line.lanes.x} {line.tag}"); }
+        Task<Wide> task = spawn(() => Wide(f32x4x4(7.0), 8));
+        Task<f32x4x4> other = spawn(() => f32x4x4(9.0));
+        Wide made = task.join();
+        Console.print(f"{made.tag} {other.join() == f32x4x4(9.0)}");
+        Wide? held = Wide(f32x4x4(1.0), 6);
+        Function<i64()> closure = () => held != null ? held.tag : 0;
+        Console.print(closure());
+        """, before="""
+        @align(32) struct Wide { public f32x4x4 matrix; public i64 tag; }
+        @align(64) struct Line { public f32x4 lanes; public i64 tag; }
+
+        i64 list<T : bitwise>(T value) {
+            i64 right = 0;
+            for (i64 size = 1; size <= 40; size += 13) {
+                Vector<T> values = Vector<T>(size);
+                for (i64 i = 0; i < size; i += 1) { values.push(value); }
+                right += values.memoryRange().asBytes().reinterpret<T>().length == size ? 1 : 0;
+            }
+            return right;
+        }
+        """)
+
+    def test_a_destructor_in_a_cycle_can_use_a_map_of_the_cycle(self):
+        # The collector runs the destructors of a cycle one after another, and the map's own values can end first.
+        self.prints(["0", "1", "2", "3"], "use();", before="""
+        class Node { public i64 id; public Node(i64 id) { self.id = id; } }
+        class Table { public Map<i64, Node> nodes = {}; public Vector<Cell> cells = []; }
+        class Cell {
+            Table table;
+            i64 id;
+            public Cell(Table table, i64 id) { self.table = table; self.id = id; table.nodes[id] = Node(id); }
+            ~Cell() {
+                try {
+                    Node? node = self.table.nodes.remove(self.id);
+                    Node? other = self.table.nodes[self.id + 1];
+                    bool wrong = (node != null && node.id != self.id) || (other != null && other.id != self.id + 1);
+                    self.table.nodes[self.id] = Node(self.id);
+                    Console.print(wrong ? "wrong" : f"{self.id}");
+                } catch (IError error) {
+                    Console.print("error");
+                }
+            }
+        }
+        void use() {
+            Table table = Table();
+            for (i64 id = 0; id < 4; id += 1) { table.cells.push(Cell(table, id)); }
+        }
+        """)
+
+    def test_what_a_function_returns_moves_to_where_it_is_stored(self):
+        workspace = self.prints(["1 ends, 2 is stored", "2 ends, 3 is stored", "3 ends, 4 is stored", "4"], """
+        Box box = Box();
+        box.part = make(1, box);
+        replace(box);
+        box.part = again(3, box);
+        box.part = Part(4, box);
+        Part? last = box.part;
+        box.part = null;
+        if (last != null) { Console.print(last.id); }
+        """, before="""
+        class Box { public Part? part = null; }
+        class Part {
+            public i64 id;
+            Box box;
+            public Part(i64 id, Box box) { self.id = id; self.box = box; }
+            ~Part() {
+                try {
+                    Part? now = self.box.part;
+                    if (now != null) { Console.print(f"{self.id} ends, {now.id} is stored"); }
+                } catch (IError error) {}
+            }
+        }
+        Part make(i64 id, Box box) {
+            Part made = Part(id, box);
+            made.id = id;
+            return made;
+        }
+        Part again(i64 id, Box box) { return make(id, box); }
+        void replace(Box box) { box.part = make(2, box); }
+        """)
+        text = workspace.c("Gallery.Program")
+        for name in ("make", "again"):
+            body = text[text.index(f"Gallery__Program__{name}(int64_t id__1, Gallery__Program__Box * box) {{"):]
+            with self.subTest(name):
+                self.assertNotIn("retain", body[:body.index("\n}\n")])
+        self.assertNotIn("release", text[text.index("Gallery__Program__replace(Gallery__Program__Box * box) {"):]
+                         .partition("\n}\n")[0])
+
+    def test_a_key_that_changes_the_map_while_it_is_compared(self):
+        self.prints(["true", "100 false", "7", "0"], """
+        Map<Key, i64> map = Map<Key, i64>();
+        map[Key(1)] = 1;
+        Console.print(map.has(Key(1, () => { for (i64 i = 2; i <= 100; i += 1) { map[Key(i)] = i; } })));
+        Console.print(f"{map.length} {map.has(Key(1, () => { map.clear(); }))}");
+        map[Key(1)] = 1;
+        map[Key(1, () => { map.clear(); })] = 7;
+        Console.print(map.valueAt(0));
+        map.remove(Key(1, () => { map.clear(); }));
+        Console.print(map.length);
+        """, before="""
+        class Key implements IHashable {
+            i64 id;
+            Function<void()>? changes;
+            public Key(i64 id, Function<void()>? changes = null) { self.id = id; self.changes = changes; }
+            public u64 hashCode() { return u64(self.id); }
+            public bool operator ==(Key other) {
+                Function<void()>? run = self.changes || other.changes;
+                self.changes = null;
+                other.changes = null;
+                if (run != null) { run(); }
+                return self.id == other.id;
+            }
+        }
+        """)
+
     def test_objects_end_in_the_order_of_their_fields(self):
         named = """
         class Named {
@@ -590,6 +823,91 @@ class Soundness(Case):
         void run(Function<void()> work) { work(); }
         void each(Function<void(i64)> work) { work(3); }
         """)
+
+    # Today it only says that no '==' takes them, or that an IEquatable is needed.
+    @unittest.expectedFailure
+    def test_a_struct_without_an_equality_says_which_field_is_why(self):
+        for field, value, name, type in (
+                ("i64? count;", "null", "count", "i64?"), ("string name;", '"a"', "name", "string"),
+                ("i64 id; Vector<i64> list;", "1, []", "list", "Vector<i64>"),
+                ("i64 id; Inner inner;", "1, Inner(null)", "inner.link", "i64?")):
+            why = (f": Sample has no 'operator ==' because of its field '{name}' ({type}), so it has to declare one")
+            before = f"struct Inner {{ i64? link; }} struct Sample {{ {field} }}\n"
+            for code, message, lines in (
+                    ("E0106", "no '==' takes (Sample, Sample)", ["Console.print(one == one);"]),
+                    ("E0106", "no '!=' takes (Sample, Sample)", ["Console.print(one != one);"]),
+                    ("E0103", "'contains' requires an IEquatable, not Sample",
+                     ["Vector<Sample> list = [one];", "Console.print(list.contains(one));"]),
+                    ("E0102", "'Map<Sample, i64>' is no type: it takes an IEquatable, not Sample",
+                     ["Map<Sample, i64> map = {};"])):
+                with self.subTest(field, message=message):
+                    self.assertIn(message + why, self.reports_code(code, f"Sample one = Sample({value});", *lines,
+                                                                   before=before))
+
+    # Today a parameter list or a result that `main` can't have is an error about a type in the shorthand's body.
+    @unittest.expectedFailure
+    def test_a_main_that_no_program_can_start_with_says_which_ones_can(self):
+        for main in ("void main(Vector<string> args) {}", "i64 main() { return 1; }", "public string main() { return 1; }",
+                     "i32 main(i32 count) { return 1; }", "i64 main(Vector<i64> args) { return 1; }"):
+            with self.subTest(main):
+                workspace = self.workspace("Gallery")
+                workspace.write("Program.btrc", main + "\n")
+                [message] = workspace.build().diagnostics
+                self.assertTrue(message.startswith("Program.btrc:1:"), message)
+                self.assertIn("error E0113: a program starts with one of `void main()`, `i32 main()` and "
+                              "`i32 main(Vector<string> args)`", message)
+
+
+class AStore(unittest.TestCase):
+    """What the compiler keeps from the last build is used where it fits and is otherwise as if it weren't there."""
+
+    def test_two_checkouts_of_the_compiler_build_the_same_package(self):
+        workspace = Workspace(self)
+        (workspace.package / "package.btrd").write_text("package Hello;\n\ndependency Library.Core;\n")
+        for name in ("one", "two", "one"):
+            checkout = workspace.root / name
+            if not checkout.exists():
+                shutil.copytree(ROOT / "engine", checkout / "engine", ignore=shutil.ignore_patterns("__pycache__"))
+                shutil.copytree(ROOT / "spec", checkout / "spec")
+                shutil.copytree(ROOT / "stdlib" / "Core", checkout / "stdlib" / "Core",
+                                ignore=shutil.ignore_patterns("build"))
+            ran = subprocess.run([sys.executable, "-B", "-c", "import sys; from btrc.build import build; "
+                                  "print(*build(*sys.argv[1:]).diagnostics)", workspace.package, workspace.store],
+                                 env={**os.environ, "PYTHONPATH": str(checkout / "engine" / "python")},
+                                 capture_output=True, text=True)
+            self.assertEqual((ran.stdout, ran.stderr), ("\n", ""), name)
+
+    def test_a_link_to_a_package_that_names_another_one_is_followed_again(self):
+        workspace = Workspace(self)
+        for name, number in (("first", 1), ("second", 2)):
+            workspace.add(name, "package Library.Number;\n", Number=f"public i64 number() {{ return {number}; }}\n")
+        (workspace.package / "package.btrd").write_text(
+            'package Hello;\n\n@path("../Core")\ndependency Library.Core;\n\n@path("../link")\n'
+            "dependency Library.Number;\n")
+        workspace.main("Console.print(number());", before="import Library.Number.Number;\n\n")
+        for name, number in (("first", "1"), ("second", "2")):
+            (workspace.root / "link").unlink(missing_ok=True)
+            (workspace.root / "link").symlink_to(workspace.root / name)
+            result = workspace.build()
+            self.assertEqual((result.diagnostics, workspace.output(result)), ([], [number]))
+
+    def test_a_damaged_store_is_read_as_if_it_were_empty(self):
+        workspace = Workspace(self)
+        first = workspace.build()
+        self.assertEqual(first.diagnostics, [])
+        kept = {path: path.read_bytes() for folder in ("actions", "blobs", "lang")
+                for path in (workspace.store / folder).rglob("*") if path.is_file()}
+        self.assertGreater(len(kept), 5)
+        for name, damage in (("empty", lambda data: b""), ("cut short", lambda data: data[:len(data) // 2]),
+                             ("zeros", lambda data: bytes(len(data)))):
+            with self.subTest(name):
+                shutil.rmtree(workspace.package / "build")
+                for path, data in kept.items():
+                    path.write_bytes(damage(data))
+                result = workspace.build()
+                self.assertEqual((result.diagnostics, workspace.output(result)), ([], HELLO))
+                shutil.rmtree(workspace.package / "build")
+                self.assertEqual(workspace.build().ran(), [])
 
 
 if __name__ == "__main__":

@@ -135,11 +135,12 @@ class Control:
 
     def cleanup_lines(self, scopes: int, statements: int, consume: bool) -> list[str]:
         """Release lines for open scopes and statements above `(scopes, statements)`."""
-        own = list(self.statements[-1][1])
+        own = [line for line in self.statements[-1][1] if not (consume and isinstance(line, ownership.Given))]
         if consume:
             del self.statements[-1][1][:]
         lines = own + [line for _, after in reversed(self.statements[statements:-1]) for line in after]
-        lines += [self.release(local) for scope in reversed(self.scopes[scopes:]) for local in reversed(scope)]
+        lines += [self.release(local) for scope in reversed(self.scopes[scopes:]) for local in reversed(scope)
+                  if local is not self.moved]
         if scopes == 0 and statements == 0 and self.fn_leave and self.fn_entered:
             lines += list(reversed(self.fn_leave))
         return lines
@@ -182,8 +183,8 @@ class Control:
             return self.fill(emit.named["hoistEmpty"], types=types, **values), 0, ""
         ref = self.fill(emit.named["hoistRef"], types=types, **values)
         if self.types[core.type].reference_counted:
-            self.statements[-1][1].append(self.type(core.type, "release", ref))
-            self.hoisted.add(id(core))
+            self.hoisted[id(core)] = self.type(core.type, "release", ref)
+            self.statements[-1][1].append(self.hoisted[id(core)])
         return ref, 0, ""
 
     def failed(self, token: int) -> str:
@@ -205,7 +206,7 @@ class Control:
             self.statements.append(([], []))
             text = emit.named["check"].fill(
                 lambda s: self.failed(contract.word.token) if s.name == "failed" else self.slot(contract, s)[0])
-            before, after = self.statements.pop()
+            before, after = self.statement()
             lines.append("\n".join([*before, text, *after]))
         return lines
 
@@ -222,6 +223,22 @@ class Control:
         finally:
             self.handlers = saved
             self.statements.pop()
+
+    def statement(self) -> tuple[list[str], list[str]]:
+        """Ends a statement: the lines that go before it, and those after it."""
+        before, after = self.statements.pop()
+        return before, [line for line in after if not isinstance(line, ownership.Given)]
+
+    def emit_exit(self, core: Core, template: Template, cleanup: Template) -> tuple[str, int, str]:
+        """A statement that leaves a block or a function: its slots are filled once, and then its `cleanup` template
+        has them if something ends here."""
+        self.moved = ownership.returned(self, core)
+        filled = {(s.name, s.named): self.slot(core, s)[0] for s in template.slots}
+        text = cleanup.fill(lambda s: filled.get((s.name, s.named)) or self.slot(core, s)[0])
+        self.moved = None
+        if self.released:
+            return text, 0, ""
+        return template.fill(lambda s: filled[(s.name, s.named)]), template.precedence, template.operator
 
     def emit_return(self, core: Core, emit: Emit) -> tuple[str, int, str] | None:
         """Handles `return [value];` inside cleanup handlers or functions with `@ensures`."""
@@ -334,7 +351,7 @@ class Control:
                 if p.guard is not None:
                     self.statements.append(([], []))
                     texts[p.name] = self.slot(core, slots[p.name])[0]
-                    subs[(p.name, "before")], subs[(p.name, "after")] = self.statements.pop()
+                    subs[(p.name, "before")], subs[(p.name, "after")] = self.statement()
             if not any(subs.values()) and emit.template.slots:
                 return emit.template.fill(lambda s: texts[s.name]), emit.template.precedence, emit.template.operator
             self.temporaries += 1
@@ -349,7 +366,7 @@ class Control:
             if p.takes == "value":
                 self.statements.append(([], []))
                 texts[p.name] = self.slot(core, slots[p.name])[0]
-                subs[(p.name, "before")], subs[(p.name, "after")] = self.statements.pop()
+                subs[(p.name, "before")], subs[(p.name, "after")] = self.statement()
         loop_p = next(p for p in feature.parameters if p.has("loop"))
         texts[loop_p.name] = self.slot(core, slots[loop_p.name])[0]
         if not any(subs.values()) and emit.template.slots:

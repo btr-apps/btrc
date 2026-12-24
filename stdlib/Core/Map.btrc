@@ -9,12 +9,12 @@ import Library.Core.Vector;
 
 const i64 MAP_MAX_CAPACITY = i64(1) << 62;
 
-class MapEntry<K, V> {
-	public K key;
-	public V value;
-	public u64 hash;
+struct MapEntry<K, V> {
+	K key;
+	V value;
+	u64 hash;
 
-	public MapEntry(K key, V value, u64 hash) {
+	MapEntry(K key, V value, u64 hash) {
 		self.key = key;
 		self.value = value;
 		self.hash = hash;
@@ -22,18 +22,26 @@ class MapEntry<K, V> {
 }
 
 /// Keys paired with values in insertion order, indexed by an open-addressing hash table.
+///
+/// The entries are in one block of memory and the table in another, and neither is there before the first entry. A
+/// slot of the table holds an entry's index plus 1, or 0 when it is free, or -1 when its entry was removed. A removed
+/// entry leaves an empty place, so the others keep their order and index until `compact`.
+///
+/// A key's `==` is the program's code and can change the map while a search compares keys. `changes` counts what gives
+/// an entry another index or slot, and a search that finds it changed starts again.
 public class Map<K : IEquatable, V> {
-	Vector<MapEntry<K, V>?> entries;
+	Storage<MapEntry<K, V>?> entries;
 	Storage<i64> buckets;
 	i64 initialCapacity;
 	i64 liveCount = 0;
 	i64 usedSlots = 0;
 	bool dirty = false;
+	i64 changes = 0;
 
 	/// An empty map with room for `capacity` entries.
 	public Map(i64 capacity = 0) {
-		self.entries = Vector<MapEntry<K, V>?>(capacity);
-		self.buckets = Storage<i64>(0);
+		self.entries = Storage.withRoom<MapEntry<K, V>?>(capacity);
+		self.buckets = Storage.withRoom<i64>(0);
 		self.initialCapacity = Math.max(0, capacity);
 	}
 
@@ -54,21 +62,29 @@ public class Map<K : IEquatable, V> {
 		return !(a == a) && !(b == b);
 	}
 
+	/// The entry that a slot of the table refers to, if it is one. When a cycle of objects ends, the entries can end
+	/// before the table does, and a destructor in the cycle can still look for one.
+	private MapEntry<K, V>? entryIn(i64 slot) {
+		i64 raw = Memory.read(self.buckets.start, slot);
+		return raw > 0 && raw <= self.entries.count ? Memory.read(self.entries.start, raw - 1) : null;
+	}
+
 	private i64 findSlot(K key, u64 hash) {
 		i64 cap = self.buckets.capacity;
-		if (cap == 0) {
-			return -1;
-		}
 		u64 mask = u64(cap - 1);
 		i64 slot = i64(hash & mask);
 		for (i64 step = 0; step < cap; step += 1) {
-			i64 raw = Memory.read(self.buckets.start, slot);
-			if (raw == 0) {
+			if (Memory.read(self.buckets.start, slot) == 0) {
 				return -1;
 			}
-			if (raw > 0) {
-				MapEntry<K, V>? e = self.entries[raw - 1];
-				if (e != null && e.hash == hash && self.keysEqual(e.key, key)) {
+			MapEntry<K, V>? e = self.entryIn(slot);
+			if (e != null && e.hash == hash) {
+				i64 changes = self.changes;
+				bool same = self.keysEqual(e.key, key);
+				if (self.changes != changes) {
+					return self.findSlot(key, hash);
+				}
+				if (same) {
 					return slot;
 				}
 			}
@@ -80,12 +96,11 @@ public class Map<K : IEquatable, V> {
 	private void rehash(i64 newCap) {
 		i64 target = Math.clamp(newCap, 8, MAP_MAX_CAPACITY);
 		i64 cap = i64(Math.nextPow2(u64(target)));
-		Storage<i64> next = Storage<i64>(cap);
-		next.count = cap;
+		Storage<i64> next = Storage.zeroed<i64>(cap);
 		u64 mask = u64(cap - 1);
 		i64 used = 0;
-		for (i64 idx = 0; idx < self.entries.length; idx += 1) {
-			MapEntry<K, V>? e = self.entries[idx];
+		for (i64 idx = 0; idx < self.entries.count; idx += 1) {
+			MapEntry<K, V>? e = Memory.read(self.entries.start, idx);
 			if (e == null) {
 				continue;
 			}
@@ -98,38 +113,40 @@ public class Map<K : IEquatable, V> {
 		}
 		self.buckets = next;
 		self.usedSlots = used;
+		self.changes += 1;
 	}
 
 	private void compact() {
 		if (!self.dirty) {
 			return;
 		}
-		Vector<MapEntry<K, V>?> nextEntries = Vector<MapEntry<K, V>?>(self.liveCount);
-		for e in self.entries {
+		Storage<MapEntry<K, V>?> kept = Storage.withRoom<MapEntry<K, V>?>(self.liveCount);
+		for (i64 idx = 0; idx < self.entries.count; idx += 1) {
+			MapEntry<K, V>? e = Memory.read(self.entries.start, idx);
 			if (e != null) {
-				nextEntries.push(e);
+				Memory.initialize(kept.start, kept.count, e);
+				kept.count += 1;
 			}
 		}
 		// Held until the buckets match the new entries: see `Storage`.
-		Vector<MapEntry<K, V>?> oldEntries = self.entries;
-		self.entries = nextEntries;
+		Storage<MapEntry<K, V>?> oldEntries = self.entries;
+		self.entries = kept;
 		self.dirty = false;
 		if (self.liveCount > 0) {
 			self.rehash(Math.max(8, self.liveCount * 2));
 		} else {
-			self.buckets = Storage<i64>(0);
+			self.buckets = Storage.withRoom<i64>(0);
 			self.usedSlots = 0;
+			self.changes += 1;
 		}
 	}
 
-	/// Adds a key and its value, or updates the value if the key is already present.
-	public void set(K key, V value) {
-		u64 hash = self.hashKey(key);
+	/// Makes room for one more entry, in the table and behind the last entry.
+	private void reserveOne() {
 		if (self.buckets.capacity == 0) {
-			i64 target = self.initialCapacity > 4 ? (self.initialCapacity * 2) : 8;
-			self.rehash(target);
+			self.rehash(self.initialCapacity > 4 ? (self.initialCapacity * 2) : 8);
 		} else if ((self.usedSlots + 1) * 10 >= self.buckets.capacity * 7) {
-			if (self.dirty && self.entries.length > self.liveCount * 2) {
+			if (self.dirty && self.entries.count > self.liveCount * 2) {
 				self.compact();
 				if (self.buckets.capacity == 0) {
 					self.rehash(8);
@@ -138,39 +155,37 @@ public class Map<K : IEquatable, V> {
 				self.rehash(Math.max(self.buckets.capacity * 2, self.liveCount * 2 + 8));
 			}
 		}
-		i64 cap = self.buckets.capacity;
-		u64 mask = u64(cap - 1);
-		i64 slot = i64(hash & mask);
-		i64 firstTomb = -1;
-		for (i64 step = 0; step < cap; step += 1) {
-			i64 raw = Memory.read(self.buckets.start, slot);
-			if (raw == 0) {
-				i64 dst = firstTomb >= 0 ? firstTomb : slot;
-				i64 idx = self.entries.length;
-				self.entries.push(MapEntry<K, V>(key, value, hash));
-				Memory.write(self.buckets.start, dst, idx + 1);
-				self.liveCount += 1;
-				if (firstTomb < 0) {
-					self.usedSlots += 1;
-				}
-				return;
+		if (self.entries.count == self.entries.capacity) {
+			self.entries = self.entries.moved(Math.max(8, self.entries.capacity * 2));
+		}
+	}
+
+	/// Adds a key and its value, or updates the value if the key is already present.
+	public void set(K key, V value) {
+		u64 hash = self.hashKey(key);
+		i64 slot = self.findSlot(key, hash);
+		if (slot >= 0) {
+			MapEntry<K, V>? e = self.entryIn(slot);
+			if (e != null) {
+				i64 idx = Memory.read(self.buckets.start, slot) - 1;
+				Memory.write(self.entries.start, idx, MapEntry<K, V>(e.key, value, hash));
 			}
-			if (raw < 0) {
-				if (firstTomb < 0) {
-					firstTomb = slot;
-				}
-			} else {
-				MapEntry<K, V>? e = self.entries[raw - 1];
-				if (e != null && e.hash == hash && self.keysEqual(e.key, key)) {
-					e.value = value;
-					return;
-				}
-			}
+			return;
+		}
+		self.reserveOne();
+		u64 mask = u64(self.buckets.capacity - 1);
+		slot = i64(hash & mask);
+		while (Memory.read(self.buckets.start, slot) > 0) {
 			slot = i64((u64(slot) + 1) & mask);
 		}
-		// Fallback if table had only tombstones.
-		self.compact();
-		self.set(key, value);
+		if (Memory.read(self.buckets.start, slot) == 0) {
+			self.usedSlots += 1;
+		}
+		Memory.initialize(self.entries.start, self.entries.count, MapEntry<K, V>(key, value, hash));
+		self.entries.count += 1;
+		Memory.write(self.buckets.start, slot, self.entries.count);
+		self.liveCount += 1;
+		self.changes += 1;
 	}
 
 	/// Whether `key` is currently present in the map.
@@ -184,7 +199,7 @@ public class Map<K : IEquatable, V> {
 		if (slot < 0) {
 			return null;
 		}
-		MapEntry<K, V>? e = self.entries[Memory.read(self.buckets.start, slot) - 1];
+		MapEntry<K, V>? e = self.entryIn(slot);
 		if (e == null) {
 			return null;
 		}
@@ -197,7 +212,7 @@ public class Map<K : IEquatable, V> {
 		if (slot < 0) {
 			return fallback;
 		}
-		MapEntry<K, V>? e = self.entries[Memory.read(self.buckets.start, slot) - 1];
+		MapEntry<K, V>? e = self.entryIn(slot);
 		if (e == null) {
 			return fallback;
 		}
@@ -221,7 +236,7 @@ public class Map<K : IEquatable, V> {
 			return null;
 		}
 		i64 idx = Memory.read(self.buckets.start, slot) - 1;
-		MapEntry<K, V>? e = self.entries[idx];
+		MapEntry<K, V>? e = self.entryIn(slot);
 		if (e == null) {
 			return null;
 		}
@@ -229,8 +244,9 @@ public class Map<K : IEquatable, V> {
 		Memory.write(self.buckets.start, slot, -1);
 		self.liveCount -= 1;
 		self.dirty = true;
-		self.entries[idx] = null;
-		if (self.entries.length > 16 && self.liveCount * 2 < self.entries.length) {
+		self.changes += 1;
+		Memory.write(self.entries.start, idx, null);
+		if (self.entries.count > 16 && self.liveCount * 2 < self.entries.count) {
 			self.compact();
 		}
 		return prev;
@@ -238,61 +254,50 @@ public class Map<K : IEquatable, V> {
 
 	/// Removes all entries from the map.
 	public void clear() {
-		self.buckets = Storage<i64>(0);
+		Storage<MapEntry<K, V>?> entries = self.entries;
+		self.buckets = Storage.withRoom<i64>(0);
 		self.liveCount = 0;
 		self.usedSlots = 0;
 		self.dirty = false;
-		self.entries.clear();
+		self.changes += 1;
+		entries.shorten(0);
+	}
+
+	private MapEntry<K, V> entryAt(i64 index) {
+		if (self.dirty) {
+			self.compact();
+		}
+		MapEntry<K, V>? e = index < 0 || index >= self.entries.count ? null : Memory.read(self.entries.start, index);
+		if (e == null) {
+			throw IndexError(index, self.liveCount);
+		}
+		return e;
 	}
 
 	/// The key at insertion-order `index`.
 	public K keyAt(i64 index) {
-		if (self.dirty) {
-			self.compact();
-		}
-		MapEntry<K, V>? e = self.entries[index];
-		if (e == null) {
-			throw IndexError(index, self.liveCount);
-		}
-		return e.key;
+		return self.entryAt(index).key;
 	}
 
 	/// The value at insertion-order `index`.
 	public V valueAt(i64 index) {
-		if (self.dirty) {
-			self.compact();
-		}
-		MapEntry<K, V>? e = self.entries[index];
-		if (e == null) {
-			throw IndexError(index, self.liveCount);
-		}
-		return e.value;
+		return self.entryAt(index).value;
 	}
 
 	/// Snapshot of all keys in insertion order.
 	public Vector<K> keys() {
-		if (self.dirty) {
-			self.compact();
-		}
 		Vector<K> out = Vector<K>(self.liveCount);
-		for e in self.entries {
-			if (e != null) {
-				out.push(e.key);
-			}
+		for (i64 index = 0; index < self.liveCount; index += 1) {
+			out.push(self.entryAt(index).key);
 		}
 		return out;
 	}
 
 	/// Snapshot of all values in insertion order.
 	public Vector<V> values() {
-		if (self.dirty) {
-			self.compact();
-		}
 		Vector<V> out = Vector<V>(self.liveCount);
-		for e in self.entries {
-			if (e != null) {
-				out.push(e.value);
-			}
+		for (i64 index = 0; index < self.liveCount; index += 1) {
+			out.push(self.entryAt(index).value);
 		}
 		return out;
 	}

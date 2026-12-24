@@ -57,7 +57,7 @@ def language(job: dict) -> loader.Language:
             meta_raw, files_raw, pruned = marshal.loads(packed)
             cached = (meta.Meta(reader.unpack(meta_raw)), [(rel, reader.unpack(r)) for rel, r in files_raw], pruned)
         except (OSError, EOFError, ValueError, TypeError, IndexError):
-            cached, packed, pruned = None, None, False
+            cache.unlink(missing_ok=True)  # it is written again
     if cached is not None:
         loaded, pruned = loader.load(directory, cached[0], cached[1]), bool(cached[2])
     else:

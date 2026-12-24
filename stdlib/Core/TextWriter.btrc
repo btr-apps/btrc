@@ -1,0 +1,94 @@
+//! TextWriter: writes one text into the memory of the string that it becomes.
+
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.Memory;
+import Library.Core.String;
+import Library.Core.Text.NumberWriter;
+
+/// The most room that a finished string keeps for nothing, or a quarter of the text if that is more. With more to spare
+/// the text is copied to a string of its size.
+const i64 MAX_SPARE_ROOM = 256;
+
+/// Writes one text into the memory of the string that it becomes. An f-string has one in a variable, so it makes no
+/// other object. `StringBuilder` is the one to hand around: a copy of a writer writes to the same memory until one of the
+/// two is finished.
+public struct TextWriter {
+	string text;
+	i64 spare;
+	i64 count = 0;
+
+	/// Starts a text, which takes no memory yet. Each time the text needs memory, it gets `spare` bytes more than that.
+	public TextWriter(i64 spare = 0) {
+		self.text = "";
+		self.spare = spare;
+	}
+
+	/// How many bytes there is room for. A string that is being written has that as its size, below 0, and `finish` gives
+	/// it its real size. So a finished string has no room, for this writer or for a copy of it.
+	@inline i64 room { get => Math.max(0, -self.text.bytes); }
+
+	/// Where the next byte goes.
+	@inline Address<u8> end() {
+		return Memory.offset(self.text.start, self.count);
+	}
+
+	/// Appends `text`.
+	@mut public void append(string text) {
+		if (text.bytes == 0) {
+			return;
+		}
+		self.reserve(text.bytes);
+		text.copyInto(self.text.start, self.count);
+		self.count += text.bytes;
+	}
+
+	/// Appends a number in decimal: a floating-point one as the shortest text that reads back as the same number.
+	@mut public void appendNumber<T : number>(T value) {
+		self.reserve(MAX_NUMBER_TEXT);
+		self.count += NumberWriter.write(self.end(), value);
+	}
+
+	/// Appends `true` or `false`.
+	@mut public void appendBool(bool value) {
+		self.append(value ? "true" : "false");
+	}
+
+	/// The text so far. What is appended later goes to another string, because a string never changes.
+	@mut public string finish() {
+		i64 count = self.count;
+		if (count == 0) {
+			return "";
+		}
+		if (self.room > 0) {
+			if (self.room - count > Math.max(MAX_SPARE_ROOM, count / 4)) {
+				self.move(count);
+			}
+			self.text.bytes = count;
+		}
+		return self.text;
+	}
+
+	/// Makes room for `added` more bytes.
+	@mut void reserve(i64 added) {
+		if (added < 0) {
+			throw InvalidArgumentError("reserve size must be non-negative");
+		}
+		if (added > I64_MAX - self.count - self.spare) {
+			throw OutOfMemory(added);
+		}
+		if (self.count + added > self.room) {
+			i64 doubled = self.room > I64_MAX / 2 ? 0 : self.room * 2;
+			self.move(Math.max(self.count + added + self.spare, Math.max(16, doubled)));
+		}
+	}
+
+	@mut private void move(i64 room) {
+		string larger = string.withRoom(room);
+		larger.bytes = -room;
+		if (self.count > 0) {
+			Memory.move(larger.start, self.text.start, self.count);
+		}
+		self.text = larger;
+	}
+}

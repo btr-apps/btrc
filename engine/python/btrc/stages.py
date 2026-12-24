@@ -66,7 +66,8 @@ class Stages(Run):
         except (OSError, reader.LanguageError):
             uses = []
         for _, path, _ in uses:
-            other = os.path.realpath(os.path.join(root, path))
+            path = os.path.join(root, path)
+            other = self.places[path] = os.path.realpath(path)
             if other not in found:
                 found.append(other)
                 self.packages(other, found)
@@ -106,7 +107,7 @@ class Stages(Run):
         if declared not in files:
             result["diagnostics"].append([self.display(declared), 0, 0, "E0004", f"a package needs a {DECLARED}"])
             return result
-        yield [("file", declared)]
+        [_, places] = yield [("file", declared), ("places",)]
         try:
             found = loader.package(self.read(declared), self.display(declared), self.language.meta)
         except reader.LanguageError as error:
@@ -130,7 +131,7 @@ class Stages(Run):
                 else:  # and a file that can't name one is no module
                     result["diagnostics"].append([self.display(path), 0, 0, "E0004", "a module is named with names "
                                                   f"of the language, and '{wrong}' isn't one"])
-        uses = [[other, os.path.realpath(os.path.join(root, path)), where] for other, path, where in found["uses"]]
+        uses = [[other, places[os.path.join(root, path)], where] for other, path, where in found["uses"]]
         result.update(name=name, prelude=found["prelude"], native=found["native"], modules=modules, uses=uses)
         return result
 

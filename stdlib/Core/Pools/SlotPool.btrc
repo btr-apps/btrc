@@ -37,9 +37,7 @@ public class SlotPool<T> {
 		self.keys = Storage.filled<i64>(capacity, -1);
 		self.states = Storage.filled<SlotResidency>(capacity, SlotResidency.Empty);
 		self.generations = Storage.filled<u32>(capacity, u32(1));
-		Storage<bool> tch = Storage<bool>(capacity);
-		tch.count = capacity;
-		self.touched = tch;
+		self.touched = Storage.zeroed<bool>(capacity);
 		self.keyToSlot = FlatIntMap(capacity * 2);
 	}
 
