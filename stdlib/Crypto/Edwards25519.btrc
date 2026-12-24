@@ -1,214 +1,149 @@
 //! Edwards25519: points of the curve of Ed25519 (RFC 8032), with arithmetic that takes the same time for every secret.
 
-import Library.Core.Bytes.Hex;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Field25519;
 import Library.Crypto.Limbs;
 
-/// A point in extended coordinates `(X : Y : Z : T)`, with `x = X/Z`, `y = Y/Z` and `x y = T/Z`. It wipes itself.
-class EdPoint {
-	Field25519Memory memory;
-	Field25519 x;
-	Field25519 y;
-	Field25519 z;
-	Field25519 t;
+/// `d = -121665 / 121666` of the curve's equation, twice that, and a square root of -1.
+const Field25519 ED25519_D = Field25519([0x34dca135978a3, 0x1a8283b156ebd, 0x5e7a26001c029, 0x739c663a03cbb, 0x52036cee2b6ff]);
+const Field25519 ED25519_2D = Field25519([0x69b9426b2f159, 0x35050762add7a, 0x3cf44c0038052, 0x6738cc7407977, 0x2406d9dc56dff]);
+const Field25519 ED25519_ROOT_OF_MINUS_1 = Field25519([0x61b274a0ea0b0, 0x0d5a5fc8f189d, 0x7ef5e9cbd0c60, 0x78595a6804c9e, 0x2b8324804fc1d]);
 
-	/// The identity, `(0 : 1 : 1 : 0)`.
-	EdPoint() {
-		Field25519Memory memory = Field25519Memory(4);
-		self.memory = memory;
-		self.x = memory.take();
-		self.y = memory.take();
-		self.z = memory.take();
-		self.t = memory.take();
-		self.y.setSmall(1);
-		self.z.setSmall(1);
-	}
-}
+/// A point in extended coordinates `(X : Y : Z : T)`, with `x = X/Z`, `y = Y/Z` and `x y = T/Z`. One without coordinates is the identity.
+struct EdPoint {
+	Field25519 x = Field25519();
+	Field25519 y = FIELD25519_ONE;
+	Field25519 z = FIELD25519_ONE;
+	Field25519 t = Field25519();
 
-/// The group operations with their working memory, so each thread needs its own.
-class Edwards25519 {
-	private Field25519Memory memory;
-	private Field25519Powers powers;
-	private Field25519 curveD;
-	private Field25519 twiceD;
-	private Field25519 rootOfMinus1;
-	private Field25519 a;
-	private Field25519 b;
-	private Field25519 c;
-	private Field25519 d;
-	private Field25519 e;
-	private Field25519 f;
-	private Field25519 g;
-	private Field25519 h;
-
-	Edwards25519() {
-		Field25519Memory memory = Field25519Memory(11);
-		self.memory = memory;
-		self.powers = Field25519Powers();
-		self.curveD = memory.take();
-		self.twiceD = memory.take();
-		self.rootOfMinus1 = memory.take();
-		self.a = memory.take();
-		self.b = memory.take();
-		self.c = memory.take();
-		self.d = memory.take();
-		self.e = memory.take();
-		self.f = memory.take();
-		self.g = memory.take();
-		self.h = memory.take();
-		// d = -121665 / 121666 and 2^((p - 1) / 4), little-endian.
-		self.curveD.setBytes(Hex.decode("a3785913ca4deb75abd841414d0a700098e879777940c78c73fe6f2bee6c0352"));
-		self.twiceD.setSum(self.curveD, self.curveD);
-		self.rootOfMinus1.setBytes(Hex.decode("b0a00e4a271beec478e42fad0618432fa7d7fb3d99004d2b0bdfc14f8024832b"));
+	/// The point after the last step that an addition and a doubling share.
+	@realtime private static EdPoint finished(Field25519 e, Field25519 f, Field25519 g, Field25519 h) {
+		return EdPoint(e * f, g * h, f * g, e * h);
 	}
 
-	/// The base point `B`, whose `y` is 4/5.
-	EdPoint basePoint() {
-		EdPoint? base = self.decode(Hex.decode("5866666666666666666666666666666666666666666666666666666666666666"));
-		if (base == null) {
-			throw StateError("the Ed25519 base point is not on the curve");
-		}
-		return base;
+	@realtime EdPoint doubled() {
+		Field25519 a = self.x.squared();
+		Field25519 b = self.y.squared();
+		Field25519 zz = self.z.squared();
+		Field25519 h = a + b;
+		Field25519 e = h - (self.x + self.y).squared();
+		Field25519 g = a - b;
+		return EdPoint.finished(e, zz + zz + g, g, h);
 	}
 
-	/// The last step of an addition or a doubling.
-	private void finishInto(EdPoint out) {
-		out.x.setProduct(self.e, self.f);
-		out.y.setProduct(self.g, self.h);
-		out.z.setProduct(self.f, self.g);
-		out.t.setProduct(self.e, self.h);
+	@realtime EdPoint operator +(EdPoint q) {
+		Field25519 a = (self.y - self.x) * (q.y - q.x);
+		Field25519 b = (self.y + self.x) * (q.y + q.x);
+		Field25519 c = self.t * ED25519_2D * q.t;
+		Field25519 zz = self.z * q.z;
+		Field25519 d = zz + zz;
+		return EdPoint.finished(b - a, d - c, d + c, b + a);
 	}
 
-	/// `out = 2 p`; `out` may be `p`.
-	void doubleInto(EdPoint p, EdPoint out) {
-		self.a.setSquared(p.x);
-		self.b.setSquared(p.y);
-		self.c.setSquared(p.z);
-		self.c.setSum(self.c, self.c);
-		self.h.setSum(self.a, self.b);
-		self.e.setSum(p.x, p.y);
-		self.e.setSquared(self.e);
-		self.e.setDifference(self.h, self.e);
-		self.g.setDifference(self.a, self.b);
-		self.f.setSum(self.c, self.g);
-		self.finishInto(out);
-	}
-
-	/// `out = p + q`; `out` may be `p` or `q`.
-	void addInto(EdPoint p, EdPoint q, EdPoint out) {
-		self.a.setDifference(p.y, p.x);
-		self.c.setDifference(q.y, q.x);
-		self.a.setProduct(self.a, self.c);
-		self.b.setSum(p.y, p.x);
-		self.c.setSum(q.y, q.x);
-		self.b.setProduct(self.b, self.c);
-		self.c.setProduct(p.t, self.twiceD);
-		self.c.setProduct(self.c, q.t);
-		self.d.setProduct(p.z, q.z);
-		self.d.setSum(self.d, self.d);
-		self.e.setDifference(self.b, self.a);
-		self.f.setDifference(self.d, self.c);
-		self.g.setSum(self.d, self.c);
-		self.h.setSum(self.b, self.a);
-		self.finishInto(out);
-	}
-
-	/// `scalar * p` for a little-endian scalar of 256 bits, four of which choose a multiple of `p` for every fourth doubling.
-	EdPoint multiply(MemoryRange<u8> scalar, EdPoint p) {
-		EdPoint sum = EdPoint();
-		EdPoint chosen = EdPoint();
-		i64 width = sum.memory.limbs.length;
-		Field25519Memory multiples = Field25519Memory(4 * LIMB_CHOICES);
-		for (i64 i = 0; i < LIMB_CHOICES; i += 1) {
-			multiples.limbs.copyRange(i * width, sum.memory.limbs, 0, width);
-			self.addInto(sum, p, sum);
-		}
-		sum = EdPoint();
-		for (i64 at = 63; at >= 0; at -= 1) {
-			for (i64 i = 0; i < 4; i += 1) {
-				self.doubleInto(sum, sum);
-			}
-			u8 choice = (scalar[at >> 1] >> u8((at & 1) * 4)) & 15;
-			Limbs.pickInto(multiples.limbs, 0, u64(choice), chosen.memory.limbs);
-			self.addInto(sum, chosen, sum);
-		}
-		return sum;
-	}
-
-	/// The 32-byte encoding of `p`.
-	MemoryRange<u8> encode(EdPoint p) {
-		self.powers.invertInto(p.z, self.a);
-		self.b.setProduct(p.x, self.a);
-		self.c.setProduct(p.y, self.a);
-		MemoryRange<u8> out = self.c.toBytes();
-		out[31] |= self.b.isNegative() << 7;
+	/// The point's 32 bytes.
+	MemoryRange<u8> toBytes() {
+		Field25519 inverse = self.z.inverse();
+		MemoryRange<u8> out = (self.y * inverse).toBytes();
+		out[31] |= (self.x * inverse).isNegative() << 7;
 		return out;
 	}
 
 	/// Decodes a public point, or null for bytes that aren't the one encoding of a point: `y >= p`, `-0` or off the curve.
-	EdPoint? decode(MemoryRange<u8> bytes) {
+	static EdPoint? fromBytes(MemoryRange<u8> bytes) {
 		if (bytes.length != 32) {
 			return null;
 		}
-		EdPoint p = EdPoint();
-		p.y.setBytes(bytes);
+		Field25519 y = Field25519.fromBytes(bytes);
 		u8 sign = bytes[31] >> 7;
-		MemoryRange<u8> canonical = p.y.toBytes();
+		MemoryRange<u8> canonical = y.toBytes();
 		canonical[31] |= sign << 7;
 		if (!ConstantTime.equals(canonical, bytes)) {
 			return null;
 		}
 		// x^2 = u / v, with u = y^2 - 1 and v = d y^2 + 1; the candidate root is u v^3 (u v^7)^(2^252 - 3).
-		Field25519 u = self.a;
-		Field25519 v = self.b;
-		Field25519 v3 = self.c;
-		Field25519 t = self.d;
-		t.setSquared(p.y);
-		u.setDifference(t, p.z);
-		v.setProduct(self.curveD, t);
-		v.setSum(v, p.z);
-		v3.setSquared(v);
-		v3.setProduct(v3, v);
-		t.setSquared(v3);
-		t.setProduct(t, v);
-		t.setProduct(u, t);
-		self.powers.rootInto(t, t);
-		t.setProduct(t, v3);
-		p.x.setProduct(t, u);
-		t.setSquared(p.x);
-		t.setProduct(v, t);
-		v3.setDifference(t, u);
-		if (!v3.isZero) {
-			v3.setSum(t, u);
-			if (!v3.isZero) {
+		Field25519 yy = y.squared();
+		Field25519 u = yy - FIELD25519_ONE;
+		Field25519 v = ED25519_D * yy + FIELD25519_ONE;
+		Field25519 v3 = v.squared() * v;
+		Field25519 x = (u * v3.squared() * v).rootPower() * v3 * u;
+		Field25519 square = v * x.squared();
+		if (!(square - u).isZero) {
+			if (!(square + u).isZero) {
 				return null;
 			}
-			p.x.setProduct(p.x, self.rootOfMinus1);
+			x = x * ED25519_ROOT_OF_MINUS_1;
 		}
-		if (p.x.isZero && sign == 1) {
+		if (x.isZero && sign == 1) {
 			return null;
 		}
-		if (p.x.isNegative() != sign) {
-			p.x.setNegated(p.x);
+		if (x.isNegative() != sign) {
+			x = Field25519() - x;
 		}
-		p.t.setProduct(p.x, p.y);
-		return p;
+		return EdPoint(x, y, FIELD25519_ONE, x * y);
 	}
 
-	/// Whether `8 p` is the identity: the order of `p` is then 1, 2, 4 or 8, and it says nothing about a private key.
-	bool hasSmallOrder(EdPoint p) {
-		EdPoint times8 = EdPoint();
-		self.doubleInto(p, times8);
-		self.doubleInto(times8, times8);
-		self.doubleInto(times8, times8);
-		self.a.setDifference(times8.y, times8.z);
-		return times8.x.isZero && self.a.isZero;
+	/// Whether eight times this is the identity: its order is then 1, 2, 4 or 8, and it says nothing about a private key.
+	bool hasSmallOrder { get {
+		EdPoint times8 = self.doubled().doubled().doubled();
+		return times8.x.isZero && (times8.y - times8.z).isZero;
+	} }
+}
+
+/// The base point `B`, whose `y` is 4/5.
+const EdPoint ED25519_BASE = EdPoint(Field25519([0x62d608f25d51a, 0x412a4b4f6592a, 0x75b7171a4b31d, 0x1ff60527118fe, 0x216936d3cd6e5]), Field25519([0x6666666666658, 0x4cccccccccccc, 0x1999999999999, 0x3333333333333, 0x6666666666666]), Field25519([1, 0, 0, 0, 0]), Field25519([0x68ab3a5b7dda3, 0x0eea2a5eadbb, 0x2af8df483c27e, 0x332b375274732, 0x67875f0fd78b7]));
+
+/// A multiple of a point, worked out with memory that it wipes itself.
+class EdMultiple {
+	/// 0 to 15 times the point.
+	private EdPoint[LIMB_CHOICES] multiples = [EdPoint(); LIMB_CHOICES];
+	private EdPoint sum = EdPoint();
+	private Atomic<u64> wipeFence = Atomic<u64>(0);
+
+	/// `scalar * p` for a little-endian scalar of 256 bits, four of which choose a multiple of `p` for every fourth doubling.
+	EdMultiple(MemoryRange<u8> scalar, EdPoint p) {
+		if (scalar.length != 32) {
+			throw InvalidArgumentError("a scalar for Ed25519 has 32 bytes");
+		}
+		for (i64 i = 1; i < LIMB_CHOICES; i += 1) {
+			self.multiples[i] = self.multiples[i - 1] + p;
+		}
+		for (i64 at = 63; at >= 0; at -= 1) {
+			self.sum = self.sum.doubled().doubled().doubled().doubled();
+			u8 choice = (scalar[at >> 1] >> u8((at & 1) * 4)) & 15;
+			self.sum = self.sum + self.pick(u64(choice));
+		}
 	}
 
-	/// Wipes the working memory; every operation on a secret ends with it.
+	~EdMultiple() {
+		self.wipe();
+	}
+
+	/// `choice` times the point. Every multiple is read, so the memory accesses don't tell which one it was.
+	@realtime private EdPoint pick(u64 choice) {
+		EdPoint picked = EdPoint(Field25519(), Field25519(), Field25519(), Field25519());
+		for (i64 i = 0; i < LIMB_CHOICES; i += 1) {
+			u64 mask = 0 - ConstantTime.isZeroU64(choice ^ u64(i));
+			picked.x = self.multiples[i].x.addedIf(mask, picked.x);
+			picked.y = self.multiples[i].y.addedIf(mask, picked.y);
+			picked.z = self.multiples[i].z.addedIf(mask, picked.z);
+			picked.t = self.multiples[i].t.addedIf(mask, picked.t);
+		}
+		return picked;
+	}
+
+	/// The point itself, for public scalars only.
+	@realtime EdPoint point { get => self.sum; }
+
+	/// The point's 32 bytes.
+	MemoryRange<u8> toBytes() {
+		return self.sum.toBytes();
+	}
+
 	@realtime void wipe() {
-		self.memory.wipe();
-		self.powers.wipe();
+		self.sum = EdPoint();
+		for (i64 i = 0; i < LIMB_CHOICES; i += 1) {
+			self.multiples[i] = EdPoint();
+		}
+		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
 	}
 }
