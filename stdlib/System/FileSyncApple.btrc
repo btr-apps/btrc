@@ -40,16 +40,23 @@ void copyMark(string from, i32 to) {
 		throw e;
 	}
 	u32 bits = fstat(to).mode & ALL_MODE_BITS;
+	bool isReadOnly = (bits & OWNER_WRITES) == 0;
 	try {
-		// This asks for the right to write the file, though it's open for writing.
-		fchmod(to, bits | OWNER_WRITES);
-		fsetxattr(to, name, mark, 0, 0);
+		// The mark needs the right to write the file, though it's open for writing already.
+		if (isReadOnly) {
+			fchmod(to, bits | OWNER_WRITES);
+		}
+		try {
+			fsetxattr(to, name, mark, 0, 0);
+		} finally {
+			if (isReadOnly) {
+				fchmod(to, bits);
+			}
+		}
 	} catch (PlatformError e) {
 		// Some volumes have no such marks, and in a sandbox the system marks every new file itself.
 		if (e.code != i32(ENOTSUP()) && e.code != i32(EPERM())) {
 			throw e;
 		}
-	} finally {
-		fchmod(to, bits);
 	}
 }

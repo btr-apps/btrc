@@ -1,10 +1,10 @@
 //! What `Process.run` was asked for, checked once for every system.
 
-import Library.Core.Bytes.Bytes;
 import Library.Core.Time.Duration;
 import Library.System.Clock;
 import Library.System.Error;
 import Library.System.File;
+import Library.System.InputBuffer;
 
 /// The most that one output stream may hold unless the caller says otherwise.
 public const i64 DEFAULT_MAX_OUTPUT_BYTES = 67108864;
@@ -92,15 +92,15 @@ struct ProcessRun {
 		return SystemError(SystemErrorKind.TimedOut, code, "Process.run", self.program, f"process timed out after {self.timeoutMs || 0} ms");
 	}
 
-	/// Adds what the child wrote to what is kept of that stream.
-	void keep(ByteBuffer kept, MemoryRange<u8> bytes) {
+	/// Keeps the `count` bytes that a read just brought from one stream of the child.
+	void keep(InputBuffer kept, i64 count) {
 		i64? limit = self.maxOutputBytes;
 		if (limit == null) {
 			return;
 		}
-		if (kept.length + bytes.length > limit) {
+		if (kept.length + count > limit) {
 			throw SystemError(SystemErrorKind.TooMuchOutput, 0, "Process.run", self.program, f"the program wrote more than {limit} bytes to one stream");
 		}
-		kept.writeBytes(bytes);
+		kept.add(count);
 	}
 }

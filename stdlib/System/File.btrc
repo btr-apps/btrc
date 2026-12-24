@@ -1,9 +1,9 @@
 //! Safe deterministic file handles (`@closes`) and high-level cross-platform filesystem operations.
 
-import Library.Core.Bytes.Bytes;
 import Library.System.Error;
 import Library.System.FileBackend;
 import Library.System.FolderBackend;
+import Library.System.InputBuffer;
 
 const i64 FILE_CHUNK_SIZE = 16384;
 const u32 PERMISSION_BITS = 0o777;
@@ -149,21 +149,13 @@ public class File {
 	/// tell its size, or grows meanwhile, is read to its end as well. A file that is larger than the memory throws `OutOfMemory`.
 	public MemoryRange<u8> readAll() {
 		// With one byte more than there should be, the last read finds the end.
-		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(Math.satAdd(self.expectedLength(), 1));
-		i64 length = 0;
-		while (true) {
-			i64 got = self.read(bytes.sliceFrom(length));
-			if (got == 0) {
-				return bytes.sliceTo(length);
-			}
-			length += got;
-			if (length == bytes.length) {
-				MemoryRange<u8> larger = MemoryRange.allocate<u8>(Math.satMul(length, 2));
-				larger.copyFrom(bytes);
-				bytes = larger;
-			}
+		InputBuffer input = InputBuffer(Math.satAdd(self.expectedLength(), 1));
+		i64 got = self.read(input.room());
+		while (got > 0) {
+			input.add(got);
+			got = self.read(input.room());
 		}
-		return bytes;
+		return input.bytes();
 	}
 
 	/// How much there is still to read, as far as the system knows. Pipes, devices and the files in `/proc` don't tell.
@@ -306,17 +298,17 @@ public class File {
 
 	/// Copies the content of `from` to `to` and returns the number of bytes copied.
 	///
-	/// A new file gets the permission bits of `from` less the umask; a file that is already there keeps its own bits and owner. On Windows a new file takes the rights of its folder, as with other programs, but the copy of a file with an access list of its
-	/// own that takes nothing from the folder gets the same list, so nobody else can read it.
+	/// A new file gets the permission bits of `from` less the umask; a file that is already there keeps its own bits and owner.
+	/// On Windows a new file takes the rights of its folder, as with other programs, but the copy of a file with an access list
+	/// of its own that takes nothing from the folder gets the same list, so nobody else can read it.
 	///
 	/// The mark that a file came from the internet is copied on Windows and macOS (`Zone.Identifier`, `com.apple.quarantine`).
 	/// Other second streams and extended attributes are not, and neither are access lists on macOS and Linux.
 	///
-	/// If the copy fails, a file at `to` still has its old content, because the new content is written beside it first and
-	/// then takes its place, so other hard links to it keep the old content. Where this program may not create files in that
-	/// folder, as in a sandbox that was given just the one file, the copy goes straight into the file, and a failure can leave
-	/// part of it. So it does for a device. A link at `to` is followed. Copying a file onto itself, by whatever name, changes
-	/// nothing.
+	/// If the copy fails, a file at `to` still has its old content, because the new content is written beside it first and then
+	/// takes its place, so other hard links to it keep the old content. Where this program may not create files in that folder,
+	/// as in a sandbox that was given just the one file, the copy goes straight into the file, and a failure can leave part of
+	/// it. So it does for a device. A link at `to` is followed. Copying a file onto itself, by whatever name, changes nothing.
 	public static i64 copy(string from, string to) {
 		File source = File.openRead(from);
 		try {
@@ -386,9 +378,10 @@ public class File {
 	/// all of the new.
 	///
 	/// A file that is already there keeps its permission bits, and its owner and group where the system allows it. On Windows it
-	/// keeps its access list; elsewhere access lists, and everywhere extended attributes and second streams, are not kept. A new file gets `0o666` less the umask. `mode` sets the permission bits in
-	/// both cases, and nobody else can read the new content before that. A link at `path` is followed and stays a link. A file
-	/// that this program may not write to is not replaced, and neither is one in a folder where it may not create files.
+	/// keeps its access list; elsewhere access lists, and everywhere extended attributes and second streams, are not kept. A new
+	/// file gets `0o666` less the umask. `mode` sets the permission bits in both cases, and nobody else can read the new content
+	/// before that. A link at `path` is followed and stays a link. A file that this program may not write to is not replaced, and
+	/// neither is one in a folder where it may not create files.
 	public static void atomicWrite(string path, MemoryRange<u8> data, u32? mode = null) {
 		MemoryRange<u8>? left = data;
 		bool done = platformReplaceFile(path, NEW_FILE_MODE, mode, true, () => {

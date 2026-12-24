@@ -1,5 +1,6 @@
 //! POSIX terminal TTY and raw stdio provider backing `Library.System.Terminal`.
 
+import Interop.Posix.Fd;
 import Interop.Posix.Raw;
 import Library.System.Error;
 import Library.System.RawStdio;
@@ -27,7 +28,7 @@ void writeAllPosixFd(i32 fd, string text) {
 	i64 offset = 0;
 	while (offset < bytes.length) {
 		try {
-			i64 wrote = write(fd, bytes.slice(offset, bytes.length - offset));
+			i64 wrote = write(fd, oneTransfer(bytes.sliceFrom(offset)));
 			if (wrote <= 0) {
 				throw SystemError(SystemErrorKind.Other, 0, "write", "", "short write to stdio");
 			}
@@ -55,7 +56,7 @@ MemoryRange<u8> platformStdioRead(i64 maxBytes) {
 	MemoryRange<u8> buffer = MemoryRange.allocate<u8>(maxBytes);
 	while (true) {
 		try {
-			return buffer.slice(0, read(POSIX_STDIN_FD, buffer));
+			return buffer.slice(0, read(POSIX_STDIN_FD, oneTransfer(buffer)));
 		} catch (PlatformError e) {
 			if (e.code != i32(EINTR())) {
 				throw SystemError.fromPlatformError(e);

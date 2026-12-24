@@ -5,12 +5,14 @@
 
 import Interop.Windows.WideString;
 import Interop.Windows.Win32;
-import Library.Core.Bytes.Bytes;
 import Library.System.Error;
+import Library.System.InputBuffer;
 import Library.System.ProcessRun;
 import Library.System.RawWinProc;
 
 const i64 WIN_PIPE_BYTES = 65536;
+/// Reading fewer bytes than this at once isn't worth a call.
+const i64 WIN_LEAST_ROOM = 4096;
 
 /// Generates a 128-bit cryptographic random lowercase hex token via `BCryptGenRandom`.
 string winRandomHexToken() {
@@ -176,8 +178,7 @@ WinOwnedHandle openWinFile(string name, u32 access) {
 /// Reads one output stream of a child.
 class WinOutputReader {
 	private WinChildPipe pipe = WinChildPipe(isInput = false);
-	private MemoryRange<u8> chunk = MemoryRange.allocate<u8>(WIN_PIPE_BYTES);
-	private ByteBuffer kept = ByteBuffer();
+	private InputBuffer kept = InputBuffer(WIN_PIPE_BYTES);
 	/// True once every copy of the child's end is closed, in other programs too.
 	bool isAtEnd = false;
 
@@ -203,10 +204,11 @@ class WinOutputReader {
 		try {
 			if (self.pipe.isReady) {
 				// A child can write nothing at all, which isn't the end.
-				run.keep(self.kept, self.chunk.slice(0, self.pipe.take()));
+				run.keep(self.kept, self.pipe.take());
 			}
 			if (!self.isAtEnd && self.pipe.event() == null) {
-				self.pipe.start(self.chunk);
+				MemoryRange<u8> room = self.kept.room(WIN_LEAST_ROOM);
+				self.pipe.start(room.sliceTo(Math.min(room.length, WIN_PIPE_BYTES)));
 			}
 		} catch (PlatformError e) {
 			if (!isWinPipeEnd(e)) {
@@ -217,7 +219,7 @@ class WinOutputReader {
 	}
 
 	MemoryRange<u8> bytes() {
-		return self.kept.toMemoryRange();
+		return self.kept.bytes();
 	}
 
 	@closes @noThrow void close() {

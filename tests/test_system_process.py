@@ -331,6 +331,8 @@ class TestSystemProcess(unittest.TestCase):
         number, ours = pty.fork()
         if number == 0:
             os.chdir(self.dir)
+            for number in (signal.SIGINT, signal.SIGQUIT):  # a test run in the background ignores them, a terminal's shell doesn't
+                signal.signal(number, signal.SIG_DFL)
             os.execv(self.tool, [self.tool, *args])
         # macOS lets no program end whose last words nobody has read, unless its terminal is gone.
         self.addCleanup(os.waitpid, number, 0)

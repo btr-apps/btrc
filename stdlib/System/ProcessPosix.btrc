@@ -7,13 +7,13 @@
 import Interop.Posix.Fd;
 import Interop.Posix.Process;
 import Interop.Posix.Raw;
-import Library.Core.Bytes.Bytes;
 import Library.System.Clock;
 import Library.System.Directory;
 import Library.System.Env;
 import Library.System.Error;
 import Library.System.File;
 import Library.System.HostEnvBackend;
+import Library.System.InputBuffer;
 import Library.System.Path;
 import Library.System.ProcessMux;
 import Library.System.ProcessRun;
@@ -24,6 +24,8 @@ import Library.System.RawPosix;
 import Library.System.SignalTable;
 
 const i64 PIPE_CHUNK = 65536;
+/// Reading fewer bytes than this at once isn't worth a call.
+const i64 PIPE_LEAST_ROOM = 4096;
 /// So many chunks one stream moves before the others and the deadline have their turn.
 const i64 PIPE_MAX_CHUNKS = 16;
 /// How long a child that was sent `SIGKILL` may take to end before nobody waits for it any more.
@@ -251,7 +253,7 @@ i32 waitPosixPid(i32 pid) {
 /// Reads one output stream of a child.
 class PosixOutputReader {
 	private PipePair pipe = privatePipe();
-	private ByteBuffer kept = ByteBuffer();
+	private InputBuffer kept = InputBuffer(PIPE_CHUNK);
 	bool isAtEnd = false;
 
 	~PosixOutputReader() {
@@ -273,11 +275,11 @@ class PosixOutputReader {
 	}
 
 	/// Reads what the pipe holds now. The limit keeps a child that never stops writing from holding up the deadline.
-	void step(ProcessRun run, ProcessMux mux, MemoryRange<u8> chunk) {
+	void step(ProcessRun run, ProcessMux mux) {
 		for (i64 n = 0; n < PIPE_MAX_CHUNKS && !self.isAtEnd; n += 1) {
 			try {
-				i64 got = self.pipe.reader.readBytes(chunk);
-				run.keep(self.kept, chunk.slice(0, got));
+				i64 got = self.pipe.reader.readBytes(self.kept.room(PIPE_LEAST_ROOM));
+				run.keep(self.kept, got);
 				self.isAtEnd = got == 0;
 			} catch (PlatformError e) {
 				SystemErrorKind kind = SystemError.kindFromErrno(e.code);
@@ -295,7 +297,7 @@ class PosixOutputReader {
 	}
 
 	MemoryRange<u8> bytes() {
-		return self.kept.toMemoryRange();
+		return self.kept.bytes();
 	}
 
 	@closes @noThrow void close() {
@@ -401,7 +403,6 @@ class PosixRun {
 	(i32, i32, MemoryRange<u8>, MemoryRange<u8>) toEnd() {
 		i32 outputFd = self.output.fd;
 		i32 errorsFd = self.errors.fd;
-		MemoryRange<u8> chunk = MemoryRange.allocate<u8>(PIPE_CHUNK);
 		bool isRunning = true;
 		while (isRunning || !self.output.isAtEnd || !self.errors.isAtEnd) {
 			i64 left = self.run.nanosLeft();
@@ -412,9 +413,9 @@ class PosixRun {
 			if (ready == CHILD_ENDED) {
 				isRunning = false;
 			} else if (ready == outputFd) {
-				self.output.step(self.run, self.mux, chunk);
+				self.output.step(self.run, self.mux);
 			} else if (ready == errorsFd) {
-				self.errors.step(self.run, self.mux, chunk);
+				self.errors.step(self.run, self.mux);
 			} else if (ready != NOTHING_READY) {
 				self.input?.step(self.mux, isBroken);
 			}
