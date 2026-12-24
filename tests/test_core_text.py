@@ -661,6 +661,9 @@ string letters(i64 bits, i64 length) {
 	for (i64 index = 0; index < length; index += 1) { made.append(((bits >> index) & 1) == 0 ? "a" : "b"); }
 	return made.toString();
 }
+string changed(string text, i64 at) {
+	return text.slice(0, at) + (text.byteAt(at) == 0x61 ? "b" : "a") + text.slice(at + 1, text.length);
+}
 class Random {
 	u64 state = 1;
 	public i64 below(i64 count) {
@@ -671,8 +674,7 @@ class Random {
 	public string repeated(string word, i64 length, i64 changes) {
 		string text = word.repeat(length / word.length + 1).slice(0, length);
 		for (i64 change = 0; change < changes; change += 1) {
-			i64 at = self.below(length);
-			text = text.slice(0, at) + (self.below(2) == 0 ? "a" : "b") + text.slice(at + 1, length);
+			text = changed(text, self.below(length));
 		}
 		return text;
 	}
@@ -701,6 +703,11 @@ void main() {
 		if (random.below(3) == 0) {
 			i64 start = random.below(text.length - size);
 			needle = text.slice(start, start + size);
+		}
+		if (random.below(2) == 0) {
+			// Two changes as far apart as the needle is long, so that it only just fits between them or doesn't.
+			i64 at = random.below(text.length - size - 2);
+			text = changed(changed(text, at), at + size + random.below(3));
 		}
 		i64 from = random.below(3) * random.below(200);
 		i64 first = text.indexOf(needle, from);
