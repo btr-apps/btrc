@@ -11,7 +11,6 @@ import Library.Net.TlsKeySchedule;
 import Library.Net.TlsWireTable;
 import Library.Net.TrustFiles;
 import Library.System.Clock;
-import Library.System.Env;
 import Library.System.Error;
 
 /// The largest file of certificates that is read.
@@ -143,7 +142,7 @@ public class TrustStore implements ICertificateVerifier {
 
 	private static TrustStore loadStrictEnvDir(string envName, string dirList) {
 		TrustStore store = TrustStore();
-		for rawDir in dirList.split(PlatformInfo.current().listSep) {
+		for rawDir in dirList.split(osPathListSep()) {
 			string folder = rawDir.trim();
 			if (folder.isEmpty) {
 				continue;

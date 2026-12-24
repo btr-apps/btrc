@@ -40,6 +40,11 @@ string? osEnvGet(string name) {
 	return null;
 }
 
+/// What separates folders in a variable.
+string osPathListSep() {
+	return ";";
+}
+
 /// Returns `true` when filesystem `path` exists according to `GetFileAttributesW`.
 bool osFileExists(string path) {
 	return GetFileAttributesW(utf8ToWideNullTerminated(path)) != WIN_INVALID_FILE_ATTRIBUTES;

@@ -10,6 +10,11 @@ string? osEnvGet(string name) {
 	return Env.get(name);
 }
 
+/// What separates folders in a variable.
+string osPathListSep() {
+	return PlatformInfo.current().listSep;
+}
+
 /// Returns `true` when `path` exists on the filesystem.
 bool osFileExists(string path) {
 	return File.exists(path);
