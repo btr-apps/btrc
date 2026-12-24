@@ -1,7 +1,7 @@
 """Types in a target's code: their names, their named templates and the helpers that are written for a type."""
 
 from . import layout, releases
-from .loader import HELPER, TYPE_NAME, Type
+from .loader import HELPER, Type, renamed
 from .reader import LanguageError
 from .symbol_table import value_parts
 from .templates import Slot
@@ -80,8 +80,7 @@ class TypeWriter:
                 return joined or slot.empty
             return self.type_helper(slot.named, arg)
         if "<" in slot.name:
-            sub = TYPE_NAME.sub(lambda m: type.arguments.get(m.group(), m.group()), slot.name)
-            flat = self.target.language.flat(sub)
+            flat = self.target.language.flat(renamed(slot.name, type.arguments))
             if dep := self.value_dep(flat):
                 deps.append(dep)
             return self.type(flat, slot.named)

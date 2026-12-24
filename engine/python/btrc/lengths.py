@@ -3,7 +3,7 @@ value whose type has its length, which is proven to be in range or checked."""
 
 from . import intervals
 from .type_text import given
-from .inequalities import Env, number, only, plus
+from .inequalities import Env, number, only
 from .inference import Core
 from .lexer import unescape
 from .parser import MANY
@@ -57,13 +57,12 @@ def check_index(checker, node: Core, env: Env) -> None:
         return
     index, length = node.values[at], next(value.text for value in node.values if isinstance(value, Word))
     env.types[length] = 1, 2**63 - 1
-    place = intervals.form(index, intervals.settled(env, index, checker), checker)
-    past = plus(place, number(int(length)) if length.isdecimal() else only(length), -1)
-    (low, high), beyond = env.ends(place), env.ends(past)
-    if (high < 0 or beyond[0] >= 0) and not checker.table.own.get("types"):
+    low, high, least, most = intervals.against(index, number(int(length)) if length.isdecimal() else only(length),
+                                               intervals.settled(env, node.values, checker), checker)
+    if (high < 0 or least >= 0) and not checker.table.own.get("types"):
         raise CheckError(index.word, "E0142", f"index {high if high < 0 else low} is out of range for length "
                                              f"{checker.language.spell(length)}")
-    if low < 0 or beyond[1] >= 0:
+    if low < 0 or most >= 0:
         made = Core(checker.language.by_name[node.feature.otherwise], [
             index, Word(length, node.word.token, node.word.expansion)], node.word)
         made.type = made.types[made.feature.result] = index.type

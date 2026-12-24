@@ -3,7 +3,7 @@
 from collections.abc import Callable
 
 from .lexer import number, unescape
-from .loader import TYPE, TYPE_NAME, Language, Type, split
+from .loader import TYPE, TYPE_NAME, Language, Type, renamed, split
 from .parser import LEAF, MANY, NODE, PARAMETER
 from .reader import qualifiers, qualify_type
 from .symbol_table import CheckError, Expansion, Word
@@ -69,7 +69,7 @@ def names(text: str) -> list[str]:
 def whole(types: dict, text: str, values: dict, used: list[str]) -> int | None:
     """The number that `text` is with these values for the names in it, unless a step leaves the range of one
     of the types that are used, where the program would get another number."""
-    text = TYPE_NAME.sub(lambda each: str(values.get(each.group(), each.group())), text)
+    text = renamed(text, {each: str(value) for each, value in values.items()})
     ranges = [(types[each].lowest, types[each].highest) for each in used if each in types and not types[each].mantissa]
     if len(ranges) < len(used) or None in values.values() or (None, None) in ranges:
         return None
@@ -108,8 +108,7 @@ def written(language: Language, node: list, leaf: Callable = name, context=None,
                 collect_effects(language, each, [], forbids[-1])
         else:
             found[feature.parameters[index].of] = written(language, child, leaf, context, length)
-    head, *arguments = [TYPE_NAME.sub(lambda each: found.get(each.group(), each.group()), text)
-                        for text in (split(feature.of)[0], *split(feature.of)[1])]
+    head, *arguments = [renamed(text, found) for text in (split(feature.of)[0], *split(feature.of)[1])]
     made = language.flat(f"{head}<{','.join(filter(None, arguments))}>" if arguments else head)
     already, base = qualifiers(made)
     if [] in forbids:

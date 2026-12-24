@@ -13,7 +13,7 @@ shorthand's body and a variable of the program never collide, whatever they are 
 from collections.abc import Callable
 
 from .type_text import no_length, worked_out
-from .loader import TYPE_NAME, Language, Type, a, split
+from .loader import TYPE_NAME, Language, Type, a, renamed, split
 from .meta import resolve_derived
 from .reader import LENGTH, Feature, qualifiers
 
@@ -115,7 +115,7 @@ class UserType(Type):
     def of(self, written: str) -> str:
         """A type that a member of this type names, with this type's type arguments where its type
         parameters are."""
-        return self.flat(TYPE_NAME.sub(lambda found: self.arguments.get(found.group(), found.group()), written))
+        return self.flat(renamed(written, self.arguments))
 
     def signature(self, function: dict) -> list[str]:
         """The types of a member function's parameters and of its result, for this type."""
@@ -366,8 +366,7 @@ class SymbolTable:
                 heap = any(c in language.heap_categories for c in cats)
                 self.types[self.type_names[name]] = TypeParameter(self.type_names[name], cats, types, counted, heap)
         # The type this declaration is a member of, if it is one: a generic class with these type parameters.
-        self.owner: str | None = job["owner"] and TYPE_NAME.sub(
-            lambda found: self.type_names.get(found.group(), found.group()), job["owner"])
+        self.owner: str | None = job["owner"] and renamed(job["owner"], self.type_names)
 
     def check_feature_access(self, feature, word: Word) -> None:
         """Rejects `@native` in non-native packages, but not in the body of a feature that they use, and

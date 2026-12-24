@@ -24,6 +24,11 @@ HELPER = "helper"  # in a target's file: code of the target's own that its templ
 TYPE_NAME = re.compile(r"(?<![@:\w.$])[\w.$]+")  # one name in a type, skipping `@tag` effect prefixes
 
 
+def renamed(type: str, names: dict) -> str:
+    """A type with each name in it that `names` has something for replaced by that."""
+    return TYPE_NAME.sub(lambda found: names.get(found.group(), found.group()), type)
+
+
 class Type:
     reference_counted = False
     heap = False  # whether values are heap-allocated references (0-arg @referenceCounted)
@@ -152,7 +157,7 @@ class Language(Spelling):
         """Replaces each @prelude type name in a type string with its full name."""
         if type is None or not self.prelude:
             return type
-        return TYPE_NAME.sub(lambda found: self.prelude.get(found.group(), found.group()), type)
+        return renamed(type, self.prelude)
 
     def flat(self, type: str) -> str:
         """A type with each @flattens type of itself replaced by the inner one: a `T??` is a `T?`."""

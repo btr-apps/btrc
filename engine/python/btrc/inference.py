@@ -16,7 +16,7 @@ converts to.
 """
 
 from .lexer import number
-from .loader import TYPE_NAME, Language, a, split
+from .loader import TYPE_NAME, Language, a, renamed, split
 from .parser import MANY
 from .reader import Feature, Parameter, qualifiers, qualify_type
 from .symbol_table import CheckError, SymbolTable, Types, Word
@@ -86,8 +86,7 @@ class Core:
             if self.packs:
                 wanted = self.expand_packs(wanted)
             if self.types:
-                wanted = TYPE_NAME.sub(lambda n: self.types.get(n.group(), n.group()),
-                                       TYPE_NAME.sub(lambda n: self.types.get(n.group(), n.group()), wanted))
+                wanted = renamed(renamed(wanted, self.types), self.types)
             return not (self.generics and self.unbound(wanted)), self.feature.language.flat(wanted)
         return True, wanted
 

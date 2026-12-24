@@ -9,7 +9,7 @@ from collections.abc import Callable
 
 from . import constant_rules, layout, releases
 from .flow_analysis import every, variable
-from .inequalities import Env, Sum, join, number, only, plus, times
+from .inequalities import UNKNOWN, Env, Sum, join, number, only, plus, times
 from .inference import Core
 from .symbol_table import CheckError, Local, UserType, Word, value_parts
 
@@ -269,8 +269,10 @@ def not_eq(node: Core, target: int, env: Env, checker) -> bool:
     return (made := form(node, env, checker)) is not None and env.nonzero(plus(made, number(target), -1))
 
 
-def proves_lt(a_node: Core, b_key, env: Env, checker) -> bool:
-    return (made := form(a_node, env, checker)) is not None and env.highest(plus(made, only(b_key), -1)) < 0
+def against(index: Core, length: Sum, env: Env, checker) -> tuple[int, int, int, int]:
+    """The lowest and the highest value of an index, and the lowest and the highest that it is past a length."""
+    at = form(index, env, checker) or number(*UNKNOWN)
+    return *env.ends(at), *env.ends(plus(at, length, -1))
 
 
 def compared(node: Core, op: str, env: Env, checker) -> tuple[str, Sum] | None:

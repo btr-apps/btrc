@@ -8,12 +8,11 @@ verification. Delegates the abstract interval/relational domain to `intervals.py
 
 from . import layout, lengths, ownership
 from .flow_analysis import declared, ends, every, variable
-from .inequalities import Env, join
+from .inequalities import Env, join, only
 from .inference import Core
 from .intervals import (
-    among, assigned_fields, assigned_locals, call_parts, changes, eval_iv, expr_key, forget, form,
-    getter_key, guards, may_mutate_props, not_eq, owner, proves_lt, refine, rooted, settled, type_iv,
-    unwrap_expr,
+    against, among, assigned_fields, assigned_locals, call_parts, changes, eval_iv, expr_key, forget, form,
+    getter_key, guards, may_mutate_props, not_eq, owner, refine, rooted, settled, type_iv, unwrap_expr,
 )
 from .releases import called, runs_code, runs_functions
 from .rules import returns, within
@@ -214,9 +213,9 @@ def check(checker, declaration: Core) -> None:
             if orig_proven and not fn.get("virtual"):
                 owner_t = owner(checker.types, fn)
                 for kind, bound_n, fast_n in orig_proven:
-                    ok = (((base := expr_key(recv, checker)) is not None and bool(args)
-                           and (a_iv := eval_iv(args[0], view, checker)) is not None and a_iv[0] >= 0
-                           and proves_lt(args[0], getter_key(checker.types, fn, base, bound_n), view, checker))
+                    ok = (((base := expr_key(recv, checker)) is not None and bool(args) and (place := against(
+                               args[0], only(getter_key(checker.types, fn, base, bound_n)), view, checker))[0] >= 0
+                           and place[3] < 0)
                           if kind == "index"
                           else (len(args) >= 2 and not_eq(args[1], 0, view, checker)
                                 and (kind != "safeDiv" or not_eq(args[1], -1, view, checker))))
