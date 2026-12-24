@@ -59,6 +59,79 @@ class Containers(Case):
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(workspace.output(result), ["released", "2", "made", "1", "4", "true", "3"])
 
+    @unittest.expectedFailure  # clang takes the address of `o.a.next` first, so the 5 goes to an object that has ended
+    def test_a_store_goes_to_the_object_that_was_there_before_the_value(self):
+        workspace = self.eager()
+        workspace.main('Swap("next", (o) => { o.a.next = Point(5); });',
+                       'Swap("run", (o) => { Point two = o.b; o.a.run = () => two.id; });',
+                       'Swap("add", (o) => { o.a.id += Point(5).id; });',
+                       'Swap("spot", (o) => { o.a.spot.x += Point(5).id; });',
+                       'Swap("call", (o) => { o.a.next = swapped(o); });',
+                       'Swap("throws", (o) => { try { o.a.id += fails(o); } catch (Error e) { } });',
+                       'Point one = Point(1);', 'Function<Point()> change = () => { one = Point(2); return Point(5); };',
+                       'one.next = change();', 'Console.print(f"variable: {one.text()}");', before="""
+        struct Spot { public i64 x = 0; }
+        class Point {
+            public i64 id;
+            public Spot spot = Spot();
+            public Point? next = null;
+            public Function<i64()>? run = null;
+            public Point(i64 id) { self.id = id; }
+            public string text() {
+                return f"{self.id} {self.spot.x} {self.next != null} {self.run != null}";
+            }
+            ~Point() { try { if (self.id != 5) { Console.print(f"ends {self.text()}"); } } catch (IError error) { } }
+        }
+        class Two { public Point a = Point(1); public Point b = Point(2); }
+        class Lost {
+            Lost? me = null;
+            Function<void()> act;
+            public Lost(Function<void()> act) { self.act = act; }
+            public void lose() { self.me = self; }
+            ~Lost() { try { Function<void()> act = self.act; act(); } catch (IError error) { } }
+        }
+        class Swap {
+            public Swap(string name, Function<void(Two)> store) {
+                Two two = Two();
+                Console.print(name);
+                Lost(() => { two.a = two.b; }).lose();
+                store(two);
+            }
+        }
+        Point swapped(Two two) { two.a = two.b; return Point(5); }
+        i64 fails(Two two) { two.a = two.b; throw Error("no"); }
+        """)
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), [
+            "next", "ends 1 0 true false", "ends 2 0 false false", "run", "ends 1 0 false true", "ends 2 0 false false",
+            "add", "ends 6 0 false false", "ends 2 0 false false", "spot", "ends 1 5 false false", "ends 2 0 false false",
+            "call", "ends 1 0 true false", "ends 2 0 false false", "throws", "ends 1 0 false false",
+            "ends 2 0 false false", "ends 1 0 true false", "variable: 2 0 false false", "ends 2 0 false false"])
+
+    @unittest.expectedFailure  # each object made after the first takes the collector's lock again
+    def test_a_collection_that_finds_nothing_to_look_at_is_not_due_any_more(self):
+        workspace = self.workspace("Gallery")
+        runtime = workspace.own_language() / "targets" / "c" / "runtime.btrd"
+        look = "size_t nroots__ = btrc__gc_count__;"
+        text = runtime.read_text()
+        self.assertEqual(text.count(look), 1)
+        runtime.write_text(text.replace(look, look + '\\n\\t\\tputs(\\"looks\\");').replace(
+            '"stdlib.h")\nhelper gcImpl', '"stdio.h", "stdlib.h")\nhelper gcImpl'))
+        workspace.main("fill();", 'Console.print("made");',
+                       "for (i64 i = 0; i < 10; i += 1) { Ring ring = Ring(); ring.id = i; }", before="""
+        class Ring { public Ring? next = null; public i64 id = 0; }
+        void fill() {
+            Vector<Ring> rings = Vector<Ring>(700);
+            for (i64 i = 0; i < 700; i += 1) { rings.push(Ring()); }
+            for (i64 i = 0; i < 700; i += 1) { Ring ring = rings[i]; ring.id = i; }
+        }
+        """)
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        printed = workspace.output(result)
+        self.assertEqual(printed[printed.index("made"):], ["made", "looks", "looks"])  # the second when it ends
+
     def test_a_cycle_that_a_destructor_leaves_gets_its_own_destructors(self):
         self.prints(["3", "2", "1", "0", "none"], "Ring(3).close();",
                     "for (i64 i = 0; i < 4; i += 1) { Runtime.collectCycles(); }", 'Console.print("none");', before="""
@@ -200,6 +273,21 @@ class Containers(Case):
         one.append("!");
         Console.print(one.finish());
         Console.print(text);
+        """)
+
+    @unittest.expectedFailure  # it prints `hello` twice
+    def test_a_copy_of_a_writer_keeps_its_own_text_when_the_other_is_finished(self):
+        self.prints(["hello", "helloXX", "hello", "helloXX!"], """
+        TextWriter one = TextWriter(64);
+        one.append("hello");
+        TextWriter two = one;
+        two.append("XX");
+        string text = one.finish();
+        Console.print(text);
+        Console.print(two.finish());
+        two.append("!");
+        Console.print(text);
+        Console.print(two.finish());
         """)
 
     # Threads
