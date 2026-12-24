@@ -4,10 +4,12 @@ import Interop.Posix.Fd;
 import Interop.Posix.Process;
 import Interop.Posix.Raw;
 import Library.Core.Bytes.Bytes;
+import Library.System.Directory;
 import Library.System.Env;
 import Library.System.Error;
 import Library.System.File;
 import Library.System.HostEnvBackend;
+import Library.System.Path;
 import Library.System.PosixHostTables;
 import Library.System.ProcessMux;
 import Library.System.ProcessRun;
@@ -23,6 +25,11 @@ const i32 WAIT_SIGNAL_MASK = 127;
 const i32 WAIT_EXIT_SHIFT = 8;
 const i32 WAIT_EXIT_MASK = 255;
 const i32 SIGNAL_EXIT_BASE = 128;
+
+/// The folders of programs if the variable `PATH` isn't there.
+@inline string defaultPath() {
+	return "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+}
 
 @inline i32 posixWaitNoHangFlag() {
 	return i32(WNOHANG());
@@ -146,7 +153,7 @@ string? platformFindExecutable(string name) {
 	if (name.contains("/")) {
 		return isPosixProgram(name) ? name : null;
 	}
-	for folder in (Env.get("PATH") || "").split(":") {
+	for folder in (Env.get("PATH") || defaultPath()).split(":") {
 		string candidate = f"{folder.isEmpty ? "." : folder}/{name}";
 		if (isPosixProgram(candidate)) {
 			return candidate;
@@ -165,8 +172,7 @@ Vector<string> posixDefaultEnv() {
 		}
 	}
 	if (!sawPath) {
-		string? p = Env.get("PATH");
-		out.push(p != null ? f"PATH={p}" : "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+		out.push(f"PATH={Env.get("PATH") || defaultPath()}");
 	}
 	return out;
 }
@@ -198,6 +204,20 @@ Vector<string> posixBuildEnv(Map<string, string>? overrides) {
 		}
 	}
 	return out;
+}
+
+/// The program to start for `run`. For a child that starts in another folder, the system would look for a relative path there, so it's
+/// completed here with the folder of this program.
+string posixProgramPath(ProcessRun run) {
+	string program = run.program;
+	if (run.cwd == null || Path.isAbsolute(program)) {
+		return program;
+	}
+	string? found = program.contains("/") ? program : platformFindExecutable(program);
+	if (found == null) {
+		throw SystemError.fromErrno("posix_spawnp", i32(ENOENT()), program);
+	}
+	return Path.isAbsolute(found) ? found : Path.join(Directory.current(), found);
 }
 
 Vector<string> posixBuildArgv(string program, Vector<string> args) {
@@ -491,11 +511,13 @@ PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, V
 
 /// Starts the program with the child's ends of the pipes, and stays with it until it has ended.
 (i32, i32, MemoryRange<u8>, MemoryRange<u8>) runPosixChild(ProcessRun run, PosixStdinWriter? input, PipePair output, PipePair errors) {
-	Vector<string> argv = posixBuildArgv(run.program, run.args);
+	string path = posixProgramPath(run);
+	// A program may look for its own files by the path in its first argument, so that has to be right in its folder too.
+	Vector<string> argv = posixBuildArgv(run.program.contains("/") ? path : run.program, run.args);
 	Vector<string> envp = posixBuildEnv(run.env);
 	PosixRunningChild child = PosixRunningChild(privatePipe(createPipeFds()));
 	try {
-		child.watch(spawnPosixChild(run, argv, envp, input?.childFd() || -1, output.writer.raw(), errors.writer.raw()));
+		child.watch(spawnPosixChild(run, path, argv, envp, input?.childFd() || -1, output.writer.raw(), errors.writer.raw()));
 		input?.closeChildEnd();
 		output.closeWriter();
 		errors.closeWriter();

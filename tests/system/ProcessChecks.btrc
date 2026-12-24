@@ -7,6 +7,34 @@ i64 openFiles() {
 	return hostPathStyle() == PathStyle.Posix && File.exists("/proc/self/fd") ? Directory.list("/proc/self/fd").length : 0;
 }
 
+/// A relative path of a program starts from the folder of the one that starts it, even if the child begins in another folder.
+/// Works in the empty folder `top`.
+void checkRelativePrograms(Checks check, string own, string top) {
+	bool windows = hostPathStyle() == PathStyle.Windows;
+	string suffix = windows ? ".exe" : "";
+	string here = Path.join(top, "here");
+	string there = Path.join(top, "there");
+	Directory.createAll(Path.join(here, "below"));
+	Directory.createAll(there);
+	Vector<string> copies = ["here/both", "there/both", "here/below/near", "there/far"];
+	for copy in copies {
+		File.copy(own, Path.join(top, copy + suffix));
+	}
+	Function<void(string, string, string?)> starts = (string program, string want, string? path) => {
+		Map<string, string>? env = path != null ? {"PATH": path} : null;
+		string got = Process.run(own, ["startIn", there, program], env, here).stdout.trim();
+		check.that(got == want, f"{program} started in another folder, PATH {path || "as it is"}: {got}");
+	};
+	starts("./both", "here in there", null);
+	starts("below/near", "below in there", null);
+	starts("../there/far", "there in there", null);
+	starts("./far", "NotFound", null);
+	starts("both", "NotFound", null);
+	starts("both", "here in there", ".");
+	starts("near", "below in there", "below");
+	starts("far", "NotFound", ".");
+}
+
 /// Works in the empty folder `top`. `own` is the path of this program.
 public void checkProcesses(Checks check, string own, string top) {
 	bool windows = hostPathStyle() == PathStyle.Windows;
@@ -138,6 +166,7 @@ public void checkProcesses(Checks check, string own, string top) {
 		}
 	}
 
+	checkRelativePrograms(check, own, Path.join(top, "relative"));
 	ChildProcess slow = Process.spawn(own, ["sleep", "60000"]);
 	try {
 		check.that(slow.tryWait() == null, "still runs");

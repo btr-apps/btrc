@@ -5,10 +5,10 @@ import Library.System.Error;
 import Library.System.ProcessRun;
 import Library.System.RawPosix;
 
-/// Starts `run.program` in a process group of its own. `outFd` and `errFd` become its output
+/// Starts the program `path` for `run` in a process group of its own. `outFd` and `errFd` become its output
 /// streams and `inFd` its input. With -1 for `inFd` it shares the input of this program if `run` says so, or else reads nothing.
 /// Every other descriptor that this package opens closes itself in the new program.
-i32 spawnPosixChild(ProcessRun run, Vector<string> argv, Vector<string> envp, i32 inFd, i32 outFd, i32 errFd) {
+i32 spawnPosixChild(ProcessRun run, string path, Vector<string> argv, Vector<string> envp, i32 inFd, i32 outFd, i32 errFd) {
 	string? cwd = run.cwd;
 	if (cwd != null) {
 		throw SystemError(SystemErrorKind.Unsupported, i32(EOPNOTSUPP()), "Process.run", cwd, "this system can't start a program in another folder");
@@ -28,7 +28,7 @@ i32 spawnPosixChild(ProcessRun run, Vector<string> argv, Vector<string> envp, i3
 			}
 			posix_spawn_file_actions_adddup2(actions, outFd, i32(STDOUT_FILENO()));
 			posix_spawn_file_actions_adddup2(actions, errFd, i32(STDERR_FILENO()));
-			return posix_spawnp(run.program, actions, attr, argv, envp);
+			return posix_spawnp(path, actions, attr, argv, envp);
 		} finally {
 			posix_spawnattr_destroy(attr);
 		}

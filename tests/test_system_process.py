@@ -85,6 +85,13 @@ void run(string command, string a, string b) {
 			sum += File.info(a).size & 1;
 		}
 		Console.print(f"{clocks} {infos} {Runtime.allocationCount() - start} {sum >= 0}");
+	} else if (command == "sample") {
+		ProcessMetrics.sample();
+		i64 start = Runtime.allocationCount();
+		ProcessMetrics.sample();
+		Console.print(Runtime.allocationCount() - start);
+	} else if (command == "which") {
+		Console.print(f"{Process.findExecutable(a) || "none"} {Process.runStatus(a, ["-c", "exit 3"], cwd = b)}");
 	} else if (command == "sleep") {
 		OnSignal handler = OnSignal((i32 number) => {});
 		try {
@@ -214,9 +221,9 @@ class TestSystemProcess(unittest.TestCase):
         self.addCleanup(child.stdout.close)
         return child
 
-    def run_tool(self, *args, given: str = "", limit: float = 60) -> str:
+    def run_tool(self, *args, given: str = "", limit: float = 60, env: dict[str, str] | None = None) -> str:
         done = subprocess.run([self.tool, *map(str, args)], cwd=self.dir, capture_output=True, text=True,
-                              timeout=limit, input=given)
+                              timeout=limit, input=given, env=env)
         self.assertIn(done.returncode, (0, 2), done.stderr)
         return done.stdout.removesuffix("\n")
 
@@ -270,6 +277,13 @@ class TestSystemProcess(unittest.TestCase):
     def test_a_clock_read_and_a_question_about_a_file_allocate_nothing(self):
         clocks, open_files, _, _ = self.run_tool("allocations", self.tool).split()
         self.assertEqual((clocks, open_files), ("0", "0"))
+
+    def test_a_sample_allocates_little(self):
+        # On Linux two byte ranges of five each: the file's text, and its path for C.
+        self.assertLessEqual(int(self.run_tool("sample", "")), 10)
+
+    def test_programs_are_found_without_the_variable_path(self):
+        self.assertRegex(self.run_tool("which", "sh", "/", env={}), r"^/\S*/sh 3$")
 
     def test_a_signal_does_not_shorten_a_sleep(self):
         child = self.start("sleep", 500_000_000)

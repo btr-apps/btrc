@@ -58,6 +58,15 @@ public i32 child(string mode, Vector<string> args, string own) {
 		} catch (SystemError e) {
 			Console.print(e.kind == SystemErrorKind.NotFound ? "NotFound" : e.message());
 		}
+	} else if (mode == "place") {
+		string folder = Path.parent(Path.normalize(Process.executablePath()));
+		Console.print(f"{Path.fileName(folder)} in {Path.fileName(Directory.current())}");
+	} else if (mode == "startIn") {
+		try {
+			Console.print(Process.run(args[1], ["place"], cwd = args[0]).stdout.trim());
+		} catch (SystemError e) {
+			Console.print(e.kind == SystemErrorKind.NotFound ? "NotFound" : e.message());
+		}
 	} else if (mode == "spawner") {
 		ChildProcess one = Process.spawn(own, ["args", "from the child"]);
 		try {
