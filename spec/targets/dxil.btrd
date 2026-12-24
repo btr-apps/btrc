@@ -7,7 +7,8 @@
 //! pipeline checks) and `DXIL`, an LLVM 3.7 bitcode module. A buffer parameter is a byte address buffer
 //! in the register of its slot, and a value parameter a constant buffer in the register of its slot.
 //! A vertex shader that reads an index also has a constant buffer in register 0 of space 1, which holds
-//! the draw's first vertex and then its first instance: Direct3D counts the indices from 0.
+//! the draw's first vertex, or the base vertex of an indexed draw, and then its first instance: Direct3D
+//! leaves both out of the indices.
 
 @partial
 @format(bitstream)
