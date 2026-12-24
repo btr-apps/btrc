@@ -12,19 +12,21 @@ public enum ShaderBindingKind : u8 { UniformBuffer = 0, StorageBuffer = 1, Sampl
 /// Scalar type category for `@specialize(id)` pipeline specialization constants.
 public enum ShaderSpecKind : u8 { Bool = 0, Int32 = 1, Uint32 = 2, Float32 = 3 }
 
-/// Reflected shader resource binding slot and kind.
+/// Reflected shader resource binding slot and kind, and whether the shader only reads it.
 public struct ShaderBindingInfo {
 	string bindName;
 	i32 bindSlot;
 	ShaderBindingKind bindKind;
+	bool onlyRead;
 
-	public ShaderBindingInfo(i32 slot, ShaderBindingKind kind, string name = "") {
+	public ShaderBindingInfo(i32 slot, ShaderBindingKind kind, string name = "", bool readOnly = false) {
 		if (slot < 0) {
 			throw InvalidArgumentError("ShaderBindingInfo slot must be non-negative");
 		}
 		self.bindSlot = slot;
 		self.bindKind = kind;
 		self.bindName = name;
+		self.onlyRead = readOnly;
 	}
 
 	@inline @realtime @range(min = 0) public i32 slot { get {
@@ -33,6 +35,7 @@ public struct ShaderBindingInfo {
 	} }
 	@inline @realtime public ShaderBindingKind kind { get => self.bindKind; }
 	@inline @realtime public string name { get => self.bindName; }
+	@inline @realtime public bool readOnly { get => self.onlyRead; }
 }
 
 /// Reflected specialization constant declaration or pipeline-creation override value.

@@ -1,0 +1,222 @@
+//! SpirvReflect: reads the resource bindings of one entry point out of a SPIR-V module, so a pipeline
+//! layout matches what the shader declares, and moves them to another descriptor set.
+
+import Library.Core.Bytes.CodecOps;
+import Library.GPU.ShaderModule;
+
+const u32 SPIRV_MAGIC = 0x07230203;
+const u32 SPIRV_VERSION_1_4 = 0x00010400;
+const i64 SPIRV_HEADER_BYTES = 20;
+
+// Opcodes.
+const u32 SPV_OP_ENTRY_POINT = 15;
+const u32 SPV_OP_TYPE_IMAGE = 25;
+const u32 SPV_OP_TYPE_SAMPLER = 26;
+const u32 SPV_OP_TYPE_SAMPLED_IMAGE = 27;
+const u32 SPV_OP_TYPE_POINTER = 32;
+const u32 SPV_OP_FUNCTION = 54;
+const u32 SPV_OP_VARIABLE = 59;
+const u32 SPV_OP_DECORATE = 71;
+const u32 SPV_OP_MEMBER_DECORATE = 72;
+
+// Decorations.
+const u32 SPV_BUFFER_BLOCK = 3;
+const u32 SPV_NON_WRITABLE = 24;
+const u32 SPV_BINDING = 33;
+const u32 SPV_DESCRIPTOR_SET = 34;
+
+// Storage classes.
+const u32 SPV_UNIFORM_CONSTANT = 0;
+const u32 SPV_UNIFORM = 2;
+const u32 SPV_PUSH_CONSTANT = 9;
+const u32 SPV_STORAGE_BUFFER = 12;
+
+/// The resources that one entry point of a SPIR-V module declares.
+class SpirvInterface {
+	Vector<ShaderBindingInfo> bindings;
+	// Whether the entry point has a push constant block.
+	bool pushConstants = false;
+	// Byte offset of every descriptor set number in the module.
+	Vector<i64> setNumbers;
+
+	SpirvInterface() {
+		self.bindings = Vector<ShaderBindingInfo>();
+		self.setNumbers = Vector<i64>();
+	}
+
+	/// A copy of `code`, the module this was read from, with every binding in descriptor set `number`.
+	MemoryRange<u8> placeInSet(MemoryRange<u8> code, u32 number) {
+		MemoryRange<u8> moved = MemoryRange.allocate<u8>(code.length);
+		moved.copyFrom(code);
+		for at in self.setNumbers {
+			CodecOps.writeU32LE(moved, at, number);
+		}
+		return moved;
+	}
+}
+
+/// What the pass over a module learns about each result id.
+class SpirvIds {
+	i64 bound;
+	// Opcode of a type, or of the variable itself.
+	MemoryRange<u32> op;
+	// A pointer's target type, or a variable's pointer type.
+	MemoryRange<u32> target;
+	// A variable's storage class, or an image type's `Sampled` operand.
+	MemoryRange<u32> detail;
+	MemoryRange<i32> binding;
+	MemoryRange<i32> descriptorSet;
+	MemoryRange<u8> readOnly;
+	MemoryRange<u8> bufferBlock;
+	MemoryRange<u8> listed;
+
+	SpirvIds(i64 bound) {
+		self.bound = bound;
+		self.op = zeroedRange<u32>(bound);
+		self.target = zeroedRange<u32>(bound);
+		self.detail = zeroedRange<u32>(bound);
+		MemoryRange<i32> b = MemoryRange.allocate<i32>(bound);
+		b.fill(-1);
+		self.binding = b;
+		self.descriptorSet = zeroedRange<i32>(bound);
+		self.readOnly = zeroedRange<u8>(bound);
+		self.bufferBlock = zeroedRange<u8>(bound);
+		self.listed = zeroedRange<u8>(bound);
+	}
+
+	/// Checks that an operand names an id of this module.
+	i64 id(u32 raw) {
+		if (raw == 0 || i64(raw) >= self.bound) {
+			throw InvalidArgumentError("SPIR-V module uses an id outside its bound");
+		}
+		return i64(raw);
+	}
+}
+
+MemoryRange<T> zeroedRange<T : plain>(i64 count) {
+	MemoryRange<T> r = MemoryRange.allocate<T>(count);
+	r.asBytes().fill(0);
+	return r;
+}
+
+/// Reads the literal string that starts at byte `at`, and the byte after its padding.
+(string, i64) readSpirvString(MemoryRange<u8> code, i64 at, i64 end) {
+	i64 stop = at;
+	while (stop < end && code[stop] != 0) {
+		stop += 1;
+	}
+	if (stop >= end) {
+		throw InvalidArgumentError("SPIR-V module has an unterminated string");
+	}
+	return (string.fromBytes(code.subrange(at, stop - at), stop - at), at + (stop - at + 4) / 4 * 4);
+}
+
+/// The buffers, textures and samplers that entry point `entryPoint` of `code` declares in descriptor
+/// set 0, each with its binding number, its kind, and whether the shader only reads it.
+SpirvInterface reflectSpirv(MemoryRange<u8> code, string entryPoint) {
+	if (code.length < SPIRV_HEADER_BYTES || (code.length & 3) != 0 || CodecOps.readU32LE(code, 0) != SPIRV_MAGIC) {
+		throw InvalidArgumentError("shader is not a little-endian SPIR-V module");
+	}
+	u32 version = CodecOps.readU32LE(code, 4);
+	i64 bound = i64(CodecOps.readU32LE(code, 12));
+	// Every id is the result of an instruction of at least two words.
+	if (bound <= 0 || bound > code.length) {
+		throw InvalidArgumentError("SPIR-V module has an impossible id bound");
+	}
+	SpirvIds ids = SpirvIds(bound);
+	SpirvInterface out = SpirvInterface();
+	Vector<i64> variables = Vector<i64>();
+	bool found = false;
+	i64 at = SPIRV_HEADER_BYTES;
+	while (at < code.length) {
+		u32 head = CodecOps.readU32LE(code, at);
+		u32 op = head & 0xFFFF;
+		i64 words = i64(head >> 16);
+		i64 end = at + words * 4;
+		if (words == 0 || end > code.length) {
+			throw InvalidArgumentError("SPIR-V module has a truncated instruction");
+		}
+		if (op == SPV_OP_FUNCTION) {
+			break;
+		}
+		if (op == SPV_OP_ENTRY_POINT && words > 3) {
+			var (name, rest) = readSpirvString(code, at + 12, end);
+			if (name == entryPoint) {
+				found = true;
+				for (i64 p = rest; p < end; p += 4) {
+					ids.listed[ids.id(CodecOps.readU32LE(code, p))] = 1;
+				}
+			}
+		} else if (op == SPV_OP_DECORATE && words >= 3) {
+			i64 id = ids.id(CodecOps.readU32LE(code, at + 4));
+			u32 what = CodecOps.readU32LE(code, at + 8);
+			if (what == SPV_NON_WRITABLE) {
+				ids.readOnly[id] = 1;
+			} else if (what == SPV_BUFFER_BLOCK) {
+				ids.bufferBlock[id] = 1;
+			} else if (what == SPV_BINDING && words >= 4) {
+				ids.binding[id] = CodecOps.readI32LE(code, at + 12);
+			} else if (what == SPV_DESCRIPTOR_SET && words >= 4) {
+				ids.descriptorSet[id] = CodecOps.readI32LE(code, at + 12);
+				out.setNumbers.push(at + 12);
+			}
+		} else if (op == SPV_OP_MEMBER_DECORATE && words >= 4) {
+			// glslang marks the members of a read-only block instead of the variable.
+			if (CodecOps.readU32LE(code, at + 12) == SPV_NON_WRITABLE) {
+				ids.readOnly[ids.id(CodecOps.readU32LE(code, at + 4))] = 1;
+			}
+		} else if (op == SPV_OP_TYPE_POINTER && words >= 4) {
+			i64 id = ids.id(CodecOps.readU32LE(code, at + 4));
+			ids.op[id] = op;
+			ids.target[id] = CodecOps.readU32LE(code, at + 12);
+		} else if (op == SPV_OP_TYPE_IMAGE && words >= 9) {
+			i64 id = ids.id(CodecOps.readU32LE(code, at + 4));
+			ids.op[id] = op;
+			ids.detail[id] = CodecOps.readU32LE(code, at + 28);
+		} else if ((op == SPV_OP_TYPE_SAMPLER || op == SPV_OP_TYPE_SAMPLED_IMAGE) && words >= 2) {
+			ids.op[ids.id(CodecOps.readU32LE(code, at + 4))] = op;
+		} else if (op == SPV_OP_VARIABLE && words >= 4) {
+			i64 id = ids.id(CodecOps.readU32LE(code, at + 8));
+			ids.op[id] = op;
+			ids.target[id] = CodecOps.readU32LE(code, at + 4);
+			ids.detail[id] = CodecOps.readU32LE(code, at + 12);
+			variables.push(id);
+		}
+		at = end;
+	}
+	if (!found) {
+		throw InvalidArgumentError(f"SPIR-V module has no entry point '{entryPoint}'");
+	}
+	for v in variables {
+		// Before SPIR-V 1.4 an entry point lists only its inputs and outputs, so every variable counts.
+		if (version >= SPIRV_VERSION_1_4 && ids.listed[v] == 0) {
+			continue;
+		}
+		if (ids.detail[v] == SPV_PUSH_CONSTANT) {
+			out.pushConstants = true;
+		}
+		if (ids.binding[v] < 0) {
+			continue;
+		}
+		if (ids.descriptorSet[v] != 0) {
+			throw InvalidArgumentError(f"SPIR-V entry point '{entryPoint}' uses descriptor set {ids.descriptorSet[v]}; btrc binds set 0 only");
+		}
+		i64 pointee = ids.id(ids.target[ids.id(ids.target[v])]);
+		u32 storage = ids.detail[v];
+		bool readOnly = ids.readOnly[v] != 0 || ids.readOnly[pointee] != 0;
+		if (storage == SPV_STORAGE_BUFFER || (storage == SPV_UNIFORM && ids.bufferBlock[pointee] != 0)) {
+			out.bindings.push(ShaderBindingInfo(ids.binding[v], ShaderBindingKind.StorageBuffer, "", readOnly));
+		} else if (storage == SPV_UNIFORM) {
+			out.bindings.push(ShaderBindingInfo(ids.binding[v], ShaderBindingKind.UniformBuffer, "", true));
+		} else if (storage == SPV_UNIFORM_CONSTANT && ids.op[pointee] == SPV_OP_TYPE_SAMPLER) {
+			out.bindings.push(ShaderBindingInfo(ids.binding[v], ShaderBindingKind.Sampler, "", true));
+		} else if (storage == SPV_UNIFORM_CONSTANT && ids.op[pointee] == SPV_OP_TYPE_IMAGE) {
+			// `Sampled` is 1 for a sampled image and 2 for a storage image.
+			bool sampled = ids.detail[pointee] == 1;
+			out.bindings.push(ShaderBindingInfo(ids.binding[v], sampled ? ShaderBindingKind.SampledTexture : ShaderBindingKind.StorageTexture, "", sampled || readOnly));
+		} else {
+			throw InvalidArgumentError(f"SPIR-V entry point '{entryPoint}' declares an unsupported resource at binding {ids.binding[v]}: combined image samplers and descriptor arrays are not bound");
+		}
+	}
+	return out;
+}
