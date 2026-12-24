@@ -522,8 +522,6 @@ class WhatTheCompilerSees(Interop):
             "cannot classify parameter 'who' of 'find'", 'symbols = ["find"]\n',
             "enum who { SELF = 0, CHILDREN = -1 };\nstatic inline void find(enum who *who) { *who = SELF; }\n")
 
-    # Today the whole enum is lost: FIRST isn't found, because LAST doesn't fit in an int.
-    @unittest.expectedFailure
     def test_a_cast_wraps_a_value_that_the_type_cannot_hold(self):
         self.prints(
             ["1 -2147483648 -2005270527 true"], 'symbols = ["FIRST", "LAST", "FAILED", "same"]\n',
