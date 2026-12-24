@@ -418,6 +418,22 @@ class Threads(Programs):
                     else:
                         self.assertIn("E0136", " ".join(result.diagnostics))
 
+    def test_what_a_closure_changes_counts_in_the_order_that_it_runs_in(self):
+        for call, accepted in (("both(b = store(own, given), a = touch(own))", False), ("both(store(own, given), touch(own))", False),
+                               ("both(b = touch(own), a = store(own, given))", True)):
+            with self.subTest(call):
+                before = COUNTER + """
+                @send i64 store(Slot<Counter> slot, Counter counter) { slot.set(counter); return 1; }
+                i64 touch(Slot<Counter> slot) { slot.get().add(); return 2; }
+                i64 both(i64 a, i64 b) { return a * 10 + b; }
+                """
+                run = ("Counter given = Counter();", "Console.print(spawn(() => {",
+                       f"    Slot<Counter> own = Slot<Counter>(Counter()); return {call};", "}).join());")
+                if accepted:
+                    self.prints(["12"], *run, before=before)
+                else:
+                    self.assertIn("sharedMut", self.reports_code("E0136", *run, before=before))
+
     def test_a_send_method_can_change_what_it_makes(self):
         maker = """
         class Item { public i64 n = 0; public void bump() { self.n += 1; } }

@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Iterable
 
-from .flow_analysis import every
+from .flow_analysis import every, in_order
 from .inference import Core
 from .releases import changed
 from .symbol_table import Local
@@ -32,7 +32,8 @@ def at_risk(code: Core, shares: Callable[[str], bool]) -> set[int]:
             values, inner, made = [*node.closure["captures"], *node.closure["param_locals"]], [], set()
         else:
             pairs = [*zip(node.feature.parameters, node.values)]
-            values = [value for parameter, value in pairs if parameter.takes != "code" or parameter.has("binds")]
+            values = [value for parameter, value in pairs if isinstance(value, Local) or parameter.has("binds")]
+            values += [each for _, each in in_order(node)]
             inner = [(value, parameter.has("matches")) for parameter, value in pairs
                      if parameter.takes == "code" and not parameter.has("binds")]
             made = {value for each in [node, *every([value for parameter, value in pairs if parameter.has("binds")])]
