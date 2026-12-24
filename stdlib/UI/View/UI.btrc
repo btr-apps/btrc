@@ -1,10 +1,24 @@
 //! UI: the functions that an app describes a screen with. Each returns a `View`, and so does a prefab of the app.
 
+import Library.Commands.Commands;
+import Library.Commands.Field;
+import Library.Commands.Parameter;
+import Library.Core.Math.ParameterRange;
+import Library.Core.Reactive.State;
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.View.View;
+
+/// How a picker shows its options.
+public enum PickerStyle : u8 {
+	/// The chosen option, and the others in a menu.
+	Menu = 0,
+	/// All options beside each other, for two to five short ones.
+	Segments = 1
+}
 
 /// Builds views. What may change is given as a function, which runs again when a state that it read has changed.
 ///
@@ -131,6 +145,80 @@ public class UI {
 	private static View heading(string text) {
 		return UI.text(text).with((host, node) => {
 			host.tree.setFontSize(node, f64(typeScaleSize(Font.Headline)));
+		});
+	}
+
+	/// A button that runs `command` and has its label.
+	public static View button(Command command) {
+		return View(ControlKind.Button).with((host, node) => {
+			host.tree.setTitle(node, command.label);
+			// The host keeps the function, so the function must not keep the host.
+			host.onClick(node, (_node) => {
+				@weak(host)?.commands?.execute(command.name);
+			});
+		});
+	}
+
+	/// A slider for `value`. A parameter brings its range and its label, and a drag of it is one undo step. For another
+	/// value, `min` and `max` are the ends.
+	public static View slider(IValue<f64> value, f64 min = 0.0, f64 max = 1.0) {
+		Parameter? parameter = value as Parameter?;
+		ParameterRange range = parameter != null ? parameter.range : ParameterRange(min, max, min);
+		// The control goes from 0 to 1, so that every taper works on every system.
+		View slider = View(ControlKind.Slider).with((host, node) => {
+			host.tree.setRange(node, 0.0, 1.0);
+			host.onSliderChanged(node, (_node, position, isLast) => {
+				f64 next = range.valueAt(position);
+				if (parameter == null) {
+					value.value = next;
+					return;
+				}
+				parameter.preview(next);
+				if (isLast) {
+					parameter.commit();
+				}
+			});
+		}).bind<f64>(() => range.positionOf(value.value), (host, node, now) => {
+			host.tree.setValue(node, now);
+		});
+		return parameter != null ? UI.named(slider, parameter.label) : slider;
+	}
+
+	/// A switch for `value`. A document's flag brings its label, and turning it is one undo step.
+	public static View toggle(IValue<bool> value) {
+		Field<bool>? field = value as Field<bool>?;
+		View toggle = View(ControlKind.Switch).with((host, node) => {
+			host.onToggled(node, (_node, isOn) => {
+				if (field != null) {
+					field.set(isOn);
+				} else {
+					value.value = isOn;
+				}
+			});
+		}).bind<bool>(() => value.value, (host, node, now) => {
+			host.tree.setChecked(node, now);
+		});
+		return field != null ? UI.named(toggle, field.label) : toggle;
+	}
+
+	/// Lets a person pick one of the options of `value`, as one undo step.
+	public static View picker(Choice value, PickerStyle style = PickerStyle.Menu) {
+		ControlKind kind = style == PickerStyle.Menu ? ControlKind.Picker : ControlKind.SegmentedControl;
+		View picker = View(kind).with((host, node) => {
+			host.tree.setOptions(node, value.options);
+			host.onSelected(node, (_node, index) => {
+				value.set(index);
+			});
+		}).bind<i64>(() => value.value, (host, node, now) => {
+			host.tree.setSelectedIndex(node, now);
+		});
+		return UI.named(picker, value.label);
+	}
+
+	/// Gives a control the label of its value: a form writes it, and a screen reader says it.
+	private static View named(View control, string label) {
+		return control.labeled(label).with((host, node) => {
+			host.tree.setAriaLabel(node, label);
 		});
 	}
 
