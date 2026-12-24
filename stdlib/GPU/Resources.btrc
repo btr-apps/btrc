@@ -1,13 +1,14 @@
 //! Resources: what a device knows of its open buffers, textures, samplers and pipelines, the same on each backend.
 //!
-//! The backend keeps the native objects, in lists by the slot of an ID. This table has the facts that decide
+//! The backend keeps the native objects, in lists by the slot of a handle. This table has the facts that decide
 //! what a command may do with a resource, so that `GpuCommandCheck` can refuse it before a backend sees it.
 
+import Library.Core.Collections.Handle;
+import Library.GPU.Device;
 import Library.GPU.Features;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
-import Library.GPU.Handles;
 import Library.GPU.PassUses;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
@@ -253,17 +254,53 @@ const i32 SPACE_SAMPLER = 2;
 	}
 }
 
+/// The native objects of type `T` that a backend keeps for the resources of type `R`, each at the slot of its handle.
+class SlotList<R, T> {
+	Vector<T?> items;
+
+	SlotList() {
+		self.items = Vector<T?>();
+	}
+
+	/// The object of `id`, which has to be open: the slot of a closed one may have another resource.
+	@inline T? at(Handle<R> id) {
+		return id.slot < self.items.length ? self.items[id.slot] : null;
+	}
+
+	void put(Handle<R> id, T item) {
+		while (self.items.length <= id.slot) {
+			self.items.push(null);
+		}
+		self.items[id.slot] = item;
+	}
+
+	/// Forgets the object of `id`.
+	@noThrow void drop(Handle<R> id) {
+		try {
+			if (id.slot < self.items.length) {
+				self.items[id.slot] = null;
+			}
+		} catch (IError ignored) {}
+	}
+
+	@noThrow void clear() {
+		try {
+			self.items.clear();
+		} catch (IError ignored) {}
+	}
+}
+
 /// The open resources of one device, what it can do, and how far it is.
 class GpuResourceTable {
 	/// A backend clears what its device lacks.
 	GpuFeatures features;
 	/// The last ticket that a submission got.
 	i64 submittedTicket = 0;
-	IdSlots bufferIds;
-	IdSlots textureIds;
-	IdSlots samplerIds;
-	IdSlots renderIds;
-	IdSlots computeIds;
+	HandleAllocator<GpuBuffer> bufferIds;
+	HandleAllocator<GpuTexture> textureIds;
+	HandleAllocator<GpuSampler> samplerIds;
+	HandleAllocator<GpuRenderPipeline> renderIds;
+	HandleAllocator<GpuComputePipeline> computeIds;
 	Vector<GpuBufferFacts> buffers;
 	Vector<GpuTextureFacts> textures;
 	Vector<GpuPipelineFacts?> renderPipelines;
@@ -272,13 +309,12 @@ class GpuResourceTable {
 	GpuPassUses uses;
 
 	GpuResourceTable() {
-		i64 device = IdDevices.next();
 		self.features = GpuFeatures();
-		self.bufferIds = IdSlots(device);
-		self.textureIds = IdSlots(device);
-		self.samplerIds = IdSlots(device);
-		self.renderIds = IdSlots(device);
-		self.computeIds = IdSlots(device);
+		self.bufferIds = HandleAllocator<GpuBuffer>();
+		self.textureIds = HandleAllocator<GpuTexture>();
+		self.samplerIds = HandleAllocator<GpuSampler>();
+		self.renderIds = HandleAllocator<GpuRenderPipeline>();
+		self.computeIds = HandleAllocator<GpuComputePipeline>();
 		self.buffers = Vector<GpuBufferFacts>();
 		self.textures = Vector<GpuTextureFacts>();
 		self.renderPipelines = Vector<GpuPipelineFacts?>();
@@ -286,67 +322,69 @@ class GpuResourceTable {
 		self.uses = GpuPassUses();
 	}
 
-	GpuBufferId addBuffer(i64 byteLength, u32 usage) {
-		i64 id = self.bufferIds.take();
-		putAt(self.buffers, id & ID_SLOT_MASK, GpuBufferFacts(byteLength, usage));
-		return GpuBufferId.of(id);
+	Handle<GpuBuffer> addBuffer(i64 byteLength, u32 usage) {
+		Handle<GpuBuffer> id = self.bufferIds.allocate();
+		putAt(self.buffers, id.slot, GpuBufferFacts(byteLength, usage));
+		return id;
 	}
 
-	GpuTextureId addTexture(GpuTextureDesc desc) {
-		i64 id = self.textureIds.take();
-		putAt(self.textures, id & ID_SLOT_MASK, GpuTextureFacts(desc));
-		return GpuTextureId.of(id);
+	Handle<GpuTexture> addTexture(GpuTextureDesc desc) {
+		Handle<GpuTexture> id = self.textureIds.allocate();
+		putAt(self.textures, id.slot, GpuTextureFacts(desc));
+		return id;
 	}
 
-	GpuSamplerId addSampler() {
-		return GpuSamplerId.of(self.samplerIds.take());
+	Handle<GpuSampler> addSampler() {
+		return self.samplerIds.allocate();
 	}
 
-	GpuRenderPipelineId addRenderPipeline(GpuPipelineFacts facts) {
-		i64 id = self.renderIds.take();
-		putAt(self.renderPipelines, id & ID_SLOT_MASK, facts);
-		return GpuRenderPipelineId.of(id);
+	Handle<GpuRenderPipeline> addRenderPipeline(GpuPipelineFacts facts) {
+		Handle<GpuRenderPipeline> id = self.renderIds.allocate();
+		putAt(self.renderPipelines, id.slot, facts);
+		return id;
 	}
 
-	GpuComputePipelineId addComputePipeline(GpuPipelineFacts facts) {
-		i64 id = self.computeIds.take();
-		putAt(self.computePipelines, id & ID_SLOT_MASK, facts);
-		return GpuComputePipelineId.of(id);
+	Handle<GpuComputePipeline> addComputePipeline(GpuPipelineFacts facts) {
+		Handle<GpuComputePipeline> id = self.computeIds.allocate();
+		putAt(self.computePipelines, id.slot, facts);
+		return id;
 	}
 
-	@noThrow void removeBuffer(GpuBufferId id) {
-		giveBack(self.bufferIds, id.bits);
+	@noThrow void removeBuffer(Handle<GpuBuffer> id) {
+		self.bufferIds.release(id);
 	}
 
-	@noThrow void removeTexture(GpuTextureId id) {
-		giveBack(self.textureIds, id.bits);
+	@noThrow void removeTexture(Handle<GpuTexture> id) {
+		self.textureIds.release(id);
 	}
 
-	@noThrow void removeSampler(GpuSamplerId id) {
-		giveBack(self.samplerIds, id.bits);
+	@noThrow void removeSampler(Handle<GpuSampler> id) {
+		self.samplerIds.release(id);
 	}
 
-	@noThrow void removeRenderPipeline(GpuRenderPipelineId id) {
-		dropAt(self.renderPipelines, giveBack(self.renderIds, id.bits));
+	@noThrow void removeRenderPipeline(Handle<GpuRenderPipeline> id) {
+		dropAt(self.renderPipelines, self.renderIds.slotOf(id));
+		self.renderIds.release(id);
 	}
 
-	@noThrow void removeComputePipeline(GpuComputePipelineId id) {
-		dropAt(self.computePipelines, giveBack(self.computeIds, id.bits));
+	@noThrow void removeComputePipeline(Handle<GpuComputePipeline> id) {
+		dropAt(self.computePipelines, self.computeIds.slotOf(id));
+		self.computeIds.release(id);
 	}
 
-	GpuResourceState? bufferState(GpuBufferId id) {
-		i64 slot = self.bufferIds.find(id.bits);
+	GpuResourceState? bufferState(Handle<GpuBuffer> id) {
+		i64 slot = self.bufferIds.slotOf(id);
 		return slot < 0 ? null : self.buffers[slot].state;
 	}
 
-	GpuResourceState? textureState(GpuTextureId id) {
-		i64 slot = self.textureIds.find(id.bits);
+	GpuResourceState? textureState(Handle<GpuTexture> id) {
+		i64 slot = self.textureIds.slotOf(id);
 		return slot < 0 ? null : self.textures[slot].state;
 	}
 
 	/// Notes what the device can do with the format of the new texture `id`.
-	void noteSupport(GpuTextureId id, GpuFormatSupport can) {
-		i64 slot = self.textureIds.find(id.bits);
+	void noteSupport(Handle<GpuTexture> id, GpuFormatSupport can) {
+		i64 slot = self.textureIds.slotOf(id);
 		if (slot >= 0) {
 			GpuTextureFacts facts = self.textures[slot];
 			facts.canFilter = can.canFilter;
@@ -356,8 +394,8 @@ class GpuResourceTable {
 	}
 
 	/// Notes that the swapchain texture `id` has a new size.
-	void resizeTexture(GpuTextureId id, i32 width, i32 height) {
-		i64 slot = self.textureIds.find(id.bits);
+	void resizeTexture(Handle<GpuTexture> id, i32 width, i32 height) {
+		i64 slot = self.textureIds.slotOf(id);
 		if (slot >= 0) {
 			GpuTextureFacts facts = self.textures[slot];
 			facts.width = width;
@@ -367,8 +405,8 @@ class GpuResourceTable {
 	}
 
 	/// Notes whether the frame that the swapchain texture `id` belongs to is acquired.
-	void setAcquired(GpuTextureId id, bool acquired) {
-		i64 slot = self.textureIds.find(id.bits);
+	void setAcquired(Handle<GpuTexture> id, bool acquired) {
+		i64 slot = self.textureIds.slotOf(id);
 		if (slot >= 0) {
 			GpuTextureFacts facts = self.textures[slot];
 			facts.presentable = true;
@@ -378,18 +416,18 @@ class GpuResourceTable {
 	}
 
 	/// The buffer `id`. An error calls it `what`, with the number of its binding if it has one.
-	GpuBufferFacts bufferFacts(GpuBufferId id, string what, i32 binding = -1) {
-		i64 slot = self.bufferIds.find(id.bits);
+	GpuBufferFacts bufferFacts(Handle<GpuBuffer> id, string what, i32 binding = -1) {
+		i64 slot = self.bufferIds.slotOf(id);
 		if (slot < 0) {
-			throw self.bufferIds.refusal(id.bits, named(what, binding));
+			throw refused(self.bufferIds, id, named(what, binding));
 		}
 		return self.buffers[slot];
 	}
 
-	GpuTextureFacts textureFacts(GpuTextureId id, string what, i32 binding = -1) {
-		i64 slot = self.textureIds.find(id.bits);
+	GpuTextureFacts textureFacts(Handle<GpuTexture> id, string what, i32 binding = -1) {
+		i64 slot = self.textureIds.slotOf(id);
 		if (slot < 0) {
-			throw self.textureIds.refusal(id.bits, named(what, binding));
+			throw refused(self.textureIds, id, named(what, binding));
 		}
 		GpuTextureFacts facts = self.textures[slot];
 		if (facts.presentable && !facts.acquired) {
@@ -399,7 +437,7 @@ class GpuResourceTable {
 	}
 
 	/// The buffer `id`, which has to have been made with `usage`.
-	GpuBufferFacts usedBuffer(GpuBufferId id, string what, u32 usage, string usageName) {
+	GpuBufferFacts usedBuffer(Handle<GpuBuffer> id, string what, u32 usage, string usageName) {
 		GpuBufferFacts facts = self.bufferFacts(id, what);
 		if ((facts.usage & usage) == 0) {
 			throw InvalidArgumentError(f"{what} was made without BUFFER_USAGE_{usageName}");
@@ -408,7 +446,7 @@ class GpuResourceTable {
 	}
 
 	/// The texture `id`, which has to have been made with `usage`.
-	GpuTextureFacts usedTexture(GpuTextureId id, string what, u32 usage, string usageName, i32 binding = -1) {
+	GpuTextureFacts usedTexture(Handle<GpuTexture> id, string what, u32 usage, string usageName, i32 binding = -1) {
 		GpuTextureFacts facts = self.textureFacts(id, what, binding);
 		if ((facts.usage & usage) == 0) {
 			throw InvalidArgumentError(f"{named(what, binding)} was made without TEXTURE_USAGE_{usageName}");
@@ -417,15 +455,17 @@ class GpuResourceTable {
 	}
 }
 
-/// Closes the slot of `id` and returns it, or -1 if `id` isn't open.
-@noThrow i64 giveBack(IdSlots ids, i64 id) {
-	try {
-		i64 slot = ids.find(id);
-		ids.give(id);
-		return slot;
-	} catch (IError ignored) {
-		return -1;
+/// Makes room for one more handle. A device asks before a backend makes a native object, which then has a handle.
+void reserveOne<R>(HandleAllocator<R> open) {
+	open.reserve(open.length + 1);
+}
+
+/// Why `id` can't be used: it stands for no resource, another device's, or one that is closed.
+StateError refused<R>(HandleAllocator<R> open, Handle<R> id, string what) {
+	if (id.isNone) {
+		return StateError(f"{what} is missing");
 	}
+	return StateError(id.table == open.table ? f"{what} is closed" : f"{what} belongs to another device");
 }
 
 @noThrow void dropAt(Vector<GpuPipelineFacts?> list, i64 slot) {

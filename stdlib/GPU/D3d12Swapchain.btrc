@@ -123,7 +123,7 @@ class D3d12SwapchainState {
 		state.chain = chain;
 		try {
 			for frame in ring.frames {
-				d3d.entries.swapchains.put(frame.textureId.bits, state);
+				d3d.entries.swapchains.put(frame.textureId, state);
 			}
 			if (chain == null) {
 				state.makeOffscreen(d3d, desc.width, desc.height);
@@ -164,15 +164,15 @@ class D3d12SwapchainState {
 		}
 		self.dropEntries(d3d);
 		for (i64 i = 0; i < made.length; i += 1) {
-			d3d.entries.textures.put(self.ring.frames[i].textureId.bits, made[i]);
+			d3d.entries.textures.put(self.ring.frames[i].textureId, made[i]);
 		}
 	}
 
 	/// Forgets the frames' textures. Offscreen ones go when the GPU has finished with them.
 	private void dropEntries(D3d12Objects d3d) {
 		for frame in self.ring.frames {
-			D3d12TextureEntry? entry = d3d.entries.textures.at(frame.textureId.bits);
-			d3d.entries.textures.drop(frame.textureId.bits);
+			D3d12TextureEntry? entry = d3d.entries.textures.at(frame.textureId);
+			d3d.entries.textures.drop(frame.textureId);
 			if (entry != null && self.chain == null) {
 				d3d.submits.retire(entry.sync.lastSerial, entry.resource, null);
 				entry.release(d3d.heaps);
@@ -186,7 +186,7 @@ class D3d12SwapchainState {
 		GpuTextureDesc texture = GpuTextureDesc(self.width, self.height, self.desc.format, GPU_TEXTURE_USAGE_RENDER_TARGET);
 		var (mips, _) = buildMipChain(self.width, self.height, 1, 1, self.desc.format, D3D12_ROW_PITCH_ALIGNMENT, GpuTextureDimension.D2);
 		for frame in self.ring.frames {
-			d3d.entries.textures.put(frame.textureId.bits, D3d12TextureEntry(null, texture, mips));
+			d3d.entries.textures.put(frame.textureId, D3d12TextureEntry(null, texture, mips));
 		}
 		D3d12TextureEntry shape = D3d12TextureEntry(null, texture, mips);
 		for (i64 i = 0; i < self.ring.frames.length; i += 1) {
@@ -376,7 +376,7 @@ class D3d12SwapchainState {
 		} catch (IError ignored) {}
 		self.chain = null;
 		for frame in self.ring.frames {
-			d3d.entries.swapchains.drop(frame.textureId.bits);
+			d3d.entries.swapchains.drop(frame.textureId);
 		}
 		self.ring.close();
 		self.objects = null;
