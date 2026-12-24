@@ -23,6 +23,7 @@ public struct Account {
 
 enum Status { Waiting, Failed = 7 }
 class Store { public Store() {} }
+class Mouse { public Point at = Point(0.0, 2.0); public Mouse() {} }
 
 class Song implements IFormattable {
     public Song() {}
@@ -85,7 +86,8 @@ class ValueText(Case):
 
     def test_what_is_shown_has_a_limit(self):
         self.lines(
-            ["18, 19, ... 980 more]", "300 407", 'Tree(name = "a", children = [Tree(name = "b", children = [Tree(...)])])'],
+            ["18, 19, ... 980 more]", "300 407",
+             'Tree(name = "a", children = [Tree(name = "b", children = [Tree(...)])])'],
             "Vector<i64> many = [];",
             "for (i64 i = 0; i < 1000; i += 1) { many.push(i); }",
             "string text = shown(many);",
@@ -97,14 +99,15 @@ class ValueText(Case):
     def test_it_can_go_into_memory_that_is_there(self):
         self.lines(
             ["0 Point(x = 103, y = 2)"],
-            "Point point = Point(0.0, 2.0);",
+            "Mouse mouse = Mouse();",
             "TextBuffer buffer = TextBuffer();",
+            'Function<string(TextBuffer)> label = (into) => f"{mouse.at}";',
             "i64 before = 0;",
             'string text = "";',
             "for (i64 i = 0; i < 104; i += 1) {",
             "    if (i == 4) { before = Runtime.allocationCount(); }",
-            "    point.x = f64(i);",
-            '    text = buffer.write(f"{point}");',
+            "    mouse.at.x = f64(i);",
+            "    text = buffer.write(label);",
             "}",
             'Console.print(f"{Runtime.allocationCount() - before} {text}");',
         )

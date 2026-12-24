@@ -150,17 +150,17 @@ class Strings(Case):
             before=before, corpus="Gallery")
         # Each interpolated number is written into the memory of the new string, with no text of its own.
         c = workspace.c("Gallery.Program")
-        self.assertIn("Library__Core__TextWriter__TextWriter__appendNumber__1__f32__0(&writer__3, peak)", c)
-        self.assertIn("Library__Core__TextWriter__TextWriter__appendNumber__1__i64__0(&writer__3, start)", c)
+        self.assertIn("Library__Core__Text__TextWriter__TextWriter__appendNumber__1__f32__0(&writer__3, NULL, peak)", c)
+        self.assertIn("Library__Core__Text__TextWriter__TextWriter__appendNumber__1__i64__0(&writer__3, NULL, start)", c)
 
     def test_f_string_errors_are_reported(self):
-        before = "class Plain {\n\tpublic i64 n = 1;\n}\n\n"
-        # An object that doesn't implement IFormattable cannot be interpolated.
-        self.reports("Program.btrc:7:20: error E0106: no '{' takes (Plain)",
-                     "Plain p = Plain();", 'Console.print(f"p={p}");', before=before, corpus="Gallery")
-        # An optional must be checked before interpolating.
-        self.reports("Program.btrc:3:21: error E0119: this may have no value: check it with `!= null` first",
-                     "i64? n = null;", 'Console.print(f"n={n}");', before="", corpus="Gallery")
+        before = "class Plain {\n\tpublic i64 n = 1;\n\tpublic void clear() {}\n}\n\n"
+        # Every value has a text: an object that doesn't implement IFormattable its type's name, and a missing one "null".
+        self.prints(["p=Plain n=null"], "Plain p = Plain();", "i64? n = null;", 'Console.print(f"p={p} n={n}");',
+                    before=before, corpus="Gallery")
+        # But what gives no value has none.
+        self.reports("Program.btrc:7:18: error E0103: expected a value, found void",
+                     "Plain p = Plain();", 'Console.print(f"{p.clear()}");', before=before, corpus="Gallery")
         # A bare untyped literal inside {} cannot infer its number type.
         self.reports("Program.btrc:2:21: error E0104: can't infer which number type this is",
                      'Console.print(f"{1 + 2}");', before="", corpus="Gallery")
