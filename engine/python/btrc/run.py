@@ -126,10 +126,10 @@ class Run:
 
     def rules(self) -> dict:
         return {"file": self.file, "files": self.files, "uses": self.uses_leaf, "compiler": self.compiler_leaf,
-                "sdkroot": self.sdkroot_leaf, "toolchain": self.toolchain, "bindings": self.bindings_rule,
-                "bind entry": self.bind_entry_rule, "bind inc": self.bind_inc_rule, "link flags": self.link_flags_rule,
-                "table": self.table, "module": self.module, "imports": self.imports, "parsed ok": self.parsed_ok,
-                "scope": self.scope, "healthy": self.healthy}
+                "sdkroot": self.sdkroot_leaf, "toolchain": self.toolchain, "manifest": self.manifest_rule,
+                "bindings": self.bindings_rule, "bind entry": self.bind_entry_rule, "bind inc": self.bind_inc_rule,
+                "link flags": self.link_flags_rule, "table": self.table, "module": self.module,
+                "imports": self.imports, "parsed ok": self.parsed_ok, "scope": self.scope, "healthy": self.healthy}
 
     # Before and after the queries
 
@@ -290,12 +290,8 @@ class Run:
     def bindings_rule(self, root: str):
         """Generates safe `.btrc` binding modules for a package when `btrc.toml` exists."""
         from . import bind_gen
-        toml_path, lock_path = os.path.join(root, "btrc.toml"), os.path.join(root, "btrc.lock")
-        toml_d, lock_d = yield [("file", toml_path), ("file", lock_path)]
-        if toml_d is None:
-            return {"modules": [], "digests": {}, "lazy": {}, "link_flags": [], "local_incs": {}, "deps": [],
-                    "absent": [], "names": {}, "diagnostics": []}
-        return (yield from bind_gen.bindings(self, root, toml_path, lock_path, lock_d))
+        lock_path = os.path.join(root, "btrc.lock")
+        return (yield from bind_gen.bindings(self, root, lock_path, (yield [("file", lock_path)])[0]))
 
     def bind_entry_rule(self, root: str, mod_key: str, host: str, entry_json: str, lock_expected: str):
         from . import bind_gen
@@ -304,6 +300,10 @@ class Run:
     def bind_inc_rule(self, owner: str, path: str):
         from . import bind_lazy
         return (yield from bind_lazy.bind_inc(self, owner, path))
+
+    def manifest_rule(self, root: str):
+        from . import manifest
+        return (yield from manifest.manifest(self, root))
 
     def link_flags_rule(self):
         """Deduplicated linker flags across eager and reachable lazy bindings."""

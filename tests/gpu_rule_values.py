@@ -86,7 +86,7 @@ void wrongFetches(Canvas c, GpuRenderPipeline pipe, GpuBuffer indexes) {
 	wrong("vertex buffer in slot 99", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setVertexBuffer(99, c.corners.id)));
 	wrong("vertex buffer from byte 2", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setVertexBuffer(0, c.corners.id, 2)));
 	wrong("index buffer from byte 2", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setIndexBuffer(indexes.id, 2)));
-	wrong("viewport from depth 2", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setViewport(0.0, 0.0, 8.0, 8.0, 2.0)));
+	wrong("viewport from depth 2", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setViewport(Rect(0.0, 0.0, 8.0, 8.0), 2.0)));
 	wrong("indexed draw without indexes", () => drawWith(c, pipe, (GpuCommandEncoder enc) => {
 		c.bind(enc);
 		enc.drawIndexed(3);

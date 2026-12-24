@@ -4,6 +4,23 @@ import Library.Core.Collections.Handle;
 import Library.GPU.Device;
 import Library.GPU.PipelineState;
 
+/// The part of a scissor rectangle that lies in a render pass. The device's own call takes nothing beyond the pass.
+struct PassClip {
+	public i32 x;
+	public i32 y;
+	public i32 width;
+	public i32 height;
+
+	@realtime PassClip(i32 x, i32 y, i32 width, i32 height, i32 passWidth, i32 passHeight) {
+		i32 left = Math.min(x, passWidth);
+		i32 top = Math.min(y, passHeight);
+		self.x = left;
+		self.y = top;
+		self.width = Math.min(width, passWidth - left);
+		self.height = Math.min(height, passHeight - top);
+	}
+}
+
 /// One recorded command of a command buffer.
 public enum GpuCommand {
 /// Starts drawing into the first mip level of a texture.
@@ -24,7 +41,7 @@ SetVertexBuffer(i32 slot, Handle<GpuBuffer> bufferId, i64 offset),
 SetIndexBuffer(Handle<GpuBuffer> bufferId, i64 offset, bool index32),
 /// The rectangle of the target that the corners of clip space go to, and the depths.
 SetViewport(f32 x, f32 y, f32 width, f32 height, f32 minDepth, f32 maxDepth),
-/// Leaves out what is outside of this rectangle.
+/// Leaves out what is outside of this rectangle. It can reach beyond the render pass.
 SetScissor(i32 x, i32 y, i32 width, i32 height),
 /// Draws vertices in their order.
 Draw(i32 vertexCount, i32 instanceCount, i32 firstVertex, i32 firstInstance),
