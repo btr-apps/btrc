@@ -8,43 +8,85 @@
 //! bit for each list that has a piece. Placing and freeing take the same few steps however much there is, and all of
 //! its own memory is taken at the start.
 //!
-//! In Vulkan, a kind of memory is a memory type, and a block is mapped once, for as long as it is open:
+//! # What a backend does
+//!
+//! The allocator has no lock. All calls to it come from the one thread that makes and closes the device's resources and
+//! polls its queue, and `openBlock` and `closeBlock` run on that thread, inside `allocate`, `free` and `trim`.
+//!
+//! When the device is opened:
+//!
+//! 1. Give each kind of memory a number from 0, and `blockBytesFor` the size of its heap. A number that isn't used gets 0.
+//! 2. Create the allocator with an `IGpuBlockSource`. That takes no memory from the device yet.
+//!
+//! To make a resource:
+//!
+//! 1. Ask the driver for its size, its alignment, the kinds of memory that suit it, and whether it wants memory of its own.
+//! 2. Call `allocate` with the best kind. If it returns null, call it with the next kind that suits. If none is left, the
+//!    device has no memory for the resource. This may call `openBlock`, which returns false when the heap is full.
+//! 3. If the placement `isAlone`, take `size` bytes from the device for this resource. If that fails, call `free` with
+//!    the placement and go on with the next kind. Otherwise the memory is that of `block`, from `offset` on.
+//! 4. Bind the resource to the memory, and keep the placement beside it. If a later step fails, destroy what was made and
+//!    call `free` at once, because no submission has used it.
+//!
+//! The memory isn't cleared: it has the bytes of what was there before.
+//!
+//! When a resource is closed, call nothing yet. Put the resource, its placement, its own memory if it `isAlone`, and the
+//! serial number of the last submission that used it into the queue of retired resources.
+//!
+//! When that submission has finished, which the backend sees when it polls or waits:
+//!
+//! 1. Destroy the views of the resource, and then the resource.
+//! 2. If it `isAlone`, give its memory back to the device.
+//! 3. Call `free` with the placement, last, because the next `allocate` can return the same place, and because `free` can
+//!    call `closeBlock`. It returns true. False means that the place was freed before, which is a mistake in the backend.
+//!
+//! So `closeBlock` is only called for a block whose resources are all destroyed and which no submission uses any more. It
+//! gives the memory back to the device at once, and doesn't go through the queue of retired resources.
+//!
+//! When the device is closed: wait until it is idle, do these three steps for every resource, and call `trim`, which closes
+//! the blocks that were kept. If `total.reservedBytes` isn't 0 then, a resource was forgotten. Close the device last.
+//!
+//! # Vulkan
+//!
+//! A kind is a memory type. A block that the CPU can see is mapped once, when it is opened, because Vulkan maps a piece of
+//! memory only once at a time. A buffer in it is at the address of the block plus `offset`.
 //!
 //!     class VkBlocks implements IGpuBlockSource {
 //!         public bool openBlock(i32 block, i32 kind, i64 bytes) {
 //!             VkDeviceMemory? made = tryAllocateVkMemory(self.device, u32(kind), bytes);   // null if that heap is full
 //!             self.memory[i64(block)] = made;
+//!             ... vkMapMemory for all of it, if the type is host visible ...
 //!             return made != null;
 //!         }
 //!         @noThrow public void closeBlock(i32 block) { ... vkFreeMemory(self.device, self.memory[i64(block)], null); ... }
 //!     }
 //!
-//!     // When the device is opened. A type of memory that the device doesn't have gets 0.
-//!     blockBytes.push(GpuMemoryAllocator.blockBytesFor(heapOfType.size()));
+//!     // Half of what the program may have, because other libraries in it take memory too.
 //!     memory = GpuMemoryAllocator(blocks, blockBytes, limits.bufferImageGranularity(), limits.maxMemoryAllocationCount() / 2);
 //!
-//!     // For each image. `VkMemoryDedicatedRequirements` says whether the driver wants it to have a block of its own.
-//!     GpuPlacement? at = memory.allocate(kind, req.size(), req.alignment(), GpuMemoryTiling.Optimal, wants.prefersDedicatedAllocation());
-//!     if (at == null) { ... try the next memory type, or report that the device has no memory left ... }
-//!     else if (at.isAlone) { ... vkAllocateMemory with VkMemoryDedicatedAllocateInfo, or memory.free(at) if that fails ... }
+//!     // For an image. `wants` is the VkMemoryDedicatedRequirements from vkGetImageMemoryRequirements2. A buffer is `Linear`.
+//!     bool alone = wants.prefersDedicatedAllocation() || wants.requiresDedicatedAllocation();
+//!     GpuPlacement? at = memory.allocate(kind, req.size(), req.alignment(), GpuMemoryTiling.Optimal, alone);
+//!     if (at == null) { ... the next memory type ... }
+//!     else if (at.isAlone) { ... vkAllocateMemory with VkMemoryDedicatedAllocateInfo, and vkBindImageMemory at 0 ... }
 //!     else { vkBindImageMemory(device, image, blocks.memory[i64(at.block)], at.offset); }
 //!
-//! In Direct3D 12, a kind is a heap type. On heap tier 1 a heap holds only buffers, only textures, or only render
-//! targets and depth textures, so there a kind is the heap type times three plus which of those it is:
+//! # Direct3D 12
+//!
+//! A kind is a heap type. On heap tier 1 a heap holds only buffers, only textures, or only render targets and depth
+//! textures, so there a kind is the heap type times three plus which of those it is. The serial number is the value of the
+//! queue's fence. A committed resource has its own memory, so releasing it is all of steps 1 and 2.
 //!
 //!     // openBlock: ID3D12Device::CreateHeap, with an alignment of 4 MB if multisampled textures go there.
 //!     memory = GpuMemoryAllocator(heaps, blockBytes);                       // no granularity: every resource starts on 64 KB
 //!     i32 kind = tier1 ? heapType * 3 + (isBuffer ? 0 : (isTarget ? 2 : 1)) : heapType;
 //!
-//!     // For each resource, with the size and alignment of GetResourceAllocationInfo:
+//!     // With the size and alignment of GetResourceAllocationInfo:
 //!     GpuPlacement? at = memory.allocate(kind, info.sizeInBytes(), info.alignment());
 //!     if (at != null && at.isAlone) { ... CreateCommittedResource ... }
 //!     else if (at != null) { ... CreatePlacedResource(heaps.heap[i64(at.block)], at.offset, desc, state, clearValue) ... }
 //!
 //! There, a render target or depth texture in a shared heap must be cleared, discarded or copied to before anything else.
-//!
-//! `free` lets the place be used again at once. So a backend calls it after the last submission that used the
-//! resource, where it destroys the resource.
 
 import Library.Core.Bytes.Bits;
 
