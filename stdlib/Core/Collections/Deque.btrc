@@ -24,7 +24,7 @@ public class Deque<T> implements IIterable<T> {
 			throw OutOfMemory(capacity);
 		}
 		i64 cap = capacity > 0 ? i64(Math.nextPow2(u64(Math.max(8, capacity)))) : 0;
-		self.slots = cap == 0 ? Storage<T?>(0) : Storage.filled<T?>(cap, null);
+		self.slots = Storage.filled<T?>(cap, null);
 	}
 
 	/// Number of elements currently in the deque.
@@ -51,10 +51,12 @@ public class Deque<T> implements IIterable<T> {
 		i64 doubled = self.slots.capacity > DEQUE_HALF_MAX_CAPACITY ? DEQUE_MAX_CAPACITY : Math.max(8, self.slots.capacity * 2);
 		i64 newCap = i64(Math.nextPow2(u64(Math.max(doubled, minCapacity))));
 		Storage<T?> next = Storage.filled<T?>(newCap, null);
-		i64 beforeEnd = Math.min(self.count, self.slots.capacity - self.head);
-		Memory.move(next.start, Memory.offset(self.slots.start, self.head), beforeEnd);
-		Memory.move(Memory.offset(next.start, beforeEnd), self.slots.start, self.count - beforeEnd);
-		self.slots.count = 0;
+		if (self.count > 0) {
+			i64 beforeEnd = Math.min(self.count, self.slots.capacity - self.head);
+			Memory.move(next.start, Memory.offset(self.slots.start, self.head), beforeEnd);
+			Memory.move(Memory.offset(next.start, beforeEnd), self.slots.start, self.count - beforeEnd);
+			self.slots.count = 0;
+		}
 		self.slots = next;
 		self.head = 0;
 	}
@@ -152,6 +154,9 @@ public class Deque<T> implements IIterable<T> {
 
 	/// Removes all elements while retaining allocated ring capacity.
 	public void clear() {
+		if (self.count == 0) {
+			return;
+		}
 		// There is no room until the last value has ended, as in `Storage.shorten`.
 		Storage<T?> slots = self.slots;
 		i64 capacity = slots.capacity;

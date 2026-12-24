@@ -30,15 +30,9 @@ public class FlatIntMap {
 		}
 		i64 target = Math.max(FLAT_INT_MAP_MIN_CAPACITY, initialCapacity);
 		i64 tableCap = i64(Math.nextPow2(u64(target)));
-		Storage<i64> ks = Storage<i64>(tableCap);
-		ks.count = tableCap;
-		Storage<i64> vs = Storage<i64>(tableCap);
-		vs.count = tableCap;
-		Storage<u8> st = Storage<u8>(tableCap);
-		st.count = tableCap;
-		self.keys = ks;
-		self.vals = vs;
-		self.states = st;
+		self.keys = Storage.zeroed<i64>(tableCap);
+		self.vals = Storage.zeroed<i64>(tableCap);
+		self.states = Storage.zeroed<u8>(tableCap);
 		self.cap = tableCap;
 	}
 
@@ -171,12 +165,9 @@ public class FlatIntMap {
 			throw OutOfMemory(self.cap);
 		}
 		i64 newCap = self.cap * 2;
-		Storage<i64> nextKeys = Storage<i64>(newCap);
-		nextKeys.count = newCap;
-		Storage<i64> nextVals = Storage<i64>(newCap);
-		nextVals.count = newCap;
-		Storage<u8> nextStates = Storage<u8>(newCap);
-		nextStates.count = newCap;
+		Storage<i64> nextKeys = Storage.zeroed<i64>(newCap);
+		Storage<i64> nextVals = Storage.zeroed<i64>(newCap);
+		Storage<u8> nextStates = Storage.zeroed<u8>(newCap);
 		u64 mask = u64(newCap - 1);
 		for (i64 i = 0; i < self.cap; i += 1) {
 			if (Memory.read(self.states.start, i) == 0) {

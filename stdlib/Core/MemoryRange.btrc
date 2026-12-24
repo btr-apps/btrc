@@ -27,8 +27,7 @@ public class MemoryRange<T> implements IIterable<T> {
 
 	/// Allocates a new zero-initialized range of `count` plain value elements.
 	@when(T : plain) public static MemoryRange<T> allocate(i64 count) {
-		Storage<T> storage = Storage<T>(count);
-		storage.count = count;
+		Storage<T> storage = Storage.zeroed<T>(count);
 		return MemoryRange<T>(storage, storage.start, count, 0);
 	}
 
