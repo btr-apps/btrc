@@ -1,0 +1,110 @@
+//! PanZoom: what part of a larger content a view shows, and how large it shows it.
+
+import Library.Geometry.{Point, Rect};
+
+public const f64 DEFAULT_MIN_ZOOM = 0.05;
+public const f64 DEFAULT_MAX_ZOOM = 64.0;
+
+/// What part of a larger content a view shows, such as a timeline, a canvas or a list. The content's point `(x, y)` is at the
+/// view's top left corner, and one unit of the content is `zoom` units of the view.
+/// ```btrc
+/// import Library.Geometry.{PanZoom, Point};
+///
+/// void main() {
+/// 	PanZoom canvas = PanZoom(zoom = 2.0);
+/// 	Point under = canvas.toContent(Point(100.0, 50.0));
+/// 	canvas.zoomAt(4.0, Point(100.0, 50.0));
+/// 	Console.print(canvas.toContent(Point(100.0, 50.0)) == under); // => true
+/// }
+/// ```
+public struct PanZoom {
+	public f64 x;
+	public f64 y;
+	private f64 scale;
+	private f64 least;
+	private f64 most;
+
+	/// Shows the content from `(x, y)` on. `zoom` always stays between `minZoom` and `maxZoom`.
+	public PanZoom(f64 x = 0.0, f64 y = 0.0, f64 zoom = 1.0, f64 minZoom = DEFAULT_MIN_ZOOM, f64 maxZoom = DEFAULT_MAX_ZOOM) {
+		if (!(minZoom > 0.0 && maxZoom >= minZoom && Math.isFinite(maxZoom))) {
+			throw InvalidArgumentError(f"a zoom can't be between {minZoom} and {maxZoom}");
+		}
+		self.x = x;
+		self.y = y;
+		self.least = minZoom;
+		self.most = maxZoom;
+		self.scale = Math.clamp(zoom, minZoom, maxZoom);
+	}
+
+	@get @inline @realtime public f64 zoom() {
+		return self.scale;
+	}
+
+	/// Shows the content larger or smaller, from the same point on. A zoom outside the limits becomes the nearest one inside.
+	@set @realtime public void zoom(f64 value) {
+		if (!Math.isNaN(value)) {
+			self.scale = Math.clamp(value, self.least, self.most);
+		}
+	}
+
+	@inline @realtime public f64 minZoom { get => self.least; }
+	@inline @realtime public f64 maxZoom { get => self.most; }
+
+	/// Shows the content from `(x, y)` on. A place that isn't a number changes nothing.
+	@mut @realtime public void moveTo(f64 x, f64 y) {
+		if (Math.isFinite(x) && Math.isFinite(y)) {
+			self.x = x;
+			self.y = y;
+		}
+	}
+
+	/// Moves on by `(deltaX, deltaY)` units of the content.
+	@mut @realtime public void panBy(f64 deltaX, f64 deltaY) {
+		self.moveTo(self.x + deltaX, self.y + deltaY);
+	}
+
+	/// Shows the content `factor` times as large. What is at `anchor` in the view stays there, as under a pinch.
+	@mut @realtime public void zoomAt(f64 factor, Point anchor) {
+		f64 next = Math.clamp(self.scale * factor, self.least, self.most);
+		if (!(factor > 0.0) || next == self.scale) {
+			return;
+		}
+		Point content = self.toContent(anchor);
+		self.scale = next;
+		self.moveTo(content.x - anchor.x / next, content.y - anchor.y / next);
+	}
+
+	/// Moves back so that the view shows nothing outside of a content of size `content`, which begins at `(0, 0)`.
+	@mut @realtime public void clampTo(Size content, Size view) {
+		f64 lastX = Math.max(0.0, content.width - Math.max(0.0, view.width) / self.scale);
+		f64 lastY = Math.max(0.0, content.height - Math.max(0.0, view.height) / self.scale);
+		self.moveTo(Math.clamp(self.x, 0.0, lastX), Math.clamp(self.y, 0.0, lastY));
+	}
+
+	/// Where `point` of the content is in the view.
+	@inline @realtime public Point toView(Point point) {
+		return Point((point.x - self.x) * self.scale, (point.y - self.y) * self.scale);
+	}
+
+	/// Where `rect` of the content is in the view.
+	@inline @realtime public Rect toViewRect(Rect rect) {
+		return Rect((rect.x - self.x) * self.scale, (rect.y - self.y) * self.scale, rect.width * self.scale, rect.height * self.scale);
+	}
+
+	/// What point of the content is at `point` in the view.
+	@inline @realtime public Point toContent(Point point) {
+		return Point(self.x + point.x / self.scale, self.y + point.y / self.scale);
+	}
+
+	/// What part of the content is in `rect` of the view.
+	@inline @realtime public Rect toContentRect(Rect rect) {
+		return Rect(self.x + rect.x / self.scale, self.y + rect.y / self.scale, rect.width / self.scale, rect.height / self.scale);
+	}
+
+	/// How many pixels `length` of the content takes on a display with `backingScale` pixels for each unit, and at least 1.
+	/// A picture of that size is sharp.
+	@realtime public i64 physicalPixels(f64 length, f64 backingScale) {
+		f64 pixels = Math.ceil(length * self.scale * backingScale);
+		return pixels >= 1.0 && Math.isFinite(pixels) ? i64(pixels) : 1;
+	}
+}

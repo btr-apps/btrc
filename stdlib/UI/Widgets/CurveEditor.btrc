@@ -2,12 +2,12 @@
 //! + `Canvas` + mounted draggable control-point handle nodes, with zero-alloc `@realtime` evaluation.
 
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layouts.Widget;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
+import Library.UI.Virtual.ViewportMode;
 
 const i64 MAX_CURVE_POINTS = 32;
 const f64 MIN_POINT_DX = 0.004;

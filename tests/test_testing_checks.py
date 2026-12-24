@@ -18,7 +18,6 @@ from test_testing_tools import UI, WINDOW, Player, Programs
 
 NODES = WINDOW + """import Library.Core.Data.JSON;
 import Library.Testing.UI.UiDriver;
-import Library.UI.Geometry;
 import Library.UI.Inspection;
 
 u64 node(UiSession session, u64 parent, ControlKind kind, string tag, f64 width, f64 height) {

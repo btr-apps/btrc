@@ -5,12 +5,12 @@
 import Library.Core.Collections.HandleTable;
 import Library.Core.Reactive.Reactive;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.IconCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
 import Library.UI.PixelSurface;
 import Library.UI.Tree.NodeStorage;
+import Library.UI.Virtual.ViewportMode;
 
 const i64 MAX_GRID_COLUMNS = 128;
 /// Maximum explicit grid column/row index or span accepted by `ViewTree.setGridPlacement` and `LayoutEngine`.
