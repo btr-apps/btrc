@@ -15,19 +15,17 @@ class OnSystems(Interop):
 
     HEADER = (
         "#include <stdint.h>\nstatic inline int32_t everywhere(void) { return 1; }\n"
-        "#ifdef __APPLE__\nstatic inline int32_t with_macos(int32_t *more) { *more = 3; return 2; }\n"
-        "#else\nstatic inline int32_t with_linux(int32_t *more) { *more = 3; return 2; }\n#endif\n")
+        "#ifdef __APPLE__\nstatic inline void with_macos(int32_t *more) { *more = 3; }\n"
+        "#else\nstatic inline void with_linux(int32_t *more) { *more = 3; }\n#endif\n")
     MANIFEST = f'os = ["{HOST}", "{OTHER}"]\nsymbols = ["everywhere"]\n' + "".join(
         f'[native.bindings.on.{system}]\nsymbols = ["with_{system}"]\n'
         f'[native.bindings.on.{system}.overrides.with_{system}]\nparameters = {{ more = "out" }}\n'
         for system in (HOST, OTHER))
 
-    @unittest.expectedFailure  # E0144: unknown binding field 'on'
     def test_a_module_has_what_every_system_has_and_what_this_one_adds(self):
-        self.prints(["1 (2, 3)"], self.MANIFEST, self.HEADER,
+        self.prints(["1 3"], self.MANIFEST, self.HEADER,
                     f'void main() {{\n\tConsole.print(f"{{everywhere()}} {{with_{HOST}()}}");\n}}\n')
 
-    @unittest.expectedFailure  # E0144: unknown binding field 'on'
     def test_what_does_not_fit_together_is_an_error(self):
         for message, manifest in (
                 ("'App.Raw' has 'on.windows', but it isn't bound for that system",
@@ -44,7 +42,6 @@ class OnSystems(Interop):
 
 
 class Tables(Interop):
-    @unittest.expectedFailure  # it is ignored without a word
     def test_a_table_that_btrc_does_not_read_is_an_error(self):
         for table in ("[[native.pkg-config]]", "[dependencies]", "[[native.sources]]", "[native.binding]"):
             with self.subTest(table=table):

@@ -467,5 +467,5 @@ def load_conventions(language, extra_files: list[Path | tuple[str, Path]] = ()) 
 
 
 ENTRY_KEYS = frozenset({"module", "conventions", "conventions-file", "os", "sdk-header", "header",
-                        "jar", "sdk-jar", "idl", "include-dirs", "symbols", "overrides",
+                        "jar", "sdk-jar", "idl", "include-dirs", "symbols", "overrides", "on",
                         "records", "handle-arrays", "callbacks", "delegates", "com-sinks", "com-calls"})

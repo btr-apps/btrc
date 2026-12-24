@@ -21,6 +21,10 @@ from .conventions import ENTRY_KEYS, BindingError
 from .scheduler import Job
 from .store import digest, key
 
+TABLES = ("generate", "native.bindings", "platform.modules")
+ONE_PER_ENTRY = {"module", "os", "conventions", "conventions-file", "on"}
+
+
 def bind_dir(run, root: str) -> str:
     """Writable target- and package-scoped directory under the consumer's `build/bindings`."""
     return run.scoped_dir("bindings", root)
@@ -51,7 +55,34 @@ def _valid_entry(entry, surf: conventions.Surface) -> str | None:
         for sym, ov in ovs.items():
             if (err := validate_override(sym, ov, surf)) is not None:
                 return err
-    return bind_cb.validate_entry(entry)
+    if err := bind_cb.validate_entry(entry):
+        return err
+    if not isinstance(on := entry.get("on", {}), dict):
+        return "binding field 'on' must be a table"
+    module, systems = entry.get("module", ""), entry.get("os") or surf.part("host", "targets").split(",")
+    for system, more in on.items():
+        if system not in systems:
+            return f"'{module}' has 'on.{system}', but it isn't bound for that system"
+        if (err := _valid_entry(more, surf)) is not None:
+            return err
+        if extra := sorted(more.keys() & ONE_PER_ENTRY):
+            return f"'{module}' has '{extra[0]}' in 'on.{system}': an entry has one for all its systems"
+        for k, part in more.items():
+            if twice := sorted(_names(part) & _names(entry.get(k, ()))):
+                return f"'{module}' has '{twice[0]}' in '{k}' and again in 'on.{system}'"
+    return None
+
+
+def _names(part) -> set[str]:
+    return {each.get("name", "") if isinstance(each, dict) else each for each in part}
+
+
+def _entry_on(entry: dict, system: str) -> dict:
+    """The entry for one system. What `[native.bindings.on.<system>]` lists comes after the rest."""
+    out = {k: v for k, v in entry.items() if k != "on"}
+    for k, more in entry.get("on", {}).get(system, {}).items():
+        out[k] = {**out.get(k, {}), **more} if isinstance(more, dict) else [*out.get(k, ()), *more]
+    return out
 
 
 def parse_manifest(root: str, toml_text: str, lock_text: str, host_os: str, surf: conventions.Surface,
@@ -74,18 +105,19 @@ def parse_manifest(root: str, toml_text: str, lock_text: str, host_os: str, surf
             locks = dict(raw_locks)
         except ValueError as err:
             return [], {}, {}, [], [["btrc.lock", 0, 0, "E0145", f"invalid btrc.lock: {err}"]]
-    nat = data.get("native", {})
-    if not isinstance(nat, dict) or not isinstance(raw_bs := nat.get("bindings", []), list):
-        return [], {}, {}, [], [["btrc.toml", 0, 0, "E0144", "invalid btrc.toml: [[native.bindings]] must be tables"]]
-    plat = data.get("platform", {})
-    if not isinstance(plat, dict) or not isinstance(raw_pm := plat.get("modules", []), list):
-        return [], {}, {}, [], [["btrc.toml", 0, 0, "E0144", "invalid btrc.toml: [[platform.modules]] must be tables"]]
+    tables = {".".join(filter(None, (name, part))): inner for name, value in data.items()
+              for part, inner in (value.items() if isinstance(value, dict) else [("", value)])}
+    if wrong := [name for name in sorted(tables) if name not in TABLES or not isinstance(tables[name], list)]:
+        return [], {}, {}, [], [["btrc.toml", 0, 0, "E0144",
+                                 f"invalid btrc.toml: '{wrong[0]}' isn't one of its tables, "
+                                 + "which are " + ", ".join(f"[[{name}]]" for name in TABLES)]]
+    raw_bs, raw_pm = tables.get("native.bindings", []), tables.get("platform.modules", [])
     active, diags, names, own, absent_pm = [], [], {}, set(), []
     for e in raw_bs:
         if (err := _valid_entry(e, surf)) is not None:
             diags.append(["btrc.toml", 0, 0, "E0144", f"invalid btrc.toml: {err}"])
         elif not e.get("os") or host_os in e.get("os", ()):
-            active.append(e)
+            active.append(_entry_on(e, host_os))
     root_res = Path(root).resolve()
     for pm in raw_pm:
         # `modules` lists files that keep their own names; `module` and `file` name the module that a file is.
@@ -312,12 +344,7 @@ def bindings(run, root: str, toml_path: str, lock_path: str, lock_d: str | None)
     surf = conventions.load_surface(run.language)
     host = active_os(surf, run.target_name)
     toml_text = run.read(toml_path)
-    has_plat = False
-    try:
-        has_plat = "platform" in tomllib.loads(toml_text)
-    except ValueError:
-        pass
-    pkg_files = {str(Path(p).resolve()) for p in (yield [("files", root)])[0]} if has_plat else None
+    pkg_files = ({str(Path(p).resolve()) for p in (yield [("files", root)])[0]} if "platform" in toml_text else None)
     entries, locks, names, absent_pm, diags = parse_manifest(
         root, toml_text, run.read(lock_path) if lock_d else "", host, surf, pkg_files)
     diags += [["btrc.toml", 0, 0, "E0144", f"invalid platform module name '{name}'"]
