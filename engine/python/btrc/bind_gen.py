@@ -19,7 +19,7 @@ from . import (bind_c, bind_cb, bind_checks, bind_emit, bind_foreign, bind_load,
 from .bind_classify import Classifier
 from .bind_com import type_fields
 from .bind_emit import emit_module  # noqa: F401
-from .bind_report import finalize_report
+from .bind_report import dedup_link_flags, finalize_report
 from .conventions import BindingError
 from .scheduler import Again, Job
 from .store import digest, key
@@ -315,17 +315,14 @@ def job_of(run, root: str, entry: dict, target: str, inputs: tuple[list, list, s
 def bind_entry(run, root: str, host: str, entry_json: str):
     """Query generator executing one `[[native.bindings]]` entry in parallel on `Pool`."""
     entry = json.loads(entry_json)
-    mod_name = entry.get("module", "")
-    if not mod_name or run.unnamed(mod_name.split(".")) is not None:
-        return {"diagnostics": [["btrc.toml", 0, 0, "E0144", f"invalid binding module name '{mod_name}'"]],
-                "deps": [], "absent": [], "link_flags": []}
+    mod_name = entry["module"]
     if "declarations" in entry:  # what `btrc-build bind` wrote from the headers, which can be on another computer
         entry |= {"header": [], "sdk-header": []}
     if entry.get("sdk-header") or entry.get("header") or entry.get("sdk-jar"):
         yield [("sdkroot",)]
     if (entry.get("sdk-header") or entry.get("header") or "declarations" in entry) and run.inputs.cc is None:
         why = f"{mod_name}: {run.no_compiler()}, and a binding's headers are read with the one that builds the program"
-        return {"diagnostics": [["btrc.toml", 0, 0, "E0147", why]], "deps": [], "absent": [], "link_flags": []}
+        return {"diagnostics": [["btrc.toml", 0, 0, "E0147", why]]}
     run.settle()  # the job runs the compiler
     known = conventions.load_surface(run.language).part("host", "targets").split(",")
     target = host if host in known else run.target_name
@@ -334,7 +331,7 @@ def bind_entry(run, root: str, host: str, entry_json: str):
     run.stamp(paths)
     digests = yield [("file", p) for p in paths + absent]
     if res_diags:
-        return {"diagnostics": res_diags, "deps": paths, "absent": absent, "link_flags": []}
+        return {"diagnostics": res_diags, "deps": paths, "absent": absent}
     [tools] = (yield [("toolchain",)]) if run.compiles and run.target.foreign else [{}]
     native = tools.get("ok", not run.target.foreign)
     job = job_of(run, root, entry, target, (files, convs, other), native)
@@ -359,67 +356,52 @@ def bind_entry(run, root: str, host: str, entry_json: str):
     if res.get("report"):
         run.write(rep_path, res["report"].encode("utf-8"))
     if res["diagnostics"]:
-        return {"diagnostics": res["diagnostics"], "deps": paths, "absent": absent, "link_flags": []}
+        return {"diagnostics": res["diagnostics"], "deps": paths, "absent": absent}
     btrc_path = str(out_dir / f"{mod_name}.{run.language.name}")
     src_bytes = res["source"].encode("utf-8")
     run.write(btrc_path, src_bytes)
     run.loaded[btrc_path] = src_bytes
     # A library's own headers needn't be strict C11, as the system's needn't.
     inc_flags = (["-iquote", root] if quote_dirs else []) + [part for d in custom_inc for part in ("-isystem", d)]
-    return {"module": [btrc_path, mod_name], "digest": digest(src_bytes), "deps": paths, "absent": absent,
-            "link_flags": res["link_flags"], "diagnostics": [],
-            "local_inc": [inc_flags, found, [*res["files"]]] if entry.get("sdk-header") or quote_dirs else None}
+    return {"digest": digest(src_bytes), "deps": paths, "absent": absent, "link_flags": res["link_flags"],
+            "local_inc": [inc_flags, found, [*res["files"]]] if entry.get("sdk-header") or quote_dirs else None,
+            "diagnostics": []}
 
 
 def bindings(run, root: str):
-    """Query generator dispatching active `[[native.bindings]]` (eager for root, lazy for deps)."""
-    empty = {"modules": [], "digests": {}, "lazy": {}, "link_flags": [], "local_incs": {}, "deps": [],
-             "absent": [], "names": {}, "diagnostics": []}
+    """What makes each binding module of a package, and the modules that its platform files are. The package that is
+    built has all of its bindings made. One of another package is made for the first module that imports it."""
     surf = conventions.load_surface(run.language)
     host = active_os(surf, run.target_name)
     found, libraries = yield [("manifest", root), ("libraries", root)]
     data = found["data"]
     pkg_files = {str(Path(p).resolve()) for p in (yield [("files", root)])[0]} if "platform" in data else None
-    entries, names, absent_pm, diags = parse_manifest(root, data, host, surf, pkg_files)
+    active, names, absent, diags = parse_manifest(root, data, host, surf, pkg_files)
     diags += found["diagnostics"]
     diags += [["btrc.toml", 0, 0, "E0144", f"invalid platform module name '{name}'"]
               for name in names.values() if name and run.unnamed(name.split(".")) is not None]
-    if diags or not entries:
-        return {**empty, "names": names, "absent": absent_pm, "diagnostics": diags}
-    seen_mods, unique, out_diags = set(), [], []
-    for entry in entries:
-        mod_name = entry.get("module", "")
-        if not mod_name or run.unnamed(mod_name.split(".")) is not None:
-            out_diags.append(["btrc.toml", 0, 0, "E0144", f"invalid binding module name '{mod_name}'"])
+    entries, folder = {}, bind_dir(run, root)
+    for entry in active if not diags else ():
+        name = entry["module"]
+        path = os.path.join(folder, f"{name}.{run.language.name}")
+        if path in entries or run.unnamed(name.split(".")) is not None:
+            why = f"duplicate binding module '{name}'" if path in entries else f"invalid binding module name '{name}'"
+            diags.append(["btrc.toml", 0, 0, "E0144", why])
             continue
-        if mod_name in seen_mods:
-            out_diags.append(["btrc.toml", 0, 0, "E0144", f"duplicate binding module '{mod_name}'"])
-            continue
-        seen_mods.add(mod_name)
-        entry["include-dirs"] = [*entry.get("include-dirs", ()), *libraries["includes"].get(mod_name, ())]
-        entry["load"] = libraries["files"].get(mod_name, [])
-        unique.append((mod_name, entry))
-    if root != run.package:
-        out_dir = Path(bind_dir(run, root))
-        modules, lazy = [], {}
-        for mk, entry in unique:
-            btrc_path = str(out_dir / f"{mk}.{run.language.name}")
-            modules.append([btrc_path, mk])
-            lazy[btrc_path] = [mk, host, json.dumps(entry, sort_keys=True)]
-        return {**empty, "modules": modules, "lazy": lazy, "names": names,
-                "absent": sorted(set(absent_pm)), "diagnostics": out_diags}
-    results = yield [("bind entry", root, mk, host, json.dumps(e, sort_keys=True)) for mk, e in unique]
-    modules, digests, flags, local_incs, deps, absent = [], {}, [], {}, [], list(absent_pm)
-    for res in results:
-        out_diags.extend(res["diagnostics"])
-        deps.extend(res["deps"])
-        absent.extend(res.get("absent", ()))
-        flags.extend(res["link_flags"])
-        if "module" in res:
-            btrc_path, mod_name = res["module"]
-            modules.append([btrc_path, mod_name])
-            digests[btrc_path] = res["digest"]
-            if res.get("local_inc") is not None:
-                local_incs[btrc_path] = res["local_inc"]
-    return {"modules": modules, "digests": digests, "lazy": {}, "link_flags": flags, "local_incs": local_incs,
-            "deps": sorted(set(deps)), "absent": sorted(set(absent)), "names": names, "diagnostics": out_diags}
+        entry["include-dirs"] = [*entry.get("include-dirs", ()), *libraries["includes"].get(name, ())]
+        entry["load"] = libraries["files"].get(name, [])
+        entries[path] = [name, host, json.dumps(entry, sort_keys=True)]
+    if root == run.package:
+        made = yield [("bind entry", root, *each) for each in entries.values()]
+        diags += [each for one in made for each in one["diagnostics"]]
+        entries = {path: entries[path] for path, one in zip(entries, made) if "digest" in one}
+    return {"entries": entries, "names": names, "absent": absent, "diagnostics": diags}
+
+
+def link_flags(run):
+    """What the bindings of the built package need of the linker, and then those that the program uses of others."""
+    *bound, reach = yield [*(("bindings", root) for root in run.roots), ("reachable",)]
+    (*others, own), reach = zip(run.roots, bound), {*reach}
+    made = yield [("bind entry", root, *each) for root, one in (own, *others)
+                  for path, each in one["entries"].items() if root == run.package or path in reach]
+    return dedup_link_flags(each.get("link_flags", ()) for each in made)
