@@ -297,7 +297,8 @@ public class Color {
 		return out;
 	}
 
-	/// Converts the pixels of `src` to the color space and the format of `dst`, an image of the same size, without allocating per pixel.
+	/// Converts the pixels of `src` to the color space and the format of `dst`, an image of the same size, without allocating per
+	/// pixel. `dst` also gets the orientation of `src`, its `problem` and its `completeRows`.
 	public static void convertInto(ImageBuffer src, ImageBuffer dst) {
 		ColorSpace? target = dst.colorSpace;
 		if (target == null) {
@@ -341,6 +342,7 @@ public class Color {
 				dst.setPixelF32(x, y, px);
 			}
 		}
+		dst.madeFrom(src, src.completeRows);
 	}
 
 	/// The space that a file of 8-bit values stores colors of `space` in. Linear light goes into the space with its primaries

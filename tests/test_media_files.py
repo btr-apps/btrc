@@ -164,8 +164,6 @@ void main() {
         self.assertEqual(lines, [str(4200 * 4200 * 4)])
 
 
-    # Today filling in takes more than twice as long as reading the whole image.
-    @unittest.expectedFailure
     def test_a_cut_interlaced_png_costs_less_than_a_whole_one(self):
         size = 3000
         head = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 1, 0, 0, 0, 1))
@@ -432,16 +430,17 @@ void main() {
             "header.png": (one, one[:20]),
         })
         early = "PNG: its data ends before the image does"
+        shown = lambda whole, others: f"so only {whole} of 30 rows are whole, and no checksum confirms {others} others that are shown"
         found = got.pop("passes.png")
-        self.assertRegex(found, "^\\d+ rows, then less detail: PNG: .*, so only \\d+ of 30 rows are whole$")
+        self.assertRegex(found, "^\\d+ rows, then less detail: PNG: .*, so only 0 of 30 rows are whole, and no checksum confirms 30 others that are shown$")
         self.assertRegex(got.pop("header.png"), "^PNG: |^PngIhdr")
         self.assertEqual(got, {
-            "chunk.png": f"{(1400 - 7) // 121} rows, then nothing: PNG: chunk CRC-32 mismatch, so only {(1400 - 7) // 121} of 30 rows are whole",
-            "missing.png": f"{(1400 - 7) // 121} rows, then nothing: {early}, so only {(1400 - 7) // 121} of 30 rows are whole",
-            "cut.png": f"12 rows, then nothing: {early}, so only 12 of 30 rows are whole",
+            "chunk.png": f"11 rows, then less detail: PNG: chunk CRC-32 mismatch, {shown(11, 19)}",
+            "missing.png": f"11 rows, then nothing: {early}, so only 11 of 30 rows are whole",
+            "cut.png": f"0 rows, then 12 more: {early}, {shown(0, 12)}",
             "start.png": early,
             "end.png": "30 rows, then nothing: PNG: the file ends without an end chunk (IEND)",
-            **dict.fromkeys(["sum.png", "sum-end.png"], "0 rows, then 30 more: PNG: Zlib Adler-32 checksum mismatch, so only 0 of 30 rows are whole"),
+            **dict.fromkeys(["sum.png", "sum-end.png"], f"0 rows, then 30 more: PNG: Zlib Adler-32 checksum mismatch, {shown(0, 30)}"),
         })
 
     def test_tiffs_and_qois(self):
@@ -465,13 +464,15 @@ void main() {
         })
         for name, line in got.items():
             if name.endswith("tif"):
-                self.assertRegex(line, "^\\d+ rows, then nothing: TIFF: .*, so only \\d+ of 48 rows are whole$", name)
+                # Deflate has a checksum at its end. A cut also leaves rows that are whole on the left only, or lack a color.
+                hasSum = name in ("deflate.tif", "tiles.tif")
+                rest = {"deflate.tif": "\\d+ more", "tiles.tif": "\\d+ more", "planes.tif": "something else"}.get(name, "nothing")
+                self.assertRegex(line, f"^\\d+ rows, then {rest}: TIFF: the file ends before the data of its pixels does, so only \\d+ of 48 rows are whole"
+                                 f"{', and no checksum confirms [0-9]+ others that are shown' if hasSum else ''}$", name)
                 count = int(line.split()[0])
-                self.assertGreaterEqual(count, 16, name)
-                self.assertLess(count, 48, name)
+                self.assertGreaterEqual(count, 0 if name == "deflate.tif" else 16, name)
+                self.assertLess(count, 1 if name == "deflate.tif" else 48, name)
 
-    # Today the first three are whole without a problem, and the others count the rows before the damage.
-    @unittest.expectedFailure
     def test_a_tiff_counts_no_row_that_its_checksum_does_not_confirm(self):
         width, height = 16, 24
         pixels = random.Random(3).randbytes(width * height)
@@ -490,7 +491,7 @@ void main() {
         first, second = b"".join(rows[:16]), b"".join(rows[16:])
         strips, tiles = file(), file((16, 16))
         below = random.Random(4).randbytes(8 * width)
-        # A block of 5 rows, and then one of a kind that Deflate doesn't have.
+        # A block of 5 rows, and then one of a kind that Deflate doesn't have. The last of these rows isn't given any more.
         broken = stored(b"".join(rows[:5]))[:-4]
         broken = broken[:2] + b"\0" + broken[3:] + b"\7" * 40
         got = self.compared({
@@ -506,13 +507,11 @@ void main() {
             "far-below.tif": "16 rows, then 8 more: TIFF: Zlib Adler-32 checksum mismatch, so only 16 of 24 rows are whole, "
                              "and no checksum confirms 8 others that are shown",
             "middle.tif": "0 rows, then something else: TIFF: reserved Deflate block type 3, so only 0 of 24 rows are whole, "
-                          "and no checksum confirms 5 others that are shown",
+                          "and no checksum confirms 4 others that are shown",
             "cut.tif": "16 rows, then 3 more: TIFF: unexpected end of byte-aligned stream, so only 16 of 24 rows are whole, "
                        "and no checksum confirms 3 others that are shown",
         })
 
-    # Today the first one says that 24 rows are whole, and the second one shows only 5.
-    @unittest.expectedFailure
     def test_a_png_counts_no_row_from_a_chunk_that_its_checksum_does_not_confirm(self):
         width, height = 40, 30
         rows = [random.Random(y).randbytes(width * 3) for y in range(height)]
@@ -529,7 +528,7 @@ void main() {
             "more.png": "30 rows, then nothing: whole",
         })
 
-    # Today only the crop and the tagged image keep what is known, and the converted one is whole without a problem.
+    # Today a JPEG that ends before a restart marker says that the marker is missing.
     @unittest.expectedFailure
     def test_images_made_from_a_damaged_one_say_so(self):
         gray = dct_jpeg([[[100 + x + y for x in range(40)] for y in range(48)]], [(1, 1)], segment(0xE1, b"Exif\0\0" + oriented(6)), restart=5)
@@ -554,8 +553,6 @@ void main() {
                                  "0 of 48, 6, true", "0 of 40, 6, true", *["0 of 24, 6, true"] * 3, kept,
                                  "0 1 JPEG: the data of a scan ends too early, so only 32 of 48 rows are whole"])
 
-    # Today all of them but the last are refused.
-    @unittest.expectedFailure
     def test_what_is_wrong_around_a_picture_does_not_hide_it(self):
         rows = [random.Random(y).randbytes(8 * 3) for y in range(8)]
         whole = png(8, 2, rows)

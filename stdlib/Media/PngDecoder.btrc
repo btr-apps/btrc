@@ -1,12 +1,16 @@
 //! PngDecoder: reads every kind of PNG: 1 to 16 bits per sample, gray, RGB, palette and alpha, interlaced or not.
 
 import Library.Core.Bytes.{Bytes, CRC32, CodecOps};
-import Library.Media.{ColorProfile, ColorTables, Exif, Image, ImageHeaders, PixelTables, PngChunks, PngRows};
+import Library.Media.{ColorProfile, ColorTables, DecodeLimit, DecodedRows, Exif, Image, ImageHeaders, PixelTables, PngChunks, PngRows};
 
 /// Deflate makes at most this many bytes of one: a copy of 258 bytes takes 2 bits.
 const i64 DEFLATE_MAX_RATIO = 1032;
 /// The size of a chunk without content.
 const i64 PNG_CHUNK_BYTES = 12;
+/// The checksum of an end chunk, which is always the same.
+const u32 PNG_END_SUM = 0xAE426082;
+/// The bit of a chunk's type that says that a picture can be shown without the chunk.
+const u32 PNG_OPTIONAL_CHUNK = 0x20000000;
 
 /// Every `stepX`th pixel of every `stepY`th row, from column `x` and row `y` on: an interlaced image is sent as seven of these.
 struct PngPass {
@@ -44,10 +48,14 @@ class PngDecoder {
 	MemoryRange<u8> palette = MemoryRange.allocate<u8>(0);
 	MemoryRange<u8> transparency = MemoryRange.allocate<u8>(0);
 	MemoryRange<u8>? exifPayload = null;
-	/// What is wrong with the chunk after which nothing more of the file is used, or `null`.
-	string? damage = null;
+	/// What is known about the rows, and what is wrong with the file.
+	DecodedRows known = DecodedRows(0);
 	/// Whether the file ends before its end chunk.
 	bool isCut = false;
+	/// Whether the image has transparency that can't be read, so that no row is whole.
+	bool lacksTransparency = false;
+	/// How many bytes of the compressed image come before the first chunk whose checksum is wrong or missing.
+	i64 confirmedBytes = 0;
 
 	PngDecoder(MemoryRange<u8> bytes) {
 		PngSignature.decode(bytes, 0);
@@ -72,20 +80,39 @@ class PngDecoder {
 		}
 	}
 
-	/// The content of the next chunk, past it, once its checksum is right.
-	private MemoryRange<u8> takeChunk(PngChunkHeader header) {
+	/// The content of the chunk with this header at the reader's position, which goes past it, and whether its checksum is right.
+	private (MemoryRange<u8>, bool) readChunk(PngChunkHeader header) {
 		i64 length = i64(header.length);
-		if (length > PNG_MAX_CHUNK_BYTES || length > self.bytes.length - self.pos - PNG_CHUNK_BYTES) {
+		if (self.isBeyondEnd(header)) {
 			throw FormatError("PNG: truncated chunk payload");
 		}
 		i64 start = self.pos + 8;
 		CRC32 crc = CRC32(false);
 		crc.update(self.bytes.slice(self.pos + 4, 4 + length));
-		if (crc.finish() != CodecOps.readU32BE(self.bytes, start + length)) {
-			throw FormatError("PNG: chunk CRC-32 mismatch");
-		}
+		bool isRight = crc.finish() == CodecOps.readU32BE(self.bytes, start + length);
 		self.pos = start + length + 4;
-		return self.bytes.slice(start, length);
+		return (self.bytes.slice(start, length), isRight);
+	}
+
+	/// Whether the chunk with this header at the reader's position goes on beyond the end of the file.
+	private bool isBeyondEnd(PngChunkHeader header) {
+		i64 length = i64(header.length);
+		return length > PNG_MAX_CHUNK_BYTES || length > self.bytes.length - self.pos - PNG_CHUNK_BYTES;
+	}
+
+	/// Whether the image can't be decoded without the chunks of this type.
+	private bool isNeeded(u32 type) {
+		return (type & PNG_OPTIONAL_CHUNK) == 0 && !(type == u32(PngChunkType.PLTE) && self.colorType != PngColorType.Indexed);
+	}
+
+	/// Notes that a chunk of this type, which isn't needed, has a wrong checksum.
+	private void noteUnused(u32 type) {
+		StringBuilder name = StringBuilder();
+		for (i64 i = 0; i < 4; i += 1) {
+			u8 letter = u8((type >> u32(24 - i * 8)) & 0xFF);
+			name.append(letter >= ' ' && letter <= '~' ? string.fromByte(letter) : "?");
+		}
+		self.known.noteAround(f"PNG: a chunk ({name.toString()}) with a wrong checksum isn't used");
 	}
 
 	private i64 channels { get {
@@ -118,7 +145,11 @@ class PngDecoder {
 		if (header.chunkType != u32(PngChunkType.IHDR) || i64(header.length) != PngIhdr.byteSize()) {
 			throw FormatError("PNG: first chunk must be 13-byte IHDR");
 		}
-		PngIhdr ihdr = PngIhdr.decode(self.takeChunk(header), 0);
+		var (content, isRight) = self.readChunk(header);
+		if (!isRight) {
+			throw FormatError("PNG: chunk CRC-32 mismatch");
+		}
+		PngIhdr ihdr = PngIhdr.decode(content, 0);
 		PngColorType? type = PngDecoder.colorTypeFromByte(ihdr.colorType);
 		if (type == null) {
 			throw FormatError("PNG: unsupported color type");
@@ -134,6 +165,7 @@ class PngDecoder {
 		self.depth = depth;
 		self.colorType = type;
 		self.isInterlaced = ihdr.interlaceMethod == 1;
+		self.known = DecodedRows(self.height);
 	}
 
 	/// Reads the chunks before the image data. Only the start of the first data chunk needs to be there.
@@ -148,8 +180,14 @@ class PngDecoder {
 				self.checkTransparency();
 				return;
 			}
-			MemoryRange<u8> content = self.takeChunk(header);
-			if (header.chunkType == u32(PngChunkType.IHDR)) {
+			var (content, isRight) = self.readChunk(header);
+			if (!isRight) {
+				if (self.isNeeded(header.chunkType)) {
+					throw FormatError("PNG: chunk CRC-32 mismatch");
+				}
+				self.lacksTransparency = self.lacksTransparency || header.chunkType == u32(PngChunkType.TRNS);
+				self.noteUnused(header.chunkType);
+			} else if (header.chunkType == u32(PngChunkType.IHDR)) {
 				throw FormatError("PNG: duplicate IHDR chunk");
 			} else if (header.chunkType == u32(PngChunkType.IEND)) {
 				break;
@@ -163,7 +201,7 @@ class PngDecoder {
 				self.palette = content;
 			} else if (header.chunkType == u32(PngChunkType.TRNS)) {
 				if (!self.transparency.isEmpty || content.isEmpty) {
-					throw FormatError("PNG: duplicate, empty or late tRNS chunk");
+					throw FormatError("PNG: duplicate or empty tRNS chunk");
 				}
 				self.transparency = content;
 			} else if (header.chunkType == u32(PngChunkType.EXIF)) {
@@ -196,67 +234,83 @@ class PngDecoder {
 		return ImageInfo(self.width, self.height, ExifReader.orientationOf(self.exifPayload), self.format, ColorSpace.SRGB, self.color.colors(), self.exifPayload);
 	}
 
-	/// Whether the file ends with an end chunk.
-	private bool hasEnd { get {
-		i64 at = self.bytes.length - PNG_CHUNK_BYTES;
-		PngChunkHeader last = PngChunkHeader.decode(self.bytes, at);
-		return last.length == 0 && last.chunkType == u32(PngChunkType.IEND);
-	} }
-
-	/// The content of a data chunk that the end of the file cuts off, as far as it goes. There is no checksum for it.
-	private void takeCutChunk(PngChunkHeader header, Vector<MemoryRange<u8>> parts) {
-		if (self.hasEnd) {
-			// The file goes on to its end, so it is the length of this chunk that is wrong.
-			self.damage = "PNG: a chunk is longer than the file";
-			return;
+	/// Whether there is an end chunk anywhere from the reader's position on.
+	private bool isEndAhead() {
+		for (i64 at = self.pos; at <= self.bytes.length - PNG_CHUNK_BYTES; at += 1) {
+			if (self.bytes[at + 4] == 'I' && CodecOps.readU32BE(self.bytes, at) == 0 && CodecOps.readU32BE(self.bytes, at + 4) == u32(PngChunkType.IEND) && CodecOps.readU32BE(self.bytes, at + 8) == PNG_END_SUM) {
+				return true;
+			}
 		}
-		self.isCut = true;
-		i64 start = self.pos + PngChunkHeader.byteSize();
-		if (header.chunkType == u32(PngChunkType.IDAT)) {
-			parts.push(self.bytes.slice(start, Math.min(i64(header.length), self.bytes.length - start)));
-		}
+		return false;
 	}
 
-	/// The parts of the compressed image, from the data chunks in a row at the reader's position. Reads on to the end of the file,
-	/// or to a chunk that is damaged.
+	/// The parts of the compressed image, from the data chunks at the reader's position. Reads on to the end of the file, or to
+	/// the place from which on nothing can be used. The parts after `confirmedBytes` bytes have no right checksum, or come after one
+	/// that has none.
 	private Vector<MemoryRange<u8>> takeImageData() {
 		Vector<MemoryRange<u8>> parts = [];
-		bool ended = false;
+		// Whether all data chunks so far are right, whether other chunks follow them, and whether one of those isn't.
+		bool isRightSoFar = true;
+		bool hasEnded = false;
+		bool isDamagedAfter = false;
 		while (self.bytes.length - self.pos >= PngChunkHeader.byteSize()) {
 			PngChunkHeader header = PngChunkHeader.decode(self.bytes, self.pos);
-			bool isData = header.chunkType == u32(PngChunkType.IDAT);
-			if (isData && ended) {
+			u32 type = header.chunkType;
+			bool isData = type == u32(PngChunkType.IDAT);
+			if (!isData && !isRightSoFar) {
+				// The length of the damaged chunk can be wrong, so that this isn't the start of one.
+				return parts;
+			}
+			if (isData && isDamagedAfter) {
+				self.known.noteDamage("PNG: a chunk among those of the image data is damaged");
+				return parts;
+			}
+			if (isData && hasEnded) {
 				throw FormatError("PNG: non-contiguous IDAT chunk");
 			}
-			if (i64(header.length) > self.bytes.length - self.pos - PNG_CHUNK_BYTES) {
-				self.takeCutChunk(header, parts);
-				return parts;
-			}
-			MemoryRange<u8> content = self.bytes;
-			try {
-				content = self.takeChunk(header);
-			} catch (FormatError error) {
-				self.damage = error.message();
-				return parts;
-			}
-			if (isData) {
-				parts.push(content);
-				continue;
-			}
-			ended = true;
-			if (header.chunkType == u32(PngChunkType.IHDR)) {
-				throw FormatError("PNG: duplicate IHDR chunk");
-			} else if (header.chunkType == u32(PngChunkType.PLTE)) {
-				throw FormatError("PNG: duplicate or post-IDAT PLTE chunk");
-			} else if (header.chunkType == u32(PngChunkType.TRNS)) {
-				throw FormatError("PNG: duplicate, empty or late tRNS chunk");
-			} else if (header.chunkType == u32(PngChunkType.EXIF)) {
-				self.exifPayload = content;
-			} else if (header.chunkType == u32(PngChunkType.IEND)) {
-				if (!content.isEmpty) {
-					throw FormatError("PNG: IEND chunk must be empty");
+			if (self.isBeyondEnd(header)) {
+				if (self.isEndAhead()) {
+					// The file goes on to its end, so it is the length of this chunk that is wrong.
+					self.known.noteDamage("PNG: a chunk is longer than the file");
+				} else {
+					self.isCut = true;
+				}
+				if (isData) {
+					i64 start = self.pos + PngChunkHeader.byteSize();
+					parts.push(self.bytes.slice(start, Math.min(i64(header.length), self.bytes.length - start)));
 				}
 				return parts;
+			}
+			var (content, isRight) = self.readChunk(header);
+			if (isData) {
+				if (!isRight) {
+					self.known.noteDamage("PNG: chunk CRC-32 mismatch");
+					isRightSoFar = false;
+				}
+				parts.push(content);
+				self.confirmedBytes += isRightSoFar ? content.length : 0;
+				continue;
+			}
+			hasEnded = true;
+			if (type == u32(PngChunkType.IEND)) {
+				if (!isRight) {
+					self.known.noteAround("PNG: the end chunk (IEND) has a wrong checksum");
+				} else if (!content.isEmpty) {
+					self.known.noteAround("PNG: the end chunk (IEND) isn't empty");
+				}
+				return parts;
+			}
+			if (!isRight) {
+				self.noteUnused(type);
+				isDamagedAfter = true;
+			} else if (type == u32(PngChunkType.IHDR)) {
+				throw FormatError("PNG: duplicate IHDR chunk");
+			} else if (type == u32(PngChunkType.PLTE)) {
+				throw FormatError("PNG: duplicate or post-IDAT PLTE chunk");
+			} else if (type == u32(PngChunkType.TRNS)) {
+				self.known.noteAround("PNG: transparency (tRNS) after the image isn't used");
+			} else if (type == u32(PngChunkType.EXIF)) {
+				self.exifPayload = content;
 			}
 		}
 		self.isCut = true;
@@ -270,14 +324,10 @@ class PngDecoder {
 		for part in parts {
 			length += part.length;
 		}
-		string? damage = self.damage;
-		if (damage != null && length == 0) {
-			throw FormatError(damage);
-		}
-		if (damage == null && !self.isCut && length < total / DEFLATE_MAX_RATIO) {
+		if (self.known.damage == null && !self.isCut && length < total / DEFLATE_MAX_RATIO) {
 			throw FormatError("PNG: its data is too short for the size of the image");
 		}
-		return PngRows(parts, self.rowBytes(self.width), Math.max(self.depth * self.channels / 8, 1));
+		return PngRows(parts, total, self.rowBytes(self.width), Math.max(self.depth * self.channels / 8, 1));
 	}
 
 	/// How many bytes a row of `columns` pixels has in the file, without its filter.
@@ -287,16 +337,16 @@ class PngDecoder {
 
 	/// Decodes the image into at most `maxBytes` bytes of pixels.
 	ImageBuffer decode(i64 maxBytes) {
-		if (maxBytes <= 0) {
-			throw InvalidArgumentError("maxDecompressedBytes must be positive");
-		}
+		DecodeLimit limit = DecodeLimit("PNG", maxBytes);
 		self.readHeader();
-		i64 outBpp = pixelFormatBytesPerPixel(self.format);
 		if (self.width > IMAGE_MAX_DIM || self.height > IMAGE_MAX_DIM) {
 			throw FormatError(f"PNG: the image has {self.width} x {self.height} pixels, and at most {IMAGE_MAX_DIM} are read in each direction");
 		}
-		if (self.width * self.height > maxBytes / outBpp) {
-			throw FormatError(f"PNG: the image has {self.width} x {self.height} pixels of {outBpp} bytes, and at most {maxBytes} bytes are decoded");
+		try {
+			limit.requireImage(self.width, self.height, self.format);
+		} catch (DecodeLimitError error) {
+			// For a PNG this has always been an error of the file.
+			throw FormatError(error.message());
 		}
 		Vector<PngPass> passes = [PngPass(0, 0, 1, 1)];
 		if (self.isInterlaced) {
@@ -308,46 +358,63 @@ class PngDecoder {
 		}
 		PngRows source = self.openRows(total);
 		ImageBuffer image = ImageBuffer.allocate(self.width, self.height, self.format, ColorSpace.SRGB, maxBytes);
-		i64 whole = self.readPasses(source, passes, image);
-		string? damage = self.damage;
-		if (damage != null) {
-			image.damaged(damage, whole);
-		} else if (self.isCut) {
-			image.damaged("PNG: the file ends without an end chunk (IEND)", whole);
+		self.readPasses(source, passes, image);
+		if (self.isCut) {
+			self.known.noteAround("PNG: the file ends without an end chunk (IEND)");
 		}
+		self.known.finish(image);
 		ColorProfile? colors = self.color.colors();
 		image.oriented(ExifReader.orientationOf(self.exifPayload));
 		return colors == null ? image : image.tagged(colors);
 	}
 
-	/// Reads the pixels of all passes, or those before the place where the data ends or is damaged, and returns how many rows of
-	/// the image are whole. Throws if that is none, or if the first of several passes isn't whole.
-	private i64 readPasses(PngRows source, Vector<PngPass> passes, ImageBuffer image) {
+	/// Reads the pixels of all passes, or those before the place where the data ends or is damaged, and notes what is known about
+	/// the rows of the image.
+	private void readPasses(PngRows source, Vector<PngPass> passes, ImageBuffer image) {
 		MemoryRange<u8> two = MemoryRange.allocate<u8>(self.isStoredAsShown ? 0 : (self.rowBytes(self.width) * 2));
-		for (i64 n = 0; n < passes.length; n += 1) {
+		// The first row of the image that needs data without a right checksum, and the first that lacks any.
+		i64 unconfirmed = self.height;
+		i64 missing = self.height;
+		i64 shownEnd = self.height;
+		for (i64 n = 0; n < passes.length && missing == self.height; n += 1) {
 			PngPass pass = passes[n];
 			i64 rows = pass.rowsOf(self.width, self.height);
-			i64 row = 0;
-			try {
-				while (row < rows) {
+			for (i64 row = 0; row < rows; row += 1) {
+				try {
 					self.readRow(source, pass, row, two, image);
-					row += 1;
+				} catch (FormatError error) {
+					self.known.noteDamage(self.isCut ? "PNG: its data ends before the image does" : error.message());
+					missing = pass.y + row * pass.stepY;
+					for (i64 later = n + 1; later < passes.length; later += 1) {
+						missing = passes[later].rowsOf(self.width, self.height) > 0 ? Math.min(missing, passes[later].y) : missing;
+					}
+					shownEnd = n > 0 ? self.height : Math.min(row * pass.stepY, self.height);
+					if (self.isInterlaced) {
+						self.fillMissing(n, row, shownEnd, image);
+					}
+					break;
 				}
-			} catch (FormatError error) {
-				string damage = self.damage || (self.isCut ? "PNG: its data ends before the image does" : error.message());
-				if (n == 0 && (row == 0 || self.isInterlaced)) {
-					throw FormatError(damage);
+				if (source.inputUsed > self.confirmedBytes) {
+					unconfirmed = Math.min(unconfirmed, pass.y + row * pass.stepY);
 				}
-				self.damage = damage;
-				return self.fillMissing(passes, n, row, image);
 			}
 		}
-		source.finish();
-		if (source.isAnyDamaged || !self.isCut) {
-			// That a file which was cut has no checksum isn't another problem.
-			self.damage = self.damage || source.sumProblem;
+		if (missing == self.height) {
+			source.finish();
+			string? problem = source.problem;
+			if (problem != null && source.isAnyDamaged) {
+				self.known.noteDamage(problem);
+				// If every chunk is right, nothing says which rows are wrong. Else it is because of the damaged chunk.
+				unconfirmed = source.inputUsed <= self.confirmedBytes ? 0 : unconfirmed;
+			} else if (problem != null && !self.isCut) {
+				// That a file which was cut has no checksum isn't another problem.
+				self.known.noteAround(problem);
+			}
 		}
-		return source.isAnyDamaged ? 0 : self.height;
+		i64 whole = Math.min(unconfirmed, missing);
+		self.known.add(whole, RowCheck.Confirmed, !self.lacksTransparency);
+		self.known.add(missing - whole, RowCheck.Unconfirmed, !self.lacksTransparency);
+		self.known.add(shownEnd - missing, unconfirmed < self.height ? RowCheck.Unconfirmed : RowCheck.Confirmed, false);
 	}
 
 	/// Whether a row of the image has the same bytes as in the file.
@@ -368,29 +435,37 @@ class PngDecoder {
 		self.putRow(two.slice(at, count), columns, pass, pass.y + row * pass.stepY, image);
 	}
 
-	/// Fills in what is missing from the row `row` of the pass `first` on: with zeros, or if there are passes before it, with the
-	/// nearest pixel of those to the left or above. Returns how many rows of the image are whole.
-	private i64 fillMissing(Vector<PngPass> passes, i64 first, i64 row, ImageBuffer image) {
-		if (!self.isInterlaced) {
-			image.clearFrom(row);
-			return row;
-		}
-		i64 whole = self.height;
+	/// Fills in the pixels of the rows before `end` that an interlaced file has nothing for. It has the passes before `first` and
+	/// `row` rows of that one. Each missing pixel gets the color of the nearest one to the left and above that is there: rows with
+	/// some pixels are widened, and those with none are the same as the one above.
+	private void fillMissing(i64 first, i64 row, i64 end, ImageBuffer image) {
 		i64 size = pixelFormatBytesPerPixel(image.format);
-		i64 from = row;
-		for (i64 n = first; n < passes.length; n += 1) {
-			PngPass pass = passes[n];
-			i64 rows = pass.rowsOf(self.width, self.height);
-			for (i64 r = from; r < rows; r += 1) {
-				i64 y = pass.y + r * pass.stepY;
-				whole = Math.min(whole, y);
-				for (i64 x = pass.x; x < self.width; x += pass.stepX) {
-					image.bytes.copyRange((y * self.width + x) * size, image.bytes, ((y - pass.y) * self.width + x - pass.x) * size, size);
+		i64 stride = image.strideBytes;
+		MemoryRange<u8> pixels = image.bytes;
+		// The passes before `first` have a pixel in every `acrossStep`th column of every `downStep`th row. The odd ones add the
+		// columns between those, and the even ones the rows.
+		i64 acrossStep = 8 >> (first / 2);
+		i64 downStep = 8 >> (Math.max(first - 1, 0) / 2);
+		bool addsColumns = first % 2 == 1;
+		for (i64 y = 0; y < end; y += 1) {
+			bool isInPass = y / downStep < row;
+			i64 step = 0;
+			if (y % downStep == 0) {
+				step = addsColumns && isInPass ? (acrossStep / 2) : acrossStep;
+			} else if (first > 0 && !addsColumns && isInPass && y % downStep == downStep / 2) {
+				step = acrossStep;
+			}
+			if (step == 0) {
+				pixels.copyRange(y * stride, pixels, (y - 1) * stride, stride);
+				continue;
+			}
+			for (i64 x = 0; x < self.width; x += step) {
+				i64 at = y * stride + x * size;
+				for (i64 more = 1; more < Math.min(step, self.width - x); more += 1) {
+					pixels.copyRange(at + more * size, pixels, at, size);
 				}
 			}
-			from = 0;
 		}
-		return whole;
 	}
 
 	private i32 sample(MemoryRange<u8> row, i64 index) {

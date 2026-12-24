@@ -150,16 +150,18 @@ public class PngCodec {
 		return PngDecoder(bytes).info();
 	}
 
-	/// Decodes a PNG of any kind, checking its structure and checksums, into at most `maxDecompressedBytes` bytes of pixels.
+	/// Decodes a PNG of any kind, checking its structure and checksums, into at most `maxBytes` bytes of pixels.
 	/// 16 bits per sample give an `RGBA16` image, and fewer an 8-bit one. The image has the colors that the file's `cICP`,
 	/// `iCCP`, `sRGB`, `cHRM` and `gAMA` chunks say.
 	///
 	/// A file that was cut off or damaged after its image data began gives the picture as far as it goes: the image's `problem`
-	/// says so, and its first `completeRows` rows are whole. The rows after them are empty, or coarse in an interlaced file.
-	/// Without any whole row it is an error.
+	/// says so, and its first `completeRows` rows are whole. A row that needs data from a chunk whose checksum is wrong or missing is
+	/// shown but doesn't count, and no row does if all chunks are right but the checksum of the whole data isn't. Rows that aren't
+	/// there are empty, or coarse in an interlaced file. Without any row it is an error. What is wrong around the image data, such
+	/// as in a chunk with text, is a `problem` too, and costs no rows.
 	///
 	/// The pixels are as the file stores them, which can be sideways: `orientation` says how, and `upright` turns them.
-	public static ImageBuffer decode(MemoryRange<u8> bytes, i64 maxDecompressedBytes = IMAGE_MAX_DECODED_BYTES) {
-		return PngDecoder(bytes).decode(maxDecompressedBytes);
+	public static ImageBuffer decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
+		return PngDecoder(bytes).decode(maxBytes);
 	}
 }

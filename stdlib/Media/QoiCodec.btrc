@@ -1,7 +1,7 @@
 //! QoiCodec: pure-btrc Quite OK Image (QOI v1.0) lossless encoder and decoder.
 
 import Library.Core.Bytes.{Bytes, CodecOps};
-import Library.Media.{Color, ColorTables, Image, ImageHeaders, PixelTables};
+import Library.Media.{Color, ColorTables, DecodeLimit, DecodedRows, Image, ImageHeaders, PixelTables};
 
 /// QOI v1.0 wire constants.
 const u32 QOI_MAGIC = 0x716F6966;
@@ -113,9 +113,22 @@ public class QoiCodec {
 		return out.toMemoryRange();
 	}
 
-	/// Decodes a QOI v1.0 byte stream into an `RGB8` or `RGBA8` `ImageBuffer`. If the stream ends early, the image has what was
-	/// there: its `problem` says so, its first `completeRows` rows are whole, and those after them are empty.
+	/// Where the end marker of a file is, or `null` if it has none. Bytes after it don't matter.
+	private static i64? endOf(MemoryRange<u8> bytes) {
+		for (i64 at = bytes.length - QoiEndMarker.byteSize(); at >= QoiHeader.byteSize(); at -= 1) {
+			if (bytes[at + 7] == 1 && CodecOps.readU64BE(bytes, at) == QOI_END_MARKER) {
+				return at;
+			}
+		}
+		return null;
+	}
+
+	/// Decodes a QOI v1.0 byte stream into an `RGB8` or `RGBA8` `ImageBuffer` of at most `maxBytes` bytes. If the file was cut
+	/// off, the image has what was there: its `problem` says so, its first `completeRows` rows are whole, and those after them
+	/// are empty. QOI has no checksum, but a file with an end marker and too few or too many bytes before it is damaged, and then
+	/// no row counts as whole.
 	public static ImageBuffer decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
+		DecodeLimit limit = DecodeLimit("QOI", maxBytes);
 		i64 minLen = QoiHeader.byteSize() + QoiEndMarker.byteSize();
 		if (bytes.length < minLen) {
 			throw FormatError("QOI: buffer shorter than minimum 22 bytes");
@@ -132,10 +145,11 @@ public class QoiCodec {
 		}
 		PixelFormat fmt = ch == 4 ? PixelFormat.RGBA8 : PixelFormat.RGB8;
 		ColorSpace cs = hdr.colorspace == 1 ? ColorSpace.LinearSRGB : ColorSpace.SRGB;
+		limit.requireImage(w, h, fmt);
 		ImageBuffer img = ImageBuffer.allocate(w, h, fmt, cs, maxBytes);
 
-		bool hasEnd = CodecOps.readU64BE(bytes, bytes.length - QoiEndMarker.byteSize()) == QOI_END_MARKER;
-		i64 end = hasEnd ? (bytes.length - QoiEndMarker.byteSize()) : bytes.length;
+		i64? marker = QoiCodec.endOf(bytes);
+		i64 end = marker || bytes.length;
 
 		MemoryRange<u8> table = MemoryRange.allocate<u8>(256);
 		u8 r = 0;
@@ -206,18 +220,18 @@ public class QoiCodec {
 			}
 			done += 1;
 		}
-		if (done == totalPixels && hasEnd && (run != 0 || pos != end)) {
-			throw FormatError("QOI: unconsumed run length or trailing bytes before end marker");
+		DecodedRows known = DecodedRows(h);
+		RowCheck check = RowCheck.Unchecked;
+		if (marker == null) {
+			known.noteDamage("QOI: the file ends without its end marker");
+		} else if (run != 0) {
+			throw FormatError("QOI: a run goes past the end of the image");
+		} else if (done < totalPixels || pos != end) {
+			known.noteDamage(done < totalPixels ? "QOI: its data ends before the image does" : "QOI: its data has more bytes than the image");
+			check = RowCheck.Unconfirmed;
 		}
-		if (done == totalPixels && hasEnd) {
-			return img;
-		}
-		string problem = hasEnd ? "QOI: its data ends before the image does" : "QOI: the file ends without its end marker";
-		if (done < w) {
-			throw FormatError(problem);
-		}
-		img.clearFrom(done / w);
-		return img.damaged(problem, done / w);
+		known.add(done / w, check);
+		return known.finish(img);
 	}
 
 	/// How many bytes the operation takes that begins with `first`.

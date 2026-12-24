@@ -495,14 +495,14 @@ void main() {
 	ImageBuffer rgbDec = QoiCodec.decode(QoiCodec.encode(rgb));
 	Console.print(rgbDec.format == PixelFormat.RGB8 && rgbDec.colorSpace == ColorSpace.LinearSRGB && rgbDec.bytes == rgb.bytes);
 
-	// QOI_OP_RUN updates hash table slot 53 for (0,0,0,255); reject trailing bytes, overrun, bad magic
+	// QOI_OP_RUN updates hash table slot 53 for (0,0,0,255); trailing bytes are a problem; reject overrun, bad magic
 	ByteBuffer runIdx = ByteBuffer(); runIdx.writeBytes(QoiHeader(0x716F6966, 2, 1, 4, 0).encode());
 	runIdx.writeU8(0xC0); runIdx.writeU8(53); runIdx.writeBytes(QoiEndMarker(1).encode());
 	var (qr1, qg1, qb1, qa1) = QoiCodec.decode(runIdx.toMemoryRange()).getPixelRGBA8(1, 0);
 
 	ByteBuffer trailing = ByteBuffer(); trailing.writeBytes(QoiHeader(0x716F6966, 1, 1, 4, 0).encode());
 	trailing.writeU8(0xC0); trailing.writeU8(0x00); trailing.writeBytes(QoiEndMarker(1).encode());
-	bool caughtTrail = false; try { QoiCodec.decode(trailing.toMemoryRange()); } catch (FormatError e) { caughtTrail = true; }
+	bool caughtTrail = QoiCodec.decode(trailing.toMemoryRange()).problem != null;
 
 	ByteBuffer overRun = ByteBuffer(); overRun.writeBytes(QoiHeader(0x716F6966, 1, 1, 4, 0).encode());
 	overRun.writeU8(0xC2); overRun.writeBytes(QoiEndMarker(1).encode());

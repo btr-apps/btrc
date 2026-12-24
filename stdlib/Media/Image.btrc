@@ -55,7 +55,7 @@ public struct ImageInfo {
 /// on the pixels as they are stored, and keep the orientation.
 ///
 /// A file that was cut off or damaged after its beginning still gives a picture, as far as it goes. `problem` says what is
-/// wrong, and `completeRows` how much of the picture is there. Only PNG and Deflate in a TIFF have checksums, so in other files
+/// wrong, and `completeRows` how much of the picture is whole. Only PNG and Deflate in a TIFF have checksums, so in other files
 /// a pixel that was changed isn't noticed.
 public class ImageBuffer {
 	i64 imgWidth;
@@ -171,11 +171,18 @@ public class ImageBuffer {
 
 	/// This image's pixels, without a copy, with their colors as `profile` says.
 	public ImageBuffer tagged(ColorProfile profile) {
-		ImageBuffer out = ImageBuffer(self.imgWidth, self.imgHeight, self.imgFormat, null, self.byteData, self.floatData, profile);
-		out.statedOrientation = self.statedOrientation;
-		out.fileProblem = self.fileProblem;
-		out.wholeRows = self.wholeRows;
-		return out;
+		return ImageBuffer(self.imgWidth, self.imgHeight, self.imgFormat, null, self.byteData, self.floatData, profile).madeFrom(self, self.completeRows);
+	}
+
+	/// This image, whose pixels were made from those of `source`. Whatever makes one image from another says so here, so that the
+	/// new one keeps what is known: how to turn it, what was wrong with the file, and which rows are whole. That is the first
+	/// `whole` ones, if they come from whole rows of `source` only.
+	ImageBuffer madeFrom(ImageBuffer source, i64 whole) {
+		self.statedOrientation = source.statedOrientation;
+		// An image with a profile asks that one about its problem.
+		self.fileProblem = self.imgProfile == null ? source.problem : source.fileProblem;
+		self.wholeRows = source.completeRows == source.imgHeight ? null : Math.clamp(whole, 0, self.imgHeight);
+		return self;
 	}
 
 	/// This image, whose file says how to turn it.
@@ -190,24 +197,29 @@ public class ImageBuffer {
 		self.floats.sliceFrom(self.floats.length / self.imgHeight * row).fill(0.0);
 	}
 
-	/// This image, whose file has a `problem`, so that only the first `rows` rows are whole.
+	/// This image, whose file has a `problem`, and of which the first `rows` rows are whole. `DecodedRows` works both out.
 	ImageBuffer damaged(string problem, i64 rows) {
-		self.fileProblem = rows == self.imgHeight ? problem : f"{problem}, so only {rows} of {self.imgHeight} rows are whole";
+		self.fileProblem = problem;
 		self.wholeRows = rows;
 		return self;
 	}
 
-	/// What was wrong with the file that this image is from, or `null` if nothing was: its data was cut off or damaged, or else
-	/// its color profile can't be used.
+	/// What was wrong with the file that this image is from, or `null` if nothing was: its data was cut off or damaged, or
+	/// something around it is, or its color profile can't be used. The picture can still be whole: `completeRows` says that.
 	public string? problem { get {
 		string? found = self.fileProblem;
 		ColorProfile? profile = self.imgProfile;
 		return found != null || profile == null ? found : profile.problem;
 	} }
 
-	/// How many rows, from the top, have all that the file should have for them: all of them unless there is a `problem`. The
-	/// rows below are empty, with 0 for every value, or have less detail if the file is a progressive JPEG or an interlaced PNG.
-	/// A copy of a damaged image that was turned, cut or resized has 0, since the rows that were whole can be anywhere in it.
+	/// How many rows, from the top, are whole: they have all that the file should have for them, and if the format has checksums
+	/// for their data, all of those were there and are right. These are all rows unless there is a `problem`.
+	///
+	/// The rows below can be right too, but nothing confirms it. Others have wrong pixels or less detail, and those that the file
+	/// has nothing for are empty, with 0 for every value.
+	///
+	/// A copy in another format or color space has as many as the image, and one that was cut has those that are left of them. A
+	/// copy of a damaged image that was turned or resized has 0, since the rows that were whole can be anywhere in it.
 	public i64 completeRows { get => self.wholeRows || self.imgHeight; }
 
 	/// How the pixels have to be turned to show the picture, as EXIF numbers it: 1 for as they are, 2 to mirror them from left
@@ -237,16 +249,12 @@ public class ImageBuffer {
 		}
 	}
 
-	/// A zero-initialized image of another size or format with this image's colors and orientation.
-	private ImageBuffer sibling(i64 width, i64 height, PixelFormat format, i64 maxBytes) {
+	/// A zero-initialized image of another size or format with this image's colors and orientation, for pixels made from this one's.
+	/// Its first `whole` rows will come from whole rows only.
+	private ImageBuffer sibling(i64 width, i64 height, PixelFormat format, i64 maxBytes, i64 whole = 0) {
 		ImageBuffer out = ImageBuffer.allocate(width, height, format, self.imgColorSpace, maxBytes);
-		out.statedOrientation = self.statedOrientation;
-		out.fileProblem = self.fileProblem;
-		if (self.completeRows < self.imgHeight) {
-			out.wholeRows = 0;
-		}
 		ColorProfile? profile = self.imgProfile;
-		return profile == null ? out : out.tagged(profile);
+		return (profile == null ? out : out.tagged(profile)).madeFrom(self, whole);
 	}
 
 	/// Image width in pixels.
@@ -471,7 +479,7 @@ public class ImageBuffer {
 	}
 
 	private ImageBuffer converted(PixelFormat format, i64 maxBytes) {
-		ImageBuffer dst = self.sibling(self.imgWidth, self.imgHeight, format, maxBytes);
+		ImageBuffer dst = self.sibling(self.imgWidth, self.imgHeight, format, maxBytes, self.completeRows);
 		if (self.imgFormat == format) {
 			dst.byteData.copyFrom(self.byteData);
 			return dst;
@@ -513,7 +521,7 @@ public class ImageBuffer {
 		if (x < 0 || y < 0 || w <= 0 || h <= 0 || x > self.imgWidth - w || y > self.imgHeight - h) {
 			throw InvalidArgumentError("crop rectangle out of image bounds");
 		}
-		ImageBuffer out = self.sibling(w, h, self.imgFormat, I64_MAX);
+		ImageBuffer out = self.sibling(w, h, self.imgFormat, I64_MAX, self.completeRows - y);
 		i64 bpp = pixelFormatBytesPerPixel(self.imgFormat);
 		i64 srcStride = self.imgWidth * bpp;
 		i64 dstStride = w * bpp;
@@ -525,7 +533,7 @@ public class ImageBuffer {
 
 	/// Returns a horizontally mirrored copy via lossless raw pixel byte copies.
 	public ImageBuffer flipHorizontal() {
-		ImageBuffer out = self.sibling(self.imgWidth, self.imgHeight, self.imgFormat, I64_MAX);
+		ImageBuffer out = self.sibling(self.imgWidth, self.imgHeight, self.imgFormat, I64_MAX, self.completeRows);
 		i64 bpp = pixelFormatBytesPerPixel(self.imgFormat);
 		i64 stride = self.imgWidth * bpp;
 		for (i64 y = 0; y < self.imgHeight; y += 1) {

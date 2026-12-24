@@ -1,7 +1,7 @@
 //! TiffCodec: reads and writes TIFF images of 8 and 16 bits and of floats, in pure btrc.
 
 import Library.Core.Bytes.{Bytes, CodecOps};
-import Library.Media.{ColorProfile, ColorTables, Exif, ExifTables, Image, ImageHeaders, PixelTables, TiffTables, TiffUnpacker, TiffWriter};
+import Library.Media.{ColorProfile, ColorTables, DecodeLimit, DecodedRows, Exif, ExifTables, Image, ImageHeaders, PixelTables, TiffTables, TiffUnpacker, TiffWriter};
 
 /// EXIF's tag for the color space of an image without a profile, and its code for sRGB.
 const u16 EXIF_COLOR_SPACE = 0xA001;
@@ -14,6 +14,9 @@ const i64 TIFF_MAX_FIELDS = 4096;
 /// They have more than the image if a pixel has samples that aren't colors, or if tiles reach beyond the right edge.
 const i64 TIFF_UNPACKED_TIMES = 4;
 const i64 TIFF_UNPACKED_LEAST = 268435456;
+
+/// 1 as a float of 16 bits.
+const u16 TIFF_HALF_FLOAT_ONE = 0x3C00;
 
 /// One entry of a TIFF's directory: `count` numbers of a type, from byte `offset` on.
 struct TiffField {
@@ -232,6 +235,8 @@ class TiffDecoder {
 
 	/// Decodes the image into at most `maxBytes` bytes.
 	ImageBuffer decode(i64 maxBytes) {
+		DecodeLimit limit = DecodeLimit("TIFF", maxBytes);
+		limit.requireImage(self.width, self.height, self.format);
 		ColorProfile? profile = self.profile();
 		ImageBuffer image = ImageBuffer.allocate(self.width, self.height, self.format, profile == null ? self.statedSpace() : null, maxBytes);
 		if (profile != null) {
@@ -245,12 +250,10 @@ class TiffDecoder {
 		if (blockW <= 0 || blockH <= 0) {
 			throw FormatError("TIFF: invalid strip or tile size");
 		}
-		// Rows below the image are never unpacked.
-		i64 mostRows = Math.min(blockH, self.height);
-		if (blockW > maxBytes / (perPixel * 4) || (blockW * perPixel * self.bits + 7) / 8 > maxBytes / mostRows) {
-			throw OutOfMemory(maxBytes);
-		}
 		i64 rowBytes = (blockW * perPixel * self.bits + 7) / 8;
+		// There is no room for rows below the image.
+		i64 mostRows = Math.min(blockH, self.height);
+		limit.take(Math.satMul(rowBytes, mostRows));
 		i64 across = (self.width + blockW - 1) / blockW;
 		i64 down = (self.height + blockH - 1) / blockH;
 		i64 planes = self.isPlanar ? self.colors + (self.hasAlpha ? 1 : 0) : 1;
@@ -261,19 +264,22 @@ class TiffDecoder {
 		Vector<i64> offsets = self.numbers(isTiled ? TiffTag.TileOffsets : TiffTag.StripOffsets);
 		Vector<i64> counts = self.numbers(isTiled ? TiffTag.TileByteCounts : TiffTag.StripByteCounts);
 		i64 compression = self.number(TiffTag.Compression, TIFF_NONE);
-		TiffUnpacker unpacker = TiffUnpacker(compression, self.number(TiffTag.Predictor, TIFF_NO_PREDICTOR), self.bits, self.isFloat, perPixel, rowBytes, self.isBigEndian);
+		DecodedRows known = DecodedRows(self.height);
+		i64 spare = mostUnpacked - rowBytes * self.height * across * planes;
+		TiffUnpacker unpacker = TiffUnpacker(known, spare, compression, self.number(TiffTag.Predictor, TIFF_NO_PREDICTOR), self.bits, self.isFloat, perPixel, rowBytes, self.isBigEndian);
 		if (offsets.length < across * down * planes || (counts.length < across * down * planes && compression != TIFF_NONE)) {
 			throw FormatError("TIFF: strips or tiles are missing");
 		}
-		if (pixelFormatHasAlpha(image.format) && !self.hasAlpha) {
-			TiffDecoder.fillOpaque(image);
-		}
 		MemoryRange<u8> block = MemoryRange.allocate<u8>(rowBytes * mostRows);
 		bool isCopied = self.isStoredAsShown;
-		i64 whole = 0;
-		for (i64 by = 0; by < down && whole == by * blockH; by += 1) {
-			i64 rows = Math.min(blockH, self.height - by * blockH);
+		for (i64 by = 0; by < down; by += 1) {
+			i64 top = by * blockH;
+			i64 rows = Math.min(blockH, self.height - top);
+			i64 below = isTiled ? Math.satMul(rowBytes, blockH - rows) : 0;
+			// How many rows all of the strips or tiles side by side have, and how many any of them has.
 			i64 least = rows;
+			i64 most = 0;
+			RowCheck check = RowCheck.Unchecked;
 			for (i64 n = 0; n < planes * across; n += 1) {
 				i64 plane = n / across;
 				i64 bx = n % across;
@@ -281,11 +287,13 @@ class TiffDecoder {
 				i64 size = index < counts.length ? counts[index] : (rowBytes * rows);
 				i64 offset = Math.min(offsets[index], self.bytes.length);
 				i64 there = Math.min(size, self.bytes.length - offset);
-				i64 got = unpacker.unpack(self.bytes.slice(offset, there), block.slice(0, rowBytes * rows), !isTiled || rows == blockH, there < size);
+				i64 got = unpacker.unpack(self.bytes.slice(offset, there), block.slice(0, rowBytes * rows), below, there < size);
 				least = Math.min(least, got);
+				most = Math.max(most, got);
+				check = unpacker.check == RowCheck.Unchecked ? check : (check == RowCheck.Unconfirmed ? check : unpacker.check);
 				i64 columns = Math.min(blockW, self.width - bx * blockW);
-				for (i64 row = 0; row < least; row += 1) {
-					i64 to = (by * blockH + row) * self.width + bx * blockW;
+				for (i64 row = 0; row < got; row += 1) {
+					i64 to = (top + row) * self.width + bx * blockW;
 					if (isCopied) {
 						image.bytes.copyRange(to * self.samples, block, row * rowBytes, columns * self.samples);
 						continue;
@@ -300,27 +308,39 @@ class TiffDecoder {
 					}
 				}
 			}
-			whole += least;
+			if (!self.hasAlpha) {
+				TiffDecoder.makeOpaque(image, top, most);
+			}
+			known.add(least, check);
+			known.add(most - least, check, false);
+			known.skip(rows - most);
 		}
 		if (self.hasAlpha && self.isPremultiplied) {
 			TiffDecoder.unmultiply(image);
 		}
-		string? problem = unpacker.problem;
-		if (problem != null) {
-			if (whole == 0) {
-				throw FormatError(problem);
-			}
-			image.clearFrom(whole);
-			image.damaged(problem, whole);
-		}
-		return image;
+		return known.finish(image);
 	}
 
-	private static void fillOpaque(ImageBuffer image) {
-		for (i64 y = 0; y < image.height; y += 1) {
-			for (i64 x = 0; x < image.width; x += 1) {
-				image.setPixelF32(x, y, f32x4(0.0, 0.0, 0.0, 1.0));
-			}
+	/// Makes `rows` rows from the row `top` on opaque, if the image has alpha. TIFF has formats without alpha that only an image
+	/// format with it holds: those of 16 bits, and floats.
+	private static void makeOpaque(ImageBuffer image, i64 top, i64 rows) {
+		i64 first = top * image.width;
+		i64 end = first + rows * image.width;
+		switch (image.format) {
+			case PixelFormat.RGBA16:
+				for (i64 i = first; i < end; i += 1) {
+					CodecOps.writeU16LE(image.bytes, i * 8 + 6, 65535);
+				}
+			case PixelFormat.RGBA16F:
+				for (i64 i = first; i < end; i += 1) {
+					CodecOps.writeU16LE(image.bytes, i * 8 + 6, TIFF_HALF_FLOAT_ONE);
+				}
+			case PixelFormat.RGBA32F:
+				for (i64 i = first; i < end; i += 1) {
+					image.floats[i * 4 + 3] = 1.0;
+				}
+			default:
+				return;
 		}
 	}
 
@@ -396,10 +416,12 @@ public class TiffCodec {
 		return TiffDecoder(bytes).info();
 	}
 
-	/// Decodes a TIFF into at most `maxBytes` bytes: to 8 bits, or `RGBA16`, `RGBA16F`, `RGBA32F` or `R32F` as the file has them.
+	/// Decodes a TIFF into at most `maxBytes` bytes: to 8 bits, or `RGBA16`, `RGBA16F`, `RGBA32F` or `R32F` as the file has them. A
+	/// strip or tile that is being unpacked may take as many bytes again.
 	///
-	/// A file whose pixels were cut off or damaged gives the picture as far as it goes: the image's `problem` says so, its first
-	/// `completeRows` rows are whole, and those after them are empty. Without any whole row it is an error.
+	/// A file whose pixels were cut off or damaged gives the picture as far as it goes: the image's `problem` says so, and its first
+	/// `completeRows` rows are whole. Deflate has a checksum at the end of each strip or tile, so the rows of one that was cut off
+	/// or is damaged are shown and don't count. What the file has nothing for is empty. Without any row it is an error.
 	///
 	/// The pixels are as the file stores them, which can be sideways: `orientation` says how, and `upright` turns them.
 	public static ImageBuffer decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
