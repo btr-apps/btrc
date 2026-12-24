@@ -164,13 +164,13 @@ void main() {{
 	Console.print(envRes.isSuccess && envRes.stdout == "wg-42:strict");
 
 	// 4. cwd runs child in requested directory without mutating parent cwd
-	ProcessOutput beforeCwd = Process.run("/bin/pwd");
-	ProcessOutput inSub = Process.run("/bin/pwd", null, null, "{sub_real}");
-	ProcessOutput afterCwd = Process.run("/bin/pwd");
+	ProcessOutput beforeCwd = Process.run("pwd");
+	ProcessOutput inSub = Process.run("pwd", null, null, "{sub_real}");
+	ProcessOutput afterCwd = Process.run("pwd");
 	Console.print(inSub.isSuccess && inSub.stdout.trim() == "{sub_real}" && beforeCwd.stdout == afterCwd.stdout);
 
 	// 5. Small stdinData piped into cat
-	ProcessOutput smallCat = Process.run("/bin/cat", null, null, null, "hello-wireguard-stdin".toBytes());
+	ProcessOutput smallCat = Process.run("cat", null, null, null, "hello-wireguard-stdin".toBytes());
 	Console.print(smallCat.isSuccess && smallCat.stdout == "hello-wireguard-stdin");
 
 	// 6. Large stdinData (>128 KiB) echoed back via cat concurrently without pipe deadlock
@@ -179,7 +179,7 @@ void main() {{
 	for (i64 i = 0; i < bigLen; i += 1) {{
 		bigIn[i] = u8(65 + (i % 26));
 	}}
-	ProcessOutput bigCat = Process.run("/bin/cat", null, null, null, bigIn);
+	ProcessOutput bigCat = Process.run("cat", null, null, null, bigIn);
 	Console.print(bigCat.isSuccess && bigCat.stdout.length == bigLen && bigCat.stdout.byteAt(0) == 65 && bigCat.stdout.byteAt(bigLen - 1) == u8(65 + ((bigLen - 1) % 26)));
 
 	// 7. Large stdinData into child that exits immediately (must NOT crash with SIGPIPE!)
@@ -190,13 +190,13 @@ void main() {{
 	ProcessOutput fastOk = Process.run("/bin/sh", ["-c", "printf 'fast'"], null, null, null, 2000);
 	bool timedOutOk = false;
 	try {{
-		Process.run("/bin/sleep", ["5"], null, null, null, 80);
+		Process.run("sleep", ["5"], null, null, null, 80);
 	}} catch (SystemError e) {{
 		timedOutOk = e.kind == SystemErrorKind.TimedOut;
 	}}
 	bool bigStdinTimedOutOk = false;
 	try {{
-		Process.run("/bin/sleep", ["5"], null, null, bigIn, 80);
+		Process.run("sleep", ["5"], null, null, bigIn, 80);
 	}} catch (SystemError e) {{
 		bigStdinTimedOutOk = e.kind == SystemErrorKind.TimedOut;
 	}}
@@ -357,7 +357,9 @@ void main() {
                 "\tConsole.print(ApplicationDirectories.configDir(\"btrvpn\", TargetOs.Windows, env));\n"
                 "}\n"
             )
-            for tgt in ("ios", "ipados", "windows", "web"):
+            # The iOS bindings read Apple's headers, which only a Mac has.
+            own = ("ios", "ipados") if sys.platform == "darwin" else ("linux",)
+            for tgt in (*own, "windows", "web"):
                 with self.subTest(target=tgt):
                     r_sys = build(sys_copy, td / f"store_sys_{tgt}", target=tgt, jobs=2, check_only=True)
                     self.assertEqual(r_sys.diagnostics, [], r_sys.diagnostics)

@@ -565,9 +565,11 @@ class InteropPackagesTests(unittest.TestCase):
                 })
                 r_lin = build.build(lin_pkg, tmp / "store_lin", jobs=2, language=SPEC, target="linux")
                 self.assertEqual(r_lin.diagnostics, [], r_lin.diagnostics)
-                self.assertTrue(any("LinuxExtra" in p for p in r_lin.outputs), r_lin.outputs)
+                # A Linux host also links the program. Either way, the C is in the target's folder.
+                lin_c = sorted(str(p) for p in (lin_pkg / "build" / "linux").rglob("*.c"))
+                self.assertTrue(any("LinuxExtra" in p for p in lin_c), lin_c)
                 if unw:
-                    for c_file in r_lin.outputs:
+                    for c_file in lin_c:
                         if "Interop.Posix" in c_file or "LinuxApp" in c_file:
                             cp = subprocess.run(
                                 [unw, "--target=x86_64-linux-gnu", "-std=c11", "-pedantic-errors",

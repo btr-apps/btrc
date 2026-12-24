@@ -1,9 +1,11 @@
 """Tests for build profiles (default, debug, release, live) and target-driven `#line` debug info."""
 
 import re
+import struct
 import subprocess
 import sys
 import unittest
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -11,6 +13,19 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from test_build import HELLO, Workspace  # noqa: E402
+
+
+def compressed_sections(obj: bytes) -> bytes:
+    """The sections that the compiler compressed in a 64-bit ELF object file, as gcc can do with debug info."""
+    if not obj.startswith(b"\x7fELF"):
+        return b""
+    (table,), (size, count) = struct.unpack_from("<Q", obj, 40), struct.unpack_from("<HH", obj, 58)
+    out = b""
+    for at in range(table, table + size * count, size):
+        flags, _, start, length = struct.unpack_from("<4Q", obj, at + 8)
+        if flags & 0x800:  # SHF_COMPRESSED: a header of 24 bytes, then a zlib stream
+            out += zlib.decompress(obj[start + 24:start + length])
+    return out
 
 
 class ProfilesAndLines(unittest.TestCase):
@@ -39,7 +54,7 @@ class ProfilesAndLines(unittest.TestCase):
         self.assertIn('#line 6 "Program.btrc"', live_c)
         # Debug object embeds the btrc source filename in debug info.
         obj = (ws.package / "build" / "objects" / "c-debug" / "Hello.Program.o").read_bytes()
-        self.assertIn(b"Program.btrc", obj)
+        self.assertIn(b"Program.btrc", obj + compressed_sections(obj))
 
     def test_moving_function_in_debug_profile_reuses_check_cache(self):
         ws = Workspace(self)
