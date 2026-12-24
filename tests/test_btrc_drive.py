@@ -230,7 +230,7 @@ void main() {
 
 		// Layers: a stage with a button, and over it a panel with a label -> zero false overlap!
 		View layerStage = UI.column([]);
-		View hudPanel = UI.surface(UI.text("Live 120Hz").id("hud_lbl"), MaterialKind.Hud).size(220, 36).align(LayoutAlign.End);
+		View hudPanel = UI.surface(UI.label("Live 120Hz").id("hud_lbl"), MaterialKind.Hud).size(220, 36).align(LayoutAlign.End);
 		UI.layers([layerStage, hudPanel]).grow().mount(ses.host, win);
 		Handle<View> stageBtn = ses.host.createNode(ControlKind.Button, "stage_btn");
 		ses.tree.setTitle(stageBtn, "Stage");
@@ -418,8 +418,9 @@ void main() {
 			TestDir td = TestDir.create("aqa_");
 			try {
 				ViewTree tree = ses.tree;
-				Handle<View> btn = Expect.notNull(tree.findByTag("go"));
-				Handle<View> stage = Expect.notNull(tree.findByTag("stage"));
+				Handle<View> btn = tree.findByTag("go");
+				Handle<View> stage = tree.findByTag("stage");
+				Expect.isTrue(!btn.isNone && !stage.isNone);
 
 				QaSuite qa = QaSuite("AppFSM", "idle", () => { tree.setTitle(btn, "Start"); }, () => tree.titleOf(btn) == "Stop" ? "running" : "idle")
 					.addEdge("idle", "start", "running", () => { tree.setTitle(btn, "Stop"); })
@@ -481,7 +482,7 @@ void main() {
 				drawer.applyReport(ses.host, gr, goals.milestones);
 				Expect.equal(tree.nodeCount, nodesBeforeRefresh);
 				drawer.applyReport(ses.host, gr, [MilestoneSpec("m1", "Renamed Core", 1)]);
-				Expect.equalText(tree.textOf(Expect.notNull(tree.findByTag(scopedTag("goals_a", "ms_0")))), "Renamed Core");
+				Expect.equalText(tree.textOf(tree.findByTag(scopedTag("goals_a", "ms_0"))), "Renamed Core");
 				drawer.setThemeMode(ses.host, ThemeMode.HighContrast);
 				Expect.equal(drawer.themeMode, ThemeMode.HighContrast);
 				drawer.setOpen(ses.host, false);
@@ -533,7 +534,7 @@ import Library.Core.Collections.Handle;
 import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.Net.UnixSocket;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.Testing.Expect;
 import Library.Testing.TestRunner;
 import Library.Testing.UI.UiDriver;
@@ -625,17 +626,17 @@ void main() {
 			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":7,\\"method\\":\\"tools/list\\"}"))["error"])))["code"]))), MCP_ERR_INTERNAL);
 			// Focused Button must not steal default targets; new setTheme/setScale/setSlider/toggleSwitch RPCs + validation
 			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":8,\\"method\\":\\"textInput\\",\\"params\\":{\\"text\\":\\"hi\\"}}");
-			Expect.equal(target.lastTargetHandle, u64(2));
+			Expect.isTrue(target.lastTargetHandle == Handle(2));
 			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":9,\\"method\\":\\"scroll\\",\\"params\\":{\\"deltaY\\":12}}");
-			Expect.equal(target.lastTargetHandle, u64(3));
+			Expect.isTrue(target.lastTargetHandle == Handle(3));
 			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":10,\\"method\\":\\"setTheme\\",\\"params\\":{\\"mode\\":\\"high_contrast\\"}}");
 			Expect.equal(target.activeTheme, ThemeMode.HighContrast);
 			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":11,\\"method\\":\\"setScale\\",\\"params\\":{\\"scale\\":1.5}}");
 			Expect.near(target.activeScale, 1.5, 1e-6);
 			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":12,\\"method\\":\\"setSlider\\",\\"params\\":{\\"value\\":0.75}}");
-			Expect.isTrue(target.lastTargetHandle == u64(4) && Math.absFloat(target.lastSliderVal - 0.75) < 1e-6);
+			Expect.isTrue(target.lastTargetHandle == Handle(4) && Math.absFloat(target.lastSliderVal - 0.75) < 1e-6);
 			Map<string, JSONValue> togOk = Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":13,\\"method\\":\\"toggleSwitch\\",\\"params\\":{\\"checked\\":true}}"))["result"])));
-			Expect.isTrue(target.lastTargetHandle == u64(5) && target.toggleCount == 1 && JSON.asBool(togOk["checked"] || JSONValue.Null) == true);
+			Expect.isTrue(target.lastTargetHandle == Handle(5) && target.toggleCount == 1 && JSON.asBool(togOk["checked"] || JSONValue.Null) == true);
 			target.rejectToggle = true;
 			Map<string, JSONValue> togFail = Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":16,\\"method\\":\\"toggleSwitch\\",\\"params\\":{\\"checked\\":true}}"))["result"])));
 			Expect.isTrue(JSON.asBool(togFail["dispatched"] || JSONValue.Null) == false && !togFail.has("checked"));

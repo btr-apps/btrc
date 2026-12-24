@@ -6,6 +6,7 @@ import Library.Crypto.SystemRandom;
 import Library.Crypto.X509;
 import Library.Crypto.X509Identity;
 import Library.Crypto.X509Key;
+import Library.Net.TlsBlocks;
 import Library.Net.TlsConfig;
 import Library.Net.TlsKeySchedule;
 import Library.Net.TlsRecord;
@@ -121,8 +122,8 @@ class TlsHandshake {
 
 	/// Verifies a peer `CertificateVerify` message with strict TLS 1.3 curve-hash and RSA-PSS SPKI binding.
 	static void checkCertificateVerify(X509PublicKey pubKey, bool peerIsServer, MemoryRange<u8> preCvHash, MemoryRange<u8> cvBody) {
-		TlsCursor cvr = TlsCursor(cvBody);
-		TlsSignatureScheme? sigScheme = tlsSignatureSchemeFromWire(cvr.readU16BE());
+		TlsReader reader = TlsReader(cvBody);
+		TlsSignatureScheme? sigScheme = tlsSignatureSchemeFromWire(reader.readU16BE());
 		if (sigScheme == null || !tlsSchemeAllowedInCertVerify(sigScheme)) {
 			throw TlsError("peer CertificateVerify used disallowed or unsupported signature scheme", TlsAlertDescription.IllegalParameter);
 		}
@@ -134,11 +135,10 @@ class TlsHandshake {
 				throw TlsError("rsaEncryption certificate requires rsa_pss_rsae_* scheme in CertificateVerify", TlsAlertDescription.IllegalParameter);
 			}
 		}
-		i64 sigLen = i64(cvr.readU16BE());
-		MemoryRange<u8> sigBytes = cvr.readBytes(sigLen);
-		cvr.expectEnd();
+		MemoryRange<u8> signature = reader.readBlock(2);
+		reader.expectEnd();
 		MemoryRange<u8> cvContent = TlsKeySchedule.buildCertificateVerifyContent(peerIsServer, preCvHash);
-		if (!pubKey.verifySignature(tlsSignatureSchemeToX509(sigScheme), cvContent, sigBytes, -1, true)) {
+		if (!pubKey.verifySignature(tlsSignatureSchemeToX509(sigScheme), cvContent, signature, -1, true)) {
 			throw TlsError("peer CertificateVerify signature verification failed", TlsAlertDescription.DecryptError);
 		}
 	}

@@ -13,7 +13,8 @@ from . import bind_handles as bhand
 from .bind_com import emit_com_calls
 from .bind_rec import emit_record, is_id, norm_c_abi, resolve_params, resolve_scalar_result
 from .bind_report import check_bind, dispatch_params, takes_context
-from .bind_rules import format_c_abi, resolve_alias
+from .bind_resources import with_resources
+from .bind_rules import checked, format_c_abi, resolve_alias
 from .bind_valrec import emit_value_record, order_records, rec_tag_aliases, register_value_records
 from .conventions import (C_ABI_RE, BindingError, ClassifiedModule, Convention, HandleSpec, RawFunc, RawUnit,
                           Surface)
@@ -22,20 +23,8 @@ OBJC_SEL_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_:]*\Z")
 OBJC_ENC_RE = re.compile(r"\A[vBcCsSiIqQfd@:#^*?:\[\]0-9]+\Z")
 UUID_RE = re.compile(r"\A([0-9A-Fa-f]{8})-([0-9A-Fa-f]{4})-([0-9A-Fa-f]{4})-([0-9A-Fa-f]{4})-([0-9A-Fa-f]{12})\Z")
 CLOSED_VAL_RE = re.compile(r"\A(?:-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?|0x[0-9A-Fa-f]+|)\Z")
-REC_KEYS = frozenset({"name", "c-type", "by-value", "alloc", "destroy", "release", "closes", "fields",
-                      "handle-pattern", "handle-c-type", "view", "array", "array-handle-pattern",
-                      "array-handle-c-type"})
-HARR_KEYS = frozenset({"name", "handle", "c-type", "handle-pattern", "handle-c-type"})
-CB_KEYS = frozenset({"name", "sig-type", "mode", "c-result", "result", "closed-value", "realtime", "thread",
-                     "contextless", "params", "calls"})
-DEL_KEYS = frozenset({"name", "objc-name", "super", "protocols", "thread", "handle-pattern", "handle-c-type",
-                      "methods"})
-COM_SINK_KEYS = frozenset({"name", "iids", "handle-pattern", "handle-c-type", "methods"})
-COM_CALL_KEYS = frozenset({"name", "handle", "slot", "c-result", "result", "result-handle", "result-view",
-                           "nullable", "status", "realtime", "params", "length"})
 DEL_M_KEYS = frozenset({"name", "selector", "c-result", "result", "closed-value", "encoding", "params"})
 COM_M_KEYS = frozenset({"name", "c-result", "result", "closed-value", "params"})
-THREAD_VALS = frozenset({"", "ui", "worker"})
 
 
 def parse_guid_bytes(raw: str) -> str:
@@ -47,55 +36,6 @@ def parse_guid_bytes(raw: str) -> str:
     tail = bytes.fromhex(m.group(4) + m.group(5))
     bs = [*d1.to_bytes(4, "little"), *d2.to_bytes(2, "little"), *d3.to_bytes(2, "little"), *tail]
     return ", ".join(str(b) for b in bs)
-
-
-def validate_entry(entry: dict) -> str | None:
-    """Validates optional `records`, `callbacks`, `delegates`, `com-sinks`, and `com-calls` tables."""
-    specs = (("records", REC_KEYS), ("handle-arrays", HARR_KEYS), ("callbacks", CB_KEYS), ("delegates", DEL_KEYS),
-             ("com-sinks", COM_SINK_KEYS), ("com-calls", COM_CALL_KEYS))
-    for key, allowed in specs:
-        if key not in entry:
-            continue
-        items = entry[key]
-        if not isinstance(items, list) or not all(isinstance(x, dict) for x in items):
-            return f"binding field '{key}' must be a list of tables"
-        for it in items:
-            if extra := sorted(set(it) - allowed):
-                return f"binding '{key}' entry has unknown field '{extra[0]}'"
-            if not is_id(it.get("name", "")):
-                return f"binding '{key}' entry requires valid identifier 'name'"
-            if key in ("callbacks", "delegates") and it.get("thread", "") not in THREAD_VALS:
-                return f"binding '{key}' entry '{it['name']}' has unknown thread '{it.get('thread')}'"
-            if key == "records":
-                if (not C_ABI_RE.match(str(it.get("c-type", ""))) or "*" in str(it.get("c-type", ""))
-                        or any(k in it and type(it[k]) is not bool for k in ("view", "array", "alloc", "closes"))):
-                    return f"record '{it['name']}' has invalid c-type/view/array/alloc/closes"
-            if key == "handle-arrays" and (not is_id(it.get("handle", ""))
-                                           or ("c-type" in it and not C_ABI_RE.match(str(it["c-type"])))):
-                return f"handle-array '{it['name']}' requires valid 'handle' and optional C ABI 'c-type'"
-            if key == "callbacks" and (
-                    it.get("mode", "c") not in ("c", "objcBlock")
-                    or ("realtime" in it and type(it["realtime"]) is not bool)
-                    or not isinstance(it.get("calls", []), list)
-                    or ("contextless" in it and (type(it["contextless"]) is not bool
-                                                 or (it["contextless"] and (it.get("mode", "c") != "c"
-                                                                            or bool(it.get("realtime"))))))):
-                return f"callback '{it['name']}' has invalid mode, realtime, contextless or calls setting"
-            if key == "delegates" and (
-                    not is_id(it.get("objc-name", ""))
-                    or ("protocols" in it and (not isinstance(it["protocols"], list)
-                                               or not all(isinstance(p, str) for p in it["protocols"])))):
-                return f"delegate '{it['name']}' requires valid 'objc-name' and string-list 'protocols'"
-            if key == "com-sinks" and (
-                    not isinstance(iids := it.get("iids", []), list)
-                    or not all(isinstance(u, str) and UUID_RE.match(u) for u in iids)):
-                return f"com-sink '{it['name']}' requires valid UUID 'iids' list"
-            if key == "com-calls" and (
-                    type(it.get("slot")) is not int or it["slot"] < 0 or not is_id(it.get("handle", ""))
-                    or any(k in it and type(it[k]) is not bool for k in ("realtime", "nullable"))
-                    or any(k in it and not is_id(it[k]) for k in ("result-handle", "result-view"))):
-                return f"com-call '{it['name']}' has invalid slot/handle/result/flag"
-    return None
 
 
 def _compile_pat(pat: str, name: str) -> None:
@@ -122,7 +62,8 @@ def collect_views(entry: dict, surf: Surface) -> dict[str, str]:
 
 def prepare_convention(conv: Convention, entry: dict, surf: Surface,
                        unit: RawUnit | None = None) -> tuple[Convention, set[str]]:
-    """Augments `conv` with synthetic handle rules for declared records, arrays, delegates, and COM sinks."""
+    """Augments `conv` with synthetic handle rules for declared records, arrays, delegates, and COM sinks, and with what
+    the entry says of C types: its resources, which of their values are errors, and what never reports one."""
     extra_handles = []
     skip = set()
     tmaps, has_valrec = register_value_records(conv, entry, unit)
@@ -169,9 +110,13 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface,
             extra_handles.append({"pattern": pat, "name": it["name"], "ownership": "rec_alloc", "rawType": ptr_t,
                                   "cType": norm_c_abi(it.get("handle-c-type", c_vp), "handle-c-type"),
                                   "unify": t_b, "_synthetic": t_b})
-    if not extra_handles and not has_valrec and not skip:
+    handles = with_resources(conv, entry, unit, surf) if entry.get("resources") else conv.handles
+    rules = [{"kind": "status", "types": each, **checked(check)} for each, check in entry.get("errors", {}).items()]
+    if "infallible" in entry:
+        rules.append({"kind": "infallible", "symbols": ",".join(entry["infallible"])})
+    if not extra_handles and handles is conv.handles and not has_valrec and not skip and not rules:
         return conv, skip
-    return replace(conv, type_maps=tmaps, handles=[*extra_handles, *conv.handles]), skip
+    return replace(conv, type_maps=tmaps, handles=[*extra_handles, *handles], rules=[*rules, *conv.rules]), skip
 
 
 def _enc_map(surf: Surface) -> dict[str, str]:
@@ -234,6 +179,8 @@ def _emit_callback(surf: Surface, conv: Convention, cb: dict, unit: RawUnit,
     cp, wp = lambda k: surf.part("cb", k), lambda k: surf.part("wrapper", k)
     raw_void = surf.part("module", "rawVoid")
     name, mode, ctxless = cb["name"], cb.get("mode", "c"), bool(cb.get("contextless", False))
+    check_bind(ctxless and (mode != "c" or bool(cb.get("realtime"))),
+               f"callback '{name}' has invalid mode, realtime, contextless or calls setting")
     check_bind(name in reserved or name in used_top, f"callback '{name}' collides with reserved or existing symbol")
     used_top.add(name)
     rt, thread, has_ctx = bool(cb.get("realtime")), cb.get("thread", ""), takes_context(cb)

@@ -16,8 +16,9 @@ LANGUAGE = os.path.join(ROOT, "spec")
 
 # Environment the C compiler reads besides its arguments: Nix's compiler wrapper takes flags from some of
 # these, and others say where headers, libraries and programs are, so they're part of the compiler's identity.
-COMPILER_ENVIRONMENT = ("BTRC_CC", "NIX_CFLAGS", "NIX_LDFLAGS", "NIX_CC", "NIX_HARDENING", "SDKROOT", "DEVELOPER_DIR",
-                        "MACOSX_DEPLOYMENT_TARGET", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH")
+COMPILER_ENVIRONMENT = ("BTRC_CC", "BTRC_AR", "NIX_CFLAGS", "NIX_LDFLAGS", "NIX_CC", "NIX_HARDENING", "SDKROOT",
+                        "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
+                        "LIBRARY_PATH", "PKG_CONFIG")
 
 # How a file begins that btrc keeps for itself, in a store or in a build folder. What begins in another way counts as
 # not there, so this is another number whenever one of those files has something else in it.
@@ -33,9 +34,11 @@ class Step:
 
 
 class Result:
-    __slots__ = ("steps", "diagnostics", "executable", "files_read", "lookups", "seconds", "in_workers", "outputs")
+    __slots__ = ("steps", "diagnostics", "executable", "files_read", "lookups", "seconds", "in_workers", "outputs",
+                 "why")
 
-    def __init__(self, steps, diagnostics, executable, files_read, lookups, seconds, in_workers=0, outputs=()):
+    def __init__(self, steps, diagnostics, executable, files_read, lookups, seconds, in_workers=0, outputs=(),
+                 why=""):
         self.steps: list[Step] = steps
         self.diagnostics: list[str] = diagnostics
         self.executable: str | None = executable
@@ -43,7 +46,8 @@ class Result:
         self.lookups: int = lookups  # jobs looked up in the cache
         self.seconds: float = seconds
         self.in_workers: int = in_workers  # jobs run in subinterpreter workers
-        self.outputs: tuple[str, ...] = tuple(outputs)  # emitted target output files (for non-linked targets)
+        self.outputs: tuple[str, ...] = tuple(outputs)  # emitted target output files, or what goes with the program
+        self.why: str = why  # why the C compiler can't make a program for the target
 
     def ran(self) -> list[str]:
         return [f"{step.stage} {step.name}" for step in self.steps if step.ran]
@@ -56,7 +60,8 @@ class Inputs:
         self.package, self.language, self.roots, self.target, self.profile, self.check_only = (
             package, language, (package,), target, profile, check_only)
         python = sorted(engine_files(ENGINE))
-        btrd = sorted(p for p in sources(language, language, (".btrd",)) if p != os.path.join(language, "schema.btrd"))
+        btrd = sorted(p for p in sources(language, language, (".btrd", ".toml"))
+                      if p != os.path.join(language, "schema.btrd"))
         self.engine = python + [META] + btrd
         # What each engine file is called in the engine's identity, the same in every checkout.
         self.labels = {**{p: os.path.relpath(p, ENGINE) for p in python},
@@ -109,7 +114,7 @@ def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 3
                 if unchanged(last, inputs, store, resolved, profile):
                     steps = [Step(stage, name, False) for stage, name in last["steps"]]
                     return Result(steps, last["diagnostics"], last["executable"], 0, 0,
-                                  time.perf_counter() - started, outputs=last["outputs_list"])
+                                  time.perf_counter() - started, outputs=last["outputs_list"], why=last["why"])
             if check_only or lock is not None:
                 break
             lock = alone(package)  # and then it looks again: the build that it waited for can have done its work

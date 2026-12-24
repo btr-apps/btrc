@@ -27,7 +27,7 @@ from tests import real_headers
 from manifests import manifest, tables
 
 TOOL = r"""import Library.Core.Time.{Duration, Timer};
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.Directory;
 import Library.System.Env;
 import Library.System.File;
@@ -189,9 +189,9 @@ void run(string command, string a, string b) {
 	} else if (command == "clock") {
 		Console.print(Clock.monotonicNanos());
 	} else if (command == "allocations") {
-		Stopwatch watch = Clock.stopwatch();
-		Deadline deadline = Clock.deadlineAfter(Duration.fromSeconds(60));
-		BudgetTimer budget = Clock.budgetTimer(Duration.fromSeconds(60));
+		Stopwatch watch = Stopwatch.startNew();
+		Deadline deadline = Deadline.after(Duration.fromSeconds(60));
+		BudgetTimer budget = BudgetTimer(Duration.fromSeconds(60));
 		i64 start = Runtime.allocationCount();
 		i64 sum = 0;
 		for (i32 i = 0; i < 100; i += 1) {

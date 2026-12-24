@@ -6,7 +6,7 @@ import Library.Core.Errors.ErrorCodes;
 import Library.Interop.Windows.WidePath;
 import Library.Interop.Windows.WideString;
 import Library.Interop.Windows.Win32;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.File;
 import Library.System.FileBackend;
 import Library.System.Path;

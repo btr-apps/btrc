@@ -34,8 +34,8 @@ public string textIn(Unit unit, f64 value) {
 
 /// A number with a range: a slider, a knob, an automation lane and MCP all read it from here. `commands.number` makes one.
 public class Parameter extends Field<f64> {
-	public ParameterRange range { get; private set; }
-	public Unit unit { get; private set; }
+	public const ParameterRange range;
+	public const Unit unit;
 
 	public Parameter(Commands commands, string name, string label, ParameterRange range, Unit unit = Unit.None, Function<f64()>? read = null, Function<void(f64)>? write = null) {
 		super(commands, name, label, ParameterKind.Number, f"From {range.minimum} to {range.maximum}", range.initial, read, write);
@@ -65,7 +65,7 @@ public class Parameter extends Field<f64> {
 /// One of several options, whose number from 0 is the value. `commands.choice` makes one.
 public class Choice extends Field<i64> {
 	/// What a person picks from. A call of the command gives one of these texts.
-	public Vector<string> options { get; private set; }
+	public const Vector<string> options;
 
 	public Choice(Commands commands, string name, string label, Vector<string> options, i64 initial = 0, Function<i64()>? read = null, Function<void(i64)>? write = null) {
 		super(commands, name, label, ParameterKind.Text, f"One of {string.join(options, ", ")}", initial, read, write);

@@ -8,7 +8,7 @@ import Library.Core.Memory;
 public class Thread {
 	/// Runs `entry` on a new thread of the system, and returns whether there is one. Once the thread has let go of `entry`,
 	/// it sets `isOver` to 1 and wakes all who wait for that. `isOver` is a field of `owner`, which the thread keeps until
-	/// then. No field of `owner` can be an object: the cycle collector no longer counts the thread when it lets go.
+	/// then. The thread lets go of it last, so an object in one of its fields could outlive the wait.
 	@blocking(spawn) @allocates @native static bool start(@send Function<void()> entry, Ending owner, AtomicCell<i32> isOver);
 
 	/// Sleeps while `cell` is `expected`, until a wake-up comes or `nanos` nanoseconds have passed. It can also end early,

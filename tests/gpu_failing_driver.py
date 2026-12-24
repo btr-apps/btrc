@@ -597,7 +597,7 @@ def kernels_source(rules_main: str) -> str:
 def failing_source(rules_main: str, stage: str, kinds: str, stage_src: str = "") -> str:
     """The program that gets its shaders like `rules_main`, and its devices from the expression `stage`, whose class can
     be in `stage_src`."""
-    imports = "import Library.System.Clock;\nimport Library.GPU.NativeDevice;\nimport Library.GPU.OpenResources;\nimport Library.GPU.Queue;\n"
+    imports = "import Library.Core.Time.Clock;\nimport Library.GPU.NativeDevice;\nimport Library.GPU.OpenResources;\nimport Library.GPU.Queue;\n"
     main = f"\nvoid main() {{\n\tdrawUnasked({stage});\n\tfailEverything(() => {stage}, () => kernels(), [{kinds}]);\n\tcountLeft();\n}}\n"
     return imports + RULES_SRC + FAILING_SRC + stage_src + kernels_source(rules_main) + main
 

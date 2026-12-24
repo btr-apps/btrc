@@ -114,7 +114,7 @@ def _make_synthetic_pecoff() -> bytes:
 class TestLibrarySystem(unittest.TestCase):
     def test_tables_error_path_and_env_clock(self):
         lines = _run_prog("""import Library.Core.Time.{Duration, Timer};
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.Env;
 import Library.Core.Errors.ErrorCodes;
 import Library.Core.Errors.HostErrors;
@@ -181,9 +181,9 @@ void main() {
 	Console.print(boolOk);
 	Console.print(Process.pid() > 0 && Process.parentPid() > 0 && Env.pageSize() >= 4096 && Runtime.cpuCount() >= 1 && !Env.hostName().isEmpty);
 
-	Stopwatch sw = Clock.stopwatch();
-	Deadline dl = Clock.deadlineAfter(Duration.fromMillis(500));
-	BudgetTimer bt = Clock.budgetTimer(Duration.fromMillis(500));
+	Stopwatch sw = Stopwatch.startNew();
+	Deadline dl = Deadline.after(Duration.fromMillis(500));
+	BudgetTimer bt = BudgetTimer(Duration.fromMillis(500));
 	Clock.sleep(Duration.fromMillis(15));
 	Console.print(sw.elapsed().totalNanos >= 10000000 && !dl.isExpired && !bt.isExpired && Clock.unixSeconds() > 1700000000);
 
@@ -910,9 +910,8 @@ void main() {
             (pkg / "btrc.toml").write_text(manifest("CrossTargetCheck", "Library.Core", "Library.System", "Library.Net"))
             (pkg / "Main.btrc").write_text(
                 "import Library.Net.{Http, HttpStatus, IpAddr, MimeType, UnixSocket, Url};\n"
-                "import Library.Core.Errors.ErrorCodes;
-import Library.Core.Errors.HostErrors;
-import Library.System.{CLI, Path, PlatformTable, ProcessMetrics, SignalTable, Symbols, TerminalTable};\n\n"
+                "import Library.Core.Errors.ErrorCodes;\nimport Library.Core.Errors.HostErrors;\n"
+                "import Library.System.{CLI, Path, PlatformTable, ProcessMetrics, SignalTable, Symbols, TerminalTable};\n\n"
                 "void main() {\n"
                 "\tstring p = Path.join(\"/a\", \"b.txt\");\n"
                 "\tUrl u = Url.parse(\"https://example.com/\" + p);\n"

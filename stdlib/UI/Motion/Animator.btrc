@@ -1,611 +1,355 @@
-//! Animator: preallocated SoA pool of analytical damped springs and cubic-bezier curves.
+//! Animator: values of nodes that move to a target, on a spring or along a curve, by the time that was measured.
 //!
-//! Steps purely over live measured `dtSeconds` with zero hardcoded refresh rates (60Hz/120Hz),
-//! preserves exact position and velocity across mid-flight interruptions, respects `reduceMotion`
-//! by snapping immediately, and auto-reclaims settled slots with zero `@realtime` allocations.
+//! A fixed number of places is made once, and `tick` allocates nothing. An animation that gets a new target on its way goes
+//! on from where it is, a spring with the speed that it has. With `reduceMotion` a value is at its target at once.
 
 import Library.Core.Collections.Handle;
+import Library.Core.Math.Curve;
 import Library.UI.View.View;
 
 const i64 DEFAULT_ANIMATOR_CAPACITY = 128;
 const i64 MAX_ANIMATOR_CAPACITY = 16384;
 const f64 SPRING_EPS = 1.0e-6;
-const f64 BEZIER_EPS = 1.0e-6;
 
-/// Motion curve kind stored in each `Animator` slot.
-public enum MotionKind : u8 { None = 0, Spring = 1, CubicBezier = 2 }
+/// A damped spring. It rests, and its animation ends, when it is closer to the target than `restDelta` and slower than
+/// `restVelocity`.
+public struct Spring {
+	public f64 stiffness;
+	public f64 damping;
+	public f64 mass;
+	public f64 restDelta;
+	public f64 restVelocity;
 
-/// Physical parameters for an analytical damped harmonic oscillator spring.
-public struct SpringSpec {
-	private f64 kStiffness;
-	private f64 cDamping;
-	private f64 mMass;
-	private f64 rDelta;
-	private f64 rVel;
-
-	public SpringSpec(f64 stiffness = 320.0, f64 damping = 28.0, f64 mass = 1.0, f64 restDelta = 0.001, f64 restVelocity = 0.001) {
+	/// Throws `InvalidArgumentError` for what isn't a number, for a negative damping, and when another value isn't above 0.
+	public Spring(f64 stiffness = 320.0, f64 damping = 28.0, f64 mass = 1.0, f64 restDelta = 0.001, f64 restVelocity = 0.001) {
 		if (!Math.isFinite(stiffness) || !Math.isFinite(damping) || !Math.isFinite(mass) || !Math.isFinite(restDelta) || !Math.isFinite(restVelocity)) {
-			throw InvalidArgumentError("SpringSpec parameters must be finite");
+			throw InvalidArgumentError("the values of a Spring must be finite");
 		}
 		if (stiffness <= 0.0 || damping < 0.0 || mass <= 0.0 || restDelta <= 0.0 || restVelocity <= 0.0) {
-			throw InvalidArgumentError("SpringSpec requires stiffness > 0, damping >= 0, mass > 0, positive rest thresholds");
+			throw InvalidArgumentError("a Spring needs stiffness, mass and rest values above 0, and damping of at least 0");
 		}
-		self.kStiffness = stiffness;
-		self.cDamping = damping;
-		self.mMass = mass;
-		self.rDelta = restDelta;
-		self.rVel = restVelocity;
+		self.stiffness = stiffness;
+		self.damping = damping;
+		self.mass = mass;
+		self.restDelta = restDelta;
+		self.restVelocity = restVelocity;
 	}
 
-	/// Crisp critically-damped interactive response spring.
-	public static SpringSpec snappy() {
-		return SpringSpec(420.0, 41.0, 1.0, 0.001, 0.001);
+	/// Fast, and stops without going past the target.
+	public static Spring snappy() {
+		return Spring(420.0, 41.0);
 	}
 
-	/// Smooth gentle transition spring.
-	public static SpringSpec gentle() {
-		return SpringSpec(180.0, 26.0, 1.0, 0.001, 0.001);
+	/// Slower and soft.
+	public static Spring gentle() {
+		return Spring(180.0, 26.0);
 	}
 
-	/// Playful underdamped spring with mild overshoot.
-	public static SpringSpec bouncy() {
-		return SpringSpec(300.0, 18.0, 1.0, 0.001, 0.001);
+	/// Goes a little past the target and comes back.
+	public static Spring bouncy() {
+		return Spring(300.0, 18.0);
 	}
 
-	@inline @realtime public f64 stiffness { get => self.kStiffness; }
-	@inline @realtime public f64 damping { get => self.cDamping; }
-	@inline @realtime public f64 mass { get => self.mMass; }
-	@inline @realtime public f64 restDelta { get => self.rDelta; }
-	@inline @realtime public f64 restVelocity { get => self.rVel; }
+	/// Where the spring is after `seconds`, and how fast, when it is `away` from its target now and moves with `velocity`. The
+	/// result is exact for any length of time, so the refresh rate makes no difference to the way.
+	@realtime (f64, f64) after(f64 seconds, f64 away, f64 velocity) {
+		f64 natural = Math.sqrt(self.stiffness / self.mass);
+		f64 ratio = self.damping / (2.0 * Math.sqrt(self.stiffness * self.mass));
+		if (ratio < 1.0 - SPRING_EPS) {
+			f64 swing = natural * Math.sqrt(Math.max(SPRING_EPS, 1.0 - ratio * ratio));
+			f64 decay = Math.exp(-ratio * natural * seconds);
+			f64 b = (velocity + ratio * natural * away) / swing;
+			f64 cosine = Math.cos(swing * seconds);
+			f64 sine = Math.sin(swing * seconds);
+			return (decay * (away * cosine + b * sine), decay * ((b * swing - away * ratio * natural) * cosine - (away * swing + b * ratio * natural) * sine));
+		}
+		if (ratio <= 1.0 + SPRING_EPS) {
+			f64 decay = Math.exp(-natural * seconds);
+			f64 b = velocity + natural * away;
+			return (decay * (away + b * seconds), decay * (b - natural * (away + b * seconds)));
+		}
+		// The slow root as a quotient: as a difference, two large numbers would leave few digits of it.
+		f64 spread = natural * Math.sqrt(Math.max(SPRING_EPS, ratio * ratio - 1.0));
+		f64 fast = -ratio * natural - spread;
+		f64 slow = (natural * natural) / fast;
+		f64 slowPart = (velocity - fast * away) / (2.0 * spread);
+		f64 fastPart = away - slowPart;
+		f64 slowDecay = Math.exp(slow * seconds);
+		f64 fastDecay = Math.exp(fast * seconds);
+		return (slowPart * slowDecay + fastPart * fastDecay, slowPart * slow * slowDecay + fastPart * fast * fastDecay);
+	}
 }
 
-/// Parameters for a normalized CSS-style cubic-bezier timing curve `(x1, y1, x2, y2)` over `durationSeconds`.
-public struct BezierSpec {
-	private f64 cx1;
-	private f64 cy1;
-	private f64 cx2;
-	private f64 cy2;
-	private f64 durSec;
+/// A way to the target along `curve`, from (0, 0) to (1, 1), in `seconds`. Make it once and use it for many animations.
+public struct Easing {
+	public Curve curve;
+	public f64 seconds;
 
-	public BezierSpec(f64 x1, f64 y1, f64 x2, f64 y2, f64 durationSeconds) {
-		if (!Math.isFinite(x1) || !Math.isFinite(y1) || !Math.isFinite(x2) || !Math.isFinite(y2) || !Math.isFinite(durationSeconds)) {
-			throw InvalidArgumentError("BezierSpec parameters must be finite");
+	/// Throws `InvalidArgumentError` unless `seconds` is above 0.
+	public Easing(Curve curve, f64 seconds) {
+		if (!Math.isFinite(seconds) || seconds <= 0.0) {
+			throw InvalidArgumentError("an Easing takes a time above 0");
 		}
-		if (x1 < 0.0 || x1 > 1.0 || x2 < 0.0 || x2 > 1.0 || durationSeconds <= 0.0) {
-			throw InvalidArgumentError("BezierSpec requires x1,x2 in [0, 1] and durationSeconds > 0");
-		}
-		self.cx1 = x1;
-		self.cy1 = y1;
-		self.cx2 = x2;
-		self.cy2 = y2;
-		self.durSec = durationSeconds;
+		self.curve = curve;
+		self.seconds = seconds;
 	}
 
-	/// Standard ease-out curve.
-	public static BezierSpec easeOut(f64 durationSeconds = 0.22) {
-		return BezierSpec(0.16, 1.0, 0.3, 1.0, durationSeconds);
+	/// Fast at the start, slow at the end.
+	public static Easing easeOut(f64 seconds = 0.22) {
+		return Easing(Curve.bezier(0.16, 1.0, 0.3, 1.0), seconds);
 	}
 
-	/// Standard ease-in-out curve.
-	public static BezierSpec easeInOut(f64 durationSeconds = 0.25) {
-		return BezierSpec(0.42, 0.0, 0.58, 1.0, durationSeconds);
+	/// Slow at both ends.
+	public static Easing easeInOut(f64 seconds = 0.25) {
+		return Easing(Curve.bezier(0.42, 0.0, 0.58, 1.0), seconds);
 	}
 
-	/// Linear timing curve.
-	public static BezierSpec linear(f64 durationSeconds = 0.2) {
-		return BezierSpec(0.0, 0.0, 1.0, 1.0, durationSeconds);
+	/// The same speed all the way.
+	public static Easing linear(f64 seconds = 0.2) {
+		return Easing(Curve.bezier(0.0, 0.0, 1.0, 1.0), seconds);
 	}
-
-	@inline @realtime public f64 x1 { get => self.cx1; }
-	@inline @realtime public f64 y1 { get => self.cy1; }
-	@inline @realtime public f64 x2 { get => self.cx2; }
-	@inline @realtime public f64 y2 { get => self.cy2; }
-	@inline @realtime public f64 durationSeconds { get => self.durSec; }
 }
 
-/// Fixed-capacity SoA animation engine with `@realtime` zero-alloc `tick(dtSeconds)`.
+/// What moves the value in a place of the `Animator`.
+enum MotionKind : u8 { None = 0, Spring = 1, Easing = 2 }
+
+/// A place of the `Animator`: an animation, or the last value of one that has ended.
+struct Motion {
+	MotionKind kind = MotionKind.None;
+	Handle<View> view;
+	u32 property = 0;
+	f64 from = 0.0;
+	f64 value = 0.0;
+	f64 target = 0.0;
+	f64 velocity = 0.0;
+	/// How long an easing has run, and how long it takes.
+	f64 elapsed = 0.0;
+	f64 seconds = 0.0;
+
+	@noThrow Motion(Handle<View> view, u32 property, f64 value) {
+		self.view = view;
+		self.property = property;
+		self.value = value;
+		self.from = value;
+		self.target = value;
+	}
+}
+
+/// The animations of a session. A place is known by its number, which `animateSpring` and `animateEasing` return. The value
+/// of an animation that has ended stays readable until another one gets its place.
 public class Animator {
-	i64 cap;
-	i64 activeTotal = 0;
-	i64 reclaimedTotal = 0;
-	i64 snapCursor = 0;
-	bool reduceMotionFlag = false;
+	MemoryRange<Motion> motions;
+	/// The spring of each place that has one, and the curve of each place that has an easing.
+	MemoryRange<Spring> springs;
+	Vector<Curve?> curves;
+	/// Where the search for a free place starts, so that a place that just ended is the last one to be used again.
+	i64 next = 0;
+	bool isMotionReduced;
+	/// How many animations run.
+	public i64 activeCount { get; private set; } = 0;
+	/// How many animations have ended since the start.
+	public i64 endedCount { get; private set; } = 0;
 
-	MemoryRange<u8> slotKind;
-	MemoryRange<Handle<View>> targetHandle;
-	MemoryRange<u32> propTag;
-	MemoryRange<f64> currentVal;
-	MemoryRange<f64> startVal;
-	MemoryRange<f64> targetVal;
-	MemoryRange<f64> velocityVal;
-	// Spring: p0=stiffness, p1=damping, p2=mass, p3=restDelta, p4=restVelocity.
-	// Bezier: p0=x1, p1=y1, p2=x2, p3=y2, p4=durationSeconds.
-	MemoryRange<f64> p0;
-	MemoryRange<f64> p1;
-	MemoryRange<f64> p2;
-	MemoryRange<f64> p3;
-	MemoryRange<f64> p4;
-	MemoryRange<f64> elapsedSec;
-
-	/// Creates an `Animator` with `capacity` preallocated SoA animation slots.
+	/// An animator for at most `capacity` animations at the same time.
 	public Animator(i64 capacity = DEFAULT_ANIMATOR_CAPACITY, bool reduceMotion = false) {
 		if (capacity < 1 || capacity > MAX_ANIMATOR_CAPACITY) {
 			throw InvalidArgumentError("Animator capacity out of range");
 		}
-		self.cap = capacity;
-		self.reduceMotionFlag = reduceMotion;
-		self.slotKind = MemoryRange.allocate<u8>(capacity);
-		self.targetHandle = MemoryRange.allocate<Handle<View>>(capacity);
-		self.propTag = MemoryRange.allocate<u32>(capacity);
-		self.currentVal = MemoryRange.allocate<f64>(capacity);
-		self.startVal = MemoryRange.allocate<f64>(capacity);
-		self.targetVal = MemoryRange.allocate<f64>(capacity);
-		self.velocityVal = MemoryRange.allocate<f64>(capacity);
-		self.p0 = MemoryRange.allocate<f64>(capacity);
-		self.p1 = MemoryRange.allocate<f64>(capacity);
-		self.p2 = MemoryRange.allocate<f64>(capacity);
-		self.p3 = MemoryRange.allocate<f64>(capacity);
-		self.p4 = MemoryRange.allocate<f64>(capacity);
-		self.elapsedSec = MemoryRange.allocate<f64>(capacity);
+		self.isMotionReduced = reduceMotion;
+		self.motions = MemoryRange.allocate<Motion>(capacity);
+		self.springs = MemoryRange.allocate<Spring>(capacity);
+		self.curves = Vector<Curve?>(capacity);
+		for (i64 i = 0; i < capacity; i += 1) {
+			self.curves.push(null);
+		}
 	}
 
-	@inline @realtime @range(min = 1) public i64 capacity { get {
-		i64 v = self.cap;
-		return v >= 1 ? v : 1;
-	} }
+	@inline @realtime @range(min = 0) public i64 capacity { get => self.motions.length; }
 
-	@inline @realtime @range(min = 0) public i64 activeCount { get {
-		i64 v = self.activeTotal;
-		return v >= 0 ? v : 0;
-	} }
-
-	@inline @realtime @range(min = 0) public i64 reclaimedCount { get {
-		i64 v = self.reclaimedTotal;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Accessibility Reduce Motion flag (snaps active animations to targets immediately when enabled).
+	/// Whether values go to their targets at once, as the system's setting for reduced motion asks. Animations that run when it
+	/// is turned on end at their targets.
 	@get @inline @realtime public bool reduceMotion() {
-		return self.reduceMotionFlag;
+		return self.isMotionReduced;
 	}
 	@set @realtime public void reduceMotion(bool value) {
-		self.reduceMotionFlag = value;
-		if (!value) {
-			return;
-		}
-		MemoryRange<u8> kinds = self.slotKind;
-		MemoryRange<f64> cur = self.currentVal;
-		MemoryRange<f64> tgt = self.targetVal;
-		MemoryRange<f64> vel = self.velocityVal;
-		for (i64 i = 0; i < kinds.length; i += 1) {
-			if (i < cur.length && i < tgt.length && i < vel.length) {
-				if (kinds[i] != 0) {
-					cur[i] = tgt[i];
-					vel[i] = 0.0;
-					kinds[i] = 0;
-					if (self.activeTotal > 0) {
-						self.activeTotal -= 1;
-					}
-					self.reclaimedTotal += 1;
-				}
+		self.isMotionReduced = value;
+		if (value) {
+			for (i64 i = 0; i < self.motions.length; i += 1) {
+				self.end(i);
 			}
 		}
 	}
 
-	/// Finds the active slot animating `(handle, propTag)`, or `-1` if none.
-	@realtime public i64 findSlot(Handle<View> handle, u32 propTag) {
-		MemoryRange<u8> kinds = self.slotKind;
-		MemoryRange<Handle<View>> hdls = self.targetHandle;
-		MemoryRange<u32> tags = self.propTag;
-		for (i64 i = 0; i < kinds.length; i += 1) {
-			if (i >= 0 && i < kinds.length && i < hdls.length && i < tags.length) {
-				u8 k = kinds[i];
-				Handle<View> h = hdls[i];
-				u32 t = tags[i];
-				if (k != 0 && h == handle && t == propTag) {
-					return i;
-				}
-			}
-		}
-		return -1;
-	}
-
-	@realtime private i64 allocateSlot() {
-		MemoryRange<u8> kinds = self.slotKind;
-		for (i64 i = 0; i < kinds.length; i += 1) {
-			if (kinds[i] == 0) {
+	/// The place of the animation of `property` of `view`, or -1 when none runs.
+	@realtime public i64 findSlot(Handle<View> view, u32 property) {
+		MemoryRange<Motion> all = self.motions;
+		for (i64 i = 0; i < all.length; i += 1) {
+			if (all[i].kind != MotionKind.None && all[i].view == view && all[i].property == property) {
 				return i;
 			}
 		}
 		return -1;
 	}
 
-	@realtime private i64 allocateSnapSlot() {
-		MemoryRange<u8> kinds = self.slotKind;
-		i64 n = kinds.length;
-		if (n <= 0) {
-			return -1;
-		}
-		i64 start = self.snapCursor;
-		if (start < 0 || start >= n) {
-			start = 0;
-		}
-		for (i64 step = 0; step < n; step += 1) {
-			i64 idx = start + step;
-			if (idx >= n) {
-				idx -= n;
-			}
-			if (idx >= 0 && idx < kinds.length) {
-				if (kinds[idx] == 0) {
-					i64 nxt = idx + 1;
-					self.snapCursor = nxt >= n ? 0 : nxt;
-					return idx;
-				}
+	@realtime private i64 freeSlot() {
+		MemoryRange<Motion> all = self.motions;
+		for (i64 step = 0; step < all.length; step += 1) {
+			i64 i = self.next;
+			self.next = i + 1 < all.length ? i + 1 : 0;
+			if (i >= 0 && i < all.length && all[i].kind == MotionKind.None) {
+				return i;
 			}
 		}
 		return -1;
 	}
 
-	/// Starts or smoothly interrupts a spring animation on `(handle, propTag)`.
-	/// When interrupting an active slot, preserves its live `current` and `velocity` seamlessly.
-	/// Returns the assigned slot index, or `-1` if pool full.
-	@realtime public i64 animateSpring(Handle<View> handle, u32 propTag, f64 fromValue, f64 toValue, SpringSpec spec, f64 initialVelocity = 0.0) {
-		if (!Math.isFinite(fromValue) || !Math.isFinite(toValue) || !Math.isFinite(initialVelocity)) {
+	/// Starts an animation to `target`, from `from`, or from where the value is when it moves already. With reduced motion the
+	/// value is there at once. Returns its place, or -1 when all are in use or a value isn't finite.
+	@realtime private i64 start(MotionKind kind, Handle<View> view, u32 property, f64 from, f64 target, f64 velocity, f64 seconds) {
+		if (!Math.isFinite(from) || !Math.isFinite(target) || !Math.isFinite(velocity)) {
 			return -1;
 		}
-		MemoryRange<u8> kinds = self.slotKind;
-		MemoryRange<Handle<View>> hdls = self.targetHandle;
-		MemoryRange<u32> tags = self.propTag;
-		MemoryRange<f64> cur = self.currentVal;
-		MemoryRange<f64> start = self.startVal;
-		MemoryRange<f64> tgt = self.targetVal;
-		MemoryRange<f64> vel = self.velocityVal;
-		MemoryRange<f64> rp0 = self.p0;
-		MemoryRange<f64> rp1 = self.p1;
-		MemoryRange<f64> rp2 = self.p2;
-		MemoryRange<f64> rp3 = self.p3;
-		MemoryRange<f64> rp4 = self.p4;
-		MemoryRange<f64> elap = self.elapsedSec;
-		i64 existing = self.findSlot(handle, propTag);
-		if (self.reduceMotionFlag) {
-			if (existing >= 0 && existing < kinds.length && existing < cur.length && existing < tgt.length && existing < vel.length) {
-				cur[existing] = toValue;
-				tgt[existing] = toValue;
-				vel[existing] = 0.0;
-				kinds[existing] = 0;
-				if (self.activeTotal > 0) {
-					self.activeTotal -= 1;
-				}
-				self.reclaimedTotal += 1;
-				return existing;
-			}
-			i64 snapSlot = self.allocateSnapSlot();
-			if (snapSlot >= 0 && snapSlot < cur.length && snapSlot < tgt.length && snapSlot < vel.length && snapSlot < hdls.length && snapSlot < tags.length) {
-				hdls[snapSlot] = handle;
-				tags[snapSlot] = propTag;
-				cur[snapSlot] = toValue;
-				tgt[snapSlot] = toValue;
-				vel[snapSlot] = 0.0;
-				return snapSlot;
-			}
+		MemoryRange<Motion> all = self.motions;
+		i64 running = self.findSlot(view, property);
+		i64 i = running >= 0 ? running : self.freeSlot();
+		if (i < 0 || i >= all.length) {
 			return -1;
 		}
-		f64 spStiff = spec.stiffness;
-		f64 spDamp = spec.damping;
-		f64 spMass = spec.mass;
-		f64 spRestD = spec.restDelta;
-		f64 spRestV = spec.restVelocity;
-		i64 s = existing >= 0 ? existing : self.allocateSlot();
-		if (s >= 0 && s < kinds.length && s < hdls.length && s < tags.length && s < cur.length && s < start.length && s < tgt.length && s < vel.length && s < rp0.length && s < rp1.length && s < rp2.length && s < rp3.length && s < rp4.length && s < elap.length) {
-			f64 initialCur = fromValue;
-			if (existing >= 0) {
-				initialCur = cur[s];
-			} else {
-				cur[s] = fromValue;
-				vel[s] = initialVelocity;
-			}
-			kinds[s] = u8(MotionKind.Spring);
-			hdls[s] = handle;
-			tags[s] = propTag;
-			start[s] = initialCur;
-			tgt[s] = toValue;
-			rp0[s] = spStiff;
-			rp1[s] = spDamp;
-			rp2[s] = spMass;
-			rp3[s] = spRestD;
-			rp4[s] = spRestV;
-			elap[s] = 0.0;
-			if (existing < 0) {
-				self.activeTotal += 1;
-			}
-			return s;
+		Motion now = Motion(view, property, from);
+		now.velocity = velocity;
+		if (running >= 0) {
+			now = all[i];
+			now.from = now.value;
 		}
-		return -1;
+		now.kind = kind;
+		now.target = target;
+		now.elapsed = 0.0;
+		now.seconds = seconds;
+		all[i] = now;
+		if (running < 0) {
+			self.activeCount += 1;
+		}
+		if (self.isMotionReduced) {
+			self.end(i);
+		}
+		return i;
 	}
 
-	/// Starts or replaces a cubic-bezier animation on `(handle, propTag)`.
-	@realtime public i64 animateBezier(Handle<View> handle, u32 propTag, f64 fromValue, f64 toValue, BezierSpec spec) {
-		if (!Math.isFinite(fromValue) || !Math.isFinite(toValue)) {
-			return -1;
+	/// Moves `property` of `view` to `target` on a spring. If it moves already, it goes on from its value and with its velocity,
+	/// and `from` and `velocity` aren't used. Returns its place, or -1 when all are in use or a value isn't finite.
+	@realtime public i64 animateSpring(Handle<View> view, u32 property, f64 from, f64 target, Spring spring, f64 velocity = 0.0) {
+		i64 i = self.start(MotionKind.Spring, view, property, from, target, velocity, 0.0);
+		MemoryRange<Spring> springs = self.springs;
+		if (i >= 0 && i < springs.length) {
+			springs[i] = spring;
 		}
-		MemoryRange<u8> kinds = self.slotKind;
-		MemoryRange<Handle<View>> hdls = self.targetHandle;
-		MemoryRange<u32> tags = self.propTag;
-		MemoryRange<f64> cur = self.currentVal;
-		MemoryRange<f64> start = self.startVal;
-		MemoryRange<f64> tgt = self.targetVal;
-		MemoryRange<f64> vel = self.velocityVal;
-		MemoryRange<f64> rp0 = self.p0;
-		MemoryRange<f64> rp1 = self.p1;
-		MemoryRange<f64> rp2 = self.p2;
-		MemoryRange<f64> rp3 = self.p3;
-		MemoryRange<f64> rp4 = self.p4;
-		MemoryRange<f64> elap = self.elapsedSec;
-		i64 existing = self.findSlot(handle, propTag);
-		if (self.reduceMotionFlag) {
-			if (existing >= 0 && existing < kinds.length && existing < cur.length && existing < tgt.length && existing < vel.length) {
-				cur[existing] = toValue;
-				tgt[existing] = toValue;
-				vel[existing] = 0.0;
-				kinds[existing] = 0;
-				if (self.activeTotal > 0) {
-					self.activeTotal -= 1;
-				}
-				self.reclaimedTotal += 1;
-				return existing;
-			}
-			i64 snapSlot = self.allocateSnapSlot();
-			if (snapSlot >= 0 && snapSlot < cur.length && snapSlot < tgt.length && snapSlot < vel.length && snapSlot < hdls.length && snapSlot < tags.length) {
-				hdls[snapSlot] = handle;
-				tags[snapSlot] = propTag;
-				cur[snapSlot] = toValue;
-				tgt[snapSlot] = toValue;
-				vel[snapSlot] = 0.0;
-				return snapSlot;
-			}
-			return -1;
-		}
-		f64 bzX1 = spec.x1;
-		f64 bzY1 = spec.y1;
-		f64 bzX2 = spec.x2;
-		f64 bzY2 = spec.y2;
-		f64 bzDur = spec.durationSeconds;
-		i64 s = existing >= 0 ? existing : self.allocateSlot();
-		if (s >= 0 && s < kinds.length && s < hdls.length && s < tags.length && s < cur.length && s < start.length && s < tgt.length && s < vel.length && s < rp0.length && s < rp1.length && s < rp2.length && s < rp3.length && s < rp4.length && s < elap.length) {
-			f64 initialCur = fromValue;
-			if (existing >= 0) {
-				initialCur = cur[s];
-			} else {
-				cur[s] = fromValue;
-			}
-			kinds[s] = u8(MotionKind.CubicBezier);
-			hdls[s] = handle;
-			tags[s] = propTag;
-			start[s] = initialCur;
-			tgt[s] = toValue;
-			vel[s] = 0.0;
-			rp0[s] = bzX1;
-			rp1[s] = bzY1;
-			rp2[s] = bzX2;
-			rp3[s] = bzY2;
-			rp4[s] = bzDur;
-			elap[s] = 0.0;
-			if (existing < 0) {
-				self.activeTotal += 1;
-			}
-			return s;
-		}
-		return -1;
+		return i;
 	}
 
-	/// Cancels an active animation slot if occupied (`@realtime`).
+	/// Moves `property` of `view` to `target` along a curve. If it moves already, it goes on from its value, and `from` isn't
+	/// used. Returns its place, or -1 when all are in use or a value isn't finite.
+	public i64 animateEasing(Handle<View> view, u32 property, f64 from, f64 target, Easing easing) {
+		i64 i = self.start(MotionKind.Easing, view, property, from, target, 0.0, easing.seconds);
+		if (i >= 0 && i < self.curves.length) {
+			self.curves[i] = easing.curve;
+		}
+		return i;
+	}
+
+	/// Ends the animation in `slot`, if one runs there, with the value at its target.
+	@realtime private void end(i64 slot) {
+		MemoryRange<Motion> all = self.motions;
+		if (slot >= 0 && slot < all.length && all[slot].kind != MotionKind.None) {
+			Motion now = all[slot];
+			now.kind = MotionKind.None;
+			now.value = now.target;
+			now.velocity = 0.0;
+			all[slot] = now;
+			self.activeCount -= 1;
+			self.endedCount += 1;
+		}
+	}
+
+	/// Ends the animation in `slot`, if one runs there. Its value stays where it is.
 	@realtime public void cancelSlot(i64 slot) {
-		MemoryRange<u8> kinds = self.slotKind;
-		if (slot >= 0 && slot < kinds.length) {
-			if (kinds[slot] != 0) {
-				kinds[slot] = 0;
-				if (self.activeTotal > 0) {
-					self.activeTotal -= 1;
-				}
-				self.reclaimedTotal += 1;
-			}
+		MemoryRange<Motion> all = self.motions;
+		if (slot >= 0 && slot < all.length) {
+			Motion now = all[slot];
+			now.target = now.value;
+			all[slot] = now;
+			self.end(slot);
 		}
 	}
 
-	/// Evaluates a normalized CSS cubic-bezier `(x1, y1, x2, y2)` at progress `x` in `[0, 1]` (`@realtime`, zero alloc).
-	@realtime public static f64 evaluateCubicBezier(f64 x1, f64 y1, f64 x2, f64 y2, f64 x) {
-		if (!Math.isFinite(x) || x <= 0.0) {
-			return 0.0;
-		}
-		if (x >= 1.0) {
-			return 1.0;
-		}
-		f64 ax = 3.0 * x1 - 3.0 * x2 + 1.0;
-		f64 bx = 3.0 * x2 - 6.0 * x1;
-		f64 cx = 3.0 * x1;
-		f64 t = x;
-		for (i64 iter = 0; iter < 6; iter += 1) {
-			f64 xt = ((ax * t + bx) * t + cx) * t - x;
-			if (Math.absFloat(xt) < BEZIER_EPS) {
-				break;
-			}
-			f64 dxt = (3.0 * ax * t + 2.0 * bx) * t + cx;
-			if (Math.absFloat(dxt) < BEZIER_EPS) {
-				break;
-			}
-			t = Math.clamp(t - xt / dxt, 0.0, 1.0);
-		}
-		f64 lo = 0.0;
-		f64 hi = 1.0;
-		f64 chk = ((ax * t + bx) * t + cx) * t - x;
-		if (Math.absFloat(chk) >= BEZIER_EPS) {
-			t = x;
-			for (i64 b = 0; b < 14; b += 1) {
-				f64 mid = 0.5 * (lo + hi);
-				f64 xm = ((ax * mid + bx) * mid + cx) * mid;
-				if (xm < x) {
-					lo = mid;
-				} else {
-					hi = mid;
-				}
-				t = mid;
-			}
-		}
-		f64 ay = 3.0 * y1 - 3.0 * y2 + 1.0;
-		f64 by = 3.0 * y2 - 6.0 * y1;
-		f64 cy = 3.0 * y1;
-		return ((ay * t + by) * t + cy) * t;
-	}
-
-	@realtime private void stepSpringSlot(i64 s, f64 dt) {
-		MemoryRange<u8> kinds = self.slotKind;
-		MemoryRange<f64> cur = self.currentVal;
-		MemoryRange<f64> tgt = self.targetVal;
-		MemoryRange<f64> vel = self.velocityVal;
-		MemoryRange<f64> rp0 = self.p0;
-		MemoryRange<f64> rp1 = self.p1;
-		MemoryRange<f64> rp2 = self.p2;
-		MemoryRange<f64> rp3 = self.p3;
-		MemoryRange<f64> rp4 = self.p4;
-		if (s < 0 || s >= cur.length || s >= tgt.length || s >= vel.length || s >= rp0.length || s >= rp1.length || s >= rp2.length || s >= rp3.length || s >= rp4.length || s >= kinds.length) {
+	@realtime private void stepSpring(i64 i, f64 dt) {
+		MemoryRange<Motion> all = self.motions;
+		MemoryRange<Spring> springs = self.springs;
+		if (i < 0 || i >= all.length || i >= springs.length) {
 			return;
 		}
-		f64 target = tgt[s];
-		f64 x0 = cur[s] - target;
-		f64 v0 = vel[s];
-		f64 k = rp0[s];
-		f64 c = rp1[s];
-		f64 m = rp2[s];
-		f64 restD = rp3[s];
-		f64 restV = rp4[s];
-		f64 w0 = Math.sqrt(k / m);
-		f64 zeta = c / (2.0 * Math.sqrt(k * m));
-		f64 nextX = 0.0;
-		f64 nextV = 0.0;
-		if (zeta < 1.0 - SPRING_EPS) {
-			f64 wd = w0 * Math.sqrt(Math.max(SPRING_EPS, 1.0 - zeta * zeta));
-			f64 decay = Math.exp(-zeta * w0 * dt);
-			f64 a = x0;
-			f64 b = (v0 + zeta * w0 * x0) / wd;
-			f64 cosT = Math.cos(wd * dt);
-			f64 sinT = Math.sin(wd * dt);
-			nextX = decay * (a * cosT + b * sinT);
-			nextV = decay * ((b * wd - a * zeta * w0) * cosT - (a * wd + b * zeta * w0) * sinT);
-		} else if (zeta <= 1.0 + SPRING_EPS) {
-			f64 decay = Math.exp(-w0 * dt);
-			f64 a = x0;
-			f64 b = v0 + w0 * x0;
-			nextX = decay * (a + b * dt);
-			nextV = decay * (b - w0 * (a + b * dt));
-		} else {
-			f64 gamma = w0 * Math.sqrt(Math.max(SPRING_EPS, zeta * zeta - 1.0));
-			f64 r2 = -zeta * w0 - gamma;
-			f64 r1 = (w0 * w0) / r2;
-			f64 c1 = (v0 - r2 * x0) / (2.0 * gamma);
-			f64 c2 = x0 - c1;
-			f64 e1 = Math.exp(r1 * dt);
-			f64 e2 = Math.exp(r2 * dt);
-			nextX = c1 * e1 + c2 * e2;
-			nextV = c1 * r1 * e1 + c2 * r2 * e2;
-		}
-		if (!Math.isFinite(nextX) || !Math.isFinite(nextV) || (Math.absFloat(nextX) <= restD && Math.absFloat(nextV) <= restV)) {
-			cur[s] = target;
-			vel[s] = 0.0;
-			kinds[s] = 0;
-			if (self.activeTotal > 0) {
-				self.activeTotal -= 1;
-			}
-			self.reclaimedTotal += 1;
-		} else {
-			cur[s] = target + nextX;
-			vel[s] = nextV;
-		}
-	}
-
-	@realtime private void stepBezierSlot(i64 s, f64 dt) {
-		MemoryRange<u8> kinds = self.slotKind;
-		MemoryRange<f64> cur = self.currentVal;
-		MemoryRange<f64> start = self.startVal;
-		MemoryRange<f64> tgt = self.targetVal;
-		MemoryRange<f64> vel = self.velocityVal;
-		MemoryRange<f64> rp0 = self.p0;
-		MemoryRange<f64> rp1 = self.p1;
-		MemoryRange<f64> rp2 = self.p2;
-		MemoryRange<f64> rp3 = self.p3;
-		MemoryRange<f64> rp4 = self.p4;
-		MemoryRange<f64> elap = self.elapsedSec;
-		if (s < 0 || s >= cur.length || s >= start.length || s >= tgt.length || s >= vel.length || s >= rp0.length || s >= rp1.length || s >= rp2.length || s >= rp3.length || s >= rp4.length || s >= elap.length || s >= kinds.length) {
+		Motion now = all[i];
+		Spring spring = springs[i];
+		var (away, velocity) = spring.after(dt, now.value - now.target, now.velocity);
+		bool isResting = Math.absFloat(away) <= spring.restDelta && Math.absFloat(velocity) <= spring.restVelocity;
+		if (isResting || !Math.isFinite(away) || !Math.isFinite(velocity)) {
+			self.end(i);
 			return;
 		}
-		f64 dur = rp4[s];
-		f64 prevVal = cur[s];
-		f64 nextElapsed = elap[s] + dt;
-		elap[s] = nextElapsed;
-		if (dur <= 0.0 || nextElapsed >= dur) {
-			cur[s] = tgt[s];
-			vel[s] = 0.0;
-			kinds[s] = 0;
-			if (self.activeTotal > 0) {
-				self.activeTotal -= 1;
-			}
-			self.reclaimedTotal += 1;
-			return;
-		}
-		f64 from = start[s];
-		f64 way = tgt[s] - from;
-		f64 x1 = rp0[s];
-		f64 y1 = rp1[s];
-		f64 x2 = rp2[s];
-		f64 y2 = rp3[s];
-		f64 val = from + way * Animator.evaluateCubicBezier(x1, y1, x2, y2, Math.clamp(nextElapsed / dur, 0.0, 1.0));
-		if (s < cur.length && s < vel.length) {
-			cur[s] = val;
-			vel[s] = dt > 0.0 ? ((val - prevVal) / dt) : 0.0;
-		}
+		now.value = now.target + away;
+		now.velocity = velocity;
+		all[i] = now;
 	}
 
-	/// Advances every active animation by live measured `dtSeconds` with zero heap allocations (`@realtime`).
-	/// Returns the number of animations still active after auto-reclaiming settled slots.
+	@realtime private void stepEasing(i64 i, f64 dt) {
+		MemoryRange<Motion> all = self.motions;
+		if (i < 0 || i >= all.length || i >= self.curves.length) {
+			return;
+		}
+		Motion now = all[i];
+		Curve? curve = self.curves[i];
+		now.elapsed += dt;
+		if (curve == null || now.elapsed >= now.seconds) {
+			self.end(i);
+			return;
+		}
+		f64 value = now.from + (now.target - now.from) * curve.at(now.elapsed / now.seconds);
+		now.velocity = (value - now.value) / dt;
+		now.value = value;
+		all[i] = now;
+	}
+
+	/// Moves every animation on by `dtSeconds`, the time that was measured since the last frame. Returns how many still run.
 	@realtime public i64 tick(f64 dtSeconds) {
-		if (!Math.isFinite(dtSeconds) || dtSeconds <= 0.0 || self.activeTotal <= 0) {
-			return self.activeTotal;
+		if (!Math.isFinite(dtSeconds) || dtSeconds <= 0.0 || self.activeCount == 0) {
+			return self.activeCount;
 		}
-		MemoryRange<u8> kinds = self.slotKind;
-		for (i64 i = 0; i < kinds.length; i += 1) {
-			u8 k = kinds[i];
-			if (k == u8(MotionKind.Spring)) {
-				self.stepSpringSlot(i, dtSeconds);
-			} else if (k == u8(MotionKind.CubicBezier)) {
-				self.stepBezierSlot(i, dtSeconds);
+		MemoryRange<Motion> all = self.motions;
+		for (i64 i = 0; i < all.length; i += 1) {
+			MotionKind kind = all[i].kind;
+			if (kind == MotionKind.Spring) {
+				self.stepSpring(i, dtSeconds);
+			} else if (kind == MotionKind.Easing) {
+				self.stepEasing(i, dtSeconds);
 			}
 		}
-		return self.activeTotal;
+		return self.activeCount;
 	}
 
-	/// Current animated scalar value of `slot` (`0.0` if out of range).
+	/// The value in `slot` now, or 0 when there is no such place.
 	@inline @realtime public f64 valueOf(i64 slot) {
-		MemoryRange<f64> cur = self.currentVal;
-		if (slot >= 0 && slot < cur.length) {
-			return cur[slot];
-		}
-		return 0.0;
+		MemoryRange<Motion> all = self.motions;
+		return slot >= 0 && slot < all.length ? all[slot].value : 0.0;
 	}
 
-	/// Current instantaneous velocity of `slot` (`0.0` if out of range or settled).
+	/// How fast the value in `slot` changes, for each second. It is 0 after the animation has ended.
 	@inline @realtime public f64 velocityOf(i64 slot) {
-		MemoryRange<f64> vel = self.velocityVal;
-		if (slot >= 0 && slot < vel.length) {
-			return vel[slot];
-		}
-		return 0.0;
+		MemoryRange<Motion> all = self.motions;
+		return slot >= 0 && slot < all.length ? all[slot].velocity : 0.0;
 	}
 
-	/// Whether `slot` is currently running (returns `false` once settled and reclaimed).
+	/// Whether an animation runs in `slot`.
 	@inline @realtime public bool isSlotActive(i64 slot) {
-		MemoryRange<u8> kinds = self.slotKind;
-		if (slot >= 0 && slot < kinds.length) {
-			return kinds[slot] != 0;
-		}
-		return false;
+		MemoryRange<Motion> all = self.motions;
+		return slot >= 0 && slot < all.length && all[slot].kind != MotionKind.None;
 	}
 }

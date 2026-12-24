@@ -9,7 +9,7 @@ import Library.GPU.D3d12Sync;
 import Library.GPU.FrameClock;
 import Library.GPU.RawD3d12;
 import Library.GPU.RenderPassDesc;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 const i64 D3D12_UPLOAD_CHUNK_BYTES = 1048576;
 // Writes to GPU memory wait for the next submission, and get one of their own once this much waits.

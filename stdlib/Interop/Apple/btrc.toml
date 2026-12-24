@@ -67,8 +67,6 @@ symbols = [
 [[native.bindings]]
 module = "Library.Interop.Apple.RawMacPower"
 os = ["macos"]
-conventions = "apple_power"
-conventions-file = "apple_power.btrd"
 sdk-header = [
 	"CoreFoundation/CFBase.h",
 	"CoreFoundation/CFString.h",
@@ -95,6 +93,9 @@ symbols = [
 	"NSDictionary.objectForKey:",
 	"NSNumber.integerValue",
 ]
+
+[native.bindings.resources]
+PowerRef = { types = ["CFTypeRef", "id"], prefixes = ["CF", "NS"] }
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados"]

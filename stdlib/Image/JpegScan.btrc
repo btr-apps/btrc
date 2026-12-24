@@ -82,8 +82,6 @@ class JpegScan {
 	/// Where `readBand` can begin: at the start and at every `rowStep`th row, whose first byte is in `places`.
 	i64 rowStep = 0;
 	MemoryRange<i64> places = MemoryRange.allocate<i64>(0);
-	/// The place in a block of each coefficient in zigzag order.
-	MemoryRange<u8> order = MemoryRange.allocate<u8>(JPEG_BLOCK_SIZE);
 
 	JpegScan(JpegFrame frame, JpegScanHeader header, bool isProgressive, JpegBitReader reader) {
 		Vector<JpegScanPart> parts = header.parts;
@@ -101,9 +99,6 @@ class JpegScan {
 		self.reader = reader;
 		self.restartInterval = header.restartInterval;
 		self.untilRestart = header.restartInterval;
-		for (i64 i = 0; i < JPEG_BLOCK_SIZE; i += 1) {
-			self.order[i] = JPEG_ZIGZAG[i];
-		}
 	}
 
 	private static JpegScanKind kindOf(JpegScanHeader header, bool isProgressive) {
@@ -401,11 +396,10 @@ class JpegScan {
 		i64 at = block * JPEG_BLOCK_SIZE;
 		u64 found = 0;
 		MemoryRange<i32> lookup = table.lookup;
-		MemoryRange<u8> order = self.order;
 		MemoryRange<u8> data = self.reader.data;
 		i64 k = self.first;
 		i64 end = self.end;
-		if (at < 0 || at > coeffs.length - JPEG_BLOCK_SIZE || k < 0 || end > JPEG_BLOCK_SIZE || lookup.length < JPEG_LOOKUP_SIZE || order.length < JPEG_BLOCK_SIZE) {
+		if (at < 0 || at > coeffs.length - JPEG_BLOCK_SIZE || k < 0 || end > JPEG_BLOCK_SIZE || lookup.length < JPEG_LOOKUP_SIZE) {
 			throw IndexError(at, coeffs.length);
 		}
 		bool isProgressive = self.kind != JpegScanKind.Whole;
@@ -452,7 +446,7 @@ class JpegScan {
 			if (k >= end) {
 				throw FormatError("JPEG: a coefficient is past the end of its block");
 			}
-			coeffs[at + i64(order[k] & 63)] = i16(number << shift);
+			coeffs[at + i64(JPEG_ZIGZAG[k])] = i16(number << shift);
 			found |= u64(1) << u64(k);
 			k += 1;
 		}
@@ -492,7 +486,7 @@ class JpegScan {
 				throw FormatError("JPEG: a new coefficient is past the end of its block");
 			}
 			if (number != 0) {
-				part.coeffs[block * JPEG_BLOCK_SIZE + i64(self.order[k])] = i16(number);
+				part.coeffs[block * JPEG_BLOCK_SIZE + i64(JPEG_ZIGZAG[k])] = i16(number);
 				part.used[block] |= u64(1) << u64(k);
 			}
 			k += 1;
@@ -521,7 +515,7 @@ class JpegScan {
 				continue;
 			}
 			if (self.reader.take(1) != 0) {
-				i64 place = at + i64(self.order[k]);
+				i64 place = at + i64(JPEG_ZIGZAG[k]);
 				i32 number = i32(coeffs[place]);
 				if ((number & bit) == 0) {
 					coeffs[place] = i16(number > 0 ? (number + bit) : (number - bit));

@@ -239,12 +239,17 @@ class Packages(Case):
                  "error E0004: btrc.toml:6: the package in ../Shapes is 'Shapes', not 'Boxes'"),
                 (manifest("Gallery", "Shapes"), "error E0004: btrc.toml:3: no package 'Shapes' comes with btrc"),
                 ('[dependencies]\nShapes = { path = "../Shapes" }\n', f"error E0004: btrc.toml: {FORM}"),
-                ('[package]\nname = "Gallery"\npath = "../Shapes"\n', f"error E0004: btrc.toml: {FORM}"),
-                ('[package]\nname = "Gallery"\nprelude = 1\n', f"error E0004: btrc.toml: {FORM}"),
-                ('[package]\nname = "Gallery"\n\n[dependencies]\nShapes = { path = 3 }\n', f"error E0004: btrc.toml: {FORM}"),
-                (manifest("Gallery."), "error E0004: btrc.toml:2: a package is named with names of the language, and '' isn't one"),
-                (manifest("Gallery.Rooms(i32 a)"),
-                 "error E0004: btrc.toml:2: a package is named with names of the language, and 'Rooms(i32 a)' isn't one")):
+                ('[package]\nname = "Gallery"\npath = "../Shapes"\n', "btrc.toml:3:1: error E0144: 'package.path' isn't one "
+                 "of its keys, which are name, stdlib, prelude, native"),
+                ('[package]\nname = "Gallery"\nprelude = 1\n',
+                 "btrc.toml:3:1: error E0144: 'package.prelude' has to be true or false"),
+                ('[package]\nname = "Gallery"\n\n[dependencies]\nShapes = { path = 3 }\n',
+                 "btrc.toml:5:1: error E0144: 'dependencies.Shapes.path' has to be a text"),
+                (manifest("Gallery.class"),
+                 "error E0004: btrc.toml:2: a package is named with names of the language, and 'class' isn't one"),
+                (manifest("Gallery."), "btrc.toml:2:1: error E0144: 'Gallery.' in 'package.name' isn't the name of a package"),
+                (manifest("Gallery.Rooms(i32 a)"), "btrc.toml:2:1: error E0144: 'Gallery.Rooms(i32 a)' in 'package.name' isn't "
+                 "the name of a package")):
             workspace.write("btrc.toml", declared)
             self.assertEqual(workspace.build().diagnostics, [expected])
         workspace.write("btrc.toml", USES_SHAPES)
