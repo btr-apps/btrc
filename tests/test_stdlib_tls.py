@@ -540,6 +540,7 @@ void main() {
         lines = self._run(
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             r"""
+import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.{Bytes, ByteWriter, Hex};
 import Library.Net.{TLS, TLSConfig, TLSKeySchedule, TLSServer, TLSWireTable, Transport};
 import Library.System.File;
@@ -727,6 +728,7 @@ void main() {
         exe = self._compile(
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             """
+import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.Hex;
 import Library.Crypto.{ConstantTime, X509, X509Identity};
 import Library.Net.{HTTP, HTTPClient, HTTPFraming, IPAddr, Socket, TCP, TLS, TLSConfig, TLSKeySchedule, TLSServer, TLSWireTable, TrustStore};

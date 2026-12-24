@@ -13,7 +13,7 @@ import Library.Audio.Devices.CoreAudioEndpoint;
 import Library.Audio.Devices.CoreAudioPlatform;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.Apple.RawAudioUnit;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 
 const u32 OUTPUT_ELEMENT = 0;
 const u32 INPUT_ELEMENT = 1;

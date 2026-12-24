@@ -1,5 +1,6 @@
 //! X509Key: X.509 SubjectPublicKeyInfo, PKCS#8/SEC1/PKCS#1 private keys, and RFC 4055/5758/8410 signature algorithms.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Crypto.ASN1;
 import Library.Crypto.BigInt;
 import Library.Crypto.ConstantTime;

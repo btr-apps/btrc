@@ -201,7 +201,8 @@ void main() {
         self.assertEqual(lines, ["15", "30", "45", "v=21", "22"])
 
     def test_memory_arc_cycles_weak_and_exceptions(self):
-        lines = _run("""class Node {
+        lines = _run("""import Library.Core.Memory.Runtime;
+class Node {
 	public string name;
 	public Node? next = null;
 	@weak public Node? back = null;
@@ -255,7 +256,8 @@ void main() {
         self.assertEqual(lines, ["a", "0", "true", "102", "110"])
 
     def test_concurrency_threads_atomic_and_parallel_for(self):
-        lines = _run("""void main() {
+        lines = _run("""import Library.Core.Concurrency.{Atomic, Task};
+void main() {
 	Atomic<i64> sum = Atomic<i64>(0);
 	Vector<i64> nums = Vector<i64>(64);
 	for (i64 i = 1; i <= 64; i += 1) {
@@ -452,7 +454,7 @@ void main() {
         # WeightedCache overflow-safe eviction, HTTPCodec 3-digit status & CTL reasonPhrase,
         # ScriptBytecode captures cap + MakeClosure pre-charge.
         lines = _run("""
-import Library.Core.Pools.BufferPool;
+import Library.Core.Memory.BufferPool;
 import Library.Core.Collections.Deque;
 import Library.Core.Collections.WeightedCache;
 import Library.Net.HTTP;
@@ -573,7 +575,8 @@ void main() {
 
     def test_jobs_run_by_priority_and_stale_ones_never(self):
         lines = _run("""
-import Library.Core.Atomic;
+import Library.Core.Concurrency.JobQueue;
+import Library.Core.Concurrency.Atomic;
 import Library.System.Sync;
 
 void main() {

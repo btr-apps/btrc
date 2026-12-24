@@ -1,10 +1,11 @@
 //! UiWatchdog: a thread that finds when the UI stalls. The app reports each frame with a heartbeat, and the thread records
 //! how long the app has been silent, and what it was doing.
 
+import Library.Core.Concurrency.{Atomic, Task};
 import Library.Core.Data.JSON;
-import Library.Core.Mutex;
-import Library.Core.Pools.SpscRing;
-import Library.Core.Runtime;
+import Library.Core.Concurrency.Mutex;
+import Library.Core.Concurrency.SpscRing;
+import Library.Core.Memory.Runtime;
 import Library.Core.Time.Duration;
 import Library.Core.Time.Clock;
 import Library.System.Symbols;

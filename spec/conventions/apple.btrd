@@ -47,13 +47,15 @@ syntax assume_nonnull_begin;
 	"#pragma clang assume_nonnull end")
 syntax assume_nonnull_end;
 @syntax("CF_RETURNS_RETAINED", "NS_RETURNS_RETAINED", "DISPATCH_RETURNS_RETAINED",
-	"OS_WORKGROUP_RETURNS_RETAINED", "DISPATCH_RETURNS_RETAINED_BLOCK", "XPC_RETURNS_RETAINED", "SEC_RETURNS_RETAINED")
+	"OS_WORKGROUP_RETURNS_RETAINED", "DISPATCH_RETURNS_RETAINED_BLOCK", "XPC_RETURNS_RETAINED", "SEC_RETURNS_RETAINED",
+	"cf_returns_retained", "ns_returns_retained", "os_returns_retained")
 syntax returns_retained;
-@syntax("CF_RETURNS_NOT_RETAINED", "NS_RETURNS_NOT_RETAINED")
+@syntax("CF_RETURNS_NOT_RETAINED", "NS_RETURNS_NOT_RETAINED",
+	"cf_returns_not_retained", "ns_returns_not_retained", "os_returns_not_retained")
 syntax returns_not_retained;
-@syntax("CF_CONSUMED", "NS_CONSUMED", "CF_RELEASES_ARGUMENT")
+@syntax("CF_CONSUMED", "NS_CONSUMED", "CF_RELEASES_ARGUMENT", "cf_consumed", "ns_consumed", "os_consumed")
 syntax consumed;
-@syntax("CF_AVAILABLE", "CG_AVAILABLE_STARTING", "NS_AVAILABLE")
+@syntax("CF_AVAILABLE", "CG_AVAILABLE_STARTING", "NS_AVAILABLE", "availability")
 syntax avail_macro;
 @syntax("cg_nullable")
 syntax nullable;

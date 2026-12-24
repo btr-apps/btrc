@@ -172,7 +172,8 @@ class TestWriteDeadline(LimitsTestCase):
 
 
 # One step for each program run, with a peer that doesn't do its part.
-DEFAULTS = """import Library.Crypto.Keys;
+DEFAULTS = """import Library.Core.Memory.Runtime;
+import Library.Crypto.Keys;
 import Library.Net.{ChannelStream, IPAddr, Socket, TCP, TLS, TLSConfig, TLSServer, Transport};
 import Library.Core.Time.Clock;
 import Library.System.File;
@@ -404,7 +405,8 @@ class TestDefaultDeadlines(LimitsTestCase):
                 self.assertEqual(self.ends("channel-close", port, limit), "closed in time")
 
 
-CHANNEL = """import Library.Crypto.{Channel, Errors, Keys};
+CHANNEL = """import Library.Core.Memory.Runtime;
+import Library.Crypto.{Channel, Errors, Keys};
 import Library.Net.{ChannelStream, IPAddr, Socket, TCP};
 import Library.Core.Time.Clock;
 
@@ -567,7 +569,9 @@ class TestChannelStream(LimitsTestCase):
 
 
 # Work that a task does away from the thread that started it. Every call blocks, so a program with a window makes it from a task.
-SPAWN = """import Library.Crypto.{Channel, Keys};
+SPAWN = """import Library.Core.Concurrency.Task;
+import Library.Core.Memory.Runtime;
+import Library.Crypto.{Channel, Keys};
 import Library.Net.{ChannelStream, DNS, HTTPClient, IPAddr, Socket, TCP, TLS, TLSConfig, UDP};
 
 Ed25519SigningKey key(u8 number) {
@@ -611,7 +615,9 @@ SPAWN_OTHERS = """Task<i64> datagram = spawn(() => {
 	Task<i64> signed = spawn(() => Ed25519SigningKey.generate().sign("x".toBytes()).length);
 	Console.print(f"{datagram.join()} {found.join()} {signed.join()}");"""
 # The first client connects and says nothing, and the second one is served all the same. HANDSHAKE says where the second handshake runs.
-SPAWN_TLS = """import Library.Crypto.Errors;
+SPAWN_TLS = """import Library.Core.Concurrency.Task;
+import Library.Core.Memory.Runtime;
+import Library.Crypto.Errors;
 import Library.Net.{IPAddr, Socket, TCP, TLS, TLSConfig, TLSServer};
 import Library.System.File;
 

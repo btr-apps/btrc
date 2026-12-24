@@ -1,5 +1,6 @@
 //! Edwards25519: points of the curve of Ed25519 (RFC 8032), with arithmetic that takes the same time for every secret.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Field25519;
 import Library.Crypto.Limbs;

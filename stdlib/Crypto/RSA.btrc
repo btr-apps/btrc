@@ -1,5 +1,6 @@
 //! RSA: RFC 8017 RSASSA-PKCS1-v1_5 and RSASSA-PSS (SHA-256 / SHA-384 / SHA-512) over `BigInt`.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.{Bytes, Hex};
 import Library.Crypto.BigInt;
 import Library.Crypto.ConstantTime;

@@ -592,7 +592,8 @@ string nameOf(TLSError error) {
 }
 """
 
-CLIENT = """import Library.Crypto.X509Identity;
+CLIENT = """import Library.Core.Memory.Runtime;
+import Library.Crypto.X509Identity;
 import Library.Net.{TLS, TLSConfig, TLSHandshake, TLSKeySchedule, TlsPeers, TLSRecord, TLSServer, TLSWireCodec, TLSWireTable, TLSWireTypes, Transport, TrustStore};
 import Library.System.File;
 
@@ -692,7 +693,8 @@ void main() {
 }
 """
 
-SERVER = """import Library.Net.{TLS, TLSConfig, TLSHandshake, TLSKeySchedule, TlsPeers, TLSRecord, TLSServer, TLSWireCodec, TLSWireTable, TLSWireTypes, Transport, TrustStore};
+SERVER = """import Library.Core.Memory.Runtime;
+import Library.Net.{TLS, TLSConfig, TLSHandshake, TLSKeySchedule, TlsPeers, TLSRecord, TLSServer, TLSWireCodec, TLSWireTable, TLSWireTypes, Transport, TrustStore};
 import Library.System.File;
 
 void run(string name, string twist, TLSServerConfig config) {

@@ -125,9 +125,9 @@ class Native(Case):
         self.prints(["3"], "i64 native = 3;", "Console.print(native);", before="", corpus="Gallery")
 
     def test_a_cell_is_used_where_it_is(self):
-        gate = """import Library.Core.Atomic;
-import Library.Core.Memory;
-import Library.Core.Storage;
+        gate = """import Library.Core.Concurrency.Atomic;
+import Library.Core.Memory.Memory;
+import Library.Core.Memory.Storage;
 
 public class Gate {
 	private AtomicCell<i32> state = @cell(i32(0));
