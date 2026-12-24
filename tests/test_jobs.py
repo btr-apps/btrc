@@ -240,9 +240,13 @@ class Jobs(Programs):
             JobQueue<i64> own = JobQueue<i64>(group, 8, (i64 number, RunningJob job) => {
                 for mine in queues.lock().value { mine.close(); }
             });
-            queues.lock().value.push(own);
-            own.add(1);
-            own.add(2);
+            {
+                // The first job waits for the list until both are there.
+                MutexGuard<Vector<JobQueue<i64>>> guard = queues.lock();
+                guard.value.push(own);
+                own.add(1);
+                own.add(2);
+            }
             while (group.waitingCount > 0 || group.doneCount == 0) {}
             Console.print(group.doneCount + group.droppedCount - 1);
             Console.print(group.waitingCount);
