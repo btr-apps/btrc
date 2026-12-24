@@ -34,6 +34,9 @@ public class WebHttpTransportSession {
 		if (config.certificateVerifier != null) {
 			throw SystemError(SystemErrorKind.Unsupported, 0, "HttpTransportWeb", urlStr, "custom ICertificateVerifier hooks are not supported by browser Fetch API");
 		}
+		if (config.verificationTimeUnix != null) {
+			throw SystemError(SystemErrorKind.Unsupported, 0, "HttpTransportWeb", urlStr, "custom TLS verification timestamps are not supported by browser Fetch API");
+		}
 		if (!stripClientAuth) {
 			Vector<MemoryRange<u8>>? cliCerts = config.clientCertChainDer;
 			if ((cliCerts != null && !cliCerts.isEmpty) || config.clientPrivateKey != null) {
@@ -67,6 +70,7 @@ public class WebHttpTransportSession {
 			}
 			throw StateError(f"Web Fetch request failed for '{urlStr}' (status 0)");
 		}
+		HttpLimits lim = config.limits();
 		FetchHeaders rawHeaders = FetchResponse_headers(rawResp);
 		MemoryRange<string> flat = FetchHeaders_entriesFlat(rawHeaders);
 		HttpHeaders respHeaders = HttpHeaders();
@@ -75,13 +79,13 @@ public class WebHttpTransportSession {
 			string hk = flat[i];
 			string hv = flat[i + 1];
 			headerBytes += hk.length + hv.length + WEB_HEADER_LINE_OVERHEAD;
-			if (headerBytes > config.maxHeaderBytes) {
+			if (headerBytes > lim.maxHeaderBytes) {
 				throw FormatError("HTTP response headers exceed maxHeaderBytes");
 			}
 			respHeaders.add(hk, hv);
 		}
 		MemoryRange<u8> respBody = method == HttpMethod.Head ? MemoryRange.allocate<u8>(0) : FetchResponse_bytes(rawResp);
-		if (respBody.length > config.maxBodyBytes) {
+		if (respBody.length > lim.maxBodyBytes) {
 			throw FormatError("HTTP response body exceeds maxBodyBytes");
 		}
 		string statusText = FetchResponse_statusText(rawResp);

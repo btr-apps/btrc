@@ -1,10 +1,9 @@
-//! Package-private POSIX IPv6 (`AF_INET6`) socket address encoding and raw `bind`/`connect`/`getsockname`/`getpeername` helpers.
+//! Package-private POSIX IPv6 (`AF_INET6`) socket address encoding and raw `bind`/`connect`/`sendto`/`recvfrom`/`getsockname`/`getpeername` helpers.
 
 import Library.Net.IpAddr;
 import Library.Net.RawNet6;
 import Library.System.Error;
 
-const u32 SOCKADDR_IN6_SIZE = 28;
 const i64 IPV6_ADDR_BYTES = 16;
 const i64 IPV6_PORT_BYTES = 2;
 
@@ -44,26 +43,41 @@ SockAddrIn6 encodePosixSockAddr6(u16 family, IPv6Addr ip, u16 port) {
 /// Binds socket `fd` to an IPv6 `SockAddrIn6`.
 void posixBind6(i32 fd, u16 afInet6, IPv6Addr ip, u16 port) {
 	SockAddrIn6 sa = encodePosixSockAddr6(afInet6, ip, port);
-	bind(fd, sa, SOCKADDR_IN6_SIZE);
+	bind(fd, sa, u32(SockAddrIn6.byteSize()));
 }
 
 /// Initiates POSIX `connect()` on `fd` to an IPv6 `SockAddrIn6`.
 void posixConnect6(i32 fd, u16 afInet6, IPv6Addr ip, u16 port) {
 	SockAddrIn6 sa = encodePosixSockAddr6(afInet6, ip, port);
-	connect(fd, sa, SOCKADDR_IN6_SIZE);
+	connect(fd, sa, u32(SockAddrIn6.byteSize()));
 }
 
-/// Queries the bound local or remote peer IPv6 address and port on `fd`.
+/// Sends a UDP datagram to an IPv6 `SockAddrIn6`.
+i64 posixSendTo6(i32 fd, MemoryRange<u8> data, u16 afInet6, IPv6Addr ip, u16 port) {
+	SockAddrIn6 sa = encodePosixSockAddr6(afInet6, ip, port);
+	return sendto(fd, data, 0, sa, u32(SockAddrIn6.byteSize()));
+}
+
+/// Receives a UDP datagram on an IPv6 socket using `inout` `socklen_t` in a single syscall.
+(i64, IPv6Addr, u16) posixRecvFrom6(i32 fd, MemoryRange<u8> buf, u16 afInet6) {
+	SockAddrIn6 sa = SockAddrIn6();
+	u32 saSize = u32(SockAddrIn6.byteSize());
+	var (n, outLen) = recvfrom(fd, buf, 0, sa, saSize);
+	if (outLen < saSize) {
+		throw SystemError(SystemErrorKind.Unsupported, 0, "recvfrom", "", f"short IPv6 sockaddr length {outLen}");
+	}
+	var (ip6, port6) = decodePosixSockAddr6(sa, afInet6);
+	return (n, ip6, port6);
+}
+
+/// Queries the bound local or remote peer IPv6 address and port on `fd` in a single syscall via `inout` `socklen_t`.
 (IPv6Addr, u16) posixQueryAddr6(i32 fd, u16 afInet6, bool forPeer) {
 	SockAddrIn6 sa = SockAddrIn6();
-	SockLen6 slen = SockLen6();
+	u32 saSize = u32(SockAddrIn6.byteSize());
 	try {
-		if (forPeer) {
-			getpeername(fd, sa, slen);
-			getpeername(fd, sa, slen);
-		} else {
-			getsockname(fd, sa, slen);
-			getsockname(fd, sa, slen);
+		u32 outLen = forPeer ? getpeername(fd, sa, saSize) : getsockname(fd, sa, saSize);
+		if (outLen < saSize) {
+			throw SystemError(SystemErrorKind.Unsupported, 0, forPeer ? "getpeername" : "getsockname", "", f"short IPv6 sockaddr length {outLen}");
 		}
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e);

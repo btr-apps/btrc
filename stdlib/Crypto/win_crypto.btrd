@@ -1,0 +1,19 @@
+//! Package-local Windows Crypto CSPRNG convention extending `windows` for MinGW-w64 & WinSDK header compatibility.
+
+@extends(windows) @reader(c)
+convention win_crypto;
+
+@syntax("__WIDL__", "MIDL_PASS", "__midl")
+syntax pp_false;
+
+@syntax("__MINGW_EXTENSION")
+syntax bare_ignored;
+
+@syntax("__int64")
+syntax c_type_kw;
+
+@map(foreign = "__int64", to = "i64")
+typeMap wc_int64;
+
+@map(foreign = "unsigned __int64", to = "u64")
+typeMap wc_uint64;

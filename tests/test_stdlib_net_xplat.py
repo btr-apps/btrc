@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import glob
 import os
 import shutil
 import subprocess
@@ -15,9 +16,127 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
 from btrc.build import build as build_pkg, executable_on_path  # noqa: E402
+from tests.test_interop import LINUX_STUB_HEADERS, _unwrapped_clang  # noqa: E402
+from tests.test_stdlib_tls import WIN32_STUB_HEADERS  # noqa: E402
 
 SPEC = ROOT / "spec"
 STDLIB = ROOT / "stdlib"
+
+LINUX_NET_EXTRA_HEADERS = {
+    "usr/include/sys/types.h": "#include <stddef.h>\n#include <stdint.h>\n",
+    "usr/include/errno.h": (
+        "extern int errno;\n"
+        "#define EPERM 1\n#define ENOENT 2\n#define ESRCH 3\n#define EINTR 4\n#define EIO 5\n"
+        "#define EBADF 9\n#define EAGAIN 11\n#define EWOULDBLOCK 11\n#define ENOMEM 12\n#define EACCES 13\n"
+        "#define EBUSY 16\n#define EEXIST 17\n#define EXDEV 18\n#define ENOTDIR 20\n#define EISDIR 21\n"
+        "#define EINVAL 22\n#define EMFILE 24\n#define ENOSPC 28\n#define EROFS 30\n#define EPIPE 32\n"
+        "#define ERANGE 34\n#define EDEADLK 35\n#define ENAMETOOLONG 36\n#define ENOTEMPTY 39\n#define ELOOP 40\n"
+        "#define EOPNOTSUPP 95\n#define EADDRINUSE 98\n#define EADDRNOTAVAIL 99\n#define ENETUNREACH 101\n"
+        "#define ECONNRESET 104\n#define EISCONN 106\n#define ENOTCONN 107\n#define ETIMEDOUT 110\n"
+        "#define ECONNREFUSED 111\n#define EHOSTUNREACH 113\n#define EALREADY 114\n#define EINPROGRESS 115\n"
+    ),
+    "usr/include/fcntl.h": (
+        "#define O_RDONLY 0\n#define O_WRONLY 1\n#define O_RDWR 2\n"
+        "#define O_CREAT 64\n#define O_EXCL 128\n#define O_TRUNC 512\n#define O_APPEND 1024\n#define O_NONBLOCK 2048\n"
+        "#define F_GETFL 3\n#define F_SETFL 4\n#define F_SETFD 2\n#define FD_CLOEXEC 1\n#define F_DUPFD_CLOEXEC 1030\n"
+        "int open(const char *path, int oflag, ...);\n"
+        "int fcntl(int fd, int cmd, ...);\n"
+    ),
+    "usr/include/signal.h": (
+        "#define SIGHUP 1\n#define SIGINT 2\n#define SIGQUIT 3\n#define SIGILL 4\n#define SIGTRAP 5\n"
+        "#define SIGABRT 6\n#define SIGBUS 7\n#define SIGFPE 8\n#define SIGKILL 9\n#define SIGUSR1 10\n"
+        "#define SIGSEGV 11\n#define SIGUSR2 12\n#define SIGPIPE 13\n#define SIGALRM 14\n#define SIGTERM 15\n"
+        "#define SIGCHLD 17\n#define SIGCONT 18\n#define SIGSTOP 19\n#define SIGTSTP 20\n#define SIGTTIN 21\n"
+        "#define SIGTTOU 22\n#define SIGURG 23\n#define SIGXCPU 24\n#define SIGXFSZ 25\n#define SIGVTALRM 26\n"
+        "#define SIGPROF 27\n#define SIGWINCH 28\n"
+        "int kill(pid_t pid, int sig);\n"
+    ),
+    "usr/include/spawn.h": (
+        "#include <stdint.h>\n"
+        "typedef int32_t pid_t;\n"
+        "#define POSIX_SPAWN_SETPGROUP 2\n"
+        "typedef struct { int __opaque; } posix_spawn_file_actions_t;\n"
+        "typedef struct { int __opaque; } posix_spawnattr_t;\n"
+        "int posix_spawn_file_actions_init(posix_spawn_file_actions_t *fa);\n"
+        "int posix_spawn_file_actions_destroy(posix_spawn_file_actions_t *fa);\n"
+        "int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t *fa, int fildes, int newfildes);\n"
+        "int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *fa, int fildes);\n"
+        "int posix_spawnattr_init(posix_spawnattr_t *attr);\n"
+        "int posix_spawnattr_destroy(posix_spawnattr_t *attr);\n"
+        "int posix_spawnattr_setflags(posix_spawnattr_t *attr, short flags);\n"
+        "int posix_spawnattr_setpgroup(posix_spawnattr_t *attr, pid_t pgroup);\n"
+        "int posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *attr, char *const argv[], char *const envp[]);\n"
+        "int posix_spawnp(pid_t *pid, const char *file, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *attr, char *const argv[], char *const envp[]);\n"
+    ),
+    "usr/include/poll.h": (
+        "#include <stdint.h>\n"
+        "typedef uint32_t nfds_t;\n"
+        "#define POLLIN 1\n#define POLLOUT 4\n#define POLLERR 8\n#define POLLHUP 16\n#define POLLNVAL 32\n"
+        "struct pollfd { int fd; short events; short revents; };\n"
+        "int poll(struct pollfd *fds, nfds_t nfds, int timeout);\n"
+    ),
+    "usr/include/sys/socket.h": (
+        "#ifndef _BTRC_STUB_SYS_SOCKET_H\n#define _BTRC_STUB_SYS_SOCKET_H\n"
+        "#include <stddef.h>\n#include <stdint.h>\n"
+        "typedef uint16_t sa_family_t; typedef uint32_t socklen_t; typedef int64_t ssize_t;\n"
+        "struct sockaddr { sa_family_t sa_family; char sa_data[14]; };\n"
+        "#define AF_UNIX 1\n#define AF_INET 2\n#define AF_INET6 10\n"
+        "#define SOCK_STREAM 1\n#define SOCK_DGRAM 2\n#define SOL_SOCKET 1\n"
+        "#define SO_REUSEADDR 2\n#define SO_ERROR 4\n"
+        "#define SHUT_RD 0\n#define SHUT_WR 1\n#define SHUT_RDWR 2\n#define MSG_NOSIGNAL 16384\n"
+        "int socket(int domain, int type, int protocol);\n"
+        "int bind(int fd, const struct sockaddr *addr, socklen_t len);\n"
+        "int listen(int fd, int backlog);\n"
+        "int accept(int fd, struct sockaddr *addr, socklen_t *len);\n"
+        "int connect(int fd, const struct sockaddr *addr, socklen_t len);\n"
+        "ssize_t send(int fd, const void *buf, size_t n, int flags);\n"
+        "ssize_t recv(int fd, void *buf, size_t n, int flags);\n"
+        "ssize_t sendto(int fd, const void *buf, size_t n, int flags, const struct sockaddr *addr, socklen_t addr_len);\n"
+        "ssize_t recvfrom(int fd, void *buf, size_t n, int flags, struct sockaddr *addr, socklen_t *addr_len);\n"
+        "int shutdown(int fd, int how);\n"
+        "int setsockopt(int fd, int level, int optname, const void *optval, socklen_t optlen);\n"
+        "int getsockopt(int fd, int level, int optname, void *optval, socklen_t *optlen);\n"
+        "int getsockname(int fd, struct sockaddr *addr, socklen_t *len);\n"
+        "int getpeername(int fd, struct sockaddr *addr, socklen_t *len);\n"
+        "#endif\n"
+    ),
+    "usr/include/netinet/in.h": (
+        "#ifndef _BTRC_STUB_NETINET_IN_H\n#define _BTRC_STUB_NETINET_IN_H\n"
+        "#include <sys/socket.h>\n"
+        "#define IPPROTO_TCP 6\n#define IPPROTO_UDP 17\n"
+        "struct in6_addr { uint8_t s6_addr[16]; };\n"
+        "struct sockaddr_in6 { sa_family_t sin6_family; uint16_t sin6_port; uint32_t sin6_flowinfo; struct in6_addr sin6_addr; uint32_t sin6_scope_id; };\n"
+        "#endif\n"
+    ),
+    "usr/include/sys/un.h": (
+        "#ifndef _BTRC_STUB_SYS_UN_H\n#define _BTRC_STUB_SYS_UN_H\n"
+        "#include <sys/socket.h>\n"
+        "struct sockaddr_un { sa_family_t sun_family; char sun_path[108]; };\n"
+        "#endif\n"
+    ),
+    "usr/include/netdb.h": (
+        "#ifndef _BTRC_STUB_NETDB_H\n#define _BTRC_STUB_NETDB_H\n"
+        "#include <sys/socket.h>\n"
+        "struct addrinfo { int ai_flags; int ai_family; int ai_socktype; int ai_protocol; socklen_t ai_addrlen; struct sockaddr *ai_addr; char *ai_canonname; struct addrinfo *ai_next; };\n"
+        "int getaddrinfo(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res);\n"
+        "void freeaddrinfo(struct addrinfo *res);\n"
+        "#endif\n"
+    ),
+    "usr/include/string.h": (
+        "#include <stddef.h>\n"
+        "void *memcpy(void *d, const void *s, size_t n); void *memmove(void *d, const void *s, size_t n);\n"
+        "void *memset(void *d, int c, size_t n); int memcmp(const void *a, const void *b, size_t n); size_t strlen(const char *s);\n"
+    ),
+    "usr/include/stdio.h": (
+        "#include <stddef.h>\n"
+        "typedef struct _FILE FILE; extern FILE *stdout; extern FILE *stderr;\n"
+        "int fprintf(FILE *f, const char *fmt, ...); int fputs(const char *s, FILE *f); int puts(const char *s);\n"
+        "size_t fwrite(const void *p, size_t s, size_t n, FILE *f); int fflush(FILE *f);\n"
+        "int rename(const char *oldpath, const char *newpath);\n"
+    ),
+    "usr/include/math.h": "double fabs(double x); double floor(double x); double ceil(double x); double sqrt(double x);\n",
+    "usr/include/inttypes.h": "#include <stdint.h>\n#define PRId64 \"ld\"\n#define PRIu64 \"lu\"\n",
+}
 
 
 def _make_pkg(tmp: Path, name: str, deps: list[str], main_code: str) -> Path:
@@ -130,7 +249,15 @@ void main() {
 	} catch (SystemError e) {
 		mtlsBlocked = e.kind == SystemErrorKind.Unsupported;
 	}
-	bool failClosedOk = noVerifyBlocked && pinnedBlocked && verifierBlocked && mtlsBlocked;
+	bool timeBlocked = false;
+	try {
+		HttpClientConfig cTime = HttpClientConfig();
+		cTime.verificationTimeUnix = 1700000000;
+		HttpClient(cTime).get("https://btr.dev/time");
+	} catch (SystemError e) {
+		timeBlocked = e.kind == SystemErrorKind.Unsupported;
+	}
+	bool failClosedOk = noVerifyBlocked && pinnedBlocked && verifierBlocked && mtlsBlocked && timeBlocked;
 
 	// 5. maxRedirects == 0 also dispatches cleanly with follow = false!
 	bool maxRedirZeroThrown = false;
@@ -273,6 +400,183 @@ void main() {
             env["SSL_CERT_DIR"] = f"{dir_a}:{dir_b}"
             out = subprocess.check_output([exe], env=env, text=True, timeout=15).strip()
             self.assertEqual(out, "true:true:true:true:true")
+
+    def test_all_7_targets_cross_compile_and_c11_pedantic(self):
+        """Verifies full Library.Net + TLS 1.3 + HttpClient builds across all 7 OS targets and strict C11 cross-compiles."""
+        mingw_dirs = sorted(glob.glob("/nix/store/*-zig-*/lib/zig/libc/include/any-windows-any"))
+        mingw_dir = Path(mingw_dirs[-1]) if mingw_dirs else None
+        clang = _unwrapped_clang()
+
+        native_main = r"""
+import Library.Net.{Dns, Http, HttpClient, IpAddr, Socket, Tcp, Tls, TlsServer, TrustStore, Udp};
+
+void main() {
+	TcpStream s = TcpStream.connect(SocketAddr.v4(IPv4Addr.localhost(), 443));
+	s.close();
+	UdpSocket u = UdpSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+	u.close();
+	Vector<IPv4Addr> ips = Dns.resolveIPv4("localhost");
+	TrustStore ts = TrustStore.system();
+	HttpClient hc = HttpClient();
+	HttpResponse resp = hc.get("https://example.com/");
+	Console.print(f"{ips.length}:{ts.length}:{resp.statusCode}");
+}
+"""
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            pkg = _make_pkg(tmp, "AllTargetNetApp", ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"], native_main)
+            old_sdk = os.environ.get("SDKROOT")
+            try:
+                # 1. Apple targets (`macos`, `ios`, `ipados`): native Security.framework + POSIX getaddrinfo + SO_ERROR.
+                for tgt in ("macos", "ios", "ipados"):
+                    res = build_pkg(pkg, tmp / f"store_{tgt}", jobs=2, language=SPEC, target=tgt, check_only=True)
+                    self.assertEqual(res.diagnostics, [], f"target={tgt}: {res.diagnostics}")
+
+                # 2. Windows target: real MinGW-w64 headers (if present, else stubs) + strict clang C11 cross-compile.
+                win_sdk = tmp / "win_sdk"
+                if mingw_dir and mingw_dir.is_dir():
+                    (win_sdk / "usr").mkdir(parents=True)
+                    os.symlink(mingw_dir, win_sdk / "usr" / "include")
+                else:
+                    for rel, text in WIN32_STUB_HEADERS.items():
+                        p = win_sdk / rel
+                        p.parent.mkdir(parents=True, exist_ok=True)
+                        p.write_text(text)
+                os.environ["SDKROOT"] = str(win_sdk)
+                res_win = build_pkg(pkg, tmp / "store_windows", jobs=2, language=SPEC, target="windows")
+                self.assertEqual(res_win.diagnostics, [], f"target=windows: {res_win.diagnostics}")
+                self.assertTrue(any("RawWinNet" in p for p in res_win.outputs), res_win.outputs)
+                self.assertTrue(any("RawWinCrypt" in p for p in res_win.outputs), res_win.outputs)
+                self.assertTrue(any("NetOsWindows" in p for p in res_win.outputs), res_win.outputs)
+                if clang:
+                    win_inc = str(mingw_dir) if (mingw_dir and mingw_dir.is_dir()) else str(win_sdk / "usr" / "include")
+                    for c_path in res_win.outputs:
+                        if any(k in Path(c_path).name for k in ("Win", "Socket", "Tcp", "Udp", "Dns", "TrustStore", "Tls", "Http", "NetOs", "RandomWindows", "AllTargetNetApp")):
+                            cp = subprocess.run(
+                                [clang, "--target=x86_64-pc-windows-gnu", "-isystem", win_inc, "-std=c11", "-pedantic-errors", "-c", c_path, "-o", str(tmp / (Path(c_path).stem + ".win.o"))],
+                                capture_output=True, text=True,
+                            )
+                            self.assertEqual(cp.returncode, 0, f"windows C11 compile failed for {c_path}:\n{cp.stderr}")
+
+                # 3. Linux & Android targets: POSIX getaddrinfo + SO_ERROR + MSG_NOSIGNAL + strict clang C11 cross-compile.
+                lin_sdk = tmp / "lin_sdk"
+                merged_linux = dict(LINUX_STUB_HEADERS)
+                merged_linux.update(LINUX_NET_EXTRA_HEADERS)
+                merged_linux["usr/include/unistd.h"] += "#define _SC_PAGESIZE 30\n"
+                for rel, text in merged_linux.items():
+                    p = lin_sdk / rel
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text(text)
+                os.environ["SDKROOT"] = str(lin_sdk)
+                for tgt, triple in (("linux", "x86_64-linux-gnu"), ("android", "aarch64-linux-android")):
+                    res_p = build_pkg(pkg, tmp / f"store_{tgt}", jobs=2, language=SPEC, target=tgt)
+                    self.assertEqual(res_p.diagnostics, [], f"target={tgt}: {res_p.diagnostics}")
+                    self.assertTrue(any("RawNetDns" in p for p in res_p.outputs), res_p.outputs)
+                    self.assertTrue(any("RawLinuxSock" in p for p in res_p.outputs), res_p.outputs)
+                    if clang:
+                        for c_path in res_p.outputs:
+                            if any(k in Path(c_path).name for k in ("RawNet", "RawLinux", "Socket", "NetDns", "NetOs", "Tcp", "Udp", "Dns", "TrustStore", "Tls", "Http", "AllTargetNetApp")):
+                                cp = subprocess.run(
+                                    [clang, f"--target={triple}", "-isystem", str(lin_sdk / "usr" / "include"), "-std=c11", "-pedantic-errors", "-c", c_path, "-o", str(tmp / f"{tgt}_{Path(c_path).stem}.o")],
+                                    capture_output=True, text=True,
+                                )
+                                self.assertEqual(cp.returncode, 0, f"{tgt} C11 compile failed for {c_path}:\n{cp.stderr}")
+            finally:
+                if old_sdk is None:
+                    os.environ.pop("SDKROOT", None)
+                else:
+                    os.environ["SDKROOT"] = old_sdk
+            self.assertFalse((STDLIB / "Net" / "build").exists())
+            self.assertFalse((STDLIB / "Crypto" / "build").exists())
+
+    def test_live_posix_getaddrinfo_so_error_ipv6_udp_and_http_limits(self):
+        """Live host verification of POSIX getaddrinfo DNS, SO_ERROR connect refusal, IPv6 inout UDP, and HttpLimits body cap."""
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            pkg = _make_pkg(
+                tmp,
+                "LivePosixNetTest",
+                ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
+                r"""
+import Library.Net.{Dns, Http, HttpClient, HttpFraming, IpAddr, Socket, Tcp, Transport, Udp};
+import Library.System.Error;
+
+void main() {
+	// 1. Native POSIX getaddrinfo DNS resolution (`RawNetDns` / `NetDnsPosix`, no NSHost).
+	Vector<IPAddr> addrs = Dns.resolveAddrs("localhost");
+	bool hasLoop = false;
+	for a in addrs {
+		switch (a) {
+			case IPAddr.V4(v4):
+				if (v4 == IPv4Addr.localhost()) {
+					hasLoop = true;
+				}
+			case IPAddr.V6(v6):
+				if (v6 == IPv6Addr.localhost()) {
+					hasLoop = true;
+				}
+		}
+	}
+
+	// 2. Non-blocking TCP connect refusal surfaced accurately via getsockopt(SOL_SOCKET, SO_ERROR).
+	TcpListener tmpL = TcpListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+	u16 closedPort = 0;
+	try {
+		closedPort = tmpL.localAddr().port;
+	} finally {
+		tmpL.close();
+	}
+	bool refusedOk = false;
+	try {
+		TcpStream s = TcpStream.connect(SocketAddr.v4(IPv4Addr.localhost(), closedPort), 2000);
+		s.close();
+	} catch (SystemError e) {
+		refusedOk = e.kind == SystemErrorKind.ConnectionRefused;
+	}
+
+	// 3. Live IPv6 UDP loopback using single-syscall inout socklen_t & SockAddrIn6.byteSize().
+	UdpSocket uRecv = UdpSocket.bind(SocketAddr.v6(IPv6Addr.localhost(), 0));
+	bool udp6Ok = false;
+	try {
+		UdpSocket uSend = UdpSocket.bind(SocketAddr.v6(IPv6Addr.localhost(), 0));
+		try {
+			SocketAddr dst = uRecv.localAddr();
+			uSend.sendTo("ipv6-inout-ok".toBytes(), dst);
+			if (uRecv.pollReadable(2000)) {
+				UdpDatagram dg = uRecv.recvFrom(256);
+				udp6Ok = dg.bodyText() == "ipv6-inout-ok" && dg.sender == uSend.localAddr();
+			}
+		} finally {
+			uSend.close();
+		}
+	} finally {
+		uRecv.close();
+	}
+
+	// 4. Audit #35: HttpClientConfig.limits() enforces maxBodyBytes cleanly on sendOverTransport.
+	HttpClientConfig cfg = HttpClientConfig();
+	cfg.maxBodyBytes = 8;
+	HttpClient hc = HttpClient(cfg);
+	MemoryTransport mt = MemoryTransport.create();
+	bool bodyCapOk = false;
+	try {
+		mt.injectIncoming("HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n0123456789abcdef".toBytes());
+		hc.sendOverTransport(mt, HttpMethod.Get, "https://btr.dev/big");
+	} catch (FormatError e) {
+		bodyCapOk = true;
+	} finally {
+		mt.close();
+	}
+
+	Console.print(f"{hasLoop}:{refusedOk}:{udp6Ok}:{bodyCapOk}");
+}
+""",
+            )
+            res = build_pkg(pkg, tmp / "store_live", jobs=2, language=SPEC)
+            self.assertEqual(res.diagnostics, [], res.diagnostics)
+            self.assertIsNotNone(res.executable)
+            out = subprocess.check_output([res.executable], text=True, timeout=15).strip()
+            self.assertEqual(out, "true:true:true:true")
 
 
 if __name__ == "__main__":

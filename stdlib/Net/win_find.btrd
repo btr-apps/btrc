@@ -1,0 +1,31 @@
+//! Package-local Windows directory-enumeration convention mapping `HANDLE` to `@closes FindHandle` (`FindClose`).
+
+@extends(windows) @reader(c)
+convention win_find;
+
+@syntax("__WIDL__", "MIDL_PASS", "__midl")
+syntax pp_false;
+
+@syntax("__MINGW_EXTENSION", "UNALIGNED", "_WConst_return")
+syntax bare_ignored;
+
+@syntax("__int64")
+syntax c_type_kw;
+
+@map(foreign = "__int64", to = "i64")
+typeMap wf_int64;
+
+@map(foreign = "unsigned __int64", to = "u64")
+typeMap wf_uint64;
+
+@map(foreign = "wchar_t", to = "u16")
+typeMap wf_wchar_t;
+
+@map(foreign = "WINBOOL", to = "i32")
+typeMap wf_winbool;
+
+@map(pattern = "^HANDLE$", name = "FindHandle", ownership = "unique", release = "FindClose", closes = "true", rawType = "Address<u8>", cType = "HANDLE")
+handle wf_find_handle;
+
+@map(kind = "status", types = "WINBOOL", check = "winBool", consumes = "true")
+rule wf_winbool_status;

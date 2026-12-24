@@ -1,8 +1,8 @@
-//! Package-local Apple Security.framework and Foundation DNS convention extending `apple`.
+//! Package-local Apple Security.framework convention extending `apple`.
 //!
 //! Unifies toll-free bridged CoreFoundation, Security, and Foundation object references onto one
 //! RC `SecRef` (`CFRetain`/`CFRelease`) so `SecTrust`, `SecCertificate`, `SecPolicy`, `NSArray`,
-//! `NSMutableArray`, `NSData`, `NSString`, and `NSHost` interoperate without unsafe casts.
+//! `NSMutableArray`, and `NSData` interoperate without unsafe casts.
 
 @extends(apple) @reader(c)
 convention apple_sec;
@@ -15,7 +15,7 @@ typeMap a_cfabsolutetime;
 	rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
 handle apple_cf_ref;
 
-@map(pattern = "^(NSArray|NSMutableArray|NSData|NSString|NSHost)\\s*\\*$",
+@map(pattern = "^(NSArray|NSMutableArray|NSData)\\s*\\*$",
 	name = "SecRef", ownership = "rc", retain = "CFRetain", release = "CFRelease",
 	noAggregate = "true", rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
 handle apple_objc_obj;

@@ -1,0 +1,48 @@
+//! Package-local Windows Winsock2 & WinCrypt convention extending `windows`.
+//!
+//! Ignores MinGW-w64/WinSDK Winsock/Crypt32 calling-convention macros, maps `WINBOOL`/`u_long`/`u_short`/`HCRYPTPROV_LEGACY`,
+//! and maps Winsock `char *` byte buffers directly to `MemoryRange<u8>`.
+
+@extends(windows) @reader(c)
+convention win_net;
+
+@syntax("__WIDL__", "IPV6STRICT", "MIDL_PASS", "__midl")
+syntax pp_false;
+
+@syntax("WINSOCK_API_LINKAGE", "WSAAPI", "WINIMPM", "PASCAL", "__MINGW_EXTENSION", "UNALIGNED", "_WConst_return")
+syntax bare_ignored;
+
+@syntax("__int64")
+syntax c_type_kw;
+
+@map(foreign = "__int64", to = "i64")
+typeMap w_int64;
+
+@map(foreign = "unsigned __int64", to = "u64")
+typeMap w_uint64;
+
+@map(foreign = "wchar_t", to = "u16")
+typeMap w_wchar_t;
+
+@map(foreign = "char", to = "u8")
+typeMap w_char_u8;
+
+@map(foreign = "WINBOOL", to = "i32")
+typeMap w_winbool;
+
+@map(foreign = "u_long", to = "u32")
+typeMap w_u_long;
+
+@map(foreign = "u_short", to = "u16")
+typeMap w_u_short;
+
+@map(foreign = "HCRYPTPROV_LEGACY", to = "u64")
+typeMap w_hcryptprov_legacy;
+
+// MinGW-w64 `_socket_types.h` declares `#if 1 typedef UINT_PTR SOCKET; #else typedef INT_PTR SOCKET; #endif`.
+// Keeping both branches causes `SOCKET` to resolve via `INT_PTR`; mapping `INT_PTR` to `u64` here preserves the `Socket` handle match.
+@map(foreign = "INT_PTR", to = "u64")
+typeMap w_socket_int_ptr_u64;
+
+@map(kind = "status", types = "WINBOOL", check = "winBool", consumes = "true")
+rule win_winbool_status;

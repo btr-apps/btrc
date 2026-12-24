@@ -1,15 +1,12 @@
 //! Hardened pure-btrc host resolution (`/etc/hosts`, numeric IPv4/IPv6, RFC 1035 DNS wire codec & UDP resolver).
 
 import Library.Core.Bytes.{Ascii, Bytes};
-import Library.Core.Math.Random;
+import Library.Crypto.SystemRandom;
 import Library.Net.DnsPackets;
 import Library.Net.IpAddr;
 import Library.Net.NetOsHooks;
 import Library.Net.Socket;
 import Library.Net.Udp;
-import Library.System.Clock;
-import Library.System.File;
-import Library.System.Process;
 
 const u16 DNS_FLAG_RD = 0x0100;
 const u16 DNS_FLAG_QR = 0x8000;
@@ -29,7 +26,6 @@ const i64 DNS_IPV6_RDATA_LEN = 16;
 const u16 DNS_PORT = 53;
 const i32 DNS_UDP_TIMEOUT_MS = 2000;
 const i64 DNS_UDP_MAX_REPLY_BYTES = 4096;
-const u64 SPLITMIX_GAMMA = 0x9E3779B97F4A7C15;
 
 /// Hostname resolution and RFC 1035 DNS packet encoder/decoder.
 public class Dns {
@@ -230,31 +226,29 @@ public class Dns {
 	}
 
 	static IPv4Addr? firstNameserver() {
-		if (!File.exists("/etc/resolv.conf")) {
+		string? text = osReadTextFile("/etc/resolv.conf");
+		if (text == null) {
 			return null;
 		}
-		try {
-			string text = File.readText("/etc/resolv.conf");
-			Vector<string> lines = text.split("\n");
-			for rawLine in lines {
-				string line = rawLine;
-				i64 hash = line.indexOf("#");
-				if (hash >= 0) {
-					line = line.slice(0, hash);
-				}
-				i64 semi = line.indexOf(";");
-				if (semi >= 0) {
-					line = line.slice(0, semi);
-				}
-				Vector<string> toks = Dns.splitAsciiWhitespace(line);
-				if (toks.length >= 2 && toks[0] == "nameserver") {
-					IPv4Addr? parsed = IPv4Addr.tryParse(toks[1]);
-					if (parsed != null) {
-						return parsed;
-					}
+		Vector<string> lines = text.split("\n");
+		for rawLine in lines {
+			string line = rawLine;
+			i64 hash = line.indexOf("#");
+			if (hash >= 0) {
+				line = line.slice(0, hash);
+			}
+			i64 semi = line.indexOf(";");
+			if (semi >= 0) {
+				line = line.slice(0, semi);
+			}
+			Vector<string> toks = Dns.splitAsciiWhitespace(line);
+			if (toks.length >= 2 && toks[0] == "nameserver") {
+				IPv4Addr? parsed = IPv4Addr.tryParse(toks[1]);
+				if (parsed != null) {
+					return parsed;
 				}
 			}
-		} catch (IError ignored) {}
+		}
 		return null;
 	}
 
@@ -280,16 +274,15 @@ public class Dns {
 			}
 			return out;
 		}
-		if (File.exists("/etc/hosts")) {
-			try {
-				Vector<string> hits = Dns.parseHostsContent(File.readText("/etc/hosts"), clean);
-				for hit in hits {
-					IPv4Addr? ip = IPv4Addr.tryParse(hit);
-					if (ip != null) {
-						out.push(ip);
-					}
+		string? hostsText = osReadTextFile("/etc/hosts");
+		if (hostsText != null) {
+			Vector<string> hits = Dns.parseHostsContent(hostsText, clean);
+			for hit in hits {
+				IPv4Addr? ip = IPv4Addr.tryParse(hit);
+				if (ip != null) {
+					out.push(ip);
 				}
-			} catch (IError ignored) {}
+			}
 		}
 		if (out.length > 0) {
 			return out;
@@ -303,9 +296,7 @@ public class Dns {
 			try {
 				UdpSocket sock = UdpSocket.bind(SocketAddr.v4(IPv4Addr.any(), 0));
 				try {
-					u64 seed = u64(Clock.monotonicNanos()) ^ (u64(Clock.realtimeNanos()) << 1) ^ (u64(Process.pid()) * SPLITMIX_GAMMA) ^ (u64(sock.localAddr().port) << 48);
-					SplitMix64 rng = SplitMix64(seed);
-					u16 txid = u16(rng.nextU64() & 0xFFFF);
+					u16 txid = u16(SystemRandom.nextU64() & 0xFFFF);
 					MemoryRange<u8> q = Dns.encodeQuery(clean, txid, DNS_TYPE_A);
 					SocketAddr nsAddr = SocketAddr.v4(ns, DNS_PORT);
 					sock.sendTo(q, nsAddr);
@@ -348,16 +339,15 @@ public class Dns {
 			}
 			return out;
 		}
-		if (File.exists("/etc/hosts")) {
-			try {
-				Vector<string> hits = Dns.parseHostsContent(File.readText("/etc/hosts"), clean);
-				for hit in hits {
-					IPv6Addr? ip = IPv6Addr.tryParse(hit);
-					if (ip != null) {
-						out.push(ip);
-					}
+		string? hostsText = osReadTextFile("/etc/hosts");
+		if (hostsText != null) {
+			Vector<string> hits = Dns.parseHostsContent(hostsText, clean);
+			for hit in hits {
+				IPv6Addr? ip = IPv6Addr.tryParse(hit);
+				if (ip != null) {
+					out.push(ip);
 				}
-			} catch (IError ignored) {}
+			}
 		}
 		if (out.length > 0) {
 			return out;
@@ -371,9 +361,7 @@ public class Dns {
 			try {
 				UdpSocket sock = UdpSocket.bind(SocketAddr.v4(IPv4Addr.any(), 0));
 				try {
-					u64 seed = u64(Clock.monotonicNanos()) ^ (u64(Clock.realtimeNanos()) << 1) ^ (u64(Process.pid()) * SPLITMIX_GAMMA) ^ (u64(sock.localAddr().port) << 48);
-					SplitMix64 rng = SplitMix64(seed);
-					u16 txid = u16(rng.nextU64() & 0xFFFF);
+					u16 txid = u16(SystemRandom.nextU64() & 0xFFFF);
 					MemoryRange<u8> q = Dns.encodeQuery(clean, txid, DNS_TYPE_AAAA);
 					SocketAddr nsAddr = SocketAddr.v4(ns, DNS_PORT);
 					sock.sendTo(q, nsAddr);

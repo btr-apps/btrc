@@ -9,10 +9,7 @@ import Library.Net.NetOsHooks;
 import Library.Net.TlsKeySchedule;
 import Library.Net.TlsWireTable;
 import Library.System.Clock;
-import Library.System.Directory;
-import Library.System.Env;
 import Library.System.Error;
-import Library.System.File;
 
 /// Maximum individual certificate file size read by `loadCertDir` (`4 MiB`).
 const i64 TRUST_MAX_CERT_FILE_BYTES = 4194304;
@@ -40,7 +37,7 @@ public class TrustStore implements ICertificateVerifier {
 
 	/// Creates a `TrustStore` by reading a PEM root CA bundle from filesystem `path`.
 	public static TrustStore fromPemFile(string path) {
-		return TrustStore.fromPem(File.readText(path));
+		return TrustStore.fromPem(osReadTextFileStrict(path));
 	}
 
 	/// Creates a `TrustStore` from raw DER-encoded root CA certificates.
@@ -53,17 +50,9 @@ public class TrustStore implements ICertificateVerifier {
 	}
 
 	private static void loadCertDir(TrustStore store, string dirPath) {
-		Vector<DirEntry> entries = Directory.list(dirPath);
-		for entry in entries {
-			if (entry.isDirectory) {
-				continue;
-			}
+		Vector<MemoryRange<u8>> files = osReadCertDirFiles(dirPath, TRUST_MAX_CERT_FILE_BYTES);
+		for raw in files {
 			try {
-				FileInfo fi = File.info(entry.path);
-				if (!fi.isFile || fi.size <= 0 || fi.size > TRUST_MAX_CERT_FILE_BYTES) {
-					continue;
-				}
-				MemoryRange<u8> raw = File.readBytes(entry.path);
 				string text = string.fromBytes(raw);
 				if (text.contains("-----BEGIN ")) {
 					store.addPem(text);
@@ -76,19 +65,19 @@ public class TrustStore implements ICertificateVerifier {
 
 	/// Returns `true` when any explicit trust-store environment override (`CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `NIX_SSL_CERT_FILE`, or `SSL_CERT_DIR`) is active.
 	public static bool hasEnvOverride() {
-		string? curlBundle = Env.get("CURL_CA_BUNDLE");
+		string? curlBundle = osEnvGet("CURL_CA_BUNDLE");
 		if (curlBundle != null && !curlBundle.isEmpty) {
 			return true;
 		}
-		string? sslFile = Env.get("SSL_CERT_FILE");
+		string? sslFile = osEnvGet("SSL_CERT_FILE");
 		if (sslFile != null && !sslFile.isEmpty) {
 			return true;
 		}
-		string? nixFile = Env.get("NIX_SSL_CERT_FILE");
+		string? nixFile = osEnvGet("NIX_SSL_CERT_FILE");
 		if (nixFile != null && !nixFile.isEmpty && nixFile != "/no-cert-file.crt") {
 			return true;
 		}
-		string? sslDir = Env.get("SSL_CERT_DIR");
+		string? sslDir = osEnvGet("SSL_CERT_DIR");
 		return sslDir != null && !sslDir.isEmpty;
 	}
 
@@ -98,10 +87,10 @@ public class TrustStore implements ICertificateVerifier {
 	}
 
 	private static TrustStore loadStrictEnvFile(string envName, string path) {
-		if (!File.exists(path)) {
+		if (!osFileExists(path)) {
 			throw SystemError(SystemErrorKind.NotFound, 0, "TrustStore.system", path, f"explicit {envName} path does not exist");
 		}
-		TrustStore store = TrustStore.fromPem(File.readText(path));
+		TrustStore store = TrustStore.fromPem(osReadTextFileStrict(path));
 		if (store.isEmpty) {
 			throw SystemError(SystemErrorKind.Other, 0, "TrustStore.system", path, f"explicit {envName} bundle contains no supported CA certificates");
 		}
@@ -110,13 +99,13 @@ public class TrustStore implements ICertificateVerifier {
 
 	private static TrustStore loadStrictEnvDir(string envName, string dirList) {
 		TrustStore store = TrustStore();
-		Vector<string> dirs = dirList.split(PlatformInfo.current().listSep);
+		Vector<string> dirs = dirList.split(osPathListSep());
 		for rawDir in dirs {
 			string d = rawDir.trim();
 			if (d.isEmpty) {
 				continue;
 			}
-			if (!File.exists(d)) {
+			if (!osFileExists(d)) {
 				throw SystemError(SystemErrorKind.NotFound, 0, "TrustStore.system", d, f"explicit {envName} directory does not exist");
 			}
 			TrustStore.loadCertDir(store, d);
@@ -129,19 +118,19 @@ public class TrustStore implements ICertificateVerifier {
 
 	/// Loads the OS system trust store, failing closed on explicit `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `NIX_SSL_CERT_FILE`, or `SSL_CERT_DIR` overrides.
 	public static TrustStore system() {
-		string? curlBundle = Env.get("CURL_CA_BUNDLE");
+		string? curlBundle = osEnvGet("CURL_CA_BUNDLE");
 		if (curlBundle != null && !curlBundle.isEmpty) {
 			return TrustStore.loadStrictEnvFile("CURL_CA_BUNDLE", curlBundle);
 		}
-		string? sslFile = Env.get("SSL_CERT_FILE");
+		string? sslFile = osEnvGet("SSL_CERT_FILE");
 		if (sslFile != null && !sslFile.isEmpty) {
 			return TrustStore.loadStrictEnvFile("SSL_CERT_FILE", sslFile);
 		}
-		string? nixFile = Env.get("NIX_SSL_CERT_FILE");
+		string? nixFile = osEnvGet("NIX_SSL_CERT_FILE");
 		if (nixFile != null && !nixFile.isEmpty && nixFile != "/no-cert-file.crt") {
 			return TrustStore.loadStrictEnvFile("NIX_SSL_CERT_FILE", nixFile);
 		}
-		string? sslDir = Env.get("SSL_CERT_DIR");
+		string? sslDir = osEnvGet("SSL_CERT_DIR");
 		if (sslDir != null && !sslDir.isEmpty) {
 			return TrustStore.loadStrictEnvDir("SSL_CERT_DIR", sslDir);
 		}
@@ -150,16 +139,17 @@ public class TrustStore implements ICertificateVerifier {
 		// Standard macOS / BSD / Debian / Fedora / Alpine / NixOS root CA bundle locations.
 		Vector<string> fileCandidates = ["/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"];
 		for path in fileCandidates {
-			if (File.exists(path)) {
+			string? pemText = osReadTextFile(path);
+			if (pemText != null) {
 				try {
-					store.addPem(File.readText(path));
+					store.addPem(pemText);
 					if (!store.isEmpty) {
 						break;
 					}
 				} catch (IError ignored) {}
 			}
 		}
-		// Merge native OS system anchors (e.g. macOS Security.framework SecTrustCopyAnchorCertificates), deduplicated by DER.
+		// Merge native OS system anchors (e.g. macOS Security.framework SecTrustCopyAnchorCertificates, Windows CryptoAPI ROOT), deduplicated by DER.
 		Vector<MemoryRange<u8>> osAnchors = osSystemAnchorDers();
 		for anchorDer in osAnchors {
 			try {
@@ -172,7 +162,7 @@ public class TrustStore implements ICertificateVerifier {
 		// Android Conscrypt / legacy Android / POSIX hashed cert directories.
 		Vector<string> dirCandidates = ["/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts", "/etc/ssl/certs"];
 		for dirPath in dirCandidates {
-			if (File.exists(dirPath)) {
+			if (osFileExists(dirPath)) {
 				try {
 					TrustStore.loadCertDir(store, dirPath);
 					if (!store.isEmpty) {

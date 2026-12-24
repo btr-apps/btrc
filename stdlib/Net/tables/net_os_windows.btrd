@@ -1,0 +1,13 @@
+//! Thin Windows CryptoAPI trust, Winsock2 getaddrinfo DNS, and Win32 fs/env dispatch shim.
+
+@render("file",
+	body = "//! Generated Windows Net OS hooks dispatch shim. Do not edit.\n\nimport Library.Net.NetOsWindows;\nimport Library.Net.TlsKeySchedule;\n\n{@hooks}\n")
+render file;
+
+@render("hooks",
+	body = "Vector<MemoryRange<u8>> osSystemAnchorDers() {{ return winSystemAnchorDers(); }}\nICertificateVerifier? osDefaultCertVerifier() {{ return winDefaultCertVerifier(); }}\nVector<string> osResolveHostIps(string host) {{ return winResolveHostIps(host); }}\n{@fs_hooks}")
+render hooks;
+
+@render("fs_hooks",
+	body = "string? osEnvGet(string name) {{ return winEnvGet(name); }}\nstring osPathListSep() {{ return winPathListSep(); }}\nbool osFileExists(string path) {{ return winFileExists(path); }}\nstring? osReadTextFile(string path) {{ return winReadTextFile(path); }}\nstring osReadTextFileStrict(string path) {{ return winReadTextFileStrict(path); }}\nVector<MemoryRange<u8>> osReadCertDirFiles(string dirPath, i64 maxFileBytes) {{ return winReadCertDirFiles(dirPath, maxFileBytes); }}")
+render fs_hooks;

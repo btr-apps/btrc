@@ -1,4 +1,4 @@
-//! NetOsLinux: Linux/Android POSIX trust & DNS hook implementations (relying on PEM bundles, `/etc/hosts`, and UDP DNS).
+//! NetOsLinux: Linux/Android POSIX trust hook implementations (relying on system PEM bundles and `/apex/com.android.conscrypt/cacerts`).
 
 import Library.Net.TlsKeySchedule;
 
@@ -8,8 +8,4 @@ Vector<MemoryRange<u8>> linuxSystemAnchorDers() {
 
 ICertificateVerifier? linuxDefaultCertVerifier() {
 	return null;
-}
-
-Vector<string> linuxResolveHostIps(string host) {
-	return Vector<string>();
 }

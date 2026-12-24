@@ -1,0 +1,57 @@
+//! NetOsPosixFs: POSIX/Apple/Android filesystem and environment helpers for `TrustStore` and `Dns`.
+
+import Library.System.Directory;
+import Library.System.Env;
+import Library.System.Error;
+import Library.System.File;
+
+/// Returns environment variable `name` or `null` when unset.
+string? posixEnvGet(string name) {
+	return Env.get(name);
+}
+
+/// Returns the platform PATH/cert-dir list separator (`":"` on POSIX).
+string posixPathListSep() {
+	return PlatformInfo.current().listSep;
+}
+
+/// Returns `true` when `path` exists on the filesystem.
+bool posixFileExists(string path) {
+	return File.exists(path);
+}
+
+/// Reads UTF-8 text from `path`, returning `null` if missing or unreadable.
+string? posixReadTextFile(string path) {
+	if (!File.exists(path)) {
+		return null;
+	}
+	try {
+		return File.readText(path);
+	} catch (IError ignored) {
+		return null;
+	}
+}
+
+/// Reads UTF-8 text from `path`, propagating `SystemError` when missing or unreadable.
+string posixReadTextFileStrict(string path) {
+	return File.readText(path);
+}
+
+/// Reads all regular non-empty files `<= maxFileBytes` directly inside `dirPath`.
+Vector<MemoryRange<u8>> posixReadCertDirFiles(string dirPath, i64 maxFileBytes) {
+	Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
+	Vector<DirEntry> entries = Directory.list(dirPath);
+	for entry in entries {
+		if (entry.isDirectory) {
+			continue;
+		}
+		try {
+			FileInfo fi = File.info(entry.path);
+			if (!fi.isFile || fi.size <= 0 || fi.size > maxFileBytes) {
+				continue;
+			}
+			out.push(File.readBytes(entry.path));
+		} catch (IError ignored) {}
+	}
+	return out;
+}

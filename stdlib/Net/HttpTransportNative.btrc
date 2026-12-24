@@ -77,7 +77,7 @@ public class NativeHttpTransportSession {
 			}
 		}
 		if (addedAe) {
-			return HttpFraming.decompressIfEncoded(resp, config.maxBodyBytes);
+			return HttpFraming.decompressIfEncoded(resp, limits.maxBodyBytes);
 		}
 		return resp;
 	}

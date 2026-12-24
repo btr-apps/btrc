@@ -40,10 +40,14 @@ conventions = "posix"
 sdk-header = ["sys/random.h", "errno.h"]
 symbols = ["getrandom", "EINTR"]
 
+[native.bindings.overrides.getrandom.parameters]
+arg0 = "buffer:arg1"
+
 [[native.bindings]]
 module = "Library.Crypto.RawRandomWindows"
 os = ["windows"]
-conventions = "windows"
+conventions = "win_crypto"
+conventions-file = "win_crypto.btrd"
 sdk-header = ["windows.h", "bcrypt.h"]
 symbols = ["BCryptGenRandom", "BCRYPT_USE_SYSTEM_PREFERRED_RNG"]
 

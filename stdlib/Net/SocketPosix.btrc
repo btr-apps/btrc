@@ -1,0 +1,490 @@
+//! SocketPosix: POSIX TCP/UDP socket backend (`macos`, `ios`, `ipados`, `linux`, `android`) with real `SO_ERROR` and `inout` `socklen_t`.
+
+import Interop.Posix.Fd;
+import Library.Core.Bytes.CodecOps;
+import Library.Net.IpAddr;
+import Library.Net.RawNet;
+import Library.Net.Socket;
+import Library.Net.Socket6;
+import Library.Net.UnixSocketHooks;
+import Library.System.Clock;
+import Library.System.Error;
+
+const i64 POSIX_SOCKADDR_DATA_BYTES = 14;
+const i64 POSIX_NANOS_PER_MS = 1000000;
+const u32 POSIX_SO_ERROR_BYTES = 4;
+
+/// Package-private owned, deterministically closed POSIX TCP/UDP socket (`@closes`).
+class PosixRawSocket {
+	private FileDescriptor fd;
+	private bool isIpv6;
+
+	PosixRawSocket(@closes FileDescriptor fd, bool isIpv6) {
+		self.fd = fd;
+		self.isIpv6 = isIpv6;
+	}
+
+	~PosixRawSocket() {
+		self.fd.close();
+	}
+
+	private static SockAddr encodeIpv4SockAddr(IPv4Addr ip, u16 port) {
+		SockAddr sa = SockAddr();
+		sa.setFamily(u16(AF_INET()));
+		MemoryRange<u8> data = MemoryRange.allocate<u8>(POSIX_SOCKADDR_DATA_BYTES);
+		CodecOps.writeU16BE(data, 0, port);
+		data[2] = ip.a;
+		data[3] = ip.b;
+		data[4] = ip.c;
+		data[5] = ip.d;
+		sa.setData(data);
+		return sa;
+	}
+
+	private static SocketAddr decodeIpv4SockAddr(SockAddr raw) {
+		u16 fam = raw.family();
+		if (fam != u16(AF_INET())) {
+			throw SystemError(SystemErrorKind.Unsupported, 0, "sockaddr", "", f"unsupported address family {fam} (expected AF_INET)");
+		}
+		MemoryRange<u8> data = raw.data();
+		u16 port = CodecOps.readU16BE(data, 0);
+		return SocketAddr.v4(IPv4Addr(data[2], data[3], data[4], data[5]), port);
+	}
+
+	private static PosixRawSocket openRaw(bool ipv6, i32 sockType, i32 protocol) {
+		i32 domain = ipv6 ? i32(AF_INET6()) : i32(AF_INET());
+		try {
+			i32 raw = socket(domain, sockType, protocol);
+			try {
+				fcntl(raw, i32(F_SETFD()), i32(FD_CLOEXEC()));
+			} catch (IError ignored) {}
+			FileDescriptor fd = FileDescriptor(raw);
+			return PosixRawSocket(fd, ipv6);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	private static PosixRawSocket adopt(i32 rawFd, bool ipv6) {
+		try {
+			try {
+				fcntl(rawFd, i32(F_SETFD()), i32(FD_CLOEXEC()));
+			} catch (IError ignored) {}
+			FileDescriptor fd = FileDescriptor(rawFd);
+			return PosixRawSocket(fd, ipv6);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	private i32 rawFd() {
+		try {
+			return self.fd.raw();
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	private void setReuseAddr(bool enabled) {
+		Vector<i32> flag = [enabled ? 1 : 0];
+		MemoryRange<i32> view = flag.memoryRange();
+		try {
+			setsockopt(self.rawFd(), i32(SOL_SOCKET()), i32(SO_REUSEADDR()), view.asBytes());
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	private void setNonBlocking(bool enabled) {
+		try {
+			i32 flags = fcntl(self.rawFd(), i32(F_GETFL()), 0);
+			i32 nextFlags = enabled ? (flags | i32(O_NONBLOCK())) : (flags & (~i32(O_NONBLOCK())));
+			fcntl(self.rawFd(), i32(F_SETFL()), nextFlags);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	/// Reads the kernel pending `SO_ERROR` integer via `getsockopt(SOL_SOCKET, SO_ERROR)` using `inout_buffer`.
+	private i32 readSocketError() {
+		MemoryRange<i32> errBuf = MemoryRange.allocate<i32>(1);
+		try {
+			u32 got = getsockopt(self.rawFd(), i32(SOL_SOCKET()), i32(SO_ERROR()), errBuf.asBytes());
+			if (got < POSIX_SO_ERROR_BYTES) {
+				throw SystemError(SystemErrorKind.Other, 0, "getsockopt", "", "short SO_ERROR read");
+			}
+			return errBuf[0];
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	private i16 pollRevents(i16 events, i32 timeoutMs) {
+		i64? deadlineNs = null;
+		if (timeoutMs >= 0) {
+			deadlineNs = Clock.monotonicNanos() + i64(timeoutMs) * POSIX_NANOS_PER_MS;
+		}
+		while (true) {
+			i32 waitMs = timeoutMs;
+			if (deadlineNs != null) {
+				i64 remNs = deadlineNs - Clock.monotonicNanos();
+				if (remNs <= 0) {
+					waitMs = 0;
+				} else {
+					i64 remMs = (remNs + POSIX_NANOS_PER_MS - 1) / POSIX_NANOS_PER_MS;
+					waitMs = remMs > i64(I32_MAX) ? I32_MAX : i32(remMs);
+				}
+			}
+			NetPollFd pfd = NetPollFd();
+			pfd.setFd(self.rawFd());
+			pfd.setEvents(events);
+			try {
+				i32 ready = poll(pfd, 1, waitMs);
+				if (ready > 0) {
+					return pfd.revents();
+				}
+				return 0;
+			} catch (PlatformError e) {
+				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
+					if (deadlineNs != null && Clock.monotonicNanos() >= deadlineNs) {
+						return 0;
+					}
+					continue;
+				}
+				throw SystemError.fromPlatformError(e);
+			}
+		}
+		return 0;
+	}
+
+	private bool pollEvent(i16 events, i32 timeoutMs) {
+		i16 mask = events | i16(POLLHUP()) | i16(POLLERR());
+		return (self.pollRevents(events, timeoutMs) & mask) != 0;
+	}
+
+	private void connectOnce(SocketAddr addr) {
+		switch (addr.addr) {
+			case IPAddr.V4(ip4):
+				SockAddr sa = PosixRawSocket.encodeIpv4SockAddr(ip4, addr.port);
+				connect(self.rawFd(), sa, u32(SockAddr.byteSize()));
+			case IPAddr.V6(ip6):
+				posixConnect6(self.rawFd(), u16(AF_INET6()), ip6, addr.port);
+		}
+	}
+
+	private void waitForConnectCompletion(SocketAddr addr, i64? deadlineNs, i32 timeoutMs) {
+		while (true) {
+			i32 waitMs = -1;
+			if (deadlineNs != null) {
+				i64 remNs = deadlineNs - Clock.monotonicNanos();
+				if (remNs <= 0) {
+					throw SystemError(SystemErrorKind.TimedOut, 0, "connect", addr.toString(), f"TCP connect timed out after {timeoutMs}ms");
+				}
+				i64 remMs = (remNs + POSIX_NANOS_PER_MS - 1) / POSIX_NANOS_PER_MS;
+				waitMs = remMs > i64(I32_MAX) ? I32_MAX : i32(remMs);
+			}
+			i16 rev = self.pollRevents(i16(POLLOUT()), waitMs);
+			if (rev == 0) {
+				throw SystemError(SystemErrorKind.TimedOut, 0, "connect", addr.toString(), f"TCP connect timed out after {timeoutMs}ms");
+			}
+			if ((rev & i16(POLLNVAL())) != 0) {
+				throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "TCP connect failed with POLLNVAL");
+			}
+			i32 soErr = self.readSocketError();
+			if (soErr != 0) {
+				throw SystemError.fromPlatformError(PlatformError("connect", soErr), addr.toString());
+			}
+			if ((rev & (i16(POLLERR()) | i16(POLLHUP()))) != 0) {
+				self.peerAddr();
+			}
+			return;
+		}
+	}
+
+	/// Connects a new POSIX TCP socket to IPv4 or IPv6 `addr` honoring optional monotonic `deadlineNs`.
+	static PosixRawSocket connectTcp(SocketAddr addr, i64? deadlineNs, i32 timeoutMs) {
+		bool isV6 = addr.ipv6 != null;
+		PosixRawSocket? holder = PosixRawSocket.openRaw(isV6, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
+		try {
+			if (holder == null) {
+				throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "socket open failed");
+			}
+			posixConfigureSocketNoSigpipe(holder.rawFd());
+			if (deadlineNs != null) {
+				holder.setNonBlocking(true);
+				try {
+					holder.connectOnce(addr);
+				} catch (PlatformError e) {
+					if (e.code == i32(EISCONN())) {
+						// Already connected.
+					} else if (e.code == i32(EINPROGRESS()) || e.code == i32(EALREADY()) || e.code == i32(EINTR()) || e.code == i32(EAGAIN()) || e.code == i32(EWOULDBLOCK())) {
+						holder.waitForConnectCompletion(addr, deadlineNs, timeoutMs);
+					} else {
+						throw e;
+					}
+				}
+				holder.setNonBlocking(false);
+			} else {
+				try {
+					holder.connectOnce(addr);
+				} catch (PlatformError e) {
+					if (e.code == i32(EINTR()) || e.code == i32(EINPROGRESS()) || e.code == i32(EALREADY())) {
+						holder.waitForConnectCompletion(addr, null, -1);
+					} else if (e.code != i32(EISCONN())) {
+						throw e;
+					}
+				}
+			}
+			PosixRawSocket sock = holder;
+			holder = null;
+			return sock;
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, addr.toString());
+		} finally {
+			holder?.close();
+		}
+	}
+
+	/// Binds and listens on IPv4 or IPv6 `addr`.
+	static PosixRawSocket bindTcpListener(SocketAddr addr, i32 backlog) {
+		bool isV6 = addr.ipv6 != null;
+		PosixRawSocket? holder = PosixRawSocket.openRaw(isV6, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
+		try {
+			if (holder == null) {
+				throw SystemError(SystemErrorKind.Other, 0, "bind", addr.toString(), "socket open failed");
+			}
+			posixConfigureSocketNoSigpipe(holder.rawFd());
+			holder.setReuseAddr(true);
+			switch (addr.addr) {
+				case IPAddr.V4(ip4):
+					SockAddr sa = PosixRawSocket.encodeIpv4SockAddr(ip4, addr.port);
+					bind(holder.rawFd(), sa, u32(SockAddr.byteSize()));
+				case IPAddr.V6(ip6):
+					posixBind6(holder.rawFd(), u16(AF_INET6()), ip6, addr.port);
+			}
+			listen(holder.rawFd(), backlog);
+			PosixRawSocket sock = holder;
+			holder = null;
+			return sock;
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, addr.toString());
+		} finally {
+			holder?.close();
+		}
+	}
+
+	/// Binds a connectionless UDP socket to IPv4 or IPv6 `addr`.
+	static PosixRawSocket bindUdp(SocketAddr addr) {
+		bool isV6 = addr.ipv6 != null;
+		PosixRawSocket? holder = PosixRawSocket.openRaw(isV6, i32(SOCK_DGRAM()), i32(IPPROTO_UDP()));
+		try {
+			if (holder == null) {
+				throw SystemError(SystemErrorKind.Other, 0, "bind", addr.toString(), "socket open failed");
+			}
+			switch (addr.addr) {
+				case IPAddr.V4(ip4):
+					SockAddr sa = PosixRawSocket.encodeIpv4SockAddr(ip4, addr.port);
+					bind(holder.rawFd(), sa, u32(SockAddr.byteSize()));
+				case IPAddr.V6(ip6):
+					posixBind6(holder.rawFd(), u16(AF_INET6()), ip6, addr.port);
+			}
+			PosixRawSocket sock = holder;
+			holder = null;
+			return sock;
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, addr.toString());
+		} finally {
+			holder?.close();
+		}
+	}
+
+	/// Accepts the next incoming TCP connection.
+	PosixRawSocket accept() {
+		while (true) {
+			try {
+				i32 clientFd = accept(self.rawFd(), null, null);
+				PosixRawSocket? holder = PosixRawSocket.adopt(clientFd, self.isIpv6);
+				try {
+					if (holder == null) {
+						throw SystemError(SystemErrorKind.Other, 0, "accept", "", "socket adopt failed");
+					}
+					posixConfigureSocketNoSigpipe(holder.rawFd(), true);
+					PosixRawSocket clientSock = holder;
+					holder = null;
+					return clientSock;
+				} finally {
+					holder?.close();
+				}
+			} catch (PlatformError e) {
+				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
+					continue;
+				}
+				throw SystemError.fromPlatformError(e);
+			}
+		}
+		throw SystemError(SystemErrorKind.Other, 0, "accept", "", "unreachable");
+	}
+
+	/// Reads up to `buffer.length` bytes, enforcing optional `timeoutMs` and retrying on `EINTR`.
+	i64 read(MemoryRange<u8> buffer, i32 timeoutMs) {
+		if (buffer.length == 0) {
+			return 0;
+		}
+		while (true) {
+			if (timeoutMs >= 0 && !self.pollEvent(i16(POLLIN()), timeoutMs)) {
+				throw SystemError(SystemErrorKind.TimedOut, 0, "TcpStream.read", "", f"TCP read timed out after {timeoutMs}ms");
+			}
+			try {
+				return recv(self.rawFd(), buffer, 0);
+			} catch (PlatformError e) {
+				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
+					continue;
+				}
+				throw SystemError.fromPlatformError(e);
+			}
+		}
+		return 0;
+	}
+
+	/// Writes up to `data.length` bytes, enforcing optional `timeoutMs` and avoiding `SIGPIPE`.
+	i64 write(MemoryRange<u8> data, i32 timeoutMs) {
+		if (data.length == 0) {
+			return 0;
+		}
+		while (true) {
+			if (timeoutMs >= 0 && !self.pollEvent(i16(POLLOUT()), timeoutMs)) {
+				throw SystemError(SystemErrorKind.TimedOut, 0, "TcpStream.write", "", f"TCP write timed out after {timeoutMs}ms");
+			}
+			try {
+				return posixWriteSocketNoSigpipe(self.rawFd(), data);
+			} catch (PlatformError e) {
+				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
+					continue;
+				}
+				throw SystemError.fromPlatformError(e);
+			}
+		}
+		return 0;
+	}
+
+	/// Sends a single UDP datagram to `dest`.
+	i64 sendTo(MemoryRange<u8> data, SocketAddr dest) {
+		while (true) {
+			try {
+				switch (dest.addr) {
+					case IPAddr.V4(ip4):
+						SockAddr sa = PosixRawSocket.encodeIpv4SockAddr(ip4, dest.port);
+						return sendto(self.rawFd(), data, 0, sa, u32(SockAddr.byteSize()));
+					case IPAddr.V6(ip6):
+						return posixSendTo6(self.rawFd(), data, u16(AF_INET6()), ip6, dest.port);
+				}
+			} catch (PlatformError e) {
+				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
+					continue;
+				}
+				throw SystemError.fromPlatformError(e, dest.toString());
+			}
+		}
+		return 0;
+	}
+
+	/// Receives one UDP datagram up to `maxBytes` using `inout` `socklen_t` in a single syscall.
+	(MemoryRange<u8>, SocketAddr) recvFrom(i64 maxBytes) {
+		i32 fd = self.rawFd();
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(maxBytes);
+		while (true) {
+			try {
+				if (self.isIpv6) {
+					var (n6, ip6, port6) = posixRecvFrom6(fd, buf, u16(AF_INET6()));
+					MemoryRange<u8> out6 = MemoryRange.allocate<u8>(n6);
+					out6.copyFrom(buf);
+					return (out6, SocketAddr.v6(ip6, port6));
+				}
+				SockAddr senderSa = SockAddr();
+				u32 saSize = u32(SockAddr.byteSize());
+				var (n, outLen) = recvfrom(fd, buf, 0, senderSa, saSize);
+				if (outLen < saSize) {
+					throw SystemError(SystemErrorKind.Unsupported, 0, "recvfrom", "", f"short IPv4 sockaddr length {outLen}");
+				}
+				MemoryRange<u8> out = MemoryRange.allocate<u8>(n);
+				out.copyFrom(buf);
+				return (out, PosixRawSocket.decodeIpv4SockAddr(senderSa));
+			} catch (PlatformError e) {
+				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
+					continue;
+				}
+				throw SystemError.fromPlatformError(e);
+			}
+		}
+		return (MemoryRange.allocate<u8>(0), SocketAddr.v4(IPv4Addr.any(), 0));
+	}
+
+	/// Shuts down reading, writing, or both halves of the socket.
+	void shutdown(ShutdownMode mode) {
+		i32 how = i32(SHUT_RDWR());
+		switch (mode) {
+			case ShutdownMode.Read:
+				how = i32(SHUT_RD());
+			case ShutdownMode.Write:
+				how = i32(SHUT_WR());
+			case ShutdownMode.Both:
+				how = i32(SHUT_RDWR());
+		}
+		try {
+			shutdown(self.rawFd(), how);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	/// Queries the local bound endpoint via `getsockname` in a single syscall.
+	SocketAddr localAddr() {
+		if (self.isIpv6) {
+			var (ip6, port6) = posixQueryAddr6(self.rawFd(), u16(AF_INET6()), false);
+			return SocketAddr.v6(ip6, port6);
+		}
+		SockAddr sa = SockAddr();
+		try {
+			u32 saSize = u32(SockAddr.byteSize());
+			u32 outLen = getsockname(self.rawFd(), sa, saSize);
+			if (outLen < saSize) {
+				throw SystemError(SystemErrorKind.Unsupported, 0, "getsockname", "", f"short IPv4 sockaddr length {outLen}");
+			}
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+		return PosixRawSocket.decodeIpv4SockAddr(sa);
+	}
+
+	/// Queries the remote connected peer endpoint via `getpeername` in a single syscall.
+	SocketAddr peerAddr() {
+		if (self.isIpv6) {
+			var (ip6, port6) = posixQueryAddr6(self.rawFd(), u16(AF_INET6()), true);
+			return SocketAddr.v6(ip6, port6);
+		}
+		SockAddr sa = SockAddr();
+		try {
+			u32 saSize = u32(SockAddr.byteSize());
+			u32 outLen = getpeername(self.rawFd(), sa, saSize);
+			if (outLen < saSize) {
+				throw SystemError(SystemErrorKind.Unsupported, 0, "getpeername", "", f"short IPv4 sockaddr length {outLen}");
+			}
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+		return PosixRawSocket.decodeIpv4SockAddr(sa);
+	}
+
+	/// Polls for readability up to `timeoutMs` milliseconds.
+	bool pollReadable(i32 timeoutMs) {
+		return self.pollEvent(i16(POLLIN()), timeoutMs);
+	}
+
+	/// Whether this socket has been closed.
+	@inline @realtime bool isClosed { get => self.fd.isClosed; }
+
+	/// Closes the socket descriptor. Safe to call more than once.
+	@closes @noThrow void close() {
+		self.fd.close();
+	}
+}

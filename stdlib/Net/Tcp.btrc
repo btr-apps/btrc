@@ -1,13 +1,11 @@
-//! Safe TCP stream client/connection and listening server handles (`@closes`, IPv4 + IPv6, `poll()` deadlines, `ITransport`).
+//! Safe TCP stream client/connection and listening server handles (`@closes`, IPv4 + IPv6, portable across all 6 native OS targets, `ITransport`).
 
 import Library.Core.Bytes.Bytes;
 import Library.Net.Dns;
 import Library.Net.IpAddr;
-import Library.Net.RawNet;
+import Library.Net.NetSocketBackend;
 import Library.Net.Socket;
-import Library.Net.Socket6;
 import Library.Net.Transport;
-import Library.Net.UnixSocketHooks;
 import Library.System.Clock;
 import Library.System.Error;
 
@@ -16,11 +14,11 @@ const i64 TCP_NANOS_PER_MS = 1000000;
 
 /// Owned, deterministically closed TCP stream connection (`@closes`, IPv4 + IPv6, implements `ITransport`).
 public class TcpStream implements ITransport {
-	private RawSocket sock;
+	private PlatformRawSocket sock;
 	private i32 readTimeoutMs = -1;
 	private i32 writeTimeoutMs = -1;
 
-	TcpStream(@closes RawSocket sock) {
+	TcpStream(@closes PlatformRawSocket sock) {
 		self.sock = sock;
 	}
 
@@ -28,104 +26,10 @@ public class TcpStream implements ITransport {
 		self.sock.close();
 	}
 
-	private static void connectOnce(RawSocket sock, SocketAddr addr) {
-		switch (addr.addr) {
-			case IPAddr.V4(_):
-				SockAddr sa = addr.toPosixSockAddr();
-				connect(sock.rawFd(), sa, SOCKADDR_IN_SIZE);
-			case IPAddr.V6(ip6):
-				posixConnect6(sock.rawFd(), u16(AF_INET6()), ip6, addr.port);
-		}
-	}
-
-	private static void waitForConnectCompletion(RawSocket holder, SocketAddr addr, i64? deadlineNs, i32 timeoutMs) {
-		while (true) {
-			i32 waitMs = -1;
-			if (deadlineNs != null) {
-				i64 remNs = deadlineNs - Clock.monotonicNanos();
-				if (remNs <= 0) {
-					throw SystemError(SystemErrorKind.TimedOut, 0, "connect", addr.toString(), f"TCP connect timed out after {timeoutMs}ms");
-				}
-				i64 remMs = (remNs + TCP_NANOS_PER_MS - 1) / TCP_NANOS_PER_MS;
-				waitMs = remMs > i64(I32_MAX) ? I32_MAX : i32(remMs);
-			}
-			i16 rev = holder.pollRevents(i16(POLLOUT()), waitMs);
-			if (rev == 0) {
-				throw SystemError(SystemErrorKind.TimedOut, 0, "connect", addr.toString(), f"TCP connect timed out after {timeoutMs}ms");
-			}
-			if ((rev & i16(POLLNVAL())) != 0) {
-				throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "TCP connect failed with POLLNVAL");
-			}
-			bool hasErrFlag = (rev & (i16(POLLERR()) | i16(POLLHUP()))) != 0;
-			try {
-				TcpStream.connectOnce(holder, addr);
-				if (hasErrFlag) {
-					// Confirm peer association; throws ENOTCONN/ConnectionRefused if the handshake aborted.
-					holder.peerAddr();
-				}
-				return;
-			} catch (PlatformError e) {
-				if (e.code == i32(EISCONN())) {
-					if (hasErrFlag) {
-						holder.peerAddr();
-					}
-					return;
-				}
-				if (!hasErrFlag && (e.code == i32(EINPROGRESS()) || e.code == i32(EALREADY()) || e.code == i32(EINTR()) || e.code == i32(EAGAIN()) || e.code == i32(EWOULDBLOCK()))) {
-					continue;
-				}
-				throw SystemError.fromPlatformError(e, addr.toString());
-			}
-		}
-	}
-
-	private static TcpStream connectWithDeadline(SocketAddr addr, i64? deadlineNs, i32 timeoutMs) {
-		i32 domain = addr.ipv6 != null ? i32(AF_INET6()) : i32(AF_INET());
-		RawSocket? holder = RawSocket.open(domain, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
-		try {
-			if (holder == null) {
-				throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "socket open failed");
-			}
-			posixConfigureSocketNoSigpipe(holder.rawFd());
-			if (deadlineNs != null) {
-				holder.setNonBlocking(true);
-				try {
-					TcpStream.connectOnce(holder, addr);
-				} catch (PlatformError e) {
-					if (e.code == i32(EISCONN())) {
-						// Already connected.
-					} else if (e.code == i32(EINPROGRESS()) || e.code == i32(EALREADY()) || e.code == i32(EINTR()) || e.code == i32(EAGAIN()) || e.code == i32(EWOULDBLOCK())) {
-						TcpStream.waitForConnectCompletion(holder, addr, deadlineNs, timeoutMs);
-					} else {
-						throw e;
-					}
-				}
-				holder.setNonBlocking(false);
-			} else {
-				try {
-					TcpStream.connectOnce(holder, addr);
-				} catch (PlatformError e) {
-					if (e.code == i32(EINTR()) || e.code == i32(EINPROGRESS()) || e.code == i32(EALREADY())) {
-						TcpStream.waitForConnectCompletion(holder, addr, null, -1);
-					} else if (e.code != i32(EISCONN())) {
-						throw e;
-					}
-				}
-			}
-			RawSocket sock = holder;
-			holder = null;
-			return TcpStream(sock);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, addr.toString());
-		} finally {
-			holder?.close();
-		}
-	}
-
 	/// Connects a new TCP stream to IPv4 or IPv6 `addr` with optional `connectTimeoutMs` (`< 0` blocks until OS completes).
 	public static TcpStream connect(SocketAddr addr, i32 connectTimeoutMs = -1) {
 		i64? deadlineNs = connectTimeoutMs >= 0 ? (Clock.monotonicNanos() + i64(connectTimeoutMs) * TCP_NANOS_PER_MS) : null;
-		return TcpStream.connectWithDeadline(addr, deadlineNs, connectTimeoutMs);
+		return TcpStream(PlatformRawSocket.connectTcp(addr, deadlineNs, connectTimeoutMs));
 	}
 
 	/// Resolves `host` (IPv4 and IPv6) and connects to `port`, sharing a single `connectTimeoutMs` deadline across all resolved addresses.
@@ -141,7 +45,7 @@ public class TcpStream implements ITransport {
 				throw SystemError(SystemErrorKind.TimedOut, 0, "connectHost", host, f"TCP connectHost timed out after {connectTimeoutMs}ms");
 			}
 			try {
-				return TcpStream.connectWithDeadline(SocketAddr(ip, port), deadlineNs, connectTimeoutMs);
+				return TcpStream(PlatformRawSocket.connectTcp(SocketAddr(ip, port), deadlineNs, connectTimeoutMs));
 			} catch (SystemError e) {
 				lastErr = e;
 			}
@@ -162,50 +66,14 @@ public class TcpStream implements ITransport {
 		self.writeTimeoutMs = timeoutMs;
 	}
 
-	/// Reads up to `buffer.length` bytes, enforcing optional `readTimeoutMs` and retrying on `EINTR`. Returns `0` on EOF.
+	/// Reads up to `buffer.length` bytes, enforcing optional `readTimeoutMs`. Returns `0` on EOF.
 	public i64 read(MemoryRange<u8> buffer) {
-		if (buffer.length == 0) {
-			return 0;
-		}
-		while (true) {
-			if (self.readTimeoutMs >= 0) {
-				if (!self.sock.pollEvent(i16(POLLIN()), self.readTimeoutMs)) {
-					throw SystemError(SystemErrorKind.TimedOut, 0, "TcpStream.read", "", f"TCP read timed out after {self.readTimeoutMs}ms");
-				}
-			}
-			try {
-				return recv(self.sock.rawFd(), buffer, 0);
-			} catch (PlatformError e) {
-				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-					continue;
-				}
-				throw SystemError.fromPlatformError(e);
-			}
-		}
-		return 0;
+		return self.sock.read(buffer, self.readTimeoutMs);
 	}
 
-	/// Writes up to `data.length` bytes, enforcing optional `writeTimeoutMs` and retrying on `EINTR` without `SIGPIPE`.
+	/// Writes up to `data.length` bytes, enforcing optional `writeTimeoutMs`.
 	public i64 write(MemoryRange<u8> data) {
-		if (data.length == 0) {
-			return 0;
-		}
-		while (true) {
-			if (self.writeTimeoutMs >= 0) {
-				if (!self.sock.pollEvent(i16(POLLOUT()), self.writeTimeoutMs)) {
-					throw SystemError(SystemErrorKind.TimedOut, 0, "TcpStream.write", "", f"TCP write timed out after {self.writeTimeoutMs}ms");
-				}
-			}
-			try {
-				return posixWriteSocketNoSigpipe(self.sock.rawFd(), data);
-			} catch (PlatformError e) {
-				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-					continue;
-				}
-				throw SystemError.fromPlatformError(e);
-			}
-		}
-		return 0;
+		return self.sock.write(data, self.writeTimeoutMs);
 	}
 
 	/// Reads exactly `count` bytes, throwing `SystemError` if the peer closes early.
@@ -273,7 +141,7 @@ public class TcpStream implements ITransport {
 
 	/// Polls for readability up to `timeoutMs` milliseconds.
 	public bool pollReadable(i32 timeoutMs) {
-		return self.sock.pollEvent(i16(POLLIN()), timeoutMs);
+		return self.sock.pollReadable(timeoutMs);
 	}
 
 	/// Whether this TCP stream has been closed.
@@ -287,9 +155,9 @@ public class TcpStream implements ITransport {
 
 /// Owned, deterministically closed TCP listening socket (`@closes`, IPv4 + IPv6).
 public class TcpListener {
-	private RawSocket sock;
+	private PlatformRawSocket sock;
 
-	TcpListener(@closes RawSocket sock) {
+	TcpListener(@closes PlatformRawSocket sock) {
 		self.sock = sock;
 	}
 
@@ -299,30 +167,7 @@ public class TcpListener {
 
 	/// Binds and listens on IPv4 or IPv6 `addr` (enables `SO_REUSEADDR`; pass port `0` for an ephemeral OS port).
 	public static TcpListener bind(SocketAddr addr, i32 backlog = 128) {
-		i32 domain = addr.ipv6 != null ? i32(AF_INET6()) : i32(AF_INET());
-		RawSocket? holder = RawSocket.open(domain, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
-		try {
-			if (holder == null) {
-				throw SystemError(SystemErrorKind.Other, 0, "bind", addr.toString(), "socket open failed");
-			}
-			posixConfigureSocketNoSigpipe(holder.rawFd());
-			holder.setReuseAddr(true);
-			switch (addr.addr) {
-				case IPAddr.V4(_):
-					SockAddr sa = addr.toPosixSockAddr();
-					bind(holder.rawFd(), sa, SOCKADDR_IN_SIZE);
-				case IPAddr.V6(ip6):
-					posixBind6(holder.rawFd(), u16(AF_INET6()), ip6, addr.port);
-			}
-			listen(holder.rawFd(), backlog);
-			RawSocket sock = holder;
-			holder = null;
-			return TcpListener(sock);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, addr.toString());
-		} finally {
-			holder?.close();
-		}
+		return TcpListener(PlatformRawSocket.bindTcpListener(addr, backlog));
 	}
 
 	/// Returns the actual bound local IPv4 or IPv6 address and assigned port.
@@ -332,34 +177,12 @@ public class TcpListener {
 
 	/// Accepts the next incoming TCP connection and returns a connected `TcpStream`.
 	public TcpStream accept() {
-		while (true) {
-			try {
-				i32 clientFd = accept(self.sock.rawFd(), null, null);
-				RawSocket? holder = RawSocket.adopt(clientFd);
-				try {
-					if (holder == null) {
-						throw SystemError(SystemErrorKind.Other, 0, "accept", "", "socket adopt failed");
-					}
-					posixConfigureSocketNoSigpipe(holder.rawFd(), true);
-					RawSocket clientSock = holder;
-					holder = null;
-					return TcpStream(clientSock);
-				} finally {
-					holder?.close();
-				}
-			} catch (PlatformError e) {
-				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-					continue;
-				}
-				throw SystemError.fromPlatformError(e);
-			}
-		}
-		throw SystemError(SystemErrorKind.Other, 0, "accept", "", "unreachable");
+		return TcpStream(self.sock.accept());
 	}
 
 	/// Polls for an incoming pending connection up to `timeoutMs` milliseconds.
 	public bool pollAcceptable(i32 timeoutMs) {
-		return self.sock.pollEvent(i16(POLLIN()), timeoutMs);
+		return self.sock.pollReadable(timeoutMs);
 	}
 
 	/// Whether this TCP listener has been closed.
