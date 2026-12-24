@@ -1,7 +1,7 @@
 //! SignalGraph: topological DAG audio graph over generational `HandleTable` node handles and
 //! pluggable `IAudioProcessor` nodes with cycle rejection, deterministic topological sort,
 //! `Fnv1a64` graph digest, zero-alloc `@dsp` block rendering, and bit-exact offline bounce.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Audio.DSP.SignalGraph;
 //!
 //! void main() {

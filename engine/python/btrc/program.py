@@ -20,7 +20,9 @@ import os
 import re
 
 from . import effect_graph, encoder
+from .embedded import Embedded
 from .lexer import lex, location
+from .loader import COMPILED
 from .queries import Start
 from .run import BuildError, describe
 from .stages import Stages
@@ -59,7 +61,7 @@ def order_section(items: list) -> list[str]:
     return out
 
 
-class Program(Stages):
+class Program(Embedded, Stages):
     def rules(self) -> dict:
         return {**super().rules(), "text": self.text, "object": self.object, "used": self.used,
                 "instances used": self.instances_used, "instances of": self.instances_of,
@@ -67,6 +69,7 @@ class Program(Stages):
                 "instance objects": self.instance_objects, "reachable": self.reachable,
                 "module effects": self.module_effects, "effect errors": self.effect_errors,
                 "effect diagnostics": self.effect_diagnostics,
+                "on": self.on_target, COMPILED: self.compiled, "reached": self.reached,
                 "program": self.program, "build": self.build}
 
     def used(self, path: str):
@@ -161,13 +164,16 @@ class Program(Stages):
         """Writes a generated file in the target's output folder."""
         folder = f"{self.target.name}-{self.profile}" if self.profile else self.target.name
         file = f"{os.path.join(self.output, folder, *path)}.{self.target.extension}"
-        try:
-            data = encoder.encode(self.target, text) if self.target.format else text.encode()
-        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as err:
-            raise BuildError("E0900", f"{self.target.name} encoder failed: {err}") from None
+        data = self.encoded(text)
         self.write(file, data)
         self.generated[file] = text
         return {"label": label, "path": file, "digest": digest(data)}
+
+    def encoded(self, text: str) -> bytes:
+        try:
+            return encoder.encode(self.target, text) if self.target.format else text.encode()
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as err:
+            raise BuildError("E0900", f"{self.target.name} encoder failed: {err}") from None
 
     def resolve_lines(self, path: str, decls: list[tuple[str, int]], made: list[dict]):
         """Resolves a declaration's own markers: `\x00L<tok>\x00` into the target's line directive, and
@@ -222,7 +228,7 @@ class Program(Stages):
         while wanted:
             batch = sorted(wanted)
             visited |= wanted
-            checks = yield [("check", table["names"][other], *rest) for other, *rest in batch]
+            checks = yield [(*self.on, "check", table["names"][other], *rest) for other, *rest in batch]
             diags, deferred, had_err, nxt = [], [], False, set()
             for (other, *rest), each in zip(batch, checks):
                 if each is None:
@@ -318,6 +324,9 @@ class Program(Stages):
             if diags or deferred:
                 return {"label": module, "path": None, "diagnostics": diags, "deferred": deferred}
         else:
+            made, errors = yield from self.embedded(module, path, [(lbl, n) for lbl, n, _ in declarations], made)
+            if errors:
+                return {"label": module, "path": None, "diagnostics": errors}
             text = yield from self.assembled(module, made, own_keys)
         if text is None:
             return None

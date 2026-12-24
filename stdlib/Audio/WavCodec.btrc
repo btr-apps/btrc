@@ -1,6 +1,6 @@
 //! WavCodec: pure-btrc RIFF WAV encoder and decoder (PCM 16-bit, PCM 24-bit, and 32-bit IEEE float)
 //! built on generated `Library.Audio.ContainerHeaders` with subtraction-safe bounds validation.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Audio.Formats;
 //! import Library.Audio.WavCodec;
 //!

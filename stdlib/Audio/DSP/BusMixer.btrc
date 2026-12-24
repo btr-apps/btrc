@@ -2,7 +2,7 @@
 //! generational bus handles (`HandleTable`), arbitrary parent submix routing, per-bus dB gain,
 //! mute/solo routing, sidechain ducking, pluggable `IAudioProcessor` inserts, and 2D/3D spatial
 //! mixing over `Library.Audio.DSP.SignalGraph`.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Audio.DSP.BusMixer;
 //!
 //! void main() {

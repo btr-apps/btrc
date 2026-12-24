@@ -1,9 +1,8 @@
-//! WeakRef: reusable generic weak-reference box for breaking ARC retain cycles in closures and observers.
+//! WeakRef: a weak reference as an object of its own, for a list or a map of objects that it doesn't keep alive.
 
 /// Generic box holding a `@weak` reference to a heap object `T`.
 ///
-/// Capturing a `WeakRef<T>` inside a closure avoids strong retain cycles while allowing the
-/// closure to promote the target safely on demand via `value`.
+/// `value` is the object, or null once it has ended. A lambda needs no `WeakRef`: it writes `@weak(object)`.
 public class WeakRef<T : object> {
 	@weak private T? target = null;
 

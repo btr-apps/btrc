@@ -217,12 +217,13 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     extra = {name: [] for name in ("fields", "drops", "visits", "envParams", "inits", "captureArgs")}
     for i, cap in enumerate(captures):
         kind = ("weakEnv" if cap.weak else "env") if cap.boxed else "weakPlain" if cap.weak else "plain"
-        boxed = kind == "env"
+        boxed, made = kind == "env", cap.source is not None and cap not in writer.env_map
         for part, texts in zip(("Field", "Drop", "Visit", "Param", "Init"), extra.values()):
             if part != "Visit" or f"{kind}Visit" in cell_emit(writer, cap.type, boxed)[0].named:
-                texts.append(fill_cell(writer, cap.type, kind + part, register=boxed, name=f"c{sep}{i}"))
+                named = {"Param": "plainParam", "Init": "weakPlainMake"}.get(part) if made else None
+                texts.append(fill_cell(writer, cap.type, named or kind + part, register=boxed, name=f"c{sep}{i}"))
         writer.raw_cell = cap.boxed
-        extra["captureArgs"].append(emit_local(writer, cap))
+        extra["captureArgs"].append(emit_local(writer, cap.source if made else cap))
         writer.raw_cell = False
     return written(emit.named["heapDef" if any(extra["drops"] + extra["visits"]) else "heapPlainDef"],
                    emit.named["heapExpr"])

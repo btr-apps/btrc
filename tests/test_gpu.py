@@ -194,6 +194,9 @@ CUDA_STUB_HEADER = """
 struct uint3 { unsigned x, y, z; };
 extern uint3 blockIdx, blockDim, threadIdx;
 inline void __syncthreads() {}
+#define OPERATORS(T, p) inline T __##p##add_rn(T a, T b) { return a + b; } \\
+    inline T __##p##sub_rn(T a, T b) { return a - b; } inline T __##p##mul_rn(T a, T b) { return a * b; }
+OPERATORS(float, f) OPERATORS(double, d)
 struct __half {
     unsigned short raw;
     __half() = default;
