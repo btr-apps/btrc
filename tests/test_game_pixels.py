@@ -230,8 +230,8 @@ void onStage(Function<void(Stage)> body) {
 			out.position = camera * (world * f32x4(c.x, c.y, 0.0, 1.0));
 		});
 		sw.registerPixelShader("p", (SoftwareFragmentInput inp) => { inp.emit(f32x4(1.0, 0.0, 0.0, 1.0)); });
-		Vector<VertexBufferLayoutDesc> layouts = [VertexBufferLayoutDesc(1, 64, VertexStepMode.PerInstance)];
-		Vector<VertexAttributeDesc> attributes = [VertexAttributeDesc(0, 1, 0, VertexFormat.Float4), VertexAttributeDesc(1, 1, 16, VertexFormat.Float4), VertexAttributeDesc(2, 1, 32, VertexFormat.Float4), VertexAttributeDesc(3, 1, 48, VertexFormat.Float4)];
+		Vector<VertexBufferLayoutDesc> layouts = [SceneRenderer.instanceLayout()];
+		Vector<VertexAttributeDesc> attributes = SceneRenderer.instanceAttributes(0);
 		GpuRenderPipeline pipe = dev.createRenderPipelineFromDesc(RenderPipelineDesc("p", ShaderModule.fromSoftware("v", GpuShaderStage.Vertex), ShaderModule.fromSoftware("p", GpuShaderStage.Pixel), "v", "p", layouts, attributes));
 		try {
 			GpuTexture target = dev.createTexture(SIZE, SIZE, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
@@ -259,8 +259,6 @@ Camera3D front() {
 
 
 class ScenePixels(unittest.TestCase):
-    # Today: the renderer sends neither the camera nor a transform, so entities that share a mesh land on each other.
-    @unittest.expectedFailure
     def test_each_entity_is_drawn_at_its_own_transform_through_the_camera(self):
         lines = _run_game_prog(SCENE + """
 void check(Stage stage) {
@@ -295,8 +293,6 @@ void main() { onStage(check); }
             "camera moved: true true gap false",
         ])
 
-    # Today: as above, and a second mesh also starts from nobody's transform.
-    @unittest.expectedFailure
     def test_scale_rotation_parents_and_a_second_mesh_reach_the_pixels(self):
         lines = _run_game_prog(SCENE + """
 void check(Stage stage) {
@@ -323,6 +319,74 @@ void main() { onStage(check); }
             "bar stands up: true true not across false",
             "child follows: true not at its own place false",
             "triangle: true its missing half false draws 2",
+        ])
+
+    def test_views_built_together_keep_their_own_entities_until_they_are_submitted(self):
+        lines = _run_game_prog(SCENE + """
+void check(Stage stage) {
+	Scene scene = Scene();
+	place(scene, stage, f32x3(0.0, 0.0, 0.0));
+	place(scene, stage, f32x3(100.0, 0.0, 0.0));
+	Camera3D near = front();
+	Camera3D far = front();
+	far.lookAt(f32x3(100.0, 2.0, 8.0), f32x3(100.0, 2.0, 0.0));
+	for (i64 frame = 0; frame < 6; frame += 1) {
+		GpuCommandBuffer first = stage.renderer.buildCommandBuffer(scene, near, stage.dev, stage.target);
+		GpuCommandBuffer second = stage.renderer.buildCommandBuffer(scene, far, stage.dev, stage.target);
+		stage.dev.queue.submit(first);
+		bool nearSquare = stage.redAt(near, f32x3(0.0, 0.0, 0.0)) && !stage.redAt(near, f32x3(0.0, -2.0, 0.0));
+		stage.dev.queue.submit(second);
+		bool farSquare = stage.redAt(far, f32x3(100.0, 0.0, 0.0)) && !stage.redAt(far, f32x3(100.0, 2.0, 0.0));
+		if (!nearSquare || !farSquare) {
+			Console.print(f"frame {frame}: near {nearSquare} far {farSquare}");
+		}
+	}
+	Console.print(f"instance buffers {stage.renderer.instanceBufferCount}");
+}
+
+void main() { onStage(check); }
+""")
+        self.assertEqual(lines, ["instance buffers 2"])
+
+    def test_a_moving_camera_writes_no_transforms_and_buffers_wait_for_the_gpu(self):
+        lines = _run_game_prog(SCENE + """
+void check(Stage stage) {
+	Scene scene = Scene();
+	for (i64 i = 0; i < 40; i += 1) {
+		place(scene, stage, f32x3(f32(i % 8) - 3.5, f32(i / 8) - 2.0, 0.0));
+	}
+	Camera3D cam = front();
+	stage.draw(scene, cam);
+	for (i64 i = 0; i < 10; i += 1) {
+		cam.lookAt(f32x3(f32(i) * 0.01, 0.0, 8.0), f32x3(0.0, 0.0, 0.0));
+		stage.draw(scene, cam);
+	}
+	Console.print(f"camera moved 10 times: uploads {stage.renderer.instanceUploadCount}, commands {stage.renderer.commandRebuildCount}, draws {stage.renderer.batchedDrawCount}, visible {stage.renderer.visibleSlotCount}");
+
+	EntityId moving = place(scene, stage, f32x3(0.0, 3.0, 0.0));
+	for (i64 i = 0; i < 10; i += 1) {
+		scene.setPosition(moving, f32x3(f32(i) * 0.1, 3.0, 0.0));
+		stage.draw(scene, cam);
+	}
+	Console.print(f"finished frames share buffers: {stage.renderer.instanceBufferCount}");
+
+	// Tickets that the device never completes stand for frames that the GPU is still drawing.
+	for (i64 i = 0; i < 3; i += 1) {
+		scene.setPosition(moving, f32x3(f32(i) * 0.1, 3.0, 0.0));
+		stage.renderer.buildCommandBuffer(scene, cam, stage.dev, stage.target);
+		stage.dev.queue.fence.nextTicket();
+	}
+	Console.print(f"three frames in flight: {stage.renderer.instanceBufferCount}");
+	Console.print(f"last one drawn in place: {stage.redAt(cam, f32x3(0.9, 3.0, 0.0))}");
+}
+
+void main() { onStage(check); }
+""")
+        self.assertEqual(lines, [
+            "camera moved 10 times: uploads 1, commands 11, draws 1, visible 40",
+            "finished frames share buffers: 1",
+            "three frames in flight: 3",
+            "last one drawn in place: true",
         ])
 
 
