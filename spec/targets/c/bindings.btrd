@@ -19,6 +19,22 @@ irreducible externHeader;
 @emit("", types = "#include \"{header}\"")
 irreducible externLocalHeader;
 
+@emit("", types = "_Static_assert(sizeof({cType}) == sizeof({type}) && (({cType})-1 < 0) == (({type})-1 < 0) && ({cType})0.5 == 0, \"btrc read {cType} as {type}, and this C file has something else. It includes stdint.h and other headers of the C library first\");")
+irreducible externNumberCheck;
+
+@when(T, f32, f64)
+@emit("", types = "_Static_assert(_Generic(({cType})0, {type}: 1, default: 0), \"btrc read {cType} as {type}, and this C file has something else. It includes stdint.h and other headers of the C library first\");")
+irreducible externNumberCheck;
+
+@emit("", types = "_Static_assert(({symbol}) == {value} && (({symbol}) < 0) == ({value} < 0), \"btrc read {symbol} as {value}, and this C file has something else. It includes stdint.h and other headers of the C library first\");")
+irreducible externValueCheck;
+
+@emit("", types = "_Static_assert(_Generic(&({symbol}), {cType} const *: 1, default: _Generic(&({symbol}), {cType} *: 1, default: 0)), \"btrc read {symbol} as a variable of the type {cType}, and this C file has something else. It includes stdint.h and other headers of the C library first\");")
+irreducible externVariableCheck;
+
+@emit("", types = "_Static_assert(_Generic(&{symbol}, {cResult} (*)({cTypes}): 1, default: 0), \"btrc read {symbol} as {cResult} ({cTypes}), and this C file has something else. It includes stdint.h and other headers of the C library first\");")
+irreducible externFunctionCheck;
+
 @when(T, address)
 @emit("{type} {name}", name = "{name}", arg = "({cType})(uintptr_t){name}", abi = "{cType}",
 	objcArg = "(void *)(uintptr_t){name}", objcAbi = "void *", jniVal = "{{ .l = (jobject)(uintptr_t){name} }}")

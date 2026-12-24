@@ -73,11 +73,9 @@ class Run:
                 self.last = found if found is not None and found.get("store") == str(self.store.root) else None
                 self.record = self.last or {"inputs": {}, "outputs": {}, "saved": 0}
             self.compiles = bool(self.probe)
-            if self.compiles and not self.check_only:
+            if self.compiles and (self.inputs.cc or not self.check_only):
                 if self.inputs.cc is None:
-                    custom = os.environ.get("BTRC_CC", "").strip()
-                    raise BuildError("E0900", f"there's no executable C compiler '{custom}' (from BTRC_CC)" if custom
-                                     else "there's no C compiler named cc on the PATH")
+                    raise BuildError("E0900", self.no_compiler())
                 self.stamp([self.inputs.cc])
                 self.compiler = key("cc", self.digests[self.inputs.cc], self.inputs.environment)
             graph, stale = self.prepare()
@@ -100,6 +98,12 @@ class Run:
         self.store.save()
         return Result(steps, diagnostics, executable, self.reads, self.store.lookups,
                       time.perf_counter() - started, in_workers, outputs)
+
+    @staticmethod
+    def no_compiler() -> str:
+        custom = os.environ.get("BTRC_CC", "").strip()
+        return (f"there's no executable C compiler '{custom}' (from BTRC_CC)" if custom
+                else "there's no C compiler named cc on the PATH")
 
     def setup(self) -> str:
         """Loads the language here, and returns the Python a worker runs first to load it there."""

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 from pathlib import Path
 
 from .bind_eval import C_TOKEN, cast_spec, eval_int, eval_int_typed  # noqa: F401
@@ -16,38 +17,28 @@ from .conventions import Convention
 BRACKET_PAIR = {"(": ")", "[": "]", "{": "}"}
 BRACKET_CLOSE = frozenset(")]}")
 
-C_COMMENT = re.compile(
-    r'//[^\n]*|/\*[^*]*(?:\*(?!/)[^*]*)*(?:\*/|$)|"(?:\\[^\n]|[^"\\\n])*(?:"|\\?(?:\n|$))|'
-    r"'(?:\\[^\n]|[^'\\\n])*(?:'|\\?(?:\n|$))", re.DOTALL)
+def sdk_folders(conv: Convention, role: str) -> list[Path]:
+    """The folders of `$SDKROOT` with headers, or with frameworks."""
+    sdk = os.environ.get("SDKROOT")
+    return [Path(sdk, each) for each in conv.syntax.get(role, ()) if Path(sdk, each).is_dir()] if sdk else []
 
 
-def strip_comments(text: str) -> str:
-    """Strips C/C++ comments and line continuations while preserving string literals."""
-    joined = text.replace("\\\r\n", "").replace("\\\n", "")
-    return C_COMMENT.sub(lambda m: m.group() if m.group()[0] in ('"', "'") else " ", joined)
+def sdk_flags(conv: Convention, cc: str, is_sdk: bool = True) -> list[str]:
+    """What tells a compiler for another system where the headers in `$SDKROOT` are, and the ones that come with any
+    compiler, such as stddef.h."""
+    basic = subprocess.run([cc, "-print-file-name=include"], capture_output=True, text=True).stdout.strip()
+    folders = [(flag, str(each)) for flag, role in (("-isystem", "sdk_folders"), ("-iframework", "sdk_frameworks"))
+               for each in sdk_folders(conv, role)] if is_sdk else []
+    return [part for pair in [*folders, ("-isystem", basic)] for part in pair]
 
 
-def header_places(name: str, angled: bool, search_dirs: list[Path], near: Path | None = None,
-                  conv: Convention | None = None, quote_dirs: list[Path] = (),
-                  is_sdk: bool = False, by: Path | None = None) -> list[tuple[Path, bool]]:
-    """Where a header can be, the first place first, and whether each is in the SDK. `by` is the header that includes
-    it: a rule can start at the folder around that one whose name ends with `within`."""
-    own = [] if angled else [base for base in dict.fromkeys((near, *quote_dirs)) if base is not None]
-    places, sdk = [(base / name, False) for base in (*own, *search_dirs)], os.environ.get("SDKROOT", "")
-    for rule in conv.rules_of("sdk_path") if conv and is_sdk else ():
-        around = (str(each) for each in reversed(by.parents if by else ()) if each.suffix == rule.get("within"))
-        root = {"sdk": sdk, "abs": "" if sdk else "/"}.get(rule["root"]) or next(around, "")
-        split = rule.get("split", "")
-        if root and split in name:
-            head, _, rest = name.partition(split) if split else ("", "", "")
-            places.append((Path(root) / rule["pattern"].format(name=name, head=head, rest=rest), True))
-    return places
-
-
-def system_of_sdk(conv: Convention, target: str) -> str:
-    """The system whose headers are there: `target`, unless there's a header that only another's SDK has."""
-    found = [each for rule in conv.rules_of("sdk_of") for each in [rule["systems"].split(",")]
-             if any(path.is_file() for path, _ in header_places(rule["header"], True, (), None, conv, (), True))]
+def system_of_headers(conv: Convention, target: str, host: str) -> str:
+    """The system whose headers are there: the one that `$SDKROOT` has a header of, `target` if it has none that only
+    another system's SDK has, and `host` without `$SDKROOT`."""
+    found = [rule["systems"].split(",") for rule in conv.rules_of("sdk_of")
+             if any((folder / rule["header"]).is_file() for folder in sdk_folders(conv, "sdk_folders"))]
+    if not os.environ.get("SDKROOT"):
+        return host
     return target if not found or any(target in each for each in found) else found[0][0]
 
 

@@ -16,8 +16,8 @@
 	"__INT_FAST64_TYPE__=long long int", "__INT_LEAST64_FMTd__=\"lld\"", "__INT_LEAST64_FMTi__=\"lli\"",
 	"__INT_LEAST64_MAX__=9223372036854775807LL", "__INT_LEAST64_TYPE__=long long int", "__LDBL_DECIMAL_DIG__=36",
 	"__LDBL_DENORM_MIN__=6.47517511943802511092443895822764655e-4966L", "__LDBL_DIG__=33",
-	"__LDBL_EPSILON__=1.92592994438723585305597794258492732e-34L", "__LDBL_MANT_DIG__=113",
-	"__LDBL_MAX_10_EXP__=4932", "__LDBL_MAX_EXP__=16384", "__LDBL_MAX__=1.18973149535723176508575932662800702e+4932L",
+	"__LDBL_EPSILON__=1.92592994438723585305597794258492732e-34L", "__LDBL_MANT_DIG__=113", "__LDBL_MAX_10_EXP__=4932",
+	"__LDBL_MAX_EXP__=16384", "__LDBL_MAX__=1.18973149535723176508575932662800702e+4932L",
 	"__LDBL_MIN_10_EXP__=(-4931)", "__LDBL_MIN_EXP__=(-16381)",
 	"__LDBL_MIN__=3.36210314311209350626267781732175260e-4932L",
 	"__LDBL_NORM_MAX__=1.18973149535723176508575932662800702e+4932L", "__LONG_MAX__=2147483647L", "__LONG_WIDTH__=32",
@@ -40,14 +40,7 @@
 	"__UINT_LEAST64_FMTx__=\"llx\"", "__UINT_LEAST64_MAX__=18446744073709551615ULL",
 	"__UINT_LEAST64_TYPE__=long long unsigned int", "__USER_LABEL_PREFIX__=", "__WCHAR_MAX__=2147483647",
 	"__WCHAR_TYPE__=int", "__WCHAR_WIDTH__=32", "__WINT_MAX__=2147483647", "__WINT_TYPE__=int", "__WINT_WIDTH__=32",
-	"__clang_wide_literal_encoding__=\"UTF-32\"", "__wasi__", "__wasm", "__wasm32", "__wasm32__", "__wasm__",
-	"__has_attribute(export_name)", "__has_attribute(force_align_arg_pointer)=0",
-	"__has_attribute(function_return)=0", "__has_attribute(ifunc)=0", "__has_attribute(import_module)",
-	"__has_attribute(import_name)", "__has_attribute(interrupt)=0", "__has_attribute(model)=0",
-	"__has_attribute(no_caller_saved_registers)=0", "__has_attribute(nocf_check)=0",
-	"__has_attribute(patchable_function_entry)=0", "__has_attribute(preserve_none)=0",
-	"__has_builtin(__builtin_ia32_pause)=0", "__is_target_arch(wasm32)", "__is_target_os(wasi)",
-	"__is_target_vendor(unknown)", "__is_target_environment(unknown)")
+	"__clang_wide_literal_encoding__=\"UTF-32\"", "__wasi__", "__wasm", "__wasm32", "__wasm32__", "__wasm__")
 @probe("#if !defined(__wasm__)\n#error not WebAssembly\n#endif\nint main(void) {\n\treturn 0;\n}\n", extension = "wasm")
 target web;
 

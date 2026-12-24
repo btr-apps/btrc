@@ -686,11 +686,13 @@ class WhatTheCompilerSees(Interop):
             'void main() {\n\ti64 count = next(299);\n\tConsole.print(f"{count}");\n}\n')
 
     def test_an_enum_that_has_a_type_and_no_name(self):
-        """Apple declares the error codes of its Security library this way."""
+        """Apple declares the error codes of its Security library and the codes of CoreAudio this way."""
         reader = bind_c.CReader(conventions.load_conventions(loader.load(ROOT / "spec"))["apple"])
         reader.read_text("typedef int OSStatus;\nCF_ENUM(OSStatus)\n{\n    errSecSuccess = 0,\n    errSecExpired = -67818,\n};\n"
-                         "typedef CF_ENUM(OSStatus, Named) { errNamed = -5 };\n")
-        self.assertEqual({"errSecSuccess": "0", "errSecExpired": "-67818", "errNamed": "-5"},
+                         "typedef CF_ENUM(OSStatus, Named) { errNamed = -5 };\n"
+                         "typedef unsigned int UInt32;\nCF_ENUM(UInt32) { kOutput = 'auou', kNext };\nenum : UInt32 { kPlain = 'dflt' };\n")
+        self.assertEqual({"errSecSuccess": "0", "errSecExpired": "-67818", "errNamed": "-5",
+                          "kOutput": "1635086197", "kNext": "1635086198", "kPlain": "1684434036"},
                          {name: each.value for name, each in reader.unit.consts.items()})
         self.assertEqual("choice_set", reader.unit.types["Named"].kind)
 
@@ -776,7 +778,7 @@ class WhatTheCompilerSees(Interop):
         for name, flag in (("c", True), ("linux", True), ("android", True), ("windows", False), ("web", False)):
             flags = templates.load(language, name).flags_for("")
             self.assertEqual(flag, "-D_GNU_SOURCE" in flags, name)
-            macros = bind_pp.Preprocessor(posix.compiled_for(language.targets[name].target, flags)).macros
+            macros = bind_pp.Source(posix.compiled_for(language.targets, name, flags), "").macros
             self.assertEqual(flag, "_GNU_SOURCE" in macros, name)
 
 
@@ -814,7 +816,7 @@ class LeftOut(Interop):
         for symbol, name in (("marked", "a"), ("listed", "a"), ("each", "a")):
             with self.subTest(symbol=symbol, name=name):
                 self.refuses(f"parameter '{name}' of '{symbol}' is never null", self.leave_out(symbol, name), marked)
-        sal = "#define _In_\n#define _In_opt_\nstatic inline int read(_In_ int *a) { return *a; }\n"
+        sal = "#ifndef _In_\n#define _In_\n#define _In_opt_\n#endif\nstatic inline int read(_In_ int *a) { return *a; }\n"
         sal += "static inline int try_read(_In_opt_ int *a) { return !a; }\n"
         rules = BOX_RULES.replace("@extends(c)", "@extends(windows)")
         for symbol, message in (("read", "parameter 'a' of 'read' is never null"), ("try_read", "")):
@@ -887,7 +889,7 @@ class Constants(Interop):
         self.assertEqual([], [name for name, const in unit.consts.items() if const.header == "<memory>"])
         self.assertTrue(unit.tags["choice"].eval_failed)
         self.assertEqual({"LARGE", "MINUS", "WIDE", "TOP", "SECOND", "AGAIN"}, set(unit.sized))
-        self.assertEqual("( MINUS + 1 )", unit.sized["AGAIN"].value)
+        self.assertEqual("(MINUS + 1)", unit.sized["AGAIN"].value)
         self.assertNotIn(1, [f.type.array_len for f in unit.tags["holder"].fields])
         self.assertNotIn(5, [f.type.array_len for f in unit.tags["holder"].fields])
 

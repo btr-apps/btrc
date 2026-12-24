@@ -45,9 +45,7 @@
 	"__WINT_UNSIGNED__", "__WINT_WIDTH__=32", "__amd64", "__amd64__", "__clang_wide_literal_encoding__=\"UTF-32\"",
 	"__code_model_small__", "__gnu_linux__", "__k8", "__k8__", "__linux", "__linux__",
 	"__seg_fs=__attribute__((address_space(257)))", "__seg_gs=__attribute__((address_space(256)))", "__tune_k8__",
-	"__unix", "__unix__", "__x86_64", "__x86_64__", "__is_target_arch(x86_64)", "__is_target_arch(amd64)",
-	"__is_target_arch(x86_64h)", "__is_target_os(linux)", "__is_target_vendor(unknown)",
-	"__is_target_environment(gnu)")
+	"__unix", "__unix__", "__x86_64", "__x86_64__")
 @probe("#if !defined(__linux__) || defined(__ANDROID__)\n#error not Linux\n#endif\nint main(void) {\n\treturn 0;\n}\n")
 target linux;
 

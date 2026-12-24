@@ -750,8 +750,9 @@ annotation separator;
 annotation probe;
 
 /// The macros that a C compiler defines by itself for the target's system and processor, each as `-D`
-/// takes it. The binder reads headers with them and runs no compiler, so a binding is the same on
-/// every host. What a compiler defines for every target is in the `c` convention.
+/// takes it. The binder needs them only where the target's own compiler isn't there: the one of this
+/// computer reads the headers then, with these macros in place of the ones for its own system. What
+/// a compiler defines for every target isn't here.
 @on(target) @takes(1, any)
 annotation predefined;
 

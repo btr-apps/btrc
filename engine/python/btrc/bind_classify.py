@@ -371,19 +371,15 @@ class Classifier:
                          ov.get("availability", fn.availability), fn.header, sname,
                          br.compute_emitted_result(ret_role, ret_type, status, outs, self.surf), is_rt, length)
 
-    def _not_c11(self, hp: str | None) -> bool:
-        return hp is None or hp in self.unit.objc_paths or hp not in self.unit.c_included_paths
-
     def classify_all(self, symbols: list[str], headers: list[tuple[str, bool]]) -> ClassifiedModule:
         funcs, consts, enums = [], [], []
-        enforce_c_hdr = self.conv.reader == "c" and bool(self.unit.objc_paths or self.unit.c_included_paths)
         for sym in symbols:
             if (fn := self.unit.functions.get(sym)) is not None:
-                if enforce_c_hdr and fn.kind == "c_fn" and self._not_c11(fn.header_path):
+                if fn.kind == "c_fn" and self.unit.not_in_c(fn.header_path):
                     raise self._err(f"C symbol '{sym}' comes from non-C11 header '{fn.header}'")
                 funcs.append(self.classify_func(fn, sym))
             elif (c := self.unit.consts.get(sym) or self.unit.sized.get(sym)) is not None:
-                inline = enforce_c_hdr and self._not_c11(c.header_path)
+                inline = self.unit.not_in_c(c.header_path)
                 if inline and not (c.is_macro and parse_const_int(c.value) is not None):
                     raise self._err(f"C constant '{sym}' comes from non-C11 header '{c.header}'")
                 consts.append(classify_const(self, c, sym, inline))
@@ -403,7 +399,7 @@ class Classifier:
         resolve_lengths(self.surf, self.conv, funcs, self.handles, self.int_types)
         if collide := sorted(set(self.handles) & self.used_fns):
             raise self._err(f"handle '{collide[0]}' collides with another symbol in module")
-        if enforce_c_hdr and (herr := br.check_helper_headers(self.handles, self.conv, self.unit)):
+        if herr := br.check_helper_headers(self.handles, self.conv, self.unit):
             raise self._err(herr)
         if unused := sorted(set(self.overrides) - self._used_ov):
             raise self._err(f"override references unknown or non-function symbol '{unused[0]}'")

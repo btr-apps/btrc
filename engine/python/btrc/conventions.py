@@ -11,9 +11,9 @@ import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from .bind_report import (C_ABI_RE, OV_VALUES, BindingError, MissingHeader, collect_link_flags,  # noqa: F401
-                          finalize_report)
-from .reader import Bare, Declaration, LanguageError, read
+from .bind_report import (C_ABI_RE, OV_VALUES, BindingError, MissingHeader, OtherLanguage,  # noqa: F401
+                          collect_link_flags, finalize_report)
+from .reader import Annotation, Bare, Declaration, LanguageError, read
 
 
 @dataclass
@@ -178,6 +178,7 @@ class RawConst:
     c_tag: str = ""
     in_nonnull: bool = False
     header_path: Path | None = None
+    is_variable: bool = False
 
 
 @dataclass
@@ -205,11 +206,20 @@ class RawUnit:
     tags: dict[str, RawType] = field(default_factory=dict)
     consts: dict[str, RawConst] = field(default_factory=dict)
     files_read: list[Path] = field(default_factory=list)
-    objc_headers: set[tuple[str, bool]] = field(default_factory=set)
-    objc_paths: set[Path] = field(default_factory=set)
+    objc_headers: set[tuple[str, bool]] = field(default_factory=set)  # the ones that the C file doesn't include
     c_included_paths: set[Path] = field(default_factory=set)
     protocols: dict[str, dict[str, RawFunc]] = field(default_factory=dict)
     sized: dict[str, RawConst] = field(default_factory=dict)  # macros whose value only the C compiler knows
+
+    def not_in_c(self, path: Path | None) -> bool:
+        """Whether the C file of a binding has nothing from the header at `path`. Without headers nothing is known."""
+        return bool(self.c_included_paths or self.objc_headers) and path not in self.c_included_paths
+
+
+def _macros(row: Annotation) -> list[str]:
+    if wrong := [value for value in row.values if type(value) is not str or not MACRO_RE.match(value)]:
+        raise BindingError("E0144", f"{row.where}: @predefined takes macros as `-D` does, not '{wrong[0]}'")
+    return row.texts()
 
 
 @dataclass
@@ -224,21 +234,24 @@ class Convention:
     handles: list[dict[str, str]] = field(default_factory=list)
     rules: list[dict[str, str]] = field(default_factory=list)
     foreign: str = ""
+    command: tuple[str, ...] = ("cc", "-std=c11", "-w")  # the C compiler, and what it always gets
     _sets: dict[str, frozenset[str]] = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self._sets = {k: frozenset(v) for k, v in self.syntax.items()}
 
-    def compiled_for(self, target: Declaration, flags: list[str], foreign: str = "", sdk: bool = True) -> Convention:
-        """The convention with the macros that a compiler for `target` has before the first line, `-D` flags too. It's
-        `foreign` if the program is for another one. Without `sdk`, it finds no header outside the package."""
-        for each in target.all("predefined"):
-            if wrong := [value for value in each.values if type(value) is not str or not MACRO_RE.match(value)]:
-                raise BindingError("E0144", f"{each.where}: @predefined takes macros as `-D` does, not '{wrong[0]}'")
-        given = (*(text for each in target.all("predefined") for text in each.texts()),
-                 *self.syntax.get("pp_true", ()), *(flag[2:] for flag in flags if flag.startswith("-D")))
-        rules = [rule for rule in self.rules if sdk or rule.get("kind") != "sdk_path"]
-        return replace(self, syntax={**self.syntax, "pp_true": given}, rules=rules, foreign=foreign)
+    def compiled_for(self, targets: dict, system: str, flags: list[str], foreign: str = "") -> Convention:
+        """The convention with the macros that a compiler for `system` has before the first line, and a command that
+        gives them to the compiler of this computer. It's `foreign` if the program is for another system."""
+        tables = {name: [macro for row in each.target.all("predefined") for macro in _macros(row)]
+                  for name, each in targets.items()}
+        given = [*tables[system], *(flag[2:] for flag in flags if flag.startswith("-D"))]
+        names = {name: {MACRO_RE.match(macro)[1] for macro in table} for name, table in tables.items()}
+        other = sorted(frozenset().union(*names.values()) - names[system])
+        sign = "-funsigned-char" if "__CHAR_UNSIGNED__" in names[system] else "-fsigned-char"
+        return replace(self, syntax={**self.syntax, "predefined": tuple(given)}, foreign=foreign, command=(
+            "cc", "-std=c11", "-w", "-nostdinc", sign, *(f"-U{name}" for name in other),
+            *(f"-D{each}" for each in given)))
 
     def syntax_set(self, role: str) -> frozenset[str]:
         return self._sets.get(role, frozenset())
@@ -305,7 +318,7 @@ BTRC_TYPE_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:<[A-Za-z_][A-Za-z0-9_]*>)
 DEC_INT_RE = re.compile(r"\A-?(?:0|[1-9][0-9]*)\Z")
 LINK_LIB_RE = re.compile(r"\A-l[A-Za-z0-9_][A-Za-z0-9_.+-]*\Z")
 FW_NAME_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
-MACRO_RE = re.compile(r"\A[A-Za-z_]\w*(?:\([\w, .]*\))?(?:=.*)?\Z")
+MACRO_RE = re.compile(r"\A([A-Za-z_]\w*)(?:\([\w, .]*\))?(?:=.*)?\Z")
 SDK_PAT_RE = re.compile(r"\A(?:[^{}]|\{(?:name|head|rest)\})+\Z")
 OWN_KINDS = frozenset({"rc", "unique", "borrowed"})
 MEMORY_KINDS = frozenset({"", "readOnly", "readWrite"})
