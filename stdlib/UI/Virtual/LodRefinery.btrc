@@ -79,7 +79,7 @@ class LodWorker<T> {
 	}
 
 	bool add(i64 score, LodRequest request, @send Function<T()> producer) {
-		return self.jobs.add(LodJob<T>(request, producer), JobPriority.Visible, score, self.lane, request.generation);
+		return !self.jobs.add(LodJob<T>(request, producer), JobPriority.Visible, score, self.lane, request.generation).isNone;
 	}
 
 	@noThrow i64 startGeneration() {

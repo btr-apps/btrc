@@ -116,6 +116,7 @@ class Members(Inference):
                     raise err
             core.types.update(declaring.arguments)
         if field:
+            self.has_statics = self.has_statics or word.text in declaring.static_fields
             is_static = word.text in (declaring.shape.get("variants") or ()) or word.text in declaring.static_fields
             want_static = other is not None and other.takes == "TypeName"
             if is_static != want_static:

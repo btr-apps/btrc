@@ -155,7 +155,7 @@ void main() {
             ("GpuTexture", "import Library.GPU.Device;\nimport Library.GPU.Formats;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuTexture t = d.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED); } finally { d.close(); } }\n"),
             ("GpuRenderPipeline", "import Library.GPU.Device;\nimport Library.GPU.PipelineDesc;\nimport Library.GPU.PipelineState;\nimport Library.GPU.ShaderModule;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuRenderPipeline p = d.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware(\"v\", GpuShaderStage.Vertex), ShaderModule.fromSoftware(\"p\", GpuShaderStage.Pixel))); } finally { d.close(); } }\n"),
             ("GpuComputePipeline", "import Library.GPU.Device;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuComputePipeline p = d.createComputePipeline(\"mipDownsample2x2\"); } finally { d.close(); } }\n"),
-            ("TilePyramidCache", "import Library.GPU.TilePyramid;\nvoid main() { TilePyramidCache c = TilePyramidCache(4, 1024, 512, JobGroup(1, 2), 0); }\n"),
+            ("TilePyramidCache", "import Library.Core.Concurrency.JobQueue;\nimport Library.GPU.TilePyramid;\nvoid main() { TilePyramidCache c = TilePyramidCache(4, 1024, 512, JobGroup(1, 2), 0); }\n"),
         )
         for label, src in cases:
             with self.subTest(closes=label):
