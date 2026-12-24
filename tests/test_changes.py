@@ -332,6 +332,48 @@ i64 count(IIterable<i32> items) { return items.length; }
     def test_a_struct_whose_method_has_the_object(self):
         self.between("Way(h).go();", before="struct Way { Holder h; public void go() { self.h.shorten(); } }")
 
+    def test_a_method_that_changes_only_its_own_structure(self):
+        """It calls nothing and can't allocate. `last` is @realtime, so it is an error if its index is checked."""
+        self.assertEqual(["4", "caught", "caught", "caught", "caught"], self.whole("""
+struct Step { public i64 n = 3; @realtime @mut public void next() { self.n += 1; } }
+class Bank {
+    public Step step = Step();
+    public Vector<i32> list = [1, 2, 3, 4];
+    public Bank() {}
+    @realtime public i32 last() { if (self.list.length < 4) { return -1; } self.step.next(); return self.list[3]; }
+    public i32 own() {
+        if (self.step.n < 0 || self.step.n >= self.list.length) { return -1; }
+        self.step.next();
+        return self.list[self.step.n];
+    }
+    public i32 other(Bank same) {
+        if (self.step.n < 0 || self.step.n >= self.list.length) { return -1; }
+        same.step.next();
+        return self.list[self.step.n];
+    }
+    public i32 local(Step step) {
+        Step mine = step;
+        if (mine.n < 0 || mine.n >= self.list.length) { return -1; }
+        mine.next();
+        return self.list[mine.n];
+    }
+    public i32 loop() {
+        for (self.step.n = 0; self.step.n < self.list.length; self.step.next()) { self.step.next(); i32 at = self.list[self.step.n]; }
+        return 0;
+    }
+}
+void tell(Function<i32()> code) {
+    try { Console.print(code()); } catch (IndexError e) { Console.print("caught"); }
+}
+void main() {
+    tell(() => Bank().last());
+    tell(() => Bank().own());
+    tell(() => { Bank b = Bank(); return b.other(b); });
+    tell(() => Bank().local(Step()));
+    tell(() => { Bank b = Bank(); b.list.push(5); return b.loop(); });
+}
+"""))
+
     def test_a_call_that_throws_and_is_caught(self):
         self.between("try { fail(h); } catch (StateError e) { h.made = 1; }",
                      before='void fail(Holder h) { h.shorten(); throw StateError("x"); }')

@@ -232,6 +232,8 @@ def check(checker, declaration: Core) -> None:
                         break
         if runs_other_code(checker.types, node):
             forget(cur, None)
+        elif not feat.assigns:
+            forget(cur, assigned_fields(checker.types, node))
         if feat.assigns:
             apply_assigns(node, cur, checker)
 

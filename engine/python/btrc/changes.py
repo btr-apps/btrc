@@ -20,7 +20,8 @@ What runs no other code, so that everything stays as it is:
   ends nothing. If it throws, the statement ends there, and nothing is known where the error is caught.
 - A function that forbids allocation, has no effect and is given only numbers, if it is of a @native package's
   type, such as Math.min, since such a package calls no library of the program's. Or if it is of a structure that
-  has only numbers, and calls nothing and names only its fields.
+  has only numbers, and calls nothing and names only its fields. A @mut one changes those, in every structure
+  of its type.
 - A function of the target without an effect, whose types have no objects: its template is all of it.
 - A structure or a case of an enum that is made from its parts.
 
@@ -102,7 +103,7 @@ def runs_other_code(types: Types, node: Core) -> bool:
         return bool(fn.get("effects")) or any(
             releases.counted(types, each) for each in (*given, *releases.flat(node.types.values())))
     own = types[recv.type] if isinstance(recv, (Core, Local)) else None
-    return not (native or fn.get("alone")) or bool(fn.get("mutating") or fn.get("effects")) or (
+    return not (native or fn.get("alone")) or bool(fn.get("mutating") and native or fn.get("effects")) or (
         not makes or not makes <= forbids or own is not None and own.heap or not all(
             number(types, each) for each in (*given, *(releases.inside(own) if own is not None else ()))))
 
@@ -154,8 +155,9 @@ def ends_objects(types: Types, code) -> bool:
 def assigned_fields(types: Types, node: Core) -> set[str] | None:
     """The names of the fields that a node assigns, or None where that may change more: what a getter of a
     @native package gives, a structure, which a method can have by another name, or all that the
-    destructor of an object changes."""
-    names = set()
+    destructor of an object changes. A @mut method that is alone changes those of its structure, by any name."""
+    _, fn, own, _ = call_parts(node) or (0, {}, None, ())
+    names = {*types[own.type].fields} if fn.get("mutating") and isinstance(own, (Core, Local)) else set()
     for p_i, _ in node.feature.assigns:
         if isinstance(place := node.values[p_i], Core):
             root = variable(place, True) or layout.root_value_local(types, place)
