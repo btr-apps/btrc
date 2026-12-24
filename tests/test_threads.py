@@ -539,6 +539,7 @@ class Threads(Programs):
         """A method without `@send` can change the list too, because it has the lock while it does."""
         self.prints(["true"], "Names names = Names();", "spawn(() => names.count());", "names.add();", "Console.print(names.count() == 3);",
                     before="""
+        import Library.Core.Concurrency.Mutex;
         class Names {
             Mutex<Vector<string>> all = Mutex<Vector<string>>([]);
             public Names() {}
