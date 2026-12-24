@@ -500,8 +500,8 @@ class Inference(TypeCode):
             fits = fits and (value >> ((value & -value).bit_length() - 1)).bit_length() <= type.mantissa
         if not fits:
             raise CheckError(word, "E0105", f"{'-' if negative else ''}{word.text} doesn't fit in {type.described}")
-        if isinstance(value, int):
-            word.text = f"{value}.0" if type.mantissa is not None else str(value)
+        word.text = word.text.replace("_", "") if isinstance(value, float) else (
+            f"{value}.0" if type.mantissa is not None else str(value))
 
     def setup_variadic(self, core: Core) -> None:
         """Expands a variadic feature's trailing pack into concrete per-slot type parameters."""

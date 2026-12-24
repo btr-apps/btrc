@@ -163,7 +163,7 @@ class TypeCode:
 
     def length_of(self, word: Word) -> Word:
         """Checks that a word is a number that a length can be, and gives it back in decimal."""
-        text = str(number(word.text)) if word.text.isdecimal() else word.text
+        text = str(number(word.text)) if word.text[0].isdecimal() else word.text
         if (found := self.types.get(text)) is None or LENGTH not in found.categories:
             raise CheckError(word, "E0102", no_length(text, self.language.spell(text)))
         return Word(text, word.token, word.expansion)
