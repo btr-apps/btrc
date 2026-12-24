@@ -40,7 +40,6 @@ public struct FileInfo {
 		self.isDirectory = isDirectory;
 		self.isSymlink = isSymlink;
 	}
-
 }
 
 /// Tells one file from every other on this machine. Every name of a file and every link to it leads to the same `FileId`.

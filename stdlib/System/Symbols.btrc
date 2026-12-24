@@ -78,7 +78,6 @@ const u8 COFF_SYM_CLASS_EXTERNAL = 2;
 /// by more than this.
 const i64 MAX_SYMBOL_SHARING = 4;
 
-
 /// Detected executable or shared-library container format.
 public enum BinaryFormat : i32 { Unknown = 0, Elf64 = 1, MachO64 = 2, PeCoff = 3 }
 

@@ -18,7 +18,6 @@ const u64 HASH_GOLDEN = 0x9E3779B97F4A7C15;
 ///     hash.add(u64(width));
 ///     u64 key = hash.value;
 public struct Hash {
-
 	public Hash() {
 		self.value = HASH_BASIS;
 	}
