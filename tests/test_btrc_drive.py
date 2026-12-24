@@ -526,7 +526,7 @@ void main() {
 
         # Static @closes E0141 leak & double-close verification on UiDriver
         for body in (
-            'UiDriver d = UiDriver.bind("/tmp/b_lk.sock", s); Console.print(d.isBackground);',
+            'UiDriver d = UiDriver.bind("/tmp/b_lk.sock", s); Console.print(d.isClosed);',
             'UiDriver d = UiDriver.bind("/tmp/b_db.sock", s); d.close(); d.close();',
         ):
             self._expect_diag("E0141", f'import Library.Testing.UI.UiDriver;\nimport Library.UI.Tree.Session;\nvoid main() {{ UiSession s = UiSession.headless(64, 64, 120.0); try {{ {body} }} finally {{ s.close(); }} }}\n')
@@ -744,7 +744,7 @@ void main() {
             self.assertEqual(r.returncode, 2, f"expected rc=2 for {bad_args}: {r.stdout}")
 
         # 2. Build a real new Library.UI app hosting UiDriver over Library.Net.UnixSocket
-        app_pkg = self._pkg("""import Library.Commands.{Command, CommandParameter, Commands};
+        app_pkg = self._pkg("""import Library.Commands.{Command, Commands, Parameter};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Testing.Goals;

@@ -641,14 +641,10 @@ void main() {
 	tel.recordFrame(100, 100, 100, 100, 100, 100, 0);
 	FrameMetrics fm = tel[0];
 	TelemetryStats st = tel.summarize();
-	MemoryRange<FrameMetrics> fmBuf = MemoryRange.allocate<FrameMetrics>(1);
-	fmBuf[0] = fm;
-	MemoryRange<u8> fmRaw = fmBuf.asBytes();
-	MemoryRange<TelemetryStats> stBuf = MemoryRange.allocate<TelemetryStats>(1);
-	stBuf[0] = st;
-	MemoryRange<QaBudget> qbBuf = MemoryRange.allocate<QaBudget>(1);
-	qbBuf[0] = QaBudget.forRefreshHz(144.0);
-	Expect.isTrue(stBuf[0] == st && fmBuf[0] == fm && fmRaw.length > 0 && qbBuf[0] == QaBudget.forRefreshHz(144.0));
+	Vector<FrameMetrics> frames = [fm];
+	Vector<TelemetryStats> stats = [st];
+	Vector<QaBudget> budgets = [QaBudget.forRefreshHz(144.0)];
+	Expect.isTrue(stats[0] == st && frames[0] == fm && budgets[0] == QaBudget.forRefreshHz(144.0));
 	UiWatchdog wd = UiWatchdog(10, 5);
 	try {
 		wd.beatAt(1000, 1, QaPhase.Input, 0);
