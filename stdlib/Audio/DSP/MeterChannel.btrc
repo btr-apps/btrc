@@ -1,0 +1,71 @@
+//! MeterChannel: peak, held peak and RMS of one channel, for `LevelMeterProcessor`.
+
+import Library.Audio.DSP.AudioMath;
+
+/// What a `LevelMeterProcessor` shows of one side. The audio thread sets it after each block; any thread reads it.
+class MeterLevels {
+	Atomic<f32> peak;
+	Atomic<f32> hold;
+	Atomic<f32> rms;
+
+	MeterLevels() {
+		self.peak = Atomic<f32>(0.0);
+		self.hold = Atomic<f32>(0.0);
+		self.rms = Atomic<f32>(0.0);
+	}
+}
+
+/// The envelopes of one side in one place that plays the meter. They belong to its audio thread.
+class MeterChannel {
+	f32 peak = 0.0;
+	f32 hold = 0.0;
+	i64 holdSamplesLeft = 0;
+	f64 meanSquare = 0.0;
+	MeterLevels shown;
+
+	MeterChannel(MeterLevels shown) {
+		self.shown = shown;
+	}
+
+	@dsp void reset() {
+		self.peak = 0.0;
+		self.hold = 0.0;
+		self.holdSamplesLeft = 0;
+		self.meanSquare = 0.0;
+		self.show();
+	}
+
+	@dsp void dropHold() {
+		self.hold = self.peak;
+		self.holdSamplesLeft = 0;
+	}
+
+	@dsp private void show() {
+		self.shown.peak.set(self.peak);
+		self.shown.hold.set(self.hold);
+		self.shown.rms.set(f32(Math.sqrt(Math.max(self.meanSquare, 0.0))));
+	}
+
+	/// Follows `frames` samples and returns whether one of them clips.
+	@dsp bool measure(MemoryRange<f32> samples, i64 frames, f32 release, f64 rmsCoeff, i64 holdSamples) {
+		bool clipped = false;
+		for (i64 i = 0; i < frames && i < samples.length; i += 1) {
+			f32 level = Math.abs(sanitizeSample(samples[i]));
+			clipped = clipped || level >= 1.0;
+			self.peak = level >= self.peak ? level : sanitizeSample(self.peak * release);
+			if (level >= self.hold) {
+				self.hold = level;
+				self.holdSamplesLeft = holdSamples;
+			} else if (self.holdSamplesLeft > 0) {
+				self.holdSamplesLeft -= 1;
+			} else {
+				self.hold = sanitizeSample(self.hold * release);
+			}
+			f64 square = f64(level) * f64(level);
+			f64 next = square + rmsCoeff * (self.meanSquare - square);
+			self.meanSquare = (Math.isFinite(next) && next > AUDIO_DENORMAL_FLOOR_F64) ? next : 0.0;
+		}
+		self.show();
+		return clipped;
+	}
+}

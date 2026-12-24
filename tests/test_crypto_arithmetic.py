@@ -1,0 +1,231 @@
+"""The arithmetic under the public key algorithms against Python's integers, at the values where carries and special points show.
+
+    nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_crypto_arithmetic
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import random
+import re
+import subprocess
+from pathlib import Path
+
+from test_net_limits import KILL_AFTER, LimitsTestCase
+
+TABLE = Path(__file__).resolve().parents[1] / "stdlib" / "Crypto" / "tables" / "nist_points.btrd"
+
+Point = tuple[int, int] | None
+
+
+@dataclasses.dataclass(frozen=True)
+class Curve:
+    """`y^2 = x^3 - 3 x + b` with the base point `g` of prime order `n`."""
+
+    name: str
+    bytes: int
+    p: int
+    n: int
+    g: tuple[int, int]
+
+    def add(self, a: Point, b: Point) -> Point:
+        if a is None or b is None:
+            return a or b
+        if a[0] == b[0] and (a[1] + b[1]) % self.p == 0:
+            return None
+        slope = (3 * a[0] ** 2 - 3) * pow(2 * a[1], -1, self.p) if a == b else (b[1] - a[1]) * pow(b[0] - a[0], -1, self.p)
+        x = (slope**2 - a[0] - b[0]) % self.p
+        return x, (slope * (a[0] - x) - a[1]) % self.p
+
+    def times(self, k: int, a: Point) -> Point:
+        total: Point = None
+        for bit in bin(k)[2:]:
+            total = self.add(total, total)
+            if bit == "1":
+                total = self.add(total, a)
+        return total
+
+    def number(self, value: int) -> str:
+        return f"{value:0{2 * self.bytes}x}"
+
+    def encoded(self, a: Point) -> str:
+        assert a is not None
+        return "04" + self.number(a[0]) + self.number(a[1])
+
+
+P256 = Curve("p256", 32, 2**256 - 2**224 + 2**192 + 2**96 - 1, 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551,
+             (0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296, 0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5))
+P384 = Curve("p384", 48, 2**384 - 2**128 - 2**96 + 2**32 - 1,
+             0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973,
+             (0xaa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7,
+              0x3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f))
+P25519 = 2**255 - 19
+
+
+def x25519(k: int, u: int) -> int:
+    """RFC 7748 section 5."""
+    k = (k & ~7 & (2**255 - 1)) | 2**254
+    u = (u & (2**255 - 1)) % P25519
+    x2, z2, x3, z3 = 1, 0, u, 1
+    for bit in bin(k)[2:]:
+        if bit == "1":
+            x2, z2, x3, z3 = x3, z3, x2, z2
+        a, b, c, d = x2 + z2, x2 - z2, x3 + z3, x3 - z3
+        x3, z3 = pow(d * a + c * b, 2, P25519), u * pow(d * a - c * b, 2, P25519) % P25519
+        e = a * a - b * b
+        x2, z2 = a * a * b * b % P25519, e * (a * a + 121665 * e) % P25519
+        if bit == "1":
+            x2, z2, x3, z3 = x3, z3, x2, z2
+    return x2 * pow(z2, -1, P25519) % P25519
+
+
+PROGRAM = """import Library.Core.Bytes.Hex;
+import Library.Crypto.{BigInt, Errors, NistCurve, X25519};
+
+string answer(string what, string a, string b, string c) {
+	switch (what.length == 0 ? 0 : i64(what.toBytes()[0])) {
+		case 107: // k: the public key of a
+			return Hex.encode(b == "p256" ? NistCurve.p256().publicKey(Hex.decode(a)) : NistCurve.p384().publicKey(Hex.decode(a)));
+		case 115: // s: the shared secret of a and the point c
+			return Hex.encode(b == "p256" ? NistCurve.p256().sharedSecret(Hex.decode(a), Hex.decode(c)) : NistCurve.p384().sharedSecret(Hex.decode(a), Hex.decode(c)));
+		case 118: // v: whether c is a signature of the digest b under the key a
+			MemoryRange<u8> key = Hex.decode(a);
+			bool good = key.length == 65 ? NistCurve.p256().verifyDigest(key, Hex.decode(b), Hex.decode(c)) : NistCurve.p384().verifyDigest(key, Hex.decode(b), Hex.decode(c));
+			return f"{good}";
+		case 120: // x: X25519
+			return Hex.encode(X25519.scalarMult(Hex.decode(a), Hex.decode(b)));
+		default: // powers: a^b modulo c, twice
+			BigInt m = BigInt.fromHex(c);
+			BigInt power = BigInt.fromHex(a).modPow(BigInt.fromHex(b), m);
+			BigInt again = BigInt.fromHex(a).modPowConstantTime(BigInt.fromHex(b), m, Math.max(BigInt.fromHex(b).bitLength, 1));
+			return power == again ? Hex.encode(power.toBigEndian(300)) : "the two ways differ";
+	}
+}
+
+void main() {
+	for (i64 i = 1; i + 3 < Runtime.args().length; i += 4) {
+		try {
+			Console.print(answer(Runtime.arg(i), Runtime.arg(i + 1), Runtime.arg(i + 2), Runtime.arg(i + 3)));
+		} catch (IError e) {
+			Console.print(f"refused: {e.message()}");
+		}
+	}
+}
+"""
+
+
+class TestArithmetic(LimitsTestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.program = cls.build("Arithmetic", PROGRAM)
+
+    def check(self, cases: list[tuple[str, str, str, str]], expected: list[str]) -> None:
+        for start in range(0, len(cases), 100):
+            part = cases[start:start + 100]
+            done = subprocess.run([self.program, *(text for case in part for text in case)], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
+            self.assertEqual((done.returncode, done.stderr), (0, ""))
+            for case, answer, wanted in zip(part, done.stdout.splitlines(), expected[start:start + 100], strict=True):
+                self.assertEqual(answer, wanted, case)
+
+    def scalars(self, curve: Curve) -> list[int]:
+        bits = 8 * curve.bytes
+        pick = random.Random(bits)
+        edges = [1, 2, 3, 15, 16, 17, 2**32, 2**64 - 1, 2**64, 2**(bits // 2), 2**(bits - 1), 2**(bits - 1) - 1, curve.n - 1, curve.n - 2, curve.n // 2]
+        # One bit in each tooth of the comb, all of them in one step, and none in most.
+        edges += [sum(2**(tooth * bits // 8) for tooth in range(8)), sum(15 * 2**(at * 4) for at in range(0, bits // 4 - 2, 2))]
+        return edges + [pick.randrange(1, curve.n) for _ in range(12)]
+
+    def test_the_table_of_base_points(self) -> None:
+        rows = re.findall(r'@row\("(p\d+)", at = (\d+), (.*)\) row', TABLE.read_text())
+        self.assertEqual(len(rows), 60)
+        for curve in (P256, P384):
+            limbs, step, found = curve.bytes // 8, curve.bytes, 0
+            for name, at, text in rows:
+                if name == curve.name:
+                    side, choice = divmod(int(at), 16)
+                    self.assertTrue(side in (0, 1) and choice)
+                    point = curve.times(sum(2**(step * (side + 2 * j)) for j in range(4) if choice >> j & 1), curve.g)
+                    assert point is not None
+                    wanted = [(value << 64 * limbs) % curve.p >> 64 * i & 2**64 - 1 for value in point for i in range(limbs)]
+                    self.assertEqual([int(limb, 16) for limb in re.findall(r"= (0x\w+)", text)], wanted, (name, at))
+                    found += 1
+            self.assertEqual(found, 30)
+
+    def test_multiples_of_points(self) -> None:
+        cases, wanted = [], []
+        for curve in (P256, P384):
+            minus_g = (curve.g[0], curve.p - curve.g[1])
+            others = [curve.g, minus_g, curve.times(2, curve.g), curve.times(random.Random(1).randrange(curve.n), curve.g)]
+            for number, k in enumerate(self.scalars(curve)):
+                cases.append(("k", curve.number(k), curve.name, ""))
+                wanted.append(curve.encoded(curve.times(k, curve.g)))
+                other = others[number % 4]
+                shared = curve.times(k, other)
+                assert shared is not None
+                cases.append(("s", curve.number(k), curve.name, curve.encoded(other)))
+                wanted.append(curve.number(shared[0]))
+        self.check(cases, wanted)
+
+    def test_signatures_that_meet_special_points(self) -> None:
+        cases, wanted = [], []
+        pick = random.Random(186)
+        for curve in (P256, P384):
+            n, private = curve.n, pick.randrange(1, curve.n)
+            key = curve.encoded(curve.times(private, curve.g))
+
+            def case(digest: int, r: int, s: int, good: bool, curve: Curve = curve, key: str = key) -> None:
+                cases.append(("v", key, curve.number(digest), curve.number(r) + curve.number(s)))
+                wanted.append("true" if good else "false")
+
+            def signed(digest: int, nonce: int, curve: Curve = curve, private: int = private) -> tuple[int, int]:
+                point = curve.times(nonce, curve.g)
+                assert point is not None
+                r = point[0] % curve.n
+                return r, pow(nonce, -1, curve.n) * (digest + r * private) % curve.n
+
+            for digest in (0, 1, n - 1, n, 2**(8 * curve.bytes) - 1, pick.randrange(n)):
+                r, s = signed(digest, pick.randrange(1, n))
+                case(digest, r, s, True)
+                case(digest, r, n - s, True)
+                case(digest, r, s % (n - 1) + 1, False)
+                case((digest + 1) % n, r, s, False)
+            # Both products are the same point, so that the sum doubles it.
+            half = pick.randrange(1, n)
+            r, _ = signed(0, 2 * half % n)
+            case(r * private % n, r, r * private * pow(half, -1, n) % n, True)
+            # The products are opposite points, so that the sum is the point at infinity.
+            r = pick.randrange(1, n)
+            case(-r * private % n, r, pick.randrange(1, n), False)
+            for r, s in ((0, 1), (1, 0), (n, 1), (1, n), (1, 1)):
+                case(1, r, s, False)
+        self.check(cases, wanted)
+
+    def test_x25519_at_the_edges_of_the_field(self) -> None:
+        pick = random.Random(7748)
+        cases, wanted = [], []
+        inputs = [2, 9, P25519 - 2, P25519 + 2, P25519 + 9, 2**255 - 1, 2**255 + 9, 2**256 - 1, 2**51 - 1, 2**51, 2**204 - 1, 2**204, 2**255 - 2**51]
+        for u in inputs + [pick.randrange(2**256) for _ in range(20)]:
+            k = pick.randrange(2**256)
+            cases.append(("x", k.to_bytes(32, "little").hex(), u.to_bytes(32, "little").hex(), ""))
+            wanted.append(x25519(k, u).to_bytes(32, "little").hex())
+        for u in (0, 1, P25519 - 1, P25519, P25519 + 1):
+            cases.append(("x", "07" * 32, u.to_bytes(32, "little").hex(), ""))
+            wanted.append("refused: X25519 peer public key produced all-zero low-order shared secret")
+        self.check(cases, wanted)
+
+    def test_powers_modulo_numbers_of_every_width(self) -> None:
+        pick = random.Random(1978)
+        moduli = [3, 5, 2**31 - 1, 2**32 - 5, 2**32 + 15, 2**63 - 25, 2**63 + 29, 2**64 - 59, 2**64 - 1, 2**64 + 1, 2**64 + 13, 2**127 - 1, 2**128 - 1]
+        moduli += [2**128 + 1, 2**192 - 1, P25519, P256.p, P256.n, P384.p, P384.n, 2**521 - 1]
+        moduli += [pick.getrandbits(bits) | 2**(bits - 1) | 1 for bits in (33, 65, 95, 96, 97, 129, 160, 191, 193, 224, 255, 320, 1024, 2048)]
+        cases, wanted = [], []
+        for m in moduli:
+            powers = [(0, 5), (1, 7), (m - 1, 2), (m - 1, 3), (m - 2, m - 2), (m, 2), (m + 2, 3), (2, 0), (2, 1), (pick.randrange(m), 65537)]
+            if m in (2**128 - 1, 2**192 - 1):
+                # The two halves are added as they are here, and the carry passes through a limb whose bits are all 1.
+                powers.append(((m - 2**64 + 2) * (m + 1) + 2**64 - 1, 1))
+            for base, exponent in powers + [(pick.randrange(m * m), pick.randrange(m))]:
+                cases.append(("power", f"{base:x}", f"{exponent:x}", f"{m:x}"))
+                wanted.append(f"{pow(base, exponent, m):0600x}")
+        self.check(cases, wanted)

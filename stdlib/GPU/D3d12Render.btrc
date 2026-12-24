@@ -86,6 +86,12 @@ class D3d12Encoder {
 	D3d12Layout? boundLayout = null;
 	// Whether every root parameter has to be set, and the bindings that each stage of the pipeline reads.
 	bool rebind = false;
+	// Whether a command changed the pipeline or a binding since the last draw or dispatch.
+	bool touched = false;
+	// The first vertex and the first instance that the root constants have, if they were set for the bound layout.
+	bool startKnown = false;
+	u32 startVertex = 0;
+	u32 startInstance = 0;
 	u64 firstReads = 0;
 	u64 pixelReads = 0;
 	ID3D12DescriptorHeapArray shaderHeaps;
@@ -205,14 +211,18 @@ class D3d12Encoder {
 			case GpuCommand.BindBuffer(slotIndex, bufferId, offset):
 				self.first.bindBuffer(i64(slotIndex), bufferId.bits, offset);
 				self.pixel.bindBuffer(i64(slotIndex), bufferId.bits, offset);
+				self.touched = true;
 			case GpuCommand.BindTexture(slotIndex, textureId):
 				self.first.bind(GPU_BIND_TEXTURES + i64(slotIndex), textureId.bits);
 				self.pixel.bind(GPU_BIND_TEXTURES + i64(slotIndex), textureId.bits);
+				self.touched = true;
 			case GpuCommand.BindSampler(slotIndex, samplerId):
 				self.first.bind(GPU_BIND_SAMPLERS + i64(slotIndex), samplerId.bits);
 				self.pixel.bind(GPU_BIND_SAMPLERS + i64(slotIndex), samplerId.bits);
+				self.touched = true;
 			case GpuCommand.SetPushConstants(slotIndex, stageMask, payloadIndex):
 				self.setPushConstants(slot, i64(slotIndex), stageMask, cmdBuf.pushPayloadAt(payloadIndex));
+				self.touched = true;
 			case GpuCommand.SetViewport(x, y, width, height, minDepth, maxDepth):
 				self.setViewport(cl, x, y, width, height, minDepth, maxDepth);
 			case GpuCommand.SetScissor(x, y, width, height):
@@ -230,10 +240,12 @@ class D3d12Encoder {
 				self.setIndexBuffer(cl, bufferId, offset, index32);
 			case GpuCommand.Draw(vertexCount, instanceCount, firstVertex, firstInstance):
 				self.prepareDraw(slot, cl);
+				self.setStart(cl, u32(firstVertex), u32(firstInstance));
 				D3D12CmdList_drawInstanced(cl, u32(vertexCount), u32(instanceCount), u32(firstVertex), u32(firstInstance));
 				self.counts.draws += 1;
 			case GpuCommand.DrawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance):
 				self.prepareDraw(slot, cl);
+				self.setStart(cl, u32(baseVertex), u32(firstInstance));
 				D3D12CmdList_drawIndexedInstanced(cl, u32(indexCount), u32(instanceCount), u32(firstIndex), baseVertex, u32(firstInstance));
 				self.counts.draws += 1;
 			case GpuCommand.BeginComputePass:
@@ -542,15 +554,33 @@ class D3d12Encoder {
 	private void setLayout(D3d12Layout layout) {
 		self.layout = layout;
 		self.rebind = self.boundLayout !== layout;
+		self.touched = true;
 		self.firstReads = layout.first.reads;
 		self.pixelReads = layout.pixel.reads;
 	}
 
 	/// Binds what changed since the last draw or dispatch and what the pipeline reads.
 	@inline private void prepareBindings(D3d12SubmitSlot slot, ID3D12GraphicsCommandList cl) {
+		if (!self.touched) {
+			return;
+		}
+		self.touched = false;
 		if (self.rebind || self.first.needBinding(self.firstReads) || self.pixel.needBinding(self.pixelReads)) {
 			self.bindLayout(slot, cl);
 		}
+	}
+
+	/// Tells a shader that asks for it where the draw starts.
+	@inline private void setStart(ID3D12GraphicsCommandList cl, u32 vertex, u32 instance) {
+		D3d12Layout? layout = self.boundLayout;
+		if (layout == null || !layout.first.readsStart || (self.startKnown && vertex == self.startVertex && instance == self.startInstance)) {
+			return;
+		}
+		D3D12CmdList_setGraphicsRootConstant(cl, layout.first.startRoot, vertex, 0);
+		D3D12CmdList_setGraphicsRootConstant(cl, layout.first.startRoot, instance, 1);
+		self.startKnown = true;
+		self.startVertex = vertex;
+		self.startInstance = instance;
 	}
 
 	/// Sets the heaps that every table is in.
@@ -590,6 +620,7 @@ class D3d12Encoder {
 			} else {
 				D3D12CmdList_setGraphicsRootSig(cl, layout.signature);
 			}
+			self.startKnown = false;
 		}
 		self.bindStage(slot, cl, layout.compute, self.first, layout.first);
 		self.bindStage(slot, cl, layout.compute, self.pixel, layout.pixel);
@@ -622,7 +653,7 @@ class D3d12Encoder {
 		binds.fillKey(tables.bindings, 0, self.key);
 		i64 at = tables.find(self.views, self.key);
 		if (at < 0) {
-			at = tables.take(self.views, self.submits.finishedSerial);
+			at = tables.take(self.views, self.submits.finishedSerial, self.submits.nextSerial);
 			for (i64 i = 0; i < stage.views.length; i += 1) {
 				self.describe(slot, binds, stage.views[i], self.views.cpuAt(tables.starts[at] + i));
 			}
@@ -637,7 +668,7 @@ class D3d12Encoder {
 		binds.fillKey(tables.bindings, 0, self.key);
 		i64 at = tables.find(self.samplers, self.key);
 		if (at < 0) {
-			at = tables.take(self.samplers, self.submits.finishedSerial);
+			at = tables.take(self.samplers, self.submits.finishedSerial, self.submits.nextSerial);
 			for (i64 i = 0; i < tables.bindings.length; i += 1) {
 				i32? sampler = self.entries.samplers.at(binds.ids[tables.bindings[i]]);
 				if (sampler == null) {

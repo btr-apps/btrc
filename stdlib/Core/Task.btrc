@@ -1,98 +1,124 @@
-//! Task: structured background tasks with automatic join on destruction and error propagation.
+//! Task: work on a thread of its own, whose end, value and error another thread can wait for.
 
 import Library.Core.Error;
 import Library.Core.IError;
+import Library.Core.Math;
 import Library.Core.Memory;
+import Library.Core.Storage;
 import Library.Core.Thread;
 
-/// Single-slot result holder shared between `Task<T>` and its background worker thread.
-class TaskBox<T> {
-	Address<T> slot;
-	i64 count = 0;
+/// The thread of a task and the error that ended its work.
+class TaskThread {
+	private Ending ending = Ending();
+	private IError? error = null;
 
-	TaskBox(Address<T> slot) {
-		self.slot = slot;
+	/// Starts the thread with `body`, which calls `run`.
+	@blocking(spawn) @allocates @send void start(@send Function<void()> body) {
+		if (!Thread.start(body, self.ending, self.ending.isOver)) {
+			throw StateError("failed to start thread");
+		}
 	}
 
-	~TaskBox() {
-		Memory.destroy(self.slot, self.count);
-		Memory.free(self.slot);
-		self.count = 0;
+	/// Does the work of the thread, and keeps the error that ends it.
+	@send void run(@send Function<void()> work) {
+		self.ending.begin();
+		try {
+			work();
+		} catch (IError thrown) {
+			self.error = thrown;
+		}
+	}
+
+	@blocking(threadWait) @send bool wait(i64 nanos) {
+		return self.ending.wait(nanos);
+	}
+
+	/// Waits until the work has ended, and throws the error that ended it. A task that asks for its own end gets no answer.
+	@blocking(threadWait) @send void join() {
+		if (self.ending.wait(I64_MAX)) {
+			IError? thrown = self.error;
+			if (thrown != null) {
+				throw thrown;
+			}
+		}
 	}
 }
 
-/// A background task producing a value of type `T`.
-public class Task<T> {
-	private Address<ThreadSlot> handle;
-	private TaskBox<T> box;
+/// Starts `work` on a new thread.
+@blocking(spawn) @allocates TaskThread threadFor(@send Function<void()> work) {
+	TaskThread made = TaskThread();
+	made.start(() => {
+		made.run(work);
+	});
+	return made;
+}
 
-	Task(Address<ThreadSlot> handle, TaskBox<T> box) {
-		self.handle = handle;
+/// Work on a thread of its own that produces a value of type `T`. `box` has room for the value, which the task's thread
+/// puts there.
+public class Task<T> {
+	private TaskThread thread;
+	private Storage<T> box;
+
+	Task(TaskThread thread, Storage<T> box) {
+		self.thread = thread;
 		self.box = box;
 	}
 
-	/// Joins any still-running thread and releases its handle before releasing the result box.
+	/// Waits until the task is over, unless the task itself lets go of this.
 	public ~Task() {
-		Thread.join(self.handle, true);
+		self.thread.wait(I64_MAX);
 	}
 
 	/// Starts `entry` on a new background thread.
 	@blocking(spawn) @allocates public static Task<T> start(@send Function<T()> entry) {
-		Address<T>? allocated = Memory.allocateZeroed<T>(1);
-		if (allocated == null) {
-			throw OutOfMemory(1);
-		}
-		TaskBox<T> box = TaskBox<T>(allocated);
-		Address<ThreadSlot>? started = Thread.start(() => {
-			Memory.initialize(box.slot, 0, entry());
+		Storage<T> box = Storage.withRoom<T>(1);
+		return Task<T>(threadFor(() => {
+			Memory.initialize(box.start, 0, entry());
 			box.count = 1;
-		});
-		if (started == null) {
-			throw StateError("failed to start thread");
-		}
-		return Task<T>(started, box);
+		}), box);
+	}
+
+	/// Waits until the task is over, or until `nanos` nanoseconds have passed. Returns whether it is over: `join` returns at
+	/// once then.
+	@blocking(threadWait) @send public bool waitFor(i64 nanos) {
+		return self.thread.wait(nanos);
 	}
 
 	/// Waits for the task to complete, re-throwing any error from the worker thread, and returns its value.
 	@blocking(threadWait) @send public T join() {
-		IError? err = Thread.join(self.handle, false);
-		if (err != null) {
-			throw err;
-		}
+		self.thread.join();
 		if (self.box.count == 0) {
 			throw StateError("task produced no result");
 		}
-		return Memory.read(self.box.slot, 0);
+		return Memory.read(self.box.start, 0);
 	}
 }
 
-/// A background task returning no value.
+/// Work on a thread of its own that returns no value.
 public class VoidTask {
-	private Address<ThreadSlot> handle;
+	private TaskThread thread;
 
-	VoidTask(Address<ThreadSlot> handle) {
-		self.handle = handle;
+	VoidTask(TaskThread thread) {
+		self.thread = thread;
 	}
 
-	/// Joins any still-running thread and releases its handle on destruction.
+	/// Waits until the task is over, unless the task itself lets go of this.
 	public ~VoidTask() {
-		Thread.join(self.handle, true);
+		self.thread.wait(I64_MAX);
 	}
 
 	/// Starts `entry` on a new background thread.
 	@blocking(spawn) @allocates public static VoidTask start(@send Function<void()> entry) {
-		Address<ThreadSlot>? started = Thread.start(entry);
-		if (started == null) {
-			throw StateError("failed to start thread");
-		}
-		return VoidTask(started);
+		return VoidTask(threadFor(entry));
+	}
+
+	/// Waits until the task is over, or until `nanos` nanoseconds have passed. Returns whether it is over.
+	@blocking(threadWait) @send public bool waitFor(i64 nanos) {
+		return self.thread.wait(nanos);
 	}
 
 	/// Waits for the task to complete, re-throwing any error from the worker thread.
 	@blocking(threadWait) @send public void join() {
-		IError? err = Thread.join(self.handle, false);
-		if (err != null) {
-			throw err;
-		}
+		self.thread.join();
 	}
 }

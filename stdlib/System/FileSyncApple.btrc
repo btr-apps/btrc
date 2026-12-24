@@ -1,0 +1,62 @@
+//! What differs between Apple systems and Linux in working on files.
+
+import Library.Interop.Posix.Raw;
+import Library.Interop.Posix.RawStat;
+import Library.System.RawAppleFcntl;
+import Library.System.RawFolder;
+import Library.System.RawPosix;
+
+const i64 LONGEST_MARK = 4096;
+const u32 ALL_MODE_BITS = 0o7777;
+const u32 OWNER_WRITES = 0o200;
+
+/// The flag that opens a folder only to look names up in it. That takes no right to read the folder.
+@inline i32 searchFlag() {
+	return i32(O_SEARCH());
+}
+
+/// Writes a file or folder through to the disk. `fsync` alone stops at the drive's own memory here, and some volumes know only that. An error of the disk stays an error.
+void syncDescriptor(i32 fd) {
+	try {
+		fcntl(fd, i32(F_FULLFSYNC()), 0);
+	} catch (PlatformError e) {
+		if (e.code == i32(EIO())) {
+			throw e;
+		}
+		fsync(fd);
+	}
+}
+
+/// Copies the mark that a file came from the internet, if it has one. The system asks before it opens such a program.
+void copyMark(string from, i32 to) {
+	string name = "com.apple.quarantine";
+	MemoryRange<u8> mark = MemoryRange.allocate<u8>(LONGEST_MARK);
+	try {
+		mark = mark.sliceTo(getxattr(from, name, mark, 0, 0));
+	} catch (PlatformError e) {
+		if (e.code == i32(ENOATTR()) || e.code == i32(ENOTSUP())) {
+			return;
+		}
+		throw e;
+	}
+	u32 bits = fstat(to).mode & ALL_MODE_BITS;
+	bool isReadOnly = (bits & OWNER_WRITES) == 0;
+	try {
+		// The mark needs the right to write the file, though it's open for writing already.
+		if (isReadOnly) {
+			fchmod(to, bits | OWNER_WRITES);
+		}
+		try {
+			fsetxattr(to, name, mark, 0, 0);
+		} finally {
+			if (isReadOnly) {
+				fchmod(to, bits);
+			}
+		}
+	} catch (PlatformError e) {
+		// Some volumes have no such marks, and in a sandbox the system marks every new file itself.
+		if (e.code != i32(ENOTSUP()) && e.code != i32(EPERM())) {
+			throw e;
+		}
+	}
+}

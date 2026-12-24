@@ -1,13 +1,17 @@
-//! Tensor: overflow-checked dense `f32` tensors, tiled matrix multiplication, activations, norms, and RoPE.
+//! Tensor: overflow-checked dense `f32` tensors, matrix multiplication, activations, norms, and RoPE.
 
 import Library.Core.Math.Random;
 import Library.ML.DTypeTables;
 
-/// Maximum single tensor element count (`268435456` floats = 1 GiB).
-public const i64 TENSOR_MAX_ELEMENTS = 268435456;
+/// Maximum single tensor element count (`17179869184` floats = 64 GiB), above the largest tensors of published models.
+public const i64 TENSOR_MAX_ELEMENTS = 17179869184;
 
 /// Saturation threshold for `SiLU` forward/backward asymptotic clamping.
 const f64 SILU_SATURATION_THRESHOLD = 60.0;
+
+/// The part of a matrix that `matMul` uses at a time: 128 KB.
+const i64 BLOCK_ROWS = 64;
+const i64 BLOCK_COLUMNS = 512;
 
 /// Computes overflow-checked byte length required to store `numElements` of `dt`.
 public i64 dtypeStorageBytes(DType dt, i64 numElements) {
@@ -398,7 +402,9 @@ public class Tensor implements IFormattable {
 		return out;
 	}
 
-	/// Cache-friendly 32x32 tiled 2D matrix multiplication `[M, K] @ [K, N] -> [M, N]`.
+	/// 2D matrix multiplication `[M, K] @ [K, N] -> [M, N]`. Every row of the result is a sum of rows of `other`, each times an
+	/// element of this tensor, and is added up in the order of these rows. A block of `other` that fits into the processor's
+	/// cache is used for all rows of the result before the next one is read.
 	public Tensor matMul(Tensor other) {
 		if (self.shapeDims.length != 2 || other.shapeDims.length != 2) {
 			throw InvalidArgumentError("matMul requires rank-2 tensors");
@@ -410,24 +416,25 @@ public class Tensor implements IFormattable {
 		}
 		i64 n = other.shapeDims[1];
 		Tensor out = Tensor.zeros([m, n]);
-		i64 tile = 32;
-		for (i64 ii = 0; ii < m; ii += tile) {
-			i64 iEnd = Math.min(ii + tile, m);
-			for (i64 kk = 0; kk < k; kk += tile) {
-				i64 kEnd = Math.min(kk + tile, k);
-				for (i64 jj = 0; jj < n; jj += tile) {
-					i64 jEnd = Math.min(jj + tile, n);
-					for (i64 i = ii; i < iEnd; i += 1) {
-						i64 aRow = i * k;
-						i64 cRow = i * n;
-						for (i64 p = kk; p < kEnd; p += 1) {
-							f32 av = self.elemData[aRow + p];
-							i64 bRow = p * n;
-							for (i64 j = jj; j < jEnd; j += 1) {
-								i64 cIdx = cRow + j;
-								out.elemData[cIdx] += av * other.elemData[bRow + j];
-							}
-						}
+		MemoryRange<f32> factors = self.elemData;
+		for (i64 top = 0; top < k; top += BLOCK_ROWS) {
+			i64 bottom = Math.min(top + BLOCK_ROWS, k);
+			for (i64 left = 0; left < n; left += BLOCK_COLUMNS) {
+				i64 count = Math.min(BLOCK_COLUMNS, n - left);
+				for (i64 i = 0; i < m; i += 1) {
+					i64 to = i * n + left;
+					i64 factor = i * k + top;
+					i64 row = top;
+					while (row + 4 <= bottom) {
+						f32x4 four = f32x4(factors[factor], factors[factor + 1], factors[factor + 2], factors[factor + 3]);
+						Tensor.addFourRows(out.elemData, to, other.elemData, row * n + left, n, count, four);
+						row += 4;
+						factor += 4;
+					}
+					while (row < bottom) {
+						Tensor.addRow(out.elemData, to, other.elemData, row * n + left, count, factors[factor]);
+						row += 1;
+						factor += 1;
 					}
 				}
 			}
@@ -435,12 +442,43 @@ public class Tensor implements IFormattable {
 		return out;
 	}
 
-	/// Element-wise ReLU activation `max(0, x)`.
+	/// Adds `factor` times the `count` elements of `rows` from `from` on to those of `out` from `to` on.
+	private static void addRow(MemoryRange<f32> out, i64 to, MemoryRange<f32> rows, i64 from, i64 count, f32 factor) {
+		if (count < 0 || to < 0 || to > out.length - count || from < 0 || from > rows.length - count) {
+			throw IndexError(from, rows.length);
+		}
+		for (i64 i = 0; i < count; i += 1) {
+			out[to + i] = out[to + i] + factor * rows[from + i];
+		}
+	}
+
+	/// Does the same as `addRow` for four rows, whose starts are `stride` apart, and reads and writes `out` once for all of them.
+	/// The conditions name each row, so that the compiler can leave out the checks in the loop.
+	private static void addFourRows(MemoryRange<f32> out, i64 to, MemoryRange<f32> rows, i64 from, i64 stride, i64 count, f32x4 factors) {
+		i64 second = from + stride;
+		i64 third = second + stride;
+		i64 fourth = third + stride;
+		if (count < 0 || to < 0 || to > out.length - count || from < 0 || from > rows.length - count) {
+			throw IndexError(from, rows.length);
+		}
+		if (second < 0 || second > rows.length - count || third < 0 || third > rows.length - count || fourth < 0 || fourth > rows.length - count) {
+			throw IndexError(fourth, rows.length);
+		}
+		f32 a = factors.x;
+		f32 b = factors.y;
+		f32 c = factors.z;
+		f32 d = factors.w;
+		for (i64 i = 0; i < count; i += 1) {
+			out[to + i] = out[to + i] + a * rows[from + i] + b * rows[second + i] + c * rows[third + i] + d * rows[fourth + i];
+		}
+	}
+
+	/// Element-wise ReLU activation `max(0, x)`. NaN stays NaN.
 	public Tensor relu() {
 		Tensor out = Tensor.zeros(self.shapeDims);
 		for (i64 i = 0; i < self.elemCount; i += 1) {
 			f32 v = self.elemData[i];
-			out.elemData[i] = v > 0.0 ? v : 0.0;
+			out.elemData[i] = v <= 0.0 ? 0.0 : v;
 		}
 		return out;
 	}
@@ -649,13 +687,16 @@ public class Tensor implements IFormattable {
 		return self.sum() / f32(self.elemCount);
 	}
 
-	/// Flat index of the maximum element.
+	/// Flat index of the maximum element. If there are NaNs, that of the first one.
 	public i64 argmax() {
 		i64 bestIdx = 0;
 		f32 bestVal = self.elemData[0];
 		for (i64 i = 1; i < self.elemCount; i += 1) {
 			f32 v = self.elemData[i];
-			if (v > bestVal) {
+			if (Math.isNaN(f64(bestVal))) {
+				break;
+			}
+			if (v > bestVal || Math.isNaN(f64(v))) {
 				bestVal = v;
 				bestIdx = i;
 			}

@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
 from native_macos import live_macos  # noqa: E402
+from test_preprocessor import read_c_headers  # noqa: E402
 from tests.test_bindings import make_package  # noqa: E402
 
 
@@ -184,9 +185,9 @@ class BindingSdkAndCacheTests(unittest.TestCase):
 
             # 2d. `bkey` include-graph topology: moving identical `sub.h` from C11 dir to ObjC dir MUST fail E0144!
             pkg_mv = make_package(tmp, "MoveEdgeApp", {
-                "d1/a.h": '#include "sub.h"\n',
+                "d1/a.h": '#if __has_include("sub.h")\n#include "sub.h"\n#endif\n',
                 "d1/sub.h": "static inline int mv_fn(void) { return 1; }\n",
-                "d2/b.h": '#include "sub.h"\n@interface MvX : NSObject\n@end\n',
+                "d2/b.h": '#if __has_include("sub.h")\n#include "sub.h"\n#endif\n@interface MvX : NSObject\n@end\n',
                 "btrc.toml": (
                     '[[native.bindings]]\nmodule = "MoveEdgeApp.Api"\nconventions = "apple"\n'
                     'header = ["d1/a.h", "d2/b.h"]\nsymbols = ["mv_fn"]\n'
@@ -806,9 +807,9 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             (xh26 / "sub.h").write_text("typedef LONG MY_LONG;\n#define K1 (MY_LONG)-1\nenum E_SUB { EV_SUB = K1 };\n")
             (xh26 / "ok.h").write_text("typedef uint8_t LONG;\n#include \"sub.h\"\nenum E_TOP { EV_TOP = K1 };\n")
             (xh26 / "bad.h").write_text("typedef int *LONG;\n#include \"sub.h\"\nenum E_TOP { EV_TOP = K1 };\n")
-            u26_ok = bind_c.read_c_headers(convs_l["windows"], [("ok.h", False)], [xh26], tr_l)
+            u26_ok = read_c_headers(convs_l["windows"], [("ok.h", False)], [xh26], tr_l)
             self.assertEqual([u26_ok.consts[k].value for k in ("K1", "EV_SUB", "EV_TOP")], ["255", "255", "255"])
-            u26_bad = bind_c.read_c_headers(convs_l["windows"], [("bad.h", False)], [xh26], tr_l)
+            u26_bad = read_c_headers(convs_l["windows"], [("bad.h", False)], [xh26], tr_l)
             self.assertTrue(u26_bad.tags["E_SUB"].eval_failed and u26_bad.tags["E_TOP"].eval_failed)
             self.assertNotIn("K1", u26_bad.consts)
             # Round-24/25 #2: 5-hop forward, reverse multi-hop, cross-header `#define` replay & pointer-shadow purge.
@@ -839,9 +840,9 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             (xh_dir / "defs.h").write_text("#define XK1 (LONG)-1\n")
             (xh_dir / "ok.h").write_text('#include "defs.h"\ntypedef uint8_t LONG;\nenum XE { XEV = XK1 };\n')
             (xh_dir / "bad.h").write_text('#include "defs.h"\ntypedef int *LONG;\nenum XE { XEV = XK1 };\n')
-            u_xok = bind_c.read_c_headers(convs_l["windows"], [("ok.h", False)], [xh_dir], tr_l)
+            u_xok = read_c_headers(convs_l["windows"], [("ok.h", False)], [xh_dir], tr_l)
             self.assertEqual([u_xok.consts["XK1"].value, u_xok.consts["XEV"].value], ["255", "255"])
-            u_xbad = bind_c.read_c_headers(convs_l["windows"], [("bad.h", False)], [xh_dir], tr_l)
+            u_xbad = read_c_headers(convs_l["windows"], [("bad.h", False)], [xh_dir], tr_l)
             self.assertTrue(u_xbad.tags["XE"].eval_failed)
             self.assertNotIn("XK1", u_xbad.consts)
             # Round-24/25 #3: nested/macro/void-cb declarators rejected; unnamed array params & struct bodies safe.

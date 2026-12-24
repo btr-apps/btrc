@@ -104,6 +104,14 @@ struct GpuVertexNeed {
 		self.stepRate = stepRate;
 		self.reach = 0;
 	}
+
+	/// How many elements lie in `bytes`. A stride of 0 repeats the first one.
+	i64 elementsIn(i64 bytes) {
+		if (bytes < self.reach) {
+			return 0;
+		}
+		return self.stride == 0 ? I64_MAX : (bytes - self.reach) / self.stride + 1;
+	}
 }
 
 /// What a pipeline needs from the commands before a draw or a dispatch.
@@ -249,9 +257,8 @@ const i32 SPACE_SAMPLER = 2;
 class GpuResourceTable {
 	/// A backend clears what its device lacks.
 	GpuFeatures features;
-	/// The last ticket that a submission got, and the last one that the device finished.
+	/// The last ticket that a submission got.
 	i64 submittedTicket = 0;
-	i64 completedTicket = 0;
 	IdSlots bufferIds;
 	IdSlots textureIds;
 	IdSlots samplerIds;
@@ -369,6 +376,45 @@ class GpuResourceTable {
 			self.textures[slot] = facts;
 		}
 	}
+
+	/// The buffer `id`. An error calls it `what`, with the number of its binding if it has one.
+	GpuBufferFacts bufferFacts(GpuBufferId id, string what, i32 binding = -1) {
+		i64 slot = self.bufferIds.find(id.bits);
+		if (slot < 0) {
+			throw self.bufferIds.refusal(id.bits, named(what, binding));
+		}
+		return self.buffers[slot];
+	}
+
+	GpuTextureFacts textureFacts(GpuTextureId id, string what, i32 binding = -1) {
+		i64 slot = self.textureIds.find(id.bits);
+		if (slot < 0) {
+			throw self.textureIds.refusal(id.bits, named(what, binding));
+		}
+		GpuTextureFacts facts = self.textures[slot];
+		if (facts.presentable && !facts.acquired) {
+			throw StateError(f"{named(what, binding)} is a swapchain's, and its frame isn't acquired");
+		}
+		return facts;
+	}
+
+	/// The buffer `id`, which has to have been made with `usage`.
+	GpuBufferFacts usedBuffer(GpuBufferId id, string what, u32 usage, string usageName) {
+		GpuBufferFacts facts = self.bufferFacts(id, what);
+		if ((facts.usage & usage) == 0) {
+			throw InvalidArgumentError(f"{what} was made without BUFFER_USAGE_{usageName}");
+		}
+		return facts;
+	}
+
+	/// The texture `id`, which has to have been made with `usage`.
+	GpuTextureFacts usedTexture(GpuTextureId id, string what, u32 usage, string usageName, i32 binding = -1) {
+		GpuTextureFacts facts = self.textureFacts(id, what, binding);
+		if ((facts.usage & usage) == 0) {
+			throw InvalidArgumentError(f"{named(what, binding)} was made without TEXTURE_USAGE_{usageName}");
+		}
+		return facts;
+	}
 }
 
 /// Closes the slot of `id` and returns it, or -1 if `id` isn't open.
@@ -397,4 +443,9 @@ void putAt<T>(Vector<T> list, i64 slot, T value) {
 	} else {
 		list[slot] = value;
 	}
+}
+
+/// `what`, with the number of its binding if it has one.
+string named(string what, i32 binding) {
+	return binding < 0 ? what : f"{what} {binding}";
 }

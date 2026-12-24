@@ -18,7 +18,7 @@ public class ByteBuffer {
 		if (capacity < 0) {
 			throw InvalidArgumentError("ByteBuffer capacity must be non-negative");
 		}
-		self.storage = Storage<u8>(capacity);
+		self.storage = Storage.withRoom<u8>(capacity);
 	}
 
 	/// Current byte length.
@@ -33,7 +33,7 @@ public class ByteBuffer {
 	/// Reads the byte at `index`.
 	@inline public u8 operator [](i64 index) {
 		if (index < 0 || index >= self.storage.count) {
-			throw IndexError(index, self.storage.count);
+			return throwOutside<u8>(index, self.storage.count);
 		}
 		return Memory.read(self.storage.start, index);
 	}
@@ -41,7 +41,8 @@ public class ByteBuffer {
 	/// Overwrites the byte at `index`.
 	@inline public void operator []=(i64 index, u8 value) {
 		if (index < 0 || index >= self.storage.count) {
-			throw IndexError(index, self.storage.count);
+			throwOutside<u8>(index, self.storage.count);
+			return;
 		}
 		Memory.write(self.storage.start, index, value);
 	}
@@ -67,18 +68,12 @@ public class ByteBuffer {
 			}
 			nextCap *= 2;
 		}
-		Storage<u8> larger = Storage<u8>(nextCap);
-		if (self.storage.count > 0) {
-			Memory.move(larger.start, self.storage.start, self.storage.count);
-		}
-		larger.count = self.storage.count;
-		self.storage.count = 0;
-		self.storage = larger;
+		self.storage = self.storage.moved(nextCap);
 	}
 
 	/// Resets byte length to zero while keeping allocated capacity.
 	public void clear() {
-		self.storage.count = 0;
+		self.storage.shorten(0);
 	}
 
 	/// Appends one unsigned byte.
@@ -232,7 +227,7 @@ public class ByteBuffer {
 			return;
 		}
 		self.reserve(len);
-		Memory.move(Memory.offset(self.storage.start, self.storage.count), data.rangeAddr, len);
+		Memory.move(Memory.offset(self.storage.start, self.storage.count), data.address, len);
 		self.storage.count += len;
 	}
 
@@ -271,22 +266,22 @@ public class ByteBuffer {
 	/// Copies the accumulated bytes into a fresh owned `MemoryRange<u8>`.
 	public MemoryRange<u8> toMemoryRange() {
 		i64 len = self.storage.count;
-		Storage<u8> copy = Storage<u8>(len);
+		Storage<u8> copy = Storage.withRoom<u8>(len);
 		if (len > 0) {
 			Memory.move(copy.start, self.storage.start, len);
+			copy.count = len;
 		}
-		copy.count = len;
 		return MemoryRange<u8>(copy, copy.start, len, 0);
 	}
 
 	/// Gives the accumulated bytes away without a copy. The buffer is empty afterwards.
 	public MemoryRange<u8> take() {
 		Storage<u8> full = self.storage;
-		self.storage = Storage<u8>(0);
+		self.storage = Storage.withRoom<u8>(0);
 		return MemoryRange<u8>(full, full.start, full.count, 0);
 	}
 
-	/// Copies the accumulated bytes into a UTF-8 `string`.
+	/// Copies the accumulated bytes into a `string`. Throws `EncodingError` if they are no UTF-8.
 	public string toString() {
 		return string.fromBytes(self.toMemoryRange());
 	}
@@ -462,7 +457,7 @@ public class BinaryReader {
 		return view;
 	}
 
-	/// Reads the next `count` bytes as a UTF-8 `string`.
+	/// Reads the next `count` bytes as a `string`. Throws `EncodingError` if they are no UTF-8.
 	public string readString(i64 count) {
 		MemoryRange<u8> slice = self.readBytes(count);
 		return string.fromBytes(slice, count);
@@ -486,7 +481,7 @@ public class Bytes {
 		return text.toBytes();
 	}
 
-	/// Copies `data` into a `string`.
+	/// Copies `data` into a `string`. Throws `EncodingError` if it is no UTF-8.
 	public static string toString(MemoryRange<u8> data) {
 		return string.fromBytes(data);
 	}

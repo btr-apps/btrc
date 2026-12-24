@@ -82,6 +82,29 @@ void strideOfNothing(Canvas c, Kernels k) {
 	} finally { pipe.close(); }
 }
 
+/// Three draws of one pass that start elsewhere. The last one takes vertexes 6 to 11 back to 0.
+void drawStarts(Canvas c, GpuRenderPipeline pipe, GpuBuffer indexes) {
+	drawWith(c, pipe, (GpuCommandEncoder enc) => {
+		enc.draw(6, 1, 0, 1);
+		enc.draw(6, 1, 6, 4);
+		enc.setIndexBuffer(indexes.id, 0, true);
+		enc.drawIndexed(6, 1, 0, -6, 6);
+	});
+	Console.print(f"three starts: {picture(c.color)}");
+}
+
+void startNumbers(Canvas c, ShaderModule numbered, ShaderModule shaded) {
+	GpuRenderPipeline pipe = c.dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("starts", numbered, shaded, [], [], [ColorTargetState()])); try {
+	GpuBuffer indexes = c.dev.createBuffer(24, BUFFER_USAGE_INDEX | BUFFER_USAGE_COPY_DST); try {
+		MemoryRange<u8> list = MemoryRange.allocate<u8>(24);
+		for (i64 i = 0; i < 6; i += 1) {
+			CodecOps.writeU32LE(list, i * 4, u32(i + 6));
+		}
+		indexes.writeBytes(0, list);
+		drawStarts(c, pipe, indexes);
+	} finally { indexes.close(); } } finally { pipe.close(); }
+}
+
 ColorAttachmentDesc cleared(GpuTexture to, f32 shade) {
 	return ColorAttachmentDesc(to.id, GpuLoadOp.Clear, GpuStoreOp.Store, shade);
 }
@@ -302,10 +325,30 @@ void framesBeside(GpuDevice dev, IGpuSwapchain chain, GpuDevice other, IGpuSwapc
 	Console.print(f"frames after it: {drawFrames(dev, chain, 6, 0)} and {drawFrames(other, foreign, 6, 0)}");
 }
 
+/// Counts the frames that a swapchain gives out while the device has finished work that the queue hasn't heard of:
+/// reading a texture waits for the device, and not through the queue.
+void framesAfterReading(GpuDevice dev, IGpuSwapchain chain) {
+	GpuTexture target = dev.createTexture(N, N, GpuFormat.RGBA8Unorm, DRAWN); try {
+		i32 given = 0;
+		for (i32 n = 0; n < 20; n += 1) {
+			emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(target.id)]));
+			target.readMipBytes();
+			SwapchainFrame? frame = chain.acquireNextDrawable();
+			if (frame != null) {
+				chain.cancel(frame);
+				given += 1;
+			}
+		}
+		Console.print(f"frames after reading a texture: {given}");
+	} finally { target.close(); }
+}
+
 void wrongFrames(GpuDevice dev, GpuDevice other) {
 	IGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(N, N, 60.0)); try {
 	IGpuSwapchain foreign = other.createSwapchain(SwapchainDesc(N, N, 60.0)); try {
 		framesBeside(dev, chain, other, foreign);
+		dev.queue.waitIdle();
+		framesAfterReading(dev, chain);
 	} finally { foreign.close(); } } finally { chain.close(); }
 	wrong("wait for a ticket that nobody got", () => dev.queue.waitFor(1000000));
 	wrong("wait with the fence for it", () => {
@@ -385,9 +428,11 @@ CALLS_EXPECTED = [
     "frame of another device: StateError",
     "present for a ticket that nobody got: InvalidArgumentError",
     "frames after it: 6 and 6",
+    "frames after reading a texture: 20",
     "wait for a ticket that nobody got: InvalidArgumentError",
     "wait with the fence for it: InvalidArgumentError",
 ]
 
 # Drawn on every device but Metal's, which can't make such a pipeline yet.
 STRIDE_EXPECTED = f"stride of 0: {'/'.join(['33333333'] * 8)}"
+STARTS_EXPECTED = f"three starts: {'/'.join(['0600c060'] * 8)}"

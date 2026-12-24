@@ -1,0 +1,7 @@
+//! The monotonic clock of Linux and Android.
+
+import Library.Interop.Posix.RawClock;
+
+@inline @realtime i32 uptimeClock() {
+	return i32(CLOCK_MONOTONIC());
+}

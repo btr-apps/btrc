@@ -1,16 +1,61 @@
-//! Thread: OS thread lifecycle and online hardware thread count.
+//! Thread: threads of the system, and the waits that everything else here sleeps in.
 
-import Library.Core.IError;
+import Library.Core.Atomic;
+import Library.Core.Math;
+import Library.Core.Memory;
 
-/// OS thread primitives. `start` and `join` are package-private; applications use `spawn` and `Task`.
+/// What the system does for threads. Programs use `spawn`, `Task`, `Mutex` and `CondVar`.
 public class Thread {
-	/// Starts `entry` on a new OS thread and returns its handle, or `null` if thread creation fails.
-	@blocking(spawn) @allocates @native static Address<ThreadSlot>? start(@send Function<void()> entry);
+	/// Runs `entry` on a new thread of the system, and returns whether there is one. Once the thread has let go of `entry`,
+	/// it sets `isOver` to 1 and wakes all who wait for that. `isOver` is a field of `owner`, which the thread keeps until
+	/// then. No field of `owner` can be an object: the cycle collector no longer counts the thread when it lets go.
+	@blocking(spawn) @allocates @native static bool start(@send Function<void()> entry, Ending owner, AtomicCell<i32> isOver);
 
-	/// Waits for the thread to finish and returns any uncaught error it threw. When `releaseHandle` is true,
-	/// releases the caller's ownership of `handle` after joining.
-	@blocking(threadWait) @native static IError? join(Address<ThreadSlot> handle, bool releaseHandle);
+	/// Sleeps while `cell` is `expected`, until a wake-up comes or `nanos` nanoseconds have passed. It can also end early,
+	/// so the caller looks at `cell` again. Returns how much of `nanos` is left, and 0 if the time ran out. `I64_MAX` is no
+	/// limit. Then the result is below 0 on a system without threads, where nothing could wake this one.
+	@blocking(threadWait) @native static i64 wait(AtomicCell<i32> cell, i32 expected, i64 nanos);
 
-	/// Number of online hardware threads available (at least 1).
-	@noThrow public @native static i64 cpuCount();
+	/// Wakes one thread that sleeps on `cell`, or all of them.
+	@realtime @native static void wake(AtomicCell<i32> cell, bool all);
+
+	/// How many threads the machine can run at once, at least 1.
+	@noThrow @realtime @send public static i64 cpuCount() {
+		return Memory.read(Memory.own<i64>(OWN_PROCESSORS), 0);
+	}
+
+	/// Whether the system runs threads beside this one. A browser doesn't: a task runs where it is started. This waits for a
+	/// cell that already differs, which is over at once.
+	@noThrow static bool runBeside() {
+		AtomicCell<i32> cell = Memory.cellOf(i32(0));
+		return Thread.wait(cell, 1, I64_MAX) >= 0;
+	}
+
+	/// A number that no other thread has while this one lives.
+	@inline @realtime @send static u64 current() {
+		return @addressInt(Memory.own<i64>(OWN_ALLOCATIONS));
+	}
+}
+
+/// Whether a thread has ended. It has no fields that are objects: see `Thread.start`.
+class Ending {
+	AtomicCell<i32> isOver = Memory.cellOf(i32(0));
+	private AtomicCell<u64> thread = Memory.cellOf(u64(0));
+
+	/// Says that the calling thread is the one that this is about.
+	@send void begin() {
+		Memory.atomicStore(self.thread, Thread.current(), i32(MemoryOrder.Relaxed));
+	}
+
+	/// Waits until the thread has ended, or until `nanos` have passed. Returns whether it has ended.
+	@blocking(threadWait) @send bool wait(i64 nanos) {
+		i64 left = nanos;
+		while (Memory.atomicLoad(self.isOver, i32(MemoryOrder.Acquire)) == 0) {
+			if (left <= 0 || Memory.atomicLoad(self.thread, i32(MemoryOrder.Relaxed)) == Thread.current()) {
+				return false;
+			}
+			left = Thread.wait(self.isOver, 0, left);
+		}
+		return true;
+	}
 }

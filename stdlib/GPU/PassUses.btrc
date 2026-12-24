@@ -68,6 +68,22 @@ class GpuPassUses {
 		self.starts.push(self.list.length);
 	}
 
+	/// Begins a dispatch that uses what the one before it does.
+	void repeat() {
+		i64 from = self.starts[self.starts.length - 1];
+		i64 end = self.list.length;
+		self.begin();
+		for (i64 i = from; i < end; i += 1) {
+			GpuPassUse use = self.list[i];
+			if (use.isTexture) {
+				self.texturePlaces[use.id & ID_SLOT_MASK] = self.list.length;
+			} else {
+				self.bufferPlaces[use.id & ID_SLOT_MASK] = self.list.length;
+			}
+			self.list.push(use);
+		}
+	}
+
 	/// Where the uses of pass or dispatch `number` end.
 	@inline i64 endOf(i64 number) {
 		return number + 1 < self.starts.length ? self.starts[number + 1] : self.list.length;

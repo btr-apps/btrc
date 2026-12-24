@@ -1,0 +1,95 @@
+//! POSIX directory provider backing `Library.System.Directory` via `Library.Interop.Posix`.
+
+import Library.Interop.Posix.FileSystem;
+import Library.Interop.Posix.Process;
+import Library.Interop.Posix.RawStat;
+import Library.System.CurrentTarget;
+import Library.System.Directory;
+import Library.System.Error;
+import Library.System.FileBackend;
+import Library.System.FolderBackend;
+import Library.System.HostEnvBackend;
+import Library.System.Path;
+import Library.System.PlatformTable;
+import Library.System.RawFolder;
+
+/// The entries of `path`, in the order of the file system. What each one is stands in the folder itself, so this needs no right
+/// to enter it. Only a file system that doesn't say is asked about each entry.
+Vector<DirEntry> platformListDirectory(string path, bool followLink) {
+	Vector<DirEntry> entries = [];
+	for item in posixListFolder(path, followLink) {
+		string full = Path.join(path, item.name);
+		i64 type = i64(item.type);
+		if (type != DT_UNKNOWN()) {
+			entries.push(DirEntry(item.name, full, type == DT_DIR(), type == DT_REG(), type == DT_LNK()));
+			continue;
+		}
+		try {
+			var info = platformFileLinkInfo(full);
+			entries.push(DirEntry(item.name, full, info.isDirectory, info.isFile, info.isSymlink));
+		} catch (SystemError e) {
+			if (e.kind != SystemErrorKind.NotFound) {
+				throw e;
+			}
+		}
+	}
+	return entries;
+}
+
+void platformCreateDirectory(string path, u32 mode) {
+	try {
+		createDirectory(path, mode);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+}
+
+void platformRemoveDirectory(string path) {
+	try {
+		removeDirectory(path);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+}
+
+string platformCurrentDirectory() {
+	try {
+		return currentDirectory();
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e);
+	}
+}
+
+void platformSetCurrentDirectory(string path) {
+	try {
+		changeDirectory(path);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+}
+
+string platformTempDirectory() {
+	for name in ["TMPDIR", "TEMP", "TMP"] {
+		string? given = lookupHostEnv(name);
+		if (given != null && !given.isEmpty) {
+			return given;
+		}
+	}
+	if (currentTargetOs() == TargetOs.Android) {
+		throw SystemError(SystemErrorKind.NotFound, 0, "Directory.tempDir", "", "Android has no folder for the temporary files of every program: set TMPDIR to the app's cache folder");
+	}
+	return "/tmp";
+}
+
+i64 platformFreeBytes(string path) {
+	try {
+		VolumeStat info = statfs(path);
+		return Math.satMul(i64(info.freeBlocks), i64(info.blockSize));
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+}
+
+i32 platformDirCurrentPid() {
+	return processId();
+}

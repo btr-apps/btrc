@@ -1,0 +1,253 @@
+//! The audio endpoints of Windows (`mmdeviceapi.h`): what they are called, which is the default, and when they change.
+
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.Windows.RawWasapi;
+import Library.Audio.Devices.WasapiFormat;
+import Library.Core.Atomic;
+import Library.Core.Text.UTF8;
+
+/// Windows gives durations and times of audio streams in units of 100 ns.
+const i64 WASAPI_UNITS_PER_SECOND = 10000000;
+
+/// `CLSCTX_INPROC_SERVER`: the objects run in this process.
+const u32 COM_IN_PROCESS = 1;
+
+/// The longest block that a stream passes on at once: any length works, as the backend collects shorter periods.
+const i64 WASAPI_MOST_FRAMES = 65536;
+
+/// Longest endpoint ID or name read, in UTF-16 units.
+const i64 WASAPI_MAX_TEXT_UNITS = 1024;
+
+/// Puts the thread that makes it into the multithreaded apartment of COM until `leave`.
+class ComApartment {
+	bool joined;
+
+	@send public ComApartment() {
+		self.joined = CoInitializeEx(null, u32(COINIT_MULTITHREADED())) >= 0;
+	}
+
+	/// Call it once every COM object that this thread made is gone.
+	@send @noThrow public void leave() {
+		if (self.joined) {
+			self.joined = false;
+			CoUninitialize();
+		}
+	}
+}
+
+/// What an endpoint runs with in shared mode, where Windows mixes the sound of all programs.
+struct WasapiMixFormat {
+	public f64 sampleRate = 0.0;
+	public i64 channels = 0;
+	/// Speakers the channels belong to, or zero when Windows doesn't say.
+	public u32 speakers = 0;
+	/// Time between two blocks, and the shortest one for a program that has the device for itself, in units of 100 ns.
+	public i64 period = 0;
+	public i64 leastPeriod = 0;
+
+	/// Frames of one period at `rate`.
+	public i64 periodFrames(f64 rate) {
+		return i64(Math.ceil(f64(self.period) * rate / f64(WASAPI_UNITS_PER_SECOND)));
+	}
+}
+
+/// The block sizes, in frames of the mix format, that a shared stream can have since Windows 10. All zero before.
+struct WasapiPeriods {
+	public i64 usual = 0;
+	public i64 step = 0;
+	public i64 least = 0;
+	public i64 most = 0;
+
+	/// The size for blocks of `asked` frames, or zero when they are longer than the longest.
+	public i64 fit(i64 asked) {
+		if (self.step <= 0 || asked > self.most) {
+			return 0;
+		}
+		return asked == 0 ? self.usual : Math.clamp((asked + self.step - 1) / self.step * self.step, self.least, self.most);
+	}
+}
+
+/// Makes the COM objects that streams and the device list start from, on whichever thread asks.
+class WasapiFactory {
+	ComGuid enumeratorClass = comGuid(0xBCDE0395, 0xE52F, 0x467C, 0x8E3DC4579291692E);
+	ComGuid enumeratorId = comGuid(0xA95664D2, 0x9614, 0x4F35, 0xA746DE8DB63617E6);
+	ComGuid clientId = comGuid(0x1CB9AD4C, 0xDBFA, 0x4C32, 0xB178C2F568A703B2);
+	ComGuid modernClientId = comGuid(0x726778CD, 0xF60A, 0x4EDA, 0x82DEE47610CD78AA);
+	ComGuid shortClientId = comGuid(0x7ED4EE07, 0x8E67, 0x4CD4, 0x8C1A2B7A5987AD42);
+
+	public WasapiFactory() {}
+
+	@send public IMMDeviceEnumerator enumerator() {
+		IMMDeviceEnumerator? made = CoCreateInstance(self.enumeratorClass, null, COM_IN_PROCESS, self.enumeratorId);
+		if (made == null) {
+			throw StateError("Windows returned no audio device enumerator");
+		}
+		return made;
+	}
+
+	/// The endpoint with this ID, in null-terminated UTF-16.
+	@send public IMMDevice device(MemoryRange<u16> deviceId) {
+		return deviceEnumGetDevice(self.enumerator(), deviceId);
+	}
+
+	/// A client that isn't initialized yet. A client can be initialized only once, also when that fails.
+	@send public IAudioClient client(IMMDevice device) {
+		return deviceActivate(device, self.clientId, COM_IN_PROCESS, null);
+	}
+
+	/// The same as an `IAudioClient2`, which can be told what it is for, or `null` before Windows 8.
+	@send public IAudioClient? modernClient(IMMDevice device) {
+		try {
+			return deviceActivate(device, self.modernClientId, COM_IN_PROCESS, null);
+		} catch (IError olderWindows) {
+			return null;
+		}
+	}
+
+	/// The same as an `IAudioClient3`, which has short periods, or `null` before Windows 10.
+	@send public IAudioClient? shortClient(IMMDevice device) {
+		try {
+			return deviceActivate(device, self.shortClientId, COM_IN_PROCESS, null);
+		} catch (IError olderWindows) {
+			return null;
+		}
+	}
+}
+
+/// What the endpoints of Windows are called and what they run with.
+class WasapiDevices {
+	private static u32 flow(bool isInput) {
+		return u32(isInput ? eCapture() : eRender());
+	}
+
+	/// ID of the default endpoint in one direction, or empty when there is none, as after the last one was unplugged.
+	public static string defaultId(IMMDeviceEnumerator devices, bool isInput) {
+		try {
+			return WasapiDevices.idOf(deviceEnumGetDefaultEndpoint(devices, WasapiDevices.flow(isInput), u32(eConsole())));
+		} catch (PlatformError noDefault) {
+			return "";
+		}
+	}
+
+	private static string idOf(IMMDevice device) {
+		ForeignWriteView text = deviceGetId(device);
+		try {
+			return UTF8.decodeUTF16UnitsNullTerminated(text.readWideStringAt(0, WASAPI_MAX_TEXT_UNITS));
+		} finally {
+			IMalloc? allocator = CoGetMalloc(u32(MEMCTX_TASK()));
+			if (allocator != null) {
+				comMallocFreeText(allocator, text);
+			}
+		}
+	}
+
+	/// The name Windows shows for an endpoint in its sound settings, `PKEY_Device_FriendlyName`.
+	private static string nameOf(IMMDevice device) {
+		ComGuid group = comGuid(0xA45C254E, 0xDF1C, 0x4EFD, 0x802067D146A850E0);
+		PropertyKey key = PropertyKey();
+		key.setData1(group.data1());
+		key.setData2(group.data2());
+		key.setData3(group.data3());
+		key.setData4(group.data4());
+		key.setPid(14);
+		PropVariant value = PropVariant();
+		propertyStoreGetValue(deviceOpenPropertyStore(device, u32(STGM_READ())), key, value);
+		try {
+			ForeignWriteView text = value.text();
+			if (i64(value.kind()) != VT_LPWSTR() || text.isNull()) {
+				return "";
+			}
+			return UTF8.decodeUTF16UnitsNullTerminated(text.readWideStringAt(0, WASAPI_MAX_TEXT_UNITS));
+		} finally {
+			PropVariantClear(value);
+		}
+	}
+
+	public static WasapiMixFormat mixFormat(IAudioClient client) {
+		WasapiMixFormat mix = WasapiMixFormat();
+		WaveFormatExtensibleView format = audioClientGetMixFormat(client);
+		try {
+			mix.sampleRate = f64(format.sampleRate());
+			mix.channels = i64(format.channels());
+			if (i64(format.tag()) == WAVE_FORMAT_EXTENSIBLE()) {
+				mix.speakers = format.speakers();
+			}
+		} finally {
+			IMalloc? allocator = CoGetMalloc(u32(MEMCTX_TASK()));
+			if (allocator != null) {
+				comMallocFreeFormat(allocator, format);
+			}
+		}
+		var (period, least) = audioClientGetDevicePeriod(client);
+		mix.period = period;
+		mix.leastPeriod = least;
+		return mix;
+	}
+
+	/// The periods of a client that `shortClient` made.
+	public static WasapiPeriods periods(IAudioClient client, WasapiFormat format) {
+		WasapiPeriods periods = WasapiPeriods();
+		var (status, usual, step, least, most) = audioClientGetSharedModeEnginePeriod(client, format.wave);
+		if (status >= 0) {
+			periods.usual = i64(usual);
+			periods.step = i64(step);
+			periods.least = i64(least);
+			periods.most = i64(most);
+		}
+		return periods;
+	}
+
+	/// The rates at which the endpoint runs for a program that has it for itself, and the one that Windows mixes at.
+	private static Vector<f64> rates(IAudioClient client, WasapiMixFormat mix) {
+		Vector<f64> rates = AudioDeviceChannels.usualRates(8000.0, 768000.0).filter((rate) => rate == mix.sampleRate || WasapiFormat.forDevice(client, mix.channels, rate, mix.speakers) != null);
+		if (!rates.contains(mix.sampleRate)) {
+			rates.push(mix.sampleRate);
+			rates.sort();
+		}
+		return rates;
+	}
+
+	private static AudioDeviceChannels channels(WasapiFactory factory, IMMDevice device, bool isDefault) {
+		IAudioClient client = factory.client(device);
+		WasapiMixFormat mix = WasapiDevices.mixFormat(client);
+		i64 usual = mix.periodFrames(mix.sampleRate);
+		i64 least = usual;
+		IAudioClient? short = factory.shortClient(device);
+		if (short != null) {
+			WasapiPeriods periods = WasapiDevices.periods(short, WasapiFormat(WasapiSample.Float32, mix.channels, mix.sampleRate, mix.speakers));
+			usual = periods.usual > 0 ? periods.usual : usual;
+			least = periods.least > 0 ? periods.least : usual;
+		}
+		return AudioDeviceChannels(AudioDeviceChannels.numbered(mix.channels), WasapiDevices.rates(client, mix), mix.sampleRate, usual, least, Math.max(usual, WASAPI_MOST_FRAMES), isDefault, AudioDeviceChannels.fromMask(mix.speakers, mix.channels));
+	}
+
+	/// Appends the endpoints in one direction that are plugged in and switched on.
+	private static void list(bool isInput, Vector<AudioDevice> found) {
+		WasapiFactory factory = WasapiFactory();
+		IMMDeviceEnumerator devices = factory.enumerator();
+		IMMDeviceCollection active = deviceEnumAudioEndpoints(devices, WasapiDevices.flow(isInput), u32(DEVICE_STATE_ACTIVE()));
+		u32 count = deviceCollGetCount(active);
+		if (count == 0) {
+			return;
+		}
+		string defaultId = WasapiDevices.defaultId(devices, isInput);
+		for (u32 i = 0; i < count; i += 1) {
+			try {
+				IMMDevice device = deviceCollItem(active, i);
+				string id = WasapiDevices.idOf(device);
+				string name = WasapiDevices.nameOf(device);
+				AudioDeviceChannels channels = WasapiDevices.channels(factory, device, id == defaultId);
+				AudioDeviceChannels none = AudioDeviceChannels.none();
+				found.push(AudioDevice(id, name.isEmpty ? id : name, isInput ? channels : none, isInput ? none : channels));
+			} catch (PlatformError unpluggedMeanwhile) {}
+		}
+	}
+
+	/// Every endpoint. Windows lists the inputs and the outputs of a sound card as devices of their own.
+	public static Vector<AudioDevice> all() {
+		Vector<AudioDevice> found = [];
+		WasapiDevices.list(false, found);
+		WasapiDevices.list(true, found);
+		return found;
+	}
+}

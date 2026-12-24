@@ -1,0 +1,102 @@
+"""The fields that can't change once their object or structure is made, which this calls fixed.
+
+A private field is one where only its type's constructors assign it and they use `self` for nothing
+else, so that no other code sees the object before it is whole. A file has all the code that can name
+its private fields, so its parse says which these are. What is read from one stays the same whatever a
+program calls or stores: bounds.py keeps its proofs, and loop_reads.py has a loop read it once.
+"""
+
+from .loader import Language, split
+from .parser import LEAF, MANY, NODE
+
+# What the parts of a node can be if the target's template for it is all that it runs. Their names are checked apart.
+PLAIN = {"value", "code", "Type", "TypeName", "TypeArguments", "Variable", "Function", "Arguments", "Field", "Name",
+         "Number", "Character"}
+
+
+def uses(language: Language, tree: list, found: dict[str, set]) -> None:
+    """Adds to the names that a declaration mentions two kinds about fields, and `Other` if one of its nodes isn't
+    known to run only what its template has. `Assigned` has those that it
+    assigns, without what a constructor assigns to its own object, and with "[]" after one that it only
+    assigns a part of. `Self` has the members that it reads of `self`, "" for any other use of `self`, and
+    "." for a function that it calls and for a member of anything else."""
+    assigned, read = found.setdefault("Assigned", set()), found.setdefault("Self", set())
+
+    def visit(node: list, me: str, member: bool, place: str | None, inside: str) -> None:
+        first = language.grammar.patterns[node[1]][0]
+        own = next((each.name for each in first.parameters if each.has("self")), "")
+        inside = "closure" if first.callable in ("expression", "statements") else inside or (
+            "constructor" if first.annotation("constructor") is not None else "")
+        children = [(first.parameters[index], each) for index, child in zip(first.order, node[4])
+                    for each in (child[1] if child[0] == MANY else [child])]
+        if first.callable or not {each.takes for each in first.parameters} <= PLAIN or not {
+                *first.effects} <= {language.error_effect}:
+            found.setdefault("Other", set()).add("")
+        name = next((each[2] for parameter, each in children if each[0] == LEAF and parameter.has("memberOf")), "")
+        direct = any(each[0] == NODE and len(each[4]) == 1 and each[4][0][::2] == [LEAF, me] for _, each in children)
+        calls = any(each[0] == LEAF and parameter.takes == "Function" and not parameter.has("declares")
+                    and each[2] not in language.types for parameter, each in children)
+        read.update([name if direct else "."] if name or calls else [], [""] if me and own else [])
+        if name and place is not None and not (direct and inside == "constructor"):
+            assigned.add(name + place)
+        place = "[]" if place is not None and len(children) > 1 else place
+        for parameter, each in children:
+            if each[0] == NODE:
+                held = bool(name) and inside != "closure"
+                visit(each, me or own, held, "" if parameter.has("lvalue") else place, inside)
+            elif me and each[0] == LEAF and each[2] == me and not member:
+                read.add("")
+
+    visit(tree, "", False, None, "")
+
+
+def imported(path: str):
+    """The names that the modules which a module can use declare."""
+    [scope] = yield [("scope", path)]
+    others = yield [("declarations", other) for other in scope["visible"]]
+    return {label.rpartition(".")[2] for each in others for label, *_ in each}
+
+
+def mark(language: Language, declared: list[dict], types: dict[str, dict], functions: dict[str, list],
+         others: set[str]) -> None:
+    """Adds to each class and structure of a file its fixed fields, each with whether its parts are fixed too.
+    And to its functions whether a getter gives nothing else, and whether an inline one reads nothing else of an
+    object that has no other fields. A function that has no object, or a structure, is alone if each node of it is
+    one that runs only its template, and each name is one of its own variables, of the structure's fields or of the
+    language's types, which nothing here or in `others` declares again: True if it can't make an object either. One
+    that reads a module's constant isn't, since that can be a structure with operators of its own. A structure
+    is immutable if all its fields are fixed and it has no @mut method, so that only an assignment to its place
+    changes it."""
+    assigned = {name for each in declared for name in each["mentions"].get("Assigned", ())}
+    known = language.types.keys() - others - {each["declares"]["name"] for each in declared}
+    members: dict[str, list] = {}
+    for each in declared:
+        members.setdefault(split(each["owner"] or "")[0], []).append((each, {*each["mentions"].get("Self", ())}))
+    for word, type in (*types.items(), ("", {"fields": (), "functions": functions, "reference_counted": False})):
+        names, own = {name for name, *_ in type["fields"]}, members.get(word, ())
+        for each, used in own:
+            mentions = each["mentions"]
+            plain = "Prelude" not in mentions  # which has what an error is made of
+            inside = each["declares"].get("kind") == "Function" and "Other" not in mentions and used <= names and (
+                known >= {*mentions["Function"], *mentions["TypeName"]})
+            for function in type["functions"].get(each["declares"]["name"], ()):
+                if inside and function["n"] == each["n"] and (plain or function.get("forbids")) and not (
+                        type["reference_counted"] and function.get("object")):
+                    function["alone"] = plain
+        if type["reference_counted"] is False or type["extends"] or any(
+                each["declares"].get("constructor") and not used <= {".", *names} for each, used in own):
+            continue
+        fixed = type["fixed"] = {name: f"{name}[]" not in assigned for name, _, access, _, weak in type["fields"]
+                                 if access == "private" and not weak and name not in assigned}
+        whole = {name for name in fixed if fixed[name]}
+        if type["reference_counted"] is None and whole == names and not any(
+                each.get("mutating") for functions in type["functions"].values() for each in functions):
+            type["immutable"] = True
+        for each, used in own:
+            alone = used == {*each["mentions"].get("Member", ())} <= whole
+            copied = (type["reference_counted"] or type.get("immutable")) and used - {"."} <= whole == names
+            for function in type["functions"].get(each["declares"]["name"], ()):
+                if function["n"] == each["n"] and not function.get("virtual"):
+                    function.update({key: True for key, holds in (
+                        ("gives", alone and function.get("accessor") == "get"),
+                        ("fixed", copied and function.get("inline"))) if holds})

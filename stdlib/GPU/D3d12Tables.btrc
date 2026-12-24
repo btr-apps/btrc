@@ -108,10 +108,10 @@ class D3d12TableSet {
 		return self.table.find(key);
 	}
 
-	/// The number of a table to write, after `find`. The heap has room for more tables, and the GPU has finished with
-	/// submission `finished`.
-	i64 take(D3d12ShaderHeap heap, i64 finished) {
-		i64 at = self.table.take(finished);
+	/// The number of a table to write for submission `serial`, after `find`. The heap has room for more tables, and the
+	/// GPU has finished with submission `finished`.
+	i64 take(D3d12ShaderHeap heap, i64 finished, i64 serial) {
+		i64 at = self.table.take(finished, serial);
 		if (at >= 0) {
 			return at;
 		}
@@ -120,6 +120,6 @@ class D3d12TableSet {
 			heap.used += self.bindings.length;
 		}
 		self.table.add(D3D12_TABLES_AT_ONCE);
-		return self.table.take(finished);
+		return self.table.take(finished, serial);
 	}
 }

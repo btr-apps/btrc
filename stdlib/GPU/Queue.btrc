@@ -43,7 +43,6 @@ public class GpuFence {
 				return;
 			}
 			if (self.completed.trySet(cur, value, MemoryOrder.SequentiallyConsistent)) {
-				self.ownerBackend.resources.completedTicket = value;
 				return;
 			}
 		}
@@ -206,6 +205,8 @@ public class GpuQueue implements IGpuClock {
 			throw err;
 		}
 		self.batches += 1;
-		return self.queueFence.nextTicket();
+		i64 ticket = self.queueFence.nextTicket();
+		cmdBuf.markSubmitted(ticket);
+		return ticket;
 	}
 }

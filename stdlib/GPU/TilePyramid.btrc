@@ -315,7 +315,16 @@ public class TilePyramidCache {
 			return TileCommit.Later;
 		}
 		if (gpu != null && enc != null) {
-			gpu.upload(enc, place % self.slots.perStage, tileMipLevel(stage), pixels);
+			bool isRecorded = false;
+			try {
+				gpu.upload(enc, place % self.slots.perStage, tileMipLevel(stage), pixels);
+				isRecorded = true;
+			} finally {
+				// The encoder can run out of memory. Then the slot has no pixels, and the tile can be asked for again.
+				if (!isRecorded) {
+					self.slots.release(place);
+				}
+			}
 		} else {
 			self.slots.pixels[place] = pixels;
 		}

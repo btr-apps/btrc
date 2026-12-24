@@ -1,21 +1,58 @@
-//! Apple live process environment snapshot via `NSProcessInfo.processInfo.environment`.
+//! The environment, machine name and page size on Apple systems.
 
-import Interop.Posix.Process;
+import Library.Interop.Posix.Process;
+import Library.Interop.Posix.Raw;
+import Library.System.Error;
 import Library.System.RawAppleEnv;
+import Library.System.RawPosix;
+
+const i64 APPLE_DEFAULT_PAGE_SIZE = 4096;
 
 /// Reads a single live process environment variable on Apple targets.
-string? appleLookupHostEnv(string name) {
+string? lookupHostEnv(string name) {
 	return getEnv(name);
 }
 
-/// No-op on Apple where `NSProcessInfo.environment` reads live `_NSGetEnviron()` directly.
-void appleRecordTrackedEnvKey(string key) {}
+/// Sets a live process environment variable on Apple targets.
+void setHostEnv(string name, string value) {
+	try {
+		setEnv(name, value, true);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e);
+	}
+}
 
-/// No-op on Apple where `NSProcessInfo.environment` reflects live `unsetenv` directly.
-void appleRemoveTrackedEnvKey(string key) {}
+/// Unsets a live process environment variable on Apple targets.
+void unsetHostEnv(string name) {
+	try {
+		unsetEnv(name);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e);
+	}
+}
 
-/// Snapshots the live process environment as `KEY=VALUE` entries from `NSProcessInfo.environment`.
-Vector<string> appleReadHostEnvironment() {
+/// Returns the Apple host machine name.
+string hostMachineName() {
+	try {
+		return hostName();
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e);
+	}
+}
+
+/// Returns the Apple virtual memory page size in bytes.
+i64 hostPageSize() {
+	try {
+		i64 sz = sysconf(i32(SC_PAGESIZE()));
+		return sz > 0 ? sz : APPLE_DEFAULT_PAGE_SIZE;
+	} catch (PlatformError ignored) {
+		return APPLE_DEFAULT_PAGE_SIZE;
+	}
+}
+
+/// The variables as they are now, as `NAME=value`. `NSProcessInfo` has all names, but it changes a value that isn't UTF-8, so the values
+/// come from the C library. A variable whose name isn't UTF-8 is left out.
+Vector<string> readHostEnvironment() {
 	Vector<string> out = Vector<string>();
 	NSProcessInfo? info = NSProcessInfo_processInfo();
 	if (info == null) {
@@ -35,14 +72,10 @@ Vector<string> appleReadHostEnvironment() {
 		if (keyObj == null) {
 			continue;
 		}
-		NSString? valObj = NSDictionary_objectForKey(envDict, keyObj);
-		if (valObj == null) {
-			continue;
-		}
-		string? k = NSString_UTF8String(keyObj);
-		string? v = NSString_UTF8String(valObj);
-		if (k != null && !k.isEmpty && v != null) {
-			out.push(f"{k}={v}");
+		string? name = NSString_UTF8String(keyObj);
+		string? value = name != null ? getEnv(name) : null;
+		if (name != null && value != null) {
+			out.push(f"{name}={value}");
 		}
 	}
 	return out;

@@ -1,0 +1,107 @@
+//! EntryTable: the entries of one kind of value, whose places stay the same while they are in use.
+
+const i64 ENTRY_TABLE_FIRST_ROOM = 64;
+
+/// Says that an array of the engine has moved to other memory, so whoever has its address has to read it again.
+class MovedFlag {
+	bool isSet = false;
+}
+
+/// A copy of `range` with room for `room` values.
+MemoryRange<T> largerRange<T : plain>(MemoryRange<T> range, i64 room) {
+	MemoryRange<T> made = MemoryRange.allocate<T>(room);
+	made.copyRange(0, range, 0, range.length);
+	return made;
+}
+
+/// Entries that the collector frees. An entry keeps its place, and a free place is used again.
+class EntryTable<T : plain> {
+	MemoryRange<T> entries = MemoryRange.allocate<T>(ENTRY_TABLE_FIRST_ROOM);
+
+	/// How many memory items each entry counts.
+	MemoryRange<i32> items = MemoryRange.allocate<i32>(ENTRY_TABLE_FIRST_ROOM);
+
+	/// How many handles of the host each entry has.
+	MemoryRange<i32> handles = MemoryRange.allocate<i32>(ENTRY_TABLE_FIRST_ROOM);
+
+	/// The generation of each place, which changes when its entry is freed.
+	private MemoryRange<i32> generations = MemoryRange.allocate<i32>(ENTRY_TABLE_FIRST_ROOM);
+
+	/// The number of the last collection that found each entry in use. Less than 0 for a free place: -2 less the next one.
+	private MemoryRange<i32> marks = MemoryRange.allocate<i32>(ENTRY_TABLE_FIRST_ROOM);
+	private i64 nextFree = -1;
+	private MovedFlag moved;
+
+	/// Places from here on were never used.
+	i64 end = 0;
+
+	/// How many entries there are.
+	i64 used = 0;
+
+	EntryTable(MovedFlag moved) {
+		self.moved = moved;
+	}
+
+	/// The place of a new entry, whose value the caller sets. The collection `collection` counts as having found it.
+	i64 take(i32 collection = 0) {
+		i64 place = self.nextFree;
+		if (place >= 0) {
+			self.nextFree = i64(-2 - self.marks[place]);
+		} else {
+			place = self.end;
+			if (place == self.entries.length) {
+				self.grow();
+			}
+			self.end = place + 1;
+		}
+		self.marks[place] = collection;
+		self.used += 1;
+		return place;
+	}
+
+	private void grow() {
+		i64 room = self.entries.length * 2;
+		if (room > I32_MAX) {
+			throw OutOfMemory(room);
+		}
+		self.entries = largerRange<T>(self.entries, room);
+		self.items = largerRange<i32>(self.items, room);
+		self.handles = largerRange<i32>(self.handles, room);
+		self.generations = largerRange<i32>(self.generations, room);
+		self.marks = largerRange<i32>(self.marks, room);
+		self.moved.isSet = true;
+	}
+
+	/// Frees the entry at `place`.
+	void free(i64 place) {
+		self.marks[place] = i32(-2 - self.nextFree);
+		self.generations[place] = (self.generations[place] + 1) & I32_MAX;
+		self.items[place] = 0;
+		self.handles[place] = 0;
+		self.nextFree = place;
+		self.used -= 1;
+	}
+
+	@inline i32 generation(i64 place) {
+		return self.generations[place];
+	}
+
+	/// Whether there is an entry at `place`.
+	bool has(i64 place) {
+		return place >= 0 && place < self.end && self.marks[place] >= 0;
+	}
+
+	/// Marks the entry at `place` as found by `collection`, and says whether that is new.
+	bool mark(i64 place, i32 collection) {
+		if (self.marks[place] < 0 || self.marks[place] == collection) {
+			return false;
+		}
+		self.marks[place] = collection;
+		return true;
+	}
+
+	/// Whether there is an entry at `place` that `collection` didn't find.
+	bool isLost(i64 place, i32 collection) {
+		return self.marks[place] >= 0 && self.marks[place] != collection;
+	}
+}

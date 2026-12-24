@@ -1,0 +1,369 @@
+//! Safetensors: reads and writes Safetensors model files.
+//!
+//! A model that doesn't fit in memory is read from a `MappedFile`: `decodeMapped` reads only the header, and each
+//! tensor is copied out when it is asked for. Shapes are row-major: a matrix of 2 rows and 3 columns is `[2, 3]`.
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.Data.{JSON, JSONTape};
+import Library.ML.{DTypeTables, ModelBytes, ModelHeaders, Tensor, TensorDirectory};
+import Library.System.MappedFile;
+
+/// Maximum Safetensors JSON header byte size, as the format's own reader has it.
+const i64 SAFETENSORS_MAX_HEADER = 100000000;
+
+/// The most tensors and keys of `__metadata__` that a header may have together. The largest models have a few thousand.
+const i64 SAFETENSORS_MAX_VALUES = 262144;
+
+/// One tensor of a Safetensors file: where its bytes are, its type and its shape.
+public struct SafetensorsEntry {
+	SafetensorsFile file;
+	i64 index;
+
+	/// Tensor key name.
+	public string name { get => self.file.directory.names[self.index]; }
+
+	/// Tensor element data type, or `null` for one that btrc has no `DType` for: `tensorBytes` still reads it.
+	public DType? dtype { get => dtypeFromSafetensorsName(self.dtypeName); }
+
+	/// The element type as the file names it, such as `BOOL`.
+	public string dtypeName { get => self.file.types[i64(self.file.directory.types[self.index])].name; }
+
+	/// A new list of the tensor's dimensions: none for a single value, and an extent can be 0.
+	public Vector<i64> shape { get => self.file.directory.shape(self.index); }
+
+	/// Byte start offset within the data section.
+	public i64 dataStart { get => self.file.directory.offsets[self.index]; }
+
+	/// Byte end offset within the data section.
+	public i64 dataEnd { get => self.dataStart + self.byteSize; }
+
+	/// How many bytes the tensor has.
+	public i64 byteSize { get => self.file.directory.sizes[self.index]; }
+}
+
+/// The header of a Safetensors file that keeps to the format's rules, and the bytes of its tensors.
+public class SafetensorsFile {
+	NameList metadataKeys = NameList();
+	TextList metadataValues = TextList();
+	TensorDirectory directory = TensorDirectory();
+	/// The types that tensors have, which `directory` numbers.
+	Vector<StoredType> types = Vector<StoredType>();
+	ModelBytes source;
+	i64 dataOffset;
+
+	SafetensorsFile(ModelBytes source, i64 dataOffset) {
+		self.source = source;
+		self.dataOffset = dataOffset;
+	}
+
+	/// How many tensors the file has.
+	@inline @realtime @range(min = 0) public i64 length { get => self.directory.types.length; }
+
+	/// How many tensors the file has.
+	@inline @realtime @range(min = 0) public i64 tensorCount { get => self.directory.types.length; }
+
+	/// A new list of all tensors, in the order of the header.
+	public Vector<SafetensorsEntry> tensors { get {
+		Vector<SafetensorsEntry> tensors = Vector<SafetensorsEntry>(self.length);
+		for (i64 i = 0; i < self.length; i += 1) {
+			tensors.push(SafetensorsEntry(self, i));
+		}
+		return tensors;
+	} }
+
+	/// A new map of all keys and texts of `__metadata__`.
+	public Map<string, string> metadata { get {
+		Map<string, string> metadata = Map<string, string>();
+		for (i64 i = 0; i < self.metadataKeys.length; i += 1) {
+			metadata[self.metadataKeys[i]] = self.metadataValues[i];
+		}
+		return metadata;
+	} }
+
+	/// The text of `key` in `__metadata__`, or `null` if it isn't there.
+	public string? metadataValue(string key) {
+		i64? at = self.metadataKeys.find(key);
+		return at == null ? null : self.metadataValues[at];
+	}
+
+	/// The tensor `name`, or `null` if the file has none.
+	public SafetensorsEntry? findTensor(string name) {
+		i64? at = self.directory.names.find(name);
+		return at == null ? null : SafetensorsEntry(self, at);
+	}
+
+	private SafetensorsEntry entry(string name) {
+		SafetensorsEntry? entry = self.findTensor(name);
+		if (entry == null) {
+			throw InvalidArgumentError(f"Safetensors: tensor '{name}' not found");
+		}
+		return entry;
+	}
+
+	/// The stored bytes of tensor `name`, of any type: a slice of the bytes this was decoded from, or a copy from a mapped file.
+	public MemoryRange<u8> tensorBytes(string name) {
+		SafetensorsEntry e = self.entry(name);
+		return self.source.read(self.dataOffset + e.dataStart, e.byteSize);
+	}
+
+	/// Loads the tensor named `name` as `f32`, widening `F16` and `BF16` exactly.
+	public Tensor tensorF32(string name) {
+		SafetensorsEntry e = self.entry(name);
+		return self.source.load(f"Safetensors: tensor '{name}'", e.dtypeName, e.dtype, e.shape, self.dataOffset + e.dataStart);
+	}
+
+	/// Reads the header `tape`.
+	void readHeader(JSONTape tape) {
+		i64 values = tape.countAt(0);
+		bool hasMetadata = false;
+		i64 at = 1;
+		while (at < tape.nodeCount && values <= SAFETENSORS_MAX_VALUES) {
+			i64 value = at + 1;
+			if (!tape.textEquals(at, "__metadata__")) {
+				self.readTensor(tape, tape.textAt(at), value);
+			} else {
+				if (hasMetadata) {
+					throw FormatError("Safetensors: duplicate __metadata__");
+				}
+				hasMetadata = true;
+				if (tape.kindAt(value) != JSONTapeKind.Object) {
+					throw FormatError("Safetensors: __metadata__ must be a JSON object");
+				}
+				values += tape.countAt(value) - 1;
+				if (values <= SAFETENSORS_MAX_VALUES) {
+					self.readMetadata(tape, value);
+				}
+			}
+			at = tape.nextSibling(value);
+		}
+		if (values > SAFETENSORS_MAX_VALUES) {
+			throw FormatError(f"Safetensors: the header has more than {SAFETENSORS_MAX_VALUES} tensors and metadata keys");
+		}
+		string? repeated = self.directory.names.sort();
+		if (repeated != null) {
+			throw FormatError(f"Safetensors: duplicate tensor name '{repeated}'");
+		}
+	}
+
+	private void readMetadata(JSONTape tape, i64 object) {
+		i64 at = object + 1;
+		while (at < tape.nextSibling(object)) {
+			string key = tape.textAt(at);
+			if (tape.kindAt(at + 1) != JSONTapeKind.Text) {
+				throw FormatError("Safetensors: __metadata__ values must be strings");
+			}
+			self.metadataKeys.add(key);
+			self.metadataValues.add(tape.textAt(at + 1));
+			at += 2;
+		}
+		string? repeated = self.metadataKeys.sort();
+		if (repeated != null) {
+			throw FormatError(f"Safetensors: duplicate metadata key '{repeated}'");
+		}
+	}
+
+	private void readTensor(JSONTape tape, string name, i64 object) {
+		if (tape.kindAt(object) != JSONTapeKind.Object) {
+			throw FormatError("Safetensors: tensor entry must be a JSON object");
+		}
+		i64? dtype = null;
+		i64? extents = null;
+		i64? offsets = null;
+		NameList? others = null;
+		i64 at = object + 1;
+		while (at < tape.nextSibling(object)) {
+			i64 value = at + 1;
+			bool isNew = true;
+			if (tape.textEquals(at, "dtype")) {
+				isNew = dtype == null;
+				dtype = value;
+			} else if (tape.textEquals(at, "shape")) {
+				isNew = extents == null;
+				extents = value;
+			} else if (tape.textEquals(at, "data_offsets")) {
+				isNew = offsets == null;
+				offsets = value;
+			} else {
+				NameList names = others || NameList();
+				names.add(tape.textAt(at));
+				others = names;
+			}
+			if (!isNew) {
+				throw FormatError(f"Safetensors: tensor '{name}' has two fields '{tape.textAt(at)}'");
+			}
+			at = tape.nextSibling(value);
+		}
+		string? repeated = others == null ? null : others.sort();
+		if (repeated != null) {
+			throw FormatError(f"Safetensors: tensor '{name}' has two fields '{repeated}'");
+		}
+		if (dtype == null || extents == null || offsets == null) {
+			throw FormatError("Safetensors: tensor entry missing dtype, shape, or data_offsets");
+		}
+		if (tape.kindAt(dtype) != JSONTapeKind.Text || tape.kindAt(extents) != JSONTapeKind.Array || tape.kindAt(offsets) != JSONTapeKind.Array) {
+			throw FormatError("Safetensors: malformed tensor entry field types");
+		}
+		Vector<i64> shape = SafetensorsFile.readSizes(tape, extents, "shape");
+		i64? count = elementCountOf(shape);
+		if (count == null) {
+			throw FormatError("Safetensors: tensor element count overflow");
+		}
+		Vector<i64> span = SafetensorsFile.readSizes(tape, offsets, "data_offsets");
+		if (span.length != 2) {
+			throw FormatError("Safetensors: data_offsets must have length 2");
+		}
+		if (span[1] < span[0] || span[1] > self.source.byteLength - self.dataOffset) {
+			throw FormatError("Safetensors: tensor data_offsets out of bounds");
+		}
+		i64 type = self.typeNumber(tape, name, dtype);
+		StoredType stored = self.types[type];
+		i64? size = stored.size(count);
+		if (size == null) {
+			throw FormatError(f"Safetensors: tensor '{name}' has {count} values, which {stored.name} can't store in whole bytes");
+		}
+		if (span[1] - span[0] != size) {
+			throw FormatError(f"Safetensors: tensor '{name}' has {span[1] - span[0]} bytes, and its shape and type {stored.name} take {size}");
+		}
+		self.directory.add(name, u32(type), shape, span[0], size);
+	}
+
+	/// The numbers of the array `field`, none of them negative.
+	private static Vector<i64> readSizes(JSONTape tape, i64 array, string field) {
+		Vector<i64> sizes = Vector<i64>(tape.countAt(array));
+		for (i64 at = array + 1; at < tape.nextSibling(array); at = tape.nextSibling(at)) {
+			if (tape.kindAt(at) != JSONTapeKind.Int || tape.intAt(at) < 0) {
+				throw FormatError(f"Safetensors: {field} must be integers of 0 or more");
+			}
+			sizes.push(tape.intAt(at));
+		}
+		return sizes;
+	}
+
+	/// The number in `types` of the type that `node` names.
+	private i64 typeNumber(JSONTape tape, string tensor, i64 node) {
+		for (i64 i = 0; i < self.types.length; i += 1) {
+			if (tape.textEquals(node, self.types[i].name)) {
+				return i;
+			}
+		}
+		string name = tape.textAt(node);
+		StoredType? stored = safetensorsStoredType(name);
+		if (stored == null) {
+			throw FormatError(f"Safetensors: tensor '{tensor}' has type {name}, which the format doesn't have");
+		}
+		self.types.push(stored);
+		return self.types.length - 1;
+	}
+
+	/// Checks that every byte of the data belongs to exactly one tensor.
+	void checkSpans() {
+		i64 covered = 0;
+		for i in self.directory.inOrder() {
+			i64 start = self.directory.offsets[i];
+			if (start < covered) {
+				throw FormatError("Safetensors: overlapping tensor data_offsets");
+			}
+			if (start > covered) {
+				throw FormatError(f"Safetensors: {start - covered} bytes of data before tensor '{self.directory.names[i]}' belong to no tensor");
+			}
+			covered = start + self.directory.sizes[i];
+		}
+		i64 dataLength = self.source.byteLength - self.dataOffset;
+		if (covered != dataLength) {
+			throw FormatError(f"Safetensors: {dataLength - covered} bytes of data after the last tensor belong to no tensor");
+		}
+	}
+}
+
+/// Reads and writes Safetensors files. A file that breaks a rule of the format is refused with a `FormatError` that names the
+/// rule: a key that is there twice, bytes that belong to no tensor or to two, a size that isn't that of the shape and type.
+/// A header may have at most 262,144 tensors and metadata keys together, and no choice of names makes reading it slow.
+public class SafetensorsCodec {
+	/// Reads a Safetensors file whose bytes are in memory. The tensors are slices of `bytes`.
+	public static SafetensorsFile decode(MemoryRange<u8> bytes) {
+		return SafetensorsCodec.decodeSource(ModelBytes.inMemory(bytes));
+	}
+
+	/// Reads the header of a mapped Safetensors file, and each tensor when it is asked for: keep `file` open until then.
+	public static SafetensorsFile decodeMapped(MappedFile file) {
+		return SafetensorsCodec.decodeSource(ModelBytes.mapped(file));
+	}
+
+	private static SafetensorsFile decodeSource(ModelBytes source) {
+		if (source.byteLength < 8) {
+			throw FormatError("Safetensors: truncated header length");
+		}
+		SafetensorsHeaderLen hdrLen = SafetensorsHeaderLen.decode(source.read(0, 8), 0);
+		if (hdrLen.headerByteLen == 0 || hdrLen.headerByteLen > u64(SAFETENSORS_MAX_HEADER)) {
+			throw FormatError("Safetensors: invalid header byte length");
+		}
+		i64 length = i64(hdrLen.headerByteLen);
+		if (length > source.byteLength - 8) {
+			throw FormatError("Safetensors: truncated JSON header");
+		}
+		string json = string.fromBytes(source.read(8, length), length);
+		if (json.byteAt(0) != '{') {
+			throw FormatError("Safetensors: the header doesn't start with '{'");
+		}
+		SafetensorsFile file = SafetensorsFile(source, 8 + length);
+		file.readHeader(JSONTape.parse(json));
+		file.checkSpans();
+		return file;
+	}
+
+	/// Encodes a map of `F32` tensors and optional string metadata into a Safetensors byte stream.
+	public static MemoryRange<u8> encode(Map<string, Tensor> tensors, Map<string, string>? metadata = null) {
+		if (tensors.has("__metadata__")) {
+			throw InvalidArgumentError("Safetensors: tensor name '__metadata__' is reserved");
+		}
+		Vector<string> keys = tensors.keys();
+		keys.sort();
+		Map<string, JSONValue> rootFields = Map<string, JSONValue>();
+		if (metadata != null && !metadata.isEmpty) {
+			Map<string, JSONValue> metaObj = Map<string, JSONValue>();
+			Vector<string> mKeys = metadata.keys();
+			mKeys.sort();
+			for mk in mKeys {
+				string? mv = metadata[mk];
+				if (mv != null) {
+					metaObj[mk] = JSONValue.Text(mv);
+				}
+			}
+			rootFields["__metadata__"] = JSONValue.Object(metaObj);
+		}
+
+		ByteBuffer payload = ByteBuffer();
+		for k in keys {
+			Tensor? mt = tensors[k];
+			if (mt == null) {
+				continue;
+			}
+			Tensor t = mt;
+			i64 startOff = payload.length;
+			for (i64 j = 0; j < t.elementCount; j += 1) {
+				payload.writeF32LE(t.data[j]);
+			}
+			i64 endOff = payload.length;
+
+			Vector<JSONValue> shapeArr = Vector<JSONValue>(t.rank);
+			for d in t.shape {
+				shapeArr.push(JSONValue.Int(d));
+			}
+			Vector<JSONValue> offsArr = [JSONValue.Int(startOff), JSONValue.Int(endOff)];
+			Map<string, JSONValue> tObj = Map<string, JSONValue>();
+			tObj["dtype"] = JSONValue.Text(dtypeSafetensorsName(DType.F32));
+			tObj["shape"] = JSONValue.Array(shapeArr);
+			tObj["data_offsets"] = JSONValue.Array(offsArr);
+			rootFields[k] = JSONValue.Object(tObj);
+		}
+
+		string hdrJson = JSON.stringify(JSONValue.Object(rootFields), true);
+		MemoryRange<u8> hdrBytes = hdrJson.toBytes();
+		SafetensorsHeaderLen prefix = SafetensorsHeaderLen(u64(hdrBytes.length));
+		ByteBuffer out = ByteBuffer(8 + hdrBytes.length + payload.length);
+		out.writeBytes(prefix.encode());
+		out.writeBytes(hdrBytes);
+		out.writeBytes(payload.toMemoryRange());
+		return out.toMemoryRange();
+	}
+}

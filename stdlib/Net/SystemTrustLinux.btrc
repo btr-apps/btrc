@@ -1,0 +1,18 @@
+//! SystemTrustLinux: Linux and Android have their roots in files (see `TrustFilesPosix`), and nothing that judges a chain.
+
+import Library.Net.TlsKeySchedule;
+
+/// None: the roots are in files.
+Vector<MemoryRange<u8>> osSystemAnchorDers() {
+	return Vector<MemoryRange<u8>>();
+}
+
+/// None: what isn't trusted isn't in the files.
+Vector<MemoryRange<u8>> osDistrustedDers() {
+	return Vector<MemoryRange<u8>>();
+}
+
+/// None: `TrustStore` checks the chain.
+ICertificateVerifier? osDefaultCertVerifier() {
+	return null;
+}

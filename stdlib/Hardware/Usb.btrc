@@ -1,4 +1,4 @@
-//! USB 2.0/3.x speed/transfer enums, declarative descriptor parsing via `PacketHeaders`, `IUsbTransport`, and `@closes` `UsbDevice`.
+//! USB 2.0/3.x speed/transfer enums, descriptor parsing, `IUsbTransport`, and `@closes` `UsbDevice`.
 
 import Library.Core.Collections.Deque;
 import Library.Hardware.PacketHeaders;
@@ -12,7 +12,7 @@ const u8 USB_CONFIG_ATTR_SELF_POWERED = 0x40;
 const u8 USB_CONFIG_ATTR_REMOTE_WAKEUP = 0x20;
 
 /// USB bus signalling speed.
-public enum UsbSpeed : u8 { Low = 1, Full = 2, High = 3, Super = 4, SuperPlus = 5 }
+public enum UsbSpeed : u8 { Unknown = 0, Low = 1, Full = 2, High = 3, Super = 4, SuperPlus = 5 }
 
 /// USB endpoint transfer direction (bit 7 of `bEndpointAddress`).
 public enum UsbDirection : u8 { Out = 0, In = 1 }
@@ -69,7 +69,7 @@ public struct UsbEndpointInfo {
 	@inline @realtime public u16 maxPacketSize { get => self.maxPktVal; }
 	@inline @realtime public u8 interval { get => self.intervalVal; }
 
-	/// Decodes endpoint fields from a generated `UsbEndpointDescriptor`.
+	/// Decodes endpoint fields from a `UsbEndpointDescriptor`.
 	public static UsbEndpointInfo fromDescriptor(UsbEndpointDescriptor desc) {
 		u8 num = desc.endpointAddress & USB_ENDPOINT_NUM_MASK;
 		UsbDirection dir = (desc.endpointAddress & USB_ENDPOINT_DIR_IN) != 0 ? UsbDirection.In : UsbDirection.Out;
@@ -183,8 +183,9 @@ public class UsbDeviceInfo {
 	string mfgVal;
 	string prodVal;
 	string serialVal;
+	string pathVal;
 
-	public UsbDeviceInfo(u8 busNumber, u8 deviceAddress, u16 vendorId, u16 productId, u16 bcdUsb, u16 bcdDevice, u8 deviceClass, u8 deviceSubClass, u8 deviceProtocol, u8 maxPacketSize0, u8 numConfigurations, UsbSpeed speed = UsbSpeed.Full, string manufacturer = "", string product = "", string serialNumber = "") {
+	public UsbDeviceInfo(u8 busNumber, u8 deviceAddress, u16 vendorId, u16 productId, u16 bcdUsb, u16 bcdDevice, u8 deviceClass, u8 deviceSubClass, u8 deviceProtocol, u8 maxPacketSize0, u8 numConfigurations, UsbSpeed speed = UsbSpeed.Unknown, string manufacturer = "", string product = "", string serialNumber = "", string path = "") {
 		self.busNumVal = busNumber;
 		self.devAddrVal = deviceAddress;
 		self.vidVal = vendorId;
@@ -200,9 +201,14 @@ public class UsbDeviceInfo {
 		self.mfgVal = manufacturer;
 		self.prodVal = product;
 		self.serialVal = serialNumber;
+		self.pathVal = path;
 	}
 
+	/// What the system opens the device by, or an empty string when it uses another key.
+	@inline @realtime public string path { get => self.pathVal; }
+	/// The bus of the device, or `0` when the system does not number its buses.
 	@inline @realtime public u8 busNumber { get => self.busNumVal; }
+	/// The address of the device on its bus, or `0` when the system does not say.
 	@inline @realtime public u8 deviceAddress { get => self.devAddrVal; }
 	@inline @realtime public u16 vendorId { get => self.vidVal; }
 	@inline @realtime public u16 productId { get => self.pidVal; }
@@ -219,15 +225,15 @@ public class UsbDeviceInfo {
 	@inline @realtime public string serialNumber { get => self.serialVal; }
 
 	/// Builds `UsbDeviceInfo` from a decoded `UsbDeviceDescriptor`.
-	public static UsbDeviceInfo fromDescriptor(UsbDeviceDescriptor desc, u8 busNumber = 0, u8 deviceAddress = 0, UsbSpeed speed = UsbSpeed.Full, string manufacturer = "", string product = "", string serialNumber = "") {
-		return UsbDeviceInfo(busNumber, deviceAddress, desc.idVendor, desc.idProduct, desc.bcdUsb, desc.bcdDevice, desc.deviceClass, desc.deviceSubClass, desc.deviceProtocol, desc.maxPacketSize0, desc.numConfigurations, speed, manufacturer, product, serialNumber);
+	public static UsbDeviceInfo fromDescriptor(UsbDeviceDescriptor desc, u8 busNumber = 0, u8 deviceAddress = 0, UsbSpeed speed = UsbSpeed.Unknown, string manufacturer = "", string product = "", string serialNumber = "", string path = "") {
+		return UsbDeviceInfo(busNumber, deviceAddress, desc.idVendor, desc.idProduct, desc.bcdUsb, desc.bcdDevice, desc.deviceClass, desc.deviceSubClass, desc.deviceProtocol, desc.maxPacketSize0, desc.numConfigurations, speed, manufacturer, product, serialNumber, path);
 	}
 
 	/// Maps `deviceClass` through `UsbTables`, or `null` if composite (`0`) or unknown.
 	@inline @realtime public UsbClassCode? classKind { get => usbClassFromCode(self.devClassVal); }
 }
 
-/// Bounds-checked USB 2.0 descriptor parser backed by generated `Library.Hardware.PacketHeaders` codecs.
+/// Bounds-checked USB 2.0 descriptor parser.
 public class UsbDescriptorParser {
 	/// Decodes an 18-byte `UsbDeviceDescriptor` at `offset`.
 	public static UsbDeviceDescriptor parseDeviceDescriptor(MemoryRange<u8> bytes, i64 offset = 0) {
@@ -239,9 +245,25 @@ public class UsbDescriptorParser {
 		return UsbConfigDescriptor.decode(bytes, offset);
 	}
 
-	/// Decodes a 7-byte `UsbEndpointDescriptor` at `offset`.
+	/// Decodes the standard fields of a `UsbEndpointDescriptor` at `offset`; class-specific bytes may follow them.
 	public static UsbEndpointDescriptor parseEndpointDescriptor(MemoryRange<u8> bytes, i64 offset = 0) {
-		return UsbEndpointDescriptor.decode(bytes, offset);
+		UsbEndpointDescriptor desc = UsbEndpointDescriptor.decode(bytes, offset);
+		if (i64(desc.length) < UsbEndpointDescriptor.byteSize()) {
+			throw FormatError("USB endpoint descriptor is shorter than its standard fields");
+		}
+		return desc;
+	}
+
+	/// Decodes the configuration descriptor trees that follow each other from `offset` to the end of `bytes`.
+	public static Vector<UsbConfigurationInfo> parseConfigurationList(MemoryRange<u8> bytes, i64 offset = 0) {
+		Vector<UsbConfigurationInfo> configurations = Vector<UsbConfigurationInfo>();
+		i64 pos = offset;
+		while (pos < bytes.length) {
+			UsbConfigurationInfo info = UsbDescriptorParser.parseConfigurationTree(bytes, pos);
+			configurations.push(info);
+			pos += i64(info.totalLength);
+		}
+		return configurations;
 	}
 
 	/// Decodes a full USB configuration descriptor tree (config, interfaces, endpoints, skipping class descriptors).
@@ -278,7 +300,7 @@ public class UsbDescriptorParser {
 							if (curIface == null) {
 								throw FormatError("USB endpoint descriptor appeared before interface descriptor");
 							}
-							UsbEndpointDescriptor epDesc = UsbEndpointDescriptor.decode(bytes, pos);
+							UsbEndpointDescriptor epDesc = UsbDescriptorParser.parseEndpointDescriptor(bytes, pos);
 							curIface.endpointList.push(UsbEndpointInfo.fromDescriptor(epDesc));
 						}
 					case UsbDescriptorType.Device:
@@ -310,7 +332,8 @@ public interface IUsbTransport {
 	/// Releases USB interface `interfaceNumber`.
 	void releaseInterface(u8 interfaceNumber);
 
-	/// Reads up to `maxLength` bytes from an IN endpoint, or returns `null` when no packet is pending.
+	/// Reads up to `maxLength` bytes from an IN endpoint, or returns `null` when the device sends none within the time limit of
+	/// the transport.
 	MemoryRange<u8>? bulkTransferIn(u8 endpointAddress, i64 maxLength);
 
 	/// Writes `payload` to an OUT endpoint, returning bytes written.

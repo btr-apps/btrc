@@ -1,7 +1,7 @@
 """End-to-end tests for declarative `Library.GPU` (Step 17 Branch A).
 
 Covers 5-backend `Formats` & 4-backend `PipelineState` (including `GpuResourceState` and
-`GpuBackend` profiles) + `E0146` checks, `from-targets` metadata, binary `ContainerHeaders`
+`GpuBackend` profiles), binary `ContainerHeaders`
 codecs, `GpuCommandEncoder` pass state machine + NaN/Inf viewport guards, software reference
 `GpuDevice` execution (overlapping copies, alignment-padding OOB isolation, closed-device
 propagation, limit/index-buffer enforcement, NaN clear safety), `E0141` `@closes` compile checks,
@@ -15,6 +15,7 @@ From the repository root:
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -30,8 +31,7 @@ from test_gpu import (  # noqa: E402
     find_oracle,
     in_sandbox,
     verify_cuda_syntax,
-    verify_dxil,
-    verify_dxil_live,
+    verify_dxil_files,
     verify_metal_live,
     verify_spirv,
 )
@@ -65,7 +65,7 @@ def _run_gpu_prog(code: str, extra_deps: tuple[str, ...] = ()) -> list[str]:
 
 
 class TestStdlibGpu(unittest.TestCase):
-    def test_formats_pipeline_state_and_from_targets_complete(self):
+    def test_formats_and_pipeline_state(self):
         lines = _run_gpu_prog("""import Library.Core.Bytes.Ascii;
 import Library.GPU.Device;
 import Library.GPU.Formats;
@@ -110,62 +110,41 @@ void main() {
 	bool pipeOk = metalBlendFactor(GpuBlendFactor.OneMinusSrcAlpha) == 5
 		&& vulkanBlendFactor(GpuBlendFactor.OneMinusSrcAlpha) == 7
 		&& d3d12BlendFactor(GpuBlendFactor.OneMinusSrcAlpha) == 6
-		&& webgpuBlendFactor(GpuBlendFactor.OneMinusSrcAlpha) == "one-minus-src-alpha"
-		&& d3d12BlendOp(GpuBlendOp.Add) == 1 && webgpuBlendOp(GpuBlendOp.ReverseSubtract) == "reverse-subtract"
-		&& d3d12CompareOp(GpuCompareOp.LessEqual) == 4 && webgpuCompareOp(GpuCompareOp.GreaterEqual) == "greater-equal"
-		&& vulkanCullMode(GpuCullMode.Back) == 2 && webgpuCullMode(GpuCullMode.Front) == "front"
-		&& d3d12Topology(GpuTopology.TriangleList) == 4 && webgpuTopology(GpuTopology.TriangleStrip) == "triangle-strip"
-		&& vulkanLoadOp(GpuLoadOp.Clear) == 1 && webgpuLoadOp(GpuLoadOp.Load) == "load"
-		&& vulkanStoreOp(GpuStoreOp.Store) == 0 && webgpuStoreOp(GpuStoreOp.DontCare) == "discard"
-		&& metalFilterMode(GpuFilterMode.Linear) == 1 && webgpuFilterMode(GpuFilterMode.Nearest) == "nearest"
-		&& metalAddressMode(GpuAddressMode.MirrorRepeat) == 3 && webgpuAddressMode(GpuAddressMode.ClampToEdge) == "clamp-to-edge"
-		&& vulkanShaderStage(GpuShaderStage.Compute) == 32 && webgpuShaderStage(GpuShaderStage.Pixel) == "fragment"
+		&& d3d12BlendOp(GpuBlendOp.Add) == 1
+		&& d3d12CompareOp(GpuCompareOp.LessEqual) == 4
+		&& vulkanCullMode(GpuCullMode.Back) == 2
+		&& d3d12Topology(GpuTopology.TriangleList) == 4
+		&& vulkanLoadOp(GpuLoadOp.Clear) == 1
+		&& vulkanStoreOp(GpuStoreOp.Store) == 0
+		&& metalFilterMode(GpuFilterMode.Linear) == 1
+		&& metalAddressMode(GpuAddressMode.MirrorRepeat) == 3
+		&& vulkanShaderStage(GpuShaderStage.Compute) == 32
 		&& metalResourceState(GpuResourceState.RenderTarget) == 3
 		&& vulkanResourceState(GpuResourceState.CopySrc) == 6
 		&& d3d12ResourceState(GpuResourceState.CopyDst) == 1024
-		&& webgpuResourceState(GpuResourceState.ShaderRead) == "shader-read"
 		&& cudaBe.shaderTarget == "cuda" && cudaBe.supportsCompute && !cudaBe.supportsGraphics
 		&& metalBe.shaderTarget == "metal" && metalBe.supportsGraphics && metalBe.supportsReadback;
 
-	Vector<GpuTargetInfo> targets = gpuShaderTargets();
-	GpuTargetInfo? m = findGpuTarget("metal");
-	GpuTargetInfo? w = findGpuTarget("wgsl");
-	GpuTargetInfo? cu = findGpuTarget("cuda");
-	GpuTargetInfo? spv = findGpuTarget("spirv");
-	GpuTargetInfo? dx = findGpuTarget("dxil");
-	bool tgtOk = targets.length == 5
-		&& m != null && m.extension == "metal" && m.format == "text" && !m.isBinary
-		&& w != null && w.extension == "wgsl" && !w.isBinary
-		&& cu != null && cu.extension == "cu" && !cu.isBinary
-		&& spv != null && spv.extension == "spv" && spv.format == "words" && spv.isBinary
-		&& dx != null && dx.extension == "dxil" && dx.format == "bitstream" && dx.isBinary
-		&& findGpuTarget("nonexistent") == null;
-
 	Console.print(fmtOk && pitchOk && backendOk);
-	Console.print(pipeOk && tgtOk);
+	Console.print(pipeOk);
 }
 """)
         self.assertEqual(lines, ["true", "true"])
 
-    def test_missing_backend_row_triggers_e0146(self):
-        with tempfile.TemporaryDirectory(prefix="btrc-gpu-e0146-") as raw:
-            td = Path(raw)
-            for name, mod, bad_row in (
-                ("BadGpuFmt", "Formats", ("tables/formats.btrd", "tables/formats_emit.btrd", "", '@row("cuda_format"', "row D24PlusStencil8;", "cuda_format")),
-                ("BadGpuPipe", "PipelineState", ("tables/pipeline_state.btrd", "tables/pipeline_state_emit.btrd", 'from-targets = ["metal", "wgsl", "cuda", "spirv", "dxil"]\n', '@row("d3d12_state", parent = "GpuResourceState"', "row Present;", "d3d12_state")),
-            ):
-                sch, tpl, ft, pat1, pat2, exp = bad_row
-                pkg = td / name
-                shutil.copytree(GPU_STDLIB, pkg)
-                (pkg / "package.btrd").write_text(f"package {name};\ndependency Library.Core;\ndependency Library.System;\n")
-                (pkg / "btrc.toml").write_text(f'[[generate]]\nmodule = "{name}.{mod}"\nschema = ["{sch}"]\ntemplate = "{tpl}"\n{ft}')
-                txt = (pkg / sch).read_text()
-                (pkg / sch).write_text("\n".join(ln for ln in txt.splitlines() if not (pat1 in ln and pat2 in ln)) + "\n")
-                for stray in pkg.glob("*.btrc"):
-                    stray.unlink()
-                (pkg / "Main.btrc").write_text(f"import {name}.{mod};\nvoid main() {{}}\n")
-                res = build(pkg, td / f"store_{name}")
-                self.assertTrue(any("E0146" in d and exp in d for d in res.diagnostics), res.diagnostics)
+    def test_a_switch_that_forgets_a_format_or_a_state_names_it(self):
+        for module, enum, values, forgotten in (
+            ("PipelineState", "GpuCullMode", ("None", "Front"), "Back"),
+            ("Formats", "GpuFormat", tuple(re.findall(r"(\w+) = \d+", re.search(
+                r"enum GpuFormat : u8 \{(.*?)\}", (GPU_STDLIB / "Formats.btrc").read_text())[1]))[:-1], "R32Sint"),
+        ):
+            with self.subTest(enum=enum):
+                cases = "".join(f"\t\tcase {enum}.{value}: return 1;\n" for value in values)
+                td, res = _build_gpu_prog(f"import Library.GPU.{module};\n\ni32 number({enum} value) {{\n\tswitch (value) {{\n{cases}\t}}\n}}\n\n"
+                                          f"void main() {{ Console.print(number({enum}.{forgotten})); }}\n")
+                try:
+                    self.assertTrue(any(forgotten in d for d in res.diagnostics), res.diagnostics)
+                finally:
+                    td.cleanup()
 
     def test_closes_resources_require_closing_e0141(self):
         cases = (
@@ -174,7 +153,7 @@ void main() {
             ("GpuTexture", "import Library.GPU.Device;\nimport Library.GPU.Formats;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuTexture t = d.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED); } finally { d.close(); } }\n"),
             ("GpuRenderPipeline", "import Library.GPU.Device;\nimport Library.GPU.Formats;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuRenderPipeline p = d.createRenderPipeline(GpuPipelineDesc(\"rp\", GpuFormat.RGBA8Unorm)); } finally { d.close(); } }\n"),
             ("GpuComputePipeline", "import Library.GPU.Device;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuComputePipeline p = d.createComputePipeline(\"mipDownsample2x2\"); } finally { d.close(); } }\n"),
-            ("TilePyramidCache", "import Library.GPU.TilePyramid;\nimport Library.System.WorkScheduler;\nvoid main() { WorkScheduler s = WorkScheduler(1, 2); try { TilePyramidCache c = TilePyramidCache(4, 1024, 512, s, 0); } finally { s.close(); } }\n"),
+            ("TilePyramidCache", "import Library.GPU.TilePyramid;\nvoid main() { TilePyramidCache c = TilePyramidCache(4, 1024, 512, JobGroup(1, 2), 0); }\n"),
         )
         for label, src in cases:
             with self.subTest(closes=label):
@@ -321,10 +300,9 @@ void main() {
 				MemoryRange<u8> seq = MemoryRange.allocate<u8>(16);
 				for (i64 i = 0; i < 16; i += 1) { seq[i] = u8(i + 1); }
 				padBuf.writeBytes(0, seq);
-				for pair in [(0, 4), (4, 0)] {
-					var (from, to) = pair;
+				for (i64 from = 0; from <= 4; from += 4) {
 					GpuCommandEncoder ov = dev.createCommandEncoder("overlap");
-					ov.copyBufferToBuffer(padBuf.id, from, padBuf.id, to, 12);
+					ov.copyBufferToBuffer(padBuf.id, from, padBuf.id, 4 - from, 12);
 					try { dev.queue.submit(ov.finish()); guardsOk = false; } catch (InvalidArgumentError e) {}
 				}
 				bool ovOk = padBuf.readBytes(0, 16)[4] == 5 && padBuf.readBytes(0, 16)[0] == 1;
@@ -363,9 +341,10 @@ void main() {
 					try {
 					closedCpId = cp.id;
 
-					// NaN / negative / >1.0 clear color must clamp safely without C11 UB.
+					// A clear color that isn't a number is refused, and one outside 0 to 1 is clamped.
 					GpuCommandEncoder nanEnc = dev.createCommandEncoder("nanClear");
-					nanEnc.beginRenderPass(tex.id, GpuLoadOp.Clear, GpuStoreOp.Store, nanF, -0.5, 2.5, 1.0);
+					try { nanEnc.beginRenderPass(tex.id, GpuLoadOp.Clear, GpuStoreOp.Store, nanF); guardsOk = false; } catch (InvalidArgumentError e) {}
+					nanEnc.beginRenderPass(tex.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, -0.5, 2.5, 1.0);
 					nanEnc.endRenderPass();
 					nanEnc.beginRenderPass(r8Tex.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.5, 0.0, 0.0, 1.0);
 					nanEnc.endRenderPass();
@@ -625,7 +604,6 @@ import Library.GPU.FrameStream;
 import Library.GPU.TilePyramid;
 import Library.System.Clock;
 import Library.System.Sync;
-import Library.System.WorkScheduler;
 
 void main() {
 	// 1. TileKey bit-width validation, equality, hashing, and injective packedKey.
@@ -639,12 +617,12 @@ void main() {
 	try { TileKey(0, 0, 0, 256); keyBoundsOk = false; } catch (InvalidArgumentError e) {}
 	bool keyOk = keyBoundsOk && k0 == k0Dup && k0 != k1 && k0.hashCode() == k0Dup.hashCode() && k0.packedKey != k1.packedKey;
 
-	WorkScheduler sched = WorkScheduler(1, 4);
+	JobGroup jobs = JobGroup(1, 4);
 	bool tileSyncOk = false;
 	bool tileCancelSyncOk = false;
 	bool slotPressOk = false;
-	try {
-		TilePyramidCache cache = TilePyramidCache(4, 1024, 512, sched, 0);
+	{
+		TilePyramidCache cache = TilePyramidCache(4, 1024, 512, jobs, 0);
 		try {
 			cache.beginFrame();
 			bool rLow = cache.refineTileSync(k0, TileLodState.LowRes, MemoryRange.allocate<u8>(128));
@@ -653,7 +631,7 @@ void main() {
 			cache.beginFrame();
 			bool rFull = cache.refineTileSync(k0, TileLodState.FullRes, MemoryRange.allocate<u8>(512));
 			// Oversized tile (> maxMemoryBytes) must fail cleanly without leaking a SlotPool slot!
-			TilePyramidCache tinyMem = TilePyramidCache(4, 256, 512, sched, 3);
+			TilePyramidCache tinyMem = TilePyramidCache(4, 256, 512, jobs, 3);
 			bool oversizedSafe = false;
 			try {
 				tinyMem.beginFrame();
@@ -677,11 +655,12 @@ void main() {
 			bool nullProducerRejected = false;
 			try { cache.requestTileAsync(k0, TileLodState.LowRes, null, 100); } catch (InvalidArgumentError e) { nullProducerRejected = true; }
 
-			// WorkScheduler cancellation must NEVER leak or desync SlotPool slots!
+			// Dropped requests must NEVER leak or desync SlotPool slots!
 			BlockingQueue<i64> gate = BlockingQueue<i64>();
-			sched.submit(WorkPriority.Critical, () => {
+			JobQueue<i64> other = JobQueue<i64>(jobs, 1, (i64 what, RunningJob job) => {
 				gate.pop();
-			}, 1);
+			});
+			other.add(0, 0, 1, jobs.generation(1));
 			TileKey staleA = TileKey(1, 5, 5, 0);
 			TileKey staleB = TileKey(1, 5, 6, 0);
 			TileKey freshTile = TileKey(1, 6, 6, 0);
@@ -715,7 +694,7 @@ void main() {
 		}
 
 		// SlotPool fixed slot-pressure eviction stays 100% synced with WeightedCache.
-		TilePyramidCache slotPress = TilePyramidCache(2, 65536, 4096, sched, 2);
+		TilePyramidCache slotPress = TilePyramidCache(2, 65536, 4096, jobs, 2);
 		try {
 			slotPress.beginFrame();
 			bool a = slotPress.refineTileSync(k0, TileLodState.LowRes, MemoryRange.allocate<u8>(64));
@@ -729,7 +708,7 @@ void main() {
 		// Audit #4 P1 #5: O(1) WeightedCache eviction callback sync across repeated evictions + zero ARC cycles.
 		bool o1EvictOk = true;
 		{
-			TilePyramidCache evCache = TilePyramidCache(32, 512, 32768, sched, 2);
+			TilePyramidCache evCache = TilePyramidCache(32, 512, 32768, jobs, 2);
 			try {
 				evCache.beginFrame();
 				for (i64 i = 0; i < 64; i += 1) {
@@ -758,8 +737,6 @@ void main() {
 			}
 		}
 		slotPressOk = slotPressOk && o1EvictOk && Runtime.collectCycles() == 0;
-	} finally {
-		sched.close();
 	}
 
 	// 2. FrameStream: refresh bounds, foreign-slot rejection, overflow-safe averageFrameNs, triple-buffering.
@@ -847,8 +824,8 @@ void main() {
                 with self.subTest(kernels=tgt):
                     res = build(gfx_pkg, td / "store_gfx", jobs=2, target=tgt)
                     self.assertEqual(res.diagnostics, [], res.diagnostics)
-                    k_out = next(p for p in res.outputs if Path(p).stem == "Library.GPU.Kernels")
-                    c_out = next(p for p in res.outputs if Path(p).stem == "Library.GPU.ComputeKernels")
+                    k_out = next(p for p in res.outputs if Path(p).stem.startswith("Library.GPU.Kernels"))
+                    c_out = next(p for p in res.outputs if Path(p).stem.startswith("Library.GPU.ComputeKernels"))
                     self.assertGreater(Path(k_out).stat().st_size, 0)
                     self.assertGreater(Path(c_out).stat().st_size, 0)
                     if tgt == "metal":
@@ -880,10 +857,9 @@ void main() {
                                 self.assertEqual(p.returncode, 0, p.stderr)
                     elif tgt == "dxil":
                         dxil_path = Path(k_out)
-                        for out_p in (k_out, c_out):
-                            raw_b = Path(out_p).read_bytes()
-                            info = verify_dxil(raw_b)
-                            verify_dxil_live(raw_b, info["bc"])
+                        self.assertEqual(set(verify_dxil_files(res.outputs)), {
+                            "fullscreenQuadVert", "premultiplyAlphaCompute", "mipDownsample2x2",
+                            "acesToneMapCompute", "boxBlurHorizontal"})
 
             cu_pkg = td / "CudaKernels"
             cu_pkg.mkdir()
@@ -936,7 +912,7 @@ void main() {{
 	f32x4 avg = downsampleBox2x2(f32x4(1.0), f32x4(3.0), f32x4(5.0), f32x4(7.0));
 
 	Console.print(sh.magic == 0x07230203 && sh.version == 0x00010500 && sh.bound > 0);
-	Console.print(dh.magic == 0x44584243 && dh.version == 1 && dh.partCount == 4 && dh.totalSize > 32);
+	Console.print(dh.magic == 0x44584243 && dh.version == 1 && dh.partCount == 5 && dh.totalSize > 32);
 	Console.print(toneHi > 0.90 && toneHi <= 1.0 && toneVec.w == 1.0 && avg.x == 4.0);
 }}
 """)

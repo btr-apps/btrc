@@ -31,6 +31,7 @@ const i64 D3D12_ROOT_UNIFORMS = 14;
 /// A compiled shader and the registers it uses.
 class D3d12StageSource {
 	MemoryRange<u8> code;
+	string entryPoint;
 	DxilShader shader;
 
 	D3d12StageSource(ShaderModule shader, string what) {
@@ -39,7 +40,15 @@ class D3d12StageSource {
 			throw InvalidArgumentError(f"a Direct3D 12 {what} needs a ShaderFormat.Dxil ShaderModule with a compiled container");
 		}
 		self.code = bytes;
+		self.entryPoint = shader.entryPoint;
 		self.shader = reflectDxil(bytes, shader.entryPoint);
+	}
+
+	/// Throws if a stage that no draw starts asks where the draw starts.
+	void requireNoStart() {
+		if (self.shader.readsStart) {
+			throw dxilError(self.entryPoint, "asks for the first vertex, and only a vertex shader gets it");
+		}
 	}
 
 	/// Adds the stage's bindings to `found`.
@@ -70,6 +79,9 @@ class D3d12StageLayout {
 	D3d12TableSet samplerTables;
 	// All binding numbers, one bit for each.
 	u64 reads;
+	// Whether the shader reads the first vertex and the first instance, and the root parameter that has them.
+	bool readsStart;
+	u32 startRoot = 0;
 
 	D3d12StageLayout(D3d12StageSource? source) {
 		Vector<DxilBinding> roots = Vector<DxilBinding>();
@@ -97,12 +109,13 @@ class D3d12StageLayout {
 		self.views = views;
 		self.samplers = samplers;
 		self.reads = rootReads | viewTables.reads | samplerTables.reads;
+		self.readsStart = source != null && source.shader.readsStart;
 		self.viewTables = viewTables;
 		self.samplerTables = samplerTables;
 	}
 
 	bool sameAs(D3d12StageLayout other) {
-		return sameDxilBindings(self.roots, other.roots) && sameDxilBindings(self.views, other.views) && sameDxilBindings(self.samplers, other.samplers);
+		return self.readsStart == other.readsStart && sameDxilBindings(self.roots, other.roots) && sameDxilBindings(self.views, other.views) && sameDxilBindings(self.samplers, other.samplers);
 	}
 }
 
@@ -173,8 +186,17 @@ u32 d3d12RangeType(DxilBinding b) {
 }
 
 /// Creates a root signature and notes in the stage layouts which root parameters are theirs.
+///
+/// On Direct3D `SV_VertexID` and `SV_InstanceID` begin at 0 in every draw. Shaders that btrc compiles give the same numbers
+/// on every device, so they add the first vertex (for an indexed draw the base vertex) and the first instance, which they
+/// read from b0 in space 1. Both are root constants, and only a pipeline whose shader reads them has the parameter.
+///
+/// A draw whose arguments lie in a buffer can't take the constants from the program. Its command signature can set root
+/// constants, but only from the same buffer, before the arguments of the draw. The last two words of the arguments are the
+/// two numbers, for a draw with and without indexes, so the backend would copy each command into a buffer of its own as
+/// those two words and then the arguments.
 ID3D12RootSignature createD3d12RootSignature(ID3D12Device dev, D3d12StageLayout first, D3d12StageLayout pixel, bool compute) {
-	D3d12RootParameterArray params = D3d12RootParameterArray((D3D12_ROOT_UNIFORMS + 2) * 2);
+	D3d12RootParameterArray params = D3d12RootParameterArray((D3D12_ROOT_UNIFORMS + 2) * 2 + 1);
 	i64 count = describeD3d12Stage(params, 0, first, compute ? D3D12_SHADER_VISIBILITY_ALL : D3D12_SHADER_VISIBILITY_VERTEX);
 	count = describeD3d12Stage(params, count, pixel, D3D12_SHADER_VISIBILITY_PIXEL);
 	D3d12RootSignatureDesc desc = D3d12RootSignatureDesc();
@@ -208,6 +230,16 @@ i64 describeD3d12Stage(D3d12RootParameterArray params, i64 count, D3d12StageLayo
 	if (!stage.samplers.isEmpty) {
 		stage.samplerTables.parameter = u32(next);
 		describeD3d12Table(params.at(next), stage.samplers, visibility);
+		next += 1;
+	}
+	if (stage.readsStart) {
+		D3d12RootParameter param = params.at(next);
+		param.setParameterType(D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS);
+		param.setConstantsRegister(0);
+		param.setConstantsSpace(DXIL_OWN_SPACE);
+		param.setConstantsCount(2);
+		param.setShaderVisibility(visibility);
+		stage.startRoot = u32(next);
 		next += 1;
 	}
 	return next;
@@ -465,6 +497,7 @@ D3d12RenderPipelineEntry buildD3d12RenderPipeline(ID3D12Device dev, D3d12SubmitQ
 	psoDesc.setVsCode(vertex.code);
 	if (pMod != null) {
 		D3d12StageSource source = D3d12StageSource(pMod, "pixel shader");
+		source.requireNoStart();
 		psoDesc.setPsCode(source.code);
 		pixel = source;
 	}
@@ -473,8 +506,8 @@ D3d12RenderPipelineEntry buildD3d12RenderPipeline(ID3D12Device dev, D3d12SubmitQ
 	pixel?.addNeeds(found, STAGE_PIXEL);
 	facts.compiled(found);
 	requireInterfaces(desc, vertex.shader.inputs, null, null, pixel.shader.outputs);
-	facts.fixedVertexBase = vertex.shader.hasVertexId ? d3d12FixedBase("SV_VertexID") : null;
-	facts.fixedInstanceBase = vertex.shader.hasInstanceId ? d3d12FixedBase("SV_InstanceID") : null;
+	facts.fixedVertexBase = vertex.shader.hasVertexId && !vertex.shader.readsStart ? d3d12FixedBase("SV_VertexID") : null;
+	facts.fixedInstanceBase = vertex.shader.hasInstanceId && !vertex.shader.readsStart ? d3d12FixedBase("SV_InstanceID") : null;
 	D3d12Layout layout = layouts.layoutFor(dev, vertex, pixel, false);
 	psoDesc.setPRootSignature(layout.signature);
 	if (!desc.vertexAttributes.isEmpty) {
@@ -557,6 +590,7 @@ D3d12RenderPipelineEntry buildD3d12RenderPipeline(ID3D12Device dev, D3d12SubmitQ
 /// Makes a compute pipeline, and adds to `facts` what its shader tells.
 D3d12ComputePipelineEntry buildD3d12ComputePipeline(ID3D12Device dev, D3d12LayoutCache layouts, ShaderModule shader, GpuPipelineFacts facts) {
 	D3d12StageSource source = D3d12StageSource(shader, "compute shader");
+	source.requireNoStart();
 	Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
 	source.addNeeds(found, STAGE_FIRST);
 	facts.compiled(found);

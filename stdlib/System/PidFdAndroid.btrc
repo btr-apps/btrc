@@ -1,0 +1,20 @@
+//! A descriptor for a process, which never means another one, unlike its number.
+
+import Library.Interop.Posix.Fd;
+import Library.System.RawAndroidLevel;
+import Library.System.RawPidFd;
+
+/// Android 12, the first one that lets apps make this system call. An older one ends the app for it.
+const i32 PIDFD_API_LEVEL = 31;
+
+/// Opens the process `pid`, or returns `null` where the system can't.
+FileDescriptor? openProcess(i32 pid) {
+	if (android_get_device_api_level() < PIDFD_API_LEVEL) {
+		return null;
+	}
+	try {
+		return FileDescriptor(i32(syscall(i64(SYS_pidfd_open()), i64(pid), 0, 0, 0)));
+	} catch (PlatformError ignored) {
+		return null;
+	}
+}

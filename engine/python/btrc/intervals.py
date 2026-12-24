@@ -1,14 +1,18 @@
-"""Abstract interval and symbolic relational domain for static bounds and divisor proofs.
+"""What the code of a function says about its integers, for static bounds and divisor proofs.
 
 Knows no btrc or target names; works only through `@bounds`, `@proven`, and `@logic` annotations.
 Used by `bounds.py` to validate `@range` contracts, prove array indices and non-zero divisors,
-and evaluate statically known branch conditions.
+and evaluate statically known branch conditions. inequalities.py keeps what is known.
 """
 
+from collections.abc import Callable
+
 from . import layout, releases
+from .changes import assigned_fields, call_parts, changes, ends_objects, field, owner, runs_other_code
 from .flow_analysis import every, variable
+from .inequalities import Env, Sum, join, number, only, plus, times
 from .inference import Core
-from .symbol_table import CheckError, Local, UserType, Word, value_parts
+from .symbol_table import CheckError, Local, UserType, Word
 
 FLIP = {"lt": "ge", "ge": "lt", "le": "gt", "gt": "le", "eq": "ne", "ne": "eq"}
 SWAP = {"lt": "gt", "gt": "lt", "le": "ge", "ge": "le", "eq": "eq", "ne": "ne"}
@@ -17,24 +21,13 @@ SWAP = {"lt": "gt", "gt": "lt", "le": "ge", "ge": "le", "eq": "eq", "ne": "ne"}
 def const_int(checker, core: Core) -> int | None:
     """Compile-time integer value of a constant (literal, character, lossless widening,
     same-type coercion, or literal module constant), or None if not statically foldable."""
-    while (core.feature.annotation("coercion") is not None and len(core.values) == 1
-           and isinstance(core.values[0], Core)):
-        if "lossless" not in core.feature.annotation("coercion").words():
-            return None
-        core = core.values[0]
-    if ([p.takes for p in core.feature.parameters] == ["TypeName", "value"]
-            and isinstance(core.values[1], Core) and core.values[1].type == core.type):
-        return const_int(checker, core.values[1])
-    if len(core.feature.parameters) == 1:
-        p, v = core.feature.parameters[0], core.values[0]
-        if p.takes == "Number" and core.type and checker.types[core.type].mantissa is None:
-            val = int(v.text)
-            return -val if p.has("negative") else val
-        if p.takes == "Character":
-            return int(v.text)
-    if len(core.values) == 1 and isinstance(core.values[0], Local) and core.values[0].module is not None:
-        return core.values[0].const_value
-    return None
+    core = unwrap_expr(core)
+    if len(core.values) != 1 or not core.type or checker.types[core.type].mantissa is not None:
+        return None
+    p, v = core.feature.parameters[0], core.values[0]
+    if p.takes in ("Number", "Character"):
+        return -int(v.text) if p.has("negative") else int(v.text)
+    return v.const_value if isinstance(v, Local) else None
 
 
 def check_range_override(word: Word, own: dict, base: dict, base_word: str) -> None:
@@ -51,21 +44,6 @@ def check_range_override(word: Word, own: dict, base: dict, base_word: str) -> N
             raise CheckError(word, "E0142", f"'{word.text}' must preserve result range of '{base_word}'")
 
 
-class Env:
-    """Abstract bounds state: closed intervals, strict `<` pairs, `!= const`, aliases, concrete types."""
-    __slots__ = ("iv", "lt", "ne", "alias", "concrete")
-
-    def __init__(self, iv=None, lt=None, ne=None, alias=None, concrete=None):
-        self.iv = dict(iv or ())
-        self.lt = set(lt or ())
-        self.ne = set(ne or ())
-        self.alias = dict(alias or ())
-        self.concrete = dict(concrete or ())
-
-    def copy(self) -> Env:
-        return Env(self.iv, self.lt, self.ne, self.alias, self.concrete)
-
-
 def type_iv(checker, ty_name: str | None) -> tuple[int, int] | None:
     if not ty_name:
         return None
@@ -76,59 +54,100 @@ def type_iv(checker, ty_name: str | None) -> tuple[int, int] | None:
 
 
 def guards(feat) -> tuple[int | None, int | None]:
-    then_i = next((i for i, p in enumerate(feat.parameters) if p.guard is True), None)
-    else_i = next((i for i, p in enumerate(feat.parameters) if p.guard is False), None)
-    return then_i, else_i
+    """Which of its parameters a feature has where its condition is true, and which where it is false."""
+    return tuple(next((i for i, p in enumerate(feat.parameters) if p.guard is truth), None) for truth in (True, False))
+
+
+def converted(core: Core) -> Core | None:
+    """The number that an expression gives as a type that the program names."""
+    return core.values[1] if [p.takes for p in core.feature.parameters] == ["TypeName", "value"] and isinstance(
+        core.values[1], Core) else None
 
 
 def unwrap_expr(core: Core) -> Core:
-    while isinstance(core, Core) and core.values and len(core.values) == 1 and isinstance(core.values[0], Core):
-        imp = core.feature.annotation("coercion")
-        if not (core.feature.cast or (imp is not None and "lossless" in imp.words())):
+    while isinstance(core, Core) and core.values:
+        imp, inner = core.feature.annotation("coercion"), core.values[0]
+        if (same := converted(core)) is not None and same.type == core.type:
+            inner = same
+        elif len(core.values) > 1 or not isinstance(inner, Core) or not (
+                core.feature.cast or (imp is not None and "lossless" in imp.words())):
             break
-        core = core.values[0]
+        core = inner
     return core
 
 
-def call_parts(node: Core):
-    fn_idx = next((i for i, p in enumerate(node.feature.parameters)
-                   if p.takes == "Function" and not p.has("declares") and isinstance(node.values[i], dict)), None)
-    if fn_idx is None:
+def getter_key(types, fn: dict, base, name: str) -> tuple | None:
+    """What a getter gives, read through `base`. Only code of a @native package changes the length that
+    one of its types checks indexes against. A getter that gives nothing but fixed fields always gives the
+    same. Another one can give something else each time. One of a @native type that only reads fields has no key,
+    since another thread can change them between two reads that nothing is between, as in a ring."""
+    found = owner(types, fn)
+    if found is not None and not types.starting and any(
+            each.get("gives") for each in found.functions.get(name, ()) if each.get("accessor") == "get"):
+        return "fixed", base, name
+    native = found is not None and found.shape and found.shape.get("native")
+    if native and not fn.get("virtual") and any(
+            proof[1] == name for each in found.functions.values() for one in each for proof in one.get("proven", ())):
+        return "prop", base, name
+    return None if native and fn.get("result_range") else ("computed", base, name)
+
+
+def expr_key(node, checker):
+    """The variable that an expression reads, or the field or getter that it reads through one."""
+    if isinstance(node, Local) and node.by_ref:  # a place of the caller's, which other code can assign
+        return "stored", node, ""
+    if isinstance(node, Local):
+        return node if node.module is None and not node.boxed and not node.weak else None
+    if not isinstance(node, Core) or node.values is None:
         return None
-    fn = node.values[fn_idx]
-    arg_idx = next((i for i, p in enumerate(node.feature.parameters) if p.takes == "Arguments"), None)
-    vals = [v for i, (p, v) in enumerate(zip(node.feature.parameters, node.values))
-            if i != fn_idx and (p.takes == "value" or (p.takes == "Variable" and not p.has("declares")))]
-    recv = vals[0] if fn.get("object") and vals else None
-    args = node.values[arg_idx] if arg_idx is not None else (vals[1:] if fn.get("object") else vals)
-    return fn_idx, fn, recv, args
+    cur, types = unwrap_expr(node), checker.types
+    if (loc := variable(cur)) is not None:
+        return expr_key(loc, checker)
+    if (parts := call_parts(cur)) is not None:
+        base = expr_key(parts[2], checker) if parts[1].get("accessor") == "get" and not parts[3] else None
+        return None if base is None else getter_key(types, parts[1], base, parts[1]["name"].rpartition(".")[2])
+    found, name = field(cur)
+    if found is None or releases.is_weak_expr(types, cur) or (base := expr_key(found, checker)) is None:
+        return None
+    whole = None if types.starting else (types[found.type].shape or {}).get("fixed", {}).get(name)
+    kind = types[cur.type]  # an index writes to what an immutable structure looks at, not to the structure
+    fixed = whole is not None and (kind.heap or (whole or isinstance(kind, UserType)) and steady(types, cur.type))
+    return "fixed" if fixed else "stored", base, name
 
 
-def recv_local(recv) -> Local | None:
-    loc = recv if isinstance(recv, Local) else (variable(unwrap_expr(recv)) if isinstance(recv, Core) else None)
-    return loc if loc is not None and loc.module is None and not loc.boxed else None
+def steady(types, name: str) -> bool:
+    """Whether a value of this type changes only where its variable or field is assigned. A @mut method can change
+    a structure in place."""
+    type = types[name]
+    if isinstance(type, UserType) and not type.heap:
+        return bool(type.shape.get("immutable")) and all(
+            steady(types, type.of(each)) for _, each in type.shape.get("layout_fields", ()))
+    return type.heap or type.native or not type.abstract and all(
+        steady(types, each) for given in type.arguments.values()
+        for each in (given if isinstance(given, tuple) else (given,)))
 
 
-def expr_key(node: Core):
-    cur = unwrap_expr(node)
-    if (loc := variable(cur)) is not None and loc.module is None and not loc.boxed:
-        return loc
-    if (parts := call_parts(cur)) is not None and parts[1].get("accessor") == "get" and not parts[3]:
-        rl = recv_local(parts[2])
-        return ("prop", rl, parts[1]["name"].rpartition(".")[2]) if rl is not None else None
-    return None
+def rooted(*bases) -> Callable[[object], bool]:
+    """Whether something is one of these or read through one."""
+    def one(key) -> bool:
+        return key in bases or isinstance(key, tuple) and one(key[1])
+
+    return one
 
 
-def drop_matching(env: Env, pred) -> None:
-    env.iv = {k: v for k, v in env.iv.items() if not pred(k)}
-    env.lt = {(a, b) for a, b in env.lt if not pred(a) and not pred(b)}
-    env.ne = {(k, c) for k, c in env.ne if not pred(k)}
-    env.alias = {k: v for k, v in env.alias.items() if not pred(k) and not pred(v)}
+def among(names: set[str] | None) -> Callable[[object], bool]:
+    """Whether something can change with the fields of these names, or with any field."""
+    def one(key) -> bool:
+        return isinstance(key, tuple) and (names is None and key[0] != "fixed" or key[0] == "computed" or (
+            key[0] == "stored" and key[2] in names) or one(key[1]))
+
+    return one
 
 
-def drop_local(env: Env, loc: Local) -> None:
-    drop_matching(env, lambda k: k is loc or (isinstance(k, tuple) and k[1] is loc))
-    env.concrete.pop(loc, None)
+def forget(env: Env, names: set[str] | None) -> None:
+    """Forgets what fields of these names can change, or all that is read through a variable."""
+    if names is None or names:
+        env.drop(among(names))
 
 
 def assigned_locals(node, types=None) -> set[Local]:
@@ -140,194 +159,88 @@ def assigned_locals(node, types=None) -> set[Local]:
     return out
 
 
-def _no_heap_reach(types, t_name: str | None, seen: set[str] | None = None) -> bool:
-    """Whether a value of `t_name` can hold no heap references or raw native addresses."""
-    vis = set() if seen is None else seen
-    if not t_name or t_name in vis or (t := types.get(t_name)) is None:
-        return False
-    if t.heap or t.reference_counted or t.native:
-        return False
-    nxt = vis | {t_name}
-    if isinstance(t, UserType):
-        return all(_no_heap_reach(types, ft, nxt) for ft in value_parts(t))
-    if t.instance_of is not None:
-        return all(_no_heap_reach(types, e, nxt)
-                   for a in t.arguments.values() for e in (a if isinstance(a, tuple) else (a,)))
-    return True
-
-
-def join_env(a: Env, b: Env) -> Env:
-    iv = {k: (min(a.iv[k][0], b.iv[k][0]), max(a.iv[k][1], b.iv[k][1])) for k in a.iv if k in b.iv}
-    alias = {k: v for k, v in a.alias.items() if b.alias.get(k) == v}
-    concrete = {k: v for k, v in a.concrete.items() if b.concrete.get(k) == v}
-    return Env(iv, a.lt & b.lt, a.ne & b.ne, alias, concrete)
-
-
-def may_mutate_props(node: Core, checker, orig_proven=()) -> bool:
-    """Whether `node` may mutate any object's property (such as a collection length)."""
-    if node.feature.callable == "apply":
-        return True
-    if any(isinstance(place := node.values[p_i], Core) and (
-            variable(place, True) is None and layout.root_value_local(checker.types, place) is None
-            or not releases.quiet(checker.types, place.type)) for p_i, _ in node.feature.assigns):
-        return True  # a field of an object changes, or the object that was in the place can end
-    if node.feature.callable in ("reference", "bound"):
-        return False
-    if (parts := call_parts(node)) is None:
-        return False
-    _, fn, recv, args = parts
-    owner_name = f"{fn['module']}.{fn['name'].rpartition('.')[0]}" if fn.get("module") else ""
-    owner_t = (checker.types.generic.get(owner_name) or checker.types.get(owner_name)) if owner_name else None
-    trusted = bool(owner_t is not None and owner_t.shape and owner_t.shape.get("native"))
-    if trusted and fn.get("accessor") == "get" and fn.get("result_range"):
-        return False
-    fn_short = fn["name"].rpartition(".")[2]
-    proven = orig_proven or fn.get("proven", ())
-    is_idx = any(p[0] == "index" for p in proven) or (
-        trusted and any(p[0] == "index" and p[2] == fn_short
-                        for fns in owner_t.functions.values() for f in fns for p in f.get("proven", ())))
-    if trusted and is_idx:
-        res_t = checker.types.get(node.type)
-        is_read = len(fn.get("parameters", ())) == 1 and res_t is not None and not res_t.void
-        has_rc_arg = any(isinstance(a, Core) and a.type and checker.types[a.type].reference_counted for a in args)
-        if is_read or not has_rc_arg:
-            return False
-    recv_type = recv.type if isinstance(recv, (Core, Local)) else None
-    if (fn.get("object") and not fn.get("mutating") and _no_heap_reach(checker.types, recv_type)
-            and all(_no_heap_reach(checker.types, a.type) for a in args if isinstance(a, Core))):
-        return False
-    return bool(fn.get("object") or any(
-        isinstance(a, Core) and a.type and checker.types[a.type].reference_counted for a in args))
-
-
-def is_pure_expr(node: Core, checker) -> bool:
-    """Whether evaluating `node` is guaranteed free of calls, assignments, throws, and side effects."""
-    err_eff = checker.language.error_effect
-    for sub in every(node):
-        feat = sub.feature
-        if feat.assigns or feat.callable in ("apply", "statements") or feat.handles is not None:
-            return False
-        if err_eff and err_eff in feat.effects:
-            return False
-        if call_parts(sub) is not None:
-            return False
-    return True
-
-
-def eval_iv(node: Core, env: Env, checker) -> tuple[int, int] | None:
+def form(node: Core, env: Env, checker) -> Sum | None:
+    """The value of an integer expression as a sum. One that can wrap around, or that nothing is
+    known about, is a number that can be any of its type."""
     if not isinstance(node, Core) or node.values is None:
         return None
     if (c := const_int(checker, node)) is not None:
-        return (c, c)
-    if (cur := unwrap_expr(node)) is not node:
-        return eval_iv(cur, env, checker)
+        return number(c)
+    cur = unwrap_expr(node)
     if (t_iv := type_iv(checker, cur.type)) is None:
         return None
     if cur.feature.condition is not None:
         cond = cur.values[cur.feature.order[cur.feature.condition]]
-        ti, ei = guards(cur.feature)
-        if ti is not None and ei is not None:
-            a = eval_iv(cur.values[ti], refine(env, cond, True, checker), checker)
-            b = eval_iv(cur.values[ei], refine(env, cond, False, checker), checker)
-            return (min(a[0], b[0]), max(a[1], b[1])) if a is not None and b is not None else t_iv
-    k = expr_key(cur)
-    res = env.iv.get(k, t_iv) if k is not None else t_iv
-    if k in env.alias and env.alias[k] in env.iv:
-        res = (max(res[0], env.iv[env.alias[k]][0]), min(res[1], env.iv[env.alias[k]][1]))
+        sides = [eval_iv(cur.values[i], refine(env, cond, truth, checker), checker)
+                 for i, truth in zip(guards(cur.feature), (True, False)) if i is not None]
+        return number(min(a for a, _ in sides), max(b for _, b in sides)) if len(sides) == 2 and all(
+            sides) else number(*t_iv)
     parts = call_parts(cur)
     if parts is not None and (rr := parts[1].get("result_range")):
-        res = (max(res[0], rr[0]), min(res[1], rr[1] if rr[1] is not None else t_iv[1]))
-    if k is not None or (parts is not None and parts[1].get("result_range")):
-        return res if res[0] <= res[1] else t_iv
-    if (role := cur.feature.bounds) in ("plus", "minus", "times", "bitAnd") and len(cur.values) == 2:
-        la = eval_iv(cur.values[0], env, checker)
-        lb = eval_iv(cur.values[1], env, checker)
-        if la is not None and lb is not None:
-            if role == "plus":
-                lo, hi = la[0] + lb[0], la[1] + lb[1]
-            elif role == "minus":
-                lo, hi = la[0] - lb[1], la[1] - lb[0]
-            elif role == "times":
-                prods = (la[0] * lb[0], la[0] * lb[1], la[1] * lb[0], la[1] * lb[1])
-                lo, hi = min(prods), max(prods)
-            else:
-                lo, hi = (0, min(la[1], lb[1])) if la[0] >= 0 and lb[0] >= 0 else t_iv
-            return (lo, hi) if t_iv[0] <= lo and hi <= t_iv[1] else t_iv
-    return t_iv
+        t_iv = max(t_iv[0], rr[0]), min(t_iv[1], rr[1] if rr[1] is not None else t_iv[1])
+    if (k := expr_key(cur, checker)) is not None and (env.settled or not among(None)(k)):
+        env.types[k] = t_iv
+        return only(k)
+    role = cur.feature.bounds
+    if (inner := converted(cur)) is not None:
+        made = form(inner, env, checker) or number(*t_iv)
+    elif role not in ("plus", "minus", "times", "bitAnd") or len(cur.values) != 2:
+        return number(*t_iv)
+    else:
+        a, b = (form(each, env, checker) for each in cur.values)
+        la, lb = env.ends(a), env.ends(b)
+        prods = [one * other for one in la for other in lb]
+        if role in ("plus", "minus"):
+            made = plus(a, b, 1 if role == "plus" else -1)
+        elif role == "times":
+            made = times(a, b) if a[1] == a[2] and b[1] == b[2] else number(min(prods), max(prods))
+        else:
+            made = (number(0, min(high for low, high in (la, lb) if low >= 0)) if la[0] >= 0 or lb[0] >= 0
+                    else number(*t_iv))
+    low, high = env.ends(made)
+    return made if t_iv[0] <= low and high <= t_iv[1] else number(*t_iv)
+
+
+def eval_iv(node: Core, env: Env, checker) -> tuple[int, int] | None:
+    """The lowest and the highest value that an integer expression can have."""
+    return None if (made := form(node, settled(env, node, checker), checker)) is None else env.ends(made)
 
 
 def not_eq(node: Core, target: int, env: Env, checker) -> bool:
-    if (iv := eval_iv(node, env, checker)) is not None and (iv[1] < target or iv[0] > target):
-        return True
-    k = expr_key(node)
-    return k is not None and ((k, target) in env.ne or (k in env.alias and (env.alias[k], target) in env.ne))
+    return (made := form(node, env, checker)) is not None and env.nonzero(plus(made, number(target), -1))
 
 
 def proves_lt(a_node: Core, b_key, env: Env, checker) -> bool:
-    a_iv, b_iv = eval_iv(a_node, env, checker), env.iv.get(b_key)
-    if a_iv is not None and b_iv is not None and a_iv[1] < b_iv[0]:
-        return True
-    if (ak := expr_key(a_node)) is None:
-        return False
-    cands = {ak, *([env.alias[ak]] if ak in env.alias else ())}
-    targets = {b_key, *(k for k, v in env.alias.items() if v == b_key)}
-    return any((c, t) in env.lt for c in cands for t in targets)
+    return (made := form(a_node, env, checker)) is not None and env.highest(plus(made, only(b_key), -1)) < 0
 
 
-def cmp_parts(node: Core, op: str, env: Env, checker):
-    a_n, b_n = node.values[0], node.values[1]
-    ai, bi = eval_iv(a_n, env, checker), eval_iv(b_n, env, checker)
-    if ai is None or bi is None:
+def compared(node: Core, op: str, env: Env, checker) -> tuple[str, Sum] | None:
+    """A comparison of two integers as one of a sum with 0."""
+    a, b = (form(each, settled(env, node.values, checker), checker) for each in node.values[:2])
+    if a is None or b is None:
         return None
-    ak, bk = expr_key(a_n), expr_key(b_n)
-    return (SWAP[op], b_n, a_n, bi, ai, bk, ak) if op in ("gt", "ge") else (op, a_n, b_n, ai, bi, ak, bk)
+    return (SWAP[op], plus(b, a, -1)) if op in ("gt", "ge") else (op, plus(a, b, -1))
 
 
-def eval_cond(node: Core, env: Env, checker) -> bool | None:
-    if not isinstance(node, Core) or node.values is None:
-        return None
-    if node.feature.logic == "negation":
-        sub = eval_cond(node.values[0], env, checker)
-        return None if sub is None else not sub
-    if node.feature.logic in ("conjunction", "disjunction"):
-        a = eval_cond(node.values[0], env, checker)
-        b = eval_cond(node.values[1], env, checker)
-        short = node.feature.logic == "disjunction"
-        if a is short or b is short:
-            return short
-        return (not short) if a is (not short) and b is (not short) else None
-    if (op := node.feature.bounds) not in FLIP or (cp := cmp_parts(node, op, env, checker)) is None:
-        return None
-    op, a_n, b_n, ai, bi, ak, bk = cp
-    lt_ab = bk is not None and proves_lt(a_n, bk, env, checker)
-    lt_ba = ak is not None and proves_lt(b_n, ak, env, checker)
-    if op in ("lt", "le"):
-        yes = (ai[1] < bi[0] if op == "lt" else ai[1] <= bi[0]) or lt_ab
-        no = (ai[0] >= bi[1] if op == "lt" else ai[0] > bi[1]) or lt_ba
-        return True if yes else (False if no else None)
-    eq = (True if ai[0] == ai[1] == bi[0] == bi[1] else False if (
-        ai[1] < bi[0] or ai[0] > bi[1] or lt_ab or lt_ba
-        or (bi[0] == bi[1] and not_eq(a_n, bi[0], env, checker))
-        or (ai[0] == ai[1] and not_eq(b_n, ai[0], env, checker))) else None)
-    return eq if op == "eq" else (None if eq is None else not eq)
-
-
-def tighten(env: Env, key, lo: int, hi: int, checker) -> None:
-    cur = env.iv.get(key) or (type_iv(checker, key.type) if isinstance(key, Local) else None)
-    if cur is not None and (lo2 := max(cur[0], lo)) <= (hi2 := min(cur[1], hi)):
-        env.iv[key] = (lo2, hi2)
-
-
-def changes(code, checker) -> bool:
-    """Whether running `code`, or releasing what it leaves behind, may change any object's property."""
-    return any(may_mutate_props(n, checker) for n in every(code)) or releases.runs_code(checker.types, code)
+def settled(env: Env, code, checker) -> Env:
+    """`env` for an expression that has run. The target picks the order in which it works out operands, so
+    where one of them can change a field, another can have read it before or after that. The value that a
+    getter of the program's own gives is the last thing that it can have changed."""
+    moving = [n for n in every(code) if runs_other_code(checker.types, n) or assigned_fields(checker.types, n) != set()]
+    own = expr_key(moving[0], checker) if len(moving) == 1 else None
+    if not moving or own is not None and all(rooted(key)(own) for n in every(code) if isinstance(
+            key := expr_key(n, checker), tuple)):
+        return env
+    out = env.copy()
+    out.settled = False
+    return out
 
 
 def refine(env: Env, cond: Core, truth: bool, checker) -> Env:
     """What is known where `cond` is `truth`, once what it has made is released."""
     out = refined(env, cond, truth, checker)
-    if releases.runs_code(checker.types, cond):
-        drop_matching(out, lambda k: isinstance(k, tuple))
+    if ends_objects(checker.types, cond):
+        forget(out, None)
     return out
 
 
@@ -336,45 +249,31 @@ def refined(env: Env, cond: Core, truth: bool, checker) -> Env:
         return env.copy()
     if cond.feature.logic == "negation":
         return refine(env, cond.values[0], not truth, checker)
-    if (cond.feature.logic == "conjunction" and truth) or (cond.feature.logic == "disjunction" and not truth):
-        out = refine(env, cond.values[0], truth, checker)
-        rhs = cond.values[1]
-        for loc in assigned_locals(rhs, checker.types):
-            drop_local(out, loc)
-        if changes(rhs, checker):
-            drop_matching(out, lambda k: isinstance(k, tuple))
-        return refine(out, rhs, truth, checker)
+    if cond.feature.logic in ("conjunction", "disjunction"):
+        first, second = cond.values
+        last = cond.feature.logic == "conjunction"  # what the first has to be for the second to run
+        out = refine(env, first, last, checker)
+        out.drop(rooted(*assigned_locals(second, checker.types)))
+        forget(out, changes(checker.types, second))
+        out = refine(out, second, truth, checker)
+        return out if truth is last else join([refine(env, first, truth, checker), out])
     out, op = env.copy(), cond.feature.bounds
-    if op not in FLIP or (cp := cmp_parts(cond, op if truth else FLIP[op], out, checker)) is None:
+    if op not in FLIP or (made := compared(cond, op if truth else FLIP[op], out, checker)) is None:
         return out
-    op, a_n, b_n, ai, bi, ak, bk = cp
-    if op in ("lt", "le"):
-        step = 1 if op == "lt" else 0
-        if ak is not None:
-            tighten(out, ak, ai[0], bi[1] - step, checker)
-            rhs = bk if op == "lt" else None
-            if op == "le" and (inner := unwrap_expr(b_n)).feature.bounds == "minus":
-                if const_int(checker, inner.values[1]) == 1:
-                    y_iv = eval_iv(inner.values[0], out, checker)
-                    it_iv = type_iv(checker, inner.type)
-                    if y_iv is not None and it_iv is not None and y_iv[0] - 1 >= it_iv[0]:
-                        rhs = expr_key(inner.values[0])
-            if rhs is not None and rhs != ak:
-                out.lt |= {(ak, rhs), *({(ak, out.alias[rhs])} if rhs in out.alias and out.alias[rhs] != ak else ())}
-        if bk is not None:
-            tighten(out, bk, ai[0] + step, bi[1], checker)
-    elif op == "eq":
-        for k in (ak, bk):
-            if k is not None:
-                tighten(out, k, max(ai[0], bi[0]), min(ai[1], bi[1]), checker)
-    elif op == "ne":
-        for k, other in ((ak, bi), (bk, ai)):
-            if k is not None and other[0] == other[1]:
-                c = other[0]
-                out.ne.add((k, c))
-                cur = out.iv.get(k) or (type_iv(checker, k.type) if isinstance(k, Local) else None)
-                if cur is not None and c in (cur[0], cur[1]) and cur[0] < cur[1]:
-                    out.iv[k] = (c + 1, cur[1]) if cur[0] == c else (cur[0], c - 1)
+    op, sum = made
+    (low, high), other = out.ends(sum), plus(number(0), sum, -1)
+    if op == "ne":
+        out.impossible |= low == high == 0
+        for each in (sum, other):
+            if out.highest(each) == 0:
+                out.learn(plus(each, number(1)))
+        if sum[0] and sum[1] == sum[2]:
+            out.unequal.append(sum)
+        return out
+    out.impossible |= low + (op == "lt") > 0 or op == "eq" and out.nonzero(sum)
+    out.learn(plus(sum, number(1 if op == "lt" else 0)))
+    if op == "eq":
+        out.learn(other)
     return out
 
 

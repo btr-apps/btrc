@@ -1,28 +1,36 @@
 //! MlKernels: portable `@gpu(compute)` ML compute kernels targeting Metal, WGSL, SPIR-V, DXIL, and CUDA.
 
-/// Dense 2D matrix multiplication `C[M, N] = A[M, K] @ B[K, N]` over flattened `f32` buffers.
-@gpu(compute) public void mlMatMul(ReadBuffer<f32> a, ReadBuffer<f32> b, ReadWriteBuffer<f32> c, u32 m, u32 n, u32 k) {
+/// The sizes of a product of two matrices: the first has `rows` rows of `inner` numbers, and the second `inner` rows of
+/// `columns`.
+public struct MatMulSize {
+	public u32 rows;
+	public u32 columns;
+	public u32 inner;
+}
+
+/// The product of two matrices, each in a buffer row after row.
+@gpu(compute) public void mlMatMul(ReadBuffer<f32> a, ReadBuffer<f32> b, ReadWriteBuffer<f32> c, MatMulSize size) {
 	u32 row = Gpu.globalId().y;
 	u32 col = Gpu.globalId().x;
-	if (row >= m || col >= n) {
+	if (row >= size.rows || col >= size.columns) {
 		return;
 	}
 	f32 acc = 0.0;
-	u32 aBase = row * k;
-	for (u32 p = 0; p < k; p += 1) {
-		acc += a[aBase + p] * b[p * n + col];
+	u32 aBase = row * size.inner;
+	for (u32 p = 0; p < size.inner; p += 1) {
+		acc += a[aBase + p] * b[p * size.columns + col];
 	}
-	c[row * n + col] = acc;
+	c[row * size.columns + col] = acc;
 }
 
-/// Element-wise ReLU activation `dst[i] = max(0, src[i])`.
+/// Element-wise ReLU activation `dst[i] = max(0, src[i])`. NaN stays NaN where the GPU's compiler keeps NaNs.
 @gpu(compute) public void mlReluCompute(ReadBuffer<f32> src, ReadWriteBuffer<f32> dst, u32 count) {
 	u32 idx = Gpu.globalId().x;
 	if (idx >= count) {
 		return;
 	}
 	f32 v = src[idx];
-	dst[idx] = v > 0.0 ? v : 0.0;
+	dst[idx] = v <= 0.0 ? 0.0 : v;
 }
 
 /// Vector SAXPY `dst[i] = alpha * x[i] + y[i]`.

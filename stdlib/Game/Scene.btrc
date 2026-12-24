@@ -1,7 +1,7 @@
 //! Scene: dense SoA entity-component-system backed by `HandleTable` generational handles,
 //! parent/child transform hierarchy with cycle detection, monotonic revision counters,
 //! and zero-allocation `@realtime` queries and physics integration.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Game.Scene;
 //!
 //! void main() {
@@ -174,6 +174,7 @@ public class Scene {
 	Vector<u64> parentHandles;
 	Vector<u32> compMasks;
 	u64 compRev = 1;
+	u64 lookRev = 1;
 	u64 visRev = 1;
 	u64 xformRev = 1;
 
@@ -203,6 +204,10 @@ public class Scene {
 
 	/// Monotonic revision bumped whenever entities or component memberships change.
 	@inline @realtime public u64 componentRevision { get => self.compRev; }
+
+	/// Goes up when a renderer has to read the entities again: with every `Renderable` or bounds that are set or taken away, and
+	/// with every entity that has a `Renderable` and goes or changes its row. Velocities, colliders, layers and flags don't count.
+	@inline @realtime public u64 renderRevision { get => self.lookRev; }
 
 	/// Monotonic revision bumped whenever local visibility or hierarchy ancestry changes.
 	@inline @realtime public u64 visibilityRevision { get => self.visRev; }
@@ -496,6 +501,28 @@ public class Scene {
 		return maxRelDepth;
 	}
 
+	/// Makes room for one more row in every list, so that none of the twelve can fail once the first of them has the row.
+	/// They start with the same room, none gives any back, and `compMasks` grows last: when it has room, all have.
+	private void makeRoom() {
+		i64 count = self.entities.length;
+		if (count < self.compMasks.capacity) {
+			return;
+		}
+		i64 room = Math.max(8, count * 2);
+		self.entities.reserve(room);
+		self.transforms.reserve(room);
+		self.localBoundsMin.reserve(room);
+		self.localBoundsMax.reserve(room);
+		self.velocities.reserve(room);
+		self.renderables.reserve(room);
+		self.colliders.reserve(room);
+		self.tags.reserve(room);
+		self.layerMasks.reserve(room);
+		self.localVisible.reserve(room);
+		self.parentHandles.reserve(room);
+		self.compMasks.reserve(room);
+	}
+
 	/// Spawns a new entity with optional `tag`, 32-bit `layerMask`, and `parent` in this scene.
 	public EntityId spawn(string tag = "", u32 layerMask = 1, EntityId? parent = null) {
 		Transform? parentXform = null;
@@ -508,11 +535,13 @@ public class Scene {
 			parentXform = self.transforms[pRow];
 			parentRaw = parent.raw;
 		}
+		Transform transform = Transform(parentXform);
+		self.makeRoom();
 		i64 row = self.entities.length;
 		u64 raw = self.handleToRow.insert(row);
 		EntityId eid = EntityId(raw);
 		self.entities.push(eid);
-		self.transforms.push(Transform(parentXform));
+		self.transforms.push(transform);
 		self.localBoundsMin.push(f32x3(0.0, 0.0, 0.0));
 		self.localBoundsMax.push(f32x3(0.0, 0.0, 0.0));
 		self.velocities.push(f32x3(0.0, 0.0, 0.0));
@@ -545,6 +574,9 @@ public class Scene {
 			}
 		}
 		i64 lastRow = self.entities.length - 1;
+		if (((self.compMasks[row] | self.compMasks[lastRow]) & COMP_RENDERABLE) != 0) {
+			self.lookRev += 1;
+		}
 		EntityId moved = self.entities[lastRow];
 		self.entities.swapRemove(row);
 		self.transforms.swapRemove(row);
@@ -643,6 +675,7 @@ public class Scene {
 		self.localBoundsMax[row] = localBounds.max;
 		self.compMasks[row] |= COMP_BOUNDS;
 		self.compRev += 1;
+		self.lookRev += 1;
 		self.xformRev += 1;
 	}
 
@@ -656,6 +689,7 @@ public class Scene {
 			self.compMasks[row] &= ~COMP_RENDERABLE;
 		}
 		self.compRev += 1;
+		self.lookRev += 1;
 	}
 
 	/// Attaches or detaches a `ColliderComponent` on `id`.

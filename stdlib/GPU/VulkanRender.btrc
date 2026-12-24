@@ -54,6 +54,8 @@ class VkEncoder {
 	VkLayoutEntry? boundLayout = null;
 	// Whether these two differ, and the bindings that each stage of the pipeline reads.
 	bool rebind = false;
+	// Whether a command changed the pipeline or a binding since the last draw or dispatch.
+	bool touched = false;
 	u64 firstReads = 0;
 	u64 pixelReads = 0;
 	i32 passWidth = 0;
@@ -164,14 +166,18 @@ class VkEncoder {
 				case GpuCommand.BindBuffer(slotIndex, bufferId, offset):
 					self.first.binds.bindBuffer(i64(slotIndex), bufferId.bits, offset);
 					self.pixel.binds.bindBuffer(i64(slotIndex), bufferId.bits, offset);
+					self.touched = true;
 				case GpuCommand.BindTexture(slotIndex, textureId):
 					self.first.binds.bind(GPU_BIND_TEXTURES + i64(slotIndex), textureId.bits);
 					self.pixel.binds.bind(GPU_BIND_TEXTURES + i64(slotIndex), textureId.bits);
+					self.touched = true;
 				case GpuCommand.BindSampler(slotIndex, samplerId):
 					self.first.binds.bind(GPU_BIND_SAMPLERS + i64(slotIndex), samplerId.bits);
 					self.pixel.binds.bind(GPU_BIND_SAMPLERS + i64(slotIndex), samplerId.bits);
+					self.touched = true;
 				case GpuCommand.SetPushConstants(slotIndex, stageMask, payloadIndex):
 					self.setPushConstants(slot, i64(slotIndex), stageMask, payloadIndex, cmdBuf);
+					self.touched = true;
 				case GpuCommand.SetViewport(x, y, width, height, minDepth, maxDepth):
 					self.setViewport(cb, x, y, width, height, minDepth, maxDepth);
 				case GpuCommand.SetScissor(x, y, width, height):
@@ -437,12 +443,17 @@ class VkEncoder {
 	private void setLayout(VkLayoutEntry layout) {
 		self.layout = layout;
 		self.rebind = self.boundLayout !== layout;
+		self.touched = true;
 		self.firstReads = layout.first.reads;
 		self.pixelReads = layout.pixel.reads;
 	}
 
 	/// Binds what changed since the last draw or dispatch and what the pipeline reads.
 	@inline private void prepareBindings(VkSubmitSlot slot, u32 bindPoint) {
+		if (!self.touched) {
+			return;
+		}
+		self.touched = false;
 		if (self.rebind || self.first.binds.needBinding(self.firstReads) || self.pixel.binds.needBinding(self.pixelReads)) {
 			self.bindLayout(slot, bindPoint);
 		}
@@ -472,17 +483,13 @@ class VkEncoder {
 			return;
 		}
 		binds.bound(stage.reads);
-		u32 offsets = 0;
-		if (stage.dynamic != 0) {
-			for b in stage.bindings {
-				if (stage.isDynamic(b)) {
-					self.dynamicOffsets[i64(offsets)] = u32(binds.offsets[b] & 0xFFFFFFFF);
-					offsets += 1;
-				}
-			}
+		Vector<i64> movable = stage.movable;
+		i64 offsets = movable.length;
+		for (i64 i = 0; i < offsets; i += 1) {
+			self.dynamicOffsets[i] = u32(binds.offsets[movable[i]] & 0xFFFFFFFF);
 		}
 		self.bindSet.set(0, stage.sets.sets[bound.set]);
-		vkCmdBindDescriptorSets(slot.commands, bindPoint, layout.handle, setNumber, 1, self.bindSet, offsets, offsets == 0 ? null : self.dynamicOffsets);
+		vkCmdBindDescriptorSets(slot.commands, bindPoint, layout.handle, setNumber, 1, self.bindSet, u32(offsets), offsets == 0 ? null : self.dynamicOffsets);
 	}
 
 	/// The number of the set that names what `binds` has for `stage`. It writes one if there is none.
@@ -491,7 +498,7 @@ class VkEncoder {
 		binds.fillKey(stage.bindings, stage.dynamic, self.key);
 		i64 at = sets.table.find(self.key);
 		if (at < 0) {
-			at = sets.take(self.gpu.device, stage, slot.finishedSerial);
+			at = sets.take(self.gpu.device, stage, slot.finishedSerial, slot.nextSerial);
 			self.writeSet(slot, sets.sets[at], binds, stage);
 			sets.table.keep(at, self.key);
 		}

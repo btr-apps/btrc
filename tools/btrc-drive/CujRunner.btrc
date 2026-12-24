@@ -10,7 +10,6 @@ import Library.Media.PngCodec;
 import Library.System.Clock;
 import Library.System.File;
 import Library.System.Path;
-import Library.Testing.Expect;
 import Library.Testing.UI.ImageDiff;
 import Library.Testing.UI.UiDriver;
 
@@ -28,6 +27,17 @@ public const i64 WAIT_DEFAULT_TIMEOUT_MS = 5000;
 
 /// How long a `wait` step sleeps between two looks at the app (`20`).
 const i64 WAIT_POLL_MS = 20;
+
+/// A journey through an app: its name and its steps, which `CujRunner.runCujScript` explains.
+public class CujScript {
+	public string name;
+	public Vector<Map<string, JSONValue>> steps;
+
+	CujScript(string name, Vector<Map<string, JSONValue>> steps) {
+		self.name = name;
+		self.steps = steps;
+	}
+}
 
 /// Visual verification and scripted Critical User Journey runner over `DriverClient` and `ImageDiff`.
 public class CujRunner {
@@ -80,30 +90,6 @@ public class CujRunner {
 		if (diffOutPath != null) {
 			validateDriverOutputPath(diffOutPath);
 			File.writeBytes(diffOutPath, PngCodec.encode(res.diffImage));
-		}
-		return res;
-	}
-
-	/// Asserts that at least `minChangedPixels` pixels differ between `beforePath` and `afterPath`.
-	public static ImageDiffResult assertVisualChange(string beforePath, string afterPath, i64 minChangedPixels, i32 channelTolerance = 0) {
-		if (minChangedPixels < 0) {
-			throw InvalidArgumentError("minChangedPixels must be non-negative");
-		}
-		ImageDiffResult res = CujRunner.diffPngFiles(beforePath, afterPath, null, channelTolerance);
-		if (res.changedPixels < minChangedPixels) {
-			throw AssertionError("assertVisualChange", f"changedPixels >= {minChangedPixels}", f"{res.changedPixels} ({res.changedFraction})", f"{beforePath} vs {afterPath}");
-		}
-		return res;
-	}
-
-	/// Asserts that at most `maxChangedPixels` pixels differ between `beforePath` and `afterPath`.
-	public static ImageDiffResult assertNoJump(string beforePath, string afterPath, i64 maxChangedPixels, i32 channelTolerance = 0) {
-		if (maxChangedPixels < 0) {
-			throw InvalidArgumentError("maxChangedPixels must be non-negative");
-		}
-		ImageDiffResult res = CujRunner.diffPngFiles(beforePath, afterPath, null, channelTolerance);
-		if (res.changedPixels > maxChangedPixels) {
-			throw AssertionError("assertNoJump", f"changedPixels <= {maxChangedPixels}", f"{res.changedPixels} ({res.changedFraction})", f"{beforePath} vs {afterPath}");
 		}
 		return res;
 	}
@@ -273,12 +259,16 @@ public class CujRunner {
 		if (ok) {
 			return (raw, true);
 		}
+		string? reason = JSON.asString(answer["reason"]);
+		if (wanted && reason != null) {
+			return (CujRunner.withStepFailure(raw, reason), false);
+		}
 		string what = sent != null ? f"{taken} of {sent} events" : (wanted ? "nothing" : "the input");
 		return (CujRunner.withStepFailure(raw, wanted ? f"the app took {what}" : f"the app took {what}, and the step expects it to take nothing"), false);
 	}
 
 	private static (JSONValue, bool) historyResult(JSONValue raw, string op) {
-		return JSON.asBool(raw) != false ? (raw, true) : (CujRunner.withStepFailure(raw, f"there was nothing to {op}"), false);
+		return JSON.asBool(raw) == true ? (raw, true) : (CujRunner.withStepFailure(raw, f"there was nothing to {op}"), false);
 	}
 
 	/// The node that a step names by `handle`, `tag` or `title`, or `null` when the app doesn't have it.
@@ -518,7 +508,9 @@ public class CujRunner {
 		return JSONValue.Object({"width": JSONValue.Int(sw), "height": JSONValue.Int(sh), "frames": JSONValue.Int(paths.length), "path": JSONValue.Text(outPath)});
 	}
 
-	private static (JSONValue, bool) executeStep(DriverClient client, Map<string, JSONValue> step) {
+	/// Does one step of a journey, and returns the app's answer and whether the step passed. A failed step's answer says
+	/// why in `assertion_error`.
+	public static (JSONValue, bool) executeStep(DriverClient client, Map<string, JSONValue> step) {
 		string op = CujRunner.reqStr(step, "op");
 		if (op == "ping") {
 			return (client.ping(), true);
@@ -627,7 +619,39 @@ public class CujRunner {
 		throw InvalidArgumentError(f"unsupported CUJ step op '{op}'");
 	}
 
-	/// Loads and executes a JSON CUJ script (`{"name": "...", "steps": [...]}` or `[...]`) against `client`.
+	/// Reads the journey in the file at `path`: `{"name": "...", "steps": [...]}` or `[...]`. Throws for a file that isn't
+	/// one, and for a step that can't fail although it is there to check something.
+	public static CujScript readCujScript(string path) {
+		JSONValue root = JSON.parse(File.readText(path));
+		Map<string, JSONValue>? fields = JSON.asObject(root);
+		string name = path;
+		if (fields != null) {
+			name = CujRunner.optStr(fields, "name") || path;
+			root = fields["steps"] || JSONValue.Null;
+		}
+		Vector<JSONValue>? items = JSON.asArray(root);
+		if (items == null) {
+			throw FormatError(f"CUJ script '{name}' must be a JSON array of steps, or an object with the array 'steps'");
+		}
+		if (items.isEmpty) {
+			throw FormatError(f"CUJ script '{name}' has no steps");
+		}
+		Vector<Map<string, JSONValue>> steps = Vector<Map<string, JSONValue>>(items.length);
+		for (i64 i = 0; i < items.length; i += 1) {
+			Map<string, JSONValue>? step = JSON.asObject(items[i]);
+			if (step == null) {
+				throw FormatError(f"CUJ step {i} must be a JSON object");
+			}
+			i64 atLeast = CujRunner.optInt(step, "minChanged") || 0;
+			if (CujRunner.reqStr(step, "op") == "diff" && CujRunner.optInt(step, "maxChanged") == null && atLeast < 1) {
+				throw FormatError(f"CUJ step {i} is a diff that can't fail: it needs 'maxChanged', or a 'minChanged' of at least 1");
+			}
+			steps.push(step);
+		}
+		return CujScript(name, steps);
+	}
+
+	/// Does the steps of a journey one after another. Returns what each of them answered, and whether all passed.
 	///
 	/// A step is an object with an `op`. An input step (`click`, `drag`, `text`, `key`, `scroll`, `events` and so on)
 	/// fails when the app doesn't take the input, unless it says `"dispatched": false`. Three steps check the app:
@@ -638,49 +662,23 @@ public class CujRunner {
 	///   `handle`. Without `expect` the node has to be visible, and with `"absent": true` it has to be gone.
 	/// - `{"op": "wait", "ms": 250}` sleeps. With what a `query` or `expect` step has instead of `ms`, it waits until
 	///   that holds, and fails after `timeoutMs`.
-	public static JSONValue runCujScript(DriverClient client, string scriptPath) {
-		JSONValue root = JSON.parse(File.readText(scriptPath));
-		string name = scriptPath;
-		Vector<JSONValue>? stepVals = JSON.asArray(root);
-		if (stepVals == null) {
-			Map<string, JSONValue>? obj = JSON.asObject(root);
-			if (obj == null) {
-				throw FormatError("CUJ script root must be a JSON object or array");
-			}
-			name = CujRunner.optStr(obj, "name") || scriptPath;
-			JSONValue? rawSteps = obj["steps"];
-			if (rawSteps == null) {
-				throw FormatError("CUJ script object missing 'steps' array");
-			}
-			stepVals = JSON.asArray(rawSteps);
-			if (stepVals == null) {
-				throw FormatError("CUJ script 'steps' must be an array");
-			}
-		}
-		if (stepVals.isEmpty) {
-			throw FormatError(f"CUJ script '{name}' has no steps");
-		}
-		Vector<JSONValue> results = Vector<JSONValue>(stepVals.length);
-		bool allPassed = true;
-		i64 failedSteps = 0;
-		for (i64 i = 0; i < stepVals.length; i += 1) {
-			Map<string, JSONValue>? stepObj = JSON.asObject(stepVals[i]);
-			if (stepObj == null) {
-				throw FormatError(f"CUJ step {i} must be a JSON object");
-			}
-			var (stepRes, stepOk) = CujRunner.executeStep(client, stepObj);
-			if (!stepOk) {
-				allPassed = false;
-				failedSteps += 1;
-			}
-			results.push(stepRes);
-		}
+	///
+	/// `{"op": "diff", "before": "a.png", "after": "b.png", "maxChanged": 0}` compares two pictures. It needs the most
+	/// pixels that may differ, or in `minChanged` the fewest that have to.
+	public static (JSONValue, bool) runCujScript(DriverClient client, CujScript script) {
 		Map<string, JSONValue> summary = Map<string, JSONValue>();
-		summary["name"] = JSONValue.Text(name);
+		Vector<JSONValue> results = Vector<JSONValue>(script.steps.length);
+		i64 failedSteps = 0;
+		for step in script.steps {
+			var (result, passed) = CujRunner.executeStep(client, step);
+			failedSteps += passed ? 0 : 1;
+			results.push(result);
+		}
+		summary["name"] = JSONValue.Text(script.name);
 		summary["steps"] = JSONValue.Int(results.length);
-		summary["passed"] = JSONValue.Bool(allPassed);
+		summary["passed"] = JSONValue.Bool(failedSteps == 0);
 		summary["failed_steps"] = JSONValue.Int(failedSteps);
 		summary["results"] = JSONValue.Array(results);
-		return JSONValue.Object(summary);
+		return (JSONValue.Object(summary), failedSteps == 0);
 	}
 }

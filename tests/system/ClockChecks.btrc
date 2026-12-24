@@ -1,0 +1,29 @@
+//! The clocks, which audio and frame code reads all the time.
+
+import Library.Core.Time.{Duration, Timer};
+import Library.System.Clock;
+import SystemChecks.Checks;
+
+public void checkClocks(Checks check) {
+	Stopwatch watch = Clock.stopwatch();
+	Deadline deadline = Clock.deadlineAfter(Duration.fromSeconds(60));
+	BudgetTimer budget = Clock.budgetTimer(Duration.fromSeconds(60));
+	i64 last = Clock.monotonicNanos();
+	bool inOrder = true;
+	i64 sum = 0;
+	i64 start = Runtime.allocationCount();
+	for (i32 i = 0; i < 1000; i += 1) {
+		i64 now = Clock.monotonicNanos();
+		inOrder = inOrder && now >= last;
+		last = now;
+		sum += (Clock.monotonicMillis() + Clock.realtimeNanos() + Clock.unixMillis() + Clock.unixSeconds()) & 1;
+		sum += (watch.elapsed().totalNanos + deadline.remaining().totalNanos + budget.remaining().totalNanos) & 1;
+	}
+	i64 made = Runtime.allocationCount() - start;
+	check.that(made == 0 && sum >= 0, f"reading a clock allocates nothing: {made}");
+	check.that(inOrder, "the monotonic clock never goes back");
+	check.that(Math.abs(Clock.realtimeNanos() / 1000000000 - Clock.unixSeconds()) <= 1 && Clock.unixSeconds() > 1700000000, "the time of day");
+	start = Clock.monotonicNanos();
+	Clock.sleepNanos(20000000);
+	check.that(Clock.monotonicNanos() - start >= 20000000, "a sleep is never short");
+}

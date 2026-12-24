@@ -14,6 +14,7 @@ import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.Resources;
 import Library.GPU.ShaderModule;
+import Library.GPU.SpirvReflect;
 import Library.GPU.VulkanDevice;
 import Library.GPU.VulkanFrames;
 import Library.GPU.VulkanHelpers;
@@ -49,6 +50,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 		table.features.independentBlend = gpu.limits.independentBlend;
 		table.features.vertexStorageWrites = gpu.limits.vertexStorageWrites;
 		table.features.pixelStorageWrites = gpu.limits.pixelStorageWrites;
+		table.features.preservesNaN = (gpu.limits.floatModes & floatModeBit(SPV_MODE_SIGNED_ZERO_INF_NAN_PRESERVE, 32)) != 0;
 		self.table = table;
 		self.objects = objects;
 		self.submits = queue;

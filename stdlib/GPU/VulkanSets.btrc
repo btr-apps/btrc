@@ -21,14 +21,14 @@ class VkSetTable {
 		self.sets = Vector<VkDescriptorSet>();
 	}
 
-	/// The number of a set to write. The GPU has finished with submission `finished`.
-	i64 take(VkDevice dev, VkStageLayout layout, i64 finished) {
-		i64 at = self.table.take(finished);
+	/// The number of a set to write for submission `serial`. The GPU has finished with submission `finished`.
+	i64 take(VkDevice dev, VkStageLayout layout, i64 finished, i64 serial) {
+		i64 at = self.table.take(finished, serial);
 		if (at >= 0) {
 			return at;
 		}
 		self.grow(dev, layout);
-		return self.table.take(finished);
+		return self.table.take(finished, serial);
 	}
 
 	private void grow(VkDevice dev, VkStageLayout layout) {
