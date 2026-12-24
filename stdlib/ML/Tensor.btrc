@@ -118,9 +118,7 @@ public class Tensor implements IFormattable {
 		if (src.length != n) {
 			throw InvalidArgumentError("fromData buffer length does not match shape product");
 		}
-		MemoryRange<f32> buf = MemoryRange.allocate<f32>(n);
-		buf.copyFrom(src);
-		return Tensor(shape, st, buf, n);
+		return Tensor(shape, st, src.clone(), n);
 	}
 
 	/// Creates a tensor of `shape` initialized with deterministic Gaussian noise `N(0, std^2)`.
@@ -279,9 +277,7 @@ public class Tensor implements IFormattable {
 
 	/// Deep copies this tensor.
 	public Tensor clone() {
-		MemoryRange<f32> copy = MemoryRange.allocate<f32>(self.elementCount);
-		copy.copyFrom(self.data);
-		return Tensor(self.dimensions, self.steps, copy, self.elementCount);
+		return Tensor(self.dimensions, self.steps, self.data.clone(), self.elementCount);
 	}
 
 	/// Reshapes to `newShape` (total element count must match).
@@ -290,9 +286,7 @@ public class Tensor implements IFormattable {
 		if (n != self.elementCount) {
 			throw InvalidArgumentError("reshape element count mismatch");
 		}
-		MemoryRange<f32> copy = MemoryRange.allocate<f32>(n);
-		copy.copyFrom(self.data);
-		return Tensor(newShape, st, copy, n);
+		return Tensor(newShape, st, self.data.clone(), n);
 	}
 
 	/// Transposes a 2D tensor `[M, N]` -> `[N, M]`.
