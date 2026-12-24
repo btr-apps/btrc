@@ -40,15 +40,12 @@ An object with two names has one field: a proof ends where a field of its name i
 Another thread changes no object that this one can read: @send refuses that, and what two threads do share
 is read by a call. The rules say nothing about two cases. A native library that runs a closure on a thread of
 its own has to keep to this by itself (externCbNew in bindings.btrd). And live reload puts new code beside old
-code that still runs, so a class whose fields change, or that starts to assign one, needs a restart.
+code that still runs, so live.py starts the program again after an edit that these rules rest on.
 """
 
-
 from . import layout, releases
-from .features import TYPE
 from .flow_analysis import declared, every, variable
 from .inference import Core
-from .loader import VALUE
 from .symbol_table import Local, Types, UserType, Word, value_parts
 
 
@@ -77,23 +74,13 @@ def field(node: Core) -> tuple[Core | None, str]:
     return next((v for p, v in zip(parameters, node.values) if name and p.takes == "value"), None), name
 
 
-def runs_methods(types: Types, node: Core) -> bool:
-    """Whether an expression is given a type with a value and can run the type's methods: its result isn't
-    made of the type, and the value isn't a plain number."""
-    feature = node.feature
-    return feature.kind == VALUE and any(
-        each.takes == TYPE and each.of not in feature.result for each in feature.parameters) and any(
-        each.takes == "value" and (isinstance(type := types[value.type], UserType) or type.arguments or type.abstract)
-        for each, value in zip(feature.parameters, node.values))
-
-
 def runs_other_code(types: Types, node: Core) -> bool:
     """Whether a node can run code of the program's that isn't in it, by the rules above."""
     feature, language = node.feature, node.feature.language
     makes = {*language.cell.effects} if language.cell else set()
     if (feature.callable == "apply" or feature.default_argument or {*feature.effects} - {language.error_effect}
             or feature.callable == "statements" and (node.closure or {}).get("captures")
-            or any(each.boxed for each in declared(node)) or runs_methods(types, node)
+            or any(each.boxed for each in declared(node)) or releases.methods(types, node)
             or any(releases.is_weak_expr(types, node.values[place]) for place, _ in feature.assigns)):
         return True
     if feature.callable in ("reference", "bound", "statements") or (parts := call_parts(node)) is None:
@@ -127,9 +114,17 @@ def number(types: Types, name: str) -> bool:
         type, UserType)) and all(number(types, each) for each in releases.inside(type))
 
 
-def replaces(types: Types, node: Core) -> bool:
-    """Whether what a node runs can replace an object in the place that the node was given it from."""
-    return any(each.feature.assigns or runs_other_code(types, each) for each in every(node))
+def replaces(types: Types, code: Core | list) -> bool:
+    """Whether what `code` runs can replace an object in the place that it was read from."""
+    return any(each.feature.assigns or runs_other_code(types, each) for each in every(code))
+
+
+def holder(types: Types, core: Core) -> tuple[str, Core] | None:
+    """The object that an assignment writes to, if finding the value could end it."""
+    if core.feature.setter_for is not None:
+        return releases.owner(types, core, 0) if replaces(types, core.values[1:]) else None
+    return next((releases.owner(types, core, place, False) for place, value in core.feature.assigns
+                 if value is not None and replaces(types, core.values[value])), None)
 
 
 def ends_objects(types: Types, code) -> bool:
@@ -143,6 +138,8 @@ def ends_objects(types: Types, code) -> bool:
                 local = each if isinstance(each, Local) else variable(each)
                 if local.boxed if local is not None else calls and replaces(types, node):
                     return True
+        if (held := holder(types, node)) is not None and not releases.quiet(types, held[1].type):
+            return True
         for each in releases.ended(types, node):
             made = each if isinstance(each, Core) else next(
                 (releases.source(types, value) for parameter, value in zip(node.feature.parameters, node.values)

@@ -19,6 +19,7 @@ import contextlib
 import hashlib
 
 from . import closure_emit, flow_analysis, layout, loop_reads, ownership
+from .changes import holder
 from .effects import origin
 from .inference import Core
 from .lexer import unescape
@@ -48,22 +49,22 @@ class Writer(Control):
                  own: dict | None = None):
         self.target, self.types, self.enclosing = target, types, enclosing
         self.borrowed_locals, self.emit_lines, self.profile_tpl = borrowed, emit_lines, profile_tpl
-        self.live = emit_lines or bool(profile_tpl)  # its code can be replaced, by a patch from a build with lines
         self.includes, self.uses, self.needs, self.entries = set(), set(), {}, {}
         self.released, self.item_number, self.closures, self.closure_count = False, "", [], 0
         self.raw_cell, self.in_inline, self.in_weak, self.own, self.placed = False, False, False, own or {}, True
         self.skip_weak_id, self.current_word, self.struct_info = 0, None, None
-        self.fails: set[tuple[str, int]] = set()  # what makes it throw: functions of its file, or ("", 0)
+        # What makes it throw: functions of its file, or ("", 0). A build with lines can be a live patch, which can.
+        self.fails: set[tuple[str, int]] = {("", 0)} if emit_lines or profile_tpl else set()
         self.begin()
 
     def begin(self) -> None:
         """Starts a function, which has its own names, scopes, handlers and contracts."""
         self.counts, self.scopes, self.statements, self.loops = {}, [], [([], [])], [(0, 0, False)]
-        self.return_type, self.temporaries, self.hoisted, self.handlers = None, 0, set(), []
+        self.return_type, self.temporaries, self.hoisted, self.handlers = None, 0, {}, []
         self.preconditions, self.postconditions, self.pre_done = [], [], False
         self.pending_locals, self.defer_locals, self.env_map, self.boxed_active = [], False, {}, set()
         self.fn_params, self.saved_emitted, self.fn_hooks, self.fn_leave = [], {}, [], []
-        self.fn_entered, self.failing, self.copies = False, False, {}
+        self.fn_entered, self.failing, self.copies, self.held, self.moved = False, False, {}, {}, None
 
     @contextlib.contextmanager
     def within(self, core: Core, name: str | None = None):
@@ -92,7 +93,7 @@ class Writer(Control):
                        self.own)
         inner.includes, inner.uses, inner.needs, inner.entries = self.includes, self.uses, self.needs, self.entries
         inner.closures, inner.closure_count, inner.placed = self.closures, self.closure_count, self.placed
-        inner.in_inline, inner.in_weak, inner.current_word, inner.live = self.in_inline, self.in_weak, self.current_word, self.live
+        inner.in_inline, inner.in_weak, inner.current_word = self.in_inline, self.in_weak, self.current_word
         return inner
 
     def declaration(self, core: Core) -> tuple[str, dict, dict, list]:
@@ -151,7 +152,7 @@ class Writer(Control):
                                 if (i := feature.by_name.get(s.name)) is not None)):
                     self.statements.append(([], []))
                     filled = {(s.name, s.named, s.prefix, s.separator): self.slot(core, s)[0] for s in template.slots}
-                    before, after = self.statements.pop()
+                    before, after = self.statement()
                     if (before or after) and clean_key not in emit.named:
                         raise CheckError(core.word, "E0143", f"target '{self.target.name}' doesn't support "
                                          f"'{feature.label}' with hoisted expressions")
@@ -180,6 +181,8 @@ class Writer(Control):
             self.current_word = prev_word
 
     def emit_core(self, core: Core) -> tuple[str, int, str]:
+        if id(core) in self.held:
+            return self.local(self.held[id(core)]), 0, ""
         called = self.target.calls.get(core.feature.name)
         if called and "names" in (core.values[called[0]] or ()):
             # Only a function that the target supplies has the names of its parameters in its
@@ -209,6 +212,8 @@ class Writer(Control):
             return closure_emit.emit_callable(self, core, emit)
         if core.feature.kind != VALUE and (boxed := closure_emit.emit_boxed_stmt(self, core, emit)) is not None:
             return boxed
+        if (held := holder(self.types, core)) is not None and id(held[1]) not in self.held:
+            return ownership.hold(self, core, *held)
         if core.feature.assigns and is_weak_expr(self.types, core.values[core.feature.assigns[0][0]]):
             return ownership.emit_weak_assign(self, core)
         if core.feature.handles is not None:
@@ -237,13 +242,8 @@ class Writer(Control):
                 if (core.feature.annotation("terminates") is not None and not (err and err in core.feature.effects)
                         and (ret := self.emit_return(core, emit)) is not None):
                     return ret
-            if cleanup is not None:  # evaluate slots once, then pick cleanup or plain exit template
-                filled = {(s.name, s.named): self.slot(core, s)[0] for s in template.slots}
-                text = cleanup.fill(lambda s: filled[(s.name, s.named)] if (s.name, s.named) in filled
-                                    else self.slot(core, s)[0])
-                if self.released:
-                    return text, 0, ""
-                return template.fill(lambda s: filled[(s.name, s.named)]), template.precedence, template.operator
+            if cleanup is not None:
+                return self.emit_exit(core, template, cleanup)
             if template.passthrough:
                 return ownership.maybe_weak_load(self, core, self.slot(core, template.slots[0]))
             ctor_box = core.feature.annotation("constructor") is not None and any(p.boxed for p in self.fn_params)
@@ -278,8 +278,8 @@ class Writer(Control):
                 return (self.item_number if slot.name == "n" else self.enclosing if slot.name == "enclosing"
                         else self.visit_slot(core) if slot.name == "visit"
                         else slot.separator.join(self.unwind(core.feature.exits))), 0, ""
-            if slot.name == "check":  # effect_graph.forward chooses. Live code can be replaced
-                names = ["failed"] if self.live else ["failed", "never"] if self.fails else ["never"]
+            if slot.name == "check":  # effect_graph.forward chooses
+                names = ["failed", "never"] if self.fails else ["never"]
                 return "\0".join(self.fill(self.handler_emit().named[each]) for each in names).join(
                     ["\0", "\0"] if len(names) > 1 else ["", ""]), 0, ""
             if slot.name == "preconditions":
@@ -321,7 +321,7 @@ class Writer(Control):
                 core, parameter, each, slot)[0]
             self.item_number = prev_num
             if is_stmt:  # a statement: its temporaries are declared before it and released after it
-                before, after = self.statements.pop()
+                before, after = self.statement()
                 text = "\n".join([*before, text, *after]) if text else text
                 if (self.emit_lines and "\n" in slot.separator and isinstance(each, Core) and text
                         and (tok := origin(each.word)) >= 0):
@@ -408,7 +408,7 @@ class Writer(Control):
                 flow_analysis.declared(core))
             source, stored = self.source(value), (not self.in_weak and not borrow_decl) and (
                 parameter.has("retains") or parameter.has("result"))
-            hoisted = id(source) in self.hoisted
+            hoisted = id(source) in self.hoisted or id(value) in self.held
             static_fn = source.feature.callable == "statements" and not source.closure["captures"]
             new = False if (hoisted or static_fn) else (
                 owns(source.feature) or is_weak_expr(self.types, source))
@@ -418,9 +418,10 @@ class Writer(Control):
                 source.feature.annotation("lvalue") is not None
                 and not any(isinstance(each, Local) and not each.boxed for each in source.values)
                 and loop_reads.loses(self, core, source))))
-            if stored and not new and source.feature.parameters:  # what takes nothing, like `null`, has no reference
-                text, precedence, operator = self.type(type.name, "retain", text), 1, ""
-            elif not stored and (new or from_field):
+            if stored:  # what takes nothing, like `null`, has no reference
+                if not new and source.feature.parameters and not ownership.moves(self, core, parameter, source):
+                    text, precedence, operator = self.type(type.name, "retain", text), 1, ""
+            elif new or from_field:
                 text, precedence, operator = self.hold_temp(type.name, text, from_field), 1, ""
         binary, family = self.target.binary, self.target.binary[operator][1] if operator else None
         clarified = any((binary[beside][1], family) in self.target.clarify

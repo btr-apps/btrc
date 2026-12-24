@@ -3,30 +3,15 @@
 import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Memory;
+import Library.Core.Storage;
 import Library.Core.Thread;
 
-/// Single-slot result holder shared between `Task<T>` and its background worker thread.
-class TaskBox<T> {
-	Address<T> slot;
-	i64 count = 0;
-
-	TaskBox(Address<T> slot) {
-		self.slot = slot;
-	}
-
-	~TaskBox() {
-		Memory.destroy(self.slot, self.count);
-		Memory.free(self.slot);
-		self.count = 0;
-	}
-}
-
-/// A background task producing a value of type `T`.
+/// A background task producing a value of type `T`. `box` has room for the value, which the task's thread puts there.
 public class Task<T> {
 	private Address<ThreadSlot> handle;
-	private TaskBox<T> box;
+	private Storage<T> box;
 
-	Task(Address<ThreadSlot> handle, TaskBox<T> box) {
+	Task(Address<ThreadSlot> handle, Storage<T> box) {
 		self.handle = handle;
 		self.box = box;
 	}
@@ -38,13 +23,9 @@ public class Task<T> {
 
 	/// Starts `entry` on a new background thread.
 	@blocking(spawn) @allocates public static Task<T> start(@send Function<T()> entry) {
-		Address<T>? allocated = Memory.allocateZeroed<T>(1);
-		if (allocated == null) {
-			throw OutOfMemory(1);
-		}
-		TaskBox<T> box = TaskBox<T>(allocated);
+		Storage<T> box = Storage.withRoom<T>(1);
 		Address<ThreadSlot>? started = Thread.start(() => {
-			Memory.initialize(box.slot, 0, entry());
+			Memory.initialize(box.start, 0, entry());
 			box.count = 1;
 		});
 		if (started == null) {
@@ -62,7 +43,7 @@ public class Task<T> {
 		if (self.box.count == 0) {
 			throw StateError("task produced no result");
 		}
-		return Memory.read(self.box.slot, 0);
+		return Memory.read(self.box.start, 0);
 	}
 }
 

@@ -9,8 +9,8 @@ Member weakMember(Member member);
 @irreducible("@weak type name = value;") @weak(object) @effect(allocates)
 Statement weakDeclare<T>(Type<T> type, @declares Variable<T> name, T value);
 
-/// Declares that a class owns `count` initialized elements of type `T` starting at `start`,
-/// so the cycle collector visits them when `T` is reference counted.
+/// Declares that a class owns `count` initialized elements of type `T` starting at `start`. They are to it what its fields
+/// are: the cycle collector visits them, and they end with the object, after every destructor that can still read them.
 @irreducible("@trace(start, count);")
 Member traceBuffer<O : object, T, C : integer>(@self O self, @trace @memberOf(O) Field<Address<T>> start,
 	@memberOf(O) Field<C> count);

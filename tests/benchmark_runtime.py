@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = """import Library.Core.Collections.Array;
 import Library.Core.Collections.Deque;
 import Library.Core.Collections.FlatIntMap;
+import Library.Core.Bytes.CodecOps;
 
 class Node {
 	public i64 id;
@@ -42,8 +43,12 @@ i64 run(string name, i64 items, i64 rounds) {
 	Vector<string> texts = words.clone();
 	Array<i64> array = Array<i64>(items, 0);
 	Map<string, i64> counts = Map<string, i64>();
+	for word in words { counts[word] = 0; }
 	FlatIntMap flat = FlatIntMap();
 	Deque<i64> queue = Deque<i64>();
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(items * 64);
+	MemoryRange<u8> others = MemoryRange.allocate<u8>(items * 64);
+	bytes.fill(17);
 	for (i64 round = 0; round < rounds; round += 1) {
 		if (name == "new object") {
 			for (i64 i = 0; i < items; i += 1) { sum += Node(i + round).id; }
@@ -83,6 +88,20 @@ i64 run(string name, i64 items, i64 rounds) {
 		} else if (name == "Map set") {
 			for word in words { counts[word] = round; }
 			sum += counts.length;
+		} else if (name == "Map get") {
+			for word in words { sum += counts[word] || 1; }
+		} else if (name == "new map") {
+			for (i64 i = 0; i < items; i += 1) {
+				Map<i64, i64> made = {};
+				made[i] = round;
+				sum += made.length;
+			}
+		} else if (name == "f-string") {
+			for (i64 i = 0; i < items; i += 1) { sum += f"item {i} of {items}".length; }
+		} else if (name == "text + text") {
+			for word in words { sum += (word + " more").length; }
+		} else if (name == "find text") {
+			sum += words.indexOf(words[items - 1]);
 		} else if (name == "FlatIntMap set") {
 			for (i64 i = 0; i < items; i += 1) { flat[i] = round; }
 			sum += flat.getOr(round % items, 0);
@@ -93,6 +112,22 @@ i64 run(string name, i64 items, i64 rounds) {
 			for (i64 i = 0; i < items; i += 1) { numbers[i] = ((i + round) * 7919) % 10007; }
 			numbers.sort();
 			sum += numbers[0];
+		} else if (name == "xor 64 bytes") {
+			for (i64 i = 0; i < items * 64; i += 8) {
+				CodecOps.writeU64LE(others, i, CodecOps.readU64LE(others, i) ^ CodecOps.readU64LE(bytes, i));
+			}
+			sum += i64(others[round % items]);
+		} else if (name == "add 16 u32 BE") {
+			u32 total = 0;
+			for (i64 i = 0; i < items * 64; i += 4) { total += CodecOps.readU32BE(bytes, i); }
+			sum += i64(total);
+		} else if (name == "add 21 u24 LE") {
+			u32 total = 0;
+			for (i64 i = 0; i + 3 <= items * 64; i += 3) { total += CodecOps.readU24LE(bytes, i); }
+			sum += i64(total);
+		} else if (name == "copy 64 bytes") {
+			others.tryCopyRange(0, bytes, 0, items * 64);
+			sum += i64(others[round % items]);
 		}
 	}
 	return sum;
@@ -104,7 +139,8 @@ void main() {
 }
 """
 CASES = ("new object", "new chain", "new vector", "Vector push", "Vector set number", "Vector set object",
-         "Vector set string", "Array set number", "Map set", "FlatIntMap set", "Deque turn", "sort")
+         "Vector set string", "Array set number", "Map set", "Map get", "new map", "f-string", "text + text", "find text",
+         "FlatIntMap set", "Deque turn", "sort", "xor 64 bytes", "add 16 u32 BE", "add 21 u24 LE", "copy 64 bytes")
 BUILD = """import json, sys
 from btrc.build import build
 made = build(sys.argv[1], sys.argv[2], jobs=int(sys.argv[3]), profile="release")

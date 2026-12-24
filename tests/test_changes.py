@@ -354,12 +354,15 @@ i32 read(Holder h) {{
                      "if (!(h.list.length < 4 || h.shorten() != 0)) { return h.list[3]; }",
                      "return h.list.length >= 4 ? (h.shorten() == 0 ? h.list[3] : 1) : -1;",
                      "while (h.list.length >= 4 && h.shorten() == 0) { return h.list[3]; }",
-                     "if (h.list.length >= 4) { h.list[3] = h.shorten(); }",
+                     "if (h.list.length >= 4) { h.list[3] = emptied(h.list); }",
                      "if (h.list.length >= 4) { return h.shorten() + h.list[3]; }",
                      "if (h.list.length >= 4) { return add(h.shorten(), h.list[3]); }",
                      "for (i64 i = 0; i < h.list.length; i += i64(h.shorten())) { h.made += i64(h.list[i + 3]); }"):
             with self.subTest(code=code):
-                self.caught(f"i32 add(i32 a, i32 b) {{ return a + b; }}\ni32 read(Holder h) {{ {code} return -1; }}\n")
+                self.caught("i32 add(i32 a, i32 b) { return a + b; }\ni32 emptied(Vector<i32> v) { v.clear(); return 0; }\n"
+                            f"i32 read(Holder h) {{ {code} return -1; }}\n")
+        # An assignment keeps the list that it started with, which still has its four items.
+        self.caught("i32 read(Holder h) { if (h.list.length >= 4) { h.list[3] = h.shorten(); } return -1; }\n", "-1")
 
     def test_a_later_operand_that_changes_what_an_earlier_one_reads(self):
         """C can run what is written later first, so the index before it is checked where it runs."""

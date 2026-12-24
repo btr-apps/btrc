@@ -457,9 +457,11 @@ public class QaSuite {
 		if (stateName.isEmpty) {
 			throw InvalidArgumentError("stateName must not be empty");
 		}
-		if (self.stateSet.add(stateName)) {
+		if (!self.stateSet.has(stateName)) {
+			Vector<QaEdge> edges = Vector<QaEdge>();
+			self.stateSet.add(stateName);
 			self.stateList.push(stateName);
-			self.outgoing[stateName] = Vector<QaEdge>();
+			self.outgoing[stateName] = edges;
 		}
 		return self;
 	}

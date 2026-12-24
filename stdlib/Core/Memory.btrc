@@ -3,32 +3,40 @@
 
 /// Memory by its address. The target supplies each of these.
 class Memory {
-	/// Zeroed memory for `count` values, or `null` when allocation fails or overflows.
-	@allocates @native static Address<T>? allocateZeroed<T>(i64 count);
-
 	/// How many heap allocations the calling thread has made so far. Another thread's allocations never change it.
 	@realtime @native static i64 allocationCount();
 
-	/// Gives memory back. Nothing may use it after this.
-	@native static void free<T>(Address<T> start);
+	/// A new object of class `O` with zeroed room for `count` values of type `T` in the same block, or `null` when there
+	/// is no memory for it. Its fields have their initial values, except that `start`, which `O` must have as an
+	/// `Address<T>`, is where the room begins: no constructor runs.
+	///
+	/// With a `count` of 0 it is the one constant object of `O` that has no room and zero in every field. That one takes
+	/// no memory and never ends, and nothing may write to it.
+	@allocates @native static O? allocateObject<O : object, T>(i64 count);
 
 	/// The value in a slot.
 	@native static T read<T>(Address<T> start, i64 index);
 
-	/// Moves the value out of a slot, which is empty afterwards: nothing is retained or released.
-	@native static T take<T>(Address<T> start, i64 index);
+	/// Moves the value out of a slot: nothing is retained or released. A slot for values that hold references is zero
+	/// afterwards if `leaveZero` says so. If not, it still has the old value, and the caller has to fill it at once.
+	@native static T moveOut<T>(Address<T> start, i64 index, bool leaveZero);
+
+	/// Moves the value out of a slot, and leaves one for values that hold references zero, as new memory is, so that it
+	/// can end with the others.
+	@inline @noThrow static T take<T>(Address<T> start, i64 index) {
+		return Memory.moveOut(start, index, true);
+	}
 
 	/// Puts a value in an empty slot: nothing is released.
 	@native static void initialize<T>(Address<T> start, i64 index, T value);
 
 	/// Replaces the value in a full slot, and releases the object that the slot referred to.
 	@inline @noThrow static void write<T>(Address<T> start, i64 index, T value) {
-		T old = Memory.take(start, index);
+		T old = Memory.moveOut(start, index, false);
 		Memory.initialize(start, index, value);
 	}
 
-	/// Ends the values in the first `count` slots. In a destructor's own code they end after the destructor, one after
-	/// another, so a deep tree doesn't grow the stack.
+	/// Ends the values in the first `count` slots.
 	@native static void destroy<T>(Address<T> start, i64 count);
 
 	/// The address `count` slots further on.
@@ -43,15 +51,18 @@ class Memory {
 	/// Runs the cycle collector and returns how many unreachable cyclic objects were freed.
 	@blocking(compute) @native static i64 collectCycles();
 
-	/// Atomically loads the scalar value in `cell` with `order`.
-	@realtime @native static T atomicLoad<T : scalar>(Address<AtomicCell<T>> cell, i32 order);
+	/// The initial value of a cell.
+	@realtime @native static AtomicCell<T> cellOf<T : scalar>(T value);
+
+	/// Atomically loads the scalar value in `cell` with `order`. Here and below `cell` is a field or a slot itself.
+	@realtime @native static T atomicLoad<T : scalar>(AtomicCell<T> cell, i32 order);
 
 	/// Atomically stores `value` into `cell` with `order`.
-	@realtime @native static void atomicStore<T : scalar>(Address<AtomicCell<T>> cell, T value, i32 order);
+	@realtime @native static void atomicStore<T : scalar>(AtomicCell<T> cell, T value, i32 order);
 
 	/// Atomically replaces `cell` with `desired` when its value equals `expected`, returning whether it swapped.
-	@realtime @native static bool atomicCompareExchange<T : scalar>(Address<AtomicCell<T>> cell, T expected, T desired, i32 order);
+	@realtime @native static bool atomicCompareExchange<T : scalar>(AtomicCell<T> cell, T expected, T desired, i32 order);
 
 	/// Atomically adds `delta` to `cell` (two's-complement wrap) and returns the previous value.
-	@realtime @native static T atomicFetchAdd<T : integer>(Address<AtomicCell<T>> cell, T delta, i32 order);
+	@realtime @native static T atomicFetchAdd<T : integer>(AtomicCell<T> cell, T delta, i32 order);
 }

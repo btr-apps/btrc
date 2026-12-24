@@ -1,0 +1,120 @@
+//! RoundedBox: which pixels of a picture a box with round corners covers, row by row.
+
+import Library.Core.Math;
+
+/// How much closer to the outline than a row's limits say a pixel may be, in pixels, so that rounding never matters.
+const f64 PIXEL_SLACK = 1.0 / 64.0;
+
+/// The pixels of one row that a box covers, from `start` to `end`. Those from `runStart` to `runEnd` look the same:
+/// they are inside of the border, or next to a straight part of the outline. `distance` holds for all of them.
+struct BoxRow {
+	i64 start;
+	i64 runStart;
+	i64 runEnd;
+	i64 end;
+	f64 distance;
+	/// How far the row is below the middle of the box.
+	f64 below;
+
+	@realtime BoxRow(i64 start, i64 runStart, i64 runEnd, i64 end, f64 distance, f64 below) {
+		self.start = start;
+		self.runStart = runStart;
+		self.runEnd = runEnd;
+		self.end = end;
+		self.distance = distance;
+		self.below = below;
+	}
+}
+
+/// A box with round corners, in the units of the layout, and the part of the picture that it can touch, in pixels.
+struct RoundedBox {
+	f64 middleX = 0.0;
+	f64 middleY = 0.0;
+	f64 halfWidth = 0.0;
+	f64 halfHeight = 0.0;
+	f64 radius = 0.0;
+	f64 borderWidth = 0.0;
+	/// How many pixels a unit has, and how many units a pixel.
+	f64 scale = 1.0;
+	f64 pixel = 1.0;
+	i64 left = 0;
+	i64 top = 0;
+	i64 right = 0;
+	i64 bottom = 0;
+
+	/// The box at `(x, y)`, seen through the pixels from `(left, top)` to `(right, bottom)`. It touches none when a
+	/// number isn't finite or a side isn't positive.
+	@realtime RoundedBox(f64 x, f64 y, f64 width, f64 height, f64 radius, f64 borderWidth, f64 scale, i64 left, i64 top, i64 right, i64 bottom) {
+		if (!Math.isFinite(x + width) || !Math.isFinite(y + height) || !Math.isFinite(radius) || !Math.isFinite(borderWidth) || width <= 0.0 || height <= 0.0) {
+			return;
+		}
+		self.halfWidth = width * 0.5;
+		self.halfHeight = height * 0.5;
+		self.middleX = x + self.halfWidth;
+		self.middleY = y + self.halfHeight;
+		self.radius = Math.min(Math.max(0.0, radius), Math.min(self.halfWidth, self.halfHeight));
+		self.borderWidth = borderWidth;
+		self.scale = scale;
+		self.pixel = 1.0 / scale;
+		self.left = left;
+		self.right = right;
+		self.top = i64(Math.clamp(Math.floor(y * scale) - 1.0, f64(top), f64(bottom)));
+		self.bottom = i64(Math.clamp(Math.ceil((y + height) * scale) + 1.0, f64(top), f64(bottom)));
+	}
+
+	/// How far the middle of a pixel is from the outline, `below` the middle of the box: less than 0 inside of it.
+	@inline @realtime f64 distanceAt(i64 x, f64 below) {
+		return self.distance((f64(x) + 0.5) / self.scale - self.middleX, below);
+	}
+
+	@inline @realtime private f64 distance(f64 beside, f64 below) {
+		f64 qx = Math.absFloat(beside) - self.halfWidth + self.radius;
+		f64 qy = Math.absFloat(below) - self.halfHeight + self.radius;
+		return Math.hypot(Math.max(qx, 0.0), Math.max(qy, 0.0)) + Math.min(Math.max(qx, qy), 0.0) - self.radius;
+	}
+
+	/// Whether the border is what shows at this distance from the outline.
+	@inline @realtime bool isBorder(f64 distance) {
+		return self.borderWidth > 0.0 && distance > -self.borderWidth;
+	}
+
+	/// How much of a pixel at this distance from the outline the box covers, from 0 to 1.
+	@inline @realtime f64 coverage(f64 distance) {
+		return Math.clamp(0.5 - distance / self.pixel, 0.0, 1.0);
+	}
+
+	/// Half the width of the row where the distance from the outline is less than `limit`, or less than 0 if it never
+	/// is. `past` is how far the row is past the middle of the corners.
+	@realtime private f64 reach(f64 past, f64 limit) {
+		f64 most = limit + self.radius;
+		if (past > most) {
+			return -1.0;
+		}
+		return past <= 0.0 ? self.halfWidth + limit : self.halfWidth - self.radius + Math.sqrt(most * most - past * past);
+	}
+
+	@realtime private i64 pixelFrom(f64 beside) {
+		return i64(Math.clamp(Math.ceil((self.middleX + beside) * self.scale - 0.5), f64(self.left), f64(self.right)));
+	}
+
+	/// The pixels of the row `y` of the picture.
+	@realtime BoxRow rowAt(i64 y) {
+		f64 below = (f64(y) + 0.5) / self.scale - self.middleY;
+		f64 past = Math.absFloat(below) - self.halfHeight + self.radius;
+		f64 slack = PIXEL_SLACK * self.pixel;
+		f64 covered = self.reach(past, 0.5 * self.pixel + slack);
+		if (covered < 0.0) {
+			return BoxRow(self.left, self.left, self.left, self.left, 0.0, below);
+		}
+		i64 start = self.pixelFrom(-covered);
+		i64 end = Math.max(start, self.pixelFrom(covered));
+		f64 inside = self.reach(past, -Math.max(0.5 * self.pixel, self.borderWidth) - slack);
+		f64 straight = self.halfWidth - self.radius + Math.min(past, 0.0) - slack;
+		f64 same = Math.max(inside, straight);
+		if (same < 0.0) {
+			return BoxRow(start, end, end, end, 0.0, below);
+		}
+		i64 runStart = Math.clamp(self.pixelFrom(-same), start, end);
+		return BoxRow(start, runStart, Math.clamp(self.pixelFrom(same), runStart, end), end, self.distance(0.0, below), below);
+	}
+}

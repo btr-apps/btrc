@@ -589,7 +589,9 @@ annotation result;
 /// Effect tag(s) produced by an irreducible feature, carried by a declaration/member/signature wrapper,
 /// or attached to a `@synthesized(cell)` parameter for mutable-capture tracking. When a wrapper
 /// takes code parameters whose features also carry @effect, each child's label specializes that
-/// effect family as `family:label` (for example `blocks:io`).
+/// effect family as `family:label` (for example `blocks:io`). An expression with the error effect runs
+/// the methods of the interface that it takes as a type: on its value, and on the values in that. So it
+/// has the effects of those methods, and none when no value of that type can have one.
 @on(feature, value) @takes(1, any)
 annotation effect;
 

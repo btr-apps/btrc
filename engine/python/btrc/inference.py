@@ -75,10 +75,7 @@ class Core:
         """What a parameter expects here: (True, a type), or (False, what is known of it) while a
         type parameter in it has no type yet. A feature's type parameter can be a type parameter
         of the function it calls, which has a type in its turn."""
-        if wanted in self.generics:
-            if wanted not in self.types:
-                return False, wanted
-            wanted = self.types[wanted]
+        for _ in range(2):
             if wanted in self.generics:
                 if wanted not in self.types:
                     return False, wanted
@@ -332,11 +329,7 @@ class Inference:
         """Puts each expression that the overload converts inside its @coercion features. One with
         none is a narrowed variable that is read as it is."""
         for value, conversion in core.converted:
-            made = value if conversion is not None else value.values[0]
-            for feature, types in conversion or []:
-                made = Core(feature, [made], value.word)
-                made.types = types
-                made.type = made.resolve(feature.result)[1]
+            made = value.values[0] if conversion is None else self.closures.wrap_implicit(value, conversion)
             core.values = [made if each is value else [made if one is value else one for one in each]
                            if isinstance(each, list) else each for each in core.values]
         core.converted = ()
@@ -388,16 +381,10 @@ class Inference:
             known, type = core.resolve(wanted)
             if known and isinstance(value, Word):
                 self.literal(core, value, self.types[type])
-            elif known and (value.category is None or value.category in self.types[type].categories):
-                self.infer(value, type)
-            elif known:  # the expression gets a type that a @coercion feature makes this one from
-                found = self.through(type, value.category, value.word)
-                if found is None:
-                    raise self.unexpected(value, type)
-                feature, types, source = found
-                self.infer(value, source)
-                core.converted += ((value, [(feature, types)]),)
-                self.convert(core)
+            elif known:
+                if through := self.closures.settle(self, value, type):
+                    core.converted += ((value, [through]),)
+                    self.convert(core)
             elif core.pending is not None and set(core.unbound(type)) <= set(core.unbound(core.pending)):
                 core.deferred.append((wanted, value))
             else:

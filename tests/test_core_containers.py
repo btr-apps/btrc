@@ -264,7 +264,7 @@ void run() {
 """)
 
     def test_a_vector_that_is_replaced_or_dropped(self):
-        self.prints(["1: 9 ", "2: 9 ", "replaced", "3: 0"], "", """
+        self.prints(["1: 9 ", "2: 9 ", "replaced", "3: 1"], "", """
 class Owner { public Vector<Item> items = []; }
 void run() {
 	Owner owner = Owner();
@@ -488,14 +488,15 @@ void run() {
 
 
 class TheCollector(Containers):
-    """The cycle collector can start at any release, and it runs the destructors of what it finds."""
+    """The cycle collector runs the destructors of what it finds, so it starts only where an object or a function value is
+    made, and not at a release halfway through a method."""
 
-    def test_a_vector_that_the_collector_changes_while_it_gives_up_a_value(self):
-        # A release makes its object a candidate, and enough candidates start the collector. So one of these rounds
-        # starts it inside the call, where the destructor of an object that was lost changes the same list.
+    def test_the_collector_waits_until_a_vector_has_given_up_a_value(self):
+        # A release makes its object a candidate, and enough candidates make a collection due. So in one of these rounds
+        # it is due inside the call. The destructor of an object that was lost changes the same list, after the call.
         for call, left in (("pop()", "1 "), ("removeAt(0)", "4 "), ("swapRemove(0)", "2 ")):
             with self.subTest(call=call):
-                self.prints([f"inside true, wrong 0, left {left}"], "", f"""
+                self.prints([f"inside false, wrong 0, left {left}"], "", f"""
 class Round {{
 	public bool calling = false;
 	public bool inside = false;
@@ -532,12 +533,10 @@ void run() {{
 	string left = "";
 	for (i64 candidates = 200; candidates < 270; candidates += 1) {{
 		Round round = play(candidates);
-		if (round.inside) {{
-			inside = true;
-			left = round.left;
-			// Three items end in the calls, and the last one ends with the list.
-			if (round.ended != 4) {{ wrong += 1; }}
-		}}
+		inside = inside || round.inside;
+		left = round.left;
+		// Three items end in the calls, and the last one ends with the list.
+		if (round.ended != 4) {{ wrong += 1; }}
 	}}
 	Console.print(f"inside {{inside}}, wrong {{wrong}}, left {{left}}");
 }}

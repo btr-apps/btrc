@@ -408,6 +408,14 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		return v != null ? objcClassNameOf(v) : null;
 	}
 
+	/// What VoiceOver says for `handle`'s native view: its accessibility label, or `null` when it has none.
+	public string? nativeAccessibilityLabelOf(u64 handle) {
+		self.ensureOpen();
+		NSView? v = self.views[handle];
+		NSString? spoken = v != null ? NSAccessibility_accessibilityLabel(v) : null;
+		return spoken != null ? appKitText(spoken) : null;
+	}
+
 	/// Reads the native `NSSwitch.state` (`true` when `1`, `false` when `0`) for a `Switch` peer, or `null`.
 	public bool? nativeSwitchStateOf(u64 handle) {
 		self.ensureOpen();
