@@ -46,7 +46,14 @@ typedef struct { char kind; UINT slot, space, count, words[4]; char *file; size_
 static void *library, *validator;
 static ID3D12Device *device;
 static ID3D12CommandQueue *queue;
+static const char *doing = "nothing";
 
+static DWORD WINAPI limit(void *unused) {
+	Sleep(60000);
+	printf("no end after 60 s: %s\n", doing);
+	fflush(stdout);
+	return !TerminateProcess(GetCurrentProcess(), 1);
+}
 static void check(const char *what, HRESULT status) {
 	if (SUCCEEDED(status)) return;
 	printf("%s failed: %08lx\n", what, status);
@@ -141,7 +148,7 @@ static void finish(ID3D12GraphicsCommandList *list, Binding *b, int count) {
 	ID3D12Fence *fence;
 	check("fence", ID3D12Device_CreateFence(device, 0, 0, &IID_ID3D12Fence, (void **)&fence));
 	ID3D12CommandQueue_Signal(queue, fence, 1);
-	for (int i = 0; ID3D12Fence_GetCompletedValue(fence) < 1 && i < 30000; i++) Sleep(1);
+	for (doing = "the shader"; ID3D12Fence_GetCompletedValue(fence) < 1;) Sleep(1);
 	check("device", ID3D12Device_GetDeviceRemovedReason(device));
 }
 static void save(const char *path, ID3D12Resource *from, UINT row, UINT step, UINT rows) {
@@ -153,6 +160,7 @@ static void save(const char *path, ID3D12Resource *from, UINT row, UINT step, UI
 static void dispatch(char *shader, UINT groups, Binding *b, int count) {
 	D3D12_COMPUTE_PIPELINE_STATE_DESC form = {rootSignature(b, count)}; ID3D12PipelineState *pipeline;
 	form.CS.pShaderBytecode = readFile(shader, &form.CS.BytecodeLength);
+	doing = "the pipeline";
 	check("pipeline", ID3D12Device_CreateComputePipelineState(device, &form, &IID_ID3D12PipelineState, (void **)&pipeline));
 	ID3D12GraphicsCommandList *list = begin(pipeline, form.pRootSignature, b, count, FALSE);
 	ID3D12GraphicsCommandList_Dispatch(list, groups, 1, 1);
@@ -167,6 +175,7 @@ static void draw(char **w, Binding *b, int count) {
 	form.BlendState.RenderTarget[0].RenderTargetWriteMask = 15; form.SampleMask = ~0u; form.SampleDesc.Count = 1;
 	form.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID; form.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
 	form.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE; form.NumRenderTargets = 1; form.RTVFormats[0] = atoi(w[3]);
+	doing = "the pipeline";
 	check("pipeline", ID3D12Device_CreateGraphicsPipelineState(device, &form, &IID_ID3D12PipelineState, (void **)&pipeline));
 	D3D12_RESOURCE_DESC texture = {D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, SIZE, SIZE, 1, 1, atoi(w[3]), {1, 0}, 0,
 		D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET};
@@ -197,6 +206,7 @@ int main(int argc, char **argv) {
 	char *words[32]; Binding bindings[16]; int count = 0, used = 0;
 	for (char *word = strtok(argv[2], " "); word; word = strtok(NULL, " ")) words[count++] = word;
 	if (!strcmp(words[0], "check")) { validate(words[1]); return 0; }
+	CreateThread(NULL, 0, limit, NULL, 0, NULL);
 	IDXGIFactory4 *factory; IDXGIAdapter *software; D3D12_COMMAND_QUEUE_DESC form = {0};
 	check("factory", CreateDXGIFactory2(0, &IID_IDXGIFactory4, (void **)&factory));
 	check("adapter", IDXGIFactory4_EnumWarpAdapter(factory, &IID_IDXGIAdapter, (void **)&software));
@@ -213,7 +223,7 @@ int main(int argc, char **argv) {
 COMMAND = r"""
 Expand-Archive work.zip . -Force
 $dll = Get-ChildItem "C:\Program Files (x86)\Microsoft\Edge*" -Recurse -Filter dxcompiler.dll | Select-Object -First 1
-Get-Content jobs.txt | ForEach-Object { "== $_"; & .\run.exe $dll.FullName $_ }
+Get-Content jobs.txt | ForEach-Object { "== $_"; & .\run.exe $dll.FullName $_; if ($LASTEXITCODE) { "exit code $LASTEXITCODE" } }
 Compress-Archive -Path *.out -DestinationPath results.zip -Force
 "== results"
 [Convert]::ToBase64String([IO.File]::ReadAllBytes("$pwd\results.zip"), "InsertLineBreaks")
