@@ -30,7 +30,7 @@ public struct ScriptInstruction {
 }
 
 /// Where a chunk has each of its numbers and texts. Floating-point numbers go by their bits.
-class ScriptConstantIndex {
+struct ScriptConstantIndex {
 	Map<i64, i64> ints = Map<i64, i64>();
 	Map<i64, i64> floats = Map<i64, i64>();
 	Map<string, i64> texts = Map<string, i64>();
@@ -151,12 +151,8 @@ public class CompiledFunction {
 }
 
 /// Complete compiled bytecode artifact (`functions[0]` is the top-level entry body).
-public class CompiledScript {
-	public Vector<CompiledFunction> functions;
-
-	public CompiledScript(Vector<CompiledFunction> functions) {
-		self.functions = functions;
-	}
+public struct CompiledScript {
+	public const Vector<CompiledFunction> functions;
 
 	/// Disassembles every function in this script.
 	public string disassemble() {
@@ -184,28 +180,7 @@ public class CompiledScript {
 				throw ScriptRuntimeError(f"invalid bytecode: invalid capture metadata in '{fn.name}'");
 			}
 			for constant in fn.chunk.constants {
-				bool validConst = false;
-				switch (constant.data) {
-					case ScriptData.Null:
-						validConst = true;
-					case ScriptData.Bool(_):
-						validConst = true;
-					case ScriptData.Int(_):
-						validConst = true;
-					case ScriptData.Float(_):
-						validConst = true;
-					case ScriptData.Text(_):
-						validConst = true;
-					case ScriptData.List(_):
-						break;
-					case ScriptData.Map(_):
-						break;
-					case ScriptData.Func(_):
-						break;
-					case ScriptData.Native(_):
-						break;
-				}
-				if (!validConst) {
+				if (!(constant.isNull || constant.isBool || constant.isNumber || constant.isText)) {
 					throw ScriptRuntimeError(f"invalid bytecode: forbidden runtime value in constant pool of '{fn.name}'");
 				}
 			}
@@ -295,55 +270,7 @@ public class CompiledScript {
 								throw ScriptRuntimeError("invalid bytecode: MakeClosure capture slot out of range", inst.line);
 							}
 						}
-					case ScriptOpcode.Nop:
-						break;
-					case ScriptOpcode.LoadNull:
-						break;
-					case ScriptOpcode.LoadTrue:
-						break;
-					case ScriptOpcode.LoadFalse:
-						break;
-					case ScriptOpcode.Pop:
-						break;
-					case ScriptOpcode.Dup:
-						break;
-					case ScriptOpcode.Add:
-						break;
-					case ScriptOpcode.Sub:
-						break;
-					case ScriptOpcode.Mul:
-						break;
-					case ScriptOpcode.Div:
-						break;
-					case ScriptOpcode.Mod:
-						break;
-					case ScriptOpcode.Neg:
-						break;
-					case ScriptOpcode.Not:
-						break;
-					case ScriptOpcode.Eq:
-						break;
-					case ScriptOpcode.Neq:
-						break;
-					case ScriptOpcode.Lt:
-						break;
-					case ScriptOpcode.Le:
-						break;
-					case ScriptOpcode.Gt:
-						break;
-					case ScriptOpcode.Ge:
-						break;
-					case ScriptOpcode.GetIndex:
-						break;
-					case ScriptOpcode.SetIndex:
-						break;
-					case ScriptOpcode.Len:
-						break;
-					case ScriptOpcode.Return:
-						break;
-					case ScriptOpcode.PopTry:
-						break;
-					case ScriptOpcode.Throw:
+					case ScriptOpcode.Nop, ScriptOpcode.LoadNull, ScriptOpcode.LoadTrue, ScriptOpcode.LoadFalse, ScriptOpcode.Pop, ScriptOpcode.Dup, ScriptOpcode.Add, ScriptOpcode.Sub, ScriptOpcode.Mul, ScriptOpcode.Div, ScriptOpcode.Mod, ScriptOpcode.Neg, ScriptOpcode.Not, ScriptOpcode.Eq, ScriptOpcode.Neq, ScriptOpcode.Lt, ScriptOpcode.Le, ScriptOpcode.Gt, ScriptOpcode.Ge, ScriptOpcode.GetIndex, ScriptOpcode.SetIndex, ScriptOpcode.Len, ScriptOpcode.Return, ScriptOpcode.PopTry, ScriptOpcode.Throw:
 						break;
 				}
 			}
@@ -356,29 +283,13 @@ struct LocalBinding {
 	string name;
 	i64 depth;
 	i64 slot;
-
-	LocalBinding(string name, i64 depth, i64 slot) {
-		self.name = name;
-		self.depth = depth;
-		self.slot = slot;
-	}
-
-	@inline @noThrow bool operator ==(LocalBinding other) {
-		return self.name == other.name && self.depth == other.depth && self.slot == other.slot;
-	}
 }
 
 /// Active loop control metadata for `break` and `continue` patching.
-class LoopScope {
-	Vector<i64> breakJumps;
-	Vector<i64> continueJumps;
+struct LoopScope {
 	i64 tryDepth;
-
-	LoopScope(i64 tryDepth) {
-		self.breakJumps = Vector<i64>();
-		self.continueJumps = Vector<i64>();
-		self.tryDepth = tryDepth;
-	}
+	Vector<i64> breakJumps = [];
+	Vector<i64> continueJumps = [];
 }
 
 /// Per-function compiler scope state tracking locals, upvalues, loops, and enclosing function.

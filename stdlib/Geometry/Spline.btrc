@@ -11,9 +11,9 @@ import Library.Geometry.{Bezier, Point};
 /// 	Console.print(f"{path.curves.length} {path.at(0.5)}"); // => 2 Point(10, 20)
 /// }
 /// ```
-public class Spline {
+public struct Spline {
 	/// The curves, each from where the one before ends.
-	public Vector<Bezier> curves;
+	public const Vector<Bezier> curves;
 
 	Spline(Vector<Bezier> curves) {
 		self.curves = curves;

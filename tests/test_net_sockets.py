@@ -156,15 +156,15 @@ void main() {
 
 # In a copy of the package, what stands in for the system's resolver: a name is its own answer, one or more addresses joined by `+`.
 RESOLVER = """
-HostAddresses osResolveHost(string host) {
+Vector<SocketAddr> osResolveHost(string host) {
 	if (host == "slow.example") {
 		Clock.sleepMillis(1000);
-		return HostAddresses([SocketAddr.v4(IPv4Addr(127, 0, 0, 1), 0)]);
+		return [SocketAddr.v4(IPv4Addr(127, 0, 0, 1), 0)];
 	}
 	if (host.startsWith("code ")) {
 		throw posixLookupError(i32(host.slice(5, host.length).parseI64() || 0), host);
 	}
-	return HostAddresses(host == "nothing" ? Vector<SocketAddr>() : host.split("+").map((text) => SocketAddr.parse(text.contains(":") ? f"[{text}]:0" : f"{text}:0")));
+	return host == "nothing" ? Vector<SocketAddr>() : host.split("+").map((text) => SocketAddr.parse(text.contains(":") ? f"[{text}]:0" : f"{text}:0"));
 }
 """
 
@@ -357,7 +357,7 @@ class TestNames(LimitsTestCase):
         shutil.copytree(ROOT / "stdlib" / "Net", copy, ignore=shutil.ignore_patterns("build"))
         resolver = copy / "HostResolverPosix.btrc"
         text = resolver.read_text()
-        for old, new in (("HostAddresses osResolveHost(", "HostAddresses systemResolveHost("),
+        for old, new in (("Vector<SocketAddr> osResolveHost(", "Vector<SocketAddr> systemResolveHost("),
                          ("import Library.Net.HostLookup;", "import Library.Net.{HostLookup, IpAddr};\nimport Library.Core.Time.Clock;")):
             assert text.count(old) == 1, old
             text = text.replace(old, new)

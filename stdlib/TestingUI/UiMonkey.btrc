@@ -22,175 +22,91 @@ const i64 MONKEY_RESIZE_SPAN_W = 641;
 const i64 MONKEY_RESIZE_MIN_H = 240;
 const i64 MONKEY_RESIZE_SPAN_H = 481;
 
-/// Immutable resize-sweep benchmark report produced by `UiMonkey.benchmarkResizeSweep`.
-public class ResizeSweepReport {
-	private bool passedVal;
-	private i64 stepsVal;
-	private i64 rebuildsBeforeVal;
-	private i64 rebuildsAfterVal;
-	private TelemetryStats statsVal;
-	private Vector<QaViolation> violationsVal;
+/// What `UiMonkey.benchmarkResizeSweep` measured.
+public struct ResizeSweepReport {
+	public const bool passed;
+	/// How often the window got another size.
+	public const i64 steps;
+	/// How many views the app had built before the sweep and after it. A change of size should build none.
+	public const i64 viewRebuildsBefore;
+	public const i64 viewRebuildsAfter;
+	public const TelemetryStats stats;
+	public const Vector<QaViolation> violations;
 
-	/// Creates an immutable `ResizeSweepReport`.
-	public ResizeSweepReport(bool passed, i64 steps, i64 rebuildsBefore, i64 rebuildsAfter, TelemetryStats stats, Vector<QaViolation> violations) {
-		self.passedVal = passed;
-		self.stepsVal = Math.max(0, steps);
-		self.rebuildsBeforeVal = Math.max(0, rebuildsBefore);
-		self.rebuildsAfterVal = Math.max(0, rebuildsAfter);
-		self.statsVal = stats;
-		self.violationsVal = violations.clone();
-	}
+	@inline @realtime public i64 viewRebuildDelta { get => Math.max(0, self.viewRebuildsAfter - self.viewRebuildsBefore); }
 
-	@inline @realtime public bool passed { get => self.passedVal; }
-	@inline @realtime @range(min = 0) public i64 steps { get {
-		i64 v = self.stepsVal;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i64 viewRebuildsBefore { get {
-		i64 v = self.rebuildsBeforeVal;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i64 viewRebuildsAfter { get {
-		i64 v = self.rebuildsAfterVal;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i64 viewRebuildDelta { get {
-		i64 d = self.rebuildsAfterVal - self.rebuildsBeforeVal;
-		return d >= 0 ? d : 0;
-	} }
-	@inline @realtime public TelemetryStats stats { get => self.statsVal; }
-	public Vector<QaViolation> violations { get => self.violationsVal.clone(); }
-
-	/// Serializes this resize sweep report into a `JSONValue.Object`.
+	/// Serializes this report into a `JSONValue.Object`.
 	public JSONValue toJSONValue() {
-		Vector<JSONValue> viols = Vector<JSONValue>(self.violationsVal.length);
-		for v in self.violationsVal {
-			viols.push(v.toJSONValue());
-		}
-		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj["passed"] = JSONValue.Bool(self.passedVal);
-		obj["steps"] = JSONValue.Int(self.stepsVal);
-		obj["view_rebuilds_before"] = JSONValue.Int(self.rebuildsBeforeVal);
-		obj["view_rebuilds_after"] = JSONValue.Int(self.rebuildsAfterVal);
-		obj["view_rebuild_delta"] = JSONValue.Int(self.viewRebuildDelta);
-		obj["telemetry"] = self.statsVal.toJSONValue();
-		obj["violations"] = JSONValue.Array(viols);
-		return JSONValue.Object(obj);
+		return JSONValue.Object({
+			"passed": JSONValue.Bool(self.passed),
+			"steps": JSONValue.Int(self.steps),
+			"view_rebuilds_before": JSONValue.Int(self.viewRebuildsBefore),
+			"view_rebuilds_after": JSONValue.Int(self.viewRebuildsAfter),
+			"view_rebuild_delta": JSONValue.Int(self.viewRebuildDelta),
+			"telemetry": self.stats.toJSONValue(),
+			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue()))
+		});
 	}
 
-	/// Serializes this resize sweep report to JSON text.
+	/// Serializes this report to JSON text.
 	public string toJSON(bool pretty = false) {
 		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 }
 
-/// Immutable continuous-frame playback benchmark report produced by `UiMonkey.benchmarkPlayback`.
-public class PlaybackReport {
-	private bool passedVal;
-	private i64 framesVal;
-	private TelemetryStats statsVal;
-	private Vector<QaViolation> violationsVal;
+/// What `UiMonkey.benchmarkPlayback` measured.
+public struct PlaybackReport {
+	public const bool passed;
+	/// How many frames the app drew.
+	public const i64 frames;
+	public const TelemetryStats stats;
+	public const Vector<QaViolation> violations;
 
-	/// Creates an immutable `PlaybackReport`.
-	public PlaybackReport(bool passed, i64 frames, TelemetryStats stats, Vector<QaViolation> violations) {
-		self.passedVal = passed;
-		self.framesVal = Math.max(0, frames);
-		self.statsVal = stats;
-		self.violationsVal = violations.clone();
-	}
-
-	@inline @realtime public bool passed { get => self.passedVal; }
-	@inline @realtime @range(min = 0) public i64 frames { get {
-		i64 v = self.framesVal;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime public TelemetryStats stats { get => self.statsVal; }
-	public Vector<QaViolation> violations { get => self.violationsVal.clone(); }
-
-	/// Serializes this playback report into a `JSONValue.Object`.
+	/// Serializes this report into a `JSONValue.Object`.
 	public JSONValue toJSONValue() {
-		Vector<JSONValue> viols = Vector<JSONValue>(self.violationsVal.length);
-		for v in self.violationsVal {
-			viols.push(v.toJSONValue());
-		}
-		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj["passed"] = JSONValue.Bool(self.passedVal);
-		obj["frames"] = JSONValue.Int(self.framesVal);
-		obj["telemetry"] = self.statsVal.toJSONValue();
-		obj["violations"] = JSONValue.Array(viols);
-		return JSONValue.Object(obj);
+		return JSONValue.Object({
+			"passed": JSONValue.Bool(self.passed),
+			"frames": JSONValue.Int(self.frames),
+			"telemetry": self.stats.toJSONValue(),
+			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue()))
+		});
 	}
 
-	/// Serializes this playback report to JSON text.
+	/// Serializes this report to JSON text.
 	public string toJSON(bool pretty = false) {
 		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 }
 
-/// Immutable deterministic monkey run report produced by `UiMonkey.runSeededMonkey`.
-public class MonkeyRunReport {
-	private bool passedVal;
-	private u64 seedVal;
-	private i64 stepsVal;
-	private i64 dispatchedVal;
-	private i64 rebuildDeltaVal;
-	private Vector<string> actionsVal;
-	private TelemetryStats statsVal;
-	private Vector<QaViolation> violationsVal;
+/// What `UiMonkey.runSeededMonkey` did and measured. The same seed does the same again.
+public struct MonkeyRunReport {
+	public const bool passed;
+	public const u64 seed;
+	public const i64 stepsExecuted;
+	/// How many steps had input that the app took.
+	public const i64 dispatchedCount;
+	/// How many views the app built during the run.
+	public const i64 viewRebuildDelta;
+	/// What each step did, such as `click:save`.
+	public const Vector<string> actions;
+	public const TelemetryStats stats;
+	public const Vector<QaViolation> violations;
 
-	/// Creates an immutable `MonkeyRunReport`.
-	public MonkeyRunReport(bool passed, u64 seed, i64 stepsExecuted, i64 dispatchedCount, i64 viewRebuildDelta, Vector<string> actions, TelemetryStats stats, Vector<QaViolation> violations) {
-		self.passedVal = passed;
-		self.seedVal = seed;
-		self.stepsVal = Math.max(0, stepsExecuted);
-		self.dispatchedVal = Math.max(0, dispatchedCount);
-		self.rebuildDeltaVal = Math.max(0, viewRebuildDelta);
-		self.actionsVal = actions.clone();
-		self.statsVal = stats;
-		self.violationsVal = violations.clone();
-	}
-
-	@inline @realtime public bool passed { get => self.passedVal; }
-	@inline @realtime public u64 seed { get => self.seedVal; }
-	@inline @realtime @range(min = 0) public i64 stepsExecuted { get {
-		i64 v = self.stepsVal;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i64 dispatchedCount { get {
-		i64 v = self.dispatchedVal;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i64 viewRebuildDelta { get {
-		i64 v = self.rebuildDeltaVal;
-		return v >= 0 ? v : 0;
-	} }
-	public Vector<string> actions { get => self.actionsVal.clone(); }
-	@inline @realtime public TelemetryStats stats { get => self.statsVal; }
-	public Vector<QaViolation> violations { get => self.violationsVal.clone(); }
-
-	/// Serializes this monkey report into a `JSONValue.Object`.
+	/// Serializes this report into a `JSONValue.Object`.
 	public JSONValue toJSONValue() {
-		Vector<JSONValue> acts = Vector<JSONValue>(self.actionsVal.length);
-		for a in self.actionsVal {
-			acts.push(JSONValue.Text(a));
-		}
-		Vector<JSONValue> viols = Vector<JSONValue>(self.violationsVal.length);
-		for v in self.violationsVal {
-			viols.push(v.toJSONValue());
-		}
-		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj["passed"] = JSONValue.Bool(self.passedVal);
-		obj["seed"] = JSONValue.Int(i64(self.seedVal));
-		obj["steps_executed"] = JSONValue.Int(self.stepsVal);
-		obj["dispatched_count"] = JSONValue.Int(self.dispatchedVal);
-		obj["view_rebuild_delta"] = JSONValue.Int(self.rebuildDeltaVal);
-		obj["actions"] = JSONValue.Array(acts);
-		obj["telemetry"] = self.statsVal.toJSONValue();
-		obj["violations"] = JSONValue.Array(viols);
-		return JSONValue.Object(obj);
+		return JSONValue.Object({
+			"passed": JSONValue.Bool(self.passed),
+			"seed": JSONValue.Int(i64(self.seed)),
+			"steps_executed": JSONValue.Int(self.stepsExecuted),
+			"dispatched_count": JSONValue.Int(self.dispatchedCount),
+			"view_rebuild_delta": JSONValue.Int(self.viewRebuildDelta),
+			"actions": JSONValue.Array(self.actions.map((action) => JSONValue.Text(action))),
+			"telemetry": self.stats.toJSONValue(),
+			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue()))
+		});
 	}
 
-	/// Serializes this monkey report to JSON text.
+	/// Serializes this report to JSON text.
 	public string toJSON(bool pretty = false) {
 		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}

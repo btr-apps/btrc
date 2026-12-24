@@ -3,6 +3,7 @@
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Text.UTF8;
 import Library.Net.Http;
+import Library.Net.ReceiveBuffer;
 import Library.Net.SocketDeadline;
 import Library.Net.Transport;
 
@@ -12,12 +13,8 @@ const i64 HTTP_BODY_INIT_CAPACITY = 4096;
 /// Reads each byte of a message once, looking for line ends only in what is new.
 class HttpReader {
 	private ITransport? transport;
-	private MemoryRange<u8> buffer;
+	private ReceiveBuffer buffer;
 	private i64 readAhead;
-	private i64 start = 0;
-	private i64 end = 0;
-	/// How many of the unread bytes `hasHead` has looked at.
-	private i64 searched = 0;
 	private i64? deadlineNs;
 	private bool isLate = false;
 
@@ -30,18 +27,17 @@ class HttpReader {
 		self.transport = transport;
 		self.deadlineNs = deadlineNs;
 		self.readAhead = readAhead;
-		self.buffer = MemoryRange.allocate<u8>(readAhead);
+		self.buffer = ReceiveBuffer(readAhead);
 	}
 
 	/// Reads a message that has arrived in full.
 	static HttpReader over(MemoryRange<u8> message) {
 		HttpReader reader = HttpReader(null, 0);
-		reader.buffer = message;
-		reader.end = message.length;
+		reader.buffer = ReceiveBuffer.over(message);
 		return reader;
 	}
 
-	@inline @realtime i64 buffered { get => self.end - self.start; }
+	@inline @realtime i64 buffered { get => self.buffer.length; }
 
 	private i64 read(ITransport from, MemoryRange<u8> into, i64? untilNs = null) {
 		if (self.isLate) {
@@ -54,24 +50,12 @@ class HttpReader {
 
 	/// Whether a whole head is among the unread bytes.
 	bool hasHead() {
-		string mark = "\r\n\r\n";
-		while (self.searched + mark.length <= self.buffered) {
-			i64 at = self.start + self.searched;
-			i64 same = 0;
-			while (same < mark.length && self.buffer[at + same] == mark.byteAt(same)) {
-				same += 1;
-			}
-			if (same == mark.length) {
-				return true;
-			}
-			self.searched += 1;
-		}
-		return false;
+		return self.buffer.find("\r\n\r\n") >= 0;
 	}
 
 	/// The status line of the head that `hasHead` has found, which stays unread.
 	string firstLine() {
-		return HttpReader.over(self.buffer.slice(self.start, self.buffered)).readLine(self.buffered);
+		return HttpReader.over(self.buffer.waiting()).readLine(self.buffered);
 	}
 
 	/// Waits for more bytes, until `untilNs` at most. Returns `false` once there are none.
@@ -80,42 +64,22 @@ class HttpReader {
 		if (from == null) {
 			return false;
 		}
-		if (self.start == self.end) {
-			self.start = 0;
-			self.end = 0;
-		} else if (self.end == self.buffer.length) {
-			i64 unread = self.buffered;
-			MemoryRange<u8> room = self.start > 0 ? self.buffer : MemoryRange.allocate<u8>(self.buffer.length * 2);
-			room.copyRange(0, self.buffer, self.start, unread);
-			self.buffer = room;
-			self.start = 0;
-			self.end = unread;
-		}
 		// The buffer grows with a long head, but what one read may take doesn't.
-		i64 count = self.read(from, self.buffer.slice(self.end, Math.min(self.buffer.length - self.end, self.readAhead)), untilNs);
-		self.end += Math.max(count, 0);
+		MemoryRange<u8> room = self.buffer.room(1);
+		i64 count = self.read(from, room.sliceTo(Math.min(room.length, self.readAhead)), untilNs);
+		self.buffer.add(Math.max(count, 0));
 		return count > 0;
 	}
 
-	/// The bytes before the next `mark`, which is skipped. They are a view that the next read overwrites.
+	/// The bytes before the next `mark`, which is skipped. They are a slice that the next read overwrites.
 	private MemoryRange<u8> readUntil(string mark, i64 maxBytes, string what) {
-		i64 scanned = 0;
 		while (true) {
-			while (scanned + mark.length <= self.buffered) {
-				i64 at = self.start + scanned;
-				i64 same = 0;
-				while (same < mark.length && self.buffer[at + same] == mark.byteAt(same)) {
-					same += 1;
-				}
-				if (same == mark.length) {
-					MemoryRange<u8> found = self.buffer.slice(self.start, scanned);
-					self.start = at + mark.length;
-					return found;
-				}
-				scanned += 1;
-				if (scanned > maxBytes) {
-					throw FormatError(f"{what} exceeds {maxBytes} bytes");
-				}
+			i64 length = self.buffer.find(mark);
+			if (length > maxBytes || (length < 0 && self.buffered - mark.length >= maxBytes)) {
+				throw FormatError(f"{what} exceeds {maxBytes} bytes");
+			}
+			if (length >= 0) {
+				return self.buffer.take(length + mark.length).sliceTo(length);
 			}
 			if (!self.fill()) {
 				throw FormatError(f"{what} ends early");
@@ -127,7 +91,6 @@ class HttpReader {
 	/// The start line and header lines, without the empty line that ends them. Their text is ASCII or, in old header values, Latin-1 or
 	/// anything else: what isn't UTF-8 becomes U+FFFD, which no header name and no request target may contain.
 	Vector<string> readHead(i64 maxBytes) {
-		self.searched = 0;
 		return UTF8.decodeLossy(self.readUntil("\r\n\r\n", maxBytes, "HTTP header")).split("\r\n");
 	}
 
@@ -136,9 +99,7 @@ class HttpReader {
 	}
 
 	private void readInto(MemoryRange<u8> body) {
-		i64 done = Math.min(body.length, self.buffered);
-		body.copyRange(0, self.buffer, self.start, done);
-		self.start += done;
+		i64 done = self.buffer.moveTo(body);
 		ITransport? from = self.transport;
 		while (done < body.length) {
 			i64 count = from == null ? 0 : self.read(from, body.slice(done, body.length - done));
@@ -157,8 +118,7 @@ class HttpReader {
 			if (count == null && self.buffered > left) {
 				throw FormatError(f"HTTP body exceeds {maxBytes} bytes");
 			}
-			body.writeBytes(self.buffer.slice(self.start, take));
-			self.start += take;
+			body.writeBytes(self.buffer.take(take));
 			left -= take;
 			if (count != null && left == 0) {
 				return;

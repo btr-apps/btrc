@@ -6,7 +6,7 @@ Knows no target syntax and no btrc keywords: reads `@weak` and `@closes` directl
 language's `.btrd` definitions and fills named templates from the language's `@weak` feature.
 """
 
-from . import closes, layout, releases
+from . import closes, exclusive, layout, releases
 from .changes import runs_other_code
 from .flow_analysis import declared, every, in_order, marked, operands, variable, within
 from .inference import Core
@@ -31,6 +31,7 @@ def check_override(language, word: Word, own: dict, base: dict, base_word: str) 
         raise CheckError(word, "E0141", msg)
     if list(own.get("closes_params", ())) != list(base.get("closes_params", ())):
         raise CheckError(word, "E0141", f"'{word.text}' must match '{tag}' parameters of '{base_word}'")
+    exclusive.check_override(word, own, base, base_word)
 
 
 def unwrap_opt(checker, type_name: str, word: Word) -> str | None:
@@ -339,9 +340,10 @@ def named_twice(types: Types, core: Core, owner: Core) -> bool:
 
 def in_place(types: Types, core: Core, parameter: Parameter, value: Core) -> bool:
     """Whether a node uses an operand where it is stored, so that a copy would be another one: it writes to it, takes its
-    address or reads a part of it, or the operand is a cell."""
+    address or reads a part of it, or the operand is a cell. A part of what no variable or object has, as `cross(a, b).y`,
+    is read from a copy."""
     return (parameter.has("lvalue") or layout.is_mut_receiver(core, parameter) or releases.is_place(types, value)
-            or value is layout.projected(types, core))
+            or value is layout.projected(types, core) and value.feature.annotation("lvalue") is not None)
 
 
 def values(types: Types, core: Core) -> list[tuple[Parameter, Core]]:
@@ -510,10 +512,10 @@ def build_own(module: str, package: str, label: str, n: int, types: tuple, decla
     return {
         "module": module, "package": package, "name": label, "n": n,
         "parameters": iface["parameters"], "generics": iface["generics"], "types": list(types),
-        **{k: iface.get(k, []) for k in ("labels", "defaults", "closes_params", "constraints",
+        **{k: iface.get(k, []) for k in ("labels", "defaults", "closes_params", "exclusive_params", "constraints",
                                          "param_ranges", "proven", "effects", "forbids", "consts")},
         **{k: bool(iface.get(k)) for k in ("inline", "constructor", "closes", "mutating", "memberwise")},
-        "accessor": iface.get("accessor", ""), "result": iface.get("result"),
+        "accessor": iface.get("accessor", ""), "result": iface.get("result"), "exclusive": iface.get("exclusive", ""),
         "result_range": iface.get("result_range"),
         **({"contracts": declaration["contracts"]} if "contracts" in declaration else {}),
     }

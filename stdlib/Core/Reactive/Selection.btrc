@@ -1,0 +1,77 @@
+//! Selection: what a person has selected, in one list or in several.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Core.Set;
+import Library.Core.Vector;
+
+/// The items that are selected. It knows them by their keys, so they stay selected while a list is sorted, filtered or
+/// changed, and one selection can have items of several lists: the clips of any track.
+///
+/// Reading it in a binding follows it. It isn't a part of a document, so undo doesn't change it.
+public class Selection {
+	private Set<u64> keys = Set<u64>();
+	private State<i64> version = State(0);
+
+	/// With nothing in it.
+	public Selection() {}
+
+	private void changed() {
+		self.version.value = self.version.peek() + 1;
+	}
+
+	Set<u64> followed() {
+		i64 _version = self.version.value;
+		return self.keys;
+	}
+
+	/// How many items are selected.
+	public i64 length { get => self.followed().length; }
+
+	public bool isEmpty { get => self.followed().isEmpty; }
+
+	/// Whether the item with this key is selected.
+	public bool has<T>(Handle<T> key) {
+		return self.followed().has(key.bits);
+	}
+
+	/// Selects this item, and no other.
+	public void set<T>(Handle<T> key) {
+		self.keys.clear();
+		self.add<T>(key);
+	}
+
+	/// Selects these items, and no others.
+	public void setAll<T>(Vector<Handle<T>> keys) {
+		self.keys.clear();
+		for key in keys {
+			self.keys.add(key.bits);
+		}
+		self.changed();
+	}
+
+	/// Selects this item too.
+	public void add<T>(Handle<T> key) {
+		self.keys.add(key.bits);
+		self.changed();
+	}
+
+	/// Selects this item too, or no longer if it is selected.
+	public void toggle<T>(Handle<T> key) {
+		if (!self.keys.remove(key.bits)) {
+			self.keys.add(key.bits);
+		}
+		self.changed();
+	}
+
+	/// Selects nothing.
+	public void clear() {
+		self.keys.clear();
+		self.changed();
+	}
+
+	/// The key at a place, without following the selection.
+	u64 keyAt(i64 index) {
+		return self.keys.get(index);
+	}
+}

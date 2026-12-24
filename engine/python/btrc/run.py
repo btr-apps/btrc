@@ -296,12 +296,11 @@ class Run:
     def bindings_rule(self, root: str):
         """Generates safe `.btrc` binding modules for a package when `btrc.toml` exists."""
         from . import bind_gen
-        lock_path = os.path.join(root, "btrc.lock")
-        return (yield from bind_gen.bindings(self, root, lock_path, (yield [("file", lock_path)])[0]))
+        return (yield from bind_gen.bindings(self, root))
 
-    def bind_entry_rule(self, root: str, mod_key: str, host: str, entry_json: str, lock_expected: str):
+    def bind_entry_rule(self, root: str, mod_key: str, host: str, entry_json: str):
         from . import bind_gen
-        return (yield from bind_gen.bind_entry(self, root, host, entry_json, lock_expected))
+        return (yield from bind_gen.bind_entry(self, root, host, entry_json))
 
     def bind_inc_rule(self, owner: str, path: str):
         from . import bind_lazy

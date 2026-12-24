@@ -188,6 +188,8 @@ public class Computed<T> {
 	Vector<i64> states = [];
 	/// Every write until this one is in the value.
 	i64 upTo = 0;
+	/// The number of the last recording that has its states.
+	i64 readIn = 0;
 	bool isRunning = false;
 
 	/// Works the value out with `work`, but not before it's read.
@@ -202,10 +204,11 @@ public class Computed<T> {
 			Reads.refuseWhileBuilding();
 		}
 		T now = self.current(followed);
-		if (followed) {
+		if (followed && Reads.recording != self.readIn) {
 			for state in self.states {
 				Reads.add(state);
 			}
+			self.readIn = Reads.recording;
 		}
 		return now;
 	} }

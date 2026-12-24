@@ -8,6 +8,7 @@ uses from other declarations.
 from collections.abc import Callable
 
 from . import fields
+from .fields import settled_default
 from .lexer import number
 from .loader import ACCESS, TYPE, TYPE_NAME, VALUE, Language
 from .parser import LEAF, MANY, MEMBER, NODE
@@ -88,10 +89,12 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
     """A declaration's interface, which is all that other declarations see of it: the function or
     type it declares, the types of its parameters, its result and its fields as written, and the
     token of its name. Nothing in a @body is read. `access` is who can use what the node
-    declares: the annotation of the feature around it that says so, or "" for its package."""
+    declares: the annotation that says so of the feature around it, or of a word in it, or "" for its package."""
     feature = language.grammar.patterns[node[1]][0]
-    said = next((name for name in ACCESS if feature.annotation(name) is not None), "")
-    if said and access:
+    words = [language.grammar.patterns[each[1]][0] for _, child in children(language, node)
+             for each in nodes(child) if each[0] == NODE and not each[4]]
+    said = next((name for name in ACCESS for each in (feature, *words) if each.annotation(name) is not None), "")
+    if said and access and node[4]:
         found["errors"].append([node[2], f"a declaration says once who can use it, and '{feature.label}' says it "
                                          f"again"])
     access, is_inline, acc = said or access, feature.annotation("inline") is not None, feature.accessor
@@ -202,6 +205,10 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
                 found.setdefault("param_ranges", []).append([len(found["parameters"]) - 1, rng[0], rng[1]])
             if feature.default_value:
                 found["defaults"].append(len(found["parameters"]) - 1)
+                [given] = [c for p, c in parameters if p.takes == "value"]
+                found.setdefault("constants", []).append(settled_default(language, given))
+                if given[0] == NODE and any(p.has("place") for p in language.grammar.patterns[given[1]][0].parameters):
+                    found.setdefault("placed", {})[str(found["defaults"][-1])] = given[1]
             found.get("names", []).append(child[2])
         for k, fn in (("extends", "extends"), ("underlying", "underlying")):
             if parameter.has(fn) and types[parameter.of]:
@@ -222,7 +229,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         {each[0] for each in named} if const else found.get("consts", {}).keys())
     if consts and (const or feature.bounds in ("min", "range")):
         found.setdefault("consts", {}).update(dict.fromkeys(consts, None if const else rng))
-    lazy = feature.annotation("lazy") is not None
+    lazy, alone = feature.annotation("lazy") is not None, feature.annotation("exclusive")
+    takes = alone is not None and (not by_itself(language, node) or found.get("accessor") == "set")
     bad_acc = (acc and len(found["errors"]) == before and (
         found.get("kind") != "Function" or not found["object"] or found.get("constructor")
         or found["generics"] or found["defaults"] or found["name"] in language.operators
@@ -277,6 +285,9 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         (feature.proven and len(found["errors"]) == before and (
             not by_itself(language, node) or found.get("kind") != "Function" or found.get("constructor")),
          f"'{feature.label}' is for a member function"),
+        (alone is not None and not takes and len(found["errors"]) == before and (
+            found.get("kind") != "Function" or found.get("constructor") or found.get("result") == language.void_type),
+         f"'{feature.label}' is for a parameter, or a function with a result"),
         (bad_acc, f"'{feature.label}' is for an object property {role}"),
     ]
     found["errors"].extend([node[2], msg] for bad, msg in checks if bad)
@@ -284,6 +295,10 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         found.setdefault("contracts", []).append(node[2])
     if lazy:
         found.setdefault("lazy", []).append(len(found["parameters"]) - 1)
+    if takes:
+        found.setdefault("exclusive_params", []).append(len(found["parameters"]) - 1)
+    elif alone is not None:
+        found["exclusive"] = "self" if alone.values else "result"
     return found
 
 

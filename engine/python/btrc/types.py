@@ -50,6 +50,8 @@ class Checker(Flow):
         self.contracts: list[tuple[Core, int]] = []  # queued @contract wrappers checked right before parent/body
         self.preconditions: list[Core] = []  # checked @contract(precondition) cores for constructor rules
         self.has_exhaustive = self.has_handles = self.has_lambdas = False  # fast-path flags for rules.py
+        self.has_exclusive = bool(table.own.get("exclusive") or table.own.get("exclusive_params"))
+        self.bounded: set[Core] = set()  # the loops that end: see loop_ends.py
         self.mutated, self.relied = set(), {}  # by token: variables that closures assign, and the names of those that
         # it relied on as ones that no closure assigns
         self.lasting: list = []  # the errors of lambdas that keep an object, unless another function clears a field
@@ -266,6 +268,9 @@ class Checker(Flow):
                     if parameter.has("count"):
                         core.values[index] = lengths.count_of(core, parameter)
                         continue
+                    if parameter.has("place"):
+                        core.values[index] = lengths.place_of(core, parameter, self.table.module)
+                        continue
                     if parameter.has("context"):
                         core.values[index] = self.added(self.language.reads, [self.provided_for(core, parameter)],
                                                         core.word)
@@ -299,6 +304,7 @@ class Checker(Flow):
                         raise CheckError(value, "E0125", f"'{split(function['result'])[0].rpartition('.')[2]}' has no "
                                                          f"objects of its own: only a type that extends it has")
                     core.values[index] = function if feature.body is None else value
+                    self.has_exclusive |= "exclusive" in function or "exclusive_params" in function
                     target = self.target or self.language.target  # only a function that the target supplies has `names`
                     if "names" in function and feature.body is None and target.supplied(function) is None:
                         raise CheckError(value, "E0124", f"{target.name} has no code for '{function['name']}', "

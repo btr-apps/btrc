@@ -1,6 +1,7 @@
 //! ShaderModule: portable compiled shader payload, format tag, reflection metadata,
 //! and specialization-constant declarations across all 5 GPU targets plus software reference.
 
+import Library.Core.Gpu.CpuShader;
 import Library.GPU.Formats;
 import Library.GPU.PipelineState;
 
@@ -221,9 +222,11 @@ public class ShaderModule {
 	MemoryRange<u8>? binBytes;
 	string nameLabel;
 	ShaderFormat fmt;
+	CpuShader? cpuShader;
 
-	public ShaderModule(ShaderFormat format, ShaderReflection reflection, string? sourceText = null, MemoryRange<u8>? binaryBytes = null, string label = "") {
+	public ShaderModule(ShaderFormat format, ShaderReflection reflection, string? sourceText = null, MemoryRange<u8>? binaryBytes = null, string label = "", CpuShader? cpu = null) {
 		self.fmt = format;
+		self.cpuShader = cpu;
 		self.refl = reflection;
 		self.srcText = sourceText;
 		self.binBytes = binaryBytes;
@@ -239,6 +242,8 @@ public class ShaderModule {
 	@inline @realtime public bool hasSource { get => self.srcText != null; }
 	@inline @realtime public bool hasBinary { get => self.binBytes != null; }
 	@inline @realtime public string label { get => self.nameLabel; }
+	/// The function itself, for the software device.
+	@inline @realtime public CpuShader? cpu { get => self.cpuShader; }
 
 	/// Creates a Metal Shading Language (`ShaderFormat.Msl`) shader module from source text.
 	public static ShaderModule fromMsl(string entryPoint, GpuShaderStage stage, string mslSource, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, u32 flatVaryingMask = 0, string label = "") {

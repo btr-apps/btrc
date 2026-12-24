@@ -106,24 +106,6 @@ void platformClipboardClear(string? boardName) {
 	NSPasteboard_clearContents(pb);
 }
 
-class MenuTargetNode {
-	UiMenuTarget target;
-	MenuTargetNode? next;
-
-	MenuTargetNode(@closes UiMenuTarget target, MenuTargetNode? next) {
-		self.target = target;
-		self.next = next;
-	}
-
-	@noThrow void closeAll() {
-		MenuTargetNode? cur = self;
-		while (cur != null) {
-			cur.target.close();
-			cur = cur.next;
-		}
-	}
-}
-
 @noThrow (string, u64) parseMenuShortcut(string shortcut) {
 	if (shortcut.isEmpty) {
 		return ("", 0);
@@ -152,6 +134,15 @@ class MenuTargetNode {
 	}
 }
 
+/// What AppKit calls when an item is chosen. The items close it when no menu shows them any more.
+struct ItemTarget {
+	const UiMenuTarget target;
+
+	@noThrow ItemTarget(@closes UiMenuTarget target) {
+		self.target = target;
+	}
+}
+
 /// Where an item with an id is in its menu.
 struct MenuPlace {
 	i64 index;
@@ -164,7 +155,7 @@ class PlatformMenuItems {
 	Function<void(string)>? invokeCb;
 	Vector<SvcObj> objs;
 	Map<string, MenuPlace> places;
-	MenuTargetNode? targets = null;
+	Vector<ItemTarget> targets = [];
 
 	PlatformMenuItems(Function<void(string)>? onInvoke) {
 		self.invokeCb = onInvoke;
@@ -199,32 +190,32 @@ class PlatformMenuItems {
 		NSMenuItem_setEnabled(item, enabled);
 		NSMenuItem_setState(item, checkedState ? MENU_ITEM_STATE_ON : MENU_ITEM_STATE_OFF);
 		if (submenu != null) {
-			NSMenuItem_setSubmenu(item, submenu.nativeMenuObject);
-		} else {
-			string idCopy = id;
-			Function<void(string)>? cb = self.invokeCb;
-			UiMenuTarget target = UiMenuTarget((u64 _sender) => {
-				try {
-					if (cb != null) {
-						cb(idCopy);
-					}
-				} catch (IError ignored) {}
-			});
-			SvcObj? bridged = null;
+			NSMenuItem_setSubmenu(item, submenu.nativeMenu);
+			self.objs.push(item);
+			return;
+		}
+		Function<void(string)>? cb = self.invokeCb;
+		UiMenuTarget target = UiMenuTarget((u64 _sender) => {
 			try {
-				bridged = NSObject_valueForKey(target, makeSvcString("self"));
-			} catch (IError err) {
-				target.close();
-				throw err;
-			}
-			self.targets = MenuTargetNode(target, self.targets);
-			if (bridged != null) {
-				NSMenuItem_setTarget(item, bridged);
-				NSMenuItem_setAction(item, sel_registerName("onMenuAction:"));
-			}
-			if (!id.isEmpty) {
-				self.places[id] = MenuPlace(self.objs.length, enabled);
-			}
+				if (cb != null) {
+					cb(id);
+				}
+			} catch (IError ignored) {}
+		});
+		SvcObj? bridged = null;
+		try {
+			bridged = NSObject_valueForKey(target, makeSvcString("self"));
+		} catch (IError error) {
+			target.close();
+			throw error;
+		}
+		self.targets.push(ItemTarget(target));
+		if (bridged != null) {
+			NSMenuItem_setTarget(item, bridged);
+			NSMenuItem_setAction(item, sel_registerName("onMenuAction:"));
+		}
+		if (!id.isEmpty) {
+			self.places[id] = MenuPlace(self.objs.length, enabled);
 		}
 		self.objs.push(item);
 	}
@@ -239,10 +230,8 @@ class PlatformMenuItems {
 			self.objs.clear();
 			self.places.clear();
 		} catch (IError ignored) {}
-		MenuTargetNode? t = self.targets;
-		self.targets = null;
-		if (t != null) {
-			t.closeAll();
+		for each in self.targets {
+			each.target.close();
 		}
 	}
 
@@ -253,10 +242,10 @@ class PlatformMenuItems {
 
 /// Live macOS `NSMenu` + `NSMenuItem` peer dispatching actions through `BtrcUiMenuTarget`.
 class PlatformMenuPeer {
-	SvcObj menuObj;
+	SvcObj nativeMenu;
 	Function<void(string)>? invokeCb;
 	PlatformMenuItems shown;
-	bool closedFlag = false;
+	bool isClosed = false;
 
 	PlatformMenuPeer(string title, Function<void(string)> onInvoke) {
 		bootstrapAppKitApplication();
@@ -273,18 +262,16 @@ class PlatformMenuPeer {
 			throw PlatformError("NSMenu.initWithTitle:", -1);
 		}
 		NSMenu_setAutoenablesItems(created, false);
-		self.menuObj = created;
+		self.nativeMenu = created;
 		self.invokeCb = onInvoke;
 		self.shown = PlatformMenuItems(null);
 	}
 
 	@inline @realtime bool isNative { get => true; }
 
-	i64 nativeItemCount { get => self.closedFlag ? 0 : NSMenu_numberOfItems(self.menuObj); }
+	i64 nativeItemCount { get => self.isClosed ? 0 : NSMenu_numberOfItems(self.nativeMenu); }
 
-	string title { get => self.closedFlag ? "" : svcToString(NSMenu_title(self.menuObj)); }
-
-	@inline @realtime SvcObj nativeMenuObject { get => self.menuObj; }
+	string title { get => self.isClosed ? "" : svcToString(NSMenu_title(self.nativeMenu)); }
 
 	/// Items for this menu, with none in them yet.
 	PlatformMenuItems newItems() {
@@ -293,48 +280,48 @@ class PlatformMenuPeer {
 
 	/// Shows `items` in place of the ones that are in the menu.
 	void show(PlatformMenuItems items) {
-		if (self.closedFlag) {
+		if (self.isClosed) {
 			return;
 		}
 		PlatformMenuItems old = self.shown;
 		self.shown = items;
-		NSMenu_removeAllItems(self.menuObj);
+		NSMenu_removeAllItems(self.nativeMenu);
 		for item in items.objs {
-			NSMenu_addItem(self.menuObj, item);
+			NSMenu_addItem(self.nativeMenu, item);
 		}
 		old.letGo();
 	}
 
 	bool isSeparatorAt(i64 index) {
-		if (self.closedFlag || index < 0 || index >= NSMenu_numberOfItems(self.menuObj)) {
+		if (self.isClosed || index < 0 || index >= NSMenu_numberOfItems(self.nativeMenu)) {
 			return false;
 		}
-		SvcObj? item = NSMenu_itemAtIndex(self.menuObj, index);
+		SvcObj? item = NSMenu_itemAtIndex(self.nativeMenu, index);
 		return item != null && NSMenuItem_isSeparatorItem(item);
 	}
 
 	bool triggerNativeItem(string id) {
-		MenuPlace? place = self.closedFlag ? null : self.shown.places[id];
+		MenuPlace? place = self.isClosed ? null : self.shown.places[id];
 		if (place == null || !place.enabled) {
 			return false;
 		}
-		NSMenu_performActionForItemAtIndex(self.menuObj, place.index);
+		NSMenu_performActionForItemAtIndex(self.nativeMenu, place.index);
 		return true;
 	}
 
 	void installAsMainMenu() {
-		if (self.closedFlag) {
+		if (self.isClosed) {
 			return;
 		}
 		NSApplication app = sharedSvcApplication();
-		NSApplication_setMainMenu(app, self.menuObj);
+		NSApplication_setMainMenu(app, self.nativeMenu);
 	}
 
 	@noThrow private void closeInternal() {
-		if (self.closedFlag) {
+		if (self.isClosed) {
 			return;
 		}
-		self.closedFlag = true;
+		self.isClosed = true;
 		self.invokeCb = null;
 		self.shown.letGo();
 	}
@@ -452,7 +439,7 @@ void configureSavePanel(NSSavePanel panel, string title, Vector<string> allowedE
 class PlatformTrayPeer {
 	NSStatusBar? statusBar;
 	NSStatusItem? item;
-	bool closedFlag = false;
+	bool isClosed = false;
 
 	PlatformTrayPeer(string title, string tooltip, string symbolIcon) {
 		bootstrapAppKitApplication();
@@ -478,11 +465,10 @@ class PlatformTrayPeer {
 	}
 
 	@inline @realtime bool isNative { get => true; }
-	@inline @realtime bool isClosed { get => self.closedFlag; }
 
 	string nativeTitle { get {
 		NSStatusItem? st = self.item;
-		if (self.closedFlag || st == null) {
+		if (self.isClosed || st == null) {
 			return "";
 		}
 		SvcObj? btn = NSStatusItem_button(st);
@@ -491,7 +477,7 @@ class PlatformTrayPeer {
 
 	string nativeTooltip { get {
 		NSStatusItem? st = self.item;
-		if (self.closedFlag || st == null) {
+		if (self.isClosed || st == null) {
 			return "";
 		}
 		SvcObj? btn = NSStatusItem_button(st);
@@ -500,7 +486,7 @@ class PlatformTrayPeer {
 
 	bool hasNativeMenu { get {
 		NSStatusItem? st = self.item;
-		if (self.closedFlag || st == null) {
+		if (self.isClosed || st == null) {
 			return false;
 		}
 		return NSStatusItem_menu(st) != null;
@@ -508,7 +494,7 @@ class PlatformTrayPeer {
 
 	bool hasNativeIcon { get {
 		NSStatusItem? st = self.item;
-		if (self.closedFlag || st == null) {
+		if (self.isClosed || st == null) {
 			return false;
 		}
 		SvcObj? btn = NSStatusItem_button(st);
@@ -517,7 +503,7 @@ class PlatformTrayPeer {
 
 	void setTitle(string title) {
 		NSStatusItem? st = self.item;
-		if (self.closedFlag || st == null) {
+		if (self.isClosed || st == null) {
 			throw StateError("TrayItem is closed");
 		}
 		SvcObj? btn = NSStatusItem_button(st);
@@ -528,7 +514,7 @@ class PlatformTrayPeer {
 
 	void setTooltip(string tooltip) {
 		NSStatusItem? st = self.item;
-		if (self.closedFlag || st == null) {
+		if (self.isClosed || st == null) {
 			throw StateError("TrayItem is closed");
 		}
 		SvcObj? btn = NSStatusItem_button(st);
@@ -539,7 +525,7 @@ class PlatformTrayPeer {
 
 	void setSymbolIcon(string sfSymbol) {
 		NSStatusItem? st = self.item;
-		if (self.closedFlag || st == null) {
+		if (self.isClosed || st == null) {
 			throw StateError("TrayItem is closed");
 		}
 		SvcObj? btn = NSStatusItem_button(st);
@@ -555,17 +541,17 @@ class PlatformTrayPeer {
 
 	void setMenu(PlatformMenuPeer? menu) {
 		NSStatusItem? st = self.item;
-		if (self.closedFlag || st == null) {
+		if (self.isClosed || st == null) {
 			throw StateError("TrayItem is closed");
 		}
-		NSStatusItem_setMenu(st, menu != null ? menu.nativeMenuObject : null);
+		NSStatusItem_setMenu(st, menu != null ? menu.nativeMenu : null);
 	}
 
 	@noThrow private void closeInternal() {
-		if (self.closedFlag) {
+		if (self.isClosed) {
 			return;
 		}
-		self.closedFlag = true;
+		self.isClosed = true;
 		NSStatusBar? bar = self.statusBar;
 		NSStatusItem? st = self.item;
 		self.statusBar = null;

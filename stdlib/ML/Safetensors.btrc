@@ -26,19 +26,19 @@ public struct SafetensorsEntry {
 	public DType? dtype { get => dtypeFromSafetensorsName(self.dtypeName); }
 
 	/// The element type as the file names it, such as `BOOL`.
-	public string dtypeName { get => self.file.types[i64(self.file.directory.types[self.index])].name; }
+	public string dtypeName { get => self.file.types[i64(self.file.directory.places[self.index].type)].name; }
 
 	/// A new list of the tensor's dimensions: none for a single value, and an extent can be 0.
 	public Vector<i64> shape { get => self.file.directory.shape(self.index); }
 
 	/// Byte start offset within the data section.
-	public i64 dataStart { get => self.file.directory.offsets[self.index]; }
+	public i64 dataStart { get => self.file.directory.places[self.index].offset; }
 
 	/// Byte end offset within the data section.
 	public i64 dataEnd { get => self.dataStart + self.byteSize; }
 
 	/// How many bytes the tensor has.
-	public i64 byteSize { get => self.file.directory.sizes[self.index]; }
+	public i64 byteSize { get => self.file.directory.places[self.index].size; }
 }
 
 /// The header of a Safetensors file that keeps to the format's rules, and the bytes of its tensors.
@@ -57,10 +57,10 @@ public class SafetensorsFile {
 	}
 
 	/// How many tensors the file has.
-	@inline @realtime @range(min = 0) public i64 length { get => self.directory.types.length; }
+	@inline @realtime @range(min = 0) public i64 length { get => self.directory.length; }
 
 	/// How many tensors the file has.
-	@inline @realtime @range(min = 0) public i64 tensorCount { get => self.directory.types.length; }
+	@inline @realtime @range(min = 0) public i64 tensorCount { get => self.directory.length; }
 
 	/// A new list of all tensors, in the order of the header.
 	public Vector<SafetensorsEntry> tensors { get {
@@ -259,14 +259,15 @@ public class SafetensorsFile {
 	void checkSpans() {
 		i64 covered = 0;
 		for i in self.directory.inOrder() {
-			i64 start = self.directory.offsets[i];
+			TensorPlace place = self.directory.places[i];
+			i64 start = place.offset;
 			if (start < covered) {
 				throw FormatError("Safetensors: overlapping tensor data_offsets");
 			}
 			if (start > covered) {
 				throw FormatError(f"Safetensors: {start - covered} bytes of data before tensor '{self.directory.names[i]}' belong to no tensor");
 			}
-			covered = start + self.directory.sizes[i];
+			covered = start + place.size;
 		}
 		i64 dataLength = self.source.byteLength - self.dataOffset;
 		if (covered != dataLength) {
