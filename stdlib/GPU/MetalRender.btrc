@@ -224,8 +224,8 @@ MetalRenderPipelineEntry buildMetalRenderPipeline(MtlObject dev, MetalInvocation
 	}
 	if (reflection != null) {
 		Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
-		addMetalNeeds(bridge, facts, found, MTLRenderPipelineReflection_vertexBindings(reflection), STAGE_FIRST, true);
-		addMetalNeeds(bridge, facts, found, MTLRenderPipelineReflection_fragmentBindings(reflection), STAGE_PIXEL);
+		addMetalNeeds(bridge, found, MTLRenderPipelineReflection_vertexBindings(reflection), STAGE_FIRST, true);
+		addMetalNeeds(bridge, found, MTLRenderPipelineReflection_fragmentBindings(reflection), STAGE_PIXEL);
 		facts.compiled(found);
 	}
 	return MetalRenderPipelineEntry(pso, dss, desc);

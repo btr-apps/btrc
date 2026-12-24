@@ -307,8 +307,8 @@ class MetalObjects {
 }
 
 /// Adds to `found` the bindings that a compiled function uses, as Metal reflects them. Those of a vertex function
-/// include the vertex buffers. `facts` has the declared ones.
-void addMetalNeeds(MetalInvocationBridge bridge, GpuPipelineFacts facts, Vector<GpuBindingNeed> found, MtlObject? bindings, i32 stage, bool vertex = false) {
+/// include the vertex buffers.
+void addMetalNeeds(MetalInvocationBridge bridge, Vector<GpuBindingNeed> found, MtlObject? bindings, i32 stage, bool vertex = false) {
 	if (bindings == null) {
 		return;
 	}
@@ -324,9 +324,7 @@ void addMetalNeeds(MetalInvocationBridge bridge, GpuPipelineFacts facts, Vector<
 		if (type == MTL_BINDING_BUFFER) {
 			if (!vertex || index < MTL_FIRST_VERTEX_BUFFER_INDEX) {
 				ShaderBindingKind kind = readOnly ? ShaderBindingKind.Buffer : ShaderBindingKind.StorageBuffer;
-				// Metal tells the size of one element, and through a pointer a function can read more of them.
-				i64 bytes = Math.max(i64(MTLBufferBinding_bufferDataSize(binding)), declaredBytes(facts, stage, i32(index)));
-				found.push(GpuBindingNeed(stage, i32(index), kind, readOnly, bytes));
+				found.push(GpuBindingNeed(stage, i32(index), kind, readOnly, i64(MTLBufferBinding_bufferDataSize(binding))));
 			}
 		} else if (type == MTL_BINDING_TEXTURE) {
 			ShaderTextureShape? shape = metalTextureShape(bridge, binding, index);
@@ -343,16 +341,6 @@ void addMetalNeeds(MetalInvocationBridge bridge, GpuPipelineFacts facts, Vector<
 			throw InvalidArgumentError(f"argument {index} of the Metal function is neither a buffer, a texture nor a sampler, and nothing can be bound to it");
 		}
 	}
-}
-
-/// The bytes that the shader of `stage` was declared to read of the buffer at `slot`.
-i64 declaredBytes(GpuPipelineFacts facts, i32 stage, i32 slot) {
-	for need in facts.needs {
-		if (need.stage == stage && need.slot == slot && bindingSpace(need.kind) == SPACE_BUFFER) {
-			return need.byteSize;
-		}
-	}
-	return 0;
 }
 
 /// What a Metal function takes the texture `binding` for. It doesn't name the format of one that it writes.

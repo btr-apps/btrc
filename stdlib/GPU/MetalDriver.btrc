@@ -221,7 +221,7 @@ public class MetalDriver implements IGpuBackend {
 		}
 		if (reflection != null) {
 			Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
-			addMetalNeeds(open.bridge, facts, found, MTLComputePipelineReflection_bindings(reflection), STAGE_FIRST);
+			addMetalNeeds(open.bridge, found, MTLComputePipelineReflection_bindings(reflection), STAGE_FIRST);
 			facts.compiled(found);
 		}
 		MetalComputePipelineEntry entry = MetalComputePipelineEntry(pso, x, y, z);
