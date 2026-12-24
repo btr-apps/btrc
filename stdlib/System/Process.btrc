@@ -2,6 +2,7 @@
 
 import Interop.Posix.Fd;
 import Interop.Posix.Process;
+import Interop.Posix.Raw;
 import Library.Core.Bytes.{Ascii, Bytes};
 import Library.Core.Time.Duration;
 import Library.System.Clock;
@@ -558,12 +559,12 @@ public class Process {
 		return (off, true);
 	}
 
-	@send static void postWakeEvent(FileDescriptor writer, u8 code) {
+	@send static void postWakeEvent(i32 fd, u8 code) {
 		MemoryRange<u8> buf = MemoryRange.allocate<u8>(1);
 		buf[0] = code;
 		while (true) {
 			try {
-				writer.writeBytes(buf);
+				write(fd, buf);
 				return;
 			} catch (PlatformError e) {
 				if (SystemError.kindFromPlatform(ErrorPlatform.Posix, e.code) == SystemErrorKind.Interrupted) {
@@ -576,7 +577,7 @@ public class Process {
 		}
 	}
 
-	@send static i64 waitChildPidAndNotify(i32 childPid, FileDescriptor eventWriter) {
+	@send static i64 waitChildPidAndNotify(i32 childPid, i32 eventFd) {
 		i32 code = 0;
 		i32 sig = 0;
 		try {
@@ -598,7 +599,7 @@ public class Process {
 				}
 			}
 		} finally {
-			Process.postWakeEvent(eventWriter, EVENT_CHILD_EXITED);
+			Process.postWakeEvent(eventFd, EVENT_CHILD_EXITED);
 		}
 		return (i64(code) << WAIT_PACK_CODE_SHIFT) | (i64(sig) & WAIT_PACK_SIG_MASK);
 	}
@@ -637,8 +638,8 @@ public class Process {
 					}
 				}
 
-				FileDescriptor exitWriter = Process.dupSafePipeEnd(evWriter.raw());
-				waitTask = spawn(() => Process.waitChildPidAndNotify(childPid, exitWriter));
+				i32 exitFd = evWriter.raw(); // stays open until this function has joined the task
+				waitTask = spawn(() => Process.waitChildPidAndNotify(childPid, exitFd));
 
 				bool hasDeadline = timeoutMs != null;
 				i64 deadlineNs = 0;
