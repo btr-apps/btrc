@@ -239,7 +239,7 @@ class Writer(Control):
                         and (ret := self.emit_return(core, emit)) is not None):
                     return ret
             if cleanup is not None:
-                return self.emit_exit(core, template, cleanup)
+                return self.emit_exit(core, template, emit)
             if template.passthrough:
                 return ownership.maybe_weak_load(self, core, self.slot(core, template.slots[0]))
             ctor_box = core.feature.annotation("constructor") is not None and any(p.boxed for p in self.fn_params)

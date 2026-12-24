@@ -832,7 +832,8 @@ annotation escape;
 /// `{parameter.name}` writes that template of each item of a parameter, with `{n}` set to each item's
 /// 0-based position and `{enclosing}` to the enclosing declaration's target symbol. On a feature that returns
 /// from the function or leaves a loop, `cleanup` is written instead of the main template where the
-/// scope still has references to release, and {cleanup} in it is those releases. On any other
+/// scope still has references to release, and {cleanup} in it is those releases. Its `kept` template is
+/// written instead of that one where the value is in a variable that no release changes. On any other
 /// feature with a `cleanup` template, a named template that fills value parameters runs in its own
 /// statement frame and uses `cleanup` (with {before} and {cleanup}) if temporaries were created. On the feature that declares
 /// a reference-counted type, `type` is how the type is written, `retain` and `release` raise and

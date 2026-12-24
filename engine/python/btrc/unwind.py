@@ -231,10 +231,11 @@ class Control:
         before, after = self.statements.pop()
         return before, [line for line in after if not isinstance(line, ownership.Given)]
 
-    def emit_exit(self, core: Core, template: Template, cleanup: Template) -> tuple[str, int, str]:
+    def emit_exit(self, core: Core, template: Template, emit: Emit) -> tuple[str, int, str]:
         """A statement that leaves a block or a function: its slots are filled once, and then its `cleanup` template
         has them if something ends here."""
         self.moved = ownership.returned(self, core)
+        cleanup = emit.named["kept" if "kept" in emit.named and ownership.stays(self, core) else "cleanup"]
         filled = {(s.name, s.named): self.slot(core, s)[0] for s in template.slots}
         text = cleanup.fill(lambda s: filled.get((s.name, s.named)) or self.slot(core, s)[0])
         self.moved = None

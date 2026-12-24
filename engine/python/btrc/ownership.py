@@ -257,6 +257,13 @@ def returned(writer, core: Core) -> Local | bool:
     return bool(local) and not local.boxed and any(local in scope for scope in writer.scopes) and local
 
 
+def stays(writer, core: Core) -> bool:
+    """Whether what a return gives is in a variable of the function that nothing which ends there can change."""
+    local = next((variable(v) for p, v in zip(core.feature.parameters, core.values) if p.has("result")), None)
+    return bool(writer.moved) or local is not None and not (
+        local.module or local.boxed or local.by_ref or writer.types[local.type].reference_counted)
+
+
 def moves(writer, core: Core, parameter: Parameter, source: Core) -> bool:
     """Whether what keeps this value takes over a reference that would end here, so that nothing is retained and
     released, and no code runs before the value is stored. That is the variable that a return ends, or the result of

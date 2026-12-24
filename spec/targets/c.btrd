@@ -700,7 +700,8 @@ irreducible forStep;
 irreducible break;
 @emit("continue;", cleanup = "{cleanup:\n}\ncontinue;")
 irreducible continue;
-@emit("return {value};", cleanup = "{{\n\t{R} value__return = {value};\n\t{cleanup:\n}\n\treturn value__return;\n}}")
+@emit("return {value};", cleanup = "{{\n\t{R} value__return = {value};\n\t{cleanup:\n}\n\treturn value__return;\n}}",
+	kept = "{cleanup:\n}\nreturn {value};")
 irreducible returnValue;
 @emit("return;", cleanup = "{cleanup:\n}\nreturn;")
 irreducible returnNothing;
