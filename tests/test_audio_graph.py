@@ -1,4 +1,4 @@
-"""Edits of a playing `SignalGraph`, `AudioBusMixer` and `EffectChain`: the sound goes on, tails stay, no data race.
+"""Edits of a playing `SignalGraph`, `AudioBusMixer` and `EffectChain`, and sound files of other programs.
 
 From the repository root:
     nix develop -c python3 -B -m unittest tests/test_audio_graph.py
@@ -6,7 +6,9 @@ From the repository root:
 
 from __future__ import annotations
 
+import base64
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -44,6 +46,47 @@ class PrepareProbe extends AudioProcessorBase {
 }
 """
 
+# flac 1.5.0 -8 -b 192: linear prediction, side and mid/side stereo, Rice residuals.
+FLAC_LPC_16 = (
+    'W=vs20000Y0Kfpi006%L0WAu|Lht|p0rU{nL7ZF~{MkI{=BPInuTF#j04N{;0044jW@U0^ZewL2Y-wUfOhH2+F)lSOFd#B8GBq$VF);u'
+    'D0095^8JGZDM*sf+EdVS)AeJIOIY)qF36iSTZy8nc7$e+C4o==5VT7PjVFQHVtt5rKz<|Z?SaddWIMVp^aV9mxiR)7LJS`ET1)<F9(IZ'
+    'Vbm;V(gNr9R5Oo~`bh+<-bh$JYK2p2h|pmXe?3LO((X_oP5_^3lO%DygWlTn1!phPEx4@57*!pWl}NDAR1-~ZrD0F!_vFu>?|Iucim2)'
+    'XkG?bs-;%`?*(N%9KY6+U_d(xoMhhMXnaesD&{4BaG~c?04R6Fv3#!M!ZYiIh*5<<<1_i;9<J?GX?v_Td@C=vYOq{I*geak`RCIIKnH{'
+    'W6ApB!8wP@vM}8WD`P#K?Cz8li}c0V7kn;SfYCH?Hp}4rcLa_GkWC0<P4?bW5MyKz*Xe`_!*c1Tt)+2fyF@XAbgf0PCSHwX&cZroVD_d'
+    'UEew3J%{sLYbdQKK&KwW;$0YuKvGfRmT07w?B3=bkVK$C@IkdokY2LYTQNE{-Ywi}j@)e#foMKw*iNC$E(Hs4u|;@8(h$Bd>*^Gk;@L%'
+    '<<*1<=uH;wWxd)6SL0tE?uxUa~F!wgJA+sH(7Az@<E0ir}0#9WZ6dw@kyrpaT77^j$5rGp)*)xJTj06HzybCYs_=%(GAa#moZeG<ab&n'
+    'B3`>!~iv+8n_?F3HfT*EYj$4h<bvb3ET7eRk(J3?t`G@m*4P)KEj6)ZX=Bq-rs5EC#@RakU9K0F%)AJT<M6GA>22nm=K7){3g9!|a)3<'
+    'Bl=eTeE3V5ot26XUEatkYf4I)nfCX{Z8oAr>Bx9#b9i0Xa__G1@x91yak6y?Cw%7)o($U~Ocs$-*T**k~6TZXR9_T{xIJDEz9|?@js;Y'
+    '`_yw^TtgMt%zoJywcIok=C0$B2hfU*4v>2c2c#;W@A}{lnnx6z>RQ5fFkS!su!vVl-`lnR9{WJ>s=I2iXx)^y9@tQy{Rv~45gmE^j<gV'
+    's9aFlgn5j|-TLaS-+d3Q(}r}S^45D*nRtuUq>}xk9LJ5~sz<n5L?e*2V*'
+)
+# flac 1.5.0 -l 0 -b 256: fixed prediction in partitions, 24 bits of which the low four are always zero.
+FLAC_FIXED_24 = (
+    'W=vs20000Y0RRC2004Oa0MQq40dN2S0gz8LXGzkKwY8B%;HO;fTAzdf08}6V0044jW@U0^ZewL2Y-wUfOhH2+F)lSOFd#B8GBq$VF);x'
+    'E001Ze0037(Rz*fnQcXcrMOaitPE$!jOhsQqNI_0cMND5!K~qaTFnBO9Ff{-8iwppf7Z3md12b@BuN2577?aGODDi^K@3`c<$rljqX`&'
+    'kKnJ~{n7X%W6h~q{+A>p7QVW5EQ0R;kllq7=8)A+_VR7r?h4G@^)S}zc2p=d$BXWKz@IkctcX~vi|a#xQm0%Q(2I2cG6Gsu}BS(<sOT{'
+    'yNT(w|UG#mvI+f>@G_Sy5kVgTl&(h&+dZg@BNq0U!tTxdi*QK~0xzN)n@5uF5V-Bel4p6uVb6<ukOg3+v=Xj@4yUP2vFg1Flv|7A83)i'
+    'p;g$bSH5C_-hOSk1H1vV;(1{vXDX$%Y%>Q6VzeEj)Y_G%yS&bEQo21oHad-F}Ck;J%B|_$3jHIK*Ag?*Q6ThF4f48RyA+2D8j@L=|mq1'
+    ')aQ`db6sx}84m>qAObuNSX0sogAI1U=^srww!@!sWqmB;Oy|}h(ZDUc'
+)
+# flac 1.5.0 -5, 8 bits.
+FLAC_MONO_8 = (
+    'W=vs20000Y5C9MW004;q0Eq$g0B`^R0W9T{L{BR~FF8H5VQbM39R!2`04N{;0044jW@U0^ZewL2Y-wUfOhH2+F)lSOFd#B8GBq$VF);u'
+    'D0095^bOHbYE6o%E3jk?18l%3Bw~@^@gvt?!w2Dg>Sg2W8AjEPQgGs$ZA&HvW=3+5qOfD9r5umjsqLve!LuKxF$T1wq+MZ1kEka^q6T~'
+    'ATQlcouj8EK#A*Za#<|fd@%90U+WWj49VpJvIy+~wt&4}k3Ak!u>8jTW4MNqVb;bg+1$O#G'
+)
+# flac 1.5.0 -8, 32 bits: the side channel needs 33 bits, and the residual five-bit Rice parameters.
+FLAC_STEREO_32 = (
+    'W=vs20000Y5C9MW00H6v0pbg|1MmO<0C*^;_^*K)3Wtr3_gC+Tt}TQB08}6V0044jW@U0^ZewL2Y-wUfOhH2+F)lSOFd#B8GBq$VF);x'
+    'E001Ze0037(Rz*fnQcXcrMOaitPE$!jOhsQqNI_0cMND5!K~qaTFnBO9Ff;%7YOVlxP!IxcThu|Ay8L4?i|;g)goTI`Xsyz(R3gUJK)C'
+    'A;`=i=M%<L%(t=jyyQ2+?GFCj$5L)96fR<`Cu;NeN@Nw|I7#?KRp5VZ`<jgFT1(aitrSS&@b(Qab2(y_-a8c9f3hE{1IV9BdaZ9_MyGP'
+    '}`J6d_ERX}e@s1%|5KRw?7hF`I*}2?`t$i?6vdMFfq}X;2aVbYDA%RK9q*XialWa4rA;{^$}<f!q;{FW{45G$LrEDhd0aXeGPm&i>S^P'
+    '*B%zw(tY;kN`2T0*&wlBhUtH@C8l~0YH!i)NliLkN_r-0ZU*3H5+IE6HGGD276Ei$t-^%p!<0%TxSf1Ma=QFJ2D<32@mz-vQSk&ya4Q!'
+    '0koU}9Mk}96anDe0$+dtO<JLV1k)cZ0Akz#U0eXiL;%|y0hN>jEqnpULl3i?=KoG6=)<q19iL-&!8>%}PBA|Mq}Fcl03Big6H@7b0W|S'
+    '#017z(8|MH54FC-F00hYZ00jUEM*s{d02EgM6=eV$X8;}DcmO&$02T-U-53Ee2mqj101TJ_4EO*Fhya(!0Lyp)EkFR8d_@2Ws5bZjj)('
+    'ww)#tC^Zxdx%KyDbmq9y0*;kqp`jR9j*K0wpk'
+)
+
 
 def _run(code: str, environment: dict[str, str] | None = None) -> list[str]:
     with tempfile.TemporaryDirectory() as raw:
@@ -78,6 +121,58 @@ def _thread_sanitizer(folder: Path) -> str | None:
             continue
         return str(wrapper)
     return None
+
+
+def _noise(seed: int):
+    while True:
+        seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
+        yield seed >> 16
+
+
+def _tone(frames: int, amplitude: int, period: int, spread: int, seed: int) -> list[int]:
+    """A wave of parabolas with a little noise, in whole numbers: the sound in the FLAC files above."""
+    noise, out = _noise(seed), []
+    for i in range(frames):
+        x = 2 * (i % period) - period
+        out.append(amplitude * 4 * (abs(x) * x - period * x) // (period * period) + next(noise) % (2 * spread + 1) - spread)
+    return out
+
+
+def _flac_frame(rate_hz: int, start: int, samples: list[int]) -> bytes:
+    """A mono 16-bit frame of a stream with varying block sizes. Its residual is stored without Rice codes."""
+    bits = f"{0x3FFE:014b}01" + f"{6:04b}{12:04b}" + f"{0:04b}{4:03b}0" + f"{start:08b}"
+    bits += f"{len(samples) - 1:08b}{rate_hz // 1000:08b}"
+    bits += f"{_crc(bits, 8, 0x07):08b}"
+    bits += f"0{8:06b}0" + "00" + f"{0:04b}" + f"{15:04b}{16:05b}" + "".join(f"{v & 0xFFFF:016b}" for v in samples)
+    bits += "0" * (-len(bits) % 8)
+    bits += f"{_crc(bits, 16, 0x8005):016b}"
+    return int(bits, 2).to_bytes(len(bits) // 8, "big")
+
+
+def _crc(bits: str, width: int, polynomial: int) -> int:
+    crc = 0
+    for byte in int(bits, 2).to_bytes(len(bits) // 8, "big"):
+        crc ^= byte << (width - 8)
+        for _ in range(8):
+            crc = (crc << 1 ^ (polynomial if crc >> (width - 1) & 1 else 0)) & ((1 << width) - 1)
+    return crc
+
+
+def _wav(tag: int, bits: int, valid: int, body: bytes, channels: int = 1) -> bytes:
+    """A WAV file with the extensible header, as recorders write it for more than 16 bits or two channels."""
+    align = channels * bits // 8
+    guid = struct.pack("<H", tag) + bytes.fromhex("000000001000800000aa00389b71")
+    fmt = struct.pack("<HHIIHHHHI", 0xFFFE, channels, 48000, 48000 * align, align, bits, 22, valid, 0) + guid
+    data = b"WAVEfmt " + struct.pack("<I", len(fmt)) + fmt + b"data" + struct.pack("<I", len(body)) + body + bytes(len(body) & 1)
+    return b"RIFF" + struct.pack("<I", len(data)) + data
+
+
+def _sum(channels: list[list[int]]) -> int:
+    total = 7
+    for frame in zip(*channels):
+        for value in frame:
+            total = (total * 31 + value) & 0xFFFFFFFF
+    return total
 
 
 class PlayingGraphTests(unittest.TestCase):
@@ -359,6 +454,88 @@ void main() {
 }
 """, {"TSAN_OPTIONS": "exitcode=66 halt_on_error=1"})
         self.assertEqual(lines, ["true true 1 2"])
+
+
+class SoundFileTest(unittest.TestCase):
+    def _decode_flac(self, files: list[bytes]) -> list[str]:
+        calls = "".join(f'\tshow("{raw.hex()}");\n' for raw in files)
+        return _run("""import Library.Audio.FlacCodec;
+import Library.Core.Bytes.Hex;
+
+void show(string hex) {
+	try {
+		FlacAudio audio = FlacCodec.decode(Hex.decode(hex));
+		i64 sum = 7;
+		for (i64 f = 0; f < audio.frameCount; f += 1) {
+			for (i64 c = 0; c < audio.channels; c += 1) {
+				sum = (sum * 31 + i64(audio.channel(c)[f])) & 0xFFFFFFFF;
+			}
+		}
+		Console.print(f"{audio.sampleRate} {audio.bitsPerSample} {audio.channels} {audio.frameCount} {sum}");
+	} catch (IError e) {
+		Console.print(e.message());
+	}
+}
+
+void main() {
+""" + calls + "}\n")
+
+    # Today: "FLAC unsupported frame sample rate override code", the first thing in which it differs from our own encoder's.
+    @unittest.expectedFailure
+    def test_flac_files_of_the_reference_encoder_decode(self):
+        lpc = _tone(500, 9000, 90, 6, 1)
+        sounds = [(44100, 16, [lpc, [v * 3 // 4 + w for v, w in zip(lpc, _tone(500, 40, 17, 3, 2))]]),
+                  (96000, 24, [[v * 16 for v in _tone(400, 200000, 120, 2, 3)]]),
+                  (8000, 8, [_tone(300, 90, 60, 1, 4)]),
+                  (48000, 32, [_tone(120, 2000000000, 50, 900, 5), _tone(120, -2000000000, 50, 900, 6)])]
+        files = [base64.b85decode(text) for text in (FLAC_LPC_16, FLAC_FIXED_24, FLAC_MONO_8, FLAC_STEREO_32)]
+        self.assertEqual(self._decode_flac(files),
+                         [f"{rate} {bits} {len(pcm)} {len(pcm[0])} {_sum(pcm)}" for rate, bits, pcm in sounds])
+
+    # Today: a length and an MD5 sum the encoder left out are taken as zero, so every such file has a wrong sum.
+    @unittest.expectedFailure
+    def test_a_flac_stream_of_unknown_length_decodes_to_its_end(self):
+        sound = _tone(60, 9000, 25, 6, 9)
+        info = struct.pack(">HHHIHQ", 16, 40, 0, 0, 0, 0)[:10] + struct.pack(">Q", 16000 << 44 | 15 << 36) + bytes(16)
+        head = b"fLaC" + struct.pack(">I", 0x80000000 | len(info)) + info
+        body = _flac_frame(16000, 0, sound[:40]) + _flac_frame(16000, 40, sound[40:])
+        damaged = bytearray(head + body)
+        damaged[-20] ^= 4
+        self.assertEqual(self._decode_flac([head + body, bytes(damaged), head + body[:-9]]),
+                         [f"16000 16 1 60 {_sum([sound])}", "FLAC frame footer CRC-16 mismatch", "FLAC file ends inside a frame"])
+
+    # Today: "WAV unsupported audio format tag or bit depth" for each of them.
+    @unittest.expectedFailure
+    def test_wav_takes_the_extensible_header_and_every_sample_format(self):
+        halves = [0.0, 0.5, -1.0]
+        files = [_wav(1, 24, 24, b"".join(int(v * 0x800000).to_bytes(3, "little", signed=True) for v in halves)),
+                 _wav(1, 32, 24, b"".join(int(v * 0x80000000).to_bytes(4, "little", signed=True) for v in halves)),
+                 _wav(1, 8, 8, bytes(int(v * 128) + 128 for v in halves)),
+                 _wav(3, 32, 32, struct.pack("<3f", *halves)),
+                 _wav(3, 64, 64, struct.pack("<3d", *halves)),
+                 _wav(1, 16, 16, struct.pack("<3h", 0, 16384, -32768), channels=3),
+                 _wav(2, 16, 16, struct.pack("<3h", 0, 0, 0))]
+        calls = "".join(f'\tshow("{raw.hex()}");\n' for raw in files)
+        lines = _run("""import Library.Audio.Formats;
+import Library.Audio.WavCodec;
+import Library.Core.Bytes.Hex;
+
+void show(string hex) {
+	try {
+		WavAudio audio = WavCodec.decode(Hex.decode(hex));
+		i64 last = audio.frameCount - 1;
+		i64 lastChannel = audio.channels - 1;
+		WavAudio again = WavCodec.decode(WavCodec.encode(audio));
+		Console.print(f"{sampleFormatName(audio.format)} {audio.channels} {audio.frameCount} {audio.channel(0)[0]} {audio.channel(lastChannel)[last]} {again.channel(lastChannel)[last]}");
+	} catch (IError e) {
+		Console.print(e.message());
+	}
+}
+
+void main() {
+""" + calls + "}\n")
+        self.assertEqual(lines, ["i24 1 3 0 -1 -1", "i32 1 3 0 -1 -1", "u8 1 3 0 -1 -1", "f32 1 3 0 -1 -1", "f64 1 3 0 -1 -1",
+                                 "i16 3 1 0 -1 -1", "WAV format 2 is not PCM or floating point"])
 
 
 if __name__ == "__main__":
