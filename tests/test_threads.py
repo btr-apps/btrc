@@ -1,0 +1,340 @@
+"""What a closure on another thread may do: use what it makes, and change nothing that another thread can change."""
+
+import subprocess
+import unittest
+from unittest import mock
+
+from test_build import ROOT
+from test_soundness import Programs
+
+from btrc import effect_graph
+
+COUNTER = """
+interface ICounts { void add(); }
+class Counter implements ICounts {
+    i64 n = 0;
+    public void add() { self.n += 1; }
+    public i64 value { get => self.n; }
+}
+class Slot<T> {
+    private T held;
+    public Slot(T held) { self.held = held; }
+    @send public T get() { return self.held; }
+    @send public void set(T held) { self.held = held; }
+}
+class Holder { public Counter counter; public Holder(Counter counter) { self.counter = counter; } }
+"""
+
+
+class Threads(Programs):
+    def test_threads_cannot_share_a_static_field_that_changes(self):
+        shared = """
+        class Shared {
+            public static i64 total = 0;
+            public static const i64 LIMIT = 3;
+            public Shared() {}
+            public void add() { Shared.total += 1; }
+        }
+        void work() { Shared.total += 1; }
+        i64 total() { return Shared.total; }
+        """
+        for line, via in (("work();", "main > work"), ("i64 n = total();", "main > total"),
+                          ("Shared mine = Shared();\nmine.add();", "main > Shared.add")):
+            found = self.reports_code("E0136", f"var a = spawn(() => {{ {line} }});", "a.join();", before=shared)
+            self.assertIn(f"closure in 'main' forbids 'sharedMut', reached 'sharedMut' via {via}", found)
+        self.assertIn("has effect 'sharedMut'", self.reports_code(
+            "E0136", "var a = spawn(() => { Shared.total += 1; });", "a.join();", before=shared))
+        for given in ("work", "() => { work(); }", "() => { Shared.total += 1; }"):  # a closure that the task makes
+            found = self.reports_code("E0136", f"var a = spawn(() => {{ run({given}); }});", "a.join();",
+                                      before=shared + "void run(Function<void()> given) { given(); }")
+            self.assertIn("closure in 'main' forbids 'sharedMut', reached 'sharedMut' via main", found)
+        self.prints(["3"], "var a = spawn(() => Shared.LIMIT);", "Console.print(a.join());", before=shared)
+
+    def test_a_task_can_use_the_objects_that_it_makes(self):
+        self.prints(["text", "6", "2", "9", "12", "3", "2"], 'string name = "  text ";',
+                    "VoidTask pushed = spawn(() => { Vector<u8> v = Vector<u8>(); v.push(1); });", "pushed.join();",
+                    "Console.print(spawn(() => name.trim()).join());", """
+                    Task<i64> made = spawn(() => {
+                        Map<string, i64> m = Map<string, i64>();
+                        m["a"] = 3;
+                        StringBuilder b = StringBuilder();
+                        b.append("abc");
+                        return (m["a"] || 0) + b.toString().length;
+                    });""", "Console.print(made.join());",
+                    "Task<i64> counted = spawn(() => { Counter c = Counter(); c.add(); c.add(); return c.value; });",
+                    "Console.print(counted.join());",
+                    "Console.print(spawn(() => { Function<i64()> nine = () => 9; return nine(); }).join());",
+                    "Console.print(spawn(() => all().map((i64 n) => n * 2)"
+                    ".reduce(0, (i64 a, i64 b) => a + b)).join());",
+                    "Console.print(spawn(() => { Vector<i64> v = all(); v.sortBy((i64 a, i64 b) => b - a); "
+                    "return v[0]; }).join());",
+                    'Slot<string> slot = Slot<string>("a");',
+                    "Console.print(spawn(() => { Vector<string> v = [slot.get()]; v.push(slot.get()); "
+                    "return v.length; }).join());",
+                    before="".join(f"import Library.Core.{name};\n" for name in ("Map", "StringBuilder", "Vector"))
+                    + "Vector<i64> all() { return [1, 3, 2]; }\n" + COUNTER)
+
+    def test_a_task_cannot_change_what_another_thread_has(self):
+        for lines in (("spawn(() => { counter.add(); });",),
+                      ("ICounts counts = counter;", "spawn(() => { counts.add(); });"),
+                      ("Holder holder = Holder(counter);", "spawn(() => { holder.counter.add(); });"),
+                      ("Holder holder = Holder(counter);",
+                       "spawn(() => { Counter mine = holder.counter; mine.add(); });"),
+                      ("Function<void()> add = () => { counter.add(); };", "spawn(() => { add(); });"),
+                      ("Vector<i64> all = [1];", "spawn(() => { all.push(2); });"),
+                      ("spawn(() => { change(counter); });",),
+                      ("Slot<Counter> slot = Slot<Counter>(counter);", "spawn(() => { slot.get().add(); });"),
+                      ("Slot<Counter> slot = Slot<Counter>(counter);",
+                       "spawn(() => { Counter mine = Counter(); slot.set(mine); mine.add(); });")):
+            found = self.reports_code("E0136", "Counter counter = Counter();", *lines,
+                                      before=COUNTER + "void change(Counter counter) { counter.add(); }")
+            self.assertRegex(found, "the closure has a '|call to 'ICounts.add' can't guarantee avoiding 'sharedMut'")
+
+    def test_a_task_can_call_what_implements_an_interface(self):
+        sized = """
+        interface ISized { i64 size(); }
+        class Two implements ISized { public i64 size() { %s return 2; } }
+        class Base { public i64 size() { return 3; } }
+        class Three extends Base implements ISized {}
+        i64 total(Vector<ISized> all) { i64 n = 0; for each in all { n += each.size(); } return n; }
+        i64 broken() { throw Error("big"); }
+        """
+        lines = ("Console.print(spawn(() => { Vector<ISized> v = Vector<ISized>(); "
+                 "v.push(Two()); v.push(Three()); return total(v); }).join());",
+                 "Console.print(spawn(() => { Vector<i64> v = [1, 2, 3]; "
+                 "IIterable<i64> all = v; return all.length; }).join());",
+                 'Console.print(spawn(() => { try { return f"{broken()}"; } catch (IError e) { return e.message(); } })'
+                 ".join());")
+        self.prints(["5", "3", "big"], *lines, before=sized % "")
+        found = self.reports_code("E0136", *lines, before="class Log { public static i64 n = 0; }"
+                                  + sized % "Log.n += 1;")
+        self.assertIn("reached 'sharedMut' via main > total > ISized.size > Two.size", found)
+        self.assertEqual(1, found.count("error"), found)
+
+    def test_an_override_keeps_the_restrictions_of_its_callers(self):
+        base = "public class Base { public Base() {} public i64 size() { return 1; } }"
+        use = """
+        import Gallery.Base;
+        import Gallery.Loud;
+        @realtime i64 tick(Base base) { return base.size(); }
+        @ui i64 draw(Base base) { return base.size(); }
+        """
+        loud = "import Gallery.Base;\npublic class Loud extends Base {{ public Loud() {{ super(); }} {} }}"
+        lines = ("Console.print(tick(Loud()) + draw(Loud()));",
+                 "Console.print(spawn(() => { Base mine = Loud(); return mine.size(); }).join());")
+        self.prints(["4", "2"], *lines, before=use, Base=base,
+                    Loud=loud.format("public override i64 size() { return 2; }"))
+        workspace = self.program(lines, use, "Gallery", {"Base": base, "Loud": loud.format(
+            'static i64 calls = 0; '
+            'public override i64 size() { Loud.calls += 1; Base made = Base(); Console.print("size"); return 2; }')})
+        found = workspace.build().diagnostics
+        self.assertEqual(4, len(found), found)  # one for each restriction that it breaks
+        for who, effect in (("'tick'", "allocates"), ("'tick'", "blocks"), ("'draw'", "blocks"),
+                            ("closure in 'main'", "sharedMut")):
+            self.assertTrue(any(f"{who} forbids '{effect}'" in each and "Base.size > Loud.size" in each
+                                for each in found), found)
+
+    def test_an_override_in_another_package_keeps_the_restrictions_of_its_callers(self):
+        workspace = self.program(("Task<f64> area = spawn(() => { Base mine = Loud(); return mine.size(); });",
+                                  "Console.print(area.join() + draw(Loud()));"), """
+        import Bases.Base;
+        import Bases.User;
+        class Loud extends Base {
+            static i64 calls = 0;
+            public Loud() { super(); }
+            public override f64 size() { Loud.calls += 1; Console.print("size"); return 2.0; }
+        }
+        """, "Gallery", {})
+        workspace.add("Bases", 'package Bases;\n@path("../Core")\ndependency Library.Core;\n',
+                      Base="public class Base { public Base() {} public f64 size() { return 1.0; } }",
+                      User="import Bases.Base;\n@ui public f64 draw(Base base) { return base.size(); }")
+        declared = workspace.package / "package.btrd"
+        declared.write_text(declared.read_text() + '@path("../Bases")\ndependency Bases;\n')
+        found = workspace.build().diagnostics
+        self.assertEqual(2, len(found), found)
+        self.assertTrue(any("'draw' forbids 'blocks'" in each for each in found), found)
+        self.assertTrue(any("closure in 'main' forbids 'sharedMut'" in each for each in found), found)
+
+    def test_an_implementation_in_another_package_keeps_the_restrictions_of_its_callers(self):
+        workspace = self.program(("Console.print(spawn(() => asked(Loud())).join());",), """
+        import Bases.IAsked;
+        import Bases.User;
+        class Loud implements IAsked {
+            static i64 calls = 0;
+            public Loud() {}
+            public i64 ask() { Loud.calls += 1; return 2; }
+        }
+        """, "Gallery", {})
+        workspace.add("Bases", 'package Bases;\n@path("../Core")\ndependency Library.Core;\n',
+                      IAsked="public interface IAsked { i64 ask(); }",
+                      User="import Bases.IAsked;\npublic i64 asked(IAsked each) { return each.ask(); }")
+        declared = workspace.package / "package.btrd"
+        declared.write_text(declared.read_text() + '@path("../Bases")\ndependency Bases;\n')
+        found = workspace.build().diagnostics
+        self.assertEqual(1, len(found), found)
+        self.assertIn("reached 'sharedMut' via main > asked > IAsked.ask > Loud.ask", found[0])
+
+    def test_an_override_checks_nothing_again_but_the_restrictions(self):
+        base = "public class Base { public Base() {} public i64 size() { return 1; } }"
+        user = "import Gallery.Base;\n@ui public i64 draw(Base base) { return base.size(); }"
+        workspace = self.prints(["1"], "Base base = Base();", "Console.print(draw(base));",
+                                before="import Gallery.Base;\nimport Gallery.User;\nimport Gallery.Other;\n",
+                                Base=base, User=user, Other="public class Other { public Other() {} }")
+
+        def rebuilt(text: str, errors: int = 0) -> list[str]:
+            workspace.write("Other.btrc", text)
+            result = workspace.build()
+            self.assertEqual(errors, len(result.diagnostics), result.diagnostics)
+            return [each for each in result.ran() if each.startswith("check") and " Gallery.Other" not in each]
+
+        other = "import Gallery.Base;\npublic class Other extends Base {{ public Other() {{ super(); }} {} }}"
+        self.assertEqual([], rebuilt(other.format("")))
+        self.assertEqual([], rebuilt(other.format("public override i64 size() { return 2; }")))
+        self.assertEqual([], rebuilt(other.format("public override i64 size() { return 3; }")))
+        self.assertEqual([], rebuilt(other.format(
+            'public override i64 size() { Console.print("size"); return 3; }'), errors=1))
+        self.assertEqual([], rebuilt(other.format("public override i64 size() { return 3; }")))
+
+    def test_the_restrictions_are_searched_again_only_when_what_code_does_changes(self):
+        workspace = self.prints(["3"], "Console.print(draw(1));",
+                                before="i64 less(i64 n) { return n - 1; }\ni64 more(i64 n) { return n + 2; }\n"
+                                       "@ui i64 draw(i64 n) { return more(n); }\n")
+        for old, new, searches in (("n + 2", "n + 5", 0), ("return n + 5", "return less(n + 5)", 1),
+                                   ("n - 1", "n - 2", 0)):
+            workspace.edit("Program.btrc", old, new)
+            with mock.patch.object(effect_graph, "verify", wraps=effect_graph.verify) as search:
+                self.assertEqual([], workspace.build().diagnostics)
+            self.assertEqual(searches, search.call_count, new)
+
+    def test_what_a_task_captures_is_checked_again_when_its_type_changes(self):
+        workspace = self.prints(["3"], "Fixed three = Fixed();", "Console.print(spawn(() => three.size()).join());",
+                                before="import Gallery.Fixed;\n",
+                                Fixed="public class Fixed { @send public i64 size() { return 3; } }")
+        workspace.write("Fixed.btrc", "public class Fixed { public i64 size() { return 3; } }")
+        self.assertIn("sharedMut", str(workspace.build().diagnostics))
+
+    def test_a_closure_with_an_atomic_can_change_the_objects_that_it_makes(self):
+        work = ("class Work {\n\ti64 n = 0;\n\tpublic void step() { self.n += 1; }\n"
+                "\tpublic i64 total() { return self.n; }\n}\n\n")
+        self.prints(["6"], "Atomic<bool> stop = Atomic<bool>(false);", "Atomic<i64> sum = Atomic<i64>(0);",
+                    "VoidTask task = spawn(() => {", "\tWork work = Work();", "\tVector<i64> list = [1];",
+                    "\tlist.push(2);", "\twhile (!stop.get()) {", "\t\twork.step();",
+                    "\t\tstop.set(work.total() > 3);", "\t}", "\tsum.add(list.length + work.total());", "});",
+                    "task.join();", "Console.print(sum.get());", before=work)
+
+    def test_a_task_can_give_away_an_object_that_it_made(self):
+        work = ("class Work {\n\tpublic Vector<i64> list = [];\n\tpublic void step(i64 n) { self.list.push(n); }\n}\n\n")
+        self.prints(["3", "3", "7"], "i64 count = 3;", "Atomic<i64> done = Atomic<i64>(0);", "Task<Work> task = spawn(() => {",
+                    "\tWork work = Work();", "\tfor (i64 i = 0; i < count; i += 1) { work.step(i); done.add(1); }",
+                    "\treturn work;", "});", "Work work = task.join();", "Console.print(work.list.length);",
+                    "Console.print(done.get());", "work.step(7);", "Console.print(work.list[3]);", before=work)
+        self.reports_code("E0136", "Work work = Work();", "Task<Work> task = spawn(() => { work.step(1); return work; });",
+                          "Console.print(task.join().list.length);", before=work)
+        self.reports_code("E0136", "Task<Work> one = spawn(() => { Work work = Work(); work.step(1); return work; });",
+                          "VoidTask two = spawn(() => { Work work = one.join(); work.step(1); });", "two.join();", before=work)
+
+    SHELF = """
+        class Item {
+            public i64 n = 0;
+            public Vector<i64> list = [];
+            public Item? next = null;
+            public void step() { self.n += 1; self.list.push(self.n); }
+        }
+        struct Slip { public Item item; public i64 n = 0; }
+        class Pair { public Item one; public Item two; public Pair(Item one, Item two) { self.one = one; self.two = two; } }
+        class Shelf {
+            public Item first = Item();
+            Item last = Item();
+            i64 count = 0;
+            @send public void put(Item item) { self.last = item; self.count += 1; }
+            @send public Item take() { return self.last; }
+            @send public (Item, i64) both() { return (self.last, self.count); }
+            @send public string text() { return f"{self.count} items"; }
+        }
+        """
+
+    @unittest.expectedFailure  # what a closure makes itself counts as what it was given: E0136 at each call
+    def test_a_spawned_closure_can_change_what_it_makes_beside_what_it_was_given(self):
+        self.prints(["3 items", "12", "8 7 1"], "Shelf shelf = Shelf();", "Atomic<i64> sum = Atomic<i64>(0);", "spawn(() => {",
+                    "\tfor (i64 k = 0; k < 3; k += 1) {", "\t\tItem item = Item();", "\t\titem.n = 5 + k;", "\t\titem.step();",
+                    "\t\tItem other = item;", "\t\tother.list[0] -= 1;", "\t\tstring text = f\"{other.n}:{item.list.length}\";",
+                    "\t\tsum.add(text.length + 1);", "\t\tshelf.put(item);", "\t}", "}).join();", "Console.print(shelf.text());",
+                    "Console.print(sum.get());", "var (last, _) = shelf.both();",
+                    'Console.print(f"{last.n} {last.list[0]} {last.list.length}");', before=self.SHELF)
+
+    @unittest.expectedFailure  # what a closure makes itself counts as what it was given: E0136 at each call
+    def test_a_job_can_read_a_picture_and_hand_it_over(self):
+        """What an app does with the pictures of a folder: a job for each file, and a queue of what is ready."""
+        workspace = self.program(("Console.print(pictures());",), """
+        import Library.Media.{ColorTables, Image, JpegCodec, PixelTables};
+        import Library.System.{File, Sync, WorkScheduler};
+        void write(string path, i32 width) {
+            MemoryRange<u8> bytes = MemoryRange.allocate<u8>(i64(width) * 8 * 4);
+            ImageBuffer made = ImageBuffer(width, 8, PixelFormat.RGBA8, ColorSpace.SRGB, bytes, MemoryRange.allocate<f32>(0));
+            File.writeBytes(path, JpegCodec.encode(made));
+        }
+        i64 pictures() {
+            Atomic<i64> done = Atomic<i64>(0);
+            BlockingQueue<ImageBuffer> ready = BlockingQueue<ImageBuffer>();
+            WorkScheduler jobs = WorkScheduler(2);
+            i64 width = 0;
+            try {
+                for (i32 k = 1; k < 4; k += 1) {
+                    string path = f"{k}.jpg";
+                    write(path, 16 * k);
+                    jobs.submit(WorkPriority.Visible, () => {
+                        ImageBuffer picture = JpegCodec.decode(File.readBytes(path));
+                        done.add(1);
+                        ready.push(picture);
+                    });
+                }
+                for (i64 k = 0; k < 3; k += 1) {
+                    ImageBuffer? picture = ready.pop();
+                    if (picture != null) { width += i64(picture.width); }
+                }
+            } finally { jobs.close(); }
+            return width + done.get();
+        }
+        """, "Gallery", {})
+        workspace.write("package.btrd", "package Gallery;\n" + "".join(
+            f'@path("{ROOT}/stdlib/{name}")\ndependency Library.{name};\n' for name in ("Core", "Media", "System")))
+        result = workspace.build(jobs=4)
+        self.assertEqual([], result.diagnostics)
+        shown = subprocess.run([str(result.executable)], cwd=workspace.package, capture_output=True, text=True, timeout=60)
+        self.assertEqual(("99\n", ""), (shown.stdout, shown.stderr))
+
+    def test_a_send_method_can_still_drop_what_a_closure_cant(self):
+        message = self.reports_code("E0136", "Shelf<Last> shelf = Shelf<Last>();", "spawn(() => { shelf.put(null); }).join();", before="""
+        class Count { public static i64 ended = 0; }
+        class Last { ~Last() { Count.ended += 1; } }
+        class Shelf<T> { T? one = null; @send public void put(T? value) { self.one = value; } }
+        """)
+        self.assertIn("main > Shelf.put > Last", message)
+
+    def test_a_spawned_closure_cant_write_to_an_object_that_it_was_given(self):
+        given = """
+        struct Spot { public i64 x = 0; @mut public void move() { self.x += 1; } }
+        class Point {
+            public i64 x = 0;
+            public Spot spot = Spot();
+            public Point? next = null;
+            public Vector<i64> list = [1];
+            @inline public void step() { self.x += 1; }
+            public static void change(Point point) { point.x = 4; }
+        }
+        """
+        for write in ("p.x = 4;", "p.x += 1;", "p.spot.x = 4;", "p.spot.move();", "p.list[0] = 2;", "list[0] = 2;", "p.step();",
+                      "Point.change(p);", "Point? next = p.next; if (next != null) { next.x = 4; }", "p.next = null;",
+                      "Function<void()> inner = () => { p.x = 4; }; inner();"):
+            with self.subTest(write):
+                message = self.reports_code("E0136", "Point p = Point();", "Vector<i64> list = [1];", f"spawn(() => {{ {write} }}).join();",
+                                            "Console.print(p.x + list[0]);", before=given)
+                self.assertIn("another thread can change", message)
+        self.prints(["8 3 2"], "Atomic<i64> sum = Atomic<i64>(0);", "Task<Point> task = spawn(() => {", "\tPoint p = Point();",
+                    "\tp.x = 7;", "\tp.step();", "\tp.spot.move();", "\tp.list[0] = 3;", "\tSpot spot = Spot();", "\tspot.x = 1;",
+                    "\tspot.move();", "\tsum.add(spot.x);", "\treturn p;", "});", "Point p = task.join();",
+                    'Console.print(f"{p.x} {p.list[0]} {sum.get()}");', before=given)
+
+
+if __name__ == "__main__":
+    unittest.main()
