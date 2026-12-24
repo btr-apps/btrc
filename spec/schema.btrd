@@ -629,7 +629,7 @@ annotation callable;
 annotation weak;
 
 /// Marks a `@memberOf` `Field` parameter as a dynamically sized element buffer whose reference-counted
-/// elements the cycle collector visits alongside strong fields.
+/// elements are to the object what its strong fields are.
 @on(Field)
 annotation trace;
 
