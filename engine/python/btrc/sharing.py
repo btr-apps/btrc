@@ -12,6 +12,7 @@ from .loader import VALUE
 from .symbol_table import Local, UserType
 
 READ, CHANGED, OUT = "", "=", ">"  # code for any thread has the field, other code changes it, or hands its object out
+SENT = ("", "", 0, False)  # in place of a type, for a closure that any thread can run
 
 
 def vouches(language, function: dict) -> bool:
@@ -19,10 +20,25 @@ def vouches(language, function: dict) -> bool:
     return any({*language.by_name[each].forbids} == language.box_effects for each in function.get("promises", ()))
 
 
+def waits(language, function: dict) -> bool:
+    """Whether a function has let every thread end that can run a closure it gets, when it returns: one in the package
+    of the tasks, which says that it waits for threads."""
+    return not language.waits.isdisjoint(function.get("effects", ())) and any(
+        function["module"].startswith(task.rsplit(".", 2)[0] + ".") for task in language.tasks)
+
+
 def receiver(node) -> Core | None:
     """The value that a node reads a part of."""
     return next((value for parameter, value in zip(node.feature.parameters, node.values)
                  if parameter.takes == "value" and isinstance(value, Core)), None) if isinstance(node, Core) else None
+
+
+def field_of(types, node: Core) -> tuple[UserType, str] | None:
+    """The type that declares the field of an object that a node is, and the name of the field."""
+    name, declared = releases.field_of(types, node)
+    if not declared or not types[(value := receiver(node)).type].heap:
+        return None
+    return next(each for each in reversed(types.chain(value.type)) if name in each.fields), name
 
 
 class Fields:
@@ -46,14 +62,14 @@ class Fields:
 
     def field(self, node: Core) -> tuple | None:
         """The type that declares the field of an object that a node is, its name, and the types of the objects in it."""
-        name, declared = releases.field_of(self.types, node)
-        if not declared or not self.types[(value := receiver(node)).type].heap:
+        if (found := field_of(self.types, node)) is None:
             return None
-        type = next(each for each in reversed(self.types.chain(value.type)) if name in each.fields)
-        return self.release(type.name), name, tuple(
-            self.release(each) for each in releases.objects(self.types, node.type) if each not in self.checker.language.texts
-            and not (not isinstance(self.types[each], UserType)
-                     and self.checker.language.box_effects <= self.types[each].forbids))
+        return self.release(found[0].name), found[1], tuple(
+            SENT if self.sent(each) else self.release(each) for each in releases.objects(self.types, node.type)
+            if each not in self.checker.language.texts)
+
+    def sent(self, type: str) -> bool:
+        return not isinstance(self.types[type], UserType) and self.checker.language.box_effects <= self.types[type].forbids
 
     def source(self, node) -> set[tuple]:
         """The fields that a value's object can have come from, or belong to."""
@@ -107,12 +123,14 @@ class Fields:
         for place, value in feature.assigns:
             if value is not None and isinstance(node.values[place], Core) and (own := self.field(node.values[place])):
                 self.add(OUT, *self.source(node.values[value]), *[own] * self.given(node.values[value]))
+        has = [has for _, each in in_order(node) for has in self.source(each)]
         if feature.exits or feature.callable == "apply" or marked(node, "result") is not None:
-            self.add(OUT, *(has for _, each in in_order(node) for has in self.source(each)))
-        elif not vouched and function.get("module") and "names" not in function and "tag" not in function and (
+            self.add(OUT, *(each for each in has if sent or feature.callable != "apply" or each[2] != (SENT,)))
+        elif function and not waits(self.checker.language, function):
+            self.add(OUT, *(each for each in has if SENT in each[2]))
+        if feature.callable != "apply" and not vouched and function.get("module") and "names" not in function and "tag" not in function and (
                 feature.kind == VALUE and not vouches(self.checker.language, function)):
-            key = self.callee(node, function)
-            self.add(key, *(has for _, each in in_order(node) for has in self.source(each)))
+            self.add(self.callee(node, function), *has)
         for each in node.values:
             self.note(each, sent, vouched)
 
@@ -126,11 +144,11 @@ class Fields:
             place = value
 
 
-def unsafe(facts: Iterable[tuple], pairs: Iterable[tuple], writes: Callable[[tuple], bool]) -> Callable[[tuple], bool]:
-    """Whether other code can change what the `@send` code of a type reads or hands out, for the types of a program.
-    `pairs` are of a type and one that extends or implements it, and `writes` is whether a function can change an object
-    that it's given."""
-    fields: dict[tuple, dict[str, list[tuple]]] = {}
+def unsafe(facts: Iterable[tuple], pairs: Iterable[tuple], writes: Callable[[tuple], bool]) -> Callable:
+    """Whether other code can change what the `@send` code of a type reads or hands out, for the types of a program, or,
+    with the name of one of its fields, whether anything gets the closure in that and can run it later. `pairs` are of a
+    type and one that extends or implements it, and `writes` is whether a function can change an object that it's given."""
+    fields: dict[tuple, dict[str, list[tuple]]] = {}  # a generic type's own, by its key without arguments, too
     below: dict[tuple, set[tuple]] = {}
     above: dict[tuple, set[tuple]] = {}
     for type, name, kind, objects in facts:
@@ -145,15 +163,17 @@ def unsafe(facts: Iterable[tuple], pairs: Iterable[tuple], writes: Callable[[tup
             todo += [other for other in sorted(to.get(each, ()), key=str) if other not in todo]
         return {*todo}
 
-    def ask(type: tuple) -> bool:
+    def ask(type: tuple, field: str = "") -> bool:
+        if field:
+            return any(kind == OUT for key in (type, type[:3]) for kind, _ in fields.get(key, {}).get(field, ()))
         todo = [type]
         for each in todo:
             for other in family(family({each}, below), above):
-                for uses in fields.get(other, {}).values():
+                for uses in [*fields.get(other, {}).values(), *fields.get(other[:3], {}).values()]:
                     if any(kind == READ for kind, _ in uses):
                         if any(kind == CHANGED or kind not in (READ, OUT) and writes(kind) for kind, _ in uses):
                             return True
                         todo += [one for kind, objects in uses if kind == OUT for one in objects if one not in todo]
-        return any(not each[0] for each in todo)  # a closure that isn't `@send`
+        return any(each[1] and not each[0] for each in todo)  # a closure that isn't `@send`
 
     return cache(ask)

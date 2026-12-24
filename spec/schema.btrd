@@ -656,6 +656,11 @@ annotation lazy;
 @on(feature) @takes(0, 1) @words(receiver)
 annotation exclusive;
 
+/// Marks the effect of a function that waits for other threads. In the package of the language's tasks, such a function has
+/// let every thread end that can run a closure it was given, when it returns.
+@on(feature)
+annotation waits;
+
 /// Marks a member wrapper that constrains an enclosing generic type's type parameter to a
 /// category for that member (such as `@when(T : integer) member`).
 @on(feature)

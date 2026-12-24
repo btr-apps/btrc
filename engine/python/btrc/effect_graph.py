@@ -60,7 +60,7 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
             replaces = any(base[0] and "." in base[1] for base, _ in info.get("under", ()))
             own = info.get("forbids", ()) if replaces or not ctypes else ()
             for what, (forbids, calls, risk, closure) in (
-                    (None, (own, info.get("calls", ()), None, False)), *((None, row) for row in info.get("inner", ())),
+                    ([], (own, info.get("calls", ()), None, False)), *(([], row) for row in info.get("inner", ())),
                     *((what, row[0]) for what, row in asked if len(row) == 1)):
                 who = f"closure in '{lbl}'" if closure else f"'{lbl}'"
                 for forbid in forbids:
@@ -147,10 +147,10 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
         *map(plainly, objects)]) for type, name, kind, objects in facts], [
             ((*base[:3], *base[5:]), (*end[:3], *end[5:])) for base, end in pairs], writes))
 
-    def holds(what: list | None) -> bool:
-        """Whether what an error depends on is so: other code can change what any thread uses of a type, or a
-        function changes what it's given."""
-        return what is None or (unsafe()(plainly(what)) if ends(plainly(what)) else writes(plainly(what)))
+    def holds(what: list) -> bool:
+        """Whether all that an error depends on is so: other code can change what any thread uses of a type or can run
+        the closure in one of its fields, or a function changes what it's given."""
+        return all(unsafe()(plainly(key), *field) if ends(plainly(key)) else writes(plainly(key)) for key, *field in what)
 
     for place, what, token, code, text in later:
         if holds(what):

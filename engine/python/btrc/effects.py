@@ -8,6 +8,7 @@ and its per-parameter default helpers, so an edit that changes no summary checks
 
 from collections.abc import Iterable
 from functools import cache
+from itertools import product
 
 from . import exclusive, groups, layout, releases, sharing
 from .flow_analysis import catches_all, declared, every, given, marked, origin
@@ -134,8 +135,8 @@ def shares(checker, name: str, seen: tuple[str, ...] = (), inside: bool = True) 
     return inside and any(shares(checker, each, seen) for each in given)
 
 
-def supposed(checker, declaration: Core, what: Core | str, known: list) -> list[tuple]:
-    """What is an error in a declaration, or a call to look at, only if groups.py supposes something, each as
+def supposed(checker, declaration: Core, what: tuple[Core | str, ...], known: list) -> list[tuple]:
+    """What is an error in a declaration, or a call to look at, only if groups.py supposes some things, each as
     [the token, the code and the text of the error] or [a row like those in `inner`]."""
     try:
         found = summarize(checker, declaration, what).get("inner", ())
@@ -144,7 +145,7 @@ def supposed(checker, declaration: Core, what: Core | str, known: list) -> list[
     return [(each,) for each in found if each not in known]
 
 
-def summarize(checker, declaration: Core, suppose=None) -> dict:
+def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) -> dict:
     """Checks direct/virtual effect violations locally and returns a compact summary for BFS.
 
     `calls` are what it calls, each as [module, label, n, caught + OWN, token, type arguments...]. Some
@@ -155,7 +156,8 @@ def summarize(checker, declaration: Core, suppose=None) -> dict:
     with a text that says what it takes that other threads could change, and `under` pairs of one of
     those labels and one of the methods or types that it is. `fields` are the facts of sharing.py, and
     `when` what is an error only if other code can change what a type's @send methods use, or if a
-    function changes what it's given: groups.py says which types and calls to `suppose` that of."""
+    function changes what it's given: groups.py says which types and calls to `suppose` that of. Each begins with a
+    list of all that has to be so."""
     own, err_eff, types = checker.table.own, checker.language.error_effect, checker.types
     own_forbids, own_effects = list(own.get("forbids", ())), list(own.get("effects", ()))
     decl_word = checker.declared or declaration.word
@@ -410,15 +412,25 @@ def summarize(checker, declaration: Core, suppose=None) -> dict:
     def rows(calls: dict[tuple, int]) -> list[list]:
         return sorted(([*key[:4], token, *key[4:]] for key, token in calls.items()), key=lambda row: (len(row), row))
 
+    def conditions(what: Core | str) -> list[tuple]:
+        """Which types, functions or fields something that groups.py asked can be about, one of which is enough."""
+        if isinstance(what, str):
+            return [(release(each),) for each in releases.objects(types, what)]
+        if function := releases.called(what):
+            return [(callee(what, function),)]
+        return [field[:2] for field in [fields.field(what)] if field]
+
     outer: list[groups.Groups] = []
     made = summary(declaration, own_forbids, bool(own_forbids))
-    facts = sharing.Fields(checker, declaration, release, callee,
-                           (outer[0].at_risk if outer else {}).__contains__).found
-    when = [] if suppose else [
-        [list(key), *row] for each in (outer[0].asked if outer else ())
-        for row in supposed(checker, declaration, each, inners)
-        for key in ([callee(each, releases.called(each))] if isinstance(each, Core) else map(
-            release, releases.objects(types, each)))]
+    fields = sharing.Fields(checker, declaration, release, callee,
+                            (outer[0].at_risk if outer else {}).__contains__)
+    asked = {} if suppose or not outer else {each: conditions(each) for each in outer[0].asked}
+    stores = [each for each in asked if isinstance(each, Core) and not releases.called(each)]
+    when = [[[list(each) for each in all], *row]
+            for what in [*((each,) for each in asked), *((each, other) for each in stores for other in asked if other
+                                                         not in stores)]
+            for row in supposed(checker, declaration, what, inners)
+            for all in product(*(asked[each] for each in what))]
     under = {(release(to), release(each)) for to, each in moved}
     if results:
         ways = dict.fromkeys((key for each in results for key in dropped(each)), 0)
@@ -433,5 +445,5 @@ def summarize(checker, declaration: Core, suppose=None) -> dict:
     return {**({"forbids": own_forbids} if own_forbids else {}), **made, **{k: v for k, v in (
         ("vouches", sharing.vouches(checker.language, own)),
         ("nodes", sorted(nodes, key=lambda row: row[:2])), ("inner", inners), ("when", when),
-        ("fields", sorted(map(list, facts), key=str)), ("under", sorted(
+        ("fields", sorted(map(list, fields.found), key=str)), ("under", sorted(
             [[[*k[:4], 0, *k[4:]] for k in pair] for pair in under], key=str))) if v}}

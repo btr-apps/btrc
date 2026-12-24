@@ -72,13 +72,14 @@ class Groups:
     that can run on another thread, but on one at a time, is one like @dsp, which doesn't say @send itself. If it changes
     its object, nothing else can use that until the thread is joined.
 
-    What other code and such a method do is known only for the whole program. So groups.py `asked` for the types and the
-    calls that it matters for, and with one of them as `suppose` it finds what is an error if they do.
+    What other code and such a method do is known only for the whole program, and so is whether anything gets a closure
+    from a field to run it later. So this says which types, calls and fields it `asked` that of, and with some of them
+    in `suppose` it finds what is an error if they do.
 
     What a function gives with `@exclusive` is in a group of its own, and so is what it takes with it, as `alone`."""
 
     def __init__(self, checker, shares: Callable[[str], bool], unsafe: Callable[[str], bool],
-                 alone: Iterable[Local] = (), gives: bool = False, suppose: Core | str | None = None):
+                 alone: Iterable[Local] = (), gives: bool = False, suppose: Iterable[Core | str] = ()):
         self.types, self.language, self.tasks = checker.types, checker.language, Tasks(checker)
         self.send = self.language.spell_forbids(self.language.box_effects)
         self.shares, self.unsafe = lambda type: shares(type) or self.tasks.has(type), unsafe
@@ -142,7 +143,7 @@ class Groups:
 
     def supposed(self, what: Core | str) -> bool:
         self.asked[what] = None
-        return what == self.suppose
+        return what in self.suppose
 
     def alone(self, closure: Core | Local) -> set[Local]:
         """The variables with an object that a closure for another thread changes, by a method for one thread at a time."""
@@ -263,7 +264,7 @@ class Groups:
 
     def follow(self, node: Core, operands: list[tuple], reached: set[Local]) -> set[Local]:
         """What a node does with threads: it starts one, or passes a task on. Returns what it reaches with them."""
-        feature, function, shorthand = node.feature, called(node), node.word.expansion.feature
+        feature, function = node.feature, called(node)
         if variable(node) is not None or source(self.types, node) is not node or self.sent(node) or (
                 feature in (*self.language.implicit, *self.language.narrowed)):
             return reached
@@ -280,13 +281,14 @@ class Groups:
                         self.present(value.type)].forbids == self.language.box_effects and (one := self.alone(value)):
                     raise CheckError(node.word, "E0136", f"this function can run it on several threads at once, and "
                                                          f"{self.change()} {self.named(one)}")
-                if (lent := self.group(has) & self.lent) and (
-                        to or shorthand is None or shorthand.kind != self.language.statement_kind):
+                waits = sharing.waits(self.language, function)
+                if (lent := self.group(has) & self.lent) and (to or not waits):
                     raise CheckError(node.word, exclusive.CODE, f"{self.named(lent)} belongs to a guard, so another "
                                                                 f"thread can't have it: copy it")
                 if to is not None:
                     self.used[to], self.shown[to], self.single[to] = has, self.shows(value), self.alone(value)
-                elif has and (shorthand is None or shorthand.kind != self.language.statement_kind):  # it's a part of it
+                elif has and not waits and (not isinstance(place, Core) or not sharing.field_of(self.types, place)
+                                            or self.supposed(place)):  # a part of it, or a field that something reads
                     thread = self.threads.setdefault(node, Local(self.named(has).strip("'"), "", False))
                     self.used[thread] = self.used.get(thread, set()) | self.group(has)
                     self.shown[thread] = self.shown.get(thread, set()) | self.shows(value)
@@ -331,7 +333,8 @@ class Groups:
 
     def change(self) -> str:
         """What a method for one thread at a time does, for a message."""
-        return f"'{called(self.suppose)['name']}', which doesn't say {self.send.strip()}, changes"
+        name = next(function["name"] for function in map(called, self.suppose) if function)
+        return f"'{name}', which doesn't say {self.send.strip()}, changes"
 
     def in_use(self, node: Core, group: set[Local]) -> str:
         """Why something in a group is in use by a thread when a node runs, or could be."""
