@@ -648,8 +648,9 @@ public class UiDriver {
 		res["display_refresh_hz"] = JSONValue.Number(self.target.displayRefreshHz);
 		res["backing_scale"] = JSONValue.Number(self.target.backingScale);
 		Map<string, JSONValue> process = JSON.asObject(ProcessMetrics.sample().toJSONValue()) || Map<string, JSONValue>();
-		process["heap_allocs"] = Measure.json(Measure.allocations());
+		process.remove("heap_allocs"); // nothing counts them for the whole process
 		res["process"] = JSONValue.Object(process);
+		res["thread_allocs"] = Measure.json(Measure.allocations());
 		UiTelemetry? tel = self.telemetryRef;
 		if (tel != null) {
 			res["attached"] = JSONValue.Bool(true);
