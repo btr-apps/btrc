@@ -14,9 +14,9 @@ const i64 AESGCM_NONCE_BYTES = 12;
 const i64 AESGCM_MAX_PLAINTEXT_BYTES = 68719476704;
 
 /// Pre-expanded AES-128 or AES-256 key with the powers of the GHASH subkey `H = AES_K(0^128)`.
-public class AESGCMKey {
-	AESRoundKeys round;
-	GHASHKey hash;
+public struct AESGCMKey {
+	const AESRoundKeys round;
+	const GHASHKey hash;
 
 	/// Expands a 16-byte (AES-128) or 32-byte (AES-256) key.
 	public AESGCMKey(MemoryRange<u8> key) {
