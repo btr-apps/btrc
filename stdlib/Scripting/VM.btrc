@@ -3,6 +3,7 @@
 import Library.Scripting.Builtins;
 import Library.Scripting.Bytecode;
 import Library.Scripting.Compiler;
+import Library.Scripting.Cycles;
 import Library.Scripting.Error;
 import Library.Scripting.Limits;
 import Library.Scripting.OpcodeTable;
@@ -46,6 +47,7 @@ public class ScriptVM {
 	private i64 runs = 0;
 	private i64 outerFrames = 0;
 	private i64 outerHandlers = 0;
+	private bool closed = false;
 
 	/// Creates a VM configured with an isolated snapshot of `permissions`.
 	public ScriptVM(ScriptPermissions permissions) {
@@ -62,6 +64,7 @@ public class ScriptVM {
 		self.stack = Vector<ScriptValue>();
 		self.frames = Vector<CallFrame>();
 		self.tryHandlers = Vector<TryHandler>();
+		usage.vm = self;
 	}
 
 	/// Defensive copy of the active sandbox permissions policy.
@@ -85,6 +88,7 @@ public class ScriptVM {
 	/// Registers a function of the host that scripts may call as `name` if the policy grants `permission`, which is `name`
 	/// itself unless given.
 	public void registerHostFunction(string name, Function<ScriptValue(Vector<ScriptValue>)> callback, string? permission = null) {
+		self.requireOpen();
 		self.hostFns[name] = HostFunction(callback, permission || name);
 	}
 
@@ -95,7 +99,8 @@ public class ScriptVM {
 
 	/// Defines or updates a global variable visible to scripts.
 	public void setGlobal(string name, ScriptValue value) {
-		self.assign(self.globals[name], name, self.fromHost(value));
+		self.requireOpen();
+		self.assign(self.globals[name], name, self.usage.adopt(value));
 	}
 
 	/// Gives the global `name` a value, and makes it unless `known` is it.
@@ -161,16 +166,6 @@ public class ScriptVM {
 		fn.globals[inst.a] = self.assign(found, name, self.pop());
 	}
 
-	/// A list or map that the host made, whose length doesn't count, so that what the script adds to it does.
-	private ScriptValue fromHost(ScriptValue value) {
-		if (value.memory != null || !(value.isList || value.isMap)) {
-			return value;
-		}
-		ScriptAllocation memory = ScriptAllocation(self.usage);
-		memory.hostLength = (value.isList ? value.asList().length : value.asMap().length) + 1;
-		return ScriptValue.allocated(value.data, memory);
-	}
-
 	/// What a host function gave the script, which counts as the script's own.
 	private ScriptValue result(ScriptValue value) {
 		if (value.memory != null) {
@@ -182,7 +177,7 @@ public class ScriptVM {
 		if (value.isList || value.isMap) {
 			ScriptAllocation memory = ScriptAllocation(self.usage);
 			memory.growTo(value.isList ? value.asList().length : value.asMap().length);
-			return ScriptValue.allocated(value.data, memory);
+			return memory.hold(value.data);
 		}
 		return value;
 	}
@@ -482,6 +477,9 @@ public class ScriptVM {
 					self.raiseCatchable(f"list index {idx} out of range (length {items.length})", line);
 					return;
 				}
+				if (items[idx].isUntracked) {
+					items[idx] = self.usage.adopt(items[idx]);
+				}
 				self.push(items[idx]);
 				return;
 			case ScriptData.Map(entries):
@@ -490,8 +488,12 @@ public class ScriptVM {
 					return;
 				}
 				self.usage.workOnText(key.asText().length);
-				ScriptValue? found = entries[key.asText()];
-				self.push(found || ScriptValue.ofNull());
+				ScriptValue found = entries[key.asText()] || ScriptValue.ofNull();
+				if (found.isUntracked) {
+					found = self.usage.adopt(found);
+					entries[key.asText()] = found;
+				}
+				self.push(found);
 				return;
 			case ScriptData.Text(s):
 				if (!key.isInt) {
@@ -550,7 +552,10 @@ public class ScriptVM {
 				string k = key.asText();
 				self.usage.workOnText(k.length);
 				if (!entries.has(k)) {
-					ScriptAllocation memory = target.memory || self.builtins.hostGrowth;
+					ScriptAllocation? memory = target.memory;
+					if (memory == null) {
+						throw ScriptRuntimeError("invalid map reference");
+					}
 					memory.add(1);
 					k = self.newKey(key, memory);
 				}
@@ -597,13 +602,13 @@ public class ScriptVM {
 			for (i64 i = 0; i < needed; i += 1) {
 				self.stack.pop();
 			}
-			self.push(ScriptValue.allocated(ScriptData.Map(m), memory));
+			self.push(memory.hold(ScriptData.Map(m)));
 		} else {
 			Vector<ScriptValue> items = self.stack.slice(base, self.stack.length);
 			for (i64 i = 0; i < count; i += 1) {
 				self.stack.pop();
 			}
-			self.push(ScriptValue.allocated(ScriptData.List(items), memory));
+			self.push(memory.hold(ScriptData.List(items)));
 		}
 	}
 
@@ -753,8 +758,7 @@ public class ScriptVM {
 				}
 				i64 id = self.closureCount;
 				self.closureCount += 1;
-				memory.closure = ScriptClosure(id, frame.closure.functions, inst.a, upvals);
-				self.push(ScriptValue.allocated(ScriptData.Func(id), memory));
+				self.push(memory.hold(ScriptData.Func(id), ScriptClosure(id, frame.closure.functions, inst.a, upvals)));
 			case ScriptOpcode.Call:
 				self.executeCall(inst.a, inst.line);
 			case ScriptOpcode.Return:
@@ -854,8 +858,68 @@ public class ScriptVM {
 		}
 	}
 
+	/// Frees the lists, maps and functions that only refer to each other.
+	void collectCycles() {
+		CycleCollector collector = CycleCollector(self.usage);
+		for (i64 i = 0; i < self.globals.length; i += 1) {
+			collector.reach(self.globals.valueAt(i).value || ScriptValue.ofNull());
+		}
+		for value in self.stack {
+			collector.reach(value);
+		}
+		for frame in self.frames {
+			collector.reachCells(frame.locals);
+			collector.reachCells(frame.closure.upvalues);
+		}
+		i64 values = collector.search();
+		while (values > 0) {
+			if (self.runs > 0) {
+				self.usage.workOnValues(values);
+			}
+			values = collector.search();
+		}
+		collector.free();
+	}
+
+	/// Lets go of all that scripts and the host gave to this VM, and frees what only refers to itself.
+	private void release() {
+		for (i64 i = 0; i < self.globals.length; i += 1) {
+			self.globals.valueAt(i).value = null;
+		}
+		self.globals.clear();
+		self.globalNames = ScriptAllocation(self.usage);
+		self.hostFns.clear();
+		self.builtins.clearOutput();
+		CycleCollector collector = CycleCollector(self.usage);
+		while (collector.search() > 0) {}
+		collector.free();
+	}
+
+	/// Ends the use of this VM. Its globals, host functions and output are gone, and so are all values of its scripts but those
+	/// that the host still has. When the host has let go of these too, a second call frees the ones that refer to each other.
+	public void close() {
+		if (self.runs > 0) {
+			throw StateError("a script is running");
+		}
+		self.closed = true;
+		self.release();
+	}
+
+	private void requireOpen() {
+		if (self.closed) {
+			throw StateError("the script engine is closed");
+		}
+	}
+
+	~ScriptVM() {
+		try {
+			self.release();
+		} catch (IError ignored) {}
+	}
+
 	/// Starts the counts, unless a script is running whose limits hold for this call too.
 	private void begin() {
+		self.requireOpen();
 		if (self.runs == 0) {
 			self.usage.begin();
 		}
@@ -905,7 +969,7 @@ public class ScriptVM {
 		}
 		Vector<ScriptValue> given = Vector<ScriptValue>(args.length);
 		for arg in args {
-			given.push(self.fromHost(arg));
+			given.push(self.usage.adopt(arg));
 		}
 		return self.execute(closure, given);
 	}

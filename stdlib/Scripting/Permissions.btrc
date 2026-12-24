@@ -16,8 +16,10 @@ public class ScriptPermissions {
 	public i64 maxCallDepth = DEFAULT_MAX_CALL_DEPTH;
 
 	/// How much memory the script may have in use at once, over all calls: values in lists and maps, variables of running
-	/// functions, and 64 bytes of text count as one each. Memory counts until nothing refers to it any more. A list that
-	/// holds itself counts until the cycle collector frees it.
+	/// functions, and 64 bytes of text count as one each. Memory counts until nothing refers to it any more. Values that only
+	/// refer to each other, like a list that holds itself, count until the engine looks for them. It does that when twice as
+	/// much is in use as after the last time, and always before this limit stops a script. The search counts as work, one
+	/// instruction for each 16 values that it goes through.
 	public i64 maxMemoryItems = DEFAULT_MAX_MEMORY_ITEMS;
 	Duration? maxTime = null;
 	Function<i64()>? clock = null;

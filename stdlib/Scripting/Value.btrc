@@ -101,6 +101,9 @@ public struct ScriptValue implements IFormattable, IHashable {
 	/// The memory that this value takes, or `null` if a script didn't allocate it.
 	@inline @noThrow ScriptAllocation? memory { get => self.held; }
 
+	/// Whether this is a list or map that the host made and no script has seen.
+	@noThrow bool isUntracked { get => self.held == null && (self.isList || self.isMap); }
+
 	/// Tagged-union payload stored in this value.
 	@inline @noThrow public ScriptData data { get => self.payload; }
 

@@ -1,7 +1,7 @@
 //! Limits: what a running script has used of its instructions, memory and time, and how the host cancels it.
 
 import Library.Core.Time.Duration;
-import Library.Scripting.{Bytecode, Error, Permissions};
+import Library.Scripting.{Bytecode, Error, Permissions, VM, Value};
 
 /// How many bytes of text make one memory item, and one instruction of a builtin's work.
 const i64 LIMITS_BYTES_PER_ITEM = 64;
@@ -11,6 +11,10 @@ const i64 LIMITS_CHECK_INTERVAL = 256;
 
 /// How many values, variables or instructions the engine copies or compares in a row for the work of one instruction.
 const i64 LIMITS_VALUES_PER_ITEM = 16;
+
+/// How many memory items may be in use before the first search for cycles. After each search the next one waits until twice
+/// as much is in use, so all searches together take time in proportion to what the scripts allocate.
+const i64 LIMITS_FIRST_COLLECTION = 4096;
 
 /// Stops a script from any thread. The call that is running ends with a `ScriptCancelledError`, which the script can't catch.
 public class ScriptCanceller {
@@ -47,9 +51,18 @@ class ScriptUsage {
 	/// The line that the script is in, for the errors of the limits.
 	i64 line = 0;
 
+	/// The VM whose roots the search for cycles starts from.
+	@weak ScriptVM? vm = null;
+	i64 collections = 0;
+	private i64 collectAt;
+
+	/// The first of all lists, maps and functions, which are a chain from the newest to the oldest.
+	@weak ScriptAllocation? newest = null;
+
 	ScriptUsage(ScriptPermissions permissions) {
 		self.maxInstructions = permissions.maxInstructions;
 		self.maxItems = permissions.maxMemoryItems;
+		self.collectAt = Math.min(LIMITS_FIRST_COLLECTION, permissions.maxMemoryItems);
 		self.maxTime = permissions.maxTime;
 		self.clock = permissions.clock;
 	}
@@ -111,14 +124,60 @@ class ScriptUsage {
 
 	/// Takes memory items before they are allocated.
 	void take(i64 count) {
-		if (count > self.maxItems - self.items) {
-			throw ScriptBudgetError(f"memory item budget exceeded ({self.maxItems})", self.line);
+		if (count > self.collectAt - self.items) {
+			self.makeRoom(count);
 		}
 		self.items += count;
 	}
 
+	/// Frees the values that only refer to each other, and stops the script if there still isn't room for `count` items.
+	private void makeRoom(i64 count) {
+		ScriptVM? vm = self.vm;
+		if (vm != null) {
+			vm.collectCycles();
+		}
+		self.collectAt = Math.min(self.maxItems, Math.max(LIMITS_FIRST_COLLECTION, Math.satMul(Math.satAdd(self.items, count), 2)));
+		if (count > self.maxItems - self.items) {
+			throw ScriptBudgetError(f"memory item budget exceeded ({self.maxItems})", self.line);
+		}
+	}
+
 	@inline @noThrow void giveBack(i64 count) {
 		self.items -= count;
+	}
+
+	/// Adds a list, map or function to the chain of all of them.
+	void track(ScriptAllocation memory) {
+		ScriptAllocation? second = self.newest;
+		memory.older = second;
+		if (second != null) {
+			second.newer = memory;
+		}
+		self.newest = memory;
+	}
+
+	@noThrow void untrack(ScriptAllocation memory) {
+		ScriptAllocation? newer = memory.newer;
+		ScriptAllocation? older = memory.older;
+		if (newer == null) {
+			self.newest = older;
+		} else {
+			newer.older = older;
+		}
+		if (older != null) {
+			older.newer = newer;
+		}
+	}
+
+	/// A list or map that the host made gets memory in which its length doesn't count, so that what the script adds to it does,
+	/// and so that the search for cycles finds it. Other values stay as they are.
+	ScriptValue adopt(ScriptValue value) {
+		if (!value.isUntracked) {
+			return value;
+		}
+		ScriptAllocation memory = ScriptAllocation(self);
+		memory.hostLength = (value.isList ? value.asList().length : value.asMap().length) + 1;
+		return memory.hold(value.data);
 	}
 }
 
@@ -132,8 +191,20 @@ class ScriptAllocation {
 	i64 hostLength = 0;
 	i64 textBytes = 0;
 
+	/// The list, map or function that this is the memory of. For others it is null, because they don't refer to values.
+	ScriptData data = ScriptData.Null;
+
 	/// What a function runs, or `null` for other values.
 	ScriptClosure? closure = null;
+
+	/// The neighbours in the chain of all lists, maps and functions.
+	@weak ScriptAllocation? newer = null;
+	@weak ScriptAllocation? older = null;
+	bool isTracked = false;
+
+	/// The last search for cycles that saw it, and its number among the candidates of that one, or -1.
+	i64 seen = 0;
+	i64 candidate = -1;
 
 	ScriptAllocation(ScriptUsage usage) {
 		self.usage = usage;
@@ -141,6 +212,25 @@ class ScriptAllocation {
 
 	~ScriptAllocation() {
 		self.usage.giveBack(self.items);
+		if (self.isTracked) {
+			self.usage.untrack(self);
+		}
+	}
+
+	/// The value of a list, map or function, whose memory this is from now on.
+	ScriptValue hold(ScriptData data, ScriptClosure? closure = null) {
+		self.data = data;
+		self.closure = closure;
+		self.isTracked = true;
+		self.usage.track(self);
+		return ScriptValue.allocated(data, self);
+	}
+
+	/// Counts what the memory that this replaces has counted.
+	void renew(i64 items, i64 hostLength) {
+		self.items = items;
+		self.hostLength = hostLength;
+		self.usage.items += items;
 	}
 
 	void add(i64 count) {

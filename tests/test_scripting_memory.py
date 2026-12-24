@@ -50,7 +50,6 @@ class ScriptMemory(_SharedStoreTestCase):
     def program(self, body: str) -> list[str]:
         return self._run(DEPS, PROGRAM + body)
 
-    @unittest.expectedFailure  # They stop after 4,992 calls and fewer: "memory item budget exceeded".
     def test_values_that_only_refer_to_each_other_are_freed(self):
         lines = self.program("""
 string calls(string source) {
@@ -80,7 +79,6 @@ void test() {
 """)
         self.assertEqual(lines, ["all"] * 6)
 
-    @unittest.expectedFailure  # "memory item budget exceeded"
     def test_what_the_host_still_has_stays_as_it_is(self):
         lines = self.program("""
 void test() {
@@ -144,7 +142,6 @@ void test() {
 """)
         self.assertEqual(lines, ["500 01234", "3 7 true", "012 01", "42", "9", "0123 012", "120"])
 
-    @unittest.expectedFailure  # There is no `close`.
     def test_a_script_gives_the_same_with_any_limit_or_stops_at_it(self):
         """A script links and unlinks 12 objects at random, and prints what it finds. With little memory in reserve a collection
         comes at almost every place that takes memory."""
@@ -204,7 +201,6 @@ void test() {
             self.assertEqual((made, int(same) + int(stopped)), ("true", 21), lines)
             self.assertGreaterEqual(int(same), 8, lines)
 
-    @unittest.expectedFailure  # There is no `close`.
     def test_closing_an_engine_frees_what_the_host_has_let_go(self):
         lines = self.program("""
 WeakRef<Vector<ScriptValue>> cycleIn(ScriptEngine engine) {
@@ -243,7 +239,6 @@ void test() {
 """)
         self.assertEqual(lines, ["true a script is running 3", "false true 0123 0 true", "the script engine is closed", "0", "false"])
 
-    @unittest.expectedFailure  # At the end: "memory item budget exceeded".
     def test_a_limit_stops_the_search_and_leaves_everything_as_it_was(self):
         lines = self.program("""
 void test() {
@@ -265,7 +260,6 @@ void test() {
 """)
         self.assertEqual(lines, ["limit: time limit exceeded (10ms)", "true 20000 20007", "40000"])
 
-    @unittest.expectedFailure  # "memory item budget exceeded"
     def test_the_search_takes_time_in_proportion_to_what_the_script_allocates(self):
         """With 1,000 maps in use all the time, 20,000 frames that make two maps, first without and then with a cycle."""
         lines = self.program("""

@@ -25,14 +25,10 @@ class ScriptBuiltins {
 	Vector<string> output = Vector<string>();
 	ScriptAllocation printed;
 
-	/// The memory of what the script adds to lists inside the host's own.
-	ScriptAllocation hostGrowth;
-
 	ScriptBuiltins(ScriptPermissions perms, ScriptUsage usage) {
 		self.perms = perms;
 		self.usage = usage;
 		self.printed = ScriptAllocation(usage);
-		self.hostGrowth = ScriptAllocation(usage);
 		self.named = {"len": ScriptBuiltin.Len, "type": ScriptBuiltin.Type, "str": ScriptBuiltin.Str, "int": ScriptBuiltin.Int, "float": ScriptBuiltin.Float, "abs": ScriptBuiltin.Abs, "min": ScriptBuiltin.Min, "max": ScriptBuiltin.Max, "push": ScriptBuiltin.Push, "pop": ScriptBuiltin.Pop, "keys": ScriptBuiltin.Keys, "values": ScriptBuiltin.Values, "contains": ScriptBuiltin.Contains, "split": ScriptBuiltin.Split, "join": ScriptBuiltin.Join, "slice": ScriptBuiltin.Slice, "range": ScriptBuiltin.Range, "print": ScriptBuiltin.Print};
 	}
 
@@ -82,7 +78,7 @@ class ScriptBuiltins {
 				return self.push(args[0], args[1]);
 			case ScriptBuiltin.Pop:
 				self.requireMutation(name);
-				return args[0].asList().pop() || ScriptValue.ofNull();
+				return self.usage.adopt(args[0].asList().pop() || ScriptValue.ofNull());
 			case ScriptBuiltin.Keys:
 				return self.entriesOf(args[0], true);
 			case ScriptBuiltin.Values:
@@ -166,7 +162,7 @@ class ScriptBuiltins {
 	/// A list of the script's own, with room for `length` values in its memory.
 	private static ScriptValue listOf(Vector<ScriptValue> items, ScriptAllocation memory) {
 		memory.growTo(items.length);
-		return ScriptValue.allocated(ScriptData.List(items), memory);
+		return memory.hold(ScriptData.List(items));
 	}
 
 	private static ScriptValue lengthOf(ScriptValue value) {
@@ -258,10 +254,9 @@ class ScriptBuiltins {
 		Vector<ScriptValue> items = list.asList();
 		ScriptAllocation? memory = list.memory;
 		if (memory == null) {
-			self.hostGrowth.add(1);
-		} else {
-			memory.growTo(items.length + 1);
+			throw ScriptRuntimeError("invalid list reference");
 		}
+		memory.growTo(items.length + 1);
 		items.push(value);
 		return ScriptValue.ofInt(items.length);
 	}
@@ -275,7 +270,11 @@ class ScriptBuiltins {
 		Vector<ScriptValue> out = Vector<ScriptValue>(entries.length);
 		for key, value in entries {
 			if (!wantsKeys) {
-				out.push(value);
+				ScriptValue known = self.usage.adopt(value);
+				if (value.isUntracked) {
+					entries[key] = known;
+				}
+				out.push(known);
 				continue;
 			}
 			ScriptAllocation text = ScriptAllocation(self.usage);

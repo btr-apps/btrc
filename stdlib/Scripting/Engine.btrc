@@ -58,6 +58,16 @@ public class ScriptEngine {
 		return self.vm.callFunction(fnName, args);
 	}
 
+	/// Ends the use of this engine and frees all values of its scripts but those that the host still has, which stay as they
+	/// are. Every later call but `close` is a `StateError`, and so is closing an engine whose script is running. When the
+	/// host has let go of its values, another `close` frees those that refer to each other.
+	///
+	/// An engine that nothing refers to closes itself. A host function that refers to its engine keeps it, and only `close`
+	/// ends that.
+	public void close() {
+		self.vm.close();
+	}
+
 	/// Returns all lines captured from script `print(...)` calls.
 	public Vector<string> output() {
 		return self.vm.output();
