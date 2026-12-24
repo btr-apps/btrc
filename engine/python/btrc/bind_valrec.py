@@ -313,8 +313,7 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
             raise cls._err(f"out_handle override '{po}' on incompatible '{p.name or pname}' of '{sym_key}'")
         at = cls._mp("addrType").format(elem=bh.raw_type)
         return BoundParam(pname, "out_handle", cls._opt(bh.name, is_null), at, cls._c_abi(ref), ref.raw,
-                          "manifest", is_null, "borrowed" if bh.out_retain else "", bh.name, elem_type=bh.raw_type,
-                          orig_idx=idx)
+                          "manifest", is_null, br.out_ownership(ref, bh), bh.name, elem_type=bh.raw_type, orig_idx=idx)
     if h := named_handle(cls, po, ref, sym_key, "override"):
         is_null = po.startswith("nullable_")
         return BoundParam(pname, "handle", cls._opt(h.name, is_null), h.raw_type, cls._c_abi(ref), ref.raw, "manifest",

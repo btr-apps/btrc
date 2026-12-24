@@ -1,0 +1,17 @@
+//! ConsoleOutput: what `Console.print` and `Console.printError` do with text.
+
+import Library.Core.Memory.Memory;
+import Library.Core.String;
+
+/// Writes text to the standard streams, for the language's two forms.
+public class ConsoleOutput {
+	/// Writes text on a line of its own.
+	public static void writeLine(string value) {
+		Memory.writeLine(value.start, value.bytes, false);
+	}
+
+	/// Writes text to standard error on a line of its own.
+	public static void writeError(string value) {
+		Memory.writeLine(value.start, value.bytes, true);
+	}
+}

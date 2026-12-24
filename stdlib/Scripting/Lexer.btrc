@@ -1,6 +1,6 @@
 //! Lexer: source-location-tracking tokenizer driven by `TokenTable`.
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.Core.Text.UTF8;
 import Library.Scripting.Error;
 import Library.Scripting.Limits;
@@ -25,10 +25,6 @@ struct ScriptToken {
 		self.line = line;
 		self.column = column;
 		self.kind = kind;
-	}
-
-	@inline @noThrow bool operator ==(ScriptToken other) {
-		return self.kind == other.kind && self.text == other.text && self.line == other.line && self.column == other.column;
 	}
 }
 
@@ -86,17 +82,17 @@ class ScriptLexer {
 	}
 
 	@inline @realtime private static bool isIdentStart(u8 ch) {
-		return Ascii.isAlpha(ch) || ch == '_';
+		return ASCII.isAlpha(ch) || ch == '_';
 	}
 
 	@inline @realtime private static bool isIdentPart(u8 ch) {
-		return Ascii.isAlphaNum(ch) || ch == '_';
+		return ASCII.isAlphaNum(ch) || ch == '_';
 	}
 
 	private void skipTrivia() {
 		while (!self.atEnd) {
 			u8 ch = self.peek();
-			if (Ascii.isSpace(ch)) {
+			if (ASCII.isSpace(ch)) {
 				self.advance();
 				continue;
 			}
@@ -177,22 +173,22 @@ class ScriptLexer {
 		if (self.peek() == '0' && (self.peek(1) == 'x' || self.peek(1) == 'X')) {
 			self.advance();
 			self.advance();
-			if (!Ascii.isHexDigit(self.peek())) {
+			if (!ASCII.isHexDigit(self.peek())) {
 				throw ScriptCompileError("expected hexadecimal digits after 0x", startLine, startCol);
 			}
-			while (!self.atEnd && Ascii.isHexDigit(self.peek())) {
+			while (!self.atEnd && ASCII.isHexDigit(self.peek())) {
 				self.advance();
 			}
 			return ScriptToken(ScriptTokenKind.IntLit, self.source.slice(startPos, self.pos), startLine, startCol);
 		}
 		bool isFloat = false;
-		while (!self.atEnd && Ascii.isDigit(self.peek())) {
+		while (!self.atEnd && ASCII.isDigit(self.peek())) {
 			self.advance();
 		}
-		if (self.peek() == '.' && Ascii.isDigit(self.peek(1))) {
+		if (self.peek() == '.' && ASCII.isDigit(self.peek(1))) {
 			isFloat = true;
 			self.advance();
-			while (!self.atEnd && Ascii.isDigit(self.peek())) {
+			while (!self.atEnd && ASCII.isDigit(self.peek())) {
 				self.advance();
 			}
 		}
@@ -202,10 +198,10 @@ class ScriptLexer {
 			if (self.peek() == '+' || self.peek() == '-') {
 				self.advance();
 			}
-			if (!Ascii.isDigit(self.peek())) {
+			if (!ASCII.isDigit(self.peek())) {
 				throw ScriptCompileError("expected exponent digits", startLine, startCol);
 			}
-			while (!self.atEnd && Ascii.isDigit(self.peek())) {
+			while (!self.atEnd && ASCII.isDigit(self.peek())) {
 				self.advance();
 			}
 		}
@@ -246,7 +242,7 @@ class ScriptLexer {
 				tokens.push(self.scanString(ch));
 				continue;
 			}
-			if (Ascii.isDigit(ch)) {
+			if (ASCII.isDigit(ch)) {
 				tokens.push(self.scanNumber());
 				continue;
 			}

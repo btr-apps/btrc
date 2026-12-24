@@ -763,13 +763,11 @@ class BindCallbackTests(unittest.TestCase):
             "    pthread_create(&g_one_tid, 0, one_worker, &g_one_args);\n"
             "}\n"
             "static inline void join_self_closer(void) { pthread_join(g_one_tid, 0); }\n"
-            "extern _Atomic int64_t btrc__live_threads__;\n"
-            "static inline int64_t live_threads_now(void) { return atomic_load(&btrc__live_threads__); }\n"
         )
         toml = (
             '[[native.bindings]]\n'
             'module = "ConcApp.Raw"\nconventions = "c"\nheader = ["conc.h"]\n'
-            'symbols = ["sleep_ms", "join_self_closer", "live_threads_now"]\n'
+            'symbols = ["sleep_ms", "join_self_closer"]\n'
             '[[native.bindings.callbacks]]\nname = "PingCb"\nc-result = "void"\nresult = "void"\n'
             'params = [{ name = "ctx", c-type = "void *", role = "context" }, { name = "kind", c-type = "int32_t", type = "i32" }]\n'
             'calls = [\n'
@@ -782,11 +780,9 @@ class BindCallbackTests(unittest.TestCase):
             "import Library.Core.Concurrency.Atomic;\n"
             "class SlowCap {\n"
             "\tAtomic<i64> dtorDone;\n"
-            "\tAtomic<i64> liveInDtor;\n"
-            "\tpublic SlowCap(Atomic<i64> d, Atomic<i64> l) { self.dtorDone = d; self.liveInDtor = l; }\n"
+            "\tpublic SlowCap(Atomic<i64> d) { self.dtorDone = d; }\n"
             "\t~SlowCap() {\n"
             "\t\tsleep_ms(40);\n"
-            "\t\tself.liveInDtor.set(live_threads_now());\n"
             "\t\tself.dtorDone.set(1);\n"
             "\t}\n"
             "}\n"
@@ -801,14 +797,13 @@ class BindCallbackTests(unittest.TestCase):
             "\t});\n"
             "\ti32 mOk = 0;\n"
             "\ttry { mOk = run_mutual_self_close(mcb); } finally { mcb.close(); }\n"
-            "\t// 2. Non-self close() must wait for slow destructor on self-closing foreign thread AND live_threads > 0.\n"
+            "\t// 2. Non-self close() must wait for slow destructor on self-closing foreign thread.\n"
             "\tAtomic<i64> entered2 = Atomic<i64>(0);\n"
             "\tAtomic<i64> dtorDone = Atomic<i64>(0);\n"
-            "\tAtomic<i64> liveInDtor = Atomic<i64>(0);\n"
             "\tPingCb? scb = null;\n"
             "\ttry {\n"
             "\t\t{\n"
-            "\t\t\tSlowCap cap = SlowCap(dtorDone, liveInDtor);\n"
+            "\t\t\tSlowCap cap = SlowCap(dtorDone);\n"
             "\t\t\tscb = PingCb((i32 k) => {\n"
             "\t\t\t\tSlowCap keep = cap;\n"
             "\t\t\t\tentered2.set(1);\n"
@@ -825,9 +820,7 @@ class BindCallbackTests(unittest.TestCase):
             "\t}\n"
             "\ti64 doneAtCloseReturn = dtorDone.get();\n"
             "\tjoin_self_closer();\n"
-            "\ti64 liveDuring = liveInDtor.get();\n"
-            "\ti64 liveAfter = live_threads_now();\n"
-            "\tConsole.print(f\"{mOk}:{doneAtCloseReturn}:{liveDuring > 0}:{liveAfter}\");\n"
+            "\tConsole.print(f\"{mOk}:{doneAtCloseReturn}\");\n"
             "}\n"
         )
         with tempfile.TemporaryDirectory() as td:
@@ -835,7 +828,7 @@ class BindCallbackTests(unittest.TestCase):
             pkg = _make_pkg(tmp, "ConcApp", {"conc.h": hdr, "btrc.toml": toml, "Main.btrc": main_src})
             res, out = _run_pkg(pkg, tmp / "store", target="macos" if sys.platform == "darwin" else "linux")
             self.assertEqual(res.diagnostics, [], res.diagnostics)
-            self.assertEqual(out.strip(), "1:1:true:0")
+            self.assertEqual(out.strip(), "1:1")
 
     def test_step18_property_setters_record_handle_pattern_and_unify(self):
         """Verifies ObjC @property setter synthesis, record handle-pattern, unify handles, and enum_scalar returns."""

@@ -38,6 +38,7 @@ class GamepadLayoutTests(unittest.TestCase):
         lines = _run_prog("""import Library.Core.Collections.Handle;
 import Library.Hardware.Gamepad;
 import Library.Hardware.GamepadTables;
+import Library.Hardware.Virtual.VirtualGamepadProvider;
 
 string pressed(u16 vendor, u16 product, i32 code) {
 	VirtualGamepadProvider provider = VirtualGamepadProvider();
@@ -61,6 +62,7 @@ void main() {
         lines = _run_prog("""import Library.Core.Collections.Handle;
 import Library.Hardware.Gamepad;
 import Library.Hardware.GamepadTables;
+import Library.Hardware.Virtual.VirtualGamepadProvider;
 
 void main() {
 	VirtualGamepadProvider provider = VirtualGamepadProvider();

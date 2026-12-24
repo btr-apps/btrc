@@ -4,6 +4,7 @@
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Geometry.Rect;
+import Library.Image.Color;
 import Library.Testing.QaSuite;
 import Library.Testing.QaTables;
 import Library.UI.ControlCatalog;
@@ -11,7 +12,6 @@ import Library.UI.Inspection;
 import Library.UI.Layout.LayoutEngine;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
-import Library.UI.ThemeMath;
 import Library.UI.Tree.ControlHost;
 import Library.UI.View.View;
 
@@ -40,7 +40,7 @@ bool isChromeNode(UiInspectNode node) {
 	if (node.kind == ControlKind.Toolbar || node.role == "toolbar") {
 		return true;
 	}
-	string lowTag = node.tag.toLowerAscii();
+	string lowTag = node.tag.toLowerASCII();
 	return lowTag.contains("toolbar") || lowTag.contains("statusbar") || lowTag.contains("chrome");
 }
 
@@ -216,13 +216,12 @@ public class LayoutAudit {
 		if (vw <= 0.0 || vh <= 0.0) {
 			FrameBuffer buffer = FrameBuffer();
 			target.captureFrame(buffer);
-			RgbaFrame frame = buffer.frame;
 			f64 scale = Math.isFinite(target.backingScale) && target.backingScale > 0.0 ? target.backingScale : 1.0;
 			if (vw <= 0.0) {
-				vw = f64(frame.width) / scale;
+				vw = f64(buffer.width) / scale;
 			}
 			if (vh <= 0.0) {
-				vh = f64(frame.height) / scale;
+				vh = f64(buffer.height) / scale;
 			}
 		}
 		return LayoutAudit.auditNodes(nodes, vw, vh, minHitTargetPx, maxChromeRatio, target.themeMode);
@@ -339,7 +338,7 @@ public class LayoutAudit {
 
 			// 3. A label that ends in an ellipsis and still doesn't fit was cut. One that fits, such as "Open...", is as meant.
 			string shown = endsWithEllipsis(node.text) ? node.text : node.title;
-			var (shownWidth, _) = textCache.measure(shown, node.fontSize);
+			f64 shownWidth = textCache.measure(shown, node.fontSize).width;
 			if (endsWithEllipsis(shown) && shownWidth > r.width + LAYOUT_CLIP_EPS) {
 				violations.push(LayoutAudit.wrong(node, "truncated_label", f"node \"{label}\" displays truncated label \"{shown}\""));
 			}
@@ -350,18 +349,18 @@ public class LayoutAudit {
 			if (!r.isEmpty && keepsText) {
 				string displayed = node.shownText;
 				if (!displayed.isEmpty) {
-					var (tw, th) = textCache.measure(displayed, node.fontSize);
-					if (tw > r.width - 2.0 * textInsetOf(node.kind) + LAYOUT_CLIP_EPS || th > r.height + LAYOUT_CLIP_EPS) {
-						violations.push(LayoutAudit.wrong(node, "text_overflow", f"node \"{label}\" text ({tw}x{th}px at {node.fontSize}pt) overflows bounds ({r.width}x{r.height}px)"));
+					Size needed = textCache.measure(displayed, node.fontSize);
+					if (needed.width > r.width - 2.0 * textInsetOf(node.kind) + LAYOUT_CLIP_EPS || needed.height > r.height + LAYOUT_CLIP_EPS) {
+						violations.push(LayoutAudit.wrong(node, "text_overflow", f"node \"{label}\" text ({needed.width}x{needed.height}px at {node.fontSize}pt) overflows bounds ({r.width}x{r.height}px)"));
 					}
 				}
 			}
 
 			// 5. WCAG 2.1 contrast check against active `themeMode` minimum contrast threshold.
 			if (isTextBearingKind(node.kind)) {
-				u32? text = node.fgRgba;
-				u32? behind = node.bgRgba;
-				f64? ratio = text != null && behind != null && (behind & 0xFF) == 0xFF ? contrastRatioRgba(colorOver(text, behind), behind) : null;
+				Color? text = node.foreground;
+				Color? behind = node.background;
+				f64? ratio = text != null && behind != null && behind.a == 255 ? text.over(behind).contrast(behind) : null;
 				if (ratio == null) {
 					violations.push(LayoutAudit.wrong(node, "contrast_not_measured", f"node \"{label}\" doesn't say which color its text has, or which opaque color is behind it"));
 				} else if (ratio < minContrast) {

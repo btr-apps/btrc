@@ -27,7 +27,7 @@ import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.SystemRandom;
 import Library.Crypto.X509Identity;
-import Library.Net.{Tls, TlsConfig, TlsHandshake, TlsKeySchedule, TlsRecord, TlsServer, TlsWireCodec, TlsWireTable, TlsWireTypes, Transport, TrustStore};
+import Library.Net.{TLS, TLSConfig, TLSHandshake, TLSKeySchedule, TLSRecord, TLSServer, TLSWireCodec, TLSWireTable, TLSWireTypes, Transport, TrustStore};
 
 /// A peer that acts whenever the side under test has read everything there is.
 interface IScript {
@@ -183,7 +183,7 @@ MemoryRange<u8> headed(u8 kind, i64 length) {
 }
 
 /// What both scripted peers share: a way to write raw bytes, and what the other side has said at the end.
-class Peer extends TlsHandshake {
+class Peer extends TLSHandshake {
 	string twist;
 	MemoryTransport raw;
 	MemoryRange<u8> otherAppSecret;
@@ -192,7 +192,7 @@ class Peer extends TlsHandshake {
 	string saw = "nothing";
 
 	Peer(MemoryTransport other, bool isServer, string twist) {
-		super(TlsRecordEngine(other.makePeer(), isServer), TlsCipherSuite.ChaCha20Poly1305Sha256);
+		super(TLSRecordEngine(other.makePeer(), isServer), TLSCipherSuite.ChaCha20Poly1305Sha256);
 		self.twist = twist;
 		self.raw = other.makePeer();
 		self.otherAppSecret = MemoryRange.allocate<u8>(0);
@@ -204,9 +204,9 @@ class Peer extends TlsHandshake {
 
 	void finishedWith(MemoryRange<u8> secret) {
 		if (self.twist == "tampered Finished") {
-			MemoryRange<u8> verifyData = TlsKeySchedule.computeFinishedVerifyData(self.hashAlgo, secret, self.transcriptHash());
+			MemoryRange<u8> verifyData = TLSKeySchedule.computeFinishedVerifyData(self.hashAlgo, secret, self.transcriptHash());
 			verifyData[5] ^= 1;
-			self.send(TlsWireCodec.frameHandshake(TlsHandshakeType.Finished, verifyData));
+			self.send(TLSWireCodec.frameHandshake(TLSHandshakeType.Finished, verifyData));
 			return;
 		}
 		self.sendFinished(secret);
@@ -214,11 +214,11 @@ class Peer extends TlsHandshake {
 
 	/// Sends `text` in a record of which one bit was changed on the way.
 	void sendChanged(MemoryRange<u8> secret, string text) {
-		TlsRecordCipher cipher = TlsRecordCipher(self.suite, secret);
+		TLSRecordCipher cipher = TLSRecordCipher(self.suite, secret);
 		try {
 			MemoryRange<u8> record = MemoryRange.allocate<u8>(5 + text.length + 17);
 			record.copyRange(5, text.toBytes(), 0, text.length);
-			MemoryRange<u8> sealed = cipher.seal(TlsContentType.ApplicationData, record, text.length);
+			MemoryRange<u8> sealed = cipher.seal(TLSContentType.ApplicationData, record, text.length);
 			sealed[6] ^= 1;
 			self.raw.writeAll(sealed);
 		} finally {
@@ -232,7 +232,7 @@ class Peer extends TlsHandshake {
 			script?.turn();
 			while (!self.finished) {
 				var (kind, _, _) = self.stream.readNextHandshakeMessage();
-				if (kind == u8(TlsHandshakeType.Finished)) {
+				if (kind == u8(TLSHandshakeType.Finished)) {
 					self.finished = true;
 					self.stream.changeReadKey(self.otherAppSecret);
 				}
@@ -240,7 +240,7 @@ class Peer extends TlsHandshake {
 			MemoryRange<u8> data = MemoryRange.allocate<u8>(64);
 			while (self.stream.read(data) > 0) {}
 			self.saw = "close_notify";
-		} catch (TlsAlertError e) {
+		} catch (TLSAlertError e) {
 			self.saw = tlsAlertName(e.wireAlertCode);
 		} catch (IError e) {
 			self.saw = "no alert";
@@ -263,10 +263,10 @@ class ScriptedServer extends Peer implements IScript {
 		}
 		var (kind, message, body) = self.stream.readNextHandshakeMessage();
 		self.stream.expectChangeCipherSpec();
-		ParsedClientHello hello = TlsWireCodec.parseClientHello(body);
+		ParsedClientHello hello = TLSWireCodec.parseClientHello(body);
 		if (self.twist == "second retry") {
-			MemoryRange<u8> retry = TlsWireCodec.buildServerHello(TlsWireCodec.hrrSentinelRandom(), hello.legacySessionId, self.suite, null, null, Hex.decode("0102"));
-			self.stream.sendPlaintextRecord(TlsContentType.Handshake, retry);
+			MemoryRange<u8> retry = TLSWireCodec.buildServerHello(TLSWireCodec.hrrSentinelRandom(), hello.legacySessionId, self.suite, null, null, Hex.decode("0102"));
+			self.stream.sendPlaintextRecord(TLSContentType.Handshake, retry);
 			return;
 		}
 		self.answered = true;
@@ -291,7 +291,7 @@ class ScriptedServer extends Peer implements IScript {
 		} else if (self.twist == "refused") {
 			self.rawHex("15030300020246");
 		}
-		EcdheKeyExchange kex = EcdheKeyExchange.generate(TlsNamedGroup.X25519);
+		ECDHEKeyExchange kex = ECDHEKeyExchange.generate(TLSNamedGroup.X25519);
 		try {
 			var (group, share) = hello.keyShares[0];
 			MemoryRange<u8> sharedSecret = kex.decapsulate(share);
@@ -300,7 +300,7 @@ class ScriptedServer extends Peer implements IScript {
 				sid = joined(sid, sid.slice(0, 0));
 				sid[0] ^= 1;
 			}
-			Extensions parts = Extensions.ofServerHello(TlsWireCodec.buildServerHello(SystemRandom.bytes(32), sid, self.suite, group, kex.publicKey(), null));
+			Extensions parts = Extensions.ofServerHello(TLSWireCodec.buildServerHello(SystemRandom.bytes(32), sid, self.suite, group, kex.publicKey(), null));
 			if (self.twist == "TLS 1.2") {
 				parts.drop(43);
 				parts.drop(51);
@@ -314,8 +314,8 @@ class ScriptedServer extends Peer implements IScript {
 			}
 			MemoryRange<u8> message = parts.message();
 			self.transcript.update(message);
-			self.stream.sendPlaintextRecord(TlsContentType.Handshake, message, self.twist == "other record version" ? 0x0301 : 0x0303);
-			TlsKeySchedule ks = TlsKeySchedule(self.suite);
+			self.stream.sendPlaintextRecord(TLSContentType.Handshake, message, self.twist == "other record version" ? 0x0301 : 0x0303);
+			TLSKeySchedule ks = TLSKeySchedule(self.suite);
 			try {
 				var (clientSecret, serverSecret) = ks.deriveHandshakeSecrets(sharedSecret, self.transcriptHash());
 				self.stream.setNegotiated(self.suite, group);
@@ -336,7 +336,7 @@ class ScriptedServer extends Peer implements IScript {
 	}
 
 	private void flight(MemoryRange<u8> serverSecret) {
-		Extensions parts = Extensions(TlsWireCodec.buildEncryptedExtensions(""), 4);
+		Extensions parts = Extensions(TLSWireCodec.buildEncryptedExtensions(""), 4);
 		if (self.twist == "key_share in EncryptedExtensions") {
 			parts.add(51, "001d");
 		} else if (self.twist == "unknown extension") {
@@ -344,27 +344,27 @@ class ScriptedServer extends Peer implements IScript {
 		}
 		MemoryRange<u8> extensions = parts.message();
 		if (self.twist == "ChangeCipherSpec inside a message") {
-			self.stream.sendProtectedRecord(TlsContentType.Handshake, extensions.slice(0, 3));
+			self.stream.sendProtectedRecord(TLSContentType.Handshake, extensions.slice(0, 3));
 			self.rawHex("140303000101");
-			self.stream.sendProtectedRecord(TlsContentType.Handshake, extensions.sliceFrom(3));
+			self.stream.sendProtectedRecord(TLSContentType.Handshake, extensions.sliceFrom(3));
 			self.transcript.update(extensions);
 		} else if (self.twist == "message in small records") {
 			for (i64 i = 0; i < extensions.length; i += 1) {
-				self.stream.sendProtectedRecord(TlsContentType.Handshake, extensions.slice(i, 1));
+				self.stream.sendProtectedRecord(TLSContentType.Handshake, extensions.slice(i, 1));
 			}
 			self.transcript.update(extensions);
 		} else {
 			self.send(extensions);
 		}
 		if (self.twist == "empty handshake record") {
-			self.stream.sendProtectedRecord(TlsContentType.Handshake, MemoryRange.allocate<u8>(0));
+			self.stream.sendProtectedRecord(TLSContentType.Handshake, MemoryRange.allocate<u8>(0));
 		} else if (self.twist == "context in CertificateRequest") {
-			self.send(TlsWireCodec.buildCertificateRequest(Hex.decode("01")));
+			self.send(TLSWireCodec.buildCertificateRequest(Hex.decode("01")));
 		} else if (self.twist == "asks for a certificate") {
-			self.send(TlsWireCodec.buildCertificateRequest(MemoryRange.allocate<u8>(0)));
+			self.send(TLSWireCodec.buildCertificateRequest(MemoryRange.allocate<u8>(0)));
 		}
-		self.send(TlsWireCodec.buildCertificate(MemoryRange.allocate<u8>(0), self.identity.chainDer));
-		TlsSignatureScheme scheme = TlsSignatureScheme.EcdsaSecp256r1Sha256;
+		self.send(TLSWireCodec.buildCertificate(MemoryRange.allocate<u8>(0), self.identity.chainDER));
+		TLSSignatureScheme scheme = TLSSignatureScheme.EcdsaSecp256r1Sha256;
 		if (self.twist == "signature for the other side") {
 			self.sendCertificateVerify(self.identity.privateKey, scheme, false);
 		} else {
@@ -374,7 +374,7 @@ class ScriptedServer extends Peer implements IScript {
 	}
 
 	private void ticket() {
-		self.stream.sendProtectedRecord(TlsContentType.Handshake, Hex.decode("0400000f00000e100000000001010001aa0000"));
+		self.stream.sendProtectedRecord(TLSContentType.Handshake, Hex.decode("0400000f00000e100000000001010001aa0000"));
 	}
 
 	private void data(MemoryRange<u8> secret) {
@@ -396,7 +396,7 @@ class ScriptedServer extends Peer implements IScript {
 			self.rawHex("1703034101");
 			self.raw.writeAll(MemoryRange.allocate<u8>(16641));
 		} else if (self.twist == "KeyUpdate of 2") {
-			self.stream.sendProtectedRecord(TlsContentType.Handshake, Hex.decode("1800000102"));
+			self.stream.sendProtectedRecord(TLSContentType.Handshake, Hex.decode("1800000102"));
 		} else if (self.twist == "8 KeyUpdates" || self.twist == "9 KeyUpdates") {
 			for (i64 i = 0; i < (self.twist == "8 KeyUpdates" ? 8 : 9); i += 1) {
 				self.stream.requestKeyUpdate(false);
@@ -407,7 +407,7 @@ class ScriptedServer extends Peer implements IScript {
 		} else if (self.twist == "cut off") {
 			return;
 		} else if (self.twist == "refuses the certificate") {
-			self.stream.sendProtectedRecord(TlsContentType.Alert, Hex.decode("0230"));
+			self.stream.sendProtectedRecord(TLSContentType.Alert, Hex.decode("0230"));
 			return;
 		}
 		self.stream.writeText("hello");
@@ -415,8 +415,8 @@ class ScriptedServer extends Peer implements IScript {
 }
 
 class ScriptedClient extends Peer implements IScript {
-	private EcdheKeyExchange kex;
-	private TlsNamedGroup group = TlsNamedGroup.X25519;
+	private ECDHEKeyExchange kex;
+	private TLSNamedGroup group = TLSNamedGroup.X25519;
 	private MemoryRange<u8> sessionId;
 	private MemoryRange<u8>? cookie = null;
 	private i64 turns = 0;
@@ -425,7 +425,7 @@ class ScriptedClient extends Peer implements IScript {
 
 	ScriptedClient(MemoryTransport other, string twist) {
 		super(other, false, twist);
-		self.kex = EcdheKeyExchange.generate(TlsNamedGroup.X25519);
+		self.kex = ECDHEKeyExchange.generate(TLSNamedGroup.X25519);
 		self.sessionId = SystemRandom.bytes(32);
 	}
 
@@ -454,8 +454,8 @@ class ScriptedClient extends Peer implements IScript {
 
 	private void hello() {
 		bool again = self.retried;
-		Vector<TlsNamedGroup> groups = [TlsNamedGroup.X25519, TlsNamedGroup.Secp384r1];
-		var (built, _) = TlsWireCodec.buildClientHello(SystemRandom.bytes(32), self.sessionId, "localhost", [self.suite], groups, Vector<string>(), self.group, self.kex.publicKey(), self.cookie, false);
+		Vector<TLSNamedGroup> groups = [TLSNamedGroup.X25519, TLSNamedGroup.Secp384r1];
+		var (built, _) = TLSWireCodec.buildClientHello(SystemRandom.bytes(32), self.sessionId, "localhost", [self.suite], groups, Vector<string>(), self.group, self.kex.publicKey(), self.cookie, false);
 		Extensions parts = Extensions.ofClientHello(built);
 		string t = self.twist;
 		if (t == "no key_share") {
@@ -507,23 +507,23 @@ class ScriptedClient extends Peer implements IScript {
 			message[2] = 0;
 		}
 		self.transcript.update(message);
-		self.stream.sendPlaintextRecord(TlsContentType.Handshake, message);
+		self.stream.sendPlaintextRecord(TLSContentType.Handshake, message);
 	}
 
 	private void answer() {
 		var (kind, message, body) = self.stream.readNextHandshakeMessage();
-		ParsedServerHello hello = TlsWireCodec.parseServerHello(body);
+		ParsedServerHello hello = TLSWireCodec.parseServerHello(body);
 		if (hello.isHelloRetryRequest) {
 			self.retried = true;
 			self.transcript.replaceWithMessageHash(self.hashAlgo);
 			self.transcript.update(message);
 			self.cookie = hello.cookie;
-			TlsNamedGroup? asked = hello.selectedGroup;
+			TLSNamedGroup? asked = hello.selectedGroup;
 			self.asked = asked == null ? "only a cookie" : "a share";
 			if (asked != null) {
 				self.group = asked;
 				self.kex.close();
-				self.kex = EcdheKeyExchange.generate(asked);
+				self.kex = ECDHEKeyExchange.generate(asked);
 			}
 			self.hello();
 			return;
@@ -533,7 +533,7 @@ class ScriptedClient extends Peer implements IScript {
 		if (share == null) {
 			throw StateError("no share");
 		}
-		TlsKeySchedule ks = TlsKeySchedule(self.suite);
+		TLSKeySchedule ks = TLSKeySchedule(self.suite);
 		try {
 			var (clientSecret, serverSecret) = ks.deriveHandshakeSecrets(self.kex.decapsulate(share), self.transcriptHash());
 			self.stream.setNegotiated(self.suite, self.group);
@@ -541,10 +541,10 @@ class ScriptedClient extends Peer implements IScript {
 			self.stream.changeWriteKey(clientSecret);
 			bool asked = false;
 			u8 next = 0;
-			while (next != u8(TlsHandshakeType.Finished)) {
+			while (next != u8(TLSHandshakeType.Finished)) {
 				var (k, m, _) = self.stream.readNextHandshakeMessage();
 				self.transcript.update(m);
-				asked = asked || k == u8(TlsHandshakeType.CertificateRequest);
+				asked = asked || k == u8(TLSHandshakeType.CertificateRequest);
 				next = k;
 			}
 			var (clientAppSecret, serverAppSecret, _) = ks.deriveApplicationSecretsWithExporter(self.transcriptHash());
@@ -554,7 +554,7 @@ class ScriptedClient extends Peer implements IScript {
 			self.finished = true;
 			self.rawHex("140303000101");
 			if (asked) {
-				self.send(TlsWireCodec.buildCertificate(MemoryRange.allocate<u8>(0), Vector<MemoryRange<u8>>()));
+				self.send(TLSWireCodec.buildCertificate(MemoryRange.allocate<u8>(0), Vector<MemoryRange<u8>>()));
 			}
 			self.finishedWith(clientSecret);
 			self.stream.changeWriteKey(clientAppSecret);
@@ -565,7 +565,7 @@ class ScriptedClient extends Peer implements IScript {
 	}
 }
 
-string outcomeOf(TlsStream stream) {
+string outcomeOf(TLSStream stream) {
 	MemoryRange<u8> data = MemoryRange.allocate<u8>(64);
 	string text = "";
 	while (text.length < 5) {
@@ -581,12 +581,12 @@ string outcomeOf(TlsStream stream) {
 	return text;
 }
 
-string nameOf(TlsError error) {
+string nameOf(TLSError error) {
 	try {
 		throw error;
-	} catch (TlsAlertError e) {
+	} catch (TLSAlertError e) {
 		return f"told {tlsAlertName(e.wireAlertCode)}";
-	} catch (TlsError e) {
+	} catch (TLSError e) {
 		return tlsAlertName(u8(e.alert));
 	}
 }
@@ -594,16 +594,16 @@ string nameOf(TlsError error) {
 
 CLIENT = """import Library.Core.Memory.Runtime;
 import Library.Crypto.X509Identity;
-import Library.Net.{Tls, TlsConfig, TlsHandshake, TlsKeySchedule, TlsPeers, TlsRecord, TlsServer, TlsWireCodec, TlsWireTable, TlsWireTypes, Transport, TrustStore};
+import Library.Net.{TLS, TLSConfig, TLSHandshake, TLSKeySchedule, TlsPeers, TLSRecord, TLSServer, TLSWireCodec, TLSWireTable, TLSWireTypes, Transport, TrustStore};
 import Library.System.File;
 
-void run(string name, string twist, TlsConfig config, X509Identity identity, string serverName = "localhost") {
+void run(string name, string twist, TLSConfig config, X509Identity identity, string serverName = "localhost") {
 	MemoryTransport mine = MemoryTransport.create();
 	try {
 		ScriptedServer peer = ScriptedServer(mine, identity, twist);
 		string outcome = "";
 		try {
-			TlsStream stream = TlsStream.clientOverTransport(Turns(mine, peer), config, serverName);
+			TLSStream stream = TLSStream.clientOverTransport(Turns(mine, peer), config, serverName);
 			try {
 				outcome = outcomeOf(stream);
 				outcome += stream.peerCertificate != null ? ", verified" : "";
@@ -611,7 +611,7 @@ void run(string name, string twist, TlsConfig config, X509Identity identity, str
 			} finally {
 				stream.close();
 			}
-		} catch (TlsError e) {
+		} catch (TLSError e) {
 			outcome = nameOf(e);
 		}
 		peer.readToEnd();
@@ -622,16 +622,16 @@ void run(string name, string twist, TlsConfig config, X509Identity identity, str
 }
 
 /// A server that refuses a client says so and closes, so the client's next write fails although the reason is there to be read.
-void writeAfterRefusal(TlsConfig config, X509Identity identity) {
+void writeAfterRefusal(TLSConfig config, X509Identity identity) {
 	MemoryTransport mine = MemoryTransport.create();
 	try {
 		ScriptedServer peer = ScriptedServer(mine, identity, "refuses the certificate");
-		TlsStream stream = TlsStream.clientOverTransport(Turns(mine, peer), config, "localhost");
+		TLSStream stream = TLSStream.clientOverTransport(Turns(mine, peer), config, "localhost");
 		try {
 			mine.setFailOnWrite(true);
 			stream.writeText("request");
 			Console.print("write after a refusal: nothing");
-		} catch (TlsError e) {
+		} catch (TLSError e) {
 			Console.print(f"write after a refusal: {nameOf(e)}");
 		} catch (IError e) {
 			Console.print(f"write after a refusal: {e.message()}");
@@ -644,12 +644,12 @@ void writeAfterRefusal(TlsConfig config, X509Identity identity) {
 }
 
 /// Reads that time out in the middle of a record leave the stream as it was.
-void readInParts(TlsConfig config, X509Identity identity) {
+void readInParts(TLSConfig config, X509Identity identity) {
 	MemoryTransport mine = MemoryTransport.create();
 	try {
 		ScriptedServer peer = ScriptedServer(mine, identity, "waits");
 		Pace pace = Pace();
-		TlsStream stream = TlsStream.clientOverTransport(Turns(mine, peer, pace), config, "localhost");
+		TLSStream stream = TLSStream.clientOverTransport(Turns(mine, peer, pace), config, "localhost");
 		try {
 			outcomeOf(stream);
 			peer.stream.writeText("in parts");
@@ -674,19 +674,19 @@ void readInParts(TlsConfig config, X509Identity identity) {
 }
 
 void main() {
-	X509Identity identity = X509Identity.fromPem(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2)));
-	TlsConfig config = TlsConfig.withPinnedRootPem("localhost", File.readText(Runtime.arg(3)));
+	X509Identity identity = X509Identity.fromPEM(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2)));
+	TLSConfig config = TLSConfig.withPinnedRootPEM("localhost", File.readText(Runtime.arg(3)));
 	Vector<string> twists = [TWISTS];
 	for twist in twists {
 		run(twist, twist, config, identity);
 	}
-	TlsConfig unchecked = TlsConfig("localhost");
+	TLSConfig unchecked = TLSConfig("localhost");
 	unchecked.verifyCertificates = false;
 	run("nobody checks", "none", unchecked, identity);
-	TlsConfig late = TlsConfig.withPinnedRootPem("localhost", File.readText(Runtime.arg(3)));
+	TLSConfig late = TLSConfig.withPinnedRootPEM("localhost", File.readText(Runtime.arg(3)));
 	late.verificationTimeUnix = 4102444800;
 	run("in the year 2100", "none", late, identity);
-	run("another root", "none", TlsConfig.withPinnedRootPem("localhost", File.readText(Runtime.arg(4))), identity);
+	run("another root", "none", TLSConfig.withPinnedRootPEM("localhost", File.readText(Runtime.arg(4))), identity);
 	run("another name", "none", config, identity, "example.org");
 	writeAfterRefusal(config, identity);
 	readInParts(config, identity);
@@ -694,16 +694,16 @@ void main() {
 """
 
 SERVER = """import Library.Core.Memory.Runtime;
-import Library.Net.{Tls, TlsConfig, TlsHandshake, TlsKeySchedule, TlsPeers, TlsRecord, TlsServer, TlsWireCodec, TlsWireTable, TlsWireTypes, Transport, TrustStore};
+import Library.Net.{TLS, TLSConfig, TLSHandshake, TLSKeySchedule, TlsPeers, TLSRecord, TLSServer, TLSWireCodec, TLSWireTable, TLSWireTypes, Transport, TrustStore};
 import Library.System.File;
 
-void run(string name, string twist, TlsServerConfig config) {
+void run(string name, string twist, TLSServerConfig config) {
 	MemoryTransport mine = MemoryTransport.create();
 	try {
 		ScriptedClient peer = ScriptedClient(mine, twist);
 		string outcome = "";
 		try {
-			TlsStream stream = TlsServer.handshakeOverTransport(Turns(mine, peer), config);
+			TLSStream stream = TLSServer.handshakeOverTransport(Turns(mine, peer), config);
 			try {
 				outcome = outcomeOf(stream);
 				outcome += stream.usedHelloRetryRequest ? f", retried for {peer.asked}" : "";
@@ -711,7 +711,7 @@ void run(string name, string twist, TlsServerConfig config) {
 			} finally {
 				stream.close();
 			}
-		} catch (TlsError e) {
+		} catch (TLSError e) {
 			outcome = nameOf(e);
 		}
 		peer.readToEnd(peer);
@@ -721,8 +721,8 @@ void run(string name, string twist, TlsServerConfig config) {
 	}
 }
 
-TlsServerConfig fresh() {
-	TlsServerConfig config = TlsServerConfig.fromPem(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2)));
+TLSServerConfig fresh() {
+	TLSServerConfig config = TLSServerConfig.fromPEM(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2)));
 	config.alpnProtocols = ["h2"];
 	return config;
 }
@@ -732,20 +732,20 @@ void main() {
 	for twist in twists {
 		run(twist, twist, fresh());
 	}
-	TlsServerConfig other = fresh();
-	other.supportedGroups = [TlsNamedGroup.Secp384r1];
+	TLSServerConfig other = fresh();
+	other.supportedGroups = [TLSNamedGroup.Secp384r1];
 	run("early data before a retry", "early data", other);
 	run("early data after a retry", "early data in both", other);
 	run("changed cookie", "changed cookie", other);
 	run("retry for the share", "none", other);
-	TlsServerConfig always = fresh();
+	TLSServerConfig always = fresh();
 	always.alwaysRetries = true;
 	run("retry without a change", "none", always);
-	TlsServerConfig prefers = fresh();
-	prefers.supportedGroups = [TlsNamedGroup.Secp384r1, TlsNamedGroup.X25519];
+	TLSServerConfig prefers = fresh();
+	prefers.supportedGroups = [TLSNamedGroup.Secp384r1, TLSNamedGroup.X25519];
 	run("prefers a group without a share", "none", prefers);
-	TlsServerConfig mutual = fresh();
-	mutual.clientTrustStore = TrustStore.fromPem(File.readText(Runtime.arg(3)));
+	TLSServerConfig mutual = fresh();
+	mutual.clientTrustStore = TrustStore.fromPEM(File.readText(Runtime.arg(3)));
 	mutual.requireClientCert = true;
 	run("no client certificate", "none", mutual);
 }

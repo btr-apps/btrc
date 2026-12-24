@@ -1,6 +1,6 @@
 //! Pure-btrc Web platform types and Secure Context origin checks.
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 
 const i64 MAX_PORT_DIGITS = 5;
 const i64 MAX_PORT = 65535;
@@ -22,15 +22,6 @@ public struct WebPowerState {
 		self.charging = charging;
 		self.levelPercent = levelPercent;
 	}
-
-	@inline @realtime public bool operator ==(WebPowerState other) {
-		u8? level = self.levelPercent;
-		u8? otherLevel = other.levelPercent;
-		if (level == null || otherLevel == null) {
-			return self.charging == other.charging && level == null && otherLevel == null;
-		}
-		return self.charging == other.charging && level == otherLevel;
-	}
 }
 
 bool isValidPortTail(string text, i64 start) {
@@ -41,7 +32,7 @@ bool isValidPortTail(string text, i64 start) {
 		if (ch == '/') {
 			break;
 		}
-		if (!Ascii.isDigit(ch)) {
+		if (!ASCII.isDigit(ch)) {
 			return false;
 		}
 		digits += 1;
@@ -82,7 +73,7 @@ bool isHttpsOrigin(string origin) {
 			u8 ch = origin.byteAt(i);
 			if (ch == ':') {
 				hasColon = true;
-			} else if (!Ascii.isHexDigit(ch) && ch != '.') {
+			} else if (!ASCII.isHexDigit(ch) && ch != '.') {
 				return false;
 			}
 			i += 1;

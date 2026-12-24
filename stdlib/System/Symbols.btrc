@@ -97,10 +97,6 @@ public struct SymbolEntry {
 		self.isExported = isExported;
 	}
 
-	@inline @noThrow public bool operator ==(SymbolEntry other) {
-		return self.name == other.name && self.address == other.address && self.size == other.size && self.isExported == other.isExported;
-	}
-
 	@inline @realtime public bool operator <(SymbolEntry other) {
 		return self.address < other.address;
 	}

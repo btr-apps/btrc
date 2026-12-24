@@ -68,7 +68,7 @@ public bool isWinBatchFile(string program) {
 	while (end > 0 && (program.byteAt(end - 1) == ' ' || program.byteAt(end - 1) == '.')) {
 		end -= 1;
 	}
-	string name = program.slice(0, end).toUpperAscii();
+	string name = program.slice(0, end).toUpperASCII();
 	return name.endsWith(".BAT") || name.endsWith(".CMD");
 }
 

@@ -379,6 +379,23 @@ class Enums(Case):
             before=before,
         )
 
+    def test_a_list_can_end_with_a_comma(self):
+        self.prints(["3", "2", "5", "7", "2", "1"], "Vector<i64> list = [1, 2, 3,];", "Console.print(list.length);",
+                    'Map<string, i64> plays = {"kick": 1, "snare": 2,};', "Console.print(plays.length);",
+                    "Console.print(sum(2, 3,));", "Console.print(first<i64, bool,>(7, true,));",
+                    "Console.print(i64(Shade.Light));", "Console.print(size(Edit.Trim(1, 2,)));",
+                    before="enum Shade : u8 { Dark, Grey, Light, }\nenum Edit { Trim(i64 start, i64 end,), Reverse, }\n"
+                           "i64 sum(i64 a, i64 b,) { return a + b; }\nA first<A, B,>(A a, B b,) { return a; }\n"
+                           "i64 size(Edit edit) {\n\tswitch (edit) {\n\t\tcase Edit.Trim(start, end,): return end - start;\n"
+                           "\t\tcase Edit.Reverse: return 0;\n\t}\n}", corpus="Gallery")
+        for wrong, message in (("Vector<i64> list = [,];", "2:22: error E0001: expected an expression, found ','"),
+                               ("Vector<i64> list = [1,,];", "2:24: error E0001: expected an expression, found ','"),
+                               ("sum(1,;", "2:8: error E0001: expected an expression, found ';'")):
+            with self.subTest(wrong=wrong):
+                self.reports(f"Program.btrc:{message}", wrong, before="", corpus="Gallery")
+        self.reports("Program.btrc:2:23: error E0001: expected an implemented, found '{'",
+                     before="interface A { }\nclass B implements A, { }")
+
     def test_a_branch_for_several_values(self):
         before = (
             "const i64 TWO = 2;\n"

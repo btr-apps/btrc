@@ -1,0 +1,189 @@
+//! AudioBlockPool: preallocated fixed-size multi-channel audio block pool with O(1) lock-free acquire/release.
+//!
+//! Preallocates one contiguous `MemoryRange<f32>` sample slab and pre-slices every `(block, channel)`
+//! `MemoryRange<f32>` at construction time. An ABA-tagged atomic free-list stack provides O(1)
+//! lock-free `tryAcquire` and `tryRelease` with double-release protection and zero allocations.
+//! ```btrc
+//! import Library.Audio.Realtime.AudioBlockPool;
+//!
+//! void main() {
+//! 	AudioBlockPool pool = AudioBlockPool(4, 2, 64);
+//! 	i64? blk = pool.tryAcquire();
+//! 	bool ok = false;
+//! 	if (blk != null) {
+//! 		MemoryRange<f32>? ch0 = pool.channel(blk, 0);
+//! 		ok = ch0 != null && ch0.length == 64 && pool.tryRelease(blk) && !pool.tryRelease(blk);
+//! 	}
+//! 	Console.print(ok); // => true
+//! }
+//! ```
+
+/// Sentinel low-32 index for an empty Treiber free-list head.
+import Library.Core.Concurrency.Atomic;
+
+const u64 EMPTY_HEAD_INDEX = 0xFFFFFFFF;
+/// Sentinel next-slot index terminating the free list.
+const i64 NO_NEXT_BLOCK = -1;
+
+/// Per-block atomic free-list link and ownership state.
+class BlockSlot {
+	public Atomic<i64> nextIndex;
+	public Atomic<bool> inUse;
+
+	public BlockSlot(i64 nextIndex) {
+		self.nextIndex = Atomic<i64>(nextIndex);
+		self.inUse = Atomic<bool>(false);
+	}
+}
+
+/// Preallocated fixed-size multi-channel audio block pool with O(1) lock-free reuse.
+public class AudioBlockPool {
+	MemoryRange<f32> slab;
+	Vector<MemoryRange<f32>> channelViews;
+	Vector<BlockSlot> slots;
+	Atomic<u64> head;
+	Atomic<i64> freeCount;
+	i64 numBlocks;
+	i64 numChannels;
+	i64 numFrames;
+
+	/// Preallocates `blockCount` audio blocks, each with `channelCount` channels of `blockFrames` samples.
+	public AudioBlockPool(i64 blockCount, i64 channelCount, i64 blockFrames) {
+		if (blockCount <= 0 || blockCount > 65536) {
+			throw InvalidArgumentError("AudioBlockPool blockCount must be in [1, 65536]");
+		}
+		if (channelCount <= 0 || channelCount > 64) {
+			throw InvalidArgumentError("AudioBlockPool channelCount must be in [1, 64]");
+		}
+		if (blockFrames <= 0 || blockFrames > 65536) {
+			throw InvalidArgumentError("AudioBlockPool blockFrames must be in [1, 65536]");
+		}
+		i64 totalChannels = blockCount * channelCount;
+		i64 totalSamples = totalChannels * blockFrames;
+		MemoryRange<f32> slab = MemoryRange.allocate<f32>(totalSamples);
+		Vector<MemoryRange<f32>> views = Vector<MemoryRange<f32>>(totalChannels);
+		for (i64 b = 0; b < blockCount; b += 1) {
+			for (i64 ch = 0; ch < channelCount; ch += 1) {
+				i64 offset = (b * channelCount + ch) * blockFrames;
+				views.push(slab.slice(offset, blockFrames));
+			}
+		}
+		Vector<BlockSlot> slots = Vector<BlockSlot>(blockCount);
+		for (i64 b = 0; b < blockCount; b += 1) {
+			slots.push(BlockSlot(b + 1 < blockCount ? (b + 1) : NO_NEXT_BLOCK));
+		}
+		self.slab = slab;
+		self.channelViews = views;
+		self.slots = slots;
+		self.head = Atomic<u64>(0);
+		self.freeCount = Atomic<i64>(blockCount);
+		self.numBlocks = blockCount;
+		self.numChannels = channelCount;
+		self.numFrames = blockFrames;
+	}
+
+	/// Total preallocated block count.
+	@inline @dsp @range(min = 1) public i64 blockCount { get {
+		i64 v = self.numBlocks;
+		return v >= 1 ? v : 1;
+	} }
+
+	/// Channels per block.
+	@inline @dsp @range(min = 1) public i64 channelCount { get {
+		i64 v = self.numChannels;
+		return v >= 1 ? v : 1;
+	} }
+
+	/// Samples per channel in each block.
+	@inline @dsp @range(min = 1) public i64 blockFrames { get {
+		i64 v = self.numFrames;
+		return v >= 1 ? v : 1;
+	} }
+
+	/// Approximate number of currently free blocks.
+	@inline @dsp @range(min = 0) public i64 availableBlocks { get {
+		i64 n = self.freeCount.get(MemoryOrder.Acquire);
+		return n > 0 ? n : 0;
+	} }
+
+	/// Lock-free O(1) block acquisition returning a block index in `[0, blockCount)`, or `null` if exhausted.
+	@dsp public i64? tryAcquire() {
+		Vector<BlockSlot> slots = self.slots;
+		i64? acquired = null;
+		@proven("some thread always gets ahead") while (acquired == null) {
+			u64 packed = self.head.get(MemoryOrder.Acquire);
+			u64 low = packed & 0xFFFFFFFF;
+			if (low == EMPTY_HEAD_INDEX) {
+				return null;
+			}
+			i64 idx = i64(low);
+			if (idx < 0 || idx >= slots.length) {
+				return null;
+			}
+			BlockSlot slot = slots[idx];
+			i64 nxt = slot.nextIndex.get(MemoryOrder.Acquire);
+			u64 tag = packed >> 32;
+			u64 nextLow = nxt < 0 ? EMPTY_HEAD_INDEX : (u64(nxt) & 0xFFFFFFFF);
+			u64 nextPacked = ((tag + 1) << 32) | nextLow;
+			if (self.head.trySet(packed, nextPacked, MemoryOrder.AcquireRelease)) {
+				slot.inUse.set(true, MemoryOrder.Release);
+				self.freeCount.sub(1, MemoryOrder.Relaxed);
+				acquired = idx;
+			}
+		}
+		return acquired;
+	}
+
+	/// Lock-free O(1) block release. Returns `false` if `blockIdx` is invalid or already free.
+	@dsp public bool tryRelease(i64 blockIdx) {
+		if (blockIdx < 0 || blockIdx >= self.numBlocks) {
+			return false;
+		}
+		Vector<BlockSlot> slots = self.slots;
+		if (blockIdx >= slots.length) {
+			return false;
+		}
+		BlockSlot slot = slots[blockIdx];
+		if (!slot.inUse.trySet(true, false, MemoryOrder.AcquireRelease)) {
+			return false;
+		}
+		bool pushed = false;
+		@proven("some thread always gets ahead") while (!pushed) {
+			u64 packed = self.head.get(MemoryOrder.Acquire);
+			u64 low = packed & 0xFFFFFFFF;
+			i64 curHead = low == EMPTY_HEAD_INDEX ? NO_NEXT_BLOCK : i64(low);
+			slot.nextIndex.set(curHead, MemoryOrder.Release);
+			u64 tag = packed >> 32;
+			u64 newPacked = ((tag + 1) << 32) | (u64(blockIdx) & 0xFFFFFFFF);
+			pushed = self.head.trySet(packed, newPacked, MemoryOrder.AcquireRelease);
+		}
+		self.freeCount.add(1, MemoryOrder.Relaxed);
+		return true;
+	}
+
+	/// Returns the preallocated `MemoryRange<f32>` for `(blockIdx, channelIndex)`, or `null` if out of range.
+	@inline @dsp public MemoryRange<f32>? channel(i64 blockIdx, i64 channelIndex) {
+		if (blockIdx < 0 || blockIdx >= self.numBlocks || channelIndex < 0 || channelIndex >= self.numChannels) {
+			return null;
+		}
+		Vector<MemoryRange<f32>> views = self.channelViews;
+		i64 flat = blockIdx * self.numChannels + channelIndex;
+		if (flat < 0 || flat >= views.length) {
+			return null;
+		}
+		return views[flat];
+	}
+
+	/// Zeroes all channel samples of `blockIdx` in place without allocating (`@dsp`).
+	@dsp public void zeroBlock(i64 blockIdx) {
+		if (blockIdx < 0 || blockIdx >= self.numBlocks) {
+			return;
+		}
+		for (i64 ch = 0; ch < self.numChannels; ch += 1) {
+			MemoryRange<f32>? maybe = self.channel(blockIdx, ch);
+			if (maybe != null) {
+				maybe.fill(0.0);
+			}
+		}
+	}
+}

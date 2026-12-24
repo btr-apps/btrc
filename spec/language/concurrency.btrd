@@ -11,6 +11,11 @@ type AtomicCell<T : scalar>;
 @native @irreducible("@cell(value)")
 AtomicCell<T> cell<T : scalar>(T value);
 
+/// The name of the function that this is in, such as `Shelf.fill`, as UTF-8 with a 0 behind it. In a shorthand's body it is
+/// the function that uses the shorthand, and in a closure the one that has it.
+@native @irreducible("@functionName")
+Address<u8> functionName();
+
 /// Background task producing a value of type `T`, supplied by the prelude.
 @prelude(Library.Core.Concurrency.Task.Task)
 type Task<T>;
@@ -23,15 +28,33 @@ type VoidTask;
 @prelude(Library.Core.Concurrency.Parallel.Parallel)
 type Parallel;
 
-/// Marks a closure or function that any thread can run. It can't use what another thread can change:
-/// a captured local that is assigned, a static field that isn't constant, or a method that isn't
-/// `@send` that changes an object that it was given, as a capture or an argument. A closure can use
-/// and change what it makes itself, as long as nothing that it was given can lead there. The code
-/// that starts a thread can't change what the closure has until the variable with the task has
-/// joined it or ends. A closure that only calls `@send` methods on an object can have it for as long
-/// as it likes: an audio callback reads its settings through a `@send` getter that reads an `Atomic`.
-/// What a function or a method with `@send` writes is up to its author, who holds a lock there or
-/// knows that no other thread looks.
+/// Marks a closure or function that any thread can run, and several at once. It can't use what another thread can change:
+/// a captured local that is assigned, a static field that isn't constant, or a method that isn't `@send` that changes an
+/// object that it was given, as a capture or an argument. A closure can use and change what it makes itself, as long as
+/// nothing that it was given can lead there.
+///
+/// The code that starts a thread can't change what the closure has until the variable with the task has joined it or ends.
+/// A thread that nothing joins, such as the one that calls an audio callback, can keep an object only if other code can't
+/// change what its `@send` methods read or return. So a callback gets its settings from a class like this one:
+///
+/// ```btrc
+/// class Settings {
+/// 	Atomic<i64> level = Atomic<i64>(1);
+/// 	@send public i64 gain { get => self.level.get(); set { self.level.set(value); } }
+/// }
+///
+/// void main() {
+/// 	Settings settings = Settings();
+/// 	@send Function<i64()> callback = () => settings.gain * 2;
+/// 	settings.gain = 5;
+/// 	Console.print(callback()); // => 10
+/// }
+/// ```
+///
+/// What a function or a method with `@send` writes is up to its author, who holds a lock there or knows that no other thread
+/// looks. An annotation that includes this one, such as `@dsp`, doesn't say that: a method with only `@dsp` can run on
+/// another thread, but on one at a time, and until that thread is joined nothing else can use an object that the method
+/// changes. With `@send` beside it, as in `@dsp @send public void process()`, several threads can call it.
 @irreducible("@send") @forbids(sharedMut)
 Effect sendEffect();
 
@@ -85,16 +108,18 @@ Member exclusiveWithSelf(Member member);
 @irreducible("@when(type : category) member") @constraint
 Member constrainedMember<T>(TypeName<T> type, OfType<T> category, Member member);
 
-/// Starts `entry` on a background thread and returns a `Task<T>` for its result.
+/// Starts `entry` on a background thread and returns a `Task<T>` for its result. When `main` returns, the program ends and
+/// a task that still runs stops wherever it is, with a file half written, so call `task.join()` for work that has to be
+/// complete.
 @reducible("spawn(entry)") @contextual("spawn")
 Task<T> spawnTask<T>(@forbids(sharedMut) Closure<T> entry) {
-	Task.start(entry)
+	Task.start(entry, @functionName)
 }
 
-/// Starts a void `entry` on a background thread and returns a `VoidTask`.
+/// Starts a void `entry` on a background thread and returns a `VoidTask`. The end of the program stops it too: see above.
 @reducible("spawn(entry)") @contextual("spawn") @overload
 VoidTask spawnVoid(@forbids(sharedMut) Closure<void> entry) {
-	VoidTask.start(entry)
+	VoidTask.start(entry, @functionName)
 }
 
 /// Runs `body` for every item in `items` across worker threads.
