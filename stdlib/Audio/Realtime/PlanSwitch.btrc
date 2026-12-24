@@ -57,43 +57,14 @@ public class PlanSwitch<T> {
 		}
 	}
 
-	/// Returns once no audio thread is inside a replaced plan, which takes at most one block. Control thread only.
-	public void waitForReplaced() {
-		while (!self.freeReplaced()) {}
-	}
-
-	/// The published plan. Control thread only.
-	public T? current() {
-		i64? bank = self.banks.publishedBank;
-		if (bank == null) {
-			return null;
-		}
-		return self.plan(bank);
-	}
-
-	/// The published plan and the replaced ones a block may still be using. Control thread only.
-	public Vector<T> plansInUse() {
-		self.freeReplaced();
-		Vector<T> held = Vector<T>();
-		for (i64 i = 0; i < self.banks.bankCount; i += 1) {
-			T? plan = self.plan(i);
-			if (plan != null) {
-				held.push(plan);
-			}
-		}
-		return held;
-	}
-
-	/// Whether every replaced plan is free now.
-	private bool freeReplaced() {
-		bool all = true;
+	/// Frees the replaced plans that no block is using.
+	private void freeReplaced() {
 		i64? current = self.banks.publishedBank;
 		for (i64 i = 0; i < self.banks.bankCount; i += 1) {
 			if (current == null || i != current) {
-				all = self.banks.setStagingBank(i, PlanSlot<T>(null)) && all;
+				self.banks.setStagingBank(i, PlanSlot<T>(null));
 			}
 		}
-		return all;
 	}
 
 	/// Pins the current plan, or returns `null` when there is none. Call `leave` with the result when the block is done.

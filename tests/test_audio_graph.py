@@ -26,21 +26,25 @@ from tests import native_sdks  # noqa: E402
 IMPORTS = """import Library.Audio.DSP.Biquad;
 import Library.Audio.DSP.BusMixer;
 import Library.Audio.DSP.Effects;
+import Library.Audio.DSP.ProcessorState;
 import Library.Audio.DSP.SignalGraph;
 import Library.Core.Atomic;
 """
 
-# Counts how often it is prepared, and passes its input on.
+# Counts the states it makes and notes the rate of the last one, and passes its input on.
 PROBE = """
 class PrepareProbe extends AudioProcessorBase {
-	public i64 prepares = 0;
+	public i64 states = 0;
+	public f64 lastRate = 0.0;
 
 	public PrepareProbe() {
 		super([ParamSpec(0, "unused", "norm", 0.0, 1.0, 0.0, ParamTaper.Linear)]);
 	}
 
-	public override void onPrepare(f64 sampleRate, i64 maxBlockSize) {
-		self.prepares += 1;
+	public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
+		self.states += 1;
+		self.lastRate = sampleRate;
+		return super.newState(sampleRate, maxBlockSize);
 	}
 
 	@dsp public override void reset() {}
@@ -207,8 +211,8 @@ void main() {
 	u64 sine = graph.addSineOsc(440.0, 0.5);
 	u64 out = graph.addOutput();
 	graph.connect(sine, out);
+	graph.prepare(64);
 	var (wantLeft, _) = graph.renderOffline(256, 64);
-	graph.reset();
 	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
 	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
 	graph.processBlock(left, right, 64);
@@ -281,7 +285,7 @@ void main() {
 			last = edited.createBus("Again");
 		}
 	}
-	Console.print(f"{exact} {audible} {probe.prepares}");
+	Console.print(f"{exact} {audible} {probe.states}");
 }
 """)
         self.assertEqual(lines, ["true true 1"])
@@ -293,8 +297,8 @@ void main() {
 	u64 sine = graph.addSineOsc(440.0, 0.5);
 	u64 out = graph.addOutput();
 	graph.connect(sine, out);
+	graph.prepare(64);
 	var (want, _) = graph.renderOffline(200, 64);
-	graph.reset();
 	MemoryRange<f32> left = MemoryRange.allocate<f32>(200);
 	MemoryRange<f32> right = MemoryRange.allocate<f32>(200);
 	left.fill(9.0);
@@ -362,18 +366,18 @@ void main() {
 	// Another stage and another call with the same rate leave the echoes ringing.
 	chain.add(GainProcessor(0.0));
 	chain.prepare(48000.0, 256);
-	Console.print(peakAfter(chain, 4) > 0.3 && probe.prepares == 1);
+	Console.print(peakAfter(chain, 4) > 0.3 && probe.states == 1);
 
 	// A processor that was taken out and put back starts over, and so does the whole chain after a reset.
 	chain.remove(delayStage);
 	chain.add(delay);
-	Console.print(peakAfter(chain, 4) == 0.0 && probe.prepares == 1);
+	Console.print(peakAfter(chain, 4) == 0.0 && probe.states == 1);
 	left[0] = 1.0;
 	chain.processBlock(left, right, 64);
 	chain.reset();
 	Console.print(peakAfter(chain, 4) == 0.0);
 	chain.prepare(96000.0, 64);
-	Console.print(probe.prepares == 2 && delay.sampleRate == 96000.0);
+	Console.print(probe.states == 2 && probe.lastRate == 96000.0);
 }
 """)
         self.assertEqual(lines, ["true"] * 4)
@@ -403,8 +407,6 @@ void main() {
 """)
         self.assertEqual(lines, ["true"])
 
-    # Today the delay line of both buses is one: each block goes through it twice, and the echo comes at half its time.
-    @unittest.expectedFailure
     def test_a_processor_on_two_buses_has_a_tail_on_each(self):
         lines = _run("""
 DelayProcessor echo() {
@@ -445,9 +447,6 @@ void main() {
 """)
         self.assertEqual([line.split() for line in lines], [["0", "96", "192", "288"]] * 2)
 
-    # Today ThreadSanitizer stops the program at the reverb, which is prepared again while a block runs through it, and with one
-    # reverb for each graph at the output buffers, which `prepare` replaces.
-    @unittest.expectedFailure
     def test_edits_and_parameters_do_not_race_with_the_audio_thread(self):
         with tempfile.TemporaryDirectory() as raw:
             compiler = _thread_sanitizer(Path(raw))
