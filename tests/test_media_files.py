@@ -283,7 +283,6 @@ void main() {
             "soft.jpg": f"0 rows, then less detail: {ends(0)}",
         })
 
-    @unittest.expectedFailure  # Each of them throws, and there is no picture.
     def test_pngs(self):
         width, height = 40, 30
         rows = [bytes(random.Random(y).randbytes(width * 3)) for y in range(height)]
@@ -307,6 +306,7 @@ void main() {
             "start.png": (one, one[:len(start) + 8 + 7 + 50]),
             "end.png": (one, one[:-12]),
             "sum.png": (one, sums),
+            "sum-end.png": (one, sums[:-12]),
             "passes.png": (passes, passes[:-150]),
             "header.png": (one, one[:20]),
         })
@@ -320,10 +320,9 @@ void main() {
             "cut.png": f"12 rows, then nothing: {early}, so only 12 of 30 rows are whole",
             "start.png": early,
             "end.png": "30 rows, then nothing: PNG: the file ends without an end chunk (IEND)",
-            "sum.png": "0 rows, then less detail: PNG: Zlib Adler-32 checksum mismatch, so only 0 of 30 rows are whole",
+            **dict.fromkeys(["sum.png", "sum-end.png"], "0 rows, then less detail: PNG: Zlib Adler-32 checksum mismatch, so only 0 of 30 rows are whole"),
         })
 
-    @unittest.expectedFailure  # Each of them throws, and there is no picture.
     def test_tiffs_and_qois(self):
         width, height = 20, 48
         pixels = [tuple(random.Random(y * width + x).randbytes(3)) for y in range(height) for x in range(width)]

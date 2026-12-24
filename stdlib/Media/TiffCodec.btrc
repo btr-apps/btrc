@@ -263,34 +263,44 @@ class TiffDecoder {
 			TiffDecoder.fillOpaque(image);
 		}
 		MemoryRange<u8> block = MemoryRange.allocate<u8>(rowBytes * mostRows);
-		for (i64 plane = 0; plane < planes; plane += 1) {
-			for (i64 by = 0; by < down; by += 1) {
-				i64 rows = Math.min(blockH, self.height - by * blockH);
-				for (i64 bx = 0; bx < across; bx += 1) {
-					i64 index = (plane * down + by) * across + bx;
-					i64 offset = offsets[index];
-					i64 size = index < counts.length ? counts[index] : (rowBytes * rows);
-					if (offset > self.bytes.length || size > self.bytes.length - offset) {
-						throw FormatError("TIFF: a strip or tile is out of bounds");
-					}
-					unpacker.unpack(self.bytes.slice(offset, size), block.slice(0, rowBytes * rows), !isTiled || rows == blockH);
-					i64 columns = Math.min(blockW, self.width - bx * blockW);
-					for (i64 row = 0; row < rows; row += 1) {
-						i64 to = (by * blockH + row) * self.width + bx * blockW;
-						MemoryRange<u8> line = block.slice(row * rowBytes, rowBytes);
-						if (self.isPlanar) {
-							self.putSamples(line, 0, 1, plane, columns, unpacker.isHighFirst, image, to);
-						} else {
-							for (i64 s = 0; s < self.colors + (self.hasAlpha ? 1 : 0); s += 1) {
-								self.putSamples(line, s, self.samples, s, columns, unpacker.isHighFirst, image, to);
-							}
+		i64 whole = 0;
+		for (i64 by = 0; by < down && whole == by * blockH; by += 1) {
+			i64 rows = Math.min(blockH, self.height - by * blockH);
+			i64 least = rows;
+			for (i64 n = 0; n < planes * across; n += 1) {
+				i64 plane = n / across;
+				i64 bx = n % across;
+				i64 index = (plane * down + by) * across + bx;
+				i64 size = index < counts.length ? counts[index] : (rowBytes * rows);
+				i64 offset = Math.min(offsets[index], self.bytes.length);
+				i64 there = Math.min(size, self.bytes.length - offset);
+				i64 got = unpacker.unpack(self.bytes.slice(offset, there), block.slice(0, rowBytes * rows), !isTiled || rows == blockH, there < size);
+				least = Math.min(least, got);
+				i64 columns = Math.min(blockW, self.width - bx * blockW);
+				for (i64 row = 0; row < least; row += 1) {
+					i64 to = (by * blockH + row) * self.width + bx * blockW;
+					MemoryRange<u8> line = block.slice(row * rowBytes, rowBytes);
+					if (self.isPlanar) {
+						self.putSamples(line, 0, 1, plane, columns, unpacker.isHighFirst, image, to);
+					} else {
+						for (i64 s = 0; s < self.colors + (self.hasAlpha ? 1 : 0); s += 1) {
+							self.putSamples(line, s, self.samples, s, columns, unpacker.isHighFirst, image, to);
 						}
 					}
 				}
 			}
+			whole += least;
 		}
 		if (self.hasAlpha && self.isPremultiplied) {
 			TiffDecoder.unmultiply(image);
+		}
+		string? problem = unpacker.problem;
+		if (problem != null) {
+			if (whole == 0) {
+				throw FormatError(problem);
+			}
+			image.clearFrom(whole);
+			image.damaged(problem, whole);
 		}
 		return image;
 	}
@@ -376,6 +386,9 @@ public class TiffCodec {
 	}
 
 	/// Decodes a TIFF into at most `maxBytes` bytes: to 8 bits, or `RGBA16`, `RGBA16F`, `RGBA32F` or `R32F` as the file has them.
+	///
+	/// A file whose pixels were cut off or damaged gives the picture as far as it goes: the image's `problem` says so, its first
+	/// `completeRows` rows are whole, and those after them are empty. Without any whole row it is an error.
 	///
 	/// The pixels are as the file stores them, which can be sideways: `orientation` says how, and `upright` turns them.
 	public static ImageBuffer decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {

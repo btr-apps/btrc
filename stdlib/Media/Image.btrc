@@ -55,7 +55,8 @@ public struct ImageInfo {
 /// on the pixels as they are stored, and keep the orientation.
 ///
 /// A file that was cut off or damaged after its beginning still gives a picture, as far as it goes. `problem` says what is
-/// wrong, and `completeRows` how much of the picture is there.
+/// wrong, and `completeRows` how much of the picture is there. Only PNG and Deflate in a TIFF have checksums, so in other files
+/// a pixel that was changed isn't noticed.
 public class ImageBuffer {
 	i64 imgWidth;
 	i64 imgHeight;
@@ -181,6 +182,12 @@ public class ImageBuffer {
 	ImageBuffer oriented(i64 orientation) {
 		self.statedOrientation = orientation;
 		return self;
+	}
+
+	/// Makes every value 0 from the row `row` on.
+	void clearFrom(i64 row) {
+		self.bytes.sliceFrom(self.bytes.length / self.imgHeight * row).fill(0);
+		self.floats.sliceFrom(self.floats.length / self.imgHeight * row).fill(0.0);
 	}
 
 	/// This image, whose file has a `problem`, so that only the first `rows` rows are whole.

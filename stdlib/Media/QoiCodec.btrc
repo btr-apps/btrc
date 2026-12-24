@@ -1,11 +1,12 @@
 //! QoiCodec: pure-btrc Quite OK Image (QOI v1.0) lossless encoder and decoder.
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.{Bytes, CodecOps};
 import Library.Media.{Color, ColorTables, Image, ImageHeaders, PixelTables};
 
 /// QOI v1.0 wire constants.
 const u32 QOI_MAGIC = 0x716F6966;
 const i64 QOI_MAX_RUN = 62;
+const u64 QOI_END_MARKER = 1;
 const u8 QOI_TAG_MASK = 0xC0;
 
 /// Package-private QOI v1.0 wire chunk opcodes and tag prefixes.
@@ -108,11 +109,12 @@ public class QoiCodec {
 				pa = a;
 			}
 		}
-		out.writeBytes(QoiEndMarker(1).encode());
+		out.writeBytes(QoiEndMarker(QOI_END_MARKER).encode());
 		return out.toMemoryRange();
 	}
 
-	/// Decodes a QOI v1.0 byte stream into an `RGB8` or `RGBA8` `ImageBuffer`.
+	/// Decodes a QOI v1.0 byte stream into an `RGB8` or `RGBA8` `ImageBuffer`. If the stream ends early, the image has what was
+	/// there: its `problem` says so, its first `completeRows` rows are whole, and those after them are empty.
 	public static ImageBuffer decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
 		i64 minLen = QoiHeader.byteSize() + QoiEndMarker.byteSize();
 		if (bytes.length < minLen) {
@@ -132,8 +134,8 @@ public class QoiCodec {
 		ColorSpace cs = hdr.colorspace == 1 ? ColorSpace.LinearSRGB : ColorSpace.SRGB;
 		ImageBuffer img = ImageBuffer.allocate(w, h, fmt, cs, maxBytes);
 
-		i64 endMarkOff = bytes.length - QoiEndMarker.byteSize();
-		QoiEndMarker.decode(bytes, endMarkOff);
+		bool hasEnd = CodecOps.readU64BE(bytes, bytes.length - QoiEndMarker.byteSize()) == QOI_END_MARKER;
+		i64 end = hasEnd ? (bytes.length - QoiEndMarker.byteSize()) : bytes.length;
 
 		MemoryRange<u8> table = MemoryRange.allocate<u8>(256);
 		u8 r = 0;
@@ -143,28 +145,23 @@ public class QoiCodec {
 		i64 run = 0;
 		i64 pos = QoiHeader.byteSize();
 		i64 totalPixels = w * h;
+		i64 done = 0;
 
-		for (i64 i = 0; i < totalPixels; i += 1) {
+		while (done < totalPixels) {
 			if (run > 0) {
 				run -= 1;
 			} else {
-				if (pos >= endMarkOff) {
-					throw FormatError("QOI: truncated pixel data");
+				if (pos >= end || pos > end - QoiCodec.opBytes(bytes[pos])) {
+					break;
 				}
 				u8 b1 = bytes[pos];
 				pos += 1;
 				if (b1 == u8(QoiOp.Rgb)) {
-					if (pos > endMarkOff - 3) {
-						throw FormatError("QOI: truncated QOI_OP_RGB");
-					}
 					r = bytes[pos];
 					g = bytes[pos + 1];
 					b = bytes[pos + 2];
 					pos += 3;
 				} else if (b1 == u8(QoiOp.Rgba)) {
-					if (pos > endMarkOff - 4) {
-						throw FormatError("QOI: truncated QOI_OP_RGBA");
-					}
 					r = bytes[pos];
 					g = bytes[pos + 1];
 					b = bytes[pos + 2];
@@ -183,9 +180,6 @@ public class QoiCodec {
 						g = u8(i32(g) + i32((b1 >> 2) & 3) - 2);
 						b = u8(i32(b1 & 3) + i32(b) - 2);
 					} else if (tag == u8(QoiOp.Luma)) {
-						if (pos >= endMarkOff) {
-							throw FormatError("QOI: truncated QOI_OP_LUMA");
-						}
 						u8 b2 = bytes[pos];
 						pos += 1;
 						i32 vg = i32(b1 & 0x3F) - 32;
@@ -203,17 +197,34 @@ public class QoiCodec {
 				table[storeIdx + 2] = b;
 				table[storeIdx + 3] = a;
 			}
-			i64 off = i * ch;
+			i64 off = done * ch;
 			img.bytes[off] = r;
 			img.bytes[off + 1] = g;
 			img.bytes[off + 2] = b;
 			if (ch == 4) {
 				img.bytes[off + 3] = a;
 			}
+			done += 1;
 		}
-		if (run != 0 || pos != endMarkOff) {
+		if (done == totalPixels && hasEnd && (run != 0 || pos != end)) {
 			throw FormatError("QOI: unconsumed run length or trailing bytes before end marker");
 		}
-		return img;
+		if (done == totalPixels && hasEnd) {
+			return img;
+		}
+		string problem = hasEnd ? "QOI: its data ends before the image does" : "QOI: the file ends without its end marker";
+		if (done < w) {
+			throw FormatError(problem);
+		}
+		img.clearFrom(done / w);
+		return img.damaged(problem, done / w);
+	}
+
+	/// How many bytes the operation takes that begins with `first`.
+	@inline @realtime private static i64 opBytes(u8 first) {
+		if (first >= u8(QoiOp.Rgb)) {
+			return first == u8(QoiOp.Rgb) ? 4 : 5;
+		}
+		return (first & QOI_TAG_MASK) == u8(QoiOp.Luma) ? 2 : 1;
 	}
 }

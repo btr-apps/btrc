@@ -56,8 +56,9 @@ public class Inflater {
 	bool isLastBlock = false;
 	/// Whether an error stopped it, after which there is nothing more to read.
 	bool isDamaged = false;
-	/// Whether a checksum follows the data.
+	/// Whether a checksum follows the data, and whether it was wrong.
 	bool isZlib;
+	bool hasWrongSum = false;
 	/// How many bytes of a stored block are left.
 	i64 storedLeft = 0;
 	/// A copy that didn't fit into what was asked for.
@@ -102,8 +103,14 @@ public class Inflater {
 		return stream;
 	}
 
-	/// Whether the stream has ended, and its checksum was right if it has one.
+	/// Whether all data of the stream was read. If `read` threw then, only the checksum is wrong or missing.
 	public bool isFinished { get => self.next == InflateNext.End; }
+
+	/// Whether the checksum was there and is not that of the data, so that any of it can be damaged.
+	public bool isChecksumWrong { get => self.hasWrongSum; }
+
+	/// How many bytes `read` has given out. If it threw because of the checksum, those of that call are among them.
+	public i64 outputGiven { get => self.given; }
 
 	/// How many bytes of the input the stream has used.
 	public i64 inputUsed { get => self.takenBefore + self.pos - self.ready / 8; }
@@ -178,6 +185,7 @@ public class Inflater {
 				expected = (expected << 8) | u32(self.take(8));
 			}
 			if (expected != self.checksum.finish()) {
+				self.hasWrongSum = true;
 				throw CompressionError("Zlib Adler-32 checksum mismatch");
 			}
 		}

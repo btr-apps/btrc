@@ -24,6 +24,8 @@ class TiffUnpacker {
 	MemoryRange<u8> row;
 	/// What comes after the last pixel of a strip, which is nothing.
 	MemoryRange<u8> after = MemoryRange.allocate<u8>(1);
+	/// What is wrong with a strip or tile that has fewer rows than it should.
+	string? problem = null;
 
 	TiffUnpacker(i64 compression, i64 predictor, i64 bits, bool isFloat, i64 perPixel, i64 rowBytes, bool isBigEndian) {
 		bool isDeflate = compression == TIFF_DEFLATE || compression == TIFF_OLD_DEFLATE;
@@ -52,8 +54,10 @@ class TiffUnpacker {
 	bool isHighFirst { get => self.isBigEndian || self.predictor == TIFF_FLOAT_DIFFERENCE; }
 
 	/// Unpacks as many rows of a strip or tile as fit into `out`. If they are all that it has, `isWhole`, its checksum is compared
-	/// too. Nothing else is read of a tile that reaches below the image.
-	void unpack(MemoryRange<u8> data, MemoryRange<u8> out, bool isWhole) {
+	/// too. Nothing else is read of a tile that reaches below the image. If the file `isCut`, `data` goes only to its end.
+	///
+	/// Returns how many rows there are before the place where the data ends or is damaged, and `problem` says what is wrong there.
+	i64 unpack(MemoryRange<u8> data, MemoryRange<u8> out, bool isWhole, bool isCut) {
 		i64 got = 0;
 		if (self.compression == TIFF_NONE) {
 			got = Math.min(data.length, out.length);
@@ -61,17 +65,18 @@ class TiffUnpacker {
 		} else if (self.compression == TIFF_LZW) {
 			got = self.unpackLzw(data, out);
 		} else if (self.compression == TIFF_PACK_BITS) {
-			got = TiffUnpacker.unpackBits(data, out);
+			got = self.unpackBits(data, out);
 		} else {
 			got = self.inflate(data, out, isWhole);
 		}
 		if (got < out.length) {
-			throw FormatError("TIFF: a strip or tile has too few pixels");
+			self.problem = isCut ? "TIFF: the file ends before its pixels do" : (self.problem || "TIFF: a strip or tile has too few pixels");
 		}
+		i64 rows = got / self.rowBytes;
 		if (self.predictor == TIFF_NO_PREDICTOR) {
-			return;
+			return rows;
 		}
-		for (i64 start = 0; start < out.length; start += self.rowBytes) {
+		for (i64 start = 0; start < rows * self.rowBytes; start += self.rowBytes) {
 			if (self.predictor == TIFF_FLOAT_DIFFERENCE) {
 				self.addBytes(out, start);
 				self.joinFloats(out, start);
@@ -81,21 +86,30 @@ class TiffUnpacker {
 				self.addWords(out, start);
 			}
 		}
+		return rows;
 	}
 
 	private i64 inflate(MemoryRange<u8> data, MemoryRange<u8> out, bool isWhole) {
+		Vector<MemoryRange<u8>> parts = [data];
+		Inflater? opened = null;
 		try {
-			Vector<MemoryRange<u8>> parts = [data];
 			Inflater stream = Inflater.zlib(parts);
-			i64 got = stream.read(out, 0, out.length);
+			opened = stream;
+			// A row at a time, so that those before an error are known.
+			for (i64 at = 0; at < out.length; at += self.rowBytes) {
+				if (stream.read(out, at, self.rowBytes) < self.rowBytes) {
+					return stream.outputGiven;
+				}
+			}
 			if (isWhole) {
 				// The checksum is compared where the stream ends, so it has to be read to there.
 				stream.read(self.after, 0, 1);
 			}
-			return got;
+			return out.length;
 		} catch (CompressionError error) {
-			throw FormatError(f"TIFF: {error.message()}");
+			self.problem = f"TIFF: {error.message()}";
 		}
+		return opened == null || opened.isChecksumWrong ? 0 : Math.min(opened.outputGiven, out.length);
 	}
 
 	/// Adds the byte of the pixel before to each byte of a row.
@@ -178,7 +192,8 @@ class TiffUnpacker {
 				lastLength = 1;
 			} else {
 				if (code >= next) {
-					throw FormatError("TIFF: LZW data uses a code before defining it");
+					self.problem = "TIFF: LZW data uses a code before defining it";
+					return done;
 				}
 				i64 from = starts[code];
 				lastLength = Math.min(lengths[code], out.length - done);
@@ -193,23 +208,20 @@ class TiffUnpacker {
 	}
 
 	/// Undoes PackBits' runs of equal bytes into `out`, until it is full, and returns how many bytes that gave.
-	private static i64 unpackBits(MemoryRange<u8> data, MemoryRange<u8> out) {
+	private i64 unpackBits(MemoryRange<u8> data, MemoryRange<u8> out) {
 		i64 pos = 0;
 		i64 done = 0;
 		while (pos < data.length && done < out.length) {
 			i64 count = i64(i8(data[pos]));
 			pos += 1;
 			if (count >= 0) {
-				i64 literal = Math.min(count + 1, out.length - done);
-				if (literal > data.length - pos) {
-					throw FormatError("TIFF: PackBits data is truncated");
-				}
+				i64 literal = Math.min(Math.min(count + 1, out.length - done), data.length - pos);
 				out.copyRange(done, data, pos, literal);
 				pos += count + 1;
 				done += literal;
 			} else if (count > -128) {
 				if (pos >= data.length) {
-					throw FormatError("TIFF: PackBits data is truncated");
+					break;
 				}
 				i64 run = Math.min(1 - count, out.length - done);
 				out.slice(done, run).fill(data[pos]);

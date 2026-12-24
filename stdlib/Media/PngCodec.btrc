@@ -154,6 +154,10 @@ public class PngCodec {
 	/// 16 bits per sample give an `RGBA16` image, and fewer an 8-bit one. The image has the colors that the file's `cICP`,
 	/// `iCCP`, `sRGB`, `cHRM` and `gAMA` chunks say.
 	///
+	/// A file that was cut off or damaged after its image data began gives the picture as far as it goes: the image's `problem`
+	/// says so, and its first `completeRows` rows are whole. The rows after them are empty, or coarse in an interlaced file.
+	/// Without any whole row it is an error.
+	///
 	/// The pixels are as the file stores them, which can be sideways: `orientation` says how, and `upright` turns them.
 	public static ImageBuffer decode(MemoryRange<u8> bytes, i64 maxDecompressedBytes = IMAGE_MAX_DECODED_BYTES) {
 		return PngDecoder(bytes).decode(maxDecompressedBytes);

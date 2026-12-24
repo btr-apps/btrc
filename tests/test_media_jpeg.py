@@ -107,6 +107,7 @@ void main() {
 
 
 class JpegThreads(_MediaTestCase):
+    # Not tested: several threads that decode from the same bytes at once. They can't share them until there is a read-only range.
     def test_several_threads_give_the_same_pixels_and_errors(self):
         width, height = 160, 420
         light = [[round(128 + 60 * math.sin(x / 11) + 50 * math.cos(y / 9)) for x in range(width)] for y in range(height)]
