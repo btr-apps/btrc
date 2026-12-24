@@ -291,7 +291,6 @@ class PackageCache(unittest.TestCase):
                               "Program.btrc": "import Doors.Rooms;\n\nvoid main() {\n\tConsole.print(room());\n}\n"})
         self.prints("7")
 
-    @unittest.expectedFailure
     def test_what_the_headers_of_a_fetched_package_include(self):
         self.write(self.root, {"elsewhere/size.h": "static inline int size(void) { return 7; }\n"})
         manifest = ('[package]\nname = "Shapes"\n\n[[native.bindings]]\nmodule = "Shapes.Raw"\nconventions = "c"\n'
