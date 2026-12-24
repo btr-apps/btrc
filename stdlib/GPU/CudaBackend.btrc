@@ -174,11 +174,11 @@ public class CudaGpuBackend implements IGpuBackend {
 			throw e;
 		}
 		i32 device = cuDeviceGet(0);
-		MemoryRange<i8> name = MemoryRange.allocate<i8>(256);
+		MemoryRange<u8> name = MemoryRange.allocate<u8>(256);
 		cuDeviceGetName(name, device);
 		StringBuilder text = StringBuilder();
 		for (i64 i = 0; i < name.length && name[i] != 0; i += 1) {
-			text.appendByte(u8(name[i]));
+			text.appendByte(name[i]);
 		}
 		CUcontext? ctx = cuCtxCreate(null, 0, device);
 		if (ctx == null) {

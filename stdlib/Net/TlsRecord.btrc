@@ -9,7 +9,6 @@ import Library.Net.TlsKeySchedule;
 import Library.Net.TlsWireCodec;
 import Library.Net.TlsWireTable;
 import Library.Net.Transport;
-import Library.System.Error;
 
 const u8 TLS_ALERT_LEVEL_WARNING = 1;
 const u8 TLS_ALERT_LEVEL_FATAL = 2;
@@ -344,8 +343,8 @@ class TlsRecordEngine {
 		} catch (TlsAlertError alert) {
 			self.readFailure = alert;
 			return alert;
-		} catch (SystemError e) {
-			if (e.kind != SystemErrorKind.TimedOut) {
+		} catch (PlatformError e) {
+			if (e.kind != ErrorKind.TimedOut) {
 				self.readFailure = e;
 			}
 		} catch (IError e) {
@@ -787,8 +786,8 @@ class TlsRecordEngine {
 		try {
 			self.awaitData(SocketDeadline.after(timeoutMs));
 			return true;
-		} catch (SystemError e) {
-			if (e.kind == SystemErrorKind.TimedOut) {
+		} catch (PlatformError e) {
+			if (e.kind == ErrorKind.TimedOut) {
 				return false;
 			}
 			throw e;
@@ -815,8 +814,8 @@ class TlsRecordEngine {
 			if (!self.peerClosed && self.readData(deadlineNs)) {
 				return true;
 			}
-		} catch (SystemError e) {
-			if (e.kind != SystemErrorKind.TimedOut) {
+		} catch (PlatformError e) {
+			if (e.kind != ErrorKind.TimedOut) {
 				self.fail(e);
 			}
 			throw e;

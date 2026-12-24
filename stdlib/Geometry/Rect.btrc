@@ -1,0 +1,173 @@
+//! Rect: a rectangle, with its size and the room inside its edges.
+
+import Library.Geometry.Point;
+
+/// How wide and high something is.
+public struct Size implements IFormattable {
+	public f64 width;
+	public f64 height;
+
+	@realtime public Size(f64 width = 0.0, f64 height = 0.0) {
+		self.width = width;
+		self.height = height;
+	}
+
+	@inline @realtime public f64 area { get => self.width * self.height; }
+
+	/// Whether nothing fits: a side is 0 or less.
+	@inline @realtime public bool isEmpty { get => !(self.width > 0.0 && self.height > 0.0); }
+
+	/// The size in whole pixels of a display with `backingScale` pixels for each unit.
+	@realtime public Size snapped(f64 backingScale) {
+		return Size(Math.max(0.0, snapToBackingScale(self.width, backingScale)), Math.max(0.0, snapToBackingScale(self.height, backingScale)));
+	}
+
+	/// Whether both sides are within `eps` of those of `other`.
+	@inline @realtime public bool equalsApprox(Size other, f64 eps = 0.001) {
+		return Math.absFloat(self.width - other.width) <= eps && Math.absFloat(self.height - other.height) <= eps;
+	}
+
+	public string toString() {
+		return f"Size({self.width}, {self.height})";
+	}
+}
+
+/// How much room is left at each edge of a rectangle.
+public struct Insets implements IFormattable {
+	public f64 left;
+	public f64 top;
+	public f64 right;
+	public f64 bottom;
+
+	@realtime public Insets(f64 left = 0.0, f64 top = 0.0, f64 right = 0.0, f64 bottom = 0.0) {
+		self.left = left;
+		self.top = top;
+		self.right = right;
+		self.bottom = bottom;
+	}
+
+	/// The same room at all four edges.
+	@inline @realtime public static Insets uniform(f64 value) {
+		return Insets(value, value, value, value);
+	}
+
+	/// `horizontal` at the left and right edge, and `vertical` at the top and bottom.
+	@inline @realtime public static Insets symmetric(f64 horizontal, f64 vertical) {
+		return Insets(horizontal, vertical, horizontal, vertical);
+	}
+
+	@inline @realtime public f64 horizontal { get => self.left + self.right; }
+	@inline @realtime public f64 vertical { get => self.top + self.bottom; }
+
+	public string toString() {
+		return f"Insets({self.left}, {self.top}, {self.right}, {self.bottom})";
+	}
+}
+
+/// A rectangle, from its top left corner `(x, y)`. One whose width or height isn't above 0 is empty: it contains nothing.
+/// ```btrc
+/// import Library.Geometry.{Point, Rect};
+///
+/// void main() {
+/// 	Rect panel = Rect(20.0, 20.0, 320.0, 180.0);
+/// 	Rect? shared = panel.intersection(Rect(300.0, 100.0, 200.0, 200.0));
+/// 	Console.print(panel.contains(Point(30.0, 30.0))); // => true
+/// 	if (shared != null) {
+/// 		Console.print(shared); // => Rect(300, 100, 40, 100)
+/// 	}
+/// }
+/// ```
+public struct Rect implements IFormattable {
+	public f64 x;
+	public f64 y;
+	public f64 width;
+	public f64 height;
+
+	@realtime public Rect(f64 x = 0.0, f64 y = 0.0, f64 width = 0.0, f64 height = 0.0) {
+		self.x = x;
+		self.y = y;
+		self.width = width;
+		self.height = height;
+	}
+
+	/// The smallest rectangle that both points are in, whichever comes first.
+	@inline @realtime public static Rect between(Point a, Point b) {
+		f64 left = Math.min(a.x, b.x);
+		f64 top = Math.min(a.y, b.y);
+		return Rect(left, top, Math.max(a.x, b.x) - left, Math.max(a.y, b.y) - top);
+	}
+
+	@inline @realtime public f64 right { get => self.x + self.width; }
+	@inline @realtime public f64 bottom { get => self.y + self.height; }
+	@inline @realtime public f64 centerX { get => self.x + self.width * 0.5; }
+	@inline @realtime public f64 centerY { get => self.y + self.height * 0.5; }
+	@inline @realtime public f64 area { get => self.width * self.height; }
+	@inline @realtime public Point origin { get => Point(self.x, self.y); }
+	@inline @realtime public Point center { get => Point(self.centerX, self.centerY); }
+	@inline @realtime public Size size { get => Size(self.width, self.height); }
+
+	/// Whether nothing is in it: a side is 0 or less, or isn't a number.
+	@inline @realtime public bool isEmpty { get => !(self.width > 0.0 && self.height > 0.0); }
+
+	/// Whether `point` is in it. The left and top edge belong to it, the right and bottom edge don't.
+	@inline @realtime public bool contains(Point point) {
+		return point.x >= self.x && point.x < self.right && point.y >= self.y && point.y < self.bottom;
+	}
+
+	/// Whether the two share any area.
+	@inline @realtime public bool intersects(Rect other) {
+		return !self.isEmpty && !other.isEmpty && self.x < other.right && self.right > other.x && self.y < other.bottom && self.bottom > other.y;
+	}
+
+	/// What the two share, or null if they share nothing.
+	@realtime public Rect? intersection(Rect other) {
+		if (!self.intersects(other)) {
+			return null;
+		}
+		f64 left = Math.max(self.x, other.x);
+		f64 top = Math.max(self.y, other.y);
+		return Rect(left, top, Math.min(self.right, other.right) - left, Math.min(self.bottom, other.bottom) - top);
+	}
+
+	/// The smallest rectangle that both are in. An empty one doesn't count.
+	@realtime public Rect unionWith(Rect other) {
+		if (self.isEmpty) {
+			return other;
+		}
+		if (other.isEmpty) {
+			return self;
+		}
+		f64 left = Math.min(self.x, other.x);
+		f64 top = Math.min(self.y, other.y);
+		return Rect(left, top, Math.max(self.right, other.right) - left, Math.max(self.bottom, other.bottom) - top);
+	}
+
+	/// What is left inside after `insets` at the edges. It never gets a side below 0.
+	@inline @realtime public Rect insetBy(Insets insets) {
+		return Rect(self.x + insets.left, self.y + insets.top, Math.max(0.0, self.width - insets.horizontal), Math.max(0.0, self.height - insets.vertical));
+	}
+
+	/// The same rectangle, moved.
+	@inline @realtime public Rect offsetBy(f64 deltaX, f64 deltaY) {
+		return Rect(self.x + deltaX, self.y + deltaY, self.width, self.height);
+	}
+
+	/// The rectangle with every edge on a pixel of a display with `backingScale` pixels for each unit. Two that touch still
+	/// touch afterwards, without a gap.
+	@realtime public Rect snapped(f64 backingScale) {
+		f64 left = snapToBackingScale(self.x, backingScale);
+		f64 top = snapToBackingScale(self.y, backingScale);
+		f64 right = snapToBackingScale(self.right, backingScale);
+		f64 bottom = snapToBackingScale(self.bottom, backingScale);
+		return Rect(left, top, Math.max(0.0, right - left), Math.max(0.0, bottom - top));
+	}
+
+	/// Whether the place and the size are within `eps` of those of `other`.
+	@inline @realtime public bool equalsApprox(Rect other, f64 eps = 0.001) {
+		return self.origin.equalsApprox(other.origin, eps) && self.size.equalsApprox(other.size, eps);
+	}
+
+	public string toString() {
+		return f"Rect({self.x}, {self.y}, {self.width}, {self.height})";
+	}
+}

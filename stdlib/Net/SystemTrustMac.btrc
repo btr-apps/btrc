@@ -5,15 +5,14 @@ import Library.Net.RawApplePool;
 import Library.Net.RawMacTrust;
 import Library.Net.TlsKeySchedule;
 import Library.Net.TrustSetting;
-import Library.System.Error;
 
 /// `errSecNoTrustSettings`: nobody set anything in that domain.
 const i32 APPLE_NO_TRUST_SETTINGS = -25263;
 /// `errSecItemNotFound`: nobody set anything for that certificate.
 const i32 APPLE_ITEM_NOT_FOUND = -25300;
 
-SystemError macTrustError(PlatformError e) {
-	return SystemError(SystemErrorKind.Other, e.code, e.operation, "", "macOS doesn't tell which certificates it trusts");
+PlatformError macTrustError(PlatformError e) {
+	return PlatformError(e.operation, e.code, kind = ErrorKind.Other, detail = "macOS doesn't tell which certificates it trusts");
 }
 
 MemoryRange<u8> macCertificateDer(SecRef certificate) {
@@ -36,7 +35,7 @@ Vector<SecRef> macItems(SecRef? array) {
 	return out;
 }
 
-/// The roots that Apple ships and those that somebody added to them, in DER. Throws a `SystemError` if macOS doesn't tell.
+/// The roots that Apple ships and those that somebody added to them, in DER. Throws a `PlatformError` if macOS doesn't tell.
 Vector<MemoryRange<u8>> osSystemAnchorDers() {
 	Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
 	PoolRef? pool = applePushAutoreleasePool();
@@ -96,7 +95,7 @@ Vector<TrustSetting>? macTrustSettings(SecRef certificate, u32 domain) {
 	}
 }
 
-/// The certificates that the user or an administrator set to "Never Trust", in DER. Throws a `SystemError` if macOS doesn't tell.
+/// The certificates that the user or an administrator set to "Never Trust", in DER. Throws a `PlatformError` if macOS doesn't tell.
 Vector<MemoryRange<u8>> osDistrustedDers() {
 	u32 user = u32(kSecTrustSettingsDomainUser());
 	u32 administrator = u32(kSecTrustSettingsDomainAdmin());

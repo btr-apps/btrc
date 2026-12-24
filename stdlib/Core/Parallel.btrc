@@ -1,21 +1,31 @@
-//! Parallel: iteration over collections on all processors, which `parallel for` stands for.
+//! Parallel: loops whose items run on all processors, which `parallel for` stands for.
 
 import Library.Core.IIterable;
 import Library.Core.Pool;
 import Library.Core.Vector;
 
-/// The items of a `parallel for` and what it does with each.
+/// The items of a loop over a list, and what it does with each. The list can't grow or shrink meanwhile.
 class ParallelItems<T> implements ILoopItems {
 	private Vector<T> all;
 	private @send Function<void(T)> body;
 
+	/// A list is read where it is. Anything else can change when it's read, so its items are copied first.
 	ParallelItems(IIterable<T> items, @send Function<void(T)> body) {
-		Vector<T> all = Vector<T>(items.length);
-		for item in items {
-			all.push(item);
+		Vector<T>? list = items as Vector<T>?;
+		if (list == null) {
+			Vector<T> copied = Vector<T>(items.length);
+			for item in items {
+				copied.push(item);
+			}
+			list = copied;
 		}
-		self.all = all;
+		self.all = list;
 		self.body = body;
+		list.storage.pin();
+	}
+
+	~ParallelItems() {
+		self.all.storage.unpin();
 	}
 
 	@send @range(min = 0) i64 count { get => self.all.length; }
@@ -35,7 +45,44 @@ public class Parallel {
 	@blocking(spawn, threadWait) public static void forEach<T>(IIterable<T> items, @send Function<void(T)> body) {
 		ParallelItems<T> all = ParallelItems<T>(items, body);
 		if (all.count > 0) {
-			Pool.ofProgram().run(all.count, all);
+			LoopWork work = LoopWork();
+			work.items = all;
+			Pool.ofProgram().run(all.count, work);
+		}
+	}
+
+	/// Runs `body` for each number from `first` up to `end`, without `end` itself, as `forEach` does for items.
+	///
+	/// It allocates nothing after the first loop of the program. A lambda is an object, so code that draws frames keeps it:
+	///
+	/// ```btrc
+	/// class Squares {
+	/// 	MemoryRange<i64> all;
+	/// 	@send Function<void(i64)> fillOne;
+	///
+	/// 	public Squares() {
+	/// 		MemoryRange<i64> all = MemoryRange.allocate<i64>(100);
+	/// 		self.all = all;
+	/// 		self.fillOne = (i64 i) => { all[i] = i * i; };
+	/// 	}
+	///
+	/// 	public i64 sum() {
+	/// 		Parallel.forRange(0, self.all.length, self.fillOne);
+	/// 		i64 sum = 0;
+	/// 		for square in self.all { sum += square; }
+	/// 		return sum;
+	/// 	}
+	/// }
+	/// void main() {
+	/// 	Console.print(Squares().sum()); // => 328350
+	/// }
+	/// ```
+	@blocking(spawn, threadWait) public static void forRange(i64 first, i64 end, @send Function<void(i64)> body) {
+		if (end > first) {
+			LoopWork work = LoopWork();
+			work.body = body;
+			work.first = first;
+			Pool.ofProgram().run(end - first, work);
 		}
 	}
 }

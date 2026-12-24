@@ -41,7 +41,9 @@ METAL_FAILURES = {
     "MTLCommandBuffer_computeCommandEncoder": NO_OBJECT,
     "MTLCommandBuffer_renderCommandEncoderWithDescriptor": NO_OBJECT,
     "MTLCommandBuffer_blitCommandEncoder": NO_OBJECT,
-    # `new`, `nextDrawable`, and a drawable's `texture`.
+    "CAMetalLayer_nextDrawable": NO_OBJECT,
+    "CAMetalDrawable_texture": NO_OBJECT,
+    # `new`, and what a function tells of its inputs.
     "NSObject_valueForKey": NO_OBJECT,
     # The commit itself can't fail. The GPU gives up the work, which the command buffer tells when it has ended.
     "MTLCommandBuffer_commit": "gpu_test_give_up(recv_obj);",
@@ -107,7 +109,8 @@ METAL_ERRORS = {
     ("make a buffer", "MTLDevice_newBufferWithLength_options"): "out of memory",
     ("compile shaders", "MTLDevice_newLibraryWithSource_options_error"): "Metal shader compilation failed: the test's reason",
     ("make pipelines", "MTLDevice_newRenderPipelineStateWithDescriptor_options_reflection_error"): "Metal render pipeline creation failed: the test's reason",
-    ("show a frame", "NSObject_valueForKey"): "the swapchain has no frame",
+    ("show a frame", "CAMetalLayer_nextDrawable"): "the swapchain has no frame",
+    ("show a frame", "CAMetalDrawable_texture"): "the swapchain has no frame",
     ("show a frame", "MTLCommandQueue_commandBuffer"): "Metal gave no command buffer",
     ("show a frame", "MTLCommandBuffer_renderCommandEncoderWithDescriptor"): "Metal gave no encoder for a render pass",
     ("show a frame", "MTLCommandBuffer_commit"): "the GPU gave up a command buffer: the test's reason",

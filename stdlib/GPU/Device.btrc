@@ -1,6 +1,7 @@
 //! Device: a GPU device with its limits, and the buffers, textures, samplers and pipelines that it makes.
 
 import Library.Core.Collections.Handle;
+import Library.Core.Gpu.GpuArguments;
 import Library.GPU.Backend;
 import Library.GPU.CommandCheck;
 import Library.GPU.CommandEncoder;
@@ -226,6 +227,14 @@ public class GpuBuffer {
 	}
 
 	@inline @realtime public Handle<GpuBuffer> id { get => self.resId; }
+	/// This buffer for a parameter of a `@gpu` function, from an offset in bytes on. The parameter says what its elements
+	/// are: `Gpu.call(clear, buffer.argument())`.
+	public T argument<T : gpuBuffer>(i64 offset = 0) {
+		if (offset < 0 || offset > self.byteLen) {
+			throw IndexError(offset, self.byteLen);
+		}
+		return GpuArguments.buffer(self.resId, u64(offset));
+	}
 	@inline @realtime @range(min = 0) public i64 byteLength { get => clampMin0I64(self.byteLen); }
 	@inline @realtime @range(min = 0) public i64 alignedByteLength { get => clampMin0I64(self.alignedLen); }
 	@inline @realtime @range(min = 1) public i64 alignment { get => clampMin1I64(self.alignBytes); }
@@ -338,6 +347,10 @@ public class GpuTexture {
 	}
 
 	@inline @realtime public Handle<GpuTexture> id { get => self.resId; }
+	/// This texture for a parameter of a `@gpu` function, which says what kind it is.
+	@inline public T argument<T : gpuTexture>() {
+		return GpuArguments.texture(self.resId);
+	}
 	@inline @realtime @range(min = 1) public i32 width { get => clampMin1I32(self.texW); }
 	@inline @realtime @range(min = 1) public i32 height { get => clampMin1I32(self.texH); }
 	@inline @realtime @range(min = 1) public i32 arrayLayers { get => clampMin1I32(self.layers); }
@@ -412,6 +425,10 @@ public class GpuSampler {
 	}
 
 	@inline @realtime public Handle<GpuSampler> id { get => self.resId; }
+	/// This sampler for a parameter of a `@gpu` function.
+	@inline public Sampler argument() {
+		return GpuArguments.sampler(self.resId);
+	}
 	@inline @realtime public SamplerDesc desc { get => self.samplerDesc; }
 	@inline @realtime public GpuFilterMode minFilter { get => self.samplerDesc.minFilter; }
 	@inline @realtime public GpuFilterMode magFilter { get => self.samplerDesc.magFilter; }

@@ -296,11 +296,11 @@ class VulkanSwapchainState {
 		Vector<VkTextureEntry> made = Vector<VkTextureEntry>();
 		try {
 			for frame in self.ring.frames {
-				made.push(createVkTexture(self.gpu.physical, self.gpu.device, self.gpu.memory, texture, mips));
+				made.push(createVkTexture(self.gpu.physical, self.gpu.memory, texture, mips));
 			}
 		} catch (IError err) {
 			for entry in made {
-				VkRetired.ofTexture(0, entry).destroy(self.gpu.device);
+				VkRetired.ofTexture(0, entry).destroy(self.gpu.memory);
 			}
 			throw err;
 		}

@@ -18,6 +18,7 @@ from unittest import mock
 
 import test_stdlib_gpu_xplat as gpu_apps
 from test_stdlib_gpu_xplat import LANGUAGE, STDLIB_GPU, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app
+from manifests import tables
 
 # A surface without a window. Only the test binds it: Android's library has no `vkCreateHeadlessSurfaceEXT`.
 HEADLESS_SRC = """import Library.GPU.RawVulkan;
@@ -106,7 +107,7 @@ def library_with_headless_surfaces(tmp: Path) -> Path:
     for found, instead in HEADLESS_MANIFEST:
         assert manifest.count(found) == 1, found
         manifest = manifest.replace(found, instead)
-    (gpu / "btrc.toml").write_text(manifest)
+    tables(gpu, manifest)
     (gpu / "VulkanHeadless.btrc").write_text("//! VulkanHeadless: a surface without a window, for tests.\n\n" + HEADLESS_SRC)
     return gpu
 

@@ -32,6 +32,18 @@ class Errors(Case):
         proc = run_program(result.executable)
         return workspace, proc
 
+    def test_a_checked_division_leaves_its_throw_out_of_the_function_that_uses_it(self):
+        lines = [f"try {{ Console.print({call}); }} catch (IError error) {{ Console.print(error.message()); }}"
+                 for call in ("half(9, 2)", "half(9, 0)", "rest(9, 2)", "rest(9, 0)")]
+        workspace = self.prints(["4", "division by zero", "1", "remainder by zero"], *lines, before="""
+i64 half(i64 all, i64 by) { return all / by; }
+u32 rest(u32 all, u32 by) { return all % by; }
+""", corpus="Gallery")
+        written = workspace.c("Gallery.Program")
+        self.assertIn("divisionByZero", written)
+        self.assertIn("remainderByZero", written)
+        self.assertNotIn("ArithmeticError__ArithmeticError", written)
+
     def test_throw_try_catch_finally_and_multi_catch(self):
         helper = (
             "public class FileError implements IError {\n"
@@ -545,7 +557,7 @@ class Errors(Case):
                     "try { throw Error(\"err\"); } catch (IError e) { Console.print(e.message()); }",
                     before="", corpus="Gallery")
         # 5. @divideUnchecked / @remainderUnchecked are restricted to @native packages.
-        self.reports("Program.btrc:2:16: error E0123: only a package that says @native can use '@divideUnchecked'",
+        self.reports("Program.btrc:2:16: error E0123: only a package with `native = true` can use '@divideUnchecked'",
                      "Console.print(@divideUnchecked(i64(4), i64(2)));", before="", corpus="Gallery")
         # 6. Constructor uninitialized field cannot be satisfied solely inside try/catch.
         self.reports("Program.btrc:4:9: error E0116: 'self' can't be used until the constructor sets 'item'",

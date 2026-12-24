@@ -267,22 +267,17 @@ public struct ColorTargetState {
 
 /// Front or back face stencil comparison and update operations.
 public struct StencilFaceState {
-	GpuCompareOp cmp;
-	GpuStencilOp sFail;
-	GpuStencilOp dFail;
-	GpuStencilOp pass;
+	public GpuCompareOp compareOp;
+	public GpuStencilOp failOp;
+	public GpuStencilOp depthFailOp;
+	public GpuStencilOp passOp;
 
 	@inline @noThrow public StencilFaceState(GpuCompareOp compareOp = GpuCompareOp.Always, GpuStencilOp failOp = GpuStencilOp.Keep, GpuStencilOp depthFailOp = GpuStencilOp.Keep, GpuStencilOp passOp = GpuStencilOp.Keep) {
-		self.cmp = compareOp;
-		self.sFail = failOp;
-		self.dFail = depthFailOp;
-		self.pass = passOp;
+		self.compareOp = compareOp;
+		self.failOp = failOp;
+		self.depthFailOp = depthFailOp;
+		self.passOp = passOp;
 	}
-
-	@inline @realtime public GpuCompareOp compareOp { get => self.cmp; }
-	@inline @realtime public GpuStencilOp failOp { get => self.sFail; }
-	@inline @realtime public GpuStencilOp depthFailOp { get => self.dFail; }
-	@inline @realtime public GpuStencilOp passOp { get => self.pass; }
 }
 
 /// Combined depth-stencil test, write, stencil face, and polygon depth-bias pipeline state.

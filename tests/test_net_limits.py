@@ -21,12 +21,13 @@ from pathlib import Path
 
 from btrc.build import build
 from test_stdlib_tls import _find_openssl3, _generate_tls_pki, _run_ossl
+from manifests import manifest
 
 # The program's limit is 0.5 s. A run that takes longer than this many seconds has no deadline at all.
 KILL_AFTER = 20
 
 CLIENT = """import Library.Net.{IpAddr, Socket, Tcp, Tls, TlsConfig, Transport};
-import Library.System.{Clock, Error, Process};
+import Library.System.{Clock, Process};
 
 /// Writes 16 MiB at a time until no more fits, and says how it ended and whether it kept to one limit; then writes once more. Windows takes
 /// the first of them into its buffers whole.
@@ -39,8 +40,8 @@ void writeTooMuch(ITransport stream) {
 			start = Clock.monotonicNanos();
 			stream.writeAll(much);
 		}
-	} catch (SystemError e) {
-		end = e.kind == SystemErrorKind.TimedOut ? "timed out" : e.message();
+	} catch (PlatformError e) {
+		end = e.kind == ErrorKind.TimedOut ? "timed out" : e.message();
 	}
 	i64 tookMs = (Clock.monotonicNanos() - start) / 1000000;
 	Console.print(f"{end} {tookMs >= 450 && tookMs < 5000 ? "in time" : f"after {tookMs} ms"}");
@@ -114,9 +115,8 @@ class LimitsTestCase(unittest.TestCase):
         """Builds a program from `main`; `copies` are changed packages to use in place of the ones with these names."""
         package = cls.tmp / name
         package.mkdir()
-        used = "".join(f'@path("{copies[other]}") dependency {other};\n' if other in copies else f"dependency {other};\n"
-                       for other in ("Library.Core", "Library.Crypto", "Library.System", "Library.Net"))
-        (package / "package.btrd").write_text(f"package {name};\n{used}")
+        used = [other for other in ("Library.Core", "Library.Crypto", "Library.System", "Library.Net") if other not in copies]
+        (package / "btrc.toml").write_text(manifest(name, *used, folders=copies))
         (package / "Main.btrc").write_text(main)
         result = build(package, cls.tmp / "store", jobs=4)
         if result.diagnostics:
@@ -173,7 +173,7 @@ class TestWriteDeadline(LimitsTestCase):
 # One step for each program run, with a peer that doesn't do its part.
 DEFAULTS = """import Library.Crypto.Keys;
 import Library.Net.{ChannelStream, IpAddr, Socket, Tcp, Tls, TlsConfig, TlsServer, Transport};
-import Library.System.{Clock, Error, File};
+import Library.System.{Clock, File};
 
 /// Turned on, it leaves no room in the connection's buffer before the next write.
 class Stuffing {
@@ -202,7 +202,7 @@ class StuffedTransport implements ITransport {
 					while (true) {
 						self.tcp.writeAllBefore(MemoryRange.allocate<u8>(size), Clock.monotonicNanos() + 300000000);
 					}
-				} catch (SystemError e) {}
+				} catch (PlatformError e) {}
 			}
 		}
 	}
@@ -404,7 +404,7 @@ class TestDefaultDeadlines(LimitsTestCase):
 
 CHANNEL = """import Library.Crypto.{Channel, Errors, Keys};
 import Library.Net.{ChannelStream, IpAddr, Socket, Tcp};
-import Library.System.{Clock, Error};
+import Library.System.Clock;
 
 Ed25519SigningKey identity(u8 number) {
 	MemoryRange<u8> seed = MemoryRange.allocate<u8>(32);
@@ -425,8 +425,8 @@ void listen(ChannelStream channel) {
 		}
 	} catch (AuthenticationError e) {
 		Console.print(f"refused {channel.isClosed}");
-	} catch (SystemError e) {
-		Console.print(f"{e.kind == SystemErrorKind.BrokenPipe ? "cut off" : e.message()} {channel.isClosed}");
+	} catch (PlatformError e) {
+		Console.print(f"{e.kind == ErrorKind.BrokenPipe ? "cut off" : e.message()} {channel.isClosed}");
 	}
 }
 
@@ -462,9 +462,9 @@ void main() {
 		} finally {
 			channel.close();
 		}
-	} catch (SystemError e) {
+	} catch (PlatformError e) {
 		i64 tookMs = (Clock.monotonicNanos() - start) / 1000000;
-		Console.print(f"{e.kind == SystemErrorKind.TimedOut ? "timed out" : e.message()} {tookMs >= 450 && tookMs < 3000 ? "in time" : f"after {tookMs} ms"}");
+		Console.print(f"{e.kind == ErrorKind.TimedOut ? "timed out" : e.message()} {tookMs >= 450 && tookMs < 3000 ? "in time" : f"after {tookMs} ms"}");
 	}
 }
 """

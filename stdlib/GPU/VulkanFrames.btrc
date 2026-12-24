@@ -8,6 +8,7 @@ import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.VulkanDevice;
 import Library.GPU.VulkanHelpers;
+import Library.GPU.VulkanMemory;
 import Library.GPU.VulkanResources;
 import Library.GPU.VulkanSync;
 import Library.System.Clock;
@@ -60,11 +61,11 @@ class VkPushArena {
 			at = 0;
 		}
 		if (self.chunk == self.chunks.length) {
-			self.chunks.push(createVkBuffer(gpu.device, gpu.memory, VK_PUSH_CHUNK_BYTES, VK_PUSH_CHUNK_BYTES, GPU_BUFFER_USAGE_UNIFORM | GPU_BUFFER_USAGE_STORAGE));
+			self.chunks.push(createVkBuffer(gpu.memory, VK_PUSH_CHUNK_BYTES, VK_PUSH_CHUNK_BYTES, GPU_BUFFER_USAGE_UNIFORM | GPU_BUFFER_USAGE_STORAGE));
 			at = 0;
 		}
 		VkBufferEntry buffer = self.chunks[self.chunk];
-		buffer.mapped.writeBytesRangeAt(at, payload.bytes, payload.offset, payload.length);
+		buffer.write(at, payload.bytes, payload.offset, payload.length);
 		self.used = at + length;
 		return VkPushPlace((self.owner << 32) | self.chunk, at, length);
 	}
@@ -74,10 +75,9 @@ class VkPushArena {
 		return self.chunks[memory & 0xFFFFFFFF];
 	}
 
-	void destroyAll(VkDevice dev) {
+	void destroyAll(VkMemory memory) {
 		for c in self.chunks {
-			vkDestroyBuffer(dev, c.buffer, null);
-			vkFreeMemory(dev, c.memory, null);
+			VkRetired.ofBuffer(0, c).destroy(memory);
 		}
 		self.chunks.clear();
 	}
@@ -155,8 +155,9 @@ class VkSubmitSlot {
 		self.pushes.reset();
 	}
 
-	void destroy(VkDevice dev) {
-		self.pushes.destroyAll(dev);
+	void destroy(VkMemory memory) {
+		VkDevice dev = memory.device;
+		self.pushes.destroyAll(memory);
 		VkQueryPool? pair = self.times;
 		if (pair != null) {
 			vkDestroyQueryPool(dev, pair, null);
@@ -284,7 +285,11 @@ class VkSubmitQueue {
 		self.submitInfo.setPCommandBuffers(slot.commandArray);
 		vkResetFences(self.gpu.device, 1, slot.fenceArray);
 		slot.submittedNs = Clock.monotonicNanos();
-		vkQueueSubmit(self.gpu.queue, 1, self.submitInfo, slot.fence);
+		try {
+			vkQueueSubmit(self.gpu.queue, 1, self.submitInfo, slot.fence);
+		} catch (PlatformError err) {
+			throw self.failed("vkQueueSubmit", err.code);
+		}
 		self.lastSerial += 1;
 		slot.serial = self.lastSerial;
 		slot.ticket = ticket;
@@ -318,6 +323,12 @@ class VkSubmitQueue {
 		self.finishTimes.record(slot.ticket, self.clock.place(slot.submittedNs, startedNs, startedNs + f64(ran) * self.gpu.limits.timestampPeriodNs, Clock.monotonicNanos()));
 	}
 
+	/// The error for a call that failed. A lost device makes no more resources: what it had to do is never finished.
+	private PlatformError failed(string call, i32 status) {
+		self.gpu.memory.noteFailure(status);
+		return PlatformError(call, status);
+	}
+
 	/// Notes every finished submission, oldest first, and destroys what only they used.
 	void poll() {
 		i64 before = self.finishedSerial;
@@ -328,7 +339,7 @@ class VkSubmitQueue {
 			}
 			i32 status = vkGetFenceStatus(self.gpu.device, oldest.fence);
 			if (status < 0) {
-				throw PlatformError("vkGetFenceStatus", status);
+				throw self.failed("vkGetFenceStatus", status);
 			}
 			if (status != VK_SUCCESS) {
 				break;
@@ -336,7 +347,7 @@ class VkSubmitQueue {
 			self.finish(oldest);
 		}
 		if (self.finishedSerial != before) {
-			self.retired.collect(self.gpu.device, self.finishedSerial);
+			self.retired.collect(self.gpu.memory, self.finishedSerial);
 		}
 	}
 
@@ -349,11 +360,11 @@ class VkSubmitQueue {
 			}
 			i32 status = vkWaitForFences(self.gpu.device, 1, oldest.fenceArray, 1, VK_WAIT_FOREVER);
 			if (status != VK_SUCCESS) {
-				throw PlatformError("vkWaitForFences", status);
+				throw self.failed("vkWaitForFences", status);
 			}
 			self.finish(oldest);
 		}
-		self.retired.collect(self.gpu.device, self.finishedSerial);
+		self.retired.collect(self.gpu.memory, self.finishedSerial);
 	}
 
 	/// Blocks until every submission with a ticket up to `ticket` has finished.
@@ -373,14 +384,14 @@ class VkSubmitQueue {
 
 	/// Destroys `item` now, or once the submission it names has finished.
 	void retire(VkRetired item) {
-		self.retired.retire(self.gpu.device, item, self.finishedSerial);
+		self.retired.retire(self.gpu.memory, item, self.finishedSerial);
 	}
 
 	/// Destroys everything. The device must be idle.
 	void destroyAll() {
-		self.retired.collect(self.gpu.device, I64_MAX);
+		self.retired.collect(self.gpu.memory, I64_MAX);
 		for s in self.slots {
-			s.destroy(self.gpu.device);
+			s.destroy(self.gpu.memory);
 		}
 		self.slots.clear();
 	}

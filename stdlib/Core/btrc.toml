@@ -1,0 +1,14 @@
+# Library.Core: the btrc runtime prelude and foundational standard library.
+[package]
+name = "Library.Core"
+prelude = true
+native = true
+
+# One file per system for each module that differs between them.
+[platform]
+modules = [
+	{ module = "Library.Core.Errors.HostErrors", os = ["linux", "android"], file = "Errors/HostErrorsLinux.btrc" },
+	{ module = "Library.Core.Errors.HostErrors", os = ["macos", "ios", "ipados"], file = "Errors/HostErrorsApple.btrc" },
+	{ module = "Library.Core.Errors.HostErrors", os = ["windows"], file = "Errors/HostErrorsWindows.btrc" },
+	{ module = "Library.Core.Errors.HostErrors", os = ["web"], file = "Errors/HostErrorsWeb.btrc" },
+]

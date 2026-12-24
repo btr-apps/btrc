@@ -10,13 +10,14 @@ import Library.GPU.PipelineState;
 import Library.GPU.RawVulkan;
 import Library.GPU.SpirvReflect;
 import Library.GPU.VulkanHelpers;
+import Library.GPU.VulkanMemory;
 
 @inline string vkDivisorExtension() {
 	return "VK_EXT_vertex_attribute_divisor";
 }
 
 /// Limits read from the GPU that opened.
-class VkDeviceLimits {
+struct VkDeviceLimits {
 	i64 maxBufferBytes;
 	i64 maxUniformRange;
 	i64 maxStorageRange;
@@ -81,15 +82,6 @@ GpuLimits describeVkLimits(VkPhysicalDeviceProperties2 props, VkDeviceLimits lim
 	return GpuLimits(limits.maxBufferBytes, clampVkLimit(props.maxImageDimension2D()), clampVkLimit(props.maxImageArrayLayers()), limits.uniformAlignment, limits.storageAlignment, limits.copyRowPitchAlignment, i32(GPU_BIND_SLOTS), Math.min(clampVkLimit(props.maxVertexInputBindings()), MAX_VERTEX_BUFFER_SLOTS), clampVkLimit(props.maxComputeWorkGroupSizeX()), clampVkLimit(props.maxComputeWorkGroupSizeY()), clampVkLimit(props.maxComputeWorkGroupSizeZ()), clampVkLimit(props.maxComputeWorkGroupInvocations()), workgroups, Math.min(clampVkLimit(props.maxColorAttachments()), MAX_COLOR_ATTACHMENTS), clampVkLimit(props.maxImageDimension3D()), clampVkLimit(props.maxPerStageDescriptorStorageBuffers()), clampVkLimit(props.maxPerStageDescriptorStorageImages()), limits.maxUniformRange, 128, limits.maxStorageRange);
 }
 
-/// A `u32` device limit as a positive `i32`: "no limit" values become the largest `i32`.
-@inline @realtime i32 clampVkLimit(u32 value) {
-	return value == 0 ? 1 : (value > 0x7FFFFFFF ? 0x7FFFFFFF : i32(value));
-}
-
-@inline @realtime i64 clampVkLimit64(u64 value) {
-	return value == 0 ? 1 : (value > u64(I64_MAX) ? I64_MAX : i64(value));
-}
-
 /// Everything `openVkDevice` created or found; `VulkanGpuBackend` owns it from then on.
 class VkOpenDevice {
 	VkInstance instance;
@@ -99,7 +91,7 @@ class VkOpenDevice {
 	u32 queueFamily;
 	// How many bits of a timestamp count, or 0 if the queue has no timestamps.
 	i64 timestampBits;
-	VkPhysicalDeviceMemoryProperties memory;
+	VkMemory memory;
 	VkDeviceLimits limits;
 	GpuLimits promised;
 	string name;
@@ -108,7 +100,7 @@ class VkOpenDevice {
 	bool isSoftware;
 	bool canPresent;
 
-	VkOpenDevice(VkInstance instance, VkPhysicalDevice physical, VkDevice device, VkQueue queue, u32 queueFamily, i64 timestampBits, VkPhysicalDeviceMemoryProperties memory, VkDeviceLimits limits, GpuLimits promised, string name, string vendor, bool unified, bool isSoftware, bool canPresent) {
+	VkOpenDevice(VkInstance instance, VkPhysicalDevice physical, VkDevice device, VkQueue queue, u32 queueFamily, i64 timestampBits, VkMemory memory, VkDeviceLimits limits, GpuLimits promised, string name, string vendor, bool unified, bool isSoftware, bool canPresent) {
 		self.instance = instance;
 		self.physical = physical;
 		self.device = device;
@@ -379,7 +371,7 @@ VkOpenDevice openVkDevice() {
 		VkDeviceLimits limits = VkDeviceLimits(chosenProps, chosenProps12, chosenProps13, chosenDivisor, enabled);
 		bool isSoftware = chosenProps.deviceType() == VK_PHYSICAL_DEVICE_TYPE_CPU;
 		bool unified = isSoftware || chosenProps.deviceType() == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-		return VkOpenDevice(inst, chosen, dev, queue, u32(chosenFamily), chosenTimestampBits, memory, limits, describeVkLimits(chosenProps, limits), chosenProps.deviceName(), gpuVendorName(chosenProps.vendorID()), unified, isSoftware, canPresent);
+		return VkOpenDevice(inst, chosen, dev, queue, u32(chosenFamily), chosenTimestampBits, VkMemory(dev, memory, chosenProps), limits, describeVkLimits(chosenProps, limits), chosenProps.deviceName(), gpuVendorName(chosenProps.vendorID()), unified, isSoftware, canPresent);
 	} catch (IError err) {
 		if (dev != null) {
 			vkDestroyDevice(dev, null);

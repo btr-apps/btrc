@@ -147,8 +147,9 @@ class Assembler:
                 self.counts[node[2]] = self.counts.get(node[2], 0) + 1
 
     def words(self, atom: str, inside: bool = False) -> list[int]:
-        """`table:%symbol` is a symbol's number, and `count:table` how many a table has. `%symbol` alone is how the
-        format refers to it: in an instruction, how far back a value is, and else its number from the table's base."""
+        """`table:%symbol` is a symbol's number, `after:%symbol` the next one, and `count:table` how many a table has.
+        `%symbol` alone is how the format refers to it: in an instruction, how far back a value is, and else its number
+        from the table's base."""
         table, _, symbol = ("", "", atom) if atom.startswith("%") else atom.partition(":")
         if table == "count":
             return [self.counts.get(symbol, 0)]
@@ -158,7 +159,7 @@ class Assembler:
             raise ValueError(f"undefined symbol {atom!r}")
         home, number = self.ids[symbol]
         if table:
-            return [number]
+            return [number + (table == "after")]
         return [self.here - number if inside and home == self.relative else number + (home == self.base)]
 
     def write(self, bits: BitWriter, nodes: list, width: int) -> None:

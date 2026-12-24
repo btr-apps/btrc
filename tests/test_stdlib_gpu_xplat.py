@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 LANGUAGE = ROOT / "spec"
 STDLIB_GPU = ROOT / "stdlib" / "GPU"
@@ -229,12 +230,7 @@ def make_gpu_app(tmp: Path, name: str, main_src: str) -> Path:
     rel_core = os.path.relpath((ROOT / "stdlib" / "Core").resolve(), pkg)
     rel_sys = os.path.relpath((ROOT / "stdlib" / "System").resolve(), pkg)
     rel_gpu = os.path.relpath(STDLIB_GPU.resolve(), pkg)
-    (pkg / "package.btrd").write_text(
-        f"package {name};\n"
-        f'@path("{rel_core}") dependency Library.Core;\n'
-        f'@path("{rel_sys}") dependency Library.System;\n'
-        f'@path("{rel_gpu}") dependency Library.GPU;\n'
-    )
+    (pkg / "btrc.toml").write_text(manifest(name, folders={"Library.Core": rel_core, "Library.System": rel_sys, "Library.GPU": rel_gpu}))
     (pkg / "Main.btrc").write_text(main_src)
     return pkg
 

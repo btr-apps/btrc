@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from tests import native_sdks  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 IMPORTS = """import Library.Audio.DSP.Biquad;
 import Library.Audio.DSP.BusMixer;
@@ -101,7 +102,7 @@ def _run(code: str, environment: dict[str, str] | None = None, memory: int = 0) 
         td = Path(raw)
         pkg = td / "AudioGraph"
         pkg.mkdir()
-        (pkg / "package.btrd").write_text("package AudioGraph;\ndependency Library.Core;\ndependency Library.Audio;\ndependency Library.Audio.Devices;\ndependency Library.System;\n")
+        (pkg / "btrc.toml").write_text(manifest("AudioGraph", "Library.Core", "Library.Audio", "Library.Audio.Devices", "Library.System"))
         (pkg / "Main.btrc").write_text(IMPORTS + code)
         res = build(pkg, td / "store", jobs=2)
         if res.diagnostics:
