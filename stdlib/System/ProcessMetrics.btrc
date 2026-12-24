@@ -1,7 +1,7 @@
 //! ProcessMetrics: cross-platform live process RSS, CPU time and wall time, with the allocations the caller counted.
 
 import Library.Core.Data.JSON;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.MetricsBackend;
 
 const i64 BYTES_PER_KIB = 1024;
