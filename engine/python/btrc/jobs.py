@@ -454,7 +454,7 @@ def check(job: dict) -> bytes:
         if job["own"]["generics"] and not job["own"]["types"]:  # a generic function: code is generated per instance
             forward = {"sections": {}, "includes": [], "uses": [], "needs": {}}
             return encode({"definition": "", "forward": forward, "includes": [], "uses": [], "needs": {},
-                           "diagnostics": [], **extra})
+                           "diagnostics": [], **extra, **checker.table.asked()})
         writer.borrowed_locals = ownership.borrowed_locals(checker, checked)
         definition, forward, needs, entries = writer.declaration(checked)
         # What only a type has is left out of every other result, which keeps the saved graph small.
@@ -465,9 +465,9 @@ def check(job: dict) -> bytes:
             forward["inline"] = True
         extra.update({key: found for key, found in (("entries", entries), ("fails", sorted(writer.fails))) if found})
     except symbol_table.CheckError as error:
-        return encode({"diagnostics": [lowering.located(error)]})
+        return encode({"diagnostics": [lowering.located(error)], **checker.table.asked()})
     return encode({"definition": definition, "forward": forward, "includes": sorted(writer.includes),
-                   "uses": sorted(writer.uses), "needs": needs, "diagnostics": [], **extra})
+                   "uses": sorted(writer.uses), "needs": needs, "diagnostics": [], **extra, **checker.table.asked()})
 
 
 def written(data: dict | list) -> str:

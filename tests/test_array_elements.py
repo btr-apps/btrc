@@ -5,6 +5,7 @@ From the repository root:
 """
 
 import shutil
+import subprocess
 import unittest
 
 from test_build import ROOT
@@ -361,3 +362,35 @@ void main() {}
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Constants(Programs):
+    def test_a_new_value_checks_the_functions_that_prove_something_with_it(self):
+        """Also when the results for an earlier value are still saved: an index, a division, a branch, a range."""
+        package = self.package({"Limits.btrc": "public const i64 STEP = 2;\n", "Main.btrc": """
+import Arrays1.Limits;
+
+const i64 LAST = STEP * 2 - 1;
+i32 at(i32[4] values) { return values[LAST]; }
+@realtime i64 share(i64 all) { return all / STEP; }
+string size() { if (LAST > 2) { return "large"; } return "small"; }
+i64 least(@range(min = 1) i64 count) { return count; }
+i64 given() { return least(LAST); }
+i64 shown() { return STEP; }
+
+void main() { Console.print(f"{at([6, 7, 8, 9])} {share(12)} {size()} {given()} {shown()}"); }
+"""})
+        checked = ["at", "given", "share", "size"]
+        for step, expected, functions in (
+                (2, "9 6 large 3 2", None), (1, "7 12 small 1 1", checked), (2, "9 6 large 3 2", []),
+                (3, "index 5 is out of range for length 4", checked), (1, "7 12 small 1 1", []),
+                (0, "argument isn't proven >= 1", checked)):
+            (package / "Limits.btrc").write_text(f"public const i64 STEP = {step};\n")
+            result = build(package, self.folder / "store")
+            with self.subTest(step):
+                if functions is not None:
+                    self.assertEqual(sorted(each.rpartition(".")[2] for each in result.ran()
+                                            if each.startswith("check Arrays1.Main.")), functions)
+                shown = result.diagnostics if step in (0, 3) else subprocess.run(
+                    [result.executable], capture_output=True, text=True, timeout=30).stdout.splitlines()
+                self.assertTrue(any(expected in each for each in shown), shown)

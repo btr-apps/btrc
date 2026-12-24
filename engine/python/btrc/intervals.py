@@ -26,7 +26,10 @@ def const_int(checker, core: Core) -> int | None:
     p, v = core.feature.parameters[0], core.values[0]
     if p.takes in ("Number", "Character") and v.text.isdecimal():
         return -int(v.text) if p.has("negative") else int(v.text)
-    return v.const_value if isinstance(v, Local) else None
+    if not isinstance(v, Local):
+        return None
+    v.asked = True
+    return v.const_value
 
 
 def check_range_override(word: Word, own: dict, base: dict, base_word: str) -> None:

@@ -52,9 +52,10 @@ class CheckError(Exception):
 class Local:
     """A variable. `borrowed` is whether it is a parameter: a parameter's object belongs to the
     caller. `emitted` is its name in the target, once the code generator picks one. `immutable` is
-    whether no code can assign to it, and `module` the module of a variable that a module declares."""
+    whether no code can assign to it, and `module` the module of a variable that a module declares.
+    `asked` is whether a proof has read `const_value`."""
     __slots__ = ("text", "type", "borrowed", "emitted", "immutable", "module", "const_value", "boxed", "token",
-                 "weak", "by_ref", "static_ok")
+                 "weak", "by_ref", "static_ok", "asked")
 
     def __init__(self, text: str, type: str, borrowed: bool, constant: bool = False, module: str | None = None,
                  const_value: int | None = None, token: int = -1, static_ok: bool = True):
@@ -70,6 +71,7 @@ class Local:
         self.weak = False
         self.by_ref = False
         self.static_ok = static_ok
+        self.asked = False
 
 
 def value_parts(t: Type) -> list[str]:
@@ -367,6 +369,11 @@ class SymbolTable:
                 self.types[self.type_names[name]] = TypeParameter(self.type_names[name], cats, types, counted, heap)
         # The type this declaration is a member of, if it is one: a generic class with these type parameters.
         self.owner: str | None = job["owner"] and renamed(job["owner"], self.type_names)
+
+    def asked(self) -> dict:
+        """The values of constants that the proofs of this declaration have read, for the result of its check."""
+        found = {name: each.const_value for name, each in self.variables.items() if each.asked}
+        return {"values": found} if found else {}
 
     def check_feature_access(self, feature, word: Word) -> None:
         """Rejects `@native` in non-native packages, but not in the body of a feature that they use, and

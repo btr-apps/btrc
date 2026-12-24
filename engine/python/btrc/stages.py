@@ -337,10 +337,8 @@ class Stages(Constants, Run):
         visible, table = answers[:2]
         functions = {mention: found for mention, found in zip(mentions["Function"], answers[3:]) if found}
         variables = {word: answers[2][word] for word in mentions["TypeName"] if word in answers[2]}
-        if variables and interface.get("kind") != "Variable":  # a constant has no index to prove
-            cvals = yield [("const value", table["names"][info["module"]], word) for word, info in variables.items()]
-            variables = {word: ({**info, "const_value": val} if val is not None else info)
-                         for (word, info), val in zip(variables.items(), cvals)}
+        constants = {word: ("const value", table["names"][info["module"]], word) for word, info in variables.items()}
+        values = dict(zip(constants, (yield Untracked(constants.values()))))  # what a proof reads is recorded below
         # What is stored in the program before it runs: static fields, and a constant array. Another
         # constant array that it reads is stored too, so only the others are asked about.
         stored = interface.get("kind") == "Variable" and self.stored(interface["result"])
@@ -403,23 +401,31 @@ class Stages(Constants, Run):
             self.trees[path] = {(e["label"], e["n"]): e["tree"] for e in json.loads(raw).get("declarations", [])}
             tree = self.trees[path][(label, n)]
         tag = f"{module}.{label}" + (f"<{', '.join(types)}>" if types else "")
-        for retry in range(2):
+        read, retry = {}, False
+        while True:
             prof_tpl = f"profile_{self.profile}" if self.profile in self.target.profile_templates else ""
             job = {**self.base, "module": module, "tree": tree, "own": own, "owner": owner,
-                   "functions": functions, "types": shapes, "type_names": type_names, "variables": variables,
+                   "functions": functions, "types": shapes, "type_names": type_names,
+                   "variables": {word: {**info, "const_value": values[word]} for word, info in variables.items()},
                    "native": native, **({"generated": True} if gen else {}),
                    **({"lines": True} if self.emit_lines else {}), **({"profile_tpl": prof_tpl} if prof_tpl else {})}
             shape_keys = {k: (s["_d"], s.get("private")) for k, s in shapes.items()}
             extra_key = ("profile_opts", self.emit_lines, prof_tpl, gen) if (self.emit_lines or prof_tpl or gen) else ()
             output = yield Job("check", tag, jobs.check, job, key("check", self.identity, self.target.name, module,
                                declaration["hash"], own, owner, functions, shape_keys, type_names, variables, native,
-                               *extra_key))
+                               *([read] if read else ()), *extra_key))
             result = json.loads(output)
+            used = result.pop("values", {})
+            if any(values[word] != value for word, value in used.items()):  # it was saved for other values
+                read |= {word: values[word] for word in used}
+                continue
             rest = ([] if retry or not result["diagnostics"] or not member_names
                     else [(e, nm) for e in sorted(shapes) if e != own_type for nm in sorted(member_names)
                           if (e, nm) not in asked_priv])
             if not (rest and (yield from self.mark_private(table, shapes, rest))):
+                yield [constants[word] for word in used]
                 return result
+            retry = True
 
     def forward(self, path: str, label: str, n: int, *types: str):
         """A declaration's forward declarations: its lines for the sections of the files that use
