@@ -116,10 +116,12 @@ def resolve_params(raw_ps: list, conv: Convention, surf: Surface, allow_ctx: boo
             exp_s = (hm["c_type"].count("*") or 1) if hm is not None else 1
             bad_ptr = hm is not None and ((hm["is_ptr"] and stars != exp_s and ct != hm["c_type"])
                                           or (not hm["is_ptr"] and stars != 0))
-            check_bind(realtime or hm is None or hm["ownership"] != "borrowed" or bool(hm["release"]) or bad_ptr,
-                       f"callback param '{pname}' needs non-realtime borrowed handle")
-            out.append({"name": pname, "role": "handle", "c_type": ct, "type": hn,
-                        "raw_type": hm["raw_type"], "is_ptr": hm["is_ptr"]})
+            lent = hm is not None and (bool(hm["retain"]) if hm["ownership"] == "rc"
+                                       else hm["ownership"] == "borrowed" and not hm["release"])
+            check_bind(realtime or not lent or bad_ptr,
+                       f"callback param '{pname}' needs a non-realtime borrowed or reference-counted handle")
+            out.append({"name": pname, "role": "handle", "c_type": ct, "type": hn, "raw_type": hm["raw_type"],
+                        "is_ptr": hm["is_ptr"], "retain": hm["retain"] if hm["ownership"] == "rc" else ""})
         elif role == "value":
             ct = norm_c_abi(p.get("c-type", ""), "type")
             check_bind("*" in ct or ct == raw_void, f"invalid C type '{ct}' for scalar parameter '{pname}'")

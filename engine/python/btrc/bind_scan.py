@@ -304,6 +304,26 @@ def has_top_tok(toks: list[str], targets: frozenset[str] | tuple[str, ...], allo
     return find_top_tok(toks, targets, allow_angle) >= 0
 
 
+def expand_type_macros(toks: list[str], macros: dict[str, str], words: frozenset[str], tag_kws: frozenset[str],
+                       known) -> list[str]:
+    """`toks` with each object-like macro that stands for C type words replaced by them, as glibc's
+    `__STD_TYPE __OFF_T_TYPE __off_t;` and musl's `typedef _Int64 off_t;` need. A macro that is in `known`, or
+    that stands for anything else, stays."""
+    def type_words(name: str, depth: int = 0) -> list[str]:
+        if name not in macros or name in known or depth > 16:
+            return []
+        out = []
+        for tok in C_TOKEN.findall(macros[name]):
+            if not (part := [tok] if tok in words or (out and out[-1] in tag_kws) else type_words(tok, depth + 1)):
+                return []
+            out += part
+        return out
+
+    if macros.keys().isdisjoint(toks):
+        return toks
+    return [word for tok in toks for word in type_words(tok) or (tok,)]
+
+
 def compile_objc_patterns(conv: Convention, objc_types: set[str]) -> tuple[re.Pattern, ...]:
     """Compiles handle regexes whose foreign C type is an Objective-C object type (`id`)."""
     return tuple(re.compile(h["pattern"]) for h in conv.handles if h.get("cType") in objc_types and h.get("pattern"))

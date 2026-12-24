@@ -11,7 +11,7 @@ import re
 from . import bind_handles as bhand
 from .bind_com import emit_cb_call, emit_com_call
 from .bind_rec import emit_record, is_id, norm_c_abi, resolve_params, resolve_scalar_result
-from .bind_report import check_bind
+from .bind_report import check_bind, dispatch_params
 from .bind_rules import format_c_abi, resolve_alias
 from .bind_valrec import emit_value_record, order_records, rec_tag_aliases, register_value_records
 from .conventions import C_ABI_RE, BindingError, ClassifiedModule, Convention, RawFunc, RawUnit, Surface
@@ -150,8 +150,11 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface,
                                       "cType": ahc, "noAggregate": f_b, "unify": t_b, "_synthetic": t_b})
         elif rec.get("array-handle-pattern") or rec.get("array-handle-c-type"):
             raise BindingError("E0144", f"record '{name}' array-handle-* requires array = true")
-        alt = "|".join(re.escape(n) for n in rec_tag_aliases(tag, unit))
-        extra_handles.append({**base, "pattern": f"^{c_pfx}(?:{alt})\\s*\\*$", "cType": f"{ct} *", "recTag": rtag})
+        names, c_tag = ([tag], None) if kw else rec_tag_aliases(tag, conv, unit)
+        pats = [("|".join(map(re.escape, names)), rtag)] + ([(re.escape(c_tag[1]), c_tag[0])] if c_tag else [])
+        for alt, tag_kw in pats:
+            extra_handles.append({**base, "pattern": f"^{c_pfx}(?:{alt})\\s*\\*$", "cType": f"{ct} *",
+                                  "recTag": tag_kw})
         if pat := rec.get("handle-pattern", ""):
             _compile_pat(pat, name)
             hc = norm_c_abi(rec.get("handle-c-type", f"{ct} *"), "handle-c-type")
@@ -176,8 +179,8 @@ def _enc_map(surf: Surface) -> dict[str, str]:
 
 
 def _objc_encoding(ret_t: str, params: list[dict], enc: dict[str, str], raw_ptr: str) -> str:
-    r = enc.get(ret_t, enc.get(raw_ptr, "@"))
-    return f"{r}@:{''.join(enc.get(p['type'], enc.get(raw_ptr, '@')) for p in params)}"
+    codes = (enc.get(p["type"]) or enc.get(p["c_type"]) or enc[raw_ptr] for p in params)
+    return f"{enc.get(ret_t, enc[raw_ptr])}@:{''.join(codes)}"
 
 
 def _eff_prefix(surf: Surface, realtime: bool, thread: str) -> str:
@@ -248,25 +251,13 @@ def _emit_callback(surf: Surface, conv: Convention, cb: dict, mod: ClassifiedMod
     check_bind(mode == "c" and not ctxless and not any(p["role"] == "context" for p in ps),
                f"callback '{name}' requires one parameter with role = 'context'")
     val_ps, eff = [p for p in ps if p["role"] != "context"], _eff_prefix(surf, rt, thread)
-    opt_t = surf.part("module", "optType")
-    fn_ps = [opt_t.format(inner=p["type"]) if p["role"] == "handle" else p["type"] for p in val_ps]
+    fn_ps, extra_p, wraps, disp_args = dispatch_params(surf, val_ps)
     fn_type = cp("fnType").format(effects=eff, ret=res_t, params=", ".join(fn_ps))
-    extra_p = "".join(f", {p.get('raw_type', p['type'])} {p['name']}" for p in val_ps)
-    pre_h, disp_args_l = [], []
-    for p in val_ps:
-        if p["role"] == "value":
-            disp_args_l.append(p["name"])
-        elif p["role"] == "view":
-            disp_args_l.append(wp("wrapHandle").format(type=p["type"], expr=p["name"]))
-        else:
-            cond = wp("condNonNull" if p.get("is_ptr", True) else "condNonZero").format(expr=p["name"])
-            pre_h.append(cp("cbWrapHandle").format(type=p["type"], name=p["name"], cond=cond))
-            disp_args_l.append(f"{p['name']}_h")
     disp_n, tramp_n = f"_disp_{name}", f"_tramp_{name}"
     disp = cp("dispFn").format(attrs=eff, raw_result=res_t, name=disp_n, ctx_type=fn_type, ctx_name="cb_handler",
-                               extra_params=extra_p, pre="".join(pre_h),
+                               extra_params=extra_p, pre=wraps,
                                ret_pfx="" if res_t == raw_void else cp("dispRetPfx"),
-                               callee="cb_handler", args=", ".join(disp_args_l))
+                               callee="cb_handler", args=disp_args)
     t_ps = ([cp("cbBlockCtx").format(name="blk_ctx")] if mode == "objcBlock" else []) + [
         (cp("cbCtx").format(c_type=p["c_type"], name=p["name"]) if p["role"] == "context"
          else cp("cbParam").format(c_type=p["c_type"], raw_type=p.get("raw_type", p["type"]), name=p["name"]))
@@ -296,7 +287,8 @@ def _emit_callback(surf: Surface, conv: Convention, cb: dict, mod: ClassifiedMod
 
 def _emit_multi_sink(surf: Surface, conv: Convention, kind: str, spec: dict, unit: RawUnit,
                      reserved: frozenset[str], scalar_types: frozenset[str],
-                     type_ranges: dict[str, tuple[int, int]], used_top: set[str]) -> tuple[list[str], dict]:
+                     type_ranges: dict[str, tuple[int, int]], used_top: set[str], valid_views: dict[str, str],
+                     handle_meta: dict[str, dict], used_views: set[str], mat_h) -> tuple[list[str], dict]:
     cp, raw_void, raw_ptr = lambda k: surf.part("cb", k), surf.part("module", "rawVoid"), surf.part("module", "rawPtr")
     name, is_objc = spec["name"], kind == "objc"
     check_bind(name in reserved or name in used_top, f"{kind} '{name}' collides with reserved or existing symbol")
@@ -332,21 +324,23 @@ def _emit_multi_sink(surf: Surface, conv: Convention, kind: str, spec: dict, uni
         c_res, res_t = resolve_scalar_result(c_res, res_t, conv, scalar_types, raw_void,
                                              f"{kind} '{name}.{mname}' result")
         ps = resolve_params(raw_ps or [], conv, surf, False, scalar_types, reserved,
-                            frozenset({"cb_hold", "self_obj", "cmd_sel"}))
-        fn_t = cp("fnType").format(effects=eff, ret=res_t, params=", ".join(p["type"] for p in ps))
+                            frozenset({"cb_hold", "self_obj", "cmd_sel"}), valid_views, handle_meta, used_views,
+                            False, True, mat_h)
+        fn_ps, extra_p, wraps, disp_args = dispatch_params(surf, ps)
+        fn_t = cp("fnType").format(effects=eff, ret=res_t, params=", ".join(fn_ps))
         h_fields.append(cp("holdField").format(type=fn_t, name=mname))
         h_params.append(f"{fn_t} {mname}")
         h_assigns.append(cp("holdAssign").format(name=mname))
         h_args.append(mname)
         disp_n, tramp_n = f"_disp_{name}_{mname}", f"_tramp_{name}_{mname}"
-        extra_p = "".join(f", {p['type']} {p['name']}" for p in ps)
         blocks.append(cp("dispFn").format(attrs=eff, raw_result=res_t, name=disp_n, ctx_type=holder,
-                                          ctx_name="cb_hold", extra_params=extra_p, pre="",
+                                          ctx_name="cb_hold", extra_params=extra_p, pre=wraps,
                                           ret_pfx="" if res_t == raw_void else cp("dispRetPfx"),
-                                          callee=f"cb_hold.{mname}", args=", ".join(p["name"] for p in ps)))
+                                          callee=f"cb_hold.{mname}", args=disp_args))
         t_head = ([cp("cbObjcSelf").format(name="self_obj"), cp("cbObjcCmd").format(name="cmd_sel")] if is_objc
                   else [cp("cbComSelf").format(name="self_obj")])
-        t_ps = t_head + [cp("cbParam").format(c_type=p["c_type"], raw_type=p["type"], name=p["name"]) for p in ps]
+        t_ps = t_head + [cp("cbParam").format(c_type=p["c_type"], raw_type=p.get("raw_type", p["type"]),
+                                              name=p["name"]) for p in ps]
         closed_r = _norm_closed(m.get("closed-value", ""), res_t == raw_void, surf)
         blocks.append(cp("trampDecl").format(c_result=c_res, fallback=closed_r, dispatch=disp_n, raw_result=res_t,
                                              name=tramp_n, params=", ".join(t_ps)))
@@ -423,7 +417,8 @@ def emit_extras(surf: Surface, conv: Convention, entry: dict, mod: ClassifiedMod
                                         views, handle_meta, mod.used_views, mat_h)
                          if key == "callbacks" else _emit_multi_sink(
                              surf, conv, "objc" if key == "delegates" else "com", it, unit, reserved, scalar_types,
-                             type_ranges, used_top) if key in ("delegates", "com-sinks") else emit_com_call(
+                             type_ranges, used_top, views, handle_meta, mod.used_views, mat_h)
+                         if key in ("delegates", "com-sinks") else emit_com_call(
                              surf, conv, it, scalar_types, reserved, handle_meta, views, mod.used_views,
                              signed_types, int_types, float_types, used_top, mod, unit))
             blocks.extend(bs)

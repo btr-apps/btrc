@@ -59,6 +59,26 @@ def wrap_opt_handle(surf: Surface, hname: str, is_ptr: bool, retain_sym: str,
     return wp("wrapOptHandle").format(type=hname, out=out, cond=cond, retain=ret, expr=expr)
 
 
+def dispatch_params(surf: Surface, params: list[dict]) -> tuple[list[str], str, str, str]:
+    """How a dispatch function passes foreign `params` on: `(handler types, raw parameters, wrapping code, arguments)`.
+
+    A foreign caller lends each handle for the call, so a counted one is retained before it is wrapped.
+    """
+    types, wraps, args = [], [], []
+    for p in params:
+        if p["role"] == "handle":
+            types.append(surf.part("module", "optType").format(inner=p["type"]))
+            args.append(f"{p['name']}_h")
+            wraps.append(wrap_opt_handle(surf, p["type"], p["is_ptr"], p["retain"], p["name"], args[-1],
+                                         bool(p["retain"])) + "\n")
+        else:
+            types.append(p["type"])
+            args.append(surf.part("wrapper", "wrapHandle").format(type=p["type"], expr=p["name"])
+                        if p["role"] == "view" else p["name"])
+    raw_ps = "".join(f", {p.get('raw_type', p['type'])} {p['name']}" for p in params)
+    return types, raw_ps, "".join(wraps), ", ".join(args)
+
+
 def valid_param_ov(pv) -> bool:
     if not isinstance(pv, str):
         return False

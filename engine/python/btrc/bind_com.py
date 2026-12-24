@@ -25,8 +25,10 @@ def emit_com_call(surf: Surface, conv: Convention, spec: dict, scalar_types: fro
     cp, wp, mp = (lambda k: surf.part("cb", k), lambda k: surf.part("wrapper", k), lambda k: surf.part("module", k))
     raw_void, raw_ptr, raw_u16, raw_byte = mp("rawVoid"), mp("rawPtr"), mp("rawU16"), mp("rawByte")
     ap, addr_t, rng_t = mp("abiParam"), mp("addrType"), mp("rangeType")
-    valrec_map = {tm["to"]: ct for ct, tm in conv.type_maps.items() if tm.get("valueRecord")}
+    valrec_map = {tm["to"]: tm["foreign"] for tm in conv.type_maps.values() if tm.get("valueRecord")}
     valrec_types = frozenset(valrec_map)
+    c_tok = conv.first_token("const_tok")
+    names_valrec = lambda ct, bt: conv.type_maps.get(brep.c_base_type(ct, c_tok), {}).get("to") == bt
     mat_h = lambda hn: bhand.materialize_conv_handle(hn, conv, mod, surf, handle_meta, unit, used_top, reserved)
     name, handle, slot = spec["name"], spec["handle"], spec["slot"]
     rt, res_null = bool(spec.get("realtime", False)), bool(spec.get("nullable", False))
@@ -71,7 +73,6 @@ def emit_com_call(surf: Surface, conv: Convention, spec: dict, scalar_types: fro
     raw_ps = [ap.format(c_type=cp("cVoidPtr"), raw_type=raw_ptr, name="target_raw")]
     safe_ps, args = [wp("param").format(type=handle, name="target")], ["target_raw"]
     decls, preps, outs, rep_ps, rt_h_guards, taken = [], [], [], [], [], set(reserved) | COM_FORBID
-    c_tok = conv.first_token("const_tok")
     for idx, p in enumerate(raw_in):
         check_bind(not isinstance(p, dict) or bool(set(p) - COM_PARAM_KEYS), f"com-call '{name}' invalid param entry")
         pn = p.get("name", f"arg{idx}")
@@ -90,7 +91,7 @@ def emit_com_call(surf: Surface, conv: Convention, spec: dict, scalar_types: fro
             if bt in valrec_map:
                 check_bind(nl, f"com-call '{name}.{pn}' value record cannot be nullable")
                 stars, bc, _, _ = brep.c_ptr_info(ct, c_tok)
-                check_bind(stars > 1 or (stars == 1 and not bc) or brep.c_base_type(ct, c_tok) != valrec_map[bt],
+                check_bind(stars > 1 or (stars == 1 and not bc) or not names_valrec(ct, bt),
                            f"com-call '{name}.{pn}' value record type '{ct}' mismatches '{valrec_map[bt]}'")
                 tpl = mp("abiPtrParam") if stars == 1 else ap
                 raw_ps.append(tpl.format(c_type=valrec_map[bt], raw_type=bt, name=pn))
@@ -174,7 +175,7 @@ def emit_com_call(surf: Surface, conv: Convention, spec: dict, scalar_types: fro
                 bt = p.get("type", "")
                 check_bind(stars != 1 or bc, f"com-call '{name}.{pn}' invalid out_scalar c-type '{ct}'")
                 if bt in valrec_map:
-                    check_bind(brep.c_base_type(ct, c_tok) != valrec_map[bt],
+                    check_bind(not names_valrec(ct, bt),
                                f"com-call '{name}.{pn}' out_scalar '{ct}' mismatches '{valrec_map[bt]}'")
                     rt_el, bt_o, h_ref, r_x = bt, bt, "", {"type": bt}
                     chk_o, tpl_o, abi_ct = "out_valrec", mp("abiOutStructParam"), valrec_map[bt]

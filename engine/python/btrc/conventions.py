@@ -283,6 +283,7 @@ def _group_declarations(declarations: list[Declaration],
     return grouped
 
 
+ANON_TAG = "__anon_"  # starts the tag that the readers give a record or enum that has none
 BTRC_TYPE_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:<[A-Za-z_][A-Za-z0-9_]*>)?\Z")
 DEC_INT_RE = re.compile(r"\A-?(?:0|[1-9][0-9]*)\Z")
 LINK_LIB_RE = re.compile(r"\A-l[A-Za-z0-9_][A-Za-z0-9_+-]*\Z")
@@ -370,6 +371,10 @@ def _extract_raw(head: Declaration, items: list[Declaration],
                 if rk == "sdk_path" and (entry.get("root") not in ("sdk", "abs")
                                          or not SDK_PAT_RE.match(entry.get("pattern", ""))):
                     raise LanguageError(f"{item.where}: rule '{item.name}' has invalid `sdk_path`")
+                names = [entry.get(k, "") for k in ("alias", "tag")]
+                if rk == "handle_macro" and not (all(map(is_id, entry.get("macros", "").split(","))) and all(
+                        "{name}" in n and is_id(n.replace("{name}", "x")) for n in names)):
+                    raise LanguageError(f"{item.where}: rule '{item.name}' has invalid `macros`, `alias` or `tag`")
                 if rk == "link_flags" and not _valid_link_flags(entry.get("flags", "")):
                     raise LanguageError(f"{item.where}: rule '{item.name}' has unsafe `link_flags`")
                 if rk == "status" and ((entry.get("check") and entry["check"] not in STATUS_CHECKS) or any(

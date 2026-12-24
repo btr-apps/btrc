@@ -9,7 +9,7 @@ from __future__ import annotations
 from . import bind_handles as bhand, bind_report as brep, bind_rules as br
 from .bind_rec import C_FIELD_RE, _reverse_c_type, check_scalar_type, is_id, norm_c_abi
 from .bind_report import check_bind
-from .conventions import BindingError, BoundParam, Convention, RawParam, RawTypeRef, RawUnit, Surface
+from .conventions import ANON_TAG, BindingError, BoundParam, Convention, RawParam, RawTypeRef, RawUnit, Surface
 
 VALREC_FORBID = ("alloc", "destroy", "release", "closes", "handle-pattern", "handle-c-type",
                  "view", "array", "array-handle-pattern", "array-handle-c-type")
@@ -117,19 +117,27 @@ def order_records(records: list[dict]) -> list[dict]:
     return [*ordered_vals, *(r for r in records if not r.get("by-value"))]
 
 
-def rec_tag_aliases(tag: str, unit: RawUnit | None) -> list[str]:
-    """Collects `tag` plus any underlying C typedef/struct/union tag aliases in `unit`."""
-    names, cur = [tag], tag
-    for _ in range(8):
-        if unit is None or (td := unit.types.get(cur)) is None:
+def rec_tag_aliases(name: str, conv: Convention, unit: RawUnit | None) -> tuple[list[str], tuple[str, str] | None]:
+    """Follows typedef `name` to the record it names: `(typedef names, (keyword, tag) or None)`.
+
+    A tag is in a namespace of its own (C11 6.2.3), so it is never one of the typedef names.
+    """
+    names, cur = [name], name
+    while unit is not None and (td := unit.types.get(cur)) is not None:
+        if td.kind in ("aggregate", "union_agg", "ptr_union"):
+            kw = conv.first_token("struct_kw" if td.kind == "aggregate" else "union_kw")
+            return names, ((kw, td.c_tag) if kw and td.c_tag else None)
+        tgt = td.target
+        if td.kind != "type_alias" or tgt is None or tgt.pointers or tgt.array_len is not None or tgt.fn_ptr:
             break
-        nxt = (td.target.base if td.kind == "type_alias" and td.target and td.target.pointers == 0
-               else (td.c_tag if td.c_tag and td.c_tag != cur else ""))
-        if not nxt or nxt in names:
+        if tgt.c_tag:
+            named = tgt.c_tag != conv.first_token("enum_kw") and not tgt.base.startswith(ANON_TAG)
+            return names, ((tgt.c_tag, tgt.base) if named else None)
+        if tgt.base in conv.type_maps or tgt.base in names:
             break
-        names.append(nxt)
-        cur = nxt
-    return names
+        names.append(tgt.base)
+        cur = tgt.base
+    return names, None
 
 
 def register_value_records(conv: Convention, entry: dict,
@@ -137,7 +145,6 @@ def register_value_records(conv: Convention, entry: dict,
     """Validates `by-value` records and registers each C type in `type_maps` with `valueRecord`."""
     tmaps, has_valrec = dict(conv.type_maps), False
     recs = entry.get("records", ())
-    st_kw, un_kw = conv.first_token("struct_kw"), conv.first_token("union_kw")
     for rec in recs:
         check_bind("by-value" in rec and type(rec["by-value"]) is not bool,
                    f"record '{rec['name']}' field 'by-value' must be boolean")
@@ -150,13 +157,9 @@ def register_value_records(conv: Convention, entry: dict,
                                               else f"by-value record '{name}' collides with C type '{ct}'"))
         vr_ent = {"foreign": ct, "to": name, "valueRecord": "t"}
         tmaps[ct] = vr_ent
-        if unit is not None and " " not in ct:
-            for al in rec_tag_aliases(ct, unit)[1:]:
-                td = unit.tags.get(al) or unit.types.get(al)
-                kw = un_kw if td and td.kind in ("union_agg", "ptr_union") else st_kw
-                tmaps.setdefault(al, vr_ent)
-                if kw:
-                    tmaps.setdefault(f"{kw} {al}", vr_ent)
+        names, tag = rec_tag_aliases(ct, conv, unit)
+        for alias in (*names[1:], *((" ".join(tag),) if tag else ())):
+            tmaps.setdefault(alias, vr_ent)
         has_valrec = True
     if has_valrec:
         order_records(list(recs))

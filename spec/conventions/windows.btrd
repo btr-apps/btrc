@@ -34,7 +34,7 @@ syntax nonnull;
 syntax struct_kw;
 @syntax("CONST")
 syntax const_kw;
-@syntax("__LONG32")
+@syntax("__LONG32", "__int64")
 syntax c_type_kw;
 @syntax("__forceinline")
 syntax storage;
@@ -42,13 +42,13 @@ syntax storage;
 syntax void_tok;
 @syntax("__MSABI_LONG")
 syntax int_macro;
-@syntax("__MINGW_TYPEDEF_AW", "__MINGW_NAME_AW", "DECLARE_HANDLE")
+@syntax("__MINGW_TYPEDEF_AW", "__MINGW_NAME_AW")
 syntax ignored;
 @syntax("WINAPI", "CALLBACK", "APIENTRY", "NTAPI", "STDAPICALLTYPE", "STDMETHODCALLTYPE",
 	"__stdcall", "__cdecl", "__fastcall", "DECLSPEC_IMPORT", "WINBASEAPI", "WINUSERAPI", "WINGDIAPI",
 	"WINADVAPI", "WINMMAPI", "WINCOMMDLGAPI", "WINSETUPAPI", "WINCRYPT32API", "WINHTTPAPI", "WINIMPM",
 	"WINSOCK_API_LINKAGE", "WSAAPI", "FAR", "NEAR",
-	"UNALIGNED", "_WConst_return", "__C89_NAMELESS", "NTSYSAPI", "NTSYSCALLAPI")
+	"UNALIGNED", "_WConst_return", "__MINGW_EXTENSION", "__C89_NAMELESS", "NTSYSAPI", "NTSYSCALLAPI")
 syntax bare_ignored;
 
 // Windows LLP64 scalar overrides (`long` is 32-bit on Windows) and Win32 typedefs.
@@ -132,6 +132,8 @@ typeMap w_wchar;
 typeMap w_wchar_t;
 @map(foreign = "__int64", to = "i64")
 typeMap w_int64;
+@map(foreign = "signed __int64", to = "i64")
+typeMap w_sint64;
 @map(foreign = "unsigned __int64", to = "u64")
 typeMap w_uint64;
 @map(foreign = "DWORD_PTR", to = "u64")
@@ -144,6 +146,10 @@ typeMap w_longlong;
 typeMap w_ulonglong;
 @map(foreign = "INTERNET_PORT", to = "u16")
 typeMap w_inet_port;
+
+// `DECLARE_HANDLE(HWND)` declares `typedef struct HWND__ *HWND`.
+@map(kind = "handle_macro", macros = "DECLARE_HANDLE", alias = "{name}", tag = "{name}__")
+rule win_declare_handle;
 
 // Windows text & handles (UTF-16LE `LPCWSTR` requires explicit `wide_text` override, rejected by default with E0144).
 @map(kind = "text", foreign = "LPCSTR", direction = "inp")
