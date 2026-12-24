@@ -8,7 +8,7 @@ import Library.Core.Map;
 import Library.Core.Math;
 import Library.Core.String;
 import Library.Core.StringBuilder;
-import Library.Core.Text.SyntaxTables;
+import Library.Core.Text.Escapes;
 import Library.Core.Text.UTF8;
 import Library.Core.Vector;
 
