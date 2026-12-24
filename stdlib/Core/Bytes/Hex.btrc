@@ -1,7 +1,6 @@
 //! Hex: RFC 4648 base16 encoding and decoding with branchless constant-time nibble conversion.
 
 import Library.Core.Bytes.ASCII;
-import Library.Core.Bytes.Bytes;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
@@ -75,7 +74,7 @@ public class Hex {
 			allValid &= okHi & okLo;
 		}
 		if (allValid == 0) {
-			Bytes.wipe(out);
+			out.wipe();
 			throw FormatError("invalid hexadecimal character");
 		}
 		return out;

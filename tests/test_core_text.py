@@ -792,13 +792,19 @@ void main() {
 	show(() => { four.copyRange(1, two, 0, 3); });
 	show(() => { four.copyRange(3, two, 0, 2); });
 	show(() => { four.copyRange(2, two, 0, 2); });
+	Vector<i64> list = [1, 2, 3, 4];
+	show(() => { list.slice(3, 1); });
+	show(() => { four.slice(0, 5); });
+	show(() => { text.slice(-1, 2); });
 }
 """), ["start 1 with count 4 is out of range for length 4", "fine",
         "start -1 with count 2 is out of range for length 4", "start 2 with count -1 is out of range for length 4",
         "start 9223372036854775807 with count 9223372036854775807 is out of range for length 4",
         "start 1 with count 4 is out of range for length 4",
         "start 9223372036854775807 with count 1 is out of range for length 4",
-        "start 0 with count 3 is out of range for length 2", "start 3 with count 2 is out of range for length 4", "fine"])
+        "start 0 with count 3 is out of range for length 2", "start 3 with count 2 is out of range for length 4", "fine",
+        "start 3 with count -2 is out of range for length 4", "start 0 with count 5 is out of range for length 4",
+        "start -1 with count 3 is out of range for length 4"])
 
 
     def test_the_error_of_a_copied_text_names_its_length(self):
