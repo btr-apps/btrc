@@ -44,7 +44,8 @@ def field_of(types: Types, place: Core) -> tuple[str, Sequence]:
     field, value = named.get("Field"), named.get("value")
     if not isinstance(field, Word) or not isinstance(value, Core):
         return "", ()
-    return field.text, next((each.fields[field.text] for each in types.chain(value.type) if field.text in each.fields), ())
+    name = field.text
+    return name, next((each.fields[name] for each in types.chain(value.type) if name in each.fields), ())
 
 
 def is_weak_expr(types: Types, core) -> bool:

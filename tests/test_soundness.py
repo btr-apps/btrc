@@ -85,7 +85,6 @@ class Soundness(Case):
 
     # Members of a base class
 
-    @unittest.expectedFailure  # E0107: '.' is ambiguous here
     def test_an_optional_object_has_the_members_of_its_base_classes(self):
         members = {"n": "3", "isEmpty": "false", "count": "4", "size()": "3", "far": "2", "isFar": "true"}
         for given, names in (("Derived? next = derived();", members), ("Derived? next = Holder().next;", members),
@@ -96,7 +95,7 @@ class Soundness(Case):
                     f"if (next != null) {{ Console.print(next.{name}); }}",
                     f"if (next != null && next.{name} == {members[name]}) {{ Console.print(next.{name}); }}",
                     f"if (next == null || next.{name} != {members[name]}) {{ }} else {{ Console.print(next.{name}); }}",
-                    f"if (next{'?' * name.endswith(')')}.{name} == {members[name]}) {{ Console.print({members[name]}); }}")),
+                    f"if (next{'?' * name.endswith(')')}.{name} == {members[name]}) {{ Console.print(\"{members[name]}\"); }}")),
                     before="""
         interface ICounts { i64 count { get; } }
         abstract class Farther { public i64 far = 2; public bool isFar { get => self.far == 2; } }

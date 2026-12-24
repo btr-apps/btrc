@@ -329,11 +329,7 @@ class Inference:
         """Puts each expression that the overload converts inside its @coercion features. One with
         none is a narrowed variable that is read as it is."""
         for value, conversion in core.converted:
-            made = value if conversion is not None else value.values[0]
-            for feature, types in conversion or []:
-                made = Core(feature, [made], value.word)
-                made.types = types
-                made.type = made.resolve(feature.result)[1]
+            made = value.values[0] if conversion is None else self.closures.wrap_implicit(value, conversion)
             core.values = [made if each is value else [made if one is value else one for one in each]
                            if isinstance(each, list) else each for each in core.values]
         core.converted = ()
