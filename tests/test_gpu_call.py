@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 import gpu_devices
+from btrc.ide import IdeWorkspace
 from test_gpu import ROOT, build
 from test_gpu_math import GpuCase
 
@@ -185,12 +186,14 @@ void tell(GpuCall call, string target) {
         return next((package / "build").rglob("*Kernels.c")).read_text()
 
     def test_the_program_has_the_shader_of_the_function_it_calls(self):
-        """And of no other function: `brighten` and `shade` aren't called, so nothing compiles them."""
+        """And of no other function: `brighten` and `shade` aren't called, so nothing compiles them. On Linux the program
+        has PTX too, for the CUDA device."""
         mine = "metal" if sys.platform == "darwin" else "spirv"
+        others = [] if sys.platform == "darwin" else ["ptx"]
         for system in ("", "macos" if sys.platform == "darwin" else "linux"):
             with self.subTest(system=system):
                 found, package = self.shaders("Gpu.call(clear, output)", system)
-                self.assertEqual([target for target, data in found.items() if data], [mine])
+                self.assertEqual([target for target, data in found.items() if data], [mine, *others])
                 self.assertNotIn(b"brighten", found[mine])
                 self.assertEqual(self.spots(package).count(f"{mine}__[] = {{ 0 }};"), 2)
                 path = package / f"clear.{mine}"
@@ -208,19 +211,20 @@ void tell(GpuCall call, string target) {
             self.assertIn(f"{target}__[] = {{ {', '.join(map(str, start))}, ", self.spots(package))
 
     def language(self, *lines: str) -> Path:
-        """The language, whose C target names these GPU targets for the shaders."""
+        """The language, whose C target and this system's name these GPU targets for the shaders."""
         folder = tempfile.TemporaryDirectory(prefix="btrc-gpu-language-")
         self.addCleanup(folder.cleanup)
         copy = Path(folder.name) / "spec"
         shutil.copytree(ROOT / "spec", copy)
-        path = copy / "targets" / "c" / "shaders.btrd"
-        text = path.read_text()
-        end = text.index("helper gpuShaders;")
-        start = text.rindex("@emit(", 0, end)
         arrays = "".join(f"static const unsigned char {name}__[] = {{{{ {{compiled.{name}:, {more}}} }}}};\\n" for name, more in lines)
         table = ", ".join(f'{{{{ \\"{name}\\", {name}__, sizeof {name}__ }}}}' for name, _ in lines)
-        path.write_text(text[:start] + f'@emit("{arrays}static const btrc__gpu_shader__ shaders__[] = {{{{ {table}, '
-                        "{{ NULL, NULL, 0U }} }};\")\n" + text[end:])
+        for file in ("c/shaders.btrd", "macos.btrd" if sys.platform == "darwin" else "linux.btrd"):
+            path = copy / "targets" / file
+            text = path.read_text()
+            end = text.index("helper gpuShaders;")
+            start = text.rindex("@emit(", 0, end)
+            path.write_text(text[:start] + f'@emit("{arrays}static const btrc__gpu_shader__ shaders__[] = {{{{ {table}, '
+                            "{{ NULL, NULL, 0U }} }};\")\n" + text[end:])
         return copy
 
     def test_a_program_can_have_the_shaders_of_two_targets(self):
@@ -235,10 +239,17 @@ void tell(GpuCall call, string target) {
     def test_what_the_other_target_cant_have_is_an_error_where_it_is(self):
         package = self.host("show(Gpu.call(shade, picture, smooth, 1.0));")
         only = self.language(("ptx", ""))
-        found = build(package, self.store, language=only).diagnostics
-        self.assertEqual([each.partition(" error ")[2] for each in found],
-                         ["E0143: target 'ptx' doesn't support '@gpu'"], found)
-        self.assertTrue(found[0].startswith("Kernels.btrc:26:1:"), found)
+        for check_only in (True, False):
+            found = build(package, self.store, language=only, check_only=check_only).diagnostics
+            self.assertEqual([each.partition(" error ")[2] for each in found],
+                             ["E0143: target 'ptx' doesn't support '@gpu'"], found)
+            self.assertTrue(found[0].startswith("Kernels.btrc:26:1:"), found)
+        editor = IdeWorkspace(package, self.store, only)
+        try:
+            self.assertEqual([(each["line"], each["code"]) for each in editor.diagnostics("Kernels.btrc")], [(26, "E0143")])
+            self.assertEqual(editor.diagnostics("Main.btrc"), [])
+        finally:
+            editor.shutdown()
 
 
 if __name__ == "__main__":

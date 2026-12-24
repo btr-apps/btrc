@@ -817,14 +817,14 @@ GpuDevice openSoftware(GpuLimits limits = GpuLimits()) {
 	return GpuDevice.create(sw, GpuAdapterInfo("software", "btrc", GpuBackendKind.Software, true, true, limits));
 }
 
-ShaderModule software(string name, GpuShaderStage stage, Vector<ShaderBindingInfo>? bindings = null, i32 x = 1, i32 y = 1, i32 z = 1, Vector<ShaderVariable>? inputs = null) {
+ShaderModule software(string name, GpuShaderStage stage, Vector<ShaderBindingInfo> bindings = [], i32 x = 1, i32 y = 1, i32 z = 1, Vector<ShaderVariable>? inputs = null) {
 	Vector<ShaderVariable>? outputs = stage == GpuShaderStage.Pixel ? [ShaderVariable(0)] : null;
 	return ShaderModule(ShaderFormat.Software, ShaderReflection(name, stage, workgroupX = x, workgroupY = y, workgroupZ = z, bindings = bindings, inputs = inputs, outputs = outputs));
 }
 
 Kernels softwareKernels() {
 	return Kernels(
-		software("pulled", GpuShaderStage.Vertex, null, 1, 1, 1, pulledInputs()), software("numbered", GpuShaderStage.Vertex), software("shaded", GpuShaderStage.Pixel),
+		software("pulled", GpuShaderStage.Vertex, inputs = pulledInputs()), software("numbered", GpuShaderStage.Vertex), software("shaded", GpuShaderStage.Pixel),
 		software("copyWords", GpuShaderStage.Compute, copyBindings()), software("paint", GpuShaderStage.Compute, paintBindings()),
 		software("copyWords", GpuShaderStage.Compute, copyBindings(), WIDE_X, WIDE_Y, WIDE_Z),
 		software("placed", GpuShaderStage.Vertex), software("tinted", GpuShaderStage.Pixel), software("mixed", GpuShaderStage.Pixel, mixedBindings())
