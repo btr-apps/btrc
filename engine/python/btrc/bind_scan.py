@@ -29,25 +29,19 @@ def strip_comments(text: str) -> str:
 
 def header_places(name: str, angled: bool, search_dirs: list[Path], near: Path | None = None,
                   conv: Convention | None = None, quote_dirs: list[Path] = (),
-                  is_sdk: bool = False, framework: str = "") -> list[tuple[Path, bool]]:
-    """Where a header can be, the first place first, and whether each is in the SDK. `framework` is the folder of the
-    framework whose header includes it."""
+                  is_sdk: bool = False, by: Path | None = None) -> list[tuple[Path, bool]]:
+    """Where a header can be, the first place first, and whether each is in the SDK. `by` is the header that includes
+    it: a rule can start at the folder around that one whose name ends with `within`."""
     own = [] if angled else [base for base in dict.fromkeys((near, *quote_dirs)) if base is not None]
     places, sdk = [(base / name, False) for base in (*own, *search_dirs)], os.environ.get("SDKROOT", "")
     for rule in conv.rules_of("sdk_path") if conv and is_sdk else ():
-        root = {"sdk": sdk, "abs": "/", "framework": framework}[rule["root"]]
+        around = (str(each) for each in reversed(by.parents if by else ()) if each.suffix == rule.get("within"))
+        root = {"sdk": sdk, "abs": "/"}.get(rule["root"]) or next(around, "")
         split = rule.get("split", "")
         if root and split in name:
             head, _, rest = name.partition(split) if split else ("", "", "")
             places.append((Path(root) / rule["pattern"].format(name=name, head=head, rest=rest), True))
     return places
-
-
-def resolve_header(name: str, is_sdk: bool, search_dirs: list[Path], near: Path | None = None,
-                   conv: Convention | None = None) -> Path | None:
-    """The first place that has a header."""
-    places = header_places(name, is_sdk, search_dirs, near, conv, is_sdk=is_sdk)
-    return next((path.resolve() for path, _ in places if path.is_file()), None)
 
 
 def skip_balanced(toks: list[str], pos: int, open_ch: str, close_ch: str) -> int:

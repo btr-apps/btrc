@@ -206,8 +206,10 @@ rule apple_sdk_fw_headers;
 @map(kind = "sdk_path", root = "sdk", split = "/", pattern = "System/Library/Frameworks/{head}.framework/Versions/A/Headers/{rest}")
 rule apple_sdk_fw_ver_headers;
 // The headers of a framework inside the one whose header asks for them, as `<HIServices/...>` in ApplicationServices.
-@map(kind = "sdk_path", root = "framework", split = "/", pattern = "Frameworks/{head}.framework/Headers/{rest}")
+@map(kind = "sdk_path", root = "inside", within = ".framework", split = "/", pattern = "Frameworks/{head}.framework/Headers/{rest}")
 rule apple_sdk_inner_fw_headers;
+@map(kind = "sdk_path", root = "sdk", split = "/", pattern = "System/Library/SubFrameworks/{head}.framework/Headers/{rest}")
+rule apple_sdk_sub_fw_headers;
 
 // Infallible Apple getters and retain/release helpers.
 @map(kind = "infallible", symbols = "CFStringGetLength,CFRetain,CFRelease,CFGetRetainCount,CFStringCreateWithCString,IOPSCopyPowerSourcesInfo,IOServiceGetMatchingService")

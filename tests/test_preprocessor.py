@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -25,6 +26,20 @@ if sys.platform == "darwin":
 OURS = ("__is_target_", "__has_ext", "_Pragma", "__clang_minor__", "_WIN32_WINNT", "__MSVCRT_VERSION__")
 # What depends on the flags or the exact version of a compiler, and isn't in the tables.
 FLAGS = re.compile(r"__(NO_INLINE|NO_MATH_ERRNO|PIC|PIE|pic|pie|VERSION|(clang|wasm)_\w+)__|__GCC_HAVE_DWARF2_CFI_ASM")
+
+
+def find_header(name: str, convention: conventions.Convention, folders=(), is_sdk: bool = True) -> Path:
+    """The first place that has a header."""
+    places = [path for path, _ in bind_scan.header_places(name, is_sdk, list(folders), None, convention, is_sdk=is_sdk)]
+    return next(path.resolve() for path in places if path.is_file())
+
+
+def read_c_headers(convention, headers: list[tuple[str, bool]], folders=(), type_ranges=None) -> conventions.RawUnit:
+    """What the binder's reader makes of headers, each with whether it is one of the SDK."""
+    reader = bind_c.CReader(convention, folders, type_ranges)
+    for name, is_sdk in headers:
+        reader.read_header(name, find_header(name, convention, folders, is_sdk), is_sdk)
+    return reader.unit
 
 
 @unittest.skipUnless(CLANG and "version 21." in subprocess.run([CLANG, "--version"], capture_output=True, text=True).stdout,
@@ -57,6 +72,7 @@ class Preprocessor(unittest.TestCase):
             table, says = self.macros(self.reader(target)), self.reader(target)
             says.macros.clear()
             says.text(self.clang(target, "", "-dM"))
+            says.text("#define __FLT_EVAL_METHOD__ " + self.clang(target, "__FLT_EVAL_METHOD__", "-P"))  # -dM leaves it out
             found = self.macros(says)
             for name, macro in table.items():
                 if macro[1] != [name] and not name.startswith(OURS):
@@ -104,17 +120,78 @@ class Preprocessor(unittest.TestCase):
                 self.assertEqual(" ".join(bind_scan.C_TOKEN.findall(says)).replace(" ;", ";"),
                                  " ".join(reader.toks).replace(" ;", ";").replace(";;", ";"), target)
 
+    def test_a_macro_is_replaced_where_the_compiler_replaces_it(self):
+        """C11 6.10.3: what is replaced again and what isn't, `#`, `##`, no argument, and any number of arguments."""
+        source = (
+            "#define NEXT(x) (x)\n#define LEVEL (LEVEL + 1)\n#define LOOP(a) LOOP(a) + NEXT\n#define SELF LOOP(SELF)\n"
+            "int a = NEXT(LEVEL) * NEXT(NEXT(LEVEL)), b = LOOP(LOOP)(1)(2), c = NEXT(LOOP(LOOP(3))), d = LOOP (SELF)(4);\n"
+            "#if NEXT(LEVEL) == 1 && NEXT(NEXT) == 0\nint painted;\n#endif\n"
+            "#define base 2\n#define plus(n) by(base * (n))\n#undef base\n#define base 3\n#define by(n) plus(n)\n"
+            "#define both base,1\n#define call(x) x(both)\n#define group (0,1)\n#define late plus\n#define none() int\n"
+            "#define put(x) x\n#define join3(x,y,z) x##y##z\n#define text(x) # x\n#define deep(x) text(x)\n"
+            "int e = plus(put(put(by)(0) + late)(1)) + by(by)(2), f = call(put)put(plus)group;\n"
+            "none() g[] = { join3(1,,), join3(,2,), join3(,,3), join3(4,5,), join3(,,), join3(7,8,9) };\n"
+            'char h[] = text(join3(a, b, c) "\\n" \'\\0\' @x) deep(join3(a, b, c)) text() deep(none() g) text((  a  ,b ));\n'
+            "#define object left ## right ## 1\n#define leftright1 object\nint object, put(object);\n"
+            '#define HAS_MORE(f, ...) f(__VA_ARGS__) __VA_OPT__(more(put(f), __VA_ARGS__) #__VA_ARGS__) end\n'
+            "HAS_MORE(a); HAS_MORE(a,); HAS_MORE(a, 1); HAS_MORE(a, 1, put(2)); HAS_MORE(put, );\n"
+            "#define many(...) #__VA_ARGS__\n#define SHOW(...) many(__VA_ARGS__) # __VA_ARGS__\nSHOW(first, put( second ) , 3); SHOW();\n"
+            "#define FAST\n#define IS defined FAST && !defined(SLOW)\n#if IS\nint fast;\n#endif\n"
+            '#define HERE __LINE__\n\n/* one\n#if 2\n*/ int i;\n#if __LINE__ == 44 && HERE == 44\nint line;\n#endif\n'
+            '#pragma push_macro("base")\n#undef base\n#define base 8\nint j = plus(1);\n#pragma pop_macro("base")\n'
+            'int k = plus(1);\n#pragma pop_macro("base")\n#pragma push_macro("gone")\n#define gone 1\n'
+            '#pragma pop_macro("gone")\n#ifdef gone\nint stays;\n#endif\n#\n#/* empty */\n# 7 "other.h"\nint l = base;\n'
+            "#if defined(ZERO) && (100 / ZERO) > 2\n#elif 1 ? 2 : (1 / 0)\nint unused;\n#endif\n"
+            "#if 1 || 1 / 0 || 0x7fffffffffffffff + 1\n#if !(0 && (1 % 0)) && (0 ? 1 << 99 : 1)\nint skipped;\n#endif\n#endif\n"
+            "#if defined(__FILE__) && defined __COUNTER__ && defined(__LINE__)\nint own;\n#endif\n")
+        for target in TRIPLES:
+            reader = self.reader(target)
+            reader.text(source)
+            says = re.sub(r"(?m)^#.*$", "", self.clang(target, source, "-P"))
+            self.assertEqual(" ".join(bind_scan.C_TOKEN.findall(says)), " ".join(reader.toks), target)
+
+    def test_a_header_with_another_name_includes_the_next_one(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folders = [Path(folder).resolve() / name for name in ("first", "second", "third")]
+            for path, text in (("first/api.h", "int first;\n#include <sys/more.h>\n"), ("second/api.h", "int second;\n"),
+                               ("second/sys/more.h", "int more;\n#include_next <api.h>\n"), ("third/api.h", "int third;\n")):
+                (Path(folder) / path).parent.mkdir(exist_ok=True, parents=True)
+                (Path(folder) / path).write_text(text)
+            reader, source = self.reader("linux", *folders), "#include <api.h>\n"
+            reader.text(source)
+            says = bind_scan.C_TOKEN.findall(self.clang("linux", source, "-P", *(f"-I{each}" for each in folders)))
+            self.assertEqual("int first ; int more ; int third ;", " ".join(says))
+            self.assertEqual("int first ; int more ; int third ;", " ".join(reader.toks).replace("; ;", ";"))
+
     def test_a_condition_that_cannot_be_decided_is_an_error(self):
-        for condition in ("1 +", "UNKNOWN(1)", "1 / 0", '"text"'):
-            with self.assertRaisesRegex(conventions.BindingError, re.escape(f"cannot decide '#if {condition}'")):
+        for condition in ("1 +", "UNKNOWN(1)", "1 / 0", '"text"', "1 && 1 / 0", "1 / 0 && 0", "0 ? 1 : 1 % 0", "__COUNTER__ == 0",
+                          "__FILE__", "__DATE__", "__LINE__ == \\\n2"):
+            with self.assertRaisesRegex(conventions.BindingError, re.escape(
+                    f"cannot decide '#if {condition}'".replace("\\\n", ""))):
                 self.reader("linux").text(f"#if {condition}\nint a;\n#endif\n")
+
+    def test_what_the_reader_cannot_follow_is_an_error(self):
+        """Never a guess: the lines after it would be another header's."""
+        doubled = "#define A0 1\n" + "".join(f"#define A{i + 1} A{i} && A{i}\n" for i in range(12))
+        for source, message in (
+                (doubled + "#if A12\n#endif\n", "cannot decide '#if A12': a macro takes more than 4096 steps"),
+                ("#include <no/such.h>\n", "there's no header for '#include <no/such.h>'"),
+                ("#if 1\n#error for no one\n#endif\n", "the header stops at '#error for no one'"),
+                ('#line 9 "a.h"\n#if __LINE__ == 9\n#endif\n', "cannot decide '#if __LINE__ == 9'")):
+            with self.assertRaisesRegex(conventions.BindingError, re.escape(message)):
+                self.reader("linux").text(source)
+        self.reader("linux").text("#if 0\n#error for no one\n#include <no/such.h>\n#endif\n#include <arm_neon.h>\n")
+        with tempfile.TemporaryDirectory() as folder:
+            (path := Path(folder).resolve() / "again.h").write_text('#include "again.h"\n#include "again.h"\n')
+            with self.assertRaisesRegex(conventions.BindingError, "again.h: more than 200 headers include one another"):
+                self.reader("linux").read("again.h", path)
 
     @unittest.skipUnless(sys.platform == "darwin" and os.environ.get("SDKROOT"), "reads the headers of macOS")
     def test_the_macros_after_a_header_are_the_ones_the_compiler_has(self):
         """Except for what depends on the compiler's own headers, which only the compiler has."""
         for header in ("stdio.h", "sys/socket.h", "CoreFoundation/CoreFoundation.h", "Metal/Metal.h"):
             reader, says = self.reader("macos"), self.reader("macos")
-            reader.read(header, bind_scan.resolve_header(header, True, [], conv=reader.conv))
+            reader.read(header, find_header(header, reader.conv))
             lines, own = self.clang("macos", f"#include <{header}>\n", "-dD", "-isysroot", os.environ["SDKROOT"]), True
             brought = {name for name, macro in reader.macros.items()
                        if macro[2] in ("ptrcheck.h", "stddef.h", "float.h")} | {
@@ -141,12 +218,72 @@ class ValuesOfMacros(unittest.TestCase):
         "enum { WRAPS = NEXT, AGAIN = NEXT + 3, BELOW = LOWEST < 0, IS_FAR = (FAR << 40) > 0, LESS = (TWO - 9) * 2 };\n"
         "#if NEXT\nenum { WIDE = 1 };\n#endif\n"  # a condition works with 64 bits
         "#define SUM (1) + (2)\nenum { SUMS = SUM * 2, SUMS_AGAIN = SUM * 2 };\n"
-        "#define TEXT_(x) #x\n#define TEXT(x) TEXT_(x)\n#define HEX (0x10)\nenum { SIXTEEN = HEX };\n")
+        "#define TEXT_(x) #x\n#define TEXT(x) TEXT_(x)\n#define HEX (0x10)\nenum { SIXTEEN = HEX };\n"
+        "#define SIZE 1\n#define COUNT SIZE\n#define LENGTH (COUNT)\n#define LESS_ (-COUNT - 1)\nenum { SHORT = LENGTH + LESS_ };\n"
+        "#undef SIZE\n#define SIZE 5\nenum { LONG = LENGTH, LOWER = LESS_, ZERO = 0 && 1 / 0, ONE_ = 1 || (0x7fffffff + 1) };\n")
     WORTH = {"FIRST": 4, "SECOND": 12, "THIRD": 14, "FOURTH": 7, "WRAPS": 0, "AGAIN": 3, "BELOW": 1, "IS_FAR": 1,
-             "LESS": -4, "WIDE": 1, "SUMS": 5, "SUMS_AGAIN": 5, "SIXTEEN": 16}
+             "LESS": -4, "WIDE": 1, "SUMS": 5, "SUMS_AGAIN": 5, "SIXTEEN": 16,
+             "SHORT": -1, "LONG": 5, "LOWER": -6, "ZERO": 0, "ONE_": 1}
+
+    @staticmethod
+    def readers():
+        """What makes a new reader."""
+        language = loader.load(ROOT / "spec")
+        ranges = {name: (each.lowest, each.highest) for name, each in language.types.items()
+                  if type(each.lowest) is int and type(each.highest) is int}
+        convention = conventions.load_conventions(language)["posix"]
+        return lambda: bind_c.CReader(convention, (), ranges)
+
+    @staticmethod
+    def header(random_: random.Random, number: int) -> str:
+        """Macros that use each other and change, and what they are worth in between."""
+        lines, pick = [], random_.choice
+        last = lambda below: pick([f"M{pick(range(below))}", f"F{number % 7}({pick(range(9))}, M{pick(range(below))})"]
+                                  if below else ["3", "0", "(1)", "2u", "'a'"])
+        bodies = ("{0}", "({0})", "({0} + {1})", "(-{0} - 1)", "{0} + {1}", "({0} * 2 > {1} ? {0} : {1})", "(({0}) & 7)",
+                  "{0} && {1}", "({0} || {1})", "(1 ? {0} : 1 / 0)", "({0} - {1} * 1L)", "(M{2} + 1)")
+        define = lambda i: f"#define M{i} " + pick(bodies[:11 + (i > 8)]).format(last(i), last(i), i)
+        lines += [f"#define F{number % 7}(a, b) " + pick(("(a + b)", "(b)", "a - (b)", "(b ? a : -a)")), *map(define, range(12))]
+        for use in range(14):
+            if random_.random() < 0.6:
+                lines += [f"#undef M{(changed := pick(range(12)))}", define(changed)]
+            name, used = f"V{number}_{use}", pick(range(12))
+            lines += [f"#if M{used} > {pick(range(4))}", f"enum {{ {name} = 1 }};", "#else", f"enum {{ {name} = 2 }};", "#endif"]
+            if used < 9:  # the others have their own name left in them, which is no constant
+                lines.append(f"enum {{ {name}_ = (M{used}) + 0 }};")
+        return "\n".join((*lines, *(f"#undef M{i}" for i in range(12)), f"#undef F{number % 7}", ""))
+
+    @unittest.skipUnless(shutil.which("cc"), "needs a C compiler")
+    def test_the_compiler_agrees_on_random_headers(self):
+        random_, all_of, checks, readers = random.Random(1), [], [], self.readers()
+        for number in range(300):
+            reader = readers()
+            reader.read_text(source := self.header(random_, number))
+            names = re.findall(rf"\bV{number}_\w+(?= =)", source)
+            self.assertEqual([], [name for name in names if name not in reader.unit.consts], source)
+            all_of.append(source)
+            checks += [f'_Static_assert({name} == {reader.unit.consts[name].value}, "{name}");' for name in sorted(set(names))]
+        ran = subprocess.run(["cc", "-std=c11", "-w", "-fsyntax-only", "-x", "c", "-"], capture_output=True, text=True,
+                             input="\n".join((*all_of, *checks, "")))
+        self.assertEqual((0, ""), (ran.returncode, ran.stderr[:2000]))
+        self.assertGreater(len(checks), 5000)
+
+    def test_a_constant_of_too_many_steps_says_so(self):
+        reader = self.readers()()
+        reader.read_text("#define A0 1\n" + "".join(f"#define A{i + 1} A{i} | A{i}\n" for i in range(12)))
+        self.assertEqual(("1", ""), (reader.unit.consts["A8"].value, reader.unit.consts["A12"].value))
+        self.assertEqual("a macro takes more than 4096 steps", reader.unit.consts["A12"].type_hint)
+
+    def test_a_type_of_another_width(self):
+        """glibc's `register_t` is an `int` with the width of a register."""
+        reader = self.readers()()
+        reader.read_text("typedef int word_t __attribute__ ((__mode__ (__word__)));\ntypedef unsigned int __attribute__((mode(HI))) half_t;\n"
+                         "typedef float quarter_t __attribute__((mode(HF)));\nint next(int mode);\n")
+        self.assertEqual({"word_t": "long", "half_t": "unsigned short", "quarter_t": "unbindable"},
+                         {name: each.target.raw if each.target else each.kind for name, each in reader.unit.types.items()})
 
     def test_a_value_lasts_until_a_macro_that_it_uses_changes(self):
-        reader = bind_c.CReader(conventions.load_conventions(loader.load(ROOT / "spec"))["posix"])
+        reader = self.readers()()
         reader.read_text(self.SOURCE)
         self.assertEqual({name: str(value) for name, value in self.WORTH.items()},
                          {name: each.value for name, each in reader.unit.consts.items() if name in self.WORTH})
@@ -163,7 +300,7 @@ class ValuesOfMacros(unittest.TestCase):
         uses = "".join(f"QUOTED_{i};\n" for i in range(len(quoted)))
         says = subprocess.run(["cc", "-E", "-P", "-x", "c", "-"], input=source + uses, capture_output=True, text=True,
                               check=True).stdout
-        reader = bind_c.CReader(conventions.load_conventions(loader.load(ROOT / "spec"))["posix"])
+        reader = self.readers()()
         reader.read_text(source)
         self.assertEqual([line.rstrip("; ") for line in says.splitlines() if line.strip()],
                          [reader.unit.consts[f"QUOTED_{i}"].value for i in range(len(quoted))])

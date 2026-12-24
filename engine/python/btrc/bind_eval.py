@@ -29,6 +29,8 @@ OPERATORS = {**LOGIC, **DIVIDE, "|": lambda l, r: l | r, "^": lambda l, r: l ^ r
 RANKS = {op: rank for rank, ops in enumerate((
     ("||",), ("&&",), ("|",), ("^",), ("&",), ("==", "!="), ("<", ">", "<=", ">="), ("<<", ">>"), ("+", "-"),
     ("*", "/", "%"))) for op in ops}
+UNDEFINED = "undefined"  # what a division by zero or an overflow gives: C refuses it only where it is evaluated
+NO_VALUE = (None, UNDEFINED)
 CHAR_ESC = {"n": 10, "r": 13, "t": 9, "\\": 92, "'": 39, '"': 34, "a": 7, "b": 8, "f": 12, "v": 11}
 
 
@@ -139,8 +141,8 @@ def convert_c_const(val: int, rng: tuple[int, int] | None, is_bool: bool = False
         return None
     lo, hi = rng
     if lo == 0 and hi > 0:
-        return None if val is None else val & hi, (3 if hi == 0xFFFFFFFFFFFFFFFF else (1 if hi == 0xFFFFFFFF else 0))
-    return None if val is None else (val - lo & hi - lo) + lo, 2 if hi > 0x7FFFFFFF else 0
+        return val if val in NO_VALUE else val & hi, (3 if hi == 0xFFFFFFFFFFFFFFFF else (1 if hi == 0xFFFFFFFF else 0))
+    return val if val in NO_VALUE else (val - lo & hi - lo) + lo, 2 if hi > 0x7FFFFFFF else 0
 
 
 def next_enum_val(val: int, k: int) -> tuple[int, int] | None:
@@ -261,22 +263,14 @@ def _uac(lk: int, rk: int) -> int:
                                     else (-2 if (-2 in (lk, rk) or 1 in (lk, rk)) else -1))
 
 
-def _wrap_int(val: int | None, k: int, strict: bool = False) -> tuple[int | None, int] | None:
-    if val is None:
-        return None, k
-    if k == 0:
-        return (val, 0) if -0x80000000 <= val <= 0x7FFFFFFF else None
-    if k == 1:
-        return val & 0xFFFFFFFF, 1
-    if k == 2:
-        return (val, 2) if -0x8000000000000000 <= val <= 0x7FFFFFFFFFFFFFFF else None
-    if k == 3:
-        return val & 0xFFFFFFFFFFFFFFFF, 3
-    if k == -2:
-        return None if (strict or val < 0 or val > 0xFFFFFFFF) else (val, -2)
-    if k == -1:
-        return None if (val < -0x80000000 or val > 0x7FFFFFFF) else (val, -1)
-    return val, k
+def _wrap_int(val: int | str | None, k: int, strict: bool = False) -> tuple[int | str | None, int]:
+    if val in NO_VALUE:
+        return val, k
+    half = 1 << (63 if k in (2, 3) else 31)
+    if k in (1, 3):
+        return val & 2 * half - 1, k
+    fits = not strict and 0 <= val < 2 * half if k == -2 else -half <= val < half
+    return val if fits else UNDEFINED, k
 
 
 def _apply(op: str, left, v: tuple[int | None, int]) -> tuple[int | None, int] | None:
@@ -285,22 +279,23 @@ def _apply(op: str, left, v: tuple[int | None, int]) -> tuple[int | None, int] |
         return None if left is None else convert_c_const(v[0], left)
     if op == ":":
         test, yes = left
-        return _wrap_int(None if test[0] is None else (yes if test[0] else v)[0], _uac(yes[1], v[1]))
+        return _wrap_int(test[0] if test[0] in NO_VALUE else (yes if test[0] else v)[0], _uac(yes[1], v[1]))
     if left is None:
-        if v[0] is None or op == "!":
-            return None if v[0] is None else int(v[0] == 0), 0 if op == "!" else v[1]
+        if v[0] in NO_VALUE or op == "!":
+            return v[0] if v[0] in NO_VALUE else int(v[0] == 0), 0 if op == "!" else v[1]
         return v if op == "+" else _wrap_int(-v[0] if op == "-" else ~v[0], v[1], True)
+    if op in ("&&", "||") and left[0] not in NO_VALUE and bool(left[0]) == (op == "||"):
+        return int(op == "||"), 0
     k = left[1] if op in ("<<", ">>") else _uac(left[1], v[1])
-    if None in (left[0], v[0]):
-        return None, 0 if op in LOGIC else k
+    values, kind = (left[0], v[0]), 0 if op in LOGIC else k
+    if (op in COMPARE or op in DIVIDE) and None not in values:  # these depend on the type that both operands take
+        values = _wrap_int(left[0], k)[0], _wrap_int(v[0], k)[0]
+    if UNDEFINED in values or None in values:
+        return UNDEFINED if UNDEFINED in values else None, kind
     if op in ("<<", ">>") and (not 0 <= v[0] < (64 if k in (2, 3) else 32)
-                               or (op == "<<" and k in (0, 2, -1) and left[0] < 0)):
-        return None
-    if op in COMPARE or op in DIVIDE:  # what these give depends on the type that both operands take
-        left, v = _wrap_int(left[0], k), _wrap_int(v[0], k)
-        if left is None or v is None or (op in DIVIDE and v[0] == 0):
-            return None
-    return _wrap_int(int(OPERATORS[op](left[0], v[0])), 0 if op in LOGIC else k)
+                               or (op == "<<" and k in (0, 2, -1) and left[0] < 0)) or op in DIVIDE and not values[1]:
+        return UNDEFINED, k
+    return _wrap_int(int(OPERATORS[op](*values)), kind)
 
 
 def eval_int_typed(expr: str | list[str], known: dict[str, int | tuple[int, int]],
@@ -358,7 +353,7 @@ def eval_int_typed(expr: str | list[str], known: dict[str, int | tuple[int, int]
             while v is not None and held and held[-1][0] >= rank:
                 v = _apply(*held.pop()[1:], v)
             if v is None or not op:
-                return None if held else v
+                return None if held or v is None or v[0] == UNDEFINED else v
             pos += 1
             if op != ")" or not held or held.pop()[1] != "(":
                 break

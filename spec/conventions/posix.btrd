@@ -78,6 +78,12 @@ rule posix_cstr_array;
 @map(kind = "out_array", elem = "int", count = "2")
 rule posix_out_array_2;
 
+// The widths that glibc gives a type with an attribute: `register_t` is as wide as a register, and so is a `long`.
+@map(kind = "mode", names = "word,__word__", of = "int", to = "long")
+rule posix_mode_word;
+@map(kind = "mode", names = "HI,__HI__", of = "int", to = "short")
+rule posix_mode_half;
+
 // POSIX `-1` + `errno` failure status check, excluding infallible getters.
 @map(kind = "status", types = "int", check = "errno", fail = "-1", consumes = "withOuts")
 rule posix_errno_int_status;

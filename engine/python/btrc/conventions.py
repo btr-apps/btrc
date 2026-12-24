@@ -229,6 +229,9 @@ class Convention:
 
     def compiled_for(self, target: Declaration, flags: list[str]) -> Convention:
         """The convention with the macros that a compiler for `target` has before the first line, `-D` flags too."""
+        for each in target.all("predefined"):
+            if wrong := [value for value in each.values if type(value) is not str or not MACRO_RE.match(value)]:
+                raise BindingError("E0144", f"{each.where}: @predefined takes macros as `-D` does, not '{wrong[0]}'")
         given = (*(text for each in target.all("predefined") for text in each.texts()),
                  *self.syntax.get("pp_true", ()), *(flag[2:] for flag in flags if flag.startswith("-D")))
         return replace(self, syntax={**self.syntax, "pp_true": given})
@@ -298,6 +301,7 @@ BTRC_TYPE_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:<[A-Za-z_][A-Za-z0-9_]*>)
 DEC_INT_RE = re.compile(r"\A-?(?:0|[1-9][0-9]*)\Z")
 LINK_LIB_RE = re.compile(r"\A-l[A-Za-z0-9_][A-Za-z0-9_.+-]*\Z")
 FW_NAME_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
+MACRO_RE = re.compile(r"\A[A-Za-z_]\w*(?:\([\w, .]*\))?(?:=.*)?\Z")
 SDK_PAT_RE = re.compile(r"\A(?:[^{}]|\{(?:name|head|rest)\})+\Z")
 OWN_KINDS = frozenset({"rc", "unique", "borrowed"})
 MEMORY_KINDS = frozenset({"", "readOnly", "readWrite"})
@@ -374,7 +378,7 @@ def _extract_raw(head: Declaration, items: list[Declaration],
                 if rk == "runtime_prelude" and any(
                         not is_id(s.strip()) for s in entry.get("symbols", "").split(",") if s.strip()):
                     raise LanguageError(f"{item.where}: invalid symbol in `runtime_prelude`")
-                if rk == "sdk_path" and (entry.get("root") not in ("sdk", "abs", "framework")
+                if rk == "sdk_path" and (entry.get("root") not in ("sdk", "abs", "inside")
                                          or not SDK_PAT_RE.match(entry.get("pattern", ""))):
                     raise LanguageError(f"{item.where}: rule '{item.name}' has invalid `sdk_path`")
                 names = [entry.get(k, "") for k in ("alias", "tag")]

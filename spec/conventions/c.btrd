@@ -63,6 +63,20 @@ syntax pp_defined;
 syntax pp_has_include;
 @syntax("__has_include_next")
 syntax pp_has_include_next;
+@syntax("error")
+syntax pp_error;
+@syntax("push_macro")
+syntax pp_push;
+@syntax("pop_macro")
+syntax pp_pop;
+@syntax("__LINE__")
+syntax pp_line;
+// Gives the lines after it other numbers.
+@syntax("line")
+syntax pp_number;
+// Defined where a plain `char` has no sign.
+@syntax("__CHAR_UNSIGNED__")
+syntax pp_char_unsigned;
 // What every C compiler that btrc uses defines by itself, as clang 21 does with -std=c11, each as `-D` takes it.
 // What depends on the system or the processor is in the target's `@predefined`. With -pedantic-errors an
 // extension counts only where it is a feature. What changes from line to line stands for itself.
@@ -73,13 +87,15 @@ syntax pp_has_include_next;
 	"__CLANG_ATOMIC_CHAR_LOCK_FREE=2", "__CLANG_ATOMIC_INT_LOCK_FREE=2", "__CLANG_ATOMIC_LLONG_LOCK_FREE=2",
 	"__CLANG_ATOMIC_LONG_LOCK_FREE=2", "__CLANG_ATOMIC_POINTER_LOCK_FREE=2", "__CLANG_ATOMIC_SHORT_LOCK_FREE=2",
 	"__CLANG_ATOMIC_WCHAR_T_LOCK_FREE=2", "__CONSTANT_CFSTRINGS__", "__COUNTER__=__COUNTER__",
+	"__BASE_FILE__=__BASE_FILE__", "__DATE__=__DATE__", "__INCLUDE_LEVEL__=__INCLUDE_LEVEL__", "__TIME__=__TIME__",
+	"__TIMESTAMP__=__TIMESTAMP__",
 	"__DBL_DECIMAL_DIG__=17", "__DBL_DENORM_MIN__=4.9406564584124654e-324", "__DBL_DIG__=15",
 	"__DBL_EPSILON__=2.2204460492503131e-16", "__DBL_HAS_DENORM__", "__DBL_HAS_INFINITY__", "__DBL_HAS_QUIET_NAN__",
 	"__DBL_MANT_DIG__=53", "__DBL_MAX_10_EXP__=308", "__DBL_MAX_EXP__=1024", "__DBL_MAX__=1.7976931348623157e+308",
 	"__DBL_MIN_10_EXP__=(-307)", "__DBL_MIN_EXP__=(-1021)", "__DBL_MIN__=2.2250738585072014e-308",
 	"__DBL_NORM_MAX__=1.7976931348623157e+308", "__DECIMAL_DIG__=__LDBL_DECIMAL_DIG__", "__FILE_NAME__=__FILE_NAME__",
 	"__FILE__=__FILE__", "__FINITE_MATH_ONLY__=0", "__FLT_DECIMAL_DIG__=9", "__FLT_DENORM_MIN__=1.40129846e-45F",
-	"__FLT_DIG__=6", "__FLT_EPSILON__=1.19209290e-7F", "__FLT_HAS_DENORM__", "__FLT_HAS_INFINITY__",
+	"__FLT_DIG__=6", "__FLT_EPSILON__=1.19209290e-7F", "__FLT_EVAL_METHOD__=0", "__FLT_HAS_DENORM__", "__FLT_HAS_INFINITY__",
 	"__FLT_HAS_QUIET_NAN__", "__FLT_MANT_DIG__=24", "__FLT_MAX_10_EXP__=38", "__FLT_MAX_EXP__=128",
 	"__FLT_MAX__=3.40282347e+38F", "__FLT_MIN_10_EXP__=(-37)", "__FLT_MIN_EXP__=(-125)",
 	"__FLT_MIN__=1.17549435e-38F", "__FLT_NORM_MAX__=3.40282347e+38F", "__FLT_RADIX__=2", "__FPCLASS_NEGINF=0x0004",
@@ -338,10 +354,22 @@ rule c_named_buffer_pair;
 @map(kind = "out_name", names = "out,result,outValue,outResult,outError,ret,outId,assertionID,existing")
 rule c_out_param_names;
 
-// A header that the compiler brings itself: what it adds once the system's own header of that name is read. glibc
-// leaves the limits of the integers to it.
+// The macros of a header that the compiler brings itself, after those of the system's own header of that name if
+// there is one. glibc leaves the limits of the integers to it.
 @map(kind = "compiler_header", header = "limits.h", text = "#define CHAR_BIT __CHAR_BIT__\n#define SCHAR_MAX __SCHAR_MAX__\n#define SHRT_MAX __SHRT_MAX__\n#define INT_MAX __INT_MAX__\n#define LONG_MAX __LONG_MAX__\n#define LLONG_MAX __LONG_LONG_MAX__\n#define SCHAR_MIN (-__SCHAR_MAX__ - 1)\n#define SHRT_MIN (-__SHRT_MAX__ - 1)\n#define INT_MIN (-__INT_MAX__ - 1)\n#define LONG_MIN (-__LONG_MAX__ - 1L)\n#define LLONG_MIN (-__LONG_LONG_MAX__ - 1LL)\n#define UCHAR_MAX (__SCHAR_MAX__ * 2 + 1)\n#define USHRT_MAX (__SHRT_MAX__ * 2 + 1)\n#define UINT_MAX (__INT_MAX__ * 2U + 1U)\n#define ULONG_MAX (__LONG_MAX__ * 2UL + 1UL)\n#define ULLONG_MAX (__LONG_LONG_MAX__ * 2ULL + 1ULL)\n#undef CHAR_MIN\n#undef CHAR_MAX\n#ifdef __CHAR_UNSIGNED__\n#define CHAR_MIN 0\n#define CHAR_MAX UCHAR_MAX\n#else\n#define CHAR_MIN SCHAR_MIN\n#define CHAR_MAX __SCHAR_MAX__\n#endif\n#if (defined(__GNU_LIBRARY__) && defined(__USE_GNU)) || defined(__BIONIC__)\n#define LONG_LONG_MAX __LONG_LONG_MAX__\n#define LONG_LONG_MIN (-__LONG_LONG_MAX__ - 1LL)\n#define ULONG_LONG_MAX (__LONG_LONG_MAX__ * 2ULL + 1ULL)\n#endif\n")
 rule c_limits_h;
+@map(kind = "compiler_header", header = "float.h", text = "#define FLT_EVAL_METHOD __FLT_EVAL_METHOD__\n#define FLT_ROUNDS (__builtin_flt_rounds())\n#define FLT_RADIX __FLT_RADIX__\n#define DECIMAL_DIG __DECIMAL_DIG__\n#define FLT_MANT_DIG __FLT_MANT_DIG__\n#define FLT_DIG __FLT_DIG__\n#define FLT_MIN_EXP __FLT_MIN_EXP__\n#define FLT_MIN_10_EXP __FLT_MIN_10_EXP__\n#define FLT_MAX_EXP __FLT_MAX_EXP__\n#define FLT_MAX_10_EXP __FLT_MAX_10_EXP__\n#define FLT_MAX __FLT_MAX__\n#define FLT_EPSILON __FLT_EPSILON__\n#define FLT_MIN __FLT_MIN__\n#define FLT_DECIMAL_DIG __FLT_DECIMAL_DIG__\n#define FLT_TRUE_MIN __FLT_DENORM_MIN__\n#define FLT_HAS_SUBNORM __FLT_HAS_DENORM__\n#define DBL_MANT_DIG __DBL_MANT_DIG__\n#define DBL_DIG __DBL_DIG__\n#define DBL_MIN_EXP __DBL_MIN_EXP__\n#define DBL_MIN_10_EXP __DBL_MIN_10_EXP__\n#define DBL_MAX_EXP __DBL_MAX_EXP__\n#define DBL_MAX_10_EXP __DBL_MAX_10_EXP__\n#define DBL_MAX __DBL_MAX__\n#define DBL_EPSILON __DBL_EPSILON__\n#define DBL_MIN __DBL_MIN__\n#define DBL_DECIMAL_DIG __DBL_DECIMAL_DIG__\n#define DBL_TRUE_MIN __DBL_DENORM_MIN__\n#define DBL_HAS_SUBNORM __DBL_HAS_DENORM__\n#define LDBL_MANT_DIG __LDBL_MANT_DIG__\n#define LDBL_DIG __LDBL_DIG__\n#define LDBL_MIN_EXP __LDBL_MIN_EXP__\n#define LDBL_MIN_10_EXP __LDBL_MIN_10_EXP__\n#define LDBL_MAX_EXP __LDBL_MAX_EXP__\n#define LDBL_MAX_10_EXP __LDBL_MAX_10_EXP__\n#define LDBL_MAX __LDBL_MAX__\n#define LDBL_EPSILON __LDBL_EPSILON__\n#define LDBL_MIN __LDBL_MIN__\n#define LDBL_DECIMAL_DIG __LDBL_DECIMAL_DIG__\n#define LDBL_TRUE_MIN __LDBL_DENORM_MIN__\n#define LDBL_HAS_SUBNORM __LDBL_HAS_DENORM__\n")
+rule c_float_h;
+@map(kind = "compiler_header", header = "stdarg.h", text = "#if !defined(__need___va_list) && !defined(__need_va_list) && !defined(__need_va_arg) && !defined(__need___va_copy) && !defined(__need_va_copy)\n#define va_start(ap, param) __builtin_va_start(ap, param)\n#define va_end(ap) __builtin_va_end(ap)\n#define va_arg(ap, type) __builtin_va_arg(ap, type)\n#define va_copy(dest, src) __builtin_va_copy(dest, src)\n#define __va_copy(d, s) __builtin_va_copy(d, s)\n#endif\n#undef __need___va_list\n#undef __need_va_list\n#undef __need_va_arg\n#undef __need___va_copy\n#undef __need_va_copy\n")
+rule c_stdarg_h;
+@map(kind = "compiler_header", header = "stdbool.h", text = "#define __bool_true_false_are_defined 1\n#define bool _Bool\n#define true 1\n#define false 0\n")
+rule c_stdbool_h;
+@map(kind = "compiler_header", header = "stddef.h", text = "#if !defined(__need_ptrdiff_t) && !defined(__need_size_t) && !defined(__need_rsize_t) && !defined(__need_wchar_t) && !defined(__need_max_align_t) && !defined(__need_offsetof) && !defined(__need_wint_t) && !defined(__need_NULL)\n#define __need_NULL\n#define __need_offsetof\n#endif\n#ifdef __need_NULL\n#undef NULL\n#define NULL ((void*)0)\n#endif\n#ifdef __need_offsetof\n#undef offsetof\n#define offsetof(t, d) __builtin_offsetof(t, d)\n#endif\n#undef __need_ptrdiff_t\n#undef __need_size_t\n#undef __need_rsize_t\n#undef __need_wchar_t\n#undef __need_max_align_t\n#undef __need_offsetof\n#undef __need_wint_t\n#undef __need_NULL\n")
+rule c_stddef_h;
+
+// More headers of the compiler itself. What they define, no binding can name, and an `#include` of one is no error.
+@map(kind = "compiler_header", header = "arm_acle.h,arm_neon.h,cpuid.h,emmintrin.h,immintrin.h,intrin.h,inttypes.h,iso646.h,mm_malloc.h,mmintrin.h,pmmintrin.h,ptrauth.h,ptrcheck.h,smmintrin.h,stdalign.h,stdatomic.h,stdckdint.h,stdint.h,stdnoreturn.h,tgmath.h,tmmintrin.h,unwind.h,varargs.h,wasm_simd128.h,wmmintrin.h,x86intrin.h,xmmintrin.h", text = "")
+rule c_compiler_headers;
 
 // Base SDK header search locations (relative to `$SDKROOT` or host `/usr/include`).
 @map(kind = "sdk_path", root = "sdk", pattern = "usr/include/{name}")
