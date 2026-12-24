@@ -1,7 +1,7 @@
 //! JpegWriter: writes a baseline (`SOF0`) JPEG from rows that arrive a few at a time.
 
 import Library.Core.Bytes.Bytes;
-import Library.Image.{Color, ColorProfile, ColorTables, Exif, Image, ImageHeaders, JpegBits, JpegBlockWriter, JpegDct, JpegTables, PixelTables};
+import Library.Image.{Color, ColorProfile, ColorSpace, Exif, Image, ImageHeaders, JpegBits, JpegBlockWriter, JpegDct, JpegTables, PixelFormat};
 
 const u8 JPEG_SAMP_1X1 = 0x11;
 const u8 JPEG_SAMP_2X2 = 0x22;
@@ -151,7 +151,7 @@ public class JpegWriter {
 
 	/// The profile of `img`. A JPEG without one is sRGB.
 	private static MemoryRange<u8>? profileOf(Image img, bool isGray) {
-		return img.colorSpace == ColorSpace.SRGB ? null : Color.profileFor(img, "JPEG", isGray);
+		return img.colorSpace == ColorSpace.SRGB ? null : img.profileFor("JPEG", isGray);
 	}
 
 	private void writeHeader() {
@@ -299,7 +299,7 @@ public class JpegWriter {
 		}
 		bool gray = rows.format == PixelFormat.Gray8;
 		MemoryRange<u8>? given = self.givenProfile;
-		Image img = given == null ? Color.forFile(rows) : rows;
+		Image img = given == null ? rows.forFile() : rows;
 		MemoryRange<u8>? icc = given == null ? JpegWriter.profileOf(img, gray) : given;
 		if (self.rowsTaken == 0) {
 			self.isGray = gray;
@@ -320,16 +320,18 @@ public class JpegWriter {
 			}
 		}
 		i64 stride = self.width * (gray ? 1 : 4);
+		MemoryRange<f32x4> pixels = MemoryRange.allocate<f32x4>(self.width);
 		for (i64 y = 0; y < img.height; y += 1) {
 			i64 to = self.bandRows * stride;
 			if (gray || img.format == PixelFormat.RGBA8) {
 				self.band.copyRange(to, img.bytes, y * stride, stride);
 			} else {
+				img.readRow(y, pixels);
 				for (i64 x = 0; x < self.width; x += 1) {
-					var (r, g, b, _) = img.getPixelRGBA8(x, y);
-					self.band[to + x * 4] = r;
-					self.band[to + x * 4 + 1] = g;
-					self.band[to + x * 4 + 2] = b;
+					Color color = Color.of(pixels[x]);
+					self.band[to + x * 4] = color.r;
+					self.band[to + x * 4 + 1] = color.g;
+					self.band[to + x * 4 + 2] = color.b;
 				}
 			}
 			self.bandRows += 1;

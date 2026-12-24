@@ -2,7 +2,7 @@
 
 import Library.Core.Bytes.Bytes;
 import Library.Core.Compression.Zlib;
-import Library.Image.{Color, ColorTables, Image, ImageHeaders, PixelTables, PngChunks, PngDecoder};
+import Library.Image.{ColorSpace, Image, ImageHeaders, PixelFormat, PngChunks, PngDecoder};
 
 /// Public PNG encoder scanline filter selection strategy.
 public enum PngFilterMode : u8 { None = 0, Sub = 1, Up = 2, Average = 3, Paeth = 4, Adaptive = 5 }
@@ -66,29 +66,18 @@ public class PngCodec {
 		return score;
 	}
 
-	/// Encodes an `RGBA8`, `RGB8`, `Gray8` or `RGBA16` image into a PNG byte stream that says what its colors are: with an
+	/// Encodes an image of 8 or 16 bits into a PNG byte stream that says what its colors are: with an
 	/// `sRGB` or `cICP` chunk or a profile. XYZ, Oklab and 8-bit linear light are converted first, to sRGB or Display P3.
 	/// An image that is stored sideways is turned.
 	public static MemoryRange<u8> encode(Image image, PngFilterMode filterMode = PngFilterMode.Adaptive) {
-		Image img = Color.forFile(image.upright());
-		PngColorType colorType = PngColorType.RGBA;
-		i64 bpp = 4;
-		switch (img.format) {
-			case PixelFormat.RGBA8:
-				colorType = PngColorType.RGBA;
-				bpp = 4;
-			case PixelFormat.RGB8:
-				colorType = PngColorType.RGB;
-				bpp = 3;
-			case PixelFormat.Gray8:
-				colorType = PngColorType.Gray;
-				bpp = 1;
-			case PixelFormat.RGBA16:
-				colorType = PngColorType.RGBA;
-				bpp = 8;
-			default:
-				throw InvalidArgumentError(f"PngCodec.encode writes RGBA8, RGB8, Gray8 and RGBA16, not {pixelFormatName(img.format)}: convert the image with toRGBA8 or toRGBA16");
+		Image img = image.upright().forFile();
+		PixelFormat format = img.format;
+		if (format.isFloat || format.isBlueFirst) {
+			throw InvalidArgumentError(f"a PNG has whole numbers of 8 or 16 bits with red first, not {format.name}: convert the image with toRGBA8 or toRGBA16");
 		}
+		PngColorType colorType = format.channels == 1 ? PngColorType.Gray : (format.channels == 2 ? PngColorType.GrayAlpha : (format.channels == 3 ? PngColorType.RGB : PngColorType.RGBA));
+		bool isDeep = format.bitDepth == 16;
+		i64 bpp = format.bytesPerPixel;
 		i64 w = img.width;
 		i64 h = img.height;
 		i64 rowBytes = w * bpp;
@@ -96,7 +85,7 @@ public class PngCodec {
 		MemoryRange<u8> raw = MemoryRange.allocate<u8>(scanlineLen * h);
 		MemoryRange<u8> cand = MemoryRange.allocate<u8>(rowBytes);
 		MemoryRange<u8> bestBuf = MemoryRange.allocate<u8>(rowBytes);
-		Vector<MemoryRange<u8>> swapped = [MemoryRange.allocate<u8>(bpp == 8 ? rowBytes : 0), MemoryRange.allocate<u8>(bpp == 8 ? rowBytes : 0)];
+		Vector<MemoryRange<u8>> swapped = [MemoryRange.allocate<u8>(isDeep ? rowBytes : 0), MemoryRange.allocate<u8>(isDeep ? rowBytes : 0)];
 		Vector<PngWireFilter> allFilters = [PngWireFilter.None, PngWireFilter.Sub, PngWireFilter.Up, PngWireFilter.Average, PngWireFilter.Paeth];
 		PngWireFilter? fixedFilter = PngCodec.fixedWireFilter(filterMode);
 
@@ -104,7 +93,7 @@ public class PngCodec {
 			bool hasPrev = y > 0;
 			MemoryRange<u8> cur = img.bytes.slice(y * rowBytes, rowBytes);
 			MemoryRange<u8> prev = hasPrev ? img.bytes.slice((y - 1) * rowBytes, rowBytes) : cur;
-			if (bpp == 8) {
+			if (isDeep) {
 				// A file has the high byte of 16 bits first.
 				prev = swapped[(y + 1) % 2];
 				cur = swapped[y % 2];
@@ -137,7 +126,7 @@ public class PngCodec {
 		MemoryRange<u8> idat = Zlib.compress(raw);
 		ByteBuffer out = ByteBuffer(idat.length + 64);
 		out.writeBytes(PngSignature(PNG_SIG_HI, PNG_SIG_LO).encode());
-		PngIhdr ihdr = PngIhdr(u32(w), u32(h), bpp == 8 ? u8(16) : u8(8), u8(colorType), 0, 0, 0);
+		PngIhdr ihdr = PngIhdr(u32(w), u32(h), isDeep ? u8(16) : u8(8), u8(colorType), 0, 0, 0);
 		writePngChunk(out, PngChunkType.IHDR, ihdr.encode());
 		PngColor.write(out, img);
 		writePngChunk(out, PngChunkType.IDAT, idat);

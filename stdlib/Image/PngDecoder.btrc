@@ -1,7 +1,7 @@
 //! PngDecoder: reads every kind of PNG: 1 to 16 bits per sample, gray, RGB, palette and alpha, interlaced or not.
 
 import Library.Core.Bytes.{Bytes, CRC32, CodecOps};
-import Library.Image.{ColorProfile, ColorTables, DecodeLimit, DecodedRows, Exif, Image, ImageHeaders, PixelTables, PngChunks, PngRows};
+import Library.Image.{ColorProfile, ColorSpace, DecodeLimit, DecodedRows, Exif, Image, ImageHeaders, PixelFormat, PngChunks, PngRows};
 
 /// Deflate makes at most this many bytes of one: a copy of 258 bytes takes 2 bits.
 const i64 DEFLATE_MAX_RATIO = 1032;
@@ -419,7 +419,7 @@ class PngDecoder {
 
 	/// Whether a row of the image has the same bytes as in the file.
 	private bool isStoredAsShown { get {
-		return !self.isInterlaced && self.depth == 8 && self.colorType != PngColorType.Indexed && self.channels == pixelFormatBytesPerPixel(self.format);
+		return !self.isInterlaced && self.depth == 8 && self.colorType != PngColorType.Indexed && self.channels == self.format.bytesPerPixel;
 	} }
 
 	/// Reads the row `row` of a pass into the image. `two` has room for it and the one above it, or none if `isStoredAsShown`.
@@ -439,7 +439,7 @@ class PngDecoder {
 	/// `row` rows of that one. Each missing pixel gets the color of the nearest one to the left and above that is there: rows with
 	/// some pixels are widened, and those with none are the same as the one above.
 	private void fillMissing(i64 first, i64 row, i64 end, Image image) {
-		i64 size = pixelFormatBytesPerPixel(image.format);
+		i64 size = image.format.bytesPerPixel;
 		i64 stride = image.strideBytes;
 		MemoryRange<u8> pixels = image.bytes;
 		// The passes before `first` have a pixel in every `acrossStep`th column of every `downStep`th row. The odd ones add the
@@ -482,7 +482,7 @@ class PngDecoder {
 	/// Writes a row of a pass into the image's row `y`.
 	private void putRow(MemoryRange<u8> row, i64 columns, PngPass pass, i64 y, Image image) {
 		MemoryRange<u8> out = image.bytes;
-		i64 bpp = pixelFormatBytesPerPixel(image.format);
+		i64 bpp = image.format.bytesPerPixel;
 		i64 to = (y * self.width + pass.x) * bpp;
 		i64 channels = self.channels;
 		bool isColor = self.colorType == PngColorType.RGB || self.colorType == PngColorType.RGBA;

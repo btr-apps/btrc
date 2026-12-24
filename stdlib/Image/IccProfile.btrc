@@ -2,7 +2,7 @@
 
 import Library.Core.Bytes.{Bytes, CodecOps};
 import Library.Core.Text.UTF8;
-import Library.Image.{ColorProfile, ColorTables, ImageHeaders};
+import Library.Image.{ColorProfile, ColorSpace, ImageHeaders};
 
 /// ICC.1 fixed header size (`128` bytes), tag-count offset (`132`), and safety bounds.
 const i64 ICC_HEADER_SIZE = 128;

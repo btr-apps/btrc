@@ -2,7 +2,7 @@
 //! full or reduced size, and lossless ones (`SOF3`) to their samples.
 
 import Library.Core.Bytes.{Bytes, CodecOps};
-import Library.Image.{ColorProfile, ColorTables, DecodeLimit, DecodedRows, Exif, ExifTables, Image, ImageHeaders, InkTable, JpegBands, JpegBits, JpegFrame, JpegLossless, JpegPixels, JpegReader, JpegScan, JpegTables, PixelTables};
+import Library.Image.{ColorProfile, ColorSpace, DecodeLimit, DecodedRows, Exif, ExifTables, Image, ImageHeaders, InkTable, JpegBands, JpegBits, JpegFrame, JpegLossless, JpegPixels, JpegReader, JpegScan, JpegTables, PixelFormat};
 
 const u8 JPEG_SOF1 = 0xC1;
 const u8 JPEG_SOF5 = 0xC5;
@@ -517,7 +517,7 @@ class JpegDecoder {
 			limit.take(JpegBlocks.bytesFor(frame));
 		}
 		InkTable? inks = self.inks(frame, limit);
-		Image image = Image.allocateRGBA8(width, height, ColorSpace.SRGB, maxBytes);
+		Image image = Image.allocate(width, height, PixelFormat.RGBA8, ColorSpace.SRGB, maxBytes);
 		JpegBands bands = JpegBands(frame, self.storedColors(frame), inks, dim, image.bytes);
 		if (isOneScan) {
 			bands.decode(self.startScan(frame));

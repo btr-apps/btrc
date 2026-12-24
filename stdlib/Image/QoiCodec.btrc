@@ -1,7 +1,7 @@
 //! QoiCodec: pure-btrc Quite OK Image (QOI v1.0) lossless encoder and decoder.
 
 import Library.Core.Bytes.{Bytes, CodecOps};
-import Library.Image.{Color, ColorTables, DecodeLimit, DecodedRows, Image, ImageHeaders, PixelTables};
+import Library.Image.{ColorSpace, DecodeLimit, DecodedRows, Image, ImageHeaders, PixelFormat};
 
 /// QOI v1.0 wire constants.
 const u32 QOI_MAGIC = 0x716F6966;
@@ -27,7 +27,7 @@ public class QoiCodec {
 		bool known = image.colorSpace != null || image.profile != null;
 		if (known && image.colorSpace != ColorSpace.SRGB && image.colorSpace != ColorSpace.LinearSRGB) {
 			Image converted = Image.allocate(img.width, img.height, img.format, ColorSpace.SRGB, I64_MAX);
-			Color.convertInto(img, converted);
+			img.convertInto(converted);
 			img = converted;
 		}
 		u8 channels = 4;
