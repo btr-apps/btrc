@@ -12,6 +12,14 @@ public void checkWindows(Checks check, string top) {
 	checkAccess(check, top);
 	checkTimesAndPaths(check, top);
 	checkMark(check, top);
+	checkErrno(check);
+}
+
+/// The C library numbers its errors otherwise than Windows does. It shares these numbers with the other systems.
+void checkErrno(Checks check) {
+	check.that(SystemError.kindFromErrno(5) == SystemErrorKind.Other && SystemError.kindFromPlatform(ErrorPlatform.Win32, 5) == SystemErrorKind.PermissionDenied, "error 5 of the C library");
+	check.that(SystemError.kindFromErrno(13) == SystemErrorKind.PermissionDenied, "error 13 of the C library");
+	check.that(SystemError.fromErrno("open", 17, "file").message() == "open 'file': file already exists (code 17)", "the text of an error of the C library");
 }
 
 string output(string program, Vector<string> args) {

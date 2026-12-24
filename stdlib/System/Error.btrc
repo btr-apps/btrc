@@ -295,7 +295,7 @@ ErrorFacts osStatusError(i32 code) {
 		case TargetOs.Windows:
 			return posixError(code);
 		case TargetOs.Web:
-			// WASI has numbers of its own, and nothing that a web page can call gives one.
+			// `Other` is meant here. WASI numbers its errors in its own way (EINTR is 27), and no module for the web gives one.
 			return ErrorFacts(SystemErrorKind.Other, "UNKNOWN", "system error");
 	}
 }
