@@ -45,7 +45,7 @@ def header_places(name: str, angled: bool, search_dirs: list[Path], near: Path |
 
 
 def system_of_sdk(conv: Convention, target: str) -> str:
-    """The system whose headers are there: `target`, unless there's none of its own and a header that only another has."""
+    """The system whose headers are there: `target`, unless there's a header that only another's SDK has."""
     found = [each for rule in conv.rules_of("sdk_of") for each in [rule["systems"].split(",")]
              if any(path.is_file() for path, _ in header_places(rule["header"], True, (), None, conv, (), True))]
     return target if not found or any(target in each for each in found) else found[0][0]
