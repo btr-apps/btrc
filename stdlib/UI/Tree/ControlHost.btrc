@@ -225,12 +225,17 @@ public class ControlHost {
 				fill(node);
 			}
 		} catch (IError error) {
-			if (self.tree.isValid(node)) {
-				self.destroySubtree(node);
-			}
+			self.discard(node);
 			throw error;
 		}
 		return node;
+	}
+
+	/// Destroys `node` with all that is in it if it's still there, as after an error while it was filled.
+	void discard(Handle<View> node) {
+		if (self.tree.isValid(node)) {
+			self.destroySubtree(node);
+		}
 	}
 
 	/// Creates a node in both `ViewTree` and the bound backend.
