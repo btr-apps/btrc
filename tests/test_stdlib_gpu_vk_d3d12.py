@@ -75,7 +75,7 @@ void main() {
 \t\t);
 \t\trp = dev.createRenderPipelineFromDesc(rpd);
 \t\tcp = dev.createComputePipelineFromShader(cs, "vk-cs");
-\t\tsc = dev.createSwapchain(SwapchainDesc(64, 64, 120, GpuFormat.BGRA8Unorm, 3, GpuPresentMode.Fifo, GpuColorSpace.Srgb), 0);
+\t\tsc = dev.createSwapchain(SwapchainDesc(64, 64, 120, GpuFormat.BGRA8Unorm, 3, GpuPresentMode.Fifo, GpuColorSpace.Srgb));
 \t\tSwapchainFrame? frame = sc.acquireNextDrawable(0, 1000);
 \t\tGpuCommandEncoder enc = dev.createCommandEncoder("vk-frame");
 \t\tenc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(msaa.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0, 0, 0, color.id)], DepthStencilAttachmentDesc(depth.id)));
@@ -168,7 +168,7 @@ void main() {
 \t\t);
 \t\trp = d3d.createRenderPipelineFromDesc(rpd);
 \t\tcp = d3d.createComputePipelineFromShader(cs, "d3d-cs");
-\t\tsc = d3d.createSwapchain(SwapchainDesc(32, 32, 120, GpuFormat.BGRA8Unorm, 3, GpuPresentMode.Fifo, GpuColorSpace.Srgb), 0);
+\t\tsc = d3d.createSwapchain(SwapchainDesc(32, 32, 120, GpuFormat.BGRA8Unorm, 3, GpuPresentMode.Fifo, GpuColorSpace.Srgb));
 \t\tSwapchainFrame? frame = sc.acquireNextDrawable(0, 1000);
 \t\tGpuCommandEncoder enc = d3d.createCommandEncoder("d3d-frame");
 \t\tenc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(rt0.id), ColorAttachmentDesc(rt1.id)], DepthStencilAttachmentDesc(depth.id)));
@@ -643,67 +643,7 @@ handle macros;
 handle include;
 """
 
-# What LLVM makes of btrc's CUDA C for `mixCompute` and `spinCompute` above.
-LIVE_PTX = """.version 6.0
-.target sm_70
-.address_size 64
-.visible .entry mix(
-  .param .u64 mix_param_0,
-  .param .u64 mix_param_1,
-  .param .u32 mix_param_2
-)
-{
-  .reg .pred   %p<2>;
-  .reg .b32   %r<8>;
-  .reg .b64   %rd<8>;
-  ld.param.b64   %rd3, [mix_param_0];
-  ld.param.b64   %rd4, [mix_param_1];
-  cvta.to.global.u64   %rd5, %rd4;
-  cvta.to.global.u64   %rd6, %rd3;
-  ld.param.b32   %r2, [mix_param_2];
-  mov.u32   %r3, %ctaid.x;
-  mov.u32   %r4, %ntid.x;
-  mov.u32   %r5, %tid.x;
-  mad.lo.s32   %r1, %r3, %r4, %r5;
-  setp.ge.u32   %p1, %r1, %r2;
-  @%p1 bra   LBB0_2;
-  mul.wide.u32   %rd7, %r1, 4;
-  add.s64   %rd1, %rd5, %rd7;
-  add.s64   %rd2, %rd6, %rd7;
-  ld.global.b32   %r6, [%rd2];
-  mad.lo.s32   %r7, %r6, 3, %r1;
-  st.global.b32   [%rd1], %r7;
-LBB0_2:
-  ret;
-}
-.visible .entry spin(
-  .param .u64 spin_param_0
-)
-{
-  .reg .pred   %p<2>;
-  .reg .b32   %r<12>;
-  .reg .b64   %rd<5>;
-  ld.param.b64   %rd2, [spin_param_0];
-  cvta.to.global.u64   %rd1, %rd2;
-  mov.u32   %r7, %ctaid.x;
-  mov.u32   %r8, %ntid.x;
-  mov.u32   %r9, %tid.x;
-  mad.lo.s32   %r1, %r7, %r8, %r9;
-  mov.b32   %r10, 30000000;
-  mov.b32   %r11, %r1;
-LBB1_1:
-  mad.lo.s32   %r11, %r11, 246739401, -1796165862;
-  add.s32   %r10, %r10, -10;
-  setp.ne.b32   %p1, %r10, 0;
-  @%p1 bra   LBB1_1;
-  mul.wide.u32   %rd3, %r1, 4;
-  add.s64   %rd4, %rd1, %rd3;
-  st.global.b32   [%rd4], %r11;
-  ret;
-}
-"""
-
-# The same kernels for a toolkit's compiler.
+# `mixCompute` and `spinCompute` above for a toolkit's compiler.
 LIVE_CUDA_C = """extern "C" __global__ void mix(const unsigned int *src, unsigned int *dst, unsigned int count) {
 \tunsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
 \tif (i < count) { dst[i] = src[i] * 3 + i; }
@@ -716,12 +656,22 @@ extern "C" __global__ void spin(unsigned int *dst) {
 }
 """
 
-LIVE_CUDA_SRC = """import Library.GPU.CudaBackend;
+LIVE_CUDA_SRC = """import LiveCuda.Kernels;
+import Library.GPU.CudaBackend;
+import Library.GPU.ShaderCalls;
 import Library.System.Env;
 import Library.System.File;
 """ + LIVE_SCENES_SRC + """
-ShaderModule kernel(string name) {
-\treturn ShaderModule.fromEmbedded(ShaderFormat.Cuda, ShaderReflection(name, GpuShaderStage.Compute, 64), File.readBytes(Env.get("LIVE_PTX") || ""));
+/// The kernel that the program has for the device, or the one in the file that LIVE_PTX names.
+ShaderModule kernel(GpuDevice gpu, string name) {
+\tstring? file = Env.get("LIVE_PTX");
+\tif (file != null) {
+\t\treturn ShaderModule.fromEmbedded(ShaderFormat.Cuda, ShaderReflection(name, GpuShaderStage.Compute, 64), File.readBytes(file));
+\t}
+\tGpuBuffer any = gpu.createBuffer(256, BUFFER_USAGE_STORAGE); try {
+\t\tShaderCalls shaders = ShaderCalls(gpu);
+\t\treturn name == "mix" ? shaders.module(Gpu.call(mixCompute, any.argument(), any.argument(), 1)) : shaders.module(Gpu.call(spinCompute, any.argument()));
+\t} finally { any.close(); }
 }
 
 /// Leaves argument 0 of a kernel out.
@@ -746,10 +696,10 @@ void main() {
 \tGpuDevice cpu = openSoftware(); try {
 \tGpuDevice gpu = GpuDevice.fromBackend(CudaGpuBackend.open()); try {
 \t\tConsole.print(f"on {gpu.adapterInfo.name}");
-\t\tConsole.print(f"compute differs by {difference(runCompute(gpu, kernel("mix")), runCompute(cpu, ShaderModule.fromSoftware("mix", GpuShaderStage.Compute, 64)))}");
-\t\trunQueue(gpu, kernel("spin"));
-\t\trunWithoutArgument(gpu, kernel("mix"));
-\t\tConsole.print(f"allocations in 20 frames: {countFrames(gpu, kernel("mix"), null, null, null, 0)}");
+\t\tConsole.print(f"compute differs by {difference(runCompute(gpu, kernel(gpu, "mix")), runCompute(cpu, ShaderModule.fromSoftware("mix", GpuShaderStage.Compute, 64)))}");
+\t\trunQueue(gpu, kernel(gpu, "spin"));
+\t\trunWithoutArgument(gpu, kernel(gpu, "mix"));
+\t\tConsole.print(f"allocations in 20 frames: {countFrames(gpu, kernel(gpu, "mix"), null, null, null, 0)}");
 \t} finally { gpu.close(); } } finally { cpu.close(); }
 }
 """
@@ -789,8 +739,8 @@ def compile_cuda(source: str) -> str | None:
 @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a GPU")
 class GpuLinuxLiveTests(unittest.TestCase):
     def test_cuda_gpu_agrees_with_the_software_device(self):
-        """The compute scenes of the Vulkan test on CUDA, linked with NVIDIA's driver and no Vulkan."""
-        self.check_cuda(LIVE_PTX)
+        """The compute scenes of the Vulkan test on CUDA: the driver compiles the PTX that btrc put in the program."""
+        self.check_cuda()
 
     def test_ptx_of_the_cuda_toolkit_computes_the_same(self):
         ptx = compile_cuda(LIVE_CUDA_C)
@@ -798,20 +748,21 @@ class GpuLinuxLiveTests(unittest.TestCase):
             self.skipTest("found no CUDA Toolkit, and this test has never run with one")
         self.check_cuda(ptx)
 
-    def check_cuda(self, kernels: str) -> None:
+    def check_cuda(self, kernels: str = "") -> None:
         driver = next((Path(d) for d in ("/run/opengl-driver/lib", "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib") if (Path(d) / "libcuda.so").is_file()), None)
         if driver is None:
             self.skipTest("found no NVIDIA driver with CUDA")
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
+            app = make_gpu_app(tmp, "LiveCuda", LIVE_CUDA_SRC)
+            (app / "Kernels.btrc").write_text(LIVE_KERNELS_SRC)
             ptx = tmp / "live.ptx"
             ptx.write_text(kernels)
-            app = make_gpu_app(tmp, "LiveCuda", LIVE_CUDA_SRC)
             with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(driver)}):
                 res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             if res.diagnostics:
                 raise RuntimeError("\n".join(map(str, res.diagnostics)))
-            env = {**os.environ, "LIVE_PTX": str(ptx), "LD_LIBRARY_PATH": str(driver)}
+            env = {**os.environ, **({"LIVE_PTX": str(ptx)} if kernels else {}), "LD_LIBRARY_PATH": str(driver)}
             proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=120, env=env)
         if "CUDA found no GPU" in proc.stderr:
             self.skipTest(proc.stderr.strip())

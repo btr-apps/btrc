@@ -1,0 +1,153 @@
+//! Task: work on a thread of its own, whose end, value and error another thread can wait for.
+
+import Library.Core.Error;
+import Library.Core.IError;
+import Library.Core.Math;
+import Library.Core.Memory.Memory;
+import Library.Core.Concurrency.Mutex;
+import Library.Core.Memory.Storage;
+import Library.Core.Concurrency.Thread;
+
+/// The thread of a task and the error that ended its work.
+class TaskThread {
+	private Ending ending = Ending();
+	private IError? error = null;
+
+	/// Starts the thread with `body`, which calls `run`.
+	@blocking(spawn) @allocates @send void start(@send Function<void()> body) {
+		if (!Thread.start(body, self.ending, self.ending.isOver)) {
+			throw StateError("failed to start thread");
+		}
+	}
+
+	/// Does the work of the thread, and keeps the error that ends it.
+	@send void run(@send Function<void()> work) {
+		self.ending.begin();
+		try {
+			work();
+		} catch (IError thrown) {
+			self.error = thrown;
+		}
+	}
+
+	@blocking(threadWait) @send bool wait(i64 nanos) {
+		return self.ending.wait(nanos);
+	}
+
+	/// Waits until the work has ended, and throws the error that ended it. A task that asks for its own end gets no answer.
+	@blocking(threadWait) @send void join() {
+		if (self.ending.wait(I64_MAX)) {
+			IError? thrown = self.error;
+			if (thrown != null) {
+				throw thrown;
+			}
+		}
+	}
+}
+
+/// Starts `work` on a new thread.
+@blocking(spawn) @allocates TaskThread threadFor(@send Function<void()> work) {
+	TaskThread made = TaskThread();
+	made.start(() => {
+		made.run(work);
+	});
+	return made;
+}
+
+/// Work on a thread of its own that produces a value of type `T`. `box` has room for the value, which the task's thread
+/// puts there.
+public class Task<T> {
+	private TaskThread thread;
+	private Storage<T> box;
+	private Mutex<bool> isTaken = Mutex<bool>(false);
+
+	Task(TaskThread thread, Storage<T> box) {
+		self.thread = thread;
+		self.box = box;
+	}
+
+	/// Waits until the task is over, unless the task itself lets go of this.
+	public ~Task() {
+		self.thread.wait(I64_MAX);
+	}
+
+	/// Starts `entry` on a new background thread.
+	@blocking(spawn) @allocates public static Task<T> start(@send Function<T()> entry) {
+		Storage<T> box = Storage.withRoom<T>(1);
+		return Task<T>(threadFor(() => {
+			box.begin(entry());
+		}), box);
+	}
+
+	/// Waits until the task is over, or until `nanos` nanoseconds have passed. Returns whether it is over: `join` returns at
+	/// once then.
+	@blocking(threadWait) @send public bool waitFor(i64 nanos) {
+		return self.thread.wait(nanos);
+	}
+
+	/// Waits for the task to complete, re-throwing any error from the worker thread, and returns its value. Each call
+	/// returns the same one, so an object can be in use elsewhere: `take` hands it over.
+	@blocking(threadWait) @send public T join() {
+		MutexGuard<bool> guard = self.finished();
+		return Memory.read(self.box.start, 0);
+	}
+
+	/// Waits as `join` does, and hands the value over: the caller has an object alone, and can pass it to a queue, a mutex
+	/// or another task. Only the first call returns it. A later one throws an error, and so does a later `join`.
+	///
+	/// ```btrc
+	/// void main() {
+	/// 	Task<Vector<i64>> squares = spawn(() => {
+	/// 		Vector<i64> made = [];
+	/// 		for (i64 i = 0; i < 4; i += 1) { made.push(i * i); }
+	/// 		return made;
+	/// 	});
+	/// 	Mutex<Vector<i64>> shared = Mutex<Vector<i64>>(squares.take());
+	/// 	Console.print(shared.lock().value[3]); // => 9
+	/// }
+	/// ```
+	@blocking(threadWait) @send @exclusive public T take() {
+		MutexGuard<bool> guard = self.finished();
+		guard.value = true;
+		return Memory.take(self.box.start, 0);
+	}
+
+	/// A guard for the value, which is there.
+	@blocking(threadWait) @send private MutexGuard<bool> finished() {
+		self.thread.join();
+		MutexGuard<bool> guard = self.isTaken.lock();
+		if (guard.value || self.box.count == 0) {
+			throw StateError(guard.value ? "the task's value was taken already" : "task produced no result");
+		}
+		return guard;
+	}
+}
+
+/// Work on a thread of its own that returns no value.
+public class VoidTask {
+	private TaskThread thread;
+
+	VoidTask(TaskThread thread) {
+		self.thread = thread;
+	}
+
+	/// Waits until the task is over, unless the task itself lets go of this.
+	public ~VoidTask() {
+		self.thread.wait(I64_MAX);
+	}
+
+	/// Starts `entry` on a new background thread.
+	@blocking(spawn) @allocates public static VoidTask start(@send Function<void()> entry) {
+		return VoidTask(threadFor(entry));
+	}
+
+	/// Waits until the task is over, or until `nanos` nanoseconds have passed. Returns whether it is over.
+	@blocking(threadWait) @send public bool waitFor(i64 nanos) {
+		return self.thread.wait(nanos);
+	}
+
+	/// Waits for the task to complete, re-throwing any error from the worker thread.
+	@blocking(threadWait) @send public void join() {
+		self.thread.join();
+	}
+}

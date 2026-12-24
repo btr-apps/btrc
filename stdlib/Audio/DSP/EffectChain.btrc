@@ -21,7 +21,7 @@
 import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.AudioProcessor;
 import Library.Audio.Realtime.PlanSwitch;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Collections.Handle;
 import Library.Core.Collections.HandleTable;
 
@@ -197,10 +197,11 @@ public class EffectChain {
 		if (self.table.remove(handle) == null) {
 			return false;
 		}
-		// In place: making another list could run a destructor that finds the stage half gone.
-		for (i64 i = self.activeStages.length - 1; i >= 0; i -= 1) {
+		for (i64 i = 0; i < self.activeStages.length; i += 1) {
 			if (self.activeStages[i].handle == handle) {
+				// The processor can end here, and its destructor can edit the chain, so this looks at no other stage.
 				self.activeStages.removeAt(i);
+				break;
 			}
 		}
 		self.publish();

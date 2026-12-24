@@ -1,4 +1,4 @@
-"""The TLS 1.3 record path allocates nothing once the handshake is over, as long as records keep their length.
+"""The TLS 1.3 record path allocates nothing once the handshake is over.
 
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests/test_stdlib_tls_records.py
 """
@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 PROBE = """//! Two ends of a TLS connection that is past its handshake, for tests/test_stdlib_tls_records.py.
 
+import Library.Core.Memory.Runtime;
 import Library.Crypto.ConstantTime;
 import Library.Net.{Socket, Tcp, TlsKeySchedule, TlsRecord, TlsWireTable, TlsWireTypes, Transport};
 
@@ -198,9 +199,9 @@ public class RecordProbe {
 				bool same = true;
 				for (i64 length = 0; length <= most; length += 1) {
 					record.fill(7);
-					i64 sealed = sender.seal(TlsContentType.ApplicationData, record, length);
-					var (kind, opened) = receiver.openRange(record, 0, sealed);
-					same = same && kind == u8(TlsContentType.ApplicationData) && opened == length && (length == 0 || record[5] == 7 && record[4 + length] == 7);
+					MemoryRange<u8> sealed = sender.seal(TlsContentType.ApplicationData, record, length);
+					var (kind, opened) = receiver.open(sealed);
+					same = same && kind == u8(TlsContentType.ApplicationData) && opened.length == length && (length == 0 || opened[0] == 7 && opened[length - 1] == 7);
 				}
 				return same ? Runtime.allocationCount() - before : -1;
 			} finally {
@@ -213,7 +214,8 @@ public class RecordProbe {
 }
 """
 
-MAIN = """import Library.Net.{RecordProbe, TlsWireTable, TlsWireTypes};
+MAIN = """import Library.Core.Memory.Runtime;
+import Library.Net.{RecordProbe, TlsWireTable, TlsWireTypes};
 
 void main() {
 	if (Runtime.arg(1) == "lengths") {
@@ -275,7 +277,5 @@ class TestRecordPath(LimitsTestCase):
             lines = self.lines(listener.getsockname()[1])
         self.assertEqual(lines, ["records 0, full 0, short 0, TCP 0 and 0", "in pieces 0"] * 3)
 
-    # Today ten writes of two full records and a shorter one make 20 views: a record whose length isn't that of the one before needs a new one.
-    @unittest.expectedFailure
     def test_nothing_is_allocated_for_records_of_different_lengths(self) -> None:
         self.assertEqual(self.lines("lengths"), ["0"])

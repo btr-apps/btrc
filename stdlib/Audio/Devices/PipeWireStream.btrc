@@ -11,7 +11,7 @@ import Library.Audio.Devices.LinuxAudioClock;
 import Library.Audio.Devices.PipeWireGraph;
 import Library.Audio.Devices.StreamProgress;
 import Library.Audio.Devices.Linux.RawPipeWire;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Data.JSON;
 import Library.Core.Text.UTF8;
 import Library.Core.Time.Clock;
@@ -490,7 +490,7 @@ class PipeWireLink {
 		SpaPodArray formats = SpaPodArray(1);
 		formats.set(0, format);
 		i64 all = PW_STREAM_FLAG_AUTOCONNECT() | PW_STREAM_FLAG_MAP_BUFFERS() | PW_STREAM_FLAG_RT_PROCESS() | PW_STREAM_FLAG_DONT_RECONNECT() | flags;
-		pw_stream_connect(made, i32(isInput ? SPA_DIRECTION_INPUT() : SPA_DIRECTION_OUTPUT()), u32(PW_ID_ANY()), u32(all), formats, 1);
+		pw_stream_connect(made, i32(isInput ? SPA_DIRECTION_INPUT() : SPA_DIRECTION_OUTPUT()), u32(PW_ID_ANY()), i32(all), formats, 1);
 		return made;
 	}
 

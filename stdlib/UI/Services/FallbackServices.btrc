@@ -38,20 +38,19 @@ class PlatformMenuItems {
 
 /// Portable non-macOS menu peer tracking separators, leaf enablement, and action callbacks.
 class PlatformMenuPeer {
-	string menuTitle;
+	string title;
 	Function<void(string)>? invokeCb;
 	PlatformMenuItems shown;
 	bool closedFlag = false;
 
 	PlatformMenuPeer(string title, Function<void(string)> onInvoke) {
-		self.menuTitle = title;
+		self.title = title;
 		self.invokeCb = onInvoke;
 		self.shown = PlatformMenuItems();
 	}
 
 	@inline @realtime bool isNative { get => false; }
 	i64 nativeItemCount { get => self.shown.ids.length; }
-	string title { get => self.menuTitle; }
 
 	/// Items for this menu, with none in them yet.
 	PlatformMenuItems newItems() {
@@ -96,31 +95,26 @@ class PlatformMenuPeer {
 
 /// Portable non-macOS tray peer preserving title, tooltip, symbol icon, and menu attachment state.
 class PlatformTrayPeer {
-	string curTitle;
-	string curTooltip;
+	string nativeTitle;
+	string nativeTooltip;
 	string curIcon;
-	bool menuAttached = false;
-	bool closedFlag = false;
+	bool hasNativeMenu = false;
 
 	PlatformTrayPeer(string title, string tooltip, string symbolIcon) {
-		self.curTitle = title;
-		self.curTooltip = tooltip;
+		self.nativeTitle = title;
+		self.nativeTooltip = tooltip;
 		self.curIcon = symbolIcon;
 	}
 
 	@inline @realtime bool isNative { get => false; }
-	@inline @realtime bool isClosed { get => self.closedFlag; }
-	string nativeTitle { get => self.curTitle; }
-	string nativeTooltip { get => self.curTooltip; }
-	bool hasNativeMenu { get => self.menuAttached; }
 	bool hasNativeIcon { get => !self.curIcon.isEmpty; }
 
 	void setTitle(string title) {
-		self.curTitle = title;
+		self.nativeTitle = title;
 	}
 
 	void setTooltip(string tooltip) {
-		self.curTooltip = tooltip;
+		self.nativeTooltip = tooltip;
 	}
 
 	void setSymbolIcon(string sfSymbol) {
@@ -128,10 +122,8 @@ class PlatformTrayPeer {
 	}
 
 	void setMenu(PlatformMenuPeer? menu) {
-		self.menuAttached = menu != null;
+		self.hasNativeMenu = menu != null;
 	}
 
-	@closes @noThrow void close() {
-		self.closedFlag = true;
-	}
+	@closes @noThrow void close() {}
 }

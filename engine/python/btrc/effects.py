@@ -9,8 +9,8 @@ and its per-parameter default helpers, so an edit that changes no summary checks
 from collections.abc import Iterable
 from functools import cache
 
-from . import groups, layout, releases
-from .flow_analysis import catches_all, declared, every, marked, origin
+from . import exclusive, groups, layout, releases
+from .flow_analysis import catches_all, declared, every, given, marked, origin
 from .inference import Core
 from .reader import covers
 from .symbol_table import CheckError, TypeParameter, UserType, Word
@@ -110,7 +110,8 @@ def shares(checker, name: str, seen: tuple[str, ...] = (), inside: bool = True) 
     types, wanted = checker.types, checker.language.box_effects
     if name in seen or name in checker.language.texts or name not in types or not types[name].reference_counted:
         return False
-    seen, given = (*seen, name), list(releases.arguments(types[name]))
+    seen = (*seen, name)
+    given = [] if exclusive.hands_over(types[name]) else list(releases.arguments(types[name]))
     if isinstance(types[name], TypeParameter):
         return True
     for each in releases.objects(types, name):
@@ -129,7 +130,7 @@ def shares(checker, name: str, seen: tuple[str, ...] = (), inside: bool = True) 
                     continue  # no one can use it, or the type has another function with the code for it
                 if function is None or not wanted <= set(function.get("forbids", ())):
                     return True
-                given += type.signature(function)
+                given += exclusive.passed(type, function)
     return inside and any(shares(checker, each, seen) for each in given)
 
 
@@ -213,9 +214,12 @@ def summarize(checker, declaration: Core) -> dict:
         vcalls: list[list] = []
         new = checker.object if node is declaration and own.get("constructor") else None
         limited = risk != "" and set(box_effs) & set(enforced)
+        alone = [each for at, each in enumerate(given(inner)) if at in own["exclusive_params"]] if (
+            node is declaration and own["exclusive_params"]) else ()
         reach = groups.Groups(checker, cache(lambda name: shares(checker, name) or types[name].native),
-                              cache(lambda name: shares(checker, name, inside=False)))
-        if limited or checker.has_lambdas:
+                              cache(lambda name: shares(checker, name, inside=False)), alone,
+                              node is declaration and own["exclusive"] == "result" and not checker.table.native)
+        if limited or checker.has_lambdas or checker.has_exclusive:
             reach.check(node)
         waiting: dict[str, set[tuple]] = {}  # the calls with what a thread uses, for each text
 
@@ -232,7 +236,7 @@ def summarize(checker, declaration: Core) -> dict:
             if why := danger(item):
                 waiting.setdefault(why, set()).add((*key[:4], origin(item.word), *key[4:]))
 
-        def record(found: Iterable[str], word: Word, label: str, is_caught: bool) -> None:
+        def record(found: Iterable[str], word: Word, label: str, is_caught: bool, hint: str = "") -> None:
             for eff in found:
                 if is_caught and eff == err_eff:
                     continue
@@ -243,7 +247,7 @@ def summarize(checker, declaration: Core) -> dict:
                     if any(each.otherwise == check for each in checker.language.features if each.otherwise):
                         raise CheckError(word.expansion.word, "E0136", "this index isn't proven to be in range, and "
                                          f"its check {why}: compare it with the length")
-                    raise CheckError(word, "E0136", f"'{label}' {why}")
+                    raise CheckError(word, "E0136", hint or f"'{label}' {why}")
 
         def unsure(name: str, forbids: Iterable[str], item: Core, is_caught: bool,
                    checked: Iterable[str] = enforced) -> None:
@@ -301,6 +305,10 @@ def summarize(checker, declaration: Core) -> dict:
                 walk(item.values[h_idx], is_caught)
                 walk(item.values[c_idx], is_caught)
                 return
+            if feat.endless and item not in checker.bounded:
+                proof = next(each.label for each in checker.language.features if each.proven == "loop")
+                record((feat.endless,), item.word, feat.label, is_caught, f"nothing shows that this '{feat.label}' ends: "
+                       f"compare a number that each round moves with a limit, or say why it ends with '{proof}(\"why\")'")
             if any(each.boxed for each in declared(item)):
                 record(cell_effs, item.word, feat.label, is_caught)
             if feat.kind not in effect_kinds and not {"Function", "TypeName"} & {*feat.declares} and (

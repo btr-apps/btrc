@@ -12,15 +12,15 @@ type AtomicCell<T : scalar>;
 AtomicCell<T> cell<T : scalar>(T value);
 
 /// Background task producing a value of type `T`, supplied by the prelude.
-@prelude(Library.Core.Task.Task)
+@prelude(Library.Core.Concurrency.Task.Task)
 type Task<T>;
 
 /// Background task with no return value, supplied by the prelude.
-@prelude(Library.Core.Task.VoidTask)
+@prelude(Library.Core.Concurrency.Task.VoidTask)
 type VoidTask;
 
 /// Multi-threaded iteration helper, supplied by the prelude.
-@prelude(Library.Core.Parallel.Parallel)
+@prelude(Library.Core.Concurrency.Parallel.Parallel)
 type Parallel;
 
 /// Marks a closure or function that any thread can run. It can't use what another thread can change:
@@ -34,6 +34,51 @@ type Parallel;
 /// knows that no other thread looks.
 @irreducible("@send") @forbids(sharedMut)
 Effect sendEffect();
+
+/// Hands an object over to the function: from the call on, only the function has it. A queue and a mutex take objects like
+/// this, because another thread changes them later.
+///
+/// ```btrc
+/// class Page {
+/// 	public string text = "";
+/// 	public Page() {}
+/// }
+///
+/// void main() {
+/// 	Mutex<Vector<Page>> pages = Mutex<Vector<Page>>([]);
+/// 	Page page = Page();
+/// 	page.text = "Lakes";
+/// 	pages.lock().value.push(page);
+/// 	MutexGuard<Vector<Page>> guard = pages.lock();
+/// 	for each in guard.value { Console.print(each.text); } // => Lakes
+/// }
+/// ```
+///
+/// What the caller gives has to be its own: an object that it made, or got through `@exclusive` itself, and that it
+/// has stored nowhere. After the call it can't use the object, or anything that leads to it (E0148). Text, and an object
+/// whose methods are all `@send`, can go on being used, because any thread can use those at any time.
+@irreducible("@exclusive parameter") @exclusive
+Parameter exclusiveParameter(Parameter parameter);
+
+/// Gives the caller an object that nothing else has, so any thread can change what it gets from the function. The function
+/// made the object, or got it through `@exclusive`.
+@irreducible("@exclusive member") @exclusive
+Member exclusiveMember(Member member);
+
+/// Says the same of a method of an interface.
+@irreducible("@exclusive signature") @exclusive
+Signature exclusiveSignature(Signature signature);
+
+/// Says the same of a function outside a type.
+@irreducible("@exclusive declaration") @exclusive
+Declaration exclusiveDeclaration(Declaration declaration);
+
+/// Gives the caller an object that belongs to `self`, as a mutex's value belongs to the guard: the caller has it alone as
+/// long as it uses `self` for nothing else, and can't store it, return it or give it to another thread (E0148). The type
+/// answers for that, so only a package with `native = true` can write it. A property's setter with it takes an object
+/// that is handed over.
+@native @irreducible("@exclusive(self) member") @contextual("self") @exclusive(receiver)
+Member exclusiveWithSelf(Member member);
 
 /// Constrains an enclosing generic type's type parameter to a category for one member:
 /// `@when(T : integer) public T add(T delta) { ... }`.

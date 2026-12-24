@@ -1,5 +1,6 @@
 //! HostLookup: one question to the system's resolver, which a caller can stop waiting for.
 
+import Library.Core.Concurrency.{Atomic, Task};
 import Library.Core.Bytes.Bytes;
 import Library.Net.HostResolver;
 import Library.Net.IpAddr;
@@ -9,25 +10,6 @@ import Library.Core.Time.Clock;
 const i64 HOST_IPV4_OFFSET = 4;
 const i64 HOST_IPV6_OFFSET = 8;
 const i64 HOST_SCOPE_OFFSET = 24;
-const i64 FIRST_PAUSE_NANOS = 50000;
-const i64 LONGEST_PAUSE_NANOS = 5000000;
-
-/// A resolver's answer. Nothing changes it once it is made, so one thread can hand it to another.
-class HostAddresses {
-	private Vector<SocketAddr> all;
-
-	HostAddresses(Vector<SocketAddr> all) {
-		self.all = all;
-	}
-
-	@send i64 length { get => self.all.length; }
-
-	/// The address at `index` with `port`, since a resolver knows nothing of ports.
-	@send SocketAddr at(i64 index, u16 port) {
-		SocketAddr found = self.all[index];
-		return SocketAddr(found.addr, port, found.scopeId);
-	}
-}
 
 /// Adds the address in `raw`, a whole `struct sockaddr_in` or `struct sockaddr_in6`, to `all` unless it is there already.
 void addHostAddress(Vector<SocketAddr> all, MemoryRange<u8> raw, bool isIpv6) {
@@ -41,53 +23,38 @@ void addHostAddress(Vector<SocketAddr> all, MemoryRange<u8> raw, bool isIpv6) {
 /// No system lets a program end `getaddrinfo` early, so a lookup with a deadline runs in a task. The task holds this object and this
 /// object holds the task until the system answers: a caller that gave up is gone by then, and the task's own thread cleans up.
 class HostLookup {
-	private Task<HostAddresses>? task = null;
-	private Atomic<bool> done = Atomic<bool>(false);
+	private const string host;
+	private Task<Vector<SocketAddr>>? task = null;
 
-	HostLookup() {}
-
-	@send void keep(Task<HostAddresses> task) {
-		self.task = task;
+	private HostLookup(string host) {
+		self.host = host;
 	}
 
-	@send void finish() {
-		self.done.set(true);
+	static HostLookup start(string host) {
+		HostLookup lookup = HostLookup(host);
+		lookup.task = spawn(() => lookup.ask());
+		return lookup;
 	}
 
-	@send bool isDone { get => self.done.get(); }
-
-	/// The answer or the system's error.
-	@send HostAddresses join() {
-		return self.task?.join() || HostAddresses(Vector<SocketAddr>());
+	@send private Vector<SocketAddr> ask() {
+		return osResolveHost(self.host);
 	}
-}
 
-HostLookup startHostLookup(string host) {
-	HostLookup lookup = HostLookup();
-	lookup.keep(spawn(() => {
-		try {
-			return osResolveHost(host);
-		} finally {
-			lookup.finish();
-		}
-	}));
-	return lookup;
+	/// The answer, or null if there is none after `nanos` nanoseconds. Throws the system's error.
+	Vector<SocketAddr>? waitFor(i64 nanos) {
+		Task<Vector<SocketAddr>>? task = self.task;
+		return task != null && task.waitFor(nanos) ? task.join() : null;
+	}
 }
 
 /// The addresses of `host` from the system's resolver, or a time-out once `deadlineNs`, a time of `Clock.monotonicNanos()`, has passed.
-HostAddresses lookUpHost(string host, i64? deadlineNs) {
+Vector<SocketAddr> lookUpHost(string host, i64? deadlineNs) {
 	if (deadlineNs == null) {
 		return osResolveHost(host);
 	}
-	HostLookup lookup = startHostLookup(host);
-	i64 pause = FIRST_PAUSE_NANOS;
-	while (!lookup.isDone) {
-		i64 left = deadlineNs - Clock.monotonicNanos();
-		if (left <= 0) {
-			throw PlatformError("getaddrinfo", path = host, kind = ErrorKind.TimedOut, detail = "looking up the name timed out");
-		}
-		Clock.sleepNanos(Math.min(pause, left));
-		pause = Math.min(pause * 2, LONGEST_PAUSE_NANOS);
+	Vector<SocketAddr>? found = HostLookup.start(host).waitFor(Math.max(0, deadlineNs - Clock.monotonicNanos()));
+	if (found == null) {
+		throw PlatformError("getaddrinfo", path = host, kind = ErrorKind.TimedOut, detail = "looking up the name timed out");
 	}
-	return lookup.join();
+	return found;
 }

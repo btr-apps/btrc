@@ -218,9 +218,9 @@ class Peer extends TlsHandshake {
 		try {
 			MemoryRange<u8> record = MemoryRange.allocate<u8>(5 + text.length + 17);
 			record.copyRange(5, text.toBytes(), 0, text.length);
-			i64 length = cipher.seal(TlsContentType.ApplicationData, record, text.length);
-			record[6] ^= 1;
-			self.raw.writeAll(record.slice(0, length));
+			MemoryRange<u8> sealed = cipher.seal(TlsContentType.ApplicationData, record, text.length);
+			sealed[6] ^= 1;
+			self.raw.writeAll(sealed);
 		} finally {
 			cipher.close();
 		}
@@ -592,7 +592,8 @@ string nameOf(TlsError error) {
 }
 """
 
-CLIENT = """import Library.Crypto.X509Identity;
+CLIENT = """import Library.Core.Memory.Runtime;
+import Library.Crypto.X509Identity;
 import Library.Net.{Tls, TlsConfig, TlsHandshake, TlsKeySchedule, TlsPeers, TlsRecord, TlsServer, TlsWireCodec, TlsWireTable, TlsWireTypes, Transport, TrustStore};
 import Library.System.File;
 
@@ -692,7 +693,8 @@ void main() {
 }
 """
 
-SERVER = """import Library.Net.{Tls, TlsConfig, TlsHandshake, TlsKeySchedule, TlsPeers, TlsRecord, TlsServer, TlsWireCodec, TlsWireTable, TlsWireTypes, Transport, TrustStore};
+SERVER = """import Library.Core.Memory.Runtime;
+import Library.Net.{Tls, TlsConfig, TlsHandshake, TlsKeySchedule, TlsPeers, TlsRecord, TlsServer, TlsWireCodec, TlsWireTable, TlsWireTypes, Transport, TrustStore};
 import Library.System.File;
 
 void run(string name, string twist, TlsServerConfig config) {

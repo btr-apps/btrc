@@ -5,12 +5,12 @@
 // exact literal range/precision checks work automatically via @range and @precision.
 
 /// 16-bit IEEE 754 binary16 floating-point number (5-bit exponent, 11-bit significand).
-@is(value, scalar, number, floating, plain, bitwise, structuralEq, gpuElement, gpuParam, gpuColor, IEquatable, IComparable)
+@is(value, scalar, number, floating, plain, bitwise, packed, structuralEq, gpuElement, gpuParam, gpuColor, IEquatable, IComparable)
 @range(-65504.0, 65504.0) @precision(11) @layout(2, 2)
 type f16;
 
 /// 16-bit brain floating-point number (8-bit exponent, 8-bit significand).
-@is(value, scalar, number, floating, plain, bitwise, structuralEq, gpuElement, gpuParam, IEquatable, IComparable)
+@is(value, scalar, number, floating, plain, bitwise, packed, structuralEq, gpuElement, gpuParam, IEquatable, IComparable)
 @range(-3.3895313892515355e38, 3.3895313892515355e38) @precision(8) @layout(2, 2)
 type bf16;
 
@@ -335,16 +335,18 @@ void writeBufferSet<T : gpuElement>(WriteBuffer<T> buffer, u32 index, T value);
 
 // Checked `@dsp` (realtime SIMD audio) and `@gpu(compute, vertex, pixel)` entry points and intrinsics.
 
-/// Realtime DSP guarantee: no throws, heap/arena allocations, blocking, shared mutable state, or GPU-only intrinsics.
+/// Realtime DSP guarantee: no throws, heap/arena allocations, blocking, shared mutable state, or GPU-only intrinsics,
+/// and every loop ends.
 /// It includes what `@send` promises, so any thread can call a `@dsp` function.
 @irreducible("@dsp")
-@forbids(throws, allocates, arena, blocks, sharedMut, gpuComputeOnly, gpuVertexOnly, gpuPixelOnly, gpuEntry)
+@forbids(throws, allocates, arena, blocks, unboundedLoop, sharedMut, gpuComputeOnly, gpuVertexOnly, gpuPixelOnly,
+	gpuEntry)
 Effect dspEffect();
 
 /// Optional `public` export marker on a `@gpu(...)` entry point.
 node GpuExport;
 
-@irreducible("public")
+@irreducible("public") @public
 GpuExport gpuPublic();
 
 /// A GPU shader entry-point parameter (host-shareable value or storage buffer only: no heap objects or `bool`).

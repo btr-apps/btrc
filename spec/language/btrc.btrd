@@ -43,52 +43,52 @@ node Block;
 type bool;
 
 /// An 8-bit signed integer.
-@is(value, scalar, number, integer, signed, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, IEquatable, IComparable)
+@is(value, scalar, number, integer, signed, plain, bitwise, packed, staticInit, structuralEq, gpuElement, gpuParam, IEquatable, IComparable)
 @range(-128, 127) @layout(1, 1)
 type i8;
 
 /// A 16-bit signed integer.
-@is(value, scalar, number, integer, signed, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, gpuColor, IEquatable, IComparable)
+@is(value, scalar, number, integer, signed, plain, bitwise, packed, staticInit, structuralEq, gpuElement, gpuParam, gpuColor, IEquatable, IComparable)
 @range(-32768, 32767) @layout(2, 2)
 type i16;
 
 /// A 32-bit signed integer.
-@is(value, scalar, number, integer, signed, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, gpuColor, gpuTexel, IEquatable, IComparable)
+@is(value, scalar, number, integer, signed, plain, bitwise, packed, staticInit, structuralEq, gpuElement, gpuParam, gpuColor, gpuTexel, IEquatable, IComparable)
 @range(-2147483648, 2147483647) @layout(4, 4)
 type i32;
 
 /// A 64-bit signed integer.
-@is(value, scalar, number, integer, signed, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, IEquatable, IComparable)
+@is(value, scalar, number, integer, signed, plain, bitwise, packed, staticInit, structuralEq, gpuElement, gpuParam, IEquatable, IComparable)
 @range(-9223372036854775808, 9223372036854775807) @layout(8, 8)
 type i64;
 
 /// A byte: an 8-bit unsigned integer.
-@is(value, scalar, number, integer, unsigned, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, IEquatable, IComparable)
+@is(value, scalar, number, integer, unsigned, plain, bitwise, packed, staticInit, structuralEq, gpuElement, gpuParam, IEquatable, IComparable)
 @range(0, 255) @layout(1, 1)
 type u8;
 
 /// A 16-bit unsigned integer.
-@is(value, scalar, number, integer, unsigned, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, gpuColor, IEquatable, IComparable)
+@is(value, scalar, number, integer, unsigned, plain, bitwise, packed, staticInit, structuralEq, gpuElement, gpuParam, gpuColor, IEquatable, IComparable)
 @range(0, 65535) @layout(2, 2)
 type u16;
 
 /// A 32-bit unsigned integer.
-@is(value, scalar, number, integer, unsigned, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, gpuColor, gpuTexel, IEquatable, IComparable)
+@is(value, scalar, number, integer, unsigned, plain, bitwise, packed, staticInit, structuralEq, gpuElement, gpuParam, gpuColor, gpuTexel, IEquatable, IComparable)
 @range(0, 4294967295) @layout(4, 4)
 type u32;
 
 /// A 64-bit unsigned integer.
-@is(value, scalar, number, integer, unsigned, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, IEquatable, IComparable)
+@is(value, scalar, number, integer, unsigned, plain, bitwise, packed, staticInit, structuralEq, gpuElement, gpuParam, IEquatable, IComparable)
 @range(0, 18446744073709551615) @layout(8, 8)
 type u64;
 
 /// A 32-bit floating-point number.
-@is(value, scalar, number, floating, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, gpuColor, gpuTexel, IEquatable, IComparable)
+@is(value, scalar, number, floating, plain, bitwise, packed, staticInit, structuralEq, gpuElement, gpuParam, gpuColor, gpuTexel, IEquatable, IComparable)
 @range(-3.4028234663852886e38, 3.4028234663852886e38) @precision(24) @layout(4, 4)
 type f32;
 
 /// A 64-bit floating-point number.
-@is(value, scalar, number, floating, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, IEquatable, IComparable)
+@is(value, scalar, number, floating, plain, bitwise, packed, staticInit, structuralEq, gpuElement, gpuParam, IEquatable, IComparable)
 @range(-1.7976931348623157e308, 1.7976931348623157e308) @precision(53) @layout(8, 8)
 type f64;
 
@@ -411,16 +411,23 @@ Statement ifElseIf(bool condition, @whenTrue(condition) Block then, @whenFalse(c
 
 /// Repeats the body while the condition holds.
 @irreducible("while (condition) body")
-Statement whileLoop(bool condition, @whenTrue(condition) @loop Block body);
+Statement whileLoop(bool condition, @whenTrue(condition) @loop(unboundedLoop) Block body);
 
 /// Runs the body, and repeats it while the condition holds.
 @irreducible("do body while (condition);")
-Statement doWhile(@loop Block body, bool condition);
+Statement doWhile(@loop(unboundedLoop) Block body, bool condition);
 
 /// Repeats the body while the condition holds, and runs `step` after each round, also after a
 /// `continue`.
 @irreducible("for (; condition; step) body")
-Statement forStep<T>(bool condition, @whenTrue(condition) T step, @whenTrue(condition) @loop Block body);
+Statement forStep<T>(bool condition, @whenTrue(condition) T step, @whenTrue(condition) @loop(unboundedLoop) Block body);
+
+/// Says why a loop ends that the compiler can't see an end of. Code with `@realtime` or `@dsp` needs a loop that ends: one
+/// that compares a number that each round moves with a limit, one over a collection or a range, or this one.
+///
+///     @proven("some thread always gets ahead") while (!self.head.trySet(seen, seen + 1)) { seen = self.head.get(); }
+@irreducible("@proven(reason) loop") @proven(loop)
+Statement provenLoop(String reason, Statement loop);
 
 /// Leaves the loop it is in.
 @irreducible("break;") @exits
@@ -450,7 +457,7 @@ T numberLiteral<T : number>(Number<T> digits);
 @irreducible("-digits")
 T negativeLiteral<T : number>(@negative Number<T> digits);
 
-/// A character in single quotes is its byte: `'a'` is 97.
+/// A character in single quotes is its byte: `'a'` is 97, and so is `'\u{61}'`.
 @irreducible("character")
 u8 characterLiteral(Character character);
 

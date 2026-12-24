@@ -1,9 +1,9 @@
 //! Measure: readings that can be missing. `null` means that nothing was measured, and is never shown or compared as `0`.
 
 import Library.Core.Data.JSON;
-import Library.Core.Runtime;
+import Library.Core.Memory.Runtime;
+import Library.Core.Time.Clock;
 import Library.System.ProcessMetrics;
-import Library.Testing.PlatformBridge;
 
 /// Readings of the clock, the heap and the process, each `null` when this target or runtime has none.
 ///
@@ -18,7 +18,7 @@ import Library.Testing.PlatformBridge;
 public class Measure {
 	/// A monotonic clock reading in nanoseconds, or `null` on a target whose clock only reads `0`.
 	public static i64? nanos() {
-		i64 now = platformMonotonicNanos();
+		i64 now = Clock.monotonicNanos();
 		return now > 0 ? now : null;
 	}
 
@@ -38,14 +38,9 @@ public class Measure {
 		return before != null && after != null ? Math.max(0, after - before) : null;
 	}
 
-	/// A reading as one plain number to store, where `-1` stands for a missing one. `stored` reads it back.
-	@inline @realtime public static i64 store(i64? value) {
-		return value != null ? Math.max(0, value) : -1;
-	}
-
-	/// The reading that `store` made a plain number of.
-	@inline @realtime public static i64? stored(i64 kept) {
-		return kept >= 0 ? kept : null;
+	/// Whether two readings are equal, or both missing.
+	@inline @realtime public static bool same(i64? one, i64? other) {
+		return one != null && other != null ? one == other : one == null && other == null;
 	}
 
 	/// The larger of two readings, or the one that isn't missing.

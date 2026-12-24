@@ -6,6 +6,7 @@
 //! Windows lists the inputs and the outputs of a sound card as devices of their own and doesn't say whether two share a
 //! clock, so an input always goes through the bridge that follows the output's.
 
+import Library.Core.Concurrency.Task;
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.AudioPurpose;
 import Library.Audio.Devices.DeviceBackend;
@@ -13,7 +14,7 @@ import Library.Audio.Devices.Windows.RawWasapi;
 import Library.Audio.Devices.Windows.RawWasapiAvrt;
 import Library.Audio.Devices.WasapiDevices;
 import Library.Audio.Devices.WasapiFormat;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Text.UTF8;
 
 /// Shortest time without a block after which the thread of a stream asks whether the device is still there.
@@ -218,11 +219,11 @@ class WasapiRequest {
 }
 
 /// An initialized client and how it runs.
-class WasapiOpened {
-	IAudioClient client;
+struct WasapiOpened {
+	const IAudioClient client;
 	/// Frames that the device moves at a time, and frames that the app gets at a time.
-	i64 period;
-	i64 block;
+	const i64 period;
+	const i64 block;
 
 	@send WasapiOpened(IAudioClient client, i64 period, i64 block) {
 		self.client = client;

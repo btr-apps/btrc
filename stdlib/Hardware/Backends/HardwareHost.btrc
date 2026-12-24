@@ -7,12 +7,12 @@ import Library.Hardware.Usb;
 
 /// Cross-platform hardware host delegating HID and USB enumeration/opening to the active OS backend.
 public class HardwareHost {
-	IHidProvider hidProv;
-	IUsbProvider usbProv;
+	public const IHidProvider hidProvider;
+	public const IUsbProvider usbProvider;
 
 	HardwareHost(IHidProvider hidProvider, IUsbProvider usbProvider) {
-		self.hidProv = hidProvider;
-		self.usbProv = usbProvider;
+		self.hidProvider = hidProvider;
+		self.usbProvider = usbProvider;
 	}
 
 	/// Returns the native OS `HardwareBackendKind` compiled for the current target.
@@ -40,26 +40,23 @@ public class HardwareHost {
 		return HardwareHost(hidProvider, usbProvider);
 	}
 
-	@inline @realtime public IHidProvider hidProvider { get => self.hidProv; }
-	@inline @realtime public IUsbProvider usbProvider { get => self.usbProv; }
-
 	/// Enumerates live HID devices through the active OS provider.
 	public Vector<HidDeviceInfo> enumerateHidDevices() {
-		return self.hidProv.enumerateDevices();
+		return self.hidProvider.enumerateDevices();
 	}
 
 	/// Enumerates live USB devices through the active OS provider.
 	public Vector<UsbDeviceInfo> enumerateUsbDevices() {
-		return self.usbProv.enumerateDevices();
+		return self.usbProvider.enumerateDevices();
 	}
 
 	/// Opens an owned `@closes` `HidDevice` through the active OS provider.
 	public HidDevice openHidDevice(HidDeviceInfo info) {
-		return self.hidProv.openDevice(info);
+		return self.hidProvider.openDevice(info);
 	}
 
 	/// Opens an owned `@closes` `UsbDevice` through the active OS provider.
 	public UsbDevice openUsbDevice(UsbDeviceInfo info) {
-		return self.usbProv.openDevice(info);
+		return self.usbProvider.openDevice(info);
 	}
 }

@@ -78,7 +78,7 @@ void main() {
 
     def test_the_memory_limit_is_for_what_is_in_use(self):
         lines = self.program("""
-import Library.Core.Runtime;
+import Library.Core.Memory.Runtime;
 
 /// Calls `frame` many times, and says how many worked.
 string calls(ScriptEngine engine, string source, i64 count = 20000) {
@@ -136,11 +136,11 @@ void main() {
 	Console.print(calls(host, "fn frame(t) { let text = read(); return len(text); }", 100));
 	Console.print(calls(host, "let all = []; fn frame(t) { push(all, read()); }", 100));
 
-	// A list that holds itself is in use until the cycle collector frees it.
+	// The engine frees a list that holds itself. Without that, the third script would have no room for its list.
 	ScriptEngine cycles = ScriptEngine();
 	string line = "let a = range(4000); a[0] = a; a = null; 1";
 	i64 done = 0;
-	for (i64 i = 0; i < 50; i += 1) { if (attempt(cycles, line) == "1") { done += 1; } Runtime.collectCycles(); }
+	for (i64 i = 0; i < 50; i += 1) { if (attempt(cycles, line) == "1") { done += 1; } }
 	Console.print(f"{done} cycles, {cycles.memoryItemsUsed} items in use");
 }
 """)

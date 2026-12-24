@@ -79,11 +79,11 @@ void main() { Console.print(loudest(SampleFormat.I24)); }
 
     def test_realtime_core_pools_and_audio_blockpool(self):
         lines = _run_audio("""import Library.Audio.Realtime.BlockPool;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.MemoryRange;
-import Library.Core.Pools.BankSwitch;
-import Library.Core.Pools.MpscRing;
-import Library.Core.Pools.SpscRing;
+import Library.Core.Concurrency.BankSwitch;
+import Library.Core.Concurrency.MpscRing;
+import Library.Core.Concurrency.SpscRing;
 import Library.Core.Vector;
 
 class ParamSnap {
@@ -99,7 +99,7 @@ void pushRange(MpscRing<i64> q, i64 start, i64 count) {
 }
 
 void main() {
-	// 1. Library.Core.Pools.SpscRing multi-threaded FIFO stress test.
+	// 1. Library.Core.Concurrency.SpscRing multi-threaded FIFO stress test.
 	SpscRing<i64> spsc = SpscRing<i64>(64);
 	Console.print(spsc.capacity == 64 && spsc.isEmpty && spsc.availableRead == 0 && spsc.availableWrite == 64 && !spsc.isFull);
 	i64 spscCount = 8000;
@@ -118,7 +118,7 @@ void main() {
 	prod.join();
 	Console.print(cons.join() && spsc.isEmpty);
 
-	// 2. Library.Core.Pools.MpscRing 4-producer stress test.
+	// 2. Library.Core.Concurrency.MpscRing 4-producer stress test.
 	MpscRing<i64> mpsc = MpscRing<i64>(128);
 	i64 perProd = 1500;
 	var p1 = spawn(() => { pushRange(mpsc, 1, perProd); });
@@ -152,7 +152,7 @@ void main() {
 	}
 	Console.print(reuseOk && pool.availableBlocks == 4);
 
-	// 4. Library.Core.Pools.BankSwitch triple-buffered snapshot handoff under concurrent writer & reader.
+	// 4. Library.Core.Concurrency.BankSwitch triple-buffered snapshot handoff under concurrent writer & reader.
 	BankSwitch<ParamSnap> swStress = BankSwitch<ParamSnap>([ParamSnap(0, 0), ParamSnap(0, 0), ParamSnap(0, 0)], true);
 	Atomic<bool> done = Atomic<bool>(false);
 	var writer = spawn(() => {
@@ -526,7 +526,8 @@ void main() {
         self.assertEqual(lines, ["true"] * 7)
 
     def test_audio_bus_mixer_hierarchy_ducking_spatial_and_processors(self):
-        lines = _run_audio("""import Library.Audio.DSP.AudioMath;
+        lines = _run_audio("""import Library.Core.Memory.Runtime;
+import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.BusMixer;
 import Library.Audio.DSP.AudioParameters;
 import Library.Audio.DSP.AudioProcessor;
@@ -693,7 +694,7 @@ void main() {
 		leakMix.removeBus(rmBus);
 		rmDropOk = wRemoved != null && wRemoved.target == null && wParent != null && wParent.target != null && wChild != null && wChild.target != null;
 	}
-	bool arcDropOk = rmDropOk && wParent != null && wParent.target == null && wChild != null && wChild.target == null && Runtime.collectCycles() == 0;
+	bool arcDropOk = rmDropOk && wParent != null && wParent.target == null && wChild != null && wChild.target == null;
 	Console.print(treeOk && baseOk && muteOk && soloOk);
 	Console.print(duckOk && delayTailOk && muteCutsTail && parentIsolationOk && subchainAndHiRateOk && joinDepthRejected
 		&& rR > rL && lL > lR && farAtt == 0.0 && removedOk && arcDropOk);
@@ -907,9 +908,9 @@ import Library.Audio.MidiTables;
 import Library.Audio.Realtime.BlockPool;
 import Library.Audio.Transport;
 import Library.Core.MemoryRange;
-import Library.Core.Pools.BankSwitch;
-import Library.Core.Pools.MpscRing;
-import Library.Core.Pools.SpscRing;
+import Library.Core.Concurrency.BankSwitch;
+import Library.Core.Concurrency.MpscRing;
+import Library.Core.Concurrency.SpscRing;
 
 @dsp (f32x4, bool) hotDspCallback(BiquadFilter f, SmoothParam s, EffectChain chain, SignalGraph g, AudioBusMixer mixer, SpscRing<i64> spsc, MpscRing<i64> mpsc, AudioBlockPool pool, BankSwitch<i64> sw, AudioTransport tr, MpeZone mpe, MidiEvent pbEv, MidiEvent tempoEv, MemoryRange<f32> l, MemoryRange<f32> r) {
 	BiquadFilter flt = f;

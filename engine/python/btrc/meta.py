@@ -406,11 +406,11 @@ def read_type_meta(declaration: Declaration, made, where: str) -> None:
 
 def read_feature_meta(feature: Feature, where: str) -> None:
     """Validates and stores `@derives`, `@align`, and `@mutating` metadata on a `Feature`."""
-    if der := [a for a in feature.annotations if a.name == "derives"]:
-        if "TypeName" not in feature.declares:
-            raise LanguageError(f"{where}: @derives goes on a feature that declares a type")
-        feature.derives = parse_derives(der, where)
     wraps = any(p.kind == feature.kind for p in feature.parameters)
+    if der := [a for a in feature.annotations if a.name == "derives"]:
+        if "TypeName" not in feature.declares and not wraps:
+            raise LanguageError(f"{where}: @derives goes on a feature that declares a type, or wraps one that does")
+        feature.derives = parse_derives(der, where)
     if feature.annotation("align") is not None:
         if not wraps or [p.takes for p in feature.parameters].count("Number") != 1:
             raise LanguageError(f"{where}: @align wraps a declaration with one `Number` parameter")
@@ -447,7 +447,8 @@ def resolve_derived(types, found, parts_fn, visiting: set[str] | None = None) ->
     custom_ops: set[str] = set()
     if found.shape is not None and found.instance_of is None:
         feat = types.language.by_name.get(found.feature)
-        derives = feat.derives if feat else ()
+        derives = (*(feat.derives if feat else ()), *(
+            types.language.by_name[around].derives if (around := found.shape.get("layout")) else ()))
         parts = parts_fn(found)
         custom_ops = {cat for op, cat in types.language.operator_categories.items()
                       if any(not each.get("derived") for each in found.functions.get(op, ()))}

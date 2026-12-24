@@ -8,6 +8,7 @@ import Library.Interop.Posix.Fd;
 import Library.Interop.Posix.Process;
 import Library.Interop.Posix.Raw;
 import Library.Core.Time.Clock;
+import Library.System.ChildPipeBackend;
 import Library.System.Directory;
 import Library.System.Env;
 import Library.System.File;
@@ -29,7 +30,6 @@ const i64 PIPE_LEAST_ROOM = 4096;
 const i64 PIPE_MAX_CHUNKS = 16;
 /// How long a child that was sent `SIGKILL` may take to end before nobody waits for it any more.
 const i64 CHILD_END_NANOS = 1000000000;
-const i32 FIRST_PRIVATE_FD = 3;
 const i32 WAIT_SIGNAL_MASK = 127;
 const i32 WAIT_EXIT_SHIFT = 8;
 const i32 WAIT_EXIT_MASK = 255;
@@ -46,21 +46,21 @@ const i32 SIGNAL_EXIT_BASE = 128;
 
 /// Owned POSIX child process handle (`@closes`) supporting `wait`, `tryWait`, and typed `kill(Signal)`.
 class PlatformChildProcess {
-	private i32 childPid;
-	private bool waited = false;
+	const i32 pid;
+	bool isClosed = false;
+	i32 terminationSignal = 0;
 	private i32 cachedExit = 0;
-	private i32 cachedSignal = 0;
 
 	PlatformChildProcess(i32 pid) {
-		self.childPid = pid;
+		self.pid = pid;
 	}
 
 	@noThrow private void reapInternal() {
-		if (!self.waited) {
+		if (!self.isClosed) {
 			try {
 				self.wait();
 			} catch (IError ignored) {
-				self.waited = true;
+				self.isClosed = true;
 			}
 		}
 	}
@@ -77,43 +77,37 @@ class PlatformChildProcess {
 		return (SIGNAL_EXIT_BASE + sig, sig);
 	}
 
-	@inline @realtime i32 pid { get => self.childPid; }
-
-	@inline @realtime bool isClosed { get => self.waited; }
-
-	@inline @realtime i32 terminationSignal { get => self.cachedSignal; }
-
 	i32 wait() {
-		if (self.waited) {
+		if (self.isClosed) {
 			return self.cachedExit;
 		}
-		var (code, sig) = PlatformChildProcess.decodeWaitStatus(waitPosixPid(self.childPid));
+		var (code, sig) = PlatformChildProcess.decodeWaitStatus(waitPosixPid(self.pid));
 		self.cachedExit = code;
-		self.cachedSignal = sig;
-		self.waited = true;
+		self.terminationSignal = sig;
+		self.isClosed = true;
 		return self.cachedExit;
 	}
 
 	i32? tryWait() {
-		if (self.waited) {
+		if (self.isClosed) {
 			return self.cachedExit;
 		}
-		var (wpid, rawStatus) = waitProcess(self.childPid, posixWaitNoHangFlag());
+		var (wpid, rawStatus) = waitProcess(self.pid, posixWaitNoHangFlag());
 		if (wpid == 0) {
 			return null;
 		}
 		var (code, sig) = PlatformChildProcess.decodeWaitStatus(rawStatus);
 		self.cachedExit = code;
-		self.cachedSignal = sig;
-		self.waited = true;
+		self.terminationSignal = sig;
+		self.isClosed = true;
 		return code;
 	}
 
 	void kill(Signal sig) {
-		if (self.waited) {
+		if (self.isClosed) {
 			return;
 		}
-		sendSignal(self.childPid, hostSignalNumber(sig));
+		sendSignal(self.pid, hostSignalNumber(sig));
 	}
 
 	@closes @noThrow void close() {
@@ -196,26 +190,14 @@ Vector<string> posixBuildArgv(string program, string path, Vector<string> args) 
 	return argv;
 }
 
-PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, Map<string, string>? env, string? cwd, bool inheritEnv) {
+/// With `input` and `output` the child gets their ends in place of the two streams of this program.
+PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, Map<string, string>? env, string? cwd, bool inheritEnv, PlatformChildPipe? input, PlatformChildPipe? output) {
 	string path = posixProgramPath(program, cwd);
-	ChildStreams streams = ChildStreams(SHARED_STREAM, SHARED_STREAM, SHARED_STREAM);
-	return PlatformChildProcess(startPosixChild(path, posixBuildArgv(program, path, args), posixChildEnv(env, inheritEnv), cwd, streams));
-}
-
-/// `fd` under a number that is none of the three standard streams, which this program may have closed, and that no other program inherits.
-FileDescriptor movedAboveStdio(i32 fd) {
-	return FileDescriptor(fcntl(fd, i32(F_DUPFD_CLOEXEC()), FIRST_PRIVATE_FD));
-}
-
-/// A new pipe that a child gets only by name.
-PipePair privatePipe() {
-	var (readFd, writeFd) = createPipeFds();
-	PipePair first = PipePair(FileDescriptor(readFd), FileDescriptor(writeFd));
-	try {
-		return PipePair(movedAboveStdio(readFd), movedAboveStdio(writeFd));
-	} finally {
-		first.close();
-	}
+	ChildStreams streams = ChildStreams(input?.childFd() || SHARED_STREAM, output?.childFd() || SHARED_STREAM, SHARED_STREAM);
+	i32 pid = startPosixChild(path, posixBuildArgv(program, path, args), posixChildEnv(env, inheritEnv), cwd, streams);
+	input?.closeChildEnd();
+	output?.closeChildEnd();
+	return PlatformChildProcess(pid);
 }
 
 void setNonBlocking(FileDescriptor file) {

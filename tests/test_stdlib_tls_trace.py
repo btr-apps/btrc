@@ -69,7 +69,8 @@ EXPECTED = (
     ("client alert", "21 2 bytes, sealed alike"),
     ("server alert", "21 2 bytes, sealed alike"),
 )
-PROGRAM = """import Library.Core.Bytes.{ByteWriter, Hex};
+PROGRAM = """import Library.Core.Memory.Runtime;
+import Library.Core.Bytes.{ByteWriter, Hex};
 import Library.Crypto.{ConstantTime, Errors, SHA256, X25519};
 import Library.Net.{TlsKeySchedule, TlsWireTable, TlsWireTypes};
 
@@ -95,8 +96,8 @@ class Direction {
 		MemoryRange<u8> again = MemoryRange.allocate<u8>(sealed.length);
 		again.copyRange(5, content, 0, content.length);
 		TlsContentType contentType = kind == 21 ? TlsContentType.Alert : kind == 22 ? TlsContentType.Handshake : TlsContentType.ApplicationData;
-		i64 length = self.sender.seal(contentType, again, content.length);
-		bool alike = length == sealed.length && ConstantTime.equals(again, sealed);
+		MemoryRange<u8> record = self.sender.seal(contentType, again, content.length);
+		bool alike = record.length == sealed.length && ConstantTime.equals(again, sealed);
 		Console.print(f"{what}: {kind} {content.length} bytes, {alike ? "sealed alike" : "sealed otherwise"}");
 		return content;
 	}

@@ -333,9 +333,9 @@ annotation namedArgument;
 @on(feature)
 annotation inline;
 
-/// Who can use what the code in this feature declares. With @public, every package can. With
-/// @private, only the type it is a member of can. A declaration in neither is for its own
-/// package, which can be in at most one of them. One that a file is a list of declares a name.
+/// Who can use what the code in this feature declares, or what the declaration does that has this feature as a word.
+/// With @public, every package can. With @private, only the type it is a member of can. A declaration in neither is for
+/// its own package, and none is in both. One that a file is a list of declares a name.
 @on(feature)
 annotation public;
 
@@ -517,6 +517,12 @@ annotation constant;
 @on(Number) @takes(1)
 annotation count;
 
+/// A parameter that no program writes: where the feature stands in the program. A `Number` is the number of the line,
+/// and a `String` the name of the module. A default value that is such a feature stands where the call is that leaves the
+/// argument out, so a function can say where it was called.
+@on(Number, String)
+annotation place;
+
 /// The module is inside the one that another parameter names: its name is that one's name, a dot,
 /// and what the program writes here. The parameter it names is then no module by itself, as
 /// `Library` isn't in `import Library.{System.Process, System.Platform};`.
@@ -562,8 +568,9 @@ annotation body;
 
 /// The code in this parameter is the body of a loop: it can run more than once. An expression of
 /// the feature that has @whenTrue or @whenFalse runs after the body, as the step of a `for` loop does,
-/// so a variable that the body assigns isn't narrowed in it.
-@on(code)
+/// so a variable that the body assigns isn't narrowed in it. The word names the effect of a loop that
+/// nothing shows to end.
+@on(code) @takes(0, 1)
 annotation loop;
 
 /// The code or the expression in this parameter runs only where the expression in the named
@@ -644,6 +651,12 @@ annotation closes;
 @on(feature)
 annotation lazy;
 
+/// Marks a feature around a parameter whose object the function has alone from the call on, or around a function whose
+/// caller has the result alone: nothing else that the program goes on using leads to the object. With `receiver`, the
+/// caller has the result alone only until it uses the object that it called the function on for anything else.
+@on(feature) @takes(0, 1) @words(receiver)
+annotation exclusive;
+
 /// Marks a member wrapper that constrains an enclosing generic type's type parameter to a
 /// category for that member (such as `@when(T : integer) member`).
 @on(feature)
@@ -657,15 +670,15 @@ annotation constraint;
 @words(lt, le, gt, ge, eq, ne, plus, minus, times, dividedBy, leftShift, rightShift, same, bitAnd, min, range)
 annotation bounds;
 
-/// Marks a member wrapper that attaches a provably-safe fast-path replacement (`index`, `nonzero`,
-/// or `safeDiv`) to a checked function or operator, rewritten before effect verification. With
+/// On a statement around a loop, `loop`: the program says that the loop ends. Else it marks a member
+/// wrapper that attaches a provably-safe fast-path replacement (`index`, `nonzero`, or `safeDiv`) to a checked function or operator, rewritten before effect verification. With
 /// `index`, the checked function raises an error where the index isn't in range, so in a package that
 /// has @native functions the index is known to be in range after a call.
 ///
 /// On an irreducible expression that indexes a type with a length in it: `@proven(index, otherwise = name)`
 /// puts an index that isn't proven to be in range inside the reducible feature of that name, which takes
 /// the index and the length. An index that is never in range is an error.
-@on(feature) @takes(1) @named(otherwise) @words(index, nonzero, safeDiv)
+@on(feature) @takes(1) @named(otherwise) @words(index, nonzero, safeDiv, loop)
 annotation proven;
 
 /// On a `type`: declares a type alias that resolves to the named type (including generic
@@ -733,9 +746,9 @@ annotation layout;
 annotation partial;
 
 /// Marks a binary target and selects its wire encoder: `words` for 32-bit little-endian opcode
-/// word streams, or `bitstream` for container-wrapped variable-width bitstreams, with one file for
-/// each entry point.
-@on(target) @takes(1) @words(words, bitstream)
+/// word streams, `bitstream` for container-wrapped variable-width bitstreams, or `text` for the lines of
+/// an assembly language. The last two have one file for each entry point.
+@on(target) @takes(1) @words(words, bitstream, text)
 annotation format;
 
 /// The arguments the target's compiler or linker gets. With `stage = link`, the arguments apply

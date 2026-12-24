@@ -44,7 +44,7 @@ METAL_FAILURES = {
     "MTLCommandBuffer_blitCommandEncoder": NO_OBJECT,
     "CAMetalLayer_nextDrawable": NO_OBJECT,
     "CAMetalDrawable_texture": NO_OBJECT,
-    # `new`, and what a function tells of its inputs.
+    # `new`.
     "NSObject_valueForKey": NO_OBJECT,
     # The commit itself can't fail. The GPU gives up the work, which the command buffer tells when it has ended.
     "MTLCommandBuffer_commit": "gpu_test_give_up(recv_obj);",
@@ -159,13 +159,9 @@ class MetalFailureTests(unittest.TestCase):
         cls.runs = runs_of(cls.output, list(METAL_FAILURES))
 
     def test_every_failing_call_is_an_error(self):
-        quiet = [run for run in self.runs if not run.error and not run.later]
-        # Metal answers nil for a function without inputs. Both operations ask that for two render pipelines.
-        asked = [run.operation for run in quiet if run.function == "NSObject_valueForKey" and run.kind == "fails"]
-        self.assertEqual(asked, ["make pipelines"] * 2 + ["compile shaders"] * 2)
         # A device that closes says nothing about work that nobody waited for.
-        rest = {(run.operation, run.function) for run in quiet if run.function != "NSObject_valueForKey"}
-        self.assertEqual(rest, {("close while busy", "MTLCommandBuffer_commit")})
+        quiet = [run for run in self.runs if not run.error and not run.later]
+        self.assertEqual({(run.operation, run.function) for run in quiet}, {("close while busy", "MTLCommandBuffer_commit")})
 
     def test_errors_say_what_happened(self):
         found = {(run.operation, run.function): run.error or run.later for run in reversed(self.runs) if run.kind == "fails"}
@@ -514,7 +510,11 @@ class MetalDescriptionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             shown = "\n\t".join(f'show(dev, "{name}", GpuFormat.{name});' for name in OLDER_FORMATS)
             app = self.program(Path(td), "OlderMetal", OLDER_SRC.replace("SHOWN", shown))
-            older = Changed("Library.GPU.MetalBlit", {"MetalInvocationBridge__says__direct__": "return argument.present && argument.value <= 1003;"})
+            older = Changed("Library.GPU.RawMetal", {
+                "raw_MTLDevice_supportsFamily": "return gpuFamily <= 1003;",
+                "raw_MTLDevice_supports32BitFloatFiltering": "return 0;",
+                "raw_MTLDevice_supports32BitMSAA": "return 0;",
+            })
             output, _ = run_tool([str(rebuild(app, NO_BYTES_C, [older], METAL_CC, METAL_LINK))], timeout=120, env={**os.environ, "MTL_DEBUG_LAYER": "1"})
         self.assertEqual(output.splitlines(), [*(f"{name}: {can}" for name, can in OLDER_FORMATS.items()), *OLDER_REFUSALS])
 
@@ -543,7 +543,8 @@ class MetalDescriptionTests(unittest.TestCase):
 
 # A frame of draws that differ only in where their part of a buffer starts, written the plain way: each draw sets all
 # that it needs.
-DRAWS_SRC = """import Library.Core.Bytes.Bytes;
+DRAWS_SRC = """import Library.Core.Memory.Runtime;
+import Library.Core.Bytes.Bytes;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;

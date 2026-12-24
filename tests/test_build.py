@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc.build import Result, build, kept, state_path  # noqa: E402
 from btrc.store import Store  # noqa: E402
 from benchmark import write_package  # noqa: E402
-from manifests import declare, here, manifest  # noqa: E402
+from manifests import core_imports, declare, here, manifest  # noqa: E402
 
 HELLO = ["385", "3000000000", "-2147483648"]  # what the Hello package prints
 
@@ -82,7 +82,7 @@ class Workspace:
     def main(self, *lines: str, before: str = "") -> None:
         """Replaces Program.btrc with a `main` of these lines, after `before`."""
         body = "".join(f"\t{line}\n" for line in lines)
-        self.write("Program.btrc", f"{before}void main() {{\n{body}}}\n")
+        self.write("Program.btrc", f"{core_imports(before + body)}{before}void main() {{\n{body}}}\n")
 
     def edit(self, name: str, old: str, new: str) -> None:
         path = self.package / name
@@ -457,7 +457,7 @@ class Parallel(unittest.TestCase):
         self.assertEqual(serial.build().diagnostics, [])
         # Changing CODE to 20 invalidates switch in Program (duplicate case value 20).
         serial.edit("Defs.btrc", "public const i64 CODE = 10;", "public const i64 CODE = 20;")
-        self.assertEqual(serial.build().diagnostics, ["Program.btrc:14:5: error E0135: duplicate value 20"])
+        self.assertEqual(serial.build().diagnostics, ["Program.btrc:14:10: error E0135: duplicate value 20"])
 
     def test_scaling_pass_early_cutoff_and_lazy_worker_determinism(self):
         # Editing an unrelated public function's signature in an imported module must not re-check

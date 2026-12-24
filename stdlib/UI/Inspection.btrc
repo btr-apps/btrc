@@ -30,131 +30,99 @@ public string spokenNameOf(ControlKind kind, string ariaLabel, string title) {
 	return !ariaLabel.trim().isEmpty ? ariaLabel : (hidesTitle ? title : "");
 }
 
-/// Immutable accessibility, typography, color, and layout snapshot of one node for `Library.Testing.UI`.
+/// What one node shows and where, as a driver, an audit or a screen reader sees it.
 public class UiInspectNode {
-	private Handle<View> nodeHandle;
-	private Handle<View> nodeParent;
-	private string nodeTag;
-	private ControlKind nodeKind;
-	private string nodeRole;
-	private string nodeTitle;
-	private string nodeText;
-	private f64 nodeValue;
-	private bool nodeChecked;
-	private bool nodeEnabled;
-	private bool nodeVisible;
-	private bool nodeFocused;
-	private Rect nodeFrame;
-	private i64 nodeChildren;
-	private f64 nodeFontSize;
-	private u32? nodeFgRgba;
-	private u32? nodeBgRgba;
-	private i64 nodeZIndex;
-	private string nodeAriaLabel;
-	private string nodePlaceholder;
-	private string nodeChoice;
-
-	public UiInspectNode(Handle<View> handle, Handle<View> parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checkedState, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, u32? fgRgba = null, u32? bgRgba = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "") {
-		self.nodeHandle = handle;
-		self.nodeParent = parentHandle;
-		self.nodeTag = tag;
-		self.nodeKind = kind;
-		self.nodeRole = role;
-		self.nodeTitle = title;
-		self.nodeText = text;
-		self.nodeValue = Math.isFinite(value) ? value : 0.0;
-		self.nodeChecked = checkedState;
-		self.nodeEnabled = enabled;
-		self.nodeVisible = visible;
-		self.nodeFocused = focused;
-		self.nodeFrame = frame;
-		self.nodeChildren = Math.max(0, childCount);
-		self.nodeFontSize = Math.isFinite(fontSize) && fontSize >= 1.0 ? fontSize : 13.0;
-		self.nodeFgRgba = fgRgba;
-		self.nodeBgRgba = bgRgba;
-		self.nodeZIndex = zIndex;
-		self.nodeAriaLabel = ariaLabel;
-		self.nodePlaceholder = placeholder;
-		self.nodeChoice = choice;
-	}
-
-	@inline @realtime public Handle<View> handle { get => self.nodeHandle; }
-	@inline @realtime public Handle<View> parentHandle { get => self.nodeParent; }
-	@inline @realtime public string tag { get => self.nodeTag; }
-	@inline @realtime public ControlKind kind { get => self.nodeKind; }
-	@inline @realtime public string role { get => self.nodeRole; }
-	@inline @realtime public string title { get => self.nodeTitle; }
-	@inline @realtime public string text { get => self.nodeText; }
-	@inline @realtime public f64 value { get => self.nodeValue; }
-	@inline @realtime public bool checked { get => self.nodeChecked; }
-	@inline @realtime public bool enabled { get => self.nodeEnabled; }
-	@inline @realtime public bool visible { get => self.nodeVisible; }
-	@inline @realtime public bool focused { get => self.nodeFocused; }
-	@inline @realtime public Rect frame { get => self.nodeFrame; }
-	@inline @realtime public Rect rect { get => self.nodeFrame; }
-	@inline @realtime @range(min = 0) public i64 childCount { get {
-		i64 v = self.nodeChildren;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime public f64 fontSize { get => self.nodeFontSize; }
-
+	public const Handle<View> handle;
+	public const Handle<View> parentHandle;
+	public const string tag;
+	public const ControlKind kind;
+	public const string role;
+	public const string title;
+	public const string text;
+	public const f64 value;
+	public const bool checked;
+	public const bool enabled;
+	public const bool visible;
+	public const bool focused;
+	public const Rect frame;
+	@range(min = 0) public const i64 childCount;
+	public const f64 fontSize;
 	/// The color of the text, or `null` when it isn't known.
-	@inline @realtime public u32? fgRgba { get => self.nodeFgRgba; }
-
+	public const u32? fgRgba;
 	/// The color behind the text, or `null` when it isn't known.
-	@inline @realtime public u32? bgRgba { get => self.nodeBgRgba; }
-	@inline @realtime public i64 zIndex { get => self.nodeZIndex; }
-	@inline @realtime public string ariaLabel { get => self.nodeAriaLabel; }
-
+	public const u32? bgRgba;
+	public const i64 zIndex;
+	public const string ariaLabel;
 	/// What a field shows while it is empty.
-	@inline @realtime public string placeholder { get => self.nodePlaceholder; }
-
+	public const string placeholder;
 	/// The option that a picker or a segmented control has chosen, or empty.
-	@inline @realtime public string choice { get => self.nodeChoice; }
+	public const string choice;
+
+	public UiInspectNode(Handle<View> handle, Handle<View> parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checked, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, u32? fgRgba = null, u32? bgRgba = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "") {
+		self.handle = handle;
+		self.parentHandle = parentHandle;
+		self.tag = tag;
+		self.kind = kind;
+		self.role = role;
+		self.title = title;
+		self.text = text;
+		self.value = Math.isFinite(value) ? value : 0.0;
+		self.checked = checked;
+		self.enabled = enabled;
+		self.visible = visible;
+		self.focused = focused;
+		self.frame = frame;
+		self.childCount = childCount >= 0 ? childCount : 0;
+		self.fontSize = Math.isFinite(fontSize) && fontSize >= 1.0 ? fontSize : 13.0;
+		self.fgRgba = fgRgba;
+		self.bgRgba = bgRgba;
+		self.zIndex = zIndex;
+		self.ariaLabel = ariaLabel;
+		self.placeholder = placeholder;
+		self.choice = choice;
+	}
 
 	/// The text that the control draws, or empty when it draws none.
 	public string shownText { get {
-		if (self.nodeKind == ControlKind.Button) {
-			return !self.nodeTitle.isEmpty ? self.nodeTitle : self.nodeText;
+		if (self.kind == ControlKind.Button) {
+			return !self.title.isEmpty ? self.title : self.text;
 		}
-		if (!self.nodeText.isEmpty || self.nodeKind == ControlKind.Label) {
-			return !self.nodeText.isEmpty ? self.nodeText : self.nodeTitle;
+		if (!self.text.isEmpty || self.kind == ControlKind.Label) {
+			return !self.text.isEmpty ? self.text : self.title;
 		}
-		if (self.nodeKind == ControlKind.TextField || self.nodeKind == ControlKind.SearchField || self.nodeKind == ControlKind.Picker || self.nodeKind == ControlKind.SegmentedControl) {
-			string instead = !self.nodePlaceholder.isEmpty ? self.nodePlaceholder : self.nodeChoice;
-			return !self.nodeTitle.isEmpty ? self.nodeTitle : instead;
+		if (self.kind == ControlKind.TextField || self.kind == ControlKind.SearchField || self.kind == ControlKind.Picker || self.kind == ControlKind.SegmentedControl) {
+			string instead = !self.placeholder.isEmpty ? self.placeholder : self.choice;
+			return !self.title.isEmpty ? self.title : instead;
 		}
 		return "";
 	} }
 
 	/// Serializes this node snapshot to a `JSONValue.Object` for driver inspection protocols.
 	public JSONValue toJSON() {
-		Handle<View> par = self.nodeParent;
-		JSONValue parJson = !par.isNone ? JSONValue.Int(i64(par.bits)) : JSONValue.Null;
 		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj["handle"] = JSONValue.Int(i64(self.nodeHandle.bits));
-		obj["parentHandle"] = parJson;
-		obj["tag"] = JSONValue.Text(self.nodeTag);
-		obj["kind"] = JSONValue.Text(controlKindName(self.nodeKind));
-		obj["role"] = JSONValue.Text(self.nodeRole);
-		obj["title"] = JSONValue.Text(self.nodeTitle);
-		obj["text"] = JSONValue.Text(self.nodeText);
-		obj["value"] = JSONValue.Number(self.nodeValue);
-		obj["checked"] = JSONValue.Bool(self.nodeChecked);
-		obj["enabled"] = JSONValue.Bool(self.nodeEnabled);
-		obj["visible"] = JSONValue.Bool(self.nodeVisible);
-		obj["focused"] = JSONValue.Bool(self.nodeFocused);
-		obj["frame"] = rectJSON(self.nodeFrame);
-		obj["childCount"] = JSONValue.Int(self.nodeChildren);
-		obj["fontSize"] = JSONValue.Number(self.nodeFontSize);
-		u32? text = self.nodeFgRgba;
-		u32? behind = self.nodeBgRgba;
+		obj["handle"] = JSONValue.Int(i64(self.handle.bits));
+		obj["parentHandle"] = !self.parentHandle.isNone ? JSONValue.Int(i64(self.parentHandle.bits)) : JSONValue.Null;
+		obj["tag"] = JSONValue.Text(self.tag);
+		obj["kind"] = JSONValue.Text(controlKindName(self.kind));
+		obj["role"] = JSONValue.Text(self.role);
+		obj["title"] = JSONValue.Text(self.title);
+		obj["text"] = JSONValue.Text(self.text);
+		obj["value"] = JSONValue.Number(self.value);
+		obj["checked"] = JSONValue.Bool(self.checked);
+		obj["enabled"] = JSONValue.Bool(self.enabled);
+		obj["visible"] = JSONValue.Bool(self.visible);
+		obj["focused"] = JSONValue.Bool(self.focused);
+		obj["frame"] = rectJSON(self.frame);
+		obj["childCount"] = JSONValue.Int(self.childCount);
+		obj["fontSize"] = JSONValue.Number(self.fontSize);
+		u32? text = self.fgRgba;
+		u32? behind = self.bgRgba;
 		obj["fgRgba"] = text != null ? JSONValue.Int(i64(text)) : JSONValue.Null;
 		obj["bgRgba"] = behind != null ? JSONValue.Int(i64(behind)) : JSONValue.Null;
-		obj["zIndex"] = JSONValue.Int(self.nodeZIndex);
-		obj["ariaLabel"] = JSONValue.Text(self.nodeAriaLabel);
-		obj["placeholder"] = JSONValue.Text(self.nodePlaceholder);
-		obj["choice"] = JSONValue.Text(self.nodeChoice);
+		obj["zIndex"] = JSONValue.Int(self.zIndex);
+		obj["ariaLabel"] = JSONValue.Text(self.ariaLabel);
+		obj["placeholder"] = JSONValue.Text(self.placeholder);
+		obj["choice"] = JSONValue.Text(self.choice);
 		return JSONValue.Object(obj);
 	}
 }

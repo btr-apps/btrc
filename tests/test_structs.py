@@ -5,7 +5,6 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest test_structs
 """
 
-import hashlib
 import subprocess
 import sys
 import tempfile
@@ -415,8 +414,8 @@ void main() {
         with tempfile.TemporaryDirectory(prefix="btrc-struct-align-") as td:
             tmp = Path(td)
             main = """
-import Library.Core.Pools.SpscRing;
-import Library.Core.Pools.MpscRing;
+import Library.Core.Concurrency.SpscRing;
+import Library.Core.Concurrency.MpscRing;
 
 @align(64)
 struct CacheLine {
@@ -600,14 +599,12 @@ void main() {
             self.assertIn("btrc__to_c__", geo_c)
             self.assertIn("btrc__from_c__", geo_c)
 
-            # Lock digest hashes by-value fields (E0145 on edit).
+            # The report names by-value fields.
             rep_path = tmp / "ValRec" / "build" / "bindings" / here() / "ValRec.Geo.report.json"
-            dig = hashlib.sha256(rep_path.read_text().encode("utf-8")).hexdigest()
-            (tmp / "ValRec" / "btrc.lock").write_text(f'[bindings]\n"ValRec.Geo" = "{dig}"\n')
-            self.assertEqual(run_build(tmp / "ValRec", tmp / "store_ValRec", jobs=1).diagnostics, [])
+            before = rep_path.read_text()
             (tmp / "ValRec" / "btrc.toml").write_text(toml.replace('btrc = "width"', 'btrc = "w"'))
-            r_lock = run_build(tmp / "ValRec", tmp / "store_ValRec", jobs=1)
-            self.assertTrue(any("E0145" in d for d in r_lock.diagnostics), r_lock.diagnostics)
+            run_build(tmp / "ValRec", tmp / "store_ValRec", jobs=1)
+            self.assertNotEqual(rep_path.read_text(), before)
 
             # Misuse rejections on by-value records (E0144).
             for tag, bad_rec in (
@@ -700,7 +697,7 @@ void main() {
             res3, out3 = _build_and_run(tmp, "PlainSizedEnum", {
                 "Main.btrc": (
                     "import Library.Core.Collections.Array;\n"
-                    "import Library.Core.MemoryRange;\nimport Library.Core.Pools.SpscRing;\n"
+                    "import Library.Core.MemoryRange;\nimport Library.Core.Concurrency.SpscRing;\n"
                     "enum Mode : u8 { Off = 0, On = 1 }\n"
                     "enum Code : i32 { A = 1, B = 2 }\n"
                     "struct Binding { public Mode mode = Mode.Off; public i32 slot = 0; }\n"

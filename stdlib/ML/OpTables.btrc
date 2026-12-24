@@ -11,35 +11,9 @@ struct TapeOpShape {
 
 @inline @realtime TapeOpShape tapeOpShape(TapeOp op) {
 	switch (op) {
-		case TapeOp.Add:
+		case TapeOp.Add, TapeOp.Sub, TapeOp.Mul, TapeOp.MatMul, TapeOp.CrossEntropy:
 			return TapeOpShape(2, true);
-		case TapeOp.Sub:
-			return TapeOpShape(2, true);
-		case TapeOp.Mul:
-			return TapeOpShape(2, true);
-		case TapeOp.MatMul:
-			return TapeOpShape(2, true);
-		case TapeOp.Relu:
-			return TapeOpShape(1, true);
-		case TapeOp.Gelu:
-			return TapeOpShape(1, true);
-		case TapeOp.Silu:
-			return TapeOpShape(1, true);
-		case TapeOp.Softmax:
-			return TapeOpShape(1, true);
-		case TapeOp.LayerNorm:
-			return TapeOpShape(1, true);
-		case TapeOp.RmsNorm:
-			return TapeOpShape(1, true);
-		case TapeOp.Sum:
-			return TapeOpShape(1, true);
-		case TapeOp.Mean:
-			return TapeOpShape(1, true);
-		case TapeOp.CrossEntropy:
-			return TapeOpShape(2, true);
-		case TapeOp.Reshape:
-			return TapeOpShape(1, true);
-		case TapeOp.Transpose:
+		case TapeOp.Relu, TapeOp.Gelu, TapeOp.Silu, TapeOp.Softmax, TapeOp.LayerNorm, TapeOp.RmsNorm, TapeOp.Sum, TapeOp.Mean, TapeOp.Reshape, TapeOp.Transpose:
 			return TapeOpShape(1, true);
 	}
 }

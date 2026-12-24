@@ -91,7 +91,7 @@ public i32 child(string mode, Vector<string> args, string own) {
 		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(3);
 		bytes[0] = 0xFF;
 		bytes[2] = 'z';
-		Stdio.writeStdout(string.fromBytes(bytes, 3));
+		Stdio.writeStdout(string.fromSystemBytes(bytes, 3));
 	} else if (mode == "mark") {
 		Clock.sleepMillis(args[1].parseI64() || 0);
 		File.writeText(args[0], "here");

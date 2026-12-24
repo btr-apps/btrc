@@ -284,6 +284,29 @@ def length(types, name: str) -> int:
     return int(types[name].arguments[types.generic[types[name].instance_of].layout[0]])
 
 
+def packed(types, name: str) -> list[tuple[str, str, int]]:
+    """What a value has in it: the type of each field, its name, and how many bytes the ones before it have. All
+    elements of an array are one field."""
+    offset, found, owner = 0, [], types[name]
+    for field, type in owner.layout_fields if isinstance(owner, UserType) else [
+            ("", each) for each in releases.inside(owner)]:
+        if not type.isdecimal():  # the length of an array
+            found.append((type, field, offset))
+            offset += size_of(types, type)
+    return found
+
+
+def check_packed(checker, word: Word) -> None:
+    """Refuses a struct with a layout if one of its fields has no such layout."""
+    types, owner = checker.types, checker.types[checker.owner]
+    around = checker.language.by_name.get(owner.shape.get("layout"))
+    needed = {category for needs, *_ in around.derives for category in needs} if around else set()
+    for type, name, _ in packed(types, checker.owner) if needed else ():
+        if not needed <= types[type].categories:
+            raise CheckError(word, "E0103", f"'{around.label}' is for numbers, arrays of them and structs that have it "
+                                            f"too, and '{name}' is {types[type].word}")
+
+
 def projected(types, core: Core) -> Core | None:
     """The value that this expression is a part of, as `pair` in `pair.left` and in `pair[0]`. None if it is
     a part of an object, or of nothing."""
@@ -365,8 +388,7 @@ def shape_extras(type_raw: dict, visible: dict, generic: dict, own: bool, full_f
     """Computes `align`, `layout_fields`, and visible `static_fields` for `stages.shape`."""
     skip = type_raw.get("variants") or ()
     out = {}
-    if type_raw.get("align"):
-        out["align"] = type_raw["align"]
+    out.update({key: type_raw[key] for key in ("align", "layout") if type_raw.get(key)})
     if type_raw["reference_counted"] is not True:
         lf = [[n, full_fn(visible, w, generic)] for n, w, *_ in type_raw["fields"] if n not in skip]
         if lf:

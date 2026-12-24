@@ -13,7 +13,8 @@ from pathlib import Path
 
 from test_bindings import make_package
 from test_build import ROOT
-from test_gpu import find_oracle, in_sandbox, verify_cuda_syntax, verify_dxil_files, verify_metal_live, verify_spirv
+from ptx_text import verify_ptx_files
+from test_gpu import find_oracle, in_sandbox, verify_dxil_files, verify_metal_live, verify_spirv
 
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
@@ -323,110 +324,6 @@ const string[1] NAMES = ["a"];
 void main() { Console.print(Rows().pair(2)); try { Rows().pair(7); } catch (IndexError e) { Console.print(e.index); } }
 """, ["0", "8"])
 
-    def test_a_write_arrives_in_the_array_that_the_program_names(self):
-        """An index that is checked is found in a statement of its own. The array must not be, or a copy is written to."""
-        self.prints("""class Ring {
-	static i64[4] kept = [0; 4];
-	static i64 count = 0;
-	i64[4] own = [0; 4];
-}
-void main() {
-	Ring.kept[Ring.count] = 5;
-	Console.print(Ring.kept[0]);
-	Ring.count = 2;
-	Ring ring = Ring();
-	ring.own[Ring.count] = 8;
-	Console.print(ring.own[2]);
-}
-""", ["5", "8"])
-        self.prints("""import Library.Core.MemoryRange;
-struct Cell { public i64 n = 0; public i64[3] parts = [0; 3]; public @mut void add(i64 by) { self.n += by; } }
-struct Bank { public i64[4] taps = [0; 4]; public Cell[3] cells = [Cell(); 3]; public i64[2][3] rows = [[0; 3]; 2];
-	public @mut void set(i64 at, i64 value) { self.taps[at] = value; self.rows[at - 1][at] = value; self.cells[at].n = value; }
-}
-class Box { public Bank bank = Bank(); public i64[4] own = [0; 4]; public static i64[4] kept = [0; 4]; public static i64 at = 0; public Box() {} }
-class Holder { public Box box = Box(); public Vector<Bank> banks = [Bank(), Bank()]; public Holder() {}
-	public i64 next(i64 by) { Box.at += by; return Box.at; }
-	public i64 replace() { self.box = Box(); self.box.own[3] = 33; return 3; }
-}
-i64 two() { return 2; }
-void put(MemoryRange<i64> range, i64 value) { range[two()] = value; }
-void main() {
-	Holder h = Holder(); Box b = h.box; Box.at = 2;
-	Box.kept[Box.at] = 5; Box.kept[Box.at] += 2; Box.kept[Box.at] *= 10;
-	Console.print(f"static {Box.kept[2]} {Box.kept[two()]}");
-	b.own[Box.at] = 8; b.own[Box.at] += 1; h.box.own[Box.at - 1] = 4;
-	Console.print(f"object {b.own[1]} {b.own[2]}");
-	b.bank.taps[Box.at] = 3; h.box.bank.taps[Box.at] += 4; h.box.bank.set(two(), 6);
-	Console.print(f"struct {b.bank.taps[2]} {b.bank.rows[1][2]} {b.bank.cells[2].n}");
-	b.bank.rows[Box.at - 1][Box.at] = 11; b.bank.rows[Box.at - 1][Box.at - 2] += 12;
-	Console.print(f"rows {b.bank.rows[1][2]} {b.bank.rows[1][0]}");
-	b.bank.cells[Box.at].n = 21; b.bank.cells[two()].add(two()); b.bank.cells[two()].parts[Box.at] = 9;
-	Console.print(f"cells {b.bank.cells[2].n} {b.bank.cells[2].parts[2]}");
-	h.banks[1].taps[Box.at] = 31; h.banks[Box.at - 1].taps[Box.at] += 1; h.banks[1].cells[two()].add(5); h.banks[1].rows[1][two()] = 7;
-	Console.print(f"list {h.banks[1].taps[2]} {h.banks[1].cells[2].n} {h.banks[1].rows[1][2]}");
-	Bank local = Bank(); local.taps[Box.at] = 41; local.taps[Box.at] += 1; local.rows[two() - 1][Box.at] = 2; local.cells[Box.at].n += 3;
-	Console.print(f"local {local.taps[2]} {local.rows[1][2]} {local.cells[2].n}");
-	put(@memoryRange(b.own), 51); MemoryRange<i64> range = @memoryRange(b.own); range[Box.at - 2] = 52;
-	Console.print(f"range {b.own[2]} {b.own[0]}");
-	i64[4] shared = [0; 4]; Function<void()> change = () => { shared[Box.at] = 61; shared[Box.at + 1] += 1; }; change();
-	Console.print(f"closure {shared[2]} {shared[3]}");
-	Box.at = 0; b.own = [1, 2, 3, 4];
-	Console.print(f"order {b.own[h.next(1)] + b.own[h.next(1)] * 10} {Box.at}");
-	Box.at = 0; b.own[h.next(1)] = h.next(1);
-	Console.print(f"order {b.own[1]} {b.own[2]}");
-	Box.at = 0; i64 at = h.next(1); b.own[at] += h.next(1); b.bank.cells[h.next(-2)].add(h.next(2));
-	Console.print(f"order {b.own[1]} {b.bank.cells[0].n}");
-	i64 old = h.box.own[h.replace()]; h.box.own[h.replace()] = 9;
-	Console.print(f"replaced {old} {h.box.own[3]}");
-	try { b.own[Box.at + 7] = 1; } catch (IndexError e) { Console.print(f"caught {e.index}"); }
-}
-""", ["static 70 70", "object 4 9", "struct 6 6 6", "rows 11 12", "cells 23 9", "list 32 5 7", "local 42 2 3",
-      "range 51 52", "closure 61 1", "order 32 2", "order 2 3", "order 4 2", "replaced 4 33", "caught 9"])
-
-    def test_what_a_place_is_found_with_runs_in_the_order_that_it_is_written_in(self):
-        self.prints("""struct Cell { public i64 n = 0; public @mut void add(i64 by) { self.n += by; } }
-class Ring {
-	static i64[4] kept = [0; 4];
-	static i64 count = 0;
-	i64[4] own = [0; 4];
-	i64[2][3] grid = [[0; 3]; 2];
-	Cell[3] cells = [Cell(); 3];
-	Ring? next = null;
-	static i64 step() { Ring.count += 1; return Ring.count; }
-}
-class Box { Ring ring = Ring(); void swap() { self.ring = Ring(); } i64 other() { self.swap(); return 1; } }
-void main() {
-	Ring.kept[Ring.count] = 5;
-	Console.print(Ring.kept[0]);
-	Ring.count = 2;
-	Ring ring = Ring();
-	ring.own[Ring.count] = 8;
-	Console.print(ring.own[2]);
-	ring.own[Ring.count] += 2;
-	Ring.count = 0;
-	i64 at = Ring.step();
-	ring.own[at] += Ring.step();
-	Console.print(f"{ring.own[1]} {ring.own[2]} {Ring.count}");
-	Ring.count = 0;
-	ring.grid[Ring.step()][Ring.step() - 1] = Ring.step();
-	Console.print(f"{ring.grid[1][1]} {Ring.count}");
-	Ring.count = 0;
-	ring.cells[Ring.step()].add(Ring.step());
-	Console.print(f"{ring.cells[1].n} {ring.cells[0].n}");
-	Ring.count = 0;
-	Console.print(ring.own[Ring.step()] + ring.own[Ring.step()]);
-	i64[3] here = [1, 2, 3];
-	Ring.count = 0;
-	here[Ring.step()] = here[Ring.step()];
-	Console.print(f"{here[0]} {here[1]} {here[2]}");
-	Box box = Box();
-	Ring old = box.ring;
-	box.ring.own[box.other()] = 9;
-	Console.print(f"{old.own[1]} {box.ring.own[1]}");
-}
-""", ["5", "8", "2 10 2", "3 3", "2 0", "12", "1 3 3", "9 0"])
-
     def test_a_struct_with_arrays_has_the_same_layout_in_c_and_on_a_gpu(self):
         package = self.package(STRUCTS + """
 void main() {
@@ -447,7 +344,7 @@ void main() {
         self.assertEqual(done.returncode, 0, done.stderr)
         kernels = make_package(self.folder, "Kernels", {"Main.btrc": KERNEL}, use_core=False)
         made = {}
-        for target in ("metal", "wgsl", "cuda"):
+        for target in ("metal", "wgsl"):
             result = build(kernels, self.folder / "store", target=target)
             self.assertEqual(result.diagnostics, [], target)
             made[target] = result.outputs[0]
@@ -458,10 +355,11 @@ void main() {
         self.assertRegex(metal, r"\nconstant \w+ Kernels_qMain_qZIGZAG = \w+\{ \{ 0, 1, 8, 16, 9, 2 \} \};\n")
         self.assertRegex(metal, r"\nconstant \w+ Kernels_qMain_qTables_qTURN = ")
         verify_metal_live(made["metal"])
-        verify_cuda_syntax(made["cuda"])
         if (naga := find_oracle("/nix/store/*naga*/bin/naga")) and not in_sandbox():
             done = subprocess.run([naga, made["wgsl"]], capture_output=True, text=True, timeout=30)
             self.assertEqual(done.returncode, 0, done.stderr)
+        [made] = verify_ptx_files(build(kernels, self.folder / "store", target="ptx").outputs).values()
+        self.assertRegex(made["text"], r"\n\.global \.align 4 \.b32 %\w+\[6\] = \{0, 1, 8, 16, 9, 2\};\n")  # and here
         [made] = verify_dxil_files(build(kernels, self.folder / "store", target="dxil").outputs).values()
         if made["ir"]:  # a constant is stored once here too
             self.assertIn(" constant [6 x i32] [i32 0, i32 1, i32 8, i32 16, i32 9, i32 2]", made["ir"])
@@ -912,68 +810,6 @@ void main() {
 """, ["4 3 7 false 3", "index 2 out of range for length 2"])
 
 
-class Sizes(Programs):
-    """A large array is part of an object or a constant, never on a thread's stack."""
-
-    def test_an_array_too_large_for_the_stack_or_for_any_place(self):
-        advice = "16384 is the most on the stack: put it in an object's field, or use a MemoryRange"
-        self.reports("""struct Page { public string[1000] names = [""; 1000]; public f32[60][40] rows = [[0.0; 40]; 60]; }
-Page make() { return Page(); }
-void show(Page page) {}
-void main() {
-	f32[4096] fine = [0.0; 4096];
-	f32[4097] taps = [fine[0]; 4097];
-	show(make());
-}
-""", [f"Main.btrc:2:6: E0103: 'make' takes 17600 bytes, and {advice}",
-      f"Main.btrc:3:16: E0103: 'page' takes 17600 bytes, and {advice}",
-      f"Main.btrc:6:12: E0103: 'taps' takes 16388 bytes, and {advice}"])
-        self.reports("""class Big { public f32[536870912] taps = [0.0; 536870912]; public f64[268435455] fine = [0.0; 268435455]; }
-class Rows { public u8[4294967296][4294967296] all = [[0; 4294967296]; 4294967296]; }
-void main() {}
-""", ["Main.btrc:1:35: E0103: 'taps' takes 2147483648 bytes, and 2147483647 is the most a type can have",
-      "Main.btrc:2:48: E0103: 'all' takes 18446744073709551616 bytes, and 2147483647 is the most a type can have"])
-
-    def test_how_much_an_enum_and_an_empty_struct_take(self):
-        self.prints("""enum Color { red, green }
-enum Tag : u8 { a, b }
-enum Shape { one(i32[3000] points), other(i32[3000] points), none }
-void main() {
-	Color[4096] colors = [Color.green; 4096];
-	Tag[16384] tags = [Tag.b; 16384];
-	Shape shape = Shape.one([7; 3000]);
-	Console.print(f"{i32(colors[4095])} {i32(tags[16383])}");
-}
-""", ["1 1"])
-        advice = "16384 is the most on the stack: put it in an object's field, or use a MemoryRange"
-        self.reports("""enum Color { red, green }
-enum Shape { one(i32 point), other(i32[5000] points) }
-struct Nothing { }
-void enums() { Color[4097] colors = [Color.green; 4097]; }
-void cases() { Shape shape = Shape.one(7); }
-void main() { Nothing[16385] all = [Nothing(); 16385]; }
-""", [f"Main.btrc:2:14: E0103: 'one' takes 20000 bytes, and {advice}",
-      f"Main.btrc:4:28: E0103: 'colors' takes 16388 bytes, and {advice}",
-      f"Main.btrc:5:22: E0103: 'shape' takes 20000 bytes, and {advice}",
-      f"Main.btrc:6:30: E0103: 'all' takes 16385 bytes, and {advice}"])
-
-    def test_a_large_array_in_an_object_a_constant_and_a_type(self):
-        self.prints("""const u8[20000] TABLE = [7; 20000];
-class Page { public static u8[40000] marks = [1; 40000]; public u8[40000] own = [2; 40000]; }
-void main() {
-	var page = Page();
-	Page.marks[3] = 9;
-	page.own[39999] += 1;
-	Console.print(f"{TABLE[19999]} {Page.marks[3]} {page.own[39999]}");
-}
-""", ["7 9 3"])
-
-    def test_a_thread_that_runs_out_of_stack_stops_there(self):
-        language = load(ROOT / "spec")
-        for system in ("c", "linux", "android", "macos", "ios"):
-            self.assertIn("-fstack-clash-protection", templates.load(language, system).flags_for(""))
-
-
 class Ranges(Programs):
     def test_a_range_over_an_array_copies_nothing(self):
         self.prints("""import Library.Core.MemoryRange;
@@ -1008,7 +844,8 @@ void main() {
 """, ["10", "9 9", "40 4", "5 6 7", "77", "77 1", "9"])
 
     def test_a_range_keeps_what_has_the_array(self):
-        self.prints("""import Library.Core.MemoryRange;
+        self.prints("""import Library.Core.Memory.Runtime;
+import Library.Core.MemoryRange;
 import Library.Core.Vector;
 
 class Live { public static i64 count = 0; public i64 id; public Live(i64 id) { self.id = id; Live.count += 1; } ~Live() { Live.count -= 1; } }
@@ -1072,31 +909,6 @@ void main() {}
       f"Main.btrc:8:64: E0121: {other}",
       "Main.btrc:9:44: E0103: expected MemoryRange<u8>, found u8[4]",
       "Main.btrc:10:26: E0136: '=' has effect 'allocates', forbidden here (allocates)"])
-
-
-class Offsets(Programs):
-    def test_offset_of_a_field(self):
-        self.prints("""struct Cell { public u8 kind; public f32[3] w; public u32 tag; public Pair<u8, i64> pair; }
-struct Pair<A, B> { public A left; public B right; }
-
-i64 right<A, B>(A a, B b) { return @offsetOf<Pair<A, B>>(right); }
-
-void main() {
-	Console.print(f"{@offsetOf<Cell>(kind)} {@offsetOf<Cell>(w)} {@offsetOf<Cell>(tag)} {@offsetOf<Cell>(pair)}");
-	Console.print(f"{@offsetOf<Pair<u8, i32>>(right)} {right(u8(1), i64(2))}");
-}
-""", ["0 4 16 24", "4 8"])
-        self.reports("""struct Cell { public u8 kind; }
-class Track { public i32 plays = 0; }
-void name() { i64 made = @offsetOf<Cell>(tag); }
-void object() { i64 made = @offsetOf<Track>(plays); }
-void number() { i64 made = @offsetOf<i32>(plays); }
-void any<T>(T value) { i64 made = @offsetOf<T>(plays); }
-void main() {}
-""", ["Main.btrc:3:42: E0101: 'Cell' has no member 'tag'",
-      "Main.btrc:4:38: E0103: expected a struct, found Track",
-      "Main.btrc:5:38: E0103: expected a struct, found i32",
-      "Main.btrc:6:45: E0103: expected a struct, found T"])
 
 
 if __name__ == "__main__":

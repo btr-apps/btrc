@@ -65,7 +65,7 @@ void main() {
 \tVkSurfaceKHR surface = createHeadlessSurface(vulkan);
 \tGpuDevice gpu = GpuDevice.create(vulkan, GpuAdapterInfo(vulkan.deviceName, vulkan.vendorName, GpuBackendKind.Vulkan, true, true, GpuLimits())); try {
 \t\ttry {
-\t\t\tgpu.createSwapchain(SwapchainDesc(16, 16, 60.0), surface.rawAddress()).close();
+\t\t\tgpu.createSwapchain(SwapchainDesc(16, 16, 60.0), GpuWindow(GpuWindowKind.Wayland, surface.rawAddress())).close();
 \t\t} catch (InvalidArgumentError e) { Console.print(e.message()); }
 \t\ttry {
 \t\t\tIGpuSwapchain chain = vulkan.createSurfaceSwapchain(SwapchainDesc(16, 16, 60.0), surface); try {

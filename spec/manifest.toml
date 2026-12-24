@@ -18,6 +18,10 @@ path = ['(?:[\w+@][\w+@. -]*/)*[\w+@][\w+@. -]*', "a path inside the package"]
 module = ['[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*', "the name of a module"]
 package = ['[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*', "the name of a package"]
 folder = ['[^\\]+', "a folder, with / between its parts"]
+repository = ['(?:https://|ssh://(?:\w[\w.-]*@)?)\w[^\s\\]*|file:///[^\s\\]+', "the address of a git repository"]
+version = ['\w[\w.+@-]*(?:/\w[\w.+@-]*)*', "a tag or a whole commit of the repository"]
+commit = ['[0-9a-f]{40}', "a whole commit"]
+hash = ['[0-9a-f]{64}', "a SHA-256 hash"]
 uuid = ['[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}', "a UUID"]
 
 # What the package is. `stdlib` has the packages that come with btrc and that this one uses. A program that uses this
@@ -28,9 +32,21 @@ stdlib = ["{package}"]
 prelude = false
 native = false
 
-# The other packages that this one uses, each in a folder of this computer.
+# The other packages that this one uses: with `path` one in a folder of this computer, and with `git` and `version` one
+# from a repository. A program has one version of each, so everybody has to want the same.
 [dependencies."*"]
-"path!" = "{folder}"
+path = "{folder}"
+git = "{repository}"
+version = "{version}"
+
+# What a btrc.lock says. btrc-build writes the packages that came from a repository, with the commit that the version
+# stood for and the hash of the files.
+[[lock.packages]]
+"name!" = "{package}"
+"git!" = "{repository}"
+"version!" = "{version}"
+"commit!" = "{commit}"
+"sha256!" = "{hash}"
 
 # A module's file for some systems.
 [[platform.modules]]
@@ -60,11 +76,12 @@ include-dirs = ["{path}"]
 [native.libraries.defines]
 "*" = "{text}"
 
-# A module that btrc writes from the declarations of a library.
+# A module that btrc writes from the declarations of a library. Without `conventions` it reads them by the rules of the
+# system's own headers.
 [[native.bindings]]
 "module!" = "{module}"
 os = ["{targets}"]
-"conventions!" = "{text}"
+conventions = "{text}"
 conventions-file = "{text}"
 sdk-header = ["{text}"]
 header = ["{text}"]
@@ -78,6 +95,9 @@ infallible = ["{text}"]
 [native.bindings.errors]
 "*" = "none|errno|nonZero|negative|winBool|nullErrno|jniException|wsa|nullWin|invalidWin|invalidErrno|endErrno"
 
+# Which class holds a library's objects, and what ends one: `release` alone if an object has one owner, `retain` and
+# `release` if it counts them, and ownership = "borrowed" if something else ends it. Without `types` the class has the
+# name of the C type. What isn't said is as the system's own convention has it for these types.
 [native.bindings.resources."*"]
 types = ["{text}"]
 prefixes = ["{text}"]

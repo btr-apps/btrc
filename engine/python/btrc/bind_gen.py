@@ -1,6 +1,6 @@
-"""Binding manifest loader, lock verifier (`E0145`), cached `"bind"` job, and Salsa queries.
+"""Binding manifest loader, cached `"bind"` job, and Salsa queries.
 
-Parses `btrc.toml` (`[[native.bindings]]`) and `btrc.lock`, resolves headers/jars/idls and
+Parses `btrc.toml` (`[[native.bindings]]`), resolves headers/jars/idls and
 recursive `#include`s, and runs readers + classifier + `bind_emit.emit_module` in parallel workers.
 """
 
@@ -10,7 +10,6 @@ import json
 import os
 import re
 import sys
-import tomllib
 import zipfile
 from dataclasses import replace
 from pathlib import Path
@@ -52,29 +51,23 @@ def entry_on(entry: dict, system: str) -> dict:
     return out
 
 
-def parse_manifest(root: str, data: dict, lock_text: str, host_os: str, surf: conventions.Surface,
-                   pkg_files: set[str] | None = None) -> tuple[list[dict], dict[str, str], dict[str, str],
-                                                               list[str], list]:
-    """Reads `[[native.bindings]]` and `[[platform.modules]]` of a manifest, and optional `btrc.lock`. The third
-    result has the platform files whose module isn't named after them: "" is a file for other systems."""
-    locks: dict[str, str] = {}
-    if lock_text:
-        try:
-            raw_locks = tomllib.loads(lock_text).get("bindings", {})
-            if not isinstance(raw_locks, dict) or not all(isinstance(v, str) and bool(v.strip())
-                                                          for v in raw_locks.values()):
-                return [], {}, {}, [], [["btrc.lock", 0, 0, "E0145",
-                                         "invalid btrc.lock: [bindings] must map to non-empty strings"]]
-            locks = dict(raw_locks)
-        except ValueError as err:
-            return [], {}, {}, [], [["btrc.lock", 0, 0, "E0145", f"invalid btrc.lock: {err}"]]
+def _own_convention(entry: dict, system: str, surf: conventions.Surface) -> str:
+    """The convention of the system's own headers, or of its Java classes."""
+    own = dict(each.strip().split(":") for each in surf.part("host", "conventions").split(","))
+    return own.get("java" if entry.keys() & {"jar", "sdk-jar"} else system, "")
+
+
+def parse_manifest(root: str, data: dict, host_os: str, surf: conventions.Surface,
+                   pkg_files: set[str] | None = None) -> tuple[list[dict], dict[str, str], list[str], list]:
+    """Reads `[[native.bindings]]` and `[[platform.modules]]` of a manifest. The second result has the platform files
+    whose module isn't named after them: "" is a file for other systems."""
     active, diags, names, own, absent_pm = [], [], {}, set(), []
     for e in data.get("native", {}).get("bindings", ()):
         diags += [["btrc.toml", 0, 0, "E0144", f"'{e.get('module')}' has '{each}' in '{k}' and again in 'on.{system}'"]
                   for system, more in e.get("on", {}).items() for k, part in more.items() if type(part) is not str
                   for each in sorted(_names(part) & _names(e.get(k, ())))]
         if host_os in (e.get("os") or [host_os]):
-            active.append(entry_on(e, host_os))
+            active.append({"conventions": _own_convention(e, host_os, surf), **entry_on(e, host_os)})
     root_res = Path(root).resolve()
     for pm in data.get("platform", {}).get("modules", ()):
         # `modules` lists files that keep their own names; `module` and `file` name the module that a file is.
@@ -97,7 +90,7 @@ def parse_manifest(root: str, data: dict, lock_text: str, host_os: str, surf: co
                     absent_pm.append(str(real))
                     diags.append(["btrc.toml", 0, 0, "E0144", f"cannot locate platform module '{rel}'"])
     names = {path: name for path, name in names.items() if name or path not in own}
-    return active, locks, names, sorted(set(absent_pm)), diags
+    return active, names, sorted(set(absent_pm)), diags
 
 
 def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
@@ -251,7 +244,7 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
 
 
 def run_bind_job(job: dict) -> bytes:
-    """Cached `"bind"` job: reads foreign declarations, classifies, checks lock, emits safe `.btrc`. It also names
+    """Cached `"bind"` job: reads foreign declarations, classifies, emits safe `.btrc`. It also names
     the headers that it read, each with its digest, and the places where it looked for one."""
     loaded, read, absent, conv = jobs.language(job), {}, {}, None
     surf = conventions.load_surface(loaded)
@@ -280,20 +273,13 @@ def run_bind_job(job: dict) -> bytes:
             surf, aug_conv, extras_cfg, classified, unit, reserved, scalar_types, type_ranges,
             signed_types, int_types, float_types, valid_views)
         finalize_report(classified, aug_conv, job.get("overrides", {}), cb_rep)
-        expected = job.get("lock_digest", "")
-        made = {"report": classified.report_json, "digest": classified.digest, "diagnostics": []}
-        if expected and expected != classified.digest:
-            msg = (f"{job['module']}: binding digest mismatch (lock has {expected[:12]}, "
-                   f"generated {classified.digest[:12]}; review {job['module']}.report.json in build/bindings)")
-            made["diagnostics"].append(["btrc.lock", 0, 0, "E0145", msg])
-        else:
-            skip_syn = frozenset(h.name for h in classified.handles.values() if h.is_synthetic)
-            if conv.reader == "c":
-                extra_blocks += bind_checks.emit_checks(surf, aug_conv, classified, unit, type_ranges,
-                                                        extras_cfg.get("records", ()))
-            made["source"] = bind_emit.emit_module(surf, aug_conv, classified, unit, float_types, type_ranges,
-                                                   skip_syn, extra_blocks)
-            made["link_flags"] = classified.link_flags
+        skip_syn = frozenset(h.name for h in classified.handles.values() if h.is_synthetic)
+        if conv.reader == "c":
+            extra_blocks += bind_checks.emit_checks(surf, aug_conv, classified, unit, type_ranges,
+                                                    extras_cfg.get("records", ()))
+        made = {"report": classified.report_json, "diagnostics": [], "link_flags": classified.link_flags,
+                "source": bind_emit.emit_module(surf, aug_conv, classified, unit, float_types, type_ranges, skip_syn,
+                                                extra_blocks)}
     except (BindingError, reader.LanguageError, OSError, ValueError, IndexError, KeyError, zipfile.BadZipFile) as err:
         code = err.code if isinstance(err, BindingError) else "E0144"
         note = sdk_note(job["target"], job["other"]) if conv and conv.foreign else ""
@@ -302,7 +288,7 @@ def run_bind_job(job: dict) -> bytes:
                        "absent": [str(path) for path in absent]}).encode()
 
 
-def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
+def bind_entry(run, root: str, host: str, entry_json: str):
     """Query generator executing one `[[native.bindings]]` entry in parallel on `Pool`."""
     entry = json.loads(entry_json)
     mod_name = entry.get("module", "")
@@ -327,16 +313,15 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
     native = tools.get("ok", not run.target.foreign)
     custom_inc = [str(Path(root) / d) for d in entry.get("include-dirs", [])]
     quote_dirs = [root] if entry.get("header") else []
-    extras_cfg = {k: entry[k] for k in ("records", "handle-arrays", "callbacks", "delegates",
-                                        "com-sinks", "com-calls") if k in entry}
+    extras_cfg = {k: entry[k] for k in ("resources", "errors", "infallible", "records", "handle-arrays", "callbacks",
+                                        "delegates", "com-sinks", "com-calls") if k in entry}
     job = {**run.base, "target": target, "other": other, "module": mod_name,
            "conventions": entry.get("conventions", ""), "files": files, "conv_files": convs,
            "search_dirs": custom_inc, "quote_dirs": quote_dirs, "symbols": list(entry.get("symbols", ())),
-           "overrides": dict(entry.get("overrides", {})), "extras": extras_cfg, "lock_digest": lock_expected,
-           "flags": run.flags, "cc": run.inputs.cc, "native": native}
+           "overrides": dict(entry.get("overrides", {})), "extras": extras_cfg, "flags": run.flags,
+           "cc": run.inputs.cc, "native": native}
     bkey = key("bind", run.identity, run.compiler, native, host, run.flags, mod_name, entry_json,
-               [rel for rel, _ in convs], digests, lock_expected, custom_inc, quote_dirs, os.environ.get("SDKROOT", ""),
-               other)
+               [rel for rel, _ in convs], digests, custom_inc, quote_dirs, os.environ.get("SDKROOT", ""), other)
     found = None
     while True:  # a result names the headers that it depends on, and counts only for the files that it read
         reads = {path: run.stamps.get(path) for path in paths}
@@ -367,7 +352,7 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
             "local_inc": [inc_flags, found, [*res["files"]]] if entry.get("sdk-header") or quote_dirs else None}
 
 
-def bindings(run, root: str, lock_path: str, lock_d: str | None):
+def bindings(run, root: str):
     """Query generator dispatching active `[[native.bindings]]` (eager for root, lazy for deps)."""
     empty = {"modules": [], "digests": {}, "lazy": {}, "link_flags": [], "local_incs": {}, "deps": [],
              "absent": [], "names": {}, "diagnostics": []}
@@ -376,8 +361,7 @@ def bindings(run, root: str, lock_path: str, lock_d: str | None):
     found, libraries = yield [("manifest", root), ("libraries", root)]
     data = found["data"]
     pkg_files = {str(Path(p).resolve()) for p in (yield [("files", root)])[0]} if "platform" in data else None
-    entries, locks, names, absent_pm, diags = parse_manifest(
-        root, data, run.read(lock_path) if lock_d else "", host, surf, pkg_files)
+    entries, names, absent_pm, diags = parse_manifest(root, data, host, surf, pkg_files)
     diags += found["diagnostics"]
     diags += [["btrc.toml", 0, 0, "E0144", f"invalid platform module name '{name}'"]
               for name in names.values() if name and run.unnamed(name.split(".")) is not None]
@@ -394,17 +378,17 @@ def bindings(run, root: str, lock_path: str, lock_d: str | None):
             continue
         seen_mods.add(mod_name)
         entry["include-dirs"] = [*entry.get("include-dirs", ()), *libraries["includes"].get(mod_name, ())]
-        unique.append((mod_name, entry, locks.get(mod_name, "")))
+        unique.append((mod_name, entry))
     if root != run.package:
         out_dir = Path(bind_dir(run, root))
         modules, lazy = [], {}
-        for mk, entry, lk in unique:
+        for mk, entry in unique:
             btrc_path = str(out_dir / f"{mk}.{run.language.name}")
             modules.append([btrc_path, mk])
-            lazy[btrc_path] = [mk, host, json.dumps(entry, sort_keys=True), lk]
+            lazy[btrc_path] = [mk, host, json.dumps(entry, sort_keys=True)]
         return {**empty, "modules": modules, "lazy": lazy, "names": names,
                 "absent": sorted(set(absent_pm)), "diagnostics": out_diags}
-    results = yield [("bind entry", root, mk, host, json.dumps(e, sort_keys=True), lk) for mk, e, lk in unique]
+    results = yield [("bind entry", root, mk, host, json.dumps(e, sort_keys=True)) for mk, e in unique]
     modules, digests, flags, local_incs, deps, absent = [], {}, [], {}, [], list(absent_pm)
     for res in results:
         out_diags.extend(res["diagnostics"])

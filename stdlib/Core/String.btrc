@@ -2,13 +2,14 @@
 
 import Library.Core.Bytes.Ascii;
 import Library.Core.Bytes.Hash;
+import Library.Core.Bytes.SipHash;
 import Library.Core.Error;
 import Library.Core.IFormattable;
 import Library.Core.IHashable;
 import Library.Core.Math;
-import Library.Core.Memory;
+import Library.Core.Memory.Memory;
 import Library.Core.MemoryRange;
-import Library.Core.Storage;
+import Library.Core.Memory.Storage;
 import Library.Core.StringBuilder;
 import Library.Core.Text.FloatFormat;
 import Library.Core.Text.NumberReader;
@@ -174,7 +175,7 @@ public class string implements IFormattable, IHashable {
 		return self;
 	}
 
-	/// FNV-1a 64-bit hash over UTF-8 bytes.
+	/// The FNV-1a hash of the UTF-8 bytes, 64 bits. A text has the same one in every run and on every machine.
 	@inline @noThrow public u64 hashCode() {
 		return self.hashBytes();
 	}
@@ -185,6 +186,12 @@ public class string implements IFormattable, IHashable {
 			h = (h ^ u64(Memory.read(self.start, i))) * HASH_PRIME;
 		}
 		return h;
+	}
+
+	/// A hash that only this run of the program gives, for a hash table: whoever doesn't know `seed` can't choose many
+	/// texts with the same one, as they can with `hashCode`.
+	@noThrow u64 hashWithSeed(u64 seed) {
+		return SipHash.hash(self.start, self.bytes, seed, seed * HASH_GOLDEN);
 	}
 
 	/// Concatenates two strings into a new string.

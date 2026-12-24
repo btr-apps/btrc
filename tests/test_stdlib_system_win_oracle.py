@@ -39,7 +39,8 @@ class TestLibrarySystemWindowsRealSdkAndFormat(unittest.TestCase):
             app = td / "WinMinGWApp"
             app.mkdir()
             (app / "btrc.toml").write_text(manifest("WinMinGWApp", "Library.Core", "Library.System", "Library.Interop.Windows"))
-            (app / "Main.btrc").write_text("""import Library.Interop.Windows.Win32;
+            (app / "Main.btrc").write_text("""import Library.Core.Concurrency.Mutex;
+import Library.Interop.Windows.Win32;
 import Library.Core.Time.Clock;
 import Library.System.Directory;
 import Library.System.Env;

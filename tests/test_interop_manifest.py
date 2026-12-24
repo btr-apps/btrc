@@ -215,6 +215,113 @@ class RecordsOfObjectiveC(Interop):
             "\tConsole.print(MTLTextureDescriptor_pixelFormat(flat));\n}\n"))
 
 
+    @live_macos
+    def test_a_function_and_a_variable_of_an_objective_c_header(self):
+        self.prints(["true", "true", "true"], (
+            'symbols = []\n[[native.bindings]]\nmodule = "App.Metal"\n'
+            'sdk-header = ["objc/runtime.h", "Foundation/NSString.h", "Metal/MTLDevice.h", "Metal/MTLCommandBuffer.h"]\n'
+            'symbols = ["MTLCreateSystemDefaultDevice", "MTLDevice.hasUnifiedMemory", "MTLCommandBufferErrorDomain", '
+            '"NSString.length"]\n[native.bindings.resources]\nMtlObject = { types = ["id"], prefixes = ["MTL"] }\n'), "", (
+            "import App.Metal;\n\nvoid main() {\n\tMtlObject? device = MTLCreateSystemDefaultDevice();\n"
+            "\tConsole.print(device != null);\n\tif (device != null) {\n"
+            "\t\tConsole.print(MTLDevice_hasUnifiedMemory(device));\n\t}\n"
+            "\tNSString domain = MTLCommandBufferErrorDomain();\n\tConsole.print(NSString_length(domain) > 5);\n}\n"))
+
+
+class Resources(Interop):
+    """`[native.bindings.resources]` says which class holds a library's objects, and which function ends one."""
+
+    HEADER = (
+        "#include <stdio.h>\n#include <stdlib.h>\n#include <stdint.h>\n"
+        "typedef struct lib_db { int32_t number; int32_t count; } lib_db;\ntypedef struct lib_row lib_row;\n"
+        "typedef struct lib_db lib_file;\ntypedef enum { LIB_OK, LIB_FULL } lib_result;\ntypedef uint32_t lib_port;\n"
+        "static inline lib_db *lib_open(int32_t number) {\n    lib_db *db = number ? malloc(sizeof *db) : NULL;\n"
+        "    if (db) *db = (lib_db){ number, 1 };\n    return db;\n}\n"
+        "static inline lib_file *lib_file_open(int32_t number) { return lib_open(number); }\n"
+        "static inline lib_db *lib_retain(lib_db *db) { db->count++; return db; }\n"
+        "static inline void lib_release(lib_db *db) {\n"
+        '    printf("release %d, %d left\\n", (int)db->number, (int)--db->count);\n    fflush(stdout);\n}\n'
+        'static inline void lib_close(lib_db *db) { printf("close %d\\n", (int)db->number); fflush(stdout); free(db); }\n'
+        "static inline lib_row *lib_first(lib_db *db) { return (lib_row *)db; }\n"
+        "static inline int32_t lib_number(const lib_db *db) { return db->number; }\n"
+        "static inline int32_t lib_row_number(const lib_row *row) { return ((const lib_db *)row)->number; }\n"
+        "static inline lib_result lib_fill(int32_t count) { return count > 2 ? LIB_FULL : LIB_OK; }\n"
+        "static inline lib_result lib_state(void) { return LIB_FULL; }\n"
+        "static inline lib_port lib_connect(void) { return 9; }\n"
+        'static inline void lib_leave(lib_port port) { printf("leave %u\\n", (unsigned)port); fflush(stdout); }\n')
+
+    @staticmethod
+    def entry(symbols: str, tables: str) -> str:
+        listed = ", ".join(f'"{name}"' for name in symbols.split())
+        return ('symbols = []\n[[native.bindings]]\nmodule = "App.Lib"\nheader = ["box.h"]\n'
+                f"symbols = [{listed}]\n{tables}")
+
+    def runs(self, lines: list[str], symbols: str, tables: str, program: str) -> None:
+        self.prints(lines, self.entry(symbols, tables), self.HEADER, f"import App.Lib;\n\nvoid main() {{\n{program}}}\n")
+
+    def test_an_object_ends_with_its_owner(self):
+        self.runs(["4", "4", "close 4"], "lib_open lib_number lib_first lib_row_number", (
+            '[native.bindings.resources]\nDatabase = { types = ["lib_db"], release = "lib_close" }\n'
+            'Row = { types = ["lib_row"], ownership = "borrowed" }\n'), (
+            "\tDatabase? database = lib_open(4);\n\tif (database != null) {\n\t\tConsole.print(lib_number(database));\n"
+            "\t\tRow? row = lib_first(database);\n\t\tif (row != null) {\n"
+            "\t\t\tConsole.print(lib_row_number(row));\n\t\t}\n\t}\n"))
+
+    def test_without_types_a_class_has_the_name_of_its_type(self):
+        self.runs(["true", "close 5"], "lib_open", (
+            '[native.bindings.resources]\nlib_db = { release = "lib_close", nullable = true }\n'),
+            "\tlib_db? none = lib_open(0);\n\tConsole.print(none == null);\n\tlib_db? database = lib_open(5);\n")
+
+    def test_a_counted_object_is_retained_for_each_owner(self):
+        self.runs(["6", "release 6, 1 left", "release 6, 0 left"], "lib_open lib_first", (
+            '[native.bindings.resources]\nDatabase = { types = ["lib_db", "lib_row"], retain = "lib_retain", '
+            'release = "lib_release" }\n[native.bindings.overrides.lib_first]\nresult = "borrowed"\n'), (
+            "\tDatabase? database = lib_open(6);\n\tif (database != null) {\n"
+            "\t\tDatabase? again = lib_first(database);\n\t\tConsole.print(\"6\");\n\t}\n"))
+
+    def test_an_object_can_be_a_number(self):
+        self.runs(["leave 9"], "lib_connect", (
+            '[native.bindings.resources]\nPort = { types = ["lib_port"], release = "lib_leave" }\n'),
+            "\tPort port = lib_connect();\n")
+
+    def test_a_result_that_is_an_error_throws(self):
+        self.runs(["full", "1"], "lib_fill lib_state", (
+            'errors = { lib_result = "nonZero" }\ninfallible = ["lib_state"]\n'), (
+            "\tlib_fill(1);\n\ttry {\n\t\tlib_fill(3);\n\t} catch (PlatformError error) {\n"
+            '\t\tConsole.print("full");\n\t}\n\tConsole.print(lib_state());\n'))
+
+    def test_what_does_not_fit_together_is_an_error(self):
+        for message, line in (
+                ("resource 'Database' has unknown field 'close'", 'Database = { close = "lib_close" }'),
+                ("resource 'Database' has an invalid 'types'", 'Database = { types = "lib_db" }'),
+                ("resource 'Database' has unknown ownership", 'Database = { types = ["lib_db"], ownership = "shared" }'),
+                ("resource 'Database': 'release' ends the one owner",
+                 'Database = { types = ["lib_db"], retain = "lib_retain" }'),
+                ("resource 'Database' needs 'release'", 'Database = { types = ["lib_db"] }'),
+                ("no header of the binding declares 'lib_database'",
+                 'Database = { types = ["lib_database"], release = "lib_close" }'),
+                ("resource 'Database' has pointers and numbers",
+                 'Database = { types = ["lib_db", "lib_port"], ownership = "borrowed" }')):
+            with self.subTest(message=message):
+                self.refuses(message, self.entry("lib_open", f"[native.bindings.resources]\n{line}\n"), self.HEADER)
+
+    @live_macos
+    def test_a_class_can_hold_objects_of_core_foundation_and_of_objective_c(self):
+        self.prints(["true", "true"], (
+            'symbols = []\n[[native.bindings]]\nmodule = "App.Lists"\n'
+            'sdk-header = ["objc/runtime.h", "CoreFoundation/CFBase.h", '
+            '"Foundation/NSString.h", "Foundation/NSError.h"]\n'
+            'symbols = ["NSString.stringWithUTF8String:", "NSString.stringWithContentsOfFile:encoding:error:", '
+            '"CFCopyDescription"]\n'
+            '[native.bindings.resources]\nAny = { types = ["CFTypeRef", "id"], prefixes = ["CF", "NS"] }\n'), "", (
+            "import App.Lists;\n\nvoid main() {\n\tfor (i64 i = 0; i < 2; i += 1) {\n"
+            '\t\tAny? path = NSString_stringWithUTF8String("/no such file");\n\t\tif (path == null) {\n'
+            "\t\t\treturn;\n\t\t}\n"
+            "\t\tvar (text, error) = NSString_stringWithContentsOfFile_encoding_error(path, 4);\n"
+            "\t\tConsole.print(text == null && error != null);\n\t\tif (error != null) {\n"
+            "\t\t\tAny? described = CFCopyDescription(error);\n\t\t}\n\t}\n}\n"))
+
+
 class Statements(unittest.TestCase):
     """What `btrc-build bind` writes a file of declarations from."""
 

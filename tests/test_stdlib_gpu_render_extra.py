@@ -51,7 +51,7 @@ class TestStdlibGpuRenderRound2(unittest.TestCase):
         """Verifies Vulkan/D3D12 color-space constants, PerVertex/attrib/offset validation,
         1D/3D/Cube sampling, ClampToBorder compare sampling, overlapping downward self-copy,
         out-of-range shader IO throws, and Software submitAndPresent atomic pre-validation."""
-        lines = _run_prog("""import Library.Core.Atomic;
+        lines = _run_prog("""import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.Bytes;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
@@ -840,7 +840,7 @@ void main() {{
 		ctx.writeBufferF32(0, i64(ctx.globalIdX) * 4, s * f32(ctx.globalIdX + 1));
 	}});
 
-	GpuDevice swDev = GpuDevice.create(sw, GpuAdapterInfo("sw-r2", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
+	GpuDevice swDev = GpuDevice.create(sw, GpuAdapterInfo("sw-r2", "btrc", GpuBackendKind.Software, true, true, GpuLimits(textureRowPitchAlignment = 16)));
 	try {{
 		MetalGpuBackend mtl = MetalGpuBackend.create();
 		GpuDevice mtlDev = GpuDevice.create(mtl, mtl.adapterInfo());

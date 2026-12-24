@@ -3,7 +3,7 @@
 import Library.Commands.Command;
 import Library.Commands.Commands;
 import Library.Core.Data.JSON;
-import Library.Core.Pools.RingWindow;
+import Library.Core.Collections.RingWindow;
 
 const i64 CONFIRMATION_LIMIT = 64;
 
@@ -12,7 +12,7 @@ public enum RpcError : i32 { Conflict = -32001, InvalidRequest = -32600, Unknown
 
 /// What a request gets instead of a result.
 class RpcFailure extends Error {
-	RpcError number;
+	const RpcError number;
 
 	RpcFailure(RpcError number, string message) {
 		super(message);
@@ -22,9 +22,9 @@ class RpcFailure extends Error {
 
 /// What a client was asked to confirm. It's valid once, for the same arguments, and while nothing else has changed.
 struct AskedConfirmation {
-	string command;
-	string arguments;
-	i64 revision;
+	const string command;
+	const string arguments;
+	const i64 revision;
 
 	AskedConfirmation(string command, string arguments, i64 revision) {
 		self.command = command;
@@ -53,9 +53,9 @@ struct AskedConfirmation {
 /// gives the revision that it knows as `expectRevision` in `_meta`. Every result has the revision there.
 public class MCPServer {
 	/// The commands that are tools. When two have one of the same name, the first is used. `undo` and `redo` are for the first.
-	public Vector<Commands> sources;
-	public string name;
-	public string version;
+	public const Vector<Commands> sources;
+	public const string name;
+	public const string version;
 	private Map<string, AskedConfirmation> asked = Map<string, AskedConfirmation>();
 	private RingWindow<string> askedInOrder = RingWindow<string>(CONFIRMATION_LIMIT);
 

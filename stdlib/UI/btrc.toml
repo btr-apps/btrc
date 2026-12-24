@@ -44,8 +44,6 @@ symbols = [
 [[native.bindings]]
 module = "Library.UI.RawAppKit"
 os = ["macos"]
-conventions = "appkit_ui"
-conventions-file = "appkit_ui.btrd"
 sdk-header = [
 	"limits.h", "objc/NSObjCRuntime.h", "objc/runtime.h",
 	"CoreGraphics/CGGeometry.h", "CoreGraphics/CGColorSpace.h", "CoreGraphics/CGColor.h",
@@ -62,7 +60,7 @@ sdk-header = [
 	"AppKit/NSImageRep.h", "AppKit/NSBitmapImageRep.h", "AppKit/NSImage.h",
 	"AppKit/NSImageView.h", "AppKit/NSGraphicsContext.h", "AppKit/NSFont.h",
 	"AppKit/NSColor.h", "AppKit/NSVisualEffectView.h", "AppKit/NSClipView.h",
-	"AppKit/NSScrollView.h", "AppKit/NSScreen.h",
+	"AppKit/NSScrollView.h", "AppKit/NSScreen.h", "QuartzCore/CALayer.h",
 ]
 symbols = [
 	"objc_lookUpClass", "class_createInstance", "object_getClass", "class_getName", "sel_registerName",
@@ -72,13 +70,13 @@ symbols = [
 	"CGContextSaveGState", "CGContextRestoreGState", "CGContextTranslateCTM", "CGContextScaleCTM",
 	"NSResponder.init", "NSString.stringWithCharacters:length:", "NSString.length",
 	"NSString.dataUsingEncoding:allowLossyConversion:",
-	"NSArray.array", "NSArray.arrayWithObject:", "NSArray.setValue:forKey:",
+	"NSArray.array",
 	"NSData.dataWithBytes:length:", "NSData.getBytes:length:", "NSData.length",
-	"NSDate.distantPast", "NSNumber.numberWithDouble:",
+	"NSDate.distantPast",
 	"NSAppearance.appearanceNamed:", "NSAppearance.name",
 	"NSAppearanceCustomization.appearance", "NSAppearanceCustomization.setAppearance:",
 	"NSApplication.sharedApplication", "NSApplication.running", "NSApplication.activationPolicy",
-	"NSApplication.setActivationPolicy:", "NSApplication.finishLaunching", "NSApplication.sendAction:to:from:",
+	"NSApplication.setActivationPolicy:", "NSApplication.finishLaunching",
 	"NSApplication.nextEventMatchingMask:untilDate:inMode:dequeue:", "NSApplication.sendEvent:", "NSApplication.updateWindows",
 	"NSWindow.windowWithContentViewController:", "NSWindow.setTitle:", "NSWindow.setContentSize:",
 	"NSWindow.makeKeyAndOrderFront:",
@@ -117,7 +115,21 @@ symbols = [
 	"NSScrollView.setDrawsBackground:", "NSScrollView.setAllowsMagnification:", "NSScrollView.magnification",
 	"NSScrollView.setMagnification:", "NSScrollView.setMinMagnification:", "NSScrollView.setMaxMagnification:",
 	"NSScreen.mainScreen", "NSScreen.backingScaleFactor", "NSScreen.maximumFramesPerSecond",
+	"CALayer.setCornerRadius:", "CALayer.setBackgroundColor:", "CALayer.setBorderColor:", "CALayer.setBorderWidth:",
+	"CALayer.renderInContext:",
 ]
+
+[native.bindings.resources]
+ObjcClass = { types = ["Class"], ownership = "borrowed" }
+NSView = { types = [
+	"NSResponder", "NSWindow", "NSView", "NSClipView", "NSButton", "NSTextField", "NSSearchField", "NSSlider", "NSSwitch",
+	"NSPopUpButton", "NSSegmentedControl", "NSProgressIndicator", "NSLevelIndicator", "NSImageView", "NSImage", "NSImageRep",
+	"NSBitmapImageRep", "NSVisualEffectView", "NSControl", "NSScrollView", "NSAppearanceCustomization", "NSAccessibility",
+	"id",
+] }
+NSData = { types = ["NSData", "CFDataRef"] }
+BitmapPlanesPtr = { types = ["unsigned char **"], ownership = "borrowed", nullable = true }
+CgDecodePtr = { types = ["CGFloat *"], ownership = "borrowed", nullable = true }
 
 [[native.bindings.records]]
 name = "CgPoint"
@@ -196,8 +208,6 @@ methods = [
 [[native.bindings]]
 module = "Library.UI.RawAppKitServices"
 os = ["macos"]
-conventions = "appkit_svc"
-conventions-file = "appkit_svc.btrd"
 sdk-header = [
 	"objc/runtime.h",
 	"Foundation/NSKeyValueCoding.h",
@@ -289,6 +299,14 @@ symbols = [
 	"NSStatusItem.setMenu:",
 	"NSStatusItem.menu",
 ]
+
+[native.bindings.resources]
+ObjcClass = { types = ["Class"], ownership = "borrowed" }
+SvcObj = { types = [
+	"NSString", "NSURL", "NSArray", "NSMutableArray", "NSMenu", "NSMenuItem", "NSImage", "NSStatusBarButton", "NSButton",
+	"NSControl", "NSView", "NSResponder", "id",
+] }
+NSSavePanel = { types = ["NSSavePanel", "NSOpenPanel"] }
 
 [[native.bindings.delegates]]
 name = "UiMenuTarget"

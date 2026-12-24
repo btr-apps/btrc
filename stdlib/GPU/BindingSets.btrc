@@ -236,33 +236,28 @@ class GpuSetTable {
 	}
 }
 
+/// Where in its memory a buffer slot is bound.
+struct GpuBufferPlace {
+	i64 offset = 0;
+	// The number of the block of push constant memory, or -1 for a buffer, and how many bytes of it are bound.
+	i64 pushMemory = -1;
+	i64 pushLength = 0;
+}
+
 /// What one shader stage has bound to each binding number, and what changed since a draw took it over.
 class GpuStageBinds {
 	// The bits of the resource's handle, or 0 for none and where push constant memory is bound.
-	MemoryRange<u64> ids;
-	// Of buffers only.
-	MemoryRange<i64> offsets;
-	// The number of the block of push constant memory, or -1 for a buffer, and how many bytes of it are bound.
-	MemoryRange<i64> pushMemories;
-	MemoryRange<i64> pushLengths;
+	u64[GPU_BINDING_COUNT] ids = [0; GPU_BINDING_COUNT];
+	// By buffer slot.
+	GpuBufferPlace[GPU_BIND_SLOTS] places = [GpuBufferPlace(); GPU_BIND_SLOTS];
 	// One bit for each binding number: another resource, or only another offset.
 	u64 changed = 0;
 	u64 moved = 0;
 
-	GpuStageBinds() {
-		self.ids = MemoryRange.allocate<u64>(GPU_BINDING_COUNT);
-		self.offsets = MemoryRange.allocate<i64>(GPU_BIND_SLOTS);
-		self.pushMemories = MemoryRange.allocate<i64>(GPU_BIND_SLOTS);
-		self.pushLengths = MemoryRange.allocate<i64>(GPU_BIND_SLOTS);
-		self.reset();
-	}
-
 	/// Starts a pass: nothing is bound.
 	void reset() {
-		self.ids.fill(0);
-		self.offsets.fill(0);
-		self.pushMemories.fill(-1);
-		self.pushLengths.fill(0);
+		self.ids = [0; GPU_BINDING_COUNT];
+		self.places = [GpuBufferPlace(); GPU_BIND_SLOTS];
 		self.changed = 0;
 		self.moved = 0;
 	}
@@ -281,10 +276,10 @@ class GpuStageBinds {
 
 	/// Binds a buffer, or a block of push constant memory without an `id`.
 	@inline private void bindMemory(i64 slot, u64 id, i64 pushMemory, i64 offset) {
-		i64 before = self.offsets[slot];
-		if (self.ids[slot] != id || self.pushMemories[slot] != pushMemory) {
+		i64 before = self.places[slot].offset;
+		if (self.ids[slot] != id || self.places[slot].pushMemory != pushMemory) {
 			self.ids[slot] = id;
-			self.pushMemories[slot] = pushMemory;
+			self.places[slot].pushMemory = pushMemory;
 			self.changed |= bindingBit(slot);
 		} else if (before == offset) {
 			return;
@@ -294,22 +289,17 @@ class GpuStageBinds {
 		} else {
 			self.moved |= bindingBit(slot);
 		}
-		self.offsets[slot] = offset;
+		self.places[slot].offset = offset;
 	}
 
 	/// Binds `length` bytes of push constant memory. They hide the slot's buffer. `memory` counts the blocks of that
 	/// memory on the device, from 0.
 	void bindPushed(i64 slot, i64 memory, i64 offset, i64 length) {
-		if (self.pushLengths[slot] != length) {
+		if (self.places[slot].pushLength != length) {
 			self.changed |= bindingBit(slot);
-			self.pushLengths[slot] = length;
+			self.places[slot].pushLength = length;
 		}
 		self.bindMemory(slot, 0, memory, offset);
-	}
-
-	/// The block of push constant memory that is bound to `slot`, or -1 for a buffer.
-	@inline i64 pushMemory(i64 slot) {
-		return self.pushMemories[slot];
 	}
 
 	/// Whether any of the bindings `reads` changed, or only moved.
@@ -334,15 +324,14 @@ class GpuStageBinds {
 				continue;
 			}
 			bool isDynamic = (dynamic & bindingBit(b)) != 0;
-			i64 offset = self.offsets[b];
-			i64 memory = self.pushMemories[b];
-			if (memory < 0) {
+			GpuBufferPlace place = self.places[b];
+			if (place.pushMemory < 0) {
 				key.push(self.ids[b]);
-				key.push(u64(isDynamic ? offset >> 32 : offset));
+				key.push(u64(isDynamic ? place.offset >> 32 : place.offset));
 			} else {
 				// A block of push constant memory is smaller than 4 GB, and a set also names their length.
-				key.push(u64(memory));
-				key.push(PUSHED_KEY | u64(isDynamic ? offset >> 32 : (self.pushLengths[b] << 32) | offset));
+				key.push(u64(place.pushMemory));
+				key.push(PUSHED_KEY | u64(isDynamic ? place.offset >> 32 : (place.pushLength << 32) | place.offset));
 			}
 		}
 	}

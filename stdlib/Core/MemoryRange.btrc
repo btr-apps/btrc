@@ -1,13 +1,13 @@
 //! MemoryRange: a bounds-checked contiguous view over elements of type `T`.
 
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.Hash;
 import Library.Core.Error;
 import Library.Core.IHashable;
 import Library.Core.IIterable;
 import Library.Core.Math;
-import Library.Core.Memory;
-import Library.Core.Storage;
+import Library.Core.Memory.Memory;
+import Library.Core.Memory.Storage;
 
 /// A bounds-checked view of `length` elements of type `T`, which keeps the memory that it looks at alive. It is a value:
 /// a copy or a part of it looks at the same memory, and making one allocates nothing.
@@ -207,6 +207,24 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 			throw InvalidArgumentError("memory address is not aligned to target element alignment");
 		}
 		return MemoryRange<U>(self.owned, @reinterpretAddress<U>(self.rangeAddr), totalBytes / dstSize);
+	}
+
+	/// The struct with a `@layout` that begins at byte `offset`: `ZipEnd end = bytes.read<ZipEnd>(at)`. A `FormatError` if
+	/// it isn't whole. The bytes needn't be aligned.
+	@when(T : bitwise) @inline public S read<S : record>(i64 offset = 0) {
+		if (offset < 0 || offset > self.size * @sizeOf<T>() - @layoutSize<S>()) {
+			return throwIncomplete<S>();
+		}
+		return @loadLayout<S>(Memory.offset(@reinterpretAddress<u8>(self.rangeAddr), offset));
+	}
+
+	/// Puts the bytes of a struct with a `@layout` at byte `offset`. A `FormatError` if they don't fit, and none are changed.
+	@when(T : bitwise) @inline public void write<S : record>(i64 offset, S value) {
+		if (offset < 0 || offset > self.size * @sizeOf<T>() - @layoutSize<S>()) {
+			throwIncomplete<bool>();
+			return;
+		}
+		@storeLayout(Memory.offset(@reinterpretAddress<u8>(self.rangeAddr), offset), value);
 	}
 
 	/// Elementwise equality comparison against `other`.

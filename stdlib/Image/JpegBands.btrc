@@ -4,6 +4,8 @@
 //! coefficients of a band can only be read after those of the one before it. Then one processor reads the next few bands while the
 //! others draw the last few.
 
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Memory.Runtime;
 import Library.Image.{InkTable, JpegBits, JpegFrame, JpegPixels, JpegReader, JpegScan};
 
 /// The most rows of MCUs in a band. Fewer would repeat more work where colors are smoothed downwards, and more take more memory.

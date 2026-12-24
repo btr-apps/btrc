@@ -1,0 +1,457 @@
+//! StateList: a list that is followed, such as the photos of a library.
+//! ```btrc
+//! import Library.Core.Reactive.{Selection, State, StateList};
+//!
+//! void main() {
+//! 	StateList<string> names = StateList<string>(["Sea", "Lake"]);
+//! 	Selection selection = Selection();
+//! 	selection.set(names.keyAt(1));
+//! 	names.insert(0, "Hill");
+//! 	names.change(selection, (name) => name.toUpperAscii());
+//! 	Console.print(names[2]); // => LAKE
+//! }
+//! ```
+
+import Library.Core.Collections.Handle;
+import Library.Core.Error;
+import Library.Core.IIterable;
+import Library.Core.Math;
+import Library.Core.Reactive.{Filtered, Outline};
+import Library.Core.Reactive.Selection;
+import Library.Core.Reactive.State;
+import Library.Core.Vector;
+
+/// Items that a view can show: a list, or a part of one. Reading them in a binding follows them.
+public interface IItems<T> extends IIterable<T> {
+	/// What an item keeps for as long as it's in the list, wherever it moves.
+	Handle<T> keyAt(i64 index);
+
+	/// Another number after each change of the item, so a view knows which ones to show again.
+	i64 revisionAt(i64 index);
+
+	/// Where the item with this key is, or -1.
+	i64 placeOf(Handle<T> key);
+}
+
+/// What keeps the steps of undo for a list. The commands of a program do.
+public interface IUndoLog {
+	/// Whether something can be recorded now.
+	bool isRunning { get; }
+
+	/// Another number for each step of undo.
+	i64 runNumber { get; }
+
+	/// Says how to take back what is about to change, and how to make the change again.
+	void record(Function<void()> undo, Function<void()> redo);
+}
+
+/// Items that a change puts into a list or takes out of it, with their keys.
+class ListPart<T> {
+	HandleAllocator<T> allocator;
+	/// Where the items are when they're in the list, in rising order.
+	Vector<i64> places = [];
+	Vector<T> items = [];
+	Vector<Handle<T>> keys = [];
+	bool isIn = false;
+
+	ListPart(HandleAllocator<T> allocator) {
+		self.allocator = allocator;
+	}
+
+	void add(i64 place, T item, Handle<T> key) {
+		self.places.push(place);
+		self.items.push(item);
+		self.keys.push(key);
+	}
+
+	/// Nobody can bring the items back any more, so their keys are free.
+	~ListPart() {
+		if (!self.isIn) {
+			for key in self.keys {
+				self.allocator.release(key);
+			}
+		}
+	}
+}
+
+/// The other values of some items: those from before a change, or after it was undone those from after it.
+class ListValues<T> {
+	Vector<Handle<T>> keys;
+	Vector<T> values;
+
+	ListValues(Vector<Handle<T>> keys, Vector<T> values) {
+		self.keys = keys;
+		self.values = values;
+	}
+}
+
+/// A list that knows who reads it. A view that shows it changes only what has changed.
+///
+/// `commands.list` makes one that belongs to a document: only a command can change it, and each change is undone with its
+/// command. An item that comes back has its old key, so it's selected again if it was.
+///
+/// The items are in one array. Finding an item by its key takes the same time in a list of any length. Putting items in and
+/// taking some out moves those after them once, however many there are.
+public class StateList<T> implements IItems<T> {
+	Vector<T> items = [];
+	Vector<Handle<T>> keys = [];
+	private Vector<i64> revisions = [];
+	private HandleAllocator<T> allocator = HandleAllocator<T>();
+	/// Where the item of each slot of the allocator is, or -1.
+	private Vector<i64> placeOfSlot = [];
+	private State<i64> version = State(0);
+	private i64 changes = 0;
+	@weak IUndoLog? log;
+	/// The last change of values, and the step of undo that it's in, to keep the values only once in each step.
+	private ListValues<T>? lastValues = null;
+	private i64 lastRun = -1;
+
+	/// Starts with `items`. With a `log`, each change is recorded there.
+	public StateList(Vector<T> items = [], IUndoLog? log = null) {
+		self.log = log;
+		// The items that it starts with are no step of undo.
+		self.putIn(self.partOf(items, 0));
+	}
+
+	private void follow() {
+		i64 _version = self.version.value;
+	}
+
+	private void changed() {
+		self.version.value = self.changes;
+	}
+
+	/// How many items there are.
+	@range(min = 0) public i64 length { get {
+		self.follow();
+		return self.items.length;
+	} }
+
+	public bool isEmpty { get => self.length == 0; }
+
+	/// The item at a place.
+	public T operator [](i64 index) {
+		return self.get(index);
+	}
+
+	/// The item at a place.
+	public T get(i64 index) {
+		self.follow();
+		return self.items[index];
+	}
+
+	public Handle<T> keyAt(i64 index) {
+		self.follow();
+		return self.keys[index];
+	}
+
+	public i64 revisionAt(i64 index) {
+		self.follow();
+		return self.revisions[index];
+	}
+
+	public i64 placeOf(Handle<T> key) {
+		self.follow();
+		return self.find(key);
+	}
+
+	private i64 find(Handle<T> key) {
+		i64 slot = self.allocator.slotOf(key);
+		return slot >= 0 && slot < self.placeOfSlot.length ? self.placeOfSlot[slot] : -1;
+	}
+
+	/// The item with this key, or null when it isn't in the list.
+	public T? item(Handle<T> key) {
+		i64 place = self.placeOf(key);
+		return place >= 0 ? self.items[place] : null;
+	}
+
+	/// The first item of the list that is selected, or null.
+	public T? first(Selection selection) {
+		self.follow();
+		i64 first = -1;
+		for (i64 i = 0; i < selection.length; i += 1) {
+			i64 place = self.find(Handle<T>(selection.keyAt(i)));
+			first = place >= 0 && (first < 0 || place < first) ? place : first;
+		}
+		return first >= 0 ? self.items[first] : null;
+	}
+
+	/// Adds an item at the end, and returns its key.
+	public Handle<T> add(T item) {
+		return self.insert(self.items.length, item);
+	}
+
+	/// Adds items at the end.
+	public void addAll(Vector<T> items) {
+		self.include(self.partOf(items, self.items.length));
+	}
+
+	/// Puts an item before the one at `index`, or at the end, and returns its key.
+	public Handle<T> insert(i64 index, T item) {
+		if (index < 0 || index > self.items.length) {
+			throw IndexError(index, self.items.length);
+		}
+		ListPart<T> part = self.partOf([item], index);
+		self.include(part);
+		return part.keys[0];
+	}
+
+	/// Changes the items that are selected to what `change` returns for each.
+	public void change(Selection selection, Function<T(T)> change) {
+		self.changeAt(self.placesOf(selection), change);
+	}
+
+	/// Changes the item with this key to what `change` returns for it. Does nothing when it isn't in the list.
+	public void changeItem(Handle<T> key, Function<T(T)> change) {
+		i64 place = self.find(key);
+		if (place >= 0) {
+			self.changeAt([place], change);
+		}
+	}
+
+	/// Takes out the items that are selected.
+	public void remove(Selection selection) {
+		self.removeAt(self.placesOf(selection));
+	}
+
+	/// Takes out the item with this key. Does nothing when it isn't in the list.
+	public void removeItem(Handle<T> key) {
+		i64 place = self.find(key);
+		if (place >= 0) {
+			self.removeAt([place]);
+		}
+	}
+
+	/// Moves the items that are selected before the one that is at `index` now, or to the end. They're then side by side, in
+	/// the order that they had.
+	public void move(Selection selection, i64 index) {
+		if (index < 0 || index > self.items.length) {
+			throw IndexError(index, self.items.length);
+		}
+		Vector<i64> before = self.placesOf(selection);
+		if (before.isEmpty) {
+			return;
+		}
+		i64 first = index;
+		for place in before {
+			first -= place < index ? 1 : 0;
+		}
+		Vector<i64> after = [];
+		for (i64 i = 0; i < before.length; i += 1) {
+			after.push(first + i);
+		}
+		ListPart<T> part = self.partAt(before);
+		self.record(() => {
+			self.moveTo(part, before);
+		}, () => {
+			self.moveTo(part, after);
+		});
+		self.moveTo(part, after);
+	}
+
+	/// The items for which `isShown` is true. They're followed, and so are the states that `isShown` reads.
+	public Filtered<T> filtered(Function<bool(T)> isShown) {
+		return Filtered<T>(self, isShown);
+	}
+
+	/// The items as the rows of a tree. `numberOf` returns the number of a node, from 0, and `parentOf` that of the node above
+	/// it, or one that no node has. The nodes in `opened` show what is under them.
+	public Outline<T> outline(Function<i64(T)> numberOf, Function<i64(T)> parentOf, Selection opened) {
+		return Outline<T>(self, numberOf, parentOf, opened);
+	}
+
+	/// The places of the items that are selected, in rising order.
+	private Vector<i64> placesOf(Selection selection) {
+		Vector<i64> places = [];
+		for (i64 i = 0; i < selection.length; i += 1) {
+			i64 place = self.find(Handle<T>(selection.keyAt(i)));
+			if (place >= 0) {
+				places.push(place);
+			}
+		}
+		places.sort();
+		return places;
+	}
+
+	private void record(Function<void()> undo, Function<void()> redo) {
+		IUndoLog? log = self.log;
+		if (log != null) {
+			log.record(undo, redo);
+		}
+	}
+
+	private void changeAt(Vector<i64> places, Function<T(T)> change) {
+		if (places.isEmpty) {
+			return;
+		}
+		Vector<Handle<T>> keys = [];
+		Vector<T> values = [];
+		for place in places {
+			keys.push(self.keys[place]);
+			values.push(change(self.items[place]));
+		}
+		ListValues<T> step = ListValues<T>(keys, values);
+		// A drag changes the same items again and again. The step has their values from before the drag already.
+		IUndoLog? log = self.log;
+		ListValues<T>? last = self.lastValues;
+		bool isKept = log != null && last != null && log.isRunning && log.runNumber == self.lastRun && StateList.sameKeys<T>(last.keys, keys);
+		if (!isKept) {
+			self.record(() => {
+				self.swap(step);
+				self.lastRun = -1;
+			}, () => {
+				self.swap(step);
+				self.lastRun = -1;
+			});
+			self.lastValues = step;
+			self.lastRun = log != null ? log.runNumber : -1;
+		}
+		self.swap(step);
+	}
+
+	private static bool sameKeys(Vector<Handle<T>> some, Vector<Handle<T>> others) {
+		if (some.length != others.length) {
+			return false;
+		}
+		for (i64 i = 0; i < some.length; i += 1) {
+			if (some[i] != others[i]) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// Gives the items the values of `step`, which keeps the ones they had. So it undoes and redoes.
+	private void swap(ListValues<T> step) {
+		self.changes += 1;
+		for (i64 i = 0; i < step.keys.length; i += 1) {
+			i64 place = self.find(step.keys[i]);
+			if (place >= 0) {
+				T now = self.items[place];
+				self.items[place] = step.values[i];
+				self.revisions[place] = self.changes;
+				step.values[i] = now;
+			}
+		}
+		self.changed();
+	}
+
+	/// New items for the places from `first` on. They have keys, and aren't in the list yet.
+	private ListPart<T> partOf(Vector<T> items, i64 first) {
+		ListPart<T> part = ListPart<T>(self.allocator);
+		for (i64 i = 0; i < items.length; i += 1) {
+			part.add(first + i, items[i], self.allocator.allocate());
+		}
+		return part;
+	}
+
+	/// The items at these places, which stay in the list.
+	private ListPart<T> partAt(Vector<i64> places) {
+		ListPart<T> part = ListPart<T>(self.allocator);
+		part.isIn = true;
+		for place in places {
+			part.add(place, self.items[place], self.keys[place]);
+		}
+		return part;
+	}
+
+	private void include(ListPart<T> part) {
+		if (part.keys.isEmpty) {
+			return;
+		}
+		self.record(() => {
+			self.takeOut(part);
+		}, () => {
+			self.putIn(part);
+		});
+		self.putIn(part);
+	}
+
+	private void removeAt(Vector<i64> places) {
+		if (places.isEmpty) {
+			return;
+		}
+		ListPart<T> part = self.partAt(places);
+		self.record(() => {
+			self.putIn(part);
+		}, () => {
+			self.takeOut(part);
+		});
+		self.takeOut(part);
+	}
+
+	private void moveTo(ListPart<T> part, Vector<i64> places) {
+		self.takeOut(part);
+		part.places = places;
+		self.putIn(part);
+	}
+
+	/// Puts the items of `part` at their places. Those behind move up, each of them once.
+	private void putIn(ListPart<T> part) {
+		if (part.isIn || part.keys.isEmpty) {
+			return;
+		}
+		i64 left = part.keys.length;
+		i64 from = self.items.length;
+		i64 to = from + left;
+		// All the memory first, so that nothing fails in between.
+		self.placeOfSlot.resize(Math.max(self.placeOfSlot.length, self.allocator.slotCount), -1);
+		self.keys.reserve(to);
+		self.revisions.reserve(to);
+		self.items.resize(to, part.items[0]);
+		self.keys.resize(to, part.keys[0]);
+		self.revisions.resize(to, 0);
+		self.changes += 1;
+		while (left > 0) {
+			to -= 1;
+			if (part.places[left - 1] >= to) {
+				left -= 1;
+				self.set(to, part.items[left], part.keys[left], self.changes);
+			} else {
+				from -= 1;
+				self.set(to, self.items[from], self.keys[from], self.revisions[from]);
+			}
+		}
+		part.isIn = true;
+		self.changed();
+	}
+
+	/// Takes the items of `part` out, with the values that they have now. Those behind move down, each of them once.
+	private void takeOut(ListPart<T> part) {
+		if (!part.isIn || part.keys.isEmpty) {
+			return;
+		}
+		for (i64 i = 0; i < part.keys.length; i += 1) {
+			i64 place = self.find(part.keys[i]);
+			part.places[i] = place;
+			part.items[i] = self.items[place];
+			self.placeOfSlot[part.keys[i].slot] = -1;
+		}
+		i64 to = part.places[0];
+		i64 next = 0;
+		for (i64 from = to; from < self.items.length; from += 1) {
+			if (next < part.places.length && part.places[next] == from) {
+				next += 1;
+			} else {
+				self.set(to, self.items[from], self.keys[from], self.revisions[from]);
+				to += 1;
+			}
+		}
+		while (self.items.length > to) {
+			self.items.pop();
+			self.keys.pop();
+			self.revisions.pop();
+		}
+		part.isIn = false;
+		self.changes += 1;
+		self.changed();
+	}
+
+	private void set(i64 place, T item, Handle<T> key, i64 revision) {
+		self.items[place] = item;
+		self.keys[place] = key;
+		self.revisions[place] = revision;
+		self.placeOfSlot[key.slot] = place;
+	}
+}

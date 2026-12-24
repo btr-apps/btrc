@@ -1,6 +1,8 @@
 //! Limits: how the engine counts what a script uses, and how the host cancels a script.
 
 /// How many bytes of text make one memory item, and one instruction of a builtin's work.
+import Library.Core.Concurrency.Atomic;
+
 const i64 LIMITS_BYTES_PER_ITEM = 64;
 
 /// How many instructions, or as much work of a builtin, run between two looks at the clock and the canceller.
@@ -27,15 +29,15 @@ public class ScriptCanceller {
 	ScriptCanceller() {}
 
 	/// Stops the running call, and every later one until `reset`.
-	@inline @realtime public void cancel() {
+	@send @inline @realtime public void cancel() {
 		self.flag.set(true);
 	}
 
 	/// Whether the script is cancelled.
-	@inline @realtime public bool isCancelled { get => self.flag.get(); }
+	@send @inline @realtime public bool isCancelled { get => self.flag.get(); }
 
 	/// Lets the script run again.
-	@inline @realtime public void reset() {
+	@send @inline @realtime public void reset() {
 		self.flag.set(false);
 	}
 }

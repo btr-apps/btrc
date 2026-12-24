@@ -1,0 +1,245 @@
+//! SlotPool: virtualized recycled slot pool with residency headers, generation tokens, and visibility eviction.
+
+import Library.Core.Collections.FlatIntMap;
+import Library.Core.Error;
+import Library.Core.Memory.Memory;
+import Library.Core.Memory.Storage;
+
+/// Residency lifecycle stage stored in each slot header.
+public enum SlotResidency : u8 { Empty = 0, Loading = 1, Ready = 2, Stale = 3 }
+
+/// Fixed-capacity pool of recycled slots with residency states, generation tokens, and pinned-window eviction.
+///
+/// Designed for virtualized content surfaces (thumbnails, glyph pages, waveform tiles): visible
+/// keys inside `[visibleStart, visibleEnd)` are pinned against eviction, stale background work is
+/// dropped automatically when its generation token no longer matches the slot header, and slots
+/// refine in place from `Empty` -> `Loading` -> `Ready` without blocking.
+public class SlotPool<T> {
+	Storage<T?> payloads;
+	Storage<i64> keys;
+	Storage<SlotResidency> states;
+	Storage<u32> generations;
+	Storage<bool> touched;
+	FlatIntMap keyToSlot;
+	i64 cap;
+	i64 active = 0;
+	i64 clockHand = 0;
+	i64 visibleStart = 0;
+	i64 visibleEnd = 0;
+
+	/// Creates a recycled slot pool with `capacity` preallocated slots.
+	public SlotPool(i64 capacity) {
+		if (capacity <= 0) {
+			throw InvalidArgumentError("slot pool capacity must be positive");
+		}
+		self.cap = capacity;
+		self.payloads = Storage.filled<T?>(capacity, null);
+		self.keys = Storage.filled<i64>(capacity, -1);
+		self.states = Storage.filled<SlotResidency>(capacity, SlotResidency.Empty);
+		self.generations = Storage.filled<u32>(capacity, u32(1));
+		self.touched = Storage.zeroed<bool>(capacity);
+		self.keyToSlot = FlatIntMap(capacity * 2);
+	}
+
+	/// Fixed slot count of the pool.
+	@inline @realtime @range(min = 1) public i64 capacity { get => self.cap; }
+
+	/// Number of non-empty slots currently assigned to keys.
+	@inline @realtime @range(min = 0) public i64 length { get => self.active; }
+
+	/// Sets the pinned visible key range `[first, end)` protected from eviction.
+	@inline @realtime public void setVisibleWindow(i64 first, i64 end) {
+		self.visibleStart = first;
+		self.visibleEnd = end;
+	}
+
+	/// Returns whether `key` falls inside the currently pinned visibility window.
+	@inline @realtime public bool isVisible(i64 key) {
+		return key >= self.visibleStart && key < self.visibleEnd;
+	}
+
+	/// Looks up the slot currently assigned to `key`, or `-1` if not resident (`@realtime`, zero allocation).
+	@realtime public i64 findSlot(i64 key) {
+		i64? found = self.keyToSlot.get(key);
+		if (found == null) {
+			return -1;
+		}
+		Memory.write(self.touched.start, found, true);
+		return found;
+	}
+
+	/// Returns the residency state of `slot` (`SlotResidency.Empty` if out of range).
+	@inline @realtime public SlotResidency stateOf(i64 slot) {
+		if (slot < 0 || slot >= self.cap) {
+			return SlotResidency.Empty;
+		}
+		return Memory.read(self.states.start, slot);
+	}
+
+	/// Returns the generation token of `slot` (`0` if out of range).
+	@inline @realtime public u32 generationOf(i64 slot) {
+		if (slot < 0 || slot >= self.cap) {
+			return 0;
+		}
+		return Memory.read(self.generations.start, slot);
+	}
+
+	/// Returns the key bound to `slot`, or `-1` if empty/invalid.
+	@inline @realtime public i64 keyOf(i64 slot) {
+		if (slot < 0 || slot >= self.cap || Memory.read(self.states.start, slot) == SlotResidency.Empty) {
+			return -1;
+		}
+		return Memory.read(self.keys.start, slot);
+	}
+
+	/// Returns the payload stored in `slot`, or `null` if empty/loading/invalid.
+	@inline @realtime public T? payloadOf(i64 slot) {
+		if (slot < 0 || slot >= self.cap) {
+			return null;
+		}
+		return Memory.read(self.payloads.start, slot);
+	}
+
+	/// Acquires an existing or recycled slot for `key`, evicting an unpinned slot if full.
+	/// Returns `(slot, generation)` or `(-1, 0)` if every slot is currently pinned inside the visible window.
+	public (i64, u32) acquireSlot(i64 key) {
+		i64? existing = self.keyToSlot.get(key);
+		if (existing != null) {
+			i64 slot = existing;
+			Memory.write(self.touched.start, slot, true);
+			return (slot, Memory.read(self.generations.start, slot));
+		}
+		i64 victim = self.selectVictim();
+		if (victim < 0) {
+			return (-1, u32(0));
+		}
+		if (Memory.read(self.states.start, victim) != SlotResidency.Empty) {
+			self.keyToSlot.remove(Memory.read(self.keys.start, victim));
+			self.active -= 1;
+		}
+		u32 gen = self.bumpGeneration(victim);
+		Memory.write(self.keys.start, victim, key);
+		Memory.write(self.states.start, victim, SlotResidency.Loading);
+		Memory.write(self.touched.start, victim, true);
+		self.keyToSlot.put(key, victim);
+		self.active += 1;
+		Memory.replace(self.payloads, self.payloads.start, victim, null);
+		return (victim, gen);
+	}
+
+	/// Marks `slot` as `Loading` and returns a fresh generation token for background refinement.
+	public u32 beginLoad(i64 slot) {
+		if (slot < 0 || slot >= self.cap || Memory.read(self.states.start, slot) == SlotResidency.Empty) {
+			return 0;
+		}
+		u32 gen = self.bumpGeneration(slot);
+		Memory.write(self.states.start, slot, SlotResidency.Loading);
+		return gen;
+	}
+
+	/// Commits `payload` into `slot` only if `generation` matches the current header token.
+	/// Returns `true` if committed, or `false` if dropped as stale.
+	@realtime public bool commit(i64 slot, u32 generation, T payload) {
+		if (slot < 0 || slot >= self.cap) {
+			return false;
+		}
+		if (Memory.read(self.generations.start, slot) != generation) {
+			return false;
+		}
+		if (Memory.read(self.states.start, slot) == SlotResidency.Empty) {
+			return false;
+		}
+		Memory.write(self.states.start, slot, SlotResidency.Ready);
+		Memory.replace(self.payloads, self.payloads.start, slot, payload);
+		return true;
+	}
+
+	/// Marks a resident slot `Stale` (keeps its old payload available as a placeholder until refined).
+	@inline @realtime public void markStale(i64 slot) {
+		if (slot >= 0 && slot < self.cap && Memory.read(self.states.start, slot) != SlotResidency.Empty) {
+			Memory.write(self.states.start, slot, SlotResidency.Stale);
+		}
+	}
+
+	/// Releases `slot` back to `Empty`, bumping its generation so in-flight work is dropped.
+	public void releaseSlot(i64 slot) {
+		if (slot < 0 || slot >= self.cap || Memory.read(self.states.start, slot) == SlotResidency.Empty) {
+			return;
+		}
+		self.keyToSlot.remove(Memory.read(self.keys.start, slot));
+		Memory.write(self.keys.start, slot, -1);
+		Memory.write(self.states.start, slot, SlotResidency.Empty);
+		Memory.write(self.touched.start, slot, false);
+		self.bumpGeneration(slot);
+		self.active -= 1;
+		Memory.replace(self.payloads, self.payloads.start, slot, null);
+	}
+
+	/// Releases `slot` if it still has the token `generation`, so what took it since then keeps it. Returns whether it did.
+	public bool releaseSlotIfCurrent(i64 slot, u32 generation) {
+		if (self.generationOf(slot) != generation || self.stateOf(slot) == SlotResidency.Empty) {
+			return false;
+		}
+		self.releaseSlot(slot);
+		return true;
+	}
+
+	/// Evicts every non-empty slot outside the pinned visibility window.
+	public i64 evictInvisible() {
+		i64 evicted = 0;
+		for (i64 i = 0; i < self.cap; i += 1) {
+			if (Memory.read(self.states.start, i) != SlotResidency.Empty) {
+				i64 k = Memory.read(self.keys.start, i);
+				if (!self.isVisible(k)) {
+					self.releaseSlot(i);
+					evicted += 1;
+				}
+			}
+		}
+		return evicted;
+	}
+
+	private u32 bumpGeneration(i64 slot) {
+		u32 next = Memory.read(self.generations.start, slot) + 1;
+		if (next == 0) {
+			next = 1;
+		}
+		Memory.write(self.generations.start, slot, next);
+		return next;
+	}
+
+	private i64 selectVictim() {
+		// Pass 1: empty slot.
+		for (i64 i = 0; i < self.cap; i += 1) {
+			i64 idx = (self.clockHand + i) % self.cap;
+			if (Memory.read(self.states.start, idx) == SlotResidency.Empty) {
+				self.clockHand = (idx + 1) % self.cap;
+				return idx;
+			}
+		}
+		// Pass 2: stale & invisible slot.
+		for (i64 i = 0; i < self.cap; i += 1) {
+			i64 idx = (self.clockHand + i) % self.cap;
+			if (Memory.read(self.states.start, idx) == SlotResidency.Stale && !self.isVisible(Memory.read(self.keys.start, idx))) {
+				self.clockHand = (idx + 1) % self.cap;
+				return idx;
+			}
+		}
+		// Pass 3: clock-sweep any invisible slot (giving touched slots a second chance).
+		for (i64 pass = 0; pass < 2; pass += 1) {
+			for (i64 i = 0; i < self.cap; i += 1) {
+				i64 idx = (self.clockHand + i) % self.cap;
+				if (self.isVisible(Memory.read(self.keys.start, idx))) {
+					continue;
+				}
+				if (Memory.read(self.touched.start, idx)) {
+					Memory.write(self.touched.start, idx, false);
+				} else {
+					self.clockHand = (idx + 1) % self.cap;
+					return idx;
+				}
+			}
+		}
+		return -1;
+	}
+}
