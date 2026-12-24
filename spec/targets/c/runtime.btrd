@@ -45,6 +45,14 @@ helper settle;
 @include("stddef.h")
 helper rtLeave;
 
+// Imports and type parameters have no code.
+@emit("")
+irreducible import;
+@emit("")
+irreducible importSeveral;
+@emit("")
+irreducible typeParameter;
+
 // The effects. Realtime code raises the depth around itself, and the others have no code.
 @emit("")
 irreducible blockIo;

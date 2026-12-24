@@ -228,11 +228,6 @@ helper abstract;
 
 // Declarations.
 
-@emit("")
-irreducible import;
-@emit("")
-irreducible importSeveral;
-
 @when(R, void)
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	profile_live = "static void {name}__v0__({parameters:, |void});\nvoid {name}({parameters:, |void}) {{\n\t((void (*)({parameters.type:, |void})){helper.liveDecl}(\"{name}\", (btrc__live_fn__){name}__v0__))({parameters.name:, });\n}}\nstatic void {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
@@ -293,9 +288,6 @@ irreducible ensuresMember;
 	profile_live = "{helper.entryState}\n\n{helper.liveImpl}\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\tmain__();\n\treturn {helper.entryFinish}(0);\n}}")
 @include("stddef.h", "stdio.h")
 irreducible main;
-
-@emit("")
-irreducible typeParameter;
 
 @when(T, referenceCounted)
 @emit("{type} {name}",
