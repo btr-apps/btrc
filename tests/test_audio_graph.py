@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from tests import native_sdks  # noqa: E402
 
 IMPORTS = """import Library.Audio.DSP.Biquad;
 import Library.Audio.DSP.BusMixer;
@@ -534,7 +535,8 @@ void main() {
 
 class DeviceStreamTest(unittest.TestCase):
     def test_a_stream_reports_latency_time_and_the_loss_of_its_device(self):
-        lines = _run("""import Library.Audio.Devices.AudioDevice;
+        with tempfile.TemporaryDirectory() as raw, mock.patch.dict(os.environ, native_sdks.host_audio(self, Path(raw))):
+            lines = _run("""import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.AudioHost;
 
 void main() {
