@@ -105,7 +105,7 @@ const i64 MAX_HIERARCHY_DEPTH = 256;
 }
 
 /// Immutable unit quaternion backed by SIMD `f32x4` `(x, y, z, w)`.
-public class Quaternion {
+public struct Quaternion implements IFormattable {
 	f32x4 xyzw;
 
 	/// Creates a normalized unit quaternion, defaulting to identity `(0, 0, 0, 1)` on NaN/Inf/zero.
@@ -114,22 +114,22 @@ public class Quaternion {
 	}
 
 	/// Identity rotation `(0, 0, 0, 1)`.
-	@noThrow public static Quaternion identity() {
+	@inline @realtime public static Quaternion identity() {
 		return Quaternion(0.0, 0.0, 0.0, 1.0);
 	}
 
 	/// Creates a unit quaternion from a SIMD `f32x4` `(x, y, z, w)`.
-	@noThrow public static Quaternion fromVec4(f32x4 v) {
+	@inline @realtime public static Quaternion fromVec4(f32x4 v) {
 		return Quaternion(v.x, v.y, v.z, v.w);
 	}
 
 	/// Creates a unit quaternion rotating `angleRadians` around `axis` (identity on zero/non-finite axis).
-	@noThrow public static Quaternion fromAxisAngle(f32x3 axis, f32 angleRadians) {
+	@realtime public static Quaternion fromAxisAngle(f32x3 axis, f32 angleRadians) {
 		return Quaternion.fromVec4(quatFromAxisAngleRaw(axis, angleRadians));
 	}
 
 	/// Creates a unit quaternion from right-handed XYZ Euler angles (applied X, then Y, then Z).
-	@noThrow public static Quaternion fromEuler(f32 pitchX, f32 yawY, f32 rollZ) {
+	@realtime public static Quaternion fromEuler(f32 pitchX, f32 yawY, f32 rollZ) {
 		return Quaternion.fromVec4(quatFromEulerRaw(pitchX, yawY, rollZ));
 	}
 
@@ -146,24 +146,24 @@ public class Quaternion {
 	}
 
 	/// Hamilton product `self * other`, renormalized to eliminate float drift.
-	@noThrow public Quaternion operator *(Quaternion other) {
+	@realtime public Quaternion operator *(Quaternion other) {
 		f32x4 a = self.xyzw;
 		f32x4 b = other.xyzw;
 		return Quaternion(a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x, a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z);
 	}
 
-	/// Exact componentwise equality.
-	@inline @realtime public bool operator ==(Quaternion other) {
-		return self.xyzw == other.xyzw;
+	/// Formats this quaternion as `"Quaternion(x, y, z, w)"`.
+	public string toString() {
+		return f"Quaternion({self.xyzw.x}, {self.xyzw.y}, {self.xyzw.z}, {self.xyzw.w})";
 	}
 
 	/// Conjugate (inverse for unit quaternions).
-	@noThrow public Quaternion conjugate() {
+	@inline @realtime public Quaternion conjugate() {
 		return Quaternion(-self.xyzw.x, -self.xyzw.y, -self.xyzw.z, self.xyzw.w);
 	}
 
 	/// Returns a freshly normalized unit copy.
-	@noThrow public Quaternion normalized() {
+	@inline @realtime public Quaternion normalized() {
 		return Quaternion.fromVec4(self.xyzw);
 	}
 
@@ -178,7 +178,7 @@ public class Quaternion {
 	}
 
 	/// Shortest-arc spherical linear interpolation between `a` and `b` at `t` clamped to `[0, 1]`.
-	@noThrow public static Quaternion slerp(Quaternion a, Quaternion b, f32 t) {
+	@realtime public static Quaternion slerp(Quaternion a, Quaternion b, f32 t) {
 		f64 alpha = Math.isFinite(f64(t)) ? Math.clamp(f64(t), 0.0, 1.0) : 0.0;
 		f32x4 qa = a.xyzw;
 		f32x4 qb = b.xyzw;
@@ -312,8 +312,8 @@ public class Transform {
 		self.worldDirty = true;
 	}
 
-	/// Local rotation as an immutable `Quaternion` (`@noThrow` read; `@inline @realtime` write).
-	@get @noThrow public Quaternion rotation() {
+	/// Local rotation as an immutable `Quaternion` (`@inline @realtime` read & write).
+	@get @inline @realtime public Quaternion rotation() {
 		return Quaternion.fromVec4(self.localRot);
 	}
 
@@ -441,7 +441,7 @@ public class Transform {
 }
 
 /// Validated 2D axis-aligned bounding box with finite `min <= max`.
-public class Aabb2D {
+public struct Aabb2D implements IFormattable {
 	f32x2 minPt;
 	f32x2 maxPt;
 
@@ -493,10 +493,15 @@ public class Aabb2D {
 		f32x2 d = circle.center - c;
 		return dot(d, d) <= circle.radius * circle.radius;
 	}
+
+	/// Formats this box as `"Aabb2D((minX, minY)..(maxX, maxY))"`.
+	public string toString() {
+		return f"Aabb2D(({self.minPt.x}, {self.minPt.y})..({self.maxPt.x}, {self.maxPt.y}))";
+	}
 }
 
 /// Validated 2D circle primitive with finite center and non-negative finite radius.
-public class Circle {
+public struct Circle implements IFormattable {
 	f32x2 centerPt;
 	f32 rad;
 
@@ -528,10 +533,15 @@ public class Circle {
 	@inline @realtime public bool intersectsAabb(Aabb2D box) {
 		return box.intersectsCircle(self);
 	}
+
+	/// Formats this circle as `"Circle((cx, cy), r)"`.
+	public string toString() {
+		return f"Circle(({self.centerPt.x}, {self.centerPt.y}), {self.rad})";
+	}
 }
 
 /// Validated 3D axis-aligned bounding box with finite `min <= max`.
-public class Aabb3D {
+public struct Aabb3D implements IFormattable {
 	f32x3 minPt;
 	f32x3 maxPt;
 
@@ -583,45 +593,56 @@ public class Aabb3D {
 		f32x3 d = sphere.center - c;
 		return dot(d, d) <= sphere.radius * sphere.radius;
 	}
+
+	/// Formats this box as `"Aabb3D((minX, minY, minZ)..(maxX, maxY, maxZ))"`.
+	public string toString() {
+		return f"Aabb3D(({self.minPt.x}, {self.minPt.y}, {self.minPt.z})..({self.maxPt.x}, {self.maxPt.y}, {self.maxPt.z}))";
+	}
 }
 
-/// Validated 3D sphere primitive with finite center and non-negative finite radius.
-public class Sphere {
-	f32x3 centerPt;
-	f32 rad;
+/// Validated 3D sphere primitive packed into one 16-byte SIMD `f32x4` `(center.xyz, radius)`.
+public struct Sphere implements IFormattable {
+	f32x4 centerAndRadius;
 
 	public Sphere(f32x3 center, f32 radius) {
 		if (!isFiniteVec3(center) || !Math.isFinite(f64(radius)) || radius < 0.0) {
 			throw InvalidArgumentError("Sphere requires finite center and non-negative finite radius");
 		}
-		self.centerPt = center;
-		self.rad = radius;
+		self.centerAndRadius = f32x4(center.x, center.y, center.z, radius);
 	}
 
-	@inline @realtime public f32x3 center { get => self.centerPt; }
-	@inline @realtime public f32 radius { get => self.rad; }
+	@inline @realtime public f32x3 center { get => self.centerAndRadius.xyz; }
+	@inline @realtime public f32 radius { get => self.centerAndRadius.w; }
+	/// Packed SIMD `(center.x, center.y, center.z, radius)` representation.
+	@inline @realtime public f32x4 packed { get => self.centerAndRadius; }
 
 	@inline @realtime public bool containsPoint(f32x3 point) {
 		if (!isFiniteVec3(point)) {
 			return false;
 		}
-		f32x3 d = point - self.centerPt;
-		return dot(d, d) <= self.rad * self.rad;
+		f32x3 d = point - self.centerAndRadius.xyz;
+		f32 r = self.centerAndRadius.w;
+		return dot(d, d) <= r * r;
 	}
 
 	@inline @realtime public bool intersects(Sphere other) {
-		f32x3 d = self.centerPt - other.centerPt;
-		f32 rSum = self.rad + other.rad;
+		f32x3 d = self.centerAndRadius.xyz - other.centerAndRadius.xyz;
+		f32 rSum = self.centerAndRadius.w + other.centerAndRadius.w;
 		return dot(d, d) <= rSum * rSum;
 	}
 
 	@inline @realtime public bool intersectsAabb(Aabb3D box) {
 		return box.intersectsSphere(self);
 	}
+
+	/// Formats this sphere as `"Sphere((cx, cy, cz), r)"`.
+	public string toString() {
+		return f"Sphere(({self.centerAndRadius.x}, {self.centerAndRadius.y}, {self.centerAndRadius.z}), {self.centerAndRadius.w})";
+	}
 }
 
 /// Validated 3D ray with finite origin and unit-normalized direction.
-public class Ray3D {
+public struct Ray3D implements IFormattable {
 	f32x3 orig;
 	f32x3 dir;
 
@@ -723,5 +744,10 @@ public class Ray3D {
 		}
 		f32 hit = f32(t);
 		return Math.isFinite(f64(hit)) ? hit : null;
+	}
+
+	/// Formats this ray as `"Ray3D((ox, oy, oz) -> (dx, dy, dz))"`.
+	public string toString() {
+		return f"Ray3D(({self.orig.x}, {self.orig.y}, {self.orig.z}) -> ({self.dir.x}, {self.dir.y}, {self.dir.z}))";
 	}
 }

@@ -4,7 +4,7 @@ import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.Vector;
 
-class SpanEntry<T> {
+struct SpanEntry<T> {
 	public i64 start;
 	public i64 end;
 	public i64 order;

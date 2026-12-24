@@ -20,17 +20,22 @@ const i64 LOG_FILTER_COMPACT_THRESHOLD = 256;
 public enum LogLevel : u8 { Debug = 0, Info = 1, Warn = 2, Error = 3 }
 
 /// Immutable log record stored inside `LogView`'s bounded `RingWindow`.
-public class LogEntry {
-	public LogLevel level;
+public struct LogEntry {
 	public string message;
 	public i64 timestampNs;
 	i64 seq;
+	public LogLevel level;
 
 	public LogEntry(LogLevel level, string message, i64 timestampNs = 0, i64 seq = 0) {
 		self.level = level;
 		self.message = message;
 		self.timestampNs = timestampNs;
 		self.seq = seq;
+	}
+
+	/// Exact log-entry equality.
+	@inline @noThrow public bool operator ==(LogEntry other) {
+		return self.level == other.level && self.timestampNs == other.timestampNs && self.seq == other.seq && self.message == other.message;
 	}
 }
 

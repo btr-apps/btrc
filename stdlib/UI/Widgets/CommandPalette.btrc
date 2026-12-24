@@ -12,13 +12,18 @@ import Library.UI.Tree.ControlHost;
 import Library.UI.Widgets.ListView;
 
 /// Command entry displayed in `CommandPalette`'s filtered virtual `ListView`.
-public class PaletteCommandItem {
+public struct PaletteCommandItem {
 	public string name;
 	public string description;
 
 	public PaletteCommandItem(string name, string description) {
 		self.name = name;
 		self.description = description;
+	}
+
+	/// Exact command-item equality.
+	@inline @noThrow public bool operator ==(PaletteCommandItem other) {
+		return self.name == other.name && self.description == other.description;
 	}
 }
 

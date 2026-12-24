@@ -21,17 +21,13 @@ import Library.GPU.PipelineState;
 import Library.Game.Camera;
 import Library.Game.Scene;
 
-/// Retained per-entity render entry cached across frames until `Scene.componentRevision` changes.
-public class RenderSlot {
+const i64 INITIAL_SOA_CAPACITY = 16;
+
+/// Compact 64-byte retained per-entity render entry cached across frames until `Scene.componentRevision` changes.
+public struct RenderSlot {
 	u64 entRaw;
 	i64 rowIdx;
 	Renderable item;
-	f32x3 wBoundsMin = f32x3(0.0, 0.0, 0.0);
-	f32x3 wBoundsMax = f32x3(0.0, 0.0, 0.0);
-	bool bounded = false;
-	bool hierarchyVis = true;
-	bool frustumVis = true;
-	u64 seenXformRev = 0;
 
 	RenderSlot(u64 entityRaw, i64 denseRow, Renderable renderable) {
 		self.entRaw = entityRaw;
@@ -42,15 +38,10 @@ public class RenderSlot {
 	@inline @realtime public u64 entityRaw { get => self.entRaw; }
 	@inline @realtime public i64 denseRow { get => self.rowIdx; }
 	@inline @realtime public Renderable renderable { get => self.item; }
-	@inline @realtime public f32x3 worldBoundsMin { get => self.wBoundsMin; }
-	@inline @realtime public f32x3 worldBoundsMax { get => self.wBoundsMax; }
-	@inline @realtime public bool hasBounds { get => self.bounded; }
-	@inline @realtime public bool visibleInHierarchy { get => self.hierarchyVis; }
-	@inline @realtime public bool visibleInFrustum { get => self.frustumVis; }
 }
 
 /// Instanced GPU draw batch merging adjacent visible slots with identical pipeline and buffers.
-public class DrawBatch {
+public struct DrawBatch {
 	i64 pipeId;
 	i64 vbId;
 	i64 ibId;
@@ -88,9 +79,15 @@ public class DrawBatch {
 	@inline @realtime public bool isIndexed { get => self.idxCount > 0 && self.ibId > 0; }
 }
 
-/// Retained scene renderer emitting batched `GpuCommandBuffer` draws with dirty-slot and revision caching.
+/// Retained scene renderer emitting batched `GpuCommandBuffer` draws with SoA culling and revision caching.
 public class SceneRenderer {
-	Vector<RenderSlot> slots;
+	private Vector<RenderSlot> slots;
+	private MemoryRange<f32x3> slotBoundsMin;
+	private MemoryRange<f32x3> slotBoundsMax;
+	private MemoryRange<u8> slotBounded;
+	private MemoryRange<u8> slotHierarchyVis;
+	private MemoryRange<u8> slotFrustumVis;
+	private MemoryRange<u64> slotSeenXformRev;
 	Vector<DrawBatch> batches;
 	GpuCommandBuffer? cachedCmdBuf = null;
 	Scene? boundScene = null;
@@ -113,6 +110,12 @@ public class SceneRenderer {
 	/// Creates an empty retained scene renderer.
 	public SceneRenderer() {
 		self.slots = Vector<RenderSlot>();
+		self.slotBoundsMin = MemoryRange.allocate<f32x3>(0);
+		self.slotBoundsMax = MemoryRange.allocate<f32x3>(0);
+		self.slotBounded = MemoryRange.allocate<u8>(0);
+		self.slotHierarchyVis = MemoryRange.allocate<u8>(0);
+		self.slotFrustumVis = MemoryRange.allocate<u8>(0);
+		self.slotSeenXformRev = MemoryRange.allocate<u64>(0);
 		self.batches = Vector<DrawBatch>();
 	}
 
@@ -185,6 +188,19 @@ public class SceneRenderer {
 		self.slots.sortBy((a, b) => SceneRenderer.compareSlots(a, b));
 	}
 
+	private void ensureSoaCapacity(i64 count) {
+		if (count <= self.slotBoundsMin.length) {
+			return;
+		}
+		i64 cap = Math.max(count, Math.max(INITIAL_SOA_CAPACITY, self.slotBoundsMin.length * 2));
+		self.slotBoundsMin = MemoryRange.allocate<f32x3>(cap);
+		self.slotBoundsMax = MemoryRange.allocate<f32x3>(cap);
+		self.slotBounded = MemoryRange.allocate<u8>(cap);
+		self.slotHierarchyVis = MemoryRange.allocate<u8>(cap);
+		self.slotFrustumVis = MemoryRange.allocate<u8>(cap);
+		self.slotSeenXformRev = MemoryRange.allocate<u64>(cap);
+	}
+
 	/// Synchronizes retained slots with `scene`, doing zero work when revisions are unchanged.
 	public void syncSlots(Scene scene) {
 		Scene? prevScene = self.boundScene;
@@ -208,56 +224,71 @@ public class SceneRenderer {
 				}
 			}
 			self.sortSlots();
+			self.ensureSoaCapacity(self.slots.length);
+			for (i64 i = 0; i < self.slots.length; i += 1) {
+				self.slotBounded[i] = u8(0);
+				self.slotHierarchyVis[i] = u8(1);
+				self.slotFrustumVis[i] = u8(1);
+				self.slotSeenXformRev[i] = 0;
+			}
 			self.boundScene = scene;
 			self.lastCompRev = scene.componentRevision;
 			self.slotRebuilds += 1;
 		}
 		if (visDirty) {
-			for slot in self.slots {
-				slot.hierarchyVis = scene.isRowVisible(slot.rowIdx);
+			for (i64 i = 0; i < self.slots.length; i += 1) {
+				self.slotHierarchyVis[i] = scene.isRowVisible(self.slots[i].rowIdx) ? u8(1) : u8(0);
 			}
 			self.lastVisRev = scene.visibilityRevision;
 			self.visRebuilds += 1;
 		}
 		if (xformDirty) {
-			for slot in self.slots {
-				u64 curRev = scene.refreshTransformAt(slot.rowIdx);
-				if (compDirty || slot.seenXformRev != curRev) {
-					(f32x3, f32x3)? wb = scene.worldBoundsAt(slot.rowIdx);
+			for (i64 i = 0; i < self.slots.length; i += 1) {
+				u64 curRev = scene.refreshTransformAt(self.slots[i].rowIdx);
+				if (compDirty || self.slotSeenXformRev[i] != curRev) {
+					(f32x3, f32x3)? wb = scene.worldBoundsAt(self.slots[i].rowIdx);
 					if (wb != null) {
 						var (bMin, bMax) = wb;
-						slot.wBoundsMin = bMin;
-						slot.wBoundsMax = bMax;
-						slot.bounded = true;
+						self.slotBoundsMin[i] = bMin;
+						self.slotBoundsMax[i] = bMax;
+						self.slotBounded[i] = u8(1);
 					} else {
-						slot.bounded = false;
+						self.slotBounded[i] = u8(0);
 					}
-					slot.seenXformRev = curRev;
+					self.slotSeenXformRev[i] = curRev;
 				}
 			}
 			self.lastXformRev = scene.transformRevision;
 		}
 	}
 
-	/// Tests every retained slot against `camera`'s 6 frustum planes with ZERO allocations (`@realtime`).
+	/// Tests every retained slot against `camera.frustum`'s 6 planes in hot SoA storage with ZERO allocations (`@realtime`).
 	@realtime @range(min = 0) public i64 cullVisibleSlots(Camera3D camera) {
-		Vector<RenderSlot> list = self.slots;
+		Frustum fr = camera.frustum;
+		MemoryRange<u8> hVis = self.slotHierarchyVis;
+		MemoryRange<u8> bnd = self.slotBounded;
+		MemoryRange<f32x3> bMin = self.slotBoundsMin;
+		MemoryRange<f32x3> bMax = self.slotBoundsMax;
+		MemoryRange<u8> fVis = self.slotFrustumVis;
+		i64 n = self.slots.length;
 		i64 vis = 0;
 		i64 culled = 0;
-		for (i64 i = 0; i < list.length; i += 1) {
-			if (i >= list.length) {
-				break;
-			}
-			RenderSlot slot = list[i];
-			bool inView = slot.hierarchyVis;
-			if (inView && slot.bounded) {
-				inView = camera.aabbMinMaxVisible(slot.wBoundsMin, slot.wBoundsMax);
-			}
-			slot.frustumVis = inView;
-			if (inView) {
-				vis += 1;
-			} else {
-				culled += 1;
+		for (i64 i = 0; i < n; i += 1) {
+			if (i < hVis.length && i < bnd.length && i < bMin.length && i < bMax.length && i < fVis.length) {
+				bool inView = hVis[i] != u8(0);
+				bool hasBnd = bnd[i] != u8(0);
+				if (inView && hasBnd) {
+					inView = Frustum.testAabbMinMax(fr, bMin[i], bMax[i]);
+				}
+				u8 nextVis = inView ? u8(1) : u8(0);
+				if (fVis[i] != nextVis) {
+					fVis[i] = nextVis;
+				}
+				if (inView) {
+					vis += 1;
+				} else {
+					culled += 1;
+				}
 			}
 		}
 		self.visibleCount = vis;
@@ -267,16 +298,17 @@ public class SceneRenderer {
 
 	private void rebuildBatches() {
 		self.batches.clear();
-		for slot in self.slots {
-			if (!slot.frustumVis) {
+		for (i64 i = 0; i < self.slots.length; i += 1) {
+			if (self.slotFrustumVis[i] == u8(0)) {
 				continue;
 			}
-			Renderable r = slot.renderable;
+			Renderable r = self.slots[i].renderable;
 			if (!self.batches.isEmpty) {
 				DrawBatch prev = self.batches[self.batches.length - 1];
 				bool canMerge = prev.pipelineId == r.pipelineId && prev.vertexBufferId == r.vertexBufferId && prev.indexBufferId == r.indexBufferId && prev.bindGroupResourceId == r.bindGroupResourceId && prev.vertexCount == r.vertexCount && prev.indexCount == r.indexCount;
 				if (canMerge) {
 					prev.instCount += 1;
+					self.batches[self.batches.length - 1] = prev;
 					continue;
 				}
 			}

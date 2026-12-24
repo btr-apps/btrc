@@ -5,7 +5,7 @@ import Library.Core.MemoryRange;
 import Library.Core.String;
 
 /// Incremental 32-bit cyclic redundancy check supporting IEEE (`0xEDB88320`) and Castagnoli (`0x82F63B78`).
-public class CRC32 {
+public struct CRC32 {
 	u32 state = 0xFFFFFFFF;
 	bool castagnoli;
 
@@ -15,19 +15,19 @@ public class CRC32 {
 	}
 
 	/// Resets the running checksum to its initial state.
-	@inline @realtime public void reset() {
+	@mut @inline @realtime public void reset() {
 		self.state = 0xFFFFFFFF;
 	}
 
 	/// Feeds a single byte into the checksum.
-	@inline @realtime public void updateByte(u8 byte) {
+	@mut @inline @realtime public void updateByte(u8 byte) {
 		u8 idx = u8((self.state ^ u32(byte)) & 0xFF);
 		u32 tbl = self.castagnoli ? crc32cByte(idx) : crc32Byte(idx);
 		self.state = (self.state >> 8) ^ tbl;
 	}
 
 	/// Feeds all bytes of `data` into the checksum.
-	@realtime public void update(MemoryRange<u8> data) {
+	@mut @realtime public void update(MemoryRange<u8> data) {
 		u32 c = self.state;
 		if (self.castagnoli) {
 			for b in data {
@@ -44,7 +44,7 @@ public class CRC32 {
 	}
 
 	/// Feeds the UTF-8 bytes of `text` into the checksum.
-	public void updateString(string text) {
+	@mut public void updateString(string text) {
 		u32 c = self.state;
 		if (self.castagnoli) {
 			for (i64 i = 0; i < text.length; i += 1) {
@@ -66,7 +66,7 @@ public class CRC32 {
 	}
 
 	/// One-shot IEEE CRC-32 over `data`.
-	public static u32 compute(MemoryRange<u8> data) {
+	@realtime public static u32 compute(MemoryRange<u8> data) {
 		CRC32 h = CRC32(false);
 		h.update(data);
 		return h.finish();
@@ -80,7 +80,7 @@ public class CRC32 {
 	}
 
 	/// One-shot Castagnoli CRC-32C over `data`.
-	public static u32 computeC(MemoryRange<u8> data) {
+	@realtime public static u32 computeC(MemoryRange<u8> data) {
 		CRC32 h = CRC32(true);
 		h.update(data);
 		return h.finish();

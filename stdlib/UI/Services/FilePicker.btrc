@@ -103,9 +103,9 @@ public class FilePickerOptions {
 }
 
 /// Outcome of a `FilePicker.open` or `FilePicker.save` invocation.
-public class FilePickerResult {
-	public bool accepted;
+public struct FilePickerResult {
 	public Vector<string> paths;
+	public bool accepted;
 
 	public FilePickerResult(bool accepted, Vector<string> paths) {
 		self.accepted = accepted;

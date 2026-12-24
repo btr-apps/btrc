@@ -202,6 +202,67 @@ void main() {
 """)
         self.assertEqual(lines, ["true:true:true:true"])
 
+    def test_rect_helpers_sparse_images_and_ui_value_equality(self):
+        """Verifies Rect helpers, sparse NodeStorage.images lifecycle, and UI value-struct equality."""
+        lines = self._run_prog("""import Library.UI.ControlCatalog;
+import Library.UI.Geometry;
+import Library.UI.PixelSurface;
+import Library.UI.Tree.ViewTree;
+import Library.UI.Virtual.LodRefinery;
+import Library.UI.Widgets.CommandPalette;
+import Library.UI.Widgets.LogView;
+
+void main() {
+	Rect r = Rect(10.0, 20.0, 100.0, 50.0);
+	Rect ins = r.insetBy(Insets(5.0, 10.0, 15.0, 10.0));
+	Rect clamped = r.insetBy(Insets(80.0, 40.0, 80.0, 40.0));
+	Rect off = r.offsetBy(3.0, -4.0);
+	Rect uni = r.unionWith(Rect(50.0, 0.0, 100.0, 30.0));
+	Rect empUni = Rect(0.0, 0.0, 0.0, 0.0).unionWith(r);
+	bool rectOk = r.origin == Point(10.0, 20.0) && r.size == Size(100.0, 50.0)
+		&& ins == Rect(15.0, 30.0, 80.0, 30.0) && clamped == Rect(90.0, 60.0, 0.0, 0.0)
+		&& off == Rect(13.0, 16.0, 100.0, 50.0) && uni == Rect(10.0, 0.0, 140.0, 70.0)
+		&& empUni == r && r.unionWith(Rect(0.0, 0.0, 0.0, 0.0)) == r;
+
+	ViewTree vt = ViewTree();
+	u64 n1 = vt.createNode(ControlKind.Canvas, "c1");
+	u64 n2 = vt.createNode(ControlKind.Label, "l1");
+	vt.clearDirty();
+	vt.setImage(n2, null);
+	bool noDirtyOnNull = vt.dirtyMaskOf(n2) == 0 && vt.imageOf(n1) == null && vt.imageOf(n2) == null;
+	vt.setImage(n1, RgbaFrame.allocate(2, 2));
+	bool dirtyOnSet = (vt.dirtyMaskOf(n1) & PROP_BIT_IMAGE) != 0;
+	RgbaFrame? got = vt.imageOf(n1);
+	bool imgSetOk = got != null && got.width == 2 && got.height == 2 && vt.imageOf(n2) == null;
+	vt.clearDirty();
+	vt.setImage(n1, null);
+	bool dirtyOnClear = (vt.dirtyMaskOf(n1) & PROP_BIT_IMAGE) != 0 && vt.imageOf(n1) == null;
+	vt.setImage(n1, RgbaFrame.allocate(1, 1));
+	vt.destroySubtree(n1);
+	u64 recycled = vt.createNode(ControlKind.Canvas, "c2");
+	bool imgRecycleOk = vt.imageOf(recycled) == null;
+
+	LodRefinery<f32x4> ref = createLocalLodRefinery<f32x4>(4, 4, 4, 4);
+	bool lodOk = false;
+	try {
+		ref.requestRefine(1, LodStage.Preview, 0, () => f32x4(1.0, 2.0, 3.0, 4.0));
+		ref.drainCompleted(4);
+		var (st, val) = ref.bestAvailable(1);
+		lodOk = st == LodStage.Preview && val != null && val.x == f32(1.0) && val.w == f32(4.0);
+	} finally {
+		ref.close();
+	}
+
+	bool eqOk = LogEntry(LogLevel.Info, "hi", 10, 1) == LogEntry(LogLevel.Info, "hi", 10, 1)
+		&& LogEntry(LogLevel.Info, "hi", 10, 1) != LogEntry(LogLevel.Warn, "hi", 10, 1)
+		&& PaletteCommandItem("open", "Open file") == PaletteCommandItem("open", "Open file")
+		&& PaletteCommandItem("open", "Open file") != PaletteCommandItem("save", "Open file");
+
+	Console.print(f"{rectOk}:{noDirtyOnNull && dirtyOnSet && imgSetOk && dirtyOnClear && imgRecycleOk}:{lodOk && eqOk}");
+}
+""")
+        self.assertEqual(lines, ["true:true:true"])
+
 
 if __name__ == "__main__":
     unittest.main()

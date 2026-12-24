@@ -58,11 +58,11 @@ public class PoolSlot {
 	}
 }
 
-/// Template factory and reset callback registered with `ElementPool`.
-public class CellTemplate {
-	private u32 tplId;
+/// Template factory and reset callback registered with `ElementPool` (24 B packed).
+public struct CellTemplate {
 	private Function<PoolSlot(ControlHost, u64, i64)> mountFn;
 	private Function<void(ControlHost, PoolSlot)> resetFn;
+	private u32 tplId;
 	private bool keepHandlers;
 
 	public CellTemplate(u32 templateId, Function<PoolSlot(ControlHost, u64, i64)> mountFn, Function<void(ControlHost, PoolSlot)> resetFn, bool preserveHandlers = false) {

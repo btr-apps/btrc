@@ -12,29 +12,29 @@ const u8 LOD_STAGE_VIEWPORT = 2;
 const u8 LOD_STAGE_FULL = 3;
 
 /// Completed background refinement payload ready to be committed on the UI thread.
-class PendingLodResult<T> {
-	i64 key;
+struct PendingLodResult<T> {
+	T payload;
 	u8 stageCode;
+	i64 key;
 	i64 laneGen;
 	i64 directEpoch;
-	T payload;
 
 	PendingLodResult(i64 key, u8 stageCode, i64 laneGen, i64 directEpoch, T payload) {
-		self.key = key;
+		self.payload = payload;
 		self.stageCode = stageCode;
+		self.key = key;
 		self.laneGen = laneGen;
 		self.directEpoch = directEpoch;
-		self.payload = payload;
 	}
 }
 
-class PendingInlineTask<T> {
+struct PendingInlineTask<T> {
 	i64 score;
 	i64 key;
-	u8 stageCode;
 	i64 laneGen;
 	i64 directEpoch;
 	@send Function<T()> producer;
+	u8 stageCode;
 
 	PendingInlineTask(i64 score, i64 key, u8 stageCode, i64 laneGen, i64 directEpoch, @send Function<T()> producer) {
 		self.score = score;

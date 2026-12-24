@@ -22,7 +22,7 @@ const f32 MIN_CAM2D_ZOOM = 0.001;
 const f32 MAX_CAM2D_ZOOM = 10000.0;
 
 /// 2D camera supporting pan, zoom, rotation, optional world-bounds viewport clamping, and exact screen/world transforms.
-public class Camera2D {
+public struct Camera2D {
 	f32x2 pos = f32x2(0.0, 0.0);
 	f32 zoomVal = 1.0;
 	f32 rotRad = 0.0;
@@ -89,7 +89,7 @@ public class Camera2D {
 	@inline @realtime public f32x2 viewportSize { get => f32x2(self.viewW, self.viewH); }
 	@inline @realtime public bool hasWorldBounds { get => self.clampEnabled; }
 
-	@realtime private void applyBoundsClamp() {
+	@mut @realtime private void applyBoundsClamp() {
 		if (!self.clampEnabled) {
 			return;
 		}
@@ -105,7 +105,7 @@ public class Camera2D {
 	}
 
 	/// Translates the camera by `deltaWorld` in world space (rejects non-finite delta or finite overflow).
-	public void pan(f32x2 deltaWorld) {
+	@mut public void pan(f32x2 deltaWorld) {
 		if (!isFiniteVec2(deltaWorld)) {
 			throw InvalidArgumentError("Camera2D.pan requires finite delta");
 		}
@@ -118,7 +118,7 @@ public class Camera2D {
 	}
 
 	/// Sets minimum and maximum allowed zoom scale (throws `InvalidArgumentError` on invalid bounds).
-	public void setZoomLimits(f32 minZoom, f32 maxZoom) {
+	@mut public void setZoomLimits(f32 minZoom, f32 maxZoom) {
 		if (!Math.isFinite(f64(minZoom)) || !Math.isFinite(f64(maxZoom)) || minZoom <= 0.0 || maxZoom < minZoom) {
 			throw InvalidArgumentError("Camera2D.setZoomLimits requires finite 0 < minZoom <= maxZoom");
 		}
@@ -129,7 +129,7 @@ public class Camera2D {
 	}
 
 	/// Updates viewport size in pixels (throws `InvalidArgumentError` unless finite and positive).
-	public void setViewport(f32 width, f32 height) {
+	@mut public void setViewport(f32 width, f32 height) {
 		if (!Math.isFinite(f64(width)) || !Math.isFinite(f64(height)) || width <= 0.0 || height <= 0.0) {
 			throw InvalidArgumentError("Camera2D.setViewport requires finite positive dimensions");
 		}
@@ -139,7 +139,7 @@ public class Camera2D {
 	}
 
 	/// Constrains the visible viewport to stay within `[minWorld, maxWorld]` (throws `InvalidArgumentError` on invalid bounds).
-	public void setWorldBounds(f32x2 minWorld, f32x2 maxWorld) {
+	@mut public void setWorldBounds(f32x2 minWorld, f32x2 maxWorld) {
 		if (!isFiniteVec2(minWorld) || !isFiniteVec2(maxWorld) || minWorld.x > maxWorld.x || minWorld.y > maxWorld.y) {
 			throw InvalidArgumentError("Camera2D.setWorldBounds requires finite minWorld <= maxWorld");
 		}
@@ -149,13 +149,15 @@ public class Camera2D {
 		self.applyBoundsClamp();
 	}
 
-	/// Disables world-bounds viewport clamping (`@realtime`).
-	@inline @realtime public void clearWorldBounds() {
+	/// Disables world-bounds viewport clamping and zeroes stored bounds for canonical value hashing (`@realtime`).
+	@mut @inline @realtime public void clearWorldBounds() {
 		self.clampEnabled = false;
+		self.clampMin = f32x2(0.0, 0.0);
+		self.clampMax = f32x2(0.0, 0.0);
 	}
 
-	/// Converts a world-space 2D point into viewport pixel coordinates (`@realtime`).
-	@realtime public f32x2 worldToScreen(f32x2 worldPos) {
+	/// Converts a world-space 2D point into viewport pixel coordinates (`@inline @realtime`).
+	@inline @realtime public f32x2 worldToScreen(f32x2 worldPos) {
 		if (!isFiniteVec2(worldPos)) {
 			return f32x2(self.viewW * f32(0.5), self.viewH * f32(0.5));
 		}
@@ -167,8 +169,8 @@ public class Camera2D {
 		return f32x2(rx * self.zoomVal + self.viewW * f32(0.5), ry * self.zoomVal + self.viewH * f32(0.5));
 	}
 
-	/// Converts viewport pixel coordinates into world space (`@realtime`, exact inverse of `worldToScreen`).
-	@realtime public f32x2 screenToWorld(f32x2 screenPos) {
+	/// Converts viewport pixel coordinates into world space (`@inline @realtime`, exact inverse of `worldToScreen`).
+	@inline @realtime public f32x2 screenToWorld(f32x2 screenPos) {
 		if (!isFiniteVec2(screenPos)) {
 			return self.pos;
 		}
@@ -210,30 +212,159 @@ public class Camera2D {
 	} }
 }
 
-/// Right-handed 3D camera supporting perspective & orthographic projection, 6-plane frustum culling,
+/// 96-byte 6-plane culling frustum (`plain`, `bitwise`, `gpuElement`) extracted from a `viewProjection` matrix.
+public struct Frustum implements IFormattable {
+	private f32x4 pLeft;
+	private f32x4 pRight;
+	private f32x4 pBottom;
+	private f32x4 pTop;
+	private f32x4 pNear;
+	private f32x4 pFar;
+
+	/// Creates a `Frustum` from six inward-pointing plane equations `(nx, ny, nz, d)`.
+	public Frustum(f32x4 left, f32x4 right, f32x4 bottom, f32x4 top, f32x4 near, f32x4 far) {
+		self.pLeft = left;
+		self.pRight = right;
+		self.pBottom = bottom;
+		self.pTop = top;
+		self.pNear = near;
+		self.pFar = far;
+	}
+
+	@inline @realtime private static f32x4 normalizePlane(f32x4 p) {
+		f64 len = Math.hypot(Math.hypot(f64(p.x), f64(p.y)), f64(p.z));
+		if (!Math.isFinite(len) || len <= CAM_EPSILON) {
+			return f32x4(0.0, 0.0, 0.0, 1.0);
+		}
+		return p * f32(1.0 / len);
+	}
+
+	/// Extracts six normalized Gribb-Hartmann frustum planes from column-major `viewProj` (`@inline @realtime`).
+	@inline @realtime public static Frustum fromViewProjection(f32x4x4 viewProj) {
+		f32x4x4 rows = transpose(viewProj);
+		f32x4 r0 = rows[0];
+		f32x4 r1 = rows[1];
+		f32x4 r2 = rows[2];
+		f32x4 r3 = rows[3];
+		return Frustum(Frustum.normalizePlane(r3 + r0), Frustum.normalizePlane(r3 - r0), Frustum.normalizePlane(r3 + r1), Frustum.normalizePlane(r3 - r1), Frustum.normalizePlane(r3 + r2), Frustum.normalizePlane(r3 - r2));
+	}
+
+	@inline @realtime public f32x4 left { get => self.pLeft; }
+	@inline @realtime public f32x4 right { get => self.pRight; }
+	@inline @realtime public f32x4 bottom { get => self.pBottom; }
+	@inline @realtime public f32x4 top { get => self.pTop; }
+	@inline @realtime public f32x4 near { get => self.pNear; }
+	@inline @realtime public f32x4 far { get => self.pFar; }
+
+	@inline @realtime private static bool planeAcceptsAabb(f32x4 plane, f32x3 minP, f32x3 maxP) {
+		f32 px = plane.x >= 0.0 ? maxP.x : minP.x;
+		f32 py = plane.y >= 0.0 ? maxP.y : minP.y;
+		f32 pz = plane.z >= 0.0 ? maxP.z : minP.z;
+		return (plane.x * px + plane.y * py + plane.z * pz + plane.w) >= 0.0;
+	}
+
+	/// Tests an AABB `(minP, maxP)` against all 6 frustum planes with zero allocations (`@inline @realtime`).
+	@inline @realtime public bool aabbMinMaxVisible(f32x3 minP, f32x3 maxP) {
+		if (!isFiniteVec3(minP) || !isFiniteVec3(maxP) || minP.x > maxP.x || minP.y > maxP.y || minP.z > maxP.z) {
+			return false;
+		}
+		if (!Frustum.planeAcceptsAabb(self.pLeft, minP, maxP)) {
+			return false;
+		}
+		if (!Frustum.planeAcceptsAabb(self.pRight, minP, maxP)) {
+			return false;
+		}
+		if (!Frustum.planeAcceptsAabb(self.pBottom, minP, maxP)) {
+			return false;
+		}
+		if (!Frustum.planeAcceptsAabb(self.pTop, minP, maxP)) {
+			return false;
+		}
+		if (!Frustum.planeAcceptsAabb(self.pNear, minP, maxP)) {
+			return false;
+		}
+		return Frustum.planeAcceptsAabb(self.pFar, minP, maxP);
+	}
+
+	/// Static zero-alloc AABB test against `fr`'s 6 planes (`@inline @realtime`).
+	@inline @realtime public static bool testAabbMinMax(Frustum fr, f32x3 minP, f32x3 maxP) {
+		return fr.aabbMinMaxVisible(minP, maxP);
+	}
+
+	/// Tests `box` against all 6 frustum planes (`@inline @realtime`).
+	@inline @realtime public bool aabbVisible(Aabb3D box) {
+		return self.aabbMinMaxVisible(box.min, box.max);
+	}
+
+	/// Tests whether finite `point` lies inside or on all 6 frustum planes (`@inline @realtime`, NaN-safe).
+	@inline @realtime public bool containsPoint(f32x3 point) {
+		if (!isFiniteVec3(point)) {
+			return false;
+		}
+		if (!(dot(self.pLeft.xyz, point) + self.pLeft.w >= 0.0)) {
+			return false;
+		}
+		if (!(dot(self.pRight.xyz, point) + self.pRight.w >= 0.0)) {
+			return false;
+		}
+		if (!(dot(self.pBottom.xyz, point) + self.pBottom.w >= 0.0)) {
+			return false;
+		}
+		if (!(dot(self.pTop.xyz, point) + self.pTop.w >= 0.0)) {
+			return false;
+		}
+		if (!(dot(self.pNear.xyz, point) + self.pNear.w >= 0.0)) {
+			return false;
+		}
+		return dot(self.pFar.xyz, point) + self.pFar.w >= 0.0;
+	}
+
+	/// Tests `sphere` against all 6 frustum planes (`@inline @realtime`, NaN-safe).
+	@inline @realtime public bool sphereVisible(Sphere sphere) {
+		f32x3 c = sphere.center;
+		f32 negR = -sphere.radius;
+		if (!(dot(self.pLeft.xyz, c) + self.pLeft.w >= negR)) {
+			return false;
+		}
+		if (!(dot(self.pRight.xyz, c) + self.pRight.w >= negR)) {
+			return false;
+		}
+		if (!(dot(self.pBottom.xyz, c) + self.pBottom.w >= negR)) {
+			return false;
+		}
+		if (!(dot(self.pTop.xyz, c) + self.pTop.w >= negR)) {
+			return false;
+		}
+		if (!(dot(self.pNear.xyz, c) + self.pNear.w >= negR)) {
+			return false;
+		}
+		return dot(self.pFar.xyz, c) + self.pFar.w >= negR;
+	}
+
+	/// Formats this frustum's 6 planes for diagnostics.
+	public string toString() {
+		return f"Frustum(L={self.pLeft.w}, R={self.pRight.w}, B={self.pBottom.w}, T={self.pTop.w}, N={self.pNear.w}, F={self.pFar.w})";
+	}
+}
+
+/// Right-handed 3D camera supporting perspective & orthographic projection, 6-plane `Frustum` culling,
 /// and exact `project`/`unproject` round-trips.
 public class Camera3D {
-	f32x3 eyePos = f32x3(0.0, 0.0, 5.0);
-	f32x3 targetPos = f32x3(0.0, 0.0, 0.0);
-	f32x3 upVec = f32x3(0.0, 1.0, 0.0);
-	bool orthoFlag = false;
-	f32 fovYRad;
-	f32 aspectVal;
-	f32 nearVal;
-	f32 farVal;
-	f32 orthoSizeVal = 10.0;
-	f32x4x4 cachedView = f32x4x4(1.0);
-	f32x4x4 cachedProj = f32x4x4(1.0);
-	f32x4x4 cachedViewProj = f32x4x4(1.0);
-	f32x4x4 cachedInvViewProj = f32x4x4(1.0);
-	f32x4 planeLeft = f32x4(1.0, 0.0, 0.0, 0.0);
-	f32x4 planeRight = f32x4(-1.0, 0.0, 0.0, 0.0);
-	f32x4 planeBottom = f32x4(0.0, 1.0, 0.0, 0.0);
-	f32x4 planeTop = f32x4(0.0, -1.0, 0.0, 0.0);
-	f32x4 planeNear = f32x4(0.0, 0.0, -1.0, 0.0);
-	f32x4 planeFar = f32x4(0.0, 0.0, 1.0, 0.0);
-	bool dirty = true;
-	u64 rev = 1;
+	private f32x3 eyePos = f32x3(0.0, 0.0, 5.0);
+	private f32x3 targetPos = f32x3(0.0, 0.0, 0.0);
+	private f32x3 upVec = f32x3(0.0, 1.0, 0.0);
+	private bool orthoFlag = false;
+	private f32 fovYRad;
+	private f32 aspectVal;
+	private f32 nearVal;
+	private f32 farVal;
+	private f32 orthoSizeVal = 10.0;
+	private f32x4x4 cachedView = f32x4x4(1.0);
+	private f32x4x4 cachedProj = f32x4x4(1.0);
+	private f32x4x4 cachedViewProj = f32x4x4(1.0);
+	private f32x4x4 cachedInvViewProj = f32x4x4(1.0);
+	private Frustum cachedFrustum = Frustum(f32x4(1.0, 0.0, 0.0, 0.0), f32x4(-1.0, 0.0, 0.0, 0.0), f32x4(0.0, 1.0, 0.0, 0.0), f32x4(0.0, -1.0, 0.0, 0.0), f32x4(0.0, 0.0, -1.0, 0.0), f32x4(0.0, 0.0, 1.0, 0.0));
+	private u64 rev = 1;
 
 	/// Creates a right-handed perspective camera with vertical `fovDegrees` in `[0.01, 179.99]`, `aspect > 0`, and `0 < near < far`.
 	public Camera3D(f32 fovDegrees = 60.0, f32 aspect = 16.0 / 9.0, f32 nearPlane = 0.1, f32 farPlane = 1000.0) {
@@ -330,7 +461,6 @@ public class Camera3D {
 		cam.aspectVal = aspect;
 		cam.nearVal = nearPlane;
 		cam.farVal = farPlane;
-		cam.dirty = true;
 		cam.rebuild();
 		return cam;
 	}
@@ -355,13 +485,21 @@ public class Camera3D {
 			throw InvalidArgumentError("Camera3D.aspect produces invalid perspective projection bounds");
 		}
 		self.aspectVal = value;
-		self.dirty = true;
 		self.rebuild();
 	}
 	@inline @realtime public f32 nearPlane { get => self.nearVal; }
 	@inline @realtime public f32 farPlane { get => self.farVal; }
 	@inline @realtime public f32 orthoSize { get => self.orthoSizeVal; }
 	@inline @realtime public u64 revision { get => self.rev; }
+
+	/// Cached 96-byte 6-plane culling `Frustum` (`@inline @realtime`, zero alloc).
+	@inline @realtime public Frustum frustum { get => self.cachedFrustum; }
+
+	/// Exact camera state equality comparing active projection parameters (`orthoSize` when orthographic, `fovY` when perspective).
+	@inline @realtime public bool operator ==(Camera3D other) {
+		bool sameProj = self.orthoFlag ? (self.orthoSizeVal == other.orthoSizeVal) : (self.fovYRad == other.fovYRad);
+		return self.eyePos == other.eyePos && self.targetPos == other.targetPos && self.upVec == other.upVec && self.orthoFlag == other.orthoFlag && sameProj && self.aspectVal == other.aspectVal && self.nearVal == other.nearVal && self.farVal == other.farVal;
+	}
 
 	@inline @realtime private static (f64, f64, f64) safeNormalize3F64(f64 x, f64 y, f64 z, f64 fbX, f64 fbY, f64 fbZ) {
 		f64 len = Math.hypot(Math.hypot(x, y), z);
@@ -371,18 +509,7 @@ public class Camera3D {
 		return (x / len, y / len, z / len);
 	}
 
-	@inline @realtime private static f32x4 normalizePlane(f32x4 p) {
-		f64 len = Math.hypot(Math.hypot(f64(p.x), f64(p.y)), f64(p.z));
-		if (!Math.isFinite(len) || len <= CAM_EPSILON) {
-			return f32x4(0.0, 0.0, 0.0, 1.0);
-		}
-		return p * f32(1.0 / len);
-	}
-
 	@realtime private void rebuild() {
-		if (!self.dirty) {
-			return;
-		}
 		f64 dx = f64(self.targetPos.x) - f64(self.eyePos.x);
 		f64 dy = f64(self.targetPos.y) - f64(self.eyePos.y);
 		f64 dz = f64(self.targetPos.z) - f64(self.eyePos.z);
@@ -433,19 +560,7 @@ public class Camera3D {
 		}
 		self.cachedViewProj = self.cachedProj * self.cachedView;
 		self.cachedInvViewProj = invView * invProj;
-		// Gribb-Hartmann frustum extraction from rows of view-projection matrix.
-		f32x4x4 rows = transpose(self.cachedViewProj);
-		f32x4 r0 = rows[0];
-		f32x4 r1 = rows[1];
-		f32x4 r2 = rows[2];
-		f32x4 r3 = rows[3];
-		self.planeLeft = Camera3D.normalizePlane(r3 + r0);
-		self.planeRight = Camera3D.normalizePlane(r3 - r0);
-		self.planeBottom = Camera3D.normalizePlane(r3 + r1);
-		self.planeTop = Camera3D.normalizePlane(r3 - r1);
-		self.planeNear = Camera3D.normalizePlane(r3 + r2);
-		self.planeFar = Camera3D.normalizePlane(r3 - r2);
-		self.dirty = false;
+		self.cachedFrustum = Frustum.fromViewProjection(self.cachedViewProj);
 		self.rev += 1;
 	}
 
@@ -465,7 +580,6 @@ public class Camera3D {
 		self.eyePos = eye;
 		self.targetPos = target;
 		self.upVec = up;
-		self.dirty = true;
 		self.rebuild();
 	}
 
@@ -483,7 +597,6 @@ public class Camera3D {
 		self.aspectVal = aspect;
 		self.nearVal = nearPlane;
 		self.farVal = farPlane;
-		self.dirty = true;
 		self.rebuild();
 	}
 
@@ -497,7 +610,6 @@ public class Camera3D {
 		self.aspectVal = aspect;
 		self.nearVal = nearPlane;
 		self.farVal = farPlane;
-		self.dirty = true;
 		self.rebuild();
 	}
 
@@ -522,63 +634,19 @@ public class Camera3D {
 	/// Cached analytic inverse of `viewProjectionMatrix` (`@inline @realtime`, zero alloc).
 	@inline @realtime public f32x4x4 inverseViewProjectionMatrix { get => self.cachedInvViewProj; }
 
-	@inline @realtime private static bool planeAcceptsAabb(f32x4 plane, f32x3 minP, f32x3 maxP) {
-		f32 px = plane.x >= 0.0 ? maxP.x : minP.x;
-		f32 py = plane.y >= 0.0 ? maxP.y : minP.y;
-		f32 pz = plane.z >= 0.0 ? maxP.z : minP.z;
-		return (plane.x * px + plane.y * py + plane.z * pz + plane.w) >= 0.0;
-	}
-
-	/// Tests an AABB `(minP, maxP)` against all 6 extracted frustum planes with zero allocations (`@realtime`).
-	@realtime public bool aabbMinMaxVisible(f32x3 minP, f32x3 maxP) {
-		if (!isFiniteVec3(minP) || !isFiniteVec3(maxP) || minP.x > maxP.x || minP.y > maxP.y || minP.z > maxP.z) {
-			return false;
-		}
-		self.rebuild();
-		if (!Camera3D.planeAcceptsAabb(self.planeLeft, minP, maxP)) {
-			return false;
-		}
-		if (!Camera3D.planeAcceptsAabb(self.planeRight, minP, maxP)) {
-			return false;
-		}
-		if (!Camera3D.planeAcceptsAabb(self.planeBottom, minP, maxP)) {
-			return false;
-		}
-		if (!Camera3D.planeAcceptsAabb(self.planeTop, minP, maxP)) {
-			return false;
-		}
-		if (!Camera3D.planeAcceptsAabb(self.planeNear, minP, maxP)) {
-			return false;
-		}
-		return Camera3D.planeAcceptsAabb(self.planeFar, minP, maxP);
+	/// Tests an AABB `(minP, maxP)` against all 6 extracted frustum planes with zero allocations (`@inline @realtime`).
+	@inline @realtime public bool aabbMinMaxVisible(f32x3 minP, f32x3 maxP) {
+		return self.cachedFrustum.aabbMinMaxVisible(minP, maxP);
 	}
 
 	/// Tests `box` against all 6 frustum planes (`@inline @realtime`).
 	@inline @realtime public bool aabbVisible(Aabb3D box) {
-		return self.aabbMinMaxVisible(box.min, box.max);
+		return self.cachedFrustum.aabbVisible(box);
 	}
 
-	/// Tests `sphere` against all 6 frustum planes (`@realtime`).
-	@realtime public bool sphereVisible(Sphere sphere) {
-		f32x3 c = sphere.center;
-		f32 negR = -sphere.radius;
-		self.rebuild();
-		if (dot(self.planeLeft.xyz, c) + self.planeLeft.w < negR) {
-			return false;
-		}
-		if (dot(self.planeRight.xyz, c) + self.planeRight.w < negR) {
-			return false;
-		}
-		if (dot(self.planeBottom.xyz, c) + self.planeBottom.w < negR) {
-			return false;
-		}
-		if (dot(self.planeTop.xyz, c) + self.planeTop.w < negR) {
-			return false;
-		}
-		if (dot(self.planeNear.xyz, c) + self.planeNear.w < negR) {
-			return false;
-		}
-		return dot(self.planeFar.xyz, c) + self.planeFar.w >= negR;
+	/// Tests `sphere` against all 6 frustum planes (`@inline @realtime`).
+	@inline @realtime public bool sphereVisible(Sphere sphere) {
+		return self.cachedFrustum.sphereVisible(sphere);
 	}
 
 	/// Projects `worldPos` into screen pixels `(x, y, depth01)` with finite & near/far-plane guards (`@realtime`).
@@ -587,7 +655,6 @@ public class Camera3D {
 		if (!isFiniteVec3(worldPos) || !Math.isFinite(f64(viewportWidth)) || !Math.isFinite(f64(viewportHeight)) || viewportWidth <= 0.0 || viewportHeight <= 0.0) {
 			return null;
 		}
-		self.rebuild();
 		f32x4 clip = self.cachedViewProj * f32x4(worldPos.x, worldPos.y, worldPos.z, 1.0);
 		if (!isFiniteVec4(clip)) {
 			return null;
@@ -619,7 +686,6 @@ public class Camera3D {
 		if (!isFiniteVec3(screenPosDepth) || !Math.isFinite(f64(viewportWidth)) || !Math.isFinite(f64(viewportHeight)) || viewportWidth <= 0.0 || viewportHeight <= 0.0) {
 			return null;
 		}
-		self.rebuild();
 		f32 ndcX = (screenPosDepth.x / viewportWidth) * f32(2.0) - f32(1.0);
 		f32 ndcY = (f32(1.0) - (screenPosDepth.y / viewportHeight)) * f32(2.0) - f32(1.0);
 		f32 ndcZ = screenPosDepth.z * f32(2.0) - f32(1.0);

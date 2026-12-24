@@ -1,7 +1,10 @@
 //! Timer: pure-btrc `ManualClock`, `Stopwatch`, `BudgetTimer`, and `Deadline` helpers built on `Duration`.
 
 import Library.Core.Error;
+import Library.Core.IHashable;
 import Library.Core.Time.Duration;
+
+const u64 DEADLINE_HASH_GOLDEN_RATIO = 0x9E3779B97F4A7C15;
 
 /// Deterministic monotonic nanosecond clock source suitable for simulations, frame budgets, and tests.
 public class ManualClock {
@@ -40,7 +43,7 @@ public class ManualClock {
 }
 
 /// Pausable, lap-capable monotonic stopwatch backed by any nanosecond clock source.
-public class Stopwatch {
+public struct Stopwatch {
 	Function<i64()> clock;
 	bool running = false;
 	i64 startNanos = 0;
@@ -62,7 +65,7 @@ public class Stopwatch {
 	@inline @realtime public bool isRunning { get => self.running; }
 
 	/// Starts or resumes timing.
-	public void start() {
+	@mut public void start() {
 		if (!self.running) {
 			self.startNanos = self.clock();
 			self.running = true;
@@ -70,7 +73,7 @@ public class Stopwatch {
 	}
 
 	/// Pauses timing and accumulates elapsed nanoseconds.
-	public void stop() {
+	@mut public void stop() {
 		if (self.running) {
 			i64 now = self.clock();
 			if (now > self.startNanos) {
@@ -81,14 +84,14 @@ public class Stopwatch {
 	}
 
 	/// Resets elapsed time to zero and stops the stopwatch.
-	@inline @realtime public void reset() {
+	@mut @inline @realtime public void reset() {
 		self.running = false;
 		self.startNanos = 0;
 		self.accumulatedNanos = 0;
 	}
 
 	/// Resets elapsed time to zero and immediately starts timing.
-	public void restart() {
+	@mut public void restart() {
 		self.accumulatedNanos = 0;
 		self.startNanos = self.clock();
 		self.running = true;
@@ -107,7 +110,7 @@ public class Stopwatch {
 	}
 
 	/// Returns the elapsed duration since the start/last lap and resets the lap accumulator while staying running.
-	public Duration lap() {
+	@mut public Duration lap() {
 		Duration d = self.elapsed();
 		self.accumulatedNanos = 0;
 		self.startNanos = self.clock();
@@ -116,7 +119,7 @@ public class Stopwatch {
 }
 
 /// Frame or operation budget tracker built on `Duration` and a monotonic nanosecond clock source.
-public class BudgetTimer {
+public struct BudgetTimer {
 	Function<i64()> clock;
 	Duration budgetDuration;
 	i64 startNanos;
@@ -135,7 +138,7 @@ public class BudgetTimer {
 	@inline @realtime public Duration budget { get => self.budgetDuration; }
 
 	/// Resets the start timestamp to `clock()`.
-	public void reset() {
+	@mut public void reset() {
 		self.startNanos = self.clock();
 	}
 
@@ -164,7 +167,7 @@ public class BudgetTimer {
 }
 
 /// Monotonic deadline point derived from a `Duration` timeout.
-public class Deadline {
+public struct Deadline implements IHashable {
 	Function<i64()> clock;
 	i64 targetNanos;
 
@@ -190,4 +193,19 @@ public class Deadline {
 
 	/// Whether `clock()` has reached or passed the deadline.
 	public bool isExpired { get => self.clock() >= self.targetNanos; }
+
+	/// Value equality comparing absolute monotonic deadline timestamps.
+	@inline @realtime public bool operator ==(Deadline other) {
+		return self.targetNanos == other.targetNanos;
+	}
+
+	/// Chronological ordering comparing absolute monotonic deadline timestamps.
+	@inline @realtime public bool operator <(Deadline other) {
+		return self.targetNanos < other.targetNanos;
+	}
+
+	/// 64-bit hash code consistent with `operator ==` (hashes `targetNanos` only, ignoring `clock`).
+	@inline @realtime public u64 hashCode() {
+		return u64(self.targetNanos) * DEADLINE_HASH_GOLDEN_RATIO;
+	}
 }

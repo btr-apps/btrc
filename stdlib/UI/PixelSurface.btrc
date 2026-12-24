@@ -4,7 +4,7 @@ const i64 MAX_SURFACE_DIM = 16384;
 const i64 BYTES_PER_PIXEL = 4;
 
 /// Immutable-dimensions `RGBA8` pixel surface carried across backends and `Library.Testing.UI`.
-public class RgbaFrame {
+public struct RgbaFrame {
 	private i64 frameW;
 	private i64 frameH;
 	private MemoryRange<u8> pixelBytes;

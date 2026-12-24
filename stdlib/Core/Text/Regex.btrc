@@ -8,7 +8,7 @@ import Library.Core.Text.SyntaxTables;
 import Library.Core.Vector;
 
 /// A matched substring span returned by `Regex.find` and `Regex.findAll`.
-public class RegexMatch {
+public struct RegexMatch {
 	public i64 start;
 	public i64 end;
 	public string text;
@@ -17,6 +17,11 @@ public class RegexMatch {
 		self.start = start;
 		self.end = end;
 		self.text = text;
+	}
+
+	/// Exact match span and text equality.
+	@inline @noThrow public bool operator ==(RegexMatch other) {
+		return self.start == other.start && self.end == other.end && self.text == other.text;
 	}
 }
 

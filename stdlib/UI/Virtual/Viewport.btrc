@@ -9,7 +9,7 @@ import Library.UI.Virtual.ViewportRecycler;
 import Library.UI.Virtual.VirtualIndex;
 
 /// Snapshot of one active visible recycled cell inside a `Viewport`.
-public class ViewportCell {
+public struct ViewportCell {
 	private i64 idx;
 	private Rect worldRect;
 	private Rect viewRect;
@@ -71,7 +71,15 @@ public class Viewport {
 		self.activeCells = Vector<ViewportCell>();
 	}
 
-	@inline @realtime public Camera2D camera { get => self.cam; }
+	/// Snapshot copy of this viewport's `Camera2D` (assign back or call `scrollBy`/`scrollTo`/`zoomAt`/`setZoomLimits` to mutate).
+	@inline @realtime public Camera2D camera { get => self.cam; set {
+		self.cam = value;
+	} }
+
+	/// Updates minimum and maximum zoom bounds in place while preserving current position and clamped zoom.
+	public void setZoomLimits(f64 minZoom, f64 maxZoom) {
+		self.cam = Camera2D(self.cam.x, self.cam.y, self.cam.zoom, minZoom, maxZoom);
+	}
 	@inline @realtime public ViewportMode mode { get => self.vpMode; }
 	@inline @realtime public VirtualIndex index { get => self.idx; set {
 		self.idx = value;

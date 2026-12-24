@@ -621,7 +621,13 @@ void main() {
 
         # 2. Cross-target ISO C11 -pedantic-errors verification on web (+ live C11 oracle), windows, and host (Core + System + Testing ONLY!)
         cross_pkg = self._pkg(
-            """import Library.System.Sync;
+            """import Library.Core.Commands.Commands;
+import Library.Core.Compression.Zip;
+import Library.Core.Math.Int128;
+import Library.Core.Text.Regex;
+import Library.Core.Time.DateTime;
+import Library.Core.Time.Duration;
+import Library.System.Sync;
 import Library.System.WorkScheduler;
 import Library.Testing.Expect;
 import Library.Testing.Goals;
@@ -631,15 +637,46 @@ import Library.Testing.TestRunner;
 import Library.Testing.UiTelemetry;
 import Library.Testing.UiWatchdog;
 
+@realtime bool checkDateTimeAndInt128Rt(DateTime a, DateTime b) {
+	Duration diff = b - a;
+	Duration diff2 = b.diff(a);
+	Int128 one = Int128.one();
+	Int128 bits = one.bitOr(Int128.fromI64(2)).bitAnd(Int128.fromI64(3)).bitXor(one).bitNot();
+	return a < b && !(b < a) && !(a < a) && diff == diff2 && bits != one;
+}
+
 void main() {
 	Expect.equal(qaPhaseCount(), 7);
 	Expect.equal(frameBudgetNanosForHz(144.0), 6944444);
+	DateTime d1 = DateTime(2025, 12, 31, 23, 59, 59, 999999999);
+	DateTime d2 = DateTime(2026, 1, 1, 0, 0, 0, 0);
+	DateTime dNeg1 = DateTime(-5, 6, 15, 12, 30, 45, 100);
+	DateTime dNeg2 = DateTime(-5, 6, 15, 12, 30, 45, 200);
+	Expect.isTrue(checkDateTimeAndInt128Rt(d1, d2) && dNeg1 < dNeg2 && d2.subtract(Duration.fromNanos(1)) == d1);
+	Expect.isTrue(d2.subtract(Duration.fromSeconds(60)) == DateTime(2025, 12, 31, 23, 59, 0, 0));
+	Int128 i1 = Int128.one();
+	Expect.isTrue(i1 == Int128.fromI64(1) && Int128.fromI64(3).bitAnd(Int128.fromI64(5)) == i1 && Int128.fromI64(3).bitOr(Int128.fromI64(5)) == Int128.fromI64(7) && Int128.fromI64(3).bitXor(Int128.fromI64(5)) == Int128.fromI64(6) && Int128.zero().bitNot() == Int128.fromI64(-1));
+	Expect.isTrue(CommandParam("x", ParamKind.Int, true, "d") == CommandParam("x", ParamKind.Int, true, "d"));
+	Expect.isTrue(JournalEntry(1, JournalEventKind.Exec, "cmd", "{}", 10) == JournalEntry(1, JournalEventKind.Exec, "cmd", "{}", 10));
+	Expect.isTrue(RegexMatch(1, 3, "ab") == RegexMatch(1, 3, "ab"));
+	Expect.isTrue(ZipEntry("f.txt", 0, 0, 0, 0, 0) == ZipEntry("f.txt", 0, 0, 0, 0, 0));
+	Expect.isTrue(StallEvent(0, 10, 20, 1, QaPhase.Input, 0, "fn") == StallEvent(0, 10, 20, 1, QaPhase.Input, 0, "fn"));
+	Expect.isTrue(MilestoneSpec("m1", "M1", 1) == MilestoneSpec("m1", "M1", 1));
 	TestSuite s = TestSuite("Cross").add("ok", () => { Expect.isTrue(true); });
 	TestSummary sum = s.run();
 	Expect.isTrue(sum.allPassed && sum.passed == 1);
 	UiTelemetry tel = UiTelemetry(144.0);
 	tel.recordFrame(100, 100, 100, 100, 100, 100, 0);
-	Expect.isTrue(tel.summarize().withinBudget);
+	FrameMetrics fm = tel[0];
+	TelemetryStats st = tel.summarize();
+	MemoryRange<FrameMetrics> fmBuf = MemoryRange.allocate<FrameMetrics>(1);
+	fmBuf[0] = fm;
+	MemoryRange<u8> fmRaw = fmBuf.asBytes();
+	MemoryRange<TelemetryStats> stBuf = MemoryRange.allocate<TelemetryStats>(1);
+	stBuf[0] = st;
+	MemoryRange<QaBudget> qbBuf = MemoryRange.allocate<QaBudget>(1);
+	qbBuf[0] = QaBudget.forRefreshHz(144.0);
+	Expect.isTrue(stBuf[0] == st && fmBuf[0] == fm && fmRaw.length > 0 && qbBuf[0] == QaBudget.forRefreshHz(144.0));
 	UiWatchdog wd = UiWatchdog(10, 5);
 	try {
 		wd.beatAt(1000, 1, QaPhase.Input, 0);

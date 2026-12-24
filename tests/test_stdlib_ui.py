@@ -397,12 +397,18 @@ void main() {
 	bool pinMovedOff = pinRect != null && pinRect.y < -100.0;
 	bool millionOk = bound > 0 && bound <= 25 && pool.totalMountedCount <= 25 && Math.absFloat(rel999500.y) < 1.0 && rel999500.height == 32.0 && pinMovedOff;
 
-	// PanZoom2D camera anchor invariance.
+	// PanZoom2D camera anchor invariance + value-struct copy independence & plain POD storage.
 	Camera2D cam = Camera2D(10.0, 20.0, 1.0);
+	Camera2D camCopy = cam;
+	camCopy.panBy(99.0, 99.0);
 	var (wbx, wby) = cam.viewportToWorld(200.0, 150.0);
 	cam.zoomAt(2.5, 200.0, 150.0);
 	var (wax, way) = cam.viewportToWorld(200.0, 150.0);
-	bool camOk = Math.absFloat(wbx - wax) < 1e-6 && Math.absFloat(wby - way) < 1e-6 && Math.absFloat(cam.zoom - 2.5) < 1e-6;
+	MemoryRange<Rect> rectBuf = MemoryRange.allocate<Rect>(1);
+	rectBuf[0] = Rect(1.0, 2.0, 3.0, 4.0);
+	MemoryRange<ThemeColor> tcBuf = MemoryRange.allocate<ThemeColor>(1);
+	tcBuf[0] = themeColor(ThemeMode.Dark, ColorToken.Accent);
+	bool camOk = Math.absFloat(wbx - wax) < 1e-6 && Math.absFloat(wby - way) < 1e-6 && Math.absFloat(cam.zoom - 2.5) < 1e-6 && Math.absFloat(camCopy.x - 109.0) < 1e-6 && rectBuf[0] == Rect(1.0, 2.0, 3.0, 4.0) && f"{rectBuf[0]}".startsWith("Rect(") && tcBuf[0] == themeColor(ThemeMode.Dark, ColorToken.Accent) && f"{tcBuf[0]}".startsWith("ThemeColor(");
 
 	// Physical-pixel LodRefinery (LodStage.Full + WorkScheduler.close()).
 	i64 physPx = lodTargetPhysicalPixels(160.0, 1.5, 2.0);
@@ -479,7 +485,11 @@ void main() {
 	anim.reduceMotion = true;
 	i64 rmSlot = anim.animateSpring(30, 3, 0.0, 1.0, SpringSpec.gentle());
 	i64 rmSlot2 = anim.animateBezier(31, 3, 0.0, 2.0, BezierSpec.linear(0.2));
-	bool reduceOk = anim.activeCount == 0 && rmSlot != rmSlot2 && Math.absFloat(anim.valueOf(rmSlot) - 1.0) < 1e-9 && Math.absFloat(anim.valueOf(rmSlot2) - 2.0) < 1e-9 && overdampOk;
+	MemoryRange<SpringSpec> spBuf = MemoryRange.allocate<SpringSpec>(1);
+	spBuf[0] = SpringSpec.snappy();
+	MemoryRange<BezierSpec> bzBuf = MemoryRange.allocate<BezierSpec>(1);
+	bzBuf[0] = BezierSpec.easeInOut(0.2);
+	bool reduceOk = anim.activeCount == 0 && rmSlot != rmSlot2 && Math.absFloat(anim.valueOf(rmSlot) - 1.0) < 1e-9 && Math.absFloat(anim.valueOf(rmSlot2) - 2.0) < 1e-9 && overdampOk && spBuf[0].stiffness == 420.0 && bzBuf[0].durationSeconds == 0.2;
 
 	// 2. GestureRecognizer (ns timestamps, Option fine 0.1x, live preview -> 1 coalesced Command undo -> Escape cancel) + Keymap Primary+.
 	UiSession ses = UiSession.headless(320, 200, 240.0, ThemeMode.Dark, 1.0, 32, true);

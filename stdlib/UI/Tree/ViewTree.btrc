@@ -671,8 +671,10 @@ public class ViewTree {
 	/// Attaches or clears an `RgbaFrame` pixel buffer on `handle` (marks `PROP_BIT_IMAGE` dirty).
 	public void setImage(u64 handle, RgbaFrame? frame) {
 		i64 s = self.requireSlot(handle);
-		if (frame != null || self.store.images[s] != null) {
+		if (frame != null) {
 			self.store.images[s] = frame;
+			self.markDirtySlot(s, PROP_BIT_IMAGE);
+		} else if (self.store.images.remove(s) != null) {
 			self.markDirtySlot(s, PROP_BIT_IMAGE);
 		}
 	}

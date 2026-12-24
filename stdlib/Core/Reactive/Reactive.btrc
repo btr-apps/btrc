@@ -7,7 +7,7 @@ import Library.Core.Map;
 import Library.Core.Vector;
 import Library.Core.WeakRef;
 
-class ListenerEntry {
+struct ListenerEntry {
 	public i64 id;
 	public Function<bool()> notify;
 

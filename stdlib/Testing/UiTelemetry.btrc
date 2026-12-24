@@ -15,7 +15,7 @@ public const i64 TELEMETRY_RING_CAPACITY = 2048;
 }
 
 /// Immutable per-frame phase timing and allocation record materialized on demand from `UiTelemetry`.
-public class FrameMetrics {
+public struct FrameMetrics {
 	private i64 frameIdxVal;
 	private i64 inputNsVal;
 	private i64 reconcileNsVal;
@@ -25,7 +25,7 @@ public class FrameMetrics {
 	private i64 presentNsVal;
 	private i64 totalNsVal;
 	private i64 allocDeltaVal;
-	private bool hitchVal;
+	private u8 hitchFlag;
 
 	/// Creates a validated `FrameMetrics` sample, clamping negative phase timings to zero.
 	public FrameMetrics(i64 frameIndex, i64 inputNs, i64 reconcileNs, i64 layoutNs, i64 paintNs, i64 uploadNs, i64 presentNs, i64 totalNs, i64 allocDelta, bool hitch) {
@@ -46,7 +46,7 @@ public class FrameMetrics {
 		self.presentNsVal = prs;
 		self.totalNsVal = totalNs >= 0 ? totalNs : summed;
 		self.allocDeltaVal = Math.max(0, allocDelta);
-		self.hitchVal = hitch;
+		self.hitchFlag = hitch ? u8(1) : u8(0);
 	}
 
 	/// Monotonically increasing frame index.
@@ -104,7 +104,7 @@ public class FrameMetrics {
 	} }
 
 	/// Whether this frame exceeded the active refresh-rate hitch threshold.
-	@inline @realtime public bool hitch { get => self.hitchVal; }
+	@inline @realtime public bool hitch { get => self.hitchFlag != u8(0); }
 
 	/// Serializes this frame record into a `JSONValue.Object`.
 	public JSONValue toJSONValue() {
@@ -118,7 +118,7 @@ public class FrameMetrics {
 		obj["present_ns"] = JSONValue.Int(self.presentNsVal);
 		obj["total_ns"] = JSONValue.Int(self.totalNsVal);
 		obj["alloc_delta"] = JSONValue.Int(self.allocDeltaVal);
-		obj["hitch"] = JSONValue.Bool(self.hitchVal);
+		obj["hitch"] = JSONValue.Bool(self.hitchFlag != u8(0));
 		return JSONValue.Object(obj);
 	}
 
@@ -129,7 +129,7 @@ public class FrameMetrics {
 }
 
 /// Immutable summary statistics over the `UiTelemetry` sliding window.
-public class TelemetryStats {
+public struct TelemetryStats {
 	private i64 sampleCountVal;
 	private i64 totalFramesVal;
 	private f64 refreshHzVal;

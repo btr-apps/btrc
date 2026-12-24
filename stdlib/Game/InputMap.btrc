@@ -36,7 +36,7 @@ public enum PointerButton : u8 { Left = 0, Right = 1, Middle = 2, Back = 3, Forw
 /// Declarative input binding source targeting a user-defined `u32` digital action or continuous axis.
 public enum InputBinding { GamepadBtn(GamepadButton button), GamepadAxisThreshold(GamepadAxis axis, f32 threshold, bool positive), GamepadAxisDirect(GamepadAxis axis, f32 scale, f32 deadzone), GamepadChord(GamepadButton modifier, GamepadButton trigger), Key(KeyCode key), KeyAxis(KeyCode negativeKey, KeyCode positiveKey), KeyChord(KeyCode modifier, KeyCode trigger), PointerBtn(PointerButton button) }
 
-class ActionBindingEntry {
+struct ActionBindingEntry {
 	i64 slotIdx;
 	InputBinding sourceBinding;
 

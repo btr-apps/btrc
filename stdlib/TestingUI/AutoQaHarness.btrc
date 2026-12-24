@@ -18,7 +18,7 @@ import Library.UI.Inspection;
 import Library.UI.PixelSurface;
 
 /// Named step executed during `AutoQaHarness.captureFilmstripJourney`.
-public class FilmstripStep {
+public struct FilmstripStep {
 	private string nameVal;
 	private Function<void()> actionVal;
 

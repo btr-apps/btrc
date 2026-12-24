@@ -29,7 +29,7 @@ const i64 MAX_SCENE_HIERARCHY_DEPTH = 256;
 const u64 ENTITY_HASH_GOLDEN = 0x9E3779B97F4A7C15;
 
 /// Validated generational entity identifier (`(generation << 32) | slot`), immune to ABA reuse bugs.
-public class EntityId implements IHashable {
+public struct EntityId implements IFormattable, IHashable {
 	u64 rawHandle;
 
 	EntityId(u64 raw) {
@@ -51,19 +51,24 @@ public class EntityId implements IHashable {
 	/// Whether this handle has a non-zero generation.
 	@inline @realtime public bool isValid { get => self.rawHandle != 0 && HandleTable.handleGeneration<i64>(self.rawHandle) != 0; }
 
-	/// Exact generational handle equality.
-	@inline @realtime public bool operator ==(EntityId other) {
-		return self.rawHandle == other.rawHandle;
+	/// Deterministic total ordering by packed generational handle.
+	@inline @realtime public bool operator <(EntityId other) {
+		return self.rawHandle < other.rawHandle;
 	}
 
 	/// 64-bit hash code for map/set storage.
 	@inline @realtime public u64 hashCode() {
 		return self.rawHandle * ENTITY_HASH_GOLDEN;
 	}
+
+	/// Formats this handle as `"EntityId(slot:generation)"`.
+	public string toString() {
+		return f"EntityId({self.slot}:{self.generation})";
+	}
 }
 
 /// Immutable validated GPU renderable component attached to a `Scene` entity.
-public class Renderable {
+public struct Renderable {
 	i64 pipeId;
 	i64 vbId;
 	i64 ibId;
@@ -114,13 +119,13 @@ public class Renderable {
 	@inline @realtime public bool isIndexed { get => self.idxCount > 0 && self.ibId > 0; }
 }
 
-/// Immutable validated collision component attached to a `Scene` entity using user-defined 32-bit layer bitmasks.
-public class ColliderComponent {
-	ColliderShape shapeKind;
-	u32 layerBits;
-	u32 maskBits;
+/// Immutable validated collision component (32 B packed) attached to a `Scene` entity using user-defined 32-bit layer bitmasks.
+public struct ColliderComponent {
 	f32x3 extentsVec;
 	f32 radVal;
+	u32 layerBits;
+	u32 maskBits;
+	ColliderShape shapeKind;
 	bool triggerFlag;
 
 	public ColliderComponent(ColliderShape shape, u32 layerMask = 1, f32x3 halfExtents = f32x3(0.5, 0.5, 0.5), f32 radius = 0.5, u32 collisionMask = 0xFFFFFFFF, bool isTrigger = false) {
@@ -130,11 +135,11 @@ public class ColliderComponent {
 		if (!Math.isFinite(f64(radius)) || radius < 0.0) {
 			throw InvalidArgumentError("ColliderComponent radius must be finite and non-negative");
 		}
-		self.shapeKind = shape;
-		self.layerBits = layerMask;
-		self.maskBits = collisionMask;
 		self.extentsVec = halfExtents;
 		self.radVal = radius;
+		self.layerBits = layerMask;
+		self.maskBits = collisionMask;
+		self.shapeKind = shape;
 		self.triggerFlag = isTrigger;
 	}
 
@@ -160,8 +165,8 @@ public class Scene {
 	Vector<f32x3> localBoundsMin;
 	Vector<f32x3> localBoundsMax;
 	Vector<f32x3> velocities;
-	Vector<Renderable?> renderables;
-	Vector<ColliderComponent?> colliders;
+	Vector<Renderable> renderables;
+	Vector<ColliderComponent> colliders;
 	Vector<string> tags;
 	Vector<u32> layerMasks;
 	Vector<bool> localVisible;
@@ -180,8 +185,8 @@ public class Scene {
 		self.localBoundsMin = Vector<f32x3>(cap);
 		self.localBoundsMax = Vector<f32x3>(cap);
 		self.velocities = Vector<f32x3>(cap);
-		self.renderables = Vector<Renderable?>(cap);
-		self.colliders = Vector<ColliderComponent?>(cap);
+		self.renderables = Vector<Renderable>(cap);
+		self.colliders = Vector<ColliderComponent>(cap);
 		self.tags = Vector<string>(cap);
 		self.layerMasks = Vector<u32>(cap);
 		self.localVisible = Vector<bool>(cap);
@@ -325,8 +330,12 @@ public class Scene {
 
 	/// Returns the `Renderable` at `denseIndex`, or `null` if absent or out of bounds (`@inline @realtime`).
 	@inline @realtime public Renderable? renderableAt(i64 denseIndex) {
-		Vector<Renderable?> arr = self.renderables;
-		if (denseIndex < 0 || denseIndex >= arr.length) {
+		Vector<u32> masks = self.compMasks;
+		Vector<Renderable> arr = self.renderables;
+		if (denseIndex < 0 || denseIndex >= masks.length || denseIndex >= arr.length) {
+			return null;
+		}
+		if ((masks[denseIndex] & COMP_RENDERABLE) == 0) {
 			return null;
 		}
 		return arr[denseIndex];
@@ -334,8 +343,12 @@ public class Scene {
 
 	/// Returns the `ColliderComponent` at `denseIndex`, or `null` if absent or out of bounds (`@inline @realtime`).
 	@inline @realtime public ColliderComponent? colliderAt(i64 denseIndex) {
-		Vector<ColliderComponent?> arr = self.colliders;
-		if (denseIndex < 0 || denseIndex >= arr.length) {
+		Vector<u32> masks = self.compMasks;
+		Vector<ColliderComponent> arr = self.colliders;
+		if (denseIndex < 0 || denseIndex >= masks.length || denseIndex >= arr.length) {
+			return null;
+		}
+		if ((masks[denseIndex] & COMP_COLLIDER) == 0) {
 			return null;
 		}
 		return arr[denseIndex];
@@ -502,8 +515,8 @@ public class Scene {
 		self.localBoundsMin.push(f32x3(0.0, 0.0, 0.0));
 		self.localBoundsMax.push(f32x3(0.0, 0.0, 0.0));
 		self.velocities.push(f32x3(0.0, 0.0, 0.0));
-		self.renderables.push(null);
-		self.colliders.push(null);
+		self.renderables.push(Renderable(1, 1));
+		self.colliders.push(ColliderComponent(ColliderShape.Aabb3D));
 		self.tags.push(tag);
 		self.layerMasks.push(layerMask);
 		self.localVisible.push(true);
@@ -635,8 +648,8 @@ public class Scene {
 	/// Attaches or detaches a `Renderable` component on `id`.
 	public void setRenderable(EntityId id, Renderable? renderable) {
 		i64 row = self.requireRow(id);
-		self.renderables[row] = renderable;
 		if (renderable != null) {
+			self.renderables[row] = renderable;
 			self.compMasks[row] |= COMP_RENDERABLE;
 		} else {
 			self.compMasks[row] &= ~COMP_RENDERABLE;
@@ -647,8 +660,8 @@ public class Scene {
 	/// Attaches or detaches a `ColliderComponent` on `id`.
 	public void setCollider(EntityId id, ColliderComponent? collider) {
 		i64 row = self.requireRow(id);
-		self.colliders[row] = collider;
 		if (collider != null) {
+			self.colliders[row] = collider;
 			self.compMasks[row] |= COMP_COLLIDER;
 			self.layerMasks[row] = collider.layerMask;
 		} else {

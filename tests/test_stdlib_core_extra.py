@@ -474,13 +474,8 @@ void main() {
         ts_args = [str(int(datetime.datetime(*d, tzinfo=datetime.timezone.utc).timestamp())) for d in test_dates]
 
         lines, _ = _run_prog("""
-import Library.Core.Data.JSON;
-import Library.Core.Data.JSONTape;
-import Library.Core.Data.TOML;
-import Library.Core.Data.TOMLTape;
-import Library.Core.Time.Duration;
-import Library.Core.Time.DateTime;
-import Library.Core.Time.Timer;
+import Library.Core.Data.{JSON, JSONTape, TOML, TOMLTape};
+import Library.Core.Time.{DateTime, Duration, Timer};
 
 void main() {
 	Vector<string> args = Runtime.args();
@@ -546,7 +541,13 @@ void main() {
 	clk.advance(Duration.fromMillis(8));
 	bool midOk = sw.elapsed() == Duration.fromMillis(8) && !bt.isExpired && bt.remaining() == Duration.fromMillis(8) && !dl.isExpired;
 	clk.advance(Duration.fromMillis(10));
-	bool endOk = bt.isExpired && dl.isExpired && (Duration.fromMillis(1500).toString() == "1.5s");
+	Deadline dl2 = Deadline(dl.deadlineNanos, ManualClock(999).source());
+	Map<Deadline, i64> dlMap = Map<Deadline, i64>();
+	dlMap[dl] = 11;
+	bool dlHit = dlMap[dl2] == 11;
+	dlMap[dl2] = 22;
+	bool dlMapOk = dl == dl2 && dl.hashCode() == dl2.hashCode() && dlHit && dlMap[dl] == 22 && dlMap.length == 1;
+	bool endOk = bt.isExpired && dl.isExpired && dlMapOk && (Duration.fromMillis(1500).toString() == "1.5s");
 	Console.print(f"time_helpers:{midOk && endOk}");
 
 	// Pre-1970 + leap-year Hinnant DateTime checks + read-only properties + operator +/-
@@ -573,10 +574,7 @@ void main() {
         self.assertEqual("\n".join(lines[i_u8 + 1:i_asc]), exp_indent_utf8)
         self.assertEqual("\n".join(lines[i_asc + 1:i_end]), exp_indent_ascii)
         tail = lines[i_end + 1:]
-        self.assertEqual(tail[0], "json_err:true")
-        self.assertEqual(tail[1], "toml:true:true:2:true")
-        self.assertEqual(tail[2], "time_helpers:true")
-        self.assertEqual(tail[3], "dt_meta:true:2026-12-22T20:48:46.25Z")
+        self.assertEqual(tail[:4], ["json_err:true", "toml:true:true:2:true", "time_helpers:true", "dt_meta:true:2026-12-22T20:48:46.25Z"])
         for idx, d in enumerate(test_dates):
             dt_py = datetime.datetime(*d, tzinfo=datetime.timezone.utc)
             exp_iso = dt_py.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -611,6 +609,8 @@ void main() {
         lines, _ = _run_prog("""
 import Library.Core.Bytes.Bytes;
 import Library.Core.Compression.{Adler32, Brotli, CompressionError, Deflate, Gzip, Zip, Zlib};
+
+@realtime u32 adlerComputeRt(MemoryRange<u8> data) { return Adler32.compute(data); }
 
 void main() {
 	Vector<string> args = Runtime.args();

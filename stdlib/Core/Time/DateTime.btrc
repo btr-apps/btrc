@@ -9,15 +9,20 @@ import Library.Core.StringBuilder;
 import Library.Core.Time.Duration;
 
 const u64 DATETIME_HASH_GOLDEN_RATIO = 0x9E3779B97F4A7C15;
+const u32 DT_SECOND_MASK = 0x3F;
+const u32 DT_MINUTE_SHIFT = 6;
+const u32 DT_MINUTE_MASK = 0x3F;
+const u32 DT_HOUR_SHIFT = 12;
+const u32 DT_HOUR_MASK = 0x1F;
+const u32 DT_DAY_SHIFT = 17;
+const u32 DT_DAY_MASK = 0x1F;
+const u32 DT_MONTH_SHIFT = 22;
+const u32 DT_MONTH_MASK = 0xF;
 
-/// UTC calendar timestamp in the proleptic Gregorian calendar with nanosecond sub-second precision.
-public class DateTime implements IFormattable, IHashable {
+/// UTC calendar timestamp in the proleptic Gregorian calendar with nanosecond sub-second precision (16 B packed).
+public struct DateTime implements IFormattable, IHashable {
 	private i64 yr;
-	private i64 mo;
-	private i64 dy;
-	private i64 hr;
-	private i64 mn;
-	private i64 sc;
+	private u32 ymdHms;
 	private i32 ns;
 
 	/// Creates a validated UTC `DateTime`.
@@ -33,11 +38,7 @@ public class DateTime implements IFormattable, IHashable {
 			throw InvalidArgumentError("time component out of range");
 		}
 		self.yr = year;
-		self.mo = month;
-		self.dy = day;
-		self.hr = hour;
-		self.mn = minute;
-		self.sc = second;
+		self.ymdHms = (u32(month) << DT_MONTH_SHIFT) | (u32(day) << DT_DAY_SHIFT) | (u32(hour) << DT_HOUR_SHIFT) | (u32(minute) << DT_MINUTE_SHIFT) | u32(second);
 		self.ns = nanosecond;
 	}
 
@@ -45,19 +46,19 @@ public class DateTime implements IFormattable, IHashable {
 	@inline @realtime public i64 year { get => self.yr; }
 
 	/// Calendar month (`1..12`).
-	@inline @realtime public i64 month { get => self.mo; }
+	@inline @realtime public i64 month { get => i64((self.ymdHms >> DT_MONTH_SHIFT) & DT_MONTH_MASK); }
 
 	/// Day of month (`1..31`).
-	@inline @realtime public i64 day { get => self.dy; }
+	@inline @realtime public i64 day { get => i64((self.ymdHms >> DT_DAY_SHIFT) & DT_DAY_MASK); }
 
 	/// Hour of day (`0..23`).
-	@inline @realtime public i64 hour { get => self.hr; }
+	@inline @realtime public i64 hour { get => i64((self.ymdHms >> DT_HOUR_SHIFT) & DT_HOUR_MASK); }
 
 	/// Minute of hour (`0..59`).
-	@inline @realtime public i64 minute { get => self.mn; }
+	@inline @realtime public i64 minute { get => i64((self.ymdHms >> DT_MINUTE_SHIFT) & DT_MINUTE_MASK); }
 
 	/// Second of minute (`0..59`).
-	@inline @realtime public i64 second { get => self.sc; }
+	@inline @realtime public i64 second { get => i64(self.ymdHms & DT_SECOND_MASK); }
 
 	/// Sub-second nanoseconds (`0..999,999,999`).
 	@inline @realtime public i32 nanosecond { get => self.ns; }
@@ -192,15 +193,22 @@ public class DateTime implements IFormattable, IHashable {
 		return DateTime.daysFromCivil(self.year, self.month, self.day) - DateTime.daysFromCivil(self.year, 1, 1) + 1;
 	}
 
-	/// Returns a new `DateTime` shifted by `delta`.
+	/// Returns a new `DateTime` shifted forward by `delta`.
 	public DateTime add(Duration delta) {
 		i64 dSecs = DateTime.floorDiv(delta.totalNanos, NANOS_PER_SECOND);
 		i64 dNanos = DateTime.floorMod(delta.totalNanos, NANOS_PER_SECOND);
 		return DateTime.fromUnixSeconds(self.toUnixSeconds() + dSecs, self.nanosecond + i32(dNanos));
 	}
 
+	/// Returns a new `DateTime` shifted backward by `delta`.
+	public DateTime subtract(Duration delta) {
+		i64 dSecs = DateTime.floorDiv(delta.totalNanos, NANOS_PER_SECOND);
+		i64 dNanos = DateTime.floorMod(delta.totalNanos, NANOS_PER_SECOND);
+		return DateTime.fromUnixSeconds(self.toUnixSeconds() - dSecs, self.nanosecond - i32(dNanos));
+	}
+
 	/// Signed duration `self - other`.
-	public Duration diff(DateTime other) {
+	@inline @realtime public Duration diff(DateTime other) {
 		i64 ds = self.toUnixSeconds() - other.toUnixSeconds();
 		i64 dn = i64(self.nanosecond) - i64(other.nanosecond);
 		return Duration(ds * NANOS_PER_SECOND + dn);
@@ -212,23 +220,19 @@ public class DateTime implements IFormattable, IHashable {
 	}
 
 	/// Signed duration `self - other`.
-	public Duration operator -(DateTime other) {
+	@inline @realtime public Duration operator -(DateTime other) {
 		return self.diff(other);
 	}
 
-	/// Value equality.
-	@inline @realtime public bool operator ==(DateTime other) {
-		return self.year == other.year && self.month == other.month && self.day == other.day && self.hour == other.hour && self.minute == other.minute && self.second == other.second && self.nanosecond == other.nanosecond;
-	}
-
-	/// Chronological ordering.
-	@realtime public bool operator <(DateTime other) {
-		i64 a = self.toUnixSeconds();
-		i64 b = other.toUnixSeconds();
-		if (a != b) {
-			return a < b;
+	/// Chronological ordering directly on packed `(year, ymdHms, ns)` without divisions or overflow.
+	@inline @realtime public bool operator <(DateTime other) {
+		if (self.yr != other.yr) {
+			return self.yr < other.yr;
 		}
-		return self.nanosecond < other.nanosecond;
+		if (self.ymdHms != other.ymdHms) {
+			return self.ymdHms < other.ymdHms;
+		}
+		return self.ns < other.ns;
 	}
 
 	/// 64-bit hash code.

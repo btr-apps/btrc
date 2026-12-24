@@ -36,7 +36,7 @@ const u8 FILMSTRIP_TEXT_G = 240;
 const u8 FILMSTRIP_TEXT_B = 248;
 
 /// Validated non-empty rectangular region of interest inside an image buffer or `RgbaFrame`.
-public class ImageRegion {
+public struct ImageRegion {
 	private i64 xVal;
 	private i64 yVal;
 	private i64 wVal;

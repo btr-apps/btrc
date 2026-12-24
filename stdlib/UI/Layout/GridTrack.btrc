@@ -8,12 +8,12 @@ const i64 MAX_BREAKPOINT_COLUMNS = 64;
 /// Sizing unit for a `Grid` column or row track.
 public enum TrackUnit : u8 { Fixed = 0, Fr = 1, Auto = 2, Virtual = 3 }
 
-/// One column or row track definition in a unified `Grid`.
-public class GridTrack {
-	private TrackUnit trackUnit;
+/// One column or row track definition in a unified `Grid` (32 B packed).
+public struct GridTrack {
 	private f64 trackVal;
 	private f64 minBound;
 	private f64 maxBound;
+	private TrackUnit trackUnit;
 	private bool canResize;
 
 	/// Creates a validated track with optional `[minPx, maxPx]` clamp and `resizable` divider flag.
@@ -75,7 +75,7 @@ public class GridTrack {
 }
 
 /// Responsive column-count and gutter rule active when container width `>= minWidth`.
-public class GridBreakpoint {
+public struct GridBreakpoint {
 	private f64 minW;
 	private i64 colCount;
 	private f64 gutterPx;
@@ -143,6 +143,7 @@ public class GridTrackConfig {
 			return false;
 		}
 		tr.value = fraction;
+		list[index] = tr;
 		return true;
 	}
 
@@ -169,11 +170,13 @@ public class GridTrackConfig {
 		if (left.unit == TrackUnit.Fixed && right.unit == TrackUnit.Fr) {
 			f64 maxLeft = Math.min(left.maxPx, Math.max(left.minPx, containerExtent - right.minPx));
 			left.value = Math.clamp(left.value + deltaPx, left.minPx, maxLeft);
+			list[dividerIndex] = left;
 			return true;
 		}
 		if (left.unit == TrackUnit.Fr && right.unit == TrackUnit.Fixed) {
 			f64 maxRight = Math.min(right.maxPx, Math.max(right.minPx, containerExtent - left.minPx));
 			right.value = Math.clamp(right.value - deltaPx, right.minPx, maxRight);
+			list[dividerIndex + 1] = right;
 			return true;
 		}
 		if (left.unit == TrackUnit.Fixed && right.unit == TrackUnit.Fixed) {
@@ -182,6 +185,8 @@ public class GridTrackConfig {
 			f64 nextR = Math.clamp(sum - nextL, right.minPx, right.maxPx);
 			left.value = nextL;
 			right.value = nextR;
+			list[dividerIndex] = left;
+			list[dividerIndex + 1] = right;
 			return true;
 		}
 		if (left.unit == TrackUnit.Fr && right.unit == TrackUnit.Fr) {
@@ -202,6 +207,8 @@ public class GridTrackConfig {
 			f64 nextR = Math.max(MIN_FR_WEIGHT, pairSum - nextL);
 			left.value = nextL;
 			right.value = nextR;
+			list[dividerIndex] = left;
+			list[dividerIndex + 1] = right;
 			return true;
 		}
 		return false;

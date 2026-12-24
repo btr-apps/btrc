@@ -186,11 +186,19 @@ import Library.Core.MemoryRange;
 import Library.Game.Math3D;
 import Library.Game.SpatialHash2D;
 
+@realtime Quaternion rtComposeQuat(f32x3 axis, f32 angle) {
+	Quaternion q = Quaternion.fromAxisAngle(axis, angle);
+	return q * q.conjugate();
+}
+
 void main() {
-	// 1. Quaternions: axis-angle, Euler, multiplication, conjugate, slerp, toMat4, NaN/zero-axis guards.
+	// 1. Quaternions: @realtime value struct, axis-angle, Euler, multiplication, conjugate, slerp, toMat4, plain MemoryRange.
 	f32 halfPi = f32(Math.pi() * 0.5);
 	Quaternion qy = Quaternion.fromAxisAngle(f32x3(0.0, 1.0, 0.0), halfPi);
-	f32x3 rotX = qy.rotateVec3(f32x3(1.0, 0.0, 0.0));
+	MemoryRange<Quaternion> qBuf = MemoryRange.allocate<Quaternion>(2);
+	qBuf[0] = qy;
+	qBuf[1] = rtComposeQuat(f32x3(0.0, 1.0, 0.0), halfPi);
+	f32x3 rotX = qBuf[0].rotateVec3(f32x3(1.0, 0.0, 0.0));
 	f32x4x4 mRot = qy.toMat4();
 	f32x4 rotMat = mRot * f32x4(1.0, 0.0, 0.0, 1.0);
 	Quaternion qyEuler = Quaternion.fromEuler(0.0, halfPi, 0.0);
@@ -660,8 +668,8 @@ import Library.Game.SceneRenderer;
 import Library.Game.Tilemap;
 
 // Compile-time verification that hot game loop paths satisfy @realtime.
-@realtime i64 hotRealtimeFrame(FixedTimestepClock clk, Transform tr, Camera3D cam, Scene scene, Tilemap tilemap, Camera2D cam2, MemoryRange<i32> chunkOut, InputMap input, SceneRenderer renderer) {
-	i64 steps = clk.advance(1.0 / 60.0);
+@realtime i64 hotRealtimeFrame(GameLoop loop, Transform tr, Camera3D cam, Scene scene, Tilemap tilemap, Camera2D cam2, MemoryRange<i32> chunkOut, InputMap input, SceneRenderer renderer) {
+	i64 steps = loop.tickDelta(1.0 / 60.0);
 	tr.refresh();
 	scene.integrateVelocities(1.0 / 60.0);
 	i64 chunks = tilemap.queryVisibleChunksInto(cam2, chunkOut);
@@ -738,7 +746,7 @@ void main() {
 						&& renderer.visibleSlotCount == 1
 						&& renderer.culledSlotCount == 2;
 
-					// Regressions: `===` instance identity checks on camera, target, device; no FrameSlot leak on errors.
+					// Regressions: `===` instance identity on camera/target/device, Camera3D mode-aware `==`, Frustum struct, no FrameSlot leak.
 					scene.setPosition(e1, f32x3(-1.5, 0.0, 0.0));
 					renderer.syncSlots(scene);
 					i64 hitsBeforeSyncBuild = renderer.cacheHitCount;
@@ -747,7 +755,45 @@ void main() {
 					Camera3D camAlt = Camera3D.fromPreset(CameraPreset.PerspectiveStandard, 1.0);
 					camAlt.lookAt(f32x3(0.0, 0.0, 8.0), f32x3(0.0, 0.0, 0.0));
 					renderer.buildCommandBuffer(scene, camAlt, dev, rt);
-					bool camSwitchOk = renderer.commandRebuildCount == 4;
+					MemoryRange<Frustum> frBuf = MemoryRange.allocate<Frustum>(1);
+					frBuf[0] = cam.frustum;
+					Camera3D camOrthoA = Camera3D.orthographic(5.0, 1.0, -10.0, 10.0);
+					Camera3D camOrthoB = Camera3D(90.0, 1.0, 0.1, 100.0);
+					camOrthoB.setOrthographic(5.0, 1.0, -10.0, 10.0);
+					Frustum fr = cam.frustum;
+					f32 nanF = f32(Math.nan());
+					Frustum nanFr = Frustum(fr.left, f32x4(nanF, nanF, nanF, nanF), fr.bottom, fr.top, fr.near, fr.far);
+					Sphere sph0 = Sphere(f32x3(0.0, 0.0, 0.0), 1.0);
+					bool frustumOk = Frustum.testAabbMinMax(fr, f32x3(-1.0, -1.0, -1.0), f32x3(1.0, 1.0, 1.0))
+						&& fr.containsPoint(f32x3(0.0, 0.0, 0.0)) && !fr.containsPoint(f32x3(0.0, 0.0, 100.0))
+						&& !nanFr.sphereVisible(sph0) && !nanFr.containsPoint(f32x3(0.0, 0.0, 0.0))
+						&& sph0.packed.w == f32(1.0);
+					bool fmt3dOk = f"{Aabb2D(f32x2(0.0, 0.0), f32x2(2.0, 4.0))}".startsWith("Aabb2D(")
+						&& f"{Circle(f32x2(1.0, 2.0), 3.0)}".startsWith("Circle(")
+						&& f"{Aabb3D(f32x3(0.0, 0.0, 0.0), f32x3(1.0, 2.0, 3.0))}".startsWith("Aabb3D(")
+						&& f"{sph0}".startsWith("Sphere(")
+						&& f"{Ray3D(f32x3(0.0, 0.0, 0.0), f32x3(0.0, 0.0, -1.0))}".startsWith("Ray3D(")
+						&& f"{fr}".startsWith("Frustum(");
+					Camera2D c2Bounds = Camera2D();
+					c2Bounds.setWorldBounds(f32x2(-10.0, -10.0), f32x2(10.0, 10.0));
+					c2Bounds.clearWorldBounds();
+					bool cam2ResetOk = c2Bounds == Camera2D();
+					Scene maskScene = Scene();
+					EntityId maskEnt = maskScene.spawn("maskTest");
+					i64? maskRowOpt = maskScene.denseIndexOf(maskEnt);
+					i64 maskRow = maskRowOpt != null ? maskRowOpt : -1;
+					bool maskEmptyOk = maskRow == 0 && maskScene.renderableAt(maskRow) == null && maskScene.colliderAt(maskRow) == null;
+					maskScene.setRenderable(maskEnt, Renderable(pipe.id, 12));
+					maskScene.setCollider(maskEnt, ColliderComponent(ColliderShape.Sphere, 1, f32x3(0.5, 0.5, 0.5), 2.5));
+					Renderable? mr = maskScene.renderableAt(maskRow);
+					ColliderComponent? mc = maskScene.colliderAt(maskRow);
+					bool maskSetOk = mr != null && mr.pipelineId == pipe.id && mc != null && mc.radius == f32(2.5);
+					maskScene.setRenderable(maskEnt, null);
+					maskScene.setCollider(maskEnt, null);
+					bool maskClearOk = maskScene.renderableAt(maskRow) == null && maskScene.colliderAt(maskRow) == null && maskScene.destroy(maskEnt);
+					bool camSwitchOk = cam == camAlt && frBuf[0] == camAlt.frustum && camOrthoA == camOrthoB
+						&& frustumOk && fmt3dOk && cam2ResetOk && maskEmptyOk && maskSetOk && maskClearOk
+						&& renderer.commandRebuildCount == 4;
 					GpuTexture rt2 = dev.createTexture(32, 32, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET);
 					bool targetSwitchOk = false;
 					bool closedTargetErr = false;
@@ -789,17 +835,33 @@ void main() {
 					bool noSlotLeakOk = closedTargetErr && nanClearErr && s0 != null && s1 != null && s2 != null;
 
 					FixedTimestepClock clk = FixedTimestepClock(60.0);
+					FixedTimestepClock clkCopy = clk;
+					clkCopy.advance(1.0 / 30.0);
+					GameLoop rtLoop = GameLoop(60.0, 60);
+					rtLoop.paused = true;
+					i64 pausedSteps = rtLoop.tickDelta(1.0 / 30.0);
+					rtLoop.paused = false;
+					rtLoop.fixedHz = 60.0;
+					rtLoop.resetClock();
+					MemoryRange<EntityId> eidBuf = MemoryRange.allocate<EntityId>(1);
+					eidBuf[0] = e1;
+					MemoryRange<Renderable> renBuf = MemoryRange.allocate<Renderable>(1);
+					renBuf[0] = Renderable(pipe.id, 36, vb.id, ib.id, 36, 0, 1);
+					Map<EntityId, i64> eidMap = Map<EntityId, i64>();
+					eidMap[e1] = 77;
+					bool valStructOk = clk.totalSteps == 0 && clkCopy.totalSteps == 2 && pausedSteps == 0 && eidBuf[0] == e1 && eidMap[e1] == 77 && f"{e1}".startsWith("EntityId(") && f"{Quaternion.identity()}".startsWith("Quaternion(") && renBuf[0] == Renderable(pipe.id, 36, vb.id, ib.id, 36, 0, 1);
 					Transform tr = Transform();
 					Tilemap tm = Tilemap();
 					Camera2D c2 = Camera2D();
 					MemoryRange<i32> chOut = MemoryRange.allocate<i32>(4);
 					InputMap inp = InputMap();
-					i64 rtSum = hotRealtimeFrame(clk, tr, cam, scene, tm, c2, chOut, inp, renderer);
+					i64 rtSum = hotRealtimeFrame(rtLoop, tr, cam, scene, tm, c2, chOut, inp, renderer);
+					valStructOk = valStructOk && rtLoop.totalSteps == 1;
 					renderer.invalidate();
 					bool invOk = renderer.retainedSlotCount == 0 && renderer.visibleSlotCount == 0 && renderer.culledSlotCount == 0
 						&& renderer.batchedDrawCount == 0 && renderer.cullVisibleSlots(cam) == 0;
 
-					ok = f1Ok && f2Ok && f3Ok && syncInvalidatesOk && camSwitchOk && targetSwitchOk && crossDevOk && noSlotLeakOk && invOk && rtSum >= 2;
+					ok = f1Ok && f2Ok && f3Ok && syncInvalidatesOk && camSwitchOk && targetSwitchOk && crossDevOk && noSlotLeakOk && invOk && valStructOk && rtSum >= 2;
 					} finally { pipe.close(); }
 				} finally { ib.close(); }
 			} finally { vb.close(); }

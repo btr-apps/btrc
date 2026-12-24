@@ -181,7 +181,7 @@ class NodeStorage {
 	Vector<string> texts;
 	Vector<string> placeholders;
 	Vector<string> ariaLabels;
-	Vector<RgbaFrame?> images;
+	Map<i64, RgbaFrame> images;
 	Vector<Vector<string>?> optionLists;
 
 	NodeStorage(i64 capacity) {
@@ -250,7 +250,7 @@ class NodeStorage {
 		self.texts = Vector<string>(capacity);
 		self.placeholders = Vector<string>(capacity);
 		self.ariaLabels = Vector<string>(capacity);
-		self.images = Vector<RgbaFrame?>(capacity);
+		self.images = Map<i64, RgbaFrame>();
 		self.optionLists = Vector<Vector<string>?>(capacity);
 		self.parentSlots.fill(-1);
 		self.firstChildren.fill(-1);
@@ -276,7 +276,6 @@ class NodeStorage {
 			self.texts.push("");
 			self.placeholders.push("");
 			self.ariaLabels.push("");
-			self.images.push(null);
 			self.optionLists.push(null);
 		}
 	}
@@ -359,7 +358,6 @@ class NodeStorage {
 			self.texts.push("");
 			self.placeholders.push("");
 			self.ariaLabels.push("");
-			self.images.push(null);
 			self.optionLists.push(null);
 		}
 		self.cap = nextCap;
@@ -426,7 +424,7 @@ class NodeStorage {
 		self.texts[s] = "";
 		self.placeholders[s] = "";
 		self.ariaLabels[s] = "";
-		self.images[s] = null;
+		self.images.remove(s);
 		self.optionLists[s] = null;
 	}
 
@@ -446,7 +444,7 @@ class NodeStorage {
 		self.placeholders[s] = "";
 		self.ariaLabels[s] = "";
 		self.gridConfigs[s] = null;
-		self.images[s] = null;
+		self.images.remove(s);
 		self.optionLists[s] = null;
 	}
 }

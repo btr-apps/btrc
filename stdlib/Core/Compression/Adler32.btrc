@@ -6,8 +6,20 @@ import Library.Core.String;
 /// Largest prime smaller than `65536` used as the RFC 1950 Adler-32 modulus.
 public const u32 ADLER32_MOD = 65521;
 
+const i64 ADLER32_NMAX = 5552;
+const u32 ADLER32_HIGH16_SHIFT = 16;
+const u32 ADLER32_LOW16_MASK = 0xFFFF;
+const u32 ADLER32_BASE_COMPLEMENT = 15;
+
+/// Division-free exact `x % 65521` using `2^16 == 15 (mod 65521)`.
+@inline @realtime u32 adler32Reduce(u32 x) {
+	u32 t = (x >> ADLER32_HIGH16_SHIFT) * ADLER32_BASE_COMPLEMENT + (x & ADLER32_LOW16_MASK);
+	t = (t >> ADLER32_HIGH16_SHIFT) * ADLER32_BASE_COMPLEMENT + (t & ADLER32_LOW16_MASK);
+	return t >= ADLER32_MOD ? (t - ADLER32_MOD) : t;
+}
+
 /// Streaming RFC 1950 Adler-32 checksum (used by Zlib).
-public class Adler32 {
+public struct Adler32 {
 	u32 s1 = 1;
 	u32 s2 = 0;
 
@@ -15,13 +27,13 @@ public class Adler32 {
 	public Adler32() {}
 
 	/// Resets the running checksum to `1`.
-	@inline @realtime public void reset() {
+	@mut @inline @realtime public void reset() {
 		self.s1 = 1;
 		self.s2 = 0;
 	}
 
 	/// Feeds a single byte into the checksum.
-	@inline @realtime public void updateByte(u8 byte) {
+	@mut @inline @realtime public void updateByte(u8 byte) {
 		u32 a = self.s1 + u32(byte);
 		if (a >= ADLER32_MOD) {
 			a -= ADLER32_MOD;
@@ -35,32 +47,30 @@ public class Adler32 {
 	}
 
 	/// Feeds all bytes of `data` into the checksum using chunked modulo reduction.
-	public void update(MemoryRange<u8> data) {
+	@mut @realtime public void update(MemoryRange<u8> data) {
 		u32 a = self.s1;
 		u32 b = self.s2;
-		i64 n = data.length;
-		i64 i = 0;
-		while (i < n) {
-			// Up to 5552 iterations guarantee `b` cannot overflow u32 before modulo.
-			i64 chunk = n - i;
-			if (chunk > 5552) {
-				chunk = 5552;
+		i64 count = 0;
+		for byte in data {
+			a += u32(byte);
+			b += a;
+			count += 1;
+			if (count == ADLER32_NMAX) {
+				a = adler32Reduce(a);
+				b = adler32Reduce(b);
+				count = 0;
 			}
-			i64 end = i + chunk;
-			while (i < end) {
-				a += u32(data[i]);
-				b += a;
-				i += 1;
-			}
-			a %= ADLER32_MOD;
-			b %= ADLER32_MOD;
+		}
+		if (count > 0) {
+			a = adler32Reduce(a);
+			b = adler32Reduce(b);
 		}
 		self.s1 = a;
 		self.s2 = b;
 	}
 
 	/// Feeds the UTF-8 bytes of `text` into the checksum.
-	public void updateString(string text) {
+	@mut public void updateString(string text) {
 		self.update(text.toBytes());
 	}
 
@@ -70,7 +80,7 @@ public class Adler32 {
 	}
 
 	/// One-shot Adler-32 over `data`.
-	public static u32 compute(MemoryRange<u8> data) {
+	@realtime public static u32 compute(MemoryRange<u8> data) {
 		Adler32 h = Adler32();
 		h.update(data);
 		return h.finish();

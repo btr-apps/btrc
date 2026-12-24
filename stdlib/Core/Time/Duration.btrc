@@ -27,7 +27,7 @@ public const i64 NANOS_PER_HOUR = 3600000000000;
 public const i64 NANOS_PER_DAY = 86400000000000;
 
 /// Signed nanosecond duration supporting up to ~292 years in either direction.
-public class Duration implements IFormattable, IHashable {
+public struct Duration implements IFormattable, IHashable {
 	public i64 totalNanos;
 
 	/// Creates a `Duration` from a signed nanosecond count.
@@ -36,42 +36,42 @@ public class Duration implements IFormattable, IHashable {
 	}
 
 	/// Zero duration.
-	public static Duration zero() {
+	@inline @realtime public static Duration zero() {
 		return Duration(0);
 	}
 
 	/// Creates a `Duration` from nanoseconds.
-	public static Duration fromNanos(i64 nanos) {
+	@inline @realtime public static Duration fromNanos(i64 nanos) {
 		return Duration(nanos);
 	}
 
 	/// Creates a `Duration` from microseconds.
-	public static Duration fromMicros(i64 micros) {
+	@inline @realtime public static Duration fromMicros(i64 micros) {
 		return Duration(micros * NANOS_PER_MICRO);
 	}
 
 	/// Creates a `Duration` from milliseconds.
-	public static Duration fromMillis(i64 millis) {
+	@inline @realtime public static Duration fromMillis(i64 millis) {
 		return Duration(millis * NANOS_PER_MILLI);
 	}
 
 	/// Creates a `Duration` from seconds.
-	public static Duration fromSeconds(i64 seconds) {
+	@inline @realtime public static Duration fromSeconds(i64 seconds) {
 		return Duration(seconds * NANOS_PER_SECOND);
 	}
 
 	/// Creates a `Duration` from minutes.
-	public static Duration fromMinutes(i64 minutes) {
+	@inline @realtime public static Duration fromMinutes(i64 minutes) {
 		return Duration(minutes * NANOS_PER_MINUTE);
 	}
 
 	/// Creates a `Duration` from hours.
-	public static Duration fromHours(i64 hours) {
+	@inline @realtime public static Duration fromHours(i64 hours) {
 		return Duration(hours * NANOS_PER_HOUR);
 	}
 
 	/// Creates a `Duration` from 24-hour days.
-	public static Duration fromDays(i64 days) {
+	@inline @realtime public static Duration fromDays(i64 days) {
 		return Duration(days * NANOS_PER_DAY);
 	}
 
@@ -102,7 +102,7 @@ public class Duration implements IFormattable, IHashable {
 	}
 
 	/// Absolute duration (saturates `I64_MIN` to `I64_MAX` rather than overflowing).
-	public Duration abs() {
+	@inline @realtime public Duration abs() {
 		if (self.totalNanos == I64_MIN) {
 			return Duration(I64_MAX);
 		}
@@ -110,33 +110,28 @@ public class Duration implements IFormattable, IHashable {
 	}
 
 	/// Adds two durations.
-	public Duration operator +(Duration other) {
+	@inline @realtime public Duration operator +(Duration other) {
 		return Duration(self.totalNanos + other.totalNanos);
 	}
 
 	/// Subtracts `other` from this duration.
-	public Duration operator -(Duration other) {
+	@inline @realtime public Duration operator -(Duration other) {
 		return Duration(self.totalNanos - other.totalNanos);
 	}
 
 	/// Negates this duration.
-	public Duration operator -() {
+	@inline @realtime public Duration operator -() {
 		return Duration(-self.totalNanos);
 	}
 
 	/// Scales this duration by integer `factor`.
-	public Duration operator *(i64 factor) {
+	@inline @realtime public Duration operator *(i64 factor) {
 		return Duration(self.totalNanos * factor);
 	}
 
 	/// Divides this duration by integer `divisor` (throws `ArithmeticError` on zero).
 	public Duration operator /(i64 divisor) {
 		return Duration(self.totalNanos / divisor);
-	}
-
-	/// Value equality.
-	@inline @realtime public bool operator ==(Duration other) {
-		return self.totalNanos == other.totalNanos;
 	}
 
 	/// Ordering comparison.

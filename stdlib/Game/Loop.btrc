@@ -19,7 +19,7 @@ const f64 MAX_FIXED_HZ = 1000.0;
 const i64 MAX_ALLOWED_STEPS = 1024;
 
 /// Deterministic fixed-timestep accumulator with spiral-of-death protection and NaN/Inf/negative dt rejection.
-public class FixedTimestepClock {
+public struct FixedTimestepClock {
 	f64 hz;
 	f64 stepSec;
 	f64 maxDtSec;
@@ -124,7 +124,7 @@ public class FixedTimestepClock {
 	} }
 
 	/// Resets accumulator, elapsed clocks, and telemetry counters to zero.
-	@inline @realtime public void reset() {
+	@mut @inline @realtime public void reset() {
 		self.accumSec = 0.0;
 		self.simTimeSec = 0.0;
 		self.rawElapsedSec = 0.0;
@@ -138,7 +138,7 @@ public class FixedTimestepClock {
 
 	/// Advances the clock by `deltaSec`, returning the number of fixed simulation steps to execute (`@realtime`).
 	/// Rejects `NaN`, `Inf`, and negative deltas safely without mutating simulation state.
-	@realtime @range(min = 0) public i64 advance(f64 deltaSec) {
+	@mut @realtime @range(min = 0) public i64 advance(f64 deltaSec) {
 		if (!Math.isFinite(deltaSec) || deltaSec < 0.0) {
 			if (self.rejectedCount < I64_MAX) {
 				self.rejectedCount += 1;
@@ -186,7 +186,7 @@ public class FixedTimestepClock {
 	}
 
 	/// Advances the clock by `deltaNanos` nanoseconds (`@realtime`, rejects negative deltas).
-	@realtime @range(min = 0) public i64 advanceNanos(i64 deltaNanos) {
+	@mut @realtime @range(min = 0) public i64 advanceNanos(i64 deltaNanos) {
 		if (deltaNanos < 0) {
 			if (self.rejectedCount < I64_MAX) {
 				self.rejectedCount += 1;
@@ -217,8 +217,35 @@ public class GameLoop {
 		return GameLoop(fixedHz, stream.refreshRateHz, stream.bufferCount, maxDeltaSec, maxStepsPerFrame, stream);
 	}
 
-	/// Underlying fixed-timestep simulation clock.
-	@inline @realtime public FixedTimestepClock clock { get => self.stepClock; }
+	/// Snapshot copy of the underlying fixed-timestep simulation clock (assign back or use `paused`/`fixedHz`/`resetClock()` to mutate).
+	@inline @realtime public FixedTimestepClock clock { get => self.stepClock; set {
+		self.stepClock = value;
+	} }
+
+	/// Whether fixed-timestep simulation stepping is paused (`@inline @realtime`, forwards directly to internal clock).
+	@inline @realtime public bool paused { get => self.stepClock.paused; set {
+		self.stepClock.paused = value;
+	} }
+
+	/// Fixed simulation frequency in Hz (`@inline @realtime` read; setting forwards directly to internal clock).
+	@get @inline @realtime public f64 fixedHz() {
+		return self.stepClock.fixedHz;
+	}
+
+	@set public void fixedHz(f64 value) {
+		self.stepClock.fixedHz = value;
+	}
+
+	/// Resets the underlying fixed-timestep clock accumulator and counters in place (`@inline @realtime`).
+	@inline @realtime public void resetClock() {
+		self.stepClock.reset();
+	}
+
+	/// Number of frames where spiral-of-death delta or step clamping engaged.
+	@inline @realtime @range(min = 0) public i64 clampedFrames { get => self.stepClock.clampedFrames; }
+
+	/// Number of invalid (`NaN`, `Inf`, or negative) delta inputs rejected.
+	@inline @realtime @range(min = 0) public i64 rejectedDeltas { get => self.stepClock.rejectedDeltas; }
 
 	/// Underlying display-refresh-paced swapchain `FrameStream` (rebindable without allocating, `@inline @realtime`).
 	@inline @realtime public FrameStream frameStream { get => self.stream; set {

@@ -84,7 +84,20 @@ public class ZoomCanvas implements IUiWidget {
 
 	@inline @realtime public u64 rootHandle { get => self.rootH; }
 	@inline @noThrow public string tagPrefix { get => self.prefix; }
+	/// Snapshot copy of this canvas's `Camera2D` (use `panBy`, `zoomAround`, `fitToViewport`, `setCamera`, or `setZoomLimits` to mutate).
 	@inline @realtime public Camera2D camera { get => self.cam; }
+
+	/// Replaces the 2D camera snapshot in place and pushes it to `ViewTree`.
+	public void setCamera(ControlHost host, Camera2D camera) {
+		self.cam = camera;
+		self.pushCameraToTree(host);
+	}
+
+	/// Updates minimum and maximum zoom limits in place while preserving current position and clamped zoom.
+	public void setZoomLimits(ControlHost host, f64 minZoom, f64 maxZoom) {
+		self.cam = Camera2D(self.cam.x, self.cam.y, self.cam.zoom, minZoom, maxZoom);
+		self.pushCameraToTree(host);
+	}
 	@inline @realtime public u64 canvasHandle { get => self.canvasH; }
 	@inline @realtime public u64 wipeHandle { get => self.wipeH; }
 	@inline @realtime public u64 cropHandle { get => self.cropH; }

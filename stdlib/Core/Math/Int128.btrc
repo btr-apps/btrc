@@ -11,7 +11,7 @@ import Library.Core.Vector;
 const u64 GOLDEN_RATIO_64 = 0x9E3779B97F4A7C15;
 
 /// Pure-btrc unsigned 128-bit integer represented as `(hi, lo)` 64-bit limbs.
-public class UInt128 implements IFormattable, IHashable {
+public struct UInt128 implements IFormattable, IHashable {
 	public u64 hi;
 	public u64 lo;
 
@@ -22,17 +22,17 @@ public class UInt128 implements IFormattable, IHashable {
 	}
 
 	/// Constructs a `UInt128` from a `u64`.
-	public static UInt128 fromU64(u64 value) {
+	@inline @realtime public static UInt128 fromU64(u64 value) {
 		return UInt128(0, value);
 	}
 
 	/// Constant `0`.
-	public static UInt128 zero() {
+	@inline @realtime public static UInt128 zero() {
 		return UInt128(0, 0);
 	}
 
 	/// Constant `1`.
-	public static UInt128 one() {
+	@inline @realtime public static UInt128 one() {
 		return UInt128(0, 1);
 	}
 
@@ -40,20 +40,20 @@ public class UInt128 implements IFormattable, IHashable {
 	@inline @realtime public bool isZero { get => self.hi == 0 && self.lo == 0; }
 
 	/// Wrapping 128-bit addition.
-	public UInt128 operator +(UInt128 other) {
+	@inline @realtime public UInt128 operator +(UInt128 other) {
 		u64 loSum = self.lo + other.lo;
 		u64 carry = loSum < self.lo ? u64(1) : u64(0);
 		return UInt128(self.hi + other.hi + carry, loSum);
 	}
 
 	/// Wrapping 128-bit subtraction.
-	public UInt128 operator -(UInt128 other) {
+	@inline @realtime public UInt128 operator -(UInt128 other) {
 		u64 borrow = self.lo < other.lo ? u64(1) : u64(0);
 		return UInt128(self.hi - other.hi - borrow, self.lo - other.lo);
 	}
 
 	/// Wrapping 128-bit multiplication via `Math.mulU64Wide`.
-	public UInt128 operator *(UInt128 other) {
+	@inline @realtime public UInt128 operator *(UInt128 other) {
 		var (hi, lo) = Math.mulU64Wide(self.lo, other.lo);
 		return UInt128(hi + self.hi * other.lo + self.lo * other.hi, lo);
 	}
@@ -106,7 +106,7 @@ public class UInt128 implements IFormattable, IHashable {
 	}
 
 	/// Logical left shift by `bits` (`0..127`; `>= 128` yields 0).
-	public UInt128 shl(i64 bits) {
+	@inline @realtime public UInt128 shl(i64 bits) {
 		if (bits <= 0) {
 			return UInt128(self.hi, self.lo);
 		}
@@ -121,7 +121,7 @@ public class UInt128 implements IFormattable, IHashable {
 	}
 
 	/// Logical right shift by `bits` (`0..127`; `>= 128` yields 0).
-	public UInt128 shr(i64 bits) {
+	@inline @realtime public UInt128 shr(i64 bits) {
 		if (bits <= 0) {
 			return UInt128(self.hi, self.lo);
 		}
@@ -136,28 +136,23 @@ public class UInt128 implements IFormattable, IHashable {
 	}
 
 	/// Bitwise AND.
-	public UInt128 bitAnd(UInt128 other) {
+	@inline @realtime public UInt128 bitAnd(UInt128 other) {
 		return UInt128(self.hi & other.hi, self.lo & other.lo);
 	}
 
 	/// Bitwise OR.
-	public UInt128 bitOr(UInt128 other) {
+	@inline @realtime public UInt128 bitOr(UInt128 other) {
 		return UInt128(self.hi | other.hi, self.lo | other.lo);
 	}
 
 	/// Bitwise XOR.
-	public UInt128 bitXor(UInt128 other) {
+	@inline @realtime public UInt128 bitXor(UInt128 other) {
 		return UInt128(self.hi ^ other.hi, self.lo ^ other.lo);
 	}
 
 	/// Bitwise NOT.
-	public UInt128 bitNot() {
+	@inline @realtime public UInt128 bitNot() {
 		return UInt128(~self.hi, ~self.lo);
-	}
-
-	/// Value equality.
-	@inline @realtime public bool operator ==(UInt128 other) {
-		return self.hi == other.hi && self.lo == other.lo;
 	}
 
 	/// Unsigned ordering.
@@ -195,7 +190,7 @@ public class UInt128 implements IFormattable, IHashable {
 }
 
 /// Pure-btrc two's-complement signed 128-bit integer.
-public class Int128 implements IFormattable, IHashable {
+public struct Int128 implements IFormattable, IHashable {
 	public u64 hi;
 	public u64 lo;
 
@@ -206,15 +201,20 @@ public class Int128 implements IFormattable, IHashable {
 	}
 
 	/// Sign-extends an `i64` into an `Int128`.
-	public static Int128 fromI64(i64 value) {
+	@inline @realtime public static Int128 fromI64(i64 value) {
 		u64 lo = u64(value);
 		u64 hi = value < 0 ? u64(0xFFFFFFFFFFFFFFFF) : u64(0);
 		return Int128(hi, lo);
 	}
 
 	/// Constant `0`.
-	public static Int128 zero() {
+	@inline @realtime public static Int128 zero() {
 		return Int128(0, 0);
+	}
+
+	/// Constant `1`.
+	@inline @realtime public static Int128 one() {
+		return Int128(0, 1);
 	}
 
 	/// Whether this value is strictly negative.
@@ -224,12 +224,12 @@ public class Int128 implements IFormattable, IHashable {
 	@inline @realtime public bool isZero { get => self.hi == 0 && self.lo == 0; }
 
 	/// Converts raw two's-complement bits to `UInt128`.
-	public UInt128 toUInt128() {
+	@inline @realtime public UInt128 toUInt128() {
 		return UInt128(self.hi, self.lo);
 	}
 
 	/// Two's-complement negation.
-	public Int128 operator -() {
+	@inline @realtime public Int128 operator -() {
 		u64 invLo = ~self.lo;
 		u64 invHi = ~self.hi;
 		u64 nextLo = invLo + 1;
@@ -238,19 +238,19 @@ public class Int128 implements IFormattable, IHashable {
 	}
 
 	/// Wrapping 128-bit addition.
-	public Int128 operator +(Int128 other) {
+	@inline @realtime public Int128 operator +(Int128 other) {
 		UInt128 s = UInt128(self.hi, self.lo) + UInt128(other.hi, other.lo);
 		return Int128(s.hi, s.lo);
 	}
 
 	/// Wrapping 128-bit subtraction.
-	public Int128 operator -(Int128 other) {
+	@inline @realtime public Int128 operator -(Int128 other) {
 		UInt128 d = UInt128(self.hi, self.lo) - UInt128(other.hi, other.lo);
 		return Int128(d.hi, d.lo);
 	}
 
 	/// Wrapping 128-bit multiplication.
-	public Int128 operator *(Int128 other) {
+	@inline @realtime public Int128 operator *(Int128 other) {
 		UInt128 p = UInt128(self.hi, self.lo) * UInt128(other.hi, other.lo);
 		return Int128(p.hi, p.lo);
 	}
@@ -289,13 +289,13 @@ public class Int128 implements IFormattable, IHashable {
 	}
 
 	/// Left shift by `bits`.
-	public Int128 shl(i64 bits) {
+	@inline @realtime public Int128 shl(i64 bits) {
 		UInt128 r = self.toUInt128().shl(bits);
 		return Int128(r.hi, r.lo);
 	}
 
 	/// Arithmetic right shift by `bits`, preserving sign bit.
-	public Int128 shr(i64 bits) {
+	@inline @realtime public Int128 shr(i64 bits) {
 		if (bits <= 0) {
 			return Int128(self.hi, self.lo);
 		}
@@ -316,9 +316,24 @@ public class Int128 implements IFormattable, IHashable {
 		return Int128((self.hi >> s) | hiFill, (self.lo >> s) | (self.hi << (64 - s)));
 	}
 
-	/// Value equality.
-	@inline @realtime public bool operator ==(Int128 other) {
-		return self.hi == other.hi && self.lo == other.lo;
+	/// Bitwise AND.
+	@inline @realtime public Int128 bitAnd(Int128 other) {
+		return Int128(self.hi & other.hi, self.lo & other.lo);
+	}
+
+	/// Bitwise OR.
+	@inline @realtime public Int128 bitOr(Int128 other) {
+		return Int128(self.hi | other.hi, self.lo | other.lo);
+	}
+
+	/// Bitwise XOR.
+	@inline @realtime public Int128 bitXor(Int128 other) {
+		return Int128(self.hi ^ other.hi, self.lo ^ other.lo);
+	}
+
+	/// Bitwise NOT.
+	@inline @realtime public Int128 bitNot() {
+		return Int128(~self.hi, ~self.lo);
 	}
 
 	/// Signed ordering.

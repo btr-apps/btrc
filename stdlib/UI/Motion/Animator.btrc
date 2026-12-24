@@ -13,7 +13,7 @@ const f64 BEZIER_EPS = 1.0e-6;
 public enum MotionKind : u8 { None = 0, Spring = 1, CubicBezier = 2 }
 
 /// Physical parameters for an analytical damped harmonic oscillator spring.
-public class SpringSpec {
+public struct SpringSpec {
 	private f64 kStiffness;
 	private f64 cDamping;
 	private f64 mMass;
@@ -57,7 +57,7 @@ public class SpringSpec {
 }
 
 /// Parameters for a normalized CSS-style cubic-bezier timing curve `(x1, y1, x2, y2)` over `durationSeconds`.
-public class BezierSpec {
+public struct BezierSpec {
 	private f64 cx1;
 	private f64 cy1;
 	private f64 cx2;

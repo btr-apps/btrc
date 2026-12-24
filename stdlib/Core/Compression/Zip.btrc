@@ -24,13 +24,13 @@ const u32 ZIP_SIG_EOCD = 0x06054B50;
 const i64 ZIP_EOCD_COMMENT_LEN_OFFSET = 20;
 
 /// Immutable metadata for one entry inside a ZIP archive.
-public class ZipEntry {
+public struct ZipEntry {
 	private string entryName;
-	private u16 entryMethod;
-	private u32 entryCrc32;
 	private i64 entryCompressedSize;
 	private i64 entryUncompressedSize;
 	private i64 entryLocalHeaderOffset;
+	private u32 entryCrc32;
+	private u16 entryMethod;
 
 	public ZipEntry(string name, u16 method, u32 crc32, i64 compressedSize, i64 uncompressedSize, i64 localHeaderOffset) {
 		self.entryName = name;
@@ -58,6 +58,11 @@ public class ZipEntry {
 
 	/// Byte offset of this entry's local file header within the archive.
 	@inline @realtime public i64 localHeaderOffset { get => self.entryLocalHeaderOffset; }
+
+	/// Exact ZIP entry metadata equality.
+	@inline @noThrow public bool operator ==(ZipEntry other) {
+		return self.entryName == other.entryName && self.entryMethod == other.entryMethod && self.entryCrc32 == other.entryCrc32 && self.entryCompressedSize == other.entryCompressedSize && self.entryUncompressedSize == other.entryUncompressedSize && self.entryLocalHeaderOffset == other.entryLocalHeaderOffset;
+	}
 }
 
 /// Pure-btrc ZIP archive reader supporting Store (0) and Deflate (8) entries with Zip-Slip and bounds protection.

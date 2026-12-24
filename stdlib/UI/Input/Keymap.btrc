@@ -5,13 +5,13 @@ import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 
 /// Immutable parsed keyboard shortcut chord supporting cross-platform `Primary+` resolution.
-public class KeyChord {
+public struct KeyChord {
+	private string keyName;
 	private bool modPrimary;
 	private bool modCtrl;
 	private bool modAlt;
 	private bool modShift;
 	private bool modMeta;
-	private string keyName;
 
 	public KeyChord(bool primary, bool ctrl, bool alt, bool shift, bool meta, string key) {
 		self.modPrimary = primary;
@@ -100,9 +100,14 @@ public class KeyChord {
 		bool bMeta = other.modMeta || (other.modPrimary && isApple);
 		return aCtrl == bCtrl && aMeta == bMeta && self.modAlt == other.modAlt && self.modShift == other.modShift && self.keyName == other.keyName;
 	}
+
+	/// Exact chord equality comparing raw modifier flags and normalized key name.
+	@inline @noThrow public bool operator ==(KeyChord other) {
+		return self.modPrimary == other.modPrimary && self.modCtrl == other.modCtrl && self.modAlt == other.modAlt && self.modShift == other.modShift && self.modMeta == other.modMeta && self.keyName == other.keyName;
+	}
 }
 
-class KeyBinding {
+struct KeyBinding {
 	KeyChord chord;
 	string commandName;
 

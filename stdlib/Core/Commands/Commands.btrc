@@ -62,7 +62,7 @@ public enum ParamKind : u8 { String = 0, Int = 1, Number = 2, Bool = 3, Object =
 }
 
 /// Typed declaration of one command parameter for JSON Schema generation and runtime validation.
-public class CommandParam {
+public struct CommandParam {
 	private string paramName;
 	private ParamKind paramKind;
 	private bool paramRequired;
@@ -90,6 +90,11 @@ public class CommandParam {
 
 	/// Optional human-readable parameter summary.
 	@inline @realtime public string description { get => self.paramDescription; }
+
+	/// Exact parameter declaration equality.
+	@inline @noThrow public bool operator ==(CommandParam other) {
+		return self.paramName == other.paramName && self.paramKind == other.paramKind && self.paramRequired == other.paramRequired && self.paramDescription == other.paramDescription;
+	}
 }
 
 /// Fluent typed builder producing a JSON Schema `JSONValue.Object` for `CommandSpec.paramsSchema`.
@@ -275,7 +280,7 @@ public class CommandRecord {
 }
 
 /// One immutable entry in the append-only `CommandJournal`.
-public class JournalEntry {
+public struct JournalEntry {
 	private i64 seqVal;
 	private JournalEventKind kindVal;
 	private string commandNameVal;
@@ -314,6 +319,11 @@ public class JournalEntry {
 	/// Serializes this entry to a JSON string.
 	public string toJSON(bool pretty = false) {
 		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
+	}
+
+	/// Exact journal entry equality.
+	@inline @noThrow public bool operator ==(JournalEntry other) {
+		return self.seqVal == other.seqVal && self.kindVal == other.kindVal && self.commandNameVal == other.commandNameVal && self.detailJsonVal == other.detailJsonVal && self.timestampNanosVal == other.timestampNanosVal;
 	}
 }
 
@@ -571,7 +581,7 @@ public class CommandHistory {
 }
 
 /// Return bundle produced by a registered command handler: result value plus optional undo/redo thunks.
-public class CommandOutcome {
+public struct CommandOutcome {
 	public JSONValue result;
 	public Function<void()>? undoAction;
 	public Function<void()>? redoAction;
@@ -593,7 +603,7 @@ class RegisteredCommand {
 	}
 }
 
-class PendingConfirmation {
+struct PendingConfirmation {
 	string cmdId;
 	string canonicalArgs;
 	i64 issuedRev;
@@ -605,7 +615,7 @@ class PendingConfirmation {
 	}
 }
 
-class PendingJournalEvent {
+struct PendingJournalEvent {
 	JournalEventKind kind;
 	string name;
 	string detailJson;

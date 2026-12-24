@@ -44,7 +44,7 @@ render fn_rgba_b;
 @render("fn_rgba_a", body = "/// Extracts the alpha channel from packed `0xRRGGBBAA`.\n@inline @realtime public u8 rgbaA(u32 rgba) {{\n\treturn colorRgbaA(rgba);\n}}")
 render fn_rgba_a;
 
-@render("theme_color_class", body = "/// Immutable RGBA8 color value with packed `0xRRGGBBAA` conversion.\npublic class ThemeColor {{\n{@tc_fields}\n\n{@tc_ctor}\n\n{@tc_from_packed}\n\n{@tc_props}\n}}")
+@render("theme_color_class", body = "/// Immutable 4-byte aligned RGBA8 color value with packed `0xRRGGBBAA` conversion.\n@align(4)\npublic struct ThemeColor implements IFormattable {{\n{@tc_fields}\n\n{@tc_ctor}\n\n{@tc_from_packed}\n\n{@tc_props}\n}}")
 render theme_color_class;
 
 @render("tc_fields", body = "\tprivate u8 redVal;\n\tprivate u8 greenVal;\n\tprivate u8 blueVal;\n\tprivate u8 alphaVal;")
@@ -53,10 +53,10 @@ render tc_fields;
 @render("tc_ctor", body = "\tpublic ThemeColor(u8 r, u8 g, u8 b, u8 a = 255) {{\n\t\tself.redVal = r;\n\t\tself.greenVal = g;\n\t\tself.blueVal = b;\n\t\tself.alphaVal = a;\n\t}}")
 render tc_ctor;
 
-@render("tc_from_packed", body = "\t/// Unpacks a `0xRRGGBBAA` integer into a `ThemeColor`.\n\tpublic static ThemeColor fromPacked(u32 rgba) {{\n\t\treturn ThemeColor(rgbaR(rgba), rgbaG(rgba), rgbaB(rgba), rgbaA(rgba));\n\t}}")
+@render("tc_from_packed", body = "\t/// Unpacks a `0xRRGGBBAA` integer into a `ThemeColor`.\n\t@inline @realtime public static ThemeColor fromPacked(u32 rgba) {{\n\t\treturn ThemeColor(rgbaR(rgba), rgbaG(rgba), rgbaB(rgba), rgbaA(rgba));\n\t}}")
 render tc_from_packed;
 
-@render("tc_props", body = "\t@inline @realtime public u8 r {{ get => self.redVal; }}\n\t@inline @realtime public u8 g {{ get => self.greenVal; }}\n\t@inline @realtime public u8 b {{ get => self.blueVal; }}\n\t@inline @realtime public u8 a {{ get => self.alphaVal; }}\n\t@inline @realtime public u32 packedRgba {{ get => packRgba(self.redVal, self.greenVal, self.blueVal, self.alphaVal); }}")
+@render("tc_props", body = "\t@inline @realtime public u8 r {{ get => self.redVal; }}\n\t@inline @realtime public u8 g {{ get => self.greenVal; }}\n\t@inline @realtime public u8 b {{ get => self.blueVal; }}\n\t@inline @realtime public u8 a {{ get => self.alphaVal; }}\n\t@inline @realtime public u32 packedRgba {{ get => packRgba(self.redVal, self.greenVal, self.blueVal, self.alphaVal); }}\n\tpublic string toString() {{\n\t\treturn f\"ThemeColor({{self.redVal}}, {{self.greenVal}}, {{self.blueVal}}, {{self.alphaVal}})\";\n\t}}")
 render tc_props;
 
 @render("mode_fns", body = "{@fn_mode_name}\n\n{@fn_mode_wire}\n\n{@fn_mode_parse}\n\n{@fn_mode_min}")
@@ -80,7 +80,7 @@ render color_fns;
 @render("fn_color_rgba", body = "/// Zero-allocation packed `0xRRGGBBAA` semantic color for `(mode, token)`.\n@inline @realtime public u32 themeColorRgba(ThemeMode mode, ColorToken token) {{\n\tswitch (mode) {{\n\t\tcase ThemeMode.Light:\n\t\t\tswitch (token) {{\n{@light_rgba_cases}\n\t\t\t}}\n\t\tcase ThemeMode.Dark:\n\t\t\tswitch (token) {{\n{@dark_rgba_cases}\n\t\t\t}}\n\t\tcase ThemeMode.HighContrast:\n\t\t\tswitch (token) {{\n{@hc_rgba_cases}\n\t\t\t}}\n\t}}\n}}")
 render fn_color_rgba;
 
-@render("fn_color_obj", body = "/// Semantic `ThemeColor` object for `(mode, token)`.\npublic ThemeColor themeColor(ThemeMode mode, ColorToken token) {{\n\treturn ThemeColor.fromPacked(themeColorRgba(mode, token));\n}}")
+@render("fn_color_obj", body = "/// Semantic `ThemeColor` value for `(mode, token)`.\n@inline @realtime public ThemeColor themeColor(ThemeMode mode, ColorToken token) {{\n\treturn ThemeColor.fromPacked(themeColorRgba(mode, token));\n}}")
 render fn_color_obj;
 
 @render("scale_fns", body = "{@fn_type_size}\n\n{@fn_type_lh}\n\n{@fn_type_wt}\n\n{@fn_space_px}\n\n{@fn_radius_px}")

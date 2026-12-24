@@ -68,14 +68,14 @@ const i64 WATCHDOG_STOP_SLICE_MS = 10;
 }
 
 /// Immutable UI stall event recorded by `UiWatchdog`.
-public class StallEvent {
+public struct StallEvent {
 	private i64 indexVal;
 	private i64 detectedAtVal;
 	private i64 durationNsVal;
 	private i64 frameIdxVal;
-	private QaPhase phaseVal;
 	private u64 addressVal;
 	private string symbolVal;
+	private QaPhase phaseVal;
 
 	/// Creates an immutable `StallEvent`.
 	public StallEvent(i64 stallIndex, i64 detectedAtNanos, i64 stallDurationNanos, i64 frameIndex, QaPhase phase, u64 instructionAddress, string symbolName) {
@@ -139,6 +139,11 @@ public class StallEvent {
 	/// Serializes this stall event to JSON text.
 	public string toJSON(bool pretty = false) {
 		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
+	}
+
+	/// Exact stall-event equality.
+	@inline @noThrow public bool operator ==(StallEvent other) {
+		return self.indexVal == other.indexVal && self.detectedAtVal == other.detectedAtVal && self.durationNsVal == other.durationNsVal && self.frameIdxVal == other.frameIdxVal && self.phaseVal == other.phaseVal && self.addressVal == other.addressVal && self.symbolVal == other.symbolVal;
 	}
 }
 

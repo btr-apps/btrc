@@ -72,7 +72,7 @@ public enum GoalStatus : u8 { Pending = 0, Passed = 1, Failed = 2 }
 }
 
 /// Immutable milestone descriptor grouping related goals.
-public class MilestoneSpec {
+public struct MilestoneSpec {
 	private string idVal;
 	private string titleVal;
 	private i64 orderVal;
@@ -108,6 +108,11 @@ public class MilestoneSpec {
 	/// Serializes this milestone to JSON text.
 	public string toJSON(bool pretty = false) {
 		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
+	}
+
+	/// Exact milestone equality.
+	@inline @noThrow public bool operator ==(MilestoneSpec other) {
+		return self.orderVal == other.orderVal && self.idVal == other.idVal && self.titleVal == other.titleVal;
 	}
 }
 
