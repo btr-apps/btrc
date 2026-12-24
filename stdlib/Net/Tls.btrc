@@ -13,7 +13,6 @@ import Library.Net.TlsWireCodec;
 import Library.Net.TlsWireTable;
 import Library.Net.TlsWireTypes;
 import Library.Net.Transport;
-import Library.Net.TrustStore;
 
 const i64 TLS_CLIENT_RANDOM_BYTES = 32;
 const i64 TLS_LEGACY_SESSION_ID_BYTES = 32;

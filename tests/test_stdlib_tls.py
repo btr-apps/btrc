@@ -22,32 +22,37 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 
-# A `clang` triple for each target whose C this Mac compiles but does not run.
-CROSS_TRIPLES = {"windows": "x86_64-pc-windows-gnu", "linux": "x86_64-linux-gnu", "android": "aarch64-linux-android"}
+# A `clang` triple for each platform whose C this Mac compiles but does not run. Android names API 28, the first with `aligned_alloc`,
+# `getrandom` and `posix_spawn`.
+CROSS_TRIPLES = {"windows": "x86_64-pc-windows-gnu", "glibc": "x86_64-linux-gnu", "musl": "x86_64-linux-musl", "android": "aarch64-linux-android28"}
 
 
-def native_sysroot(target: str, out: Path) -> Path | None:
-    """Makes `out` an SDKROOT of the target's real C headers from the Nix store: MinGW-w64, x86-64 glibc or Android NDK r29.
+def native_sysroot(platform: str, out: Path) -> Path | None:
+    """Makes `out` an SDKROOT of the platform's real C headers from the Nix store: MinGW-w64, x86-64 glibc or musl, or Android NDK r29.
 
     Returns None when the store does not have them.
     """
     store = Path("/nix/store")
-    if target == "windows":
-        roots = sorted(store.glob("*-zig-*/lib/zig/libc/include/any-windows-any"))[-1:]
-    elif target == "linux":
+    zig = sorted(store.glob("*-zig-*/lib/zig/libc/include"))[-1:]
+    if platform == "windows":
+        roots = [inc / "any-windows-any" for inc in zig]
+    elif platform == "musl":
+        roots = [inc / part for inc in zig for part in ("x86_64-linux-musl", "generic-musl", "x86-linux-any", "any-linux-any")]
+    elif platform == "glibc":
         roots = [inc for inc in sorted(store.glob("*-glibc-2.*-dev/include"))
                  if "__x86_64__" in (inc / "bits" / "wordsize.h").read_text()][-1:]
     else:
         ndk = sorted(store.glob("*-ndk-29.*/libexec/android-sdk/ndk/*/toolchains/llvm/prebuilt/*/sysroot/usr/include"))[-1:]
-        roots = [inc / "aarch64-linux-android" for inc in ndk] + ndk
+        roots = [inc / part for inc in ndk for part in ("aarch64-linux-android", ".")]
     if not roots:
         return None
-    include = out / "usr" / "include"
-    include.mkdir(parents=True)
     for root in roots:
-        for entry in root.iterdir():
-            if not (include / entry.name).exists():
-                (include / entry.name).symlink_to(entry)
+        for folder, _, names in os.walk(root, followlinks=True):
+            made = out / "usr" / "include" / Path(folder).relative_to(root)
+            made.mkdir(parents=True, exist_ok=True)
+            for name in names:
+                if not (made / name).exists():
+                    (made / name).symlink_to(Path(folder) / name)
     return out
 
 
