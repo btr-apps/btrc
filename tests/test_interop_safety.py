@@ -189,6 +189,32 @@ class ClassesOfResults(Interop):
                 self.assertIn(f"result override '{result}' is incompatible with '{symbol}'", "\n".join(found.diagnostics))
 
 
+class ArraysOfRecords(Interop):
+    """`struct time times[2]` takes as many records as C declares, as a range of values."""
+
+    MANIFEST = (
+        'symbols = ["span", "swap"]\n[[native.bindings.records]]\nname = "Time"\nc-type = "struct time"\n'
+        'by-value = true\nfields = [{ name = "nanoseconds", btrc = "ns", type = "i64", c-type = "int64_t" }, '
+        '{ name = "seconds", type = "i32", c-type = "int32_t" }]\n')
+    HEADER = (
+        "#include <stdint.h>\nstruct time { int32_t seconds, unused; int64_t nanoseconds; };\n"
+        "static inline int64_t span(const struct time times[2]) {\n"
+        "    return (times[1].seconds - times[0].seconds) * 1000000000LL + times[1].nanoseconds - times[0].nanoseconds;\n}\n"
+        "static inline void swap(struct time [2]);\nstatic inline void swap(struct time times[2]) {\n"
+        "    struct time first = times[0];\n    times[0] = times[1];\n    times[1] = first;\n}\n")
+
+    @unittest.expectedFailure  # E0144: fixed-size array 'times' of 'span' (time [2]) not bindable
+    def test_a_range_of_records(self):
+        self.prints(
+            ["2000000005", "-2000000005 3 7", "wrong length"], self.MANIFEST, self.HEADER,
+            "void main() {\n\tMemoryRange<Time> times = MemoryRange.allocate<Time>(2);\n"
+            "\ttimes[0].seconds = 1;\n\ttimes[0].ns = 2;\n\ttimes[1].seconds = 3;\n\ttimes[1].ns = 7;\n"
+            "\tConsole.print(span(times));\n\tswap(times);\n"
+            '\tConsole.print(f"{span(times)} {times[0].seconds} {times[0].ns}");\n'
+            "\ttry {\n\t\ti64 none = span(MemoryRange.allocate<Time>(1));\n\t} catch (PlatformError error) {\n"
+            '\t\tConsole.print("wrong length");\n\t}\n}\n')
+
+
 class LateCallbacks(Interop):
     CALL = 'calls = [{ symbol = "keep", fn = "fn", ctx = "ctx" }]\n'
 
