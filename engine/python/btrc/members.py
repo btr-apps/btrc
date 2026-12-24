@@ -93,7 +93,7 @@ class Members(Inference):
         type = self.types.get(bound) or self.types.generic.get(split(bound)[0])
         field, accessor = parameter.takes == "Field", core.feature.accessor
         if word.text in known:
-            return parameter.of
+            return core.resolve(parameter.of)[1]
         if type is None or known:
             raise CheckError(word, "E0102", self.types.instance(bound)) if type is None else CheckError(
                 word, "E0101", f"'{type.word}' has no member '{word.text}'")
