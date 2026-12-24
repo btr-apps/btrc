@@ -1,28 +1,30 @@
 //! OverlayLayout: true Z-layered HUD/badge overlay on `ControlKind.Grid`.
 //! Toggling HUD visibility never resizes or reflows the underlying stage.
 
+import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layouts.Widget;
 import Library.UI.MaterialCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
+import Library.UI.View.View;
 
 /// Z-layered stage + floating HUD overlay occupying the same `(0, 0)` `Grid` cell.
 public class OverlayLayout implements IUiWidget {
-	u64 rootH;
-	u64 stageH;
-	u64 hudH;
+	Handle<View> rootH;
+	Handle<View> stageH;
+	Handle<View> hudH;
 	string prefix;
 	bool hudShown = true;
 	bool unmounted = false;
 
 	/// Mounts a Z-layered `Grid` with `stage` (`zIndex = 0`) and translucent `hud` (`zIndex = 10`).
-	public OverlayLayout(ControlHost host, u64? parentHandle, string tagPrefix, MaterialKind hudMaterial = MaterialKind.Hud, LayoutAlign hudAlign = LayoutAlign.End, f64 hudWidth = 260.0, f64 hudHeight = 44.0) {
+	public OverlayLayout(ControlHost host, Handle<View> parentHandle, string tagPrefix, MaterialKind hudMaterial = MaterialKind.Hud, LayoutAlign hudAlign = LayoutAlign.End, f64 hudWidth = 260.0, f64 hudHeight = 44.0) {
 		self.prefix = tagPrefix;
-		u64 root = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "root"));
-		u64 stage = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "stage"));
-		u64 hud = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "hud"));
+		Handle<View> root = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "root"));
+		Handle<View> stage = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "stage"));
+		Handle<View> hud = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "hud"));
 		self.rootH = root;
 		self.stageH = stage;
 		self.hudH = hud;
@@ -50,15 +52,15 @@ public class OverlayLayout implements IUiWidget {
 
 		host.appendChild(root, stage);
 		host.appendChild(root, hud);
-		if (parentHandle != null) {
+		if (!parentHandle.isNone) {
 			host.appendChild(parentHandle, root);
 		}
 	}
 
-	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @realtime public Handle<View> rootHandle { get => self.rootH; }
 	@inline @noThrow public string tagPrefix { get => self.prefix; }
-	@inline @realtime public u64 stageHandle { get => self.stageH; }
-	@inline @realtime public u64 hudHandle { get => self.hudH; }
+	@inline @realtime public Handle<View> stageHandle { get => self.stageH; }
+	@inline @realtime public Handle<View> hudHandle { get => self.hudH; }
 	@inline @realtime public bool isHudVisible { get => self.hudShown; }
 
 	/// Shows or hides the floating HUD overlay; `stageHandle` geometry remains invariant.
@@ -68,7 +70,7 @@ public class OverlayLayout implements IUiWidget {
 	}
 
 	/// Attaches an additional overlay layer at explicit `zIndex` over `(0, 0)`.
-	public void attachOverlayLayer(ControlHost host, u64 child, i64 zIndex = 20) {
+	public void attachOverlayLayer(ControlHost host, Handle<View> child, i64 zIndex = 20) {
 		host.tree.setGridPlacement(child, 0, 0, 1, 1);
 		host.tree.setZIndex(child, zIndex);
 		host.appendChild(self.rootH, child);

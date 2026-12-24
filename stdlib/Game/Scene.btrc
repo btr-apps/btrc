@@ -13,7 +13,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Core.Collections.HandleTable;
-import Library.GPU.Handles;
+import Library.GPU.Device;
 import Library.Game.GameTables;
 import Library.Game.Math3D;
 
@@ -70,17 +70,17 @@ public struct EntityId implements IFormattable, IHashable {
 
 /// Immutable validated GPU renderable component attached to a `Scene` entity.
 public struct Renderable {
-	GpuRenderPipelineId pipeId;
-	GpuBufferId vbId;
-	GpuBufferId ibId;
-	GpuBufferId slotBufId;
+	Handle<GpuRenderPipeline> pipeId;
+	Handle<GpuBuffer> vbId;
+	Handle<GpuBuffer> ibId;
+	Handle<GpuBuffer> slotBufId;
 	i32 vertCount;
 	i32 idxCount;
 	i32 sortOrder;
 	u32 maskBits;
 
 	/// Creates a renderable that a pipeline draws, with `slotBufferId` in the shaders' buffer slot 0 if there is one.
-	public Renderable(GpuRenderPipelineId pipelineId, i32 vertexCount, GpuBufferId vertexBufferId = GpuBufferId(), GpuBufferId indexBufferId = GpuBufferId(), i32 indexCount = 0, GpuBufferId slotBufferId = GpuBufferId(), i32 sortKey = 0, u32 layerMask = 0xFFFFFFFF) {
+	public Renderable(Handle<GpuRenderPipeline> pipelineId, i32 vertexCount, Handle<GpuBuffer> vertexBufferId = Handle<GpuBuffer>(), Handle<GpuBuffer> indexBufferId = Handle<GpuBuffer>(), i32 indexCount = 0, Handle<GpuBuffer> slotBufferId = Handle<GpuBuffer>(), i32 sortKey = 0, u32 layerMask = 0xFFFFFFFF) {
 		if (pipelineId.isNone) {
 			throw InvalidArgumentError("Renderable needs a pipeline");
 		}
@@ -103,10 +103,10 @@ public struct Renderable {
 		self.maskBits = layerMask;
 	}
 
-	@inline @realtime public GpuRenderPipelineId pipelineId { get => self.pipeId; }
-	@inline @realtime public GpuBufferId vertexBufferId { get => self.vbId; }
-	@inline @realtime public GpuBufferId indexBufferId { get => self.ibId; }
-	@inline @realtime public GpuBufferId slotBufferId { get => self.slotBufId; }
+	@inline @realtime public Handle<GpuRenderPipeline> pipelineId { get => self.pipeId; }
+	@inline @realtime public Handle<GpuBuffer> vertexBufferId { get => self.vbId; }
+	@inline @realtime public Handle<GpuBuffer> indexBufferId { get => self.ibId; }
+	@inline @realtime public Handle<GpuBuffer> slotBufferId { get => self.slotBufId; }
 	@inline @realtime @range(min = 0) public i32 vertexCount { get {
 		i32 v = self.vertCount;
 		return v >= 0 ? v : 0;

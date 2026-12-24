@@ -8,6 +8,8 @@
 //! number and NaN are the number. A target of whole numbers isn't blended.
 
 import Library.Core.Bytes.CodecOps;
+import Library.Core.Collections.Handle;
+import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.PipelineDesc;
@@ -249,7 +251,7 @@ class SoftwareVertexFetch {
 	}
 
 	/// Finds the buffers of the pipeline's attributes.
-	void prepare(RenderPipelineDesc desc, Map<i64, SoftwareBufferData> buffers, MemoryRange<i64> boundIds, MemoryRange<i64> boundOffsets) {
+	void prepare(RenderPipelineDesc desc, Map<Handle<GpuBuffer>, SoftwareBufferData> buffers, MemoryRange<Handle<GpuBuffer>> boundIds, MemoryRange<i64> boundOffsets) {
 		self.sources.clear();
 		for attribute in desc.vertexAttributes {
 			i64 slot = i64(attribute.bufferSlot);

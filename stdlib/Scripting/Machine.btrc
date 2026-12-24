@@ -1,10 +1,14 @@
 //! Machine: runs the code of scripts.
 
-import Library.Scripting.{Code, EntryTable, Error, Frames, Heap, OpcodeTable, Operations, Permissions, Program, Slot, Translation, Usage};
+import Library.Scripting.{Calls, Code, Collector, EntryTable, Error, Frames, Heap, Natives, OpcodeTable, Operations, Permissions, Program, Slot, Translation, Usage};
 
 /// How many calls from host functions back into the script may be inside each other. Each takes some of the thread's own stack:
 /// 16 fit into 400 KB, and Apple's systems give a thread 512 KB.
 const i64 MACHINE_MAX_NESTED_RUNS = 16;
+
+/// How many values and entries an engine may have so that it always collects when a call of the host ends. With more, it does
+/// that if the call was as much work. So what a small script leaves behind is gone at once, and no call takes much longer.
+const i64 MACHINE_SMALL_HEAP = 256;
 
 /// Runs scripts whose code a `ScriptProgram` has loaded.
 ///
@@ -15,7 +19,7 @@ const i64 MACHINE_MAX_NESTED_RUNS = 16;
 /// counted, `guard` puts a `Stop` into the last block that the budget allows only a part of. It is taken out before anything
 /// else happens: when the script gets there, when an error leaves the block, and when a run ends.
 class ScriptMachine {
-	MovedFlag moved;
+	TableChanges changes;
 	ScriptHeap heap;
 	ScriptProgram program;
 	ScriptGlobals globals;
@@ -23,9 +27,19 @@ class ScriptMachine {
 	EngineUsage usage;
 	ScriptPermissions permissions;
 	ScriptOperations operations;
+	ScriptCollector collector;
 
-	/// Where the script is: the next instruction, and how many instructions the block has counted at the one before.
-	private i64 at = 0;
+	/// Whether the host can still run scripts, and whether it has let go of the engine.
+	bool isOpen = true;
+	bool hasEnded = false;
+
+	/// With no more references of the host than this, an engine that has ended collects.
+	private i64 collectAtReferences = -1;
+
+	/// The engine that has called a function of this one, while that runs.
+	private ScriptMachine? caller = null;
+
+	/// How many instructions the block has counted at the one before `stack.at`.
 	private i64 counted = 0;
 
 	/// How many instructions may be counted before `event`, less those counted so far.
@@ -43,34 +57,78 @@ class ScriptMachine {
 	private bool isDone = false;
 	private Slot result = Slot.ofNull();
 
-	ScriptMachine(ScriptPermissions permissions, EngineUsage usage) {
-		MovedFlag moved = MovedFlag();
-		ScriptHeap heap = ScriptHeap(moved);
-		self.moved = moved;
+	ScriptMachine(ScriptPermissions permissions) {
+		TableChanges changes = TableChanges();
+		EngineUsage usage = EngineUsage(permissions, changes);
+		ScriptHeap heap = ScriptHeap(changes, usage);
+		ScriptProgram program = ScriptProgram(changes);
+		ScriptGlobals globals = ScriptGlobals(changes);
+		FrameStack stack = FrameStack(permissions.maxCallDepth, changes);
+		ScriptOperations operations = ScriptOperations(heap, usage, permissions);
+		self.changes = changes;
 		self.permissions = permissions;
 		self.usage = usage;
 		self.heap = heap;
-		self.program = ScriptProgram(moved);
-		self.globals = ScriptGlobals(moved);
-		self.stack = FrameStack(permissions.maxCallDepth, moved);
-		self.operations = ScriptOperations(heap, usage, permissions);
-		for (i64 native = 0; native < self.operations.natives.length; native += 1) {
-			self.globals.addNative(self.operations.natives.get(native).name, native);
+		self.program = program;
+		self.globals = globals;
+		self.stack = stack;
+		self.operations = operations;
+		ScriptCollector collector = ScriptCollector(heap, program, globals, stack, operations, usage, changes);
+		self.collector = collector;
+		usage.collector = collector;
+		heap.machine = self;
+		for (i64 native = 0; native < heap.natives.length; native += 1) {
+			globals.addNative(heap.natives.get(native).name, native);
 		}
 	}
 
-	bool isRunning { get => self.runs > 0; }
+	/// Whether a script of this engine is running, here or in another engine that it called.
+	bool isRunning { get => self.runs > 0 || self.usage.own.runs > 0; }
 
-	/// Marks everything that scripts have in use now, and returns how many values it went through.
-	i64 markRoots() {
-		for (i64 i = 0; i < self.globals.count; i += 1) {
-			self.heap.mark(self.globals.values[i]);
+	/// Collects after a call of the host has ended, if that is little work or the call was much.
+	void settle() {
+		if (self.isRunning || self.changes.newEntries == 0) {
+			return;
 		}
-		for slot in self.operations.pinned {
-			self.heap.mark(slot);
+		i64 limit = Math.max(MACHINE_SMALL_HEAP, self.usage.counts.instructions);
+		i64 size = self.usage.items + self.heap.entryCount + self.globals.count;
+		for (i64 i = 0; size <= limit && i < self.heap.shared.all.length; i += 1) {
+			size += self.heap.shared.all[i]?.valuesToMark(self.heap) || 0;
 		}
-		self.operations.natives.mark(self.heap);
-		return self.globals.count + self.stack.mark(self.heap, self.program, self.at);
+		if (size <= limit) {
+			self.usage.collectNow();
+		} else if (self.changes.newEntries >= self.usage.entriesAt) {
+			self.usage.makeRoomForEntries();
+		}
+	}
+
+	/// Frees everything that the host doesn't have, together with the engines that have something of this one.
+	void release() {
+		self.isOpen = false;
+		self.heap.natives.forgetCallbacks(self.globals);
+		self.globals.clear();
+		self.operations.output.clear();
+		ScriptCollector.collectTogether(self, true);
+	}
+
+	/// Notes that the host has let go of the engine, and frees what it doesn't have of it either.
+	void end() {
+		self.hasEnded = true;
+		self.release();
+		self.collectAtReferences = self.heap.referencesToWaitFor();
+	}
+
+	/// Notes that the host has let go of a value. An engine that has ended is freed with the last one, unless its own tables
+	/// have a value that refers to it, in a list that the host made, or another engine does. Then it has to collect, but not while a script of the other one runs: that
+	/// one frees it when it is closed.
+	@noThrow void endIfUnused() {
+		if (self.heap.references > self.collectAtReferences || !self.hasEnded || self.collector.isFreeing) {
+			return;
+		}
+		try {
+			ScriptCollector.collectTogether(self, false);
+			self.collectAtReferences = self.heap.referencesToWaitFor();
+		} catch (IError ignored) {}
 	}
 
 	// Runs.
@@ -79,11 +137,12 @@ class ScriptMachine {
 	/// the code of a script. A script that is running, and called the host function that this call comes from, goes on after it:
 	/// its frames and handlers stay as they are, also when an error ends the call.
 	Slot run(i64 function, Slot closure, Vector<Slot> arguments) {
-		if (self.runs >= MACHINE_MAX_NESTED_RUNS) {
-			throw ScriptBudgetError(f"too many calls from host functions inside each other ({MACHINE_MAX_NESTED_RUNS})", self.usage.line);
+		WorkCounts counts = self.usage.counts;
+		if (counts.runs >= MACHINE_MAX_NESTED_RUNS) {
+			throw ScriptBudgetError(f"too many calls from host functions inside each other ({MACHINE_MAX_NESTED_RUNS})", counts.line);
 		}
-		i64 line = self.usage.line;
-		i64 at = self.at;
+		i64 line = counts.line;
+		i64 at = self.stack.at;
 		i64 counted = self.counted;
 		i64 firstFrame = self.firstFrame;
 		i64 firstHandler = self.firstHandler;
@@ -96,7 +155,9 @@ class ScriptMachine {
 		for argument in arguments {
 			self.operations.pin(argument);
 		}
+		self.heap.releaseOpened(false);
 		self.runs += 1;
+		counts.runs += 1;
 		self.firstFrame = depth + 1;
 		self.firstHandler = self.stack.handlerCount;
 		self.isDone = false;
@@ -107,7 +168,7 @@ class ScriptMachine {
 			for (i64 i = 0; i < arguments.length; i += 1) {
 				self.stack.registers[first + 1 + i] = arguments[i];
 			}
-			self.usage.line = i64(self.program.functions[function].line);
+			counts.line = i64(self.program.functions[function].line);
 			self.counted = 0;
 			try {
 				self.pushFrame(function, closure, first, arguments.length);
@@ -125,21 +186,55 @@ class ScriptMachine {
 			self.stack.handlerCount = self.firstHandler;
 			self.operations.leave();
 			self.runs -= 1;
-			self.usage.line = line;
-			self.at = at;
+			counts.runs -= 1;
+			counts.line = line;
+			self.stack.at = at;
 			self.counted = counted;
 			self.firstFrame = firstFrame;
 			self.firstHandler = firstHandler;
 			self.isDone = false;
-			self.moved.isSet = true;
+			self.changes.haveMoved = true;
 		}
+	}
+
+	/// Calls a function value for the host.
+	Slot callFunction(Slot callee, Vector<Slot> arguments) {
+		i64 function = i64(self.heap.function(callee).function);
+		return function == i64(FUNCTION_ELSEWHERE) ? OutsideCalls.toOther(self, callee, arguments) : self.run(function, callee, arguments);
+	}
+
+	/// Runs a function of this engine for the engine `caller`, with the permissions, limits and host functions of that one.
+	Slot runFor(ScriptMachine caller, Slot function, Vector<Slot> arguments) {
+		ScriptPermissions permissions = self.permissions;
+		ScriptOutput output = self.operations.output;
+		WorkCounts counts = self.usage.counts;
+		ScriptMachine? before = self.caller;
+		i64 maxDepth = self.stack.maxDepth;
+		self.lend(caller.permissions, caller.operations.output, caller.usage.counts);
+		self.caller = caller.caller || caller;
+		self.stack.maxDepth = self.stack.depth + Math.max(1, caller.stack.maxDepth - caller.stack.depth);
+		try {
+			return self.run(i64(self.heap.function(function).function), function, arguments);
+		} finally {
+			self.lend(permissions, output, counts);
+			self.caller = before;
+			self.stack.maxDepth = maxDepth;
+		}
+	}
+
+	private void lend(ScriptPermissions permissions, ScriptOutput output, WorkCounts counts) {
+		self.permissions = permissions;
+		self.operations.permissions = permissions;
+		self.operations.output = output;
+		self.usage.counts = counts;
+		self.changes.haveMoved = true;
 	}
 
 	/// Adds a frame for a function whose `count` arguments are in the registers after `first`.
 	private void pushFrame(i64 function, Slot closure, i64 first, i64 count) {
 		FunctionEntry entry = self.program.functions[function];
 		if (self.stack.depth + 1 >= self.stack.maxDepth) {
-			throw ScriptBudgetError(f"call stack depth exceeded ({self.stack.maxDepth})", self.usage.line);
+			throw ScriptBudgetError(f"call stack depth exceeded ({self.permissions.maxCallDepth})", self.usage.counts.line);
 		}
 		if (count != i64(entry.parameters)) {
 			throw ScriptRuntimeError(f"function '{self.program.nameOf(function)}' expects {entry.parameters} arguments, got {count}");
@@ -150,7 +245,7 @@ class ScriptMachine {
 			operands = i64(caller.offset) + first - i64(caller.base);
 		}
 		if (operands + i64(entry.operands) > self.stack.maxOperands) {
-			throw ScriptBudgetError(f"operand stack limit exceeded ({self.stack.maxOperands})", self.usage.line);
+			throw ScriptBudgetError(f"operand stack limit exceeded ({self.stack.maxOperands})", self.usage.counts.line);
 		}
 		self.usage.take(i64(entry.items));
 		i64 base = first + 1;
@@ -163,7 +258,7 @@ class ScriptMachine {
 		self.stack.push(Frame(base, place, function, captures, operands - i64(entry.variables), entry.items));
 		self.stack.reserve(base + i64(entry.registers));
 		self.stack.registers.fillRange(Slot.ofNull(), base + count, i64(entry.variables) - count);
-		self.at = i64(entry.code);
+		self.stack.at = i64(entry.code);
 		self.usage.work(i64(entry.work));
 	}
 
@@ -179,7 +274,7 @@ class ScriptMachine {
 
 	/// Runs until something needs `slow`, and then goes on with that. Returns when the run is done or an array has moved.
 	private void runLoop() {
-		self.moved.isSet = false;
+		self.changes.haveMoved = false;
 		FrameStack stack = self.stack;
 		EngineUsage usage = self.usage;
 		MemoryRange<Code> code = self.program.code;
@@ -198,8 +293,9 @@ class ScriptMachine {
 		bool mayStore = self.permissions.allowMutation;
 		i64 firstFrame = self.firstFrame;
 		i64 maxOperands = stack.maxOperands;
-		while (!self.moved.isSet && !self.isDone) {
-			i64 at = self.at;
+		i64 maxDepth = Math.min(stack.maxDepth, frames.length);
+		while (!self.changes.haveMoved && !self.isDone) {
+			i64 at = self.stack.at;
 			i64 left = self.left;
 			i64 depth = stack.depth;
 			Frame frame = frames[depth];
@@ -299,7 +395,7 @@ class ScriptMachine {
 						Slot x = registers[base + i64(c.b)];
 						Slot y = registers[base + i64(c.c)];
 						if (x.kind == SlotKind.Int && y.kind == SlotKind.Int) {
-							if (ScriptMachine.isHalf(x.bits) && ScriptMachine.isHalf(y.bits)) {
+							if (Slot.isHalf(x.bits) && Slot.isHalf(y.bits)) {
 								registers[base + i64(c.a)] = Slot(SlotKind.Int, x.bits * y.bits);
 								continue;
 							}
@@ -339,7 +435,7 @@ class ScriptMachine {
 						}
 					case CodeOp.MulInt:
 						Slot x = registers[base + i64(c.b)];
-						if (x.kind == SlotKind.Int && ScriptMachine.isHalf(x.bits)) {
+						if (x.kind == SlotKind.Int && Slot.isHalf(x.bits)) {
 							registers[base + i64(c.a)] = Slot(SlotKind.Int, x.bits * i64(c.d));
 							continue;
 						}
@@ -365,31 +461,31 @@ class ScriptMachine {
 							continue;
 						}
 					case CodeOp.Not:
-						i64 truth = ScriptMachine.truth(registers[base + i64(c.b)]);
+						i64 truth = Slot.truth(registers[base + i64(c.b)]);
 						if (truth >= 0) {
 							registers[base + i64(c.a)] = Slot(SlotKind.Bool, 1 - truth);
 							continue;
 						}
 					case CodeOp.Equal:
-						i64 holds = ScriptMachine.equal(registers[base + i64(c.b)], registers[base + i64(c.c)]);
+						i64 holds = Slot.equal(registers[base + i64(c.b)], registers[base + i64(c.c)]);
 						if (holds >= 0) {
 							registers[base + i64(c.a)] = Slot(SlotKind.Bool, holds);
 							continue;
 						}
 					case CodeOp.NotEqual:
-						i64 holds = ScriptMachine.equal(registers[base + i64(c.b)], registers[base + i64(c.c)]);
+						i64 holds = Slot.equal(registers[base + i64(c.b)], registers[base + i64(c.c)]);
 						if (holds >= 0) {
 							registers[base + i64(c.a)] = Slot(SlotKind.Bool, 1 - holds);
 							continue;
 						}
 					case CodeOp.Less:
-						i64 holds = ScriptMachine.less(registers[base + i64(c.b)], registers[base + i64(c.c)]);
+						i64 holds = Slot.less(registers[base + i64(c.b)], registers[base + i64(c.c)]);
 						if (holds >= 0) {
 							registers[base + i64(c.a)] = Slot(SlotKind.Bool, holds);
 							continue;
 						}
 					case CodeOp.LessEqual:
-						i64 holds = ScriptMachine.lessOrEqual(registers[base + i64(c.b)], registers[base + i64(c.c)]);
+						i64 holds = Slot.lessOrEqual(registers[base + i64(c.b)], registers[base + i64(c.c)]);
 						if (holds >= 0) {
 							registers[base + i64(c.a)] = Slot(SlotKind.Bool, holds);
 							continue;
@@ -397,28 +493,28 @@ class ScriptMachine {
 					case CodeOp.Jump:
 						way = i64(c.d);
 					case CodeOp.JumpIfTrue:
-						i64 holds = ScriptMachine.truth(registers[base + i64(c.a)]);
+						i64 holds = Slot.truth(registers[base + i64(c.a)]);
 						way = holds < 0 ? 0 : (holds != 0 ? i64(c.d) : c.stay);
 					case CodeOp.JumpIfFalse:
-						i64 holds = ScriptMachine.truth(registers[base + i64(c.a)]);
+						i64 holds = Slot.truth(registers[base + i64(c.a)]);
 						way = holds < 0 ? 0 : (holds == 0 ? i64(c.d) : c.stay);
 					case CodeOp.JumpIfLess:
-						i64 holds = ScriptMachine.less(registers[base + i64(c.a)], registers[base + i64(c.b)]);
+						i64 holds = Slot.less(registers[base + i64(c.a)], registers[base + i64(c.b)]);
 						way = holds < 0 ? 0 : (holds != 0 ? i64(c.d) : c.stay);
 					case CodeOp.JumpUnlessLess:
-						i64 holds = ScriptMachine.less(registers[base + i64(c.a)], registers[base + i64(c.b)]);
+						i64 holds = Slot.less(registers[base + i64(c.a)], registers[base + i64(c.b)]);
 						way = holds < 0 ? 0 : (holds == 0 ? i64(c.d) : c.stay);
 					case CodeOp.JumpIfLessEqual:
-						i64 holds = ScriptMachine.lessOrEqual(registers[base + i64(c.a)], registers[base + i64(c.b)]);
+						i64 holds = Slot.lessOrEqual(registers[base + i64(c.a)], registers[base + i64(c.b)]);
 						way = holds < 0 ? 0 : (holds != 0 ? i64(c.d) : c.stay);
 					case CodeOp.JumpUnlessLessEqual:
-						i64 holds = ScriptMachine.lessOrEqual(registers[base + i64(c.a)], registers[base + i64(c.b)]);
+						i64 holds = Slot.lessOrEqual(registers[base + i64(c.a)], registers[base + i64(c.b)]);
 						way = holds < 0 ? 0 : (holds == 0 ? i64(c.d) : c.stay);
 					case CodeOp.JumpIfEqual:
-						i64 holds = ScriptMachine.equal(registers[base + i64(c.a)], registers[base + i64(c.b)]);
+						i64 holds = Slot.equal(registers[base + i64(c.a)], registers[base + i64(c.b)]);
 						way = holds < 0 ? 0 : (holds != 0 ? i64(c.d) : c.stay);
 					case CodeOp.JumpUnlessEqual:
-						i64 holds = ScriptMachine.equal(registers[base + i64(c.a)], registers[base + i64(c.b)]);
+						i64 holds = Slot.equal(registers[base + i64(c.a)], registers[base + i64(c.b)]);
 						way = holds < 0 ? 0 : (holds == 0 ? i64(c.d) : c.stay);
 					case CodeOp.JumpIfLessInt:
 						Slot x = registers[base + i64(c.a)];
@@ -445,7 +541,7 @@ class ScriptMachine {
 						Slot key = registers[base + i64(c.c)];
 						if (target.kind == SlotKind.List && key.kind == SlotKind.Int) {
 							ListEntry list = lists[target.bits];
-							if (key.bits >= 0 && key.bits < i64(list.length) && ScriptMachine.isSame(target, list.generation)) {
+							if (key.bits >= 0 && key.bits < i64(list.length) && Slot.isSame(target, list.generation)) {
 								registers[base + i64(c.a)] = values[i64(list.first) + key.bits];
 								continue;
 							}
@@ -455,7 +551,7 @@ class ScriptMachine {
 						if (target.kind == SlotKind.Map) {
 							MapEntry map = maps[target.bits];
 							KeySite site = sites[i64(c.d)];
-							if (map.layout == site.layout && ScriptMachine.isSame(target, map.generation)) {
+							if (map.layout == site.layout && Slot.isSame(target, map.generation)) {
 								registers[base + i64(c.a)] = values[i64(map.first) + i64(site.place)];
 								continue;
 							}
@@ -464,7 +560,7 @@ class ScriptMachine {
 						Slot target = registers[base + i64(c.b)];
 						if (target.kind == SlotKind.List) {
 							ListEntry list = lists[target.bits];
-							if (list.first >= 0 && ScriptMachine.isSame(target, list.generation)) {
+							if (list.first >= 0 && Slot.isSame(target, list.generation)) {
 								registers[base + i64(c.a)] = Slot(SlotKind.Int, i64(list.length));
 								continue;
 							}
@@ -474,7 +570,7 @@ class ScriptMachine {
 						Slot key = registers[base + i64(c.b)];
 						if (target.kind == SlotKind.List && key.kind == SlotKind.Int && mayStore && !isMarking) {
 							ListEntry list = lists[target.bits];
-							if (key.bits >= 0 && key.bits < i64(list.length) && ScriptMachine.isSame(target, list.generation)) {
+							if (key.bits >= 0 && key.bits < i64(list.length) && Slot.isSame(target, list.generation)) {
 								values[i64(list.first) + key.bits] = registers[base + i64(c.c)];
 								continue;
 							}
@@ -484,7 +580,7 @@ class ScriptMachine {
 						if (target.kind == SlotKind.Map && mayStore && !isMarking) {
 							MapEntry map = maps[target.bits];
 							KeySite site = sites[i64(c.d)];
-							if (map.layout == site.layout && site.after < 0 && ScriptMachine.isSame(target, map.generation)) {
+							if (map.layout == site.layout && site.after < 0 && Slot.isSame(target, map.generation)) {
 								values[i64(map.first) + i64(site.place)] = registers[base + i64(c.c)];
 								continue;
 							}
@@ -497,7 +593,7 @@ class ScriptMachine {
 							FunctionEntry entry = functions[i64(closure.function)];
 							i64 operands = offset + i64(c.d);
 							i64 items = usage.items + i64(entry.items);
-							if (i64(entry.arity) == c.count && operands + i64(entry.operands) <= maxOperands && items <= usage.collectAt && depth + 1 < frames.length && first < registers.length - 256 && ScriptMachine.isSame(callee, closure.generation)) {
+							if (i64(entry.arity) == c.count && operands + i64(entry.operands) <= maxOperands && items <= usage.collectAt && depth + 1 < maxDepth && first < registers.length - 256 && Slot.isSame(callee, closure.generation)) {
 								left -= i64(c.c);
 								returns[depth] = i32(at);
 								depth += 1;
@@ -550,70 +646,24 @@ class ScriptMachine {
 		}
 	}
 
-	// What the loop knows about values. Each returns 1 or 0, or -1 if that takes more than the two slots.
-
-	/// Whether `value` fits into 32 bits, so that the product of two of them fits into 64.
-	@inline @noThrow private static bool isHalf(i64 value) {
-		return value >= I32_MIN && value <= I32_MAX;
-	}
-
-	/// Whether an entry still is the one that `slot` means. If not, `slow` finds it out and says so.
-	@inline @noThrow private static bool isSame(Slot slot, i32 generation) {
-		return !SLOT_CHECKS_GENERATIONS || slot.generation == generation;
-	}
-
-	@inline @noThrow private static i64 truth(Slot x) {
-		if (x.kind == SlotKind.Bool) {
-			return x.bits;
-		}
-		if (x.kind == SlotKind.Int) {
-			return x.bits != 0 ? 1 : 0;
-		}
-		return x.kind == SlotKind.Null ? 0 : -1;
-	}
-
-	@inline @noThrow private static i64 equal(Slot x, Slot y) {
-		if (x.kind == SlotKind.Int && y.kind == SlotKind.Int) {
-			return x.bits == y.bits ? 1 : 0;
-		}
-		if (x.kind != SlotKind.Null && x.kind != SlotKind.Bool) {
-			return -1;
-		}
-		return x.kind == y.kind && x.bits == y.bits ? 1 : 0;
-	}
-
-	@inline @noThrow private static i64 less(Slot x, Slot y) {
-		if (x.kind == SlotKind.Int && y.kind == SlotKind.Int) {
-			return x.bits < y.bits ? 1 : 0;
-		}
-		return x.isNumber && y.isNumber ? (x.number < y.number ? 1 : 0) : -1;
-	}
-
-	@inline @noThrow private static i64 lessOrEqual(Slot x, Slot y) {
-		if (x.kind == SlotKind.Int && y.kind == SlotKind.Int) {
-			return x.bits <= y.bits ? 1 : 0;
-		}
-		return x.isNumber && y.isNumber ? (x.number <= y.number ? 1 : 0) : -1;
-	}
-
 	// Everything that the loop doesn't do.
 
 	/// Writes down where the script is, for the instruction before `at`.
 	private void enter(i64 at, i64 left) {
 		self.removeStop();
 		Origin origin = self.program.origins[at - 1];
-		self.at = at;
+		self.stack.at = at;
 		self.counted = i64(origin.count);
-		self.usage.instructions = self.eventAt - left + self.counted;
-		self.usage.line = i64(self.program.lines[i64(origin.line)]);
+		self.usage.counts.instructions = self.eventAt - left + self.counted;
+		self.usage.counts.line = i64(self.program.lines[i64(origin.line)]);
 	}
 
 	/// Goes on at `at`, where the block has counted `counted` instructions.
 	private void goOn() {
-		i64 used = self.usage.instructions - self.counted;
-		self.eventAt = self.usage.eventAt;
+		i64 used = self.usage.counts.instructions - self.counted;
+		self.eventAt = self.usage.counts.eventAt;
 		self.left = self.eventAt - used;
-		if (used > self.usage.maxInstructions - USAGE_LAST_BLOCK) {
+		if (used > self.usage.counts.maxInstructions - USAGE_LAST_BLOCK) {
 			self.guard(used);
 		}
 	}
@@ -621,8 +671,8 @@ class ScriptMachine {
 	/// Puts a `Stop` before the instruction of this block that the budget doesn't allow any more, if there is one. `used` is
 	/// how many instructions have been counted before the block.
 	private void guard(i64 used) {
-		i64 at = self.at;
-		while (used + i64(self.program.origins[at].count) <= self.usage.maxInstructions) {
+		i64 at = self.stack.at;
+		while (used + i64(self.program.origins[at].count) <= self.usage.counts.maxInstructions) {
 			if (self.program.code[at].endsBlock) {
 				return;
 			}
@@ -648,14 +698,14 @@ class ScriptMachine {
 
 	/// Counts the instructions up to the end of a block, which has `count` of them and ends with the instruction before `at`.
 	private void endBlock(i64 count) {
-		i64 all = self.usage.instructions - self.counted + count;
-		i64 tooMany = all - self.usage.maxInstructions;
+		i64 all = self.usage.counts.instructions - self.counted + count;
+		i64 tooMany = all - self.usage.counts.maxInstructions;
 		if (tooMany > 0) {
-			self.usage.line = self.lineOf(self.at - 1, count - tooMany + 1);
+			self.usage.counts.line = self.lineOf(self.stack.at - 1, count - tooMany + 1);
 		}
-		self.usage.instructions = all;
+		self.usage.counts.instructions = all;
 		self.counted = 0;
-		self.usage.look();
+		self.usage.counts.look();
 	}
 
 	/// Looks at the clock, the canceller and the budget after a jump that did `way` and led to `at`.
@@ -668,8 +718,8 @@ class ScriptMachine {
 	/// Ends the block of the jump `code`, which does `way`.
 	private void finishJump(Code code, i64 way) {
 		self.endBlock(i64(code.c));
-		self.usage.instructions += Code.counted(way) - i64(code.c);
-		self.at += Code.distance(way);
+		self.usage.counts.instructions += Code.counted(way) - i64(code.c);
+		self.stack.at += Code.distance(way);
 		self.goOn();
 	}
 
@@ -683,6 +733,9 @@ class ScriptMachine {
 			self.raise(error.text);
 		}
 		self.operations.finish();
+		if (self.changes.newEntries >= self.usage.entriesAt) {
+			self.usage.makeRoomForEntries();
+		}
 		self.goOn();
 	}
 
@@ -691,16 +744,16 @@ class ScriptMachine {
 		self.operations.finish();
 		if (self.stack.handlerCount <= self.firstHandler) {
 			// A script around this one gets the error from the host function that made this call.
-			throw ScriptRuntimeError(message, self.usage.line);
+			throw ScriptRuntimeError(message, self.usage.counts.line);
 		}
 		FrameHandler handler = self.stack.popHandler();
 		self.dropFrames(i64(handler.frame));
 		self.stack.countHandlers(-1);
 		self.counted = 0;
-		self.at = i64(handler.start);
+		self.stack.at = i64(handler.start);
 		Slot text = self.operations.newText(message);
 		self.stack.registers[i64(self.stack.current.base) + i64(handler.register)] = text;
-		self.at = i64(handler.at);
+		self.stack.at = i64(handler.at);
 	}
 
 	private Slot register(i64 number) {
@@ -721,7 +774,7 @@ class ScriptMachine {
 				throw ScriptRuntimeError(f"undefined variable '{self.globals.nameOf(i64(code.d))}'");
 			case CodeOp.SetGlobal:
 				if (!self.permissions.allowMutation) {
-					throw ScriptSandboxError("global mutation is disallowed in read-only sandbox", self.usage.line);
+					throw ScriptSandboxError("global mutation is disallowed in read-only sandbox", self.usage.counts.line);
 				}
 				if (!self.globals.isDefined(i64(code.d))) {
 					throw ScriptRuntimeError(f"undefined variable '{self.globals.nameOf(i64(code.d))}'");
@@ -735,7 +788,7 @@ class ScriptMachine {
 				self.heap.setCell(self.heap.values[i64(self.stack.current.captures) + i64(code.d)], self.register(a));
 			case CodeOp.AddInt:
 				// A subtraction of a constant is an addition too, but an error has to name what the script says.
-				bool isSub = self.program.origins[self.at - 1].op == ScriptOpcode.Sub;
+				bool isSub = self.program.origins[self.stack.at - 1].op == ScriptOpcode.Sub;
 				i64 number = isSub ? -i64(code.d) : i64(code.d);
 				self.setRegister(a, operations.arithmetic(isSub ? CodeOp.Sub : CodeOp.Add, self.register(b), Slot.ofInt(number)));
 			case CodeOp.MulInt:
@@ -763,8 +816,8 @@ class ScriptMachine {
 				i64 count = self.manyOf(code);
 				self.setRegister(i64(code.d), operations.makeMap(self.stack.registers, i64(self.stack.current.base) + i64(code.d), count));
 			case CodeOp.MakeRecord:
-				i64 site = i64(self.program.code[self.at].d);
-				self.at += 1;
+				i64 site = i64(self.program.code[self.stack.at].d);
+				self.stack.at += 1;
 				i64 first = i64(self.stack.current.base) + i64(code.d);
 				self.setRegister(i64(code.d), operations.makeRecord(self.program, site, self.stack.registers, first, code.count));
 			case CodeOp.MakeFunction:
@@ -777,9 +830,9 @@ class ScriptMachine {
 				self.finishFrame(self.register(a));
 			case CodeOp.PushTry:
 				if (self.stack.handlerCount >= self.stack.maxHandlers) {
-					throw ScriptBudgetError(f"try handler depth exceeded ({self.stack.maxHandlers})", self.usage.line);
+					throw ScriptBudgetError(f"try handler depth exceeded ({self.stack.maxHandlers})", self.usage.counts.line);
 				}
-				self.stack.pushHandler(FrameHandler(self.stack.depth, self.at, self.at + i64(code.d), a + b * 256));
+				self.stack.pushHandler(FrameHandler(self.stack.depth, self.stack.at, self.stack.at + i64(code.d), a + b * 256));
 			case CodeOp.PopTry:
 				if (self.stack.current.handlers == 0) {
 					throw ScriptRuntimeError("unbalanced PopTry in active frame");
@@ -798,13 +851,13 @@ class ScriptMachine {
 				Frame frame = self.stack.current;
 				i64 variables = i64(self.program.functions[i64(frame.function)].variables);
 				if (i64(frame.offset) + variables + i64(code.d) > self.stack.maxOperands) {
-					throw ScriptBudgetError(f"operand stack limit exceeded ({self.stack.maxOperands})", self.usage.line);
+					throw ScriptBudgetError(f"operand stack limit exceeded ({self.stack.maxOperands})", self.usage.counts.line);
 				}
 			case CodeOp.Stop:
-				i64 number = self.usage.maxInstructions - (self.usage.instructions - self.counted) + 1;
-				self.usage.line = self.lineOf(self.at - 1, number);
-				self.usage.instructions = self.usage.maxInstructions + 1;
-				self.usage.look();
+				i64 number = self.usage.counts.maxInstructions - (self.usage.counts.instructions - self.counted) + 1;
+				self.usage.counts.line = self.lineOf(self.stack.at - 1, number);
+				self.usage.counts.instructions = self.usage.counts.maxInstructions + 1;
+				self.usage.counts.look();
 			case CodeOp.Data:
 				break;
 			default:
@@ -818,71 +871,15 @@ class ScriptMachine {
 
 	/// The comparisons, and the jumps that they are a part of.
 	private void compare(Code code) {
-		ScriptOperations operations = self.operations;
-		bool isJump = code.isJump;
-		ScriptOpcode said = self.program.origins[self.at - 1].op;
-		bool isSwapped = said == ScriptOpcode.Gt || said == ScriptOpcode.Ge;
-		Slot x = self.register(isJump ? i64(code.a) : i64(code.b));
-		Slot y = self.register(isJump ? i64(code.b) : i64(code.c));
-		bool holds = false;
-		switch (code.op) {
-			case CodeOp.Equal:
-				holds = operations.equal(x, y);
-			case CodeOp.NotEqual:
-				holds = !operations.equal(x, y);
-			case CodeOp.Less:
-				holds = operations.isOrdered(x, y, false, isSwapped);
-			case CodeOp.LessEqual:
-				holds = operations.isOrdered(x, y, true, isSwapped);
-			case CodeOp.JumpIfTrue:
-				holds = operations.isTrue(x);
-			case CodeOp.JumpIfFalse:
-				holds = !operations.isTrue(x);
-			case CodeOp.JumpIfLess:
-				holds = operations.isOrdered(x, y, false, isSwapped);
-			case CodeOp.JumpUnlessLess:
-				holds = !operations.isOrdered(x, y, false, isSwapped);
-			case CodeOp.JumpIfLessEqual:
-				holds = operations.isOrdered(x, y, true, isSwapped);
-			case CodeOp.JumpUnlessLessEqual:
-				holds = !operations.isOrdered(x, y, true, isSwapped);
-			case CodeOp.JumpIfEqual:
-				holds = operations.equal(x, y);
-			case CodeOp.JumpUnlessEqual:
-				holds = !operations.equal(x, y);
-			case CodeOp.JumpIfEqualInt:
-				holds = operations.equal(x, Slot.ofInt(code.short));
-			case CodeOp.JumpUnlessEqualInt:
-				holds = !operations.equal(x, Slot.ofInt(code.short));
-			default:
-				holds = self.compareInt(code, x);
-		}
-		if (isJump) {
+		ScriptOpcode said = self.program.origins[self.stack.at - 1].op;
+		Slot x = self.register(code.isJump ? i64(code.a) : i64(code.b));
+		Slot y = self.register(code.isJump ? i64(code.b) : i64(code.c));
+		bool holds = self.operations.holds(code, said, x, y);
+		if (code.isJump) {
 			self.finishJump(code, holds ? i64(code.d) : code.stay);
 		} else {
 			self.setRegister(i64(code.a), Slot.ofBool(holds));
 		}
-	}
-
-	/// Whether a jump that orders `x` and a number has to jump. The bytecode has `>=` as "not less" and `<=` as "not greater",
-	/// which isn't the same for a number that is none.
-	private bool compareInt(Code code, Slot x) {
-		bool jumpsIfNot = code.op == CodeOp.JumpUnlessLessInt || code.op == CodeOp.JumpUnlessGreaterInt;
-		Slot y = Slot.ofInt(code.short);
-		bool holds = false;
-		switch (self.program.origins[self.at - 1].op) {
-			case ScriptOpcode.Lt:
-				holds = self.operations.isOrdered(x, y, false, false);
-			case ScriptOpcode.Le:
-				holds = self.operations.isOrdered(x, y, true, false);
-				jumpsIfNot = !jumpsIfNot;
-			case ScriptOpcode.Gt:
-				holds = self.operations.isOrdered(y, x, false, true);
-			default:
-				holds = self.operations.isOrdered(y, x, true, true);
-				jumpsIfNot = !jumpsIfNot;
-		}
-		return holds != jumpsIfNot;
 	}
 
 	/// How many values an instruction takes.
@@ -890,8 +887,8 @@ class ScriptMachine {
 		if (code.count != CODE_MANY) {
 			return code.count;
 		}
-		self.at += 1;
-		return i64(self.program.code[self.at - 1].d);
+		self.stack.at += 1;
+		return i64(self.program.code[self.stack.at - 1].d);
 	}
 
 	private void defineGlobal(i64 number, Slot value) {
@@ -900,7 +897,7 @@ class ScriptMachine {
 			self.usage.take(1);
 			self.globals.items += 1;
 		} else if (!self.permissions.allowMutation) {
-			throw ScriptSandboxError(f"redefining existing global '{self.globals.nameOf(number)}' is disallowed in read-only sandbox", self.usage.line);
+			throw ScriptSandboxError(f"redefining existing global '{self.globals.nameOf(number)}' is disallowed in read-only sandbox", self.usage.counts.line);
 		}
 		self.globals.set(number, value);
 	}
@@ -938,16 +935,34 @@ class ScriptMachine {
 	/// Calls the value in the register `first` with the `count` values after it.
 	private void call(i64 first, i64 count) {
 		Slot callee = self.stack.registers[first];
-		self.stack.returns[self.stack.depth] = i32(self.at);
+		self.stack.returns[self.stack.depth] = i32(self.stack.at);
 		if (callee.kind == SlotKind.Closure) {
-			self.pushFrame(i64(self.heap.function(callee).function), callee, first, count);
+			i64 function = i64(self.heap.function(callee).function);
+			if (function != i64(FUNCTION_ELSEWHERE)) {
+				self.pushFrame(function, callee, first, count);
+				return;
+			}
+			Slot result = OutsideCalls.ofOther(self, callee, first + 1, count);
+			self.stack.registers[first] = result;
 			return;
 		}
 		if (callee.kind != SlotKind.Native) {
 			throw ScriptRuntimeError(f"value of type '{callee.typeName}' is not callable");
 		}
-		Slot value = self.operations.callNative(callee, self.stack.registers, first + 1, count);
+		Slot value = self.callNative(self.heap.natives.get(callee.bits), first + 1, count);
 		self.stack.registers[first] = value;
+	}
+
+	/// Calls the host's or the engine's function with the name of `named`. In a function that runs for another engine, it is the
+	/// one that this name has there.
+	private Slot callNative(NativeFunction named, i64 first, i64 count) {
+		self.usage.workOnText(named.name.length);
+		ScriptMachine? caller = self.caller;
+		NativeFunction function = caller == null ? named : caller.heap.natives.get(caller.heap.natives.numberOf(named.name));
+		if (function.callback != null) {
+			return OutsideCalls.ofHost(self, function, first, count);
+		}
+		return self.operations.natives.call(function, self.operations, NativeArguments(self.stack.registers, first, count));
 	}
 
 	/// Ends the function that runs now, which returns `value`.
@@ -961,6 +976,6 @@ class ScriptMachine {
 			return;
 		}
 		self.stack.registers[i64(frame.base) - 1] = value;
-		self.at = i64(self.stack.returns[self.stack.depth]);
+		self.stack.at = i64(self.stack.returns[self.stack.depth]);
 	}
 }

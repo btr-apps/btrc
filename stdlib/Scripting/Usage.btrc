@@ -1,12 +1,12 @@
 //! Usage: what the scripts of one engine have used of their instructions, memory and time.
 
 import Library.Core.Time.Duration;
-import Library.Scripting.{Error, Limits, Permissions};
+import Library.Scripting.{EntryTable, Error, Limits, Permissions};
 
 /// How many instructions a block may still have after an event. An event comes at least that many before the budget ends.
 const i64 USAGE_LAST_BLOCK = 128;
 
-/// Finds what scripts and the host don't have any more. `ScriptUsage` says when, and how much of it at a time.
+/// Finds what scripts and the host don't have any more. `EngineUsage` says when, and how much of it at a time.
 interface IScriptCollector {
 	/// Goes on with a collection, or starts one, until it has gone through about `limit` values. Returns how many it were.
 	i64 goOn(i64 limit);
@@ -22,17 +22,19 @@ interface IScriptCollector {
 
 	/// Whether a collection is under way.
 	bool isUnderWay { get; }
+
+	/// How many entries there are.
+	i64 entryCount { get; }
 }
 
-/// The counts of one engine: instructions and time since its call began, and memory that is in use now.
-class EngineUsage {
+/// The work of a call that the host makes: instructions and time, with their limits. An engine that calls a function of another
+/// one lends it its own, so the limits hold for both together.
+class WorkCounts {
 	i64 maxInstructions;
-	i64 maxItems;
 	Duration? maxTime;
 	Function<i64()>? clock;
 	ScriptCanceller canceller = ScriptCanceller();
 	i64 instructions = 0;
-	i64 items = 0;
 	i64 startedNanos = 0;
 
 	/// At how many instructions the clock and the canceller are looked at next.
@@ -40,31 +42,20 @@ class EngineUsage {
 
 	/// The line that the script is in, for the errors of the limits.
 	i64 line = 0;
-	@weak IScriptCollector? collector = null;
 
-	/// How many values the collection may still go through because of what has been allocated. Below 0 it has gone through more.
-	private i64 paid = 0;
+	/// How many runs are inside each other.
+	i64 runs = 0;
 
-	/// How many values this collection has gone through, and how many the last one did.
-	private i64 searched = 0;
-	private i64 lastSearched = LIMITS_SEARCH_PIECE;
-
-	/// With more than `collectAt` items in use, a collection starts or goes on. That is `wait` items more than the last time.
-	i64 collectAt = 0;
-	private i64 wait = 0;
-
-	EngineUsage(ScriptPermissions permissions) {
+	WorkCounts(ScriptPermissions permissions) {
 		self.maxInstructions = permissions.maxInstructions;
-		self.maxItems = permissions.maxMemoryItems;
 		self.maxTime = permissions.maxTime;
 		self.clock = permissions.clock;
-		self.waitForMore(0);
 	}
 
 	/// Starts the counts of a call that the host makes while no script runs.
 	void begin() {
 		self.line = 0;
-		self.restartWork();
+		self.restart();
 		Function<i64()>? clock = self.clock;
 		if (clock != null) {
 			self.startedNanos = clock();
@@ -72,7 +63,7 @@ class EngineUsage {
 	}
 
 	/// Starts the count of instructions again, and goes on with the time.
-	void restartWork() {
+	void restart() {
 		self.instructions = 0;
 		self.checkAt = 0;
 	}
@@ -112,7 +103,8 @@ class EngineUsage {
 		}
 	}
 
-	private void check() {
+	/// Looks at the canceller and the clock.
+	void check() {
 		if (self.canceller.isCancelled) {
 			throw ScriptCancelledError("the script was cancelled", self.line);
 		}
@@ -121,6 +113,58 @@ class EngineUsage {
 		if (clock != null && limit != null && clock() - self.startedNanos > limit.totalNanos) {
 			throw ScriptBudgetError(f"time limit exceeded ({limit})", self.line);
 		}
+	}
+}
+
+/// What the scripts of one engine use: the work of the call that is running, and the memory that is in use now.
+class EngineUsage {
+	i64 maxItems;
+	i64 items = 0;
+
+	/// The engine's own counts, and those that count now: another engine's while that one calls a function of this one.
+	WorkCounts own;
+	WorkCounts counts;
+	private TableChanges changes;
+	@weak IScriptCollector? collector = null;
+
+	/// How many values the collection may still go through because of what has been allocated. Below 0 it has gone through more.
+	private i64 paid = 0;
+
+	/// How many values this collection has gone through, and how many the last one did.
+	private i64 searched = 0;
+	private i64 lastSearched = LIMITS_SEARCH_PIECE;
+
+	/// With more than `collectAt` items in use, a collection starts or goes on. That is `wait` items more than the last time.
+	i64 collectAt = 0;
+	private i64 wait = 0;
+
+	/// With this many new entries a collection starts or goes on too, since not all of them count memory: a part of a text
+	/// doesn't. `entriesPaid` of them have paid for a collection.
+	i64 entriesAt = LIMITS_FIRST_COLLECTION;
+	private i64 entriesPaid = 0;
+
+	EngineUsage(ScriptPermissions permissions, TableChanges changes) {
+		WorkCounts counts = WorkCounts(permissions);
+		self.maxItems = permissions.maxMemoryItems;
+		self.own = counts;
+		self.counts = counts;
+		self.changes = changes;
+		self.waitForMore(0);
+	}
+
+	/// Counts instructions, or work of a builtin as if it were instructions.
+	@inline void work(i64 count) {
+		self.counts.work(count);
+	}
+
+	/// Counts the work of going through text.
+	@inline void workOnText(i64 bytes) {
+		self.counts.workOnText(bytes);
+	}
+
+	/// Counts the work of copying or comparing `count` values in a row.
+	@inline void workOnValues(i64 count) {
+		self.counts.workOnValues(count);
 	}
 
 	/// Takes memory items before they are allocated.
@@ -165,7 +209,7 @@ class EngineUsage {
 			bool isNew = !self.isCollecting;
 			self.endCollection();
 			if (isNew && !self.hasRoom(count)) {
-				throw ScriptBudgetError(f"memory item budget exceeded ({self.maxItems})", self.line);
+				throw ScriptBudgetError(f"memory item budget exceeded ({self.maxItems})", self.counts.line);
 			}
 		}
 		self.waitForMore(self.items + count);
@@ -188,6 +232,24 @@ class EngineUsage {
 		self.collectAt = used + self.wait;
 	}
 
+	/// Goes on with a collection because of many new entries, or starts one.
+	void makeRoomForEntries() {
+		self.paid = Math.satAdd(self.paid, Math.satMul(self.changes.newEntries - self.entriesPaid, LIMITS_SEARCH_PACE));
+		self.entriesPaid = self.changes.newEntries;
+		self.goOnCollecting(Math.min(self.paid, LIMITS_SEARCH_PIECE), false);
+		if (self.isCollecting) {
+			self.entriesAt = self.changes.newEntries + LIMITS_SEARCH_WAIT;
+		}
+	}
+
+	/// Waits until there are as many new entries as there are now.
+	private void waitForEntries() {
+		IScriptCollector? collector = self.collector;
+		self.changes.newEntries = 0;
+		self.entriesPaid = 0;
+		self.entriesAt = Math.max(LIMITS_FIRST_COLLECTION, collector == null ? 0 : collector.entryCount);
+	}
+
 	/// Goes through about `limit` values. A collection that has found everything frees the rest, if that is paid for or
 	/// `isUrgent`.
 	private void goOnCollecting(i64 limit, bool isUrgent) {
@@ -201,6 +263,7 @@ class EngineUsage {
 			self.lastSearched = self.searched + passed;
 			self.searched = 0;
 			self.paid = Math.min(self.paid - passed, 0);
+			self.waitForEntries();
 		} else {
 			self.searched += passed;
 			self.paid -= passed;
@@ -218,7 +281,7 @@ class EngineUsage {
 				self.paid = 0;
 				self.workOnValues(owed);
 			} else {
-				self.check();
+				self.counts.check();
 			}
 			isDone = isDone || !self.isCollecting;
 		}
@@ -227,14 +290,21 @@ class EngineUsage {
 	/// Collects at once, and counts nothing for it.
 	void collectNow() {
 		IScriptCollector? collector = self.collector;
-		if (collector != null) {
-			while (!collector.isDone) {
-				self.searched += collector.goOn(LIMITS_SEARCH_PIECE);
-			}
-			self.lastSearched = self.searched + collector.free();
-			self.searched = 0;
-			self.paid = 0;
-			self.waitForMore(self.items);
+		if (collector == null) {
+			return;
 		}
+		while (!collector.isDone) {
+			self.searched += collector.goOn(LIMITS_SEARCH_PIECE);
+		}
+		self.ended(self.searched + collector.free());
+	}
+
+	/// Notes that a collection has ended that went through `passed` values and that nothing has paid for.
+	void ended(i64 passed) {
+		self.lastSearched = passed;
+		self.searched = 0;
+		self.paid = 0;
+		self.waitForEntries();
+		self.waitForMore(self.items);
 	}
 }

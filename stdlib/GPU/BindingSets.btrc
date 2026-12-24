@@ -1,6 +1,6 @@
 //! BindingSets: what the draws of a pass have bound, and which native descriptor set or table holds it already.
 //!
-//! Binding a resource only notes its ID. A draw whose pipeline reads a changed slot looks for a set with these
+//! Binding a resource only notes its handle. A draw whose pipeline reads a changed slot looks for a set with these
 //! resources, and the backend writes one only if there is none. So an equal frame writes no set.
 
 // Binding numbers: a buffer has the number of its slot, and textures and samplers come after all buffers.
@@ -13,6 +13,8 @@ const i64 GPU_BINDING_COUNT = 48;
 const i64 SETS_KEPT_FOR = 64;
 // Words of a key for each binding: the resource, and where in it.
 const i64 SET_KEY_WORDS = 2;
+// Marks the second word of push constant memory. An offset never has this bit.
+const u64 PUSHED_KEY = 0x8000000000000000;
 // Marks a set in `nexts` that has no key.
 const i64 SET_WITHOUT_KEY = -2;
 
@@ -24,14 +26,14 @@ const i64 SET_WITHOUT_KEY = -2;
 /// Which set of one layout holds which resources. The sets themselves belong to the backend, which knows them by their
 /// numbers from 0.
 ///
-/// The key of a set is what its descriptors name. The ID of a closed resource never comes back, so a set that names one
+/// The key of a set is what its descriptors name. The handle of a closed resource never comes back, so a set that names one
 /// is never found again. The set whose last use is the longest ago is written for another key, but only when the GPU has
 /// finished with it and `SETS_KEPT_FOR` submissions didn't use it. So there are as many sets as those submissions need,
 /// however long the program runs.
 class GpuSetTable {
 	i64 keyLength;
 	// `keyLength` words for each set.
-	Vector<i64> keys;
+	Vector<u64> keys;
 	// The last submission that uses each set, or 0.
 	Vector<i64> serials;
 	// Chains of sets whose keys have the same hash: the first set for each hash, and the next one for each set.
@@ -45,7 +47,7 @@ class GpuSetTable {
 
 	GpuSetTable(i64 bindings) {
 		self.keyLength = bindings * SET_KEY_WORDS;
-		self.keys = Vector<i64>();
+		self.keys = Vector<u64>();
 		self.serials = Vector<i64>();
 		self.heads = Vector<i64>();
 		self.nexts = Vector<i64>();
@@ -57,17 +59,17 @@ class GpuSetTable {
 	i64 length { get => self.serials.length; }
 
 	/// Where in `heads` the chain of the key begins that starts at `from` in `words`.
-	private i64 chainOf(Vector<i64> words, i64 from) {
+	private i64 chainOf(Vector<u64> words, i64 from) {
 		u64 hash = 0;
 		for (i64 i = 0; i < self.keyLength; i += 1) {
-			hash = (hash ^ u64(words[from + i])) * 0x9E3779B97F4A7C15;
+			hash = (hash ^ words[from + i]) * 0x9E3779B97F4A7C15;
 			hash ^= hash >> 32;
 		}
 		return i64(hash & u64(self.heads.length - 1));
 	}
 
 	/// The set with `key`, or -1.
-	i64 find(Vector<i64> key) {
+	i64 find(Vector<u64> key) {
 		if (self.length == 0) {
 			return -1;
 		}
@@ -78,7 +80,7 @@ class GpuSetTable {
 		return at;
 	}
 
-	private bool hasKey(i64 at, Vector<i64> key) {
+	private bool hasKey(i64 at, Vector<u64> key) {
 		i64 from = at * self.keyLength;
 		for (i64 i = 0; i < self.keyLength; i += 1) {
 			if (self.keys[from + i] != key[i]) {
@@ -133,7 +135,7 @@ class GpuSetTable {
 	}
 
 	/// Notes that the set was written for `key`. Until then no search finds it, so a write that fails leaves nothing.
-	void keep(i64 at, Vector<i64> key) {
+	void keep(i64 at, Vector<u64> key) {
 		for (i64 i = 0; i < self.keyLength; i += 1) {
 			self.keys[at * self.keyLength + i] = key[i];
 		}
@@ -212,18 +214,21 @@ class GpuSetTable {
 
 /// What one shader stage has bound to each binding number, and what changed since a draw took it over.
 class GpuStageBinds {
-	// The bits of the resource's ID, or a negative number for a place in push constant memory.
-	MemoryRange<i64> ids;
+	// The bits of the resource's handle, or 0 for none and where push constant memory is bound.
+	MemoryRange<u64> ids;
 	// Of buffers only.
 	MemoryRange<i64> offsets;
+	// The number of the block of push constant memory, or -1 for a buffer, and how many bytes of it are bound.
+	MemoryRange<i64> pushMemories;
 	MemoryRange<i64> pushLengths;
 	// One bit for each binding number: another resource, or only another offset.
 	u64 changed = 0;
 	u64 moved = 0;
 
 	GpuStageBinds() {
-		self.ids = MemoryRange.allocate<i64>(GPU_BINDING_COUNT);
+		self.ids = MemoryRange.allocate<u64>(GPU_BINDING_COUNT);
 		self.offsets = MemoryRange.allocate<i64>(GPU_BIND_SLOTS);
+		self.pushMemories = MemoryRange.allocate<i64>(GPU_BIND_SLOTS);
 		self.pushLengths = MemoryRange.allocate<i64>(GPU_BIND_SLOTS);
 		self.reset();
 	}
@@ -232,23 +237,30 @@ class GpuStageBinds {
 	void reset() {
 		self.ids.fill(0);
 		self.offsets.fill(0);
+		self.pushMemories.fill(-1);
 		self.pushLengths.fill(0);
 		self.changed = 0;
 		self.moved = 0;
 	}
 
 	/// Binds a texture or a sampler, by its binding number.
-	@inline void bind(i64 binding, i64 id) {
+	@inline void bind(i64 binding, u64 id) {
 		if (self.ids[binding] != id) {
 			self.ids[binding] = id;
 			self.changed |= bindingBit(binding);
 		}
 	}
 
-	@inline void bindBuffer(i64 slot, i64 id, i64 offset) {
+	@inline void bindBuffer(i64 slot, u64 id, i64 offset) {
+		self.bindMemory(slot, id, -1, offset);
+	}
+
+	/// Binds a buffer, or a block of push constant memory without an `id`.
+	@inline private void bindMemory(i64 slot, u64 id, i64 pushMemory, i64 offset) {
 		i64 before = self.offsets[slot];
-		if (self.ids[slot] != id) {
+		if (self.ids[slot] != id || self.pushMemories[slot] != pushMemory) {
 			self.ids[slot] = id;
+			self.pushMemories[slot] = pushMemory;
 			self.changed |= bindingBit(slot);
 		} else if (before == offset) {
 			return;
@@ -268,12 +280,12 @@ class GpuStageBinds {
 			self.changed |= bindingBit(slot);
 			self.pushLengths[slot] = length;
 		}
-		self.bindBuffer(slot, -1 - memory, offset);
+		self.bindMemory(slot, 0, memory, offset);
 	}
 
 	/// The block of push constant memory that is bound to `slot`, or -1 for a buffer.
 	@inline i64 pushMemory(i64 slot) {
-		return self.ids[slot] < 0 ? -1 - self.ids[slot] : -1;
+		return self.pushMemories[slot];
 	}
 
 	/// Whether any of the bindings `reads` changed, or only moved.
@@ -289,18 +301,24 @@ class GpuStageBinds {
 
 	/// Writes into `key` what a set with `bindings` names. The offsets of those in `dynamic` aren't part of it, up to
 	/// the 32 bits that a dynamic offset has.
-	void fillKey(Vector<i64> bindings, u64 dynamic, Vector<i64> key) {
+	void fillKey(Vector<i64> bindings, u64 dynamic, Vector<u64> key) {
 		key.clear();
 		for b in bindings {
-			i64 id = self.ids[b];
-			key.push(id);
 			if (b >= GPU_BIND_SLOTS) {
+				key.push(self.ids[b]);
 				key.push(0);
-			} else if ((dynamic & bindingBit(b)) != 0) {
-				key.push(self.offsets[b] >> 32);
+				continue;
+			}
+			bool isDynamic = (dynamic & bindingBit(b)) != 0;
+			i64 offset = self.offsets[b];
+			i64 memory = self.pushMemories[b];
+			if (memory < 0) {
+				key.push(self.ids[b]);
+				key.push(u64(isDynamic ? offset >> 32 : offset));
 			} else {
 				// A block of push constant memory is smaller than 4 GB, and a set also names their length.
-				key.push(id < 0 ? (self.pushLengths[b] << 32) | self.offsets[b] : self.offsets[b]);
+				key.push(u64(memory));
+				key.push(PUSHED_KEY | u64(isDynamic ? offset >> 32 : (self.pushLengths[b] << 32) | offset));
 			}
 		}
 	}

@@ -3,7 +3,8 @@
 //! Like the `GraphPlan` in it, a plan refers to nothing that an edit of the mixer replaces.
 
 import Library.Audio.DSP.AudioMath;
-import Library.Audio.DSP.Effects;
+import Library.Audio.DSP.AudioProcessor;
+import Library.Audio.DSP.BusMixer;
 import Library.Audio.DSP.GraphPlan;
 import Library.Core.Atomic;
 import Library.Core.Collections.Handle;
@@ -79,10 +80,10 @@ class SidechainDuckRule {
 /// A bus in a plan, and the place of its parent there, or -1 when it feeds the output.
 struct PlanBus {
 	BusSignal bus;
-	u64 handle;
+	Handle<AudioBus> handle;
 	i64 parent;
 
-	@inline @noThrow PlanBus(BusSignal bus, u64 handle, i64 parent) {
+	@inline @noThrow PlanBus(BusSignal bus, Handle<AudioBus> handle, i64 parent) {
 		self.bus = bus;
 		self.handle = handle;
 		self.parent = parent;
@@ -109,13 +110,13 @@ class MixerPlan {
 		self.graph = graph;
 		self.places.fill(-1);
 		for (i64 i = 0; i < buses.length; i += 1) {
-			self.places[Handle<BusSignal>(buses[i].handle).slot] = i;
+			self.places[buses[i].handle.slot] = i;
 		}
 	}
 
 	/// The place of a bus in `buses`, or -1 for a stale handle.
-	@dsp i64 placeOf(u64 handle) {
-		i64 slot = Handle<BusSignal>(handle).slot;
+	@dsp i64 placeOf(Handle<AudioBus> handle) {
+		i64 slot = handle.slot;
 		MemoryRange<i64> table = self.places;
 		if (slot < 0 || slot >= table.length) {
 			return -1;
@@ -125,54 +126,54 @@ class MixerPlan {
 		return place >= 0 && place < list.length && list[place].handle == handle ? place : -1;
 	}
 
-	@inline @dsp BusSignal? find(u64 handle) {
+	@inline @dsp BusSignal? find(Handle<AudioBus> handle) {
 		i64 place = self.placeOf(handle);
 		Vector<PlanBus> list = self.buses;
 		return place >= 0 && place < list.length ? list[place].bus : null;
 	}
 
-	@dsp void setGain(u64 handle, f32 db) {
+	@dsp void setGain(Handle<AudioBus> handle, f32 db) {
 		BusSignal? bus = self.find(handle);
 		if (bus != null && Math.isFinite(f64(db))) {
 			bus.gainDb.set(Math.clamp(db, AUDIO_MIN_DB, AUDIO_MAX_DB));
 		}
 	}
 
-	@dsp f32 gainDb(u64 handle) {
+	@dsp f32 gainDb(Handle<AudioBus> handle) {
 		BusSignal? bus = self.find(handle);
 		return bus == null ? AUDIO_MIN_DB : bus.gainDb.get();
 	}
 
-	@dsp void setMuted(u64 handle, bool muted) {
+	@dsp void setMuted(Handle<AudioBus> handle, bool muted) {
 		BusSignal? bus = self.find(handle);
 		if (bus != null) {
 			bus.muted.set(muted);
 		}
 	}
 
-	@dsp bool isMuted(u64 handle) {
+	@dsp bool isMuted(Handle<AudioBus> handle) {
 		BusSignal? bus = self.find(handle);
 		return bus != null && bus.muted.get();
 	}
 
-	@dsp void setSolo(u64 handle, bool solo) {
+	@dsp void setSolo(Handle<AudioBus> handle, bool solo) {
 		BusSignal? bus = self.find(handle);
 		if (bus != null) {
 			bus.solo.set(solo);
 		}
 	}
 
-	@dsp bool isSolo(u64 handle) {
+	@dsp bool isSolo(Handle<AudioBus> handle) {
 		BusSignal? bus = self.find(handle);
 		return bus != null && bus.solo.get();
 	}
 
-	@dsp f32 duckMultiplier(u64 handle) {
+	@dsp f32 duckMultiplier(Handle<AudioBus> handle) {
 		BusSignal? bus = self.find(handle);
 		return bus == null ? 1.0 : f32(bus.duckMultiplier.get());
 	}
 
-	@dsp void addVoice(u64 handle, MemoryRange<f32> left, MemoryRange<f32> right, i64 frames, f32 leftGain, f32 rightGain) {
+	@dsp void addVoice(Handle<AudioBus> handle, MemoryRange<f32> left, MemoryRange<f32> right, i64 frames, f32 leftGain, f32 rightGain) {
 		BusSignal? bus = self.find(handle);
 		if (bus != null && Math.isFinite(f64(leftGain)) && Math.isFinite(f64(rightGain))) {
 			i64 n = clampStereoFrames(left, right, frames);
@@ -192,7 +193,7 @@ class MixerPlan {
 	}
 
 	/// The linear gain from a bus to the output, with every fader, mute, solo and duck on the way.
-	@dsp f32 effectiveGain(u64 handle) {
+	@dsp f32 effectiveGain(Handle<AudioBus> handle) {
 		Vector<PlanBus> list = self.buses;
 		i64 place = self.placeOf(handle);
 		bool heard = place >= 0 && !self.anySolo();
