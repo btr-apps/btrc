@@ -110,10 +110,10 @@ def risky(type: str | None) -> str:
     return f": the closure has a '{type}', which another thread can change" if type else ""
 
 
-def shares(checker, name: str, seen: tuple[str, ...] = ()) -> bool:
+def shares(checker, name: str, seen: tuple[str, ...] = (), inside: bool = True) -> bool:
     """Whether code that is given a value of a type can reach something with it that other threads
     could change: an object, but for text and one that all it can do with is @send, or a closure
-    that isn't. A type argument, and what such a function takes or returns, can be such a value too."""
+    that isn't. `inside` asks for a type argument, and what such a function takes or returns, too."""
     types, wanted = checker.types, checker.language.box_effects
     if name in seen or name in checker.language.texts or name not in types or not types[name].reference_counted:
         return False
@@ -137,7 +137,7 @@ def shares(checker, name: str, seen: tuple[str, ...] = ()) -> bool:
                 if function is None or not wanted <= set(function.get("forbids", ())):
                     return True
                 given += type.signature(function)
-    return any(shares(checker, each, seen) for each in given)
+    return inside and any(shares(checker, each, seen) for each in given)
 
 
 def summarize(checker, declaration: Core) -> dict:
@@ -220,14 +220,20 @@ def summarize(checker, declaration: Core) -> dict:
         calls: dict[tuple, int] = {}
         vcalls: list[list] = []
         new = checker.object if node is declaration and own.get("constructor") else None
-        shared = groups.at_risk(node, cache(lambda name: shares(checker, name) or types[name].native)) if (
-            risk != "" and set(box_effs) & set(enforced)) else None
+        limited = risk != "" and set(box_effs) & set(enforced)
+        reach = groups.Groups(checker, cache(lambda name: shares(checker, name) or types[name].native),
+                              cache(lambda name: shares(checker, name, inside=False)))
+        if limited or checker.has_lambdas:
+            reach.check(node)
+        waiting: dict[str, set[tuple]] = {}  # the calls with what a thread uses, for each text
 
         def at(item: Core) -> str | None:
-            return risk if shared is None or id(item) in shared else ""
+            return risk if not limited or id(item) in reach.at_risk else ""
 
         def call(item: Core, key: tuple) -> None:
             calls.setdefault((*key[:3], key[3] + OWN * (at(item) == ""), *key[4:]), origin(item.word))
+            if id(item) in reach.busy:
+                waiting.setdefault(reach.busy[id(item)], set()).add((*key[:4], origin(item.word), *key[4:]))
 
         def record(found: Iterable[str], word: Word, label: str, is_caught: bool) -> None:
             for eff in found:
@@ -241,6 +247,9 @@ def summarize(checker, declaration: Core) -> dict:
                    checked: Iterable[str] = enforced) -> None:
             if checked is enforced:
                 vcalls.append([name, list(forbids), is_caught, origin(item.word) if tokens else 0])
+            if id(item) in reach.busy and not set(box_effs) <= set(forbids):
+                raise CheckError(item.word, "E0136", f"call to '{name.rstrip("'#")}' isn't allowed here"
+                                                     f"{reach.busy[id(item)]}")
             for forbid in checked:
                 if forbid not in forbids and not (is_caught and forbid == err_eff) and not (
                         at(item) == "" and name[-1] in "'#" and forbid in box_effs):
@@ -263,15 +272,14 @@ def summarize(checker, declaration: Core) -> dict:
                 lam_forbids = sorted(item.closure["forbids"])
                 taken = risk_of(item, (each.type for each in item.closure["param_locals"])) if lam_forbids else None
                 made = summary(marked(item, "body"), lam_forbids, bool(lam_forbids), taken)
-                if any(c.boxed or (checker.language.closure_category in types[c.type].categories
-                                   and not set(box_effs).issubset(types[c.type].forbids))
-                       for c in item.closure["captures"]):
-                    for eff in box_effs:
-                        if (forbid := matching_forbid(lam_forbids, eff)) is not None:
-                            raise CheckError(item.word, "E0136",
-                                             f"'{feat.label}' has effect '{eff}', forbidden here ({forbid})")
+                for each in item.closure["captures"] if set(box_effs) & set(lam_forbids) else ():
+                    if each.boxed or (checker.language.closure_category in types[each.type].categories
+                                      and not types[each.type].forbids.issuperset(box_effs)):
+                        why = "it changes here, so copy it into a variable of its own" if each.boxed else (
+                            "its type doesn't say that it's safe there")
+                        raise CheckError(item.word, "E0136", f"another thread can't use '{each.text}': {why}")
                 if lam_forbids and "calls" in made:
-                    inners.append([lam_forbids, made["calls"], taken])
+                    inners.append([lam_forbids, made["calls"], risky(taken), True])
                 elif made and not lam_forbids:
                     nodes.append([label := f"{own['name']}'{len(nodes)}", own["n"], made])
                     call(item, target(checker.table.module, label, own["n"], own.get("types", ())))
@@ -309,8 +317,9 @@ def summarize(checker, declaration: Core) -> dict:
                     call(item, key)
             if releases.writes(types, item, new):
                 direct.setdefault(WRITE, origin(item.word))
-                if at(item) and set(box_effs) & set(enforced):
-                    raise CheckError(item.word, "E0136", f"a write to an object isn't allowed here{risky(risk)}")
+                if id(item) in reach.busy or limited and at(item):
+                    raise CheckError(item.word, "E0136", f"a write to an object isn't allowed here"
+                                                         f"{reach.busy.get(id(item)) or risky(risk)}")
             if feat.callable == "apply":
                 unsure(f"{feat.label}'", sorted(types[releases.applied(item).type].forbids), item, is_caught)
             if (feat.name in op_feats and item.values and isinstance(item.values[0], Core)
@@ -336,7 +345,8 @@ def summarize(checker, declaration: Core) -> dict:
                         call(item, callee(item, val, mark="'"))
                     if forbids and not val.get("abstract"):
                         key, taken = callee(item, val), risk_of(item, val["parameters"])
-                        inners.append([forbids, [[*key[:3], OWN * (taken == ""), origin(item.word), *key[4:]]], taken])
+                        inners.append([forbids, [[*key[:3], OWN * (taken == ""), origin(item.word), *key[4:]]],
+                                       risky(taken), True])
                     continue
                 record(val.get("effects", ()), item.word, val["name"], is_caught)
                 if feat.default_argument and "names" not in val and val.get("module"):
@@ -358,6 +368,7 @@ def summarize(checker, declaration: Core) -> dict:
             if own.get("constructor") and checker.table.owner is not None:
                 calls[(checker.table.module, types[checker.table.owner].word, 0, False)] = origin(decl_word)
         walk(node, False)
+        inners.extend([box_effs, sorted(map(list, rows)), why, False] for why, rows in waiting.items())
         return {k: v for k, v in (
             ("direct", sorted([e, t * tokens] for e, t in direct.items())),
             ("calls", sorted([[*k[:4], t * tokens, *k[4:]] for k, t in calls.items()],

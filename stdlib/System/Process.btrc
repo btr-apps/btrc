@@ -637,7 +637,8 @@ public class Process {
 					}
 				}
 
-				waitTask = spawn(() => Process.waitChildPidAndNotify(childPid, evWriter));
+				FileDescriptor exitWriter = Process.dupSafePipeEnd(evWriter.raw());
+				waitTask = spawn(() => Process.waitChildPidAndNotify(childPid, exitWriter));
 
 				bool hasDeadline = timeoutMs != null;
 				i64 deadlineNs = 0;

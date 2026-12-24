@@ -404,6 +404,8 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     language.weak_effects = tuple(dict.fromkeys(e for f in language.features if f.weak for e in f.effects))
     language.box_effects = frozenset(str(v) for p in (language.cell.parameters if language.cell else ())
                                      if (ea := p.annotation("effect")) is not None for v in ea.values)
+    language.tasks = frozenset(split(f.result)[0] for f in language.features if any(
+        language.box_effects and language.box_effects <= qualifiers(p.kind)[0] for p in f.parameters))
     language.texts = frozenset(f.result for f in language.features if any(p.takes == "String" for p in f.parameters))
     language.forbid_labels = sorted(
         [(frozenset(f.forbids), f.label) for f in language.features if f.forbids and f.kind in language.effect_kinds],

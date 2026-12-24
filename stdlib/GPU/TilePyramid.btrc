@@ -33,10 +33,10 @@ public enum TileLodState : u8 { Empty = 0, LowRes = 1, MidRes = 2, FullRes = 3 }
 
 /// Immutable, hashable, equatable 4D tile coordinate `(level, x, y, layer)` with collision-free packed key bounds.
 public class TileKey implements IHashable {
-	i32 levelVal;
-	i32 xVal;
-	i32 yVal;
-	i32 layerVal;
+	private i32 levelVal;
+	private i32 xVal;
+	private i32 yVal;
+	private i32 layerVal;
 
 	public TileKey(i32 level, i32 x, i32 y, i32 layer = 0) {
 		if (level < 0 || level > 31 || x < 0 || x > 65535 || y < 0 || y > 65535 || layer < 0 || layer > 255) {
@@ -48,21 +48,21 @@ public class TileKey implements IHashable {
 		self.layerVal = layer;
 	}
 
-	@inline @realtime public i32 level { get => self.levelVal; }
-	@inline @realtime public i32 x { get => self.xVal; }
-	@inline @realtime public i32 y { get => self.yVal; }
-	@inline @realtime public i32 layer { get => self.layerVal; }
+	@inline @realtime @send public i32 level { get => self.levelVal; }
+	@inline @realtime @send public i32 x { get => self.xVal; }
+	@inline @realtime @send public i32 y { get => self.yVal; }
+	@inline @realtime @send public i32 layer { get => self.layerVal; }
 
 	/// Strictly injective 45-bit packed integer key for `SlotPool` residency indexing.
-	@inline @realtime public i64 packedKey { get => (i64(self.layerVal) << 37) | (i64(self.levelVal) << 32) | (i64(self.yVal) << 16) | i64(self.xVal); }
+	@inline @realtime @send public i64 packedKey { get => (i64(self.layerVal) << 37) | (i64(self.levelVal) << 32) | (i64(self.yVal) << 16) | i64(self.xVal); }
 
 	/// Structural coordinate equality (`IEquatable`).
-	@inline @realtime public bool operator ==(TileKey other) {
+	@inline @realtime @send public bool operator ==(TileKey other) {
 		return self.levelVal == other.levelVal && self.xVal == other.xVal && self.yVal == other.yVal && self.layerVal == other.layerVal;
 	}
 
 	/// 64-bit SplitMix-avalanched hash consistent with `operator ==`.
-	@inline @realtime public u64 hashCode() {
+	@inline @realtime @send public u64 hashCode() {
 		u64 h = (u64(self.layerVal) << 48) ^ (u64(self.levelVal) << 40) ^ (u64(self.yVal) << 20) ^ u64(self.xVal);
 		h = (h ^ (h >> 30)) * TILE_HASH_MIX_A;
 		h = (h ^ (h >> 27)) * TILE_HASH_MIX_B;

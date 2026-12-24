@@ -480,7 +480,6 @@ class Threads(Programs):
                     "Console.print(a.join() * 0 + b.join());", "a = spawn(() => sum(v));", "try { a.join(); } catch (IError e) { v.push(0); }",
                     "v.push(1);", "Console.print(sum(v));", before=self.SUM)
 
-    @unittest.expectedFailure  # all of them compile
     def test_code_cant_change_what_a_thread_uses(self):
         task = "Task<i64> t = spawn(() => sum(v)); "
         for code, uses in (
@@ -498,7 +497,6 @@ class Threads(Programs):
             with self.subTest(code):
                 self.assertIn(f"another thread uses {uses}", self.reports_code("E0136", "Vector<i64> v = [1];", code, before=self.SUM))
 
-    @unittest.expectedFailure  # all of them compile
     def test_two_objects_that_code_is_given_can_be_the_same(self):
         for change in ("w.push(2);", "b.items = w;", "b.items.push(1);"):
             with self.subTest(change):
@@ -511,7 +509,6 @@ class Threads(Programs):
         }
         """)
 
-    @unittest.expectedFailure  # all of them compile
     def test_a_thread_doesnt_outlive_the_code_that_made_what_it_uses(self):
         for before in ("Task<i64> give(Vector<i64> v) { return spawn(() => sum(v)); }",
                        "void keep(Vector<i64> v, Box b) { b.task = spawn(() => sum(v)); }",
@@ -538,7 +535,6 @@ class Threads(Programs):
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(workspace.output(result), ["3", "4", "ab3"])
 
-    @unittest.expectedFailure  # it says "'() => { ... }' has effect 'sharedMut'"
     def test_a_closure_for_another_thread_says_which_variable_changes(self):
         self.assertIn("another thread can't use 't': it changes here, so copy it into a variable of its own", self.reports_code(
             "E0136", "for (i64 t = 0; t < 2; t += 1) { spawn(() => t).join(); }"))

@@ -3,7 +3,7 @@
 import re
 from collections.abc import Iterable
 
-from .effects import OWN, WRITE, matching_forbid, risky
+from .effects import OWN, WRITE, matching_forbid
 
 
 def verify(modules: list[tuple[str, str, dict]], err_eff: str,
@@ -29,11 +29,13 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
             pairs += info.get("under", ())
             replaces = any(base[0] and "." in base[1] for base, _ in info.get("under", ()))
             own = info.get("forbids", ()) if replaces or not ctypes else ()
-            for forbids, calls, risk, who in ((own, info.get("calls", ()), None, f"'{lbl}'"), *(
-                    (*closure, f"closure in '{lbl}'") for closure in info.get("inner", ()))):
+            for forbids, calls, risk, closure in ((own, info.get("calls", ()), None, False), *info.get("inner", ())):
+                who = f"closure in '{lbl}'" if closure else f"'{lbl}'"
                 own_and_others = ((False, True, False), (True, False, bool(risk)))[:1 + (risk != "")]
-                roots += [((forbid, *rule), (path, lbl, n), (who, risky(risk)), calls) for forbid in forbids
-                          for rule in (own_and_others if forbid in shared else ((False, False, False),))]
+                for forbid in forbids:
+                    opening = f"{who} forbids '{forbid}', reached" if closure or risk is None else f"{who} reaches"
+                    roots += [((forbid, *rule), (path, lbl, n), (opening, risk or ""), calls)
+                              for rule in (own_and_others if forbid in shared else ((False, False, False),))]
 
     def known(row: list) -> tuple[tuple, bool]:
         """The node that a call reaches, and whether what it throws is caught. A generic declaration's
@@ -113,6 +115,6 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
                     why = (f": this can drop the last reference to a '{step}', so hand it to code "
                            f"without this restriction and drop it there")
             what, call = broken(last, *limits)[0]
-            text = f"{who[0]} forbids '{forbid}', reached {what} via {' > '.join([*chain, *call])}"
+            text = f"{who[0]} {what} via {' > '.join([*chain, *call])}"
             found.setdefault((path, lbl, n, token, forbid), (path, lbl, n, token, "E0136", text + why))
     return list(found.values())
