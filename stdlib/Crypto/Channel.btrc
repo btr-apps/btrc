@@ -332,6 +332,8 @@ public class ChannelHandshake {
 /// A channel made by a `ChannelPairing` sends and opens nothing until `confirmPairing`. One between trusted keys works at once.
 ///
 /// Frames open in the order they were sent, each once. One that was changed, repeated, dropped or reordered closes the channel.
+///
+/// Every message allocates: each frame made and each message opened is a new range, so this isn't for a realtime path.
 public class SecureChannel {
 	private SecretStreamPush sender;
 	private SecretStreamPull receiver;

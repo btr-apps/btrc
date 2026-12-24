@@ -111,6 +111,9 @@ public class TlsStream implements ITransport {
 	}
 
 	/// Encrypts and writes all bytes in `data`.
+	///
+	/// Records are sealed in place, but sending one allocates a view of it if its length isn't that of the record before, and another each
+	/// time the system takes only a part of it. So 40,000 bytes, written again and again, need two views each time.
 	public void writeAll(MemoryRange<u8> data) {
 		self.engine.writeAll(data);
 	}
@@ -120,7 +123,8 @@ public class TlsStream implements ITransport {
 		return self.engine.writeDeadline();
 	}
 
-	/// Encrypts and writes all bytes in `data` before `deadlineNs`. A time-out ends the stream: every later write fails.
+	/// Encrypts and writes all bytes in `data` before `deadlineNs`. A time-out ends the stream: every later write fails. It allocates as
+	/// `writeAll` does.
 	public void writeAllBefore(MemoryRange<u8> data, i64? deadlineNs) {
 		self.engine.writeAllBefore(data, deadlineNs);
 	}

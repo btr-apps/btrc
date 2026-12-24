@@ -84,7 +84,7 @@ public class UnixStream {
 		return self.backend.write(data);
 	}
 
-	/// Writes every byte in `data` to the peer (`@send`).
+	/// Writes every byte in `data` to the peer (`@send`). Each time the system takes only a part, the rest needs a new view, which allocates.
 	@send public void writeAll(MemoryRange<u8> data) {
 		self.backend.writeAll(data);
 	}

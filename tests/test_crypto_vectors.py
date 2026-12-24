@@ -876,7 +876,7 @@ class TestInternalArithmetic(_SharedStoreTestCase):
         for module, name, code in (
             ("ShortWeierstrass", "NistCurve", "NistCurve c = NistCurve.p256();"), ("ShortWeierstrass", "CurvePoint", "CurvePoint p = CurvePoint(8);"),
             ("Edwards25519", "EdPoint", "EdPoint p = EdPoint();"), ("Field25519", "Field25519Memory", "Field25519Memory m = Field25519Memory(1);"),
-            ("Limbs", "Limbs", "u32 z = Limbs.isZero(MemoryRange.allocate<u32>(1));"),
+            ("Limbs", "Limbs", "u64 z = Limbs.isZero(MemoryRange.allocate<u64>(1));"),
         ):
             found = self._build_diagnostics(CRYPTO, f"import Library.Crypto.{module};\nvoid main() {{ {code} }}\n")
             self.assertTrue(any(name in d for d in found), (code, found))

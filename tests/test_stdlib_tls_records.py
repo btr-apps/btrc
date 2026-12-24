@@ -1,4 +1,4 @@
-"""The TLS 1.3 record path allocates nothing once the handshake is over.
+"""The TLS 1.3 record path allocates nothing once the handshake is over, as long as records keep their length.
 
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests/test_stdlib_tls_records.py
 """
@@ -11,6 +11,7 @@ import socket
 import subprocess
 import threading
 import time
+import unittest
 from pathlib import Path
 
 from test_net_limits import KILL_AFTER, LimitsTestCase
@@ -203,6 +204,10 @@ public class RecordProbe {
 MAIN = """import Library.Net.{RecordProbe, TlsWireTable, TlsWireTypes};
 
 void main() {
+	if (Runtime.arg(1) == "lengths") {
+		Console.print(RecordProbe.inMemory(TlsCipherSuite.ChaCha20Poly1305Sha256, MemoryRange.allocate<u8>(40000), 5));
+		return;
+	}
 	u16 relay = u16(Runtime.arg(1).parseI64() || 0);
 	MemoryRange<u8> data = MemoryRange.allocate<u8>(16384);
 	for (i64 i = 0; i < data.length; i += 1) {
@@ -235,12 +240,25 @@ def relay(listener: socket.socket) -> None:
 
 
 class TestRecordPath(LimitsTestCase):
-    def test_nothing_is_allocated_for_a_record(self) -> None:
-        net = Path(shutil.copytree(ROOT / "stdlib" / "Net", self.tmp / "Net", ignore=shutil.ignore_patterns("build")))
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        net = Path(shutil.copytree(ROOT / "stdlib" / "Net", cls.tmp / "Net", ignore=shutil.ignore_patterns("build")))
         (net / "RecordProbe.btrc").write_text(PROBE)
-        executable = self.build("Records", MAIN, {"Library.Net": net})
+        cls.executable = cls.build("Records", MAIN, {"Library.Net": net})
+
+    def lines(self, argument: object) -> list[str]:
+        done = subprocess.run([self.executable, str(argument)], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        return done.stdout.splitlines()
+
+    def test_nothing_is_allocated_for_records_of_one_length(self) -> None:
         with socket.create_server(("127.0.0.1", 0)) as listener:
             threading.Thread(target=relay, args=(listener,), daemon=True).start()
-            done = subprocess.run([executable, str(listener.getsockname()[1])], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
-        self.assertEqual((done.returncode, done.stderr), (0, ""))
-        self.assertEqual(done.stdout.splitlines(), ["records 0, full 0, short 0, TCP 0 and 0", "in pieces 0"] * 3)
+            lines = self.lines(listener.getsockname()[1])
+        self.assertEqual(lines, ["records 0, full 0, short 0, TCP 0 and 0", "in pieces 0"] * 3)
+
+    # Today ten writes of two full records and a shorter one make 20 views: a record whose length isn't that of the one before needs a new one.
+    @unittest.expectedFailure
+    def test_nothing_is_allocated_for_records_of_different_lengths(self) -> None:
+        self.assertEqual(self.lines("lengths"), ["0"])

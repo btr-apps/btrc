@@ -20,6 +20,9 @@ public const i64 CHANNEL_MAX_MESSAGE_BYTES = 16777216;
 /// `pairAsServer`, which carry nothing until the user has compared `pairingCode` on both sides and `confirmPairing` says so.
 ///
 /// The connection's own time-outs apply: set them before handing it over. After any failure but a time-out of `receive` it is closed.
+///
+/// Every message allocates: `send` makes a frame and a copy of it behind its length, `receive` makes views to read into and the opened
+/// message, and a larger buffer for a message longer than any before.
 public class ChannelStream {
 	private ITransport transport;
 	private SecureChannel channel;

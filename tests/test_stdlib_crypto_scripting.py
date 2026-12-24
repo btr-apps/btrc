@@ -570,7 +570,7 @@ void main() {{
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.Field25519;\nvoid main() { Field25519 f = Field25519.zero(); }\n", ""),
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.ECDH;\nvoid main() { P256Point p = P256Point.infinity(); }\n", ""),
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.X25519;\nvoid main() { X25519.scalarMultRaw(MemoryRange.allocate<u8>(32), MemoryRange.allocate<u8>(32)); }\n", ""),
-            (["Library.Core", "Library.Crypto"], "import Library.Crypto.AESGCM;\nvoid main() { AESGCMKey k = AESGCMKey(MemoryRange.allocate<u8>(16)); k.encryptBlock(MemoryRange.allocate<u8>(16), MemoryRange.allocate<u8>(16)); }\n", ""),
+            (["Library.Core", "Library.Crypto"], "import Library.Crypto.{AESBlocks, AESGCM};\nvoid main() { AESGCMKey k = AESGCMKey(MemoryRange.allocate<u8>(16)); AESBlocks().block(k.round, 0); }\n", "E0115"),
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.RSA;\nvoid main() { RSA.mgf1Sha256(MemoryRange.allocate<u8>(4), 4); }\n", ""),
             (["Library.Core", "Library.Scripting"], "import Library.Scripting.Lexer;\nvoid main() { ScriptLexer l = ScriptLexer(\"1\"); }\n", ""),
             (["Library.Core", "Library.Scripting"], "import Library.Scripting.{Permissions, VM};\nvoid main() { ScriptVM v = ScriptVM(ScriptPermissions()); Console.print(v.globals.length); }\n", ""),
