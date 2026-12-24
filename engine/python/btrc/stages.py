@@ -344,13 +344,6 @@ class Stages(Annotations, Constants, Run):
         variables = {word: answers[2][word] for word in mentions["TypeName"] if word in answers[2]}
         constants = {word: ("const value", table["names"][info["module"]], word) for word, info in variables.items()}
         values = dict(zip(constants, (yield Untracked(constants.values()))))  # what a proof reads is recorded below
-        # What is stored in the program before it runs: static fields, and a constant array. Another
-        # constant array that it reads is stored too, so only the others are asked about.
-        stored = interface.get("kind") == "Variable" and self.stored(interface["result"])
-        asked = [(*self.on, "const init", table["names"][info["module"]], word) for word, info in variables.items()
-                 if interface.get("static_fields") or (stored and not self.stored(info["type"]))]
-        found = yield asked
-        variables |= {word: {**variables[word], "static_ok": False} for (*_, word), ok in zip(asked, found) if not ok}
         mentioned = {*mentions["TypeName"], split(declaration["owner"] or "")[0],
                      interface["name"] if interface.get("kind") == "TypeName" else None}
         type_names = {word: full(visible, word) for word in sorted(filter(None, mentioned)) if word in visible

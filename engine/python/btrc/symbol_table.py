@@ -56,10 +56,10 @@ class Local:
     `asked` is whether a proof has read `const_value`, and `source` the variable whose object a lambda takes in this one
     without keeping it alive."""
     __slots__ = ("text", "type", "borrowed", "emitted", "immutable", "module", "const_value", "boxed", "token",
-                 "weak", "by_ref", "static_ok", "asked", "source")
+                 "weak", "by_ref", "asked", "source")
 
     def __init__(self, text: str, type: str, borrowed: bool, constant: bool = False, module: str | None = None,
-                 const_value: int | None = None, token: int = -1, static_ok: bool = True, source: Local | None = None):
+                 const_value: int | None = None, token: int = -1, source: Local | None = None):
         self.text = text
         self.type = type
         self.borrowed = borrowed
@@ -71,7 +71,6 @@ class Local:
         self.token = token
         self.weak, self.source = source is not None, source
         self.by_ref = False
-        self.static_ok = static_ok
         self.asked = False
 
 
@@ -351,8 +350,7 @@ class SymbolTable:
         self.annotations: dict[str, list] = job.get("annotations", {})
         # Each variable of a module that is named here: its Local, made from its module and its type.
         self.variables = {
-            name: Local(name, found["type"], True, True, found["module"], found.get("const_value"),
-                        static_ok=found.get("static_ok", True))
+            name: Local(name, found["type"], True, True, found["module"], found.get("const_value"))
             for name, found in job["variables"].items()}
         self.types = Types(language, job["types"])
         self.scopes: list[dict[tuple[str, int], Local]] = [{}]

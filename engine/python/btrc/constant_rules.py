@@ -1,7 +1,6 @@
 """The build's queries for the constants of modules and of types, and for the other names of types.
 
     const value(path, name)  the whole number that a constant is, for a length and for a proof about an index
-    const init(path, name)   whether it is stored in the program before that runs
     alias(path, name)        the type that another name for one stands for
 
 And whether the target can write a value as data, for one that is stored so.
@@ -11,20 +10,14 @@ import functools
 
 from . import type_names
 from .inference import Core
-from .loader import HELPER, TYPE_NAME, Language, split
+from .loader import HELPER, TYPE_NAME, Language
 from .symbol_table import CheckError, full, usable
 from .templates import Slot
 
 
 class Constants:
     def rules(self) -> dict:
-        return {**super().rules(), "const value": self.const_value, "const init": self.const_static,
-                "alias": self.alias}
-
-    def stored(self, type: str) -> bool:
-        """Whether a constant of a type is data in the program: an array is, whose type has its length."""
-        generic = self.language.generic.get(split(type)[0])
-        return generic is not None and generic.layout is not None and generic.layout[0] in generic.generics
+        return {**super().rules(), "const value": self.const_value, "alias": self.alias}
 
     def const_value(self, path: str, word: str, seen: tuple = ()):
         """The whole number that a constant of a module or of a type is, if it is written as numbers, other such
@@ -70,22 +63,6 @@ class Constants:
                 if usable(table, path, other, type):
                     found[word] = [other, table["modules"][other], type.get("length", type.get("alias"))]
         return found
-
-    def const_static(self, path: str, word: str, seen: tuple = ()):
-        """Whether a module constant emits as a target compile-time static initializer."""
-        if (path, word) in seen:
-            return False
-        [decl] = yield [("declaration", path, word, 0)]
-        if decl is None or decl["declares"].get("kind") != "Variable":
-            return False
-        [made] = yield [(*self.on, "check", path, word, 0)]
-        if not made or made["diagnostics"] or not made.get("static_ok"):
-            return False
-        if not (refs := made.get("const_refs")):
-            return True
-        vars_map, table = yield [("variables", path), ("table",)]
-        asked = [(table["names"][vars_map[r]["module"]], r) for r in refs if r in vars_map]
-        return all((yield [(*self.on, "const init", other, r, (*seen, (path, word))) for other, r in asked]))
 
 
 @functools.cache

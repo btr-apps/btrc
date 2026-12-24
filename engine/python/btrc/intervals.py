@@ -305,7 +305,7 @@ def refined(env: Env, cond: Core, truth: bool, checker) -> Env:
 
 
 def constant(core: Core, code: str = "E0118", message: str = "", types=None, allow_ctor: bool = False,
-             req_cat: str | None = None, target=None, refs: list[str] | None = None) -> None:
+             req_cat: str | None = None, target=None) -> None:
     """The value of a module's variable is worked out wherever the variable is read, so it calls
     nothing and reads only other such variables."""
     msg = message or "the value of a module's constant is made of numbers, texts, operators and other constants"
@@ -330,10 +330,8 @@ def constant(core: Core, code: str = "E0118", message: str = "", types=None, all
         if (parameter.takes == "Function" and not ok_ctor) or is_field:
             raise CheckError(core.word, code, msg)
         if isinstance(value, Local):
-            if value.module is None or (target is not None and refs is None and not value.static_ok):
+            if value.module is None:
                 raise CheckError(core.word, code, msg)
-            if refs is not None:
-                refs.append(value.text)
         for each in value if isinstance(value, list) else [value]:
             if isinstance(each, Core):
-                constant(each, code, msg, types, allow_ctor, req_cat, target, refs)
+                constant(each, code, msg, types, allow_ctor, req_cat, target)
