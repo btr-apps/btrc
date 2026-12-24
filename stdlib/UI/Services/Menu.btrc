@@ -66,7 +66,7 @@ public class Menu {
 	private MenuChildNode? submenus = null;
 	/// How many times the items were set.
 	private i64 changes = 0;
-	private bool closedFlag = false;
+	public bool isClosed { get; private set; } = false;
 
 	/// Creates a menu titled `title` populated with `items`, dispatching selected ids to `commands` or `onSelect`.
 	public Menu(string title, Vector<MenuItemSpec> items, Commands? commands = null, Function<void(string)>? onSelect = null) {
@@ -85,7 +85,6 @@ public class Menu {
 		self.setItems(items);
 	}
 
-	@inline @realtime public bool isClosed { get => self.closedFlag; }
 	@inline @realtime public bool isNative { get => self.peer.isNative; }
 	public string title { get => self.peer.title; }
 	public i64 itemCount { get => self.peer.nativeItemCount; }
@@ -100,7 +99,7 @@ public class Menu {
 	@inline @realtime PlatformMenuPeer platformPeer { get => self.peer; }
 
 	private void ensureOpen() {
-		if (self.closedFlag) {
+		if (self.isClosed) {
 			throw StateError("Menu is closed");
 		}
 	}
@@ -126,7 +125,7 @@ public class Menu {
 			}
 		}
 		// Making them can run a destructor that closes this menu or gives it other items. Those are newer than these.
-		if (self.closedFlag || self.changes != change) {
+		if (self.isClosed || self.changes != change) {
 			return;
 		}
 		MenuChildNode? oldSubs = self.submenus;
@@ -154,10 +153,10 @@ public class Menu {
 	}
 
 	@noThrow private void closeInternal() {
-		if (self.closedFlag) {
+		if (self.isClosed) {
 			return;
 		}
-		self.closedFlag = true;
+		self.isClosed = true;
 		MenuChildNode? subs = self.submenus;
 		self.submenus = null;
 		if (subs != null) {
@@ -181,7 +180,7 @@ public class Menu {
 public class MenuBar {
 	private Menu rootMenu;
 	private Vector<MenuItemSpec> topSpecs;
-	private bool closedFlag = false;
+	public bool isClosed { get; private set; } = false;
 
 	/// Creates an application `MenuBar` bound optionally to `commands` or `onSelect`.
 	public MenuBar(Commands? commands = null, Function<void(string)>? onSelect = null) {
@@ -190,13 +189,12 @@ public class MenuBar {
 		self.rootMenu = Menu("MainMenu", specs, commands, onSelect);
 	}
 
-	@inline @realtime public bool isClosed { get => self.closedFlag; }
 	@inline @realtime public bool isNative { get => self.rootMenu.isNative; }
 	public i64 menuCount { get => self.rootMenu.itemCount; }
 
 	/// Appends a top-level menu titled `title` with `items` to this menu bar.
 	public void addMenu(string title, Vector<MenuItemSpec> items) {
-		if (self.closedFlag) {
+		if (self.isClosed) {
 			throw StateError("MenuBar is closed");
 		}
 		self.topSpecs.push(MenuItemSpec.submenuItem(title, title, items, true));
@@ -205,7 +203,7 @@ public class MenuBar {
 
 	/// Installs this menu bar as the active application main menu (`NSApplication.setMainMenu:` on macOS).
 	public void install() {
-		if (self.closedFlag) {
+		if (self.isClosed) {
 			throw StateError("MenuBar is closed");
 		}
 		self.rootMenu.platformPeer.installAsMainMenu();
@@ -213,17 +211,17 @@ public class MenuBar {
 
 	/// Triggers item `itemId` inside any top-level menu through the native `NSMenu` action target.
 	public bool triggerItem(string itemId) {
-		if (self.closedFlag) {
+		if (self.isClosed) {
 			throw StateError("MenuBar is closed");
 		}
 		return self.rootMenu.triggerItem(itemId);
 	}
 
 	@noThrow private void closeInternal() {
-		if (self.closedFlag) {
+		if (self.isClosed) {
 			return;
 		}
-		self.closedFlag = true;
+		self.isClosed = true;
 		self.rootMenu.close();
 	}
 
@@ -239,19 +237,18 @@ public class MenuBar {
 /// Contextual popup menu (`@closes`) backed by `NSMenu` on macOS and dispatching into `Commands`.
 public class ContextMenu {
 	private Menu backing;
-	private bool closedFlag = false;
+	public bool isClosed { get; private set; } = false;
 
 	public ContextMenu(string title, Vector<MenuItemSpec> items, Commands? commands = null, Function<void(string)>? onSelect = null) {
 		self.backing = Menu(title, items, commands, onSelect);
 	}
 
-	@inline @realtime public bool isClosed { get => self.closedFlag; }
 	@inline @realtime public bool isNative { get => self.backing.isNative; }
 	public i64 itemCount { get => self.backing.itemCount; }
 
 	/// Updates the context menu items in place.
 	public void setItems(Vector<MenuItemSpec> items) {
-		if (self.closedFlag) {
+		if (self.isClosed) {
 			throw StateError("ContextMenu is closed");
 		}
 		self.backing.setItems(items);
@@ -259,17 +256,17 @@ public class ContextMenu {
 
 	/// Triggers context menu item `itemId` through the native `NSMenu` action target.
 	public bool triggerItem(string itemId) {
-		if (self.closedFlag) {
+		if (self.isClosed) {
 			throw StateError("ContextMenu is closed");
 		}
 		return self.backing.triggerItem(itemId);
 	}
 
 	@noThrow private void closeInternal() {
-		if (self.closedFlag) {
+		if (self.isClosed) {
 			return;
 		}
-		self.closedFlag = true;
+		self.isClosed = true;
 		self.backing.close();
 	}
 

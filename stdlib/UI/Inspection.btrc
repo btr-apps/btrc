@@ -31,32 +31,32 @@ public string spokenNameOf(ControlKind kind, string ariaLabel, string title) {
 }
 
 /// What one node shows and where, as a driver, an audit or a screen reader sees it.
-public struct UiInspectNode {
-	public Handle<View> handle;
-	public Handle<View> parentHandle;
-	public string tag;
-	public ControlKind kind;
-	public string role;
-	public string title;
-	public string text;
-	public f64 value;
-	public bool checked;
-	public bool enabled;
-	public bool visible;
-	public bool focused;
-	public Rect frame;
-	public i64 childCount;
-	public f64 fontSize;
+public class UiInspectNode {
+	public const Handle<View> handle;
+	public const Handle<View> parentHandle;
+	public const string tag;
+	public const ControlKind kind;
+	public const string role;
+	public const string title;
+	public const string text;
+	public const f64 value;
+	public const bool checked;
+	public const bool enabled;
+	public const bool visible;
+	public const bool focused;
+	public const Rect frame;
+	@range(min = 0) public const i64 childCount;
+	public const f64 fontSize;
 	/// The color of the text, or `null` when it isn't known.
-	public u32? fgRgba;
+	public const u32? fgRgba;
 	/// The color behind the text, or `null` when it isn't known.
-	public u32? bgRgba;
-	public i64 zIndex;
-	public string ariaLabel;
+	public const u32? bgRgba;
+	public const i64 zIndex;
+	public const string ariaLabel;
 	/// What a field shows while it is empty.
-	public string placeholder;
+	public const string placeholder;
 	/// The option that a picker or a segmented control has chosen, or empty.
-	public string choice;
+	public const string choice;
 
 	public UiInspectNode(Handle<View> handle, Handle<View> parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checked, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, u32? fgRgba = null, u32? bgRgba = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "") {
 		self.handle = handle;

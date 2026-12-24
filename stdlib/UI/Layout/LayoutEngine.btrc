@@ -28,8 +28,8 @@ public class TextMeasureCache {
 	MemoryRange<u64> keys;
 	MemoryRange<f64> widths;
 	MemoryRange<f64> heights;
-	i64 hits = 0;
-	i64 misses = 0;
+	public i64 hitCount { get; private set; } = 0;
+	public i64 missCount { get; private set; } = 0;
 
 	/// Creates a text measurement cache with power-of-two `capacity` slots.
 	public TextMeasureCache(i64 capacity = 256) {
@@ -40,21 +40,11 @@ public class TextMeasureCache {
 		self.heights = MemoryRange.allocate<f64>(c);
 	}
 
-	@inline @realtime @range(min = 0) public i64 hitCount { get {
-		i64 v = self.hits;
-		return v >= 0 ? v : 0;
-	} }
-
-	@inline @realtime @range(min = 0) public i64 missCount { get {
-		i64 v = self.misses;
-		return v >= 0 ? v : 0;
-	} }
-
 	/// Clears all cached metrics without reallocating.
 	@realtime public void clear() {
 		self.keys.fill(0);
-		self.hits = 0;
-		self.misses = 0;
+		self.hitCount = 0;
+		self.missCount = 0;
 	}
 
 	/// Measures `(width, height)` for `text` at `fontSize` with O(1) zero-allocation caching.
@@ -66,10 +56,10 @@ public class TextMeasureCache {
 		}
 		i64 slot = i64(h & u64(self.mask));
 		if (self.keys[slot] == h) {
-			self.hits += 1;
+			self.hitCount += 1;
 			return (self.widths[slot], self.heights[slot]);
 		}
-		self.misses += 1;
+		self.missCount += 1;
 		i64 maxCols = 0;
 		i64 curCols = 0;
 		i64 lines = 1;
@@ -95,7 +85,7 @@ public class TextMeasureCache {
 
 /// Double-buffered flat SoA layout frame storing `prev` and `curr` rectangles, Z-sorted DFS order, and dirty slots.
 public class LayoutFrame {
-	i64 cap;
+	public i64 capacity { get; private set; }
 	MemoryRange<Handle<View>> prevHandles;
 	MemoryRange<i64> prevParentSlots;
 	MemoryRange<f64> prevX;
@@ -126,7 +116,7 @@ public class LayoutFrame {
 
 	public LayoutFrame(i64 initialCapacity = 128) {
 		i64 c = i64(Math.nextPow2(u64(Math.clamp(initialCapacity, 16, MAX_NODE_STORAGE_CAP))));
-		self.cap = c;
+		self.capacity = c;
 		self.prevHandles = MemoryRange.allocate<Handle<View>>(c);
 		self.prevParentSlots = MemoryRange.allocate<i64>(c);
 		self.prevX = MemoryRange.allocate<f64>(c);
@@ -155,11 +145,6 @@ public class LayoutFrame {
 		self.prevW.fill(-1.0);
 	}
 
-	@inline @realtime @range(min = 1) public i64 capacity { get {
-		i64 v = self.cap;
-		return v >= 1 ? v : 1;
-	} }
-
 	@inline @realtime @range(min = 0) public i64 visibleNodeCount { get {
 		i64 v = self.topoCount;
 		return v >= 0 ? v : 0;
@@ -179,13 +164,13 @@ public class LayoutFrame {
 		if (requiredSlots > MAX_NODE_STORAGE_CAP) {
 			throw OutOfMemory(requiredSlots);
 		}
-		if (requiredSlots <= self.cap) {
+		if (requiredSlots <= self.capacity) {
 			return;
 		}
 		// Making the ranges can run a destructor that lets this frame grow too, so look again before anything changes.
 		LayoutFrame larger = LayoutFrame(requiredSlots);
-		i64 kept = self.cap;
-		if (larger.cap <= kept) {
+		i64 kept = self.capacity;
+		if (larger.capacity <= kept) {
 			return;
 		}
 		larger.prevHandles.copyRange(0, self.prevHandles, 0, kept);
@@ -219,11 +204,11 @@ public class LayoutFrame {
 		self.topoSlots = larger.topoSlots;
 		self.dfsStack = larger.dfsStack;
 		self.dirtySlots = larger.dirtySlots;
-		self.cap = larger.cap;
+		self.capacity = larger.capacity;
 	}
 
 	@inline @ui public void invalidateSlot(i64 slot) {
-		if (slot >= 0 && slot < self.cap) {
+		if (slot >= 0 && slot < self.capacity) {
 			self.prevHandles[slot] = Handle();
 			self.prevParentSlots[slot] = -1;
 		}
@@ -236,7 +221,7 @@ public class LayoutFrame {
 	/// Solved `Rect` for `handle`, or `null` if it is invalid or no layout has placed it.
 	public Rect? rectOf(ViewTree tree, Handle<View> handle) {
 		i64? slot = tree.slotOf(handle);
-		if (slot == null || slot < 0 || slot >= self.cap || self.prevHandles[slot] != handle) {
+		if (slot == null || slot < 0 || slot >= self.capacity || self.prevHandles[slot] != handle) {
 			return null;
 		}
 		return Rect(self.currX[slot], self.currY[slot], self.currW[slot], self.currH[slot]);
@@ -253,16 +238,13 @@ public class LayoutFrame {
 
 /// 6-pass non-recursive unified Z-layered `Grid` layout solver with zero steady-state heap allocations.
 public class LayoutEngine {
-	LayoutFrame layoutFrame;
-	TextMeasureCache measureCache;
+	public const LayoutFrame frame;
+	public const TextMeasureCache textCache;
 
 	public LayoutEngine(i64 initialCapacity = 128) {
-		self.layoutFrame = LayoutFrame(initialCapacity);
-		self.measureCache = TextMeasureCache(256);
+		self.frame = LayoutFrame(initialCapacity);
+		self.textCache = TextMeasureCache(256);
 	}
-
-	@inline @realtime public LayoutFrame frame { get => self.layoutFrame; }
-	@inline @realtime public TextMeasureCache textCache { get => self.measureCache; }
 
 	@ui private void measureLeaf(NodeStorage st, i64 s) {
 		ControlKind k = st.kinds[s];
@@ -275,7 +257,7 @@ public class LayoutEngine {
 					if (txt.isEmpty) {
 						txt = st.titles[s];
 					}
-					var (tw, th) = self.measureCache.measure(txt, st.fontSizes[s]);
+					var (tw, th) = self.textCache.measure(txt, st.fontSizes[s]);
 					mw = mw > 0.0 ? mw : Math.max(24.0, tw + 8.0);
 					mh = mh > 0.0 ? mh : Math.max(20.0, th + 4.0);
 				case ControlKind.Button:
@@ -283,7 +265,7 @@ public class LayoutEngine {
 					if (lbl.isEmpty) {
 						lbl = st.texts[s];
 					}
-					var (bw, bh) = self.measureCache.measure(lbl, st.fontSizes[s]);
+					var (bw, bh) = self.textCache.measure(lbl, st.fontSizes[s]);
 					mw = mw > 0.0 ? mw : Math.max(64.0, bw + 24.0);
 					mh = mh > 0.0 ? mh : Math.max(28.0, bh + 10.0);
 				case ControlKind.TextField:
@@ -319,8 +301,8 @@ public class LayoutEngine {
 		f64 cMaxW = Math.max(cMinW, st.maxW[s]);
 		f64 cMinH = st.minH[s];
 		f64 cMaxH = Math.max(cMinH, st.maxH[s]);
-		self.layoutFrame.measW[s] = Math.clamp(mw, cMinW, cMaxW);
-		self.layoutFrame.measH[s] = Math.clamp(mh, cMinH, cMaxH);
+		self.frame.measW[s] = Math.clamp(mw, cMinW, cMaxW);
+		self.frame.measH[s] = Math.clamp(mh, cMinH, cMaxH);
 	}
 
 	@ui private void measureContainer(ViewTree tree, NodeStorage st, i64 s) {
@@ -345,8 +327,8 @@ public class LayoutEngine {
 			i64 ch = st.firstChildren[s];
 			while (ch >= 0) {
 				if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
-					maxCellW = Math.max(maxCellW, self.layoutFrame.measW[ch]);
-					rowMaxH = Math.max(rowMaxH, self.layoutFrame.measH[ch]);
+					maxCellW = Math.max(maxCellW, self.frame.measW[ch]);
+					rowMaxH = Math.max(rowMaxH, self.frame.measH[ch]);
 					if (st.gridCol[ch] < 0 || st.gridRow[ch] < 0) {
 						col += 1;
 						visKids += 1;
@@ -361,7 +343,7 @@ public class LayoutEngine {
 						}
 					} else {
 						visKids = Math.max(visKids, 1);
-						totalGridH = Math.max(totalGridH, self.layoutFrame.measH[ch]);
+						totalGridH = Math.max(totalGridH, self.frame.measH[ch]);
 					}
 				}
 				ch = st.nextSiblings[ch];
@@ -385,8 +367,8 @@ public class LayoutEngine {
 			i64 ch = st.firstChildren[s];
 			while (ch >= 0) {
 				if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
-					f64 cw = self.layoutFrame.measW[ch];
-					f64 chH = self.layoutFrame.measH[ch];
+					f64 cw = self.frame.measW[ch];
+					f64 chH = self.frame.measH[ch];
 					if (st.gridCol[ch] == 0 && st.gridRow[ch] == 0) {
 						maxW = Math.max(maxW, cw);
 						maxH = Math.max(maxH, chH);
@@ -412,8 +394,8 @@ public class LayoutEngine {
 		f64 cMaxW = Math.max(cMinW, st.maxW[s]);
 		f64 cMinH = st.minH[s];
 		f64 cMaxH = Math.max(cMinH, st.maxH[s]);
-		self.layoutFrame.measW[s] = Math.clamp(mw, cMinW, cMaxW);
-		self.layoutFrame.measH[s] = Math.clamp(mh, cMinH, cMaxH);
+		self.frame.measW[s] = Math.clamp(mw, cMinW, cMaxW);
+		self.frame.measH[s] = Math.clamp(mh, cMinH, cMaxH);
 	}
 
 	@ui private void solveTracks(Vector<GridTrack> tracks, i64 count, f64 availExtent, f64 gap, MemoryRange<f64> autoSizes, MemoryRange<f64> outOff, MemoryRange<f64> outSz) {
@@ -469,7 +451,7 @@ public class LayoutEngine {
 	}
 
 	@ui private void layoutUnifiedGrid(NodeStorage st, i64 s, GridTrackConfig? cfg) {
-		LayoutFrame fr = self.layoutFrame;
+		LayoutFrame fr = self.frame;
 		f64 pl = st.padL[s];
 		f64 pt = st.padT[s];
 		f64 pr = st.padR[s];
@@ -645,7 +627,7 @@ public class LayoutEngine {
 	}
 
 	@ui private void layoutFlexStack(NodeStorage st, i64 s) {
-		LayoutFrame fr = self.layoutFrame;
+		LayoutFrame fr = self.frame;
 		f64 pl = st.padL[s];
 		f64 pt = st.padT[s];
 		f64 pr = st.padR[s];
@@ -734,8 +716,8 @@ public class LayoutEngine {
 	/// Runs all 6 non-recursive passes for `rootHandle` inside `(viewportWidth, viewportHeight)` at `backingScale`.
 	public i64 solve(ViewTree tree, Handle<View> rootHandle, f64 viewportWidth, f64 viewportHeight, f64 backingScale = 1.0) {
 		// The tree can grow while the frame does, if that runs a destructor.
-		while (self.layoutFrame.capacity < tree.slotCapacity) {
-			self.layoutFrame.ensureCapacity(tree.slotCapacity);
+		while (self.frame.capacity < tree.slotCapacity) {
+			self.frame.ensureCapacity(tree.slotCapacity);
 		}
 		return self.solveZeroAlloc(tree, rootHandle, viewportWidth, viewportHeight, backingScale);
 	}
@@ -753,10 +735,10 @@ public class LayoutEngine {
 			throw InvalidArgumentError("LayoutEngine root handle is invalid");
 		}
 		i64 rootSlot = rootSlotOpt;
-		if (tree.slotCapacity > self.layoutFrame.capacity) {
+		if (tree.slotCapacity > self.frame.capacity) {
 			throw StateError("LayoutFrame capacity smaller than ViewTree slotCapacity");
 		}
-		LayoutFrame fr = self.layoutFrame;
+		LayoutFrame fr = self.frame;
 		NodeStorage st = tree.storage;
 
 		// Pass 1: iterative Z-sorted topological DFS (lower zIndex paints first; higher hit-tests first).
