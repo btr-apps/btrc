@@ -1,17 +1,27 @@
-//! SoftwareCompute: shared software resource binding table with stage-isolated push constants
-//! and zero-allocation workgroup compute execution oracle across all 7 OS targets.
+//! SoftwareCompute: what shaders on the software device can reach, and how it runs compute shaders.
+//!
+//! A dispatch runs its workgroups one after the other, x before y before z, and the invocations of each in the same
+//! order. A GPU gives no order, so a kernel can't rely on this one. They don't run on several cores, because a kernel
+//! here has no atomic operations: two workgroups that write the same word would be a data race.
 
 import Library.Core.Bytes.CodecOps;
 import Library.GPU.CommandEncoder;
 import Library.GPU.FormatMath;
 import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
+import Library.GPU.SoftwareRasterSampler;
 import Library.GPU.SoftwareTexOps;
 
 const i64 SW_MAX_BIND_SLOTS = 32;
 const i64 SW_SHARED_TILE_FLOATS = 1024;
 const i64 SW_SHARED_TILE_U32S = 1024;
+
+/// What a sampler slot does when nothing is bound to it.
+SamplerDesc plainSampler() {
+	return SamplerDesc(GpuFilterMode.Nearest, GpuFilterMode.Nearest, GpuFilterMode.Nearest);
+}
 
 /// Merges reflection default specialization constants with pipeline overrides (overrides win on duplicate IDs).
 Vector<ShaderSpecConstant> mergeSoftwareSpecConstants(Vector<ShaderSpecConstant>? defaults, Vector<ShaderSpecConstant>? overrides) {
@@ -29,18 +39,38 @@ Vector<ShaderSpecConstant> mergeSoftwareSpecConstants(Vector<ShaderSpecConstant>
 	return merged;
 }
 
-/// Shared resource-binding view accessed by software compute, vertex, and pixel shaders.
+/// Thrown when a shader of the software device uses something that isn't there, or as what it isn't. `#` in the text
+/// stands for the number, which is only written when somebody reads the message: shaders run on several threads, where
+/// no text can be built.
+class SoftwareShaderError extends StateError {
+	i32 number;
+
+	SoftwareShaderError(string text, i32 number) {
+		super(text);
+		self.number = number;
+	}
+
+	public override string message() {
+		return super.message().replace("#", f"{self.number}");
+	}
+}
+
+/// What is bound, for the vertex, pixel and compute shaders of the software device.
+///
+/// A shader that reaches past the end of a buffer gets an `IndexError`, and nothing of a write that goes partly past
+/// it is written. Only a texture coordinate can be out of range: a load takes the nearest texel, and a store does
+/// nothing. What a slot stands for is looked up once, when it's bound.
 public class SoftwareResourceTable {
 	Map<i64, SoftwareBufferData> buffers;
 	Map<i64, SoftwareTextureData> textures;
 	Map<i64, SamplerDesc> samplers;
-	MemoryRange<i64> boundBufs;
+	Vector<SoftwareBufferData?> boundBufs;
 	MemoryRange<i64> boundBufOffs;
 	Vector<PushPayload?> vertPushSlots;
 	Vector<PushPayload?> pixPushSlots;
 	Vector<PushPayload?> compPushSlots;
-	MemoryRange<i64> boundTexs;
-	MemoryRange<i64> boundSamps;
+	Vector<SoftwareTextureData?> boundTexs;
+	Vector<SamplerDesc> boundSamps;
 	Vector<ShaderSpecConstant> activeSpecs;
 	u32 activeStage = SHADER_STAGE_COMPUTE;
 
@@ -48,51 +78,52 @@ public class SoftwareResourceTable {
 		Vector<PushPayload?> vp = Vector<PushPayload?>(SW_MAX_BIND_SLOTS);
 		Vector<PushPayload?> pp = Vector<PushPayload?>(SW_MAX_BIND_SLOTS);
 		Vector<PushPayload?> cp = Vector<PushPayload?>(SW_MAX_BIND_SLOTS);
+		Vector<SoftwareBufferData?> bb = Vector<SoftwareBufferData?>(SW_MAX_BIND_SLOTS);
+		Vector<SoftwareTextureData?> bt = Vector<SoftwareTextureData?>(SW_MAX_BIND_SLOTS);
+		Vector<SamplerDesc> bs = Vector<SamplerDesc>(SW_MAX_BIND_SLOTS);
 		for (i64 i = 0; i < SW_MAX_BIND_SLOTS; i += 1) {
 			vp.push(null);
 			pp.push(null);
 			cp.push(null);
+			bb.push(null);
+			bt.push(null);
+			bs.push(plainSampler());
 		}
 		self.buffers = buffers;
 		self.textures = textures;
 		self.samplers = samplers;
-		self.boundBufs = MemoryRange.allocate<i64>(SW_MAX_BIND_SLOTS);
+		self.boundBufs = bb;
 		self.boundBufOffs = MemoryRange.allocate<i64>(SW_MAX_BIND_SLOTS);
 		self.vertPushSlots = vp;
 		self.pixPushSlots = pp;
 		self.compPushSlots = cp;
-		self.boundTexs = MemoryRange.allocate<i64>(SW_MAX_BIND_SLOTS);
-		self.boundSamps = MemoryRange.allocate<i64>(SW_MAX_BIND_SLOTS);
+		self.boundTexs = bt;
+		self.boundSamps = bs;
 		self.activeSpecs = Vector<ShaderSpecConstant>();
 		self.clearBindings();
 	}
 
 	@inline @noThrow void clearBindings() {
-		self.boundBufs.fill(0);
 		self.boundBufOffs.fill(0);
 		try {
 			for (i64 i = 0; i < SW_MAX_BIND_SLOTS; i += 1) {
 				self.vertPushSlots[i] = null;
 				self.pixPushSlots[i] = null;
 				self.compPushSlots[i] = null;
+				self.boundBufs[i] = null;
+				self.boundTexs[i] = null;
+				self.boundSamps[i] = plainSampler();
 			}
 		} catch (IError ignored) {}
-		self.boundTexs.fill(0);
-		self.boundSamps.fill(0);
 	}
 
 	@inline @realtime void setActiveStage(u32 stage) {
 		self.activeStage = stage;
 	}
 
-	@inline @realtime void bindBufferAt(i32 slot, i64 bufferId, i64 offset = 0) {
-		i64 idx = i64(slot);
-		MemoryRange<i64> bufs = self.boundBufs;
-		MemoryRange<i64> offs = self.boundBufOffs;
-		if (idx >= 0 && idx < bufs.length && idx < offs.length) {
-			bufs[idx] = bufferId;
-			offs[idx] = offset;
-		}
+	@inline void bindBufferAt(i32 slot, i64 bufferId, i64 offset = 0) {
+		self.boundBufs[i64(slot)] = self.buffers[bufferId];
+		self.boundBufOffs[i64(slot)] = offset;
 	}
 
 	@inline void clearPushSlot(i32 slot, u32 stageMask = SHADER_STAGE_ALL_GRAPHICS | SHADER_STAGE_COMPUTE) {
@@ -125,27 +156,19 @@ public class SoftwareResourceTable {
 		}
 	}
 
-	@inline @realtime void bindTexture(i32 slot, i64 textureId) {
-		i64 idx = i64(slot);
-		MemoryRange<i64> texs = self.boundTexs;
-		if (idx >= 0 && idx < texs.length) {
-			texs[idx] = textureId;
-		}
+	@inline void bindTexture(i32 slot, i64 textureId) {
+		self.boundTexs[i64(slot)] = self.textures[textureId];
 	}
 
-	@inline @realtime void bindSampler(i32 slot, i64 samplerId) {
-		i64 idx = i64(slot);
-		MemoryRange<i64> samps = self.boundSamps;
-		if (idx >= 0 && idx < samps.length) {
-			samps[idx] = samplerId;
-		}
+	@inline void bindSampler(i32 slot, i64 samplerId) {
+		self.boundSamps[i64(slot)] = self.samplers[samplerId] || plainSampler();
 	}
 
 	@inline @realtime void setSpecConstants(Vector<ShaderSpecConstant> specs) {
 		self.activeSpecs = specs;
 	}
 
-	private PushPayload? activePushSlot(i32 slot) {
+	@send private PushPayload? activePushSlot(i32 slot) {
 		i64 idx = i64(slot);
 		if (self.activeStage == SHADER_STAGE_VERTEX) {
 			return self.vertPushSlots[idx];
@@ -156,11 +179,9 @@ public class SoftwareResourceTable {
 		return self.compPushSlots[idx];
 	}
 
-	/// The memory and the offset in it of `byteCount` bytes at `byteOffset` of what is bound at `slot`.
-	private (MemoryRange<u8>, i64) requireBufferMem(i32 slot, i64 byteOffset, i64 byteCount) {
-		if (slot < 0 || slot >= i32(SW_MAX_BIND_SLOTS)) {
-			throw IndexError(i64(slot), SW_MAX_BIND_SLOTS);
-		}
+	/// The memory and the offset in it of the `byteCount` bytes at `byteOffset` of what is bound at `slot`. All of them
+	/// are there, so that a caller which writes them can't fail halfway.
+	@send private (MemoryRange<u8>, i64) requireBufferMem(i32 slot, i64 byteOffset, i64 byteCount) {
 		PushPayload? payload = self.activePushSlot(slot);
 		if (payload != null) {
 			if (byteOffset < 0 || byteOffset > payload.length - byteCount) {
@@ -168,30 +189,31 @@ public class SoftwareResourceTable {
 			}
 			return (payload.bytes, payload.offset + byteOffset);
 		}
-		i64 id = self.boundBufs[i64(slot)];
-		SoftwareBufferData? b = self.buffers[id];
+		SoftwareBufferData? b = self.boundBufs[i64(slot)];
 		if (b == null) {
-			throw StateError(f"no buffer bound at software shader slot {slot}");
+			throw SoftwareShaderError("no buffer bound at software shader slot #", slot);
 		}
-		i64 baseOff = self.boundBufOffs[i64(slot)];
-		if (byteOffset < 0 || baseOff > I64_MAX - byteOffset) {
-			throw IndexError(byteOffset, b.bytes.length);
+		i64 length = b.bytes.length - self.boundBufOffs[i64(slot)];
+		if (byteOffset < 0 || byteOffset > length - byteCount) {
+			throw IndexError(byteOffset, length);
 		}
-		return (b.bytes, baseOff + byteOffset);
+		return (b.bytes, self.boundBufOffs[i64(slot)] + byteOffset);
 	}
 
-	private SoftwareTextureData requireTexture(i32 slot) {
-		if (slot < 0 || slot >= i32(SW_MAX_BIND_SLOTS)) {
-			throw IndexError(i64(slot), SW_MAX_BIND_SLOTS);
-		}
-		SoftwareTextureData? t = self.textures[self.boundTexs[i64(slot)]];
+	@send SoftwareTextureData requireTexture(i32 slot) {
+		SoftwareTextureData? t = self.boundTexs[i64(slot)];
 		if (t == null) {
-			throw StateError(f"no texture bound at software shader slot {slot}");
+			throw SoftwareShaderError("no texture bound at software shader slot #", slot);
 		}
 		return t;
 	}
 
-	public i64 bufferByteLength(i32 slot) {
+	/// The sampler at a slot. A slot without one takes the nearest texel.
+	@inline @send SamplerDesc samplerAt(i32 slot) {
+		return self.boundSamps[i64(slot)];
+	}
+
+	@send public i64 bufferByteLength(i32 slot) {
 		if (slot < 0 || slot >= i32(SW_MAX_BIND_SLOTS)) {
 			return 0;
 		}
@@ -199,7 +221,7 @@ public class SoftwareResourceTable {
 		if (payload != null) {
 			return payload.length;
 		}
-		SoftwareBufferData? b = self.buffers[self.boundBufs[i64(slot)]];
+		SoftwareBufferData? b = self.boundBufs[i64(slot)];
 		if (b == null) {
 			return 0;
 		}
@@ -207,7 +229,7 @@ public class SoftwareResourceTable {
 		return rem > 0 ? rem : 0;
 	}
 
-	public bool specConstantBool(u32 id, bool defaultValue = false) {
+	@send public bool specConstantBool(u32 id, bool defaultValue = false) {
 		for (i64 i = self.activeSpecs.length - 1; i >= 0; i -= 1) {
 			ShaderSpecConstant sc = self.activeSpecs[i];
 			if (sc.id == id) {
@@ -217,7 +239,7 @@ public class SoftwareResourceTable {
 		return defaultValue;
 	}
 
-	public i32 specConstantI32(u32 id, i32 defaultValue = 0) {
+	@send public i32 specConstantI32(u32 id, i32 defaultValue = 0) {
 		for (i64 i = self.activeSpecs.length - 1; i >= 0; i -= 1) {
 			ShaderSpecConstant sc = self.activeSpecs[i];
 			if (sc.id == id) {
@@ -227,7 +249,7 @@ public class SoftwareResourceTable {
 		return defaultValue;
 	}
 
-	public u32 specConstantU32(u32 id, u32 defaultValue = 0) {
+	@send public u32 specConstantU32(u32 id, u32 defaultValue = 0) {
 		for (i64 i = self.activeSpecs.length - 1; i >= 0; i -= 1) {
 			ShaderSpecConstant sc = self.activeSpecs[i];
 			if (sc.id == id) {
@@ -237,7 +259,7 @@ public class SoftwareResourceTable {
 		return defaultValue;
 	}
 
-	public f32 specConstantF32(u32 id, f32 defaultValue = 0.0) {
+	@send public f32 specConstantF32(u32 id, f32 defaultValue = 0.0) {
 		for (i64 i = self.activeSpecs.length - 1; i >= 0; i -= 1) {
 			ShaderSpecConstant sc = self.activeSpecs[i];
 			if (sc.id == id) {
@@ -247,42 +269,42 @@ public class SoftwareResourceTable {
 		return defaultValue;
 	}
 
-	public f32 readBufferF32(i32 slot, i64 byteOffset) {
+	@send public f32 readBufferF32(i32 slot, i64 byteOffset) {
 		var (mem, off) = self.requireBufferMem(slot, byteOffset, 4);
 		return CodecOps.readF32LE(mem, off);
 	}
 
-	public void writeBufferF32(i32 slot, i64 byteOffset, f32 value) {
+	@send public void writeBufferF32(i32 slot, i64 byteOffset, f32 value) {
 		var (mem, off) = self.requireBufferMem(slot, byteOffset, 4);
 		CodecOps.writeF32LE(mem, off, value);
 	}
 
-	public u32 readBufferU32(i32 slot, i64 byteOffset) {
+	@send public u32 readBufferU32(i32 slot, i64 byteOffset) {
 		var (mem, off) = self.requireBufferMem(slot, byteOffset, 4);
 		return CodecOps.readU32LE(mem, off);
 	}
 
-	public void writeBufferU32(i32 slot, i64 byteOffset, u32 value) {
+	@send public void writeBufferU32(i32 slot, i64 byteOffset, u32 value) {
 		var (mem, off) = self.requireBufferMem(slot, byteOffset, 4);
 		CodecOps.writeU32LE(mem, off, value);
 	}
 
-	public i32 readBufferI32(i32 slot, i64 byteOffset) {
+	@send public i32 readBufferI32(i32 slot, i64 byteOffset) {
 		var (mem, off) = self.requireBufferMem(slot, byteOffset, 4);
 		return CodecOps.readI32LE(mem, off);
 	}
 
-	public void writeBufferI32(i32 slot, i64 byteOffset, i32 value) {
+	@send public void writeBufferI32(i32 slot, i64 byteOffset, i32 value) {
 		var (mem, off) = self.requireBufferMem(slot, byteOffset, 4);
 		CodecOps.writeI32LE(mem, off, value);
 	}
 
-	public f32x4 readBufferF32x4(i32 slot, i64 byteOffset) {
+	@send public f32x4 readBufferF32x4(i32 slot, i64 byteOffset) {
 		var (mem, off) = self.requireBufferMem(slot, byteOffset, 16);
 		return f32x4(CodecOps.readF32LE(mem, off), CodecOps.readF32LE(mem, off + 4), CodecOps.readF32LE(mem, off + 8), CodecOps.readF32LE(mem, off + 12));
 	}
 
-	public void writeBufferF32x4(i32 slot, i64 byteOffset, f32x4 value) {
+	@send public void writeBufferF32x4(i32 slot, i64 byteOffset, f32x4 value) {
 		var (mem, off) = self.requireBufferMem(slot, byteOffset, 16);
 		CodecOps.writeF32LE(mem, off, value.x);
 		CodecOps.writeF32LE(mem, off + 4, value.y);
@@ -290,59 +312,103 @@ public class SoftwareResourceTable {
 		CodecOps.writeF32LE(mem, off + 12, value.w);
 	}
 
-	@inline @range(min = 1) public i32 textureWidth(i32 slot, i32 mipLevel = 0) {
+	@inline @range(min = 1) @send public i32 textureWidth(i32 slot, i32 mipLevel = 0) {
 		return textureMipExtent(self.requireTexture(slot).width, mipLevel);
 	}
 
-	@inline @range(min = 1) public i32 textureHeight(i32 slot, i32 mipLevel = 0) {
+	@inline @range(min = 1) @send public i32 textureHeight(i32 slot, i32 mipLevel = 0) {
 		return textureMipExtent(self.requireTexture(slot).height, mipLevel);
 	}
 
-	public f32x4 loadTexel2D(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
-		return readTextureTexel(self.requireTexture(slot), x, y, mipLevel, layer);
+	/// A texel as floats. A texture of whole numbers gives the floats nearest to them.
+	@send public f32x4 loadTexel2D(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
+		SoftwareTextureData tex = self.requireTexture(slot);
+		return tex.read(tex.nearestTexel(x, y, mipLevel, layer));
 	}
 
-	public void storeTexel2D(i32 slot, i32 x, i32 y, f32x4 rgba, i32 mipLevel = 0, i32 layer = 0) {
-		writeTextureTexel(self.requireTexture(slot), x, y, rgba, mipLevel, layer);
-	}
-
-	private SamplerDesc? lookupSampler(i32 samplerSlot) {
-		if (samplerSlot < 0 || samplerSlot >= i32(SW_MAX_BIND_SLOTS)) {
-			return null;
+	/// Stores floats. A texture of whole numbers takes them rounded towards zero.
+	@send public void storeTexel2D(i32 slot, i32 x, i32 y, f32x4 rgba, i32 mipLevel = 0, i32 layer = 0) {
+		SoftwareTextureData tex = self.requireTexture(slot);
+		if (tex.hasTexel(x, y, mipLevel, layer)) {
+			tex.write(tex.texelOffset(x, y, mipLevel, layer), rgba);
 		}
-		return self.samplers[self.boundSamps[i64(samplerSlot)]];
 	}
 
-	public f32x4 sampleTexture1D(i32 textureSlot, i32 samplerSlot, f32 u, f32 lod = 0.0) {
-		return sampleTexture1D(self.requireTexture(textureSlot), self.lookupSampler(samplerSlot), u, lod);
+	/// The bits of a texel of a texture that holds unsigned or, with `isSigned`, signed whole numbers.
+	@send u32x4 loadBits(i32 slot, bool isSigned, i32 x, i32 y, i32 mipLevel, i32 layer) {
+		SoftwareTextureData tex = self.requireTexture(slot);
+		tex.requireIntegers(isSigned);
+		return readIntegerPixel(tex.bytes, tex.nearestTexel(x, y, mipLevel, layer), tex.format);
 	}
 
-	public f32x4 sampleTexture2D(i32 textureSlot, i32 samplerSlot, f32 u, f32 v) {
-		return sampleTexture2D(self.requireTexture(textureSlot), self.lookupSampler(samplerSlot), u, v);
+	@send void storeBits(i32 slot, bool isSigned, i32 x, i32 y, u32x4 bits, i32 mipLevel, i32 layer) {
+		SoftwareTextureData tex = self.requireTexture(slot);
+		tex.requireIntegers(isSigned);
+		if (tex.hasTexel(x, y, mipLevel, layer)) {
+			writeIntegerPixel(tex.bytes, tex.texelOffset(x, y, mipLevel, layer), tex.format, bits);
+		}
 	}
 
-	public f32x4 sampleTexture2DLevel(i32 textureSlot, i32 samplerSlot, f32 u, f32 v, f32 lod, i32 layer = 0) {
-		return sampleTexture2DLevel(self.requireTexture(textureSlot), self.lookupSampler(samplerSlot), u, v, lod, layer);
+	/// A texel of a texture that holds unsigned whole numbers, with all 32 bits of each.
+	@send public u32x4 loadTexelU32(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
+		return self.loadBits(slot, false, x, y, mipLevel, layer);
 	}
 
-	public f32 sampleTexture2DCompare(i32 textureSlot, i32 samplerSlot, f32 u, f32 v, f32 refDepth, f32 lod = 0.0, i32 layer = 0) {
-		return sampleTexture2DCompare(self.requireTexture(textureSlot), self.lookupSampler(samplerSlot), u, v, refDepth, lod, layer);
+	/// A texel of a texture that holds signed whole numbers.
+	@send public i32x4 loadTexelI32(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
+		u32x4 bits = self.loadBits(slot, true, x, y, mipLevel, layer);
+		return i32x4(i32(bits.x), i32(bits.y), i32(bits.z), i32(bits.w));
 	}
 
-	public f32x4 sampleTexture3D(i32 textureSlot, i32 samplerSlot, f32 u, f32 v, f32 w, f32 lod = 0.0) {
-		return sampleTexture3D(self.requireTexture(textureSlot), self.lookupSampler(samplerSlot), u, v, w, lod);
+	/// Stores into a texture that holds unsigned whole numbers.
+	@send public void storeTexelU32(i32 slot, i32 x, i32 y, u32x4 rgba, i32 mipLevel = 0, i32 layer = 0) {
+		self.storeBits(slot, false, x, y, rgba, mipLevel, layer);
 	}
 
-	public f32x4 sampleTextureCube(i32 textureSlot, i32 samplerSlot, f32 dx, f32 dy, f32 dz, f32 lod = 0.0) {
-		return sampleTextureCube(self.requireTexture(textureSlot), self.lookupSampler(samplerSlot), dx, dy, dz, lod);
+	/// Stores into a texture that holds signed whole numbers.
+	@send public void storeTexelI32(i32 slot, i32 x, i32 y, i32x4 rgba, i32 mipLevel = 0, i32 layer = 0) {
+		self.storeBits(slot, true, x, y, u32x4(u32(rgba.x), u32(rgba.y), u32(rgba.z), u32(rgba.w)), mipLevel, layer);
+	}
+
+	@send public f32x4 sampleTexture1D(i32 textureSlot, i32 samplerSlot, f32 u, f32 lod = 0.0) {
+		return sampleSoftware2D(self.requireTexture(textureSlot), self.samplerAt(samplerSlot), u, 0.5, lod, 0);
+	}
+
+	/// Samples level 0. Only a pixel shader knows how fast its coordinates change, and finds the level by itself.
+	@send public f32x4 sampleTexture2D(i32 textureSlot, i32 samplerSlot, f32 u, f32 v) {
+		return sampleSoftware2D(self.requireTexture(textureSlot), self.samplerAt(samplerSlot), u, v, 0.0, 0);
+	}
+
+	@send public f32x4 sampleTexture2DLevel(i32 textureSlot, i32 samplerSlot, f32 u, f32 v, f32 lod, i32 layer = 0) {
+		return sampleSoftware2D(self.requireTexture(textureSlot), self.samplerAt(samplerSlot), u, v, lod, layer);
+	}
+
+	/// Samples the level for coordinates that change by (`duDx`, `dvDx`) from a pixel to the one on its right, and by
+	/// (`duDy`, `dvDy`) to the one below.
+	@send public f32x4 sampleTexture2DGrad(i32 textureSlot, i32 samplerSlot, f32 u, f32 v, f32 duDx, f32 dvDx, f32 duDy, f32 dvDy, i32 layer = 0) {
+		SoftwareTextureData tex = self.requireTexture(textureSlot);
+		return sampleSoftware2D(tex, self.samplerAt(samplerSlot), u, v, softwareLevelOfDetail(f64(duDx) * f64(tex.width), f64(dvDx) * f64(tex.height), f64(duDy) * f64(tex.width), f64(dvDy) * f64(tex.height)), layer);
+	}
+
+	@send public f32 sampleTexture2DCompare(i32 textureSlot, i32 samplerSlot, f32 u, f32 v, f32 refDepth, f32 lod = 0.0, i32 layer = 0) {
+		return compareSoftware2D(self.requireTexture(textureSlot), self.samplerAt(samplerSlot), u, v, refDepth, lod, layer);
+	}
+
+	@send public f32x4 sampleTexture3D(i32 textureSlot, i32 samplerSlot, f32 u, f32 v, f32 w, f32 lod = 0.0) {
+		return sampleSoftware3D(self.requireTexture(textureSlot), self.samplerAt(samplerSlot), u, v, w, lod);
+	}
+
+	@send public f32x4 sampleTextureCube(i32 textureSlot, i32 samplerSlot, f32 dx, f32 dy, f32 dz, f32 lod = 0.0) {
+		return sampleSoftwareCube(self.requireTexture(textureSlot), self.samplerAt(samplerSlot), dx, dy, dz, lod);
 	}
 }
 
 /// Preallocated reusable compute invocation context passed to pure-btrc compute callables.
 public class SoftwareComputeContext {
 	SoftwareResourceTable resources;
-	MemoryRange<f32> sharedF32;
-	MemoryRange<u32> sharedU32;
+	/// The memory that the invocations of a workgroup share. It's 0 when a workgroup begins.
+	public MemoryRange<f32> sharedFloatTile;
+	public MemoryRange<u32> sharedUintTile;
 	i32 gIdX = 0;
 	i32 gIdY = 0;
 	i32 gIdZ = 0;
@@ -361,8 +427,8 @@ public class SoftwareComputeContext {
 
 	SoftwareComputeContext(SoftwareResourceTable resources) {
 		self.resources = resources;
-		self.sharedF32 = MemoryRange.allocate<f32>(SW_SHARED_TILE_FLOATS);
-		self.sharedU32 = MemoryRange.allocate<u32>(SW_SHARED_TILE_U32S);
+		self.sharedFloatTile = MemoryRange.allocate<f32>(SW_SHARED_TILE_FLOATS);
+		self.sharedUintTile = MemoryRange.allocate<u32>(SW_SHARED_TILE_U32S);
 	}
 
 	@inline @realtime @range(min = 0) public i32 globalIdX { get => clampMin0I32(self.gIdX); }
@@ -380,8 +446,6 @@ public class SoftwareComputeContext {
 	@inline @realtime @range(min = 1) public i32 numWorkgroupsX { get => clampMin1I32(self.numWgX); }
 	@inline @realtime @range(min = 1) public i32 numWorkgroupsY { get => clampMin1I32(self.numWgY); }
 	@inline @realtime @range(min = 1) public i32 numWorkgroupsZ { get => clampMin1I32(self.numWgZ); }
-	@inline @realtime public MemoryRange<f32> sharedFloatTile { get => self.sharedF32; }
-	@inline @realtime public MemoryRange<u32> sharedUintTile { get => self.sharedU32; }
 
 	public i64 bufferByteLength(i32 slot) {
 		return self.resources.bufferByteLength(slot);
@@ -434,6 +498,18 @@ public class SoftwareComputeContext {
 	public void storeTexel2D(i32 slot, i32 x, i32 y, f32x4 rgba, i32 mipLevel = 0, i32 layer = 0) {
 		self.resources.storeTexel2D(slot, x, y, rgba, mipLevel, layer);
 	}
+	public u32x4 loadTexelU32(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
+		return self.resources.loadTexelU32(slot, x, y, mipLevel, layer);
+	}
+	public i32x4 loadTexelI32(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
+		return self.resources.loadTexelI32(slot, x, y, mipLevel, layer);
+	}
+	public void storeTexelU32(i32 slot, i32 x, i32 y, u32x4 rgba, i32 mipLevel = 0, i32 layer = 0) {
+		self.resources.storeTexelU32(slot, x, y, rgba, mipLevel, layer);
+	}
+	public void storeTexelI32(i32 slot, i32 x, i32 y, i32x4 rgba, i32 mipLevel = 0, i32 layer = 0) {
+		self.resources.storeTexelI32(slot, x, y, rgba, mipLevel, layer);
+	}
 	public f32x4 sampleTexture1D(i32 texSlot, i32 sampSlot, f32 u, f32 lod = 0.0) {
 		return self.resources.sampleTexture1D(texSlot, sampSlot, u, lod);
 	}
@@ -442,6 +518,9 @@ public class SoftwareComputeContext {
 	}
 	public f32x4 sampleTexture2DLevel(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 lod, i32 layer = 0) {
 		return self.resources.sampleTexture2DLevel(texSlot, sampSlot, u, v, lod, layer);
+	}
+	public f32x4 sampleTexture2DGrad(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 duDx, f32 dvDx, f32 duDy, f32 dvDy, i32 layer = 0) {
+		return self.resources.sampleTexture2DGrad(texSlot, sampSlot, u, v, duDx, dvDx, duDy, dvDy, layer);
 	}
 	public f32 sampleTexture2DCompare(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 refDepth, f32 lod = 0.0, i32 layer = 0) {
 		return self.resources.sampleTexture2DCompare(texSlot, sampSlot, u, v, refDepth, lod, layer);
@@ -501,8 +580,8 @@ class SoftwareComputeRunner {
 				c.wgIdY = gy;
 				for (i32 gx = 0; gx < groupsX; gx += 1) {
 					c.wgIdX = gx;
-					c.sharedF32.fill(0.0);
-					c.sharedU32.fill(0);
+					c.sharedFloatTile.fill(0.0);
+					c.sharedUintTile.fill(0);
 					for (i32 lz = 0; lz < pipe.workgroupZ; lz += 1) {
 						c.lIdZ = lz;
 						c.gIdZ = gz * pipe.workgroupZ + lz;

@@ -13,14 +13,16 @@ class MetalAutoreleaseHelper {
 		self.keyNew = NSString_stringWithUTF8String("new");
 	}
 
-	/// Pushes a fresh `NSAutoreleasePool` on the current thread via `+[NSAutoreleasePool new]`.
-	PoolRef? pushPool() {
+	/// Pushes a fresh `NSAutoreleasePool` on the current thread via `+[NSAutoreleasePool new]`. Whatever lets go of a
+	/// Metal object needs one: Metal's own `dealloc` autoreleases, and without a pool that stays for good.
+	@noThrow PoolRef? pushPool() {
 		PoolClass? cls = self.poolClass;
 		NSString? key = self.keyNew;
-		if (cls == null || key == null) {
+		try {
+			return cls == null || key == null ? null : NSObject_valueForKey(cls, key);
+		} catch (IError ignored) {
 			return null;
 		}
-		return NSObject_valueForKey(cls, key);
 	}
 
 	/// Drains and releases `pool` pushed by `pushPool()` without throwing.
