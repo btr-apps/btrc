@@ -366,8 +366,8 @@ def classify_left_out(cls, fn: RawFunc, p: RawParam, ref: RawTypeRef, pname: str
     if constant:
         check_bind(constant not in cls.unit.macros,
                    f"override '{sym_key}.parameters.{name}' names '{constant}', which no header defines")
-        return BoundParam(pname, "left_out", "", cls._mp("rawPtr"), constant, p.type.raw, "manifest", check="constant",
-                          orig_idx=idx)
+        return BoundParam(pname, "left_out", "", cls._mp("rawPtr"), constant, p.type.raw, "manifest",
+                          check="c_constant", orig_idx=idx)
     if idx in fn.never_null or ref.nullable is False or (
             ref.nullable is None and (ref.in_nonnull_region or ref.sal_dir)):
         raise cls._err(f"parameter '{name}' of '{sym_key}' is never null, so it can't be left out")
