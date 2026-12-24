@@ -92,7 +92,7 @@ irreducible positionField;
 	weak = "{helper.weak} *{name};", weakStart = "",
 	weakLast = "{helper.weakRelease}(object->{name});", weakVisit = "{helper.visitWeak}(object->{name}, cb__, ctx__);",
 	give = "memcpy((float *)(uintptr_t)stage__[1] + 4U * (16U * at__ + {fieldIndex}U), &vertex__->{name}, sizeof vertex__->{name});",
-	take = "memcpy(&vertex__->{name}, (const float *)(uintptr_t)stage__[1] + 4U * {fieldIndex}U, sizeof vertex__->{name});", floatBit = "| 1U << {fieldIndex}", flatBit = "| 1U << {fieldIndex}")
+	take = "memcpy(&vertex__->{name}, (const float *)(uintptr_t)stage__[1] + 4U * {fieldIndex}U, sizeof vertex__->{name});", floatBit = "| 1U << {fieldIndex}", integerBit = "", flatBit = "| 1U << {fieldIndex}")
 @include("stdint.h", "string.h")
 irreducible flatField;
 @when(T, vector)
@@ -110,7 +110,7 @@ irreducible flatField;
 	weak = "{helper.weak} *{name};", weakStart = "",
 	weakLast = "{helper.weakRelease}(object->{name});", weakVisit = "{helper.visitWeak}(object->{name}, cb__, ctx__);",
 	give = "memcpy((float *)(uintptr_t)stage__[1] + 4U * (16U * at__ + {fieldIndex}U), &vertex__->{name}, sizeof vertex__->{name});",
-	take = "memcpy(&vertex__->{name}, (const float *)(uintptr_t)stage__[1] + 4U * {fieldIndex}U, sizeof vertex__->{name});", floatBit = "| 1U << {fieldIndex}", flatBit = "| 1U << {fieldIndex}")
+	take = "memcpy(&vertex__->{name}, (const float *)(uintptr_t)stage__[1] + 4U * {fieldIndex}U, sizeof vertex__->{name});", floatBit = "| 1U << {fieldIndex}", integerBit = "", flatBit = "| 1U << {fieldIndex}")
 @include("stdint.h", "string.h")
 irreducible flatField;
 @emit("{type} {name};", keep = "", last = "", visit = "",

@@ -659,7 +659,7 @@ annotation lazy;
 @on(Variable) @takes(1)
 annotation given;
 
-/// The arguments leave out the parameters whose type is in this category.
+/// The arguments leave out the parameter whose type is in this category. A function has at most one.
 @on(Arguments) @takes(1)
 annotation without;
 
