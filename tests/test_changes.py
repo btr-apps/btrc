@@ -289,7 +289,7 @@ i64 count(IIterable<i32> items) { return items.length; }
                          "if (q.availableRead < v.length) { i64 one = v[q.availableRead]; }",
                          "if (q.availableRead == 1 && v.length == 1) { i64 one = v[q.availableRead - 1]; }"):
                 with self.subTest(ring=ring, code=code):
-                    result = self.program(("",), f"import Library.Core.Pools.{ring};\n"
+                    result = self.program(("",), f"import Library.Core.Concurrency.{ring};\n"
                                           f"@noThrow void read({ring}<i64> q, Vector<i64> v) {{ {code} }}\n", "Gallery", {}).build()
                     self.assertEqual([each.split("error ")[1][:5] for each in result.diagnostics], ["E0136"], result.diagnostics)
 

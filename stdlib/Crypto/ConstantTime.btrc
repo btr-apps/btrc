@@ -60,33 +60,14 @@ public class ConstantTime {
 		return (a ^ diff, b ^ diff);
 	}
 
-	/// Fills `buf` with zeros so that no compiler leaves it out. It allocates nothing, so a destructor can call it.
+	/// `buf.wipe()`. The fence isn't needed any more.
 	@realtime public static void wipeWithFence<T : unsigned>(MemoryRange<T> buf, Atomic<u64> fence) {
-		for (i64 i = 0; i < buf.length; i += 1) {
-			buf[i] = 0;
-		}
-		u64 acc = 0;
-		for (i64 i = 0; i < buf.length; i += 1) {
-			acc |= u64(buf[i]);
-		}
-		fence.set(acc, MemoryOrder.SequentiallyConsistent);
+		buf.wipe();
 	}
 
-	/// Fills `buf` with zeros so that no compiler leaves it out. It makes its own fence, and does without one if there is no memory for it.
-	@noThrow public static void wipe<T : unsigned>(MemoryRange<T> buf) {
-		for (i64 i = 0; i < buf.length; i += 1) {
-			buf[i] = 0;
-		}
-		try {
-			Atomic<u64> fence = Atomic<u64>(0);
-			u64 acc = 0;
-			for (i64 i = 0; i < buf.length; i += 1) {
-				acc |= u64(buf[i]);
-			}
-			fence.set(acc, MemoryOrder.SequentiallyConsistent);
-		} catch (IError e) {
-			// The zeros are written already, and cleaning up goes on.
-		}
+	/// `buf.wipe()`.
+	@realtime public static void wipe<T : unsigned>(MemoryRange<T> buf) {
+		buf.wipe();
 	}
 
 	/// Returns `1` if `lo <= ch <= hi` and `0` otherwise, without branches or lookup tables.

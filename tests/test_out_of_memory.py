@@ -693,7 +693,7 @@ void main() {
 """)
 
     def test_views_that_have_no_room(self):
-        self.prints(["failed true, wrong 0"], "UI", VIEW_IMPORTS, VIEWS + """
+        self.prints(["failed true, wrong 0"], "Geometry UI", VIEW_IMPORTS, VIEWS + """
 class Count { public i64 count = 0; }
 void check(Count wrong, string name, string what) {
 	if (!what.isEmpty) {
@@ -723,10 +723,15 @@ bool isFailingToSet(i64 kind, bool isFirst, i64 at, i64 again, Count wrong) {
 	Function<void()> call = shown.prepare(45);
 	bool hasFailed = false;
 	failAt(at, again);
-	try { call(); } catch (OutOfMemory error) { hasFailed = true; }
+	try {
+		call();
+		shown.show();
+	} catch (OutOfMemory error) { hasFailed = true; }
 	failAt(0);
 	string name = f"view {kind}, first {isFirst}, storage {at}";
-	check(wrong, name, hasFailed ? shown.wrong() : shown.incomplete());
+	// What failed is shown together with the next change of anything.
+	if (hasFailed) { shown.showAgain(); }
+	check(wrong, name, isFirst && hasFailed ? shown.wrong() : shown.incomplete());
 	shown.set(45);
 	check(wrong, f"{name}, then", shown.incomplete());
 	return hasFailed;
