@@ -4,7 +4,7 @@
 //! caller's thread reads them, and other threads turn finished bands into pixels. Where bands begin at a restart marker, or
 //! all coefficients are there already, the threads do all of a band's work.
 
-import Library.Media.{JpegBits, JpegFrame, JpegPixels, JpegReader, JpegScan};
+import Library.Media.{InkTable, JpegBits, JpegFrame, JpegPixels, JpegReader, JpegScan};
 import Library.System.{Sync, WorkScheduler};
 
 /// The most rows of MCUs in a band. Fewer would repeat more work where colors are smoothed downwards, and more take more memory.
@@ -33,6 +33,7 @@ class JpegBandTools {
 class JpegBands {
 	JpegFrame frame;
 	JpegColors colors;
+	InkTable? inks;
 	i64 dim;
 	MemoryRange<u8> out;
 	/// How many rows a band has, and how many bands there are.
@@ -56,9 +57,10 @@ class JpegBands {
 	CondVar changed = CondVar();
 
 	/// For an image with `dim` pixels for every 8 of the file, into `out`.
-	JpegBands(JpegFrame frame, JpegColors colors, i64 dim, MemoryRange<u8> out) {
+	JpegBands(JpegFrame frame, JpegColors colors, InkTable? inks, i64 dim, MemoryRange<u8> out) {
 		self.frame = frame;
 		self.colors = colors;
+		self.inks = inks;
 		self.dim = dim;
 		self.out = out;
 	}
@@ -78,7 +80,7 @@ class JpegBands {
 			self.isDone.push(false);
 		}
 		for (i64 i = 0; i < Math.min(threads, self.count); i += 1) {
-			JpegPixels pixels = JpegPixels(self.frame, self.colors, self.dim, self.out);
+			JpegPixels pixels = JpegPixels(self.frame, self.colors, self.inks, self.dim, self.out);
 			self.tools.push(scan == null ? JpegBandTools(pixels, null, null) : JpegBandTools(pixels, scan.another(), JpegBlocks(self.frame, self.rows + scan.rowStep)));
 		}
 	}
@@ -87,7 +89,7 @@ class JpegBands {
 	void draw(JpegBlocks all, WorkScheduler? workers, WorkPriority priority) {
 		i64 helpers = self.helpers(workers);
 		if (workers == null || helpers == 0) {
-			JpegPixels pixels = JpegPixels(self.frame, self.colors, self.dim, self.out);
+			JpegPixels pixels = JpegPixels(self.frame, self.colors, self.inks, self.dim, self.out);
 			for (i64 row = 0; row < self.frame.mcuRows; row += 1) {
 				pixels.add(all, row);
 			}
@@ -102,7 +104,7 @@ class JpegBands {
 	void decode(JpegScan scan, WorkScheduler? workers, WorkPriority priority) {
 		if (workers == null || self.helpers(workers) == 0) {
 			JpegBlocks blocks = JpegBlocks(self.frame, 1);
-			JpegPixels pixels = JpegPixels(self.frame, self.colors, self.dim, self.out);
+			JpegPixels pixels = JpegPixels(self.frame, self.colors, self.inks, self.dim, self.out);
 			for (i64 row = 0; row < self.frame.mcuRows; row += 1) {
 				blocks.clearFor(row);
 				scan.readInto(blocks);

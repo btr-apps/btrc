@@ -210,7 +210,6 @@ class InkColors(_MediaTestCase):
         point = [(v - black * white) / (1 - black) for v, white in zip(point, D50_XYZ)]
         return tuple(round(255 * srgb_encode(v)) for v in apply(inverse(to_xyz(SRGB)), apply(adapt(D50_XYZ, xyz(D65)), point)))
 
-    @unittest.expectedFailure  # A profile for CMYK is not used, and the colors are `C * K / 255` of the inverted values.
     def test_inks_have_the_colors_of_the_profile(self):
         def squared(inks):
             c, m, y, k = (v / 255 for v in inks)

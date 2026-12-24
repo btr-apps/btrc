@@ -1,0 +1,327 @@
+//! InkTable: the sRGB colors of the four inks of a print (cyan, magenta, yellow and black), from an ICC profile for CMYK.
+//!
+//! Such a profile has a table of measured colors with curves around it. `InkTable` works out its sRGB colors once for a grid of
+//! inks, and every pixel lies between five neighbors in that.
+
+import Library.Core.Bytes.CodecOps;
+import Library.Media.{Color, ColorProfile, ColorTables, IccProfile, ImageHeaders};
+
+const u32 ICC_SPACE_CMYK = 0x434D594B;
+const u32 ICC_SPACE_LAB = 0x4C616220;
+const u32 ICC_TAG_PERCEPTUAL = 0x41324230;
+const u32 ICC_TAG_COLORIMETRIC = 0x41324231;
+const u32 ICC_TYPE_TABLE8 = 0x6D667431;
+const u32 ICC_TYPE_TABLE16 = 0x6D667432;
+const u32 ICC_TYPE_CURVES_AND_TABLE = 0x6D414220;
+/// The largest value of an XYZ number in a profile's tables.
+const f64 ICC_MOST_XYZ = 65535.0 / 32768.0;
+/// The light of the darkest black in a perceptual table of a version 4 profile (ICC.1:2010, 6.3.3).
+const f64 ICC_PERCEPTUAL_BLACK = 0.0034731;
+
+const i64 INK_COUNT = 4;
+/// Every 15th of the 256 values of an ink has a place in the grid.
+const i64 INK_STEP = 15;
+const i64 INK_NODES = 18;
+/// The numbers for a color in the grid are its 8 bits times this, so that 15 parts of them have 11 bits below the point.
+const f64 INK_SCALE = 2048.0 / 15.0;
+const i64 INK_CURVE_STEPS = 1024;
+
+/// The way from inks to colors in one tag of a profile: a curve for each ink, a grid of colors, and then a curve, a matrix with
+/// an offset, and another curve for each of the three values.
+class IccInkTag {
+	Vector<ToneCurve> inkCurves = Vector<ToneCurve>();
+	/// How many places the grid has for each ink, and its values from 0 to 1, those of the last ink next to each other.
+	Vector<i64> sizes = Vector<i64>();
+	MemoryRange<f32> grid = MemoryRange.allocate<f32>(0);
+	Vector<ToneCurve> middleCurves = Vector<ToneCurve>();
+	bool hasMatrix = false;
+	f32x3x3 matrix = f32x3x3(1.0);
+	f32x3 offset = f32x3(0.0);
+	Vector<ToneCurve> lastCurves = Vector<ToneCurve>();
+	/// What a value is multiplied by, so that 0 to 1 are the 0 to 100 of L* and the -128 to 127 of a* and b*.
+	f64 labScale = 1.0;
+
+	IccInkTag(MemoryRange<u8> tag) {
+		if (tag.length < 32 || tag[8] != 4 || tag[9] != 3) {
+			throw FormatError("the table isn't one from four inks to three values");
+		}
+		u32 type = CodecOps.readU32BE(tag, 0);
+		if (type == ICC_TYPE_CURVES_AND_TABLE) {
+			self.readCurvesAndTable(tag);
+		} else if ((type == ICC_TYPE_TABLE8 && tag.length >= 48) || (type == ICC_TYPE_TABLE16 && tag.length >= 52)) {
+			self.readTable(tag, type == ICC_TYPE_TABLE16);
+		} else {
+			throw FormatError("the table has an unknown type or is cut off");
+		}
+	}
+
+	/// Reads a `mft1` or `mft2` tag, whose curves are tables too. Its matrix is for tables that begin with XYZ.
+	private void readTable(MemoryRange<u8> tag, bool isWide) {
+		i64 inputs = isWide ? i64(CodecOps.readU16BE(tag, 48)) : 256;
+		i64 outputs = isWide ? i64(CodecOps.readU16BE(tag, 50)) : 256;
+		i64 size = isWide ? 2 : 1;
+		i64 at = isWide ? 52 : 48;
+		if (inputs < 2 || outputs < 2 || at + (inputs * 4 + outputs * 3) * size > tag.length) {
+			throw FormatError("the curves of the table are cut off");
+		}
+		for (i64 ink = 0; ink < INK_COUNT; ink += 1) {
+			self.inkCurves.push(IccInkTag.curveAt(tag, at, inputs, isWide));
+			self.sizes.push(i64(tag[10]));
+			at += inputs * size;
+		}
+		at = self.readGrid(tag, at, isWide);
+		if (at + outputs * 3 * size > tag.length) {
+			throw FormatError("the curves of the table are cut off");
+		}
+		for (i64 i = 0; i < 3; i += 1) {
+			self.lastCurves.push(IccInkTag.curveAt(tag, at, outputs, isWide));
+			at += outputs * size;
+		}
+		// A L* of 100 is 0xFF00 in 16 bits here, also in a version 4 profile.
+		self.labScale = isWide ? 65535.0 / 65280.0 : 1.0;
+	}
+
+	private static ToneCurve curveAt(MemoryRange<u8> tag, i64 at, i64 count, bool isWide) {
+		MemoryRange<u16> table = MemoryRange.allocate<u16>(count);
+		for (i64 i = 0; i < count; i += 1) {
+			table[i] = isWide ? CodecOps.readU16BE(tag, at + i * 2) : (u16(tag[at + i]) * 257);
+		}
+		return ToneCurve.through(table);
+	}
+
+	/// Reads the colors of the grid and returns where they end.
+	private i64 readGrid(MemoryRange<u8> tag, i64 at, bool isWide) {
+		i64 count = 3;
+		i64 most = (tag.length - at) / (isWide ? 2 : 1);
+		for size in self.sizes {
+			if (size < 2 || count > most / size) {
+				throw FormatError("the grid of the table is cut off");
+			}
+			count *= size;
+		}
+		self.grid = MemoryRange.allocate<f32>(count);
+		for (i64 i = 0; i < count; i += 1) {
+			self.grid[i] = isWide ? (f32(CodecOps.readU16BE(tag, at + i * 2)) / 65535.0) : (f32(tag[at + i]) / 255.0);
+		}
+		return at + count * (isWide ? 2 : 1);
+	}
+
+	/// Reads a `mAB ` tag, whose parts are where it says.
+	private void readCurvesAndTable(MemoryRange<u8> tag) {
+		i64 matrixAt = i64(CodecOps.readU32BE(tag, 16));
+		i64 middleAt = i64(CodecOps.readU32BE(tag, 20));
+		i64 gridAt = i64(CodecOps.readU32BE(tag, 24));
+		self.lastCurves = IccInkTag.curvesAt(tag, i64(CodecOps.readU32BE(tag, 12)), 3);
+		self.middleCurves = IccInkTag.curvesAt(tag, middleAt, 3);
+		self.inkCurves = IccInkTag.curvesAt(tag, i64(CodecOps.readU32BE(tag, 28)), INK_COUNT);
+		if (gridAt < 32 || gridAt + 20 > tag.length || (matrixAt != 0 && matrixAt + 48 > tag.length)) {
+			throw FormatError("a part of the table is missing or cut off");
+		}
+		while (self.inkCurves.length < INK_COUNT) {
+			self.inkCurves.push(ToneCurve.formula(1.0));
+		}
+		if (matrixAt != 0) {
+			self.hasMatrix = true;
+			self.matrix = f32x3x3(IccInkTag.column(tag, matrixAt, 12), IccInkTag.column(tag, matrixAt + 4, 12), IccInkTag.column(tag, matrixAt + 8, 12));
+			self.offset = IccInkTag.column(tag, matrixAt + 36, 4);
+		}
+		for (i64 ink = 0; ink < INK_COUNT; ink += 1) {
+			self.sizes.push(i64(tag[gridAt + ink]));
+		}
+		self.readGrid(tag, gridAt + 20, tag[gridAt + 16] == 2);
+	}
+
+	/// Three numbers of the matrix, `step` bytes apart.
+	private static f32x3 column(MemoryRange<u8> tag, i64 at, i64 step) {
+		return f32x3(f32(CodecOps.readI32BE(tag, at)), f32(CodecOps.readI32BE(tag, at + step)), f32(CodecOps.readI32BE(tag, at + step * 2))) / 65536.0;
+	}
+
+	/// The `count` curves that follow each other at `at`, or none if that is 0.
+	private static Vector<ToneCurve> curvesAt(MemoryRange<u8> tag, i64 at, i64 count) {
+		Vector<ToneCurve> curves = Vector<ToneCurve>(count);
+		i64 start = at;
+		for (i64 i = 0; i < count && at != 0; i += 1) {
+			if (start > tag.length) {
+				throw FormatError("the curves of the table are cut off");
+			}
+			MemoryRange<u8> rest = tag.sliceFrom(start);
+			curves.push(ToneCurve.parse(rest));
+			start += (ToneCurve.sizeOf(rest) + 3) / 4 * 4;
+		}
+		return curves;
+	}
+
+	/// The values of the grid for `INK_NODES` places of each ink, from all of it to none, before the curves and the matrix.
+	MemoryRange<f32> valuesForNodes() {
+		MemoryRange<f32> values = self.grid;
+		for (i64 ink = 0; ink < INK_COUNT; ink += 1) {
+			values = self.spread(values, ink);
+		}
+		return values;
+	}
+
+	/// Replaces the places of `ink` in the grid `values` with `INK_NODES` ones. The inks before it have as many already.
+	private MemoryRange<f32> spread(MemoryRange<f32> values, i64 ink) {
+		i64 last = self.sizes[ink] - 1;
+		i64 inner = 3;
+		for (i64 after = ink + 1; after < INK_COUNT; after += 1) {
+			inner *= self.sizes[after];
+		}
+		i64 outer = values.length / inner / (last + 1);
+		MemoryRange<f32> out = MemoryRange.allocate<f32>(outer * INK_NODES * inner);
+		for (i64 node = 0; node < INK_NODES; node += 1) {
+			f64 place = Math.clamp(self.inkCurves[ink].toLinear(1.0 - f64(node) / f64(INK_NODES - 1)), 0.0, 1.0) * f64(last);
+			i64 low = Math.min(i64(Math.floor(place)), last - 1);
+			f32 share = f32(place - f64(low));
+			for (i64 block = 0; block < outer; block += 1) {
+				i64 at = (block * (last + 1) + low) * inner;
+				i64 to = (block * INK_NODES + node) * inner;
+				for (i64 i = 0; i < inner; i += 1) {
+					out[to + i] = values[at + i] * (1.0 - share) + values[at + inner + i] * share;
+				}
+			}
+		}
+		return out;
+	}
+
+	/// Takes `values`, three for each color, through the curves and the matrix after the grid.
+	void finish(MemoryRange<f32> values) {
+		IccInkTag.bend(values, self.middleCurves);
+		if (self.hasMatrix) {
+			f32x3x3 matrix = self.matrix;
+			f32x3 offset = self.offset;
+			for (i64 i = 0; i + 2 < values.length; i += 3) {
+				f32x3 v = matrix * f32x3(values[i], values[i + 1], values[i + 2]) + offset;
+				values[i] = v.x;
+				values[i + 1] = v.y;
+				values[i + 2] = v.z;
+			}
+		}
+		IccInkTag.bend(values, self.lastCurves);
+	}
+
+	/// Takes each of the three values of all colors through its curve. No curves change nothing.
+	private static void bend(MemoryRange<f32> values, Vector<ToneCurve> curves) {
+		for (i64 channel = 0; channel < curves.length; channel += 1) {
+			MemoryRange<u16> table = curves[channel].asTable();
+			i64 last = table.length - 1;
+			for (i64 i = channel; i < values.length; i += 3) {
+				f32 place = Math.clamp(values[i], f32(0.0), f32(1.0)) * f32(last);
+				i64 low = Math.min(i64(place), last - 1);
+				f32 share = place - f32(low);
+				values[i] = (f32(table[low]) * (1.0 - share) + f32(table[low + 1]) * share) / 65535.0;
+			}
+		}
+	}
+}
+
+/// The sRGB colors for a grid of the light that each ink lets through, which is how JPEGs store them: 255 is no ink.
+class InkTable {
+	/// The colors, those for the values of black next to each other.
+	MemoryRange<u16> colors = MemoryRange.allocate<u16>(INK_NODES * INK_NODES * INK_NODES * INK_NODES * 3);
+
+	private InkTable(IccInkTag tag, bool isLab, f64 black) {
+		f32x3 white = iccWhite();
+		f32x3 daylight = xyzOfChromaticity(colorSpaceChromaticity(ColorSpace.SRGB, 6), colorSpaceChromaticity(ColorSpace.SRGB, 7));
+		f32x3x3 toLinear = Color.matrixFromXyzD65(ColorSpace.SRGB) * Color.bradfordAdapt(white, daylight);
+		f32 scale = isLab ? f32(tag.labScale) : f32(ICC_MOST_XYZ);
+		MemoryRange<f32> values = tag.valuesForNodes();
+		tag.finish(values);
+		// The curve of sRGB by the square root of the light, which makes it almost straight.
+		MemoryRange<f32> curve = MemoryRange.allocate<f32>(INK_CURVE_STEPS + 1);
+		for (i64 i = 0; i < curve.length; i += 1) {
+			f64 root = f64(i) / f64(INK_CURVE_STEPS);
+			curve[i] = f32(Color.linearToSrgb(root * root) * 255.0 * INK_SCALE);
+		}
+		MemoryRange<u16> colors = self.colors;
+		for (i64 i = 0; i + 2 < values.length && i + 2 < colors.length; i += 3) {
+			f32x3 v = f32x3(values[i], values[i + 1], values[i + 2]) * scale;
+			f32x3 xyz = isLab ? (InkTable.lightOfLab(v) * white) : v;
+			f32x3 linear = toLinear * ((xyz - white * f32(black)) / f32(1.0 - black));
+			colors[i] = InkTable.stored(curve, linear.x);
+			colors[i + 1] = InkTable.stored(curve, linear.y);
+			colors[i + 2] = InkTable.stored(curve, linear.z);
+		}
+	}
+
+	private static u16 stored(MemoryRange<f32> curve, f32 linear) {
+		f32 place = f32(Math.sqrt(f64(Math.clamp(linear, f32(0.0), f32(1.0)))) * f64(INK_CURVE_STEPS));
+		i64 low = Math.min(i64(place), curve.length - 2);
+		f32 share = place - f32(low);
+		return u16(curve[low] * (1.0 - share) + curve[low + 1] * share + 0.5);
+	}
+
+	/// The XYZ, as parts of white's, of L*, a* and b*, whose ranges are 0 to 1 here.
+	private static f32x3 lightOfLab(f32x3 v) {
+		f32 y = (v.x * 100.0 + 16.0) / 116.0;
+		return f32x3(InkTable.lightOf(y + (v.y * 255.0 - 128.0) / 500.0), InkTable.lightOf(y), InkTable.lightOf(y - (v.z * 255.0 - 128.0) / 200.0));
+	}
+
+	/// The inverse of the cube root in L*a*b*, which is a straight line near black.
+	private static f32 lightOf(f32 v) {
+		return v > 6.0 / 29.0 ? (v * v * v) : ((v - 4.0 / 29.0) * (108.0 / 841.0));
+	}
+
+	/// The colors of the profile, or `null` if it isn't one for CMYK or can't be read.
+	static InkTable? fromIcc(MemoryRange<u8> bytes) {
+		try {
+			IccProfile icc = IccProfile.parse(bytes);
+			MemoryRange<u8>? perceptual = icc.tagBytes(ICC_TAG_PERCEPTUAL);
+			MemoryRange<u8>? tag = perceptual == null ? icc.tagBytes(ICC_TAG_COLORIMETRIC) : perceptual;
+			if (tag == null || icc.header.colorSpace != ICC_SPACE_CMYK || (icc.header.pcs != ICC_SPACE_LAB && icc.header.pcs != ICC_TYPE_XYZ)) {
+				return null;
+			}
+			bool hasBlack = perceptual != null && icc.header.version >= 0x04000000;
+			return InkTable(IccInkTag(tag), icc.header.pcs == ICC_SPACE_LAB, hasBlack ? ICC_PERCEPTUAL_BLACK : 0.0);
+		} catch (FormatError damaged) {
+			return null;
+		}
+	}
+
+	/// Replaces the first three values of `width` pixels from `at` on in `out`, the light that cyan, magenta and yellow let
+	/// through, with the sRGB colors that they give with the values of black from `blackAt` on.
+	@send void convert(MemoryRange<u8> out, i64 at, MemoryRange<u8> black, i64 blackAt, i64 width) {
+		MemoryRange<u16> colors = self.colors;
+		for (i64 x = 0; x < width; x += 1) {
+			i64 c = i64(out[at + x * 4]);
+			i64 m = i64(out[at + x * 4 + 1]);
+			i64 y = i64(out[at + x * 4 + 2]);
+			i64 k = i64(black[blackAt + x]);
+			i64 lowC = Math.min(c / INK_STEP, INK_NODES - 2);
+			i64 lowM = Math.min(m / INK_STEP, INK_NODES - 2);
+			i64 lowY = Math.min(y / INK_STEP, INK_NODES - 2);
+			i64 lowK = Math.min(k / INK_STEP, INK_NODES - 2);
+			i64 node = (((lowC * INK_NODES + lowM) * INK_NODES + lowY) * INK_NODES + lowK) * 3;
+			// How far each ink is from its lower place, above the way to the next one. Sorted from the farthest on, they lead
+			// through the five neighbors.
+			i64 a = ((c - lowC * INK_STEP) << 32) + INK_NODES * INK_NODES * INK_NODES * 3;
+			i64 b = ((m - lowM * INK_STEP) << 32) + INK_NODES * INK_NODES * 3;
+			i64 d = ((y - lowY * INK_STEP) << 32) + INK_NODES * 3;
+			i64 e = ((k - lowK * INK_STEP) << 32) + 3;
+			i64 ab = Math.max(a, b);
+			i64 ba = Math.min(a, b);
+			i64 de = Math.max(d, e);
+			i64 ed = Math.min(d, e);
+			i64 first = Math.max(ab, de);
+			i64 last = Math.min(ba, ed);
+			i64 inner = Math.min(ab, de);
+			i64 other = Math.max(ba, ed);
+			i64 second = Math.max(inner, other);
+			i64 third = Math.min(inner, other);
+			i64 way = 0xFFFFFFFF;
+			i64 node1 = node + (first & way);
+			i64 node2 = node1 + (second & way);
+			i64 node3 = node2 + (third & way);
+			i64 node4 = node3 + (last & way);
+			i32 share0 = i32(INK_STEP - (first >> 32));
+			i32 share1 = i32((first >> 32) - (second >> 32));
+			i32 share2 = i32((second >> 32) - (third >> 32));
+			i32 share3 = i32((third >> 32) - (last >> 32));
+			i32 share4 = i32(last >> 32);
+			for (i64 i = 0; i < 3; i += 1) {
+				i32 sum = i32(colors[node + i]) * share0 + i32(colors[node1 + i]) * share1 + i32(colors[node2 + i]) * share2 + i32(colors[node3 + i]) * share3 + i32(colors[node4 + i]) * share4;
+				out[at + x * 4 + i] = u8((sum + 1024) >> 11);
+			}
+		}
+	}
+}

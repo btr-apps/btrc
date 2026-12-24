@@ -69,6 +69,11 @@ class ToneCurve {
 		return ToneCurve(gamma, a, b, c, d, e, f, MemoryRange.allocate<u16>(0));
 	}
 
+	/// A curve through the values of `table`, which are spaced evenly.
+	static ToneCurve through(MemoryRange<u16> table) {
+		return ToneCurve(1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, table);
+	}
+
 	/// The curve of `transfer`, or `null` for one that isn't a power with a straight start.
 	static ToneCurve? of(TransferFunction transfer) {
 		switch (transfer) {
@@ -89,6 +94,11 @@ class ToneCurve {
 
 	private static f64 readFixed(MemoryRange<u8> tag, i64 offset) {
 		return f64(CodecOps.readI32BE(tag, offset)) / 65536.0;
+	}
+
+	/// How many numbers a formula of this kind has, or 0 if there is none.
+	private static i64 numbersOf(u16 kind) {
+		return kind == 0 ? 1 : (kind < 4 ? i64(kind) + 2 : (kind == 4 ? 7 : 0));
 	}
 
 	/// Reads a `curv` or `para` tag.
@@ -112,19 +122,19 @@ class ToneCurve {
 			for (i64 i = 0; i < count; i += 1) {
 				table[i] = CodecOps.readU16BE(tag, 12 + i * 2);
 			}
-			return ToneCurve(1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, table);
+			return ToneCurve.through(table);
 		}
 		if (type != ICC_TYPE_FORMULA) {
 			throw FormatError("ICC curve has an unknown type");
 		}
 		u16 kind = CodecOps.readU16BE(tag, 8);
-		Vector<i64> counts = [1, 3, 4, 5, 7];
-		if (kind > 4 || tag.length < 12 + counts[i64(kind)] * 4) {
+		i64 count = ToneCurve.numbersOf(kind);
+		if (count == 0 || tag.length < 12 + count * 4) {
 			throw FormatError("ICC curve is truncated or has an unknown formula");
 		}
 		Vector<f64> p = Vector<f64>(7);
 		p.resize(7, 0.0);
-		for (i64 i = 0; i < counts[i64(kind)]; i += 1) {
+		for (i64 i = 0; i < count; i += 1) {
 			p[i] = ToneCurve.readFixed(tag, 12 + i * 4);
 		}
 		if (kind == 0) {
@@ -137,6 +147,26 @@ class ToneCurve {
 			throw FormatError("ICC curve divides by zero");
 		}
 		return ToneCurve.formula(p[0], p[1], p[2], 0.0, -p[2] / p[1], p[3], p[3]);
+	}
+
+	/// How many bytes the `curv` or `para` tag at the start of `tag` takes, which `parse` accepted.
+	static i64 sizeOf(MemoryRange<u8> tag) {
+		if (CodecOps.readU32BE(tag, 0) == ICC_TYPE_CURVE) {
+			return 12 + i64(CodecOps.readU32BE(tag, 8)) * 2;
+		}
+		return 12 + ToneCurve.numbersOf(CodecOps.readU16BE(tag, 8)) * 4;
+	}
+
+	/// The table of this curve, or one of a formula from 0 to 1.
+	MemoryRange<u16> asTable() {
+		if (self.table.length > 1) {
+			return self.table;
+		}
+		MemoryRange<u16> table = MemoryRange.allocate<u16>(4097);
+		for (i64 i = 0; i < table.length; i += 1) {
+			table[i] = u16(Math.round(Math.clamp(self.toLinear(f64(i) / f64(table.length - 1)), 0.0, 1.0) * 65535.0));
+		}
+		return table;
 	}
 
 	/// The linear light of a stored value. A formula goes on beyond 0 to 1, below 0 as its mirror image; a table ends there.

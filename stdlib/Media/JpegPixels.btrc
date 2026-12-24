@@ -3,7 +3,7 @@
 //! A component with half as many samples as the image is smoothed between them, as libjpeg does by default: a pixel gets
 //! three quarters of the nearest sample and one quarter of the next one, on each side.
 
-import Library.Media.{JpegBits, JpegFrame, JpegTransform};
+import Library.Media.{InkTable, JpegBits, JpegFrame, JpegTransform};
 
 const u8 JPEG_ALPHA_OPAQUE = 255;
 /// How the colors of YCbCr follow from its two differences, times 65536 (ITU-R BT.601).
@@ -197,6 +197,8 @@ class JpegPixels {
 	/// How many lines of pixels a row of MCUs has.
 	i64 mcuHeight;
 	JpegColors colors;
+	/// The colors of the inks of a CMYK image, if its profile has them.
+	InkTable? inks;
 	Vector<JpegPlane> planes = Vector<JpegPlane>();
 	/// Whether the last line of a row of MCUs depends on the next row, because a component is smoothed downwards.
 	bool isLineBehind = false;
@@ -204,13 +206,14 @@ class JpegPixels {
 	i64 nextRow = 0;
 
 	/// For an image with `dim` pixels for every 8 of the file, into `out`.
-	JpegPixels(JpegFrame frame, JpegColors colors, i64 dim, MemoryRange<u8> out) {
+	JpegPixels(JpegFrame frame, JpegColors colors, InkTable? inks, i64 dim, MemoryRange<u8> out) {
 		self.out = out;
 		self.width = jpegReducedSize(frame.width, dim);
 		self.height = jpegReducedSize(frame.height, dim);
 		self.mcuRows = frame.mcuRows;
 		self.mcuHeight = frame.maxV * dim;
 		self.colors = colors;
+		self.inks = inks;
 		for (i64 i = 0; i < frame.components.length; i += 1) {
 			JpegComponent component = frame.components[i];
 			MemoryRange<i32>? quant = component.quant;
@@ -327,7 +330,8 @@ class JpegPixels {
 		}
 	}
 
-	/// Multiplies the colors of a line, which are how much light each ink lets through, with what the black ink does.
+	/// Gives the colors of a line, which are how much light each ink lets through, the colors that they have with the black ink:
+	/// those of the profile, or else the light that both let through.
 	@send private void darken(i64 to, JpegPlane black) {
 		MemoryRange<u8> out = self.out;
 		MemoryRange<u8> ks = black.line;
@@ -335,6 +339,11 @@ class JpegPixels {
 		i64 width = self.width;
 		if (width < 0 || width > JPEG_MAX_SIDE || to < 0 || to > out.length - width * 4 || k0 < 0 || k0 > ks.length - width) {
 			throw IndexError(to, out.length);
+		}
+		InkTable? inks = self.inks;
+		if (inks != null) {
+			inks.convert(out, to, ks, k0, width);
+			return;
 		}
 		for (i64 x = 0; x < width; x += 1) {
 			i32 k = i32(ks[k0 + x]);

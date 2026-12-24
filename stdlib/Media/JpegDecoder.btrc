@@ -2,7 +2,7 @@
 //! full or reduced size, and lossless ones (`SOF3`) to their samples.
 
 import Library.Core.Bytes.{Bytes, CodecOps};
-import Library.Media.{ColorProfile, ColorTables, Exif, ExifTables, Image, ImageHeaders, JpegBands, JpegBits, JpegFrame, JpegLossless, JpegPixels, JpegReader, JpegScan, JpegTables, PixelTables};
+import Library.Media.{ColorProfile, ColorTables, Exif, ExifTables, Image, ImageHeaders, InkTable, JpegBands, JpegBits, JpegFrame, JpegLossless, JpegPixels, JpegReader, JpegScan, JpegTables, PixelTables};
 import Library.System.WorkScheduler;
 
 const u8 JPEG_SOF1 = 0xC1;
@@ -386,6 +386,12 @@ class JpegDecoder {
 		return null;
 	}
 
+	/// The colors of the inks of a CMYK image, or `null` if the file has no profile for them that can be read.
+	private InkTable? inks(JpegFrame frame) {
+		MemoryRange<u8>? icc = frame.components.length == 4 ? self.iccProfile() : null;
+		return icc == null ? null : InkTable.fromIcc(icc);
+	}
+
 	/// Decodes a lossless image to its samples, in at most `maxBytes` bytes.
 	JpegSamples decodeLossless(i64 maxBytes) {
 		JpegFrame? found = self.nextScan() ? self.frame : null;
@@ -468,10 +474,10 @@ class JpegDecoder {
 		ImageBuffer image = ImageBuffer.allocateRGBA8(jpegReducedSize(frame.width, dim), jpegReducedSize(frame.height, dim), ColorSpace.SRGB, maxBytes);
 		if (!self.isProgressive && self.header.parts.length == frame.components.length) {
 			JpegScan scan = self.startScan(frame);
-			JpegBands(frame, self.storedColors(frame), dim, image.bytes).decode(scan, workers, priority);
+			JpegBands(frame, self.storedColors(frame), self.inks(frame), dim, image.bytes).decode(scan, workers, priority);
 		} else {
 			JpegBlocks blocks = self.collect(frame, dim, maxBytes);
-			JpegBands(frame, self.storedColors(frame), dim, image.bytes).draw(blocks, workers, priority);
+			JpegBands(frame, self.storedColors(frame), self.inks(frame), dim, image.bytes).draw(blocks, workers, priority);
 		}
 		ColorProfile? colors = frame.components.length == 4 ? null : self.colors();
 		image.oriented(ExifReader.orientationOf(self.exifPayload));
