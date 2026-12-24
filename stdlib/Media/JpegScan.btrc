@@ -1,0 +1,306 @@
+//! JpegScan: reads the coefficients of one scan, all of them at once or what a progressive JPEG has in it (ISO/IEC 10918-1,
+//! annexes F and G).
+
+import Library.Media.{JpegBits, JpegFrame, JpegReader, JpegTables};
+
+const i32 JPEG_MAX_DC_SIZE = 11;
+const i32 JPEG_MAX_AC_SIZE = 10;
+const i32 JPEG_MAX_PROGRESSIVE_AC_SIZE = 14;
+const i32 JPEG_MAX_SHIFT = 13;
+/// A run of this many zeros without a number after it.
+const i64 JPEG_LONG_RUN = 16;
+
+/// What a scan has of each block.
+enum JpegScanKind : u8 { Whole = 0, FirstDc = 1, RefineDc = 2, FirstAc = 3, RefineAc = 4 }
+
+/// A component in a scan.
+class JpegScanPart {
+	JpegComponent component;
+	JpegHuffDecTable dcTable;
+	JpegHuffDecTable acTable;
+	/// The first coefficient of its last block, which the next one is relative to.
+	i64 lastDc = 0;
+
+	JpegScanPart(JpegComponent component, JpegHuffDecTable dcTable, JpegHuffDecTable acTable) {
+		self.component = component;
+		self.dcTable = dcTable;
+		self.acTable = acTable;
+	}
+}
+
+/// What the header of a scan says.
+class JpegScanHeader {
+	Vector<JpegScanPart> parts = Vector<JpegScanPart>();
+	/// Which coefficients it has, in zigzag order.
+	i64 first = 0;
+	i64 last = 0;
+	/// How many low bits of them were missing before the scan, times 16, and how many are after it.
+	i64 approximation = 0;
+	/// How many MCUs there are from one restart marker to the next, or 0.
+	i64 restartInterval = 0;
+}
+
+/// One scan being read, a row at a time.
+class JpegScan {
+	JpegScanKind kind;
+	/// The first coefficient that it has, the one after the last, and how many low bits of them are missing.
+	i64 first;
+	i64 end;
+	i32 shift;
+	Vector<JpegScanPart> parts;
+	/// How many MCUs a row has, and how many rows there are. In a scan of one component an MCU is one of its own blocks.
+	i64 columns;
+	i64 rows;
+	JpegBitReader reader;
+	i64 restartInterval;
+	i64 untilRestart;
+	/// How many blocks still have nothing more in this scan.
+	i64 emptyBlocks = 0;
+	/// The place in a block of each coefficient in zigzag order.
+	MemoryRange<u8> order = MemoryRange.allocate<u8>(JPEG_BLOCK_SIZE);
+
+	JpegScan(JpegFrame frame, JpegScanHeader header, bool isProgressive, JpegBitReader reader) {
+		Vector<JpegScanPart> parts = header.parts;
+		self.kind = JpegScan.kindOf(header, isProgressive);
+		self.first = Math.max(header.first, 1);
+		self.end = header.last + 1;
+		self.shift = i32(header.approximation & 15);
+		self.parts = parts;
+		bool isSingle = parts.length == 1;
+		self.columns = isSingle ? parts[0].component.ownBlocksPerRow : frame.mcuColumns;
+		self.rows = isSingle ? parts[0].component.ownBlockRows : frame.mcuRows;
+		self.reader = reader;
+		self.restartInterval = header.restartInterval;
+		self.untilRestart = header.restartInterval;
+		for (i64 i = 0; i < JPEG_BLOCK_SIZE; i += 1) {
+			self.order[i] = u8(jpegZigzagNatural(i));
+		}
+	}
+
+	private static JpegScanKind kindOf(JpegScanHeader header, bool isProgressive) {
+		i64 first = header.first;
+		i64 last = header.last;
+		i64 high = header.approximation >> 4;
+		i64 low = header.approximation & 15;
+		if (!isProgressive) {
+			if (first != 0 || last != JPEG_BLOCK_SIZE - 1 || header.approximation != 0) {
+				throw FormatError("JPEG: invalid SOS spectral selection for baseline DCT");
+			}
+			return JpegScanKind.Whole;
+		}
+		if (last < first || last >= JPEG_BLOCK_SIZE) {
+			throw FormatError("JPEG: invalid progressive spectral selection range Ss..Se");
+		}
+		if (high > i64(JPEG_MAX_SHIFT) || low > i64(JPEG_MAX_SHIFT) || (high > 0 && high != low + 1)) {
+			throw FormatError("JPEG: invalid progressive successive approximation bit position");
+		}
+		if (first == 0) {
+			if (last != 0) {
+				throw FormatError("JPEG: progressive DC scan must have Se == 0");
+			}
+			return high == 0 ? JpegScanKind.FirstDc : JpegScanKind.RefineDc;
+		}
+		if (header.parts.length != 1) {
+			throw FormatError("JPEG: progressive AC scan must contain exactly 1 component");
+		}
+		return high == 0 ? JpegScanKind.FirstAc : JpegScanKind.RefineAc;
+	}
+
+	/// How many blocks the scan goes over.
+	i64 blockCount { get {
+		i64 perMcu = self.parts.length == 1 ? 1 : 0;
+		if (perMcu == 0) {
+			for part in self.parts {
+				perMcu += part.component.hSamp * part.component.vSamp;
+			}
+		}
+		return self.columns * self.rows * perMcu;
+	} }
+
+	/// Reads the row `row` of the scan into the coefficients of its components.
+	void readRow(i64 row) {
+		bool isSingle = self.parts.length == 1;
+		for (i64 column = 0; column < self.columns; column += 1) {
+			if (self.restartInterval > 0) {
+				if (self.untilRestart == 0) {
+					self.restart();
+				}
+				self.untilRestart -= 1;
+			}
+			if (isSingle) {
+				JpegScanPart part = self.parts[0];
+				JpegComponent component = part.component;
+				self.readBlock(part, component, ((row - component.firstRow * component.vSamp) * component.blocksPerRow + column) * JPEG_BLOCK_SIZE);
+				continue;
+			}
+			for (i64 i = 0; i < self.parts.length; i += 1) {
+				JpegScanPart part = self.parts[i];
+				JpegComponent component = part.component;
+				for (i64 y = 0; y < component.vSamp; y += 1) {
+					i64 start = ((row - component.firstRow) * component.vSamp + y) * component.blocksPerRow + column * component.hSamp;
+					for (i64 x = 0; x < component.hSamp; x += 1) {
+						self.readBlock(part, component, (start + x) * JPEG_BLOCK_SIZE);
+					}
+				}
+			}
+		}
+		self.reader.requireData();
+	}
+
+	private void restart() {
+		self.reader.restart();
+		self.untilRestart = self.restartInterval;
+		self.emptyBlocks = 0;
+		for part in self.parts {
+			part.lastDc = 0;
+		}
+	}
+
+	private void readBlock(JpegScanPart part, JpegComponent component, i64 at) {
+		MemoryRange<i16> coeffs = component.coeffs;
+		if (at < 0 || at > coeffs.length - JPEG_BLOCK_SIZE) {
+			throw IndexError(at, coeffs.length);
+		}
+		switch (self.kind) {
+			case JpegScanKind.Whole:
+				part.lastDc += i64(self.reader.takeDifference(part.dcTable, JPEG_MAX_DC_SIZE));
+				coeffs[at] = i16(part.lastDc);
+				self.readNumbers(part.acTable, coeffs, at);
+			case JpegScanKind.FirstDc:
+				part.lastDc += i64(self.reader.takeDifference(part.dcTable, JPEG_MAX_DC_SIZE));
+				coeffs[at] = i16(part.lastDc << i64(self.shift));
+			case JpegScanKind.RefineDc:
+				coeffs[at] |= i16(self.reader.take(1) << self.shift);
+			case JpegScanKind.FirstAc:
+				if (self.emptyBlocks > 0) {
+					self.emptyBlocks -= 1;
+				} else {
+					self.readNumbers(part.acTable, coeffs, at);
+				}
+			default:
+				self.refineNumbers(part.acTable, coeffs, at);
+		}
+	}
+
+	/// Reads the numbers of a block after its first one: all of them, or those from `first` to `last` of a progressive scan.
+	private void readNumbers(JpegHuffDecTable table, MemoryRange<i16> coeffs, i64 at) {
+		MemoryRange<i32> lookup = table.lookup;
+		MemoryRange<u8> order = self.order;
+		MemoryRange<u8> data = self.reader.data;
+		if (at < 0 || at > coeffs.length - JPEG_BLOCK_SIZE || lookup.length < JPEG_LOOKUP_SIZE || order.length < JPEG_BLOCK_SIZE) {
+			throw IndexError(at, coeffs.length);
+		}
+		bool isProgressive = self.kind != JpegScanKind.Whole;
+		i32 largest = isProgressive ? JPEG_MAX_PROGRESSIVE_AC_SIZE : JPEG_MAX_AC_SIZE;
+		i32 shift = self.shift;
+		i64 end = self.end;
+		JpegBitWindow window = self.reader.window;
+		i64 k = self.first;
+		while (k < end) {
+			if (window.count < JPEG_SYMBOL_BITS) {
+				window.refill(data);
+			}
+			i32 entry = lookup[i64(window.bits >> u64(64 - JPEG_LOOKUP_BITS))];
+			if (entry == 0) {
+				entry = table.findLong(window.bits);
+			}
+			window.drop(i64(entry & JPEG_ENTRY_BITS));
+			i64 run = i64((entry >> JPEG_ENTRY_RUN) & 15);
+			i32 number = entry >> JPEG_ENTRY_NUMBER;
+			if ((entry & JPEG_ENTRY_HAS_NUMBER) == 0) {
+				i32 size = (entry >> JPEG_ENTRY_SYMBOL) & 15;
+				if (size == 0) {
+					if (run == JPEG_LONG_RUN - 1) {
+						k += JPEG_LONG_RUN;
+						if (k > end) {
+							throw FormatError("JPEG: a run of zeros goes past the end of its block");
+						}
+						continue;
+					}
+					if (isProgressive) {
+						self.emptyBlocks = (1 << run) + i64(window.peek(run)) - 1;
+						window.drop(run);
+					} else if (run != 0) {
+						throw FormatError("JPEG: invalid AC symbol with zero magnitude");
+					}
+					break;
+				}
+				if (size > largest) {
+					throw FormatError(f"JPEG: a coefficient has {size} bits, and at most {largest} are allowed");
+				}
+				number = jpegNumber(window.peek(i64(size)), size);
+				window.drop(i64(size));
+			}
+			k += run;
+			if (k >= end) {
+				throw FormatError("JPEG: a coefficient is past the end of its block");
+			}
+			coeffs[at + i64(order[k] & 63)] = i16(number << shift);
+			k += 1;
+		}
+		self.reader.window = window;
+		self.reader.requireData();
+	}
+
+	/// Reads the next bit of the numbers of a block that are already there, and the numbers that begin with this bit.
+	private void refineNumbers(JpegHuffDecTable table, MemoryRange<i16> coeffs, i64 at) {
+		JpegBitReader reader = self.reader;
+		i32 bit = 1 << self.shift;
+		i64 end = self.end;
+		i64 k = self.first;
+		if (self.emptyBlocks > 0) {
+			self.emptyBlocks -= 1;
+			self.refineRun(coeffs, at, k, end, JPEG_BLOCK_SIZE);
+			return;
+		}
+		while (k < end) {
+			i32 entry = reader.takeEntry(table);
+			i64 run = i64((entry >> JPEG_ENTRY_RUN) & 15);
+			i32 size = (entry >> JPEG_ENTRY_SYMBOL) & 15;
+			i32 number = 0;
+			if (size > 1) {
+				throw FormatError("JPEG: progressive AC refine non-zero magnitude must have size 1");
+			}
+			if (size == 1) {
+				bool isPositive = (entry & JPEG_ENTRY_HAS_NUMBER) != 0 ? entry >> JPEG_ENTRY_NUMBER > 0 : reader.take(1) != 0;
+				number = isPositive ? bit : -bit;
+			} else if (run < JPEG_LONG_RUN - 1) {
+				// This block and more of them have no new numbers from here on.
+				self.emptyBlocks = (1 << run) - 1;
+				if (run > 0) {
+					self.emptyBlocks += i64(reader.take(run));
+				}
+				self.refineRun(coeffs, at, k, end, JPEG_BLOCK_SIZE);
+				return;
+			}
+			k = self.refineRun(coeffs, at, k, end, run);
+			if (k >= end) {
+				throw FormatError("JPEG: a new coefficient is past the end of its block");
+			}
+			if (number != 0) {
+				coeffs[at + i64(self.order[k])] = i16(number);
+			}
+			k += 1;
+		}
+	}
+
+	/// Refines the numbers from `from` on until it has passed `zeros` coefficients that are still 0 and is at another one, and
+	/// returns the place of that. Without one it returns `end`.
+	private i64 refineRun(MemoryRange<i16> coeffs, i64 at, i64 from, i64 end, i64 zeros) {
+		i32 bit = 1 << self.shift;
+		i64 left = zeros;
+		for (i64 k = from; k < end; k += 1) {
+			i64 place = at + i64(self.order[k]);
+			i32 number = i32(coeffs[place]);
+			if (number == 0) {
+				if (left == 0) {
+					return k;
+				}
+				left -= 1;
+			} else if (self.reader.take(1) != 0 && (number & bit) == 0) {
+				coeffs[place] = i16(number > 0 ? (number + bit) : (number - bit));
+			}
+		}
+		return end;
+	}
+}

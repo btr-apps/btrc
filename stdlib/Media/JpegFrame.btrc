@@ -1,0 +1,83 @@
+//! JpegFrame: the size of a JPEG's image, its components, and where their coefficients are kept.
+
+import Library.Media.JpegBits;
+
+/// One component of the image, such as its luminance.
+class JpegComponent {
+	u8 id;
+	/// Its place among the components.
+	i64 index = 0;
+	/// How many blocks an MCU (minimum coded unit) has of it on each side.
+	i64 hSamp;
+	i64 vSamp;
+	i64 quantId;
+	/// The quantization table that was there when the first scan of the component began.
+	MemoryRange<i32>? quant = null;
+	/// How many blocks a row of MCUs has of it, and how many it needs itself on each side.
+	i64 blocksPerRow = 0;
+	i64 ownBlocksPerRow = 0;
+	i64 ownBlockRows = 0;
+	/// The coefficients of its blocks, 64 each in natural order, for the rows of MCUs from `firstRow` on.
+	MemoryRange<i16> coeffs = MemoryRange.allocate<i16>(0);
+	i64 firstRow = 0;
+
+	JpegComponent(u8 id, i64 hSamp, i64 vSamp, i64 quantId) {
+		self.id = id;
+		self.hSamp = hSamp;
+		self.vSamp = vSamp;
+		self.quantId = quantId;
+	}
+}
+
+/// The image of a JPEG, as its frame header describes it.
+class JpegFrame {
+	i64 width;
+	i64 height;
+	/// The most blocks that an MCU has of a component on each side.
+	i64 maxH = 1;
+	i64 maxV = 1;
+	i64 mcuColumns = 0;
+	i64 mcuRows = 0;
+	i64 blockCount = 0;
+	Vector<JpegComponent> components;
+
+	JpegFrame(i64 width, i64 height, Vector<JpegComponent> components) {
+		self.width = width;
+		self.height = height;
+		self.components = components;
+		for (i64 i = 0; i < components.length; i += 1) {
+			JpegComponent component = components[i];
+			component.index = i;
+			self.maxH = Math.max(self.maxH, component.hSamp);
+			self.maxV = Math.max(self.maxV, component.vSamp);
+		}
+		self.mcuColumns = JpegFrame.unitsFor(width, self.maxH * JPEG_BLOCK_DIM);
+		self.mcuRows = JpegFrame.unitsFor(height, self.maxV * JPEG_BLOCK_DIM);
+		for component in components {
+			component.blocksPerRow = self.mcuColumns * component.hSamp;
+			component.ownBlocksPerRow = JpegFrame.unitsFor(width * component.hSamp, self.maxH * JPEG_BLOCK_DIM);
+			component.ownBlockRows = JpegFrame.unitsFor(height * component.vSamp, self.maxV * JPEG_BLOCK_DIM);
+			self.blockCount += component.blocksPerRow * component.vSamp * self.mcuRows;
+		}
+	}
+
+	/// How many units of `size` it takes to cover `length`.
+	@inline @noThrow static i64 unitsFor(i64 length, i64 size) {
+		return size <= 0 ? 0 : ((length + size - 1) / size);
+	}
+
+	/// Makes room for the coefficients of `rows` rows of MCUs.
+	void allocateRows(i64 rows) {
+		for component in self.components {
+			component.coeffs = MemoryRange.allocate<i16>(component.blocksPerRow * component.vSamp * rows * JPEG_BLOCK_SIZE);
+		}
+	}
+
+	/// Makes the room for one row of MCUs that of the row `row`, without coefficients.
+	void clearFor(i64 row) {
+		for component in self.components {
+			component.firstRow = row;
+			component.coeffs.fill(0);
+		}
+	}
+}

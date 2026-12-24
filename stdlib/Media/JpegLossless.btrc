@@ -1,11 +1,8 @@
 //! JpegLossless: the samples of a lossless JPEG (`SOF3`), each stored as its difference from the samples around it.
 
-import Library.Media.{JpegBits, JpegDct};
+import Library.Media.{JpegReader, JpegScan};
 
 const u8 JPEG_SOF3 = 0xC3;
-
-/// The largest category of a difference. It stands for 32768 and has no more bits.
-const i32 JPEG_MAX_DIFFERENCE_CAT = 16;
 
 /// The samples of a lossless JPEG of 2 to 16 bits, as the raw files of cameras have them.
 public class JpegSamples {
@@ -30,7 +27,7 @@ public class JpegSamples {
 	}
 
 	/// What the samples to the left, above, and above that one give for the next sample.
-	@inline @realtime private static i32 predict(u8 predictor, i32 left, i32 above, i32 corner) {
+	@inline @realtime private static i32 predict(i64 predictor, i32 left, i32 above, i32 corner) {
 		switch (predictor) {
 			case 1:
 				return left;
@@ -49,54 +46,51 @@ public class JpegSamples {
 		}
 	}
 
-	/// Reads one scan, of the components in `order`, and returns the marker after it and the position after that. The samples
-	/// had their lowest `shift` bits removed.
-	(u8, i64) readScan(MemoryRange<u8> bytes, i64 pos, Vector<i64> order, Vector<JpegHuffDecTable> tables, u8 predictor, i32 shift, i64 restartInterval) {
-		if (restartInterval % self.width != 0) {
+	/// Reads one scan, and returns the position after its data. The first number in its header is the predictor, and the samples
+	/// had as many of their lowest bits removed as the approximation says.
+	i64 readScan(JpegScanHeader header, JpegBitReader reader) {
+		i32 shift = i32(header.approximation);
+		if (header.first < 1 || header.first > 7 || header.last != 0 || header.approximation > 15 || header.approximation >= self.precision) {
+			throw FormatError("JPEG: invalid predictor or point transform of a lossless scan");
+		}
+		if (header.restartInterval % self.width != 0) {
 			throw FormatError("JPEG: a lossless image can restart only at the start of a row");
 		}
 		i32 middle = 1 << (i32(self.precision) - shift - 1);
-		i64 restartRows = restartInterval / self.width;
+		i64 restartRows = header.restartInterval / self.width;
 		i64 stride = self.width * self.components;
-		JpegBitReader reader = JpegBitReader(bytes, pos);
-		u8 restart = JPEG_RST0;
 		// The rows hold the samples without their removed bits until the end, since the differences are between those.
 		for (i64 y = 0; y < self.height; y += 1) {
 			bool isFirst = y == 0;
 			if (y > 0 && restartRows > 0 && y % restartRows == 0) {
-				reader.consumeRestartMarker(restart);
-				restart = restart == JPEG_RST7 ? JPEG_RST0 : (restart + 1);
+				reader.restart();
 				isFirst = true;
 			}
 			MemoryRange<u16> row = self.samples.slice(y * stride, stride);
 			MemoryRange<u16> before = isFirst ? row : self.samples.slice((y - 1) * stride, stride);
 			for (i64 x = 0; x < self.width; x += 1) {
-				for (i64 i = 0; i < order.length; i += 1) {
-					i64 at = x * self.components + order[i];
+				for part in header.parts {
+					i64 at = x * self.components + part.component.index;
 					i32 predicted = middle;
 					if (x > 0) {
 						i64 left = at - self.components;
-						predicted = isFirst ? i32(row[left]) : JpegSamples.predict(predictor, i32(row[left]), i32(before[at]), i32(before[left]));
+						predicted = isFirst ? i32(row[left]) : JpegSamples.predict(header.first, i32(row[left]), i32(before[at]), i32(before[left]));
 					} else if (!isFirst) {
 						predicted = i32(before[at]);
 					}
-					i32 size = reader.decodeSymbol(tables[i]);
-					if (size > JPEG_MAX_DIFFERENCE_CAT) {
-						throw FormatError("JPEG: invalid size of a lossless difference");
-					}
-					i32 difference = size == JPEG_MAX_DIFFERENCE_CAT ? 32768 : jpegExtendSign(reader.readBits(size), size);
-					row[at] = u16((predicted + difference) & 0xFFFF);
+					row[at] = u16((predicted + reader.takeDifference(part.dcTable, JPEG_MAX_DIFFERENCE_SIZE)) & 0xFFFF);
 				}
 			}
+			reader.requireData();
 		}
 		if (shift > 0) {
 			for (i64 pixel = 0; pixel < self.width * self.height; pixel += 1) {
-				for c in order {
-					i64 at = pixel * self.components + c;
+				for part in header.parts {
+					i64 at = pixel * self.components + part.component.index;
 					self.samples[at] = u16((i32(self.samples[at]) << shift) & 0xFFFF);
 				}
 			}
 		}
-		return reader.finishScan();
+		return reader.end();
 	}
 }

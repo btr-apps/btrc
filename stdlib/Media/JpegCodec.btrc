@@ -1,6 +1,7 @@
-//! JpegCodec: pure-btrc ISO/IEC 10918-1 Baseline (`SOF0`) & Progressive (`SOF2`) JPEG codec with APP1 EXIF & APP2 ICC passthrough, and a reader of lossless (`SOF3`) samples.
+//! JpegCodec: pure-btrc ISO/IEC 10918-1 JPEG codec with APP1 EXIF & APP2 ICC passthrough: writes baseline (`SOF0`) files, reads
+//! those, extended (`SOF1`) and progressive (`SOF2`) ones, and the samples of lossless (`SOF3`) ones.
 
-import Library.Media.{ColorTables, Image, JpegDecoder, JpegLossless, JpegWriter, PixelTables};
+import Library.Media.{ColorTables, Image, JpegDecoder, JpegFrame, JpegLossless, JpegWriter, PixelTables};
 
 /// Optional JPEG metadata segments extracted from `APP1` (`Exif\0\0`) and multi-chunk `APP2` (`ICC_PROFILE\0`).
 public struct JpegMetadata {
@@ -34,7 +35,7 @@ public struct JpegMetadata {
 	}
 }
 
-/// Pure-btrc ISO/IEC 10918-1 Baseline (`SOF0`) and Progressive (`SOF2`) JPEG encoder and decoder.
+/// Pure-btrc ISO/IEC 10918-1 JPEG encoder and decoder.
 public class JpegCodec {
 	/// Encodes `image` into an ISO/IEC 10918-1 Baseline DCT (`SOF0`) JFIF byte stream (`quality` in `1..100`).
 	/// `Gray8` images encode as 1-component grayscale; color images encode as 3-component BT.601 YCbCr
@@ -53,14 +54,12 @@ public class JpegCodec {
 	/// Reads the size, colors and EXIF of a JPEG. The start of the file is enough, up to its first scan.
 	public static ImageInfo readInfo(MemoryRange<u8> bytes) {
 		JpegDecoder decoder = JpegDecoder(bytes);
-		if (!decoder.nextScan()) {
-			throw FormatError("JPEG: reached EOI before SOS image scan");
-		}
-		decoder.requireImage();
-		return ImageInfo(decoder.width, decoder.height, PixelFormat.RGBA8, ColorSpace.SRGB, decoder.colors(), decoder.exifPayload);
+		JpegFrame frame = decoder.requireImage();
+		return ImageInfo(frame.width, frame.height, PixelFormat.RGBA8, ColorSpace.SRGB, decoder.colors(), decoder.exifPayload);
 	}
 
-	/// Decodes a Baseline (`SOF0`) or Progressive (`SOF2`) JPEG byte stream into an `RGBA8` `ImageBuffer` with the file's colors.
+	/// Decodes a JPEG into an `RGBA8` `ImageBuffer` with the file's colors, as libjpeg does with its defaults. Baseline, extended
+	/// and progressive files of 8 bits are read: gray, YCbCr, RGB, and CMYK, which becomes sRGB.
 	public static ImageBuffer decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
 		return JpegDecoder(bytes).decode(I64_MAX, I64_MAX, maxBytes);
 	}
@@ -77,8 +76,7 @@ public class JpegCodec {
 		return JpegDecoder(bytes).decodeLossless(maxBytes);
 	}
 
-	/// Decodes a Baseline (`SOF0`) or Progressive (`SOF2`) JPEG byte stream into `(ImageBuffer, JpegMetadata)`,
-	/// preserving `APP1` EXIF and reassembled multi-chunk `APP2` ICC profile payloads.
+	/// Decodes a JPEG as `decode` does, and gives its `APP1` EXIF and its `APP2` ICC profile with it.
 	public static (ImageBuffer, JpegMetadata) decodeWithMetadata(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
 		JpegDecoder decoder = JpegDecoder(bytes);
 		ImageBuffer img = decoder.decode(I64_MAX, I64_MAX, maxBytes);

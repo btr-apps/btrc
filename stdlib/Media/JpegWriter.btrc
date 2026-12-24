@@ -1,7 +1,7 @@
 //! JpegWriter: writes a baseline (`SOF0`) JPEG from rows that arrive a few at a time.
 
 import Library.Core.Bytes.Bytes;
-import Library.Media.{Color, ColorProfile, ColorTables, Image, ImageHeaders, JpegBits, JpegDct, JpegTables, PixelTables};
+import Library.Media.{Color, ColorProfile, ColorTables, Image, ImageHeaders, JpegBits, JpegBlockWriter, JpegDct, JpegTables, PixelTables};
 
 const u8 JPEG_SAMP_1X1 = 0x11;
 const u8 JPEG_SAMP_2X2 = 0x22;
@@ -13,12 +13,6 @@ const i64 JPEG_MAX_QUALITY = 100;
 const i64 JPEG_MAX_DIM = 65535;
 const i64 JPEG_SOF_BASELINE_PRECISION = 8;
 const i64 JPEG_INITIAL_HEADER_BYTES = 1024;
-const i32 JPEG_BASELINE_DC_MIN = -1024;
-const i32 JPEG_BASELINE_DC_MAX = 1023;
-const i32 JPEG_BASELINE_AC_MIN = -1023;
-const i32 JPEG_BASELINE_AC_MAX = 1023;
-const i32 JPEG_BASELINE_DC_DIFF_MIN = -2047;
-const i32 JPEG_BASELINE_DC_DIFF_MAX = 2047;
 const i64 JPEG_MAX_SEGMENT_PAYLOAD = 65533;
 const i64 JPEG_ICC_MAX_CHUNK_BYTES = 65519;
 const i64 JPEG_ICC_MAX_CHUNKS = 255;
@@ -45,18 +39,10 @@ public class JpegWriter {
 	i64 mcuDim = JPEG_BLOCK_DIM;
 	ByteBuffer out;
 	JpegBitWriter bits;
-	JpegDctKernel dct = JpegDctKernel();
-	MemoryRange<i32> quantLuma;
-	MemoryRange<i32> quantChroma;
-	Vector<JpegHuffEncTable> tables;
-	/// The first coefficient of the last block of each component, which the next one is written relative to.
-	MemoryRange<i32> lastDc = MemoryRange.allocate<i32>(3);
+	Vector<JpegBlockWriter> components;
 	MemoryRange<f64> blockY = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
 	MemoryRange<f64> blockCb = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
 	MemoryRange<f64> blockCr = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
-	MemoryRange<f64> tmp = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
-	MemoryRange<f64> freq = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
-	MemoryRange<i32> quantized = MemoryRange.allocate<i32>(JPEG_BLOCK_SIZE);
 
 	/// Starts an image of `width` x `height` pixels.
 	public JpegWriter(i64 width, i64 height, i64 quality = 85, bool subsample420 = false, MemoryRange<u8>? exifPayload = null, MemoryRange<u8>? iccProfile = null) {
@@ -67,20 +53,14 @@ public class JpegWriter {
 			throw InvalidArgumentError("JPEG: dimensions must be in 1..65535");
 		}
 		ByteBuffer out = ByteBuffer(JPEG_INITIAL_HEADER_BYTES);
-		var (dcYBits, dcYVals) = jpegStdDcLumaHuffSpec();
-		var (acYBits, acYVals) = jpegStdAcLumaHuffSpec();
-		var (dcCBits, dcCVals) = jpegStdDcChromaHuffSpec();
-		var (acCBits, acCVals) = jpegStdAcChromaHuffSpec();
 		self.width = width;
 		self.height = height;
 		self.isSubsampled = subsample420;
 		self.exifPayload = exifPayload;
 		self.givenProfile = iccProfile == null || iccProfile.isEmpty ? null : iccProfile;
 		self.out = out;
+		self.components = [JpegBlockWriter(true, quality), JpegBlockWriter(false, quality), JpegBlockWriter(false, quality)];
 		self.bits = JpegBitWriter(out);
-		self.quantLuma = jpegScaleStdQuantTable(true, quality);
-		self.quantChroma = jpegScaleStdQuantTable(false, quality);
-		self.tables = [JpegHuffEncTable(dcYBits, dcYVals), JpegHuffEncTable(acYBits, acYVals), JpegHuffEncTable(dcCBits, dcCVals), JpegHuffEncTable(acCBits, acCVals)];
 	}
 
 	private static void writeMarker(ByteBuffer out, u8 code) {
@@ -154,51 +134,6 @@ public class JpegWriter {
 		out.writeBytes(vals);
 	}
 
-	private static i32 encodeBlock(JpegBitWriter bw, JpegDctKernel dct, MemoryRange<f64> spatial, MemoryRange<f64> tmp, MemoryRange<f64> freq, MemoryRange<i32> qzz, MemoryRange<i32> quantNat, JpegHuffEncTable dcHuff, JpegHuffEncTable acHuff, i32 prevDc) {
-		dct.forward(spatial, tmp, freq);
-		for (i64 i = 0; i < JPEG_BLOCK_SIZE; i += 1) {
-			i64 natIdx = i64(jpegZigzagNatural(i));
-			i64 rounded = i64(Math.round(freq[natIdx] / f64(quantNat[natIdx])));
-			if (i == 0) {
-				qzz[0] = i32(Math.clamp(rounded, i64(JPEG_BASELINE_DC_MIN), i64(JPEG_BASELINE_DC_MAX)));
-			} else {
-				qzz[i] = i32(Math.clamp(rounded, i64(JPEG_BASELINE_AC_MIN), i64(JPEG_BASELINE_AC_MAX)));
-			}
-		}
-
-		i32 dc = qzz[0];
-		i32 diff = i32(Math.clamp(i64(dc) - i64(prevDc), i64(JPEG_BASELINE_DC_DIFF_MIN), i64(JPEG_BASELINE_DC_DIFF_MAX)));
-		i32 dcCat = jpegCategory(diff);
-		bw.writeBits(dcHuff.codes[i64(dcCat)], dcHuff.lengths[i64(dcCat)]);
-		if (dcCat > 0) {
-			i32 encodedDiff = diff < 0 ? (diff + (1 << dcCat) - 1) : diff;
-			bw.writeBits(u32(encodedDiff), dcCat);
-		}
-
-		i32 zeroRun = 0;
-		for (i64 k = 1; k < JPEG_BLOCK_SIZE; k += 1) {
-			i32 ac = qzz[k];
-			if (ac == 0) {
-				zeroRun += 1;
-				continue;
-			}
-			while (zeroRun >= i32(JPEG_ZRL_RUN)) {
-				bw.writeBits(acHuff.codes[i64(JPEG_AC_ZRL)], acHuff.lengths[i64(JPEG_AC_ZRL)]);
-				zeroRun -= i32(JPEG_ZRL_RUN);
-			}
-			i32 acCat = jpegCategory(ac);
-			i64 rs = i64((zeroRun << 4) | acCat);
-			bw.writeBits(acHuff.codes[rs], acHuff.lengths[rs]);
-			i32 encodedAc = ac < 0 ? (ac + (1 << acCat) - 1) : ac;
-			bw.writeBits(u32(encodedAc), acCat);
-			zeroRun = 0;
-		}
-		if (zeroRun > 0) {
-			bw.writeBits(acHuff.codes[i64(JPEG_AC_EOB)], acHuff.lengths[i64(JPEG_AC_EOB)]);
-		}
-		return dc;
-	}
-
 	/// The profile that says what `img`'s values mean in a JPEG, where a file without one is sRGB.
 	private static MemoryRange<u8>? profileFor(ImageBuffer img) {
 		ColorSpace? space = img.colorSpace;
@@ -226,9 +161,9 @@ public class JpegWriter {
 		if (icc != null) {
 			JpegWriter.writeApp2Icc(out, icc);
 		}
-		JpegWriter.writeDqt(out, 0, self.quantLuma);
+		JpegWriter.writeDqt(out, 0, self.components[0].quant);
 		if (!gray) {
-			JpegWriter.writeDqt(out, 1, self.quantChroma);
+			JpegWriter.writeDqt(out, 1, self.components[1].quant);
 		}
 
 		// SOF0 frame header
@@ -246,15 +181,11 @@ public class JpegWriter {
 		}
 
 		// DHT Huffman tables
-		var (dcYBits, dcYVals) = jpegStdDcLumaHuffSpec();
-		var (acYBits, acYVals) = jpegStdAcLumaHuffSpec();
-		JpegWriter.writeDht(out, 0, 0, dcYBits, dcYVals);
-		JpegWriter.writeDht(out, 1, 0, acYBits, acYVals);
-		if (!gray) {
-			var (dcCBits, dcCVals) = jpegStdDcChromaHuffSpec();
-			var (acCBits, acCVals) = jpegStdAcChromaHuffSpec();
-			JpegWriter.writeDht(out, 0, 1, dcCBits, dcCVals);
-			JpegWriter.writeDht(out, 1, 1, acCBits, acCVals);
+		for (i64 id = 0; id < (gray ? 1 : 2); id += 1) {
+			var (dcBits, dcVals) = jpegStdHuffSpec(id == 0, false);
+			var (acBits, acVals) = jpegStdHuffSpec(id == 0, true);
+			JpegWriter.writeDht(out, 0, u8(id), dcBits, dcVals);
+			JpegWriter.writeDht(out, 1, u8(id), acBits, acVals);
 		}
 
 		// SOS scan header
@@ -280,11 +211,6 @@ public class JpegWriter {
 		return part;
 	}
 
-	private void encodeComponent(i64 index, MemoryRange<f64> block) {
-		bool luma = index == 0;
-		self.lastDc[index] = JpegWriter.encodeBlock(self.bits, self.dct, block, self.tmp, self.freq, self.quantized, luma ? self.quantLuma : self.quantChroma, self.tables[luma ? 0 : 2], self.tables[luma ? 1 : 3], self.lastDc[index]);
-	}
-
 	/// Encodes the collected rows as one row of MCUs. Beyond the image, its last row and column go on.
 	private void encodeBand() {
 		i64 lastX = self.width - 1;
@@ -298,7 +224,7 @@ public class JpegWriter {
 						self.blockY[dy * JPEG_BLOCK_DIM + dx] = f64(band[row + Math.min(mx + dx, lastX)]) - JPEG_LEVEL_SHIFT;
 					}
 				}
-				self.encodeComponent(0, self.blockY);
+				self.components[0].write(self.bits, self.blockY);
 			} else if (!self.isSubsampled) {
 				for (i64 dy = 0; dy < JPEG_BLOCK_DIM; dy += 1) {
 					i64 row = Math.min(dy, lastY) * self.width;
@@ -311,9 +237,9 @@ public class JpegWriter {
 						self.blockCr[bi] = crv;
 					}
 				}
-				self.encodeComponent(0, self.blockY);
-				self.encodeComponent(1, self.blockCb);
-				self.encodeComponent(2, self.blockCr);
+				self.components[0].write(self.bits, self.blockY);
+				self.components[1].write(self.bits, self.blockCb);
+				self.components[2].write(self.bits, self.blockCr);
 			} else {
 				self.encodeSubsampledMcu(mx, lastX, lastY);
 			}
@@ -335,7 +261,7 @@ public class JpegWriter {
 					self.blockY[dy * JPEG_BLOCK_DIM + dx] = yv;
 				}
 			}
-			self.encodeComponent(0, self.blockY);
+			self.components[0].write(self.bits, self.blockY);
 		}
 		for (i64 dy = 0; dy < JPEG_BLOCK_DIM; dy += 1) {
 			i64 row0 = Math.min(dy * 2, lastY) * self.width;
@@ -356,8 +282,8 @@ public class JpegWriter {
 				self.blockCr[bi] = (cr00 + cr10 + cr01 + cr11) * 0.25;
 			}
 		}
-		self.encodeComponent(1, self.blockCb);
-		self.encodeComponent(2, self.blockCr);
+		self.components[1].write(self.bits, self.blockCb);
+		self.components[2].write(self.bits, self.blockCr);
 	}
 
 	/// Takes the next rows of the image, any number of them and as wide as it, and returns the next part of the file.

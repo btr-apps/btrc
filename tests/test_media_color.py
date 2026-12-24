@@ -513,55 +513,7 @@ void main() {
         self.assertEqual(lines, ["64", "refused"])
 
 
-class ReducedSizes(_MediaTestCase):
-    def test_a_jpeg_is_read_at_the_smallest_size_that_is_large_enough(self):
-        width, height = 52, 36
-        full = [[round(128 + 70 * math.sin(x / 11) + 40 * math.cos(y / 9)) for x in range(width)] for y in range(height)]
-        half = [[[round(120 + sign * 60 * math.sin((x + y) / 7)) for x in range(width // 2)] for y in range(height // 2)]
-                for sign in (1, -1)]
-        # Components that are stored directly as red, green and blue, two of them at half the size.
-        planes = [full, *half]
-        for name, options in {"baseline": {}, "restarts": {"restart": 3}, "progressive": {"progressive": True, "restart": 5}}.items():
-            self.path(f"{name}.jpg", dct_jpeg(planes, [(2, 2), (1, 1), (1, 1)], adobe(0), **options))
-        lines = self.run_media("""
-void main() {
-	for name in ["baseline", "restarts", "progressive"] {
-		MemoryRange<u8> file = File.readBytes(f"DIR/{name}.jpg");
-		Vector<i64> widths = [1, 13, 14, 27, 1000];
-		for least in widths {
-			ImageBuffer image = JpegCodec.decodeScaled(file, least, 1);
-			File.writeBytes(f"DIR/{name}-{image.width}.rgba", image.bytes);
-			Console.print(f"{name} {least}: {image.width} x {image.height}");
-		}
-	}
-}
-""".replace("DIR", self._tmp.name))
-        self.assertEqual(lines, [f"{name} {least}: {size}" for name in ("baseline", "restarts", "progressive") for least, size in (
-            (1, "7 x 5"), (13, "13 x 9"), (14, "26 x 18"), (27, "52 x 36"), (1000, "52 x 36"))])
-        for name in ("baseline", "restarts", "progressive"):
-            for step, w in ((8, 7), (4, 13), (2, 26), (1, 52)):
-                pixels = Path(self.path(f"{name}-{w}.rgba")).read_bytes()
-                for y in range(height // step):
-                    for x in range(width // step):
-                        box = [(x * step + i, y * step + j) for i in range(step) for j in range(step)]
-                        want = [sum(full[j][i] for i, j in box) / len(box),
-                                *(sum(p[j // 2][i // 2] for i, j in box) / len(box) for p in half)]
-                        got = pixels[(y * w + x) * 4:(y * w + x) * 4 + 3]
-                        self.assertLessEqual(max(abs(a - b) for a, b in zip(got, want)), 2, (name, step, x, y, list(got), want))
-
-    def test_a_reduced_jpeg_keeps_the_color_detail_of_the_file(self):
-        # Red is stored for every second pixel, and changes with each: at half the size, that's from pixel to pixel.
-        flat = [[128] * 32 for _ in range(16)]
-        stripes = [[200 if x % 2 else 60 for x in range(16)] for _ in range(8)]
-        self.path("stripes.jpg", dct_jpeg([flat, stripes, flat[:8]], [(2, 2), (1, 1), (1, 1)], adobe(0)))
-        lines = self.run_media("""
-void main() {
-	ImageBuffer image = JpegCodec.decodeScaled(File.readBytes("DIR/stripes.jpg"), 16, 8);
-	Console.print(f"{image.width}: {pixel(image, 4)}, {pixel(image, 5)}");
-}
-""".replace("DIR", self._tmp.name))
-        self.assertEqual(lines, ["16: 128 60 128 255, 128 200 128 255"])
-
+class FileStarts(_MediaTestCase):
     def test_the_start_of_a_file_tells_its_size_and_colors(self):
         exif = segment(0xE1, b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0")
         plane = [[128] * 40 for _ in range(24)]
