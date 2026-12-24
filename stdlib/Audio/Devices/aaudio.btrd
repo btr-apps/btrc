@@ -39,7 +39,7 @@ handle aa_stream;
 @map(kind = "status", types = "aaudio_result_t", check = "negative", consumes = "true")
 rule aa_status_negative;
 
-@map(kind = "infallible", symbols = "AAudioStream_getSampleRate,AAudioStream_getChannelCount,AAudioStream_getFramesPerBurst,AAudioStream_getXRunCount,AAudioStream_getDeviceId,AAudioStream_getState")
+@map(kind = "infallible", symbols = "AAudioStream_getSampleRate,AAudioStream_getChannelCount,AAudioStream_getFramesPerBurst,AAudioStream_getXRunCount,AAudioStream_getBufferCapacityInFrames,AAudioStream_getSharingMode")
 rule aa_infallible;
 
 @map(kind = "link_flags", prefix = "aaudio/", flags = "-laaudio")

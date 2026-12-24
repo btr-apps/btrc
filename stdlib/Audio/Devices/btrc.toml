@@ -1040,10 +1040,12 @@ symbols = [
 	"AAudioStreamBuilder_setPerformanceMode", "AAudioStreamBuilder_openStream", "AAudioStream_close",
 	"AAudioStream_requestStart", "AAudioStream_requestStop", "AAudioStream_getSampleRate",
 	"AAudioStream_getChannelCount", "AAudioStream_getFramesPerBurst", "AAudioStream_getXRunCount",
-	"AAudioStream_getDeviceId", "AAudioStream_getTimestamp", "AAudioStream_waitForStateChange",
-	"AAudioStreamBuilder_setDeviceId", "AAUDIO_STREAM_STATE_STOPPING", "AAUDIO_CALLBACK_RESULT_CONTINUE", "AAUDIO_CALLBACK_RESULT_STOP",
+	"AAudioStream_getTimestamp", "AAudioStream_getFramesRead", "AAudioStream_getFramesWritten", "AAudioStream_waitForStateChange",
+	"AAudioStreamBuilder_setDeviceId", "AAudioStreamBuilder_setFramesPerDataCallback",
+	"AAudioStream_getBufferCapacityInFrames", "AAudioStream_setBufferSizeInFrames", "AAudioStream_getSharingMode",
+	"AAUDIO_UNSPECIFIED", "AAUDIO_STREAM_STATE_STOPPING", "AAUDIO_CALLBACK_RESULT_CONTINUE", "AAUDIO_CALLBACK_RESULT_STOP",
 	"AAUDIO_DIRECTION_OUTPUT", "AAUDIO_DIRECTION_INPUT", "AAUDIO_FORMAT_PCM_FLOAT",
-	"AAUDIO_PERFORMANCE_MODE_LOW_LATENCY", "AAUDIO_PERFORMANCE_MODE_NONE",
+	"AAUDIO_PERFORMANCE_MODE_LOW_LATENCY",
 	"AAUDIO_SHARING_MODE_EXCLUSIVE", "AAUDIO_SHARING_MODE_SHARED",
 ]
 
@@ -1052,7 +1054,11 @@ AAudio_createStreamBuilder = { parameters = { arg0 = "out" } }
 AAudioStreamBuilder_openStream = { parameters = { arg1 = "out" } }
 # AAudio.h: "The following are OK to call from the data callback: AAudioStream_get*()".
 AAudioStream_getXRunCount = { status = "none", realtime = true }
+AAudioStream_getFramesRead = { status = "none", realtime = true }
+AAudioStream_getFramesWritten = { status = "none", realtime = true }
 AAudioStream_getTimestamp = { status = "none", realtime = true, parameters = { arg2 = "out", arg3 = "out" } }
+# It returns the size, or an error below zero.
+AAudioStream_setBufferSizeInFrames = { status = "none" }
 AAudioStream_waitForStateChange = { parameters = { arg2 = "out" } }
 
 [[native.bindings.callbacks]]
