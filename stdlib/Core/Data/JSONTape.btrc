@@ -34,7 +34,7 @@ public enum JSONTapeKind : u8 { Null = 0, Bool = 1, Int = 2, Number = 3, Text = 
 
 /// Flat arena-backed JSON tape with O(1) subtree skip and zero-allocation key comparison.
 public class JSONTape {
-	MemoryRange<u8> bytes;
+	private MemoryRange<u8> bytes;
 	Vector<JSONTapeKind> kinds;
 	Vector<i64> a;
 	Vector<i64> b;
@@ -386,7 +386,7 @@ class JSONTapeParser {
 	i64 pos = 0;
 	i64 maxDepth;
 	ByteArena arena;
-	MemoryRange<u8> arenaBuf;
+	private MemoryRange<u8> arenaBuf;
 	Vector<JSONTapeKind> kinds;
 	Vector<i64> a;
 	Vector<i64> b;

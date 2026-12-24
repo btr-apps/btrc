@@ -1,3 +1,9 @@
+# The C interfaces of ALSA, PipeWire and the kernel that `Library.Audio.Devices` plays and records through on Linux. Android
+# shares the clock.
+[package]
+name = "Library.Audio.Devices.Linux"
+stdlib = ["Library.Core"]
+
 # How the audio libraries and system calls of Linux are bound, for Library.Audio.Devices.
 
 [[native.bindings]]

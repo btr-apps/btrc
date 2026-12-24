@@ -1,0 +1,5 @@
+# Library.Core: the btrc runtime prelude and foundational standard library.
+[package]
+name = "Library.Core"
+prelude = true
+native = true

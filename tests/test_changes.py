@@ -18,6 +18,7 @@ from pathlib import Path
 
 from btrc.build import build
 from test_language import Case
+from manifests import manifest
 
 HOLDER = """
 class Holder {
@@ -132,7 +133,7 @@ class Changes(Case):
             package = Path(folder) / "Inside"
             package.mkdir()
             core = os.path.relpath(Path(__file__).resolve().parents[1] / "stdlib" / "Core", package.resolve())
-            (package / "package.btrd").write_text(f'package Inside;\n@path("{core}")\ndependency Library.Core;\n')
+            files["btrc.toml"] = files.get("btrc.toml", "") + "\n" + manifest("Inside", folders={"Library.Core": core})
             for name, text in {"Main.btrc": code, **files}.items():
                 (package / name).write_text(text)
             result = build(package, self.store, jobs=2)
@@ -374,6 +375,17 @@ class Bits { public static i64 low(i64 a) { return a & 7; } }
     n = all.plus(n);
     return h.list[3];
 }
+""")
+
+    def test_the_default_value_of_a_parameter(self):
+        """The caller works it out, so the function itself still runs no other code."""
+        self.prints(["255", "26", "4"], "Console.print(pack());", "Console.print(other() + other(1));",
+                    'Console.print(count() + count("a"));', before="""
+const i64 WIDE = 9;
+i64 seven() { return 7; }
+i64 pack(i64 a = 255) { return a; }
+i64 other(i64 a = seven(), i64 b = WIDE) { return a + b; }
+@noThrow i64 count(string text = "abc") { return text.length; }
 """)
 
     def test_a_function_of_numbers_that_makes_or_ends_an_object(self):

@@ -6,6 +6,7 @@ import unittest
 
 from test_build import Workspace, run_program
 from test_language import Case
+from manifests import manifest
 
 
 class FunctionCase(Case):
@@ -563,7 +564,7 @@ class FunctionErrors(FunctionCase):
             corpus="Gallery",
         )
         ws_nat = Workspace(self, "Gallery")
-        ws_nat.write("package.btrd", "@native\npackage Gallery;\n")
+        ws_nat.write("btrc.toml", manifest("Gallery", native=True))
         ws_nat.main("var f = raw;", before="@native void raw();\n\n")
         self.assertEqual(ws_nat.build().diagnostics,
                          ["Program.btrc:4:10: error E0139: 'raw' is native and can't be used as a function value"])
@@ -588,7 +589,7 @@ class FunctionErrors(FunctionCase):
         )
         # @native static method -> E0139 (not E0101), Function<void?()> -> E0102, nested invalid effect -> E0139.
         ws_nat2 = Workspace(self, "Gallery")
-        ws_nat2.write("package.btrd", "@native\npackage Gallery;\n")
+        ws_nat2.write("btrc.toml", manifest("Gallery", native=True))
         ws_nat2.main("var f = Raw.ping;", before="class Raw {\n\t@native static void ping();\n}\n\n")
         self.assertEqual(ws_nat2.build().diagnostics,
                          ["Program.btrc:6:14: error E0139: 'Raw.ping' is native and can't be used as a function value"])

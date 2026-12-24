@@ -18,6 +18,7 @@ from btrc import build, loader, templates  # noqa: E402
 from btrc.build import build as build_pkg, executable_on_path  # noqa: E402
 from tests.test_interop import _unwrapped_clang  # noqa: E402
 from tests.test_stdlib_tls import CROSS_TRIPLES, native_sysroot  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 SPEC = ROOT / "spec"
 STDLIB = ROOT / "stdlib"
@@ -28,8 +29,7 @@ LINUX_BINDINGS = ("Library.Net.RawNet", "Library.Net.RawNetDns", "Library.Net.Ra
 def _make_pkg(tmp: Path, name: str, deps: list[str], main_code: str) -> Path:
     pkg = tmp / name
     pkg.mkdir(parents=True, exist_ok=True)
-    dep_lines = "".join(f"dependency {d};\n" for d in deps)
-    (pkg / "package.btrd").write_text(f"package {name};\n{dep_lines}")
+    (pkg / "btrc.toml").write_text(manifest(name, *deps))
     (pkg / "Main.btrc").write_text(main_code)
     return pkg
 

@@ -171,7 +171,7 @@ class BrotliDecoder {
 	i64 distance2 = 15;
 	i64 distance3 = 16;
 	/// For each of the four context modes, 256 values for the last byte and 256 for the one before it.
-	MemoryRange<u8> contexts = BrotliDecoder.contextTables();
+	private MemoryRange<u8> contexts = BrotliDecoder.contextTables();
 	BrotliDictionary? dictionary = null;
 
 	BrotliDecoder(MemoryRange<u8> input, i64? limit) {

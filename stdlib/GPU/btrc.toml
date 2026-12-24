@@ -1,3 +1,10 @@
+# Declarative cross-platform GPU foundation: pixel formats, pipeline state tables,
+# command recording, streaming upload/readback rings, LOD tile pyramid caching,
+# frame pacing, shader container headers, and portable `@gpu` shader kernels.
+[package]
+name = "Library.GPU"
+stdlib = ["Library.Core", "Library.System"]
+
 [[platform.modules]]
 module = "Library.GPU.NativeBackend"
 os = ["macos", "ios", "ipados"]

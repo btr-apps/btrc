@@ -1,3 +1,11 @@
+# Audio devices of macOS, iOS, iPadOS, Windows, Linux and Android: what there is, and streams that play and record.
+#
+# Streams have run on macOS, on Windows and on Linux through PipeWire and ALSA. For iOS, iPadOS and Android the code is
+# compiled only: it hasn't run on a device.
+[package]
+name = "Library.Audio.Devices"
+stdlib = ["Library.Core", "Library.Audio", "Library.Audio.Devices.Android", "Library.Audio.Devices.Apple", "Library.Audio.Devices.Linux", "Library.Audio.Devices.Windows", "Library.System"]
+
 # Which modules each system has, for Library.Audio.Devices.
 
 [[platform.modules]]

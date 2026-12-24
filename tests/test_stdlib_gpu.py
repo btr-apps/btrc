@@ -35,6 +35,7 @@ from test_gpu import (  # noqa: E402
     verify_metal_live,
     verify_spirv,
 )
+from manifests import manifest
 
 GPU_STDLIB = ROOT / "stdlib" / "GPU"
 
@@ -45,8 +46,7 @@ def _build_gpu_prog(code: str, extra_deps: tuple[str, ...] = ()):
     pkg = root / "GpuTestApp"
     pkg.mkdir()
     deps = ("Library.Core", "Library.System", "Library.GPU", *extra_deps)
-    dep_lines = "\n".join(f"dependency {d};" for d in deps)
-    (pkg / "package.btrd").write_text(f"package GpuTestApp;\n{dep_lines}\n")
+    (pkg / "btrc.toml").write_text(manifest("GpuTestApp", *deps))
     (pkg / "Main.btrc").write_text(code)
     return td, build(pkg, root / "store", jobs=2)
 
@@ -153,7 +153,7 @@ void main() {
             ("GpuTexture", "import Library.GPU.Device;\nimport Library.GPU.Formats;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuTexture t = d.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED); } finally { d.close(); } }\n"),
             ("GpuRenderPipeline", "import Library.GPU.Device;\nimport Library.GPU.Formats;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuRenderPipeline p = d.createRenderPipeline(GpuPipelineDesc(\"rp\", GpuFormat.RGBA8Unorm)); } finally { d.close(); } }\n"),
             ("GpuComputePipeline", "import Library.GPU.Device;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuComputePipeline p = d.createComputePipeline(\"mipDownsample2x2\"); } finally { d.close(); } }\n"),
-            ("TilePyramidCache", "import Library.GPU.TilePyramid;\nimport Library.System.WorkScheduler;\nvoid main() { WorkScheduler s = WorkScheduler(1, 2); try { TilePyramidCache c = TilePyramidCache(4, 1024, 512, s, 0); } finally { s.close(); } }\n"),
+            ("TilePyramidCache", "import Library.GPU.TilePyramid;\nvoid main() { TilePyramidCache c = TilePyramidCache(4, 1024, 512, JobGroup(1, 2), 0); }\n"),
         )
         for label, src in cases:
             with self.subTest(closes=label):
@@ -604,7 +604,6 @@ import Library.GPU.FrameStream;
 import Library.GPU.TilePyramid;
 import Library.System.Clock;
 import Library.System.Sync;
-import Library.System.WorkScheduler;
 
 void main() {
 	// 1. TileKey bit-width validation, equality, hashing, and injective packedKey.
@@ -618,12 +617,12 @@ void main() {
 	try { TileKey(0, 0, 0, 256); keyBoundsOk = false; } catch (InvalidArgumentError e) {}
 	bool keyOk = keyBoundsOk && k0 == k0Dup && k0 != k1 && k0.hashCode() == k0Dup.hashCode() && k0.packedKey != k1.packedKey;
 
-	WorkScheduler sched = WorkScheduler(1, 4);
+	JobGroup jobs = JobGroup(1, 4);
 	bool tileSyncOk = false;
 	bool tileCancelSyncOk = false;
 	bool slotPressOk = false;
-	try {
-		TilePyramidCache cache = TilePyramidCache(4, 1024, 512, sched, 0);
+	{
+		TilePyramidCache cache = TilePyramidCache(4, 1024, 512, jobs, 0);
 		try {
 			cache.beginFrame();
 			bool rLow = cache.refineTileSync(k0, TileLodState.LowRes, MemoryRange.allocate<u8>(128));
@@ -632,7 +631,7 @@ void main() {
 			cache.beginFrame();
 			bool rFull = cache.refineTileSync(k0, TileLodState.FullRes, MemoryRange.allocate<u8>(512));
 			// Oversized tile (> maxMemoryBytes) must fail cleanly without leaking a SlotPool slot!
-			TilePyramidCache tinyMem = TilePyramidCache(4, 256, 512, sched, 3);
+			TilePyramidCache tinyMem = TilePyramidCache(4, 256, 512, jobs, 3);
 			bool oversizedSafe = false;
 			try {
 				tinyMem.beginFrame();
@@ -656,11 +655,12 @@ void main() {
 			bool nullProducerRejected = false;
 			try { cache.requestTileAsync(k0, TileLodState.LowRes, null, 100); } catch (InvalidArgumentError e) { nullProducerRejected = true; }
 
-			// WorkScheduler cancellation must NEVER leak or desync SlotPool slots!
+			// Dropped requests must NEVER leak or desync SlotPool slots!
 			BlockingQueue<i64> gate = BlockingQueue<i64>();
-			sched.submit(WorkPriority.Critical, () => {
+			JobQueue<i64> other = JobQueue<i64>(jobs, 1, (i64 what, RunningJob job) => {
 				gate.pop();
-			}, 1);
+			});
+			other.add(0, 0, 1, jobs.generation(1));
 			TileKey staleA = TileKey(1, 5, 5, 0);
 			TileKey staleB = TileKey(1, 5, 6, 0);
 			TileKey freshTile = TileKey(1, 6, 6, 0);
@@ -694,7 +694,7 @@ void main() {
 		}
 
 		// SlotPool fixed slot-pressure eviction stays 100% synced with WeightedCache.
-		TilePyramidCache slotPress = TilePyramidCache(2, 65536, 4096, sched, 2);
+		TilePyramidCache slotPress = TilePyramidCache(2, 65536, 4096, jobs, 2);
 		try {
 			slotPress.beginFrame();
 			bool a = slotPress.refineTileSync(k0, TileLodState.LowRes, MemoryRange.allocate<u8>(64));
@@ -708,7 +708,7 @@ void main() {
 		// Audit #4 P1 #5: O(1) WeightedCache eviction callback sync across repeated evictions + zero ARC cycles.
 		bool o1EvictOk = true;
 		{
-			TilePyramidCache evCache = TilePyramidCache(32, 512, 32768, sched, 2);
+			TilePyramidCache evCache = TilePyramidCache(32, 512, 32768, jobs, 2);
 			try {
 				evCache.beginFrame();
 				for (i64 i = 0; i < 64; i += 1) {
@@ -737,8 +737,6 @@ void main() {
 			}
 		}
 		slotPressOk = slotPressOk && o1EvictOk && Runtime.collectCycles() == 0;
-	} finally {
-		sched.close();
 	}
 
 	// 2. FrameStream: refresh bounds, foreign-slot rejection, overflow-safe averageFrameNs, triple-buffering.
@@ -817,7 +815,7 @@ void main() {
 
             gfx_pkg = td / "GpuKernels"
             gfx_pkg.mkdir()
-            (gfx_pkg / "package.btrd").write_text("package Library.GPU;\n")
+            (gfx_pkg / "btrc.toml").write_text(manifest("Library.GPU"))
             for name in ("KernelMath.btrc", "ComputeKernels.btrc", "Kernels.btrc"):
                 shutil.copy2(GPU_STDLIB / name, gfx_pkg / name)
             spv_path = None
@@ -865,7 +863,7 @@ void main() {
 
             cu_pkg = td / "CudaKernels"
             cu_pkg.mkdir()
-            (cu_pkg / "package.btrd").write_text("package Library.GPU;\n")
+            (cu_pkg / "btrc.toml").write_text(manifest("Library.GPU"))
             for name in ("KernelMath.btrc", "ComputeKernels.btrc"):
                 shutil.copy2(GPU_STDLIB / name, cu_pkg / name)
             r_cu = build(cu_pkg, td / "store_cu", jobs=2, target="cuda")
@@ -876,7 +874,7 @@ void main() {
 
             user_pkg = td / "UserShader"
             user_pkg.mkdir()
-            (user_pkg / "package.btrd").write_text("package UserShader;\ndependency Library.GPU;\n")
+            (user_pkg / "btrc.toml").write_text(manifest("UserShader", "Library.GPU"))
             (user_pkg / "Post.btrc").write_text(
                 "import Library.GPU.KernelMath;\n"
                 "@gpu(compute)\n"

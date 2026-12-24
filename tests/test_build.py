@@ -16,8 +16,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import Result, build  # noqa: E402
+from btrc.manifest import FORM  # noqa: E402
 from btrc.store import Store  # noqa: E402
 from benchmark import write_package  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 HELLO = ["385", "3000000000", "-2147483648"]  # what the Hello package prints
 
@@ -61,7 +63,7 @@ class Workspace:
         file and these modules."""
         folder = self.root / name
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "package.btrd").write_text(declared)
+        (folder / "btrc.toml").write_text(declared)
         for module, text in modules.items():
             (folder / f"{module}.btrc").write_text(text)
 
@@ -279,14 +281,13 @@ class Incremental(unittest.TestCase):
     def test_a_package_file_that_breaks_is_reported(self):
         # The package has no modules any more, and nothing asks about the ones it had: a rule asks again
         # only for what it read on the strength of what is still true.
-        self.workspace.write("package.btrd", "package Hello;\npackage Other;\n")
+        self.workspace.write("btrc.toml", "[package]\n")
         self.assertEqual(self.workspace.build().diagnostics,
-                         ["error E0004: package.btrd: a package file is `package Name;`, and then a "
-                          "`dependency Name;` for each package it uses"])
-        (self.workspace.package / "package.btrd").unlink()
+                         [f"error E0004: btrc.toml: {FORM}"])
+        (self.workspace.package / "btrc.toml").unlink()
         self.assertEqual(self.workspace.build().diagnostics,
-                         ["package.btrd: error E0004: a package needs a package.btrd"])
-        self.workspace.write("package.btrd", "package Hello;\n")
+                         ["btrc.toml: error E0004: a package needs a btrc.toml"])
+        self.workspace.write("btrc.toml", manifest("Hello"))
         result = self.workspace.build()
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(self.workspace.output(result), HELLO)

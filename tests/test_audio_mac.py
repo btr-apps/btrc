@@ -14,6 +14,7 @@ from unittest import mock
 
 from btrc.build import build
 from tests.test_audio_graph import DEVICE_IMPORTS, ROOT, _run, _thread_sanitizer
+from manifests import tables
 
 BUFFER_LISTS = """#include <CoreAudioTypes/CoreAudioBaseTypes.h>
 #include <AudioToolbox/AUComponent.h>
@@ -69,9 +70,10 @@ class AudioUnitTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             pkg = Path(raw) / "Audio" / "Devices"
             shutil.copytree(ROOT / "stdlib" / "Audio", pkg.parent)
-            uses = (pkg / "package.btrd").read_text()
-            (pkg / "package.btrd").write_text(uses.replace("dependency Library.Audio.Devices.Apple;",
-                                                           '@path("Apple") dependency Library.Audio.Devices.Apple;'))
+            uses = (pkg / "btrc.toml").read_text()
+            self.assertEqual(uses.count(', "Library.Audio.Devices.Apple"'), 1)
+            (pkg / "btrc.toml").write_text(uses.replace(', "Library.Audio.Devices.Apple"', "")
+                                           + '\n[dependencies]\n"Library.Audio.Devices.Apple" = { path = "Apple" }\n')
             bindings = pkg / "Apple"
             (bindings / "buffer_lists.h").write_text(BUFFER_LISTS)
             manifest = (bindings / "btrc.toml").read_text()
@@ -79,7 +81,7 @@ class AudioUnitTests(unittest.TestCase):
             self.assertEqual(manifest.count(bound), 1)
             views = {"two_buffers": "AudioBufferListRecView", "one_buffer": "AudioBufferListRecView",
                      "no_time": "AudioTimeStampRecView", "no_flags": "ForeignWriteView"}
-            (bindings / "btrc.toml").write_text(manifest.replace(
+            tables(bindings, manifest.replace(
                 bound, 'header = ["buffer_lists.h"]\nsymbols = [\n\t'
                 + "".join(f'"{name}", ' for name in (*views, "sample_of", "sample_of_both")) + '"CFDataCreate", ').replace(
                 "[native.bindings.overrides.CFDataCreate]",

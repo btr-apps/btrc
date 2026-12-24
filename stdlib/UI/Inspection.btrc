@@ -1,10 +1,16 @@
 //! Inspection: frozen Wave S2A <-> S2B driver, accessibility snapshot, and synthetic event contracts.
 
 import Library.Core.Data.JSON;
+import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
+
+/// A rectangle as the object that drivers read: `{"x": 0, "y": 0, "width": 10, "height": 10}`.
+public JSONValue rectJSON(Rect rect) {
+	Map<string, JSONValue> sides = {"x": JSONValue.Number(rect.x), "y": JSONValue.Number(rect.y), "width": JSONValue.Number(rect.width), "height": JSONValue.Number(rect.height)};
+	return JSONValue.Object(sides);
+}
 
 /// How much of a control's width its text leaves free on each side.
 @inline @realtime public f64 textInsetOf(ControlKind kind) {
@@ -135,7 +141,7 @@ public class UiInspectNode {
 		obj["enabled"] = JSONValue.Bool(self.nodeEnabled);
 		obj["visible"] = JSONValue.Bool(self.nodeVisible);
 		obj["focused"] = JSONValue.Bool(self.nodeFocused);
-		obj["frame"] = self.nodeFrame.toJSON();
+		obj["frame"] = rectJSON(self.nodeFrame);
 		obj["childCount"] = JSONValue.Int(self.nodeChildren);
 		obj["fontSize"] = JSONValue.Number(self.nodeFontSize);
 		u32? text = self.nodeFgRgba;
