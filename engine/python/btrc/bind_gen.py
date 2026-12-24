@@ -160,12 +160,13 @@ def read_c(job: dict, conv: conventions.Convention, type_ranges: dict, bool_type
     for system in (*[target][:not (other and needs)], *filter(None, [other])):
         loaded, sources = jobs.language({**job, "target": system}), []
         flags = job["flags"] if system == target else templates.load(loaded, system).flags_for("")
-        compiler = conv.compiled_for(loaded.targets, system, flags, other * (system == other))
+        compiler = conv.compiled_for(loaded.targets, system, flags, other * (system == other),
+                                     job["processor"] * (system == target))
         folders = [part for d in job["quote_dirs"] for part in ("-iquote", d)]
         folders += [part for d in job["search_dirs"] for part in ("-isystem", d)]
         if not (job["native"] if system == target else not os.environ.get("SDKROOT")):
             flags = compiler.command[1:]
-            folders += bind_scan.sdk_flags(conv, job["cc"], system == (other or target))
+            folders += bind_scan.sdk_flags(compiler, job["cc"], system == (other or target))
         try:
             made = bind_c.read_files(replace(compiler, command=(job["cc"], *flags, *folders)), job["files"], wanted,
                                      named, sources, type_ranges, bool_type, statements)
@@ -304,18 +305,18 @@ def bind_entry(run, root: str, host: str, entry_json: str):
         return {"diagnostics": stated([why], "E0147")}
     run.settle()  # the job runs the compiler
     known = conventions.load_surface(run.language).part("host", "targets").split(",")
-    target = host if host in known else run.target_name
+    target = host if host in known else run.target.name
     files, convs, absent, wrong, other = resolve_inputs(root, entry, run.language, target)
     paths = [real for _, real in convs] + ([] if wrong else [real for _, _, real in files])
     run.stamp(paths)
     digests = yield [("file", p) for p in paths + absent]
     if wrong:
         return {"diagnostics": stated(wrong), "deps": paths, "absent": absent}
-    [tools] = (yield [("toolchain",)]) if run.compiles and run.target.foreign else [{}]
-    native = tools.get("ok", not run.target.foreign)
+    [tools] = (yield [("toolchain",)]) if run.compiles and run.foreign else [{}]
+    native = tools.get("ok", not run.foreign)
     job = job_of(run, root, entry, target, (files, convs, other), native)
     custom_inc, quote_dirs = job["search_dirs"], job["quote_dirs"]
-    bkey = key("bind", run.identity, run.compiler, native, host, run.flags, mod_name, entry_json,
+    bkey = key("bind", run.identity, run.compiler, native, host, run.inputs.processor, run.flags, mod_name, entry_json,
                [rel for rel, _ in convs], digests, custom_inc, quote_dirs, os.environ.get("SDKROOT", ""), other)
     found = None
     while True:  # a result names the headers that it depends on, and counts only for the files that it read
@@ -351,7 +352,7 @@ def bindings(run, root: str):
     """What makes each binding module of a package, and the modules that its platform files are. The package that is
     built has all of its bindings made. One of another package is made for the first module that imports it."""
     surf = conventions.load_surface(run.language)
-    host = active_os(surf, run.target_name)
+    host = active_os(surf, run.target.name)
     found, libraries, files = yield [("manifest", root), ("libraries", root), ("files", root)]
     active, wrong = entries_of(found["data"], host, surf)
     names, more = platform_files(root, found["data"], host, files)

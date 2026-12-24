@@ -181,11 +181,15 @@ class Target:
         self.flags = self.flags_for("") or []
         self.reserved = [re.compile(text) for each in declaration.all("reserved") for text in each.texts()]
         self.separator = declaration.only("separator").text()
+        entries = optional_only(declaration, "entries")
+        self.entries = str(entries.values[0]) if entries is not None else ""
         probe = optional_only(declaration, "probe")
         self.probe, raw_ext = (probe.text(), probe.named.get("extension", "")) if probe is not None else ("", "")
         if raw_ext and not isinstance(raw_ext, str):
             raise LanguageError(f"{probe.where}: @probe `extension` must be a string")
         self.probe_ext = raw_ext or ""
+        self.processor_probe = str(probe.named.get("processor", "")) if probe is not None else ""
+        self.processors = [row.named["processor"] for row in declaration.all("predefined") if "processor" in row.named]
         fmt = optional_only(declaration, "format")
         if fmt is not None and not fmt.words():
             raise LanguageError(f"{fmt.where}: @format takes 'words' or 'bitstream'")
