@@ -87,26 +87,31 @@ class JpegPlane {
 	}
 
 	/// Transforms the blocks of the row of MCUs `row`, and keeps the last line of the one before.
-	void add(i64 row) {
-		JpegComponent component = self.component;
+	@send void add(JpegBlocks blocks, i64 row) {
 		self.samples.copyRange(0, self.samples, self.lines * self.stride, self.stride);
-		i64 blockHeight = self.transform.height;
-		for (i64 y = 0; y < component.vSamp; y += 1) {
-			i64 first = ((row - component.firstRow) * component.vSamp + y) * component.blocksPerRow;
-			i64 to = (1 + y * blockHeight) * self.stride;
-			for (i64 x = 0; x < component.blocksPerRow; x += 1) {
-				self.transform.inverse(component.coeffs, (first + x) * JPEG_BLOCK_SIZE, self.samples, to + x * self.transform.width, self.stride);
-			}
+		for (i64 y = 0; y < self.component.vSamp; y += 1) {
+			self.transformRow(blocks, row, y);
+		}
+	}
+
+	/// Transforms the row of blocks `y` of the row of MCUs `row`.
+	@send void transformRow(JpegBlocks blocks, i64 row, i64 y) {
+		JpegComponent component = self.component;
+		MemoryRange<i16> coeffs = blocks.coeffs[component.index];
+		i64 first = ((row - blocks.firstRow) * component.vSamp + y) * component.blocksPerRow;
+		i64 to = (1 + y * self.transform.height) * self.stride;
+		for (i64 x = 0; x < component.blocksPerRow; x += 1) {
+			self.transform.inverse(coeffs, (first + x) * JPEG_BLOCK_SIZE, self.samples, to + x * self.transform.width, self.stride);
 		}
 	}
 
 	/// Where in `samples` the line `line` of the component starts. Lines outside the image are those at its edges.
-	private i64 startOf(i64 line, i64 row) {
+	@send private i64 startOf(i64 line, i64 row) {
 		return (Math.clamp(line, 0, self.height - 1) - row * self.lines + 1) * self.stride;
 	}
 
 	/// Makes `line` the samples of the line `y` of the image, in full width, while the row of MCUs `row` is there.
-	void prepare(i64 y, i64 row) {
+	@send void prepare(i64 y, i64 row) {
 		i64 own = y * self.lines / self.imageMcuHeight;
 		i64 near = self.startOf(own, row);
 		if (self.isSmoothDown) {
@@ -131,7 +136,7 @@ class JpegPlane {
 		self.lineStart = 0;
 	}
 
-	private void smoothDown(i64 near, i64 far, i32 half) {
+	@send private void smoothDown(i64 near, i64 far, i32 half) {
 		MemoryRange<u8> samples = self.samples;
 		MemoryRange<u8> wide = self.wide;
 		i64 width = self.width;
@@ -143,7 +148,7 @@ class JpegPlane {
 		}
 	}
 
-	private void smoothAcross(i64 near) {
+	@send private void smoothAcross(i64 near) {
 		MemoryRange<u8> samples = self.samples;
 		MemoryRange<u8> wide = self.wide;
 		i64 last = self.width - 1;
@@ -161,7 +166,7 @@ class JpegPlane {
 		wide[last * 2 + 1] = samples[near + last];
 	}
 
-	private void smoothBoth(i64 near, i64 far) {
+	@send private void smoothBoth(i64 near, i64 far) {
 		MemoryRange<u8> samples = self.samples;
 		MemoryRange<u8> wide = self.wide;
 		MemoryRange<i32> sums = self.sums;
@@ -193,6 +198,10 @@ class JpegPixels {
 	i64 mcuHeight;
 	JpegColors colors;
 	Vector<JpegPlane> planes = Vector<JpegPlane>();
+	/// Whether the last line of a row of MCUs depends on the next row, because a component is smoothed downwards.
+	bool isLineBehind = false;
+	/// The row of MCUs after the last one that was added.
+	i64 nextRow = 0;
 
 	/// For an image with `dim` pixels for every 8 of the file, into `out`.
 	JpegPixels(JpegFrame frame, JpegColors colors, i64 dim, MemoryRange<u8> out) {
@@ -208,7 +217,9 @@ class JpegPixels {
 			if (quant == null) {
 				throw FormatError(f"JPEG: there is no scan for component {i + 1} of {frame.components.length}");
 			}
-			self.planes.push(JpegPlane(frame, component, quant, dim));
+			JpegPlane plane = JpegPlane(frame, component, quant, dim);
+			self.isLineBehind = self.isLineBehind || plane.isSmoothDown;
+			self.planes.push(plane);
 		}
 	}
 
@@ -217,14 +228,22 @@ class JpegPixels {
 		return JpegPlane.sideOfBlock(frame.maxH, component.hSamp, dim) == 1 && JpegPlane.sideOfBlock(frame.maxV, component.vSamp, dim) == 1;
 	}
 
-	/// Adds the row of MCUs `row`, whose coefficients are there, and writes the lines of pixels that it completes: all but its
-	/// last one, which can depend on the next row, and the last one of the row before.
-	void add(i64 row) {
-		for plane in self.planes {
-			plane.add(row);
+	/// Adds the row of MCUs `row`, whose coefficients are in `blocks`, and writes the lines of pixels that it completes. If
+	/// `isLineBehind`, these are the last line of the row before and all but its own last one. The row before must be in
+	/// `blocks` too then, unless it was the last one added.
+	@send void add(JpegBlocks blocks, i64 row) {
+		i64 behind = self.isLineBehind ? 1 : 0;
+		if (row != self.nextRow && behind > 0) {
+			for plane in self.planes {
+				plane.transformRow(blocks, row - 1, plane.component.vSamp - 1);
+			}
 		}
-		i64 end = row == self.mcuRows - 1 ? self.height : ((row + 1) * self.mcuHeight - 1);
-		for (i64 y = Math.max(row * self.mcuHeight - 1, 0); y < end; y += 1) {
+		for plane in self.planes {
+			plane.add(blocks, row);
+		}
+		self.nextRow = row + 1;
+		i64 end = row == self.mcuRows - 1 ? self.height : ((row + 1) * self.mcuHeight - behind);
+		for (i64 y = Math.max(row * self.mcuHeight - behind, 0); y < end; y += 1) {
 			for plane in self.planes {
 				plane.prepare(y, row);
 			}
@@ -232,7 +251,7 @@ class JpegPixels {
 		}
 	}
 
-	private void writeLine(i64 y) {
+	@send private void writeLine(i64 y) {
 		i64 to = y * self.width * 4;
 		switch (self.colors) {
 			case JpegColors.Gray:
@@ -251,7 +270,7 @@ class JpegPixels {
 		}
 	}
 
-	private void writeRgb(i64 to, JpegPlane red, JpegPlane green, JpegPlane blue) {
+	@send private void writeRgb(i64 to, JpegPlane red, JpegPlane green, JpegPlane blue) {
 		MemoryRange<u8> out = self.out;
 		MemoryRange<u8> rs = red.line;
 		MemoryRange<u8> gs = green.line;
@@ -271,7 +290,7 @@ class JpegPixels {
 		}
 	}
 
-	private void writeYCbCr(i64 to, JpegPlane light, JpegPlane blue, JpegPlane red) {
+	@send private void writeYCbCr(i64 to, JpegPlane light, JpegPlane blue, JpegPlane red) {
 		MemoryRange<u8> out = self.out;
 		MemoryRange<u8> ys = light.line;
 		MemoryRange<u8> cbs = blue.line;
@@ -295,7 +314,7 @@ class JpegPixels {
 	}
 
 	/// Inverts the colors of a line.
-	private void invert(i64 to) {
+	@send private void invert(i64 to) {
 		MemoryRange<u8> out = self.out;
 		i64 width = self.width;
 		if (width < 0 || width > JPEG_MAX_SIDE || to < 0 || to > out.length - width * 4) {
@@ -309,7 +328,7 @@ class JpegPixels {
 	}
 
 	/// Multiplies the colors of a line, which are how much light each ink lets through, with what the black ink does.
-	private void darken(i64 to, JpegPlane black) {
+	@send private void darken(i64 to, JpegPlane black) {
 		MemoryRange<u8> out = self.out;
 		MemoryRange<u8> ks = black.line;
 		i64 k0 = black.lineStart;

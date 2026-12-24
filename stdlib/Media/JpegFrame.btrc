@@ -1,4 +1,4 @@
-//! JpegFrame: the size of a JPEG's image, its components, and where their coefficients are kept.
+//! JpegFrame: the size of a JPEG's image, its components, and the coefficients of their blocks.
 
 import Library.Media.JpegBits;
 
@@ -17,9 +17,6 @@ class JpegComponent {
 	i64 blocksPerRow = 0;
 	i64 ownBlocksPerRow = 0;
 	i64 ownBlockRows = 0;
-	/// The coefficients of its blocks, 64 each in natural order, for the rows of MCUs from `firstRow` on.
-	MemoryRange<i16> coeffs = MemoryRange.allocate<i16>(0);
-	i64 firstRow = 0;
 
 	JpegComponent(u8 id, i64 hSamp, i64 vSamp, i64 quantId) {
 		self.id = id;
@@ -65,19 +62,44 @@ class JpegFrame {
 	@inline @noThrow static i64 unitsFor(i64 length, i64 size) {
 		return size <= 0 ? 0 : ((length + size - 1) / size);
 	}
+}
 
-	/// Makes room for the coefficients of `rows` rows of MCUs.
-	void allocateRows(i64 rows) {
-		for component in self.components {
-			component.coeffs = MemoryRange.allocate<i16>(component.blocksPerRow * component.vSamp * rows * JPEG_BLOCK_SIZE);
+/// The coefficients of the blocks in some rows of MCUs, 64 of each block in natural order.
+class JpegBlocks {
+	/// Those of each component.
+	Vector<MemoryRange<i16>> coeffs = Vector<MemoryRange<i16>>();
+	/// The first of the rows.
+	i64 firstRow = 0;
+
+	/// Room for `rows` rows.
+	JpegBlocks(JpegFrame frame, i64 rows) {
+		for component in frame.components {
+			self.coeffs.push(MemoryRange.allocate<i16>(component.blocksPerRow * component.vSamp * rows * JPEG_BLOCK_SIZE));
 		}
 	}
 
-	/// Makes the room for one row of MCUs that of the row `row`, without coefficients.
-	void clearFor(i64 row) {
-		for component in self.components {
-			component.firstRow = row;
-			component.coeffs.fill(0);
+	/// Makes the room that of the rows from `row` on, without coefficients.
+	@send void clearFor(i64 row) {
+		self.firstRow = row;
+		for part in self.coeffs {
+			part.fill(0);
 		}
+	}
+
+	/// Makes the room that of the row before `row`, which `before` has the coefficients of, and of the rows from `row` on,
+	/// without coefficients. `before` can be this object.
+	void goOn(JpegFrame frame, i64 row, JpegBlocks? before) {
+		if (before == null) {
+			self.clearFor(row);
+			return;
+		}
+		i64 place = row - 1 - before.firstRow;
+		for component in frame.components {
+			i64 size = component.blocksPerRow * component.vSamp * JPEG_BLOCK_SIZE;
+			MemoryRange<i16> part = self.coeffs[component.index];
+			part.copyRange(0, before.coeffs[component.index], place * size, size);
+			part.slice(size, part.length - size).fill(0);
+		}
+		self.firstRow = row - 1;
 	}
 }

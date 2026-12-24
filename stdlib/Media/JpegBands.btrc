@@ -1,0 +1,256 @@
+//! JpegBands: decodes a JPEG's image in bands of a few rows, on one thread or on several.
+//!
+//! The coefficients of a band can only be read after those of the one before it, unless the file has restart markers. So the
+//! caller's thread reads them, and other threads turn finished bands into pixels. Where bands begin at a restart marker, or
+//! all coefficients are there already, the threads do all of a band's work.
+
+import Library.Media.{JpegBits, JpegFrame, JpegPixels, JpegReader, JpegScan};
+import Library.System.{Sync, WorkScheduler};
+
+/// The most rows of MCUs in a band. Fewer would repeat more work where colors are smoothed downwards, and more take more memory.
+const i64 JPEG_BAND_ROWS = 8;
+
+/// What one thread needs to work on a band. Only the thread that set `inUse` can use the rest.
+class JpegBandTools {
+	JpegPixels pixels;
+	/// The scan and room for the coefficients of a band, if each band reads its own.
+	JpegScan? scan;
+	JpegBlocks? blocks;
+	Atomic<i32> inUse = Atomic<i32>(0);
+
+	JpegBandTools(JpegPixels pixels, JpegScan? scan, JpegBlocks? blocks) {
+		self.pixels = pixels;
+		self.scan = scan;
+		self.blocks = blocks;
+	}
+}
+
+/// The bands of one image. Any thread can take the next one that is ready.
+class JpegBands {
+	JpegFrame frame;
+	JpegColors colors;
+	i64 dim;
+	MemoryRange<u8> out;
+	/// How many rows a band has, and how many bands there are.
+	i64 rows = JPEG_BAND_ROWS;
+	i64 count = 0;
+	/// The coefficients: those of the whole image, or those of band `n` in place `n` modulo their number. There are none if each
+	/// band reads its own.
+	Vector<JpegBlocks> blocks = Vector<JpegBlocks>();
+	/// As many as there can be threads at work.
+	Vector<JpegBandTools> tools = Vector<JpegBandTools>();
+	/// How many bands are ready, and how many of them were taken.
+	Atomic<i64> ready = Atomic<i64>(0);
+	Atomic<i64> taken = Atomic<i64>(0);
+	/// Whether each band is done, how many are before the first that isn't, and the error of the lowest band that had one.
+	/// `lock` guards them.
+	Vector<bool> isDone = Vector<bool>();
+	i64 doneCount = 0;
+	IError? error = null;
+	i64 errorBand = I64_MAX;
+	Mutex lock = Mutex();
+	CondVar changed = CondVar();
+
+	/// For an image with `dim` pixels for every 8 of the file, into `out`.
+	JpegBands(JpegFrame frame, JpegColors colors, i64 dim, MemoryRange<u8> out) {
+		self.frame = frame;
+		self.colors = colors;
+		self.dim = dim;
+		self.out = out;
+	}
+
+	/// How many threads can help with bands of `rows` rows.
+	private i64 helpers(WorkScheduler? workers) {
+		return workers == null || workers.isClosed ? 0 : Math.min(workers.workerCount, (self.frame.mcuRows - 1) / self.rows);
+	}
+
+	/// Makes what `threads` threads need. Each band reads its own coefficients from `scan`, unless that is `null`.
+	private void prepare(i64 threads, JpegScan? scan) {
+		self.count = JpegFrame.unitsFor(self.frame.mcuRows, self.rows);
+		for (i64 i = 0; i < self.count; i += 1) {
+			self.isDone.push(false);
+		}
+		for (i64 i = 0; i < Math.min(threads, self.count); i += 1) {
+			JpegPixels pixels = JpegPixels(self.frame, self.colors, self.dim, self.out);
+			self.tools.push(scan == null ? JpegBandTools(pixels, null, null) : JpegBandTools(pixels, scan.another(), JpegBlocks(self.frame, self.rows + scan.rowStep)));
+		}
+	}
+
+	/// Draws an image whose coefficients are all there.
+	void draw(JpegBlocks all, WorkScheduler? workers, WorkPriority priority) {
+		i64 helpers = self.helpers(workers);
+		if (workers == null || helpers == 0) {
+			JpegPixels pixels = JpegPixels(self.frame, self.colors, self.dim, self.out);
+			for (i64 row = 0; row < self.frame.mcuRows; row += 1) {
+				pixels.add(all, row);
+			}
+			return;
+		}
+		self.blocks.push(all);
+		self.prepare(workers.workerCount + 1, null);
+		self.runAll(workers, priority);
+	}
+
+	/// Reads and draws an image that has all of its coefficients in the one scan `scan`.
+	void decode(JpegScan scan, WorkScheduler? workers, WorkPriority priority) {
+		if (workers == null || self.helpers(workers) == 0) {
+			JpegBlocks blocks = JpegBlocks(self.frame, 1);
+			JpegPixels pixels = JpegPixels(self.frame, self.colors, self.dim, self.out);
+			for (i64 row = 0; row < self.frame.mcuRows; row += 1) {
+				blocks.clearFor(row);
+				scan.readInto(blocks);
+				scan.readRow(row);
+				pixels.add(blocks, row);
+			}
+			return;
+		}
+		if (scan.findRestarts(JPEG_BAND_ROWS)) {
+			self.rows = JpegFrame.unitsFor(JPEG_BAND_ROWS, scan.rowStep) * scan.rowStep;
+			self.prepare(workers.workerCount + 1, scan);
+			self.runAll(workers, priority);
+			return;
+		}
+		self.prepare(workers.workerCount + 1, null);
+		// One band for each thread, one that waits, and the one that is being read.
+		for (i64 i = 0; i < self.helpers(workers) + 2; i += 1) {
+			self.blocks.push(JpegBlocks(self.frame, self.rows + 1));
+		}
+		try {
+			for (i64 band = 0; band < self.count; band += 1) {
+				self.waitFor(band - self.blocks.length + 1);
+				JpegBlocks room = self.blocks[band % self.blocks.length];
+				i64 from = band * self.rows;
+				room.goOn(self.frame, from, band == 0 ? null : self.blocks[(band - 1) % self.blocks.length]);
+				scan.readInto(room);
+				for (i64 row = from; row < Math.min(from + self.rows, self.frame.mcuRows); row += 1) {
+					scan.readRow(row);
+				}
+				self.ready.set(band + 1, MemoryOrder.Release);
+				self.askForHelp(workers, priority);
+			}
+		} finally {
+			self.waitFor(self.ready.get(MemoryOrder.Acquire));
+			self.release();
+		}
+		self.throwError();
+	}
+
+	private void askForHelp(WorkScheduler workers, WorkPriority priority) {
+		JpegBands bands = self;
+		workers.submit(priority, () => {
+			bands.runNext();
+		});
+	}
+
+	/// Works through all bands, which are ready.
+	private void runAll(WorkScheduler workers, WorkPriority priority) {
+		self.ready.set(self.count, MemoryOrder.Release);
+		for (i64 band = 1; band < self.count; band += 1) {
+			self.askForHelp(workers, priority);
+		}
+		self.waitFor(self.count);
+		self.release();
+		self.throwError();
+	}
+
+	/// Lets go of the image and all room. Jobs that the scheduler hasn't come to yet still have this object, and do nothing.
+	private void release() {
+		self.tools.clear();
+		self.blocks.clear();
+		self.out = MemoryRange.allocate<u8>(0);
+	}
+
+	private void throwError() {
+		IError? error = self.error;
+		if (error != null) {
+			throw error;
+		}
+	}
+
+	/// Waits until the first `count` bands are done. As long as a band is ready that no other thread has taken, this one does its
+	/// work and doesn't wait, so it doesn't depend on the others ever having time.
+	private void waitFor(i64 count) {
+		while (!self.areDone(count) && self.runNext()) {}
+		self.lock.lock();
+		try {
+			while (self.doneCount < count) {
+				self.changed.wait(self.lock);
+			}
+		} finally {
+			self.lock.unlock();
+		}
+	}
+
+	private bool areDone(i64 count) {
+		self.lock.lock();
+		try {
+			return self.doneCount >= count;
+		} finally {
+			self.lock.unlock();
+		}
+	}
+
+	/// Takes the next band that is ready and does its work. Returns false if there is none.
+	@send bool runNext() {
+		i64 band = self.taken.get(MemoryOrder.Acquire);
+		while (band >= self.ready.get(MemoryOrder.Acquire) || !self.taken.trySet(band, band + 1)) {
+			if (band >= self.ready.get(MemoryOrder.Acquire)) {
+				return false;
+			}
+			band = self.taken.get(MemoryOrder.Acquire);
+		}
+		IError? error = null;
+		try {
+			self.run(band);
+		} catch (IError caught) {
+			error = caught;
+		}
+		self.finish(band, error);
+		return true;
+	}
+
+	/// There are as many as there can be threads, so one is always free soon.
+	@send private JpegBandTools takeTools() {
+		i64 at = 0;
+		while (!self.tools[at].inUse.trySet(0, 1)) {
+			at = (at + 1) % self.tools.length;
+		}
+		return self.tools[at];
+	}
+
+	@send private void run(i64 band) {
+		i64 from = band * self.rows;
+		i64 end = Math.min(from + self.rows, self.frame.mcuRows);
+		JpegBandTools tools = self.takeTools();
+		try {
+			JpegScan? scan = tools.scan;
+			JpegBlocks? own = tools.blocks;
+			JpegBlocks blocks = own == null ? self.blocks[band % self.blocks.length] : own;
+			if (scan != null) {
+				scan.readBand(blocks, from, end);
+			}
+			for (i64 row = from; row < end; row += 1) {
+				tools.pixels.add(blocks, row);
+			}
+		} finally {
+			tools.inUse.set(0);
+		}
+	}
+
+	@send private void finish(i64 band, IError? error) {
+		self.lock.lock();
+		try {
+			if (error != null && band < self.errorBand) {
+				self.error = error;
+				self.errorBand = band;
+			}
+			self.isDone[band] = true;
+			while (self.doneCount < self.count && self.isDone[self.doneCount]) {
+				self.doneCount += 1;
+			}
+			self.changed.wakeAll();
+		} finally {
+			self.lock.unlock();
+		}
+	}
+}

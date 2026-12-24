@@ -2,6 +2,7 @@
 //! those, extended (`SOF1`) and progressive (`SOF2`) ones, and the samples of lossless (`SOF3`) ones.
 
 import Library.Media.{ColorTables, Exif, Image, JpegDecoder, JpegFrame, JpegLossless, JpegWriter, PixelTables};
+import Library.System.WorkScheduler;
 
 /// Optional JPEG metadata segments extracted from `APP1` (`Exif\0\0`) and multi-chunk `APP2` (`ICC_PROFILE\0`).
 public struct JpegMetadata {
@@ -68,13 +69,19 @@ public class JpegCodec {
 	///
 	/// The pixels are as the file stores them, which can be sideways: `orientation` says how, and `upright` turns them.
 	public static ImageBuffer decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
-		return JpegDecoder(bytes).decode(I64_MAX, I64_MAX, maxBytes);
+		return JpegDecoder(bytes).decode(I64_MAX, I64_MAX, maxBytes, null, WorkPriority.Visible);
 	}
 
 	/// Decodes a JPEG at the smallest of its full size, a half, a quarter and an eighth that is at least `minWidth` x `minHeight`
 	/// pixels, for a thumbnail that is then resized to its exact size. The smaller sizes skip most of the work and the memory.
 	public static ImageBuffer decodeScaled(MemoryRange<u8> bytes, i64 minWidth, i64 minHeight, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
-		return JpegDecoder(bytes).decode(minWidth, minHeight, maxBytes);
+		return JpegDecoder(bytes).decode(minWidth, minHeight, maxBytes, null, WorkPriority.Visible);
+	}
+
+	/// The same as `decodeScaled`, and as `decode` without sizes, with the threads of `workers` helping this one. Their jobs have
+	/// the given `priority`. It returns when all is done, and does all of it on this thread if they are busy.
+	public static ImageBuffer decodeWith(WorkScheduler workers, MemoryRange<u8> bytes, i64 minWidth = I64_MAX, i64 minHeight = I64_MAX, i64 maxBytes = IMAGE_MAX_DECODED_BYTES, WorkPriority priority = WorkPriority.Visible) {
+		return JpegDecoder(bytes).decode(minWidth, minHeight, maxBytes, workers, priority);
 	}
 
 	/// Decodes a lossless JPEG (`SOF3`), as the raw files of cameras have them in their tiles, to its samples of 2 to 16 bits.
@@ -86,7 +93,7 @@ public class JpegCodec {
 	/// Decodes a JPEG as `decode` does, and gives its `APP1` EXIF and its `APP2` ICC profile with it.
 	public static (ImageBuffer, JpegMetadata) decodeWithMetadata(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
 		JpegDecoder decoder = JpegDecoder(bytes);
-		ImageBuffer img = decoder.decode(I64_MAX, I64_MAX, maxBytes);
+		ImageBuffer img = decoder.decode(I64_MAX, I64_MAX, maxBytes, null, WorkPriority.Visible);
 		return (img, JpegMetadata(decoder.exifPayload, decoder.iccProfile()));
 	}
 }

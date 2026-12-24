@@ -2,7 +2,8 @@
 //! full or reduced size, and lossless ones (`SOF3`) to their samples.
 
 import Library.Core.Bytes.{Bytes, CodecOps};
-import Library.Media.{ColorProfile, ColorTables, Exif, ExifTables, Image, ImageHeaders, JpegBits, JpegFrame, JpegLossless, JpegPixels, JpegReader, JpegScan, JpegTables, PixelTables};
+import Library.Media.{ColorProfile, ColorTables, Exif, ExifTables, Image, ImageHeaders, JpegBands, JpegBits, JpegFrame, JpegLossless, JpegPixels, JpegReader, JpegScan, JpegTables, PixelTables};
+import Library.System.WorkScheduler;
 
 const u8 JPEG_SOF1 = 0xC1;
 const u8 JPEG_SOF5 = 0xC5;
@@ -457,8 +458,8 @@ class JpegDecoder {
 	}
 
 	/// Decodes the image into at most `maxBytes` bytes, at the smallest of its full size, a half, a quarter and an eighth that is
-	/// at least `minWidth` x `minHeight` pixels.
-	ImageBuffer decode(i64 minWidth, i64 minHeight, i64 maxBytes) {
+	/// at least `minWidth` x `minHeight` pixels. The threads of `workers` help if there are any.
+	ImageBuffer decode(i64 minWidth, i64 minHeight, i64 maxBytes, WorkScheduler? workers, WorkPriority priority) {
 		JpegFrame frame = self.requireImage();
 		i64 dim = 1;
 		while (dim < JPEG_BLOCK_DIM && (jpegReducedSize(frame.width, dim) < minWidth || jpegReducedSize(frame.height, dim) < minHeight)) {
@@ -467,19 +468,10 @@ class JpegDecoder {
 		ImageBuffer image = ImageBuffer.allocateRGBA8(jpegReducedSize(frame.width, dim), jpegReducedSize(frame.height, dim), ColorSpace.SRGB, maxBytes);
 		if (!self.isProgressive && self.header.parts.length == frame.components.length) {
 			JpegScan scan = self.startScan(frame);
-			JpegPixels pixels = JpegPixels(frame, self.storedColors(frame), dim, image.bytes);
-			frame.allocateRows(1);
-			for (i64 row = 0; row < frame.mcuRows; row += 1) {
-				frame.clearFor(row);
-				scan.readRow(row);
-				pixels.add(row);
-			}
+			JpegBands(frame, self.storedColors(frame), dim, image.bytes).decode(scan, workers, priority);
 		} else {
-			self.collect(frame, dim, maxBytes);
-			JpegPixels pixels = JpegPixels(frame, self.storedColors(frame), dim, image.bytes);
-			for (i64 row = 0; row < frame.mcuRows; row += 1) {
-				pixels.add(row);
-			}
+			JpegBlocks blocks = self.collect(frame, dim, maxBytes);
+			JpegBands(frame, self.storedColors(frame), dim, image.bytes).draw(blocks, workers, priority);
 		}
 		ColorProfile? colors = frame.components.length == 4 ? null : self.colors();
 		image.oriented(ExifReader.orientationOf(self.exifPayload));
@@ -487,12 +479,12 @@ class JpegDecoder {
 	}
 
 	/// Collects the coefficients of an image from all of its scans.
-	private void collect(JpegFrame frame, i64 dim, i64 maxBytes) {
+	private JpegBlocks collect(JpegFrame frame, i64 dim, i64 maxBytes) {
 		i64 bytes = frame.blockCount * JPEG_BLOCK_SIZE * 2;
 		if (bytes / 4 > maxBytes) {
 			throw OutOfMemory(bytes);
 		}
-		frame.allocateRows(frame.mcuRows);
+		JpegBlocks blocks = JpegBlocks(frame, frame.mcuRows);
 		bool more = true;
 		while (more) {
 			// An eighth of the size needs none of the detail in a scan of later coefficients.
@@ -500,6 +492,7 @@ class JpegDecoder {
 				self.skipScan();
 			} else {
 				JpegScan scan = self.startScan(frame);
+				scan.readInto(blocks);
 				for (i64 row = 0; row < scan.rows; row += 1) {
 					scan.readRow(row);
 				}
@@ -510,6 +503,7 @@ class JpegDecoder {
 			}
 			more = self.nextScan();
 		}
+		return blocks;
 	}
 
 	/// Goes past the data of the current scan without decoding it.

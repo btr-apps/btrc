@@ -20,6 +20,8 @@ class JpegScanPart {
 	JpegHuffDecTable acTable;
 	/// The first coefficient of its last block, which the next one is relative to.
 	i64 lastDc = 0;
+	/// Where its coefficients go.
+	MemoryRange<i16> coeffs = MemoryRange.allocate<i16>(0);
 
 	JpegScanPart(JpegComponent component, JpegHuffDecTable dcTable, JpegHuffDecTable acTable) {
 		self.component = component;
@@ -42,6 +44,8 @@ class JpegScanHeader {
 
 /// One scan being read, a row at a time.
 class JpegScan {
+	JpegFrame frame;
+	JpegScanHeader header;
 	JpegScanKind kind;
 	/// The first coefficient that it has, the one after the last, and how many low bits of them are missing.
 	i64 first;
@@ -54,13 +58,20 @@ class JpegScan {
 	JpegBitReader reader;
 	i64 restartInterval;
 	i64 untilRestart;
+	/// The first row of MCUs that there is room for.
+	i64 firstRow = 0;
 	/// How many blocks still have nothing more in this scan.
 	i64 emptyBlocks = 0;
+	/// Where `readBand` can begin: at the start and at every `rowStep`th row, whose first byte is in `places`.
+	i64 rowStep = 0;
+	MemoryRange<i64> places = MemoryRange.allocate<i64>(0);
 	/// The place in a block of each coefficient in zigzag order.
 	MemoryRange<u8> order = MemoryRange.allocate<u8>(JPEG_BLOCK_SIZE);
 
 	JpegScan(JpegFrame frame, JpegScanHeader header, bool isProgressive, JpegBitReader reader) {
 		Vector<JpegScanPart> parts = header.parts;
+		self.frame = frame;
+		self.header = header;
 		self.kind = JpegScan.kindOf(header, isProgressive);
 		self.first = Math.max(header.first, 1);
 		self.end = header.last + 1;
@@ -117,8 +128,82 @@ class JpegScan {
 		return self.columns * self.rows * perMcu;
 	} }
 
-	/// Reads the row `row` of the scan into the coefficients of its components.
-	void readRow(i64 row) {
+	/// Finds the places for `readBand` in a scan that nothing was read of. Returns false if there are more than `mostRows` rows
+	/// from one to the next, or if the restart markers aren't those that the file should have.
+	bool findRestarts(i64 mostRows) {
+		i64 interval = self.restartInterval;
+		i64 step = 1;
+		while (interval > 0 && step <= mostRows && step * self.columns % interval != 0) {
+			step += 1;
+		}
+		if (interval == 0 || step > mostRows) {
+			return false;
+		}
+		MemoryRange<u8> data = self.reader.data;
+		MemoryRange<i64> places = MemoryRange.allocate<i64>(JpegFrame.unitsFor(self.rows, step));
+		i64 at = self.reader.window.pos;
+		places[0] = at;
+		i64 perPlace = step * self.columns / interval;
+		for (i64 n = 1; n <= (self.rows * self.columns - 1) / interval; n += 1) {
+			at = JpegBitReader.nextMarker(data, at);
+			if (at >= data.length - 1 || i64(data[at + 1]) != i64(JPEG_RST0) + (n - 1) % 8) {
+				return false;
+			}
+			at += 2;
+			if (n % perPlace == 0) {
+				places[n / perPlace] = at;
+			}
+		}
+		self.rowStep = step;
+		self.places = places;
+		return true;
+	}
+
+	/// The same scan for another thread, at its start.
+	JpegScan another() {
+		Vector<JpegScanPart> parts = Vector<JpegScanPart>();
+		for part in self.parts {
+			parts.push(JpegScanPart(part.component, part.dcTable, part.acTable));
+		}
+		JpegScanHeader header = JpegScanHeader();
+		header.parts = parts;
+		header.first = self.header.first;
+		header.last = self.header.last;
+		header.approximation = self.header.approximation;
+		header.restartInterval = self.header.restartInterval;
+		JpegScan scan = JpegScan(self.frame, header, self.kind != JpegScanKind.Whole, JpegBitReader(self.reader.data, 0));
+		scan.rowStep = self.rowStep;
+		scan.places = self.places;
+		return scan;
+	}
+
+	/// Reads the rows `from` to `end` into `blocks`, and the `rowStep` rows before them. `from` is a multiple of that.
+	@send void readBand(JpegBlocks blocks, i64 from, i64 end) {
+		i64 first = Math.max(from - self.rowStep, 0);
+		blocks.clearFor(first);
+		self.readInto(blocks);
+		self.reader.window = JpegBitWindow(self.places[first / self.rowStep]);
+		self.reader.restarts = first * self.columns / self.restartInterval;
+		self.begin();
+		for (i64 row = first; row < end; row += 1) {
+			self.readRow(row);
+		}
+		if (end < self.rows) {
+			// The data must end where the marker is.
+			self.reader.restart();
+		}
+	}
+
+	/// Has the next rows go into `blocks`.
+	@send void readInto(JpegBlocks blocks) {
+		self.firstRow = blocks.firstRow;
+		for part in self.parts {
+			part.coeffs = blocks.coeffs[part.component.index];
+		}
+	}
+
+	/// Reads the row `row` of the scan.
+	@send void readRow(i64 row) {
 		bool isSingle = self.parts.length == 1;
 		for (i64 column = 0; column < self.columns; column += 1) {
 			if (self.restartInterval > 0) {
@@ -130,16 +215,16 @@ class JpegScan {
 			if (isSingle) {
 				JpegScanPart part = self.parts[0];
 				JpegComponent component = part.component;
-				self.readBlock(part, component, ((row - component.firstRow * component.vSamp) * component.blocksPerRow + column) * JPEG_BLOCK_SIZE);
+				self.readBlock(part, ((row - self.firstRow * component.vSamp) * component.blocksPerRow + column) * JPEG_BLOCK_SIZE);
 				continue;
 			}
 			for (i64 i = 0; i < self.parts.length; i += 1) {
 				JpegScanPart part = self.parts[i];
 				JpegComponent component = part.component;
 				for (i64 y = 0; y < component.vSamp; y += 1) {
-					i64 start = ((row - component.firstRow) * component.vSamp + y) * component.blocksPerRow + column * component.hSamp;
+					i64 start = ((row - self.firstRow) * component.vSamp + y) * component.blocksPerRow + column * component.hSamp;
 					for (i64 x = 0; x < component.hSamp; x += 1) {
-						self.readBlock(part, component, (start + x) * JPEG_BLOCK_SIZE);
+						self.readBlock(part, (start + x) * JPEG_BLOCK_SIZE);
 					}
 				}
 			}
@@ -147,8 +232,13 @@ class JpegScan {
 		self.reader.requireData();
 	}
 
-	private void restart() {
+	@send private void restart() {
 		self.reader.restart();
+		self.begin();
+	}
+
+	/// Goes to the state at the start of a scan or after a restart marker.
+	@send private void begin() {
 		self.untilRestart = self.restartInterval;
 		self.emptyBlocks = 0;
 		for part in self.parts {
@@ -156,8 +246,8 @@ class JpegScan {
 		}
 	}
 
-	private void readBlock(JpegScanPart part, JpegComponent component, i64 at) {
-		MemoryRange<i16> coeffs = component.coeffs;
+	@send private void readBlock(JpegScanPart part, i64 at) {
+		MemoryRange<i16> coeffs = part.coeffs;
 		if (at < 0 || at > coeffs.length - JPEG_BLOCK_SIZE) {
 			throw IndexError(at, coeffs.length);
 		}
@@ -183,7 +273,7 @@ class JpegScan {
 	}
 
 	/// Reads the numbers of a block after its first one: all of them, or those from `first` to `last` of a progressive scan.
-	private void readNumbers(JpegHuffDecTable table, MemoryRange<i16> coeffs, i64 at) {
+	@send private void readNumbers(JpegHuffDecTable table, MemoryRange<i16> coeffs, i64 at) {
 		MemoryRange<i32> lookup = table.lookup;
 		MemoryRange<u8> order = self.order;
 		MemoryRange<u8> data = self.reader.data;
@@ -226,7 +316,7 @@ class JpegScan {
 					break;
 				}
 				if (size > largest) {
-					throw FormatError(f"JPEG: a coefficient has {size} bits, and at most {largest} are allowed");
+					throw FormatError("JPEG: a coefficient has more bits than are allowed");
 				}
 				number = jpegNumber(window.peek(i64(size)), size);
 				window.drop(i64(size));
@@ -243,7 +333,7 @@ class JpegScan {
 	}
 
 	/// Reads the next bit of the numbers of a block that are already there, and the numbers that begin with this bit.
-	private void refineNumbers(JpegHuffDecTable table, MemoryRange<i16> coeffs, i64 at) {
+	@send private void refineNumbers(JpegHuffDecTable table, MemoryRange<i16> coeffs, i64 at) {
 		JpegBitReader reader = self.reader;
 		i32 bit = 1 << self.shift;
 		i64 end = self.end;
@@ -286,7 +376,7 @@ class JpegScan {
 
 	/// Refines the numbers from `from` on until it has passed `zeros` coefficients that are still 0 and is at another one, and
 	/// returns the place of that. Without one it returns `end`.
-	private i64 refineRun(MemoryRange<i16> coeffs, i64 at, i64 from, i64 end, i64 zeros) {
+	@send private i64 refineRun(MemoryRange<i16> coeffs, i64 at, i64 from, i64 end, i64 zeros) {
 		MemoryRange<u8> order = self.order;
 		if (at < 0 || at > coeffs.length - JPEG_BLOCK_SIZE || from < 0 || end > JPEG_BLOCK_SIZE || order.length < JPEG_BLOCK_SIZE) {
 			throw IndexError(at, coeffs.length);

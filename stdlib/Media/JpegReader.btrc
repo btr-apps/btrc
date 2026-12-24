@@ -75,7 +75,7 @@ class JpegHuffDecTable {
 	}
 
 	/// The entry of the symbol that `bits` start with, if its code is too long for the table.
-	i32 findLong(u64 bits) {
+	@send i32 findLong(u64 bits) {
 		i64 next = i64(bits >> 48);
 		for (i64 length = JPEG_LOOKUP_BITS + 1; length <= JPEG_MAX_HUFF_BITS; length += 1) {
 			if (next < self.ends[length]) {
@@ -147,7 +147,7 @@ class JpegBitReader {
 	}
 
 	/// The next bits as a number, 1 to 16 of them.
-	i32 take(i64 count) {
+	@send i32 take(i64 count) {
 		if (self.window.count < count) {
 			self.window.refill(self.data);
 		}
@@ -157,7 +157,7 @@ class JpegBitReader {
 	}
 
 	/// The entry of the next symbol, with its number if that was in the table.
-	i32 takeEntry(JpegHuffDecTable table) {
+	@send i32 takeEntry(JpegHuffDecTable table) {
 		if (self.window.count < JPEG_SYMBOL_BITS) {
 			self.window.refill(self.data);
 		}
@@ -170,27 +170,27 @@ class JpegBitReader {
 	}
 
 	/// Takes the size of a difference and the difference, for the first coefficient of a block and for lossless samples.
-	i32 takeDifference(JpegHuffDecTable table, i32 maxSize) {
+	@send i32 takeDifference(JpegHuffDecTable table, i32 maxSize) {
 		i32 entry = self.takeEntry(table);
 		if ((entry & JPEG_ENTRY_HAS_NUMBER) != 0) {
 			return entry >> JPEG_ENTRY_NUMBER;
 		}
 		i32 size = entry >> JPEG_ENTRY_SYMBOL;
 		if (size > maxSize) {
-			throw FormatError(f"JPEG: a difference has {size} bits, and at most {maxSize} are allowed");
+			throw FormatError("JPEG: a difference has more bits than are allowed");
 		}
 		return size == JPEG_MAX_DIFFERENCE_SIZE ? 32768 : jpegNumber(self.take(i64(size)), size);
 	}
 
 	/// Throws if more bits were used than the data had.
-	void requireData() {
+	@send void requireData() {
 		if (self.window.count < 0) {
 			throw FormatError("JPEG: the data of a scan ends too early");
 		}
 	}
 
 	/// Goes past the next restart marker, which must be there.
-	void restart() {
+	@send void restart() {
 		self.requireData();
 		self.window.refill(self.data);
 		i64 at = self.window.pos;

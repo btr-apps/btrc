@@ -70,7 +70,7 @@ class JpegTransform {
 	}
 
 	/// Transforms the 64 coefficients from `at` on into the samples from `to` on, in rows that are `stride` apart.
-	void inverse(MemoryRange<i16> coeffs, i64 at, MemoryRange<u8> out, i64 to, i64 stride) {
+	@send void inverse(MemoryRange<i16> coeffs, i64 at, MemoryRange<u8> out, i64 to, i64 stride) {
 		i64 width = self.width;
 		i64 height = self.height;
 		if (at < 0 || at > coeffs.length - JPEG_BLOCK_SIZE || width < 0 || width > JPEG_BLOCK_DIM || height < 1 || height > JPEG_BLOCK_DIM || stride < width || stride > JPEG_MAX_SIDE * 2 || to < 0 || to > out.length - (height - 1) * stride - width) {
@@ -113,7 +113,7 @@ class JpegTransform {
 		}
 	}
 
-	private void dequantize(MemoryRange<i16> coeffs, i64 at) {
+	@send private void dequantize(MemoryRange<i16> coeffs, i64 at) {
 		MemoryRange<i32> quant = self.quant;
 		MemoryRange<i32> work = self.work;
 		if (at < 0 || at > coeffs.length - JPEG_BLOCK_SIZE || quant.length < JPEG_BLOCK_SIZE || work.length < JPEG_BLOCK_SIZE) {
@@ -184,7 +184,7 @@ class JpegTransform {
 	}
 
 	/// Turns the coefficients in `work` into the samples of a reduced block, in the first columns of its first rows.
-	private void reduce() {
+	@send private void reduce() {
 		MemoryRange<i32> work = self.work;
 		MemoryRange<i32> turned = self.turned;
 		MemoryRange<i32> across = self.across;

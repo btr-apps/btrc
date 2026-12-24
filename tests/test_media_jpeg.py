@@ -78,7 +78,6 @@ void main() {
 
 
 class JpegThreads(_MediaTestCase):
-    @unittest.expectedFailure  # JpegCodec.decode has one thread do everything, and no parameter for more.
     def test_several_threads_give_the_same_pixels_and_errors(self):
         width, height = 100, 420
         light = [[round(128 + 60 * math.sin(x / 11) + 50 * math.cos(y / 9)) for x in range(width)] for y in range(height)]
@@ -98,11 +97,11 @@ class JpegThreads(_MediaTestCase):
                     self.path(f"{names[-1]}swapped.jpg", file.replace(b"\xff\xd3", b"\xff\xd5", 1))
                     names += [f"{names[-1]}cut", f"{names[-1]}swapped"]
         lines = self.run_media("""
-import Library.System.{Clock, WorkScheduler};
+import Library.System.WorkScheduler;
 
 string decode(MemoryRange<u8> file, i64 least, WorkScheduler? workers) {
 	try {
-		ImageBuffer image = JpegCodec.decodeScaled(file, least, 1, 1 << 30, workers);
+		ImageBuffer image = workers == null ? JpegCodec.decodeScaled(file, least, 1) : JpegCodec.decodeWith(workers, file, least, 1);
 		u64 sum = 0;
 		for (i64 at = 0; at < image.bytes.length; at += 1) { sum = sum * 31 + u64(image.bytes[at]); }
 		return f"{image.width} x {image.height}, {sum}";
@@ -111,9 +110,7 @@ string decode(MemoryRange<u8> file, i64 least, WorkScheduler? workers) {
 	}
 }
 
-void main() {
-	WorkScheduler four = WorkScheduler(4);
-	WorkScheduler one = WorkScheduler(1);
+void compare(WorkScheduler four, WorkScheduler one) {
 	i64 same = 0;
 	i64 errors = 0;
 	for name in [NAMES] {
@@ -128,22 +125,32 @@ void main() {
 			}
 		}
 	}
-	// A job that decodes has its own scheduler help it, though every worker may be busy with such jobs.
-	MemoryRange<u8> file = File.readBytes("DIR/22plain.jpg");
-	Atomic<i64> done = Atomic<i64>(0);
-	for (i64 n = 0; n < 6; n += 1) {
-		one.submit(WorkPriority.Visible, () => {
-			JpegCodec.decode(file, 1 << 30, one);
-			done.add(1);
-		});
+	// It doesn't wait for a thread that is busy with something else.
+	Atomic<bool> decoded = Atomic<bool>(false);
+	one.submit(WorkPriority.Critical, () => {
+		while (!decoded.get()) {}
+	});
+	Console.print(f"{decode(File.readBytes("DIR/22plain.jpg"), 1000, one)} while busy");
+	decoded.set(true);
+	Console.print(f"{same} the same, {errors} errors");
+}
+
+void main() {
+	WorkScheduler four = WorkScheduler(4);
+	try {
+		WorkScheduler one = WorkScheduler(1);
+		try {
+			compare(four, one);
+		} finally {
+			one.close();
+		}
+	} finally {
+		four.close();
 	}
-	for (i64 waits = 0; waits < 20000 && done.get() < 6; waits += 1) { Clock.sleepMillis(1); }
-	Console.print(f"{same} the same, {errors} errors, {done.get()} jobs");
-	one.close();
-	four.close();
 }
 """.replace("NAMES", ", ".join(f'"{name}"' for name in names)).replace("DIR", self._tmp.name))
-        self.assertEqual(lines[-1:], [f"{len(names) * 15} the same, 36 errors, 6 jobs"], lines)
+        self.assertRegex(lines[0], r"^100 x 420, \d+ while busy$")
+        self.assertEqual(lines[1:], [f"{len(names) * 15} the same, 36 errors"])
 
 
 def smoothed(plane, x: int, y: int) -> float:
