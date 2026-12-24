@@ -271,8 +271,6 @@ class TestSockets(LimitsTestCase):
             self.skipTest("this machine has no link-local address")
         self.assertEqual(self.lines("link-local", address), ["scoped", "true"])
 
-    # Today every read after the first one is "timed out".
-    @unittest.expectedFailure
     def test_a_limit_of_zero_takes_what_is_there(self) -> None:
         self.assertEqual(self.lines("unix", str(self.tmp / "s")), ["6000", "6000"])
 

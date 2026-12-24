@@ -76,9 +76,6 @@ i16 pollUnixFdRevents(i32 rawFd, i16 events, i32 timeoutMs) {
 			return 0;
 		} catch (PlatformError e) {
 			if (e.code == i32(EINTR())) {
-				if (deadlineNs != null && unixSocketRemainingMs(deadlineNs) == 0) {
-					return 0;
-				}
 				continue;
 			}
 			throw SystemError.fromPlatformError(e);
@@ -251,9 +248,6 @@ class PosixUnixStream {
 				return read(fd, buffer);
 			} catch (PlatformError e) {
 				if (e.code == i32(EINTR())) {
-					if (unixSocketRemainingMs(deadlineNs) == 0) {
-						throw SystemError(SystemErrorKind.TimedOut, 0, "UnixStream.read", "", f"read timed out after {timeoutMs}ms");
-					}
 					continue;
 				}
 				throw SystemError.fromPlatformError(e);
@@ -378,9 +372,6 @@ class PosixUnixListener {
 				}
 			} catch (PlatformError e) {
 				if (e.code == i32(EINTR())) {
-					if (deadlineNs != null && unixSocketRemainingMs(deadlineNs) == 0) {
-						return null;
-					}
 					continue;
 				}
 				throw SystemError.fromPlatformError(e, self.boundPath);

@@ -245,7 +245,6 @@ public class UnixStream {
 		}
 		i64 deadlineNs = unixSocketDeadlineNs(timeoutMs);
 		MemoryRange<u8> tmp = MemoryRange.allocate<u8>(UNIX_READ_CHUNK_BYTES);
-		bool triedZeroTimeout = false;
 		while (true) {
 			string? found = self.scanBufferedLine(maxBytes);
 			if (found != null) {
@@ -256,11 +255,8 @@ public class UnixStream {
 				throw FormatError(f"UnixStream line exceeds maxBytes {maxBytes}");
 			}
 			i32 waitMs = unixSocketRemainingMs(deadlineNs);
-			if (waitMs == 0) {
-				if (triedZeroTimeout) {
-					throwUnixSocketTimeout("UnixStream.recvLine", timeoutMs);
-				}
-				triedZeroTimeout = true;
+			if (waitMs == 0 && !self.backend.pollReadable(0)) {
+				throwUnixSocketTimeout("UnixStream.recvLine", timeoutMs);
 			}
 			i64 got = self.backend.read(tmp, waitMs);
 			if (got == 0) {
@@ -301,14 +297,10 @@ public class UnixStream {
 
 	private bool fillBufferedTimed(i64 targetBytes, i64 deadlineNs, i32 timeoutMs) {
 		MemoryRange<u8> tmp = MemoryRange.allocate<u8>(UNIX_READ_CHUNK_BYTES);
-		bool triedZeroTimeout = false;
 		while (self.rxLen - self.rxPos < targetBytes) {
 			i32 waitMs = unixSocketRemainingMs(deadlineNs);
-			if (waitMs == 0) {
-				if (triedZeroTimeout) {
-					throwUnixSocketTimeout("UnixStream.recvFrame", timeoutMs);
-				}
-				triedZeroTimeout = true;
+			if (waitMs == 0 && !self.backend.pollReadable(0)) {
+				throwUnixSocketTimeout("UnixStream.recvFrame", timeoutMs);
 			}
 			i64 got = self.backend.read(tmp, waitMs);
 			if (got == 0) {

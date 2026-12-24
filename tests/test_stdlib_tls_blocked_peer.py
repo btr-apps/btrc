@@ -311,8 +311,6 @@ class TestBlockedPeer(LimitsTestCase):
                 done = subprocess.run([self.program, what, buffer, str(limit)], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
                 self.assertEqual((done.returncode, done.stderr, done.stdout.strip()), (0, "", wanted))
 
-    # Today "not ready; nine bytes, timed out, timed out".
-    @unittest.expectedFailure
     def test_a_limit_of_zero_takes_what_is_there(self) -> None:
         self.outcomes({("already there", -1): "ready; nine bytes, more, timed out"}, "empty")
 

@@ -231,6 +231,9 @@ class TlsRecordEngine {
 	}
 
 	/// Waits until `count` unused bytes are there, one record at most. Whatever has come before a time-out stays, so that the next read goes on from it.
+	///
+	/// Only here does a read look at the clock, and only after it has taken what was there: a record that has come is never late. The limits on
+	/// records without data keep that short.
 	private void receive(i64 count, i64? deadlineNs) {
 		if (self.rxStart == self.rxEnd) {
 			self.rxStart = 0;
@@ -486,9 +489,6 @@ class TlsRecordEngine {
 					}
 				}
 			}
-			if (SocketDeadline.isOver(deadlineNs)) {
-				throw SocketDeadline.timeOut("TlsStream.read");
-			}
 		}
 		throw TlsError("unreachable record loop", TlsAlertDescription.InternalError);
 	}
@@ -590,9 +590,6 @@ class TlsRecordEngine {
 				throw TlsError("unexpected or empty record during TLS handshake", TlsAlertDescription.UnexpectedMessage);
 			}
 			self.keepHandshakeBytes(at, length);
-			if (SocketDeadline.isOver(deadlineNs)) {
-				throw SocketDeadline.timeOut("TlsStream.read");
-			}
 		}
 		throw TlsError("unreachable handshake reader", TlsAlertDescription.InternalError);
 	}
@@ -812,9 +809,6 @@ class TlsRecordEngine {
 				if (emptyRecords > TLS_MAX_IDLE_RECORDS) {
 					throw TlsError("peer sent excessive consecutive empty ApplicationData records", TlsAlertDescription.UnexpectedMessage);
 				}
-			}
-			if (SocketDeadline.isOver(deadlineNs)) {
-				throw SocketDeadline.timeOut("TlsStream.read");
 			}
 		}
 		return false;
