@@ -338,7 +338,7 @@ LIVE_KERNELS_SRC = """@gpu(vertex) public f32x4 pulledVert(ReadBuffer<f32x4> ver
 @gpu(compute) public void mixCompute(ReadBuffer<u32> src, ReadWriteBuffer<u32> dst, u32 count) {
 \tu32 i = Gpu.globalId().x;
 \tif (i < count) {
-\t\tdst[i] = dst[i] * 3 + src[i];
+\t\tdst[i] = src[i] * 3 + i;
 \t}
 }
 
@@ -353,7 +353,7 @@ LIVE_KERNELS_SRC = """@gpu(vertex) public f32x4 pulledVert(ReadBuffer<f32x4> ver
 }
 """
 
-LIVE_VULKAN_SRC = """import Library.Core.Bytes.CodecOps;
+LIVE_SCENES_SRC = """import Library.Core.Bytes.CodecOps;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
@@ -365,15 +365,9 @@ import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
-import Library.System.Env;
-import Library.System.File;
 
 const i32 W = 64;
 const i32 H = 48;
-
-string entry(string name) {
-\treturn f"LiveKernels_qMain_q{name}";
-}
 
 /// The largest difference between two byte arrays, or 256 if their lengths differ.
 i32 difference(MemoryRange<u8> a, MemoryRange<u8> b) {
@@ -433,13 +427,13 @@ MemoryRange<u8> runRender(GpuDevice dev, ShaderModule vs, ShaderModule fs) {
 \t\tGpuCommandEncoder enc = dev.createCommandEncoder("scene");
 \t\tenc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(color.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.125, 0.25, 0.5, 1.0)], DepthStencilAttachmentDesc(depth.id)));
 \t\tenc.setRenderPipeline(pipe.id);
-\t\tenc.bindBuffer(0, verts.id);
 \t\tfor (i32 t = 0; t < 2; t += 1) {
+\t\t\tenc.bindBuffer(0, verts.id, i64(t) * 48);
 \t\t\tCodecOps.writeF32LE(tint, 0, t == 0 ? 1.0 : 0.0);
 \t\t\tCodecOps.writeF32LE(tint, 4, 0.25 + f32(t) * 0.5);
 \t\t\tCodecOps.writeF32LE(tint, 12, 1.0);
 \t\t\tenc.setPushConstants(0, SHADER_STAGE_PIXEL, tint);
-\t\t\tenc.draw(3, 1, t * 3);
+\t\t\tenc.draw(3);
 \t\t}
 \t\tenc.endRenderPass();
 \t\tdev.queue.submit(enc.finish());
@@ -451,6 +445,31 @@ MemoryRange<u8> runRender(GpuDevice dev, ShaderModule vs, ShaderModule fs) {
 \t\t}
 \t\treturn out;
 \t} finally { verts.close(); } } finally { depth.close(); } } finally { color.close(); } } finally { pipe.close(); }
+}
+
+/// Whether submitting returns before the work is done, whether a read waits for it, and whether a write after
+/// that arrives.
+void runQueue(GpuDevice dev, ShaderModule spin) {
+\tGpuComputePipeline pipe = dev.createComputePipelineFromShader(spin, "spin"); try {
+\tGpuBuffer work = dev.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST); try {
+\t\tMemoryRange<u8> word = MemoryRange.allocate<u8>(4);
+\t\twork.writeBytes(0, MemoryRange.allocate<u8>(256));
+\t\tbool early = false;
+\t\tfor (i32 i = 0; i < 3; i += 1) {
+\t\t\tGpuCommandEncoder enc = dev.createCommandEncoder("spin");
+\t\t\tenc.beginComputePass();
+\t\t\tenc.setComputePipeline(pipe.id);
+\t\t\tenc.bindBuffer(0, work.id);
+\t\t\tenc.dispatch(1);
+\t\t\tenc.endComputePass();
+\t\t\ti64 ticket = dev.queue.submit(enc.finish());
+\t\t\tearly = early || dev.queue.poll() < ticket;
+\t\t}
+\t\tbool ran = CodecOps.readU32LE(work.readBytes(0, 4), 0) != 0;
+\t\tCodecOps.writeU32LE(word, 0, 77);
+\t\twork.writeBytes(4, word);
+\t\tConsole.print(f"submit returns early: {early}, kernel ran: {ran}, later write: {CodecOps.readU32LE(work.readBytes(4, 4), 0)}");
+\t} finally { work.close(); } } finally { pipe.close(); }
 }
 
 /// Presents a frame that keeps the device busy for longer than a refresh period and one that doesn't.
@@ -476,12 +495,12 @@ void runFrames(GpuDevice dev, ShaderModule spin) {
 \t\t}
 \t\tFrameTiming slow = chain.frameStream.timingAt(0);
 \t\tFrameTiming quick = chain.frameStream.timingAt(1);
-\t\tConsole.print(f"slow frame late: {slow.overBudget && slow.finishedNs > slow.presentNs}, quick frame late: {quick.overBudget}, finish time known: {quick.finishedNs >= quick.acquireNs}");
+\t\tConsole.print(f"slow frame late: {slow.overBudget && slow.finishedNs > slow.presentNs}, quick frame late: {quick.overBudget}, finish time known: {quick.acquireNs > 0 && quick.finishedNs >= quick.acquireNs}");
 \t} finally { chain.close(); } } finally { work.close(); } } finally { pipe.close(); }
 }
 
-void main() {
-\tMemoryRange<u8> spirv = File.readBytes(Env.get("LIVE_SPIRV") || "");
+/// The software device with the same shaders written for the CPU.
+GpuDevice openSoftware() {
 \tSoftwareGpuBackend sw = SoftwareGpuBackend();
 \tsw.registerVertexShader("vert", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
 \t\tout.position = inp.readBufferF32x4(0, i64(inp.vertexId) * 16);
@@ -494,20 +513,199 @@ void main() {
 \tsw.registerComputeShader("mix", (SoftwareComputeContext c) => {
 \t\ti64 i = i64(c.globalIdX);
 \t\tif (u32(i) < c.readBufferU32(2, 0)) {
-\t\t\tc.writeBufferU32(1, i * 4, c.readBufferU32(1, i * 4) * 3 + c.readBufferU32(0, i * 4));
+\t\t\tc.writeBufferU32(1, i * 4, c.readBufferU32(0, i * 4) * 3 + u32(i));
 \t\t}
 \t});
-\tGpuDevice cpu = GpuDevice.create(sw, GpuAdapterInfo("software", "btrc", GpuBackendKind.Software, true, true, GpuLimits())); try {
-\tGpuDevice gpu = GpuDevice.createNative(); try {
+\treturn GpuDevice.create(sw, GpuAdapterInfo("software", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
+}
+
+/// Runs every scene on the GPU and on the software device and prints how they compare.
+void runLive(GpuBackendKind kind, ShaderModule mix, ShaderModule vert, ShaderModule frag, ShaderModule spin, bool frames) {
+\tGpuDevice cpu = openSoftware(); try {
+\tGpuDevice gpu = GpuDevice.createForBackend(kind); try {
 \t\tConsole.print(f"on {gpu.adapterInfo.name}");
-\t\ti32 compute = difference(runCompute(gpu, ShaderModule.fromSpirv(entry("mixCompute"), GpuShaderStage.Compute, spirv, 64)), runCompute(cpu, ShaderModule.fromSoftware("mix", GpuShaderStage.Compute, 64)));
-\t\tConsole.print(f"compute differs by {compute}");
-\t\ti32 render = difference(runRender(gpu, ShaderModule.fromSpirv(entry("pulledVert"), GpuShaderStage.Vertex, spirv), ShaderModule.fromSpirv(entry("tintedFrag"), GpuShaderStage.Pixel, spirv)), runRender(cpu, ShaderModule.fromSoftware("vert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("frag", GpuShaderStage.Pixel)));
+\t\tConsole.print(f"compute differs by {difference(runCompute(gpu, mix), runCompute(cpu, ShaderModule.fromSoftware("mix", GpuShaderStage.Compute, 64)))}");
+\t\ti32 render = difference(runRender(gpu, vert, frag), runRender(cpu, ShaderModule.fromSoftware("vert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("frag", GpuShaderStage.Pixel)));
 \t\tConsole.print(f"render within a rounding step: {render <= 1}");
-\t\trunFrames(gpu, ShaderModule.fromSpirv(entry("spinCompute"), GpuShaderStage.Compute, spirv, 64));
+\t\trunQueue(gpu, spin);
+\t\tif (frames) {
+\t\t\trunFrames(gpu, spin);
+\t\t}
 \t} finally { gpu.close(); } } finally { cpu.close(); }
 }
 """
+
+LIVE_VULKAN_SRC = """import Library.System.Env;
+import Library.System.File;
+""" + LIVE_SCENES_SRC + """
+ShaderModule kernel(string name, GpuShaderStage stage, i32 group = 1) {
+\treturn ShaderModule.fromSpirv(f"LiveKernels_qMain_q{name}", stage, File.readBytes(Env.get("LIVE_SPIRV") || ""), group);
+}
+
+void main() {
+\trunLive(GpuBackendKind.Vulkan, kernel("mixCompute", GpuShaderStage.Compute, 64), kernel("pulledVert", GpuShaderStage.Vertex), kernel("tintedFrag", GpuShaderStage.Pixel), kernel("spinCompute", GpuShaderStage.Compute, 64), true);
+}
+"""
+
+LIVE_D3D12_SRC = """import LiveD3d12.RawHlsl;
+""" + LIVE_SCENES_SRC + """
+ShaderModule kernel(string name, GpuShaderStage stage, string profile, string source, i32 group = 1) {
+\tvar (status, code, errors) = D3DCompile(source.toBytes(), null, null, null, "main", profile, 0, 0);
+\tID3DBlob? blob = code || errors;
+\tif (blob == null) {
+\t\tthrow StateError(f"D3DCompile {name}: {status}");
+\t}
+\tMemoryRange<u8> made = MemoryRange.allocate<u8>(Blob_getBufferSize(blob));
+\tBlob_getBufferPointer(blob).copyBytesAt(0, made);
+\tif (code == null) {
+\t\tthrow StateError(f"D3DCompile {name}: {string.fromBytes(made)}");
+\t}
+\treturn ShaderModule.fromDxil(name, stage, made, group);
+}
+
+void main() {
+\trunLive(
+\t\tGpuBackendKind.D3D12,
+\t\tkernel("mix", GpuShaderStage.Compute, "cs_5_0", "ByteAddressBuffer a : register(t0); RWByteAddressBuffer b : register(u1); cbuffer N : register(b2) { uint n; }; [numthreads(64,1,1)] void main(uint3 id : SV_DispatchThreadID) { if (id.x < n) { b.Store(id.x * 4, a.Load(id.x * 4) * 3 + id.x); } }", 64),
+\t\tkernel("vert", GpuShaderStage.Vertex, "vs_5_0", "ByteAddressBuffer verts : register(t0); float4 main(uint id : SV_VertexID) : SV_Position { return asfloat(verts.Load4(id * 16)); }"),
+\t\tkernel("frag", GpuShaderStage.Pixel, "ps_5_0", "cbuffer Tint : register(b0) { float4 tint; }; float4 main(float4 at : SV_Position) : SV_Target { return float4(tint.x, tint.y, (at.x + at.y) / 128.0, tint.w); }"),
+\t\tkernel("spin", GpuShaderStage.Compute, "cs_5_0", "RWByteAddressBuffer b : register(u0); [numthreads(64,1,1)] void main(uint3 id : SV_DispatchThreadID) { uint x = id.x; for (uint k = 0; k < 30000000; k += 1) { x = x * 1664525 + 1013904223; } b.Store(id.x * 4, x); }", 64),
+\t\tfalse
+\t);
+}
+"""
+
+HLSL_TOML = """[[native.bindings]]
+module = "LiveD3d12.RawHlsl"
+conventions = "hlsl"
+conventions-file = "hlsl.btrd"
+sdk-header = ["unknwnbase.h", "d3dcommon.h", "d3dcompiler.h"]
+symbols = ["D3DCompile"]
+com-calls = [
+\t{ name = "Blob_getBufferPointer", handle = "ID3DBlob", slot = 3, c-result = "void *", result-view = "ForeignReadView", params = [] },
+\t{ name = "Blob_getBufferSize", handle = "ID3DBlob", slot = 4, c-result = "SIZE_T", result = "i64", params = [] },
+]
+
+[native.bindings.overrides]
+D3DCompile = { status = "none", parameters = { data = "buffer:data_size", defines = "nullable", include = "nullable", filename = "nullable_text", target = "text", entrypoint = "text", shader = "out", error_messages = "out" } }
+"""
+
+HLSL_CONVENTION = r"""@extends(windows) @reader(c)
+convention hlsl;
+
+@syntax("__WIDL__")
+syntax pp_false;
+@syntax("__C89_NAMELESS", "__C89_NAMELESSUNIONNAME", "EXTERN_C")
+syntax bare_ignored;
+@map(pattern = "^(?:const\\s+)?D3D_SHADER_MACRO\\s*\\*$", name = "HlslMacros", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "const D3D_SHADER_MACRO *", recTag = "*")
+handle macros;
+@map(pattern = "^ID3DInclude\\s*\\*$", name = "HlslInclude", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "ID3DInclude *", recTag = "*")
+handle include;
+"""
+
+# What LLVM makes of btrc's CUDA C for `mixCompute` and `spinCompute` above.
+LIVE_PTX = """.version 6.0
+.target sm_70
+.address_size 64
+.visible .entry mix(
+  .param .u64 mix_param_0,
+  .param .u64 mix_param_1,
+  .param .u32 mix_param_2
+)
+{
+  .reg .pred   %p<2>;
+  .reg .b32   %r<8>;
+  .reg .b64   %rd<8>;
+  ld.param.b64   %rd3, [mix_param_0];
+  ld.param.b64   %rd4, [mix_param_1];
+  cvta.to.global.u64   %rd5, %rd4;
+  cvta.to.global.u64   %rd6, %rd3;
+  ld.param.b32   %r2, [mix_param_2];
+  mov.u32   %r3, %ctaid.x;
+  mov.u32   %r4, %ntid.x;
+  mov.u32   %r5, %tid.x;
+  mad.lo.s32   %r1, %r3, %r4, %r5;
+  setp.ge.u32   %p1, %r1, %r2;
+  @%p1 bra   LBB0_2;
+  mul.wide.u32   %rd7, %r1, 4;
+  add.s64   %rd1, %rd5, %rd7;
+  add.s64   %rd2, %rd6, %rd7;
+  ld.global.b32   %r6, [%rd2];
+  mad.lo.s32   %r7, %r6, 3, %r1;
+  st.global.b32   [%rd1], %r7;
+LBB0_2:
+  ret;
+}
+.visible .entry spin(
+  .param .u64 spin_param_0
+)
+{
+  .reg .pred   %p<2>;
+  .reg .b32   %r<12>;
+  .reg .b64   %rd<5>;
+  ld.param.b64   %rd2, [spin_param_0];
+  cvta.to.global.u64   %rd1, %rd2;
+  mov.u32   %r7, %ctaid.x;
+  mov.u32   %r8, %ntid.x;
+  mov.u32   %r9, %tid.x;
+  mad.lo.s32   %r1, %r7, %r8, %r9;
+  mov.b32   %r10, 30000000;
+  mov.b32   %r11, %r1;
+LBB1_1:
+  mad.lo.s32   %r11, %r11, 246739401, -1796165862;
+  add.s32   %r10, %r10, -10;
+  setp.ne.b32   %p1, %r10, 0;
+  @%p1 bra   LBB1_1;
+  mul.wide.u32   %rd3, %r1, 4;
+  add.s64   %rd4, %rd1, %rd3;
+  st.global.b32   [%rd4], %r11;
+  ret;
+}
+"""
+
+LIVE_CUDA_SRC = """import Library.GPU.CudaBackend;
+import Library.System.Env;
+import Library.System.File;
+""" + LIVE_SCENES_SRC + """
+ShaderModule kernel(string name) {
+\treturn ShaderModule.fromEmbedded(ShaderFormat.Cuda, ShaderReflection(name, GpuShaderStage.Compute, 64), File.readBytes(Env.get("LIVE_PTX") || ""));
+}
+
+/// Leaves argument 0 of a kernel out.
+void runWithoutArgument(GpuDevice dev, ShaderModule mix) {
+\tGpuComputePipeline pipe = dev.createComputePipelineFromShader(mix, "mix"); try {
+\tGpuBuffer b = dev.createBuffer(256, BUFFER_USAGE_STORAGE); try {
+\t\tGpuCommandEncoder enc = dev.createCommandEncoder("missing");
+\t\tenc.beginComputePass();
+\t\tenc.setComputePipeline(pipe.id);
+\t\tenc.setPushConstants(2, SHADER_STAGE_COMPUTE, MemoryRange.allocate<u8>(4));
+\t\tenc.bindBuffer(1, b.id);
+\t\tenc.dispatch(1);
+\t\tenc.endComputePass();
+\t\tdev.queue.submit(enc.finish());
+\t\tConsole.print("missing argument: no error");
+\t} catch (StateError e) {
+\t\tConsole.print(e.message());
+\t} finally { b.close(); } } finally { pipe.close(); }
+}
+
+void main() {
+\tGpuDevice cpu = openSoftware(); try {
+\tGpuDevice gpu = GpuDevice.fromBackend(CudaGpuBackend.open()); try {
+\t\tConsole.print(f"on {gpu.adapterInfo.name}");
+\t\tConsole.print(f"compute differs by {difference(runCompute(gpu, kernel("mix")), runCompute(cpu, ShaderModule.fromSoftware("mix", GpuShaderStage.Compute, 64)))}");
+\t\trunQueue(gpu, kernel("spin"));
+\t\trunWithoutArgument(gpu, kernel("mix"));
+\t} finally { gpu.close(); } } finally { cpu.close(); }
+}
+"""
+
+LIVE_RESULT = [
+    "compute differs by 0",
+    "render within a rounding step: true",
+    "submit returns early: true, kernel ran: true, later write: 77",
+    "slow frame late: true, quick frame late: false, finish time known: true",
+]
 
 
 def find_vulkan_loader() -> Path | None:
@@ -521,8 +719,37 @@ def find_vulkan_loader() -> Path | None:
     return None
 
 
-@unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a Vulkan GPU")
-class GpuVulkanLiveTests(unittest.TestCase):
+@unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a GPU")
+class GpuLinuxLiveTests(unittest.TestCase):
+    @unittest.expectedFailure  # Today the backend links NVRTC, which NVIDIA's driver doesn't have, and passes 0 for a missing argument.
+    def test_cuda_gpu_agrees_with_the_software_device(self):
+        """The compute scenes of the Vulkan test on CUDA, with only NVIDIA's driver installed."""
+        driver = next((Path(d) for d in ("/run/opengl-driver/lib", "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib") if (Path(d) / "libcuda.so").is_file()), None)
+        if driver is None:
+            self.skipTest("found no NVIDIA driver with CUDA")
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            ptx = tmp / "live.ptx"
+            ptx.write_text(LIVE_PTX)
+            app = make_gpu_app(tmp, "LiveCuda", LIVE_CUDA_SRC)
+            libraries = os.pathsep.join(map(str, filter(None, (find_vulkan_loader(), driver))))
+            with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": libraries}):
+                res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
+            if res.diagnostics:
+                raise RuntimeError("\n".join(map(str, res.diagnostics)))
+            env = {**os.environ, "LIVE_PTX": str(ptx), "LD_LIBRARY_PATH": libraries}
+            proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=120, env=env)
+        if "CUDA found no GPU" in proc.stderr:
+            self.skipTest(proc.stderr.strip())
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        device, *lines = proc.stdout.splitlines()
+        print(device, file=sys.stderr)
+        self.assertEqual(lines, [
+            "compute differs by 0",
+            "submit returns early: true, kernel ran: true, later write: 77",
+            "CUDA kernel argument 0 is missing: slot n is argument n",
+        ])
+
     def test_vulkan_gpu_agrees_with_the_software_device(self):
         """A compute kernel, a render pass, readbacks and frame timing on this computer's GPU, without a window."""
         loader = find_vulkan_loader()
@@ -544,11 +771,52 @@ class GpuVulkanLiveTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         device, *lines = proc.stdout.splitlines()
         print(device, file=sys.stderr)
-        self.assertEqual(lines, [
-            "compute differs by 0",
-            "render within a rounding step: true",
-            "slow frame late: true, quick frame late: false, finish time known: true",
-        ])
+        self.assertEqual(lines, LIVE_RESULT)
+
+
+def find_wine() -> Path | None:
+    """Wine with its own Direct3D 12, which runs Windows programs on Linux."""
+    for hit in ["/usr/bin/wine", *sorted(glob.glob("/nix/store/*-wine-wow64-*/bin/wine"), reverse=True)]:
+        if Path(hit).is_file():
+            return Path(hit)
+    return None
+
+
+@unittest.skipUnless(sys.platform == "win32" or sys.platform.startswith("linux"), "needs Windows, or Linux with Wine")
+class GpuD3d12LiveTests(unittest.TestCase):
+    @unittest.expectedFailure  # Today no device opens below feature level 12.0, shaders read the wrong buffers, and submit waits for the GPU.
+    def test_d3d12_gpu_agrees_with_the_software_device(self):
+        """The scenes of the Vulkan test on Direct3D 12, without a window."""
+        zig, wine = find_zig_bin(), find_wine()
+        if zig is None:
+            self.skipTest("found no zig to link a Windows program with")
+        if wine is None and sys.platform != "win32":
+            self.skipTest("found no Wine")
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            app = make_gpu_app(tmp, "LiveD3d12", LIVE_D3D12_SRC)
+            (app / "btrc.toml").write_text(HLSL_TOML)
+            (app / "hlsl.btrd").write_text(HLSL_CONVENTION)
+            exe = tmp / "live.exe"
+            with cross_target_sdkroot("windows", tmp) as inc:
+                res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE, target="windows")
+                if res.diagnostics:
+                    raise RuntimeError("\n".join(map(str, res.diagnostics)))
+                libraries = ["d3d12", "dxgi", "dxguid", "d3dcompiler_47", "dwmapi", "user32", "ole32", "ws2_32", "bcrypt"]
+                link = [str(zig), "cc", "-target", "x86_64-windows-gnu", "-std=c11", "-w", "-isystem", str(inc), *(p for p in res.outputs if p.endswith(".c")), *(f"-l{n}" for n in libraries), "-o", str(exe)]
+                made = subprocess.run(link, capture_output=True, text=True, timeout=300, env={**os.environ, "ZIG_GLOBAL_CACHE_DIR": str(tmp / "zig")})
+                if made.returncode:
+                    raise RuntimeError(made.stderr)
+            env = {k: x for k, x in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+            env |= {"WINEPREFIX": str(tmp / "wine"), "WINE_D3D_CONFIG": "renderer=vulkan", "WINEDEBUG": "-all", "WINEDLLOVERRIDES": "mscoree,mshtml,winemenubuilder.exe="}
+            proc = subprocess.run([str(wine), str(exe)] if wine else [str(exe)], capture_output=True, text=True, timeout=300, env=env)
+        if "Direct3D 12 found no GPU" in proc.stderr:
+            self.skipTest(proc.stderr.strip())
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        device, *lines = proc.stdout.splitlines()
+        print(device, file=sys.stderr)
+        # Without the frame times: `Clock` returns 0 on Windows.
+        self.assertEqual(lines, LIVE_RESULT[:3])
 
 
 if __name__ == "__main__":
