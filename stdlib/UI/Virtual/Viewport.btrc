@@ -78,7 +78,7 @@ public class Viewport {
 	private i64 shows = 0;
 	/// The number of the newest change that replaces the items.
 	i64 itemChange = 0;
-	/// The index of rows that are all as long, which `setItemCount` changes. Making a new one could run a destructor.
+	/// The index of rows that are all as long. `setItemCount` changes it in place, so new items need no memory here.
 	private VirtualIndex evenRows;
 
 	/// Creates a `Viewport` driving recycled cells over `index` and `pool` with `mode` and `overscan`.
