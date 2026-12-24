@@ -705,7 +705,8 @@ void main() {
         lines = _run_audio("""import Library.Audio.FlacCodec;
 import Library.Audio.Formats;
 import Library.Audio.WavCodec;
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
@@ -748,8 +749,8 @@ void main() {
 	Console.print(ok2432);
 
 	MemoryRange<u8> badMagic = MemoryRange.allocate<u8>(wav16.length); badMagic.copyFrom(wav16); badMagic[0] = u8(0x58);
-	MemoryRange<u8> hugeChunk = MemoryRange.allocate<u8>(wav16.length); hugeChunk.copyFrom(wav16); CodecOps.writeU32LE(hugeChunk, 40, u32(0x7FFFFFFF));
-	MemoryRange<u8> badCh = MemoryRange.allocate<u8>(wav16.length); badCh.copyFrom(wav16); CodecOps.writeU16LE(badCh, 22, u16(0));
+	MemoryRange<u8> hugeChunk = MemoryRange.allocate<u8>(wav16.length); hugeChunk.copyFrom(wav16); Bytes.writeU32LE(hugeChunk, 40, u32(0x7FFFFFFF));
+	MemoryRange<u8> badCh = MemoryRange.allocate<u8>(wav16.length); badCh.copyFrom(wav16); Bytes.writeU16LE(badCh, 22, u16(0));
 	Console.print(expectWavFail(badMagic) && expectWavFail(wav16.slice(0, 20)) && expectWavFail(hugeChunk) && expectWavFail(badCh));
 
 	// 2. FLAC 16-bit & 24-bit round-trip + CRC/MD5/DoS validation.
@@ -771,10 +772,10 @@ void main() {
 	MemoryRange<i32> badPcm = MemoryRange.allocate<i32>(4); badPcm[0] = 40000;
 	bool rejPcmRange = false; try { FlacAudio(48000, 16, [badPcm]); } catch (InvalidArgumentError e) { rejPcmRange = true; }
 	MemoryRange<u8> dosBuf = MemoryRange.allocate<u8>(flac24Bytes.length); dosBuf.copyFrom(flac24Bytes);
-	u64 origPacked = CodecOps.readU64BE(dosBuf, 18);
-	CodecOps.writeU64BE(dosBuf, 18, (origPacked & ~u64(0xFFFFFFFFF)) | u64(1000000000));
+	u64 origPacked = Bytes.readU64BE(dosBuf, 18);
+	Bytes.writeU64BE(dosBuf, 18, (origPacked & ~u64(0xFFFFFFFFF)) | u64(1000000000));
 	MemoryRange<u8> badSr = MemoryRange.allocate<u8>(flac24Bytes.length); badSr.copyFrom(flac24Bytes);
-	CodecOps.writeU64BE(badSr, 18, (origPacked & ~(u64(0xFFFFF) << 44)) | (u64(700000) << 44));
+	Bytes.writeU64BE(badSr, 18, (origPacked & ~(u64(0xFFFFF) << 44)) | (u64(700000) << 44));
 	MemoryRange<u8> badCrc = MemoryRange.allocate<u8>(flac24Bytes.length); badCrc.copyFrom(flac24Bytes);
 	badCrc[badCrc.length - 1] = badCrc[badCrc.length - 1] ^ u8(0xFF);
 	Console.print(rejPcmRange && expectFlacFail(dosBuf) && expectFlacFail(badSr) && expectFlacFail(badCrc));
@@ -787,6 +788,7 @@ void main() {
 import Library.Audio.MidiTables;
 import Library.Audio.Transport;
 import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
@@ -797,7 +799,7 @@ void main() {
 	Vector<i64> vlqVals = [0, 1, 127, 128, 16383, 16384, 2097151, 2097152, 268435455];
 	bool vlqOk = true;
 	for v in vlqVals {
-		ByteBuffer bb = ByteBuffer(8);
+		ByteWriter bb = ByteWriter(8);
 		MidiFile.encodeVlq(v, bb);
 		MemoryRange<u8> raw = bb.toMemoryRange();
 		var (decoded, nextOff) = MidiFile.decodeVlq(raw, 0);

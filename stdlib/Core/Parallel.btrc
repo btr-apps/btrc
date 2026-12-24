@@ -53,30 +53,16 @@ public class Parallel {
 
 	/// Runs `body` for each number from `first` up to `end`, without `end` itself, as `forEach` does for items.
 	///
-	/// It allocates nothing after the first loop of the program. A lambda is an object, so code that draws frames keeps it:
-	///
 	/// ```btrc
-	/// class Squares {
-	/// 	MemoryRange<i64> all;
-	/// 	@send Function<void(i64)> fillOne;
-	///
-	/// 	public Squares() {
-	/// 		MemoryRange<i64> all = MemoryRange.allocate<i64>(100);
-	/// 		self.all = all;
-	/// 		self.fillOne = (i64 i) => { all[i] = i * i; };
-	/// 	}
-	///
-	/// 	public i64 sum() {
-	/// 		Parallel.forRange(0, self.all.length, self.fillOne);
-	/// 		i64 sum = 0;
-	/// 		for square in self.all { sum += square; }
-	/// 		return sum;
-	/// 	}
-	/// }
 	/// void main() {
-	/// 	Console.print(Squares().sum()); // => 328350
+	/// 	Atomic<i64> sum = Atomic<i64>(0);
+	/// 	Parallel.forRange(1, 101, (i64 number) => { sum.add(number); });
+	/// 	Console.print(sum.get()); // => 5050
 	/// }
 	/// ```
+	///
+	/// It allocates nothing after the first loop of the program. A lambda that captures something is an object, so code that
+	/// draws frames makes it once and keeps it in a field.
 	@blocking(spawn, threadWait) public static void forRange(i64 first, i64 end, @send Function<void(i64)> body) {
 		if (end > first) {
 			LoopWork work = LoopWork();

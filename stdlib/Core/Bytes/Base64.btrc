@@ -177,7 +177,7 @@ public class Base64 {
 				break;
 		}
 		if (allValid == 0) {
-			Bytes.wipeBytes(out);
+			Bytes.wipe(out);
 			throw FormatError("invalid Base64 data or non-canonical trailing bits");
 		}
 		return out;

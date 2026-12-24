@@ -1,6 +1,6 @@
 //! PngDecoder: reads every kind of PNG: 1 to 16 bits per sample, gray, RGB, palette and alpha, interlaced or not.
 
-import Library.Core.Bytes.{Bytes, CRC32, CodecOps};
+import Library.Core.Bytes.{Bytes, CRC32};
 import Library.Image.{ColorProfile, ColorTables, DecodeLimit, DecodedRows, Exif, Image, ImageHeaders, PixelTables, PngChunks, PngRows};
 
 /// Deflate makes at most this many bytes of one: a copy of 258 bytes takes 2 bits.
@@ -89,7 +89,7 @@ class PngDecoder {
 		i64 start = self.pos + 8;
 		CRC32 crc = CRC32(false);
 		crc.update(self.bytes.slice(self.pos + 4, 4 + length));
-		bool isRight = crc.finish() == CodecOps.readU32BE(self.bytes, start + length);
+		bool isRight = crc.finish() == Bytes.readU32BE(self.bytes, start + length);
 		self.pos = start + length + 4;
 		return (self.bytes.slice(start, length), isRight);
 	}
@@ -237,7 +237,7 @@ class PngDecoder {
 	/// Whether there is an end chunk anywhere from the reader's position on.
 	private bool isEndAhead() {
 		for (i64 at = self.pos; at <= self.bytes.length - PNG_CHUNK_BYTES; at += 1) {
-			if (self.bytes[at + 4] == 'I' && CodecOps.readU32BE(self.bytes, at) == 0 && CodecOps.readU32BE(self.bytes, at + 4) == u32(PngChunkType.IEND) && CodecOps.readU32BE(self.bytes, at + 8) == PNG_END_SUM) {
+			if (self.bytes[at + 4] == 'I' && Bytes.readU32BE(self.bytes, at) == 0 && Bytes.readU32BE(self.bytes, at + 4) == u32(PngChunkType.IEND) && Bytes.readU32BE(self.bytes, at + 8) == PNG_END_SUM) {
 				return true;
 			}
 		}
@@ -473,7 +473,7 @@ class PngDecoder {
 			return i32(row[index]);
 		}
 		if (self.depth == 16) {
-			return i32(CodecOps.readU16BE(row, index * 2));
+			return i32(Bytes.readU16BE(row, index * 2));
 		}
 		i64 bit = index * self.depth;
 		return i32(row[bit / 8] >> u8(8 - self.depth - bit % 8)) & ((1 << i32(self.depth)) - 1);
@@ -493,7 +493,7 @@ class PngDecoder {
 		Vector<i32> clear = [];
 		if (!self.transparency.isEmpty && self.colorType != PngColorType.Indexed) {
 			for (i64 c = 0; c < channels; c += 1) {
-				clear.push(i32(CodecOps.readU16BE(self.transparency, c * 2)) & largest);
+				clear.push(i32(Bytes.readU16BE(self.transparency, c * 2)) & largest);
 			}
 		}
 		for (i64 i = 0; i < columns; i += 1) {
@@ -520,10 +520,10 @@ class PngDecoder {
 				a *= scale;
 			}
 			if (bpp == 8) {
-				CodecOps.writeU16LE(out, to, u16(r));
-				CodecOps.writeU16LE(out, to + 2, u16(g));
-				CodecOps.writeU16LE(out, to + 4, u16(b));
-				CodecOps.writeU16LE(out, to + 6, u16(a));
+				Bytes.writeU16LE(out, to, u16(r));
+				Bytes.writeU16LE(out, to + 2, u16(g));
+				Bytes.writeU16LE(out, to + 4, u16(b));
+				Bytes.writeU16LE(out, to + 6, u16(a));
 			} else {
 				out[to] = u8(r);
 				if (bpp >= 3) {

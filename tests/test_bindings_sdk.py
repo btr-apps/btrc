@@ -15,7 +15,7 @@ from btrc import build  # noqa: E402
 from native_macos import live_macos  # noqa: E402
 from test_preprocessor import read_c_headers  # noqa: E402
 from tests.test_bindings import make_package  # noqa: E402
-from manifests import tables  # noqa: E402
+from manifests import here, tables  # noqa: E402
 
 
 class BindingSdkAndCacheTests(unittest.TestCase):
@@ -421,15 +421,15 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             res = build.build(pkg, store, jobs=2)
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertIsNotNone(res.executable)
-            cf_btrc = (pkg / "build" / "bindings" / "MacOS.CFOnly.btrc").read_text()
+            cf_btrc = (pkg / "build" / "bindings" / here() / "MacOS.CFOnly.btrc").read_text()
             self.assertIn('@externHeader("CoreFoundation/CFString.h");', cf_btrc)
-            ds_btrc = (pkg / "build" / "bindings" / "MacOS.DispatchAndSec.btrc").read_text()
+            ds_btrc = (pkg / "build" / "bindings" / here() / "MacOS.DispatchAndSec.btrc").read_text()
             self.assertIn("public (CFData?, CFError?) SecCertificateCopySerialNumberData(", ds_btrc)
             self.assertIn("public u64 dispatch_time(u64 when, i64 delta)", ds_btrc)
             self.assertIn("public u64 DISPATCH_TIME_FOREVER()", ds_btrc)
             self.assertIn('@abi("void *") Address<u8> object', ds_btrc)
             self.assertIn('@abi("void *") Address<u8> h_raw', ds_btrc)
-            rep = json.loads((pkg / "build" / "bindings" / "MacOS.PowerProvider.report.json").read_text())
+            rep = json.loads((pkg / "build" / "bindings" / here() / "MacOS.PowerProvider.report.json").read_text())
             self.assertIn("IOKit", rep["link_flags"])
             out = subprocess.check_output([res.executable], text=True).strip()
             self.assertTrue(out.startswith(

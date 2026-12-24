@@ -13,10 +13,8 @@
 //! never go through a float. Such a varying isn't interpolated, so `flatVaryingMask` has to name it. The first vertex
 //! of a triangle or a line gives the flat varyings, as in Vulkan and Direct3D 12.
 
-import Library.Core.Atomic;
 import Library.Core.Collections.Handle;
 import Library.Core.Parallel;
-import Library.Core.Thread;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
@@ -514,10 +512,7 @@ class SoftwareRasterizer {
 	SoftwareVertexOutput vertexOut;
 	SoftwareVertexFetch fetch;
 	SoftwareDraw draw;
-	/// One worker for the caller's thread, and one for each core once a draw is large enough.
-	Vector<SoftwareRasterWorker> workers;
-	/// The first row that no worker has taken yet.
-	Atomic<i32> nextRow;
+	SoftwareRasterWorkers workers;
 	/// Has the worker with a number take bands. It's kept, so that a draw allocates nothing.
 	@send Function<void(i64)> drawBands;
 	MemoryRange<Handle<GpuBuffer>> vbIds;
@@ -555,16 +550,14 @@ class SoftwareRasterizer {
 			ct.push(null);
 		}
 		SoftwareDraw draw = SoftwareDraw();
-		Vector<SoftwareRasterWorker> workers = [SoftwareRasterWorker(draw, resources)];
-		Atomic<i32> next = Atomic<i32>(0);
+		SoftwareRasterWorkers workers = SoftwareRasterWorkers(draw, resources);
 		self.resources = resources;
 		self.vertexIn = SoftwareVertexInput(resources);
 		self.vertexOut = SoftwareVertexOutput();
 		self.fetch = SoftwareVertexFetch(SW_MAX_VERTEX_ATTRIBS);
 		self.draw = draw;
 		self.workers = workers;
-		self.nextRow = next;
-		self.drawBands = (i64 number) => workers[number].drawBands(next);
+		self.drawBands = (i64 number) => workers.drawBands(number);
 		self.vbIds = MemoryRange.allocate<Handle<GpuBuffer>>(SW_MAX_VB_SLOTS);
 		self.vbOffsets = MemoryRange.allocate<i64>(SW_MAX_VB_SLOTS);
 		self.colorTexs = ct;
@@ -747,15 +740,10 @@ class SoftwareRasterizer {
 			pixels += i64(shapes.all[s].right - shapes.all[s].left) * i64(shapes.bottoms[s] - shapes.tops[s]);
 		}
 		if (pixels < SW_SHARED_PIXELS) {
-			self.workers[0].begin();
-			self.workers[0].drawRows(shapes.top, shapes.bottom);
+			self.workers.drawAlone();
 			return;
 		}
-		while (self.workers.length < Thread.cpuCount()) {
-			self.workers.push(SoftwareRasterWorker(self.draw, self.resources));
-		}
-		self.nextRow.set(shapes.top & ~1);
-		Parallel.forRange(0, self.workers.length, self.drawBands);
+		Parallel.forRange(0, self.workers.prepare(self.resources), self.drawBands);
 	}
 
 	/// Makes room for a shape with up to three new vertices.
