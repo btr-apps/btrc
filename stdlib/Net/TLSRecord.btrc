@@ -377,9 +377,7 @@ class TLSRecordEngine {
 
 	/// Puts the header before the `length` bytes of content in the send buffer, and returns the record.
 	private MemoryRange<u8> plaintextRecord(TLSContentType contentType, i64 length, u16 legacyVersion) {
-		self.txRecordBuf[0] = u8(contentType);
-		Bytes.writeU16BE(self.txRecordBuf, 1, legacyVersion);
-		Bytes.writeU16BE(self.txRecordBuf, 3, u16(length));
+		self.txRecordBuf.write(0, TLSRecordHeader(u8(contentType), legacyVersion, u16(length)));
 		return self.txRecordBuf.sliceTo(TLS_RECORD_HEADER_BYTES + length);
 	}
 
@@ -439,9 +437,9 @@ class TLSRecordEngine {
 	private (u8, MemoryRange<u8>) nextRecord(i64? deadlineNs) {
 		while (true) {
 			self.receive(TLS_RECORD_HEADER_BYTES, deadlineNs);
-			MemoryRange<u8> header = self.rx.waiting();
-			u8 outerType = header[0];
-			i64 length = i64(Bytes.readU16BE(header, 3));
+			TLSRecordHeader header = self.rx.waiting().read<TLSRecordHeader>();
+			u8 outerType = header.contentType;
+			i64 length = i64(header.length);
 			if (outerType < u8(TLSContentType.ChangeCipherSpec) || outerType > u8(TLSContentType.ApplicationData)) {
 				throw TLSError(f"not a TLS record: its first byte is {outerType}", TLSAlertDescription.UnexpectedMessage);
 			}
