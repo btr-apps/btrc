@@ -6,7 +6,8 @@ convention wasapi_avrt;
 @map(foreign = "WINBOOL", to = "i32")
 typeMap wav_winbool;
 
-@map(pattern = "^HANDLE$", name = "AvrtTask", ownership = "unique", release = "AvRevertMmThreadCharacteristics", closes = "true", rawType = "Address<u8>", cType = "HANDLE")
+// Its destructor ends the task: only the thread that began the task can, so nothing hands the object to another one.
+@map(pattern = "^HANDLE$", name = "AvrtTask", ownership = "unique", release = "AvRevertMmThreadCharacteristics", closes = "false", rawType = "Address<u8>", cType = "HANDLE")
 handle wav_avrt_handle;
 
 @map(kind = "status", types = "WINBOOL", check = "winBool", consumes = "true")

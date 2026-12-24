@@ -1,356 +1,286 @@
-//! Android NDK AAudio (`aaudio/AAudio.h`) low-latency audio backend with `@realtime` `AAudioDataCallback`.
+//! Android AAudio (`aaudio/AAudio.h`) audio device backend.
+//!
+//! The device's own thread calls back for every block. The app opens the default device, or one whose number it got from
+//! Android's `AudioManager`: the NDK can't list devices.
 
 import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.LinuxAudioClock;
 import Library.Audio.Devices.RawAAudio;
+import Library.Audio.Devices.RawLinuxClock;
+import Library.Audio.Devices.StereoBlock;
+import Library.Audio.Devices.StreamProgress;
 
-const i64 AAUDIO_MAX_CHANNELS = 8;
+/// Longest a stream that was asked to stop is waited for.
+const i64 AAUDIO_STOP_TIMEOUT_NS = 1000000000;
 
-/// Preallocated real-time render state shared with `AAudioDataCallback` (zero allocations inside callback).
+/// What the callbacks of one stream use. Everything is allocated before the stream starts.
 class AAudioRenderState {
-	public IAudioRenderCallback callback;
-	public AudioStreamDirection direction;
-	public MemoryRange<f32> renderL;
-	public MemoryRange<f32> renderR;
-	public MemoryRange<f32> interleaved;
-	public MemoryRange<u8> interleavedBytes;
-	public i64 maxFrames;
-	public Atomic<i32> channels;
-	public Atomic<bool> active;
-	public Atomic<i64> callbackCounter;
-	public Atomic<i64> xrunCounter;
+	IAudioRenderCallback callback;
+	bool isInput;
+	LinuxAudioClock clock = LinuxAudioClock();
+	i32 seenMisses = 0;
+	f64 sampleRate = 0.0;
+	StereoBlock? block = null;
+	/// Set once the stream is open, and cleared after it was closed.
+	public AAudioStreamHandle? stream = null;
+	public Atomic<bool> running = Atomic<bool>(false);
+	public StreamProgress progress = StreamProgress();
 
-	public AAudioRenderState(IAudioRenderCallback callback, AudioStreamDirection direction, i64 maxFrames, i32 initialChannels) {
+	public AAudioRenderState(IAudioRenderCallback callback, bool isInput) {
 		self.callback = callback;
-		self.direction = direction;
-		self.maxFrames = maxFrames;
-		i32 ch = initialChannels > 0 ? initialChannels : 2;
-		self.renderL = MemoryRange.allocate<f32>(maxFrames);
-		self.renderR = MemoryRange.allocate<f32>(maxFrames);
-		MemoryRange<f32> inter = MemoryRange.allocate<f32>(maxFrames * AAUDIO_MAX_CHANNELS);
-		self.interleaved = inter;
-		self.interleavedBytes = inter.asBytes();
-		self.channels = Atomic<i32>(ch);
-		self.active = Atomic<bool>(true);
-		self.callbackCounter = Atomic<i64>(0);
-		self.xrunCounter = Atomic<i64>(0);
+		self.isInput = isInput;
 	}
-}
 
-/// Live Android AAudio stream (`@closes`, `AAUDIO_PERFORMANCE_MODE_LOW_LATENCY`, `@realtime` data callback).
-public class AAudioStreamObj implements IAudioStream {
-	AAudioStreamHandle? stream;
-	AAudioDataCallback? dataCb;
-	AAudioRenderState renderState;
-	f64 activeRate;
-	i64 activeFrames;
-	i32 inCh;
-	i32 outCh;
-	AudioStreamState curState = AudioStreamState.Stopped;
-
-	AAudioStreamObj(@closes AAudioStreamHandle stream, @closes AAudioDataCallback cb, AAudioRenderState state, f64 sampleRate, i64 framesPerBurst, i32 inputChannels, i32 outputChannels) {
+	/// Takes over an open stream that hasn't started, and returns what it runs with.
+	public AudioStreamFormat attach(AAudioStreamHandle stream) {
+		i32 channels = AAudioStream_getChannelCount(stream);
+		f64 rate = f64(AAudioStream_getSampleRate(stream));
+		i64 burst = i64(AAudioStream_getFramesPerBurst(stream));
+		if (channels <= 0 || rate <= 0.0 || burst <= 0) {
+			throw StateError("the audio device reports no usable format");
+		}
+		self.block = StereoBlock(burst, channels);
+		self.sampleRate = rate;
 		self.stream = stream;
-		self.dataCb = cb;
-		self.renderState = state;
-		self.activeRate = sampleRate;
-		self.activeFrames = framesPerBurst;
-		self.inCh = inputChannels;
-		self.outCh = outputChannels;
+		return AudioStreamFormat.oneWay(self.isInput, channels, rate, burst);
 	}
 
-	~AAudioStreamObj() {
-		self.dispose();
-	}
-
-	@inline @realtime public AudioStreamState state { get => self.curState; }
-	@inline @realtime public f64 sampleRate { get => self.activeRate; }
-	@inline @realtime @range(min = 0) public i64 bufferFrames { get {
-		i64 v = self.activeFrames;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i32 inputChannels { get {
-		i32 v = self.inCh;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i32 outputChannels { get {
-		i32 v = self.outCh;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i64 callbackCount { get {
-		i64 v = self.renderState.callbackCounter.get(MemoryOrder.Acquire);
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i64 xrunCount { get {
-		i64 v = self.renderState.xrunCounter.get(MemoryOrder.Acquire);
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Queries the live OS AAudio xrun count directly from the underlying stream.
-	public i64 hardwareXrunCount() {
-		AAudioStreamHandle? st = self.stream;
-		if (st == null) {
-			return self.xrunCount;
+	/// Adds the blocks that the device missed since the last call.
+	@realtime @noThrow private void noteMisses(AAudioStreamHandle source) {
+		i32 total = AAudioStream_getXRunCount(source);
+		while (self.seenMisses < total) {
+			self.seenMisses += 1;
+			self.progress.miss();
 		}
-		i32 count = AAudioStream_getXRunCount(st);
-		return count > 0 ? i64(count) : 0;
 	}
 
-	public void start() {
-		if (self.curState == AudioStreamState.Closed) {
-			throw StateError("AAudioStreamObj is closed");
-		}
-		if (self.curState == AudioStreamState.Running) {
+	/// Notes when the first frame of the next block passes the device.
+	@realtime @noThrow private void noteTime(AAudioStreamHandle source) {
+		var (status, frame, moment) = AAudioStream_getTimestamp(source, i32(CLOCK_MONOTONIC()));
+		if (status < 0 || self.sampleRate <= 0.0) {
 			return;
 		}
-		AAudioStreamHandle? st = self.stream;
-		if (st == null) {
-			throw StateError("AAudioStreamObj has no active AAudioStream");
-		}
-		self.renderState.active.set(true, MemoryOrder.Release);
-		AAudioStream_requestStart(st);
-		self.curState = AudioStreamState.Running;
+		i64 next = self.progress.frameCount;
+		i64 passes = moment + i64(f64(next - frame) * 1000000000.0 / self.sampleRate);
+		i64 now = self.clock.nanoseconds();
+		i64 distance = self.isInput ? now - passes : passes - now;
+		self.progress.setLatency(i64(f64(Math.max(distance, 0)) * self.sampleRate / 1000000000.0));
+		self.progress.setTime(next, passes);
 	}
 
-	public void stop() {
-		if (self.curState == AudioStreamState.Closed) {
-			throw StateError("AAudioStreamObj is closed");
-		}
-		if (self.curState != AudioStreamState.Running) {
+	/// Moves one device block, in pieces no longer than the block the app was told.
+	@realtime @noThrow public void process(ForeignWriteView samples, i64 frames) {
+		StereoBlock? buffers = self.block;
+		AAudioStreamHandle? source = self.stream;
+		if (buffers == null || source == null || samples.isNull()) {
 			return;
 		}
-		self.renderState.active.set(false, MemoryOrder.Release);
-		AAudioStreamHandle? st = self.stream;
-		if (st != null) {
-			AAudioStream_requestStop(st);
-		}
-		self.curState = AudioStreamState.Stopped;
-	}
-
-	@noThrow private void dispose() {
-		if (self.curState == AudioStreamState.Closed) {
-			return;
-		}
-		self.renderState.active.set(false, MemoryOrder.Release);
-		AAudioStreamHandle? st = self.stream;
-		self.stream = null;
-		if (st != null) {
-			if (self.curState == AudioStreamState.Running) {
-				try {
-					AAudioStream_requestStop(st);
-				} catch (IError ignored) {}
+		self.noteMisses(source);
+		self.noteTime(source);
+		i64 done = 0;
+		while (done < frames) {
+			i64 slice = Math.min(frames - done, buffers.maxFrames);
+			i64 bytes = slice * buffers.stride;
+			i64 start = done * buffers.stride;
+			if (self.isInput) {
+				samples.copyBytesRangeAt(start, buffers.packedBytes, 0, bytes);
+				buffers.capturePacked(self.callback, slice);
+			} else {
+				buffers.renderPacked(self.callback, slice);
+				samples.writeBytesRangeAt(start, buffers.packedBytes, 0, bytes);
 			}
-			st.close();
+			self.progress.finishBlock(slice);
+			done += slice;
 		}
-		AAudioDataCallback? cb = self.dataCb;
-		self.dataCb = null;
-		if (cb != null) {
-			cb.close();
-		}
-		self.curState = AudioStreamState.Closed;
-	}
-
-	@closes @noThrow public void close() {
-		self.dispose();
 	}
 }
 
-/// Native Android NDK AAudio (`aaudio/AAudio.h`) low-latency audio device backend.
+/// Live AAudio stream.
+public class AAudioDeviceStream extends DeviceStream {
+	AAudioStreamHandle stream;
+	AAudioDataCallback blocks;
+	AAudioErrorCallback errors;
+	AAudioRenderState renderState;
+
+	AAudioDeviceStream(@closes AAudioStreamHandle stream, @closes AAudioDataCallback blocks, @closes AAudioErrorCallback errors, AAudioRenderState state, AudioStreamFormat format) {
+		super(format, state.progress);
+		self.stream = stream;
+		self.blocks = blocks;
+		self.errors = errors;
+		self.renderState = state;
+	}
+
+	override void startDevice() {
+		self.renderState.running.set(true, MemoryOrder.Release);
+		try {
+			AAudioStream_requestStart(self.stream);
+		} catch (IError refused) {
+			self.renderState.running.set(false, MemoryOrder.Release);
+			throw refused;
+		}
+	}
+
+	/// Waits until the device has stopped, so that the stream can start again or be closed.
+	override void stopDevice() {
+		self.renderState.running.set(false, MemoryOrder.Release);
+		if (self.renderState.progress.hasFailed) {
+			return;
+		}
+		AAudioStream_requestStop(self.stream);
+		AAudioStream_waitForStateChange(self.stream, i32(AAUDIO_STREAM_STATE_STOPPING()), AAUDIO_STOP_TIMEOUT_NS);
+	}
+
+	/// Closes the stream before the callbacks and the state that they use.
+	@noThrow override void releaseDevice(bool isRunning) {
+		if (isRunning) {
+			try {
+				self.stopDevice();
+			} catch (IError deviceLost) {}
+		}
+		self.stream.close();
+		self.blocks.close();
+		self.errors.close();
+		self.renderState.stream = null;
+	}
+}
+
+/// Native Android AAudio audio device backend.
 public class AAudioBackend implements IAudioDeviceBackend {
 	public AAudioBackend() {}
 
 	@inline @realtime public AudioBackendKind kind { get => AudioBackendKind.AAudio; }
 	public string name { get => "AAudio"; }
 
-	private static AudioDeviceInfo? probeDirection(i32 dir, bool isDefaultOut, bool isDefaultIn) {
-		AAudioStreamHandle? st = null;
+	private static AAudioBuilder createBuilder(bool isInput, bool lowLatency) {
+		AAudioBuilder? builder = AAudio_createStreamBuilder();
+		if (builder == null) {
+			throw StateError("AAudio returned no stream builder");
+		}
+		AAudioStreamBuilder_setDirection(builder, i32(isInput ? AAUDIO_DIRECTION_INPUT() : AAUDIO_DIRECTION_OUTPUT()));
+		AAudioStreamBuilder_setFormat(builder, i32(AAUDIO_FORMAT_PCM_FLOAT()));
+		AAudioStreamBuilder_setPerformanceMode(builder, i32(lowLatency ? AAUDIO_PERFORMANCE_MODE_LOW_LATENCY() : AAUDIO_PERFORMANCE_MODE_NONE()));
+		return builder;
+	}
+
+	private static AAudioStreamHandle openBuilt(AAudioBuilder builder) {
+		AAudioStreamHandle? opened = AAudioStreamBuilder_openStream(builder);
+		if (opened == null) {
+			throw StateError("AAudio returned no stream");
+		}
+		return opened;
+	}
+
+	/// What the default device in one direction runs with, or null without one. Android also refuses a microphone to
+	/// an app that has no permission to record.
+	private static AudioDeviceInfo? describeDefault(bool isInput) {
 		try {
-			AAudioBuilder? builder = AAudio_createStreamBuilder();
-			if (builder == null) {
-				return null;
+			AAudioStreamHandle probe = AAudioBackend.openBuilt(AAudioBackend.createBuilder(isInput, true));
+			try {
+				i32 channels = AAudioStream_getChannelCount(probe);
+				f64 rate = f64(AAudioStream_getSampleRate(probe));
+				i64 frames = i64(AAudioStream_getFramesPerBurst(probe));
+				string label = isInput ? "Default input" : "Default output";
+				return AudioDeviceInfo(f"{AAudioStream_getDeviceId(probe)}", label, AudioBackendKind.AAudio, !isInput, isInput, isInput ? channels : 0, isInput ? 0 : channels, rate, frames);
+			} finally {
+				probe.close();
 			}
-			AAudioStreamBuilder_setDirection(builder, dir);
-			AAudioStreamBuilder_setFormat(builder, i32(AAUDIO_FORMAT_PCM_FLOAT()));
-			AAudioStreamBuilder_setPerformanceMode(builder, i32(AAUDIO_PERFORMANCE_MODE_LOW_LATENCY()));
-			st = AAudioStreamBuilder_openStream(builder);
-			if (st == null) {
-				return null;
-			}
-			i32 devId = AAudioStream_getDeviceId(st);
-			i32 rate = AAudioStream_getSampleRate(st);
-			i32 burst = AAudioStream_getFramesPerBurst(st);
-			i32 ch = AAudioStream_getChannelCount(st);
-			string label = dir == i32(AAUDIO_DIRECTION_OUTPUT()) ? "AAudio Default Output" : "AAudio Default Input";
-			return AudioDeviceInfo(f"aaudio:{devId}", label, AudioBackendKind.AAudio, isDefaultOut, isDefaultIn, dir == i32(AAUDIO_DIRECTION_INPUT()) ? ch : 0, dir == i32(AAUDIO_DIRECTION_OUTPUT()) ? ch : 0, f64(rate), i64(burst));
-		} catch (IError ignored) {
+		} catch (IError unavailable) {
 			return null;
-		} finally {
-			if (st != null) {
-				st.close();
-			}
 		}
 	}
 
 	public Vector<AudioDeviceInfo> enumerateDevices() {
-		Vector<AudioDeviceInfo> out = Vector<AudioDeviceInfo>();
-		AudioDeviceInfo? defOut = AAudioBackend.probeDirection(i32(AAUDIO_DIRECTION_OUTPUT()), true, false);
-		if (defOut != null) {
-			out.push(defOut);
+		Vector<AudioDeviceInfo> found = Vector<AudioDeviceInfo>();
+		AudioDeviceInfo? output = self.defaultOutputDevice();
+		if (output != null) {
+			found.push(output);
 		}
-		AudioDeviceInfo? defIn = AAudioBackend.probeDirection(i32(AAUDIO_DIRECTION_INPUT()), false, true);
-		if (defIn != null) {
-			out.push(defIn);
+		AudioDeviceInfo? input = self.defaultInputDevice();
+		if (input != null) {
+			found.push(input);
 		}
-		return out;
+		return found;
 	}
 
 	public AudioDeviceInfo? defaultOutputDevice() {
-		return AAudioBackend.probeDirection(i32(AAUDIO_DIRECTION_OUTPUT()), true, false);
+		return AAudioBackend.describeDefault(false);
 	}
 
 	public AudioDeviceInfo? defaultInputDevice() {
-		return AAudioBackend.probeDirection(i32(AAUDIO_DIRECTION_INPUT()), false, true);
+		return AAudioBackend.describeDefault(true);
 	}
 
-	public IAudioStream openStream(AudioStreamConfig config, IAudioRenderCallback callback) {
-		if (config.direction == AudioStreamDirection.Duplex) {
-			throw InvalidArgumentError("AAudioBackend.openStream: Duplex streams require separate Input and Output AAudio streams");
-		}
-		AAudioBuilder? builderOpt = AAudio_createStreamBuilder();
-		if (builderOpt == null) {
-			throw StateError("AAudioBackend.openStream: AAudio_createStreamBuilder returned null");
-		}
-		AAudioBuilder builder = builderOpt;
-		i32 dir = config.direction == AudioStreamDirection.Input ? i32(AAUDIO_DIRECTION_INPUT()) : i32(AAUDIO_DIRECTION_OUTPUT());
-		AAudioStreamBuilder_setDirection(builder, dir);
-		AAudioStreamBuilder_setFormat(builder, i32(AAUDIO_FORMAT_PCM_FLOAT()));
-		AAudioStreamBuilder_setPerformanceMode(builder, i32(config.lowLatency ? AAUDIO_PERFORMANCE_MODE_LOW_LATENCY() : AAUDIO_PERFORMANCE_MODE_NONE()));
+	/// Always throws `AudioUnsupportedError`.
+	public i64 deviceVersion() {
+		throw AudioUnsupportedError("AAudio doesn't say when devices come and go; a stream that loses its device fails");
+	}
+
+	private static AAudioBuilder createBuilderFor(AudioStreamConfig config, bool isInput) {
+		AAudioBuilder builder = AAudioBackend.createBuilder(isInput, config.lowLatency);
 		AAudioStreamBuilder_setSharingMode(builder, i32(config.lowLatency ? AAUDIO_SHARING_MODE_EXCLUSIVE() : AAUDIO_SHARING_MODE_SHARED()));
+		if (!config.deviceId.isEmpty) {
+			i64? number = config.deviceId.parseI64();
+			if (number == null || number <= 0 || number > I32_MAX) {
+				throw InvalidArgumentError(f"'{config.deviceId}' is no Android audio device number");
+			}
+			AAudioStreamBuilder_setDeviceId(builder, i32(number));
+		}
 		if (config.sampleRate > 0.0) {
 			AAudioStreamBuilder_setSampleRate(builder, i32(Math.round(config.sampleRate)));
 		}
-		i32 reqCh = config.direction == AudioStreamDirection.Input ? config.inputChannels : config.outputChannels;
-		if (reqCh > 0) {
-			AAudioStreamBuilder_setChannelCount(builder, reqCh);
+		i32 channels = isInput ? config.inputChannels : config.outputChannels;
+		if (channels > 0) {
+			AAudioStreamBuilder_setChannelCount(builder, channels);
 		}
 		if (config.bufferFrames > 0) {
 			AAudioStreamBuilder_setBufferCapacityInFrames(builder, i32(config.bufferFrames * 2));
 		}
+		return builder;
+	}
 
-		i64 maxCbFrames = config.bufferFrames > 0 ? Math.max(config.bufferFrames * 4, 4096) : 4096;
-		AAudioRenderState state = AAudioRenderState(callback, config.direction, maxCbFrames, reqCh > 0 ? reqCh : 2);
-		AAudioDataCallback dataCb = AAudioDataCallback((ForeignReadView streamView, ForeignWriteView audioData, i32 numFrames) => {
-			if (!state.active.get(MemoryOrder.Acquire)) {
-				return i32(1);
+	public IAudioStream openStream(AudioStreamConfig config, IAudioRenderCallback callback) {
+		if (config.direction == AudioStreamDirection.Duplex) {
+			return openDuplexStream(self, config, callback);
+		}
+		bool isInput = config.direction == AudioStreamDirection.Input;
+		AAudioBuilder builder = AAudioBackend.createBuilderFor(config, isInput);
+		AAudioRenderState state = AAudioRenderState(callback, isInput);
+		i32 goOn = i32(AAUDIO_CALLBACK_RESULT_CONTINUE());
+		i32 end = i32(AAUDIO_CALLBACK_RESULT_STOP());
+		AudioStreamFormat? format = null;
+		AAudioErrorCallback? errors = null;
+		AAudioStreamHandle? stream = null;
+		AAudioDataCallback blocks = AAudioDataCallback((ForeignReadView source, ForeignWriteView samples, i32 frames) => {
+			if (!state.running.get(MemoryOrder.Acquire)) {
+				return end;
 			}
-			i64 count = i64(numFrames);
-			if (count > state.maxFrames) {
-				count = state.maxFrames;
-				state.xrunCounter.add(1, MemoryOrder.Relaxed);
-			}
-			if (count > 0 && !audioData.isNull()) {
-				i64 ch = i64(state.channels.get(MemoryOrder.Acquire));
-				if (ch <= 0) {
-					ch = 2;
-				}
-				MemoryRange<f32> rl = state.renderL;
-				MemoryRange<f32> rr = state.renderR;
-				MemoryRange<f32> inter = state.interleaved;
-				if (state.direction == AudioStreamDirection.Input) {
-					for (i64 i = 0; i < count; i += 1) {
-						i64 base = i * ch * 4;
-						f32 l = audioData.readF32At(base);
-						f32 r = ch >= 2 ? audioData.readF32At(base + 4) : l;
-						if (i >= 0 && i < rl.length) {
-							rl[i] = l;
-						}
-						if (i >= 0 && i < rr.length) {
-							rr[i] = r;
-						}
-					}
-					state.callback.capture(rl, rr, count);
-				} else {
-					rl.tryFillRange(0.0, 0, count);
-					rr.tryFillRange(0.0, 0, count);
-					state.callback.render(rl, rr, count);
-					i64 totalSamples = count * ch;
-					i64 byteCount = totalSamples * 4;
-					if (totalSamples <= inter.length && byteCount <= state.interleavedBytes.length) {
-						for (i64 i = 0; i < count; i += 1) {
-							i64 base = i * ch;
-							i64 b1 = base + 1;
-							if (i >= 0 && i < rl.length && base >= 0 && base < inter.length) {
-								inter[base] = rl[i];
-							}
-							if (ch >= 2 && i >= 0 && i < rr.length && b1 >= 0 && b1 < inter.length) {
-								inter[b1] = rr[i];
-							}
-							for (i64 c = 2; c < ch; c += 1) {
-								i64 off = base + c;
-								if (off >= 0 && off < inter.length) {
-									inter[off] = f32(0.0);
-								}
-							}
-						}
-						audioData.writeBytesRangeAt(0, state.interleavedBytes, 0, byteCount);
-					} else {
-						for (i64 i = 0; i < count; i += 1) {
-							i64 base = i * ch * 4;
-							if (i >= 0 && i < rl.length) {
-								audioData.writeF32At(base, rl[i]);
-							}
-							if (ch >= 2 && i >= 0 && i < rr.length) {
-								audioData.writeF32At(base + 4, rr[i]);
-							}
-							for (i64 c = 2; c < ch; c += 1) {
-								audioData.writeF32At(base + c * 4, f32(0.0));
-							}
-						}
-					}
-					i64 totalFrames = i64(numFrames);
-					if (totalFrames > count) {
-						for (i64 i = count; i < totalFrames; i += 1) {
-							i64 base = i * ch * 4;
-							for (i64 c = 0; c < ch; c += 1) {
-								audioData.writeF32At(base + c * 4, f32(0.0));
-							}
-						}
-					}
-				}
-			}
-			state.callbackCounter.add(1, MemoryOrder.Release);
-			return i32(0);
+			state.process(samples, i64(frames));
+			return goOn;
 		});
-		AAudioStreamHandle? stOpt = null;
-		i32 actualRate = 0;
-		i32 actualBurst = 0;
-		i32 actualCh = 0;
 		try {
-			AAudioStreamBuilder_setDataCallback(dataCb, builder);
-			stOpt = AAudioStreamBuilder_openStream(builder);
-			if (stOpt == null) {
-				throw StateError("AAudioBackend.openStream: AAudioStreamBuilder_openStream returned null");
+			errors = AAudioErrorCallback((ForeignReadView source, i32 error) => {
+				state.progress.fail();
+			});
+			AAudioStreamBuilder_setDataCallback(blocks, builder);
+			if (errors != null) {
+				AAudioStreamBuilder_setErrorCallback(errors, builder);
 			}
-			actualRate = AAudioStream_getSampleRate(stOpt);
-			actualBurst = AAudioStream_getFramesPerBurst(stOpt);
-			actualCh = AAudioStream_getChannelCount(stOpt);
-			if (actualRate <= 0 || actualBurst <= 0) {
-				throw StateError("AAudioBackend.openStream: AAudio hardware returned zero sample rate or burst frames");
+			stream = AAudioStreamBuilder_openStream(builder);
+			if (stream != null) {
+				format = state.attach(stream);
 			}
-			if (actualCh > 0) {
-				state.channels.set(actualCh, MemoryOrder.Release);
-			}
-		} catch (IError e) {
-			if (stOpt != null) {
-				stOpt.close();
-			}
-			dataCb.close();
-			throw e;
+		} catch (IError notOpened) {
+			stream?.close();
+			errors?.close();
+			blocks.close();
+			throw notOpened;
 		}
-		if (stOpt == null) {
-			dataCb.close();
-			throw StateError("AAudioBackend.openStream: AAudioStreamBuilder_openStream returned null");
+		if (stream == null || errors == null || format == null) {
+			stream?.close();
+			errors?.close();
+			blocks.close();
+			throw StateError("AAudio returned no stream");
 		}
-		i32 inCh = config.direction == AudioStreamDirection.Input ? actualCh : 0;
-		i32 outCh = config.direction == AudioStreamDirection.Input ? 0 : actualCh;
-		return AAudioStreamObj(stOpt, dataCb, state, f64(actualRate), i64(actualBurst), inCh, outCh);
+		return AAudioDeviceStream(stream, blocks, errors, state, format);
 	}
 }

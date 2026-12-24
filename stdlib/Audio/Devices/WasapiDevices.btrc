@@ -1,0 +1,241 @@
+//! The audio endpoints of Windows (`mmdeviceapi.h`): what they are called, which is the default, and when they change.
+
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.RawWasapi;
+import Library.Core.Text.UTF8;
+
+/// Windows gives durations and times of audio streams in units of 100 ns.
+const i64 WASAPI_UNITS_PER_SECOND = 10000000;
+
+/// `CLSCTX_INPROC_SERVER`: the objects run in this process.
+const u32 COM_IN_PROCESS = 1;
+
+/// Longest endpoint ID or name read, in UTF-16 units.
+const i64 WASAPI_MAX_TEXT_UNITS = 1024;
+
+/// The GUID written as `first-second-third-last`, with the dash inside its last 16 digits left out.
+ComGuid comGuid(u32 first, u16 second, u16 third, u64 last) {
+	MemoryRange<u8> tail = MemoryRange.allocate<u8>(8);
+	for (i64 i = 0; i < 8; i += 1) {
+		tail[i] = u8((last >> u64(56 - i * 8)) & 0xFF);
+	}
+	ComGuid id = ComGuid();
+	id.setData1(first);
+	id.setData2(second);
+	id.setData3(third);
+	id.setData4(tail);
+	return id;
+}
+
+/// Lets the thread that makes it use COM until `leave`. A thread that is in another apartment already stays there.
+class ComApartment {
+	bool joined;
+
+	@send public ComApartment(i64 mode) {
+		self.joined = CoInitializeEx(null, u32(mode)) >= 0;
+	}
+
+	/// Call it once every COM object that this thread made is gone.
+	@send @noThrow public void leave() {
+		if (self.joined) {
+			self.joined = false;
+			CoUninitialize();
+		}
+	}
+}
+
+/// Format and period an endpoint's shared mode runs with.
+struct WasapiMixFormat {
+	public f64 sampleRate = 0.0;
+	public i32 channels = 0;
+	/// Speakers the channels belong to, or zero when Windows doesn't say.
+	public u32 speakers = 0;
+	/// Time between two blocks, in units of 100 ns.
+	public i64 period = 0;
+
+	/// Frames of one period at `rate`.
+	public i64 periodFrames(f64 rate) {
+		return i64(Math.ceil(f64(self.period) * rate / f64(WASAPI_UNITS_PER_SECOND)));
+	}
+}
+
+/// Makes the COM objects that streams and the device list start from, on whichever thread asks.
+class WasapiFactory {
+	ComGuid enumeratorClass = comGuid(0xBCDE0395, 0xE52F, 0x467C, 0x8E3DC4579291692E);
+	ComGuid enumeratorId = comGuid(0xA95664D2, 0x9614, 0x4F35, 0xA746DE8DB63617E6);
+	ComGuid clientId = comGuid(0x1CB9AD4C, 0xDBFA, 0x4C32, 0xB178C2F568A703B2);
+
+	public WasapiFactory() {}
+
+	@send public IMMDeviceEnumerator enumerator() {
+		IMMDeviceEnumerator? made = CoCreateInstance(self.enumeratorClass, null, COM_IN_PROCESS, self.enumeratorId);
+		if (made == null) {
+			throw StateError("Windows returned no audio device enumerator");
+		}
+		return made;
+	}
+
+	/// A client of the endpoint with this ID, in null-terminated UTF-16.
+	@send public IAudioClient client(MemoryRange<u16> deviceId) {
+		return self.clientOf(deviceEnumGetDevice(self.enumerator(), deviceId));
+	}
+
+	@send public IAudioClient clientOf(IMMDevice device) {
+		return deviceActivate(device, self.clientId, COM_IN_PROCESS, null);
+	}
+}
+
+/// What the endpoints of Windows are called and what they run with.
+class WasapiDevices {
+	private static u32 flow(bool isInput) {
+		return u32(isInput ? eCapture() : eRender());
+	}
+
+	/// ID of the default endpoint in one direction.
+	public static string defaultId(IMMDeviceEnumerator devices, bool isInput) {
+		return WasapiDevices.idOf(deviceEnumGetDefaultEndpoint(devices, WasapiDevices.flow(isInput), u32(eConsole())));
+	}
+
+	private static string idOf(IMMDevice device) {
+		ForeignWriteView text = deviceGetId(device);
+		try {
+			return UTF8.decodeUTF16UnitsNullTerminated(text.readWideStringAt(0, WASAPI_MAX_TEXT_UNITS));
+		} finally {
+			IMalloc? allocator = CoGetMalloc(u32(MEMCTX_TASK()));
+			if (allocator != null) {
+				comMallocFreeText(allocator, text);
+			}
+		}
+	}
+
+	/// The name Windows shows for an endpoint in its sound settings, `PKEY_Device_FriendlyName`.
+	private static string nameOf(IMMDevice device) {
+		ComGuid group = comGuid(0xA45C254E, 0xDF1C, 0x4EFD, 0x802067D146A850E0);
+		PropertyKey key = PropertyKey();
+		key.setData1(group.data1());
+		key.setData2(group.data2());
+		key.setData3(group.data3());
+		key.setData4(group.data4());
+		key.setPid(14);
+		PropVariant value = PropVariant();
+		propertyStoreGetValue(deviceOpenPropertyStore(device, u32(STGM_READ())), key, value);
+		try {
+			ForeignWriteView text = value.text();
+			if (i64(value.kind()) != VT_LPWSTR() || text.isNull()) {
+				return "";
+			}
+			return UTF8.decodeUTF16UnitsNullTerminated(text.readWideStringAt(0, WASAPI_MAX_TEXT_UNITS));
+		} finally {
+			PropVariantClear(value);
+		}
+	}
+
+	public static WasapiMixFormat mixFormat(IAudioClient client) {
+		WasapiMixFormat mix = WasapiMixFormat();
+		WaveFormatExtensibleView format = audioClientGetMixFormat(client);
+		try {
+			mix.sampleRate = f64(format.sampleRate());
+			mix.channels = i32(format.channels());
+			if (i64(format.tag()) == WAVE_FORMAT_EXTENSIBLE()) {
+				mix.speakers = format.speakers();
+			}
+		} finally {
+			IMalloc? allocator = CoGetMalloc(u32(MEMCTX_TASK()));
+			if (allocator != null) {
+				comMallocFreeFormat(allocator, format);
+			}
+		}
+		var (period, _) = audioClientGetDevicePeriod(client);
+		mix.period = period;
+		return mix;
+	}
+
+	private static AudioDeviceInfo describe(WasapiFactory factory, IMMDevice device, string defaultId, bool isInput) {
+		string id = WasapiDevices.idOf(device);
+		string name = WasapiDevices.nameOf(device);
+		WasapiMixFormat mix = WasapiDevices.mixFormat(factory.clientOf(device));
+		bool isDefault = id == defaultId;
+		return AudioDeviceInfo(id, name.isEmpty ? id : name, AudioBackendKind.Wasapi, isDefault && !isInput, isDefault && isInput, isInput ? mix.channels : 0, isInput ? 0 : mix.channels, mix.sampleRate, mix.periodFrames(mix.sampleRate));
+	}
+
+	/// Appends the endpoints in one direction that are plugged in and switched on.
+	public static void list(bool isInput, Vector<AudioDeviceInfo> found) {
+		WasapiFactory factory = WasapiFactory();
+		IMMDeviceEnumerator devices = factory.enumerator();
+		IMMDeviceCollection active = deviceEnumAudioEndpoints(devices, WasapiDevices.flow(isInput), u32(DEVICE_STATE_ACTIVE()));
+		u32 count = deviceCollGetCount(active);
+		if (count == 0) {
+			return;
+		}
+		string defaultId = WasapiDevices.defaultId(devices, isInput);
+		for (u32 i = 0; i < count; i += 1) {
+			try {
+				found.push(WasapiDevices.describe(factory, deviceCollItem(active, i), defaultId, isInput));
+			} catch (PlatformError unpluggedMeanwhile) {}
+		}
+	}
+}
+
+/// Counts the changes of the endpoints that Windows reports, from the threads it reports them on.
+class WasapiDeviceWatch {
+	Atomic<i64> changes = Atomic<i64>(1);
+	IMMDeviceEnumerator? devices = null;
+	WasapiNotifySink? sink = null;
+
+	public WasapiDeviceWatch() {}
+
+	~WasapiDeviceWatch() {
+		self.end();
+	}
+
+	/// Changes so far. The first call starts the watch.
+	public i64 count() {
+		if (self.sink == null) {
+			self.begin();
+		}
+		return self.changes.get(MemoryOrder.Acquire);
+	}
+
+	private void begin() {
+		IMMDeviceEnumerator watched = WasapiFactory().enumerator();
+		Atomic<i64> counter = self.changes;
+		WasapiNotifySink listener = WasapiNotifySink((u64 id, u32 state) => {
+			counter.add(1, MemoryOrder.Release);
+			return i32(0);
+		}, (u64 id) => {
+			counter.add(1, MemoryOrder.Release);
+			return i32(0);
+		}, (u64 id) => {
+			counter.add(1, MemoryOrder.Release);
+			return i32(0);
+		}, (u32 flow, u32 role, u64 id) => {
+			counter.add(1, MemoryOrder.Release);
+			return i32(0);
+		}, (u64 id, u64 key) => {
+			// Volume and similar settings: the endpoints are the same ones.
+			return i32(0);
+		});
+		try {
+			deviceEnumRegisterNotify(watched, listener);
+		} catch (IError refused) {
+			listener.close();
+			throw refused;
+		}
+		self.devices = watched;
+		self.sink = listener;
+	}
+
+	/// Ends the watch and lets go of the enumerator.
+	@noThrow public void end() {
+		IMMDeviceEnumerator? watched = self.devices;
+		WasapiNotifySink? listener = self.sink;
+		self.devices = null;
+		self.sink = null;
+		if (watched != null && listener != null) {
+			try {
+				deviceEnumUnregisterNotify(watched, listener);
+			} catch (IError alreadyGone) {}
+			listener.close();
+		}
+	}
+}

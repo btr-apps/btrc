@@ -62,11 +62,15 @@ modules = ["Devices/AppleAudioClock.btrc", "Devices/CoreAudioBackend.btrc", "Dev
 
 [[platform.modules]]
 os = ["linux"]
-modules = ["Devices/AlsaBackend.btrc", "Devices/LinuxAudioClock.btrc", "Devices/PipeWireBackend.btrc"]
+modules = ["Devices/AlsaBackend.btrc", "Devices/PipeWireBackend.btrc"]
+
+[[platform.modules]]
+os = ["linux", "android"]
+modules = ["Devices/LinuxAudioClock.btrc"]
 
 [[platform.modules]]
 os = ["windows"]
-modules = ["Devices/WasapiBackend.btrc"]
+modules = ["Devices/WasapiBackend.btrc", "Devices/WasapiDevices.btrc"]
 
 [[platform.modules]]
 os = ["android"]
@@ -276,7 +280,7 @@ symbols = [
 
 [[native.bindings]]
 module = "Library.Audio.Devices.RawLinuxClock"
-os = ["linux"]
+os = ["linux", "android"]
 conventions = "linux_audio"
 conventions-file = "Devices/linux_audio.btrd"
 sdk-header = ["time.h"]
@@ -515,57 +519,28 @@ module = "Library.Audio.Devices.RawWasapi"
 os = ["windows"]
 conventions = "wasapi_audio"
 conventions-file = "Devices/wasapi_audio.btrd"
-sdk-header = ["windows.h", "process.h", "objbase.h", "mmdeviceapi.h", "audioclient.h"]
+sdk-header = ["windows.h", "wtypesbase.h", "wtypes.h", "objbase.h", "propidl.h", "mmreg.h", "mmdeviceapi.h", "audiosessiontypes.h", "audioclient.h"]
 symbols = [
-	"CreateEventW", "SetEvent", "ResetEvent", "WaitForSingleObject", "WaitForMultipleObjects",
-	"CoInitializeEx", "CoCreateInstance", "CoGetMalloc", "COINIT_MULTITHREADED",
-	"AUDCLNT_STREAMFLAGS_EVENTCALLBACK", "AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM",
-	"AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY", "INFINITE",
+	"CreateEventW", "SetEvent", "WaitForSingleObject", "INFINITE", "CoInitializeEx", "CoUninitialize", "CoCreateInstance", "CoGetMalloc", "PropVariantClear",
+	"COINIT_MULTITHREADED", "COINIT_APARTMENTTHREADED", "MEMCTX_TASK", "STGM_READ", "VT_LPWSTR",
+	"eRender", "eCapture", "eConsole", "DEVICE_STATE_ACTIVE", "WAVE_FORMAT_EXTENSIBLE", "SPEAKER_FRONT_CENTER",
+	"AUDCLNT_SHAREMODE_SHARED", "AUDCLNT_STREAMFLAGS_EVENTCALLBACK", "AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM",
+	"AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY", "AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY",
+	"AUDCLNT_BUFFERFLAGS_SILENT", "AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR",
 ]
 
-[native.bindings.overrides.CreateEventW]
-status = "nullWin"
-parameters = { arg0 = "nullable", arg3 = "nullable_wide_text" }
-
-[native.bindings.overrides.SetEvent]
-status = "none"
-
-[native.bindings.overrides.ResetEvent]
-status = "none"
-
-[native.bindings.overrides.WaitForSingleObject]
-status = "none"
-
-[native.bindings.overrides.WaitForMultipleObjects]
-status = "none"
-
-[native.bindings.overrides.CoInitializeEx]
-parameters = { arg0 = "nullable_raw_buffer" }
-
-[native.bindings.overrides.CoCreateInstance]
-parameters = { arg1 = "nullable", arg4 = "out_handle:IMMDeviceEnumerator" }
-
-[native.bindings.overrides.CoGetMalloc]
-parameters = { arg1 = "out" }
+[native.bindings.overrides]
+CreateEventW = { status = "nullWin", parameters = { arg0 = "nullable", arg3 = "nullable_wide_text" } }
+SetEvent = { status = "none" }
+WaitForSingleObject = { status = "none" }
+CoInitializeEx = { status = "none", parameters = { arg0 = "nullable_raw_buffer" } }
+CoCreateInstance = { parameters = { arg1 = "nullable", arg4 = "out_handle:IMMDeviceEnumerator" } }
+CoGetMalloc = { parameters = { arg1 = "out" } }
 
 [[native.bindings.records]]
 name = "SecurityAttributes"
 c-type = "SECURITY_ATTRIBUTES"
 alloc = false
-
-[[native.bindings.handle-arrays]]
-name = "WinHandleArray"
-handle = "WinHandle"
-c-type = "HANDLE"
-handle-pattern = "^const\\s+HANDLE\\s*\\*$"
-handle-c-type = "const HANDLE *"
-
-[[native.bindings.callbacks]]
-name = "WasapiWorkerCb"
-c-result = "void"
-result = "void"
-params = [{ name = "arg", c-type = "void *", role = "context" }]
-calls = [{ name = "spawnWasapiThread", symbol = "_beginthread", fn = "_StartAddress", ctx = "_ArgList", fn-c-type = "_beginthread_proc_type" }]
 
 [[native.bindings.records]]
 name = "ComGuid"
@@ -580,17 +555,46 @@ fields = [
 ]
 
 [[native.bindings.records]]
+name = "PropertyKey"
+c-type = "PROPERTYKEY"
+fields = [
+	{ name = "fmtid.Data1", btrc = "data1", type = "u32", c-type = "uint32_t" },
+	{ name = "fmtid.Data2", btrc = "data2", type = "u16", c-type = "uint16_t" },
+	{ name = "fmtid.Data3", btrc = "data3", type = "u16", c-type = "uint16_t" },
+	{ name = "fmtid.Data4", btrc = "data4", kind = "bytes", max-len = 8 },
+	{ name = "pid", btrc = "pid", type = "u32", c-type = "DWORD" },
+]
+
+[[native.bindings.records]]
+name = "PropVariant"
+c-type = "PROPVARIANT"
+fields = [
+	{ name = "vt", btrc = "kind", type = "u16", read-only = true },
+	{ name = "pwszVal", btrc = "text", kind = "view", view = "ForeignWriteView", read-only = true },
+]
+
+[[native.bindings.records]]
 name = "WaveFormatEx"
 c-type = "WAVEFORMATEX"
+
+[[native.bindings.records]]
+name = "WaveFormatExtensible"
+c-type = "WAVEFORMATEXTENSIBLE"
 view = true
 fields = [
-	{ name = "wFormatTag", btrc = "formatTag", type = "u16", c-type = "WORD" },
-	{ name = "nChannels", btrc = "channels", type = "u16", c-type = "WORD" },
-	{ name = "nSamplesPerSec", btrc = "samplesPerSec", type = "u32", c-type = "DWORD" },
-	{ name = "nAvgBytesPerSec", btrc = "avgBytesPerSec", type = "u32", c-type = "DWORD" },
-	{ name = "nBlockAlign", btrc = "blockAlign", type = "u16", c-type = "WORD" },
-	{ name = "wBitsPerSample", btrc = "bitsPerSample", type = "u16", c-type = "WORD" },
-	{ name = "cbSize", btrc = "cbSize", type = "u16", c-type = "WORD" },
+	{ name = "Format.wFormatTag", btrc = "tag", type = "u16", c-type = "WORD" },
+	{ name = "Format.nChannels", btrc = "channels", type = "u16", c-type = "WORD" },
+	{ name = "Format.nSamplesPerSec", btrc = "sampleRate", type = "u32", c-type = "DWORD" },
+	{ name = "Format.nAvgBytesPerSec", btrc = "bytesPerSecond", type = "u32", c-type = "DWORD" },
+	{ name = "Format.nBlockAlign", btrc = "frameBytes", type = "u16", c-type = "WORD" },
+	{ name = "Format.wBitsPerSample", btrc = "bitsPerSample", type = "u16", c-type = "WORD" },
+	{ name = "Format.cbSize", btrc = "extraBytes", type = "u16", c-type = "WORD" },
+	{ name = "Samples.wValidBitsPerSample", btrc = "validBits", type = "u16", c-type = "WORD" },
+	{ name = "dwChannelMask", btrc = "speakers", type = "u32", c-type = "DWORD" },
+	{ name = "SubFormat.Data1", btrc = "subFormat1", type = "u32", c-type = "uint32_t" },
+	{ name = "SubFormat.Data2", btrc = "subFormat2", type = "u16", c-type = "uint16_t" },
+	{ name = "SubFormat.Data3", btrc = "subFormat3", type = "u16", c-type = "uint16_t" },
+	{ name = "SubFormat.Data4", btrc = "subFormat4", kind = "bytes", max-len = 8 },
 ]
 
 [[native.bindings.com-sinks]]
@@ -605,14 +609,14 @@ methods = [
 ]
 
 [[native.bindings.com-calls]]
-name = "comMallocFree"
+name = "comMallocFreeFormat"
 handle = "IMalloc"
 slot = 5
 result = "void"
-params = [{ name = "pv", role = "view", view = "WaveFormatExView", c-type = "void *" }]
+params = [{ name = "pv", role = "view", view = "WaveFormatExtensibleView", c-type = "void *" }]
 
 [[native.bindings.com-calls]]
-name = "comMallocFreeRaw"
+name = "comMallocFreeText"
 handle = "IMalloc"
 slot = 5
 result = "void"
@@ -652,7 +656,7 @@ c-result = "HRESULT"
 result = "i32"
 status = "negative"
 params = [
-	{ name = "pwstrId", role = "wstr", c-type = "LPCWSTR" },
+	{ name = "pwstrId", role = "wstr", c-type = "const WCHAR *" },
 	{ name = "ppDevice", role = "out_handle", handle = "IMMDevice", c-type = "void **" },
 ]
 
@@ -685,6 +689,30 @@ c-result = "HRESULT"
 result = "i32"
 status = "negative"
 params = [{ name = "ppstrId", role = "out_view", view = "ForeignWriteView", c-type = "WCHAR **" }]
+
+[[native.bindings.com-calls]]
+name = "deviceOpenPropertyStore"
+handle = "IMMDevice"
+slot = 4
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "stgmAccess", c-type = "DWORD", type = "u32" },
+	{ name = "ppProperties", role = "out_handle", handle = "IPropertyStore", c-type = "void **" },
+]
+
+[[native.bindings.com-calls]]
+name = "propertyStoreGetValue"
+handle = "IPropertyStore"
+slot = 5
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "key", role = "handle", handle = "PropertyKey", c-type = "const PROPERTYKEY *" },
+	{ name = "pv", role = "handle", handle = "PropVariant", c-type = "PROPVARIANT *" },
+]
 
 [[native.bindings.com-calls]]
 name = "deviceEnumRegisterNotify"
@@ -730,7 +758,7 @@ params = [
 	{ name = "streamFlags", c-type = "DWORD", type = "u32" },
 	{ name = "hnsBufferDuration", c-type = "REFERENCE_TIME", type = "i64" },
 	{ name = "hnsPeriodicity", c-type = "REFERENCE_TIME", type = "i64" },
-	{ name = "pFormat", role = "handle", handle = "WaveFormatEx", c-type = "const WAVEFORMATEX *" },
+	{ name = "pFormat", role = "handle", handle = "WaveFormatExtensible", c-type = "const WAVEFORMATEXTENSIBLE *" },
 	{ name = "audioSessionGuid", role = "handle", handle = "ComGuid", c-type = "const GUID *", nullable = true },
 ]
 
@@ -759,7 +787,7 @@ slot = 8
 c-result = "HRESULT"
 result = "i32"
 status = "negative"
-params = [{ name = "ppDeviceFormat", role = "out_view", view = "WaveFormatExView", c-type = "WAVEFORMATEX **" }]
+params = [{ name = "ppDeviceFormat", role = "out_view", view = "WaveFormatExtensibleView", c-type = "WAVEFORMATEXTENSIBLE **" }]
 
 [[native.bindings.com-calls]]
 name = "audioClientGetDevicePeriod"
@@ -820,6 +848,39 @@ status = "negative"
 params = [
 	{ name = "riid", role = "handle", handle = "ComGuid", c-type = "const GUID *" },
 	{ name = "ppv", role = "out_handle", handle = "IAudioCaptureClient", c-type = "void **" },
+]
+
+[[native.bindings.com-calls]]
+name = "audioClientGetClockService"
+handle = "IAudioClient"
+slot = 14
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "riid", role = "handle", handle = "ComGuid", c-type = "const GUID *" },
+	{ name = "ppv", role = "out_handle", handle = "IAudioClock", c-type = "void **" },
+]
+
+[[native.bindings.com-calls]]
+name = "audioClockGetFrequency"
+handle = "IAudioClock"
+slot = 3
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [{ name = "pu64Frequency", role = "out_scalar", type = "u64", c-type = "UINT64 *" }]
+
+[[native.bindings.com-calls]]
+name = "audioClockGetPosition"
+handle = "IAudioClock"
+slot = 4
+c-result = "HRESULT"
+result = "i32"
+realtime = true
+params = [
+	{ name = "pu64Position", role = "out_scalar", type = "u64", c-type = "UINT64 *" },
+	{ name = "pu64QPCPosition", role = "out_scalar", type = "u64", c-type = "UINT64 *" },
 ]
 
 [[native.bindings.com-calls]]
@@ -894,7 +955,8 @@ symbols = [
 	"AAudioStreamBuilder_setPerformanceMode", "AAudioStreamBuilder_openStream", "AAudioStream_close",
 	"AAudioStream_requestStart", "AAudioStream_requestStop", "AAudioStream_getSampleRate",
 	"AAudioStream_getChannelCount", "AAudioStream_getFramesPerBurst", "AAudioStream_getXRunCount",
-	"AAudioStream_getDeviceId", "AAudioStream_write", "AAudioStream_read",
+	"AAudioStream_getDeviceId", "AAudioStream_getTimestamp", "AAudioStream_waitForStateChange",
+	"AAudioStreamBuilder_setDeviceId", "AAUDIO_STREAM_STATE_STOPPING", "AAUDIO_CALLBACK_RESULT_CONTINUE", "AAUDIO_CALLBACK_RESULT_STOP",
 	"AAUDIO_DIRECTION_OUTPUT", "AAUDIO_DIRECTION_INPUT", "AAUDIO_FORMAT_PCM_FLOAT",
 	"AAUDIO_PERFORMANCE_MODE_LOW_LATENCY", "AAUDIO_PERFORMANCE_MODE_NONE",
 	"AAUDIO_SHARING_MODE_EXCLUSIVE", "AAUDIO_SHARING_MODE_SHARED",
@@ -903,8 +965,9 @@ symbols = [
 [native.bindings.overrides]
 AAudio_createStreamBuilder = { parameters = { arg0 = "out" } }
 AAudioStreamBuilder_openStream = { parameters = { arg1 = "out" } }
-AAudioStream_write = { status = "none", parameters = { arg1 = "raw_buffer" } }
-AAudioStream_read = { status = "none", parameters = { arg1 = "raw_buffer" } }
+AAudioStream_getXRunCount = { status = "none", realtime = true }
+AAudioStream_getTimestamp = { status = "none", realtime = true, parameters = { arg2 = "out", arg3 = "out" } }
+AAudioStream_waitForStateChange = { parameters = { arg2 = "out" } }
 
 [[native.bindings.callbacks]]
 name = "AAudioDataCallback"
@@ -920,4 +983,17 @@ params = [
 ]
 calls = [
 	{ symbol = "AAudioStreamBuilder_setDataCallback", fn = "callback", ctx = "userData", fn-c-type = "AAudioStream_dataCallback" },
+]
+
+[[native.bindings.callbacks]]
+name = "AAudioErrorCallback"
+c-result = "void"
+result = "void"
+params = [
+	{ name = "stream", c-type = "AAudioStream *", role = "view", view = "ForeignReadView" },
+	{ name = "userData", c-type = "void *", role = "context" },
+	{ name = "error", c-type = "aaudio_result_t", type = "i32" },
+]
+calls = [
+	{ symbol = "AAudioStreamBuilder_setErrorCallback", fn = "callback", ctx = "userData", fn-c-type = "AAudioStream_errorCallback" },
 ]
