@@ -24,8 +24,8 @@ class VkStageSource {
 	string entryPoint;
 	SpirvInterface declared;
 
-	/// Reads `shader`'s SPIR-V. `entry` replaces the module's own entry point unless it is empty.
-	VkStageSource(ShaderModule shader, string entry, string what) {
+	/// Reads `shader`'s SPIR-V for a device with `limits`. `entry` replaces the module's own entry point unless it is empty.
+	VkStageSource(VkDeviceLimits limits, ShaderModule shader, string entry, string what) {
 		if (shader.format != ShaderFormat.Spirv) {
 			throw InvalidArgumentError(f"Vulkan {what} requires a ShaderFormat.Spirv ShaderModule");
 		}
@@ -36,7 +36,9 @@ class VkStageSource {
 		string name = entry.isEmpty ? shader.entryPoint : entry;
 		self.code = bytes;
 		self.entryPoint = name;
-		self.declared = reflectSpirv(bytes, name);
+		SpirvInterface declared = reflectSpirv(bytes, name);
+		requireFloatModes(declared.floatModes, limits.floatModes, name);
+		self.declared = declared;
 	}
 
 	/// Compiles the stage with its bindings in descriptor set `number`.
@@ -297,11 +299,11 @@ VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layo
 	if (vMod == null) {
 		throw InvalidArgumentError("Vulkan createRenderPipeline requires a SPIR-V vertexShader");
 	}
-	VkStageSource vertex = VkStageSource(vMod, desc.vertexEntry, "vertex shader");
+	VkStageSource vertex = VkStageSource(gpu.limits, vMod, desc.vertexEntry, "vertex shader");
 	VkStageSource? pixel = null;
 	ShaderModule? pMod = desc.pixelShader;
 	if (pMod != null) {
-		pixel = VkStageSource(pMod, desc.pixelEntry, "pixel shader");
+		pixel = VkStageSource(gpu.limits, pMod, desc.pixelEntry, "pixel shader");
 	}
 	Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
 	vertex.addNeeds(found, STAGE_FIRST);
@@ -496,7 +498,7 @@ VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layo
 /// Compiles a SPIR-V compute `ShaderModule` into a `VkPipeline`. `facts` gets the shader's bindings.
 VkComputePipelineEntry buildVkComputePipeline(VkOpenDevice gpu, VkLayoutCache layouts, ShaderModule shader, Vector<ShaderSpecConstant> specConstants, GpuPipelineFacts facts, GpuLimits limits, GpuFeatures features) {
 	VkDevice dev = gpu.device;
-	VkStageSource source = VkStageSource(shader, "", "compute shader");
+	VkStageSource source = VkStageSource(gpu.limits, shader, "", "compute shader");
 	Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
 	source.addNeeds(found, STAGE_FIRST);
 	facts.compiled(found);
