@@ -680,7 +680,9 @@ def counted_loops(tmp: Path, sizes: list[int], textures: int) -> dict[int, dict[
     (folder / "counting.c").write_text(benchmark_gpu.COUNTING_C)
     sources = [folder / "counting.c"]
     for number, linked in enumerate(sorted((app / "build" / "objects").rglob("*.o"))):
-        text = (app / "build" / linked.relative_to(app / "build" / "objects")).with_suffix(".c").read_text()
+        # An object is in objects/<target>/ or, for a module's generic instances, in objects/instances/<target>/.
+        *kind, target = linked.parent.relative_to(app / "build" / "objects").parts
+        text = (app / "build").joinpath(target, *kind, f"{linked.stem}.c").read_text()
         for head, line in benchmark_gpu.BODIES.items():
             text = re.sub(rf"^{head} \{{\n", lambda found, line=line: f"{found[0]}\t{line}\n", text, flags=re.MULTILINE)
         text = re.sub(r"^[\w *]*\bLibrary__GPU__Raw\w+__raw_(?P<name>\w+)\([^;{}]*\) \{\n", raw, text, flags=re.MULTILINE)
