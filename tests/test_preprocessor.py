@@ -151,7 +151,22 @@ class ValuesOfMacros(unittest.TestCase):
         self.assertEqual({name: str(value) for name, value in self.WORTH.items()},
                          {name: each.value for name, each in reader.unit.consts.items() if name in self.WORTH})
         reader.pp.text("const char *text = TEXT(HEX);\n")
-        self.assertIn("0x10", next(tok for tok in reader.pp.toks if tok[0] == '"'))
+        self.assertIn('"(0x10)"', reader.pp.toks)
+
+    @unittest.skipUnless(shutil.which("cc"), "needs a C compiler")
+    def test_a_quoted_argument_has_a_space_where_the_header_has_one(self):
+        source = ("#define TEXT_(x) #x\n#define TEXT(x) TEXT_(x)\n#define VERSION 1.2\n#define NOTHING\n"
+                  "#define JOIN(a, b) a##b\n#define SAME(x) x\n#define FILE_(x) TEXT(lib/x)\n")
+        quoted = ("TEXT(a.b)", "TEXT( a . b )", "TEXT(lib VERSION.so)", "FILE_( a)", "FILE_(VERSION)", "TEXT(x JOIN( a,b)c)",
+                  "TEXT_(a  \"b\\n\"   c)", "TEXT(NOTHING a NOTHING.b)", "TEXT(a/**/b)", "TEXT(1-SAME(2) SAME( 3)SAME(4))")
+        source += "".join(f"#define QUOTED_{i} {text}\n" for i, text in enumerate(quoted))
+        uses = "".join(f"QUOTED_{i};\n" for i in range(len(quoted)))
+        says = subprocess.run(["cc", "-E", "-P", "-x", "c", "-"], input=source + uses, capture_output=True, text=True,
+                              check=True).stdout
+        reader = bind_c.CReader(conventions.load_conventions(loader.load(ROOT / "spec"))["posix"])
+        reader.read_text(source)
+        self.assertEqual([line.rstrip("; ") for line in says.splitlines() if line.strip()],
+                         [reader.unit.consts[f"QUOTED_{i}"].value for i in range(len(quoted))])
 
     @unittest.skipUnless(shutil.which("cc"), "needs a C compiler")
     def test_the_compiler_has_the_same_values(self):

@@ -19,12 +19,28 @@ DIRECTIVE = re.compile(r"^[ \t]*#[ \t]*([A-Za-z_]\w*)[ \t]*(.*)$", re.MULTILINE)
 INC_ARG = re.compile(r'^[<"]([^>"]+)[>"]')
 DEFINITION = re.compile(r"^([A-Za-z_]\w*)(?:\(([^)]*)\))?(.*)$")
 PARAMETER = re.compile(r"\w+(?:\s*\.\.\.)?|\.\.\.")
+SPACED = re.compile(rf"(\s?)({C_TOKEN.pattern})")
 VARIADIC = "__VA_ARGS__"
 ASKS = ("pp_defined", "pp_has_include", "pp_has_include_next")
 ROLES = (*ASKS, "pp_if", "pp_ifdef", "pp_ifndef", "pp_elif", "pp_else", "pp_endif", "pp_include", "pp_include_next",
          "pp_define", "pp_undef", "pp_pragma")
 NO_MEANING = re.compile(r"(pp|has)_|(bare_)?ignored$")  # the roles of words that aren't kept if they are macros
 MAX_DEPTH = 200  # of one include in another, as in GCC
+
+
+class Apart(str):
+    """A token with a space before it, which `#` keeps."""
+
+    __slots__ = ()
+
+
+def tokens(text: str) -> list[str]:
+    return [Apart(tok) if space else tok for space, tok in SPACED.findall(text.lstrip())]
+
+
+def placed(at: str, toks: list[str]) -> list[str]:
+    """`toks` in the place of the token `at`: with a space before them if it has one."""
+    return [(Apart if at.__class__ is Apart else str)(toks[0]), *toks[1:]] if toks else toks
 
 
 def arguments(toks: list[str]) -> list[list[str]]:
@@ -50,10 +66,11 @@ def fill(body: list[str], args: dict[str, list[str]], full: dict[str, list[str]]
                 join = tok == "##"
             continue
         if tok in args and body[max(i - 1, 0):i] == ["#"]:
-            part = ['"' + " ".join(args[tok]).replace("\\", "\\\\").replace('"', '\\"') + '"']
+            text = "".join(" " * (each.__class__ is Apart) + each for each in args[tok]).lstrip()
+            part = ['"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"']
         else:
             part = (args if join or body[i + 1:i + 2] == ["##"] else full).get(tok, [tok]) or [""]
-        out += [out.pop() + part[0], *part[1:]] if join and out else part
+        out += placed(out[-1], [out.pop() + part[0], *part[1:]]) if join and out else placed(tok, part)
         join = False
     return [tok for tok in out if tok]
 
@@ -63,7 +80,7 @@ def take_call(todo: list, hidden: set[str]) -> list[str]:
     at, level = len(todo), 0
     while at:
         at -= 1
-        if todo[at].__class__ is str:
+        if todo[at].__class__ is not tuple:
             level += (todo[at] == "(") - (todo[at] == ")")
             if level <= 0:
                 break
@@ -72,7 +89,7 @@ def take_call(todo: list, hidden: set[str]) -> list[str]:
         return []
     del todo[at:]
     hidden.difference_update(each[0] for each in call if each.__class__ is tuple)
-    return [each for each in call if each.__class__ is str]
+    return [each for each in call if each.__class__ is not tuple]
 
 
 class Values(dict):
@@ -161,7 +178,9 @@ def expand(toks: list[str], macros: dict, hidden: frozenset[str] = frozenset(), 
         if len(inside) == len(hidden):
             floor = len(todo)
         inside.add(name)
-        todo += [(name, len(out)), *body[::-1]]
+        if not body and todo and name.__class__ is Apart and todo[-1].__class__ is str:
+            todo[-1] = Apart(todo[-1])
+        todo += [(name, len(out)), *placed(name, body)[::-1]]
     return out
 
 
@@ -223,7 +242,7 @@ class Preprocessor:
         parts, live, outer = [*DIRECTIVE.split(strip_comments(text)), "", ""], True, []
         for code, word, rest in zip(parts[::3], parts[1::3], parts[2::3]):
             if live and code:
-                self.toks += expand(C_TOKEN.findall(code), self.shown, values=self.values)
+                self.toks += expand(tokens(code), self.shown, values=self.values)
             role, rest = self.roles.get(word), rest.strip()
             if role in ("pp_if", "pp_ifdef", "pp_ifndef"):
                 outer.append((live, holds := live and self._holds(role, rest)))
@@ -251,7 +270,7 @@ class Preprocessor:
     def _define(self, text: str) -> None:
         """Takes what follows `#define`."""
         name, params, body = DEFINITION.match(text).groups()
-        body = C_TOKEN.findall(body)
+        body = tokens(body)
         if params is not None:
             params = PARAMETER.findall(params)
             if params and params[-1].endswith("..."):  # GNU C lets the rest have a name: `args...`
