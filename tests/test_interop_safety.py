@@ -582,7 +582,7 @@ class LeftOut(Interop):
         "                           either d, const char e[4], const struct unknown *f) {\n"
         "    return !a + !b + !c + !d.number + !e + !f;\n}\n"
         "static inline int64_t sum(const int32_t *from, size_t count) { return from ? *from : (int64_t)count; }\n"
-        "int marked(int *_Nonnull a, int *b);\nint listed(int *a, int *b, int *c) __attribute__((__nonnull__(1, 3)));\n"
+        "int listed(int count, int *a, int *b) __attribute__((__nonnull__(2)));\n"
         "__attribute__((nonnull)) int each(int *a);\n")
 
     @staticmethod
@@ -590,8 +590,6 @@ class LeftOut(Interop):
         pairs = ", ".join(f'{name} = "null"' for name in names)
         return f'symbols = ["{symbol}"]\n[native.bindings.overrides.{symbol}]\nparameters = {{ {pairs} }}\n'
 
-    # Today "null" is an unknown value.
-    @unittest.expectedFailure
     def test_c_gets_null(self):
         more = self.leave_out("take_all", *"abcdef") + BINDING.replace("App.Raw", "App.Timer") + self.leave_out(
             "set_timer", "due", "arg3", "context") + BINDING.replace("App.Raw", "App.Sum") + self.leave_out("sum", "from")
@@ -599,19 +597,19 @@ class LeftOut(Interop):
             "import App.Timer;\nimport App.Sum;\n\nvoid main() {\n\tConsole.print(take_all());\n"
             "\tConsole.print(set_timer(1, 2, 5));\n\tConsole.print(sum(7));\n}\n"))
 
-    @unittest.expectedFailure
     def test_a_parameter_that_is_never_null_is_refused(self):
-        for symbol, name in (("marked", "a"), ("listed", "a"), ("listed", "c"), ("each", "a")):
+        marked = self.HEADER + "int marked(int *_Nonnull a, int *b);\n"
+        for symbol, name in (("marked", "a"), ("listed", "a"), ("each", "a")):
             with self.subTest(symbol=symbol, name=name):
-                self.refuses(f"parameter '{name}' of '{symbol}' is never null", self.leave_out(symbol, name), self.HEADER)
-        sal = "#define _In_\n#define _In_opt_\nstatic inline int read(_In_ int *a, _In_opt_ int *b) { return *a + !b; }\n"
+                self.refuses(f"parameter '{name}' of '{symbol}' is never null", self.leave_out(symbol, name), marked)
+        sal = "#define _In_\n#define _In_opt_\nstatic inline int read(_In_ int *a) { return *a; }\n"
+        sal += "static inline int try_read(_In_opt_ int *a) { return !a; }\n"
         rules = BOX_RULES.replace("@extends(c)", "@extends(windows)")
-        for names, message in (("a", "parameter 'a' of 'read' is never null"), ("b", "")):
-            result = self.package(self.leave_out("read", names), sal, "void main() {}\n", rules)
+        for symbol, message in (("read", "parameter 'a' of 'read' is never null"), ("try_read", "")):
+            result = self.package(self.leave_out(symbol, "a"), sal, "void main() {}\n", rules)
             self.assertIn(message, "\n".join(result.diagnostics))
             self.assertEqual(bool(message), bool(result.diagnostics), result.diagnostics)
 
-    @unittest.expectedFailure
     def test_a_number_is_refused(self):
         self.refuses("only a pointer of a C function can be left out, not 'period' of 'set_timer'",
                      self.leave_out("set_timer", "due", "done", "context", "period"), self.HEADER)

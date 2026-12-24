@@ -474,6 +474,7 @@ surface module;
 	darwin = "macos",
 	linux = "linux",
 	win32 = "windows",
+	leftOut = "null",
 	blockingKinds = "io,gpuWait,threadWait,compute,spawn",
 	defaultBlocking = "io")
 surface host;
