@@ -112,7 +112,8 @@ class Soundness(Case):
 
         refused("@ui void f(Vector<Loud> all) { all.clear(); }", "Storage.shorten > Loud > Loud.~")
         refused("@ui void f(Vector<Loud> all) { all.pop(); }", "Vector.pop > Loud > Loud.~")
-        refused("@ui void f(Vector<Loud> all, Loud one) { all[0] = one; }", "Vector.operator []= > Loud > Loud.~")
+        refused("@ui void f(Vector<Loud> all, Loud one) { all[0] = one; }",
+                "Vector.operator []= > Memory.write > Loud > Loud.~")
         refused("@ui void f() { Loud mine = Loud(); }", "via f > Loud > Loud.~")
         refused("@ui void f() { Loud(); }", "via f > Loud > Loud.~")
         refused("Loud make() { return Loud(); }\n@ui void f() { Loud mine = make(); }", "via f > make > Loud > Loud.~")
