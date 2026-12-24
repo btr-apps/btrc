@@ -824,6 +824,39 @@ class Soundness(Case):
         void each(Function<void(i64)> work) { work(3); }
         """)
 
+    # Today it only says that no '==' takes them, or that an IEquatable is needed.
+    @unittest.expectedFailure
+    def test_a_struct_without_an_equality_says_which_field_is_why(self):
+        for field, value, name, type in (
+                ("i64? count;", "null", "count", "i64?"), ("string name;", '"a"', "name", "string"),
+                ("i64 id; Vector<i64> list;", "1, []", "list", "Vector<i64>"),
+                ("i64 id; Inner inner;", "1, Inner(null)", "inner.link", "i64?")):
+            why = (f": Sample has no 'operator ==' because of its field '{name}' ({type}), so it has to declare one")
+            before = f"struct Inner {{ i64? link; }} struct Sample {{ {field} }}\n"
+            for code, message, lines in (
+                    ("E0106", "no '==' takes (Sample, Sample)", ["Console.print(one == one);"]),
+                    ("E0106", "no '!=' takes (Sample, Sample)", ["Console.print(one != one);"]),
+                    ("E0103", "'contains' requires an IEquatable, not Sample",
+                     ["Vector<Sample> list = [one];", "Console.print(list.contains(one));"]),
+                    ("E0102", "'Map<Sample, i64>' is no type: it takes an IEquatable, not Sample",
+                     ["Map<Sample, i64> map = {};"])):
+                with self.subTest(field, message=message):
+                    self.assertIn(message + why, self.reports_code(code, f"Sample one = Sample({value});", *lines,
+                                                                   before=before))
+
+    # Today a parameter list or a result that `main` can't have is an error about a type in the shorthand's body.
+    @unittest.expectedFailure
+    def test_a_main_that_no_program_can_start_with_says_which_ones_can(self):
+        for main in ("void main(Vector<string> args) {}", "i64 main() { return 1; }", "public string main() { return 1; }",
+                     "i32 main(i32 count) { return 1; }", "i64 main(Vector<i64> args) { return 1; }"):
+            with self.subTest(main):
+                workspace = self.workspace("Gallery")
+                workspace.write("Program.btrc", main + "\n")
+                [message] = workspace.build().diagnostics
+                self.assertTrue(message.startswith("Program.btrc:1:"), message)
+                self.assertIn("error E0113: a program starts with one of `void main()`, `i32 main()` and "
+                              "`i32 main(Vector<string> args)`", message)
+
 
 class AStore(unittest.TestCase):
     """What the compiler keeps from the last build is used where it fits and is otherwise as if it weren't there."""
