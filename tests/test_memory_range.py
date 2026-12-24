@@ -218,9 +218,9 @@ class Ranges(Case):
                      "i64 after = Runtime.allocationCount(); Console.print(after - before); }")
         self.prints(["1", *"0000000", "1", "1", "0", "1", "0"], "MemoryRange<u8> all = MemoryRange.allocate<u8>(64);",
                     "Array<u8> fixed = Array<u8>(4, u8(7));", "Vector<u8> empty = [];", "Vector<u8> list = [1, 2, 3];",
-                    'string text = "text";', "ByteBuffer buffer = ByteBuffer();", "buffer.writeString(text);", *lines,
+                    'string text = "text";', "ByteWriter buffer = ByteWriter();", "buffer.writeString(text);", *lines,
                     before="""
-        import Library.Core.Bytes.Bytes;
+        import Library.Core.Bytes.ByteWriter;
         import Library.Core.Collections.Array;
         i64 total(MemoryRange<u8> part) { i64 sum = 0; for each in part { sum += each; } return sum; }
         """)

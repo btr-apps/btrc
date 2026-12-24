@@ -69,7 +69,7 @@ EXPECTED = (
     ("client alert", "21 2 bytes, sealed alike"),
     ("server alert", "21 2 bytes, sealed alike"),
 )
-PROGRAM = """import Library.Core.Bytes.{Bytes, Hex};
+PROGRAM = """import Library.Core.Bytes.{ByteWriter, Hex};
 import Library.Crypto.{ConstantTime, Errors, SHA256, X25519};
 import Library.Net.{TlsKeySchedule, TlsWireTable, TlsWireTypes};
 
@@ -106,7 +106,7 @@ void main() {
 	HashAlgorithm hash = HashAlgorithm.SHA256;
 	MemoryRange<u8> clientKey = Hex.decode(Runtime.arg(1));
 	MemoryRange<u8> serverKey = Hex.decode(Runtime.arg(2));
-	ByteBuffer transcript = ByteBuffer(1024);
+	ByteWriter transcript = ByteWriter(1024);
 	transcript.writeBytes(Hex.decode(Runtime.arg(3)));
 	transcript.writeBytes(Hex.decode(Runtime.arg(4)));
 	MemoryRange<u8> shared = X25519.scalarMult(clientKey, X25519.publicKey(serverKey));

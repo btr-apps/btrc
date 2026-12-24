@@ -155,25 +155,25 @@ void main() {
 
 class HardwareProviderTests(unittest.TestCase):
     def test_a_bluetooth_name_that_is_not_utf8_reads_with_replacement_characters(self):
-        lines = _run_prog("""import Library.Core.Bytes.Bytes;
+        lines = _run_prog("""import Library.Core.Bytes.Hex;
 import Library.Hardware.Bluetooth;
 
 void main() {
 	// A complete and a shortened local name, each "Pad" with a byte that no UTF-8 text has.
-	string complete = BleAdvPacket.parseAdPayload(Bytes.hexDecode("0509506164FF")).localName;
-	string shortened = BleAdvPacket.parseAdPayload(Bytes.hexDecode("0508506164C3")).localName;
-	Console.print(Bytes.hexEncode(complete.toBytes()));
-	Console.print(Bytes.hexEncode(shortened.toBytes()));
+	string complete = BleAdvPacket.parseAdPayload(Hex.decode("0509506164FF")).localName;
+	string shortened = BleAdvPacket.parseAdPayload(Hex.decode("0508506164C3")).localName;
+	Console.print(Hex.encode(complete.toBytes()));
+	Console.print(Hex.encode(shortened.toBytes()));
 }
 """)
         self.assertEqual(lines, ["506164efbfbd"] * 2)
 
     def test_top_level_usage_says_what_a_hid_device_is(self):
-        lines = _run_prog("""import Library.Core.Bytes.Bytes;
+        lines = _run_prog("""import Library.Core.Bytes.Hex;
 import Library.Hardware.Hid;
 
 void show(string descriptor) {
-	var (page, usage) = HidReportDescriptorParser.topLevelUsage(Bytes.hexDecode(descriptor));
+	var (page, usage) = HidReportDescriptorParser.topLevelUsage(Hex.decode(descriptor));
 	Console.print(f"{page} {usage}");
 }
 

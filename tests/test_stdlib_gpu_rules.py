@@ -164,7 +164,7 @@ layout(local_size_x = 4) in;
 layout(std430, binding = 0) buffer Numbers { float a[]; };
 void main() { uint i = gl_GlobalInvocationID.x; a[i] = isnan(abs(a[i])) ? 1.0 : 2.0; }
 """
-FLOAT_MODES_SRC = """import Library.Core.Bytes.CodecOps;
+FLOAT_MODES_SRC = """import Library.Core.Bytes.Bytes;
 import Library.Core.Math;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
@@ -179,8 +179,8 @@ void run(GpuDevice dev, GpuBuffer numbers, string mode) {
 	try {
 		GpuComputePipeline pipe = dev.createComputePipelineFromShader(ShaderModule.fromSpirv("main", GpuShaderStage.Compute, code, 4)); try {
 			MemoryRange<u8> given = MemoryRange.allocate<u8>(16);
-			CodecOps.writeF32LE(given, 0, f32(Math.nan()));
-			CodecOps.writeF32LE(given, 4, -5.0);
+			Bytes.writeF32LE(given, 0, f32(Math.nan()));
+			Bytes.writeF32LE(given, 4, -5.0);
 			numbers.writeBytes(0, given);
 			GpuCommandEncoder enc = dev.createCommandEncoder();
 			enc.beginComputePass();
@@ -190,7 +190,7 @@ void run(GpuDevice dev, GpuBuffer numbers, string mode) {
 			enc.endComputePass();
 			dev.queue.submit(enc.finish());
 			MemoryRange<u8> made = numbers.readBytes(0, 8);
-			Console.print(f"{i32(CodecOps.readF32LE(made, 0))} for NaN, {i32(CodecOps.readF32LE(made, 4))} for -5");
+			Console.print(f"{i32(Bytes.readF32LE(made, 0))} for NaN, {i32(Bytes.readF32LE(made, 4))} for -5");
 		} finally { pipe.close(); }
 	} catch (InvalidArgumentError e) {
 		Console.print(e.message());

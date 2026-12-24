@@ -1,6 +1,6 @@
 //! TlsRecord: RFC 8446 TLS 1.3 record-layer framing, post-handshake state machine, and exporters.
 
-import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Core.Bytes.Bytes;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.X509;
@@ -110,7 +110,7 @@ class TlsRecordEngine {
 
 	private void wipeHsRxBuf() {
 		if (self.hsRxBuf.length > 0) {
-			ConstantTime.wipeRangeWithFence(self.hsRxBuf.memoryRange(), self.wipeFence);
+			ConstantTime.wipeWithFence(self.hsRxBuf.memoryRange(), self.wipeFence);
 		}
 	}
 
@@ -153,9 +153,9 @@ class TlsRecordEngine {
 			self.writeCipher?.close();
 			self.readCipher = null;
 			self.writeCipher = null;
-			ConstantTime.wipeRangeWithFence(self.rx, self.wipeFence);
-			ConstantTime.wipeRangeWithFence(self.txRecordBuf, self.wipeFence);
-			ConstantTime.wipeRangeWithFence(self.exporterSecret, self.wipeFence);
+			ConstantTime.wipeWithFence(self.rx, self.wipeFence);
+			ConstantTime.wipeWithFence(self.txRecordBuf, self.wipeFence);
+			ConstantTime.wipeWithFence(self.exporterSecret, self.wipeFence);
 			self.clearHsRxBuf();
 			self.transport.close();
 		}
@@ -426,8 +426,8 @@ class TlsRecordEngine {
 	/// Puts the header before the `length` bytes of content in the send buffer, and returns the length of the record.
 	private i64 plaintextRecord(TlsContentType contentType, i64 length, u16 legacyVersion) {
 		self.txRecordBuf[0] = u8(contentType);
-		CodecOps.writeU16BE(self.txRecordBuf, 1, legacyVersion);
-		CodecOps.writeU16BE(self.txRecordBuf, 3, u16(length));
+		Bytes.writeU16BE(self.txRecordBuf, 1, legacyVersion);
+		Bytes.writeU16BE(self.txRecordBuf, 3, u16(length));
 		return TLS_RECORD_HEADER_BYTES + length;
 	}
 
@@ -489,7 +489,7 @@ class TlsRecordEngine {
 		while (true) {
 			self.receive(TLS_RECORD_HEADER_BYTES, deadlineNs);
 			u8 outerType = self.rx[self.rxStart];
-			i64 length = i64(CodecOps.readU16BE(self.rx, self.rxStart + 3));
+			i64 length = i64(Bytes.readU16BE(self.rx, self.rxStart + 3));
 			if (outerType < u8(TlsContentType.ChangeCipherSpec) || outerType > u8(TlsContentType.ApplicationData)) {
 				throw TlsError(f"not a TLS record: its first byte is {outerType}", TlsAlertDescription.UnexpectedMessage);
 			}
@@ -739,7 +739,7 @@ class TlsRecordEngine {
 			throw StateError("no active TLS write cipher");
 		}
 		// A handshake message of one byte.
-		CodecOps.writeU32BE(self.txRecordBuf, TLS_RECORD_HEADER_BYTES, (u32(TlsHandshakeType.KeyUpdate) << 24) | 1);
+		Bytes.writeU32BE(self.txRecordBuf, TLS_RECORD_HEADER_BYTES, (u32(TlsHandshakeType.KeyUpdate) << 24) | 1);
 		self.txRecordBuf[TLS_RECORD_HEADER_BYTES + TLS_HANDSHAKE_HDR_LEN] = updateRequested ? TLS_KEY_UPDATE_REQUESTED : TLS_KEY_UPDATE_NOT_REQUESTED;
 		i64 wireLen = wc.seal(TlsContentType.Handshake, self.txRecordBuf, TLS_KEY_UPDATE_BYTES);
 		wc.rekey();
@@ -871,37 +871,6 @@ class TlsRecordEngine {
 		return recType;
 	}
 
-	/// Reads exactly `count` decrypted bytes, throwing `TlsError` on premature EOF. A time-out drops the bytes that had come.
-	public MemoryRange<u8> readExact(i64 count) {
-		if (count < 0) {
-			throw InvalidArgumentError("readExact count must be non-negative");
-		}
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(count);
-		i64 off = 0;
-		while (off < count) {
-			i64 n = self.read(off == 0 ? out : out.sliceFrom(off));
-			if (n == 0) {
-				throw TlsError("unexpected EOF reading TLS stream", TlsAlertDescription.UnexpectedMessage);
-			}
-			off += n;
-		}
-		return out;
-	}
-
-	/// Reads decrypted bytes until clean `close_notify` EOF.
-	public MemoryRange<u8> readAll() {
-		ByteBuffer acc = ByteBuffer(4096);
-		MemoryRange<u8> chunk = MemoryRange.allocate<u8>(TLS_MAX_PLAINTEXT_BYTES);
-		while (true) {
-			i64 n = self.read(chunk);
-			if (n <= 0) {
-				break;
-			}
-			acc.writeBytes(chunk.slice(0, n));
-		}
-		return acc.toMemoryRange();
-	}
-
 	/// Encrypts and writes `data` as one or more TLS 1.3 `ApplicationData` records (auto-rekeying at RFC 8446 §5.5 AES-GCM limit).
 	public i64 write(MemoryRange<u8> data) {
 		self.writeAllBefore(data, self.writeDeadline());
@@ -958,11 +927,6 @@ class TlsRecordEngine {
 			self.endWriting(e);
 			throw e;
 		}
-	}
-
-	/// Encrypts and writes UTF-8 `text`.
-	public void writeText(string text) {
-		self.writeAll(text.toBytes());
 	}
 
 	private void requireWritable() {

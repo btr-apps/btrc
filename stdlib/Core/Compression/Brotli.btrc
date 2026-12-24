@@ -2,7 +2,6 @@
 
 import Library.Core.Bytes.BitStream;
 import Library.Core.Bytes.Bits;
-import Library.Core.Bytes.Bytes;
 import Library.Core.Compression.BrotliDecoder;
 import Library.Core.Compression.CodeRange;
 import Library.Core.Compression.CompressionError;

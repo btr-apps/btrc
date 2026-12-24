@@ -375,6 +375,7 @@ PATTERN = re.compile(r'[A-Za-z_]\w*"|@?[A-Za-z_]\w*|\.\.\.|\[\[|\]\]|[()\[\]{},;
 LITERAL, ONE, SEVERAL, REPEAT = range(4)
 GROUP = ("[[", "]]")
 LENGTH = "Number"  # the category of a type parameter that is a whole number, as in `N : Number`
+PLACE = "place"  # the category of a type whose values are places in memory, so that a copy of one is another one
 
 
 def part_parameters(part: tuple) -> list[int]:

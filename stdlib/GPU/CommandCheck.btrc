@@ -146,14 +146,14 @@ class GpuCommandCheck {
 					throw refused(self.table.computeIds, id, "the compute pipeline");
 				}
 				self.draws.setPipeline(self.table.computePipelines[slot]);
-			case GpuCommand.BindBuffer(slot, id, offset):
-				self.draws.bindBuffer(slot, id, offset);
+			case GpuCommand.BindBuffer(slot, id, offset, stages):
+				self.draws.bindBuffer(slot, id, offset, stages);
 			case GpuCommand.SetPushConstants(slot, stages, index):
 				self.draws.pushConstants(slot, stages, cmdBuf.pushPayloadAt(index).length);
-			case GpuCommand.BindTexture(slot, id):
-				self.draws.bindTexture(slot, id);
-			case GpuCommand.BindSampler(slot, id):
-				self.draws.bindSampler(slot, id);
+			case GpuCommand.BindTexture(slot, id, stages):
+				self.draws.bindTexture(slot, id, stages);
+			case GpuCommand.BindSampler(slot, id, stages):
+				self.draws.bindSampler(slot, id, stages);
 			case GpuCommand.SetVertexBuffer(slot, id, offset):
 				self.draws.setVertexBuffer(slot, id, offset);
 			case GpuCommand.SetIndexBuffer(id, offset, index32):

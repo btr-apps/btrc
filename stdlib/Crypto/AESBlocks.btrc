@@ -3,7 +3,7 @@
 //! No step reads memory at an address, or takes a branch, that depends on a key or a text. SubBytes is the circuit of Boyar and Peralta,
 //! "A depth-16 circuit for the AES S-box" (2011).
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.Crypto.Errors;
 
 const i64 AES_BLOCK_BYTES = 16;
@@ -415,7 +415,7 @@ class AESBlocks {
 		for (i64 b = lane; b < AES_LANES && pos <= end - 8; b += 1) {
 			for (i64 half = 0; half < AES_BIT_WORDS && pos <= end - 8; half += AES_LANES) {
 				u64 key = self.stream[half + b];
-				CodecOps.writeU64LE(data, pos, CodecOps.readU64LE(data, pos) ^ key);
+				Bytes.writeU64LE(data, pos, Bytes.readU64LE(data, pos) ^ key);
 				pos += 8;
 			}
 		}

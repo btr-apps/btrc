@@ -3,7 +3,7 @@
 //! A model that doesn't fit in memory is read from a `MappedFile`: `decodeMapped` reads only the header, and each
 //! tensor is copied out when it is asked for. Shapes are row-major: a matrix of 2 rows and 3 columns is `[2, 3]`.
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
 import Library.Core.Data.{JSON, JSONTape};
 import Library.ML.{DTypeTables, ModelBytes, ModelHeaders, Tensor, TensorDirectory};
 import Library.System.MappedFile;
@@ -332,7 +332,7 @@ public class SafetensorsCodec {
 			rootFields["__metadata__"] = JSONValue.Object(metaObj);
 		}
 
-		ByteBuffer payload = ByteBuffer();
+		ByteWriter payload = ByteWriter();
 		for k in keys {
 			Tensor? mt = tensors[k];
 			if (mt == null) {
@@ -360,7 +360,7 @@ public class SafetensorsCodec {
 		string hdrJson = JSON.stringify(JSONValue.Object(rootFields), true);
 		MemoryRange<u8> hdrBytes = hdrJson.toBytes();
 		SafetensorsHeaderLen prefix = SafetensorsHeaderLen(u64(hdrBytes.length));
-		ByteBuffer out = ByteBuffer(8 + hdrBytes.length + payload.length);
+		ByteWriter out = ByteWriter(8 + hdrBytes.length + payload.length);
 		out.writeBytes(prefix.encode());
 		out.writeBytes(hdrBytes);
 		out.writeBytes(payload.toMemoryRange());
