@@ -355,7 +355,7 @@ def marked(node: Core, mark: str, takes: str = ""):
 def steps(node: Core) -> list:
     """The statements inside a node, such as those of an arm of a switch."""
     return next((value for parameter, value in zip(node.feature.parameters, node.values)
-                 if parameter.takes == "code" and not parameter.has("binds")), [])
+                 if parameter.takes == "code" and not (parameter.has("binds") or parameter.has("matches"))), [])
 
 
 def declared(node: Core) -> list[Local]:
