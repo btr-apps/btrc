@@ -120,7 +120,7 @@ FUNCTIONS = {
 SHARED = {name: name.replace("x", "wide(i)", 1).replace("y", "wide(mixed(i) & 8191)", 1) if name.startswith(("pow", "atan2"))
           else name.replace("(x)", "(wide(i))") for name in FUNCTIONS}
 
-WGSL_UNITS = {"tan(x)": 10, "pow(x, y)": 128, "pow(x, whole(y))": 128}  # from the CPU's result; 4 for the others
+WGSL_UNITS = {"tan(x)": 5, "pow(x, y)": 100, "pow(x, whole(y))": 100}  # from the CPU's result; 2 for the others
 
 
 def place(bits: int) -> int:
@@ -275,7 +275,7 @@ class GpuMath(GpuCase):
             name = list(SHARED)[n // COUNT]
             if (a & 0x7FFFFFFF) <= 0x7F800000 or (b & 0x7FFFFFFF) <= 0x7F800000:  # two NaN are equal
                 far[name] = max(far[name], abs(place(a) - place(b)))
-        self.assertEqual({name: units for name, units in far.items() if units > WGSL_UNITS.get(name, 4)}, {})
+        self.assertEqual({name: units for name, units in far.items() if units > WGSL_UNITS.get(name, 2)}, {})
 
     def test_functions_are_within_their_bounds(self):
         checks = "\n".join(f"""	f64 worst{n} = 0.0;
