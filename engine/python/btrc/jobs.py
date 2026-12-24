@@ -464,8 +464,7 @@ def check(job: dict) -> bytes:
             forward["layout"] = [writer.symbol(owner_type), writer.type_deps(owner_type)]
         if job["own"].get("inline"):
             forward["inline"] = True
-        if entries:
-            extra["entries"] = entries
+        extra.update({key: found for key, found in (("entries", entries), ("fails", sorted(writer.fails))) if found})
     except symbol_table.CheckError as error:
         return encode({"diagnostics": [lowering.located(error)]})
     return encode({"definition": definition, "forward": forward, "includes": sorted(writer.includes),

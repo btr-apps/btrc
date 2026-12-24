@@ -31,7 +31,7 @@ the names it uses, so the cache serves it across packages, branches and clean ch
 import json
 import os
 
-from . import bind_lazy, gen_btrd, interface as decls, jobs, layout, loader, ownership, reader, releases
+from . import bind_lazy, effect_graph, gen_btrd, interface as decls, jobs, layout, loader, ownership, reader, releases
 from .build import ENGINE
 from .lexer import NAMED, lex, location
 from .loader import split
@@ -445,7 +445,7 @@ class Stages(Run):
         """A declaration's forward declarations: its lines for the sections of the files that use
         it, with the headers and the other declarations that those lines need."""
         [made] = yield [("check", path, label, n, *types)]
-        return made["forward"] if made and not made["diagnostics"] else None
+        return (yield from effect_graph.forward(path, made)) if made and not made["diagnostics"] else None
 
     # Results
 

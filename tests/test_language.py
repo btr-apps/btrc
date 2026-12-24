@@ -27,7 +27,7 @@ void (**btrc__report_slot__(void))(void *);
 int32_t Hello__Geometry__square(int32_t x);
 #define Hello__Geometry__square__fails__ 0
 int32_t Hello__Geometry__sumOfSquares(int32_t n);
-#define Hello__Geometry__sumOfSquares__fails__ btrc__failed__()
+#define Hello__Geometry__sumOfSquares__fails__ 0
 
 static inline bool btrc__failed__(void) {
 	return (*btrc__error_slot__()) != NULL;

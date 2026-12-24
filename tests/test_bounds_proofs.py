@@ -601,6 +601,76 @@ i32 replaced(MemoryRange<i32> r, i64 i) {
 }
 """)
 
+    def test_what_a_loop_reads_before_it_ends_early(self):
+        """The condition of a loop says nothing of the variables that its body changes and then leaves with."""
+        self.prints(["index 3 out of range for length 0", "i is more", "index 900 out of range for length 4",
+                     "index 5000 out of range for length 4", "index 5000 out of range for length 4"], """
+for (i64 k = 0; k < 4; k += 1) {
+    try {
+        if (k == 0) { first(); } else if (k == 1) { second(); } else if (k == 2) { third(); } else { fourth(); }
+    } catch (IndexError wrong) { Console.print(wrong.message()); }
+}""", before="""
+void first() {
+    Vector<i64> v = [1, 2, 3, 4];
+    i64 i = 3;
+    while (v[i] != 9) { v.clear(); break; }
+    Console.print(v[i]);
+}
+void second() {
+    Vector<i64> v = [1, 2, 3, 4];
+    i64 i = 0;
+    while (v[i] != 9) { i = 900; break; }
+    Console.print(i < 4 ? "i is less than 4" : "i is more");
+    Console.print(v[i]);
+}
+void third() {
+    Vector<i64> v = [1, 2, 3, 4];
+    i64 n = 0;
+    for (i64 i = 0; v[i] != 9; v[i] = 9) { i = 5000; n += 1; if (n > 2) { break; } }
+    Console.print("third");
+}
+void fourth() {
+    Vector<i64> v = [1, 2, 3, 4];
+    for (i64 i = 0; v[i] != 9; v[i] = 9) { i = 5000; continue; }
+    Console.print("fourth");
+}
+""", corpus="Gallery")
+        found = self.checks(["caught"] * 6, ["shorter(range(4))", "after(range(4))", "step(range(4))", "again(range(4))",
+                                             "compared(range(4))", "early(range(4))"], """
+i32 shorter(MemoryRange<i32> r) {
+    MemoryRange<i32> now = r;
+    i64 i = 3;
+    while (now[i] != 9) { now = range(0); break; }
+    return now[i];
+}
+i32 after(MemoryRange<i32> r) {
+    i64 i = 0;
+    while (r[i] != 9) { i = 900; break; }
+    return r[i];
+}
+i32 step(MemoryRange<i32> r) {
+    i64 n = 0;
+    for (i64 i = 0; r[i] != 9; r[i] = 9) { i = 5000; n += 1; if (n > 2) { break; } }
+    return 0;
+}
+i32 again(MemoryRange<i32> r) {
+    for (i64 i = 0; r[i] != 9; r[i] = 9) { i = 5000; continue; }
+    return 0;
+}
+i32 compared(MemoryRange<i32> r) {
+    if (r.length < 4) { return -1; }
+    i64 i = 0;
+    while (i < 4) { if (r[i] == 2) { i = 900; break; } i += 1; }
+    return r[i];
+}
+i32 early(MemoryRange<i32> r) {
+    if (r.length < 4) { return -1; }
+    for (i64 i = 0; i < 4; r[i] = 9) { if (r[i] == 0) { i = 5000; continue; } i += 1; }
+    return 0;
+}
+""")
+        self.assertEqual({"shorter": 3, "after": 2, "step": 2, "again": 2, "compared": 2, "early": 2}, found)
+
     def test_a_length_that_changes(self):
         self.keeps(["called(Block(range(8)))", "alias([1, 2, 3])", "argument([1, 2, 3])", "condition([1, 2, 3])",
                     "loop([1, 2, 3])"], """
@@ -755,6 +825,10 @@ struct Count {
     @inline @mut void add(i32 v) { need(v); self.n += v; }
     @inline i32 over(i32 v) { need(v); return self.n / v; }
 }
+struct Small {
+    i32 n = 0;
+    @inline public Small(i32 v) { need(v); self.n = v; }
+}
 """
 
 
@@ -771,7 +845,7 @@ i32 both(i32 v) { return twice(twice(v)); }
     def test_a_function_that_can_throw_has_one(self):
         self.keeps(["direct(-1)", "inlined(10)", "nested(5)", "virtual(Loud(), -1)", "called(notNegative, -1)",
                     "statement(10)", "added(Gain(), 10)", "read(Gain())", "written(Gain(), 10)", "lowest(10)",
-                    "counted(10)", "divided(0)"], """
+                    "counted(10)", "divided(0)", "made(10)"], """
 i32 direct(i32 v) { return notNegative(v); }
 i32 inlined(i32 v) { return small(v); }
 i32 nested(i32 v) { return smaller(v); }
@@ -784,7 +858,23 @@ i32 written(Gain g, i32 v) { g.top = v; return g.seen; }
 i32 lowest(i32 v) { return Gain.low(v); }
 i32 counted(i32 v) { Count c = Count(); c.add(v); return c.n; }
 i32 divided(i32 v) { Count c = Count(); return c.over(v); }
+i32 made(i32 v) { return Small(v).n; }
 """)
+
+    def test_a_function_that_calls_one_of_its_file_throws_if_that_one_does(self):
+        # Each function's declaration in C says whether it can throw, for the files that call it.
+        workspace = self.prints(["8", "caught", "0"], "Console.print(quarter(2));",
+                                'try { Console.print(second(-1)); } catch (IError e) { Console.print("caught"); }',
+                                "Console.print(even(3));", before=CLASSES + HELPERS + """
+i32 quarter(i32 v) { return twice(twice(v)); }
+i32 first(i32 v) { return notNegative(v); }
+i32 second(i32 v) { return first(v); }
+i32 even(i32 v) { return v == 0 ? 1 : odd(v - 1); }
+i32 odd(i32 v) { return v == 0 ? 0 : even(v - 1); }
+""", corpus="Gallery")
+        found = dict(re.findall(r"#define Gallery__Program__(\w+)__fails__ (.*)", workspace.c("Gallery.Program")))
+        self.assertEqual({name: found[name] for name in ("quarter", "first", "second", "even", "odd")}, {
+            "quarter": "0", "first": "btrc__failed__()", "second": "btrc__failed__()", "even": "0", "odd": "0"})
 
     def test_nothing_after_an_inline_call_that_threw_runs(self):
         self.prints(["9", "caught", "9", "cleaned", "caught", "handled", "3", "caught", "0"], "Gain g = Gain();", "g.add(9);",

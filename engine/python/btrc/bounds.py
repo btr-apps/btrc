@@ -15,7 +15,7 @@ from .intervals import (
     getter_key, guards, may_mutate_props, not_eq, owner, proves_lt, refine, rooted, settled, type_iv,
     unwrap_expr,
 )
-from .releases import runs_code
+from .releases import runs_code, runs_functions
 from .rules import returns, within
 from .symbol_table import CheckError, Local, UserType
 
@@ -104,9 +104,9 @@ def apply_assigns(node: Core, cur: Env, checker) -> None:
         key, concrete = expr_key(place, checker), None
         if not view.settled and isinstance(key, tuple) and isinstance(key[1], tuple):
             key = None  # the object that had the field may be another by now
-        value = form(rhs, view, checker)
+        value = form(rhs, view, checker) if (limits := type_iv(checker, place.type)) is not None else None
         if key is not None and value is not None:
-            cur.types[key] = type_iv(checker, place.type)
+            cur.types[key] = limits
         if key is loc is not None and isinstance(rhs, Core) and rhs.type:
             in_r = unwrap_expr(rhs)
             made = checker.types.get(in_r.type) if in_r.type != loc.type else None
@@ -170,6 +170,7 @@ def check(checker, declaration: Core) -> None:
     body = next(v for p, v in zip(fn_node.feature.parameters, fn_node.values) if p.has("body"))
     ownership.elide_box_struct(body, checker)
     break_envs: list[list[Env] | None] = []
+    instead: dict[int, list] = {}  # the statements that a list has for one of its own
 
     def walk_expr(node, cur: Env) -> None:
         if isinstance(node, list):
@@ -250,6 +251,7 @@ def check(checker, declaration: Core) -> None:
                 cur = walk_code(item, cur, ret_min)
                 if runs_code(checker.types, item):  # what the statement ends goes now
                     forget(cur, None)
+            code[:] = [each for item in code for each in instead.get(id(item), [item])]
             return cur
         if not isinstance(code, Core) or code.values is None:
             return cur
@@ -334,8 +336,10 @@ def check(checker, declaration: Core) -> None:
             walk_expr(cond, cur)
             paths = [(i, refine(cur, cond, truth, checker)) for i, truth in zip(guards(feat), (True, False))]
             taken = [path for path in paths if not path[1].impossible] or paths
-            for i, _ in paths if len(taken) == 1 and not all(
-                    i is not None and ends(code.values[i], "any") for i, _ in paths) else ():
+            whole = all(i is not None and ends(code.values[i], "any") for i, _ in paths)
+            if len(taken) == 1 and whole and not any(n.feature.assigns or runs_functions(n) for n in every(cond)):
+                instead[id(code)] = live if isinstance(live := code.values[taken[0][0]], list) else [live]
+            for i, _ in paths if len(taken) == 1 and not whole else ():
                 old = code.values[i] if i not in (None, taken[0][0]) else None  # what never runs
                 if isinstance(old, list):
                     code.values[i] = []

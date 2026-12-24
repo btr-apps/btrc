@@ -152,7 +152,7 @@ class Control:
         if target is not None:
             lines = self.cleanup_lines(target["scopes"], target["stmts"], consume)
             return [self.fill(h_emit.named["unwindGoto"], cleanup=lines, expr=target["catch_label"])]
-        self.fails = True
+        self.fails.add(("", 0))
         way, void = "fail" if self.failing else "unwind", self.return_type is None
         return [self.fill(h_emit.named[way + ("Void" if void else "Return")], ret="" if void else self.type(
             self.return_type, None), cleanup=self.cleanup_lines(0, 0, consume))]
@@ -170,9 +170,14 @@ class Control:
         name = next((self.value(core, p, v, Slot(p.name, None, None, "", None))[0] for p, v in zip(
             core.feature.parameters, core.values) if known and v is function), "")
         check = self.fill(h_emit.named["flagged" if flag else "known" if name else "failed"], n=num, expr=name)
+        fails, self.fails = self.fails, set()
+        unwind = self.unwind(False)
+        if name and self.fails and function["module"] == self.own["module"] and not function["generics"]:
+            self.fails = {(function.get("declared_in", function["name"]), function["n"])}
+        self.fails |= fails
         self.statements[-1][0].append(self.fill(
             h_emit.named["hoistVoid" if void else "hoistValue"], expr=text, n=num, check=check,
-            ret="" if void else self.type(core.type, None), unwind=self.unwind(False),
+            ret="" if void else self.type(core.type, None), unwind=unwind,
             before=self.fill(h_emit.named["flag"], n=num) if flag else ""))
         return self.hoisted_value(core, h_emit, n=num)
 

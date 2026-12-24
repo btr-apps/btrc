@@ -152,7 +152,7 @@ class Program(Stages):
             return {"label": f"{module} instances", "path": None,
                     "diagnostics": self.format_diags(path, parsed, target_errs)}
         made = yield from self.resolve_lines(path, [(rest[0], rest[1]) for rest in mine], made)
-        text = yield from self.assembled(f"{module} instances", made, {(module, *rest) for rest in mine})
+        text = yield from self.assembled(f"{module} instances", made, [(module, *rest) for rest in mine])
         if text is None:
             return None
         return self.generate(f"{module} instances", text, "instances", module)
@@ -270,12 +270,13 @@ class Program(Stages):
     def instance_objects(self, path: str):
         return (yield from self.compile(("instances", path), os.path.join("objects", "instances")))
 
-    def assembled(self, module: str, made: list[dict], seen: set[tuple]):
+    def assembled(self, module: str, made: list[dict], own: list[tuple]):
         """One file in the target, from the checks of the declarations in it: the headers, the
         forward declarations of the file's own declarations and of the ones they use, what the
         definitions need in the file's sections, once each, and then the definitions."""
         [table] = yield [("table",)]
-        forward, absent = [each["forward"] for each in made], []
+        forward = list((yield [("forward", table["names"][own[0][0]], *rest) for _, *rest in own]))
+        seen, absent = set(own), []
         wanted = {tuple(use) for each in made for use in each["uses"]} - seen
         entries = [entry for each in made for entry in each.get("entries", [])]
         if entries:  # a function of a virtual table that the program doesn't use has the entry's lines instead
@@ -311,7 +312,7 @@ class Program(Stages):
         if not any(each["definition"] for each in made):  # nothing to write: imports and generic functions only
             return None
         made = yield from self.resolve_lines(path, [(lbl, n) for lbl, n, _ in declarations], made)
-        own_keys = {(module, label, n) for label, n, _ in declarations}
+        own_keys = [(module, label, n) for label, n, _ in declarations]
         if not self.compiles:
             text, diags, deferred = yield from self.bundled(module, made, own_keys)
             if diags or deferred:

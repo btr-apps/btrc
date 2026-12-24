@@ -52,7 +52,7 @@ class Writer(Control):
         self.released, self.item_number, self.closures, self.closure_count = False, "", [], 0
         self.raw_cell, self.in_inline, self.in_weak, self.own, self.placed = False, False, False, own or {}, True
         self.skip_weak_id, self.current_word, self.struct_info = 0, None, None
-        self.fails = False
+        self.fails: set[tuple[str, int]] = set()  # what makes it throw: functions of its file, or ("", 0)
         self.begin()
 
     def begin(self) -> None:
@@ -194,7 +194,8 @@ class Writer(Control):
         if "calling" in emit.named and any(map(runs_functions, flow_analysis.every(core))):
             template = emit.named["calling"]
         throws, function = self.throws(core), called_function(core)
-        if flags := throws and "failing" in emit.named and function.get("inline") and not function.get("virtual"):
+        if flags := throws and "failing" in emit.named and function.get("inline") and not (
+                function.get("virtual") or function.get("constructor")):
             template = emit.named["failing"]
         cleanup = emit.named.get("cleanup") if core.feature.exits else None
         self.includes.update(emit.includes)
@@ -275,9 +276,10 @@ class Writer(Control):
                 return (self.item_number if slot.name == "n" else self.enclosing if slot.name == "enclosing"
                         else self.visit_slot(core) if slot.name == "visit"
                         else slot.separator.join(self.unwind(core.feature.exits))), 0, ""
-            if slot.name == "check":  # new code can take the function's place while a live build runs
-                named = self.handler_emit().named
-                return self.fill(named["failed" if self.fails or self.profile_tpl else "never"]), 0, ""
+            if slot.name == "check":  # effect_graph.forward chooses. Live code can be replaced
+                names = ["failed"] if self.profile_tpl else ["failed", "never"] if self.fails else ["never"]
+                return "\0".join(self.fill(self.handler_emit().named[each]) for each in names).join(
+                    ["\0", "\0"] if len(names) > 1 else ["", ""]), 0, ""
             if slot.name == "preconditions":
                 self.pre_done = True
                 boxed = closure_emit.box_params(self, self.fn_params) if self.scopes else []
