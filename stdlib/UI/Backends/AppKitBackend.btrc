@@ -55,7 +55,7 @@ public class AppKitWindow {
 	private UiViewController? controller;
 	private NSView? rootContainer;
 	private bool bgMode;
-	private bool closedFlag = false;
+	public bool isClosed { get; private set; } = false;
 
 	private AppKitWindow(NSView window, @closes UiViewController controller, NSView rootView, bool backgroundMode) {
 		self.win = window;
@@ -101,15 +101,13 @@ public class AppKitWindow {
 		return AppKitWindow(w, vc, rootView, bg);
 	}
 
-	@inline @realtime public bool isClosed { get => self.closedFlag; }
-
 	/// Package-internal root `NSView` container hosted by this window.
 	@inline @realtime NSView? rootView { get => self.rootContainer; }
 
 	/// Current backing scale factor of this window.
 	public f64 backingScaleFactor { get {
 		NSView? w = self.win;
-		if (self.closedFlag || w == null) {
+		if (self.isClosed || w == null) {
 			throw StateError("AppKitWindow is closed");
 		}
 		return NSWindow_backingScaleFactor(w);
@@ -118,7 +116,7 @@ public class AppKitWindow {
 	/// Updates the window title text.
 	public void setTitle(string title) {
 		NSView? w = self.win;
-		if (self.closedFlag || w == null) {
+		if (self.isClosed || w == null) {
 			throw StateError("AppKitWindow is closed");
 		}
 		NSWindow_setTitle(w, makeAppKitString(title));
@@ -128,7 +126,7 @@ public class AppKitWindow {
 	public void setThemeMode(ThemeMode theme) {
 		NSView? w = self.win;
 		NSView? rv = self.rootContainer;
-		if (self.closedFlag || w == null || rv == null) {
+		if (self.isClosed || w == null || rv == null) {
 			throw StateError("AppKitWindow is closed");
 		}
 		NSAppearance? app = appearanceForTheme(theme);
@@ -141,7 +139,7 @@ public class AppKitWindow {
 	/// Shows the window (`makeKeyAndOrderFront:` interactively, or `orderBack:` under `BTRC_GUI_BACKGROUND=1`).
 	public void show() {
 		NSView? w = self.win;
-		if (self.closedFlag || w == null) {
+		if (self.isClosed || w == null) {
 			throw StateError("AppKitWindow is closed");
 		}
 		if (self.bgMode) {
@@ -155,7 +153,7 @@ public class AppKitWindow {
 	/// Resizes the window content area to logical `(width, height)`.
 	public void setContentSize(f64 width, f64 height) {
 		NSView? w = self.win;
-		if (self.closedFlag || w == null) {
+		if (self.isClosed || w == null) {
 			throw StateError("AppKitWindow is closed");
 		}
 		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
@@ -167,7 +165,7 @@ public class AppKitWindow {
 	/// Flushes pending display passes on the window and root container view.
 	public void displayIfNeeded() {
 		NSView? w = self.win;
-		if (self.closedFlag || w == null) {
+		if (self.isClosed || w == null) {
 			throw StateError("AppKitWindow is closed");
 		}
 		NSWindow_displayIfNeeded(w);
@@ -178,10 +176,10 @@ public class AppKitWindow {
 	}
 
 	@noThrow private void closeInternal() {
-		if (self.closedFlag) {
+		if (self.isClosed) {
 			return;
 		}
-		self.closedFlag = true;
+		self.isClosed = true;
 		NSView? w = self.win;
 		self.win = null;
 		self.rootContainer = null;
@@ -226,13 +224,13 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	AppKitWindow? hostWindow = null;
 	@weak ControlHost? eventHost = null;
 	Handle<View> windowNodeHandle = Handle();
-	ThemeMode mode;
+	public ThemeMode themeMode { get; private set; }
 	f64? scaleOverride = null;
 	ObjcSel selRenderInContext;
 	NSString runLoopDefaultModeStr;
-	i64 batchDepth = 0;
-	i64 directFrameWrites = 0;
-	bool closedFlag = false;
+	public i64 batchArrangeDepth { get; private set; } = 0;
+	public i64 directFrameWriteCount { get; private set; } = 0;
+	public bool isClosed { get; private set; } = false;
 
 	/// Creates an `AppKitBackend` using direct by-value `CGRect`/`CGSize`/`CGPoint` AppKit messaging.
 	public AppKitBackend(ThemeMode theme = ThemeMode.Dark) {
@@ -252,13 +250,13 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		self.actionTargets = ActionTargetTable();
 		self.hostWindow = null;
 		self.eventHost = null;
-		self.mode = theme;
+		self.themeMode = theme;
 		self.selRenderInContext = sel_registerName("renderInContext:");
 		self.runLoopDefaultModeStr = makeAppKitString("kCFRunLoopDefaultMode");
 	}
 
 	private void ensureOpen() {
-		if (self.closedFlag) {
+		if (self.isClosed) {
 			throw StateError("AppKitBackend is closed");
 		}
 	}
@@ -268,7 +266,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		self.ensureOpen();
 		self.hostWindow = window;
 		if (window != null && !window.isClosed) {
-			window.setThemeMode(self.mode);
+			window.setThemeMode(self.themeMode);
 		}
 	}
 
@@ -278,19 +276,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		self.eventHost = host;
 	}
 
-	@inline @realtime public bool isClosed { get => self.closedFlag; }
 	@inline @realtime public UiBackendKind backendKind { get => UiBackendKind.AppKit; }
-	@inline @realtime public ThemeMode themeMode { get => self.mode; }
-
-	@inline @realtime @range(min = 0) public i64 batchArrangeDepth { get {
-		i64 v = self.batchDepth;
-		return v >= 0 ? v : 0;
-	} }
-
-	@inline @realtime @range(min = 0) public i64 directFrameWriteCount { get {
-		i64 v = self.directFrameWrites;
-		return v >= 0 ? v : 0;
-	} }
 
 	/// Active backing scale factor (`scaleOverride` when set, else the attached window's scale or `1.0`).
 	public f64 backingScale { get {
@@ -331,7 +317,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	/// Updates live `NSAppearance` (`Aqua`, `DarkAqua`, or HighContrast) across the attached window and all mounted views.
 	public void setThemeMode(ThemeMode theme) {
 		self.ensureOpen();
-		self.mode = theme;
+		self.themeMode = theme;
 		AppKitWindow? hw = self.hostWindow;
 		if (hw != null && !hw.isClosed) {
 			hw.setThemeMode(theme);
@@ -381,7 +367,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 
 	private void applyFrame(NSView view, f64 x, f64 y, f64 width, f64 height) {
 		NSView_setFrame(view, CgRect(CgPoint(x, y), CgSize(width, height)));
-		self.directFrameWrites += 1;
+		self.directFrameWriteCount += 1;
 	}
 
 	private Rect readViewFrame(NSView view) {
@@ -577,7 +563,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	}
 
 	void handleNativeAction(Handle<View> handle) {
-		if (self.closedFlag) {
+		if (self.isClosed) {
 			return;
 		}
 		ControlHost? host = self.eventHost;
@@ -625,7 +611,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 			self.windowNodeHandle = handle;
 		}
 		if (created != null) {
-			NSAppearance? app = appearanceForTheme(self.mode);
+			NSAppearance? app = appearanceForTheme(self.themeMode);
 			if (app != null) {
 				NSAppearanceCustomization_setAppearance(created, app);
 			}
@@ -761,7 +747,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		if (v == null) {
 			return;
 		}
-		syncControlVisualProps(tree, handle, kind, v, dirtyMask, self.mode);
+		syncControlVisualProps(tree, handle, kind, v, dirtyMask, self.themeMode);
 		if (kind == ControlKind.Viewport && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
 			ViewportMode vm = tree.viewportModeOf(handle);
 			NSScrollView_setHasVerticalScroller(v, vm == ViewportMode.ScrollY || vm == ViewportMode.PanZoom2D);
@@ -790,7 +776,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 
 	public void beginBatchArrange() {
 		self.ensureOpen();
-		self.batchDepth += 1;
+		self.batchArrangeDepth += 1;
 		CATransaction_begin();
 		CATransaction_setDisableActions(true);
 	}
@@ -831,10 +817,10 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 
 	public void endBatchArrange() {
 		self.ensureOpen();
-		if (self.batchDepth <= 0) {
+		if (self.batchArrangeDepth <= 0) {
 			return;
 		}
-		self.batchDepth -= 1;
+		self.batchArrangeDepth -= 1;
 		CATransaction_commit();
 	}
 
@@ -869,17 +855,17 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 			logW = self.worldW[self.windowNodeHandle] || logW;
 			logH = self.worldH[self.windowNodeHandle] || logH;
 		}
-		captureNativeView(rootView, logW, logH, scale, self.mode, self.selRenderInContext, into);
+		captureNativeView(rootView, logW, logH, scale, self.themeMode, self.selRenderInContext, into);
 	}
 
 	@noThrow private void closeInternal() {
-		if (self.closedFlag) {
+		if (self.isClosed) {
 			return;
 		}
-		self.closedFlag = true;
+		self.isClosed = true;
 		self.scaleOverride = null;
-		while (self.batchDepth > 0) {
-			self.batchDepth -= 1;
+		while (self.batchArrangeDepth > 0) {
+			self.batchArrangeDepth -= 1;
 			try {
 				CATransaction_commit();
 			} catch (IError ignored) {}
