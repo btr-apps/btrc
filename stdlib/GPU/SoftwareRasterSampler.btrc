@@ -1,0 +1,324 @@
+//! SoftwareRasterSampler: how the software device samples a texture: which mip level, which texels, and how much of
+//! each one.
+//!
+//! The rules are those that Vulkan and Direct3D 12 share. A coordinate is scaled by the size of the level first, and
+//! the address mode then wraps whole texel numbers, so a filter at an edge mixes the texels that the mode names. Where
+//! the APIs differ or leave something open, btrc does this:
+//!
+//! - The weights of a linear filter and of two mip levels have 8 bits after the point, rounded to the nearest. That's
+//!   the least that Direct3D 12 allows and what `subTexelPrecisionBits` is on most devices, so a device with more bits
+//!   differs by at most 1/512 of the difference between two neighboring texels for each axis.
+//! - A nearest filter takes the texel that the coordinate is in, exactly. A device that rounds to 8 bits first can
+//!   take the next texel within 1/512 texel of an edge.
+//! - The magnification filter is used where the level of detail, after `lodMinClamp` and `lodMaxClamp`, is 0 or less,
+//!   for textures with one level too.
+//! - A border color keeps only the channels that the texture's format has: opaque white around `R8Unorm` is red.
+//! - A cube is filtered across its edges whatever the address mode, and a corner, where only three texels meet, counts
+//!   as their average. A direction as near to two faces as to one goes to Z before Y before X.
+//! - `maxAnisotropy` doesn't change anything: the texels are averaged as with 1, which both APIs allow.
+
+import Library.GPU.FormatMath;
+import Library.GPU.Formats;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.SoftwareTexOps;
+
+const f64 SW_WEIGHT_STEPS = 256.0;
+// Texel numbers stay in 41 bits, far beyond any texture, so that wrapping one can't overflow.
+const f64 SW_COORDINATE_LIMIT = 1099511627776.0;
+
+/// The whole number at or below `value`, which has to fit in 53 bits.
+@inline @realtime i64 floorToI64(f64 value) {
+	i64 whole = i64(value);
+	return f64(whole) > value ? whole - 1 : whole;
+}
+
+/// A normalized coordinate in texels of a level that has `size` of them. NaN is 0.
+@inline @realtime f64 scaledCoordinate(f32 coordinate, i32 size) {
+	f64 scaled = f64(coordinate) * f64(size);
+	return scaled >= -SW_COORDINATE_LIMIT ? (scaled <= SW_COORDINATE_LIMIT ? scaled : SW_COORDINATE_LIMIT) : (scaled < 0.0 ? -SW_COORDINATE_LIMIT : 0.0);
+}
+
+/// The texel left of a coordinate in texels and the weight of the one to its right, in 1/256.
+@inline @realtime (i64, i64) linearTexels(f64 scaled) {
+	i64 fixed = floorToI64((scaled - 0.5) * SW_WEIGHT_STEPS + 0.5);
+	return (fixed >> 8, fixed & 255);
+}
+
+/// The texel that `at` stands for in a row of `size`, or -1 for the border.
+@inline @send i64 wrapTexel(i64 at, i64 size, GpuAddressMode mode) {
+	if (at >= 0 && at < size) {
+		return at;
+	}
+	switch (mode) {
+		case GpuAddressMode.ClampToEdge:
+			return at < 0 ? 0 : size - 1;
+		case GpuAddressMode.ClampToBorder:
+			return -1;
+		case GpuAddressMode.Repeat:
+			i64 rest = at % size;
+			return rest < 0 ? rest + size : rest;
+		case GpuAddressMode.MirrorRepeat:
+			i64 period = size * 2;
+			i64 there = at % period;
+			if (there < 0) {
+				there += period;
+			}
+			return there < size ? there : period - 1 - there;
+	}
+}
+
+/// A border color as a texel of `format` would give it.
+@realtime f32x4 borderTexel(GpuBorderColor color, GpuFormat format) {
+	f32 rgb = color == GpuBorderColor.OpaqueWhite ? 1.0 : 0.0;
+	f32 alpha = color == GpuBorderColor.TransparentBlack ? 0.0 : 1.0;
+	i32 channels = isDepth(format) ? 1 : channelCount(format);
+	return f32x4(rgb, channels > 1 ? rgb : 0.0, channels > 2 ? rgb : 0.0, channels > 3 ? alpha : 1.0);
+}
+
+/// The level of detail from how far a coordinate moves, in texels of level 0, from a pixel to the one on its right and
+/// to the one below: the base 2 logarithm of the longer of the two ways. Vulkan and Direct3D 12 give this formula, and
+/// allow devices to come near it. Coordinates that are NaN or infinite give level 0.
+@realtime f32 softwareLevelOfDetail(f64 rightU, f64 rightV, f64 downU, f64 downV) {
+	f64 right = rightU * rightU + rightV * rightV;
+	f64 down = downU * downU + downV * downV;
+	f64 longer = Math.max(right, down);
+	if (!Math.isFinite(right + down)) {
+		return 0.0;
+	}
+	return longer > 0.0 ? f32(Math.log2(longer) * 0.5) : -1000.0;
+}
+
+/// What a sample needs besides its coordinates: the filter, and one or two levels.
+struct SoftwareSampleLevels {
+	GpuFilterMode filter;
+	i32 first;
+	i32 second;
+	/// How much of the second level goes in, in 1/256.
+	i64 weight;
+
+	@inline @noThrow SoftwareSampleLevels(SoftwareTextureData tex, SamplerDesc sampler, f32 lod) {
+		f32 known = Math.isNaN(f64(lod)) ? 0.0 : lod;
+		f32 level = Math.clamp(known, sampler.lodMinClamp, sampler.lodMaxClamp);
+		i64 last = i64(tex.mipLevels) - 1;
+		bool nearest = sampler.mipFilter == GpuFilterMode.Nearest;
+		i64 fixed = nearest ? Math.clamp(floorToI64(f64(level) + 0.5), 0, last) << 8 : Math.clamp(floorToI64(f64(level) * SW_WEIGHT_STEPS + 0.5), 0, last << 8);
+		self.filter = level > 0.0 ? sampler.minFilter : sampler.magFilter;
+		self.first = i32(fixed >> 8);
+		self.second = i32(Math.min((fixed >> 8) + 1, last));
+		self.weight = fixed & 255;
+	}
+}
+
+@inline @realtime f32x4 mixTexels(f32x4 a, f32x4 b, i64 weight) {
+	return a + (b - a) * (f32(weight) / 256.0);
+}
+
+@inline @send f32x4 wrappedTexel(SoftwareTextureData tex, SamplerDesc sampler, i32 mip, i32 slice, i64 x, i64 y) {
+	return x < 0 || y < 0 ? borderTexel(sampler.borderColor, tex.format) : tex.read(tex.texelOffset(i32(x), i32(y), mip, slice));
+}
+
+/// One filtered color of one level's slice.
+@send f32x4 sampleSlice(SoftwareTextureData tex, SamplerDesc sampler, GpuFilterMode filter, i32 mip, i32 slice, f32 u, f32 v) {
+	i64 width = i64(textureMipExtent(tex.width, mip));
+	i64 height = i64(textureMipExtent(tex.height, mip));
+	f64 atX = scaledCoordinate(u, i32(width));
+	f64 atY = scaledCoordinate(v, i32(height));
+	if (filter == GpuFilterMode.Nearest) {
+		return wrappedTexel(tex, sampler, mip, slice, wrapTexel(floorToI64(atX), width, sampler.addressU), wrapTexel(floorToI64(atY), height, sampler.addressV));
+	}
+	var (left, weightX) = linearTexels(atX);
+	var (top, weightY) = linearTexels(atY);
+	i64 x0 = wrapTexel(left, width, sampler.addressU);
+	i64 x1 = wrapTexel(left + 1, width, sampler.addressU);
+	i64 y0 = wrapTexel(top, height, sampler.addressV);
+	i64 y1 = wrapTexel(top + 1, height, sampler.addressV);
+	f32x4 upper = mixTexels(wrappedTexel(tex, sampler, mip, slice, x0, y0), wrappedTexel(tex, sampler, mip, slice, x1, y0), weightX);
+	f32x4 lower = mixTexels(wrappedTexel(tex, sampler, mip, slice, x0, y1), wrappedTexel(tex, sampler, mip, slice, x1, y1), weightX);
+	return mixTexels(upper, lower, weightY);
+}
+
+/// The array layer that a shader's number stands for.
+@inline @realtime i32 nearestLayer(SoftwareTextureData tex, i32 layer) {
+	return Math.clamp(layer, 0, tex.arrayLayers - 1);
+}
+
+/// Samples a 1D or 2D texture, or one layer of an array, at a level of detail. A 1D texture has one row.
+@send f32x4 sampleSoftware2D(SoftwareTextureData tex, SamplerDesc sampler, f32 u, f32 v, f32 lod, i32 layer) {
+	SoftwareSampleLevels at = SoftwareSampleLevels(tex, sampler, lod);
+	i32 slice = nearestLayer(tex, layer);
+	f32x4 color = sampleSlice(tex, sampler, at.filter, at.first, slice, u, v);
+	return at.weight == 0 ? color : mixTexels(color, sampleSlice(tex, sampler, at.filter, at.second, slice, u, v), at.weight);
+}
+
+@send f32x4 sampleVolumeLevel(SoftwareTextureData tex, SamplerDesc sampler, GpuFilterMode filter, i32 mip, f32 u, f32 v, f32 w) {
+	i64 depth = i64(tex.sliceCountForMip(mip));
+	f64 atZ = scaledCoordinate(w, i32(depth));
+	if (filter == GpuFilterMode.Nearest) {
+		i64 z = wrapTexel(floorToI64(atZ), depth, sampler.addressW);
+		return z < 0 ? borderTexel(sampler.borderColor, tex.format) : sampleSlice(tex, sampler, filter, mip, i32(z), u, v);
+	}
+	var (front, weight) = linearTexels(atZ);
+	i64 z0 = wrapTexel(front, depth, sampler.addressW);
+	i64 z1 = wrapTexel(front + 1, depth, sampler.addressW);
+	f32x4 near = z0 < 0 ? borderTexel(sampler.borderColor, tex.format) : sampleSlice(tex, sampler, filter, mip, i32(z0), u, v);
+	f32x4 far = z1 < 0 ? borderTexel(sampler.borderColor, tex.format) : sampleSlice(tex, sampler, filter, mip, i32(z1), u, v);
+	return mixTexels(near, far, weight);
+}
+
+/// Samples a 3D texture at a level of detail.
+@send f32x4 sampleSoftware3D(SoftwareTextureData tex, SamplerDesc sampler, f32 u, f32 v, f32 w, f32 lod) {
+	SoftwareSampleLevels at = SoftwareSampleLevels(tex, sampler, lod);
+	f32x4 color = sampleVolumeLevel(tex, sampler, at.filter, at.first, u, v, w);
+	return at.weight == 0 ? color : mixTexels(color, sampleVolumeLevel(tex, sampler, at.filter, at.second, u, v, w), at.weight);
+}
+
+/// The face that a direction goes through, and where on it: from 0 to 1 to the right and downwards.
+@realtime (i32, f64, f64) cubeFace(f64 x, f64 y, f64 z) {
+	f64 ax = Math.absFloat(x);
+	f64 ay = Math.absFloat(y);
+	f64 az = Math.absFloat(z);
+	i32 face = 0;
+	f64 right = 0.0;
+	f64 down = 0.0;
+	f64 major = 0.0;
+	if (az >= ax && az >= ay) {
+		face = z >= 0.0 ? 4 : 5;
+		right = z >= 0.0 ? x : -x;
+		down = -y;
+		major = az;
+	} else if (ay >= ax) {
+		face = y >= 0.0 ? 2 : 3;
+		right = x;
+		down = y >= 0.0 ? z : -z;
+		major = ay;
+	} else {
+		face = x >= 0.0 ? 0 : 1;
+		right = x >= 0.0 ? -z : z;
+		down = -y;
+		major = ax;
+	}
+	return major > 0.0 ? (face, (right / major + 1.0) * 0.5, (down / major + 1.0) * 0.5) : (4, 0.5, 0.5);
+}
+
+/// The texel of a cube at (x, y) of a face, where one of the two may be one step outside of it. The neighbor is found
+/// in whole numbers: the cube's half side is `size`, and the centers of its texels are 2 apart.
+@send f32x4 cubeTexel(SoftwareTextureData tex, i32 mip, i32 face, i64 x, i64 y, i64 size) {
+	i64 right = x * 2 + 1 - size;
+	i64 down = y * 2 + 1 - size;
+	i64 out = size;
+	if (right > size || right < -size) {
+		right = right > 0 ? size : -size;
+		out = size - 1;
+	} else if (down > size || down < -size) {
+		down = down > 0 ? size : -size;
+		out = size - 1;
+	}
+	i64 dx = 0;
+	i64 dy = 0;
+	i64 dz = 0;
+	if (face == 0) {
+		dx = out;
+		dy = -down;
+		dz = -right;
+	} else if (face == 1) {
+		dx = -out;
+		dy = -down;
+		dz = right;
+	} else if (face == 2) {
+		dx = right;
+		dy = out;
+		dz = down;
+	} else if (face == 3) {
+		dx = right;
+		dy = -out;
+		dz = -down;
+	} else if (face == 4) {
+		dx = right;
+		dy = -down;
+		dz = out;
+	} else {
+		dx = -right;
+		dy = -down;
+		dz = -out;
+	}
+	var (there, u, v) = cubeFace(f64(dx), f64(dy), f64(dz));
+	return tex.read(tex.texelOffset(i32(Math.clamp(floorToI64(u * f64(size)), 0, size - 1)), i32(Math.clamp(floorToI64(v * f64(size)), 0, size - 1)), mip, there));
+}
+
+@send f32x4 sampleCubeLevel(SoftwareTextureData tex, GpuFilterMode filter, i32 mip, i32 face, f64 u, f64 v) {
+	i64 size = i64(textureMipExtent(tex.width, mip));
+	f64 atX = u * f64(size);
+	f64 atY = v * f64(size);
+	if (filter == GpuFilterMode.Nearest) {
+		return tex.read(tex.texelOffset(i32(Math.clamp(floorToI64(atX), 0, size - 1)), i32(Math.clamp(floorToI64(atY), 0, size - 1)), mip, face));
+	}
+	var (x0, weightX) = linearTexels(atX);
+	var (y0, weightY) = linearTexels(atY);
+	bool besideX = x0 < 0 || x0 + 1 >= size;
+	bool besideY = y0 < 0 || y0 + 1 >= size;
+	if (besideX && besideY) {
+		// Where three faces meet, the fourth texel is missing, and their average takes its place.
+		i64 inX = x0 < 0 ? 0 : x0;
+		i64 inY = y0 < 0 ? 0 : y0;
+		i64 outX = x0 < 0 ? -1 : size;
+		i64 outY = y0 < 0 ? -1 : size;
+		f32x4 inside = cubeTexel(tex, mip, face, inX, inY, size);
+		f32x4 beside = cubeTexel(tex, mip, face, outX, inY, size);
+		f32x4 below = cubeTexel(tex, mip, face, inX, outY, size);
+		f32x4 corner = (inside + beside + below) / 3.0;
+		f32x4 insideRow = x0 < 0 ? mixTexels(beside, inside, weightX) : mixTexels(inside, beside, weightX);
+		f32x4 outsideRow = x0 < 0 ? mixTexels(corner, below, weightX) : mixTexels(below, corner, weightX);
+		return y0 < 0 ? mixTexels(outsideRow, insideRow, weightY) : mixTexels(insideRow, outsideRow, weightY);
+	}
+	f32x4 upper = mixTexels(cubeTexel(tex, mip, face, x0, y0, size), cubeTexel(tex, mip, face, x0 + 1, y0, size), weightX);
+	f32x4 lower = mixTexels(cubeTexel(tex, mip, face, x0, y0 + 1, size), cubeTexel(tex, mip, face, x0 + 1, y0 + 1, size), weightX);
+	return mixTexels(upper, lower, weightY);
+}
+
+/// Samples a cube texture in a direction of any length at a level of detail.
+@send f32x4 sampleSoftwareCube(SoftwareTextureData tex, SamplerDesc sampler, f32 x, f32 y, f32 z, f32 lod) {
+	SoftwareSampleLevels at = SoftwareSampleLevels(tex, sampler, lod);
+	var (face, u, v) = cubeFace(f64(x), f64(y), f64(z));
+	f32x4 color = sampleCubeLevel(tex, at.filter, at.first, face, u, v);
+	return at.weight == 0 ? color : mixTexels(color, sampleCubeLevel(tex, at.filter, at.second, face, u, v), at.weight);
+}
+
+@inline @send f32 comparedTexel(SoftwareTextureData tex, SamplerDesc sampler, GpuCompareOp compare, i32 mip, i32 slice, i64 x, i64 y, f32 depth) {
+	return evalCompareOp(compare, depth, wrappedTexel(tex, sampler, mip, slice, x, y).x) ? 1.0 : 0.0;
+}
+
+@send f32 compareSlice(SoftwareTextureData tex, SamplerDesc sampler, GpuFilterMode filter, i32 mip, i32 slice, f32 u, f32 v, f32 depth) {
+	GpuCompareOp compare = sampler.compareOp || GpuCompareOp.LessEqual;
+	i64 width = i64(textureMipExtent(tex.width, mip));
+	i64 height = i64(textureMipExtent(tex.height, mip));
+	f64 atX = scaledCoordinate(u, i32(width));
+	f64 atY = scaledCoordinate(v, i32(height));
+	if (filter == GpuFilterMode.Nearest) {
+		return comparedTexel(tex, sampler, compare, mip, slice, wrapTexel(floorToI64(atX), width, sampler.addressU), wrapTexel(floorToI64(atY), height, sampler.addressV), depth);
+	}
+	var (left, weightX) = linearTexels(atX);
+	var (top, weightY) = linearTexels(atY);
+	i64 x0 = wrapTexel(left, width, sampler.addressU);
+	i64 x1 = wrapTexel(left + 1, width, sampler.addressU);
+	i64 y0 = wrapTexel(top, height, sampler.addressV);
+	i64 y1 = wrapTexel(top + 1, height, sampler.addressV);
+	f32 rightShare = f32(weightX) / 256.0;
+	f32 upperLeft = comparedTexel(tex, sampler, compare, mip, slice, x0, y0, depth);
+	f32 upper = upperLeft + (comparedTexel(tex, sampler, compare, mip, slice, x1, y0, depth) - upperLeft) * rightShare;
+	f32 lowerLeft = comparedTexel(tex, sampler, compare, mip, slice, x0, y1, depth);
+	f32 lower = lowerLeft + (comparedTexel(tex, sampler, compare, mip, slice, x1, y1, depth) - lowerLeft) * rightShare;
+	return upper + (lower - upper) * (f32(weightY) / 256.0);
+}
+
+/// The part of the filtered texels for which `depth`, compared with the texel's depth, passes the sampler's test:
+/// `depth <= texel` for `LessEqual`. For a format of whole steps, `depth` is brought into 0 to 1 first.
+@send f32 compareSoftware2D(SoftwareTextureData tex, SamplerDesc sampler, f32 u, f32 v, f32 depth, f32 lod, i32 layer) {
+	SoftwareSampleLevels at = SoftwareSampleLevels(tex, sampler, lod);
+	i32 slice = nearestLayer(tex, layer);
+	bool floats = tex.format == GpuFormat.D32Float || tex.format == GpuFormat.D32FloatStencil8 || tex.format == GpuFormat.R32Float;
+	f32 reference = floats ? depth : Math.clamp01(depth);
+	f32 share = compareSlice(tex, sampler, at.filter, at.first, slice, u, v, reference);
+	return at.weight == 0 ? share : share + (compareSlice(tex, sampler, at.filter, at.second, slice, u, v, reference) - share) * (f32(at.weight) / 256.0);
+}

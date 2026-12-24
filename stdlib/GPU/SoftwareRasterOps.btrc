@@ -1,6 +1,11 @@
-//! SoftwareRasterOps: stateless software rasterizer math helpers — 7-plane 4D homogeneous
-//! clipping, finite float-to-integer clamping, compare/stencil/blend/write-mask evaluators,
-//! packed vertex attribute decoding, and top-left fill rules.
+//! SoftwareRasterOps: what the software device computes for one vertex attribute, one index, one stencil value and one
+//! blended color.
+//!
+//! Blending follows both APIs. Where the target's format holds colors from 0 to 1, the shader's color and the blend
+//! constant are brought into that range before the factors are taken, and NaN is 0. A float target takes them as they
+//! are. A color is blended as `f32`, which is more precise than any format that can be blended, and is rounded once,
+//! when it's stored. An sRGB target is read as linear, blended, and stored through the curve. `Min` and `Max` of a
+//! number and NaN are the number. A target of whole numbers isn't blended.
 
 import Library.Core.Bytes.CodecOps;
 import Library.GPU.FormatMath;
@@ -10,88 +15,16 @@ import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.SoftwareTexOps;
 
-/// Minimum homogeneous `w` clip threshold preventing `w <= 0` division artifacts behind the camera.
-const f32 CLIP_W_EPS = 1e-6;
 const u32 PACKED_10_MASK = 1023;
-const u32 PACKED_2_MASK = 3;
-const f32 INV_1023 = 1.0 / 1023.0;
-const f32 INV_3 = 1.0 / 3.0;
-const f32 INV_127 = 1.0 / 127.0;
-const f32 INV_255 = 1.0 / 255.0;
-const f32 INV_65535 = 1.0 / 65535.0;
 const i32 I8_SIGN_BIT = 128;
 const i32 I8_SIGN_SUB = 256;
 const u16 SW_RESTART_U16 = 0xFFFF;
 const u32 SW_RESTART_U32 = 0xFFFFFFFF;
-const f32 SW_DEPTH_UNIT_D32 = 1.0 / 8388608.0;
-const f32 SW_DEPTH_UNIT_D24 = 1.0 / 16777215.0;
 const i32 SW_STENCIL_BYTE_MAX = 255;
 
-/// Closed 7-plane clip-space frustum enum (`w >= eps`, Metal `0 <= z <= w`, `-w <= x, y <= w`).
-enum ClipPlane : u8 { WMin = 0, Near = 1, Far = 2, Left = 3, Right = 4, Bottom = 5, Top = 6 }
-
-@inline @realtime ClipPlane clipPlaneByIndex(i32 idx) {
-	if (idx == 1) {
-		return ClipPlane.Near;
-	}
-	if (idx == 2) {
-		return ClipPlane.Far;
-	}
-	if (idx == 3) {
-		return ClipPlane.Left;
-	}
-	if (idx == 4) {
-		return ClipPlane.Right;
-	}
-	if (idx == 5) {
-		return ClipPlane.Bottom;
-	}
-	if (idx == 6) {
-		return ClipPlane.Top;
-	}
-	return ClipPlane.WMin;
-}
-
-/// Evaluates clip-space signed distance to frustum `plane` (exhaustive switch over `ClipPlane`).
-@inline @realtime f32 clipPlaneDistance(ClipPlane plane, f32 x, f32 y, f32 z, f32 w) {
-	switch (plane) {
-		case ClipPlane.WMin:
-			return w - CLIP_W_EPS;
-		case ClipPlane.Near:
-			return z;
-		case ClipPlane.Far:
-			return w - z;
-		case ClipPlane.Left:
-			return x + w;
-		case ClipPlane.Right:
-			return w - x;
-		case ClipPlane.Bottom:
-			return y + w;
-		case ClipPlane.Top:
-			return w - y;
-	}
-}
-
-/// Evaluates `GpuCompareOp` on masked `u8` stencil `refVal` (incoming) against `storedVal` (current).
-@inline @realtime bool evalStencilCompare(GpuCompareOp op, u8 refVal, u8 storedVal) {
-	switch (op) {
-		case GpuCompareOp.Never:
-			return false;
-		case GpuCompareOp.Less:
-			return refVal < storedVal;
-		case GpuCompareOp.Equal:
-			return refVal == storedVal;
-		case GpuCompareOp.LessEqual:
-			return refVal <= storedVal;
-		case GpuCompareOp.Greater:
-			return refVal > storedVal;
-		case GpuCompareOp.NotEqual:
-			return refVal != storedVal;
-		case GpuCompareOp.GreaterEqual:
-			return refVal >= storedVal;
-		case GpuCompareOp.Always:
-			return true;
-	}
+/// Compares a stencil reference with the stored value. Both have the read mask applied.
+@inline @realtime bool evalStencilCompare(GpuCompareOp op, u32 reference, u32 stored) {
+	return evalCompareOp(op, f32(reference), f32(stored));
 }
 
 /// Evaluates one `GpuStencilOp` producing the updated 8-bit stencil byte.
@@ -116,7 +49,7 @@ enum ClipPlane : u8 { WMin = 0, Near = 1, Far = 2, Left = 3, Right = 4, Bottom =
 	}
 }
 
-/// Evaluates one `GpuBlendFactor` for color RGB channels with dynamic `blendColor`.
+/// One blend factor for red, green and blue.
 @inline @realtime f32x4 evalBlendFactorRgb(GpuBlendFactor factor, f32x4 src, f32x4 dst, f32x4 blendColor) {
 	switch (factor) {
 		case GpuBlendFactor.Zero:
@@ -140,8 +73,7 @@ enum ClipPlane : u8 { WMin = 0, Near = 1, Far = 2, Left = 3, Right = 4, Bottom =
 		case GpuBlendFactor.OneMinusDstAlpha:
 			return f32x4(1.0 - dst.w);
 		case GpuBlendFactor.SrcAlphaSaturated:
-			f32 s = Math.min(src.w, 1.0 - dst.w);
-			return f32x4(s, s, s, 1.0);
+			return f32x4(Math.min(src.w, 1.0 - dst.w));
 		case GpuBlendFactor.ConstantColor:
 			return blendColor;
 		case GpuBlendFactor.OneMinusConstantColor:
@@ -149,75 +81,54 @@ enum ClipPlane : u8 { WMin = 0, Near = 1, Far = 2, Left = 3, Right = 4, Bottom =
 	}
 }
 
-/// Evaluates one `GpuBlendFactor` for the scalar alpha channel with dynamic `blendColor`.
+/// One blend factor for alpha: the fourth channel of the factor for the colors, but 1 for `SrcAlphaSaturated`.
 @inline @realtime f32 evalBlendFactorAlpha(GpuBlendFactor factor, f32x4 src, f32x4 dst, f32x4 blendColor) {
-	switch (factor) {
-		case GpuBlendFactor.Zero:
-			return 0.0;
-		case GpuBlendFactor.One:
-			return 1.0;
-		case GpuBlendFactor.SrcColor:
-			return src.w;
-		case GpuBlendFactor.OneMinusSrcColor:
-			return 1.0 - src.w;
-		case GpuBlendFactor.SrcAlpha:
-			return src.w;
-		case GpuBlendFactor.OneMinusSrcAlpha:
-			return 1.0 - src.w;
-		case GpuBlendFactor.DstColor:
-			return dst.w;
-		case GpuBlendFactor.OneMinusDstColor:
-			return 1.0 - dst.w;
-		case GpuBlendFactor.DstAlpha:
-			return dst.w;
-		case GpuBlendFactor.OneMinusDstAlpha:
-			return 1.0 - dst.w;
-		case GpuBlendFactor.SrcAlphaSaturated:
-			return 1.0;
-		case GpuBlendFactor.ConstantColor:
-			return blendColor.w;
-		case GpuBlendFactor.OneMinusConstantColor:
-			return 1.0 - blendColor.w;
-	}
+	return factor == GpuBlendFactor.SrcAlphaSaturated ? 1.0 : evalBlendFactorRgb(factor, src, dst, blendColor).w;
 }
 
-/// Combines weighted or direct scalar terms under `op` (`Min`/`Max` ignore blend factors per Metal/Vulkan/WebGPU spec).
-@inline @realtime f32 applyBlendChannel(GpuBlendOp op, f32 rawSrc, f32 rawDst, f32 srcFactor, f32 dstFactor) {
+/// The smaller number, or the only number if the other is NaN.
+@inline @realtime f32 numberMin(f32 a, f32 b) {
+	return a < b || b != b ? a : b;
+}
+
+@inline @realtime f32 numberMax(f32 a, f32 b) {
+	return a > b || b != b ? a : b;
+}
+
+/// Combines a source and a target. `Min` and `Max` don't use the factors.
+@inline @realtime f32x4 applyBlendOp(GpuBlendOp op, f32x4 src, f32x4 dst, f32x4 srcFactor, f32x4 dstFactor) {
 	switch (op) {
 		case GpuBlendOp.Add:
-			return rawSrc * srcFactor + rawDst * dstFactor;
+			return src * srcFactor + dst * dstFactor;
 		case GpuBlendOp.Subtract:
-			return rawSrc * srcFactor - rawDst * dstFactor;
+			return src * srcFactor - dst * dstFactor;
 		case GpuBlendOp.ReverseSubtract:
-			return rawDst * dstFactor - rawSrc * srcFactor;
+			return dst * dstFactor - src * srcFactor;
 		case GpuBlendOp.Min:
-			return Math.min(rawSrc, rawDst);
+			return f32x4(numberMin(src.x, dst.x), numberMin(src.y, dst.y), numberMin(src.z, dst.z), numberMin(src.w, dst.w));
 		case GpuBlendOp.Max:
-			return Math.max(rawSrc, rawDst);
+			return f32x4(numberMax(src.x, dst.x), numberMax(src.y, dst.y), numberMax(src.z, dst.z), numberMax(src.w, dst.w));
 	}
 }
 
-/// Applies per-target RGB + Alpha blend equation to `(src, dst)` using dynamic `blendColor`.
+@inline @realtime f32x4 clampColor(f32x4 color) {
+	return f32x4(Math.clamp01(color.x), Math.clamp01(color.y), Math.clamp01(color.z), Math.clamp01(color.w));
+}
+
+/// Whether a format's colors go from 0 to 1.
+@realtime bool holdsUnitColors(GpuFormat format) {
+	return hasPlainBytes(format) || isSrgbFormat(format) || format == GpuFormat.RGB10A2Unorm || format == GpuFormat.R16Unorm || format == GpuFormat.RGBA16Unorm;
+}
+
+/// Blends a color over the one in the target. The caller has brought `src` and `blendColor` into the format's range.
 @inline @realtime f32x4 applyColorTargetBlend(ColorTargetState target, f32x4 src, f32x4 dst, f32x4 blendColor) {
-	if (!target.blendEnabled) {
-		return src;
-	}
-	f32x4 sf = evalBlendFactorRgb(target.srcColorBlend, src, dst, blendColor);
-	f32x4 df = evalBlendFactorRgb(target.dstColorBlend, src, dst, blendColor);
-	f32 sa = evalBlendFactorAlpha(target.srcAlphaBlend, src, dst, blendColor);
-	f32 da = evalBlendFactorAlpha(target.dstAlphaBlend, src, dst, blendColor);
-	f32 outR = applyBlendChannel(target.colorBlendOp, src.x, dst.x, sf.x, df.x);
-	f32 outG = applyBlendChannel(target.colorBlendOp, src.y, dst.y, sf.y, df.y);
-	f32 outB = applyBlendChannel(target.colorBlendOp, src.z, dst.z, sf.z, df.z);
-	f32 outA = applyBlendChannel(target.alphaBlendOp, src.w, dst.w, sa, da);
-	return f32x4(outR, outG, outB, outA);
+	f32x4 rgb = applyBlendOp(target.colorBlendOp, src, dst, evalBlendFactorRgb(target.srcColorBlend, src, dst, blendColor), evalBlendFactorRgb(target.dstColorBlend, src, dst, blendColor));
+	f32x4 alpha = applyBlendOp(target.alphaBlendOp, src, dst, f32x4(evalBlendFactorAlpha(target.srcAlphaBlend, src, dst, blendColor)), f32x4(evalBlendFactorAlpha(target.dstAlphaBlend, src, dst, blendColor)));
+	return f32x4(rgb.x, rgb.y, rgb.z, alpha.w);
 }
 
 /// Preserves channels excluded by `writeMask` from `dst`.
 @inline @realtime f32x4 applyColorWriteMask(u8 writeMask, f32x4 src, f32x4 dst) {
-	if (writeMask == COLOR_WRITE_ALL) {
-		return src;
-	}
 	f32 r = (writeMask & COLOR_WRITE_RED) != 0 ? src.x : dst.x;
 	f32 g = (writeMask & COLOR_WRITE_GREEN) != 0 ? src.y : dst.y;
 	f32 b = (writeMask & COLOR_WRITE_BLUE) != 0 ? src.z : dst.z;
@@ -225,14 +136,35 @@ enum ClipPlane : u8 { WMin = 0, Near = 1, Far = 2, Left = 3, Right = 4, Bottom =
 	return f32x4(r, g, b, a);
 }
 
-@inline @realtime f32 decodeSnorm8Byte(u8 raw) {
-	i32 signedVal = i32(raw) >= I8_SIGN_BIT ? (i32(raw) - I8_SIGN_SUB) : i32(raw);
-	return Math.max(-1.0, f32(signedVal) * INV_127);
+@inline @realtime u32x4 applyIntegerWriteMask(u8 writeMask, u32x4 src, u32x4 dst) {
+	u32 r = (writeMask & COLOR_WRITE_RED) != 0 ? src.x : dst.x;
+	u32 g = (writeMask & COLOR_WRITE_GREEN) != 0 ? src.y : dst.y;
+	u32 b = (writeMask & COLOR_WRITE_BLUE) != 0 ? src.z : dst.z;
+	u32 a = (writeMask & COLOR_WRITE_ALPHA) != 0 ? src.w : dst.w;
+	return u32x4(r, g, b, a);
 }
 
-/// Decodes one vertex attribute from `mem` at `off` into `f32x4`.
-f32x4 decodeVertexAttribute(MemoryRange<u8> mem, i64 off, VertexFormat fmt) {
-	switch (fmt) {
+/// Whether a vertex format holds whole numbers, and whether they have a sign.
+@realtime (bool, bool) integerAttribute(VertexFormat format) {
+	bool isSigned = format == VertexFormat.Int || format == VertexFormat.Int2 || format == VertexFormat.Int3 || format == VertexFormat.Int4;
+	return (isSigned || format == VertexFormat.Uint || format == VertexFormat.Uint2 || format == VertexFormat.Uint3 || format == VertexFormat.Uint4, isSigned);
+}
+
+/// The whole numbers of an attribute, with 0, 0 and 1 for a missing second, third and fourth one.
+u32x4 decodeIntegerAttribute(MemoryRange<u8> mem, i64 off, VertexFormat format) {
+	i64 words = vertexFormatByteSize(format) / 4;
+	return u32x4(CodecOps.readU32LE(mem, off), words > 1 ? CodecOps.readU32LE(mem, off + 4) : 0, words > 2 ? CodecOps.readU32LE(mem, off + 8) : 0, words > 3 ? CodecOps.readU32LE(mem, off + 12) : 1);
+}
+
+/// A signed byte as a number from -1 to 1. Both -128 and -127 are -1.
+@inline @realtime f32 decodeSnorm8(u8 raw) {
+	i32 signedVal = i32(raw) >= I8_SIGN_BIT ? (i32(raw) - I8_SIGN_SUB) : i32(raw);
+	return Math.max(-1.0, f32(signedVal) / 127.0);
+}
+
+/// An attribute as floats, with 0, 0 and 1 for a missing second, third and fourth one.
+f32x4 decodeVertexAttribute(MemoryRange<u8> mem, i64 off, VertexFormat format) {
+	switch (format) {
 		case VertexFormat.Float:
 			return f32x4(CodecOps.readF32LE(mem, off), 0.0, 0.0, 1.0);
 		case VertexFormat.Float2:
@@ -241,169 +173,25 @@ f32x4 decodeVertexAttribute(MemoryRange<u8> mem, i64 off, VertexFormat fmt) {
 			return f32x4(CodecOps.readF32LE(mem, off), CodecOps.readF32LE(mem, off + 4), CodecOps.readF32LE(mem, off + 8), 1.0);
 		case VertexFormat.Float4:
 			return f32x4(CodecOps.readF32LE(mem, off), CodecOps.readF32LE(mem, off + 4), CodecOps.readF32LE(mem, off + 8), CodecOps.readF32LE(mem, off + 12));
-		case VertexFormat.Int:
-			return f32x4(f32(CodecOps.readI32LE(mem, off)), 0.0, 0.0, 1.0);
-		case VertexFormat.Int2:
-			return f32x4(f32(CodecOps.readI32LE(mem, off)), f32(CodecOps.readI32LE(mem, off + 4)), 0.0, 1.0);
-		case VertexFormat.Int3:
-			return f32x4(f32(CodecOps.readI32LE(mem, off)), f32(CodecOps.readI32LE(mem, off + 4)), f32(CodecOps.readI32LE(mem, off + 8)), 1.0);
-		case VertexFormat.Int4:
-			return f32x4(f32(CodecOps.readI32LE(mem, off)), f32(CodecOps.readI32LE(mem, off + 4)), f32(CodecOps.readI32LE(mem, off + 8)), f32(CodecOps.readI32LE(mem, off + 12)));
-		case VertexFormat.Uint:
-			return f32x4(f32(CodecOps.readU32LE(mem, off)), 0.0, 0.0, 1.0);
-		case VertexFormat.Uint2:
-			return f32x4(f32(CodecOps.readU32LE(mem, off)), f32(CodecOps.readU32LE(mem, off + 4)), 0.0, 1.0);
-		case VertexFormat.Uint3:
-			return f32x4(f32(CodecOps.readU32LE(mem, off)), f32(CodecOps.readU32LE(mem, off + 4)), f32(CodecOps.readU32LE(mem, off + 8)), 1.0);
-		case VertexFormat.Uint4:
-			return f32x4(f32(CodecOps.readU32LE(mem, off)), f32(CodecOps.readU32LE(mem, off + 4)), f32(CodecOps.readU32LE(mem, off + 8)), f32(CodecOps.readU32LE(mem, off + 12)));
 		case VertexFormat.Uchar4Unorm:
-			return f32x4(f32(CodecOps.readU8LE(mem, off)) * INV_255, f32(CodecOps.readU8LE(mem, off + 1)) * INV_255, f32(CodecOps.readU8LE(mem, off + 2)) * INV_255, f32(CodecOps.readU8LE(mem, off + 3)) * INV_255);
+			return f32x4(f32(mem[off]), f32(mem[off + 1]), f32(mem[off + 2]), f32(mem[off + 3])) / 255.0;
 		case VertexFormat.Half2:
 			return f32x4(CodecOps.f16BitsToF32(CodecOps.readU16LE(mem, off)), CodecOps.f16BitsToF32(CodecOps.readU16LE(mem, off + 2)), 0.0, 1.0);
 		case VertexFormat.Half4:
 			return f32x4(CodecOps.f16BitsToF32(CodecOps.readU16LE(mem, off)), CodecOps.f16BitsToF32(CodecOps.readU16LE(mem, off + 2)), CodecOps.f16BitsToF32(CodecOps.readU16LE(mem, off + 4)), CodecOps.f16BitsToF32(CodecOps.readU16LE(mem, off + 6)));
 		case VertexFormat.Ushort2Unorm:
-			return f32x4(f32(CodecOps.readU16LE(mem, off)) * INV_65535, f32(CodecOps.readU16LE(mem, off + 2)) * INV_65535, 0.0, 1.0);
+			return f32x4(f32(CodecOps.readU16LE(mem, off)) / 65535.0, f32(CodecOps.readU16LE(mem, off + 2)) / 65535.0, 0.0, 1.0);
 		case VertexFormat.Ushort4Unorm:
-			return f32x4(f32(CodecOps.readU16LE(mem, off)) * INV_65535, f32(CodecOps.readU16LE(mem, off + 2)) * INV_65535, f32(CodecOps.readU16LE(mem, off + 4)) * INV_65535, f32(CodecOps.readU16LE(mem, off + 6)) * INV_65535);
+			return f32x4(f32(CodecOps.readU16LE(mem, off)), f32(CodecOps.readU16LE(mem, off + 2)), f32(CodecOps.readU16LE(mem, off + 4)), f32(CodecOps.readU16LE(mem, off + 6))) / 65535.0;
 		case VertexFormat.Snorm8x4:
-			return f32x4(decodeSnorm8Byte(CodecOps.readU8LE(mem, off)), decodeSnorm8Byte(CodecOps.readU8LE(mem, off + 1)), decodeSnorm8Byte(CodecOps.readU8LE(mem, off + 2)), decodeSnorm8Byte(CodecOps.readU8LE(mem, off + 3)));
+			return f32x4(decodeSnorm8(mem[off]), decodeSnorm8(mem[off + 1]), decodeSnorm8(mem[off + 2]), decodeSnorm8(mem[off + 3]));
 		case VertexFormat.Unorm10_10_10_2:
 			u32 packed = CodecOps.readU32LE(mem, off);
-			return f32x4(f32(packed & PACKED_10_MASK) * INV_1023, f32((packed >> 10) & PACKED_10_MASK) * INV_1023, f32((packed >> 20) & PACKED_10_MASK) * INV_1023, f32((packed >> 30) & PACKED_2_MASK) * INV_3);
+			return f32x4(f32(packed & PACKED_10_MASK), f32((packed >> 10) & PACKED_10_MASK), f32((packed >> 20) & PACKED_10_MASK), f32(packed >> 30)) / f32x4(1023.0, 1023.0, 1023.0, 3.0);
+		default:
+			var (_, isSigned) = integerAttribute(format);
+			return integerToFloat(decodeIntegerAttribute(mem, off, format), isSigned);
 	}
-}
-
-/// Top-left edge fill rule in Y-down screen space for clockwise-oriented edges `(p0 -> p1)`.
-@inline @realtime bool isTopLeftEdge(f32 dx, f32 dy) {
-	return dy < 0.0 || (dy == 0.0 && dx > 0.0);
-}
-
-/// Clips a 4D homogeneous line segment `(p0, p1)` against all 7 frustum planes.
-/// Returns `(visible, tMin, tMax)` parametric interval in `[0, 1]`.
-@realtime (bool, f32, f32) clipLine4D(f32x4 p0, f32x4 p1) {
-	if (!Math.isFinite(f64(p0.x)) || !Math.isFinite(f64(p0.y)) || !Math.isFinite(f64(p0.z)) || !Math.isFinite(f64(p0.w))) {
-		return (false, 0.0, 0.0);
-	}
-	if (!Math.isFinite(f64(p1.x)) || !Math.isFinite(f64(p1.y)) || !Math.isFinite(f64(p1.z)) || !Math.isFinite(f64(p1.w))) {
-		return (false, 0.0, 0.0);
-	}
-	f32 tMin = 0.0;
-	f32 tMax = 1.0;
-	for (i32 pi = 0; pi < 7; pi += 1) {
-		ClipPlane plane = clipPlaneByIndex(pi);
-		f32 d0 = clipPlaneDistance(plane, p0.x, p0.y, p0.z, p0.w);
-		f32 d1 = clipPlaneDistance(plane, p1.x, p1.y, p1.z, p1.w);
-		if (d0 < 0.0 && d1 < 0.0) {
-			return (false, 0.0, 0.0);
-		}
-		f32 denom = d0 - d1;
-		if (denom != 0.0) {
-			f32 t = d0 / denom;
-			if (d0 < 0.0) {
-				if (t > tMin) {
-					tMin = t;
-				}
-			} else if (d1 < 0.0) {
-				if (t < tMax) {
-					tMax = t;
-				}
-			}
-			if (tMin > tMax) {
-				return (false, 0.0, 0.0);
-			}
-		}
-	}
-	return (true, Math.clamp01(tMin), Math.clamp01(tMax));
-}
-
-/// Copies a clipped vertex from `(srcPos, srcVar)` at `sIdx` to `(dstPos, dstVar)` at `dIdx`.
-void copyClipVertex(MemoryRange<f32> srcPos, MemoryRange<f32> srcVar, i64 sIdx, MemoryRange<f32> dstPos, MemoryRange<f32> dstVar, i64 dIdx, i64 varFloatsCount) {
-	i64 sp = sIdx * 4;
-	i64 dp = dIdx * 4;
-	dstPos[dp] = srcPos[sp];
-	dstPos[dp + 1] = srcPos[sp + 1];
-	dstPos[dp + 2] = srcPos[sp + 2];
-	dstPos[dp + 3] = srcPos[sp + 3];
-	i64 sv = sIdx * varFloatsCount;
-	i64 dv = dIdx * varFloatsCount;
-	for (i64 k = 0; k < varFloatsCount; k += 1) {
-		dstVar[dv + k] = srcVar[sv + k];
-	}
-}
-
-/// Linearly interpolates clip vertex `(i0, i1)` by `t` into `(dstPos, dstVar)` at `dIdx`.
-void lerpClipVertex(MemoryRange<f32> srcPos, MemoryRange<f32> srcVar, i64 i0, i64 i1, f32 t, MemoryRange<f32> dstPos, MemoryRange<f32> dstVar, i64 dIdx, i64 varFloatsCount) {
-	i64 p0 = i0 * 4;
-	i64 p1 = i1 * 4;
-	i64 dp = dIdx * 4;
-	dstPos[dp] = srcPos[p0] + (srcPos[p1] - srcPos[p0]) * t;
-	dstPos[dp + 1] = srcPos[p0 + 1] + (srcPos[p1 + 1] - srcPos[p0 + 1]) * t;
-	dstPos[dp + 2] = srcPos[p0 + 2] + (srcPos[p1 + 2] - srcPos[p0 + 2]) * t;
-	dstPos[dp + 3] = srcPos[p0 + 3] + (srcPos[p1 + 3] - srcPos[p0 + 3]) * t;
-	i64 v0 = i0 * varFloatsCount;
-	i64 v1 = i1 * varFloatsCount;
-	i64 dv = dIdx * varFloatsCount;
-	for (i64 k = 0; k < varFloatsCount; k += 1) {
-		dstVar[dv + k] = srcVar[v0 + k] + (srcVar[v1 + k] - srcVar[v0 + k]) * t;
-	}
-}
-
-/// Clips a 3-vertex polygon in `(clipPosA, clipVarA)` against all 7 frustum planes into ping-pong scratch pools.
-/// Returns `(vertexCount, resultInA)`.
-(i64, bool) clipPolygon7Planes(MemoryRange<f32> clipPosA, MemoryRange<f32> clipPosB, MemoryRange<f32> clipVarA, MemoryRange<f32> clipVarB, i64 maxClipVerts, i64 varFloatsCount) {
-	i64 count = 3;
-	bool srcIsA = true;
-	for (i32 pi = 0; pi < 7; pi += 1) {
-		if (count < 3) {
-			return (0, true);
-		}
-		ClipPlane plane = clipPlaneByIndex(pi);
-		MemoryRange<f32> sPos = srcIsA ? clipPosA : clipPosB;
-		MemoryRange<f32> sVar = srcIsA ? clipVarA : clipVarB;
-		MemoryRange<f32> dPos = srcIsA ? clipPosB : clipPosA;
-		MemoryRange<f32> dVar = srcIsA ? clipVarB : clipVarA;
-		i64 outCount = 0;
-		i64 prevIdx = count - 1;
-		f32 prevDist = clipPlaneDistance(plane, sPos[prevIdx * 4], sPos[prevIdx * 4 + 1], sPos[prevIdx * 4 + 2], sPos[prevIdx * 4 + 3]);
-		bool prevIn = prevDist >= 0.0;
-		for (i64 curIdx = 0; curIdx < count; curIdx += 1) {
-			f32 curDist = clipPlaneDistance(plane, sPos[curIdx * 4], sPos[curIdx * 4 + 1], sPos[curIdx * 4 + 2], sPos[curIdx * 4 + 3]);
-			bool curIn = curDist >= 0.0;
-			if (curIn != prevIn && outCount < maxClipVerts) {
-				f32 denom = prevDist - curDist;
-				lerpClipVertex(sPos, sVar, prevIdx, curIdx, denom != 0.0 ? Math.clamp01(prevDist / denom) : 0.0, dPos, dVar, outCount, varFloatsCount);
-				outCount += 1;
-			}
-			if (curIn && outCount < maxClipVerts) {
-				copyClipVertex(sPos, sVar, curIdx, dPos, dVar, outCount, varFloatsCount);
-				outCount += 1;
-			}
-			prevIdx = curIdx;
-			prevDist = curDist;
-			prevIn = curIn;
-		}
-		count = outCount;
-		srcIsA = !srcIsA;
-	}
-	return (count, srcIsA);
-}
-
-/// Computes effective depth bias offset with slope scale and clamp for `depthFormat`.
-@inline @realtime f32 computeSoftwareDepthBias(GpuFormat? depthFormat, f32 bias, f32 slopeScale, f32 clamp, f32 maxSlope) {
-	if (bias == 0.0 && slopeScale == 0.0) {
-		return 0.0;
-	}
-	f32 unit = (depthFormat != null && depthFormat == GpuFormat.D24PlusStencil8) ? SW_DEPTH_UNIT_D24 : SW_DEPTH_UNIT_D32;
-	f32 off = bias * unit + slopeScale * maxSlope;
-	if (clamp > 0.0 && off > clamp) {
-		return clamp;
-	}
-	if (clamp < 0.0 && off < clamp) {
-		return clamp;
-	}
-	return off;
 }
 
 /// Resolves an indexed or non-indexed vertex ID with overflow checks and strip primitive restart detection.
@@ -428,94 +216,76 @@ void lerpClipVertex(MemoryRange<f32> srcPos, MemoryRange<f32> srcVar, i64 i0, i6
 	return (allowRestart && raw16 == SW_RESTART_U16) ? (true, 0) : (false, i64(raw16) + i64(baseVertex));
 }
 
-/// Fetches and decodes all vertex attributes for `(vertexId64, instOffset, firstInstance)` into `attrFloats`.
-void fetchSoftwareVertexAttributes(MemoryRange<f32> attrFloats, i64 maxAttribs, RenderPipelineDesc desc, Map<i64, SoftwareBufferData> buffers, MemoryRange<i64> vbIds, MemoryRange<i64> vbOffsets, i64 vertexId64, i32 instOffset, i32 firstInstance) {
-	attrFloats.fill(0.0);
-	Vector<VertexBufferLayoutDesc> layouts = desc.vertexLayouts;
-	for attr in desc.vertexAttributes {
-		i32 slot = attr.bufferSlot;
-		if (slot < 0 || i64(slot) >= vbIds.length) {
-			continue;
+/// Where a draw's vertex attributes are. Looked up once for each draw, so that a vertex only reads bytes.
+class SoftwareVertexFetch {
+	Vector<SoftwareBufferData?> sources;
+	MemoryRange<i64> firsts;
+	MemoryRange<i64> strides;
+	/// The instances that share one element, or 0 for an element for each vertex.
+	MemoryRange<i64> steps;
+	Vector<VertexAttributeDesc> attributes;
+	i64 count = 0;
+
+	SoftwareVertexFetch(i64 mostAttributes) {
+		Vector<SoftwareBufferData?> none = Vector<SoftwareBufferData?>(mostAttributes);
+		for (i64 i = 0; i < mostAttributes; i += 1) {
+			none.push(null);
 		}
-		SoftwareBufferData? vb = buffers[vbIds[i64(slot)]];
-		if (vb == null) {
-			continue;
-		}
-		i64 stride = 0;
-		VertexStepMode stepMode = VertexStepMode.PerVertex;
-		i32 stepRate = 1;
-		for lay in layouts {
-			if (lay.bufferSlot == slot) {
-				stride = lay.stride;
-				stepMode = lay.stepMode;
-				stepRate = lay.stepRate;
-				break;
-			}
-		}
-		i64 idx = stepMode == VertexStepMode.PerInstance ? (i64(firstInstance) + i64(instOffset / stepRate)) : vertexId64;
-		if (idx < 0) {
-			continue;
-		}
-		i64 attrOff = attr.offset;
-		if (stride > 0 && idx > (I64_MAX - attrOff) / stride) {
-			continue;
-		}
-		i64 relOff = idx * stride + attrOff;
-		i64 vbBase = vbOffsets[i64(slot)];
-		if (vbBase < 0 || vbBase > I64_MAX - relOff) {
-			continue;
-		}
-		i64 off = vbBase + relOff;
-		i64 need = vertexFormatByteSize(attr.format);
-		if (off >= 0 && off <= vb.bytes.length && need <= vb.bytes.length - off) {
-			i32 loc = attr.location;
-			if (loc >= 0 && i64(loc) < maxAttribs) {
-				f32x4 v = decodeVertexAttribute(vb.bytes, off, attr.format);
-				i64 b = i64(loc) * 4;
-				attrFloats[b] = v.x;
-				attrFloats[b + 1] = v.y;
-				attrFloats[b + 2] = v.z;
-				attrFloats[b + 3] = v.w;
+		self.sources = none;
+		self.firsts = MemoryRange.allocate<i64>(mostAttributes);
+		self.strides = MemoryRange.allocate<i64>(mostAttributes);
+		self.steps = MemoryRange.allocate<i64>(mostAttributes);
+		self.attributes = Vector<VertexAttributeDesc>();
+	}
+
+	/// Finds the buffers of the pipeline's attributes.
+	void prepare(RenderPipelineDesc desc, Map<i64, SoftwareBufferData> buffers, MemoryRange<i64> boundIds, MemoryRange<i64> boundOffsets) {
+		self.attributes = desc.vertexAttributes;
+		self.count = Math.min(self.attributes.length, self.sources.length);
+		for (i64 i = 0; i < self.count; i += 1) {
+			VertexAttributeDesc attribute = self.attributes[i];
+			i64 slot = i64(attribute.bufferSlot);
+			bool bound = slot >= 0 && slot < boundIds.length;
+			self.sources[i] = bound ? buffers[boundIds[slot]] : null;
+			self.firsts[i] = (bound ? boundOffsets[slot] : 0) + i64(attribute.offset);
+			self.strides[i] = 0;
+			self.steps[i] = 0;
+			for layout in desc.vertexLayouts {
+				if (i64(layout.bufferSlot) == slot) {
+					self.strides[i] = i64(layout.stride);
+					self.steps[i] = layout.stepMode == VertexStepMode.PerInstance ? i64(layout.stepRate) : 0;
+					break;
+				}
 			}
 		}
 	}
-}
 
-/// Applies masked stencil write operation `op` onto `dTex` at byte offset `dOff`.
-void applySoftwareStencilUpdate(SoftwareTextureData dTex, i64 dOff, GpuStencilOp op, u8 curStencil, u8 refVal, u8 writeMask) {
-	if (writeMask == 0 || op == GpuStencilOp.Keep) {
-		return;
-	}
-	u8 nextVal = evalStencilOp(op, curStencil, refVal);
-	u8 merged = u8((i32(curStencil) & (SW_STENCIL_BYTE_MAX - i32(writeMask))) | (i32(nextVal) & i32(writeMask)));
-	writeStencilU8(dTex.bytes, dOff, dTex.format, merged);
-}
-
-/// Blends, masks, and writes all active MRT color outputs for fragment `(px, py)`.
-void writeSoftwareColorTargets(RenderPipelineDesc desc, i32 activeColorCount, Vector<SoftwareTextureData?> colorTexs, MemoryRange<i32> colorMips, MemoryRange<i32> colorLayers, MemoryRange<f32> mrtColors, f32x4 blendColor, i32 px, i32 py) {
-	Vector<ColorTargetState> targets = desc.colorTargets;
-	for (i32 t = 0; t < activeColorCount && i64(t) < targets.length; t += 1) {
-		SoftwareTextureData? cTex = colorTexs[i64(t)];
-		if (cTex == null) {
-			continue;
-		}
-		ColorTargetState target = targets[i64(t)];
-		if (target.writeMask == COLOR_WRITE_NONE) {
-			continue;
-		}
-		i32 cMipIdx = colorMips[i64(t)];
-		i32 cLayIdx = colorLayers[i64(t)];
-		MipLevelLayout cMip = cTex.mips[i64(cMipIdx)];
-		i64 cOff = cTex.sliceBaseOffset(cMipIdx, cLayIdx) + i64(py) * cMip.rowPitch + i64(px) * bytesPerPixel(cTex.format);
-		i64 b = i64(t) * 4;
-		f32x4 finalColor = f32x4(mrtColors[b], mrtColors[b + 1], mrtColors[b + 2], mrtColors[b + 3]);
-		if (target.blendEnabled || target.writeMask != COLOR_WRITE_ALL) {
-			f32x4 dstColor = readFormatPixel(cTex.bytes, cOff, cTex.format);
-			if (target.blendEnabled) {
-				finalColor = applyColorTargetBlend(target, finalColor, dstColor, blendColor);
+	/// Reads the attributes of a vertex into `floats` and, where a format holds whole numbers, `bits`. An attribute
+	/// that lies outside its buffer is 0.
+	void read(MemoryRange<f32x4> floats, MemoryRange<u32x4> bits, i64 vertex, i64 instance, i64 firstInstance) {
+		for (i64 i = 0; i < self.count; i += 1) {
+			VertexAttributeDesc attribute = self.attributes[i];
+			i64 at = i64(attribute.location);
+			if (at < 0 || at >= floats.length || at >= bits.length) {
+				continue;
 			}
-			finalColor = applyColorWriteMask(target.writeMask, finalColor, dstColor);
+			floats[at] = f32x4(0.0);
+			bits[at] = u32x4(0);
+			SoftwareBufferData? source = self.sources[i];
+			i64 element = self.steps[i] > 0 ? firstInstance + instance / self.steps[i] : vertex;
+			i64 stride = self.strides[i];
+			if (source == null || element < 0 || (stride > 0 && element > (I64_MAX - self.firsts[i]) / stride)) {
+				continue;
+			}
+			i64 off = self.firsts[i] + element * stride;
+			if (off < 0 || off > source.bytes.length - i64(vertexFormatByteSize(attribute.format))) {
+				continue;
+			}
+			floats[at] = decodeVertexAttribute(source.bytes, off, attribute.format);
+			var (whole, _) = integerAttribute(attribute.format);
+			if (whole) {
+				bits[at] = decodeIntegerAttribute(source.bytes, off, attribute.format);
+			}
 		}
-		writeFormatPixel(cTex.bytes, cOff, cTex.format, finalColor);
 	}
 }
