@@ -9,8 +9,7 @@ import Library.System.Error;
 
 const u32 POSIX_SO_ERROR_BYTES = 4;
 
-/// `addr` as the system takes it. IPv4 and IPv6 share one record, since both start with the family and the port: after them come the IPv4
-/// address, or the IPv6 flow label, address and scope.
+/// `addr` as the system takes it. IPv4 and IPv6 share one record, since both start with the family and the port.
 SockAddrInet encodePosixSockAddr(SocketAddr addr) {
 	SockAddrInet raw = SockAddrInet();
 	raw.setPort(addr.portBytes());
@@ -52,6 +51,8 @@ class PosixRawSocket {
 	/// Whether the last write filled the room there was, so that the next one waits before it asks.
 	private bool full = false;
 	private NetPollFdArray waiting;
+	/// The one entry of `waiting`, kept because asking for it the first time allocates.
+	private NetPollFd awaited;
 
 	PosixRawSocket(@closes FileDescriptor fd) {
 		self.fd = fd;
@@ -203,7 +204,7 @@ class PosixRawSocket {
 			return false;
 		}
 		if ((rev & i16(POLLNVAL())) != 0) {
-			throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "TCP connect failed with POLLNVAL");
+			throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "poll says POLLNVAL: the socket isn't open");
 		}
 		i32 soErr = self.readSocketError();
 		if (soErr != 0) {
@@ -320,16 +321,6 @@ class PosixRawSocket {
 		}
 		while (true) {
 			try {
-	/// Waits until there is room to write or something to read, and returns whether it is the latter: data, the end or an error.
-	bool waitReadableOrWritable(i64? deadlineNs) {
-		i16 rev = self.waitFor(i16(POLLIN()) | i16(POLLOUT()), deadlineNs);
-		if (rev == 0) {
-			throw SocketDeadline.timeOut("TcpStream.write");
-		}
-		self.full = false;
-		return (rev & ~i16(POLLOUT())) != 0;
-	}
-
 				i64 wrote = posixWriteSocketNoSigpipe(self.rawFd(), data);
 				self.full = wrote < data.length;
 				return wrote;
@@ -338,6 +329,16 @@ class PosixRawSocket {
 			}
 		}
 		return 0;
+	}
+
+	/// Waits until there is room to write or something to read, and returns whether it is the latter: data, the end or an error.
+	bool waitReadableOrWritable(i64? deadlineNs) {
+		i16 rev = self.waitFor(i16(POLLIN()) | i16(POLLOUT()), deadlineNs);
+		if (rev == 0) {
+			throw SocketDeadline.timeOut("TcpStream.write");
+		}
+		self.full = false;
+		return (rev & ~i16(POLLOUT())) != 0;
 	}
 
 	/// Sends a single UDP datagram to `dest`.

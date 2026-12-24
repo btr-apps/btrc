@@ -14,7 +14,7 @@ const i32 APPLE_NO_TRUST_SETTINGS = -25263;
 const i32 APPLE_ITEM_NOT_FOUND = -25300;
 
 SystemError macTrustError(PlatformError e) {
-	return SystemError(SystemErrorKind.Other, e.code, e.operation, "", f"macOS doesn't tell which certificates it trusts (code {e.code})");
+	return SystemError(SystemErrorKind.Other, e.code, e.operation, "", "macOS doesn't tell which certificates it trusts");
 }
 
 MemoryRange<u8> macCertificateDer(SecRef certificate) {

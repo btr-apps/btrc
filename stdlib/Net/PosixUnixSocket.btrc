@@ -110,10 +110,10 @@ i32 posixUnixConnectFd(string path) {
 					i16 rev = pollUnixFdRevents(fd, i16(POLLOUT()), -1);
 					if ((rev & i16(POLLERR())) != 0) {
 						connect(fd, addr, addrLen);
-						throw SystemError(SystemErrorKind.ConnectionRefused, 0, "UnixStream.connect", path, "connect failed with POLLERR");
+						throw SystemError(SystemErrorKind.ConnectionRefused, 0, "UnixStream.connect", path, "poll says POLLERR, without an error code");
 					}
 					if ((rev & (i16(POLLOUT()) | i16(POLLHUP()))) == 0) {
-						throw SystemError(SystemErrorKind.ConnectionRefused, 0, "UnixStream.connect", path, "connect poll did not become writable");
+						throw SystemError(SystemErrorKind.ConnectionRefused, 0, "UnixStream.connect", path, "the socket is neither connected nor failed");
 					}
 					continue;
 				}
@@ -242,7 +242,7 @@ class PosixUnixStream {
 		while (true) {
 			i32 waitMs = unixSocketRemainingMs(deadlineNs);
 			if (!pollUnixFd(fd, i16(POLLIN()), waitMs)) {
-				throw SystemError(SystemErrorKind.TimedOut, 0, "UnixStream.read", "", f"read timed out after {timeoutMs}ms");
+				posixThrowUnixSocketTimeout("UnixStream.read", timeoutMs);
 			}
 			try {
 				return read(fd, buffer);

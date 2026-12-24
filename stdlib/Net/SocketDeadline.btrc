@@ -27,7 +27,7 @@ class SocketDeadline {
 
 	/// The error of an `operation` whose time is up.
 	static SystemError timeOut(string operation, string target = "") {
-		return SystemError(SystemErrorKind.TimedOut, 0, operation, target, f"{operation} timed out");
+		return SystemError(SystemErrorKind.TimedOut, 0, operation, target, "timed out");
 	}
 
 	/// How long `poll` may wait: the milliseconds that are left, rounded up; 0 once the time has passed and -1 for no deadline.

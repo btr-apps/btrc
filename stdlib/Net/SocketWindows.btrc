@@ -15,8 +15,7 @@ const i32 WIN_CONNECT_CHECK_MS = 250;
 const i32 WIN_SO_ERROR_BYTES = 4;
 const i64 WIN_DNS_MAX_RESULTS = 256;
 
-/// `addr` as the system takes it. IPv4 and IPv6 share one record, since both start with the family and the port: after them come the IPv4
-/// address, or the IPv6 flow label, address and scope.
+/// `addr` as the system takes it. IPv4 and IPv6 share one record, since both start with the family and the port.
 WinSockAddrInet encodeWinSockAddr(SocketAddr addr) {
 	WinSockAddrInet raw = WinSockAddrInet();
 	raw.setPort(addr.portBytes());
@@ -47,11 +46,11 @@ SocketAddr decodeWinSockAddr(WinSockAddrInet raw, i32 length) {
 	}
 	throw SystemError(SystemErrorKind.Unsupported, 0, "sockaddr", "", f"not an IPv4 or IPv6 address (family {family}, {length} bytes)");
 }
+
 /// As much of `data` as one call takes, whose length has 32 bits.
 MemoryRange<u8> winSockChunk(MemoryRange<u8> data) {
 	return data.length <= i64(I32_MAX) ? data : data.slice(0, i64(I32_MAX));
 }
-
 
 /// Maps a Win32 Winsock2 `WSA*` error code to a portable `SystemErrorKind`.
 @inline @realtime SystemErrorKind winWsaErrorKind(i32 code) {
@@ -121,8 +120,6 @@ HostAddresses windowsResolveHost(string host) {
 
 /// Package-private owned, deterministically closed Windows Winsock2 TCP/UDP socket (`@closes`).
 ///
-	/// The one entry of `waiting`, kept because asking for it the first time allocates.
-	private WinPollFd awaited;
 /// The socket never blocks: every operation tries at once and then waits with `WSAPoll`, so that a deadline holds whatever the peer does.
 class WindowsRawSocket {
 	private Socket sock;
@@ -133,6 +130,8 @@ class WindowsRawSocket {
 	/// Whether the last write filled the room there was, so that the next one waits before it asks.
 	private bool full = false;
 	private WinPollFdArray waiting;
+	/// The one entry of `waiting`, kept because asking for it the first time allocates.
+	private WinPollFd awaited;
 
 	WindowsRawSocket(@closes Socket sock, bool wsaActive) {
 		self.sock = sock;
@@ -300,7 +299,7 @@ class WindowsRawSocket {
 			throw winSocketError(soErr, "connect", addr.toString());
 		}
 		if ((rev & i16(POLLNVAL())) != 0) {
-			throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "TCP connect failed with POLLNVAL");
+			throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "poll says POLLNVAL: the socket isn't open");
 		}
 		if ((rev & (i16(POLLERR()) | i16(POLLHUP()))) != 0) {
 			self.peerAddr();
@@ -401,16 +400,6 @@ class WindowsRawSocket {
 		}
 		while (true) {
 			try {
-	/// Waits until there is room to write or something to read, and returns whether it is the latter: data, the end or an error.
-	bool waitReadableOrWritable(i64? deadlineNs) {
-		i16 rev = self.waitFor(i16(POLLIN()) | i16(POLLOUT()), deadlineNs);
-		if (rev == 0) {
-			throw SocketDeadline.timeOut("TcpStream.write");
-		}
-		self.full = false;
-		return (rev & ~i16(POLLOUT())) != 0;
-	}
-
 				i64 wrote = i64(send(self.sock, chunk, 0));
 				self.full = wrote < chunk.length;
 				return wrote;
@@ -419,6 +408,16 @@ class WindowsRawSocket {
 			}
 		}
 		return 0;
+	}
+
+	/// Waits until there is room to write or something to read, and returns whether it is the latter: data, the end or an error.
+	bool waitReadableOrWritable(i64? deadlineNs) {
+		i16 rev = self.waitFor(i16(POLLIN()) | i16(POLLOUT()), deadlineNs);
+		if (rev == 0) {
+			throw SocketDeadline.timeOut("TcpStream.write");
+		}
+		self.full = false;
+		return (rev & ~i16(POLLOUT())) != 0;
 	}
 
 	/// Sends a single UDP datagram to `dest`.

@@ -103,7 +103,7 @@ class ConnectRace {
 				continue;
 			}
 			if (SocketDeadline.isOver(deadlineNs)) {
-				throw SystemError(SystemErrorKind.TimedOut, 0, "connect", target, "TCP connect timed out");
+				throw SocketDeadline.timeOut("connect", target);
 			}
 			poll.clear();
 			for attempt in running {
