@@ -16,6 +16,7 @@ import Library.Audio.Devices.WasapiDevices;
 import Library.Audio.Devices.WasapiFormat;
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Text.UTF8;
+import Library.System.Sync;
 
 /// Shortest time without a block after which the thread of a stream asks whether the device is still there.
 const i64 WASAPI_MIN_SILENCE_MS = 100;
@@ -26,72 +27,74 @@ const i64 AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED = -2004287463;
 const i32 AUDCLNT_E_RAW_MODE_UNSUPPORTED = -2004287449;
 const i32 E_ACCESSDENIED = -2147024891;
 
-/// What the app asks of a thread; nothing, most of the time.
-const i32 WASAPI_NOTHING = 0;
-const i32 WASAPI_START = 1;
-const i32 WASAPI_STOP = 2;
-const i32 WASAPI_CLOSE = 3;
+/// What the app asks of a stream's thread: to run `callback`, to stop, which has none, or to end.
+struct WasapiOrder {
+	const DeviceCallback? callback;
+	const bool isEnd;
 
-/// How the app's thread asks another one for something and waits for the answer. The app waits for each answer before it
-/// asks again, so one order at a time is enough. What passes between the two is written before an event is signalled and
-/// read after waiting for it.
+	WasapiOrder(DeviceCallback? callback, bool isEnd = false) {
+		self.callback = callback;
+		self.isEnd = isEnd;
+	}
+}
+
+/// What the thread says once it has done that: how the stream runs, or what went wrong.
+struct WasapiAnswer {
+	const IError? failure;
+	const DeviceFormat format;
+	const bool isUrgent;
+
+	@send WasapiAnswer(IError? failure, DeviceFormat format = DeviceFormat(), bool isUrgent = false) {
+		self.failure = failure;
+		self.format = format;
+		self.isUrgent = isUrgent;
+	}
+}
+
+/// How the app's thread asks another one for something and waits for the answer.
 class WasapiOrders {
-	Atomic<i32> order = Atomic<i32>(WASAPI_NOTHING);
+	private BlockingQueue<WasapiOrder> orders = BlockingQueue<WasapiOrder>();
+	private BlockingQueue<WasapiAnswer> answers = BlockingQueue<WasapiAnswer>();
 	/// Ends the other thread's sleep: the app signals it with an order, and Windows when a block is due.
-	WinHandle wake;
-	WinHandle answered;
-	IError? failure = null;
+	const WinHandle wake = CreateEventW(null, 0, 0, null);
 
-	WasapiOrders() {
-		self.wake = CreateEventW(null, 0, 0, null);
-		self.answered = CreateEventW(null, 0, 0, null);
-	}
+	WasapiOrders() {}
 
-	/// Waits until the other thread has done what it was asked, and throws what went wrong there.
-	void awaitAnswer() {
-		WaitForSingleObject(self.answered, u32(INFINITE()));
-		IError? thrown = self.failure;
-		self.failure = null;
-		if (thrown != null) {
-			throw thrown;
-		}
-	}
-
-	void ask(i32 order) {
-		self.order.set(order, MemoryOrder.Release);
+	/// Asks for something without waiting for it.
+	void tell(WasapiOrder order) {
+		self.orders.push(order);
 		SetEvent(self.wake);
 	}
 
-	/// The order that waits, on the other thread.
-	@send i32 take() {
-		i32 asked = self.order.get(MemoryOrder.Acquire);
-		if (asked != WASAPI_NOTHING) {
-			self.order.set(WASAPI_NOTHING, MemoryOrder.Relaxed);
+	/// Waits until the other thread has done what it was asked, and throws what went wrong there.
+	WasapiAnswer awaitAnswer() {
+		WasapiAnswer? answer = self.answers.pop();
+		if (answer == null) {
+			throw StateError("WASAPI: the stream has ended");
 		}
-		return asked;
+		IError? failure = answer.failure;
+		if (failure != null) {
+			throw failure;
+		}
+		return answer;
+	}
+
+	/// The order that waits, on the other thread. Without one, this costs one atomic read.
+	@send WasapiOrder? take() {
+		return self.orders.tryPop();
 	}
 
 	/// Sleeps until the app asks for something, on the other thread.
-	@send i32 awaitOrder() {
-		i32 asked = self.take();
-		while (asked == WASAPI_NOTHING) {
-			WaitForSingleObject(self.wake, u32(INFINITE()));
-			asked = self.take();
-		}
-		return asked;
+	@send WasapiOrder awaitOrder() {
+		return self.orders.pop() || WasapiOrder(null, true);
 	}
 
-	@send @noThrow void answer(IError? failure = null) {
-		self.failure = failure;
+	@send @noThrow void answer(WasapiAnswer answer) {
 		try {
-			SetEvent(self.answered);
-		} catch (IError appIsGone) {}
-	}
-
-	/// Closes the events. The other thread must have been joined.
-	@noThrow void close() {
-		self.wake.close();
-		self.answered.close();
+			self.answers.push(answer);
+		} catch (IError outOfMemory) {
+			self.answers.close();
+		}
 	}
 }
 
@@ -359,25 +362,24 @@ class WasapiClient {
 	}
 
 	/// Moves every block that is due until the app asks for something, and returns what. Sets `lost` once the device is gone.
-	///
-	/// This loop borrows the callback from the outside, and reads the fields of objects only in `play` and `record`, so a
-	/// block changes no counts.
-	@send i32 runUntilAsked(WasapiOrders orders, DeviceCallback callback, Atomic<bool> lost) {
+	@send WasapiOrder runUntilAsked(WasapiOrders orders, DeviceCallback callback, Atomic<bool> lost) {
 		IAudioCaptureClient? source = self.input;
 		IAudioRenderClient? sink = self.output;
 		u32 silence = u32(self.longestSilence());
 		u32 forever = u32(INFINITE());
 		bool alive = true;
-		i32 asked = WASAPI_NOTHING;
-		while (asked == WASAPI_NOTHING) {
+		while (true) {
 			bool isSignalled = i64(WaitForSingleObject(orders.wake, alive ? silence : forever)) == WAIT_OBJECT_0();
-			asked = orders.take();
-			if (asked == WASAPI_NOTHING && alive && !self.goesOn(isSignalled, source, sink, callback)) {
+			WasapiOrder? asked = orders.take();
+			if (asked != null) {
+				return asked;
+			}
+			if (alive && !self.goesOn(isSignalled, source, sink, callback)) {
 				alive = false;
 				lost.set(true, MemoryOrder.Release);
 			}
 		}
-		return asked;
+		return WasapiOrder(null, true);
 	}
 
 	/// Moves the blocks that are due, or returns `false` when the device is gone.
@@ -515,16 +517,11 @@ class WasapiClient {
 
 /// The thread of one stream.
 class WasapiWorker {
-	WasapiRequest request;
-	WasapiOrders orders = WasapiOrders();
-	MemoryRange<u16> priorityClass = UTF8.encodeUTF16UnitsNullTerminated("Pro Audio");
-	MemoryRange<u32> taskIndex = MemoryRange.allocate<u32>(1);
-	/// Set by the thread before its first answer.
-	DeviceFormat format = DeviceFormat();
-	bool isUrgent = false;
-	/// Set by the app before it asks for a start.
-	DeviceCallback? callback = null;
-	Atomic<bool> lost = Atomic<bool>(false);
+	const WasapiRequest request;
+	const WasapiOrders orders = WasapiOrders();
+	const MemoryRange<u16> priorityClass = UTF8.encodeUTF16UnitsNullTerminated("Pro Audio");
+	const MemoryRange<u32> taskIndex = MemoryRange.allocate<u32>(1);
+	const Atomic<bool> lost = Atomic<bool>(false);
 
 	WasapiWorker(WasapiRequest request) {
 		self.request = request;
@@ -536,7 +533,7 @@ class WasapiWorker {
 		try {
 			self.serve();
 		} catch (IError notOpened) {
-			self.orders.answer(notOpened);
+			self.orders.answer(WasapiAnswer(notOpened));
 		} finally {
 			apartment.leave();
 		}
@@ -551,33 +548,28 @@ class WasapiWorker {
 		}
 	}
 
+	/// Opens the stream and does what the app asks until it closes it. The device has stopped before the app gets its answer.
 	@send private void serve() {
 		WasapiClient client = WasapiClient(self.request, self.orders.wake);
 		AvrtTask? priority = self.raisePriority();
-		self.isUrgent = priority != null;
-		self.format = client.format;
-		self.orders.answer();
-		self.play(client);
-	}
-
-	/// Does what the app asks until it closes the stream. The device has stopped before the app gets its answer.
-	@send private void play(WasapiClient client) {
-		i32 asked = self.orders.awaitOrder();
-		while (asked != WASAPI_CLOSE) {
-			DeviceCallback? callback = self.callback;
-			if (asked != WASAPI_START || callback == null) {
-				self.orders.answer();
+		WasapiAnswer done = WasapiAnswer(null, client.format, priority != null);
+		self.orders.answer(done);
+		WasapiOrder asked = self.orders.awaitOrder();
+		while (!asked.isEnd) {
+			DeviceCallback? callback = asked.callback;
+			if (callback == null) {
+				self.orders.answer(done);
 				asked = self.orders.awaitOrder();
 				continue;
 			}
 			try {
 				client.start(callback);
 			} catch (IError refused) {
-				self.orders.answer(refused);
+				self.orders.answer(WasapiAnswer(refused));
 				asked = self.orders.awaitOrder();
 				continue;
 			}
-			self.orders.answer();
+			self.orders.answer(done);
 			asked = client.runUntilAsked(self.orders, callback, self.lost);
 			try {
 				client.stop();
@@ -592,11 +584,11 @@ class WasapiStream extends DeviceStream {
 	VoidTask thread;
 	bool isClosed = false;
 
-	WasapiStream(WasapiWorker worker, VoidTask thread) {
-		super(worker.format);
+	WasapiStream(WasapiWorker worker, VoidTask thread, WasapiAnswer opened) {
+		super(opened.format);
 		self.worker = worker;
 		self.thread = thread;
-		self.urgent.set(worker.isUrgent, MemoryOrder.Release);
+		self.urgent.set(opened.isUrgent, MemoryOrder.Release);
 	}
 
 	~WasapiStream() {
@@ -608,13 +600,12 @@ class WasapiStream extends DeviceStream {
 	}
 
 	public override void start(DeviceCallback callback) {
-		self.worker.callback = callback;
-		self.worker.orders.ask(WASAPI_START);
+		self.worker.orders.tell(WasapiOrder(callback));
 		self.worker.orders.awaitAnswer();
 	}
 
 	public override void stop() {
-		self.worker.orders.ask(WASAPI_STOP);
+		self.worker.orders.tell(WasapiOrder(null));
 		self.worker.orders.awaitAnswer();
 	}
 
@@ -625,10 +616,9 @@ class WasapiStream extends DeviceStream {
 		}
 		self.isClosed = true;
 		try {
-			self.worker.orders.ask(WASAPI_CLOSE);
+			self.worker.orders.tell(WasapiOrder(null, true));
 			self.thread.join();
 		} catch (IError deviceLost) {}
-		self.worker.orders.close();
 	}
 
 	@closes @noThrow public override void close() {
@@ -752,12 +742,10 @@ public class WasapiBackend implements IAudioDeviceBackend {
 			worker.run();
 		});
 		try {
-			worker.orders.awaitAnswer();
+			return WasapiStream(worker, thread, worker.orders.awaitAnswer());
 		} catch (IError notOpened) {
 			thread.join();
-			worker.orders.close();
 			throw notOpened;
 		}
-		return WasapiStream(worker, thread);
 	}
 }

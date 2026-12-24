@@ -775,7 +775,7 @@ class GapTests(unittest.TestCase):
         }
         calls = []
         for name, times in cycles.items():
-            calls.append(f'	begin = 0;\n	count = 0;\n	gaps.restart();')
+            calls.append(f'	begin = 0;\n	count = 0;\n	gaps = GapFinder();')
             for woke, ended, skipped in times:
                 calls.append(f"	begin += {5333 * (skipped + 1)};\n	count += gaps.startsGap(begin * 1000, 5333000, (begin + {woke}) * 1000, "
                              f"(begin + {ended}) * 1000, {str(skipped > 0).lower()}) ? 1 : 0;")
