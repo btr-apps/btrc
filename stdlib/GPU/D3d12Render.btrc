@@ -309,7 +309,7 @@ class D3d12Encoder {
 
 	private void setPushConstants(D3d12SubmitSlot slot, i64 at, u32 stageMask, PushPayload payload) {
 		i64 size = d3d12AlignUp(payload.length, D3D12_CONSTANT_ALIGNMENT);
-		D3d12Place place = slot.pushes.take(self.device, size, D3D12_CONSTANT_ALIGNMENT);
+		D3d12Place place = slot.pushes.take(self.submits.gpu.memory, size, D3D12_CONSTANT_ALIGNMENT);
 		ForeignWriteView? memory = place.buffer.mapped;
 		if (memory == null) {
 			throw StateError("Direct3D 12 upload memory is not mapped");

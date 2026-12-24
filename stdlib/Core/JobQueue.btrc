@@ -250,7 +250,7 @@ class JobSlots<T> implements IJobSource {
 		if (slot == NO_SLOT) {
 			return false;
 		}
-		Memory.initialize(self.values.start, slot, job);
+		Memory.put(self.values, self.values.start, slot, job);
 		self.setWord(slot, SCORE, score);
 		self.setWord(slot, ORDER, self.ends.add(ORDERS, 1, MemoryOrder.Relaxed));
 		self.setWord(slot, LANE, lane);

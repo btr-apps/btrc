@@ -194,7 +194,7 @@ abstract class KeyTable<K : IEquatable> {
 	/// Adds a key that `find` didn't find, for which there is room, and returns its index.
 	@noThrow @inline i64 insert(i64 slot, u64 hash, K key) {
 		i64 index = self.keyStorage.count;
-		Memory.initialize(self.keyStorage.start, index, key);
+		Memory.put(self.keyStorage, self.keyStorage.start, index, key);
 		self.keyStorage.count = index + 1;
 		self.changes += 1;
 		if (self.mask == 0) {
