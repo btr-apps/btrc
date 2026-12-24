@@ -3,7 +3,7 @@
 
 import BtrcDrive.Client;
 import Library.Commands.MCPServer;
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.Core.Data.{JSON, ParseError};
 import Library.System.Terminal;
 
@@ -40,7 +40,7 @@ public class MCPBridge {
 			return null;
 		}
 		for (i64 i = 0; i < raw.length; i += 1) {
-			if (!Ascii.isDigit(raw.byteAt(i))) {
+			if (!ASCII.isDigit(raw.byteAt(i))) {
 				return null;
 			}
 		}
@@ -153,7 +153,7 @@ public class MCPBridge {
 				return null;
 			}
 			u8 peek = self.rxData[self.rxPos];
-			if (Ascii.isSpace(peek)) {
+			if (ASCII.isSpace(peek)) {
 				self.rxPos += 1;
 				self.compactRx();
 				continue;
@@ -187,7 +187,7 @@ public class MCPBridge {
 				if (colon <= 0) {
 					throw FormatError("malformed MCP header line missing ':'");
 				}
-				string key = hdr.slice(0, colon).trim().toLowerAscii();
+				string key = hdr.slice(0, colon).trim().toLowerASCII();
 				if (key == "content-length") {
 					if (sawContentLength) {
 						throw FormatError("duplicate Content-Length header in MCP message");

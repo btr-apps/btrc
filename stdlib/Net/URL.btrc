@@ -1,6 +1,6 @@
 //! Strict RFC 3986 URL parser, relative resolver, serializer, percent-encoding, and query codec (pure-btrc).
 
-import Library.Core.Bytes.{Ascii, Hex};
+import Library.Core.Bytes.{ASCII, Hex};
 import Library.Net.IPAddr;
 
 const u8 ASCII_DEL = 0x7F;
@@ -32,7 +32,7 @@ public struct URL implements IFormattable {
 	}
 
 	static bool isUnreserved(u8 ch) {
-		return Ascii.isAlphaNum(ch) || ch == '-' || ch == '.' || ch == '_' || ch == '~';
+		return ASCII.isAlphaNum(ch) || ch == '-' || ch == '.' || ch == '_' || ch == '~';
 	}
 
 	static void rejectControlOrSpace(string input, string what) {
@@ -45,12 +45,12 @@ public struct URL implements IFormattable {
 	}
 
 	static bool isValidScheme(string s) {
-		if (s.isEmpty || !Ascii.isAlpha(s.byteAt(0))) {
+		if (s.isEmpty || !ASCII.isAlpha(s.byteAt(0))) {
 			return false;
 		}
 		for (i64 i = 1; i < s.length; i += 1) {
 			u8 ch = s.byteAt(i);
-			if (!Ascii.isAlphaNum(ch) && ch != '+' && ch != '-' && ch != '.') {
+			if (!ASCII.isAlphaNum(ch) && ch != '+' && ch != '-' && ch != '.') {
 				return false;
 			}
 		}
@@ -80,7 +80,7 @@ public struct URL implements IFormattable {
 			if (close < 0) {
 				throw FormatError("unterminated IPv6 literal in URL host");
 			}
-			string v6Lit = hostPort.slice(1, close).toLowerAscii();
+			string v6Lit = hostPort.slice(1, close).toLowerASCII();
 			if (IPv6Addr.tryParse(v6Lit) == null) {
 				throw FormatError(f"invalid IPv6 literal '[{v6Lit}]' in URL host");
 			}
@@ -100,7 +100,7 @@ public struct URL implements IFormattable {
 		} else {
 			i64 colon = hostPort.indexOf(":");
 			if (colon >= 0) {
-				host = hostPort.slice(0, colon).toLowerAscii();
+				host = hostPort.slice(0, colon).toLowerASCII();
 				string pStr = hostPort.slice(colon + 1, hostPort.length);
 				if (pStr.contains(":")) {
 					throw FormatError(f"unbracketed colon in URL host '{hostPort}'");
@@ -109,7 +109,7 @@ public struct URL implements IFormattable {
 					port = URL.requirePort(pStr);
 				}
 			} else {
-				host = hostPort.toLowerAscii();
+				host = hostPort.toLowerASCII();
 			}
 		}
 		return (userInfo, host, port);
@@ -149,7 +149,7 @@ public struct URL implements IFormattable {
 			if (!URL.isValidScheme(cand)) {
 				throw FormatError(f"invalid URL scheme '{cand}'");
 			}
-			scheme = cand.toLowerAscii();
+			scheme = cand.toLowerASCII();
 			rest = rest.slice(colon + 1, rest.length);
 		} else if (requireScheme) {
 			throw FormatError("URL missing scheme");
@@ -367,8 +367,8 @@ public struct URL implements IFormattable {
 				if (i + 2 >= n) {
 					throw FormatError("truncated percent-escape in URL");
 				}
-				i32 hi = Ascii.hexNibble(value.byteAt(i + 1));
-				i32 lo = Ascii.hexNibble(value.byteAt(i + 2));
+				i32 hi = ASCII.hexNibble(value.byteAt(i + 1));
+				i32 lo = ASCII.hexNibble(value.byteAt(i + 2));
 				if (hi < 0 || lo < 0) {
 					throw FormatError("invalid hex digit in percent-escape");
 				}

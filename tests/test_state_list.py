@@ -28,7 +28,7 @@ void main() {
 	selection.setAll<string>([keys[3], keys[1]]);
 	plain.insert(0, "x");
 	Console.print(f"inserted: {all(plain)}, d is at {plain.placeOf(keys[3])}, first selected {plain.first(selection) || "none"}");
-	plain.change(selection, (each) => each.toUpperAscii());
+	plain.change(selection, (each) => each.toUpperASCII());
 	Console.print(f"changed: {all(plain)}");
 	plain.move(selection, 6);
 	Console.print(f"moved to the end: {all(plain)}");
@@ -56,7 +56,7 @@ void main() {
 	commands.action("song.last", "Move to End", () => { songs.move(chosen, songs.length); });
 	commands.action("song.add", "Add", () => { songs.add("z"); });
 	commands.action("song.loud", "Loud", () => {
-		songs.change(chosen, (song) => song.toUpperAscii());
+		songs.change(chosen, (song) => song.toUpperASCII());
 		songs.remove(chosen);
 	});
 	commands.execute("song.remove");
