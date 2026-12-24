@@ -171,20 +171,6 @@ class Program(Embedded, Stages):
         return {"label": label, "path": files[0] if files else None, "files": files,
                 "digest": digest(b"".join(made.values()))}
 
-    def encoded(self, text: str) -> dict[str, bytes]:
-        """The files of a text for this target, by what comes after the module's name."""
-        try:
-            return expansion.encode(self.target, text) if self.target.format else {"": text.encode()}
-        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as err:
-            raise BuildError("E0900", f"{self.target.name} encoder failed: {err}") from None
-
-    def unsupported(self, path: str, declarations: list, err: expansion.Unsupported):
-        """The errors at the entry point that does what its target can't."""
-        [parsed], [entry, what] = (yield [("parse", path)]), err.args
-        return self.format_diags(path, parsed, [
-            (label, n, 0, "E0143", f"target '{self.target.name}' doesn't support {what}")
-            for label, n, *_ in declarations if label == entry])
-
     def resolve_lines(self, path: str, decls: list[tuple[str, int]], made: list[dict]):
         """Resolves a declaration's own markers: `\x00L<tok>\x00` into the target's line directive, and
         `\x00N<tok>\x00` into the number of the line that the token is on."""
@@ -343,7 +329,8 @@ class Program(Embedded, Stages):
         try:
             return self.generate(module, text, module)
         except expansion.Unsupported as err:
-            return {"label": module, "path": None, "diagnostics": (yield from self.unsupported(path, declarations, err))}
+            told = yield from self.unsupported(path, declarations, err)
+            return {"label": module, "path": None, "diagnostics": told}
 
     def object(self, path: str):
         return (yield from self.compile(("text", path), "objects"))
