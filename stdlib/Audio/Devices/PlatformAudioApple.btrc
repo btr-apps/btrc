@@ -1,0 +1,14 @@
+//! PlatformAudio on macOS, iOS and iPadOS.
+
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.CoreAudioBackend;
+
+/// Kind of the backend that `createPlatformAudioBackend` returns.
+@inline @realtime AudioBackendKind platformAudioBackendKind() {
+	return AudioBackendKind.CoreAudio;
+}
+
+/// The system's own audio backend.
+IAudioDeviceBackend createPlatformAudioBackend() {
+	return CoreAudioBackend();
+}

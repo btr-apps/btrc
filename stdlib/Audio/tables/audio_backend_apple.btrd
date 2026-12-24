@@ -1,4 +1,0 @@
-//! Apple (`macos`, `ios`, `ipados`) OS audio backend dispatch shim (`CoreAudioBackend`).
-
-@render("file", body = "//! Generated Apple audio backend dispatch shim. Do not edit.\n\nimport Library.Audio.Devices.AudioDevice;\nimport Library.Audio.Devices.CoreAudioBackend;\n\n@inline @realtime AudioBackendKind platformAudioBackendKind() {{ return AudioBackendKind.CoreAudio; }}\nIAudioDeviceBackend createPlatformAudioBackend() {{ return CoreAudioBackend(); }}\n")
-render file;

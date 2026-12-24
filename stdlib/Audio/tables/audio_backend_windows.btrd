@@ -1,4 +1,0 @@
-//! Windows (`windows`) OS audio backend dispatch shim (`WasapiBackend`).
-
-@render("file", body = "//! Generated Windows audio backend dispatch shim. Do not edit.\n\nimport Library.Audio.Devices.AudioDevice;\nimport Library.Audio.Devices.WasapiBackend;\n\n@inline @realtime AudioBackendKind platformAudioBackendKind() {{ return AudioBackendKind.Wasapi; }}\nIAudioDeviceBackend createPlatformAudioBackend() {{ return WasapiBackend(); }}\n")
-render file;

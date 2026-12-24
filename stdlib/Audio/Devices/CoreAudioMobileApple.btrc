@@ -1,16 +1,18 @@
-//! iOS / iPadOS audio hardware query and stream endpoint selection over the shared `AVAudioSession`.
+//! CoreAudioPlatform on iOS and iPadOS: the current route of the shared `AVAudioSession`, and what a stream opens with.
 
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.CoreAudioConstants;
 import Library.Audio.Devices.CoreAudioEndpoint;
 import Library.Audio.Devices.RawAppleMobileAudio;
+import Library.Audio.Devices.RawAudioUnit;
+import Library.Core.Bytes.CodecOps;
 
 string sessionDeviceKey() {
 	return "avaudiosession:default";
 }
 
 /// Lists the shared session's current route as one device with its live rate, buffer size and channels.
-Vector<AudioDeviceInfo> coreAudioEnumerateDevices() {
+Vector<AudioDeviceInfo> coreAudioDevices() {
 	Vector<AudioDeviceInfo> result = Vector<AudioDeviceInfo>();
 	CaRef? session = AVAudioSession_sharedInstance();
 	if (session == null) {
@@ -26,18 +28,45 @@ Vector<AudioDeviceInfo> coreAudioEnumerateDevices() {
 	return result;
 }
 
+/// A number that differs once the route has another rate, buffer size or channel count. The session shows a new route
+/// that has the same ones as the same device.
+i64 coreAudioDeviceVersion() {
+	u64 hash = 0;
+	for d in coreAudioDevices() {
+		hash = Math.f64ToBits(d.nominalSampleRate) ^ u64(d.preferredBufferFrames) << 16 ^ u64(d.inputChannels) << 8 ^ u64(d.outputChannels);
+	}
+	return i64(hash >> 1);
+}
+
+/// Whether the system stopped a running stream, which it does for a phone call and when its audio server restarts.
+bool coreAudioStreamLost(AudioUnitHandle unit, CoreAudioEndpoint endpoint, bool isInput, bool isRunning) {
+	if (!isRunning) {
+		return false;
+	}
+	MemoryRange<u8> raw = MemoryRange.allocate<u8>(4);
+	try {
+		AudioUnitGetProperty(unit, kAudioOutputUnitProperty_IsRunning(), kAudioUnitScope_Global(), 0, raw);
+	} catch (IError serverRestarted) {
+		return true;
+	}
+	return CodecOps.readU32LE(raw, 0) == 0;
+}
+
 /// Resolves `config` against the session's current route. The remote I/O unit converts between sample rates.
 ///
 /// The app owns the session's category and preferred buffer duration, so the buffer size is the session's own.
-CoreAudioEndpoint coreAudioResolveEndpoint(AudioStreamConfig config, bool isInput) {
+CoreAudioEndpoint coreAudioEndpoint(AudioStreamConfig config, bool isInput) {
 	if (config.deviceId != "" && config.deviceId != sessionDeviceKey()) {
 		throw InvalidArgumentError(f"CoreAudio: no audio device '{config.deviceId}'");
 	}
-	for d in coreAudioEnumerateDevices() {
+	CaRef? session = AVAudioSession_sharedInstance();
+	f64 seconds = session == null ? 0.0 : (isInput ? AVAudioSession_inputLatency(session) : AVAudioSession_outputLatency(session));
+	for d in coreAudioDevices() {
 		i32 available = isInput ? d.inputChannels : d.outputChannels;
 		i32 wanted = isInput ? config.inputChannels : config.outputChannels;
 		f64 rate = config.sampleRate > 0.0 ? config.sampleRate : d.nominalSampleRate;
-		return CoreAudioEndpoint(kAudioUnitSubType_RemoteIO(), 0, available > 0 && wanted > 0 ? wanted : available, rate, d.preferredBufferFrames);
+		i64 hardware = i64(Math.round(Math.max(seconds, 0.0) * rate));
+		return CoreAudioEndpoint(kAudioUnitSubType_RemoteIO(), 0, available > 0 && wanted > 0 ? wanted : available, rate, d.preferredBufferFrames, hardware, hardware + d.preferredBufferFrames);
 	}
 	throw StateError("CoreAudio: no shared AVAudioSession");
 }

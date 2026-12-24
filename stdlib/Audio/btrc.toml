@@ -21,59 +21,44 @@ os = ["macos", "ios", "ipados"]
 schema = ["tables/coreaudio_constants.btrd"]
 template = "tables/coreaudio_constants_emit.btrd"
 
-[[generate]]
-module = "Library.Audio.Devices.CoreAudioPlatform"
-os = ["macos"]
-schema = ["tables/audio_backend_marker.btrd"]
-template = "tables/coreaudio_platform_mac.btrd"
-
-[[generate]]
-module = "Library.Audio.Devices.CoreAudioPlatform"
-os = ["ios", "ipados"]
-schema = ["tables/audio_backend_marker.btrd"]
-template = "tables/coreaudio_platform_mobile.btrd"
-
-[[generate]]
+[[platform.modules]]
 module = "Library.Audio.Devices.PlatformAudio"
 os = ["macos", "ios", "ipados"]
-schema = ["tables/audio_backend_marker.btrd"]
-template = "tables/audio_backend_apple.btrd"
+file = "Devices/PlatformAudioApple.btrc"
 
-[[generate]]
+[[platform.modules]]
 module = "Library.Audio.Devices.PlatformAudio"
 os = ["linux"]
-schema = ["tables/audio_backend_marker.btrd"]
-template = "tables/audio_backend_linux.btrd"
+file = "Devices/PlatformAudioLinux.btrc"
 
-[[generate]]
+[[platform.modules]]
 module = "Library.Audio.Devices.PlatformAudio"
 os = ["windows"]
-schema = ["tables/audio_backend_marker.btrd"]
-template = "tables/audio_backend_windows.btrd"
+file = "Devices/PlatformAudioWindows.btrc"
 
-[[generate]]
+[[platform.modules]]
 module = "Library.Audio.Devices.PlatformAudio"
 os = ["android"]
-schema = ["tables/audio_backend_marker.btrd"]
-template = "tables/audio_backend_android.btrd"
+file = "Devices/PlatformAudioAndroid.btrc"
 
-[[generate]]
+[[platform.modules]]
 module = "Library.Audio.Devices.PlatformAudio"
 os = ["web"]
-schema = ["tables/audio_backend_marker.btrd"]
-template = "tables/audio_backend_web.btrd"
+file = "Devices/PlatformAudioWeb.btrc"
+
+[[platform.modules]]
+module = "Library.Audio.Devices.CoreAudioPlatform"
+os = ["macos"]
+file = "Devices/CoreAudioHalMac.btrc"
+
+[[platform.modules]]
+module = "Library.Audio.Devices.CoreAudioPlatform"
+os = ["ios", "ipados"]
+file = "Devices/CoreAudioMobileApple.btrc"
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados"]
-modules = ["Devices/CoreAudioBackend.btrc", "Devices/CoreAudioEndpoint.btrc"]
-
-[[platform.modules]]
-os = ["macos"]
-modules = ["Devices/CoreAudioHalMac.btrc"]
-
-[[platform.modules]]
-os = ["ios", "ipados"]
-modules = ["Devices/CoreAudioMobileApple.btrc"]
+modules = ["Devices/AppleAudioClock.btrc", "Devices/CoreAudioBackend.btrc", "Devices/CoreAudioEndpoint.btrc"]
 
 [[platform.modules]]
 os = ["linux"]
@@ -87,11 +72,28 @@ modules = ["Devices/WasapiBackend.btrc"]
 os = ["android"]
 modules = ["Devices/AAudioBackend.btrc"]
 
-[[platform.modules]]
-os = ["web"]
-modules = ["Devices/WebAudioBackend.btrc"]
-
 # --- Apple CoreAudio / AudioToolbox (`macos`, `ios`, `ipados`) ---
+
+[[native.bindings]]
+module = "Library.Audio.Devices.RawAppleClock"
+os = ["macos", "ios", "ipados"]
+conventions = "coreaudio"
+conventions-file = "Devices/coreaudio.btrd"
+sdk-header = ["mach/mach_time.h", "time.h"]
+symbols = ["mach_timebase_info", "clock_gettime_nsec_np", "CLOCK_MONOTONIC", "CLOCK_UPTIME_RAW"]
+
+[native.bindings.overrides.clock_gettime_nsec_np]
+realtime = true
+
+[[native.bindings.records]]
+name = "MachTimebase"
+c-type = "struct mach_timebase_info"
+handle-pattern = "^mach_timebase_info_t$"
+handle-c-type = "mach_timebase_info_t"
+fields = [
+	{ name = "numer", btrc = "numerator", type = "u32", read-only = true },
+	{ name = "denom", btrc = "denominator", type = "u32", read-only = true },
+]
 
 [[native.bindings]]
 module = "Library.Audio.Devices.RawAudioUnit"
@@ -110,7 +112,7 @@ sdk-header = [
 symbols = [
 	"CFDataCreate", "CFDataGetBytePtr",
 	"AudioComponentFindNext", "AudioComponentInstanceNew", "AudioComponentInstanceDispose",
-	"AudioUnitInitialize", "AudioUnitUninitialize", "AudioUnitSetProperty",
+	"AudioUnitInitialize", "AudioUnitUninitialize", "AudioUnitSetProperty", "AudioUnitGetProperty",
 	"AudioUnitRender", "AudioOutputUnitStart", "AudioOutputUnitStop",
 ]
 
@@ -123,10 +125,13 @@ result = "view:ForeignReadView"
 [native.bindings.overrides.AudioComponentInstanceNew]
 parameters = { arg1 = "out" }
 
+[native.bindings.overrides.AudioUnitGetProperty]
+parameters = { arg4 = "inout_buffer:arg5" }
+
 [native.bindings.overrides.AudioUnitRender]
 status = "none"
 realtime = true
-parameters = { arg1 = "view:ForeignWriteView", arg2 = "view:ForeignReadView", arg5 = "view:AudioBufferListRecView" }
+parameters = { arg1 = "view:ForeignWriteView", arg2 = "view:AudioTimeStampRecView", arg5 = "view:AudioBufferListRecView" }
 
 [[native.bindings.records]]
 name = "AudioComponentDesc"
@@ -137,6 +142,16 @@ fields = [
 	{ name = "componentManufacturer", btrc = "componentManufacturer", type = "u32", c-type = "OSType" },
 	{ name = "componentFlags", btrc = "componentFlags", type = "u32", c-type = "UInt32" },
 	{ name = "componentFlagsMask", btrc = "componentFlagsMask", type = "u32", c-type = "UInt32" },
+]
+
+[[native.bindings.records]]
+name = "AudioTimeStampRec"
+c-type = "AudioTimeStamp"
+alloc = false
+view = true
+fields = [
+	{ name = "mHostTime", btrc = "hostTime", type = "u64", read-only = true },
+	{ name = "mFlags", btrc = "flags", type = "u32", read-only = true },
 ]
 
 [[native.bindings.records]]
@@ -176,7 +191,7 @@ realtime = true
 params = [
 	{ name = "inRefCon", c-type = "void *", role = "context" },
 	{ name = "ioActionFlags", c-type = "AudioUnitRenderActionFlags *", role = "view", view = "ForeignWriteView" },
-	{ name = "inTimeStamp", c-type = "const AudioTimeStamp *", role = "view", view = "ForeignReadView" },
+	{ name = "inTimeStamp", c-type = "const AudioTimeStamp *", role = "view", view = "AudioTimeStampRecView" },
 	{ name = "inBusNumber", c-type = "UInt32", type = "u32" },
 	{ name = "inNumberFrames", c-type = "UInt32", type = "u32" },
 	{ name = "ioData", c-type = "AudioBufferList *", role = "view", view = "AudioBufferListRecView" },
@@ -251,6 +266,8 @@ symbols = [
 	"AVAudioSession.sharedInstance",
 	"AVAudioSession.sampleRate",
 	"AVAudioSession.IOBufferDuration",
+	"AVAudioSession.inputLatency",
+	"AVAudioSession.outputLatency",
 	"AVAudioSession.outputNumberOfChannels",
 	"AVAudioSession.inputNumberOfChannels",
 ]
@@ -869,20 +886,4 @@ params = [
 ]
 calls = [
 	{ symbol = "AAudioStreamBuilder_setDataCallback", fn = "callback", ctx = "userData", fn-c-type = "AAudioStream_dataCallback" },
-]
-
-# --- Web Audio API (`web`) ---
-
-[[native.bindings]]
-module = "Library.Audio.Devices.RawWebAudio"
-os = ["web"]
-conventions = "web"
-idl = ["tables/webaudio.webidl"]
-symbols = [
-	"WebAudioHost.createContext", "WebAudioHost.createWorkletNode", "AudioDestinationNode.maxChannelCount",
-	"MessagePort.postMessage", "AudioWorklet.addModule", "AudioWorkletNode.port",
-	"AudioWorkletNode.connect", "AudioWorkletNode.disconnect", "AudioContext.sampleRate",
-	"AudioContext.baseLatency", "AudioContext.outputLatency", "AudioContext.destination",
-	"AudioContext.audioWorklet", "AudioContext.state", "AudioContext.resume",
-	"AudioContext.suspend", "AudioContext.close",
 ]

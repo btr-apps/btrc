@@ -1,0 +1,88 @@
+//! StreamProgress: what the audio thread of a stream tells the other threads, without a lock on either side.
+
+import Library.Audio.Devices.AudioDevice;
+import Library.Core.Atomic;
+
+/// Counts and times of one stream. Its audio thread writes them, any thread reads them.
+public class StreamProgress {
+	private Atomic<i64> blocks = Atomic<i64>(0);
+	private Atomic<i64> frames = Atomic<i64>(0);
+	private Atomic<i64> misses = Atomic<i64>(0);
+	private Atomic<i64> latency = Atomic<i64>(0);
+	private Atomic<bool> lost = Atomic<bool>(false);
+	// Odd while the audio thread writes the two halves of the time.
+	private Atomic<i64> timeVersion = Atomic<i64>(0);
+	private Atomic<i64> timeFrame = Atomic<i64>(0);
+	private Atomic<i64> timeNanoseconds = Atomic<i64>(0);
+
+	public StreamProgress() {}
+
+	/// Blocks the callback has handled.
+	@inline @dsp @range(min = 0) public i64 blockCount { get {
+		i64 v = self.blocks.get(MemoryOrder.Acquire);
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Frames the callback has handled, which is the number of the next block's first frame.
+	@inline @dsp @range(min = 0) public i64 frameCount { get {
+		i64 v = self.frames.get(MemoryOrder.Acquire);
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Blocks that came too late, were cut short or were lost.
+	@inline @dsp @range(min = 0) public i64 missCount { get {
+		i64 v = self.misses.get(MemoryOrder.Acquire);
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Frames between the callback and the speaker or the microphone.
+	@inline @dsp @range(min = 0) public i64 latencyFrames { get {
+		i64 v = self.latency.get(MemoryOrder.Acquire);
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Whether the device went away.
+	@inline @dsp public bool hasFailed { get => self.lost.get(MemoryOrder.Acquire); }
+
+	/// Counts one block of `count` frames.
+	@inline @dsp public void finishBlock(i64 count) {
+		self.frames.add(count, MemoryOrder.Release);
+		self.blocks.add(1, MemoryOrder.Release);
+	}
+
+	/// Counts one block that was late, cut short or lost.
+	@inline @dsp public void miss() {
+		self.misses.add(1, MemoryOrder.Relaxed);
+	}
+
+	/// Sets the frames between the callback and the speaker or the microphone.
+	@inline @dsp public void setLatency(i64 count) {
+		self.latency.set(count, MemoryOrder.Release);
+	}
+
+	/// Marks the device as gone. The stream never runs again.
+	@inline @dsp public void fail() {
+		self.lost.set(true, MemoryOrder.Release);
+	}
+
+	/// Says that `frame` passes the speaker or the microphone at `nanoseconds`. Only the audio thread calls this.
+	@inline @dsp public void setTime(i64 frame, i64 nanoseconds) {
+		self.timeVersion.add(1, MemoryOrder.SequentiallyConsistent);
+		self.timeFrame.set(frame, MemoryOrder.SequentiallyConsistent);
+		self.timeNanoseconds.set(nanoseconds, MemoryOrder.SequentiallyConsistent);
+		self.timeVersion.add(1, MemoryOrder.SequentiallyConsistent);
+	}
+
+	/// The latest time. It reads again when the audio thread wrote in between, so the two numbers belong together.
+	public AudioStreamTime time() {
+		while (true) {
+			i64 version = self.timeVersion.get(MemoryOrder.SequentiallyConsistent);
+			i64 frame = self.timeFrame.get(MemoryOrder.SequentiallyConsistent);
+			i64 nanoseconds = self.timeNanoseconds.get(MemoryOrder.SequentiallyConsistent);
+			if ((version & 1) == 0 && self.timeVersion.get(MemoryOrder.SequentiallyConsistent) == version) {
+				return AudioStreamTime(frame, nanoseconds);
+			}
+		}
+		return AudioStreamTime();
+	}
+}

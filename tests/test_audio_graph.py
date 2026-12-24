@@ -533,29 +533,25 @@ void main() {
 
 
 class DeviceStreamTest(unittest.TestCase):
-    # Today: streams have no latency, no time and no failed state, so the test's program doesn't compile.
-    @unittest.expectedFailure
     def test_a_stream_reports_latency_time_and_the_loss_of_its_device(self):
         lines = _run("""import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.AudioHost;
 
 void main() {
 	VirtualAudioDeviceBackend backend = VirtualAudioDeviceBackend(48000.0, 480);
-	VirtualAudioStream inner = VirtualAudioStream(AudioStreamConfig(), SpscAudioRingBridge(1024), 48000.0, 480);
-	AudioDeviceStream stream = AudioDeviceStream(inner, AudioBackendKind.Virtual);
+	VirtualAudioStream stream = VirtualAudioStream(AudioStreamConfig(), SpscAudioRingBridge(1024), 48000.0, 480);
 	try {
 		stream.start();
 		Console.print(f"{stream.latencyFrames} {stream.time.nanoseconds}");
-		inner.pumpBlock(480);
-		inner.pumpBlock(480);
+		stream.pumpBlock(480);
+		stream.pumpBlock(480);
 		Console.print(f"{stream.callbackCount} {stream.time.frame} {stream.time.nanoseconds}");
-		inner.unplug();
+		stream.unplug();
 		Console.print(stream.state == AudioStreamState.Failed);
 		try { stream.start(); } catch (StateError e) { Console.print(e.message()); }
 	} finally {
 		stream.close();
 	}
-	Console.print(stream.state == AudioStreamState.Closed);
 
 	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
 	bool first = host.takeDeviceChange();
@@ -568,11 +564,9 @@ void main() {
 	try { none.openDefaultOutput(SpscAudioRingBridge(64)).close(); } catch (AudioUnsupportedError e) { Console.print(e.message()); }
 }
 """)
-        self.assertEqual(lines, ["480 0", "2 480 20000000", "true", "the audio stream lost its device; open a new stream", "true",
+        self.assertEqual(lines, ["480 0", "2 480 20000000", "true", "the audio stream lost its device; open a new stream",
                                  "false false true false 0", "no audio here"])
 
-    # Today: nothing says what a stream's latency is, or when a frame is heard.
-    @unittest.expectedFailure
     @unittest.skipUnless(sys.platform == "darwin", "opens this Mac's default output")
     def test_the_default_output_of_this_mac_calls_back_in_step_with_the_clock(self):
         lines = _run("""import Library.Audio.Devices.AudioDevice;

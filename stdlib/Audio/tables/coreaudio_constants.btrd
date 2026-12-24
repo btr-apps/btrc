@@ -65,3 +65,15 @@ row halPropSampleRate;
 row halPropBufFrames;
 @row("caConst", ident = "kAudioDevicePropertyStreamConfiguration", value = "1936482681")
 row halPropStreamCfg;
+@row("caConst", ident = "kAudioDevicePropertyDeviceIsAlive", value = "1818850926")
+row halPropAlive;
+@row("caConst", ident = "kAudioDevicePropertyLatency", value = "1819569763")
+row halPropLatency;
+@row("caConst", ident = "kAudioDevicePropertySafetyOffset", value = "1935763060")
+row halPropSafety;
+@row("caConst", ident = "kAudioDevicePropertyStreams", value = "1937009955")
+row halPropStreams;
+@row("caConst", ident = "kAudioOutputUnitProperty_IsRunning", value = "2001")
+row auPropRunning;
+@row("caConst", ident = "kAudioTimeStampHostTimeValid", value = "2")
+row timeHostValid;

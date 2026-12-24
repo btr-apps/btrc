@@ -1,4 +1,0 @@
-//! Linux (`linux`) OS audio backend dispatch shim (`PipeWireBackend` with ALSA fallback).
-
-@render("file", body = "//! Generated Linux audio backend dispatch shim. Do not edit.\n\nimport Library.Audio.Devices.AudioDevice;\nimport Library.Audio.Devices.PipeWireBackend;\n\n@inline @realtime AudioBackendKind platformAudioBackendKind() {{ return AudioBackendKind.PipeWire; }}\nIAudioDeviceBackend createPlatformAudioBackend() {{ return PipeWireBackend(); }}\n")
-render file;

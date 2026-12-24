@@ -1,0 +1,27 @@
+//! AppleAudioClock: turns the host times of CoreAudio into times on the system's monotonic clock.
+
+import Library.Audio.Devices.RawAppleClock;
+
+/// Converts host times. It asks the system for the length of a host tick once, when it is made.
+class AppleAudioClock {
+	i64 numerator;
+	i64 denominator;
+
+	public AppleAudioClock() {
+		MachTimebase timebase = MachTimebase();
+		mach_timebase_info(timebase);
+		self.numerator = i64(timebase.numerator());
+		self.denominator = Math.max(i64(timebase.denominator()), 1);
+	}
+
+	/// The monotonic time of `hostTime`, which stops while the machine sleeps where the monotonic clock goes on.
+	@realtime @noThrow public i64 monotonic(u64 hostTime) {
+		i64 divisor = self.denominator;
+		if (divisor < 1) {
+			return 0;
+		}
+		i64 nanoseconds = i64(hostTime) * self.numerator / divisor;
+		i64 asleep = i64(clock_gettime_nsec_np(i32(CLOCK_MONOTONIC()))) - i64(clock_gettime_nsec_np(i32(CLOCK_UPTIME_RAW())));
+		return nanoseconds + asleep;
+	}
+}

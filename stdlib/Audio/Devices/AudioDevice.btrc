@@ -1,11 +1,11 @@
-//! Portable cross-platform Audio I/O contracts, `@dsp` render callbacks, lock-free SPSC ring bridge,
-//! `@closes` `IAudioStream` / `AudioDeviceStream`, `IAudioDeviceBackend`, and `VirtualAudioDeviceBackend`.
+//! Audio devices for every system: what a backend and a stream offer, the callback an app writes, a wait-free ring
+//! for apps that fill the output from another thread, and an in-memory backend for tests.
 //!
-//! Never hardcodes sample rates or buffer sizes: every hardware backend queries nominal sample rate,
-//! channel counts, and preferred buffer frames from the OS audio stack at runtime.
+//! Sample rates, channel counts and buffer sizes come from the device at run time.
 
 import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.SignalGraph;
+import Library.Audio.Devices.StreamProgress;
 import Library.Core.Pools.SpscRing;
 
 /// Native OS or virtual audio backend kind.
@@ -14,8 +14,15 @@ public enum AudioBackendKind : u8 { CoreAudio = 0, PipeWire = 1, Alsa = 2, Wasap
 /// Direction of an opened audio device stream.
 public enum AudioStreamDirection : u8 { Output = 0, Input = 1, Duplex = 2 }
 
-/// Runtime lifecycle state of an audio stream.
-public enum AudioStreamState : u8 { Stopped = 0, Running = 1, Closed = 2 }
+/// What a stream is doing. A `Failed` stream lost its device and never runs again: close it and open a new one.
+public enum AudioStreamState : u8 { Stopped = 0, Running = 1, Closed = 2, Failed = 3 }
+
+/// Thrown when this system can't do what was asked of its audio devices.
+public class AudioUnsupportedError extends StateError {
+	public AudioUnsupportedError(string text) {
+		super(text);
+	}
+}
 
 /// Runtime-queried metadata for one OS or virtual audio endpoint.
 public class AudioDeviceInfo {
@@ -283,15 +290,34 @@ public class SpscAudioRingBridge implements IAudioRenderCallback {
 	}
 }
 
-/// Owned, deterministically closed (`@closes`) live OS or virtual audio stream handle.
+/// One frame of a stream and the moment it passes the speaker or the microphone.
+public struct AudioStreamTime {
+	/// Counted from the first frame of the stream.
+	public i64 frame = 0;
+	/// On the system's monotonic clock; zero while the device hasn't reported a time.
+	public i64 nanoseconds = 0;
+
+	@inline @noThrow public AudioStreamTime(i64 frame = 0, i64 nanoseconds = 0) {
+		self.frame = frame;
+		self.nanoseconds = nanoseconds;
+	}
+}
+
+/// One open stream of an audio device.
 public interface IAudioStream {
-	@realtime AudioStreamState state { get; }
+	/// Asks the device on some systems, so call it from the thread that starts and stops the stream.
+	AudioStreamState state { get; }
 	@realtime f64 sampleRate { get; }
 	@realtime @range(min = 0) i64 bufferFrames { get; }
 	@realtime @range(min = 0) i32 inputChannels { get; }
 	@realtime @range(min = 0) i32 outputChannels { get; }
 	@realtime @range(min = 0) i64 callbackCount { get; }
 	@realtime @range(min = 0) i64 xrunCount { get; }
+	/// Frames between the callback and the speaker or the microphone, both ways for a duplex stream.
+	@realtime @range(min = 0) i64 latencyFrames { get; }
+	/// A recent frame and when it passes the speaker or the microphone. With the sample rate it gives the time of
+	/// any frame, for example to keep a picture in step with the sound.
+	AudioStreamTime time { get; }
 
 	/// Starts real-time audio processing on this stream.
 	void start();
@@ -301,6 +327,117 @@ public interface IAudioStream {
 
 	/// Stops and releases all OS stream handles and pinned callbacks (`@closes @noThrow`).
 	@closes @noThrow void close();
+}
+
+/// Format a stream runs with.
+public struct AudioStreamFormat {
+	public f64 sampleRate = 0.0;
+	public i64 bufferFrames = 0;
+	public i32 inputChannels = 0;
+	public i32 outputChannels = 0;
+
+	public AudioStreamFormat(f64 sampleRate, i64 bufferFrames, i32 inputChannels, i32 outputChannels) {
+		self.sampleRate = sampleRate;
+		self.bufferFrames = bufferFrames;
+		self.inputChannels = inputChannels;
+		self.outputChannels = outputChannels;
+	}
+
+	/// Format of a stream with `channels` channels in one direction.
+	public static AudioStreamFormat oneWay(bool isInput, i32 channels, f64 sampleRate, i64 bufferFrames) {
+		return AudioStreamFormat(sampleRate, bufferFrames, isInput ? channels : 0, isInput ? 0 : channels);
+	}
+}
+
+/// What the streams of every backend have in common. A backend overrides the three `Device` methods.
+public class DeviceStream implements IAudioStream {
+	AudioStreamFormat format;
+	StreamProgress progress;
+	AudioStreamState curState = AudioStreamState.Stopped;
+
+	DeviceStream(AudioStreamFormat format, StreamProgress progress) {
+		self.format = format;
+		self.progress = progress;
+	}
+
+	~DeviceStream() {
+		self.dispose();
+	}
+
+	public AudioStreamState state { get {
+		if (self.curState != AudioStreamState.Closed && self.deviceIsLost()) {
+			return AudioStreamState.Failed;
+		}
+		return self.curState;
+	} }
+	@inline @realtime public f64 sampleRate { get => self.format.sampleRate; }
+	@inline @realtime @range(min = 0) public i64 bufferFrames { get {
+		i64 v = self.format.bufferFrames;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i32 inputChannels { get {
+		i32 v = self.format.inputChannels;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i32 outputChannels { get {
+		i32 v = self.format.outputChannels;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 callbackCount { get => self.progress.blockCount; }
+	@inline @realtime @range(min = 0) public i64 xrunCount { get => self.progress.missCount; }
+	@inline @realtime @range(min = 0) public i64 latencyFrames { get => self.progress.latencyFrames; }
+	public AudioStreamTime time { get => self.progress.time(); }
+
+	/// Whether the device went away.
+	bool deviceIsLost() {
+		return self.progress.hasFailed;
+	}
+
+	/// Starts the device's callbacks.
+	void startDevice() {}
+
+	/// Ends the device's callbacks and returns after the last one.
+	void stopDevice() {}
+
+	/// Ends the callbacks if they run, then frees everything of the system's, the callback last.
+	@noThrow void releaseDevice(bool isRunning) {}
+
+	private void requireOpen() {
+		if (self.curState == AudioStreamState.Closed) {
+			throw StateError("the audio stream is closed");
+		}
+	}
+
+	public void start() {
+		self.requireOpen();
+		if (self.deviceIsLost()) {
+			throw StateError("the audio stream lost its device; open a new stream");
+		}
+		if (self.curState != AudioStreamState.Running) {
+			self.startDevice();
+			self.curState = AudioStreamState.Running;
+		}
+	}
+
+	public void stop() {
+		self.requireOpen();
+		if (self.curState == AudioStreamState.Running) {
+			self.curState = AudioStreamState.Stopped;
+			self.stopDevice();
+		}
+	}
+
+	@noThrow private void dispose() {
+		if (self.curState != AudioStreamState.Closed) {
+			bool wasRunning = self.curState == AudioStreamState.Running;
+			self.curState = AudioStreamState.Closed;
+			self.releaseDevice(wasRunning);
+		}
+	}
+
+	@closes @noThrow public void close() {
+		self.dispose();
+	}
 }
 
 /// Owned `@closes` wrapper around any `IAudioStream` with guaranteed destructor cleanup.
@@ -319,25 +456,21 @@ public class AudioDeviceStream {
 	}
 
 	@inline @realtime public AudioBackendKind backend { get => self.backendVal; }
-	@inline @realtime public AudioStreamState state { get => self.disposed ? AudioStreamState.Closed : self.inner.state; }
+	public AudioStreamState state { get => self.inner.state; }
 	@inline @realtime public f64 sampleRate { get => self.inner.sampleRate; }
 	@inline @realtime @range(min = 0) public i64 bufferFrames { get => self.inner.bufferFrames; }
 	@inline @realtime @range(min = 0) public i32 inputChannels { get => self.inner.inputChannels; }
 	@inline @realtime @range(min = 0) public i32 outputChannels { get => self.inner.outputChannels; }
 	@inline @realtime @range(min = 0) public i64 callbackCount { get => self.inner.callbackCount; }
 	@inline @realtime @range(min = 0) public i64 xrunCount { get => self.inner.xrunCount; }
+	@inline @realtime @range(min = 0) public i64 latencyFrames { get => self.inner.latencyFrames; }
+	public AudioStreamTime time { get => self.inner.time; }
 
 	public void start() {
-		if (self.disposed) {
-			throw StateError("AudioDeviceStream is closed");
-		}
 		self.inner.start();
 	}
 
 	public void stop() {
-		if (self.disposed) {
-			throw StateError("AudioDeviceStream is closed");
-		}
 		self.inner.stop();
 	}
 
@@ -367,8 +500,61 @@ public interface IAudioDeviceBackend {
 	/// Returns the current OS default input device, or `null` if none exists.
 	AudioDeviceInfo? defaultInputDevice();
 
+	/// A number that differs once a device came, went or became the default. Cheap enough to ask a few times a second.
+	/// Throws `AudioUnsupportedError` on a system that doesn't say.
+	i64 deviceVersion();
+
 	/// Opens a stream on the selected (or default) device attached to `@dsp` `callback`.
 	IAudioStream openStream(AudioStreamConfig config, IAudioRenderCallback callback);
+}
+
+/// The first device in `devices` that `isDefault` in the wanted direction.
+AudioDeviceInfo? findDefaultDevice(Vector<AudioDeviceInfo> devices, bool isInput) {
+	for d in devices {
+		if (isInput ? d.isDefaultInput : d.isDefaultOutput) {
+			return d;
+		}
+	}
+	return null;
+}
+
+/// Backend of a system on which this library can't play or record: every operation throws `AudioUnsupportedError`.
+public class UnsupportedAudioBackend implements IAudioDeviceBackend {
+	AudioBackendKind system;
+	string reason;
+
+	public UnsupportedAudioBackend(AudioBackendKind system, string reason) {
+		self.system = system;
+		self.reason = reason;
+	}
+
+	@inline @realtime public AudioBackendKind kind { get => self.system; }
+	public string name { get => "Audio (not supported)"; }
+
+	/// Always throws `AudioUnsupportedError`.
+	public Vector<AudioDeviceInfo> enumerateDevices() {
+		throw AudioUnsupportedError(self.reason);
+	}
+
+	/// Always throws `AudioUnsupportedError`.
+	public AudioDeviceInfo? defaultOutputDevice() {
+		throw AudioUnsupportedError(self.reason);
+	}
+
+	/// Always throws `AudioUnsupportedError`.
+	public AudioDeviceInfo? defaultInputDevice() {
+		throw AudioUnsupportedError(self.reason);
+	}
+
+	/// Always throws `AudioUnsupportedError`.
+	public i64 deviceVersion() {
+		throw AudioUnsupportedError(self.reason);
+	}
+
+	/// Always throws `AudioUnsupportedError`.
+	public IAudioStream openStream(AudioStreamConfig config, IAudioRenderCallback callback) {
+		throw AudioUnsupportedError(self.reason);
+	}
 }
 
 /// Input stream and output stream of one backend driven as a single `Duplex` stream.
@@ -389,7 +575,13 @@ public class DuplexAudioStream implements IAudioStream {
 		self.dispose();
 	}
 
-	@inline @realtime public AudioStreamState state { get => self.curState; }
+	/// `Failed` as soon as one of the two sides is.
+	public AudioStreamState state { get {
+		if (self.curState != AudioStreamState.Closed && (self.captureSide.state == AudioStreamState.Failed || self.renderSide.state == AudioStreamState.Failed)) {
+			return AudioStreamState.Failed;
+		}
+		return self.curState;
+	} }
 	@inline @realtime public f64 sampleRate { get => self.renderSide.sampleRate; }
 	@inline @realtime @range(min = 0) public i64 bufferFrames { get => self.renderSide.bufferFrames; }
 	@inline @realtime @range(min = 0) public i32 inputChannels { get => self.captureSide.inputChannels; }
@@ -399,6 +591,13 @@ public class DuplexAudioStream implements IAudioStream {
 		i64 total = self.renderSide.xrunCount + self.captureSide.xrunCount;
 		return total >= 0 ? total : 0;
 	} }
+	/// From the microphone through both callbacks to the speaker.
+	@inline @realtime @range(min = 0) public i64 latencyFrames { get {
+		i64 total = self.renderSide.latencyFrames + self.captureSide.latencyFrames;
+		return total >= 0 ? total : 0;
+	} }
+	/// Time of the output side.
+	public AudioStreamTime time { get => self.renderSide.time; }
 
 	public void start() {
 		if (self.curState == AudioStreamState.Closed) {
@@ -461,81 +660,53 @@ IAudioStream openDuplexStream(IAudioDeviceBackend backend, AudioStreamConfig con
 	return DuplexAudioStream(input, output);
 }
 
-/// Deterministic in-memory `IAudioStream` for host-independent audio device pipeline verification.
-public class VirtualAudioStream implements IAudioStream {
-	AudioStreamConfig cfg;
+/// In-memory stream that runs when `pumpBlock` or `injectInput` is called, for tests without a device. Its clock
+/// starts at zero and follows the frames.
+public class VirtualAudioStream extends DeviceStream {
 	IAudioRenderCallback cb;
-	f64 activeRate;
-	i64 activeFrames;
 	MemoryRange<f32> scratchL;
 	MemoryRange<f32> scratchR;
 	MemoryRange<f32> captureL;
 	MemoryRange<f32> captureR;
-	Atomic<i64> callbacks;
-	Atomic<i64> xruns;
-	AudioStreamState curState = AudioStreamState.Stopped;
 
 	public VirtualAudioStream(AudioStreamConfig config, IAudioRenderCallback callback, f64 resolvedRate, i64 resolvedFrames) {
+		super(AudioStreamFormat(resolvedRate, resolvedFrames, config.inputChannels, config.outputChannels), StreamProgress());
 		requireValidSampleRate(resolvedRate, "VirtualAudioStream");
 		if (resolvedFrames <= 0) {
 			throw InvalidArgumentError("VirtualAudioStream: resolvedFrames must be positive");
 		}
-		self.cfg = config;
 		self.cb = callback;
-		self.activeRate = resolvedRate;
-		self.activeFrames = resolvedFrames;
 		self.scratchL = MemoryRange.allocate<f32>(resolvedFrames);
 		self.scratchR = MemoryRange.allocate<f32>(resolvedFrames);
 		self.captureL = MemoryRange.allocate<f32>(resolvedFrames);
 		self.captureR = MemoryRange.allocate<f32>(resolvedFrames);
-		self.callbacks = Atomic<i64>(0);
-		self.xruns = Atomic<i64>(0);
+		self.progress.setLatency(resolvedFrames);
 	}
 
-	@inline @realtime public AudioStreamState state { get => self.curState; }
-	@inline @realtime public f64 sampleRate { get => self.activeRate; }
-	@inline @realtime @range(min = 0) public i64 bufferFrames { get {
-		i64 v = self.activeFrames;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i32 inputChannels { get => self.cfg.inputChannels; }
-	@inline @realtime @range(min = 0) public i32 outputChannels { get => self.cfg.outputChannels; }
-	@inline @realtime @range(min = 0) public i64 callbackCount { get {
-		i64 v = self.callbacks.get(MemoryOrder.Acquire);
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i64 xrunCount { get {
-		i64 v = self.xruns.get(MemoryOrder.Acquire);
-		return v >= 0 ? v : 0;
-	} }
-
-	public void start() {
-		if (self.curState == AudioStreamState.Closed) {
-			throw StateError("VirtualAudioStream is closed");
-		}
-		self.curState = AudioStreamState.Running;
+	/// The device goes away, as if its plug was pulled.
+	public void unplug() {
+		self.progress.fail();
 	}
 
-	public void stop() {
-		if (self.curState == AudioStreamState.Closed) {
-			throw StateError("VirtualAudioStream is closed");
+	private void requireRunning(string method) {
+		if (self.state != AudioStreamState.Running) {
+			throw StateError(f"VirtualAudioStream must be running to {method}");
 		}
-		self.curState = AudioStreamState.Stopped;
 	}
 
 	/// Pumps one deterministic block through the `@dsp` callback and returns a copy of `(left, right)`.
 	public (MemoryRange<f32>, MemoryRange<f32>) pumpBlock(i64 frames) {
-		if (self.curState != AudioStreamState.Running) {
-			throw StateError("VirtualAudioStream must be running to pumpBlock");
-		}
-		i64 n = Math.min(frames, self.activeFrames);
+		self.requireRunning("pumpBlock");
+		i64 n = Math.min(frames, self.format.bufferFrames);
 		if (n <= 0) {
 			throw InvalidArgumentError("VirtualAudioStream.pumpBlock: frames must be positive");
 		}
 		self.scratchL.tryFillRange(0.0, 0, n);
 		self.scratchR.tryFillRange(0.0, 0, n);
+		i64 first = self.progress.frameCount;
 		self.cb.render(self.scratchL, self.scratchR, n);
-		self.callbacks.add(1, MemoryOrder.Release);
+		self.progress.setTime(first, i64(f64(first + self.progress.latencyFrames) * 1000000000.0 / self.format.sampleRate));
+		self.progress.finishBlock(n);
 		MemoryRange<f32> outL = MemoryRange.allocate<f32>(n);
 		MemoryRange<f32> outR = MemoryRange.allocate<f32>(n);
 		outL.copyRange(0, self.scratchL, 0, n);
@@ -545,10 +716,8 @@ public class VirtualAudioStream implements IAudioStream {
 
 	/// Feeds synthetic input frames into the `@dsp` `capture` callback.
 	public void injectInput(MemoryRange<f32> inLeft, MemoryRange<f32> inRight, i64 frames) {
-		if (self.curState != AudioStreamState.Running) {
-			throw StateError("VirtualAudioStream must be running to injectInput");
-		}
-		i64 n = Math.min(frames, Math.min(self.activeFrames, Math.min(inLeft.length, inRight.length)));
+		self.requireRunning("injectInput");
+		i64 n = Math.min(frames, Math.min(self.format.bufferFrames, Math.min(inLeft.length, inRight.length)));
 		if (n <= 0) {
 			return;
 		}
@@ -556,15 +725,12 @@ public class VirtualAudioStream implements IAudioStream {
 		self.captureR.copyRange(0, inRight, 0, n);
 		self.cb.capture(self.captureL, self.captureR, n);
 	}
-
-	@closes @noThrow public void close() {
-		self.curState = AudioStreamState.Closed;
-	}
 }
 
-/// Deterministic host-independent `IAudioDeviceBackend` test double with caller-supplied hardware clock/buffer.
+/// In-memory backend for tests without a device. The rate and the buffer size are the caller's.
 public class VirtualAudioDeviceBackend implements IAudioDeviceBackend {
 	Vector<AudioDeviceInfo> devices;
+	i64 version = 0;
 
 	public VirtualAudioDeviceBackend(f64 deviceSampleRate, i64 deviceBufferFrames, i32 inputChannels = 2, i32 outputChannels = 2) {
 		requireValidSampleRate(deviceSampleRate, "VirtualAudioDeviceBackend");
@@ -578,26 +744,26 @@ public class VirtualAudioDeviceBackend implements IAudioDeviceBackend {
 	@inline @realtime public AudioBackendKind kind { get => AudioBackendKind.Virtual; }
 	public string name { get => "Virtual"; }
 
+	/// Replaces the devices, as if the user plugged some in or out.
+	public void setDevices(Vector<AudioDeviceInfo> devices) {
+		self.devices = devices.clone();
+		self.version += 1;
+	}
+
 	public Vector<AudioDeviceInfo> enumerateDevices() {
 		return self.devices.clone();
 	}
 
 	public AudioDeviceInfo? defaultOutputDevice() {
-		for d in self.devices {
-			if (d.isDefaultOutput) {
-				return d;
-			}
-		}
-		return null;
+		return findDefaultDevice(self.devices, false);
 	}
 
 	public AudioDeviceInfo? defaultInputDevice() {
-		for d in self.devices {
-			if (d.isDefaultInput) {
-				return d;
-			}
-		}
-		return null;
+		return findDefaultDevice(self.devices, true);
+	}
+
+	public i64 deviceVersion() {
+		return self.version;
 	}
 
 	public IAudioStream openStream(AudioStreamConfig config, IAudioRenderCallback callback) {

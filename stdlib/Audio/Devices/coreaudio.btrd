@@ -17,6 +17,9 @@ typeMap ca_float64;
 @map(foreign = "Float32", to = "f32")
 typeMap ca_float32;
 
+@map(foreign = "__uint64_t", to = "u64")
+typeMap ca_uint64;
+
 @map(foreign = "AudioObjectID", to = "u32")
 typeMap ca_audio_object_id;
 

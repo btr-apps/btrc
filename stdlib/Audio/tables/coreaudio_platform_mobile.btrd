@@ -1,4 +1,0 @@
-//! iOS/iPadOS CoreAudio platform module delegating to `CoreAudioMobileApple`.
-
-@render("file", body = "//! Generated iOS/iPadOS CoreAudio platform module. Do not edit.\n\nimport Library.Audio.Devices.AudioDevice;\nimport Library.Audio.Devices.CoreAudioEndpoint;\nimport Library.Audio.Devices.CoreAudioMobileApple;\n\nVector<AudioDeviceInfo> coreAudioPlatformDevices() {{ return coreAudioEnumerateDevices(); }}\nCoreAudioEndpoint coreAudioPlatformEndpoint(AudioStreamConfig config, bool isInput) {{ return coreAudioResolveEndpoint(config, isInput); }}\n")
-render file;

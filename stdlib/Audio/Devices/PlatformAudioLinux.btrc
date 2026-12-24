@@ -1,0 +1,14 @@
+//! PlatformAudio on Linux.
+
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.PipeWireBackend;
+
+/// Kind of the backend that `createPlatformAudioBackend` returns.
+@inline @realtime AudioBackendKind platformAudioBackendKind() {
+	return AudioBackendKind.PipeWire;
+}
+
+/// The system's own audio backend.
+IAudioDeviceBackend createPlatformAudioBackend() {
+	return PipeWireBackend();
+}

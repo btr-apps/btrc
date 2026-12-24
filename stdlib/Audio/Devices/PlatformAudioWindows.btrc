@@ -1,0 +1,14 @@
+//! PlatformAudio on Windows.
+
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.WasapiBackend;
+
+/// Kind of the backend that `createPlatformAudioBackend` returns.
+@inline @realtime AudioBackendKind platformAudioBackendKind() {
+	return AudioBackendKind.Wasapi;
+}
+
+/// The system's own audio backend.
+IAudioDeviceBackend createPlatformAudioBackend() {
+	return WasapiBackend();
+}

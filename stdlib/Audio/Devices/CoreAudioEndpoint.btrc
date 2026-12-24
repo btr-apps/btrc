@@ -7,8 +7,12 @@ class CoreAudioEndpoint {
 	public i32 channels;
 	public f64 sampleRate;
 	public i64 bufferFrames;
+	/// Frames between the time CoreAudio gives for a sample and the speaker or the microphone.
+	public i64 hardwareFrames;
+	/// Frames between the callback and the speaker or the microphone.
+	public i64 latencyFrames;
 
-	public CoreAudioEndpoint(u32 unitSubType, u32 deviceId, i32 channels, f64 sampleRate, i64 bufferFrames) {
+	public CoreAudioEndpoint(u32 unitSubType, u32 deviceId, i32 channels, f64 sampleRate, i64 bufferFrames, i64 hardwareFrames, i64 latencyFrames) {
 		if (channels <= 0) {
 			throw StateError("CoreAudio: the device has no channels in the requested direction");
 		}
@@ -23,5 +27,7 @@ class CoreAudioEndpoint {
 		self.channels = channels;
 		self.sampleRate = sampleRate;
 		self.bufferFrames = bufferFrames;
+		self.hardwareFrames = hardwareFrames;
+		self.latencyFrames = latencyFrames;
 	}
 }

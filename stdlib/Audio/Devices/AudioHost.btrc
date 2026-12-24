@@ -8,6 +8,7 @@ import Library.Audio.Devices.PlatformAudio;
 /// Cross-platform audio device host delegating to the active target's native `IAudioDeviceBackend`.
 public class AudioDeviceHost {
 	IAudioDeviceBackend activeBackend;
+	i64? seenVersion = null;
 
 	AudioDeviceHost(IAudioDeviceBackend backend) {
 		self.activeBackend = backend;
@@ -49,6 +50,18 @@ public class AudioDeviceHost {
 	/// Queries the current OS default input device, or `null` if none exists.
 	public AudioDeviceInfo? defaultInputDevice() {
 		return self.activeBackend.defaultInputDevice();
+	}
+
+	/// Whether a device came, went or became the default since the last call. List the devices again when it did.
+	/// The first call only takes note of the devices. Call it from a timer of the user interface, not for every frame.
+	///
+	/// Throws `AudioUnsupportedError` on Android and the web, which don't say. A stream whose device went away has the
+	/// state `Failed` on every system.
+	public bool takeDeviceChange() {
+		i64 version = self.activeBackend.deviceVersion();
+		i64? seen = self.seenVersion;
+		self.seenVersion = version;
+		return seen != null && seen != version;
 	}
 
 	/// Opens an owned `@closes` `AudioDeviceStream` with `config` and `@dsp` `callback`.

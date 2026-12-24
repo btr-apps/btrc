@@ -1,8 +1,9 @@
-//! macOS CoreAudio HAL device list, live rate and buffer size queries, and stream endpoint selection.
+//! CoreAudioPlatform on macOS: the HAL's devices, their rates, buffer sizes and latencies, and what a stream opens with.
 
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.CoreAudioConstants;
 import Library.Audio.Devices.CoreAudioEndpoint;
+import Library.Audio.Devices.RawAudioUnit;
 import Library.Audio.Devices.RawCoreAudioHal;
 import Library.Core.Bytes.CodecOps;
 
@@ -85,7 +86,7 @@ Vector<u32> halDeviceIds() {
 }
 
 /// Lists every HAL device with its current sample rate, buffer size and channel counts.
-Vector<AudioDeviceInfo> coreAudioEnumerateDevices() {
+Vector<AudioDeviceInfo> coreAudioDevices() {
 	u32 globalScope = kAudioObjectPropertyScopeGlobal();
 	u32 defaultOut = halDefaultDevice(false);
 	u32 defaultIn = halDefaultDevice(true);
@@ -102,6 +103,33 @@ Vector<AudioDeviceInfo> coreAudioEnumerateDevices() {
 		}
 	}
 	return result;
+}
+
+/// A number that differs once a device came, went or became the default.
+i64 coreAudioDeviceVersion() {
+	u64 hash = u64(halDefaultDevice(false)) << 32 | u64(halDefaultDevice(true));
+	for id in halDeviceIds() {
+		hash = (hash ^ u64(id)) * 1099511628211;
+	}
+	return i64(hash >> 1);
+}
+
+/// Whether the stream's device was unplugged, or changed the sample rate that an input stream depends on.
+///
+/// A stream on the default output follows it from device to device.
+bool coreAudioStreamLost(AudioUnitHandle unit, CoreAudioEndpoint endpoint, bool isInput, bool isRunning) {
+	if (endpoint.deviceId == 0) {
+		return false;
+	}
+	u32 globalScope = kAudioObjectPropertyScopeGlobal();
+	try {
+		if (readHalU32(endpoint.deviceId, kAudioDevicePropertyDeviceIsAlive(), globalScope) == 0) {
+			return true;
+		}
+		return isInput && readHalF64(endpoint.deviceId, kAudioDevicePropertyNominalSampleRate(), globalScope) != endpoint.sampleRate;
+	} catch (IError unplugged) {
+		return true;
+	}
 }
 
 u32 halSelectDevice(string deviceKey, bool isInput) {
@@ -123,7 +151,7 @@ u32 halSelectDevice(string deviceKey, bool isInput) {
 /// Resolves `config` against the live HAL and applies a requested buffer size to the device.
 ///
 /// The HAL output unit does not resample its input side, so an input rate other than the device's is an error.
-CoreAudioEndpoint coreAudioResolveEndpoint(AudioStreamConfig config, bool isInput) {
+CoreAudioEndpoint coreAudioEndpoint(AudioStreamConfig config, bool isInput) {
 	u32 globalScope = kAudioObjectPropertyScopeGlobal();
 	u32 frameSize = kAudioDevicePropertyBufferFrameSize();
 	u32 id = halSelectDevice(config.deviceId, isInput);
@@ -138,9 +166,18 @@ CoreAudioEndpoint coreAudioResolveEndpoint(AudioStreamConfig config, bool isInpu
 	if (isInput && rate != nominal) {
 		throw InvalidArgumentError(f"CoreAudio: input device '{halDeviceKey(id)}' runs at {nominal} Hz, not {rate} Hz");
 	}
+	u32 scope = isInput ? kAudioObjectPropertyScopeInput() : kAudioObjectPropertyScopeOutput();
 	i32 wanted = isInput ? config.inputChannels : config.outputChannels;
-	i32 channels = wanted > 0 ? wanted : readHalChannelCount(id, isInput ? kAudioObjectPropertyScopeInput() : kAudioObjectPropertyScopeOutput());
+	i32 channels = wanted > 0 ? wanted : readHalChannelCount(id, scope);
+	i64 hardware = i64(readHalU32(id, kAudioDevicePropertyLatency(), scope));
+	MemoryRange<u8> streams = readHalProperty(id, kAudioDevicePropertyStreams(), scope);
+	if (streams.length >= 4) {
+		hardware += i64(readHalU32(CodecOps.readU32LE(streams, 0), kAudioDevicePropertyLatency(), globalScope));
+	}
+	i64 latency = hardware + i64(readHalU32(id, kAudioDevicePropertySafetyOffset(), scope)) + frames;
+	// The device counts in its own rate, the stream in the one it was opened with.
+	f64 ratio = nominal > 0.0 ? rate / nominal : 1.0;
 	bool followsDefault = !isInput && config.deviceId == "";
 	u32 subType = followsDefault ? kAudioUnitSubType_DefaultOutput() : kAudioUnitSubType_HALOutput();
-	return CoreAudioEndpoint(subType, followsDefault ? 0 : id, channels, rate, frames);
+	return CoreAudioEndpoint(subType, followsDefault ? 0 : id, channels, rate, frames, i64(Math.round(f64(hardware) * ratio)), i64(Math.round(f64(latency) * ratio)));
 }
