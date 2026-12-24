@@ -10,6 +10,7 @@ import sys
 import unittest
 
 from test_build import ROOT, Workspace
+from test_interop_safety import Interop
 from test_language import Case
 
 # A function that calls itself with a bigger type each time: every instance of it needs another.
@@ -37,6 +38,41 @@ class KnownBugs(Case):
     return all;
 }
 """, corpus="Gallery")
+
+
+class CallbacksInRecords(Interop):
+    @unittest.expectedFailure  # the C compiler finds no `ops_added` in `struct outer`
+    def test_a_callback_in_a_record_inside_a_record_is_called(self):
+        self.prints(["3"], """symbols = ["add"]
+[[native.bindings.callbacks]]
+name = "Added"
+sig-type = "added_fn"
+thread = "caller"
+[[native.bindings.records]]
+name = "Outer"
+c-type = "struct outer"
+[[native.bindings.records.fields]]
+name = "ops.added"
+kind = "callback"
+callback = "Added"
+fn-c-type = "added_fn"
+ctx-field = "ops.data"
+""", """#include <stdint.h>
+typedef void (*added_fn)(void *ctx, int32_t n);
+struct outer { struct { added_fn added; void *data; } ops; };
+static inline void add(struct outer *outer, int32_t n) { outer->ops.added(outer->ops.data, n); }
+""", """void main() {
+	Outer outer = Outer();
+	Added added = Added((i32 n) => { Console.print(n); });
+	try {
+		outer.added(added);
+		add(outer, 3);
+	} finally {
+		added.close();
+	}
+}
+""")
+
 
 if __name__ == "__main__":
     unittest.main()
