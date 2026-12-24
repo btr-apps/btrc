@@ -122,7 +122,6 @@ Vector<SocketAddr> windowsResolveHost(string host) {
 /// The socket never blocks: every operation tries at once and then waits with `WSAPoll`, so that a deadline holds whatever the peer does.
 class PlatformRawSocket {
 	private Socket sock;
-	private bool closed = false;
 	private bool wsaActive;
 	/// Whether the last read took all there was, so that the next one waits before it asks.
 	private bool drained = false;
@@ -150,8 +149,8 @@ class PlatformRawSocket {
 	}
 
 	~PlatformRawSocket() {
-		if (!self.closed) {
-			self.closed = true;
+		if (!self.isClosed) {
+			self.isClosed = true;
 			self.sock.close();
 			self.releaseWsa();
 		}
@@ -198,7 +197,7 @@ class PlatformRawSocket {
 	}
 
 	u64 rawSocketId() {
-		if (self.closed) {
+		if (self.isClosed) {
 			throw PlatformError("socket", kind = ErrorKind.Other, detail = "socket already closed");
 		}
 		return self.sock.rawHandleRt();
@@ -498,12 +497,12 @@ class PlatformRawSocket {
 	}
 
 	/// Whether this socket has been closed.
-	@inline @realtime bool isClosed { get => self.closed; }
+	@realtime bool isClosed { get; private set; } = false;
 
 	/// Closes the Winsock2 socket handle and releases its `WSAStartup` reference. Safe to call more than once.
 	@closes @noThrow void close() {
-		if (!self.closed) {
-			self.closed = true;
+		if (!self.isClosed) {
+			self.isClosed = true;
 			self.sock.close();
 			self.releaseWsa();
 		}

@@ -17,7 +17,6 @@ void unixSocketUnsupported(string path) {
 
 /// A stream that is never open.
 class PlatformUnixStream {
-	private bool closed = true;
 
 	PlatformUnixStream() {}
 
@@ -27,10 +26,10 @@ class PlatformUnixStream {
 	}
 
 	~PlatformUnixStream() {
-		self.closed = true;
+		self.isClosed = true;
 	}
 
-	@inline @realtime @send bool isClosed { get => self.closed; }
+	@realtime @send bool isClosed { get; private set; } = true;
 
 	@inline @realtime bool pollReadable(i32 timeoutMs) {
 		return false;
@@ -53,14 +52,13 @@ class PlatformUnixStream {
 	}
 
 	@closes @noThrow @send void close() {
-		self.closed = true;
+		self.isClosed = true;
 	}
 }
 
 /// A listener that is never open.
 class PlatformUnixListener {
 	const string path = "";
-	private bool closed = true;
 
 	PlatformUnixListener() {}
 
@@ -70,10 +68,10 @@ class PlatformUnixListener {
 	}
 
 	~PlatformUnixListener() {
-		self.closed = true;
+		self.isClosed = true;
 	}
 
-	@inline @realtime bool isClosed { get => self.closed; }
+	@realtime bool isClosed { get; private set; } = true;
 
 	@inline @realtime bool pollAcceptable(i32 timeoutMs) {
 		return false;
@@ -84,6 +82,6 @@ class PlatformUnixListener {
 	}
 
 	@closes @noThrow void close() {
-		self.closed = true;
+		self.isClosed = true;
 	}
 }
