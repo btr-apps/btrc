@@ -10,6 +10,7 @@ from . import closes, layout, releases
 from .flow_analysis import every, variable
 from .inference import Core
 from .loader import ACCESS, HELPER, VALUE
+from .reader import Parameter
 from .symbol_table import CheckError, Local, Types, UserType, Word
 from .templates import Slot
 
@@ -259,6 +260,37 @@ def borrowed_locals(checker, declaration: Core) -> frozenset[Local]:
                 and src not in assigned and checker.types[src.type].reference_counted):
             borrowed.add(loc)
     return frozenset(borrowed)
+
+
+class Given(str):
+    """The line that releases the result of a call, when the statement gives that result away. The statement ends
+    without it, and an error on the way there still runs it."""
+
+
+def returned(writer, core: Core) -> Local | bool:
+    """The variable whose object a return gives away as it is, if there is one: it would end with the function."""
+    value = next((v for p, v in zip(core.feature.parameters, core.values) if p.has("result")), None)
+    local = variable(writer.source(value)) if isinstance(value, Core) else None
+    return bool(local) and not local.boxed and any(local in scope for scope in writer.scopes) and local
+
+
+def moves(writer, core: Core, parameter: Parameter, source: Core) -> bool:
+    """Whether what keeps this value takes over a reference that would end here, so that nothing is retained and
+    released, and no code runs before the value is stored. That is the variable that a return ends, or the result of
+    a call that a declaration, an assignment or a return keeps."""
+    feature, line, after = core.feature, writer.hoisted.get(id(source)), writer.statements[-1][1]
+    if (returns := parameter.has("result") and writer.moved is not None) and variable(source) is writer.moved:
+        return True
+    if line not in after:
+        return False
+    if feature.generated == "temporary":  # declared before the statement, where its own release is the next line
+        after.remove(line)
+        return parameter is feature.parameters[1]
+    if not returns and (not (feature.declares or feature.assigns) or any(p.takes == "code" for p in feature.parameters)
+                        or (feature.kind == VALUE and not writer.types[core.type].void)):
+        return False
+    after[after.index(line)] = Given(line)
+    return True
 
 
 def fill_weak(writer, named: str, type_name: str = "", **vals: str) -> tuple[str, int, str]:
