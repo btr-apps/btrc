@@ -138,11 +138,9 @@ void main() {
 	ses.close();
 }
 """),
-            ("LodRefineryLeak", """import Library.System.WorkScheduler;
-import Library.UI.Virtual.LodRefinery;
+            ("LodRefineryLeak", """import Library.UI.Virtual.LodRefinery;
 void main() {
-	WorkScheduler ws = WorkScheduler(1, 1);
-	try { LodRefinery<i64> r = LodRefinery<i64>(2, 2, 2, 2, ws, 0); } finally { ws.close(); }
+	LodRefinery<i64> r = LodRefinery<i64>(2, 2, 2, 2, JobGroup(1, 1), 0);
 }
 """),
         )
@@ -332,8 +330,7 @@ void main() {
 
     def test_viewport_1m_rows_camera2d_and_physical_lod_refinery(self):
         """Verifies Viewport(Camera2D) at 1,000,000 rows (viewport-relative coords) and physical-pixel LodRefinery."""
-        lines = self._run_ui_prog("""import Library.System.WorkScheduler;
-import Library.UI.Backends.GpuSdfBackend;
+        lines = self._run_ui_prog("""import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
 import Library.Geometry.{PanZoom, Rect};
 import Library.UI.Virtual.ViewportMode;
@@ -383,12 +380,11 @@ void main() {
 	tcBuf[0] = themeColor(ThemeMode.Dark, Ink.Accent);
 	bool camOk = Math.absFloat(wbx - wax) < 1e-6 && Math.absFloat(wby - way) < 1e-6 && Math.absFloat(cam.zoom - 2.5) < 1e-6 && Math.absFloat(camCopy.x - 109.0) < 1e-6 && rectBuf[0] == Rect(1.0, 2.0, 3.0, 4.0) && f"{rectBuf[0]}".startsWith("Rect(") && tcBuf[0] == themeColor(ThemeMode.Dark, Ink.Accent) && f"{tcBuf[0]}".startsWith("ThemeColor(");
 
-	// Physical-pixel LodRefinery (LodStage.Full + WorkScheduler.close()).
+	// Physical-pixel LodRefinery (LodStage.Full in the jobs of a JobGroup).
 	i64 physPx = lodTargetPhysicalPixels(160.0, 1.5, 2.0);
-	WorkScheduler ws = WorkScheduler(2, 2);
 	bool lodOk = false;
-	try {
-		LodRefinery<i64> ref = LodRefinery<i64>(4, 4, 4, 4, ws, 0);
+	{
+		LodRefinery<i64> ref = LodRefinery<i64>(4, 4, 4, 4, JobGroup(2, 2), 0);
 		try {
 			ref.setVisibleWindow(0, 16);
 			ref.requestRefinePhysical(7, LodStage.Full, 0, 160.0, 1.5, 2.0, (i64 px) => px * 2);
@@ -402,7 +398,7 @@ void main() {
 			}
 			ref.cancelStaleWork();
 		} finally { ref.close(); }
-	} finally { ws.close(); }
+	}
 
 	Console.print(f"{millionOk}:{camOk}:{physPx == 480 && lodOk}");
 }

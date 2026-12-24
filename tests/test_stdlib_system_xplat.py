@@ -64,7 +64,6 @@ import Library.System.SignalTable;
 import Library.System.Sync;
 import Library.System.Terminal;
 import Library.System.TerminalTable;
-import Library.System.WorkScheduler;
 
 void main() {
 	i64 mono = Clock.monotonicNanos();
@@ -72,18 +71,15 @@ void main() {
 	Clock.sleepMillis(1);
 	Clock.waitMillis(1);
 
-	Mutex mu = Mutex();
+	Mutex<bool> isReady = Mutex<bool>(false);
 	CondVar cv = CondVar();
-	mu.withLock(() => { cv.wakeAll(); });
+	{ MutexGuard<bool> guard = isReady.lock(); guard.value = true; cv.wakeAll(); }
 	BlockingQueue<i64> bq = BlockingQueue<i64>(4);
 	bq.tryPush(7);
 	bq.close();
-	WorkScheduler ws = WorkScheduler(1, 2);
-	try {
-		ws.submit(WorkPriority.Visible, () => {});
-	} finally {
-		ws.close();
-	}
+	JobQueue<i64> jobs = JobQueue<i64>(JobGroup(1, 2), 4, (i64 number, RunningJob job) => {});
+	jobs.add(1);
+	jobs.close();
 
 	PowerState ps = PowerState.current();
 	Env.set("BTRC_WIN_TEST", "1");
@@ -256,7 +252,6 @@ import Library.System.ProcessMetrics;
 import Library.System.Sync;
 import Library.System.Terminal;
 import Library.System.TerminalTable;
-import Library.System.WorkScheduler;
 
 bool isUnsupported(Function<void()> action) {
 	try {
@@ -277,25 +272,21 @@ void main() {
 	bool hostNameUnsupported = isUnsupported(() => { Env.hostName(); });
 	bool cwdUnsupported = isUnsupported(() => { Directory.current(); });
 
-	WorkScheduler ws = WorkScheduler(2, 2);
-	bool singleThread = false;
-	try {
-		singleThread = ws.workerCount == 0;
-		ws.submit(WorkPriority.Visible, () => {});
-	} finally {
-		ws.close();
-	}
+	// Without threads a job runs when the program says that it has time.
+	Atomic<i64> ran = Atomic<i64>(0);
+	JobQueue<i64> jobs = JobQueue<i64>(JobGroup(2, 2), 4, (i64 number, RunningJob job) => { ran.add(number); });
+	jobs.add(5);
+	bool singleThread = !Runtime.hasThreads() && ran.get() == 0 && runNextJob() && !runNextJob() && ran.get() == 5;
+	jobs.close();
 
-	Mutex mu = Mutex();
+	Mutex<bool> isReady = Mutex<bool>(false);
 	CondVar cv = CondVar();
 	bool waitUnsupported = false;
-	mu.lock();
+	MutexGuard<bool> guard = isReady.lock();
 	try {
-		cv.wait(mu);
+		cv.wait(guard);
 	} catch (StateError e) {
 		waitUnsupported = e.message().contains("unsupported");
-	} finally {
-		mu.unlock();
 	}
 
 	PowerState ps = PowerState.current();
