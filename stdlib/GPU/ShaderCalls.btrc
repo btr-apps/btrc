@@ -1,0 +1,109 @@
+//! ShaderCalls: runs the `@gpu` functions that host code calls by name.
+
+import Library.Core.Gpu.GpuArguments;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.Handles;
+import Library.GPU.PipelineState;
+import Library.GPU.ShaderModule;
+
+/// Runs `@gpu(compute)` functions with the buffers, textures and values that an app passes to them:
+///
+///     ShaderCalls shaders = ShaderCalls(device);
+///     encoder.beginComputePass();
+///     shaders.dispatch(encoder, Gpu.call(brighten, input.argument(), output.argument(), 1.5), width, height);
+///     encoder.endComputePass();
+///
+/// The program has each function compiled for the GPUs of its system. The first call of one makes its pipeline, which
+/// takes long: `prepare` does it ahead of time.
+public class ShaderCalls {
+	GpuDevice device;
+	Map<u64, GpuComputePipeline> pipelines;
+	// The value of one parameter, on its way to the encoder.
+	MemoryRange<u8> value;
+
+	public ShaderCalls(GpuDevice device) {
+		self.device = device;
+		self.pipelines = Map<u64, GpuComputePipeline>();
+		self.value = MemoryRange.allocate<u8>(1024);
+	}
+
+	/// The function that `call` names, compiled for the device's GPU: for a render pipeline, or for one of your own.
+	/// Throws if the program has it for no such GPU, as on a software device.
+	public ShaderModule module(GpuCall call) {
+		string name = GpuArguments.name(call);
+		string target = self.device.backend.shaderTarget;
+		MemoryRange<u8> shader = GpuArguments.shader(call, target);
+		if (shader.isEmpty) {
+			throw StateError(f"this program has no {target} shader of {name}");
+		}
+		GpuShaderStage stage = GpuArguments.isCompute(call) ? GpuShaderStage.Compute : (GpuArguments.isVertex(call) ? GpuShaderStage.Vertex : GpuShaderStage.Pixel);
+		switch (self.device.backend.kind) {
+			case GpuBackendKind.Metal:
+				return ShaderModule.fromMsl(name, stage, string.fromBytes(shader), label = name);
+			case GpuBackendKind.WebGPU:
+				return ShaderModule.fromWgsl(name, stage, string.fromBytes(shader), label = name);
+			case GpuBackendKind.Vulkan:
+				return ShaderModule.fromSpirv(name, stage, shader, label = name);
+			case GpuBackendKind.D3D12:
+				return ShaderModule.fromDxil(name, stage, shader, label = name);
+			case GpuBackendKind.Cuda:
+				return ShaderModule.fromCuda(name, string.fromBytes(shader), label = name);
+			case GpuBackendKind.Software:
+				throw StateError(f"a software device can't run {name}");
+		}
+	}
+
+	/// Makes the pipeline of the function that `call` names, unless it's there. What the call passes doesn't matter.
+	public GpuComputePipeline prepare(GpuCall call) {
+		u64 key = GpuArguments.key(call);
+		GpuComputePipeline? found = self.pipelines[key];
+		if (found != null && !found.isClosed) {
+			return found;
+		}
+		GpuComputePipeline made = self.device.createComputePipelineFromShader(self.module(call));
+		self.pipelines[key] = made;
+		return made;
+	}
+
+	/// Records a run of the function in the encoder's compute pass, at least once for each place in `width` by `height` by
+	/// `depth`. The GPU runs whole groups, so `Gpu.globalId()` can be outside: a function leaves those places alone.
+	public void dispatch(GpuCommandEncoder encoder, GpuCall call, i32 width, i32 height = 1, i32 depth = 1) {
+		GpuComputePipeline pipeline = self.prepare(call);
+		encoder.setComputePipeline(pipeline.id);
+		for (u32 n = 0; n < GpuArguments.count(call); n += 1) {
+			i32 slot = i32(n);
+			switch (GpuArguments.at(call, n)) {
+				case GpuArgument.Buffer(handle, offset, read, written):
+					encoder.bindBuffer(slot, GpuBufferId.of(i64(handle)), i64(offset));
+				case GpuArgument.Texture(handle):
+					encoder.bindTexture(slot, GpuTextureId.of(i64(handle)));
+				case GpuArgument.Sampler(handle):
+					encoder.bindSampler(slot, GpuSamplerId.of(i64(handle)));
+				case GpuArgument.Value(size):
+					{
+						GpuArguments.copyValue(call, n, self.value);
+						encoder.setPushConstants(slot, SHADER_STAGE_COMPUTE, self.value.slice(0, i64(size)));
+					}
+				case GpuArgument.None:
+					{}
+			}
+		}
+		encoder.dispatch(groups(width, pipeline.workgroupX), groups(height, pipeline.workgroupY), groups(depth, pipeline.workgroupZ));
+	}
+
+	/// Closes the pipelines. A call makes its own again.
+	@noThrow public void clear() {
+		try {
+			for pipeline in self.pipelines.values() {
+				pipeline.close();
+			}
+			self.pipelines.clear();
+		} catch (IError ignored) {}
+	}
+}
+
+/// How many groups of `size` cover `length` places.
+i32 groups(i32 length, i32 size) {
+	return length <= 0 ? 0 : (length - 1) / size + 1;
+}
