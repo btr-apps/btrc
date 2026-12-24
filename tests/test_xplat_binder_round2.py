@@ -272,7 +272,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
             '    { name = "pResource", kind = "handle", handle = "ID3D12Resource", c-type = "ID3D12Resource *" },\n'
             '    { name = "subresource", type = "u32" },\n'
             ']\n\n'
-            '[[native.bindings.callbacks]]\nname = "WinMsgCb"\n'
+            '[[native.bindings.callbacks]]\nname = "WinMsgCb"\nthread = "caller"\n'
             'params = [\n'
             '    { name = "ctx", role = "context", c-type = "void *" },\n'
             '    { name = "hwnd", role = "handle", handle = "HWND", c-type = "HWND" },\n'
@@ -547,7 +547,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
             reject_cases = [
                 # B5: erased void * param in emit_cb_call MUST NOT match unified GtkObj (cType = "void *")!
                 (base_hdr + 'symbols = []\n'
-                 '[[native.bindings.callbacks]]\nname = "ErasedCb"\n'
+                 '[[native.bindings.callbacks]]\nname = "ErasedCb"\nthread = "caller"\n'
                  'params = [{ name = "p", role = "view", view = "ForeignReadView", c-type = "void *" }, '
                  '{ name = "c", role = "context", c-type = "void *" }]\n'
                  'calls = [{ symbol = "take_erased", fn = "fn", ctx = "ctx", fn-c-type = "void_cb_t" }]\n',
@@ -599,7 +599,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
                  "E0144", "mismatches"),
                 # B10: `void const*` on callback ForeignWriteView & record view & record callback read-only rejected
                 (base_hdr + 'symbols = []\n'
-                 '[[native.bindings.callbacks]]\nname = "BadConstCb"\n'
+                 '[[native.bindings.callbacks]]\nname = "BadConstCb"\nthread = "caller"\n'
                  'params = [{ name = "c", role = "context", c-type = "void *" }, '
                  '{ name = "v", role = "view", view = "ForeignWriteView", c-type = "void const*" }]\n',
                  "E0144", "invalid view"),
@@ -612,7 +612,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
                  'fields = [{ name = "rw_p", kind = "view", view = "ForeignReadView", c-type = "void *", read-only = false }]\n',
                  "E0144", "incompatible"),
                 (base_hdr + 'symbols = []\n'
-                 '[[native.bindings.callbacks]]\nname = "OkCb"\n'
+                 '[[native.bindings.callbacks]]\nname = "OkCb"\nthread = "caller"\n'
                  'params = [{ name = "c", role = "context", c-type = "void *" }]\n'
                  '[[native.bindings.records]]\nname = "BadRecCb"\nc-type = "rec2_t"\n'
                  'fields = [{ name = "cb", kind = "callback", callback = "OkCb", fn-c-type = "void_cb_t", read-only = true }]\n',
@@ -704,7 +704,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
             ']\n\n'
             '[[native.bindings.records]]\nname = "PlainRec"\nc-type = "plain_rec_t"\n'
             'fields = [{ name = "v", type = "i32" }]\n\n'
-            '[[native.bindings.callbacks]]\nname = "PlainCb"\n'
+            '[[native.bindings.callbacks]]\nname = "PlainCb"\nthread = "caller"\n'
             'params = [{ name = "ctx", role = "context", c-type = "void *" }]\n'
             'calls = [{ symbol = "run_plain", fn = "cb", ctx = "ctx", fn-c-type = "plain_cb_t" }]\n'
         )
@@ -826,7 +826,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
                     '{ name = "lists", role = "handle", handle = "IMockListArray", c-type = "IMockList * const *" }]\n\n'
                     '[[native.bindings.records]]\nname = "BoxR"\nc-type = "box_r_t"\n'
                     'fields = [{ name = "val", type = "i32" }]\n\n'
-                    '[[native.bindings.callbacks]]\nname = "BoxCb"\n'
+                    '[[native.bindings.callbacks]]\nname = "BoxCb"\nthread = "caller"\n'
                     'params = [{ name = "ctx", role = "context", c-type = "void *" }]\n'
                     'calls = [{ symbol = "run_box_cb", fn = "cb", ctx = "ctx", fn-c-type = "box_cb_t" }]\n'
                 ),

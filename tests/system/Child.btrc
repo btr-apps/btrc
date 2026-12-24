@@ -1,7 +1,7 @@
 //! The program as a child of itself.
 
 import Library.Core.Time.Clock;
-import Library.System.{Directory, Env, File, Path, Process, Terminal};
+import Library.System.{Directory, Env, File, Path, Process, StdioStream, Terminal};
 import SystemChecks.ConsoleWindow;
 
 /// Longer than the check that reads takes on a busy machine. If that check is ended, its readers end too.
@@ -28,6 +28,16 @@ i32 readUntil(string path, string stop) {
 	return reads == 0 || failed > 0 ? 1 : 0;
 }
 
+/// Gives back the bytes that come, as they are.
+void echo(StdioStream stream) {
+	MemoryRange<u8> buffer = MemoryRange.allocate<u8>(1000);
+	i64 got = stream.read(buffer);
+	while (got > 0) {
+		stream.writeAll(buffer.slice(0, got));
+		got = stream.read(buffer);
+	}
+}
+
 /// What this program does as a child of itself.
 public i32 child(string mode, Vector<string> args, string own) {
 	if (mode == "code") {
@@ -41,6 +51,15 @@ public i32 child(string mode, Vector<string> args, string own) {
 		while (!text.isEmpty) {
 			Stdio.writeStdout(text);
 			text = Stdio.readStdin(65536);
+		}
+	} else if (mode == "echo") {
+		StdioStream stream = Stdio.stream();
+		try {
+			Console.print("before");
+			echo(stream);
+			Console.print("after");
+		} finally {
+			stream.close();
 		}
 	} else if (mode == "flood") {
 		string part = "x".repeat(1000);

@@ -69,32 +69,41 @@ class ItemsView<T> {
 		}
 		ItemPlaces places = ItemPlaces.of(layout, items.length, size, self.gap);
 		f64 from = Math.clamp(self.keptPlace(items, places, wanted, followsEnd), 0.0, places.end);
+		host.tree.setViewportMode(self.node, places.isSideways ? ViewportMode.ScrollX : ViewportMode.ScrollY);
+		host.tree.setViewportContentSize(self.node, places.isSideways ? places.length : size.width, places.isSideways ? size.height : places.length);
+		host.tree.setViewportCamera(self.node, places.isSideways ? from : 0.0, places.isSideways ? 0.0 : from);
+		if (places.mostSeen > self.slots.length) {
+			self.reserve(places.mostSeen);
+		}
+		var (first, end) = places.seen(from);
+		self.sort(host, items, first, end);
+		// The slots have the places of these items now, so a scroll and the next change start from here.
 		self.before = places;
 		self.followedEnd = followsEnd;
 		if (from != wanted) {
 			self.scrolled.value = from;
 		}
-		host.tree.setViewportMode(self.node, places.isSideways ? ViewportMode.ScrollX : ViewportMode.ScrollY);
-		host.tree.setViewportContentSize(self.node, places.isSideways ? places.length : size.width, places.isSideways ? size.height : places.length);
-		host.tree.setViewportCamera(self.node, places.isSideways ? from : 0.0, places.isSideways ? 0.0 : from);
-		if (places.mostSeen > self.slots.length) {
-			self.slots.reserve(places.mostSeen);
-			self.free.reserve(places.mostSeen);
-			self.slotOf.reserve(places.mostSeen);
-		}
-		var (first, end) = places.seen(from);
-		self.sort(host, items, first, end);
 		for (i64 index = first; index < end; index += 1) {
 			if (!self.slotOf.has(index)) {
 				i64 slot = self.free.pop() || self.addSlot(host, items, index);
 				self.slots[slot].index = index;
 			}
 		}
+		if (places.count == 0) {
+			self.removeSlots(host);
+			return;
+		}
 		for slot in self.slots {
-			bool isUsed = slot.index >= 0;
-			host.tree.setVisible(slot.view.handle, isUsed);
-			if (isUsed) {
-				self.fill(host, slot, items, places, from);
+			self.give(slot, items, first);
+		}
+		// An item ends when no slot shows it any more, and what it does then can take this view away.
+		if (!host.tree.isValid(self.node)) {
+			return;
+		}
+		for slot in self.slots {
+			host.tree.setVisible(slot.view.handle, slot.index >= 0);
+			if (slot.index >= 0) {
+				self.place(host, slot, places, from);
 			}
 		}
 		// The slots that a scroll can need are made now, so a scroll makes none.
@@ -171,21 +180,44 @@ class ItemsView<T> {
 		return Handle();
 	}
 
-	/// Shows its item in a slot, as far as the slot doesn't show it yet, and places the cell.
-	private void fill(ControlHost host, ItemSlot<T> slot, IItems<T> items, ItemPlaces places, f64 from) {
-		i64 index = slot.index;
+	/// Lets a slot show its item as it is now. A free slot goes on with the item that it had. When that is gone it gets the
+	/// one at `first`, so that no slot keeps an item that the list doesn't have.
+	private void give(ItemSlot<T> slot, IItems<T> items, i64 first) {
+		i64 place = slot.index >= 0 ? slot.index : items.placeOf(slot.item.currentKey);
+		i64 index = place >= 0 ? place : first;
 		Handle<T> key = items.keyAt(index);
 		i64 revision = items.revisionAt(index);
-		if (!slot.item.isCurrent(key, revision)) {
-			slot.item.show(items.get(index), key, revision);
-		}
 		slot.item.setIndex(index);
 		Selection? selection = self.selection;
 		slot.item.setSelected(selection != null && selection.has<T>(key));
-		Rect place = places.at(index);
-		Rect seen = (places.isSideways ? Rect(place.x - from, place.y, place.width, place.height) : Rect(place.x, place.y - from, place.width, place.height)).snapped(host.backingScale);
+		if (!slot.item.isCurrent(key, revision)) {
+			slot.item.show(items.get(index), key, revision);
+		}
+	}
+
+	private void place(ControlHost host, ItemSlot<T> slot, ItemPlaces places, f64 from) {
+		Rect at = places.at(slot.index);
+		Rect seen = (places.isSideways ? Rect(at.x - from, at.y, at.width, at.height) : Rect(at.x, at.y - from, at.width, at.height)).snapped(host.backingScale);
 		host.tree.setLocalPosition(slot.view.handle, seen.x, seen.y);
 		host.tree.setPreferredSize(slot.view.handle, seen.width, seen.height);
+	}
+
+	/// Takes all cells away, because there is nothing that they could show.
+	private void removeSlots(ControlHost host) {
+		Vector<ItemSlot<T>> gone = self.slots;
+		self.slots = [];
+		self.free.clear();
+		self.slotOf.clear();
+		for slot in gone {
+			slot.view.unmount(host);
+		}
+	}
+
+	/// Makes room for `count` slots, so that nothing fails while items change their slots.
+	private void reserve(i64 count) {
+		self.slots.reserve(count);
+		self.free.reserve(count);
+		self.slotOf.reserve(count);
 	}
 
 	/// Makes one more slot, with the item at `index`, and returns its number.
@@ -199,28 +231,30 @@ class ItemsView<T> {
 		if (view == null) {
 			throw StateError("the cell of an item wasn't built");
 		}
-		self.slots.reserve(self.slots.length + 1);
-		Handle<View> node = view.mount(host, self.node);
-		self.slots.push(ItemSlot<T>(item, view));
 		Selection? selection = self.selection;
 		if (selection != null) {
-			self.letSelect(host, node, item, selection);
+			ItemsView.letSelect<T>(view, item, selection);
 		}
+		self.reserve(self.slots.length + 1);
+		view.mount(host, self.node);
+		self.slots.push(ItemSlot<T>(item, view));
 		return self.slots.length - 1;
 	}
 
 	/// Lets a click on a cell select its item, and shows whether it is. A cell that has its own handler or colour keeps it.
-	private void letSelect(ControlHost host, Handle<View> node, Item<T> item, Selection selection) {
-		if (!host.clickHandlers.has(node)) {
-			host.onClick(node, (_node) => {
-				selection.set<T>(item.key);
-			});
-		}
-		if (host.tree.backgroundOf(node) == null) {
-			host.bind(node, (live) => {
-				Color accent = themeColor(live.themeMode, Ink.Accent);
-				live.tree.setBackground(node, item.isSelected ? accent.withAlpha(SELECTED_ALPHA) : Color.transparent);
-			});
-		}
+	private static void letSelect(View cell, Item<T> item, Selection selection) {
+		cell.with((host, node) => {
+			if (!host.clickHandlers.has(node)) {
+				host.onClick(node, (_node) => {
+					selection.set<T>(item.key);
+				});
+			}
+			if (host.tree.backgroundOf(node) == null) {
+				host.bind(node, (live) => {
+					Color accent = themeColor(live.themeMode, Ink.Accent);
+					live.tree.setBackground(node, item.isSelected ? accent.withAlpha(SELECTED_ALPHA) : Color.transparent);
+				});
+			}
+		});
 	}
 }

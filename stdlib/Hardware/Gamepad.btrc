@@ -1,4 +1,4 @@
-//! Gamepad state, axial/radial deadzone filtering, rumble envelopes, `IGamepadProvider`, and `GamepadManager`.
+//! Gamepad: the buttons and axes of a game controller, the deadzones of its sticks, its rumble, and `IGamepadProvider`, which finds controllers.
 
 import Library.Core.Collections.Handle;
 import Library.Hardware.GamepadTables;
@@ -123,12 +123,13 @@ public struct RumbleCommand {
 
 /// Which physical button a Linux driver means by the codes of the four face buttons.
 public enum EvdevFaceOrder : u8 {
-/// By position, as the kernel documents them: `BTN_NORTH` (0x133) is the top button and `BTN_WEST` (0x134) the left one.
-Position = 0,
-/// By the letters on an Xbox pad: the same two codes as `BTN_X`, the left button, and `BTN_Y`, the top one.
-XboxLetters = 1,
-/// By position with the first two codes swapped: 8BitDo's D-input mode lists its right button before its bottom one.
-RightBeforeBottom = 2 }
+	/// By position, as the kernel documents them: `BTN_NORTH` (0x133) is the top button and `BTN_WEST` (0x134) the left one.
+	Position = 0,
+	/// By the letters on an Xbox pad: the same two codes as `BTN_X`, the left button, and `BTN_Y`, the top one.
+	XboxLetters = 1,
+	/// By position with the first two codes swapped: 8BitDo's D-input mode lists its right button before its bottom one.
+	RightBeforeBottom = 2,
+}
 
 /// Order in which the Linux driver of a pad sends its face buttons. `xpad`, `hid-steam` and Microsoft's own pads follow the
 /// Xbox letters, and an 8BitDo pad does while it plays an Xbox pad, which `isXInputMode` says.
@@ -262,25 +263,23 @@ public struct GamepadState {
 
 /// A game controller that a provider found. Its state goes on changing while it is connected.
 public class GamepadDevice {
-	Handle<GamepadDevice> handle;
+	Handle<GamepadDevice> handle = Handle();
 	public const string name;
 	public const u16 vendorId;
 	public const u16 productId;
 	public const GamepadBackend backend;
 	bool connectedFlag = true;
-	GamepadState liveState;
+	GamepadState liveState = GamepadState();
 	RumbleCommand? rumbleCmd = null;
 
 	public GamepadDevice(string name, u16 vendorId, u16 productId, GamepadBackend backend) {
-		self.handle = Handle<GamepadDevice>();
 		self.name = name;
 		self.vendorId = vendorId;
 		self.productId = productId;
 		self.backend = backend;
-		self.liveState = GamepadState();
 	}
 
-	/// What the provider and `GamepadManager` know it by. After it is disconnected this finds nothing.
+	/// What the provider knows it by. After it is disconnected this finds nothing.
 	@inline @realtime public Handle<GamepadDevice> id { get => self.handle; }
 	@inline @realtime public bool isConnected { get => self.connectedFlag; }
 	@inline @realtime public RumbleCommand? activeRumble { get => self.rumbleCmd; }
@@ -291,7 +290,7 @@ public class GamepadDevice {
 	@inline @realtime public KnownControllerKind? controllerKind { get => identifyController(self.vendorId, self.productId); }
 }
 
-/// Pluggable gamepad enumeration and I/O provider implemented by OS backends or `VirtualGamepadProvider`.
+/// What finds gamepads, reads them and lets them rumble. `VirtualGamepadProvider` has some in memory.
 public interface IGamepadProvider {
 	/// Number of currently connected gamepads.
 	@realtime @range(min = 0) i64 deviceCount { get; }
@@ -309,42 +308,5 @@ public interface IGamepadProvider {
 	void setRumble(Handle<GamepadDevice> id, RumbleCommand command);
 
 	/// The state of device `id`, filtered when `stickDeadzone` is above 0, or `null` for one that isn't connected.
-	GamepadState? state(Handle<GamepadDevice> id, f32 stickDeadzone, DeadzoneMode mode);
-}
-
-/// Cross-platform gamepad registry delegating enumeration, rumble, and polling to an `IGamepadProvider`.
-public class GamepadManager {
-	IGamepadProvider provider;
-
-	public GamepadManager(IGamepadProvider provider) {
-		self.provider = provider;
-	}
-
-	/// Number of currently connected gamepads.
-	@inline @realtime @range(min = 0) public i64 deviceCount { get => self.provider.deviceCount; }
-
-	/// Disconnects and removes device `id`, returning whether it existed.
-	public bool disconnect(Handle<GamepadDevice> id) {
-		return self.provider.disconnect(id);
-	}
-
-	/// Looks up a connected device by `id`, or `null`.
-	public GamepadDevice? device(Handle<GamepadDevice> id) {
-		return self.provider.device(id);
-	}
-
-	/// Snapshot of all currently connected device IDs.
-	public Vector<Handle<GamepadDevice>> connectedIds() {
-		return self.provider.connectedIds();
-	}
-
-	/// Schedules a rumble envelope on device `id`.
-	public void setRumble(Handle<GamepadDevice> id, RumbleCommand command) {
-		self.provider.setRumble(id, command);
-	}
-
-	/// The state of device `id`, filtered when `stickDeadzone` is above 0, or `null` for one that isn't connected.
-	public GamepadState? state(Handle<GamepadDevice> id, f32 stickDeadzone = 0.0, DeadzoneMode mode = DeadzoneMode.Radial) {
-		return self.provider.state(id, stickDeadzone, mode);
-	}
+	GamepadState? state(Handle<GamepadDevice> id, f32 stickDeadzone = 0.0, DeadzoneMode mode = DeadzoneMode.Radial);
 }

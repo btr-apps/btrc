@@ -22,6 +22,7 @@ irreducible feature. The compiler's phases read those files and know no language
     lowering.py        replaces each reducible use with its body, until only irreducible features remain
     lengths.py         how many items a program wrote, and the check of an array's index
     elements.py        changes a part of an element where it is stored
+    derived.py         what a type gets from the values in it: its categories, and whether it can be a key
     rules.py           the checks that need a whole function, such as: every path returns a value
     templates.py       a target's file, read once: its operators, its reserved names and its templates
     code_generator.py  a checked declaration to the target's code, by filling the target's templates

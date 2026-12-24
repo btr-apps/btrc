@@ -292,7 +292,7 @@ import Library.GPU.ShaderModule;
 void main() {
 \tGpuDevice dev = GpuDevice.createSoftware(); try {
 \tGpuComputePipeline cp = dev.createComputePipelineFromShader(ShaderModule.fromSoftware("nowhere", GpuShaderStage.Compute, 4, 1, 1), "cp"); try {
-\tGpuRenderPipeline rp = dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("rp", ShaderModule.fromSoftware("novert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("nofrag", GpuShaderStage.Pixel), [], [], [ColorTargetState(GpuFormat.RGBA8Unorm)])); try {
+\tGpuRenderPipeline rp = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("novert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("nofrag", GpuShaderStage.Pixel), label = "rp")); try {
 \tGpuTexture rt = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "rt"); try {
 \t\tGpuCommandEncoder a = dev.createCommandEncoder("compute");
 \t\ta.beginComputePass();
@@ -312,7 +312,8 @@ void main() {
 """
 
 
-FRAME_TIMING_SRC = """import Library.GPU.FrameStream;
+FRAME_TIMING_SRC = """import Library.GPU.Device;
+import Library.GPU.FrameStream;
 import Library.GPU.PipelineDesc;
 
 void main() {
@@ -325,7 +326,9 @@ void main() {
 \t\t}
 \t}
 \tConsole.print(f"{stream.missedDeadlineCount} late, {i64(stream.refreshPeriodNs)} ns, {SwapchainDesc(8, 8, 59.94).refreshRateHz} Hz");
-\ttry { SwapchainDesc d = SwapchainDesc(8, 8, -1.0); Console.print(d.width); } catch (InvalidArgumentError e) { Console.print(e.message()); }
+\tGpuDevice dev = GpuDevice.createSoftware(); try {
+\t\ttry { dev.createSwapchain(SwapchainDesc(8, 8, -1.0)).close(); } catch (InvalidArgumentError e) { Console.print(e.message()); }
+\t} finally { dev.close(); }
 }
 """
 
@@ -547,7 +550,7 @@ i64 countFrames(GpuDevice dev, ShaderModule compute, GpuRenderPipeline? draw, Gp
 }
 
 i64 countDrawnFrames(GpuDevice dev, ShaderModule compute, ShaderModule vert, ShaderModule frag, i64 readings) {
-\tGpuRenderPipeline draw = dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("count", vert, frag, [], [], [ColorTargetState(GpuFormat.BGRA8Unorm)], DepthStencilState(GpuFormat.D32Float, GpuCompareOp.Less, true))); try {
+\tGpuRenderPipeline draw = dev.createRenderPipeline(RenderPipelineDesc(vert, frag, colorTargets = [ColorTargetState(GpuFormat.BGRA8Unorm)], depthStencil = DepthStencilState(GpuFormat.D32Float, depthWrite = true), label = "count")); try {
 \tGpuTexture depth = dev.createTexture(64, 48, GpuFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET); try {
 \tIGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(64, 48, 60.0)); try {
 \t\treturn countFrames(dev, compute, draw, depth, chain, readings);
@@ -720,7 +723,7 @@ class GpuXplatTests(unittest.TestCase):
             "\t\t&& (StencilFaceState() == StencilFaceState());\n"
             "\tbool badClearRejected = false;\n"
             "\ttry {\n"
-            "\t\tColorAttachmentDesc bad = ColorAttachmentDesc(id, GpuLoadOp.Clear, GpuStoreOp.Store, f32(Math.nan()));\n"
+            "\t\tColorAttachmentDesc bad = ColorAttachmentDesc(id, clearR = f32(Math.nan()));\n"
             "\t\tvalEq = valEq && bad.textureId == id;\n"
             "\t} catch (InvalidArgumentError ignored) {\n"
             "\t\tbadClearRejected = true;\n"

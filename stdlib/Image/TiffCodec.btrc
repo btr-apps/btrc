@@ -1,7 +1,7 @@
 //! TiffCodec: reads and writes TIFF images of 8 and 16 bits and of floats, in pure btrc.
 
 import Library.Core.Bytes.Bytes;
-import Library.Image.{ColorProfile, ColorSpace, DecodeLimit, DecodedRows, Exif, ExifTables, Image, ImageHeaders, PixelFormat, TiffTables, TiffUnpacker, TiffWriter};
+import Library.Image.{ColorProfile, ColorSpace, DecodeLimit, DecodedRows, Exif, ExifTables, Image, PixelFormat, TiffBytes, TiffTables, TiffUnpacker, TiffWriter};
 
 /// EXIF's tag for the color space of an image without a profile, and its code for sRGB.
 const u16 EXIF_COLOR_SPACE = 0xA001;
@@ -15,8 +15,6 @@ const i64 TIFF_MAX_FIELDS = 4096;
 const i64 TIFF_UNPACKED_TIMES = 4;
 const i64 TIFF_UNPACKED_LEAST = 268435456;
 
-/// 1 as a float of 16 bits.
-
 /// One entry of a TIFF's directory: `count` numbers of a type, from byte `offset` on.
 struct TiffField {
 	i64 count;
@@ -26,8 +24,7 @@ struct TiffField {
 
 /// The first image of a TIFF being read.
 class TiffDecoder {
-	MemoryRange<u8> bytes;
-	bool isBigEndian;
+	TiffBytes file;
 	Map<u16, TiffField> fields = Map<u16, TiffField>();
 	i64 width = 0;
 	i64 height = 0;
@@ -44,50 +41,29 @@ class TiffDecoder {
 	Vector<i64> palette = Vector<i64>();
 
 	TiffDecoder(MemoryRange<u8> bytes) {
-		if (bytes.length < 8 || bytes[0] != bytes[1] || (bytes[0] != 'I' && bytes[0] != 'M')) {
-			throw FormatError("TIFF: missing byte order mark");
-		}
-		self.bytes = bytes;
-		self.isBigEndian = bytes[0] == 'M';
+		self.file = TiffBytes(bytes, "TIFF");
 		self.readDirectory();
 		self.readLayout();
 	}
 
-	private u16 readU16(i64 at) {
-		return self.isBigEndian ? Bytes.readU16BE(self.bytes, at) : Bytes.readU16LE(self.bytes, at);
-	}
-
-	private i64 readU32(i64 at) {
-		return i64(self.isBigEndian ? Bytes.readU32BE(self.bytes, at) : Bytes.readU32LE(self.bytes, at));
-	}
-
 	private void readDirectory() {
-		u16 version = self.readU16(2);
-		if (version == 43) {
-			throw FormatError("TIFF: BigTIFF files aren't supported");
-		}
-		if (version != 42) {
-			throw FormatError("TIFF: missing version number 42");
-		}
-		i64 at = self.readU32(4);
-		if (at < 8 || at > self.bytes.length - 2) {
+		i64 length = self.file.length;
+		i64 at = self.file.directory;
+		if (at < Bytes.sizeOf<TiffHeader>() || at > length - 2) {
 			throw FormatError("TIFF: directory offset out of bounds");
 		}
-		i64 count = i64(self.readU16(at));
-		if (count > TIFF_MAX_FIELDS || count * 12 > self.bytes.length - at - 2) {
+		i64 count = i64(self.file.u16At(at));
+		i64 entrySize = Bytes.sizeOf<TiffEntry>();
+		if (count > TIFF_MAX_FIELDS || count * entrySize > length - at - 2) {
 			throw FormatError("TIFF: truncated directory");
 		}
 		for (i64 i = 0; i < count; i += 1) {
-			i64 entry = at + 2 + i * 12;
-			u16 type = self.readU16(entry + 2);
-			i64 length = self.readU32(entry + 4);
-			i64 size = TiffDecoder.typeSize(type);
-			if (size == 0) {
-				continue;
-			}
-			i64 offset = length * size <= 4 ? (entry + 8) : self.readU32(entry + 8);
-			if (length * size <= self.bytes.length && offset <= self.bytes.length - length * size) {
-				self.fields[self.readU16(entry)] = TiffField(length, offset, type);
+			i64 place = at + 2 + i * entrySize;
+			TiffEntry entry = self.file.entryAt(place);
+			i64 bytes = i64(entry.count) * TiffDecoder.typeSize(entry.type);
+			i64 offset = bytes <= 4 ? (place + 8) : i64(entry.value);
+			if (TiffDecoder.typeSize(entry.type) != 0 && bytes <= length && offset <= length - bytes) {
+				self.fields[entry.tag] = TiffField(i64(entry.count), offset, entry.type);
 			}
 		}
 	}
@@ -119,7 +95,7 @@ class TiffDecoder {
 		Vector<i64> out = Vector<i64>(field.count);
 		for (i64 i = 0; i < field.count; i += 1) {
 			i64 at = field.offset + i * size;
-			out.push(size == 1 ? i64(self.bytes[at]) : (size == 2 ? i64(self.readU16(at)) : self.readU32(at)));
+			out.push(size == 1 ? i64(self.file.bytes[at]) : (size == 2 ? i64(self.file.u16At(at)) : i64(self.file.u32At(at))));
 		}
 		return out;
 	}
@@ -208,13 +184,13 @@ class TiffDecoder {
 
 	private ColorProfile? profile() {
 		TiffField? field = self.fields[u16(TiffTag.IccProfile)];
-		return field == null ? null : ColorProfile.fromIcc(self.bytes.slice(field.offset, field.count));
+		return field == null ? null : ColorProfile.fromIcc(self.file.bytes.slice(field.offset, field.count));
 	}
 
 	/// The color space of an image without a profile. Only EXIF can say it: TIFF itself has no rule for such an image.
 	private ColorSpace? statedSpace() {
 		try {
-			ExifEntry? entry = ExifReader.parse(self.bytes).findIn(ExifDirectory.Exif, EXIF_COLOR_SPACE);
+			ExifEntry? entry = ExifReader.parse(self.file.bytes).findIn(ExifDirectory.Exif, EXIF_COLOR_SPACE);
 			if (entry != null) {
 				switch (entry.value) {
 					case ExifValue.Unsigned(code):
@@ -229,7 +205,7 @@ class TiffDecoder {
 
 	ImageInfo info() {
 		ColorProfile? profile = self.profile();
-		return ImageInfo(self.width, self.height, self.orientation, self.format, profile == null ? self.statedSpace() : null, profile, self.bytes);
+		return ImageInfo(self.width, self.height, self.orientation, self.format, profile == null ? self.statedSpace() : null, profile, self.file.bytes);
 	}
 
 	/// Decodes the image into at most `maxBytes` bytes.
@@ -266,7 +242,7 @@ class TiffDecoder {
 		i64 compression = self.number(TiffTag.Compression, TIFF_NONE);
 		DecodedRows known = DecodedRows(self.height);
 		i64 spare = mostUnpacked - rowBytes * self.height * across * planes;
-		TiffUnpacker unpacker = TiffUnpacker(known, spare, compression, predictor, self.bits, self.isFloat, perPixel, rowBytes, self.isBigEndian);
+		TiffUnpacker unpacker = TiffUnpacker(known, spare, compression, predictor, self.bits, self.isFloat, perPixel, rowBytes, self.file.isBigEndian);
 		if (offsets.length < across * down * planes || (counts.length < across * down * planes && compression != TIFF_NONE)) {
 			throw FormatError("TIFF: strips or tiles are missing");
 		}
@@ -285,9 +261,9 @@ class TiffDecoder {
 				i64 bx = n % across;
 				i64 index = (plane * down + by) * across + bx;
 				i64 size = index < counts.length ? counts[index] : (rowBytes * rows);
-				i64 offset = Math.min(offsets[index], self.bytes.length);
-				i64 there = Math.min(size, self.bytes.length - offset);
-				i64 got = unpacker.unpack(self.bytes.slice(offset, there), block.slice(0, rowBytes * rows), below, there < size);
+				i64 offset = Math.min(offsets[index], self.file.bytes.length);
+				i64 there = Math.min(size, self.file.bytes.length - offset);
+				i64 got = unpacker.unpack(self.file.bytes.slice(offset, there), block.slice(0, rowBytes * rows), below, there < size);
 				least = Math.min(least, got);
 				most = Math.max(most, got);
 				check = unpacker.check == RowCheck.Unchecked ? check : (check == RowCheck.Unconfirmed ? check : unpacker.check);

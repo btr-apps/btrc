@@ -132,7 +132,9 @@ import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.Core.Collections.Handle;
 import Library.GPU.MetalBackend;
+import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
+import Library.GPU.ShaderModule;
 
 void main() {{
 	MetalGpuBackend metal = MetalGpuBackend.create();
@@ -158,7 +160,7 @@ void main() {{
 		}}
 		bool renderPipeRejected = false;
 		try {{
-			GpuRenderPipeline rp = dev.createRenderPipeline(GpuPipelineDesc("rp", GpuFormat.RGBA8Unorm));
+			GpuRenderPipeline rp = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromLibrary("missingVert", GpuShaderStage.Vertex), ShaderModule.fromLibrary("missingFrag", GpuShaderStage.Pixel), label = "rp"));
 			rp.close();
 		}} catch (StateError e) {{
 			renderPipeRejected = true;
