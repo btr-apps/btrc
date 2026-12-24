@@ -19,6 +19,7 @@ from .meta import (META, Meta, declare_alias, declare_extra, read_type_meta, reg
 from .reader import (Bare, Declaration, Feature, LanguageError, Reader, a, once, only_one, package, qualifiers,
                      read, split)
 
+COMPILED = "compiled"  # in a helper: the declaration it is used in, as another target compiles it: see embedded.py
 HELPER = "helper"  # in a target's file: code of the target's own that its templates share, as {helper.name}
 TYPE_NAME = re.compile(r"(?<![@:\w.$])[\w.$]+")  # one name in a type, skipping `@tag` effect prefixes
 

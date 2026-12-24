@@ -348,8 +348,11 @@ def summarize(checker, declaration: Core) -> dict:
                         or not isinstance(val, dict)):
                     continue
                 fn_forbids = val.get("forbids", ())
+                if any(p.takes == "Arguments" for p in params) and set(feat.effects) - set(val.get("effects", ())):
+                    raise CheckError(item.word, "E0136", f"'{feat.label}' takes a function with effect "
+                                                         f"'{feat.effects[0]}', which '{val['name']}' doesn't have")
                 for eff in val.get("effects", ()):
-                    if eff in fn_forbids:
+                    if eff in fn_forbids and eff not in feat.effects:  # only a feature with that effect names it
                         raise CheckError(item.word, "E0136",
                                          f"'{val['name']}' has effect '{eff}', so it can't be called directly")
                 open_ = "names" not in val and val.get("module") and "tag" not in val

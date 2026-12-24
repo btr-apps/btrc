@@ -819,6 +819,12 @@ annotation escape;
 /// `helper name<T>;` takes one type parameter (and `{n}` for the element's 0-based position) and
 /// is expanded across a variadic generic type's arguments via `{T.name:separator}`.
 ///
+/// {compiled.name:separator} in a helper's template is the declaration that uses the helper, as the
+/// target `name` compiles it: the bytes of a file with that declaration and what it uses, each as a
+/// decimal number, with the separator between them. What that target can't have is an error, or with
+/// `{compiled.name:separator|empty}` it is `empty`. A declaration that the program's entry can't reach
+/// isn't compiled, and has one zero.
+///
 /// The template of a generic type is filled once for each instance of it. {T} is the type
 /// argument for its type parameter T, and {name} a name for the instance, which no other type
 /// has. An instance that is reference counted has `retain`, `release` and the rest as well. Where
