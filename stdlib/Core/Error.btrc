@@ -264,6 +264,11 @@ public class FormatError extends Error {
 	}
 }
 
+/// Throws a `FormatError` where a struct with a `@layout` isn't whole in the bytes that it is read from or written to.
+@send T throwIncomplete<T>() {
+	throw FormatError("a record reaches past the end of the bytes");
+}
+
 /// Thrown when bytes that should become text are no UTF-8.
 public class EncodingError extends FormatError {
 	/// The byte where the first part starts that is no character.

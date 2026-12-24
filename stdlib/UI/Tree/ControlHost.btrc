@@ -512,7 +512,7 @@ public class ControlHost {
 		}
 		IError? failed = null;
 		try {
-			self.bindings.runChanged();
+			self.bindings.settle(MOST_LAYOUT_PASSES);
 		} catch (IError error) {
 			failed = error;
 		}
@@ -548,7 +548,7 @@ public class ControlHost {
 				if (!self.sizeHandlers.tell(self.tree, fr, changed)) {
 					break;
 				}
-				self.bindings.runChanged();
+				self.bindings.settle(MOST_LAYOUT_PASSES);
 			} catch (IError error) {
 				self.failedInFrame = self.failedInFrame || error;
 			}
