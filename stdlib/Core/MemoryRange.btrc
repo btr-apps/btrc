@@ -1,7 +1,7 @@
 //! MemoryRange: a bounds-checked contiguous view over elements of type `T`.
 
 import Library.Core.Atomic;
-import Library.Core.Bytes.Fnv1a64;
+import Library.Core.Bytes.Hash;
 import Library.Core.Error;
 import Library.Core.IHashable;
 import Library.Core.IIterable;
@@ -224,9 +224,9 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 
 	/// The hash of the elements, so that equal ranges have the same one.
 	public u64 hashCode() {
-		u64 hash = FNV1A64_OFFSET_BASIS;
+		u64 hash = HASH_BASIS;
 		for (i64 i = 0; i < self.size; i += 1) {
-			hash = (hash ^ @hashWith<IHashable>(@loadElement(self.rangeAddr, i))) * FNV1A64_PRIME;
+			hash = (hash ^ @hashWith<IHashable>(@loadElement(self.rangeAddr, i))) * HASH_PRIME;
 		}
 		return hash;
 	}
