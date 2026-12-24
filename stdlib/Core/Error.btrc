@@ -110,6 +110,12 @@ public class IndexError extends Error {
 	}
 }
 
+/// Throws an `IndexError` and gives nothing. An inline read or write returns this where its index is outside: its callers
+/// get only the comparison and the access from it, and nothing has to be read again after a call that can't come back.
+@send T throwOutside<T>(i64 index, i64 length) {
+	throw IndexError(index, length);
+}
+
 /// Thrown when heap allocation fails or requested size overflows.
 public class OutOfMemory extends Error {
 	public i64 requested;
