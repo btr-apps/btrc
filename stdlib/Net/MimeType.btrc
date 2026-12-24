@@ -264,7 +264,7 @@ string mimeForExtension(string ext) {
 		return "application/vnd.microsoft.portable-executable";
 	}
 	if (ext == "dll") {
-		return "application/octet-stream";
+		return "application/vnd.microsoft.portable-executable";
 	}
 	if (ext == "so") {
 		return "application/octet-stream";

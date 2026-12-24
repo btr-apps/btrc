@@ -88,8 +88,6 @@ void main() {
     def test_matroska_has_its_registered_type(self) -> None:
         self.assertEqual(self.type_of("mkv"), "video/matroska")  # RFC 9559, 27.18.1
 
-    # Today it is application/octet-stream, and only .exe has the type.
-    @unittest.expectedFailure
     def test_a_library_of_windows_has_the_type_of_a_program(self) -> None:
         # https://www.iana.org/assignments/media-types/application/vnd.microsoft.portable-executable
         self.assertEqual(self.type_of("dll"), "application/vnd.microsoft.portable-executable")
