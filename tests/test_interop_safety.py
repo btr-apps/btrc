@@ -78,5 +78,61 @@ class ReleaseOnce(Interop):
             "typedef struct { int value; } state_t;\nstatic inline void state_end(state_t *state) { state->value = 0; }\n")
 
 
+TICK = '[[native.bindings.callbacks]]\nname = "Tick"\nsig-type = "tick_fn"\nclosed-value = -7\n'
+LATE = (
+    "#include <stdint.h>\ntypedef int32_t (*tick_fn)(void *ctx, int32_t n);\n"
+    "static tick_fn saved_fn;\nstatic void *saved_ctx;\n"
+    "static inline void keep(tick_fn fn, void *ctx) { saved_fn = fn; saved_ctx = ctx; }\n"
+    "static inline int32_t fire(int32_t n) { return saved_fn(saved_ctx, n); }\n")
+RACE = (
+    "#include <pthread.h>\n#include <stdatomic.h>\n#include <stdint.h>\n"
+    "typedef int32_t (*tick_fn)(void *ctx, int32_t n);\n"
+    "typedef struct { tick_fn fn; void *ctx; } entry_t;\n"
+    "static entry_t entries[4096];\nstatic atomic_int made, wrong, stop;\nstatic pthread_t threads[3];\n"
+    "static void *fire_all(void *arg) {\n"
+    "    (void)arg;\n"
+    "    for (unsigned turn = 0; !atomic_load(&stop); turn++) {\n"
+    "        int last = atomic_load(&made) - 1 - (int)(turn % 8);\n"
+    "        if (last < 0) continue;\n"
+    "        int32_t got = entries[last].fn(entries[last].ctx, last);\n"
+    "        if (got != last && got != -7) atomic_fetch_add(&wrong, 1);\n"
+    "    }\n    return NULL;\n}\n"
+    "static inline void begin(void) { for (int i = 0; i < 3; i++) pthread_create(&threads[i], NULL, fire_all, NULL); }\n"
+    "static inline void keep(tick_fn fn, void *ctx) {\n"
+    "    int at = atomic_load(&made);\n    entries[at] = (entry_t){ fn, ctx };\n    atomic_store(&made, at + 1);\n}\n"
+    "static inline int32_t finish(void) {\n"
+    "    atomic_store(&stop, 1);\n    for (int i = 0; i < 3; i++) pthread_join(threads[i], NULL);\n"
+    "    return atomic_load(&wrong);\n}\n")
+
+
+class LateCallbacks(Interop):
+    CALL = 'calls = [{ symbol = "keep", fn = "fn", ctx = "ctx" }]\n'
+
+    # Today the slot is freed with the callback. The call reads freed memory, and here the program never ends.
+    @unittest.expectedFailure
+    def test_call_after_the_drop_reaches_nothing(self):
+        guard = {"DYLD_INSERT_LIBRARIES": "/usr/lib/libgmalloc.dylib"} if sys.platform == "darwin" else {}
+        program = (
+            "i32 fireOnce(i32 seed) {\n\tTick tick = Tick((i32 n) => n + seed);\n\ttry {\n\t\tkeep(tick);\n"
+            "\t\treturn fire(1);\n\t} finally {\n\t\ttick.close();\n\t}\n}\n\n"
+            "i32 fireBesideAnother() {\n\tTick other = Tick((i32 n) => n + 1000);\n\ttry {\n"
+            "\t\treturn fire(2);\n\t} finally {\n\t\tother.close();\n\t}\n}\n\n"
+            'void main() {\n\tConsole.print(f"{fireOnce(10)} {fire(2)}");\n\ti32 reached = 0;\n'
+            "\tfor (i32 i = 0; i < 100; i += 1) {\n\t\treached += fireBesideAnother() == -7 ? 0 : 1;\n\t}\n"
+            '\tConsole.print(f"reached {reached}");\n}\n')
+        manifest = 'symbols = ["fire"]\n' + TICK + self.CALL
+        self.prints(["11 -7", "reached 0"], manifest, LATE, program)
+        self.prints(["11 -7", "reached 0"], manifest, LATE, program, **guard)
+
+    # Today the threads read slots that were freed, and the program crashes or never ends.
+    @unittest.expectedFailure
+    def test_late_calls_from_other_threads(self):
+        self.prints(
+            ["0 wrong"], 'symbols = ["begin", "finish"]\n' + TICK + self.CALL, RACE,
+            "void one(i32 own) {\n\tTick tick = Tick((i32 n) => n == own ? n : -1);\n\ttry {\n\t\tkeep(tick);\n\t} finally {\n\t\ttick.close();\n\t}\n}\n\n"
+            "void main() {\n\tbegin();\n\tfor (i32 i = 0; i < 4096; i += 1) {\n\t\tone(i);\n\t}\n"
+            '\tConsole.print(f"{finish()} wrong");\n}\n')
+
+
 if __name__ == "__main__":
     unittest.main()
