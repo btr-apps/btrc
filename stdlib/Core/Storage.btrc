@@ -42,7 +42,7 @@ class Storage<T> implements IStoragePin {
 	}
 
 	/// Storage with room for `capacity` values, and none in it.
-	static Storage<T> withRoom(i64 capacity) {
+	@send static Storage<T> withRoom(i64 capacity) {
 		if (capacity < 0) {
 			throw IndexError(capacity, 0);
 		}
@@ -57,7 +57,7 @@ class Storage<T> implements IStoragePin {
 	}
 
 	/// Storage with `count` values that are all zero.
-	static Storage<T> zeroed(i64 count) {
+	@send static Storage<T> zeroed(i64 count) {
 		Storage<T> made = Storage.withRoom<T>(count);
 		if (count > 0) {
 			made.count = count;
@@ -66,7 +66,7 @@ class Storage<T> implements IStoragePin {
 	}
 
 	/// Storage with `count` values that are all `value`.
-	static Storage<T> filled(i64 count, T value) {
+	@send static Storage<T> filled(i64 count, T value) {
 		Storage<T> made = Storage.withRoom<T>(count);
 		for (i64 index = 0; index < count; index += 1) {
 			Memory.initialize(made.start, index, value);
@@ -75,6 +75,13 @@ class Storage<T> implements IStoragePin {
 			made.count = count;
 		}
 		return made;
+	}
+
+	/// Puts the first value in storage that has none. A task's thread does this for the one that started it. That's no
+	/// race, because the starter waits for the thread to end and reads the value only after it.
+	@send void begin(T value) {
+		Memory.initialize(self.start, 0, value);
+		self.count = 1;
 	}
 
 	/// New storage with room for `capacity` values, which this one's values move to. The caller stores it at once:

@@ -998,7 +998,14 @@ class Soundness(Case):
         self.reports_code("E0136", "Task<Work> one = spawn(() => { Work work = Work(); work.step(1); return work; });",
                           "VoidTask two = spawn(() => { Work work = one.join(); work.step(1); });", "two.join();", before=work)
 
-    @unittest.expectedFailure  # only the methods that a closure calls are checked, and not what it writes
+    def test_a_send_method_can_still_drop_what_a_closure_cant(self):
+        message = self.reports_code("E0136", "Shelf<Last> shelf = Shelf<Last>();", "spawn(() => { shelf.put(null); }).join();", before="""
+        class Count { public static i64 ended = 0; }
+        class Last { ~Last() { Count.ended += 1; } }
+        class Shelf<T> { T? one = null; @send public void put(T? value) { self.one = value; } }
+        """)
+        self.assertIn("main > Shelf.put > Last", message)
+
     def test_a_spawned_closure_cant_write_to_an_object_that_it_was_given(self):
         given = """
         struct Spot { public i64 x = 0; @mut public void move() { self.x += 1; } }

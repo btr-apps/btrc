@@ -59,21 +59,48 @@ def is_weak_expr(types: Types, core) -> bool:
     return len(declared) > 3 and bool(declared[3])
 
 
-def owner(types: Types, core: Core, index: int, itself: bool = True) -> tuple[str, Core] | None:
+def object_of(types: Types, core: Core, index: int, itself: bool = True) -> tuple[str, Core] | None:
     """The expression for the object that one of a node's values is `itself`, or that it is a place in, with a name for
-    it. None if that is a variable, which keeps its object until the statement ends."""
+    it. None if it is in no object."""
     parameter, place = core.feature.parameters[index], core.values[index]
     while isinstance(place, Core) and place.values is not None:
         feature = place.feature
         if itself and types[place.type].heap:
-            found = source(types, place).values
-            local = found[0] if len(found) == 1 else None
-            kept = isinstance(local, Local) and not (local.weak or local.boxed or local.module)
-            return None if kept else (parameter.name, place)
+            return parameter.name, place
         parameter, place = next((each for each in zip(feature.parameters, place.values)
                                  if each[0].takes == "value" and feature.annotation("lvalue")), (parameter, None))
         itself = True
     return None
+
+
+def owner(types: Types, core: Core, index: int, itself: bool = True) -> tuple[str, Core] | None:
+    """That object, unless a variable has it, which keeps it until the statement ends."""
+    found = object_of(types, core, index, itself)
+    values = source(types, found[1]).values if found else ()
+    kept = len(values) == 1 and isinstance(values[0], Local) and not (
+        values[0].weak or values[0].boxed or values[0].module)
+    return None if kept else found
+
+
+def changed(node: Core) -> list[int]:
+    """The values of a node that are places which it changes itself: what it assigns to, and a struct whose method it
+    calls to change it."""
+    receiver = layout._mut_recv_idx(node) if node.feature.kind == VALUE and layout.is_mutating(node) else None
+    return [place for place, _ in node.feature.assigns] + [receiver] * (receiver is not None)
+
+
+def writes(types: Types, node: Core, new: Local | None) -> bool:
+    """Whether a node by itself changes an object, other than the `new` one that a constructor is for: it assigns to a
+    place in it, calls a method that changes a struct in it, or gives an address to a native function that returns
+    nothing and doesn't say that any thread can call it."""
+    function, feature = called(node), node.feature
+    if places := changed(node):
+        found = [object_of(types, node, index, False) for index in places]
+        return any(each is not None and (new is None or variable(each[1]) is not new) for each in found)
+    return (feature.kind == VALUE and types[node.type].void and (not function or "names" in function)
+            and not feature.language.box_effects <= set(function.get("forbids", ()))
+            and any(isinstance(each, Core) and each.type is not None and types[each.type].native
+                    for value in node.values for each in (value if isinstance(value, list) else [value])))
 
 
 def holder(types: Types, core: Core) -> tuple[str, Core] | None:

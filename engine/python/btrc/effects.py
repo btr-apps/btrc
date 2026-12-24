@@ -14,6 +14,8 @@ from .inference import Core
 from .loader import VALUE
 from .symbol_table import CheckError, Local, TypeParameter, UserType, Word
 
+WRITE = "="  # in a summary, beside the effects of the code: it changes an object
+
 
 def matching_forbid(forbids: Iterable[str], effect: str) -> str | None:
     """The first forbidden family covering `effect` (exact match or `family:detail`), or None."""
@@ -246,6 +248,7 @@ def summarize(checker, declaration: Core) -> dict:
         direct: dict[str, int] = {}
         calls: dict[tuple, int] = {}
         vcalls: list[list] = []
+        new = checker.object if node is declaration and own.get("constructor") else None
 
         def record(eff: str, word: Word, label: str, is_caught: bool) -> None:
             if is_caught and eff == err_eff:
@@ -333,6 +336,10 @@ def summarize(checker, declaration: Core) -> dict:
                            is_caught)
             for each in ends.get(id(item), ()):
                 calls.update((key, origin(item.word)) for key in dropped(each) if key not in calls)
+            if releases.writes(types, item, new):
+                direct.setdefault(WRITE, origin(item.word))
+                if risk and set(box_effs) & set(enforced):
+                    raise CheckError(item.word, "E0136", f"a write to an object isn't allowed here{risky(risk)}")
             if feat.callable == "apply":
                 unsure(f"{feat.label}'", sorted(types[applied(item).type].forbids), item.word, is_caught)
             if (feat.name in op_feats and item.values and isinstance(item.values[0], Core)

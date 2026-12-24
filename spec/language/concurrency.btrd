@@ -23,7 +23,10 @@ type Parallel;
 
 /// Marks a closure or function that any thread can run. It can't use what another thread can change:
 /// a captured local that is assigned, a static field that isn't constant, or a method that isn't
-/// `@send` on an object that it was given. It can use and change the objects that it makes.
+/// `@send` on an object that it was given. A closure that was given such an object, as a capture or
+/// an argument, can't write to any object either: a method with `@send` does that for it. One that
+/// wasn't can use and change the objects that it makes. What a function or a method with `@send`
+/// writes is up to its author, who holds a lock there or knows that no other thread looks.
 @irreducible("@send") @forbids(sharedMut)
 Effect sendEffect();
 

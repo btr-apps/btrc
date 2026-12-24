@@ -3,7 +3,7 @@
 import re
 from collections.abc import Iterable
 
-from .effects import matching_forbid, risky
+from .effects import WRITE, matching_forbid, risky
 
 
 def verify(modules: list[tuple[str, str, dict]], err_eff: str,
@@ -31,7 +31,7 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
             own = info.get("forbids", ()) if replaces or not ctypes else ()
             for forbids, calls, risk, who in ((own, info.get("calls", ()), None, f"'{lbl}'"), *(
                     (*closure, f"closure in '{lbl}'") for closure in info.get("inner", ()))):
-                roots += [((forbid, forbid in shared and risk != "", forbid in shared and risk == ""),
+                roots += [((forbid, *(forbid in shared and each for each in (risk != "", risk == "", bool(risk)))),
                            (path, lbl, n), (who, risky(risk)), calls) for forbid in forbids]
 
     def known(row: list) -> tuple[tuple, bool]:
@@ -60,30 +60,32 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
 
     suspects = [key for key, info in nodes.items() if info.get("direct") or info.get("vcalls") or key[1].endswith("#")]
 
-    def broken(key: tuple, forbid: str, strict: bool, made: bool) -> list[tuple[str, list[str]]]:
+    def broken(key: tuple, forbid: str, strict: bool, made: bool, given: bool) -> list[tuple[str, list[str]]]:
         """The ways in which a node by itself breaks a restriction, each with the call that does it."""
         info = nodes.get(key, {})
         own = (key[0], key[1][:-1], *key[2:])
         if strict and key[1].endswith("#") and not ends(key) and forbid not in (
                 nodes.get(own) or nodes.get(own[:3], {})).get("forbids", ()):
             return [("unguaranteed call", [])]
-        return [(f"'{effect}'", []) for effect, _ in info.get("direct", ()) if matching_forbid((forbid,), effect)] + [
+        given = given and forbid not in info.get("forbids", ())
+        return [("a write to an object" if effect == WRITE else f"'{effect}'", []) for effect, _ in info.get(
+            "direct", ()) if matching_forbid((forbid,), effect) or given and effect == WRITE] + [
             ("unguaranteed call", [name.rstrip("'#")]) for name, forbids, caught, _ in info.get("vcalls", ())
             if forbid not in forbids and not (caught and forbid == err_eff) and not (made and name[-1] in "'#")]
 
-    def search(forbid: str, strict: bool, made: bool) -> dict[tuple, tuple | None]:
+    def search(forbid: str, strict: bool, made: bool, given: bool) -> dict[tuple, tuple | None]:
         """Every node that reaches one that breaks a restriction, each with the next one on its way
-        there, nearest first. An object that is released is no other thread's any more, so what its
-        release runs isn't searched by the `strict` rule."""
-        ahead: dict[tuple, tuple | None] = {key: None for key in suspects if (made or "'" not in key[1]) and broken(
-            key, forbid, strict, made)}
-        if strict:
-            ahead.update((key, to) for key, to in search(forbid, False, False).items() if ends(key))
-        todo = [*ahead]
+        there. An object that is released is no other thread's any more, so what its release runs
+        isn't searched by the `strict` rule. Where a closure was `given` an object that other threads
+        can change, only a function that has the restriction itself can write to one."""
+        ahead = search(forbid, False, False, False) if strict else {}
+        todo = [key for key in suspects if key not in ahead and (made or "'" not in key[1]) and broken(
+            key, forbid, strict, made, given)]
+        ahead.update(dict.fromkeys(todo))
         for key in todo:
             for each, caught in back.get(key, ()):
                 if (each not in ahead and (made or "'" not in each[1]) and not (caught and forbid == err_eff)
-                        and not (strict and ends(each))):
+                        and not (strict and ends(each)) and not (given and forbid in nodes[each].get("forbids", ()))):
                     ahead[each] = key
                     todo.append(each)
         return ahead
