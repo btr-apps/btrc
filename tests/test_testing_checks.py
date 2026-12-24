@@ -556,7 +556,7 @@ void main() {
 			audit(f"{controlKindName(kind)} {more}", (UiSession session, Handle<View> root) => {
 				session.tree.setAlign(root, LayoutAlign.Start);
 				string text = "Built-in microphone";
-				var (wide, _) = TextMeasureCache().measure(text, 13.0);
+				f64 wide = TextMeasureCache().measure(text, 13.0).width;
 				Handle<View> made = node(session, root, kind, "made", more == 40.0 ? more : wide + more, 28.0);
 				session.tree.setAriaLabel(made, "Input");
 				session.tree.setTitle(made, text);
