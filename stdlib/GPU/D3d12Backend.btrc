@@ -125,9 +125,8 @@ public class D3d12GpuBackend implements IGpuBackend {
 		}
 	}
 
-	/// Upload memory stays mapped, but a binding's view of C's memory can't be made a range yet.
 	public MemoryRange<u8>? mappedBytes(Handle<GpuBuffer> bufferId) {
-		return null;
+		return self.live().entries.buffer(bufferId).bytes();
 	}
 
 	/// Memory of at least `byteCount` bytes that the CPU reads fast.
@@ -190,7 +189,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 			d3d.entries.buffers.drop(bufferId);
 			self.table.removeBuffer(bufferId);
 			if (entry != null) {
-				d3d.submits.retire(entry.sync.lastSerial, entry.placed, null);
+				d3d.submits.retire(entry.sync.lastSerial, entry.placed, null, null, entry.openRanges());
 			}
 		} catch (IError ignored) {}
 	}
@@ -428,8 +427,18 @@ public class D3d12GpuBackend implements IGpuBackend {
 		} catch (IError lost) {
 			// A removed device has no work left to wait for.
 		}
+		D3d12Memory memory = d3d.gpu.memory;
+		try {
+			d3d.submits.leaveOpen(memory);
+			for entry in d3d.entries.buffers.items {
+				if (entry != null && entry.ranges != null) {
+					memory.leaveOpen(entry.placed);
+				}
+			}
+		} catch (IError ignored) {}
 		self.lastTicket = d3d.submits.finishedTicket;
 		self.readback = null;
 		self.objects = null;
+		memory.leave();
 	}
 }

@@ -781,14 +781,6 @@ public class GpuDevice {
 			return;
 		}
 		self.closedFlag = true;
-		try {
-			// A thread that writes into mapped memory still needs it. `UploadPool` closes the backend after the last one.
-			GpuResourceTable open = self.gpuImpl.resources;
-			if (open.writers > 0) {
-				open.closesLater = true;
-				return;
-			}
-		} catch (IError ignored) {}
 		self.gpuImpl.closeBackend();
 	}
 

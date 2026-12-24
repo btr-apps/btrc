@@ -5,6 +5,8 @@
 //! so does one for which the driver asks it, such as many render targets.
 
 import Library.Core.Bytes.Bytes;
+import Library.Core.Concurrency.Atomic;
+import Library.GPU.MappedBuffer;
 import Library.GPU.MemoryAllocator;
 import Library.GPU.RawVulkan;
 import Library.GPU.VulkanHelpers;
@@ -131,12 +133,17 @@ class VkBlocks implements IGpuBlockSource {
 }
 
 /// The memory of one device.
-class VkMemory {
+class VkMemory implements IGpuMappedMemory {
 	VkDevice device;
 	VkBlocks blocks;
 	GpuMemoryAllocator allocator;
 	// Whether every image has memory of its own.
 	bool imagesAlone;
+	private Atomic<i64> users = Atomic<i64>(1);
+	// The places of the buffers that had an open range when the backend closed.
+	private Vector<VkPlace> left;
+	// Set when the backend closes. It goes after the device.
+	private VkInstance? instance = null;
 
 	VkMemory(VkDevice device, VkPhysicalDeviceMemoryProperties told, VkPhysicalDeviceProperties2 props) {
 		VkMemoryTypes types = VkMemoryTypes(told);
@@ -151,6 +158,7 @@ class VkMemory {
 		self.device = device;
 		self.blocks = blocks;
 		self.imagesAlone = coarse;
+		self.left = Vector<VkPlace>();
 		self.allocator = GpuMemoryAllocator(blocks, sizes, coarse ? 1 : i64(granularity), most);
 	}
 
@@ -250,8 +258,36 @@ class VkMemory {
 		}
 	}
 
-	/// Gives back the blocks. Every resource has to be destroyed before.
-	void close() {
-		self.allocator.trim();
+	/// Keeps the place of a buffer with an open range, when the backend closes.
+	void leaveOpen(VkPlace at) {
+		self.left.push(at);
+	}
+
+	/// The backend has closed and destroyed every resource. The device goes now, or with the last open range.
+	@noThrow void close(VkInstance instance) {
+		self.instance = instance;
+		self.leave();
+	}
+
+	@noThrow public void enter() {
+		self.users.add(1);
+	}
+
+	@noThrow public void leave() {
+		if (self.users.add(-1) != 1) {
+			return;
+		}
+		try {
+			for at in self.left {
+				self.free(at);
+			}
+			self.left.clear();
+			self.allocator.trim();
+			vkDestroyDevice(self.device, null);
+			VkInstance? last = self.instance;
+			if (last != null) {
+				vkDestroyInstance(last, null);
+			}
+		} catch (IError ignored) {}
 	}
 }
