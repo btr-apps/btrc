@@ -1,0 +1,7 @@
+//! Writes the Unicode tables of `Library.Core.Text` from the files of the Unicode Character Database.
+
+package UnicodeTables;
+
+dependency Library.Core;
+dependency Library.Crypto;
+dependency Library.System;

@@ -1,0 +1,275 @@
+//! Characters: what all of the files together say of each code point.
+
+import Library.System.File;
+import Library.System.Path;
+import UnicodeTables.Records;
+
+/// The names of `Library.Core.Text.Unicode.UnicodeCategory`, in its order.
+public Vector<string> categoryNames() {
+	return "Cn Lu Ll Lt Lm Lo Mn Mc Me Nd Nl No Pc Pd Ps Pe Pi Pf Po Sm Sc Sk So Zs Zl Zp Cc Cf Cs Co".split(" ");
+}
+
+/// How a code point takes part in grapheme breaks, as `Library.Core.Text.Unicode.GraphemeBreakProp` has it. Unicode says it
+/// in three files: a pictograph, the consonants and linkers of an Indic conjunct, and what extends a character but ends a
+/// conjunct (`ExtendApart`) are values of their own here.
+public Vector<string> breakNames() {
+	return "Other CR LF Control Extend ZWJ RegionalIndicator L V T ExtPicto LV LVT Prepend SpacingMark Consonant Linker ExtendApart".split(" ");
+}
+
+enum Break : u8 { Other = 0, CR = 1, LF = 2, Control = 3, Extend = 4, ZWJ = 5, V = 8, T = 9, ExtPicto = 10, Consonant = 15, Linker = 16, ExtendApart = 17 }
+
+/// A character that is the same as `base` and then `mark`, or as `base` alone where `mark` is 0.
+public struct Decomposition {
+	public i32 codePoint;
+	public i32 base;
+	public i32 mark;
+	/// Whether the two are put together again. Unicode excludes some.
+	public bool composes;
+}
+
+/// A character whose upper or lower case is up to three others. Zeros stand for none.
+public struct LongCase {
+	public i32 codePoint;
+	public i32[3] mapped;
+}
+
+/// What is true of a code point besides its category, its break, its combining class and its width.
+public const u8 CASED = 1;
+public const u8 CASE_IGNORABLE = 2;
+public const u8 DECOMPOSES = 4;
+public const u8 COMBINES = 8;
+public const u8 LONG_CASE = 16;
+
+public class Characters {
+	public string version = "";
+	public Vector<UnicodeFile> files = [];
+	public MemoryRange<u8> categories = MemoryRange.allocate<u8>(i64(CODE_POINTS));
+	public MemoryRange<u8> breaks = MemoryRange.allocate<u8>(i64(CODE_POINTS));
+	public MemoryRange<u8> combiningClasses = MemoryRange.allocate<u8>(i64(CODE_POINTS));
+	public MemoryRange<u8> widths = MemoryRange.allocate<u8>(i64(CODE_POINTS));
+	public MemoryRange<u8> flags = MemoryRange.allocate<u8>(i64(CODE_POINTS));
+	/// What to add to a code point for its lower and its upper case.
+	public MemoryRange<i32> lower = MemoryRange.allocate<i32>(i64(CODE_POINTS));
+	public MemoryRange<i32> upper = MemoryRange.allocate<i32>(i64(CODE_POINTS));
+	public Vector<Decomposition> decompositions = [];
+	public Vector<LongCase> longLower = [];
+	public Vector<LongCase> longUpper = [];
+
+	/// Reads the files of `folder`, which has the names and the folders of https://www.unicode.org/Public/<version>/ucd.
+	public Characters(string folder) {
+		self.readData(self.open(folder, "UnicodeData.txt"));
+		self.readCompositions(self.open(folder, "DerivedNormalizationProps.txt"));
+		self.readBreaks(self.open(folder, "auxiliary/GraphemeBreakProperty.txt"));
+		self.readPictographs(self.open(folder, "emoji/emoji-data.txt"));
+		self.readDerived(self.open(folder, "DerivedCoreProperties.txt"));
+		self.readWidths(self.open(folder, "EastAsianWidth.txt"));
+		self.readLongCases(self.open(folder, "SpecialCasing.txt"));
+	}
+
+	private UnicodeFile open(string folder, string name) {
+		UnicodeFile file = UnicodeFile(name, File.readText(Path.join(folder, name)));
+		string? version = file.version;
+		if (version != null) {
+			// The file with the emoji says 17.0 where the others say 17.0.0.
+			if (!version.startsWith(self.version) && !self.version.startsWith(version)) {
+				throw FormatError(f"{name} is of Unicode {version}, and the files before it are of {self.version}");
+			}
+			self.version = version.length > self.version.length ? version : self.version;
+		}
+		self.files.push(file);
+		return file;
+	}
+
+	/// The name, the category, the combining class, the decomposition and the case of each character.
+	private void readData(UnicodeFile file) {
+		Vector<string> names = categoryNames();
+		Record? start = null;
+		for each in file.records {
+			i32 first = each.first;
+			if (start != null) {
+				if (!each.field(1).endsWith(", Last>")) {
+					throw each.wrong(f"the last of the range that starts at {start.place} should be here");
+				}
+				first = start.first;
+				start = null;
+			} else if (each.field(1).endsWith(", First>")) {
+				start = each;
+				continue;
+			}
+			i64 category = names.indexOf(each.field(2));
+			i64? combiningClass = each.field(3).parseI64();
+			if (category < 0 || combiningClass == null || combiningClass < 0 || combiningClass > 254) {
+				throw each.wrong(f"no category and combining class: '{each.field(2)}' and '{each.field(3)}'");
+			}
+			Vector<i32> larger = each.codePoints(12);
+			Vector<i32> smaller = each.codePoints(13);
+			for (i32 cp = first; cp <= each.last; cp += 1) {
+				self.categories[cp] = u8(category);
+				self.combiningClasses[cp] = u8(combiningClass);
+				self.upper[cp] = larger.length > 0 ? larger[0] - cp : 0;
+				self.lower[cp] = smaller.length > 0 ? smaller[0] - cp : 0;
+			}
+			if (each.field(5).length > 0 && !each.field(5).startsWith("<")) {
+				Vector<i32> parts = each.codePoints(5);
+				if (parts.length > 2) {
+					throw each.wrong(f"a character is the same as one or two others, not {parts.length}");
+				}
+				self.flags[each.first] |= DECOMPOSES;
+				self.decompositions.push(Decomposition(each.first, parts[0], parts.length > 1 ? parts[1] : 0, parts.length > 1));
+			}
+		}
+	}
+
+	private void readCompositions(UnicodeFile file) {
+		MemoryRange<bool> excluded = MemoryRange.allocate<bool>(i64(CODE_POINTS));
+		for each in file.records {
+			if (each.field(1) == "Full_Composition_Exclusion") {
+				for (i32 cp = each.first; cp <= each.last; cp += 1) {
+					excluded[cp] = true;
+				}
+			}
+		}
+		for (i64 i = 0; i < self.decompositions.length; i += 1) {
+			Decomposition each = self.decompositions[i];
+			if (excluded[each.codePoint]) {
+				self.decompositions[i].composes = false;
+			} else if (!each.composes) {
+				throw FormatError(f"{file.name}: {hex(each.codePoint)} is the same as {hex(each.base)}, so it should be excluded");
+			} else {
+				self.flags[each.mark] |= COMBINES;
+			}
+		}
+	}
+
+	private void readBreaks(UnicodeFile file) {
+		Vector<string> names = breakNames();
+		for each in file.records {
+			i64 value = names.indexOf(each.field(1).replace("_", ""));
+			if (value <= 0 || value == i64(Break.ExtPicto) || value >= i64(Break.Consonant)) {
+				throw each.wrong(f"no grapheme break is called '{each.field(1)}'");
+			}
+			// InCB in DerivedCoreProperties.txt says of the most that they are in a conjunct.
+			self.setBreaks(each, Break.Other, value == i64(Break.Extend) ? u8(Break.ExtendApart) : u8(value));
+		}
+	}
+
+	private void readPictographs(UnicodeFile file) {
+		for each in file.records {
+			if (each.field(1) == "Extended_Pictographic") {
+				self.setBreaks(each, Break.Other, u8(Break.ExtPicto));
+			}
+		}
+	}
+
+	private void readDerived(UnicodeFile file) {
+		for each in file.records {
+			string name = each.field(1);
+			if (name == "Cased" || name == "Case_Ignorable") {
+				for (i32 cp = each.first; cp <= each.last; cp += 1) {
+					self.flags[cp] |= name == "Cased" ? CASED : CASE_IGNORABLE;
+				}
+			} else if (name == "InCB") {
+				string value = each.field(2);
+				if (value == "Consonant") {
+					self.setBreaks(each, Break.Other, u8(Break.Consonant));
+				} else if (value == "Linker") {
+					self.setBreaks(each, Break.ExtendApart, u8(Break.Linker));
+				} else if (value != "Extend") {
+					throw each.wrong(f"no part of a conjunct is called '{value}'");
+				} else if (each.first != ZERO_WIDTH_JOINER || each.last != ZERO_WIDTH_JOINER) {
+					self.setBreaks(each, Break.ExtendApart, u8(Break.Extend));
+				}
+			}
+		}
+	}
+
+	/// Changes what a line's code points were until now, `old`. Something else means that Unicode has a new rule.
+	private void setBreaks(Record record, Break old, u8 value) {
+		for (i32 cp = record.first; cp <= record.last; cp += 1) {
+			if (self.breaks[cp] != u8(old)) {
+				Vector<string> names = breakNames();
+				throw record.wrong(f"{hex(cp)} is {names[i64(value)]} here, and {names[i64(self.breaks[cp])]} elsewhere");
+			}
+			self.breaks[cp] = value;
+		}
+	}
+
+	/// The columns that a character takes: none for a control, a mark, and the vowels and finals of a Hangul syllable, two if it
+	/// is wide, otherwise one. A soft hyphen takes one.
+	private void readWidths(UnicodeFile file) {
+		for (i64 cp = 0; cp < self.widths.length; cp += 1) {
+			self.widths[cp] = 1;
+		}
+		for records in [file.missing, file.records] {
+			for each in records {
+				string value = each.field(1);
+				bool wide = value == "W" || value == "F" || value == "Wide" || value == "Fullwidth";
+				for (i32 cp = each.first; cp <= each.last; cp += 1) {
+					self.widths[cp] = wide ? 2 : 1;
+				}
+			}
+		}
+		Vector<string> names = categoryNames();
+		i64 mark = names.indexOf("Mn");
+		i64 enclosing = names.indexOf("Me");
+		i64 format = names.indexOf("Cf");
+		for (i64 cp = 0; cp < self.widths.length; cp += 1) {
+			i64 category = i64(self.categories[cp]);
+			u8 each = self.breaks[cp];
+			bool joined = each == u8(Break.Extend) || each == u8(Break.Linker) || each == u8(Break.ExtendApart);
+			bool control = each >= u8(Break.CR) && each <= u8(Break.Control) || each == u8(Break.ZWJ);
+			bool jamo = each == u8(Break.V) || each == u8(Break.T);
+			if (cp != SOFT_HYPHEN && (control || jamo || category == mark || category == enclosing || category == format && joined)) {
+				self.widths[cp] = 0;
+			}
+		}
+	}
+
+	private void readLongCases(UnicodeFile file) {
+		for each in file.records {
+			Vector<i32> smaller = each.codePoints(1);
+			Vector<i32> larger = each.codePoints(3);
+			string condition = each.field(4);
+			if (condition == "Final_Sigma" && each.first == CAPITAL_SIGMA && smaller.length == 1 && smaller[0] == FINAL_SIGMA) {
+				continue; // Unicode.toLower does this itself
+			}
+			if (condition.length >= 2 && condition.slice(0, 2) == condition.slice(0, 2).toLowerAscii()) {
+				continue; // for one language
+			}
+			if (condition.length > 0) {
+				throw each.wrong(f"Unicode.toLower and Unicode.toUpper don't know the condition '{condition}'");
+			}
+			self.addLongCase(each, smaller, self.lower, self.longLower);
+			self.addLongCase(each, larger, self.upper, self.longUpper);
+		}
+	}
+
+	private void addLongCase(Record record, Vector<i32> mapped, MemoryRange<i32> simple, Vector<LongCase> long) {
+		i32 cp = record.first;
+		if (mapped.length > 3 || mapped.length == 0 || mapped.length == 1 && mapped[0] != cp + simple[cp]) {
+			throw record.wrong(f"the case of {hex(cp)} should be up to three characters, or the one in UnicodeData.txt");
+		}
+		if (mapped.length > 1) {
+			long.push(LongCase(cp, [mapped[0], mapped[1], mapped.length > 2 ? mapped[2] : 0]));
+			self.flags[cp] |= LONG_CASE;
+		}
+	}
+}
+
+const i32 ZERO_WIDTH_JOINER = 0x200D;
+const i64 SOFT_HYPHEN = 0xAD;
+const i32 CAPITAL_SIGMA = 0x3A3;
+const i32 FINAL_SIGMA = 0x3C2;
+
+/// A code point as Unicode writes it, such as `U+00E9`.
+public string hex(i32 cp) {
+	StringBuilder text = StringBuilder();
+	text.append("U+");
+	for (i32 shift = 20; shift >= 0; shift -= 4) {
+		i32 digit = (cp >> shift) & 15;
+		if (shift < 16 || cp >> shift > 0) {
+			text.appendByte(u8(digit < 10 ? digit + 48 : digit + 55));
+		}
+	}
+	return text.toString();
+}
