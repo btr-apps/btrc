@@ -32,6 +32,18 @@ class Errors(Case):
         proc = run_program(result.executable)
         return workspace, proc
 
+    def test_a_checked_division_leaves_its_throw_out_of_the_function_that_uses_it(self):
+        lines = [f"try {{ Console.print({call}); }} catch (IError error) {{ Console.print(error.message()); }}"
+                 for call in ("half(9, 2)", "half(9, 0)", "rest(9, 2)", "rest(9, 0)")]
+        workspace = self.prints(["4", "division by zero", "1", "remainder by zero"], *lines, before="""
+i64 half(i64 all, i64 by) { return all / by; }
+u32 rest(u32 all, u32 by) { return all % by; }
+""", corpus="Gallery")
+        written = workspace.c("Gallery.Program")
+        self.assertIn("divisionByZero", written)
+        self.assertIn("remainderByZero", written)
+        self.assertNotIn("ArithmeticError__ArithmeticError", written)
+
     def test_throw_try_catch_finally_and_multi_catch(self):
         helper = (
             "public class FileError implements IError {\n"

@@ -1,0 +1,355 @@
+//! JpegWriter: writes a baseline (`SOF0`) JPEG from rows that arrive a few at a time.
+
+import Library.Core.Bytes.Bytes;
+import Library.Image.{Color, ColorProfile, ColorTables, Exif, Image, ImageHeaders, JpegBits, JpegBlockWriter, JpegDct, JpegTables, PixelTables};
+
+const u8 JPEG_SAMP_1X1 = 0x11;
+const u8 JPEG_SAMP_2X2 = 0x22;
+const u8 JPEG_HUFF_SELECTOR_LUMA = 0x00;
+const u8 JPEG_HUFF_SELECTOR_CHROMA = 0x11;
+
+const i64 JPEG_MIN_QUALITY = 1;
+const i64 JPEG_MAX_QUALITY = 100;
+const i64 JPEG_MAX_DIM = 65535;
+const i64 JPEG_SOF_BASELINE_PRECISION = 8;
+const i64 JPEG_INITIAL_HEADER_BYTES = 1024;
+const i64 JPEG_MAX_SEGMENT_PAYLOAD = 65533;
+const i64 JPEG_ICC_MAX_CHUNK_BYTES = 65519;
+const i64 JPEG_ICC_MAX_CHUNKS = 255;
+
+/// Writes a JPEG from rows that arrive a few at a time, so that neither the image nor the file has to be in memory as a whole.
+///
+/// `write` and `finish` return the next part of the file each, which can be empty: `file.writeAll(writer.write(rows))`. The
+/// first rows decide whether the file is gray, what its colors are and how it is turned, and the others must be alike. `JpegCodec.encode` says
+/// what each setting does.
+public class JpegWriter {
+	i64 width;
+	i64 height;
+	bool isSubsampled;
+	MemoryRange<u8>? exifPayload;
+	MemoryRange<u8>? givenProfile;
+	/// The profile that the file got, or `null` for sRGB and for unknown colors.
+	MemoryRange<u8>? profileBytes = null;
+	/// How the rows are to be turned to show the image, as `Image.orientation` has it.
+	i64 orientation = 1;
+	bool isGray = false;
+	bool isFinished = false;
+	i64 rowsTaken = 0;
+	/// The rows of the MCUs (minimum coded units) that are being collected, as gray or `RGBA8`, and how many there are.
+	MemoryRange<u8> band = MemoryRange.allocate<u8>(0);
+	i64 bandRows = 0;
+	i64 mcuDim = JPEG_BLOCK_DIM;
+	ByteBuffer out;
+	JpegBitWriter bits;
+	Vector<JpegBlockWriter> components;
+	MemoryRange<f64> blockY = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
+	MemoryRange<f64> blockCb = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
+	MemoryRange<f64> blockCr = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
+
+	/// Starts an image of `width` x `height` pixels.
+	public JpegWriter(i64 width, i64 height, i64 quality = 85, bool subsample420 = false, MemoryRange<u8>? exifPayload = null, MemoryRange<u8>? iccProfile = null) {
+		if (quality < JPEG_MIN_QUALITY || quality > JPEG_MAX_QUALITY) {
+			throw InvalidArgumentError("JPEG: quality must be between 1 and 100");
+		}
+		if (width <= 0 || height <= 0 || width > JPEG_MAX_DIM || height > JPEG_MAX_DIM) {
+			throw InvalidArgumentError("JPEG: dimensions must be in 1..65535");
+		}
+		ByteBuffer out = ByteBuffer(JPEG_INITIAL_HEADER_BYTES);
+		self.width = width;
+		self.height = height;
+		self.isSubsampled = subsample420;
+		self.exifPayload = exifPayload;
+		self.givenProfile = iccProfile == null || iccProfile.isEmpty ? null : iccProfile;
+		self.out = out;
+		self.components = [JpegBlockWriter(true, quality), JpegBlockWriter(false, quality), JpegBlockWriter(false, quality)];
+		self.bits = JpegBitWriter(out);
+	}
+
+	private static void writeMarker(ByteBuffer out, u8 code) {
+		out.writeU8(JPEG_MARKER_PREFIX);
+		out.writeU8(code);
+	}
+
+	private static void writeApp0Jfif(ByteBuffer out) {
+		JpegJfifApp0Header app0 = JpegJfifApp0Header(JPEG_JFIF_MARKER, 16, JPEG_JFIF_MAGIC, 0, 1, 1, 0, 1, 1, 0, 0);
+		out.writeBytes(app0.encode());
+	}
+
+	private static void writeApp1Exif(ByteBuffer out, MemoryRange<u8> exifPayload) {
+		if (exifPayload.isEmpty) {
+			return;
+		}
+		bool prefixed = jpegHasExifPrefix(exifPayload, 0, exifPayload.length);
+		i64 payloadLen = prefixed ? exifPayload.length : (JPEG_EXIF_HEADER_LEN + exifPayload.length);
+		if (payloadLen > JPEG_MAX_SEGMENT_PAYLOAD) {
+			throw InvalidArgumentError("JPEG: EXIF payload exceeds 65533-byte JPEG APP1 segment limit");
+		}
+		JpegWriter.writeMarker(out, JPEG_APP1);
+		out.writeU16BE(u16(2 + payloadLen));
+		if (!prefixed) {
+			out.writeU8('E');
+			out.writeU8('x');
+			out.writeU8('i');
+			out.writeU8('f');
+			out.writeU8(0);
+			out.writeU8(0);
+		}
+		out.writeBytes(exifPayload);
+	}
+
+	private static void writeApp2Icc(ByteBuffer out, MemoryRange<u8> iccProfile) {
+		if (iccProfile.isEmpty) {
+			return;
+		}
+		i64 totalChunks = (iccProfile.length + JPEG_ICC_MAX_CHUNK_BYTES - 1) / JPEG_ICC_MAX_CHUNK_BYTES;
+		if (totalChunks > JPEG_ICC_MAX_CHUNKS) {
+			throw InvalidArgumentError("JPEG: ICC profile exceeds 255-chunk JPEG APP2 limit");
+		}
+		MemoryRange<u8> iccId = "ICC_PROFILE".toBytes();
+		for (i64 chunkIdx = 0; chunkIdx < totalChunks; chunkIdx += 1) {
+			i64 off = chunkIdx * JPEG_ICC_MAX_CHUNK_BYTES;
+			i64 chunkLen = Math.min(JPEG_ICC_MAX_CHUNK_BYTES, iccProfile.length - off);
+			JpegWriter.writeMarker(out, JPEG_APP2);
+			out.writeU16BE(u16(2 + JPEG_ICC_HEADER_LEN + chunkLen));
+			out.writeBytes(iccId);
+			out.writeU8(0);
+			out.writeU8(u8(chunkIdx + 1));
+			out.writeU8(u8(totalChunks));
+			out.writeBytes(iccProfile.slice(off, chunkLen));
+		}
+	}
+
+	private static void writeDqt(ByteBuffer out, u8 tableId, MemoryRange<i32> quantNat) {
+		JpegWriter.writeMarker(out, JPEG_DQT);
+		out.writeU16BE(u16(2 + 1 + JPEG_BLOCK_SIZE));
+		out.writeU8(tableId);
+		for (i64 i = 0; i < JPEG_BLOCK_SIZE; i += 1) {
+			out.writeU8(u8(quantNat[i64(JPEG_ZIGZAG[i])]));
+		}
+	}
+
+	private static void writeDht(ByteBuffer out, u8 tableClass, u8 tableId, MemoryRange<u8> bits, MemoryRange<u8> vals) {
+		JpegWriter.writeMarker(out, JPEG_DHT);
+		out.writeU16BE(u16(2 + 1 + JPEG_MAX_HUFF_BITS + vals.length));
+		out.writeU8(u8((tableClass << 4) | tableId));
+		out.writeBytes(bits);
+		out.writeBytes(vals);
+	}
+
+	/// The EXIF for rows that are to be turned as `orientation` says, or as the caller's EXIF does if that is `null`.
+	private MemoryRange<u8>? exifFor(i64? orientation) {
+		MemoryRange<u8>? given = self.exifPayload;
+		if (orientation == null || (orientation == 1 && given == null)) {
+			return given;
+		}
+		MemoryRange<u8>? exif = given == null ? ExifReader.onlyOrientation(orientation) : ExifReader.withOrientation(given, orientation);
+		if (exif == null && orientation != 1) {
+			throw InvalidArgumentError(f"JPEG: the EXIF data has no place for the rows' orientation {orientation}: give it one, or turn the rows");
+		}
+		return exif == null ? given : exif;
+	}
+
+	/// The profile of `img`. A JPEG without one is sRGB.
+	private static MemoryRange<u8>? profileOf(Image img, bool isGray) {
+		return img.colorSpace == ColorSpace.SRGB ? null : Color.profileFor(img, "JPEG", isGray);
+	}
+
+	private void writeHeader() {
+		bool gray = self.isGray;
+		ByteBuffer out = self.out;
+		JpegWriter.writeMarker(out, JPEG_SOI);
+		JpegWriter.writeApp0Jfif(out);
+		MemoryRange<u8>? exif = self.exifPayload;
+		if (exif != null) {
+			JpegWriter.writeApp1Exif(out, exif);
+		}
+		MemoryRange<u8>? icc = self.profileBytes;
+		if (icc != null) {
+			JpegWriter.writeApp2Icc(out, icc);
+		}
+		JpegWriter.writeDqt(out, 0, self.components[0].quant);
+		if (!gray) {
+			JpegWriter.writeDqt(out, 1, self.components[1].quant);
+		}
+
+		// SOF0 frame header
+		JpegWriter.writeMarker(out, JPEG_SOF0);
+		i64 numComps = gray ? 1 : 3;
+		JpegSof0Header sof = JpegSof0Header(u16(JpegSof0Header.byteSize() + numComps * JpegSofComponent.byteSize()), u8(JPEG_SOF_BASELINE_PRECISION), u16(self.height), u16(self.width), u8(numComps));
+		out.writeBytes(sof.encode());
+		if (gray) {
+			out.writeBytes(JpegSofComponent(1, JPEG_SAMP_1X1, 0).encode());
+		} else {
+			u8 ySamp = self.isSubsampled ? JPEG_SAMP_2X2 : JPEG_SAMP_1X1;
+			out.writeBytes(JpegSofComponent(1, ySamp, 0).encode());
+			out.writeBytes(JpegSofComponent(2, JPEG_SAMP_1X1, 1).encode());
+			out.writeBytes(JpegSofComponent(3, JPEG_SAMP_1X1, 1).encode());
+		}
+
+		// DHT Huffman tables
+		for (i64 id = 0; id < (gray ? 1 : 2); id += 1) {
+			var (dcBits, dcVals) = jpegStdHuffSpec(id == 0, false);
+			var (acBits, acVals) = jpegStdHuffSpec(id == 0, true);
+			JpegWriter.writeDht(out, 0, u8(id), dcBits, dcVals);
+			JpegWriter.writeDht(out, 1, u8(id), acBits, acVals);
+		}
+
+		// SOS scan header
+		JpegWriter.writeMarker(out, JPEG_SOS);
+		out.writeU16BE(u16(6 + 2 * numComps));
+		out.writeU8(u8(numComps));
+		out.writeU8(1);
+		out.writeU8(JPEG_HUFF_SELECTOR_LUMA);
+		if (!gray) {
+			out.writeU8(2);
+			out.writeU8(JPEG_HUFF_SELECTOR_CHROMA);
+			out.writeU8(3);
+			out.writeU8(JPEG_HUFF_SELECTOR_CHROMA);
+		}
+		out.writeU8(0); // Ss
+		out.writeU8(JPEG_SPECTRAL_END); // Se
+		out.writeU8(0); // Ah/Al
+	}
+
+	/// Encodes the collected rows as one row of MCUs. Beyond the image, its last row and column go on.
+	private void encodeBand() {
+		i64 lastX = self.width - 1;
+		i64 lastY = self.bandRows - 1;
+		MemoryRange<u8> band = self.band;
+		for (i64 mx = 0; mx < self.width; mx += self.mcuDim) {
+			if (self.isGray) {
+				for (i64 dy = 0; dy < JPEG_BLOCK_DIM; dy += 1) {
+					i64 row = Math.min(dy, lastY) * self.width;
+					for (i64 dx = 0; dx < JPEG_BLOCK_DIM; dx += 1) {
+						self.blockY[dy * JPEG_BLOCK_DIM + dx] = f64(band[row + Math.min(mx + dx, lastX)]) - JPEG_LEVEL_SHIFT;
+					}
+				}
+				self.components[0].write(self.bits, self.blockY);
+			} else if (!self.isSubsampled) {
+				for (i64 dy = 0; dy < JPEG_BLOCK_DIM; dy += 1) {
+					i64 row = Math.min(dy, lastY) * self.width;
+					for (i64 dx = 0; dx < JPEG_BLOCK_DIM; dx += 1) {
+						i64 at = (row + Math.min(mx + dx, lastX)) * 4;
+						var (yv, cbv, crv) = jpegRgbToYCbCrShifted(band[at], band[at + 1], band[at + 2]);
+						i64 bi = dy * JPEG_BLOCK_DIM + dx;
+						self.blockY[bi] = yv;
+						self.blockCb[bi] = cbv;
+						self.blockCr[bi] = crv;
+					}
+				}
+				self.components[0].write(self.bits, self.blockY);
+				self.components[1].write(self.bits, self.blockCb);
+				self.components[2].write(self.bits, self.blockCr);
+			} else {
+				self.encodeSubsampledMcu(mx, lastX, lastY);
+			}
+		}
+		self.bandRows = 0;
+	}
+
+	/// Four luminance blocks in row-major 2x2 order, then the 2x2 box averages of Cb and Cr.
+	private void encodeSubsampledMcu(i64 mx, i64 lastX, i64 lastY) {
+		MemoryRange<u8> band = self.band;
+		for (i64 part = 0; part < 4; part += 1) {
+			i64 baseY = part / 2 * JPEG_BLOCK_DIM;
+			i64 baseX = mx + part % 2 * JPEG_BLOCK_DIM;
+			for (i64 dy = 0; dy < JPEG_BLOCK_DIM; dy += 1) {
+				i64 row = Math.min(baseY + dy, lastY) * self.width;
+				for (i64 dx = 0; dx < JPEG_BLOCK_DIM; dx += 1) {
+					i64 at = (row + Math.min(baseX + dx, lastX)) * 4;
+					var (yv, _, _) = jpegRgbToYCbCrShifted(band[at], band[at + 1], band[at + 2]);
+					self.blockY[dy * JPEG_BLOCK_DIM + dx] = yv;
+				}
+			}
+			self.components[0].write(self.bits, self.blockY);
+		}
+		for (i64 dy = 0; dy < JPEG_BLOCK_DIM; dy += 1) {
+			i64 row0 = Math.min(dy * 2, lastY) * self.width;
+			i64 row1 = Math.min(dy * 2 + 1, lastY) * self.width;
+			for (i64 dx = 0; dx < JPEG_BLOCK_DIM; dx += 1) {
+				i64 sx0 = Math.min(mx + dx * 2, lastX);
+				i64 sx1 = Math.min(mx + dx * 2 + 1, lastX);
+				i64 o00 = (row0 + sx0) * 4;
+				i64 o10 = (row0 + sx1) * 4;
+				i64 o01 = (row1 + sx0) * 4;
+				i64 o11 = (row1 + sx1) * 4;
+				var (_, cb00, cr00) = jpegRgbToYCbCrShifted(band[o00], band[o00 + 1], band[o00 + 2]);
+				var (_, cb10, cr10) = jpegRgbToYCbCrShifted(band[o10], band[o10 + 1], band[o10 + 2]);
+				var (_, cb01, cr01) = jpegRgbToYCbCrShifted(band[o01], band[o01 + 1], band[o01 + 2]);
+				var (_, cb11, cr11) = jpegRgbToYCbCrShifted(band[o11], band[o11 + 1], band[o11 + 2]);
+				i64 bi = dy * JPEG_BLOCK_DIM + dx;
+				self.blockCb[bi] = (cb00 + cb10 + cb01 + cb11) * 0.25;
+				self.blockCr[bi] = (cr00 + cr10 + cr01 + cr11) * 0.25;
+			}
+		}
+		self.components[1].write(self.bits, self.blockCb);
+		self.components[2].write(self.bits, self.blockCr);
+	}
+
+	/// Takes the next rows of the image, any number of them and as wide as it, and returns the next part of the file.
+	public MemoryRange<u8> write(Image rows) {
+		self.append(rows);
+		return self.out.take();
+	}
+
+	/// Takes the next rows and keeps what they add to the file.
+	void append(Image rows) {
+		if (rows.width != self.width || rows.height > self.height - self.rowsTaken) {
+			throw InvalidArgumentError(f"JPEG: {rows.width} x {rows.height} pixels don't fit into the {self.width} x {self.height - self.rowsTaken} that are left of the image");
+		}
+		bool gray = rows.format == PixelFormat.Gray8;
+		MemoryRange<u8>? given = self.givenProfile;
+		Image img = given == null ? Color.forFile(rows) : rows;
+		MemoryRange<u8>? icc = given == null ? JpegWriter.profileOf(img, gray) : given;
+		if (self.rowsTaken == 0) {
+			self.isGray = gray;
+			self.profileBytes = icc;
+			self.orientation = rows.orientation;
+			self.exifPayload = self.exifFor(rows.statedOrientation);
+			self.mcuDim = gray || !self.isSubsampled ? JPEG_BLOCK_DIM : (JPEG_BLOCK_DIM * 2);
+			self.band = MemoryRange.allocate<u8>(self.width * self.mcuDim * (gray ? 1 : 4));
+			self.writeHeader();
+		} else {
+			MemoryRange<u8>? first = self.profileBytes;
+			bool sameColors = first == null || icc == null ? (first == null && icc == null) : first == icc;
+			if (gray != self.isGray || !sameColors) {
+				throw InvalidArgumentError("JPEG: these rows aren't gray or colored in the same way as the first ones");
+			}
+			if (rows.orientation != self.orientation) {
+				throw InvalidArgumentError(f"JPEG: these rows have the orientation {rows.orientation}, and the first ones {self.orientation}");
+			}
+		}
+		i64 stride = self.width * (gray ? 1 : 4);
+		for (i64 y = 0; y < img.height; y += 1) {
+			i64 to = self.bandRows * stride;
+			if (gray || img.format == PixelFormat.RGBA8) {
+				self.band.copyRange(to, img.bytes, y * stride, stride);
+			} else {
+				for (i64 x = 0; x < self.width; x += 1) {
+					var (r, g, b, _) = img.getPixelRGBA8(x, y);
+					self.band[to + x * 4] = r;
+					self.band[to + x * 4 + 1] = g;
+					self.band[to + x * 4 + 2] = b;
+				}
+			}
+			self.bandRows += 1;
+			self.rowsTaken += 1;
+			if (self.bandRows == self.mcuDim || self.rowsTaken == self.height) {
+				self.encodeBand();
+			}
+		}
+	}
+
+	/// Returns the last part of the file. Throws if rows are missing.
+	public MemoryRange<u8> finish() {
+		if (self.rowsTaken != self.height) {
+			throw InvalidArgumentError(f"JPEG: only {self.rowsTaken} of the image's {self.height} rows were written");
+		}
+		if (!self.isFinished) {
+			self.isFinished = true;
+			self.bits.flush();
+			JpegWriter.writeMarker(self.out, JPEG_EOI);
+		}
+		return self.out.take();
+	}
+}

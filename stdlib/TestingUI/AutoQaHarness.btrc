@@ -2,7 +2,7 @@
 
 import Library.Core.Data.JSON;
 import Library.Crypto.SHA256;
-import Library.Media.Image;
+import Library.Image.Image;
 import Library.Testing.Goals;
 import Library.Testing.Measure;
 import Library.Testing.PlatformBridge;
@@ -42,19 +42,19 @@ public struct FilmstripStep {
 
 /// Immutable stitched filmstrip journey result produced by `AutoQaHarness.captureFilmstripJourney`.
 public class FilmstripJourneyResult {
-	private ImageBuffer sheetVal;
+	private Image sheetVal;
 	private Vector<string> labelsVal;
 	private Vector<string> hashesVal;
 
 	/// Creates an immutable `FilmstripJourneyResult`.
-	public FilmstripJourneyResult(ImageBuffer sheet, Vector<string> labels, Vector<string> frameSha256s) {
+	public FilmstripJourneyResult(Image sheet, Vector<string> labels, Vector<string> frameSha256s) {
 		self.sheetVal = sheet;
 		self.labelsVal = labels.clone();
 		self.hashesVal = frameSha256s.clone();
 	}
 
 	/// Composed RGBA8 filmstrip contact sheet.
-	@inline @realtime public ImageBuffer sheet { get => self.sheetVal; }
+	@inline @realtime public Image sheet { get => self.sheetVal; }
 
 	/// Number of captured journey frames stitched into `sheet`.
 	@inline @realtime @range(min = 0) public i64 frameCount { get => self.labelsVal.length; }
@@ -267,7 +267,7 @@ public class AutoQaHarness {
 		if (cols <= 0 || thumbW <= 0 || thumbH <= 0) {
 			throw InvalidArgumentError("captureFilmstripJourney cols, thumbW, and thumbH must be positive");
 		}
-		Vector<ImageBuffer> frames = Vector<ImageBuffer>(steps.length);
+		Vector<Image> frames = Vector<Image>(steps.length);
 		Vector<string> labels = Vector<string>(steps.length);
 		Vector<string> hashes = Vector<string>(steps.length);
 		FrameBuffer buffer = FrameBuffer();
@@ -275,12 +275,12 @@ public class AutoQaHarness {
 			step.invoke();
 			target.captureFrame(buffer);
 			RgbaFrame raw = buffer.frame;
-			ImageBuffer frame = ImageDiff.rgbaFrameToImageBuffer(raw);
+			Image frame = ImageDiff.rgbaFrameToImageBuffer(raw);
 			frames.push(frame);
 			labels.push(step.name);
 			hashes.push(SHA256.hashHex(raw.bytes));
 		}
-		ImageBuffer sheet = ImageDiff.composeFilmstrip(frames, labels, cols, thumbW, thumbH);
+		Image sheet = ImageDiff.composeFilmstrip(frames, labels, cols, thumbW, thumbH);
 		return FilmstripJourneyResult(sheet, labels, hashes);
 	}
 

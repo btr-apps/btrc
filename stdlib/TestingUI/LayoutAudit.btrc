@@ -2,10 +2,10 @@
 //! using `UiInspectNode.parentHandle` directly (immune to hidden-child stack drift and Z-layered overlays).
 
 import Library.Core.Data.JSON;
+import Library.Geometry.Rect;
 import Library.Testing.QaSuite;
 import Library.Testing.QaTables;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.Inspection;
 import Library.UI.Layout.LayoutEngine;
 import Library.UI.PixelSurface;
@@ -114,7 +114,7 @@ public class LayoutViolation {
 		}
 		Rect? r = self.rectVal;
 		if (r != null) {
-			obj["rect"] = r.toJSON();
+			obj["rect"] = rectJSON(r);
 		}
 		return JSONValue.Object(obj);
 	}
