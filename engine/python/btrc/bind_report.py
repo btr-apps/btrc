@@ -22,19 +22,8 @@ class BindingError(RuntimeError):
 C_ABI_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:(?: +| *\*+ *)[A-Za-z_][A-Za-z0-9_]*)*(?: *\*)*\Z")
 C_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
-OV_VALUES = {
-    "status": frozenset({"none", "errno", "nonZero", "negative", "winBool", "nullErrno", "jniException",
-                         "wsa", "nullWin", "invalidWin", "invalidErrno", "endErrno"}),
-    "result": frozenset({"retained", "borrowed", "owned", "text", "copy", "str_array"}),
-    "thread": frozenset({"", "ui", "worker"}),
-}
-PARAM_OV_VALUES = frozenset({"text", "nullable_text", "wide_text", "nullable_wide_text",
-                             "str_array", "nullable_str_array", "out", "inout", "out_array", "in_array",
-                             "raw_buffer", "nullable_raw_buffer",
-                             "consumed", "nullable_consumed", "borrowed", "nonnull", "nullable"})
-PARAM_OV_PREFIXES = ("view:", "out_view:", "out_handle:", "nullable_out_handle:",
-                     "callback_ctx:", "nullable_callback_ctx:", "as:", "constant:",
-                     "buffer:", "inout_buffer:", "nullable_inout_buffer:")
+STATUS = frozenset({"none", "errno", "nonZero", "negative", "winBool", "nullErrno", "jniException",
+                    "wsa", "nullWin", "invalidWin", "invalidErrno", "endErrno"})
 
 
 def takes_context(cb: dict) -> bool:
@@ -82,44 +71,6 @@ def dispatch_params(surf: Surface, params: list[dict]) -> tuple[list[str], str, 
                         if p["role"] == "view" else p["name"])
     raw_ps = "".join(f", {p.get('raw_type', p['type'])} {p['name']}" for p in params)
     return types, raw_ps, "".join(wraps), ", ".join(args)
-
-
-def valid_param_ov(pv, surf: Surface) -> bool:
-    if not isinstance(pv, str):
-        return False
-    return (pv in PARAM_OV_VALUES or pv == surf.part("host", "leftOut")
-            or any(pv.startswith(p) and is_ascii_id(pv[len(p):]) for p in PARAM_OV_PREFIXES))
-
-
-def validate_override(sym: str, ov, surf: Surface) -> str | None:
-    """Validates one `[native.bindings.overrides.<sym>]` table; returns an error message or None."""
-    if not isinstance(ov, dict):
-        return f"override for '{sym}' must be a table"
-    for k, v in ov.items():
-        if k == "parameters":
-            if not isinstance(v, dict):
-                return f"override field '{sym}.parameters' must be a table"
-            if bad := next((pk for pk, pv in v.items() if not valid_param_ov(pv, surf)), ""):
-                return f"override '{sym}.parameters.{bad}' has unknown value '{v[bad]}'"
-        elif k == "variadic":
-            if not isinstance(v, list) or not all(isinstance(x, str) and C_ABI_RE.match(x) for x in v):
-                return f"override field '{sym}.variadic' must be a list of C ABI types"
-        elif k == "realtime":
-            if type(v) is not bool:
-                return f"override field '{sym}.realtime' must be a boolean"
-        elif k == "result":
-            ok = isinstance(v, str) and (v in OV_VALUES["result"]
-                                         or (v.startswith(("view:", "handle:", "nullable_handle:"))
-                                             and is_ascii_id(v.partition(":")[2])))
-            if not ok:
-                return f"override field '{sym}.result' has unknown value '{v}'"
-        elif k not in OV_VALUES and k not in ("availability", "blocking", "length"):
-            return f"override for '{sym}' has unknown field '{k}'"
-        elif (not isinstance(v, str)
-              or (k == "blocking" and v and v not in surf.part("host", "blockingKinds").split(","))
-              or (k in OV_VALUES and v not in OV_VALUES[k])):
-            return f"override field '{sym}.{k}' has unknown value '{v}'"
-    return None
 
 
 def consumes_result(status: dict[str, str], has_outs: bool) -> bool:

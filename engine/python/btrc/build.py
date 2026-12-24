@@ -50,7 +50,8 @@ class Inputs:
         self.language, self.roots, self.target, self.profile, self.check_only = (
             language, (package,), target, profile, check_only)
         python = sorted(engine_files(ENGINE))
-        btrd = sorted(p for p in sources(language, language, (".btrd",)) if p != os.path.join(language, "schema.btrd"))
+        btrd = sorted(p for p in sources(language, language, (".btrd", ".toml"))
+                      if p != os.path.join(language, "schema.btrd"))
         self.engine = python + [META] + btrd
         # What each engine file is called in the engine's identity, the same in every checkout.
         self.labels = {**{p: os.path.relpath(p, ENGINE) for p in python},

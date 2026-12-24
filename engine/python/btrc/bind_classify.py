@@ -170,8 +170,6 @@ class Classifier:
             fn.name if fn.name in self.overrides else "")), {})
         if ov_key:
             self._used_ov.add(ov_key)
-            if (oerr := br.validate_override(sym_key, ov, self.surf)) is not None:
-                raise self._err(oerr)
         if fn.variadic != ("variadic" in ov) or ("variadic" in ov and fn.kind != "c_fn"):
             raise self._err(f"variadic function '{sym_key}' cannot be bound directly" if fn.variadic
                             else f"variadic override on incompatible function '{sym_key}'")
@@ -267,6 +265,8 @@ class Classifier:
                 params.append(bp)
                 continue
             if (h := self._match_handle(ref.raw, ref.c_tag)) is not None:
+                if po not in ("", "consumed", "nullable_consumed", "borrowed", "nonnull", "nullable"):
+                    raise self._err(f"incompatible override '{po}' on handle '{p.name or pname}' of '{sym_key}'")
                 own = ("consumed" if h.release == fn.name or po in ("consumed", "nullable_consumed")
                        or (ref.ownership_attr == "consumed" and po != "borrowed") else "borrowed")
                 if own == "consumed" and (po == "borrowed" or not (

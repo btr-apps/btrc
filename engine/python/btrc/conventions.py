@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from .bind_report import C_ABI_RE, OV_VALUES, BindingError, collect_link_flags, finalize_report  # noqa: F401
+from .bind_report import C_ABI_RE, STATUS, BindingError, collect_link_flags, finalize_report  # noqa: F401
 from .reader import Bare, Declaration, LanguageError, read
 
 
@@ -403,7 +403,7 @@ def _extract_raw(head: Declaration, items: list[Declaration],
                     raise LanguageError(f"{item.where}: rule '{item.name}' has invalid `words` or `word`")
                 if rk == "link_flags" and not _valid_link_flags(entry.get("flags", "")):
                     raise LanguageError(f"{item.where}: rule '{item.name}' has unsafe `link_flags`")
-                if rk == "status" and ((entry.get("check") or "errno") not in OV_VALUES["status"] - {"none"} or any(
+                if rk == "status" and ((entry.get("check") or "errno") not in STATUS - {"none"} or any(
                         k in entry and not DEC_INT_RE.match(entry[k]) for k in ("ok", "fail"))):
                     raise LanguageError(f"{item.where}: rule '{item.name}' has invalid status `check`/`ok`/`fail`")
                 if rk == "enum_scalar" and (not entry.get("foreign") or not BTRC_TYPE_RE.match(entry.get("to", ""))):
@@ -477,8 +477,3 @@ def load_conventions(language, extra_files: list[Path | tuple[str, Path]] = ()) 
             local_ids.add(id(item))
             decls.append(item)
     return resolve_conventions(decls, frozenset(local_ids))
-
-
-ENTRY_KEYS = frozenset({"module", "conventions", "conventions-file", "os", "sdk-header", "header",
-                        "jar", "sdk-jar", "idl", "include-dirs", "symbols", "overrides", "on",
-                        "records", "handle-arrays", "callbacks", "delegates", "com-sinks", "com-calls"})

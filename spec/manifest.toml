@@ -1,0 +1,136 @@
+# What a package's btrc.toml can say. This file has the shape of a manifest, and every table and key of a manifest has to
+# be one of these. A text here is a pattern that the value has to match, and {name} in it stands for one of the kinds
+# below or for a part of `surface host`. `false` takes true or false, 0 takes a whole number, and a list takes any number
+# of what it shows. A key with ! has to be there, and "*" is any name.
+#
+# An entry with `os` is for these systems, or for all of them without it. It can also have `on.<system>`, with every list and
+# table that the entry itself can have: what it lists comes after the rest, for that system only.
+
+[kinds]
+text = ['(?s:.*)', "a text"]
+literal = ['(?s:.*)', "a number, or a text with one"]
+name = ['[A-Za-z_][A-Za-z0-9_]*', "a name"]
+c-type = ['[A-Za-z_][A-Za-z0-9_]*(?:(?: +| *\*+ *)[A-Za-z_][A-Za-z0-9_]*)*(?: *\*)*', "a type of C"]
+c-name = ['[A-Za-z_][A-Za-z0-9_]*(?: +[A-Za-z_][A-Za-z0-9_]*)*', "the name of a type of C"]
+module = ['[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*', "the name of a module"]
+uuid = ['[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}', "a UUID"]
+
+# The package's name, and the packages it depends on. So far package.btrd says both, and nothing can be said here twice.
+[package]
+name = "{text}"
+
+[dependencies]
+
+# A module's file for some systems.
+[[platform.modules]]
+"os!" = ["{targets}"]
+modules = ["{module}"]
+module = "{module}"
+file = "{text}"
+
+# A module that btrc writes from the declarations of a library.
+[[native.bindings]]
+module = "{module}"
+os = ["{targets}"]
+conventions = "{text}"
+conventions-file = "{text}"
+sdk-header = ["{text}"]
+header = ["{text}"]
+include-dirs = ["{text}"]
+jar = ["{text}"]
+sdk-jar = ["{text}"]
+idl = ["{text}"]
+symbols = ["{text}"]
+
+[native.bindings.overrides."*"]
+status = "none|errno|nonZero|negative|winBool|nullErrno|jniException|wsa|nullWin|invalidWin|invalidErrno|endErrno"
+result = "retained|borrowed|owned|text|copy|str_array|view:{name}|handle:{name}|nullable_handle:{name}"
+thread = "|ui|worker"
+blocking = "|{blockingKinds}"
+availability = "{text}"
+length = "{text}"
+realtime = false
+variadic = ["{c-type}"]
+
+[native.bindings.overrides."*".parameters]
+"*" = """
+text|nullable_text|wide_text|nullable_wide_text|str_array|nullable_str_array|raw_buffer|nullable_raw_buffer\
+|consumed|nullable_consumed|borrowed|nonnull|nullable|{leftOut}|out|inout|out_array|in_array|as:{name}|constant:{name}\
+|view:{name}|out_view:{name}|out_handle:{name}|nullable_out_handle:{name}|callback_ctx:{name}\
+|nullable_callback_ctx:{name}|buffer:{name}|inout_buffer:{name}|nullable_inout_buffer:{name}"""
+
+[[native.bindings.records]]
+"name!" = "{name}"
+"c-type!" = "{c-name}"
+by-value = false
+view = false
+array = false
+closes = false
+alloc = false
+destroy = "{text}"
+release = "{text}"
+handle-pattern = "{text}"
+handle-c-type = "{text}"
+array-handle-pattern = "{text}"
+array-handle-c-type = "{text}"
+fields = []
+
+[[native.bindings.handle-arrays]]
+"name!" = "{name}"
+"handle!" = "{name}"
+c-type = "{c-type}"
+handle-pattern = "{text}"
+handle-c-type = "{text}"
+
+[[native.bindings.callbacks]]
+"name!" = "{name}"
+sig-type = "{text}"
+mode = "c|objcBlock"
+c-result = "{text}"
+result = "{text}"
+closed-value = "{literal}"
+realtime = false
+contextless = false
+thread = "|ui|worker"
+params = []
+calls = []
+
+[[native.bindings.delegates]]
+"name!" = "{name}"
+"objc-name!" = "{name}"
+super = "{text}"
+protocols = ["{text}"]
+thread = "|ui|worker"
+handle-pattern = "{text}"
+handle-c-type = "{text}"
+methods = []
+
+[[native.bindings.com-sinks]]
+"name!" = "{name}"
+iids = ["{uuid}"]
+handle-pattern = "{text}"
+handle-c-type = "{text}"
+methods = []
+
+[[native.bindings.com-calls]]
+"name!" = "{name}"
+"handle!" = "{name}"
+"slot!" = 0
+c-result = "{text}"
+result = "{text}"
+result-handle = "{name}"
+result-view = "{name}"
+nullable = false
+realtime = false
+status = "{text}"
+length = "{text}"
+params = []
+
+# A module that btrc writes from tables.
+[[generate]]
+module = "{module}"
+os = ["{targets}"]
+schema = ["{text}"]
+data = ["{text}"]
+template = "{text}"
+from-targets = ["{text}"]
