@@ -223,14 +223,14 @@ public interface ITlsKeyExchange {
 
 /// Ephemeral ECDHE key exchange (`X25519`, `secp256r1`, `secp384r1`) with deterministic secret wiping (`@closes`).
 public class EcdheKeyExchange implements ITlsKeyExchange {
-	private TlsNamedGroup grp;
+	private const TlsNamedGroup used;
 	/// Null for X25519.
 	private NistCurve? curve;
 	private KeyPair kp;
 	private bool closed = false;
 
-	private EcdheKeyExchange(TlsNamedGroup grp, NistCurve? curve) {
-		self.grp = grp;
+	private EcdheKeyExchange(TlsNamedGroup group, NistCurve? curve) {
+		self.used = group;
 		self.curve = curve;
 		self.kp = curve == null ? X25519.generateKeyPair() : curve.generateKeyPair();
 	}
@@ -259,7 +259,7 @@ public class EcdheKeyExchange implements ITlsKeyExchange {
 	}
 
 	/// Negotiated TLS named group.
-	@inline @realtime public TlsNamedGroup group { get => self.grp; }
+	@inline @realtime public TlsNamedGroup group { get => self.used; }
 
 	/// Returns the public key share bytes to send in `key_share`.
 	public MemoryRange<u8> publicKey() {
@@ -271,7 +271,7 @@ public class EcdheKeyExchange implements ITlsKeyExchange {
 		if (self.closed) {
 			throw TlsError("ephemeral ECDHE key exchange already closed", TlsAlertDescription.InternalError);
 		}
-		if (peerShare.length != tlsNamedGroupPublicKeyBytes(self.grp)) {
+		if (peerShare.length != tlsNamedGroupPublicKeyBytes(self.used)) {
 			throw TlsError("peer key_share length does not match negotiated named group", TlsAlertDescription.IllegalParameter);
 		}
 		MemoryRange<u8> sk = self.kp.secretKey;
@@ -292,8 +292,8 @@ public class EcdheKeyExchange implements ITlsKeyExchange {
 }
 
 /// Running RFC 8446 §4.4.1 handshake transcript supporting HelloRetryRequest `message_hash` replacement.
-public class TlsTranscript {
-	private ByteWriter raw;
+public struct TlsTranscript {
+	private const ByteWriter raw;
 
 	public TlsTranscript() {
 		self.raw = ByteWriter(4096);
@@ -321,8 +321,10 @@ public class TlsTranscript {
 
 /// RFC 8446 §7.1 TLS 1.3 key schedule (`@closes`, wipes all intermediate secrets on `close()` / destruction).
 public class TlsKeySchedule {
-	private TlsCipherSuite suite;
-	private HashAlgorithm hashAlgo;
+	/// Negotiated cipher suite.
+	public const TlsCipherSuite cipherSuite;
+	/// Hash algorithm bound to the negotiated cipher suite.
+	public const HashAlgorithm hashAlgorithm;
 	private i64 hashLen;
 	private MemoryRange<u8> currentSecret;
 	private Atomic<u64> wipeFence;
@@ -335,8 +337,8 @@ public class TlsKeySchedule {
 		MemoryRange<u8> zeros = MemoryRange.allocate<u8>(hLen);
 		// Note: Library.Crypto.HKDF.extract(algo, ikm, salt) takes IKM 2nd and salt 3rd.
 		MemoryRange<u8> earlySecret = HKDF.extract(algo, zeros, zeros);
-		self.suite = suite;
-		self.hashAlgo = algo;
+		self.cipherSuite = suite;
+		self.hashAlgorithm = algo;
 		self.hashLen = hLen;
 		self.currentSecret = earlySecret;
 		self.wipeFence = Atomic<u64>(0);
@@ -352,12 +354,6 @@ public class TlsKeySchedule {
 			ConstantTime.wipeWithFence(self.currentSecret, self.wipeFence);
 		}
 	}
-
-	/// Active cipher suite for this key schedule.
-	@inline @realtime public TlsCipherSuite cipherSuite { get => self.suite; }
-
-	/// Transcript hash algorithm (`HashAlgorithm.SHA256` or `HashAlgorithm.SHA384`).
-	@inline @realtime public HashAlgorithm hashAlgorithm { get => self.hashAlgo; }
 
 	/// RFC 8446 §7.1 `HKDF-Expand-Label(Secret, Label, Context, Length)` enforcing `0 <= length <= 65535`.
 	public static MemoryRange<u8> hkdfExpandLabel(HashAlgorithm algo, MemoryRange<u8> secret, string label, MemoryRange<u8> context, i64 length) {
@@ -424,14 +420,14 @@ public class TlsKeySchedule {
 		if (self.closed) {
 			throw StateError("TlsKeySchedule has already been closed");
 		}
-		MemoryRange<u8> emptyHash = hashWith(self.hashAlgo, MemoryRange.allocate<u8>(0));
-		MemoryRange<u8> derived = TlsKeySchedule.deriveSecret(self.hashAlgo, self.currentSecret, "derived", emptyHash);
+		MemoryRange<u8> emptyHash = hashWith(self.hashAlgorithm, MemoryRange.allocate<u8>(0));
+		MemoryRange<u8> derived = TlsKeySchedule.deriveSecret(self.hashAlgorithm, self.currentSecret, "derived", emptyHash);
 		try {
-			MemoryRange<u8> hsSecret = HKDF.extract(self.hashAlgo, sharedSecret, derived);
+			MemoryRange<u8> hsSecret = HKDF.extract(self.hashAlgorithm, sharedSecret, derived);
 			ConstantTime.wipeWithFence(self.currentSecret, self.wipeFence);
 			self.currentSecret = hsSecret;
-			MemoryRange<u8> cHs = TlsKeySchedule.deriveSecret(self.hashAlgo, hsSecret, "c hs traffic", transcriptHash);
-			MemoryRange<u8> sHs = TlsKeySchedule.deriveSecret(self.hashAlgo, hsSecret, "s hs traffic", transcriptHash);
+			MemoryRange<u8> cHs = TlsKeySchedule.deriveSecret(self.hashAlgorithm, hsSecret, "c hs traffic", transcriptHash);
+			MemoryRange<u8> sHs = TlsKeySchedule.deriveSecret(self.hashAlgorithm, hsSecret, "s hs traffic", transcriptHash);
 			return (cHs, sHs);
 		} finally {
 			ConstantTime.wipe(derived);
@@ -443,16 +439,16 @@ public class TlsKeySchedule {
 		if (self.closed) {
 			throw StateError("TlsKeySchedule has already been closed");
 		}
-		MemoryRange<u8> emptyHash = hashWith(self.hashAlgo, MemoryRange.allocate<u8>(0));
-		MemoryRange<u8> derived = TlsKeySchedule.deriveSecret(self.hashAlgo, self.currentSecret, "derived", emptyHash);
+		MemoryRange<u8> emptyHash = hashWith(self.hashAlgorithm, MemoryRange.allocate<u8>(0));
+		MemoryRange<u8> derived = TlsKeySchedule.deriveSecret(self.hashAlgorithm, self.currentSecret, "derived", emptyHash);
 		MemoryRange<u8> zeros = MemoryRange.allocate<u8>(self.hashLen);
 		try {
-			MemoryRange<u8> masterSecret = HKDF.extract(self.hashAlgo, zeros, derived);
+			MemoryRange<u8> masterSecret = HKDF.extract(self.hashAlgorithm, zeros, derived);
 			ConstantTime.wipeWithFence(self.currentSecret, self.wipeFence);
 			self.currentSecret = masterSecret;
-			MemoryRange<u8> cApp = TlsKeySchedule.deriveSecret(self.hashAlgo, masterSecret, "c ap traffic", transcriptHash);
-			MemoryRange<u8> sApp = TlsKeySchedule.deriveSecret(self.hashAlgo, masterSecret, "s ap traffic", transcriptHash);
-			MemoryRange<u8> expSec = TlsKeySchedule.deriveSecret(self.hashAlgo, masterSecret, "exp master", transcriptHash);
+			MemoryRange<u8> cApp = TlsKeySchedule.deriveSecret(self.hashAlgorithm, masterSecret, "c ap traffic", transcriptHash);
+			MemoryRange<u8> sApp = TlsKeySchedule.deriveSecret(self.hashAlgorithm, masterSecret, "s ap traffic", transcriptHash);
+			MemoryRange<u8> expSec = TlsKeySchedule.deriveSecret(self.hashAlgorithm, masterSecret, "exp master", transcriptHash);
 			return (cApp, sApp, expSec);
 		} finally {
 			ConstantTime.wipe(derived);
@@ -471,7 +467,7 @@ public class TlsKeySchedule {
 		if (self.closed) {
 			throw StateError("TlsKeySchedule has already been closed");
 		}
-		return TlsKeySchedule.deriveSecret(self.hashAlgo, self.currentSecret, "res master", clientFinishedTranscriptHash);
+		return TlsKeySchedule.deriveSecret(self.hashAlgorithm, self.currentSecret, "res master", clientFinishedTranscriptHash);
 	}
 
 	/// Wipes all live key schedule secret material deterministically.
