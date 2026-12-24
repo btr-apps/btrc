@@ -36,6 +36,11 @@ def parse_sexp(text: str) -> list:
     return stack[0]
 
 
+def code(atom: int | str) -> int | str:
+    """What an instruction is: its number, or its pattern for `@format(text)`."""
+    return atom if str(atom).startswith('"') else int(atom)
+
+
 class Lowerer:
     """Unified target-configured SSA and structured-CFG lowerer for binary targets."""
 
@@ -58,7 +63,7 @@ class Lowerer:
     def emit_tpl(self, role: str, bindings: dict, target_list: list | None = None) -> None:
         """Expands one named `(tpl <role> ...)` instruction template into the active block or list."""
         for spec in self.tpl.get(role, ()):
-            op, ops = int(bindings.get(spec[1], spec[1])), []
+            op, ops = code(bindings.get(spec[1], spec[1])), []
             for tok in spec[2:]:
                 if tok.startswith("*"):
                     ops.extend(bindings[tok[1:]])
@@ -88,7 +93,9 @@ class Lowerer:
             for k, *it in form[1:]:
                 if k == "tpl":
                     self.tpl[it[0]] = it[1:]
-                elif k in ("term", "bit_cfg", "word_header", "ext_lval"):
+                elif k == "term":
+                    self.cfg[k] = tuple(map(code, it))
+                elif k in ("bit_cfg", "word_header", "ext_lval"):
                     self.cfg[k] = tuple(int(x, 0) for x in it)
                 else:
                     self.cfg[k] = int(it[0], 0) if it[0].isdigit() else it[0]

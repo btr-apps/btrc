@@ -79,52 +79,8 @@ if let error = command.error { fatalError("\\(error)") }
 for buffer in buffers { FileHandle.standardOutput.write(Data(bytes: buffer.contents(), count: buffer.length)) }
 """
 
-# What NVIDIA's compiler gives CUDA C, in the words of clang's CUDA mode, so that the test needs no toolkit.
-CUDA_HEADERS = {
-    "stdint.h": r"""
-typedef signed char int8_t; typedef short int16_t; typedef int int32_t; typedef long long int64_t;
-typedef unsigned char uint8_t; typedef unsigned short uint16_t; typedef unsigned uint32_t;
-typedef unsigned long long uint64_t;
-""",
-    "math.h": r"""
-#define __global__ __attribute__((global))
-#define __device__ __attribute__((device))
-#define __align__(n) __attribute__((aligned(n)))
-#define D static __device__ inline
-struct uint3 { unsigned x, y, z; };
-#define threadIdx (uint3{(unsigned)__nvvm_read_ptx_sreg_tid_x(), (unsigned)__nvvm_read_ptx_sreg_tid_y(),\
-	(unsigned)__nvvm_read_ptx_sreg_tid_z()})
-#define blockIdx (uint3{(unsigned)__nvvm_read_ptx_sreg_ctaid_x(), (unsigned)__nvvm_read_ptx_sreg_ctaid_y(),\
-	(unsigned)__nvvm_read_ptx_sreg_ctaid_z()})
-#define blockDim (uint3{(unsigned)__nvvm_read_ptx_sreg_ntid_x(), (unsigned)__nvvm_read_ptx_sreg_ntid_y(),\
-	(unsigned)__nvvm_read_ptx_sreg_ntid_z()})
-D float __fadd_rn(float a, float b) { return __nvvm_add_rn_f(a, b); }
-D float __fsub_rn(float a, float b) { return __nvvm_add_rn_f(a, -b); }
-D float __fmul_rn(float a, float b) { return __nvvm_mul_rn_f(a, b); }
-D double __dadd_rn(double a, double b) { return __nvvm_add_rn_d(a, b); }
-D double __dsub_rn(double a, double b) { return __nvvm_add_rn_d(a, -b); }
-D double __dmul_rn(double a, double b) { return __nvvm_mul_rn_d(a, b); }
-D float __fdiv_rn(float a, float b) { return __nvvm_div_rn_f(a, b); }
-D float sqrtf(float x) { return __nvvm_sqrt_rn_f(x); }
-D float fmaf(float a, float b, float c) { return __nvvm_fma_rn_f(a, b, c); }
-D float floorf(float x) { return __builtin_floorf(x); }
-D float ceilf(float x) { return __builtin_ceilf(x); }
-D float truncf(float x) { return __builtin_truncf(x); }
-D float rintf(float x) { return __builtin_rintf(x); }
-D float fabsf(float x) { return __builtin_fabsf(x); }
-D unsigned __float_as_uint(float x) { return __builtin_bit_cast(unsigned, x); }
-D float __uint_as_float(unsigned x) { return __builtin_bit_cast(float, x); }
-D int __popc(unsigned x) { return __builtin_popcount(x); }
-D int __clz(unsigned x) { return x ? __builtin_clz(x) : 32; }
-D int __ffs(int x) { return __builtin_ffs(x); }
-D unsigned __brev(unsigned x) { return __builtin_bitreverse32(x); }
-#undef D
-""",
-}
-
-
 def run(target: str, path: str, kernel: str, buffers: list[bytes | Texture], count: int, fast: bool = False) -> list[bytes] | None:
-    return {"metal": metal, "cuda": cuda, "spirv": vulkan}[target](path, kernel, buffers, count, fast)
+    return {"metal": metal, "ptx": cuda, "spirv": vulkan}[target](path, kernel, buffers, count, fast)
 
 
 def metal(path: str, kernel: str, buffers: list[bytes | Texture], count: int, fast: bool) -> list[bytes] | None:
@@ -172,48 +128,62 @@ def ok(result: int, what: str) -> None:
     assert result == 0, f"{what} gave {result}"
 
 
-def to_ptx(path: str) -> bytes | None:
-    """PTX from CUDA C, by clang: the driver on the machine takes it from there. With contraction on,
-    as NVIDIA's compiler has it."""
-    clang = sorted(glob.glob("/nix/store/*-clang-2[1-9]*/bin/clang"))
-    if not clang:
-        return None
-    with tempfile.TemporaryDirectory(prefix="btrc-cuda-") as folder:
-        for name, text in CUDA_HEADERS.items():
-            (Path(folder) / name).write_text(text)
-        made = subprocess.run([clang[-1], "--target=x86_64-unknown-linux-gnu", "-x", "cuda", "--cuda-device-only", "-nocudainc", "-nocudalib", "-nostdinc",
-                               "-isystem", folder, "--cuda-gpu-arch=sm_89", "--cuda-feature=+ptx78", "-std=c++17", "-O2",
-                               "-ffp-contract=fast", "-S", path, "-o", "-"], capture_output=True, timeout=300)
-    assert made.returncode == 0, made.stderr.decode()[-3000:]
-    return made.stdout
-
-
 def cuda(path: str, kernel: str, buffers: list[bytes | Texture], count: int, fast: bool) -> list[bytes] | None:
     api = loaded("/run/opengl-driver/lib/libcuda.so.1", "/usr/lib/x86_64-linux-gnu/libcuda.so.1")
-    ptx = to_ptx(path) if api is not None else None
-    if ptx is None or api.cuInit(0):
+    if api is None or api.cuInit(0):
         return None
     device, context, module, function = C.c_int(), C.c_void_p(), C.c_void_p(), C.c_void_p()
     ok(api.cuDeviceGet(C.byref(device), 0), "cuDeviceGet")
     ok(api.cuCtxCreate_v2(C.byref(context), 0, device), "cuCtxCreate")
     try:
-        ok(api.cuModuleLoadData(C.byref(module), C.c_char_p(ptx + b"\0")), "cuModuleLoadData")
+        log = C.create_string_buffer(8192)  # options 5 and 6: where the compiler's errors go, and how many bytes fit
+        options, values = (C.c_int * 2)(5, 6), (C.c_void_p * 2)(C.addressof(log), len(log))
+        loading = api.cuModuleLoadDataEx(C.byref(module), C.c_char_p(Path(path).read_bytes() + b"\0"), 2, options, values)
+        ok(loading, f"cuModuleLoadDataEx, with {log.value.decode(errors='replace')!r},")
         ok(api.cuModuleGetFunction(C.byref(function), module, kernel.encode()), "cuModuleGetFunction")
         places = [C.c_uint64() for _ in buffers]
         for place, each in zip(places, buffers):
-            ok(api.cuMemAlloc_v2(C.byref(place), C.c_size_t(len(each))), "cuMemAlloc")
-            ok(api.cuMemcpyHtoD_v2(place, each, C.c_size_t(len(each))), "cuMemcpyHtoD")
-        values = [C.create_string_buffer(bytes(each), len(each) + 16) if isinstance(each, Value) else C.pointer(place)
-                  for place, each in zip(places, buffers)]
+            if not isinstance(each, Texture):
+                ok(api.cuMemAlloc_v2(C.byref(place), C.c_size_t(len(each))), "cuMemAlloc")
+                ok(api.cuMemcpyHtoD_v2(place, each, C.c_size_t(len(each))), "cuMemcpyHtoD")
+        values = [C.create_string_buffer(bytes(each), len(each) + 16) if isinstance(each, Value)
+                  else cuda_objects(api, each, n, buffers) if isinstance(each, Texture) else C.pointer(place)
+                  for n, (place, each) in enumerate(zip(places, buffers))]
         given = (C.c_void_p * len(buffers))(*(C.cast(each, C.c_void_p) for each in values))
         ok(api.cuLaunchKernel(function, (count + 63) // 64, 1, 1, 64, 1, 1, 0, None, given, None), "cuLaunchKernel")
         ok(api.cuCtxSynchronize(), "cuCtxSynchronize")
-        out = [C.create_string_buffer(len(each)) for each in buffers]
+        out = [C.create_string_buffer(0 if isinstance(each, Texture) else len(each)) for each in buffers]
         for place, each in zip(places, out):
-            ok(api.cuMemcpyDtoH_v2(each, place, C.c_size_t(len(each))), "cuMemcpyDtoH")
+            if len(each):
+                ok(api.cuMemcpyDtoH_v2(each, place, C.c_size_t(len(each))), "cuMemcpyDtoH")
         return [each.raw for each in out]
     finally:
         api.cuCtxDestroy_v2(context)
+
+
+def cuda_objects(api, texture: Texture, slot: int, buffers: list[bytes | Texture]) -> C.Array:
+    """What a kernel gets for a texture: 16 texture objects, of which the one with the texture's own number gives its
+    texels as they are, and the one with a sampler's number filters. A sampler itself is nothing."""
+    objects = (C.c_uint64 * 16)()
+    if texture is SAMPLER:
+        return objects
+    layered, (width, height, depth) = texture.form == 5, texture.size
+    kind, size = {"f16": (0x10, 2), "u32": (0x03, 4)}[texture.kind]
+    array, level = C.c_void_p(), C.c_void_p()
+    whole = struct.pack("@3Q3I4x", width, height, 0 if texture.form == 2 else depth, kind, 4, int(layered))
+    ok(api.cuMipmappedArrayCreate(C.byref(array), whole, 1), "cuMipmappedArrayCreate")
+    ok(api.cuMipmappedArrayGetLevel(C.byref(level), array, 0), "cuMipmappedArrayGetLevel")
+    texels, row = C.create_string_buffer(texture.texels, len(texture.texels)), 4 * size * width
+    copy = struct.pack("@4QI4x6Q", 0, 0, 0, 0, 1, C.addressof(texels), 0, 0, 0, row, height)
+    copy += struct.pack("@4QI4x6Q", 0, 0, 0, 0, 3, 0, 0, level.value, 0, 0, 0) + struct.pack("@3Q", row, height, depth)
+    ok(api.cuMemcpy3D_v2(copy), "cuMemcpy3D")
+    for n, each in enumerate(buffers):
+        if n == slot or each is SAMPLER:  # both repeat the last texel at an edge and take coordinates from 0 to 1
+            look = struct.pack("@6I", 1, 1, 1, int(n != slot), 2 | (texture.kind == "u32"), 0) + bytes(80)
+            one = C.c_uint64()
+            ok(api.cuTexObjectCreate(C.byref(one), struct.pack("@I4xQ128x", 1, array.value), look, None), "cuTexObjectCreate")
+            objects[n] = one.value
+    return objects
 
 
 def vulkan(path: str, kernel: str, buffers: list[bytes | Texture], count: int, fast: bool) -> list[bytes] | None:
