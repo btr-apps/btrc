@@ -150,12 +150,12 @@ public struct GpuPlacement {
 	/// How many bytes it has.
 	public const i64 size;
 
-	@inline @noThrow GpuPlacement(i32 piece, u32 use, i32 blockNumber, i64 start, i64 bytes) {
+	@inline @noThrow GpuPlacement(i32 piece, u32 use, i32 block, i64 offset, i64 size) {
 		self.piece = piece;
 		self.use = use;
-		self.block = blockNumber;
-		self.offset = start;
-		self.size = bytes;
+		self.block = block;
+		self.offset = offset;
+		self.size = size;
 	}
 
 	/// Whether the resource has memory of its own, which the backend takes from the device together with the resource

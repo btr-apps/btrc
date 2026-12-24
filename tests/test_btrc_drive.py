@@ -28,6 +28,7 @@ BTRC_DRIVE_PKG = ROOT / "tools" / "btrc-drive"
 
 DEFAULT_UI_TEST_DEPS = (
     "Library.Core",
+    "Library.Commands",
     "Library.System",
     "Library.Net",
     "Library.Image",
@@ -107,7 +108,8 @@ class TestBtrcDriveAndTestingUI(unittest.TestCase):
 
     def test_image_diff_and_rgba_frame_bridge(self):
         lines = self._run("""import Library.Core.Data.JSON;
-import Library.Image.Image;
+import Library.Geometry.Rect;
+import Library.Image.{Color, Image, PngCodec};
 import Library.Testing.Expect;
 import Library.Testing.UI.ImageDiff;
 import Library.UI.PixelSurface;
@@ -119,15 +121,15 @@ void main() {
 	fB.clearRgba(0x285078FF);
 
 	// 1. RgbaFrame -> Image & PNG round-trip
-	MemoryRange<u8> pngA = ImageDiff.encodeRgbaFramePng(fA);
-	MemoryRange<u8> pngB0 = ImageDiff.encodeRgbaFramePng(fB);
-	ImageDiffResult same = ImageDiff.comparePng(pngA, pngB0);
+	MemoryRange<u8> pngA = PngCodec.encode(ImageDiff.imageOf(fA));
+	MemoryRange<u8> pngB0 = PngCodec.encode(ImageDiff.imageOf(fB));
+	ImageDiffResult same = ImageDiff.compare(PngCodec.decode(pngA), PngCodec.decode(pngB0));
 	Expect.equal(same.changedPixels, 0);
 	Expect.equal(same.totalPixels, 64);
 	Expect.equal(same.beforeSha256.length, 64);
 	Expect.equalText(same.beforeSha256, same.afterSha256);
-	Image imgA = ImageDiff.rgbaFrameToImageBuffer(fA);
-	Image imgB = ImageDiff.rgbaFrameToImageBuffer(fB);
+	Image imgA = ImageDiff.imageOf(fA);
+	Image imgB = ImageDiff.imageOf(fB);
 	ImageDiff.assertNoJump(imgA, imgB, 0.0);
 	Expect.throws(() => { ImageDiff.assertVisualChange(imgA, imgB, 0.01); }, "assertVisualChange");
 	Console.print(true);
@@ -145,15 +147,15 @@ void main() {
 	Expect.notEqual(diff.beforeSha256, diff.afterSha256);
 	Color atMr = diff.diffImage.colorAt(1, 1); u8 mr = atMr.r; u8 mg = atMr.g; u8 mb = atMr.b; u8 ma = atMr.a;
 	Expect.isTrue(mr == 255 && mg == 0 && mb == 200 && ma == 255);
-	ImageDiffResult roiQuiet = ImageDiff.compareFrames(fA, fB, ImageRegion(4, 4, 4, 4));
+	ImageDiffResult roiQuiet = ImageDiff.compareFrames(fA, fB, Rect(4.0, 4.0, 4.0, 4.0));
 	Expect.equal(roiQuiet.changedPixels, 0);
-	Expect.throws(() => { ImageDiff.compareFrames(fA, fB, ImageRegion(6, 6, 4, 4)); }, "exceeds image bounds");
+	Expect.throws(() => { ImageDiff.compareFrames(fA, fB, Rect(6.0, 6.0, 4.0, 4.0)); }, "exceeds image bounds");
 	Expect.isTrue(JSON.asObject(diff.toJSONValue()) != null);
 	Expect.isTrue(JSON.asObject(JSON.parse(diff.toJSON())) != null);
 	Console.print(true);
 
 	// 3. crop2x exact 2x replication + composeFilmstrip + edge guards
-	Image imgB2 = ImageDiff.rgbaFrameToImageBuffer(fB);
+	Image imgB2 = ImageDiff.imageOf(fB);
 	Image z = ImageDiff.crop2x(imgB2, 3, 3, 2, 2);
 	Expect.equal(z.width, 4);
 	Expect.equal(z.height, 4);
@@ -161,7 +163,7 @@ void main() {
 	Color atR22 = z.colorAt(2, 2); u8 r22 = atR22.r;
 	Expect.isTrue(r00 == 140 && r22 == 40);
 	Image sheet = ImageDiff.composeFilmstrip([imgA, imgB2, diff.diffImage], ["before", "after", "diff"], 2, 36, 16);
-	Image decoded = ImageDiff.decodePng(ImageDiff.encodePng(sheet));
+	Image decoded = PngCodec.decode(PngCodec.encode(sheet));
 	Expect.equal(decoded.width, sheet.width);
 	Expect.equal(decoded.height, sheet.height);
 	// Verify crisp 5x7 ASCII glyph pixels (mixed text ink & label bg, distinct labels, whole-glyph truncation with zero sheared overflow)
@@ -326,6 +328,7 @@ import Library.Testing.UiTelemetry;
 import Library.Testing.UiWatchdog;
 import Library.Testing.UI.AutoQaHarness;
 import Library.Testing.UI.DevOverlays;
+import Library.Testing.UI.DriverTools;
 import Library.Testing.UI.UiDriver;
 import Library.Testing.UI.UiMonkey;
 import Library.UI.ControlCatalog;
@@ -469,7 +472,7 @@ void main() {
 				Expect.equal(hud.themeMode, ThemeMode.Light);
 				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Light, Ink.Success));
 				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Light, Ink.Success));
-				hud.update(ses.host, TelemetryStats(1, 1, 144.0, 6944444, 2, 100000, 100000, 100000, 100000, 100000, 3, 3), null);
+				hud.update(ses.host, TelemetryStats(144.0, 6944444, sampleCount = 1, totalFrames = 1, hitchCount = 2, p50Ns = 100000, p95Ns = 100000, p99Ns = 100000, maxNs = 100000, meanNs = 100000, maxAllocDelta = 3, totalAllocDelta = 3), null);
 				hud.setThemeMode(ses.host, ThemeMode.Dark);
 				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Dark, Ink.Danger));
 				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Dark, Ink.Warning));
@@ -528,10 +531,10 @@ void main() {
         ):
             self._expect_diag("E0141", f'import Library.Testing.UI.UiDriver;\nimport Library.UI.Tree.Session;\nvoid main() {{ UiSession s = UiSession.headless(64, 64, 120.0); try {{ {body} }} finally {{ s.close(); }} }}\n')
 
-    def test_driver_rpc_unwrap_mcp_and_cross_target_web_c11(self):
+    def test_driver_answers_mcp_and_cross_target_web_c11(self):
         lines = self._run("""import Library.Geometry.Rect;
+import Library.Commands.{Command, Commands, MCPServer};
 import Library.Core.Collections.Handle;
-import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.Net.UnixSocket;
 import Library.Core.Time.Clock;
@@ -542,8 +545,7 @@ import Library.UI.{ControlCatalog, Inspection, PixelSurface, ThemeCatalog};
 import Library.UI.View.View;
 
 class Rpc2DriverTarget implements IUiDriverTarget {
-	public CommandDispatcher disp;
-	public string? rawOverride = null;
+	private Commands appCommands = Commands();
 	public Handle<View> lastTargetHandle = Handle();
 	public ThemeMode activeTheme = ThemeMode.Dark;
 	public f64 activeScale = 2.0;
@@ -551,9 +553,12 @@ class Rpc2DriverTarget implements IUiDriverTarget {
 	public i64 toggleCount = 0;
 	public bool rejectToggle = false;
 	public Rpc2DriverTarget() {
-		self.disp = CommandDispatcher();
-		self.disp.register(CommandSpec("core.echo", "Echo"), (JSONValue p) => CommandOutcome(JSONValue.Object({"val": JSONValue.Int(42)})));
-		self.disp.register(CommandSpec("core.nullop", "Null result"), (JSONValue p) => CommandOutcome(JSONValue.Null));
+		self.appCommands.register(Command("core.echo", "Echo"), (args) => JSONValue.Object({"val": JSONValue.Int(42)}));
+		self.appCommands.register(Command("core.nullop", "Null result"), (args) => JSONValue.Null);
+		self.appCommands.register(Command("core.fails", "Fails"), (args) => {
+			throw StateError("it broke");
+			return JSONValue.Null;
+		});
 	}
 	public Vector<UiInspectNode> inspectTree() {
 		return [
@@ -577,7 +582,7 @@ class Rpc2DriverTarget implements IUiDriverTarget {
 			default: return false;
 		}
 	}
-	public string invokeMcpJson(string requestJson) { string? ov = self.rawOverride; return ov != null ? ov : self.disp.handleMcpJSON(requestJson); }
+	public Commands commands { get => self.appCommands; }
 	public void captureFrame(FrameBuffer into) { into.resize(1, 1); }
 	public i64 viewRebuildCount { get => 0; }
 	public Handle<View> pressedNode { get => Handle(); }
@@ -588,8 +593,27 @@ class Rpc2DriverTarget implements IUiDriverTarget {
 
 Map<string, JSONValue> parseObj(string text) { return Expect.notNull(JSON.asObject(JSON.parse(text))); }
 
+/// The driver's answer to a call of `tool`.
+Map<string, JSONValue> answerOf(UiDriver drv, string tool, string arguments = "{}") {
+	JSONValue parameters = JSONValue.Object({"name": JSONValue.Text(tool), "arguments": JSON.parse(arguments)});
+	return parseObj(Expect.notNull(drv.answer(JSON.stringify(JSONValue.Object({"jsonrpc": JSONValue.Text("2.0"), "id": JSONValue.Int(1), "method": JSONValue.Text("tools/call"), "params": parameters})))));
+}
+
+/// What a tool answers, which its result has as text.
+JSONValue called(UiDriver drv, string tool, string arguments = "{}") {
+	Map<string, JSONValue> result = Expect.notNull(JSON.asObject(answerOf(drv, tool, arguments)["result"]));
+	Expect.isTrue(JSON.asBool(result["isError"]) == false);
+	return JSON.parse(Expect.notNull(JSON.asString(Expect.notNull(JSON.asObject(Expect.notNull(JSON.asArray(result["content"]))[0]))["text"])));
+}
+
+/// The number of the error that an answer has.
+i64 refusalOf(Map<string, JSONValue> answer) {
+	Expect.isFalse(answer.has("result"));
+	return Expect.notNull(JSON.asInt(Expect.notNull(JSON.asObject(answer["error"]))["code"]));
+}
+
 bool testPollOnceRoundTrip(UiDriver drv, UnixStream cli) {
-	VoidTask sender = spawn(() => { cli.sendLine("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":15,\\"method\\":\\"ping\\"}"); });
+	VoidTask sender = spawn(() => { cli.sendLine("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":15,\\"method\\":\\"tools/call\\",\\"params\\":{\\"name\\":\\"ping\\"}}"); });
 	bool handled = false;
 	for (i64 tries = 0; tries < 50 && !handled; tries += 1) {
 		handled = drv.pollOnce(0);
@@ -599,7 +623,7 @@ bool testPollOnceRoundTrip(UiDriver drv, UnixStream cli) {
 	string? reply = cli.recvLine(1024, 1000);
 	if (!handled || reply == null) { return false; }
 	Map<string, JSONValue>? res = JSON.asObject(Expect.notNull(parseObj(reply)["result"]));
-	return res != null && JSON.asBool(res["pong"] || JSONValue.Null) == true;
+	return res != null && JSON.asBool(Expect.notNull(JSON.asObject(res["structuredContent"]))["pong"]) == true;
 }
 
 void main() {
@@ -609,42 +633,40 @@ void main() {
 		string sockPath = td.path("u.sock");
 		UiDriver drv = UiDriver.bind(sockPath, target, null, null, null, 512);
 		try {
-			// Standard JSON-RPC 2.0 CommandDispatcher responses + error codes
-			Map<string, JSONValue> r1 = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":1,\\"method\\":\\"command\\",\\"params\\":{\\"id\\":\\"core.echo\\"}}"));
-			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(r1["result"])))["val"]))), 42);
-			Expect.isFalse(r1.has("error"));
-			Map<string, JSONValue> rNull = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":2,\\"method\\":\\"command\\",\\"params\\":{\\"id\\":\\"core.nullop\\"}}"));
-			Expect.isTrue(rNull.has("result") && JSON.isNull(Expect.notNull(rNull["result"])) && !rNull.has("error"));
-			Map<string, JSONValue> rMiss = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":3,\\"method\\":\\"command\\",\\"params\\":{\\"id\\":\\"core.missing\\"}}"));
-			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(rMiss["error"])))["code"]))), MCP_ERR_METHOD_NOT_FOUND);
-			target.rawOverride = "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":4,\\"error\\":null,\\"result\\":{\\"ok\\":1}}";
-			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":4,\\"method\\":\\"tools/list\\"}"))["result"])))["ok"]))), 1);
-			target.rawOverride = "[1, 2, 3]";
-			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":5,\\"method\\":\\"tools/list\\"}"))["error"])))["code"]))), MCP_ERR_INTERNAL);
-			// Object missing both 'result' and 'error' must return MCP_ERR_INTERNAL (not CONFLICT)
-			target.rawOverride = "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":7}";
-			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":7,\\"method\\":\\"tools/list\\"}"))["error"])))["code"]))), MCP_ERR_INTERNAL);
-			// Focused Button must not steal default targets; new setTheme/setScale/setSlider/toggleSwitch RPCs + validation
-			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":8,\\"method\\":\\"textInput\\",\\"params\\":{\\"text\\":\\"hi\\"}}");
-			Expect.isTrue(target.lastTargetHandle == Handle(2));
-			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":9,\\"method\\":\\"scroll\\",\\"params\\":{\\"deltaY\\":12}}");
-			Expect.isTrue(target.lastTargetHandle == Handle(3));
-			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":10,\\"method\\":\\"setTheme\\",\\"params\\":{\\"mode\\":\\"high_contrast\\"}}");
+			// The app's commands, one that fails, and one that isn't there
+			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(JSON.asObject(called(drv, "core.echo")))["val"])), 42);
+			Expect.isTrue(JSON.isNull(called(drv, "core.nullop")));
+			Map<string, JSONValue> broke = Expect.notNull(JSON.asObject(answerOf(drv, "core.fails")["result"]));
+			Expect.isTrue(JSON.asBool(broke["isError"]) == true && JSON.stringify(Expect.notNull(broke["content"])).contains("it broke"));
+			Expect.equal(refusalOf(answerOf(drv, "core.missing")), i64(RpcError.InvalidArguments));
+			string tools = Expect.notNull(drv.answer("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":4,\\"method\\":\\"tools/list\\"}"));
+			Expect.isTrue(tools.contains("core.echo") && tools.contains("toggleSwitch") && tools.contains("undo"));
+			// A focused Button must not steal the default node of an input
+			called(drv, "textInput", "{\\"text\\":\\"hi\\"}");
+			Expect.equal(target.lastTargetHandle, Handle<View>(2));
+			called(drv, "scroll", "{\\"deltaY\\":12}");
+			Expect.equal(target.lastTargetHandle, Handle<View>(3));
+			called(drv, "setTheme", "{\\"mode\\":\\"high_contrast\\"}");
 			Expect.equal(target.activeTheme, ThemeMode.HighContrast);
-			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":11,\\"method\\":\\"setScale\\",\\"params\\":{\\"scale\\":1.5}}");
+			called(drv, "setScale", "{\\"scale\\":1.5}");
 			Expect.near(target.activeScale, 1.5, 1e-6);
-			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":12,\\"method\\":\\"setSlider\\",\\"params\\":{\\"value\\":0.75}}");
-			Expect.isTrue(target.lastTargetHandle == Handle(4) && Math.absFloat(target.lastSliderVal - 0.75) < 1e-6);
-			Map<string, JSONValue> togOk = Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":13,\\"method\\":\\"toggleSwitch\\",\\"params\\":{\\"checked\\":true}}"))["result"])));
-			Expect.isTrue(target.lastTargetHandle == Handle(5) && target.toggleCount == 1 && JSON.asBool(togOk["checked"] || JSONValue.Null) == true);
+			called(drv, "setSlider", "{\\"value\\":0.75}");
+			Expect.isTrue(target.lastTargetHandle == Handle<View>(4) && Math.absFloat(target.lastSliderVal - 0.75) < 1e-6);
+			Map<string, JSONValue> togOk = Expect.notNull(JSON.asObject(called(drv, "toggleSwitch", "{\\"checked\\":true}")));
+			Expect.isTrue(target.lastTargetHandle == Handle<View>(5) && target.toggleCount == 1 && JSON.asBool(togOk["checked"]) == true);
 			target.rejectToggle = true;
-			Map<string, JSONValue> togFail = Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":16,\\"method\\":\\"toggleSwitch\\",\\"params\\":{\\"checked\\":true}}"))["result"])));
-			Expect.isTrue(JSON.asBool(togFail["dispatched"] || JSONValue.Null) == false && !togFail.has("checked"));
+			Map<string, JSONValue> togFail = Expect.notNull(JSON.asObject(called(drv, "toggleSwitch", "{\\"checked\\":true}")));
+			Expect.isTrue(JSON.asBool(togFail["dispatched"]) == false && !togFail.has("checked"));
 			target.rejectToggle = false;
-			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"id\\":14,\\"method\\":\\"setTheme\\",\\"params\\":{\\"mode\\":\\"sepia\\"}}"))["error"])))["code"]))), MCP_ERR_INVALID_PARAMS);
+			// Several inputs in one call, by the short names of a journey too
+			Map<string, JSONValue> both = Expect.notNull(JSON.asObject(called(drv, "events", "{\\"events\\":[{\\"type\\":\\"theme\\",\\"mode\\":\\"dark\\"},{\\"type\\":\\"setScale\\",\\"scale\\":2}]}")));
+			Expect.isTrue(JSON.asInt(both["dispatched"]) == 2 && target.activeTheme == ThemeMode.Dark && target.activeScale == 2.0);
+			Expect.equal(refusalOf(answerOf(drv, "events", "{\\"events\\":[{\\"type\\":\\"inspect\\"}]}")), i64(RpcError.InvalidArguments));
+			Expect.equal(refusalOf(answerOf(drv, "setTheme", "{\\"mode\\":\\"sepia\\"}")), i64(RpcError.InvalidArguments));
 			// Malformed RPC requests, bounds checks, and pollOnce(0) fragmented-line read timeout floor (>=500ms, never 1ms)
-			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{broken"))["error"])))["code"]))), MCP_ERR_PARSE);
-			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"id\\":6,\\"method\\":\\"resize\\",\\"params\\":{\\"width\\":9000,\\"height\\":200}}"))["error"])))["code"]))), MCP_ERR_INVALID_PARAMS);
+			Expect.equal(refusalOf(parseObj(Expect.notNull(drv.answer("{broken")))), i64(RpcError.Parse));
+			Expect.equal(refusalOf(answerOf(drv, "resize", "{\\"width\\":9000,\\"height\\":200}")), i64(RpcError.InvalidArguments));
+			Expect.equal(refusalOf(answerOf(drv, "textInput", "{\\"text\\":\\"" + "x".repeat(600) + "\\"}")), i64(RpcError.InvalidRequest));
 			Expect.isFalse(drv.pollOnce(0));
 			UnixStream cli = UnixStream.connect(sockPath);
 			try { Expect.isTrue(testPollOnceRoundTrip(drv, cli)); } finally { cli.close(); }
@@ -702,7 +724,7 @@ void main() {
         self.assertEqual(drive_res.diagnostics, [], f"btrc-drive build failed: {drive_res.diagnostics}")
         drive_bin = drive_res.executable
 
-        # Verify Library.System.CLI help, subcommand help, and strict rejections before socket connect
+        # Verify Library.Commands.CommandLine help, subcommand help, and strict rejections before socket connect
         help_res = subprocess.run([drive_bin, "help"], capture_output=True, text=True, timeout=15)
         self.assertEqual(help_res.returncode, 0, help_res.stderr)
         self.assertIn("btrc-drive", help_res.stdout)
@@ -721,7 +743,7 @@ void main() {
             self.assertEqual(r.returncode, 2, f"expected rc=2 for {bad_args}: {r.stdout}")
 
         # 2. Build a real new Library.UI app hosting UiDriver over Library.Net.UnixSocket
-        app_pkg = self._pkg("""import Library.Core.Commands.Commands;
+        app_pkg = self._pkg("""import Library.Commands.{Command, CommandParameter, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Testing.Goals;
@@ -790,24 +812,15 @@ i32 main(Vector<string> args) {
 			applyAccent(!st.accentOn);
 		});
 
-		CommandSchema schema = CommandSchema().param("active", ParamKind.Bool, false, "Enable accent");
-		CommandSpec spec = CommandSpec("app.set_accent", "Toggle stage accent fill", true, "", schema.build(), "View", "Set Accent", "Primary+T", "View/Accent");
-		ses.commands.register(spec, (JSONValue params) => {
+		Command accent = Command("app.set_accent", "Set Accent", "Toggle stage accent fill", "Primary+T", "View/Accent", [
+			CommandParameter("active", ParameterKind.Flag, false, "Enable accent")
+		]);
+		ses.commands.register(accent, (args) => {
 			bool prev = st.accentOn;
-			bool next = !prev;
-			Map<string, JSONValue>? obj = JSON.asObject(params);
-			if (obj != null) {
-				JSONValue? av = obj["active"];
-				if (av != null) {
-					bool? parsed = JSON.asBool(av);
-					if (parsed != null) {
-						next = parsed;
-					}
-				}
-			}
+			bool next = args.flag("active", !prev);
 			applyAccent(next);
-			JSONValue res = JSONValue.Object({"active": JSONValue.Bool(next), "clicks": JSONValue.Int(st.clicks)});
-			return CommandOutcome(res, () => { applyAccent(prev); }, () => { applyAccent(next); });
+			ses.commands.record(() => { applyAccent(prev); }, () => { applyAccent(next); });
+			return JSONValue.Object({"active": JSONValue.Bool(next), "clicks": JSONValue.Int(st.clicks)});
 		});
 
 		ses.sync();
@@ -855,8 +868,8 @@ i32 main(Vector<string> args) {
                 # Verify pollOnce read-timeout floor (>=500ms) survives a 40ms fragmented JSON-RPC line on a 10ms poll loop
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as raw_cli:
                     raw_cli.settimeout(5.0); raw_cli.connect(str(sock))
-                    raw_cli.sendall(b'{"jsonrpc":"2.0","id":99,'); time.sleep(0.04); raw_cli.sendall(b'"method":"ping"}\n')
-                    self.assertTrue(json.loads(raw_cli.recv(4096).decode("utf-8"))["result"]["pong"])
+                    raw_cli.sendall(b'{"jsonrpc":"2.0","id":99,'); time.sleep(0.04); raw_cli.sendall(b'"method":"tools/call","params":{"name":"ping"}}\n')
+                    self.assertTrue(json.loads(raw_cli.recv(4096).decode("utf-8"))["result"]["structuredContent"]["pong"])
                 self.assertIn("stage_panel", {n["tag"] for n in json.loads(drive("inspect").stdout)["nodes"]})
                 # screenshot before -> command -> screenshot after -> diff full + diff --roi -> undo
                 s_before = json.loads(drive("screenshot", str(before_png)).stdout)
@@ -934,7 +947,7 @@ i32 main(Vector<string> args) {
                     _frame_mcp({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
                     _frame_mcp({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "app.set_accent", "arguments": {"active": True}}}),
                     _frame_mcp({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "setTheme", "arguments": {"mode": "light"}}}),
-                    _frame_mcp({"jsonrpc": "2.0", "id": 5, "method": "setScale", "params": {"scale": 1.0}}),
+                    _frame_mcp({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "setScale", "arguments": {"scale": 1.0}}}),
                     _frame_mcp({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "inspect", "arguments": {"tag": "stage_panel"}}}),
                     _frame_mcp({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "telemetry", "arguments": {}}}),
                     _frame_mcp({"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "layoutAudit", "arguments": {}}}),
@@ -951,18 +964,19 @@ i32 main(Vector<string> args) {
                     "setTheme", "setScale", "setSlider", "toggleSwitch",
                 }
                 self.assertTrue(expected_tools <= {t["name"] for t in cl_msgs[1]["result"]["tools"]})
-                self.assertTrue(cl_msgs[2]["result"]["result"]["active"] and cl_msgs[3]["result"]["result"]["mode"] == "light" and cl_msgs[4]["result"]["backing_scale"] == 1.0)
-                self.assertEqual(cl_msgs[5]["result"]["result"]["node"]["tag"], "stage_panel")
-                self.assertTrue(cl_msgs[6]["result"]["result"]["attached"])
-                self.assertTrue(cl_msgs[7]["result"]["result"]["passed"])
-                self.assertTrue(cl_msgs[8]["result"]["result"])
+                found = [m["result"].get("structuredContent") for m in cl_msgs]
+                self.assertTrue(found[2]["active"] and found[3]["mode"] == "light" and found[4]["backing_scale"] == 1.0)
+                self.assertEqual(found[5]["node"]["tag"], "stage_panel")
+                self.assertTrue(found[6]["attached"])
+                self.assertTrue(found[7]["passed"])
+                self.assertTrue(found[8]["result"])
                 for bad_conn in (("ping", "extra"), ("inspect", "--handle", "9223372036854775808"), ("drag", "0", "0", "10", "10", "999")):
                     drive(*bad_conn, expect_rc=2)
 
-                # Mock driver: (a) response missing 'result' fails McpServer (-32603); (b) failing goals fails CUJ (passed=False, rc=1)
+                # Mock driver: (a) response missing 'result' fails MCPBridge (-32603); (b) failing goals fails CUJ (passed=False, rc=1)
                 for mname, reply, run_fn in (
                     ("mock_no_res.sock", b'{"jsonrpc":"2.0","id":1}\n', lambda ms: self.assertEqual(json.loads(subprocess.run([drive_bin, "--sock", str(ms), "mcp"], input='{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"x","arguments":{}}}\n', capture_output=True, text=True, timeout=15).stdout.strip())["error"]["code"], -32603)),
-                    ("mock_fail_g.sock", b'{"jsonrpc":"2.0","id":1,"result":{"attached":true,"report":{"all_passed":false,"failed_goals":1,"pending_goals":0}}}\n', lambda ms: self.assertFalse(json.loads(subprocess.run([drive_bin, "--sock", str(ms), "cuj", str(td / "fail_goals.json")], capture_output=True, text=True, timeout=15).stdout)["passed"])),
+                    ("mock_fail_g.sock", json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"isError": False, "content": [{"type": "text", "text": json.dumps({"attached": True, "report": {"all_passed": False, "failed_goals": 1, "pending_goals": 0}})}]}}).encode() + b"\n", lambda ms: self.assertFalse(json.loads(subprocess.run([drive_bin, "--sock", str(ms), "cuj", str(td / "fail_goals.json")], capture_output=True, text=True, timeout=15).stdout)["passed"])),
                 ):
                     if mname == "mock_fail_g.sock":
                         (td / "fail_goals.json").write_text(json.dumps({"name": "fg", "steps": [{"op": "goals", "assertPassed": True}]}))

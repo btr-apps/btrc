@@ -13,10 +13,10 @@ from . import conventions
 from .build import stdlib_files
 from .reader import LanguageError
 
-MANIFEST, OLD = "btrc.toml", "package.btrd"
+MANIFEST, LOCK, OLD = "btrc.toml", "btrc.lock", "package.btrd"
 FORM = ("a package has `[package]` with a `name` in its btrc.toml. If it needs them, that also has `prelude = true`, "
-        "`native = true` and `stdlib`, a list of packages that come with btrc. For a package in a folder there is "
-        "`[dependencies]` with `Name = { path = \"../Folder\" }`")
+        "`native = true` and `stdlib`, a list of packages that come with btrc. Other packages are in `[dependencies]`, "
+        "as `Name = { path = \"../Folder\" }` or `Name = { git = \"https://...\", version = \"a tag\" }`")
 KIND = re.compile(r"\{([a-zA-Z-]+)\}")
 SHOWN = {bool: "true or false", int: "a whole number", str: "a text", list: "a list", dict: "a table"}
 
@@ -60,9 +60,8 @@ def wrong(value, takes, kinds: dict, at: tuple = ()):
                 yield from wrong(each, takes[min(fits, key="*".__eq__)], kinds, (*at, key))
             else:
                 part = "tables" if isinstance(each, (list, dict)) and not at[1:] else "keys"
-                yield (*at, key), (f"'{'.'.join(filter(None, (named, key)))}' isn't one of its {part}"
-                                   + (", which are " + shown("|".join(each.rstrip("!") for each in takes), kinds)
-                                      if takes else ""))
+                yield (*at, key), (f"'{'.'.join(filter(None, (named, key)))}' isn't one of its {part}, which are "
+                                   + shown("|".join(each.rstrip("!") for each in takes), kinds))
         for key in takes:
             if key[-1] == "!" and key[:-1] not in value:
                 yield at, f"'{named}' has no '{key[:-1]}'"
@@ -86,12 +85,13 @@ def described(text: str) -> dict:
     return tomllib.loads(text)
 
 
-def errors(text: str, data: dict, language, folder: str | Path) -> list[tuple[int, str]]:
-    """The line and the reason of each part of a btrc.toml that isn't as `folder` describes it."""
+def errors(text: str, data: dict, language, folder: str | Path, lock: bool = False) -> list[tuple[int, str]]:
+    """The line and the reason of each part of a btrc.toml, or of a btrc.lock, that isn't as `folder` describes it."""
     takes = {**described(Path(folder, "manifest.toml").read_text())}
+    kinds, locked = {**takes.pop("kinds")}, takes.pop("lock")
     host = conventions.load_surface(language).templates["host"][1]
-    kinds = takes.pop("kinds") | {name: (part.replace(",", "|"), "") for name, part in host.items()}
-    return [(line_of(text, at), why) for at, why in wrong(data, takes, kinds)]
+    kinds |= {name: (part.replace(",", "|"), "") for name, part in host.items()}
+    return [(line_of(text, at), why) for at, why in wrong(data, locked if lock else takes, kinds)]
 
 
 def manifest(run, root: str):
@@ -119,7 +119,8 @@ def declared(run, text: str, file: str) -> dict | None:
 
 def package(text: str, file: str, stdlib: dict[str, str]) -> dict:
     """The package's name, whether it is a prelude, whether it can declare what the target supplies, and each package
-    that it uses, as its name, its folder and the line that names it. `stdlib` has the folders of btrc's own."""
+    that it uses, as its name, its folder or its repository and version, and the line that names it. `stdlib` has the
+    folders of btrc's own."""
     said, uses = tomllib.loads(text), []
     if "name" not in said.get("package", ()):
         raise LanguageError(f"{file}: {FORM}")
@@ -128,8 +129,11 @@ def package(text: str, file: str, stdlib: dict[str, str]) -> dict:
         if name not in stdlib:
             raise LanguageError(f"{where}: no package '{name}' comes with btrc")
         uses.append([name, stdlib[name], where])
-    uses += [[name, wants["path"], f"{file}:{line_of(text, ('dependencies', name))}"]
-             for name, wants in said.get("dependencies", {}).items()]
+    for name, wants in said.get("dependencies", {}).items():
+        where = f"{file}:{line_of(text, ('dependencies', name))}"
+        if wants.keys() not in ({"path"}, {"git", "version"}):
+            raise LanguageError(f"{where}: '{name}' needs a `path`, or a `git` and a `version`")
+        uses.append([name, wants.get("path") or [wants["git"], wants["version"]], where])
     return {"prelude": False, "native": False, **said["package"], "uses": uses,
             "where": f"{file}:{line_of(text, ('package', 'name'))}"}
 

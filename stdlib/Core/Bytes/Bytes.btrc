@@ -33,6 +33,11 @@ public class Bytes {
 		throw FormatError("a number reaches past the end of the bytes");
 	}
 
+	/// How many bytes a struct with a `@layout` has in a file, which can be fewer than in memory.
+	@inline @realtime public static i64 sizeOf<S : record>() {
+		return @layoutSize<S>();
+	}
+
 	@inline public static u8 readU8(MemoryRange<u8> buf, i64 off) {
 		if (!Bytes.isInside(buf.length, off, 1)) {
 			Bytes.outside();

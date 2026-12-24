@@ -25,17 +25,39 @@ const i32 AWAITED = 2;
 /// }
 /// ```
 ///
-/// The value is a number, a `bool`, an enum or a struct of those, so what a guard gives is a copy, and no thread can keep
-/// the mutex's own. A thread that waits for the mutex sleeps. One that locks a mutex again that it holds waits for ever.
+/// A number, a `bool`, an enum or a struct of those is copied when a guard gives it. An object is handed over to the mutex
+/// for good, and what a guard gives is the object itself, so that the thread with the guard can change it:
+///
+/// ```btrc
+/// class Names {
+/// 	private Mutex<Vector<string>> all = Mutex<Vector<string>>([]);
+/// 	public Names() {}
+/// 	@send public void add(string name) { self.all.lock().value.push(name); }
+/// 	@send public i64 count() { return self.all.lock().value.length; }
+/// }
+///
+/// void main() {
+/// 	Names names = Names();
+/// 	VoidTask adding = spawn(() => { names.add("Ada"); });
+/// 	names.add("Alan");
+/// 	adding.join();
+/// 	Console.print(names.count()); // => 2
+/// }
+/// ```
+///
+/// No thread can keep the object without the guard: a program that stores it, returns it or uses it after the guard has
+/// ended doesn't build (E0148).
+///
+/// A thread that waits for the mutex sleeps. One that locks a mutex again that it holds waits for ever.
 ///
 /// A guard without a name lives until its statement ends, and one in the condition of an `if`, a `switch` or a loop until
 /// the condition is known. So `total.lock().value = total.lock().value + 1` waits for ever: the first guard still has the
 /// mutex when the second one asks for it. Give the guard a name, as above.
-public class Mutex<T : plain> {
+public class Mutex<T> {
 	private AtomicCell<i32> state = @cell(FREE);
 	T held;
 
-	public Mutex(T value) {
+	public Mutex(@exclusive T value) {
 		self.held = value;
 	}
 
@@ -92,7 +114,7 @@ public class Mutex<T : plain> {
 
 /// The right to use the value of a mutex, for the thread that locked it. It unlocks the mutex when it ends, at the end of
 /// its block, however the block ends.
-public class MutexGuard<T : plain> {
+public class MutexGuard<T> {
 	Mutex<T> mutex;
 	private u64 thread = Thread.current();
 	bool isHeld = false;
@@ -107,17 +129,15 @@ public class MutexGuard<T : plain> {
 		}
 	}
 
-	/// The value in the mutex. Reading it gives a copy: to change one field of a struct, change the copy and store it here.
-	@inline @send public T value {
-		get {
-			self.check();
-			return self.mutex.held;
-		}
-		set {
-			self.check();
-			self.mutex.held = value;
-		}
-	}
+	/// The value in the mutex. A struct is a copy: to change one field, change the copy and store it here. An object is the
+	/// mutex's own, for as long as nothing else is done with the guard: after a `wait`, get it from the guard again.
+	@inline @send @exclusive(self) public T value { get {
+		self.check();
+		return self.mutex.held;
+	} set {
+		self.check();
+		self.mutex.held = value;
+	} }
 
 	/// Unlocks the mutex before the block ends. The guard gives no value after that.
 	@send public void unlock() {
@@ -164,7 +184,7 @@ public class CondVar {
 	/// Unlocks the guard's mutex, sleeps until a wake-up comes or `nanos` nanoseconds have passed, and locks the mutex
 	/// again. Returns how much of `nanos` is left when the mutex is locked, and 0 if the time ran out. Without `nanos` there
 	/// is no limit.
-	@blocking(threadWait) @send public i64 wait<T : plain>(MutexGuard<T> guard, i64 nanos = I64_MAX) {
+	@blocking(threadWait) @send public i64 wait<T>(MutexGuard<T> guard, i64 nanos = I64_MAX) {
 		guard.check();
 		Mutex<T> mutex = guard.mutex;
 		Memory.atomicFetchAdd(self.waiting, 1, i32(MemoryOrder.Relaxed));

@@ -37,20 +37,18 @@ u32 winWaitSingleChecked(WinProcHandle h, u32 timeoutMs, string path = "") {
 /// Owned Windows child process handle (`@closes`) wrapping `PROCESS_INFORMATION.hProcess` directly (zero `OpenProcess` PID race).
 class PlatformChildProcess {
 	private WinOwnedHandle? procHandle;
-	private i32 childPid;
+	const i32 pid;
 	private bool waited = false;
 	private i32 cachedExit = 0;
 
 	PlatformChildProcess(@closes WinOwnedHandle procHandle, i32 pid) {
 		self.procHandle = procHandle;
-		self.childPid = pid;
+		self.pid = pid;
 	}
 
 	~PlatformChildProcess() {
 		self.closeInternal();
 	}
-
-	@inline @realtime i32 pid { get => self.childPid; }
 
 	@inline @realtime bool isClosed { get => self.waited && self.procHandle == null; }
 

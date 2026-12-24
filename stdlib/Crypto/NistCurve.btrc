@@ -17,10 +17,10 @@ const u8 SEC1_UNCOMPRESSED = 0x04;
 const i64 SCALAR_MAX_ATTEMPTS = 256;
 
 /// The nonces RFC 6979 section 3.2 derives from a private key and a message hash.
-class DeterministicNonce {
-	private HashAlgorithm algo;
-	private MemoryRange<u8> key;
-	private MemoryRange<u8> value;
+struct DeterministicNonce {
+	private const HashAlgorithm algo;
+	private const MemoryRange<u8> key;
+	private const MemoryRange<u8> value;
 
 	/// `secret` and `hash` are as long as the output of `algo`.
 	DeterministicNonce(HashAlgorithm algo, MemoryRange<u8> secret, MemoryRange<u8> hash) {
@@ -76,14 +76,17 @@ class DeterministicNonce {
 /// is `r || s` in `2 * bytes`. The numbers of a curve are constants and it has no working memory, so `p256()` and `p384()` cost little and
 /// threads can share what they give.
 public abstract class NistCurve {
-	private string name;
-	private i64 size;
-	private HashAlgorithm algo;
+	/// "P-256" or "P-384", for the text of an error.
+	const string title;
+	/// The length of a private key, a shared secret and the curve's own hash.
+	public const i64 bytes;
+	/// The hash that `sign` and `verify` use.
+	public const HashAlgorithm hashAlgorithm;
 
-	NistCurve(string name, i64 size, HashAlgorithm algo) {
-		self.name = name;
-		self.size = size;
-		self.algo = algo;
+	NistCurve(string title, i64 bytes, HashAlgorithm hashAlgorithm) {
+		self.title = title;
+		self.bytes = bytes;
+		self.hashAlgorithm = hashAlgorithm;
 	}
 
 	/// NIST P-256 (`secp256r1`), with SHA-256.
@@ -98,17 +101,8 @@ public abstract class NistCurve {
 		return NistCurveOf<6>("P-384", HashAlgorithm.SHA384, points, LimbArray<6>(P384_ORDER));
 	}
 
-	/// The length of a private key, a shared secret and the curve's own hash.
-	@inline public i64 bytes { get => self.size; }
-
-	/// The hash that `sign` and `verify` use.
-	@inline public HashAlgorithm hashAlgorithm { get => self.algo; }
-
-	/// "P-256" or "P-384", for the text of an error.
-	@inline string title { get => self.name; }
-
 	/// The length of an encoded public key: `0x04 || X || Y`.
-	@inline i64 publicKeyBytes { get => 1 + 2 * self.size; }
+	@inline i64 publicKeyBytes { get => 1 + 2 * self.bytes; }
 
 	/// Whether `publicKey` is the uncompressed encoding of a point on this curve.
 	public abstract bool isValidPublicKey(MemoryRange<u8> publicKey);
@@ -131,7 +125,7 @@ public abstract class NistCurve {
 	/// A fresh key pair, drawing random keys until one is in range.
 	public KeyPair generateKeyPair() {
 		for (i64 attempt = 0; attempt < SCALAR_MAX_ATTEMPTS; attempt += 1) {
-			MemoryRange<u8> key = SystemRandom.bytes(self.size);
+			MemoryRange<u8> key = SystemRandom.bytes(self.bytes);
 			try {
 				if (self.isValidPrivateKey(key)) {
 					return KeyPair(self.publicKey(key), key);
@@ -140,22 +134,22 @@ public abstract class NistCurve {
 				ConstantTime.wipe(key);
 			}
 		}
-		throw RandomSourceError(f"no random {self.name} key was in range");
+		throw RandomSourceError(f"no random {self.title} key was in range");
 	}
 
 	/// Signs `message`, hashed with `hashAlgorithm`, returning `r || s`.
 	public MemoryRange<u8> sign(MemoryRange<u8> privateKey, MemoryRange<u8> message) {
-		return self.signHash(privateKey, hashWith(self.algo, message));
+		return self.signHash(privateKey, hashWith(self.hashAlgorithm, message));
 	}
 
 	/// Whether `signature` is valid for a hash of `hashAlgorithm`; false for a hash of another length.
 	public bool verifyHash(MemoryRange<u8> publicKey, MemoryRange<u8> hash, MemoryRange<u8> signature) {
-		return hash.length == self.size && self.verifyDigest(publicKey, hash, signature);
+		return hash.length == self.bytes && self.verifyDigest(publicKey, hash, signature);
 	}
 
 	/// Whether `signature` is valid for `message`, hashed with `hashAlgorithm`.
 	public bool verify(MemoryRange<u8> publicKey, MemoryRange<u8> message, MemoryRange<u8> signature) {
-		return self.verifyHash(publicKey, hashWith(self.algo, message), signature);
+		return self.verifyHash(publicKey, hashWith(self.hashAlgorithm, message), signature);
 	}
 }
 

@@ -144,7 +144,7 @@ void main() {
 		kept = global(c, "mine");
 	}
 	Map<string, ScriptValue> map = kept.asMap();
-	Console.print((map["other"] || ScriptValue.ofNull()).asMap()["name"] || ScriptValue.ofNull());
+	Console.print(f"{(map["other"] || ScriptValue.ofNull()).asMap()["name"] || ScriptValue.ofNull()}");
 	seen = WeakRef<Map<string, ScriptValue>>(map);
 	map = {};
 	kept = ScriptValue.ofNull();

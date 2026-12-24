@@ -98,12 +98,12 @@ public class LodRefinery<T> {
 	Vector<Map<i64, i64>> stageEpochs;
 	LodWorker<T>? worker = null;
 	Vector<LodTask<T>> tasks;
-	i64 activeGen = 0;
+	public i64 generation { get; private set; } = 0;
 	i64 directSeq = 0;
 	i64 scheduledTotal = 0;
 	i64 committedTotal = 0;
 	i64 staleDroppedTotal = 0;
-	bool closedFlag = false;
+	public bool isClosed { get; private set; } = false;
 
 	/// Jobs in `lane` of `group` make the payloads. Without a group, or on a system without threads, `drainCompleted` does it.
 	public LodRefinery(i64 placeholderCap, i64 previewCap, i64 viewportCap, i64 fullCap, JobGroup? group = null, i64 lane = 0) {
@@ -127,7 +127,7 @@ public class LodRefinery<T> {
 			if (lane >= group.laneCount) {
 				throw InvalidArgumentError("LodRefinery lane isn't one of its JobGroup");
 			}
-			self.activeGen = group.generation(lane);
+			self.generation = group.generation(lane);
 			// Stale jobs keep their room until their turn comes, so there is some to spare.
 			self.worker = LodWorker<T>(group, lane, (placeholderCap + previewCap + viewportCap + fullCap) * 4);
 		}
@@ -138,14 +138,12 @@ public class LodRefinery<T> {
 		return lodTargetPhysicalPixels(logicalExtent, zoom, backingScale);
 	}
 
-	@inline @realtime public bool isClosed { get => self.closedFlag; }
-	@inline @realtime public i64 generation { get => self.activeGen; }
 	@inline @realtime @range(min = 0) public i64 scheduledCount { get => notNegative(self.scheduledTotal); }
 	@inline @realtime @range(min = 0) public i64 committedCount { get => notNegative(self.committedTotal); }
 	@inline @realtime @range(min = 0) public i64 staleDroppedCount { get => notNegative(self.staleDroppedTotal); }
 
 	private void ensureOpen() {
-		if (self.closedFlag) {
+		if (self.isClosed) {
 			throw StateError("LodRefinery is closed");
 		}
 	}
@@ -198,7 +196,7 @@ public class LodRefinery<T> {
 	/// Asks for `stage` of `itemKey`. Lower stages come first, then what is nearest to the center.
 	public bool requestRefine(i64 itemKey, LodStage stage, i64 distanceFromCenter, @send Function<T()> producer) {
 		self.ensureOpen();
-		LodRequest request = LodRequest(itemKey, stage, self.activeGen, self.epochOf(itemKey, stage));
+		LodRequest request = LodRequest(itemKey, stage, self.generation, self.epochOf(itemKey, stage));
 		i64 score = i64(stage) * LOD_STAGE_SCORE_STRIDE + Math.clamp(distanceFromCenter, 0, MAX_LOD_DISTANCE);
 		LodWorker<T>? worker = self.worker;
 		if (worker == null) {
@@ -220,9 +218,9 @@ public class LodRefinery<T> {
 	public i64 cancelStaleWork() {
 		self.ensureOpen();
 		LodWorker<T>? worker = self.worker;
-		self.activeGen = worker != null ? worker.startGeneration() : (self.activeGen + 1);
+		self.generation = worker != null ? worker.startGeneration() : (self.generation + 1);
 		self.forgetEpochs();
-		return self.activeGen;
+		return self.generation;
 	}
 
 	/// Drains up to `maxCommits` completed refinements on the UI thread, dropping stale generations or superseded epochs.
@@ -272,7 +270,7 @@ public class LodRefinery<T> {
 
 	/// A slot of `pool` for what `request` asks for, or -1 if it is out of date or every slot is on screen.
 	private i64 slotFor(LodRequest request, SlotPool<T> pool) {
-		if (request.generation == self.activeGen && request.directEpoch == self.epochOf(request.itemKey, request.stage)) {
+		if (request.generation == self.generation && request.directEpoch == self.epochOf(request.itemKey, request.stage)) {
 			var (slot, _) = pool.acquireSlot(request.itemKey);
 			if (slot >= 0) {
 				return slot;
@@ -343,16 +341,16 @@ public class LodRefinery<T> {
 	}
 
 	@noThrow private void release() {
-		if (self.closedFlag) {
+		if (self.isClosed) {
 			return;
 		}
-		self.closedFlag = true;
+		self.isClosed = true;
 		LodWorker<T>? worker = self.worker;
 		self.worker = null;
 		if (worker != null) {
-			self.activeGen = worker.startGeneration();
+			self.generation = worker.startGeneration();
 		} else {
-			self.activeGen += 1;
+			self.generation += 1;
 		}
 		self.forgetEpochs();
 		try {
