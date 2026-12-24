@@ -6,22 +6,22 @@
 import Library.System.PlatformTable;
 import Library.UI.ControlCatalog;
 
-/// Resolves the default native `UiBackendKind` for compile-time `TargetOs`.
-@inline @noThrow public UiBackendKind defaultBackendForTarget(TargetOs os) {
+/// Resolves the default native `UiBackendKind` for compile-time `TargetOS`.
+@inline @noThrow public UiBackendKind defaultBackendForTarget(TargetOS os) {
 	switch (os) {
-		case TargetOs.MacOS:
+		case TargetOS.MacOS:
 			return UiBackendKind.AppKit;
-		case TargetOs.IOS:
+		case TargetOS.IOS:
 			return UiBackendKind.UIKit;
-		case TargetOs.IPadOS:
+		case TargetOS.IPadOS:
 			return UiBackendKind.UIKit;
-		case TargetOs.Windows:
+		case TargetOS.Windows:
 			return UiBackendKind.WinUI3;
-		case TargetOs.Linux:
+		case TargetOS.Linux:
 			return UiBackendKind.Gtk4Adw;
-		case TargetOs.Android:
+		case TargetOS.Android:
 			return UiBackendKind.AndroidView;
-		case TargetOs.Web:
+		case TargetOS.Web:
 			return UiBackendKind.WebDom;
 	}
 }
@@ -59,8 +59,8 @@ import Library.UI.ControlCatalog;
 }
 
 /// Whether `os` uses Apple keyboard conventions (`Primary+` -> `Cmd+`).
-@inline @noThrow public bool isApplePlatformTarget(TargetOs os) {
-	return os == TargetOs.MacOS || os == TargetOs.IOS || os == TargetOs.IPadOS;
+@inline @noThrow public bool isApplePlatformTarget(TargetOS os) {
+	return os == TargetOS.MacOS || os == TargetOS.IOS || os == TargetOS.IPadOS;
 }
 
 /// Whether `osName` uses Apple keyboard conventions (`Primary+` -> `Cmd+`).

@@ -1,7 +1,7 @@
 """Declarative C/realtime/block callbacks, Objective-C delegates/subclasses, and COM sinks.
 
 All generated safe `.btrc` source is rendered exclusively from `@surface` templates in
-`spec/language/bindings.btrd`, hashed into the module's decision report and `btrc.lock` digest.
+`spec/language/bindings.btrd`, and named in the module's decision report.
 """
 
 from __future__ import annotations
