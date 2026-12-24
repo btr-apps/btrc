@@ -342,7 +342,7 @@ def run_bind_job(job: dict) -> bytes:
         made = {"report": classified.report_json, "digest": classified.digest, "diagnostics": []}
         if expected and expected != classified.digest:
             msg = (f"{job['module']}: binding digest mismatch (lock has {expected[:12]}, "
-                   f"generated {classified.digest[:12]}; review build/bindings/{job['module']}.report.json)")
+                   f"generated {classified.digest[:12]}; review {job['module']}.report.json in build/bindings)")
             made["diagnostics"].append(["btrc.lock", 0, 0, "E0145", msg])
         else:
             skip_syn = frozenset(h.name for h in classified.handles.values() if h.is_synthetic)
@@ -381,8 +381,8 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
     digests = yield [("file", p) for p in paths + absent]
     if res_diags:
         return {"diagnostics": res_diags, "deps": paths, "absent": absent, "link_flags": []}
-    [tools] = (yield [("toolchain",)]) if run.compiles and run.target.extends else [{}]
-    native = tools.get("ok", not run.target.extends)
+    [tools] = (yield [("toolchain",)]) if run.compiles and run.target.foreign else [{}]
+    native = tools.get("ok", not run.target.foreign)
     custom_inc = [str(Path(root) / d) for d in entry.get("include-dirs", [])]
     quote_dirs = [root] if entry.get("header") else []
     extras_cfg = {k: v for k, v in entry.items() if k in EXTRAS}
@@ -392,7 +392,8 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
            "overrides": dict(entry.get("overrides", {})), "extras": extras_cfg, "lock_digest": lock_expected,
            "flags": run.flags, "cc": run.inputs.cc, "native": native}
     bkey = key("bind", run.identity, run.compiler, native, host, run.flags, mod_name, entry_json,
-               [rel for rel, _ in convs], digests, lock_expected, custom_inc, quote_dirs, os.environ.get("SDKROOT", ""), other)
+               [rel for rel, _ in convs], digests, lock_expected, custom_inc, quote_dirs, os.environ.get("SDKROOT", ""),
+               other)
     found = None
     while True:  # a result names the headers that it depends on, and counts only for the files that it read
         reads = {path: run.stamps.get(path) for path in paths}

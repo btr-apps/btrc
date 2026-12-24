@@ -1,9 +1,17 @@
 //! PacketHeaders: the descriptors of USB, and the headers of HID reports and Bluetooth LE advertisements, field by field.
 
 import Library.Core.Bytes.Bytes;
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.ByteWriter;
 import Library.Core.Error;
 import Library.Core.MemoryRange;
+
+/// A copy of `count` bytes of `source` from `offset` on, or of all of them, which stays the same when `source` changes.
+MemoryRange<u8> copyBytes(MemoryRange<u8> source, i64 offset = 0, i64? count = null) {
+	i64 length = count || source.length - offset;
+	MemoryRange<u8> copy = MemoryRange.allocate<u8>(length);
+	copy.copyRange(0, source, offset, length);
+	return copy;
+}
 
 /// What every USB descriptor starts with: how many bytes it has, and which one it is.
 public struct UsbDescriptorHeader {
@@ -17,8 +25,8 @@ public struct UsbDescriptorHeader {
 	/// Reads the descriptor at `at`, or throws `FormatError` when there is none.
 	public static UsbDescriptorHeader decode(MemoryRange<u8> buf, i64 at = 0) {
 		UsbDescriptorHeader it = UsbDescriptorHeader();
-		it.length = CodecOps.readU8LE(buf, at);
-		it.descriptorType = CodecOps.readU8LE(buf, at + 1);
+		it.length = Bytes.readU8(buf, at);
+		it.descriptorType = Bytes.readU8(buf, at + 1);
 		return it;
 	}
 }
@@ -50,20 +58,20 @@ public struct UsbDeviceDescriptor {
 	/// Reads the descriptor at `at`, or throws `FormatError` when there is none.
 	public static UsbDeviceDescriptor decode(MemoryRange<u8> buf, i64 at = 0) {
 		UsbDeviceDescriptor it = UsbDeviceDescriptor();
-		it.length = CodecOps.readU8LE(buf, at);
-		it.descriptorType = CodecOps.readU8LE(buf, at + 1);
-		it.bcdUsb = CodecOps.readU16LE(buf, at + 2);
-		it.deviceClass = CodecOps.readU8LE(buf, at + 4);
-		it.deviceSubClass = CodecOps.readU8LE(buf, at + 5);
-		it.deviceProtocol = CodecOps.readU8LE(buf, at + 6);
-		it.maxPacketSize0 = CodecOps.readU8LE(buf, at + 7);
-		it.idVendor = CodecOps.readU16LE(buf, at + 8);
-		it.idProduct = CodecOps.readU16LE(buf, at + 10);
-		it.bcdDevice = CodecOps.readU16LE(buf, at + 12);
-		it.iManufacturer = CodecOps.readU8LE(buf, at + 14);
-		it.iProduct = CodecOps.readU8LE(buf, at + 15);
-		it.iSerialNumber = CodecOps.readU8LE(buf, at + 16);
-		it.numConfigurations = CodecOps.readU8LE(buf, at + 17);
+		it.length = Bytes.readU8(buf, at);
+		it.descriptorType = Bytes.readU8(buf, at + 1);
+		it.bcdUsb = Bytes.readU16LE(buf, at + 2);
+		it.deviceClass = Bytes.readU8(buf, at + 4);
+		it.deviceSubClass = Bytes.readU8(buf, at + 5);
+		it.deviceProtocol = Bytes.readU8(buf, at + 6);
+		it.maxPacketSize0 = Bytes.readU8(buf, at + 7);
+		it.idVendor = Bytes.readU16LE(buf, at + 8);
+		it.idProduct = Bytes.readU16LE(buf, at + 10);
+		it.bcdDevice = Bytes.readU16LE(buf, at + 12);
+		it.iManufacturer = Bytes.readU8(buf, at + 14);
+		it.iProduct = Bytes.readU8(buf, at + 15);
+		it.iSerialNumber = Bytes.readU8(buf, at + 16);
+		it.numConfigurations = Bytes.readU8(buf, at + 17);
 		if (it.length != 18 || it.descriptorType != 1) {
 			throw FormatError("USB: this is not a device descriptor of 18 bytes");
 		}
@@ -71,7 +79,7 @@ public struct UsbDeviceDescriptor {
 	}
 
 	public MemoryRange<u8> encode() {
-		ByteBuffer out = ByteBuffer(18);
+		ByteWriter out = ByteWriter(18);
 		out.writeU8(self.length);
 		out.writeU8(self.descriptorType);
 		out.writeU16LE(self.bcdUsb);
@@ -110,14 +118,14 @@ public struct UsbConfigDescriptor {
 	/// Reads the descriptor at `at`, or throws `FormatError` when there is none.
 	public static UsbConfigDescriptor decode(MemoryRange<u8> buf, i64 at = 0) {
 		UsbConfigDescriptor it = UsbConfigDescriptor();
-		it.length = CodecOps.readU8LE(buf, at);
-		it.descriptorType = CodecOps.readU8LE(buf, at + 1);
-		it.totalLength = CodecOps.readU16LE(buf, at + 2);
-		it.numInterfaces = CodecOps.readU8LE(buf, at + 4);
-		it.configurationValue = CodecOps.readU8LE(buf, at + 5);
-		it.iConfiguration = CodecOps.readU8LE(buf, at + 6);
-		it.attributes = CodecOps.readU8LE(buf, at + 7);
-		it.maxPower = CodecOps.readU8LE(buf, at + 8);
+		it.length = Bytes.readU8(buf, at);
+		it.descriptorType = Bytes.readU8(buf, at + 1);
+		it.totalLength = Bytes.readU16LE(buf, at + 2);
+		it.numInterfaces = Bytes.readU8(buf, at + 4);
+		it.configurationValue = Bytes.readU8(buf, at + 5);
+		it.iConfiguration = Bytes.readU8(buf, at + 6);
+		it.attributes = Bytes.readU8(buf, at + 7);
+		it.maxPower = Bytes.readU8(buf, at + 8);
 		if (it.length != 9 || it.descriptorType != 2) {
 			throw FormatError("USB: this is not a configuration descriptor of 9 bytes");
 		}
@@ -125,7 +133,7 @@ public struct UsbConfigDescriptor {
 	}
 
 	public MemoryRange<u8> encode() {
-		ByteBuffer out = ByteBuffer(9);
+		ByteWriter out = ByteWriter(9);
 		out.writeU8(self.length);
 		out.writeU8(self.descriptorType);
 		out.writeU16LE(self.totalLength);
@@ -157,15 +165,15 @@ public struct UsbInterfaceDescriptor {
 	/// Reads the descriptor at `at`, or throws `FormatError` when there is none.
 	public static UsbInterfaceDescriptor decode(MemoryRange<u8> buf, i64 at = 0) {
 		UsbInterfaceDescriptor it = UsbInterfaceDescriptor();
-		it.length = CodecOps.readU8LE(buf, at);
-		it.descriptorType = CodecOps.readU8LE(buf, at + 1);
-		it.interfaceNumber = CodecOps.readU8LE(buf, at + 2);
-		it.alternateSetting = CodecOps.readU8LE(buf, at + 3);
-		it.numEndpoints = CodecOps.readU8LE(buf, at + 4);
-		it.interfaceClass = CodecOps.readU8LE(buf, at + 5);
-		it.interfaceSubClass = CodecOps.readU8LE(buf, at + 6);
-		it.interfaceProtocol = CodecOps.readU8LE(buf, at + 7);
-		it.iInterface = CodecOps.readU8LE(buf, at + 8);
+		it.length = Bytes.readU8(buf, at);
+		it.descriptorType = Bytes.readU8(buf, at + 1);
+		it.interfaceNumber = Bytes.readU8(buf, at + 2);
+		it.alternateSetting = Bytes.readU8(buf, at + 3);
+		it.numEndpoints = Bytes.readU8(buf, at + 4);
+		it.interfaceClass = Bytes.readU8(buf, at + 5);
+		it.interfaceSubClass = Bytes.readU8(buf, at + 6);
+		it.interfaceProtocol = Bytes.readU8(buf, at + 7);
+		it.iInterface = Bytes.readU8(buf, at + 8);
 		if (it.length != 9 || it.descriptorType != 4) {
 			throw FormatError("USB: this is not an interface descriptor of 9 bytes");
 		}
@@ -173,7 +181,7 @@ public struct UsbInterfaceDescriptor {
 	}
 
 	public MemoryRange<u8> encode() {
-		ByteBuffer out = ByteBuffer(9);
+		ByteWriter out = ByteWriter(9);
 		out.writeU8(self.length);
 		out.writeU8(self.descriptorType);
 		out.writeU8(self.interfaceNumber);
@@ -204,12 +212,12 @@ public struct UsbEndpointDescriptor {
 	/// Reads the descriptor at `at`, or throws `FormatError` when there is none.
 	public static UsbEndpointDescriptor decode(MemoryRange<u8> buf, i64 at = 0) {
 		UsbEndpointDescriptor it = UsbEndpointDescriptor();
-		it.length = CodecOps.readU8LE(buf, at);
-		it.descriptorType = CodecOps.readU8LE(buf, at + 1);
-		it.endpointAddress = CodecOps.readU8LE(buf, at + 2);
-		it.attributes = CodecOps.readU8LE(buf, at + 3);
-		it.maxPacketSize = CodecOps.readU16LE(buf, at + 4);
-		it.interval = CodecOps.readU8LE(buf, at + 6);
+		it.length = Bytes.readU8(buf, at);
+		it.descriptorType = Bytes.readU8(buf, at + 1);
+		it.endpointAddress = Bytes.readU8(buf, at + 2);
+		it.attributes = Bytes.readU8(buf, at + 3);
+		it.maxPacketSize = Bytes.readU16LE(buf, at + 4);
+		it.interval = Bytes.readU8(buf, at + 6);
 		if (it.descriptorType != 5) {
 			throw FormatError("USB: this is not an endpoint descriptor");
 		}
@@ -217,7 +225,7 @@ public struct UsbEndpointDescriptor {
 	}
 
 	public MemoryRange<u8> encode() {
-		ByteBuffer out = ByteBuffer(7);
+		ByteWriter out = ByteWriter(7);
 		out.writeU8(self.length);
 		out.writeU8(self.descriptorType);
 		out.writeU8(self.endpointAddress);
@@ -241,7 +249,7 @@ public struct HidReportHeader {
 
 	/// Reads the header at `at`, or returns `null` when `buf` ends before it does.
 	@realtime public static HidReportHeader? tryDecode(MemoryRange<u8> buf, i64 at = 0) {
-		u32? bits = CodecOps.tryReadU32LE(buf, at);
+		u32? bits = Bytes.tryReadU32LE(buf, at);
 		if (bits == null) {
 			return null;
 		}
@@ -259,11 +267,11 @@ public struct HidReportHeader {
 
 	/// Writes the header at `at`, or returns `false` and writes nothing when `buf` has no room for it.
 	@realtime public bool tryEncodeInto(MemoryRange<u8> buf, i64 at = 0) {
-		return CodecOps.tryWriteU32LE(buf, at, u32(self.reportId) | (u32(self.reportType) << 8) | (u32(self.payloadLength) << 16));
+		return Bytes.tryWriteU32LE(buf, at, u32(self.reportId) | (u32(self.reportType) << 8) | (u32(self.payloadLength) << 16));
 	}
 
 	public MemoryRange<u8> encode() {
-		ByteBuffer out = ByteBuffer(4);
+		ByteWriter out = ByteWriter(4);
 		out.writeU8(self.reportId);
 		out.writeU8(self.reportType);
 		out.writeU16LE(self.payloadLength);
@@ -284,11 +292,11 @@ public struct BleAdvHeader {
 
 	/// Reads the header at `at`, or throws `FormatError` when `buf` ends before it does.
 	public static BleAdvHeader decode(MemoryRange<u8> buf, i64 at = 0) {
-		return BleAdvHeader(CodecOps.readU8LE(buf, at), CodecOps.readU8LE(buf, at + 1));
+		return BleAdvHeader(Bytes.readU8(buf, at), Bytes.readU8(buf, at + 1));
 	}
 
 	public MemoryRange<u8> encode() {
-		ByteBuffer out = ByteBuffer(2);
+		ByteWriter out = ByteWriter(2);
 		out.writeU8(self.pduFlags);
 		out.writeU8(self.payloadLength);
 		return out.toMemoryRange();

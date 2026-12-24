@@ -5,6 +5,8 @@ From the repository root:
     nix develop -c python3 -B -m unittest discover -s tests
 """
 
+import os
+import re
 import shutil
 import subprocess
 import sys
@@ -19,7 +21,7 @@ from btrc.build import Result, build, kept, state_path  # noqa: E402
 from btrc.manifest import FORM  # noqa: E402
 from btrc.store import Store  # noqa: E402
 from benchmark import write_package  # noqa: E402
-from manifests import manifest  # noqa: E402
+from manifests import declare, here, manifest  # noqa: E402
 
 HELLO = ["385", "3000000000", "-2147483648"]  # what the Hello package prints
 
@@ -29,6 +31,16 @@ def run_program(executable, seconds: int = 40, **options) -> subprocess.Complete
     the clock, so a busy machine doesn't stop a program that is right."""
     return subprocess.run(["sh", "-c", f'ulimit -S -t {seconds}; exec "$0"', str(executable)], capture_output=True, text=True,
                           timeout=600, **options)
+
+
+def declared(file: str, name: str) -> str:
+    """Where the language declares a feature, as an error says it: the file, the line of its first annotation and its
+    name."""
+    lines = (ROOT / "spec" / "language" / file).read_text().splitlines()
+    [line] = [at for at, text in enumerate(lines) if re.match(rf"\w.* {name}[<(]", text)]
+    while lines[line - 1].startswith("@"):
+        line -= 1
+    return f"language/{file}:{line + 1}: '{name}'"
 
 
 class Workspace:
@@ -44,16 +56,17 @@ class Workspace:
         shutil.copytree(ROOT / "stdlib" / "Core", self.root / "Core",
                         ignore=shutil.ignore_patterns("build"), dirs_exist_ok=True)
         self.store = store or self.root / "store"
-        self.language = ROOT / "spec"
+        self.language, self.target = ROOT / "spec", ""
 
     def own_language(self) -> Path:
-        """Gives the workspace its own copy of the language, which a test can then change."""
-        self.language = self.root / "spec"
+        """Gives the workspace its own copy of the language, which a test can then change, and builds for plain C."""
+        self.language, self.target = self.root / "spec", "c"
         shutil.copytree(ROOT / "spec", self.language)
         return self.language
 
     def build(self, jobs: int = 1, keep_days: float = 30, target: str = "") -> Result:
-        return build(self.package, self.store, jobs=jobs, language=self.language, keep_days=keep_days, target=target)
+        return build(self.package, self.store, jobs=jobs, language=self.language, keep_days=keep_days,
+                     target=target or self.target)
 
     def write(self, name: str, text: str) -> None:
         (self.package / name).write_text(text)
@@ -63,7 +76,7 @@ class Workspace:
         file and these modules."""
         folder = self.root / name
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "btrc.toml").write_text(declared)
+        declare(folder, declared)
         for module, text in modules.items():
             (folder / f"{module}.btrc").write_text(text)
 
@@ -81,7 +94,7 @@ class Workspace:
     def c(self, module: str, instances: bool = False) -> str:
         """The C file the build wrote for a module, or the one for the instances of its generic
         functions and classes."""
-        return (self.package / "build" / "c" / ("instances" if instances else "") / f"{module}.c").read_text()
+        return (self.package / "build" / (self.target or here()) / ("instances" if instances else "") / f"{module}.c").read_text()
 
     def output(self, result: Result) -> list[str]:
         return run_program(result.executable, check=True).stdout.splitlines()
@@ -150,7 +163,7 @@ class Incremental(unittest.TestCase):
         self.workspace.edit("Geometry.btrc", "return x * x;", "return x * true;")
         self.assertEqual(self.workspace.build().diagnostics,
                          ["Geometry.btrc:5:11: error E0106: no '*' takes (i32, bool)"])
-        self.assertFalse((self.workspace.package / "build" / "c" / "Hello.Geometry.c").exists())
+        self.assertFalse((self.workspace.package / "build" / here() / "Hello.Geometry.c").exists())
         self.workspace.edit("Geometry.btrc", "return x * true;", "return x * x;")
         self.assertEqual(self.workspace.output(self.workspace.build()), HELLO)
 
@@ -165,7 +178,7 @@ class Incremental(unittest.TestCase):
         extra.write_text("public i32 one() {\n\treturn 1;\n}\n")
         self.rebuild()
         build = self.workspace.package / "build"
-        outputs = [build / "c" / "Hello.Extra.c", build / "objects" / "c" / "Hello.Extra.o"]
+        outputs = [build / here() / "Hello.Extra.c", build / "objects" / here() / "Hello.Extra.o"]
         self.assertTrue(all(path.exists() for path in outputs))
         extra.unlink()
         self.assertEqual(self.rebuild(), [])  # the program is the first build's again, and the cache has its link
@@ -218,7 +231,7 @@ class Incremental(unittest.TestCase):
         self.assertEqual((third.diagnostics, self.workspace.output(third)), ([], ["8"]))
         self.assertFalse(any("Hello.Program" in step.name for step in third.steps), third.steps)
         # Valid cross-module builds record zero `has private` edges in the graph.
-        graph, _ = kept(state_path(str(self.workspace.package), "c", ""), True)[1]
+        graph, _ = kept(state_path(str(self.workspace.package), here(), ""), True)[1]
         self.assertFalse(any(node[0] == "has private" for node in graph))
         # Failing private lookups still trigger lazy `has private` checks and update cleanly when fixed.
         self.workspace.main("Console.print(Counter().helper());", before="import Hello.Counter;\n\n")
@@ -231,7 +244,7 @@ class Incremental(unittest.TestCase):
             "\tpublic i64 value() {\n\t\treturn i64(self.secret) + self.helper();\n\t}\n}\n")
         fifth = self.workspace.build()
         self.assertEqual((fifth.diagnostics, self.workspace.output(fifth)), ([], ["6"]))
-        graph, _ = kept(state_path(str(self.workspace.package), "c", ""), True)[1]
+        graph, _ = kept(state_path(str(self.workspace.package), here(), ""), True)[1]
         self.assertFalse(any(node[0] == "has private" for node in graph))
         # Missing member error (E0101) upgrades to E0115 if a matching private member is added later.
         self.workspace.main("Console.print(Counter().later());", before="import Hello.Counter;\n\n")
@@ -363,11 +376,11 @@ class Parallel(unittest.TestCase):
         first, second = serial.build(jobs=1), parallel.build(jobs=4)
         self.assertEqual((first.diagnostics, second.diagnostics), ([], []))
         self.assertEqual([step.name for step in first.steps], [step.name for step in second.steps])
-        names = sorted(path.name for path in (serial.package / "build" / "c").iterdir())
+        names = sorted(path.name for path in (serial.package / "build" / here()).iterdir())
         self.assertEqual(names, ["Hello.Geometry.c", "Hello.Program.c"])
         for name in names:
-            self.assertEqual((serial.package / "build" / "c" / name).read_bytes(),
-                             (parallel.package / "build" / "c" / name).read_bytes())
+            self.assertEqual((serial.package / "build" / here() / name).read_bytes(),
+                             (parallel.package / "build" / here() / name).read_bytes())
         self.assertEqual(parallel.output(second), HELLO)
 
     def test_workers_write_the_same_c_as_the_main_thread(self):
@@ -385,8 +398,20 @@ class Parallel(unittest.TestCase):
         result = parallel.build(jobs=4)
         self.assertEqual(result.diagnostics, [])
         self.assertGreater(result.in_workers, 0)
-        for path in sorted((serial.package / "build" / "c").iterdir()):
-            self.assertEqual(path.read_bytes(), (parallel.package / "build" / "c" / path.name).read_bytes())
+        for path in sorted((serial.package / "build" / here()).iterdir()):
+            self.assertEqual(path.read_bytes(), (parallel.package / "build" / here() / path.name).read_bytes())
+
+    def test_a_program_gives_the_same_c_wherever_its_nodes_are_in_memory(self):
+        code = ("import sys; from btrc.build import build; used = [bytes(each % 400) for each in range(int(sys.argv[3]))]; "
+                "del used[::2]; print(*build(sys.argv[1], sys.argv[2], jobs=1).diagnostics)")
+        made = []
+        for used in (0, 7919):
+            workspace = Workspace(self, "Objects")
+            ran = subprocess.run([sys.executable, "-c", code, workspace.package, workspace.store, str(used)], text=True,
+                                 capture_output=True, env={**os.environ, "PYTHONPATH": str(ROOT / "engine" / "python")})
+            self.assertEqual((ran.stdout, ran.stderr), ("\n", ""))
+            made.append({path.name: path.read_text() for path in sorted((workspace.package / "build" / "c").rglob("*.c"))})
+        self.assertEqual(*made)
 
     def test_step8_incremental_invalidation_and_parallel_determinism(self):
         # Editing a plain enum (adding variant / losing spare), data enum payload, or const used in switch
@@ -424,8 +449,8 @@ class Parallel(unittest.TestCase):
         r1, r4 = serial.build(jobs=1), parallel.build(jobs=4)
         self.assertEqual((r1.diagnostics, r4.diagnostics), ([], []))
         self.assertEqual(serial.output(r1), ["1", "10", "true"])
-        for path in sorted((serial.package / "build" / "c").iterdir()):
-            self.assertEqual(path.read_bytes(), (parallel.package / "build" / "c" / path.name).read_bytes())
+        for path in sorted((serial.package / "build" / here()).iterdir()):
+            self.assertEqual(path.read_bytes(), (parallel.package / "build" / here() / path.name).read_bytes())
         # Adding a variant to Mode invalidates switch in Program (E0135).
         serial.edit("Defs.btrc", "public enum Mode { Fast, Full }", "public enum Mode { Fast, Full, Ultra }")
         self.assertEqual(serial.build().diagnostics, ["Program.btrc:6:2: error E0135: missing: 'Mode.Ultra'"])

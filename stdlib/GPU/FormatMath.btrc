@@ -1,7 +1,7 @@
 //! FormatMath: overflow-safe aligned row byte pitch, alignment, checked multiplication,
 //! scalar clamping/compare helpers, and backend-neutral texture mip layout helpers shared across all GPU backends.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.GPU.Formats;
 import Library.GPU.PipelineState;
 
@@ -174,16 +174,13 @@ i64 checkedMulPositive(i64 a, i64 b, string what) {
 struct MipLevelLayout {
 	i64 byteOffset;
 	i64 rowPitch;
+	// The bytes of one layer, or of one slice of a 3D texture.
 	i64 byteSize;
-	i64 sliceStride;
-	i32 depthSlices;
 
-	@inline @noThrow MipLevelLayout(i64 byteOffset, i64 rowPitch, i64 byteSize, i64 sliceStride = 0, i32 depthSlices = 1) {
+	@inline @noThrow MipLevelLayout(i64 byteOffset, i64 rowPitch, i64 byteSize) {
 		self.byteOffset = byteOffset;
 		self.rowPitch = rowPitch;
 		self.byteSize = byteSize;
-		self.sliceStride = sliceStride > 0 ? sliceStride : byteSize;
-		self.depthSlices = depthSlices > 0 ? depthSlices : 1;
 	}
 }
 
@@ -275,9 +272,9 @@ const u32 D24_STENCIL_SHIFT = 24;
 /// Writes one texel of `format` to `out` at `at`: `depth` has the depth's bits as the format stores them.
 void writeDepthStencil(MemoryRange<u8> out, i64 at, GpuFormat format, u32 depth, u8 stencil) {
 	if (format == GpuFormat.D24PlusStencil8) {
-		CodecOps.writeU32LE(out, at, (depth & D24_DEPTH_MASK) | (u32(stencil) << D24_STENCIL_SHIFT));
+		Bytes.writeU32LE(out, at, (depth & D24_DEPTH_MASK) | (u32(stencil) << D24_STENCIL_SHIFT));
 		return;
 	}
-	CodecOps.writeU32LE(out, at, depth);
+	Bytes.writeU32LE(out, at, depth);
 	out[at + 4] = stencil;
 }

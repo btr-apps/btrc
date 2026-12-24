@@ -20,6 +20,7 @@ from pathlib import Path
 import benchmark_gpu
 from gpu_failing_driver import NO_BYTES_C, Changed, failing_source, kernels_source, library_for_tests, rebuild, run_tool, runs_of
 from gpu_rule_scenes import RULES_SRC
+from manifests import here
 from test_stdlib_gpu_rules import METAL_MAIN
 from test_stdlib_gpu_xplat import LANGUAGE, build, make_gpu_app
 
@@ -41,7 +42,9 @@ METAL_FAILURES = {
     "MTLCommandBuffer_computeCommandEncoder": NO_OBJECT,
     "MTLCommandBuffer_renderCommandEncoderWithDescriptor": NO_OBJECT,
     "MTLCommandBuffer_blitCommandEncoder": NO_OBJECT,
-    # `new`, `nextDrawable`, and a drawable's `texture`.
+    "CAMetalLayer_nextDrawable": NO_OBJECT,
+    "CAMetalDrawable_texture": NO_OBJECT,
+    # `new`, and what a function tells of its inputs.
     "NSObject_valueForKey": NO_OBJECT,
     # The commit itself can't fail. The GPU gives up the work, which the command buffer tells when it has ended.
     "MTLCommandBuffer_commit": "gpu_test_give_up(recv_obj);",
@@ -107,7 +110,8 @@ METAL_ERRORS = {
     ("make a buffer", "MTLDevice_newBufferWithLength_options"): "out of memory",
     ("compile shaders", "MTLDevice_newLibraryWithSource_options_error"): "Metal shader compilation failed: the test's reason",
     ("make pipelines", "MTLDevice_newRenderPipelineStateWithDescriptor_options_reflection_error"): "Metal render pipeline creation failed: the test's reason",
-    ("show a frame", "NSObject_valueForKey"): "the swapchain has no frame",
+    ("show a frame", "CAMetalLayer_nextDrawable"): "the swapchain has no frame",
+    ("show a frame", "CAMetalDrawable_texture"): "the swapchain has no frame",
     ("show a frame", "MTLCommandQueue_commandBuffer"): "Metal gave no command buffer",
     ("show a frame", "MTLCommandBuffer_renderCommandEncoderWithDescriptor"): "Metal gave no encoder for a render pass",
     ("show a frame", "MTLCommandBuffer_commit"): "the GPU gave up a command buffer: the test's reason",
@@ -357,7 +361,7 @@ void addAll(GpuDevice dev, GpuComputePipeline add, GpuBuffer sums) {{
 	enc.endComputePass();
 	dev.queue.submit(enc.finish());
 	MemoryRange<u8> read = sums.readBytes(0, 512);
-	Console.print(f"{{CodecOps.readF32LE(read, 0)}} {{CodecOps.readF32LE(read, 256)}}");
+	Console.print(f"{{Bytes.readF32LE(read, 0)}} {{Bytes.readF32LE(read, 256)}}");
 }}
 
 void main() {{
@@ -539,12 +543,12 @@ class MetalDescriptionTests(unittest.TestCase):
 
 # A frame of draws that differ only in where their part of a buffer starts, written the plain way: each draw sets all
 # that it needs.
-DRAWS_SRC = """import Library.Core.Bytes.CodecOps;
+DRAWS_SRC = """import Library.Core.Bytes.Bytes;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
-import Library.GPU.Handles;
+import Library.Core.Collections.Handle;
 import Library.GPU.NativeDevice;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
@@ -562,7 +566,7 @@ string source() {
 	return "#include <metal_stdlib>\\nusing namespace metal;\\nstruct V { float4 at [[position]]; float2 uv; };\\nstruct P { float2 at [[attribute(0)]]; };\\nstruct Place { float2 at; float2 size; };\\nvertex V place(P p [[stage_in]], constant Place &q [[buffer(0)]]) { V v; v.at = float4(q.at + p.at * q.size, 0, 1); v.uv = p.at; return v; }\\nfragment float4 shade(V v [[stage_in]], texture2d<float> t [[texture(1)]], sampler s [[sampler(2)]]) { return t.sample(s, v.uv); }";
 }
 
-void recordDraws(GpuCommandEncoder enc, GpuTextureId target, i32 draws, GpuRenderPipeline pipe, GpuBuffer corners, GpuBuffer order, GpuBuffer places, GpuTexture image, GpuSampler sampler) {
+void recordDraws(GpuCommandEncoder enc, Handle<GpuTexture> target, i32 draws, GpuRenderPipeline pipe, GpuBuffer corners, GpuBuffer order, GpuBuffer places, GpuTexture image, GpuSampler sampler) {
 	enc.reset();
 	enc.beginRenderPass(target, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0);
 	for (i32 i = 0; i < draws; i += 1) {
@@ -629,7 +633,7 @@ class MetalFrameTests(unittest.TestCase):
             built = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             if built.diagnostics:
                 raise AssertionError("\n".join(map(str, built.diagnostics)))
-            text = (app / "build" / "c" / "Library.GPU.RawMetal.c").read_text()
+            text = (app / "build" / here() / "Library.GPU.RawMetal.c").read_text()
             raw = sorted(set(re.findall(r"^[\w *]*\bLibrary__GPU__RawMetal__(raw_\w+)\([^;{}]*\) \{$", text, re.MULTILINE)))
             counted = Changed("Library.GPU.RawMetal", {name: "gpu_test_fails(0);" for name in raw})
             own = Changed("DrawsMetal.Main", {"calls": "return gpu_test_driver(3, 0);"})

@@ -1,7 +1,7 @@
 //! D3d12Pipelines: root signatures that fit what the shaders declare, graphics and compute pipeline
 //! states, and sampler descriptions.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.GPU.BindingSets;
 import Library.GPU.D3d12Frames;
 import Library.GPU.D3d12Helpers;
@@ -29,7 +29,7 @@ const i32 D3D12_MAX_DEPTH_BIAS = 1000000;
 const i64 D3D12_ROOT_UNIFORMS = 14;
 
 /// A compiled shader and the registers it uses.
-class D3d12StageSource {
+struct D3d12StageSource {
 	MemoryRange<u8> code;
 	string entryPoint;
 	DxilShader shader;
@@ -280,10 +280,10 @@ D3d12SamplerDesc describeD3d12Sampler(SamplerDesc desc) {
 	sd.setMaxLOD(desc.lodMaxClamp);
 	MemoryRange<u8> border = MemoryRange.allocate<u8>(16);
 	f32 color = desc.borderColor == GpuBorderColor.OpaqueWhite ? 1.0 : 0.0;
-	CodecOps.writeF32LE(border, 0, color);
-	CodecOps.writeF32LE(border, 4, color);
-	CodecOps.writeF32LE(border, 8, color);
-	CodecOps.writeF32LE(border, 12, desc.borderColor == GpuBorderColor.TransparentBlack ? 0.0 : 1.0);
+	Bytes.writeF32LE(border, 0, color);
+	Bytes.writeF32LE(border, 4, color);
+	Bytes.writeF32LE(border, 8, color);
+	Bytes.writeF32LE(border, 12, desc.borderColor == GpuBorderColor.TransparentBlack ? 0.0 : 1.0);
 	sd.setBorderColor(border);
 	return sd;
 }
@@ -551,7 +551,7 @@ D3d12RenderPipelineEntry buildD3d12RenderPipeline(ID3D12Device dev, D3d12SubmitQ
 		for (i64 i = 0; i < nColors && i < 8; i += 1) {
 			ColorTargetState ct = desc.colorTargets[i];
 			applyD3d12RtBlend(psoDesc, i32(i), ct);
-			CodecOps.writeU32LE(rtvFmts, i * 4, dxgiFormat(ct.format));
+			Bytes.writeU32LE(rtvFmts, i * 4, dxgiFormat(ct.format));
 		}
 		psoDesc.setRtvFormats(rtvFmts);
 	}

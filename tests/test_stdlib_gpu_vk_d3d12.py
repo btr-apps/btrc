@@ -364,12 +364,12 @@ LIVE_KERNELS_SRC = """@gpu(vertex) public f32x4 pulledVert(ReadBuffer<f32x4> ver
 }
 """
 
-LIVE_SCENES_SRC = """import Library.Core.Bytes.CodecOps;
+LIVE_SCENES_SRC = """import Library.Core.Bytes.Bytes;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.GPU.FrameStream;
-import Library.GPU.Handles;
+import Library.Core.Collections.Handle;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
@@ -400,12 +400,12 @@ MemoryRange<u8> runCompute(GpuDevice dev, ShaderModule shader) {
 \tGpuBuffer c = dev.createBuffer(bytes, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ); try {
 \t\tMemoryRange<u8> seed = MemoryRange.allocate<u8>(bytes);
 \t\tfor (i64 i = 0; i < bytes / 4; i += 1) {
-\t\t\tCodecOps.writeU32LE(seed, i * 4, u32(i * 7 + 1));
+\t\t\tBytes.writeU32LE(seed, i * 4, u32(i * 7 + 1));
 \t\t}
 \t\ta.writeBytes(0, seed);
 \t\tb.writeBytes(0, seed);
 \t\tMemoryRange<u8> count = MemoryRange.allocate<u8>(4);
-\t\tCodecOps.writeU32LE(count, 0, 990);
+\t\tBytes.writeU32LE(count, 0, 990);
 \t\tGpuCommandEncoder enc = dev.createCommandEncoder("compute");
 \t\tenc.beginComputePass();
 \t\tenc.setComputePipeline(pipe.id);
@@ -433,7 +433,7 @@ MemoryRange<u8> runRender(GpuDevice dev, ShaderModule vs, ShaderModule fs) {
 \t\tMemoryRange<u8> tint = MemoryRange.allocate<u8>(16);
 \t\tfor (i64 i = 0; i < 6; i += 1) {
 \t\t\tfor (i64 k = 0; k < 4; k += 1) {
-\t\t\t\tCodecOps.writeF32LE(v, i * 16 + k * 4, k < 3 ? at[i * 3 + k] : 1.0);
+\t\t\t\tBytes.writeF32LE(v, i * 16 + k * 4, k < 3 ? at[i * 3 + k] : 1.0);
 \t\t\t}
 \t\t}
 \t\tverts.writeBytes(0, v);
@@ -442,9 +442,9 @@ MemoryRange<u8> runRender(GpuDevice dev, ShaderModule vs, ShaderModule fs) {
 \t\tenc.setRenderPipeline(pipe.id);
 \t\tfor (i32 t = 0; t < 2; t += 1) {
 \t\t\tenc.bindBuffer(0, verts.id, i64(t) * 48);
-\t\t\tCodecOps.writeF32LE(tint, 0, t == 0 ? 1.0 : 0.0);
-\t\t\tCodecOps.writeF32LE(tint, 4, 0.25 + f32(t) * 0.5);
-\t\t\tCodecOps.writeF32LE(tint, 12, 1.0);
+\t\t\tBytes.writeF32LE(tint, 0, t == 0 ? 1.0 : 0.0);
+\t\t\tBytes.writeF32LE(tint, 4, 0.25 + f32(t) * 0.5);
+\t\t\tBytes.writeF32LE(tint, 12, 1.0);
 \t\t\tenc.setPushConstants(0, SHADER_STAGE_PIXEL, tint);
 \t\t\tenc.draw(3);
 \t\t}
@@ -478,10 +478,10 @@ void runQueue(GpuDevice dev, ShaderModule spin) {
 \t\t\ti64 ticket = dev.queue.submit(enc.finish());
 \t\t\tearly = early || dev.queue.poll() < ticket;
 \t\t}
-\t\tbool ran = CodecOps.readU32LE(work.readBytes(0, 4), 0) != 0;
-\t\tCodecOps.writeU32LE(word, 0, 77);
+\t\tbool ran = Bytes.readU32LE(work.readBytes(0, 4), 0) != 0;
+\t\tBytes.writeU32LE(word, 0, 77);
 \t\twork.writeBytes(4, word);
-\t\tConsole.print(f"submit returns early: {early}, kernel ran: {ran}, later write: {CodecOps.readU32LE(work.readBytes(4, 4), 0)}");
+\t\tConsole.print(f"submit returns early: {early}, kernel ran: {ran}, later write: {Bytes.readU32LE(work.readBytes(4, 4), 0)}");
 \t} finally { work.close(); } } finally { pipe.close(); }
 }
 

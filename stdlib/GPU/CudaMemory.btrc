@@ -163,7 +163,7 @@ class CudaStaging {
 }
 
 /// GPU memory or a module that the GPU may still use until it reaches `mark`.
-class CudaRetired {
+struct CudaRetired {
 	i64 mark;
 	u64 memory;
 	CUmodule? code;

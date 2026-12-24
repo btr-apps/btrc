@@ -13,13 +13,12 @@ from pathlib import Path
 from . import bounds, ownership, rules, symbol_table
 from .build import LANGUAGE, Inputs
 from .lexer import Tokens, location
-from .loader import split
 from .program import Program
 from .queries import Engine
 from .recovery import (
     collect_facts, extract_doc, fmt_sig, offset_of, parse_recovering, read_utf8, tok_span, write_frame,
 )
-from .scheduler import Pool
+from .scheduler import Job, Pool
 from .store import digest, key
 from .types import Checker
 
@@ -31,6 +30,7 @@ class OverlayProgram(Program):
         super().__init__(package, store, 1, inputs, 30 * 86400, None)
         self.overlays = overlays
         self.tokens_by_path: dict[str, Tokens | None] = {}
+        self.given: dict[tuple, dict | None] = {}  # what a declaration was checked with
         self.identify()
         self.setup()
         self.target_name = self.target.name
@@ -60,6 +60,18 @@ class OverlayProgram(Program):
     def healthy(self, path: str):
         [scope] = yield [("scope", path)]
         return not scope["unknown"]
+
+    def check(self, path: str, label: str, n: int, *types: str):
+        """The same, and keeps what a declaration is checked with, until its facts are collected from that."""
+        rule, answer, self.given[path, label, n, *types] = super().check(path, label, n, *types), None, None
+        while True:
+            try:
+                asked = rule.send(answer)
+            except StopIteration as done:
+                return done.value
+            if isinstance(asked, Job):
+                self.given[path, label, n, *types] = asked.input
+            answer = yield asked
 
 
 class IdeWorkspace:
@@ -164,62 +176,19 @@ class IdeWorkspace:
 
     def decl_facts(self, real: str, decl: dict) -> dict:
         """Type-checks one declaration with caching and returns its relative-token IDE facts."""
-        lbl, n = decl["label"], decl["n"]
-        module = self.query(("module", real))
-        if module is None:
-            return {"hovers": [], "defs": [], "locals": [], "table": None}
-        self.query(("check", real, lbl, n))
-        entry = self.prog.engine.graph.get(("check", real, lbl, n))
+        checked = real, decl["label"], decl["n"]
+        self.query(("check", *checked))
+        entry = self.prog.engine.graph.get(("check", *checked))
         ck = tuple(entry[3]) if entry and entry[3] else None
         if ck is not None and ck in self.facts_cache:
             return self.facts_cache[ck]
-        tree_s = self.prog.trees.get(real, {}).get((lbl, n))
-        info = self.query(("declaration", real, lbl, n))
-        if tree_s is None or info is None:
+        job = self.prog.given.pop(checked, None)
+        if job is None:
             return {"hovers": [], "defs": [], "locals": [], "table": None}
-        mentions, iface = info["mentions"], info["declares"]
-        named_arg = (True,) if mentions.get("Arguments") else ()
-        visible, table, all_vars = self.query(("types", real)), self.query(("table",)), self.query(("variables", real))
-        fns = {m: f for m in mentions["Function"] if (f := self.query(("names", real, m, *named_arg)))}
-        vrs = {w: all_vars[w] for w in mentions["TypeName"] if w in all_vars}
-        if vrs:
-            vrs = {w: ({**vi, "const_value": cv} if (cv := self.query(("const value", table["names"][vi["module"]], w)))
-                       is not None else vi) for w, vi in vrs.items()}
-        if iface.get("static_fields") and vrs:
-            vrs = {w: (vi if self.query(("const init", table["names"][vi["module"]], w))
-                       else {**vi, "static_ok": False}) for w, vi in vrs.items()}
-        own_w = split(info["owner"] or "")[0] or (iface["name"] if iface.get("kind") == "TypeName" else "")
-        own_t = f"{module}.{own_w}" if own_w else ""
-        ment = {*mentions["TypeName"], split(info["owner"] or "")[0],
-                iface["name"] if iface.get("kind") == "TypeName" else None}
-        tnames = {w: symbol_table.full(visible, w) for w in sorted(filter(None, ment)) if w in visible}
-        shapes, seen = {}, set()
-        wanted = symbol_table.named([*tnames.values(), *(e for fl in fns.values() for o in fl
-                                                         for e in [*o["parameters"], o["result"]])])
-        if "Prelude" in mentions:
-            wanted |= set(mentions["Prelude"])
-        while wanted:
-            seen |= wanted
-            for each in sorted(e for e in wanted if e.rpartition(".")[0] in table["names"]):
-                sh = self.query(("shape", table["names"][each.rpartition(".")[0]], each.rpartition(".")[2],
-                                 bool(named_arg), each == own_t))
-                if sh:
-                    shapes[each] = sh
-            wanted = {e for sh in shapes.values() for e in symbol_table.members(sh)} - seen
-        own = {**iface, "module": module, "package": table["packages"][table["owner"][real]], "name": lbl, "n": n,
-               "inline": bool(iface.get("inline")), "accessor": iface.get("accessor", ""), "types": [],
-               "constructor": bool(iface.get("constructor")), "closes": bool(iface.get("closes")),
-               "result_range": iface.get("result_range")}
-        for k in ("labels", "defaults", "closes_params", "constraints", "param_ranges", "proven", "effects", "forbids"):
-            own.setdefault(k, [])
-        job = {**self.prog.base, "module": module, "tree": tree_s, "own": own,
-               "owner": info["owner"] and symbol_table.full(visible, info["owner"]),
-               "functions": fns, "types": shapes, "type_names": tnames, "variables": vrs,
-               "native": table["native"][table["owner"][real]]}
         st = symbol_table.SymbolTable(self.prog.language, job)
         checker = Checker(self.prog.language, st, self.prog.target)
         try:
-            checked = checker.declaration(json.loads(tree_s))
+            checked = checker.declaration(json.loads(job["tree"]))
             rules.check(checker, checked)
             ownership.check(checker, checked)
             bounds.check(checker, checked)
@@ -273,16 +242,17 @@ class IdeWorkspace:
         doc = extract_doc(self.prog.read(self.norm(df["path"])), df["line"]) if df is not None else ""
         return {"type": ty, "symbol": sym, "detail": detail or ty, "doc": doc, "range": [sl, sc, el, ec]}
 
+    def place(self, path: str, source: str, offset: int, symbol: str) -> dict:
+        line, column = location(source, offset)
+        return {"path": self.prog.display(path), "line": line, "column": column, "symbol": symbol}
+
     def definition(self, path: str | Path, line: int, col: int) -> dict | None:
         if (found := self.spot(path, line, col, "defs")) is None:
             return None
         real, source, decl, tokens, (_, _, target) = found
         if target[0] == "local":
-            dsp = tok_span(decl, tokens, target[1])
-            if dsp is None:
-                return None
-            ln, c = location(source, dsp[0])
-            return {"path": self.prog.display(real), "line": ln, "column": c, "symbol": target[2]}
+            span = tok_span(decl, tokens, target[1])
+            return self.place(real, source, span[0], target[2]) if span is not None else None
         _, mod, owner, sym = target
         tpath = self.query(("table",))["names"].get(mod)
         if not tpath:
@@ -300,11 +270,9 @@ class IdeWorkspace:
                 continue
             if sym and owner != sym and iface.get("kind") == "TypeName":
                 if any(fname == sym for fname, *_ in iface.get("fields", ())):
-                    ln, c = location(tsrc, ttokens.starts[min(d["first"], lim)])
-                    return {"path": self.prog.display(tpath), "line": ln, "column": c, "symbol": sym}
+                    return self.place(tpath, tsrc, ttokens.starts[min(d["first"], lim)], sym)
             tok = d["first"] + (d["tokens"][iface["token"]] if d["tokens"] else iface["token"])
-            ln, c = location(tsrc, ttokens.starts[min(tok, lim)])
-            return {"path": self.prog.display(tpath), "line": ln, "column": c, "symbol": sym or owner}
+            return self.place(tpath, tsrc, ttokens.starts[min(tok, lim)], sym or owner)
         return None
 
     def completions(self, path: str | Path, line: int, col: int) -> list[dict]:
@@ -355,6 +323,8 @@ class IdeWorkspace:
         for mod_p in [real, *scope["visible"]]:
             for fn, flist in sorted((self.query(("signatures", mod_p)) or {"functions": {}})["functions"].items()):
                 add(fn, "Function", fmt_sig(self.prog.language, fn, flist[0]["parameters"], flist[0]["result"]))
+            for word in sorted(self.query(("annotations", mod_p)) or ()):
+                add(word, "Annotation", f"@{word}")
         for tn in sorted(self.query(("types", real)) or ()):
             add(tn, "TypeName", tn)
         for kw in sorted(self.prog.language.keywords):

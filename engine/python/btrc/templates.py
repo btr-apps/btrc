@@ -16,7 +16,7 @@ floating-point addition differs from integer addition, and the one without is fo
 import re
 from collections.abc import Callable
 
-from . import layout
+from . import layout, meta
 from .inference import Core
 from .loader import ACCESS, COMPILED, HELPER, TYPE, VALUE, Language, TargetFile, Type, split
 from .meta import LazyMap, byte_escapes, includes, optional_only, parse_flags, validate_line_template
@@ -84,6 +84,11 @@ class Template:
         return "\n".join(made)
 
 
+def encoded(part: str) -> str:
+    """A part of a name in the target. One that no program can write there starts with a digit."""
+    return part if part.isidentifier() else "0x" + "x".join(f"{ord(c):x}" for c in part)
+
+
 def ends(token: Slot | str) -> bool:
     """Whether an operand can end with this token, so that a symbol after it is a binary operator."""
     return not isinstance(token, str) or token in (")", "]", "}") or token[0].isalnum() or token[0] in "_\""
@@ -119,9 +124,9 @@ class Emit:
             ("cleanup",) * bool(feature.scoped or feature.annotation("constructor"))
             + ("preconditions", "initStart") * bool(feature.annotation("constructor"))
             + ("unwind",) * bool(language.handler is not None and feature.kind != VALUE)
-            + ("visit",) * ("TypeName" in feature.declares) + ("n",) * self.mutating
+            + ("visit",) * ("TypeName" in feature.declares) + ("n", "inside") * self.mutating
             + ("n", "ret", "expr") * bool(feature.handles or feature.effects)
-            + ("env",) * (feature.callable in ("statements", "reference", "bound"))
+            + ("env",) * (feature.callable in ("statements", "reference", "bound")) + ("owner",) * bool(feature.assigns)
             + ("cell",) * (feature.generated == "cell") + ("failed",) * bool(feature.contract)
             + ("enclosing",) * ("Variable" in feature.declares)
             + ("enclosing", "result", "place") * (feature.kind == VALUE)
@@ -162,9 +167,10 @@ class Target:
                  identifiers: set[str] | None = None):
         declaration = file.target
         self.language, self.name, self.partial = language, name, bool(declaration.all("partial"))
-        self.default = bool(declaration.all("default")) or (not language.pruned_targets and len(language.targets) == 1)
         ext = optional_only(declaration, "extends")
         self.extends = str(ext.values[0]) if ext is not None and ext.values else ""
+        # Whether its programs can be for another system than this computer's, so that `cc` may not make them.
+        self.foreign = bool(self.extends) and default_of(file) != meta.system()
         (self.base_flags, self.profile_flags, self.base_link_flags,
          self.profile_link_flags, self.line_profiles) = parse_flags(declaration)
         self.flags = self.flags_for("") or []
@@ -319,7 +325,7 @@ class Target:
             feature = Feature(name, function["result"], None, generics, parameters, [], None, written[0].where)
             feature.language = self.language
             self.emits[name] = self.templates(feature, written)
-            self.supplies[name] = signature, feature
+            self.supplies[name] = signature, feature, bool(function.get("forbids"))
         return self.supplies[name][1] if written else None
 
     def templates(self, owner: Feature | Type, written: list[Declaration], own: tuple = ()) -> list[Emit]:
@@ -460,8 +466,7 @@ class Target:
         """The name in the target of a function or type: its module's parts and its own, joined by
         the separator. Non-identifier operator names and overload numbers are encoded with a leading
         digit so they never collide with program identifiers on any target."""
-        parts = [part if part.isidentifier() else "0x" + "x".join(f"{ord(c):x}" for c in part)
-                 for part in [*module.split("."), *(name.split(".", 1) if "." in name else [name])]]
+        parts = [*map(encoded, module.split(".")), *map(encoded, name.split(".", 1))]
         parts += [f"0n{n}"] * bool(n) + ([str(len(types)), *map(self.identifier, types)] if types else [])
         return self.separator.join(parts)
 
@@ -471,7 +476,7 @@ class Target:
         a number."""
         forbids, base = qualifiers(type)
         head, arguments = split(base)
-        prefix = [f"0e{len(forbids)}", *sorted(forbids)] if forbids else []
+        prefix = [f"0e{len(forbids)}", *map(encoded, sorted(forbids))] if forbids else []
         return self.separator.join([*prefix, *head.split("."), str(len(arguments)), *map(self.identifier, arguments)])
 
     def module(self, name: str, headers: list[str], sections: dict[str, list[str]], definitions: list[str]) -> str:
@@ -482,16 +487,22 @@ class Target:
         return re.sub(r"\n{3,}", "\n\n", text)
 
 
+def default_of(file: TargetFile) -> str | None:
+    """The system that the target's @default names, "" if it names none, and None without @default."""
+    said = optional_only(file.target, "default")
+    return None if said is None else str(said.named.get("system", ""))
+
+
 def load(language: Language, name: str = "", lazy: bool = False, identifiers: set[str] | None = None) -> Target:
-    """Selects and compiles one target of `language`: `name` if given, the sole target, or the
-    unique `@default` target."""
+    """Selects and compiles one target of `language`: `name` if given, the sole target, or the unique @default target
+    for this computer."""
     if not language.targets:
         raise LanguageError(f"{language.name}: no target declared")
     if name and name not in language.targets:
         raise LanguageError(f"{language.name}: unknown target '{name}'")
-    defaults = [each for each, file in language.targets.items() if file.target.all("default")]
+    defaults = meta.defaults({each: default_of(file) for each, file in language.targets.items()})
     if not name and len(defaults) > 1:
-        raise LanguageError(f"{language.name}: more than one target has @default")
+        raise LanguageError(f"{language.name}: more than one target has @default for this computer")
     if not name and not defaults and len(language.targets) > 1:
         raise LanguageError(f"{language.name}: has {len(language.targets)} targets, and none has @default")
     chosen = name or [*defaults, *language.targets][0]

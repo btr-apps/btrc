@@ -5,8 +5,7 @@
 //! This is the method of BearSSL's ghash_ctmul64. It takes the same time for every input on a processor whose 64-bit multiplication does,
 //! which is so on x86-64 and arm64.
 
-import Library.Core.Bytes.{Bits, CodecOps};
-import Library.Crypto.ConstantTime;
+import Library.Core.Bytes.{Bits, Bytes};
 import Library.Crypto.Errors;
 
 /// How many blocks are multiplied before the sum is reduced.
@@ -18,32 +17,30 @@ const u64 GHASH_EVERY_FOURTH = 0x1111111111111111;
 
 /// The powers `H` to `H^8` of a key's `H`, split for the multiplication.
 class GHASHKey {
-	MemoryRange<u64> powers;
-	private Atomic<u64> wipeFence;
+	u64[GHASH_LANES * GHASH_POWER_WORDS] powers = [0; GHASH_LANES * GHASH_POWER_WORDS];
+	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	GHASHKey(u64 high, u64 low) {
-		MemoryRange<u64> powers = MemoryRange.allocate<u64>(GHASH_LANES * GHASH_POWER_WORDS);
-		self.powers = powers;
-		self.wipeFence = Atomic<u64>(0);
 		GHASH hash = GHASH();
 		u64 powerHigh = high;
 		u64 powerLow = low;
 		for (i64 lane = 0; lane < GHASH_LANES; lane += 1) {
 			if (lane > 0) {
-				GHASH.setFactor(hash.factors, 0, powerHigh, powerLow);
-				var (nextHigh, nextLow) = hash.multiply(powers, 1);
+				hash.setFactor(0, powerHigh, powerLow);
+				var (nextHigh, nextLow) = hash.multiply(self, 1);
 				powerHigh = nextHigh;
 				powerLow = nextLow;
 			}
-			GHASH.setFactor(hash.factors, 0, powerHigh, powerLow);
+			hash.setFactor(0, powerHigh, powerLow);
 			for (i64 i = 0; i < GHASH_POWER_WORDS; i += 1) {
-				powers[lane * GHASH_POWER_WORDS + i] = hash.factors[(i >> 2) * GHASH_LANES] & (GHASH_EVERY_FOURTH << u64(i & 3));
+				self.powers[lane * GHASH_POWER_WORDS + i] = hash.factors[(i >> 2) * GHASH_LANES] & (GHASH_EVERY_FOURTH << u64(i & 3));
 			}
 		}
 	}
 
 	~GHASHKey() {
-		ConstantTime.wipeU64WithFence(self.powers, self.wipeFence);
+		self.powers = [0; GHASH_LANES * GHASH_POWER_WORDS];
+		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
 	}
 }
 
@@ -52,15 +49,8 @@ class GHASH {
 	private u64 high = 0;
 	private u64 low = 0;
 	/// Part `p` of the factor in lane `b` is `factors[p * 8 + b]`.
-	MemoryRange<u64> factors;
-	private MemoryRange<u8> tail;
-	private Atomic<u64> wipeFence;
-
-	GHASH() {
-		self.factors = MemoryRange.allocate<u64>(GHASH_PARTS * GHASH_LANES);
-		self.tail = MemoryRange.allocate<u8>(16);
-		self.wipeFence = Atomic<u64>(0);
-	}
+	u64[GHASH_PARTS * GHASH_LANES] factors = [0; GHASH_PARTS * GHASH_LANES];
+	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	~GHASH() {
 		self.wipe();
@@ -69,8 +59,8 @@ class GHASH {
 	@noThrow void wipe() {
 		self.high = 0;
 		self.low = 0;
-		ConstantTime.wipeU64WithFence(self.factors, self.wipeFence);
-		ConstantTime.wipeWithFence(self.tail, self.wipeFence);
+		self.factors = [0; GHASH_PARTS * GHASH_LANES];
+		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
 	}
 
 	/// Starts a new hash.
@@ -87,23 +77,23 @@ class GHASH {
 	}
 
 	/// Puts a factor in a lane.
-	@inline static void setFactor(MemoryRange<u64> f, i64 lane, u64 high, u64 low) {
-		if (lane < 0 || lane >= GHASH_LANES || f.length < GHASH_PARTS * GHASH_LANES) {
+	@inline void setFactor(i64 lane, u64 high, u64 low) {
+		if (lane < 0 || lane >= GHASH_LANES) {
 			throw InvalidArgumentError("GHASH has eight lanes");
 		}
 		u64 highBack = GHASH.reverse(high);
 		u64 lowBack = GHASH.reverse(low);
-		f[lane] = low;
-		f[8 + lane] = high;
-		f[16 + lane] = low ^ high;
-		f[24 + lane] = lowBack;
-		f[32 + lane] = highBack;
-		f[40 + lane] = lowBack ^ highBack;
+		self.factors[lane] = low;
+		self.factors[8 + lane] = high;
+		self.factors[16 + lane] = low ^ high;
+		self.factors[24 + lane] = lowBack;
+		self.factors[32 + lane] = highBack;
+		self.factors[40 + lane] = lowBack ^ highBack;
 	}
 
 	/// The sum of the low 64 bits of the products of one part of the factors in the first `count` lanes with the powers from `H^count` down.
-	private static u64 sum(MemoryRange<u64> factors, MemoryRange<u64> powers, i64 part, i64 count) {
-		if (part < 0 || part >= GHASH_PARTS || count < 0 || count > GHASH_LANES || factors.length < GHASH_PARTS * GHASH_LANES || powers.length < GHASH_LANES * GHASH_POWER_WORDS) {
+	private u64 sum(GHASHKey key, i64 part, i64 count) {
+		if (part < 0 || part >= GHASH_PARTS || count < 0 || count > GHASH_LANES) {
 			throw InvalidArgumentError("GHASH has eight lanes");
 		}
 		u64 z0 = 0;
@@ -111,16 +101,16 @@ class GHASH {
 		u64 z2 = 0;
 		u64 z3 = 0;
 		for (i64 b = 0; b < count; b += 1) {
-			u64 x = factors[part * GHASH_LANES + b];
+			u64 x = self.factors[part * GHASH_LANES + b];
 			u64 x0 = x & GHASH_EVERY_FOURTH;
 			u64 x1 = x & (GHASH_EVERY_FOURTH << 1);
 			u64 x2 = x & (GHASH_EVERY_FOURTH << 2);
 			u64 x3 = x & (GHASH_EVERY_FOURTH << 3);
 			i64 power = (count - 1 - b) * GHASH_POWER_WORDS + part * 4;
-			u64 y0 = powers[power];
-			u64 y1 = powers[power + 1];
-			u64 y2 = powers[power + 2];
-			u64 y3 = powers[power + 3];
+			u64 y0 = key.powers[power];
+			u64 y1 = key.powers[power + 1];
+			u64 y2 = key.powers[power + 2];
+			u64 y3 = key.powers[power + 3];
 			z0 ^= (x0 * y0) ^ (x1 * y3) ^ (x2 * y2) ^ (x3 * y1);
 			z1 ^= (x0 * y1) ^ (x1 * y0) ^ (x2 * y3) ^ (x3 * y2);
 			z2 ^= (x0 * y2) ^ (x1 * y1) ^ (x2 * y0) ^ (x3 * y3);
@@ -131,14 +121,13 @@ class GHASH {
 	}
 
 	/// The sum of the products of the first `count` factors with the powers from `H^count` down, reduced.
-	(u64, u64) multiply(MemoryRange<u64> powers, i64 count) {
-		MemoryRange<u64> f = self.factors;
-		u64 lowLow = GHASH.sum(f, powers, 0, count);
-		u64 highLow = GHASH.sum(f, powers, 1, count);
-		u64 midLow = GHASH.sum(f, powers, 2, count) ^ lowLow ^ highLow;
-		u64 lowBack = GHASH.sum(f, powers, 3, count);
-		u64 highBack = GHASH.sum(f, powers, 4, count);
-		u64 midBack = GHASH.sum(f, powers, 5, count) ^ lowBack ^ highBack;
+	(u64, u64) multiply(GHASHKey key, i64 count) {
+		u64 lowLow = self.sum(key, 0, count);
+		u64 highLow = self.sum(key, 1, count);
+		u64 midLow = self.sum(key, 2, count) ^ lowLow ^ highLow;
+		u64 lowBack = self.sum(key, 3, count);
+		u64 highBack = self.sum(key, 4, count);
+		u64 midBack = self.sum(key, 5, count) ^ lowBack ^ highBack;
 		// The high half of a product is the low half of the product of the reversed factors, reversed, and one bit further down.
 		u64 v0 = lowLow;
 		u64 v1 = (GHASH.reverse(lowBack) >> 1) ^ midLow;
@@ -158,8 +147,8 @@ class GHASH {
 
 	/// Hashes one block, given as two words.
 	void updateBlock(GHASHKey key, u64 high, u64 low) {
-		GHASH.setFactor(self.factors, 0, self.high ^ high, self.low ^ low);
-		var (nextHigh, nextLow) = self.multiply(key.powers, 1);
+		self.setFactor(0, self.high ^ high, self.low ^ low);
+		var (nextHigh, nextLow) = self.multiply(key, 1);
 		self.high = nextHigh;
 		self.low = nextLow;
 	}
@@ -169,7 +158,6 @@ class GHASH {
 		if (at < 0 || length < 0 || at > data.length - length) {
 			throw InvalidArgumentError("GHASH data is outside its buffer");
 		}
-		MemoryRange<u64> factors = self.factors;
 		i64 end = at + length;
 		i64 pos = at;
 		while (pos <= end - 16) {
@@ -178,20 +166,22 @@ class GHASH {
 			u64 low = self.low;
 			i64 count = 0;
 			while (count < GHASH_LANES && pos <= end - 16) {
-				GHASH.setFactor(factors, count, high ^ CodecOps.readU64BE(data, pos), low ^ CodecOps.readU64BE(data, pos + 8));
+				self.setFactor(count, high ^ Bytes.readU64BE(data, pos), low ^ Bytes.readU64BE(data, pos + 8));
 				high = 0;
 				low = 0;
 				count += 1;
 				pos += 16;
 			}
-			var (nextHigh, nextLow) = self.multiply(key.powers, count);
+			var (nextHigh, nextLow) = self.multiply(key, count);
 			self.high = nextHigh;
 			self.low = nextLow;
 		}
 		if (pos < end) {
-			self.tail.fill(0);
-			self.tail.copyRange(0, data, pos, end - pos);
-			self.updateBlock(key, CodecOps.readU64BE(self.tail, 0), CodecOps.readU64BE(self.tail, 8));
+			u64[2] last = [0, 0];
+			for (i64 i = 0; pos + i < end; i += 1) {
+				last[(i >> 3) & 1] |= u64(data[pos + i]) << u64((7 - (i & 7)) * 8);
+			}
+			self.updateBlock(key, last[0], last[1]);
 		}
 	}
 

@@ -3,7 +3,7 @@
 //! AES runs as logic on single bits (`AESBlocks`) and GHASH as integer multiplications (`GHASH`), so neither reads memory at an address
 //! that depends on a key or a text.
 
-import Library.Core.Bytes.{Bits, CodecOps};
+import Library.Core.Bytes.{Bits, Bytes};
 import Library.Crypto.AESBlocks;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
@@ -45,31 +45,19 @@ public class AESGCMKey {
 public class AESGCMScratch {
 	private AESBlocks blocks;
 	private GHASH hash;
-	private MemoryRange<u8> made;
 	/// The counter of the block that hides the tag. The text starts at the next.
 	private u32 counter = 1;
-	private MemoryRange<u8> expectedTag;
-	private Atomic<u64> wipeFence;
 
 	/// Allocates a reusable AES-GCM scratch workspace.
 	public AESGCMScratch() {
 		self.blocks = AESBlocks();
 		self.hash = GHASH();
-		self.made = MemoryRange.allocate<u8>(16);
-		self.expectedTag = MemoryRange.allocate<u8>(AESGCM_TAG_BYTES);
-		self.wipeFence = Atomic<u64>(0);
 	}
 
-	~AESGCMScratch() {
-		self.wipe();
-	}
-
-	/// Wipes all scratch buffers with a sequentially consistent memory fence.
+	/// Wipes what the last text left here. The workspace does that by itself when it ends.
 	@noThrow public void wipe() {
 		self.blocks.wipe();
 		self.hash.wipe();
-		ConstantTime.wipeWithFence(self.made, self.wipeFence);
-		ConstantTime.wipeWithFence(self.expectedTag, self.wipeFence);
 	}
 
 	/// Starts with a nonce. One that hasn't 12 bytes is hashed to the 16 that a nonce and its counter have.
@@ -78,7 +66,7 @@ public class AESGCMScratch {
 			throw InvalidKeyError("AES-GCM nonce must not be empty");
 		}
 		if (nonce.length == AESGCM_NONCE_BYTES) {
-			self.blocks.start(nonce);
+			self.blocks.start(Bytes.readU64BE(nonce, 0), Bytes.readU32BE(nonce, 8));
 			self.counter = 1;
 			return;
 		}
@@ -86,10 +74,8 @@ public class AESGCMScratch {
 		self.hash.updateRange(key.hash, nonce, 0, nonce.length);
 		self.hash.updateBlock(key.hash, 0, u64(nonce.length) << 3);
 		var (high, low) = self.hash.value();
-		CodecOps.writeU64BE(self.made, 0, high);
-		CodecOps.writeU64BE(self.made, 8, low);
-		self.blocks.start(self.made);
-		self.counter = CodecOps.readU32BE(self.made, AESGCM_NONCE_BYTES);
+		self.blocks.start(high, u32(low >> 32));
+		self.counter = u32(low & 0xFFFFFFFF);
 	}
 
 	/// Encrypts or decrypts `length` bytes of `text` from `at` on in place.
@@ -97,22 +83,22 @@ public class AESGCMScratch {
 		self.blocks.xorRange(key.round, text, at, length, self.counter + 1);
 	}
 
-	/// Writes the tag of `length` encrypted bytes of `text` from `at` on, and of `aad`, to `into` from `tagAt` on.
-	void writeTag(AESGCMKey key, MemoryRange<u8> text, i64 at, i64 length, MemoryRange<u8> aad, MemoryRange<u8> into, i64 tagAt) {
+	/// The tag of `length` encrypted bytes of `text` from `at` on, and of `aad`, as two words with the first byte the highest.
+	(u64, u64) tag(AESGCMKey key, MemoryRange<u8> text, i64 at, i64 length, MemoryRange<u8> aad) {
 		self.hash.reset();
 		self.hash.updateRange(key.hash, aad, 0, aad.length);
 		self.hash.updateRange(key.hash, text, at, length);
 		self.hash.updateBlock(key.hash, u64(aad.length) << 3, u64(length) << 3);
 		var (high, low) = self.hash.value();
 		var (first, second) = self.blocks.block(key.round, self.counter);
-		CodecOps.writeU64BE(into, tagAt, high ^ Bits.bswap64(first));
-		CodecOps.writeU64BE(into, tagAt + 8, low ^ Bits.bswap64(second));
+		return (high ^ Bits.bswap64(first), low ^ Bits.bswap64(second));
 	}
 
 	/// Checks the tag that follows `length` encrypted bytes of `text` from `at` on, and wipes this workspace if it is wrong.
 	bool verifyTag(AESGCMKey key, MemoryRange<u8> text, i64 at, i64 length, MemoryRange<u8> aad) {
-		self.writeTag(key, text, at, length, aad, self.expectedTag, 0);
-		bool ok = ConstantTime.equalsAt(self.expectedTag, text, at + length);
+		var (high, low) = self.tag(key, text, at, length, aad);
+		u64 difference = (high ^ Bytes.readU64BE(text, at + length)) | (low ^ Bytes.readU64BE(text, at + length + 8));
+		bool ok = ConstantTime.isZeroU64(difference) == 1;
 		if (!ok) {
 			self.wipe();
 		}
@@ -132,7 +118,9 @@ public class AESGCM {
 		}
 		scratch.start(key, nonce);
 		scratch.xorRange(key, buffer, at, length);
-		scratch.writeTag(key, buffer, at, length, aad, buffer, at + length);
+		var (high, low) = scratch.tag(key, buffer, at, length, aad);
+		Bytes.writeU64BE(buffer, at + length, high);
+		Bytes.writeU64BE(buffer, at + length + 8, low);
 	}
 
 	/// Verifies the tag behind `length` encrypted bytes of `buffer` from `at` on, and only then decrypts them in place. Allocates nothing.

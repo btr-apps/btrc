@@ -21,6 +21,10 @@ const i32 VK_TIMEOUT = 2;
 const i32 VK_SUBOPTIMAL_KHR = 1000001003;
 const i32 VK_ERROR_OUT_OF_DATE_KHR = -1000001004;
 const i32 VK_ERROR_INCOMPATIBLE_DRIVER = -9;
+const i32 VK_ERROR_OUT_OF_HOST_MEMORY = -1;
+const i32 VK_ERROR_OUT_OF_DEVICE_MEMORY = -2;
+const i32 VK_ERROR_DEVICE_LOST = -4;
+const i32 VK_ERROR_TOO_MANY_OBJECTS = -10;
 
 // VkStructureType values (Khronos Vulkan 1.3 specification).
 const u32 VK_STYPE_APPLICATION_INFO = 0;
@@ -68,6 +72,10 @@ const u32 VK_STYPE_PHYSICAL_DEVICE_PROPERTIES_2 = 1000059001;
 const u32 VK_STYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT = 1000190000;
 const u32 VK_STYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_EXT = 1000190001;
 const u32 VK_STYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT = 1000190002;
+const u32 VK_STYPE_MEMORY_DEDICATED_REQUIREMENTS = 1000127000;
+const u32 VK_STYPE_MEMORY_DEDICATED_ALLOCATE_INFO = 1000127001;
+const u32 VK_STYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2 = 1000146001;
+const u32 VK_STYPE_MEMORY_REQUIREMENTS_2 = 1000146003;
 const u32 VK_STYPE_RENDERING_INFO = 1000044000;
 const u32 VK_STYPE_RENDERING_ATTACHMENT_INFO = 1000044001;
 const u32 VK_STYPE_PIPELINE_RENDERING_CREATE_INFO = 1000044002;
@@ -343,4 +351,13 @@ struct VkUse {
 /// Bytes per texel in a buffer that a copy of `toVkSingleAspect(fmt)` reads or writes.
 @inline @realtime i64 vkCopyTexelBytes(GpuFormat fmt) {
 	return isDepth(fmt) ? 4 : bytesPerPixel(fmt);
+}
+
+/// A `u32` device limit as a positive `i32`: "no limit" values become the largest `i32`.
+@inline @realtime i32 clampVkLimit(u32 value) {
+	return value == 0 ? 1 : (value > 0x7FFFFFFF ? 0x7FFFFFFF : i32(value));
+}
+
+@inline @realtime i64 clampVkLimit64(u64 value) {
+	return value == 0 ? 1 : (value > u64(I64_MAX) ? I64_MAX : i64(value));
 }

@@ -39,7 +39,7 @@ NODE, LEAF, MANY, PARAMETER, MEMBER = range(5)
 # and (FUNCTION_NAME,) either a declared operator name or a plain function name.
 CODE, WORD, PATH, EACH, OPTIONAL, GROUP_EACH, FUNCTION_NAME, ARGUMENT = range(8)
 WORDS = {"Variable": NAME, "Function": NAME, "TypeName": NAME, "Field": NAME, "Name": NAME,
-         "OfType": NAME, "Number": NUMBER, "Character": CHARACTER, "String": STRING}
+         "OfType": NAME, "Annotation": NAME, "Number": NUMBER, "Character": CHARACTER, "String": STRING}
 EXPECTED = {NAME: "a name", NUMBER: "a number", CHARACTER: "a character", STRING: "a string"}
 
 
@@ -142,7 +142,7 @@ class Grammar:
             None)
         self.type_first = [any(f.precedence is not None and f.order and f.parameters[f.order[0]].takes == "TypeName"
                                for f in ovs) for ovs in self.patterns]
-        prod_kinds = {k for k in language.effect_kinds if not any(f.forbids for f in language.features if f.kind == k)}
+        prod_kinds = language.produced_kinds
         if prod_kinds:
             for state in self.prefix.values():
                 if any(w[0] == CODE and w[1] in prod_kinds for w, _ in state.parameters):
@@ -151,13 +151,13 @@ class Grammar:
 
     def add_guards(self) -> None:
         """Marks ambiguous delimited parameter edges whose closing delimiter is followed by a fixed marker."""
-        seen: set[int] = set()
+        seen: set = set()
         stack = [*self.prefix.values(), *self.infix.values()]
         while stack:
             state = stack.pop()
-            if id(state) in seen:
+            if state in seen:
                 continue
-            seen.add(id(state))
+            seen.add(state)
             for lit, sub in state.literals.items():
                 if lit in ALONE and len(sub.parameters) > 1:
                     guarded, plain = [], []

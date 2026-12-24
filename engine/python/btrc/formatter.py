@@ -21,7 +21,7 @@ class FormatError(RuntimeError):
 
 def build_pat_re(symbols: set[str] | frozenset[str]) -> re.Pattern:
     """Builds a pattern tokenizer preserving multi-character symbols from the loaded language."""
-    alts = [r"\[\[", r"\]\]", r"\.\.\.", r"@[A-Za-z_]\w*"]
+    alts = [r"\[\[", r"\]\]", r"\.\.\."]
     if symbols:
         alts.append("|".join(re.escape(s) for s in sorted(symbols, key=len, reverse=True)))
     alts += [r"[A-Za-z_]\w*", r"\S"]
@@ -92,7 +92,9 @@ def must_separate(tokens: Tokens, prev: int, cur: int, symbols: frozenset[str] |
         return True
     if tokens.kinds[prev] == SYMBOL and tokens.kinds[cur] in (NAME, SYMBOL):
         joined = pt + ct
-        if joined.startswith("//") or any(joined[:k] in symbols for k in range(len(pt) + 1, len(joined) + 1)):
+        ends = [k for k in range(len(pt) + 1, len(joined) + 1) if joined[:k] in symbols]
+        # A symbol that ends in a letter is a whole word: `@ui` isn't one in `@uiThread`.
+        if joined.startswith("//") or any(not f"_{joined[k - 1:k + 1]}".isidentifier() for k in ends):
             return True
     return False
 
@@ -151,7 +153,7 @@ def format_source(source: str, loaded: Language) -> str:
         ln, col = location(source, tokens.starts[err.token])
         raise FormatError(f"{ln}:{col}: {err.message(tokens)}") from None
     pat_re = build_pat_re(loaded.symbols)
-    spacing_cache = {id(f): pattern_info(f, pat_re) for f in loaded.features}
+    spacing_cache = {f: pattern_info(f, pat_re) for f in loaded.features}
     gap_space: dict[int, str] = {}
     breaks: dict[int, bool] = {}
     blank_before: set[int] = set()
@@ -194,7 +196,7 @@ def format_source(source: str, loaded: Language) -> str:
             return cur, cur_t
         feat = loaded.grammar.patterns[node[1]][0]
         absent = set(loaded.grammar.absent[node[1]])
-        pitems, is_interp = spacing_cache[id(feat)]
+        pitems, is_interp = spacing_cache[feat]
         sp_by_tok: dict[str, list[tuple[bool, bool]]] = {}
         for tok_s, sp_b, sp_a in pitems:
             sp_by_tok.setdefault(tok_s, []).append((sp_b, sp_a))
@@ -376,7 +378,7 @@ def format_source(source: str, loaded: Language) -> str:
         places, tokens = tokens.places, tokens.written
         n = len(tokens.kinds) - 1
         for rule in (gap_space, breaks, ind_after, ind_before):
-            moved = {places[index]: value for index, value in rule.items()}
+            moved = {places[index]: value for index, value in rule.items() if places[index] not in places[:index][-1:]}
             rule.clear()
             rule.update(moved)
         blank_before, raw_gaps = {places[index] for index in blank_before}, {places[index] for index in raw_gaps}

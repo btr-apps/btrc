@@ -35,12 +35,13 @@ def _run_prog(code: str) -> list[str]:
 
 class GamepadLayoutTests(unittest.TestCase):
     def test_linux_playstation_and_switch_pads_send_face_buttons_by_position(self):
-        lines = _run_prog("""import Library.Hardware.Gamepad;
+        lines = _run_prog("""import Library.Core.Collections.Handle;
+import Library.Hardware.Gamepad;
 import Library.Hardware.GamepadTables;
 
 string pressed(u16 vendor, u16 product, i32 code) {
 	VirtualGamepadProvider provider = VirtualGamepadProvider();
-	i32 pad = provider.connectDevice("Pad", vendor, product, GamepadBackend.Evdev);
+	Handle<GamepadDevice> pad = provider.connectDevice("Pad", vendor, product, GamepadBackend.Evdev);
 	provider.injectBackendButton(pad, GamepadBackendKey.Code(code), true);
 	GamepadState? state = provider.state(pad, 0.0, DeadzoneMode.Radial);
 	return state == null ? "none" : state.isPressed(GamepadButton.X) ? "left" : state.isPressed(GamepadButton.Y) ? "top" : "none";
@@ -57,12 +58,13 @@ void main() {
         self.assertEqual(lines, ["top left", "top left", "left top"])
 
     def test_linux_hat_axis_is_the_d_pad(self):
-        lines = _run_prog("""import Library.Hardware.Gamepad;
+        lines = _run_prog("""import Library.Core.Collections.Handle;
+import Library.Hardware.Gamepad;
 import Library.Hardware.GamepadTables;
 
 void main() {
 	VirtualGamepadProvider provider = VirtualGamepadProvider();
-	i32 pad = provider.connectDevice("Pad", 0x054C, 0x0CE6, GamepadBackend.Evdev);
+	Handle<GamepadDevice> pad = provider.connectDevice("Pad", 0x054C, 0x0CE6, GamepadBackend.Evdev);
 	Console.print(provider.injectBackendAxis(pad, GamepadBackendKey.Code(0x10), -1.0));
 	provider.injectBackendAxis(pad, GamepadBackendKey.Code(0x11), 1.0);
 	GamepadState? state = provider.state(pad, 0.0, DeadzoneMode.Radial);
@@ -153,25 +155,25 @@ void main() {
 
 class HardwareProviderTests(unittest.TestCase):
     def test_a_bluetooth_name_that_is_not_utf8_reads_with_replacement_characters(self):
-        lines = _run_prog("""import Library.Core.Bytes.Bytes;
+        lines = _run_prog("""import Library.Core.Bytes.Hex;
 import Library.Hardware.Bluetooth;
 
 void main() {
 	// A complete and a shortened local name, each "Pad" with a byte that no UTF-8 text has.
-	string complete = BleAdvPacket.parseAdPayload(Bytes.hexDecode("0509506164FF")).localName;
-	string shortened = BleAdvPacket.parseAdPayload(Bytes.hexDecode("0508506164C3")).localName;
-	Console.print(Bytes.hexEncode(complete.toBytes()));
-	Console.print(Bytes.hexEncode(shortened.toBytes()));
+	string complete = BleAdvPacket.parseAdPayload(Hex.decode("0509506164FF")).localName;
+	string shortened = BleAdvPacket.parseAdPayload(Hex.decode("0508506164C3")).localName;
+	Console.print(Hex.encode(complete.toBytes()));
+	Console.print(Hex.encode(shortened.toBytes()));
 }
 """)
         self.assertEqual(lines, ["506164efbfbd"] * 2)
 
     def test_top_level_usage_says_what_a_hid_device_is(self):
-        lines = _run_prog("""import Library.Core.Bytes.Bytes;
+        lines = _run_prog("""import Library.Core.Bytes.Hex;
 import Library.Hardware.Hid;
 
 void show(string descriptor) {
-	var (page, usage) = HidReportDescriptorParser.topLevelUsage(Bytes.hexDecode(descriptor));
+	var (page, usage) = HidReportDescriptorParser.topLevelUsage(Hex.decode(descriptor));
 	Console.print(f"{page} {usage}");
 }
 

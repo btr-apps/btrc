@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 from btrc import jobs
-from test_build import ROOT, Workspace
+from test_build import ROOT, Workspace, declared
 from test_language import Case
 from manifests import manifest
 
@@ -101,7 +101,7 @@ class LanguageFilesMore(Case):
                  '\n@irreducible("operator ^^") @overload("nope")\nFunction<R> bad<R>();\n'),
                 (f"language/btrc.btrd:{ADDED}: 'bad': @assignTarget names an @lvalue @irreducible",
                  '\n@assignTarget(add)\nvoid bad<T>(T a, T b);\n'),
-                ("language/operators.btrd:52: 'indexSet': 'indexGet' already has an @assignTarget",
+                (f"{declared('operators.btrd', 'indexSet')}: 'indexGet' already has an @assignTarget",
                  '\n@assignTarget(indexGet)\nvoid bad<T>(T a, T b);\n'),
                 (f"language/btrc.btrd:{ADDED}: 'bad': an @assignTarget feature is an expression",
                  '\n@assignTarget(indexGet)\nStatement bad<T>(T a, T b);\n')):
@@ -430,7 +430,7 @@ class LanguageFilesMore(Case):
                 (f"language/btrc.btrd:{ADDED}: 'badHandWord': @handles names an effect and distinct `guarded`, `handlers`, `cleanup`",
                  '\n@irreducible("badhw a b ... c ...") @handles("throws", guarded = a, handlers = b, cleanup = c)\n'
                  'Statement badHandWord(Block a, Block b, Block c);\n'),
-                ("language/errors.btrd:67: 'tryStatement': a language has one @handles feature",
+                (f"{declared('errors.btrd', 'tryStatement')}: a language has one @handles feature",
                  '\n@irreducible("duph a b ... [[end c]]") @handles(throws, guarded = a, handlers = b, cleanup = c)\n'
                  'Statement dupHand(Block a, Catch b, Block c);\n')):
             with self.subTest(expected):
@@ -664,7 +664,7 @@ class LanguageFilesMore(Case):
                  '\n@irreducible("badpf2 x")\nStatement badParamForbidsStr(@forbids("throws") i64 x);\n'),
                 (f"language/btrc.btrd:{ADDED}: 'badTrace': @trace goes on a `@memberOf` `Field` parameter",
                  '\n@irreducible("badtr f")\nMember badTrace(@trace Field<i64> f);\n'),
-                ("language/ownership.btrd:9: 'weakDeclare': a language has one @weak variable declaration feature",
+                (f"{declared('ownership.btrd', 'weakDeclare')}: a language has one @weak variable declaration feature",
                  '\n@irreducible("dupw type name = value;") @weak(object)\nStatement dupWeak<T>(Type<T> type, @declares Variable<T> name, T value);\n')):
             with self.subTest(expected):
                 self.refused(expected, added)
@@ -958,6 +958,21 @@ class LanguageFilesMore(Case):
             res = build(pkg, tmp / "store", language=spec, jobs=1)
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertEqual(subprocess.run([res.executable], check=False).returncode, 58)
+
+    def test_an_annotation_that_a_program_declares_takes_any_form(self):
+        """`node Annotation`: a feature declares one with @declares, and uses one where a pattern has `@name`."""
+        workspace = self.language(
+            '\n@irreducible("rule @name without first[[, rest]] ...;") @contextual("rule", "without")\n'
+            "Declaration shortRule(ForbiddenEffect first, ForbiddenEffect rest,\n\t@declares Annotation name);\n",
+            '\n@emit("")\nirreducible shortRule;\n', corpus="Gallery")
+        before = "annotation @network;\n\nrule @calm without @network, @throws;\n\n@network void send() {}\n\n"
+        workspace.main("mix();", before=before + "@calm void mix() {\n\tsend();\n}\n\n")
+        self.assertEqual(workspace.build().diagnostics, [
+            "Program.btrc:8:2: error E0136: 'send' has effect 'network', forbidden here (network)"])
+        workspace.main(before=before + "rule @nested without @calm;\n\n@quiet void other() {}\n\n")
+        self.assertEqual(workspace.build().diagnostics, [
+            "Program.btrc:7:23: error E0139: '@calm' is a rule, and a rule forbids effects",
+            "Program.btrc:9:2: error E0101: unknown annotation '@quiet'"])
 
 
 if __name__ == "__main__":
