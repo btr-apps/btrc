@@ -1,5 +1,5 @@
 """What a safe binding must never let C or btrc do: close a handle twice, call into freed memory,
-or read past the end of memory that C owns.
+read past the end of memory that C owns, or take a size that isn't the C compiler's.
 """
 
 from __future__ import annotations
@@ -131,6 +131,30 @@ class LateCallbacks(Interop):
             "void one(i32 own) {\n\tTick tick = Tick((i32 n) => n == own ? n : -1);\n\ttry {\n\t\tkeep(tick);\n\t} finally {\n\t\ttick.close();\n\t}\n}\n\n"
             "void main() {\n\tbegin();\n\tfor (i32 i = 0; i < 4096; i += 1) {\n\t\tone(i);\n\t}\n"
             '\tConsole.print(f"{finish()} wrong");\n}\n')
+
+
+class RecordSizes(Interop):
+    SHOW = 'void main() {\n\tConsole.print(f"{CALL()} {PLAIN()} {CALL() == expected()}");\n}\n'
+
+    # Today: symbol 'CALL' not found in declared headers/sources.
+    @unittest.expectedFailure
+    def test_constant_with_the_size_of_a_record(self):
+        self.prints(
+            [f"{0xC0005502 + (24 << 16)} 3 true"], 'symbols = ["CALL", "PLAIN", "expected"]\n', (
+                "#include <stdint.h>\nstruct transfer { unsigned int end; unsigned int length; void *data; void *more; };\n"
+                "#define CODE(dir, type, nr, size) (((dir) << 30) | ((type) << 8) | (nr) | ((size) << 16))\n"
+                "#define BOTH(type, nr, record) CODE(3U, (type), (nr), (sizeof(record)))\n"
+                "#define CALL BOTH('U', 2, struct transfer)\n#define PLAIN 3\n"
+                "static inline uint64_t expected(void) { return CALL; }\n"), self.SHOW)
+
+    # Today: symbol 'USBDEVFS_BULK' not found in declared headers/sources.
+    @unittest.expectedFailure
+    @unittest.skipUnless(sys.platform == "linux", "Linux's own headers")
+    def test_constants_of_the_linux_headers(self):
+        self.prints(
+            [f"{0xC0185502} {0x90044802}"],
+            'sdk-header = ["linux/usbdevice_fs.h", "linux/hidraw.h"]\nsymbols = ["USBDEVFS_BULK", "HIDIOCGRDESC"]\n',
+            "", 'void main() {\n\tConsole.print(f"{USBDEVFS_BULK()} {HIDIOCGRDESC()}");\n}\n')
 
 
 if __name__ == "__main__":
