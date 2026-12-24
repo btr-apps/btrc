@@ -433,8 +433,7 @@ class Value { public i64 now = 0; }
 Commands editing(Value value) {
 	Commands commands = Commands();
 	commands.register(Command("edit"), (args) => {
-		Commands? all = @weak(commands);
-		if (all != null) { all.record(() => { value.now -= 1; }, () => { value.now += 1; }); }
+		args.commands.record(() => { value.now -= 1; }, () => { value.now += 1; });
 		value.now += 1;
 		return JSONValue.Null;
 	});
