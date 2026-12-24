@@ -6,7 +6,7 @@ fast paths (such as unchecked indexing and non-zero division) eliminate throws b
 verification. Delegates the abstract interval/relational domain to `intervals.py`.
 """
 
-from . import layout, ownership
+from . import layout, lengths, ownership
 from .flow_analysis import ends, every, variable
 from .inference import Core
 from .intervals import (
@@ -158,11 +158,7 @@ def check(checker, declaration: Core) -> None:
     """Validates `@range`/`@proven`, proves bounds and divisors, and rewrites proven calls."""
     fn_node = within(declaration, lambda p: p.has("body"))
     env = seed_env(checker, declaration, fn_node)
-    if fn_node is None:
-        return
     res_rng = checker.table.own.get("result_range")
-    body = next(v for p, v in zip(fn_node.feature.parameters, fn_node.values) if p.has("body"))
-    ownership.elide_box_struct(body, checker)
     break_envs: list[list[Env] | None] = []
 
     def walk_expr(node, cur: Env) -> None:
@@ -205,6 +201,8 @@ def check(checker, declaration: Core) -> None:
         for v in node.values:
             if isinstance(v, (Core, list)):
                 walk_expr(v, cur)
+        if feat.otherwise and not node.checked:
+            lengths.check_index(checker, node, cur)
         if feat.callable == "apply":
             drop_matching(cur, lambda k: isinstance(k, tuple))
         elif (parts := call_parts(node)) is not None:
@@ -380,4 +378,10 @@ def check(checker, declaration: Core) -> None:
             apply_assigns(code, cur, checker)
         return cur
 
-    walk_code(body, env, res_rng[0] if res_rng is not None else None)
+    for part, param in zip(fn_node.values, fn_node.feature.parameters) if fn_node else [(declaration, None)]:
+        if param is not None and param.has("body"):
+            ownership.elide_box_struct(part, checker)
+            walk_code(part, env, res_rng[0] if res_rng is not None else None)
+        elif isinstance(part, (Core, list)):  # what is outside a body: an initial value, or a parameter's default
+            walk_code(part, Env(), None)
+

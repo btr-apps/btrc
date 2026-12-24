@@ -169,6 +169,8 @@ class Writer(Control):
             core, made.type = made, core.type
         elif called and (lit := layout.emit_const_ctor(self, core, called)) is not None:
             return lit, 0, ""
+        if core.feature.otherwise and not core.checked:
+            raise AssertionError(f"nothing checked the index of '{core.feature.name}'")
         emit = self.target.emit(core, self.types)
         template = emit.named.get(self.profile_tpl, emit.template) if self.profile_tpl else emit.template
         if "calling" in emit.named and any(map(runs_functions, flow_analysis.every(core))):
@@ -435,6 +437,8 @@ class Writer(Control):
                 self.needs.update(dict.fromkeys(needs))
             return emit.named[named] if named else emit.text()
         type = self.types[name]
+        if name.isdecimal():
+            return name
         if type.base_type is not None:
             return self.type(type.base_type, named, value, number)
         emit = self.target.type_emit(type, self.types, self.current_word)

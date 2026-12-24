@@ -314,6 +314,14 @@ class Parser:
             operator, children = self.position, [node]
             self.position, self.taken = operator + 1, 0
             node = [NODE, self.match(step, children), operator - self.base, first - self.base, children]
+            if kind == TYPE and self.is_right(node) and self.is_right(outer := children[0]):
+                inner = outer  # the first length of `f32[2][3]` is the outer one
+                while self.is_right(inner[4][0]):
+                    inner = inner[4][0]
+                children[0], inner[4][0], node = inner[4][0], node, outer
+
+    def is_right(self, node: list) -> bool:
+        return node[0] == NODE and self.grammar.patterns[node[1]][0].right
 
     def match(self, state: State, children: list) -> int:
         """Follows the trie from `state` as far as the tokens match. Returns the pattern that ends

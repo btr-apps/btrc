@@ -173,6 +173,12 @@ class Language:
         feature = self.spelled.get(head, self.spelled.get(""))
         if feature is None or not arguments:
             return prefix + (head if full else head.rpartition(".")[2]).lstrip("$")
+        if feature.right:  # the first length that a program writes is the outer one: `f32[2][3]`
+            tail = ""
+            while split(type)[0] == head:
+                type, length = split(type)[1]
+                tail += "".join(part[1] if part[0] == LITERAL else self.spell(length) for part in feature.parts[1:])
+            return prefix + self.spell(type, full) + tail
         (generic, names), made = split(feature.of), ""
         if len(arguments) < len(names) - (1 if feature.variadic else 0):
             return prefix + f"{head}<{', '.join(self.spell(a, full) for a in arguments)}>"

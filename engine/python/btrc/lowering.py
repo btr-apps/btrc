@@ -274,6 +274,8 @@ def expand(checker: types.Checker, core: Core) -> Core:
             else checker.node(core.feature.tree, expansion))
     for index in late:
         checker.late(core, index)
+    if core.type and made.pending is not None:
+        checker.infer(made, core.type)
     declared, found = core.type or core.category, made.type or made.category
     if core.feature.kind in checker.language.lowers:
         pass
@@ -320,6 +322,8 @@ def expand_steps(checker: types.Checker, core: Core, expansion: Expansion) -> Co
         repeats = step[2]
         if not repeats:
             effect = checker.node(step[1], expansion)
+            if constant(effect) or repeatable(effect, False):  # it only reads, so there is nothing to do
+                return run(position + 1)
             return checker.added(checker.language.sequence, [effect, run(position + 1)], core.word)
         items = {}
         for index in repeats:
@@ -361,13 +365,16 @@ def constant(core: Core) -> bool:
 
 def repeatable(core: Core, root: bool = True) -> bool:
     """Whether evaluating an expression twice is the same as evaluating it once: a variable, a
-    field of one, or a root property/index whose operands are repeatable or constant."""
+    field of one, a root property/index whose operands are repeatable or constant, or as the operand
+    of one an operator that does nothing else."""
     if core.feature.annotation("coercion") is not None:
         return repeatable(core.values[0], False)
-    if core.feature.annotation("lvalue") is None or (not root and any(
-            p.takes == "Function" and not p.has("declares") for p in core.feature.parameters)):
+    feature = core.feature
+    if feature.annotation("lvalue") is None and (root or feature.callable or feature.assigns or feature.effects):
         return False
-    return all(repeatable(value, False) or constant(value)
+    if not root and any(p.takes == "Function" and not p.has("declares") for p in feature.parameters):
+        return False
+    return all(isinstance(value, Core) and (repeatable(value, False) or constant(value))
                for parameter, value in zip(core.feature.parameters, core.values) if parameter.takes == "value")
 
 

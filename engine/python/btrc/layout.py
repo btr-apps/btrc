@@ -111,8 +111,10 @@ def type_layout(types, name: str, visiting: set[str] | None = None) -> tuple[int
     if t.layout is not None:
         return t.layout
     if t.instance_of is not None and (gen := types.generic.get(t.instance_of)) and gen.layout:
-        sub = type_layout(types, next(iter(t.arguments.values())), vis)
-        return (sub[0] * gen.layout[0], sub[0] * gen.layout[1]) if sub else None
+        sub, (count, align) = type_layout(types, next(iter(t.arguments.values())), vis), gen.layout
+        if count in t.arguments:
+            return (sub[0] * int(t.arguments[count]), sub[1]) if sub else None
+        return (sub[0] * count, sub[0] * align) if sub else None
     if isinstance(t, UserType) and t.shape is not None:
         if (under := t.shape.get("underlying")) is not None:
             return type_layout(types, under, vis)
@@ -230,8 +232,8 @@ def root_value_local(types, expr) -> Local | None:
         if len(cur.values) == 1 and isinstance(cur.values[0], Local):
             return cur.values[0]
         ps = cur.feature.parameters
-        if (any(p.has("memberOf") and p.takes == "Field" for p in ps)
-                and not any(p.takes == "Function" and not p.has("declares") for p in ps)):
+        if cur.feature.otherwise or (any(p.has("memberOf") and p.takes == "Field" for p in ps)
+                                     and not any(p.takes == "Function" and not p.has("declares") for p in ps)):
             cur = next((v for p, v in zip(ps, cur.values) if p.takes == "value" and isinstance(v, Core)), None)
         else:
             cur = None
@@ -261,7 +263,7 @@ def check_assignable(checker, feature: Feature, target: Core, direct: bool = Fal
             raise CheckError(target.word, "E0108", f"'{feature.label}' needs an expression that can be assigned to")
         if named[2]:
             raise CheckError(target.word, "E0108", f"'{target.word.text}' is a constant, so it can't be assigned")
-    elif any(p.has("memberOf") and p.takes == "Field" for p in ps):
+    elif target.feature.otherwise or any(p.has("memberOf") and p.takes == "Field" for p in ps):
         base = next((v for p, v in zip(ps, target.values) if p.takes == "value" and isinstance(v, Core)), None)
         if base is not None and base.type and (bt := checker.types.get(base.type)) and not bt.heap:
             check_assignable(checker, feature, base, True)
@@ -453,7 +455,8 @@ def _needs_init(target, t) -> bool:
 
 def static_node_ok(core: Core, types, target, ok_ctor: bool) -> bool:
     """Whether `core` emits as a target compile-time constant expression without runtime helper calls."""
-    if core.feature.assigns or core.feature.generated == "defaultArgument" or core.feature.annotation("extern"):
+    if core.feature.assigns or core.feature.otherwise or core.feature.generated == "defaultArgument" or (
+            core.feature.annotation("extern")):
         return False
     ct = types.get(core.type) if types is not None and core.type else None
     if ok_ctor:

@@ -6,9 +6,10 @@ declaration bindings, and @assignTarget redirections on an object's type.
 
 from . import layout
 from .inference import Core, Inference
+from .lexer import number
 from .loader import TYPE, a, split
 from .parser import LEAF, MANY, NODE
-from .reader import Feature, Parameter
+from .reader import LENGTH, Feature, Parameter
 from .symbol_table import CheckError, Local, UserType, Word
 
 
@@ -47,6 +48,8 @@ class Members(Inference):
             self.bind(core, parameter.of, self.known(core, self.member(core, parameter, value), value), value)
         elif parameter.takes == "OfType" and value.text not in self.language.categories:
             raise CheckError(value, "E0102", f"unknown category '{value.text}'")
+        elif parameter.takes == "Number" and core.generics.get(parameter.of) == LENGTH:
+            self.bind(core, parameter.of, str(number(value.text)), value)
         elif parameter.takes == "Number":
             deferred.append((parameter.of, value))
 
@@ -71,17 +74,20 @@ class Members(Inference):
         """Member lookup: what a name refers to in the type that @memberOf names, which is the type
         of another parameter or a type parameter: a field's type, a property accessor, or a
         function. An object is read as the type that declares the member."""
-        named = str(parameter.annotation("memberOf").values[0])
+        named, *known = map(str, parameter.annotation("memberOf").values)
         other = next((each for each in core.feature.parameters if each.name == named), None)
         generic = named if other is None else other.kind if other.takes == "value" else other.of
-        bound = core.types.get(generic)
+        bound = core.resolve(generic)[1] if known else core.types.get(generic)
         if bound is None:
             raise CheckError(word, "E0104", "can't infer the type that this is a member of")
         # A generic class by its name has the functions that every instance of it has.
         type = self.types.get(bound) or self.types.generic.get(split(bound)[0])
         field, accessor = parameter.takes == "Field", core.feature.accessor
-        if type is None:
-            raise CheckError(word, "E0102", self.types.instance(bound))
+        if word.text in known:
+            return parameter.of
+        if type is None or known:
+            raise CheckError(word, "E0102", self.types.instance(bound)) if type is None else CheckError(
+                word, "E0101", f"'{type.word}' has no member '{word.text}'")
         if field and core.feature.components:
             return self.table.component(core, type, word)
         declaring, member = self.table.member(type, word, field, parameter.has("super"), accessor=accessor)

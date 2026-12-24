@@ -51,12 +51,17 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
                 if isinstance(value, Core):
                     constant(value, types=checker.types, allow_ctor=True)
                     refs: list[str] = []
+                    stored = checker.target.emit(declared, checker.types).template.slots  # it is defined as data
                     try:
                         constant(value, types=checker.types, allow_ctor=True,
                                  req_cat=layout.static_init_cat(checker.language, checker.target),
-                                 target=checker.target, refs=refs)
+                                 target=checker.target, refs=None if stored else refs)
                         return True, sorted(set(refs))
-                    except CheckError:
+                    except CheckError as error:
+                        if stored:
+                            raise CheckError(error.word, "E0118", "this constant is stored in the program, and this "
+                                                                  "part of its value is only known when the "
+                                                                  "program runs") from None
                         return False, []
         return None
     parameters = function.feature.parameters

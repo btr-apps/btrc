@@ -1,5 +1,5 @@
-//! Value types (`struct`), `@mut` mutating methods, `@align(N)` alignment, static constants and
-//! static fields, interface boxing coercions, and `@alignOf<T>()`.
+//! Value types (`struct` and fixed arrays), `@mut` mutating methods, `@align(N)` alignment, static
+//! constants and static fields, interface boxing coercions, and `@alignOf<T>()`.
 
 /// A value struct: stored inline by value with deterministic field order, zero heap allocation for
 /// plain structs, and automatic per-field reference counting when any field is reference counted.
@@ -58,3 +58,77 @@ bool structEqual<T : plainStruct>(T a, T b);
 /// Byte alignment requirement of type `T` on the active target.
 @irreducible("@alignOf<type>()")
 i64 alignOf<T>(Type<T> type);
+
+// Fixed arrays.
+
+/// Values of type T, one after the other, N of them. An `i32[64]` is a value like an `i32`: assigning
+/// it copies its elements, it is stored inside the struct or the array that has it, and it allocates
+/// nothing. `N` is a type parameter that stands for a whole number, so a `u8[16]` isn't a `u8[32]`.
+@is(array, value) @referenceCounted(T) @layout(N)
+@derives(plain, bitwise, staticInit, gpuElement)
+@derives(structuralEq, grant = structuralEq)
+@derives(structuralEq, grant = IEquatable)
+type FixedArray<T, N : Number>;
+
+/// The type of a fixed array: `f32[8]`. In an array of arrays the first length is the first index, so
+/// `f32[2][3]` is two arrays of three.
+@irreducible("element[length]", precedence = 1, right)
+Type<FixedArray<T, N>> arrayType<T, N : Number>(Type<T> element, Number<N> length);
+
+/// The type of a fixed array whose length is a constant of a module: `f32[TAPS]`.
+@irreducible("element[length]", precedence = 1, right)
+Type<FixedArray<T, N>> namedArrayType<T, N : Number>(Type<T> element, Type<N> length);
+
+/// A fixed array written out: `i32[3] sizes = [1, 2, 3];`. The same brackets make a `Vector` wherever no
+/// fixed array is expected.
+@irreducible("[items, ...]") @retains
+FixedArray<T, N> arrayLiteral<T, N : Number>(@retains T items, @count(items) Number<N> length);
+
+/// An element of a fixed array, to read or to assign to: `taps[3]`. An index that isn't proven to be in
+/// range is checked, and one that never is in range is an error.
+@irreducible("values[index]", precedence = 15) @lvalue @proven(index, otherwise = checkedIndex)
+T arrayElement<T, N : Number>(FixedArray<T, N> values, i32 index, @count(values) Number<N> length);
+
+/// The same with an index of any other type of whole number.
+@irreducible("values[index]", precedence = 15) @lvalue @proven(index, otherwise = checkedIndex)
+T arrayElementI<T, N : Number, I : integer>(FixedArray<T, N> values, I index, @count(values) Number<N> length);
+
+/// The index of an element, or an IndexError where an array of this length has no such element.
+@reducible("@checkedIndex(index, length)")
+I checkedIndex<I : integer>(I index, Number length) {
+	i64(index) >= 0 && i64(index) < length ? index : @raised(IndexError(i64(index), length), Error.report)
+}
+
+/// Raises an error where an index is expected.
+@irreducible("@raised(value, reporter.fn)") @terminates @effect(throws)
+I raisedIndex<I : integer, E : object, H : object>(@retains E value, TypeName<H> reporter,
+	@memberOf(reporter) Function<void> fn);
+
+/// An index that is out of range, supplied by the prelude.
+@prelude(Library.Core.Error.IndexError)
+type IndexError;
+
+/// How many elements a fixed array has, which is a constant: `taps.length`.
+@reducible("values.name", precedence = 15)
+i64 arrayLength<T, N : Number>(FixedArray<T, N> values, @memberOf(values, length) Field<i64> name,
+	@count(values) Number<N> length) {
+	values;
+	return length;
+}
+
+/// Whether two fixed arrays have equal elements.
+@irreducible("a == b", precedence = 6)
+bool arrayEqual<T : structuralEq, N : Number>(FixedArray<T, N> a, FixedArray<T, N> b);
+
+/// Runs the body once for each element of a fixed array, in order.
+@reducible("for item in items body")
+Statement forInArray<T, N : Number>(@declares Variable<T> item, FixedArray<T, N> items, Block body,
+	@count(items) Number<N> length) {
+	{
+		var source = items;
+		for (i32 index = 0; index < length; index += 1) {
+			T item = source[index];
+			body
+		}
+	}
+}

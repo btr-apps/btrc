@@ -27,7 +27,7 @@ def const_int(checker, core: Core) -> int | None:
         return const_int(checker, core.values[1])
     if len(core.feature.parameters) == 1:
         p, v = core.feature.parameters[0], core.values[0]
-        if p.takes == "Number" and core.type and checker.types[core.type].mantissa is None:
+        if p.takes == "Number" and v.text.isdecimal() and core.type and checker.types[core.type].mantissa is None:
             val = int(v.text)
             return -val if p.has("negative") else val
         if p.takes == "Character":
@@ -113,6 +113,8 @@ def expr_key(node: Core):
     cur = unwrap_expr(node)
     if (loc := variable(cur)) is not None and loc.module is None and not loc.boxed:
         return loc
+    if len(cur.values) == 1 and cur.feature.parameters[0].takes == "Number" and not cur.values[0].text.isdecimal():
+        return cur.values[0].text  # the length of a generic function's array, which is a type parameter
     if (parts := call_parts(cur)) is not None and parts[1].get("accessor") == "get" and not parts[3]:
         rl = recv_local(parts[2])
         return ("prop", rl, parts[1]["name"].rpartition(".")[2]) if rl is not None else None
@@ -250,8 +252,8 @@ def eval_iv(node: Core, env: Env, checker) -> tuple[int, int] | None:
             elif role == "times":
                 prods = (la[0] * lb[0], la[0] * lb[1], la[1] * lb[0], la[1] * lb[1])
                 lo, hi = min(prods), max(prods)
-            else:
-                lo, hi = (0, min(la[1], lb[1])) if la[0] >= 0 and lb[0] >= 0 else t_iv
+            else:  # one that isn't negative clears every bit above its own
+                lo, hi = (0, min(b for a, b in (la, lb) if a >= 0)) if max(la[0], lb[0]) >= 0 else t_iv
             return (lo, hi) if t_iv[0] <= lo and hi <= t_iv[1] else t_iv
     return t_iv
 

@@ -5,7 +5,7 @@ once every kind and type is known. Splitting this out keeps both files small.
 """
 
 from .meta import read_feature_meta
-from .reader import (GROUP, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, Bare, Feature, LanguageError, parse_pattern,
+from .reader import (GROUP, LENGTH, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, Bare, Feature, LanguageError, parse_pattern,
                      part_literals, part_parameters, qualify_type)
 
 ACCESS = ("public", "private")  # the annotations of a feature that says who can use what its code declares
@@ -78,7 +78,8 @@ def resolve(language, feature: Feature, split, a) -> None:
         known = language.typed(feature.of, feature.generics) or (named and all(
             language.typed(each, feature.generics) for each in written))
         if not known or sorted(written) != sorted(
-                p.of for p in feature.parameters if p.kind == TYPE or (p.kind in language.kinds and p.of is not None)):
+                p.of for p in feature.parameters if p.kind == TYPE or (
+                    p.kind in (*language.kinds, LENGTH) and p.of is not None)):
             raise LanguageError(f"{where}: `Type<{feature.of}>` is a type parameter of the feature, or a generic "
                                 f"type of the types that its `Type` parameters write: one of the language's, or "
                                 f"the one that its `TypeName` parameter names")
@@ -208,7 +209,8 @@ def resolve(language, feature: Feature, split, a) -> None:
         if parameter.has("count"):
             target = str(parameter.annotation("count").values[0])
             other = names.index(target) if target in names else -1
-            if other in (-1, index) or not (other in feature.repeats or feature.parameters[other].takes == "String"):
+            if other in (-1, index) or not (other in feature.repeats or feature.parameters[other].takes == "String"
+                                            or parameter.of in split(feature.parameters[other].kind)[1]):
                 raise LanguageError(f"{where}: @count names another parameter that repeats or is a `String`")
     positions = {index: position for position, index in enumerate(feature.order)}
     for index, parameter in enumerate(feature.parameters):
@@ -352,7 +354,12 @@ def resolve(language, feature: Feature, split, a) -> None:
     if (prv := ann("proven")) is not None:
         feature.proven = next(iter(prv.words()))
         need_n = 2 if feature.proven == "index" else 1
-        if "code" not in takes or takes.count("Name") != need_n:
+        feature.otherwise = prv.named.get("otherwise")
+        if feature.kind == VALUE:
+            if feature.otherwise is None or takes.count(LENGTH) != 1 or takes.count("value") != 2:
+                raise LanguageError(f"{where}: @proven({feature.proven}) goes on an expression with a value, its index "
+                                    f"and its length, and names the feature for any `otherwise`")
+        elif "code" not in takes or takes.count("Name") != need_n:
             raise LanguageError(f"{where}: @proven({feature.proven}) wraps a member with {need_n} `Name` parameter(s)")
     if (ar := ann("arity")) is not None:
         pname, count = ar.values

@@ -14,7 +14,7 @@ from collections.abc import Callable
 
 from .loader import TYPE_NAME, Language, Type, a, split
 from .meta import resolve_derived
-from .reader import Feature, qualifiers
+from .reader import LENGTH, Feature, qualifiers
 
 
 class Expansion:
@@ -199,6 +199,11 @@ class Types(dict):
             made.forbids, made.base_type = forbids, inner.base_type or inner.name
             made.word = made.described = self.language.spell(name)
             return made
+        if name and (name[0].isdecimal() or name[0] == "-"):  # a length, which is a type argument too
+            if not name.isdecimal() or not int(name):
+                return f"a length is a whole number from 1, not {name}"
+            made = self[name] = Type(name, frozenset({LENGTH}))
+            return made
         head, arguments = split(name or "")
         generic, word = self.generic.get(head), head.rpartition(".")[2]
         if generic is None:
@@ -217,7 +222,9 @@ class Types(dict):
             if (argument.void and (argument.instance_of is not None or parameter != generic.allows_void)
                     and (written or parameter != generic.valueless)):
                 return f"'{spelled}' is no type: {inner} has no values"
-            if category is not None and category not in argument.categories:
+            if (category is not None and category not in argument.categories) or (
+                    LENGTH in argument.categories and category != LENGTH):
+                category = category or "type"
                 return f"'{spelled}' is no type: it takes {a(category)}, not {inner}"
         given = dict(zip(generic.generics, arguments[:split_at]))
         if generic.variadic is not None:
@@ -313,7 +320,7 @@ class Types(dict):
 
     def get(self, name: str | None, default: Type | None = None) -> Type | None:
         found = dict.get(self, name, default)
-        if found is None and name is not None and ("<" in name or "!" in name):
+        if found is None and name is not None and ("<" in name or "!" in name or name.isdecimal()):
             try:
                 return self[name]
             except LookupError:
@@ -465,7 +472,8 @@ def full(visible: dict, written: str, generic: dict | None = None) -> str:
     if generic and written in generic:
         return generic[written]
     if written in visible:
-        return f"{visible[written][1]}.{written}"
+        _, module, length = visible[written]
+        return f"{module}.{written}" if length is None else str(length)
     if written is None or ("<" not in written and "!" not in written):
         return written
     return TYPE_NAME.sub(lambda name: full(visible, name.group(), generic), written)

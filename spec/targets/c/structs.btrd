@@ -116,7 +116,7 @@ irreducible staticField;
 	staticDecls = "extern {type} {enclosing}__{name};")
 irreducible staticField;
 
-@when(T, struct, vector, matrix) @emit("{name}", init = "{name}__init")
+@when(T, struct, vector, matrix, array) @emit("{name}", init = "{name}__init")
 irreducible read;
 
 @when(O, class) @when(T, struct, vector, matrix) @emit("{type.symbol}__{field}", init = "{type.symbol}__{field}__init")

@@ -10,7 +10,7 @@ from collections.abc import Callable
 from .lexer import number, unescape
 from .loader import ACCESS, TYPE, TYPE_NAME, VALUE, Language, split
 from .parser import LEAF, MANY, MEMBER, NODE
-from .reader import LanguageError, qualifiers, qualify_type
+from .reader import LENGTH, LanguageError, qualifiers, qualify_type
 
 
 def children(language: Language, node: list) -> list[tuple]:
@@ -51,7 +51,7 @@ def written(language: Language, node: list, leaf: Callable = lambda child, conte
                     else:
                         forbids.extend(e for e in one_forbids if e not in forbids)
         else:
-            found[param.of] = written(language, child, leaf, context)
+            found[param.of] = str(number(child[2])) if param.kind == LENGTH else written(language, child, leaf, context)
     if feature.of in found:
         made = found[feature.of]
     else:
@@ -251,8 +251,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             if parameter.kind == "Variable":
                 val_node = next((c for p, c in parameters if p.takes == "value" and c[0] == NODE), None)
                 if val_node is not None and len(val_node[4]) == 1 and val_node[4][0][0] == LEAF:
-                    vfeat = language.grammar.patterns[val_node[1]][0]
-                    vp = vfeat.parameters[0] if vfeat.parameters else None
+                    vp = next(iter(language.grammar.patterns[val_node[1]][0].parameters), None)
                     if vp is not None and vp.kind == "Number":
                         parsed = number(val_node[4][0][2])
                         if isinstance(parsed, int):
@@ -376,7 +375,7 @@ def mentioned(language: Language) -> list[list[tuple]]:
     pattern uses without declaring it, each as its position, which of those it names, and for a
     module that is @inside another the position of that one. A name that any overload reads as a
     type is looked up as a type. So is a name read as a variable, so that a type's name used as a
-    variable gets its own error message."""
+    variable gets its own error message, but a constant that is a length counts only where a type names it."""
     found = []
     for overloads, orders in zip(language.grammar.patterns, language.grammar.orders):
         names = set()
@@ -392,6 +391,8 @@ def mentioned(language: Language) -> list[list[tuple]]:
                     names.add((position, parameter.kind, places.get(inside.get(name), -1)))
                 elif used and parameter.kind in ("Function", "TypeName", "Variable"):
                     names.add((position, "TypeName" if parameter.kind == "Variable" else parameter.kind, -1))
+                    if parameter.kind == "TypeName":
+                        names.add((position, TYPE, -1))
                 elif parameter.has("memberOf") and parameter.kind in ("Field", "Function"):
                     names.add((position, "Member", -1))
         found.append(sorted(names))

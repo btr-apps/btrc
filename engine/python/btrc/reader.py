@@ -109,6 +109,7 @@ class Feature:
         self.closes = False  # @closes wrapper on a method, interface signature, or parameter
         self.constraint = False  # @constraint wrapper narrowing an enclosing type parameter for one member
         self.bounds = self.proven = ""  # @bounds role and @proven fast-path role
+        self.otherwise: str | None = None  # @proven on an expression: the feature that checks an unproven index
         # @derives (req_cats, grant_cat, min_fields) triples on a type feature
         self.derives: tuple[tuple[tuple[str, ...], str, int], ...] = ()
         self.align_wrap = self.mutating_wrap = False  # @align declaration wrapper and @mutating member wrapper
@@ -397,6 +398,7 @@ def unpack(raw: list) -> list:
 PATTERN = re.compile(r'[A-Za-z_]\w*"|@?[A-Za-z_]\w*|\.\.\.|\[\[|\]\]|[()\[\]{},;]|[^\s\w()\[\]{},;]+')
 LITERAL, ONE, SEVERAL, REPEAT = range(4)
 GROUP = ("[[", "]]")
+LENGTH = "Number"  # the category of a type parameter that is a whole number, as in `N : Number`
 
 
 def part_parameters(part: tuple) -> list[int]:

@@ -80,7 +80,7 @@ class Control:
                 items = [t for i, each in enumerate(arg) if (t := self.type_helper(slot.named, each, str(i)))]
                 joined = "".join(slot.separator + t for t in items) if slot.prefix else slot.separator.join(items)
                 return joined or slot.empty
-            return self.type(arg, slot.named)
+            return self.type_helper(slot.named, arg)
         if "<" in slot.name:
             sub = TYPE_NAME.sub(lambda m: type.arguments.get(m.group(), m.group()), slot.name)
             flat = self.target.language.flat(sub)
@@ -349,12 +349,12 @@ class Control:
         self.temporaries += 1
         return self.fill(emit.named["hoisted"], subs=subs, types=core.types, n=str(self.temporaries), **texts), 0, ""
 
-    def type_helper(self, name: str | None, type_name: str, number: str) -> str:
-        """Fills a parameterized helper template (or the plain type if `name` is None) for one variadic element."""
-        if name is None:
-            return self.type(type_name, None)
+    def type_helper(self, name: str | None, type_name: str, number: str = "") -> str:
+        """Fills a helper that is written for a type, or one of the type's own named templates."""
+        if name not in self.target.type_helpers:
+            return self.type(type_name, name)
         found = self.types[type_name]
-        emit = next(each for each in self.target.helpers[name] if all(each.takes(g, found) for g in each.when))
+        emit = next(each for each in self.target.type_helpers[name] if all(each.takes(g, found) for g in each.when))
         self.includes.update(emit.includes)
 
         def fill(slot: Slot) -> str:

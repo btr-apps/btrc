@@ -206,6 +206,7 @@ def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
         for each in ([feature.tree] if feature.tree is not None else []) + list(feature.trees or ()) + [
                 part for step in (feature.steps or ()) for part in step[1:] if isinstance(part, list)]:
             body_prelude(language, each, direct, patterns)
+        patterns |= {i for i, each in enumerate(language.grammar.patterns) if each[0].name == feature.otherwise}
         setter = language.setters.get(feature.name)
         direct_ops = ({language.setter_operators[setter.name][0]}
                       if setter is not None and setter.name in language.setter_operators else set())

@@ -1,0 +1,261 @@
+"""Fixed arrays, `T[N]`: values of one type, one after the other, whose number is part of the type.
+
+From the repository root:
+    nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest test_fixed_arrays
+"""
+
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from test_bindings import make_package
+from test_build import ROOT
+
+sys.path.insert(0, str(ROOT / "engine" / "python"))
+
+from btrc.build import build  # noqa: E402
+
+
+class Programs(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="btrc-fixed-arrays-")
+        self.addCleanup(folder.cleanup)
+        self.folder, self.made = Path(folder.name), 0
+
+    def package(self, files: dict[str, str] | str) -> Path:
+        self.made += 1
+        return make_package(self.folder, f"Arrays{self.made}", {"Main.btrc": files} if isinstance(files, str) else files)
+
+    def prints(self, files: dict[str, str] | str, expected: list[str]) -> str:
+        """Builds and runs a program, checks what it prints, and returns the C of its modules."""
+        package = self.package(files)
+        result = build(package, self.folder / "store")
+        self.assertEqual(result.diagnostics, [])
+        done = subprocess.run([result.executable], capture_output=True, text=True, timeout=30)
+        self.assertEqual((done.stdout.splitlines(), done.stderr, done.returncode), (expected, "", 0))
+        return package.name
+
+    def reports(self, source: str, expected: list[str]) -> None:
+        result = build(self.package(source), self.folder / "store", check_only=True)
+        self.assertEqual([each.replace("error ", "") for each in result.diagnostics], expected)
+
+
+class Arrays(Programs):
+    def test_a_constant_array_is_read_only_data_defined_once(self):
+        source = """
+public enum Suit { HEARTS, SPADES }
+public struct Glyph { public i32 code; public f32 width; public Suit suit; }
+public const i32[6] ZIGZAG = [0, 1, 8, 16, 9, 2];
+public const Glyph[2] GLYPHS = [Glyph(32, 0.25, Suit.SPADES), Glyph(65, 0.5, Suit.HEARTS)];
+public const Suit[2] SUITS = [Suit.SPADES, Suit.HEARTS];
+public const bool[2] FLAGS = [true, false];
+public const f32[2][3] TABLE = [[1, 2, 3], [4, 5, 6]];
+public const i64 SCALE = 3;
+public const i64[2] SCALED = [SCALE * 2, -SCALE];
+public const i64[2] SAME = SCALED;
+public const i64 LENGTH = ZIGZAG.length;
+"""
+        name = self.prints({"Tables.btrc": source, "Main.btrc": """
+import Arrays1.Tables;
+
+i32 at(i64 i) { return ZIGZAG[i]; }
+
+@realtime i32 masked(i32 scan) { return ZIGZAG[scan & 3]; }
+
+@realtime i32 byByte(u8 scan) { return ZIGZAG[scan & 5]; }
+
+void main() {
+	Console.print(f"{at(2)} {masked(-1)} {byByte(6)} {LENGTH} {ZIGZAG.length}");
+	Console.print(f"{GLYPHS[1].code} {GLYPHS[0].width} {GLYPHS[0].suit == Suit.SPADES} {SUITS[1] == Suit.HEARTS}");
+	Console.print(f"{FLAGS[0]} {TABLE[1][2]} {TABLE.length} {TABLE[0].length} {SAME[0]} {SAME[1]}");
+	i32 total = 0;
+	for each in ZIGZAG { total += each; }
+	Console.print(f"{total}");
+	try { Console.print(f"{at(6)}"); } catch (Error e) { Console.print(e.message()); }
+	try { Console.print(f"{at(-1)}"); } catch (Error e) { Console.print(e.message()); }
+}
+"""}, ["8 16 9 6 6", "65 0.25 true true", "true 6 2 3 6 -3", "36", "index 6 out of range for length 6",
+      "index -1 out of range for length 6"])
+        written = [path.read_text(errors="replace") for path in (self.folder / "store" / "actions").rglob("*")
+                   if path.is_file()]
+        data = f"{name}__Tables__ZIGZAG = {name}__Tables__ZIGZAG__init;"
+        self.assertTrue(any(f"{name}__Tables__ZIGZAG__init {{ {{ 0, 1, 8, 16, 9, 2 }} }}" in text for text in written))
+        self.assertTrue(any(f'"definition":"const FixedArray__2__i32__0__6__0 {data}' in text for text in written))
+
+    def test_an_array_is_a_value(self):
+        self.prints("""
+struct Digest { public u8[4] bytes; public i32 kind = 1; }
+
+class Box { public Digest digest; public i32[3] numbers = [1, 2, 3]; public Box(Digest digest) { self.digest = digest; } }
+
+void change(i32[3] values) { values[0] = 9; Console.print(f"{values[0]}"); }
+
+i32[3] from(i32 a) { Console.print("from"); return [a, a + 1, a + 2]; }
+
+i32 second(i32[2] values = [4, 5]) { return values[1]; }
+
+const i64 TAPS = 4;
+
+void main() {
+	i32[3] n = [1, 2, 3];
+	change(n);
+	Console.print(f"{n[0]} {from(3)[1]} {from(1).length} {second()} {second([1, 2])}");
+	Digest a = Digest([1, 2, 3, 4]);
+	Digest b = a;
+	Console.print(f"{a.bytes == b.bytes} {a == b}");
+	b.bytes[2] = 9;
+	Console.print(f"{a.bytes == b.bytes} {a == b} {a.bytes != b.bytes} {a.bytes[2]} {b.bytes[2]}");
+	var box = Box(a);
+	box.numbers[1] = 20;
+	box.numbers[1] += 1;
+	box.digest.bytes[0] = 5;
+	Console.print(f"{box.numbers[1]} {box.digest.bytes[0]} {a.bytes[0]}");
+	f32[2][3] m = [[1, 2, 3], [4, 5, 6]];
+	m[1][2] = 60;
+	i64 row = 1;
+	for (i64 col = 0; col < m[0].length; col += 1) { m[row - 1][col + 0] += m[row][col]; }
+	Console.print(f"{m[0][0]} {m[0][1]} {m[0][2]} {m[1] == [4, 5, 60]}");
+	f32[TAPS] taps = [1, 2, 3, 4];
+	var copy = taps;
+	taps[3] = 0.5;
+	Console.print(f"{taps[3]} {copy[3]}");
+	i32[3]? maybe = [1, 2, 3];
+	if (maybe != null) { Console.print(f"{maybe[1]}"); }
+	maybe = null;
+	Vector<i32[3]> many = [];
+	many.push(n);
+	many.push([4, 5, 6]);
+	Console.print(f"{maybe == null} {many[1][2]} {many.length}");
+	var add = (i32[3] v) => v[0] + v[2];
+	Console.print(f"{add(n)}");
+}
+""", ["9", "from", "from", "1 4 3 5 2", "true true", "false false true 3 9", "21 5 1", "5 7 63 true", "0.5 4", "2",
+      "true 6 2", "4"])
+
+    def test_counted_elements_are_kept_and_released(self):
+        self.prints("""
+class Counter { public i64 live = 0; public Counter() {} }
+
+class Node {
+	public i32 id;
+	Counter counter;
+	public Node(i32 id, Counter counter) { self.id = id; self.counter = counter; counter.live += 1; }
+	public ~Node() { self.counter.live -= 1; }
+}
+
+struct Pair { public Node[2] nodes; }
+
+Node[2] make(Counter counter) { return [Node(1, counter), Node(2, counter)]; }
+
+void main() {
+	var counter = Counter();
+	{
+		Node[2] a = make(counter);
+		Node[2] b = a;
+		b[0] = Node(3, counter);
+		Console.print(f"{a[0].id} {b[0].id} {b[1].id} {counter.live}");
+		Pair p = Pair(b);
+		p.nodes[1] = Node(4, counter);
+		Pair q = p;
+		q.nodes[0] = a[1];
+		Console.print(f"{p.nodes[0].id} {p.nodes[1].id} {q.nodes[0].id} {counter.live}");
+		string[2][2] grid = [["a", "b"], ["c", "d"]];
+		grid[1][0] = "z";
+		var copy = grid;
+		copy[0] = ["x", "y"];
+		Console.print(f"{grid[0][0]}{grid[1][0]}{copy[0][1]}");
+		var closure = () => a[1].id;
+		a[0].id = 77;
+		Console.print(f"{closure()} {a[0].id}");
+	}
+	Console.print(f"{counter.live}");
+}
+""", ["1 3 2 3", "3 4 2 4", "azy", "2 77", "0"])
+
+    def test_a_generic_function_and_class_take_any_length(self):
+        self.prints("""
+@realtime T sum<T : number, N : Number>(T[N] values) {
+	T total = values[0];
+	for (i64 i = 1; i < values.length; i += 1) { total += values[i]; }
+	return total;
+}
+
+@realtime f32 all<N : Number>(f32[N] values) { f32 total = 0; for each in values { total += each; } return total; }
+
+T[N] doubled<T : number, N : Number>(T[N] values) {
+	T[N] made = values;
+	for (i64 i = 0; i < values.length; i += 1) { made[i] += values[i]; }
+	return made;
+}
+
+class Ring<T, N : Number> {
+	public T[N] slots;
+	i64 count = 0;
+	public Ring(T[N] first) { self.slots = first; }
+	public void push(T value) { self.slots[self.count % self.slots.length] = value; self.count += 1; }
+}
+
+void main() {
+	i32[3] a = [1, 2, 3];
+	f64[2] b = [1.5, 2.5];
+	f32[2] c = [1, 2];
+	Console.print(f"{sum(a)} {sum(b)} {all(c)} {doubled(a)[2]}");
+	var ring = Ring(a);
+	ring.push(9);
+	Console.print(f"{ring.slots[0]} {ring.slots.length}");
+}
+""", ["6 4 3 6", "9 3"])
+
+    def test_a_program_with_a_mistake_is_told_what_is_wrong(self):
+        self.reports("""const i32[64] ZIGZAG = [0, 1, 8, 16, 9, 2];
+const i32[2] PAIR = [1, 2];
+const i32[2] SWAPPED = [PAIR[1], PAIR[0]];
+const i32 FIRST = PAIR[0];
+const i32[1] INDIRECT = [FIRST];
+void a() { PAIR[1] = 5; }
+void b() { i32 x = PAIR[2]; }
+void c() { u8[2] small = [0, 0]; u8[4] big = small; }
+void d() { i32[0] none = []; }
+void e() { i32[2.5] half = [1, 2]; }
+void f() { i32[COUNT] n = [1, 2]; }
+void g() { i32[PAIR] n = [1, 2]; }
+void h() { i32[2] n = [1, 2]; Console.print(f"{n.size}"); }
+void i() { i32[2] n = 3; }
+void j() { Vector<i32> v = [1, 2]; i32[2] n = v; }
+void k() { i32[2] n = [1, 2]; Vector<i32> v = n; }
+@realtime i32 l(i64 at) { return PAIR[at]; }
+void m() { i32[i32] n = [1, 2]; }
+struct S { i32[2] v; }
+void n() { S x = S([1, 2, 3]); }
+void o() { S x = S([1, 2]); x.v[-1] = 1; }
+@realtime i32 p<N : Number>(i32[N] values) { return values[1]; }
+void main() {}
+""", ["Main.btrc:1:24: E0103: 6 elements given, 64 needed",
+      "Main.btrc:3:29: E0118: this constant is stored in the program, and this part of its value is only known when "
+      "the program runs",
+      "Main.btrc:5:26: E0118: this constant is stored in the program, and this part of its value is only known when "
+      "the program runs",
+      "Main.btrc:6:12: E0108: 'PAIR' is a constant, so it can't be assigned",
+      "Main.btrc:7:25: E0142: index 2 is out of range for length 2",
+      "Main.btrc:8:46: E0103: expected u8[4], found u8[2]",
+      "Main.btrc:9:15: E0102: a length is a whole number from 1, not 0",
+      "Main.btrc:10:15: E0102: a length is a whole number from 1, not 2.5",
+      "Main.btrc:11:16: E0102: unknown type 'COUNT'",
+      "Main.btrc:12:16: E0102: 'PAIR' isn't a constant that is set to a whole number, so it can't be a length",
+      "Main.btrc:13:50: E0101: 'i32[2]' has no member 'size'",
+      "Main.btrc:14:23: E0103: expected i32[2], found a number",
+      "Main.btrc:15:47: E0103: expected i32[2], found Vector<i32>",
+      "Main.btrc:16:47: E0103: expected Vector<i32>, found i32[2]",
+      "Main.btrc:17:38: E0136: '@raised' has effect 'throws', forbidden here (throws), in the body of "
+      "'@checkedIndex'",
+      "Main.btrc:18:15: E0102: 'i32[i32]' is no type: it takes a number, not i32",
+      "Main.btrc:20:20: E0103: 3 elements given, 2 needed",
+      "Main.btrc:21:33: E0142: index -1 is out of range for length 2",
+      "Main.btrc:22:59: E0136: '@raised' has effect 'throws', forbidden here (throws), in the body of "
+      "'@checkedIndex'"])
+
+
+if __name__ == "__main__":
+    unittest.main()

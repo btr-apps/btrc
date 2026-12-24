@@ -34,7 +34,7 @@ import os
 from . import bind_lazy, gen_btrd, interface as decls, jobs, layout, loader, ownership, reader, releases
 from .build import ENGINE
 from .lexer import NAMED, lex, location
-from .loader import split
+from .loader import TYPE, split
 from .queries import Untracked
 from .run import BuildError, Run
 from .scheduler import Job
@@ -177,7 +177,8 @@ class Stages(Run):
             if each["n"] and not (distinct_op or distinct_acc):
                 continue
             if interface["kind"] == "Variable":
-                variables[interface["name"]] = {"access": each["access"], "type": interface["result"]}
+                variables[interface["name"]] = {"access": each["access"], "type": interface["result"],
+                                                "length": interface.get("const_value")}
                 continue
             if interface["kind"] == "TypeName":
                 owner_name = interface["name"]
@@ -213,8 +214,11 @@ class Stages(Run):
         return {"functions": functions, "types": types, "variables": variables}
 
     def exported_types(self, path: str):
+        """What a module declares that a type can name: its types, and its constants that are a whole
+        number, which can be the length of one."""
         [sig] = yield [("signatures", path)]
-        return {word: {"access": t["access"]} for word, t in sig["types"].items()}
+        lengths = {word: each for word, each in sig["variables"].items() if each["length"] is not None}
+        return {**lengths, **{word: {"access": t["access"]} for word, t in sig["types"].items()}}
 
     def module_variables(self, path: str):
         [sig] = yield [("signatures", path)]
@@ -250,15 +254,15 @@ class Stages(Run):
                  "package": table["packages"][table["owner"][other]]} for (other, each), types in zip(found, seen)]
 
     def types(self, path: str):
-        """The types a module can name, each as [the file that declares it, its module]: its own,
-        and the ones that the modules it imports export."""
+        """The types a module can name, each as [the file that declares it, its module, None], and the
+        lengths, each with its number last: its own, and those that the modules it imports export."""
         scope, table, own = yield [("scope", path), ("table",), ("exported types", path)]
         others = yield [("exported types", other) for other in scope["visible"]]
         found = {}
         for other, declared in zip([*scope["visible"], path], [*others, own]):
             for word, type in declared.items():
                 if usable(table, path, other, type):
-                    found[word] = [other, table["modules"][other]]
+                    found[word] = [other, table["modules"][other], type.get("length")]
         return found
 
     def variables(self, path: str):
@@ -366,13 +370,17 @@ class Stages(Run):
             cvals = yield [("const value", table["names"][info["module"]], word) for word, info in variables.items()]
             variables = {word: ({**info, "const_value": val} if val is not None else info)
                          for (word, info), val in zip(variables.items(), cvals)}
-        if interface.get("static_fields") and variables:
-            soks = yield [("const init", table["names"][info["module"]], word) for word, info in variables.items()]
-            variables = {word: (info if ok else {**info, "static_ok": False})
-                         for (word, info), ok in zip(variables.items(), soks)}
+        # What is stored in the program before it runs: static fields, and a constant array. Another
+        # constant array that it reads is stored too, so only the others are asked about.
+        stored = "<" in (interface.get("result") or "") and interface["kind"] == "Variable"
+        asked = [word for word, info in variables.items() if interface.get("static_fields") or (
+            stored and "<" not in info["type"])]
+        oks = (yield [("const init", table["names"][variables[word]["module"]], word) for word in asked]) if asked else ()
+        variables.update((word, {**variables[word], "static_ok": False}) for word, ok in zip(asked, oks) if not ok)
         mentioned = {*mentions["TypeName"], split(declaration["owner"] or "")[0],
                      interface["name"] if interface.get("kind") == "TypeName" else None}
-        type_names = {word: full(visible, word) for word in sorted(filter(None, mentioned)) if word in visible}
+        type_names = {word: full(visible, word) for word in sorted(filter(None, mentioned)) if word in visible
+                      and (visible[word][2] is None or word in mentions.get(TYPE, ()))}
         # Every type the declaration can reach: the ones it names, the ones in the signatures of the
         # functions it calls, and the ones that the members of all those name in turn.
         own_word = split(declaration["owner"] or "")[0] or (
@@ -383,8 +391,9 @@ class Stages(Run):
                        and not interface.get("constructor") else {f[0] for f in interface["fields"] if "." not in f[0]}
                        if interface.get("kind") == "TypeName" else set())
         shapes, seen = {}, set()
-        wanted = named([*type_names.values(), *types, *(each for found in functions.values() for one in found
-                                                        for each in [*one["parameters"], one["result"]])])
+        used = [*type_names.values(), *types, *(each["type"] for each in variables.values())]
+        wanted = named([*used, *(each for found in functions.values() for one in found
+                                         for each in [*one["parameters"], one["result"]])])
         if "Prelude" in mentions:
             owner_index = table["owner"][path]
             allowed, own_prelude = set(table["implicit"][owner_index]), table["prelude"][owner_index]

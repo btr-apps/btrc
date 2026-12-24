@@ -12,6 +12,8 @@
 //! It is no type by itself. `Optional<i64>` is one: an instance of it, with `i64` as its type
 //! argument. A feature's signature can name `Optional<T>` with its own type parameter T wherever
 //! it can name a type. `T : category` allows only the types in that category as the type argument.
+//! `N : Number` is a type parameter that stands for a whole number instead of a type, as the length
+//! of `FixedArray<i32, 64>` is, and a feature's parameter of the type `Number<N>` takes that number.
 //!
 //! A language's files declare one `language`, its `node`s and `type`s, and its features. A target's
 //! file declares the `target`, and then a template for each of the language's types and irreducible
@@ -222,7 +224,8 @@ annotation void;
 /// with exactly one.
 ///
 /// A feature whose result is `Type<...>` is a way to write a type. It has no template, since each
-/// type has its own.
+/// type has its own. With `right`, the type written first is the outermost one, as `f32[2][3]` is two
+/// arrays of three.
 @on(feature) @takes(1, 2) @named(precedence) @words(right)
 annotation irreducible;
 
@@ -475,7 +478,10 @@ annotation declares;
 /// the name is looked up in that type, as `@memberOf(O)` does beside an `Optional<O> object`.
 /// A member of a type is also a member of every type that inherits from it. A field that is found
 /// in a type that the object's type extends is read from the object as that type.
-@on(Field, Function) @takes(1)
+///
+/// With a second name, as in `@memberOf(values, length)` on a field, the feature is what that name
+/// means for a type of the language, which has no fields of its own.
+@on(Field, Function) @takes(1, 2)
 annotation memberOf;
 
 /// The function is one of the type that this declaration's type extends. With @memberOf, it is
@@ -516,7 +522,8 @@ annotation variant;
 annotation virtual;
 
 /// A number that no program writes: how many values the program wrote for the named parameter
-/// that repeats, or how many UTF-8 bytes the named `String` has.
+/// that repeats, how many UTF-8 bytes the named `String` has, or how many elements the named
+/// expression has, whose type has that number as a type argument.
 @on(Number) @takes(1)
 annotation count;
 
@@ -651,7 +658,11 @@ annotation bounds;
 
 /// Marks a member wrapper that attaches a provably-safe fast-path replacement (`index`, `nonzero`,
 /// or `safeDiv`) to a checked function or operator, rewritten before effect verification.
-@on(feature) @takes(1) @words(index, nonzero, safeDiv)
+///
+/// On an irreducible expression that indexes a type with a length in it: `@proven(index, otherwise = name)`
+/// puts an index that isn't proven to be in range inside the reducible feature of that name, which takes
+/// the index and the length. An index that is never in range is an error.
+@on(feature) @takes(1) @named(otherwise) @words(index, nonzero, safeDiv)
 annotation proven;
 
 /// On a `type`: declares a type alias that resolves to the named type (including generic
@@ -700,8 +711,9 @@ annotation align;
 annotation mutating;
 
 /// Declares canonical POD byte `(size, align)` on a primitive type, or `(sizeMul, alignMul)`
-/// multipliers of the element type's size on a generic vector or matrix type.
-@on(type) @takes(2)
+/// multipliers of the element type's size on a generic vector or matrix type. With one value, a type
+/// parameter that is a number: that many elements, one after the other, aligned as one of them is.
+@on(type) @takes(1, 2)
 annotation layout;
 
 // A target.
