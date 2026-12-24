@@ -157,7 +157,7 @@ public class BigInt {
 	/// Zeroes all limbs of this `BigInt` with a sequentially consistent `Atomic<u64>` fence.
 	@noThrow public void wipe() {
 		try {
-			ConstantTime.wipeU32(self.limbs.memoryRange());
+			ConstantTime.wipe(self.limbs.memoryRange());
 		} catch (IError e) {
 			// Zero-allocation OOM fallback: if creating the `MemoryRange` view or atomic fence
 			// throws under memory exhaustion, still zero every limb directly in place.
@@ -456,8 +456,8 @@ public class BigInt {
 			ctx.powInto(value, power, width, value);
 			return ctx.fromMont(value);
 		} finally {
-			ConstantTime.wipeU64(power);
-			ConstantTime.wipeU64(value);
+			ConstantTime.wipe(power);
+			ConstantTime.wipe(value);
 		}
 	}
 
@@ -600,19 +600,19 @@ public class MontgomeryContext {
 	@inline @realtime MemoryRange<u64> one { get => self.r1Arr; }
 
 	~MontgomeryContext() {
-		ConstantTime.wipeU64WithFence(self.mArr, self.wipeFence);
-		ConstantTime.wipeU64WithFence(self.r1Arr, self.wipeFence);
-		ConstantTime.wipeU64WithFence(self.r2Arr, self.wipeFence);
-		ConstantTime.wipeU64WithFence(self.r3Arr, self.wipeFence);
+		ConstantTime.wipeWithFence(self.mArr, self.wipeFence);
+		ConstantTime.wipeWithFence(self.r1Arr, self.wipeFence);
+		ConstantTime.wipeWithFence(self.r2Arr, self.wipeFence);
+		ConstantTime.wipeWithFence(self.r3Arr, self.wipeFence);
 		self.wipeScratch();
 	}
 
 	/// Wipes the working memory.
 	@noThrow public void wipeScratch() {
-		ConstantTime.wipeU64WithFence(self.scratch, self.wipeFence);
-		ConstantTime.wipeU64WithFence(self.part, self.wipeFence);
-		ConstantTime.wipeU64WithFence(self.sumA, self.wipeFence);
-		ConstantTime.wipeU64WithFence(self.sumB, self.wipeFence);
+		ConstantTime.wipeWithFence(self.scratch, self.wipeFence);
+		ConstantTime.wipeWithFence(self.part, self.wipeFence);
+		ConstantTime.wipeWithFence(self.sumA, self.wipeFence);
+		ConstantTime.wipeWithFence(self.sumB, self.wipeFence);
 	}
 
 	/// `out = x mod m` in Montgomery form, for any `x` of at most `2 n` limbs.
@@ -658,7 +658,7 @@ public class MontgomeryContext {
 			}
 			out.copyFrom(acc);
 		} finally {
-			ConstantTime.wipeU64WithFence(work, self.wipeFence);
+			ConstantTime.wipeWithFence(work, self.wipeFence);
 		}
 	}
 
@@ -673,7 +673,7 @@ public class MontgomeryContext {
 			}
 		}
 		out.copyFrom(acc);
-		ConstantTime.wipeU64WithFence(acc, self.wipeFence);
+		ConstantTime.wipeWithFence(acc, self.wipeFence);
 	}
 
 	/// `out = a^(-1)` in Montgomery form for a prime modulus that is public, as `a^(m - 2)`; zero gives zero.
@@ -689,7 +689,7 @@ public class MontgomeryContext {
 			self.reduceInto(wide, out);
 			return out;
 		} finally {
-			ConstantTime.wipeU64WithFence(wide, self.wipeFence);
+			ConstantTime.wipeWithFence(wide, self.wipeFence);
 		}
 	}
 
@@ -698,7 +698,7 @@ public class MontgomeryContext {
 		MemoryRange<u64> out = MemoryRange.allocate<u64>(self.n);
 		self.leaveInto(mx, out);
 		BigInt made = BigInt.fromLimbs(out);
-		ConstantTime.wipeU64WithFence(out, self.wipeFence);
+		ConstantTime.wipeWithFence(out, self.wipeFence);
 		return made;
 	}
 

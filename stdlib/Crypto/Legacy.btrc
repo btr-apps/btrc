@@ -4,51 +4,31 @@
 //! adversaries, or new protocols. Use `SHA256`, `SHA512`, or `BLAKE2b` instead.
 
 import Library.Core.Bytes.{Bits, Bytes, Hex};
-import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
+
+/// What a digest of SHA-1 starts from (FIPS 180-4, 5.3.1).
+const u32[5] SHA1_START = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
 
 /// Legacy FIPS 180-4 SHA-1 digest (20 bytes). NON-CRYPTOGRAPHIC: collision attacks are practical.
 public class SHA1 implements IDigest {
-	private MemoryRange<u32> state;
-	private MemoryRange<u8> block;
-	private MemoryRange<u32> w;
-	private Atomic<u64> wipeFence;
-	private i64 blockLen = 0;
+	private u32[5] state = SHA1_START;
+	/// The words of a block's schedule. The first sixteen are the block itself, and bytes go straight into them.
+	private u32[80] schedule = [0; 80];
 	private u64 totalBytes = 0;
+	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	/// Creates a new legacy SHA-1 hasher.
-	public SHA1() {
-		self.state = MemoryRange.allocate<u32>(5);
-		self.block = MemoryRange.allocate<u8>(64);
-		self.w = MemoryRange.allocate<u32>(80);
-		self.wipeFence = Atomic<u64>(0);
-		self.reset();
-	}
+	public SHA1() {}
 
 	~SHA1() {
-		ConstantTime.wipeU32WithFence(self.state, self.wipeFence);
-		ConstantTime.wipeWithFence(self.block, self.wipeFence);
-		ConstantTime.wipeU32WithFence(self.w, self.wipeFence);
+		self.state = [0; 5];
+		self.schedule = [0; 80];
+		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
 	}
 
 	/// Resets this hasher to the SHA-1 IV.
 	@realtime public void reset() {
-		MemoryRange<u32> st = self.state;
-		for (i64 i = 0; i < st.length; i += 1) {
-			switch (i) {
-				case 0:
-					st[i] = 0x67452301;
-				case 1:
-					st[i] = 0xEFCDAB89;
-				case 2:
-					st[i] = 0x98BADCFE;
-				case 3:
-					st[i] = 0x10325476;
-				default:
-					st[i] = 0xC3D2E1F0;
-			}
-		}
-		self.blockLen = 0;
+		self.state = SHA1_START;
 		self.totalBytes = 0;
 	}
 
@@ -58,13 +38,9 @@ public class SHA1 implements IDigest {
 	/// SHA-1 block size in bytes (`64`).
 	@inline @realtime @range(min = 1) public i64 blockSize { get => 64; }
 
-	private void compress(MemoryRange<u8> src, i64 offset) {
-		MemoryRange<u32> w = self.w;
-		for (i64 i = 0; i < 16; i += 1) {
-			w[i] = Bytes.readU32BE(src, offset + i * 4);
-		}
+	private void compress() {
 		for (i64 i = 16; i < 80; i += 1) {
-			w[i] = Bits.rotl32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+			self.schedule[i] = Bits.rotl32(self.schedule[i - 3] ^ self.schedule[i - 8] ^ self.schedule[i - 14] ^ self.schedule[i - 16], 1);
 		}
 		u32 a = self.state[0];
 		u32 b = self.state[1];
@@ -87,7 +63,7 @@ public class SHA1 implements IDigest {
 				f = b ^ c ^ d;
 				k = 0xCA62C1D6;
 			}
-			u32 temp = Bits.rotl32(a, 5) + f + e + k + w[i];
+			u32 temp = Bits.rotl32(a, 5) + f + e + k + self.schedule[i];
 			e = d;
 			d = c;
 			c = Bits.rotl32(b, 30);
@@ -101,23 +77,37 @@ public class SHA1 implements IDigest {
 		self.state[4] += e;
 	}
 
-	/// Absorbs `data` into the SHA-1 state.
+	/// Puts a byte in its place in the block. The first byte of a word clears what the last block left there.
+	@inline private void put(i64 at, u8 byte) {
+		i64 word = (at >> 2) & 15;
+		u32 before = (at & 3) == 0 ? 0 : self.schedule[word];
+		self.schedule[word] = before | (u32(byte) << u32((3 - (at & 3)) * 8));
+	}
+
+	/// Absorbs `data` into the SHA-1 digest state.
 	public void update(MemoryRange<u8> data) {
-		i64 len = data.length;
-		if (len == 0) {
-			return;
-		}
-		self.totalBytes += u64(len);
+		i64 at = i64(self.totalBytes & 63);
+		self.totalBytes += u64(data.length);
 		i64 pos = 0;
-		while (pos < len) {
-			i64 take = Math.min(len - pos, 64 - self.blockLen);
-			self.block.copyRange(self.blockLen, data, pos, take);
-			self.blockLen += take;
-			pos += take;
-			if (self.blockLen == 64) {
-				self.compress(self.block, 0);
-				self.blockLen = 0;
+		while (at > 0 && pos < data.length) {
+			self.put(at, data[pos]);
+			pos += 1;
+			at = (at + 1) & 63;
+			if (at == 0) {
+				self.compress();
 			}
+		}
+		while (pos <= data.length - 64) {
+			for (i64 i = 0; i < 16; i += 1) {
+				self.schedule[i] = Bytes.readU32BE(data, pos + i * 4);
+			}
+			self.compress();
+			pos += 64;
+		}
+		while (pos < data.length) {
+			self.put(at, data[pos]);
+			pos += 1;
+			at += 1;
 		}
 	}
 
@@ -131,17 +121,20 @@ public class SHA1 implements IDigest {
 		if (out.length < 20) {
 			throw InvalidArgumentError("SHA1 output buffer must be at least 20 bytes");
 		}
-		u64 totalBits = self.totalBytes << 3;
-		self.block[self.blockLen] = 0x80;
-		self.blockLen += 1;
-		if (self.blockLen > 56) {
-			self.block.fillRange(0, self.blockLen, 64 - self.blockLen);
-			self.compress(self.block, 0);
-			self.blockLen = 0;
+		i64 at = i64(self.totalBytes & 63);
+		self.put(at, 0x80);
+		at += 1;
+		while (at != 56) {
+			if (at == 64) {
+				self.compress();
+				at = 0;
+			}
+			self.put(at, 0);
+			at += 1;
 		}
-		self.block.fillRange(0, self.blockLen, 56 - self.blockLen);
-		Bytes.writeU64BE(self.block, 56, totalBits);
-		self.compress(self.block, 0);
+		self.schedule[14] = u32(self.totalBytes >> 29);
+		self.schedule[15] = u32((self.totalBytes << 3) & 0xFFFFFFFF);
+		self.compress();
 		for (i64 i = 0; i < 5; i += 1) {
 			Bytes.writeU32BE(out, i * 4, self.state[i]);
 		}
@@ -190,49 +183,32 @@ const u32[64] MD5_K = [
 	0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391
 ];
 
+/// What a digest of MD5 starts from (RFC 1321, 3.3).
+const u32[4] MD5_START = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476];
+
 /// How far each step rotates: a row for each of the four rounds, whose steps take its numbers in turn (RFC 1321, 3.4).
 const u32[4][4] MD5_SHIFTS = [[7, 12, 17, 22], [5, 9, 14, 20], [4, 11, 16, 23], [6, 10, 15, 21]];
 
 /// Legacy RFC 1321 MD5 digest (16 bytes). NON-CRYPTOGRAPHIC: completely broken for security.
 public class MD5 implements IDigest {
-	private MemoryRange<u32> state;
-	private MemoryRange<u8> block;
-	private MemoryRange<u32> m;
-	private Atomic<u64> wipeFence;
-	private i64 blockLen = 0;
+	private u32[4] state = MD5_START;
+	/// The block. Bytes go straight into its words, the first byte the lowest.
+	private u32[16] schedule = [0; 16];
 	private u64 totalBytes = 0;
+	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	/// Creates a new legacy MD5 hasher.
-	public MD5() {
-		self.state = MemoryRange.allocate<u32>(4);
-		self.block = MemoryRange.allocate<u8>(64);
-		self.m = MemoryRange.allocate<u32>(16);
-		self.wipeFence = Atomic<u64>(0);
-		self.reset();
-	}
+	public MD5() {}
 
 	~MD5() {
-		ConstantTime.wipeU32WithFence(self.state, self.wipeFence);
-		ConstantTime.wipeWithFence(self.block, self.wipeFence);
-		ConstantTime.wipeU32WithFence(self.m, self.wipeFence);
+		self.state = [0; 4];
+		self.schedule = [0; 16];
+		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
 	}
 
 	/// Resets this hasher to the MD5 IV.
 	@realtime public void reset() {
-		MemoryRange<u32> st = self.state;
-		for (i64 i = 0; i < st.length; i += 1) {
-			switch (i) {
-				case 0:
-					st[i] = 0x67452301;
-				case 1:
-					st[i] = 0xefcdab89;
-				case 2:
-					st[i] = 0x98badcfe;
-				default:
-					st[i] = 0x10325476;
-			}
-		}
-		self.blockLen = 0;
+		self.state = MD5_START;
 		self.totalBytes = 0;
 	}
 
@@ -242,11 +218,7 @@ public class MD5 implements IDigest {
 	/// MD5 block size in bytes (`64`).
 	@inline @realtime @range(min = 1) public i64 blockSize { get => 64; }
 
-	private void compress(MemoryRange<u8> src, i64 offset) {
-		MemoryRange<u32> m = self.m;
-		for (i64 i = 0; i < 16; i += 1) {
-			m[i] = Bytes.readU32LE(src, offset + i * 4);
-		}
+	private void compress() {
 		u32 a = self.state[0];
 		u32 b = self.state[1];
 		u32 c = self.state[2];
@@ -274,7 +246,7 @@ public class MD5 implements IDigest {
 			}
 			u32 nextD = c;
 			c = b;
-			b += Bits.rotl32(a + f + MD5_K[i] + m[g], shift);
+			b += Bits.rotl32(a + f + MD5_K[i] + self.schedule[g], shift);
 			a = d;
 			d = nextD;
 		}
@@ -284,23 +256,37 @@ public class MD5 implements IDigest {
 		self.state[3] += d;
 	}
 
-	/// Absorbs `data` into the MD5 state.
+	/// Puts a byte in its place in the block. The first byte of a word clears what the last block left there.
+	@inline private void put(i64 at, u8 byte) {
+		i64 word = (at >> 2) & 15;
+		u32 before = (at & 3) == 0 ? 0 : self.schedule[word];
+		self.schedule[word] = before | (u32(byte) << u32((at & 3) * 8));
+	}
+
+	/// Absorbs `data` into the MD5 digest state.
 	public void update(MemoryRange<u8> data) {
-		i64 len = data.length;
-		if (len == 0) {
-			return;
-		}
-		self.totalBytes += u64(len);
+		i64 at = i64(self.totalBytes & 63);
+		self.totalBytes += u64(data.length);
 		i64 pos = 0;
-		while (pos < len) {
-			i64 take = Math.min(len - pos, 64 - self.blockLen);
-			self.block.copyRange(self.blockLen, data, pos, take);
-			self.blockLen += take;
-			pos += take;
-			if (self.blockLen == 64) {
-				self.compress(self.block, 0);
-				self.blockLen = 0;
+		while (at > 0 && pos < data.length) {
+			self.put(at, data[pos]);
+			pos += 1;
+			at = (at + 1) & 63;
+			if (at == 0) {
+				self.compress();
 			}
+		}
+		while (pos <= data.length - 64) {
+			for (i64 i = 0; i < 16; i += 1) {
+				self.schedule[i] = Bytes.readU32LE(data, pos + i * 4);
+			}
+			self.compress();
+			pos += 64;
+		}
+		while (pos < data.length) {
+			self.put(at, data[pos]);
+			pos += 1;
+			at += 1;
 		}
 	}
 
@@ -314,17 +300,20 @@ public class MD5 implements IDigest {
 		if (out.length < 16) {
 			throw InvalidArgumentError("MD5 output buffer must be at least 16 bytes");
 		}
-		u64 totalBits = self.totalBytes << 3;
-		self.block[self.blockLen] = 0x80;
-		self.blockLen += 1;
-		if (self.blockLen > 56) {
-			self.block.fillRange(0, self.blockLen, 64 - self.blockLen);
-			self.compress(self.block, 0);
-			self.blockLen = 0;
+		i64 at = i64(self.totalBytes & 63);
+		self.put(at, 0x80);
+		at += 1;
+		while (at != 56) {
+			if (at == 64) {
+				self.compress();
+				at = 0;
+			}
+			self.put(at, 0);
+			at += 1;
 		}
-		self.block.fillRange(0, self.blockLen, 56 - self.blockLen);
-		Bytes.writeU64LE(self.block, 56, totalBits);
-		self.compress(self.block, 0);
+		self.schedule[14] = u32((self.totalBytes << 3) & 0xFFFFFFFF);
+		self.schedule[15] = u32(self.totalBytes >> 29);
+		self.compress();
 		for (i64 i = 0; i < 4; i += 1) {
 			Bytes.writeU32LE(out, i * 4, self.state[i]);
 		}

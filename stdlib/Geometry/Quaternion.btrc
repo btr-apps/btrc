@@ -1,0 +1,154 @@
+//! Quaternion: a rotation in three dimensions, in `f32`.
+//! ```btrc
+//! import Library.Geometry.Quaternion;
+//!
+//! void main() {
+//! 	Quaternion quarter = Quaternion.fromAxisAngle(f32x3(0.0, 1.0, 0.0), f32(Math.pi() * 0.5));
+//! 	f32x3 turned = quarter.rotate(f32x3(1.0, 0.0, 0.0));
+//! 	Console.print(Math.absFloat(f64(turned.z) + 1.0) < 1.0e-4); // => true
+//! }
+//! ```
+
+import Library.Geometry.Vectors;
+
+/// A quaternion or axis shorter than the root of this has no direction.
+const f64 QUATERNION_EPSILON = 1.0e-12;
+
+/// A rotation. Every one that is made has the length 1. Numbers that aren't finite, and those that are all 0, give the
+/// identity, which rotates nothing.
+public struct Quaternion implements IFormattable {
+	/// The three parts of the axis and `w`.
+	public f32x4 xyzw;
+
+	@realtime public Quaternion(f32 x = 0.0, f32 y = 0.0, f32 z = 0.0, f32 w = 1.0) {
+		self.xyzw = Quaternion.normalize(f32x4(x, y, z, w));
+	}
+
+	@realtime private static f32x4 normalize(f32x4 q) {
+		f64 squares = f64(q.x) * f64(q.x) + f64(q.y) * f64(q.y) + f64(q.z) * f64(q.z) + f64(q.w) * f64(q.w);
+		if (!Math.isFinite(squares) || squares <= QUATERNION_EPSILON) {
+			return f32x4(0.0, 0.0, 0.0, 1.0);
+		}
+		return q * f32(1.0 / Math.sqrt(squares));
+	}
+
+	/// The rotation that changes nothing.
+	@inline @realtime public static Quaternion identity() {
+		return Quaternion(0.0, 0.0, 0.0, 1.0);
+	}
+
+	/// The rotation with the parts of `v`.
+	@inline @realtime public static Quaternion fromVec4(f32x4 v) {
+		return Quaternion(v.x, v.y, v.z, v.w);
+	}
+
+	/// The rotation by `angleRadians` around `axis`, or the identity if the axis has no direction.
+	@realtime public static Quaternion fromAxisAngle(f32x3 axis, f32 angleRadians) {
+		f64 squares = f64(axis.x) * f64(axis.x) + f64(axis.y) * f64(axis.y) + f64(axis.z) * f64(axis.z);
+		if (!Math.isFinite(f64(angleRadians)) || !Math.isFinite(squares) || squares <= QUATERNION_EPSILON) {
+			return Quaternion.identity();
+		}
+		f64 half = f64(angleRadians) * 0.5;
+		f32x3 part = axis * f32(1.0 / Math.sqrt(squares)) * f32(Math.sin(half));
+		return Quaternion(part.x, part.y, part.z, f32(Math.cos(half)));
+	}
+
+	/// The rotation around x, then y, then z, each by an angle in radians, or the identity if one isn't finite.
+	@realtime public static Quaternion fromEuler(f32 pitchX, f32 yawY, f32 rollZ) {
+		if (!Math.isFinite(f64(pitchX)) || !Math.isFinite(f64(yawY)) || !Math.isFinite(f64(rollZ))) {
+			return Quaternion.identity();
+		}
+		f64 sx = Math.sin(f64(pitchX) * 0.5);
+		f64 cx = Math.cos(f64(pitchX) * 0.5);
+		f64 sy = Math.sin(f64(yawY) * 0.5);
+		f64 cy = Math.cos(f64(yawY) * 0.5);
+		f64 sz = Math.sin(f64(rollZ) * 0.5);
+		f64 cz = Math.cos(f64(rollZ) * 0.5);
+		return Quaternion(f32(sx * cy * cz - cx * sy * sz), f32(cx * sy * cz + sx * cy * sz), f32(cx * cy * sz - sx * sy * cz), f32(cx * cy * cz + sx * sy * sz));
+	}
+
+	@inline @realtime public f32 x { get => self.xyzw.x; }
+	@inline @realtime public f32 y { get => self.xyzw.y; }
+	@inline @realtime public f32 z { get => self.xyzw.z; }
+	@inline @realtime public f32 w { get => self.xyzw.w; }
+	@inline @realtime public f32 length { get => length(self.xyzw); }
+
+	@inline @realtime public f32 dotWith(Quaternion other) {
+		return dot(self.xyzw, other.xyzw);
+	}
+
+	/// The rotation by `other` and then by this one.
+	@realtime public Quaternion operator *(Quaternion other) {
+		f32x4 a = self.xyzw;
+		f32x4 b = other.xyzw;
+		return Quaternion(a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x, a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z);
+	}
+
+	/// The rotation as `Quaternion(x, y, z, w)`.
+	public string toString() {
+		return f"Quaternion({self.x}, {self.y}, {self.z}, {self.w})";
+	}
+
+	/// The rotation back.
+	@inline @realtime public Quaternion conjugate() {
+		return Quaternion(-self.xyzw.x, -self.xyzw.y, -self.xyzw.z, self.xyzw.w);
+	}
+
+	/// The same rotation with the length 1, after an assignment to `xyzw`.
+	@inline @realtime public Quaternion normalized() {
+		return Quaternion.fromVec4(self.xyzw);
+	}
+
+	/// Rotates `v`. One that isn't finite gives 0.
+	@inline @realtime public f32x3 rotate(f32x3 v) {
+		if (!isFiniteVec3(v)) {
+			return f32x3(0.0, 0.0, 0.0);
+		}
+		f32x3 axis = self.xyzw.xyz;
+		f32x3 t = cross(axis, v) * f32(2.0);
+		return v + t * self.xyzw.w + cross(axis, t);
+	}
+
+	/// The rotation as a matrix, column by column.
+	@realtime public f32x4x4 toMat4() {
+		f32x4 u = self.xyzw;
+		f32 x2 = u.x + u.x;
+		f32 y2 = u.y + u.y;
+		f32 z2 = u.z + u.z;
+		f32 xx = u.x * x2;
+		f32 yy = u.y * y2;
+		f32 zz = u.z * z2;
+		f32 xy = u.x * y2;
+		f32 xz = u.x * z2;
+		f32 yz = u.y * z2;
+		f32 wx = u.w * x2;
+		f32 wy = u.w * y2;
+		f32 wz = u.w * z2;
+		return f32x4x4(f32x4(f32(1.0) - (yy + zz), xy + wz, xz - wy, 0.0), f32x4(xy - wz, f32(1.0) - (xx + zz), yz + wx, 0.0), f32x4(xz + wy, yz - wx, f32(1.0) - (xx + yy), 0.0), f32x4(0.0, 0.0, 0.0, 1.0));
+	}
+
+	/// The rotation that is `t` of the way from `a` to `b`, the short way around: 0 is `a`, 1 is `b`.
+	@realtime public static Quaternion slerp(Quaternion a, Quaternion b, f32 t) {
+		f64 alpha = Math.isFinite(f64(t)) ? Math.clamp(f64(t), 0.0, 1.0) : 0.0;
+		f32x4 qa = a.xyzw;
+		f32x4 qb = b.xyzw;
+		f64 cosTheta = f64(dot(qa, qb));
+		if (cosTheta < 0.0) {
+			qb = -qb;
+			cosTheta = -cosTheta;
+		}
+		if (cosTheta > 0.9995) {
+			f32 w0 = f32(1.0 - alpha);
+			f32 w1 = f32(alpha);
+			return Quaternion.fromVec4(qa * w0 + qb * w1);
+		}
+		f64 theta = Math.acos(Math.clamp(cosTheta, -1.0, 1.0));
+		f64 sinTheta = Math.sin(theta);
+		if (Math.absFloat(sinTheta) <= QUATERNION_EPSILON) {
+			return a.normalized();
+		}
+		f32 s0 = f32(Math.sin((1.0 - alpha) * theta) / sinTheta);
+		f32 s1 = f32(Math.sin(alpha * theta) / sinTheta);
+		return Quaternion.fromVec4(qa * s0 + qb * s1);
+	}
+}

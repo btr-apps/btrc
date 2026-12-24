@@ -1,0 +1,81 @@
+//! ByteStream: bytes that are read and written in order, and what every stream can do with its `read` and `write`.
+
+import Library.Core.Bytes.ByteWriter;
+import Library.Core.Error;
+import Library.Core.MemoryRange;
+import Library.Core.String;
+
+const i64 STREAM_READ_CHUNK = 16384;
+
+/// Bytes that come and go in order: a file, a pipe, a terminal or a connection. What takes one of these works with all of them.
+public interface IByteStream {
+	/// Reads up to `buffer.length` bytes and returns how many, or 0 at the end.
+	i64 read(MemoryRange<u8> buffer);
+
+	/// Writes as much of `data` as there is room for, and at least one byte of it. Returns how many.
+	i64 write(MemoryRange<u8> data);
+
+	/// Writes every byte of `data`.
+	void writeAll(MemoryRange<u8> data);
+
+	/// Whether the stream has been closed.
+	@realtime bool isClosed { get; }
+
+	/// Closes the stream. Safe to call more than once.
+	@closes @noThrow void close();
+}
+
+/// A stream that says how to read and write, and has the rest from here.
+public abstract class ByteStream implements IByteStream {
+	/// Reads up to `buffer.length` bytes and returns how many, or 0 at the end.
+	public abstract i64 read(MemoryRange<u8> buffer);
+
+	/// Writes as much of `data` as there is room for, and at least one byte of it. Returns how many.
+	public abstract i64 write(MemoryRange<u8> data);
+
+	/// Writes every byte of `data`. Each time the stream takes only a part, the rest needs a new view, which allocates.
+	public void writeAll(MemoryRange<u8> data) {
+		i64 done = 0;
+		while (done < data.length) {
+			i64 count = self.write(done == 0 ? data : data.sliceFrom(done));
+			if (count <= 0) {
+				throw PlatformError("ByteStream.writeAll", kind = ErrorKind.BrokenPipe, detail = "the stream takes no more bytes");
+			}
+			done += count;
+		}
+	}
+
+	/// Writes `text` as UTF-8.
+	public void writeText(string text) {
+		self.writeAll(text.toBytes());
+	}
+
+	/// Reads the next `count` bytes. If the stream ends before that, it's an error, and the bytes that had come are lost.
+	public MemoryRange<u8> readExact(i64 count) {
+		if (count < 0) {
+			throw InvalidArgumentError("readExact needs a count of zero or more");
+		}
+		MemoryRange<u8> made = MemoryRange.allocate<u8>(count);
+		i64 have = 0;
+		while (have < count) {
+			i64 got = self.read(have == 0 ? made : made.sliceFrom(have));
+			if (got <= 0) {
+				throw PlatformError("ByteStream.readExact", kind = ErrorKind.BrokenPipe, detail = f"the stream ended after {have} of {count} bytes");
+			}
+			have += got;
+		}
+		return made;
+	}
+
+	/// Reads everything up to the end.
+	public MemoryRange<u8> readAll() {
+		ByteWriter all = ByteWriter();
+		MemoryRange<u8> chunk = MemoryRange.allocate<u8>(STREAM_READ_CHUNK);
+		i64 got = self.read(chunk);
+		while (got > 0) {
+			all.writeBytes(chunk.slice(0, got));
+			got = self.read(chunk);
+		}
+		return all.toMemoryRange();
+	}
+}
