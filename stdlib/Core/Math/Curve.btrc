@@ -43,7 +43,7 @@ public struct CurvePoint {
 	public f64 y;
 	public CurveShape shape;
 
-	@inline @noThrow @realtime public CurvePoint(f64 x, f64 y, CurveShape shape = CurveShape.Linear) {
+	@noThrow @realtime public CurvePoint(f64 x, f64 y, CurveShape shape = CurveShape.Linear) {
 		self.x = x;
 		self.y = y;
 		self.shape = shape;
@@ -121,7 +121,8 @@ public class Curve {
 	/// The curve through `points`, with the same shape everywhere. Throws `InvalidArgumentError` as `of` does.
 	public static Curve through(Vector<(f64, f64)> points, CurveShape shape = CurveShape.Smooth) {
 		Vector<CurvePoint> shaped = Vector<CurvePoint>(points.length);
-		for (x, y) in points {
+		for point in points {
+			var (x, y) = point;
 			shaped.push(CurvePoint(x, y, shape));
 		}
 		return Curve.of(shaped);
@@ -271,11 +272,15 @@ public class Curve {
 		i64 segment = self.isBezier ? 0 : self.guess(from);
 		for (i64 i = 0; i < out.length; i += 1) {
 			f64 x = from + f64(i) * step;
+			f64 y = 0.0;
 			if (self.isBezier) {
-				out[i] = T(self.bezierAt(x));
+				y = self.bezierAt(x);
 			} else {
 				segment = self.segmentNear(segment, x);
-				out[i] = T(self.valueIn(segment, x));
+				y = self.valueIn(segment, x);
+			}
+			if (i < out.length) {
+				out[i] = T(y);
 			}
 		}
 	}
@@ -285,18 +290,24 @@ public class Curve {
 		return segment >= 0 && segment < all.length ? all[segment].valueFor(x) : 0.0;
 	}
 
+	/// Where segment `i` starts. Where there is none it isn't a number, so that every comparison with it is false.
+	@inline @realtime private f64 startOf(i64 i) {
+		MemoryRange<CurveSegment> all = self.segments;
+		return i >= 0 && i < all.length ? all[i].x : Math.nan();
+	}
+
 	/// The segment that `x` is in or close to.
 	@realtime private i64 guess(f64 x) {
-		MemoryRange<CurveSegment> all = self.segments;
-		if (self.pointsPerX > 0.0 && all.length > 0) {
-			f64 place = (x - all[0].x) * self.pointsPerX;
-			return place > 0.0 ? i64(Math.min(place, f64(all.length - 1))) : 0;
+		i64 count = self.segments.length;
+		if (self.pointsPerX > 0.0) {
+			f64 place = (x - self.startOf(0)) * self.pointsPerX;
+			return place > 0.0 ? i64(Math.min(place, f64(count - 1))) : 0;
 		}
 		i64 low = 0;
-		i64 high = all.length;
+		i64 high = count;
 		while (high - low > 1) {
 			i64 middle = low + (high - low) / 2;
-			if (middle >= 0 && middle < all.length && all[middle].x <= x) {
+			if (self.startOf(middle) <= x) {
 				low = middle;
 			} else {
 				high = middle;
@@ -307,12 +318,11 @@ public class Curve {
 
 	/// The segment that `x` is in: the last one that starts at or before it. It looks from segment `start` on, in both directions.
 	@realtime private i64 segmentNear(i64 start, f64 x) {
-		MemoryRange<CurveSegment> all = self.segments;
 		i64 i = start;
-		while (i + 1 >= 0 && i + 1 < all.length && all[i + 1].x <= x) {
+		while (self.startOf(i + 1) <= x) {
 			i += 1;
 		}
-		while (i > 0 && i < all.length && all[i].x > x) {
+		while (i > 0 && self.startOf(i) > x) {
 			i -= 1;
 		}
 		return i;
@@ -322,13 +332,14 @@ public class Curve {
 	/// that is left whenever that would leave it.
 	@realtime private f64 bezierAt(f64 x) {
 		MemoryRange<CurveSegment> axes = self.segments;
-		if (!(x > 0.0) || axes.length < 2) {
+		if (axes.length < 2) {
 			return 0.0;
 		}
-		if (x >= 1.0) {
-			return 1.0;
-		}
 		CurveSegment along = axes[0];
+		CurveSegment up = axes[1];
+		if (!(x > 0.0) || x >= 1.0) {
+			return x >= 1.0 ? 1.0 : 0.0;
+		}
 		f64 low = 0.0;
 		f64 high = 1.0;
 		f64 t = x;
@@ -346,6 +357,6 @@ public class Curve {
 			f64 next = slope > 0.0 ? t - miss / slope : low;
 			t = next > low && next < high ? next : 0.5 * (low + high);
 		}
-		return axes[1].valueAt(t);
+		return up.valueAt(t);
 	}
 }
