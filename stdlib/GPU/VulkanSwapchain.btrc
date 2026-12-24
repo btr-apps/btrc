@@ -557,8 +557,12 @@ class VulkanSwapchainState {
 		if (self.surface == 0) {
 			self.dropOffscreen();
 		} else {
-			self.submits.waitIdle();
-			vkDeviceWaitIdle(self.gpu.device);
+			try {
+				self.submits.waitIdle();
+				vkDeviceWaitIdle(self.gpu.device);
+			} catch (IError lost) {
+				// A lost device has no work left that uses the images, and they have to go before the device.
+			}
 			self.dropChain();
 		}
 		for s in self.ring {
