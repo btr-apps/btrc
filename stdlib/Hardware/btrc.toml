@@ -74,6 +74,10 @@ os = ["linux"]
 modules = ["Backends/HidrawTransport.btrc", "Backends/LinuxUsbBulkOps.btrc", "Backends/LinuxUsbTransport.btrc"]
 
 [[platform.modules]]
+os = ["linux", "android"]
+modules = ["Backends/KernelDevices.btrc"]
+
+[[platform.modules]]
 os = ["windows"]
 modules = ["Backends/WinHidTransport.btrc", "Backends/WinUsbTransport.btrc"]
 
@@ -454,6 +458,7 @@ symbols = [
 	"O_NONBLOCK",
 	"EAGAIN",
 	"EWOULDBLOCK",
+	"ETIMEDOUT",
 	"HIDIOCGRDESCSIZE",
 	"HIDIOCGRDESC",
 	"HIDIOCGRAWINFO",
@@ -751,6 +756,7 @@ symbols = [
 	"O_NONBLOCK",
 	"EAGAIN",
 	"EWOULDBLOCK",
+	"ETIMEDOUT",
 	"HIDIOCGRDESCSIZE",
 	"HIDIOCGRDESC",
 	"HIDIOCGRAWINFO",

@@ -1,0 +1,62 @@
+//! Linux kernel device conventions shared by the Linux and Android hidraw and usbfs transports.
+
+import Library.Hardware.Hid;
+import Library.Hardware.Usb;
+
+/// Largest report hidraw accepts in one feature request.
+const i64 HIDRAW_MAX_REPORT_BYTES = 4096;
+
+const u64 IOC_WRITE = 1;
+const u64 IOC_READ = 2;
+const u64 HIDRAW_IOC_TYPE = 0x48;
+
+/// Encodes `_IOC(direction, 'H', number, length)`, which `linux/hidraw.h` offers only as macros that take a length.
+u64 hidrawRequest(u64 direction, u64 number, i64 length) {
+	return (direction << 30) | (u64(length) << 16) | (HIDRAW_IOC_TYPE << 8) | number;
+}
+
+/// `HIDIOCGRAWNAME(length)`.
+u64 hidrawNameRequest(i64 length) {
+	return hidrawRequest(IOC_READ, 0x04, length);
+}
+
+/// `HIDIOCSFEATURE(length)`.
+u64 hidrawSetFeatureRequest(i64 length) {
+	return hidrawRequest(IOC_WRITE | IOC_READ, 0x06, length);
+}
+
+/// `HIDIOCGFEATURE(length)`.
+u64 hidrawGetFeatureRequest(i64 length) {
+	return hidrawRequest(IOC_WRITE | IOC_READ, 0x07, length);
+}
+
+/// Prefixes `payload` with its report ID, as hidraw expects for numbered and unnumbered reports alike.
+MemoryRange<u8> frameFeatureReport(u8 reportId, MemoryRange<u8> payload) {
+	if (payload.length >= HIDRAW_MAX_REPORT_BYTES) {
+		throw InvalidArgumentError(f"feature report payload of {payload.length} bytes exceeds the hidraw limit");
+	}
+	MemoryRange<u8> framed = MemoryRange.allocate<u8>(payload.length + 1);
+	framed[0] = reportId;
+	framed.copyRange(1, payload, 0, payload.length);
+	return framed;
+}
+
+/// Copies the payload out of a feature report of `length` bytes, or returns `null` when only the ID came back.
+MemoryRange<u8>? unframeFeatureReport(MemoryRange<u8> framed, i64 length) {
+	if (length <= 1) {
+		return null;
+	}
+	MemoryRange<u8> payload = MemoryRange.allocate<u8>(length - 1);
+	payload.copyRange(0, framed, 1, payload.length);
+	return payload;
+}
+
+string threeDigits(u8 value) {
+	i64 v = i64(value);
+	return v < 10 ? f"00{v}" : v < 100 ? f"0{v}" : f"{v}";
+}
+
+/// The usbfs node of a device, `/dev/bus/usb/BBB/DDD`.
+string usbfsNodePath(u8 busNumber, u8 deviceAddress) {
+	return f"/dev/bus/usb/{threeDigits(busNumber)}/{threeDigits(deviceAddress)}";
+}

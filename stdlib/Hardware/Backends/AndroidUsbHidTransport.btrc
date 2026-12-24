@@ -3,33 +3,17 @@
 //! Operates directly on the file descriptor granted by Android `UsbManager` / `UsbDeviceConnection.getFileDescriptor()`
 //! (passed via `fromFileDescriptor`), or opens accessible `/dev/hidraw*` / `/dev/bus/usb/BBB/DDD` nodes when permitted.
 
+import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.CodecOps;
 import Library.Hardware.Backends.AndroidUsbBulkOps;
 import Library.Hardware.Backends.HardwareTypes;
+import Library.Hardware.Backends.KernelDevices;
 import Library.Hardware.Backends.RawAndroidHw;
 import Library.Hardware.Hid;
+import Library.Hardware.PacketHeaders;
 import Library.Hardware.Usb;
 
-const i64 ANDROID_HID_MAX_REPORT_BYTES = 4096;
-const u32 ANDROID_USB_DEFAULT_TIMEOUT_MS = 1000;
-const u64 ANDROID_IOC_WRITE = 1;
-const u64 ANDROID_IOC_READ = 2;
-const u64 ANDROID_HIDRAW_IOC_TYPE = 0x48;
-
-u64 androidIoc(u64 dir, u64 iocType, u64 nr, u64 size) {
-	return (dir << 30) | (size << 16) | (iocType << 8) | nr;
-}
-
-string formatAndroidUsbDigits(u8 value) {
-	i64 v = i64(value);
-	if (v < 10) {
-		return f"00{v}";
-	}
-	if (v < 100) {
-		return f"0{v}";
-	}
-	return f"{v}";
-}
+const i64 DESCRIPTOR_CHUNK_BYTES = 4096;
 
 /// Android NDK HID transport over an inherited/opened hidraw file descriptor (`IHidTransport`).
 public class AndroidHidTransport implements IHidTransport {
@@ -40,6 +24,10 @@ public class AndroidHidTransport implements IHidTransport {
 	AndroidHidTransport(i32 fd, bool ownsFd) {
 		self.fd = fd;
 		self.ownsFd = ownsFd;
+	}
+
+	~AndroidHidTransport() {
+		self.closeTransport();
 	}
 
 	/// Wraps an existing Android HID file descriptor granted by the host Activity/service.
@@ -65,26 +53,20 @@ public class AndroidHidTransport implements IHidTransport {
 
 	public MemoryRange<u8> readDescriptor() {
 		i32 fd = self.requireFd();
-		MemoryRange<u8> szRaw = MemoryRange.allocate<u8>(4);
-		ioctl(fd, u32(HIDIOCGRDESCSIZE()), szRaw);
-		u32 descSize = CodecOps.readU32LE(szRaw, 0);
-		i64 descStructSize = HidrawReportDesc.byteSize();
-		i64 maxValBytes = descStructSize > 4 ? (descStructSize - 4) : ANDROID_HID_MAX_REPORT_BYTES;
-		if (descSize == 0 || i64(descSize) > maxValBytes) {
-			return MemoryRange.allocate<u8>(0);
-		}
-		MemoryRange<u8> rawDesc = MemoryRange.allocate<u8>(descStructSize);
-		CodecOps.writeU32LE(rawDesc, 0, descSize);
-		ioctl(fd, u32(HIDIOCGRDESC()), rawDesc);
-		i64 take = Math.min(i64(descSize), maxValBytes);
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(take);
-		out.copyRange(0, rawDesc, 4, take);
-		return out;
+		MemoryRange<u8> size = MemoryRange.allocate<u8>(4);
+		ioctl(fd, u32(HIDIOCGRDESCSIZE()), size);
+		// `struct hidraw_report_descriptor` is the size followed by room for the longest descriptor.
+		MemoryRange<u8> raw = MemoryRange.allocate<u8>(HidrawReportDesc.byteSize());
+		raw.copyRange(0, size, 0, size.length);
+		ioctl(fd, u32(HIDIOCGRDESC()), raw);
+		MemoryRange<u8> descriptor = MemoryRange.allocate<u8>(i64(CodecOps.readU32LE(size, 0)));
+		descriptor.copyRange(0, raw, size.length, descriptor.length);
+		return descriptor;
 	}
 
 	public MemoryRange<u8>? readReport() {
 		i32 fd = self.requireFd();
-		MemoryRange<u8> buf = MemoryRange.allocate<u8>(ANDROID_HID_MAX_REPORT_BYTES);
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(HIDRAW_MAX_REPORT_BYTES);
 		try {
 			i64 got = read(fd, buf);
 			if (got <= 0) {
@@ -94,7 +76,7 @@ public class AndroidHidTransport implements IHidTransport {
 			out.copyRange(0, buf, 0, got);
 			return out;
 		} catch (PlatformError e) {
-			if (i64(e.code) == EAGAIN() || i64(e.code) == EWOULDBLOCK()) {
+			if (i64(e.code) == EAGAIN() || i64(e.code) == EWOULDBLOCK() || i64(e.code) == ETIMEDOUT()) {
 				return null;
 			}
 			throw e;
@@ -111,33 +93,17 @@ public class AndroidHidTransport implements IHidTransport {
 
 	public void sendFeatureReport(u8 reportId, MemoryRange<u8> payload) {
 		i32 fd = self.requireFd();
-		i64 total = payload.length + 1;
-		if (total > ANDROID_HID_MAX_REPORT_BYTES) {
-			throw InvalidArgumentError("AndroidHidTransport.sendFeatureReport: payload exceeds HID max report length");
-		}
-		MemoryRange<u8> framed = MemoryRange.allocate<u8>(total);
-		framed[0] = reportId;
-		if (!payload.isEmpty) {
-			framed.copyRange(1, payload, 0, payload.length);
-		}
-		ioctl(fd, u32(androidIoc(ANDROID_IOC_WRITE | ANDROID_IOC_READ, ANDROID_HIDRAW_IOC_TYPE, 0x06, u64(total))), framed);
+		MemoryRange<u8> framed = frameFeatureReport(reportId, payload);
+		ioctl(fd, u32(hidrawSetFeatureRequest(framed.length)), framed);
 	}
 
 	public MemoryRange<u8>? getFeatureReport(u8 reportId) {
 		i32 fd = self.requireFd();
-		i64 cap = ANDROID_HID_MAX_REPORT_BYTES;
-		MemoryRange<u8> buf = MemoryRange.allocate<u8>(cap);
-		buf[0] = reportId;
+		MemoryRange<u8> framed = MemoryRange.allocate<u8>(HIDRAW_MAX_REPORT_BYTES);
+		framed[0] = reportId;
 		try {
-			i32 got = ioctl(fd, u32(androidIoc(ANDROID_IOC_WRITE | ANDROID_IOC_READ, ANDROID_HIDRAW_IOC_TYPE, 0x07, u64(cap))), buf);
-			if (got <= 0) {
-				return null;
-			}
-			i64 take = Math.min(i64(got), cap);
-			MemoryRange<u8> out = MemoryRange.allocate<u8>(take);
-			out.copyRange(0, buf, 0, take);
-			return out;
-		} catch (PlatformError ignored) {
+			return unframeFeatureReport(framed, i64(ioctl(fd, u32(hidrawGetFeatureRequest(framed.length)), framed)));
+		} catch (PlatformError unavailable) {
 			return null;
 		}
 	}
@@ -165,6 +131,10 @@ public class AndroidUsbTransport implements IUsbTransport {
 		self.ownsFd = ownsFd;
 	}
 
+	~AndroidUsbTransport() {
+		self.closeTransport();
+	}
+
 	/// Wraps a USB file descriptor returned by Android `UsbDeviceConnection.getFileDescriptor()`.
 	public static AndroidUsbTransport fromFileDescriptor(i32 fd, bool takeOwnership = false) {
 		if (fd < 0) {
@@ -184,6 +154,19 @@ public class AndroidUsbTransport implements IUsbTransport {
 			throw StateError("AndroidUsbTransport is closed");
 		}
 		return self.fd;
+	}
+
+	/// Reads the device's own configuration descriptors, which usbfs serves from its cache right after opening.
+	Vector<UsbConfigurationInfo> readConfigurations() {
+		i32 fd = self.requireFd();
+		ByteBuffer descriptors = ByteBuffer(DESCRIPTOR_CHUNK_BYTES);
+		MemoryRange<u8> chunk = MemoryRange.allocate<u8>(DESCRIPTOR_CHUNK_BYTES);
+		i64 got = read(fd, chunk);
+		while (got > 0) {
+			descriptors.writeBytes(chunk.slice(0, got));
+			got = read(fd, chunk);
+		}
+		return UsbDescriptorParser.parseConfigurationList(descriptors.toMemoryRange(), UsbDeviceDescriptor.byteSize());
 	}
 
 	private void ioctlU32(u32 request, u32 value) {
@@ -212,7 +195,7 @@ public class AndroidUsbTransport implements IUsbTransport {
 		}
 		MemoryRange<u8> buf = MemoryRange.allocate<u8>(maxLength);
 		try {
-			i32 got = androidUsbBulkIoctl(fd, endpointAddress, ANDROID_USB_DEFAULT_TIMEOUT_MS, buf);
+			i32 got = androidUsbBulkIoctl(fd, endpointAddress, USB_TRANSFER_TIMEOUT_MS, buf);
 			if (got <= 0) {
 				return null;
 			}
@@ -221,7 +204,7 @@ public class AndroidUsbTransport implements IUsbTransport {
 			out.copyRange(0, buf, 0, take);
 			return out;
 		} catch (PlatformError e) {
-			if (i64(e.code) == EAGAIN() || i64(e.code) == EWOULDBLOCK()) {
+			if (i64(e.code) == EAGAIN() || i64(e.code) == EWOULDBLOCK() || i64(e.code) == ETIMEDOUT()) {
 				return null;
 			}
 			throw e;
@@ -233,7 +216,7 @@ public class AndroidUsbTransport implements IUsbTransport {
 		if (payload.isEmpty) {
 			return 0;
 		}
-		i32 written = androidUsbBulkIoctl(fd, endpointAddress, ANDROID_USB_DEFAULT_TIMEOUT_MS, payload);
+		i32 written = androidUsbBulkIoctl(fd, endpointAddress, USB_TRANSFER_TIMEOUT_MS, payload);
 		return written > 0 ? i64(written) : 0;
 	}
 
@@ -256,9 +239,9 @@ public class AndroidHidProvider implements IHidProvider {
 	@inline @realtime public HardwareBackendKind kind { get => HardwareBackendKind.AndroidNdk; }
 	public string name { get => "Android NDK HID"; }
 
+	/// Always throws: Android lists HID devices only through the Java `UsbManager`, which hands out descriptors to wrap.
 	public Vector<HidDeviceInfo> enumerateDevices() {
-		// Unprivileged Android apps obtain USB/HID permissions via `UsbManager` and hand the fd to `AndroidHidTransport.fromFileDescriptor`.
-		return Vector<HidDeviceInfo>();
+		throw HardwareUnsupportedError("Android lists HID devices only through UsbManager; wrap its descriptor with AndroidHidTransport.fromFileDescriptor");
 	}
 
 	public IHidTransport openTransport(HidDeviceInfo info) {
@@ -277,21 +260,31 @@ public class AndroidUsbProvider implements IUsbProvider {
 	@inline @realtime public HardwareBackendKind kind { get => HardwareBackendKind.AndroidNdk; }
 	public string name { get => "Android NDK USB"; }
 
+	/// Always throws: Android lists USB devices only through the Java `UsbManager`, which hands out descriptors to wrap.
 	public Vector<UsbDeviceInfo> enumerateDevices() {
-		// Unprivileged Android apps obtain device fds via `UsbManager.openDevice(dev).getFileDescriptor()` and call `AndroidUsbTransport.fromFileDescriptor`.
-		return Vector<UsbDeviceInfo>();
+		throw HardwareUnsupportedError("Android lists USB devices only through UsbManager; wrap its descriptor with AndroidUsbTransport.fromFileDescriptor");
+	}
+
+	private static AndroidUsbTransport openNode(UsbDeviceInfo info) {
+		if (info.busNumber == 0 && info.deviceAddress == 0) {
+			throw HardwareUnsupportedError("no usbfs node; wrap a UsbDeviceConnection descriptor with AndroidUsbTransport.fromFileDescriptor");
+		}
+		return AndroidUsbTransport.openPath(usbfsNodePath(info.busNumber, info.deviceAddress));
 	}
 
 	public IUsbTransport openTransport(UsbDeviceInfo info) {
-		if (info.busNumber == 0 && info.deviceAddress == 0) {
-			throw HardwareUnsupportedError("AndroidUsbProvider: supply a UsbDeviceConnection fd via AndroidUsbTransport.fromFileDescriptor(fd)");
-		}
-		string path = f"/dev/bus/usb/{formatAndroidUsbDigits(info.busNumber)}/{formatAndroidUsbDigits(info.deviceAddress)}";
-		return AndroidUsbTransport.openPath(path);
+		return AndroidUsbProvider.openNode(info);
 	}
 
 	public UsbDevice openDevice(UsbDeviceInfo info) {
-		Vector<UsbConfigurationInfo> cfgs = Vector<UsbConfigurationInfo>();
-		return UsbDevice.open(info, cfgs, self.openTransport(info));
+		AndroidUsbTransport transport = AndroidUsbProvider.openNode(info);
+		Vector<UsbConfigurationInfo> configurations = Vector<UsbConfigurationInfo>();
+		try {
+			configurations = transport.readConfigurations();
+		} catch (IError e) {
+			transport.closeTransport();
+			throw e;
+		}
+		return UsbDevice.open(info, configurations, transport);
 	}
 }

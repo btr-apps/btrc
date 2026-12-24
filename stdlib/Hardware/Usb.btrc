@@ -248,6 +248,18 @@ public class UsbDescriptorParser {
 		return desc;
 	}
 
+	/// Decodes the configuration descriptor trees that follow each other from `offset` to the end of `bytes`.
+	public static Vector<UsbConfigurationInfo> parseConfigurationList(MemoryRange<u8> bytes, i64 offset = 0) {
+		Vector<UsbConfigurationInfo> configurations = Vector<UsbConfigurationInfo>();
+		i64 pos = offset;
+		while (pos < bytes.length) {
+			UsbConfigurationInfo info = UsbDescriptorParser.parseConfigurationTree(bytes, pos);
+			configurations.push(info);
+			pos += i64(info.totalLength);
+		}
+		return configurations;
+	}
+
 	/// Decodes a full USB configuration descriptor tree (config, interfaces, endpoints, skipping class descriptors).
 	public static UsbConfigurationInfo parseConfigurationTree(MemoryRange<u8> bytes, i64 offset = 0) {
 		UsbConfigDescriptor cfg = UsbConfigDescriptor.decode(bytes, offset);

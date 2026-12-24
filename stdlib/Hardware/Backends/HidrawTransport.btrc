@@ -2,30 +2,11 @@
 
 import Library.Core.Bytes.CodecOps;
 import Library.Hardware.Backends.HardwareTypes;
+import Library.Hardware.Backends.KernelDevices;
 import Library.Hardware.Backends.RawLinuxHw;
 import Library.Hardware.Hid;
 
-const i64 LINUX_HID_MAX_REPORT_BYTES = 4096;
-const i64 LINUX_HID_NAME_BUF_BYTES = 256;
-const u64 LINUX_IOC_WRITE = 1;
-const u64 LINUX_IOC_READ = 2;
-const u64 LINUX_HIDRAW_IOC_TYPE = 0x48;
-
-u64 linuxIoc(u64 dir, u64 iocType, u64 nr, u64 size) {
-	return (dir << 30) | (size << 16) | (iocType << 8) | nr;
-}
-
-u64 hidIocGRawName(u64 len) {
-	return linuxIoc(LINUX_IOC_READ, LINUX_HIDRAW_IOC_TYPE, 0x04, len);
-}
-
-u64 hidIocSFeature(u64 len) {
-	return linuxIoc(LINUX_IOC_WRITE | LINUX_IOC_READ, LINUX_HIDRAW_IOC_TYPE, 0x06, len);
-}
-
-u64 hidIocGFeature(u64 len) {
-	return linuxIoc(LINUX_IOC_WRITE | LINUX_IOC_READ, LINUX_HIDRAW_IOC_TYPE, 0x07, len);
-}
+const i64 HIDRAW_NAME_BYTES = 256;
 
 /// Live Linux `/dev/hidrawN` transport implementing `IHidTransport`.
 public class HidrawTransport implements IHidTransport {
@@ -38,6 +19,10 @@ public class HidrawTransport implements IHidTransport {
 		self.fd = opened;
 	}
 
+	~HidrawTransport() {
+		self.closeTransport();
+	}
+
 	private i32 requireFd() {
 		if (self.closed || self.fd < 0) {
 			throw StateError("HidrawTransport is closed");
@@ -47,26 +32,20 @@ public class HidrawTransport implements IHidTransport {
 
 	public MemoryRange<u8> readDescriptor() {
 		i32 fd = self.requireFd();
-		MemoryRange<u8> szRaw = MemoryRange.allocate<u8>(4);
-		ioctl(fd, u64(HIDIOCGRDESCSIZE()), szRaw);
-		u32 descSize = CodecOps.readU32LE(szRaw, 0);
-		i64 descStructSize = HidrawReportDesc.byteSize();
-		i64 maxValBytes = descStructSize > 4 ? (descStructSize - 4) : LINUX_HID_MAX_REPORT_BYTES;
-		if (descSize == 0 || i64(descSize) > maxValBytes) {
-			return MemoryRange.allocate<u8>(0);
-		}
-		MemoryRange<u8> rawDesc = MemoryRange.allocate<u8>(descStructSize);
-		CodecOps.writeU32LE(rawDesc, 0, descSize);
-		ioctl(fd, u64(HIDIOCGRDESC()), rawDesc);
-		i64 take = Math.min(i64(descSize), maxValBytes);
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(take);
-		out.copyRange(0, rawDesc, 4, take);
-		return out;
+		MemoryRange<u8> size = MemoryRange.allocate<u8>(4);
+		ioctl(fd, u64(HIDIOCGRDESCSIZE()), size);
+		// `struct hidraw_report_descriptor` is the size followed by room for the longest descriptor.
+		MemoryRange<u8> raw = MemoryRange.allocate<u8>(HidrawReportDesc.byteSize());
+		raw.copyRange(0, size, 0, size.length);
+		ioctl(fd, u64(HIDIOCGRDESC()), raw);
+		MemoryRange<u8> descriptor = MemoryRange.allocate<u8>(i64(CodecOps.readU32LE(size, 0)));
+		descriptor.copyRange(0, raw, size.length, descriptor.length);
+		return descriptor;
 	}
 
 	public MemoryRange<u8>? readReport() {
 		i32 fd = self.requireFd();
-		MemoryRange<u8> buf = MemoryRange.allocate<u8>(LINUX_HID_MAX_REPORT_BYTES);
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(HIDRAW_MAX_REPORT_BYTES);
 		try {
 			i64 n = read(fd, buf);
 			if (n <= 0) {
@@ -93,33 +72,17 @@ public class HidrawTransport implements IHidTransport {
 
 	public void sendFeatureReport(u8 reportId, MemoryRange<u8> payload) {
 		i32 fd = self.requireFd();
-		i64 total = payload.length + 1;
-		if (total > LINUX_HID_MAX_REPORT_BYTES) {
-			throw InvalidArgumentError("HidrawTransport.sendFeatureReport: payload exceeds HID max report length");
-		}
-		MemoryRange<u8> framed = MemoryRange.allocate<u8>(total);
-		framed[0] = reportId;
-		if (!payload.isEmpty) {
-			framed.copyRange(1, payload, 0, payload.length);
-		}
-		ioctl(fd, hidIocSFeature(u64(total)), framed);
+		MemoryRange<u8> framed = frameFeatureReport(reportId, payload);
+		ioctl(fd, hidrawSetFeatureRequest(framed.length), framed);
 	}
 
 	public MemoryRange<u8>? getFeatureReport(u8 reportId) {
 		i32 fd = self.requireFd();
-		i64 cap = LINUX_HID_MAX_REPORT_BYTES;
-		MemoryRange<u8> buf = MemoryRange.allocate<u8>(cap);
-		buf[0] = reportId;
+		MemoryRange<u8> framed = MemoryRange.allocate<u8>(HIDRAW_MAX_REPORT_BYTES);
+		framed[0] = reportId;
 		try {
-			i32 got = ioctl(fd, hidIocGFeature(u64(cap)), buf);
-			if (got <= 0) {
-				return null;
-			}
-			i64 take = Math.min(i64(got), cap);
-			MemoryRange<u8> out = MemoryRange.allocate<u8>(take);
-			out.copyRange(0, buf, 0, take);
-			return out;
-		} catch (PlatformError ignored) {
+			return unframeFeatureReport(framed, i64(ioctl(fd, hidrawGetFeatureRequest(framed.length), framed)));
+		} catch (PlatformError unavailable) {
 			return null;
 		}
 	}
@@ -153,10 +116,10 @@ public class HidrawProvider implements IHidProvider {
 			u16 pid = CodecOps.readU16LE(rawInfo, 6);
 			string prod = devPath;
 			try {
-				MemoryRange<u8> nameBytes = MemoryRange.allocate<u8>(LINUX_HID_NAME_BUF_BYTES);
-				ioctl(fd, hidIocGRawName(u64(LINUX_HID_NAME_BUF_BYTES)), nameBytes);
+				MemoryRange<u8> nameBytes = MemoryRange.allocate<u8>(HIDRAW_NAME_BYTES);
+				ioctl(fd, hidrawNameRequest(HIDRAW_NAME_BYTES), nameBytes);
 				i64 nul = 0;
-				while (nul < LINUX_HID_NAME_BUF_BYTES && nameBytes[nul] != 0) {
+				while (nul < HIDRAW_NAME_BYTES && nameBytes[nul] != 0) {
 					nul += 1;
 				}
 				if (nul > 0) {
