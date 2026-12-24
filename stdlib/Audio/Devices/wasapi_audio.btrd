@@ -6,11 +6,8 @@
 @extends(windows) @reader(c)
 convention wasapi_audio;
 
-@syntax("__MIDL_CONST")
+@syntax("__MIDL_CONST", "_CRTIMP")
 syntax bare_ignored;
-
-@map(foreign = "WINBOOL", to = "i32")
-typeMap wa_winbool;
 
 @map(foreign = "REFERENCE_TIME", to = "i64")
 typeMap wa_ref_time;
@@ -20,9 +17,6 @@ typeMap wa_uint32;
 
 @map(foreign = "UINT64", to = "u64")
 typeMap wa_uint64;
-
-@map(kind = "status", types = "WINBOOL", check = "winBool", consumes = "true")
-rule wa_winbool_status;
 
 @map(kind = "infallible", symbols = "CoUninitialize")
 rule wa_infallible;

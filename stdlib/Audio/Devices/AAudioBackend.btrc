@@ -2,7 +2,6 @@
 
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.RawAAudio;
-import Library.Core.Atomic;
 
 const i64 AAUDIO_MAX_CHANNELS = 8;
 
@@ -212,6 +211,9 @@ public class AAudioBackend implements IAudioDeviceBackend {
 	}
 
 	public IAudioStream openStream(AudioStreamConfig config, IAudioRenderCallback callback) {
+		if (config.direction == AudioStreamDirection.Duplex) {
+			throw InvalidArgumentError("AAudioBackend.openStream: Duplex streams require separate Input and Output AAudio streams");
+		}
 		AAudioBuilder? builderOpt = AAudio_createStreamBuilder();
 		if (builderOpt == null) {
 			throw StateError("AAudioBackend.openStream: AAudio_createStreamBuilder returned null");
@@ -303,6 +305,15 @@ public class AAudioBackend implements IAudioDeviceBackend {
 							}
 						}
 					}
+					i64 totalFrames = i64(numFrames);
+					if (totalFrames > count) {
+						for (i64 i = count; i < totalFrames; i += 1) {
+							i64 base = i * ch * 4;
+							for (i64 c = 0; c < ch; c += 1) {
+								audioData.writeF32At(base + c * 4, f32(0.0));
+							}
+						}
+					}
 				}
 			}
 			state.callbackCounter.add(1, MemoryOrder.Release);
@@ -321,6 +332,9 @@ public class AAudioBackend implements IAudioDeviceBackend {
 			actualRate = AAudioStream_getSampleRate(stOpt);
 			actualBurst = AAudioStream_getFramesPerBurst(stOpt);
 			actualCh = AAudioStream_getChannelCount(stOpt);
+			if (actualRate <= 0 || actualBurst <= 0) {
+				throw StateError("AAudioBackend.openStream: AAudio hardware returned zero sample rate or burst frames");
+			}
 			if (actualCh > 0) {
 				state.channels.set(actualCh, MemoryOrder.Release);
 			}

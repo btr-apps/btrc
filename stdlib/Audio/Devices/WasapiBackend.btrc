@@ -1,23 +1,22 @@
-//! Windows WASAPI (`mmdeviceapi.h`, `audioclient.h`, `avrt.h`) native audio backend with RC COM handles,
-//! `IMMNotificationClient` endpoint sink registration, runtime `GetMixFormat` query, `@realtime`
-//! `IAudioRenderClient` / `IAudioCaptureClient` views, and a dedicated MMCSS `"Pro Audio"` worker thread.
+//! Windows WASAPI (`mmdeviceapi.h`, `audioclient.h`, `avrt.h`, `process.h`) native audio backend with RC COM handles,
+//! full 8-slot `IMMNotificationClient` sink, runtime `EnumAudioEndpoints` & `GetMixFormat`, event-driven
+//! `AUDCLNT_STREAMFLAGS_EVENTCALLBACK` + `WaitForMultipleObjects`, and a dedicated MMCSS `"Pro Audio"` thread.
 
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.RawWasapi;
 import Library.Audio.Devices.RawWasapiAvrt;
-import Library.Core.Atomic;
 import Library.Core.Text.UTF8;
 
 const u32 WASAPI_E_RENDER = 0;
 const u32 WASAPI_E_CAPTURE = 1;
 const u32 WASAPI_E_CONSOLE = 0;
+const u32 WASAPI_DEVICE_STATE_ACTIVE = 1;
 const u32 WASAPI_CLSCTX_ALL = 23;
 const u32 WASAPI_SHAREMODE_SHARED = 0;
 const u32 WASAPI_SHAREMODE_EXCLUSIVE = 1;
 const u32 WASAPI_BUFFERFLAGS_SILENT = 2;
 const u32 WASAPI_MEMCTX_TASK = 1;
-const u32 WASAPI_WT_EXECUTELONGFUNCTION = 0x10;
-const u32 WASAPI_JOIN_TIMEOUT_MS = 5000;
+const u32 WASAPI_EVENT_WAIT_MS = 50;
 const i64 WASAPI_REFTIMES_PER_SEC = 10000000;
 
 /// Constructs a native Windows COM `GUID` record from RFC 4122 segments.
@@ -39,18 +38,21 @@ ComGuid makeComGuid(u32 d1, u16 d2, u16 d3, u8 b0, u8 b1, u8 b2, u8 b3, u8 b4, u
 	return g;
 }
 
-/// Preallocated WASAPI render/capture pump state shared with the dedicated audio worker thread.
+/// Preallocated event-driven WASAPI pump state shared with the dedicated `_beginthread` MMCSS audio thread.
 class WasapiPumpState {
 	public IMMDeviceEnumerator enumerator;
 	public IMMDevice device;
 	public IAudioClient audioClient;
 	public IAudioRenderClient? renderClient;
 	public IAudioCaptureClient? captureClient;
+	public WinHandle? sampleEvent;
+	public WinHandle? stopEvent;
+	public WinHandle? doneEvent;
+	public WinHandleArray waitHandles;
 	public AudioStreamDirection direction;
 	public IAudioRenderCallback cb;
 	public i64 activeFrames;
 	public i32 activeCh;
-	public u32 sleepMs;
 	public MemoryRange<f32> renderL;
 	public MemoryRange<f32> renderR;
 	public MemoryRange<f32> interleaved;
@@ -60,21 +62,25 @@ class WasapiPumpState {
 	public Atomic<bool> running;
 	public Atomic<i64> callbacks;
 	public Atomic<i64> xruns;
-	public WinHandle? workerDone = null;
 
-	public WasapiPumpState(IMMDeviceEnumerator enumerator, IMMDevice device, IAudioClient audioClient, IAudioRenderClient? renderClient, IAudioCaptureClient? captureClient, AudioStreamDirection direction, IAudioRenderCallback cb, f64 sampleRate, i64 bufferFrames, i32 channels) {
+	public WasapiPumpState(IMMDeviceEnumerator enumerator, IMMDevice device, IAudioClient audioClient, IAudioRenderClient? renderClient, IAudioCaptureClient? captureClient, @closes WinHandle sampleEvent, @closes WinHandle stopEvent, @closes WinHandle doneEvent, AudioStreamDirection direction, IAudioRenderCallback cb, i64 bufferFrames, i32 channels) {
 		self.enumerator = enumerator;
 		self.device = device;
 		self.audioClient = audioClient;
 		self.renderClient = renderClient;
 		self.captureClient = captureClient;
+		WinHandleArray wh = WinHandleArray(2);
+		wh.set(0, stopEvent);
+		wh.set(1, sampleEvent);
+		self.waitHandles = wh;
+		self.sampleEvent = sampleEvent;
+		self.stopEvent = stopEvent;
+		self.doneEvent = doneEvent;
 		self.direction = direction;
 		self.cb = cb;
 		self.activeFrames = bufferFrames;
 		i32 ch = channels > 0 ? channels : 2;
 		self.activeCh = ch;
-		i64 halfPeriodMs = (sampleRate > 0.0 && bufferFrames > 0) ? i64(Math.floor((f64(bufferFrames) * 500.0) / sampleRate)) : 1;
-		self.sleepMs = u32(Math.max(1, halfPeriodMs));
 		self.renderL = MemoryRange.allocate<f32>(bufferFrames);
 		self.renderR = MemoryRange.allocate<f32>(bufferFrames);
 		MemoryRange<f32> inter = MemoryRange.allocate<f32>(bufferFrames * i64(ch));
@@ -85,6 +91,26 @@ class WasapiPumpState {
 		self.running = Atomic<bool>(false);
 		self.callbacks = Atomic<i64>(0);
 		self.xruns = Atomic<i64>(0);
+	}
+
+	@noThrow public void releaseEvents() {
+		self.waitHandles.set(0, null);
+		self.waitHandles.set(1, null);
+		WinHandle? se = self.sampleEvent;
+		WinHandle? st = self.stopEvent;
+		WinHandle? dn = self.doneEvent;
+		self.sampleEvent = null;
+		self.stopEvent = null;
+		self.doneEvent = null;
+		if (se != null) {
+			se.close();
+		}
+		if (st != null) {
+			st.close();
+		}
+		if (dn != null) {
+			dn.close();
+		}
 	}
 
 	/// Pumps one period of render or capture audio using exclusively preallocated buffers and `@realtime` views.
@@ -186,56 +212,45 @@ class WasapiPumpState {
 		return available;
 	}
 
-	public void setWorkerDone(@closes WinHandle ev) {
-		WinHandle? prev = self.workerDone;
-		self.workerDone = ev;
-		if (prev != null) {
-			prev.close();
-		}
-	}
-
-	@noThrow public void waitAndCloseDone() {
-		WinHandle? ev = self.workerDone;
-		self.workerDone = null;
-		if (ev != null) {
-			try {
-				WaitForSingleObject(ev, WASAPI_JOIN_TIMEOUT_MS);
-			} catch (IError ignored) {}
-			ev.close();
-		}
-	}
-
-	/// Audio worker loop applying MMCSS `"Pro Audio"` priority while pumping preallocated buffers.
+	/// Dedicated OS audio thread applying COM MTA initialization and MMCSS `"Pro Audio"` priority.
 	@noThrow public void runLoop() {
+		try {
+			CoInitializeEx(null, u32(COINIT_MULTITHREADED()));
+		} catch (IError ignored) {}
 		AvrtTask? mmcss = null;
 		try {
 			self.taskIndexScratch[0] = u32(0);
 			mmcss = AvSetMmThreadCharacteristicsW(self.proAudioWide, self.taskIndexScratch);
 		} catch (IError ignored) {}
 		try {
+			self.pumpOnce();
 			while (self.running.get(MemoryOrder.Acquire)) {
-				i64 processed = self.pumpOnce();
-				if (processed <= 0) {
-					try {
-						Sleep(self.sleepMs);
-					} catch (IError ignored) {}
+				u32 waitRes = 0;
+				try {
+					waitRes = WaitForMultipleObjects(u32(2), self.waitHandles, 0, WASAPI_EVENT_WAIT_MS);
+				} catch (IError ignored) {
+					break;
 				}
+				if (waitRes == 0 || !self.running.get(MemoryOrder.Acquire)) {
+					break;
+				}
+				self.pumpOnce();
 			}
 		} finally {
 			if (mmcss != null) {
 				mmcss.close();
 			}
-			WinHandle? ev = self.workerDone;
-			if (ev != null) {
+			WinHandle? dn = self.doneEvent;
+			if (dn != null) {
 				try {
-					SetEvent(ev);
+					SetEvent(dn);
 				} catch (IError ignored) {}
 			}
 		}
 	}
 }
 
-/// Live Windows WASAPI `IAudioClient` stream (`@closes`, dedicated MMCSS `"Pro Audio"` worker thread).
+/// Live Windows WASAPI `IAudioClient` stream (`@closes`, event-driven dedicated MMCSS `"Pro Audio"` thread).
 public class WasapiStream implements IAudioStream {
 	WasapiPumpState? shared;
 	WasapiNotifySink? notifySink;
@@ -298,21 +313,26 @@ public class WasapiStream implements IAudioStream {
 			throw StateError("WasapiStream has no active IAudioClient");
 		}
 		WasapiPumpState st = stOpt;
+		WinHandle? stopEv = st.stopEvent;
+		WinHandle? doneEv = st.doneEvent;
+		if (stopEv != null) {
+			ResetEvent(stopEv);
+		}
+		if (doneEv != null) {
+			ResetEvent(doneEv);
+		}
 		audioClientStart(st.audioClient);
 		st.running.set(true, MemoryOrder.Release);
 		WasapiWorkerCb? wcbOpt = null;
 		try {
-			WinHandle ev = CreateEventW(null, 1, 0, null);
-			st.setWorkerDone(ev);
 			WasapiWorkerCb wcb = WasapiWorkerCb(() => {
 				st.runLoop();
-				return u32(0);
 			});
 			wcbOpt = wcb;
 			if (wcbOpt != null) {
-				i32 queued = queueWasapiWorker(wcbOpt, WASAPI_WT_EXECUTELONGFUNCTION);
-				if (queued == 0) {
-					throw PlatformError("QueueUserWorkItem", -1);
+				u64 tid = spawnWasapiThread(wcbOpt, u32(0));
+				if (tid == u64(0) || tid == u64(0xFFFFFFFFFFFFFFFF)) {
+					throw PlatformError("_beginthread", -1);
 				}
 			}
 		} catch (IError e) {
@@ -320,7 +340,6 @@ public class WasapiStream implements IAudioStream {
 			if (wcbOpt != null) {
 				wcbOpt.close();
 			}
-			st.waitAndCloseDone();
 			try {
 				audioClientStop(st.audioClient);
 			} catch (IError ignored) {}
@@ -330,16 +349,27 @@ public class WasapiStream implements IAudioStream {
 		self.curState = AudioStreamState.Running;
 	}
 
-	/// Pumps one period of audio using exclusively preallocated buffers.
-	public i64 pumpRenderBuffer() {
-		if (self.curState != AudioStreamState.Running) {
-			throw StateError("WasapiStream must be running to pumpRenderBuffer");
+	@noThrow private void stopWorker(WasapiPumpState? st) {
+		if (st != null && self.workerCb != null) {
+			st.running.set(false, MemoryOrder.SequentiallyConsistent);
+			WinHandle? stopEv = st.stopEvent;
+			if (stopEv != null) {
+				try {
+					SetEvent(stopEv);
+				} catch (IError ignored) {}
+			}
+			WinHandle? doneEv = st.doneEvent;
+			if (doneEv != null) {
+				try {
+					WaitForSingleObject(doneEv, u32(INFINITE()));
+				} catch (IError ignored) {}
+			}
 		}
-		WasapiPumpState? st = self.shared;
-		if (st == null) {
-			throw StateError("WasapiStream has no active IAudioClient");
+		WasapiWorkerCb? wcb = self.workerCb;
+		self.workerCb = null;
+		if (wcb != null) {
+			wcb.close();
 		}
-		return st.pumpOnce();
 	}
 
 	public void stop() {
@@ -350,15 +380,7 @@ public class WasapiStream implements IAudioStream {
 			return;
 		}
 		WasapiPumpState? st = self.shared;
-		if (st != null) {
-			st.running.set(false, MemoryOrder.SequentiallyConsistent);
-			st.waitAndCloseDone();
-		}
-		WasapiWorkerCb? wcb = self.workerCb;
-		self.workerCb = null;
-		if (wcb != null) {
-			wcb.close();
-		}
+		self.stopWorker(st);
 		if (st != null) {
 			audioClientStop(st.audioClient);
 		}
@@ -371,15 +393,7 @@ public class WasapiStream implements IAudioStream {
 		}
 		WasapiPumpState? st = self.shared;
 		self.shared = null;
-		if (st != null) {
-			st.running.set(false, MemoryOrder.SequentiallyConsistent);
-			st.waitAndCloseDone();
-		}
-		WasapiWorkerCb? wcb = self.workerCb;
-		self.workerCb = null;
-		if (wcb != null) {
-			wcb.close();
-		}
+		self.stopWorker(st);
 		WasapiNotifySink? sink = self.notifySink;
 		self.notifySink = null;
 		if (st != null) {
@@ -394,6 +408,7 @@ public class WasapiStream implements IAudioStream {
 					deviceEnumUnregisterNotify(st.enumerator, sink);
 				} catch (IError ignored) {}
 			}
+			st.releaseEvents();
 		}
 		if (sink != null) {
 			sink.close();
@@ -429,6 +444,29 @@ public class WasapiBackend implements IAudioDeviceBackend {
 		}
 	}
 
+	private static string readEndpointId(IMMDevice devObj, string fallback) {
+		try {
+			ForeignWriteView rawId = deviceGetId(devObj);
+			if (rawId.isNull()) {
+				return fallback;
+			}
+			try {
+				MemoryRange<u16> units = rawId.readWideStringAt(0, 512);
+				string decoded = UTF8.decodeUTF16UnitsNullTerminated(units);
+				return decoded.isEmpty ? fallback : decoded;
+			} finally {
+				try {
+					IMalloc? comAlloc = CoGetMalloc(WASAPI_MEMCTX_TASK);
+					if (comAlloc != null) {
+						comMallocFreeRaw(comAlloc, rawId);
+					}
+				} catch (IError ignored) {}
+			}
+		} catch (IError ignored) {
+			return fallback;
+		}
+	}
+
 	private static (f64, i32, i64) queryClientFormatAndPeriod(IAudioClient audioClient) {
 		try {
 			WaveFormatExView mixFmt = audioClientGetMixFormat(audioClient);
@@ -457,19 +495,29 @@ public class WasapiBackend implements IAudioDeviceBackend {
 		}
 	}
 
-	private static AudioDeviceInfo? inspectEndpoint(IMMDeviceEnumerator enumerator, u32 flow, bool isDefaultOut, bool isDefaultIn) {
+	private static void collectFlowEndpoints(IMMDeviceEnumerator enumerator, u32 flow, Vector<AudioDeviceInfo> out) {
+		string defaultId = "";
 		try {
-			IMMDevice devObj = deviceEnumGetDefaultEndpoint(enumerator, flow, WASAPI_E_CONSOLE);
-			// IID_IAudioClient = {1CB9AD4C-DBFA-4C32-B178-C2F568A703B2}
+			IMMDevice defDev = deviceEnumGetDefaultEndpoint(enumerator, flow, WASAPI_E_CONSOLE);
+			defaultId = WasapiBackend.readEndpointId(defDev, "");
+		} catch (IError ignored) {}
+		try {
+			IMMDeviceCollection coll = deviceEnumAudioEndpoints(enumerator, flow, WASAPI_DEVICE_STATE_ACTIVE);
+			u32 count = deviceCollGetCount(coll);
 			ComGuid iidAudioClient = makeComGuid(0x1CB9AD4C, 0xDBFA, 0x4C32, 0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2);
-			IAudioClient clientObj = deviceActivate(devObj, iidAudioClient, WASAPI_CLSCTX_ALL, null);
-			var (rate, ch, frames) = WasapiBackend.queryClientFormatAndPeriod(clientObj);
-			string label = flow == WASAPI_E_RENDER ? "WASAPI Default Output" : "WASAPI Default Input";
-			string id = flow == WASAPI_E_RENDER ? "wasapi:default-out" : "wasapi:default-in";
-			return AudioDeviceInfo(id, label, AudioBackendKind.Wasapi, isDefaultOut, isDefaultIn, flow == WASAPI_E_CAPTURE ? ch : 0, flow == WASAPI_E_RENDER ? ch : 0, rate, frames);
-		} catch (IError ignored) {
-			return null;
-		}
+			for (u32 i = 0; i < count; i += 1) {
+				try {
+					IMMDevice devObj = deviceCollItem(coll, i);
+					string fallbackId = flow == WASAPI_E_RENDER ? f"wasapi:out-{i}" : f"wasapi:in-{i}";
+					string id = WasapiBackend.readEndpointId(devObj, fallbackId);
+					IAudioClient clientObj = deviceActivate(devObj, iidAudioClient, WASAPI_CLSCTX_ALL, null);
+					var (rate, ch, frames) = WasapiBackend.queryClientFormatAndPeriod(clientObj);
+					bool isDef = !defaultId.isEmpty && id == defaultId;
+					string label = flow == WASAPI_E_RENDER ? (isDef ? "WASAPI Default Output" : f"WASAPI Output {i}") : (isDef ? "WASAPI Default Input" : f"WASAPI Input {i}");
+					out.push(AudioDeviceInfo(id, label, AudioBackendKind.Wasapi, flow == WASAPI_E_RENDER && isDef, flow == WASAPI_E_CAPTURE && isDef, flow == WASAPI_E_CAPTURE ? ch : 0, flow == WASAPI_E_RENDER ? ch : 0, rate, frames));
+				} catch (IError ignored) {}
+			}
+		} catch (IError ignored) {}
 	}
 
 	public Vector<AudioDeviceInfo> enumerateDevices() {
@@ -478,44 +526,49 @@ public class WasapiBackend implements IAudioDeviceBackend {
 		if (enumerator == null) {
 			return out;
 		}
-		AudioDeviceInfo? defOut = WasapiBackend.inspectEndpoint(enumerator, WASAPI_E_RENDER, true, false);
-		if (defOut != null) {
-			out.push(defOut);
-		}
-		AudioDeviceInfo? defIn = WasapiBackend.inspectEndpoint(enumerator, WASAPI_E_CAPTURE, false, true);
-		if (defIn != null) {
-			out.push(defIn);
-		}
+		WasapiBackend.collectFlowEndpoints(enumerator, WASAPI_E_RENDER, out);
+		WasapiBackend.collectFlowEndpoints(enumerator, WASAPI_E_CAPTURE, out);
 		return out;
 	}
 
 	public AudioDeviceInfo? defaultOutputDevice() {
 		Vector<AudioDeviceInfo> devs = self.enumerateDevices();
+		AudioDeviceInfo? firstOut = null;
 		for d in devs {
-			if (d.isDefaultOutput) {
+			if (d.isDefaultOutput && d.outputChannels > 0) {
 				return d;
 			}
+			if (firstOut == null && d.outputChannels > 0) {
+				firstOut = d;
+			}
 		}
-		return null;
+		return firstOut;
 	}
 
 	public AudioDeviceInfo? defaultInputDevice() {
 		Vector<AudioDeviceInfo> devs = self.enumerateDevices();
+		AudioDeviceInfo? firstIn = null;
 		for d in devs {
-			if (d.isDefaultInput) {
+			if (d.isDefaultInput && d.inputChannels > 0) {
 				return d;
 			}
+			if (firstIn == null && d.inputChannels > 0) {
+				firstIn = d;
+			}
 		}
-		return null;
+		return firstIn;
 	}
 
 	public IAudioStream openStream(AudioStreamConfig config, IAudioRenderCallback callback) {
+		if (config.direction == AudioStreamDirection.Duplex) {
+			throw InvalidArgumentError("WasapiBackend.openStream: Duplex streams require separate Input and Output IAudioClient streams");
+		}
 		IMMDeviceEnumerator? enumeratorOpt = WasapiBackend.createEnumerator();
 		if (enumeratorOpt == null) {
 			throw StateError("WasapiBackend.openStream: CoCreateInstance(IMMDeviceEnumerator) failed");
 		}
 		IMMDeviceEnumerator enumerator = enumeratorOpt;
-		WasapiNotifySink sink = WasapiNotifySink((u64 pwstrId, u32 newState) => i32(0), (u64 pwstrId) => i32(0), (u64 pwstrId) => i32(0), (u32 flow, u32 role, u64 pwstrId) => i32(0));
+		WasapiNotifySink sink = WasapiNotifySink((u64 pwstrId, u32 newState) => i32(0), (u64 pwstrId) => i32(0), (u64 pwstrId) => i32(0), (u32 flow, u32 role, u64 pwstrId) => i32(0), (u64 pwstrId, u64 keyPtr) => i32(0));
 		u32 flow = config.direction == AudioStreamDirection.Input ? WASAPI_E_CAPTURE : WASAPI_E_RENDER;
 		bool notifyRegistered = false;
 		WasapiPumpState? pumpState = null;
@@ -527,7 +580,7 @@ public class WasapiBackend implements IAudioDeviceBackend {
 				deviceEnumRegisterNotify(enumerator, sink);
 				notifyRegistered = true;
 			} catch (IError ignored) {}
-			IMMDevice devObj = deviceEnumGetDefaultEndpoint(enumerator, flow, WASAPI_E_CONSOLE);
+			IMMDevice devObj = config.deviceId.isEmpty ? deviceEnumGetDefaultEndpoint(enumerator, flow, WASAPI_E_CONSOLE) : deviceEnumGetDevice(enumerator, UTF8.encodeUTF16UnitsNullTerminated(config.deviceId));
 			ComGuid iidAudioClient = makeComGuid(0x1CB9AD4C, 0xDBFA, 0x4C32, 0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2);
 			IAudioClient clientObj = deviceActivate(devObj, iidAudioClient, WASAPI_CLSCTX_ALL, null);
 			var (hwRate, hwCh, hwFrames) = WasapiBackend.queryClientFormatAndPeriod(clientObj);
@@ -553,18 +606,46 @@ public class WasapiBackend implements IAudioDeviceBackend {
 			wfx.setCbSize(u16(0));
 
 			i64 hnsDur = (reqFrames * WASAPI_REFTIMES_PER_SEC) / i64(rateU32);
+			u32 eventFlag = u32(AUDCLNT_STREAMFLAGS_EVENTCALLBACK());
+			u32 sharedFlags = eventFlag | u32(AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM()) | u32(AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY());
 			u32 shareMode = config.lowLatency ? WASAPI_SHAREMODE_EXCLUSIVE : WASAPI_SHAREMODE_SHARED;
-			i64 periodicity = config.lowLatency ? hnsDur : 0;
-			try {
-				audioClientInitialize(clientObj, shareMode, 0, hnsDur, periodicity, wfx, null);
-			} catch (PlatformError e) {
-				if (shareMode == WASAPI_SHAREMODE_EXCLUSIVE) {
-					audioClientInitialize(clientObj, WASAPI_SHAREMODE_SHARED, 0, hnsDur, 0, wfx, null);
-				} else {
-					throw e;
+			if (shareMode == WASAPI_SHAREMODE_EXCLUSIVE) {
+				try {
+					audioClientInitialize(clientObj, WASAPI_SHAREMODE_EXCLUSIVE, eventFlag, hnsDur, hnsDur, wfx, null);
+				} catch (PlatformError ignored) {
+					audioClientInitialize(clientObj, WASAPI_SHAREMODE_SHARED, sharedFlags, hnsDur, 0, wfx, null);
 				}
+			} else {
+				audioClientInitialize(clientObj, WASAPI_SHAREMODE_SHARED, sharedFlags, hnsDur, 0, wfx, null);
 			}
 
+			WinHandle sampleEv = CreateEventW(null, 0, 0, null);
+			WinHandle? stopEvOpt = null;
+			WinHandle? doneEvOpt = null;
+			try {
+				audioClientSetEventHandle(clientObj, sampleEv);
+				stopEvOpt = CreateEventW(null, 1, 0, null);
+				doneEvOpt = CreateEventW(null, 1, 0, null);
+			} catch (IError e) {
+				if (doneEvOpt != null) {
+					doneEvOpt.close();
+				}
+				if (stopEvOpt != null) {
+					stopEvOpt.close();
+				}
+				sampleEv.close();
+				throw e;
+			}
+			if (stopEvOpt == null || doneEvOpt == null) {
+				if (doneEvOpt != null) {
+					doneEvOpt.close();
+				}
+				if (stopEvOpt != null) {
+					stopEvOpt.close();
+				}
+				sampleEv.close();
+				throw StateError("WasapiBackend.openStream: failed to create synchronization events");
+			}
 			u32 bufFramesU32 = audioClientGetBufferSize(clientObj);
 			resolvedFrames = bufFramesU32 > 0 ? i64(bufFramesU32) : reqFrames;
 			resolvedRate = rate;
@@ -572,16 +653,21 @@ public class WasapiBackend implements IAudioDeviceBackend {
 
 			IAudioRenderClient? renderObj = null;
 			IAudioCaptureClient? captureObj = null;
-			if (config.direction == AudioStreamDirection.Input) {
-				// IID_IAudioCaptureClient = {C8ADBD64-E71E-48A0-A4DE-185C395CD317}
-				ComGuid iidCaptureClient = makeComGuid(0xC8ADBD64, 0xE71E, 0x48A0, 0xA4, 0xDE, 0x18, 0x5C, 0x39, 0x5C, 0xD3, 0x17);
-				captureObj = audioClientGetCaptureService(clientObj, iidCaptureClient);
-			} else {
-				// IID_IAudioRenderClient = {F294ACFC-3146-4483-A7BF-ADDCA7C260E2}
-				ComGuid iidRenderClient = makeComGuid(0xF294ACFC, 0x3146, 0x4483, 0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2);
-				renderObj = audioClientGetRenderService(clientObj, iidRenderClient);
+			try {
+				if (config.direction == AudioStreamDirection.Input) {
+					ComGuid iidCaptureClient = makeComGuid(0xC8ADBD64, 0xE71E, 0x48A0, 0xA4, 0xDE, 0x18, 0x5C, 0x39, 0x5C, 0xD3, 0x17);
+					captureObj = audioClientGetCaptureService(clientObj, iidCaptureClient);
+				} else {
+					ComGuid iidRenderClient = makeComGuid(0xF294ACFC, 0x3146, 0x4483, 0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2);
+					renderObj = audioClientGetRenderService(clientObj, iidRenderClient);
+				}
+			} catch (IError e) {
+				doneEvOpt.close();
+				stopEvOpt.close();
+				sampleEv.close();
+				throw e;
 			}
-			pumpState = WasapiPumpState(enumerator, devObj, clientObj, renderObj, captureObj, config.direction, callback, resolvedRate, resolvedFrames, resolvedChannels);
+			pumpState = WasapiPumpState(enumerator, devObj, clientObj, renderObj, captureObj, sampleEv, stopEvOpt, doneEvOpt, config.direction, callback, resolvedFrames, resolvedChannels);
 		} catch (IError e) {
 			if (notifyRegistered) {
 				notifyRegistered = false;
