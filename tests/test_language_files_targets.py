@@ -128,6 +128,8 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
             ('@extends(c)\n@flags()\ntarget bad6;\n', "needs at least one flag or `replace`"),
             ('@extends(c)\n@probe("int main(void){return 0;}", extension = 42)\ntarget bad7;\n',
              "@probe `extension` must be a string"),
+            # A target keeps its place when it takes what another has.
+            ('@extends(c)\n@format(words)\ntarget bad8;\n', "targets/bad.btrd:1: bad8 can't combine @format with @probe"),
         ]
         for body, expect in cases:
             with self.subTest(expect=expect), tempfile.TemporaryDirectory() as raw:

@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 
 from . import bind_gen, conventions, jobs, toolchain
-from .build import executable_on_path
+from .build import executable_on_path, joined
 from .manifest import line_of, manifest
 from .run import BuildError
 from .scheduler import Job
@@ -28,7 +28,7 @@ def libraries(run, root: str):
     each module are, and the libraries that the program is linked with if it uses one of their modules."""
     [found] = yield [("manifest", root)]
     native, system = found["data"].get("native", {}), bind_gen.active_os(conventions.load_surface(run.language),
-                                                                         run.target_name)
+                                                                         run.target.name)
     bound = {each.get("module"): system in each.get("os", [system]) for each in native.get("bindings", ())}
     file = os.path.join(root, "btrc.toml")
     out = {"files": {}, "includes": {}, "links": [], "diagnostics": [], "deps": [], "absent": []}
@@ -60,7 +60,7 @@ def libraries(run, root: str):
 
 def target(run):
     """The target that says how a library is linked: the build's own, or this computer's in a build for plain C."""
-    system = bind_gen.active_os(conventions.load_surface(run.language), run.target_name)
+    system = bind_gen.active_os(conventions.load_surface(run.language), run.target.name)
     return run.target if run.target.extends else jobs.target_of({**run.base, "target": system}, lazy=True)
 
 
@@ -116,7 +116,7 @@ def linked(run):
             raise BuildError("E0144", f"{beside[name]} and {path} can't both be beside the program")
     files = [path for link in used for path in link["files"]]
     digests = yield [("file", path) for path in files]
-    folder = os.path.join(run.output, "bin", "-".join(filter(None, (run.target_name, run.profile))))
+    folder = os.path.join(run.output, "bin", joined(run.target_name, run.profile))
     for name, path in beside.items():
         run.write(os.path.join(folder, name), Path(path).read_bytes(), executable=True)
     return {"objects": objects, "flags": [flag for link in used for flag in link["flags"]],

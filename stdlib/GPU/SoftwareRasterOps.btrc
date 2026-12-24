@@ -247,12 +247,8 @@ struct SoftwareAttributeSource {
 }
 
 /// Where a draw's vertex attributes are. Looked up once for each draw, so that a vertex only reads bytes.
-class SoftwareVertexFetch {
-	Vector<SoftwareAttributeSource> sources;
-
-	SoftwareVertexFetch(i64 mostAttributes) {
-		self.sources = Vector<SoftwareAttributeSource>(mostAttributes);
-	}
+struct SoftwareVertexFetch {
+	const Vector<SoftwareAttributeSource> sources;
 
 	/// Finds the buffers of the pipeline's attributes.
 	void prepare(Vector<VertexAttributeDesc> attributes, Vector<VertexBufferLayoutDesc> layouts, Map<Handle<GpuBuffer>, SoftwareBufferData> buffers, MemoryRange<Handle<GpuBuffer>> boundIds, MemoryRange<i64> boundOffsets) {
