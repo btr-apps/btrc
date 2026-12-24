@@ -9,6 +9,7 @@ import Library.System.Clock;
 import Library.System.Error;
 
 const u16 WIN_WINSOCK_VERSION_2_2 = 0x0202;
+/// Winsock2 `FIONBIO` (`_IOW('f', 126, u_long)` = `0x8004667E`, signed 32-bit `long` on Windows LLP64).
 const i32 WIN_FIONBIO = -2147195266;
 const i64 WIN_SOCKADDR_DATA_BYTES = 14;
 const i64 WIN_NANOS_PER_MS = 1000000;
@@ -59,17 +60,18 @@ Vector<string> windowsResolveHostIps(string host) {
 		return out;
 	}
 	try {
-		WinAddrInfo? head = null;
+		// One socket type, so the resolver lists each address once.
+		WinAddrInfo hints = WinAddrInfo();
+		hints.setSocktype(i32(SOCK_STREAM()));
+		WinAddrInfoView? found = null;
 		try {
-			head = getaddrinfo(host, null, null);
-		} catch (PlatformError ignored) {
+			found = getaddrinfo(host, null, hints);
+		} catch (PlatformError ignored) {}
+		if (found == null) {
 			return out;
 		}
-		if (head == null) {
-			return out;
-		}
 		try {
-			WinAddrInfoView cur = head.asView();
+			WinAddrInfoView cur = found;
 			i64 steps = 0;
 			while (!cur.isNull() && steps < WIN_DNS_MAX_RESULTS) {
 				steps += 1;
@@ -100,7 +102,7 @@ Vector<string> windowsResolveHostIps(string host) {
 				cur = cur.next();
 			}
 		} finally {
-			head.close();
+			freeaddrinfo(found);
 		}
 	} finally {
 		if (started) {
@@ -195,11 +197,12 @@ class WindowsRawSocket {
 		return self.sock.rawHandleRt();
 	}
 
-	private void setReuseAddr(bool enabled) {
+	/// Enables or disables Nagle's algorithm (`TCP_NODELAY`) on this Winsock2 TCP socket.
+	void setNoDelay(bool enabled) {
 		Vector<i32> flag = [enabled ? 1 : 0];
 		MemoryRange<i32> view = flag.memoryRange();
 		try {
-			setsockopt(self.sock, i32(SOL_SOCKET()), i32(SO_REUSEADDR()), view.asBytes());
+			setsockopt(self.sock, i32(IPPROTO_TCP()), i32(TCP_NODELAY()), view.asBytes());
 		} catch (PlatformError e) {
 			throw winSocketError(e.code, "setsockopt");
 		}
@@ -360,7 +363,7 @@ class WindowsRawSocket {
 			if (holder == null) {
 				throw SystemError(SystemErrorKind.Other, 0, "bind", addr.toString(), "socket open failed");
 			}
-			holder.setReuseAddr(true);
+			// Do not set SO_REUSEADDR on Windows listeners (permits port hijacking by other processes).
 			switch (addr.addr) {
 				case IPAddr.V4(ip4):
 					WinSockAddr sa = WindowsRawSocket.encodeIpv4(ip4, addr.port);

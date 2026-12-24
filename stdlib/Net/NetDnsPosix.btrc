@@ -15,17 +15,18 @@ Vector<string> posixResolveHostIps(string host) {
 	if (host.isEmpty) {
 		return out;
 	}
-	AddrInfo? head = null;
+	// One socket type, so the resolver lists each address once.
+	AddrInfo hints = AddrInfo();
+	hints.setSocktype(i32(SOCK_STREAM()));
+	AddrInfoView? found = null;
 	try {
-		head = getaddrinfo(host, null, null);
-	} catch (PlatformError ignored) {
+		found = getaddrinfo(host, null, hints);
+	} catch (PlatformError ignored) {}
+	if (found == null) {
 		return out;
 	}
-	if (head == null) {
-		return out;
-	}
 	try {
-		AddrInfoView cur = head.asView();
+		AddrInfoView cur = found;
 		i64 steps = 0;
 		while (!cur.isNull() && steps < POSIX_DNS_MAX_RESULTS) {
 			steps += 1;
@@ -56,7 +57,7 @@ Vector<string> posixResolveHostIps(string host) {
 			cur = cur.next();
 		}
 	} finally {
-		head.close();
+		freeaddrinfo(found);
 	}
 	return out;
 }

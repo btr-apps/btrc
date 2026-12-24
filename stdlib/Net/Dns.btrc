@@ -1,12 +1,9 @@
-//! Hardened pure-btrc host resolution (`/etc/hosts`, numeric IPv4/IPv6, RFC 1035 DNS wire codec & UDP resolver).
+//! Host resolution through the OS resolver, plus hosts-file and RFC 1035 DNS packet codecs.
 
 import Library.Core.Bytes.{Ascii, Bytes};
-import Library.Crypto.SystemRandom;
 import Library.Net.DnsPackets;
 import Library.Net.IpAddr;
 import Library.Net.NetOsHooks;
-import Library.Net.Socket;
-import Library.Net.Udp;
 
 const u16 DNS_FLAG_RD = 0x0100;
 const u16 DNS_FLAG_QR = 0x8000;
@@ -23,9 +20,6 @@ const u8 DNS_POINTER_TAG = 0xC0;
 const i64 DNS_QUESTION_TRAILER_BYTES = 4;
 const i64 DNS_IPV4_RDATA_LEN = 4;
 const i64 DNS_IPV6_RDATA_LEN = 16;
-const u16 DNS_PORT = 53;
-const i32 DNS_UDP_TIMEOUT_MS = 2000;
-const i64 DNS_UDP_MAX_REPLY_BYTES = 4096;
 
 /// Hostname resolution and RFC 1035 DNS packet encoder/decoder.
 public class Dns {
@@ -225,161 +219,36 @@ public class Dns {
 		return out;
 	}
 
-	static IPv4Addr? firstNameserver() {
-		string? text = osReadTextFile("/etc/resolv.conf");
-		if (text == null) {
-			return null;
-		}
-		Vector<string> lines = text.split("\n");
-		for rawLine in lines {
-			string line = rawLine;
-			i64 hash = line.indexOf("#");
-			if (hash >= 0) {
-				line = line.slice(0, hash);
-			}
-			i64 semi = line.indexOf(";");
-			if (semi >= 0) {
-				line = line.slice(0, semi);
-			}
-			Vector<string> toks = Dns.splitAsciiWhitespace(line);
-			if (toks.length >= 2 && toks[0] == "nameserver") {
-				IPv4Addr? parsed = IPv4Addr.tryParse(toks[1]);
-				if (parsed != null) {
-					return parsed;
-				}
-			}
-		}
-		return null;
-	}
-
-	/// Resolves `host` into IPv4 addresses (numeric literal, OS resolver on macOS, `/etc/hosts`, `localhost`, then sender-verified DNS UDP).
+	/// Resolves `host` to its IPv4 addresses, in the order of `resolveAddrs`.
 	public static Vector<IPv4Addr> resolveIPv4(string host) {
 		Vector<IPv4Addr> out = Vector<IPv4Addr>();
-		string clean = host.trim();
-		if (clean.isEmpty) {
-			return out;
-		}
-		IPv4Addr? direct = IPv4Addr.tryParse(clean);
-		if (direct != null) {
-			out.push(direct);
-			return out;
-		}
-		Vector<string> osHits = osResolveHostIps(clean);
-		if (!osHits.isEmpty) {
-			for hit in osHits {
-				IPv4Addr? ip = IPv4Addr.tryParse(hit);
-				if (ip != null) {
-					out.push(ip);
-				}
+		for addr in Dns.resolveAddrs(host) {
+			switch (addr) {
+				case IPAddr.V4(v4):
+					out.push(v4);
+				case IPAddr.V6(_):
+					continue;
 			}
-			return out;
-		}
-		string? hostsText = osReadTextFile("/etc/hosts");
-		if (hostsText != null) {
-			Vector<string> hits = Dns.parseHostsContent(hostsText, clean);
-			for hit in hits {
-				IPv4Addr? ip = IPv4Addr.tryParse(hit);
-				if (ip != null) {
-					out.push(ip);
-				}
-			}
-		}
-		if (out.length > 0) {
-			return out;
-		}
-		if (clean.toLowerAscii() == "localhost") {
-			out.push(IPv4Addr.localhost());
-			return out;
-		}
-		IPv4Addr? ns = Dns.firstNameserver();
-		if (ns != null) {
-			try {
-				UdpSocket sock = UdpSocket.bind(SocketAddr.v4(IPv4Addr.any(), 0));
-				try {
-					u16 txid = u16(SystemRandom.nextU64() & 0xFFFF);
-					MemoryRange<u8> q = Dns.encodeQuery(clean, txid, DNS_TYPE_A);
-					SocketAddr nsAddr = SocketAddr.v4(ns, DNS_PORT);
-					sock.sendTo(q, nsAddr);
-					if (sock.pollReadable(DNS_UDP_TIMEOUT_MS)) {
-						UdpDatagram reply = sock.recvFrom(DNS_UDP_MAX_REPLY_BYTES);
-						if (reply.sender == nsAddr) {
-							return Dns.decodeARecords(reply.data, txid);
-						}
-					}
-				} finally {
-					sock.close();
-				}
-			} catch (IError ignored) {}
 		}
 		return out;
 	}
 
-	/// Resolves `host` into IPv6 addresses (numeric literal, OS resolver on macOS, `/etc/hosts`, `localhost`, then sender-verified DNS `AAAA`).
+	/// Resolves `host` to its IPv6 addresses, in the order of `resolveAddrs`.
 	public static Vector<IPv6Addr> resolveIPv6(string host) {
 		Vector<IPv6Addr> out = Vector<IPv6Addr>();
-		string clean = host.trim();
-		if (clean.startsWith("[") && clean.endsWith("]") && clean.length > 2) {
-			clean = clean.slice(1, clean.length - 1);
-		}
-		if (clean.isEmpty) {
-			return out;
-		}
-		IPv6Addr? direct = IPv6Addr.tryParse(clean);
-		if (direct != null) {
-			out.push(direct);
-			return out;
-		}
-		Vector<string> osHits = osResolveHostIps(clean);
-		if (!osHits.isEmpty) {
-			for hit in osHits {
-				IPv6Addr? ip = IPv6Addr.tryParse(hit);
-				if (ip != null) {
-					out.push(ip);
-				}
+		for addr in Dns.resolveAddrs(host) {
+			switch (addr) {
+				case IPAddr.V4(_):
+					continue;
+				case IPAddr.V6(v6):
+					out.push(v6);
 			}
-			return out;
-		}
-		string? hostsText = osReadTextFile("/etc/hosts");
-		if (hostsText != null) {
-			Vector<string> hits = Dns.parseHostsContent(hostsText, clean);
-			for hit in hits {
-				IPv6Addr? ip = IPv6Addr.tryParse(hit);
-				if (ip != null) {
-					out.push(ip);
-				}
-			}
-		}
-		if (out.length > 0) {
-			return out;
-		}
-		if (clean.toLowerAscii() == "localhost") {
-			out.push(IPv6Addr.localhost());
-			return out;
-		}
-		IPv4Addr? ns = Dns.firstNameserver();
-		if (ns != null) {
-			try {
-				UdpSocket sock = UdpSocket.bind(SocketAddr.v4(IPv4Addr.any(), 0));
-				try {
-					u16 txid = u16(SystemRandom.nextU64() & 0xFFFF);
-					MemoryRange<u8> q = Dns.encodeQuery(clean, txid, DNS_TYPE_AAAA);
-					SocketAddr nsAddr = SocketAddr.v4(ns, DNS_PORT);
-					sock.sendTo(q, nsAddr);
-					if (sock.pollReadable(DNS_UDP_TIMEOUT_MS)) {
-						UdpDatagram reply = sock.recvFrom(DNS_UDP_MAX_REPLY_BYTES);
-						if (reply.sender == nsAddr) {
-							return Dns.decodeAAAARecords(reply.data, txid);
-						}
-					}
-				} finally {
-					sock.close();
-				}
-			} catch (IError ignored) {}
 		}
 		return out;
 	}
 
-	/// Resolves `host` into typed `IPAddr` entries (IPv4 and IPv6) with a single OS resolver query.
+	/// Resolves `host` (a name, or an IPv4 or IPv6 literal) with one OS resolver query, keeping the RFC 6724 order it returns.
+	/// The hosts file, mDNS, VPN and split DNS are the OS resolver's job, so a name it does not know has no addresses here.
 	public static Vector<IPAddr> resolveAddrs(string host) {
 		Vector<IPAddr> out = Vector<IPAddr>();
 		string clean = host.trim();
@@ -399,7 +268,6 @@ public class Dns {
 		}
 		Vector<string> osHits = osResolveHostIps(bare);
 		if (!osHits.isEmpty) {
-			Vector<IPAddr> v6s = Vector<IPAddr>();
 			for hit in osHits {
 				IPv4Addr? v4 = IPv4Addr.tryParse(hit);
 				if (v4 != null) {
@@ -408,19 +276,14 @@ public class Dns {
 				}
 				IPv6Addr? v6 = IPv6Addr.tryParse(hit);
 				if (v6 != null) {
-					v6s.push(IPAddr.V6(v6));
+					out.push(IPAddr.V6(v6));
 				}
-			}
-			for addr in v6s {
-				out.push(addr);
 			}
 			return out;
 		}
-		for v4 in Dns.resolveIPv4(bare) {
-			out.push(IPAddr.V4(v4));
-		}
-		for v6 in Dns.resolveIPv6(bare) {
-			out.push(IPAddr.V6(v6));
+		if (bare.toLowerAscii() == "localhost") {
+			out.push(IPAddr.V4(IPv4Addr.localhost()));
+			out.push(IPAddr.V6(IPv6Addr.localhost()));
 		}
 		return out;
 	}

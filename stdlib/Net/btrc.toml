@@ -163,6 +163,7 @@ conventions = "posix"
 sdk-header = [
 	"sys/socket.h",
 	"netinet/in.h",
+	"netinet/tcp.h",
 	"poll.h",
 	"fcntl.h",
 	"errno.h",
@@ -201,6 +202,7 @@ symbols = [
 	"SHUT_RDWR",
 	"IPPROTO_TCP",
 	"IPPROTO_UDP",
+	"TCP_NODELAY",
 	"POLLIN",
 	"POLLOUT",
 	"POLLERR",
@@ -273,23 +275,25 @@ symbols = [
 	"freeaddrinfo",
 	"AF_INET",
 	"AF_INET6",
+	"SOCK_STREAM",
 ]
 
 [native.bindings.overrides.getaddrinfo]
 status = "nonZero"
 [native.bindings.overrides.getaddrinfo.parameters]
 arg1 = "nullable_text"
-arg2 = "nullable"
-arg3 = "out"
+arg3 = "out_view:AddrInfoView"
+
+[native.bindings.overrides.freeaddrinfo.parameters]
+arg0 = "view:AddrInfoView"
 
 [[native.bindings.records]]
 name = "AddrInfo"
 c-type = "struct addrinfo"
-release = "freeaddrinfo"
-closes = true
 view = true
 fields = [
 	{ name = "ai_family", btrc = "family", type = "i32", read-only = true },
+	{ name = "ai_socktype", btrc = "socktype", type = "i32", c-type = "int" },
 	{ name = "ai_addrlen", btrc = "addrLen", type = "u32", read-only = true },
 	{ name = "ai_addr", btrc = "addr", kind = "view", view = "ForeignReadView", read-only = true },
 	{ name = "ai_next", btrc = "next", kind = "view", view = "AddrInfoView", read-only = true },
@@ -513,8 +517,8 @@ symbols = [
 	"SOCK_DGRAM",
 	"IPPROTO_TCP",
 	"IPPROTO_UDP",
+	"TCP_NODELAY",
 	"SOL_SOCKET",
-	"SO_REUSEADDR",
 	"SO_ERROR",
 	"SD_RECEIVE",
 	"SD_SEND",
@@ -609,8 +613,10 @@ status = "wsa"
 status = "nonZero"
 [native.bindings.overrides.getaddrinfo.parameters]
 arg1 = "nullable_text"
-arg2 = "nullable"
-arg3 = "out"
+arg3 = "out_view:WinAddrInfoView"
+
+[native.bindings.overrides.freeaddrinfo.parameters]
+arg0 = "view:WinAddrInfoView"
 
 [[native.bindings.records]]
 name = "WsaData"
@@ -639,12 +645,10 @@ fields = [
 [[native.bindings.records]]
 name = "WinAddrInfo"
 c-type = "struct addrinfo"
-handle-pattern = '^(?:const\s+)?(?:struct\s+)?(?:addrinfo|ADDRINFOA|ADDRINFO)\s*\*$|^(?:LP|P)ADDRINFOA?$'
-release = "freeaddrinfo"
-closes = true
 view = true
 fields = [
 	{ name = "ai_family", btrc = "family", type = "i32", read-only = true },
+	{ name = "ai_socktype", btrc = "socktype", type = "i32", c-type = "int" },
 	{ name = "ai_addrlen", btrc = "addrLen", type = "i64", read-only = true },
 	{ name = "ai_addr", btrc = "addr", kind = "view", view = "ForeignReadView", read-only = true },
 	{ name = "ai_next", btrc = "next", kind = "view", view = "WinAddrInfoView", read-only = true },

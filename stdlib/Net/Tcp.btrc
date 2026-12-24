@@ -66,6 +66,11 @@ public class TcpStream implements ITransport {
 		self.writeTimeoutMs = timeoutMs;
 	}
 
+	/// Enables or disables `TCP_NODELAY` (disabling Nagle buffering when `true`).
+	public void setNoDelay(bool enabled) {
+		self.sock.setNoDelay(enabled);
+	}
+
 	/// Reads up to `buffer.length` bytes, enforcing optional `readTimeoutMs`. Returns `0` on EOF.
 	public i64 read(MemoryRange<u8> buffer) {
 		return self.sock.read(buffer, self.readTimeoutMs);
@@ -165,7 +170,7 @@ public class TcpListener {
 		self.sock.close();
 	}
 
-	/// Binds and listens on IPv4 or IPv6 `addr` (enables `SO_REUSEADDR`; pass port `0` for an ephemeral OS port).
+	/// Binds and listens on IPv4 or IPv6 `addr` (pass port `0` for an ephemeral OS port). On POSIX a restarted server can rebind at once (`SO_REUSEADDR`); Windows gives that option another meaning, so it is not set there.
 	public static TcpListener bind(SocketAddr addr, i32 backlog = 128) {
 		return TcpListener(PlatformRawSocket.bindTcpListener(addr, backlog));
 	}

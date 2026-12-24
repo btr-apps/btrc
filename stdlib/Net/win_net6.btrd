@@ -3,20 +3,11 @@
 @extends(windows) @reader(c)
 convention win_net6;
 
-@syntax("__WIDL__", "IPV6STRICT", "MIDL_PASS", "__midl")
+@syntax("IPV6STRICT", "MIDL_PASS", "__midl")
 syntax pp_false;
 
-@syntax("WINSOCK_API_LINKAGE", "WSAAPI", "WINIMPM", "PASCAL", "__MINGW_EXTENSION")
+@syntax("PASCAL", "__MINGW_EXTENSION")
 syntax bare_ignored;
-
-@syntax("__int64")
-syntax c_type_kw;
-
-@map(foreign = "__int64", to = "i64")
-typeMap w6_int64;
-
-@map(foreign = "unsigned __int64", to = "u64")
-typeMap w6_uint64;
 
 @map(foreign = "char", to = "u8")
 typeMap w6_char_u8;
@@ -29,6 +20,3 @@ typeMap w6_u_short;
 
 @map(foreign = "SOCKET", to = "u64")
 typeMap w6_socket_u64;
-
-@map(foreign = "INT_PTR", to = "u64")
-typeMap w6_int_ptr_u64;

@@ -95,6 +95,17 @@ class PosixRawSocket {
 		}
 	}
 
+	/// Enables or disables Nagle's algorithm (`TCP_NODELAY`) on this TCP socket.
+	void setNoDelay(bool enabled) {
+		Vector<i32> flag = [enabled ? 1 : 0];
+		MemoryRange<i32> view = flag.memoryRange();
+		try {
+			setsockopt(self.rawFd(), i32(IPPROTO_TCP()), i32(TCP_NODELAY()), view.asBytes());
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
 	private void setNonBlocking(bool enabled) {
 		try {
 			i32 flags = fcntl(self.rawFd(), i32(F_GETFL()), 0);
