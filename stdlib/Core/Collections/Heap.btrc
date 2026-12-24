@@ -58,6 +58,11 @@ public class Heap<T> {
 		return top;
 	}
 
+	/// Makes room for `capacity` values in all, so that adding as many needs no memory.
+	public void reserve(i64 capacity) {
+		self.items.reserve(capacity);
+	}
+
 	/// Removes all elements from the heap.
 	public void clear() {
 		self.items.clear();
