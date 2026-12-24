@@ -58,6 +58,8 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
         """Whether a node is the release of an object, and not the methods that a call can run."""
         return key[1].endswith("#") and not (key[0] and "." in key[1])
 
+    suspects = [key for key, info in nodes.items() if info.get("direct") or info.get("vcalls") or key[1].endswith("#")]
+
     def broken(key: tuple, forbid: str, strict: bool, made: bool) -> list[tuple[str, list[str]]]:
         """The ways in which a node by itself breaks a restriction, each with the call that does it."""
         info = nodes.get(key, {})
@@ -73,7 +75,7 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
         """Every node that reaches one that breaks a restriction, each with the next one on its way
         there, nearest first. An object that is released is no other thread's any more, so what its
         release runs isn't searched by the `strict` rule."""
-        ahead: dict[tuple, tuple | None] = {key: None for key in nodes if (made or "'" not in key[1]) and broken(
+        ahead: dict[tuple, tuple | None] = {key: None for key in suspects if (made or "'" not in key[1]) and broken(
             key, forbid, strict, made)}
         if strict:
             ahead.update((key, to) for key, to in search(forbid, False, False).items() if ends(key))

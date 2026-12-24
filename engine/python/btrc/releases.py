@@ -116,12 +116,12 @@ def taken(node: Core) -> list[str]:
 def flows(types: Types, node: Core) -> list[tuple[str, str]]:
     """Each type whose places can have objects of another type because of a node, with that type:
     an interface that a class is given as, and a closure for what it captures."""
+    if not counted(types, node.type):
+        return []
     feature, given = node.feature, taken(node)
     if feature.kind == VALUE and not feature.callable and not any(
             each.takes in ("Field", "Function") for each in feature.parameters):
         given = [each.type for each in node.values if isinstance(each, Core)]
-    if not counted(types, node.type):
-        return []
     return [(to, each) for to in objects(types, node.type) for name in given if counted(types, name)
             for each in objects(types, name) if each != to]
 
@@ -166,13 +166,11 @@ def lasts(checker, declaration: Core) -> tuple[dict[int, list], list[Core], list
     for index, node in enumerate(nodes):
         feature, ends = node.feature, let_go(checker, node)
         moved += flows(types, node)
-        passes = feature.kind == VALUE and source(types, node) is not node
-        catches = next((parameter.subtype for parameter in feature.parameters if parameter.subtype is not None), None)
         for parameter, value in zip(feature.parameters, node.values):
             if isinstance(value, Local):
-                if catches:
+                if catches := [each.subtype for each in feature.parameters if each.subtype is not None]:
                     ends.append(value.type)
-                    moved.append((value.type, catches))
+                    moved.append((value.type, catches[0]))
                 elif got.get(value) and (parameter.has("declares") or feature.generated == "temporary"):
                     after = [names for at, names in returned if at > index]
                     ends += [] if after and all(value in names for names in after) else got[value]
@@ -183,7 +181,8 @@ def lasts(checker, declaration: Core) -> tuple[dict[int, list], list[Core], list
                     field = unset(types, value) if setting else None
                     ends += objects(types, value.type) if field in fields else []
                     fields.add(field)
-            elif parameter.takes == "value" and not (passes or parameter.has("retains") or parameter.has("result")):
+            elif parameter.takes == "value" and isinstance(value, Core) and counted(types, value.type) and not (
+                    parameter.has("retains") or parameter.has("result") or source(types, node) is not node):
                 ends += fresh(types, value)
         if ends:
             found[id(node)] = ends

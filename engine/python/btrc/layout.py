@@ -243,9 +243,9 @@ def root_value_local(types, expr) -> Local | None:
 def static_field(types, node: Core) -> list | None:
     """The static field that a node names on its type, as [type, who can use it, whether it is constant]."""
     parameters = node.feature.parameters
-    owner = next((types.get(node.types.get(each.of)) for each in parameters if each.takes == "TypeName"), None)
     name = next((value.text for each, value in zip(parameters, node.values)
                  if each.takes == "Field" and isinstance(value, Word)), None)
+    owner = name and next((types.get(node.types.get(each.of)) for each in parameters if each.takes == "TypeName"), None)
     return owner.static_fields.get(name) if isinstance(owner, UserType) else None
 
 

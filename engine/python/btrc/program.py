@@ -65,7 +65,8 @@ class Program(Stages):
                 "instances used": self.instances_used, "instances of": self.instances_of,
                 "used instance": self.used_instance, "instances": self.instances,
                 "instance objects": self.instance_objects, "reachable": self.reachable,
-                "module effects": self.module_effects, "effect diagnostics": self.effect_diagnostics,
+                "module effects": self.module_effects, "effect errors": self.effect_errors,
+                "effect diagnostics": self.effect_diagnostics,
                 "program": self.program, "build": self.build}
 
     def used(self, path: str):
@@ -369,9 +370,17 @@ class Program(Stages):
         parsed_all = yield [("parse", path) for path in active]
         if not any(p and p.get("has_forbids") for p in parsed_all):
             return []
+        [errors] = yield [("effect errors", *active)]
+        return [d for p, parsed in zip(active, parsed_all) if p in errors
+                for d in self.format_diags(p, parsed, errors[p])]
+
+    def effect_errors(self, *active: str):
+        """The restrictions that the files' code breaks, by file, each with its place in the declaration.
+        They are looked for again only if what a declaration does has changed, and not after every edit."""
         mods = yield [("module effects", path) for path in active]
         if not any(m and m["has_forbids"] for m in mods):
-            return []
+            return {}
+        [table] = yield [("table",)]
         entries = [(p, m["module"], m) for p, m in zip(active, mods) if m and m["module"]]
         if not self.compiles:
             seen_m = {m for _, m, _ in entries}
@@ -394,8 +403,8 @@ class Program(Stages):
                         q_mods += callee_mods(m_info)
         by_p: dict[str, list] = {}
         for p, *rest in effect_graph.verify(entries, self.language.error_effect, self.language.box_effects):
-            by_p.setdefault(p, []).append(tuple(rest))
-        return [d for p, parsed in zip(active, parsed_all) if p in by_p for d in self.format_diags(p, parsed, by_p[p])]
+            by_p.setdefault(p, []).append(rest)
+        return by_p
 
     def prelude_diags(self, pre_mods: list[str], pre_ok: list[bool], pre_sc: list[dict]):
         bad = [p for p, ok in zip(pre_mods, pre_ok) if not ok]

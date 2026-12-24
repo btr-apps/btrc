@@ -4,8 +4,11 @@ release runs, and releasing an object of any size works. Each program here broke
 
 import subprocess
 import unittest
+from unittest import mock
 
 from test_language import Case
+
+from btrc import effect_graph
 
 COUNTER = """
 interface ICounts { void add(); }
@@ -447,6 +450,17 @@ class Soundness(Case):
         self.assertEqual([], rebuilt(other.format(
             'public override i64 size() { Console.print("size"); return 3; }'), errors=1))
         self.assertEqual([], rebuilt(other.format("public override i64 size() { return 3; }")))
+
+    def test_the_restrictions_are_searched_again_only_when_what_code_does_changes(self):
+        workspace = self.prints(["3"], "Console.print(draw(1));",
+                                before="i64 less(i64 n) { return n - 1; }\ni64 more(i64 n) { return n + 2; }\n"
+                                       "@ui i64 draw(i64 n) { return more(n); }\n")
+        for old, new, searches in (("n + 2", "n + 5", 0), ("return n + 5", "return less(n + 5)", 1),
+                                   ("n - 1", "n - 2", 0)):
+            workspace.edit("Program.btrc", old, new)
+            with mock.patch.object(effect_graph, "verify", wraps=effect_graph.verify) as search:
+                self.assertEqual([], workspace.build().diagnostics)
+            self.assertEqual(searches, search.call_count, new)
 
     def test_what_a_task_captures_is_checked_again_when_its_type_changes(self):
         workspace = self.prints(["3"], "Fixed three = Fixed();", "Console.print(spawn(() => three.size()).join());",
