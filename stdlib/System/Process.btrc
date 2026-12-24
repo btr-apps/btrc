@@ -196,7 +196,8 @@ public class ChildProcess {
 		return self.inner.tryWait();
 	}
 
-	/// Sends typed signal `sig` (default `Signal.SIGTERM`), or terminates the process on Windows.
+	/// Sends typed signal `sig` (default `Signal.SIGTERM`). Windows ends the process for a signal that ends one by default,
+	/// and throws `SystemErrorKind.Unsupported` for any other.
 	public void kill(Signal sig = Signal.SIGTERM) {
 		self.inner.kill(sig);
 	}
@@ -328,6 +329,10 @@ public class Process {
 	}
 
 	/// Runs `program` with optional `args`, `env` overrides, working directory `cwd`, piped `stdinData`, and `timeoutMs` deadline.
+	/// At the deadline it ends the child and the processes the child started, and throws `SystemErrorKind.TimedOut`.
+	///
+	/// On Windows a `.bat` or `.cmd` program throws `InvalidArgumentError` for an argument that contains `"`, `%` or a line
+	/// break, because `cmd.exe` could run part of it as a command.
 	public static ProcessOutput run(string program, Vector<string>? args = null, Map<string, string>? env = null, string? cwd = null, MemoryRange<u8>? stdinData = null, i32? timeoutMs = null) {
 		var (exitCode, sig, stdoutText, stderrText) = platformRunProcess(program, args, env, cwd, stdinData, timeoutMs);
 		return ProcessOutput(exitCode, sig, stdoutText, stderrText);

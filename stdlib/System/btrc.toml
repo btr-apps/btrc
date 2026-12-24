@@ -719,16 +719,22 @@ module = "Library.System.RawWinProc"
 os = ["windows"]
 conventions = "win_proc"
 conventions-file = "win_proc.btrd"
-sdk-header = ["windows.h"]
+sdk-header = ["windows.h", "tlhelp32.h"]
 symbols = [
-	"CreateFileW", "CreatePipe", "CreateNamedPipeW", "CreateEventW",
-	"ReadFile", "WriteFile", "PeekNamedPipe", "GetOverlappedResult", "CancelIoEx", "SetHandleInformation",
-	"CreateProcessW", "WaitForSingleObject", "GetExitCodeProcess", "TerminateProcess", "CloseHandle",
+	"CreateFileW", "CreatePipe", "CreateNamedPipeW", "CreateEventW", "ResetEvent",
+	"CreateMutexW", "ReleaseMutex", "ReadFile", "WriteFile", "PeekNamedPipe",
+	"GetOverlappedResult", "CancelIoEx", "SetHandleInformation",
+	"CreateProcessW", "ResumeThread", "WaitForSingleObject", "WaitForMultipleObjects",
+	"CreateJobObjectW", "SetInformationJobObject", "AssignProcessToJobObject", "TerminateJobObject",
+	"JobObjectExtendedLimitInformation", "JOB_OBJECT_LIMIT_BREAKAWAY_OK",
+	"CreateToolhelp32Snapshot", "Process32FirstW", "Process32NextW", "TH32CS_SNAPPROCESS",
+	"GetExitCodeProcess", "TerminateProcess", "CloseHandle", "GetLastError",
 	"GENERIC_READ", "FILE_SHARE_READ", "FILE_SHARE_WRITE", "OPEN_EXISTING", "FILE_ATTRIBUTE_NORMAL",
-	"PIPE_ACCESS_OUTBOUND", "PIPE_TYPE_BYTE", "PIPE_WAIT", "FILE_FLAG_OVERLAPPED", "FILE_FLAG_FIRST_PIPE_INSTANCE",
-	"HANDLE_FLAG_INHERIT", "STARTF_USESTDHANDLES", "CREATE_UNICODE_ENVIRONMENT",
-	"INFINITE", "WAIT_OBJECT_0", "WAIT_TIMEOUT", "STILL_ACTIVE",
-	"ERROR_BROKEN_PIPE", "ERROR_TIMEOUT", "ERROR_IO_INCOMPLETE", "ERROR_IO_PENDING",
+	"PIPE_ACCESS_OUTBOUND", "PIPE_TYPE_BYTE", "PIPE_WAIT", "PIPE_REJECT_REMOTE_CLIENTS",
+	"FILE_FLAG_OVERLAPPED", "FILE_FLAG_FIRST_PIPE_INSTANCE",
+	"HANDLE_FLAG_INHERIT", "STARTF_USESTDHANDLES", "CREATE_UNICODE_ENVIRONMENT", "CREATE_SUSPENDED",
+	"INFINITE", "WAIT_OBJECT_0", "WAIT_ABANDONED", "WAIT_TIMEOUT", "WAIT_FAILED",
+	"ERROR_ACCESS_DENIED", "ERROR_BROKEN_PIPE", "ERROR_TIMEOUT", "ERROR_IO_INCOMPLETE", "ERROR_IO_PENDING",
 ]
 
 [native.bindings.overrides.CreateFileW]
@@ -751,11 +757,25 @@ status = "nullWin"
 [native.bindings.overrides.CreateEventW.parameters]
 arg0 = "nullable"
 arg3 = "nullable_wide_text"
+[native.bindings.overrides.CreateMutexW]
+status = "nullWin"
+[native.bindings.overrides.CreateMutexW.parameters]
+arg0 = "nullable"
+arg2 = "nullable_wide_text"
+[native.bindings.overrides.CreateJobObjectW]
+status = "nullWin"
+[native.bindings.overrides.CreateJobObjectW.parameters]
+arg0 = "nullable"
+arg1 = "nullable_wide_text"
+[native.bindings.overrides.SetInformationJobObject.parameters]
+arg2 = "view:WinJobLimitsView"
+[native.bindings.overrides.CreateToolhelp32Snapshot]
+status = "invalidWin"
 [native.bindings.overrides.ReadFile.parameters]
 arg3 = "out"
 arg4 = "nullable"
 [native.bindings.overrides.WriteFile.parameters]
-arg3 = "out"
+arg3 = "nullable_raw_buffer"
 arg4 = "nullable"
 [native.bindings.overrides.PeekNamedPipe.parameters]
 arg3 = "out"
@@ -777,12 +797,31 @@ arg1 = "out"
 [native.bindings.overrides.CloseHandle.parameters]
 arg0 = "consumed"
 
+[[native.bindings.handle-arrays]]
+name = "WinProcHandleArray"
+handle = "WinProcHandle"
+c-type = "HANDLE"
+
 [[native.bindings.records]]
 name = "WinProcSecAttr"
 c-type = "SECURITY_ATTRIBUTES"
+alloc = false
+
+[[native.bindings.records]]
+name = "WinJobLimits"
+c-type = "JOBOBJECT_EXTENDED_LIMIT_INFORMATION"
+view = true
 fields = [
-	{ name = "nLength", btrc = "length", type = "u32", c-type = "DWORD" },
-	{ name = "bInheritHandle", btrc = "inheritHandle", type = "i32", c-type = "BOOL" },
+	{ name = "BasicLimitInformation.LimitFlags", btrc = "limitFlags", type = "u32", c-type = "DWORD" },
+]
+
+[[native.bindings.records]]
+name = "WinProcessEntry"
+c-type = "PROCESSENTRY32W"
+fields = [
+	{ name = "dwSize", btrc = "size", type = "u32", c-type = "DWORD" },
+	{ name = "th32ProcessID", btrc = "processId", type = "u32", read-only = true },
+	{ name = "th32ParentProcessID", btrc = "parentProcessId", type = "u32", read-only = true },
 ]
 
 [[native.bindings.records]]
