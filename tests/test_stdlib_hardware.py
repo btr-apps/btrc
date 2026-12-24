@@ -65,7 +65,8 @@ void main() { Console.print(isPressure(GamepadAxis.LeftX)); }
         self.assertTrue(any("RightTrigger" in d for d in diags), diags)
 
     def test_gamepad_tables_unified_backend_keys_deadzone_rumble_and_provider(self):
-        lines = _run_prog("""import Library.Hardware.BluetoothTables;
+        lines = _run_prog("""import Library.Core.Collections.Handle;
+import Library.Hardware.BluetoothTables;
 import Library.Hardware.Gamepad;
 import Library.Hardware.GamepadTables;
 import Library.Hardware.HidTables;
@@ -145,8 +146,8 @@ void main() {
 	// GamepadManager backed by VirtualGamepadProvider with uniform GamepadBackendKey injection
 	VirtualGamepadProvider provider = VirtualGamepadProvider();
 	GamepadManager mgr = GamepadManager(provider);
-	i32 p1 = provider.connectDevice("DualSense Virtual", 0x054C, 0x0CE6, GamepadBackend.Evdev);
-	i32 p2 = provider.connectDevice("Apple Controller", 0x045E, 0x0B12, GamepadBackend.AppleGC);
+	Handle<GamepadDevice> p1 = provider.connectDevice("DualSense Virtual", 0x054C, 0x0CE6, GamepadBackend.Evdev);
+	Handle<GamepadDevice> p2 = provider.connectDevice("Apple Controller", 0x045E, 0x0B12, GamepadBackend.AppleGC);
 	GamepadDevice? d1 = mgr.device(p1);
 	Console.print(mgr.deviceCount == 2 && d1 != null && d1.isConnected && d1.controllerKind == KnownControllerKind.DualSense);
 	Console.print(provider.injectBackendButton(p1, GamepadBackendKey.Code(0x130), true) && provider.injectBackendAxis(p1, GamepadBackendKey.Code(0x00), f32(0.6)));
@@ -155,18 +156,22 @@ void main() {
 	GamepadState? s2 = mgr.state(p2);
 	bool copyStateOk = false;
 	if (d1 != null) {
-		GamepadState snap = d1.copyState();
+		GamepadState snap = d1.state;
 		bool snapMatches = snap.isPressed(GamepadButton.A) && Math.absFloat(f64(snap.leftX) - 0.6) < 1e-5;
 		snap.setButton(GamepadButton.A, false);
 		snap[GamepadAxis.LeftX] = f32(0.0);
-		GamepadState snap2 = d1.copyState();
+		GamepadState snap2 = d1.state;
 		copyStateOk = snapMatches && snap2.isPressed(GamepadButton.A) && Math.absFloat(f64(snap2.leftX) - 0.6) < 1e-5;
 	}
 	Console.print(copyStateOk && s1 != null && s1.isPressed(GamepadButton.A) && Math.absFloat(f64(s1.leftX) - 0.5) < 1e-5);
 	Console.print(s2 != null && s2.isPressed(GamepadButton.X) && Math.absFloat(f64(s2[GamepadAxis.LeftTrigger]) - 0.75) < 1e-5 && mgr.disconnect(p2) && mgr.deviceCount == 1);
+	// The handle of a disconnected pad finds nothing, also when another pad has its place in the table.
+	Handle<GamepadDevice> p3 = provider.connectDevice("Third");
+	Vector<Handle<GamepadDevice>> ids = mgr.connectedIds();
+	Console.print(mgr.device(p2) == null && mgr.state(p2) == null && !mgr.disconnect(p2) && p3 != p2 && ids.length == 2 && ids[0] == p1 && ids[1] == p3);
 }
 """)
-        self.assertEqual(lines, ["true"] * 32)
+        self.assertEqual(lines, ["true"] * 33)
 
     def test_hid_report_descriptor_parser_and_transport_device(self):
         lines = _run_prog("""import Library.Core.Bytes.Bytes;
@@ -179,15 +184,15 @@ void main() {
 	string mouseHex = "05010902A1010901A100050919012903150025019503750181029501750581010501093009311581257F750895028106C0C0";
 	MemoryRange<u8> mouseDesc = Bytes.hexDecode(mouseHex);
 	HidParsedDescriptor mp = HidReportDescriptorParser.parse(mouseDesc);
-	Console.print(mp.fieldCount == 3 && mp.maxCollectionDepth == 2 && mp.totalInputBits == u64(24));
-	Console.print(mp.fieldAt(0).usagePage == 0x09 && mp.fieldAt(0).isVariable && !mp.fieldAt(0).isConstant);
-	Console.print(mp.fieldAt(1).isConstant && mp.fieldAt(1).totalBits == u64(5));
-	Console.print(mp.fieldAt(2).logicalMin == -127 && mp.fieldAt(2).logicalMax == 127 && mp.fieldAt(2).isRelative);
+	Console.print(mp.fields.length == 3 && mp.maxCollectionDepth == 2 && mp.totalInputBits == u64(24));
+	Console.print(mp.fields[0].usagePage == 0x09 && mp.fields[0].isVariable && !mp.fields[0].isConstant);
+	Console.print(mp.fields[1].isConstant && mp.fields[1].totalBits == u64(5));
+	Console.print(mp.fields[2].logicalMin == -127 && mp.fields[2].logicalMax == 127 && mp.fields[2].isRelative);
 
 	// Gamepad descriptor with Report ID, Push/Pop, 16 buttons + 2 axes + Output rumble
 	string padHex = "05010905A1018501A405091901291015002501750195108102B409300931150026FF00750895028102750895029102C0";
 	HidParsedDescriptor gp = HidReportDescriptorParser.parse(Bytes.hexDecode(padHex));
-	Console.print(gp.fieldCount == 3 && gp.totalInputBits == u64(32) && gp.totalOutputBits == u64(16));
+	Console.print(gp.fields.length == 3 && gp.totalInputBits == u64(32) && gp.totalOutputBits == u64(16));
 
 	// Overflow-free u64 totalBits on max u32 field
 	HidReportField huge = HidReportField(HidReportKind.Input, 0, 1, 0, 0, 0, 1, 4000000000, 3, 0, 0);
@@ -279,11 +284,11 @@ void main() {
 	cfgBuf.writeBytes(UsbEndpointDescriptor(7, 5, 0x81, 0x03, 64, 4).encode());
 	cfgBuf.writeBytes(UsbEndpointDescriptor(7, 5, 0x02, 0x02, 512, 0).encode());
 	UsbConfigurationInfo tree = UsbDescriptorParser.parseConfigurationTree(cfgBuf.toMemoryRange());
-	Console.print(tree.maxPowerMa == 500 && tree.supportsRemoteWakeup && !tree.isSelfPowered && tree.interfaceCount == 1);
-	UsbInterfaceInfo iface0 = tree.interfaceAt(0);
-	Console.print(iface0.classKind == UsbClassCode.Hid && iface0.endpointCount == 2);
-	Console.print(iface0.endpointAt(0).direction == UsbDirection.In && iface0.endpointAt(0).transferType == UsbTransferType.Interrupt);
-	Console.print(iface0.endpointAt(1).direction == UsbDirection.Out && iface0.endpointAt(1).transferType == UsbTransferType.Bulk && iface0.endpointAt(1).maxPacketSize == 512);
+	Console.print(tree.maxPowerMa == 500 && tree.supportsRemoteWakeup && !tree.isSelfPowered && tree.interfaces.length == 1);
+	UsbInterfaceInfo iface0 = tree.interfaces[0];
+	Console.print(iface0.classKind == UsbClassCode.Hid && iface0.endpoints.length == 2);
+	Console.print(iface0.endpoints[0].direction == UsbDirection.In && iface0.endpoints[0].transferType == UsbTransferType.Interrupt);
+	Console.print(iface0.endpoints[1].direction == UsbDirection.Out && iface0.endpoints[1].transferType == UsbTransferType.Bulk && iface0.endpoints[1].maxPacketSize == 512);
 
 	// UsbDevice over VirtualUsbTransport: configurationCount/copyConfigurations, null on empty IN, babble error
 	Vector<UsbConfigurationInfo> cfgs = [tree];
@@ -343,8 +348,8 @@ void main() {
 	];
 	MemoryRange<u8> adBytes = BleAdvPacket.encodeAdStructures(ads);
 	BleAdvPacket adv = BleAdvPacket.parseAdPayload(adBytes);
-	Console.print(adv.flags == 0x06 && adv.localName == "BtrPad" && adv.hasTxPower && adv.txPowerLevel == -4);
-	Console.print(adv.serviceUuidCount == 2 && adv.manufacturerId == 0x004C && Bytes.hexEncode(adv.copyManufacturerData(), true) == "BEEF");
+	Console.print(adv.flags == 0x06 && adv.localName == "BtrPad" && adv.txPowerLevel == i8(-4));
+	Console.print(adv.serviceUuids.length == 2 && adv.manufacturerId == 0x004C && Bytes.hexEncode(adv.manufacturerData || MemoryRange.allocate<u8>(0), true) == "BEEF");
 
 	bool bleNegLen = false; try { BleAdvPacket.parseAdPayload(adBytes, 0, -5); } catch (FormatError e) { bleNegLen = true; }
 	bool bleTruncTlv = false; try { BleAdvPacket.parseAdPayload(Bytes.hexDecode("05094142")); } catch (FormatError e) { bleTruncTlv = true; }
