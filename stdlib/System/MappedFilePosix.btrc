@@ -1,8 +1,8 @@
 //! Mapping a file into memory with `mmap`.
 
-import Interop.Posix.Fd;
-import Interop.Posix.Raw;
-import Interop.Posix.RawStat;
+import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.Raw;
+import Library.Interop.Posix.RawStat;
 import Library.System.Error;
 import Library.System.File;
 import Library.System.FileBackend;

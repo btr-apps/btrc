@@ -1,44 +1,18 @@
-//! KernelMath: pure 32-bit float shader math shared across CPU and all 5 GPU shader targets
-//! (Metal, WGSL, CUDA, SPIR-V, and DXIL). Uses only baseline portable GPU operations.
+//! KernelMath: color math that host code and `@gpu` functions share.
 
-/// Package-private unit-interval clamp for GPU shader targets (where host `@send` helpers are unavailable).
-@inline @realtime f32 clampUnit(f32 x) {
-	return x > 0.0 ? (x < 1.0 ? x : 1.0) : 0.0;
-}
-
-/// Absolute value of an `f32`.
-@inline @realtime public f32 absF32(f32 x) {
-	return x < 0.0 ? -x : x;
-}
-
-/// Maximum of two `f32` values.
-@inline @realtime public f32 maxF32(f32 a, f32 b) {
-	return a > b ? a : b;
-}
-
-/// Minimum of two `f32` values.
-@inline @realtime public f32 minF32(f32 a, f32 b) {
-	return a < b ? a : b;
-}
-
-/// Narkowicz ACES filmic tone-mapping curve for one linear HDR channel.
+/// Narkowicz's fit of the ACES film curve, for one linear channel. The result is from 0 to 1.
 @inline @realtime public f32 acesFilmicChannel(f32 x) {
-	f32 v = maxF32(x, 0.0);
-	f32 num = v * (2.51 * v + 0.03);
-	f32 den = v * (2.43 * v + 0.59) + 0.14;
-	return clampUnit(num / den);
+	f32 v = max(x, 0.0);
+	return clamp(v * (2.51 * v + 0.03) / (v * (2.43 * v + 0.59) + 0.14), 0.0, 1.0);
 }
 
-/// Exposure-scaled ACES filmic tone mapping returning linear RGBA with clamped alpha.
+/// The same for a linear color times `exposure`. Alpha is only brought into its range from 0 to 1.
 @inline @realtime public f32x4 acesToneMapRgba(f32x4 hdr, f32 exposure) {
-	f32 e = maxF32(exposure, 0.0);
-	f32 r = acesFilmicChannel(hdr.x * e);
-	f32 g = acesFilmicChannel(hdr.y * e);
-	f32 b = acesFilmicChannel(hdr.z * e);
-	return f32x4(r, g, b, clampUnit(hdr.w));
+	f32x4 lit = hdr * max(exposure, 0.0);
+	return f32x4(acesFilmicChannel(lit.x), acesFilmicChannel(lit.y), acesFilmicChannel(lit.z), clamp(hdr.w, 0.0, 1.0));
 }
 
-/// 2x2 box-filter average for mipmap downsampling.
+/// The average of four pixels, for the next smaller mip level.
 @inline @realtime public f32x4 downsampleBox2x2(f32x4 c00, f32x4 c10, f32x4 c01, f32x4 c11) {
 	return (c00 + c10 + c01 + c11) * 0.25;
 }

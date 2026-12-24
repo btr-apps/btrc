@@ -9,10 +9,10 @@ and its per-parameter default helpers, so an edit that changes no summary checks
 from collections.abc import Iterable
 
 from . import layout, releases
-from .flow_analysis import every
+from .flow_analysis import declared, every
 from .inference import Core
 from .loader import VALUE
-from .symbol_table import CheckError, Local, TypeParameter, UserType, Word
+from .symbol_table import CheckError, TypeParameter, UserType, Word
 
 
 def matching_forbid(forbids: Iterable[str], effect: str) -> str | None:
@@ -317,8 +317,7 @@ def summarize(checker, declaration: Core) -> dict:
                 walk(handlers, is_caught)
                 walk(item.values[c_idx], is_caught)
                 return
-            if cell_effs and any(p.has("declares") and isinstance(v, Local) and v.boxed
-                                 for p, v in zip(params, item.values)):
+            if cell_effs and any(each.boxed for each in declared(item)):
                 for eff in cell_effs:
                     record(eff, item.word, feat.label, is_caught)
             if feat.kind not in effect_kinds and "Function" not in feat.declares and "TypeName" not in feat.declares:

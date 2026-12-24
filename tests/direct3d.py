@@ -18,8 +18,9 @@ from test_gpu import find_oracle
 
 # A job is one line: `check <container>`, `dispatch <container> <groups> <bindings...>`, or `draw <vertex container>
 # <pixel container> <DXGI format> <bytes of a pixel> <first vertex> <first instance> <result> <bindings...>`, which
-# draws three vertices over 16 by 16 pixels. A binding is a kind (t, u, b, or c for constants in the root signature), a
-# register, `.` and its space, and `=` with a file, to which u writes its result, or with numbers for c.
+# draws three vertices over 16 by 16 pixels. A binding is a kind (t, u, b, c for constants in the root signature, i for a
+# texture, or s for a sampler that filters), a register, `.` and its space, and `=` with a file, to which u writes its
+# result, or with numbers for c. After the file of a texture come `:` and its format, width, height, depth, layers and levels.
 RUNNER = r"""
 #define COBJMACROS
 #define INITGUID
@@ -41,7 +42,10 @@ typedef HRESULT (WINAPI *Validate)(void *, void *, UINT32, void **);
 typedef HRESULT (WINAPI *Status)(void *, HRESULT *);
 typedef HRESULT (WINAPI *Errors)(void *, void **);
 typedef void *(WINAPI *Start)(void *);
-typedef struct { char kind; UINT slot, space, count, words[4]; char *file; size_t size; ID3D12Resource *up, *own, *back; } Binding;
+typedef struct {
+	char kind; UINT slot, space, count, words[6], place; char *file; size_t size; ID3D12Resource *up, *own, *back;
+	D3D12_PLACED_SUBRESOURCE_FOOTPRINT parts[32];
+} Binding;
 
 static void *library, *validator;
 static ID3D12Device *device;
@@ -88,6 +92,21 @@ static ID3D12Resource *buffer(D3D12_HEAP_TYPE heap, UINT64 size, char kind) {
 	return resource(heap, form, heap == D3D12_HEAP_TYPE_UPLOAD ? D3D12_RESOURCE_STATE_GENERIC_READ
 		: heap == D3D12_HEAP_TYPE_READBACK ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_COMMON);
 }
+static void texture(Binding *b) {
+	char *next = strchr(b->file, ':'); UINT *w = b->words, rows[32]; UINT64 bytes[32], total;
+	for (*next = 0; b->count < 6; b->count++) w[b->count] = strtoul(next + 1, &next, 10);
+	D3D12_RESOURCE_DESC form = {w[3] > 1 ? D3D12_RESOURCE_DIMENSION_TEXTURE3D : D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, w[1], w[2],
+		w[3] * w[4], w[5], w[0], {1, 0}, 0, 0};
+	b->own = resource(D3D12_HEAP_TYPE_DEFAULT, form, D3D12_RESOURCE_STATE_COPY_DEST); b->count = w[4] * w[5];
+	ID3D12Device_GetCopyableFootprints(device, &form, 0, b->count, 0, b->parts, rows, bytes, &total);
+	b->up = buffer(D3D12_HEAP_TYPE_UPLOAD, total, 0);
+	char *data = readFile(b->file, &b->size), *mapped;
+	ID3D12Resource_Map(b->up, 0, NULL, (void **)&mapped);
+	for (UINT i = 0; i < b->count; i++)
+		for (UINT y = 0; y < rows[i] * b->parts[i].Footprint.Depth; y++, data += bytes[i])
+			memcpy(mapped + b->parts[i].Offset + y * b->parts[i].Footprint.RowPitch, data, bytes[i]);
+	ID3D12Resource_Unmap(b->up, 0, NULL);
+}
 static void parse(Binding *b, char *text) {
 	memset(b, 0, sizeof *b);
 	b->kind = text[0]; b->slot = atoi(text + 1); b->space = atoi(strchr(text, '.') + 1); b->file = strchr(text, '=') + 1;
@@ -95,20 +114,33 @@ static void parse(Binding *b, char *text) {
 		for (char *next = b->file; b->count < 4 && *next; next += *next == ',') b->words[b->count++] = strtoul(next, &next, 0);
 		return;
 	}
+	if (b->kind == 's') return;
+	if (b->kind == 'i') { texture(b); return; }
 	char *data = readFile(b->file, &b->size); void *mapped;
 	b->up = buffer(D3D12_HEAP_TYPE_UPLOAD, b->size, 0); b->own = buffer(D3D12_HEAP_TYPE_DEFAULT, b->size, b->kind);
 	b->back = buffer(D3D12_HEAP_TYPE_READBACK, b->size, 0);
 	ID3D12Resource_Map(b->up, 0, NULL, &mapped); memcpy(mapped, data, b->size); ID3D12Resource_Unmap(b->up, 0, NULL);
 }
 static ID3D12RootSignature *rootSignature(Binding *b, int count) {
-	D3D12_ROOT_PARAMETER all[16] = {0};
-	for (int i = 0; i < count; i++) {
-		all[i].ParameterType = b[i].kind == 'c' ? D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS : b[i].kind == 't' ? D3D12_ROOT_PARAMETER_TYPE_SRV
-			: b[i].kind == 'u' ? D3D12_ROOT_PARAMETER_TYPE_UAV : D3D12_ROOT_PARAMETER_TYPE_CBV;
-		all[i].Constants.ShaderRegister = b[i].slot; all[i].Constants.RegisterSpace = b[i].space;
-		if (b[i].kind == 'c') all[i].Constants.Num32BitValues = b[i].count;
+	static D3D12_ROOT_PARAMETER all[16]; static D3D12_DESCRIPTOR_RANGE ranges[16]; static D3D12_STATIC_SAMPLER_DESC samplers[4];
+	UINT used = 0, filters = 0;
+	for (int n = 0; n < count; n++) {
+		if (b[n].kind == 's') {
+			samplers[filters++] = (D3D12_STATIC_SAMPLER_DESC){D3D12_FILTER_MIN_MAG_MIP_LINEAR, 3, 3, 3, 0, 1, 1, 0, 0, 1000, b[n].slot, b[n].space};
+			continue;
+		}
+		UINT i = b[n].place = used++;
+		if (b[n].kind == 'i') {
+			ranges[i] = (D3D12_DESCRIPTOR_RANGE){D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, b[n].slot, b[n].space, 0};
+			all[i].DescriptorTable = (D3D12_ROOT_DESCRIPTOR_TABLE){1, &ranges[i]};
+			continue;
+		}
+		all[i].ParameterType = b[n].kind == 'c' ? D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS : b[n].kind == 't' ? D3D12_ROOT_PARAMETER_TYPE_SRV
+			: b[n].kind == 'u' ? D3D12_ROOT_PARAMETER_TYPE_UAV : D3D12_ROOT_PARAMETER_TYPE_CBV;
+		all[i].Constants.ShaderRegister = b[n].slot; all[i].Constants.RegisterSpace = b[n].space;
+		if (b[n].kind == 'c') all[i].Constants.Num32BitValues = b[n].count;
 	}
-	D3D12_ROOT_SIGNATURE_DESC form = {count, all, 0, NULL, 0}; ID3D10Blob *text = NULL, *error = NULL; ID3D12RootSignature *made = NULL;
+	D3D12_ROOT_SIGNATURE_DESC form = {used, all, filters, samplers, 0}; ID3D10Blob *text = NULL, *error = NULL; ID3D12RootSignature *made = NULL;
 	check("root signature", D3D12SerializeRootSignature(&form, D3D_ROOT_SIGNATURE_VERSION_1, &text, &error));
 	check("root signature", ID3D12Device_CreateRootSignature(device, 0, ID3D10Blob_GetBufferPointer(text), ID3D10Blob_GetBufferSize(text),
 		&IID_ID3D12RootSignature, (void **)&made));
@@ -124,9 +156,29 @@ static ID3D12GraphicsCommandList *begin(ID3D12PipelineState *pipeline, ID3D12Roo
 	check("list", ID3D12Device_CreateCommandList(device, 0, 0, memory, pipeline, &IID_ID3D12GraphicsCommandList, (void **)&list));
 	if (draws) ID3D12GraphicsCommandList_SetGraphicsRootSignature(list, root);
 	else ID3D12GraphicsCommandList_SetComputeRootSignature(list, root);
-#define SET(name, ...) (draws ? ID3D12GraphicsCommandList_SetGraphicsRoot##name(list, i, __VA_ARGS__) \
-	: ID3D12GraphicsCommandList_SetComputeRoot##name(list, i, __VA_ARGS__))
+#define SET(name, ...) (draws ? ID3D12GraphicsCommandList_SetGraphicsRoot##name(list, b[i].place, __VA_ARGS__) \
+	: ID3D12GraphicsCommandList_SetComputeRoot##name(list, b[i].place, __VA_ARGS__))
+	D3D12_DESCRIPTOR_HEAP_DESC views = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 16, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+	ID3D12DescriptorHeap *heap; D3D12_CPU_DESCRIPTOR_HANDLE view; D3D12_GPU_DESCRIPTOR_HANDLE seen;
+	check("heap", ID3D12Device_CreateDescriptorHeap(device, &views, &IID_ID3D12DescriptorHeap, (void **)&heap));
+	CALL(heap, 9, void (WINAPI *)(void *, D3D12_CPU_DESCRIPTOR_HANDLE *), &view);
+	CALL(heap, 10, void (WINAPI *)(void *, D3D12_GPU_DESCRIPTOR_HANDLE *), &seen);
+	ID3D12GraphicsCommandList_SetDescriptorHeaps(list, 1, &heap);
+	UINT step = ID3D12Device_GetDescriptorHandleIncrementSize(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 	for (int i = 0; i < count; i++) {
+		if (b[i].kind == 's') continue;
+		if (b[i].kind == 'i') {
+			for (UINT n = 0; n < b[i].count; n++) {
+				D3D12_TEXTURE_COPY_LOCATION to = {b[i].own, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX}, from = {b[i].up, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+				to.SubresourceIndex = n; from.PlacedFootprint = b[i].parts[n];
+				ID3D12GraphicsCommandList_CopyTextureRegion(list, &to, 0, 0, 0, &from, NULL);
+			}
+			change(list, b[i].own, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+			ID3D12Device_CreateShaderResourceView(device, b[i].own, NULL, view);
+			SET(DescriptorTable, seen);
+			view.ptr += step; seen.ptr += step;
+			continue;
+		}
 		if (b[i].kind == 'c') { SET(32BitConstants, b[i].count, b[i].words, 0); continue; }
 		ID3D12GraphicsCommandList_CopyBufferRegion(list, b[i].own, 0, b[i].up, 0, b[i].size);
 		change(list, b[i].own, D3D12_RESOURCE_STATE_COPY_DEST, b[i].kind == 'u' ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS

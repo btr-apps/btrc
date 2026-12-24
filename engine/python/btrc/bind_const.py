@@ -93,7 +93,8 @@ def emit_const(surf: Surface, reader_kind: str, c: BoundConst, handles: dict[str
             name=c.name, symbol=check_c_sym(c.symbol))
     if c.kind == "str_array":
         return surf.part("value_const", "strArray").format(
-            type=c.btrc_type, name=c.name, symbol=check_c_sym(c.symbol), copy=surf.part("wrapper", "wrapStrArray"))
+            type=c.btrc_type, name=c.name, symbol=check_c_sym(c.symbol),
+            copy=surf.part("wrapper", "wrapStrArray").format(list="raw_res"))
     if c.kind == "handle" and c.handle in handles:
         h, vc = handles[c.handle], lambda k: surf.part("value_const", k)
         has_ret, is_ptr = h.ownership == "rc" and bool(h.retain), h.raw_type == surf.part("module", "rawPtr")

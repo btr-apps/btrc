@@ -1,6 +1,6 @@
 //! Owned POSIX file descriptors and anonymous pipes.
 
-import Interop.Posix.Raw;
+import Library.Interop.Posix.Raw;
 
 /// macOS refuses to read or write more than this at once, and Linux stops a little before it.
 const i64 MAX_TRANSFER = 0x7FFFFFFF;

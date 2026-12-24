@@ -1,9 +1,9 @@
 //! Removing folders and replacing files on Windows through open handles, so that a name or a link that changes meanwhile can't lead anywhere else.
 
-import Interop.Windows.WidePath;
-import Interop.Windows.WideString;
-import Interop.Windows.Win32;
 import Library.Core.Bytes.Bytes;
+import Library.Interop.Windows.WidePath;
+import Library.Interop.Windows.WideString;
+import Library.Interop.Windows.Win32;
 import Library.System.Clock;
 import Library.System.Error;
 import Library.System.File;

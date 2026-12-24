@@ -1,6 +1,19 @@
 //! C11 runtime, atomic reference counting, lock-free weak control blocks, Bacon-Rajan cycle
 //! collector, and `@native` templates companion to `spec/targets/c.btrd`.
 
+// The error that a thread is throwing, and a contract that doesn't hold.
+
+@emit("(*btrc__error_slot__())",
+	declarations = "void **btrc__error_slot__(void);\nvoid (**btrc__report_slot__(void))(void *);")
+helper error;
+@emit("btrc__failed__", helpers = "static inline bool btrc__failed__(void) {{\n\treturn {helper.error} != NULL;\n}}")
+@include("stdbool.h", "stddef.h")
+helper failed;
+@emit("btrc__contract__",
+	helpers = "static _Noreturn void btrc__contract__(const char *kind__) {{\n\t(void)fflush(stdout);\n\tfputs(kind__, stderr);\n\tfputc('\\n', stderr);\n\texit(1);\n}}")
+@include("stdio.h", "stdlib.h")
+helper contract;
+
 // Atomic reference-counted object header, weak control blocks, and cycle-collector hooks.
 
 @emit("btrc__visit_fn__", types = "typedef void (*btrc__visit_fn__)(void *, void *);")
@@ -202,6 +215,52 @@ helper cast;
 // The program has this function once, so that each place that throws is only a call.
 @emit("btrc__raise__", declarations = "void btrc__raise__(void *err__, void (*report__)(void *));")
 helper raise;
+
+// Throwing and catching errors, and how a call that failed leaves the function that it is in.
+
+@emit("{helper.raise}({value}, btrc__report__{fn}__);\n{unwind:\n}",
+	helpers = "static inline void btrc__report__{fn}__(void *err__) {{\n\t{fn}(err__);\n}}")
+irreducible raiseError;
+
+@emit("if ({helper.isType}({helper.error}, {E.id})) {{\n\t{type} {name} = ({type}){helper.error};\n\t{helper.error} = NULL;\n\t{body:\n}\n\t{cleanup:\n}\n}}",
+	boxed = "if ({helper.isType}({helper.error}, {E.id})) {{\n\t{expr}\n\t{helper.error} = NULL;\n\t{body:\n}\n\t{cleanup:\n}\n}}",
+	boxedVal = "({type}){helper.error}")
+irreducible catchClause;
+
+@emit("{{\n\t{body}\n\tgoto done__{n};\ncatch__{n}:;\n\t{catches: else |if (0) ;} else {{\n\t\t{unwind:\n}\n\t}}\ndone__{n}:;\n\t{expr}\n}}",
+	withFinally = "{{\n\tint action__{n} = 0;\n\tvoid *saved__{n} = NULL;\n\tvoid (*saved_report__{n})(void *) = NULL;\n\t{ret} ret__{n} = ({ret}){{ 0 }};\n\t(void)ret__{n};\n\t{body}\n\tgoto finally__{n};\ncatch__{n}:;\n\t{catches: else |if (0) ;} else {{\n\t\tgoto finally_err__{n};\n\t}}\n\tgoto finally__{n};\nfinally_err__{n}:;\n\tsaved__{n} = {helper.error};\n\tsaved_report__{n} = (*btrc__report_slot__());\n\t{helper.error} = NULL;\n\taction__{n} = 4;\nfinally__{n}:;\n\t{after}\n\t{check:\n}\n\t{expr}\n}}",
+	withFinallyVoid = "{{\n\tint action__{n} = 0;\n\tvoid *saved__{n} = NULL;\n\tvoid (*saved_report__{n})(void *) = NULL;\n\t{body}\n\tgoto finally__{n};\ncatch__{n}:;\n\t{catches: else |if (0) ;} else {{\n\t\tgoto finally_err__{n};\n\t}}\n\tgoto finally__{n};\nfinally_err__{n}:;\n\tsaved__{n} = {helper.error};\n\tsaved_report__{n} = (*btrc__report_slot__());\n\t{helper.error} = NULL;\n\taction__{n} = 4;\nfinally__{n}:;\n\t{after}\n\t{check:\n}\n}}",
+	unreachable = "{helper.abstract}();",
+	catchLabel = "catch__{n}",
+	finallyErrLabel = "finally_err__{n}",
+	retRef = "ret__{n}",
+	hoistVoid = "{before}{expr};\nif ({check}) {{\n\t{unwind:\n}\n}}",
+	hoistValue = "{before}{ret} call__{n} = {expr};\nif ({check}) {{\n\t{unwind:\n}\n}}",
+	failed = "{helper.failed}()", never = "0", known = "{expr}__fails__",
+	flag = "_Bool failed__{n} = 0;\n", flagged = "failed__{n}",
+	hoistRef = "call__{n}",
+	hoistEmpty = "(void)0",
+	unwindReturn = "{cleanup:\n}\nreturn ({ret}){{ 0 }};",
+	unwindVoid = "{cleanup:\n}\nreturn;",
+	failReturn = "{cleanup:\n}\n*failed__ = 1;\nreturn ({ret}){{ 0 }};",
+	failVoid = "{cleanup:\n}\n*failed__ = 1;\nreturn;",
+	unwindGoto = "{cleanup:\n}\ngoto {expr};",
+	saveRet = "ret__{n} = {value};\n{cleanup:\n}\naction__{n} = 1;\ngoto finally__{n};",
+	saveVoid = "{cleanup:\n}\naction__{n} = 1;\ngoto finally__{n};",
+	saveBreak = "{cleanup:\n}\naction__{n} = 2;\ngoto finally__{n};",
+	saveContinue = "{cleanup:\n}\naction__{n} = 3;\ngoto finally__{n};",
+	releaseSaved = "if (saved__{n} != NULL) {{\n\t{helper.release}(saved__{n});\n\tsaved__{n} = NULL;\n}}",
+	releaseRet = "if (action__{n} == 1) {{\n\t{expr}\n}}",
+	dispatchErr = "if (action__{n} == 4) {{\n\t{helper.error} = saved__{n};\n\t(*btrc__report_slot__()) = saved_report__{n};\n\tsaved__{n} = NULL;\n\t{unwind:\n}\n}}",
+	dispatchRet = "if (action__{n} == 1) {{\n\t{expr}\n}}",
+	dispatchBreak = "if (action__{n} == 2) {{\n\t{expr}\n}}",
+	dispatchContinue = "if (action__{n} == 3) {{\n\t{expr}\n}}",
+	finallyReturn = "{check:\n}\n{cleanup:\n}\nreturn ret__{n};",
+	finallyReturnVoid = "{check:\n}\n{cleanup:\n}\nreturn;",
+	finallyBreak = "{cleanup:\n}\nbreak;",
+	finallyContinue = "{cleanup:\n}\ncontinue;")
+@include("stddef.h")
+irreducible tryStatement;
 
 @emit("btrc__drop_partial__",
 	helpers = "static inline void btrc__drop_partial__(void *partial__) {{\n\t{helper.object} *object__ = partial__;\n\tif (object__ == NULL) {{\n\t\treturn;\n\t}}\n\tatomic_store_explicit(&object__->references__, 0, memory_order_release);\n\tif ((atomic_load_explicit(&object__->gc_flags__, memory_order_acquire) & 8U) != 0U) {{\n\t\tif ({helper.rtDepth} != 0) {{\n\t\t\tatomic_fetch_or_explicit(&object__->gc_flags__, 16U, memory_order_release);\n\t\t\treturn;\n\t\t}}\n\t\t{helper.gcUnregister}(object__);\n\t}}\n\t{helper.weakClear}(object__);\n\tif (object__->class__ != NULL) {{\n\t\t((void (*)(void *))object__->class__[1].function)(object__);\n\t}}\n\t{helper.freeObj}(object__);\n}}")
@@ -547,8 +606,8 @@ irreducible reinterpretAddress;
 
 @when(T, plain)
 @emit("btrc__load__{T}__({address}, {index})",
-	helpers = "static inline {T} btrc__load__{T}__(const void *p__, int64_t i__) {{\n\t{T} v__;\n\tmemcpy(&v__, (const unsigned char *)p__ + (size_t)i__ * sizeof({T}), sizeof({T}));\n\treturn v__;\n}}")
-@include("stddef.h", "stdint.h", "string.h")
+	helpers = "static inline {T} btrc__load__{T}__(const void *p__, int64_t i__) {{\n\t{T} v__;\n\t__builtin_memcpy(&v__, (const unsigned char *)p__ + (size_t)i__ * sizeof({T}), sizeof({T}));\n\treturn v__;\n}}")
+@include("stddef.h", "stdint.h")
 irreducible loadElement;
 @when(T, referenceCounted) @emit("{T.keep}({address}[{index}])")
 irreducible loadElement;
@@ -557,8 +616,8 @@ irreducible loadElement;
 
 @when(T, plain)
 @emit("btrc__store__{T}__({address}, {index}, {value})",
-	helpers = "static inline void btrc__store__{T}__(void *p__, int64_t i__, {T} v__) {{\n\tunsigned char b__[sizeof({T})];\n\tmemcpy(b__, &v__, sizeof({T}));\n\tmemcpy((unsigned char *)p__ + (size_t)i__ * sizeof({T}), b__, sizeof({T}));\n}}")
-@include("stddef.h", "stdint.h", "string.h")
+	helpers = "static inline void btrc__store__{T}__(void *p__, int64_t i__, {T} v__) {{\n\tunsigned char b__[sizeof({T})];\n\t__builtin_memcpy(b__, &v__, sizeof({T}));\n\t__builtin_memcpy((unsigned char *)p__ + (size_t)i__ * sizeof({T}), b__, sizeof({T}));\n}}")
+@include("stddef.h", "stdint.h")
 irreducible storeElement;
 @when(T, referenceCounted) @emit("{T.store}(&{address}[{index}], {T.keep}({value}))")
 irreducible storeElement;
