@@ -112,10 +112,19 @@ public class Scene {
 	Vector<f32x3> velocities;
 	Vector<u32> layerMasks;
 	Vector<u32> masks;
-	u64 compRev = 1;
-	u64 lookRev = 1;
-	u64 visRev = 1;
-	u64 xformRev = 1;
+
+	/// Goes up with every entity that comes or goes, and with everything that one gets or loses.
+	public u64 componentRevision { get; private set; } = 1;
+
+	/// Goes up when a renderer has to read the entities again: with every `Renderable` or bounds that are set or taken away, and
+	/// with every entity that has a `Renderable` and goes or changes its row. Velocities, colliders, layers and flags don't count.
+	public u64 renderRevision { get; private set; } = 1;
+
+	/// Goes up when an entity could have become visible or invisible.
+	public u64 visibilityRevision { get; private set; } = 1;
+
+	/// Goes up when an entity or its box could have moved.
+	public u64 transformRevision { get; private set; } = 1;
 
 	/// A scene without entities, with room for `capacity`.
 	public Scene(i64 capacity = 16) {
@@ -135,19 +144,6 @@ public class Scene {
 	@inline @realtime @range(min = 0) public i64 entityCount { get => self.handles.length; }
 
 	@inline @realtime public bool isEmpty { get => self.handles.isEmpty; }
-
-	/// Goes up with every entity that comes or goes, and with everything that one gets or loses.
-	@inline @realtime public u64 componentRevision { get => self.compRev; }
-
-	/// Goes up when a renderer has to read the entities again: with every `Renderable` or bounds that are set or taken away, and
-	/// with every entity that has a `Renderable` and goes or changes its row. Velocities, colliders, layers and flags don't count.
-	@inline @realtime public u64 renderRevision { get => self.lookRev; }
-
-	/// Goes up when an entity could have become visible or invisible.
-	@inline @realtime public u64 visibilityRevision { get => self.visRev; }
-
-	/// Goes up when an entity or its box could have moved.
-	@inline @realtime public u64 transformRevision { get => self.xformRev; }
 
 	@inline @realtime public bool isAlive(Handle<Entity> id) {
 		return self.ids.isValid(id);
@@ -398,9 +394,9 @@ public class Scene {
 		if (parentRow >= 0) {
 			self.link(i64(row), parentRow);
 		}
-		self.compRev += 1;
-		self.visRev += 1;
-		self.xformRev += 1;
+		self.componentRevision += 1;
+		self.visibilityRevision += 1;
+		self.transformRevision += 1;
 		return id;
 	}
 
@@ -419,7 +415,7 @@ public class Scene {
 		self.unlink(row);
 		i64 last = self.handles.length - 1;
 		if (((self.masks[row] | self.masks[last]) & COMP_RENDERABLE) != 0) {
-			self.lookRev += 1;
+			self.renderRevision += 1;
 		}
 		self.rows[self.handles[last].slot] = i32(row);
 		self.ids.release(id);
@@ -430,9 +426,9 @@ public class Scene {
 		self.velocities.swapRemove(row);
 		self.layerMasks.swapRemove(row);
 		self.masks.swapRemove(row);
-		self.compRev += 1;
-		self.visRev += 1;
-		self.xformRev += 1;
+		self.componentRevision += 1;
+		self.visibilityRevision += 1;
+		self.transformRevision += 1;
 		return true;
 	}
 
@@ -454,8 +450,8 @@ public class Scene {
 		if (parentRow >= 0) {
 			self.link(row, parentRow);
 		}
-		self.visRev += 1;
-		self.xformRev += 1;
+		self.visibilityRevision += 1;
+		self.transformRevision += 1;
 	}
 
 	/// Moves `id` to `pos` inside of its parent.
@@ -465,13 +461,13 @@ public class Scene {
 			throw InvalidArgumentError("Scene.setPosition requires finite coordinates");
 		}
 		self.transforms[row].position = pos;
-		self.xformRev += 1;
+		self.transformRevision += 1;
 	}
 
 	/// Turns `id` to `rotation` inside of its parent.
 	public void setRotation(Handle<Entity> id, Quaternion rotation) {
 		self.transforms[self.requireRow(id)].rotation = rotation;
-		self.xformRev += 1;
+		self.transformRevision += 1;
 	}
 
 	/// Gives `id` a scale inside of its parent.
@@ -481,7 +477,7 @@ public class Scene {
 			throw InvalidArgumentError("Scene.setScale requires finite coordinates");
 		}
 		self.transforms[row].scale = scale;
-		self.xformRev += 1;
+		self.transformRevision += 1;
 	}
 
 	/// Says which box around its own origin `id` fills. An entity without one is always drawn.
@@ -489,9 +485,9 @@ public class Scene {
 		i64 row = self.requireRow(id);
 		self.bounds[row] = localBounds;
 		self.masks[row] |= COMP_BOUNDS;
-		self.compRev += 1;
-		self.lookRev += 1;
-		self.xformRev += 1;
+		self.componentRevision += 1;
+		self.renderRevision += 1;
+		self.transformRevision += 1;
 	}
 
 	/// Says what draws `id`, or with null that nothing does.
@@ -499,8 +495,8 @@ public class Scene {
 		i64 row = self.requireRow(id);
 		self.entities[row].renderable = renderable;
 		self.masks[row] = renderable == null ? self.masks[row] & ~COMP_RENDERABLE : self.masks[row] | COMP_RENDERABLE;
-		self.compRev += 1;
-		self.lookRev += 1;
+		self.componentRevision += 1;
+		self.renderRevision += 1;
 	}
 
 	/// Says how `id` collides, or with null that it doesn't. An entity is in the layers of its collider.
@@ -513,34 +509,34 @@ public class Scene {
 		} else {
 			self.masks[row] &= ~COMP_COLLIDER;
 		}
-		self.compRev += 1;
+		self.componentRevision += 1;
 	}
 
 	/// Puts `id` in the layers of `layerMask`, and takes it out of the others.
 	public void setLayerMask(Handle<Entity> id, u32 layerMask) {
 		self.layerMasks[self.requireRow(id)] = layerMask;
-		self.compRev += 1;
+		self.componentRevision += 1;
 	}
 
 	/// Gives `id` those of the program's own bits that `flags` has, and takes the others away.
 	public void setUserFlags(Handle<Entity> id, u32 flags) {
 		i64 row = self.requireRow(id);
 		self.masks[row] = (self.masks[row] & (~COMP_USER_MASK)) | (flags & COMP_USER_MASK);
-		self.compRev += 1;
+		self.componentRevision += 1;
 	}
 
 	/// Gives `id` the program's own bits that `flags` has, too.
 	public void addUserFlags(Handle<Entity> id, u32 flags) {
 		i64 row = self.requireRow(id);
 		self.masks[row] |= flags & COMP_USER_MASK;
-		self.compRev += 1;
+		self.componentRevision += 1;
 	}
 
 	/// Takes the program's own bits that `flags` has away from `id`.
 	public void removeUserFlags(Handle<Entity> id, u32 flags) {
 		i64 row = self.requireRow(id);
 		self.masks[row] &= ~(flags & COMP_USER_MASK);
-		self.compRev += 1;
+		self.componentRevision += 1;
 	}
 
 	/// Says how far `id` moves in a second, inside of its parent. `integrateVelocities` moves it.
@@ -551,7 +547,7 @@ public class Scene {
 		}
 		self.velocities[row] = velocity;
 		self.masks[row] |= COMP_VELOCITY;
-		self.compRev += 1;
+		self.componentRevision += 1;
 	}
 
 	/// Shows or hides `id` and everything inside of it.
@@ -559,7 +555,7 @@ public class Scene {
 		i64 row = self.requireRow(id);
 		if (self.entities[row].isVisible != visible) {
 			self.entities[row].isVisible = visible;
-			self.visRev += 1;
+			self.visibilityRevision += 1;
 		}
 	}
 
@@ -637,7 +633,7 @@ public class Scene {
 			}
 		}
 		if (moved) {
-			self.xformRev += 1;
+			self.transformRevision += 1;
 		}
 	}
 }

@@ -359,8 +359,8 @@ def read_feature_meta(feature: Feature, where: str) -> None:
     """Validates and stores `@derives`, `@align`, and `@mutating` metadata on a `Feature`."""
     wraps = any(p.kind == feature.kind for p in feature.parameters)
     if der := [a for a in feature.annotations if a.name == "derives"]:
-        if "TypeName" not in feature.declares and not wraps:
-            raise LanguageError(f"{where}: @derives goes on a feature that declares a type, or wraps one that does")
+        if not {"TypeName", "Field"} & set(feature.declares) and not wraps:
+            raise LanguageError(f"{where}: @derives goes on a feature that declares a type or a field, or wraps one")
         feature.derives = parse_derives(der, where)
     if feature.annotation("align") is not None:
         if not wraps or [p.takes for p in feature.parameters].count("Number") != 1:

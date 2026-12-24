@@ -21,9 +21,11 @@ const u32 DT_MONTH_MASK = 0xF;
 
 /// UTC calendar timestamp in the proleptic Gregorian calendar with nanosecond sub-second precision (16 B packed).
 public struct DateTime implements IFormattable, IHashable {
-	private i64 yr;
+	/// Calendar year (proleptic Gregorian).
+	public const i64 year;
 	private u32 ymdHms;
-	private i32 ns;
+	/// Sub-second nanoseconds (`0..999,999,999`).
+	public const i32 nanosecond;
 
 	/// Creates a validated UTC `DateTime`.
 	public DateTime(i64 year, i64 month, i64 day, i64 hour = 0, i64 minute = 0, i64 second = 0, i32 nanosecond = 0) {
@@ -37,13 +39,10 @@ public struct DateTime implements IFormattable, IHashable {
 		if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59 || nanosecond < 0 || nanosecond >= 1000000000) {
 			throw InvalidArgumentError("time component out of range");
 		}
-		self.yr = year;
+		self.year = year;
 		self.ymdHms = (u32(month) << DT_MONTH_SHIFT) | (u32(day) << DT_DAY_SHIFT) | (u32(hour) << DT_HOUR_SHIFT) | (u32(minute) << DT_MINUTE_SHIFT) | u32(second);
-		self.ns = nanosecond;
+		self.nanosecond = nanosecond;
 	}
-
-	/// Calendar year (proleptic Gregorian).
-	@inline @realtime public i64 year { get => self.yr; }
 
 	/// Calendar month (`1..12`).
 	@inline @realtime public i64 month { get => i64((self.ymdHms >> DT_MONTH_SHIFT) & DT_MONTH_MASK); }
@@ -59,9 +58,6 @@ public struct DateTime implements IFormattable, IHashable {
 
 	/// Second of minute (`0..59`).
 	@inline @realtime public i64 second { get => i64(self.ymdHms & DT_SECOND_MASK); }
-
-	/// Sub-second nanoseconds (`0..999,999,999`).
-	@inline @realtime public i32 nanosecond { get => self.ns; }
 
 	/// Euclidean floor division (`floor(a / b)` for positive `b`), exact for negative `a`.
 	@inline @realtime private static i64 floorDiv(i64 a, i64 b) {
@@ -93,30 +89,12 @@ public struct DateTime implements IFormattable, IHashable {
 	/// Number of calendar days in `(year, month)` (`month` in `1..12`).
 	@realtime public static i64 daysInMonth(i64 year, i64 month) {
 		switch (month) {
-			case 1:
+			case 1, 3, 5, 7, 8, 10, 12:
 				return 31;
+			case 4, 6, 9, 11:
+				return 30;
 			case 2:
 				return DateTime.isLeapYear(year) ? 29 : 28;
-			case 3:
-				return 31;
-			case 4:
-				return 30;
-			case 5:
-				return 31;
-			case 6:
-				return 30;
-			case 7:
-				return 31;
-			case 8:
-				return 31;
-			case 9:
-				return 30;
-			case 10:
-				return 31;
-			case 11:
-				return 30;
-			case 12:
-				return 31;
 			default:
 				return 0;
 		}
@@ -226,13 +204,13 @@ public struct DateTime implements IFormattable, IHashable {
 
 	/// Chronological ordering directly on packed `(year, ymdHms, ns)` without divisions or overflow.
 	@inline @realtime public bool operator <(DateTime other) {
-		if (self.yr != other.yr) {
-			return self.yr < other.yr;
+		if (self.year != other.year) {
+			return self.year < other.year;
 		}
 		if (self.ymdHms != other.ymdHms) {
 			return self.ymdHms < other.ymdHms;
 		}
-		return self.ns < other.ns;
+		return self.nanosecond < other.nanosecond;
 	}
 
 	/// 64-bit hash code.

@@ -99,7 +99,7 @@ public class Knob implements IUiWidget {
 			host.tree.setGridTrackRows(root, rows, 2.0);
 
 			host.tree.setText(title, label);
-			host.tree.setFontSize(title, f64(typeScaleSize(Font.Caption)));
+			host.tree.setFontSize(title, typeScaleSize(Font.Caption));
 			host.tree.setGridPlacement(title, 0, 0, 1, 1);
 
 			host.tree.setAriaLabel(dial, label);
@@ -107,7 +107,7 @@ public class Knob implements IUiWidget {
 			host.tree.setValue(dial, valueToTaper(defV, minValue, maxValue, taper, sk));
 			host.tree.setGridPlacement(dial, 0, 1, 1, 1);
 
-			host.tree.setFontSize(valLbl, f64(typeScaleSize(Font.Caption)));
+			host.tree.setFontSize(valLbl, typeScaleSize(Font.Caption));
 			host.tree.setGridPlacement(valLbl, 0, 2, 1, 1);
 			self.updateReadout(host);
 
@@ -238,7 +238,7 @@ public class LabeledSlider implements IUiWidget {
 			host.tree.setValue(sld, self.defaultV);
 			host.tree.setGridPlacement(sld, 1, 0, 1, 1);
 
-			host.tree.setFontSize(val, f64(typeScaleSize(Font.Caption)));
+			host.tree.setFontSize(val, typeScaleSize(Font.Caption));
 			host.tree.setGridPlacement(val, 2, 0, 1, 1);
 			self.refreshValueText(host, self.defaultV);
 

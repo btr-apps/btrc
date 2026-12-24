@@ -4,43 +4,154 @@ import Library.Core.Bytes.Bits;
 import Library.Core.IHashable;
 import Library.Core.Vector;
 
+/// The entries whose keys have the same hash, nearly always a single one.
 class PLeaf<K : IKey, V> {
-	public u64 hash;
-	public Vector<K> keys;
-	public Vector<V> vals;
+	public const u64 hash;
+	public const Vector<K> keys;
+	public const Vector<V> values;
 
-	public PLeaf(u64 hash, Vector<K> keys, Vector<V> vals) {
+	public PLeaf(u64 hash, Vector<K> keys, Vector<V> values) {
 		self.hash = hash;
 		self.keys = keys;
-		self.vals = vals;
+		self.values = values;
+	}
+
+	/// The index of `key`, or null.
+	public i64? find(K key) {
+		for (i64 i = 0; i < self.keys.length; i += 1) {
+			if (self.keys[i] == key) {
+				return i;
+			}
+		}
+		return null;
+	}
+
+	public PLeaf<K, V> with(K key, V value) {
+		Vector<K> keys = self.keys.clone();
+		Vector<V> values = self.values.clone();
+		i64? at = self.find(key);
+		if (at != null) {
+			values[at] = value;
+		} else {
+			keys.push(key);
+			values.push(value);
+		}
+		return PLeaf<K, V>(self.hash, keys, values);
+	}
+
+	public PLeaf<K, V> without(K key) {
+		Vector<K> keys = self.keys.clone();
+		Vector<V> values = self.values.clone();
+		i64? at = self.find(key);
+		if (at != null) {
+			keys.removeAt(at);
+			values.removeAt(at);
+		}
+		return PLeaf<K, V>(self.hash, keys, values);
 	}
 }
 
+/// Up to 16 nodes, one for each value of four bits that occurs in the hashes below. `bitmap` has a bit for each that is there.
 class PBranch<K : IKey, V> {
-	public u16 bitmap;
-	public Vector<PNode<K, V>> children;
+	public const u16 bitmap;
+	public const Vector<PNode<K, V>> children;
 
 	public PBranch(u16 bitmap, Vector<PNode<K, V>> children) {
 		self.bitmap = bitmap;
 		self.children = children;
 	}
+
+	/// The bit of `hash` in `bitmap`, for the four bits of the hash from `shift` on.
+	@inline public static u16 bitOf(u64 hash, i64 shift) {
+		return u16(u32(1) << u32((hash >> u64(shift)) & 15));
+	}
+
+	@inline public bool has(u16 bit) {
+		return (self.bitmap & bit) != 0;
+	}
+
+	/// Where the child of `bit` is among the children, or would be.
+	@inline public i64 indexOf(u16 bit) {
+		return Bits.popcount32(u32(self.bitmap & (bit - 1)));
+	}
 }
 
+/// A leaf or a branch.
 struct PNode<K : IKey, V> {
-	public PLeaf<K, V>? leaf;
-	public PBranch<K, V>? branch;
+	public const PLeaf<K, V>? leaf;
+	public const PBranch<K, V>? branch;
 
 	public PNode(PLeaf<K, V>? leaf, PBranch<K, V>? branch) {
 		self.leaf = leaf;
 		self.branch = branch;
 	}
 
-	public static PNode<K, V> ofLeaf(PLeaf<K, V> leaf) {
-		return PNode<K, V>(leaf, null);
+	/// This node with `value` for `key`.
+	public PNode<K, V> with(u64 hash, K key, V value, i64 shift) {
+		PLeaf<K, V>? leaf = self.leaf;
+		PBranch<K, V>? branch = self.branch;
+		if (leaf != null) {
+			if (leaf.hash == hash) {
+				return PNode<K, V>(leaf.with(key, value), null);
+			}
+			branch = PBranch<K, V>(PBranch.bitOf<K, V>(leaf.hash, shift), [self]);
+		}
+		if (branch == null) {
+			return PNode<K, V>(PLeaf<K, V>(hash, [key], [value]), null);
+		}
+		u16 bit = PBranch.bitOf<K, V>(hash, shift);
+		i64 at = branch.indexOf(bit);
+		Vector<PNode<K, V>> children = branch.children.clone();
+		if (branch.has(bit)) {
+			children[at] = children[at].with(hash, key, value, shift + 4);
+		} else {
+			children.insert(at, PNode<K, V>(PLeaf<K, V>(hash, [key], [value]), null));
+		}
+		return PNode<K, V>(null, PBranch<K, V>(branch.bitmap | bit, children));
 	}
 
-	public static PNode<K, V> ofBranch(PBranch<K, V> branch) {
-		return PNode<K, V>(null, branch);
+	/// This node without `key`, which is in it, or null if nothing else is.
+	public PNode<K, V>? without(u64 hash, K key, i64 shift) {
+		PLeaf<K, V>? leaf = self.leaf;
+		if (leaf != null) {
+			return leaf.keys.length == 1 ? null : PNode<K, V>(leaf.without(key), null);
+		}
+		PBranch<K, V>? branch = self.branch;
+		if (branch == null) {
+			return null;
+		}
+		u16 bit = PBranch.bitOf<K, V>(hash, shift);
+		i64 at = branch.indexOf(bit);
+		Vector<PNode<K, V>> children = branch.children.clone();
+		PNode<K, V>? child = children[at].without(hash, key, shift + 4);
+		if (child != null) {
+			children[at] = child;
+			return PNode<K, V>(null, PBranch<K, V>(branch.bitmap, children));
+		}
+		children.removeAt(at);
+		if (children.isEmpty) {
+			return null;
+		}
+		if (children.length == 1 && children[0].leaf != null) {
+			return children[0];
+		}
+		return PNode<K, V>(null, PBranch<K, V>(branch.bitmap & ~bit, children));
+	}
+
+	/// Adds the entries of this node and those below it to `out`.
+	public void collect(Vector<(K, V)> out) {
+		PLeaf<K, V>? leaf = self.leaf;
+		if (leaf != null) {
+			for (i64 i = 0; i < leaf.keys.length; i += 1) {
+				out.push((leaf.keys[i], leaf.values[i]));
+			}
+		}
+		PBranch<K, V>? branch = self.branch;
+		if (branch != null) {
+			for child in branch.children {
+				child.collect(out);
+			}
+		}
 	}
 }
 
@@ -59,10 +170,10 @@ public struct PersistentMap<K : IKey, V> {
 	}
 
 	private static PersistentMap<K, V> build(PNode<K, V>? root, i64 count) {
-		PersistentMap<K, V> m = PersistentMap<K, V>();
-		m.root = root;
-		m.count = count;
-		return m;
+		PersistentMap<K, V> map = PersistentMap<K, V>();
+		map.root = root;
+		map.count = count;
+		return map;
 	}
 
 	/// Number of entries in this version of the map.
@@ -71,44 +182,37 @@ public struct PersistentMap<K : IKey, V> {
 	/// Whether this version of the map is empty.
 	@inline @realtime public bool isEmpty { get => self.count == 0; }
 
-	private static u64 hashKey(K key) {
-		return @hashWith<IHashable>(key);
+	/// The leaf for the keys with this hash.
+	private PLeaf<K, V>? leafOf(u64 hash) {
+		PNode<K, V>? node = self.root;
+		i64 shift = 0;
+		while (node != null) {
+			PLeaf<K, V>? leaf = node.leaf;
+			if (leaf != null) {
+				return leaf.hash == hash ? leaf : null;
+			}
+			PBranch<K, V>? branch = node.branch;
+			u16 bit = PBranch.bitOf<K, V>(hash, shift);
+			if (branch == null || !branch.has(bit)) {
+				return null;
+			}
+			node = branch.children[branch.indexOf(bit)];
+			shift += 4;
+		}
+		return null;
 	}
 
 	/// Returns the value bound to `key`, or `null` if absent.
 	public V? get(K key) {
-		PNode<K, V>? node = self.root;
-		if (node == null) {
+		PLeaf<K, V>? leaf = self.leafOf(@hashWith<IHashable>(key));
+		if (leaf == null) {
 			return null;
 		}
-		u64 hash = PersistentMap.hashKey<K, V>(key);
-		i64 shift = 0;
-		while (node != null) {
-			PLeaf<K, V>? lf = node.leaf;
-			if (lf != null) {
-				if (lf.hash != hash) {
-					return null;
-				}
-				for (i64 i = 0; i < lf.keys.length; i += 1) {
-					if (lf.keys[i] == key) {
-						return lf.vals[i];
-					}
-				}
-				return null;
-			}
-			PBranch<K, V>? br = node.branch;
-			if (br == null) {
-				return null;
-			}
-			u16 bit = u16(u32(1) << u32((hash >> u64(shift)) & 15));
-			if ((br.bitmap & bit) == 0) {
-				return null;
-			}
-			i64 idx = Bits.popcount32(u32(br.bitmap & (bit - 1)));
-			node = br.children[idx];
-			shift += 4;
+		i64? at = leaf.find(key);
+		if (at == null) {
+			return null;
 		}
-		return null;
+		return leaf.values[at];
 	}
 
 	/// Returns the value bound to `key`, or `null` if absent: `map[key]`.
@@ -118,190 +222,37 @@ public struct PersistentMap<K : IKey, V> {
 
 	/// Returns the value bound to `key`, or `fallback` if absent.
 	public V getOr(K key, V fallback) {
-		V? found = self.get(key);
-		if (found != null) {
-			return found;
-		}
-		return fallback;
+		return self.get(key) || fallback;
 	}
 
 	/// Whether `key` is present in this version of the map.
 	public bool has(K key) {
-		return self.get(key) != null;
+		PLeaf<K, V>? leaf = self.leafOf(@hashWith<IHashable>(key));
+		return leaf != null && leaf.find(key) != null;
 	}
 
 	/// Returns a new map with `key` mapped to `value`, leaving `self` unchanged.
 	public PersistentMap<K, V> set(K key, V value) {
-		u64 hash = PersistentMap.hashKey<K, V>(key);
-		var (nextRoot, added) = PersistentMap.insertNode<K, V>(self.root, hash, key, value, 0);
-		return PersistentMap.build<K, V>(nextRoot, self.count + (added ? 1 : 0));
+		PNode<K, V> root = self.root || PNode<K, V>(null, null);
+		return PersistentMap.build<K, V>(root.with(@hashWith<IHashable>(key), key, value, 0), self.count + (self.has(key) ? 0 : 1));
 	}
 
 	/// Returns a new map with `key` removed (or `self` if absent), leaving `self` unchanged.
 	public PersistentMap<K, V> remove(K key) {
-		if (self.root == null) {
+		PNode<K, V>? root = self.root;
+		if (root == null || !self.has(key)) {
 			return self;
 		}
-		u64 hash = PersistentMap.hashKey<K, V>(key);
-		var (nextRoot, removed) = PersistentMap.removeNode<K, V>(self.root, hash, key, 0);
-		if (!removed) {
-			return self;
-		}
-		return PersistentMap.build<K, V>(nextRoot, self.count - 1);
+		return PersistentMap.build<K, V>(root.without(@hashWith<IHashable>(key), key, 0), self.count - 1);
 	}
 
 	/// Collects all `(key, value)` pairs in the order of the keys' `hashCode`, which is the same in every run.
 	public Vector<(K, V)> entries() {
 		Vector<(K, V)> out = Vector<(K, V)>(self.count);
-		PersistentMap.collectEntries<K, V>(self.root, out);
+		PNode<K, V>? root = self.root;
+		if (root != null) {
+			root.collect(out);
+		}
 		return out;
-	}
-
-	private static void collectEntries(PNode<K, V>? node, Vector<(K, V)> out) {
-		if (node == null) {
-			return;
-		}
-		PLeaf<K, V>? lf = node.leaf;
-		if (lf != null) {
-			for (i64 i = 0; i < lf.keys.length; i += 1) {
-				out.push((lf.keys[i], lf.vals[i]));
-			}
-			return;
-		}
-		PBranch<K, V>? br = node.branch;
-		if (br != null) {
-			for child in br.children {
-				PersistentMap.collectEntries<K, V>(child, out);
-			}
-		}
-	}
-
-	private static (PNode<K, V>, bool) insertNode(PNode<K, V>? node, u64 hash, K key, V value, i64 shift) {
-		if (node == null) {
-			Vector<K> ks = [key];
-			Vector<V> vs = [value];
-			return (PNode.ofLeaf<K, V>(PLeaf<K, V>(hash, ks, vs)), true);
-		}
-		PLeaf<K, V>? lf = node.leaf;
-		if (lf != null) {
-			if (lf.hash == hash) {
-				Vector<K> nks = lf.keys.clone();
-				Vector<V> nvs = lf.vals.clone();
-				for (i64 i = 0; i < nks.length; i += 1) {
-					if (nks[i] == key) {
-						nvs[i] = value;
-						return (PNode.ofLeaf<K, V>(PLeaf<K, V>(hash, nks, nvs)), false);
-					}
-				}
-				nks.push(key);
-				nvs.push(value);
-				return (PNode.ofLeaf<K, V>(PLeaf<K, V>(hash, nks, nvs)), true);
-			}
-			// Split leaf into a branch at `shift`.
-			u16 oldBit = u16(u32(1) << u32((lf.hash >> u64(shift)) & 15));
-			Vector<PNode<K, V>> initChildren = [node];
-			PNode<K, V> promoted = PNode.ofBranch<K, V>(PBranch<K, V>(oldBit, initChildren));
-			return PersistentMap.insertNode<K, V>(promoted, hash, key, value, shift);
-		}
-		PBranch<K, V>? br = node.branch;
-		if (br == null) {
-			Vector<K> ks = [key];
-			Vector<V> vs = [value];
-			return (PNode.ofLeaf<K, V>(PLeaf<K, V>(hash, ks, vs)), true);
-		}
-		u16 bit = u16(u32(1) << u32((hash >> u64(shift)) & 15));
-		i64 idx = Bits.popcount32(u32(br.bitmap & (bit - 1)));
-		if ((br.bitmap & bit) != 0) {
-			var (updatedChild, added) = PersistentMap.insertNode<K, V>(br.children[idx], hash, key, value, shift + 4);
-			Vector<PNode<K, V>> copy = br.children.clone();
-			copy[idx] = updatedChild;
-			return (PNode.ofBranch<K, V>(PBranch<K, V>(br.bitmap, copy)), added);
-		}
-		Vector<K> ks = [key];
-		Vector<V> vs = [value];
-		PNode<K, V> fresh = PNode.ofLeaf<K, V>(PLeaf<K, V>(hash, ks, vs));
-		Vector<PNode<K, V>> nextChildren = Vector<PNode<K, V>>(br.children.length + 1);
-		for (i64 i = 0; i < idx; i += 1) {
-			nextChildren.push(br.children[i]);
-		}
-		nextChildren.push(fresh);
-		for (i64 i = idx; i < br.children.length; i += 1) {
-			nextChildren.push(br.children[i]);
-		}
-		return (PNode.ofBranch<K, V>(PBranch<K, V>(u16(br.bitmap | bit), nextChildren)), true);
-	}
-
-	private static PNode<K, V>? some(PNode<K, V> node) {
-		return node;
-	}
-
-	private static PNode<K, V>? none() {
-		return null;
-	}
-
-	private static (PNode<K, V>?, bool) removeNode(PNode<K, V>? node, u64 hash, K key, i64 shift) {
-		if (node == null) {
-			return (PersistentMap.none<K, V>(), false);
-		}
-		PLeaf<K, V>? lf = node.leaf;
-		if (lf != null) {
-			if (lf.hash != hash) {
-				return (PersistentMap.some<K, V>(node), false);
-			}
-			i64 hit = -1;
-			for (i64 i = 0; i < lf.keys.length; i += 1) {
-				if (lf.keys[i] == key) {
-					hit = i;
-					break;
-				}
-			}
-			if (hit < 0) {
-				return (PersistentMap.some<K, V>(node), false);
-			}
-			if (lf.keys.length == 1) {
-				return (PersistentMap.none<K, V>(), true);
-			}
-			Vector<K> nks = Vector<K>(lf.keys.length - 1);
-			Vector<V> nvs = Vector<V>(lf.vals.length - 1);
-			for (i64 i = 0; i < lf.keys.length; i += 1) {
-				if (i != hit) {
-					nks.push(lf.keys[i]);
-					nvs.push(lf.vals[i]);
-				}
-			}
-			return (PersistentMap.some<K, V>(PNode.ofLeaf<K, V>(PLeaf<K, V>(hash, nks, nvs))), true);
-		}
-		PBranch<K, V>? br = node.branch;
-		if (br == null) {
-			return (PersistentMap.none<K, V>(), false);
-		}
-		u16 bit = u16(u32(1) << u32((hash >> u64(shift)) & 15));
-		if ((br.bitmap & bit) == 0) {
-			return (PersistentMap.some<K, V>(node), false);
-		}
-		i64 idx = Bits.popcount32(u32(br.bitmap & (bit - 1)));
-		var (child, removed) = PersistentMap.removeNode<K, V>(br.children[idx], hash, key, shift + 4);
-		if (!removed) {
-			return (PersistentMap.some<K, V>(node), false);
-		}
-		if (child == null) {
-			u16 nextBmp = u16(br.bitmap & (~bit));
-			if (nextBmp == 0) {
-				return (PersistentMap.none<K, V>(), true);
-			}
-			Vector<PNode<K, V>> nextChildren = Vector<PNode<K, V>>(br.children.length - 1);
-			for (i64 i = 0; i < br.children.length; i += 1) {
-				if (i != idx) {
-					nextChildren.push(br.children[i]);
-				}
-			}
-			if (nextChildren.length == 1 && nextChildren[0].leaf != null) {
-				return (PersistentMap.some<K, V>(nextChildren[0]), true);
-			}
-			return (PersistentMap.some<K, V>(PNode.ofBranch<K, V>(PBranch<K, V>(nextBmp, nextChildren))), true);
-		}
-		Vector<PNode<K, V>> copy = br.children.clone();
-		copy[idx] = child;
-		return (PersistentMap.some<K, V>(PNode.ofBranch<K, V>(PBranch<K, V>(br.bitmap, copy))), true);
 	}
 }

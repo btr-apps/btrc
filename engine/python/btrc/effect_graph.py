@@ -62,9 +62,9 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
             for what, (forbids, calls, risk, closure) in (
                     ([], (own, info.get("calls", ()), None, False)), *(([], row) for row in info.get("inner", ())),
                     *((what, row[0]) for what, row in asked if len(row) == 1)):
-                who = f"closure in '{lbl}'" if closure else f"'{lbl}'"
+                who = f"closure in '{lbl}'" if closure is True else f"'{closure or lbl}'"
                 for forbid in forbids:
-                    opening = (f"{who} forbids '{plain(forbid)}', reached" if closure or risk is None
+                    opening = (f"{who} forbids '{plain(forbid)}', reached" if closure is True or risk is None
                                else f"{who} reaches")
                     state = GIVEN if risk and forbid in shared else SENT if risk is None and forbid in shared else PLAIN
                     roots.append((what, forbid, state, (path, lbl, n), (opening, risk or ""), calls))
@@ -127,7 +127,7 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
         todo = [(key, state) for state in states for key in suspects if broken(key, state, forbid)]
         ahead: dict[tuple, tuple | None] = dict.fromkeys(todo)
         for at in todo:
-            for key, caught, made in back.get(at[0], ()):
+            for key, caught, made in back.get(at[0], ()) if forbid[0] != WRITE or at[0][1][-1] != "#" else ():
                 for state in states:
                     if ((key, state) not in ahead and after(state, at[0], made, forbid) == at[1]
                             and (state is OWNED or "'" not in key[1]) and not (caught and forbid == err_eff)):
@@ -176,6 +176,7 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
                     why = (f": this can drop the last reference to a '{step}', so hand it to code "
                            f"without this restriction and drop it there")
             what, call = broken(*last, forbid)[0]
-            text = f"{who[0]} {what} via {' > '.join([*chain, *call])}"
+            text = (f"{who[0].removesuffix(' reaches')} needs itself: {' > '.join(chain[1:])}" if forbid[0] == WRITE and forbid not in shared
+                    else f"{who[0]} {what} via {' > '.join([*chain, *call])}")
             found.setdefault((path, lbl, n, token, forbid), (path, lbl, n, token, "E0136", text + why))
     return list(found.values())
