@@ -317,6 +317,12 @@ const string[1] NAMES = ["a"];
       "Main.btrc:25:23: E0118: this value is stored in the program, and 'f16[2]' can't be",
       "Main.btrc:26:25: E0118: this value is stored in the program, and 'string[1]' can't be"])
 
+    def test_two_elements_in_one_expression_are_each_checked(self):
+        """The first one is found in a statement of its own, since the check of the second can throw."""
+        self.prints("""class Rows { u64[8] stream = [3; 8]; u64 pair(i64 at) { return self.stream[at] ^ self.stream[at + 1]; } }
+void main() { Console.print(Rows().pair(2)); try { Rows().pair(7); } catch (IndexError e) { Console.print(e.index); } }
+""", ["0", "8"])
+
     def test_a_struct_with_arrays_has_the_same_layout_in_c_and_on_a_gpu(self):
         package = self.package(STRUCTS + """
 void main() {
