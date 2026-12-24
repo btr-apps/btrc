@@ -1,15 +1,15 @@
 //! PlatformAudio on Linux.
 
-import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.AlsaBackend;
+import Library.Audio.Devices.PipeWireBackend;
+import Library.Audio.Devices.PipeWireGraph;
 
-/// Kind of the backend that `createPlatformAudioBackend` returns.
-@inline @realtime AudioBackendKind platformAudioBackendKind() {
-	return AudioBackendKind.PipeWire;
-}
-
-/// The system's own audio backend.
+/// PipeWire where its daemon runs for this user, and the sound cards themselves otherwise.
 IAudioDeviceBackend createPlatformAudioBackend(bool records) {
-	return AlsaBackend();
+	try {
+		return PipeWireBackend();
+	} catch (PipeWireUnavailableError noDaemon) {
+		return AlsaBackend();
+	}
 }

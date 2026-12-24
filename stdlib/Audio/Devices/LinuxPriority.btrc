@@ -2,6 +2,19 @@
 
 import Library.Audio.Devices.RawLinuxThreads;
 
+// The kernel's own calls, in which 0 is the calling thread: musl's `sched_setscheduler` only returns ENOSYS.
+
+/// Whether the system runs the calling thread before all ordinary ones.
+@noThrow bool runsBeforeOthers() {
+	try {
+		// PipeWire adds the flag that threads which this one starts are ordinary ones.
+		i64 policy = syscall(SYS_sched_getscheduler(), 0, 0, null) & ~SCHED_RESET_ON_FORK();
+		return policy == SCHED_FIFO() || policy == SCHED_RR();
+	} catch (IError unknown) {
+		return false;
+	}
+}
+
 /// The realtime priorities to ask for, highest first. Made before the thread starts, which only reads them.
 class LinuxPriorities {
 	Vector<LinuxPriority> levels = [];
@@ -21,7 +34,7 @@ class LinuxPriorities {
 	@send @noThrow bool raise() {
 		try {
 			for priority in self.levels {
-				if (pthread_setschedparam(pthread_self(), i32(SCHED_FIFO()), priority) == 0) {
+				if (syscall(SYS_sched_setscheduler(), 0, SCHED_FIFO(), priority) == 0) {
 					return true;
 				}
 			}

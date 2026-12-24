@@ -10,8 +10,8 @@ convention linux_audio;
 @syntax("ALSA_PCM_OLD_HW_PARAMS_API", "ALSA_PCM_OLD_SW_PARAMS_API")
 syntax pp_false;
 
-// PipeWire marks its header-only helper functions `static inline` through this macro.
-@syntax("SPA_API_AUDIO_RAW_UTILS")
+// PipeWire marks its header-only helper functions `static inline` through these macros.
+@syntax("SPA_API_DICT", "SPA_API_POD_BUILDER", "PW_API_CORE_IMPL", "PW_API_REGISTRY_IMPL")
 syntax bare_ignored;
 
 @map(foreign = "snd_pcm_uframes_t", to = "u64")
@@ -68,6 +68,20 @@ handle la_pw_thread_loop;
 @map(pattern = "^pw_loop\\s*\\*$", name = "PwLoop", ownership = "borrowed", rawType = "Address<u8>", cType = "struct pw_loop *")
 handle la_pw_loop;
 
+@map(pattern = "^pw_context\\s*\\*$", name = "PwContext", ownership = "unique", release = "pw_context_destroy", closes = "true", rawType = "Address<u8>", cType = "struct pw_context *")
+handle la_pw_context;
+
+@map(pattern = "^pw_data_loop\\s*\\*$", name = "PwDataLoop", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "struct pw_data_loop *")
+handle la_pw_data_loop;
+
+// An object of the daemon, seen from here. PipeWire lets each of them be used as a `pw_proxy`.
+@map(pattern = "^(?:pw_core|pw_registry|pw_proxy)\\s*\\*$", name = "PwProxy", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "void *", recTag = "struct", unify = "true")
+handle la_pw_proxy;
+
+// `pw_registry_bind` returns the proxy of any kind of object, and is the one function bound here that returns a `void *`.
+@map(pattern = "^void\\s*\\*$", name = "PwProxy", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "void *", recTag = "*", unify = "true")
+handle la_pw_bound;
+
 @map(pattern = "^pw_stream\\s*\\*$", name = "PwStream", ownership = "unique", release = "pw_stream_destroy", closes = "true", rawType = "Address<u8>", cType = "struct pw_stream *")
 handle la_pw_stream;
 
@@ -83,7 +97,7 @@ handle la_spa_pod;
 @map(pattern = "^char\\s*\\*{3}$", name = "PwArgv", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "char ***", recTag = "*")
 handle la_pw_argv;
 
-@map(kind = "infallible", symbols = "pw_init,pw_thread_loop_stop,pw_thread_loop_lock,pw_thread_loop_unlock,pw_thread_loop_get_loop,pw_properties_new_string,pw_stream_dequeue_buffer,spa_format_audio_raw_build,snd_ctl_card_info_get_name,snd_ctl_card_info_get_id,snd_pcm_info_get_name")
+@map(kind = "infallible", symbols = "pw_init,pw_thread_loop_stop,pw_thread_loop_lock,pw_thread_loop_unlock,pw_thread_loop_get_loop,pw_properties_new_string,pw_stream_dequeue_buffer,pw_context_new,pw_context_connect,pw_context_get_data_loop,pw_core_get_registry,pw_registry_bind,pw_stream_new,spa_pod_builder_pop,spa_pod_builder_deref,snd_ctl_card_info_get_name,snd_ctl_card_info_get_id,snd_pcm_info_get_name")
 rule la_infallible;
 
 @map(kind = "link_flags", prefix = "alsa/", flags = "-lasound")

@@ -43,11 +43,6 @@ public class AudioDeviceHost {
 		self.activeBackend = backend;
 	}
 
-	/// The kind of this system's own backend.
-	@inline @realtime public static AudioBackendKind platformBackendKind() {
-		return platformAudioBackendKind();
-	}
-
 	/// The devices of this system. `records` says that the app also uses inputs: iOS lists them only for such an app.
 	/// macOS and iOS ask the user when the app records for the first time; an app for Android asks for the permission itself.
 	public static AudioDeviceHost system(bool records = false) {

@@ -1,4 +1,4 @@
-//! LinuxAudioClock: the system's monotonic clock, for the audio thread, and a short wait for the others.
+//! LinuxAudioClock: the system's monotonic clock, for the audio thread.
 
 import Library.Audio.Devices.RawLinuxClock;
 
@@ -18,11 +18,4 @@ class LinuxAudioClock {
 		clock_gettime(i32(CLOCK_MONOTONIC()), read);
 		return read.seconds() * 1000000000 + read.nanoseconds();
 	}
-}
-
-/// Waits for `milliseconds`, less than a second, on the calling thread.
-void sleepLinuxAudio(i64 milliseconds) {
-	LinuxTimespec length = LinuxTimespec();
-	length.setNanoseconds(milliseconds * 1000000);
-	nanosleep(length, null);
 }

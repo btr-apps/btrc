@@ -71,7 +71,7 @@ class SilentCallback implements IAudioCallback {
 
 void main() {
 \tAudioDeviceHost ahost = AudioDeviceHost.system();
-\tAudioBackendKind ak = AudioDeviceHost.platformBackendKind();
+\tAudioBackendKind ak = ahost.backend.kind;
 \tVector<AudioDevice> adevs = ahost.devices();
 \tAudioDevice? defOut = ahost.defaultOutput();
 \tAudioDevice? defIn = ahost.defaultInput();

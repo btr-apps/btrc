@@ -1,0 +1,501 @@
+//! PipeWireGraph: the connection to PipeWire's daemon, and the devices of its graph.
+//!
+//! PipeWire runs the connection on a thread of its own, which also tells what comes and goes. What that thread changes is
+//! read under its lock.
+
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.LinuxPriority;
+import Library.Audio.Devices.RawPipeWire;
+import Library.Core.Atomic;
+import Library.Core.Data.JSON;
+import Library.Core.Text.UTF8;
+import Library.System.Clock;
+
+/// How often a thread that waits for the daemon looks, and how long it waits. A sound card that sleeps needs a while.
+const i64 PIPEWIRE_STEP_MS = 1;
+const i64 PIPEWIRE_LONGEST_WAIT_MS = 5000;
+
+/// The longest text that is read from the daemon, in bytes.
+const i64 PIPEWIRE_LONGEST_TEXT = 4096;
+
+/// Thrown when no PipeWire daemon runs for this user, or when it ended.
+public class PipeWireUnavailableError extends StateError {
+	public PipeWireUnavailableError(string text) {
+		super(text);
+	}
+}
+
+/// The whole numbers in a text such as `48000` or `[ 44100, 48000 ]`.
+Vector<i64> numbersIn(string text) {
+	Vector<i64> found = [];
+	i64 number = -1;
+	for (i64 i = 0; i <= text.length; i += 1) {
+		i64 digit = i < text.length ? i64(text.byteAt(i)) - '0' : -1;
+		if (digit >= 0 && digit <= 9) {
+			number = Math.max(number, 0) * 10 + digit;
+		} else if (number >= 0) {
+			found.push(number);
+			number = -1;
+		}
+	}
+	return found;
+}
+
+/// What PipeWire's thread notes about the connection.
+class PipeWireAnswers {
+	Atomic<bool> isBroken = Atomic<bool>(false);
+	/// Number of the latest question that the daemon answered.
+	Atomic<i32> answered = Atomic<i32>(-1);
+
+	PipeWireAnswers() {}
+}
+
+/// One client of the daemon. Its streams and its picture of the graph live on it.
+class PipeWireConnection {
+	PwThreadLoop? loop = null;
+	PwContext? context = null;
+	PwProxy? core = null;
+	PipeWireAnswers answers;
+	PwCoreError errors;
+	SpaHook errorHook = SpaHook();
+
+	PipeWireConnection() {
+		PipeWireAnswers noted = PipeWireAnswers();
+		self.answers = noted;
+		self.errors = PwCoreError((u32 id, i32 seq, i32 result, ForeignReadView message) => {
+			// Number 0 is the connection itself. Errors of other objects reach the one that made them.
+			if (id == 0) {
+				noted.isBroken.set(true, MemoryOrder.Release);
+			}
+		});
+	}
+
+	~PipeWireConnection() {
+		self.dispose();
+	}
+
+	bool isBroken { get => self.answers.isBroken.get(MemoryOrder.Acquire); }
+
+	/// Connects to the daemon. The caller disposes of the connection when this throws.
+	void open() {
+		PwThreadLoop? made = pw_thread_loop_new("btrc-audio", null);
+		self.loop = made;
+		if (made == null) {
+			throw StateError("PipeWire returned no thread");
+		}
+		PwLoop? inner = pw_thread_loop_get_loop(made);
+		PwContext? context = inner == null ? null : pw_context_new(inner, null, 0);
+		self.context = context;
+		if (context == null) {
+			throw StateError("PipeWire returned no context");
+		}
+		PwProxy? core = pw_context_connect(context, null, 0);
+		self.core = core;
+		if (core == null) {
+			throw PipeWireUnavailableError("no PipeWire daemon runs for this user");
+		}
+		listenForCoreError(self.errors, core, self.errorHook);
+		pw_thread_loop_start(made);
+	}
+
+	/// Keeps PipeWire's thread out until `unlock`.
+	void lock() {
+		PwThreadLoop? loop = self.loop;
+		if (loop != null) {
+			pw_thread_loop_lock(loop);
+		}
+	}
+
+	void unlock() {
+		PwThreadLoop? loop = self.loop;
+		if (loop != null) {
+			pw_thread_loop_unlock(loop);
+		}
+	}
+
+	/// Whether PipeWire runs the thread that plays before all others.
+	bool hasRealtimePriority() {
+		PwContext? context = self.context;
+		PwDataLoop? data = context == null ? null : pw_context_get_data_loop(context);
+		if (data == null) {
+			return false;
+		}
+		Atomic<bool> urgent = Atomic<bool>(false);
+		PwDataLoopCall question = PwDataLoopCall((ForeignReadView loop, bool isAsync, u32 seq, ForeignReadView data, u64 size) => {
+			urgent.set(runsBeforeOthers(), MemoryOrder.Release);
+			return i32(0);
+		});
+		try {
+			runOnDataLoop(question, data, 0, null, 0, true);
+		} finally {
+			question.close();
+		}
+		return urgent.get(MemoryOrder.Acquire);
+	}
+
+	/// Ends the thread, then everything that lives on the connection. The streams must be gone.
+	@noThrow void dispose() {
+		PwThreadLoop? loop = self.loop;
+		PwContext? context = self.context;
+		self.loop = null;
+		self.context = null;
+		self.core = null;
+		if (loop != null) {
+			try {
+				pw_thread_loop_stop(loop);
+			} catch (IError notStarted) {}
+		}
+		if (context != null) {
+			context.close();
+		}
+		self.errors.close();
+		if (loop != null) {
+			loop.close();
+		}
+	}
+}
+
+/// A place where a node takes or gives the sound of one channel.
+class PipeWirePort {
+	u32 number;
+	u32 node;
+	i64 index;
+	string channel;
+	/// Whether sound goes into the node here.
+	bool takesSound;
+
+	PipeWirePort(u32 number, u32 node, i64 index, string channel, bool takesSound) {
+		self.number = number;
+		self.node = node;
+		self.index = index;
+		self.channel = channel;
+		self.takesSound = takesSound;
+	}
+}
+
+/// A sound card's output or input, or a program that acts like one.
+class PipeWireNode {
+	u32 number;
+	string id;
+	string name;
+	/// Number of the sound card that it belongs to, or empty.
+	string card;
+	bool plays;
+	bool records;
+
+	PipeWireNode(u32 number, string id, string name, string card, string kind) {
+		self.plays = !kind.startsWith("Audio/Source");
+		self.records = !kind.startsWith("Audio/Sink");
+		self.number = number;
+		self.id = id;
+		self.name = name;
+		self.card = card;
+	}
+}
+
+/// What the graph has now. PipeWire's thread changes it, and others read it under the connection's lock.
+class PipeWireObjects {
+	Vector<PipeWireNode> nodes = [];
+	Vector<PipeWirePort> ports = [];
+	string defaultOutput = "";
+	string defaultInput = "";
+	/// The daemon's settings by name, such as `clock.rate`.
+	Map<string, string> settings = Map<string, string>();
+	Atomic<i64> version = Atomic<i64>(1);
+
+	PipeWireObjects() {}
+
+	@noThrow void noteChange() {
+		self.version.add(1, MemoryOrder.Release);
+	}
+
+	/// Notes a node if it is an audio device.
+	void addNode(u32 number, SpaDict properties) {
+		string kind = spa_dict_lookup(properties, "media.class") || "";
+		string? id = spa_dict_lookup(properties, "node.name");
+		if (id == null || !(kind.startsWith("Audio/Sink") || kind.startsWith("Audio/Source") || kind == "Audio/Duplex")) {
+			return;
+		}
+		string name = spa_dict_lookup(properties, "node.description") || spa_dict_lookup(properties, "node.nick") || id;
+		self.nodes.push(PipeWireNode(number, id, name, spa_dict_lookup(properties, "device.id") || "", kind));
+		self.noteChange();
+	}
+
+	/// Notes a port if it carries a channel of a device. A node is known before its ports.
+	void addPort(u32 number, SpaDict properties) {
+		u32 owner = u32(spa_dict_lookup(properties, "node.id")?.parseI64() || 0);
+		string? channel = spa_dict_lookup(properties, "audio.channel");
+		if (channel == null || self.nodes.filter((node) => node.number == owner).length == 0) {
+			return;
+		}
+		i64 index = spa_dict_lookup(properties, "port.id")?.parseI64() || 0;
+		bool takesSound = spa_dict_lookup(properties, "port.direction") == "in";
+		self.ports.push(PipeWirePort(number, owner, index, channel, takesSound));
+		self.noteChange();
+	}
+
+	void remove(u32 number) {
+		i64 before = self.nodes.length + self.ports.length;
+		self.nodes = self.nodes.filter((node) => node.number != number);
+		self.ports = self.ports.filter((port) => port.number != number && port.node != number);
+		if (self.nodes.length + self.ports.length != before) {
+			self.noteChange();
+		}
+	}
+
+	/// Notes a setting of the daemon, or which device is the default one.
+	void set(string key, string value) {
+		if (key == "default.audio.sink" || key == "default.audio.source") {
+			string id = "";
+			try {
+				id = value == "" ? "" : JSON.read(value)["name"].text;
+			} catch (IError notJson) {}
+			if (key == "default.audio.sink") {
+				self.defaultOutput = id;
+			} else {
+				self.defaultInput = id;
+			}
+			self.noteChange();
+		} else if (key.startsWith("clock.")) {
+			self.settings[key] = value;
+			self.noteChange();
+		}
+	}
+
+	/// The first of these settings that has a value above zero, or zero.
+	i64 firstOf(Vector<string> keys) {
+		for key in keys {
+			for number in numbersIn(self.settings.get(key) || "") {
+				if (number > 0) {
+					return number;
+				}
+			}
+		}
+		return 0;
+	}
+
+	/// The names of a node's channels in one direction, in the order of its ports. What a sink plays also comes out of
+	/// ports that monitor it, which are no inputs of the device.
+	Vector<string> channelsOf(PipeWireNode node, bool isInput) {
+		if (!(isInput ? node.records : node.plays)) {
+			return [];
+		}
+		Vector<PipeWirePort> found = self.ports.filter((port) => port.node == node.number && port.takesSound != isInput);
+		found.sortBy((a, b) => a.index - b.index);
+		return found.map<string>((port) => port.channel);
+	}
+}
+
+/// One of the daemon's lists of settings, such as the default devices.
+class PipeWireSettings {
+	u32 number;
+	PwProxy list;
+	SpaHook hook = SpaHook();
+
+	PipeWireSettings(u32 number, PwProxy list) {
+		self.number = number;
+		self.list = list;
+	}
+}
+
+/// A picture of the graph that PipeWire's thread keeps up to date.
+class PipeWireGraph {
+	PipeWireConnection connection = PipeWireConnection();
+	PipeWireObjects objects = PipeWireObjects();
+	PwProxy? registry = null;
+	PwGlobalAdded? added = null;
+	PwGlobalRemoved? removed = null;
+	PwPropertyChanged? changed = null;
+	PwDone? done = null;
+	SpaHook addedHook = SpaHook();
+	SpaHook removedHook = SpaHook();
+	SpaHook doneHook = SpaHook();
+	/// The lists that are listened to.
+	Vector<PipeWireSettings> settings = [];
+
+	private PipeWireGraph() {}
+
+	~PipeWireGraph() {
+		self.dispose();
+	}
+
+	/// Connects, and waits until everything that the graph has now is known.
+	static PipeWireGraph open() {
+		PipeWireGraph graph = PipeWireGraph();
+		try {
+			graph.connection.open();
+			graph.listen();
+			// The first answer comes after all objects, the second one after the settings that were asked for meanwhile.
+			graph.awaitAnswer();
+			graph.awaitAnswer();
+		} catch (IError e) {
+			graph.dispose();
+			throw e;
+		}
+		return graph;
+	}
+
+	private void listen() {
+		PwProxy? core = self.connection.core;
+		if (core == null) {
+			return;
+		}
+		PipeWireObjects seen = self.objects;
+		Vector<PipeWireSettings> settings = self.settings;
+		PipeWireAnswers answers = self.connection.answers;
+		self.connection.lock();
+		try {
+			PwProxy? registry = pw_core_get_registry(core, u32(PW_VERSION_REGISTRY()), 0);
+			self.registry = registry;
+			if (registry == null) {
+				throw PipeWireUnavailableError("PipeWire returned no registry");
+			}
+			PwPropertyChanged changed = PwPropertyChanged((u32 subject, ForeignReadView key, ForeignReadView type, ForeignReadView value) => {
+				// Subject 0 is the daemon. A list without a key was emptied.
+				if (subject == 0 && !key.isNull()) {
+					try {
+						seen.set(key.readCStringAt(0, PIPEWIRE_LONGEST_TEXT), value.isNull() ? "" : value.readCStringAt(0, PIPEWIRE_LONGEST_TEXT));
+					} catch (IError notText) {}
+				}
+				return i32(0);
+			});
+			self.changed = changed;
+			PwGlobalAdded added = PwGlobalAdded((u32 id, u32 permissions, ForeignReadView type, u32 version, SpaDict? properties) => {
+				try {
+					string kind = type.readCStringAt(0, PIPEWIRE_LONGEST_TEXT);
+					if (properties == null) {
+						return;
+					}
+					if (kind == "PipeWire:Interface:Node") {
+						seen.addNode(id, properties);
+					} else if (kind == "PipeWire:Interface:Port") {
+						seen.addPort(id, properties);
+					} else if (kind == "PipeWire:Interface:Metadata") {
+						string name = spa_dict_lookup(properties, "metadata.name") || "";
+						PwProxy? list = name == "default" || name == "settings" ? pw_registry_bind(registry, id, kind, u32(PW_VERSION_METADATA()), 0) : null;
+						if (list != null) {
+							PipeWireSettings followed = PipeWireSettings(id, list);
+							settings.push(followed);
+							listenForProperty(changed, list, followed.hook);
+						}
+					}
+				} catch (IError notText) {}
+			});
+			self.added = added;
+			listenForAdded(added, registry, self.addedHook);
+			PwGlobalRemoved removed = PwGlobalRemoved((u32 id) => {
+				try {
+					for (i64 i = settings.length - 1; i >= 0; i -= 1) {
+						if (settings[i].number == id) {
+							pw_proxy_destroy(settings.removeAt(i).list);
+						}
+					}
+					seen.remove(id);
+				} catch (IError outOfMemory) {}
+			});
+			self.removed = removed;
+			listenForRemoved(removed, registry, self.removedHook);
+			PwDone done = PwDone((i32 number) => {
+				answers.answered.set(number, MemoryOrder.Release);
+			});
+			self.done = done;
+			listenForDone(done, registry, self.doneHook);
+		} finally {
+			self.connection.unlock();
+		}
+	}
+
+	/// Waits until the daemon has answered everything that was asked so far.
+	private void awaitAnswer() {
+		PwProxy? registry = self.registry;
+		if (registry == null) {
+			return;
+		}
+		self.connection.lock();
+		i32 number = pw_proxy_sync(registry, 0);
+		self.connection.unlock();
+		PipeWireAnswers answers = self.connection.answers;
+		for (i64 waited = 0; answers.answered.get(MemoryOrder.Acquire) != number; waited += PIPEWIRE_STEP_MS) {
+			if (self.connection.isBroken || waited > PIPEWIRE_LONGEST_WAIT_MS) {
+				throw PipeWireUnavailableError("the PipeWire daemon doesn't answer");
+			}
+			Clock.sleepMillis(PIPEWIRE_STEP_MS);
+		}
+	}
+
+	i64 version { get => self.objects.version.get(MemoryOrder.Acquire); }
+
+	Vector<AudioDevice> devices() {
+		PipeWireObjects seen = self.objects;
+		Vector<AudioDevice> found = [];
+		self.connection.lock();
+		try {
+			for node in seen.nodes {
+				AudioDevice device = AudioDevice(node.id, node.name, self.describe(node, true), self.describe(node, false));
+				if (device.inputs.count > 0 || device.outputs.count > 0) {
+					found.push(device);
+				}
+			}
+		} finally {
+			self.connection.unlock();
+		}
+		return found;
+	}
+
+	/// What a node offers in one direction. Its rate and its blocks are the graph's, which all devices of it share.
+	private AudioDeviceChannels describe(PipeWireNode node, bool isInput) {
+		PipeWireObjects seen = self.objects;
+		Vector<string> names = seen.channelsOf(node, isInput);
+		if (names.length == 0) {
+			return AudioDeviceChannels.none();
+		}
+		i64 rate = seen.firstOf(["clock.force-rate", "clock.rate"]);
+		Vector<f64> rates = [];
+		for number in numbersIn(seen.settings.get("clock.allowed-rates") || "") {
+			rates.push(f64(number));
+		}
+		i64 frames = seen.firstOf(["clock.force-quantum", "clock.quantum"]);
+		i64 least = seen.firstOf(["clock.force-quantum", "clock.min-quantum"]);
+		i64 most = seen.firstOf(["clock.force-quantum", "clock.max-quantum"]);
+		return AudioDeviceChannels(names, rates.length == 0 ? [f64(rate)] : rates, f64(rate), frames, least, most, node.id == (isInput ? seen.defaultInput : seen.defaultOutput));
+	}
+
+	/// Whether two devices are the same sound card, whose directions share a clock.
+	bool isOneCard(string output, string input) {
+		string outputCard = "";
+		string inputCard = "";
+		self.connection.lock();
+		for node in self.objects.nodes {
+			outputCard = node.id == output ? node.card : outputCard;
+			inputCard = node.id == input ? node.card : inputCard;
+		}
+		self.connection.unlock();
+		return output == input || outputCard != "" && outputCard == inputCard;
+	}
+
+	/// Ends the connection before the callbacks, so that nothing calls back any more. "Client must explicitly destroy all
+	/// proxies" (PipeWire's proxy.c), and `pw_context_destroy` ends only the connection's own.
+	@noThrow void dispose() {
+		PwProxy? registry = self.registry;
+		self.registry = null;
+		if (registry != null) {
+			try {
+				self.connection.lock();
+				for followed in self.settings {
+					pw_proxy_destroy(followed.list);
+				}
+				pw_proxy_destroy(registry);
+				self.connection.unlock();
+			} catch (IError connectionIsGone) {}
+		}
+		self.connection.dispose();
+		self.added?.close();
+		self.removed?.close();
+		self.changed?.close();
+		self.done?.close();
+		self.added = null;
+		self.removed = null;
+		self.changed = null;
+		self.done = null;
+	}
+}
