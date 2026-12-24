@@ -3,13 +3,14 @@
 import Library.Core.Data.JSON;
 import Library.Crypto.SHA256;
 import Library.Image.Image;
+import Library.System.File;
 import Library.Testing.Goals;
 import Library.Testing.Measure;
-import Library.Testing.PlatformBridge;
 import Library.Testing.QaSuite;
 import Library.Testing.QaTables;
 import Library.Testing.UiTelemetry;
 import Library.Testing.UiWatchdog;
+import Library.Testing.UI.DriverTools;
 import Library.Testing.UI.ImageDiff;
 import Library.Testing.UI.LayoutAudit;
 import Library.Testing.UI.UiDriver;
@@ -74,7 +75,7 @@ public class FilmstripJourneyResult {
 	public i64 writePng(string path) {
 		validateDriverOutputPath(path);
 		MemoryRange<u8> png = self.encodePng();
-		platformWriteBytes(path, png);
+		File.writeBytes(path, png);
 		return png.length;
 	}
 
@@ -235,7 +236,7 @@ public class AutoQaHarness {
 
 		GoalReport? goalRep = null;
 		if (goals != null) {
-			Map<string, f64> meas = UiDriver.measurements(target, stats, watchdog);
+			Map<string, f64> meas = DriverTools.measurements(target, stats, watchdog);
 			meas["layout_violations"] = f64(layoutRep.violations.length);
 			meas["chrome_ratio"] = layoutRep.chromeRatio;
 			meas["content_ratio"] = layoutRep.contentRatio;

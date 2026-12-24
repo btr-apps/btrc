@@ -1,0 +1,39 @@
+//! ImageFit: where a picture goes in a view of another size.
+
+import Library.Geometry.{Point, Rect};
+
+/// How a picture fills its view.
+public enum ImageFit : u8 {
+/// All of the picture is seen, as large as it can be. Room stays free on two sides.
+Fit = 0,
+/// The whole view is filled, and what is too much of the picture is cut off on two sides.
+Fill = 1,
+/// The picture gets the view's width and height, whatever its own shape is.
+Stretch = 2,
+/// Each pixel of the picture is a square of whole pixels of the display, for the screen of a game or an old computer. A
+/// view that is too small for that shows the picture as `Fit` does.
+Pixels = 3 }
+
+/// The place of a picture of `picture` pixels in a view of size `view`, on a display with `backingScale` pixels for each
+/// point. With `Fill` it is larger than the view. An empty picture or view gives an empty place.
+@realtime public Rect placeImage(Size picture, Size view, ImageFit fit, f64 backingScale = 1.0) {
+	if (picture.isEmpty || view.isEmpty) {
+		return Rect();
+	}
+	if (fit == ImageFit.Stretch) {
+		return Rect(0.0, 0.0, view.width, view.height);
+	}
+	f64 scale = Math.isFinite(backingScale) && backingScale > 0.0 ? backingScale : 1.0;
+	f64 across = view.width / picture.width;
+	f64 down = view.height / picture.height;
+	f64 times = fit == ImageFit.Fill ? Math.max(across, down) : Math.min(across, down);
+	if (fit == ImageFit.Pixels && times * scale >= 1.0) {
+		times = Math.floor(times * scale) / scale;
+	}
+	// Rounding must not make a picture that fits a little larger than the view.
+	f64 width = fit == ImageFit.Fill ? picture.width * times : Math.min(picture.width * times, view.width);
+	f64 height = fit == ImageFit.Fill ? picture.height * times : Math.min(picture.height * times, view.height);
+	f64 left = snapToBackingScale((view.width - width) * 0.5, scale);
+	f64 top = snapToBackingScale((view.height - height) * 0.5, scale);
+	return Rect(left, top, snapToBackingScale(width, scale), snapToBackingScale(height, scale));
+}

@@ -339,8 +339,6 @@ fields = [
 [[native.bindings]]
 module = "Library.Net.RawApplePool"
 os = ["macos", "ios", "ipados"]
-conventions = "apple_pool"
-conventions-file = "apple_pool.btrd"
 sdk-header = [
 	"objc/runtime.h",
 	"Foundation/NSDate.h",
@@ -353,11 +351,13 @@ symbols = [
 	"NSAutoreleasePool.drain",
 ]
 
+[native.bindings.resources]
+PoolClass = { types = ["Class"], ownership = "borrowed" }
+PoolRef = { types = ["NSDate", "NSAutoreleasePool", "id"], ownership = "borrowed" }
+
 [[native.bindings]]
 module = "Library.Net.RawAppleTrust"
 os = ["macos", "ios", "ipados"]
-conventions = "apple_sec"
-conventions-file = "apple_sec.btrd"
 sdk-header = [
 	"CoreFoundation/CFBase.h",
 	"CoreFoundation/CFString.h",
@@ -387,6 +387,9 @@ symbols = [
 	"CFStringGetCString",
 ]
 
+[native.bindings.resources]
+SecRef = { types = ["CFTypeRef", "id"], prefixes = ["CF", "Sec", "NS"] }
+
 [native.bindings.overrides.CFStringGetCString.parameters]
 arg1 = "buffer:arg2"
 
@@ -396,8 +399,6 @@ arg2 = "out"
 [[native.bindings]]
 module = "Library.Net.RawMacTrust"
 os = ["macos"]
-conventions = "apple_sec"
-conventions-file = "apple_sec.btrd"
 sdk-header = [
 	"CoreFoundation/CFBase.h",
 	"CoreFoundation/CFData.h",
@@ -431,6 +432,9 @@ symbols = [
 	"NSData.getBytes:length:",
 ]
 
+[native.bindings.resources]
+SecRef = { types = ["CFTypeRef", "id"], prefixes = ["CF", "Sec", "NS"] }
+
 [native.bindings.overrides.CFStringGetCString.parameters]
 arg1 = "buffer:arg2"
 
@@ -446,8 +450,6 @@ arg2 = "out"
 [[native.bindings]]
 module = "Library.Net.RawWinNet"
 os = ["windows"]
-conventions = "win_net"
-conventions-file = "win_net.btrd"
 sdk-header = [
 	"winsock2.h",
 	"ws2tcpip.h",
@@ -635,8 +637,6 @@ fields = [
 [[native.bindings]]
 module = "Library.Net.RawWinCrypt"
 os = ["windows"]
-conventions = "win_trust"
-conventions-file = "win_trust.btrd"
 sdk-header = [
 	"windows.h",
 	"wincrypt.h",
@@ -668,6 +668,9 @@ symbols = [
 	"CERT_TRUST_HAS_EXCLUDED_NAME_CONSTRAINT",
 	"CERT_TRUST_HAS_NOT_SUPPORTED_CRITICAL_EXT",
 ]
+
+[native.bindings.resources]
+WinChainEngine = { types = ["HCERTCHAINENGINE"], ownership = "borrowed", nullable = true }
 
 [native.bindings.overrides.CertOpenStore]
 status = "nullWin"
@@ -745,8 +748,6 @@ fields = [
 [[native.bindings]]
 module = "Library.Net.RawWinFs"
 os = ["windows"]
-conventions = "win_net"
-conventions-file = "win_net.btrd"
 sdk-header = ["windows.h"]
 symbols = [
 	"GetEnvironmentVariableW",
@@ -799,13 +800,14 @@ alloc = false
 [[native.bindings]]
 module = "Library.Net.RawWinFind"
 os = ["windows"]
-conventions = "win_find"
-conventions-file = "win_find.btrd"
 sdk-header = ["windows.h"]
 symbols = [
 	"FindFirstFileW",
 	"FindNextFileW",
 ]
+
+[native.bindings.resources]
+FindHandle = { types = ["HANDLE"], release = "FindClose", closes = true }
 
 [native.bindings.overrides.FindFirstFileW]
 status = "invalidWin"

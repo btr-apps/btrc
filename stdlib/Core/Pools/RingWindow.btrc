@@ -16,10 +16,7 @@ public class RingWindow<T> implements IIterable<T> {
 	i64 pushed = 0;
 
 	/// Creates a sliding window holding at most `capacity` elements.
-	public RingWindow(i64 capacity) {
-		if (capacity <= 0) {
-			throw InvalidArgumentError("RingWindow capacity must be positive");
-		}
+	@requires(capacity > 0) public RingWindow(i64 capacity) {
 		self.cap = capacity;
 		self.slots = Storage.filled<T?>(capacity, null);
 	}

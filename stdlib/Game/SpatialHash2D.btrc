@@ -1,37 +1,66 @@
-//! SpatialHash2D: broad-phase 2D spatial hash grid backed by flat preallocated storage
-//! for zero-allocation `@realtime` insertion and AABB overlap queries.
+//! SpatialHash2D: a grid that finds the boxes near a place without looking at all of them.
 //! ```btrc
-//! import Library.Game.Math3D;
 //! import Library.Game.SpatialHash2D;
+//! import Library.Geometry.Bounds;
 //!
 //! void main() {
 //! 	SpatialHash2D grid = SpatialHash2D(16.0, 64, 64, 256);
-//! 	grid.insert(1, Aabb2D(f32x2(0.0, 0.0), f32x2(10.0, 10.0)));
-//! 	Console.print(grid.query(Aabb2D(f32x2(5.0, 5.0), f32x2(20.0, 20.0))).length == 1); // => true
+//! 	grid.insert(1, Bounds2D(f32x2(0.0, 0.0), f32x2(10.0, 10.0)));
+//! 	Console.print(grid.query(Bounds2D(f32x2(5.0, 5.0), f32x2(20.0, 20.0))).length == 1); // => true
 //! }
 //! ```
 
-import Library.Game.Math3D;
+import Library.Geometry.{Bounds, Vectors};
 
 const i64 MAX_HASH_BUCKETS = 1073741824;
-const f64 MAX_SAFE_CELL_F64 = 1.0e15;
 
-/// Broad-phase 2D spatial hash grid backed by flat preallocated storage for `@realtime` queries.
+/// Cells further out than this have no exact number.
+const f64 MAX_CELL = 1.0e15;
+
+/// The most cells that a box can go over in one direction, and a search before it looks at every box instead.
+const i64 MAX_BOX_SPAN = 65536;
+const i64 MAX_SEARCH_SPAN = 4096;
+
+/// A box in the grid.
+struct HashEntry {
+	f32x2 min;
+	f32x2 max;
+	i64 id;
+
+	/// The number of the last search that found it, so that one in several cells is found once.
+	i32 seenBy;
+}
+
+/// Says that a box is in a cell, and where the next one of the same bucket is, or -1.
+struct HashLink {
+	i32 entry;
+	i32 next;
+}
+
+/// The cells from one corner to the other.
+struct HashCells {
+	i64 x;
+	i64 y;
+	i64 columns;
+	i64 rows;
+}
+
+/// A grid of square cells over a plane without borders. Each cell belongs to a bucket, and a bucket knows the boxes in its cells.
+/// Memory for all of them is there from the start, so a game can clear and fill the grid in every frame.
 public class SpatialHash2D {
 	f32 cellDim;
-	i64 bucketCap;
 	u64 bucketMask;
-	MemoryRange<i32> bucketHeads;
-	MemoryRange<i32> linkNext;
-	MemoryRange<i32> linkEntry;
-	MemoryRange<i64> entryIds;
-	Vector<f32x4> entryBounds;
-	MemoryRange<i32> entryStamps;
+
+	/// The first link of each bucket, or -1.
+	MemoryRange<i32> buckets;
+	MemoryRange<HashLink> links;
+	MemoryRange<HashEntry> entries;
 	i64 countEntries = 0;
 	i64 countLinks = 0;
-	i32 queryStamp = 0;
+	i32 searches = 0;
 
-	/// Creates a spatial hash grid with positive finite `cellSize` and power-of-two bucket table.
+	/// A grid with cells of `cellSize`, for `maxEntries` boxes. A box takes one of the `maxLinks` for each cell that it is in. The
+	/// number of buckets is the next power of 2.
 	public SpatialHash2D(f32 cellSize = 64.0, i64 bucketCount = 1024, i64 maxEntries = 1024, i64 maxLinks = 4096) {
 		if (!Math.isFinite(f64(cellSize)) || f64(cellSize) <= 0.0) {
 			throw InvalidArgumentError("SpatialHash2D cellSize must be finite and positive");
@@ -42,209 +71,161 @@ public class SpatialHash2D {
 		if (maxEntries <= 0 || maxEntries > i64(I32_MAX) || maxLinks <= 0 || maxLinks > i64(I32_MAX)) {
 			throw InvalidArgumentError("SpatialHash2D maxEntries and maxLinks must be in 1..I32_MAX");
 		}
-		u64 pow2 = Math.nextPow2(u64(bucketCount));
-		i64 bCap = (pow2 > 0 && pow2 <= u64(MAX_HASH_BUCKETS)) ? i64(pow2) : MAX_HASH_BUCKETS;
+		i64 count = i64(Math.nextPow2(u64(bucketCount)));
 		self.cellDim = cellSize;
-		self.bucketCap = bCap;
-		self.bucketMask = u64(bCap - 1);
-		MemoryRange<i32> heads = MemoryRange.allocate<i32>(bCap);
-		heads.fill(-1);
-		self.bucketHeads = heads;
-		self.linkNext = MemoryRange.allocate<i32>(maxLinks);
-		self.linkEntry = MemoryRange.allocate<i32>(maxLinks);
-		self.entryIds = MemoryRange.allocate<i64>(maxEntries);
-		Vector<f32x4> bounds = Vector<f32x4>(maxEntries);
-		bounds.resize(maxEntries, f32x4(0.0, 0.0, 0.0, 0.0));
-		self.entryBounds = bounds;
-		self.entryStamps = MemoryRange.allocate<i32>(maxEntries);
+		self.bucketMask = u64(count - 1);
+		MemoryRange<i32> buckets = MemoryRange.allocate<i32>(count);
+		buckets.fill(-1);
+		self.buckets = buckets;
+		self.links = MemoryRange.allocate<HashLink>(maxLinks);
+		self.entries = MemoryRange.allocate<HashEntry>(maxEntries);
 	}
 
 	@inline @realtime public f32 cellSize { get => self.cellDim; }
-	@inline @realtime @range(min = 0) public i64 entryCount { get {
-		i64 v = self.countEntries;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i64 bucketCount { get {
-		i64 v = self.bucketCap;
-		return v >= 0 ? v : 0;
-	} }
 
-	@inline @realtime private i64? safeCellCoord(f32 v) {
-		f64 q = Math.floor(f64(v) / f64(self.cellDim));
-		if (!Math.isFinite(q) || q < -MAX_SAFE_CELL_F64 || q > MAX_SAFE_CELL_F64) {
-			return null;
+	/// How many boxes there are.
+	@inline @realtime public i64 entryCount { get => self.countEntries; }
+	@inline @realtime @range(min = 0) public i64 bucketCount { get => self.buckets.length; }
+
+	/// The cells that a box is in, or null if it has none or its cells have no exact number.
+	@inline @realtime private HashCells? cellsOf(f32 minX, f32 minY, f32 maxX, f32 maxY) {
+		f64 size = f64(self.cellDim);
+		f64 x0 = Math.floor(f64(minX) / size);
+		f64 y0 = Math.floor(f64(minY) / size);
+		f64 x1 = Math.floor(f64(maxX) / size);
+		f64 y1 = Math.floor(f64(maxY) / size);
+		if (x0 >= -MAX_CELL && y0 >= -MAX_CELL && x1 <= MAX_CELL && y1 <= MAX_CELL && x0 <= x1 && y0 <= y1) {
+			return HashCells(i64(x0), i64(y0), i64(x1 - x0) + 1, i64(y1 - y0) + 1);
 		}
-		return i64(q);
+		return null;
 	}
 
-	@inline @realtime private i64 bucketFor(i64 cx, i64 cy) {
-		u64 h = (u64(cx) * 73856093) ^ (u64(cy) * 19349663);
-		return i64(h & self.bucketMask);
+	@inline @realtime private i64 bucketFor(i64 x, i64 y) {
+		return i64(((u64(x) * 73856093) ^ (u64(y) * 19349663)) & self.bucketMask);
 	}
 
-	/// Clears all entries and buckets in O(buckets) with zero heap allocations (`@realtime`).
+	/// Takes every box out.
 	@realtime public void clear() {
 		self.countEntries = 0;
 		self.countLinks = 0;
-		self.bucketHeads.fill(-1);
+		self.buckets.fill(-1);
 	}
 
-	/// Inserts `(id, minX..maxY)` into preallocated flat storage without allocating (`@realtime`).
-	/// Returns `false` if bounds are invalid, overflow cell range, or preallocated capacity is full.
+	/// Puts a box in the grid under the number `id`. It returns false, and the grid stays as it is, if there is no room, the box
+	/// has a side that isn't finite or a corner on the wrong side, or it goes over more than 65,536 cells in one direction.
 	@realtime public bool tryInsert(i64 id, f32 minX, f32 minY, f32 maxX, f32 maxY) {
-		if (!isFiniteVec4(f32x4(minX, minY, maxX, maxY)) || minX > maxX || minY > maxY) {
+		HashCells? found = isFiniteVec4(f32x4(minX, minY, maxX, maxY)) && minX <= maxX && minY <= maxY ? self.cellsOf(minX, minY, maxX, maxY) : null;
+		if (found == null) {
 			return false;
 		}
-		i64? x0Opt = self.safeCellCoord(minX);
-		i64? y0Opt = self.safeCellCoord(minY);
-		i64? x1Opt = self.safeCellCoord(maxX);
-		i64? y1Opt = self.safeCellCoord(maxY);
-		if (x0Opt == null || y0Opt == null || x1Opt == null || y1Opt == null) {
+		HashCells cells = found;
+		MemoryRange<HashEntry> entries = self.entries;
+		MemoryRange<HashLink> links = self.links;
+		MemoryRange<i32> buckets = self.buckets;
+		i64 entry = self.countEntries;
+		if (cells.columns > MAX_BOX_SPAN || cells.rows > MAX_BOX_SPAN || cells.columns * cells.rows > links.length - self.countLinks || entry < 0 || entry >= entries.length) {
 			return false;
 		}
-		i64 x0 = x0Opt;
-		i64 y0 = y0Opt;
-		i64 spanX = x1Opt - x0 + 1;
-		i64 spanY = y1Opt - y0 + 1;
-		if (spanX <= 0 || spanY <= 0 || spanX > 65536 || spanY > 65536) {
-			return false;
-		}
-		MemoryRange<i64> ids = self.entryIds;
-		Vector<f32x4> bounds = self.entryBounds;
-		MemoryRange<i32> stamps = self.entryStamps;
-		MemoryRange<i32> heads = self.bucketHeads;
-		MemoryRange<i32> lNext = self.linkNext;
-		MemoryRange<i32> lEntry = self.linkEntry;
-		i64 idx = self.countEntries;
-		i64 needed = spanX * spanY;
-		if (needed > lNext.length - self.countLinks || needed > lEntry.length - self.countLinks) {
-			return false;
-		}
-		if (idx < 0 || idx >= ids.length || idx >= bounds.length || idx >= stamps.length) {
-			return false;
-		}
-		ids[idx] = id;
-		bounds[idx] = f32x4(minX, minY, maxX, maxY);
-		stamps[idx] = 0;
-		self.countEntries = idx + 1;
-		for (i64 iy = 0; iy < spanY; iy += 1) {
-			i64 cy = y0 + iy;
-			for (i64 ix = 0; ix < spanX; ix += 1) {
-				i64 cx = x0 + ix;
-				i64 b = self.bucketFor(cx, cy);
-				i64 l = self.countLinks;
-				if (b >= 0 && b < heads.length && l >= 0 && l < lNext.length && l < lEntry.length) {
-					i32 oldHead = heads[b];
-					lNext[l] = oldHead;
-					lEntry[l] = i32(idx);
-					heads[b] = i32(l);
-					self.countLinks = l + 1;
+		entries[entry] = HashEntry(f32x2(minX, minY), f32x2(maxX, maxY), id, 0);
+		self.countEntries = entry + 1;
+		i64 link = self.countLinks;
+		for (i64 row = 0; row < cells.rows; row += 1) {
+			for (i64 column = 0; column < cells.columns; column += 1) {
+				i64 bucket = self.bucketFor(cells.x + column, cells.y + row);
+				if (bucket >= 0 && bucket < buckets.length && link >= 0 && link < links.length) {
+					links[link] = HashLink(i32(entry), buckets[bucket]);
+					buckets[bucket] = i32(link);
+					link += 1;
 				}
 			}
 		}
+		self.countLinks = link;
 		return true;
 	}
 
-	/// Inserts `(id, box)` into the grid, throwing `StateError` if preallocated capacity is exceeded.
-	public void insert(i64 id, Aabb2D box) {
+	/// Puts `box` in the grid under the number `id`. No room for it, or more than 65,536 cells in one direction, is a `StateError`.
+	public void insert(i64 id, Bounds2D box) {
 		if (!self.tryInsert(id, box.min.x, box.min.y, box.max.x, box.max.y)) {
 			throw StateError("SpatialHash2D capacity exceeded or entry span too large");
 		}
 	}
 
-	/// Queries overlapping entry IDs into `outIds` with zero heap allocations (`@realtime`).
-	@realtime @range(min = 0) public i64 queryInto(f32 minX, f32 minY, f32 maxX, f32 maxY, MemoryRange<i64> outIds) {
-		if (!isFiniteVec4(f32x4(minX, minY, maxX, maxY)) || minX > maxX || minY > maxY || self.countEntries <= 0 || outIds.length <= 0) {
+	/// Writes the numbers of the boxes that share a point with this one, as many as `outIds` has room for, and returns how many.
+	@realtime public i64 queryInto(f32 minX, f32 minY, f32 maxX, f32 maxY, MemoryRange<i64> outIds) {
+		if (!isFiniteVec4(f32x4(minX, minY, maxX, maxY)) || minX > maxX || minY > maxY) {
 			return 0;
 		}
-		if (self.queryStamp >= I32_MAX - 1) {
-			self.entryStamps.fill(0);
-			self.queryStamp = 1;
-		} else {
-			self.queryStamp += 1;
-		}
-		i32 stamp = self.queryStamp;
-		i64? x0Opt = self.safeCellCoord(minX);
-		i64? y0Opt = self.safeCellCoord(minY);
-		i64? x1Opt = self.safeCellCoord(maxX);
-		i64? y1Opt = self.safeCellCoord(maxY);
-		bool useFallback = x0Opt == null || y0Opt == null || x1Opt == null || y1Opt == null;
-		i64 x0 = x0Opt || 0;
-		i64 y0 = y0Opt || 0;
-		i64 x1 = x1Opt || 0;
-		i64 y1 = y1Opt || 0;
-		i64 spanX = useFallback ? 0 : (x1 - x0 + 1);
-		i64 spanY = useFallback ? 0 : (y1 - y0 + 1);
+		MemoryRange<HashEntry> entries = self.entries;
+		i64 count = self.countEntries;
 		i64 written = 0;
-		MemoryRange<i32> heads = self.bucketHeads;
-		MemoryRange<i32> lNext = self.linkNext;
-		MemoryRange<i32> lEntry = self.linkEntry;
-		MemoryRange<i32> stamps = self.entryStamps;
-		MemoryRange<i64> ids = self.entryIds;
-		Vector<f32x4> bounds = self.entryBounds;
-		// Fall back to dense entry scan if query spans extreme coordinates or more cells than stored entries.
-		if (useFallback || spanX <= 0 || spanY <= 0 || spanX > 4096 || spanY > 4096 || spanX * spanY > self.countEntries) {
-			for (i64 i = 0; i < self.countEntries; i += 1) {
-				if (written >= outIds.length) {
-					break;
-				}
-				if (i >= 0 && i < bounds.length && i < ids.length) {
-					f32x4 eb = bounds[i];
-					i64 eid = ids[i];
-					if (eb.x <= maxX && eb.z >= minX && eb.y <= maxY && eb.w >= minY) {
-						if (written >= 0 && written < outIds.length) {
-							outIds[written] = eid;
-							written += 1;
-						}
-					}
+		HashCells? found = self.cellsOf(minX, minY, maxX, maxY);
+		// With more cells than boxes it is faster to look at the boxes.
+		if (found == null || found.columns > MAX_SEARCH_SPAN || found.rows > MAX_SEARCH_SPAN || found.columns * found.rows > count) {
+			for (i64 i = 0; i < count && i < entries.length && written < outIds.length; i += 1) {
+				HashEntry entry = entries[i];
+				if (entry.min.x <= maxX && entry.max.x >= minX && entry.min.y <= maxY && entry.max.y >= minY) {
+					outIds[written] = entry.id;
+					written += 1;
 				}
 			}
-			return written >= 0 ? written : 0;
+			return written;
 		}
-		for (i64 iy = 0; iy < spanY; iy += 1) {
-			i64 cy = y0 + iy;
-			for (i64 ix = 0; ix < spanX; ix += 1) {
-				i64 cx = x0 + ix;
-				i64 b = self.bucketFor(cx, cy);
-				if (b < 0 || b >= heads.length) {
-					continue;
-				}
-				i64 node = i64(heads[b]);
-				while (node >= 0 && node < lEntry.length && node < lNext.length) {
-					i64 idx = i64(lEntry[node]);
-					node = i64(lNext[node]);
-					if (idx < 0 || idx >= stamps.length || idx >= ids.length || idx >= bounds.length) {
+		HashCells cells = found;
+		i32 search = self.nextSearch();
+		MemoryRange<HashLink> links = self.links;
+		MemoryRange<i32> buckets = self.buckets;
+		for (i64 row = 0; row < cells.rows; row += 1) {
+			for (i64 column = 0; column < cells.columns; column += 1) {
+				i64 bucket = self.bucketFor(cells.x + column, cells.y + row);
+				i64 link = bucket >= 0 && bucket < buckets.length ? i64(buckets[bucket]) : -1;
+				while (link >= 0 && link < links.length) {
+					i64 at = i64(links[link].entry);
+					link = i64(links[link].next);
+					if (at < 0 || at >= entries.length) {
 						continue;
 					}
-					if (stamps[idx] == stamp) {
+					HashEntry entry = entries[at];
+					if (entry.seenBy == search) {
 						continue;
 					}
-					stamps[idx] = stamp;
-					f32x4 eb = bounds[idx];
-					i64 eid = ids[idx];
-					if (eb.x <= maxX && eb.z >= minX && eb.y <= maxY && eb.w >= minY) {
-						if (written >= 0 && written < outIds.length) {
-							outIds[written] = eid;
-							written += 1;
+					entry.seenBy = search;
+					entries[at] = entry;
+					if (entry.min.x <= maxX && entry.max.x >= minX && entry.min.y <= maxY && entry.max.y >= minY) {
+						if (written < 0 || written >= outIds.length) {
+							return written;
 						}
+						outIds[written] = entry.id;
+						written += 1;
 					}
 				}
 			}
 		}
-		return written >= 0 ? written : 0;
+		return written;
 	}
 
-	/// Convenience allocating query returning all entry IDs overlapping `box`.
-	public Vector<i64> query(Aabb2D box) {
-		i64 cap = Math.max(self.countEntries, 1);
-		MemoryRange<i64> buf = MemoryRange.allocate<i64>(cap);
-		i64 n = self.queryInto(box.min.x, box.min.y, box.max.x, box.max.y, buf);
-		Vector<i64> out = Vector<i64>(n);
-		for (i64 i = 0; i < n; i += 1) {
-			if (i < buf.length) {
-				out.push(buf[i]);
+	/// The number of a new search. After the last one all boxes forget theirs.
+	@realtime private i32 nextSearch() {
+		if (self.searches == I32_MAX) {
+			MemoryRange<HashEntry> entries = self.entries;
+			for (i64 i = 0; i < entries.length; i += 1) {
+				HashEntry entry = entries[i];
+				entry.seenBy = 0;
+				entries[i] = entry;
 			}
+			self.searches = 0;
 		}
-		return out;
+		self.searches += 1;
+		return self.searches;
+	}
+
+	/// The numbers of all boxes that share a point with `box`.
+	public Vector<i64> query(Bounds2D box) {
+		MemoryRange<i64> found = MemoryRange.allocate<i64>(self.countEntries);
+		i64 count = self.queryInto(box.min.x, box.min.y, box.max.x, box.max.y, found);
+		Vector<i64> ids = Vector<i64>(count);
+		for (i64 i = 0; i < count; i += 1) {
+			ids.push(found[i]);
+		}
+		return ids;
 	}
 }

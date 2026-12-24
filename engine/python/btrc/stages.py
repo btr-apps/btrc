@@ -31,15 +31,15 @@ the names it uses, so the cache serves it across packages, branches and clean ch
 import json
 import os
 
-from . import (bind_lazy, captures, effect_graph, interface as decls, jobs, manifest, ownership, reader,
+from . import (bind_lazy, captures, effect_graph, interface as decls, jobs, manifest, ownership, packages, reader,
                releases)
 from .annotations import Annotations, settle
-from .build import ENGINE, folder_of
+from .build import ENGINE
 from .constant_rules import Constants
-from .fields import imported, mark
+from .fields import harmless, imported, mark
 from .lexer import NAMED, lex, location
 from .loader import TYPE, split
-from .manifest import MANIFEST, OLD
+from .manifest import LOCK, MANIFEST, OLD
 from .queries import Untracked
 from .run import BuildError, Run
 from .scheduler import Job
@@ -54,31 +54,14 @@ class Stages(Annotations, Constants, Run):
         self.trees, self.language, self.target = {}, jobs.language(self.base), jobs.target_of(self.base)
         self.base["target"], self.probe, self.suffix = self.target.name, self.target.probe, f".{self.language.name}"
         self.stdlib = manifest.stdlib_packages()
-        # Package -> the folders of the packages it depends on, which can move without a change to it, and each folder
-        # as the package names it -> which one that is.
-        self.uses, self.folders = {}, {}
-        self.roots = self.packages(self.package, [self.package])[1:] + [self.package]
-        self.inputs.find((self.suffix, ".btrd", MANIFEST, "btrc.lock"), self.roots)
+        self.folders = {}  # each folder of a package as another one names it -> which one that is
+        self.uses = packages.Graph(self).uses  # and package -> the folders of the packages that it uses
+        self.roots = [*self.uses][1:] + [self.package]
+        self.inputs.find((self.suffix, ".btrd", ".h", MANIFEST, LOCK), self.roots)
         entries = [feature.label for feature in self.language.features if feature.annotation("entry") is not None]
         self.entry = " or ".join(f"`{label}`" for label in dict.fromkeys(entries))
         return (f"import sys\nsys.path.insert(0, {os.path.dirname(ENGINE)!r})\n"
                 f"import btrc.jobs\nbtrc.jobs.target_of({self.base!r}, True, {sorted(self.target.identifiers)!r})")
-
-    def packages(self, root: str, found: list[str]) -> list[str]:
-        """Adds the folders of the packages that a package depends on, and of those that they
-        depend on in turn. A manifest that can't be read names none: its package reports it."""
-        try:
-            with open(os.path.join(root, MANIFEST)) as file:
-                uses = manifest.package(file.read(), "", self.stdlib)["uses"]
-        except (OSError, reader.LanguageError):
-            uses = []
-        self.uses[root] = [os.path.realpath(os.path.join(root, path)) for _, path, _ in uses]
-        self.folders.update((path, folder_of(path)) for path in (os.path.join(root, path) for _, path, _ in uses))
-        for other in self.uses[root]:
-            if other not in found:
-                found.append(other)
-                self.packages(other, found)
-        return found
 
     def rules(self) -> dict:
         return {**super().rules(), "parse": self.parse, "package": self.package_rule,
@@ -88,7 +71,7 @@ class Stages(Annotations, Constants, Run):
                 "exported types": self.exported_types, "module variables": self.module_variables,
                 "function signature": self.function_signature, "type raw": self.type_raw,
                 "has generics": self.has_generics, "names": self.names, "types": self.types,
-                "variables": self.variables, "shape": self.shape,
+                "variables": self.variables, "shape": self.shape, "harmless": lambda path: harmless(self, path),
                 "private members": self.private_members, "has private": self.has_private,
                 "check": self.check, "forward": self.forward, "diagnostics": self.diagnostics}
 
@@ -118,9 +101,11 @@ class Stages(Annotations, Constants, Run):
             return result
         yield [("file", declared)]
         try:
-            found = manifest.package(self.read(declared), self.display(declared), self.stdlib)
+            found = manifest.declared(self, self.read(declared), self.display(declared))
         except reader.LanguageError as error:
             result["diagnostics"].append(["", 0, 0, "E0004", str(error)])
+            return result
+        if found is None:  # its rule for the manifest says why
             return result
         # A folder inside the package that has a manifest of its own is another package.
         inner = tuple(os.path.dirname(path) + os.sep for path in files if path.endswith(os.sep + MANIFEST)
@@ -206,7 +191,7 @@ class Stages(Annotations, Constants, Run):
                     "implements": interface.get("implements", []), "abstract": interface.get("abstract", False),
                     **{k: interface[k] for k in ("fields", "categories", "reference_counted", "feature", "generics")},
                     **{k: interface[k] for k in ("underlying", "variants", "spare", "traced", "align", "layout",
-                                                 "static_fields") if k in interface}}
+                                                 "static_fields", "consts") if k in interface}}
                 continue
             signature = {"name": each["label"], "n": each["n"], "access": each["access"],
                          **{k: interface[k] for k in ("parameters", "result", "object", "generics")},
@@ -224,7 +209,7 @@ class Stages(Annotations, Constants, Run):
                 functions.setdefault(name, []).append(signature)
             elif owner in types:
                 types[owner]["functions"].setdefault(name, []).append(signature)
-        mark(self.language, (parsed or {}).get("declarations", []), types, functions, (yield from imported(path)))
+        mark(self.language, (parsed or {}).get("declarations", []), types, functions, *(yield from imported(path)))
         return {"functions": functions, "types": types, "variables": variables}
 
     def exported_types(self, path: str):

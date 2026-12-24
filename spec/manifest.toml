@@ -1,0 +1,197 @@
+# What a package's btrc.toml can say. This file has the shape of a manifest, and every table and key of a manifest has
+# to be one of these. A text here is a pattern that the value has to match, and {name} in it stands for one of the
+# kinds below or for a part of `surface host`. `false` takes true or false, 0 takes a whole number, and a list takes any
+# number of what it shows. A key with ! has to be there, and "*" is any name.
+#
+# An entry with `os` is for these systems, or for all of them without it. It can also have `on.<system>`, with every key
+# that the entry itself can leave out. For that system, what it lists comes after the rest, and its texts take the place
+# of the entry's own.
+
+[kinds]
+text = ['(?s:.*)', "a text"]
+literal = ['(?s:.*)', "a number, or a text with one"]
+name = ['[A-Za-z_][A-Za-z0-9_]*', "a name"]
+c-type = ['[A-Za-z_][A-Za-z0-9_]*(?:(?: +| *\*+ *)[A-Za-z_][A-Za-z0-9_]*)*(?: *\*)*', "a type of C"]
+c-name = ['[A-Za-z_][A-Za-z0-9_]*(?: +[A-Za-z_][A-Za-z0-9_]*)*', "the name of a type of C"]
+library = ['[A-Za-z0-9_][A-Za-z0-9_+.-]*', "the name of a library"]
+path = ['(?:[\w+@][\w+@. -]*/)*[\w+@][\w+@. -]*', "a path inside the package"]
+module = ['[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*', "the name of a module"]
+package = ['[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*', "the name of a package"]
+folder = ['[^\\]+', "a folder, with / between its parts"]
+repository = ['(?:https://|ssh://(?:\w[\w.-]*@)?)\w[^\s\\]*|file:///[^\s\\]+', "the address of a git repository"]
+version = ['\w[\w.+@-]*(?:/\w[\w.+@-]*)*', "a tag or a whole commit of the repository"]
+commit = ['[0-9a-f]{40}', "a whole commit"]
+hash = ['[0-9a-f]{64}', "a SHA-256 hash"]
+uuid = ['[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}', "a UUID"]
+
+# What the package is. `stdlib` has the packages that come with btrc and that this one uses. A program that uses this
+# package has the names of a `prelude` without an import, and a `native` one can declare what the target supplies.
+[package]
+"name!" = "{package}"
+stdlib = ["{package}"]
+prelude = false
+native = false
+
+# The other packages that this one uses: with `path` one in a folder of this computer, and with `git` and `version` one
+# from a repository. A program has one version of each, so everybody has to want the same.
+[dependencies."*"]
+path = "{folder}"
+git = "{repository}"
+version = "{version}"
+
+# What a btrc.lock says. btrc-build writes the packages that came from a repository, with the commit that the version
+# stood for and the hash of the files.
+[lock.bindings]
+"*" = "{text}"
+
+[[lock.packages]]
+"name!" = "{package}"
+"git!" = "{repository}"
+"version!" = "{version}"
+"commit!" = "{commit}"
+"sha256!" = "{hash}"
+
+# A module's file for some systems.
+[[platform.modules]]
+"os!" = ["{targets}"]
+modules = ["{path}"]
+module = "{module}"
+file = "{path}"
+
+# A library that a program is linked with: always, or with `modules` only if it uses one of them. An entry has one of
+# these for a system:
+# - system, framework: the system has it.
+# - pkg-config: the same, and pkg-config says where it and its headers are.
+# - file: a static or a shared library in the package. A shared one is copied beside the program and has to have the name
+#   that it gives itself, on macOS with @rpath/ before it.
+# - sources: C that is compiled with the program. It can include the .h files of its package, with `include-dirs` and
+#   `defines` as the compiler's -I and -D.
+[[native.libraries]]
+os = ["{targets}"]
+modules = ["{module}"]
+system = "{library}"
+framework = "{name}"
+pkg-config = "{library}"
+file = "{path}"
+sources = ["{path}"]
+include-dirs = ["{path}"]
+
+[native.libraries.defines]
+"*" = "{text}"
+
+# A module that btrc writes from the declarations of a library. Without `conventions` it reads them by the rules of the
+# system's own headers.
+[[native.bindings]]
+"module!" = "{module}"
+os = ["{targets}"]
+conventions = "{text}"
+conventions-file = "{text}"
+sdk-header = ["{text}"]
+header = ["{text}"]
+include-dirs = ["{text}"]
+jar = ["{text}"]
+sdk-jar = ["{text}"]
+idl = ["{text}"]
+symbols = ["{text}"]
+infallible = ["{text}"]
+
+[native.bindings.errors]
+"*" = "none|errno|nonZero|negative|winBool|nullErrno|jniException|wsa|nullWin|invalidWin|invalidErrno|endErrno"
+
+# Which class holds a library's objects, and what ends one: `release` alone if an object has one owner, `retain` and
+# `release` if it counts them, and ownership = "borrowed" if something else ends it. Without `types` the class has the
+# name of the C type. What isn't said is as the system's own convention has it for these types.
+[native.bindings.resources."*"]
+types = ["{text}"]
+prefixes = ["{text}"]
+ownership = "unique|counted|borrowed"
+retain = "{text}"
+release = "{text}"
+closes = false
+nullable = false
+send = false
+memory = "readOnly|readWrite"
+
+[native.bindings.overrides."*"]
+status = "none|errno|nonZero|negative|winBool|nullErrno|jniException|wsa|nullWin|invalidWin|invalidErrno|endErrno"
+result = "retained|borrowed|owned|text|copy|str_array|view:{name}|handle:{name}|nullable_handle:{name}"
+thread = "|ui|worker"
+blocking = "|{blockingKinds}"
+availability = "{text}"
+length = "{text}"
+realtime = false
+variadic = ["{c-type}"]
+
+[native.bindings.overrides."*".parameters]
+"*" = """
+text|nullable_text|wide_text|nullable_wide_text|str_array|nullable_str_array|raw_buffer|nullable_raw_buffer\
+|consumed|nullable_consumed|borrowed|nonnull|nullable|{leftOut}|out|inout|out_array|in_array|as:{name}|constant:{name}\
+|view:{name}|out_view:{name}|out_handle:{name}|nullable_out_handle:{name}|callback_ctx:{name}\
+|nullable_callback_ctx:{name}|buffer:{name}|inout_buffer:{name}|nullable_inout_buffer:{name}"""
+
+[[native.bindings.records]]
+"name!" = "{name}"
+"c-type!" = "{c-name}"
+by-value = false
+view = false
+array = false
+closes = false
+alloc = false
+destroy = "{text}"
+release = "{text}"
+handle-pattern = "{text}"
+handle-c-type = "{text}"
+array-handle-pattern = "{text}"
+array-handle-c-type = "{text}"
+fields = []
+
+[[native.bindings.handle-arrays]]
+"name!" = "{name}"
+"handle!" = "{name}"
+c-type = "{c-type}"
+handle-pattern = "{text}"
+handle-c-type = "{text}"
+
+[[native.bindings.callbacks]]
+"name!" = "{name}"
+sig-type = "{text}"
+mode = "c|objcBlock"
+c-result = "{text}"
+result = "{text}"
+closed-value = "{literal}"
+realtime = false
+contextless = false
+thread = "|ui|worker"
+params = []
+calls = []
+
+[[native.bindings.delegates]]
+"name!" = "{name}"
+"objc-name!" = "{name}"
+super = "{text}"
+protocols = ["{text}"]
+thread = "|ui|worker"
+handle-pattern = "{text}"
+handle-c-type = "{text}"
+methods = []
+
+[[native.bindings.com-sinks]]
+"name!" = "{name}"
+iids = ["{uuid}"]
+handle-pattern = "{text}"
+handle-c-type = "{text}"
+methods = []
+
+[[native.bindings.com-calls]]
+"name!" = "{name}"
+"handle!" = "{name}"
+"slot!" = 0
+c-result = "{text}"
+result = "{text}"
+result-handle = "{name}"
+result-view = "{name}"
+nullable = false
+realtime = false
+status = "{text}"
+length = "{text}"
+params = []

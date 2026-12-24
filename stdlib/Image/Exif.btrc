@@ -23,42 +23,30 @@ const u16 EXIF_INTEROP_INDEX = 0x0001;
 /// Parsed value carried by a TIFF/EXIF IFD entry. An entry with several numbers is a `List`; several bytes are `Bytes`.
 public enum ExifValue { Ascii(string text), Unsigned(u64 val), Signed(i64 val), Rational(u32 num, u32 den), SRational(i32 num, i32 den), Float(f64 val), Bytes(MemoryRange<u8> raw), List(Vector<ExifValue> items) }
 
-/// One decoded TIFF/EXIF directory entry (24B value struct with 0 padding; `tag` and `tagName` resolved on demand).
+/// One entry of a TIFF or EXIF directory.
 public struct ExifEntry {
-	ExifValue valueVal;
-	u32 countVal;
-	u16 tagCode;
-	ExifFieldType typeVal;
-	ExifDirectory directoryVal;
+	/// The number of the tag.
+	public const u16 tagId;
+	/// The type of the values, and how many the file says there are.
+	public const ExifFieldType fieldType;
+	public const u32 count;
+	public const ExifValue value;
+	/// The directory that this entry comes from.
+	public const ExifDirectory directory;
 
 	@noThrow public ExifEntry(u16 tagId, ExifFieldType fieldType, u32 count, ExifValue value, ExifDirectory directory = ExifDirectory.Main) {
-		self.valueVal = value;
-		self.countVal = count;
-		self.tagCode = tagId;
-		self.typeVal = fieldType;
-		self.directoryVal = directory;
+		self.tagId = tagId;
+		self.fieldType = fieldType;
+		self.count = count;
+		self.value = value;
+		self.directory = directory;
 	}
 
-	/// The directory that this entry comes from.
-	@inline @realtime public ExifDirectory directory { get => self.directoryVal; }
+	/// The tag, or `null` for one that btrc doesn't know.
+	@inline @realtime public ExifTag? tag { get => exifTagFromCode(self.tagId); }
 
-	/// Raw 16-bit TIFF/EXIF tag identifier.
-	@inline @realtime public u16 tagId { get => self.tagCode; }
-
-	/// Typed `ExifTag` enum variant when `tagId` is a standard known tag, or `null` for vendor/unknown tags.
-	@inline @realtime public ExifTag? tag { get => exifTagFromCode(self.tagCode); }
-
-	/// Standard EXIF tag name, or `"Unknown"` for unrecognized codes.
-	@inline @noThrow public string tagName { get => exifTagNameFromCode(self.tagCode); }
-
-	/// Typed TIFF IFD field type.
-	@inline @realtime public ExifFieldType fieldType { get => self.typeVal; }
-
-	/// Number of field components encoded in the IFD entry.
-	@inline @realtime public u32 count { get => self.countVal; }
-
-	/// Decoded entry payload.
-	@inline @realtime public ExifValue value { get => self.valueVal; }
+	/// The standard's name for the tag, or `"Unknown"`.
+	@inline @noThrow public string tagName { get => exifTagNameFromCode(self.tagId); }
 
 	@noThrow private static bool valuesEqual(ExifValue a, ExifValue b) {
 		switch (a) {
@@ -130,38 +118,36 @@ public struct ExifEntry {
 	}
 
 	@noThrow public bool operator ==(ExifEntry other) {
-		return self.tagCode == other.tagCode && self.directoryVal == other.directoryVal && self.typeVal == other.typeVal && self.countVal == other.countVal && ExifEntry.valuesEqual(self.valueVal, other.valueVal);
+		return self.tagId == other.tagId && self.directory == other.directory && self.fieldType == other.fieldType && self.count == other.count && ExifEntry.valuesEqual(self.value, other.value);
 	}
 }
 
 /// Parsed TIFF/EXIF metadata document containing entries from IFD0, EXIF Sub-IFD, and GPS Sub-IFD.
-public class ExifDocument {
-	bool bigEndianFlag;
-	Vector<ExifEntry> entryList;
+public struct ExifDocument {
+	/// Whether the numbers were stored with the high byte first (`MM`).
+	public const bool isBigEndian;
+	private const Vector<ExifEntry> entries;
 
 	/// What the document had besides its entries, and couldn't be read because it was damaged.
-	public Vector<string> problems;
+	public const Vector<string> problems;
 
 	public ExifDocument(bool isBigEndian, Vector<ExifEntry> entries, Vector<string>? problems = null) {
-		self.bigEndianFlag = isBigEndian;
-		self.entryList = entries.clone();
+		self.isBigEndian = isBigEndian;
+		self.entries = entries.clone();
 		self.problems = problems || Vector<string>();
 	}
 
-	/// Whether the TIFF container used Motorola big-endian (`MM`) byte order.
-	@inline @realtime public bool isBigEndian { get => self.bigEndianFlag; }
-
 	/// Number of decoded IFD entries across all visited directories.
-	@inline @realtime @range(min = 0) public i64 entryCount { get => self.entryList.length; }
+	@inline @realtime @range(min = 0) public i64 entryCount { get => self.entries.length; }
 
 	/// Returns decoded entry at `index`.
 	public ExifEntry entryAt(i64 index) {
-		return self.entryList[index];
+		return self.entries[index];
 	}
 
 	/// Looks up the first entry matching raw 16-bit `tagId`, or `null` if absent.
 	@noThrow public ExifEntry? findRawTag(u16 tagId) {
-		for e in self.entryList {
+		for e in self.entries {
 			if (e.tagId == tagId) {
 				return e;
 			}
@@ -171,8 +157,8 @@ public class ExifDocument {
 
 	/// Looks up the first entry of `directory` matching raw 16-bit `tagId`, or `null` if absent.
 	@noThrow public ExifEntry? findIn(ExifDirectory directory, u16 tagId) {
-		for e in self.entryList {
-			if (e.tagCode == tagId && e.directoryVal == directory) {
+		for e in self.entries {
+			if (e.tagId == tagId && e.directory == directory) {
 				return e;
 			}
 		}

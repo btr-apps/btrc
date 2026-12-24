@@ -11,9 +11,9 @@
 ///         public f64 height = 0.0;
 ///     }
 ///
-/// A struct is immutable if all its fields are private and only its constructors assign them, and it has no `@mut`
-/// method. Then only an assignment to the variable or the field that holds the struct changes it. Where an object holds
-/// one in a private field that only the object's constructor assigns, an index into it that was compared with its length
+/// A struct is immutable if each of its fields is `const`, or private and assigned only by the constructors, and it has
+/// no `@mut` method. Then only an assignment to the variable or the field that holds the struct changes it. Where an
+/// object holds one in a field of these two kinds, an index into it that was compared with its length
 /// once isn't checked again after a call, and a loop reads the struct's fields once.
 /// Any other struct in a field is read again, and its index checked again, after each call.
 @irreducible("struct name[[<typeParameters, ...>]] [[implements interfaces, ...]] { members ... }")

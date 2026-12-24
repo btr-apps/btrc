@@ -73,6 +73,8 @@ class Template:
         self.precedence, self.operator = target.scan(tokens)
         target.identifiers.update(w for p, w in zip(["", *tokens], tokens)
                                   if isinstance(w, str) and (w[0].isalpha() or w[0] == "_") and p != ".")
+        target.identifiers.update(w + "{n}" for w, slot in zip(tokens, tokens[1:])
+                                  if isinstance(w, str) and isinstance(slot, Slot) and slot.name == "n")
 
     def fill(self, value: Callable[[Slot], str]) -> str:
         """The text with `value(slot)` in each slot."""
@@ -172,8 +174,7 @@ class Target:
         self.extends = str(ext.values[0]) if ext is not None and ext.values else ""
         # Whether its programs can be for another system than this computer's, so that `cc` may not make them.
         self.foreign = bool(self.extends) and default_of(file) != meta.system()
-        (self.base_flags, self.profile_flags, self.base_link_flags,
-         self.profile_link_flags, self.line_profiles) = parse_flags(declaration)
+        self.stages, self.line_profiles = parse_flags(declaration)
         self.flags = self.flags_for("") or []
         self.reserved = [re.compile(text) for each in declaration.all("reserved") for text in each.texts()]
         self.separator = declaration.only("separator").text()
@@ -220,7 +221,7 @@ class Target:
                         if includes(each):
                             raise LanguageError(f"{each.where}: {name} uses @include without @header")
         self.sections = [slot.name for slot in self.file.slots if slot.name not in LAYOUT]
-        all_profs = set(self.profile_flags) | set(self.profile_link_flags)
+        all_profs = {profile for _, profile in self.stages}
         self.profile_templates = frozenset(
             k[8:] for decls in file.templates["irreducible"].values() for each in decls
             if (em := optional_only(each, "emit")) is not None
@@ -293,15 +294,13 @@ class Target:
 
     def flags_for(self, profile: str = "") -> list[str] | None:
         """Compiler flags for `profile` (or default when empty), or None if `profile` isn't declared."""
-        if not profile:
-            return [*self.base_flags, *self.profile_flags.get("default", ())]
-        if profile not in self.profile_flags and profile not in self.profile_link_flags:
+        if profile and all(profile != each for _, each in self.stages):
             return None
-        return [*self.base_flags, *self.profile_flags.get(profile, ())]
+        return self.flags_of("compile", profile)
 
-    def link_flags_for(self, profile: str = "") -> list[str]:
-        """Target linker flags for `profile` (or default when empty)."""
-        return [*self.base_link_flags, *self.profile_link_flags.get(profile or "default", ())]
+    def flags_of(self, stage: str, profile: str = "") -> list[str]:
+        """What `@flags` says for one stage and one profile, or for the default one."""
+        return [*self.stages.get((stage, "*"), ()), *self.stages.get((stage, profile or "default"), ())]
 
     def escape(self, text: str) -> str:
         """The UTF-8 bytes of `text`, escaped as the target's @escape says."""

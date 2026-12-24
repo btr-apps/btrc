@@ -331,8 +331,15 @@ def check_assignable(checker, feature: Feature, target: Core, direct: bool = Fal
             raise CheckError(target.word, "E0108", f"'{name.text}' is a constant, so it can't be assigned")
     elif target.feature.otherwise or any(p.has("memberOf") and p.takes == "Field" for p in ps):
         base = next((v for p, v in zip(ps, target.values) if p.takes == "value" and isinstance(v, Core)), None)
-        if base is not None and base.type and (bt := checker.types.get(base.type)) and not bt.heap:
-            check_assignable(checker, feature, base, True)
+        if base is not None and base.type and (bt := checker.types.get(base.type)):
+            name = next((v.text for p, v in zip(ps, target.values) if p.takes == "Field"), "")
+            if name in ((bt.shape or {}) if isinstance(bt, UserType) else {}).get("consts", ()) and not (
+                    checker.table.own.get("constructor") and base.values[0] is checker.object
+                    and checker.declared.text == checker.table.own["name"].rpartition(".")[2]):  # not in a closure
+                raise CheckError(target.word, "E0108", f"'{name}' is const: only the constructors of '{bt.word}' "
+                                                       f"can set it")
+            if not bt.heap:
+                check_assignable(checker, feature, base, True)
     else:
         for v in target.values:
             if isinstance(v, Local):

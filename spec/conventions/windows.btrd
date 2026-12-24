@@ -144,13 +144,15 @@ rule win_declare_handle;
 rule win_lpcstr_in;
 @map(kind = "wide_text", foreign = "LPCWSTR", direction = "inp")
 rule win_lpcwstr_in;
+@map(kind = "wide_text", foreign = "PCWSTR", direction = "inp")
+rule win_pcwstr_in;
 @map(kind = "wide_text", foreign = "LPWSTR", direction = "inp")
 rule win_lpwstr_in;
 @map(kind = "wide_text", foreign = "const WCHAR *", direction = "inp")
 rule win_cwchar_in;
 @map(kind = "wide_text", foreign = "WCHAR *", direction = "inp")
 rule win_wchar_in;
-@map(kind = "buffer_pair", lenNames = "dwSize,dwLen,cb,cbSize,cbInput,cbOutput,cbData,cbBuffer,nNumberOfBytesToRead,nNumberOfBytesToWrite,cchWideChar,cbMultiByte,dwBufferLength")
+@map(kind = "buffer_pair", lenNames = "dwSize,dwLen,cb,cbSize,cbInput,cbOutput,cbData,cbBuffer,nNumberOfBytesToRead,nNumberOfBytesToWrite,cchWideChar,cbMultiByte,dwBufferLength,nSize,nBufferLength,cchBuffer,nMaxCount,cchFilePath,BufferLength,ReportBufferLength")
 rule win_buffer_pair;
 @map(pattern = "^HANDLE$", name = "WinHandle", ownership = "unique", release = "CloseHandle", closes = "true", rawType = "Address<u8>", cType = "HANDLE")
 handle win_handle;
@@ -220,3 +222,17 @@ rule win_lib_dwmapi;
 rule win_lib_d3d12;
 @map(kind = "link_flags", prefix = "iphlpapi.h", flags = "-liphlpapi")
 rule win_lib_iphlpapi;
+@map(kind = "link_flags", prefix = "psapi.h", flags = "-lpsapi")
+rule win_lib_psapi;
+@map(kind = "link_flags", prefix = "hidsdi.h", flags = "-lhid")
+rule win_lib_hid;
+@map(kind = "link_flags", prefix = "setupapi.h", flags = "-lsetupapi")
+rule win_lib_setupapi;
+@map(kind = "link_flags", prefix = "winusb.h", flags = "-lwinusb")
+rule win_lib_winusb;
+@map(kind = "link_flags", prefix = "avrt.h", flags = "-lavrt")
+rule win_lib_avrt;
+@map(kind = "link_flags", prefix = "mmdeviceapi.h", flags = "-lole32,-luuid")
+rule win_lib_mmdevice;
+@map(kind = "link_flags", prefix = "audioclient.h", flags = "-lole32,-luuid")
+rule win_lib_audioclient;
