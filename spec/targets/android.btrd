@@ -57,6 +57,12 @@
 @probe("#if !defined(__ANDROID__)\n#error not Android\n#endif\nint main(void) {\n\treturn 0;\n}\n")
 target android;
 
+// `getentropy` is newer than some systems that btrc supports, and this one never fails.
+@emit("btrc__random__",
+	helpers = "static inline void btrc__random__(uint64_t *number__) {{\n\tarc4random_buf(number__, sizeof(*number__));\n}}")
+@include("stdint.h", "stdlib.h")
+helper random;
+
 // What the devices of this system read: a `@gpu` function that the program calls is compiled for it too.
 @emit("static const _Alignas(16) unsigned char spirv__[] = {{ {compiled.spirv:, } }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"spirv\", spirv__, sizeof spirv__ }}, {{ NULL, NULL, 0U }} }};")
 helper gpuShaders;

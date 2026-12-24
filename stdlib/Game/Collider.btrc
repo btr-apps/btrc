@@ -59,13 +59,13 @@ public enum ColliderShape : u8 { Bounds2D = 0, Circle = 1, Bounds3D = 2, Sphere 
 /// How an entity collides. The layers are the program's own, one for each bit.
 public struct ColliderComponent {
 	/// Half the size of a box.
-	public f32x3 halfExtents;
+	public const f32x3 halfExtents;
 	/// The radius of a circle, a sphere or a capsule.
-	public f32 radius;
+	public const f32 radius;
 	/// The layers that this is in, and those that it collides with.
-	public u32 layerMask;
-	public u32 collisionMask;
-	public ColliderShape shape;
+	public const u32 layerMask;
+	public const u32 collisionMask;
+	public const ColliderShape shape;
 	/// Whether it only reports what touches it, and lets it through.
 	public bool isTrigger;
 

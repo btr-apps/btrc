@@ -844,13 +844,13 @@ helper equalItem<T>;
 
 @when(T, referenceCounted)
 @emit("{name}", layouts = "typedef struct {name} {{\n\t{T} items[{N}];\n}} {name};",
-	helpers = "static inline {name} {name}__retain__({name} value) {{\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\tvalue.items[i__] = {T.keep}(value.items[i__]);\n\t}}\n\treturn value;\n}}\n\nstatic inline void {name}__release__({name} value) {{\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\t{T.drop}(value.items[i__]);\n\t}}\n}}\n\nstatic inline void {name}__visit__({name} value, {helper.visitFn} cb__, void *ctx__) {{\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\t{T.visit}(value.items[i__], cb__, ctx__);\n\t}}\n}}\n\nstatic inline {name} {name}__store__({name} *target, {name} value) {{\n\t{name} old = *target;\n\t*target = value;\n\t{name}__release__(old);\n\treturn value;\n}}\n\nstatic inline uint64_t {name}__hash__({name} value, const void *h_id__) {{\n\tuint64_t h__ = UINT64_C(0);\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\th__ = {helper.hashCombine}(h__, {T.hash}(value.items[i__], h_id__));\n\t}}\n\treturn h__;\n}}",
-	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", visit = "{name}__visit__", hash = "{name}__hash__", empty = "({name}){{ 0 }}",
+	helpers = "static inline {name} {name}__retain__({name} value) {{\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\tvalue.items[i__] = {T.keep}(value.items[i__]);\n\t}}\n\treturn value;\n}}\n\nstatic inline void {name}__release__({name} value) {{\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\t{T.drop}(value.items[i__]);\n\t}}\n}}\n\nstatic inline void {name}__visit__({name} value, {helper.visitFn} cb__, void *ctx__) {{\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\t{T.visit}(value.items[i__], cb__, ctx__);\n\t}}\n}}\n\nstatic inline {name} {name}__into__(const void *owner__, {name} value) {{\n\tif (owner__ != NULL && {helper.isShared}(owner__)) {{\n\t\t{name}__visit__(value, {helper.share}, NULL);\n\t}}\n\treturn value;\n}}\n\nstatic inline {name} {name}__store__({name} *target, {name} value) {{\n\t{name} old = *target;\n\t*target = value;\n\t{name}__release__(old);\n\treturn value;\n}}\n\nstatic inline uint64_t {name}__hash__({name} value, const void *h_id__) {{\n\tuint64_t h__ = UINT64_C(0);\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\th__ = {helper.hashCombine}(h__, {T.hash}(value.items[i__], h_id__));\n\t}}\n\treturn h__;\n}}",
+	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", visit = "{name}__visit__", into = "{name}__into__", hash = "{name}__hash__", empty = "({name}){{ 0 }}",
 	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
 	temporary = "{name} temporary__{n} = {{ 0 }};",
 	storeTemporary = "{name}__store__(&temporary__{n}, {value})",
 	releaseTemporary = "{name}__store__(&temporary__{n}, ({name}){{ 0 }});")
-@include("stdint.h")
+@include("stddef.h", "stdint.h")
 type FixedArray;
 
 @when(T, structuralEq)
