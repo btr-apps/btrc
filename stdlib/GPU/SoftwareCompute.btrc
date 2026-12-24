@@ -57,6 +57,22 @@ class SoftwareShaderError extends StateError {
 	}
 }
 
+/// How many stages can have something else in a slot: the vertex or compute stage, and the pixel stage.
+const i64 SW_STAGE_ROWS = 2;
+
+/// Whether `stages` has the stage of `row`.
+@inline @realtime bool hasSoftwareRow(u32 stages, i64 row) {
+	return row == 0 ? hasFirstStage(stages) : hasPixelStage(stages);
+}
+
+/// The place of a slot of a stage in the lists of what is bound.
+@inline i64 rowPlace(i64 row, i32 slot) {
+	if (slot < 0 || i64(slot) >= SW_MAX_BIND_SLOTS) {
+		throw IndexError(i64(slot), SW_MAX_BIND_SLOTS);
+	}
+	return row * SW_MAX_BIND_SLOTS + i64(slot);
+}
+
 /// What is bound, for the vertex, pixel and compute shaders of the software device.
 ///
 /// A shader that reaches past the end of a buffer gets an `IndexError`, and nothing of a write that goes partly past
@@ -66,27 +82,24 @@ public class SoftwareResourceTable {
 	Map<Handle<GpuBuffer>, SoftwareBufferData> buffers;
 	Map<Handle<GpuTexture>, SoftwareTextureData> textures;
 	Map<Handle<GpuSampler>, SamplerDesc> samplers;
+	// By stage and slot, as `rowPlace` counts them: what is bound. Push constants hide a buffer.
 	Vector<SoftwareBufferData?> boundBufs;
 	MemoryRange<i64> boundBufOffs;
-	Vector<PushPayload?> vertPushSlots;
-	Vector<PushPayload?> pixPushSlots;
-	Vector<PushPayload?> compPushSlots;
+	Vector<PushPayload?> pushed;
 	Vector<SoftwareTextureData?> boundTexs;
 	Vector<SamplerDesc> boundSamps;
 	Vector<ShaderSpecConstant> activeSpecs;
-	u32 activeStage = SHADER_STAGE_COMPUTE;
+	// The row of the stage that runs.
+	i64 activeRow = 0;
 
 	SoftwareResourceTable(Map<Handle<GpuBuffer>, SoftwareBufferData> buffers, Map<Handle<GpuTexture>, SoftwareTextureData> textures, Map<Handle<GpuSampler>, SamplerDesc> samplers) {
-		Vector<PushPayload?> vp = Vector<PushPayload?>(SW_MAX_BIND_SLOTS);
-		Vector<PushPayload?> pp = Vector<PushPayload?>(SW_MAX_BIND_SLOTS);
-		Vector<PushPayload?> cp = Vector<PushPayload?>(SW_MAX_BIND_SLOTS);
-		Vector<SoftwareBufferData?> bb = Vector<SoftwareBufferData?>(SW_MAX_BIND_SLOTS);
-		Vector<SoftwareTextureData?> bt = Vector<SoftwareTextureData?>(SW_MAX_BIND_SLOTS);
-		Vector<SamplerDesc> bs = Vector<SamplerDesc>(SW_MAX_BIND_SLOTS);
-		for (i64 i = 0; i < SW_MAX_BIND_SLOTS; i += 1) {
-			vp.push(null);
+		i64 places = SW_STAGE_ROWS * SW_MAX_BIND_SLOTS;
+		Vector<PushPayload?> pp = Vector<PushPayload?>(places);
+		Vector<SoftwareBufferData?> bb = Vector<SoftwareBufferData?>(places);
+		Vector<SoftwareTextureData?> bt = Vector<SoftwareTextureData?>(places);
+		Vector<SamplerDesc> bs = Vector<SamplerDesc>(places);
+		for (i64 i = 0; i < places; i += 1) {
 			pp.push(null);
-			cp.push(null);
 			bb.push(null);
 			bt.push(null);
 			bs.push(plainSampler());
@@ -95,10 +108,8 @@ public class SoftwareResourceTable {
 		self.textures = textures;
 		self.samplers = samplers;
 		self.boundBufs = bb;
-		self.boundBufOffs = MemoryRange.allocate<i64>(SW_MAX_BIND_SLOTS);
-		self.vertPushSlots = vp;
-		self.pixPushSlots = pp;
-		self.compPushSlots = cp;
+		self.boundBufOffs = MemoryRange.allocate<i64>(places);
+		self.pushed = pp;
 		self.boundTexs = bt;
 		self.boundSamps = bs;
 		self.activeSpecs = Vector<ShaderSpecConstant>();
@@ -108,10 +119,8 @@ public class SoftwareResourceTable {
 	@inline @noThrow void clearBindings() {
 		self.boundBufOffs.fill(0);
 		try {
-			for (i64 i = 0; i < SW_MAX_BIND_SLOTS; i += 1) {
-				self.vertPushSlots[i] = null;
-				self.pixPushSlots[i] = null;
-				self.compPushSlots[i] = null;
+			for (i64 i = 0; i < self.pushed.length; i += 1) {
+				self.pushed[i] = null;
 				self.boundBufs[i] = null;
 				self.boundTexs[i] = null;
 				self.boundSamps[i] = plainSampler();
@@ -120,90 +129,76 @@ public class SoftwareResourceTable {
 	}
 
 	@inline @realtime void setActiveStage(u32 stage) {
-		self.activeStage = stage;
+		self.activeRow = stage == SHADER_STAGE_PIXEL ? 1 : 0;
 	}
 
-	@inline void bindBufferAt(i32 slot, Handle<GpuBuffer> bufferId, i64 offset = 0) {
-		self.boundBufs[i64(slot)] = self.buffers[bufferId];
-		self.boundBufOffs[i64(slot)] = offset;
-	}
-
-	@inline void clearPushSlot(i32 slot, u32 stageMask = SHADER_STAGE_ALL_GRAPHICS | SHADER_STAGE_COMPUTE) {
-		if (slot >= 0 && slot < i32(SW_MAX_BIND_SLOTS)) {
-			i64 idx = i64(slot);
-			if ((stageMask & SHADER_STAGE_VERTEX) != 0) {
-				self.vertPushSlots[idx] = null;
-			}
-			if ((stageMask & SHADER_STAGE_PIXEL) != 0) {
-				self.pixPushSlots[idx] = null;
-			}
-			if ((stageMask & SHADER_STAGE_COMPUTE) != 0) {
-				self.compPushSlots[idx] = null;
+	/// Binds a buffer for the shaders of `stages`, in place of push constants that they had there.
+	void bindBufferAt(i32 slot, Handle<GpuBuffer> bufferId, i64 offset = 0, u32 stages = SHADER_STAGE_ALL) {
+		SoftwareBufferData? data = self.buffers[bufferId];
+		for (i64 row = 0; row < SW_STAGE_ROWS; row += 1) {
+			if (hasSoftwareRow(stages, row)) {
+				i64 at = rowPlace(row, slot);
+				self.pushed[at] = null;
+				self.boundBufs[at] = data;
+				self.boundBufOffs[at] = offset;
 			}
 		}
 	}
 
-	@inline void bindPushConstants(i32 slot, u32 stageMask, PushPayload payload) {
-		if (slot >= 0 && slot < i32(SW_MAX_BIND_SLOTS)) {
-			i64 idx = i64(slot);
-			if ((stageMask & SHADER_STAGE_VERTEX) != 0) {
-				self.vertPushSlots[idx] = payload;
-			}
-			if ((stageMask & SHADER_STAGE_PIXEL) != 0) {
-				self.pixPushSlots[idx] = payload;
-			}
-			if ((stageMask & SHADER_STAGE_COMPUTE) != 0) {
-				self.compPushSlots[idx] = payload;
+	void bindPushConstants(i32 slot, u32 stages, PushPayload payload) {
+		for (i64 row = 0; row < SW_STAGE_ROWS; row += 1) {
+			if (hasSoftwareRow(stages, row)) {
+				self.pushed[rowPlace(row, slot)] = payload;
 			}
 		}
 	}
 
-	@inline void bindTexture(i32 slot, Handle<GpuTexture> textureId) {
-		self.boundTexs[i64(slot)] = self.textures[textureId];
+	void bindTexture(i32 slot, Handle<GpuTexture> textureId, u32 stages = SHADER_STAGE_ALL) {
+		SoftwareTextureData? data = self.textures[textureId];
+		for (i64 row = 0; row < SW_STAGE_ROWS; row += 1) {
+			if (hasSoftwareRow(stages, row)) {
+				self.boundTexs[rowPlace(row, slot)] = data;
+			}
+		}
 	}
 
-	@inline void bindSampler(i32 slot, Handle<GpuSampler> samplerId) {
-		self.boundSamps[i64(slot)] = self.samplers[samplerId] || plainSampler();
+	void bindSampler(i32 slot, Handle<GpuSampler> samplerId, u32 stages = SHADER_STAGE_ALL) {
+		SamplerDesc desc = self.samplers[samplerId] || plainSampler();
+		for (i64 row = 0; row < SW_STAGE_ROWS; row += 1) {
+			if (hasSoftwareRow(stages, row)) {
+				self.boundSamps[rowPlace(row, slot)] = desc;
+			}
+		}
 	}
 
 	@inline @realtime void setSpecConstants(Vector<ShaderSpecConstant> specs) {
 		self.activeSpecs = specs;
 	}
 
-	@send private PushPayload? activePushSlot(i32 slot) {
-		i64 idx = i64(slot);
-		if (self.activeStage == SHADER_STAGE_VERTEX) {
-			return self.vertPushSlots[idx];
-		}
-		if (self.activeStage == SHADER_STAGE_PIXEL) {
-			return self.pixPushSlots[idx];
-		}
-		return self.compPushSlots[idx];
-	}
-
 	/// The memory and the offset in it of the `byteCount` bytes at `byteOffset` of what is bound at `slot`. All of them
 	/// are there, so that a caller which writes them can't fail halfway.
 	@send private (MemoryRange<u8>, i64) requireBufferMem(i32 slot, i64 byteOffset, i64 byteCount) {
-		PushPayload? payload = self.activePushSlot(slot);
+		i64 at = rowPlace(self.activeRow, slot);
+		PushPayload? payload = self.pushed[at];
 		if (payload != null) {
 			if (byteOffset < 0 || byteOffset > payload.length - byteCount) {
 				throw IndexError(byteOffset, payload.length);
 			}
 			return (payload.bytes, payload.offset + byteOffset);
 		}
-		SoftwareBufferData? b = self.boundBufs[i64(slot)];
+		SoftwareBufferData? b = self.boundBufs[at];
 		if (b == null) {
 			throw SoftwareShaderError("no buffer bound at software shader slot #", slot);
 		}
-		i64 length = b.bytes.length - self.boundBufOffs[i64(slot)];
+		i64 length = b.bytes.length - self.boundBufOffs[at];
 		if (byteOffset < 0 || byteOffset > length - byteCount) {
 			throw IndexError(byteOffset, length);
 		}
-		return (b.bytes, self.boundBufOffs[i64(slot)] + byteOffset);
+		return (b.bytes, self.boundBufOffs[at] + byteOffset);
 	}
 
 	@send SoftwareTextureData requireTexture(i32 slot) {
-		SoftwareTextureData? t = self.boundTexs[i64(slot)];
+		SoftwareTextureData? t = self.boundTexs[rowPlace(self.activeRow, slot)];
 		if (t == null) {
 			throw SoftwareShaderError("no texture bound at software shader slot #", slot);
 		}
@@ -212,22 +207,23 @@ public class SoftwareResourceTable {
 
 	/// The sampler at a slot. A slot without one takes the nearest texel.
 	@inline @send SamplerDesc samplerAt(i32 slot) {
-		return self.boundSamps[i64(slot)];
+		return self.boundSamps[rowPlace(self.activeRow, slot)];
 	}
 
 	@send public i64 bufferByteLength(i32 slot) {
 		if (slot < 0 || slot >= i32(SW_MAX_BIND_SLOTS)) {
 			return 0;
 		}
-		PushPayload? payload = self.activePushSlot(slot);
+		i64 at = rowPlace(self.activeRow, slot);
+		PushPayload? payload = self.pushed[at];
 		if (payload != null) {
 			return payload.length;
 		}
-		SoftwareBufferData? b = self.boundBufs[i64(slot)];
+		SoftwareBufferData? b = self.boundBufs[at];
 		if (b == null) {
 			return 0;
 		}
-		i64 rem = b.bytes.length - self.boundBufOffs[i64(slot)];
+		i64 rem = b.bytes.length - self.boundBufOffs[at];
 		return rem > 0 ? rem : 0;
 	}
 
