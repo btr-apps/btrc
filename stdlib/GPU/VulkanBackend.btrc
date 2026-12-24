@@ -109,6 +109,11 @@ public class VulkanGpuBackend implements IGpuBackend {
 		self.objects.buffer(bufferId).write(dstOffset, src, srcOffset, byteCount);
 	}
 
+	public MemoryRange<u8>? mappedBytes(Handle<GpuBuffer> bufferId) {
+		self.requireOpen();
+		return self.objects.buffer(bufferId).bytes();
+	}
+
 	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
 		self.requireOpen();
 		VkBufferEntry buf = self.objects.buffer(bufferId);
@@ -294,9 +299,9 @@ public class VulkanGpuBackend implements IGpuBackend {
 		} catch (IError ignored) {}
 	}
 
-	/// Creates offscreen images. A window needs `createSurfaceSwapchain`, as Vulkan takes no window's number.
-	public IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle) {
-		if (nativeSurfaceHandle != 0) {
+	/// Creates offscreen images. A window needs `createSurfaceSwapchain`.
+	public IGpuSwapchain createSwapchain(SwapchainDesc desc, GpuWindow? window) {
+		if (window != null) {
 			throw InvalidArgumentError("Vulkan shows a window through its VkSurfaceKHR: use VulkanGpuBackend.createSurfaceSwapchain");
 		}
 		return self.openSwapchain(desc, null);

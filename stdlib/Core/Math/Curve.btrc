@@ -303,14 +303,13 @@ public class Curve {
 			return place > 0.0 ? i64(Math.min(place, f64(count - 1))) : 0;
 		}
 		i64 low = 0;
-		i64 high = count;
-		while (high - low > 1) {
-			i64 middle = low + (high - low) / 2;
-			if (self.startOf(middle) <= x) {
-				low = middle;
-			} else {
-				high = middle;
+		i64 left = count; // it is one of this many from `low` on
+		while (left > 1) {
+			i64 half = left >> 1;
+			if (self.startOf(low + half) <= x) {
+				low += half;
 			}
+			left -= half;
 		}
 		return low;
 	}
@@ -318,7 +317,7 @@ public class Curve {
 	/// The segment that `x` is in: the last one that starts at or before it. It looks from segment `start` on, in both directions.
 	@realtime private i64 segmentNear(i64 start, f64 x) {
 		i64 i = start;
-		while (self.startOf(i + 1) <= x) {
+		while (i + 1 < self.segments.length && self.startOf(i + 1) <= x) {
 			i += 1;
 		}
 		while (i > 0 && self.startOf(i) > x) {

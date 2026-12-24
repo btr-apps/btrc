@@ -70,9 +70,10 @@ public class GpuFence {
 
 /// GPU submission queue validating and executing `GpuCommandBuffer` batches and tracking async timeline fences.
 public class GpuQueue implements IGpuClock {
+	/// How far the device is with the submitted work.
+	public const GpuFence fence;
 	IGpuBackend gpuImpl;
 	GpuCommandCheck rules;
-	GpuFence queueFence;
 	i64 batches = 0;
 	// An error of earlier work that came up while new work was submitted.
 	IError? earlier = null;
@@ -80,12 +81,11 @@ public class GpuQueue implements IGpuClock {
 	GpuQueue(IGpuBackend backend, GpuLimits limits) {
 		self.gpuImpl = backend;
 		self.rules = GpuCommandCheck(backend.resources, limits);
-		self.queueFence = GpuFence(backend);
+		self.fence = GpuFence(backend);
 	}
 
-	@inline @realtime public GpuFence fence { get => self.queueFence; }
 	@inline @realtime @range(min = 0) public i64 submittedBatches { get => clampMin0I64(self.batches); }
-	@inline @realtime public i64 completedFence { get => self.queueFence.completedValue; }
+	@inline @realtime public i64 completedFence { get => self.fence.completedValue; }
 
 	/// Asks without blocking how far the device is, and advances the fence. Throws if work that was submitted before
 	/// has failed.
@@ -96,13 +96,13 @@ public class GpuQueue implements IGpuClock {
 			throw failure;
 		}
 		if (self.gpuImpl.isClosed) {
-			return self.queueFence.completedValue;
+			return self.fence.completedValue;
 		}
 		i64 done = self.gpuImpl.pollCompletedFence();
 		if (done > 0) {
-			self.queueFence.signal(done);
+			self.fence.signal(done);
 		}
-		return self.queueFence.completedValue;
+		return self.fence.completedValue;
 	}
 
 	/// When the device finished `ticket`, in `Clock.monotonicNanos()` time, or 0 if it isn't known.
@@ -112,7 +112,7 @@ public class GpuQueue implements IGpuClock {
 
 	/// Blocks until the device finished the submission that got `ticket`.
 	public void waitFor(i64 ticket) {
-		self.queueFence.requireGiven(ticket);
+		self.fence.requireGiven(ticket);
 		if (self.gpuImpl.isClosed) {
 			return;
 		}
@@ -200,13 +200,13 @@ public class GpuQueue implements IGpuClock {
 	private i64 run(GpuCommandBuffer cmdBuf, SwapchainFrame? frame) {
 		self.rules.check(cmdBuf);
 		try {
-			self.gpuImpl.submitCommandBuffer(cmdBuf, self.queueFence.submittedValue + 1, frame);
+			self.gpuImpl.submitCommandBuffer(cmdBuf, self.fence.submittedValue + 1, frame);
 		} catch (IError err) {
 			self.rules.undo();
 			throw err;
 		}
 		self.batches += 1;
-		i64 ticket = self.queueFence.nextTicket();
+		i64 ticket = self.fence.nextTicket();
 		cmdBuf.markSubmitted(ticket);
 		return ticket;
 	}
