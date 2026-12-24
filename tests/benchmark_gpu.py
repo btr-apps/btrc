@@ -88,8 +88,9 @@ class Rig {
 		self.pictureIds = ids;
 		self.pipe = dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("placed", spirv("placed", GpuShaderStage.Vertex), spirv("shown", GpuShaderStage.Pixel), [], [], [ColorTargetState(GpuFormat.RGBA8Unorm)]));
 		self.fill = dev.createComputePipelineFromShader(spirv("fill", GpuShaderStage.Compute));
-		self.encoder = dev.createCommandEncoder();
-		self.frame = self.encoder.finish();
+		GpuCommandEncoder encoder = dev.createCommandEncoder();
+		self.frame = encoder.finish();
+		self.encoder = encoder;
 	}
 
 	/// Records one frame of `loop` into `frame`.
