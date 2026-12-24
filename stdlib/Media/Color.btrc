@@ -2,7 +2,7 @@
 
 import Library.Core.Bytes.{Bytes, CodecOps};
 import Library.Core.Text.UTF8;
-import Library.Media.{ColorProfile, ColorTables, Image, ImageHeaders};
+import Library.Media.{ColorProfile, ColorTables, Image, ImageHeaders, PixelTables};
 
 /// ICC.1 fixed header size (`128` bytes), tag-count offset (`132`), and safety bounds.
 const i64 ICC_HEADER_SIZE = 128;
@@ -368,10 +368,13 @@ public class Color {
 		}
 	}
 
-	/// `img` itself, or a copy of its format in the color space that a file of 8-bit values stores its colors in.
+	/// `img` itself, or a copy of its format in the color space that a file stores its colors in. 16 bits can hold linear light.
 	static ImageBuffer forFile(ImageBuffer img) {
 		ColorSpace? space = img.colorSpace;
 		if (space == null || Color.storedAs(space) == space) {
+			return img;
+		}
+		if (pixelFormatBitDepth(img.format) > 8 && colorSpaceIsLinear(space) && space != ColorSpace.XYZ_D65) {
 			return img;
 		}
 		ImageBuffer out = ImageBuffer.allocate(img.width, img.height, img.format, Color.storedAs(space), I64_MAX);

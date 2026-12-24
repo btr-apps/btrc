@@ -172,20 +172,28 @@ class JpegHuffDecTable {
 	}
 }
 
-/// Precomputed orthonormal 8x8 DCT/IDCT basis matrix (`C[u * 8 + x]`).
+/// Precomputed orthonormal 8x8 DCT/IDCT basis matrix (`C[u * dim + x]`). With a `dim` of 4, 2 or 1, the inverse gives a
+/// reduced block, in which each sample is the average of the samples that it stands for.
 class JpegDctKernel {
+	i64 dim;
 	MemoryRange<f64> basis;
 
-	JpegDctKernel() {
-		self.basis = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
+	JpegDctKernel(i64 dim = JPEG_BLOCK_DIM) {
+		self.dim = dim;
+		self.basis = MemoryRange.allocate<f64>(JPEG_BLOCK_DIM * dim);
 		f64 pi = Math.pi();
 		f64 c0 = 1.0 / Math.sqrt(8.0);
 		f64 cOther = 0.5;
+		i64 step = JPEG_BLOCK_DIM / dim;
 		for (i64 u = 0; u < JPEG_BLOCK_DIM; u += 1) {
 			f64 alpha = u == 0 ? c0 : cOther;
-			for (i64 x = 0; x < JPEG_BLOCK_DIM; x += 1) {
-				f64 angle = f64((2 * x + 1) * u) * pi / 16.0;
-				self.basis[u * JPEG_BLOCK_DIM + x] = alpha * Math.cos(angle);
+			for (i64 x = 0; x < dim; x += 1) {
+				f64 sum = 0.0;
+				for (i64 k = 0; k < step; k += 1) {
+					f64 angle = f64((2 * (x * step + k) + 1) * u) * pi / 16.0;
+					sum += alpha * Math.cos(angle);
+				}
+				self.basis[u * dim + x] = sum / f64(step);
 			}
 		}
 	}
@@ -215,27 +223,27 @@ class JpegDctKernel {
 		}
 	}
 
-	/// Separable 2D inverse DCT (`src[64]` dequantized natural-order frequency -> `dst[64]` clamped `0..255` samples).
-	void inverseToU8(MemoryRange<f64> src, MemoryRange<f64> tmp, MemoryRange<u8> dst) {
+	/// Separable 2D inverse DCT (`src[64]` dequantized natural-order frequency -> `dim` x `dim` clamped `0..255` samples in rows
+	/// of `dst` that are `stride` apart, from `offset` on).
+	void inverseToU8(MemoryRange<f64> src, MemoryRange<f64> tmp, MemoryRange<u8> dst, i64 offset, i64 stride) {
+		i64 dim = self.dim;
 		for (i64 y = 0; y < JPEG_BLOCK_DIM; y += 1) {
-			i64 yOff = y * JPEG_BLOCK_DIM;
-			for (i64 x = 0; x < JPEG_BLOCK_DIM; x += 1) {
+			for (i64 x = 0; x < dim; x += 1) {
 				f64 acc = 0.0;
 				for (i64 u = 0; u < JPEG_BLOCK_DIM; u += 1) {
-					acc += src[yOff + u] * self.basis[u * JPEG_BLOCK_DIM + x];
+					acc += src[y * JPEG_BLOCK_DIM + u] * self.basis[u * dim + x];
 				}
-				tmp[yOff + x] = acc;
+				tmp[y * dim + x] = acc;
 			}
 		}
-		for (i64 y = 0; y < JPEG_BLOCK_DIM; y += 1) {
-			i64 yOff = y * JPEG_BLOCK_DIM;
-			for (i64 x = 0; x < JPEG_BLOCK_DIM; x += 1) {
+		for (i64 y = 0; y < dim; y += 1) {
+			for (i64 x = 0; x < dim; x += 1) {
 				f64 acc = 0.0;
 				for (i64 v = 0; v < JPEG_BLOCK_DIM; v += 1) {
-					acc += self.basis[v * JPEG_BLOCK_DIM + y] * tmp[v * JPEG_BLOCK_DIM + x];
+					acc += self.basis[v * dim + y] * tmp[v * dim + x];
 				}
 				i64 sample = i64(Math.round(acc + JPEG_LEVEL_SHIFT));
-				dst[yOff + x] = u8(Math.clamp(sample, 0, 255));
+				dst[offset + y * stride + x] = u8(Math.clamp(sample, 0, 255));
 			}
 		}
 	}

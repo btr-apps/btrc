@@ -1,4 +1,4 @@
-"""Colors that Library.Media reads and writes, against files and values made here from the formats' own rules.
+"""Colors, sizes and formats that Library.Media reads and writes, against files and values made here from the formats' rules.
 
 The profiles, PNGs and JPEGs are built byte by byte in Python, and the expected colors are calculated here in double
 precision. On macOS the profiles that btrc writes are also read by the system's own color management (`sips`).
@@ -9,6 +9,7 @@ From the repository root:
 
 from __future__ import annotations
 
+import math
 import shutil
 import struct
 import subprocess
@@ -16,6 +17,7 @@ import sys
 import unittest
 import zlib
 from pathlib import Path
+from random import Random
 
 from test_stdlib_media_ml import _SharedStoreTestCase
 
@@ -179,6 +181,84 @@ def adobe(transform: int) -> bytes:
 
 def jpeg_profile(profile: bytes) -> bytes:
     return segment(0xE2, b"ICC_PROFILE\0\1\1" + profile)
+
+
+ZIGZAG = sorted(range(64), key=lambda i: (i // 8 + i % 8, i // 8 if (i // 8 + i % 8) % 2 else i % 8))
+COSINES = [[(math.sqrt(1 / 8) if u == 0 else 0.5) * math.cos((2 * x + 1) * u * math.pi / 16) for x in range(8)] for u in range(8)]
+AC_SYMBOLS = [run << 4 for run in range(16)] + [run << 4 | size for run in range(16) for size in range(1, 11)]
+
+
+def coefficients(plane, bx, by):
+    """The coefficients of one 8 x 8 block in zigzag order, in steps of 1. Beyond the plane, its edges go on."""
+    block = [[plane[min(by * 8 + y, len(plane) - 1)][min(bx * 8 + x, len(plane[0]) - 1)] - 128 for x in range(8)] for y in range(8)]
+    rows = [[sum(row[x] * COSINES[u][x] for x in range(8)) for u in range(8)] for row in block]
+    flat = [round(sum(rows[y][u] * COSINES[v][y] for y in range(8))) for v in range(8) for u in range(8)]
+    return [flat[i] for i in ZIGZAG]
+
+
+def signed_bits(v):
+    size = abs(v).bit_length()
+    return size, format(v if v > 0 else v + (1 << size) - 1, f"0{size}b") if size else ""
+
+
+def ac_bits(block):
+    bits, run = "", 0
+    for v in block[1:]:
+        if v == 0:
+            run += 1
+            continue
+        while run > 15:
+            bits, run = bits + format(AC_SYMBOLS.index(0xF0), "08b"), run - 16
+        size, tail = signed_bits(v)
+        bits, run = bits + format(AC_SYMBOLS.index(run << 4 | size), "08b") + tail, 0
+    return bits + (format(0, "08b") if run else "")
+
+
+def dct_jpeg(planes, sampling, *segments: bytes, progressive=False, restart=0) -> bytes:
+    """A JPEG of whole component values: baseline, or progressive with one scan of first coefficients and one of the others
+    for each component. The first component has the image's size."""
+    max_h, max_v = max(h for h, _ in sampling), max(v for _, v in sampling)
+    height, width = len(planes[0]), len(planes[0][0])
+    ids = range(1, len(planes) + 1)
+
+    def scan(units, header):
+        out = b""
+        step = restart or len(units)
+        for n, start in enumerate(range(0, len(units), step)):
+            last, bits = {}, ""
+            for unit in units[start:start + step]:
+                for c, bx, by, parts in unit:
+                    block = coefficients(planes[c], bx, by)
+                    if "dc" in parts:
+                        size, tail = signed_bits(block[0] - last.get(c, 0))
+                        last[c] = block[0]
+                        bits += format(size, "04b") + tail
+                    if "ac" in parts:
+                        bits += ac_bits(block)
+            bits += "1" * (-len(bits) % 8)
+            out += (bytes([0xFF, 0xD0 + (n - 1) % 8]) if n else b"") + bytes(
+                int(bits[i:i + 8], 2) for i in range(0, len(bits), 8)).replace(b"\xff", b"\xff\0")
+        return segment(0xDA, header) + out
+
+    def interleaved(parts):
+        return [[(c, mx * h + x, my * v + y, parts) for c, (h, v) in enumerate(sampling) for y in range(v) for x in range(h)]
+                for my in range(-(-height // (8 * max_v))) for mx in range(-(-width // (8 * max_h)))]
+
+    every = bytes([len(planes)]) + b"".join(bytes([i, 0]) for i in ids)
+    if progressive:
+        scans = scan(interleaved(["dc"]), every + b"\0\0\0")
+        for c, plane in enumerate(planes):
+            units = [[(c, bx, by, ["ac"])] for by in range(-(-len(plane) // 8)) for bx in range(-(-len(plane[0]) // 8))]
+            scans += scan(units, bytes([1, c + 1, 0, 1, 63, 0]))
+    else:
+        scans = scan(interleaved(["dc", "ac"]), every + b"\0\x3f\0")
+    frame = struct.pack(">BHHB", 8, height, width, len(planes)) + b"".join(
+        bytes([i, h << 4 | v, 0]) for i, (h, v) in zip(ids, sampling))
+    return (b"\xff\xd8" + b"".join(segments) + segment(0xDB, b"\0" + bytes([1] * 64))
+            + segment(0xC2 if progressive else 0xC0, frame)
+            + segment(0xC4, b"\x00" + bytes([0, 0, 0, 12] + [0] * 12) + bytes(range(12)))
+            + segment(0xC4, b"\x10" + bytes([0] * 7 + [len(AC_SYMBOLS)] + [0] * 8) + bytes(AC_SYMBOLS))
+            + (segment(0xDD, struct.pack(">H", restart)) if restart else b"") + scans + b"\xff\xd9")
 
 
 # Converted from any profile here, each channel of this color is at least 0.1 away from where 8 bits round up or down.
@@ -445,6 +525,201 @@ void main() {
 }
 """.replace("PATH", self.path("limit.png")))
         self.assertEqual(lines, ["64", "refused"])
+
+
+class ReducedSizes(_MediaTestCase):
+    def test_a_jpeg_is_read_at_the_smallest_size_that_is_large_enough(self):
+        width, height = 52, 36
+        full = [[round(128 + 70 * math.sin(x / 11) + 40 * math.cos(y / 9)) for x in range(width)] for y in range(height)]
+        half = [[[round(120 + sign * 60 * math.sin((x + y) / 7)) for x in range(width // 2)] for y in range(height // 2)]
+                for sign in (1, -1)]
+        # Components that are stored directly as red, green and blue, two of them at half the size.
+        planes = [full, *half]
+        for name, options in {"baseline": {}, "restarts": {"restart": 3}, "progressive": {"progressive": True, "restart": 5}}.items():
+            self.path(f"{name}.jpg", dct_jpeg(planes, [(2, 2), (1, 1), (1, 1)], adobe(0), **options))
+        lines = self.run_media("""
+void main() {
+	for name in ["baseline", "restarts", "progressive"] {
+		MemoryRange<u8> file = File.readBytes(f"DIR/{name}.jpg");
+		Vector<i64> widths = [1, 13, 14, 27, 1000];
+		for least in widths {
+			ImageBuffer image = JpegCodec.decodeScaled(file, least, 1);
+			File.writeBytes(f"DIR/{name}-{image.width}.rgba", image.bytes);
+			Console.print(f"{name} {least}: {image.width} x {image.height}");
+		}
+	}
+}
+""".replace("DIR", self._tmp.name))
+        self.assertEqual(lines, [f"{name} {least}: {size}" for name in ("baseline", "restarts", "progressive") for least, size in (
+            (1, "7 x 5"), (13, "13 x 9"), (14, "26 x 18"), (27, "52 x 36"), (1000, "52 x 36"))])
+        for name in ("baseline", "restarts", "progressive"):
+            for step, w in ((8, 7), (4, 13), (2, 26), (1, 52)):
+                pixels = Path(self.path(f"{name}-{w}.rgba")).read_bytes()
+                for y in range(height // step):
+                    for x in range(width // step):
+                        box = [(x * step + i, y * step + j) for i in range(step) for j in range(step)]
+                        want = [sum(full[j][i] for i, j in box) / len(box),
+                                *(sum(p[j // 2][i // 2] for i, j in box) / len(box) for p in half)]
+                        got = pixels[(y * w + x) * 4:(y * w + x) * 4 + 3]
+                        self.assertLessEqual(max(abs(a - b) for a, b in zip(got, want)), 2, (name, step, x, y, list(got), want))
+
+    def test_a_reduced_jpeg_keeps_the_color_detail_of_the_file(self):
+        # Red is stored for every second pixel, and changes with each: at half the size, that's from pixel to pixel.
+        flat = [[128] * 32 for _ in range(16)]
+        stripes = [[200 if x % 2 else 60 for x in range(16)] for _ in range(8)]
+        self.path("stripes.jpg", dct_jpeg([flat, stripes, flat[:8]], [(2, 2), (1, 1), (1, 1)], adobe(0)))
+        lines = self.run_media("""
+void main() {
+	ImageBuffer image = JpegCodec.decodeScaled(File.readBytes("DIR/stripes.jpg"), 16, 8);
+	Console.print(f"{image.width}: {pixel(image, 4)}, {pixel(image, 5)}");
+}
+""".replace("DIR", self._tmp.name))
+        self.assertEqual(lines, ["16: 128 60 128 255, 128 200 128 255"])
+
+    def test_the_start_of_a_file_tells_its_size_and_colors(self):
+        exif = segment(0xE1, b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0")
+        plane = [[128] * 40 for _ in range(24)]
+        jpeg = dct_jpeg([plane], [(1, 1)], exif, jpeg_profile(ProfilesRead.FILES["p3-v4"]))
+        self.path("start.jpg", jpeg[:jpeg.index(b"\xff\xda") + 10])
+        whole = png(40, 2, [bytes(120)] * 24, png_profile(ProfilesRead.FILES["p3-v4"]), (b"eXIf", exif[10:]))
+        self.path("start.png", whole[:whole.index(b"IDAT") + 4])
+        lines = self.run_media("""
+void show(ImageInfo info) {
+	ColorSpace? space = info.colorSpace;
+	MemoryRange<u8>? exif = info.exifPayload;
+	i64 orientation = exif == null ? 0 : i64(ExifReader.parse(exif).orientation);
+	Console.print(f"{info.width} x {info.height}, {space == null ? "none" : colorSpaceName(space)}, orientation {orientation}, {pixelFormatName(info.format)}");
+}
+
+void main() {
+	show(JpegCodec.readInfo(File.readBytes("DIR/start.jpg")));
+	show(PngCodec.readInfo(File.readBytes("DIR/start.png")));
+}
+""".replace("DIR", self._tmp.name))
+        self.assertEqual(lines, ["40 x 24, Display P3, orientation 6, RGBA8", "40 x 24, Display P3, orientation 6, RGB8"])
+
+
+ADAM7 = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]
+
+
+def paeth(left, up, corner):
+    return min((left, up, corner), key=lambda v: abs(left + up - corner - v))
+
+
+def png_rows(samples, depth, channels):
+    """One pass of an image, each row with the next of the five filters. `samples` has a list of numbers for each row."""
+    out, above, step = b"", None, max(1, depth * channels // 8)
+    for n, row in enumerate(samples):
+        bits = "".join(format(v, f"0{depth}b") for v in row)
+        raw = int(bits.ljust(-(-len(bits) // 8) * 8, "0"), 2).to_bytes(-(-len(bits) // 8), "big")
+        above = above or bytes(len(raw))
+        filtered = bytearray()
+        for i, v in enumerate(raw):
+            left, corner = (raw[i - step], above[i - step]) if i >= step else (0, 0)
+            filtered.append((v - [0, left, above[i], (left + above[i]) // 2, paeth(left, above[i], corner)][n % 5]) & 255)
+        out, above = out + bytes([n % 5]) + filtered, raw
+    return out
+
+
+def png_of_kind(width, samples, color_type, depth, interlaced, *chunks):
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color_type]
+    data = b""
+    for x0, y0, dx, dy in ADAM7 if interlaced else [(0, 0, 1, 1)]:
+        rows = [[v for x in range(x0, width, dx) for v in row[x * channels:(x + 1) * channels]] for row in samples[y0::dy]]
+        if x0 < width:
+            data += png_rows(rows, depth, channels)
+    head = struct.pack(">IIBBBBB", width, len(samples), depth, color_type, 0, 0, interlaced)
+    packed = zlib.compress(data)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + b"".join(chunk(k, c) for k, c in chunks)
+            + chunk(b"IDAT", packed[:7]) + chunk(b"IDAT", packed[7:]) + chunk(b"IEND", b""))
+
+
+class PngKinds(_MediaTestCase):
+    def test_every_kind_of_png_is_read(self):
+        kinds = [(0, d) for d in (1, 2, 4, 8, 16)] + [(3, d) for d in (1, 2, 4, 8)] + [(t, d) for t in (2, 4, 6) for d in (8, 16)]
+        random = Random(7)
+        wanted, names = {}, []
+        for color_type, depth in kinds:
+            for keyed in (False, True) if color_type in (0, 2, 3) else (False,):
+                for interlaced in (0, 1):
+                    for width, height in ((11, 9), (1, 1), (3, 2)):
+                        channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color_type]
+                        top = (1 << depth) - 1
+                        samples = [[random.randint(0, top) for _ in range(width * channels)] for _ in range(height)]
+                        palette = [random.randbytes(3) for _ in range(1 << depth)] if color_type == 3 else []
+                        chunks = [(b"PLTE", b"".join(palette))] if palette else []
+                        first = samples[0][:channels]
+                        alphas = random.randbytes(2) if palette else b""
+                        if keyed:
+                            chunks.append((b"tRNS", alphas if palette else struct.pack(f">{channels}H", *first)))
+                        name = f"{color_type}-{depth}-{interlaced}-{int(keyed)}-{width}"
+                        names.append(name)
+                        self.path(f"{name}.png", png_of_kind(width, samples, color_type, depth, interlaced, *chunks))
+                        pixels = []
+                        for row in samples:
+                            for x in range(width):
+                                v = row[x * channels:(x + 1) * channels]
+                                if palette:
+                                    pixels.append((*palette[v[0]], alphas[v[0]] if keyed and v[0] < 2 else 255))
+                                    continue
+                                alpha = v[-1] if color_type in (4, 6) else 0 if keyed and v == first else top
+                                rgb = v[:3] if color_type in (2, 6) else v[:1] * 3
+                                scale = 255 // top if top < 255 else 1
+                                pixels.append(tuple(c * scale for c in (*rgb, alpha)))
+                        if depth == 16:
+                            wanted[name] = "RGBA16", b"".join(struct.pack("<4H", *q) for q in pixels)
+                        elif color_type == 0 and not keyed:
+                            wanted[name] = "Gray8", bytes(q[0] for q in pixels)
+                        elif color_type == 2 and not keyed:
+                            wanted[name] = "RGB8", b"".join(bytes(q[:3]) for q in pixels)
+                        else:
+                            wanted[name] = "RGBA8", b"".join(bytes(q) for q in pixels)
+        lines = self.run_media("""
+void main() {
+	for name in "NAMES".split(" ") {
+		ImageBuffer image = PngCodec.decode(File.readBytes(f"DIR/{name}.png"));
+		File.writeBytes(f"DIR/{name}.raw", image.bytes);
+		Console.print(pixelFormatName(image.format));
+	}
+}
+""".replace("DIR", self._tmp.name).replace("NAMES", " ".join(names)))
+        self.assertEqual(len(names), 156)
+        for name, line in zip(names, lines, strict=True):
+            self.assertEqual((name, line, Path(self.path(f"{name}.raw")).read_bytes()), (name, *wanted[name]))
+
+    def test_16_bits_are_written_whole(self):
+        lines = self.run_media("""
+void main() {
+	ImageBuffer image = ImageBuffer.allocate(5, 3, PixelFormat.RGBA16, ColorSpace.LinearDisplayP3);
+	for (i64 i = 0; i < image.bytes.length; i += 1) { image.bytes[i] = u8((i * 37 + i / 7) & 255); }
+	MemoryRange<u8> file = PngCodec.encode(image);
+	File.writeBytes("DIR/16.png", file);
+	File.writeBytes("DIR/16.raw", image.bytes);
+	ImageBuffer again = PngCodec.decode(file);
+	Console.print(f"{space(again)}, {again.bytes == image.bytes}");
+	ImageBuffer light = ImageBuffer.allocateRGBA32F(1, 1);
+	light.setPixelF32(0, 0, f32x4(0.001, 0.5, 1.0, 1.0));
+	f32x4 p = PngCodec.decode(PngCodec.encode(light.toRGBA16())).getPixelF32(0, 0);
+	Console.print(f"{i64(Math.round(f64(p.r) * 65535.0))} {i64(Math.round(f64(p.g) * 65535.0))}");
+	try { PngCodec.encode(light); } catch (InvalidArgumentError e) { Console.print(e.message()); }
+}
+""".replace("DIR", self._tmp.name))
+        self.assertEqual(lines, [
+            "Linear Display P3, true", "66 32768",
+            "PngCodec.encode writes RGBA8, RGB8, Gray8 and RGBA16, not RGBA32F: convert the image with toRGBA8 or toRGBA16"])
+        file = Path(self.path("16.png")).read_bytes()
+        self.assertEqual(struct.unpack(">IIBB", file[16:26]), (5, 3, 16, 6))
+        at = file.index(b"IDAT")
+        raw = zlib.decompress(file[at + 4:at + 4 + int.from_bytes(file[at - 4:at], "big")])
+        rows = []
+        for y in range(3):
+            kind, line, above = raw[y * 41], bytearray(raw[y * 41 + 1:(y + 1) * 41]), rows[-1] if rows else bytes(40)
+            for i in range(40):
+                left, corner = (line[i - 8], above[i - 8]) if i >= 8 else (0, 0)
+                line[i] = (line[i] + [0, left, above[i], (left + above[i]) // 2, paeth(left, above[i], corner)][kind]) & 255
+            rows.append(line)
+        little = Path(self.path("16.raw")).read_bytes()
+        self.assertEqual(struct.unpack(">60H", b"".join(rows)), struct.unpack("<60H", little))
 
 
 if __name__ == "__main__":

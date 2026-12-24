@@ -1,0 +1,132 @@
+//! JpegPixels: turns a JPEG's blocks of coefficients into the pixels of an image, at full size or reduced.
+//!
+//! At a half, a quarter or an eighth of the size, a block of 8x8 pixels becomes 4x4, 2x2 or 1. Each pixel is the average of
+//! the pixels that it stands for, and is computed straight from the coefficients, without computing those pixels.
+
+import Library.Media.{ColorTables, Image, JpegDct, JpegTables};
+
+const u8 JPEG_ALPHA_OPAQUE = 255;
+
+/// SOF0/SOF2 + SOS component descriptor shared between baseline and progressive JPEG decoding.
+struct JpegComponent {
+	i64 dcPred = 0;
+	i32 hSamp;
+	i32 vSamp;
+	i32 quantId;
+	i32 dcTableId = 0;
+	i32 acTableId = 0;
+	u8 id;
+
+	@inline @noThrow JpegComponent(u8 id, i32 hSamp, i32 vSamp, i32 quantId) {
+		self.hSamp = hSamp;
+		self.vSamp = vSamp;
+		self.quantId = quantId;
+		self.id = id;
+	}
+}
+
+/// How many pixels a side of `size` pixels has in an image with `dim` pixels for every 8 of the file.
+@inline i64 jpegReducedSize(i64 size, i64 dim) {
+	return (size * dim + JPEG_BLOCK_DIM - 1) / JPEG_BLOCK_DIM;
+}
+
+/// The image being decoded, and the samples of the MCU (minimum coded unit) being decoded.
+class JpegPixels {
+	ImageBuffer image;
+	Vector<JpegComponent> comps;
+	bool isRgb;
+	i64 mcuW;
+	i64 mcuH;
+	/// For each component, how many samples a block has per side. A component with fewer samples than the others is reduced
+	/// less, down to the size of the image, so a reduced image keeps the color detail that the file has for it.
+	Vector<i64> dims;
+	Vector<JpegDctKernel> kernels;
+	Vector<MemoryRange<u8>> planes;
+	/// The dequantized coefficients of the block that `putBlock` transforms, in natural order.
+	MemoryRange<f64> coeff;
+	MemoryRange<f64> tmp;
+
+	/// For an image of `width` x `height` pixels in the file, and `dim` pixels for every 8 of them.
+	JpegPixels(i64 width, i64 height, i32 maxH, i32 maxV, Vector<JpegComponent> comps, bool isRgb, i64 dim) {
+		Vector<i64> dims = Vector<i64>(comps.length);
+		Vector<JpegDctKernel> kernels = Vector<JpegDctKernel>(comps.length);
+		Vector<MemoryRange<u8>> planes = Vector<MemoryRange<u8>>(comps.length);
+		for c in comps {
+			i64 own = dim;
+			while (own < JPEG_BLOCK_DIM && (i64(maxH) * dim) % (i64(c.hSamp) * own * 2) == 0 && (i64(maxV) * dim) % (i64(c.vSamp) * own * 2) == 0) {
+				own *= 2;
+			}
+			dims.push(own);
+			kernels.push(JpegDctKernel(own));
+			planes.push(MemoryRange.allocate<u8>(i64(c.hSamp) * own * i64(c.vSamp) * own));
+		}
+		self.image = ImageBuffer.allocateRGBA8(jpegReducedSize(width, dim), jpegReducedSize(height, dim), ColorSpace.SRGB, I64_MAX);
+		self.comps = comps;
+		self.isRgb = isRgb;
+		self.mcuW = i64(maxH) * dim;
+		self.mcuH = i64(maxV) * dim;
+		self.dims = dims;
+		self.kernels = kernels;
+		self.planes = planes;
+		self.coeff = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
+		self.tmp = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
+	}
+
+	/// Transforms `coeff` into the samples of the block at column `hx` and row `vy` of component `index` in the current MCU.
+	void putBlock(i64 index, i32 hx, i32 vy) {
+		i64 dim = self.dims[index];
+		i64 stride = i64(self.comps[index].hSamp) * dim;
+		self.kernels[index].inverseToU8(self.coeff, self.tmp, self.planes[index], i64(vy) * dim * stride + i64(hx) * dim, stride);
+	}
+
+	/// Writes the samples of the MCU at column `mx` and row `my` into the image, as gray or RGB.
+	void writeMcu(i64 mx, i64 my) {
+		MemoryRange<u8> out = self.image.bytes;
+		i64 width = self.image.width;
+		i64 baseX = mx * self.mcuW;
+		i64 baseY = my * self.mcuH;
+		i64 limX = Math.min(self.mcuW, width - baseX);
+		i64 limY = Math.min(self.mcuH, self.image.height - baseY);
+		if (self.comps.length == 1) {
+			MemoryRange<u8> plane = self.planes[0];
+			for (i64 ly = 0; ly < limY; ly += 1) {
+				i64 o = ((baseY + ly) * width + baseX) * 4;
+				for (i64 lx = 0; lx < limX; lx += 1) {
+					u8 v = plane[ly * self.mcuW + lx];
+					out[o] = v;
+					out[o + 1] = v;
+					out[o + 2] = v;
+					out[o + 3] = JPEG_ALPHA_OPAQUE;
+					o += 4;
+				}
+			}
+			return;
+		}
+		MemoryRange<u8> p0 = self.planes[0];
+		MemoryRange<u8> p1 = self.planes[1];
+		MemoryRange<u8> p2 = self.planes[2];
+		i64 w0 = i64(self.comps[0].hSamp) * self.dims[0];
+		i64 w1 = i64(self.comps[1].hSamp) * self.dims[1];
+		i64 w2 = i64(self.comps[2].hSamp) * self.dims[2];
+		i64 h0 = i64(self.comps[0].vSamp) * self.dims[0];
+		i64 h1 = i64(self.comps[1].vSamp) * self.dims[1];
+		i64 h2 = i64(self.comps[2].vSamp) * self.dims[2];
+		for (i64 ly = 0; ly < limY; ly += 1) {
+			i64 o = ((baseY + ly) * width + baseX) * 4;
+			i64 r0 = (ly * h0) / self.mcuH * w0;
+			i64 r1 = (ly * h1) / self.mcuH * w1;
+			i64 r2 = (ly * h2) / self.mcuH * w2;
+			for (i64 lx = 0; lx < limX; lx += 1) {
+				u8 v0 = p0[r0 + (lx * w0) / self.mcuW];
+				u8 v1 = p1[r1 + (lx * w1) / self.mcuW];
+				u8 v2 = p2[r2 + (lx * w2) / self.mcuW];
+				var (r, g, b) = self.isRgb ? (v0, v1, v2) : jpegYCbCrToRgb(v0, v1, v2);
+				out[o] = r;
+				out[o + 1] = g;
+				out[o + 2] = b;
+				out[o + 3] = JPEG_ALPHA_OPAQUE;
+				o += 4;
+			}
+		}
+	}
+}

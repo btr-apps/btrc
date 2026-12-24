@@ -12,6 +12,34 @@ public const i64 IMAGE_MAX_BYTES = 2147483648;
 /// How many bytes an image read from a file may have unless the caller says otherwise (`512` MiB).
 public const i64 IMAGE_MAX_DECODED_BYTES = 536870912;
 
+/// What a file says about its image, read without decoding the pixels.
+public class ImageInfo {
+	public i64 width;
+	public i64 height;
+
+	/// The format of the image that decoding the file gives.
+	public PixelFormat format;
+
+	/// What the image's values mean as color, or `null` if only the `profile` says.
+	public ColorSpace? colorSpace;
+
+	/// The file's color profile, or `null` if it has none.
+	public ColorProfile? profile;
+
+	/// The file's EXIF data, for `ExifReader.parse`, or `null` if it has none.
+	public MemoryRange<u8>? exifPayload;
+
+	/// An image without a `profile` is sRGB, as files without one are.
+	ImageInfo(i64 width, i64 height, PixelFormat format, ColorProfile? profile, MemoryRange<u8>? exifPayload) {
+		self.width = width;
+		self.height = height;
+		self.format = format;
+		self.colorSpace = profile == null ? ColorSpace.SRGB : profile.colorSpace;
+		self.profile = profile;
+		self.exifPayload = exifPayload;
+	}
+}
+
 /// Overflow-checked, bounds-safe 2D image buffer supporting 8-bit, 16-bit, half-float, and RGBA32F working surfaces.
 ///
 /// `colorSpace` says what the values mean as color. An image read from a file whose own profile is none of the color
@@ -354,11 +382,10 @@ public class ImageBuffer {
 		}
 	}
 
-	/// Converts this image into an `RGBA32F` working buffer of at most `maxBytes` bytes, preserving its colors.
-	public ImageBuffer toRGBA32F(i64 maxBytes = IMAGE_MAX_BYTES) {
-		ImageBuffer dst = self.sibling(self.imgWidth, self.imgHeight, PixelFormat.RGBA32F, maxBytes);
-		if (self.imgFormat == PixelFormat.RGBA32F) {
-			dst.floatData.copyFrom(self.floatData);
+	private ImageBuffer converted(PixelFormat format, i64 maxBytes) {
+		ImageBuffer dst = self.sibling(self.imgWidth, self.imgHeight, format, maxBytes);
+		if (self.imgFormat == format) {
+			dst.byteData.copyFrom(self.byteData);
 			return dst;
 		}
 		for (i64 y = 0; y < self.imgHeight; y += 1) {
@@ -369,19 +396,19 @@ public class ImageBuffer {
 		return dst;
 	}
 
+	/// Converts this image into an `RGBA32F` working buffer of at most `maxBytes` bytes, preserving its colors.
+	public ImageBuffer toRGBA32F(i64 maxBytes = IMAGE_MAX_BYTES) {
+		return self.converted(PixelFormat.RGBA32F, maxBytes);
+	}
+
+	/// Converts this image into an `RGBA16` buffer of at most `maxBytes` bytes, preserving its colors.
+	public ImageBuffer toRGBA16(i64 maxBytes = IMAGE_MAX_BYTES) {
+		return self.converted(PixelFormat.RGBA16, maxBytes);
+	}
+
 	/// Converts this image into an `RGBA8` buffer of at most `maxBytes` bytes, preserving its colors.
 	public ImageBuffer toRGBA8(i64 maxBytes = IMAGE_MAX_BYTES) {
-		ImageBuffer dst = self.sibling(self.imgWidth, self.imgHeight, PixelFormat.RGBA8, maxBytes);
-		if (self.imgFormat == PixelFormat.RGBA8) {
-			dst.byteData.copyFrom(self.byteData);
-			return dst;
-		}
-		for (i64 y = 0; y < self.imgHeight; y += 1) {
-			for (i64 x = 0; x < self.imgWidth; x += 1) {
-				dst.setPixelF32(x, y, self.getPixelF32(x, y));
-			}
-		}
-		return dst;
+		return self.converted(PixelFormat.RGBA8, maxBytes);
 	}
 
 	/// Returns `RGBA8` pixel bytes directly with zero copy when already `PixelFormat.RGBA8`, otherwise allocates a converted copy.

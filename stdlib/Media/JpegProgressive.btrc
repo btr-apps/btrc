@@ -1,85 +1,15 @@
 //! JpegProgressive: ISO/IEC 10918-1 Annex G progressive DCT (`SOF2`) multi-scan decoder
-//! (spectral selection, successive approximation, EOB runs, DRI restarts) and shared MCU RGBA8 renderer.
+//! (spectral selection, successive approximation, EOB runs, DRI restarts).
 
-import Library.Media.{ColorTables, Image, JpegBits, JpegDct, JpegTables};
+import Library.Media.{JpegBits, JpegDct, JpegPixels, JpegTables};
 
 const u8 JPEG_PROG_RST0 = 0xD0;
 const u8 JPEG_PROG_RST_MASK = 7;
-const u8 JPEG_PROG_ALPHA_OPAQUE = 255;
 const i32 JPEG_PROG_MAX_DC_CAT = 11;
 const i32 JPEG_PROG_MAX_AC_CAT = 14;
 const i32 JPEG_PROG_MAX_POINT_SHIFT = 13;
 const i64 JPEG_PROG_ZRL_RUN = 16;
 const i64 JPEG_PROG_COEFF_BYTES = 4;
-
-/// SOF0/SOF2 + SOS component descriptor shared between baseline and progressive JPEG decoding.
-struct JpegComponent {
-	i64 dcPred = 0;
-	i32 hSamp;
-	i32 vSamp;
-	i32 quantId;
-	i32 dcTableId = 0;
-	i32 acTableId = 0;
-	u8 id;
-
-	@inline @noThrow JpegComponent(u8 id, i32 hSamp, i32 vSamp, i32 quantId) {
-		self.hSamp = hSamp;
-		self.vSamp = vSamp;
-		self.quantId = quantId;
-		self.id = id;
-	}
-}
-
-/// Writes one decoded MCU's component planes (`1` grayscale or `3` YCbCr or, if `isRgb`, RGB) into `outBytes` (`RGBA8`).
-void writeMcuToRgba8(MemoryRange<u8> outBytes, i64 width, i64 height, i64 baseX, i64 baseY, i64 mcuW, i64 mcuH, i32 maxH, i32 maxV, Vector<JpegComponent> comps, Vector<MemoryRange<u8>> compPlanes, bool isRgb) {
-	i64 limY = Math.min(mcuH, height - baseY);
-	i64 limX = Math.min(mcuW, width - baseX);
-	if (comps.length == 1) {
-		MemoryRange<u8> yPlane = compPlanes[0];
-		for (i64 ly = 0; ly < limY; ly += 1) {
-			i64 rowOff = (baseY + ly) * width * 4;
-			i64 yRow = ly * JPEG_BLOCK_DIM;
-			for (i64 lx = 0; lx < limX; lx += 1) {
-				u8 yv = yPlane[yRow + lx];
-				i64 o = rowOff + (baseX + lx) * 4;
-				outBytes[o] = yv;
-				outBytes[o + 1] = yv;
-				outBytes[o + 2] = yv;
-				outBytes[o + 3] = JPEG_PROG_ALPHA_OPAQUE;
-			}
-		}
-		return;
-	}
-	JpegComponent cY = comps[0];
-	JpegComponent cCb = comps[1];
-	JpegComponent cCr = comps[2];
-	MemoryRange<u8> pY = compPlanes[0];
-	MemoryRange<u8> pCb = compPlanes[1];
-	MemoryRange<u8> pCr = compPlanes[2];
-	i64 wY = i64(cY.hSamp) * JPEG_BLOCK_DIM;
-	i64 wCb = i64(cCb.hSamp) * JPEG_BLOCK_DIM;
-	i64 wCr = i64(cCr.hSamp) * JPEG_BLOCK_DIM;
-	for (i64 ly = 0; ly < limY; ly += 1) {
-		i64 rowOff = (baseY + ly) * width * 4;
-		i64 yy = (ly * i64(cY.vSamp)) / i64(maxV);
-		i64 cby = (ly * i64(cCb.vSamp)) / i64(maxV);
-		i64 cry = (ly * i64(cCr.vSamp)) / i64(maxV);
-		for (i64 lx = 0; lx < limX; lx += 1) {
-			i64 yx = (lx * i64(cY.hSamp)) / i64(maxH);
-			i64 cbx = (lx * i64(cCb.hSamp)) / i64(maxH);
-			i64 crx = (lx * i64(cCr.hSamp)) / i64(maxH);
-			u8 yv = pY[yy * wY + yx];
-			u8 cbv = pCb[cby * wCb + cbx];
-			u8 crv = pCr[cry * wCr + crx];
-			var (r, g, b) = isRgb ? (yv, cbv, crv) : jpegYCbCrToRgb(yv, cbv, crv);
-			i64 o = rowOff + (baseX + lx) * 4;
-			outBytes[o] = r;
-			outBytes[o + 1] = g;
-			outBytes[o + 2] = b;
-			outBytes[o + 3] = JPEG_PROG_ALPHA_OPAQUE;
-		}
-	}
-}
 
 /// Persistent quantized zigzag DCT coefficient planes accumulated across progressive `SOF2` scans.
 class JpegProgressiveState {
@@ -451,61 +381,40 @@ class JpegProgressiveState {
 		return br.finishScan();
 	}
 
-	/// Runs dequantization, 8x8 IDCT, upsampling, and, unless `isRgb`, BT.601 YCbCr->RGB conversion over accumulated coefficients.
-	ImageBuffer render(Map<i32, MemoryRange<i32>> quantTables, bool isRgb) {
+	/// Dequantizes the collected coefficients and transforms them into the pixels of `pixels`.
+	void render(Map<i32, MemoryRange<i32>> quantTables, JpegPixels pixels) {
 		if (self.scansDecoded <= 0) {
 			throw FormatError("JPEG: progressive stream reached EOI without any SOS scan");
 		}
+		Vector<MemoryRange<i32>> quants = Vector<MemoryRange<i32>>(self.comps.length);
 		for c in self.comps {
-			if (!quantTables.has(c.quantId)) {
+			MemoryRange<i32>? table = quantTables[c.quantId];
+			if (table == null) {
 				throw FormatError("JPEG: progressive frame references undefined DQT quantization table");
 			}
+			quants.push(table);
 		}
-		ImageBuffer img = ImageBuffer.allocateRGBA8(self.width, self.height, ColorSpace.SRGB, I64_MAX);
-		MemoryRange<u8> outBytes = img.bytes;
-		JpegDctKernel dct = JpegDctKernel();
-		MemoryRange<f64> coeff = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
-		MemoryRange<f64> tmp = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
-		MemoryRange<u8> blockOut = MemoryRange.allocate<u8>(JPEG_BLOCK_SIZE);
-
-		Vector<MemoryRange<u8>> compPlanes = Vector<MemoryRange<u8>>(self.comps.length);
-		for c in self.comps {
-			compPlanes.push(MemoryRange.allocate<u8>(i64(c.hSamp) * JPEG_BLOCK_DIM * i64(c.vSamp) * JPEG_BLOCK_DIM));
-		}
-
 		for (i64 my = 0; my < self.mcuRows; my += 1) {
 			for (i64 mx = 0; mx < self.mcuCols; mx += 1) {
 				for (i64 cIdx = 0; cIdx < self.comps.length; cIdx += 1) {
 					JpegComponent comp = self.comps[cIdx];
-					MemoryRange<i32>? qOpt = quantTables[comp.quantId];
-					if (qOpt == null) {
-						throw FormatError("JPEG: missing DQT table during progressive IDCT");
-					}
+					MemoryRange<i32> quant = quants[cIdx];
 					MemoryRange<i32> qCoeffs = self.compCoeffs[cIdx];
-					i64 strideX = self.strideBlocksX[cIdx];
-					MemoryRange<u8> plane = compPlanes[cIdx];
-					i64 planeW = i64(comp.hSamp) * JPEG_BLOCK_DIM;
 					for (i32 vy = 0; vy < comp.vSamp; vy += 1) {
 						i64 by = my * i64(comp.vSamp) + i64(vy);
 						for (i32 hx = 0; hx < comp.hSamp; hx += 1) {
 							i64 bx = mx * i64(comp.hSamp) + i64(hx);
-							i64 blockBase = (by * strideX + bx) * JPEG_BLOCK_SIZE;
+							i64 blockBase = (by * self.strideBlocksX[cIdx] + bx) * JPEG_BLOCK_SIZE;
 							for (i64 k = 0; k < JPEG_BLOCK_SIZE; k += 1) {
 								i64 natIdx = i64(jpegZigzagNatural(k));
-								coeff[natIdx] = f64(qCoeffs[blockBase + k]) * f64(qOpt[natIdx]);
+								pixels.coeff[natIdx] = f64(qCoeffs[blockBase + k]) * f64(quant[natIdx]);
 							}
-							dct.inverseToU8(coeff, tmp, blockOut);
-							i64 dstY0 = i64(vy) * JPEG_BLOCK_DIM;
-							i64 dstX0 = i64(hx) * JPEG_BLOCK_DIM;
-							for (i64 r = 0; r < JPEG_BLOCK_DIM; r += 1) {
-								plane.copyRange((dstY0 + r) * planeW + dstX0, blockOut, r * JPEG_BLOCK_DIM, JPEG_BLOCK_DIM);
-							}
+							pixels.putBlock(cIdx, hx, vy);
 						}
 					}
 				}
-				writeMcuToRgba8(outBytes, self.width, self.height, mx * self.mcuW, my * self.mcuH, self.mcuW, self.mcuH, self.maxH, self.maxV, self.comps, compPlanes, isRgb);
+				pixels.writeMcu(mx, my);
 			}
 		}
-		return img;
 	}
 }
