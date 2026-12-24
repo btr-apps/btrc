@@ -8,6 +8,7 @@ import Library.GPU.Device;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RawVulkan;
+import Library.GPU.SpirvReflect;
 import Library.GPU.VulkanHelpers;
 
 @inline string vkDivisorExtension() {
@@ -32,8 +33,10 @@ class VkDeviceLimits {
 	bool independentBlend;
 	bool vertexStorageWrites;
 	bool pixelStorageWrites;
+	// The ways of computing with floats that a shader can ask for, one bit for each `floatModeBit`.
+	u32 floatModes;
 
-	VkDeviceLimits(VkPhysicalDeviceProperties2 props, VkPhysicalDeviceVulkan13Properties props13, i32 maxVertexDivisor, VkFeatureChain enabled) {
+	VkDeviceLimits(VkPhysicalDeviceProperties2 props, VkPhysicalDeviceVulkan12Properties props12, VkPhysicalDeviceVulkan13Properties props13, i32 maxVertexDivisor, VkFeatureChain enabled) {
 		self.maxBufferBytes = clampVkLimit64(props13.maxBufferSize());
 		self.maxUniformRange = i64(props.maxUniformBufferRange());
 		self.maxStorageRange = i64(props.maxStorageBufferRange());
@@ -48,7 +51,28 @@ class VkDeviceLimits {
 		self.independentBlend = enabled.core.independentBlend() != 0;
 		self.vertexStorageWrites = enabled.core.vertexPipelineStoresAndAtomics() != 0;
 		self.pixelStorageWrites = enabled.core.fragmentStoresAndAtomics() != 0;
+		self.floatModes = vkFloatModes(props12);
 	}
+}
+
+u32 vkFloatModes(VkPhysicalDeviceVulkan12Properties p) {
+	u32 modes = 0;
+	modes |= p.shaderDenormPreserveFloat16() != 0 ? floatModeBit(SPV_MODE_DENORM_PRESERVE, 16) : 0;
+	modes |= p.shaderDenormPreserveFloat32() != 0 ? floatModeBit(SPV_MODE_DENORM_PRESERVE, 32) : 0;
+	modes |= p.shaderDenormPreserveFloat64() != 0 ? floatModeBit(SPV_MODE_DENORM_PRESERVE, 64) : 0;
+	modes |= p.shaderDenormFlushToZeroFloat16() != 0 ? floatModeBit(SPV_MODE_DENORM_FLUSH_TO_ZERO, 16) : 0;
+	modes |= p.shaderDenormFlushToZeroFloat32() != 0 ? floatModeBit(SPV_MODE_DENORM_FLUSH_TO_ZERO, 32) : 0;
+	modes |= p.shaderDenormFlushToZeroFloat64() != 0 ? floatModeBit(SPV_MODE_DENORM_FLUSH_TO_ZERO, 64) : 0;
+	modes |= p.shaderSignedZeroInfNanPreserveFloat16() != 0 ? floatModeBit(SPV_MODE_SIGNED_ZERO_INF_NAN_PRESERVE, 16) : 0;
+	modes |= p.shaderSignedZeroInfNanPreserveFloat32() != 0 ? floatModeBit(SPV_MODE_SIGNED_ZERO_INF_NAN_PRESERVE, 32) : 0;
+	modes |= p.shaderSignedZeroInfNanPreserveFloat64() != 0 ? floatModeBit(SPV_MODE_SIGNED_ZERO_INF_NAN_PRESERVE, 64) : 0;
+	modes |= p.shaderRoundingModeRTEFloat16() != 0 ? floatModeBit(SPV_MODE_ROUNDING_RTE, 16) : 0;
+	modes |= p.shaderRoundingModeRTEFloat32() != 0 ? floatModeBit(SPV_MODE_ROUNDING_RTE, 32) : 0;
+	modes |= p.shaderRoundingModeRTEFloat64() != 0 ? floatModeBit(SPV_MODE_ROUNDING_RTE, 64) : 0;
+	modes |= p.shaderRoundingModeRTZFloat16() != 0 ? floatModeBit(SPV_MODE_ROUNDING_RTZ, 16) : 0;
+	modes |= p.shaderRoundingModeRTZFloat32() != 0 ? floatModeBit(SPV_MODE_ROUNDING_RTZ, 32) : 0;
+	modes |= p.shaderRoundingModeRTZFloat64() != 0 ? floatModeBit(SPV_MODE_ROUNDING_RTZ, 64) : 0;
+	return modes;
 }
 
 /// What the device promises to every program.
@@ -270,6 +294,7 @@ VkOpenDevice openVkDevice() {
 		VkPhysicalDevice? chosen = null;
 		VkFeatureChain chosenFeatures = VkFeatureChain(false);
 		VkPhysicalDeviceProperties2 chosenProps = VkPhysicalDeviceProperties2();
+		VkPhysicalDeviceVulkan12Properties chosenProps12 = VkPhysicalDeviceVulkan12Properties();
 		VkPhysicalDeviceVulkan13Properties chosenProps13 = VkPhysicalDeviceVulkan13Properties();
 		i32 chosenFamily = -1;
 		i64 chosenTimestampBits = 0;
@@ -288,9 +313,12 @@ VkOpenDevice openVkDevice() {
 			if (withDivisor) {
 				props13.setPNext(divisorProps);
 			}
+			VkPhysicalDeviceVulkan12Properties props12 = VkPhysicalDeviceVulkan12Properties();
+			props12.setSType(VK_STYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES);
+			props12.setPNext(props13);
 			VkPhysicalDeviceProperties2 props = VkPhysicalDeviceProperties2();
 			props.setSType(VK_STYPE_PHYSICAL_DEVICE_PROPERTIES_2);
-			props.setPNext(props13);
+			props.setPNext(props12);
 			vkGetPhysicalDeviceProperties2(cand, props);
 			i32 rank = vkDeviceRank(props.deviceType());
 			var (family, timestampBits) = findVkQueueFamily(cand);
@@ -305,6 +333,7 @@ VkOpenDevice openVkDevice() {
 			chosen = cand;
 			chosenFeatures = has;
 			chosenProps = props;
+			chosenProps12 = props12;
 			chosenProps13 = props13;
 			chosenFamily = family;
 			chosenTimestampBits = timestampBits;
@@ -347,7 +376,7 @@ VkOpenDevice openVkDevice() {
 		if (queue == null) {
 			throw StateError("vkGetDeviceQueue returned null");
 		}
-		VkDeviceLimits limits = VkDeviceLimits(chosenProps, chosenProps13, chosenDivisor, enabled);
+		VkDeviceLimits limits = VkDeviceLimits(chosenProps, chosenProps12, chosenProps13, chosenDivisor, enabled);
 		bool isSoftware = chosenProps.deviceType() == VK_PHYSICAL_DEVICE_TYPE_CPU;
 		bool unified = isSoftware || chosenProps.deviceType() == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
 		return VkOpenDevice(inst, chosen, dev, queue, u32(chosenFamily), chosenTimestampBits, memory, limits, describeVkLimits(chosenProps, limits), chosenProps.deviceName(), gpuVendorName(chosenProps.vendorID()), unified, isSoftware, canPresent);

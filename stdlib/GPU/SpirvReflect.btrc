@@ -14,6 +14,7 @@ const u32 SPIRV_VERSION_1_3 = 0x00010300;
 // Opcodes.
 const u32 SPV_OP_EXT_INST = 12;
 const u32 SPV_OP_ENTRY_POINT = 15;
+const u32 SPV_OP_EXECUTION_MODE = 16;
 const u32 SPV_OP_TYPE_INT = 21;
 const u32 SPV_OP_TYPE_FLOAT = 22;
 const u32 SPV_OP_TYPE_VECTOR = 23;
@@ -50,6 +51,13 @@ const u32 SPV_OP_RETURN_VALUE = 254;
 const u32 SPV_OP_ATOMIC_FMIN = 5614;
 const u32 SPV_OP_ATOMIC_FMAX = 5615;
 const u32 SPV_OP_ATOMIC_FADD = 6035;
+
+// Execution modes that say how an entry point computes with floats of one width.
+const u32 SPV_MODE_DENORM_PRESERVE = 4459;
+const u32 SPV_MODE_DENORM_FLUSH_TO_ZERO = 4460;
+const u32 SPV_MODE_SIGNED_ZERO_INF_NAN_PRESERVE = 4461;
+const u32 SPV_MODE_ROUNDING_RTE = 4462;
+const u32 SPV_MODE_ROUNDING_RTZ = 4463;
 
 // Decorations.
 const u32 SPV_BUFFER_BLOCK = 3;
@@ -110,6 +118,8 @@ class SpirvInterface {
 	Vector<i64> pushClasses;
 	// Byte offset of the first decoration.
 	i64 decorations = 0;
+	// The ways of computing with floats that the entry point asks for, one bit for each `floatModeBit`.
+	u32 floatModes = 0;
 
 	SpirvInterface() {
 		self.bindings = Vector<ShaderBindingInfo>();
@@ -439,6 +449,28 @@ string readSpirvString(MemoryRange<u8> code, i64 at, i64 end) {
 	return string.fromBytes(code.subrange(at, stop - at), stop - at);
 }
 
+/// The bit of an execution mode for floats of 16, 32 or 64 bits. Each mode has three bits.
+@inline @realtime u32 floatModeBit(u32 mode, u32 width) {
+	return u32(width == 16 ? 1 : (width == 32 ? 2 : 4)) << ((mode - SPV_MODE_DENORM_PRESERVE) * 3);
+}
+
+/// Throws if the entry point asks for a way of computing that isn't in `has`. The error has Vulkan's name for it.
+///
+/// A driver doesn't refuse such a shader, and computes in its own way: NVIDIA's `abs` and `floor` take a NaN for a
+/// number unless the shader asks for `SignedZeroInfNanPreserve`, as every shader does that btrc compiles.
+void requireFloatModes(u32 wanted, u32 has, string entryPoint) {
+	u32 missing = wanted & ~has;
+	if (missing == 0) {
+		return;
+	}
+	Vector<string> modes = ["DenormPreserve", "DenormFlushToZero", "SignedZeroInfNanPreserve", "RoundingModeRTE", "RoundingModeRTZ"];
+	i64 bit = 0;
+	while (((missing >> u32(bit)) & 1) == 0) {
+		bit += 1;
+	}
+	throw InvalidArgumentError(f"the shader '{entryPoint}' needs shader{modes[bit / 3]}Float{16 << i32(bit % 3)}, which this Vulkan device lacks");
+}
+
 /// The buffers, textures and samplers of descriptor set 0 that entry point `entryPoint` of `code` uses,
 /// each with its binding number, its kind, and whether the shader only reads it.
 ///
@@ -481,6 +513,11 @@ SpirvInterface reflectSpirv(MemoryRange<u8> code, string entryPoint) {
 				for (i64 listed = at + 12 + (name.length / 4 + 1) * 4; listed < end; listed += 4) {
 					interfaces.push(ids.id(CodecOps.readU32LE(code, listed)));
 				}
+			}
+		} else if (op == SPV_OP_EXECUTION_MODE && words >= 4) {
+			u32 mode = CodecOps.readU32LE(code, at + 8);
+			if (mode >= SPV_MODE_DENORM_PRESERVE && mode <= SPV_MODE_ROUNDING_RTZ && ids.id(CodecOps.readU32LE(code, at + 4)) == entry) {
+				out.floatModes |= floatModeBit(mode, CodecOps.readU32LE(code, at + 12));
 			}
 		} else if (op == SPV_OP_DECORATE && words >= 3) {
 			if (out.decorations == 0) {
