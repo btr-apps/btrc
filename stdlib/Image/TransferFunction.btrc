@@ -135,8 +135,8 @@ const i64 TRANSFER_STEPS = 4096;
 
 /// The way from light to stored values of a power curve, for many pixels: a table by the square root of the light, which makes
 /// such a curve almost straight. Its values are less than 0.00002 off, a 200th of a step of 8 bits.
-class TransferTable {
-	private MemoryRange<f32> values = MemoryRange.allocate<f32>(TRANSFER_STEPS + 1);
+struct TransferTable {
+	private const MemoryRange<f32> values = MemoryRange.allocate<f32>(TRANSFER_STEPS + 1);
 
 	TransferTable(TransferFunction curve) {
 		for (i64 i = 0; i < self.values.length; i += 1) {

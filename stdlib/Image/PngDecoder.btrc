@@ -35,6 +35,10 @@ struct PngPass {
 	}
 }
 
+/// The passes of an interlaced image: Adam7's, from every 64th pixel to every second row.
+const PngPass[7] PNG_PASSES = [PngPass(0, 0, 8, 8), PngPass(4, 0, 8, 8), PngPass(0, 4, 4, 8), PngPass(2, 0, 4, 4), PngPass(0, 2, 2, 4), PngPass(1, 0, 2, 2), PngPass(0, 1, 1, 2)];
+const PngPass PNG_WHOLE = PngPass(0, 0, 1, 1);
+
 /// One PNG being read. `readHeader` reads up to the image data, and `decode` all of the image.
 class PngDecoder {
 	MemoryRange<u8> bytes;
@@ -348,17 +352,14 @@ class PngDecoder {
 			// For a PNG this has always been an error of the file.
 			throw FormatError(error.message());
 		}
-		Vector<PngPass> passes = [PngPass(0, 0, 1, 1)];
-		if (self.isInterlaced) {
-			passes = [PngPass(0, 0, 8, 8), PngPass(4, 0, 8, 8), PngPass(0, 4, 4, 8), PngPass(2, 0, 4, 4), PngPass(0, 2, 2, 4), PngPass(1, 0, 2, 2), PngPass(0, 1, 1, 2)];
-		}
 		i64 total = 0;
-		for pass in passes {
+		for (i64 n = 0; n < self.passCount; n += 1) {
+			PngPass pass = self.passAt(n);
 			total += pass.rowsOf(self.width, self.height) * (self.rowBytes(pass.columnsOf(self.width)) + 1);
 		}
 		PngRows source = self.openRows(total);
 		Image image = Image.allocate(self.width, self.height, self.format, ColorSpace.SRGB, maxBytes);
-		self.readPasses(source, passes, image);
+		self.readPasses(source, image);
 		if (self.isCut) {
 			self.known.noteAround("PNG: the file ends without an end chunk (IEND)");
 		}
@@ -368,16 +369,22 @@ class PngDecoder {
 		return colors == null ? image : image.tagged(colors);
 	}
 
+	private i64 passCount { get => self.isInterlaced ? 7 : 1; }
+
+	private PngPass passAt(i64 n) {
+		return self.isInterlaced ? PNG_PASSES[n] : PNG_WHOLE;
+	}
+
 	/// Reads the pixels of all passes, or those before the place where the data ends or is damaged, and notes what is known about
 	/// the rows of the image.
-	private void readPasses(PngRows source, Vector<PngPass> passes, Image image) {
+	private void readPasses(PngRows source, Image image) {
 		MemoryRange<u8> two = MemoryRange.allocate<u8>(self.isStoredAsShown ? 0 : (self.rowBytes(self.width) * 2));
 		// The first row of the image that needs data without a right checksum, and the first that lacks any.
 		i64 unconfirmed = self.height;
 		i64 missing = self.height;
 		i64 shownEnd = self.height;
-		for (i64 n = 0; n < passes.length && missing == self.height; n += 1) {
-			PngPass pass = passes[n];
+		for (i64 n = 0; n < self.passCount && missing == self.height; n += 1) {
+			PngPass pass = self.passAt(n);
 			i64 rows = pass.rowsOf(self.width, self.height);
 			for (i64 row = 0; row < rows; row += 1) {
 				try {
@@ -385,8 +392,8 @@ class PngDecoder {
 				} catch (FormatError error) {
 					self.known.noteDamage(self.isCut ? "PNG: its data ends before the image does" : error.message());
 					missing = pass.y + row * pass.stepY;
-					for (i64 later = n + 1; later < passes.length; later += 1) {
-						missing = passes[later].rowsOf(self.width, self.height) > 0 ? Math.min(missing, passes[later].y) : missing;
+					for (i64 later = n + 1; later < self.passCount; later += 1) {
+						missing = self.passAt(later).rowsOf(self.width, self.height) > 0 ? Math.min(missing, self.passAt(later).y) : missing;
 					}
 					shownEnd = n > 0 ? self.height : Math.min(row * pass.stepY, self.height);
 					if (self.isInterlaced) {
