@@ -11,12 +11,12 @@ void makeWith(GpuDevice dev, GpuTextureDesc desc) {
 void wrongTextureValues(GpuDevice dev, GpuDevice other) {
 	wrong("texture without a width", () => makeWith(dev, GpuTextureDesc(0, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED)));
 	wrong("texture over the program's limit", () => makeWith(other, GpuTextureDesc(65, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED)));
-	wrong("six mip levels of 16 pixels", () => makeWith(dev, GpuTextureDesc(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D2, 6)));
-	wrong("mip levels with samples", () => makeWith(dev, GpuTextureDesc(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2, 2, 1, 4)));
-	wrong("samples that a shader stores", () => makeWith(dev, GpuTextureDesc(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_STORAGE, GpuTextureDimension.D2, 1, 1, 4)));
-	wrong("cube with 5 faces", () => makeWith(dev, GpuTextureDesc(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.Cube, 1, 5)));
-	wrong("texture without a mip level", () => makeWith(dev, GpuTextureDesc(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D2, 0)));
-	wrong("texture without a layer", () => makeWith(dev, GpuTextureDesc(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D2, 1, 0)));
+	wrong("six mip levels of 16 pixels", () => makeWith(dev, GpuTextureDesc(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, mipLevels = 6)));
+	wrong("mip levels with samples", () => makeWith(dev, GpuTextureDesc(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, mipLevels = 2, sampleCount = 4)));
+	wrong("samples that a shader stores", () => makeWith(dev, GpuTextureDesc(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_STORAGE, sampleCount = 4)));
+	wrong("cube with 5 faces", () => makeWith(dev, GpuTextureDesc(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.Cube, depthOrArrayLayers = 5)));
+	wrong("texture without a mip level", () => makeWith(dev, GpuTextureDesc(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, mipLevels = 0)));
+	wrong("texture without a layer", () => makeWith(dev, GpuTextureDesc(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, depthOrArrayLayers = 0)));
 	wrong("one dimension with a height", () => makeWith(dev, GpuTextureDesc(16, 2, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D1)));
 	wrong("sampler from level 4 to 2", () => dev.createSamplerFromDesc(SamplerDesc(lodMinClamp = 4.0, lodMaxClamp = 2.0)).close());
 	wrong("swapchain without a width", () => dev.createSwapchain(SwapchainDesc(0, N, 60.0)).close());
@@ -24,14 +24,10 @@ void wrongTextureValues(GpuDevice dev, GpuDevice other) {
 }
 
 void wrongStates(GpuDevice dev, Kernels k) {
-	Vector<ColorTargetState> plain = [ColorTargetState(GpuFormat.RGBA8Unorm)];
-	wrong("color format as depth", () => {
-		DepthStencilState made = DepthStencilState(GpuFormat.RGBA8Unorm);
-	});
+	Vector<ColorTargetState> plain = [ColorTargetState()];
+	wrong("color format as depth", () => pipelineWith(dev, k, pulledLayouts(), pulledAttributes(), plain, GpuTopology.TriangleList, DepthStencilState(GpuFormat.RGBA8Unorm)));
 	wrong("depth format as color", () => pipelineWith(dev, k, pulledLayouts(), pulledAttributes(), [ColorTargetState(GpuFormat.D32Float)]));
-	wrong("write mask of 16", () => {
-		ColorTargetState made = ColorTargetState(GpuFormat.RGBA8Unorm, false, GpuBlendFactor.One, GpuBlendFactor.Zero, GpuBlendOp.Add, GpuBlendFactor.One, GpuBlendFactor.Zero, GpuBlendOp.Add, 16);
-	});
+	wrong("write mask of 16", () => pipelineWith(dev, k, pulledLayouts(), pulledAttributes(), [ColorTargetState(writeMask = 16)]));
 	wrong("nine color targets", () => {
 		Vector<ColorTargetState> nine = [];
 		nine.resize(9, ColorTargetState(GpuFormat.R8Unorm));
@@ -174,7 +170,7 @@ void copyWidth(GpuDevice dev, GpuTexture from, GpuTexture to, i32 width) {
 }
 
 GpuTexture square(GpuDevice dev, GpuFormat format, i32 samples = 1) {
-	return dev.createTextureWithDesc(GpuTextureDesc(N, N, format, TEXTURE_USAGE_RENDER_TARGET | COPY_BOTH, GpuTextureDimension.D2, 1, 1, samples));
+	return dev.createTextureWithDesc(GpuTextureDesc(N, N, format, TEXTURE_USAGE_RENDER_TARGET | COPY_BOTH, sampleCount = samples));
 }
 
 void wrongTargets(GpuDevice dev) {

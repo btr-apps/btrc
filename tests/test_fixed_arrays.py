@@ -530,8 +530,8 @@ void main() {
 }
 void main() {}
 """, [f"Main.btrc:3:63: {UNPROVEN}",
-      "Main.btrc:9:62: E0136: 'all' forbids 'throws', reached 'throws' via all > Vector.operator []",
-      "Main.btrc:9:62: E0136: 'all' forbids 'allocates', reached 'allocates' via all > Vector.operator []"])
+      "Main.btrc:9:62: E0136: 'all' forbids 'throws', reached 'throws' via all > Vector.operator [] > throwOutside",
+      "Main.btrc:9:62: E0136: 'all' forbids 'allocates', reached 'allocates' via all > Vector.operator [] > throwOutside"])
 
     def test_a_loop_over_a_constant_copies_nothing(self):
         name = self.prints("""struct Span { public i32 first; public i32 last; public i32 value; }
@@ -580,7 +580,7 @@ void main() {
 	Console.print(f"{Holder.PLACES[1].y} {Holder.GRID[1][0]} {Holder.PLACES == Holder.PLACES}");
 }
 """, ["3 3 7 0.5 2", "4 3 true"])
-        why = "E0118: the value of a module's constant is made of numbers, texts, operators and other constants"
+        why = "E0118: this value is stored in the program, and 'f16[2]' can't be"
         self.reports("""class Holder { public static const u8[4] KEYS = [1, 2, 3, 4]; }
 class Halves { public static const f16[2] HALVES = [1, 2]; }
 void main() { Holder.KEYS[0] = 1; }

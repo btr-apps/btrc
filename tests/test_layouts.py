@@ -6,6 +6,9 @@ From the repository root:
 
 import unittest
 
+from btrc import templates
+from btrc.loader import load
+from test_build import ROOT
 from test_fixed_arrays import Programs
 
 
@@ -75,6 +78,24 @@ void main() {
 	i64 layout = 6;
 	Console.print(f"{big} {layout} {Outer.count} {@alignOf<Outer>()} {"ab".toBytes().read<Outer>().little}");
 }""", ["5 6 3 16 24930"])
+
+    def test_realtime_code_reads_and_writes_a_record(self):
+        self.prints("""import Library.Core.MemoryRange;
+
+@layout(little) struct Header { public u8 id = 0; public u16 length = 0; }
+
+@realtime i32 roundTrip(MemoryRange<u8> bytes, i64 at) {
+	if (!bytes.tryWrite(at, Header(7, 300))) { return -1; }
+	Header? found = bytes.tryRead<Header>(at);
+	return found == null ? -2 : i32(found.id) + i32(found.length);
+}
+
+void main() {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(8);
+	Console.print(f"{roundTrip(bytes, 5)} {roundTrip(bytes, 6)} {roundTrip(bytes, -1)}");
+	Console.print(f"{bytes[5]} {bytes[6]} {bytes[7]} {bytes.tryRead<Header>(6) == null}");
+}
+""", ["307 -1 -1", "7 44 1 true"])
 
 
 class Sizes(Programs):

@@ -244,7 +244,7 @@ class ItemsView<T> {
 	/// Lets a click on a cell select its item, and shows whether it is. A cell that has its own handler or colour keeps it.
 	private static void letSelect(View cell, Item<T> item, Selection selection) {
 		cell.with((host, node) => {
-			if (!host.clickHandlers.has(node)) {
+			if (host.handlers[node].click == null) {
 				host.onClick(node, (_node) => {
 					selection.set<T>(item.key);
 				});
