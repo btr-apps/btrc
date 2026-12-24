@@ -113,6 +113,8 @@ KERNELS = {
                            "n += 1; } do { x = ~x; n += 1; } while (n < 10 || x == 0); return -x;",
                     (whole("i32"), whole("i32", 1))),
     "divided": Kernel("i32", "return a / 7 + a % 5 - i32(u32(a) / 9 + u32(a) % 11);", (whole("i32"),)),
+    "bits": Kernel("u32", "return Math.f32ToBits(a * 3.0) ^ Math.f32ToBits(Math.f32FromBits(b >> 2) + 1.0);",
+                   (reals("f32", 1), whole("u32"))),
     # Numbers. In every other one of the inputs of `fused` the product is rounded away: a sum that rounds once has
     # what it lost, and one that rounds twice is 0.
     "math": Kernel("f32", "return (a - b) / (a * a + 1.0) + sqrt(b * b) - -a;", (reals("f32", 1), reals("f32", 1, 1))),
@@ -229,7 +231,7 @@ PICTURES = {
 
 def source() -> str:
     """The module `Shaders.Kernels`."""
-    text = [TYPES.replace("\nstruct ", "\npublic struct "), HELPERS, MORE]
+    text = ["import Library.Core.Math;\n", TYPES.replace("\nstruct ", "\npublic struct "), HELPERS, MORE]
     for name, kernel in KERNELS.items():
         inputs = [kind for kind, _ in kernel.inputs]
         values = [kind for kind, _ in kernel.values]
