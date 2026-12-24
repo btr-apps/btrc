@@ -156,6 +156,10 @@ class Containers(unittest.TestCase):
                 flagged = [operands for block, code, operands in info["records"] if (block, code) == (12, 2) and len(operands) > 3]
                 self.assertEqual(flagged, [])
 
+    def test_calls_that_follow_one_another_share_their_variables(self):
+        twice, often = (sum((block, code) == (12, 19) for block, code, _ in self.found[name]["records"]) for name in ("twice", "often"))
+        self.assertEqual(twice, often)
+
     def test_a_function_that_calls_itself_is_reported_where_the_shader_is(self):
         source = ("u32 down(u32 n) { if (n == 0) { return 0; } return down(n - 1); }\n\n"
                   "@gpu(compute) public void fine(WriteBuffer<u32> output) { output[0] = 1; }\n\n"

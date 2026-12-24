@@ -117,6 +117,9 @@ KERNELS = {
     "divided": Kernel("i32", "return a / 7 + a % 5 - i32(u32(a) / 9 + u32(a) % 11);", (whole("i32"),)),
     "bits": Kernel("u32", "return Math.f32ToBits(a * 3.0) ^ Math.f32ToBits(Math.f32FromBits(b >> 2) + 1.0);",
                    (reals("f32", 1), whole("u32"))),
+    # Calls that follow one another, which are written in place and share their variables.
+    **{name: Kernel("f32", f"f32 x = a; {'x = sumTo(x, 3) * 0.25; ' * calls}return x;", (reals("f32", 1),))
+       for name, calls in {"twice": 2, "often": 40}.items()},
     # Every kind of f32 as an integer: it stops at the type's lowest and highest value, and NaN gives 0.
     "stopped": Kernel("i64x4", "f32 x = Math.f32FromBits(a); return i64x4(i64(i32(x)) ^ i64(u32(x)) << 1, i64(x), i64(u64(x)), "
                                "i64(i8(x)) * 7 + i64(u8(x)) * 77777 + i64(i16(x)) * 777777777 + i64(u16(x)) * 7777777777777);",

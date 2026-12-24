@@ -87,6 +87,7 @@ class Expansion(Lowerer):
         self.known, self.name, self.defs = known, name, dict(known["def"])
         self.lazy = known["lazy"] | {symbol: value for _, symbol, value in lazies}
         self.lists, self.flags, self.held, self.slot_types, self.calls, self.exit = {}, {}, {}, {}, [], ""
+        self.taken, self.free = [], {ty: [] for ty in known["size"]}  # slots of this call, and of calls that ended
         self.head, main = [("%_start", [])], self.blocks
         self.start_block("%_main")
         self.place(body)
@@ -237,7 +238,7 @@ class Expansion(Lowerer):
             raise Unsupported(self.name, f"a function that calls itself, which '{name.partition('_')[2]}' does")
         given = [(param, ty, self.place(each) if ty == "ref" else self.expr(each))
                  for (param, ty), each in zip(params, args)]
-        kept = self.env, self.loops, self.exit
+        kept, self.taken = (self.env, self.loops, self.exit, self.taken), []
         self.env, self.loops, self.exit = {result: self.variable(ty)}, [], self.fresh("%_x")
         self.env |= {param: value if ty == "ref" else self.variable(ty, value) for param, ty, value in given}
         self.calls.append(name)
@@ -245,15 +246,19 @@ class Expansion(Lowerer):
         self.start_block(self.exit)
         value = self.expr(result)
         self.calls.pop()
-        self.env, self.loops, self.exit = kept
+        for slot in self.taken:
+            self.free.get(self.slot_types[slot], []).append(slot)
+        self.env, self.loops, self.exit, self.taken = kept
         return value
 
     # Variables and memory.
 
     def variable(self, ty: str, value=None) -> Slots:
         made = []
-        for each, _ in self.leaves(ty):  # a buffer has no slot, since nothing is stored for it
-            made.append(self.at_start(["slot", each]) if each in self.known["size"] else self.fresh())
+        for each, _ in self.leaves(ty):
+            free = self.free.get(each)  # a buffer has no slot, since nothing is stored for it
+            made.append(self.fresh() if free is None else free.pop() if free else self.at_start(["slot", each]))
+            self.taken.append(made[-1])
             self.slot_types[made[-1]] = each
         slots = Slots(self.shaped(ty, iter(made)))
         if value is not None:
