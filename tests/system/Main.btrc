@@ -2,7 +2,7 @@
 //! builds it for this machine and for others.
 
 import Library.System.{Directory, Path, Process};
-import SystemChecks.{Checks, Child, FileChecks, ProcessChecks, ReplaceChecks, WindowsChecks};
+import SystemChecks.{Checks, Child, ClockChecks, FileChecks, ProcessChecks, ReplaceChecks, WindowsChecks};
 
 i32 main() {
 	Vector<string> args = Runtime.args();
@@ -18,6 +18,7 @@ i32 main() {
 		return path;
 	};
 	try {
+		checkClocks(check);
 		checkFiles(check, room("files"));
 		checkReplacing(check, own, room("replacing"));
 		checkProcesses(check, own, room("processes"));

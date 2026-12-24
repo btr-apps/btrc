@@ -3,11 +3,6 @@
 import Interop.Posix.Process;
 import Library.System.RawPosixMetrics;
 
-/// The most resident memory so far, in the unit of the system: bytes on Apple systems, KiB on Linux and Android.
-i64 posixPeakMemory() {
-	return getrusage(i32(RUSAGE_SELF())).maxRss;
-}
-
 i64 posixCpuNanos() {
 	return clockNanos(i32(CLOCK_PROCESS_CPUTIME_ID()));
 }

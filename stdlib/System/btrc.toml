@@ -120,23 +120,8 @@ fields = [
 module = "Library.System.RawPosixMetrics"
 os = ["macos", "ios", "ipados", "linux", "android"]
 conventions = "posix"
-sdk-header = ["sys/resource.h", "time.h"]
-symbols = ["getrusage", "RUSAGE_SELF", "CLOCK_PROCESS_CPUTIME_ID"]
-
-[native.bindings.overrides.getrusage.parameters]
-arg1 = "out"
-
-[[native.bindings.records]]
-name = "Rusage"
-c-type = "struct rusage"
-by-value = true
-fields = [
-	{ name = "ru_maxrss", btrc = "maxRss", type = "i64" },
-	{ name = "ru_utime.tv_sec", btrc = "userSec", type = "i64" },
-	{ name = "ru_utime.tv_usec", btrc = "userUsec", type = "i64" },
-	{ name = "ru_stime.tv_sec", btrc = "sysSec", type = "i64" },
-	{ name = "ru_stime.tv_usec", btrc = "sysUsec", type = "i64" },
-]
+sdk-header = ["time.h"]
+symbols = ["CLOCK_PROCESS_CPUTIME_ID"]
 
 [[native.bindings]]
 module = "Library.System.RawPosix"

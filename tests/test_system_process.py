@@ -133,6 +133,8 @@ void run(string command, string a, string b) {
 			sum += File.info(a).size & 1;
 		}
 		Console.print(f"{clocks} {infos} {Runtime.allocationCount() - start} {sum >= 0}");
+	} else if (command == "peak") {
+		Console.print(ProcessMetrics.sample().peakRssBytes / 1048576);
 	} else if (command == "sample") {
 		ProcessMetrics.sample();
 		i64 start = Runtime.allocationCount();
@@ -476,6 +478,11 @@ class TestSystemProcess(unittest.TestCase):
     def test_a_sample_allocates_little(self):
         # On Linux two byte ranges of five each: the file's text, and its path for C.
         self.assertLessEqual(int(self.run_tool("sample", "")), 10)
+
+    def test_the_peak_of_memory_is_of_this_program(self):
+        ballast = bytearray(b"x") * 200 * 2**20  # Linux counts it for a program that is started from here
+        self.assertLess(int(self.run_tool("peak", "")), 50)
+        del ballast
 
     def test_programs_are_found_without_the_variable_path(self):
         self.assertRegex(self.run_tool("which", "sh", "/", env={}), r"^/\S*/sh 3$")

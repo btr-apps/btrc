@@ -2,45 +2,65 @@
 
 import Interop.Posix.Raw;
 import Library.System.Error;
-import Library.System.HostEnvBackend;
 import Library.System.PosixMetrics;
 import Library.System.RawPosix;
 
 const i64 BYTES_PER_KIB = 1024;
 
-/// Room for the seven numbers of `/proc/self/statm`.
-const i64 STATM_BYTES = 192;
+/// Room for `/proc/self/status`. It's longer only for a user in very many groups.
+const i64 STATUS_BYTES = 4096;
 
-/// The resident memory now, in pages: the second number of `/proc/self/statm`. Zero if it isn't there.
-i64 residentPages() {
-	MemoryRange<u8> text = MemoryRange.allocate<u8>(STATM_BYTES);
-	i32 file = open("/proc/self/statm", i32(O_RDONLY() | O_CLOEXEC()), 0);
-	i64 length = 0;
+/// Reads `/proc/self/status` into `text` and returns its length. The system gives it whole to one call, or as much as there is room for.
+i64 readStatus(MemoryRange<u8> text) {
+	i32 file = open("/proc/self/status", i32(O_RDONLY() | O_CLOEXEC()), 0);
 	try {
-		length = read(file, text);
+		return read(file, text);
 	} finally {
 		close(file);
 	}
-	i64 at = 0;
-	while (at < length && text[at] != ' ') {
-		at += 1;
-	}
-	i64 pages = 0;
-	for (at += 1; at < length && text[at] >= '0' && text[at] <= '9'; at += 1) {
-		pages = pages * 10 + i64(text[at] - '0');
-	}
-	return pages;
 }
 
-/// The resident memory now and at most so far, in bytes, and the CPU time in nanoseconds.
+/// The number in the line that starts with `name`, or zero without one: `VmRSS:	    1234 kB`.
+i64 numberAfter(MemoryRange<u8> text, i64 length, string name) {
+	i64 matched = 0;
+	bool inLine = true;
+	i64 number = 0;
+	for (i64 at = 0; at < length; at += 1) {
+		u8 byte = text[at];
+		if (matched == name.length) {
+			if (byte == '\n') {
+				return number;
+			}
+			number = byte >= '0' && byte <= '9' ? number * 10 + i64(byte - '0') : number;
+		} else if (byte == '\n') {
+			matched = 0;
+			inLine = true;
+		} else if (inLine && byte == name.byteAt(matched)) {
+			matched += 1;
+		} else {
+			inLine = false;
+			matched = 0;
+		}
+	}
+	return 0;
+}
+
+/// The resident memory now and at most so far, in bytes, and the CPU time in nanoseconds. `getrusage` knows the most as well,
+/// but starts with what the program had that was there before `exec`.
 (i64, i64, i64) platformProcessUsage() {
 	try {
-		i64 pages = residentPages();
-		if (pages == 0) {
-			throw SystemError(SystemErrorKind.Other, 0, "ProcessMetrics.sample", "/proc/self/statm", "it has no memory use in it");
+		MemoryRange<u8> text = MemoryRange.allocate<u8>(STATUS_BYTES);
+		i64 length = readStatus(text);
+		while (length == text.length) {
+			text = MemoryRange.allocate<u8>(length * 4);
+			length = readStatus(text);
 		}
-		return (pages * hostPageSize(), posixPeakMemory() * BYTES_PER_KIB, posixCpuNanos());
+		i64 now = numberAfter(text, length, "VmRSS:");
+		if (now == 0) {
+			throw SystemError(SystemErrorKind.Other, 0, "ProcessMetrics.sample", "/proc/self/status", "it has no memory use in it");
+		}
+		return (now * BYTES_PER_KIB, numberAfter(text, length, "VmHWM:") * BYTES_PER_KIB, posixCpuNanos());
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, "/proc/self/statm");
+		throw SystemError.fromPlatformError(e, "/proc/self/status");
 	}
 }

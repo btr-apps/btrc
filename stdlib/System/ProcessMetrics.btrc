@@ -130,12 +130,16 @@ public struct ProcessDelta {
 
 /// What this process uses: memory, CPU time and wall time. A web page only knows the wall time.
 public class ProcessMetrics {
+	/// The most memory of all samples so far. Linux only estimates the peak, so it can be a little under what an earlier sample saw.
+	private static i64 highest = 0;
+
 	/// Captures a live `ProcessSnapshot` for the current process. Nothing counts the allocations of a whole process, so
 	/// the snapshot has only the count that the caller passes, such as `Runtime.allocationCount()` for its own thread.
 	public static ProcessSnapshot sample(i64? heapAllocs = null) {
 		try {
 			var (rss, peak, cpuNanos) = platformProcessUsage();
-			return ProcessSnapshot(rss, cpuNanos, Clock.monotonicNanos(), heapAllocs, peak);
+			ProcessMetrics.highest = Math.max(ProcessMetrics.highest, Math.max(rss, peak));
+			return ProcessSnapshot(rss, cpuNanos, Clock.monotonicNanos(), heapAllocs, ProcessMetrics.highest);
 		} catch (PlatformError e) {
 			throw SystemError.fromPlatformError(e);
 		}
