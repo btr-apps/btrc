@@ -462,8 +462,6 @@ class Soundness(Case):
         }
         """)
 
-    # Today each of these keeps one more reference and lets it go again.
-    @unittest.expectedFailure
     def test_what_a_function_returns_moves_to_where_it_is_stored(self):
         workspace = self.prints(["1 ends, 2 is stored", "2 ends, 3 is stored", "3 ends, 4 is stored", "4"], """
         Box box = Box();
