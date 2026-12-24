@@ -11,6 +11,7 @@ from .bind_emit import emit_extern, emit_func
 from .bind_eval import parse_const_int
 from .bind_memory import resolve_lengths
 from .bind_report import check_bind
+from .bind_valrec import type_map_for
 from .conventions import (BoundFunc, BoundParam, Convention, HandleSpec, RawFunc, RawParam, RawTypeRef, RawUnit,
                           Surface)
 
@@ -163,10 +164,36 @@ def emit_com_calls(surf: Surface, conv: Convention, specs: list[dict], scalar_ty
     } for fn in fns]
 
 
+def _in_c(cls, ref: RawTypeRef) -> RawTypeRef:
+    """The C type that `ref` names once all its typedefs are followed."""
+    return br.resolve_alias(ref, cls.unit, replace(cls.conv, type_maps={}), lambda *_: False)
+
+
 def _c_name(cls, ref: RawTypeRef) -> str:
-    """The C type that `ref` names once its typedefs are followed: two spellings of a type are one name."""
-    ref = br.resolve_alias(ref, cls.unit, replace(cls.conv, type_maps={}), lambda *_: False)
-    return re.sub(cls.conv.syntax["implied"][0], "", cls._c_abi(ref))
+    """The name of a C type, one name for two spellings of a type."""
+    return re.sub(cls.conv.syntax["implied"][0], "", cls._c_abi(_in_c(cls, ref)))
+
+
+def _fields_of(cls, record: RawTypeRef) -> dict[str, RawTypeRef]:
+    """The C type of each field of a record that the headers show."""
+    record = _in_c(cls, record)
+    known = (cls.unit.tags if record.c_tag else cls.unit.types).get(record.base)
+    return {p.name: cls._resolve_alias(p.type) for p in (known.fields if known else ())}
+
+
+def type_fields(cls, records: list[dict]) -> None:
+    """Gives each scalar field of a manifest's records that has no type the one that the header says."""
+    for record in records:
+        known, fields = None, record.get("fields")
+        for field in fields if isinstance(fields, list) else ():
+            if not isinstance(field, dict) or "type" in field or field.get("kind", "scalar") != "scalar":
+                continue
+            if known is None:
+                known = _fields_of(cls, parse_variadic_types([record["c-type"]], cls.conv)[0].type)
+            ref = known.get(field.get("name"))
+            if ref is not None and ref.array_len is None:
+                found = type_map_for(cls.conv, ref) or {}
+                field["type"] = found.get("to") or br.enum_scalar(ref, cls.conv, cls.unit)
 
 
 def _record_with(cls, cb: dict, call: dict, points: RawTypeRef) -> tuple[str, str]:
@@ -176,9 +203,7 @@ def _record_with(cls, cb: dict, call: dict, points: RawTypeRef) -> tuple[str, st
     ref, unit, empty = points, cls.unit, cls.surf.part("host", "leftOut")
     if "fn-c-type" in call:
         ref = cls._resolve_alias(parse_variadic_types([call["fn-c-type"]], cls.conv)[0].type)
-    record, values = br.format_c_abi(ref.base, ref.c_tag, ""), call.get("values", {})
-    known = (unit.tags if ref.c_tag else unit.types).get(ref.base)
-    fields = {p.name: cls._resolve_alias(p.type) for p in (known.fields if known else ())}
+    record, values, fields = br.format_c_abi(ref.base, ref.c_tag, ""), call.get("values", {}), _fields_of(cls, ref)
     check_bind(not fields, f"'{call['fn']}' of '{call['symbol']}' is in no record '{record}' that the headers show")
     check_bind(points.pointers != 1 or not points.is_const, f"C can write to '{param}' of '{call['symbol']}'")
     for name in (field, *values):

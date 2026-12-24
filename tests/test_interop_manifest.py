@@ -148,6 +148,36 @@ class LeftOut(Interop):
                      self.leave_out("set_timer", "due", "done", "context", "period"), self.HEADER)
 
 
+class FieldTypes(Interop):
+    """A field of a record has the type that the header says, and the manifest needs only its name."""
+
+    HEADER = (
+        "#include <stdbool.h>\n#include <stdint.h>\n#include <stddef.h>\ntypedef uint16_t port;\n"
+        "typedef enum { LOW = -1, HIGH = 1 } level;\nstruct pair { float x; double y; };\ntypedef struct pair pair_t;\n"
+        "typedef struct { port at; level now; size_t size; bool on; pair_t both; int list[2]; void *more; } state_t;\n"
+        "static inline void change(state_t *state) {\n    state->at++;\n    state->now = LOW;\n    state->size *= 2;\n"
+        "    state->on = !state->on;\n}\n"
+        "static inline pair_t turned(pair_t pair) { pair_t made = {(float)pair.y, pair.x}; return made; }\n")
+    STATE = '[[native.bindings.records]]\nname = "State"\nc-type = "state_t"\nfields = [%s]\n'
+
+    def test_a_field_has_the_type_of_the_header(self):
+        self.prints(
+            ["1 65535 false", "2 0 -1 6 true", "2.5 1.5"], 'symbols = ["change", "turned"]\n'
+            + self.STATE % '{ name = "at" }, { name = "now" }, { name = "size" }, { name = "on" }'
+            + '[[native.bindings.records]]\nname = "Pair"\nc-type = "pair_t"\nby-value = true\n'
+            'fields = [{ name = "x" }, { name = "y" }]\n', self.HEADER,
+            "void main() {\n\tState state = State();\n\tu16 port = u16(65535);\n\tstate.setAt(port);\n\tstate.setNow(1);\n"
+            '\tstate.setSize(3);\n\tConsole.print(f"{state.now} {state.at} {state.on}");\n\tchange(state);\n'
+            '\tConsole.print(f"2 {state.at} {state.now} {state.size} {state.on}");\n'
+            "\tPair pair = turned(Pair(f32(1.5), 2.5));\n"
+            '\tConsole.print(f"{pair.x} {pair.y}");\n}\n')
+
+    def test_a_field_that_is_no_number_needs_more_than_its_name(self):
+        for name in ("list", "more", "missing"):
+            with self.subTest(name=name):
+                self.refuses(f"on record 'State.{name}'", 'symbols = []\n' + self.STATE % f'{{ name = "{name}" }}', self.HEADER)
+
+
 class Statements(unittest.TestCase):
     """What `btrc-build bind` writes a file of declarations from."""
 

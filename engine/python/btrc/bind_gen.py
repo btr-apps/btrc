@@ -15,6 +15,7 @@ from pathlib import Path
 
 from . import bind_c, bind_cb, bind_emit, bind_foreign, bind_scan, conventions, jobs, reader
 from .bind_classify import Classifier
+from .bind_com import type_fields
 from .bind_emit import emit_module  # noqa: F401
 from .bind_report import finalize_report, validate_override
 from .conventions import ENTRY_KEYS, BindingError
@@ -268,6 +269,7 @@ def run_bind_job(job: dict) -> bytes:
         valid_views = bind_cb.collect_views(extras_cfg, surf)
         clf = Classifier(job["module"], aug_conv, surf, unit, reserved, job.get("overrides", {}),
                          byte_types, int_types, signed_types, type_ranges, valid_views, extras_cfg.get("callbacks", ()))
+        type_fields(clf, extras_cfg.get("records", ()))
         classified = clf.classify_all(job["symbols"], [(name, is_sdk) for name, is_sdk, _ in job["files"]])
         native_floats = frozenset(name for name, t in loaded.types.items()
                                   if t.mantissa is not None and t.mantissa >= 24)
