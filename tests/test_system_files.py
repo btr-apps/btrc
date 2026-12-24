@@ -27,10 +27,32 @@ TOOL = r"""import Library.System.Directory;
 import Library.System.Error;
 import Library.System.File;
 import Library.System.Path;
+import Library.System.ProcessMetrics;
+
+string kindOf(DirEntry entry) {
+	return entry.isDirectory ? "folder" : entry.isFile ? "file" : entry.isSymlink ? "link" : "other";
+}
 
 void run(string command, string a, string b) {
 	if (command == "removeAll") {
 		Directory.removeAll(a);
+	} else if (command == "walk") {
+		for entry in Directory.walk(a) {
+			Console.print(f"{entry.path} {kindOf(entry)}");
+		}
+	} else if (command == "readBytes") {
+		MemoryRange<u8> bytes = File.readBytes(a);
+		u64 sum = 0;
+		for byte in bytes {
+			sum = (sum * 31 + u64(byte)) & 0xFFFFFFFF;
+		}
+		Console.print(f"{bytes.length} {sum}");
+	} else if (command == "readPeak") {
+		i64 before = ProcessMetrics.sample().rssBytes;
+		i64 length = File.readBytes(a).length;
+		Console.print(f"{length} {ProcessMetrics.sample().peakRssBytes - before}");
+	} else if (command == "hardLink") {
+		File.hardLink(a, b);
 	} else if (command == "createAll") {
 		Directory.createAll(a);
 	} else if (command == "copy") {
@@ -84,7 +106,10 @@ i32 main() {
 	try {
 		run(args[1], args[2], args.length > 3 ? args[3] : "");
 	} catch (SystemError e) {
-		Console.print(f"error {kindName(e.kind)}");
+		Console.print(f"error {kindName(e.kind)}{args[1] == "walk" ? " " + e.path : ""}");
+		return 2;
+	} catch (OutOfMemory e) {
+		Console.print(e.message());
 		return 2;
 	}
 	return 0;
@@ -358,6 +383,119 @@ class TestSystemFiles(unittest.TestCase):
     def test_the_temporary_folder_is_read_as_the_system_reads_it(self):
         with unittest.mock.patch.dict(os.environ, TMPDIR="link/..//"):
             self.assertEqual(self.run_tool("tempDir", ""), "link/..")
+
+    # Reading
+
+    def reads(self, path) -> bytes:
+        """What the tool reads must be this: its length and a sum over its bytes."""
+        content = Path(path).read_bytes()
+        total = 0
+        for byte in content:
+            total = (total * 31 + byte) & 0xFFFFFFFF
+        self.assertEqual(self.run_tool("readBytes", path), f"{len(content)} {total}")
+        return content
+
+    def test_read_files_of_every_size(self):
+        for length in (0, 1, 16383, 16384, 16385, 100_000):
+            with self.subTest(length):
+                self.write("sized", os.urandom(length // 2 + 1).hex()[:length])
+                self.assertEqual(len(self.reads(self.dir / "sized")), length)
+
+    # It takes four times the file: pieces go into a buffer that doubles, and that is copied at the end.
+    @unittest.expectedFailure
+    def test_reading_takes_the_memory_of_the_file_once(self):
+        size = 64 * 2**20
+        with (self.dir / "large").open("wb") as file:
+            for _ in range(64):
+                file.write(b"x" * 2**20)
+        length, peak = map(int, self.run_tool("readPeak", self.dir / "large").split())
+        self.assertEqual(length, size)
+        self.assertGreater(peak, size // 2)
+        self.assertLess(peak, size * 5 // 4)
+
+    def test_read_what_tells_no_size(self):
+        self.assertEqual(self.run_tool("readBytes", os.devnull), "0 0")
+        if sys.platform == "linux":
+            self.assertGreater(len(self.reads("/proc/version")), 10)
+            self.assertGreater(len(self.reads("/proc/kallsyms")), 100_000)
+        pipe = self.dir / "pipe"
+        os.mkfifo(pipe)
+        writer = threading.Thread(target=lambda: pipe.write_bytes(b"\1" * 200_000))
+        writer.start()
+        self.assertEqual(self.run_tool("readBytes", pipe).split()[0], "200000")
+        writer.join()
+
+    def test_read_a_file_that_grows_and_shrinks_meanwhile(self):
+        path, largest, done = self.write("changing"), 8 * 2**20, threading.Event()
+
+        def change():
+            with path.open("r+b") as file:
+                while not done.is_set():
+                    for size in (1, largest, largest // 3, 0, largest // 2):
+                        file.truncate(size)
+
+        changing = threading.Thread(target=change)
+        changing.start()
+        try:
+            for _ in range(20):
+                self.assertLessEqual(int(self.run_tool("readBytes", path).split()[0]), 2 * largest)
+        finally:
+            done.set()
+            changing.join()
+
+    # It reads on for as long as the machine has memory.
+    @unittest.expectedFailure
+    def test_a_file_larger_than_memory_is_an_error(self):
+        path = self.write("huge")
+        for exponent in range(60, 41, -1):
+            try:
+                os.truncate(path, 2**exponent)
+                break
+            except OSError:
+                continue
+        else:
+            self.skipTest("this file system has no files of more than 2 TB")
+        self.assertEqual(self.run_tool("readBytes", path), "out of memory")
+
+    # Walking
+
+    def tree(self):
+        for name in ("top/a/x", "top/a/deep/y", "top/b", "top/.git/z"):
+            self.write(name)
+        (self.dir / "top/link").symlink_to("a")
+        os.mkfifo(self.dir / "top/pipe")
+
+    def test_walk(self):
+        self.tree()
+        self.assertEqual(self.run_tool("walk", "top").split("\n"), [
+            "top/.git folder", "top/.git/z file", "top/a folder", "top/a/deep folder", "top/a/deep/y file",
+            "top/a/x file", "top/b file", "top/link link", "top/pipe other"])
+        self.assertEqual(self.run_tool("walk", "top/missing"), "error NotFound top/missing")
+        self.assertEqual(self.run_tool("walk", "top/link"), "top/link/deep folder\ntop/link/deep/y file\ntop/link/x file")
+
+    # A folder that may be listed but not entered tells what is in it. Now every entry is "other", and nothing says why.
+    @unittest.expectedFailure
+    @unittest.skipIf(os.geteuid() == 0, "root may enter every folder")
+    def test_walk_says_which_folder_it_may_not_enter(self):
+        self.tree()
+        for mode, lines in ((0o444, ["top/.git folder", "error PermissionDenied top/.git"]), (0, ["error PermissionDenied top"])):
+            with self.subTest(oct(mode)):
+                (self.dir / "top").chmod(mode)
+                try:
+                    self.assertEqual(self.run_tool("walk", "top").split("\n"), lines)
+                finally:
+                    (self.dir / "top").chmod(0o755)
+
+    # Links
+
+    # On macOS this names the file that the link leads to; on Linux and Windows it's the link itself.
+    @unittest.skipUnless(sys.platform == "darwin", "Linux has it right")
+    @unittest.expectedFailure
+    def test_a_hard_link_to_a_link_names_the_link(self):
+        self.write("file")
+        (self.dir / "link").symlink_to("file")
+        self.run_tool("hardLink", "link", "second")
+        self.assertTrue((self.dir / "second").is_symlink())
 
     # Facts about files
 
