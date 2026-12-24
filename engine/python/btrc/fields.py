@@ -46,7 +46,8 @@ def mark(declared: list[dict], types: dict[str, dict]) -> None:
     """Adds to each class and structure of a file its fixed fields, each with whether its parts are fixed too.
     And to its functions whether a getter gives nothing else, and whether an inline one reads nothing else of an
     object that has no other fields. A function of a structure is alone if it calls nothing and names only its own
-    variables and the structure's fields."""
+    variables and the structure's fields. A structure is immutable if all its fields are fixed and it has no @mut
+    method, so that only an assignment to its place changes it."""
     assigned = {name for each in declared for name in each["mentions"].get("Assigned", ())}
     members: dict[str, list] = {}
     for each in declared:
@@ -64,9 +65,12 @@ def mark(declared: list[dict], types: dict[str, dict]) -> None:
         fixed = type["fixed"] = {name: f"{name}[]" not in assigned for name, _, access, _, weak in type["fields"]
                                  if access == "private" and not weak and name not in assigned}
         whole = {name for name in fixed if fixed[name]}
+        if type["reference_counted"] is None and whole == names and not any(
+                each.get("mutating") for functions in type["functions"].values() for each in functions):
+            type["immutable"] = True
         for each, used in own:
             alone = used == {*each["mentions"].get("Member", ())} <= whole
-            copied = type["reference_counted"] and used - {"."} <= whole == names  # an object, by loop_reads.py
+            copied = (type["reference_counted"] or type.get("immutable")) and used - {"."} <= whole == names
             for function in type["functions"].get(each["declares"]["name"], ()):
                 if function["n"] == each["n"] and not function.get("virtual"):
                     function.update({key: True for key, holds in (

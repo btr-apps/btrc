@@ -809,7 +809,7 @@ annotation escape;
 /// a reference-counted type, `type` is how the type is written, `retain` and `release` raise and
 /// lower an object's reference count, and `temporary`, `storeTemporary` and `releaseTemporary`
 /// keep a new object alive until its statement ends: there {value} is the object, and {n} tells
-/// one statement's temporaries apart. On the feature that declares a class, `copy` gives the variable of
+/// one statement's temporaries apart. On a feature that declares a class or a structure, `copy` gives the variable of
 /// number {n} a copy of the fields of the object {value} and `copyRead` is how that is read: a loop reads
 /// one instead of an object whose fields never change.
 ///

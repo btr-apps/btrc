@@ -8,9 +8,10 @@ program against each.
 What never changes, whatever runs:
 - A number in a variable. Only its function assigns it. One that a closure shares, or that another
   function gets the address of, isn't tracked.
-- A fixed field, which only its class's constructors assign, and they give `self` to nobody: fields.py. Its
-  address counts as an assignment, and so does each form such as `+=`. A structure in it that a method can
-  change in place doesn't count as fixed: `steady` in intervals.py.
+- A fixed field, which only its type's constructors assign, and they give `self` to nobody: fields.py. Its
+  address counts as an assignment, and so does each form such as `+=`. One of a structure lasts until the variable
+  or the place of the structure is assigned, and `self` of a @mut method is a place of the caller's: `expr_key` in
+  intervals.py. A structure in a field counts as fixed only if no method can change it in place: `steady`.
 
 What runs no other code, so that everything stays as it is:
 - An operator, a comparison, a cast, and a read of a variable or a field: the target writes them, unless

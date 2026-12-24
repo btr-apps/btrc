@@ -260,6 +260,20 @@ i32 shown(MemoryRange<i32> r, Shown s, Counter counter) {
                     "for (i64 i = 0; i < 3; i += 1) { Console.print(other.next()); other.move(); }",
                     before=CHANGING, corpus="Gallery")
 
+    def test_a_private_structure_of_a_class_in_another_file(self):
+        """A @mut method changes it in place, so the loop reads the object itself and not a copy."""
+        part = """public struct Cursor { public i64 at = 0; @mut public void move() { self.at += 1; } }
+public class Reader {
+    private Cursor cursor = Cursor();
+    @inline @realtime public i64 now { get => self.cursor.at; }
+    public void step() { self.cursor.move(); }
+}
+"""
+        workspace = self.program(("Reader r = Reader();", "i64 sum = 0;",
+                                  "for (i64 i = 0; i < 4; i += 1) { r.step(); sum += r.now; }", "Console.print(sum);"),
+                                 "import Gallery.Part;\n", "Gallery", {"Part": part})
+        self.assertEqual(workspace.output(workspace.build()), ["10"])
+
     def test_a_variable_that_other_code_assigns_during_the_loop(self):
         """A closure that the loop calls can put another object in the variable, as the loop itself can."""
         self.prints(["14", "14"], "Console.print(captured(range(4)));", "Console.print(second(range(4)));",
@@ -370,25 +384,128 @@ class Structures(Bounds):
     """A field that only a structure's constructor sets is as fixed as one of a class, until the variable or the
     place of the structure gets another value. `self` of a @mut method is such a place."""
 
-    def results(self, bodies: tuple[str, ...]) -> tuple[list[str], list[bool]]:
-        """What a function with each of the bodies gives, and whether its C reads an item without a check."""
-        code = "".join(f"i64 read{n}(Span given, Span less, Holder h) {{ Span s = given; {body} }}\n"
-                       for n, body in enumerate(bodies))
-        calls = "".join(f'try {{ Console.print(read{n}(Span(4), Span(1), Holder(Span(4)))); }} '
-                        f'catch (IndexError e) {{ Console.print("caught"); }}\n' for n in range(len(bodies)))
-        workspace = self.program((calls,), SPANS + code, "Gallery", {})
+    def built(self, code: str, calls: list[str], name: str) -> tuple[list[str], list[bool]]:
+        """What each of the calls gives, and whether the C of the function that it calls reads an item without a check."""
+        lines = [f'try {{ Console.print({call}); }} catch (IndexError e) {{ Console.print("caught"); }}' for call in calls]
+        workspace = self.program(lines, code, "Gallery", {})
         result = workspace.build()
         self.assertEqual(result.diagnostics, [])
         text = workspace.c("Gallery.Program")
         return workspace.output(result), ["getUnchecked" in re.search(
-            rf"Gallery__Program__read{n}\([^)]*\) \{{.*?\n\}}\n", text, re.S)[0] for n in range(len(bodies))]
+            rf"{name.format(n)} \{{.*?\n\}}\n", text, re.S)[0] for n in range(len(calls))]
+
+    def results(self, bodies: tuple[str, ...]) -> tuple[list[str], list[bool]]:
+        code = "".join(f"i64 read{n}(Span given, Span less, Holder h) {{ Span s = given; {body} }}\n"
+                       for n, body in enumerate(bodies))
+        return self.built(SPANS + code, [f"read{n}(Span(4), Span(1), Holder(Span(4)))" for n in range(len(bodies))],
+                          r"Gallery__Program__read{}\([^)]*\)")
+
+    def ended(self, bodies: tuple[str, ...]) -> None:
+        found, _ = self.results(bodies)
+        self.assertEqual({body: each for body, each in zip(bodies, found, strict=True) if each != "caught"}, {})
 
     def test_a_proof_lasts_while_nothing_can_change_the_structure(self):
         self.assertEqual(self.results(KEPT), (["3"] * len(KEPT), [True] * len(KEPT)))
 
     def test_a_proof_ends_where_the_structure_gets_another_value(self):
-        found, _ = self.results(ENDED)
-        self.assertEqual({body: each for body, each in zip(ENDED, found, strict=True) if each != "caught"}, {})
+        self.ended(ENDED)
+
+
+# A name that anything in a file assigns counts for all its types, so each field here has a name of its own.
+OBJECTS = """
+struct Span {
+    private i64 size;
+    public Span(i64 size) { self.size = size; }
+    @inline @realtime public i64 length { get => self.size; }
+    public i64 getUnchecked(i64 index) { return index; }
+    @proven(index < length => getUnchecked) public i64 operator [](i64 index) {
+        if (index < 0 || index >= self.size) { throw IndexError(index, self.size); }
+        return index;
+    }
+}
+struct Turning {
+    private i64 now;
+    public Turning(i64 now) { self.now = now; }
+    @inline @realtime public i64 length { get => self.now; }
+    public i64 getUnchecked(i64 index) { return index; }
+    @proven(index < length => getUnchecked) public i64 operator [](i64 index) {
+        if (index < 0 || index >= self.now) { throw IndexError(index, self.now); }
+        return index;
+    }
+    @mut public void become(i64 now) { self = Turning(now); }
+}
+struct Pair { public Span a; public Span b; }
+class Holder {
+    public Keeps keeps;
+    public Holder(Keeps keeps) { self.keeps = keeps; }
+    public void cut() { self.keeps = Keeps(Span(1)); }
+}
+class Early {
+    private Span early;
+    public i64 seen = 0;
+    public Early() {
+        self.early = Span(4);
+        if (self.early.length < 4) { return; }
+        self.early = Span(1);
+        self.seen = self.early[3];
+    }
+}
+void other() { }
+class Keeps {
+    private Span held;
+    private Span spare;
+    private Span swapped;
+    private Turning turned;
+    private Pair parts;
+    public Keeps(Span held) {
+        self.held = held;
+        self.spare = Span(1);
+        self.swapped = held;
+        self.turned = Turning(4);
+        self.parts = Pair(held, held);
+    }
+    public void swap() { self.swapped = Span(1); }
+    public void turn() { self.turned.become(1); }
+    public void part() { self.parts.a = Span(1); }
+"""
+KEPT_IN_OBJECTS = ("if (self.held.length < 4) { return -1; } other(); return self.held[3];",
+                   "if (from.held.length < 4) { return -1; } other(); return from.held[3];",
+                   "if (self.held.length < 4) { return -1; } h.cut(); self.swap(); self.turn(); return self.held[3];",
+                   "i64 n = 0; for (i64 i = 0; i < self.held.length; i += 1) { other(); n = self.held[i]; } return n;",
+                   "i64 n = 0; for (i64 i = 0; i < self.held.length && i < from.held.length; i += 1) { other(); "
+                   "n = self.held[i] + from.held[i]; } return n - 3;",
+                   "Keeps k = from; if (k.held.length < 4) { return -1; } other(); return k.held[3];")
+ENDED_IN_OBJECTS = ("return self.spare[3];",
+                    "if (self.held.length < 4) { return -1; } return self.spare[3];",
+                    "if (self.swapped.length < 4) { return -1; } self.swap(); return self.swapped[3];",
+                    "Keeps same = self; if (self.swapped.length < 4) { return -1; } same.swap(); return self.swapped[3];",
+                    "if (self.turned.length < 4) { return -1; } self.turn(); return self.turned[3];",
+                    "if (self.turned.length < 4) { return -1; } self.turned.become(1); return self.turned[3];",
+                    "if (self.parts.a.length < 4) { return -1; } self.part(); return self.parts.a[3];",
+                    "Keeps k = from; if (k.held.length < 4) { return -1; } k = Keeps(Span(1)); return k.held[3];",
+                    "Keeps k = from; var cut = () => { k = Keeps(Span(1)); }; if (k.held.length < 4) { return -1; } cut(); "
+                    "return k.held[3];",
+                    "Keeps k = from; for (i64 i = 0; i < k.held.length; i += 1) { i64 n = k.held[i]; k = Keeps(Span(1)); "
+                    "n = k.held[i + 1]; } return -1;",
+                    "if (h.keeps.held.length < 4) { return -1; } h.cut(); return h.keeps.held[3];",
+                    "Keeps? k = from; if (k == null || k.held.length < 4) { return -1; } k = Keeps(Span(1)); return k.held[3];",
+                    "Early e = Early(); return e.seen;")
+
+
+class StructuresInObjects(Structures):
+    """An object that holds an immutable structure in a fixed field. A @mut method can change one in place."""
+
+    def results(self, bodies: tuple[str, ...]) -> tuple[list[str], list[bool]]:
+        """What a method with each of the bodies gives, and whether its C reads an item without a check."""
+        code = "".join(f"    public i64 read{n}(Keeps from, Holder h) {{ {body} }}\n" for n, body in enumerate(bodies))
+        calls = [f"Keeps(Span(4)).read{n}(Keeps(Span(4)), Holder(Keeps(Span(4))))" for n in range(len(bodies))]
+        return self.built(OBJECTS + code + "}\n", calls, r"Keeps__read{}__direct__\([^)]*\)")
+
+    def test_a_proof_lasts_while_nothing_can_change_the_structure(self):
+        self.assertEqual(self.results(KEPT_IN_OBJECTS), (["3"] * len(KEPT_IN_OBJECTS), [True] * len(KEPT_IN_OBJECTS)))
+
+    def test_a_proof_ends_where_the_structure_gets_another_value(self):
+        self.ended(ENDED_IN_OBJECTS)
 
 
 if __name__ == "__main__":

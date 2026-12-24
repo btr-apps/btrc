@@ -108,15 +108,19 @@ def expr_key(node, checker):
     if found is None or releases.is_weak_expr(types, cur) or (base := expr_key(found, checker)) is None:
         return None
     whole = None if types.starting else (types[found.type].shape or {}).get("fixed", {}).get(name)
-    fixed = whole is not None and (types[cur.type].heap or whole and steady(types, cur.type))
+    kind = types[cur.type]  # an index writes to what an immutable structure looks at, not to the structure
+    fixed = whole is not None and (kind.heap or (whole or isinstance(kind, UserType)) and steady(types, cur.type))
     return "fixed" if fixed else "stored", base, name
 
 
 def steady(types, name: str) -> bool:
-    """Whether a value of this type changes only where its variable or field is assigned. A method can change
+    """Whether a value of this type changes only where its variable or field is assigned. A @mut method can change
     a structure in place."""
     type = types[name]
-    return type.heap or type.native or not (isinstance(type, UserType) or type.abstract) and all(
+    if isinstance(type, UserType) and not type.heap:
+        return bool(type.shape.get("immutable")) and all(
+            steady(types, type.of(each)) for _, each in type.shape.get("layout_fields", ()))
+    return type.heap or type.native or not type.abstract and all(
         steady(types, each) for given in type.arguments.values()
         for each in (given if isinstance(given, tuple) else (given,)))
 

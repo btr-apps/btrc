@@ -25,7 +25,7 @@ def loses(writer, node: Core, value: Core) -> bool:
 
 
 def held(node: Core, types):
-    """The object of a call that reads only fixed fields of it, if its type is the class of the function."""
+    """The object or structure of a call that reads only fixed fields of it, if its type is the one of the function."""
     _, function, value, _ = call_parts(node) or (0, {}, None, ())
     if value is None or not function.get("fixed"):
         return None
@@ -35,7 +35,7 @@ def held(node: Core, types):
 
 @contextmanager
 def copied(writer, loop: Core):
-    """Has a loop read a copy of each object that has only fixed fields: one in a variable that the loop
+    """Has a loop read a copy of each object or structure that has only fixed fields: one in a variable that the loop
     doesn't assign, or in a fixed field read through one. Nothing else can reach a copy, so the C compiler
     keeps its fields in registers, and it needs no reference. Each is made before the statement that the
     loop is in."""

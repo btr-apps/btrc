@@ -336,7 +336,8 @@ def build_shape(type_raw: dict, ctors: list, module: str, package: str, word: st
     generic = {name: f"${name}" for name, _ in type_raw["generics"]}
     return {"module": module, "package": package, "word": word, "access": type_raw["access"],
             **{name: type_raw[name] for name in ("categories", "reference_counted", "feature", "abstract")},
-            **{name: type_raw[name] for name in ("underlying", "variants", "spare", "traced") if name in type_raw},
+            **{name: type_raw[name] for name in ("underlying", "variants", "spare", "traced", "immutable")
+               if name in type_raw},
             **layout.shape_extras(type_raw, visible, generic, own, full_fn),
             **({"private_rc": priv_rc} if priv_rc else {}), **({"native": True} if native else {}),
             **({"fixed": type_raw["fixed"]} if own and type_raw.get("fixed") else {}),

@@ -53,6 +53,7 @@ irreducible uninitializedField;
 	temporary = "{name} temporary__{n} = {{ 0 }};",
 	storeTemporary = "{name}__store__(&temporary__{n}, {value})",
 	releaseTemporary = "{name}__store__(&temporary__{n}, ({name}){{ 0 }});",
+	copy = "{name} fixed__{n} = {value};", copyRead = "fixed__{n}",
 	visitSlot = "(void (*)(void)){name}__box__visit__", noVisitSlot = "NULL")
 @include("stdatomic.h", "stddef.h", "stdint.h")
 irreducible structDeclaration;
@@ -64,6 +65,7 @@ irreducible structDeclaration;
 	type = "{name}", start = "{name}__start__", id = "{name}__class__",
 	box = "{name}__box__new__", boxType = "{name}__box__", hash = "{name}__hash__", eq = "{name}__eq__",
 	constInit = "({name}){{ {{ {{ {args:, |0} }} }} }}", braceInit = "{{ {{ {{ {args:, |0} }} }} }}",
+	copy = "{name} fixed__{n} = {value};", copyRead = "fixed__{n}",
 	visitSlot = "NULL", noVisitSlot = "NULL")
 @include("stdatomic.h", "stdbool.h", "stddef.h", "stdint.h")
 irreducible structDeclaration;

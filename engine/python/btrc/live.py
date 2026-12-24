@@ -68,8 +68,9 @@ def interface(path: str, language: Path) -> dict[tuple, object]:
         if (owner := split(each["owner"] or "")[0]) in types:
             types[owner]["functions"].setdefault(function["name"], []).append(function)
     mark(declared, types)
-    return found | {(name,): [type.get("fixed"), *(name for name, all in type["functions"].items() if any(
-        each.get("virtual") for each in all))] for name, type in types.items()}
+    return found | {(name,): [type.get("fixed"), type.get("immutable"), *(
+        name for name, all in type["functions"].items() if any(each.get("virtual") for each in all))]
+        for name, type in types.items()}
 
 
 def write_manifest(path: Path, generation: int, patch_libs: list[Path]) -> None:
