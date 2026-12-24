@@ -1,0 +1,179 @@
+//! WebGpuNames: the names that WebGPU has for the settings of pipelines, samplers and passes.
+
+import Library.GPU.PipelineState;
+
+/// `GPUBlendFactor`.
+@noThrow public string webgpuBlendFactor(GpuBlendFactor value) {
+	switch (value) {
+		case GpuBlendFactor.Zero:
+			return "zero";
+		case GpuBlendFactor.One:
+			return "one";
+		case GpuBlendFactor.SrcColor:
+			return "src";
+		case GpuBlendFactor.OneMinusSrcColor:
+			return "one-minus-src";
+		case GpuBlendFactor.SrcAlpha:
+			return "src-alpha";
+		case GpuBlendFactor.OneMinusSrcAlpha:
+			return "one-minus-src-alpha";
+		case GpuBlendFactor.DstColor:
+			return "dst";
+		case GpuBlendFactor.OneMinusDstColor:
+			return "one-minus-dst";
+		case GpuBlendFactor.DstAlpha:
+			return "dst-alpha";
+		case GpuBlendFactor.OneMinusDstAlpha:
+			return "one-minus-dst-alpha";
+		case GpuBlendFactor.SrcAlphaSaturated:
+			return "src-alpha-saturated";
+		case GpuBlendFactor.ConstantColor:
+			return "constant";
+		case GpuBlendFactor.OneMinusConstantColor:
+			return "one-minus-constant";
+	}
+}
+
+/// `GPUBlendOperation`.
+@noThrow public string webgpuBlendOp(GpuBlendOp value) {
+	switch (value) {
+		case GpuBlendOp.Add:
+			return "add";
+		case GpuBlendOp.Subtract:
+			return "subtract";
+		case GpuBlendOp.ReverseSubtract:
+			return "reverse-subtract";
+		case GpuBlendOp.Min:
+			return "min";
+		case GpuBlendOp.Max:
+			return "max";
+	}
+}
+
+/// `GPUCompareFunction`.
+@noThrow public string webgpuCompareOp(GpuCompareOp value) {
+	switch (value) {
+		case GpuCompareOp.Never:
+			return "never";
+		case GpuCompareOp.Less:
+			return "less";
+		case GpuCompareOp.Equal:
+			return "equal";
+		case GpuCompareOp.LessEqual:
+			return "less-equal";
+		case GpuCompareOp.Greater:
+			return "greater";
+		case GpuCompareOp.NotEqual:
+			return "not-equal";
+		case GpuCompareOp.GreaterEqual:
+			return "greater-equal";
+		case GpuCompareOp.Always:
+			return "always";
+	}
+}
+
+/// `GPUCullMode`.
+@noThrow public string webgpuCullMode(GpuCullMode value) {
+	switch (value) {
+		case GpuCullMode.None:
+			return "none";
+		case GpuCullMode.Front:
+			return "front";
+		case GpuCullMode.Back:
+			return "back";
+	}
+}
+
+/// `GPUPrimitiveTopology`.
+@noThrow public string webgpuTopology(GpuTopology value) {
+	switch (value) {
+		case GpuTopology.PointList:
+			return "point-list";
+		case GpuTopology.LineList:
+			return "line-list";
+		case GpuTopology.LineStrip:
+			return "line-strip";
+		case GpuTopology.TriangleList:
+			return "triangle-list";
+		case GpuTopology.TriangleStrip:
+			return "triangle-strip";
+	}
+}
+
+/// `GPULoadOp`. WebGPU has no way to say that the old content doesn't matter, so that clears too.
+@noThrow public string webgpuLoadOp(GpuLoadOp value) {
+	switch (value) {
+		case GpuLoadOp.DontCare:
+			return "clear";
+		case GpuLoadOp.Load:
+			return "load";
+		case GpuLoadOp.Clear:
+			return "clear";
+	}
+}
+
+/// `GPUStoreOp`.
+@noThrow public string webgpuStoreOp(GpuStoreOp value) {
+	switch (value) {
+		case GpuStoreOp.DontCare:
+			return "discard";
+		case GpuStoreOp.Store:
+			return "store";
+	}
+}
+
+/// `GPUFilterMode`.
+@noThrow public string webgpuFilterMode(GpuFilterMode value) {
+	switch (value) {
+		case GpuFilterMode.Nearest:
+			return "nearest";
+		case GpuFilterMode.Linear:
+			return "linear";
+	}
+}
+
+/// `GPUAddressMode`.
+@noThrow public string webgpuAddressMode(GpuAddressMode value) {
+	switch (value) {
+		case GpuAddressMode.ClampToEdge:
+			return "clamp-to-edge";
+		case GpuAddressMode.Repeat:
+			return "repeat";
+		case GpuAddressMode.MirrorRepeat:
+			return "mirror-repeat";
+		case GpuAddressMode.ClampToBorder:
+			return "clamp-to-border";
+	}
+}
+
+/// The stage of a `GPURenderPipeline` or a `GPUComputePipeline`.
+@noThrow public string webgpuShaderStage(GpuShaderStage value) {
+	switch (value) {
+		case GpuShaderStage.Vertex:
+			return "vertex";
+		case GpuShaderStage.Pixel:
+			return "fragment";
+		case GpuShaderStage.Compute:
+			return "compute";
+	}
+}
+
+/// WebGPU keeps track of what a resource is used for by itself, so these names are only for messages.
+@noThrow public string webgpuResourceState(GpuResourceState value) {
+	switch (value) {
+		case GpuResourceState.Undefined:
+			return "undefined";
+		case GpuResourceState.CopySrc:
+			return "copy-src";
+		case GpuResourceState.CopyDst:
+			return "copy-dst";
+		case GpuResourceState.ShaderRead:
+			return "shader-read";
+		case GpuResourceState.ShaderWrite:
+			return "shader-write";
+		case GpuResourceState.RenderTarget:
+			return "render-target";
+		case GpuResourceState.Present:
+			return "present";
+	}
+}
