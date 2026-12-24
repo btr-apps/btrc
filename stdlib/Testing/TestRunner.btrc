@@ -23,19 +23,6 @@ public enum TestStatus : u8 { Passed = 0, Failed = 1, Skipped = 2 }
 	}
 }
 
-/// A test: the code that checks something, the names of the test and of its suite, and where it stands.
-public struct TestCase {
-	public const string suite;
-	public const string name;
-	public const Function<void()> body;
-	/// How long the test may take, in milliseconds, or 0 when it has no limit of its own. `TestSuite.run` ends no test.
-	public const i64 timeoutMs;
-	public const SourceLocation at;
-
-	/// The name that a filter and a report use: `StoreTest.addsANote`.
-	public string fullName { get => f"{self.suite}.{self.name}"; }
-}
-
 /// What came of one test case.
 public struct TestResult {
 	public const string suiteName;
@@ -61,7 +48,7 @@ public struct TestResult {
 			"suite": JSONValue.Text(self.suiteName),
 			"name": JSONValue.Text(self.caseName),
 			"status": JSONValue.Text(testStatusName(self.status)),
-			"duration_ns": Measure.json(self.durationNanos)
+			"duration_ns": Measure.json(self.durationNanos),
 		};
 		if (!self.errorMessage.isEmpty) {
 			fields["error"] = JSONValue.Text(self.errorMessage);
@@ -120,7 +107,7 @@ public struct TestSummary {
 			"skipped": JSONValue.Int(self.skipped),
 			"all_passed": JSONValue.Bool(self.allPassed),
 			"total_duration_ns": Measure.json(self.totalDurationNanos),
-			"results": JSONValue.Array(self.items.map((result) => result.toJSONValue()))
+			"results": JSONValue.Array(self.items.map((result) => result.toJSONValue())),
 		});
 	}
 

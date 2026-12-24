@@ -19,7 +19,7 @@ members is a generic function with the class's type parameters before its own.
 import os
 import re
 
-from . import effect_graph, expansion
+from . import effect_graph, expansion, parts
 from .embedded import Embedded
 from .lexer import lex, location
 from .loader import COMPILED
@@ -69,6 +69,7 @@ class Program(Embedded, Stages):
                 "instance objects": self.instance_objects, "reachable": self.reachable,
                 "module effects": self.module_effects, "effect errors": self.effect_errors,
                 "effect diagnostics": self.effect_diagnostics,
+                "tests": lambda root: parts.tests(self, root), "emitted": lambda path: parts.emitted(self, path),
                 "on": self.on_target, COMPILED: self.compiled, "reached": self.reached,
                 "program": self.program, "build": self.build}
 
@@ -78,7 +79,7 @@ class Program(Embedded, Stages):
         an error has no instances: its check for every type reports the error, once. With them,
         the entries of the virtual tables of all of those: each as the functions whose call can
         reach the entry, and the entry's function."""
-        [declarations] = yield [("declarations", path)]
+        [declarations] = yield [("emitted", path)]
         found: set[tuple] = set()
         made = yield [("check", path, label, n) for label, n, _ in declarations]
         made += yield from self.closure(made, found)
@@ -305,7 +306,7 @@ class Program(Embedded, Stages):
     def text(self, path: str):
         """One module's file in the target: its headers, the forward declarations it needs, then
         its definitions in source order. It is assembled from the checks, so it costs no checking."""
-        module, declarations, errors = yield [("module", path), ("declarations", path), ("diagnostics", path)]
+        module, declarations, errors = yield [("module", path), ("emitted", path), ("diagnostics", path)]
         if module is None or not declarations or errors:
             return None
         made = yield [("check", path, label, n) for label, n, _ in declarations]

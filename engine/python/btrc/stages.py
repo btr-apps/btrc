@@ -199,7 +199,8 @@ class Stages(Annotations, Constants, Run):
                                                       "accessor", "effects", "forbids", "promises", "constructor",
                                                       "closes", "closes_params", "exclusive", "exclusive_params", "lazy",
                                                       "placed", "constraints", "param_ranges",
-                                                      "result_range", "proven", "mutating", "memberwise", "derived")
+                                                      "result_range", "proven", "mutating", "memberwise", "derived",
+                                                      "test")
                             if interface.get(k)},
                          **({"names": interface["names"]} if "names" in interface else {}),
                          **({"abstract": True} if (types.get(owner, {}).get("abstract") if interface.get("constructor")
@@ -358,6 +359,9 @@ class Stages(Annotations, Constants, Run):
                        if interface.get("kind") == "TypeName" else set())
         shapes, seen = {}, set()
         used = [*type_names.values(), *types, *(each["type"] for each in variables.values())]
+        [tests] = (yield [("tests", table["owner"][path])]) if "Tests" in mentions else [[]]
+        for other, name in dict.fromkeys((other, type or name) for other, type, name, *_ in tests):  # needs no import
+            [functions[f"{other}.{name}"]] = yield [("names", table["names"][other], name, *named_arg)]
         wanted = named([*used, *(each for found in functions.values() for one in found
                                  for each in [*one["parameters"], one["result"]])])
         if "Prelude" in mentions:
@@ -404,12 +408,14 @@ class Stages(Annotations, Constants, Run):
                    "variables": {word: {**info, "const_value": values[word]} for word, info in variables.items()},
                    "native": native, "rules": rules, **({"generated": True} if gen else {}),
                    **({"annotations": declaration["annotations"]} if "annotations" in declaration else {}),
+                   **({"tests": tests} if tests else {}),
                    **({"lines": True} if self.emit_lines else {}), **({"profile_tpl": prof_tpl} if prof_tpl else {})}
             shape_keys = {k: (s["_d"], s.get("private")) for k, s in shapes.items()}
             extra_key = ("profile_opts", self.emit_lines, prof_tpl, gen) if (self.emit_lines or prof_tpl or gen) else ()
             output = yield Job("check", tag, jobs.check, job, key("check", self.identity, self.target.name, module,
                                declaration["hash"], own, owner, functions, shape_keys, type_names, variables, native,
-                               *([read] if read else ()), *extra_key, *filter(None, [job.get("annotations"), rules])))
+                               *([read] if read else ()), *extra_key,
+                               *filter(None, [job.get("annotations"), rules, tests])))
             result = json.loads(output)
             used = result.pop("values", {})
             if any(values[word] != value for word, value in used.items()):  # it was saved for other values

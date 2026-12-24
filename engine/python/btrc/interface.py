@@ -124,6 +124,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
     for key, vals in (("effects", feature.effects), ("forbids", feature.forbids)):
         if vals and not is_effect_wrap:
             found.setdefault(key, []).extend(v for v in vals if v not in found.get(key, ()))
+    if feature.annotation("test") is not None:
+        found["test"] = [next((number(c[2]) for p, c in parameters if p.takes == "Number"), 0)]
     before, before_params, fields = len(found["errors"]), len(found["parameters"]), len(found["fields"])
     types = {parameter.of: written(language, child) for parameter, child in parameters if parameter.kind == TYPE}
     value = next((constant(language, c) for p, c in parameters if p.takes == "value" and c[0] == NODE), "")
@@ -166,7 +168,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
                          reference_counted=None if rc is not None and rc.values else (rc is not None),
                          constructed=language.constructed in [each.kind for each in feature.parameters])
             if parameter.kind == "Function":
-                is_virt = virt and access != "private" and not inlined and not found.get("constraints")
+                is_virt = virt and access != "private" and not inlined and not found.get("constraints") and (
+                    "test" not in found)
                 found.update({k: v for k, v in (("virtual", is_virt), ("inline", inlined), ("mutating", mut),
                                                 ("accessor", accessor), ("closes", closes),
                                                 ("result_range", rng)) if v})
@@ -289,6 +292,11 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             found.get("kind") != "Function" or found.get("constructor") or found.get("result") == language.void_type),
          f"'{feature.label}' is for a parameter, or a function with a result"),
         (bad_acc, f"'{feature.label}' is for an object property {role}"),
+        (feature.annotation("test") is not None and len(found["errors"]) == before and (
+            found.get("kind") != "Function" or not found.get("body") or found.get("constructor") or found["parameters"]
+            or found["generics"] or found.get("accessor") or found.get("result") != language.void_type
+            or found["object"] != (feature.kind != language.top)),
+         f"'{feature.label}' is for a function or a method that takes nothing and returns nothing"),
     ]
     found["errors"].extend([node[2], msg] for bad, msg in checks if bad)
     if feature.contract:
@@ -381,6 +389,8 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
         found.setdefault("Function", set()).add(language.grammar.word_calls[node[1]])
     if first.forbids or any(p.has("forbids") for p in first.parameters):
         found.setdefault("Forbids", set()).add("1")
+    if any(p.has("tests") for p in first.parameters):
+        found.setdefault("Tests", set()).add("1")
     skip_read = (first is language.reads and len(node[4]) == 1 and node[4][0][0] == LEAF
                  and any(node[4][0][2] in s for s in scopes))
     if not skip_read:

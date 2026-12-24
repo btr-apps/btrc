@@ -347,6 +347,7 @@ class SymbolTable:
         self.type_names: dict[str, str] = job["type_names"]  # each type name used here: its qualified name
         # Each annotation of a program that is named here: its qualified name, and what its rule forbids if it is one.
         self.annotations: dict[str, list] = job.get("annotations", {})
+        self.tests: list[list] = job.get("tests", [])  # those of the package, if the declaration lists them
         # Each variable of a module that is named here: its Local, made from its module and its type.
         self.variables = {
             name: Local(name, found["type"], True, True, found["module"], found.get("const_value"),

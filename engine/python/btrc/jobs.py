@@ -10,7 +10,7 @@ import threading
 from pathlib import Path
 
 from . import (bounds, changes, code_generator, effects, interface as declarations, layout, loader, lowering, meta,
-               ownership, reader, rules, symbol_table, templates)
+               ownership, parts, reader, rules, symbol_table, templates)
 from .build import kept, packed
 from .interface import renumber
 from .lexer import NAMED, LexError, lex, location, number
@@ -443,6 +443,8 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
         return encode({**NOTHING, "diagnostics": [], **checker.table.asked()})  # its type can't have it
     try:
         checked = checker.declaration(tree)
+        if own.get("test"):
+            parts.confirm(checker)
         const_static = rules.check(checker, checked)
         if checker.relied.keys() & checker.mutated - mutated:
             return check(job, frozenset(checker.mutated))
