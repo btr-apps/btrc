@@ -18,8 +18,6 @@ string shown(string? text) { return text == null ? "none" : text.replace("\\0", 
 
 
 class AppleText(Programs):
-    # NSString.stringWithUTF8String takes no NUL.
-    @unittest.expectedFailure
     @live_macos
     def test_a_string_of_foundation_holds_any_text(self):
         self.assertEqual(self.lines("""import Interop.Apple.CoreFoundation;
@@ -36,8 +34,6 @@ void main() {
 }
 """, ("Library.Core", "Interop.Apple")), ["plain 5 5", " 0 0", "a<0>b 3 3", "\ufffdb 2 2", "日本 🎧 5 5"])
 
-    # NSString.stringWithUTF8String takes no NUL.
-    @unittest.expectedFailure
     @live_macos
     def test_a_control_shows_any_text(self):
         self.assertEqual(self.lines("""import Library.UI.Backends.AppKitBackend;
@@ -79,8 +75,6 @@ void main() {
 }
 """, UI), ["the field has a<0>b", "the field has \ufffdb", "the field has 日本 🎧"])
 
-    # NSString.stringWithUTF8String takes no NUL.
-    @unittest.expectedFailure
     @live_session
     def test_the_clipboard_and_a_menu_hold_any_text(self):
         self.assertEqual(self.lines("""import Library.UI.Services.Clipboard;

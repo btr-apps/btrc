@@ -1,6 +1,7 @@
 //! AppKitControls: native macOS AppKit peer creation, visual property synchronization,
 //! `BtrcUiActionTarget` lifecycle storage, and `RgbaFrame -> NSImage` upload helpers.
 
+import Library.Core.Text.UTF8;
 import Library.System.Env;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
@@ -26,6 +27,7 @@ const f64 LEVEL_WARNING_RATIO = 0.75;
 const f64 LEVEL_CRITICAL_RATIO = 0.9;
 const i64 APPKIT_CONTROL_STATE_OFF = 0;
 const i64 APPKIT_CONTROL_STATE_ON = 1;
+const u64 NS_UTF8 = 4;
 
 /// Bootstraps `NSApplication.sharedApplication`, syncing activation policy (`BTRC_GUI_BACKGROUND=1`)
 /// and running `finishLaunching` at most once per process via the atomic `BtrcUiAppLaunched` marker.
@@ -76,13 +78,24 @@ NSView? allocObjcView(string className) {
 	return NSResponder_init(raw);
 }
 
-/// Creates a bridged `NSString` from UTF-8 `text`.
+/// Creates a bridged `NSString` with all of `text`: a NUL stays in it, and what is no UTF-8 shows as U+FFFD.
 NSString makeAppKitString(string text) {
-	NSString? ns = NSString_stringWithUTF8String(text);
+	NSString? ns = NSString_stringWithCharacters_length(UTF8.encodeUTF16Units(text));
 	if (ns == null) {
-		throw PlatformError("NSString.stringWithUTF8String:", -1);
+		throw PlatformError("NSString.stringWithCharacters:length:", -1);
 	}
 	return ns;
+}
+
+/// All of an `NSString`, with any NUL in it.
+string appKitText(NSString? from) {
+	NSData? data = from != null ? NSString_dataUsingEncoding_allowLossyConversion(from, NS_UTF8, true) : null;
+	if (data == null || NSData_length(data) == 0) {
+		return "";
+	}
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(i64(NSData_length(data)));
+	NSData_getBytes_length(data, bytes);
+	return string.fromBytes(bytes);
 }
 
 /// Maps `ThemeMode` to a macOS `NSAppearance` (`Aqua`, `DarkAqua`, or `AccessibilityHighContrastDarkAqua` with `DarkAqua` fallback).

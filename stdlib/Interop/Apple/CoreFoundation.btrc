@@ -1,12 +1,13 @@
 //! CoreFoundation, Grand Central Dispatch, and Darwin CSPRNG safe wrappers.
 
 import Interop.Apple.RawCore;
+import Library.Core.Text.UTF8;
 
-/// Creates an RC-managed `CFString` from UTF-8 text.
+/// Creates an RC-managed `CFString` with all of `text`: a NUL stays in it, and what is no UTF-8 becomes U+FFFD.
 public CFString createCFString(string text) {
-	CFString? created = CFStringCreateWithCString(null, text, kCFStringEncodingUTF8());
+	CFString? created = CFStringCreateWithBytes(null, UTF8.encodeUTF16LE(text), kCFStringEncodingUTF16LE(), false);
 	if (created == null) {
-		throw PlatformError("CFStringCreateWithCString", -1);
+		throw PlatformError("CFStringCreateWithBytes", -1);
 	}
 	return created;
 }

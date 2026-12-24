@@ -2,6 +2,7 @@
 //! `CAMetalLayer` / `CATransaction` / `CGColorSpace` helpers, and struct-by-value Metal encoders.
 
 import Library.Core.Bytes.CodecOps;
+import Library.Core.Text.UTF8;
 import Library.GPU.Formats;
 import Library.GPU.MetalQueue;
 import Library.GPU.PipelineState;
@@ -467,9 +468,9 @@ class MetalInvocationBridge {
 	}
 
 	static NSString makeNSString(string text) {
-		NSString? ns = NSString_stringWithUTF8String(text);
+		NSString? ns = NSString_stringWithCharacters_length(UTF8.encodeUTF16Units(text));
 		if (ns == null) {
-			throw PlatformError("NSString.stringWithUTF8String:", -1);
+			throw PlatformError("NSString.stringWithCharacters:length:", -1);
 		}
 		return ns;
 	}

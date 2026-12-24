@@ -70,6 +70,19 @@ void main() {
 }
 """), ["4", "1", "4", *(line for at in (1, 0, 3) for line in [f"C would end this text at the NUL in byte {at}"] * 2)])
 
+    def test_text_goes_whole_to_an_interface_that_takes_its_length(self):
+        self.assertEqual(self.run_program("CountedText", """
+import Library.Core.Text.UTF8;
+
+void main() {
+	for text in ["", "a\\0b", "é".slice(0, 1) + "b", "日🎧"] {
+		string units = "";
+		for unit in UTF8.encodeUTF16Units(text) { units += f" {i64(unit)}"; }
+		Console.print(f"{UTF8.encodeUTF16Units(text).length}:{units}");
+	}
+}
+"""), ["0:", "3: 97 0 98", "2: 65533 98", "3: 26085 55356 57255"])
+
     def test_a_file_is_not_deleted_by_a_name_with_a_nul(self):
         lines = self.run_program("NulUnlink", """
 import NulUnlink.Raw;

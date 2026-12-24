@@ -26,11 +26,8 @@ const i64 DEFAULT_PUMP_EVENT_LIMIT = 64;
 /// Safe non-WindowServer probe verifying live `Foundation` + `AppKit` linkage (`NSString` & `NSArray`).
 public bool probeAppKitRuntime() {
 	string probeToken = "btrc-appkit-ok";
-	NSString? ns = NSString_stringWithUTF8String(probeToken);
-	if (ns == null) {
-		return false;
-	}
-	string roundtrip = NSString_UTF8String(ns) || "";
+	NSString ns = makeAppKitString(probeToken);
+	string roundtrip = appKitText(ns);
 	u64 len = NSString_length(ns);
 	NSArray? empty = NSArray_array();
 	return roundtrip == probeToken && len == u64(probeToken.length) && empty != null;
@@ -476,7 +473,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 			return null;
 		}
 		NSString? nsName = NSAppearance_name(app);
-		return nsName != null ? NSString_UTF8String(nsName) : null;
+		return nsName != null ? appKitText(nsName) : null;
 	}
 
 	/// Returns whether `handle`'s native `NSView` (or `Viewport` document view) uses top-left-origin flipped coordinates.
@@ -607,9 +604,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 				host.dispatchSelect(handle, idx);
 			}
 		} else if (k == ControlKind.TextField || k == ControlKind.SearchField) {
-			NSString? ns = NSControl_stringValue(v);
-			string txt = ns != null ? (NSString_UTF8String(ns) || "") : "";
-			host.dispatchSetText(handle, txt);
+			host.dispatchSetText(handle, appKitText(NSControl_stringValue(v)));
 		}
 	}
 

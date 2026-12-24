@@ -3,6 +3,7 @@
 //! Backed directly by `NSPasteboard`, `NSMenu`/`NSMenuItem` + `BtrcUiMenuTarget`,
 //! `NSOpenPanel`/`NSSavePanel`, and `NSStatusBar`/`NSStatusItem` with zero native C/ObjC shims.
 
+import Library.Core.Text.UTF8;
 import Library.UI.Backends.AppKitControls;
 import Library.UI.Input.Keymap;
 import Library.UI.RawAppKitServices;
@@ -54,19 +55,27 @@ SvcObj? createNativeMenuSeparator() {
 	return NSArray_objectAtIndex(sepArr, 0);
 }
 
+/// An `NSString` with all of `text`: a NUL stays in it, and what is no UTF-8 shows as U+FFFD.
 SvcObj makeSvcString(string text) {
-	SvcObj? ns = NSString_stringWithUTF8String(text);
+	SvcObj? ns = NSString_stringWithCharacters_length(UTF8.encodeUTF16Units(text));
 	if (ns == null) {
-		throw PlatformError("NSString.stringWithUTF8String:", -1);
+		throw PlatformError("NSString.stringWithCharacters:length:", -1);
 	}
 	return ns;
 }
 
+/// All of an `NSString`, with any NUL in it, or `""` for none.
 string svcToString(SvcObj? ns) {
 	if (ns == null) {
 		return "";
 	}
-	return NSString_UTF8String(ns) || "";
+	NSData? data = NSString_dataUsingEncoding_allowLossyConversion(ns, NS_UTF8, true);
+	if (data == null || NSData_length(data) == 0) {
+		return "";
+	}
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(i64(NSData_length(data)));
+	NSData_getBytes_length(data, bytes);
+	return string.fromBytes(bytes);
 }
 
 NSPasteboard resolvePasteboard(string? boardName) {
@@ -83,7 +92,7 @@ string? appkitClipboardReadText(string? boardName) {
 	if (val == null) {
 		return null;
 	}
-	return NSString_UTF8String(val);
+	return svcToString(val);
 }
 
 bool appkitClipboardWriteText(string text, string? boardName) {

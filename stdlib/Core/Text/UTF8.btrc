@@ -209,6 +209,14 @@ public class UTF8 {
 		return out.toMemoryRange();
 	}
 
+	/// The UTF-16 code units of `text`, for an interface that takes them with their count, so a NUL is a character like
+	/// any other. Each part that is no UTF-8 becomes U+FFFD, as in `decodeLossy`.
+	public static MemoryRange<u16> encodeUTF16Units(string text) {
+		Vector<u16> units = Vector<u16>(text.length);
+		UTF8.pushUTF16Units(units, text);
+		return units.memoryRange();
+	}
+
 	/// Encodes UTF-8 `text` into a NUL-terminated UTF-16 code unit range (`MemoryRange<u16>`),
 	/// replacing ill-formed UTF-8 byte subsequences per Unicode maximal-subpart U+FFFD rules. Throws
 	/// `NulError` if `text` has a NUL, which would end it early.
@@ -218,6 +226,12 @@ public class UTF8 {
 			throw OutOfMemory(text.length);
 		}
 		Vector<u16> units = Vector<u16>(text.length + 1);
+		UTF8.pushUTF16Units(units, text);
+		units.push(u16(0));
+		return units.memoryRange();
+	}
+
+	private static void pushUTF16Units(Vector<u16> units, string text) {
 		i64 i = 0;
 		while (i < text.length) {
 			var (cp, step) = UTF8.decodeNextString(text, i);
@@ -231,8 +245,6 @@ public class UTF8 {
 				units.push(u16(0xDC00 | (v & 0x3FF)));
 			}
 		}
-		units.push(u16(0));
-		return units.memoryRange();
 	}
 
 	/// Decodes a UTF-16 code unit range (stopping at the first NUL unit if present) to UTF-8,
