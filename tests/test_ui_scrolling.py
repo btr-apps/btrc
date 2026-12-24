@@ -152,7 +152,6 @@ void main() {
            "back at the end: line 102 to line 111", "in a smaller window: line 108 to line 112",
            "not to follow: line 108 to line 112", "to follow: line 109 to line 113"])
 
-    @unittest.expectedFailure  # A node in the place of one that is gone has that one's rect until it is laid out.
     def test_a_node_has_no_rect_before_it_is_laid_out(self):
         self.assertEqual(self.lines(WINDOW + """import Library.UI.Geometry;
 
