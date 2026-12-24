@@ -348,6 +348,10 @@ void main() {}
             "Main.btrc:1:20: error E0133: 'Vector' is needed here, and no prelude of this package declares it",
             "Main.btrc:2:35: error E0133: 'Error' is needed here, and no prelude of this package declares it"])
 
+    def test_a_loop_over_numbers_with_no_type_is_refused(self):
+        self.reports("""void main() { for each in [3, 4] { } }
+""", ["Main.btrc:1:27: E0104: can't infer which type this is"])
+
     def test_a_loop_over_a_constant_copies_nothing(self):
         name = self.prints("""struct Span { public i32 first; public i32 last; public i32 value; }
 const Span[3] SPANS = [Span(1, 5, 10), Span(7, 9, 20), Span(12, 30, 40)];

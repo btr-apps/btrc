@@ -16,7 +16,9 @@ def count_of(core: Core, parameter: Parameter) -> Word:
                  if each.name == str(parameter.annotation("count").values[0]))
     value = core.values[other]
     if isinstance(value, Core):
-        text = core.types[parameter.of]
+        text = core.types.get(parameter.of)
+        if text is None:
+            raise CheckError(value.word, "E0103", "the length of this isn't known: put it in a variable first", False)
     else:
         text = str(len(unescape(value.text).encode("utf-8")) if core.feature.parameters[other].takes == "String" else (
             len(value[0][1]) if value[0][0] == MANY else 1) if isinstance(value, tuple) else len(value))
