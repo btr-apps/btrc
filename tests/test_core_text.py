@@ -260,5 +260,67 @@ void main() {
 """), ["size=42 size=42 size 42 2", "index 3 out of range for length 3", "é: <42>, <none>.", "\\1 \\1", "-n-é-", "true"])
 
 
+class Data(Text):
+    maxDiff = None
+
+    def read(self, format_name: str, texts: list[str]) -> list[str]:
+        """What `stringify` makes of each text once it is parsed, or the message of its error."""
+        self.run_program(format_name + "Again", f"""
+import Library.Core.Data.{format_name};
+
+i32 main(Vector<string> args) {{
+	for (i64 at = 1; at < args.length; at += 1) {{
+		try {{
+			Console.print({format_name}.stringify({format_name}.parse(args[at])).trim());
+		}} catch (FormatError error) {{
+			Console.print(error.message());
+		}}
+	}}
+	return 0;
+}}
+""")
+        return self.run_again(texts)
+
+    @unittest.expectedFailure  # Every date is an "invalid digit" or a "leading zero" in a number.
+    def test_toml_dates_and_times(self):
+        right = {
+            "1979-05-27T07:32:00Z": "1979-05-27T07:32:00Z", "1979-05-27t00:32:00.5-07:00": "1979-05-27T00:32:00.5-07:00",
+            "1979-05-27 07:32:00": "1979-05-27T07:32:00", "1979-05-27T07:32:00+00:00": "1979-05-27T07:32:00Z",
+            "2000-02-29": "2000-02-29", "07:32:00": "07:32:00", "00:32:00.9999999999": "00:32:00.999999999", "[1979-05-27, 07:32:00]": "",
+        }
+        wrong = ["1979-02-29", "1979-13-01", "1979-5-27", "24:00:00", "07:32", "07:32:60", "07:32:00Z", "07:32:00.", "1979-05-27T07:32Z",
+                 "1979-05-27T", "1979-05-27T07:32:00+24:00", "1979-05-27T07:32:00+0700", "1979-05-27x"]
+        found = self.read("TOML", [f"a = {date}" for date in [*right, *wrong]])
+        self.assertEqual(found, [f"a = {text or date}" for date, text in right.items()]
+                         + [f"line 1, column 5 in a: '{date}' is no TOML date or time" for date in wrong])
+
+    @unittest.expectedFailure  # The messages name no place, and a lone carriage return ends a line.
+    def test_a_mistake_in_toml_has_its_place(self):
+        cases = {
+            "[server]\nport = 80\nport = 81": "line 3, column 1 in server.port: duplicate TOML key 'port'",
+            "[[s]]\na = 1\n[[s]]\nb = {c = [1, {d = 01}]}": "line 4, column 19 in s[1].b.c[1].d: leading zero in TOML number",
+            "[a]\n[a]": "line 2, column 2 in a: duplicate TOML table header 'a'",
+            "\"é é\".b = [1,\n  tru]": 'line 2, column 3 in ["é é"].b[1]: invalid digit in TOML number',
+            "é = 1": "line 1, column 1: empty or invalid TOML bare key",
+            "a = 1\rb = 2": "line 1, column 6 in a: a carriage return needs a line feed after it",
+            "a = \"\"\"\r\"\"\"": "line 1, column 8 in a: a carriage return needs a line feed after it",
+        }
+        self.assertEqual(dict(zip(cases, self.read("TOML", list(cases)), strict=True)), cases)
+
+    @unittest.expectedFailure  # The messages name no place.
+    def test_a_mistake_in_json_has_its_place(self):
+        cases = {
+            '{"user": {"name": tru}}': "line 1, column 19 in user.name: expected JSON literal 'true'",
+            '{"a": [1, {"b" 2}]}': "line 1, column 16 in a[1].b: expected ':' after JSON object key",
+            '["é",\n [[], {}, 1, 01]]': "line 2, column 15 in [1][3]: leading zero in JSON number",
+            '{"odd key": [1 2]}': "line 1, column 16 in [\"odd key\"]: expected ',' or ']' in JSON array",
+            '{"a": {"b": 1}, "c": "open': "line 1, column 22 in c: unterminated JSON string",
+            '{"a": {"b": 1},}': "line 1, column 16: expected string key in JSON object",
+            "[1, 2": "line 1, column 6: unterminated JSON array", "": "line 1, column 1: unexpected end of JSON input",
+            "[1e999]": "line 1, column 2 in [0]: this JSON number is too large",
+        }
+        self.assertEqual(dict(zip(cases, self.read("JSON", list(cases)), strict=True)), cases)
+
+
 if __name__ == "__main__":
     unittest.main()
