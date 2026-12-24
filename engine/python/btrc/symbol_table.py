@@ -381,8 +381,8 @@ class SymbolTable:
         the members of its type, and what isn't exported is for its package, and for the bodies of the language."""
         if access == "private" and split(type)[0] != split(self.owner or "")[0]:
             return CheckError(word, "E0115", f"'{name}' is private to '{split(type)[0].rpartition('.')[2]}'")
-        if not access and package != self.own["package"] and (
-                word.expansion is None or word.expansion.feature is None):
+        if not access and package != self.own["package"] and not (
+                word and word.expansion and word.expansion.feature):
             return CheckError(word, "E0115", f"'{name}' isn't exported, so only its package can use it")
         return None
 

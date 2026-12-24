@@ -258,7 +258,7 @@ def expand(checker: types.Checker, core: Core) -> Core:
     for index in core.feature.repeated:
         value = core.values[index]
         if core.feature.parameters[index].has("lvalue"):
-            if not repeatable(checker.place(value)):
+            if not repeatable(checker.types, checker.place(value)):
                 raise CheckError(value.word, "E0108", f"'{core.feature.label}' reads this more than once, so it must "
                                                       f"be a variable or a field of one")
         elif ((var := variable(value)) is None or checker.is_closure_mutated(var)) and not constant(value):
@@ -322,7 +322,7 @@ def expand_steps(checker: types.Checker, core: Core, expansion: Expansion) -> Co
         repeats = step[2]
         if not repeats:
             effect = checker.node(step[1], expansion)
-            if constant(effect) or repeatable(effect, False):  # it only reads, so there is nothing to do
+            if constant(effect) or repeatable(checker.types, effect, False):  # it only reads, so there is nothing to do
                 return run(position + 1)
             return checker.added(checker.language.sequence, [effect, run(position + 1)], core.word)
         items = {}
@@ -363,20 +363,20 @@ def constant(core: Core) -> bool:
                for v in core.values)
 
 
-def repeatable(core: Core, root: bool = True) -> bool:
+def repeatable(types, core: Core, root: bool = True) -> bool:
     """Whether evaluating an expression twice is the same as evaluating it once: a variable, a
     field of one, a root property/index whose operands are repeatable or constant, or as the operand
     of one an operator that does nothing else."""
     if core.feature.annotation("coercion") is not None:
-        return repeatable(core.values[0], False)
+        return repeatable(types, core.values[0], False)
     feature = core.feature
     if feature.annotation("lvalue") is None and (root or feature.callable or feature.assigns or feature.effects):
         return False
     setter = feature.language.setters.get(feature.name)
-    if not root and not (setter and setter.part) and any(
+    if not root and not (setter and setter.part and not types[core.type].heap) and any(
             p.takes == "Function" and not p.has("declares") for p in feature.parameters):
         return False
-    return all(isinstance(value, Core) and (repeatable(value, False) or constant(value))
+    return all(isinstance(value, Core) and (repeatable(types, value, False) or constant(value))
                for parameter, value in zip(core.feature.parameters, core.values) if parameter.takes == "value")
 
 
