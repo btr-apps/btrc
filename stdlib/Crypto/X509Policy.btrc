@@ -77,7 +77,7 @@ public class X509Policies {
 	void readConstraints(MemoryRange<u8> value) {
 		u8 last = 0;
 		for item in Asn1.parseItems(value, "policyConstraints") {
-			i64 count = Math.min(Asn1Element(ASN1_TAG_INTEGER, item.raw, item.content).asNonNegativeI64(), X509_POLICY_NEVER);
+			i64 count = Math.min(Asn1Element(ASN1_TAG_INTEGER, item.raw, item.content, item.depth).asNonNegativeI64(), X509_POLICY_NEVER);
 			if (item.tag == X509_POLICY_REQUIRE_EXPLICIT_TAG && last == 0) {
 				self.requireExplicitAfter = count;
 			} else if (item.tag == X509_POLICY_INHIBIT_MAPPING_TAG && last != item.tag) {

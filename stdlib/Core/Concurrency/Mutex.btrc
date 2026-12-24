@@ -1,10 +1,10 @@
 //! Mutex: a value that one thread at a time can use, and CondVar, which waits until another thread has changed it.
 
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Error;
 import Library.Core.Math;
-import Library.Core.Memory;
-import Library.Core.Thread;
+import Library.Core.Memory.Memory;
+import Library.Core.Concurrency.Thread;
 
 const i32 FREE = 0;
 const i32 HELD = 1;

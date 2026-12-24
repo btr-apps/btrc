@@ -359,8 +359,11 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		self.table.removeComputePipeline(pipelineId);
 	}
 
-	public IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle) {
+	public IGpuSwapchain createSwapchain(SwapchainDesc desc, GpuWindow? window) {
 		self.requireOpen("create swapchain");
+		if (window != null) {
+			throw InvalidArgumentError("the software device shows no windows: its frames are textures to read or copy");
+		}
 		return SoftwareSwapchain(self, desc);
 	}
 

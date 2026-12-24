@@ -49,6 +49,17 @@ target web;
 @include("stdint.h", "stdlib.h")
 helper random;
 
+// A web page has no libraries that a program could open.
+@emit("btrc__open_library__",
+	helpers = "static inline void *btrc__open_library__(const char *file__) {{\n\t(void)file__;\n\treturn NULL;\n}}")
+@include("stddef.h")
+helper openLibrary;
+
+@emit("btrc__find_function__",
+	helpers = "static inline btrc__function__ btrc__find_function__(void *library__, const char *name__) {{\n\t(void)library__;\n\t(void)name__;\n\treturn NULL;\n}}")
+@include("stddef.h")
+helper findFunction;
+
 // What the devices of this system read: a `@gpu` function that the program calls is compiled for it too.
 @emit("static const _Alignas(16) unsigned char wgsl__[] = {{ {compiled.wgsl:, } }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"wgsl\", wgsl__, sizeof wgsl__ }}, {{ NULL, NULL, 0U }} }};")
 helper gpuShaders;

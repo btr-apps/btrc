@@ -13,8 +13,8 @@
 
 import Library.Core.Collections.Handle;
 import Library.Core.Error;
-import Library.Core.Memory;
-import Library.Core.Storage;
+import Library.Core.Memory.Memory;
+import Library.Core.Memory.Storage;
 
 /// Values that are found by a handle in the same time however many there are. A program that has the fields of its values
 /// in arrays of its own uses a `HandleAllocator<T>` for the slots alone.

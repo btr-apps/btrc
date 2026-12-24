@@ -31,26 +31,25 @@ struct Slot {
 	public i64 n = 0;
 	public P p = P(0);
 	public Function<i64()>? run = null;
-	public @mut void make(i64 id) { P made = P(id); self.p = made; self.n = id; }
+	public @mut void make(i64 id) { P made = after(P(id)); self.p = made; self.n = id; }
 }
 class O { public Vector<Slot> list = [Slot(1), Slot(2)]; public O() {} }
-class Lost {
-	Lost? me = null;
+class Last {
+	public static Last? one = null;
 	Function<void()> act;
-	public Lost(Function<void()> act) { self.act = act; }
-	public void lose() { self.me = self; }
-	~Lost() { try { Function<void()> f = self.act; f(); } catch (IError e) { } }
+	public Last(Function<void()> act) { self.act = act; }
+	~Last() { try { Function<void()> f = self.act; f(); } catch (IError e) { } }
+}
+/// Gives `value` back, and ends the object that acts before that.
+T after<T>(T value) {
+	Last.one = null;
+	return value;
 }
 void main() {
-	Vector<P> keep = [];
-	for (i64 i = 0; i < 300; i += 1) { keep.push(P(i)); }
 	Vector<string> said = [];
-	Lost(() => { keep.reserve(400); }).lose();
-	Runtime.collectCycles();
 	O o = O();
 	i64 k = 3;
-	Lost(() => { said.push("acts"); %s said.push("done"); }).lose();
-	for (i64 i = 0; i < 300; i += 1) { P one = keep[i]; }
+	Last.one = Last(() => { said.push("acts"); %s said.push("done"); });
 	try { %s } catch (Error e) { Console.print(e.message()); }
 	Console.print(o.list.length > 0 ? f"{o.list[0].n} {o.list[0].p.id}" : "none");
 	Console.print(string.join(said, " "));
@@ -238,14 +237,15 @@ void main() {
 }
 """, ["array 7", "values 9", "box 6"])
 
-    def test_the_cycle_collector_can_run_while_an_element_changes(self):
-        """It starts where an object is made, and ends one whose destructor clears or replaces the list."""
+    def test_a_destructor_can_run_while_an_element_changes(self):
+        """It clears or replaces the list where the new value or the method ends its object. Where a function value is made,
+        nothing else runs."""
         for act, change, expected in (
                 ("o.list.clear();", "o.list[0].run = () => k;", None),
                 ("o.list = [];", "o.list[0].run = () => k;", None),
                 ("o.list.clear();", "o.list[0].make(9);", ["9 9", "acts"]),
                 ("o.list = [];", "o.list[0].make(9);", ["none", "acts done"]),
-                ("o.list.clear();", "o.list[0].p = P(5);", ["index 0 out of range for length 0", "none", "acts done"])):
+                ("o.list.clear();", "o.list[0].p = after(P(5));", ["index 0 out of range for length 0", "none", "acts done"])):
             with self.subTest(act=act, change=change):
                 self.prints(LOST % (act, change), expected or ["1 0", ""])
 

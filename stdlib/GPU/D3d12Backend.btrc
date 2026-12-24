@@ -366,9 +366,8 @@ public class D3d12GpuBackend implements IGpuBackend {
 		} catch (IError ignored) {}
 	}
 
-	/// Creates a swapchain for `nativeSurfaceHandle`, an `HWND`, or offscreen textures when it is zero.
-	public IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle) {
-		return D3d12Swapchain(D3d12SwapchainState.open(self.live(), self.table, desc, nativeSurfaceHandle));
+	public IGpuSwapchain createSwapchain(SwapchainDesc desc, GpuWindow? window) {
+		return D3d12Swapchain(D3d12SwapchainState.open(self.live(), self.table, desc, windowAddress(window, GpuWindowKind.Win32)));
 	}
 
 	/// The submission also puts the back buffer of `frame` in the state for presenting, so `present` has nothing left

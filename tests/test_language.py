@@ -6,6 +6,8 @@ From the repository root:
     nix develop -c python3 -B -m unittest discover -s tests
 """
 
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -84,6 +86,20 @@ class Case(unittest.TestCase):
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(workspace.output(result), expected)
         return workspace
+
+    def leaves(self, expected: list[str], *lines: str, printed: list[str] = (), before: str = "", corpus: str = "Gallery",
+               **modules: str) -> None:
+        """Builds a program for debugging and checks which objects it leaves that keep each other: for each kind of ring one
+        line that names it and one that says what ends it. Without any, the program ends like every other."""
+        workspace = self.program(lines, before, corpus, modules)
+        result = workspace.build(profile="debug")
+        self.assertEqual(result.diagnostics, [])
+        ran = subprocess.run([result.executable], capture_output=True, text=True, timeout=60,
+                             env={**os.environ, "BTRC_REPORT": "fail"})
+        headline, *said = [line.strip() for line in ran.stderr.splitlines()] or [""]
+        self.assertEqual((ran.stdout.splitlines(), said, headline, ran.returncode), (
+            [*printed], expected, "btrc: these objects are never freed, because they keep each other:" if expected else "",
+            1 if expected else 0))
 
     def reports(self, expected: str, *lines: str, before: str = GEOMETRY, corpus: str = "Hello", **modules: str) -> None:
         """Builds a program whose `main` has these lines, after `before`, and checks the one error

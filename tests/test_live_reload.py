@@ -37,7 +37,7 @@ class LiveReload(unittest.TestCase):
         ws = Workspace(self, "Gallery")
         for name, code in {"LiveMod": first, **others}.items():
             ws.write(f"{name}.btrc", code)
-        ws.main(*lines, before="import Gallery.LiveMod;\nimport Library.Core.Runtime;\n\n")
+        ws.main(*lines, before="import Gallery.LiveMod;\nimport Library.Core.Memory.Runtime;\n\n")
         session = live.LiveSession(ws.package, ws.store, ws.language)
         self.addCleanup(session.stop)
         self.assertEqual(session.start(), [])

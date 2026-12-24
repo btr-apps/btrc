@@ -1,5 +1,6 @@
 //! X509: strict RFC 5280 X.509 v3 certificate parser, extension validation, and OpenSSL `TRUSTED CERTIFICATE` support.
 
+import Library.Core.Bytes.ByteReader;
 import Library.Core.Set;
 import Library.Crypto.Asn1;
 import Library.Crypto.ConstantTime;
@@ -324,10 +325,11 @@ public class X509Certificate {
 
 	/// Parses an OpenSSL `TRUSTED CERTIFICATE` DER payload (`Certificate || optional X509_CERT_AUX`).
 	public static X509Certificate parseTrustedDer(MemoryRange<u8> der, bool forTrustAnchor = false) {
-		var (element, end) = Asn1.parseAt(der, 0);
+		ByteReader reader = Asn1.readerOf(der);
+		Asn1Element element = Asn1.read(reader, 0);
 		X509Certificate certificate = X509Certificate(element, element.raw, forTrustAnchor);
-		if (end < der.length) {
-			certificate.readTrust(der.sliceFrom(end));
+		if (!reader.isEOF) {
+			certificate.readTrust(reader.readBytes(reader.remaining));
 		}
 		return certificate;
 	}

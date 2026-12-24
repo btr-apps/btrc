@@ -390,7 +390,7 @@ public class CudaGpuBackend implements IGpuBackend {
 		} catch (IError ignored) {}
 	}
 
-	public IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle) {
+	public IGpuSwapchain createSwapchain(SwapchainDesc desc, GpuWindow? window) {
 		throw computeOnly("swapchains");
 	}
 

@@ -61,7 +61,7 @@ bool regroupsSums();
 @reducible("a * b", precedence = 13) Mat4<f64> mat4MulMatF64(Mat4<f64> a, Mat4<f64> b) { f64x4x4(a * b[0], a * b[1], a * b[2], a * b[3]) }
 
 /// The functions of an `f32`, supplied by the prelude.
-@prelude(Library.Core.Math32.Math32)
+@prelude(Library.Core.Math.Math32.Math32)
 type Math32;
 
 // Numbers without their fraction, and the parts of a number. Host code has `Math.floor` and the others for `f64`.

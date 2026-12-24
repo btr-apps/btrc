@@ -2,7 +2,7 @@
 
 import Library.Audio.DSP.StereoSource;
 import Library.Audio.Devices.AudioBlock;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 
 /// Frames that a mono output is mixed in at a time.
 const i64 MONO_FRAMES = 256;
