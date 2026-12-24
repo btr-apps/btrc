@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import docs, formatter, ide, jobs, live, manifest
+from . import docs, formatter, ide, jobs, live
 from .build import LANGUAGE, build, executable_on_path
 from .reader import LanguageError
 from .run import BuildError
@@ -18,7 +18,7 @@ from .store import digest
 USAGE = """usage: btrc-build <command> <path...> [options]
 
 Commands:
-  build <pkg>       Build a package
+  build <pkg>       Build a package's program, or with --as KIND a library for C
   run <pkg>         Build and run a package
   check <pkg>       Type-check a package without C compilation or linking
   test <pkg> [arg]  Run the package's program with the arguments, then its fenced doc samples
@@ -33,14 +33,14 @@ Commands:
 """
 
 VAL_OPTS = {"--jobs": int, "--store": str, "--keep-days": float, "--language": str, "--target": str,
-            "--profile": str, "--out": str, "--interval": int, "--max-cycles": int}
+            "--profile": str, "--as": str, "--out": str, "--interval": int, "--max-cycles": int}
 
 TEST_SECONDS = 60
 
 
 def parse_args(arguments: list[str]) -> tuple[dict, list[str], list[str], list[str], str | None]:
     vals: dict = {"--jobs": os.cpu_count() or 1, "--store": os.path.expanduser("~/.cache/btrc/store"),
-                  "--keep-days": 30.0, "--language": LANGUAGE, "--target": "", "--profile": "",
+                  "--keep-days": 30.0, "--language": LANGUAGE, "--target": "", "--profile": "", "--as": "",
                   "--out": "", "--interval": 150, "--max-cycles": 0}
     flags: set[str] = set()
     deps: list[str] = []
@@ -70,11 +70,18 @@ def parse_args(arguments: list[str]) -> tuple[dict, list[str], list[str], list[s
     return vals, pos, deps, batches, None
 
 
-def built(pkg: str | Path, vals: dict, profile: str = "", check_only: bool = False):
-    """Builds `pkg` as the command line's options say, and prints what is wrong with it."""
+def built(pkg: str | Path, vals: dict, profile: str = "", check_only: bool = False, said: list | None = None):
+    """Builds `pkg` as the command line's options say, and prints what is wrong with it, unless that is what it `said`
+    the last time."""
+    if vals["--as"]:
+        base = {"language": str(Path(vals["--language"]).resolve()), "identity": "library"}
+        target = jobs.target_of({**base, "target": vals["--target"]}, lazy=True)
+        if not target.flags_of("name", vals["--as"]):
+            kinds = " or ".join(profile for stage, profile in target.stages if stage == "name")
+            raise BuildError("E0004", f"--as takes {kinds} for {target.name}, not '{vals['--as']}'")
     res = build(pkg, vals["--store"], vals["--jobs"], vals["--language"], vals["--keep-days"],
-                vals["--target"], profile or vals["--profile"], check_only=check_only)
-    for d in res.diagnostics:
+                vals["--target"], vals["--as"] or profile or vals["--profile"], check_only=check_only)
+    for d in res.diagnostics if res.diagnostics != said else ():
         print(d, file=sys.stderr)
     return res
 
@@ -119,18 +126,19 @@ def cmd_test(pkg: str, words: list[str], vals: dict, deps: dict[str, str]) -> in
     res = built(root, vals)
     if res.diagnostics:
         return 1
-    declared = manifest.package((root / manifest.MANIFEST).read_text(), manifest.MANIFEST, manifest.stdlib_packages())
-    uses = {name: root / path for name, path, _ in declared["uses"]}
+    workspace = ide.IdeWorkspace(root, vals["--store"], vals["--language"], vals["--target"])
+    table, roots = workspace.query(("table",)), workspace.prog.roots
+    name, uses = table["packages"][-1], {table["packages"][n]: roots[n] for n in table["uses"][-1]}
     if res.executable is None:
-        uses[declared["name"]] = root
+        uses[name] = root
     else:
         code = subprocess.run([res.executable, *words], timeout=TEST_SECONDS).returncode
         if code:
-            print(f"btrc-build: {declared['name']} failed: exit code {code}", file=sys.stderr)
+            print(f"btrc-build: {name} failed: exit code {code}", file=sys.stderr)
             return 1
     results = run_samples([root], vals, uses | deps)
     if res.executable is None and all(each["mode"] == "ignore" for each in results):
-        print(f"btrc-build: {declared['name']} has nothing to test: no program and no doc samples", file=sys.stderr)
+        print(f"btrc-build: {name} has nothing to test: no program and no doc samples", file=sys.stderr)
         return 1
     return int(not all(each["ok"] for each in results))
 
@@ -143,7 +151,7 @@ def cmd_bundle(pkg: str, vals: dict) -> int:
         return 1
     out_dir.mkdir(parents=True, exist_ok=True)
     artifacts: list[dict] = []
-    sources = [res.executable] if res.executable else list(res.outputs)
+    sources = [*filter(None, [res.executable]), *res.outputs]
     for src in sources:
         src_p = Path(src)
         data = src_p.read_bytes()
@@ -178,17 +186,13 @@ def cmd_debug(pkg: str, vals: dict, batches: list[str]) -> int:
 
 
 def cmd_watch(pkg: str, vals: dict) -> int:
-    root = Path(pkg).resolve()
-    loaded = jobs.language({"language": str(Path(vals["--language"]).resolve()), "identity": "watch"})
-    suffix = f".{loaded.name}"
-    last: dict[str, tuple[int, int]] | None = None
-    cycles, limit = 0, vals["--max-cycles"]
+    """Builds again and again. That takes a few milliseconds while no file that the last build read has changed."""
+    cycles, limit, said = 0, vals["--max-cycles"], None
     while True:
-        snap = live.snapshot_sources(root, suffix)
-        if snap != last:
-            last = snap
-            res = built(root, vals)
-            if not res.diagnostics and "--run" in vals["_flags"] and res.executable:
+        res = built(pkg, vals, said=said)
+        if not cycles or res.diagnostics != said or any(step.ran for step in res.steps):
+            said = res.diagnostics
+            if not said and "--run" in vals["_flags"] and res.executable:
                 subprocess.run([res.executable], timeout=60)
         cycles += 1
         if limit and cycles >= limit:
@@ -222,7 +226,10 @@ def dispatch_cmd(cmd: str, rest: list[str], vals: dict, deps: list[str], batches
         if "--trace" in vals["_flags"]:
             for s in res.steps:
                 print(f"{'ran   ' if s.ran else 'cached'}  {s.stage:<8} {s.name}")
-        if res.diagnostics:
+        if res.why:
+            print(f"btrc-build: this C compiler makes no program for {vals['--target'] or 'the target'}, only the C in "
+                  f"{os.path.dirname(res.outputs[0])}: {res.why}\nBTRC_CC names another compiler", file=sys.stderr)
+        if res.diagnostics or res.why:
             return 1
         if cmd == "run":
             if res.executable is None:

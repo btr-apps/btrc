@@ -1,4 +1,4 @@
-//! MlKernels: portable `@gpu(compute)` ML compute kernels targeting Metal, WGSL, SPIR-V, DXIL, and CUDA.
+//! MlKernels: portable `@gpu(compute)` ML compute kernels targeting Metal, WGSL, SPIR-V, DXIL, and PTX.
 
 import Library.ML.Activations;
 

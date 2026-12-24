@@ -2,8 +2,8 @@
 
 import Library.Core.Data.JSON;
 import Library.Core.Math.Random;
+import Library.Core.Time.Clock;
 import Library.Testing.Measure;
-import Library.Testing.PlatformBridge;
 import Library.Testing.QaSuite;
 import Library.Testing.QaTables;
 import Library.Testing.UiTelemetry;
@@ -366,7 +366,7 @@ public class UiMonkey {
 				f64 y0 = f64(rng.nextRange(0, hSpan));
 				f64 x1 = f64(rng.nextRange(0, wSpan));
 				f64 y1 = f64(rng.nextRange(0, hSpan));
-				i64 ts0 = platformMonotonicNanos();
+				i64 ts0 = Clock.monotonicNanos();
 				events.push(UiSyntheticEvent.PointerDown(x0, y0, ts0));
 				events.push(UiSyntheticEvent.PointerMove((x0 + x1) * 0.5, (y0 + y1) * 0.5, ts0 + 1));
 				events.push(UiSyntheticEvent.PointerUp(x1, y1, ts0 + 2));

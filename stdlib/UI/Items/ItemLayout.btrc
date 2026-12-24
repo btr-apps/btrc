@@ -1,0 +1,84 @@
+//! ItemLayout: how an items view places its items.
+
+import Library.Geometry.Rect;
+
+/// How many lines beyond each edge of the view have their items already, so a scroll shows no gap.
+const i64 SPARE_LINES = 2;
+
+/// How the items of a view are placed. All are equally large.
+public enum ItemLayout {
+/// Each on a line of its own, so many points high.
+Rows(f64 height),
+/// Square ones in as many columns as fit, each at least so many points wide. They get wider until the line is full.
+Grid(f64 least),
+/// Beside each other, so many points wide and as high as the view. The view scrolls sideways.
+Strip(f64 width) }
+
+/// Where each item is. It takes the same time for any number of items, and nothing is kept for one.
+struct ItemPlaces {
+	const i64 count;
+	const bool isSideways;
+	/// How many items are on a line, which goes across the direction of the scroll.
+	const i64 columns;
+	const Size cell;
+	const f64 gap;
+
+	private ItemPlaces(i64 count, bool isSideways, i64 columns, Size cell, f64 gap) {
+		self.count = count;
+		self.isSideways = isSideways;
+		self.columns = columns;
+		self.cell = cell;
+		self.gap = gap;
+	}
+
+	/// Places `count` items in a view of size `view`.
+	static ItemPlaces of(ItemLayout layout, i64 count, Size view, f64 gap) {
+		i64 placed = view.isEmpty ? 0 : count;
+		switch (layout) {
+			case ItemLayout.Rows(height):
+				return ItemPlaces(placed, false, 1, Size(view.width, ItemPlaces.checked(height)), gap);
+			case ItemLayout.Grid(least):
+				i64 columns = Math.max(1, i64((view.width + gap) / (ItemPlaces.checked(least) + gap)));
+				f64 side = Math.max(1.0, (view.width - gap * f64(columns - 1)) / f64(columns));
+				return ItemPlaces(placed, false, columns, Size(side, side), gap);
+			case ItemLayout.Strip(width):
+				return ItemPlaces(placed, true, 1, Size(ItemPlaces.checked(width), view.height), gap);
+		}
+	}
+
+	private static f64 checked(f64 points) {
+		if (!Math.isFinite(points) || points <= 0.0) {
+			throw InvalidArgumentError(f"the items of a view can't be {points} points large");
+		}
+		return points;
+	}
+
+	/// From the start of one line to the start of the next one.
+	private f64 step { get => (self.isSideways ? self.cell.width : self.cell.height) + self.gap; }
+
+	private i64 lines { get => (self.count + self.columns - 1) / self.columns; }
+
+	/// How long all lines are together.
+	f64 length { get => Math.max(0.0, f64(self.lines) * self.step - self.gap); }
+
+	/// Where the item at `index` is in the content.
+	Rect at(i64 index) {
+		f64 along = f64(index / self.columns) * self.step;
+		f64 across = f64(index % self.columns) * (self.cell.width + self.gap);
+		return Rect(self.isSideways ? along : across, self.isSideways ? 0.0 : along, self.cell.width, self.cell.height);
+	}
+
+	/// The items that are seen when the view shows `shown` points from `from` on, with those on the spare lines: the first
+	/// one, and the one after the last.
+	(i64, i64) seen(f64 from, f64 shown) {
+		i64 first = i64(from / self.step) - SPARE_LINES;
+		i64 end = i64(Math.ceil((from + shown) / self.step)) + SPARE_LINES;
+		return (Math.clamp(first * self.columns, 0, self.count), Math.clamp(end * self.columns, 0, self.count));
+	}
+
+	/// How many items `seen` can return, wherever the view is scrolled to.
+	i64 mostSeen(f64 shown) {
+		i64 lines = i64(Math.ceil(shown / self.step)) + 1 + 2 * SPARE_LINES;
+		return Math.min(self.count, lines * self.columns);
+	}
+}

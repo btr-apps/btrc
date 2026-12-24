@@ -153,19 +153,15 @@ class GHASH {
 		self.low = nextLow;
 	}
 
-	/// Hashes `length` bytes of `data` from `at` on, with zeros up to the end of the last block.
-	void updateRange(GHASHKey key, MemoryRange<u8> data, i64 at, i64 length) {
-		if (at < 0 || length < 0 || at > data.length - length) {
-			throw InvalidArgumentError("GHASH data is outside its buffer");
-		}
-		i64 end = at + length;
-		i64 pos = at;
-		while (pos <= end - 16) {
+	/// Hashes `data`, with zeros up to the end of the last block.
+	void update(GHASHKey key, MemoryRange<u8> data) {
+		i64 pos = 0;
+		while (pos <= data.length - 16) {
 			// What was hashed before goes into the first block.
 			u64 high = self.high;
 			u64 low = self.low;
 			i64 count = 0;
-			while (count < GHASH_LANES && pos <= end - 16) {
+			while (count < GHASH_LANES && pos <= data.length - 16) {
 				self.setFactor(count, high ^ Bytes.readU64BE(data, pos), low ^ Bytes.readU64BE(data, pos + 8));
 				high = 0;
 				low = 0;
@@ -176,10 +172,10 @@ class GHASH {
 			self.high = nextHigh;
 			self.low = nextLow;
 		}
-		if (pos < end) {
+		if (pos < data.length) {
 			u64[2] last = [0, 0];
-			for (i64 i = 0; pos + i < end; i += 1) {
-				last[(i >> 3) & 1] |= u64(data[pos + i]) << u64((7 - (i & 7)) * 8);
+			for (i64 i = pos; i < data.length; i += 1) {
+				last[(i >> 3) & 1] |= u64(data[i]) << u64((7 - (i & 7)) * 8);
 			}
 			self.updateBlock(key, last[0], last[1]);
 		}

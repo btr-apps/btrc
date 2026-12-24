@@ -104,9 +104,9 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
             self.assertIn("-DBTRC_GRAND_B=1", tb.flags_for(""))
             self.assertIn("-O1", tb.flags_for(""))
             self.assertNotIn("-O0", tb.flags_for(""))
-            self.assertEqual(tb.link_flags_for(""), ["-lm", "-lc"])
+            self.assertEqual(tb.flags_of("link", ""), ["-lm", "-lc"])
             self.assertIsNotNone(tb.flags_for("linkonly"))
-            self.assertEqual(tb.link_flags_for("linkonly"), ["-lm", "-lc", "-lc"])
+            self.assertEqual(tb.flags_of("link", "linkonly"), ["-lm", "-lc", "-lc"])
             self.assertTrue(templates.load(loaded, "part_parent").partial)
             self.assertFalse(templates.load(loaded, "part_child").partial)
 
@@ -123,7 +123,7 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
             ('@extends(no_such)\ntarget bad1;\n', "extends unknown target 'no_such'"),
             ('@extends(bad2)\ntarget bad2;\n', "cyclic @extends chain"),
             ('@extends("c")\ntarget bad3;\n', "names one parent target"),
-            ('@extends(c)\n@flags("-O1", stage = bogus)\ntarget bad4;\n', "`stage` must be `compile` or `link`"),
+            ('@extends(c)\n@flags("-O1", stage = bogus)\ntarget bad4;\n', "`stage` must be one of compile, link, "),
             ('@extends(c)\n@flags("-lm", stage = link, lines)\ntarget bad5;\n', "`lines` is only valid for `stage = compile`"),
             ('@extends(c)\n@flags()\ntarget bad6;\n', "needs at least one flag or `replace`"),
             ('@extends(c)\n@probe("int main(void){return 0;}", extension = 42)\ntarget bad7;\n',

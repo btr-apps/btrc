@@ -273,7 +273,7 @@ class Writer(Control):
             joined = "".join(slot.separator + t for t in items) if slot.prefix else slot.separator.join(items)
             return joined or slot.empty, 0, ""
         if slot.name in feature.generics or "<" in slot.name:
-            return self.type(core.resolve(slot.name)[1], slot.named), 0, ""
+            return self.type_helper(slot.named, core.resolve(slot.name)[1]), 0, ""
         index = feature.by_name.get(slot.name)
         if index is None:
             if (lv := layout.slot_value(self, core, slot)) is not None:

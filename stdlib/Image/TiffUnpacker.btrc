@@ -1,6 +1,6 @@
 //! TiffUnpacker: undoes the compression of a TIFF's strips and tiles.
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.{BitStream, Bytes};
 import Library.Core.Compression.{CompressionError, Inflater};
 import Library.Image.{DecodedRows, TiffTables};
 
@@ -207,20 +207,12 @@ class TiffUnpacker {
 		i64 lastStart = 0;
 		i64 lastLength = 0;
 		i64 done = 0;
-		u64 buffer = 0;
-		i64 held = 0;
-		i64 pos = 0;
+		BitReader bits = BitReader(data);
 		while (done < most) {
-			while (held < width) {
-				if (pos >= data.length) {
-					return done;
-				}
-				buffer = ((buffer & 0xFFFFFFFFFFFF) << 8) | u64(data[pos]);
-				pos += 1;
-				held += 8;
+			if (bits.bitsRemaining < width) {
+				return done;
 			}
-			held -= width;
-			i64 code = i64((buffer >> u64(held)) & ((u64(1) << u64(width)) - 1));
+			i64 code = i64(bits.readBitsMSB(width));
 			if (code == LZW_END) {
 				return done;
 			}

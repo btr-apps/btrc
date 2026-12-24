@@ -468,15 +468,22 @@ class Program(Embedded, Stages):
                    if any(entry for _, _, entry in declarations)]
         if len(entries) > 1:
             return {"executable": None, "outputs": [], "diagnostics": [self.entry_error(entries)]}
-        cross = any(found and found.get("cross") for found in objects)
-        if (not (entries or cross) or any(diagnostics) or extra_diags
+        cross = next((found["cross"] for found in objects if found and "cross" in found), "")
+        library = self.target.flags_of("name", self.profile)
+        if library and entries:
+            extra_diags.append(["", 0, 0, "E0113", f"a library has no {self.entry}, and {entries[0]} has one"])
+        if (not (entries or cross or library) or any(diagnostics) or extra_diags
                 or any(package["diagnostics"] for package in [table, *packages])):
             return {"executable": None, "outputs": [], "diagnostics": extra_diags}
         if cross:
             return {"executable": None, "outputs": [f["path"] for f in objects if f and f.get("path")],
-                    "diagnostics": []}
-        exe = yield from self.link(packages[-1]["name"], [f for f in objects if f], compiler)
-        return {"executable": exe, "outputs": [], "diagnostics": []}
+                    "diagnostics": [], "why": cross}
+        if library:
+            objects += yield [("runtime object",)]
+        made, beside = yield from self.link(packages[-1]["name"], [f for f in objects if f], compiler)
+        if library:
+            return {"executable": None, "outputs": [made, *(yield [("header",)]), *beside], "diagnostics": []}
+        return {"executable": made, "outputs": beside, "diagnostics": []}
 
     def build(self):
         packages = yield [("package", root) for root in self.roots]
@@ -490,4 +497,5 @@ class Program(Embedded, Stages):
         found = list(dict.fromkeys(tuple(d) for d in found))
         found.sort(key=lambda diagnostic: (diagnostic[0], diagnostic[1], diagnostic[2], diagnostic[3]))
         return {"diagnostics": [describe(*diagnostic) for diagnostic in found],
-                "executable": answers[-1]["executable"], "outputs": answers[-1].get("outputs", [])}
+                "executable": answers[-1]["executable"], "outputs": answers[-1].get("outputs", []),
+                "why": answers[-1].get("why", "")}
