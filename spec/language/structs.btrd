@@ -234,6 +234,21 @@ MemoryRange<T> memoryRangeOfValue<T, N : Number>(FixedArray<T, N> array);
 @native @irreducible("@arrayStart(array)")
 Address<T> arrayStart<T, N : Number>(@lvalue FixedArray<T, N> array);
 
+/// Fills a variable or a field with zeros: a key or another secret, such as an array in an object. No C compiler leaves it
+/// out, also where nothing reads the memory again. It allocates nothing and raises nothing, so a destructor can use it:
+///
+///     ~Cipher() {
+///         @wipe(self.state);
+///     }
+///
+/// `MemoryRange.wipe()` does it for memory that has a range.
+@irreducible("@wipe(place)")
+void wipe<T : bitwise>(@lvalue T place);
+
+/// The same for `length` bytes at an address.
+@native @irreducible("@wipeBytes(start, length)")
+void wipeBytes(Address<u8> start, i64 length);
+
 /// What keeps an array for its ranges, supplied by the prelude.
 @prelude(Library.Core.MemoryRange.ArrayPin)
 type ArrayPin<T>;
