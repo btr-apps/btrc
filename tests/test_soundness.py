@@ -82,6 +82,67 @@ class Soundness(Case):
             self.assertIn("forbids 'blocks'", found)
             self.assertIn(f"via Holder.drop > {type.partition('<')[0]}", found)
 
+    # An error on its way out while a release runs a destructor
+
+    def test_a_destructor_leaves_the_error_that_is_on_its_way_out_alone(self):
+        before = """
+        void mayThrow(bool really) { if (really) { throw StateError("inner"); } }
+        @noThrow void quietly() { try { mayThrow(false); } catch (IError e) { Console.print("wrong catch"); } }
+        class Held {
+            public string how;
+            public Held(string how) { self.how = how; }
+            public ~Held() {
+                if (self.how == "call") { quietly(); return; }
+                try {
+                    mayThrow(false);
+                    if (self.how == "return") { return; }
+                    mayThrow(self.how == "throw");
+                } catch (IError e) {
+                    Console.print(self.how == "throw" ? "its own" : "wrong catch");
+                } finally { Console.print(self.how); }
+            }
+            public i64 size() { return 1; }
+        }
+        class Outer {
+            public Held held;
+            public Outer(Held held) { self.held = held; }
+            public ~Outer() { try { mayThrow(true); } catch (IError e) { Console.print("outer's own"); } }
+        }
+        void fail() { throw StateError("outer"); }
+        i64 failing(i64 n) { throw StateError("outer"); }
+        void local(string how) { Held held = Held(how); fail(); }
+        void owner() { Outer outer = Outer(Held("field")); fail(); }
+        void list() { Vector<Held> all = [Held("a"), Held("b")]; fail(); }
+        void closure() { Held held = Held("captured"); Function<i64()> size = () => held.size(); fail(); }
+        void temporary() { i64 n = failing(Held("temporary").size()); }
+        void task() { Task<Held> made = spawn(() => Held("result")); fail(); }
+        void handler() { try { fail(); } catch (IError e) { Held held = Held("handler"); throw e; } }
+        i64 returns() { try { Held held = Held("body"); return failing(1); } finally { Held held = Held("after"); } }
+        void tried(Function<void()> work) {
+            try { work(); Console.print("returned"); } catch (IError e) { Console.print(e.message()); }
+        }
+        """
+        self.prints(["x", "outer", "return", "outer", "its own", "throw", "outer", "outer"],
+                    'tried(() => { local("x"); });', 'tried(() => { local("return"); });',
+                    'tried(() => { local("throw"); });', 'tried(() => { local("call"); });', before=before)
+        self.prints(["outer's own", "field", "outer", "a", "b", "outer", "captured", "outer",
+                     "temporary", "outer", "result", "outer", "handler", "outer",
+                     "body", "after", "outer"],
+                    "tried(owner);", "tried(list);", "tried(closure);", "tried(temporary);", "tried(task);",
+                    "tried(handler);", "tried(() => { returns(); });", before=before)
+
+    def test_a_destructor_cannot_let_an_error_out(self):
+        found = self.reports_code("E0136", "Loose();", before="""
+        class Loose { public ~Loose() { throw StateError("out"); } }
+        """)
+        self.assertIn("forbidden here (throws)", found)
+
+    def test_a_destructor_that_calls_nothing_pays_nothing_for_errors(self):
+        workspace = self.prints(["1"], "Count();", "Console.print(Count.ended);", before="""
+        class Count { public static i64 ended = 0; public Count() {} public ~Count() { Count.ended += 1; } }
+        """)
+        self.assertNotIn("Count__destroy____body__", workspace.c("Gallery.Program"))
+
     # The depth of what is released
 
     @unittest.expectedFailure  # signal 11: each object's release calls the next one's

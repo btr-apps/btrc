@@ -83,15 +83,18 @@ def ended(types: Types, node: Core) -> Iterator[Core | Local]:
                         yield made
 
 
+def runs_functions(node: Core) -> bool:
+    """Whether a node calls a function that the program or a package has code for."""
+    return node.feature.callable == "apply" or any(calls(parameter) and isinstance(value, dict) and "names" not in value
+                                                   for parameter, value in zip(node.feature.parameters, node.values))
+
+
 def may_release(types: Types, borrowed: frozenset[Local], body) -> bool:
     """Whether running `body` can release anything, in it or in what it calls."""
     def one(node: Core) -> bool:
-        called = [value for parameter, value in zip(node.feature.parameters, node.values)
-                  if calls(parameter) and isinstance(value, dict)]
-        ends = any("names" not in function for function in called) or (
-            called and (node.type is None or types[node.type].void) and any(
-                counted(types, each) for each in node.types.values() if isinstance(each, str)))
-        return ends or node.feature.callable == "apply" or is_weak_expr(types, node) or any(
+        ends = any(map(calls, node.feature.parameters)) and (node.type is None or types[node.type].void) and any(
+            counted(types, each) for each in node.types.values() if isinstance(each, str))
+        return ends or runs_functions(node) or is_weak_expr(types, node) or any(
             counted(types, each.type) or (isinstance(each, Local) and each.boxed)
             for each in ended(types, node) if each not in borrowed)
 

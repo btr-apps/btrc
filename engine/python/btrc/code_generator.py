@@ -23,7 +23,7 @@ from .inference import Core
 from .lexer import unescape
 from .loader import HELPER, TYPE, VALUE, Type
 from .reader import LanguageError, Parameter
-from .releases import calls, is_weak_expr, owns
+from .releases import calls, is_weak_expr, owns, runs_functions
 from .symbol_table import CheckError, Local, Types
 from .templates import Slot, Target
 from .unwind import Control
@@ -171,6 +171,8 @@ class Writer(Control):
             return lit, 0, ""
         emit = self.target.emit(core, self.types)
         template = emit.named.get(self.profile_tpl, emit.template) if self.profile_tpl else emit.template
+        if "calling" in emit.named and any(map(runs_functions, flow_analysis.every(core))):
+            template = emit.named["calling"]
         cleanup = emit.named.get("cleanup") if core.feature.exits else None
         self.includes.update(emit.includes)
         if core.feature.contract:
