@@ -517,7 +517,7 @@ public class ExifReader {
 	/// Parses a raw TIFF (`II`/`MM`) or JPEG APP1 (`Exif\0\0`) buffer into an `ExifDocument`. An entry or a directory that is
 	/// damaged is left out, and `ExifDocument.problems` names it. It's an error if nothing is left.
 	public static ExifDocument parse(MemoryRange<u8> bytes) {
-		MemoryRange<u8> tiff = jpegHasExifPrefix(bytes, 0, bytes.length) ? bytes.sliceFrom(6) : bytes;
+		MemoryRange<u8> tiff = jpegHasExifPrefix(bytes) ? bytes.sliceFrom(6) : bytes;
 		return ExifDirectories(tiff).read();
 	}
 
@@ -542,7 +542,7 @@ public class ExifReader {
 		if (orientation < 1 || orientation > 8) {
 			throw InvalidArgumentError("an EXIF orientation is 1 to 8");
 		}
-		i64 start = jpegHasExifPrefix(bytes, 0, bytes.length) ? 6 : 0;
+		i64 start = jpegHasExifPrefix(bytes) ? 6 : 0;
 		try {
 			ExifDirectories directories = ExifDirectories(bytes.sliceFrom(start));
 			directories.read();
@@ -595,10 +595,9 @@ public class ExifReader {
 			if (segLen < 2 || pos + segLen > jpegBytes.length) {
 				throw FormatError("EXIF: JPEG segment length out of bounds");
 			}
-			i64 payloadStart = pos + 2;
-			i64 payloadLen = segLen - 2;
-			if (marker == JPEG_APP1 && jpegHasExifPrefix(jpegBytes, payloadStart, payloadLen)) {
-				return ExifReader.parse(jpegBytes.slice(payloadStart, payloadLen));
+			MemoryRange<u8> payload = jpegBytes.slice(pos + 2, segLen - 2);
+			if (marker == JPEG_APP1 && jpegHasExifPrefix(payload)) {
+				return ExifReader.parse(payload);
 			}
 			pos += segLen;
 		}
