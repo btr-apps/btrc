@@ -120,8 +120,8 @@ NOT_HERE = {
 
 # The packages of system functions, where each one has to be in a list, and the words that a waiting function of a framework has.
 SYSTEM = ("Interop", "System", "Net", "Crypto")
-SOUNDS_LIKE_WAITING = re.compile(r"wait|sync|modal|sleep|join|block|open|connect|accept|recv|send(?!Action)|flush|idle|acquire|present|"
-                                 r"drain|poll|drawable$|compile(?!Options)|library(?!\.)|PipelineState(?=With)|Pipelines$|readPipe|writePipe", re.I)
+SOUNDS_LIKE_WAITING = re.compile(r"wait|sync|modal|sleep|join|block|open|connect|accept|recv|send(?!Action)|flush|idle|acquire|"
+                                 r"present|drain|poll|drawable$|compile(?!Options)|library(?!\.)|PipelineState(?=With)|Pipelines$|readPipe|writePipe", re.I)
 SOUNDS_ONLY = """
     vkCreateDescriptorPool snd_pcm_nonblock pw_proxy_sync cuMemcpyAsync vkGetPhysicalDeviceSurfacePresentModesKHR
     MTLCommandBuffer.presentDrawable: CAMetalLayer.setDisplaySyncEnabled: CAMetalLayer.setAllowsNextDrawableTimeout:
@@ -141,7 +141,8 @@ def manifests() -> list[Path]:
 
 def functions(binding: dict) -> list[str]:
     """The functions among a binding's symbols. The others are constants."""
-    constant = re.compile(r"[A-Z][A-Z0-9_]*|k[A-Z]\w+|[A-Z]+_[A-Z0-9_]+|(_SC|SYS)_\w+|(e|AudioCategory_|AVAudio\w+Option|AVAudio\w+Permission)[A-Z]\w+"
+    constant = re.compile(r"[A-Z][A-Z0-9_]*|k[A-Z]\w+|[A-Z]+_[A-Z0-9_]+|(_SC|SYS)_\w+"
+                          r"|(e|AudioCategory_|AVAudio\w+Option|AVAudio\w+Permission)[A-Z]\w+"
                           r"|(File|JobObject)\w+Info(rmation|Ex)?|GetFileExInfoStandard")
     return [name for name in binding.get("symbols", ()) if not constant.fullmatch(name)]
 
@@ -155,7 +156,8 @@ def bindings(path: Path) -> list[dict]:
 
 
 def marks(binding: dict) -> dict[str, str]:
-    return {name: said["blocking"] for name, said in binding.get("overrides", {}).items() if isinstance(said, dict) and "blocking" in said}
+    overrides = binding.get("overrides", {})
+    return {name: said["blocking"] for name, said in overrides.items() if isinstance(said, dict) and "blocking" in said}
 
 
 def write(path: Path) -> int:
@@ -178,7 +180,8 @@ def write(path: Path) -> int:
             elif inline.search(body):
                 body = inline.sub(lambda at, kind=kind: f'{at[0]}blocking = "{kind}", ', body, count=1)
             elif f"[native.bindings.overrides.{key}." in body:
-                body = body.replace(f"[native.bindings.overrides.{key}.", f'{head}blocking = "{kind}"\n[native.bindings.overrides.{key}.', 1)
+                below = f"[native.bindings.overrides.{key}."
+                body = body.replace(below, f'{head}blocking = "{kind}"\n{below}', 1)
             else:
                 lines.append(f'{key}.blocking = "{kind}"\n')
         table = "[native.bindings.overrides]\n"

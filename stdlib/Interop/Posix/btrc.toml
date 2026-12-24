@@ -41,24 +41,7 @@ symbols = [
 	"STDIN_FILENO", "STDOUT_FILENO", "STDERR_FILENO",
 ]
 
-[native.bindings.overrides]
-read.blocking = "io"
-write.blocking = "io"
-pread.blocking = "io"
-pwrite.blocking = "io"
-fsync.blocking = "io"
-ftruncate.blocking = "io"
-unlink.blocking = "io"
-rmdir.blocking = "io"
-symlink.blocking = "io"
-readlink.blocking = "io"
-chdir.blocking = "io"
-mkdir.blocking = "io"
-chmod.blocking = "io"
-waitid.blocking = "threadWait"
-
 [native.bindings.overrides.open]
-blocking = "io"
 variadic = ["mode_t"]
 
 # Nothing can be done about an error here: the descriptor is gone either way. `fsync` before it reports what matters.
@@ -74,17 +57,14 @@ result = "text"
 status = "nullErrno"
 
 [native.bindings.overrides.opendir]
-blocking = "io"
 status = "nullErrno"
 [native.bindings.overrides.fdopendir]
 status = "nullErrno"
 
 [native.bindings.overrides.readdir]
-blocking = "io"
 status = "endErrno"
 
 [native.bindings.overrides.posix_spawn]
-blocking = "spawn"
 status = "nonZero"
 [native.bindings.overrides.posix_spawn.parameters]
 arg0 = "out"
@@ -92,7 +72,6 @@ arg2 = "nullable"
 arg3 = "nullable"
 
 [native.bindings.overrides.posix_spawnp]
-blocking = "spawn"
 status = "nonZero"
 [native.bindings.overrides.posix_spawnp.parameters]
 arg0 = "out"
@@ -103,7 +82,6 @@ arg3 = "nullable"
 [native.bindings.overrides.lseek]
 status = "errno"
 [native.bindings.overrides.waitpid]
-blocking = "threadWait"
 status = "errno"
 parameters = { arg1 = "out" }
 # It fails only for a clock that the system doesn't have, and every system has the ones that are asked for.
@@ -111,13 +89,9 @@ parameters = { arg1 = "out" }
 status = "none"
 realtime = true
 parameters = { arg1 = "out" }
-[native.bindings.overrides.nanosleep]
-blocking = "threadWait"
 [native.bindings.overrides.nanosleep.parameters]
 arg1 = "null"
 
-[native.bindings.overrides.poll]
-blocking = "io"
 [native.bindings.overrides.poll.parameters]
 arg0 = "nullable"
 
@@ -193,24 +167,14 @@ conventions = "posix"
 sdk-header = ["sys/stat.h", "sys/param.h", "sys/mount.h"]
 symbols = ["stat", "lstat", "fstat", "fstatat", "statfs"]
 
-[native.bindings.overrides.stat]
-blocking = "io"
 [native.bindings.overrides.stat.parameters]
 arg1 = "out"
-[native.bindings.overrides.lstat]
-blocking = "io"
 [native.bindings.overrides.lstat.parameters]
 arg1 = "out"
-[native.bindings.overrides.fstat]
-blocking = "io"
 [native.bindings.overrides.fstat.parameters]
 arg1 = "out"
-[native.bindings.overrides.fstatat]
-blocking = "io"
 [native.bindings.overrides.fstatat.parameters]
 arg2 = "out"
-[native.bindings.overrides.statfs]
-blocking = "io"
 [native.bindings.overrides.statfs.parameters]
 arg1 = "out"
 
@@ -246,24 +210,14 @@ conventions = "posix"
 sdk-header = ["sys/stat.h", "sys/vfs.h"]
 symbols = ["stat", "lstat", "fstat", "fstatat", "statfs"]
 
-[native.bindings.overrides.stat]
-blocking = "io"
 [native.bindings.overrides.stat.parameters]
 arg1 = "out"
-[native.bindings.overrides.lstat]
-blocking = "io"
 [native.bindings.overrides.lstat.parameters]
 arg1 = "out"
-[native.bindings.overrides.fstat]
-blocking = "io"
 [native.bindings.overrides.fstat.parameters]
 arg1 = "out"
-[native.bindings.overrides.fstatat]
-blocking = "io"
 [native.bindings.overrides.fstatat.parameters]
 arg2 = "out"
-[native.bindings.overrides.statfs]
-blocking = "io"
 [native.bindings.overrides.statfs.parameters]
 arg1 = "out"
 
