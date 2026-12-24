@@ -1,6 +1,6 @@
 //! TiffWriter: writes a TIFF from rows that arrive a few at a time.
 
-import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Core.Bytes.{Bytes, ByteWriter};
 import Library.Core.Compression.Zlib;
 import Library.Image.{ColorProfile, ColorSpace, Image, PixelFormat, TiffTables};
 
@@ -34,7 +34,7 @@ public class TiffWriter {
 	MemoryRange<u8> strip = MemoryRange.allocate<u8>(0);
 	i64 stripRows = 0;
 	/// What was written and not yet returned, and the position in the file after it.
-	ByteBuffer out = ByteBuffer();
+	ByteWriter out = ByteWriter();
 	i64 position = 0;
 	i64 directoryAt = 0;
 	Vector<i64> offsets = Vector<i64>();
@@ -61,7 +61,7 @@ public class TiffWriter {
 	/// The first 8 bytes of the file. They are right once it is finished.
 	public MemoryRange<u8> header { get {
 		// Low byte first, version 42, and the directory's position.
-		ByteBuffer out = ByteBuffer(8);
+		ByteWriter out = ByteWriter(8);
 		out.writeString("II");
 		out.writeU16LE(42);
 		out.writeU32LE(u32(self.directoryAt));
@@ -144,8 +144,8 @@ public class TiffWriter {
 				}
 			} else if (size == 2) {
 				for (i64 i = 0; i < self.rowBytes; i += 2) {
-					i32 before = i >= channels * 2 ? i32(CodecOps.readU16LE(pixels, start + i - channels * 2)) : 0;
-					CodecOps.writeU16LE(out, start + i, u16((i32(CodecOps.readU16LE(pixels, start + i)) - before) & 0xFFFF));
+					i32 before = i >= channels * 2 ? i32(Bytes.readU16LE(pixels, start + i - channels * 2)) : 0;
+					Bytes.writeU16LE(out, start + i, u16((i32(Bytes.readU16LE(pixels, start + i)) - before) & 0xFFFF));
 				}
 			} else {
 				for (i64 i = 0; i < self.rowBytes; i += 1) {
@@ -206,8 +206,8 @@ public class TiffWriter {
 
 /// A TIFF's directory being built: tags in rising order, and after them the values that are longer than 4 bytes.
 class TiffDirectory {
-	ByteBuffer entries = ByteBuffer();
-	ByteBuffer data = ByteBuffer();
+	ByteWriter entries = ByteWriter();
+	ByteWriter data = ByteWriter();
 	Vector<i64> pointers = Vector<i64>();
 	i64 count = 0;
 
@@ -223,7 +223,7 @@ class TiffDirectory {
 
 	/// Adds numbers as type 3 (16 bits), 4 (32 bits) or 5 (pairs of 32 bits).
 	void add(TiffTag tag, u16 type, Vector<i64> values) {
-		ByteBuffer content = ByteBuffer();
+		ByteWriter content = ByteWriter();
 		for v in values {
 			if (type == 3) {
 				content.writeU16LE(u16(v));
@@ -263,9 +263,9 @@ class TiffDirectory {
 		MemoryRange<u8> entries = self.entries.toMemoryRange();
 		i64 dataStart = at + 2 + entries.length + 4;
 		for pointer in self.pointers {
-			CodecOps.writeU32LE(entries, pointer, u32(dataStart + i64(CodecOps.readU32LE(entries, pointer))));
+			Bytes.writeU32LE(entries, pointer, u32(dataStart + i64(Bytes.readU32LE(entries, pointer))));
 		}
-		ByteBuffer out = ByteBuffer(6 + entries.length + self.data.length);
+		ByteWriter out = ByteWriter(6 + entries.length + self.data.length);
 		out.writeU16LE(u16(self.count));
 		out.writeBytes(entries);
 		out.writeU32LE(0);

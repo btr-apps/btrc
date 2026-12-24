@@ -1,6 +1,6 @@
 //! PngRows: the rows of a PNG's image data, decompressed one at a time and without their filters.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.Core.Compression.{CompressionError, Inflater};
 import Library.Image.{ColorSpace, PixelFormat, PngChunks};
 
@@ -125,12 +125,12 @@ class PngRows {
 		if (step < PNG_LEAST_WORD_STEP || count < PNG_WORD_BYTES) {
 			return at;
 		}
-		u64 left = CodecOps.readU64LE(out, to);
+		u64 left = Bytes.readU64LE(out, to);
 		while (at <= count - PNG_WORD_BYTES) {
-			u64 guess = isAverage ? pngAverageBytes(left, CodecOps.readU64LE(above, up + at)) : left;
-			left = pngAddBytes(CodecOps.readU64LE(stored, 1 + at), guess);
+			u64 guess = isAverage ? pngAverageBytes(left, Bytes.readU64LE(above, up + at)) : left;
+			left = pngAddBytes(Bytes.readU64LE(stored, 1 + at), guess);
 			// What this writes after the pixel is written again with the next one.
-			CodecOps.writeU64LE(out, to + at, left);
+			Bytes.writeU64LE(out, to + at, left);
 			at += step;
 		}
 		return at;

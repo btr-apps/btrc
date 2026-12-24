@@ -356,13 +356,13 @@ void main() {
     def test_jpeg_exif_icc_passthrough_and_exif_parse_jpeg(self):
         """Tests APP1 EXIF + multi-chunk APP2 ICC passthrough in JpegCodec and ExifReader.parseJpeg."""
         lines = self._run("""
-import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Core.Bytes.ByteWriter;
 import Library.Image.{Color, Exif, ExifTables, Image, JpegCodec};
 
 MemoryRange<u8> buildCameraExif() {
 	// Little-endian TIFF with IFD0 (Make="Leica", Model="M11", Orientation=6, ExifIFDPointer)
 	// and EXIF Sub-IFD (ExposureTime=1/250, ISOSpeedRatings=800).
-	ByteBuffer b = ByteBuffer(256);
+	ByteWriter b = ByteWriter(256);
 	b.writeU8('I');
 	b.writeU8('I');
 	b.writeU16LE(42);
@@ -473,7 +473,7 @@ void main() {
 	Console.print(plainMeta.exifPayload == null && plainMeta.iccProfile == null && ExifReader.parseJpeg(plainJpg) == null);
 
 	// 4. Pre-prefixed "Exif\\0\\0" payload passed to encode does not double-prefix
-	ByteBuffer preBuf = ByteBuffer(exifRaw.length + 6);
+	ByteWriter preBuf = ByteWriter(exifRaw.length + 6);
 	preBuf.writeBytes("Exif".toBytes());
 	preBuf.writeU8(0);
 	preBuf.writeU8(0);

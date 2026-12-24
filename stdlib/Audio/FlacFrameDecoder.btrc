@@ -3,7 +3,7 @@
 //! `FlacCodec.decode` reads a file with it.
 
 import Library.Core.Bytes.Bits;
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.Core.Error;
 import Library.Core.MemoryRange;
 import Library.Core.Vector;
@@ -69,7 +69,7 @@ class FlacBits {
 		i64 at = self.position >> 3;
 		u64 word = 0;
 		if (self.data.length - at >= 8) {
-			word = CodecOps.readU64BE(self.data, at);
+			word = Bytes.readU64BE(self.data, at);
 		} else {
 			for (i64 i = at; i < self.data.length; i += 1) {
 				word |= u64(self.data[i]) << u64(56 - (i - at) * 8);

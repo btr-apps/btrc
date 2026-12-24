@@ -1,6 +1,7 @@
 //! USB HID 1.11 report descriptor parser, `IHidTransport`, `VirtualHidTransport`, and `@closes` `HidDevice`.
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteReader;
+import Library.Core.Bytes.ByteWriter;
 import Library.Core.Collections.Deque;
 import Library.Hardware.HidTables;
 import Library.Hardware.PacketHeaders;
@@ -124,7 +125,7 @@ public class HidReportDescriptorParser {
 			throw FormatError("empty HID report descriptor");
 		}
 		Vector<HidReportItem> items = Vector<HidReportItem>();
-		BinaryReader reader = BinaryReader(bytes, "the HID report descriptor ends inside an item");
+		ByteReader reader = ByteReader(bytes, "the HID report descriptor ends inside an item");
 		while (!reader.isEOF) {
 			if (items.length >= HID_MAX_ITEMS) {
 				throw FormatError("HID report descriptor exceeds maximum item count");
@@ -573,7 +574,7 @@ public class HidDevice {
 			throw InvalidArgumentError("HID report payload exceeds u16 maximum");
 		}
 		HidReportHeader hdr = HidReportHeader(reportId, u8(kind), u16(payload.length));
-		ByteBuffer buf = ByteBuffer(HidReportHeader.byteSize() + payload.length);
+		ByteWriter buf = ByteWriter(HidReportHeader.byteSize() + payload.length);
 		buf.writeBytes(hdr.encode());
 		buf.writeBytes(payload);
 		return buf.toMemoryRange();

@@ -1,6 +1,7 @@
 //! PixelFormat: how an image stores a pixel.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bits;
+import Library.Core.Bytes.Bytes;
 
 /// How many channels a pixel has, and how each is stored. The channels follow each other, and so do the pixels.
 ///
@@ -40,19 +41,19 @@ public struct PixelFormat implements IFormattable {
 			return f32(bytes[at]) * f32(1.0 / 255.0);
 		}
 		if (self.bitDepth == 32) {
-			return CodecOps.readF32LE(bytes, at);
+			return Bytes.readF32LE(bytes, at);
 		}
-		u16 stored = CodecOps.readU16LE(bytes, at);
-		return self.isFloat ? CodecOps.f16BitsToF32(stored) : (f32(stored) * f32(1.0 / 65535.0));
+		u16 stored = Bytes.readU16LE(bytes, at);
+		return self.isFloat ? Bits.f16BitsToF32(stored) : (f32(stored) * f32(1.0 / 65535.0));
 	}
 
 	@inline @send private void setChannelAt(MemoryRange<u8> bytes, i64 at, f32 value) {
 		if (self.bitDepth == 8) {
 			bytes[at] = u8(i32(Math.clamp(f64(value), 0.0, 1.0) * 255.0 + 0.5));
 		} else if (self.bitDepth == 32) {
-			CodecOps.writeF32LE(bytes, at, value);
+			Bytes.writeF32LE(bytes, at, value);
 		} else {
-			CodecOps.writeU16LE(bytes, at, self.isFloat ? CodecOps.f32ToF16Bits(value) : u16(i32(Math.clamp(f64(value), 0.0, 1.0) * 65535.0 + 0.5)));
+			Bytes.writeU16LE(bytes, at, self.isFloat ? Bits.f32ToF16Bits(value) : u16(i32(Math.clamp(f64(value), 0.0, 1.0) * 65535.0 + 0.5)));
 		}
 	}
 

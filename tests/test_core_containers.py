@@ -692,7 +692,7 @@ void run() {
 	numbers.remove(1);
 	numbers.put(1, 2);
 
-	ByteBuffer bytes = ByteBuffer();
+	ByteWriter bytes = ByteWriter();
 	bytes.clear();
 	bytes.writeBytes(bytes.toMemoryRange());
 	bytes.writeString("");
@@ -701,8 +701,8 @@ void run() {
 	bytes.writeU8(1);
 
 	StringBuilder text = StringBuilder();
-	text.appendBytes(Bytes.fromString(""));
-	text.append(text.toString() + "" + string.fromBytes(Bytes.fromString("")));
+	text.appendBytes("".toBytes());
+	text.append(text.toString() + "" + string.fromBytes("".toBytes()));
 	text.append("done");
 	Console.print(text.toString());
 }

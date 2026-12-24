@@ -1,6 +1,6 @@
 //! Safe TCP stream client/connection and listening server handles (`@closes`, IPv4 + IPv6, portable across all 6 native OS targets, `ITransport`).
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
 import Library.Net.ConnectRace;
 import Library.Net.Dns;
 import Library.Net.IpAddr;
@@ -107,7 +107,7 @@ public class TcpStream implements ITransport {
 
 	/// Reads until the peer closes the connection and returns all received bytes.
 	public MemoryRange<u8> readAll() {
-		ByteBuffer acc = ByteBuffer();
+		ByteWriter acc = ByteWriter();
 		MemoryRange<u8> chunk = MemoryRange.allocate<u8>(TCP_READ_CHUNK);
 		while (true) {
 			i64 n = self.read(chunk);

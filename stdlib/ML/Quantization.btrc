@@ -1,6 +1,7 @@
 //! Quantization: GGUF block quantization and dequantization (`Q8_0` and `Q4_0`) for dense `f32` `Tensor`s.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bits;
+import Library.Core.Bytes.Bytes;
 import Library.ML.{DTypeTables, Tensor};
 
 /// Largest finite IEEE-754 binary16 value (`65504.0`).
@@ -21,7 +22,7 @@ public class Quantization {
 			f32 d = f32(Math.absFloat(f64(Quantization.farthest(t, srcOff)))) / f32(127.0);
 			f32 inverse = Quantization.inverseScale(d);
 			i64 dstOff = b * 34;
-			CodecOps.writeU16LE(out, dstOff, CodecOps.f32ToF16Bits(d));
+			Bytes.writeU16LE(out, dstOff, Bits.f32ToF16Bits(d));
 			for (i64 i = 0; i < 32; i += 1) {
 				i64 q = i64(Math.round(f64(t.data[srcOff + i] * inverse)));
 				out[dstOff + 2 + i] = u8(i8(Math.clamp(q, -127, 127)));
@@ -66,7 +67,7 @@ public class Quantization {
 		MemoryRange<f32> out = MemoryRange.allocate<f32>(n);
 		for (i64 b = 0; b < blocks; b += 1) {
 			i64 srcOff = b * 34;
-			f32 d = CodecOps.f16BitsToF32(CodecOps.readU16LE(bytes, srcOff));
+			f32 d = Bits.f16BitsToF32(Bytes.readU16LE(bytes, srcOff));
 			i64 dstOff = b * 32;
 			for (i64 i = 0; i < 32; i += 1) {
 				i8 q = i8(bytes[srcOff + 2 + i]);
@@ -89,7 +90,7 @@ public class Quantization {
 			f32 d = Quantization.farthest(t, srcOff) / f32(-8.0);
 			f32 inverse = Quantization.inverseScale(d);
 			i64 dstOff = b * 18;
-			CodecOps.writeU16LE(out, dstOff, CodecOps.f32ToF16Bits(d));
+			Bytes.writeU16LE(out, dstOff, Bits.f32ToF16Bits(d));
 			for (i64 i = 0; i < 16; i += 1) {
 				i64 qLo = Math.clamp(i64(t.data[srcOff + i] * inverse + f32(8.5)), 0, 15);
 				i64 qHi = Math.clamp(i64(t.data[srcOff + i + 16] * inverse + f32(8.5)), 0, 15);
@@ -110,7 +111,7 @@ public class Quantization {
 		MemoryRange<f32> out = MemoryRange.allocate<f32>(n);
 		for (i64 b = 0; b < blocks; b += 1) {
 			i64 srcOff = b * 18;
-			f32 d = CodecOps.f16BitsToF32(CodecOps.readU16LE(bytes, srcOff));
+			f32 d = Bits.f16BitsToF32(Bytes.readU16LE(bytes, srcOff));
 			i64 dstOff = b * 32;
 			for (i64 i = 0; i < 16; i += 1) {
 				u8 packed = bytes[srcOff + 2 + i];

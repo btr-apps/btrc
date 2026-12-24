@@ -79,7 +79,7 @@ GCM_NONCES = [
      "a2418997200ef82e44ae7e3f" "a44a8266ee1c8eb0c8b5d4cf5ae9f19a"),
 ]
 
-PROGRAM = """import Library.Core.Bytes.{CodecOps, Hex};
+PROGRAM = """import Library.Core.Bytes.Hex;
 import Library.Crypto.{AESGCM, Asn1, ChaCha20, ConstantTime, Digest, Errors, HKDF, HMAC, KeyPair, NistCurve, X25519};
 import Library.System.Terminal;
 
