@@ -1,7 +1,6 @@
 //! SystemRandom: OS-backed cryptographically secure pseudorandom number generator.
 
 import Library.Core.Bytes.Bytes;
-import Library.Crypto.ConstantTime;
 import Library.Crypto.RandomBackend;
 
 /// Cryptographically secure OS random source (`arc4random_buf` on Apple, `getrandom` on Linux/Android, `BCryptGenRandom` on Windows, `WebCrypto.getRandomValues` on Web).
@@ -31,7 +30,7 @@ public class SystemRandom {
 			SystemRandom.fill(buf);
 			return Bytes.readU64LE(buf, 0);
 		} finally {
-			ConstantTime.wipe(buf);
+			buf.wipe();
 		}
 	}
 }

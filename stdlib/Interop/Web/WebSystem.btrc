@@ -10,11 +10,6 @@ public f64 performanceNowMillis() {
 	return Performance_now();
 }
 
-/// Returns the high-resolution time origin in Unix epoch milliseconds (`Performance.timeOrigin`).
-public f64 performanceTimeOriginMillis() {
-	return Performance_timeOrigin();
-}
-
 /// Returns wall-clock Unix epoch milliseconds from `Date.now()`.
 public f64 dateNowMillis() {
 	return Date_now();

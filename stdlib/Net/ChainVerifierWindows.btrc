@@ -53,7 +53,7 @@ X509VerifyStatus windowsTrustStatus(u32 errors) {
 ///
 /// Windows uses only what it has or has fetched before, since going to the network could take longer than a handshake may. So it doesn't find a
 /// root that is newer than its own list (most are in `crypt32.dll`) until it has updated that.
-public class WindowsChainVerifier implements ICertificateVerifier {
+class WindowsChainVerifier implements ICertificateVerifier {
 	public WindowsChainVerifier() {}
 
 	/// Has the system build a chain from the peer's certificates to a root that it trusts for `usages`. Returns what is wrong with the best

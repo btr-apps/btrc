@@ -322,9 +322,11 @@ public class MetalDriver implements IGpuBackend {
 		self.objects.buffer(bufferId).memory.asWriteView().writeBytesRangeAt(dstOffset, src, srcOffset, byteCount);
 	}
 
-	/// The memory is mapped, but a binding's view of C's memory can't be made a range yet.
+	/// The range keeps the Metal buffer, and with it the memory.
 	public MemoryRange<u8>? mappedBytes(Handle<GpuBuffer> bufferId) {
-		return null;
+		self.requireOpen("map a buffer");
+		MetalBufferEntry entry = self.objects.buffer(bufferId);
+		return entry.memory.asRange(entry.buffer).sliceTo(entry.byteLength);
 	}
 
 	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
@@ -375,7 +377,8 @@ public class MetalDriver implements IGpuBackend {
 		MetalEncoder open = self.requireOpen("create texture");
 		bool is3d = desc.dimension == GpuTextureDimension.D3;
 		var (mips, layerBytes) = buildMipChain(desc.width, desc.height, is3d ? desc.depthOrArrayLayers : 1, desc.mipLevels, desc.format, Math.max(rowPitchAlignment, MTL_ROW_PITCH_ALIGNMENT), desc.dimension);
-		i64 total = is3d ? layerBytes : checkedMulPositive(layerBytes, i64(desc.depthOrArrayLayers), "texture array bytes");
+		i64 sampleBytes = is3d ? layerBytes : checkedMulPositive(layerBytes, i64(desc.depthOrArrayLayers), "texture array bytes");
+		i64 total = checkedMulPositive(sampleBytes, i64(desc.sampleCount), "texture samples");
 		if (total > maxMemoryBytes) {
 			throw InvalidArgumentError(f"the texture needs {total} bytes, and the device allows {maxMemoryBytes}");
 		}

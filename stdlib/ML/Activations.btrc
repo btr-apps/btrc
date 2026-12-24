@@ -31,7 +31,7 @@ const f64 GELU_CUBE = 0.044715;
 }
 
 /// How fast `gelu` grows at `x`.
-@inline @realtime public f64 geluSlope(f64 x) {
+@inline @realtime f64 geluSlope(f64 x) {
 	f64 t = geluTanh(x);
 	return 0.5 * (1.0 + t) + 0.5 * x * (1.0 - t * t) * GELU_SCALE * (1.0 + 3.0 * GELU_CUBE * x * x);
 }
@@ -45,7 +45,7 @@ const f64 GELU_CUBE = 0.044715;
 }
 
 /// How fast `silu` grows at `x`.
-@inline @realtime public f64 siluSlope(f64 x) {
+@inline @realtime f64 siluSlope(f64 x) {
 	if (x < -SILU_LIMIT) {
 		return 0.0;
 	}

@@ -712,7 +712,9 @@ annotation proven;
 
 /// On a `type`: declares a type alias that resolves to the named type (including generic
 /// instances such as `"Vec4<f32>"`), and is spelled back by its alias in diagnostics.
-@on(type) @takes(1)
+///
+/// On a feature: the name that it @declares stands for the type of its `Type` parameter, and is no value.
+@on(type, feature) @takes(0, 1)
 annotation alias;
 
 /// On an `@irreducible` feature: requires the named repeating parameter to receive exactly N arguments
@@ -781,6 +783,11 @@ annotation partial;
 /// an assembly language. The last two have one file for each entry point.
 @on(target) @takes(1) @words(words, bitstream, text)
 annotation format;
+
+/// A build for this target compiles the functions of the package whose feature has this effect, and what they use. The
+/// rest isn't for the target, so nothing checks it. A package without any such function is compiled as a whole.
+@on(target) @takes(1)
+annotation entries;
 
 /// The arguments the target's compiler or linker gets. With `stage = link`, the arguments apply
 /// when linking (default `stage = compile`). The other stages are for the libraries of a package's
