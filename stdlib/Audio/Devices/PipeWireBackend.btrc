@@ -4,7 +4,6 @@
 import Library.Audio.Devices.AlsaBackend;
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.RawPipeWire;
-import Library.Core.Atomic;
 
 const i64 PW_POD_SCRATCH_BYTES = 1024;
 
@@ -143,18 +142,18 @@ public class PipeWireStream implements IAudioStream {
 			} catch (IError ignored) {}
 		}
 		PwStream? st = self.renderState.stream;
-		self.renderState.stream = null;
 		if (st != null) {
 			st.close();
-		}
-		if (lp != null) {
-			lp.close();
 		}
 		PwProcessCallback? pcb = self.processCb;
 		self.processCb = null;
 		self.events = null;
 		if (pcb != null) {
 			pcb.close();
+		}
+		self.renderState.stream = null;
+		if (lp != null) {
+			lp.close();
 		}
 		self.curState = AudioStreamState.Closed;
 	}
@@ -176,34 +175,41 @@ public class PipeWireBackend implements IAudioDeviceBackend {
 	@inline @realtime public AudioBackendKind kind { get => AudioBackendKind.PipeWire; }
 	public string name { get => "PipeWire"; }
 
-	private static (f64, i64) queryPipeWireGraphTiming() {
+	private static (bool, f64, i64) probePipeWireDaemon() {
 		PwThreadLoop? lp = null;
 		PwStream? st = null;
 		try {
 			lp = pw_thread_loop_new("btrc-pw-probe", null);
 			if (lp == null) {
-				return (0.0, 0);
+				return (false, 0.0, 0);
 			}
 			PwLoop? rawLoop = pw_thread_loop_get_loop(lp);
 			if (rawLoop == null) {
-				return (0.0, 0);
+				return (false, 0.0, 0);
 			}
 			PwProps? props = pw_properties_new_string("media.type=Audio media.category=Playback");
 			PwStreamEvents ev = PwStreamEvents();
 			ev.setVersion(u32(PW_VERSION_STREAM_EVENTS()));
 			st = pw_stream_new_simple(rawLoop, "btrc-probe", props, ev, null);
 			if (st == null) {
-				return (0.0, 0);
+				return (false, 0.0, 0);
 			}
-			PwTime tm = PwTime();
-			pw_stream_get_time_n(st, tm, PwTime.byteSize());
-			u32 denom = tm.rateDenom();
-			u32 num = tm.rateNum();
-			f64 rate = (num > 0 && denom > 0) ? (f64(denom) / f64(num)) : 0.0;
-			i64 quantum = i64(tm.size());
-			return (rate, quantum);
+			pw_stream_connect(st, i32(SPA_DIRECTION_OUTPUT()), u32(PW_ID_ANY()), u32(PW_STREAM_FLAG_INACTIVE()), null, u32(0));
+			f64 rate = 0.0;
+			i64 quantum = 0;
+			try {
+				PwTime tm = PwTime();
+				pw_stream_get_time_n(st, tm, PwTime.byteSize());
+				u32 denom = tm.rateDenom();
+				u32 num = tm.rateNum();
+				if (num > 0 && denom > 0) {
+					rate = f64(denom) / f64(num);
+				}
+				quantum = i64(tm.size());
+			} catch (IError ignored) {}
+			return (true, rate, quantum);
 		} catch (IError ignored) {
-			return (0.0, 0);
+			return (false, 0.0, 0);
 		} finally {
 			if (st != null) {
 				st.close();
@@ -216,11 +222,21 @@ public class PipeWireBackend implements IAudioDeviceBackend {
 
 	public Vector<AudioDeviceInfo> enumerateDevices() {
 		Vector<AudioDeviceInfo> out = Vector<AudioDeviceInfo>();
-		var (pwRate, pwQuantum) = PipeWireBackend.queryPipeWireGraphTiming();
-		if (pwRate > 0.0 || pwQuantum > 0) {
-			out.push(AudioDeviceInfo("pipewire:default", "PipeWire Default Sink", AudioBackendKind.PipeWire, true, true, 2, 2, pwRate, pwQuantum));
-		}
 		Vector<AudioDeviceInfo> alsaDevs = self.alsaFallback.enumerateDevices();
+		var (pwOnline, pwRate, pwQuantum) = PipeWireBackend.probePipeWireDaemon();
+		if (pwOnline) {
+			f64 rate = pwRate;
+			i64 quantum = pwQuantum;
+			for d in alsaDevs {
+				if (rate <= 0.0 && d.nominalSampleRate > 0.0) {
+					rate = d.nominalSampleRate;
+				}
+				if (quantum <= 0 && d.preferredBufferFrames > 0) {
+					quantum = d.preferredBufferFrames;
+				}
+			}
+			out.push(AudioDeviceInfo("pipewire:default", "PipeWire Default Sink", AudioBackendKind.PipeWire, true, true, 2, 2, rate, quantum));
+		}
 		for d in alsaDevs {
 			out.push(AudioDeviceInfo(d.id, d.name, AudioBackendKind.PipeWire, out.isEmpty && d.isDefaultOutput, out.isEmpty && d.isDefaultInput, d.inputChannels, d.outputChannels, d.nominalSampleRate, d.preferredBufferFrames));
 		}
@@ -229,26 +245,37 @@ public class PipeWireBackend implements IAudioDeviceBackend {
 
 	public AudioDeviceInfo? defaultOutputDevice() {
 		Vector<AudioDeviceInfo> devs = self.enumerateDevices();
+		AudioDeviceInfo? firstOut = null;
 		for d in devs {
-			if (d.isDefaultOutput) {
+			if (d.isDefaultOutput && d.outputChannels > 0) {
 				return d;
 			}
+			if (firstOut == null && d.outputChannels > 0) {
+				firstOut = d;
+			}
 		}
-		return devs.isEmpty ? null : devs[0];
+		return firstOut;
 	}
 
 	public AudioDeviceInfo? defaultInputDevice() {
 		Vector<AudioDeviceInfo> devs = self.enumerateDevices();
+		AudioDeviceInfo? firstIn = null;
 		for d in devs {
-			if (d.isDefaultInput) {
+			if (d.isDefaultInput && d.inputChannels > 0) {
 				return d;
 			}
+			if (firstIn == null && d.inputChannels > 0) {
+				firstIn = d;
+			}
 		}
-		return null;
+		return firstIn;
 	}
 
 	public IAudioStream openStream(AudioStreamConfig config, IAudioRenderCallback callback) {
-		AudioDeviceInfo? def = self.defaultOutputDevice();
+		if (config.direction == AudioStreamDirection.Duplex) {
+			throw InvalidArgumentError("PipeWireBackend.openStream: Duplex streams require separate Input and Output streams");
+		}
+		AudioDeviceInfo? def = config.direction == AudioStreamDirection.Input ? self.defaultInputDevice() : self.defaultOutputDevice();
 		f64 rate = config.sampleRate > 0.0 ? config.sampleRate : (def != null ? def.nominalSampleRate : 0.0);
 		i64 frames = config.bufferFrames > 0 ? config.bufferFrames : (def != null ? def.preferredBufferFrames : 0);
 		if (rate <= 0.0 || frames <= 0) {
@@ -292,11 +319,13 @@ public class PipeWireBackend implements IAudioDeviceBackend {
 					SpaChunkRecView chunk = d0.chunk();
 					i64 ch = i64(state.channels);
 					i64 stride = ch * 4;
-					if (!dst.isNull() && stride > 0) {
+					i64 maxBytes = i64(d0.maxSize());
+					if (!dst.isNull() && stride > 0 && maxBytes > 0) {
 						if (state.direction == AudioStreamDirection.Input) {
 							i64 chunkOff = !chunk.isNull() ? i64(chunk.offset()) : 0;
 							i64 chunkBytes = !chunk.isNull() ? i64(chunk.size()) : 0;
-							i64 n = chunkBytes / stride;
+							i64 availBytes = (chunkOff >= 0 && chunkOff <= maxBytes) ? Math.min(chunkBytes, maxBytes - chunkOff) : 0;
+							i64 n = availBytes / stride;
 							if (n > state.maxFrames) {
 								n = state.maxFrames;
 								state.xrunCounter.add(1, MemoryOrder.Relaxed);
@@ -318,13 +347,15 @@ public class PipeWireBackend implements IAudioDeviceBackend {
 								state.callback.capture(rl, rr, n);
 							}
 						} else {
-							i64 maxFit = i64(d0.maxSize()) / stride;
+							i64 maxFit = maxBytes / stride;
 							i64 req = i64(pwb.requested());
 							i64 n = req > 0 ? Math.min(req, maxFit) : Math.min(state.maxFrames, maxFit);
 							if (n > state.maxFrames) {
 								n = state.maxFrames;
 								state.xrunCounter.add(1, MemoryOrder.Relaxed);
 							}
+							i64 writtenFrames = 0;
+							i64 writtenBytes = 0;
 							if (n > 0) {
 								MemoryRange<f32> rl = state.renderL;
 								MemoryRange<f32> rr = state.renderR;
@@ -351,14 +382,16 @@ public class PipeWireBackend implements IAudioDeviceBackend {
 										}
 									}
 									dst.writeBytesRangeAt(0, state.interleavedBytes, 0, byteCount);
+									writtenFrames = n;
+									writtenBytes = byteCount;
 								}
-								if (!chunk.isNull()) {
-									chunk.setOffset(u32(0));
-									chunk.setStride(i32(stride));
-									chunk.setSize(u32(byteCount));
-								}
-								pwb.setSize(u64(n));
 							}
+							if (!chunk.isNull()) {
+								chunk.setOffset(u32(0));
+								chunk.setStride(i32(stride));
+								chunk.setSize(u32(writtenBytes));
+							}
+							pwb.setSize(u64(writtenFrames));
 						}
 					}
 				}
@@ -386,7 +419,7 @@ public class PipeWireBackend implements IAudioDeviceBackend {
 			audioInfo.setRate(u32(Math.round(rate)));
 			SpaPod? fmtPod = spa_format_audio_raw_build(podBuilder, u32(SPA_PARAM_EnumFormat()), audioInfo);
 			i32 pwDir = config.direction == AudioStreamDirection.Input ? i32(SPA_DIRECTION_INPUT()) : i32(SPA_DIRECTION_OUTPUT());
-			u32 pwFlags = u32(PW_STREAM_FLAG_AUTOCONNECT() | PW_STREAM_FLAG_MAP_BUFFERS() | PW_STREAM_FLAG_RT_PROCESS());
+			u32 pwFlags = u32(PW_STREAM_FLAG_AUTOCONNECT() | PW_STREAM_FLAG_MAP_BUFFERS() | PW_STREAM_FLAG_RT_PROCESS() | PW_STREAM_FLAG_INACTIVE());
 			if (fmtPod != null) {
 				SpaPodArray params = SpaPodArray(1);
 				params.set(0, fmtPod);
