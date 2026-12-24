@@ -57,7 +57,8 @@ class Groups:
 
     A closure for another thread uses the groups of what it captured, until the variable with its task has joined it or
     ends. A task that anything else has isn't joined here, and unless that ends with the code too, the code must have
-    made all that the thread uses, because other code could change it later."""
+    made all that the thread uses, because other code could change it later. Where the closure only calls methods that
+    any thread can call on an object, that doesn't count: their author answers for what they do with it."""
 
     def __init__(self, checker, shares: Callable[[str], bool], unsafe: Callable[[str], bool]):
         self.types, self.language, self.tasks = checker.types, checker.language, Tasks(checker)
@@ -83,7 +84,7 @@ class Groups:
                                                             for each in self.group(self.used[thread]) - self.own):
                 raise CheckError(word, "E0136", f"another thread still uses '{thread.text}' when this function has "
                                                 f"ended, and other code could change it then: join the thread here, or "
-                                                f"give it an object that only {self.send}code can change")
+                                                f"leave what it does with that to {self.send}code")
 
     def named(self, locals: Iterable[Local]) -> str:
         """The first of some variables that the program itself declares, for a message."""
@@ -96,6 +97,15 @@ class Groups:
     def sent(self, value: Core | Local) -> bool:
         """Whether a value is a closure for another thread."""
         return bool(value.type) and self.language.box_effects <= self.types[value.type].forbids
+
+    def vouched(self, closure: Core) -> set[Local]:
+        """The variables that a closure has only to call methods on them that any thread can call."""
+        nodes = every(closure) if closure.feature.callable in ("statements", "bound") else []
+        sends = [each for each in nodes if called(each).get("object")
+                 and self.language.box_effects <= set(called(each).get("forbids", ()))]
+        fine = {each for node in sends for each in (node, node.values[0]) if isinstance(each, Core)}
+        uses = [(value, node in fine) for node in nodes for value in node.values if isinstance(value, Local)]
+        return {each for each, good in uses if good} - {each for each, good in uses if not good}
 
     def reach(self, node, matched: Iterable[Local] = ()) -> set[Local]:
         """The variables with an object that a value can have in it or belong to. `matched` are those of the value
@@ -135,7 +145,7 @@ class Groups:
             for each, matches in inner:
                 self.reach(each, reached if matches else ())
         if node.type is not None and self.sent(node):
-            return {each for each in reached if self.unsafe(each.type)}
+            return {each for each in reached - self.vouched(node) if self.unsafe(each.type)}
         return reached if node.type is not None and self.shares(node.type) else set()
 
     def follow(self, node: Core, operands: list[tuple], reached: set[Local]) -> set[Local]:

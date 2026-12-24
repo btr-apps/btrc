@@ -521,6 +521,33 @@ class Threads(Programs):
         i64 fine(Vector<i64> v) { Vector<Task<i64>> all = [spawn(() => 1)]; Task<i64> t = spawn(() => sum(v)); return t.join(); }
         """)
 
+    def test_a_thread_can_outlive_the_code_that_gave_it_what_any_thread_can_call(self):
+        before = """
+        class Settings {
+            Atomic<i64> level = Atomic<i64>(0);
+            i64 plain = 0;
+            @send public i64 gain { get => self.level.get(); }
+            @send public void add(i64 by) { self.level.add(by); }
+            public void reset() { self.plain = 0; self.level.set(0); }
+            public i64 read() { return self.plain; }
+        }
+        class Holder { public Settings settings = Settings(); }
+        class Stream {
+            Vector<VoidTask> tasks = [];
+            public void start(Settings settings, Holder holder) { self.tasks.push(spawn(() => { CODE })); }
+        }
+        """
+        self.prints(["3", "5"], "Settings settings = Settings();", "settings.add(1);",
+                    "{ Stream stream = Stream(); stream.start(settings, Holder()); }", "Console.print(settings.gain);",
+                    "VoidTask task = spawn(() => settings.add(5));", "settings.read();", "task.join();", "settings.reset();",
+                    "spawn(() => settings.add(5)).join();", "Console.print(settings.gain);",
+                    before=before.replace("CODE", "settings.add(settings.gain + 1);"))
+        for code, name in (("settings.add(settings.read());", "settings"), ("holder.settings.add(1);", "holder"),
+                           ("Settings same = settings; same.add(1);", "settings")):
+            with self.subTest(code):
+                self.assertIn(f"another thread still uses '{name}' when this function has ended", self.reports_code(
+                    "E0136", "", before=before.replace("CODE", code)))
+
     def test_a_thread_can_give_a_text_that_it_makes_to_a_queue(self):
         workspace = self.program((
             "BlockingQueue<string> q = BlockingQueue<string>(4);", "i64 i = 3;", 'spawn(() => { q.push(f"{i}"); }).join();',

@@ -26,8 +26,10 @@ type Parallel;
 /// `@send` that changes an object that it was given, as a capture or an argument. A closure can use
 /// and change what it makes itself, as long as nothing that it was given can lead there. The code
 /// that starts a thread can't change what the closure has until the variable with the task has
-/// joined it or ends. What a function or a method with `@send` writes is up to its author, who holds
-/// a lock there or knows that no other thread looks.
+/// joined it or ends. A closure that only calls `@send` methods on an object can have it for as long
+/// as it likes: an audio callback reads its settings through a `@send` getter that reads an `Atomic`.
+/// What a function or a method with `@send` writes is up to its author, who holds a lock there or
+/// knows that no other thread looks.
 @irreducible("@send") @forbids(sharedMut)
 Effect sendEffect();
 
