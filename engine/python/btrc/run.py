@@ -282,6 +282,10 @@ class Run:
         base = Path(self.output) / kind / self.target_name
         return str(base if root == self.package else (base / f"dep-{digest(root.encode())[:12]}"))
 
+    def fetched(self, root: str) -> bool:
+        """Whether a package came from a repository."""
+        return root.startswith(os.path.join(self.store.root, "packages", ""))
+
     def owned_root(self, path: str, kind: str) -> str | None:
         parent = os.path.dirname(path)
         return next((root for root in self.roots if parent == self.scoped_dir(kind, root)), None)
