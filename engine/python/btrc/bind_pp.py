@@ -1,0 +1,102 @@
+"""The text of a binding's headers, as the C compiler that builds the program preprocesses it."""
+
+from __future__ import annotations
+
+import re
+import subprocess
+from pathlib import Path
+
+from .bind_report import check_lit
+from .bind_scan import C_TOKEN
+from .conventions import Convention
+
+MANIFEST = "btrc.toml"  # the name of the lines that include the headers
+
+DIRECTIVE = re.compile(r"^[ \t]*#(.*)\n", re.MULTILINE)
+PLACE = re.compile(r' (\d+) "((?:\\.|[^"\\])*)"((?: \d)*)')
+INCLUDE = re.compile(r'(?:include|include_next|import) *[<"]([^>"]+)[>"]')
+DEFINITION = re.compile(r"define (\w+)(?:\(([^)]*)\))? ?(.*)")
+VALUE = re.compile(r'^ *"(\w+)" (.*)$', re.MULTILINE)
+ASKED = re.compile(rb'__has_include(?:_next)?\s*\(\s*[<"]([^>"\n]+)[>"]')
+NAMED = re.compile(rb'(?:__has_)?(?:include|include_next|import)\s*\(?\s*[<"]([^>"\n]+)[>"]')
+FAILED = re.compile(r"\b(?:fatal )?error: ")
+FOLDER = re.compile(r"^ (/.*?)( \(framework directory\))?$", re.MULTILINE)
+VALUES = "btrc values"  # the name of the lines after the headers, one for each macro that is asked for
+
+
+def words(conv: Convention) -> str:
+    """Lines before the headers. A macro that says more to a reader than to the compiler, such as `_In_`, stays in the
+    text, since a macro isn't expanded in its own expansion. The header that defines it comes first, and only once.
+    The other spellings of a keyword become the one that the reader knows."""
+    header = conv.syntax.get("words_header", ())
+    kept = conv.syntax_union("sal_in", "sal_out", "sal_opt", "sal_in_reads", "sal_out_writes", "sal_bytes", "nullable",
+                             "nonnull", "cf_enum") if header else ()
+    shown = {**{name: name for name in sorted(kept)},
+             **{each: rule["word"] for rule in conv.rules_of("spelling") for each in rule["words"].split(",")}}
+    only_here = conv.syntax["only_here"] if "-nostdinc" in conv.command else ()  # the compiler is for another system
+    first = [*(f"#undef {name}\n" for name in only_here),
+             *(conv.syntax["include_if_there"][0].format(name=name) for name in header)]
+    return "".join([*first, *(f"#undef {name}\n#define {name} {word}\n" for name, word in shown.items())])
+
+
+def includes(conv: Convention, files: list[tuple[str, bool, str]]) -> str:
+    """The lines of a C file that include these headers, each with whether it is one of the system."""
+    return "".join(conv.syntax["include_system" if is_sdk else "include_own"][0].format(
+        name=check_lit(name, "header", "<>" if is_sdk else "")) + "\n" for name, is_sdk, *_ in files)
+
+
+class Source:
+    """What the compiler makes of `text`, the start of a C file.
+
+    `toks` are its tokens. `marks` say where a header starts ("enter") and ends ("leave"), and `parts` have the first
+    and the last token of each line of `text` that includes one, and its number. `macros` has the parameters
+    and the body of each macro at the end, and the header that defines it by name and by path. `values` has what each
+    macro of `names` stands for there. `folders` are where the compiler looks for a header, each with whether it has
+    frameworks. `error` is the first one of the compiler.
+    """
+
+    def __init__(self, conv: Convention, text: str, names: list[str] = (), language: str = "c", logical: str = ""):
+        self.toks, self.marks, self.parts, self.macros = [], [], [], {}
+        ends = "".join(f'"{name}" {name}\n' for name in names)
+        whole = f'{words(conv)}#line 1 "{MANIFEST}"\n{text}\n#line 1 "{VALUES}"\n{ends}'
+        ran = subprocess.run([*conv.command, "-v", "-E", "-dD", "-dI", "-x", language, "-"], input=whole, cwd="/",
+                             capture_output=True, encoding="utf-8", errors="replace")
+        errors = [line for line in ran.stderr.splitlines() if FAILED.search(line)]  # a macro may have no value
+        self.error = "" if ran.returncode == 0 else next(
+            (line for line in errors if not line.startswith(VALUES)), "" if errors else ran.stderr)
+        self.folders = [(Path(path), bool(framework)) for path, framework in FOLDER.findall(ran.stderr)]
+        output, _, ends = ran.stdout.partition(f'# 1 "{VALUES}"')
+        self.values = {name: C_TOKEN.findall(body) for name, body in VALUE.findall(ends)}
+        known = conv.syntax_union("assume_nonnull_begin", "assume_nonnull_end")
+        parts, outer, place, name = DIRECTIVE.split(output), [], (logical, None), logical
+        counted = level = first = 0
+        for code, line in zip(parts[::2], [*parts[1::2], ""]):
+            self.toks += C_TOKEN.findall(code)
+            if (at := PLACE.match(line)) is not None and at[3] not in ("", " 3", " 3 4"):
+                new = self.toks[counted:]
+                level += sum(map(new.count, "([{")) - sum(map(new.count, ")]}"))
+                if new and level <= 0:
+                    self.toks.append(";")
+                counted, enters = len(self.toks), at[3][1] == "1"
+                if enters:
+                    outer.append(place)
+                    place = (None, None) if at[2][0] == "<" else (name, Path(at[2]).resolve())
+                    first = counted if len(outer) == 1 else first
+                else:
+                    place = outer.pop()
+                    if at[2] == MANIFEST:
+                        self.parts.append((first, counted, int(at[1]) - 1))
+                self.marks.append((counted, "enter" if enters else "leave", place))
+            elif (at := INCLUDE.match(line)) is not None:
+                name = at[1]
+            elif (at := DEFINITION.match(line)) is not None:
+                self.macros[at[1]] = None if at[2] is None else at[2].split(","), at[3], *place
+            elif line.startswith("undef "):
+                self.macros.pop(line[6:].strip(), None)
+            elif "#" + line.rstrip() in known:
+                self.toks.append("#" + line.rstrip())
+        self.files = {place[1] for _, kind, place in self.marks if kind == "enter"} - {None}
+
+    def having(self, words: frozenset[str]) -> set[int]:
+        """The lines whose header has one of `words`."""
+        return {line for first, last, line in self.parts if not words.isdisjoint(self.toks[first:last])}

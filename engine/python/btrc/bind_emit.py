@@ -6,18 +6,13 @@ import re
 
 from . import bind_memory as bmem, bind_report as brep
 from .bind_const import check_c_sym, emit_const
+from .bind_report import check_lit as _check_lit
 from .bind_rec import valid_fnptr
 from .bind_rules import format_c_abi
 from .conventions import (C_ABI_RE, BindingError, BoundFunc, BoundParam, ClassifiedModule, Convention,
                           HandleSpec, RawUnit, Surface)
 
 COPIES = ("text", "copy", "str_array")
-
-
-def _check_lit(val: str, what: str, forbid: str = "") -> str:
-    if any(ch in '"\\\n\r' + forbid or ord(ch) < 32 for ch in val):
-        raise BindingError("E0144", f"unsafe character in emitted {what}")
-    return val
 
 
 def _check_c_abi(val: str, what: str = "abi") -> str:
@@ -367,21 +362,24 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
     hdrs = [surf.part("module", "sysHeader" if is_sdk else "localHeader").format(
                 header=_check_lit(h, "header", "<>" if is_sdk else ""))
             for h, is_sdk in mod.headers if mod.reader == "c" and (h, is_sdk) not in unit.objc_headers]
+    for macro in sorted(conv.syntax_set("processors") & conv.syntax_set("predefined")):
+        hdrs.insert(0, surf.part("module", "processor").format(macro=macro))
+    if conv.foreign:
+        hdrs.insert(0, surf.part("module", "otherSystem").format(system=conv.foreign))
     blocks, emitted_hlp, emitted_raw, preludes = [], set(), set(), set()
     raw_void = surf.part("module", "rawVoid")
-    rt_rules = [({s.strip() for s in r.get("symbols", "").split(",") if s.strip()}, r.get("role", ""))
-                for r in conv.rules_of("runtime_prelude")]
+    given = {name.strip(): rule for rule in conv.rules_of("runtime_prelude") for name in rule["symbols"].split(",")}
     for h in sorted(mod.handles.values(), key=lambda x: x.name):
         if h.name in skip_handles:
             continue
         for sym in (h.retain, h.release):
+            rule = given.get(sym, {})
             if (ln := _emit_helper(surf, conv, mod.reader, sym, unit, raw_void, raw_void, h.raw_type, h.c_type,
                                    emitted_hlp, h.explicit_c_type)):
                 blocks.append(ln)
-                for syms, role in rt_rules:
-                    if sym in syms and role and role not in preludes:
-                        preludes.add(role)
-                        hdrs.append(surf.part("module", role))
+                if rule and rule["role"] not in preludes:
+                    preludes.add(rule["role"])
+                    hdrs.append(surf.part("module", rule["role"]))
     for fn in mod.functions:
         if fn.safe_name not in emitted_raw:
             emitted_raw.add(fn.safe_name)
