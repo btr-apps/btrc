@@ -703,9 +703,6 @@ class DeviceTests(unittest.TestCase):
     """The same scenes on this computer's GPUs. Where a device's result isn't the exact one, the rule that allows it is
     named, and is the bound."""
 
-    def lines_of(self, name: str) -> list[str]:
-        return self.lines.get(name) or self.skipTest(f"the device doesn't draw '{name}'")
-
     def assert_near(self, name: str, places: list, exact, bound: float, skip=lambda at: False) -> None:
         """Checks the first number of each four that a compute shader gave."""
         for at, value in zip(places, numbers_of(self.lines[name][0])[::4], strict=True):
