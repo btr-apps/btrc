@@ -153,7 +153,10 @@ public class UI {
 			host.tree.setTitle(node, command.label);
 			// The host keeps the function, so the function must not keep the host.
 			host.onClick(node, (_node) => {
-				@weak(host).commands?.execute(command.name);
+				Function<void(string)>? run = @weak(host).runCommand;
+				if (run != null) {
+					run(command.name);
+				}
 			});
 		});
 	}
