@@ -123,6 +123,8 @@ i64 arrayLength<T, N : Number>(FixedArray<T, N> values, @memberOf(values, length
 /// the other. The range keeps the variable that has the array, so it is good for as long as anyone has it:
 ///
 ///     file.write(@memoryRange(header));
+///
+/// A constant has no range, because a range can be written to: copy it to a variable first.
 @reducible("@memoryRange(name)")
 MemoryRange<T> memoryRange<T, N : Number>(Variable<FixedArray<T, N>> name) {
 	ArrayPin<T>(() => @arrayStart(name), name.length).range()

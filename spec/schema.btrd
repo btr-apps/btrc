@@ -113,7 +113,8 @@ annotation prelude;
 /// call is has, so a template that reads an object retains it. A target with no template for
 /// the function refuses a program that calls it.
 ///
-/// On a type: only a module of a package with @native can name the type.
+/// On a feature: only a package with @native can write it, and the body of a reducible feature, which any
+/// package can then use. On a type: only a module of a package with @native can name the type.
 @on(package, feature, type)
 annotation native;
 
@@ -540,7 +541,9 @@ annotation inside;
 
 /// On a feature: the expression can be assigned to. It is a variable or a field. On a parameter:
 /// the expression written there must be one that can be assigned to, because the feature assigns
-/// to it. A reducible feature's body can use an assignable parameter more than once.
+/// to it. A reducible feature's body can use an assignable parameter more than once. A body that assigns
+/// to a parameter that takes an expression needs that parameter to be @lvalue; a variable or a field can
+/// be assigned to as it is.
 @on(feature, value)
 annotation lvalue;
 
