@@ -1,0 +1,168 @@
+"""Operands and arguments run in the order that they are written in, with every C compiler: C itself promises none."""
+
+import shutil
+import subprocess
+import unittest
+
+from test_soundness import Programs
+
+BOX = """
+class Leaf { public i64 n; public Leaf(i64 n) { self.n = n; } public i64 plus(i64 k) { return self.n * 10 + k; } }
+class Key {
+    public i64 n;
+    public Key(i64 n) { self.n = n; }
+    public i64 plus(i64 k) { return self.n * 10 + k; }
+    public bool operator <(Key other) { return self.n < other.n; }
+    public Key operator +(Key other) { return Key(self.n * 10 + other.n); }
+}
+class Box {
+    public i64 n = 1;
+    public string name = "a";
+    public Leaf leaf = Leaf(1);
+    public Vector<i64> items = [10, 20, 30];
+    public i64 size { get => self.n; set { self.n = value; } }
+    public Key key { get => Key(self.n); }
+    public i64 bump() { self.n += 1; self.name = self.name + "b"; self.leaf = Leaf(self.n); return self.n; }
+    public i64 seven() { self.n = 2; self.items[1] = 40; return 7; }
+    public i64 fail() { self.bump(); throw Error("no"); }
+    public i64 more(i64 k) { return self.n * 100 + k; }
+    public Leaf newLeaf() { self.bump(); return self.leaf; }
+    public Key newKey() { self.bump(); return self.key; }
+    public string longer() { self.bump(); return self.name; }
+    @noThrow public i64 calm() { self.n += 1; return self.n; }
+    @noThrow public Leaf quiet() { self.n += 10; return self.leaf; }
+}
+class Shared { public static i64 total = 1; public static i64 add() { Shared.total += 1; return Shared.total; } }
+struct Spot { public i64 x = 1; @mut public i64 move() { self.x += 1; return self.x; } }
+struct Two { public i64 a; public i64 b; }
+struct Both { public Leaf a; public Leaf b; }
+enum Shape { None, Leaves(Leaf a, Leaf b) }
+i64 pair(i64 a, i64 b) { return a * 10 + b; }
+i64 three(i64 a, i64 b = Shared.add(), i64 c = Shared.total) { return a * 100 + b * 10 + c; }
+i64 ends(Leaf a, i64 k, Leaf b) { return a.n * 100 + k * 10 + b.n; }
+i64 say(string text, i64 n) { Console.print(text); return n; }
+"""
+# Each program's lines with what they print, where `b` is a new box.
+OPERANDS = [
+    ("Console.print(b.n + b.bump());", "3"), ("Console.print(b.n - b.bump());", "-1"),
+    ("Console.print(b.n + b.calm());", "3"), ("Console.print(b.n * 100 + b.calm() * 10 + b.n);", "122"),
+    ("Console.print(b.items[b.n] + b.items[b.bump()] + b.n);", "52"),
+    ("Console.print(b.name + b.longer() + b.name);", "aabab"),
+    ("Console.print((b.key + b.newKey() + b.key).n);", "122"),
+    ("Console.print(b.n == b.bump());", "false"), ("Console.print(b.n < b.bump() - 1);", "false"),
+    ("Console.print(b.newKey() > b.key);", "false"), ("Console.print(b.newKey() <= b.key);", "true"),
+    ("Console.print(b.key > b.newKey());", "false"), ("Console.print(b.newKey() >= b.key);", "true"),
+    ("Console.print(b.n + (b.n > 0 ? b.bump() : 0));", "3"), ("Console.print(b.n > 0 && b.n + b.bump() == 3);", "true"),
+    ("Spot s = Spot(); Console.print(s.x + s.move());", "3"),
+    ("i64 x = 1; Function<i64()> next = () => { x += 1; return x; }; Console.print(x + next());", "3"),
+    ("Shared.total = 1; Console.print(Shared.total + Shared.add());", "3"),
+    ("try { Console.print(b.n + b.fail()); } catch (IError e) { Console.print(b.n); }", "2"),
+    ("i64 i = 0; while (i < 3 && b.n + b.bump() < 8) { i += 1; } Console.print(b.n);", "4"),
+    ("for (i64 i = 0; i + b.n < b.bump() + 2; i += b.n - b.bump() + 2) { Console.print(i); }", "0", "1", "2"),
+]
+ARGUMENTS = [
+    ("Console.print(pair(b.n, b.bump()));", "12"), ("Console.print(pair(b.n, b.calm()));", "12"),
+    ("Console.print(pair(b.n, pair(b.n, b.bump())));", "22"), ("Console.print(b.more(b.bump()));", "202"),
+    ("Console.print(b.leaf.plus(b.bump()));", "12"), ("Console.print(b.key.plus(b.bump()));", "12"),
+    ("Console.print(ends(b.leaf, b.bump(), b.leaf));", "122"), ("Console.print(ends(b.quiet(), b.n, b.leaf));", "211"),
+    ("Console.print(pair(b = say(\"b\", 2), a = say(\"a\", 1)));", "b", "a", "12"),
+    ("Console.print(three(c = b.n, a = b.bump(), b = b.n));", "221"),
+    ("Shared.total = 1; Console.print(three(Shared.total));", "122"),
+    ("Shared.total = 1; Console.print(three(Shared.total, c = Shared.add()));", "132"),
+    ("Vector<i64> v = [b.n, b.bump(), b.n]; Console.print(v[0] * 100 + v[1] * 10 + v[2]);", "122"),
+    ("Vector<Leaf> v = [b.leaf, b.newLeaf()]; Console.print(pair(v[0].n, v[1].n));", "12"),
+    ("Map<i64, i64> m = {b.n: b.bump(), b.n: b.bump()}; Console.print(pair(m[1] || 0, m[2] || 0));", "23"),
+    ("Console.print(f\"{b.n} {b.bump()} {b.n} {b.leaf.n}\");", "1 2 2 2"),
+    ("Two t = Two(b.n, b.bump()); Console.print(pair(t.a, t.b));", "12"),
+    ("var (one, two) = (b.n, b.bump()); Console.print(pair(one, two));", "12"),
+    ("Both t = Both(b.leaf, b.newLeaf()); Console.print(pair(t.a.n, t.b.n));", "12"),
+    ("Shape s = Shape.Leaves(b.leaf, b.newLeaf()); "
+     "switch (s) { case Shape.Leaves(one, two): Console.print(pair(one.n, two.n)); default: }", "12"),
+    ("Function<i64(i64, i64)> f = (i64 p, i64 q) => p * 10 + q; Console.print(f(b.n, b.bump()));", "12"),
+]
+STORES = [
+    ("b.n += b.seven(); Console.print(b.n);", "8"), ("b.size += b.seven(); Console.print(b.n);", "8"),
+    ("b.items[1] += b.seven(); Console.print(b.items[1]);", "27"),
+    ("b.items[b.n] = b.seven(); Console.print(pair(b.items[1], b.items[2]));", "100"),
+    ("b.items[b.n] += b.bump(); Console.print(pair(b.items[1], b.items[2]));", "250"),
+    ("b.items[b.n] = b.n + b.bump() * b.n; Console.print(b.items[1]);", "5"),
+]
+# `cut` empties the list, and so does the destructor of what `leave` made when the cycle collector runs.
+CUT = """
+class Ring {
+    public Ring? me = null;
+    public Vector<Leaf> v;
+    public Ring(Vector<Leaf> v) { self.v = v; }
+    public ~Ring() { try { cut(self.v); } catch (IError e) { } }
+}
+void leave(Vector<Leaf> v) { Ring ring = Ring(v); ring.me = ring; }
+i64 cut(Vector<Leaf> v) { v[2].n = 44; v[2] = Leaf(55); v.clear(); v.push(Leaf(7)); return 0; }
+i64 work() { return Runtime.collectCycles() * 0; }
+@noThrow i64 calm() { return Runtime.collectCycles() * 0; }
+i64 first(i64 a, i64 b) { return a; }
+Key key(i64 n) { return Key(n); }
+"""
+
+
+class Order(Programs):
+    def shows(self, programs: list[tuple[str, ...]]):
+        lines = [f"{{ Box b = Box(); {line} }}" for line, *_ in programs]
+        return self.prints([each for _, *printed in programs for each in printed], *lines, before=BOX)
+
+    @unittest.expectedFailure  # today `b.n + b.bump()` reads `b.n` after the call
+    def test_operands_run_in_the_order_that_they_are_written_in(self):
+        self.shows(OPERANDS)
+
+    @unittest.expectedFailure  # today `pair(b.n, b.bump())` reads `b.n` after the call
+    def test_arguments_run_in_the_order_that_they_are_written_in(self):
+        self.shows(ARGUMENTS)
+
+    @unittest.expectedFailure  # today `b.n += b.seven()` adds to what `b.seven()` left in `b.n`
+    def test_a_store_finds_its_place_and_its_old_value_first(self):
+        self.shows(STORES)
+
+    @unittest.expectedFailure  # today `v[i]` is read after `work()` has cleared the list
+    def test_a_proven_element_is_read_before_the_code_that_can_remove_it(self):
+        for value, printed in (("v[i].n + work()", 33), ("v[i].n + calm()", 33), ("first(v[i].n, work())", 33),
+                               ("first(v[i].n, calm())", 33), ("v[i].n + cut(v)", 33), ("v[i].plus(cut(v))", 440),
+                               ("first(a = v[i].n, b = cut(v))", 33), ("first(b = cut(v), a = v[i].n)", "refused"),
+                               ("cut(v) + v[i].n", "refused"), ("key(cut(v)) > key(v[i].n) ? 1 : 2", "refused"),
+                               ("key(v[i].n) > key(cut(v)) ? 1 : 2", 1)):
+            with self.subTest(value):
+                self.prints([str(printed), "1"], "Vector<Leaf> v = [Leaf(11), Leaf(22), Leaf(33)];", "leave(v);",
+                            "try { Console.print(third(v)); } catch (IndexError e) { Console.print(\"refused\"); }",
+                            "Console.print(v.length);", before=f"""
+                {BOX}{CUT}
+                i64 third(Vector<Leaf> v) {{ i64 i = 2; if (i < v.length) {{ return {value}; }} return -1; }}
+                """)
+
+    @unittest.expectedFailure  # today one compiler reads `b.n` before the call and another after it
+    def test_every_c_compiler_gives_the_same_result(self):
+        workspace = self.shows([*OPERANDS, *ARGUMENTS, *STORES])
+        files, program = sorted((workspace.package / "build" / "c").rglob("*.c")), workspace.package / "compiled"
+        expected = [each for _, *printed in [*OPERANDS, *ARGUMENTS, *STORES] for each in printed]
+        for compiler in ("cc", "gcc", "clang"):
+            if not shutil.which(compiler) or subprocess.run([compiler, "--version"], capture_output=True).returncode:
+                continue  # it isn't there, or it is the name that macOS has for one that isn't
+            for level in ("-O0", "-O2"):
+                with self.subTest(compiler=compiler, level=level):
+                    subprocess.run([compiler, "-std=c11", "-w", "-D_DEFAULT_SOURCE", "-D_GNU_SOURCE", "-ffp-contract=off",
+                                    level, *files, "-o", program, "-lm", "-pthread"], check=True, capture_output=True)
+                    printed = subprocess.run([program], capture_output=True, text=True, timeout=10, check=True).stdout
+                    self.assertEqual(expected, printed.splitlines())
+
+    @unittest.expectedFailure  # today it is accepted, and `tag` reads what `end` has closed
+    def test_a_named_argument_cant_use_what_an_earlier_one_closed(self):
+        fence = """
+        class Fence { @noThrow public i64 tag() { return 1; } @closes @noThrow public void close() { } }
+        @noThrow i64 end(@closes Fence fence) { fence.close(); return 2; }
+        """
+        self.prints(["12"], "Fence fence = Fence();", "Console.print(pair(a = fence.tag(), b = end(fence)));", before=BOX + fence)
+        self.assertIn("E0141", self.reports_code("E0141", "Fence fence = Fence();",
+                                                 "Console.print(pair(b = end(fence), a = fence.tag()));", before=BOX + fence))
+
+    def test_what_nothing_can_change_needs_no_variable(self):
+        text = self.prints(["3", "12"], "Console.print(add(Box(), 1));", before=BOX + """
+        i64 add(Box b, i64 x) { i64 y = x; Console.print(y + b.bump()); return pair(x, 1 + 1); }
+        """).c("Gallery.Program")
+        self.assertIn("int64_t y = x;\n\tint64_t call__1 = Gallery__Program__Box__bump(b);", text)
