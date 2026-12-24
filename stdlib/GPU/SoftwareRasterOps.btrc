@@ -7,7 +7,8 @@
 //! when it's stored. An sRGB target is read as linear, blended, and stored through the curve. `Min` and `Max` of a
 //! number and NaN are the number. A target of whole numbers isn't blended.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bits;
+import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Handle;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
@@ -155,7 +156,7 @@ const i32 SW_STENCIL_BYTE_MAX = 255;
 /// The whole numbers of an attribute, with 0, 0 and 1 for a missing second, third and fourth one.
 u32x4 decodeIntegerAttribute(MemoryRange<u8> mem, i64 off, VertexFormat format) {
 	i64 words = vertexFormatByteSize(format) / 4;
-	return u32x4(CodecOps.readU32LE(mem, off), words > 1 ? CodecOps.readU32LE(mem, off + 4) : 0, words > 2 ? CodecOps.readU32LE(mem, off + 8) : 0, words > 3 ? CodecOps.readU32LE(mem, off + 12) : 1);
+	return u32x4(Bytes.readU32LE(mem, off), words > 1 ? Bytes.readU32LE(mem, off + 4) : 0, words > 2 ? Bytes.readU32LE(mem, off + 8) : 0, words > 3 ? Bytes.readU32LE(mem, off + 12) : 1);
 }
 
 /// A signed byte as a number from -1 to 1. Both -128 and -127 are -1.
@@ -168,27 +169,27 @@ u32x4 decodeIntegerAttribute(MemoryRange<u8> mem, i64 off, VertexFormat format) 
 f32x4 decodeVertexAttribute(MemoryRange<u8> mem, i64 off, VertexFormat format) {
 	switch (format) {
 		case VertexFormat.Float:
-			return f32x4(CodecOps.readF32LE(mem, off), 0.0, 0.0, 1.0);
+			return f32x4(Bytes.readF32LE(mem, off), 0.0, 0.0, 1.0);
 		case VertexFormat.Float2:
-			return f32x4(CodecOps.readF32LE(mem, off), CodecOps.readF32LE(mem, off + 4), 0.0, 1.0);
+			return f32x4(Bytes.readF32LE(mem, off), Bytes.readF32LE(mem, off + 4), 0.0, 1.0);
 		case VertexFormat.Float3:
-			return f32x4(CodecOps.readF32LE(mem, off), CodecOps.readF32LE(mem, off + 4), CodecOps.readF32LE(mem, off + 8), 1.0);
+			return f32x4(Bytes.readF32LE(mem, off), Bytes.readF32LE(mem, off + 4), Bytes.readF32LE(mem, off + 8), 1.0);
 		case VertexFormat.Float4:
-			return f32x4(CodecOps.readF32LE(mem, off), CodecOps.readF32LE(mem, off + 4), CodecOps.readF32LE(mem, off + 8), CodecOps.readF32LE(mem, off + 12));
+			return f32x4(Bytes.readF32LE(mem, off), Bytes.readF32LE(mem, off + 4), Bytes.readF32LE(mem, off + 8), Bytes.readF32LE(mem, off + 12));
 		case VertexFormat.Uchar4Unorm:
 			return f32x4(f32(mem[off]), f32(mem[off + 1]), f32(mem[off + 2]), f32(mem[off + 3])) / 255.0;
 		case VertexFormat.Half2:
-			return f32x4(CodecOps.f16BitsToF32(CodecOps.readU16LE(mem, off)), CodecOps.f16BitsToF32(CodecOps.readU16LE(mem, off + 2)), 0.0, 1.0);
+			return f32x4(Bits.f16BitsToF32(Bytes.readU16LE(mem, off)), Bits.f16BitsToF32(Bytes.readU16LE(mem, off + 2)), 0.0, 1.0);
 		case VertexFormat.Half4:
-			return f32x4(CodecOps.f16BitsToF32(CodecOps.readU16LE(mem, off)), CodecOps.f16BitsToF32(CodecOps.readU16LE(mem, off + 2)), CodecOps.f16BitsToF32(CodecOps.readU16LE(mem, off + 4)), CodecOps.f16BitsToF32(CodecOps.readU16LE(mem, off + 6)));
+			return f32x4(Bits.f16BitsToF32(Bytes.readU16LE(mem, off)), Bits.f16BitsToF32(Bytes.readU16LE(mem, off + 2)), Bits.f16BitsToF32(Bytes.readU16LE(mem, off + 4)), Bits.f16BitsToF32(Bytes.readU16LE(mem, off + 6)));
 		case VertexFormat.Ushort2Unorm:
-			return f32x4(f32(CodecOps.readU16LE(mem, off)) / 65535.0, f32(CodecOps.readU16LE(mem, off + 2)) / 65535.0, 0.0, 1.0);
+			return f32x4(f32(Bytes.readU16LE(mem, off)) / 65535.0, f32(Bytes.readU16LE(mem, off + 2)) / 65535.0, 0.0, 1.0);
 		case VertexFormat.Ushort4Unorm:
-			return f32x4(f32(CodecOps.readU16LE(mem, off)), f32(CodecOps.readU16LE(mem, off + 2)), f32(CodecOps.readU16LE(mem, off + 4)), f32(CodecOps.readU16LE(mem, off + 6))) / 65535.0;
+			return f32x4(f32(Bytes.readU16LE(mem, off)), f32(Bytes.readU16LE(mem, off + 2)), f32(Bytes.readU16LE(mem, off + 4)), f32(Bytes.readU16LE(mem, off + 6))) / 65535.0;
 		case VertexFormat.Snorm8x4:
 			return f32x4(decodeSnorm8(mem[off]), decodeSnorm8(mem[off + 1]), decodeSnorm8(mem[off + 2]), decodeSnorm8(mem[off + 3]));
 		case VertexFormat.Unorm10_10_10_2:
-			u32 packed = CodecOps.readU32LE(mem, off);
+			u32 packed = Bytes.readU32LE(mem, off);
 			return f32x4(f32(packed & PACKED_10_MASK), f32((packed >> 10) & PACKED_10_MASK), f32((packed >> 20) & PACKED_10_MASK), f32(packed >> 30)) / f32x4(1023.0, 1023.0, 1023.0, 3.0);
 		case VertexFormat.Int:
 			return integerToFloat(decodeIntegerAttribute(mem, off, format), true);
@@ -224,10 +225,10 @@ f32x4 decodeVertexAttribute(MemoryRange<u8> mem, i64 off, VertexFormat format) {
 		throw IndexError(off, idxBuf.bytes.length);
 	}
 	if (index32) {
-		u32 raw32 = CodecOps.readU32LE(idxBuf.bytes, off);
+		u32 raw32 = Bytes.readU32LE(idxBuf.bytes, off);
 		return (allowRestart && raw32 == SW_RESTART_U32) ? (true, 0) : (false, i64(raw32) + i64(baseVertex));
 	}
-	u16 raw16 = CodecOps.readU16LE(idxBuf.bytes, off);
+	u16 raw16 = Bytes.readU16LE(idxBuf.bytes, off);
 	return (allowRestart && raw16 == SW_RESTART_U16) ? (true, 0) : (false, i64(raw16) + i64(baseVertex));
 }
 

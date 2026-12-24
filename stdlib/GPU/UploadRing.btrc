@@ -2,6 +2,7 @@
 //! give their bytes back when the GPU has passed their fence. It allocates nothing after the constructor, and
 //! nothing in it waits for the GPU: a full ring says so.
 
+import Library.Core.Collections.Deque;
 import Library.Core.Collections.Handle;
 import Library.Core.Pools.RingWindow;
 import Library.GPU.CommandEncoder;
@@ -13,12 +14,15 @@ import Library.GPU.Queue;
 // Direct3D 12 copies to a texture only from a buffer offset with this alignment, the largest of any system.
 const i64 TEXTURE_COPY_ALIGNMENT = 512;
 
-/// Fixed preallocated frame slot tracking ring bytes bound to one submitted GPU fence.
-class UploadFrameSlot {
-	public i64 fence = 0;
-	public i64 ringBytes = 0;
+/// A frame that ended, and how many bytes of the ring it has. They are free once the GPU has passed `fence`.
+struct UploadFrame {
+	public i64 fence;
+	public i64 ringBytes;
 
-	public UploadFrameSlot() {}
+	@inline @noThrow UploadFrame(i64 fence, i64 ringBytes) {
+		self.fence = fence;
+		self.ringBytes = ringBytes;
+	}
 }
 
 /// Upload memory for the frames that are in flight.
@@ -41,7 +45,8 @@ public class UploadRing {
 	// Where the open frame's first byte is.
 	i64 frameHead = 0;
 	i64 rowAlignment = 1;
-	Vector<UploadFrameSlot> slots;
+	// The frames that ended and whose bytes the GPU may still read, the oldest first. There is room for `maxFrames`.
+	Deque<UploadFrame> waiting;
 	RingWindow<i64> frameHistory;
 	i64 capBytes;
 	i64 frameBudget;
@@ -50,9 +55,6 @@ public class UploadRing {
 	i64 used = 0;
 	i64 curFramePayload = 0;
 	i64 curFrameRing = 0;
-	i64 activeFrameCount = 0;
-	i64 oldestSlot = 0;
-	i64 nextSlot = 0;
 	i64 lastSubmittedFence = 0;
 	i64 wrapCount = 0;
 	bool frameOpen = false;
@@ -70,11 +72,7 @@ public class UploadRing {
 			throw InvalidArgumentError("UploadRing historyFrames must be positive");
 		}
 		self.staging = MemoryRange.allocate<u8>(capacityBytes);
-		Vector<UploadFrameSlot> frameSlots = Vector<UploadFrameSlot>(maxFramesInFlight);
-		for (i64 i = 0; i < maxFramesInFlight; i += 1) {
-			frameSlots.push(UploadFrameSlot());
-		}
-		self.slots = frameSlots;
+		self.waiting = Deque<UploadFrame>(maxFramesInFlight);
 		self.frameHistory = RingWindow<i64>(historyFrames);
 		self.capBytes = capacityBytes;
 		self.frameBudget = perFrameBudgetBytes;
@@ -135,10 +133,7 @@ public class UploadRing {
 	} }
 
 	/// Number of submitted frames awaiting fence retirement.
-	@inline @realtime @range(min = 0) public i64 inFlightFrames { get {
-		i64 v = self.activeFrameCount;
-		return v >= 0 ? v : 0;
-	} }
+	@inline @realtime @range(min = 0) public i64 inFlightFrames { get => self.waiting.length; }
 
 	/// Number of times allocations wrapped around from the end of the ring to offset 0.
 	@inline @realtime @range(min = 0) public i64 wrapAroundCount { get {
@@ -174,12 +169,12 @@ public class UploadRing {
 		GpuQueue? gpu = self.queue;
 		if (gpu != null) {
 			self.retireFrame(gpu.completedFence);
-			if (self.activeFrameCount >= self.maxFrames) {
+			if (self.waiting.length >= self.maxFrames) {
 				self.retireFrame(gpu.poll());
 			}
 			self.ticketBefore = gpu.fence.submittedValue;
 		}
-		if (self.activeFrameCount >= self.maxFrames) {
+		if (self.waiting.length >= self.maxFrames) {
 			return false;
 		}
 		self.frameOpen = true;
@@ -415,11 +410,7 @@ public class UploadRing {
 	/// Closes the open frame. If it has bytes, they are free once the GPU has passed `fence`.
 	private void closeFrame(i64 fence) {
 		if (self.curFrameRing > 0) {
-			UploadFrameSlot slot = self.slots[self.nextSlot];
-			slot.fence = fence;
-			slot.ringBytes = self.curFrameRing;
-			self.nextSlot = (self.nextSlot + 1) % self.maxFrames;
-			self.activeFrameCount += 1;
+			self.waiting.pushBack(UploadFrame(fence, self.curFrameRing));
 		}
 		self.lastSubmittedFence = Math.max(self.lastSubmittedFence, fence);
 		self.frameHistory.push(self.curFramePayload);
@@ -435,14 +426,13 @@ public class UploadRing {
 		GpuQueue? gpu = self.queue;
 		i64 passed = gpu == null ? completedFence : Math.min(completedFence, gpu.completedFence);
 		i64 reclaimed = 0;
-		while (self.activeFrameCount > 0) {
-			UploadFrameSlot slot = self.slots[self.oldestSlot];
-			if (slot.fence > passed) {
+		while (!self.waiting.isEmpty) {
+			UploadFrame oldest = self.waiting[0];
+			if (oldest.fence > passed) {
 				break;
 			}
-			reclaimed += slot.ringBytes;
-			self.oldestSlot = (self.oldestSlot + 1) % self.maxFrames;
-			self.activeFrameCount -= 1;
+			reclaimed += oldest.ringBytes;
+			self.waiting.popFront();
 		}
 		self.used -= reclaimed;
 		if (self.used == 0) {

@@ -5,7 +5,7 @@
 //! textures the texture, and `sn` the sampler. The register space only tells same-numbered registers apart, but space 1 is
 //! btrc's own: `b0` there has the first vertex and the first instance of a draw.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.GPU.PipelineState;
 import Library.GPU.ShaderModule;
 
@@ -162,7 +162,7 @@ u32 dxilWord(MemoryRange<u8> code, i64 at, string entry) {
 	if (at < 0 || at > code.length - 4) {
 		throw dxilError(entry, "has a damaged container");
 	}
-	return CodecOps.readU32LE(code, at);
+	return Bytes.readU32LE(code, at);
 }
 
 /// Reads the shader in container `code`.

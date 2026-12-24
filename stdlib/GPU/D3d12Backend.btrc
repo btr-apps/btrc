@@ -1,6 +1,6 @@
 //! D3d12Backend: the Direct3D 12 `IGpuBackend` for Windows.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Handle;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
@@ -254,7 +254,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 			texels.copyBytesRangeAt(row * pitch, depths, 0, rowBytes);
 			texels.copyBytesRangeAt(stencilAt + row * stencilPitch, stencils, 0, width);
 			for (i64 x = 0; x < width; x += 1) {
-				writeDepthStencil(out, row * mip.rowPitch + x * i64(bytesPerPixel(tex.format)), tex.format, CodecOps.readU32LE(depths, x * 4), stencils[x]);
+				writeDepthStencil(out, row * mip.rowPitch + x * i64(bytesPerPixel(tex.format)), tex.format, Bytes.readU32LE(depths, x * 4), stencils[x]);
 			}
 		}
 		return out;

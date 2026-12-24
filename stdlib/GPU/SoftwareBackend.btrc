@@ -422,23 +422,19 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		SoftwareBufferData? indexes = null;
 		i64 indexOffset = 0;
 		bool index32 = true;
-		u32 stages = SHADER_STAGE_COMPUTE;
 		self.beginPass();
 		try {
 			for cmd in cmdBuf {
 				switch (cmd) {
 					case GpuCommand.BeginRenderPass(target, loadOp, storeOp, r, g, b, a):
 						self.beginPass();
-						stages = SHADER_STAGE_ALL_GRAPHICS;
 						self.attachColor(0, ColorAttachmentDesc(target, loadOp, storeOp, r, g, b, a));
 					case GpuCommand.BeginRenderPassWithDepth(target, loadOp, storeOp, r, g, b, a, depth, depthLoad, depthStore, clearDepth):
 						self.beginPass();
-						stages = SHADER_STAGE_ALL_GRAPHICS;
 						self.attachColor(0, ColorAttachmentDesc(target, loadOp, storeOp, r, g, b, a));
 						attachSoftwareDepth(self.rasterizer, self.clearScratch, self.requireTexture(depth), 0, 0, depthLoad, clearDepth, depthLoad, 0);
 					case GpuCommand.BeginRenderPassDesc(index):
 						self.beginPass();
-						stages = SHADER_STAGE_ALL_GRAPHICS;
 						pass = cmdBuf.passDescAt(index);
 						self.beginDescribedPass(cmdBuf.passDescAt(index));
 					case GpuCommand.EndRenderPass:
@@ -448,7 +444,6 @@ public class SoftwareGpuBackend implements IGpuBackend {
 						pass = null;
 						self.beginPass();
 					case GpuCommand.BeginComputePass:
-						stages = SHADER_STAGE_COMPUTE;
 						self.beginPass();
 					case GpuCommand.EndComputePass:
 						self.beginPass();
@@ -457,15 +452,14 @@ public class SoftwareGpuBackend implements IGpuBackend {
 						renderPipe = self.renderPipelines[id];
 					case GpuCommand.SetComputePipeline(id):
 						computePipe = self.computePipelines[id];
-					case GpuCommand.BindBuffer(slot, id, offset):
-						self.bindings.clearPushSlot(slot, stages);
-						self.bindings.bindBufferAt(slot, id, offset);
-					case GpuCommand.SetPushConstants(slot, stageMask, index):
-						self.bindings.bindPushConstants(slot, stageMask, cmdBuf.pushPayloadAt(index));
-					case GpuCommand.BindTexture(slot, id):
-						self.bindings.bindTexture(slot, id);
-					case GpuCommand.BindSampler(slot, id):
-						self.bindings.bindSampler(slot, id);
+					case GpuCommand.BindBuffer(slot, id, offset, stages):
+						self.bindings.bindBufferAt(slot, id, offset, stages);
+					case GpuCommand.SetPushConstants(slot, stages, index):
+						self.bindings.bindPushConstants(slot, stages, cmdBuf.pushPayloadAt(index));
+					case GpuCommand.BindTexture(slot, id, stages):
+						self.bindings.bindTexture(slot, id, stages);
+					case GpuCommand.BindSampler(slot, id, stages):
+						self.bindings.bindSampler(slot, id, stages);
 					case GpuCommand.SetVertexBuffer(slot, id, offset):
 						self.rasterizer.setVertexBuffer(slot, id, offset);
 					case GpuCommand.SetIndexBuffer(id, offset, wide):
