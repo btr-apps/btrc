@@ -690,8 +690,6 @@ void main() {
 }
 """)
 
-    # Today nodes are left that belong to no row, and rows show older items.
-    @unittest.expectedFailure
     def test_views_that_have_no_room(self):
         self.prints(["failed true, wrong 0"], "UI", VIEW_IMPORTS, VIEWS + """
 class Count { public i64 count = 0; }
@@ -760,16 +758,7 @@ class Shown {
 	public string prefix = "old";
 	public Shown(bool isUniform) {
 		ElementPool pool = ElementPool();
-		pool.registerTemplate(1, (ControlHost host, u64 parent, i64 index) => {
-			u64 row = host.createNode(ControlKind.Label);
-			try {
-				host.appendChild(parent, row);
-				return PoolSlot(1, index, row, Vector<u64>());
-			} catch (IError error) {
-				host.destroySubtree(row);
-				throw error;
-			}
-		}, (ControlHost host, PoolSlot slot) => { host.tree.setText(slot.rootHandle, ""); });
+		pool.registerTemplate(1, ControlKind.Label, "row", (ControlHost _host, PoolSlot _slot) => {}, (ControlHost host, PoolSlot slot) => { host.tree.setText(slot.rootHandle, ""); });
 		VirtualIndex rows = isUniform ? VirtualIndex.uniform(1000, 32.0) : VirtualIndex.variable(1000, 32.0);
 		self.pool = pool;
 		self.view = Viewport(ViewportMode.ScrollY, rows, pool, 1, 640.0, 160.0, 1, 1.0, 1, 0.0);

@@ -363,11 +363,7 @@ string shown(ControlHost host, Viewport view) {
 	ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 64);
 	u64 root = host.createNode(ControlKind.Viewport, "root");
 	ElementPool pool = ElementPool();
-	pool.registerTemplate(1, (ControlHost host, u64 parent, i64 index) => {
-		u64 row = host.createNode(ControlKind.Label, f"row {index}");
-		host.appendChild(parent, row);
-		return PoolSlot(1, index, row, Vector<u64>());
-	}, (ControlHost host, PoolSlot slot) => { host.tree.setText(slot.rootHandle, ""); });
+	pool.registerTemplate(1, ControlKind.Label, "row", (ControlHost _host, PoolSlot _slot) => {}, (ControlHost host, PoolSlot slot) => { host.tree.setText(slot.rootHandle, ""); });
 	VirtualIndex rows = isUniform ? VirtualIndex.uniform(1000, 32.0) : VirtualIndex.variable(1000, 32.0);
 	Viewport view = Viewport(ViewportMode.ScrollY, rows, pool, 1, 640.0, 160.0, 1, 1.0, 1, 0.0);
 	Function<void(i64)> show = (items) => {
@@ -570,8 +566,6 @@ void main() {
 }
 """)
 
-    # Today the older items or the older number of rows stay, and a tree shows rows twice.
-    @unittest.expectedFailure
     def test_views_that_get_other_items_while_they_get_some(self):
         self.none_wrong("UI", VIEW_IMPORTS, VIEWS + """
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 kind) {
@@ -612,8 +606,6 @@ void main() {
 }
 """)
 
-    # Today rows show older items after an error, and an emptied pool gives two items one slot.
-    @unittest.expectedFailure
     def test_rows_that_change_while_they_are_shown(self):
         """The function that makes the text of item 2 fails, changes the items, or lets go of rows. No destructor is needed."""
         self.none_wrong("UI", VIEW_IMPORTS, VIEWS + """
