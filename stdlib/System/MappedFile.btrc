@@ -21,12 +21,13 @@ interface MappedMemory {
 /// shortened.
 public class MappedFile {
 	private MappedMemory? memory;
-	private i64 byteLength;
+	/// The length of the file in bytes when it was opened.
+	@range(min = 0) public const i64 length;
 	private bool closed = false;
 
-	MappedFile(MappedMemory? memory, i64 byteLength) {
+	MappedFile(MappedMemory? memory, i64 length) {
 		self.memory = memory;
-		self.byteLength = byteLength;
+		self.length = length >= 0 ? length : 0;
 	}
 
 	~MappedFile() {
@@ -37,12 +38,6 @@ public class MappedFile {
 	public static MappedFile openReadOnly(string path) {
 		return platformMapFile(path);
 	}
-
-	/// The length of the file in bytes when it was opened.
-	@inline @realtime @range(min = 0) public i64 length { get {
-		i64 n = self.byteLength;
-		return n >= 0 ? n : 0;
-	} }
 
 	/// Whether this file has been closed.
 	@inline @realtime public bool isClosed { get => self.closed; }
@@ -79,7 +74,7 @@ public class MappedFile {
 		self.requireInside(index, 1);
 		MappedMemory? bytes = self.memory;
 		if (bytes == null) {
-			throw IndexError(index, self.byteLength);
+			throw IndexError(index, self.length);
 		}
 		return bytes.readByteAt(index);
 	}
@@ -88,8 +83,8 @@ public class MappedFile {
 		if (self.closed) {
 			throw StateError("cannot read from closed MappedFile");
 		}
-		if (offset < 0 || offset > self.byteLength || count > self.byteLength - offset) {
-			throw IndexError(offset, self.byteLength);
+		if (offset < 0 || offset > self.length || count > self.length - offset) {
+			throw IndexError(offset, self.length);
 		}
 	}
 

@@ -1,4 +1,4 @@
-//! Safe Windows Win32, SRWLOCK, QPC, Power, and CNG RNG wrappers.
+//! Safe Windows Win32, QPC, Power, and CNG RNG wrappers.
 
 import Library.Interop.Windows.Raw;
 import Library.Interop.Windows.WidePath;
@@ -84,77 +84,6 @@ public void sleepMillis(u32 millis) {
 public void fillRandomBytes(MemoryRange<u8> out) {
 	if (out.length > 0) {
 		BCryptGenRandom(null, out, u32(BCRYPT_USE_SYSTEM_PREFERRED_RNG()));
-	}
-}
-
-/// Lightweight exclusive reader/writer lock backed by Win32 `SRWLOCK`.
-public class WinSrwLock {
-	SrwLock inner;
-
-	public WinSrwLock() {
-		SrwLock s = SrwLock();
-		InitializeSRWLock(s);
-		self.inner = s;
-	}
-
-	/// Acquires exclusive ownership of the lock (`@send`).
-	@send public void lock() {
-		AcquireSRWLockExclusive(self.inner);
-	}
-
-	/// Releases exclusive ownership of the lock (`@send`).
-	@send public void unlock() {
-		ReleaseSRWLockExclusive(self.inner);
-	}
-
-	/// Runs `action` while holding this lock, always releasing in `finally`.
-	public void withLock(Function<void()> action) {
-		self.lock();
-		try {
-			action();
-		} finally {
-			self.unlock();
-		}
-	}
-}
-
-/// Condition variable backed by Win32 `CONDITION_VARIABLE`.
-public class WinCondVar {
-	ConditionVariable inner;
-
-	public WinCondVar() {
-		ConditionVariable cv = ConditionVariable();
-		InitializeConditionVariable(cv);
-		self.inner = cv;
-	}
-
-	/// Wakes one waiting thread (`@send`).
-	@send public void wakeOne() {
-		WakeConditionVariable(self.inner);
-	}
-
-	/// Wakes all waiting threads (`@send`).
-	@send public void wakeAll() {
-		WakeAllConditionVariable(self.inner);
-	}
-
-	/// Releases `lock`, waits up to `timeoutMs` milliseconds, and re-acquires `lock` (`@send`).
-	/// Returns `true` when woken, or `false` if the timeout elapsed (`ERROR_TIMEOUT`).
-	@send public bool wait(WinSrwLock lock, u32 timeoutMs) {
-		try {
-			SleepConditionVariableSRW(self.inner, lock.inner, timeoutMs, 0);
-			return true;
-		} catch (PlatformError e) {
-			if (e.code == i32(ERROR_TIMEOUT())) {
-				return false;
-			}
-			throw e;
-		}
-	}
-
-	/// Releases `lock`, waits indefinitely until signaled, and re-acquires `lock` (`@send`).
-	@send public void waitInfinite(WinSrwLock lock) {
-		SleepConditionVariableSRW(self.inner, lock.inner, u32(INFINITE()), 0);
 	}
 }
 

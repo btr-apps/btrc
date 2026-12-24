@@ -139,6 +139,8 @@ class PackageCache(unittest.TestCase):
         self.refuses(f"Shapes isn't what it was: the sha256 of v1 of file://{self.shapes} is {right}, and btrc.lock says {'0' * 64}")
         file.write_text(file.read_text().replace("0" * 64, "../../elsewhere"))
         self.refuses("btrc.lock:8: '../../elsewhere' in 'packages.sha256' isn't a SHA-256 hash")
+        file.write_text('[bindings]\n"App.Raw" = "0"\n')
+        self.refuses("error E0145: btrc.lock:1: ")
         file.write_text("[[packages]\n")
         self.refuses("error E0145: btrc.lock:1: ")
 

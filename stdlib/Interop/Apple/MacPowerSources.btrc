@@ -5,13 +5,13 @@ import Library.Interop.Apple.RawMacPower;
 const i64 MAC_POWER_MAX_PERCENT = 100;
 
 /// Live macOS IOKit battery and AC power telemetry snapshot.
-public class MacPowerSnapshot {
-	public bool isSupported;
-	public bool hasBattery;
-	public bool onAcPower;
-	public bool isCharging;
-	public bool isCharged;
-	public u8? batteryPercent;
+public struct MacPowerSnapshot {
+	public const bool isSupported;
+	public const bool hasBattery;
+	public const bool onAcPower;
+	public const bool isCharging;
+	public const bool isCharged;
+	public const u8? batteryPercent;
 
 	public MacPowerSnapshot(bool isSupported, bool hasBattery, bool onAcPower, bool isCharging, bool isCharged, u8? batteryPercent) {
 		self.isSupported = isSupported;

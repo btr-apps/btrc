@@ -11,10 +11,10 @@ public enum TrackUnit : u8 { Fixed = 0, Fr = 1, Auto = 2, Virtual = 3 }
 /// One column or row track definition in a unified `Grid` (32 B packed).
 public struct GridTrack {
 	private f64 trackVal;
-	private f64 minBound;
-	private f64 maxBound;
-	private TrackUnit trackUnit;
-	private bool canResize;
+	public f64 minPx;
+	public f64 maxPx;
+	public TrackUnit unit;
+	public bool resizable;
 
 	/// Creates a validated track with optional `[minPx, maxPx]` clamp and `resizable` divider flag.
 	public GridTrack(TrackUnit unit, f64 value = 1.0, f64 minPx = 0.0, f64 maxPx = MAX_TRACK_EXTENT, bool resizable = false) {
@@ -27,11 +27,11 @@ public struct GridTrack {
 		if (unit == TrackUnit.Fr && value <= 0.0) {
 			throw InvalidArgumentError("Fr GridTrack weight must be positive");
 		}
-		self.trackUnit = unit;
+		self.unit = unit;
 		self.trackVal = value;
-		self.minBound = minPx;
-		self.maxBound = maxPx;
-		self.canResize = resizable;
+		self.minPx = minPx;
+		self.maxPx = maxPx;
+		self.resizable = resizable;
 	}
 
 	/// Fixed pixel-size track.
@@ -54,7 +54,6 @@ public struct GridTrack {
 		return GridTrack(TrackUnit.Virtual, extentPx, 0.0, Math.max(extentPx, MAX_TRACK_EXTENT), false);
 	}
 
-	@inline @realtime public TrackUnit unit { get => self.trackUnit; }
 	/// Track pixel extent (`Fixed`/`Virtual`) or fractional weight (`Fr`); updates clamp to `[minPx, maxPx]`.
 	@get @inline @realtime public f64 value() {
 		return self.trackVal;
@@ -63,38 +62,29 @@ public struct GridTrack {
 		if (!Math.isFinite(value)) {
 			return;
 		}
-		if (self.trackUnit == TrackUnit.Fr) {
+		if (self.unit == TrackUnit.Fr) {
 			self.trackVal = Math.max(MIN_FR_WEIGHT, value);
-		} else if (self.trackUnit == TrackUnit.Fixed || self.trackUnit == TrackUnit.Virtual) {
-			self.trackVal = Math.clamp(value, self.minBound, self.maxBound);
+		} else if (self.unit == TrackUnit.Fixed || self.unit == TrackUnit.Virtual) {
+			self.trackVal = Math.clamp(value, self.minPx, self.maxPx);
 		}
 	}
-	@inline @realtime public f64 minPx { get => self.minBound; }
-	@inline @realtime public f64 maxPx { get => self.maxBound; }
-	@inline @realtime public bool resizable { get => self.canResize; }
 }
 
 /// Responsive column-count and gutter rule active when container width `>= minWidth`.
 public struct GridBreakpoint {
-	private f64 minW;
-	private i64 colCount;
-	private f64 gutterPx;
+	public f64 minWidth;
+	public i64 columns;
+	public f64 gutter;
 
 	public GridBreakpoint(f64 minWidth, i64 columns, f64 gutter = 16.0) {
 		if (!Math.isFinite(minWidth) || minWidth < 0.0 || columns < 1 || columns > MAX_BREAKPOINT_COLUMNS || !Math.isFinite(gutter) || gutter < 0.0) {
 			throw InvalidArgumentError("GridBreakpoint requires finite minWidth >= 0, columns in 1..64, gutter >= 0");
 		}
-		self.minW = minWidth;
-		self.colCount = columns;
-		self.gutterPx = gutter;
+		self.minWidth = minWidth;
+		self.columns = columns;
+		self.gutter = gutter;
 	}
 
-	@inline @realtime public f64 minWidth { get => self.minW; }
-	@inline @realtime @range(min = 1) public i64 columns { get {
-		i64 v = self.colCount;
-		return v >= 1 ? v : 1;
-	} }
-	@inline @realtime public f64 gutter { get => self.gutterPx; }
 }
 
 /// Per-`Grid` track configuration storing column/row tracks, gaps, and responsive breakpoints.

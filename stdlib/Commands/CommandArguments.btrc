@@ -5,9 +5,9 @@ import Library.Core.Data.JSON;
 
 /// The values that a command was given. Each function reads one by its name, and throws an `InvalidArgumentError` with the
 /// name when there is none and no fallback, or when it's of another kind.
-public class CommandArguments {
+public struct CommandArguments {
 	/// Every value by its name, with the fallbacks of the parameters that weren't given.
-	public Map<string, JSONValue> values;
+	public const Map<string, JSONValue> values;
 
 	public CommandArguments(Map<string, JSONValue>? values = null) {
 		self.values = values || Map<string, JSONValue>();
