@@ -4,6 +4,7 @@ import Library.GPU.Formats;
 import Library.GPU.MetalBlit;
 import Library.GPU.MetalResources;
 import Library.GPU.MetalShaderCache;
+import Library.GPU.PipelineCheck;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RawMetal;
@@ -88,22 +89,14 @@ MtlObject buildMetalStencilDescriptor(MetalInvocationBridge bridge, StencilFaceS
 	return st;
 }
 
-/// Checks that color targets with `bytes` for each sample of a pixel fit into the GPU's tiles. `what` begins the error.
-void requireTargetBytes(MetalGpuFacts gpu, i64 bytes, string what) {
-	if (bytes > gpu.maxTargetBytes) {
-		throw InvalidArgumentError(f"{what} has color targets with {bytes} bytes for each sample, and this device allows {gpu.maxTargetBytes}");
-	}
-}
-
 /// Tells Metal where the vertex function finds its attributes.
-MtlObject buildMetalVertexDescriptor(MetalGpuFacts gpu, RenderPipelineDesc desc) {
+MtlObject buildMetalVertexDescriptor(RenderPipelineDesc desc) {
 	MtlObject? made = MTLVertexDescriptor_vertexDescriptor();
 	MtlObject? layouts = made == null ? null : MTLVertexDescriptor_layouts(made);
 	MtlObject? attributes = made == null ? null : MTLVertexDescriptor_attributes(made);
 	if (made == null || layouts == null || attributes == null) {
 		throw StateError("MTLVertexDescriptor.vertexDescriptor returned null");
 	}
-	i64 unit = gpu.vertexAlignment;
 	for layout in desc.vertexLayouts {
 		// How far the attributes of one vertex reach.
 		i64 reach = 0;
@@ -114,9 +107,6 @@ MtlObject buildMetalVertexDescriptor(MetalGpuFacts gpu, RenderPipelineDesc desc)
 		}
 		if (reach == 0) {
 			continue;
-		}
-		if (layout.stride % unit != 0) {
-			throw InvalidArgumentError(f"vertex buffer slot {layout.bufferSlot} has a stride of {layout.stride} bytes, and this device needs a multiple of {unit}");
 		}
 		MtlObject? target = MTLVertexBufferLayoutDescriptorArray_objectAtIndexedSubscript(layouts, metalVertexBufferIndex(layout.bufferSlot));
 		if (target == null) {
@@ -134,9 +124,6 @@ MtlObject buildMetalVertexDescriptor(MetalGpuFacts gpu, RenderPipelineDesc desc)
 		}
 	}
 	for attribute in desc.vertexAttributes {
-		if (attribute.offset % unit != 0) {
-			throw InvalidArgumentError(f"vertex attribute {attribute.location} is at byte {attribute.offset}, and this device needs a multiple of {unit}");
-		}
 		MtlObject? target = MTLVertexAttributeDescriptorArray_objectAtIndexedSubscript(attributes, u64(attribute.location));
 		if (target == null) {
 			throw StateError("MTLVertexDescriptor.attributes gave no attribute");
@@ -149,7 +136,7 @@ MtlObject buildMetalVertexDescriptor(MetalGpuFacts gpu, RenderPipelineDesc desc)
 }
 
 /// Compiles `desc`, and puts the bindings that its functions use into `facts`.
-MetalRenderPipelineEntry buildMetalRenderPipeline(MtlObject dev, MetalInvocationBridge bridge, MetalGpuFacts gpu, MetalShaderCache shaderCache, Vector<MtlObject> libraries, RenderPipelineDesc desc, GpuPipelineFacts facts) {
+MetalRenderPipelineEntry buildMetalRenderPipeline(MtlObject dev, MetalInvocationBridge bridge, MetalShaderCache shaderCache, Vector<MtlObject> libraries, RenderPipelineDesc desc, GpuPipelineFacts facts) {
 	if (desc.vertexEntry.isEmpty) {
 		throw StateError("Metal render pipeline requires non-empty vertexEntry");
 	}
@@ -157,6 +144,7 @@ MetalRenderPipelineEntry buildMetalRenderPipeline(MtlObject dev, MetalInvocation
 		throw StateError("Metal render pipeline with color targets requires non-empty pixelEntry");
 	}
 	MtlObject vertFn = shaderCache.resolveFunction(dev, bridge, libraries, desc.vertexShader, desc.vertexEntry, GpuShaderStage.Vertex, desc.specializationConstants);
+	requireInterfaces(desc, metalInputs(bridge, vertFn), null, null, null);
 	MtlObject? fragFn = null;
 	if (!desc.pixelEntry.isEmpty) {
 		fragFn = shaderCache.resolveFunction(dev, bridge, libraries, desc.pixelShader, desc.pixelEntry, GpuShaderStage.Pixel, desc.specializationConstants);
@@ -173,15 +161,10 @@ MetalRenderPipelineEntry buildMetalRenderPipeline(MtlObject dev, MetalInvocation
 	MTLRenderPipelineDescriptor_setRasterSampleCount(rpd, u64(desc.sampleCount));
 
 	if (!desc.vertexAttributes.isEmpty) {
-		MTLRenderPipelineDescriptor_setVertexDescriptor(rpd, buildMetalVertexDescriptor(gpu, desc));
+		MTLRenderPipelineDescriptor_setVertexDescriptor(rpd, buildMetalVertexDescriptor(desc));
 	}
 
 	Vector<ColorTargetState> targets = desc.colorTargets;
-	i64 targetBytes = 0;
-	for target in targets {
-		targetBytes += bytesPerPixel(target.format);
-	}
-	requireTargetBytes(gpu, targetBytes, "the render pipeline");
 	if (!targets.isEmpty) {
 		MtlObject? caArr = MTLRenderPipelineDescriptor_colorAttachments(rpd);
 		if (caArr == null) {
@@ -241,8 +224,8 @@ MetalRenderPipelineEntry buildMetalRenderPipeline(MtlObject dev, MetalInvocation
 	}
 	if (reflection != null) {
 		Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
-		addMetalNeeds(found, MTLRenderPipelineReflection_vertexBindings(reflection), STAGE_FIRST, true);
-		addMetalNeeds(found, MTLRenderPipelineReflection_fragmentBindings(reflection), STAGE_PIXEL);
+		addMetalNeeds(bridge, facts, found, MTLRenderPipelineReflection_vertexBindings(reflection), STAGE_FIRST, true);
+		addMetalNeeds(bridge, facts, found, MTLRenderPipelineReflection_fragmentBindings(reflection), STAGE_PIXEL);
 		facts.compiled(found);
 	}
 	return MetalRenderPipelineEntry(pso, dss, desc);
@@ -255,8 +238,6 @@ class MetalPassTargets {
 	MtlObject depth;
 	MtlObject stencil;
 	i64 usedColors = 0;
-	/// What the color attachments have together for each sample of a pixel.
-	i64 bytesPerSample = 0;
 	bool usedDepth = false;
 
 	MetalPassTargets() {
@@ -296,7 +277,6 @@ class MetalPassTargets {
 	void color(MetalInvocationBridge bridge, MetalTextureEntry entry, i32 mipLevel, i32 layer, GpuLoadOp loadOp, GpuStoreOp storeOp, f32 r, f32 g, f32 b, f32 a) {
 		MtlObject target = self.colors[self.usedColors];
 		self.usedColors += 1;
-		self.bytesPerSample += bytesPerPixel(entry.desc.format);
 		MetalPassTargets.attach(target, entry, mipLevel, layer, loadOp);
 		MTLRenderPassAttachmentDescriptor_setStoreAction(target, u64(metalStoreOp(storeOp)));
 		if (loadOp == GpuLoadOp.Clear) {
@@ -343,7 +323,6 @@ class MetalPassTargets {
 			MetalPassTargets.release(self.colors[i]);
 		}
 		self.usedColors = 0;
-		self.bytesPerSample = 0;
 		if (self.usedDepth) {
 			MetalPassTargets.release(self.depth);
 			MetalPassTargets.release(self.stencil);

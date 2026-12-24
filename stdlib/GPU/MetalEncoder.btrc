@@ -233,7 +233,6 @@ class MetalEncoder {
 	}
 
 	private void startPass() {
-		requireTargetBytes(self.gpu, self.targets.bytesPerSample, "the render pass");
 		MtlObject enc = self.batch.beginRenderEncoder(self.targets.pass);
 		self.targets.clear();
 		MTLRenderCommandEncoder_setBlendColorRed_green_blue_alpha(enc, 0.0, 0.0, 0.0, 0.0);

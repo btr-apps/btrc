@@ -178,7 +178,7 @@ class MetalInvocationBridge {
 		}
 	}
 
-	private static MtlObject? objectProperty(MtlObject? owner, string name) {
+	static MtlObject? objectProperty(MtlObject? owner, string name) {
 		return owner == null ? null : NSObject_valueForKey(owner, MetalInvocationBridge.makeNSString(name));
 	}
 
@@ -208,10 +208,16 @@ class MetalInvocationBridge {
 		}
 	}
 
-	/// Whether `device` answers yes to the question `name`. One that's older than the question answers no.
-	bool deviceSays(MtlObject device, string name, u64? argument = null) {
-		MemoryRange<u8>? answer = self.numberProperty(device, name, argument == null ? "B@:" : "B@:Q", argument);
+	/// Whether `obj` answers yes to the question `name`. One that's older than the question answers no.
+	bool says(MtlObject obj, string name, u64? argument = null) {
+		MemoryRange<u8>? answer = self.numberProperty(obj, name, argument == null ? "B@:" : "B@:Q", argument);
 		return answer != null && answer[0] != 0;
+	}
+
+	/// The whole number that `obj` returns from the method `name`, or null if it has no such method.
+	u64? numberOf(MtlObject obj, string name) {
+		MemoryRange<u8>? answer = self.numberProperty(obj, name, "Q@:");
+		return answer == null ? null : CodecOps.readU64LE(answer, 0);
 	}
 
 	/// The refresh rate of the display that the window around `caMetalLayer` is on, or null if the layer

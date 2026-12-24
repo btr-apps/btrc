@@ -74,7 +74,10 @@ public class MetalDriver implements IGpuBackend {
 		self.devName = name;
 		self.unifiedFlag = unifiedMemory;
 		self.limitsVal = limits;
-		self.table = GpuResourceTable();
+		GpuResourceTable table = GpuResourceTable();
+		table.features.vertexStorageWrites = encoder.gpu.writesFromDraws;
+		table.features.pixelStorageWrites = encoder.gpu.writesFromDraws;
+		self.table = table;
 		self.objects = encoder.objects;
 		self.libraries = Vector<MtlObject>();
 	}
@@ -83,7 +86,7 @@ public class MetalDriver implements IGpuBackend {
 		i64 maxBytes = i64(Math.min(MTLDevice_maxBufferLength(dev), u64(I64_MAX)));
 		var (x, y, z) = bridge.largestThreadgroup(dev);
 		// Apple states no smaller number for the product than for a side.
-		return GpuLimits(maxBytes, gpu.maxTextureSide, MTL_MAX_TEXTURE_LAYERS, MTL_UNIFORM_OFFSET_ALIGNMENT, MTL_STORAGE_OFFSET_ALIGNMENT, MTL_ROW_PITCH_ALIGNMENT, MTL_BIND_SLOTS, MTL_VERTEX_BUFFERS, i32(x), i32(y), i32(z), i32(Math.max(x, Math.max(y, z))), MTL_MAX_WORKGROUPS, MTL_COLOR_ATTACHMENTS, MTL_MAX_TEXTURE_3D_SIDE);
+		return GpuLimits(maxBytes, gpu.maxTextureSide, MTL_MAX_TEXTURE_LAYERS, MTL_UNIFORM_OFFSET_ALIGNMENT, MTL_STORAGE_OFFSET_ALIGNMENT, MTL_ROW_PITCH_ALIGNMENT, MTL_BIND_SLOTS, MTL_VERTEX_BUFFERS, i32(x), i32(y), i32(z), i32(Math.max(x, Math.max(y, z))), MTL_MAX_WORKGROUPS, MTL_COLOR_ATTACHMENTS, MTL_MAX_TEXTURE_3D_SIDE, maxColorAttachmentBytesPerSample = gpu.maxTargetBytes);
 	}
 
 	/// Takes the system's GPU, and tells its name, whether it shares its memory with the CPU, and its limits.
@@ -200,14 +203,14 @@ public class MetalDriver implements IGpuBackend {
 			if (fn == null) {
 				throw InvalidArgumentError(f"Metal compute function '{entryPoint}' not found in compiled library");
 			}
-			return self.addCompute(open.device, fn, GpuPipelineFacts(), workgroupX, workgroupY, workgroupZ);
+			return self.addCompute(open, fn, GpuPipelineFacts(), workgroupX, workgroupY, workgroupZ);
 		} finally {
 			self.poolHelper.drainPool(pool);
 		}
 	}
 
-	private GpuComputePipelineId addCompute(MtlObject dev, MtlObject function, GpuPipelineFacts facts, i32 x, i32 y, i32 z) {
-		var (pso, reflection, err) = MTLDevice_newComputePipelineStateWithFunction_options_reflection_error(dev, function, MTL_PIPELINE_OPTION_BINDING_INFO);
+	private GpuComputePipelineId addCompute(MetalEncoder open, MtlObject function, GpuPipelineFacts facts, i32 x, i32 y, i32 z) {
+		var (pso, reflection, err) = MTLDevice_newComputePipelineStateWithFunction_options_reflection_error(open.device, function, MTL_PIPELINE_OPTION_BINDING_INFO);
 		if (pso == null) {
 			string reason = MetalInvocationBridge.describeError(err);
 			throw StateError(f"Metal compute pipeline creation failed: {reason}");
@@ -218,7 +221,7 @@ public class MetalDriver implements IGpuBackend {
 		}
 		if (reflection != null) {
 			Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
-			addMetalNeeds(found, MTLComputePipelineReflection_bindings(reflection), STAGE_FIRST);
+			addMetalNeeds(open.bridge, facts, found, MTLComputePipelineReflection_bindings(reflection), STAGE_FIRST);
 			facts.compiled(found);
 		}
 		MetalComputePipelineEntry entry = MetalComputePipelineEntry(pso, x, y, z);
@@ -460,7 +463,7 @@ public class MetalDriver implements IGpuBackend {
 		PoolRef? pool = self.poolHelper.pushPool();
 		try {
 			GpuPipelineFacts facts = GpuPipelineFacts.ofRender(desc);
-			MetalRenderPipelineEntry entry = buildMetalRenderPipeline(open.device, open.bridge, open.gpu, self.shaderCache, self.libraries, desc, facts);
+			MetalRenderPipelineEntry entry = buildMetalRenderPipeline(open.device, open.bridge, self.shaderCache, self.libraries, desc, facts);
 			GpuRenderPipelineId id = self.table.addRenderPipeline(facts);
 			self.objects.renderPipelines.put(id.bits, entry);
 			return id;
@@ -492,7 +495,7 @@ public class MetalDriver implements IGpuBackend {
 			MtlObject function = self.shaderCache.resolveFunction(open.device, open.bridge, self.libraries, shader, entryPoint, GpuShaderStage.Compute, constants);
 			GpuPipelineFacts facts = GpuPipelineFacts();
 			facts.addNeeds(shader.reflection, STAGE_FIRST);
-			return self.addCompute(open.device, function, facts, x, y, z);
+			return self.addCompute(open, function, facts, x, y, z);
 		} finally {
 			self.poolHelper.drainPool(pool);
 		}

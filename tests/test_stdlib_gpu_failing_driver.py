@@ -8,6 +8,7 @@ From the repository root:
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -165,6 +166,9 @@ class MetalFailureTests(unittest.TestCase):
     def test_the_next_frames_are_right_and_nothing_leaks(self):
         self.assertEqual([run for run in self.runs if run.wrong], [])
 
+    def test_a_frame_is_free_when_the_device_is_done(self):
+        self.assertIn("unasked: ok\n", self.output)
+
     def test_everything_ends_with_the_device(self):
         self.assertIn("\nleft\t0\n", self.output)
 
@@ -190,25 +194,17 @@ void refuse(Function<void()> run) {
 	} catch (IError e) { Console.print(e.message()); }
 }
 
-/// A pipeline whose shade is at `offset` in a buffer with `stride`, with `count` targets of `format`.
-void pipeline(GpuDevice dev, i64 stride, i64 offset, i32 count = 1, GpuFormat format = GpuFormat.RGBA8Unorm) {
-	Vector<ColorTargetState> targets = Vector<ColorTargetState>();
-	for (i32 i = 0; i < count; i += 1) {
-		targets.push(ColorTargetState(format));
-	}
-	Kernels k = kernels();
-	dev.createRenderPipelineFromDesc(RenderPipelineDesc.create(
-		"older", k.pulled, k.shaded, [VertexBufferLayoutDesc(0, 8), VertexBufferLayoutDesc(1, stride)],
-		[attribute(0, VertexFormat.Float2), VertexAttributeDesc(1, 1, 0, VertexFormat.Float), VertexAttributeDesc(2, 1, offset, VertexFormat.Float)], targets
-	)).close();
+/// A pipeline with three targets of 16 bytes.
+void pipeline(GpuDevice dev, Kernels k) {
+	ColorTargetState wide = ColorTargetState(GpuFormat.RGBA32Float);
+	dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("older", k.placed, k.shaded, null, null, [wide, wide, wide])).close();
 }
 
 void older(GpuDevice dev) {
 	SHOWN
 	refuse(() => dev.createTextureWithDesc(GpuTextureDesc(8, 8, GpuFormat.RG32Float, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2, 1, 1, 4)).close());
-	refuse(() => pipeline(dev, 10, 4));
-	refuse(() => pipeline(dev, 12, 6));
-	refuse(() => pipeline(dev, 8, 4, 3, GpuFormat.RGBA32Float));
+	refuse(() => pipeline(dev, kernels()));
+	Console.print(f"shaders write when drawing: {dev.features.vertexStorageWrites}, {dev.features.pixelStorageWrites}");
 }
 
 void main() {
@@ -223,9 +219,8 @@ OLDER_FORMATS = {
 }
 OLDER_REFUSALS = [
     "the texture needs rg32float with 4 samples, which this device doesn't have",
-    "vertex buffer slot 1 has a stride of 10 bytes, and this device needs a multiple of 4",
-    "vertex attribute 2 is at byte 6, and this device needs a multiple of 4",
-    "the render pipeline has color targets with 48 bytes for each sample, and this device allows 32",
+    "the color attachments have 48 bytes for each sample, and the device allows 32",
+    "shaders write when drawing: false, false",
 ]
 
 # One triangle whose column and shade are the same for all three vertices, from buffers that hold more values.
@@ -256,6 +251,122 @@ void main() {
 }
 """
 
+# Functions that each read one kind of texture, and the textures that each may get. Nothing declares what they read, so
+# btrc has it from Metal.
+READERS = {
+    "line": ("texture1d<float>", "uint(0)", "line"),
+    "plain": ("texture2d<float>", "uint2(0)", "plain, wide, depth, depth and stencil"),
+    "halves": ("texture2d<half>", "uint2(0)", "plain, wide, depth, depth and stencil"),
+    "ints": ("texture2d<int>", "uint2(0)", "ints"),
+    "uints": ("texture2d<uint>", "uint2(0)", "uints, short uints"),
+    "depth": ("depth2d<float>", "uint2(0)", "depth, depth and stencil"),
+    "layers": ("texture2d_array<float>", "uint2(0), 0", "layers"),
+    "cube": ("texturecube<float>", "uint2(0), 0", "cube"),
+    "volume": ("texture3d<float>", "uint3(0)", "volume"),
+    "samples": ("texture2d_ms<float>", "uint2(0), 0", "samples, depth samples"),
+    "layered samples": ("texture2d_ms_array<float>", "uint2(0), 0, 0", "layered samples"),
+    "depth samples": ("depth2d_ms<float>", "uint2(0), 0", "depth samples"),
+}
+READERS_MSL = "#include <metal_stdlib>\nusing namespace metal;\n" + "".join(
+    f"kernel void read_{name.replace(' ', '_')}({kind} from [[texture(0)]], device float4 &to [[buffer(0)]]) {{ to = float4(from.read({at})); }}\n"
+    for name, (kind, at, _) in [*READERS.items(), ("shorts", ("texture2d<short>", "uint2(0)", ""))]
+) + "kernel void read_two(array<texture2d<float>, 2> from [[texture(0)]], device float4 &to [[buffer(0)]]) { to = from[1].read(uint2(0)); }\n"
+READERS_SRC = f"""
+string readers() {{
+	return {json.dumps(READERS_MSL)};
+}}
+""" + """
+const u32 SHOWN = TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET;
+
+Vector<(string, GpuTextureDesc)> textures() {
+	return [
+		("line", GpuTextureDesc(8, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D1)),
+		("plain", GpuTextureDesc(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED)),
+		("wide", GpuTextureDesc(8, 8, GpuFormat.RGBA32Float, TEXTURE_USAGE_SAMPLED)),
+		("ints", GpuTextureDesc(8, 8, GpuFormat.R32Sint, TEXTURE_USAGE_SAMPLED)),
+		("uints", GpuTextureDesc(8, 8, GpuFormat.R32Uint, TEXTURE_USAGE_SAMPLED)),
+		("short uints", GpuTextureDesc(8, 8, GpuFormat.R16Uint, TEXTURE_USAGE_SAMPLED)),
+		("depth", GpuTextureDesc(8, 8, GpuFormat.D32Float, SHOWN)),
+		("depth and stencil", GpuTextureDesc(8, 8, GpuFormat.D32FloatStencil8, SHOWN)),
+		("layers", GpuTextureDesc(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D2Array, 1, 2)),
+		("cube", GpuTextureDesc(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.Cube, 1, 6)),
+		("volume", GpuTextureDesc(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D3, 1, 2)),
+		("samples", GpuTextureDesc(8, 8, GpuFormat.RGBA8Unorm, SHOWN, GpuTextureDimension.D2, 1, 1, 4)),
+		("layered samples", GpuTextureDesc(8, 8, GpuFormat.RGBA8Unorm, SHOWN, GpuTextureDimension.D2Array, 1, 2, 4)),
+		("depth samples", GpuTextureDesc(8, 8, GpuFormat.D32Float, SHOWN, GpuTextureDimension.D2, 1, 1, 4))
+	];
+}
+
+/// Whether the pipeline may read a texture like `from`.
+bool reads(GpuDevice dev, GpuComputePipeline pipe, GpuBuffer to, GpuTextureDesc from) {
+	GpuTexture texture = dev.createTextureWithDesc(from); try {
+		GpuCommandEncoder enc = dev.createCommandEncoder();
+		enc.beginComputePass();
+		enc.setComputePipeline(pipe.id);
+		enc.bindTexture(0, texture.id);
+		enc.bindBuffer(0, to.id);
+		enc.dispatch(1);
+		enc.endComputePass();
+		dev.queue.submit(enc.finish());
+		return true;
+	} catch (InvalidArgumentError e) {
+		return false;
+	} finally { texture.close(); }
+}
+
+void readWith(GpuDevice dev, GpuBuffer to, string name) {
+	ShaderModule shader = ShaderModule(ShaderFormat.Msl, ShaderReflection("read_" + name.replace(" ", "_"), GpuShaderStage.Compute), readers());
+	GpuComputePipeline pipe = dev.createComputePipelineFromShader(shader); try {
+		Vector<string> read = Vector<string>();
+		for each in textures() {
+			var (kind, desc) = each;
+			if (reads(dev, pipe, to, desc)) {
+				read.push(kind);
+			}
+		}
+		Console.print(f"{name}: {string.join(read, ", ")}");
+	} finally { pipe.close(); }
+}
+
+/// Pipelines with the function `pulled`, which reads three attributes and declares none.
+void pullWith(GpuDevice dev, string name, Vector<VertexAttributeDesc> attributes) {
+	Kernels k = kernels();
+	ShaderModule pulled = ShaderModule(ShaderFormat.Msl, ShaderReflection("pulled", GpuShaderStage.Vertex), mslSource());
+	try {
+		dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("told", pulled, k.shaded, [VertexBufferLayoutDesc(0, 8), VertexBufferLayoutDesc(1, 4), VertexBufferLayoutDesc(2, 4)], attributes)).close();
+		Console.print(f"{name}: ok");
+	} catch (IError e) { Console.print(f"{name}: {e.message()}"); }
+}
+
+void main() {
+	GpuDevice dev = createForBackend(GpuBackendKind.Metal); try {
+		GpuBuffer to = dev.createBuffer(16, BUFFER_USAGE_STORAGE); try {
+			for name in [NAMES] {
+				readWith(dev, to, name);
+			}
+			for name in ["shorts", "two"] {
+				try {
+					readWith(dev, to, name);
+				} catch (IError e) { Console.print(f"{name}: {e.message()}"); }
+			}
+		} finally { to.close(); }
+		VertexAttributeDesc corner = attribute(0, VertexFormat.Float2);
+		VertexAttributeDesc column = attribute(1, VertexFormat.Float);
+		pullWith(dev, "all three", [corner, column, attribute(2, VertexFormat.Float)]);
+		pullWith(dev, "two", [corner, column]);
+		pullWith(dev, "whole numbers", [corner, column, attribute(2, VertexFormat.Uint)]);
+	} finally { dev.close(); }
+}
+""".replace("NAMES", ", ".join(map(json.dumps, READERS)))
+READERS_EXPECTED = [
+    *(f"{name}: {allowed}" for name, (_, _, allowed) in READERS.items()),
+    "shorts: texture 0 of the Metal function holds 16-bit integers, and Metal binds no 32-bit format to it: declare it with int or uint",
+    "two: the shader's texture 1 isn't bound",
+    "all three: ok",
+    "two: the vertex shader reads attribute 2, which the pipeline doesn't describe",
+    "whole numbers: vertex attribute 2 has another kind of number than the vertex shader reads",
+]
+
 
 @unittest.skipUnless(sys.platform == "darwin", "needs macOS")
 class MetalDescriptionTests(unittest.TestCase):
@@ -271,7 +382,7 @@ class MetalDescriptionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             shown = "\n\t".join(f'show(dev, "{name}", GpuFormat.{name});' for name in OLDER_FORMATS)
             app = self.program(Path(td), "OlderMetal", OLDER_SRC.replace("SHOWN", shown))
-            older = Changed("Library.GPU.MetalBlit", {"MetalInvocationBridge__deviceSays__direct__": "return argument.present && argument.value <= 1003;"})
+            older = Changed("Library.GPU.MetalBlit", {"MetalInvocationBridge__says__direct__": "return argument.present && argument.value <= 1003;"})
             output, _ = run_tool([str(rebuild(app, NO_BYTES_C, [older], METAL_CC, METAL_LINK))], timeout=120, env={**os.environ, "MTL_DEBUG_LAYER": "1"})
         self.assertEqual(output.splitlines(), [*(f"{name}: {can}" for name, can in OLDER_FORMATS.items()), *OLDER_REFUSALS])
 
@@ -282,6 +393,13 @@ class MetalDescriptionTests(unittest.TestCase):
         software, metal = (line.partition(" ")[2] for line in output.splitlines())
         self.assertRegex(software, "6")
         self.assertEqual(metal, software)
+
+    def test_metal_tells_what_a_function_reads(self):
+        """Metal's validation ends the program if a function gets a texture of another kind."""
+        with tempfile.TemporaryDirectory() as td:
+            app = self.program(Path(td), "Readers", READERS_SRC)
+            output, _ = run_tool([str(rebuild(app, NO_BYTES_C, [], METAL_CC, METAL_LINK))], timeout=120, env={**os.environ, "MTL_DEBUG_LAYER": "1"})
+        self.assertEqual(output.splitlines(), READERS_EXPECTED)
 
 
 # A frame of draws that differ only in where their part of a buffer starts, written the plain way: each draw sets all

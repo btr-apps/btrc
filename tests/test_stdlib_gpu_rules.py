@@ -46,6 +46,7 @@ void main() {{
 		);
 		runRules(dev, other, k);
 		runCalls(dev, other, k);
+		strideOfNothing(Canvas(dev), k);
 	}} finally {{ other.close(); }} }} finally {{ dev.close(); }}
 }}
 """
@@ -241,7 +242,7 @@ class GpuRuleTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "needs macOS")
     def test_metal_keeps_the_rules(self):
-        self.check(run_gpu_app("RulesMetal", "import Library.GPU.NativeDevice;\n" + PROGRAM + METAL_MAIN), EXPECTED)
+        self.check(run_gpu_app("RulesMetal", "import Library.GPU.NativeDevice;\n" + PROGRAM + METAL_MAIN), [*EXPECTED, STRIDE_EXPECTED])
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a Vulkan driver")
     def test_vulkan_keeps_the_rules(self):
