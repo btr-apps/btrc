@@ -2,12 +2,10 @@
 //!
 //! Supports high-polling input devices (1kHz..8kHz mice, trackpads, styluses, VR controllers),
 //! click & double-click reset, drag threshold, Option/Alt fine scaling (`0.1x`), pan/pinch-zoom,
-//! split-divider drags, continuous live preview -> single coalesced `CommandDispatcher` commit on
+//! split-divider drags, continuous live preview -> one commit on
 //! release, and `Escape` cancel rollback.
 
 import Library.Core.Collections.Handle;
-import Library.Core.Commands.Commands;
-import Library.Core.Data.JSON;
 import Library.UI.View.View;
 
 const f64 DEFAULT_DRAG_THRESHOLD_PX = 4.0;
@@ -224,19 +222,5 @@ public class GestureRecognizer {
 		self.curDeltaY = panDy;
 		self.zoomFac = zoomFactor;
 		return GestureActionKind.PanZoom;
-	}
-
-	/// Commits a finished continuous drag as one coalesced command on `dispatcher` with live preview isolation.
-	public bool commitToDispatcher(CommandDispatcher dispatcher, string commandName, string coalesceKey, JSONValue finalParams, i64 timestampNanos) {
-		if (!dispatcher.has(commandName)) {
-			return false;
-		}
-		dispatcher.history.beginGesture(coalesceKey);
-		try {
-			dispatcher.execute(commandName, finalParams, null, null, timestampNanos);
-		} finally {
-			dispatcher.history.endGesture();
-		}
-		return true;
 	}
 }

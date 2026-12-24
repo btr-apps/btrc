@@ -206,7 +206,7 @@ class Stages(Annotations, Constants, Run):
                     "implements": interface.get("implements", []), "abstract": interface.get("abstract", False),
                     **{k: interface[k] for k in ("fields", "categories", "reference_counted", "feature", "generics")},
                     **{k: interface[k] for k in ("underlying", "variants", "spare", "traced", "align",
-                                                 "static_fields") if k in interface}}
+                                                 "static_fields", "consts") if k in interface}}
                 continue
             signature = {"name": each["label"], "n": each["n"], "access": each["access"],
                          **{k: interface[k] for k in ("parameters", "result", "object", "generics")},
