@@ -268,22 +268,19 @@ public class Color {
 		if (src == dst) {
 			return c;
 		}
-		f32x3 xyz = f32x3(0.0);
+		f32x3 light = f32x3(0.0);
 		if (src == ColorSpace.Oklab) {
-			f32x3 linSrgb = Color.oklabToRgb(c);
-			xyz = Color.matrixToXyzD65(ColorSpace.LinearSRGB) * linSrgb;
+			light = Color.oklabToRgb(c);
 		} else {
-			TransferFunction stf = colorSpaceTransfer(src);
-			f32x3 lin = f32x3(Color.decodeTransfer(stf, c.x), Color.decodeTransfer(stf, c.y), Color.decodeTransfer(stf, c.z));
-			xyz = Color.matrixToXyzD65(src) * lin;
+			TransferFunction decode = colorSpaceTransfer(src);
+			light = f32x3(Color.decodeTransfer(decode, c.x), Color.decodeTransfer(decode, c.y), Color.decodeTransfer(decode, c.z));
 		}
+		f32x3 mapped = Color.matrixFromXyzD65(dst) * (Color.matrixToXyzD65(src) * light);
 		if (dst == ColorSpace.Oklab) {
-			f32x3 linSrgb = Color.matrixFromXyzD65(ColorSpace.LinearSRGB) * xyz;
-			return Color.rgbToOklab(linSrgb);
+			return Color.rgbToOklab(mapped);
 		}
-		f32x3 dstLin = Color.matrixFromXyzD65(dst) * xyz;
-		TransferFunction dtf = colorSpaceTransfer(dst);
-		return f32x3(Color.encodeTransfer(dtf, dstLin.x), Color.encodeTransfer(dtf, dstLin.y), Color.encodeTransfer(dtf, dstLin.z));
+		TransferFunction encode = colorSpaceTransfer(dst);
+		return f32x3(Color.encodeTransfer(encode, mapped.x), Color.encodeTransfer(encode, mapped.y), Color.encodeTransfer(encode, mapped.z));
 	}
 
 	/// Converts an image to `dst`, returning an `RGBA32F` image of at most `maxBytes` bytes.
@@ -319,9 +316,8 @@ public class Color {
 		ColorSpace from = named || ColorSpace.LinearSRGB;
 		TransferFunction decode = colorSpaceTransfer(from);
 		TransferFunction encode = colorSpaceTransfer(target);
-		// Oklab is defined from linear sRGB.
-		f32x3x3 toXyz = profile == null ? Color.matrixToXyzD65(from == ColorSpace.Oklab ? ColorSpace.LinearSRGB : from) : profile.matrix;
-		f32x3x3 direct = Color.matrixFromXyzD65(target == ColorSpace.Oklab ? ColorSpace.LinearSRGB : target) * toXyz;
+		f32x3x3 toXyz = profile == null ? Color.matrixToXyzD65(from) : profile.matrix;
+		f32x3x3 direct = Color.matrixFromXyzD65(target) * toXyz;
 		bool same = named == target;
 		for (i64 y = 0; y < src.height; y += 1) {
 			for (i64 x = 0; x < src.width; x += 1) {

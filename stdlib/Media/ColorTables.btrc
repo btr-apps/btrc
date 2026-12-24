@@ -94,8 +94,9 @@ enum Gamut : u8 { SRGB = 0, DisplayP3 = 1, Rec2020 = 2, AdobeRGB = 3, ProPhotoRG
 			return Gamut.ProPhotoRGB;
 		case ColorSpace.XYZ_D65:
 			return Gamut.XYZ_D65;
+		// Oklab is defined from linear sRGB.
 		case ColorSpace.Oklab:
-			return Gamut.XYZ_D65;
+			return Gamut.SRGB;
 	}
 }
 
