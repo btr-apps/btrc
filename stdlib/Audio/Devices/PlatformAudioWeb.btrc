@@ -1,0 +1,9 @@
+//! PlatformAudio on the web.
+
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.DeviceBackend;
+
+/// The system's own audio backend.
+IAudioDeviceBackend createPlatformAudioBackend(bool records) {
+	return UnsupportedAudioBackend(AudioBackendKind.WebAudio, "a web page plays sound from an audio worklet, and btrc programs don't run in one yet");
+}

@@ -167,7 +167,7 @@ class Classifier:
         return bv.classify_out_value(self, ref, p, pname, tier, sym_key, orig_idx, nxt)
 
     def classify_func(self, fn: RawFunc, sym_key: str, name: str = "", given: dict[str, str] | None = None,
-                      fn_c_type: str = "") -> BoundFunc:
+                      call: dict | None = None) -> BoundFunc:
         ov = self.overrides.get(ov_key := (sym_key if sym_key in self.overrides else (
             fn.name if fn.name in self.overrides else "")), {})
         if ov_key:
@@ -198,7 +198,7 @@ class Classifier:
         for i, p in enumerate(raw_params):
             if i in skip:
                 continue
-            pname, ref = pnames[i], self._resolve_alias(p.type)
+            pname, ref = pnames[i], self._resolve_alias(br.argument_type(p.type, self.unit, self._has_handle))
             if okey := next((k for k in (p.name, pname, f"arg{i}") if k in p_ov), ""):
                 seen_ov.add(okey)
             po = p_ov.get(okey, "")
@@ -207,7 +207,7 @@ class Classifier:
                 continue
             nxt = raw_params[i + 1] if i + 1 < n and (i + 1) not in skip else None
             if po.startswith("callback_fn:"):
-                params.append(bv.classify_callback_fn(self, pname, fn_c_type or p.type.raw, po[12:], sym_key, i))
+                params.append(bcom.classify_callback_fn(self, pname, p, ref, call, po[12:], sym_key, i))
                 continue
             if ref.is_promise or br.is_callback_ref(ref, self.unit):
                 k = "Promise" if ref.is_promise else "callback"
@@ -279,11 +279,9 @@ class Classifier:
                                  else bool(p.optional or (h.nullable and not ref.in_nonnull_region))))
                 c_abi = (h.c_type if fn.kind == "objc_msg"
                          else (h.raw_type if fn.kind in ("jvm_fn", "idl_fn") else (h.abi_type or self._c_abi(ref))))
-                in_union = (fn.kind == "c_fn" and not h.abi_type and ref.pointers == 0
-                            and br.is_ptr_union_val(ref.base, ref.c_tag, self.unit))
                 params.append(BoundParam(pname, "handle", self._opt(h.name, is_null), h.raw_type, c_abi, ref.raw,
                                          "manifest" if po else ("decl" if ref.ownership_attr else "convention"),
-                                         is_null, own, h.name, check="in_union" if in_union else "", orig_idx=i))
+                                         is_null, own, h.name, orig_idx=i))
                 continue
             if (not po and not ref.sal_dir and p.name.lower() in self._out_names
                     and (bp := self._classify_out(pname, ref, "convention", i, p, sym_key, nxt))):
@@ -291,6 +289,11 @@ class Classifier:
                 continue
             raise self._err(f"cannot classify parameter '{p.name or pname}' of '{sym_key}': "
                             f"its type '{p.type.raw}' is not bindable")
+        for bound in params:  # C takes a transparent union as a union, unless the handle's class names another type
+            own = bound.handle in self.handles and self.handles[bound.handle].abi_type
+            c = raw_params[bound.orig_idx].type if bound.orig_idx >= 0 and not (bound.check or own) else None
+            if c and not c.pointers and br.is_ptr_union_val(c.base, c.c_tag, self.unit):
+                bound.c_type, bound.check = self._c_abi(c), "in_union"
         if extra := sorted(set(p_ov) - seen_ov):
             raise self._err(f"override for '{sym_key}' references unknown parameter '{extra[0]}'")
         length = ov.get("length", "")
@@ -368,19 +371,15 @@ class Classifier:
                          ov.get("availability", fn.availability), fn.header, sname,
                          br.compute_emitted_result(ret_role, ret_type, status, outs, self.surf), is_rt, length)
 
-    def _not_c11(self, hp: str | None) -> bool:
-        return hp is None or hp in self.unit.objc_paths or hp not in self.unit.c_included_paths
-
     def classify_all(self, symbols: list[str], headers: list[tuple[str, bool]]) -> ClassifiedModule:
         funcs, consts, enums = [], [], []
-        enforce_c_hdr = self.conv.reader == "c" and bool(self.unit.objc_paths or self.unit.c_included_paths)
         for sym in symbols:
             if (fn := self.unit.functions.get(sym)) is not None:
-                if enforce_c_hdr and fn.kind == "c_fn" and self._not_c11(fn.header_path):
+                if fn.kind == "c_fn" and self.unit.not_in_c(fn.header_path):
                     raise self._err(f"C symbol '{sym}' comes from non-C11 header '{fn.header}'")
                 funcs.append(self.classify_func(fn, sym))
             elif (c := self.unit.consts.get(sym) or self.unit.sized.get(sym)) is not None:
-                inline = enforce_c_hdr and self._not_c11(c.header_path)
+                inline = self.unit.not_in_c(c.header_path)
                 if inline and not (c.is_macro and parse_const_int(c.value) is not None):
                     raise self._err(f"C constant '{sym}' comes from non-C11 header '{c.header}'")
                 consts.append(classify_const(self, c, sym, inline))
@@ -400,7 +399,7 @@ class Classifier:
         resolve_lengths(self.surf, self.conv, funcs, self.handles, self.int_types)
         if collide := sorted(set(self.handles) & self.used_fns):
             raise self._err(f"handle '{collide[0]}' collides with another symbol in module")
-        if enforce_c_hdr and (herr := br.check_helper_headers(self.handles, self.conv, self.unit)):
+        if herr := br.check_helper_headers(self.handles, self.conv, self.unit):
             raise self._err(herr)
         if unused := sorted(set(self.overrides) - self._used_ov):
             raise self._err(f"override references unknown or non-function symbol '{unused[0]}'")

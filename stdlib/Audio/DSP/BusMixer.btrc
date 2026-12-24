@@ -2,6 +2,10 @@
 //! generational bus handles (`HandleTable`), arbitrary parent submix routing, per-bus dB gain,
 //! mute/solo routing, sidechain ducking, pluggable `IAudioProcessor` inserts, and 2D/3D spatial
 //! mixing over `Library.Audio.DSP.SignalGraph`.
+//!
+//! One control thread creates, routes and removes buses while an audio thread plays them: each edit takes effect in between two
+//! blocks, and the buses that were there keep their delay and reverb tails. Everything marked `@dsp` may be called on the audio
+//! thread.
 //! ```btrc
 //! import Library.Audio.DSP.BusMixer;
 //!
@@ -15,81 +19,61 @@
 
 import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.Effects;
+import Library.Audio.DSP.MixerPlan;
 import Library.Audio.DSP.SignalGraph;
+import Library.Audio.DSP.StereoSource;
+import Library.Audio.Realtime.PlanSwitch;
 import Library.Core.Collections.HandleTable;
 
 const i64 MAX_BUS_DEPTH = 64;
 
+/// A bus. Control thread only: the audio thread has the `signal` alone.
 class BusState {
+	BusSignal signal;
 	u64 handle = 0;
 	string busName;
-	u64? parentHandle;
-	@weak BusState? parentRef = null;
-	Vector<BusState> children;
-	MemoryRange<f32> stageL;
-	MemoryRange<f32> stageR;
-	MemoryRange<f32> meterL;
-	MemoryRange<f32> meterR;
-	u64 directGateNode = 0;
-	u64 postFaderNode = 0;
-	f32 gainDb;
-	bool muted = false;
-	bool solo = false;
-	f64 duckMultVal = 1.0;
-	f32 peakLevel = 0.0;
-	bool soloFromSelfOrAnc = true;
-	bool soloInSubtree = false;
-	bool mutedBySelfOrAnc = false;
-	bool directSoloAllowed = true;
-	bool postFaderSoloAllowed = true;
-	bool isOutputAudible = true;
-	Vector<IAudioProcessor> processors;
+	u64? parentHandle = null;
+	u64 sourceNode;
+	u64 gateNode;
+	u64 sumNode;
+	u64 faderNode;
+	Vector<u64> processorNodes;
 
-	BusState(string name, u64? parentBus, f32 defaultGainDb, i64 maxBlockFrames) {
+	/// Adds the nodes of a bus to `graph`: voices, gate, sum and fader, in a row. The fader isn't connected yet.
+	BusState(SignalGraph graph, string name, f32 defaultGainDb, i64 maxBlockFrames) {
+		SignalNode gate = graph.addMixerNode();
+		SignalNode fader = graph.addMixerNode();
+		BusSignal signal = BusSignal(gate.gain, fader.gain, defaultGainDb, maxBlockFrames);
+		self.signal = signal;
 		self.busName = name;
-		self.parentHandle = parentBus;
-		self.children = Vector<BusState>();
-		self.stageL = MemoryRange.allocate<f32>(maxBlockFrames);
-		self.stageR = MemoryRange.allocate<f32>(maxBlockFrames);
-		self.meterL = MemoryRange.allocate<f32>(maxBlockFrames);
-		self.meterR = MemoryRange.allocate<f32>(maxBlockFrames);
-		self.gainDb = Math.clamp(defaultGainDb, AUDIO_MIN_DB, AUDIO_MAX_DB);
-		self.processors = Vector<IAudioProcessor>();
+		self.gateNode = gate.handle;
+		self.faderNode = fader.handle;
+		self.processorNodes = Vector<u64>();
+		self.sourceNode = graph.addBufferInput(signal.stageL, signal.stageR);
+		self.sumNode = graph.addMixer(1.0);
+		graph.connect(self.sourceNode, self.gateNode);
+		graph.connect(self.gateNode, self.sumNode);
+		graph.connect(self.sumNode, self.faderNode);
 	}
-}
 
-struct SidechainDuckRule {
-	u64 trigHandle;
-	u64 tgtHandle;
-	f32 threshLin;
-	f32 duckLin;
-	f32 atkMs;
-	f32 relMs;
-	f64 envMult = 1.0;
-
-	@inline @noThrow SidechainDuckRule(u64 triggerBus, u64 targetBus, f32 thresholdLinear, f32 duckLinear, f32 attackMs, f32 releaseMs) {
-		self.trigHandle = triggerBus;
-		self.tgtHandle = targetBus;
-		self.threshLin = thresholdLinear;
-		self.duckLin = duckLinear;
-		self.atkMs = attackMs;
-		self.relMs = releaseMs;
+	/// The node whose output reaches the fader.
+	u64 lastNode() {
+		return self.processorNodes.isEmpty ? self.sumNode : self.processorNodes[self.processorNodes.length - 1];
 	}
 }
 
 /// Generalized hierarchical audio bus mixer backed by `HandleTable` bus handles and `SignalGraph`.
-/// Each bus routes `directVoices -> directGate -> sum(+ children) -> processors -> postFader -> parent/output`,
+/// Each bus routes `voices -> gate -> sum(+ children) -> processors -> fader -> parent/output`,
 /// so muting/ducking silences wet insert tails and parent faders never shift child insert drive.
-public class AudioBusMixer {
+public class AudioBusMixer implements IStereoSource {
 	f64 rate;
 	i64 blockCap;
 	SignalGraph graph;
+	u64 outputNode;
 	HandleTable<BusState> busTable;
 	Vector<BusState> buses;
-	Vector<BusState> topDownBuses;
-	Vector<BusState> bottomUpBuses;
 	Vector<SidechainDuckRule> duckRules;
-	i64 rebuilds = 0;
+	PlanSwitch<MixerPlan> plans;
 
 	/// Creates an empty hierarchical audio bus mixer at dynamic `sampleRate` Hz with `maxBlockFrames` preallocated per bus.
 	public AudioBusMixer(f64 sampleRate, i64 maxBlockFrames = 256) {
@@ -97,26 +81,17 @@ public class AudioBusMixer {
 		if (maxBlockFrames <= 0) {
 			throw InvalidArgumentError("AudioBusMixer maxBlockFrames must be positive");
 		}
-		SignalGraph initGraph = SignalGraph(sampleRate);
-		initGraph.addOutput();
-		initGraph.prepare(maxBlockFrames);
+		SignalGraph graph = SignalGraph(sampleRate);
+		graph.prepare(maxBlockFrames);
 		self.rate = sampleRate;
 		self.blockCap = maxBlockFrames;
-		self.graph = initGraph;
+		self.graph = graph;
+		self.outputNode = graph.addOutput();
 		self.busTable = HandleTable<BusState>(8);
 		self.buses = Vector<BusState>();
-		self.topDownBuses = Vector<BusState>();
-		self.bottomUpBuses = Vector<BusState>();
 		self.duckRules = Vector<SidechainDuckRule>();
-	}
-
-	~AudioBusMixer() {
-		try {
-			for bus in self.buses {
-				bus.children.clear();
-				bus.parentRef = null;
-			}
-		} catch (IError ignored) {}
+		self.plans = PlanSwitch<MixerPlan>();
+		self.publish();
 	}
 
 	/// Dynamic sample rate in Hz.
@@ -129,24 +104,24 @@ public class AudioBusMixer {
 	} }
 
 	/// Number of live user-defined buses.
-	@inline @dsp @range(min = 0) public i64 busCount { get => self.buses.length; }
+	@inline @range(min = 0) public i64 busCount { get => self.buses.length; }
 
-	/// Underlying `SignalGraph` routing all live buses and their processors.
-	@inline @dsp public SignalGraph signalGraph { get => self.graph; }
+	/// The nodes and connections that all live buses and their processors are played with, to look at.
+	@inline public ISignalRouting signalGraph { get => self.graph; }
 
-	/// Returns whether `busHandle` refers to a currently live bus (`@inline @dsp`).
-	@inline @dsp public bool hasBus(u64 busHandle) {
+	/// Returns whether `busHandle` refers to a currently live bus.
+	public bool hasBus(u64 busHandle) {
 		return self.busTable.isValid(busHandle);
 	}
 
-	/// Name of live bus `busHandle`, or `null` if stale (`@inline @dsp`).
-	@inline @dsp public string? busName(u64 busHandle) {
+	/// Name of live bus `busHandle`, or `null` if stale.
+	public string? busName(u64 busHandle) {
 		BusState? b = self.busTable[busHandle];
 		return b.busName;
 	}
 
-	/// Parent bus handle for live `busHandle`, or `null` for root buses or stale handles (`@inline @dsp`).
-	@inline @dsp public u64? busParent(u64 busHandle) {
+	/// Parent bus handle for live `busHandle`, or `null` for root buses or stale handles.
+	public u64? busParent(u64 busHandle) {
 		BusState? b = self.busTable[busHandle];
 		return b.parentHandle;
 	}
@@ -156,36 +131,36 @@ public class AudioBusMixer {
 		return self.graph.digest();
 	}
 
-	private i64 ancestorDepth(u64 startHandle) {
-		u64? cur = startHandle;
+	/// The number of buses above `bus`.
+	private i64 depthOf(BusState bus) {
 		i64 depth = 0;
-		while (cur != null) {
-			BusState? b = self.busTable[cur];
-			if (b == null) {
-				break;
-			}
-			cur = b.parentHandle;
-			if (cur != null) {
-				depth += 1;
-				if (depth > MAX_BUS_DEPTH) {
-					return depth;
-				}
-			}
+		BusState? above = self.parentOf(bus);
+		while (above != null) {
+			depth += 1;
+			above = self.parentOf(above);
 		}
 		return depth;
 	}
 
+	private BusState? parentOf(BusState bus) {
+		u64? parent = bus.parentHandle;
+		return parent == null ? null : self.busTable[parent];
+	}
+
 	private i64 subtreeHeight(u64 rootHandle) {
-		i64 maxChildHeight = -1;
-		for b in self.buses {
-			if (b.parentHandle == rootHandle) {
-				i64 ch = self.subtreeHeight(b.handle);
-				if (ch > maxChildHeight) {
-					maxChildHeight = ch;
-				}
+		i64 height = 0;
+		for bus in self.buses {
+			if (bus.parentHandle == rootHandle) {
+				height = Math.max(height, self.subtreeHeight(bus.handle) + 1);
 			}
 		}
-		return maxChildHeight + 1;
+		return height;
+	}
+
+	/// The node a child of `parentBus` feeds: its sum, or the output for `null`.
+	private u64 sumNodeOf(u64? parentBus) {
+		BusState? parent = parentBus == null ? null : self.busTable[parentBus];
+		return parent == null ? self.outputNode : parent.sumNode;
 	}
 
 	/// Creates a new bus optionally routed into `parentBus` (`null` routes directly to the master output)
@@ -194,50 +169,62 @@ public class AudioBusMixer {
 		if (!Math.isFinite(f64(defaultGainDb))) {
 			throw InvalidArgumentError("AudioBusMixer.createBus: defaultGainDb must be finite");
 		}
-		if (parentBus != null) {
-			if (!self.busTable.isValid(parentBus)) {
-				throw InvalidArgumentError("AudioBusMixer.createBus: invalid or stale parentBus handle");
-			}
-			if (self.ancestorDepth(parentBus) + 1 >= MAX_BUS_DEPTH) {
-				throw StateError("AudioBusMixer hierarchy exceeded maximum depth");
-			}
-		}
-		BusState bus = BusState(name, parentBus, defaultGainDb, self.blockCap);
-		u64 handle = self.busTable.insert(bus);
-		bus.handle = handle;
+		BusState bus = BusState(self.graph, name, defaultGainDb, self.blockCap);
+		bus.handle = self.busTable.insert(bus);
 		self.buses.push(bus);
-		self.rebuildGraph();
-		return handle;
+		// Looked at only now, because a destructor that ran while the bus was made can have removed the parent.
+		BusState? parent = parentBus == null ? null : self.busTable[parentBus];
+		if (parentBus != null && parent == null) {
+			self.drop(bus);
+			throw InvalidArgumentError("AudioBusMixer.createBus: invalid or stale parentBus handle");
+		}
+		if (parent != null && self.depthOf(parent) + 1 >= MAX_BUS_DEPTH) {
+			self.drop(bus);
+			throw StateError("AudioBusMixer hierarchy exceeded maximum depth");
+		}
+		bus.parentHandle = parentBus;
+		self.graph.link(bus.faderNode, self.sumNodeOf(parentBus));
+		self.publish();
+		return bus.handle;
 	}
 
 	/// Removes `busHandle`, reparenting direct children to the removed bus's parent and pruning related ducking rules.
 	public bool removeBus(u64 busHandle) {
-		Vector<BusState> nextBuses = Vector<BusState>(self.buses.length);
-		Vector<SidechainDuckRule> nextRules = Vector<SidechainDuckRule>(self.duckRules.length);
-		BusState? removed = self.busTable.remove(busHandle);
+		BusState? removed = self.busTable[busHandle];
 		if (removed == null) {
 			return false;
 		}
-		u64? fallbackParent = removed.parentHandle;
-		removed.parentRef = null;
-		removed.children.clear();
-		for b in self.buses {
-			if (b.handle != busHandle) {
-				if (b.parentHandle == busHandle) {
-					b.parentHandle = fallbackParent;
-				}
-				nextBuses.push(b);
+		for bus in self.buses {
+			if (bus.parentHandle == busHandle) {
+				self.route(bus, removed.parentHandle);
 			}
 		}
-		self.buses = nextBuses;
-		for rule in self.duckRules {
-			if (rule.trigHandle != busHandle && rule.tgtHandle != busHandle) {
-				nextRules.push(rule);
-			}
-		}
-		self.duckRules = nextRules;
-		self.rebuildGraph();
+		self.drop(removed);
+		self.publish();
 		return true;
+	}
+
+	/// Takes `bus`, which has no children, out of everything. Like `route` it makes no object, so that no destructor can run
+	/// halfway and find a mixer that is neither the old one nor the new one.
+	private void drop(BusState bus) {
+		for (i64 i = self.buses.length - 1; i >= 0; i -= 1) {
+			if (self.buses[i] === bus) {
+				self.buses.removeAt(i);
+			}
+		}
+		self.busTable.remove(bus.handle);
+		self.graph.removeNode(bus.sourceNode);
+		self.graph.removeNode(bus.gateNode);
+		self.graph.removeNode(bus.sumNode);
+		for node in bus.processorNodes {
+			self.graph.removeNode(node);
+		}
+		self.graph.removeNode(bus.faderNode);
+		for (i64 i = self.duckRules.length - 1; i >= 0; i -= 1) {
+			if (self.duckRules[i].trigger === bus.signal || self.duckRules[i].target === bus.signal) {
+				self.duckRules.removeAt(i);
+			}
+		}
 	}
 
 	/// Changes the parent routing of `busHandle`, rejecting cycles and depth overflow with `StateError`.
@@ -247,124 +234,98 @@ public class AudioBusMixer {
 			throw InvalidArgumentError("AudioBusMixer.setBusParent: invalid or stale busHandle");
 		}
 		if (parentBus != null) {
-			if (!self.busTable.isValid(parentBus)) {
+			BusState? parent = self.busTable[parentBus];
+			if (parent == null) {
 				throw InvalidArgumentError("AudioBusMixer.setBusParent: invalid or stale parentBus handle");
 			}
-			u64? cur = parentBus;
-			i64 parentAncestorDepth = 0;
-			while (cur != null) {
-				if (cur == busHandle) {
+			BusState? above = parent;
+			while (above != null) {
+				if (above === bus) {
 					throw StateError("AudioBusMixer cycle detected in bus routing");
 				}
-				BusState? p = self.busTable[cur];
-				u64? nextParent = p.parentHandle;
-				if (nextParent != null) {
-					parentAncestorDepth += 1;
-					if (parentAncestorDepth >= MAX_BUS_DEPTH) {
-						throw StateError("AudioBusMixer hierarchy exceeded maximum depth");
-					}
-				}
-				cur = nextParent;
+				above = self.parentOf(above);
 			}
-			i64 height = self.subtreeHeight(busHandle);
-			if (parentAncestorDepth + 1 + height >= MAX_BUS_DEPTH) {
+			if (self.depthOf(parent) + 1 + self.subtreeHeight(busHandle) >= MAX_BUS_DEPTH) {
 				throw StateError("AudioBusMixer hierarchy exceeded maximum depth");
 			}
 		}
+		self.route(bus, parentBus);
+		self.publish();
+	}
+
+	/// Moves the output of `bus` from its parent to another one.
+	private void route(BusState bus, u64? parentBus) {
+		self.graph.disconnect(bus.faderNode, self.sumNodeOf(bus.parentHandle));
+		self.graph.link(bus.faderNode, self.sumNodeOf(parentBus));
 		bus.parentHandle = parentBus;
-		self.rebuildGraph();
 	}
 
-	/// Making the graph's nodes can run a destructor that changes the mixer and so builds a newer graph. This one is
-	/// dropped then, and until it is complete the mixer keeps the old one with the old node ids.
-	private void rebuildGraph() {
-		self.rebuilds += 1;
-		i64 rebuild = self.rebuilds;
+	/// Makes the buses as they are now what the next block plays. Call it after each edit.
+	private void publish() {
+		self.plans.noteEdit();
+		self.plans.rebuild(() => self.compile());
+	}
+
+	private MixerPlan compile() {
 		i64 count = self.buses.length;
-		Vector<BusState> topDown = Vector<BusState>(count);
-		Vector<BusState> bottomUp = Vector<BusState>(count);
-		Vector<i64> parents = Vector<i64>(count); // where a bus's parent is in topDown, or -1
-		Vector<(u64, u64, u64)> nodes = Vector<(u64, u64, u64)>(count);
-		SignalGraph g = SignalGraph(self.rate);
-		if (rebuild != self.rebuilds) {
-			return;
-		}
+		i64 slots = 0;
 		for bus in self.buses {
-			bus.children.clear();
-			bus.parentRef = null;
+			slots = Math.max(slots, HandleTable.handleSlot<BusState>(bus.handle) + 1);
 		}
-		for bus in self.buses {
-			u64? pHandle = bus.parentHandle;
-			BusState? parentBus = pHandle != null ? self.busTable[pHandle] : null;
-			bus.parentRef = parentBus;
-			if (parentBus != null) {
-				parentBus.children.push(bus);
-			} else {
-				topDown.push(bus);
-				parents.push(-1);
+		MemoryRange<i64> bySlot = MemoryRange.allocate<i64>(slots);
+		for (i64 i = 0; i < count; i += 1) {
+			bySlot[HandleTable.handleSlot<BusState>(self.buses[i].handle)] = i;
+		}
+		// Children as linked lists: `firstChild[p]`, then `sibling` of that, up to -1.
+		MemoryRange<i64> firstChild = MemoryRange.allocate<i64>(count);
+		MemoryRange<i64> sibling = MemoryRange.allocate<i64>(count);
+		firstChild.fill(-1);
+		for (i64 i = count - 1; i >= 0; i -= 1) {
+			u64? parent = self.buses[i].parentHandle;
+			if (parent != null) {
+				i64 above = bySlot[HandleTable.handleSlot<BusState>(parent)];
+				sibling[i] = firstChild[above];
+				firstChild[above] = i;
 			}
 		}
-		i64 cursor = 0;
-		while (cursor < topDown.length) {
-			BusState cur = topDown[cursor];
-			cursor += 1;
-			for ch in cur.children {
-				topDown.push(ch);
-				parents.push(cursor - 1);
+		Vector<PlanBus> ordered = Vector<PlanBus>(count);
+		Vector<i64> indices = Vector<i64>(count);
+		for (i64 i = 0; i < count; i += 1) {
+			if (self.buses[i].parentHandle == null) {
+				ordered.push(PlanBus(self.buses[i].signal, self.buses[i].handle, -1));
+				indices.push(i);
 			}
 		}
-		for (i64 i = topDown.length - 1; i >= 0; i -= 1) {
-			bottomUp.push(topDown[i]);
-		}
-		for bus in topDown {
-			u64 srcId = g.addBufferInput(bus.stageL, bus.stageR);
-			u64 directGateId = g.addMixer(1.0);
-			u64 sumId = g.addMixer(1.0);
-			g.connect(srcId, directGateId, 1.0);
-			g.connect(directGateId, sumId, 1.0);
-			u64 tailId = sumId;
-			for proc in bus.processors {
-				u64 fxNode = g.addProcessor(proc);
-				g.connect(tailId, fxNode, 1.0);
-				tailId = fxNode;
+		for (i64 at = 0; at < indices.length; at += 1) {
+			for (i64 child = firstChild[indices[at]]; child >= 0; child = sibling[child]) {
+				ordered.push(PlanBus(self.buses[child].signal, self.buses[child].handle, at));
+				indices.push(child);
 			}
-			u64 postFaderId = g.addMixer(1.0);
-			g.connect(tailId, postFaderId, 1.0);
-			nodes.push((directGateId, sumId, postFaderId));
 		}
-		u64 outId = g.addOutput();
-		for (i64 i = 0; i < nodes.length; i += 1) {
-			var (_, _, postFaderId) = nodes[i];
-			var (_, sumId, _) = nodes[Math.max(parents[i], 0)];
-			g.connect(postFaderId, parents[i] < 0 ? outId : sumId, 1.0);
-		}
-		g.prepare(self.blockCap);
-		if (rebuild != self.rebuilds) {
-			return;
-		}
-		for (i64 i = 0; i < nodes.length; i += 1) {
-			var (directGateId, _, postFaderId) = nodes[i];
-			topDown[i].directGateNode = directGateId;
-			topDown[i].postFaderNode = postFaderId;
-		}
-		self.graph = g;
-		self.topDownBuses = topDown;
-		self.bottomUpBuses = bottomUp;
+		return MixerPlan(self.rate, self.blockCap, ordered, slots, self.duckRules.clone(), self.graph.compile());
 	}
 
-	/// Inserts a pluggable `IAudioProcessor` on `busHandle` inside the underlying `SignalGraph`.
+	/// Inserts a pluggable `IAudioProcessor` on `busHandle`, after the ones it has.
 	public void addBusProcessor(u64 busHandle, IAudioProcessor processor) {
+		u64 node = self.graph.addProcessor(processor);
+		// Looked at only now, because a destructor that ran while the node was made can have removed the bus.
 		BusState? bus = self.busTable[busHandle];
 		if (bus == null) {
+			self.graph.removeNode(node);
 			throw InvalidArgumentError("AudioBusMixer.addBusProcessor: invalid or stale busHandle");
 		}
-		bus.processors.push(processor);
-		self.rebuildGraph();
+		self.graph.disconnect(bus.lastNode(), bus.faderNode);
+		self.graph.link(bus.lastNode(), node);
+		self.graph.link(node, bus.faderNode);
+		bus.processorNodes.push(node);
+		self.publish();
 	}
 
 	/// Adds a sidechain ducking rule reducing `targetBus` whenever `triggerBus` exceeds `thresholdLinear`.
 	public void addDuckingRule(u64 triggerBus, u64 targetBus, f32 duckDb = -12.0, f32 thresholdLinear = 0.05, f32 attackMs = 10.0, f32 releaseMs = 150.0) {
-		if (!self.busTable.isValid(triggerBus) || !self.busTable.isValid(targetBus)) {
+		BusState? trigger = self.busTable[triggerBus];
+		BusState? target = self.busTable[targetBus];
+		if (trigger == null || target == null) {
 			throw InvalidArgumentError("sidechain ducking requires live triggerBus and targetBus handles");
 		}
 		if (triggerBus == targetBus) {
@@ -379,160 +340,114 @@ public class AudioBusMixer {
 		if (!Math.isFinite(f64(attackMs)) || attackMs <= 0.0 || !Math.isFinite(f64(releaseMs)) || releaseMs <= 0.0) {
 			throw InvalidArgumentError("sidechain attackMs and releaseMs must be finite and positive");
 		}
-		f32 duckLin = dbToLinear(duckDb);
-		self.duckRules.push(SidechainDuckRule(triggerBus, targetBus, thresholdLinear, duckLin, attackMs, releaseMs));
-	}
-
-	/// Sets dB gain for `busHandle` (`[-180, +60]`, ignores non-finite values or stale handles, `@inline @dsp`).
-	@inline @dsp public void setBusGainDb(u64 busHandle, f32 db) {
-		if (!Math.isFinite(f64(db))) {
-			return;
-		}
-		BusState? bus = self.busTable[busHandle];
-		if (bus != null) {
-			bus.gainDb = Math.clamp(db, AUDIO_MIN_DB, AUDIO_MAX_DB);
+		SidechainDuckRule rule = SidechainDuckRule(trigger.signal, target.signal, thresholdLinear, dbToLinear(duckDb), attackMs, releaseMs);
+		// A destructor that ran while the rule was made can have removed a bus, and its rules with it.
+		if (self.hasBus(triggerBus) && self.hasBus(targetBus)) {
+			self.duckRules.push(rule);
+			self.publish();
 		}
 	}
 
-	/// Reads current dB gain for `busHandle` (`AUDIO_MIN_DB` if stale, `@inline @dsp`).
-	@inline @dsp public f32 busGainDb(u64 busHandle) {
-		BusState? bus = self.busTable[busHandle];
-		return bus.gainDb || AUDIO_MIN_DB;
-	}
-
-	/// Mutes or unmutes `busHandle` (`@inline @dsp`).
-	@inline @dsp public void setBusMuted(u64 busHandle, bool muted) {
-		BusState? bus = self.busTable[busHandle];
-		if (bus != null) {
-			bus.muted = muted;
+	/// Sets dB gain for `busHandle` (`[-180, +60]`, ignores non-finite values or stale handles, `@dsp`).
+	@dsp public void setBusGainDb(u64 busHandle, f32 db) {
+		i64? pin = self.plans.enter();
+		if (pin != null) {
+			self.plans.plan(pin)?.setGain(busHandle, db);
+			self.plans.leave(pin);
 		}
 	}
 
-	/// Whether `busHandle` is explicitly muted (`@inline @dsp`).
-	@inline @dsp public bool isBusMuted(u64 busHandle) {
-		BusState? bus = self.busTable[busHandle];
-		return bus != null && bus.muted;
+	/// Reads current dB gain for `busHandle` (`AUDIO_MIN_DB` if stale, `@dsp`).
+	@dsp public f32 busGainDb(u64 busHandle) {
+		i64? pin = self.plans.enter();
+		if (pin == null) {
+			return AUDIO_MIN_DB;
+		}
+		f32 result = self.plans.plan(pin)?.gainDb(busHandle) || AUDIO_MIN_DB;
+		self.plans.leave(pin);
+		return result;
 	}
 
-	/// Solos or unsolos `busHandle` (`@inline @dsp`). When any bus is soloed, non-soloed buses without a soloed ancestor are silenced.
-	@inline @dsp public void setBusSolo(u64 busHandle, bool solo) {
-		BusState? bus = self.busTable[busHandle];
-		if (bus != null) {
-			bus.solo = solo;
+	/// Mutes or unmutes `busHandle` (`@dsp`).
+	@dsp public void setBusMuted(u64 busHandle, bool muted) {
+		i64? pin = self.plans.enter();
+		if (pin != null) {
+			self.plans.plan(pin)?.setMuted(busHandle, muted);
+			self.plans.leave(pin);
 		}
 	}
 
-	/// Whether `busHandle` is currently soloed (`@inline @dsp`).
-	@inline @dsp public bool isBusSolo(u64 busHandle) {
-		BusState? bus = self.busTable[busHandle];
-		return bus != null && bus.solo;
-	}
-
-	/// Current dynamic sidechain ducking multiplier in `[0.0, 1.0]` applied to `busHandle` (`@inline @dsp`).
-	@inline @dsp public f32 busDuckMultiplier(u64 busHandle) {
-		BusState? bus = self.busTable[busHandle];
-		return f32(bus.duckMultVal || 1.0);
-	}
-
-	@dsp private bool anyBusSoloed() {
-		Vector<BusState> list = self.buses;
-		for (i64 i = 0; i < list.length; i += 1) {
-			if (i < list.length && list[i].solo) {
-				return true;
-			}
-		}
-		return false;
-	}
-
-	@dsp private bool isBusPermittedBySolo(BusState bus) {
-		if (!self.anyBusSoloed()) {
-			return true;
-		}
-		BusState? cur = bus;
-		for (i64 depth = 0; depth < MAX_BUS_DEPTH; depth += 1) {
-			if (cur == null) {
-				return false;
-			}
-			if (cur.solo) {
-				return true;
-			}
-			cur = cur.parentRef;
-		}
-		return false;
-	}
-
-	@dsp private bool isBusStateAudible(BusState bus) {
-		if (!self.isBusPermittedBySolo(bus)) {
+	/// Whether `busHandle` is explicitly muted (`@dsp`).
+	@dsp public bool isBusMuted(u64 busHandle) {
+		i64? pin = self.plans.enter();
+		if (pin == null) {
 			return false;
 		}
-		BusState? cur = bus;
-		for (i64 depth = 0; depth < MAX_BUS_DEPTH; depth += 1) {
-			if (cur == null) {
-				return true;
-			}
-			if (cur.muted) {
-				return false;
-			}
-			cur = cur.parentRef;
+		bool result = self.plans.plan(pin)?.isMuted(busHandle) == true;
+		self.plans.leave(pin);
+		return result;
+	}
+
+	/// Solos or unsolos `busHandle` (`@dsp`). When any bus is soloed, non-soloed buses without a soloed ancestor are silenced.
+	@dsp public void setBusSolo(u64 busHandle, bool solo) {
+		i64? pin = self.plans.enter();
+		if (pin != null) {
+			self.plans.plan(pin)?.setSolo(busHandle, solo);
+			self.plans.leave(pin);
 		}
-		return true;
+	}
+
+	/// Whether `busHandle` is currently soloed (`@dsp`).
+	@dsp public bool isBusSolo(u64 busHandle) {
+		i64? pin = self.plans.enter();
+		if (pin == null) {
+			return false;
+		}
+		bool result = self.plans.plan(pin)?.isSolo(busHandle) == true;
+		self.plans.leave(pin);
+		return result;
+	}
+
+	/// Current dynamic sidechain ducking multiplier in `[0.0, 1.0]` applied to `busHandle` (`@dsp`).
+	@dsp public f32 busDuckMultiplier(u64 busHandle) {
+		i64? pin = self.plans.enter();
+		if (pin == null) {
+			return 1.0;
+		}
+		f32 result = self.plans.plan(pin)?.duckMultiplier(busHandle) || 1.0;
+		self.plans.leave(pin);
+		return result;
 	}
 
 	/// Computes effective linear gain for `busHandle` combining dB gain, mute, solo, ducking, and ancestor buses (`@dsp`).
 	@dsp public f32 effectiveBusGain(u64 busHandle) {
-		BusState? bus = self.busTable[busHandle];
-		if (bus == null || !self.isBusStateAudible(bus)) {
+		i64? pin = self.plans.enter();
+		if (pin == null) {
 			return 0.0;
 		}
-		f64 g = 1.0;
-		BusState? cur = bus;
-		for (i64 depth = 0; depth < MAX_BUS_DEPTH; depth += 1) {
-			if (cur == null) {
-				break;
-			}
-			g *= f64(dbToLinear(cur.gainDb)) * cur.duckMultVal;
-			cur = cur.parentRef;
-		}
-		return sanitizeSample(f32(g));
+		f32 result = self.plans.plan(pin)?.effectiveGain(busHandle) || 0.0;
+		self.plans.leave(pin);
+		return result;
 	}
 
-	/// Clears all per-bus staging buffers back to silence (`@dsp`).
+	/// Clears all per-bus staging buffers back to silence (`@dsp`). For the thread that plays the mixer; on another one it does
+	/// nothing while that is at a block.
 	@dsp public void clearBusInputs() {
-		Vector<BusState> list = self.buses;
-		for (i64 i = 0; i < list.length; i += 1) {
-			if (i < list.length) {
-				BusState b = list[i];
-				b.stageL.fill(0.0);
-				b.stageR.fill(0.0);
-			}
+		i64? pin = self.plans.enterAlone();
+		if (pin != null) {
+			self.plans.plan(pin)?.clearInputs();
+			self.plans.leaveAlone(pin);
 		}
 	}
 
-	/// Mixes a stereo voice buffer into `busHandle` scaled by `(leftGain, rightGain)` (`@dsp`, zero alloc).
+	/// Mixes a stereo voice buffer into `busHandle` scaled by `(leftGain, rightGain)` for the block being built (`@dsp`, zero
+	/// alloc). Takes up to `maxBlockFrames` frames. For the thread that plays the mixer; a voice from another one is left out while
+	/// that is at a block.
 	@dsp public void mixVoiceStereo(u64 busHandle, MemoryRange<f32> srcL, MemoryRange<f32> srcR, i64 frames, f32 leftGain = 1.0, f32 rightGain = 1.0) {
-		if (!Math.isFinite(f64(leftGain)) || !Math.isFinite(f64(rightGain)) || frames <= 0) {
-			return;
-		}
-		BusState? bus = self.busTable[busHandle];
-		if (bus == null) {
-			return;
-		}
-		MemoryRange<f32> dstL = bus.stageL;
-		MemoryRange<f32> dstR = bus.stageR;
-		i64 n = Math.min(frames, Math.min(self.blockCap, Math.min(srcL.length, srcR.length)));
-		for (i64 i = 0; i < n; i += 1) {
-			if (i < dstL.length && i < dstR.length && i < srcL.length && i < srcR.length) {
-				f32 curL = dstL[i];
-				f32 curR = dstR[i];
-				f32 inL = srcL[i];
-				f32 inR = srcR[i];
-				f32 nextL = sanitizeSample(curL + sanitizeSample(inL) * leftGain);
-				f32 nextR = sanitizeSample(curR + sanitizeSample(inR) * rightGain);
-				if (i < dstL.length && i < dstR.length) {
-					dstL[i] = nextL;
-					dstR[i] = nextR;
-				}
-			}
+		i64? pin = self.plans.enterAlone();
+		if (pin != null) {
+			self.plans.plan(pin)?.addVoice(busHandle, srcL, srcR, frames, leftGain, rightGain);
+			self.plans.leaveAlone(pin);
 		}
 	}
 
@@ -550,149 +465,17 @@ public class AudioBusMixer {
 
 	/// Renders one `@dsp`-safe stereo block through post-child sidechain metering, sample-rate-agnostic `f64`
 	/// ducking envelopes, post-insert bus faders/mutes, and the underlying `SignalGraph` with zero heap allocations.
+	/// Voices reach the first `maxBlockFrames` frames; a longer block goes on without them. Writes silence while another thread plays
+	/// the mixer.
 	@dsp public void processBlock(MemoryRange<f32> outL, MemoryRange<f32> outR, i64 frames) {
-		i64 n = Math.min(frames, Math.min(self.blockCap, Math.min(outL.length, outR.length)));
-		if (n <= 0) {
+		i64 n = clampStereoFrames(outL, outR, frames);
+		i64? pin = self.plans.enterAlone();
+		if (pin == null) {
+			outL.tryFillRange(0.0, 0, n);
+			outR.tryFillRange(0.0, 0, n);
 			return;
 		}
-		bool anySolo = self.anyBusSoloed();
-		Vector<BusState> topDown = self.topDownBuses;
-		Vector<BusState> bottomUp = self.bottomUpBuses;
-		// 1. Propagate mute and solo routing flags top-down and bottom-up in O(B).
-		for (i64 i = 0; i < topDown.length; i += 1) {
-			if (i < topDown.length) {
-				BusState bus = topDown[i];
-				BusState? p = bus.parentRef;
-				bus.soloFromSelfOrAnc = !anySolo || bus.solo || (p != null && p.soloFromSelfOrAnc);
-				bus.mutedBySelfOrAnc = bus.muted || (p != null && p.mutedBySelfOrAnc);
-				bus.soloInSubtree = bus.solo;
-			}
-		}
-		for (i64 i = 0; i < bottomUp.length; i += 1) {
-			if (i < bottomUp.length) {
-				BusState bus = bottomUp[i];
-				BusState? p = bus.parentRef;
-				if (p != null && bus.soloInSubtree) {
-					p.soloInSubtree = true;
-				}
-				bus.directSoloAllowed = bus.soloFromSelfOrAnc;
-				bus.postFaderSoloAllowed = bus.soloFromSelfOrAnc || bus.soloInSubtree;
-				bus.isOutputAudible = !bus.mutedBySelfOrAnc && bus.postFaderSoloAllowed;
-			}
-		}
-		// 2. Accumulate post-child-summed stereo signals bottom-up and measure bus peaks for sidechain triggers.
-		for (i64 b = 0; b < bottomUp.length; b += 1) {
-			if (b < bottomUp.length) {
-				BusState bus = bottomUp[b];
-				MemoryRange<f32> mL = bus.meterL;
-				MemoryRange<f32> mR = bus.meterR;
-				if (bus.directSoloAllowed) {
-					MemoryRange<f32> sL = bus.stageL;
-					MemoryRange<f32> sR = bus.stageR;
-					for (i64 i = 0; i < n; i += 1) {
-						if (i < mL.length && i < mR.length && i < sL.length && i < sR.length) {
-							f32 rawL = sL[i];
-							f32 rawR = sR[i];
-							f32 vL = sanitizeSample(rawL);
-							f32 vR = sanitizeSample(rawR);
-							if (i < mL.length && i < mR.length) {
-								mL[i] = vL;
-								mR[i] = vR;
-							}
-						}
-					}
-				} else {
-					mL.tryFillRange(0.0, 0, n);
-					mR.tryFillRange(0.0, 0, n);
-				}
-				Vector<BusState> kids = bus.children;
-				for (i64 c = 0; c < kids.length; c += 1) {
-					if (c < kids.length) {
-						BusState child = kids[c];
-						if (!child.muted && child.postFaderSoloAllowed) {
-							f32 cGain = sanitizeSample(f32(f64(dbToLinear(child.gainDb)) * child.duckMultVal));
-							if (cGain != f32(0.0)) {
-								MemoryRange<f32> cL = child.meterL;
-								MemoryRange<f32> cR = child.meterR;
-								for (i64 i = 0; i < n; i += 1) {
-									if (i < mL.length && i < mR.length && i < cL.length && i < cR.length) {
-										f32 curL = mL[i];
-										f32 curR = mR[i];
-										f32 chL = cL[i];
-										f32 chR = cR[i];
-										f32 sumL = sanitizeSample(curL + chL * cGain);
-										f32 sumR = sanitizeSample(curR + chR * cGain);
-										if (i < mL.length && i < mR.length) {
-											mL[i] = sumL;
-											mR[i] = sumR;
-										}
-									}
-								}
-							}
-						}
-					}
-				}
-				f32 pk = 0.0;
-				for (i64 i = 0; i < n; i += 1) {
-					if (i < mL.length && i < mR.length) {
-						f32 xL = mL[i];
-						f32 xR = mR[i];
-						f32 aL = Math.abs(xL);
-						f32 aR = Math.abs(xR);
-						if (aL > pk) {
-							pk = aL;
-						}
-						if (aR > pk) {
-							pk = aR;
-						}
-					}
-				}
-				bus.peakLevel = pk;
-			}
-		}
-		// 3. Reset target duck multipliers and update sample-rate-agnostic `f64` sidechain envelopes.
-		Vector<BusState> list = self.buses;
-		for (i64 b = 0; b < list.length; b += 1) {
-			if (b < list.length) {
-				list[b].duckMultVal = 1.0;
-			}
-		}
-		f64 blockSec = f64(n) / self.rate;
-		Vector<SidechainDuckRule> rules = self.duckRules;
-		for (i64 r = 0; r < rules.length; r += 1) {
-			if (r >= rules.length) {
-				break;
-			}
-			SidechainDuckRule rule = rules[r];
-			BusState? trig = self.busTable[rule.trigHandle];
-			BusState? tgt = self.busTable[rule.tgtHandle];
-			if (trig != null && tgt != null) {
-				bool active = trig.peakLevel > rule.threshLin && trig.isOutputAudible;
-				f64 target = active ? f64(rule.duckLin) : 1.0;
-				f64 atk = Math.clamp(1.0 - Math.exp(-blockSec / (f64(rule.atkMs) * 0.001)), 0.0, 1.0);
-				f64 rel = Math.clamp(1.0 - Math.exp(-blockSec / (f64(rule.relMs) * 0.001)), 0.0, 1.0);
-				f64 coeff = active ? atk : rel;
-				f64 nextEnv = Math.clamp(rule.envMult + (target - rule.envMult) * coeff, 0.0, 1.0);
-				rule.envMult = nextEnv;
-				if (r < rules.length) {
-					rules[r] = rule;
-				}
-				tgt.duckMultVal = Math.min(tgt.duckMultVal, nextEnv);
-			}
-		}
-		// 4. Apply each bus's local gain/mute/solo/ducking at its post-insert fader stage inside SignalGraph.
-		for (i64 b = 0; b < list.length; b += 1) {
-			if (b < list.length) {
-				BusState bus = list[b];
-				self.graph.setMixerGain(bus.directGateNode, bus.directSoloAllowed ? 1.0 : 0.0);
-				f32 postGain = (!bus.muted && bus.postFaderSoloAllowed) ? sanitizeSample(f32(f64(dbToLinear(bus.gainDb)) * bus.duckMultVal)) : 0.0;
-				self.graph.setMixerGain(bus.postFaderNode, postGain);
-			}
-		}
-		// 5. Rewind staging BufferInputs (preserving stateful DSP processors) and run SignalGraph.
-		self.graph.rewindBufferInputs();
-		self.graph.processBlock(outL, outR, n);
-		// 6. Clear full staging buffers so unused tail samples never bleed into subsequent larger blocks.
-		self.clearBusInputs();
+		self.plans.plan(pin)?.render(outL, outR, n);
+		self.plans.leaveAlone(pin);
 	}
 }
