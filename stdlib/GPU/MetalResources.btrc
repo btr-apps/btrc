@@ -88,14 +88,14 @@ const i32 NO_FAMILY = 1000;
 	}
 }
 
-/// What a GPU can do with texture formats. To make one, Metal needs an autorelease pool.
-class MetalFormats {
+/// What a GPU can do, by its family or by its own answer. To make one, Metal needs an autorelease pool.
+class MetalGpuFacts {
 	i32 family;
 	bool filtersFloats;
 	bool samples32Bits;
 	u32 sampleCounts;
 
-	MetalFormats(MtlObject device, MetalInvocationBridge bridge) {
+	MetalGpuFacts(MtlObject device, MetalInvocationBridge bridge) {
 		i32 family = 0;
 		while (bridge.deviceSays(device, "supportsFamily:", MTL_FAMILY_APPLE + u64(family) + 1)) {
 			family += 1;
@@ -119,6 +119,15 @@ class MetalFormats {
 		bool samples = self.samples32Bits || since == ASK_FILTERING;
 		return since < 0 ? filters && samples : self.family >= since;
 	}
+
+	/// The longest side of a 2D texture.
+	@inline i32 maxTextureSide { get => self.family < 3 ? 8192 : 16384; }
+
+	/// The stride of a vertex buffer and the offset of an attribute are multiples of this.
+	@inline i64 vertexAlignment { get => self.family < 5 ? 4 : 1; }
+
+	/// How many bytes the color targets of one pass can have together for each sample of a pixel.
+	@inline i64 maxTargetBytes { get => self.family < 4 ? 32 : (self.family < 7 ? 64 : 128); }
 
 	GpuFormatSupport of(GpuFormat format) {
 		var (stores, samples, filters, resolves) = metalFormatFamilies(format);

@@ -26,6 +26,7 @@ const u64 MTL_INDEX_TYPE_UINT32 = 1;
 class MetalEncoder {
 	MtlObject device;
 	MetalInvocationBridge bridge;
+	MetalGpuFacts gpu;
 	MetalObjects objects;
 	MetalCommandBatch batch;
 	MetalPassTargets targets;
@@ -45,9 +46,10 @@ class MetalEncoder {
 	i64 copies = 0;
 	i64 barriers = 0;
 
-	MetalEncoder(MtlObject device, MetalInvocationBridge bridge, MetalObjects objects, MetalCommandBatch batch) {
+	MetalEncoder(MtlObject device, MetalInvocationBridge bridge, MetalGpuFacts gpu, MetalObjects objects, MetalCommandBatch batch) {
 		self.device = device;
 		self.bridge = bridge;
+		self.gpu = gpu;
 		self.objects = objects;
 		self.batch = batch;
 		self.targets = MetalPassTargets();
@@ -231,6 +233,7 @@ class MetalEncoder {
 	}
 
 	private void startPass() {
+		requireTargetBytes(self.gpu, self.targets.bytesPerSample, "the render pass");
 		MtlObject enc = self.batch.beginRenderEncoder(self.targets.pass);
 		self.targets.clear();
 		MTLRenderCommandEncoder_setBlendColorRed_green_blue_alpha(enc, 0.0, 0.0, 0.0, 0.0);

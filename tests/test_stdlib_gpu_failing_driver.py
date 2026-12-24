@@ -1,456 +1,24 @@
-"""What the GPU backends do when a call into the driver fails, once for every call that an operation makes.
+"""What the Metal backend does when a call into the driver fails, once for every call that an operation makes.
 
 From the repository root:
     nix develop -c env PYTHONPATH=tests python3 -B -m unittest tests/test_stdlib_gpu_failing_driver.py
 
-The program is built as always. Then the test puts a line in front of the body of some functions in a copy of the
-generated C, compiles those files again, and links them with the other objects. The functions are named one by one, and
-each has to be there exactly once. `DRIVER_C` is C written by hand for this test only: it counts the calls.
+`gpu_failing_driver.py` tells how. The C in `METAL_DRIVER_C` is written by hand for this test only.
 """
 
 from __future__ import annotations
 
 import os
 import re
-import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import NamedTuple
-from unittest import mock
 
-import test_stdlib_gpu_xplat as gpu_apps
+from gpu_failing_driver import NO_BYTES_C, Changed, failing_source, kernels_source, library_for_tests, rebuild, run_tool, runs_of
 from gpu_rule_scenes import RULES_SRC
-from test_stdlib_gpu_faults import library_with_headless_surfaces
 from test_stdlib_gpu_rules import METAL_MAIN
 from test_stdlib_gpu_xplat import LANGUAGE, build, make_gpu_app
-
-OPEN_RESOURCES_SRC = """//! OpenResources: how many resources a device has open, for tests.
-
-import Library.GPU.Device;
-import Library.GPU.Handles;
-import Library.GPU.Resources;
-
-public i64 openResources(GpuDevice dev) {
-\tGpuResourceTable table = dev.gpuImpl.resources;
-\treturn openIds(table.bufferIds) + openIds(table.textureIds) + openIds(table.samplerIds) + openIds(table.renderIds) + openIds(table.computeIds);
-}
-
-i64 openIds(IdSlots ids) {
-\ti64 count = 0;
-\tfor id in ids.open {
-\t\tif (id != 0) {
-\t\t\tcount += 1;
-\t\t}
-\t}
-\treturn count;
-}
-"""
-
-# Runs each operation once for each driver call that it makes, with that call failing.
-FAILING_SRC = """
-/// Asks the driver's side of the test. The test replaces the body of this function in the generated C.
-i64 driver(i64 what, i64 number) {
-	return what + number;
-}
-
-/// Call `number` from now on fails, or none if it's 0.
-const i64 FAIL_ONE = 0;
-/// The same, and Metal gives no reason.
-const i64 FAIL_SILENTLY = 1;
-/// Call `number` fails and every later one: the device went away.
-const i64 FAIL_ALL = 2;
-/// How many calls there were since the last of these three.
-const i64 CALLS = 3;
-/// The number of the function that failed first.
-const i64 FAILED = 4;
-/// How many native objects the program holds, and how many bytes the device has allocated.
-const i64 LIVE = 5;
-const i64 BYTES = 6;
-
-/// The objects that stay open while the operations run.
-class Rig {
-	Function<GpuDevice()> open;
-	Function<Kernels()> kernels;
-	GpuDevice dev;
-	Canvas canvas;
-	GpuRenderPipeline columns;
-	GpuComputePipeline copy;
-	IGpuSwapchain chain;
-	GpuBuffer words;
-	GpuBuffer pixels;
-	GpuTexture smooth;
-	GpuTexture mips;
-	GpuTexture twin;
-	GpuTexture depth;
-
-	Rig(Function<GpuDevice()> open, Function<Kernels()> kernels, GpuDevice dev, GpuRenderPipeline columns, GpuComputePipeline copy, IGpuSwapchain chain) {
-		self.open = open;
-		self.kernels = kernels;
-		self.dev = dev;
-		self.canvas = Canvas(dev);
-		self.columns = columns;
-		self.copy = copy;
-		self.chain = chain;
-		self.words = dev.createBuffer(4096, BUFFER_USAGE_STORAGE | COPIED);
-		self.pixels = dev.createBuffer(4096, BUFFER_USAGE_STORAGE | COPIED);
-		self.smooth = dev.createTextureWithDesc(GpuTextureDesc(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2, 1, 1, 4));
-		self.mips = dev.createTexture(N, N, GpuFormat.RGBA8Unorm, DRAWN | COPY_BOTH | TEXTURE_USAGE_SAMPLED, 3);
-		self.twin = dev.createTexture(N, N, GpuFormat.RGBA8UnormSrgb, COPY_BOTH);
-		self.depth = dev.createTexture(N, N, GpuFormat.D32FloatStencil8, DRAWN);
-	}
-
-	void close() {
-		self.depth.close();
-		self.twin.close();
-		self.mips.close();
-		self.smooth.close();
-		self.pixels.close();
-		self.words.close();
-		self.canvas.close();
-	}
-}
-
-void openDevice(Rig rig) {
-	GpuDevice dev = rig.open(); try {
-		makeBuffer(dev);
-	} finally { dev.close(); }
-}
-
-void makeBuffer(GpuDevice dev) {
-	GpuBuffer made = dev.createBuffer(4096, BUFFER_USAGE_STORAGE); try {
-		made.writeBytes(0, floats([1.0]));
-	} finally { made.close(); }
-}
-
-void makeTextures(Rig rig) {
-	GpuDevice dev = rig.dev;
-	GpuTexture stored = dev.createTexture(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_SAMPLED, 2); try {
-	GpuTexture smooth = dev.createTextureWithDesc(GpuTextureDesc(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2, 1, 1, 4)); try {
-	GpuTexture depth = dev.createTexture(N, N, GpuFormat.D32FloatStencil8, DRAWN); try {
-	GpuSampler sampler = dev.createSampler(); try {
-	} finally { sampler.close(); } } finally { depth.close(); } } finally { smooth.close(); } } finally { stored.close(); }
-}
-
-void makePipelines(GpuDevice dev, Kernels k) {
-	GpuComputePipeline copy = dev.createComputePipelineFromShader(k.copy); try {
-	GpuRenderPipeline plain = pulledPipeline(dev, k, GpuTopology.TriangleList, 1); try {
-	GpuRenderPipeline deep = pulledPipeline(dev, k, GpuTopology.TriangleStrip, 2, null, DepthStencilState(GpuFormat.D32FloatStencil8, GpuCompareOp.Less, true, StencilFaceState(), StencilFaceState())); try {
-	} finally { deep.close(); } } finally { plain.close(); } } finally { copy.close(); }
-}
-
-/// Compiles the shaders, which a device does once for each source.
-void compileShaders(Rig rig) {
-	GpuDevice dev = rig.open(); try {
-		makePipelines(dev, rig.kernels());
-	} finally { dev.close(); }
-}
-
-void makeSwapchain(Rig rig) {
-	IGpuSwapchain chain = rig.dev.createSwapchain(SwapchainDesc(N, N, 60.0)); try {
-		showFrame(rig, chain);
-	} finally { chain.close(); }
-}
-
-/// Eight columns, each three with one shade, into `target`.
-void drawColumns(GpuCommandEncoder enc, Rig rig) {
-	enc.setRenderPipeline(rig.columns.id);
-	rig.canvas.bind(enc);
-	enc.draw(6, 8);
-	enc.endRenderPass();
-}
-
-/// Draws a frame of `chain`, reads it back, and shows it. Says how it went.
-string showFrame(Rig rig, IGpuSwapchain chain, bool apart = false) {
-	SwapchainFrame? frame = chain.acquireNextDrawable(rig.dev.queue.poll());
-	if (frame == null) {
-		throw StateError("the swapchain has no frame");
-	}
-	rig.dev.queue.waitFor(submitFrame(rig, chain, frame, apart));
-	MemoryRange<u8> first = rig.pixels.readBytes(0, 4);
-	return f"{first[0]} {first[1]} {first[2]} {first[3]}";
-}
-
-i64 submitFrame(Rig rig, IGpuSwapchain chain, SwapchainFrame frame, bool apart) {
-	try {
-		GpuCommandEncoder enc = rig.dev.createCommandEncoder();
-		enc.beginRenderPass(frame.textureId, GpuLoadOp.Clear, GpuStoreOp.Store, 0.2, 0.4, 0.6, 1.0);
-		enc.endRenderPass();
-		enc.copyTextureToBuffer(frame.textureId, 0, 0, 0, N, N, rig.pixels.id, 0, 256);
-		if (!apart) {
-			return rig.dev.queue.submitAndPresent(enc.finish(), chain, frame);
-		}
-		i64 ticket = rig.dev.queue.submit(enc.finish());
-		chain.present(frame, ticket);
-		return ticket;
-	} finally {
-		// Nothing happens to a frame that was shown, or that came back by itself.
-		chain.cancel(frame);
-	}
-}
-
-/// Resizes while a frame is still on its way.
-void resize(Rig rig) {
-	SwapchainFrame? frame = rig.chain.acquireNextDrawable(rig.dev.queue.poll());
-	try {
-		if (frame == null) {
-			throw StateError("the swapchain has no frame");
-		}
-		submitFrame(rig, rig.chain, frame, false);
-	} finally {
-		rig.chain.resize(rig.chain.width == N ? N * 2 : N, rig.chain.height);
-	}
-}
-
-/// Every kind of work in one command buffer.
-void submitAll(Rig rig) {
-	GpuCommandEncoder enc = rig.dev.createCommandEncoder();
-	enc.beginComputePass();
-	enc.setComputePipeline(rig.copy.id);
-	enc.bindBuffer(0, rig.words.id);
-	enc.bindBuffer(1, rig.pixels.id);
-	enc.dispatch(4);
-	enc.endComputePass();
-	enc.copyBufferToBuffer(rig.words.id, 0, rig.pixels.id, 512, 64);
-	enc.copyBufferToBuffer(rig.words.id, 1, rig.pixels.id, 1030, 7);
-	enc.copyBufferToTexture(rig.words.id, 0, 256, rig.mips.id, 0, 0, 0, N, N);
-	enc.copyTextureToTexture(rig.mips.id, 0, 0, 0, 0, rig.twin.id, 0, 0, 0, 0, N, N);
-	enc.generateMipmaps(rig.mips.id);
-	enc.copyTextureToBuffer(rig.mips.id, 1, 0, 0, N / 2, N / 2, rig.pixels.id, 2048, 256);
-	enc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(rig.smooth.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0, 0, 0, rig.canvas.color.id)]));
-	enc.endRenderPass();
-	enc.beginRenderPass(rig.canvas.color.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0);
-	drawColumns(enc, rig);
-	rig.dev.queue.submit(enc.finish());
-	// The submission may still read what this writes.
-	rig.words.writeBytes(0, floats([2.0]));
-	rig.dev.queue.poll();
-}
-
-void readBack(Rig rig) {
-	rig.words.readBytes(0, 64);
-	rig.canvas.color.readMipBytes(0, 0);
-	rig.depth.readMipBytes(0, 0);
-	rig.dev.queue.waitIdle();
-}
-
-/// Closes a device that still works.
-void closeBusy(Rig rig) {
-	GpuDevice dev = rig.open(); try {
-	GpuBuffer a = dev.createBuffer(4096, COPIED); try {
-	GpuBuffer b = dev.createBuffer(4096, COPIED); try {
-		copyBytes(dev, a, 0, b, 0, 4096);
-	} finally { b.close(); } } finally { a.close(); } } finally { dev.close(); }
-}
-
-/// The message of the error that `run` throws, or "".
-string failure(Function<void()> run) {
-	try {
-		run();
-		return "";
-	} catch (IError e) {
-		string text = e.message();
-		return text.isEmpty ? "an error without a message" : text;
-	}
-}
-
-/// One more frame, in the picture and on the swapchain.
-string nextFrame(Rig rig) {
-	GpuCommandEncoder enc = rig.canvas.begin();
-	drawColumns(enc, rig);
-	rig.dev.queue.submit(enc.finish());
-	string seen = picture(rig.canvas.color);
-	return f"{seen} {showFrame(rig, rig.chain)}";
-}
-
-/// What a run may not change.
-string held(Rig rig) {
-	Runtime.collectCycles();
-	return f"{openResources(rig.dev)} resources, {driver(LIVE, 0)} objects, {driver(BYTES, 0)} bytes";
-}
-
-/// Runs `op` once for each driver call that it makes, with that call failing in the way `kind`, and prints each run in a
-/// line: the kind, the number of the call and of the function, the error, the error that came later, and what was wrong
-/// afterwards.
-void failEach(Rig rig, i64 kind, string name, Function<void()> op) {
-	driver(FAIL_ONE, 0);
-	op();
-	string good = nextFrame(rig);
-	op();
-	nextFrame(rig);
-	string before = held(rig);
-	driver(FAIL_ONE, 0);
-	op();
-	i64 calls = driver(CALLS, 0);
-	Console.print(f"{name}\\t{kind}\\t{calls}");
-	for (i64 n = 1; n <= calls; n += 1) {
-		driver(kind, n);
-		string first = failure(op);
-		i64 failed = driver(FAILED, 0);
-		string later = failure(() => rig.dev.queue.waitIdle());
-		driver(FAIL_ONE, 0);
-		string wrong = "";
-		for (i32 f = 0; f < 3; f += 1) {
-			string frame = "";
-			string thrown = failure(() => { frame = nextFrame(rig); });
-			if (!thrown.isEmpty || frame != good) {
-				wrong = f"frame {f + 1} of 3: {thrown.isEmpty ? frame : thrown}";
-			}
-		}
-		string after = held(rig);
-		if (after != before) {
-			wrong = f"{wrong} {after}, not {before}";
-		}
-		Console.print(f"\\t{n}\\t{failed}\\t{first}\\t{later}\\t{wrong}");
-	}
-}
-
-void failEverything(Function<GpuDevice()> open, Function<Kernels()> kernels) {
-	Kernels k = kernels();
-	GpuDevice dev = open(); try {
-	GpuRenderPipeline columns = pulledPipeline(dev, k, GpuTopology.TriangleList, 3); try {
-	GpuComputePipeline copy = dev.createComputePipelineFromShader(k.copy); try {
-	IGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(N, N, 60.0)); try {
-		Rig rig = Rig(open, kernels, dev, columns, copy, chain); try {
-			for (i64 kind = FAIL_ONE; kind <= FAIL_ALL; kind += 1) {
-				failEach(rig, kind, "open a device", () => openDevice(rig));
-				failEach(rig, kind, "make a buffer", () => makeBuffer(rig.dev));
-				failEach(rig, kind, "make textures", () => makeTextures(rig));
-				failEach(rig, kind, "make pipelines", () => makePipelines(rig.dev, rig.kernels()));
-				failEach(rig, kind, "compile shaders", () => compileShaders(rig));
-				failEach(rig, kind, "make a swapchain", () => makeSwapchain(rig));
-				failEach(rig, kind, "show a frame", () => { showFrame(rig, rig.chain); });
-				failEach(rig, kind, "submit, then present", () => { showFrame(rig, rig.chain, true); });
-				failEach(rig, kind, "resize", () => resize(rig));
-				failEach(rig, kind, "submit", () => submitAll(rig));
-				failEach(rig, kind, "read back", () => readBack(rig));
-				failEach(rig, kind, "close while busy", () => closeBusy(rig));
-			}
-		} finally { rig.close(); }
-	} finally { chain.close(); } } finally { copy.close(); } } finally { columns.close(); } } finally { dev.close(); }
-}
-
-/// Runs everything, and prints how many native objects are left at the end.
-void failAndCount(Function<GpuDevice()> open, Function<Kernels()> kernels) {
-	failEverything(open, kernels);
-	Runtime.collectCycles();
-	Console.print(f"left\\t{driver(LIVE, 0)}");
-}
-"""
-
-# Counts the calls, and says which one fails.
-DRIVER_C = """#include <stdint.h>
-enum { FAIL_ONE, FAIL_SILENTLY, FAIL_ALL, CALLS, FAILED, LIVE, BYTES };
-static int64_t kind, at, calls, failed, live;
-int gpu_test_fails(int function) {
-	calls += 1;
-	if (at == 0 || (kind == FAIL_ALL ? calls < at : calls != at)) {
-		return 0;
-	}
-	if (failed < 0) {
-		failed = function;
-	}
-	return 1;
-}
-int gpu_test_is_silent(void) {
-	return kind == FAIL_SILENTLY;
-}
-void gpu_test_live(int more) {
-	live += more;
-}
-int64_t gpu_test_bytes(void);
-int64_t gpu_test_driver(int64_t what, int64_t number) {
-	switch (what) {
-		case CALLS: return calls;
-		case FAILED: return failed;
-		case LIVE: return live;
-		case BYTES: return gpu_test_bytes();
-		default: break;
-	}
-	kind = what;
-	at = number;
-	calls = 0;
-	failed = -1;
-	return 0;
-}
-"""
-DRIVER_H = """#include <stdint.h>
-int gpu_test_fails(int function);
-int gpu_test_is_silent(void);
-void gpu_test_live(int more);
-int64_t gpu_test_driver(int64_t what, int64_t number);
-"""
-
-
-class Changed(NamedTuple):
-    """The functions of one generated file that get a line in front of their body, by the name after the module's."""
-    module: str
-    lines: dict[str, str]
-    declared: str = ""
-
-
-def with_lines(text: str, change: Changed) -> str:
-    """The generated C with the lines of `change`. Each function has to be there exactly once."""
-    prefix = change.module.replace(".", "__") + "__"
-    for function, line in change.lines.items():
-        head = re.compile(rf"^[\w *]*\b{re.escape(prefix + function)}\([^;{{}}]*\) \{{\n", re.MULTILINE)
-        text, count = head.subn(lambda found, line=line: f"{found[0]}\t{line}\n", text)
-        if count != 1:
-            raise AssertionError(f"the generated C has {count} functions {prefix}{function}, not one")
-    return text
-
-
-def rebuild(app: Path, extra_c: str, changes: list[Changed], cc: list[str], link: list[str]) -> Path:
-    """Links the built program `app` again, with `extra_c` and with the changed files compiled anew."""
-    folder = app / "changed"
-    folder.mkdir()
-    (folder / "driver.h").write_text(DRIVER_H)
-    (folder / "driver.c").write_text(DRIVER_C + extra_c)
-    objects = {str(path.relative_to(app / "build" / "objects")): path for path in (app / "build" / "objects").rglob("*.o")}
-    for change in changes:
-        (folder / f"{change.module}.c").write_text(f'#include "driver.h"\n{change.declared}\n' + with_lines((app / "build" / "c" / f"{change.module}.c").read_text(), change))
-    for source in sorted(folder.glob("*.c")):
-        objects[f"c/{source.stem}.o"] = source.with_suffix(".o")
-        run_tool(cc + ["-std=c11", "-pedantic-errors", "-c", str(source), "-o", str(source.with_suffix(".o"))])
-    program = folder / "program"
-    run_tool(cc + [*map(str, objects.values()), *link, "-o", str(program)])
-    return program
-
-
-def run_tool(command: list[str], **options) -> tuple[str, str]:
-    """What the command wrote to its output and to its error output."""
-    done = subprocess.run(command, capture_output=True, text=True, **options)
-    if done.returncode:
-        raise AssertionError(f"{command[0]} ended with {done.returncode}:\n{done.stdout[-6000:]}{done.stderr[-6000:]}")
-    return done.stdout, done.stderr
-
-
-class Run(NamedTuple):
-    """One operation with one failing call."""
-    operation: str
-    kind: str
-    number: int
-    function: str
-    error: str
-    later: str
-    wrong: str
-
-
-KINDS = ["fails", "fails silently", "and all later calls fail"]
-
-
-def runs_of(output: str, functions: list[str]) -> list[Run]:
-    found, operation, kind = [], "", ""
-    for line in output.splitlines():
-        if line.startswith("\t"):
-            _, number, function, error, later, wrong = line.split("\t")
-            found.append(Run(operation, kind, int(number), functions[int(function)] if int(function) >= 0 else "none", error, later, wrong.strip()))
-        elif line.count("\t") == 2:
-            operation, number, _ = line.split("\t")
-            kind = KINDS[int(number)]
-    return found
-
 
 # Metal. A function that makes an object returns null, and gives an error where it can.
 NO_OBJECT = "return NULL;"
@@ -560,19 +128,6 @@ METAL_CC = [build.executable_on_path("cc") or "cc", "-D_DARWIN_C_SOURCE"]
 METAL_LINK = ["-lm", "-lpthread", "-framework", "Metal", "-framework", "Foundation", "-framework", "QuartzCore", "-framework", "CoreGraphics", "-lobjc"]
 
 
-def failing_app(tmp: Path, name: str, rules_main: str, opened: str) -> Path:
-    """Writes the program `name`, which gets its shaders like `rules_main` and its devices from the expression
-    `opened`. Its copy of `Library.GPU` also tells how many resources are open."""
-    gpu = library_with_headless_surfaces(tmp)
-    (gpu / "OpenResources.btrc").write_text(OPEN_RESOURCES_SRC)
-    shaders, _, rest = rules_main.partition("void main()")
-    kernels = re.search(r"runRules\(dev, other, (Kernels\(.*?\n\t*\))\);", rest, re.DOTALL)[1]
-    main = f"Kernels kernels() {{\n\treturn {kernels};\n}}\n\nvoid main() {{\n\tfailAndCount(() => {opened}, () => kernels());\n}}\n"
-    source = "import Library.GPU.NativeDevice;\nimport Library.GPU.OpenResources;\n" + RULES_SRC + FAILING_SRC + shaders + main
-    with mock.patch.object(gpu_apps, "STDLIB_GPU", gpu):
-        return make_gpu_app(tmp, name, source)
-
-
 @unittest.skipUnless(sys.platform == "darwin", "needs macOS")
 class MetalFailureTests(unittest.TestCase):
     maxDiff = None
@@ -581,7 +136,8 @@ class MetalFailureTests(unittest.TestCase):
     def setUpClass(cls):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            app = failing_app(tmp, "FailingMetal", METAL_MAIN, "createForBackend(GpuBackendKind.Metal)")
+            with library_for_tests(tmp):
+                app = make_gpu_app(tmp, "FailingMetal", failing_source(METAL_MAIN, "OffscreenStage(GpuBackendKind.Metal)", "FAIL_ONE, FAIL_SILENTLY, FAIL_ALL"))
             built = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             if built.diagnostics:
                 raise AssertionError("\n".join(map(str, built.diagnostics)))
@@ -617,6 +173,115 @@ class MetalFailureTests(unittest.TestCase):
         thread = re.search(r"^thread (\S+)$", self.said, re.MULTILINE)[1]
         leaked = re.findall(rf"MISSING POOLS: \({thread}\) Object \S+ of class (\S+)", self.said)
         self.assertEqual(sorted(set(leaked)), [])
+
+
+# What each format can do on a GPU of Apple's family 3 that can neither filter 32-bit floats nor sample 32 bits several
+# times: its sample counts added up, whether it filters, and whether it resolves.
+OLDER_SRC = """
+void show(GpuDevice dev, string name, GpuFormat format) {
+	var can = dev.formatSupport(format);
+	Console.print(f"{name}: {can.sampleCounts}, {can.canFilter}, {can.canResolve}");
+}
+
+void refuse(Function<void()> run) {
+	try {
+		run();
+		Console.print("no error");
+	} catch (IError e) { Console.print(e.message()); }
+}
+
+/// A pipeline whose shade is at `offset` in a buffer with `stride`, with `count` targets of `format`.
+void pipeline(GpuDevice dev, i64 stride, i64 offset, i32 count = 1, GpuFormat format = GpuFormat.RGBA8Unorm) {
+	Vector<ColorTargetState> targets = Vector<ColorTargetState>();
+	for (i32 i = 0; i < count; i += 1) {
+		targets.push(ColorTargetState(format));
+	}
+	Kernels k = kernels();
+	dev.createRenderPipelineFromDesc(RenderPipelineDesc.create(
+		"older", k.pulled, k.shaded, [VertexBufferLayoutDesc(0, 8), VertexBufferLayoutDesc(1, stride)],
+		[attribute(0, VertexFormat.Float2), VertexAttributeDesc(1, 1, 0, VertexFormat.Float), VertexAttributeDesc(2, 1, offset, VertexFormat.Float)], targets
+	)).close();
+}
+
+void older(GpuDevice dev) {
+	SHOWN
+	refuse(() => dev.createTextureWithDesc(GpuTextureDesc(8, 8, GpuFormat.RG32Float, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2, 1, 1, 4)).close());
+	refuse(() => pipeline(dev, 10, 4));
+	refuse(() => pipeline(dev, 12, 6));
+	refuse(() => pipeline(dev, 8, 4, 3, GpuFormat.RGBA32Float));
+}
+
+void main() {
+	GpuDevice dev = createForBackend(GpuBackendKind.Metal); try {
+		older(dev);
+	} finally { dev.close(); }
+}
+"""
+OLDER_FORMATS = {
+    "RGBA8Unorm": "7, true, true", "RGB10A2Unorm": "7, true, true", "RGBA16Float": "7, true, true", "R16Unorm": "7, true, false", "R16Uint": "7, false, false",
+    "R32Float": "7, false, false", "RG32Float": "1, false, false", "RGBA32Float": "1, false, false", "R32Uint": "1, false, false", "R32Sint": "1, false, false",
+}
+OLDER_REFUSALS = [
+    "the texture needs rg32float with 4 samples, which this device doesn't have",
+    "vertex buffer slot 1 has a stride of 10 bytes, and this device needs a multiple of 4",
+    "vertex attribute 2 is at byte 6, and this device needs a multiple of 4",
+    "the render pipeline has color targets with 48 bytes for each sample, and this device allows 32",
+]
+
+# One triangle whose column and shade are the same for all three vertices, from buffers that hold more values.
+ONE_VALUE_SRC = """
+void oneValue(string name, GpuDevice dev, Kernels k) {
+	Canvas c = Canvas(dev); try {
+	GpuRenderPipeline pipe = dev.createRenderPipelineFromDesc(RenderPipelineDesc.create(
+		"one value", k.pulled, k.shaded,
+		[VertexBufferLayoutDesc(0, 8), VertexBufferLayoutDesc(1, 0, VertexStepMode.PerInstance), VertexBufferLayoutDesc(2, 0)],
+		[attribute(0, VertexFormat.Float2), VertexAttributeDesc(1, 1, 8, VertexFormat.Float), VertexAttributeDesc(2, 2, 4, VertexFormat.Float)],
+		[ColorTargetState(GpuFormat.RGBA8Unorm)]
+	)); try {
+		GpuCommandEncoder enc = c.begin();
+		enc.setRenderPipeline(pipe.id);
+		c.bind(enc);
+		enc.draw(3, 2);
+		c.end(enc);
+		Console.print(f"{name} {picture(c.color)}");
+	} finally { pipe.close(); } } finally { c.close(); }
+}
+
+void main() {
+	GpuDevice metal = createForBackend(GpuBackendKind.Metal); try {
+	GpuDevice software = openSoftware(); try {
+		oneValue("software", software, softwareKernels());
+		oneValue("metal", metal, kernels());
+	} finally { software.close(); } } finally { metal.close(); }
+}
+"""
+
+
+@unittest.skipUnless(sys.platform == "darwin", "needs macOS")
+class MetalDescriptionTests(unittest.TestCase):
+    """What Metal can't do is an error before Metal sees it, as it ends the program for some of it."""
+
+    def program(self, tmp: Path, name: str, main: str) -> Path:
+        app = make_gpu_app(tmp, name, "import Library.GPU.NativeDevice;\n" + RULES_SRC + kernels_source(METAL_MAIN) + main)
+        built = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
+        self.assertEqual(built.diagnostics, [])
+        return app
+
+    def test_an_older_gpu_refuses_what_it_cannot_do(self):
+        with tempfile.TemporaryDirectory() as td:
+            shown = "\n\t".join(f'show(dev, "{name}", GpuFormat.{name});' for name in OLDER_FORMATS)
+            app = self.program(Path(td), "OlderMetal", OLDER_SRC.replace("SHOWN", shown))
+            older = Changed("Library.GPU.MetalBlit", {"MetalInvocationBridge__deviceSays__direct__": "return argument.present && argument.value <= 1003;"})
+            output, _ = run_tool([str(rebuild(app, NO_BYTES_C, [older], METAL_CC, METAL_LINK))], timeout=120, env={**os.environ, "MTL_DEBUG_LAYER": "1"})
+        self.assertEqual(output.splitlines(), [*(f"{name}: {can}" for name, can in OLDER_FORMATS.items()), *OLDER_REFUSALS])
+
+    def test_a_vertex_buffer_with_stride_0_gives_every_vertex_the_same(self):
+        with tempfile.TemporaryDirectory() as td:
+            app = self.program(Path(td), "OneValue", ONE_VALUE_SRC)
+            output, _ = run_tool([str(rebuild(app, NO_BYTES_C, [], METAL_CC, METAL_LINK))], timeout=120, env={**os.environ, "MTL_DEBUG_LAYER": "1"})
+        software, metal = (line.partition(" ")[2] for line in output.splitlines())
+        self.assertRegex(software, "6")
+        self.assertEqual(metal, software)
 
 
 # A frame of draws that differ only in where their part of a buffer starts, written the plain way: each draw sets all

@@ -34,7 +34,6 @@ const i64 MTL_MAX_BUFFER_SLOTS = 31;
 const i64 MTL_MAX_TEXTURE_SLOTS = 31;
 const i32 UNIFORM_SLOT_NONE = -1;
 // From Apple's table of what each GPU family can do, for Apple5 (A12) and Mac2 and later.
-const i32 MTL_MAX_TEXTURE_SIDE = 16384;
 const i32 MTL_MAX_TEXTURE_LAYERS = 2048;
 const i32 MTL_MAX_TEXTURE_3D_SIDE = 2048;
 const i64 MTL_UNIFORM_OFFSET_ALIGNMENT = 256;
@@ -58,7 +57,6 @@ public class MetalDriver implements IGpuBackend {
 	string devName;
 	bool unifiedFlag;
 	GpuLimits limitsVal;
-	MetalFormats? formats = null;
 	GpuResourceTable table;
 	MetalObjects objects;
 	Vector<MtlObject> libraries;
@@ -81,11 +79,11 @@ public class MetalDriver implements IGpuBackend {
 		self.libraries = Vector<MtlObject>();
 	}
 
-	private static GpuLimits readLimits(MtlObject dev, MetalInvocationBridge bridge) {
+	private static GpuLimits readLimits(MtlObject dev, MetalInvocationBridge bridge, MetalGpuFacts gpu) {
 		i64 maxBytes = i64(Math.min(MTLDevice_maxBufferLength(dev), u64(I64_MAX)));
 		var (x, y, z) = bridge.largestThreadgroup(dev);
 		// Apple states no smaller number for the product than for a side.
-		return GpuLimits(maxBytes, MTL_MAX_TEXTURE_SIDE, MTL_MAX_TEXTURE_LAYERS, MTL_UNIFORM_OFFSET_ALIGNMENT, MTL_STORAGE_OFFSET_ALIGNMENT, MTL_ROW_PITCH_ALIGNMENT, MTL_BIND_SLOTS, MTL_VERTEX_BUFFERS, i32(x), i32(y), i32(z), i32(Math.max(x, Math.max(y, z))), MTL_MAX_WORKGROUPS, MTL_COLOR_ATTACHMENTS, MTL_MAX_TEXTURE_3D_SIDE);
+		return GpuLimits(maxBytes, gpu.maxTextureSide, MTL_MAX_TEXTURE_LAYERS, MTL_UNIFORM_OFFSET_ALIGNMENT, MTL_STORAGE_OFFSET_ALIGNMENT, MTL_ROW_PITCH_ALIGNMENT, MTL_BIND_SLOTS, MTL_VERTEX_BUFFERS, i32(x), i32(y), i32(z), i32(Math.max(x, Math.max(y, z))), MTL_MAX_WORKGROUPS, MTL_COLOR_ATTACHMENTS, MTL_MAX_TEXTURE_3D_SIDE);
 	}
 
 	/// Takes the system's GPU, and tells its name, whether it shares its memory with the CPU, and its limits.
@@ -105,8 +103,9 @@ public class MetalDriver implements IGpuBackend {
 			}
 			string name = NSString_UTF8String(MTLDevice_name(device)) || "Apple Metal GPU";
 			MetalInvocationBridge bridge = MetalInvocationBridge(device);
-			MetalEncoder encoder = MetalEncoder(device, bridge, MetalObjects(), MetalCommandBatch(MetalQueueTracker(pools, queue)));
-			return (encoder, name, MTLDevice_hasUnifiedMemory(device), MetalDriver.readLimits(device, bridge));
+			MetalGpuFacts gpu = MetalGpuFacts(device, bridge);
+			MetalEncoder encoder = MetalEncoder(device, bridge, gpu, MetalObjects(), MetalCommandBatch(MetalQueueTracker(pools, queue)));
+			return (encoder, name, MTLDevice_hasUnifiedMemory(device), MetalDriver.readLimits(device, bridge, gpu));
 		} finally {
 			pools.drainPool(pool);
 			CATransaction_commit();
@@ -143,9 +142,7 @@ public class MetalDriver implements IGpuBackend {
 		MetalEncoder open = self.requireOpen("ask for a format");
 		PoolRef? pool = self.poolHelper.pushPool();
 		try {
-			MetalFormats known = self.formats || MetalFormats(open.device, open.bridge);
-			self.formats = known;
-			return known.of(format);
+			return open.gpu.of(format);
 		} finally {
 			self.poolHelper.drainPool(pool);
 		}
@@ -463,7 +460,7 @@ public class MetalDriver implements IGpuBackend {
 		PoolRef? pool = self.poolHelper.pushPool();
 		try {
 			GpuPipelineFacts facts = GpuPipelineFacts.ofRender(desc);
-			MetalRenderPipelineEntry entry = buildMetalRenderPipeline(open.device, open.bridge, self.shaderCache, self.libraries, desc, facts);
+			MetalRenderPipelineEntry entry = buildMetalRenderPipeline(open.device, open.bridge, open.gpu, self.shaderCache, self.libraries, desc, facts);
 			GpuRenderPipelineId id = self.table.addRenderPipeline(facts);
 			self.objects.renderPipelines.put(id.bits, entry);
 			return id;
