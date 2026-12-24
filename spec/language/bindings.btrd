@@ -62,6 +62,16 @@ ExternParam externUnionParam<T>(String cType, Type<T> type, @declares Variable<T
 ExternParam externOutStructParam<T : struct>(String cType, Type<Address<T>> type,
 	@declares Variable<Address<T>> name);
 
+/// An array of `count` C structs, made from as many btrc values.
+@extern @irreducible("@abiArray(cType, count) type name")
+ExternParam externArrayParam<T : struct>(String cType, i64 count, Type<Address<T>> type,
+	@declares Variable<Address<T>> name);
+
+/// An array of `count` C structs, made from as many btrc values, which get what C writes to it.
+@extern @irreducible("@abiInoutArray(cType, count) type name")
+ExternParam externInoutArrayParam<T : struct>(String cType, i64 count, Type<Address<T>> type,
+	@declares Variable<Address<T>> name);
+
 /// One `T *` in-out scalar parameter bridged via a C11 local of exact C ABI type `cType` (strict-aliasing & 32-bit safe).
 @extern @irreducible("@abiInout(cType) type name")
 ExternParam externInoutParam<T : plain>(String cType, Type<Address<T>> type,
@@ -457,6 +467,8 @@ ExternRecordField externRecordField<S : struct, T>(String cField, String cFieldT
 	abiPtrParam = "@abiPtr(\"{c_type}\") {raw_type} {name}",
 	abiOutStructParam = "@abiOutStruct(\"{c_type}\") {raw_type} {name}",
 	abiInoutParam = "@abiInout(\"{c_type}\") {raw_type} {name}",
+	abiArrayParam = "@abiArray(\"{c_type}\", {count}) {raw_type} {name}",
+	abiInoutArrayParam = "@abiInoutArray(\"{c_type}\", {count}) {raw_type} {name}",
 	rawPtr = "Address<u8>",
 	rawVoid = "void",
 	rawByte = "u8",

@@ -338,6 +338,10 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
 def classify_array_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str, sym_key: str,
                          idx: int, raw_void: str) -> BoundParam:
     """Classifies fixed-size C array parameters as `in_array` or `out_array`."""
+    if (rec := _valrec_lookup(cls.conv, ref)) and not (po or ref.pointers or ref.sal_count) and ref.array_len:
+        return BoundParam(pname, "in_array", cls._mp("rangeType").format(elem=rec["to"]),
+                          cls._mp("addrType").format(elem=rec["to"]), rec["foreign"], ref.raw, "convention",
+                          count=ref.array_len, check="in_records" if ref.is_const else "inout_records", orig_idx=idx)
     if br.is_valid_in_array(ref, po, cls.conv, raw_void):
         elem = cls.conv.type_maps[ref.base]["to"]
         ctok = cls.conv.first_token("const_tok")

@@ -12,6 +12,8 @@ from .conventions import (C_ABI_RE, BindingError, BoundFunc, BoundParam, Classif
                           HandleSpec, RawUnit, Surface)
 
 COPIES = ("text", "copy", "str_array")
+ABI_PARAMS = {"const_ptr": "abiPtrParam", "in_union": "abiUnionParam", "out_valrec": "abiOutStructParam",
+              "in_records": "abiArrayParam", "inout_records": "abiInoutArrayParam"}
 
 
 def _check_lit(val: str, what: str, forbid: str = "") -> str:
@@ -75,11 +77,9 @@ def emit_extern(surf: Surface, conv: Convention, fn: BoundFunc, unit: RawUnit) -
     raw_i64, addr_t = surf.part("module", "rawI64"), surf.part("module", "addrType")
     for _, item, c_type, len_btrc, is_inout in ordered:
         if isinstance(item, BoundParam):
-            tpl = (surf.part("module", "abiPtrParam") if item.check == "const_ptr"
-                   else surf.part("module", "abiUnionParam") if item.check == "in_union"
-                   else surf.part("module", "abiOutStructParam") if item.check == "out_valrec"
-                   else surf.part("module", "abiInoutParam") if item.role in ("inout_scalar", "out_scalar") else ap)
-            raw_params.append(tpl.format(c_type=chk_abi(item.c_type), raw_type=item.raw_type, name=item.name))
+            plain = "abiInoutParam" if item.role in ("inout_scalar", "out_scalar") else "abiParam"
+            raw_params.append(surf.part("module", ABI_PARAMS.get(item.check, plain)).format(
+                c_type=chk_abi(item.c_type), raw_type=item.raw_type, name=item.name, count=item.count))
         else:
             len_t = (addr_t.format(elem=len_btrc) if is_inout
                      else ((len_btrc or raw_i64) if fn.kind == "objc_msg" else raw_i64))

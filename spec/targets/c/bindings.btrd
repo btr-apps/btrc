@@ -95,6 +95,20 @@ irreducible externUnionParam;
 	post = "*({name}) = btrc__from_c__{T}__(btrc__out__{name});")
 irreducible externOutStructParam;
 
+@emit("{T} *{name}", name = "{name}", arg = "btrc__array__{name}", abi = "const {cType} *",
+	objcArg = "btrc__array__{name}", objcAbi = "const {cType} *",
+	pre = "{cType} btrc__array__{name}[{count}];\n\tfor (size_t i__ = 0; i__ < {count}; i__++) btrc__array__{name}[i__] = btrc__to_c__{T}__({name}[i__]);",
+	post = "")
+@include("stddef.h")
+irreducible externArrayParam;
+
+@emit("{T} *{name}", name = "{name}", arg = "btrc__array__{name}", abi = "{cType} *",
+	objcArg = "btrc__array__{name}", objcAbi = "{cType} *",
+	pre = "{cType} btrc__array__{name}[{count}];\n\tfor (size_t i__ = 0; i__ < {count}; i__++) btrc__array__{name}[i__] = btrc__to_c__{T}__({name}[i__]);",
+	post = "for (size_t i__ = 0; i__ < {count}; i__++) {name}[i__] = btrc__from_c__{T}__(btrc__array__{name}[i__]);")
+@include("stddef.h")
+irreducible externInoutArrayParam;
+
 @emit("{T} *{name}", name = "{name}", arg = "&btrc__io__{name}", abi = "{cType} *",
 	objcArg = "&btrc__io__{name}", objcAbi = "{cType} *",
 	pre = "{cType} btrc__io__{name} = ({cType})(*({name}));",
