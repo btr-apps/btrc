@@ -416,7 +416,6 @@ class Soundness(Case):
 
     # Text
 
-    @unittest.expectedFailure  # a backslash before any other character is left out
     def test_an_escape_that_means_nothing_is_an_error(self):
         for line in ('string s = "a\\d";', 'string s = f"a\\d{1}";', "u8 c = u8('\\d');", 'string s = "\\u{41}";'):
             with self.subTest(line):
