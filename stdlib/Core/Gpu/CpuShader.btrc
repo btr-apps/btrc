@@ -9,8 +9,8 @@ import Library.Core.Memory.Storage;
 
 /// The slots of a function: as many as a `@gpu` function can have parameters.
 const i64 CPU_SLOTS = 31;
-/// Where a run has the memory of its slots: after the groups in a row and in a column, and the three sizes of a group.
-const i64 FIRST_CPU_SLOT = 5;
+/// Where a run has the memory of its slots: after the groups in a row and in a column.
+const i64 FIRST_CPU_SLOT = 2;
 /// What a run returns, beside the place of a fault.
 const i64 CPU_DONE = -1;
 const i64 CPU_CANT_WAIT = I64_MAX;
@@ -94,17 +94,13 @@ public class CpuRun implements ILoopItems {
 		Memory.initialize(self.facts.start, at + 1, u64(bytes.length));
 	}
 
-	/// Runs `shader` in `groupsX` by `groupsY` by `groupsZ` groups of `sizeX` by `sizeY` by `sizeZ` places, and returns when
-	/// all are done.
-	@blocking(spawn, threadWait) public void dispatch(CpuShader shader, i32 groupsX, i32 groupsY, i32 groupsZ, i32 sizeX, i32 sizeY, i32 sizeZ) {
+	/// Runs `shader` in `groupsX` by `groupsY` by `groupsZ` groups, and returns when all are done.
+	@blocking(spawn, threadWait) public void dispatch(CpuShader shader, i32 groupsX, i32 groupsY, i32 groupsZ) {
 		if (groupsX <= 0 || groupsY <= 0 || groupsZ <= 0) {
 			return;
 		}
 		Memory.initialize(self.facts.start, 0, u64(groupsX));
 		Memory.initialize(self.facts.start, 1, u64(groupsY));
-		Memory.initialize(self.facts.start, 2, u64(sizeX));
-		Memory.initialize(self.facts.start, 3, u64(sizeY));
-		Memory.initialize(self.facts.start, 4, u64(sizeZ));
 		self.shader = shader;
 		LoopWork work = LoopWork();
 		work.items = self;

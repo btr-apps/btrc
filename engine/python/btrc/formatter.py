@@ -2,8 +2,9 @@
 
 Knows no language keywords or operators: derives inline spacing directly from each feature's
 pattern string (`@irreducible`/`@reducible`) and block indentation from unseparated repeating
-code parameters in the un-lowered parse tree. Keeps every token verbatim and preserves all
-comments (`//!`, `///`, `//`) and intentional single blank lines.
+code parameters in the un-lowered parse tree. Keeps every token verbatim, except that a list ends
+with its separator where its closing bracket starts a line, and nowhere else. Preserves all comments
+(`//!`, `///`, `//`) and intentional single blank lines.
 """
 
 import re
@@ -11,7 +12,7 @@ from pathlib import Path
 
 from . import jobs
 from .build import LANGUAGE
-from .lexer import NAME, STRING, SYMBOL, LexError, Listed, Tokens, lex, location
+from .lexer import BRACKETS, NAME, STRING, SYMBOL, LexError, Listed, Tokens, lex, location
 from .loader import LITERAL, ONE, Language
 from .parser import LEAF, MANY, ParseError, Parser
 
@@ -159,6 +160,7 @@ def format_source(source: str, loaded: Language) -> str:
     blank_before: set[int] = set()
     ind_after: dict[int, int] = {}
     ind_before: dict[int, int] = {}
+    closers: dict[int, str] = {}  # the separator of the list that ends at each closing bracket
     raw_gaps = interp_ranges(tokens, loaded)
     decl_starts = [base for base, _ in decls]
 
@@ -326,8 +328,9 @@ def format_source(source: str, loaded: Language) -> str:
                 p_idx += 1
                 continue
             # Inline repeating sequence (possibly with separator or group literals). A list keeps the lines of
-            # its items where the source has a line break after the literal that opens it.
-            rows = p_idx == 1 and sep is not None and count > 0 and starts_line(pos)
+            # its items where the source has a line break after the bracket that opens it.
+            rows = (sep is not None and count > 0 and starts_line(pos)
+                    and tokens.kinds[pos - 1] == SYMBOL and tokens.text(pos - 1) != sep)
             if rows:
                 ind_after[pos - 1] = ind_after.get(pos - 1, 0) + 1
             for item_i in range(count):
@@ -355,6 +358,12 @@ def format_source(source: str, loaded: Language) -> str:
                         pos, taken = walk_node(children[child_i + slot][1][item_i], base, bound_end, taken)
                         prev_sp = sp_a
                         slot += 1
+            if count > 0 and sep is not None and not taken and pos < bound_end:
+                if tokens.text(pos) == sep:
+                    set_space(pos, False)
+                    pos += 1
+                if BRACKETS.get(tokens.text(pos), -1) < 0:
+                    closers[pos] = sep
             if rows:
                 set_break(pos)
                 ind_before[pos] = ind_before.get(pos, 0) - 1
@@ -377,7 +386,7 @@ def format_source(source: str, loaded: Language) -> str:
     if isinstance(tokens, Listed):  # each list is printed as the program has it
         places, tokens = tokens.places, tokens.written
         n = len(tokens.kinds) - 1
-        for rule in (gap_space, breaks, ind_after, ind_before):
+        for rule in (gap_space, breaks, ind_after, ind_before, closers):
             moved = {places[index]: value for index, value in rule.items() if places[index] not in places[:index][-1:]}
             rule.clear()
             rule.update(moved)
@@ -412,6 +421,11 @@ def format_source(source: str, loaded: Language) -> str:
             else:
                 trailing, standalone, had_blank = parse_gap_comments(raw)
                 want_break = i in breaks or bool(trailing) or bool(standalone)
+                if i in closers and want_break != (tokens.text(i - 1) == closers[i]):
+                    if want_break:
+                        out.append(closers[i])
+                    elif not out[-2]:  # what's before it is on its line
+                        out.pop()
                 if trailing:
                     out.append(" " + trailing)
                 if standalone:

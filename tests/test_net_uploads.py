@@ -1,4 +1,4 @@
-"""Large uploads with `HttpClient` to servers that answer before they have read everything, or never read it.
+"""Large uploads with `HTTPClient` to servers that answer before they have read everything, or never read it.
 
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_net_uploads
 """
@@ -22,7 +22,7 @@ SIZE = 50_000_000
 
 PROGRAM = """import Library.Core.Memory.Runtime;
 import Library.Crypto.X509;
-import Library.Net.{Http, HttpClient, HttpFraming};
+import Library.Net.{HTTP, HTTPClient, HTTPFraming};
 import Library.Core.Time.Clock;
 import Library.System.{File, Process};
 
@@ -37,15 +37,15 @@ MemoryRange<u8> body(i64 size) {
 
 /// post <url> <size> <limit in ms> [<root>]
 void main() {
-	HttpClientConfig config = HttpClientConfig();
+	HTTPClientConfig config = HTTPClientConfig();
 	config.requestTimeoutMs = i32(Runtime.arg(3).parseI64() || 0);
 	if (Runtime.args().length > 4) {
-		config.pinnedRootsDer = [X509Certificate.parsePemBundle(File.readText(Runtime.arg(4)))[0].rawDer];
+		config.pinnedRootsDER = [X509Certificate.parsePEMBundle(File.readText(Runtime.arg(4)))[0].rawDER];
 	}
 	MemoryRange<u8> data = body(Runtime.arg(2).parseI64() || 0);
 	i64 start = Clock.monotonicMillis();
 	try {
-		HttpResponse got = HttpClient(config).post(Runtime.arg(1), data);
+		HTTPResponse got = HTTPClient(config).post(Runtime.arg(1), data);
 		string said = got.body.length < 100 ? got.bodyText() : got.body == data ? "the same" : f"{got.body.length} other bytes";
 		Console.print(f"{got.statusCode} {said}");
 	} catch (PlatformError e) {

@@ -270,13 +270,15 @@ def escape_byte(pattern: str, byte: int, where: str) -> str:
     return re.sub(r"\{\{|\}\}|\{(\w+)\}", replace, pattern)
 
 
-def byte_escapes(declaration: Declaration, name: str, cores: dict) -> tuple[str, ...] | None:
-    """How a target writes each of the 256 byte values in a `String` parameter."""
+def byte_escapes(declaration: Declaration, name: str, templates: dict) -> tuple[str, ...] | None:
+    """How a target writes each of the 256 byte values in a `String` parameter. One that writes none needs no `@escape`."""
     escapes = declaration.all("escape")
     if len(escapes) > 1:
         raise LanguageError(f"{escapes[1].where}: {name} already has @escape")
     if not escapes:
-        if any(parameter.takes == "String" for feature in cores.values() for parameter in feature.parameters):
+        if any(parameter.takes == "String" and f"{{{parameter.name}" in text
+               for feature, written in templates.values() for parameter in feature.parameters
+               for each in written for emit in each.all("emit") for text in (emit.text(), *emit.named.values())):
             raise LanguageError(f"{declaration.where}: {name} needs @escape for `String` parameters")
         return None
     texts = escapes[0].texts()
@@ -375,8 +377,8 @@ def declare_extra(language, declaration: Declaration) -> bool:
 
 
 def parse_derives(anns: list, where: str) -> tuple[tuple[tuple[str, ...], str, int, str], ...]:
-    """Parses `@derives(cat..., [minFields = N], [grant = G], [member = M])` into `(req_cats, grant_cat, min_fields,
-    member)`."""
+    """Parses `@derives(cat..., [minFields = N], [grant = G], [makes = M])` into `(req_cats, grant_cat, min_fields,
+    makes)`."""
     out: list[tuple[tuple[str, ...], str, int, str]] = []
     for a in anns:
         mf = a.number("minFields") or 0
@@ -385,7 +387,7 @@ def parse_derives(anns: list, where: str) -> tuple[tuple[tuple[str, ...], str, i
             raise LanguageError(f"{where}: @derives takes category names, non-negative `minFields`, and `grant`")
         for needed in [a.values] if grant is not None else [(v,) for v in a.values]:
             out.append((tuple(str(v) for v in needed), str(needed[0] if grant is None else grant), mf,
-                        str(a.named.get("member", ""))))
+                        str(a.named.get("makes", ""))))
     return tuple(out)
 
 
@@ -467,10 +469,10 @@ def resolve_derived(types, found, parts_fn, visiting: set[str] | None = None) ->
         return c in t.categories
 
     blocked, granted = {reqs for reqs, gr, *_ in derives if gr in custom_ops}, set()
-    for reqs, gr, mf, member in derives:
-        if (reqs not in blocked and not (member and gr in granted) and len(parts) >= mf
+    for reqs, gr, mf, makes in derives:
+        if (reqs not in blocked and not (makes and gr in granted) and len(parts) >= mf
                 and all(all(has_cat(p, r, set(vis)) for r in reqs) for p in parts)):
             found.categories |= {gr}
             granted.add(gr)
-        elif member:
+        elif makes:
             found.functions = {op: each for op, each in found.functions.items() if not each[0].get("derived")}

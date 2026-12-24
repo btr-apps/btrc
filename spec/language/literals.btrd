@@ -2,12 +2,16 @@
 //! the prelude, so the compiler's Python knows none of these types.
 
 /// Text: a sequence of UTF-8 bytes, supplied by the prelude.
-@prelude(Library.Core.String.string)
+@prelude(Library.Core.String.string) @is(staticInit)
 type string;
 
 /// Writes one text into the memory of the string that it becomes, supplied by the prelude.
 @prelude(Library.Core.Text.TextWriter.TextWriter)
 type TextWriter;
+
+/// Prints text, supplied by the prelude.
+@prelude(Library.Core.Text.ConsoleOutput.ConsoleOutput)
+type ConsoleOutput;
 
 /// A type that formats itself as text, supplied by the prelude.
 @prelude(Library.Core.IFormattable.IFormattable)
@@ -108,7 +112,13 @@ SourceLocation sourceLocation(@place String module) {
 /// Prints text on a line of its own.
 @reducible("Console.print(value)")
 void printString(string value) {
-	string.printLine(value)
+	ConsoleOutput.writeLine(value)
+}
+
+/// Prints text to standard error on a line of its own.
+@reducible("Console.printError(value)")
+void printErrorString(string value) {
+	ConsoleOutput.writeError(value)
 }
 
 /// A vector literal: `[1, 2, 3]`, or `[]` where its type is known.

@@ -1,0 +1,266 @@
+//! BiquadFilter: Audio EQ Cookbook biquad IIR filter in Direct Form II Transposed with denormal and
+//! non-finite state protection, `@dsp` scalar processing, and 4-lane `f32x4` SIMD processing.
+//! ```btrc
+//! import Library.Audio.DSP.BiquadFilter;
+//!
+//! void main() {
+//! 	BiquadFilter lpf = BiquadFilter();
+//! 	lpf.configure(BiquadType.LowPass, 1000.0, 0.707, 0.0, 48000.0);
+//! 	f64 dc = lpf.magnitudeAt(1.0, 48000.0);
+//! 	f64 nyq = lpf.magnitudeAt(23500.0, 48000.0);
+//! 	Console.print(dc > 0.99 && nyq < 0.01); // => true
+//! }
+//! ```
+
+import Library.Audio.DSP.AudioMath;
+
+/// Audio EQ Cookbook biquad filter response shapes.
+public enum BiquadType : u8 { LowPass = 0, HighPass = 1, BandPass = 2, Notch = 3, Peak = 4, LowShelf = 5, HighShelf = 6 }
+
+/// The shape with the value `value`: atomics hold numbers, so a shape crosses threads as one.
+@dsp BiquadType biquadTypeOf(u8 value) {
+	switch (value) {
+		case 1:
+			return BiquadType.HighPass;
+		case 2:
+			return BiquadType.BandPass;
+		case 3:
+			return BiquadType.Notch;
+		case 4:
+			return BiquadType.Peak;
+		case 5:
+			return BiquadType.LowShelf;
+		case 6:
+			return BiquadType.HighShelf;
+		default:
+			return BiquadType.LowPass;
+	}
+}
+
+/// Direct Form II Transposed biquad filter with finite/denormal sanitization and `f32x4` SIMD support (64B cache-line aligned).
+@align(64) public struct BiquadFilter {
+	f32x4 vz1 = f32x4(0.0);
+	f32x4 vz2 = f32x4(0.0);
+	f32 b0 = 1.0;
+	f32 b1 = 0.0;
+	f32 b2 = 0.0;
+	f32 a1 = 0.0;
+	f32 a2 = 0.0;
+	f32 z1 = 0.0;
+	f32 z2 = 0.0;
+
+	/// Creates an identity (unity gain pass-through) biquad filter.
+	@inline @noThrow public BiquadFilter() {}
+
+	/// Resets scalar and SIMD filter delay states to zero.
+	@mut @inline @dsp public void reset() {
+		self.z1 = 0.0;
+		self.z2 = 0.0;
+		self.vz1 = f32x4(0.0);
+		self.vz2 = f32x4(0.0);
+	}
+
+	@mut @inline @dsp private void setUnity() {
+		self.b0 = 1.0;
+		self.b1 = 0.0;
+		self.b2 = 0.0;
+		self.a1 = 0.0;
+		self.a2 = 0.0;
+	}
+
+	/// Configures coefficients using the RBJ Audio EQ Cookbook formulas (`@dsp`, zero allocations).
+	/// Non-finite or non-positive `sampleRate` inputs fall back cleanly to unity pass-through.
+	@mut @dsp public void configure(BiquadType kind, f64 freqHz, f64 q, f64 gainDb, f64 sampleRate) {
+		if (!Math.isFinite(freqHz) || !Math.isFinite(q) || !Math.isFinite(gainDb) || !Math.isFinite(sampleRate) || sampleRate <= 0.0) {
+			self.setUnity();
+			return;
+		}
+		f64 sr = Math.clamp(sampleRate, AUDIO_MIN_SAMPLE_RATE, AUDIO_MAX_SAMPLE_RATE);
+		f64 nyq = sr * 0.499;
+		if (nyq <= 0.0) {
+			self.setUnity();
+			return;
+		}
+		f64 minFreq = nyq < 1.0 ? nyq * 0.1 : 1.0;
+		f64 f = Math.clamp(freqHz, minFreq, nyq);
+		f64 qClamped = Math.clamp(q, 0.05, 40.0);
+		f64 clampedGain = Math.clamp(gainDb, -60.0, 60.0);
+		f64 w0 = Math.tau() * f / sr;
+		f64 cosW0 = Math.cos(w0);
+		f64 sinW0 = Math.sin(w0);
+		f64 alpha = sinW0 / (2.0 * qClamped);
+		f64 amp = Math.pow(10.0, clampedGain / 40.0);
+
+		f64 nb0 = 1.0;
+		f64 nb1 = 0.0;
+		f64 nb2 = 0.0;
+		f64 na0 = 1.0;
+		f64 na1 = 0.0;
+		f64 na2 = 0.0;
+
+		switch (kind) {
+			case BiquadType.LowPass:
+				nb0 = (1.0 - cosW0) * 0.5;
+				nb1 = 1.0 - cosW0;
+				nb2 = nb0;
+				na0 = 1.0 + alpha;
+				na1 = -2.0 * cosW0;
+				na2 = 1.0 - alpha;
+			case BiquadType.HighPass:
+				nb0 = (1.0 + cosW0) * 0.5;
+				nb1 = -(1.0 + cosW0);
+				nb2 = nb0;
+				na0 = 1.0 + alpha;
+				na1 = -2.0 * cosW0;
+				na2 = 1.0 - alpha;
+			case BiquadType.BandPass:
+				nb0 = alpha;
+				nb1 = 0.0;
+				nb2 = -alpha;
+				na0 = 1.0 + alpha;
+				na1 = -2.0 * cosW0;
+				na2 = 1.0 - alpha;
+			case BiquadType.Notch:
+				nb0 = 1.0;
+				nb1 = -2.0 * cosW0;
+				nb2 = 1.0;
+				na0 = 1.0 + alpha;
+				na1 = -2.0 * cosW0;
+				na2 = 1.0 - alpha;
+			case BiquadType.Peak:
+				nb0 = 1.0 + alpha * amp;
+				nb1 = -2.0 * cosW0;
+				nb2 = 1.0 - alpha * amp;
+				na0 = 1.0 + alpha / amp;
+				na1 = -2.0 * cosW0;
+				na2 = 1.0 - alpha / amp;
+			case BiquadType.LowShelf:
+				f64 s2a = 2.0 * Math.sqrt(amp) * alpha;
+				nb0 = amp * ((amp + 1.0) - (amp - 1.0) * cosW0 + s2a);
+				nb1 = 2.0 * amp * ((amp - 1.0) - (amp + 1.0) * cosW0);
+				nb2 = amp * ((amp + 1.0) - (amp - 1.0) * cosW0 - s2a);
+				na0 = (amp + 1.0) + (amp - 1.0) * cosW0 + s2a;
+				na1 = -2.0 * ((amp - 1.0) + (amp + 1.0) * cosW0);
+				na2 = (amp + 1.0) + (amp - 1.0) * cosW0 - s2a;
+			case BiquadType.HighShelf:
+				f64 s2a = 2.0 * Math.sqrt(amp) * alpha;
+				nb0 = amp * ((amp + 1.0) + (amp - 1.0) * cosW0 + s2a);
+				nb1 = -2.0 * amp * ((amp - 1.0) + (amp + 1.0) * cosW0);
+				nb2 = amp * ((amp + 1.0) + (amp - 1.0) * cosW0 - s2a);
+				na0 = (amp + 1.0) - (amp - 1.0) * cosW0 + s2a;
+				na1 = 2.0 * ((amp - 1.0) - (amp + 1.0) * cosW0);
+				na2 = (amp + 1.0) - (amp - 1.0) * cosW0 - s2a;
+		}
+		if (!Math.isFinite(na0) || Math.absFloat(na0) < 1.0e-18) {
+			self.setUnity();
+			return;
+		}
+		f64 invA0 = 1.0 / na0;
+		f64 cB0 = nb0 * invA0;
+		f64 cB1 = nb1 * invA0;
+		f64 cB2 = nb2 * invA0;
+		f64 cA1 = na1 * invA0;
+		f64 cA2 = na2 * invA0;
+		if (!Math.isFinite(cB0) || !Math.isFinite(cB1) || !Math.isFinite(cB2) || !Math.isFinite(cA1) || !Math.isFinite(cA2)) {
+			self.setUnity();
+			return;
+		}
+		self.b0 = f32(cB0);
+		self.b1 = f32(cB1);
+		self.b2 = f32(cB2);
+		self.a1 = f32(cA1);
+		self.a2 = f32(cA2);
+	}
+
+	/// Processes a single scalar sample in Direct Form II Transposed with finite/denormal protection (`@dsp`).
+	@mut @inline @dsp public f32 processSample(f32 x) {
+		f32 sx = sanitizeSample(x);
+		f32 y = sanitizeSample(self.b0 * sx + self.z1);
+		self.z1 = sanitizeSample(self.b1 * sx - self.a1 * y + self.z2);
+		self.z2 = sanitizeSample(self.b2 * sx - self.a2 * y);
+		return y;
+	}
+
+	/// Processes `frames` samples in-place (`@dsp`, zero allocations).
+	@mut @dsp public void processBlock(MemoryRange<f32> samples, i64 frames) {
+		i64 n = frames < samples.length ? frames : samples.length;
+		if (n <= 0) {
+			return;
+		}
+		f32 b0 = self.b0;
+		f32 b1 = self.b1;
+		f32 b2 = self.b2;
+		f32 a1 = self.a1;
+		f32 a2 = self.a2;
+		f32 z1 = self.z1;
+		f32 z2 = self.z2;
+		for (i64 i = 0; i < n; i += 1) {
+			if (i < samples.length) {
+				f32 x = sanitizeSample(samples[i]);
+				f32 y = sanitizeSample(b0 * x + z1);
+				z1 = sanitizeSample(b1 * x - a1 * y + z2);
+				z2 = sanitizeSample(b2 * x - a2 * y);
+				samples[i] = y;
+			}
+		}
+		self.z1 = z1;
+		self.z2 = z2;
+	}
+
+	/// Processes 4 parallel channels simultaneously using `f32x4` SIMD lanes (`@dsp`).
+	@mut @inline @dsp public f32x4 processSimd4(f32x4 x) {
+		f32x4 sx = sanitizeSample4(x);
+		f32x4 y = sanitizeSample4(sx * self.b0 + self.vz1);
+		self.vz1 = sanitizeSample4(sx * self.b1 - y * self.a1 + self.vz2);
+		self.vz2 = sanitizeSample4(sx * self.b2 - y * self.a2);
+		return y;
+	}
+
+	/// Processes `frames` 4-channel interleaved frames (`4 * frames` floats) in-place with `f32x4` SIMD (`@dsp`).
+	@mut @dsp public void processInterleaved4(MemoryRange<f32> samples, i64 frames) {
+		if (frames <= 0) {
+			return;
+		}
+		i64 maxFrames = samples.length / 4;
+		i64 n = frames < maxFrames ? frames : maxFrames;
+		for (i64 f = 0; f < n; f += 1) {
+			i64 i0 = f * 4;
+			i64 i1 = i0 + 1;
+			i64 i2 = i0 + 2;
+			i64 i3 = i0 + 3;
+			if (i0 >= 0 && i0 < samples.length && i1 >= 0 && i1 < samples.length && i2 >= 0 && i2 < samples.length && i3 >= 0 && i3 < samples.length) {
+				f32x4 inVec = f32x4(samples[i0], samples[i1], samples[i2], samples[i3]);
+				f32x4 outVec = self.processSimd4(inVec);
+				if (i0 < samples.length && i1 < samples.length && i2 < samples.length && i3 < samples.length) {
+					samples[i0] = outVec.x;
+					samples[i1] = outVec.y;
+					samples[i2] = outVec.z;
+					samples[i3] = outVec.w;
+				}
+			}
+		}
+	}
+
+	/// Exact linear magnitude response `|H(e^{j*2*pi*freqHz/sampleRate})|` (`@dsp`).
+	@dsp public f64 magnitudeAt(f64 freqHz, f64 sampleRate) {
+		if (!Math.isFinite(freqHz) || !Math.isFinite(sampleRate) || sampleRate <= 0.0) {
+			return 0.0;
+		}
+		f64 sr = Math.clamp(sampleRate, AUDIO_MIN_SAMPLE_RATE, AUDIO_MAX_SAMPLE_RATE);
+		f64 w = Math.tau() * freqHz / sr;
+		f64 cw = Math.cos(w);
+		f64 sw = Math.sin(w);
+		f64 c2w = Math.cos(2.0 * w);
+		f64 s2w = Math.sin(2.0 * w);
+		f64 numRe = f64(self.b0) + f64(self.b1) * cw + f64(self.b2) * c2w;
+		f64 numIm = -(f64(self.b1) * sw + f64(self.b2) * s2w);
+		f64 denRe = 1.0 + f64(self.a1) * cw + f64(self.a2) * c2w;
+		f64 denIm = -(f64(self.a1) * sw + f64(self.a2) * s2w);
+		f64 denMag = Math.hypot(denRe, denIm);
+		if (!Math.isFinite(denMag) || denMag <= 1.0e-18) {
+			return 0.0;
+		}
+		f64 mag = Math.hypot(numRe, numIm) / denMag;
+		return Math.isFinite(mag) ? mag : 0.0;
+	}
+}

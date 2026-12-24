@@ -393,7 +393,7 @@ class Statements(Case):
         self.reports("Program.btrc:1:16: error E0105: 256 doesn't fit in u8", before="const u8 BIG = 256;\n\n")
         self.reports("Program.btrc:2:10: error E0111: 'BIG' is already declared in Hello.Program",
                      before="const u8 BIG = 25;\nconst u8 BIG = 26;\n\n")
-        self.reports("Program.btrc:3:18: error E0118: the value of a module's constant is made of numbers, operators "
+        self.reports("Program.btrc:3:18: error E0118: the value of a module's constant is made of numbers, texts, operators "
                      "and other constants", before="import Hello.Geometry;\n\nconst i32 AREA = square(3);\n\n")
 
     def test_a_new_value_for_a_constant_checks_nothing_else(self):

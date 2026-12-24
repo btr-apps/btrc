@@ -24,8 +24,8 @@ from btrc.build import build  # noqa: E402
 from tests import native_sdks  # noqa: E402
 from manifests import manifest  # noqa: E402
 
-IMPORTS = """import Library.Audio.DSP.Biquad;
-import Library.Audio.DSP.BusMixer;
+IMPORTS = """import Library.Audio.DSP.BiquadFilter;
+import Library.Audio.DSP.AudioBusMixer;
 import Library.Audio.DSP.AudioParameters;
 import Library.Audio.DSP.AudioProcessor;
 import Library.Audio.DSP.EffectChain;
@@ -644,7 +644,7 @@ void main() {
                  _wav(1, 16, 16, struct.pack("<3h", 0, 16384, -32768), channels=3),
                  _wav(2, 16, 16, struct.pack("<3h", 0, 0, 0))]
         calls = "".join(f'\tshow("{raw.hex()}");\n' for raw in files)
-        lines = _run("""import Library.Audio.Formats;
+        lines = _run("""import Library.Audio.SampleFormat;
 import Library.Audio.WavCodec;
 import Library.Core.Bytes.Hex;
 
@@ -668,10 +668,10 @@ void main() {
 
 DEVICE_IMPORTS = """import Library.Audio.Devices.AudioBlock;
 import Library.Audio.Devices.AudioDevice;
-import Library.Audio.Devices.AudioHost;
+import Library.Audio.Devices.AudioDeviceHost;
 import Library.Audio.Devices.AudioStream;
 import Library.Audio.Devices.DeviceBackend;
-import Library.Audio.Devices.VirtualAudio;
+import Library.Audio.Devices.VirtualAudioBackend;
 import Library.Core.Time.Clock;
 
 /// Leaves every block silent. Some blocks take `rounds` of work.

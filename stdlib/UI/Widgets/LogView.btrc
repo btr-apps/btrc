@@ -38,11 +38,6 @@ public struct LogEntry {
 		self.timestampNs = timestampNs;
 		self.seq = seq;
 	}
-
-	/// Exact log-entry equality.
-	@inline @noThrow public bool operator ==(LogEntry other) {
-		return self.level == other.level && self.timestampNs == other.timestampNs && self.seq == other.seq && self.message == other.message;
-	}
 }
 
 /// Virtualized streaming log viewer backed by a fixed-capacity `RingWindow` and follow-tail toggle.

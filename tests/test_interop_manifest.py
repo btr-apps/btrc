@@ -228,6 +228,85 @@ class RecordsOfObjectiveC(Interop):
             "\tNSString domain = MTLCommandBufferErrorDomain();\n\tConsole.print(NSString_length(domain) > 5);\n}\n"))
 
 
+class MethodsOfObjectiveC(Interop):
+    """A method is named by the class that gets the message, wherever the headers declare it."""
+
+    @staticmethod
+    def entry(symbols: str, tables: str = "") -> str:
+        listed = ", ".join(f'"{name}"' for name in symbols.split())
+        return ('symbols = []\n[[native.bindings]]\nmodule = "App.Kit"\nsdk-header = ["objc/runtime.h", '
+                '"Foundation/Foundation.h", "AppKit/NSMenuItem.h"]\n'
+                f"symbols = [{listed}]\n[native.bindings.resources]\nText = {{ types = [\"NSString\"] }}\n"
+                f'Any = {{ types = ["id"], prefixes = ["NS"] }}\n{tables}')
+
+    def runs(self, lines: list[str], entry: str, program: str) -> None:
+        self.prints(lines, entry, "", f"import App.Kit;\n\nvoid main() {{\n{program}}}\n")
+
+    @live_macos
+    def test_a_class_gets_the_methods_of_its_superclass_and_protocols(self):
+        self.runs(["1", "true"], self.entry(
+            "NSMutableArray.new NSMutableArray.addObject: NSMutableArray.count NSMutableArray.isEqual:"), (
+            "\tAny? list = NSMutableArray_new();\n\tif (list != null) {\n\t\tNSMutableArray_addObject(list, list);\n"
+            "\t\tConsole.print(NSMutableArray_count(list));\n"
+            "\t\tConsole.print(NSMutableArray_isEqual(list, list));\n\t}\n"))
+
+    @live_macos
+    def test_a_property_with_a_getter_leaves_its_name_to_a_method(self):
+        self.runs(["true"], self.entry("NSMenuItem.separatorItem NSMenuItem.isSeparatorItem"), (
+            "\tConsole.print(NSMenuItem_isSeparatorItem(NSMenuItem_separatorItem()));\n"))
+
+    @live_macos
+    def test_a_name_of_a_class_method_and_of_another_says_which(self):
+        self.refuses("bind '+NSThread.isMainThread' or '-NSThread.isMainThread'", self.entry("NSThread.isMainThread"), "")
+        self.runs(["true", "true"], self.entry("+NSThread.isMainThread -NSThread.isMainThread NSThread.currentThread"), (
+            "\tConsole.print(NSThread_isMainThread());\n"
+            "\tConsole.print(NSThread_isMainThread_1(NSThread_currentThread()));\n"))
+
+    @live_macos
+    def test_an_override_names_the_class_of_an_id(self):
+        self.runs(["5", "true", "true"], self.entry(
+            "NSString.stringWithUTF8String: NSString.length NSArray.arrayWithObject: NSArray.objectAtIndex: "
+            "NSMenuItem.new NSMenuItem.target NSMenuItem.setTarget:", (
+                '[native.bindings.overrides]\n"NSArray.arrayWithObject:" = { parameters = { anObject = "handle:Text" } }\n'
+                '"NSArray.objectAtIndex:" = { result = "nullable_handle:Text" }\n'
+                '"NSMenuItem.setTarget:" = { parameters = { target = "nullable_handle:Clicked" } }\n'
+                '[[native.bindings.delegates]]\nname = "Clicked"\nobjc-name = "BtrcTestClicked"\nsuper = "NSObject"\n'
+                'methods = [{ name = "onClick", selector = "onClick:", c-result = "void", result = "void", params = '
+                '[{ name = "sender", c-type = "uintptr_t", type = "u64" }] }]\n')), (
+            '\tText? five = NSString_stringWithUTF8String("fünf!");\n\tif (five == null) {\n\t\treturn;\n\t}\n'
+            "\tText? first = NSArray_objectAtIndex(NSArray_arrayWithObject(five), 0);\n"
+            "\tif (first != null) {\n\t\tConsole.print(NSString_length(first));\n\t}\n"
+            "\tAny? item = NSMenuItem_new();\n\tif (item == null) {\n\t\treturn;\n\t}\n"
+            "\tClicked clicked = Clicked((u64 sender) => {});\n\ttry {\n\t\tNSMenuItem_setTarget(item, clicked);\n"
+            "\t\tConsole.print(NSMenuItem_target(item) != null);\n\t\tNSMenuItem_setTarget(item, null);\n"
+            "\t\tConsole.print(NSMenuItem_target(item) == null);\n\t} finally {\n\t\tclicked.close();\n\t}\n"))
+
+    @live_macos
+    def test_a_header_says_who_owns_an_object(self):
+        header = (
+            "#include <CoreFoundation/CoreFoundation.h>\n"
+            "static inline CFArrayRef made(void) { return CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks); }\n"
+            "CF_RETURNS_RETAINED static inline CFArrayRef box_get(void) { return made(); }\n"
+            "static inline CFArrayRef box_all(void) CF_RETURNS_RETAINED;\n"
+            "static inline CFArrayRef box_all(void) { return made(); }\n"
+            "static CFArrayRef kept;\n"
+            "static inline CFArrayRef box_copy(void) CF_RETURNS_NOT_RETAINED;\n"
+            "static inline CFArrayRef box_copy(void) { if (!kept) kept = made(); return kept; }\n"
+            "static inline void box_lend(CFArrayRef *CF_RETURNS_NOT_RETAINED out) { *out = box_copy(); }\n"
+            "static inline void box_give(CFArrayRef *CF_RETURNS_RETAINED out) { *out = made(); }\n"
+            "static inline int64_t box_owners(CFArrayRef box) { return CFGetRetainCount(box); }\n")
+        for name, owners in (("box_get", 1), ("box_all", 1), ("box_copy", 2), ("box_lend", 2), ("box_give", 1)):
+            with self.subTest(name=name):
+                self.prints([str(owners)], (
+                    'symbols = []\n[[native.bindings]]\nmodule = "App.Box"\nheader = ["box.h"]\n'
+                    f'symbols = ["{name}", "box_owners"]\n[native.bindings.resources]\nBox = {{ types = ["CFArrayRef"] }}\n'
+                    + f'[native.bindings.overrides.{name}]\nparameters = {{ out = "out" }}\n' * (name in ("box_lend", "box_give"))
+                    + '[[native.libraries]]\nframework = "CoreFoundation"\n'),
+                    header, (
+                    f"import App.Box;\n\nvoid main() {{\n\tBox? box = {name}();\n\tif (box != null) {{\n"
+                    "\t\tConsole.print(box_owners(box));\n\t}\n}\n"))
+
+
 class Resources(Interop):
     """`[native.bindings.resources]` says which class holds a library's objects, and which function ends one."""
 
@@ -320,6 +399,41 @@ class Resources(Interop):
             "\t\tvar (text, error) = NSString_stringWithContentsOfFile_encoding_error(path, 4);\n"
             "\t\tConsole.print(text == null && error != null);\n\t\tif (error != null) {\n"
             "\t\t\tAny? described = CFCopyDescription(error);\n\t\t}\n\t}\n}\n"))
+
+
+class WhatHeadersSay(unittest.TestCase):
+    """The compiler gives the reader attributes in place of macros, and what they say of an object is easily lost."""
+
+    OWNERS = ("cf_returns_retained", "cf_returns_not_retained", "ns_returns_retained", "ns_returns_not_retained")
+    CONSUMED = ("cf_consumed", "ns_consumed")
+
+    def read(self, target: str, headers: list[str]) -> tuple[dict, dict]:
+        """The functions that the headers declare, and the words of each declaration."""
+        language, texts = loader.load(ROOT / "spec"), {}
+        job = {"module": "App.Raw", "conventions": "apple", "target": target, "flags": [], "other": "", "native": True,
+               "language": str(ROOT / "spec"), "identity": "", "cc": "cc", "files": [(name, True, "") for name in headers],
+               "symbols": ["NSObject.new"], "extras": {}, "overrides": {}, "quote_dirs": [], "search_dirs": []}
+        return bind_gen.read_unit(job, language, conventions.load_surface(language), statements=texts)[1].functions, texts
+
+    @live_macos
+    def test_owners_and_availability_are_read(self):
+        functions, texts = self.read("macos", ["Foundation/Foundation.h", "Metal/Metal.h", "CoreVideo/CoreVideo.h"])
+        kinds = {kind: [fn for fn in functions.values() if fn.kind == kind] for kind in ("c_fn", "objc_msg")}
+        for kind, found in kinds.items():
+            with self.subTest(kind=kind):
+                self.assertGreater(sum(bool(fn.result.ownership_attr) for fn in found), 0)
+                self.assertGreater(sum(any(p.type.ownership_attr for p in fn.params) for fn in found), 0)
+                self.assertGreater(sum(bool(fn.availability) for fn in found), 0)
+        lost = []
+        for name in texts.keys() & functions.keys():
+            words, fn = set(texts[name]), functions[name]
+            if fn.kind == "c_fn" and (
+                    not words.isdisjoint(self.OWNERS) and not (
+                        fn.result.ownership_attr or any(p.type.ownership_attr for p in fn.params))
+                    or not words.isdisjoint(self.CONSUMED) and not any(p.type.ownership_attr for p in fn.params)
+                    or "availability" in words and not fn.availability):
+                lost.append(name)
+        self.assertEqual([], sorted(lost))
 
 
 class Statements(unittest.TestCase):
