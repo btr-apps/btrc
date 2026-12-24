@@ -715,8 +715,9 @@ annotation components;
 @on(Number)
 annotation negative;
 
-/// The new variable is a constant: no code can assign to it.
-@on(Variable)
+/// The new variable is a constant: no code can assign to it. On a feature that wraps a member: the member is a field
+/// that only the constructors of its own type set.
+@on(Variable, feature)
 annotation immutable;
 
 /// On a feature that declares a type, or on a generic type: the type automatically gains each listed

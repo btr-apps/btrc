@@ -398,6 +398,9 @@ irreducible signature;
 @emit("{member}")
 irreducible publicMember;
 
+@emit("{member}")
+irreducible constMember;
+
 // A private method is never replaced, so its name is its code.
 @emit("{member}", helpers = "{member.direct}")
 irreducible privateMember;

@@ -244,6 +244,20 @@ Member publicMember(Member member);
 @irreducible("private member") @private
 Member privateMember(Member member);
 
+/// A field that only the constructors of its own type set, each in its own code, even where it has an initial value.
+/// Anywhere else, setting it or a part of it is an error. A closure in a constructor counts as anywhere else, since it
+/// can run later, and so does the constructor of a class that extends this one.
+///
+///     public const Address<T> start;
+///     @range(min = 0) public const i64 length;
+///
+/// Other code reads it like any field, and needs no getter to keep it safe. It never changes once the object is made,
+/// so what a program has tested about it holds as long as the object does: an index that was compared with `length` isn't
+/// checked again after a call. That needs constructors that use `self` only to reach its fields, and a class that extends
+/// no other: else some code could see the field before it is set.
+@irreducible("const member") @immutable
+Member constMember(Member member);
+
 /// Emits a member function, operator or property inline: `@inline public T get(i64 index) { ... }`.
 /// An `@inline` member can't be overridden by a subclass.
 /// An `@inline` function is code of its caller. If it's `@realtime` too, an object that it lets go of ends at once when

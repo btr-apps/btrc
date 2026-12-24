@@ -1,8 +1,8 @@
 """The fields that can't change once their object or structure is made, which this calls fixed.
 
-A private field is one where only its type's constructors assign it and they use `self` for nothing
-else, so that no other code sees the object before it is whole. A file has all the code that can name
-its private fields, so its parse says which these are. What is read from one stays the same whatever a
+Such a field is const, or private and assigned only by its type's constructors, and these use `self` for
+nothing else, so that no other code sees the object before it is whole. A file has all the code that can
+name its private fields, so its parse says which these are. What is read from one stays the same whatever a
 program calls or stores: bounds.py keeps its proofs, and loop_reads.py has a loop read it once.
 """
 
@@ -74,6 +74,7 @@ def mark(language: Language, declared: list[dict], types: dict[str, dict], funct
         members.setdefault(split(each["owner"] or "")[0], []).append((each, {*each["mentions"].get("Self", ())}))
     for word, type in (*types.items(), ("", {"fields": (), "functions": functions, "reference_counted": False})):
         names, own = {name for name, *_ in type["fields"]}, members.get(word, ())
+        consts = type.get("consts", ())
         for each, used in own:
             mentions = each["mentions"]
             plain = "Prelude" not in mentions  # which has what an error is made of
@@ -86,8 +87,9 @@ def mark(language: Language, declared: list[dict], types: dict[str, dict], funct
         if type["reference_counted"] is False or type["extends"] or any(
                 each["declares"].get("constructor") and not used <= {".", *names} for each, used in own):
             continue
-        fixed = type["fixed"] = {name: f"{name}[]" not in assigned for name, _, access, _, weak in type["fields"]
-                                 if access == "private" and not weak and name not in assigned}
+        fixed = type["fixed"] = {
+            name: name in consts or f"{name}[]" not in assigned for name, _, access, _, weak in type["fields"]
+            if not weak and (name in consts or access == "private" and name not in assigned)}
         whole = {name for name in fixed if fixed[name]}
         if type["reference_counted"] is None and whole == names and not any(
                 each.get("mutating") for functions in type["functions"].values() for each in functions):

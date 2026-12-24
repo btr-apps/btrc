@@ -117,7 +117,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
     for key, vals in (("effects", feature.effects), ("forbids", feature.forbids)):
         if vals and not is_effect_wrap:
             found.setdefault(key, []).extend(v for v in vals if v not in found.get(key, ()))
-    before, before_params = len(found["errors"]), len(found["parameters"])
+    before, before_params, fields = len(found["errors"]), len(found["parameters"]), len(found["fields"])
     types = {parameter.of: written(language, child) for parameter, child in parameters if parameter.kind == TYPE}
     value = next((constant(language, c) for p, c in parameters if p.takes == "value" and c[0] == NODE), "")
     if any(p.has("body") or p.has("declares") for p in feature.parameters):
@@ -210,6 +210,11 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         for each in nodes(child):
             if each[0] == NODE:
                 interface(language, each, found, access, inlined, accessor, weak, closes, rng, mut, align)
+    const, named = feature.annotation("immutable") is not None, found["fields"][fields:]
+    consts = {each[0] for each in named if "." not in each[0]} & (  # a property's own field has a dot in its name
+        {each[0] for each in named} if const else found.get("consts", {}).keys())
+    if consts and (const or feature.bounds in ("min", "range")):
+        found.setdefault("consts", {}).update(dict.fromkeys(consts, None if const else rng))
     bad_acc = (acc and len(found["errors"]) == before and (
         found.get("kind") != "Function" or not found["object"] or found.get("constructor")
         or found["generics"] or found["defaults"] or found["name"] in language.operators
@@ -253,10 +258,11 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             or (by_itself(language, node) and found.get("kind") == "Function" and found["object"]
                 and not found.get("constructor") and not accessor)),
          f"'{feature.label}' is for an object function or parameter"),
-        (feature.bounds in ("min", "range") and len(found["errors"]) == before and not (
+        (const and not consts and len(found["errors"]) == before, f"'{feature.label}' is for a field"),
+        (feature.bounds in ("min", "range") and len(found["errors"]) == before and not consts and not (
             (not by_itself(language, node) and len(found["parameters"]) > before_params)
             or (by_itself(language, node) and found.get("kind") == "Function" and not found.get("constructor"))),
-         f"'{feature.label}' is for a function, property or parameter"),
+         f"'{feature.label}' is for a function, property, parameter or const field"),
         (feature.proven and len(found["errors"]) == before and (
             not by_itself(language, node) or found.get("kind") != "Function" or found.get("constructor")),
          f"'{feature.label}' is for a member function"),

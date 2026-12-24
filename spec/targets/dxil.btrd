@@ -177,6 +177,7 @@ type Mat4;
 @emit("{declaration}") irreducible alignDeclaration;
 @emit("{member}") irreducible publicMember;
 @emit("{member}") irreducible privateMember;
+@emit("{member}") irreducible constMember;
 @emit("{member}") irreducible getterMember;
 @emit("{member}") irreducible setterMember;
 @emit("{member}") irreducible mutatingMember;
