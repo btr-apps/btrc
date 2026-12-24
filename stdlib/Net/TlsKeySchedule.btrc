@@ -1,6 +1,6 @@
 //! TlsKeySchedule: RFC 8446 §7 key schedule, exporters, zero-alloc AEAD record cipher, and `ITlsKeyExchange`.
 
-import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Core.Bytes.{Bytes, ByteWriter};
 import Library.Crypto.AESGCM;
 import Library.Crypto.ChaCha20;
 import Library.Crypto.ConstantTime;
@@ -293,10 +293,10 @@ public class EcdheKeyExchange implements ITlsKeyExchange {
 
 /// Running RFC 8446 §4.4.1 handshake transcript supporting HelloRetryRequest `message_hash` replacement.
 public class TlsTranscript {
-	private ByteBuffer raw;
+	private ByteWriter raw;
 
 	public TlsTranscript() {
-		self.raw = ByteBuffer(4096);
+		self.raw = ByteWriter(4096);
 	}
 
 	/// Appends a complete handshake message (`msg_type(1) || length(3) || body`) to the transcript.
@@ -349,7 +349,7 @@ public class TlsKeySchedule {
 	@noThrow private void releaseSecrets() {
 		if (!self.closed) {
 			self.closed = true;
-			ConstantTime.wipeRangeWithFence(self.currentSecret, self.wipeFence);
+			ConstantTime.wipeWithFence(self.currentSecret, self.wipeFence);
 		}
 	}
 
@@ -368,7 +368,7 @@ public class TlsKeySchedule {
 		if (fullLabel.length > TLS_HKDF_MAX_LABEL_BYTES || context.length > TLS_HKDF_MAX_LABEL_BYTES) {
 			throw InvalidArgumentError("HKDF-Expand-Label label or context exceeds 255 bytes");
 		}
-		ByteBuffer info = ByteBuffer(4 + fullLabel.length + context.length);
+		ByteWriter info = ByteWriter(4 + fullLabel.length + context.length);
 		info.writeU16BE(u16(length));
 		info.writeU8(u8(fullLabel.length));
 		info.writeBytes(fullLabel);
@@ -428,7 +428,7 @@ public class TlsKeySchedule {
 		MemoryRange<u8> derived = TlsKeySchedule.deriveSecret(self.hashAlgo, self.currentSecret, "derived", emptyHash);
 		try {
 			MemoryRange<u8> hsSecret = HKDF.extract(self.hashAlgo, sharedSecret, derived);
-			ConstantTime.wipeRangeWithFence(self.currentSecret, self.wipeFence);
+			ConstantTime.wipeWithFence(self.currentSecret, self.wipeFence);
 			self.currentSecret = hsSecret;
 			MemoryRange<u8> cHs = TlsKeySchedule.deriveSecret(self.hashAlgo, hsSecret, "c hs traffic", transcriptHash);
 			MemoryRange<u8> sHs = TlsKeySchedule.deriveSecret(self.hashAlgo, hsSecret, "s hs traffic", transcriptHash);
@@ -448,7 +448,7 @@ public class TlsKeySchedule {
 		MemoryRange<u8> zeros = MemoryRange.allocate<u8>(self.hashLen);
 		try {
 			MemoryRange<u8> masterSecret = HKDF.extract(self.hashAlgo, zeros, derived);
-			ConstantTime.wipeRangeWithFence(self.currentSecret, self.wipeFence);
+			ConstantTime.wipeWithFence(self.currentSecret, self.wipeFence);
 			self.currentSecret = masterSecret;
 			MemoryRange<u8> cApp = TlsKeySchedule.deriveSecret(self.hashAlgo, masterSecret, "c ap traffic", transcriptHash);
 			MemoryRange<u8> sApp = TlsKeySchedule.deriveSecret(self.hashAlgo, masterSecret, "s ap traffic", transcriptHash);
@@ -529,10 +529,10 @@ public class TlsRecordCipher {
 	@noThrow private void releaseKeys() {
 		if (!self.closed) {
 			self.closed = true;
-			ConstantTime.wipeRangeWithFence(self.trafficSecret, self.wipeFence);
-			ConstantTime.wipeRangeWithFence(self.keyBytes, self.wipeFence);
-			ConstantTime.wipeRangeWithFence(self.ivBytes, self.wipeFence);
-			ConstantTime.wipeRangeWithFence(self.nonceScratch, self.wipeFence);
+			ConstantTime.wipeWithFence(self.trafficSecret, self.wipeFence);
+			ConstantTime.wipeWithFence(self.keyBytes, self.wipeFence);
+			ConstantTime.wipeWithFence(self.ivBytes, self.wipeFence);
+			ConstantTime.wipeWithFence(self.nonceScratch, self.wipeFence);
 			self.aesScratch?.wipe();
 			self.chachaScratch?.wipe();
 			self.aesKey = null;
@@ -567,10 +567,10 @@ public class TlsRecordCipher {
 		MemoryRange<u8> nextKey = TlsKeySchedule.hkdfExpandLabel(self.hashAlgo, nextSec, "key", empty, tlsCipherKeyBytes(self.suite));
 		MemoryRange<u8> nextIv = TlsKeySchedule.hkdfExpandLabel(self.hashAlgo, nextSec, "iv", empty, TLS_NONCE_BYTES);
 		AESGCMKey? nextAes = self.isChaCha ? null : AESGCMKey(nextKey);
-		ConstantTime.wipeRangeWithFence(self.trafficSecret, self.wipeFence);
-		ConstantTime.wipeRangeWithFence(self.keyBytes, self.wipeFence);
-		ConstantTime.wipeRangeWithFence(self.ivBytes, self.wipeFence);
-		ConstantTime.wipeRangeWithFence(self.nonceScratch, self.wipeFence);
+		ConstantTime.wipeWithFence(self.trafficSecret, self.wipeFence);
+		ConstantTime.wipeWithFence(self.keyBytes, self.wipeFence);
+		ConstantTime.wipeWithFence(self.ivBytes, self.wipeFence);
+		ConstantTime.wipeWithFence(self.nonceScratch, self.wipeFence);
 		self.aesScratch?.wipe();
 		self.chachaScratch?.wipe();
 		self.trafficSecret = nextSec;
@@ -601,8 +601,8 @@ public class TlsRecordCipher {
 			throw InvalidArgumentError("TLS output record buffer too small");
 		}
 		buffer[0] = u8(TlsContentType.ApplicationData);
-		CodecOps.writeU16BE(buffer, 1, TLS_LEGACY_VERSION);
-		CodecOps.writeU16BE(buffer, 3, u16(ctLen));
+		Bytes.writeU16BE(buffer, 1, TLS_LEGACY_VERSION);
+		Bytes.writeU16BE(buffer, 3, u16(ctLen));
 		buffer[TLS_RECORD_HEADER_BYTES + length] = u8(contentType);
 		if (zeroPadBytes > 0) {
 			buffer.fillRange(0, TLS_RECORD_HEADER_BYTES + length + 1, zeroPadBytes);

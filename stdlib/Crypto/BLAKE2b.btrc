@@ -1,7 +1,6 @@
 //! BLAKE2b: RFC 7693 constant-time cryptographic digest supporting 1..64 byte output and optional keying.
 
-import Library.Core.Bytes.{Bits, CodecOps, Hex};
-import Library.Crypto.ConstantTime;
+import Library.Core.Bytes.{Bits, Bytes, Hex};
 import Library.Crypto.Digest;
 import Library.Crypto.Errors;
 import Library.Crypto.SHA512;
@@ -32,70 +31,57 @@ const u8[10][16] BLAKE2_SIGMA = [
 
 /// Streaming RFC 7693 BLAKE2b hasher (1..64 byte digest, optional 0..64 byte key).
 public class BLAKE2b implements IDigest {
-	private MemoryRange<u64> h;
-	private MemoryRange<u8> block;
-	private MemoryRange<u64> v;
-	private MemoryRange<u64> m;
-	private MemoryRange<u8> savedKey;
-	private Atomic<u64> wipeFence;
+	private u64[BLAKE2B_STATE_WORDS] h = [0; BLAKE2B_STATE_WORDS];
+	private u64[BLAKE2B_WORK_WORDS] v = [0; BLAKE2B_WORK_WORDS];
+	/// The block. Bytes go straight into its words, the first byte the lowest.
+	private u64[BLAKE2B_WORK_WORDS] m = [0; BLAKE2B_WORK_WORDS];
+	/// The first block of a digest with a key, or zeros.
+	private u64[BLAKE2B_WORK_WORDS] keyBlock = [0; BLAKE2B_WORK_WORDS];
 	private i64 outLen;
-	private i64 keyLen;
+	private i64 keyLen = 0;
 	private i64 blockLen = 0;
-	private u64 tLo = 0;
-	private u64 tHi = 0;
+	private u64 totalBytes = 0;
+	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	/// Creates a BLAKE2b hasher with `outLen` bytes (`1..64`) and optional `key` (`0..64` bytes).
 	public BLAKE2b(i64 outLen = 64, MemoryRange<u8>? key = null) {
 		if (outLen < 1 || outLen > BLAKE2B_MAX_DIGEST_BYTES) {
 			throw InvalidArgumentError("BLAKE2b output length must be between 1 and 64 bytes");
 		}
-		i64 kLen = 0;
+		self.outLen = outLen;
 		if (key != null) {
 			if (key.length > BLAKE2B_MAX_KEY_BYTES) {
 				throw InvalidKeyError("BLAKE2b key length must be at most 64 bytes");
 			}
-			kLen = key.length;
-		}
-		self.outLen = outLen;
-		self.keyLen = kLen;
-		self.h = MemoryRange.allocate<u64>(BLAKE2B_STATE_WORDS);
-		self.block = MemoryRange.allocate<u8>(BLAKE2B_BLOCK_BYTES);
-		self.v = MemoryRange.allocate<u64>(BLAKE2B_WORK_WORDS);
-		self.m = MemoryRange.allocate<u64>(BLAKE2B_WORK_WORDS);
-		self.savedKey = MemoryRange.allocate<u8>(kLen);
-		self.wipeFence = Atomic<u64>(0);
-		if (key != null && kLen > 0) {
-			self.savedKey.copyFrom(key);
+			for (i64 i = 0; i < key.length; i += 1) {
+				self.put(i, key[i]);
+			}
+			self.keyLen = key.length;
+			self.keyBlock = self.m;
 		}
 		self.reset();
 	}
 
 	~BLAKE2b() {
-		ConstantTime.wipeRangeWithFence(self.h, self.wipeFence);
-		ConstantTime.wipeRangeWithFence(self.block, self.wipeFence);
-		ConstantTime.wipeRangeWithFence(self.v, self.wipeFence);
-		ConstantTime.wipeRangeWithFence(self.m, self.wipeFence);
-		ConstantTime.wipeRangeWithFence(self.savedKey, self.wipeFence);
+		self.h = [0; BLAKE2B_STATE_WORDS];
+		self.keyBlock = [0; BLAKE2B_WORK_WORDS];
+		self.wipeBlock();
+	}
+
+	@noThrow @realtime private void wipeBlock() {
+		self.v = [0; BLAKE2B_WORK_WORDS];
+		self.m = [0; BLAKE2B_WORK_WORDS];
+		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
 	}
 
 	/// Resets this hasher to its initial (possibly keyed) state without reallocating buffers.
 	@realtime public void reset() {
-		ConstantTime.wipeRangeWithFence(self.v, self.wipeFence);
-		ConstantTime.wipeRangeWithFence(self.m, self.wipeFence);
-		MemoryRange<u64> h = self.h;
-		for (i64 i = 0; i < h.length && i < SHA512_START.length; i += 1) {
-			u64 iv = SHA512_START[i];
-			h[i] = i == 0 ? (iv ^ BLAKE2B_PARAM_BASE ^ (u64(self.keyLen) << 8) ^ u64(self.outLen)) : iv;
-		}
-		ConstantTime.wipeRangeWithFence(self.block, self.wipeFence);
-		self.tLo = 0;
-		self.tHi = 0;
-		if (self.keyLen > 0) {
-			self.block.tryCopyRange(0, self.savedKey, 0, self.keyLen);
-			self.blockLen = BLAKE2B_BLOCK_BYTES;
-		} else {
-			self.blockLen = 0;
-		}
+		self.wipeBlock();
+		self.h = SHA512_START;
+		self.h[0] ^= BLAKE2B_PARAM_BASE ^ (u64(self.keyLen) << 8) ^ u64(self.outLen);
+		self.totalBytes = 0;
+		self.m = self.keyBlock;
+		self.blockLen = self.keyLen > 0 ? BLAKE2B_BLOCK_BYTES : 0;
 	}
 
 	/// Configured digest output length in bytes (`1..64`).
@@ -105,79 +91,73 @@ public class BLAKE2b implements IDigest {
 	} }
 
 	/// BLAKE2b compression block length in bytes (`128`).
-	@inline @realtime @range(min = 1) public i64 blockSize { get {
-		i64 bs = BLAKE2B_BLOCK_BYTES;
-		return bs >= 1 ? bs : 1;
-	} }
-
-	@inline @realtime private void addCounter(u64 inc) {
-		u64 prev = self.tLo;
-		self.tLo += inc;
-		if (self.tLo < prev) {
-			self.tHi += 1;
-		}
-	}
+	@inline @realtime @range(min = 1) public i64 blockSize { get => 128; }
 
 	private void mix(i64 a, i64 b, i64 c, i64 d, u64 x, u64 y) {
-		MemoryRange<u64> v = self.v;
-		v[a] += v[b] + x;
-		v[d] = Bits.rotr64(v[d] ^ v[a], 32);
-		v[c] += v[d];
-		v[b] = Bits.rotr64(v[b] ^ v[c], 24);
-		v[a] += v[b] + y;
-		v[d] = Bits.rotr64(v[d] ^ v[a], 16);
-		v[c] += v[d];
-		v[b] = Bits.rotr64(v[b] ^ v[c], 63);
+		self.v[a] += self.v[b] + x;
+		self.v[d] = Bits.rotr64(self.v[d] ^ self.v[a], 32);
+		self.v[c] += self.v[d];
+		self.v[b] = Bits.rotr64(self.v[b] ^ self.v[c], 24);
+		self.v[a] += self.v[b] + y;
+		self.v[d] = Bits.rotr64(self.v[d] ^ self.v[a], 16);
+		self.v[c] += self.v[d];
+		self.v[b] = Bits.rotr64(self.v[b] ^ self.v[c], 63);
 	}
 
-	private void compress(MemoryRange<u8> src, i64 offset, bool isLast) {
-		MemoryRange<u64> v = self.v;
-		MemoryRange<u64> m = self.m;
-		for (i64 i = 0; i < BLAKE2B_WORK_WORDS; i += 1) {
-			m[i] = CodecOps.readU64LE(src, offset + i * BLAKE2B_WORD_BYTES);
-		}
+	/// Works the block into the state.
+	private void compress(bool isLast) {
 		for (i64 i = 0; i < BLAKE2B_STATE_WORDS; i += 1) {
-			v[i] = self.h[i];
-			v[i + BLAKE2B_STATE_WORDS] = SHA512_START[i];
+			self.v[i] = self.h[i];
+			self.v[i + BLAKE2B_STATE_WORDS] = SHA512_START[i];
 		}
-		v[12] ^= self.tLo;
-		v[13] ^= self.tHi;
+		// The counter has 128 bits, and nobody gets to the upper 64.
+		self.v[12] ^= self.totalBytes;
 		if (isLast) {
-			v[14] = ~v[14];
+			self.v[14] = ~self.v[14];
 		}
 		for (i64 round = 0; round < BLAKE2B_ROUNDS; round += 1) {
 			i64 r = round % 10;
-			self.mix(0, 4, 8, 12, m[BLAKE2_SIGMA[r][0]], m[BLAKE2_SIGMA[r][1]]);
-			self.mix(1, 5, 9, 13, m[BLAKE2_SIGMA[r][2]], m[BLAKE2_SIGMA[r][3]]);
-			self.mix(2, 6, 10, 14, m[BLAKE2_SIGMA[r][4]], m[BLAKE2_SIGMA[r][5]]);
-			self.mix(3, 7, 11, 15, m[BLAKE2_SIGMA[r][6]], m[BLAKE2_SIGMA[r][7]]);
-			self.mix(0, 5, 10, 15, m[BLAKE2_SIGMA[r][8]], m[BLAKE2_SIGMA[r][9]]);
-			self.mix(1, 6, 11, 12, m[BLAKE2_SIGMA[r][10]], m[BLAKE2_SIGMA[r][11]]);
-			self.mix(2, 7, 8, 13, m[BLAKE2_SIGMA[r][12]], m[BLAKE2_SIGMA[r][13]]);
-			self.mix(3, 4, 9, 14, m[BLAKE2_SIGMA[r][14]], m[BLAKE2_SIGMA[r][15]]);
+			self.mix(0, 4, 8, 12, self.m[BLAKE2_SIGMA[r][0] & 15], self.m[BLAKE2_SIGMA[r][1] & 15]);
+			self.mix(1, 5, 9, 13, self.m[BLAKE2_SIGMA[r][2] & 15], self.m[BLAKE2_SIGMA[r][3] & 15]);
+			self.mix(2, 6, 10, 14, self.m[BLAKE2_SIGMA[r][4] & 15], self.m[BLAKE2_SIGMA[r][5] & 15]);
+			self.mix(3, 7, 11, 15, self.m[BLAKE2_SIGMA[r][6] & 15], self.m[BLAKE2_SIGMA[r][7] & 15]);
+			self.mix(0, 5, 10, 15, self.m[BLAKE2_SIGMA[r][8] & 15], self.m[BLAKE2_SIGMA[r][9] & 15]);
+			self.mix(1, 6, 11, 12, self.m[BLAKE2_SIGMA[r][10] & 15], self.m[BLAKE2_SIGMA[r][11] & 15]);
+			self.mix(2, 7, 8, 13, self.m[BLAKE2_SIGMA[r][12] & 15], self.m[BLAKE2_SIGMA[r][13] & 15]);
+			self.mix(3, 4, 9, 14, self.m[BLAKE2_SIGMA[r][14] & 15], self.m[BLAKE2_SIGMA[r][15] & 15]);
 		}
 		for (i64 i = 0; i < BLAKE2B_STATE_WORDS; i += 1) {
-			self.h[i] ^= v[i] ^ v[i + BLAKE2B_STATE_WORDS];
+			self.h[i] ^= self.v[i] ^ self.v[i + BLAKE2B_STATE_WORDS];
 		}
 	}
 
-	/// Absorbs `data` into the BLAKE2b state.
+	/// Puts a byte in its place in the block. The first byte of a word clears what the last block left there.
+	@inline private void put(i64 at, u8 byte) {
+		i64 word = (at >> 3) & 15;
+		u64 before = (at & 7) == 0 ? 0 : self.m[word];
+		self.m[word] = before | (u64(byte) << u64((at & 7) * 8));
+	}
+
+	/// Absorbs `data` into the BLAKE2b state. A full block waits until more follows, since the last one is marked.
 	public void update(MemoryRange<u8> data) {
-		if (data.isEmpty) {
-			return;
-		}
-		i64 len = data.length;
 		i64 pos = 0;
-		while (pos < len) {
+		while (pos < data.length) {
 			if (self.blockLen == BLAKE2B_BLOCK_BYTES) {
-				self.addCounter(u64(BLAKE2B_BLOCK_BYTES));
-				self.compress(self.block, 0, false);
+				self.totalBytes += u64(BLAKE2B_BLOCK_BYTES);
+				self.compress(false);
 				self.blockLen = 0;
 			}
-			i64 take = Math.min(len - pos, BLAKE2B_BLOCK_BYTES - self.blockLen);
-			self.block.copyRange(self.blockLen, data, pos, take);
-			self.blockLen += take;
-			pos += take;
+			if (self.blockLen == 0 && pos <= data.length - BLAKE2B_BLOCK_BYTES) {
+				for (i64 i = 0; i < BLAKE2B_WORK_WORDS; i += 1) {
+					self.m[i] = Bytes.readU64LE(data, pos + i * BLAKE2B_WORD_BYTES);
+				}
+				self.blockLen = BLAKE2B_BLOCK_BYTES;
+				pos += BLAKE2B_BLOCK_BYTES;
+			} else {
+				self.put(self.blockLen, data[pos]);
+				self.blockLen += 1;
+				pos += 1;
+			}
 		}
 	}
 
@@ -191,13 +171,14 @@ public class BLAKE2b implements IDigest {
 		if (out.length < self.outLen) {
 			throw InvalidArgumentError(f"BLAKE2b output buffer must be at least {self.outLen} bytes");
 		}
-		self.addCounter(u64(self.blockLen));
-		self.block.fillRange(0, self.blockLen, BLAKE2B_BLOCK_BYTES - self.blockLen);
-		self.compress(self.block, 0, true);
-		for (i64 i = 0; i < BLAKE2B_STATE_WORDS; i += 1) {
-			CodecOps.writeU64LE(self.block, i * BLAKE2B_WORD_BYTES, self.h[i]);
+		self.totalBytes += u64(self.blockLen);
+		for (i64 at = self.blockLen; at < BLAKE2B_BLOCK_BYTES; at += 1) {
+			self.put(at, 0);
 		}
-		out.copyRange(0, self.block, 0, self.outLen);
+		self.compress(true);
+		for (i64 i = 0; i < self.outLen; i += 1) {
+			out[i] = u8((self.h[(i >> 3) & 7] >> u64((i & 7) * 8)) & 0xFF);
+		}
 		self.reset();
 	}
 

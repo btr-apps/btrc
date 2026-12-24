@@ -360,7 +360,7 @@ void addAll(GpuDevice dev, GpuComputePipeline add, GpuBuffer sums) {{
 	enc.endComputePass();
 	dev.queue.submit(enc.finish());
 	MemoryRange<u8> read = sums.readBytes(0, 512);
-	Console.print(f"{{CodecOps.readF32LE(read, 0)}} {{CodecOps.readF32LE(read, 256)}}");
+	Console.print(f"{{Bytes.readF32LE(read, 0)}} {{Bytes.readF32LE(read, 256)}}");
 }}
 
 void main() {{
@@ -542,7 +542,7 @@ class MetalDescriptionTests(unittest.TestCase):
 
 # A frame of draws that differ only in where their part of a buffer starts, written the plain way: each draw sets all
 # that it needs.
-DRAWS_SRC = """import Library.Core.Bytes.CodecOps;
+DRAWS_SRC = """import Library.Core.Bytes.Bytes;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;

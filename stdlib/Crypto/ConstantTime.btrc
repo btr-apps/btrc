@@ -94,8 +94,8 @@ public class ConstantTime {
 		return (i64(ua ^ diff), i64(ub ^ diff));
 	}
 
-	/// Zero-allocation, destructor-safe zeroing for any unsigned scalar range fenced with a preallocated `Atomic<u64>`.
-	@realtime public static void wipeRangeWithFence<T : unsigned>(MemoryRange<T> buf, Atomic<u64> fence) {
+	/// Fills `buf` with zeros so that no compiler leaves it out. It allocates nothing, so a destructor can call it.
+	@realtime public static void wipeWithFence<T : unsigned>(MemoryRange<T> buf, Atomic<u64> fence) {
 		for (i64 i = 0; i < buf.length; i += 1) {
 			buf[i] = 0;
 		}
@@ -106,8 +106,8 @@ public class ConstantTime {
 		fence.set(acc, MemoryOrder.SequentiallyConsistent);
 	}
 
-	/// Best-effort memory zeroing for any unsigned scalar range fenced with a sequentially consistent `Atomic<u64>`.
-	@noThrow public static void wipeRange<T : unsigned>(MemoryRange<T> buf) {
+	/// Fills `buf` with zeros so that no compiler leaves it out. It makes its own fence, and does without one if there is no memory for it.
+	@noThrow public static void wipe<T : unsigned>(MemoryRange<T> buf) {
 		for (i64 i = 0; i < buf.length; i += 1) {
 			buf[i] = 0;
 		}
@@ -119,39 +119,8 @@ public class ConstantTime {
 			}
 			fence.set(acc, MemoryOrder.SequentiallyConsistent);
 		} catch (IError e) {
-			// Best-effort fence: the buffer was already zeroed above, so absorb any OOM
-			// failure when allocating the temporary `Atomic<u64>` fence without aborting cleanup.
+			// The zeros are written already, and cleaning up goes on.
 		}
-	}
-
-	/// Zero-allocation, destructor-safe memory zeroing fenced with a preallocated `Atomic<u64>`.
-	@inline @realtime public static void wipeWithFence(MemoryRange<u8> buf, Atomic<u64> fence) {
-		ConstantTime.wipeRangeWithFence(buf, fence);
-	}
-
-	/// Zero-allocation, destructor-safe `u32` memory zeroing fenced with a preallocated `Atomic<u64>`.
-	@inline @realtime public static void wipeU32WithFence(MemoryRange<u32> buf, Atomic<u64> fence) {
-		ConstantTime.wipeRangeWithFence(buf, fence);
-	}
-
-	/// Zero-allocation, destructor-safe `u64` memory zeroing fenced with a preallocated `Atomic<u64>`.
-	@inline @realtime public static void wipeU64WithFence(MemoryRange<u64> buf, Atomic<u64> fence) {
-		ConstantTime.wipeRangeWithFence(buf, fence);
-	}
-
-	/// Best-effort constant-time memory zeroing fenced with a sequentially consistent `Atomic<u64>`.
-	@inline @noThrow public static void wipe(MemoryRange<u8> buf) {
-		ConstantTime.wipeRange(buf);
-	}
-
-	/// Best-effort memory zeroing for `u32` key schedules and digest states.
-	@inline @noThrow public static void wipeU32(MemoryRange<u32> buf) {
-		ConstantTime.wipeRange(buf);
-	}
-
-	/// Best-effort memory zeroing for `u64` key material and digest states.
-	@inline @noThrow public static void wipeU64(MemoryRange<u64> buf) {
-		ConstantTime.wipeRange(buf);
 	}
 
 	/// Returns `1` if `lo <= ch <= hi` and `0` otherwise, without branches or lookup tables.

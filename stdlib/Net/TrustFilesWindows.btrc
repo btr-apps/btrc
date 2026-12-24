@@ -1,6 +1,6 @@
 //! TrustFilesWindows: the files and variables that `TrustStore` reads, on Windows.
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
 import Library.Interop.Windows.WideString;
 import Library.Net.RawWinFind;
 import Library.Net.RawWinFs;
@@ -64,7 +64,7 @@ MemoryRange<u8> osReadFile(string path, i64 maxBytes) {
 	try {
 		WinHandle h = CreateFileW(utf8ToWideNullTerminated(path), WIN_GENERIC_READ, WIN_FILE_SHARE_ALL, null, WIN_OPEN_EXISTING, WIN_FILE_ATTRIBUTE_NORMAL, null);
 		try {
-			ByteBuffer out = ByteBuffer(WIN_FILE_CHUNK_BYTES);
+			ByteWriter out = ByteWriter(WIN_FILE_CHUNK_BYTES);
 			MemoryRange<u8> chunk = MemoryRange.allocate<u8>(WIN_FILE_CHUNK_BYTES);
 			while (true) {
 				u32 n = ReadFile(h, chunk, null);

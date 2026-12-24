@@ -1,0 +1,466 @@
+//! CommandLine: runs a program's commands with the words that it was started with, and writes its help.
+
+import Library.Commands.Command;
+import Library.Commands.CommandArguments;
+import Library.Commands.Commands;
+import Library.Core.Bytes.Ascii;
+import Library.Core.Data.JSON;
+
+/// Thrown for words that aren't a command with its arguments.
+public class CommandLineError extends Error {
+	public CommandLineError(string text) {
+		super(text);
+	}
+}
+
+/// What the words of a command line ask for.
+public class CommandCall {
+	/// The command to run. Null when only help or the version is wanted.
+	public Command? command = null;
+	public Map<string, JSONValue> arguments = Map<string, JSONValue>();
+	/// The program's own options, which a command line can have at any place before `--`.
+	public Map<string, JSONValue> options = Map<string, JSONValue>();
+	/// Whether `--yes` was given, which confirms a command that needs it.
+	public bool confirmed = false;
+	public bool wantsHelp = false;
+	public bool wantsVersion = false;
+}
+
+/// The command line of a program: `notes --folder work layer add Sky --hidden` runs the command `layer.add`.
+///
+/// ```btrc
+/// import Library.Commands.{Command, CommandLine, Commands};
+/// import Library.Core.Data.JSON;
+///
+/// void main() {
+/// 	Commands commands = Commands();
+/// 	commands.register(Command("layer.add", description = "Adds a layer", parameters = [
+/// 		CommandParameter("name", positional = true),
+/// 		CommandParameter("opacity", ParameterKind.Number, fallback = JSONValue.Number(1.0), letter = "o")
+/// 	]), (args) => JSONValue.Text(f"{args.text("name")} at {args.number("opacity")}"));
+/// 	CommandLine line = CommandLine("notes", commands);
+/// 	line.run(["layer", "add", "Sky", "-o", "0.5"]); // => Sky at 0.5
+/// }
+/// ```
+///
+/// A parameter is an option with its name, `--min-size 3` or `--min-size=3` for `minSize`, or with its letter. One that is
+/// `positional` is given by its place. A flag needs no value: `--hidden`, or `--hidden=no`. A list takes a value each time it's
+/// given. What is behind `--` is no option, even if it looks like one.
+public class CommandLine {
+	public string name;
+	public string summary;
+	public string version;
+	/// The commands that it runs.
+	public Commands commands;
+	/// The program's own options, as the last call of `run` was given them. A command reads them here.
+	public CommandArguments options = CommandArguments();
+	/// Holds the parameters of the program's own options.
+	private Command program;
+	private Command? standard;
+
+	/// Without a command's name, the words are arguments of the command `standard`, if there is one.
+	public CommandLine(string name, Commands commands, string summary = "", string version = "", Vector<CommandParameter>? options = null, string standard = "") {
+		self.name = name;
+		self.commands = commands;
+		self.summary = summary;
+		self.version = version;
+		self.program = Command(name, parameters = options);
+		self.standard = null;
+		if (!standard.isEmpty) {
+			Command? found = commands.find(standard);
+			if (found == null) {
+				throw InvalidArgumentError(f"there is no command '{standard}'");
+			}
+			self.standard = found;
+		}
+	}
+
+	/// Runs what the words ask for, and returns the exit code: 0 when it's done, 1 when the command failed, and 2 when the words
+	/// were wrong and nothing ran. The program's name isn't one of the words. A text that the command answers is printed as it
+	/// is, and any other value as JSON.
+	public i32 run(Vector<string> words) {
+		CommandCall call = CommandCall();
+		try {
+			call = self.parse(words);
+			if (call.wantsHelp) {
+				Console.print(self.help(call.command));
+				return 0;
+			}
+			if (call.wantsVersion) {
+				Console.print(f"{self.name} {self.version}");
+				return 0;
+			}
+			self.options = CommandArguments.check(self.program, call.options);
+			Command? command = call.command;
+			if (command == null) {
+				throw CommandLineError(f"a command is missing: `{self.name} --help` lists them");
+			}
+			CommandArguments.check(command, call.arguments);
+			if (command.needsConfirmation && !call.confirmed) {
+				throw CommandLineError(f"'{CommandLine.words(command)}' needs --yes");
+			}
+		} catch (IError error) {
+			string.printError(f"{self.name}: {error.message()}");
+			return 2;
+		}
+		try {
+			JSONValue result = self.commands.execute(call.command.name || "", call.arguments, call.confirmed);
+			if (!JSON.isNull(result)) {
+				Console.print(JSON.asString(result) || JSON.stringify(result, sortKeys = true));
+			}
+			return 0;
+		} catch (IError error) {
+			string.printError(f"{self.name}: {error.message()}");
+			return 1;
+		}
+	}
+
+	/// Reads the words without running anything. Throws a `CommandLineError` that names the word that is wrong.
+	public CommandCall parse(Vector<string> words) {
+		CommandCall call = CommandCall();
+		Vector<string> places = [];
+		bool onlyPlaces = false;
+		i64 i = 0;
+		while (i < words.length) {
+			string word = words[i];
+			i += 1;
+			if (onlyPlaces || word.length < 2 || !word.startsWith("-") || self.isNumber(call, word)) {
+				if (!onlyPlaces && call.command == null && places.isEmpty) {
+					i64 after = self.findCommand(call, words, i - 1);
+					if (after > 0) {
+						i = after;
+						continue;
+					}
+				}
+				places.push(word);
+			} else if (word == "--") {
+				onlyPlaces = true;
+			} else if (word.startsWith("--")) {
+				i = self.readOption(call, words, i);
+			} else {
+				i = self.readLetters(call, words, i);
+			}
+		}
+		Command? command = call.command;
+		if (call.wantsHelp || call.wantsVersion) {
+			return call;
+		}
+		if (command == null) {
+			call.command = self.standard;
+			command = self.standard;
+		}
+		if (command != null) {
+			CommandLine.place(command, call.arguments, places);
+		} else if (!places.isEmpty) {
+			throw CommandLineError(f"there is no command '{places[0]}'");
+		}
+		return call;
+	}
+
+	/// Finds the command that the words from `start` name: `layer add` and `layer.add` are both `layer.add`. The longest name
+	/// wins. Returns where the words go on, or 0 when they name none and there is a standard command. When help is wanted, words
+	/// that name no command end the search for one.
+	private i64 findCommand(CommandCall call, Vector<string> words, i64 start) {
+		string name = "";
+		i64 after = 0;
+		for (i64 i = start; i < words.length && !words[i].isEmpty && !words[i].startsWith("-"); i += 1) {
+			name = i == start ? words[i] : f"{name}.{words[i]}";
+			Command? found = self.commands.find(name);
+			if (found != null) {
+				call.command = found;
+				after = i + 1;
+			}
+		}
+		if (after > 0) {
+			return after;
+		}
+		if (call.wantsHelp) {
+			return words.length;
+		}
+		if (self.standard == null) {
+			throw CommandLineError(f"there is no command '{words[start]}'");
+		}
+		call.command = self.standard;
+		return 0;
+	}
+
+	/// Whether `word` is a negative number, as `-3` and `-.5` are, and `-inf` isn't. An option whose letter is a digit wins.
+	private bool isNumber(CommandCall call, string word) {
+		u8 first = word.byteAt(1);
+		if (first != '.' && (first < '0' || first > '9') || self.parameterWith(call, word.slice(1, 2)) != null) {
+			return false;
+		}
+		f64? number = word.parseF64();
+		return number != null && Math.isFinite(number);
+	}
+
+	private CommandParameter? parameterWith(CommandCall call, string letter) {
+		Command? command = call.command || self.standard;
+		if (command != null) {
+			for each in command.parameters {
+				if (each.letter == letter) {
+					return each;
+				}
+			}
+		}
+		for each in self.program.parameters {
+			if (each.letter == letter) {
+				return each;
+			}
+		}
+		return null;
+	}
+
+	private CommandParameter? parameterNamed(CommandCall call, string option) {
+		Command? command = call.command || self.standard;
+		if (command != null) {
+			for each in command.parameters {
+				if (each.name == option || CommandLine.option(each.name) == option) {
+					return each;
+				}
+			}
+		}
+		for each in self.program.parameters {
+			if (each.name == option || CommandLine.option(each.name) == option) {
+				return each;
+			}
+		}
+		return null;
+	}
+
+	/// Reads the option before `next`, and returns where the words go on.
+	private i64 readOption(CommandCall call, Vector<string> words, i64 next) {
+		string word = words[next - 1].slice(2, words[next - 1].length);
+		i64 equals = word.indexOf("=");
+		string option = equals < 0 ? word : word.slice(0, equals);
+		CommandParameter? parameter = self.parameterNamed(call, option);
+		if (parameter == null) {
+			if (word == "help") {
+				call.wantsHelp = true;
+			} else if (word == "version" && !self.version.isEmpty) {
+				call.wantsVersion = true;
+			} else if (word == "yes") {
+				call.confirmed = true;
+			} else {
+				throw CommandLineError(f"there is no option '--{option}'");
+			}
+			return next;
+		}
+		if (equals >= 0) {
+			self.give(call, parameter, word.slice(equals + 1, word.length));
+			return next;
+		}
+		if (parameter.kind == ParameterKind.Flag) {
+			self.give(call, parameter, "yes");
+			return next;
+		}
+		if (next >= words.length) {
+			throw CommandLineError(f"'--{option}' needs a value");
+		}
+		self.give(call, parameter, words[next]);
+		return next + 1;
+	}
+
+	/// Reads the letters before `next`: `-v`, `-xvf name`, `-p8080`. Returns where the words go on.
+	private i64 readLetters(CommandCall call, Vector<string> words, i64 next) {
+		string word = words[next - 1];
+		for (i64 i = 1; i < word.length; i += 1) {
+			string letter = word.slice(i, i + 1);
+			CommandParameter? parameter = self.parameterWith(call, letter);
+			if (parameter == null) {
+				if (letter != "h") {
+					throw CommandLineError(f"there is no option '-{letter}'");
+				}
+				call.wantsHelp = true;
+			} else if (parameter.kind == ParameterKind.Flag) {
+				self.give(call, parameter, "yes");
+			} else if (i + 1 < word.length) {
+				self.give(call, parameter, word.slice(i + 1, word.length));
+				return next;
+			} else if (next < words.length) {
+				self.give(call, parameter, words[next]);
+				return next + 1;
+			} else {
+				throw CommandLineError(f"'-{letter}' needs a value");
+			}
+		}
+		return next;
+	}
+
+	private void give(CommandCall call, CommandParameter parameter, string word) {
+		Command? command = call.command || self.standard;
+		bool isCommands = command != null && command.parameter(parameter.name) != null;
+		CommandLine.add(isCommands ? call.arguments : call.options, parameter, word, f"--{CommandLine.option(parameter.name)}");
+	}
+
+	/// Gives each word that is no option to the next positional parameter.
+	private static void place(Command command, Map<string, JSONValue> arguments, Vector<string> places) {
+		i64 next = 0;
+		for parameter in command.parameters {
+			if (!parameter.positional || arguments.has(parameter.name)) {
+				continue;
+			}
+			while (next < places.length) {
+				CommandLine.add(arguments, parameter, places[next], f"<{CommandLine.option(parameter.name)}>");
+				next += 1;
+				if (parameter.kind != ParameterKind.List) {
+					break;
+				}
+			}
+		}
+		if (next < places.length) {
+			throw CommandLineError(f"'{places[next]}' is one word too many");
+		}
+	}
+
+	private static void add(Map<string, JSONValue> values, CommandParameter parameter, string word, string shown) {
+		if (parameter.kind == ParameterKind.List) {
+			Vector<JSONValue> list = JSON.asArray(values[parameter.name]) || Vector<JSONValue>();
+			list.push(JSONValue.Text(word));
+			values[parameter.name] = JSONValue.Array(list);
+			return;
+		}
+		JSONValue? value = CommandLine.read(parameter.kind, word);
+		if (value == null) {
+			throw CommandLineError(f"{shown} must be of type {CommandParameter.schemaType(parameter.kind)}, and '{word}' isn't");
+		}
+		values[parameter.name] = value;
+	}
+
+	/// The value that `word` is, or null when it's none of that kind.
+	private static JSONValue? read(ParameterKind kind, string word) {
+		switch (kind) {
+			case ParameterKind.Integer:
+				i64? whole = word.parseI64();
+				return whole == null ? null : JSONValue.Int(whole);
+			case ParameterKind.Number:
+				f64? number = word.parseF64();
+				return number == null || !Math.isFinite(number) ? null : JSONValue.Number(number);
+			case ParameterKind.Flag:
+				string answer = word.trim().toLowerAscii();
+				if (answer == "yes" || answer == "true" || answer == "on" || answer == "1") {
+					return JSONValue.Bool(true);
+				}
+				return answer == "no" || answer == "false" || answer == "off" || answer == "0" ? JSONValue.Bool(false) : null;
+			case ParameterKind.Object:
+				try {
+					JSONValue parsed = JSON.parse(word);
+					return JSON.asObject(parsed) == null ? null : parsed;
+				} catch (IError wrong) {
+					return null;
+				}
+			default:
+				return JSONValue.Text(word);
+		}
+	}
+
+	/// The name of a parameter as an option: `minSize` is `min-size`.
+	private static string option(string name) {
+		StringBuilder made = StringBuilder();
+		for (i64 i = 0; i < name.length; i += 1) {
+			u8 letter = name.byteAt(i);
+			if (letter >= 'A' && letter <= 'Z') {
+				if (i > 0) {
+					made.append("-");
+				}
+				made.appendByte(Ascii.toLowerByte(letter));
+			} else {
+				made.appendByte(letter == '_' ? '-' : letter);
+			}
+		}
+		return made.toString();
+	}
+
+	private static string words(Command command) {
+		return command.name.replace(".", " ");
+	}
+
+	/// The help for `command`, or for the whole program.
+	public string help(Command? command = null) {
+		Command? shown = command || self.standard;
+		StringBuilder made = StringBuilder();
+		string title = command == null ? self.name : f"{self.name} {CommandLine.words(command)}";
+		string text = command == null ? self.summary : command.description.isEmpty ? command.label : command.description;
+		if (!text.isEmpty) {
+			made.appendLine(text);
+			made.appendLine();
+		}
+		made.append(f"Usage: {title}");
+		made.append(" [options]");
+		if (command == null && !self.commands.all().isEmpty && self.standard == null) {
+			made.append(" <command>");
+		}
+		if (shown != null) {
+			for each in shown.parameters {
+				if (each.positional) {
+					string place = f"<{CommandLine.option(each.name)}>{each.kind == ParameterKind.List ? "..." : ""}";
+					made.append(each.required ? f" {place}" : f" [{place}]");
+				}
+			}
+		}
+		made.appendLine();
+		if (command == null && self.standard == null) {
+			Vector<(string, string)> rows = [];
+			for each in self.commands.all() {
+				rows.push((CommandLine.words(each), each.description.isEmpty ? each.label : each.description));
+			}
+			CommandLine.table(made, "Commands", rows);
+		}
+		Vector<(string, string)> places = [];
+		Vector<(string, string)> options = [];
+		if (shown != null) {
+			for each in shown.parameters {
+				if (each.positional) {
+					places.push((f"<{CommandLine.option(each.name)}>", each.description));
+				} else {
+					options.push(CommandLine.row(each));
+				}
+			}
+			if (shown.needsConfirmation) {
+				options.push(("    --yes", "Confirms that it should run"));
+			}
+		}
+		for each in self.program.parameters {
+			options.push(CommandLine.row(each));
+		}
+		options.push(("-h, --help", "Shows this help"));
+		if (command == null && !self.version.isEmpty) {
+			options.push(("    --version", "Shows the version"));
+		}
+		CommandLine.table(made, "Arguments", places);
+		CommandLine.table(made, "Options", options);
+		return made.toString().trimEnd();
+	}
+
+	private static (string, string) row(CommandParameter each) {
+		string letter = each.letter.isEmpty ? "    " : f"-{each.letter}, ";
+		string value = each.kind == ParameterKind.Flag ? "" : f" <{CommandParameter.schemaType(each.kind)}>";
+		JSONValue? fallback = each.fallback;
+		string standard = fallback == null ? "" : f" (default: {JSON.asString(fallback) || JSON.stringify(fallback)})";
+		return (f"{letter}--{CommandLine.option(each.name)}{value}", f"{each.description}{each.required ? " (needed)" : standard}");
+	}
+
+	/// Two columns, the second one starting at the same place in each line.
+	private static void table(StringBuilder made, string title, Vector<(string, string)> rows) {
+		if (rows.isEmpty) {
+			return;
+		}
+		i64 width = 0;
+		for row in rows {
+			var (left, _) = row;
+			width = Math.max(width, left.length);
+		}
+		made.appendLine();
+		made.appendLine(f"{title}:");
+		for row in rows {
+			var (left, right) = row;
+			made.append("  ");
+			made.append(left);
+			if (!right.isEmpty) {
+				made.append(" ".repeat(width + 2 - left.length));
+				made.append(right);
+			}
+			made.appendLine();
+		}
+	}
+}
