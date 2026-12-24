@@ -5,6 +5,8 @@ import Library.Crypto.Asn1;
 import Library.Crypto.X509Oids;
 
 const u8 X509_GN_DNS_TAG = 0x82;
+/// X.509 `GeneralName` context-specific tag for `directoryName` (`[4]`).
+public const u8 X509_GN_DIRECTORY_NAME_TAG = 0xA4;
 const u8 X509_GN_IP_TAG = 0x87;
 const u8 X509_NC_PERMITTED_TAG = 0xA0;
 const u8 X509_NC_EXCLUDED_TAG = 0xA1;
@@ -17,9 +19,9 @@ const i64 X509_IPV6_MAX_HEX_DIGITS = 4;
 const i64 X509_IPV4_CIDR_BYTES = 8;
 const i64 X509_IPV6_CIDR_BYTES = 32;
 
-/// RFC 5280 §4.2.1.10 X.509 `NameConstraints` (DNS and IP permitted/excluded subtrees).
+/// RFC 5280 §4.2.1.10 X.509 `NameConstraints` (DNS, IP, and `directoryName` permitted/excluded subtrees).
 public class X509NameConstraints {
-	/// Permitted DNS name subtrees (empty means unrestricted unless `hasUnsupportedConstraint`).
+	/// Permitted DNS name subtrees (empty means unrestricted).
 	public Vector<string> permittedDns;
 	/// Excluded DNS name subtrees.
 	public Vector<string> excludedDns;
@@ -27,14 +29,20 @@ public class X509NameConstraints {
 	public Vector<(MemoryRange<u8>, MemoryRange<u8>)> permittedIp;
 	/// Excluded IP CIDR subtrees as `(networkBytes, maskBytes)` (4B or 16B each).
 	public Vector<(MemoryRange<u8>, MemoryRange<u8>)> excludedIp;
-	/// Unsupported `GeneralName` ASN.1 tags constrained by this extension (checked only against matching leaf SAN types per RFC 5280 §4.2.1.10).
+	/// Permitted `directoryName` subtrees in canonical DN form (empty means unrestricted).
+	public Vector<string> permittedDirectoryNames;
+	/// Excluded `directoryName` subtrees in canonical DN form.
+	public Vector<string> excludedDirectoryNames;
+	/// Unsupported `GeneralName` ASN.1 tags constrained by this extension (a certificate with a SAN of that type is rejected).
 	public Vector<u8> constrainedUnsupportedTags;
 
-	public X509NameConstraints(Vector<string> permittedDns, Vector<string> excludedDns, Vector<(MemoryRange<u8>, MemoryRange<u8>)> permittedIp, Vector<(MemoryRange<u8>, MemoryRange<u8>)> excludedIp, Vector<u8> constrainedUnsupportedTags) {
+	public X509NameConstraints(Vector<string> permittedDns, Vector<string> excludedDns, Vector<(MemoryRange<u8>, MemoryRange<u8>)> permittedIp, Vector<(MemoryRange<u8>, MemoryRange<u8>)> excludedIp, Vector<string> permittedDirectoryNames, Vector<string> excludedDirectoryNames, Vector<u8> constrainedUnsupportedTags) {
 		self.permittedDns = permittedDns;
 		self.excludedDns = excludedDns;
 		self.permittedIp = permittedIp;
 		self.excludedIp = excludedIp;
+		self.permittedDirectoryNames = permittedDirectoryNames;
+		self.excludedDirectoryNames = excludedDirectoryNames;
 		self.constrainedUnsupportedTags = constrainedUnsupportedTags;
 	}
 
@@ -165,7 +173,26 @@ public class X509NameConstraints {
 		return true;
 	}
 
-	private static void parseSubtrees(Asn1Element seq, Vector<string> dnsOut, Vector<(MemoryRange<u8>, MemoryRange<u8>)> ipOut, Vector<u8> unsupportedTags) {
+	/// Whether `canonicalName` satisfies the `directoryName` constraints. Each RDN of a canonical DN is length-prefixed,
+	/// so a constraint's RDNs start `canonicalName` exactly when its string does.
+	public bool allowsDirectoryName(string canonicalName) {
+		for ex in self.excludedDirectoryNames {
+			if (canonicalName.startsWith(ex)) {
+				return false;
+			}
+		}
+		if (self.permittedDirectoryNames.isEmpty) {
+			return true;
+		}
+		for pm in self.permittedDirectoryNames {
+			if (canonicalName.startsWith(pm)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static void parseSubtrees(Asn1Element seq, Vector<string> dnsOut, Vector<(MemoryRange<u8>, MemoryRange<u8>)> ipOut, Vector<string> dirOut, Vector<u8> unsupportedTags) {
 		Vector<Asn1Element> subtrees = seq.children();
 		if (subtrees.isEmpty) {
 			throw FormatError("empty GeneralSubtrees in NameConstraints");
@@ -199,6 +226,8 @@ public class X509NameConstraints {
 				} else {
 					throw FormatError("invalid IP CIDR length in NameConstraints");
 				}
+			} else if (gn.tag == X509_GN_DIRECTORY_NAME_TAG) {
+				dirOut.push(X509NameUtil.parseCanonicalDirectoryName(gn));
 			} else if (!unsupportedTags.contains(gn.tag)) {
 				unsupportedTags.push(gn.tag);
 			}
@@ -217,6 +246,8 @@ public class X509NameConstraints {
 		Vector<string> exclDns = Vector<string>();
 		Vector<(MemoryRange<u8>, MemoryRange<u8>)> permIp = Vector<(MemoryRange<u8>, MemoryRange<u8>)>();
 		Vector<(MemoryRange<u8>, MemoryRange<u8>)> exclIp = Vector<(MemoryRange<u8>, MemoryRange<u8>)>();
+		Vector<string> permDir = Vector<string>();
+		Vector<string> exclDir = Vector<string>();
 		Vector<u8> unsupportedTags = Vector<u8>();
 		bool sawPerm = false;
 		bool sawExcl = false;
@@ -226,18 +257,18 @@ public class X509NameConstraints {
 					throw FormatError("duplicate or out-of-order permittedSubtrees in NameConstraints");
 				}
 				sawPerm = true;
-				X509NameConstraints.parseSubtrees(item, permDns, permIp, unsupportedTags);
+				X509NameConstraints.parseSubtrees(item, permDns, permIp, permDir, unsupportedTags);
 			} else if (item.tag == X509_NC_EXCLUDED_TAG) {
 				if (sawExcl) {
 					throw FormatError("duplicate excludedSubtrees in NameConstraints");
 				}
 				sawExcl = true;
-				X509NameConstraints.parseSubtrees(item, exclDns, exclIp, unsupportedTags);
+				X509NameConstraints.parseSubtrees(item, exclDns, exclIp, exclDir, unsupportedTags);
 			} else {
 				throw FormatError("unexpected tag in NameConstraints");
 			}
 		}
-		return X509NameConstraints(permDns, exclDns, permIp, exclIp, unsupportedTags);
+		return X509NameConstraints(permDns, exclDns, permIp, exclIp, permDir, exclDir, unsupportedTags);
 	}
 }
 
@@ -303,6 +334,16 @@ class X509NameUtil {
 			canon.appendByte(']');
 		}
 		return (canon.toString(), cn);
+	}
+
+	/// Parses a `GeneralName` `directoryName` (`[4] EXPLICIT Name`) to its canonical DN string.
+	static string parseCanonicalDirectoryName(Asn1Element gn) {
+		Vector<Asn1Element> names = gn.children();
+		if (names.length != 1) {
+			throw FormatError("malformed X.509 directoryName GeneralName");
+		}
+		var (canonicalName, _) = X509NameUtil.parseCanonicalNameAndCn(names[0]);
+		return canonicalName;
 	}
 
 	static MemoryRange<u8>? tryParseIpv4Bytes(string host) {
@@ -404,7 +445,27 @@ class X509NameUtil {
 		return out;
 	}
 
-	/// RFC 6125 strict DNS hostname and leftmost-label wildcard matcher (rejects NUL and `*` in input `hostname`).
+	/// Returns `true` when `name` has non-empty dot-separated DNS labels (rejects leading `.`, trailing `.`, and empty `..` labels).
+	private static bool hasValidDnsLabels(string name) {
+		if (name.isEmpty || name.startsWith(".") || name.endsWith(".")) {
+			return false;
+		}
+		bool prevDot = false;
+		for (i64 i = 0; i < name.length; i += 1) {
+			u8 ch = name.byteAt(i);
+			if (ch == '.') {
+				if (prevDot) {
+					return false;
+				}
+				prevDot = true;
+			} else {
+				prevDot = false;
+			}
+		}
+		return true;
+	}
+
+	/// RFC 6125 strict DNS hostname and leftmost-label wildcard matcher (rejects NUL, `*`, leading/trailing dots, and empty `..` labels).
 	static bool matchDnsPattern(string pattern, string hostname) {
 		string p = pattern.toLowerAscii();
 		string h = hostname.toLowerAscii();
@@ -414,7 +475,7 @@ class X509NameUtil {
 		if (h.endsWith(".")) {
 			h = h.slice(0, h.length - 1);
 		}
-		if (p.isEmpty || h.isEmpty) {
+		if (!X509NameUtil.hasValidDnsLabels(p) || !X509NameUtil.hasValidDnsLabels(h)) {
 			return false;
 		}
 		for (i64 i = 0; i < h.length; i += 1) {

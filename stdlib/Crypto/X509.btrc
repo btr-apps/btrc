@@ -78,7 +78,9 @@ public class X509Certificate {
 	public Vector<string> sanDnsNames;
 	/// Subject Alternative Name `iPAddress` entries (4 bytes for IPv4, 16 bytes for IPv6).
 	public Vector<MemoryRange<u8>> sanIpAddresses;
-	/// Non-DNS/IP `GeneralName` tags present in `SubjectAltName` (for per-tag `NameConstraints` enforcement).
+	/// Subject Alternative Name `directoryName` entries in canonical DN form.
+	public Vector<string> sanDirectoryNames;
+	/// Other `GeneralName` tags present in `SubjectAltName` (for per-tag `NameConstraints` enforcement).
 	public Vector<u8> sanOtherTags;
 	/// Optional `SubjectKeyIdentifier` bytes (`2.5.29.14`).
 	public MemoryRange<u8>? subjectKeyId;
@@ -94,7 +96,7 @@ public class X509Certificate {
 	public Vector<string> auxRejectOids;
 	private bool selfIssuedFlag;
 
-	X509Certificate(MemoryRange<u8> rawDer, MemoryRange<u8> tbsRaw, i64 version, MemoryRange<u8> issuerDer, MemoryRange<u8> subjectDer, string canonicalIssuer, string canonicalSubject, string subjectCommonName, i64 notBeforeUnix, i64 notAfterUnix, X509PublicKey publicKey, X509SignatureAlgorithm signatureAlgorithm, i64 pssSaltLen, MemoryRange<u8> signatureBytes, bool hasBasicConstraints, bool isCa, i64? pathLenConstraint, bool hasKeyUsage, bool keyUsageDigitalSignature, bool keyUsageKeyCertSign, bool hasExtendedKeyUsage, Vector<string> extendedKeyUsages, bool hasSanExtension, Vector<string> sanDnsNames, Vector<MemoryRange<u8>> sanIpAddresses, Vector<u8> sanOtherTags, MemoryRange<u8>? subjectKeyId, MemoryRange<u8>? authorityKeyId, X509NameConstraints? nameConstraints, string unsupportedCriticalOid, Vector<string> auxTrustOids, Vector<string> auxRejectOids) {
+	X509Certificate(MemoryRange<u8> rawDer, MemoryRange<u8> tbsRaw, i64 version, MemoryRange<u8> issuerDer, MemoryRange<u8> subjectDer, string canonicalIssuer, string canonicalSubject, string subjectCommonName, i64 notBeforeUnix, i64 notAfterUnix, X509PublicKey publicKey, X509SignatureAlgorithm signatureAlgorithm, i64 pssSaltLen, MemoryRange<u8> signatureBytes, bool hasBasicConstraints, bool isCa, i64? pathLenConstraint, bool hasKeyUsage, bool keyUsageDigitalSignature, bool keyUsageKeyCertSign, bool hasExtendedKeyUsage, Vector<string> extendedKeyUsages, bool hasSanExtension, Vector<string> sanDnsNames, Vector<MemoryRange<u8>> sanIpAddresses, Vector<string> sanDirectoryNames, Vector<u8> sanOtherTags, MemoryRange<u8>? subjectKeyId, MemoryRange<u8>? authorityKeyId, X509NameConstraints? nameConstraints, string unsupportedCriticalOid, Vector<string> auxTrustOids, Vector<string> auxRejectOids) {
 		self.rawDer = rawDer;
 		self.tbsRaw = tbsRaw;
 		self.version = version;
@@ -120,6 +122,7 @@ public class X509Certificate {
 		self.hasSanExtension = hasSanExtension;
 		self.sanDnsNames = sanDnsNames;
 		self.sanIpAddresses = sanIpAddresses;
+		self.sanDirectoryNames = sanDirectoryNames;
 		self.sanOtherTags = sanOtherTags;
 		self.subjectKeyId = subjectKeyId;
 		self.authorityKeyId = authorityKeyId;
@@ -255,6 +258,7 @@ public class X509Certificate {
 		bool hasSan = false;
 		Vector<string> sanDns = Vector<string>();
 		Vector<MemoryRange<u8>> sanIps = Vector<MemoryRange<u8>>();
+		Vector<string> sanDirs = Vector<string>();
 		Vector<u8> sanOther = Vector<u8>();
 		MemoryRange<u8>? ski = null;
 		MemoryRange<u8>? aki = null;
@@ -374,6 +378,8 @@ public class X509Certificate {
 									throw FormatError("malformed SAN iPAddress byte length (must be 4 or 16)");
 								}
 								sanIps.push(gn.content);
+							} else if (gn.tag == X509_GN_DIRECTORY_NAME_TAG) {
+								sanDirs.push(X509NameUtil.parseCanonicalDirectoryName(gn));
 							} else if (!sanOther.contains(gn.tag)) {
 								sanOther.push(gn.tag);
 							}
@@ -401,7 +407,7 @@ public class X509Certificate {
 			}
 		}
 
-		return X509Certificate(rawDer, tbsSeq.raw, version, issuerElem.raw, subjectElem.raw, canonIssuer, canonSubject, subjectCn, notBefore, notAfter, pubKey, outerAlg, outerSaltLen, sigBytes, hasBc, isCa, pathLen, hasKu, kuDigSig, kuCertSign, hasEku, ekus, hasSan, sanDns, sanIps, sanOther, ski, aki, nc, unsupportedCritOid, auxTrust, auxReject);
+		return X509Certificate(rawDer, tbsSeq.raw, version, issuerElem.raw, subjectElem.raw, canonIssuer, canonSubject, subjectCn, notBefore, notAfter, pubKey, outerAlg, outerSaltLen, sigBytes, hasBc, isCa, pathLen, hasKu, kuDigSig, kuCertSign, hasEku, ekus, hasSan, sanDns, sanIps, sanDirs, sanOther, ski, aki, nc, unsupportedCritOid, auxTrust, auxReject);
 	}
 
 	/// Parses the first `CERTIFICATE` or `TRUSTED CERTIFICATE` PEM block from `pemText`.
@@ -439,6 +445,11 @@ public class X509Certificate {
 
 	/// Whether this certificate is self-issued (`canonicalSubject == canonicalIssuer`).
 	@inline @realtime public bool isSelfIssued { get => self.selfIssuedFlag; }
+
+	/// Marks this certificate as distrusted for every purpose.
+	public void distrust() {
+		self.auxRejectOids.push(oidEkuAny());
+	}
 
 	/// Whether this certificate explicitly rejects `serverAuth` (or `anyExtendedKeyUsage`) via OpenSSL `TRUSTED CERTIFICATE` aux distrust.
 	public bool isDistrustedForServerAuth() {

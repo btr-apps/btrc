@@ -2,7 +2,6 @@
 
 import Library.Core.Bytes.{Ascii, Base64, Bytes, CodecOps};
 import Library.Core.Time.DateTime;
-import Library.Crypto.Errors;
 
 /// ASN.1 universal tag for `BOOLEAN`.
 public const u8 ASN1_TAG_BOOLEAN = 0x01;

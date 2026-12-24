@@ -2,7 +2,6 @@
 
 import Library.Crypto.ConstantTime;
 import Library.Crypto.X509;
-import Library.Crypto.X509Key;
 import Library.Crypto.X509Name;
 
 const i64 X509_MAX_CHAIN_DEPTH = 16;
@@ -37,9 +36,9 @@ public class X509Chain {
 		return aki != null && ski != null && ConstantTime.equals(aki, ski);
 	}
 
-	private static bool certListContainsDer(Vector<MemoryRange<u8>> visited, MemoryRange<u8> der) {
-		for item in visited {
-			if (ConstantTime.equals(item, der)) {
+	private static bool pathContains(Vector<X509Certificate> path, X509Certificate cert) {
+		for item in path {
+			if (ConstantTime.equals(item.rawDer, cert.rawDer)) {
 				return true;
 			}
 		}
@@ -80,31 +79,50 @@ public class X509Chain {
 		return false;
 	}
 
-	private static bool leafSatisfiesConstraints(X509Certificate leaf, X509NameConstraints nc) {
-		for otherTag in leaf.sanOtherTags {
+	private static bool namesSatisfyConstraints(X509Certificate cert, X509NameConstraints nc) {
+		// RFC 5280 §4.2.1.10: directoryName constraints apply to a non-empty subject as well as to SAN directoryName entries.
+		if (!cert.canonicalSubject.isEmpty && !nc.allowsDirectoryName(cert.canonicalSubject)) {
+			return false;
+		}
+		for dirName in cert.sanDirectoryNames {
+			if (!nc.allowsDirectoryName(dirName)) {
+				return false;
+			}
+		}
+		for otherTag in cert.sanOtherTags {
 			if (nc.constrainedUnsupportedTags.contains(otherTag)) {
 				return false;
 			}
 		}
-		for dns in leaf.sanDnsNames {
+		for dns in cert.sanDnsNames {
 			if (!nc.allowsDns(dns)) {
 				return false;
 			}
 		}
-		for ip in leaf.sanIpAddresses {
+		for ip in cert.sanIpAddresses {
 			if (!nc.allowsIp(ip)) {
-				return false;
-			}
-		}
-		if (!leaf.hasSanExtension && !leaf.subjectCommonName.isEmpty) {
-			if (!nc.allowsDns(leaf.subjectCommonName)) {
 				return false;
 			}
 		}
 		return true;
 	}
 
-	private static X509VerifyResult? checkIssuerConstraints(X509Certificate issuer, X509Certificate leaf, i64 nonSelfIssuedIntermediates, i64 nowUnixSeconds, bool requireServerAuth, bool requireClientAuth, bool isRoot) {
+	/// Whether every certificate below the issuer that carries `nc` satisfies it. RFC 5280 §6.1.3 exempts self-issued intermediates.
+	private static bool pathSatisfiesConstraints(Vector<X509Certificate> path, X509NameConstraints nc) {
+		X509Certificate leaf = path[0];
+		// A leaf without a SAN can match a host by CommonName, so the DNS constraints cover that name too.
+		if (!leaf.hasSanExtension && !leaf.subjectCommonName.isEmpty && !nc.allowsDns(leaf.subjectCommonName)) {
+			return false;
+		}
+		for (i64 i = 0; i < path.length; i += 1) {
+			if ((i == 0 || !path[i].isSelfIssued) && !X509Chain.namesSatisfyConstraints(path[i], nc)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static X509VerifyResult? checkIssuerConstraints(X509Certificate issuer, Vector<X509Certificate> path, i64 nonSelfIssuedIntermediates, i64 nowUnixSeconds, bool requireServerAuth, bool requireClientAuth, bool isRoot) {
 		if (!issuer.unsupportedCriticalOid.isEmpty) {
 			return X509VerifyResult(X509VerifyStatus.CriticalExtensionUnsupported, f"unsupported critical X.509 extension '{issuer.unsupportedCriticalOid}'");
 		}
@@ -129,8 +147,8 @@ public class X509Chain {
 			return X509VerifyResult(X509VerifyStatus.PathLengthExceeded, "CA BasicConstraints pathLenConstraint exceeded");
 		}
 		X509NameConstraints? nc = issuer.nameConstraints;
-		if (nc != null && !X509Chain.leafSatisfiesConstraints(leaf, nc)) {
-			return X509VerifyResult(X509VerifyStatus.NameConstraintsViolation, "leaf certificate violates issuing CA NameConstraints");
+		if (nc != null && !X509Chain.pathSatisfiesConstraints(path, nc)) {
+			return X509VerifyResult(X509VerifyStatus.NameConstraintsViolation, "certificate violates issuing CA NameConstraints");
 		}
 		return null;
 	}
@@ -199,7 +217,7 @@ public class X509Chain {
 		return skiHits;
 	}
 
-	private static X509VerifyResult dfsVerify(X509Certificate leaf, X509Certificate current, Vector<X509Certificate> intermediates, Vector<X509Certificate> trustedRoots, i64 nowUnixSeconds, bool requireServerAuth, bool requireClientAuth, i64 depth, i64 nonSelfIssuedCount, Vector<MemoryRange<u8>> visitedDers, Vector<i64> sigBudget) {
+	private static X509VerifyResult dfsVerify(X509Certificate current, Vector<X509Certificate> intermediates, Vector<X509Certificate> trustedRoots, i64 nowUnixSeconds, bool requireServerAuth, bool requireClientAuth, i64 depth, i64 nonSelfIssuedCount, Vector<X509Certificate> path, Vector<i64> sigBudget) {
 		if (depth > X509_MAX_CHAIN_DEPTH) {
 			return X509VerifyResult(X509VerifyStatus.ChainTooLong, "X.509 certificate chain exceeds maximum depth");
 		}
@@ -220,7 +238,7 @@ public class X509Chain {
 				bestErr = X509Chain.pickBetterError(bestErr, X509VerifyResult(X509VerifyStatus.BadSignature, "certificate signature verification failed against trust anchor"));
 				continue;
 			}
-			X509VerifyResult? checkErr = X509Chain.checkIssuerConstraints(root, leaf, nonSelfIssuedCount, nowUnixSeconds, requireServerAuth, requireClientAuth, true);
+			X509VerifyResult? checkErr = X509Chain.checkIssuerConstraints(root, path, nonSelfIssuedCount, nowUnixSeconds, requireServerAuth, requireClientAuth, true);
 			if (checkErr != null) {
 				bestErr = X509Chain.pickBetterError(bestErr, checkErr);
 				continue;
@@ -228,10 +246,10 @@ public class X509Chain {
 			return X509VerifyResult.ok();
 		}
 
-		// 2. Backtrack across untrusted intermediates (preventing cycles across all visited DERs).
+		// 2. Backtrack across untrusted intermediates (skipping any already on this path).
 		Vector<X509Certificate> intCands = X509Chain.candidateIssuers(current, intermediates);
 		for inter in intCands {
-			if (X509Chain.certListContainsDer(visitedDers, inter.rawDer)) {
+			if (X509Chain.pathContains(path, inter)) {
 				continue;
 			}
 			if (X509Chain.isExplicitlyDistrusted(inter, trustedRoots, requireServerAuth, requireClientAuth)) {
@@ -246,15 +264,15 @@ public class X509Chain {
 				bestErr = X509Chain.pickBetterError(bestErr, X509VerifyResult(X509VerifyStatus.BadSignature, "certificate signature verification failed against intermediate CA"));
 				continue;
 			}
-			X509VerifyResult? checkErr = X509Chain.checkIssuerConstraints(inter, leaf, nonSelfIssuedCount, nowUnixSeconds, requireServerAuth, requireClientAuth, false);
+			X509VerifyResult? checkErr = X509Chain.checkIssuerConstraints(inter, path, nonSelfIssuedCount, nowUnixSeconds, requireServerAuth, requireClientAuth, false);
 			if (checkErr != null) {
 				bestErr = X509Chain.pickBetterError(bestErr, checkErr);
 				continue;
 			}
-			visitedDers.push(inter.rawDer);
+			path.push(inter);
 			i64 nextNonSelf = inter.isSelfIssued ? nonSelfIssuedCount : (nonSelfIssuedCount + 1);
-			X509VerifyResult sub = X509Chain.dfsVerify(leaf, inter, intermediates, trustedRoots, nowUnixSeconds, requireServerAuth, requireClientAuth, depth + 1, nextNonSelf, visitedDers, sigBudget);
-			visitedDers.pop();
+			X509VerifyResult sub = X509Chain.dfsVerify(inter, intermediates, trustedRoots, nowUnixSeconds, requireServerAuth, requireClientAuth, depth + 1, nextNonSelf, path, sigBudget);
+			path.pop();
 			if (sub.isValid) {
 				return sub;
 			}
@@ -279,6 +297,9 @@ public class X509Chain {
 		X509VerifyResult? leafValErr = X509Chain.checkValidity(leaf, nowUnixSeconds);
 		if (leafValErr != null) {
 			return leafValErr;
+		}
+		if (requireServerAuth && hostname.isEmpty) {
+			return X509VerifyResult(X509VerifyStatus.HostnameMismatch, "server certificate verification requires a non-empty hostname");
 		}
 		if (!hostname.isEmpty && !leaf.matchesHost(hostname)) {
 			return X509VerifyResult(X509VerifyStatus.HostnameMismatch, f"certificate does not match host '{hostname}'");
@@ -310,8 +331,8 @@ public class X509Chain {
 		for (i64 i = 1; i < chain.length; i += 1) {
 			intermediates.push(chain[i]);
 		}
-		Vector<MemoryRange<u8>> visited = [leaf.rawDer];
+		Vector<X509Certificate> path = [leaf];
 		Vector<i64> sigBudget = [X509_MAX_SIG_VERIFIES];
-		return X509Chain.dfsVerify(leaf, leaf, intermediates, trustedRoots, nowUnixSeconds, requireServerAuth, requireClientAuth, 0, 0, visited, sigBudget);
+		return X509Chain.dfsVerify(leaf, intermediates, trustedRoots, nowUnixSeconds, requireServerAuth, requireClientAuth, 0, 0, path, sigBudget);
 	}
 }
