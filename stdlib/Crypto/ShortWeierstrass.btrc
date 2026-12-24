@@ -1,22 +1,14 @@
-//! ShortWeierstrass: the NIST curves P-256 and P-384 (`y^2 = x^3 - 3x + b`) with ECDH and RFC 6979 ECDSA.
+//! ShortWeierstrass: points of a curve `y^2 = x^3 - 3x + b` over a prime field, for `NistCurve`.
 //!
-//! Points use the complete projective formulas of Renes, Costello and Batina (2015), which hold for any two points. Scalars, nonces and
-//! shared points stay in fixed-width limbs: they decide no branch and no memory address, and are wiped after use.
+//! They use the complete projective formulas of Renes, Costello and Batina (2015), which hold for any two points. Coordinates and scalars
+//! stay in fixed-width limbs: they decide no branch and no memory address, and the working memory is wiped after use.
 
 import Library.Crypto.BigInt;
 import Library.Crypto.ConstantTime;
-import Library.Crypto.Digest;
 import Library.Crypto.Errors;
-import Library.Crypto.HMAC;
-import Library.Crypto.KeyPair;
 import Library.Crypto.Limbs;
-import Library.Crypto.NistPoints;
-import Library.Crypto.SystemRandom;
 
-const u8 SEC1_UNCOMPRESSED = 0x04;
 const i64 CURVE_WORK_NUMBERS = 6;
-/// A random scalar or nonce is out of range less than once in 2^32 times, so this many in a row means a broken source.
-const i64 SCALAR_MAX_ATTEMPTS = 256;
 
 /// A point `(X : Y : Z)` with coordinates in Montgomery form; `Z == 0` is the point at infinity.
 class CurvePoint {
@@ -38,68 +30,10 @@ class CurvePoint {
 	}
 }
 
-/// The nonces RFC 6979 section 3.2 derives from a private key and a message hash.
-class DeterministicNonce {
-	private HashAlgorithm algo;
-	private MemoryRange<u8> key;
-	private MemoryRange<u8> value;
-
-	/// `secret` and `hash` are as long as the output of `algo`.
-	DeterministicNonce(HashAlgorithm algo, MemoryRange<u8> secret, MemoryRange<u8> hash) {
-		self.algo = algo;
-		self.key = MemoryRange.allocate<u8>(hash.length);
-		self.value = MemoryRange.allocate<u8>(hash.length);
-		self.value.fill(0x01);
-		self.mix(0x00, secret, hash);
-		self.mix(0x01, secret, hash);
-	}
-
-	private void step() {
-		MemoryRange<u8> made = HMAC.compute(self.algo, self.key, self.value);
-		self.value.copyFrom(made);
-		ConstantTime.wipe(made);
-	}
-
-	private void mix(u8 separator, MemoryRange<u8> secret, MemoryRange<u8> hash) {
-		MemoryRange<u8> mark = MemoryRange.allocate<u8>(1);
-		mark[0] = separator;
-		HMAC mac = HMAC(self.algo, self.key);
-		mac.update(self.value);
-		mac.update(mark);
-		mac.update(secret);
-		mac.update(hash);
-		MemoryRange<u8> made = mac.finish();
-		self.key.copyFrom(made);
-		ConstantTime.wipe(made);
-		self.step();
-	}
-
-	/// The next candidate, valid until the call after it.
-	MemoryRange<u8> next() {
-		self.step();
-		return self.value;
-	}
-
-	/// Moves on after a candidate that can't be used.
-	void reject() {
-		MemoryRange<u8> none = MemoryRange.allocate<u8>(0);
-		self.mix(0x00, none, none);
-	}
-
-	@noThrow void wipe() {
-		ConstantTime.wipe(self.key);
-		ConstantTime.wipe(self.value);
-	}
-}
-
-/// One NIST curve with its working memory, so each thread needs its own.
-class NistCurve {
-	private string name;
-	private i64 bytes;
+/// The arithmetic of one curve with its working memory, so each thread needs its own.
+class ShortWeierstrass {
 	private i64 n;
-	private HashAlgorithm algo;
 	private MontgomeryContext field;
-	private MontgomeryContext order;
 	private MemoryRange<u64> b;
 	/// Two tables of 16 points for multiples of the base point, as `tables/nist_points.btrd` says.
 	private MemoryRange<u64> base;
@@ -111,9 +45,10 @@ class NistCurve {
 	private MemoryRange<u64> t4;
 	private MemoryRange<u64> t5;
 
-	private NistCurve(string name, i64 bytes, HashAlgorithm algo, string prime, string order, string b, Function<u64(i64, i64)> basePoint) {
-		i64 n = bytes / LIMB_BYTES;
-		MontgomeryContext field = MontgomeryContext(BigInt.fromHex(prime));
+	/// `basePoint` gives the limbs of the base point's multiples.
+	ShortWeierstrass(BigInt prime, BigInt b, Function<u64(i64, i64)> basePoint) {
+		MontgomeryContext field = MontgomeryContext(prime);
+		i64 n = field.n;
 		MemoryRange<u64> base = MemoryRange.allocate<u64>(2 * LIMB_CHOICES * 3 * n);
 		for (i64 at = 0; at < 2 * LIMB_CHOICES; at += 1) {
 			for (i64 limb = 0; limb < 2 * n; limb += 1) {
@@ -123,13 +58,9 @@ class NistCurve {
 			base.copyRange((at * 3 + ((at & 15) == 0 ? 1 : 2)) * n, field.one, 0, n);
 		}
 		MemoryRange<u64> work = MemoryRange.allocate<u64>(CURVE_WORK_NUMBERS * n);
-		self.name = name;
-		self.bytes = bytes;
 		self.n = n;
-		self.algo = algo;
 		self.field = field;
-		self.order = MontgomeryContext(BigInt.fromHex(order));
-		self.b = field.toMont(BigInt.fromHex(b));
+		self.b = field.toMont(b);
 		self.base = base;
 		self.work = work;
 		self.t0 = work.slice(0, n);
@@ -140,21 +71,10 @@ class NistCurve {
 		self.t5 = work.slice(5 * n, n);
 	}
 
-	/// NIST P-256 (`secp256r1`), with SHA-256.
-	static NistCurve p256() {
-		return NistCurve("P-256", 32, HashAlgorithm.SHA256, "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff", "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551", "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b", p256Point);
-	}
-
-	/// NIST P-384 (`secp384r1`), with SHA-384.
-	static NistCurve p384() {
-		return NistCurve("P-384", 48, HashAlgorithm.SHA384, "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff", "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973", "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef", p384Point);
-	}
-
 	/// Wipes the working memory; every operation on a secret ends with it.
-	@noThrow private void wipeWork() {
+	@noThrow void wipeWork() {
 		ConstantTime.wipeU64(self.work);
 		self.field.wipeScratch();
-		self.order.wipeScratch();
 	}
 
 	/// `out = p + q` for any two points (algorithm 4); `out` is neither of them.
@@ -291,8 +211,8 @@ class NistCurve {
 	///
 	/// Four bits of `b` choose a multiple of `p` for every fourth doubling. Of `a`, whose bits lie evenly spread in two tables of sums, eight
 	/// are used at each of the last doublings, so that `a G` alone takes an eighth of them (the comb of Lim and Lee).
-	private void combineInto(MemoryRange<u64>? a, MemoryRange<u64>? b, CurvePoint? p, CurvePoint out) {
-		i64 bits = self.bytes * 8;
+	void combineInto(MemoryRange<u64>? a, MemoryRange<u64>? b, CurvePoint? p, CurvePoint out) {
+		i64 bits = self.n * LIMB_BITS;
 		i64 comb = bits >> 3;
 		MemoryRange<u64>? table = p == null ? null : self.multiples(p);
 		CurvePoint sum = CurvePoint(self.n);
@@ -329,14 +249,14 @@ class NistCurve {
 	}
 
 	/// Whether `p` is the point at infinity; only the answer is public.
-	private bool isInfinity(CurvePoint p) {
+	bool isInfinity(CurvePoint p) {
 		return Limbs.isZero(p.z) == 1;
 	}
 
 	/// Replaces `X` and `Y` with the plain affine coordinates of a point other than infinity.
-	private void makeAffine(CurvePoint p) {
+	void makeAffine(CurvePoint p) {
 		if (self.isInfinity(p)) {
-			throw InvalidKeyError(f"the {self.name} point at infinity has no affine coordinates");
+			throw InvalidKeyError("the point at infinity has no affine coordinates");
 		}
 		self.field.invertInto(p.z, p.z);
 		self.field.mulInto(p.x, p.z, p.x);
@@ -345,17 +265,9 @@ class NistCurve {
 		self.field.leaveInto(p.y, p.y);
 	}
 
-	/// The length of an encoded public key: `0x04 || X || Y`.
-	@inline private i64 publicKeyBytes { get => 1 + 2 * self.bytes; }
-
-	/// Decodes a SEC 1 uncompressed point, or null if the bytes aren't one: wrong length or form, a coordinate `>= p`, or off the curve.
-	private CurvePoint? decode(MemoryRange<u8> encoded) {
-		if (encoded.length != self.publicKeyBytes || encoded[0] != SEC1_UNCOMPRESSED) {
-			return null;
-		}
+	/// The point `(x, y)`, or null if a coordinate isn't below the prime or the point isn't on the curve.
+	CurvePoint? pointAt(MemoryRange<u64> x, MemoryRange<u64> y) {
 		MontgomeryContext f = self.field;
-		MemoryRange<u64> x = Limbs.fromBigEndian(encoded.slice(1, self.bytes), self.n);
-		MemoryRange<u64> y = Limbs.fromBigEndian(encoded.slice(1 + self.bytes, self.bytes), self.n);
 		if (Limbs.isLess(x, f.modulus) == 0 || Limbs.isLess(y, f.modulus) == 0) {
 			return null;
 		}
@@ -374,168 +286,5 @@ class NistCurve {
 		f.mulInto(right, p.x, right);
 		f.addInto(right, self.b, right);
 		return Limbs.isEqual(left, right) == 1 ? p : null;
-	}
-
-	/// Whether `publicKey` is the uncompressed encoding of a point on this curve.
-	bool isValidPublicKey(MemoryRange<u8> publicKey) {
-		return self.decode(publicKey) != null;
-	}
-
-	/// Reads a private key, which must be in `1 ..< order`.
-	private MemoryRange<u64> privateScalar(MemoryRange<u8> privateKey) {
-		if (privateKey.length != self.bytes) {
-			throw InvalidKeyError(f"a {self.name} private key must be {self.bytes} bytes");
-		}
-		MemoryRange<u64> d = Limbs.fromBigEndian(privateKey, self.n);
-		if (!Limbs.isScalar(d, self.order.modulus)) {
-			ConstantTime.wipeU64(d);
-			throw InvalidKeyError(f"a {self.name} private key must be at least 1 and less than the group order");
-		}
-		return d;
-	}
-
-	/// The public key of a private key.
-	MemoryRange<u8> publicKey(MemoryRange<u8> privateKey) {
-		MemoryRange<u64> d = self.privateScalar(privateKey);
-		CurvePoint p = CurvePoint(self.n);
-		try {
-			self.combineInto(d, null, null, p);
-			self.makeAffine(p);
-			MemoryRange<u8> out = MemoryRange.allocate<u8>(self.publicKeyBytes);
-			out[0] = SEC1_UNCOMPRESSED;
-			out.copyRange(1, Limbs.toBigEndian(p.x, self.bytes), 0, self.bytes);
-			out.copyRange(1 + self.bytes, Limbs.toBigEndian(p.y, self.bytes), 0, self.bytes);
-			return out;
-		} finally {
-			ConstantTime.wipeU64(d);
-			p.wipe();
-			self.wipeWork();
-		}
-	}
-
-	/// The ECDH shared secret: the X coordinate of `privateKey * peerPublicKey`.
-	MemoryRange<u8> sharedSecret(MemoryRange<u8> privateKey, MemoryRange<u8> peerPublicKey) {
-		CurvePoint? peer = self.decode(peerPublicKey);
-		if (peer == null) {
-			throw InvalidKeyError(f"a {self.name} public key must be the {self.publicKeyBytes}-byte uncompressed encoding of a point on the curve");
-		}
-		MemoryRange<u64> d = self.privateScalar(privateKey);
-		CurvePoint p = CurvePoint(self.n);
-		try {
-			self.combineInto(null, d, peer, p);
-			self.makeAffine(p);
-			return Limbs.toBigEndian(p.x, self.bytes);
-		} finally {
-			ConstantTime.wipeU64(d);
-			p.wipe();
-			self.wipeWork();
-		}
-	}
-
-	/// A fresh key pair, drawing random keys until one is in range.
-	KeyPair generateKeyPair() {
-		for (i64 attempt = 0; attempt < SCALAR_MAX_ATTEMPTS; attempt += 1) {
-			MemoryRange<u8> key = SystemRandom.bytes(self.bytes);
-			MemoryRange<u64> d = Limbs.fromBigEndian(key, self.n);
-			try {
-				if (Limbs.isScalar(d, self.order.modulus)) {
-					return KeyPair(self.publicKey(key), key);
-				}
-			} finally {
-				ConstantTime.wipe(key);
-				ConstantTime.wipeU64(d);
-			}
-		}
-		throw RandomSourceError(f"no random {self.name} key was in range");
-	}
-
-	/// Signs a hash as long as the curve's scalars, returning `r || s`. The nonce is the one of RFC 6979.
-	MemoryRange<u8> signHash(MemoryRange<u8> privateKey, MemoryRange<u8> hash) {
-		if (hash.length != self.bytes) {
-			throw InvalidArgumentError(f"an ECDSA {self.name} hash must be {self.bytes} bytes");
-		}
-		MontgomeryContext m = self.order;
-		// d, z, k, r and s modulo the order, in Montgomery form unless a line says otherwise.
-		MemoryRange<u64> numbers = MemoryRange.allocate<u64>(4 * self.n);
-		MemoryRange<u64> d = numbers.slice(0, self.n);
-		MemoryRange<u64> z = numbers.slice(self.n, self.n);
-		MemoryRange<u64> r = numbers.slice(2 * self.n, self.n);
-		MemoryRange<u64> s = numbers.slice(3 * self.n, self.n);
-		MemoryRange<u64> plainD = self.privateScalar(privateKey);
-		m.reduceInto(plainD, d);
-		ConstantTime.wipeU64(plainD);
-		m.reduceInto(Limbs.fromBigEndian(hash, self.n), z);
-		m.leaveInto(z, s);
-		DeterministicNonce nonces = DeterministicNonce(self.algo, privateKey, Limbs.toBigEndian(s, self.bytes));
-		try {
-			for (i64 attempt = 0; attempt < SCALAR_MAX_ATTEMPTS; attempt += 1) {
-				MemoryRange<u64> k = Limbs.fromBigEndian(nonces.next(), self.n);
-				CurvePoint p = CurvePoint(self.n);
-				try {
-					if (Limbs.isScalar(k, m.modulus)) {
-						self.combineInto(k, null, null, p);
-						self.makeAffine(p);
-						m.reduceInto(p.x, r);
-						// s = (z + r d) / k
-						m.mulInto(r, d, s);
-						m.addInto(s, z, s);
-						m.reduceInto(k, k);
-						m.invertInto(k, k);
-						m.mulInto(s, k, s);
-						m.leaveInto(r, r);
-						m.leaveInto(s, s);
-						if (Limbs.isZero(r) == 0 && Limbs.isZero(s) == 0) {
-							MemoryRange<u8> signature = MemoryRange.allocate<u8>(2 * self.bytes);
-							signature.copyRange(0, Limbs.toBigEndian(r, self.bytes), 0, self.bytes);
-							signature.copyRange(self.bytes, Limbs.toBigEndian(s, self.bytes), 0, self.bytes);
-							return signature;
-						}
-					}
-				} finally {
-					ConstantTime.wipeU64(k);
-					p.wipe();
-				}
-				nonces.reject();
-			}
-			throw CryptoError(f"RFC 6979 gave no usable {self.name} nonce");
-		} finally {
-			nonces.wipe();
-			ConstantTime.wipeU64(numbers);
-			self.wipeWork();
-		}
-	}
-
-	/// Whether `signature`, as `r || s`, is valid for a digest of any length; one longer than a scalar counts by its leftmost bytes.
-	bool verifyDigest(MemoryRange<u8> publicKey, MemoryRange<u8> digest, MemoryRange<u8> signature) {
-		if (digest.length == 0 || signature.length != 2 * self.bytes) {
-			return false;
-		}
-		CurvePoint? key = self.decode(publicKey);
-		if (key == null) {
-			return false;
-		}
-		MontgomeryContext m = self.order;
-		MemoryRange<u64> r = Limbs.fromBigEndian(signature.slice(0, self.bytes), self.n);
-		MemoryRange<u64> s = Limbs.fromBigEndian(signature.slice(self.bytes, self.bytes), self.n);
-		if (!Limbs.isScalar(r, m.modulus) || !Limbs.isScalar(s, m.modulus)) {
-			return false;
-		}
-		// u1 = z / s and u2 = r / s; dividing in Montgomery form by a number that has left it leaves plain numbers.
-		MemoryRange<u64> inverse = MemoryRange.allocate<u64>(self.n);
-		m.reduceInto(s, inverse);
-		m.invertInto(inverse, inverse);
-		MemoryRange<u64> u1 = Limbs.fromBigEndian(digest.slice(0, Math.min(digest.length, self.bytes)), self.n);
-		MemoryRange<u64> u2 = MemoryRange.allocate<u64>(self.n);
-		m.mulInto(u1, inverse, u1);
-		m.mulInto(r, inverse, u2);
-		CurvePoint p = CurvePoint(self.n);
-		self.combineInto(u1, u2, key, p);
-		if (self.isInfinity(p)) {
-			return false;
-		}
-		self.makeAffine(p);
-		m.reduceInto(p.x, u1);
-		m.leaveInto(u1, u1);
-		return Limbs.isEqual(u1, r) == 1;
 	}
 }

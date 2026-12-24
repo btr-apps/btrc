@@ -80,17 +80,17 @@ def x25519(k: int, u: int) -> int:
 
 
 PROGRAM = """import Library.Core.Bytes.Hex;
-import Library.Crypto.{BigInt, Errors, P256, P384, X25519};
+import Library.Crypto.{BigInt, Errors, NistCurve, X25519};
 
 string answer(string what, string a, string b, string c) {
 	switch (what.length == 0 ? 0 : i64(what.toBytes()[0])) {
 		case 107: // k: the public key of a
-			return Hex.encode(b == "p256" ? P256.publicKey(Hex.decode(a)) : P384.publicKey(Hex.decode(a)));
+			return Hex.encode(b == "p256" ? NistCurve.p256().publicKey(Hex.decode(a)) : NistCurve.p384().publicKey(Hex.decode(a)));
 		case 115: // s: the shared secret of a and the point c
-			return Hex.encode(b == "p256" ? P256.sharedSecret(Hex.decode(a), Hex.decode(c)) : P384.sharedSecret(Hex.decode(a), Hex.decode(c)));
+			return Hex.encode(b == "p256" ? NistCurve.p256().sharedSecret(Hex.decode(a), Hex.decode(c)) : NistCurve.p384().sharedSecret(Hex.decode(a), Hex.decode(c)));
 		case 118: // v: whether c is a signature of the digest b under the key a
 			MemoryRange<u8> key = Hex.decode(a);
-			bool good = key.length == 65 ? P256.verifyDigest(key, Hex.decode(b), Hex.decode(c)) : P384.verifyDigest(key, Hex.decode(b), Hex.decode(c));
+			bool good = key.length == 65 ? NistCurve.p256().verifyDigest(key, Hex.decode(b), Hex.decode(c)) : NistCurve.p384().verifyDigest(key, Hex.decode(b), Hex.decode(c));
 			return f"{good}";
 		case 120: // x: X25519
 			return Hex.encode(X25519.scalarMult(Hex.decode(a), Hex.decode(b)));

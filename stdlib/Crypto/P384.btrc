@@ -2,7 +2,7 @@
 
 import Library.Crypto.KeyPair;
 import Library.Crypto.SHA512;
-import Library.Crypto.ShortWeierstrass;
+import Library.Crypto.NistCurve;
 
 const i64 P384_HASH_BYTES = 48;
 

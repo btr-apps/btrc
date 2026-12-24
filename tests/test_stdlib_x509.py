@@ -312,7 +312,7 @@ class TestStdlibX509AndCrypto(unittest.TestCase):
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             """
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{AESGCM, Asn1, BigInt, ChaCha20, ConstantTime, ECDH, Errors, HKDF, HMAC, KeyPair, P384, RSA, SHA512, X509Key};
+import Library.Crypto.{AESGCM, Asn1, BigInt, ChaCha20, ConstantTime, ECDH, Errors, HKDF, HMAC, KeyPair, NistCurve, RSA, SHA512, X509Key};
 import Library.Net.{TlsKeySchedule, TlsWireTable};
 import Library.System.File;
 
@@ -337,24 +337,24 @@ void main() {
 	Console.print(hkdfBoundsOk);
 
 	// 3. NIST P-384 ECDH + RFC 6979 ECDSA + DER P-384 sig round-trip + off-curve rejection
-	KeyPair a = P384.generateKeyPair();
-	KeyPair b = P384.generateKeyPair();
+	KeyPair a = NistCurve.p384().generateKeyPair();
+	KeyPair b = NistCurve.p384().generateKeyPair();
 	MemoryRange<u8> s1 = ECDH.sharedSecret(NamedCurve.P384, a.secretKey, b.publicKey);
 	MemoryRange<u8> s2 = ECDH.sharedSecret(NamedCurve.P384, b.secretKey, a.publicKey);
 	bool ecdh384Ok = s1.length == 48 && ConstantTime.equals(s1, s2) && namedCurveOid(NamedCurve.P384) == "1.3.132.0.34";
-	MemoryRange<u8> sig1 = P384.sign(a.secretKey, "p384-message".toBytes());
-	MemoryRange<u8> sig2 = P384.sign(a.secretKey, "p384-message".toBytes());
+	MemoryRange<u8> sig1 = NistCurve.p384().sign(a.secretKey, "p384-message".toBytes());
+	MemoryRange<u8> sig2 = NistCurve.p384().sign(a.secretKey, "p384-message".toBytes());
 	MemoryRange<u8> der384 = Asn1.encodeEcdsaP384Signature(sig1);
 	bool ecdsa384Ok = sig1.length == 96 && ConstantTime.equals(sig1, sig2)
 		&& ConstantTime.equals(Asn1.decodeEcdsaP384Signature(der384), sig1)
-		&& P384.verify(a.publicKey, "p384-message".toBytes(), sig1)
-		&& !P384.verify(a.publicKey, "tampered".toBytes(), sig1);
+		&& NistCurve.p384().verify(a.publicKey, "p384-message".toBytes(), sig1)
+		&& !NistCurve.p384().verify(a.publicKey, "tampered".toBytes(), sig1);
 	MemoryRange<u8> badPt = MemoryRange.allocate<u8>(97);
 	badPt[0] = 0x04;
 	badPt[96] = 1;
 	bool offCurveRejected = false;
 	try {
-		P384.sharedSecret(a.secretKey, badPt);
+		NistCurve.p384().sharedSecret(a.secretKey, badPt);
 	} catch (InvalidKeyError e) {
 		offCurveRejected = true;
 	}

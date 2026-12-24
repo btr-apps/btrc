@@ -20,7 +20,7 @@ from test_stdlib_crypto_scripting import _SharedStoreTestCase
 
 # One operation on a secret, named by the first argument; the secrets are the arguments after it.
 SECRET_OPERATIONS = """import Library.Core.Bytes.Hex;
-import Library.Crypto.{AESGCM, BigInt, ChaCha20, Digest, Ed25519, Errors, HKDF, HMAC, P256, P384, RSA, SecretStream, X25519, X509Key};
+import Library.Crypto.{AESGCM, BigInt, ChaCha20, Digest, Ed25519, Errors, HKDF, HMAC, NistCurve, RSA, SecretStream, X25519, X509Key};
 
 /// Around the blocks of the ciphers and hashes, and more than one batch of blocks.
 Vector<i64> lengths() {
@@ -79,22 +79,22 @@ MemoryRange<u8> run(string operation) {
 		return Ed25519.sign(secret(2), message);
 	}
 	if (operation == "p256-key") {
-		return P256.publicKey(secret(2));
+		return NistCurve.p256().publicKey(secret(2));
 	}
 	if (operation == "p256-ecdh") {
-		return P256.sharedSecret(secret(2), secret(3));
+		return NistCurve.p256().sharedSecret(secret(2), secret(3));
 	}
 	if (operation == "p256-sign") {
-		return P256.signHash(secret(2), digest.slice(0, 32));
+		return NistCurve.p256().signHash(secret(2), digest.slice(0, 32));
 	}
 	if (operation == "p384-key") {
-		return P384.publicKey(secret(2));
+		return NistCurve.p384().publicKey(secret(2));
 	}
 	if (operation == "p384-ecdh") {
-		return P384.sharedSecret(secret(2), secret(3));
+		return NistCurve.p384().sharedSecret(secret(2), secret(3));
 	}
 	if (operation == "p384-sign") {
-		return P384.signHash(secret(2), digest);
+		return NistCurve.p384().signHash(secret(2), digest);
 	}
 	if (operation == "aes" || operation == "chacha" || operation == "stream") {
 		for length in lengths() {

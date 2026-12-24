@@ -291,11 +291,11 @@ void main() {{
         calls = "\n".join([f'\tConsole.print(refuses("{ECDH_I}", "{point}"));' for point in invalid]
                           + [f'\tConsole.print(refuses("{key}", "{ECDH_GR}"));' for key in ("00" * 32, order, "ff" * 32, ECDH_I[2:])])
         lines = self._run(CRYPTO, f"""import Library.Core.Bytes.Hex;
-import Library.Crypto.{{Errors, P256}};
+import Library.Crypto.{{Errors, NistCurve}};
 
 bool refuses(string key, string point) {{
 	try {{
-		P256.sharedSecret(Hex.decode(key), Hex.decode(point));
+		NistCurve.p256().sharedSecret(Hex.decode(key), Hex.decode(point));
 	}} catch (InvalidKeyError e) {{
 		return true;
 	}}
@@ -303,10 +303,10 @@ bool refuses(string key, string point) {{
 }}
 
 void main() {{
-	Console.print(Hex.encode(P256.publicKey(Hex.decode("{ECDH_I}"))));
-	Console.print(Hex.encode(P256.publicKey(Hex.decode("{ECDH_R}"))));
-	Console.print(Hex.encode(P256.sharedSecret(Hex.decode("{ECDH_I}"), Hex.decode("{ECDH_GR}"))));
-	Console.print(Hex.encode(P256.sharedSecret(Hex.decode("{ECDH_R}"), Hex.decode("{ECDH_GI}"))));
+	Console.print(Hex.encode(NistCurve.p256().publicKey(Hex.decode("{ECDH_I}"))));
+	Console.print(Hex.encode(NistCurve.p256().publicKey(Hex.decode("{ECDH_R}"))));
+	Console.print(Hex.encode(NistCurve.p256().sharedSecret(Hex.decode("{ECDH_I}"), Hex.decode("{ECDH_GR}"))));
+	Console.print(Hex.encode(NistCurve.p256().sharedSecret(Hex.decode("{ECDH_R}"), Hex.decode("{ECDH_GI}"))));
 {calls}
 }}
 """)
@@ -776,7 +776,7 @@ class TestSecureChannel(_SharedStoreTestCase):
 class TestInternalArithmetic(_SharedStoreTestCase):
     def test_no_other_package_can_use_it(self) -> None:
         # Calling a constructor shows that the class is still there: a name that doesn't exist gives E0101, and as a type both give E0102.
-        for module, name, arguments, code in (("ShortWeierstrass", "NistCurve", "", "E0115"), ("ShortWeierstrass", "CurvePoint", "8", "E0115"),
+        for module, name, arguments, code in (("NistCurve", "NistCurve", "", "E0115"), ("ShortWeierstrass", "ShortWeierstrass", "", "E0115"), ("ShortWeierstrass", "CurvePoint", "8", "E0115"),
                                               ("Edwards25519", "EdPoint", "", "E0115"), ("Field25519", "Field25519Memory", "1", "E0115"),
                                               ("Limbs", "Limbs", "", "E0115"), ("Limbs", "Missing", "", "E0101")):
             found = self._build_diagnostics(CRYPTO, f"import Library.Crypto.{module};\nvoid main() {{ {name}({arguments}); }}\n")

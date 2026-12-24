@@ -7,8 +7,7 @@ import Library.Crypto.Digest;
 import Library.Crypto.Ed25519;
 import Library.Crypto.Errors;
 import Library.Crypto.KeyPair;
-import Library.Crypto.P256;
-import Library.Crypto.P384;
+import Library.Crypto.NistCurve;
 import Library.Crypto.RSA;
 import Library.Crypto.X509Oids;
 
@@ -32,6 +31,20 @@ const i64 SEC1_EC_MIN_FIELDS = 2;
 
 /// Public key algorithm kinds supported for X.509 certificates and TLS 1.3 `CertificateVerify`.
 public enum X509PublicKeyKind { Rsa, EcdsaP256, EcdsaP384, Ed25519 }
+
+/// The curve of an ECDSA key, or null for a key of another kind.
+NistCurve? curveOf(X509PublicKeyKind kind) {
+	switch (kind) {
+		case X509PublicKeyKind.EcdsaP256:
+			return NistCurve.p256();
+		case X509PublicKeyKind.EcdsaP384:
+			return NistCurve.p384();
+		case X509PublicKeyKind.Rsa:
+			return null;
+		case X509PublicKeyKind.Ed25519:
+			return null;
+	}
+}
 
 /// Signature algorithms supported for X.509 certificate verification and TLS 1.3 `CertificateVerify`.
 /// `UnsupportedLegacy` is accepted ONLY when parsing self-signed trust anchors and NEVER passes `verifySignature`.
@@ -255,13 +268,13 @@ public X509PublicKey parseX509Spki(Asn1Element spki) {
 		}
 		string curveOid = algParts[1].asOidString();
 		if (curveOid == oidPrime256v1()) {
-			if (!P256.isValidPublicKey(pubBits)) {
+			if (!NistCurve.p256().isValidPublicKey(pubBits)) {
 				throw FormatError("P-256 SPKI must be a valid on-curve 65-byte uncompressed SEC1 point");
 			}
 			return X509PublicKey(X509PublicKeyKind.EcdsaP256, null, pubBits, false);
 		}
 		if (curveOid == oidSecp384r1()) {
-			if (!P384.isValidPublicKey(pubBits)) {
+			if (!NistCurve.p384().isValidPublicKey(pubBits)) {
 				throw FormatError("P-384 SPKI must be a valid on-curve 97-byte uncompressed SEC1 point");
 			}
 			return X509PublicKey(X509PublicKeyKind.EcdsaP384, null, pubBits, false);
@@ -380,21 +393,11 @@ public class X509PublicKey {
 	}
 
 	private bool verifyEcdsa(HashAlgorithm hashAlgo, MemoryRange<u8> message, MemoryRange<u8> derSig, bool strictCurveHash) {
-		if (self.kind == X509PublicKeyKind.EcdsaP256) {
-			if (strictCurveHash && hashAlgo != HashAlgorithm.SHA256) {
-				return false;
-			}
-			MemoryRange<u8> rawSig = Asn1.decodeEcdsaP256Signature(derSig);
-			return P256.verifyDigest(self.rawBytes, hashWith(hashAlgo, message), rawSig);
+		NistCurve? curve = curveOf(self.kind);
+		if (curve == null || (strictCurveHash && hashAlgo != curve.hashAlgorithm)) {
+			return false;
 		}
-		if (self.kind == X509PublicKeyKind.EcdsaP384) {
-			if (strictCurveHash && hashAlgo != HashAlgorithm.SHA384) {
-				return false;
-			}
-			MemoryRange<u8> rawSig = Asn1.decodeEcdsaP384Signature(derSig);
-			return P384.verifyDigest(self.rawBytes, hashWith(hashAlgo, message), rawSig);
-		}
-		return false;
+		return curve.verifyDigest(self.rawBytes, hashWith(hashAlgo, message), Asn1.decodeEcdsaSignature(derSig, curve.bytes));
 	}
 }
 
@@ -635,9 +638,9 @@ public class X509PrivateKey {
 				RSAPublicKey? theirs = publicKey.rsaKey;
 				return mine != null && theirs != null && mine.n == theirs.n && mine.e == theirs.e;
 			case X509PublicKeyKind.EcdsaP256:
-				return ConstantTime.equals(P256.publicKey(self.rawSecret), publicKey.rawBytes);
+				return ConstantTime.equals(NistCurve.p256().publicKey(self.rawSecret), publicKey.rawBytes);
 			case X509PublicKeyKind.EcdsaP384:
-				return ConstantTime.equals(P384.publicKey(self.rawSecret), publicKey.rawBytes);
+				return ConstantTime.equals(NistCurve.p384().publicKey(self.rawSecret), publicKey.rawBytes);
 			case X509PublicKeyKind.Ed25519:
 				return ConstantTime.equals(self.rawSecret.sliceFrom(X509_ED25519_KEY_BYTES), publicKey.rawBytes);
 		}
@@ -650,12 +653,12 @@ public class X509PrivateKey {
 				if (self.kind != X509PublicKeyKind.EcdsaP256) {
 					throw InvalidKeyError("ECDSA P-256 SHA-256 signature requires an ECDSA P-256 private key");
 				}
-				return Asn1.encodeEcdsaP256Signature(P256.sign(self.rawSecret, message));
+				return Asn1.encodeEcdsaP256Signature(NistCurve.p256().sign(self.rawSecret, message));
 			case X509SignatureAlgorithm.EcdsaSha384:
 				if (self.kind != X509PublicKeyKind.EcdsaP384) {
 					throw InvalidKeyError("ECDSA P-384 SHA-384 signature requires an ECDSA P-384 private key");
 				}
-				return Asn1.encodeEcdsaP384Signature(P384.sign(self.rawSecret, message));
+				return Asn1.encodeEcdsaP384Signature(NistCurve.p384().sign(self.rawSecret, message));
 			case X509SignatureAlgorithm.Ed25519:
 				if (self.kind != X509PublicKeyKind.Ed25519) {
 					throw InvalidKeyError("Ed25519 signature requires an Ed25519 private key");

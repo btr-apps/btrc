@@ -9,8 +9,7 @@ import Library.Crypto.Errors;
 import Library.Crypto.HKDF;
 import Library.Crypto.HMAC;
 import Library.Crypto.KeyPair;
-import Library.Crypto.P256;
-import Library.Crypto.P384;
+import Library.Crypto.NistCurve;
 import Library.Crypto.X25519;
 import Library.Crypto.X509;
 import Library.Crypto.X509Chain;
@@ -225,12 +224,15 @@ public interface ITlsKeyExchange {
 /// Ephemeral ECDHE key exchange (`X25519`, `secp256r1`, `secp384r1`) with deterministic secret wiping (`@closes`).
 public class EcdheKeyExchange implements ITlsKeyExchange {
 	private TlsNamedGroup grp;
+	/// Null for X25519.
+	private NistCurve? curve;
 	private KeyPair kp;
 	private bool closed = false;
 
-	EcdheKeyExchange(TlsNamedGroup grp, KeyPair kp) {
+	private EcdheKeyExchange(TlsNamedGroup grp, NistCurve? curve) {
 		self.grp = grp;
-		self.kp = kp;
+		self.curve = curve;
+		self.kp = curve == null ? X25519.generateKeyPair() : curve.generateKeyPair();
 	}
 
 	~EcdheKeyExchange() {
@@ -248,11 +250,11 @@ public class EcdheKeyExchange implements ITlsKeyExchange {
 	public static EcdheKeyExchange generate(TlsNamedGroup group) {
 		switch (group) {
 			case TlsNamedGroup.X25519:
-				return EcdheKeyExchange(group, X25519.generateKeyPair());
+				return EcdheKeyExchange(group, null);
 			case TlsNamedGroup.Secp256r1:
-				return EcdheKeyExchange(group, P256.generateKeyPair());
+				return EcdheKeyExchange(group, NistCurve.p256());
 			case TlsNamedGroup.Secp384r1:
-				return EcdheKeyExchange(group, P384.generateKeyPair());
+				return EcdheKeyExchange(group, NistCurve.p384());
 		}
 	}
 
@@ -274,14 +276,8 @@ public class EcdheKeyExchange implements ITlsKeyExchange {
 		}
 		MemoryRange<u8> sk = self.kp.secretKey;
 		try {
-			switch (self.grp) {
-				case TlsNamedGroup.X25519:
-					return X25519.scalarMult(sk, peerShare);
-				case TlsNamedGroup.Secp256r1:
-					return P256.sharedSecret(sk, peerShare);
-				case TlsNamedGroup.Secp384r1:
-					return P384.sharedSecret(sk, peerShare);
-			}
+			NistCurve? curve = self.curve;
+			return curve == null ? X25519.scalarMult(sk, peerShare) : curve.sharedSecret(sk, peerShare);
 		} catch (InvalidKeyError e) {
 			throw TlsError(f"invalid peer ECDHE key_share: {e.message()}", TlsAlertDescription.IllegalParameter);
 		} finally {

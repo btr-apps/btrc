@@ -1,11 +1,10 @@
 //! ECDH: key agreement on a curve that is chosen while the program runs.
 
 import Library.Crypto.Errors;
-import Library.Crypto.P256;
-import Library.Crypto.P384;
+import Library.Crypto.NistCurve;
 import Library.Crypto.X25519;
 
-/// Elliptic-curve Diffie-Hellman key agreement. A program that knows its curve calls `X25519`, `P256` or `P384` itself.
+/// Elliptic-curve Diffie-Hellman key agreement. A program that knows its curve uses `X25519` or `NistCurve` itself.
 public class ECDH {
 	/// Computes the shared secret of `privateKey` and `peerPublicKey` on `curve`, which must be one for key agreement.
 	public static MemoryRange<u8> sharedSecret(NamedCurve curve, MemoryRange<u8> privateKey, MemoryRange<u8> peerPublicKey) {
@@ -13,9 +12,9 @@ public class ECDH {
 			case NamedCurve.X25519:
 				return X25519.scalarMult(privateKey, peerPublicKey);
 			case NamedCurve.P256:
-				return P256.sharedSecret(privateKey, peerPublicKey);
+				return NistCurve.p256().sharedSecret(privateKey, peerPublicKey);
 			case NamedCurve.P384:
-				return P384.sharedSecret(privateKey, peerPublicKey);
+				return NistCurve.p384().sharedSecret(privateKey, peerPublicKey);
 			case NamedCurve.Ed25519:
 				throw InvalidKeyError("Ed25519 is a signature curve; use X25519 for ECDH");
 		}

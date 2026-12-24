@@ -8,7 +8,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import random
-import re
 import shutil
 import socket
 import ssl
@@ -81,7 +80,7 @@ GCM_NONCES = [
 ]
 
 PROGRAM = """import Library.Core.Bytes.{CodecOps, Hex};
-import Library.Crypto.{AESGCM, Asn1, ChaCha20, ConstantTime, Digest, Errors, HKDF, HMAC, P256, P384, X25519};
+import Library.Crypto.{AESGCM, Asn1, ChaCha20, ConstantTime, Digest, Errors, HKDF, HMAC, KeyPair, NistCurve, X25519};
 import Library.System.{Error, Terminal};
 
 MemoryRange<u8> bytes(i64 index) {
@@ -145,22 +144,45 @@ void digest(HashAlgorithm algo, MemoryRange<u8> key, MemoryRange<u8> text) {
 	}
 }
 
+/// Uses every operation of one kept curve twice, and says what each gave.
+void useAll(NistCurve curve, MemoryRange<u8> text) {
+	MemoryRange<u8> hash = hashWith(curve.hashAlgorithm, text);
+	for (i64 round = 0; round < 2; round += 1) {
+		KeyPair a = curve.generateKeyPair();
+		KeyPair b = curve.generateKeyPair();
+		MemoryRange<u8> shared = curve.sharedSecret(a.secretKey, b.publicKey);
+		MemoryRange<u8> signature = curve.sign(a.secretKey, text);
+		MemoryRange<u8> longer = MemoryRange.allocate<u8>(hash.length + 1);
+		longer.copyRange(0, hash, 0, hash.length);
+		Console.print(string.join([
+			f"{curve.bytes} {hash.length} {a.publicKey.length} {a.secretKey.length} {shared.length} {signature.length}",
+			f"{curve.isValidPublicKey(a.publicKey)} {ConstantTime.equals(curve.publicKey(a.secretKey), a.publicKey)}",
+			f"{ConstantTime.equals(curve.sharedSecret(b.secretKey, a.publicKey), shared)} {ConstantTime.equals(curve.signHash(a.secretKey, hash), signature)}",
+			f"{curve.verify(a.publicKey, text, signature)} {curve.verifyHash(a.publicKey, hash, signature)} {curve.verifyDigest(a.publicKey, longer, signature)}",
+			f"{curve.verify(b.publicKey, text, signature)} {curve.verifyHash(a.publicKey, longer, signature)}"
+		], " "));
+	}
+}
+
 void run(string what) {
-	if (what == "p384-key") {
-		Console.print(Hex.encode(P384.publicKey(bytes(2))));
+	if (what == "curves") {
+		useAll(NistCurve.p256(), Runtime.arg(2).toBytes());
+		useAll(NistCurve.p384(), Runtime.arg(2).toBytes());
+	} else if (what == "p384-key") {
+		Console.print(Hex.encode(NistCurve.p384().publicKey(bytes(2))));
 	} else if (what == "p384-shared") {
-		Console.print(Hex.encode(P384.sharedSecret(bytes(2), bytes(3))));
+		Console.print(Hex.encode(NistCurve.p384().sharedSecret(bytes(2), bytes(3))));
 	} else if (what == "p384-sign") {
-		Console.print(Hex.encode(P384.sign(bytes(2), Runtime.arg(3).toBytes())));
+		Console.print(Hex.encode(NistCurve.p384().sign(bytes(2), Runtime.arg(3).toBytes())));
 	} else if (what == "p256-sign") {
-		Console.print(Hex.encode(P256.sign(bytes(2), Runtime.arg(3).toBytes())));
+		Console.print(Hex.encode(NistCurve.p256().sign(bytes(2), Runtime.arg(3).toBytes())));
 	} else if (what == "p384-verify") {
 		for (i64 i = 4; i < Runtime.args().length; i += 1) {
-			Console.print(P384.verify(bytes(2), Runtime.arg(3).toBytes(), bytes(i)));
+			Console.print(NistCurve.p384().verify(bytes(2), Runtime.arg(3).toBytes(), bytes(i)));
 		}
 	} else if (what == "p256-verify") {
 		for (i64 i = 4; i < Runtime.args().length; i += 1) {
-			Console.print(P256.verify(bytes(2), Runtime.arg(3).toBytes(), bytes(i)));
+			Console.print(NistCurve.p256().verify(bytes(2), Runtime.arg(3).toBytes(), bytes(i)));
 		}
 	} else if (what == "x25519-rounds") {
 		MemoryRange<u8> k = MemoryRange.allocate<u8>(32);
@@ -214,7 +236,7 @@ void main() {
 """
 
 # Runs with a copy of `Library.Crypto` whose source of random numbers always fails.
-BROKEN_SOURCE = """import Library.Crypto.{BigInt, Ed25519, Errors, P256, P384, RSA, SecretStream, SystemRandom, X25519};
+BROKEN_SOURCE = """import Library.Crypto.{BigInt, Ed25519, Errors, NistCurve, RSA, SecretStream, SystemRandom, X25519};
 import Library.Net.{IpAddr, Socket, Tcp, Tls, TlsConfig, TlsServer};
 import Library.System.{Error, File};
 
@@ -227,9 +249,9 @@ string make(string what) {
 		} else if (what == "X25519") {
 			X25519.generateKeyPair();
 		} else if (what == "P-256") {
-			P256.generateKeyPair();
+			NistCurve.p256().generateKeyPair();
 		} else if (what == "P-384") {
-			P384.generateKeyPair();
+			NistCurve.p384().generateKeyPair();
 		} else if (what == "Ed25519") {
 			Ed25519.generateKeyPair();
 		} else if (what == "SecretStream") {
@@ -429,9 +451,9 @@ class TestKnownAnswers(LimitsTestCase):
         self.assertEqual(self.lines("der", good, *(value.replace(" ", "") for value in bad.values())), [r + s] + ["refused"] * len(bad))
 
     def test_p256_and_p384_have_the_same_operations(self) -> None:
-        operations = [re.findall(r"public static (.*) \{", (ROOT / f"stdlib/Crypto/{name}.btrc").read_text()) for name in ("P256", "P384")]
-        self.assertEqual(*operations)
-        self.assertGreaterEqual(len(operations[0]), 9)
+        # Of a digest that is longer than a scalar only the leftmost bytes count, but a hash has to have the length of its algorithm.
+        answers = "true true true true true true true false false"
+        self.assertEqual(self.lines("curves", "text"), [f"32 32 65 32 32 64 {answers}"] * 2 + [f"48 48 97 48 48 96 {answers}"] * 2)
 
     def test_x25519_rounds_of_rfc7748(self) -> None:
         for rounds, answer in X25519_ROUNDS.items():
