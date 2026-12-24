@@ -435,6 +435,131 @@ void main() {
                                  "true true true", "no audio here"])
 
 
+# A backend that counts how often it lists its devices, and can fail to.
+COUNTING = """
+class Counting implements IAudioDeviceBackend {
+	public VirtualAudioBackend devicesOf = VirtualAudioBackend.simple(48000.0, 128, 0, 2);
+	public i64 listings = 0;
+	public i64 failures = 0;
+
+	@realtime public AudioBackendKind kind { get => AudioBackendKind.Virtual; }
+	public string name { get => "Counting"; }
+
+	public Vector<AudioDevice> devices() {
+		self.listings += 1;
+		if (self.failures > 0) {
+			self.failures -= 1;
+			throw StateError("a device went away while it was listed");
+		}
+		return self.devicesOf.devices();
+	}
+
+	public i64 deviceVersion() {
+		return self.devicesOf.deviceVersion();
+	}
+
+	public bool runsTogether(AudioDevice output, AudioDevice input, f64 sampleRate) {
+		return self.devicesOf.runsTogether(output, input, sampleRate);
+	}
+
+	public DeviceStream open(DeviceRequest request) {
+		return self.devicesOf.open(request);
+	}
+}
+"""
+
+
+class UpdateTests(Program):
+    # Today the rate and the block become the new device's, and `conversions` stays empty: "true 44100 1024 1000".
+    @unittest.expectedFailure
+    def test_a_stream_keeps_its_rate_and_its_longest_block_when_it_moves(self):
+        lines = self.run_lines("""import Library.Audio.DSP.SignalGraph;
+
+void main() {
+	VirtualAudioBackend backend = VirtualAudioBackend.simple(48000.0, 128, 0, 2);
+	backend.plugIn(VirtualAudioBackend.device("headphones", 44100.0, 1024, 0, 2));
+	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+	SignalGraph graph = SignalGraph(48000.0);
+	graph.connect(graph.addSineOsc(1000.0, 0.5), graph.addOutput());
+	graph.prepare(128);
+	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint()), StereoOutput(graph));
+	try {
+		stream.start();
+		backend.run(0.1);
+		Console.print(f"{stream.sampleRate} {stream.bufferFrames} {stream.conversions.length}");
+		backend.setDefault("headphones", false);
+		bool changed = host.update();
+		i64 before = backend.played("headphones", 0).length;
+		backend.run(1.1);
+		Vector<f32> heard = backend.played("headphones", 0);
+		i64 waves = 0;
+		// The virtual device plays at the rate of its stream, as if the system converted it.
+		for (i64 i = heard.length - 48000; i < heard.length; i += 1) {
+			waves += heard[i - 1] < 0.0 && heard[i] >= 0.0 ? 1 : 0;
+		}
+		Console.print(f"{changed} {stream.sampleRate} {stream.bufferFrames} {waves}");
+		for note in stream.conversions { Console.print(note); }
+	} finally {
+		stream.close();
+	}
+}
+""")
+        self.assertEqual(lines, ["48000 128 0", "true 48000 128 1000", "the output runs at 44100 Hz and is converted from 48000 Hz"])
+
+    # Today the second update says that nothing changed, and the stream stays on the old device.
+    @unittest.expectedFailure
+    def test_a_change_is_not_lost_when_the_devices_cannot_be_listed(self):
+        lines = self.run_lines(THROUGH + COUNTING + """
+void main() {
+	Counting backend = Counting();
+	backend.devicesOf.plugIn(VirtualAudioBackend.device("headphones", 48000.0, 128, 0, 2));
+	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint()), Through());
+	try {
+		backend.devicesOf.setDefault("headphones", false);
+		backend.failures = 1;
+		try { host.update(); } catch (StateError e) { Console.print(e.message()); }
+		bool changed = host.update();
+		AudioDevice? now = stream.output;
+		Console.print(f"{changed} {now == null ? "none" : now.id} {host.update()}");
+	} finally {
+		stream.close();
+	}
+}
+""")
+        self.assertEqual(lines, ["a device went away while it was listed", "true headphones false"])
+
+    # Today each of the 1000 updates lists the devices: "1000".
+    @unittest.expectedFailure
+    def test_a_failed_stream_does_not_list_the_devices_at_each_update(self):
+        lines = self.run_lines(THROUGH + COUNTING + """
+void main() {
+	Counting backend = Counting();
+	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint("virtual")), Through());
+	try {
+		AudioDevice device = backend.devices()[0];
+		backend.devicesOf.unplug("virtual");
+		host.update();
+		backend.listings = 0;
+		i64 start = Clock.monotonicMillis();
+		for (i64 i = 0; i < 1000; i += 1) { host.update(); }
+		Clock.sleepMillis(1200);
+		host.update();
+		i64 tries = backend.listings;
+		// A new pause starts after 250 ms, 500 ms, 1 s and so on.
+		i64 most = 2 + (Clock.monotonicMillis() - start) / 250;
+		Console.print(f"{tries > 0} {tries <= most}");
+		backend.devicesOf.plugIn(device);
+		Console.print(f"{host.update()} {backend.listings - tries} {stream.state == AudioStreamState.Stopped}");
+	} finally {
+		stream.close();
+	}
+}
+""")
+        self.assertEqual(lines, ["true true", "true 1 true"])
+
+
 class ResamplerTests(Program):
     def test_the_resampler_is_as_quiet_and_as_quick_as_it_says(self):
         lines = self.run_lines(NOISE + """
