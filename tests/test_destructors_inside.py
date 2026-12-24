@@ -399,6 +399,102 @@ void main() {
 }
 """)
 
+    # An older call gives back a slot that a newer one took, and goes on to bind items outside the window.
+    @unittest.expectedFailure
+    def test_a_recycler_that_scrolls_while_it_binds(self):
+        self.none_wrong("UI", "UI.Virtual.ViewportRecycler UI.Virtual.VirtualIndex", """
+bool shows(ViewportRecycler<string> recycler, i64 first) {
+	for (i64 item = first; item < first + 4; item += 1) {
+		if (recycler.residentOf(item) != f"{item}") { return false; }
+	}
+	return recycler.visibleFirst == first && recycler.visibleEnd == first + 4 && recycler.activeSlots == 4;
+}
+/// Shows items 0 to 3. Binding item 2 shows four items from `first` on, or none for -1, and then fails if `throws` is true.
+bool isRight(i64 slots, i64 first, bool throws) {
+	VirtualIndex index = VirtualIndex.uniform(1000, 10.0);
+	ViewportRecycler<string> recycler = ViewportRecycler<string>(slots, 0);
+	bool hasFailed = false;
+	try {
+		recycler.updateViewport(index, 0.0, 40.0, (item) => {
+			if (item == 2) {
+				if (first < 0) { recycler.clear(); } else { recycler.updateViewport(index, f64(first) * 10.0, 40.0, (inner) => f"{inner}"); }
+				if (throws) { throw StateError("no picture"); }
+			}
+			return f"{item}";
+		});
+	} catch (StateError error) {
+		hasFailed = true;
+	}
+	if (first < 0) { return hasFailed == throws && recycler.activeSlots == 0; }
+	// Item 2 has no picture when it is in the window and failed, until the window is shown again.
+	bool isMissing = throws && first <= 2;
+	if (hasFailed != throws || shows(recycler, first) == isMissing || recycler.activeSlots != (isMissing ? 3 : 4)) { return false; }
+	recycler.updateViewport(index, f64(first) * 10.0, 40.0, (item) => f"{item}");
+	return shows(recycler, first);
+}
+(Function<void()>, Function<void()>, Function<bool()>) run(i64 slots) {
+	VirtualIndex index = VirtualIndex.uniform(1000, 10.0);
+	ViewportRecycler<string> recycler = ViewportRecycler<string>(slots, 0);
+	Function<void()> call = () => { recycler.updateViewport(index, 0.0, 40.0, (item) => f"{item}"); };
+	Function<void()> change = () => { recycler.updateViewport(index, 1000.0, 40.0, (item) => f"{item}"); };
+	return (call, change, () => shows(recycler, recycler.visibleFirst));
+}
+void main() {
+	i64 places = 0;
+	for (i64 slots = 4; slots <= 12; slots += 4) {
+		for first in [i64(-1), 0, 1, 2, 3, 100] {
+			for throws in [false, true] {
+				if (!isRight(slots, first, throws)) {
+					Places.wrong += 1;
+					Console.print(f"{slots} slots, to {first}, throws {throws}: wrong");
+				}
+			}
+		}
+		places += atEachPlace(f"{slots} slots", () => run(slots));
+	}
+	tell(places);
+}
+""")
+
+    # The older payload gives back the slot that a newer one took.
+    @unittest.expectedFailure
+    def test_a_refinery_that_gets_a_payload_while_it_makes_one(self):
+        self.none_wrong("UI", "UI.Virtual.LodRefinery", """
+class Refinery {
+	public LodRefinery<i64> stages;
+	public Refinery(@closes LodRefinery<i64> stages) { self.stages = stages; }
+	~Refinery() { self.stages.close(); }
+}
+i64 make() {
+	Vector<i64> made = [1, 2, 3];
+	return made.length;
+}
+(Function<void()>, Function<void()>, Function<bool()>) run(i64 item, bool throws) {
+	Refinery refinery = Refinery(createLocalLodRefinery<i64>(1, 1, 1, 1));
+	refinery.stages.requestRefine(1, LodStage.Preview, 0, () => {
+		i64 made = make();
+		if (throws) { throw StateError("no picture"); }
+		return made;
+	});
+	Function<void()> call = () => { refinery.stages.drainCompleted(); };
+	Function<void()> change = () => { refinery.stages.commitDirect(item, LodStage.Preview, 7); };
+	Function<bool()> isRight = () => {
+		var (_stage, first) = refinery.stages.bestAvailable(1);
+		var (_other, second) = refinery.stages.bestAvailable(2);
+		// There is one slot, and whichever payload came last has it.
+		return item == 1 ? first == 7 && second == null : (second == 7 && first == null) || (first == 3 && second == null && !throws);
+	};
+	return (call, change, isRight);
+}
+void main() {
+	i64 places = 0;
+	for item in [i64(1), 2] {
+		for throws in [false, true] { places += atEachPlace(f"item {item} throws {throws}", () => run(item, throws)); }
+	}
+	tell(places);
+}
+""")
+
     def test_a_layout_that_grows(self):
         self.none_wrong("UI", "UI.Geometry UI.Layout.LayoutEngine UI.Tree.ViewTree UI.ControlCatalog", """
 void addRows(ViewTree tree, u64 root, Vector<u64> rows, i64 count) {

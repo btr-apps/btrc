@@ -331,13 +331,14 @@ void main() {
 }
 """)
 
-    def test_a_subtree_that_is_not_destroyed(self):
-        self.prints(["failed true, wrong 0"], "UI", "UI.Tree.ViewTree UI.ControlCatalog Core.Reactive.Reactive", """
-class Heard { public i64 count = 0; }
-u64 add(ViewTree tree, u64 parent, string tag, ControlKind kind = ControlKind.Label) {
-	u64 node = tree.createNode(kind, tag);
-	tree.appendChild(parent, node);
-	return node;
+    # Destroying a subtree makes three lists, and the host makes a text for each view that it destroys or builds.
+    @unittest.expectedFailure
+    def test_a_subtree_that_is_destroyed_without_memory(self):
+        self.prints(["failed 0, wrong 0"], "UI", """Core.Reactive.Reactive UI.Backends.GpuSdfBackend UI.ControlCatalog UI.ThemeCatalog
+                    UI.Tree.ControlHost UI.Tree.ViewTree""", """
+class Heard {
+	public i64 changes = 0;
+	public i64 clicks = 0;
 }
 /// Whether the nodes with these tags are there, in this order under their parent, and nothing else is there.
 bool hasChildren(ViewTree tree, u64 parent, string name, i64 count) {
@@ -349,39 +350,68 @@ bool hasChildren(ViewTree tree, u64 parent, string name, i64 count) {
 	}
 	return child == null && tree.childCountOf(parent) == count;
 }
-bool isFailing(i64 size, i64 at, i64 again, Heard wrong) {
-	ReactiveGraph graph = ReactiveGraph();
-	StateCell<i64> cell = StateCell<i64>(graph, 0);
-	Heard heard = Heard();
-	ViewTree tree = ViewTree(4);
-	u64 top = tree.createNode(ControlKind.Grid, "top");
-	u64 root = add(tree, top, "root", ControlKind.Grid);
-	u64 other = add(tree, top, "other", ControlKind.Grid);
-	for (i64 index = 0; index < size; index += 1) {
-		u64 child = add(tree, root, f"child {index}");
-		tree.attachSubscription(child, cell.subscribe((i64 value) => { heard.count += 1; }));
-		if (index < 9) { add(tree, other, f"other {index}"); }
+class Views {
+	public ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 4);
+	public StateCell<i64> cell;
+	public Heard heard = Heard();
+	public u64 top = 0;
+	public u64 root = 0;
+	public u64 other = 0;
+	public Views(i64 size) {
+		self.cell = StateCell<i64>(ReactiveGraph(), 0);
+		self.top = self.host.createNode(ControlKind.Window, "top");
+		self.root = self.add(self.top, "root", ControlKind.Grid);
+		self.other = self.add(self.top, "other", ControlKind.Grid);
+		// Every third node has the later ones below it.
+		u64 parent = self.root;
+		Heard heard = self.heard;
+		for (i64 index = 0; index < size; index += 1) {
+			u64 child = self.add(parent, f"child {index}", index % 3 == 0 ? ControlKind.Grid : ControlKind.Button);
+			self.host.tree.attachSubscription(child, self.cell.subscribe((i64 value) => { heard.changes += 1; }));
+			self.host.onClick(child, (u64 clicked) => { heard.clicks += 1; });
+			if (index % 3 == 0) { parent = child; }
+			if (index < 9) { self.add(self.other, f"other {index}"); }
+		}
 	}
+	public u64 add(u64 parent, string tag, ControlKind kind = ControlKind.Label) {
+		u64 node = self.host.createNode(kind, tag);
+		self.host.appendChild(parent, node);
+		return node;
+	}
+}
+/// Destroys a subtree through its tree or its host, and shows another one in its place, which the host counts.
+bool isFailing(i64 size, bool isHosted, i64 at, i64 again, Heard wrong) {
+	Views views = Views(size);
+	ViewTree tree = views.host.tree;
+	Vector<u64> children = Vector<u64>(size);
+	for (i64 index = 0; index < size; index += 1) { children.push(tree.findByTag(f"child {index}") || 0); }
 	i64 others = Math.min(size, 9);
+	u64 shown = tree.createNode(ControlKind.Grid, "root");
 	bool hasFailed = false;
 	failAt(at, again);
 	try {
-		tree.destroySubtree(root);
+		if (isHosted) {
+			views.host.destroySubtree(views.root);
+			views.host.appendChild(views.top, shown);
+		} else {
+			tree.destroySubtree(views.root);
+			tree.appendChild(views.top, shown);
+		}
 	} catch (OutOfMemory error) {
 		hasFailed = true;
 	}
 	failAt(0);
-	cell.set(1);
-	bool isRight = heard.count == (hasFailed ? size : 0) && tree.nodeCount == others + (hasFailed ? size + 3 : 2);
-	if (hasFailed) {
-		isRight = isRight && tree.parentOf(root) == top && hasChildren(tree, root, "child", size);
-		tree.destroySubtree(root);
+	views.cell.set(1);
+	bool isRight = views.heard.changes == 0 && tree.nodeCount == others + 3 && !tree.isValid(views.root);
+	for child in children {
+		views.host.dispatchClick(child);
+		isRight = isRight && !tree.isValid(child);
 	}
-	heard.count = 0;
-	cell.set(2);
-	for (i64 index = 0; index < 20; index += 1) { add(tree, top, f"new {index}"); }
-	isRight = isRight && heard.count == 0 && tree.nodeCount == others + 22 && !tree.isValid(root) && hasChildren(tree, other, "other", others);
-	wrong.count += isRight ? 0 : 1;
+	for (i64 index = 0; index < 20; index += 1) { views.add(shown, f"new {index}"); }
+	isRight = isRight && views.heard.clicks == 0 && tree.nodeCount == others + 23 && tree.childCountOf(views.top) == 2;
+	isRight = isRight && tree.findByTag("root") == shown && views.host.viewRebuilds == (isHosted ? 1 : 0);
+	isRight = isRight && hasChildren(tree, views.other, "other", others) && hasChildren(tree, shown, "new", 20);
+	if (!isRight) { wrong.changes += 1; }
 	return hasFailed;
 }
 void main() {
@@ -389,11 +419,11 @@ void main() {
 	i64 failures = 0;
 	for (i64 size = 0; size < 40; size += 1) {
 		for (i64 again = 0; again < 3; again += 1) {
-			i64 at = 1;
-			while (isFailing(size, at, again, wrong)) { at += 1; failures += 1; }
+			if (isFailing(size, false, 1, again, wrong)) { failures += 1; }
+			if (isFailing(size, true, 1, again, wrong)) { failures += 1; }
 		}
 	}
-	Console.print(f"failed {failures > 50}, wrong {wrong.count}");
+	Console.print(f"failed {failures}, wrong {wrong.changes}");
 }
 """)
 
