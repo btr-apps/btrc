@@ -240,6 +240,82 @@ void main() {
             f"GGUF: tensor name '{'n' * 64}' is longer than 63 bytes",
         ])
 
+    @unittest.expectedFailure  # Each number takes an object of its own: 1.15 GB and 5 s for an array of 60 MB.
+    def test_arrays_of_numbers_stay_as_they_are_in_the_file(self):
+        def array(name, kind, count, content):
+            return text(name) + struct.pack("<IIQ", ARRAY, kind, count) + content
+
+        keys = [array("large", 0, 60000000, bytes(59999999) + b"\x07"), array("u8", 0, 2, b"\x01\xff"), array("i8", 1, 2, b"\x01\xff"),
+                array("u16", 2, 1, b"\xfe\xff"), array("i16", 3, 1, b"\xfe\xff"), array("u32", 4, 1, b"\xfe\xff\xff\xff"),
+                array("i32", 5, 1, b"\xfe\xff\xff\xff"), array("f32", 6, 2, struct.pack("<2f", 1.5, -2)), array("bool", 7, 2, b"\x01\0"),
+                array("u64", 10, 1, struct.pack("<Q", 2**64 - 1)), array("i64", 11, 1, struct.pack("<q", -5)),
+                array("f64", 12, 1, struct.pack("<d", 0.1)), array("none", 4, 0, b""), array("words", STRING, 2, text("a") + text("bc")),
+                array("nested", ARRAY, 2, struct.pack("<IQI", 4, 1, 9) + struct.pack("<IQ", STRING, 1) + text("in"))]
+        path = self.write("arrays.gguf", gguf(keys, []))
+        # The number that a scalar of the same type has is made in the same place.
+        lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
+import Library.ML.Gguf;
+import Library.System.MappedFile;
+
+string show(GgufValue value) {
+	switch (value) {
+		case GgufValue.UInt8(v): return f"{v}";
+		case GgufValue.Int8(v): return f"{v}";
+		case GgufValue.UInt16(v): return f"{v}";
+		case GgufValue.Int16(v): return f"{v}";
+		case GgufValue.UInt32(v): return f"{v}";
+		case GgufValue.Int32(v): return f"{v}";
+		case GgufValue.UInt64(v): return f"{v}";
+		case GgufValue.Int64(v): return f"{v}";
+		case GgufValue.Float32(v): return f"{v}";
+		case GgufValue.Float64(v): return f"{v}";
+		case GgufValue.Bool(v): return f"{v}";
+		case GgufValue.String(v): return v;
+		case GgufValue.Numbers(numbers):
+			StringBuilder out = StringBuilder();
+			for (i64 i = Math.max(numbers.length - 3, 0); i < numbers.length; i += 1) { out.append(f"{show(numbers[i])} "); }
+			return f"{numbers.length} numbers: {out.toString()}";
+		case GgufValue.Array(items):
+			StringBuilder out = StringBuilder();
+			for item in items { out.append(f"{show(item)} "); }
+			return f"{items.length} items: {out.toString()}";
+	}
+}
+
+void main() {
+	MappedFile map = MappedFile.openReadOnly("PATH");
+	GgufFile file = GgufCodec.decodeMapped(map);
+	map.close();
+	for name in ["large", "u8", "i8", "u16", "i16", "u32", "i32", "f32", "bool", "u64", "i64", "f64", "none", "words", "nested"] {
+		GgufValue? value = file.metadataValue(name);
+		if (value != null) { Console.print(show(value).trimEnd()); }
+	}
+}
+""".replace("PATH", str(path)))
+        self.assertEqual(lines, [
+            "60000000 numbers: 0 0 7", "2 numbers: 1 255", "2 numbers: 1 -1", "1 numbers: 65534", "1 numbers: -2", "1 numbers: 4294967294",
+            "1 numbers: -2", "2 numbers: 1.5 -2", "2 numbers: true false", "1 numbers: 18446744073709551615", "1 numbers: -5", "1 numbers: 0.1",
+            "0 numbers:", "2 items: a bc", "2 items: 1 numbers: 9  1 items: in"])
+
+    @unittest.expectedFailure  # The first file takes 768 MB, and the third one more than 2 GB.
+    def test_a_header_of_very_many_values_is_refused(self):
+        many = 4194305
+        self.write("items.gguf", header([text("a") + struct.pack("<IIQ", ARRAY, STRING, many) + bytes(8 * many)], 0, b""))
+        self.write("nested.gguf", header([text("a") + struct.pack("<IIQ", ARRAY, ARRAY, many) + bytes(12 * many)], 0, b""))
+        self.write("keys.gguf", b"GGUF" + struct.pack("<IQQ", 3, 0, many) + bytes(13 * many))
+        self.write("tensors.gguf", b"GGUF" + struct.pack("<IQQ", 3, many, 0) + bytes(24 * many))
+        lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
+import Library.ML.Gguf;
+import Library.System.File;
+
+void main() {
+	for name in ["items", "nested", "keys", "tensors"] {
+		try { GgufCodec.decode(File.readBytes(f"DIR/{name}.gguf")); } catch (FormatError e) { Console.print(e.message()); }
+	}
+}
+""".replace("DIR", self._tmp.name))
+        self.assertEqual(lines, ["GGUF: the header has more than 4194304 keys, array items and tensors"] * 4)
+
 
 class SafetensorsFiles(_FormatTestCase):
     def test_types_and_shapes_that_a_tensor_cannot_hold_refuse_only_themselves(self):
