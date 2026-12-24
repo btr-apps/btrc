@@ -164,7 +164,7 @@ bool arrayEqual<T : structuralEq, N : Number>(FixedArray<T, N> a, FixedArray<T, 
 Statement forInArray<T, N : Number>(@declares Variable<T> item, FixedArray<T, N> items, Block body,
 	@count(items) Number<N> length) {
 	{
-		var source = items;
+		const T[N] source = items;
 		for (i32 index = 0; index < length; index += 1) {
 			T item = source[index];
 			body

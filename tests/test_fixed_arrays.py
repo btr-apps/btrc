@@ -348,6 +348,33 @@ void main() {}
             "Main.btrc:1:20: error E0133: 'Vector' is needed here, and no prelude of this package declares it",
             "Main.btrc:2:35: error E0133: 'Error' is needed here, and no prelude of this package declares it"])
 
+    def test_a_loop_over_a_constant_copies_nothing(self):
+        name = self.prints("""struct Span { public i32 first; public i32 last; public i32 value; }
+const Span[3] SPANS = [Span(1, 5, 10), Span(7, 9, 20), Span(12, 30, 40)];
+i32 lookup(i32 at) {
+	for span in SPANS {
+		if (at >= span.first && at <= span.last) { return span.value; }
+	}
+	return 0;
+}
+class Holder { public i32[3] items = [1, 2, 3]; }
+i32[2] made() { Console.print("made"); return [8, 9]; }
+void main() {
+	Console.print(f"{lookup(3)} {lookup(6)} {lookup(29)}");
+	i32[3] own = [1, 2, 3];
+	i32 sum = 0;
+	for each in own { own[2] = 10; sum += each; }
+	for each in made() { sum += each; }
+	for each in Holder().items { sum += each; }
+	Holder h = Holder();
+	for each in h.items { for each in own { sum += each; } sum += each; }
+	Console.print(f"{sum}");
+}
+""", ["10 0 40", "made", "74"])
+        code = "".join(path.read_text() for path in (self.folder / name / "build").rglob("*Main*.c"))
+        self.assertIn(f"{name}__Main__Span span = {name}__Main__SPANS.items[index];", code)
+        self.assertNotIn(f"= {name}__Main__SPANS;", code)
+
     def test_static_arrays_of_a_type(self):
         self.prints("""struct At { public i32 x; public i32 y = 0; }
 

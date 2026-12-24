@@ -77,14 +77,22 @@ def box_params(writer, params: list[Local]) -> list[str]:
 
 
 def emit_boxed_stmt(writer, core: Core, emit) -> tuple[str, int, str] | None:
-    """Emits a variable declaration or handler clause whose declared `Local` is boxed, or None."""
+    """Emits a variable declaration or handler clause whose declared `Local` is boxed, or None. A constant
+    that is set to a module's constant is no variable of its own: from here on it is that one."""
     decl_idx = next((i for i, p in enumerate(core.feature.parameters)
                      if p.has("declares") and p.takes == "Variable"
-                     and isinstance(core.values[i], Local) and core.values[i].boxed
+                     and isinstance(core.values[i], Local) and (core.values[i].boxed or core.values[i].immutable)
                      and not core.values[i].borrowed), None)
     if decl_idx is None:
         return None
     local = core.values[decl_idx]
+    if not local.boxed:
+        source = flow_analysis.variable(core.values[-1])
+        if (source is None or source.module is None or not source.immutable
+                or writer.types[local.type].reference_counted):
+            return None
+        local.text, local.module = source.text, source.module
+        return "", 0, ""
     val_idx = next((i for i, p in enumerate(core.feature.parameters) if p.takes == "value"), None)
     if val_idx is not None:
         val_text = writer.value(core, core.feature.parameters[val_idx], core.values[val_idx],
