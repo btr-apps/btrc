@@ -358,6 +358,7 @@ public class DeviceStream implements IAudioStream {
 	DeviceStream(AudioStreamFormat format, StreamProgress progress) {
 		self.format = format;
 		self.progress = progress;
+		progress.setBufferFrames(format.bufferFrames);
 	}
 
 	~DeviceStream() {
@@ -371,10 +372,8 @@ public class DeviceStream implements IAudioStream {
 		return self.curState;
 	} }
 	@inline @realtime public f64 sampleRate { get => self.format.sampleRate; }
-	@inline @realtime @range(min = 0) public i64 bufferFrames { get {
-		i64 v = self.format.bufferFrames;
-		return v >= 0 ? v : 0;
-	} }
+	/// The device's buffer size when the stream was opened. PipeWire's graph can change it while the stream runs.
+	@inline @realtime @range(min = 0) public i64 bufferFrames { get => self.progress.bufferFrames; }
 	@inline @realtime @range(min = 0) public i32 inputChannels { get {
 		i32 v = self.format.inputChannels;
 		return v >= 0 ? v : 0;
@@ -396,10 +395,10 @@ public class DeviceStream implements IAudioStream {
 	/// Starts the device's callbacks.
 	void startDevice() {}
 
-	/// Ends the device's callbacks and returns after the last one.
+	/// Ends the device's callbacks. One that runs already may end after this returns.
 	void stopDevice() {}
 
-	/// Ends the callbacks if they run, then frees everything of the system's, the callback last.
+	/// Ends the callbacks, waits for the last one, then frees everything of the system's.
 	@noThrow void releaseDevice(bool isRunning) {}
 
 	private void requireOpen() {

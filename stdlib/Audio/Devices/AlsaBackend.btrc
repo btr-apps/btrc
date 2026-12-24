@@ -4,8 +4,10 @@
 //! samples. Rates, periods and channel counts are the ones the device settles on when it is opened.
 
 import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.LinuxAudioClock;
 import Library.Audio.Devices.RawAlsa;
 import Library.Audio.Devices.StereoBlock;
+import Library.Audio.Devices.StreamProgress;
 
 /// Channel counts above this come from converting plugins that accept any number, not from hardware.
 const u32 ALSA_MAX_HARDWARE_CHANNELS = 64;
@@ -48,20 +50,19 @@ class AlsaPumpState {
 	IAudioRenderCallback callback;
 	StereoBlock block;
 	MemoryRange<u8> unsent;
+	f64 sampleRate;
 	bool isInput;
-	public Atomic<bool> running;
-	public Atomic<i64> callbacks;
-	public Atomic<i64> xruns;
+	LinuxAudioClock clock = LinuxAudioClock();
+	public Atomic<bool> running = Atomic<bool>(false);
+	public StreamProgress progress = StreamProgress();
 
-	public AlsaPumpState(@closes AlsaPcm pcm, IAudioRenderCallback callback, StereoBlock block, MemoryRange<u8> unsent, bool isInput) {
+	public AlsaPumpState(@closes AlsaPcm pcm, IAudioRenderCallback callback, StereoBlock block, MemoryRange<u8> unsent, f64 sampleRate, bool isInput) {
 		self.pcm = pcm;
 		self.callback = callback;
 		self.block = block;
 		self.unsent = unsent;
+		self.sampleRate = sampleRate;
 		self.isInput = isInput;
-		self.running = Atomic<bool>(false);
-		self.callbacks = Atomic<i64>(0);
-		self.xruns = Atomic<i64>(0);
 	}
 
 	/// Closes the PCM. The worker must have been joined.
@@ -71,7 +72,7 @@ class AlsaPumpState {
 
 	/// Brings the PCM back after an overrun, underrun or suspend, or returns `false` when the device is gone.
 	@realtime @noThrow private bool recover(i32 error) {
-		self.xruns.add(1, MemoryOrder.Relaxed);
+		self.progress.miss();
 		if (snd_pcm_recover(self.pcm, error, 1) < 0) {
 			return false;
 		}
@@ -79,21 +80,37 @@ class AlsaPumpState {
 		return !self.isInput || snd_pcm_start(self.pcm) >= 0;
 	}
 
+	/// Notes when the next block's first frame passes the device: `captured` frames were read just now, and what the
+	/// PCM still holds is behind them, or ahead of the frames to write.
+	@realtime @noThrow private void noteTime(i64 captured) {
+		var (status, waiting) = snd_pcm_delay(self.pcm);
+		if (status < 0 || self.sampleRate <= 0.0) {
+			return;
+		}
+		i64 distance = Math.max(waiting, 0) + captured;
+		i64 away = i64(f64(distance) * 1000000000.0 / self.sampleRate);
+		i64 now = self.clock.nanoseconds();
+		self.progress.setLatency(distance);
+		self.progress.setTime(self.progress.frameCount, self.isInput ? now - away : now + away);
+	}
+
 	@realtime @noThrow private bool capturePeriod() {
 		i64 got = snd_pcm_readi(self.pcm, self.block.packedBytes, u64(self.block.maxFrames));
 		if (got < 0) {
 			return self.recover(i32(got));
 		}
+		self.noteTime(got);
 		self.block.capturePacked(self.callback, got);
-		self.callbacks.add(1, MemoryOrder.Release);
+		self.progress.finishBlock(got);
 		return true;
 	}
 
 	@realtime @noThrow private bool renderPeriod() {
 		i64 frames = self.block.maxFrames;
 		i64 stride = self.block.stride;
+		self.noteTime(0);
 		self.block.renderPacked(self.callback, frames);
-		self.callbacks.add(1, MemoryOrder.Release);
+		self.progress.finishBlock(frames);
 		i64 written = snd_pcm_writei(self.pcm, self.block.packedBytes, u64(frames));
 		if (written < 0) {
 			return self.recover(i32(written));
@@ -122,83 +139,35 @@ class AlsaPumpState {
 		return self.isInput ? self.capturePeriod() : self.renderPeriod();
 	}
 
-	/// Drives the PCM until the stream stops or the device is gone, which clears `running`.
+	/// Drives the PCM until the stream stops or the device is gone.
 	@send @noThrow public void run() {
 		bool alive = snd_pcm_prepare(self.pcm) >= 0 && (!self.isInput || snd_pcm_start(self.pcm) >= 0);
 		while (alive && self.running.get(MemoryOrder.Acquire)) {
 			alive = self.pumpPeriod();
 		}
+		if (!alive) {
+			self.progress.fail();
+		}
 		snd_pcm_drop(self.pcm);
-		self.running.set(false, MemoryOrder.Release);
 	}
 }
 
 /// Live ALSA PCM stream and the worker thread that drives it.
-public class AlsaStream implements IAudioStream {
+public class AlsaStream extends DeviceStream {
 	AlsaPumpState pump;
 	VoidTask? worker = null;
-	AlsaFormat format;
-	bool isInput;
-	AudioStreamState curState = AudioStreamState.Stopped;
 
-	AlsaStream(@closes AlsaPcm pcm, IAudioRenderCallback callback, StereoBlock block, MemoryRange<u8> unsent, AlsaFormat format, bool isInput) {
-		self.pump = AlsaPumpState(pcm, callback, block, unsent, isInput);
-		self.format = format;
-		self.isInput = isInput;
+	AlsaStream(AlsaPumpState pump, AlsaFormat format, bool isInput) {
+		super(AudioStreamFormat.oneWay(isInput, format.channels, format.sampleRate, format.periodFrames), pump.progress);
+		self.pump = pump;
 	}
 
-	~AlsaStream() {
-		self.dispose();
-	}
-
-	/// `Stopped` as well once the device has gone away and the worker has ended.
-	@inline @realtime public AudioStreamState state { get {
-		if (self.curState == AudioStreamState.Running && !self.pump.running.get(MemoryOrder.Acquire)) {
-			return AudioStreamState.Stopped;
-		}
-		return self.curState;
-	} }
-	@inline @realtime public f64 sampleRate { get => self.format.sampleRate; }
-	@inline @realtime @range(min = 0) public i64 bufferFrames { get {
-		i64 v = self.format.periodFrames;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i32 inputChannels { get {
-		i32 v = self.isInput ? self.format.channels : 0;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i32 outputChannels { get {
-		i32 v = self.isInput ? 0 : self.format.channels;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i64 callbackCount { get {
-		i64 v = self.pump.callbacks.get(MemoryOrder.Acquire);
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i64 xrunCount { get {
-		i64 v = self.pump.xruns.get(MemoryOrder.Acquire);
-		return v >= 0 ? v : 0;
-	} }
-
-	public void start() {
-		if (self.curState == AudioStreamState.Closed) {
-			throw StateError("AlsaStream is closed");
-		}
-		if (self.state == AudioStreamState.Running) {
-			return;
-		}
-		self.joinWorker();
+	override void startDevice() {
 		AlsaPumpState driven = self.pump;
 		driven.running.set(true, MemoryOrder.Release);
-		try {
-			self.worker = spawn(() => {
-				driven.run();
-			});
-		} catch (IError e) {
-			driven.running.set(false, MemoryOrder.Release);
-			throw e;
-		}
-		self.curState = AudioStreamState.Running;
+		self.worker = spawn(() => {
+			driven.run();
+		});
 	}
 
 	@noThrow private void joinWorker() {
@@ -210,26 +179,14 @@ public class AlsaStream implements IAudioStream {
 		} catch (IError deviceLost) {}
 	}
 
-	public void stop() {
-		if (self.curState == AudioStreamState.Closed) {
-			throw StateError("AlsaStream is closed");
-		}
+	override void stopDevice() {
 		self.joinWorker();
-		self.curState = AudioStreamState.Stopped;
 	}
 
 	/// Joins the worker before closing the PCM it uses.
-	@noThrow private void dispose() {
-		if (self.curState == AudioStreamState.Closed) {
-			return;
-		}
+	@noThrow override void releaseDevice(bool isRunning) {
 		self.joinWorker();
 		self.pump.closePcm();
-		self.curState = AudioStreamState.Closed;
-	}
-
-	@closes @noThrow public void close() {
-		self.dispose();
 	}
 }
 
@@ -291,19 +248,28 @@ public class AlsaBackend implements IAudioDeviceBackend {
 		return f"ALSA card {card}";
 	}
 
+	/// Numbers of the sound cards the kernel has now.
+	private static Vector<i32> cards() {
+		Vector<i32> found = Vector<i32>();
+		i32 previous = -1;
+		while (true) {
+			var (status, card) = snd_card_next(previous);
+			if (status < 0 || card < 0) {
+				return found;
+			}
+			found.push(card);
+			previous = card;
+		}
+		return found;
+	}
+
 	public Vector<AudioDeviceInfo> enumerateDevices() {
 		Vector<AudioDeviceInfo> devices = Vector<AudioDeviceInfo>();
 		AudioDeviceInfo? standard = AlsaBackend.describe("default", "ALSA Default", true);
 		if (standard != null) {
 			devices.push(standard);
 		}
-		i32 previous = -1;
-		while (true) {
-			var (status, card) = snd_card_next(previous);
-			if (status < 0 || card < 0) {
-				break;
-			}
-			previous = card;
+		for card in AlsaBackend.cards() {
 			AudioDeviceInfo? info = AlsaBackend.describe(f"plughw:{card},0", AlsaBackend.cardName(card), false);
 			if (info != null) {
 				devices.push(info);
@@ -313,21 +279,19 @@ public class AlsaBackend implements IAudioDeviceBackend {
 	}
 
 	public AudioDeviceInfo? defaultOutputDevice() {
-		for d in self.enumerateDevices() {
-			if (d.isDefaultOutput) {
-				return d;
-			}
-		}
-		return null;
+		return findDefaultDevice(self.enumerateDevices(), false);
 	}
 
 	public AudioDeviceInfo? defaultInputDevice() {
-		for d in self.enumerateDevices() {
-			if (d.isDefaultInput) {
-				return d;
-			}
+		return findDefaultDevice(self.enumerateDevices(), true);
+	}
+
+	public i64 deviceVersion() {
+		i64 version = 1;
+		for card in AlsaBackend.cards() {
+			version = (version * 257 + i64(card) + 1) & 0xFFFFFFFFFFFF;
 		}
-		return null;
+		return version;
 	}
 
 	private static AlsaFormat configure(AlsaPcm pcm, AudioStreamConfig config, bool isInput) {
@@ -378,6 +342,6 @@ public class AlsaBackend implements IAudioDeviceBackend {
 			}
 			throw StateError(f"ALSA: could not open '{pcmName}'");
 		}
-		return AlsaStream(pcm, callback, block, unsent, format, isInput);
+		return AlsaStream(AlsaPumpState(pcm, callback, block, unsent, format.sampleRate, isInput), format, isInput);
 	}
 }

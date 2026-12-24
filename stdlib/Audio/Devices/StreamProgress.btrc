@@ -9,6 +9,7 @@ public class StreamProgress {
 	private Atomic<i64> frames = Atomic<i64>(0);
 	private Atomic<i64> misses = Atomic<i64>(0);
 	private Atomic<i64> latency = Atomic<i64>(0);
+	private Atomic<i64> buffer = Atomic<i64>(0);
 	private Atomic<bool> lost = Atomic<bool>(false);
 	// Odd while the audio thread writes the two halves of the time.
 	private Atomic<i64> timeVersion = Atomic<i64>(0);
@@ -35,6 +36,12 @@ public class StreamProgress {
 		return v >= 0 ? v : 0;
 	} }
 
+	/// Frames the device asks for at a time.
+	@inline @dsp @range(min = 0) public i64 bufferFrames { get {
+		i64 v = self.buffer.get(MemoryOrder.Acquire);
+		return v >= 0 ? v : 0;
+	} }
+
 	/// Frames between the callback and the speaker or the microphone.
 	@inline @dsp @range(min = 0) public i64 latencyFrames { get {
 		i64 v = self.latency.get(MemoryOrder.Acquire);
@@ -53,6 +60,11 @@ public class StreamProgress {
 	/// Counts one block that was late, cut short or lost.
 	@inline @dsp public void miss() {
 		self.misses.add(1, MemoryOrder.Relaxed);
+	}
+
+	/// Sets the frames the device asks for at a time.
+	@inline @dsp public void setBufferFrames(i64 count) {
+		self.buffer.set(count, MemoryOrder.Release);
 	}
 
 	/// Sets the frames between the callback and the speaker or the microphone.

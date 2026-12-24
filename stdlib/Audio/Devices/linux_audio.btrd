@@ -32,6 +32,9 @@ rule la_enum_format;
 @map(kind = "enum_scalar", foreign = "enum spa_direction", to = "i32")
 rule la_enum_spa_dir;
 
+@map(kind = "enum_scalar", foreign = "enum pw_stream_state", to = "i32")
+rule la_enum_pw_state;
+
 @map(kind = "enum_scalar", foreign = "enum pw_stream_flags", to = "u32")
 rule la_enum_pw_flags;
 
