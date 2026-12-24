@@ -62,13 +62,14 @@ i16 pollUnixFdRevents(i32 rawFd, i16 events, i32 timeoutMs) {
 	if (timeoutMs >= 0) {
 		deadlineNs = unixSocketDeadlineNs(timeoutMs);
 	}
+	NetPollFdArray waiting = NetPollFdArray(1);
+	NetPollFd pfd = waiting.at(0);
 	while (true) {
 		i32 waitMs = deadlineNs != null ? unixSocketRemainingMs(deadlineNs) : timeoutMs;
-		NetPollFd pfd = NetPollFd();
 		pfd.setFd(rawFd);
 		pfd.setEvents(events);
 		try {
-			i32 ready = poll(pfd, 1, waitMs);
+			i32 ready = poll(waiting, 1, waitMs);
 			if (ready > 0) {
 				return pfd.revents();
 			}

@@ -1,0 +1,116 @@
+//! ConnectRace: connects to whichever of a name's addresses answers first (RFC 8305, "Happy Eyeballs").
+
+import Library.Net.IpAddr;
+import Library.Net.NetSocketBackend;
+import Library.Net.Socket;
+import Library.Net.SocketDeadline;
+import Library.System.Error;
+
+/// How long an address has for itself before the next one is tried as well (RFC 8305, 5).
+const i32 CONNECT_ATTEMPT_DELAY_MS = 250;
+
+/// The connection being made to one address. It is closed unless somebody takes it.
+class ConnectAttempt {
+	private SocketAddr address;
+	private PlatformRawSocket? sock;
+
+	ConnectAttempt(SocketAddr address) {
+		self.address = address;
+		self.sock = PlatformRawSocket.startConnect(address);
+	}
+
+	~ConnectAttempt() {
+		self.sock?.close();
+	}
+
+	/// The connection once it is there, or null. Throws if it has failed.
+	PlatformRawSocket? take() {
+		PlatformRawSocket? mine = self.sock;
+		if (mine == null || !mine.isConnected(self.address)) {
+			return null;
+		}
+		self.sock = null;
+		return mine;
+	}
+
+	void joinPoll(PlatformConnectPoll poll) {
+		PlatformRawSocket? mine = self.sock;
+		if (mine != null) {
+			poll.add(mine);
+		}
+	}
+}
+
+/// Tries one address after another without giving up on those before, so that an address that doesn't answer costs a quarter of a second.
+class ConnectRace {
+	/// The addresses in the resolver's order, but IPv4 and IPv6 in turns, since a network is often broken for one of them only.
+	private static Vector<SocketAddr> inTurns(Vector<SocketAddr> addresses) {
+		Vector<SocketAddr> preferred = Vector<SocketAddr>();
+		Vector<SocketAddr> others = Vector<SocketAddr>();
+		for address in addresses {
+			bool sameFamily = (address.ipv6 == null) == (addresses[0].ipv6 == null);
+			(sameFamily ? preferred : others).push(address);
+		}
+		Vector<SocketAddr> all = Vector<SocketAddr>();
+		for (i64 i = 0; i < Math.max(preferred.length, others.length); i += 1) {
+			if (i < preferred.length) {
+				all.push(preferred[i]);
+			}
+			if (i < others.length) {
+				all.push(others[i]);
+			}
+		}
+		return all;
+	}
+
+	/// The first connection to any of `addresses`, or a time-out at `deadlineNs`, a time of `Clock.monotonicNanos()`. If all fail before
+	/// that, this throws the last one's error. `target` is what the caller asked for.
+	static PlatformRawSocket connect(Vector<SocketAddr> addresses, string target, i64? deadlineNs) {
+		Vector<SocketAddr> order = ConnectRace.inTurns(addresses);
+		Vector<ConnectAttempt> running = Vector<ConnectAttempt>();
+		PlatformConnectPoll poll = PlatformConnectPoll(order.length);
+		SystemError? failure = null;
+		i64 started = 0;
+		// When the next address gets its turn; null for at once.
+		i64? turnNs = null;
+		while (started < order.length || !running.isEmpty) {
+			if (started < order.length && (turnNs == null || SocketDeadline.isOver(turnNs))) {
+				turnNs = SocketDeadline.after(CONNECT_ATTEMPT_DELAY_MS);
+				started += 1;
+				try {
+					running.push(ConnectAttempt(order[started - 1]));
+				} catch (SystemError e) {
+					failure = e;
+					turnNs = null;
+				}
+			}
+			i64 i = 0;
+			while (i < running.length) {
+				try {
+					PlatformRawSocket? first = running[i].take();
+					if (first != null) {
+						return first;
+					}
+					i += 1;
+				} catch (SystemError e) {
+					failure = e;
+					turnNs = null;
+					running.removeAt(i);
+				}
+			}
+			bool waits = started < order.length;
+			if (running.isEmpty || (waits && turnNs == null)) {
+				continue;
+			}
+			if (SocketDeadline.isOver(deadlineNs)) {
+				throw SystemError(SystemErrorKind.TimedOut, 0, "connect", target, "TCP connect timed out");
+			}
+			poll.clear();
+			for attempt in running {
+				attempt.joinPoll(poll);
+			}
+			poll.wait(waits ? SocketDeadline.earlier(turnNs, deadlineNs) : deadlineNs);
+		}
+		throw failure || SystemError(SystemErrorKind.NotFound, 0, "connect", target, "the name has no IPv4 or IPv6 address");
+	}
+}

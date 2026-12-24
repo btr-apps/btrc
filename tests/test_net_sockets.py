@@ -319,8 +319,6 @@ class TestNames(LimitsTestCase):
         timed_out = "getaddrinfo 'slow.example': looking up the name timed out"
         self.assertEqual(self.lines("slow"), [f"{timed_out} early", "127.0.0.1:80 late", "127.0.0.1:80 late", timed_out])
 
-    # Today only the first of the two codes is "not found", although Android gives the second for a name that doesn't exist.
-    @unittest.expectedFailure
     def test_a_name_without_addresses_is_not_found(self) -> None:
         for code in (socket.EAI_NONAME, socket.EAI_NODATA):
             self.assertEqual(self.lines(f"code {code}"), [f"not found {code}"])
@@ -340,8 +338,6 @@ class TestNames(LimitsTestCase):
         end, took = process.stdout.readline().split()
         return end.rsplit(":", 1)[0].strip("[]"), int(took)
 
-    # Today the first address has the whole limit for itself: "timed-out" after 3 s.
-    @unittest.expectedFailure
     def test_a_silent_address_costs_a_quarter_of_a_second(self) -> None:
         for silent, working in (("::1", "127.0.0.1"), ("127.0.0.1", "::1")):
             with self.subTest(silent=silent):
@@ -380,8 +376,6 @@ class TestNames(LimitsTestCase):
                 self.assertEqual(end, "timed-out")
                 self.assertIn(took, range(limit, limit + 1000))
 
-    # Today "timed-out" after 4 s.
-    @unittest.expectedFailure
     @unittest.skipUnless(sys.platform == "linux", "needs many addresses of this machine")
     def test_the_families_take_turns(self) -> None:
         server = self.listen("::1")

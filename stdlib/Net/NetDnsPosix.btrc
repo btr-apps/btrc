@@ -8,9 +8,11 @@ import Library.System.Error;
 
 const i64 POSIX_DNS_MAX_RESULTS = 256;
 
-/// The error for a lookup of `host` that `getaddrinfo` ended with `code`.
+/// The error for a lookup of `host` that `getaddrinfo` ended with `code`. A name that has no address is as good as none, and Android gives
+/// the same code for both.
 SystemError posixLookupError(i32 code, string host) {
-	SystemErrorKind kind = code == i32(EAI_NONAME()) ? SystemErrorKind.NotFound : SystemErrorKind.Other;
+	bool isUnknown = code == i32(EAI_NONAME()) || code == i32(EAI_NODATA());
+	SystemErrorKind kind = isUnknown ? SystemErrorKind.NotFound : SystemErrorKind.Other;
 	// Android's header promises a text, and the others don't.
 	string? reason = gai_strerror(code);
 	return SystemError(kind, code, "getaddrinfo", host, reason || "");

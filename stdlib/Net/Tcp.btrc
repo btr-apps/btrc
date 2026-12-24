@@ -1,6 +1,7 @@
 //! Safe TCP stream client/connection and listening server handles (`@closes`, IPv4 + IPv6, portable across all 6 native OS targets, `ITransport`).
 
 import Library.Core.Bytes.Bytes;
+import Library.Net.ConnectRace;
 import Library.Net.Dns;
 import Library.Net.IpAddr;
 import Library.Net.NetSocketBackend;
@@ -29,28 +30,21 @@ public class TcpStream implements ITransport {
 
 	/// Connects a new TCP stream to IPv4 or IPv6 `addr` within `connectTimeoutMs` (`< 0` for as long as the system tries).
 	public static TcpStream connect(SocketAddr addr, i32 connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
-		return TcpStream(PlatformRawSocket.connectTcp(addr, SocketDeadline.after(connectTimeoutMs)));
+		return TcpStream(ConnectRace.connect([addr], addr.toString(), SocketDeadline.after(connectTimeoutMs)));
 	}
 
-	/// Resolves `host` (IPv4 and IPv6) and connects to `port`, trying all addresses within one `connectTimeoutMs` (`< 0` for no limit).
+	/// Resolves `host` and connects to `port` at whichever of its addresses answers first, all within one `connectTimeoutMs` (`< 0` for as long
+	/// as the system tries).
+	///
+	/// The addresses are tried in the resolver's order, IPv6 and IPv4 in turns (RFC 8305). Each has 250 ms for itself, or until it fails, and
+	/// then the next one is tried as well.
 	public static TcpStream connectHost(string host, u16 port, i32 connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
 		return TcpStream.connectHostBefore(host, port, SocketDeadline.after(connectTimeoutMs));
 	}
 
 	/// Like `connectHost`, but until `deadlineNs`, a time of `Clock.monotonicNanos()`.
 	static TcpStream connectHostBefore(string host, u16 port, i64? deadlineNs) {
-		SystemError? failure = null;
-		for addr in Dns.resolveBefore(host, port, deadlineNs) {
-			if (SocketDeadline.isOver(deadlineNs)) {
-				throw SocketDeadline.timeOut("TcpStream.connectHost");
-			}
-			try {
-				return TcpStream(PlatformRawSocket.connectTcp(addr, deadlineNs));
-			} catch (SystemError e) {
-				failure = e;
-			}
-		}
-		throw failure || SystemError(SystemErrorKind.NotFound, 0, "connectHost", host, "the name has no IPv4 or IPv6 address");
+		return TcpStream(ConnectRace.connect(Dns.resolveBefore(host, port, deadlineNs), host, deadlineNs));
 	}
 
 	/// Limits how long one `read` waits for data, in milliseconds (`< 0` for no limit). `readExact` and `readAll` make many reads.

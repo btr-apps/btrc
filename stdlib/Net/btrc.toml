@@ -96,6 +96,7 @@ template = "tables/net_os_windows.btrd"
 os = ["macos", "ios", "ipados", "linux", "android", "windows"]
 modules = [
 	"ChannelStream.btrc",
+	"ConnectRace.btrc",
 	"Tcp.btrc",
 	"Udp.btrc",
 	"Dns.btrc",
@@ -257,6 +258,8 @@ c-type = "struct sockaddr_in"
 [[native.bindings.records]]
 name = "NetPollFd"
 c-type = "struct pollfd"
+array = true
+array-handle-pattern = '^(?:struct\s+)?pollfd\s*\*$'
 fields = [
 	{ name = "fd", btrc = "fd", type = "i32", c-type = "int" },
 	{ name = "events", btrc = "events", type = "i16", c-type = "short" },
@@ -277,6 +280,7 @@ symbols = [
 	"freeaddrinfo",
 	"gai_strerror",
 	"EAI_NONAME",
+	"EAI_NODATA",
 ]
 
 [native.bindings.overrides.gai_strerror]
@@ -644,7 +648,8 @@ c-type = "struct sockaddr_in"
 [[native.bindings.records]]
 name = "WinPollFd"
 c-type = "WSAPOLLFD"
-handle-pattern = '^(?:WSAPOLLFD\s*\*|WSAPOLLFD\s*\[\s*\]|PWSAPOLLFD|LPWSAPOLLFD)$'
+array = true
+array-handle-pattern = '^(?:WSAPOLLFD\s*\*|WSAPOLLFD\s*\[\s*\]|PWSAPOLLFD|LPWSAPOLLFD)$'
 fields = [
 	{ name = "fd", btrc = "fd", type = "u64", c-type = "SOCKET" },
 	{ name = "events", btrc = "events", type = "i16", c-type = "short" },

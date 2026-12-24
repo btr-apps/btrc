@@ -139,12 +139,12 @@ class WindowsRawSocket {
 	private bool drained = false;
 	/// Whether the last write filled the room there was, so that the next one waits before it asks.
 	private bool full = false;
-	private WinPollFd waiting;
+	private WinPollFdArray waiting;
 
 	WindowsRawSocket(@closes Socket sock, bool wsaActive) {
 		self.sock = sock;
 		self.wsaActive = wsaActive;
-		self.waiting = WinPollFd();
+		self.waiting = WinPollFdArray(1);
 	}
 
 	private @noThrow void releaseWsa() {
@@ -204,7 +204,7 @@ class WindowsRawSocket {
 		}
 	}
 
-	private u64 rawSocketId() {
+	u64 rawSocketId() {
 		if (self.closed) {
 			throw SystemError(SystemErrorKind.Other, 0, "socket", "", "socket already closed");
 		}
@@ -237,13 +237,13 @@ class WindowsRawSocket {
 
 	/// Waits for any of `events`, an error or a hang-up, returning what happened or 0 once the deadline has passed.
 	private i16 waitFor(i16 events, i64? deadlineNs) {
-		WinPollFd pfd = self.waiting;
+		WinPollFd pfd = self.waiting.at(0);
 		while (true) {
 			pfd.setFd(self.rawSocketId());
 			pfd.setEvents(events);
 			i32 waitMs = SocketDeadline.pollMs(deadlineNs);
 			try {
-				if (WSAPoll(pfd, u32(1), waitMs) > 0) {
+				if (WSAPoll(self.waiting, u32(1), waitMs) > 0) {
 					return pfd.revents();
 				}
 				if (waitMs == 0) {
@@ -271,30 +271,8 @@ class WindowsRawSocket {
 		}
 	}
 
-	/// Before Windows 10 version 2004, `WSAPoll` doesn't report a connection that failed. The socket knows its own error, so that is read
-	/// every `WIN_CONNECT_CHECK_MS`; from that version on, the first wait already ends with the connection.
-	private void waitForConnectCompletion(SocketAddr addr, i64? deadlineNs) {
-		i16 rev = 0;
-		while (rev == 0) {
-			rev = self.waitFor(i16(POLLOUT()), SocketDeadline.earlier(deadlineNs, SocketDeadline.after(WIN_CONNECT_CHECK_MS)));
-			i32 soErr = self.readSocketError();
-			if (soErr != 0) {
-				throw winSocketError(soErr, "connect", addr.toString());
-			}
-			if (rev == 0 && SocketDeadline.pollMs(deadlineNs) == 0) {
-				throw SystemError(SystemErrorKind.TimedOut, 0, "connect", addr.toString(), "TCP connect timed out");
-			}
-		}
-		if ((rev & i16(POLLNVAL())) != 0) {
-			throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "TCP connect failed with POLLNVAL");
-		}
-		if ((rev & (i16(POLLERR()) | i16(POLLHUP()))) != 0) {
-			self.peerAddr();
-		}
-	}
-
-	/// Connects a new Winsock2 TCP socket to IPv4 or IPv6 `addr` honoring optional monotonic `deadlineNs`.
-	static WindowsRawSocket connectTcp(SocketAddr addr, i64? deadlineNs) {
+	/// Starts to connect to `addr`, without waiting for that. `isConnected` says how it went.
+	static WindowsRawSocket startConnect(SocketAddr addr) {
 		WindowsRawSocket? holder = WindowsRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
 		try {
 			if (holder == null) {
@@ -303,9 +281,7 @@ class WindowsRawSocket {
 			try {
 				connect(holder.sock, encodeWinSockAddr(addr), winSockAddrLength(addr));
 			} catch (PlatformError e) {
-				if (e.code == i32(WSAEWOULDBLOCK()) || e.code == i32(WSAEINPROGRESS()) || e.code == i32(WSAEALREADY()) || e.code == i32(WSAEINTR())) {
-					holder.waitForConnectCompletion(addr, deadlineNs);
-				} else if (e.code != i32(WSAEISCONN())) {
+				if (e.code != i32(WSAEWOULDBLOCK()) && e.code != i32(WSAEINPROGRESS()) && e.code != i32(WSAEALREADY()) && e.code != i32(WSAEINTR()) && e.code != i32(WSAEISCONN())) {
 					throw e;
 				}
 			}
@@ -317,6 +293,24 @@ class WindowsRawSocket {
 		} finally {
 			holder?.close();
 		}
+	}
+
+	/// Whether the connection to `addr` that `startConnect` began is there by now. Throws if it has failed.
+	///
+	/// The socket is asked for its error whatever `WSAPoll` says, since that doesn't report a failure before Windows 10 version 2004.
+	bool isConnected(SocketAddr addr) {
+		i16 rev = self.waitFor(i16(POLLOUT()), SocketDeadline.after(0));
+		i32 soErr = self.readSocketError();
+		if (soErr != 0) {
+			throw winSocketError(soErr, "connect", addr.toString());
+		}
+		if ((rev & i16(POLLNVAL())) != 0) {
+			throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "TCP connect failed with POLLNVAL");
+		}
+		if ((rev & (i16(POLLERR()) | i16(POLLHUP()))) != 0) {
+			self.peerAddr();
+		}
+		return rev != 0;
 	}
 
 	/// Binds and listens on IPv4 or IPv6 `addr`.
@@ -509,6 +503,40 @@ class WindowsRawSocket {
 			self.closed = true;
 			self.sock.close();
 			self.releaseWsa();
+		}
+	}
+}
+
+/// Waits for several connections at once.
+class WindowsConnectPoll {
+	private WinPollFdArray all;
+	private i64 count = 0;
+
+	/// For `most` connections at most.
+	WindowsConnectPoll(i64 most) {
+		self.all = WinPollFdArray(most);
+	}
+
+	void clear() {
+		self.count = 0;
+	}
+
+	void add(WindowsRawSocket sock) {
+		WinPollFd next = self.all.at(self.count);
+		next.setFd(sock.rawSocketId());
+		next.setEvents(i16(POLLOUT()));
+		self.count += 1;
+	}
+
+	/// Waits until one of them is there or has failed, or until `deadlineNs`. It returns after `WIN_CONNECT_CHECK_MS` in any case, so that the
+	/// caller looks at each: before Windows 10 version 2004, `WSAPoll` doesn't report a connection that failed.
+	void wait(i64? deadlineNs) {
+		try {
+			WSAPoll(self.all, u32(self.count), SocketDeadline.pollMs(SocketDeadline.earlier(deadlineNs, SocketDeadline.after(WIN_CONNECT_CHECK_MS))));
+		} catch (PlatformError e) {
+			if (e.code != i32(WSAEINTR())) {
+				throw winSocketError(e.code, "WSAPoll");
+			}
 		}
 	}
 }
