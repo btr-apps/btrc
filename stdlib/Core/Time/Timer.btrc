@@ -1,10 +1,9 @@
 //! Timer: pure-btrc `ManualClock`, `Stopwatch`, `BudgetTimer`, and `Deadline` helpers built on `Duration`.
 
+import Library.Core.Bytes.Hash;
 import Library.Core.Error;
 import Library.Core.IHashable;
 import Library.Core.Time.Duration;
-
-const u64 DEADLINE_HASH_GOLDEN_RATIO = 0x9E3779B97F4A7C15;
 
 /// Deterministic monotonic nanosecond clock source suitable for simulations, frame budgets, and tests.
 public class ManualClock {
@@ -206,6 +205,6 @@ public struct Deadline implements IHashable {
 
 	/// 64-bit hash code consistent with `operator ==` (hashes `targetNanos` only, ignoring `clock`).
 	@inline @realtime public u64 hashCode() {
-		return u64(self.targetNanos) * DEADLINE_HASH_GOLDEN_RATIO;
+		return Hash.mix(u64(self.targetNanos));
 	}
 }

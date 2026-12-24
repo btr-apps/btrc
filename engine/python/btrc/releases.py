@@ -16,8 +16,9 @@ from .symbol_table import Local, TypeParameter, Types, UserType, Word, value_par
 
 
 def calls(parameter: Parameter) -> bool:
-    """Whether a parameter names a function that its feature calls."""
-    return parameter.takes == "Function" and not parameter.has("declares")
+    """Whether a parameter names a function that its feature calls. A parameter with a default value names the
+    function that it is a parameter of."""
+    return parameter.takes == "Function" and not parameter.has("declares") and not parameter.has("defaultValue")
 
 
 def owns(feature: Feature) -> bool:

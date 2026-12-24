@@ -230,7 +230,17 @@ symbol = "pw_proxy_add_object_listener"
 fn = "funcs.error"
 fn-c-type = "struct pw_core_events"
 ctx = "data"
-values = { version = "PW_VERSION_CORE_EVENTS" }
+# The functions that this program has no use for stay empty.
+[native.bindings.callbacks.calls.values]
+version = "PW_VERSION_CORE_EVENTS"
+info = "null"
+done = "null"
+ping = "null"
+remove_id = "null"
+bound_id = "null"
+add_mem = "null"
+remove_mem = "null"
+bound_props = "null"
 
 [[native.bindings.callbacks]]
 name = "PwDone"
@@ -247,7 +257,14 @@ name = "listenForDone"
 symbol = "pw_proxy_add_listener"
 fn = "events.done"
 ctx = "data"
-values = { version = "PW_VERSION_PROXY_EVENTS" }
+# The functions that this program has no use for stay empty.
+[native.bindings.callbacks.calls.values]
+version = "PW_VERSION_PROXY_EVENTS"
+destroy = "null"
+bound = "null"
+removed = "null"
+error = "null"
+bound_props = "null"
 
 [[native.bindings.callbacks]]
 name = "PwGlobalAdded"
@@ -269,7 +286,10 @@ symbol = "pw_proxy_add_object_listener"
 fn = "funcs.global"
 fn-c-type = "struct pw_registry_events"
 ctx = "data"
-values = { version = "PW_VERSION_REGISTRY_EVENTS" }
+# The functions that this program has no use for stay empty.
+[native.bindings.callbacks.calls.values]
+version = "PW_VERSION_REGISTRY_EVENTS"
+global_remove = "null"
 
 [[native.bindings.callbacks]]
 name = "PwGlobalRemoved"
@@ -287,7 +307,10 @@ symbol = "pw_proxy_add_object_listener"
 fn = "funcs.global_remove"
 fn-c-type = "struct pw_registry_events"
 ctx = "data"
-values = { version = "PW_VERSION_REGISTRY_EVENTS" }
+# The functions that this program has no use for stay empty.
+[native.bindings.callbacks.calls.values]
+version = "PW_VERSION_REGISTRY_EVENTS"
+global = "null"
 
 [[native.bindings.callbacks]]
 name = "PwPropertyChanged"
@@ -327,7 +350,19 @@ name = "listenForState"
 symbol = "pw_stream_add_listener"
 fn = "events.state_changed"
 ctx = "data"
-values = { version = "PW_VERSION_STREAM_EVENTS" }
+# The functions that this program has no use for stay empty.
+[native.bindings.callbacks.calls.values]
+version = "PW_VERSION_STREAM_EVENTS"
+destroy = "null"
+control_info = "null"
+io_changed = "null"
+param_changed = "null"
+add_buffer = "null"
+remove_buffer = "null"
+process = "null"
+drained = "null"
+command = "null"
+trigger_done = "null"
 
 [[native.bindings.callbacks]]
 name = "PwDataLoopCall"
@@ -363,7 +398,19 @@ name = "listenForProcess"
 symbol = "pw_stream_add_listener"
 fn = "events.process"
 ctx = "data"
-values = { version = "PW_VERSION_STREAM_EVENTS" }
+# The functions that this program has no use for stay empty.
+[native.bindings.callbacks.calls.values]
+version = "PW_VERSION_STREAM_EVENTS"
+destroy = "null"
+state_changed = "null"
+control_info = "null"
+io_changed = "null"
+param_changed = "null"
+add_buffer = "null"
+remove_buffer = "null"
+drained = "null"
+command = "null"
+trigger_done = "null"
 
 [[native.bindings.records]]
 name = "PwTime"

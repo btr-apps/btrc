@@ -1,6 +1,7 @@
 //! Text: an immutable sequence of UTF-8 bytes.
 
 import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.Hash;
 import Library.Core.Error;
 import Library.Core.IFormattable;
 import Library.Core.IHashable;
@@ -15,8 +16,6 @@ import Library.Core.Text.TextSearch;
 import Library.Core.Text.UTF8;
 import Library.Core.Vector;
 
-const u64 STRING_FNV1A64_BASIS = 14695981039346656037;
-const u64 STRING_FNV1A64_PRIME = 1099511628211;
 const u64 I64_MIN_MAGNITUDE = 9223372036854775808;
 
 /// Text: an immutable sequence of UTF-8 bytes. They are in the same block of memory as the string, so making one takes
@@ -181,9 +180,9 @@ public class string implements IFormattable, IHashable {
 	}
 
 	@noThrow private u64 hashBytes() {
-		u64 h = STRING_FNV1A64_BASIS;
+		u64 h = HASH_BASIS;
 		for (i64 i = 0; i < self.bytes; i += 1) {
-			h = (h ^ u64(Memory.read(self.start, i))) * STRING_FNV1A64_PRIME;
+			h = (h ^ u64(Memory.read(self.start, i))) * HASH_PRIME;
 		}
 		return h;
 	}
