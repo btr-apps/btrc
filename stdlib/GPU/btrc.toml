@@ -119,7 +119,7 @@ symbols = [
 	"CFStringCreateWithCString",
 	"CGColorSpaceCreateWithName",
 	"NSObject.valueForKey:",
-	"NSString.stringWithUTF8String:",
+	"NSString.stringWithCharacters:length:",
 	"NSString.UTF8String",
 	"NSURL.fileURLWithPath:",
 	"NSError.localizedDescription",

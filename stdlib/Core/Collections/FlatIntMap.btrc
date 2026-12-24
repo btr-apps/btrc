@@ -166,6 +166,13 @@ public class FlatIntMap {
 		self.liveCount = 0;
 	}
 
+	/// Makes room for `count` entries in all, so that adding that many allocates nothing.
+	public void reserve(i64 count) {
+		while (count * 10 > self.cap * 7) {
+			self.grow();
+		}
+	}
+
 	private void grow() {
 		if (self.cap >= FLAT_INT_MAP_MAX_CAPACITY) {
 			throw OutOfMemory(self.cap);

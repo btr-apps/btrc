@@ -1,12 +1,15 @@
 //! Safe Foundation (`NSString`, `NSProcessInfo`) wrappers over generated ObjC bindings.
 
 import Interop.Apple.RawCore;
+import Library.Core.Text.UTF8;
 
-/// Creates an RC-managed `NSString` from UTF-8 text.
+const u64 NS_UTF8 = 4;
+
+/// Creates an RC-managed `NSString` with all of `text`: a NUL stays in it, and what is no UTF-8 becomes U+FFFD.
 public NSString createNSString(string text) {
-	NSString? created = NSString_stringWithUTF8String(text);
+	NSString? created = NSString_stringWithCharacters_length(UTF8.encodeUTF16Units(text));
 	if (created == null) {
-		throw PlatformError("NSString.stringWithUTF8String:", -1);
+		throw PlatformError("NSString.stringWithCharacters:length:", -1);
 	}
 	return created;
 }
@@ -16,9 +19,15 @@ public u64 nsStringLength(NSString value) {
 	return NSString_length(value);
 }
 
-/// Copies an `NSString` into an owned UTF-8 `string`.
+/// Copies all of an `NSString` into an owned UTF-8 `string`, with any NUL in it.
 public string nsStringToUtf8(NSString value) {
-	return NSString_UTF8String(value) || "";
+	NSData? data = NSString_dataUsingEncoding_allowLossyConversion(value, NS_UTF8, true);
+	if (data == null || NSData_length(data) == 0) {
+		return "";
+	}
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(i64(NSData_length(data)));
+	NSData_getBytes_length(data, bytes);
+	return string.fromBytes(bytes);
 }
 
 /// Returns the current process name reported by `NSProcessInfo`.

@@ -34,7 +34,10 @@ public class Runtime {
 		return Thread.cpuCount();
 	}
 
-	/// Returns process argument `index`, throwing `IndexError` if out of range.
+	/// Returns process argument `index`, throwing `IndexError` if out of range. Argument 0 is the program.
+	///
+	/// An argument has the bytes that the system gave. That is UTF-8, unless it names a file whose name isn't: on Windows,
+	/// half a surrogate pair is the three bytes that UTF-8 would use for its number.
 	public static string arg(i64 index) {
 		i64 count = @argCount;
 		if (index < 0 || index >= count) {

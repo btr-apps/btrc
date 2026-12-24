@@ -161,6 +161,7 @@ class RawFunc:
     availability: str = ""
     header: str = ""
     header_path: Path | None = None
+    never_null: frozenset[int] = frozenset()
 
 
 @dataclass

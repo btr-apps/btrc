@@ -3,7 +3,9 @@
 //!
 //! Eliminates OS `addSubview`/`removeFromSuperview` churn during high-Hz scrolling by hiding
 //! returned template subtrees in place and rebinding them under `ControlHost.withQuiet`.
+//! Taking a slot and giving it back allocate nothing once the slots that a full window needs are mounted.
 
+import Library.Core.Collections.FlatIntMap;
 import Library.UI.Tree.ControlHost;
 
 /// Pin bit: slot owns keyboard focus and cannot be evicted while scrolled off-screen.
@@ -21,8 +23,12 @@ public class PoolSlot {
 	private i64 idx;
 	private u64 root;
 	private Vector<u64> parts;
+	i64 place = -1;
 	i64 itemKey = -1;
 	bool active = false;
+	bool used = false;
+	/// Whether the slot has yet to show the item that it was given.
+	bool unbound = true;
 	u32 pins = 0;
 
 	public PoolSlot(u32 templateId, i64 slotIndex, u64 rootHandle, Vector<u64> partHandles) {
@@ -82,7 +88,7 @@ public struct CellTemplate {
 public class ElementPool {
 	Map<u32, CellTemplate> templates;
 	Map<u32, Vector<PoolSlot>> freeLists;
-	Map<i64, PoolSlot> activeByItem;
+	FlatIntMap slotOfItem;
 	Vector<PoolSlot> allSlots;
 	i64 nextSlotIdx = 0;
 	i64 mountedCount = 0;
@@ -92,7 +98,7 @@ public class ElementPool {
 	public ElementPool() {
 		self.templates = Map<u32, CellTemplate>();
 		self.freeLists = Map<u32, Vector<PoolSlot>>();
-		self.activeByItem = Map<i64, PoolSlot>();
+		self.slotOfItem = FlatIntMap();
 		self.allSlots = Vector<PoolSlot>();
 	}
 
@@ -106,7 +112,7 @@ public class ElementPool {
 		return v >= 0 ? v : 0;
 	} }
 
-	@inline @realtime @range(min = 0) public i64 activeSlotCount { get => self.activeByItem.length; }
+	@inline @realtime @range(min = 0) public i64 activeSlotCount { get => self.slotOfItem.length; }
 
 	@inline @realtime @range(min = 0) public i64 totalSlotCount { get => self.allSlots.length; }
 
@@ -127,8 +133,8 @@ public class ElementPool {
 	/// Number of currently active slots carrying at least one focus/pointer/IME pin.
 	@range(min = 0) public i64 pinnedSlotCount { get {
 		i64 n = 0;
-		for slot in self.activeByItem.values() {
-			if (slot.isPinned) {
+		for slot in self.allSlots {
+			if (slot.active && slot.isPinned) {
 				n += 1;
 			}
 		}
@@ -137,9 +143,11 @@ public class ElementPool {
 
 	/// Returns a snapshot of all currently active slots (including off-screen pinned slots).
 	public Vector<PoolSlot> activeSlots() {
-		Vector<PoolSlot> out = Vector<PoolSlot>(self.activeByItem.length);
-		for slot in self.activeByItem.values() {
-			out.push(slot);
+		Vector<PoolSlot> out = Vector<PoolSlot>(self.activeSlotCount);
+		for slot in self.allSlots {
+			if (slot.active) {
+				out.push(slot);
+			}
 		}
 		return out;
 	}
@@ -154,20 +162,63 @@ public class ElementPool {
 
 	/// Looks up the active `PoolSlot` bound to `itemKey`, or `null` if not currently mounted.
 	public PoolSlot? slotForItem(i64 itemKey) {
-		return self.activeByItem[itemKey];
+		i64 place = self.slotOfItem.getOr(itemKey, -1);
+		return place >= 0 ? self.allSlots[place] : null;
+	}
+
+	private PoolSlot mount(ControlHost host, u64 containerHandle, CellTemplate template) {
+		PoolSlot made = template.mountSubtree(host, containerHandle, self.nextSlotIdx);
+		self.nextSlotIdx += 1;
+		made.place = self.allSlots.length;
+		self.allSlots.push(made);
+		self.mountedCount += 1;
+		return made;
+	}
+
+	private CellTemplate templateOf(u32 templateId) {
+		CellTemplate? template = self.templates[templateId];
+		if (template == null) {
+			throw InvalidArgumentError(f"ElementPool unknown templateId {templateId}");
+		}
+		return template;
+	}
+
+	/// Mounts hidden slots of `templateId` until there are `count`, so that taking that many and giving them back creates
+	/// no nodes and allocates nothing.
+	public void reserve(ControlHost host, u64 containerHandle, u32 templateId, i64 count) {
+		CellTemplate template = self.templateOf(templateId);
+		i64 have = 0;
+		for slot in self.allSlots {
+			have += slot.templateId == templateId ? 1 : 0;
+		}
+		for (i64 i = have; i < count; i += 1) {
+			PoolSlot spare = self.mount(host, containerHandle, template);
+			host.tree.setVisible(spare.rootHandle, false);
+			self.giveBack(spare);
+		}
+		self.slotOfItem.reserve(self.allSlots.length);
+		Vector<PoolSlot>? free = self.freeLists[templateId];
+		if (free != null) {
+			free.reserve(self.allSlots.length);
+		}
+	}
+
+	private void giveBack(PoolSlot slot) {
+		Vector<PoolSlot>? free = self.freeLists[slot.templateId];
+		if (free != null) {
+			free.push(slot);
+		} else {
+			self.freeLists[slot.templateId] = [slot];
+		}
 	}
 
 	/// Acquires an existing, recycled, or freshly mounted `PoolSlot` for `(templateId, itemKey)`.
 	/// Recycled slots are unhided in place with zero OS `addSubview`/`removeFromSuperview` churn.
 	public PoolSlot acquire(ControlHost host, u64 containerHandle, u32 templateId, i64 itemKey) {
-		PoolSlot? existing = self.activeByItem[itemKey];
+		PoolSlot? existing = self.slotForItem(itemKey);
 		if (existing != null) {
 			if (existing.templateId == templateId) {
-				host.withQuiet(() => {
-					if (host.tree.isValid(existing.rootHandle)) {
-						host.tree.setVisible(existing.rootHandle, true);
-					}
-				});
+				self.show(host, existing, true);
 				return existing;
 			}
 			if (!existing.isPinned) {
@@ -176,41 +227,27 @@ public class ElementPool {
 				throw StateError(f"ElementPool cannot rebind pinned item {itemKey} from template {existing.templateId} to {templateId}");
 			}
 		}
-		CellTemplate? tpl = self.templates[templateId];
-		if (tpl == null) {
-			throw InvalidArgumentError(f"ElementPool unknown templateId {templateId}");
-		}
+		CellTemplate template = self.templateOf(templateId);
 		Vector<PoolSlot>? free = self.freeLists[templateId];
-		PoolSlot? slot = null;
-		if (free != null && !free.isEmpty) {
-			slot = free.pop();
-			if (slot != null) {
-				self.recycledCount += 1;
-			}
+		PoolSlot slot = (free != null ? free.pop() : null) || self.mount(host, containerHandle, template);
+		self.recycledCount += slot.used ? 1 : 0;
+		slot.used = true;
+		slot.itemKey = itemKey;
+		slot.active = true;
+		slot.unbound = true;
+		self.slotOfItem[itemKey] = slot.place;
+		self.show(host, slot, true);
+		return slot;
+	}
+
+	private void show(ControlHost host, PoolSlot slot, bool visible) {
+		if (host.tree.isValid(slot.rootHandle)) {
+			host.tree.setVisible(slot.rootHandle, visible);
 		}
-		if (slot == null) {
-			i64 sIdx = self.nextSlotIdx;
-			self.nextSlotIdx += 1;
-			PoolSlot fresh = tpl.mountSubtree(host, containerHandle, sIdx);
-			self.allSlots.push(fresh);
-			self.mountedCount += 1;
-			slot = fresh;
-		}
-		PoolSlot resolved = slot;
-		resolved.itemKey = itemKey;
-		resolved.active = true;
-		self.activeByItem[itemKey] = resolved;
-		u64 rootH = resolved.rootHandle;
-		host.withQuiet(() => {
-			if (host.tree.isValid(rootH)) {
-				host.tree.setVisible(rootH, true);
-			}
-		});
-		return resolved;
 	}
 
 	private void setPinBit(i64 itemKey, u32 bit, bool on) {
-		PoolSlot? slot = self.activeByItem[itemKey];
+		PoolSlot? slot = self.slotForItem(itemKey);
 		if (slot == null) {
 			return;
 		}
@@ -234,20 +271,20 @@ public class ElementPool {
 
 	/// Returns whether `itemKey`'s active slot holds any focus, pointer, or IME pin.
 	public bool isPinned(i64 itemKey) {
-		PoolSlot? slot = self.activeByItem[itemKey];
+		PoolSlot? slot = self.slotForItem(itemKey);
 		return slot != null && slot.isPinned;
 	}
 
 	/// Returns the active pin bitmask for `itemKey` (`0` if unpinned or inactive).
 	public u32 pinMaskOf(i64 itemKey) {
-		PoolSlot? slot = self.activeByItem[itemKey];
+		PoolSlot? slot = self.slotForItem(itemKey);
 		return slot != null ? slot.pinMask : 0;
 	}
 
 	/// Returns `itemKey`'s slot to the template free list, running `resetSubtree`, clearing callbacks,
 	/// and hiding the root without removing OS subviews. Refuses eviction and returns `false` if pinned!
 	public bool release(ControlHost host, i64 itemKey) {
-		PoolSlot? slot = self.activeByItem[itemKey];
+		PoolSlot? slot = self.slotForItem(itemKey);
 		if (slot == null) {
 			return false;
 		}
@@ -255,55 +292,43 @@ public class ElementPool {
 			self.refusedEvictions += 1;
 			return false;
 		}
-		PoolSlot resolved = slot;
-		self.activeByItem.remove(itemKey);
-		resolved.itemKey = -1;
-		resolved.active = false;
-		CellTemplate? tplOpt = self.templates[resolved.templateId];
-		bool keepHandlers = tplOpt != null && tplOpt.preserveHandlers;
-		u64 rootH = resolved.rootHandle;
-		Vector<u64> parts = resolved.allHandles();
-		host.withQuiet(() => {
-			if (tplOpt != null) {
-				CellTemplate t = tplOpt;
-				t.resetSubtree(host, resolved);
+		self.slotOfItem.remove(itemKey);
+		slot.itemKey = -1;
+		slot.active = false;
+		CellTemplate? template = self.templates[slot.templateId];
+		bool keepHandlers = template != null && template.preserveHandlers;
+		host.beginQuiet();
+		try {
+			if (template != null) {
+				template.resetSubtree(host, slot);
 			}
-			if (!keepHandlers) {
-				host.clearNodeHandlers(rootH);
+			self.letGo(host, slot.rootHandle, keepHandlers);
+			for (i64 part = 0; part < slot.partCount; part += 1) {
+				self.letGo(host, slot.partHandle(part), keepHandlers);
 			}
-			if (host.tree.isValid(rootH)) {
-				host.tree.clearSubscriptions(rootH);
-				host.tree.setVisible(rootH, false);
-			}
-			for part in parts {
-				if (!keepHandlers) {
-					host.clearNodeHandlers(part);
-				}
-				if (host.tree.isValid(part)) {
-					host.tree.clearSubscriptions(part);
-				}
-			}
-		});
-		Vector<PoolSlot>? free = self.freeLists[resolved.templateId];
-		if (free == null) {
-			Vector<PoolSlot> created = Vector<PoolSlot>();
-			created.push(resolved);
-			self.freeLists[resolved.templateId] = created;
-		} else {
-			free.push(resolved);
+			self.show(host, slot, false);
+		} finally {
+			host.endQuiet();
 		}
+		self.giveBack(slot);
 		return true;
+	}
+
+	private void letGo(ControlHost host, u64 node, bool keepHandlers) {
+		if (!keepHandlers) {
+			host.clearNodeHandlers(node);
+		}
+		if (host.tree.isValid(node)) {
+			host.tree.clearSubscriptions(node);
+		}
 	}
 
 	/// Releases every unpinned active slot outside `[firstKey, endKey)`, preserving all pinned slots.
 	public i64 releaseOutsideWindow(ControlHost host, i64 firstKey, i64 endKey) {
-		Vector<i64> keys = self.activeByItem.keys();
 		i64 released = 0;
-		for k in keys {
-			if (k < firstKey || k >= endKey) {
-				if (self.release(host, k)) {
-					released += 1;
-				}
+		for slot in self.allSlots {
+			if (slot.active && (slot.itemKey < firstKey || slot.itemKey >= endKey) && self.release(host, slot.itemKey)) {
+				released += 1;
 			}
 		}
 		return released;
@@ -319,7 +344,7 @@ public class ElementPool {
 				host.destroySubtree(slot.rootHandle);
 			}
 		}
-		self.activeByItem.clear();
+		self.slotOfItem.clear();
 		for free in self.freeLists.values() {
 			free.clear();
 		}

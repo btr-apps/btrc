@@ -309,6 +309,10 @@ WIN32_STUB_HEADERS = {
         "void WakeAllConditionVariable(CONDITION_VARIABLE *ConditionVariable);\n"
         "BOOL SleepConditionVariableSRW(CONDITION_VARIABLE *ConditionVariable, SRWLOCK *SRWLock, DWORD dwMilliseconds, ULONG Flags);\n"
         "BOOL GetSystemPowerStatus(SYSTEM_POWER_STATUS *lpSystemPowerStatus);\n"
+        "#define CP_UTF8 65001\n"
+        "int MultiByteToWideChar(UINT CodePage, DWORD dwFlags, const char *lpMultiByteStr, int cbMultiByte, LPWSTR lpWideCharStr, int cchWideChar);\n"
+        "BOOL GetConsoleMode(HANDLE console_handle, LPDWORD mode);\n"
+        "BOOL WriteConsoleW(HANDLE console_output, const void *buffer, DWORD number_of_chars_to_write, LPDWORD number_of_chars_written, LPVOID reserved);\n"
     ),
     "usr/include/winsock2.h": (
         "typedef UINT_PTR SOCKET;\n"
@@ -330,13 +334,18 @@ WIN32_STUB_HEADERS = {
         "#define BCRYPT_USE_SYSTEM_PREFERRED_RNG 2U\n"
         "NTSTATUS BCryptGenRandom(BCRYPT_ALG_HANDLE hAlgorithm, PUCHAR pbBuffer, ULONG cbBuffer, ULONG dwFlags);\n"
     ),
+    "usr/include/fcntl.h": "#define _O_BINARY 0x8000\n",
+    "usr/include/io.h": (
+        "#include <stdint.h>\nintptr_t _get_osfhandle(int _FileHandle); int _setmode(int _FileHandle, int _Mode);\n"
+    ),
+    "usr/include/wchar.h": "#include <stddef.h>\nsize_t wcslen(const wchar_t *_Str);\n",
     "usr/include/malloc.h": (
         "#include <stddef.h>\n"
         "void *_aligned_malloc(size_t s, size_t a); void _aligned_free(void *p);\n"
     ),
     "usr/include/stdlib.h": LINUX_STUB_HEADERS["usr/include/stdlib.h"],
     "usr/include/string.h": LINUX_STUB_HEADERS["usr/include/string.h"],
-    "usr/include/stdio.h": LINUX_STUB_HEADERS["usr/include/stdio.h"],
+    "usr/include/stdio.h": LINUX_STUB_HEADERS["usr/include/stdio.h"] + "int _fileno(FILE *_File);\n",
     "usr/include/math.h": LINUX_STUB_HEADERS["usr/include/math.h"],
     "usr/include/inttypes.h": LINUX_STUB_HEADERS["usr/include/inttypes.h"],
     "usr/include/errno.h": LINUX_STUB_HEADERS["usr/include/errno.h"],

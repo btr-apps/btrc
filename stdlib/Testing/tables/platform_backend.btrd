@@ -1,7 +1,0 @@
-//! Marker schema for OS-dispatched Library.Testing platform backends.
-
-@schema(fields = "backend", required = "backend")
-schema testing_backend;
-
-@row("testing_backend", backend = "os")
-row active;

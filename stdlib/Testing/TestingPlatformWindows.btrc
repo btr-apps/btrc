@@ -5,7 +5,7 @@ import Library.System.Clock;
 const i64 WIN_WATCH_MAX_SLEEP_MS = 500;
 
 /// Windows runtime services backing `Library.Testing.PlatformBridge`.
-class TestingPlatformWindows {
+class TestingPlatformBackend {
 	/// Reports `false` until real Win32 QPC/`Sleep` `Clock` and `Sync` providers land (prevents watchdog busy-spin).
 	@inline @realtime static bool hasBackgroundThreads() {
 		return false;

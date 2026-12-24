@@ -147,23 +147,12 @@ public class GridView<T> implements IUiWidget, IVirtualView {
 	/// Synchronizes visible K-column tiles in viewport-relative `backingScale`-snapped coordinates.
 	public i64 syncVisible(ControlHost host, f64 viewportW, f64 viewportH) {
 		self.viewport.setViewportSize(viewportW, viewportH, host.backingScale);
-		return self.showItems(host);
+		return self.showItems(host, false);
 	}
 
-	/// Shows the items that are in the window now, in recycled slots, and returns how many there are.
-	public i64 showItems(ControlHost host) {
-		Function<string(i64)> fmt = self.formatCaption;
-		Function<void(ControlHost, u64, u64, i64)>? binder = self.tileBinder;
-		i64 synced = self.viewport.syncVisible(host, self.rootH, self.itemTotal, (ControlHost h, PoolSlot slot, i64 idx, Rect _relRect) => {
-			u64 img = slot.partHandle(0);
-			u64 cap = slot.partHandle(1);
-			if (h.tree.isValid(cap)) {
-				h.tree.setText(cap, fmt(idx));
-			}
-			if (binder != null) {
-				binder(h, img, cap, idx);
-			}
-		});
+	/// Shows the items that are in the window now, in recycled slots, and returns how many there are: see `IVirtualView`.
+	public i64 showItems(ControlHost host, bool scrolled) {
+		i64 synced = self.viewport.showCells(host, self.rootH, self.itemTotal, self, scrolled);
 		LodRefinery<T>? ref = self.lodRefinery;
 		if (ref != null && !ref.isClosed) {
 			i64 firstItem = Math.min(self.itemTotal, self.viewport.visibleFirst * self.colCount);
@@ -171,6 +160,19 @@ public class GridView<T> implements IUiWidget, IVirtualView {
 			ref.setVisibleWindow(firstItem, endItem);
 		}
 		return synced;
+	}
+
+	/// Shows item `item` in a tile.
+	public void bindCell(ControlHost host, PoolSlot slot, i64 item, Rect _at) {
+		u64 image = slot.partHandle(0);
+		u64 caption = slot.partHandle(1);
+		if (host.tree.isValid(caption)) {
+			host.tree.setText(caption, self.formatCaption(item));
+		}
+		Function<void(ControlHost, u64, u64, i64)>? binder = self.tileBinder;
+		if (binder != null) {
+			binder(host, image, caption, item);
+		}
 	}
 
 	/// Returns the viewport-relative `Rect` of tile `itemKey`.

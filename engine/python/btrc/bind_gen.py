@@ -34,7 +34,7 @@ def active_os(surf: conventions.Surface, target_name: str = "") -> str:
     return surf.part("host", sys.platform) if surf.has_part("host", sys.platform) else sys.platform
 
 
-def _valid_entry(entry, blocking_kinds: frozenset[str]) -> str | None:
+def _valid_entry(entry, surf: conventions.Surface) -> str | None:
     if not isinstance(entry, dict):
         return "binding entry must be a table"
     if extra := sorted(set(entry) - ENTRY_KEYS):
@@ -49,13 +49,12 @@ def _valid_entry(entry, blocking_kinds: frozenset[str]) -> str | None:
         if not isinstance(ovs := entry["overrides"], dict):
             return "binding field 'overrides' must be a table"
         for sym, ov in ovs.items():
-            if (err := validate_override(sym, ov, blocking_kinds)) is not None:
+            if (err := validate_override(sym, ov, surf)) is not None:
                 return err
     return bind_cb.validate_entry(entry)
 
 
-def parse_manifest(root: str, toml_text: str, lock_text: str, host_os: str,
-                   blocking_kinds: frozenset[str] = frozenset(),
+def parse_manifest(root: str, toml_text: str, lock_text: str, host_os: str, surf: conventions.Surface,
                    pkg_files: set[str] | None = None) -> tuple[list[dict], dict[str, str], dict[str, str],
                                                                list[str], list]:
     """Parses `btrc.toml` (`[[native.bindings]]`, `[[platform.modules]]`) and optional `btrc.lock`. The third
@@ -83,7 +82,7 @@ def parse_manifest(root: str, toml_text: str, lock_text: str, host_os: str,
         return [], {}, {}, [], [["btrc.toml", 0, 0, "E0144", "invalid btrc.toml: [[platform.modules]] must be tables"]]
     active, diags, names, own, absent_pm = [], [], {}, set(), []
     for e in raw_bs:
-        if (err := _valid_entry(e, blocking_kinds)) is not None:
+        if (err := _valid_entry(e, surf)) is not None:
             diags.append(["btrc.toml", 0, 0, "E0144", f"invalid btrc.toml: {err}"])
         elif not e.get("os") or host_os in e.get("os", ()):
             active.append(e)
@@ -360,7 +359,8 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
     src_bytes = res["source"].encode("utf-8")
     run.write(btrc_path, src_bytes)
     run.loaded[btrc_path] = src_bytes
-    inc_flags = (["-iquote", root] if has_local_c else []) + [f"-I{d}" for d in custom_inc]
+    # A library's own headers needn't be strict C11, as the system's needn't.
+    inc_flags = (["-iquote", root] if has_local_c else []) + [part for d in custom_inc for part in ("-isystem", d)]
     local_inc = [inc_flags, [list(f_digs) + list(e_digs), edges]] if (has_sdk or has_local_c) else None
     return {"module": [btrc_path, mod_name], "digest": digest(src_bytes), "deps": dep_paths, "absent": absent,
             "link_flags": res.get("link_flags", []), "local_inc": local_inc, "diagnostics": []}
@@ -372,7 +372,6 @@ def bindings(run, root: str, toml_path: str, lock_path: str, lock_d: str | None)
              "absent": [], "names": {}, "diagnostics": []}
     surf = conventions.load_surface(run.language)
     host = active_os(surf, run.target_name)
-    blk = frozenset(s.strip() for s in surf.part("host", "blockingKinds").split(",") if s.strip())
     toml_text = run.read(toml_path)
     has_plat = False
     try:
@@ -381,7 +380,7 @@ def bindings(run, root: str, toml_path: str, lock_path: str, lock_d: str | None)
         pass
     pkg_files = {str(Path(p).resolve()) for p in (yield [("files", root)])[0]} if has_plat else None
     entries, locks, names, absent_pm, diags = parse_manifest(
-        root, toml_text, run.read(lock_path) if lock_d else "", host, blk, pkg_files)
+        root, toml_text, run.read(lock_path) if lock_d else "", host, surf, pkg_files)
     diags += [["btrc.toml", 0, 0, "E0144", f"invalid platform module name '{name}'"]
               for name in names.values() if name and run.unnamed(name.split(".")) is not None]
     if diags or not entries:

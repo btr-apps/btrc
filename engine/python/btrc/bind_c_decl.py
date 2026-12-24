@@ -256,6 +256,17 @@ def is_ptr_only_union(raw_members: list[list[str]], reader, assume_nonnull: bool
     return count > 0
 
 
+def never_null(toks: list[str], count: int, conv: Convention) -> frozenset[int]:
+    """The positions of the parameters that a function's attributes call never null: all `count` if one lists none."""
+    found, names = set(), conv.syntax_set("nonnull")
+    for i, t in enumerate(toks):
+        if t in names and toks[i + 1:i + 2] == ["("]:
+            found.update(int(n) - 1 for n in toks[i + 2:skip_balanced(toks, i + 1, "(", ")")] if n.isdecimal())
+        elif t in names and toks[i - 1] in ("(", ","):
+            found.update(range(count))
+    return frozenset(found)
+
+
 def parse_c_params(reader, toks: list[str], assume_nonnull: bool, depth: int = 0) -> tuple[list[RawParam], bool]:
     """Parses a C function parameter list into `(params, is_variadic)`."""
     if depth > 64:
@@ -285,7 +296,8 @@ def parse_c_params(reader, toks: list[str], assume_nonnull: bool, depth: int = 0
                     fp_p, fp_v = (parse_c_params(reader, cl[rp1 + 1:rp2], assume_nonnull, depth + 1)
                                   if rp2 > rp1 else ([], False))
                     fn = RawFunc(pname, reader._parse_type_ref(cl[:lp], {}, assume_nonnull), fp_p, fp_v, "c_fn")
-                    tref = RawTypeRef(" ".join(cl), pname or "cb", 1, fn_ptr=fn, nullable=meta["nullable"])
+                    tref = RawTypeRef(" ".join(cl), pname or "cb", 1, fn_ptr=fn, nullable=meta["nullable"],
+                                      in_nonnull_region=assume_nonnull)
                     params.append(RawParam(pname, tref))
                     continue
                 if rp1 == len(cl):
@@ -315,6 +327,13 @@ def parse_variadic_types(c_types: list[str], conv: Convention) -> list[RawParam]
         toks = C_TOKEN.findall(spec)
         out.append(RawParam(f"varg{idx}", parse_c_type_ref(toks, {}, False, conv, s_const, s_c_tags)))
     return out
+
+
+def declarations(toks: list[str]) -> list[list[str]]:
+    """A declaration for each name of a field's: `int a` and `int *b[2]` for `int a, *b[2]`."""
+    first, *rest = split_delim(toks, ",")
+    end = next((i - (tok == "[") for i, tok in enumerate(first) if tok in ("*", "(", "[")), len(first) - 1)
+    return [first, *([*first[:end], *each] for each in rest)]
 
 
 def parse_callable_sig(reader, name: str, base_spec: list[str], decl_toks: list[str], dm: dict,

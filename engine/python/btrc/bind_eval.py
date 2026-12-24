@@ -204,7 +204,8 @@ def eval_enum_body(toks: list[str], header: str, real, type_hint: str, cast_rang
 
 
 def convert_c_const(val: int, rng: tuple[int, int] | None, is_bool: bool = False) -> tuple[int, int] | None:
-    """Converts an evaluated constant value to a declared C scalar type's range and arithmetic kind."""
+    """Converts an evaluated constant value to a C scalar type, as a cast does: GCC, clang and MSVC all wrap a value
+    that a signed type can't hold."""
     if is_bool:
         return (val, 0) if val in (0, 1) else None
     if rng is None:
@@ -212,7 +213,7 @@ def convert_c_const(val: int, rng: tuple[int, int] | None, is_bool: bool = False
     lo, hi = rng
     if lo == 0 and hi > 0:
         return None if val is None else val & hi, (3 if hi == 0xFFFFFFFFFFFFFFFF else (1 if hi == 0xFFFFFFFF else 0))
-    return (val, 2 if hi > 0x7FFFFFFF else 0) if val is None or lo <= val <= hi else None
+    return None if val is None else (val - lo & hi - lo) + lo, 2 if hi > 0x7FFFFFFF else 0
 
 
 def next_enum_val(val: int, k: int) -> tuple[int, int] | None:
@@ -232,7 +233,7 @@ def convert_enum_val(val: int, rng: tuple[int, int], is_explicit: bool) -> tuple
         return convert_c_const(val, rng) if lo <= val <= hi else None
     if lo == 0 and hi > 0:
         return convert_c_const(val, rng) if -(hi + 1) // 2 <= val <= hi else None
-    return convert_c_const(val, rng)
+    return convert_c_const(val, rng) if lo <= val <= hi else None
 
 
 def enum_underlying_kind(items: list[tuple[str, int]]) -> int | None:

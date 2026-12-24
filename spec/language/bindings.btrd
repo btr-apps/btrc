@@ -326,6 +326,11 @@ Statement externCbStaticClear<R>(Function<R> trampoline, Address<u8> slot);
 @extern @irreducible("@externCbFn(trampoline)")
 ForeignFn externCbFn<R>(Function<R> trampoline);
 
+/// Returns the address of a constant C record of type `cType` that is as old as the program. Its field `fieldName` is
+/// an `@externCbTrampoline`, `rest` sets others, and what neither names is 0. `name` tells it from other records.
+@extern @irreducible("@externCbRecord(cType, fieldName, rest, name, trampoline)")
+Address<u8> externCbRecord<R>(String cType, String fieldName, String rest, String name, Function<R> trampoline);
+
 /// Allocates a heap-copied Apple Objective-C Block literal invoking `trampoline` with `slot`.
 @extern @effect(allocates) @irreducible("@externCbBlockNew(trampoline, slot)")
 Address<u8> externCbBlockNew<R>(Function<R> trampoline, Address<u8> slot);
@@ -474,6 +479,7 @@ surface module;
 	darwin = "macos",
 	linux = "linux",
 	win32 = "windows",
+	leftOut = "null",
 	blockingKinds = "io,gpuWait,threadWait,compute,spawn",
 	defaultBlocking = "io")
 surface host;
@@ -645,6 +651,7 @@ surface choice_set;
 	writeViewName = "ForeignWriteView",
 	objcRoot = "NSObject",
 	tokFnArg = "{name}.fnPtr()",
+	recordArg = "@externCbRecord(\"{c_type}\", \"{field}\", \"{rest}\", \"{name}\", _tramp_{callback})",
 	tokSlotArg = "{name}.slotRaw()",
 	tokRawArg = "{name}.rawHandle()",
 	effNoThrow = "@noThrow ",

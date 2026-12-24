@@ -269,6 +269,40 @@ class Soundness(Case):
         }
         """)
 
+    def test_a_string_literal_allocates_nothing(self):
+        self.prints(["0", "0", "true", "short", "last"], """
+        Named named = Named();
+        string text = "first";
+        i64 before = Runtime.allocationCount();
+        i64 total = 0;
+        for (i64 i = 0; i < 3; i += 1) {
+            total += measure("some text") + measure(Kinds.of(i));
+            if (text == "first" || text == "") { text = "second"; }
+            named.name = "a name";
+            named.name = text;
+        }
+        Console.print(Runtime.allocationCount() - before);
+        before = Runtime.allocationCount();
+        { string made = f"{total}"; }
+        i64 plain = Runtime.allocationCount() - before;
+        before = Runtime.allocationCount();
+        { string made = f"in all {total} bytes"; }
+        Console.print(Runtime.allocationCount() - before - plain);
+        named.last = "last";
+        Console.print(named.last != null);
+        { string made = f"{total}"; named.last = made; }
+        Console.print(named.last || label(1));
+        named.last = "last";
+        Console.print(named.last || "none");
+        """, before="""
+        import Gallery.Kinds;
+        class Named { public string name = "none"; @weak public string? last = null; }
+        @realtime string label(i64 size) { return size > 9 ? "long" : "short"; }
+        i64 measure(string text) { return text.length; }
+        """, Kinds="""
+        public class Kinds { @inline public static string of(i64 n) { return n == 0 ? "none" : "some text"; } }
+        """)
+
     def test_objects_end_in_the_order_of_their_fields(self):
         named = """
         class Named {
@@ -403,7 +437,8 @@ class Soundness(Case):
         self.prints(["4", "2"], *lines, before=use, Base=base,
                     Loud=loud.format("public override i64 size() { return 2; }"))
         workspace = self.program(lines, use, "Gallery", {"Base": base, "Loud": loud.format(
-            'static i64 calls = 0; public override i64 size() { Loud.calls += 1; Console.print("size"); return 2; }')})
+            'static i64 calls = 0; '
+            'public override i64 size() { Loud.calls += 1; Base made = Base(); Console.print("size"); return 2; }')})
         found = workspace.build().diagnostics
         self.assertEqual(4, len(found), found)  # one for each restriction that it breaks
         for who, effect in (("'tick'", "allocates"), ("'tick'", "blocks"), ("'draw'", "blocks"),

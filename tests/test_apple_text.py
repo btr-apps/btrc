@@ -1,0 +1,99 @@
+"""Text of any bytes on its way to macOS and back: a NUL inside it, and parts that are no UTF-8.
+
+From the repository root:
+    nix develop -c env PYTHONPATH=engine/python:tests BTRC_GUI_BACKGROUND=1 python3 -B -m unittest tests/test_apple_text.py
+"""
+
+from __future__ import annotations
+
+import unittest
+
+from native_macos import live_macos, live_session
+from test_testing_tools import UI, Programs
+
+# Half of a character, as a slice through text can leave it, and how it is shown.
+BROKEN = """string half() { return "é".slice(0, 1) + "b"; }
+string shown(string? text) { return text == null ? "none" : text.replace("\\0", "<0>"); }
+"""
+
+
+class AppleText(Programs):
+    @live_macos
+    def test_a_string_of_foundation_holds_any_text(self):
+        self.assertEqual(self.lines("""import Interop.Apple.CoreFoundation;
+import Interop.Apple.Foundation;
+import Interop.Apple.MacPower;
+""" + BROKEN + """
+void main() {
+	for text in ["plain", "", "a\\0b", half(), "日本 🎧"] {
+		var made = createNSString(text);
+		Console.print(f"{shown(nsStringToUtf8(made))} {nsStringLength(made)} {cfStringLength(createCFString(text))}");
+	}
+	PowerAssertion awake = PowerAssertion.preventDisplaySleep("a\\0b");
+	awake.close();
+}
+""", ("Library.Core", "Interop.Apple")), ["plain 5 5", " 0 0", "a<0>b 3 3", "\ufffdb 2 2", "日本 🎧 5 5"])
+
+    @live_macos
+    def test_a_control_shows_any_text(self):
+        self.assertEqual(self.lines("""import Library.UI.Backends.AppKitBackend;
+import Library.UI.ControlCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.Session;
+""" + BROKEN + """
+void main() {
+	AppKitWindow win = AppKitWindow.create("a\\0b", ThemeMode.Dark);
+	try {
+		win.setContentSize(320.0, 200.0);
+		AppKitBackend be = AppKitBackend(ThemeMode.Dark);
+		try {
+			be.attachWindow(win);
+			UiSession session = UiSession.withBackend(be, 320.0, 200.0, 120.0, be, ThemeMode.Dark, 2.0, 128, true);
+			try {
+				be.attachHost(session.host);
+				u64 root = session.host.createNode(ControlKind.Window, "window");
+				u64 label = session.host.createNode(ControlKind.Label, "label");
+				u64 button = session.host.createNode(ControlKind.Button, "button");
+				u64 field = session.host.createNode(ControlKind.TextField, "field");
+				u64 picker = session.host.createNode(ControlKind.Picker, "picker");
+				for node in [label, button, field, picker] { session.host.appendChild(root, node); }
+				session.host.onTextChanged(field, (u64 _node, string text) => { Console.print(f"the field has {shown(text)}"); });
+				for text in ["a\\0b", half(), "日本 🎧"] {
+					session.tree.setTitle(root, text);
+					session.tree.setText(label, text);
+					session.tree.setTitle(button, text);
+					session.tree.setText(field, text);
+					session.tree.setPlaceholder(field, text);
+					session.tree.setOptions(picker, [text]);
+					session.sync();
+					be.triggerNativeAction(field);
+				}
+			} finally { session.close(); }
+		} finally { be.close(); }
+	} finally { win.close(); }
+}
+""", UI), ["the field has a<0>b", "the field has \ufffdb", "the field has 日本 🎧"])
+
+    @live_session
+    def test_the_clipboard_and_a_menu_hold_any_text(self):
+        self.assertEqual(self.lines("""import Library.UI.Services.Clipboard;
+import Library.UI.Services.Menu;
+""" + BROKEN + """
+void main() {
+	string board = "com.btrc.ui.test.text";
+	for text in ["a\\0b", half(), "日本 🎧"] {
+		Clipboard.writeTextNamed(board, text);
+		Menu menu = Menu(text, [MenuItemSpec.item("one", text)]);
+		try {
+			Console.print(f"{shown(Clipboard.readTextNamed(board))}, {shown(menu.title)}");
+		} finally { menu.close(); }
+	}
+	Clipboard.clearNamed(board);
+	Console.print(shown(Clipboard.readTextNamed(board)));
+}
+""", UI), ["a<0>b, a<0>b", "\ufffdb, \ufffdb", "日本 🎧, 日本 🎧", "none"])
+
+
+if __name__ == "__main__":
+    unittest.main()

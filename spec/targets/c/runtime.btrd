@@ -66,13 +66,15 @@ helper weakRelease;
 @include("stdatomic.h", "stddef.h")
 helper weakRetain;
 
+// A constant object, whose reference count is below 0, never ends and can't be written to. So each weak reference to
+// one has a control block of its own.
 @emit("btrc__weak_make__",
-	helpers = "static inline {helper.weak} *btrc__weak_make__(void *raw__) {{\n\t{helper.object} *obj__ = raw__;\n\tif (obj__ == NULL || atomic_load_explicit(&obj__->references__, memory_order_acquire) <= 0) {{\n\t\treturn NULL;\n\t}}\n\t{helper.weak} *cb__ = atomic_load_explicit(&obj__->weak__, memory_order_acquire);\n\tif (cb__ == NULL) {{\n\t\t{helper.weak} *fresh__ = calloc(1, sizeof({helper.weak}));\n\t\tif (fresh__ == NULL) {{\n\t\t\tabort();\n\t\t}}\n\t\t{helper.allocations} += 1;\n\t\tatomic_init(&fresh__->count__, 2);\n\t\tatomic_init(&fresh__->readers__, 0);\n\t\tatomic_init(&fresh__->target__, obj__);\n\t\t{helper.weak} *expected__ = NULL;\n\t\tif (atomic_compare_exchange_strong_explicit(&obj__->weak__, &expected__, fresh__, memory_order_acq_rel, memory_order_acquire)) {{\n\t\t\treturn fresh__;\n\t\t}}\n\t\tfree(fresh__);\n\t\tcb__ = expected__;\n\t}}\n\tatomic_fetch_add_explicit(&cb__->count__, 1, memory_order_relaxed);\n\treturn cb__;\n}}")
+	helpers = "static inline {helper.weak} *btrc__weak_make__(void *raw__) {{\n\t{helper.object} *obj__ = raw__;\n\tint64_t r__ = obj__ == NULL ? 0 : atomic_load_explicit(&obj__->references__, memory_order_acquire);\n\tif (r__ == 0) {{\n\t\treturn NULL;\n\t}}\n\t{helper.weak} *cb__ = r__ < 0 ? NULL : atomic_load_explicit(&obj__->weak__, memory_order_acquire);\n\tif (cb__ == NULL) {{\n\t\t{helper.weak} *fresh__ = calloc(1, sizeof({helper.weak}));\n\t\tif (fresh__ == NULL) {{\n\t\t\tabort();\n\t\t}}\n\t\t{helper.allocations} += 1;\n\t\tatomic_init(&fresh__->count__, r__ < 0 ? 1 : 2);\n\t\tatomic_init(&fresh__->readers__, 0);\n\t\tatomic_init(&fresh__->target__, obj__);\n\t\t{helper.weak} *expected__ = NULL;\n\t\tif (r__ < 0 || atomic_compare_exchange_strong_explicit(&obj__->weak__, &expected__, fresh__, memory_order_acq_rel, memory_order_acquire)) {{\n\t\t\treturn fresh__;\n\t\t}}\n\t\tfree(fresh__);\n\t\tcb__ = expected__;\n\t}}\n\tatomic_fetch_add_explicit(&cb__->count__, 1, memory_order_relaxed);\n\treturn cb__;\n}}")
 @include("stdatomic.h", "stddef.h", "stdlib.h")
 helper weakMake;
 
 @emit("btrc__weak_load__",
-	helpers = "static inline void *btrc__weak_load__({helper.weak} *cb__) {{\n\tif (cb__ == NULL) {{\n\t\treturn NULL;\n\t}}\n\tatomic_fetch_add_explicit(&cb__->readers__, 1, memory_order_seq_cst);\n\t{helper.object} *obj__ = atomic_load_explicit(&cb__->target__, memory_order_seq_cst);\n\tvoid *out__ = NULL;\n\tif (obj__ != NULL) {{\n\t\tint64_t r__ = atomic_load_explicit(&obj__->references__, memory_order_acquire);\n\t\twhile (r__ > 0) {{\n\t\t\tif (atomic_compare_exchange_weak_explicit(&obj__->references__, &r__, r__ + 1, memory_order_acq_rel, memory_order_acquire)) {{\n\t\t\t\tout__ = obj__;\n\t\t\t\tbreak;\n\t\t\t}}\n\t\t}}\n\t}}\n\tatomic_fetch_sub_explicit(&cb__->readers__, 1, memory_order_release);\n\treturn out__;\n}}")
+	helpers = "static inline void *btrc__weak_load__({helper.weak} *cb__) {{\n\tif (cb__ == NULL) {{\n\t\treturn NULL;\n\t}}\n\tatomic_fetch_add_explicit(&cb__->readers__, 1, memory_order_seq_cst);\n\t{helper.object} *obj__ = atomic_load_explicit(&cb__->target__, memory_order_seq_cst);\n\tvoid *out__ = NULL;\n\tif (obj__ != NULL) {{\n\t\tint64_t r__ = atomic_load_explicit(&obj__->references__, memory_order_acquire);\n\t\twhile (r__ > 0) {{\n\t\t\tif (atomic_compare_exchange_weak_explicit(&obj__->references__, &r__, r__ + 1, memory_order_acq_rel, memory_order_acquire)) {{\n\t\t\t\tout__ = obj__;\n\t\t\t\tbreak;\n\t\t\t}}\n\t\t}}\n\t\tout__ = r__ < 0 ? obj__ : out__;\n\t}}\n\tatomic_fetch_sub_explicit(&cb__->readers__, 1, memory_order_release);\n\treturn out__;\n}}")
 @include("stdatomic.h", "stddef.h", "stdint.h")
 helper weakLoad;
 
@@ -290,8 +292,9 @@ native Library.Core.Memory.Memory.destroy;
 native Library.Core.Memory.Memory.offset;
 @emit("memmove({to}, {from}, (size_t){count} * sizeof({T}))") @include("string.h")
 native Library.Core.Memory.Memory.move;
+// Standard error has no buffer, so what the program printed before goes out first.
 @emit("btrc__write_line__({start}, {length}, {toError})",
-	helpers = "static inline void btrc__write_line__(const uint8_t *start__, int64_t length__, bool to_error__) {{\n\tFILE *out__ = to_error__ ? stderr : stdout;\n\t(void)fwrite(start__, 1, (size_t)length__, out__);\n\t(void)fputc('\\n', out__);\n}}")
+	helpers = "static inline void btrc__write_line__(const uint8_t *start__, int64_t length__, bool to_error__) {{\n\tFILE *out__ = to_error__ ? stderr : stdout;\n\tif (to_error__) {{\n\t\t(void)fflush(stdout);\n\t}}\n\t(void)fwrite(start__, 1, (size_t)length__, out__);\n\t(void)fputc('\\n', out__);\n}}")
 @include("stdbool.h", "stdint.h", "stdio.h")
 native Library.Core.Memory.Memory.writeLine;
 @emit("{helper.gcDecl}()")
@@ -346,8 +349,12 @@ helper entryState;
 @include("stddef.h", "stdint.h", "stdio.h")
 helper entryFinish;
 
-@emit("{helper.entryState}\n\nstatic int32_t main__(void) {{\n\t{body:\n}\n}}\n\nint main(int argc__, char **argv__) {{\n\tbtrc__argc__ = argc__;\n\tbtrc__argv__ = argv__;\n\tint32_t code__ = main__();\n\treturn {helper.entryFinish}(code__);\n}}",
-	profile_live = "{helper.entryState}\n\n{helper.liveImpl}\n\nstatic int32_t main__(void) {{\n\t{body:\n}\n}}\n\nint main(int argc__, char **argv__) {{\n\tbtrc__argc__ = argc__;\n\tbtrc__argv__ = argv__;\n\tint32_t code__ = main__();\n\treturn {helper.entryFinish}(code__);\n}}")
+// The start of the function that the system calls. It leaves the program's arguments as UTF-8.
+@emit("int main(int argc__, char **argv__) {{\n\tbtrc__argc__ = argc__;\n\tbtrc__argv__ = argv__;")
+helper entryStart;
+
+@emit("{helper.entryState}\n\nstatic int32_t main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\tint32_t code__ = main__();\n\treturn {helper.entryFinish}(code__);\n}}",
+	profile_live = "{helper.entryState}\n\n{helper.liveImpl}\n\nstatic int32_t main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\tint32_t code__ = main__();\n\treturn {helper.entryFinish}(code__);\n}}")
 @include("stddef.h", "stdint.h", "stdio.h")
 irreducible mainExit;
 

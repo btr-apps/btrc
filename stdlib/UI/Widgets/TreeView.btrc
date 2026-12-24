@@ -174,6 +174,7 @@ public class TreeView<T> implements IUiWidget, IVirtualView {
 	@inline @realtime @range(min = 0) public i64 visibleRowCount { get => self.visibleRows.length; }
 	@inline @realtime public i64 selectedId { get => self.selectedNodeId; set {
 		self.selectedNodeId = value;
+		self.viewport.markChanged();
 	} }
 
 	private void rebuildChildIndex() {
@@ -242,44 +243,42 @@ public class TreeView<T> implements IUiWidget, IVirtualView {
 	/// Synchronizes visible flattened tree rows into recycled `ElementPool` slots.
 	public i64 syncVisible(ControlHost host, f64 viewportW, f64 viewportH) {
 		self.viewport.setViewportSize(viewportW, viewportH, host.backingScale);
-		return self.showItems(host);
+		return self.showItems(host, false);
 	}
 
-	/// Shows the items that are in the window now, in recycled slots, and returns how many there are.
-	public i64 showItems(ControlHost host) {
-		Vector<FlattenedTreeRow> flat = self.visibleRows;
-		Vector<TreeNodeItem<T>> nodes = self.allNodes;
-		Vector<i64> slotIds = self.slotNodeIds;
-		f64 indStep = self.indentStep;
-		i64 selId = self.selectedNodeId;
-		return self.viewport.syncVisible(host, self.rootH, flat.length, (ControlHost h, PoolSlot slot, i64 rowIdx, Rect _relRect) => {
-			if (rowIdx < 0 || rowIdx >= flat.length) {
-				return;
-			}
-			FlattenedTreeRow rowInfo = flat[rowIdx];
-			TreeNodeItem<T> item = nodes[rowInfo.nodeIdx];
-			h.tree.setPadding(slot.rootHandle, 8.0 + f64(rowInfo.depth) * indStep, 2.0, 8.0, 2.0);
-			h.tree.setSelectedIndex(slot.rootHandle, item.id == selId ? 1 : 0);
-			i64 sIdx = slot.slotIndex;
-			if (sIdx >= 0 && sIdx < slotIds.length) {
-				slotIds[sIdx] = rowInfo.hasChildren ? item.id : -1;
-			}
-			u64 disc = slot.partHandle(0);
-			if (h.tree.isValid(disc)) {
-				h.tree.setVisible(disc, rowInfo.hasChildren);
-				h.tree.setTitle(disc, rowInfo.hasChildren ? (item.expanded ? "v" : ">") : "");
-			}
-			u64 lbl = slot.partHandle(1);
-			if (h.tree.isValid(lbl)) {
-				h.tree.setIcon(lbl, item.icon);
-				h.tree.setText(lbl, item.label);
-			}
-			u64 badge = slot.partHandle(2);
-			if (h.tree.isValid(badge)) {
-				h.tree.setVisible(badge, !item.badgeText.isEmpty);
-				h.tree.setText(badge, item.badgeText);
-			}
-		});
+	/// Shows the items that are in the window now, in recycled slots, and returns how many there are: see `IVirtualView`.
+	public i64 showItems(ControlHost host, bool scrolled) {
+		return self.viewport.showCells(host, self.rootH, self.visibleRows.length, self, scrolled);
+	}
+
+	/// Shows the node that is `row` rows from the top in a row.
+	public void bindCell(ControlHost host, PoolSlot slot, i64 row, Rect _at) {
+		if (row < 0 || row >= self.visibleRows.length) {
+			return;
+		}
+		FlattenedTreeRow info = self.visibleRows[row];
+		TreeNodeItem<T> item = self.allNodes[info.nodeIdx];
+		host.tree.setPadding(slot.rootHandle, 8.0 + f64(info.depth) * self.indentStep, 2.0, 8.0, 2.0);
+		host.tree.setSelectedIndex(slot.rootHandle, item.id == self.selectedNodeId ? 1 : 0);
+		i64 place = slot.slotIndex;
+		if (place >= 0 && place < self.slotNodeIds.length) {
+			self.slotNodeIds[place] = info.hasChildren ? item.id : -1;
+		}
+		u64 disclosure = slot.partHandle(0);
+		if (host.tree.isValid(disclosure)) {
+			host.tree.setVisible(disclosure, info.hasChildren);
+			host.tree.setTitle(disclosure, info.hasChildren ? (item.expanded ? "v" : ">") : "");
+		}
+		u64 label = slot.partHandle(1);
+		if (host.tree.isValid(label)) {
+			host.tree.setIcon(label, item.icon);
+			host.tree.setText(label, item.label);
+		}
+		u64 badge = slot.partHandle(2);
+		if (host.tree.isValid(badge)) {
+			host.tree.setVisible(badge, !item.badgeText.isEmpty);
+			host.tree.setText(badge, item.badgeText);
+		}
 	}
 
 	public void unmount(ControlHost host) {

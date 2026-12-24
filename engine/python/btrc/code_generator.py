@@ -15,6 +15,8 @@ The code generator does three things itself, so that no template has to:
                   slots are all empty is left out
 """
 
+import hashlib
+
 from . import closure_emit, flow_analysis, layout, ownership
 from .effects import origin
 from .inference import Core
@@ -278,6 +280,8 @@ class Writer(Control):
                 self.pre_done = True
                 boxed = closure_emit.box_params(self, self.fn_params) if self.scopes else []
                 return slot.separator.join([*boxed, *self.emit_contracts(self.preconditions)]), 0, ""
+            if slot.name == "result":
+                return self.type(core.type, slot.named), 0, ""
             return self.cleanup_slot(core, slot), 0, ""
         parameter, value = feature.parameters[index], core.values[index]
         if not isinstance(value, list):
@@ -383,7 +387,8 @@ class Writer(Control):
                 return self.target.separator.join(value.text.split(".")) + self.target.separator, 0, ""
             return value.text + self.target.separator * self.target.reserves(value.text), 0, ""
         if parameter.takes == "String":
-            return self.target.escape(unescape(value.text)), 0, ""
+            text = self.target.escape(unescape(value.text))
+            return hashlib.sha256(text.encode()).hexdigest()[:24] if slot.named else text, 0, ""
         if not isinstance(value, Core):
             return value.text, 0, ""
         saved_weak, self.in_weak = self.in_weak, False

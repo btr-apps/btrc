@@ -214,12 +214,21 @@ public class ControlHost {
 
 	/// Runs `action` with `quietDepth` incremented so programmatic sync cannot re-enter event handlers.
 	public void withQuiet(Function<void()> action) {
-		self.quietLevel += 1;
+		self.beginQuiet();
 		try {
 			action();
 		} finally {
-			self.quietLevel -= 1;
+			self.endQuiet();
 		}
+	}
+
+	/// Does what `withQuiet` does without a closure, for code that runs on every frame. `endQuiet` belongs in a `finally`.
+	@inline @realtime void beginQuiet() {
+		self.quietLevel += 1;
+	}
+
+	@inline @realtime void endQuiet() {
+		self.quietLevel -= 1;
 	}
 
 	/// Creates a node in both `ViewTree` and the bound backend.
@@ -546,6 +555,7 @@ public class ControlHost {
 		self.requireValidHandle(handle);
 		self.selectHandlers[handle] = handler;
 	}
+	/// Calls `handler` with the node and how far it moved, or for a node that isn't a viewport, how far the scroll goes.
 	public void onScroll(u64 handle, Function<void(u64, f64, f64)> handler) {
 		self.requireValidHandle(handle);
 		self.scrollHandlers[handle] = handler;

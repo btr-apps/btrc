@@ -1,5 +1,8 @@
 //! LogView: bounded `RingWindow` log stream on virtualized `Viewport(ScrollY)` + `ElementPool`
 //! with a follow-tail `Switch` and filter `SearchField`.
+//!
+//! While the switch is on, new entries keep the view at its end if that is where the reader is. A reader who scrolls
+//! back keeps what they read in place until they scroll to the end again or turn the switch on.
 
 import Library.Core.Pools.RingWindow;
 import Library.UI.ControlCatalog;
@@ -149,10 +152,13 @@ public class LogView implements IUiWidget, IVirtualView {
 		self.viewport = Viewport(ViewportMode.ScrollY, VirtualIndex.uniform(0, rowHeight), pool, LOG_ROW_TEMPLATE_ID, 480.0, 300.0, overscan, host.backingScale, 1, 0.0);
 		followScroll(host, vpNode, self);
 
-		host.onToggled(follow, (u64 _h, bool checked) => {
-			self.followTailFlag = checked;
-		});
 		WeakControlHostRef weakHost = WeakControlHostRef(host);
+		host.onToggled(follow, (u64 _h, bool checked) => {
+			ControlHost? liveHost = weakHost.value;
+			if (liveHost != null) {
+				self.setFollowTail(liveHost, checked);
+			}
+		});
 		host.onTextChanged(search, (u64 _h, string text) => {
 			ControlHost? liveHost = weakHost.value;
 			if (liveHost != null) {
@@ -190,16 +196,21 @@ public class LogView implements IUiWidget, IVirtualView {
 		}
 	}
 
-	private void refreshViewportAfterFilter(ControlHost host, f64 viewportW, f64 viewportH) {
-		i64 visCount = Math.max(0, self.filtered.length - self.filteredHead);
-		host.tree.setText(self.countLblH, f"{visCount}");
-		self.viewport.index = VirtualIndex.uniform(visCount, self.rowH);
-		self.viewport.setViewportSize(viewportW, viewportH, host.backingScale);
-		if (self.followTailFlag && visCount > 0) {
-			f64 maxScroll = Math.max(0.0, f64(visCount) * self.rowH - viewportH);
-			self.viewport.scrollTo(0.0, maxScroll);
+	/// Shows the entries after some were added or `gone` were taken away above, at the size that layout gave the view, or
+	/// at the size given here before there was a layout.
+	private void refreshViewportAfterFilter(ControlHost host, f64 viewportW, f64 viewportH, i64 gone = 0) {
+		bool follow = self.followTailFlag && self.viewport.isAtEnd;
+		f64 reading = Math.max(0.0, self.viewport.camera.y - f64(gone) * self.rowH);
+		Rect? solved = host.layout.frame.rectOf(host.tree, self.vpH);
+		host.tree.setText(self.countLblH, f"{self.visibleEntryCount}");
+		self.viewport.index = VirtualIndex.uniform(self.visibleEntryCount, self.rowH);
+		if (solved != null && !solved.isEmpty) {
+			self.viewport.setViewportSize(solved.width, solved.height, host.backingScale);
+		} else {
+			self.viewport.setViewportSize(viewportW, viewportH, host.backingScale);
 		}
-		self.syncVisible(host, viewportW, viewportH);
+		self.viewport.scrollTo(0.0, follow ? self.viewport.index.totalHeight : reading);
+		self.showItems(host, false);
 	}
 
 	private void rebuildFiltered(ControlHost host, f64 viewportW = 480.0, f64 viewportH = 300.0) {
@@ -216,8 +227,10 @@ public class LogView implements IUiWidget, IVirtualView {
 	}
 
 	/// Appends a log entry into the bounded `RingWindow` in amortized O(1), updating filtered view incrementally.
+	/// `viewportW` and `viewportH` are the view's size until layout gives it one.
 	public void append(ControlHost host, LogLevel level, string message, i64 timestampNs = 0, f64 viewportW = 480.0, f64 viewportH = 300.0) {
 		i64 evictedSeq = -1;
+		i64 gone = 0;
 		if (self.ring.isFull && !self.ring.isEmpty) {
 			evictedSeq = self.ring[0].seq;
 		}
@@ -227,6 +240,7 @@ public class LogView implements IUiWidget, IVirtualView {
 		self.ring.push(entry);
 		if (evictedSeq >= 0 && self.filteredHead < self.filtered.length && self.filtered[self.filteredHead].seq == evictedSeq) {
 			self.filteredHead += 1;
+			gone = 1;
 			if (self.filteredHead >= LOG_FILTER_COMPACT_THRESHOLD && self.filteredHead * 2 >= self.filtered.length) {
 				Vector<LogEntry> compacted = Vector<LogEntry>(self.filtered.length - self.filteredHead);
 				for (i64 i = self.filteredHead; i < self.filtered.length; i += 1) {
@@ -239,7 +253,7 @@ public class LogView implements IUiWidget, IVirtualView {
 		if (self.filterQuery.isEmpty || message.contains(self.filterQuery)) {
 			self.filtered.push(entry);
 		}
-		self.refreshViewportAfterFilter(host, viewportW, viewportH);
+		self.refreshViewportAfterFilter(host, viewportW, viewportH, gone);
 	}
 
 	/// Updates the substring filter query and refreshes visible rows.
@@ -248,38 +262,45 @@ public class LogView implements IUiWidget, IVirtualView {
 		self.rebuildFiltered(host, viewportW, viewportH);
 	}
 
-	/// Toggles follow-tail mode programmatically.
+	/// Turns following on, which goes to the end, or off. The switch in the toolbar does the same.
 	public void setFollowTail(ControlHost host, bool enabled) {
 		self.followTailFlag = enabled;
 		host.tree.setChecked(self.followSwH, enabled);
+		if (enabled) {
+			self.viewport.scrollTo(0.0, self.viewport.index.totalHeight);
+			self.showItems(host, false);
+		}
 	}
 
 	/// Synchronizes visible log rows in recycled `ElementPool` slots.
 	public i64 syncVisible(ControlHost host, f64 viewportW, f64 viewportH) {
 		self.viewport.setViewportSize(viewportW, viewportH, host.backingScale);
-		return self.showItems(host);
+		if (self.followTailFlag && self.viewport.isAtEnd) {
+			self.viewport.scrollTo(0.0, self.viewport.index.totalHeight);
+		}
+		return self.showItems(host, false);
 	}
 
-	/// Shows the items that are in the window now, in recycled slots, and returns how many there are.
-	public i64 showItems(ControlHost host) {
-		Vector<LogEntry> rows = self.filtered;
-		i64 head = self.filteredHead;
-		i64 visCount = Math.max(0, rows.length - head);
-		return self.viewport.syncVisible(host, self.vpH, visCount, (ControlHost h, PoolSlot slot, i64 idx, Rect _relRect) => {
-			i64 pos = head + idx;
-			if (idx < 0 || pos >= rows.length) {
-				return;
-			}
-			LogEntry e = rows[pos];
-			u64 lv = slot.partHandle(0);
-			if (h.tree.isValid(lv)) {
-				h.tree.setText(lv, LogView.levelTag(e.level));
-			}
-			u64 ms = slot.partHandle(1);
-			if (h.tree.isValid(ms)) {
-				h.tree.setText(ms, e.message);
-			}
-		});
+	/// Shows the items that are in the window now, in recycled slots, and returns how many there are: see `IVirtualView`.
+	public i64 showItems(ControlHost host, bool scrolled) {
+		return self.viewport.showCells(host, self.vpH, self.visibleEntryCount, self, scrolled);
+	}
+
+	/// Shows the entry `item` rows below the oldest one that passes the filter.
+	public void bindCell(ControlHost host, PoolSlot slot, i64 item, Rect _at) {
+		i64 pos = self.filteredHead + item;
+		if (item < 0 || pos >= self.filtered.length) {
+			return;
+		}
+		LogEntry entry = self.filtered[pos];
+		u64 level = slot.partHandle(0);
+		if (host.tree.isValid(level)) {
+			host.tree.setText(level, LogView.levelTag(entry.level));
+		}
+		u64 message = slot.partHandle(1);
+		if (host.tree.isValid(message)) {
+			host.tree.setText(message, entry.message);
+		}
 	}
 
 	public void unmount(ControlHost host) {

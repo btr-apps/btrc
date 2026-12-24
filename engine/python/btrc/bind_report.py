@@ -84,15 +84,14 @@ def dispatch_params(surf: Surface, params: list[dict]) -> tuple[list[str], str, 
     return types, raw_ps, "".join(wraps), ", ".join(args)
 
 
-def valid_param_ov(pv) -> bool:
+def valid_param_ov(pv, surf: Surface) -> bool:
     if not isinstance(pv, str):
         return False
-    if pv in PARAM_OV_VALUES:
-        return True
-    return any(pv.startswith(p) and is_ascii_id(pv[len(p):]) for p in PARAM_OV_PREFIXES)
+    return (pv in PARAM_OV_VALUES or pv == surf.part("host", "leftOut")
+            or any(pv.startswith(p) and is_ascii_id(pv[len(p):]) for p in PARAM_OV_PREFIXES))
 
 
-def validate_override(sym: str, ov, blocking_kinds: frozenset[str] = frozenset()) -> str | None:
+def validate_override(sym: str, ov, surf: Surface) -> str | None:
     """Validates one `[native.bindings.overrides.<sym>]` table; returns an error message or None."""
     if not isinstance(ov, dict):
         return f"override for '{sym}' must be a table"
@@ -100,7 +99,7 @@ def validate_override(sym: str, ov, blocking_kinds: frozenset[str] = frozenset()
         if k == "parameters":
             if not isinstance(v, dict):
                 return f"override field '{sym}.parameters' must be a table"
-            if bad := next((pk for pk, pv in v.items() if not valid_param_ov(pv)), ""):
+            if bad := next((pk for pk, pv in v.items() if not valid_param_ov(pv, surf)), ""):
                 return f"override '{sym}.parameters.{bad}' has unknown value '{v[bad]}'"
         elif k == "variadic":
             if not isinstance(v, list) or not all(isinstance(x, str) and C_ABI_RE.match(x) for x in v):
@@ -115,7 +114,8 @@ def validate_override(sym: str, ov, blocking_kinds: frozenset[str] = frozenset()
                 return f"override field '{sym}.result' has unknown value '{v}'"
         elif k not in OV_VALUES and k not in ("availability", "blocking", "length"):
             return f"override for '{sym}' has unknown field '{k}'"
-        elif (not isinstance(v, str) or (k == "blocking" and v and v not in blocking_kinds)
+        elif (not isinstance(v, str)
+              or (k == "blocking" and v and v not in surf.part("host", "blockingKinds").split(","))
               or (k in OV_VALUES and v not in OV_VALUES[k])):
             return f"override field '{sym}.{k}' has unknown value '{v}'"
     return None
@@ -222,7 +222,7 @@ def emit_xplat_param(surf: Surface, fn, p, decls: list[str], preps: list[str], o
         arg_by_idx[p.orig_idx] = wp("viewArg").format(name=p.name)
     elif p.role == "callback_fn":
         k = "tokRawArg" if p.raw_type == surf.part("module", "rawPtr") else "tokFnArg"
-        arg_by_idx[p.orig_idx] = surf.part("cb", k).format(name=p.elem_type or p.name)
+        arg_by_idx[p.orig_idx] = p.check or surf.part("cb", k).format(name=p.elem_type or p.name)
     elif p.role == "callback_ctx":
         decls.append(wp("handleDecl").format(raw_type=surf.part("module", "rawPtr"), name=p.name, zero=wp("zeroPtr")))
         ck = ("optCbCtxValRt" if p.nullable else "cbCtxValRt") if fn.realtime else (
