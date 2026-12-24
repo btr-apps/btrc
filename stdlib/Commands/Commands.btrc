@@ -126,7 +126,7 @@ public class Commands {
 	/// The command called `name`, or null.
 	public Command? find(string name) {
 		RegisteredCommand? found = self.registered[name];
-		return found == null ? null : found.command;
+		return found.command;
 	}
 
 	/// All commands, in the order they were registered.
@@ -249,13 +249,13 @@ public class Commands {
 	/// The label of what `undo` would undo, or null when there is nothing: "Undo Rename Layer" in a menu.
 	public string? undoLabel { get {
 		UndoEntry? last = self.history.lastDone;
-		return last == null ? null : last.label;
+		return last.label;
 	} }
 
 	/// The label of what `redo` would make again, or null when there is nothing.
 	public string? redoLabel { get {
 		UndoEntry? last = self.history.lastUndone;
-		return last == null ? null : last.label;
+		return last.label;
 	} }
 
 	/// Undoes the last step. False when there is none. An open preview is dropped first.

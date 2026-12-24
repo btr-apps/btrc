@@ -1,8 +1,8 @@
 //! Session: backend-agnostic `UiSession` (`@closes`, `IUiDriverTarget`) uniting any `IUiBackend`,
-//! `ControlHost`, `CommandDispatcher`, `Keymap`, `GestureRecognizer` and `Animator`.
+//! `ControlHost`, `Commands`, `Keymap`, `GestureRecognizer` and `Animator`.
 
+import Library.Commands.Commands;
 import Library.Core.Collections.Handle;
-import Library.Core.Commands.Commands;
 import Library.Core.JobQueue;
 import Library.Geometry.Rect;
 import Library.System.Clock;
@@ -25,13 +25,13 @@ const f64 NANOS_PER_SECOND = 1.0e9;
 /// Each frame takes one part in so many off the length that a job is expected to have.
 const i64 JOB_LENGTH_FADE = 8;
 
-/// Backend-agnostic UI session (`@closes`, `IUiDriverTarget`) wiring `ControlHost`, `CommandDispatcher`,
+/// Backend-agnostic UI session (`@closes`, `IUiDriverTarget`) wiring `ControlHost`, `Commands`,
 /// `Keymap`, `GestureRecognizer` and `Animator`.
 public class UiSession implements IUiDriverTarget, IFrameCapture {
 	IUiBackend uiBackend;
 	IFrameCapture? frameCapture;
 	ControlHost uiHost;
-	CommandDispatcher cmdDispatcher;
+	Commands allCommands;
 	Keymap keyMap;
 	GestureRecognizer gestureMachine;
 	Animator motionPool;
@@ -60,7 +60,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		self.uiBackend = backend;
 		self.frameCapture = capture;
 		self.uiHost = host;
-		self.cmdDispatcher = CommandDispatcher();
+		self.allCommands = Commands();
 		self.keyMap = Keymap();
 		self.gestureMachine = GestureRecognizer();
 		self.motionPool = Animator();
@@ -90,7 +90,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 	@inline @realtime public IUiBackend backend { get => self.uiBackend; }
 	@inline @realtime public ControlHost host { get => self.uiHost; }
 	@inline @realtime public ViewTree tree { get => self.uiHost.tree; }
-	@inline @realtime public CommandDispatcher commands { get => self.cmdDispatcher; }
+	@inline @realtime public Commands commands { get => self.allCommands; }
 	@inline @realtime public Keymap keymap { get => self.keyMap; }
 	@inline @realtime public GestureRecognizer gestures { get => self.gestureMachine; }
 	@inline @realtime public Animator animator { get => self.motionPool; }
@@ -347,7 +347,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 				if (pressed == null || self.typesInField(pressed)) {
 					return false;
 				}
-				KeyDispatchOutcome res = self.keyMap.press(pressed, self.cmdDispatcher, self.appleShortcuts);
+				KeyDispatchOutcome res = self.keyMap.press(pressed, self.allCommands, self.appleShortcuts);
 				switch (res) {
 					case KeyDispatchOutcome.FocusNext:
 						return !self.uiHost.focusNext().isNone;
@@ -403,11 +403,6 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 				self.uiHost.syncFrame(self.viewportW, self.viewportH);
 				return true;
 		}
-	}
-
-	public string invokeMcpJson(string requestJson) {
-		self.ensureOpen();
-		return self.cmdDispatcher.handleMcpJSON(requestJson);
 	}
 
 	public void captureFrame(FrameBuffer into) {
