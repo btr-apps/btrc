@@ -11,7 +11,7 @@ const i64 ICC_MAX_TAGS = 4096;
 const u32 ICC_TAG_DESC = 0x64657363;
 const u32 ICC_SPACE_LAB = 0x4C616220;
 
-/// Parsed ICC.1 profile header and validated tag table backed by generated `IccProfileHeader` and `IccTagRecord`.
+/// Parsed ICC.1 profile header and validated tag table.
 public class IccProfile {
 	IccProfileHeader headerVal;
 	Vector<IccTagRecord> tagList;

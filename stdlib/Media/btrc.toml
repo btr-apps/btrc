@@ -9,8 +9,3 @@ template = "tables/raw_cameras_emit.btrd"
 module = "Library.Media.JpegTables"
 schema = ["tables/jpeg_tables.btrd"]
 template = "tables/jpeg_tables_emit.btrd"
-
-[[generate]]
-module = "Library.Media.ImageHeaders"
-schema = ["@Library.Core:tables/binary_codec.btrd", "tables/image_headers.btrd"]
-template = "@Library.Core:tables/binary_codec_emit.btrd"

@@ -422,7 +422,7 @@ import Library.Media.{ColorTables, Exif, ExifTables, Image, ImageHeaders, PixelT
 MemoryRange<u8> buildTestExif(bool bigEndian) {
 	ByteBuffer b = ByteBuffer(160);
 	if (bigEndian) {
-		b.writeBytes(TiffHeaderBE(0x4D4D, 42, 8).encode());
+		b.writeBytes(TiffHeader(true, 8).encode());
 		b.writeU16BE(4);
 		b.writeU16BE(0x010F); b.writeU16BE(2); b.writeU32BE(6); b.writeU32BE(64);
 		b.writeU16BE(0x0112); b.writeU16BE(3); b.writeU32BE(1); b.writeU16BE(6); b.writeU16BE(0);
@@ -430,7 +430,7 @@ MemoryRange<u8> buildTestExif(bool bigEndian) {
 		b.writeU16BE(0x8825); b.writeU16BE(4); b.writeU32BE(1); b.writeU32BE(136);
 		b.writeU32BE(0);
 	} else {
-		b.writeBytes(TiffHeaderLE(0x4949, 42, 8).encode());
+		b.writeBytes(TiffHeader(false, 8).encode());
 		b.writeU16LE(4);
 		b.writeU16LE(0x010F); b.writeU16LE(2); b.writeU32LE(6); b.writeU32LE(64);
 		b.writeU16LE(0x0112); b.writeU16LE(3); b.writeU32LE(1); b.writeU16LE(6); b.writeU16LE(0);
@@ -497,15 +497,15 @@ void main() {
 
 	// QOI_OP_RUN updates hash table slot 53 for (0,0,0,255); trailing bytes are a problem; reject overrun, bad magic
 	ByteBuffer runIdx = ByteBuffer(); runIdx.writeBytes(QoiHeader(0x716F6966, 2, 1, 4, 0).encode());
-	runIdx.writeU8(0xC0); runIdx.writeU8(53); runIdx.writeBytes(QoiEndMarker(1).encode());
+	runIdx.writeU8(0xC0); runIdx.writeU8(53); runIdx.writeU64BE(1);
 	var (qr1, qg1, qb1, qa1) = QoiCodec.decode(runIdx.toMemoryRange()).getPixelRGBA8(1, 0);
 
 	ByteBuffer trailing = ByteBuffer(); trailing.writeBytes(QoiHeader(0x716F6966, 1, 1, 4, 0).encode());
-	trailing.writeU8(0xC0); trailing.writeU8(0x00); trailing.writeBytes(QoiEndMarker(1).encode());
+	trailing.writeU8(0xC0); trailing.writeU8(0x00); trailing.writeU64BE(1);
 	bool caughtTrail = QoiCodec.decode(trailing.toMemoryRange()).problem != null;
 
 	ByteBuffer overRun = ByteBuffer(); overRun.writeBytes(QoiHeader(0x716F6966, 1, 1, 4, 0).encode());
-	overRun.writeU8(0xC2); overRun.writeBytes(QoiEndMarker(1).encode());
+	overRun.writeU8(0xC2); overRun.writeU64BE(1);
 	bool caughtOverRun = false; try { QoiCodec.decode(overRun.toMemoryRange()); } catch (FormatError e) { caughtOverRun = true; }
 
 	bool badQoi = false; qoiBytes[0] = 0;
@@ -533,11 +533,11 @@ void main() {
 	Console.print(leOk && beOk);
 
 	// Cyclic IFD pointer + sub-IFD offset < 8 rejection
-	ByteBuffer cyc = ByteBuffer(); cyc.writeBytes(TiffHeaderLE(0x4949, 42, 8).encode());
+	ByteBuffer cyc = ByteBuffer(); cyc.writeBytes(TiffHeader(false, 8).encode());
 	cyc.writeU16LE(1); cyc.writeU16LE(0x8769); cyc.writeU16LE(4); cyc.writeU32LE(1); cyc.writeU32LE(8); cyc.writeU32LE(0);
 	bool caughtCycle = false; try { ExifReader.parse(cyc.toMemoryRange()); } catch (FormatError e) { caughtCycle = true; }
 
-	ByteBuffer badSub = ByteBuffer(); badSub.writeBytes(TiffHeaderLE(0x4949, 42, 8).encode());
+	ByteBuffer badSub = ByteBuffer(); badSub.writeBytes(TiffHeader(false, 8).encode());
 	badSub.writeU16LE(1); badSub.writeU16LE(0x8769); badSub.writeU16LE(4); badSub.writeU32LE(1); badSub.writeU32LE(4); badSub.writeU32LE(0);
 	bool caughtSubLow = false; try { ExifReader.parse(badSub.toMemoryRange()); } catch (FormatError e) { caughtSubLow = true; }
 	Console.print(caughtCycle && caughtSubLow);

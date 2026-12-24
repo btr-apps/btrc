@@ -7,12 +7,13 @@ import Library.Media.{Color, ColorTables, DecodeLimit, DecodedRows, Image, Image
 const u32 QOI_MAGIC = 0x716F6966;
 const i64 QOI_MAX_RUN = 62;
 const u64 QOI_END_MARKER = 1;
+const i64 QOI_END_BYTES = 8;
 const u8 QOI_TAG_MASK = 0xC0;
 
 /// Package-private QOI v1.0 wire chunk opcodes and tag prefixes.
 enum QoiOp : u8 { Index = 0x00, Diff = 0x40, Luma = 0x80, Run = 0xC0, Rgb = 0xFE, Rgba = 0xFF }
 
-/// Pure-btrc QOI lossless image encoder and decoder backed by generated `QoiHeader` and `QoiEndMarker`.
+/// Pure-btrc QOI lossless image encoder and decoder.
 public class QoiCodec {
 	@inline @realtime private static i64 colorHash(u8 r, u8 g, u8 b, u8 a) {
 		return (i64(r) * 3 + i64(g) * 5 + i64(b) * 7 + i64(a) * 11) & 63;
@@ -42,7 +43,7 @@ public class QoiCodec {
 		u8 csFlag = img.colorSpace == ColorSpace.LinearSRGB ? u8(1) : u8(0);
 		QoiHeader hdr = QoiHeader(QOI_MAGIC, u32(img.width), u32(img.height), channels, csFlag);
 		i64 totalPixels = img.width * img.height;
-		ByteBuffer out = ByteBuffer(QoiHeader.byteSize() + pixelBytes + QoiEndMarker.byteSize());
+		ByteBuffer out = ByteBuffer(QoiHeader.byteSize() + pixelBytes + QOI_END_BYTES);
 		out.writeBytes(hdr.encode());
 
 		MemoryRange<u8> table = MemoryRange.allocate<u8>(256);
@@ -109,13 +110,13 @@ public class QoiCodec {
 				pa = a;
 			}
 		}
-		out.writeBytes(QoiEndMarker(QOI_END_MARKER).encode());
+		out.writeU64BE(QOI_END_MARKER);
 		return out.toMemoryRange();
 	}
 
 	/// Where the end marker of a file is, or `null` if it has none. Bytes after it don't matter.
 	private static i64? endOf(MemoryRange<u8> bytes) {
-		for (i64 at = bytes.length - QoiEndMarker.byteSize(); at >= QoiHeader.byteSize(); at -= 1) {
+		for (i64 at = bytes.length - QOI_END_BYTES; at >= QoiHeader.byteSize(); at -= 1) {
 			if (bytes[at + 7] == 1 && CodecOps.readU64BE(bytes, at) == QOI_END_MARKER) {
 				return at;
 			}
@@ -129,7 +130,7 @@ public class QoiCodec {
 	/// no row counts as whole.
 	public static ImageBuffer decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
 		DecodeLimit limit = DecodeLimit("QOI", maxBytes);
-		i64 minLen = QoiHeader.byteSize() + QoiEndMarker.byteSize();
+		i64 minLen = QoiHeader.byteSize() + QOI_END_BYTES;
 		if (bytes.length < minLen) {
 			throw FormatError("QOI: buffer shorter than minimum 22 bytes");
 		}
