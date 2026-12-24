@@ -114,7 +114,7 @@ class Incremental(unittest.TestCase):
         self.assertEqual(self.rebuild(), ["parse Hello.Geometry"])
 
     def test_a_body_edit_checks_one_function_and_compiles_its_module(self):
-        self.workspace.edit("Geometry.btrc", "return x * x;", "return x * (x + 1) - x;")
+        self.workspace.edit("Geometry.btrc", "return x * x;", "return x * x + x;")
         self.assertEqual(self.rebuild(), ["parse Hello.Geometry", "check Hello.Geometry.square",
                                           "compile Hello.Geometry", "link Hello"])
 
@@ -333,17 +333,17 @@ class Cache(unittest.TestCase):
         (workspace.store / "lang").mkdir(parents=True, exist_ok=True)
         stale = workspace.store / "lang" / "stale"
         stale.write_bytes(b"old")
-        workspace.edit("Geometry.btrc", "return x * x;", "return x * (x + 1) - x;")
+        workspace.edit("Geometry.btrc", "return x * x;", "return x * x + x;")
         workspace.build(keep_days=0)  # deletes the first build's check of square, compile of Geometry and link
         self.assertFalse(stale.exists())
-        workspace.edit("Geometry.btrc", "return x * (x + 1) - x;", "return x * x;")
+        workspace.edit("Geometry.btrc", "return x * x + x;", "return x * x;")
         self.assertEqual(workspace.build().ran(), ["parse Hello.Geometry", "check Hello.Geometry.square",
                                                    "compile Hello.Geometry", "link Hello"])
 
     def test_a_sweep_deletes_nothing_the_last_build_used(self):
         workspace = Workspace(self)
         workspace.build()
-        workspace.edit("Geometry.btrc", "return x * x;", "return x * (x + 1) - x;")
+        workspace.edit("Geometry.btrc", "return x * x;", "return x * x + x;")
         workspace.build(keep_days=0)
         checkout = workspace.root / "checkout" / "Hello"
         shutil.copytree(workspace.package, checkout, ignore=shutil.ignore_patterns("build"))
