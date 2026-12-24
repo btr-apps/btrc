@@ -16,15 +16,32 @@ class Counter {
     public i64 n = 0;
     public void add() { self.n += 1; }
 }
+class Cells implements IIterable<i32> {
+    private MemoryRange<i32> held;
+    private i64 extent;
+    public Cells(i64 extent) { self.held = range(extent); self.extent = extent; }
+    @inline @realtime public i64 length { get => self.extent; }
+    i32 getUnchecked(i64 index) { return index >= 0 && index < self.held.length ? self.held[index] : 0; }
+    void setUnchecked(i64 index, i32 value) { self.held.tryFillRange(value, index, 1); }
+    @proven(index < length => getUnchecked) @inline public i32 get(i64 index) { return self[index]; }
+    @proven(index < length => getUnchecked) @inline public i32 operator [](i64 index) {
+        if (index < 0 || index >= self.extent) { throw IndexError(index, self.extent); }
+        return self.getUnchecked(index);
+    }
+    @proven(index < length => setUnchecked) @inline public void operator []=(i64 index, i32 value) {
+        if (index < 0 || index >= self.extent) { throw IndexError(index, self.extent); }
+        self.setUnchecked(index, value);
+    }
+}
 class Table {
-    private MemoryRange<i32> cells;
-    private MemoryRange<i32> sums;
+    private Cells cells;
+    private Cells sums;
     private i64 width;
     public i64 reads = 0;
     public Table(i64 width) {
         self.width = width;
-        self.cells = range(width * width);
-        self.sums = range(width);
+        self.cells = Cells(width * width);
+        self.sums = Cells(width);
     }
     @inline @realtime public i64 size { get => self.width; }
     public i32 total(Counter c) {
@@ -52,21 +69,21 @@ class Fields(Bounds):
 
 class Proven(Fields):
     def test_a_length_after_a_call(self):
-        self.proves(["2016", "3", "28"], ["afterCall(range(64), Counter())", "getter(range(8), Table(4), Counter())",
-                                          "inTheLoop(range(8), Counter())"], """
-i32 afterCall(MemoryRange<i32> r, Counter counter) {
+        self.proves(["2016", "3", "28"], ["afterCall(Cells(64), Counter())", "getter(Cells(8), Table(4), Counter())",
+                                          "inTheLoop(Cells(8), Counter())"], """
+i32 afterCall(Cells r, Counter counter) {
     if (r.length < 64) { return -1; }
     counter.add();
     i32 sum = 0;
     for (i64 i = 0; i < 64; i += 1) { sum += r[i]; }
     return sum;
 }
-i32 getter(MemoryRange<i32> r, Table t, Counter counter) {
+i32 getter(Cells r, Table t, Counter counter) {
     if (t.size < 1 || t.size > r.length) { return -1; }
     counter.add();
     return r[t.size - 1];
 }
-i32 inTheLoop(MemoryRange<i32> r, Counter counter) {
+i32 inTheLoop(Cells r, Counter counter) {
     i32 sum = 0;
     for (i64 i = 0; i < r.length; i += 1) { counter.add(); sum += r[i]; }
     return sum;
@@ -75,15 +92,15 @@ i32 inTheLoop(MemoryRange<i32> r, Counter counter) {
 
     def test_a_loop_reads_a_fixed_field_once(self):
         workspace = self.prints(["54", "16", "0", "10", "6"], "Table t = Table(4);", "Console.print(t.total(Counter()));",
-                                "Console.print(t.reads);", "Console.print(maybe(null));", "Console.print(maybe(range(5)));",
-                                "Console.print(replaced(range(4), range(2)));", before=FIELDS + """
-i32 maybe(MemoryRange<i32>? r) {
+                                "Console.print(t.reads);", "Console.print(maybe(null));", "Console.print(maybe(Cells(5)));",
+                                "Console.print(replaced(Cells(4), Cells(2)));", before=FIELDS + """
+i32 maybe(Cells? r) {
     i32 sum = 0;
     for (i64 i = 0; r != null && i < r.length; i += 1) { sum += r[i]; }
     return sum;
 }
-i32 replaced(MemoryRange<i32> r, MemoryRange<i32> other) {
-    MemoryRange<i32> now = r;
+i32 replaced(Cells r, Cells other) {
+    Cells now = r;
     i32 sum = 0;
     for (i64 i = 0; i < 4 && i < now.length; i += 1) {
         sum += now[i];
@@ -98,10 +115,10 @@ i32 replaced(MemoryRange<i32> r, MemoryRange<i32> other) {
 
     def test_a_loop_over_the_items_of_an_object(self):
         """It calls the object through the interface that a `for` needs."""
-        workspace = self.prints(["28", "28"], "Console.print(items(range(8)));", "IIterable<i32> any = range(8);",
+        workspace = self.prints(["28", "28"], "Console.print(items(Cells(8)));", "IIterable<i32> any = Cells(8);",
                                 "i32 sum = 0;", "for each in any { sum += each; }", "Console.print(sum);",
                                 before=FIELDS + """
-i32 items(MemoryRange<i32> r) {
+i32 items(Cells r) {
     i32 sum = 0;
     for each in r { sum += each; }
     return sum;
@@ -110,23 +127,23 @@ i32 items(MemoryRange<i32> r) {
         self.assertIn("(&fixed__", self.body(workspace, "items"))
 
     def test_a_loop_in_a_closure_and_one_that_is_left_early(self):
-        self.prints(["28", "15", "caught", "cleaned", "6"], "MemoryRange<i32> r = range(8);",
+        self.prints(["28", "15", "caught", "cleaned", "6"], "Cells r = Cells(8);",
                     "Function<i32(i64)> f = (n) => upTo(r, n);", "Console.print(f(8));", "Console.print(inside(r)(6));",
                     'try { left(r, 9); } catch (IError e) { Console.print("caught"); }',
                     "Console.print(left(r, 4));", before=FIELDS + """
-i32 upTo(MemoryRange<i32> r, i64 n) {
+i32 upTo(Cells r, i64 n) {
     i32 sum = 0;
     for (i64 i = 0; i < n; i += 1) { sum += r[i]; }
     return sum;
 }
-Function<i32(i64)> inside(MemoryRange<i32> r) {
+Function<i32(i64)> inside(Cells r) {
     return (n) => {
         i32 sum = 0;
         for (i64 i = 0; i < n; i += 1) { sum += r[i]; }
         return sum;
     };
 }
-i32 left(MemoryRange<i32> r, i64 n) {
+i32 left(Cells r, i64 n) {
     i32 sum = 0;
     try {
         for (i64 i = 0; i < n; i += 1) { sum += r[i]; }
@@ -276,19 +293,19 @@ public class Reader {
 
     def test_a_variable_that_other_code_assigns_during_the_loop(self):
         """A closure that the loop calls can put another object in the variable, as the loop itself can."""
-        self.prints(["14", "14"], "Console.print(captured(range(4)));", "Console.print(second(range(4)));",
+        self.prints(["14", "14"], "Console.print(captured(Cells(4)));", "Console.print(second(Cells(4)));",
                     before=CHANGING + """
-i32 captured(MemoryRange<i32> given) {
-    MemoryRange<i32> r = given;
-    Function<void()> grow = () => { r = range(8); r[3] = 11; };
+i32 captured(Cells given) {
+    Cells r = given;
+    Function<void()> grow = () => { r = Cells(8); r[3] = 11; };
     i32 sum = 0;
     for (i64 i = 0; i < r.length && i < 4; i += 1) { if (i == 3) { grow(); } sum += r[i]; }
     return sum;
 }
-i32 second(MemoryRange<i32> given) {
-    MemoryRange<i32> r = given;
+i32 second(Cells given) {
+    Cells r = given;
     i32 sum = 0;
-    for (i64 i = 0; i < 4; i += 1) { if (i == 3) { r = range(8); r[3] = 11; } sum += r[i]; }
+    for (i64 i = 0; i < 4; i += 1) { if (i == 3) { r = Cells(8); r[3] = 11; } sum += r[i]; }
     return sum;
 }
 """, corpus="Gallery")
