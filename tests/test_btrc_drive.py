@@ -108,6 +108,7 @@ class TestBtrcDriveAndTestingUI(unittest.TestCase):
 
     def test_image_diff_and_rgba_frame_bridge(self):
         lines = self._run("""import Library.Core.Data.JSON;
+import Library.Image.Color;
 import Library.Image.Image;
 import Library.Testing.Expect;
 import Library.Testing.UI.ImageDiff;
@@ -327,6 +328,7 @@ import Library.Testing.UiTelemetry;
 import Library.Testing.UiWatchdog;
 import Library.Testing.UI.AutoQaHarness;
 import Library.Testing.UI.DevOverlays;
+import Library.Testing.UI.DriverTools;
 import Library.Testing.UI.UiDriver;
 import Library.Testing.UI.UiMonkey;
 import Library.UI.ControlCatalog;

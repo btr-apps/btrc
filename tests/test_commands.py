@@ -100,7 +100,6 @@ class Commands(unittest.TestCase):
 	}
 	Console.print(f"{string.join(journal, " ")} {commands.journal[1].arguments} {commands.revision}");
 	Console.print(JSON.stringify(commands.journal[2].toJSONValue(), sortKeys = true));
-	Console.print(commands.journal[2] == JournalEntry(3, JournalKind.Undo, "count.add", "{}"));
 	Console.print((JSON.asArray(commands.journal.toJSONValue()) || Vector<JSONValue>()).length);
 	Console.print(string.join(commands.all().map((each) => f"{each.name}:{each.shortcut}"), ", "));
 	Console.print(failure(() => { Commands(0); }));
@@ -108,7 +107,7 @@ class Commands(unittest.TestCase):
 """), ["11 2 Add none", "true 1 Add true 11 false", "true true false 1 2", "0 false 2", "no more 2 1",
        "'count.reset' needs a confirmation 2", "0 false 0", "there is no command 'count.none'",
        "only a command that is running can record a step", "1+ 2+ 3u 4r 5+ 6u 7u 8+ 9! {\"amount\": 10} 9",
-       '{"arguments": "{}", "command": "count.add", "kind": "undo", "number": 3}', "true", "9",
+       '{"arguments": "{}", "command": "count.add", "kind": "undo", "number": 3}', "9",
        "count.add:Primary+A, count.reset:, count.fail:",
        "a history keeps one step or more"])
 

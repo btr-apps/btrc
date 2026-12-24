@@ -157,9 +157,10 @@ class DriverTools {
 			return tools.sendTo(node, UiSyntheticEvent.SetSlider(node, value, commit), {"value": JSONValue.Number(value), "commit": JSONValue.Bool(commit)});
 		});
 		made.register(Command("toggleSwitch", description = "Toggles a switch, or sets it", parameters = [CommandParameter("checked", ParameterKind.Flag, false, "What it should be"), handle, tag]), (args) => tools.toggle(args));
-		Vector<string> inputs = [];
+		// By its own name, or by the shorter one that journeys use.
+		Map<string, string> inputs = {"text": "textInput", "key": "keyPress", "theme": "setTheme", "scale": "setScale", "slider": "setSlider", "toggle": "toggleSwitch"};
 		for command in made.all() {
-			inputs.push(command.name);
+			inputs[command.name] = command.name;
 		}
 		made.register(Command("events", description = "Does several of the inputs in their order", parameters = [
 			CommandParameter("events", ParameterKind.List, description = "Objects with the name of an input as `type`, and its arguments")
@@ -342,33 +343,13 @@ class DriverTools {
 		return JSONValue.Object(answer);
 	}
 
-	/// The input that a journey calls by a shorter name.
-	private static string inputNamed(string name) {
-		switch (name) {
-			case "text":
-				return "textInput";
-			case "key":
-				return "keyPress";
-			case "theme":
-				return "setTheme";
-			case "scale":
-				return "setScale";
-			case "slider":
-				return "setSlider";
-			case "toggle":
-				return "toggleSwitch";
-			default:
-				return name;
-		}
-	}
-
-	private static JSONValue events(Commands commands, Vector<string> inputs, Vector<JSONValue> events) {
+	private static JSONValue events(Commands commands, Map<string, string> inputs, Vector<JSONValue> events) {
 		Vector<JSONValue> results = Vector<JSONValue>(events.length);
 		i64 taken = 0;
 		for (i64 i = 0; i < events.length; i += 1) {
 			Map<string, JSONValue>? event = JSON.asObject(events[i]);
-			string kind = DriverTools.inputNamed(event != null ? JSON.asString(event["type"]) || "" : "");
-			if (event == null || !inputs.contains(kind)) {
+			string? kind = event != null ? inputs[JSON.asString(event["type"]) || ""] : null;
+			if (event == null || kind == null) {
 				throw InvalidArgumentError(f"events[{i}] must be an object with the name of an input as 'type'");
 			}
 			event.remove("type");

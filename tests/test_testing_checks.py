@@ -440,6 +440,7 @@ void main() {
 
 AUDIT = NODES + """import Library.Testing.UI.LayoutAudit;
 import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.View;
 

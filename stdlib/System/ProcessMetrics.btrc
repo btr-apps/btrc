@@ -15,66 +15,43 @@ const i64 BYTES_PER_KIB = 1024;
 
 /// Immutable snapshot of current process memory, CPU, wall-clock time, and allocations if someone counted them.
 public struct ProcessSnapshot {
-	private i64 rssBytesVal;
-	private i64 peakRssBytesVal;
-	private i64 cpuNanosVal;
-	private i64 wallNanosVal;
-	private i64? heapAllocsVal;
-
 	/// Whether the platform reported memory and CPU usage. `false` on Web, where `rssBytes`, `peakRssBytes` and `cpuNanos` are then 0.
-	public bool hasUsage;
+	public const bool hasUsage;
+	/// The memory of the process that is in RAM now, in bytes.
+	@range(min = 0) public const i64 rssBytes;
+	/// The most memory of the process that was in RAM at any time so far, in bytes.
+	@range(min = 0) public const i64 peakRssBytes;
+	/// How long the process has used a CPU, in nanoseconds.
+	@range(min = 0) public const i64 cpuNanos;
+	/// When the snapshot was taken, in nanoseconds of the monotonic clock.
+	@range(min = 0) public const i64 wallNanos;
+	/// How many heap allocations whoever took this snapshot had counted, or null when nobody counted.
+	public const i64? heapAllocs;
 
 	/// Creates a validated `ProcessSnapshot`, clamping negative counters to zero. A negative `rssBytes` or `cpuNanos` means not reported.
 	/// `peakRssBytes` is at least `rssBytes`.
 	@inline @noThrow public ProcessSnapshot(i64 rssBytes, i64 cpuNanos, i64 wallNanos, i64? heapAllocs = null, i64 peakRssBytes = 0) {
 		self.hasUsage = rssBytes >= 0 && cpuNanos >= 0;
-		self.rssBytesVal = Math.max(0, rssBytes);
-		self.peakRssBytesVal = Math.max(Math.max(0, rssBytes), peakRssBytes);
-		self.cpuNanosVal = Math.max(0, cpuNanos);
-		self.wallNanosVal = Math.max(0, wallNanos);
-		self.heapAllocsVal = heapAllocs != null ? Math.max(0, heapAllocs) : null;
+		self.rssBytes = Math.max(0, rssBytes);
+		self.peakRssBytes = Math.max(Math.max(0, rssBytes), peakRssBytes);
+		self.cpuNanos = Math.max(0, cpuNanos);
+		self.wallNanos = Math.max(0, wallNanos);
+		self.heapAllocs = heapAllocs != null ? Math.max(0, heapAllocs) : null;
 	}
-
-	/// The memory of the process that is in RAM now, in bytes.
-	@inline @realtime @range(min = 0) public i64 rssBytes { get {
-		i64 v = self.rssBytesVal;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// The most memory of the process that was in RAM at any time so far, in bytes.
-	@inline @realtime @range(min = 0) public i64 peakRssBytes { get {
-		i64 v = self.peakRssBytesVal;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Process CPU time in nanoseconds.
-	@inline @realtime @range(min = 0) public i64 cpuNanos { get {
-		i64 v = self.cpuNanosVal;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Monotonic wall-clock timestamp in nanoseconds.
-	@inline @realtime @range(min = 0) public i64 wallNanos { get {
-		i64 v = self.wallNanosVal;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// How many heap allocations whoever took this snapshot had counted, or null when nobody counted.
-	@inline @realtime public i64? heapAllocs { get => self.heapAllocsVal; }
 
 	/// Whether both snapshots have the same values; one that nobody counted for equals only another such.
 	@inline @realtime public bool operator ==(ProcessSnapshot other) {
-		return self.hasUsage == other.hasUsage && self.rssBytesVal == other.rssBytesVal && self.peakRssBytesVal == other.peakRssBytesVal && self.cpuNanosVal == other.cpuNanosVal && self.wallNanosVal == other.wallNanosVal && sameCount(self.heapAllocsVal, other.heapAllocsVal);
+		return self.hasUsage == other.hasUsage && self.rssBytes == other.rssBytes && self.peakRssBytes == other.peakRssBytes && self.cpuNanos == other.cpuNanos && self.wallNanos == other.wallNanos && sameCount(self.heapAllocs, other.heapAllocs);
 	}
 
 	/// Serializes this snapshot to a `JSONValue.Object`, writing `null` for usage the platform did not report.
 	public JSONValue toJSONValue() {
 		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj["rss_bytes"] = self.hasUsage ? JSONValue.Int(self.rssBytesVal) : JSONValue.Null;
-		obj["peak_rss_bytes"] = self.hasUsage ? JSONValue.Int(self.peakRssBytesVal) : JSONValue.Null;
-		obj["cpu_ns"] = self.hasUsage ? JSONValue.Int(self.cpuNanosVal) : JSONValue.Null;
-		obj["wall_ns"] = JSONValue.Int(self.wallNanosVal);
-		i64? counted = self.heapAllocsVal;
+		obj["rss_bytes"] = self.hasUsage ? JSONValue.Int(self.rssBytes) : JSONValue.Null;
+		obj["peak_rss_bytes"] = self.hasUsage ? JSONValue.Int(self.peakRssBytes) : JSONValue.Null;
+		obj["cpu_ns"] = self.hasUsage ? JSONValue.Int(self.cpuNanos) : JSONValue.Null;
+		obj["wall_ns"] = JSONValue.Int(self.wallNanos);
+		i64? counted = self.heapAllocs;
 		obj["heap_allocs"] = counted != null ? JSONValue.Int(counted) : JSONValue.Null;
 		return JSONValue.Object(obj);
 	}
@@ -87,44 +64,30 @@ public struct ProcessSnapshot {
 
 /// Difference between two `ProcessSnapshot` samples.
 public struct ProcessDelta {
-	private i64 rssDeltaVal;
-	private i64 cpuDeltaVal;
-	private i64 wallDeltaVal;
-	private i64? allocDeltaVal;
+	/// Change in RSS bytes (`after.rssBytes - before.rssBytes`).
+	public const i64 rssDeltaBytes;
+	/// How long the process used a CPU between the samples, in nanoseconds.
+	@range(min = 0) public const i64 cpuDeltaNanos;
+	/// How much time passed between the samples, in nanoseconds.
+	@range(min = 0) public const i64 wallDeltaNanos;
+	/// Heap allocations between the samples (`after.heapAllocs - before.heapAllocs`), or null when either has no count.
+	public const i64? allocDelta;
 
 	/// Creates a `ProcessDelta`.
 	@inline @noThrow public ProcessDelta(i64 rssDeltaBytes, i64 cpuDeltaNanos, i64 wallDeltaNanos, i64? allocDelta) {
-		self.rssDeltaVal = rssDeltaBytes;
-		self.cpuDeltaVal = Math.max(0, cpuDeltaNanos);
-		self.wallDeltaVal = Math.max(0, wallDeltaNanos);
-		self.allocDeltaVal = allocDelta;
+		self.rssDeltaBytes = rssDeltaBytes;
+		self.cpuDeltaNanos = Math.max(0, cpuDeltaNanos);
+		self.wallDeltaNanos = Math.max(0, wallDeltaNanos);
+		self.allocDelta = allocDelta;
 	}
-
-	/// Change in RSS bytes (`after.rssBytes - before.rssBytes`).
-	@inline @realtime public i64 rssDeltaBytes { get => self.rssDeltaVal; }
-
-	/// Non-negative CPU time consumed between samples in nanoseconds.
-	@inline @realtime @range(min = 0) public i64 cpuDeltaNanos { get {
-		i64 v = self.cpuDeltaVal;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Non-negative monotonic wall time elapsed between samples in nanoseconds.
-	@inline @realtime @range(min = 0) public i64 wallDeltaNanos { get {
-		i64 v = self.wallDeltaVal;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Heap allocations between the samples (`after.heapAllocs - before.heapAllocs`), or null when either has no count.
-	@inline @realtime public i64? allocDelta { get => self.allocDeltaVal; }
 
 	/// Whether both differences have the same values.
 	@inline @realtime public bool operator ==(ProcessDelta other) {
-		return self.rssDeltaVal == other.rssDeltaVal && self.cpuDeltaVal == other.cpuDeltaVal && self.wallDeltaVal == other.wallDeltaVal && sameCount(self.allocDeltaVal, other.allocDeltaVal);
+		return self.rssDeltaBytes == other.rssDeltaBytes && self.cpuDeltaNanos == other.cpuDeltaNanos && self.wallDeltaNanos == other.wallDeltaNanos && sameCount(self.allocDelta, other.allocDelta);
 	}
 
 	/// Ratio `cpuDeltaNanos / wallDeltaNanos` (`0.0` when `wallDeltaNanos == 0`).
-	@inline @realtime public f64 cpuUtilization { get => self.wallDeltaVal > 0 ? f64(self.cpuDeltaVal) / f64(self.wallDeltaVal) : 0.0; }
+	@inline @realtime public f64 cpuUtilization { get => self.wallDeltaNanos > 0 ? f64(self.cpuDeltaNanos) / f64(self.wallDeltaNanos) : 0.0; }
 }
 
 /// What this process uses: memory, CPU time and wall time. A web page only knows the wall time.

@@ -15,12 +15,10 @@ symbols = [
 	"DeleteFileW", "CreateDirectoryW", "RemoveDirectoryW",
 	"GetCurrentProcessId", "GetCurrentThreadId", "QueryPerformanceCounter", "QueryPerformanceFrequency", "Sleep",
 	"WaitForSingleObject", "GetSystemInfo",
-	"InitializeSRWLock", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive",
-	"InitializeConditionVariable", "WakeConditionVariable", "WakeAllConditionVariable",
-	"SleepConditionVariableSRW", "GetSystemPowerStatus",
+	"GetSystemPowerStatus",
 	"BCryptGenRandom",
 	"GENERIC_READ", "GENERIC_WRITE", "CREATE_ALWAYS", "OPEN_EXISTING",
-	"FILE_ATTRIBUTE_NORMAL", "ERROR_TIMEOUT", "INFINITE", "BCRYPT_USE_SYSTEM_PREFERRED_RNG",
+	"FILE_ATTRIBUTE_NORMAL", "BCRYPT_USE_SYSTEM_PREFERRED_RNG",
 ]
 
 [native.bindings.overrides.CreateFileW]
@@ -67,14 +65,6 @@ parameters = { arg0 = "out" }
 status = "none"
 realtime = true
 parameters = { arg0 = "out" }
-
-[[native.bindings.records]]
-name = "SrwLock"
-c-type = "SRWLOCK"
-
-[[native.bindings.records]]
-name = "ConditionVariable"
-c-type = "CONDITION_VARIABLE"
 
 [[native.bindings.records]]
 name = "LargeInteger"

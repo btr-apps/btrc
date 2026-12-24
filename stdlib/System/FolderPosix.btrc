@@ -20,8 +20,8 @@ const i32 MAX_LINKS = 40;
 const i64 MAX_TEMP_NAMES = 64;
 
 /// An open folder. It stays the same folder when something else renames it or puts a link in its place.
-class PosixFolder {
-	private FileDescriptor fd;
+struct PosixFolder {
+	private const FileDescriptor fd;
 
 	PosixFolder(@closes FileDescriptor fd) {
 		self.fd = fd;
@@ -324,11 +324,11 @@ void keepOwnerAndMode(i32 fd, FileStat old, u32? mode) {
 }
 
 /// A new file beside the one that it's going to replace.
-class PosixReplacement {
-	PosixFolder folder;
-	string name;
-	FileStat? old;
-	PosixTempFile temp;
+struct PosixReplacement {
+	const PosixFolder folder;
+	const string name;
+	const FileStat? old;
+	const PosixTempFile temp;
 
 	PosixReplacement(PosixFolder folder, string name, FileStat? old, @closes PosixTempFile temp) {
 		self.folder = folder;
