@@ -285,7 +285,8 @@ def check_override(checker: Checker, type, word: Word, own: dict, inherited, rep
     if not overrides and inherited is not None:
         said = next((feature.label for feature in checker.language.features if feature.annotation("overrides")), "")
         who = "a member" if is_prop else "a function"
-        can_replace = replaced and replaced.get("virtual") and replaced.get("accessor", "") == own.get("accessor", "")
+        can_replace = replaced and (replaced.get("virtual") or replaced.get("stored")) and (
+            replaced.get("accessor", "") == own.get("accessor", ""))
         raise CheckError(word, "E0127", f"'{word.text}' is already a member of '{inherited.word}'" + (
             f": {who} that replaces it says '{said}'" if can_replace and said else ""))
     if overrides and (replaced is None or replaced.get("inline")
