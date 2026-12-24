@@ -1,9 +1,11 @@
 """Tests for build profiles (default, debug, release, live) and target-driven `#line` debug info."""
 
+import os
 import re
 import struct
 import subprocess
 import sys
+import tempfile
 import unittest
 import zlib
 from pathlib import Path
@@ -12,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
-from manifests import here  # noqa: E402
+from manifests import here, manifest  # noqa: E402
 from test_build import HELLO, Workspace  # noqa: E402
 
 
@@ -148,6 +150,18 @@ class ProfilesAndLines(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout.splitlines(), HELLO)
+
+    def test_run_gives_the_program_its_arguments(self):
+        with tempfile.TemporaryDirectory() as home:
+            package = Path(home, "Words")
+            package.mkdir()
+            (package / "btrc.toml").write_text(manifest("Words", "Library.Core"))
+            (package / "Main.btrc").write_text(
+                'i32 main(Vector<string> args) {\n\tConsole.print(string.join(args.slice(1, args.length), "|"));\n\treturn 3;\n}\n')
+            ran = subprocess.run(
+                [sys.executable, "-B", "-m", "btrc.cli", "run", package, f"--store={home}/store", "--", "a b", "--store", "--", "=c"],
+                capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(ROOT / "engine" / "python")})
+        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (3, "a b|--store|--|=c\n", ""))
 
     def test_declarative_custom_profile_lines_template_and_bundled_lines(self):
         ws = Workspace(self)

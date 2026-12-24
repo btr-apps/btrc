@@ -291,11 +291,11 @@ void drawAll(Canvas c, GpuRenderPipeline white, GpuRenderPipeline filled, GpuRen
 	for (i32 i = 0; i < 3; i += 1) {{
 		shades.writeBytes(i64(i) * 256, shade(f32(i + 1)));
 	}}
-	enc.beginRenderPass(four.id, GpuLoadOp.Clear, GpuStoreOp.Store, 4.0 / 15.0, 0.0, 0.0, 1.0);
+	enc.beginRenderPass(ColorAttachmentDesc(four.id, clearColor = f32x4(4.0 / 15.0, 0.0, 0.0, 1.0)));
 	enc.endRenderPass();
-	enc.beginRenderPass(six.id, GpuLoadOp.Clear, GpuStoreOp.Store, 6.0 / 15.0, 0.0, 0.0, 1.0);
+	enc.beginRenderPass(ColorAttachmentDesc(six.id, clearColor = f32x4(6.0 / 15.0, 0.0, 0.0, 1.0)));
 	enc.endRenderPass();
-	enc.beginRenderPass(c.color.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0);
+	enc.beginRenderPass(ColorAttachmentDesc(c.color.id));
 	enc.setRenderPipeline(filled.id);
 	enc.bindBuffer(1, shades.id);
 	drawAt(enc, 0.0);
@@ -321,7 +321,7 @@ void drawAll(Canvas c, GpuRenderPipeline white, GpuRenderPipeline filled, GpuRen
 	drawAt(enc, 7.0);
 	enc.endRenderPass();
 	// A new pass has no bindings, also none that are equal to the last ones.
-	enc.beginRenderPass(c.color.id, GpuLoadOp.Load, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0);
+	enc.beginRenderPass(ColorAttachmentDesc(c.color.id, GpuLoadOp.Load));
 	enc.setRenderPipeline(filled.id);
 	enc.bindBuffer(1, shades.id, 512);
 	drawAt(enc, 0.0);
@@ -488,7 +488,7 @@ void main() {
 READERS_EXPECTED = [
     *(f"{name}: {allowed}" for name, (_, _, allowed) in READERS.items()),
     "shorts: texture 0 of the Metal function holds 16-bit integers, and Metal binds no 32-bit format to it: declare it with int or uint",
-    "two: the shader's texture 1 isn't bound",
+    "two: the shader's texture 1 isn't bound (command 4, dispatch)",
     "all three: ok",
     "two: the vertex shader reads attribute 2, which the pipeline doesn't describe",
     "whole numbers: vertex attribute 2 has another kind of number than the vertex shader reads",
@@ -568,7 +568,7 @@ string source() {
 
 void recordDraws(GpuCommandEncoder enc, Handle<GpuTexture> target, i32 draws, GpuRenderPipeline pipe, GpuBuffer corners, GpuBuffer order, GpuBuffer places, GpuTexture image, GpuSampler sampler) {
 	enc.reset();
-	enc.beginRenderPass(target, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0);
+	enc.beginRenderPass(ColorAttachmentDesc(target));
 	for (i32 i = 0; i < draws; i += 1) {
 		enc.setRenderPipeline(pipe.id);
 		enc.setVertexBuffer(0, corners.id);

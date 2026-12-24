@@ -1,6 +1,5 @@
 //! X25519: RFC 7748 Curve25519 Diffie-Hellman key agreement using the constant-time Montgomery ladder.
 
-import Library.Core.Concurrency.Atomic;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.Field25519;
@@ -14,7 +13,6 @@ class X25519Ladder {
 	private Field25519 z2 = Field25519();
 	private Field25519 x3;
 	private Field25519 z3 = FIELD25519_ONE;
-	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	X25519Ladder(Field25519 u) {
 		self.x1 = u;
@@ -56,11 +54,10 @@ class X25519Ladder {
 	}
 
 	@realtime void wipe() {
-		self.x2 = Field25519();
-		self.z2 = Field25519();
-		self.x3 = Field25519();
-		self.z3 = Field25519();
-		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
+		@wipe(self.x2);
+		@wipe(self.z2);
+		@wipe(self.x3);
+		@wipe(self.z3);
 	}
 }
 

@@ -1,7 +1,5 @@
 """Convention handle metadata, on-demand materialization, pattern matching, and handle-arrays."""
 
-from __future__ import annotations
-
 import re
 
 from . import bind_rec as brec, bind_report as brep, bind_rules as br
