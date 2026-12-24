@@ -23,6 +23,15 @@
 @flags("-O2", profile = release)
 @flags("-O0", "-g", "-fPIC", "-fdebug-prefix-map={directory}=.", profile = live, lines)
 @flags("-lm", stage = link)
+@flags("-O2", "-fPIC", profile = static)
+@flags("-O2", "-fPIC", profile = shared)
+@flags("-shared", stage = link, profile = shared)
+@flags("qcs", stage = archive, profile = static)
+@flags("lib{name}.a", stage = name, profile = static)
+@flags("lib{name}.so", stage = name, profile = shared)
+@flags("-l{name}", stage = system)
+@flags("-O2", "-fPIC", stage = source)
+@flags("{path}", stage = beside)
 @flags("-rdynamic", stage = link, profile = live)
 @flags("-O0", "-g", "-fPIC", "-shared", profile = patch, lines)
 @reserved("auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern",
@@ -280,32 +289,6 @@ irreducible ensuresDeclaration;
 	returnPost = "{{\n\t{ret} value__return = {value};\n\t{check:\n}\n\t{cleanup:\n}\n\treturn value__return;\n}}",
 	returnPostVoid = "{check:\n}\n{cleanup:\n}\nreturn;")
 irreducible ensuresMember;
-@emit("")
-irreducible blockIo;
-@emit("")
-irreducible blockGpuWait;
-@emit("")
-irreducible blockThreadWait;
-@emit("")
-irreducible blockCompute;
-@emit("")
-irreducible blockSpawn;
-@emit("")
-irreducible noThrowEffect;
-@emit("", enter = "{helper.rtEnter}();", leave = "{helper.rtLeave}();")
-irreducible realtimeEffect;
-@emit("")
-irreducible allocNoneEffect;
-@emit("")
-irreducible allocArenaEffect;
-@emit("")
-irreducible uiEffect;
-@emit("")
-irreducible blockingEffect;
-@emit("")
-irreducible allocatesEffect;
-@emit("")
-irreducible arenaAllocatesEffect;
 
 // The program's own `main` defines the thread-local error/realtime state, process args, and cycle collector.
 @emit("{helper.entryState}\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\tmain__();\n\treturn {helper.entryFinish}(0);\n}}",

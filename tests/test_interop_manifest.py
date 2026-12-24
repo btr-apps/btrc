@@ -40,6 +40,11 @@ class OnSystems(Interop):
                  f'symbols = ["everywhere"]\n[native.bindings.on.{OTHER}]\nsymbols = ["everywhere"]\n'),
                 (f"btrc.toml:8:1: error E0144: 'native.bindings.on.{OTHER}.module' isn't one of its keys, which are ",
                  f'symbols = ["everywhere"]\n[native.bindings.on.{OTHER}]\nmodule = "App.Other"\n'),
+                (f"btrc.toml:8:1: error E0144: 'native.bindings.on.{OTHER}.conventions' isn't one of its keys, which are ",
+                 f'symbols = ["everywhere"]\n[native.bindings.on.{OTHER}]\nconventions = "posix"\n'),
+                # A text takes the place of the entry's own, so it isn't there twice.
+                ("App.Raw: cannot locate conventions file 'away.btrd'",
+                 f'symbols = ["everywhere"]\n[native.bindings.on.{HOST}]\nconventions-file = "away.btrd"\n'),
                 (f"btrc.toml:8:1: error E0144: 'native.bindings.on.{OTHER}.symbol' isn't one of its keys, which are ",
                  f'symbols = []\n[native.bindings.on.{OTHER}]\nsymbol = []\n')):
             with self.subTest(message=message):
@@ -214,7 +219,7 @@ class Tables(Interop):
     def test_a_table_that_btrc_does_not_read_is_an_error(self):
         for table, name in (("[[native.pkg-config]]", "native.pkg-config"), ("[needs]", "needs.zlib"),
                             ("[[native.sources]]", "native.sources"), ("[native.binding]", "native.binding"),
-                            ("[native.libraries]", "native.libraries")):
+                            ("[native.library]", "native.library")):
             with self.subTest(table=table):
                 self.refuses(f"btrc.toml:7:1: error E0144: '{table.strip('[]')}' isn't one of its tables, which are ",
                              f'symbols = []\n{table}\nzlib = "1"\n', "")

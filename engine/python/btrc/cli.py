@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import docs, formatter, ide, jobs, live, reader
+from . import bind_gen, conventions, docs, formatter, ide, jobs, live, reader
 from .build import LANGUAGE, build, executable_on_path
 from .reader import LanguageError
 from .run import BuildError
@@ -18,7 +18,7 @@ from .store import digest
 USAGE = """usage: btrc-build <command> <path...> [options]
 
 Commands:
-  build <pkg>       Build a package
+  build <pkg>       Build a package's program, or with --as KIND a library for C
   run <pkg>         Build and run a package
   check <pkg>       Type-check a package without C compilation or linking
   test <pkg> [arg]  Run the package's program with the arguments, then its fenced doc samples
@@ -33,14 +33,14 @@ Commands:
 """
 
 VAL_OPTS = {"--jobs": int, "--store": str, "--keep-days": float, "--language": str, "--target": str,
-            "--profile": str, "--out": str, "--interval": int, "--max-cycles": int}
+            "--profile": str, "--as": str, "--out": str, "--interval": int, "--max-cycles": int}
 
 TEST_SECONDS = 60
 
 
 def parse_args(arguments: list[str]) -> tuple[dict, list[str], list[str], list[str], str | None]:
     vals: dict = {"--jobs": os.cpu_count() or 1, "--store": os.path.expanduser("~/.cache/btrc/store"),
-                  "--keep-days": 30.0, "--language": LANGUAGE, "--target": "", "--profile": "",
+                  "--keep-days": 30.0, "--language": LANGUAGE, "--target": "", "--profile": "", "--as": "",
                   "--out": "", "--interval": 150, "--max-cycles": 0}
     flags: set[str] = set()
     deps: list[str] = []
@@ -72,8 +72,15 @@ def parse_args(arguments: list[str]) -> tuple[dict, list[str], list[str], list[s
 
 def built(pkg: str | Path, vals: dict, profile: str = "", check_only: bool = False):
     """Builds `pkg` as the command line's options say, and prints what is wrong with it."""
+    if vals["--as"]:  # a library is for one system, and plain C is for all
+        base = {"language": str(Path(vals["--language"]).resolve()), "identity": "library"}
+        vals["--target"] = vals["--target"] or bind_gen.active_os(conventions.load_surface(jobs.language(base)))
+        target = jobs.target_of({**base, "target": vals["--target"]}, lazy=True)
+        if not target.flags_of("name", vals["--as"]):
+            kinds = " or ".join(profile for stage, profile in target.stages if stage == "name")
+            raise BuildError("E0004", f"--as takes {kinds} for {target.name}, not '{vals['--as']}'")
     res = build(pkg, vals["--store"], vals["--jobs"], vals["--language"], vals["--keep-days"],
-                vals["--target"], profile or vals["--profile"], check_only=check_only)
+                vals["--target"], vals["--as"] or profile or vals["--profile"], check_only=check_only)
     for d in res.diagnostics:
         print(d, file=sys.stderr)
     return res
@@ -145,7 +152,7 @@ def cmd_bundle(pkg: str, vals: dict) -> int:
         return 1
     out_dir.mkdir(parents=True, exist_ok=True)
     artifacts: list[dict] = []
-    sources = [res.executable] if res.executable else list(res.outputs)
+    sources = [*filter(None, [res.executable]), *res.outputs]
     for src in sources:
         src_p = Path(src)
         data = src_p.read_bytes()
@@ -224,7 +231,10 @@ def dispatch_cmd(cmd: str, rest: list[str], vals: dict, deps: list[str], batches
         if "--trace" in vals["_flags"]:
             for s in res.steps:
                 print(f"{'ran   ' if s.ran else 'cached'}  {s.stage:<8} {s.name}")
-        if res.diagnostics:
+        if res.why:
+            print(f"btrc-build: this C compiler makes no program for {vals['--target'] or 'the target'}, only the C in "
+                  f"{os.path.dirname(res.outputs[0])}: {res.why}\nBTRC_CC names another compiler", file=sys.stderr)
+        if res.diagnostics or res.why:
             return 1
         if cmd == "run":
             if res.executable is None:

@@ -208,6 +208,33 @@ type ThreadSlot;
 irreducible constrainedMember;
 
 @emit("")
+irreducible blockIo;
+@emit("")
+irreducible blockGpuWait;
+@emit("")
+irreducible blockThreadWait;
+@emit("")
+irreducible blockCompute;
+@emit("")
+irreducible blockSpawn;
+@emit("")
+irreducible noThrowEffect;
+@emit("", enter = "{helper.rtEnter}();", leave = "{helper.rtLeave}();")
+irreducible realtimeEffect;
+@emit("")
+irreducible allocNoneEffect;
+@emit("")
+irreducible allocArenaEffect;
+@emit("")
+irreducible uiEffect;
+@emit("")
+irreducible blockingEffect;
+@emit("")
+irreducible allocatesEffect;
+@emit("")
+irreducible arenaAllocatesEffect;
+
+@emit("")
 irreducible sendEffect;
 
 // Static range and proven fast-path passthrough templates.

@@ -37,4 +37,6 @@ The build, which knows no language either:
     scheduler.py       runs jobs on this thread and on workers it starts when they pay off
     store.py           the content-addressed cache, shared by every package and branch
     toolchain.py       runs the C compiler and linker directly, once a probe shows that gives the same bytes
+    manifest.py        a package's btrc.toml, checked against spec/manifest.toml
+    libraries.py       the libraries that a program is linked with, and a package built as one
 """

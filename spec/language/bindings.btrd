@@ -468,6 +468,8 @@ ExternRecordField externRecordField<S : struct, T>(String cField, String cFieldT
 	wasmHelperBridge = "@externWasm(\"env\", \"{symbol}\") {raw_result} {raw_name}({raw_params});",
 	abiParam = "@abi(\"{c_type}\") {raw_type} {name}",
 	abiUnionParam = "@abiUnion(\"{c_type}\") {raw_type} {name}",
+	cHeader = "/* The library {name}, which btrc-build wrote. The linker needs: {flags} */\n#ifndef {guard}\n#define {guard}\n\n#include <stdbool.h>\n#include <stdint.h>\n\n#ifdef __cplusplus\nextern \"C\" {{\n#endif\n\n{functions}\n\n#ifdef __cplusplus\n}}\n#endif\n\n#endif\n",
+	cHeaderWithout = "/* {name} isn't here: {why} */",
 	abiPtrParam = "@abiPtr(\"{c_type}\") {raw_type} {name}",
 	abiOutStructParam = "@abiOutStruct(\"{c_type}\") {raw_type} {name}",
 	abiInoutParam = "@abiInout(\"{c_type}\") {raw_type} {name}",

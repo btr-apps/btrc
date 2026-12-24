@@ -54,7 +54,7 @@ class Stages(Run):
         # as the package names it -> which one that is.
         self.uses, self.folders = {}, {}
         self.roots = self.packages(self.package, [self.package])[1:] + [self.package]
-        self.inputs.find((self.suffix, os.path.splitext(DECLARED)[1]), self.roots)
+        self.inputs.find((self.suffix, os.path.splitext(DECLARED)[1], ".h"), self.roots)
         entries = [feature.label for feature in self.language.features if feature.annotation("entry") is not None]
         self.entry = " or ".join(f"`{label}`" for label in dict.fromkeys(entries))
         return (f"import sys\nsys.path.insert(0, {os.path.dirname(ENGINE)!r})\n"
