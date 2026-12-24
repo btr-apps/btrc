@@ -74,6 +74,10 @@ const u64 COFF_STRTAB_LEN_SIZE = 4;
 const i64 COFF_SHORT_NAME_LEN = 8;
 const u8 COFF_SYM_CLASS_EXTERNAL = 2;
 
+/// Symbols may share a name, or the end of one. So the tables and names that are read may be larger than the file, but not
+/// by more than this.
+const i64 MAX_SYMBOL_SHARING = 4;
+
 const i64 HEX_U64_MAX_CHARS = 16;
 
 /// Detected executable or shared-library container format.
@@ -116,6 +120,24 @@ struct PeSection {
 	}
 }
 
+/// Stops a damaged file in which every symbol has the same long name, or many tables have the same symbols: it would take
+/// memory that grows with the square of its size.
+class SymbolLimit {
+	i64 left;
+
+	SymbolLimit(MemoryRange<u8> file) {
+		self.left = file.length * MAX_SYMBOL_SHARING;
+	}
+
+	/// Counts the bytes of a table or of a name.
+	void take(i64 count) {
+		self.left -= count;
+		if (self.left < 0) {
+			throw FormatError("the symbols of this file overlap");
+		}
+	}
+}
+
 /// Pure-btrc symbol table inspector over `MemoryRange<u8>` (zero native shims).
 public class BinarySymbols {
 	/// Overflow-safe range check for `[off, off + size)` within `[0, total]`.
@@ -134,7 +156,8 @@ public class BinarySymbols {
 		return count <= (total - off) / entSize;
 	}
 
-	static string readCString(MemoryRange<u8> b, i64 off, i64 limit) {
+	/// The text at `off`, up to a zero or to `limit`.
+	static string readCString(MemoryRange<u8> b, i64 off, i64 limit, SymbolLimit symbols) {
 		if (off < 0 || limit < off || limit > b.length) {
 			return "";
 		}
@@ -142,10 +165,8 @@ public class BinarySymbols {
 		while (end < limit && b[end] != 0) {
 			end += 1;
 		}
-		if (end == off) {
-			return "";
-		}
-		return UTF8.decodeLossy(b.slice(off, end - off));
+		symbols.take(end - off);
+		return end == off ? "" : UTF8.decodeLossy(b.slice(off, end - off));
 	}
 
 	/// Detects the container format of `bytes` from its magic header bytes.
@@ -194,6 +215,7 @@ public class BinarySymbols {
 	/// Parses `.symtab` and `.dynsym` sections from an ELF64 binary image (overflow-safe).
 	public static Vector<SymbolEntry> parseElf64(MemoryRange<u8> bytes) {
 		Vector<SymbolEntry> out = Vector<SymbolEntry>();
+		SymbolLimit limit = SymbolLimit(bytes);
 		u64 total = u64(bytes.length);
 		if (total < ELF64_EHDR_SIZE || bytes[0] != ELF_MAGIC_0 || bytes[1] != 'E' || bytes[2] != 'L' || bytes[3] != 'F' || bytes[4] != ELF_CLASS_64) {
 			return out;
@@ -239,6 +261,7 @@ public class BinarySymbols {
 			i64 strOff = i64(strOffU);
 			i64 strEnd = strOff + i64(strSizeU);
 			i64 count = i64(countU);
+			limit.take(count * entSize);
 			for (i64 i = 0; i < count; i += 1) {
 				i64 eOff = symOff + i * entSize;
 				u64 stNameU = u64(le ? CodecOps.readU32LE(bytes, eOff) : CodecOps.readU32BE(bytes, eOff));
@@ -249,7 +272,7 @@ public class BinarySymbols {
 				if (stNameU == 0 || stNameU >= strSizeU) {
 					continue;
 				}
-				string name = BinarySymbols.readCString(bytes, strOff + i64(stNameU), strEnd);
+				string name = BinarySymbols.readCString(bytes, strOff + i64(stNameU), strEnd, limit);
 				if (name.isEmpty) {
 					continue;
 				}
@@ -264,6 +287,7 @@ public class BinarySymbols {
 	/// Parses `LC_SYMTAB` (`nlist_64`) entries from a Mach-O 64-bit binary or universal fat slice (overflow-safe).
 	public static Vector<SymbolEntry> parseMachO64(MemoryRange<u8> bytes) {
 		Vector<SymbolEntry> out = Vector<SymbolEntry>();
+		SymbolLimit limit = SymbolLimit(bytes);
 		u64 totalAll = u64(bytes.length);
 		if (totalAll < MACHO_HDR64_SIZE) {
 			return out;
@@ -330,6 +354,7 @@ public class BinarySymbols {
 				if (strsizeU > 0 && BinarySymbols.tableFits(symoffU, nsymsU, MACHO_NLIST64_SIZE, total) && BinarySymbols.rangeFits(stroffU, strsizeU, total)) {
 					i64 symoff = i64(symoffU);
 					i64 nsyms = i64(nsymsU);
+					limit.take(nsyms * i64(MACHO_NLIST64_SIZE));
 					i64 stroff = i64(stroffU);
 					i64 strend = stroff + i64(strsizeU);
 					for (i64 i = 0; i < nsyms; i += 1) {
@@ -343,7 +368,7 @@ public class BinarySymbols {
 						if (strxU == 0 || strxU >= strsizeU) {
 							continue;
 						}
-						string name = BinarySymbols.readCString(slice, stroff + i64(strxU), strend);
+						string name = BinarySymbols.readCString(slice, stroff + i64(strxU), strend, limit);
 						if (name.isEmpty) {
 							continue;
 						}
@@ -375,6 +400,7 @@ public class BinarySymbols {
 	/// Parses PE export directory entries and COFF symbol table records from a PE/COFF binary image (overflow-safe).
 	public static Vector<SymbolEntry> parsePeCoff(MemoryRange<u8> bytes) {
 		Vector<SymbolEntry> out = Vector<SymbolEntry>();
+		SymbolLimit limit = SymbolLimit(bytes);
 		u64 total = u64(bytes.length);
 		if (total < PE_DOS_HDR_MIN_SIZE || bytes[0] != 'M' || bytes[1] != 'Z') {
 			return out;
@@ -453,7 +479,7 @@ public class BinarySymbols {
 								if (nameOff == null) {
 									continue;
 								}
-								string symName = BinarySymbols.readCString(bytes, nameOff, bytes.length);
+								string symName = BinarySymbols.readCString(bytes, nameOff, bytes.length, limit);
 								u64 ordU = u64(CodecOps.readU16LE(bytes, ordsOff + i * i64(PE_EXPORT_ORD_ENTRY_SIZE)));
 								u64 fnAddr = 0;
 								if (hasFuncs && funcsOff != null && ordU < numFuncsU) {
@@ -496,7 +522,7 @@ public class BinarySymbols {
 				string name = "";
 				if (shortName == 0) {
 					if (sOffU >= COFF_STRTAB_LEN_SIZE && strTabOffU <= u64(strTabEnd) && sOffU < u64(strTabEnd) - strTabOffU) {
-						name = BinarySymbols.readCString(bytes, strTabOff + i64(sOffU), strTabEnd);
+						name = BinarySymbols.readCString(bytes, strTabOff + i64(sOffU), strTabEnd, limit);
 					}
 				} else {
 					i64 len = 0;
