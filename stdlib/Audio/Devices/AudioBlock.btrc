@@ -6,16 +6,19 @@ import Library.Audio.Devices.AudioDevice;
 /// stay for as long as the stream is open. When a stream that asked for all channels moves to another device, a new
 /// object has the channels of that one.
 public class AudioBlock {
-	Vector<MemoryRange<f32>> inputRanges;
-	Vector<MemoryRange<f32>> outputRanges;
+	/// The samples of each chosen input channel, in the order in which the stream was asked for them.
+	public const Vector<MemoryRange<f32>> inputs;
+	/// Where the samples of each chosen output channel go. They are silent before the callback runs.
+	public const Vector<MemoryRange<f32>> outputs;
 	Vector<AudioChannelPosition> inputPlaces = [];
 	Vector<AudioChannelPosition> outputPlaces = [];
 	i64 left = 0;
 	i64 right = 0;
-	i64 longest;
+	/// The longest block that comes.
+	@range(min = 0) public const i64 maxFrames;
 	i64 count = 0;
 	i64 first = 0;
-	f64 rate;
+	public const f64 sampleRate;
 	i64 heardAt = 0;
 	i64 playedAt = 0;
 
@@ -24,10 +27,10 @@ public class AudioBlock {
 		if (inputs < 0 || outputs < 0 || maxFrames <= 0) {
 			throw InvalidArgumentError("AudioBlock: channels can't be negative, and maxFrames must be positive");
 		}
-		self.inputRanges = AudioBlock.ranges(inputs, maxFrames);
-		self.outputRanges = AudioBlock.ranges(outputs, maxFrames);
-		self.longest = maxFrames;
-		self.rate = sampleRate;
+		self.inputs = AudioBlock.ranges(inputs, maxFrames);
+		self.outputs = AudioBlock.ranges(outputs, maxFrames);
+		self.maxFrames = maxFrames;
+		self.sampleRate = sampleRate;
 		self.right = Math.clamp(outputs - 1, 0, 1);
 	}
 
@@ -47,12 +50,6 @@ public class AudioBlock {
 		return ranges;
 	}
 
-	/// The samples of each chosen input channel, in the order in which the stream was asked for them.
-	@inline @realtime public Vector<MemoryRange<f32>> inputs { get => self.inputRanges; }
-
-	/// Where the samples of each chosen output channel go. They are silent before the callback runs.
-	@inline @realtime public Vector<MemoryRange<f32>> outputs { get => self.outputRanges; }
-
 	/// Where the input channels are, as far as the system knows.
 	@inline @realtime public Vector<AudioChannelPosition> inputPositions { get => self.inputPlaces; }
 
@@ -68,14 +65,6 @@ public class AudioBlock {
 		i64 v = self.count;
 		return v >= 0 ? v : 0;
 	} }
-
-	/// The longest block that comes.
-	@inline @realtime @range(min = 0) public i64 maxFrames { get {
-		i64 v = self.longest;
-		return v >= 0 ? v : 0;
-	} }
-
-	@inline @realtime public f64 sampleRate { get => self.rate; }
 
 	/// The number of the first frame, counted from the first frame of the stream.
 	@inline @realtime public i64 firstFrame { get => self.first; }

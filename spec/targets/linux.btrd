@@ -53,6 +53,7 @@
 @probe("#if !defined(__linux__) || defined(__ANDROID__)\n#error not Linux\n#endif\nint main(void) {\n\treturn 0;\n}\n")
 target linux;
 
-// What the devices of this system read: a `@gpu` function that the program calls is compiled for it too.
-@emit("static const _Alignas(16) unsigned char spirv__[] = {{ {compiled.spirv:, } }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"spirv\", spirv__, sizeof spirv__ }}, {{ NULL, NULL, 0U }} }};")
+// What the devices of this system read: a `@gpu` function that the program calls is compiled for it too. The CUDA
+// device reads PTX, which has compute alone, so a function that PTX can't have has no bytes there.
+@emit("static const _Alignas(16) unsigned char spirv__[] = {{ {compiled.spirv:, } }};\nstatic const _Alignas(16) unsigned char ptx__[] = {{ {compiled.ptx:, |0} }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"spirv\", spirv__, sizeof spirv__ }}, {{ \"ptx\", ptx__, sizeof ptx__ }}, {{ NULL, NULL, 0U }} }};")
 helper gpuShaders;

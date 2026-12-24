@@ -39,10 +39,10 @@ enum FlacSubframeType : u8 { Constant = 0, Verbatim = 1 }
 /// The sound of a FLAC file: whole-number samples of 4 to 32 bits in 1 to 8 channels.
 public struct FlacAudio {
 	/// Samples per second of each channel.
-	public i64 sampleRate;
-	public i64 bitsPerSample;
+	public const i64 sampleRate;
+	public const i64 bitsPerSample;
 	/// The samples of each channel, all of the same length.
-	public Vector<MemoryRange<i32>> channelPcm;
+	public const Vector<MemoryRange<i32>> channelPcm;
 
 	public FlacAudio(i64 sampleRate, i64 bitsPerSample, Vector<MemoryRange<i32>> channelPcm) {
 		if (sampleRate < 1 || sampleRate > FLAC_MAX_SAMPLE_RATE) {

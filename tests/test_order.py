@@ -362,7 +362,7 @@ class Shaders(unittest.TestCase):
             with self.subTest(line):
                 last = re.escape(last).replace("KEPT", r"\1")
                 self.assertRegex(self.outputs(line, "metal").read_text(), rf"\tuint (\w+) = {re.escape(first)};\n\t{last};\n")
-        for target in ("cuda", "spirv", "dxil"):
+        for target in ("ptx", "spirv", "dxil"):
             with self.subTest(target):
                 self.outputs("dst[0] = dst[i] + bump(dst, i) + dst[i]; dst[dst[i]] = bump(dst, i);", target)
 

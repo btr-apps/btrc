@@ -4,8 +4,8 @@
 import Library.Commands.{Commands, MCPServer};
 import Library.Core.Data.JSON;
 import Library.Net.UnixSocket;
+import Library.System.Env;
 import Library.Testing.Goals;
-import Library.Testing.PlatformBridge;
 import Library.Testing.UI.DriverTools;
 import Library.Testing.UiTelemetry;
 import Library.Testing.UiWatchdog;
@@ -47,17 +47,13 @@ public class UiDriver {
 
 	/// Reads `BTRC_DRIVER_SOCK` from the environment, returning `null` if unset or empty.
 	public static string? envSocketPath() {
-		string? raw = platformGetEnv("BTRC_DRIVER_SOCK");
-		if (raw == null) {
-			return null;
-		}
-		string trimmed = raw.trim();
-		return trimmed.isEmpty ? null : trimmed;
+		string path = Env.getOr("BTRC_DRIVER_SOCK", "").trim();
+		return path.isEmpty ? null : path;
 	}
 
-	/// Returns `true` when `BTRC_GUI_BACKGROUND` is enabled (`Library.System.Env.getBool` on POSIX).
+	/// Whether the environment variable `BTRC_GUI_BACKGROUND` asks the app to stay in the background.
 	public static bool isBackgroundMode() {
-		return platformGetEnvBool("BTRC_GUI_BACKGROUND");
+		return Env.getBool("BTRC_GUI_BACKGROUND");
 	}
 
 	/// Binds a `UiDriver` on `sockPath` driving `target` and optional telemetry/watchdog/goals.
