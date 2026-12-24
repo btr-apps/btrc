@@ -931,7 +931,7 @@ void main() {
 	UiBackendKind bk = selectUiBackend("linux", false, true, false);
 	UiSession ses = UiSession.headless(160, 120, 240.0, ThemeMode.Light);
 	try {
-		UI.window("App", 160, 120).body(UI.split([UI.pane(UI.text("List"), PaneRole.Sidebar), UI.pane(UI.text("Stage"))])).mount(ses.host);
+		UI.window("App", 160, 120).body(UI.split([UI.pane(UI.label("List"), PaneRole.Sidebar), UI.pane(UI.label("Stage"))])).mount(ses.host);
 		ses.sync();
 		VirtualIndex idx = VirtualIndex.uniform(1000, 24.0);
 		Console.print(f"{uiBackendLabel(bk)}:{displayRefreshPeriodMs(240.0)}:{verifyContrast(ThemeMode.Dark)}:{iconSfSymbol(IconKind.Play)}:{materialBlurPx(MaterialKind.Hud)}:{idx.itemCount}");

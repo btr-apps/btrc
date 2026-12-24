@@ -230,7 +230,7 @@ void main() {
 
 		// Layers: a stage with a button, and over it a panel with a label -> zero false overlap!
 		View layerStage = UI.column([]);
-		View hudPanel = UI.surface(UI.text("Live 120Hz").id("hud_lbl"), MaterialKind.Hud).size(220, 36).align(LayoutAlign.End);
+		View hudPanel = UI.surface(UI.label("Live 120Hz").id("hud_lbl"), MaterialKind.Hud).size(220, 36).align(LayoutAlign.End);
 		UI.layers([layerStage, hudPanel]).grow().mount(ses.host, win);
 		Handle<View> stageBtn = ses.host.createNode(ControlKind.Button, "stage_btn");
 		ses.tree.setTitle(stageBtn, "Stage");
