@@ -2,6 +2,7 @@
 release runs, and releasing an object of any size works. Each program here broke one of those.
 """
 
+import re
 import subprocess
 import unittest
 
@@ -827,6 +828,31 @@ class Soundness(Programs):
         void run(Function<void()> work) { work(); }
         void each(Function<void(i64)> work) { work(3); }
         """)
+
+    @unittest.expectedFailure  # E0900: maximum recursion depth exceeded
+    def test_a_list_can_have_more_items_than_python_can_nest(self):
+        items = ", ".join(map(str, range(1200)))
+        self.prints(["1200", "1199"], f"Vector<i64> numbers = [{items}];", "Console.print(numbers.length);", "Console.print(numbers[1199]);")
+
+    @unittest.expectedFailure  # the whole text is one C literal, and gcc refuses one over 4,095 bytes
+    def test_a_long_text_is_written_in_pieces_that_c_guarantees(self):
+        workspace = self.prints(["5000"], f'string text = "{"abcdefghij" * 500}";', "Console.print(text.length);")
+        self.assertLessEqual(max(map(len, re.findall(r'"((?:[^"\\\\]|\\\\.)*)"', workspace.c("Gallery.Program")))), 4095)
+
+    @unittest.expectedFailure  # E0119: the loop's body reads `keys` for the place that it writes, which counts as writing it
+    def test_a_loop_keeps_a_null_check_of_what_it_only_reads(self):
+        self.prints(["2"], "Console.print(count([\"a\", \"b\"]));", before="""
+        i64 count(Vector<string>? keys) {
+            if (keys == null) { return 0; }
+            Map<string, i64> entries = Map<string, i64>(keys.length);
+            for (i64 i = 0; i < keys.length; i += 1) { entries[keys[i]] = i; }
+            return entries.length;
+        }
+        """)
+
+    @unittest.expectedFailure  # E0103: expected a staticinit, found string
+    def test_a_text_can_be_a_constant_of_a_module(self):
+        self.prints(["a", "1"], "Console.print(NAME);", "Console.print(NAME.length);", before='const string NAME = "a";')
 
 
 if __name__ == "__main__":
