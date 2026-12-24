@@ -4,4 +4,4 @@
 # and retained GPU scene renderer.
 [package]
 name = "Library.Game"
-stdlib = ["Library.Core", "Library.System", "Library.GPU", "Library.Hardware"]
+stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.GPU", "Library.Hardware"]
