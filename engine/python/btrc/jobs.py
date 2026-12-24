@@ -285,7 +285,7 @@ class Declarations:
                 own = sorted(numbers(whole, set())) if members else None
                 type, has = self.add(None, renumber(whole, own.index) if members else whole, base, own), []
                 type.update({"end": end[0]} if end else {})
-                default, declared = loaded.default_constructor, type["declares"]
+                plain, declared = loaded.default_constructor, type["declares"]
                 for each, stub in members:  # where a member was, the type's tree names the declaration that it became
                     first = each[3]
                     last = {"end": base + max(numbers(each, set()), default=first) + 1} if end else {}
@@ -298,7 +298,7 @@ class Declarations:
                         each.get("constructor") for each in has):
                     tree, acc = (layout.synthesize_memberwise_ctor(loaded, whole, declared)  # it gets the default one
                                  if declared["reference_counted"] is None
-                                 else ([*default[:4], [n or [LEAF, 0, declared["name"]] for n in default[4]]], "public"))
+                                 else ([*plain[:4], [n or [LEAF, 0, declared["name"]] for n in plain[4]]], "public"))
                     added = self.add(type, tree, first, None, acc)
                     added["declares"]["memberwise"] = declared["reference_counted"] is None
                     added.update({"implicit": True, "end": added["first"]} if end else {})

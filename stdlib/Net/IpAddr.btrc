@@ -130,10 +130,6 @@ public struct IPv4Addr implements IFormattable, IHashable {
 		return f"{self.a}.{self.b}.{self.c}.{self.d}";
 	}
 
-	@inline @realtime public bool operator ==(IPv4Addr other) {
-		return self.a == other.a && self.b == other.b && self.c == other.c && self.d == other.d;
-	}
-
 	/// Zero-allocation hash code consistent with `operator ==`.
 	@inline @realtime public u64 hashCode() {
 		return Hash.mix(u64(self.toU32()));
@@ -313,10 +309,6 @@ public struct IPv6Addr implements IFormattable, IHashable {
 			i += 1;
 		}
 		return sb.toString();
-	}
-
-	@inline @realtime public bool operator ==(IPv6Addr other) {
-		return self.hiBits == other.hiBits && self.loBits == other.loBits;
 	}
 
 	/// Zero-allocation hash code consistent with `operator ==`.

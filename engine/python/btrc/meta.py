@@ -375,8 +375,8 @@ def declare_extra(language, declaration: Declaration) -> bool:
 
 
 def parse_derives(anns: list, where: str) -> tuple[tuple[tuple[str, ...], str, int, str], ...]:
-    """Parses `@derives(cat..., [minFields = N], [grant = G], [member = M])` into `(req_cats, grant_cat, min_fields,
-    member)`."""
+    """Parses `@derives(cat..., [minFields = N], [grant = G], [makes = M])` into `(req_cats, grant_cat, min_fields,
+    makes)`."""
     out: list[tuple[tuple[str, ...], str, int, str]] = []
     for a in anns:
         mf = a.number("minFields") or 0
@@ -385,7 +385,7 @@ def parse_derives(anns: list, where: str) -> tuple[tuple[tuple[str, ...], str, i
             raise LanguageError(f"{where}: @derives takes category names, non-negative `minFields`, and `grant`")
         for needed in [a.values] if grant is not None else [(v,) for v in a.values]:
             out.append((tuple(str(v) for v in needed), str(needed[0] if grant is None else grant), mf,
-                        str(a.named.get("member", ""))))
+                        str(a.named.get("makes", ""))))
     return tuple(out)
 
 
@@ -467,10 +467,10 @@ def resolve_derived(types, found, parts_fn, visiting: set[str] | None = None) ->
         return c in t.categories
 
     blocked, granted = {reqs for reqs, gr, *_ in derives if gr in custom_ops}, set()
-    for reqs, gr, mf, member in derives:
-        if (reqs not in blocked and not (member and gr in granted) and len(parts) >= mf
+    for reqs, gr, mf, makes in derives:
+        if (reqs not in blocked and not (makes and gr in granted) and len(parts) >= mf
                 and all(all(has_cat(p, r, set(vis)) for r in reqs) for p in parts)):
             found.categories |= {gr}
             granted.add(gr)
-        elif member:
+        elif makes:
             found.functions = {op: each for op, each in found.functions.items() if not each[0].get("derived")}

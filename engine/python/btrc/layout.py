@@ -260,9 +260,9 @@ def synthesize_memberwise_ctor(loaded: Language, whole: list, declared: dict) ->
 def derived_members(language: Language, declared: dict, names: list[str]) -> list[list]:
     """The members that a type can get without declaring them, made from the type and its fields: see @derives."""
     feature, generics, made = language.by_name.get(declared.get("feature")), [n for n, _ in declared["generics"]], []
-    for _, category, _, member in feature.derives if feature is not None else ():
-        if member and all(language.operator_categories.get(name) != category for name in names):
-            pattern = next(index for index, each in enumerate(language.grammar.patterns) if each[0].name == member)
+    for _, category, _, makes in feature.derives if feature is not None else ():
+        if makes and all(language.operator_categories.get(name) != category for name in names):
+            pattern = next(index for index, each in enumerate(language.grammar.patterns) if each[0].name == makes)
             written = lex(declared["name"] + f"<{','.join(generics)}>" * bool(generics), language.symbols)
             type = renumber(Parser(written, language.grammar).node(TYPE), lambda token: 0)
             made.append([NODE, pattern, 0, 0, [type, [MANY, [[LEAF, 0, name] for name, *_ in declared["fields"]]]]])

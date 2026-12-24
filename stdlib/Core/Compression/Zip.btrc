@@ -63,11 +63,6 @@ public struct ZipEntry {
 
 	/// Byte offset of this entry's local file header within the archive.
 	@inline @realtime public i64 localHeaderOffset { get => self.entryLocalHeaderOffset; }
-
-	/// Exact ZIP entry metadata equality.
-	@inline @noThrow public bool operator ==(ZipEntry other) {
-		return self.entryName == other.entryName && self.entryMethod == other.entryMethod && self.entryCrc32 == other.entryCrc32 && self.entryCompressedSize == other.entryCompressedSize && self.entryUncompressedSize == other.entryUncompressedSize && self.entryLocalHeaderOffset == other.entryLocalHeaderOffset;
-	}
 }
 
 /// Pure-btrc ZIP archive reader supporting Store (0) and Deflate (8) entries with Zip-Slip and bounds protection.

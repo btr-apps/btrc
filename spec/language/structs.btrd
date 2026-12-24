@@ -25,7 +25,7 @@
 @derives(structuralEq, grant = structuralEq)
 @derives(structuralEq, grant = plainStruct)
 @derives(structuralEq, grant = IEquatable)
-@derives(IEquatable, grant = IEquatable, member = equalFields)
+@derives(IEquatable, grant = IEquatable, makes = equalFields)
 Declaration structDeclaration<T : value>(@declares TypeName<T> name, TypeParameter typeParameters,
 	Implemented interfaces, Member members);
 
