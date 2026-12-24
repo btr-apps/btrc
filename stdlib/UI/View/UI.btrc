@@ -1,10 +1,10 @@
 //! UI: the functions that an app describes a screen with. Each returns a `View`, and so does a prefab of the app.
 
-import Library.Commands.Command;
+import Library.Commands.{Command, Commands};
 import Library.Commands.Field;
 import Library.Commands.Parameter;
 import Library.Core.Math.ParameterRange;
-import Library.Core.Reactive.{Outline, Selection, State, StateList};
+import Library.Core.Reactive.{Filtered, Outline, Selection, State, StateList};
 import Library.Geometry.{PanZoom, Rect};
 import Library.Image.Image;
 import Library.UI.ControlCatalog;
@@ -33,6 +33,11 @@ Segments = 1 }
 
 /// How wide and high the button is that opens a node of a tree, and how far each level is moved in.
 const f64 OPENER_SIZE = 24.0;
+
+/// The size of the command palette, and how high each command in it is.
+const f64 PALETTE_WIDTH = 460.0;
+const f64 PALETTE_HEIGHT = 320.0;
+const f64 PALETTE_ROW = 30.0;
 
 /// Builds views. What may change is written as it is read, such as `UI.label(photo.value.name)`. It is read again when a
 /// state in it has changed.
@@ -163,16 +168,23 @@ public class UI {
 		return UI.label(text).font(Font.Headline);
 	}
 
+	private static void run(ControlHost? host, Command command) {
+		if (host == null) {
+			return;
+		}
+		Function<void(string)>? run = host.runCommand;
+		if (run != null) {
+			run(command.name);
+		}
+	}
+
 	/// A button that runs `command` and has its label.
 	public static View button(Command command) {
 		return View(ControlKind.Button).with((host, node) => {
 			host.tree.setTitle(node, command.label);
 			// The host keeps the function, so the function must not keep the host.
 			host.onClick(node, (_node) => {
-				Function<void(string)>? run = @weak(host).runCommand;
-				if (run != null) {
-					run(command.name);
-				}
+				UI.run(@weak(host), command);
 			});
 		});
 	}
@@ -318,6 +330,42 @@ public class UI {
 			host.bind(node, (live) => {
 				shown.show(live);
 			});
+		});
+	}
+
+	/// All that the program can do, found by a part of its name. It's shown while `isOpen` is true, over what is there. A click
+	/// on a command closes it and runs the command.
+	public static View commandPalette(Commands commands, State<bool> isOpen) {
+		State<string> typed = State("");
+		State<StateList<Command>> known = State(StateList<Command>());
+		Computed<Filtered<Command>> found = Computed(() => {
+			string wanted = typed.value.toLowerASCII();
+			return known.value.filtered((command) => {
+				return command.label.toLowerASCII().contains(wanted) || command.name.toLowerASCII().contains(wanted) || command.description.toLowerASCII().contains(wanted);
+			});
+		});
+		View field = UI.searchField(typed, "Type a command").with((host, node) => {
+			host.bind(node, (live) => {
+				if (isOpen.value) {
+					// Commands can be added at any time.
+					known.value = StateList<Command>(commands.all());
+					typed.value = "";
+					live.setFocus(node);
+				}
+			});
+		});
+		View list = UI.items<Command>(found.value, (command) => {
+			f64 margin = f64(spacingPx(SpacingToken.Sm));
+			return UI.row([UI.label(command.value.label), UI.label(command.value.description).font(Font.Caption).color(Ink.TextSecondary).grow(), UI.label(command.value.shortcut).font(Font.Caption).color(Ink.TextSecondary)]).with((host, node) => {
+				host.tree.setPadding(node, margin, 0.0, margin, 0.0);
+				host.onClick(node, (_node) => {
+					isOpen.value = false;
+					UI.run(@weak(host), command.value);
+				});
+			});
+		}, ItemLayout.Rows(PALETTE_ROW)).grow();
+		return View(ControlKind.Popover, [UI.column([field, list]).pad(f64(spacingPx(SpacingToken.Md))).grow()]).size(PALETTE_WIDTH, PALETTE_HEIGHT).corner(Corner.Large).visible(isOpen.value).with((host, node) => {
+			host.tree.setMaterial(node, MaterialKind.Popover);
 		});
 	}
 
