@@ -7,7 +7,7 @@
 //! 	Selection selection = Selection();
 //! 	selection.set(names.keyAt(1));
 //! 	names.insert(0, "Hill");
-//! 	names.change(selection, (name) => name.toUpperAscii());
+//! 	names.change(selection, (name) => name.toUpperASCII());
 //! 	Console.print(names[2]); // => LAKE
 //! }
 //! ```
@@ -101,9 +101,11 @@ public class StateList<T> implements IItems<T> {
 	private Vector<i64> placeOfSlot = [];
 	private State<i64> version = State(0);
 	private i64 changes = 0;
+	/// How many items there is room for.
+	private i64 roomOfItems = 0;
 	@weak IUndoLog? log;
 	/// The last change of values, and the step of undo that it's in, to keep the values only once in each step.
-	private ListValues<T>? lastValues = null;
+	@weak ListValues<T>? lastValues = null;
 	private i64 lastRun = -1;
 
 	/// Starts with `items`. With a `log`, each change is recorded there.
@@ -195,6 +197,26 @@ public class StateList<T> implements IItems<T> {
 		ListPart<T> part = self.partOf([item], index);
 		self.include(part);
 		return part.keys[0];
+	}
+
+	/// Takes out all items and puts `items` in, which have new keys. It's one step of undo.
+	public void setAll(Vector<T> items) {
+		Vector<i64> places = [];
+		for (i64 i = 0; i < self.items.length; i += 1) {
+			places.push(i);
+		}
+		ListPart<T> before = self.partAt(places);
+		ListPart<T> after = self.partOf(items, 0);
+		self.makeRoom(items.length);
+		self.record(() => {
+			self.takeOut(after);
+			self.putIn(before);
+		}, () => {
+			self.takeOut(before);
+			self.putIn(after);
+		});
+		self.takeOut(before);
+		self.putIn(after);
 	}
 
 	/// Changes the items that are selected to what `change` returns for each.
@@ -387,6 +409,14 @@ public class StateList<T> implements IItems<T> {
 		self.putIn(part);
 	}
 
+	/// Makes room for `count` items and all keys, so that nothing fails while items move.
+	private void makeRoom(i64 count) {
+		self.placeOfSlot.resize(Math.max(self.placeOfSlot.length, self.allocator.slotCount), -1);
+		self.items.reserve(count);
+		self.keys.reserve(count);
+		self.revisions.reserve(count);
+	}
+
 	/// Puts the items of `part` at their places. Those behind move up, each of them once.
 	private void putIn(ListPart<T> part) {
 		if (part.isIn || part.keys.isEmpty) {
@@ -395,10 +425,11 @@ public class StateList<T> implements IItems<T> {
 		i64 left = part.keys.length;
 		i64 from = self.items.length;
 		i64 to = from + left;
-		// All the memory first, so that nothing fails in between.
-		self.placeOfSlot.resize(Math.max(self.placeOfSlot.length, self.allocator.slotCount), -1);
-		self.keys.reserve(to);
-		self.revisions.reserve(to);
+		if (to > self.roomOfItems) {
+			// More than is needed, so that adding one by one doesn't copy everything each time.
+			self.roomOfItems = Math.max(to, from * 2);
+		}
+		self.makeRoom(self.roomOfItems);
 		self.items.resize(to, part.items[0]);
 		self.keys.resize(to, part.keys[0]);
 		self.revisions.resize(to, 0);

@@ -122,7 +122,7 @@ public class VirtualGamepadProvider implements IGamepadProvider {
 		dev.rumbleCmd = command;
 	}
 
-	public GamepadState? state(Handle<GamepadDevice> id, f32 stickDeadzone, DeadzoneMode mode) {
+	public GamepadState? state(Handle<GamepadDevice> id, f32 stickDeadzone = 0.0, DeadzoneMode mode = DeadzoneMode.Radial) {
 		GamepadDevice? dev = self.devices[id];
 		if (dev == null) {
 			return null;

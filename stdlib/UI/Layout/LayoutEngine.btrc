@@ -222,11 +222,6 @@ public class LayoutFrame {
 		self.currH[slot] = height;
 	}
 
-	/// The same as four numbers, for the software backend until it takes a `Rect`.
-	@inline @ui public (f64, f64, f64, f64) rectTupleAtSlot(i64 slot) {
-		return (self.currX[slot], self.currY[slot], self.currW[slot], self.currH[slot]);
-	}
-
 	/// Solved `Rect` for `handle`, or `null` if it is invalid or no layout has placed it.
 	public Rect? rectOf(ViewTree tree, Handle<View> handle) {
 		i64? slot = tree.slotOf(handle);

@@ -894,6 +894,10 @@ conventions = "posix"
 sdk-header = ["stdio.h"]
 symbols = ["fflush"]
 
+# Every call on a stream locks it.
+[native.bindings.resources]
+CFile = { types = ["FILE"], ownership = "borrowed", send = true }
+
 [native.bindings.overrides.fflush.parameters]
 arg0 = "nullable"
 
@@ -904,7 +908,7 @@ sdk-header = ["stdio.h"]
 symbols = ["fflush"]
 
 [native.bindings.resources]
-CFile = { types = ["FILE"], ownership = "borrowed" }
+CFile = { types = ["FILE"], ownership = "borrowed", send = true }
 
 [native.bindings.overrides.fflush]
 status = "nonZero"
@@ -924,7 +928,7 @@ symbols = [
 
 [native.bindings.resources]
 WinPseudoHandle = { types = ["HANDLE"], ownership = "borrowed", send = true }
-WinReadConsoleControl = { types = ["PCONSOLE_READCONSOLE_CONTROL"], ownership = "borrowed" }
+WinReadConsoleControl = { types = ["PCONSOLE_READCONSOLE_CONTROL"], ownership = "borrowed", send = true }
 
 [native.bindings.overrides.GetProcessTimes.parameters]
 arg1 = "out"

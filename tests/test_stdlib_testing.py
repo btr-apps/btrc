@@ -182,9 +182,9 @@ void main() {
 
 	// 3. TestSuite + TestRunner filtering, timing, toJSONValue/toJSON, and human reports
 	TestSuite suite = TestSuite("MathSuite")
-		.add("adds", () => { Expect.equal(i64(1) + 2, 3); }, "fast")
-		.add("fails", () => { Expect.equalNumber(i64(1), 2, "intentional"); }, "slow")
-		.add("near_pi", () => { Expect.near(Math.pi(), 3.14159, 1e-4); }, "fast");
+		.add("fast_adds", () => { Expect.equal(i64(1) + 2, 3); })
+		.add("fails", () => { Expect.equalNumber(i64(1), 2, "intentional"); })
+		.add("fast_near_pi", () => { Expect.near(Math.pi(), 3.14159, 1e-4); });
 	TestRunner runner = TestRunner().addSuite(suite);
 	TestSummary full = runner.runAll();
 	Console.print(full.total == 3 && full.passed == 2 && full.failed == 1 && full.skipped == 0 && !full.allPassed);
@@ -198,7 +198,7 @@ void main() {
 	Expect.equal(full.results.length, 3);
 	TestSummary satSum = TestSummary([TestResult("S", "a", TestStatus.Passed, I64_MAX - 5), TestResult("S", "b", TestStatus.Passed, 100)]);
 	Expect.equal(Expect.notNull(satSum.totalDurationNanos), I64_MAX);
-	Console.print(JSON.asObject(parsed) != null && human.contains("[PASS] MathSuite.adds") && human.contains("[FAIL] MathSuite.fails"));
+	Console.print(JSON.asObject(parsed) != null && human.contains("[PASS] MathSuite.fast_adds") && human.contains("[FAIL] MathSuite.fails"));
 
 	// 4. TestDir isolation, Path.parent, File.linkInfo symlink validation, and recursive cleanup
 	Expect.throws(() => { TestDir _a = TestDir.create("../bad"); _a.close(); }, "prefix");
@@ -355,6 +355,7 @@ import Library.System.Env;
 import Library.System.File;
 import Library.System.Symbols;
 import Library.Testing.Expect;
+import Library.Testing.FrameBudget;
 import Library.Testing.QaTables;
 import Library.Testing.TestRunner;
 import Library.Testing.UiTelemetry;
@@ -366,20 +367,20 @@ void main() {
 	Expect.equal(qaSeverityCount(), 4);
 	Expect.equalText(qaPhaseName(QaPhase.Reconcile), "reconcile");
 	Expect.isTrue(qaPhaseIsRealtimeCritical(QaPhase.Audio) && !qaPhaseIsRealtimeCritical(QaPhase.Layout));
-	Expect.equal(frameBudgetNanosForHz(59.94), 16683350);
-	Expect.equal(frameBudgetNanosForHz(90.0), 11111111);
-	Expect.equal(frameBudgetNanosForHz(144.0), 6944444);
-	Expect.equal(frameBudgetNanosForHz(240.0), 4166667);
-	Expect.equal(frameBudgetNanosForHz(360.0), 2777778);
-	Expect.equal(frameBudgetNanosForHz(480.0), 2083333);
-	Expect.equal(frameBudgetNanosForHz(540.0), 1851852);
-	Expect.equal(hitchThresholdNanosForHz(120.0, 1.5), 12500000);
-	Expect.throws(() => { frameBudgetNanosForHz(0.0); });
-	Expect.throws(() => { frameBudgetNanosForHz(-60.0); });
-	Expect.throws(() => { frameBudgetNanosForHz(Math.nan()); });
-	Expect.throws(() => { frameBudgetNanosForHz(Math.inf()); });
-	Expect.throws(() => { frameBudgetNanosForHz(1000000001.0); });
-	Expect.throws(() => { hitchThresholdNanosForHz(120.0, 0.5); });
+	Expect.equal(FrameBudget.nanosForHz(59.94), 16683350);
+	Expect.equal(FrameBudget.nanosForHz(90.0), 11111111);
+	Expect.equal(FrameBudget.nanosForHz(144.0), 6944444);
+	Expect.equal(FrameBudget.nanosForHz(240.0), 4166667);
+	Expect.equal(FrameBudget.nanosForHz(360.0), 2777778);
+	Expect.equal(FrameBudget.nanosForHz(480.0), 2083333);
+	Expect.equal(FrameBudget.nanosForHz(540.0), 1851852);
+	Expect.equal(FrameBudget.hitchThresholdNanos(120.0, 1.5), 12500000);
+	Expect.throws(() => { FrameBudget.nanosForHz(0.0); });
+	Expect.throws(() => { FrameBudget.nanosForHz(-60.0); });
+	Expect.throws(() => { FrameBudget.nanosForHz(Math.nan()); });
+	Expect.throws(() => { FrameBudget.nanosForHz(Math.inf()); });
+	Expect.throws(() => { FrameBudget.nanosForHz(1000000001.0); });
+	Expect.throws(() => { FrameBudget.hitchThresholdNanos(120.0, 0.5); });
 	Expect.throws(() => { UiTelemetry(0.0); });
 	Expect.throws(() => { UiTelemetry(1000000001.0); });
 	Console.print(true);
@@ -602,6 +603,7 @@ import Library.Core.Time.DateTime;
 import Library.Core.Time.Duration;
 import Library.System.Sync;
 import Library.Testing.Expect;
+import Library.Testing.FrameBudget;
 import Library.Testing.Goals;
 import Library.Testing.QaSuite;
 import Library.Testing.QaTables;
@@ -619,7 +621,7 @@ import Library.Testing.UiWatchdog;
 
 void main() {
 	Expect.equal(qaPhaseCount(), 7);
-	Expect.equal(frameBudgetNanosForHz(144.0), 6944444);
+	Expect.equal(FrameBudget.nanosForHz(144.0), 6944444);
 	DateTime d1 = DateTime(2025, 12, 31, 23, 59, 59, 999999999);
 	DateTime d2 = DateTime(2026, 1, 1, 0, 0, 0, 0);
 	DateTime dNeg1 = DateTime(-5, 6, 15, 12, 30, 45, 100);
@@ -639,14 +641,10 @@ void main() {
 	tel.recordFrame(100, 100, 100, 100, 100, 100, 0);
 	FrameMetrics fm = tel[0];
 	TelemetryStats st = tel.summarize();
-	MemoryRange<FrameMetrics> fmBuf = MemoryRange.allocate<FrameMetrics>(1);
-	fmBuf[0] = fm;
-	MemoryRange<u8> fmRaw = fmBuf.asBytes();
-	MemoryRange<TelemetryStats> stBuf = MemoryRange.allocate<TelemetryStats>(1);
-	stBuf[0] = st;
-	MemoryRange<QaBudget> qbBuf = MemoryRange.allocate<QaBudget>(1);
-	qbBuf[0] = QaBudget.forRefreshHz(144.0);
-	Expect.isTrue(stBuf[0] == st && fmBuf[0] == fm && fmRaw.length > 0 && qbBuf[0] == QaBudget.forRefreshHz(144.0));
+	Vector<FrameMetrics> frames = [fm];
+	Vector<TelemetryStats> stats = [st];
+	Vector<QaBudget> budgets = [QaBudget.forRefreshHz(144.0)];
+	Expect.isTrue(stats[0] == st && frames[0] == fm && budgets[0] == QaBudget.forRefreshHz(144.0));
 	UiWatchdog wd = UiWatchdog(10, 5);
 	try {
 		wd.beatAt(1000, 1, QaPhase.Input, 0);
@@ -687,13 +685,12 @@ void main() {
         oracle = subprocess.run([str(exe)], check=True, capture_output=True, text=True, timeout=20)
         self.assertEqual(oracle.stdout.strip(), "cross-c11-ok")
 
-        # Verify target=windows compiles to C11 cleanly and reports hasBackgroundThreads() == false (zero watchdog spin)
+        # Windows compiles too. Its clock and threads are Core's, so the package has no module of its own for a system.
         with self.subTest(target="windows"), real_headers.for_target("windows", self):
             res_win = build(cross_pkg, Path(self._tmp.name) / "store_win", target="windows", jobs=2)
             self.assertEqual(res_win.diagnostics, [], f"target=windows failed: {res_win.diagnostics}")
-            win_plat_c = next(Path(p) for p in res_win.outputs if "Library.Testing.PlatformBackend" in p).read_text()
-            self.assertIn("return false;", win_plat_c)
-            self.assertNotIn("return true;", win_plat_c)
+            self.assertTrue([p for p in res_win.outputs if "Library.Testing.UiWatchdog" in p])
+            self.assertEqual([p for p in res_win.outputs if "Library.Testing.Platform" in p], [])
 
         # Also verify host target builds & executes cleanly
         res_host = build(cross_pkg, Path(self._tmp.name) / "store_host", jobs=2)

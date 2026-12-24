@@ -6,7 +6,6 @@ import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
-import Library.GPU.MetalBlit;
 import Library.GPU.MetalSwapchain;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
@@ -238,19 +237,6 @@ u64 metalReads(GpuPipelineFacts facts, i32 stage) {
 	return reads;
 }
 
-/// How far the depths of a pass's triangles are moved.
-struct MetalDepthBias {
-	const f32 amount;
-	const f32 slopeScale;
-	const f32 clamp;
-
-	@inline @noThrow MetalDepthBias(f32 amount, f32 slopeScale, f32 clamp) {
-		self.amount = amount;
-		self.slopeScale = slopeScale;
-		self.clamp = clamp;
-	}
-}
-
 /// What a draw needs to know of its pipeline.
 struct MetalDrawFacts {
 	// The bindings that the vertex function and the pixel function read.
@@ -272,7 +258,7 @@ struct MetalRenderPipelineEntry {
 	const MetalDrawFacts draw;
 	const u64 cullMode;
 	const u64 winding;
-	const MetalDepthBias depthBias;
+	const DepthBias depthBias;
 
 	MetalRenderPipelineEntry(MtlObject pso, MtlObject? depthStencilState, RenderPipelineDesc desc, GpuPipelineFacts facts) {
 		self.pso = pso;
@@ -280,7 +266,7 @@ struct MetalRenderPipelineEntry {
 		self.draw = MetalDrawFacts(metalReads(facts, STAGE_FIRST), metalReads(facts, STAGE_PIXEL), u64(metalTopology(desc.topology)));
 		self.cullMode = u64(metalCullMode(desc.cullMode));
 		self.winding = u64(metalFrontFaceWinding(desc.frontFace));
-		self.depthBias = MetalDepthBias(desc.depthBias, desc.depthBiasSlopeScale, desc.depthBiasClamp);
+		self.depthBias = desc.depthStencil.depthBias || DepthBias();
 	}
 }
 

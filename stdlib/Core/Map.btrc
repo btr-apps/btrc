@@ -20,7 +20,7 @@ import Library.Core.Vector;
 ///
 /// A key whose `hashCode` or `==` changes while it is in the map can get lost: it may not be found any more. It does
 /// nothing else, so every search ends, and none finds another key's value.
-public class Map<K : IEquatable, V> extends KeyTable<K> {
+public class Map<K : IKey, V> extends KeyTable<K> {
 	Storage<V> valueStorage;
 
 	/// An empty map with room for `capacity` entries.
@@ -61,12 +61,12 @@ public class Map<K : IEquatable, V> extends KeyTable<K> {
 	}
 
 	/// Whether `key` is currently present in the map.
-	public bool has(K key) {
+	@inline public bool has(K key) {
 		return self.indexOf(key) >= 0;
 	}
 
 	/// Retrieves the value for `key`, or `null` when absent.
-	public V? get(K key) {
+	@inline public V? get(K key) {
 		i64 index = self.indexOf(key);
 		if (index < 0) {
 			return null;
@@ -75,13 +75,13 @@ public class Map<K : IEquatable, V> extends KeyTable<K> {
 	}
 
 	/// Retrieves the value for `key`, or `fallback` when absent.
-	public V getOr(K key, V fallback) {
+	@inline public V getOr(K key, V fallback) {
 		i64 index = self.indexOf(key);
 		return index < 0 ? fallback : Memory.read(self.valueStorage.start, index);
 	}
 
 	/// Reads the value for `key`, or `null` when absent: `map[key]`.
-	public V? operator [](K key) {
+	@inline public V? operator [](K key) {
 		return self.get(key);
 	}
 
@@ -123,12 +123,12 @@ public class Map<K : IEquatable, V> extends KeyTable<K> {
 	}
 
 	/// Snapshot of all keys in insertion order.
-	public Vector<K> keys() {
+	@exclusive public Vector<K> keys() {
 		return self.allKeys();
 	}
 
 	/// Snapshot of all values in insertion order.
-	public Vector<V> values() {
+	@exclusive public Vector<V> values() {
 		Vector<V> values = Vector<V>(self.length);
 		for (i64 index = 0; index < self.length; index += 1) {
 			values.push(self.valueAt(index));

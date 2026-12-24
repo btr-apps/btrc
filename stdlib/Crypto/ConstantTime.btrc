@@ -30,42 +30,15 @@ public class ConstantTime {
 		return ((x | (0 - x)) >> 63) ^ 1;
 	}
 
-	/// Returns `0xFF` if `flag != 0` and `0x00` if `flag == 0`.
-	@inline @realtime public static u8 maskU8(u8 flag) {
-		return 0 - (ConstantTime.isZeroU8(flag) ^ 1);
-	}
-
 	/// Returns `0xFFFFFFFF` if `flag != 0` and `0` if `flag == 0`.
 	@inline @realtime public static u32 maskU32(u32 flag) {
 		u32 nz = (flag | (0 - flag)) >> 31;
 		return 0 - nz;
 	}
 
-	/// Returns `0xFFFFFFFFFFFFFFFF` if `flag != 0` and `0` if `flag == 0`.
-	@inline @realtime public static u64 maskU64(u64 flag) {
-		u64 nz = (flag | (0 - flag)) >> 63;
-		return 0 - nz;
-	}
-
-	/// `a` when `chooseA` is true, else `b`. A secret choice belongs in the mask of `selectU8Mask`: turning a `bool` into one may branch.
+	/// `a` when `chooseA` is true, else `b`. Not for a secret choice: turning a `bool` into a mask may branch.
 	@inline @realtime public static u8 selectU8(bool chooseA, u8 a, u8 b) {
 		u8 mask = 0 - (chooseA ? u8(1) : u8(0));
-		return (a & mask) | (b & ~mask);
-	}
-
-	/// Constant-time select between `a` and `b` using a precomputed bitmask (`0x00` or `0xFF`).
-	@inline @realtime public static u8 selectU8Mask(u8 mask, u8 a, u8 b) {
-		return (a & mask) | (b & ~mask);
-	}
-
-	/// `a` when `chooseA` is true, else `b`. A secret choice belongs in the mask of `selectU32Mask`: turning a `bool` into one may branch.
-	@inline @realtime public static u32 selectU32(bool chooseA, u32 a, u32 b) {
-		u32 mask = 0 - (chooseA ? u32(1) : u32(0));
-		return (a & mask) | (b & ~mask);
-	}
-
-	/// Constant-time select between `a` and `b` using a precomputed 32-bit mask (`0` or `0xFFFFFFFF`).
-	@inline @realtime public static u32 selectU32Mask(u32 mask, u32 a, u32 b) {
 		return (a & mask) | (b & ~mask);
 	}
 
@@ -87,42 +60,14 @@ public class ConstantTime {
 		return (a ^ diff, b ^ diff);
 	}
 
-	/// Constant-time conditional swap of `(a, b)` for signed 64-bit limbs when `swap & 1 == 1`.
-	@inline @realtime public static (i64, i64) cswapI64(i64 swap, i64 a, i64 b) {
-		u64 mask = 0 - (u64(swap) & 1);
-		u64 ua = u64(a);
-		u64 ub = u64(b);
-		u64 diff = mask & (ua ^ ub);
-		return (i64(ua ^ diff), i64(ub ^ diff));
-	}
-
-	/// Fills `buf` with zeros so that no compiler leaves it out. It allocates nothing, so a destructor can call it.
+	/// `buf.wipe()`. The fence isn't needed any more.
 	@realtime public static void wipeWithFence<T : unsigned>(MemoryRange<T> buf, Atomic<u64> fence) {
-		for (i64 i = 0; i < buf.length; i += 1) {
-			buf[i] = 0;
-		}
-		u64 acc = 0;
-		for (i64 i = 0; i < buf.length; i += 1) {
-			acc |= u64(buf[i]);
-		}
-		fence.set(acc, MemoryOrder.SequentiallyConsistent);
+		buf.wipe();
 	}
 
-	/// Fills `buf` with zeros so that no compiler leaves it out. It makes its own fence, and does without one if there is no memory for it.
-	@noThrow public static void wipe<T : unsigned>(MemoryRange<T> buf) {
-		for (i64 i = 0; i < buf.length; i += 1) {
-			buf[i] = 0;
-		}
-		try {
-			Atomic<u64> fence = Atomic<u64>(0);
-			u64 acc = 0;
-			for (i64 i = 0; i < buf.length; i += 1) {
-				acc |= u64(buf[i]);
-			}
-			fence.set(acc, MemoryOrder.SequentiallyConsistent);
-		} catch (IError e) {
-			// The zeros are written already, and cleaning up goes on.
-		}
+	/// `buf.wipe()`.
+	@realtime public static void wipe<T : unsigned>(MemoryRange<T> buf) {
+		buf.wipe();
 	}
 
 	/// Returns `1` if `lo <= ch <= hi` and `0` otherwise, without branches or lookup tables.

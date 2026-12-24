@@ -6,7 +6,7 @@
 # screens made with the functions of `UI`, composed widgets, deterministic `GpuSdfBackend`, and live macOS `AppKitBackend`.
 [package]
 name = "Library.UI"
-stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands"]
+stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image"]
 
 # The services of each system, platform module filtering, and macOS AppKit SDK bindings.
 
@@ -179,6 +179,7 @@ fields = [
 [[native.bindings.delegates]]
 name = "UiViewController"
 objc-name = "BtrcUiViewController"
+thread = "ui"
 super = "NSViewController"
 handle-pattern = "^NSViewController\\s*\\*$"
 handle-c-type = "id"
@@ -190,6 +191,7 @@ methods = [
 [[native.bindings.delegates]]
 name = "UiFlippedView"
 objc-name = "BtrcUiFlippedView"
+thread = "ui"
 super = "NSView"
 methods = [
 	{ name = "onIsFlipped", selector = "isFlipped", c-result = "BOOL", result = "bool", closed-value = "true", params = [] },
@@ -198,6 +200,7 @@ methods = [
 [[native.bindings.delegates]]
 name = "UiFlippedVisualEffectView"
 objc-name = "BtrcUiFlippedVisualEffectView"
+thread = "ui"
 super = "NSVisualEffectView"
 methods = [
 	{ name = "onIsFlipped", selector = "isFlipped", c-result = "BOOL", result = "bool", closed-value = "true", params = [] },
@@ -206,14 +209,18 @@ methods = [
 [[native.bindings.delegates]]
 name = "UiLaunchMarker"
 objc-name = "BtrcUiAppLaunched"
+thread = "ui"
 super = "NSObject"
 methods = [
 	{ name = "onLaunched", selector = "onLaunched", c-result = "void", result = "void", params = [] },
 ]
 
+# AppKit calls it on the main thread, inside its run loop. It isn't "ui", because the program's own handler for
+# a control runs in it, and nothing keeps that from blocking.
 [[native.bindings.delegates]]
 name = "UiActionTarget"
 objc-name = "BtrcUiActionTarget"
+thread = "caller"
 super = "NSObject"
 handle-pattern = "^NSObject\\s*\\*$"
 handle-c-type = "id"

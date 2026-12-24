@@ -81,7 +81,7 @@ class Rig {
 		self.target = dev.createTexture(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET);
 		self.picture = dev.createTexture(1, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST);
 		self.places = dev.createBuffer(step * calls, BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC);
-		self.pipe = dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("placed", spirv("placed", GpuShaderStage.Vertex), spirv("shown", GpuShaderStage.Pixel), [], [], [ColorTargetState(GpuFormat.RGBA8Unorm)]));
+		self.pipe = dev.createRenderPipeline(RenderPipelineDesc(spirv("placed", GpuShaderStage.Vertex), spirv("shown", GpuShaderStage.Pixel), label = "placed"));
 		GpuCommandEncoder encoder = dev.createCommandEncoder();
 		self.frame = encoder.finish();
 		self.encoder = encoder;

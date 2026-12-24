@@ -4,7 +4,7 @@
 import Library.Core.Concurrency.{Atomic, Task};
 import Library.Core.Data.JSON;
 import Library.Core.Concurrency.Mutex;
-import Library.Core.Concurrency.SpscRing;
+import Library.Core.Concurrency.SPSCRing;
 import Library.Core.Memory.Runtime;
 import Library.Core.Time.Duration;
 import Library.Core.Time.Clock;
@@ -149,7 +149,7 @@ class WatchdogShared {
 	const i64 thresholdNanos;
 	const i64 pollIntervalMs;
 	/// Only the thread that is writing a heartbeat puts something in, and only one that has the log takes it out.
-	SpscRing<FoundStall> ended = SpscRing<FoundStall>(WATCHDOG_EVENT_RING_CAPACITY);
+	SPSCRing<FoundStall> ended = SPSCRing<FoundStall>(WATCHDOG_EVENT_RING_CAPACITY);
 	/// How many stalls didn't fit into `ended`.
 	Atomic<i64> droppedCount = Atomic<i64>(0);
 	Mutex<StallLog> log = Mutex<StallLog>(StallLog());

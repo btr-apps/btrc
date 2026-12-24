@@ -137,6 +137,7 @@ fields = [
 # of the interface must be nonblocking. The client should never wait on a synchronization object during an event callback."
 [[native.bindings.com-sinks]]
 name = "WasapiNotifySink"
+thread = "worker"
 iids = ["7991EEC9-7E89-4D85-8390-6C703CEC60C0"]
 methods = [
 	{ name = "onDeviceStateChanged", c-result = "HRESULT", result = "i32", closed-value = "0", params = [{ name = "pwstrDeviceId", c-type = "uintptr_t", type = "u64" }, { name = "dwNewState", c-type = "DWORD", type = "u32" }] },
