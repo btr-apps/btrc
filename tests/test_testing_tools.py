@@ -192,8 +192,10 @@ void main() {
 	ProcessSnapshot after = ProcessMetrics.sample(25);
 	Console.print(f"{counted(alone)} {counted(before)} {counted(ProcessMetrics.sample(0))}");
 	Console.print(f"{ProcessMetrics.diff(before, after).allocDelta == 15} {ProcessMetrics.diff(before, alone).allocDelta == -10}");
+	ProcessSnapshot none = ProcessSnapshot(1, 2, 3);
+	Console.print(f"{none == ProcessSnapshot(1, 2, 3)} {none == ProcessSnapshot(1, 2, 3, 0)} {ProcessDelta(1, 2, 3, 0) == ProcessDelta(1, 2, 3, null)}");
 }
-"""), ["null 10 0", "true false"])
+"""), ["null 10 0", "true false", "true false false"])
 
     def test_telemetry_without_measurements_is_not_within_budget(self):
         self.assertEqual(self.lines("""import Library.Core.Data.JSON;

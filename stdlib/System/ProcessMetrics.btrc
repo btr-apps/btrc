@@ -5,6 +5,13 @@ import Library.System.MetricsBackend;
 
 const i64 BYTES_PER_KIB = 1024;
 
+@inline @realtime bool sameCount(i64? a, i64? b) {
+	if (a != null && b != null) {
+		return a == b;
+	}
+	return a == null && b == null;
+}
+
 /// Immutable snapshot of current process memory, CPU, wall-clock time, and allocations if someone counted them.
 public struct ProcessSnapshot {
 	private i64 rssBytesVal;
@@ -40,6 +47,12 @@ public struct ProcessSnapshot {
 
 	/// How many heap allocations whoever took this snapshot had counted, or null when nobody counted.
 	@inline @realtime public i64? heapAllocs { get => self.heapAllocsVal; }
+
+	/// Whether both snapshots have the same values; one that nobody counted for equals only another such.
+	@inline @realtime public bool operator ==(ProcessSnapshot other) {
+		return self.rssBytesVal == other.rssBytesVal && self.cpuNanosVal == other.cpuNanosVal && self.wallNanosVal == other.wallNanosVal
+			&& sameCount(self.heapAllocsVal, other.heapAllocsVal);
+	}
 
 	/// Serializes this snapshot to a `JSONValue.Object`.
 	public JSONValue toJSONValue() {
@@ -90,6 +103,12 @@ public struct ProcessDelta {
 
 	/// Heap allocations between the samples (`after.heapAllocs - before.heapAllocs`), or null when either has no count.
 	@inline @realtime public i64? allocDelta { get => self.allocDeltaVal; }
+
+	/// Whether both differences have the same values.
+	@inline @realtime public bool operator ==(ProcessDelta other) {
+		return self.rssDeltaVal == other.rssDeltaVal && self.cpuDeltaVal == other.cpuDeltaVal && self.wallDeltaVal == other.wallDeltaVal
+			&& sameCount(self.allocDeltaVal, other.allocDeltaVal);
+	}
 
 	/// Ratio `cpuDeltaNanos / wallDeltaNanos` (`0.0` when `wallDeltaNanos == 0`).
 	@inline @realtime public f64 cpuUtilization { get => self.wallDeltaVal > 0 ? f64(self.cpuDeltaVal) / f64(self.wallDeltaVal) : 0.0; }
