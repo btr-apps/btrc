@@ -15,8 +15,8 @@ from .bind_const import classify_const
 from .bind_eval import parse_const_int
 from .bind_memory import resolve_lengths
 from .bind_rules import pascal_handle
-from .conventions import (BindingError, BoundConst, BoundFunc, BoundParam, ClassifiedModule, Convention,
-                          HandleSpec, RawConst, RawFunc, RawParam, RawTypeRef, RawUnit, Surface)
+from .conventions import (BindingError, BoundFunc, BoundParam, ClassifiedModule, Convention,
+                          HandleSpec, RawFunc, RawParam, RawTypeRef, RawUnit, Surface)
 
 WRAPPER_LOCALS = frozenset({"raw_res", "res_out", "str_len", "str_buf", "str_out", "str_out_len", "str_out_buf",
                             "str_out_tmp", "err_code", "raw_s", "raw_c", "recv_obj", "cmd_sel", "e_prep"})

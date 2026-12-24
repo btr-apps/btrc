@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import re
-
 from . import bind_load, bind_memory as bmem, bind_report as brep
 from .bind_const import check_c_sym, emit_const
 from .bind_report import check_lit as _check_lit

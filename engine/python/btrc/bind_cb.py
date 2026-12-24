@@ -16,8 +16,7 @@ from .bind_report import check_bind, dispatch_params, takes_context
 from .bind_resources import with_resources
 from .bind_rules import checked, format_c_abi, resolve_alias
 from .bind_valrec import emit_value_record, order_records, rec_tag_aliases, register_value_records
-from .conventions import (C_ABI_RE, BindingError, ClassifiedModule, Convention, HandleSpec, RawFunc, RawUnit,
-                          Surface)
+from .conventions import BindingError, ClassifiedModule, Convention, HandleSpec, RawFunc, RawUnit, Surface
 
 OBJC_SEL_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_:]*\Z")
 OBJC_ENC_RE = re.compile(r"\A[vBcCsSiIqQfd@:#^*?:\[\]0-9]+\Z")
