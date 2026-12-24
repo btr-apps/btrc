@@ -20,6 +20,7 @@ struct FormatFacts {
 	u32 dxgi;
 	bool isFloat = false;
 	bool isInteger = false;
+	bool isSigned = false;
 	bool isSrgb = false;
 	bool isDepth = false;
 	bool hasStencil = false;
@@ -73,7 +74,7 @@ struct FormatFacts {
 		case GpuFormat.R16Uint:
 			return FormatFacts("r16uint", 2, 1, metal = 23, vulkan = 74, dxgi = 57, isInteger = true);
 		case GpuFormat.R32Sint:
-			return FormatFacts("r32sint", 4, 1, metal = 54, vulkan = 99, dxgi = 43, isInteger = true);
+			return FormatFacts("r32sint", 4, 1, metal = 54, vulkan = 99, dxgi = 43, isInteger = true, isSigned = true);
 	}
 }
 
@@ -110,6 +111,11 @@ struct FormatFacts {
 /// Whether shaders read `fmt` as whole numbers.
 @inline @realtime public bool isInteger(GpuFormat fmt) {
 	return formatFacts(fmt).isInteger;
+}
+
+/// Whether shaders read `fmt` as whole numbers that can be negative.
+@inline @realtime public bool isSignedInteger(GpuFormat fmt) {
+	return formatFacts(fmt).isSigned;
 }
 
 /// How many bytes lie between two rows of `width` pixels when each row starts at a multiple of `align`: `null` when
