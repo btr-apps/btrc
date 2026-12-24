@@ -470,12 +470,12 @@ void main() {
 """, UI), ["nothing_to_audit", "only a window: nothing_to_audit", "a button: passes"])
 
     def test_every_control_needs_a_name(self):
-        self.assertEqual(self.lines(AUDIT + """import Library.UI.Widgets.CommandPalette;
+        self.assertEqual(self.lines(AUDIT + """import Library.Core.Reactive.State;
 import Library.Core.Collections.Handle;
+import Library.UI.View.UI;
 import Library.UI.View.View;
 import Library.UI.Widgets.Inspector;
 import Library.UI.Widgets.Knob;
-import Library.UI.Widgets.LogView;
 
 void main() {
 	Vector<ControlKind> kinds = [ControlKind.Slider, ControlKind.Switch, ControlKind.TextField, ControlKind.SearchField, ControlKind.Picker];
@@ -499,8 +499,9 @@ void main() {
 	opened((UiSession session, Handle<View> root) => { // what the prefabs make has names
 		Knob knob = Knob(session.host, root, "gain", "Gain");
 		LabeledSlider slider = LabeledSlider(session.host, root, "pan", "Pan");
-		LogView log = LogView(session.host, root, "log");
-		CommandPalette palette = CommandPalette(session.host, root, "commands", session.commands);
+		State<string> query = State("");
+		UI.searchField(query, "Find in the log").mount(session.host, root);
+		UI.commandPalette(session.commands, State(true)).mount(session.host, root);
 		Inspector panel = Inspector(session.host, root, "track");
 		panel.addSwitch(session.host, "Mute", false);
 		panel.addPicker(session.host, "Input", "Line 1");

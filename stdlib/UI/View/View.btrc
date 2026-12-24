@@ -45,7 +45,11 @@ public class View {
 	View bind<T>(Function<T()> read, Function<void(ControlHost, Handle<View>, T)> show) {
 		return self.with((host, node) => {
 			host.bind(node, (live) => {
-				show(live, node, read());
+				T now = read();
+				// What it reads can have ended something that took the view away.
+				if (live.tree.isValid(node)) {
+					show(live, node, now);
+				}
 			});
 		});
 	}

@@ -38,16 +38,6 @@ public interface ICellBinder {
 	void bindCell(ControlHost host, PoolSlot slot, i64 item, Rect at);
 }
 
-/// A view that shows the items in its viewport's window in recycled slots, such as a list or a grid.
-public interface IVirtualView extends ICellBinder {
-	/// Where the view is scrolled to, and how large its window is.
-	Viewport view { get; }
-
-	/// Shows the items that are in the window now, and returns how many there are. After a scroll, the items that were in
-	/// the window before only move: `scrolled` says that nothing else has changed.
-	i64 showItems(ControlHost host, bool scrolled);
-}
-
 /// Shows items with a function.
 class FunctionBinder implements ICellBinder {
 	Function<void(ControlHost, PoolSlot, i64, Rect)> bind;
@@ -59,26 +49,6 @@ class FunctionBinder implements ICellBinder {
 	public void bindCell(ControlHost host, PoolSlot slot, i64 item, Rect at) {
 		self.bind(host, slot, item, at);
 	}
-}
-
-/// Makes `view` show its items wherever `node`, the scrolling node that its items are in, is scrolled to, at the size
-/// that layout gave the node. Every virtualized view calls this once, when it is made.
-public void followScroll(ControlHost host, Handle<View> node, IVirtualView view) {
-	host.onScroll(node, (Handle<View> scrolled, f64 _deltaX, f64 _deltaY) => {
-		ControlHost? live = @weak(host);
-		IVirtualView? shown = @weak(view);
-		if (live == null || shown == null) {
-			return;
-		}
-		Viewport window = shown.view;
-		Rect? solved = live.layout.frame.rectOf(live.tree, scrolled);
-		if (solved != null && !solved.isEmpty) {
-			// A view that scrolls sideways gives its items their height itself.
-			window.setViewportSize(solved.width, window.mode == ViewportMode.ScrollX ? window.viewportHeight : solved.height, live.backingScale);
-		}
-		window.scrollTo(live.tree.viewportScrollXOf(scrolled), live.tree.viewportScrollYOf(scrolled));
-		shown.showItems(live, true);
-	});
 }
 
 /// Clipped virtualized viewport over `PanZoom`, `VirtualIndex`, and `ElementPool`.

@@ -75,12 +75,13 @@ public class StateRing<T> implements IItems<T> {
 
 	/// Adds an item at the end, and returns its key.
 	public Handle<T> add(T item) {
+		// What needs memory comes first, so that the ring stays as it is without it.
+		self.numberOfSlot.resize(Math.max(self.numberOfSlot.length, self.allocator.slotCount + 1), -1);
+		Handle<T> key = self.allocator.allocate();
 		Handle<T>? oldest = self.keys.isFull ? self.keys.oldest() : null;
 		if (oldest != null) {
 			self.allocator.release(oldest);
 		}
-		Handle<T> key = self.allocator.allocate();
-		self.numberOfSlot.resize(Math.max(self.numberOfSlot.length, key.slot + 1), -1);
 		self.numberOfSlot[key.slot] = self.items.totalPushed;
 		self.items.push(item);
 		self.keys.push(key);

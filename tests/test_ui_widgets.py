@@ -14,6 +14,7 @@ class Widgets(Programs):
         """Each widget is made with a backend that fails at its first call, then with one that fails at its second, and so on."""
         self.assertEqual(self.lines("""import Library.Commands.Commands;
 import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
 import Library.UI.ControlCatalog;
 import Library.UI.Layouts.AlertDialog;
 import Library.UI.Layouts.ColumnGrid;
@@ -21,9 +22,9 @@ import Library.UI.Layouts.TrayPopover;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ViewTree;
+import Library.UI.View.UI;
 import Library.UI.View.View;
 import Library.UI.Widgets.Chrome;
-import Library.UI.Widgets.CommandPalette;
 import Library.UI.Widgets.CurveEditor;
 import Library.UI.Widgets.Inspector;
 import Library.UI.Widgets.Knob;
@@ -89,7 +90,7 @@ void main() {
 		StatusCard card = StatusCard(host, root, "a", "title", "state");
 		return () => { card.addMetric(host, "k", "label", "1"); };
 	});
-	tryAll("CommandPalette", (host, root) => () => { CommandPalette(host, root, "a", Commands()); });
+	tryAll("CommandPalette", (host, root) => () => { UI.commandPalette(Commands(), State(false)).mount(host, root); });
 	tryAll("CurveEditor", (host, root) => () => { CurveEditor(host, root, "a", 4); });
 	tryAll("Inspector", (host, root) => () => { Inspector(host, root, "a"); });
 	tryAll("header", (host, root) => {
@@ -124,11 +125,13 @@ void main() {
 
     def test_nothing_is_left_of_a_window_that_has_ended(self):
         """Each kind of widget in a window that is closed, and in one that is dropped. Only the loop made here is left."""
-        self.assertEqual(self.lines("""import Library.Commands.{Command, Commands};
+        self.assertEqual(self.lines("""import Library.Commands.{Command, Commands, Parameter};
 import Library.Core.Collections.Handle;
-import Library.Core.Reactive.State;
+import Library.Core.Reactive.{Filtered, Outline, Selection, State, StateList, StateRing};
+import Library.Geometry.{PanZoom, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.Drag;
+import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.Layouts.AlertDialog;
 import Library.UI.Layouts.ColumnGrid;
 import Library.UI.Layouts.TrayPopover;
@@ -138,20 +141,16 @@ import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ElementPool;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
+import Library.UI.View.{Pane, UI};
 import Library.UI.View.View;
+import Library.UI.View.Window;
 import Library.UI.Virtual.Viewport;
 import Library.UI.Virtual.ViewportMode;
 import Library.UI.Virtual.VirtualIndex;
 import Library.UI.Widgets.Chrome;
-import Library.UI.Widgets.CommandPalette;
 import Library.UI.Widgets.CurveEditor;
-import Library.UI.Widgets.GridView;
 import Library.UI.Widgets.Inspector;
 import Library.UI.Widgets.Knob;
-import Library.UI.Widgets.ListView;
-import Library.UI.Widgets.LogView;
-import Library.UI.Widgets.StripView;
-import Library.UI.Widgets.TreeView;
 
 interface IWatched {
 	string left { get; }
@@ -271,28 +270,66 @@ void main() {
 		all.push(Watched<Loop>("loop", loop));
 	});
 	ends("nothing", (_host, _root, _all) => {});
-	ends("list", (host, root, all) => {
-		ListView<string> list = ListView<string>(host, root, "list", 20.0, 1, (_at, string item) => item);
-		list.setItems(host, ["a", "b"], 300.0, 100.0);
-		all.push(Watched<ListView<string>>("list", list));
-	});
-	ends("strip", (host, root, all) => {
-		StripView<string> strip = StripView<string>(host, root, "strip", 40.0, 80.0, 1, (_at, string item) => item);
-		strip.setItems(host, ["a", "b"], 300.0);
-		all.push(Watched<StripView<string>>("strip", strip));
-	});
-	ends("grid", (host, root, all) => {
-		GridView<string> grid = GridView<string>(host, root, "grid", 2, 40.0, 40.0);
-		all.push(Watched<GridView<string>>("grid", grid));
+	ends("items", (host, root, all) => {
+		StateList<string> list = StateList<string>(["a", "b"]);
+		Selection selection = Selection();
+		State<ItemLayout> layout = State<ItemLayout>(ItemLayout.Rows(20.0));
+		Filtered<string> some = list.filtered((item) => item != "c");
+		View view = UI.items<string>(some, (item) => UI.label(item.value), layout.value, selection);
+		view.mount(host, root);
+		selection.set<string>(list.keyAt(0));
+		all.push(Watched<StateList<string>>("list", list));
+		all.push(Watched<Filtered<string>>("filtered", some));
+		all.push(Watched<Selection>("selection", selection));
+		all.push(Watched<View>("view", view));
 	});
 	ends("rows", (host, root, all) => {
-		TreeView<i64> rows = TreeView<i64>(host, root, "tree");
-		rows.setNodes(host, [TreeNodeItem<i64>(1, -1, "a", 0), TreeNodeItem<i64>(2, 1, "b", 0)], 300.0, 100.0);
-		all.push(Watched<TreeView<i64>>("rows", rows));
+		StateList<i64> nodes = StateList<i64>([0, 1]);
+		Selection opened = Selection();
+		Outline<i64> tree = nodes.outline((node) => node, (node) => node - 1, opened);
+		tree.toggle(nodes.keyAt(0));
+		View view = UI.items<i64>(tree, (node) => UI.branch<i64>(tree, node, UI.label(f"{node.value}")), ItemLayout.Rows(20.0));
+		view.mount(host, root);
+		all.push(Watched<StateList<i64>>("nodes", nodes));
+		all.push(Watched<Outline<i64>>("tree", tree));
+		all.push(Watched<View>("view", view));
 	});
 	ends("log", (host, root, all) => {
-		LogView log = LogView(host, root, "log");
-		all.push(Watched<LogView>("log", log));
+		StateRing<string> lines = StateRing<string>(4);
+		lines.add("a");
+		View view = UI.items<string>(lines, (line) => UI.label(line.value), ItemLayout.Rows(20.0), followsEnd = true);
+		view.mount(host, root);
+		all.push(Watched<StateRing<string>>("lines", lines));
+		all.push(Watched<View>("view", view));
+	});
+	ends("document", (host, root, all) => {
+		Commands commands = Commands();
+		StateList<string> list = commands.list<string>(["a", "b"]);
+		Parameter volume = commands.number("a.volume", "Volume", 0.5);
+		commands.action("a.add", "Add", () => { list.add("c"); });
+		commands.execute("a.add");
+		commands.undo();
+		View view = UI.column([UI.slider(volume), UI.items<string>(list, (item) => UI.label(item.value), ItemLayout.Strip(40.0))]);
+		view.mount(host, root);
+		all.push(Watched<Commands>("changed", commands));
+		all.push(Watched<StateList<string>>("list", list));
+		all.push(Watched<Parameter>("volume", volume));
+		all.push(Watched<View>("view", view));
+	});
+	ends("screen", (host, _root, all) => {
+		State<bool> isOpen = State<bool>(true);
+		State<PanZoom> camera = State<PanZoom>(PanZoom());
+		State<string> name = State<string>("a");
+		View side = UI.scroll(UI.column([UI.label(name.value), UI.textField(name), UI.toggle(isOpen)]));
+		View stage = UI.zoomable(UI.canvas((_canvas) => {}), Size(100.0, 100.0), camera);
+		Window window = UI.window("Screen", 320, 240).body(UI.split([UI.pane(side, PaneRole.Sidebar, open = isOpen), UI.pane(stage)]));
+		window.mount(host);
+		all.push(Watched<State<bool>>("isOpen", isOpen));
+		all.push(Watched<State<PanZoom>>("camera", camera));
+		all.push(Watched<State<string>>("name", name));
+		all.push(Watched<View>("side", side));
+		all.push(Watched<View>("stage", stage));
+		all.push(Watched<Window>("window", window));
 	});
 	ends("binding", (host, root, all) => {
 		State<string> name = State<string>("a");
@@ -326,9 +363,11 @@ void main() {
 	ends("palette", (host, root, all) => {
 		Commands commands = Commands();
 		commands.action("a.b", "Text", () => {});
-		CommandPalette palette = CommandPalette(host, root, "pal", commands);
-		palette.setOpen(host, true);
-		all.push(Watched<CommandPalette>("palette", palette));
+		State<bool> isOpen = State<bool>(true);
+		View palette = UI.commandPalette(commands, isOpen);
+		palette.mount(host, root);
+		all.push(Watched<View>("palette", palette));
+		all.push(Watched<State<bool>>("isOpen", isOpen));
 		all.push(Watched<Commands>("listed", commands));
 	});
 	ends("curve", (host, root, all) => all.push(Watched<CurveEditor>("curve", CurveEditor(host, root, "curve"))));

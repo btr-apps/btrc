@@ -1,6 +1,6 @@
 """End-to-end tests for Wave S2C native macOS AppKit UI, OS Services, and `RgbaFrame` blitting.
 
-Verifies `RgbaFrame` blitting, `GridView`/`StripView` `bindTile`,
+Verifies `RgbaFrame` blitting, the pictures of recycled items,
 `Inspector` picker, `ControlHost` handlers, live macOS `AppKitBackend`, OS services (`Clipboard`,
 `Menu`, `FilePicker`, `TrayItem`), `E0141` `@closes`, cross-target `windows`/`web`, and zero shims.
 """
@@ -226,30 +226,29 @@ void main() {
         self.assertEqual(lines, ["true:true:true:255:-1:true:true:true:true:true:true:2:true"])
 
     def test_widgets_image_binding_picker_zoom_and_local_lod(self):
-        """Verifies GridView/StripView bindTile, Inspector picker, and LodRefinery."""
+        """Verifies the pictures of recycled items, Inspector picker, and LodRefinery."""
         lines = self._run_prog("""
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Outline, Selection, State, StateList};
 import Library.Core.Data.JSON;
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.Drag;
 import Library.Geometry.Rect;
+import Library.UI.View.UI;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 import Library.UI.Inspection;
+import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
-import Library.UI.Tree.ElementPool;
 import Library.UI.Tree.Session;
+import Library.UI.Tree.ViewTree;
 import Library.UI.Virtual.LodRefinery;
-import Library.UI.Virtual.ViewportRecycler;
 import Library.UI.Widgets.CurveEditor;
-import Library.UI.Widgets.GridView;
 import Library.UI.Widgets.Inspector;
-import Library.UI.Widgets.StripView;
-import Library.UI.Widgets.TreeView;
 
 void main() {
 	UiSession ses = UiSession.headless(400, 300, 120.0, ThemeMode.Dark, 1.0);
@@ -262,35 +261,39 @@ void main() {
 		ses.tree.setImage(spot, green);
 		bool imageOk = ses.tree.imageOf(spot) != null;
 
-		// GridView & StripView bindTile + slot reset clearing image.
-		GridView<i64> grid = GridView<i64>(ses.host, root, "gv", 2, 80.0, 80.0, 4.0, 1);
-		i64 gridBound = 0;
-		Handle<View> firstGridImg = Handle();
-		grid.bindTile = (ControlHost h, Handle<View> imgH, Handle<View> _lblH, i64 idx) => {
-			gridBound += 1;
-			if (firstGridImg.isNone) {
-				firstGridImg = imgH;
+		// Every second item has a picture. A cell that gets another item in a scroll shows its picture, or none.
+		Vector<i64> twenty = Vector<i64>();
+		for (i64 i = 0; i < 20; i += 1) {
+			twenty.push(i);
+		}
+		State<StateList<i64>> numbers = State<StateList<i64>>(StateList<i64>(twenty));
+		Function<View(Item<i64>)> picture = (number) => UI.image(number.value % 2 == 0 ? green : null).describe(f"{number.value}");
+		ViewTree shownTree = ses.tree;
+		Function<i64(Handle<View>, bool)> count = (items, isRight) => {
+			i64 found = 0;
+			Handle<View> cell = shownTree.firstChildOf(items);
+			while (!cell.isNone) {
+				bool isEven = (shownTree.ariaLabelOf(cell).parseI64() || 1) % 2 == 0;
+				found += shownTree.isVisible(cell) && (shownTree.imageOf(cell) != null == isEven) == isRight ? 1 : 0;
+				cell = shownTree.nextSiblingOf(cell);
 			}
-			h.tree.setImage(imgH, green);
+			return found;
 		};
-		grid.setItemCount(ses.host, 20, 200.0, 180.0);
-		bool gridImgBound = gridBound > 0 && !firstGridImg.isNone && ses.tree.imageOf(firstGridImg) != null;
-		grid.setItemCount(ses.host, 0, 200.0, 180.0);
-		bool gridImgCleared = ses.tree.imageOf(firstGridImg) == null;
+		Handle<View> grid = UI.items<i64>(numbers.value, picture, ItemLayout.Grid(80.0), gap = 4.0).size(170.0, 180.0).mount(ses.host, root);
+		ses.sync();
+		bool gridImgBound = count(grid, true) >= 6 && count(grid, false) == 0;
+		ses.dispatchEvent(UiSyntheticEvent.Scroll(grid, 0.0, 250.0));
+		ses.sync();
+		gridImgBound = gridImgBound && count(grid, true) >= 6 && count(grid, false) == 0;
+		numbers.value = StateList<i64>([1]);
+		ses.sync();
+		bool gridImgCleared = count(grid, true) == 1 && ses.tree.imageOf(ses.tree.firstChildOf(grid)) == null;
 
-		StripView<string> strip = StripView<string>(ses.host, root, "sv", 60.0, 60.0, 1);
-		i64 stripBound = 0;
-		Handle<View> firstStripImg = Handle();
-		strip.bindTile = (ControlHost h, Handle<View> imgH, Handle<View> _lblH, i64 idx) => {
-			stripBound += 1;
-			if (firstStripImg.isNone) {
-				firstStripImg = imgH;
-			}
-			h.tree.setImage(imgH, green);
-		};
-		Vector<string> sItems = ["A", "B", "C"];
-		strip.setItems(ses.host, sItems, 200.0);
-		bool stripImgBound = stripBound >= 3 && !firstStripImg.isNone && ses.tree.imageOf(firstStripImg) != null;
+		StateList<i64> three = StateList<i64>([0, 2, 3]);
+		Selection chosen = Selection();
+		Handle<View> strip = UI.items<i64>(three, picture, ItemLayout.Strip(60.0), chosen).size(200.0, 60.0).mount(ses.host, root);
+		ses.sync();
+		bool stripImgBound = count(strip, true) == 3 && count(strip, false) == 0;
 
 		// Inspector.addPicker + ControlHost.{onSelected, onDoubleClick, onScroll} + cleanup.
 		i64 pickedIdx = -1;
@@ -369,22 +372,17 @@ void main() {
 		bool scDisabled = ses.dispatchEvent(UiSyntheticEvent.Scroll(scrollVp, 0.0, -50.0));
 		bool scrollGateOk = !scDisabled && Math.absFloat(ses.tree.viewportScrollYOf(scrollVp) - 150.0) < 0.01;
 
-		// Major #14 + Audit #11: CurveEditor 24x24 handles, TreeView 24px disclosure target, and idiomatic properties.
+		// Major #14 + Audit #11: CurveEditor 24x24 handles, and 24 points for the button that opens a node of a tree.
 		CurveEditor ce = CurveEditor(ses.host, root, "ce");
-		TreeView<i64> tv = TreeView<i64>(ses.host, root, "tv");
-		Vector<TreeNodeItem<i64>> tNodes = Vector<TreeNodeItem<i64>>();
-		tNodes.push(TreeNodeItem<i64>(1, -1, "Root", 10));
-		tNodes.push(TreeNodeItem<i64>(2, 1, "Child", 20));
-		tv.setNodes(ses.host, tNodes, 300.0, 200.0);
-		tv.selectedId = 1;
-		bool tvToggleOk = tv.toggleExpanded(ses.host, 1, 300.0, 200.0) && tv.visibleRowCount == 2 && tv.selectedId == 1;
-		strip.selectedIndex = 1;
-		ViewportRecycler<i64> rec = ViewportRecycler<i64>(4, 1);
-		bool propOk = tvToggleOk && strip.selectedIndex == 1 && rec.residentOf(0) == null;
+		StateList<i64> nodes = StateList<i64>([1, 2]);
+		Outline<i64> outline = nodes.outline((number) => number, (number) => number - 1, Selection());
+		Handle<View> rows = UI.items<i64>(outline, (number) => UI.branch<i64>(outline, number, UI.label(f"{number.value}")), ItemLayout.Rows(28.0)).size(300.0, 200.0).mount(ses.host, root);
+		outline.toggle(nodes.keyAt(0));
+		chosen.set<i64>(three.keyAt(1));
+		bool propOk = outline.length == 2 && three.first(chosen) == 2;
 		ses.sync();
 		Rect? ceHandleRect = ses.host.layout.frame.rectOf(ses.tree, ce.pointNodeHandle(0));
-		PoolSlot? tvRowSlot = tv.pool.slotForItem(0);
-		Rect? tvDiscRect = tvRowSlot != null ? ses.host.layout.frame.rectOf(ses.tree, tvRowSlot.partHandle(0)) : null;
+		Rect? tvDiscRect = ses.host.layout.frame.rectOf(ses.tree, ses.tree.firstChildOf(ses.tree.firstChildOf(rows)));
 		bool curveHitOk = ceHandleRect != null && ceHandleRect.width >= 24.0 && ceHandleRect.height >= 24.0 && tvDiscRect != null && tvDiscRect.width >= 24.0 && propOk;
 
 		i64 dblCount = 0;
@@ -889,8 +887,10 @@ void main() { AppKitBackend b = AppKitBackend(); }
         cross_code = """
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
+import Library.Core.Reactive.StateList;
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
+import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.PixelSurface;
 import Library.UI.Services.Clipboard;
 import Library.UI.Services.FilePicker;
@@ -902,9 +902,7 @@ import Library.UI.View.Pane;
 import Library.UI.View.UI;
 import Library.UI.View.View;
 import Library.UI.Virtual.LodRefinery;
-import Library.UI.Widgets.GridView;
 import Library.UI.Widgets.Inspector;
-import Library.UI.Widgets.StripView;
 
 void main() {
 	LodRefinery<i64> lod = createLocalLodRefinery<i64>(4, 4, 4, 4);
@@ -947,8 +945,9 @@ void main() {
 	try {
 		Handle<View> root = ses.host.createNode(ControlKind.Window, "root");
 		UI.split([UI.pane(UI.image(RgbaFrame.allocate(32, 24))), UI.pane(UI.canvas((_canvas) => {}), PaneRole.Inspector)]).mount(ses.host, root);
-		GridView<i64> _gv = GridView<i64>(ses.host, root, "gv");
-		StripView<i64> _sv = StripView<i64>(ses.host, root, "sv");
+		StateList<i64> numbers = StateList<i64>([1, 2, 3]);
+		UI.items<i64>(numbers, (number) => UI.label(f"{number.value}"), ItemLayout.Grid(40.0)).mount(ses.host, root);
+		UI.items<i64>(numbers, (number) => UI.label(f"{number.value}"), ItemLayout.Strip(40.0)).mount(ses.host, root);
 		Inspector _insp = Inspector(ses.host, root, "insp", cmds);
 		ses.sync();
 	} finally {
