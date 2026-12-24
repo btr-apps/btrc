@@ -20,6 +20,7 @@ from pathlib import Path
 import benchmark_gpu
 from gpu_failing_driver import NO_BYTES_C, Changed, failing_source, kernels_source, library_for_tests, rebuild, run_tool, runs_of
 from gpu_rule_scenes import RULES_SRC
+from manifests import here
 from test_stdlib_gpu_rules import METAL_MAIN
 from test_stdlib_gpu_xplat import LANGUAGE, build, make_gpu_app
 
@@ -632,7 +633,7 @@ class MetalFrameTests(unittest.TestCase):
             built = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             if built.diagnostics:
                 raise AssertionError("\n".join(map(str, built.diagnostics)))
-            text = (app / "build" / "c" / "Library.GPU.RawMetal.c").read_text()
+            text = (app / "build" / here() / "Library.GPU.RawMetal.c").read_text()
             raw = sorted(set(re.findall(r"^[\w *]*\bLibrary__GPU__RawMetal__(raw_\w+)\([^;{}]*\) \{$", text, re.MULTILINE)))
             counted = Changed("Library.GPU.RawMetal", {name: "gpu_test_fails(0);" for name in raw})
             own = Changed("DrawsMetal.Main", {"calls": "return gpu_test_driver(3, 0);"})
