@@ -12,6 +12,15 @@ const i32 OWN_THREADS = 3;
 /// The pool of the program, an object, and 8 bytes further a cell of `i32`: whether there is a pool.
 const i32 OWN_POOL = 4;
 
+/// What has memory for values: a `Storage<T>`. A `MemoryRange<U>` keeps it alive by this interface.
+interface IStoragePin {
+	@realtime @send void pin();
+	@realtime @send void unpin();
+	@realtime @send void fence();
+	@realtime @send u64 backingStartAddress();
+	@realtime @send i64 backingByteCapacity();
+}
+
 /// Memory by its address. The target supplies each of these.
 class Memory {
 	/// The words that the runtime keeps for Core at one of the places below. `T` is what is kept there.
@@ -47,6 +56,16 @@ class Memory {
 		Memory.initialize(start, index, value);
 	}
 
+	/// Puts a value in an empty slot of memory that `owner` has: nothing is released.
+	@inline @noThrow static void put<T>(IStoragePin? owner, Address<T> start, i64 index, T value) {
+		Memory.initialize(start, index, value);
+	}
+
+	/// Replaces the value in a full slot of memory that `owner` has. The new one is in place before the old one ends.
+	@inline @noThrow static void replace<T>(IStoragePin? owner, Address<T> start, i64 index, T value) {
+		Memory.write(start, index, value);
+	}
+
 	/// Ends the values in the first `count` slots.
 	@native static void destroy<T>(Address<T> start, i64 count);
 
@@ -67,9 +86,6 @@ class Memory {
 
 	/// Runs the cycle collector and returns how many unreachable cyclic objects were freed.
 	@blocking(compute) @native static i64 collectCycles();
-
-	/// The initial value of a cell.
-	@realtime @native static AtomicCell<T> cellOf<T : scalar>(T value);
 
 	/// Atomically loads the scalar value in `cell` with `order`. Here and below `cell` is a field or a slot itself.
 	@realtime @native static T atomicLoad<T : scalar>(AtomicCell<T> cell, i32 order);

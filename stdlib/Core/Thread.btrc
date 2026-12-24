@@ -27,7 +27,7 @@ public class Thread {
 	/// Whether the system runs threads beside this one. A browser doesn't: a task runs where it is started. This waits for a
 	/// cell that already differs, which is over at once.
 	@noThrow static bool runBeside() {
-		AtomicCell<i32> cell = Memory.cellOf(i32(0));
+		AtomicCell<i32> cell = @cell(i32(0));
 		return Thread.wait(cell, 1, I64_MAX) >= 0;
 	}
 
@@ -39,8 +39,8 @@ public class Thread {
 
 /// Whether a thread has ended. It has no fields that are objects: see `Thread.start`.
 class Ending {
-	AtomicCell<i32> isOver = Memory.cellOf(i32(0));
-	private AtomicCell<u64> thread = Memory.cellOf(u64(0));
+	AtomicCell<i32> isOver = @cell(i32(0));
+	private AtomicCell<u64> thread = @cell(u64(0));
 
 	/// Says that the calling thread is the one that this is about.
 	@send void begin() {

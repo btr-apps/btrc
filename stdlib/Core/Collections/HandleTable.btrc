@@ -1,186 +1,113 @@
-//! HandleTable: generational `(gen << 32) | slot` handle table with `@realtime` O(1) lookup.
+//! HandleTable: values in slots, each found by a `Handle<T>` that is refused once its value is gone.
+//! ```btrc
+//! import Library.Core.Collections.HandleTable;
+//!
+//! void main() {
+//! 	HandleTable<string> names = HandleTable<string>();
+//! 	Handle<string> first = names.insert("Intro");
+//! 	names.remove(first);
+//! 	names.insert("Outro");
+//! 	Console.print(names[first] == null && names.length == 1); // => true
+//! }
+//! ```
 
+import Library.Core.Collections.Handle;
 import Library.Core.Error;
-import Library.Core.Math;
 import Library.Core.Memory;
 import Library.Core.Storage;
-import Library.Core.Vector;
 
-/// Dense slot table indexed by 64-bit generational handles `(generation << 32) | slot`.
-///
-/// Handle `0` is always invalid (`generation == 0`). Releasing a handle bumps the slot's
-/// generation so stale handles never alias newly inserted values.
+/// Values that are found by a handle in the same time however many there are. A program that has the fields of its values
+/// in arrays of its own uses a `HandleAllocator<T>` for the slots alone.
 public class HandleTable<T> {
+	HandleAllocator<T> slots;
+	// One value for each slot that was ever given out, and null for a slot that isn't in use.
 	Storage<T?> values;
-	Storage<u32> generations;
-	Storage<bool> alive;
-	Vector<i64> freeSlots;
-	i64 slotCount = 0;
-	i64 liveCount = 0;
 
-	/// Creates an empty handle table with optional initial slot `capacity`.
+	/// Makes room for `capacity` values.
 	public HandleTable(i64 capacity = 0) {
-		if (capacity < 0) {
-			throw IndexError(capacity, 0);
-		}
-		self.freeSlots = Vector<i64>(capacity);
-		self.values = Storage.filled<T?>(capacity, null);
-		self.generations = Storage.zeroed<u32>(capacity);
-		self.alive = Storage.zeroed<bool>(capacity);
+		self.slots = HandleAllocator<T>(capacity);
+		self.values = Storage.withRoom<T?>(capacity);
 	}
 
-	/// Number of live handles currently stored.
-	@inline @realtime @range(min = 0) public i64 length { get => self.liveCount; }
+	/// How many values there are.
+	@inline @realtime @range(min = 0) public i64 length { get => self.slots.length; }
 
-	/// Whether zero handles are currently live.
-	@inline @realtime public bool isEmpty { get => self.liveCount == 0; }
+	@inline @realtime public bool isEmpty { get => self.slots.isEmpty; }
 
-	/// Total allocated slot capacity.
-	@inline @realtime @range(min = 0) public i64 capacity { get => self.values.capacity; }
+	/// How many slots there is memory for.
+	@inline @realtime @range(min = 0) public i64 capacity { get => self.slots.capacity; }
 
-	/// Extracts the 32-bit slot index from a handle.
-	@inline @realtime public static i64 handleSlot(u64 handle) {
-		return i64(handle & 0xFFFFFFFF);
+	/// How many slots were ever given out. `handleAt` has the handle of each, so a loop up to here meets every value.
+	@inline @realtime @range(min = 0) public i64 slotCount { get => self.slots.slotCount; }
+
+	/// The handle that is in use for `slot`, or the one that stands for none.
+	@inline @realtime @noThrow public Handle<T> handleAt(i64 slot) {
+		return self.slots.handleAt(slot);
 	}
 
-	/// Extracts the 32-bit generation from a handle.
-	@inline @realtime public static u32 handleGeneration(u64 handle) {
-		return u32(handle >> 32);
+	/// Whether `handle` still has its value here.
+	@inline @realtime @noThrow public bool isValid(Handle<T> handle) {
+		return self.slots.isValid(handle);
 	}
 
-	/// Packs `(generation, slot)` into a 64-bit generational handle.
-	@inline @realtime public static u64 makeHandle(u32 generation, i64 slot) {
-		return (u64(generation) << 32) | (u64(slot) & 0xFFFFFFFF);
+	/// The value of `handle`, or null if it was removed, or the handle is another table's or stands for none.
+	@inline @realtime public T? get(Handle<T> handle) {
+		i64 slot = self.slots.slotOf(handle);
+		return slot < 0 ? null : Memory.read(self.values.start, slot);
 	}
 
-	/// Returns whether `handle` refers to a currently live entry in O(1) without allocating or throwing.
-	@inline @realtime public bool isValid(u64 handle) {
-		u32 gen = HandleTable.handleGeneration<T>(handle);
-		if (gen == 0) {
-			return false;
-		}
-		i64 slot = HandleTable.handleSlot<T>(handle);
-		if (slot < 0 || slot >= self.slotCount) {
-			return false;
-		}
-		return Memory.read(self.alive.start, slot) && Memory.read(self.generations.start, slot) == gen;
-	}
-
-	/// Looks up `handle` in O(1) without allocating or throwing; returns `null` when invalid or stale.
-	@inline @realtime public T? get(u64 handle) {
-		u32 gen = HandleTable.handleGeneration<T>(handle);
-		if (gen == 0) {
-			return null;
-		}
-		i64 slot = HandleTable.handleSlot<T>(handle);
-		if (slot < 0 || slot >= self.slotCount) {
-			return null;
-		}
-		if (!Memory.read(self.alive.start, slot) || Memory.read(self.generations.start, slot) != gen) {
-			return null;
-		}
-		return Memory.read(self.values.start, slot);
-	}
-
-	/// Looks up `handle` in O(1) without allocating or throwing: `table[handle]`.
-	@inline @realtime public T? operator [](u64 handle) {
+	/// The value of `handle`, or null: `table[handle]`.
+	@inline @realtime public T? operator [](Handle<T> handle) {
 		return self.get(handle);
 	}
 
-	/// Inserts `value` and returns its unique generational handle.
-	public u64 insert(T value) {
-		i64? recycled = self.freeSlots.pop();
-		if (recycled != null) {
-			i64 slot = recycled;
-			u32 gen = Memory.read(self.generations.start, slot);
-			if (gen == 0) {
-				gen = 1;
-				Memory.write(self.generations.start, slot, gen);
-			}
-			Memory.write(self.alive.start, slot, true);
-			self.liveCount += 1;
-			Memory.write(self.values.start, slot, value);
-			return HandleTable.makeHandle<T>(gen, slot);
+	/// Puts `value` in a free slot, and returns its handle.
+	public Handle<T> insert(T value) {
+		// What can fail comes first, while nothing has changed.
+		self.slots.reserve(self.slots.length + 1);
+		if (self.values.capacity < self.slots.capacity) {
+			self.values = self.values.moved(self.slots.capacity);
 		}
-		if (self.slotCount == self.values.capacity) {
-			self.grow();
+		Handle<T> handle = self.slots.allocate();
+		if (handle.slot < self.values.count) {
+			Memory.replace(self.values, self.values.start, handle.slot, value);
+		} else {
+			Memory.put(self.values, self.values.start, handle.slot, value);
+			self.values.count += 1;
 		}
-		i64 slot = self.slotCount;
-		self.slotCount += 1;
-		Memory.write(self.generations.start, slot, u32(1));
-		Memory.write(self.values.start, slot, value);
-		Memory.write(self.alive.start, slot, true);
-		self.liveCount += 1;
-		return HandleTable.makeHandle<T>(u32(1), slot);
+		return handle;
 	}
 
-	/// Replaces the value at a live `handle`, returning `true` if updated or `false` if stale.
-	public bool set(u64 handle, T value) {
-		if (!self.isValid(handle)) {
+	/// Replaces the value of `handle`, and returns whether there was one.
+	public bool set(Handle<T> handle, T value) {
+		i64 slot = self.slots.slotOf(handle);
+		if (slot < 0) {
 			return false;
 		}
-		i64 slot = HandleTable.handleSlot<T>(handle);
-		Memory.write(self.values.start, slot, value);
+		Memory.replace(self.values, self.values.start, slot, value);
 		return true;
 	}
 
-	/// Removes `handle` if live, bumping its slot generation, releasing the stored value, and returning it.
-	public T? remove(u64 handle) {
-		if (!self.isValid(handle)) {
+	/// Removes the value of `handle` and returns it, or null if there was none. It needs no memory.
+	public T? remove(Handle<T> handle) {
+		i64 slot = self.slots.slotOf(handle);
+		if (slot < 0) {
 			return null;
 		}
-		i64 slot = HandleTable.handleSlot<T>(handle);
-		T? old = Memory.take(self.values.start, slot);
-		Memory.initialize(self.values.start, slot, null);
-		Memory.write(self.alive.start, slot, false);
-		u32 nextGen = Memory.read(self.generations.start, slot) + 1;
-		if (nextGen == 0) {
-			nextGen = 1;
-		}
-		Memory.write(self.generations.start, slot, nextGen);
-		self.liveCount -= 1;
-		self.freeSlots.push(slot);
-		return old;
+		T? removed = Memory.take(self.values.start, slot);
+		Memory.put(self.values, self.values.start, slot, null);
+		self.slots.release(handle);
+		return removed;
 	}
 
-	/// Invalidates all live handles and recycles all slots.
+	/// Removes every value. It needs no memory.
 	public void clear() {
-		self.freeSlots.clear();
-		for (i64 i = 0; i < self.slotCount; i += 1) {
-			if (Memory.read(self.alive.start, i)) {
-				Memory.write(self.alive.start, i, false);
-				u32 nextGen = Memory.read(self.generations.start, i) + 1;
-				if (nextGen == 0) {
-					nextGen = 1;
-				}
-				Memory.write(self.generations.start, i, nextGen);
-			}
-			self.freeSlots.push(i);
-		}
-		self.liveCount = 0;
-		// A destructor that inserts a value ends the one that was still in its slot.
-		for (i64 i = 0; i < self.slotCount; i += 1) {
-			if (!Memory.read(self.alive.start, i)) {
-				Memory.write(self.values.start, i, null);
+		self.slots.clear();
+		// The destructor of a value can use this table. If it inserts a value, that one stays.
+		for (i64 slot = 0; slot < self.values.count; slot += 1) {
+			if (self.slots.handleAt(slot).isNone) {
+				Memory.replace(self.values, self.values.start, slot, null);
 			}
 		}
-	}
-
-	private void grow() {
-		i64 newCap = Math.max(8, self.values.capacity * 2);
-		// There is room for every slot in the list of free ones, so `remove` and `clear` allocate nothing and can't fail.
-		self.freeSlots.reserve(newCap);
-		Storage<T?> nextVals = Storage.filled<T?>(newCap, null);
-		Storage<u32> nextGens = Storage.zeroed<u32>(newCap);
-		Storage<bool> nextAlive = Storage.zeroed<bool>(newCap);
-		if (self.slotCount > 0) {
-			Memory.move(nextGens.start, self.generations.start, self.slotCount);
-			Memory.move(nextAlive.start, self.alive.start, self.slotCount);
-			Memory.move(nextVals.start, self.values.start, self.slotCount);
-			self.values.count = 0;
-		}
-		self.values = nextVals;
-		self.generations = nextGens;
-		self.alive = nextAlive;
 	}
 }

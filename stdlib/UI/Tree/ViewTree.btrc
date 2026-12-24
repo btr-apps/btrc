@@ -2,6 +2,7 @@
 //! unified Z-layered `Grid` track & placement properties, `Viewport` camera metadata, and
 //! automatic per-node `Reactive.Subscription` cleanup on unmount.
 
+import Library.Core.Collections.Handle;
 import Library.Core.Collections.HandleTable;
 import Library.Core.Reactive.Reactive;
 import Library.UI.ControlCatalog;
@@ -90,13 +91,13 @@ public class ViewTree {
 
 	/// Whether `handle` refers to a currently live node.
 	@inline @realtime public bool isValid(u64 handle) {
-		return self.handles.isValid(handle);
+		return self.handles.isValid(Handle<i64>(handle));
 	}
 
 	/// Looks up a live node by unique `tag`, or `null` if absent.
 	public u64? findByTag(string tag) {
 		u64? h = self.tagIndex[tag];
-		if (h != null && self.handles.isValid(h)) {
+		if (h != null && self.handles.isValid(Handle<i64>(h))) {
 			return h;
 		}
 		return null;
@@ -104,7 +105,7 @@ public class ViewTree {
 
 	/// Internal slot index for `handle`, or `null` if stale or invalid.
 	@inline @realtime public i64? slotOf(u64 handle) {
-		return self.handles[handle];
+		return self.handles[Handle<i64>(handle)];
 	}
 
 	/// Returns the live handle stored in `slot`, or `0` if unoccupied. While `destroySubtree` closes the subscriptions of
@@ -117,7 +118,7 @@ public class ViewTree {
 	}
 
 	private i64 requireSlot(u64 handle) {
-		i64? s = self.handles[handle];
+		i64? s = self.handles[Handle<i64>(handle)];
 		if (s == null) {
 			throw InvalidArgumentError("stale or invalid ViewTree node handle");
 		}
@@ -149,7 +150,7 @@ public class ViewTree {
 	public void attachSubscription(u64 handle, @closes Subscription sub) {
 		// Making the entry can run a destructor that uses this tree, so the node is looked up after that.
 		BoundSubNode entry = BoundSubNode(sub, null);
-		if (!self.handles.isValid(handle)) {
+		if (!self.handles.isValid(Handle<i64>(handle))) {
 			entry.closeAll();
 			throw InvalidArgumentError("stale or invalid ViewTree node handle");
 		}
@@ -187,12 +188,12 @@ public class ViewTree {
 			}
 		}
 		i64 slot = self.freeTop > 0 ? self.freeSlots[self.freeTop - 1] : self.usedSlots;
-		u64 handle = self.handles.insert(slot);
+		u64 handle = self.handles.insert(slot).bits;
 		if (!tag.isEmpty) {
 			try {
 				self.tagIndex[tag] = handle;
 			} catch (IError error) {
-				self.handles.remove(handle);
+				self.handles.remove(Handle<i64>(handle));
 				throw error;
 			}
 		}
@@ -303,7 +304,7 @@ public class ViewTree {
 			if (!tag.isEmpty && self.tagIndex[tag] == handle) {
 				self.tagIndex.remove(tag);
 			}
-			self.handles.remove(handle);
+			self.handles.remove(Handle<i64>(handle));
 			subscriptions = self.nodeSubs.takeBefore(subscriptions, handle);
 			self.liveNodes -= 1;
 			self.store.nextSiblings[slot] = taken;
@@ -359,11 +360,11 @@ public class ViewTree {
 				u64 h = self.store.slotHandles[s];
 				self.store.dirtyMasks[s] = 0;
 				self.store.inDirty[s] = 0;
-				if (mask != 0 && h != 0 && self.handles.isValid(h)) {
+				if (mask != 0 && h != 0 && self.handles.isValid(Handle<i64>(h))) {
 					try {
 						sink.onNodeDirty(self, h, mask);
 					} catch (IError err) {
-						if (self.handles.isValid(h)) {
+						if (self.handles.isValid(Handle<i64>(h))) {
 							self.markDirtySlot(s, mask);
 						}
 						throw err;
@@ -379,7 +380,7 @@ public class ViewTree {
 					u64 remMask = self.store.dirtyMasks[rem];
 					u64 remH = self.store.slotHandles[rem];
 					self.store.inDirty[rem] = 0;
-					if (remMask != 0 && remH != 0 && self.handles.isValid(remH)) {
+					if (remMask != 0 && remH != 0 && self.handles.isValid(Handle<i64>(remH))) {
 						self.markDirtySlot(rem, remMask);
 					} else {
 						self.store.dirtyMasks[rem] = 0;

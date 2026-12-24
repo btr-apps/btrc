@@ -6,7 +6,7 @@ import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.Effects;
 import Library.Audio.DSP.GraphPlan;
 import Library.Core.Atomic;
-import Library.Core.Collections.HandleTable;
+import Library.Core.Collections.Handle;
 
 /// The sound of a bus: what goes from plan to plan with it. Except for the switches and the gain, which any thread sets, it belongs
 /// to the audio thread.
@@ -109,13 +109,13 @@ class MixerPlan {
 		self.graph = graph;
 		self.places.fill(-1);
 		for (i64 i = 0; i < buses.length; i += 1) {
-			self.places[HandleTable.handleSlot<BusSignal>(buses[i].handle)] = i;
+			self.places[Handle<BusSignal>(buses[i].handle).slot] = i;
 		}
 	}
 
 	/// The place of a bus in `buses`, or -1 for a stale handle.
 	@dsp i64 placeOf(u64 handle) {
-		i64 slot = HandleTable.handleSlot<BusSignal>(handle);
+		i64 slot = Handle<BusSignal>(handle).slot;
 		MemoryRange<i64> table = self.places;
 		if (slot < 0 || slot >= table.length) {
 			return -1;
