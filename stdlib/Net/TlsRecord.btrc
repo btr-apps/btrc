@@ -110,7 +110,7 @@ class TlsRecordEngine {
 
 	private void wipeHsRxBuf() {
 		if (self.hsRxBuf.length > 0) {
-			ConstantTime.wipeRangeWithFence(self.hsRxBuf.memoryRange(), self.wipeFence);
+			ConstantTime.wipeWithFence(self.hsRxBuf.memoryRange(), self.wipeFence);
 		}
 	}
 
@@ -153,9 +153,9 @@ class TlsRecordEngine {
 			self.writeCipher?.close();
 			self.readCipher = null;
 			self.writeCipher = null;
-			ConstantTime.wipeRangeWithFence(self.rx, self.wipeFence);
-			ConstantTime.wipeRangeWithFence(self.txRecordBuf, self.wipeFence);
-			ConstantTime.wipeRangeWithFence(self.exporterSecret, self.wipeFence);
+			ConstantTime.wipeWithFence(self.rx, self.wipeFence);
+			ConstantTime.wipeWithFence(self.txRecordBuf, self.wipeFence);
+			ConstantTime.wipeWithFence(self.exporterSecret, self.wipeFence);
 			self.clearHsRxBuf();
 			self.transport.close();
 		}
