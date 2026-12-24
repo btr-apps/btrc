@@ -43,6 +43,9 @@ public class Deflate {
 			clLens[deflateCodeLenOrder(i)] = i64(br.readBitsLSB(3));
 		}
 		PrefixCode clTree = PrefixCode(clLens);
+		if (clTree.hasGaps) {
+			throw CompressionError("incomplete Deflate code for code lengths");
+		}
 		i64 total = hlit + hdist;
 		Vector<i64> lengths = Vector<i64>(total);
 		while (lengths.length < total) {
@@ -86,7 +89,16 @@ public class Deflate {
 		}
 		Vector<i64> litLens = lengths.slice(0, hlit);
 		Vector<i64> distLens = lengths.slice(hlit, total);
-		return (PrefixCode(litLens), PrefixCode(distLens));
+		return (Deflate.requireWhole(PrefixCode(litLens)), Deflate.requireWhole(PrefixCode(distLens)));
+	}
+
+	/// Refuses a code with gaps. As in zlib, a code of a single bit may have one, and a block without copies has no
+	/// distance codes at all.
+	private static PrefixCode requireWhole(PrefixCode code) {
+		if (code.hasGaps && code.symbols.length > 0 && !(code.symbols.length == 1 && code.counts[1] == 1)) {
+			throw CompressionError("incomplete Deflate prefix code");
+		}
+		return code;
 	}
 
 	private static void decodeHuffmanBlock(BitReader br, PrefixCode litTree, PrefixCode distTree, ByteBuffer out, i64? maxOutputBytes) {

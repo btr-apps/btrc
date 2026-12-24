@@ -20,6 +20,8 @@ class PrefixCode {
 	Vector<i64> symbols;
 	/// The symbol of a code that has just one and takes no bits.
 	i64? only = null;
+	/// Whether some bits are no code of a symbol.
+	bool hasGaps;
 
 	/// The code whose symbol `n` has the length `lengths[n]`, or no code if that is 0.
 	PrefixCode(Vector<i64> lengths) {
@@ -46,6 +48,7 @@ class PrefixCode {
 				throw CompressionError("oversubscribed prefix code");
 			}
 		}
+		self.hasGaps = free > 0;
 		MemoryRange<u16> table = MemoryRange.allocate<u16>(1 << PREFIX_CODE_TABLE_BITS);
 		Vector<i64> symbols = Vector<i64>(lengths.length);
 		symbols.resize(places[PREFIX_CODE_MAX_LENGTH] + counts[PREFIX_CODE_MAX_LENGTH], 0);
@@ -74,6 +77,7 @@ class PrefixCode {
 	static PrefixCode always(i64 symbol) {
 		PrefixCode code = PrefixCode(Vector<i64>());
 		code.only = symbol;
+		code.hasGaps = false;
 		return code;
 	}
 

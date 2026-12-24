@@ -403,7 +403,6 @@ class DeflateCodes(Text):
             bits, count = bits | value << count, count + width
         return bits.to_bytes((count + 7) // 8 + 4, "little")
 
-    @unittest.expectedFailure  # The four incomplete codes are accepted.
     def test_only_the_codes_that_zlib_takes(self):
         a, end = ord("a"), 256
         blocks = [
