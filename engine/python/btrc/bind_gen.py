@@ -44,11 +44,18 @@ def _names(part) -> set[str]:
 
 
 def entry_on(entry: dict, system: str) -> dict:
-    """The entry for one system. What `on.<system>` lists comes after the rest."""
+    """The entry for one system. What `on.<system>` lists comes after the rest, and its texts replace the entry's."""
     out = {k: v for k, v in entry.items() if k != "on"}
     for k, more in entry.get("on", {}).get(system, {}).items():
-        out[k] = {**out.get(k, {}), **more} if isinstance(more, dict) else [*out.get(k, ()), *more]
+        out[k] = {**out.get(k, {}), **more} if isinstance(more, dict) else [*out.get(k, ()), *more] if isinstance(
+            more, list) else more
     return out
+
+
+def _own_convention(entry: dict, system: str, surf: conventions.Surface) -> str:
+    """The convention of the system's own headers, or of its Java classes."""
+    own = dict(each.strip().split(":") for each in surf.part("host", "conventions").split(","))
+    return own.get("java" if entry.keys() & {"jar", "sdk-jar"} else system, "")
 
 
 def parse_manifest(root: str, data: dict, lock_text: str, host_os: str, surf: conventions.Surface,
@@ -70,10 +77,10 @@ def parse_manifest(root: str, data: dict, lock_text: str, host_os: str, surf: co
     active, diags, names, own, absent_pm = [], [], {}, set(), []
     for e in data.get("native", {}).get("bindings", ()):
         diags += [["btrc.toml", 0, 0, "E0144", f"'{e.get('module')}' has '{each}' in '{k}' and again in 'on.{system}'"]
-                  for system, more in e.get("on", {}).items() for k, part in more.items()
+                  for system, more in e.get("on", {}).items() for k, part in more.items() if type(part) is not str
                   for each in sorted(_names(part) & _names(e.get(k, ())))]
         if host_os in (e.get("os") or [host_os]):
-            active.append(entry_on(e, host_os))
+            active.append({"conventions": _own_convention(e, host_os, surf), **entry_on(e, host_os)})
     root_res = Path(root).resolve()
     for pm in data.get("platform", {}).get("modules", ()):
         # `modules` lists files that keep their own names; `module` and `file` name the module that a file is.
@@ -326,8 +333,8 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
     native = tools.get("ok", not run.target.foreign)
     custom_inc = [str(Path(root) / d) for d in entry.get("include-dirs", [])]
     quote_dirs = [root] if entry.get("header") else []
-    extras_cfg = {k: entry[k] for k in ("records", "handle-arrays", "callbacks", "delegates",
-                                        "com-sinks", "com-calls") if k in entry}
+    extras_cfg = {k: entry[k] for k in ("resources", "errors", "infallible", "records", "handle-arrays", "callbacks",
+                                        "delegates", "com-sinks", "com-calls") if k in entry}
     job = {**run.base, "target": target, "other": other, "module": mod_name,
            "conventions": entry.get("conventions", ""), "files": files, "conv_files": convs,
            "search_dirs": custom_inc, "quote_dirs": quote_dirs, "symbols": list(entry.get("symbols", ())),
@@ -372,7 +379,7 @@ def bindings(run, root: str, lock_path: str, lock_d: str | None):
              "absent": [], "names": {}, "diagnostics": []}
     surf = conventions.load_surface(run.language)
     host = active_os(surf, run.target_name)
-    [found] = yield [("manifest", root)]
+    found, libraries = yield [("manifest", root), ("libraries", root)]
     data = found["data"]
     pkg_files = {str(Path(p).resolve()) for p in (yield [("files", root)])[0]} if "platform" in data else None
     entries, locks, names, absent_pm, diags = parse_manifest(
@@ -392,6 +399,7 @@ def bindings(run, root: str, lock_path: str, lock_d: str | None):
             out_diags.append(["btrc.toml", 0, 0, "E0144", f"duplicate binding module '{mod_name}'"])
             continue
         seen_mods.add(mod_name)
+        entry["include-dirs"] = [*entry.get("include-dirs", ()), *libraries["includes"].get(mod_name, ())]
         unique.append((mod_name, entry, locks.get(mod_name, "")))
     if root != run.package:
         out_dir = Path(bind_dir(run, root))

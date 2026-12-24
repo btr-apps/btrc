@@ -45,7 +45,7 @@ Optional<T> weakCapture<T>(Variable<T> target);
 Optional<T> weakValue<T>(T value);
 
 /// Declares that a class owns `count` initialized elements of type `T` starting at `start`. They are to it what its fields
-/// are: the cycle collector visits them, and they end with the object, after every destructor that can still read them.
+/// are: other threads can reach them once they can reach the object, and they end with it.
 @irreducible("@trace(start, count);")
 Member traceBuffer<O : object, T, C : integer>(@self O self, @trace @memberOf(O) Field<Address<T>> start,
 	@memberOf(O) Field<C> count);

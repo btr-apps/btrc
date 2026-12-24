@@ -18,7 +18,6 @@ FORM = ("a package has `[package]` with a `name` in its btrc.toml. If it needs t
         "`native = true` and `stdlib`, a list of packages that come with btrc. For a package in a folder there is "
         "`[dependencies]` with `Name = { path = \"../Folder\" }`")
 KIND = re.compile(r"\{([a-zA-Z-]+)\}")
-SHARED = (list, dict)  # what `on.<system>` can add to
 SHOWN = {bool: "true or false", int: "a whole number", str: "a text", list: "a list", dict: "a table"}
 
 
@@ -52,15 +51,15 @@ def wrong(value, takes, kinds: dict, at: tuple = ()):
         for n, each in enumerate(value if takes else ()):
             yield from wrong(each, takes[0], kinds, (*at, n))
     elif isinstance(value, dict):
-        if "os" in takes or "os!" in takes:
-            more = {key.rstrip("!"): each for key, each in takes.items() if type(each) in SHARED and key[:2] != "os"}
+        if "os" in takes:
+            more = {key: each for key, each in takes.items() if key[-1] != "!" and key != "os"}
             systems = value["os"] if type(value.get("os")) is list else kinds["targets"][0].split("|")
             takes = {**takes, "on": {f"{each}": more for each in systems}}
         for key, each in value.items():
             if fits := {key, f"{key}!", "*"} & takes.keys():
                 yield from wrong(each, takes[min(fits, key="*".__eq__)], kinds, (*at, key))
             else:
-                part = "tables" if type(each) in SHARED and not at[1:] else "keys"
+                part = "tables" if isinstance(each, (list, dict)) and not at[1:] else "keys"
                 yield (*at, key), (f"'{'.'.join(filter(None, (named, key)))}' isn't one of its {part}"
                                    + (", which are " + shown("|".join(each.rstrip("!") for each in takes), kinds)
                                       if takes else ""))

@@ -23,9 +23,9 @@ public enum PaneRole : u8 { Content = 0, Sidebar = 1, Inspector = 2 }
 public class Pane {
 	/// How large the pane is while it is open: its width, or its height in a split from top to bottom. An app that wants
 	/// to keep it for the next start reads it here. The pane that fills what the others leave ignores it.
-	public State<f64> size { get; private set; }
+	public const State<f64> size;
 	/// Whether the pane is shown.
-	public State<bool> open { get; private set; }
+	public const State<bool> open;
 	View view;
 	PaneRole role;
 	f64 least;

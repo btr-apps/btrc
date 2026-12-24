@@ -75,19 +75,19 @@ class NoRoom(unittest.TestCase):
         self.assertEqual((done.stdout.splitlines(), done.stderr, done.returncode), (expected, "", 0))
 
     def test_an_entity_that_a_scene_has_no_room_for(self):
-        self.prints(["failed true, wrong 0"], "Game", "import Library.Game.Scene;\n" + FAILING + """
+        self.prints(["failed true, wrong 0"], "Game", "import Library.Core.Collections.Handle;\nimport Library.Game.Scene;\n" + FAILING + """
 /// Whether entity `index` has all that it was made with.
-bool isWhole(Scene scene, Vector<EntityId> made, i64 index) {
-	EntityId id = made[index];
-	EntityId? parent = scene.parentOf(id);
-	EntityId? there = scene.entityAt(index);
-	bool isChild = parent != null && index > 0 && parent == made[index - 1];
-	return there != null && there == id && scene.tagOf(id) == f"entity {index}" && scene.layerMaskOf(id) == u32(200 + index)
+bool isWhole(Scene scene, Vector<Handle<Entity>> made, i64 index) {
+	Handle<Entity> id = made[index];
+	Handle<Entity> parent = scene.parentOf(id);
+	Handle<Entity> there = scene.entityAt(index);
+	bool isChild = !parent.isNone && index > 0 && parent == made[index - 1];
+	return !there.isNone && there == id && scene.tagOf(id) == f"entity {index}" && scene.layerMaskOf(id) == u32(200 + index)
 		&& isChild == (index > 0);
 }
 /// The next entity of `scene`, a child of the last one.
-EntityId next(Scene scene, Vector<EntityId> made, string tag) {
-	EntityId? parent = made.isEmpty ? null : made[made.length - 1];
+Handle<Entity> next(Scene scene, Vector<Handle<Entity>> made, string tag) {
+	Handle<Entity> parent = made.isEmpty ? Handle<Entity>() : made[made.length - 1];
 	return scene.spawn(tag, u32(200 + made.length), parent);
 }
 void main() {
@@ -97,7 +97,7 @@ void main() {
 		for size in [i64(0), 1, 7, 8, 15, 16, 32] {
 			failed += atEachStorage((at) => {
 				Scene scene = Scene(capacity);
-				Vector<EntityId> made = [];
+				Vector<Handle<Entity>> made = [];
 				made.reserve(100);
 				for (i64 i = 0; i < size; i += 1) { made.push(next(scene, made, f"entity {i}")); }
 				string tag = f"entity {size}";
@@ -123,12 +123,12 @@ void main() {
 """)
 
     def test_a_component_that_a_store_has_no_room_for(self):
-        self.prints(["failed true, wrong 0"], "Game", "import Library.Game.ComponentStore;\nimport Library.Game.Scene;\n" + FAILING + """
+        self.prints(["failed true, wrong 0"], "Game", "import Library.Core.Collections.Handle;\nimport Library.Game.ComponentStore;\nimport Library.Game.Scene;\n" + FAILING + """
 void main() {
 	i64 failed = 0;
 	i64 wrong = 0;
 	Scene scene = Scene();
-	Vector<EntityId> ids = [];
+	Vector<Handle<Entity>> ids = [];
 	for (i64 i = 0; i < 100; i += 1) { ids.push(scene.spawn()); }
 	for capacity in [i64(0), 1, 16] {
 		for size in [i64(0), 1, 8, 15, 16, 32, 33] {
@@ -150,8 +150,8 @@ void main() {
 					if (i != size || !hasFailed) { isRight = isRight && store[ids[i]] == i; }
 				}
 				for (i64 i = 0; i < store.length; i += 1) {
-					EntityId? owner = store.entityAt(i);
-					i64? found = owner == null ? null : store[owner];
+					Handle<Entity> owner = store.entityAt(i);
+					i64? found = owner.isNone ? null : store[owner];
 					i64? value = store.valueAt(i);
 					if (found == null || value == null || found != value) { isRight = false; }
 				}
@@ -165,7 +165,7 @@ void main() {
 """)
 
     def test_a_frame_that_a_renderer_has_no_room_for(self):
-        self.prints(["failed true, wrong 0"], "GPU Game", SCENE + FAILING + """
+        self.prints(["failed true, wrong 0"], "GPU Game Geometry", SCENE + FAILING + """
 void main() {
 	onStage((Stage first) => {
 		Camera3D cam = front();

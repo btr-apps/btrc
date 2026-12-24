@@ -5,7 +5,7 @@ import Library.Commands.Commands;
 import Library.Core.Collections.Handle;
 import Library.Core.JobQueue;
 import Library.Geometry.Rect;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.GestureRecognizer;
@@ -159,7 +159,8 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		return Math.isFinite(to) ? Math.min(to, last) : from;
 	}
 
-	/// Moves the camera of the viewport `node` as far as its content goes, and returns how far that was.
+	/// Moves the content of the viewport `node` by so many points, as far as it goes, and returns how far that was in points.
+	/// The camera counts in units of the content, and one of them is `zoom` points.
 	private (f64, f64) moveCamera(Handle<View> node, f64 deltaX, f64 deltaY) {
 		ViewTree tree = self.uiHost.tree;
 		ViewportMode mode = tree.viewportModeOf(node);
@@ -170,12 +171,12 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		Rect? solved = self.uiHost.layout.frame.rectOf(tree, node);
 		f64 width = solved != null && solved.width > 0.0 ? solved.width : self.viewportW;
 		f64 height = solved != null && solved.height > 0.0 ? solved.height : self.viewportH;
-		f64 toX = both || mode == ViewportMode.ScrollX ? UiSession.scrolledTo(fromX, deltaX, tree.viewportContentWidthOf(node), width / zoom) : fromX;
-		f64 toY = both || mode == ViewportMode.ScrollY ? UiSession.scrolledTo(fromY, deltaY, tree.viewportContentHeightOf(node), height / zoom) : fromY;
+		f64 toX = both || mode == ViewportMode.ScrollX ? UiSession.scrolledTo(fromX, deltaX / zoom, tree.viewportContentWidthOf(node), width / zoom) : fromX;
+		f64 toY = both || mode == ViewportMode.ScrollY ? UiSession.scrolledTo(fromY, deltaY / zoom, tree.viewportContentHeightOf(node), height / zoom) : fromY;
 		if (toX != fromX || toY != fromY) {
 			tree.setViewportCamera(node, toX, toY, zoom);
 		}
-		return (toX - fromX, toY - fromY);
+		return ((toX - fromX) * zoom, (toY - fromY) * zoom);
 	}
 
 	/// Scrolls the nearest container that can still move that way, from `target` outwards to its window, popover or

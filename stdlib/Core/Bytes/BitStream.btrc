@@ -184,6 +184,11 @@ public class BitWriter {
 		}
 	}
 
+	/// Returns the whole bytes that were written since the last call. The bits of a byte that isn't full stay for the next one.
+	public MemoryRange<u8> take() {
+		return self.out.take();
+	}
+
 	/// Pads the current LSB-first byte with zero bits if not already byte-aligned.
 	public void alignLSB() {
 		if (self.bitCount > 0) {
