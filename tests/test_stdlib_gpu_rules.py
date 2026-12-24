@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from gpu_debug_layer import without_layer
-from gpu_rule_calls import CALLS_EXPECTED, CALLS_SRC, STRIDE_EXPECTED
+from gpu_rule_calls import CALLS_EXPECTED, CALLS_SRC, STARTS_EXPECTED, STRIDE_EXPECTED
 from gpu_rule_scenes import HLSL, MSL, RULES_SRC, SOFTWARE_MAIN
 from gpu_rule_values import VALUES_EXPECTED, VALUES_SRC
 from test_stdlib_gpu_faults import find_lavapipe
@@ -49,6 +49,7 @@ void main() {{
 		runRules(dev, other, k);
 		runCalls(dev, other, k);
 		runValues(dev, other, k);
+		startNumbers(Canvas(dev), k.numbered, k.shaded);
 	}} finally {{ other.close(); }} }} finally {{ dev.close(); }}
 }}
 """
@@ -72,6 +73,7 @@ void main() {
 		runCalls(dev, other, k);
 		runValues(dev, other, k);
 		strideOfNothing(Canvas(dev), k);
+		startNumbers(Canvas(dev), k.numbered, k.shaded);
 	} finally { other.close(); } } finally { dev.close(); }
 }
 """
@@ -82,6 +84,16 @@ ShaderModule dxil(string name, GpuShaderStage stage, Vector<ShaderBindingInfo>? 
 	Map<string, string> sources = {{{", ".join(f"{json.dumps(name)}: {json.dumps(source)}" for name, (_, source) in HLSL.items())}}};
 	string profile = stage == GpuShaderStage.Vertex ? "vs_5_0" : (stage == GpuShaderStage.Pixel ? "ps_5_0" : "cs_5_0");
 	return ShaderModule.fromEmbedded(ShaderFormat.Dxil, ShaderReflection(name, stage, x, y, z, bindings), compileHlsl(name, profile, sources[name] || ""));
+}}
+
+/// "numbered" as btrc compiles it: it adds the first vertex and the first instance, which are in b0 of space 1.
+ShaderModule withStart(string register) {{
+	string source = "cbuffer Start : register(" + register + ", space1) {{ uint firstVertex; uint firstInstance; }};" + {json.dumps(HLSL["numbered"][1].replace("uint corner", "id += firstVertex; copy += firstInstance; uint corner"))};
+	return ShaderModule.fromDxil("numbered", GpuShaderStage.Vertex, compileHlsl("numbered", "vs_5_1", source));
+}}
+
+void wrongStart(Canvas c, Kernels k) {{
+	wrong("the start in another register", () => startNumbers(c, withStart("b3"), k.shaded));
 }}
 
 /// Without a declaration, a compiled shader of model 5 tells the size of a block in rows of 16 bytes. A draw that leaves
@@ -115,6 +127,8 @@ void main() {{
 		runCalls(dev, other, k);
 		runValues(dev, other, k);
 		strideOfNothing(Canvas(dev), k);
+		startNumbers(Canvas(dev), withStart("b0"), k.shaded);
+		wrongStart(Canvas(dev), k);
 		leftConstants(Canvas(dev), k);
 	}} finally {{ other.close(); }} }} finally {{ dev.close(); }}
 	layer.finish();
@@ -267,12 +281,12 @@ EXPECTED = [
     *VALUES_EXPECTED,
 ]
 
-# Direct3D 12 doesn't tell a shader from which vertex and instance a draw starts, so such a draw is an error there
-# until btrc compiles the shaders and passes the numbers itself. It has no mipmaps of its own either.
+# Direct3D 12 doesn't tell a shader from which vertex and instance a draw starts, so such a draw is an error for a shader
+# that doesn't ask for the two numbers as the ones do that btrc compiles. It has no mipmaps of its own either.
 D3D12_MISSING = {"first numbers": "first numbers: InvalidArgumentError", "mipmaps": "mipmaps: InvalidArgumentError"}
 D3D12_EXPECTED = [
     D3D12_MISSING.get(line.partition(":")[0], line) for line in EXPECTED if not line.startswith((f"first numbers: {eight('000cc000')}", "mipmaps: 0"))
-] + [STRIDE_EXPECTED, "push constants of 16 bytes: InvalidArgumentError", f"part of a row of push constants: {eight('00600000')}"]
+] + [STRIDE_EXPECTED, STARTS_EXPECTED, "the start in another register: InvalidArgumentError", "push constants of 16 bytes: InvalidArgumentError", f"part of a row of push constants: {eight('00600000')}"]
 # Wine copies a texture's depth to a buffer, but leaves its stencil out. Direct3D 12 of Windows 11 copies both.
 WINE_EXPECTED = [line.replace("0000803e07", "0000803e00") for line in D3D12_EXPECTED]
 
@@ -306,7 +320,7 @@ class GpuRuleTests(unittest.TestCase):
         return device
 
     def test_software_device_keeps_the_rules(self):
-        self.check(run_gpu_app("RulesSoftware", PROGRAM + SOFTWARE_MAIN), [*EXPECTED, STRIDE_EXPECTED])
+        self.check(run_gpu_app("RulesSoftware", PROGRAM + SOFTWARE_MAIN), [*EXPECTED, STRIDE_EXPECTED, STARTS_EXPECTED])
 
     # E0136 today: a new device takes its number from a counter, which is a static that changes. The counter can be an
     # `Atomic` when a static may have one, which is E0103 today.
@@ -316,7 +330,7 @@ class GpuRuleTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "needs macOS")
     def test_metal_keeps_the_rules(self):
-        self.check(run_gpu_app("RulesMetal", "import Library.GPU.NativeDevice;\n" + PROGRAM + METAL_MAIN), EXPECTED)
+        self.check(run_gpu_app("RulesMetal", "import Library.GPU.NativeDevice;\n" + PROGRAM + METAL_MAIN), [*EXPECTED, STARTS_EXPECTED])
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a Vulkan driver")
     def test_vulkan_keeps_the_rules(self):
@@ -337,7 +351,7 @@ class GpuRuleTests(unittest.TestCase):
                     proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=300, env=env)
                     if "Vulkan found no GPU" in proc.stderr:
                         self.skipTest(proc.stderr.strip())
-                    device = self.check(proc.stdout.splitlines(), [*EXPECTED, STRIDE_EXPECTED], proc.stderr)
+                    device = self.check(proc.stdout.splitlines(), [*EXPECTED, STRIDE_EXPECTED, STARTS_EXPECTED], proc.stderr)
                     self.assertEqual((proc.stderr, proc.returncode), ("", 0))
                     self.assertEqual("llvmpipe" in device, driver is not None, "another driver ran than the one asked for")
 

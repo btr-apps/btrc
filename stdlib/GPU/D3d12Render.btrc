@@ -88,6 +88,10 @@ class D3d12Encoder {
 	bool rebind = false;
 	// Whether a command changed the pipeline or a binding since the last draw or dispatch.
 	bool touched = false;
+	// The first vertex and the first instance that the root constants have, if they were set for the bound layout.
+	bool startKnown = false;
+	u32 startVertex = 0;
+	u32 startInstance = 0;
 	u64 firstReads = 0;
 	u64 pixelReads = 0;
 	ID3D12DescriptorHeapArray shaderHeaps;
@@ -236,10 +240,12 @@ class D3d12Encoder {
 				self.setIndexBuffer(cl, bufferId, offset, index32);
 			case GpuCommand.Draw(vertexCount, instanceCount, firstVertex, firstInstance):
 				self.prepareDraw(slot, cl);
+				self.setStart(cl, u32(firstVertex), u32(firstInstance));
 				D3D12CmdList_drawInstanced(cl, u32(vertexCount), u32(instanceCount), u32(firstVertex), u32(firstInstance));
 				self.counts.draws += 1;
 			case GpuCommand.DrawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance):
 				self.prepareDraw(slot, cl);
+				self.setStart(cl, u32(baseVertex), u32(firstInstance));
 				D3D12CmdList_drawIndexedInstanced(cl, u32(indexCount), u32(instanceCount), u32(firstIndex), baseVertex, u32(firstInstance));
 				self.counts.draws += 1;
 			case GpuCommand.BeginComputePass:
@@ -564,6 +570,19 @@ class D3d12Encoder {
 		}
 	}
 
+	/// Tells a shader that asks for it where the draw starts.
+	@inline private void setStart(ID3D12GraphicsCommandList cl, u32 vertex, u32 instance) {
+		D3d12Layout? layout = self.boundLayout;
+		if (layout == null || !layout.first.readsStart || (self.startKnown && vertex == self.startVertex && instance == self.startInstance)) {
+			return;
+		}
+		D3D12CmdList_setGraphicsRootConstant(cl, layout.first.startRoot, vertex, 0);
+		D3D12CmdList_setGraphicsRootConstant(cl, layout.first.startRoot, instance, 1);
+		self.startKnown = true;
+		self.startVertex = vertex;
+		self.startInstance = instance;
+	}
+
 	/// Sets the heaps that every table is in.
 	private void setHeaps(ID3D12GraphicsCommandList cl) {
 		self.shaderHeaps.set(0, self.views.heap);
@@ -601,6 +620,7 @@ class D3d12Encoder {
 			} else {
 				D3D12CmdList_setGraphicsRootSig(cl, layout.signature);
 			}
+			self.startKnown = false;
 		}
 		self.bindStage(slot, cl, layout.compute, self.first, layout.first);
 		self.bindStage(slot, cl, layout.compute, self.pixel, layout.pixel);
