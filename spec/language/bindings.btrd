@@ -53,6 +53,10 @@ ExternParam externParam<T>(String cType, Type<T> type, @declares Variable<T> nam
 @extern @irreducible("@abiPtr(cType) type name")
 ExternParam externPtrParam<T : struct>(String cType, Type<T> type, @declares Variable<T> name);
 
+/// One pointer for a parameter that is a transparent union of pointers in C, such as glibc's `__SOCKADDR_ARG`.
+@extern @irreducible("@abiUnion(cType) type name")
+ExternParam externUnionParam<T>(String cType, Type<T> type, @declares Variable<T> name);
+
 /// One `T *` out-parameter converting a C struct result back into a btrc value struct.
 @extern @irreducible("@abiOutStruct(cType) type name")
 ExternParam externOutStructParam<T : struct>(String cType, Type<Address<T>> type,
@@ -435,6 +439,7 @@ ExternRecordField externRecordField<S : struct, T>(String cField, String cFieldT
 	wasmBridge = "@externWasm(\"{owner}\", \"{symbol}\") {raw_result} {raw_name}({raw_params});",
 	wasmHelperBridge = "@externWasm(\"env\", \"{symbol}\") {raw_result} {raw_name}({raw_params});",
 	abiParam = "@abi(\"{c_type}\") {raw_type} {name}",
+	abiUnionParam = "@abiUnion(\"{c_type}\") {raw_type} {name}",
 	abiPtrParam = "@abiPtr(\"{c_type}\") {raw_type} {name}",
 	abiOutStructParam = "@abiOutStruct(\"{c_type}\") {raw_type} {name}",
 	abiInoutParam = "@abiInout(\"{c_type}\") {raw_type} {name}",

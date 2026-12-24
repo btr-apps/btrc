@@ -80,6 +80,7 @@ def _emit_extern(surf: Surface, conv: Convention, fn: BoundFunc, unit: RawUnit) 
     for _, item, c_type, len_btrc, is_inout in ordered:
         if isinstance(item, BoundParam):
             tpl = (surf.part("module", "abiPtrParam") if item.check == "const_ptr"
+                   else surf.part("module", "abiUnionParam") if item.check == "in_union"
                    else surf.part("module", "abiOutStructParam") if item.check == "out_valrec"
                    else surf.part("module", "abiInoutParam") if item.role in ("inout_scalar", "out_scalar") else ap)
             raw_params.append(tpl.format(c_type=chk_abi(item.c_type), raw_type=item.raw_type, name=item.name))

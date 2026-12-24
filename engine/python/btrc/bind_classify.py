@@ -276,13 +276,13 @@ class Classifier:
                 is_null = (False if po == "nonnull" else True if po in ("nullable", "nullable_consumed")
                            else (ref.nullable if ref.nullable is not None
                                  else bool(p.optional or (h.nullable and not ref.in_nonnull_region))))
-                # C has no cast to a union, and a transparent one takes a `void *` for any of its pointers.
-                in_union = ref.pointers == 0 and br.is_ptr_union_val(ref.base, ref.c_tag, self.unit)
-                c_abi = (h.c_type if fn.kind == "objc_msg" else h.raw_type if fn.kind in ("jvm_fn", "idl_fn")
-                         else h.abi_type or (self.surf.part("cb", "cVoidPtr") if in_union else self._c_abi(ref)))
+                c_abi = (h.c_type if fn.kind == "objc_msg"
+                         else (h.raw_type if fn.kind in ("jvm_fn", "idl_fn") else (h.abi_type or self._c_abi(ref))))
+                in_union = (fn.kind == "c_fn" and not h.abi_type and ref.pointers == 0
+                            and br.is_ptr_union_val(ref.base, ref.c_tag, self.unit))
                 params.append(BoundParam(pname, "handle", self._opt(h.name, is_null), h.raw_type, c_abi, ref.raw,
                                          "manifest" if po else ("decl" if ref.ownership_attr else "convention"),
-                                         is_null, own, h.name, orig_idx=i))
+                                         is_null, own, h.name, check="in_union" if in_union else "", orig_idx=i))
                 continue
             if (not po and not ref.sal_dir and p.name.lower() in self._out_names
                     and (bp := self._classify_out(pname, ref, "convention", i, p, sym_key, nxt))):

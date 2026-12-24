@@ -79,6 +79,12 @@ irreducible externParam;
 	objcAbi = "const {cType} *", pre = "", post = "")
 irreducible externPtrParam;
 
+// C has no cast to a union, and gcc refuses to convert an argument to one in a pedantic build.
+@emit("{type} {name}", name = "{name}", arg = "(({cType}){{ (void *)(uintptr_t){name} }})", abi = "{cType}",
+	objcArg = "(({cType}){{ (void *)(uintptr_t){name} }})", objcAbi = "{cType}", pre = "", post = "")
+@include("stdint.h")
+irreducible externUnionParam;
+
 @emit("{T} *{name}", name = "{name}", arg = "&btrc__out__{name}", abi = "{cType} *",
 	objcArg = "&btrc__out__{name}", objcAbi = "{cType} *",
 	pre = "{cType} btrc__out__{name} = {{ 0 }};",
