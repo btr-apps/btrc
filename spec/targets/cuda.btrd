@@ -10,7 +10,7 @@
 @binary("->", precedence = 1, family = "member")
 @binary("?", ":", right, precedence = 13, family = "conditional")
 @unary(cast, precedence = 2)
-@file("// {module}, written by btrc for CUDA. Don't edit.\n\n#include <stdint.h>\n#include <math.h>\n{includes:\n}\n\n{layouts:\n\n}\n\n{declarations:\n}\n\n{helpers:\n\n}\n\n{definitions:\n\n}\n",
+@file("// {module}, written by btrc for CUDA. Don't edit.\n\n#include <stdint.h>\n#include <math.h>\n{includes:\n}\n\n{types:\n}\n\n{layouts:\n\n}\n\n{declarations:\n}\n\n{helpers:\n\n}\n\n{definitions:\n\n}\n",
 	extension = "cu")
 @header("#include <{name}>")
 target cuda;
@@ -32,33 +32,111 @@ target cuda;
 
 // Aligned CUDA vector, matrix, and device buffer types.
 
-@emit("{name}", layouts = "struct {name} {{\n\t{T} lane[2];\n}};") type Vec2;
-@when(T, f32, i32, u32)
-@emit("{name}", layouts = "struct __align__(16) {name} {{\n\t{T} lane[4];\n}};") type Vec3;
-@emit("{name}", layouts = "struct {name} {{\n\t{T} lane[4];\n}};") type Vec3;
-@when(T, f32, i32, u32)
-@emit("{name}", layouts = "struct __align__(16) {name} {{\n\t{T} lane[4];\n}};") type Vec4;
-@emit("{name}", layouts = "struct {name} {{\n\t{T} lane[4];\n}};") type Vec4;
-@emit("{name}", layouts = "struct {name} {{\n\t{Vec3<T>} col[3];\n}};") type Mat3;
-@emit("{name}", layouts = "struct {name} {{\n\t{Vec4<T>} col[4];\n}};") type Mat4;
+@when(T, i8, u8) @emit("{name}", layouts = "struct __align__(2) {name} {{\n\t{T} lane[2];\n}};", eq = "btrc_qeq_{name}",
+	helpers = "static __device__ inline bool btrc_qeq_{name}({name} a, {name} b) {{\n\treturn a.lane[0] == b.lane[0] && a.lane[1] == b.lane[1];\n}}") type Vec2;
+@when(T, i16, u16, f16, bf16) @emit("{name}", layouts = "struct __align__(4) {name} {{\n\t{T} lane[2];\n}};", eq = "btrc_qeq_{name}",
+	helpers = "static __device__ inline bool btrc_qeq_{name}({name} a, {name} b) {{\n\treturn a.lane[0] == b.lane[0] && a.lane[1] == b.lane[1];\n}}") type Vec2;
+@when(T, i32, u32, f32) @emit("{name}", layouts = "struct __align__(8) {name} {{\n\t{T} lane[2];\n}};", eq = "btrc_qeq_{name}",
+	helpers = "static __device__ inline bool btrc_qeq_{name}({name} a, {name} b) {{\n\treturn a.lane[0] == b.lane[0] && a.lane[1] == b.lane[1];\n}}") type Vec2;
+@when(T, i64, u64, f64) @emit("{name}", layouts = "struct __align__(16) {name} {{\n\t{T} lane[2];\n}};", eq = "btrc_qeq_{name}",
+	helpers = "static __device__ inline bool btrc_qeq_{name}({name} a, {name} b) {{\n\treturn a.lane[0] == b.lane[0] && a.lane[1] == b.lane[1];\n}}") type Vec2;
+@emit("{name}", layouts = "struct {name} {{\n\t{T} lane[2];\n}};", eq = "btrc_qeq_{name}",
+	helpers = "static __device__ inline bool btrc_qeq_{name}({name} a, {name} b) {{\n\treturn a.lane[0] == b.lane[0] && a.lane[1] == b.lane[1];\n}}") type Vec2;
+@when(T, i8, u8) @emit("{name}", layouts = "struct __align__(4) {name} {{\n\t{T} lane[4];\n}};", eq = "btrc_qeq_{name}",
+	helpers = "static __device__ inline bool btrc_qeq_{name}({name} a, {name} b) {{\n\treturn a.lane[0] == b.lane[0] && a.lane[1] == b.lane[1] && a.lane[2] == b.lane[2];\n}}") type Vec3;
+@when(T, i16, u16, f16, bf16) @emit("{name}", layouts = "struct __align__(8) {name} {{\n\t{T} lane[4];\n}};", eq = "btrc_qeq_{name}",
+	helpers = "static __device__ inline bool btrc_qeq_{name}({name} a, {name} b) {{\n\treturn a.lane[0] == b.lane[0] && a.lane[1] == b.lane[1] && a.lane[2] == b.lane[2];\n}}") type Vec3;
+@when(T, i32, u32, f32) @emit("{name}", layouts = "struct __align__(16) {name} {{\n\t{T} lane[4];\n}};", eq = "btrc_qeq_{name}",
+	helpers = "static __device__ inline bool btrc_qeq_{name}({name} a, {name} b) {{\n\treturn a.lane[0] == b.lane[0] && a.lane[1] == b.lane[1] && a.lane[2] == b.lane[2];\n}}") type Vec3;
+@when(T, i64, u64, f64) @emit("{name}", layouts = "struct __align__(32) {name} {{\n\t{T} lane[4];\n}};", eq = "btrc_qeq_{name}",
+	helpers = "static __device__ inline bool btrc_qeq_{name}({name} a, {name} b) {{\n\treturn a.lane[0] == b.lane[0] && a.lane[1] == b.lane[1] && a.lane[2] == b.lane[2];\n}}") type Vec3;
+@emit("{name}", layouts = "struct {name} {{\n\t{T} lane[4];\n}};", eq = "btrc_qeq_{name}",
+	helpers = "static __device__ inline bool btrc_qeq_{name}({name} a, {name} b) {{\n\treturn a.lane[0] == b.lane[0] && a.lane[1] == b.lane[1] && a.lane[2] == b.lane[2];\n}}") type Vec3;
+@when(T, i8, u8) @emit("{name}", layouts = "struct __align__(4) {name} {{\n\t{T} lane[4];\n}};", eq = "btrc_qeq_{name}",
+	helpers = "static __device__ inline bool btrc_qeq_{name}({name} a, {name} b) {{\n\treturn a.lane[0] == b.lane[0] && a.lane[1] == b.lane[1] && a.lane[2] == b.lane[2] && a.lane[3] == b.lane[3];\n}}") type Vec4;
+@when(T, i16, u16, f16, bf16) @emit("{name}", layouts = "struct __align__(8) {name} {{\n\t{T} lane[4];\n}};", eq = "btrc_qeq_{name}",
+	helpers = "static __device__ inline bool btrc_qeq_{name}({name} a, {name} b) {{\n\treturn a.lane[0] == b.lane[0] && a.lane[1] == b.lane[1] && a.lane[2] == b.lane[2] && a.lane[3] == b.lane[3];\n}}") type Vec4;
+@when(T, i32, u32, f32) @emit("{name}", layouts = "struct __align__(16) {name} {{\n\t{T} lane[4];\n}};", eq = "btrc_qeq_{name}",
+	helpers = "static __device__ inline bool btrc_qeq_{name}({name} a, {name} b) {{\n\treturn a.lane[0] == b.lane[0] && a.lane[1] == b.lane[1] && a.lane[2] == b.lane[2] && a.lane[3] == b.lane[3];\n}}") type Vec4;
+@when(T, i64, u64, f64) @emit("{name}", layouts = "struct __align__(32) {name} {{\n\t{T} lane[4];\n}};", eq = "btrc_qeq_{name}",
+	helpers = "static __device__ inline bool btrc_qeq_{name}({name} a, {name} b) {{\n\treturn a.lane[0] == b.lane[0] && a.lane[1] == b.lane[1] && a.lane[2] == b.lane[2] && a.lane[3] == b.lane[3];\n}}") type Vec4;
+@emit("{name}", layouts = "struct {name} {{\n\t{T} lane[4];\n}};", eq = "btrc_qeq_{name}",
+	helpers = "static __device__ inline bool btrc_qeq_{name}({name} a, {name} b) {{\n\treturn a.lane[0] == b.lane[0] && a.lane[1] == b.lane[1] && a.lane[2] == b.lane[2] && a.lane[3] == b.lane[3];\n}}") type Vec4;
+@emit("{name}", layouts = "struct {name} {{\n\t{Vec3<T>} col[3];\n}};", eq = "btrc_qeq_{name}",
+	helpers = "static __device__ inline bool btrc_qeq_{name}({name} a, {name} b) {{\n\treturn {Vec3<T>.eq}(a.col[0], b.col[0]) && {Vec3<T>.eq}(a.col[1], b.col[1]) && {Vec3<T>.eq}(a.col[2], b.col[2]);\n}}") type Mat3;
+@emit("{name}", layouts = "struct {name} {{\n\t{Vec4<T>} col[4];\n}};", eq = "btrc_qeq_{name}",
+	helpers = "static __device__ inline bool btrc_qeq_{name}({name} a, {name} b) {{\n\treturn {Vec4<T>.eq}(a.col[0], b.col[0]) && {Vec4<T>.eq}(a.col[1], b.col[1]) && {Vec4<T>.eq}(a.col[2], b.col[2]) && {Vec4<T>.eq}(a.col[3], b.col[3]);\n}}") type Mat4;
 @emit("const {T}*") type ReadBuffer;
 @emit("{T}*") type ReadWriteBuffer;
+@emit("{T}*") type WriteBuffer;
 
 // Compute entry point (`gpuVertex` and `gpuPixel` intentionally omitted).
 
 @emit("const {E}* {name}") irreducible gpuReadBufferParam;
 @emit("{E}* {name}") irreducible gpuRwBufferParam;
+@emit("{E}* {name}") irreducible gpuWriteBufferParam;
 @emit("{T} {name}") irreducible gpuValueParam;
 
-@emit("static __device__ inline {result} {name}({parameters:, }) {{\n\t{body:\n}\n}}",
-	declarations = "static __device__ inline {result} {name}({parameters:, });",
-	inlineDeclarations = "static __device__ inline {result} {name}({parameters:, });",
-	inlineHelpers = "static __device__ inline {result} {name}({parameters:, }) {{\n\t{body:\n}\n}}")
+@when(T, vector, matrix, struct) @emit("{type} {name};", start = "(*made).{name} = {value};", eq = "&& {T.eq}(a__.{name}, b__.{name})") irreducible field;
+@emit("{type} {name};", start = "(*made).{name} = {value};", eq = "&& (a__.{name} == b__.{name})") irreducible field;
+@when(T, vector, matrix, struct) @emit("{type} {name};", start = "", eq = "&& {T.eq}(a__.{name}, b__.{name})") irreducible uninitializedField;
+@emit("{type} {name};", start = "", eq = "&& (a__.{name} == b__.{name})") irreducible uninitializedField;
+
+@emit("",
+	types = "struct {name};",
+	layouts = "struct __align__({align}) {name} {{\n\t{members:\n}\n}};",
+	declarations = "{members.staticDecls:\n}",
+	helpers = "static __device__ inline void {name}_qstart({name} *made) {{\n\t(void)made;\n\t{members.start:\n}\n}}\nstatic __device__ inline bool {name}_qeq({name} a__, {name} b__) {{\n\t(void)a__;\n\t(void)b__;\n\treturn true {members.eq: };\n}}",
+	type = "{name}", start = "{name}_qstart", eq = "{name}_qeq", constInit = "{name}{{ {args:, } }}")
+irreducible structDeclaration;
+
+@emit("{type} {name}",
+	defaults = "static __device__ inline {type} {owner}_qdefault_q{index}() {{\n\treturn {value};\n}}",
+	defaultDeclarations = "static __device__ inline {type} {owner}_qdefault_q{index}();")
+irreducible defaultParameter;
+
+@emit("static __device__ inline {O} {name}({parameters:, }) {{\n\t{O} made_q = {{}};\n\t{O} *{self} = &made_q;\n\t{initStart}\n\t{body:\n}\n\treturn made_q;\n}}{parameters.defaults+:\n\n}",
+	initStart = "{O.start}({self});",
+	declarations = "static __device__ inline {O} {name}({parameters:, });{parameters.defaultDeclarations+:\n}",
+	inlineDeclarations = "static __device__ inline {O} {name}({parameters:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static __device__ inline {O} {name}({parameters:, }) {{\n\t{O} made_q = {{}};\n\t{O} *{self} = &made_q;\n\t{initStart}\n\t{body:\n}\n\treturn made_q;\n}}{parameters.defaults+:\n\n}")
+irreducible structConstructor;
+
+@mutating
+@emit("static __device__ inline {result} {name}({O} *{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	declarations = "static __device__ inline {result} {name}({O} *{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineDeclarations = "static __device__ inline {result} {name}({O} *{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static __device__ inline {result} {name}({O} *{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
+irreducible method;
+
+@emit("static __device__ inline {result} {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	declarations = "static __device__ inline {result} {name}({O} {self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineDeclarations = "static __device__ inline {result} {name}({O} {self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static __device__ inline {result} {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
+irreducible method;
+
+@mutating
+@emit("static __device__ inline {result} {name}({O} *{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	declarations = "static __device__ inline {result} {name}({O} *{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineDeclarations = "static __device__ inline {result} {name}({O} *{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static __device__ inline {result} {name}({O} *{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
+irreducible genericMethod;
+
+@emit("static __device__ inline {result} {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	declarations = "static __device__ inline {result} {name}({O} {self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineDeclarations = "static __device__ inline {result} {name}({O} {self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static __device__ inline {result} {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
+irreducible genericMethod;
+
+@emit("static __device__ inline {result} {name}({parameters:, }) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	declarations = "static __device__ inline {result} {name}({parameters:, });{parameters.defaultDeclarations+:\n}",
+	inlineDeclarations = "static __device__ inline {result} {name}({parameters:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static __device__ inline {result} {name}({parameters:, }) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
 irreducible function;
-@emit("static __device__ inline {result} {name}({parameters:, }) {{\n\t{body:\n}\n}}",
-	declarations = "static __device__ inline {result} {name}({parameters:, });",
-	inlineDeclarations = "static __device__ inline {result} {name}({parameters:, });",
-	inlineHelpers = "static __device__ inline {result} {name}({parameters:, }) {{\n\t{body:\n}\n}}")
+@emit("static __device__ inline {result} {name}({parameters:, }) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	declarations = "static __device__ inline {result} {name}({parameters:, });{parameters.defaultDeclarations+:\n}",
+	inlineDeclarations = "static __device__ inline {result} {name}({parameters:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static __device__ inline {result} {name}({parameters:, }) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
 irreducible staticMethod;
 
 @emit("extern \"C\" __global__ void {name}({parameters:, }) {{\n\t{body:\n}\n}}")
@@ -166,3 +244,5 @@ irreducible lane4;
 @emit("{Vec3<u32>}{{ {{ threadIdx.x, threadIdx.y, threadIdx.z, 0U }} }}") irreducible gpuLocalId;
 @emit("{Vec3<u32>}{{ {{ blockIdx.x, blockIdx.y, blockIdx.z, 0U }} }}") irreducible gpuWorkgroupId;
 @emit("__syncthreads()") irreducible workgroupBarrier;
+@emit("((int64_t)sizeof({T}))") irreducible sizeOf;
+@emit("((int64_t)alignof({T}))") irreducible alignOf;

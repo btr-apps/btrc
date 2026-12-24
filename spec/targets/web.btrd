@@ -16,7 +16,7 @@ target web;
 helper threadState;
 
 @emit("btrc__thread_start__",
-	helpers = "static inline {helper.threadState} *btrc__thread_start__(void *entry__, void (*invoke__)(void *)) {{\n\t{helper.threadState} *th__ = {helper.alloc}(sizeof({helper.threadState}), btrc__thread____class__);\n\tvoid *saved_err__ = {helper.error};\n\tvoid (*saved_rep__)(void *) = (*btrc__report_slot__());\n\t{helper.error} = NULL;\n\t(*btrc__report_slot__()) = NULL;\n\tvoid *kept__ = {helper.retain}(entry__);\n\tinvoke__(kept__);\n\tth__->err__ = {helper.error};\n\t{helper.error} = NULL;\n\t(*btrc__report_slot__()) = NULL;\n\t{helper.release}(kept__);\n\tif ({helper.error} != NULL) {{\n\t\t{helper.release}({helper.error});\n\t}}\n\t{helper.error} = saved_err__;\n\t(*btrc__report_slot__()) = saved_rep__;\n\treturn th__;\n}}")
+	helpers = "static inline {helper.threadState} *btrc__thread_start__(void *entry__, void (*invoke__)(void *)) {{\n\t{helper.threadState} *th__ = {helper.alloc}(sizeof({helper.threadState}), _Alignof({helper.threadState}), btrc__thread____class__);\n\tvoid *saved_err__ = {helper.error};\n\tvoid (*saved_rep__)(void *) = (*btrc__report_slot__());\n\t{helper.error} = NULL;\n\t(*btrc__report_slot__()) = NULL;\n\tvoid *kept__ = {helper.retain}(entry__);\n\tinvoke__(kept__);\n\tth__->err__ = {helper.error};\n\t{helper.error} = NULL;\n\t(*btrc__report_slot__()) = NULL;\n\t{helper.release}(kept__);\n\tif ({helper.error} != NULL) {{\n\t\t{helper.release}({helper.error});\n\t}}\n\t{helper.error} = saved_err__;\n\t(*btrc__report_slot__()) = saved_rep__;\n\treturn th__;\n}}")
 @include("stddef.h")
 helper threadStart;
 

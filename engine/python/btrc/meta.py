@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from .reader import COMMENTS, Annotation, Bare, Declaration, LanguageError, read
+from .reader import COMMENTS, Annotation, Bare, Declaration, Feature, LanguageError, read
 
 META = Path(__file__).resolve().parents[3] / "spec" / "schema.btrd"
 ANY = "any"
@@ -391,3 +391,98 @@ def declare_extra(language, declaration: Declaration) -> bool:
         language.conventions_raw.append(declaration)
         return True
     return False
+
+
+def parse_derives(anns: list, where: str) -> tuple[tuple[tuple[str, ...], str, int], ...]:
+    """Parses `@derives(cat..., [minFields = N], [grant = G])` into `(req_cats, grant_cat, min_fields)`."""
+    out: list[tuple[tuple[str, ...], str, int]] = []
+    for a in anns:
+        mf = a.number("minFields") or 0
+        grant = a.named.get("grant")
+        if len(a.words()) != len(a.values) or mf < 0 or (grant is not None and not isinstance(grant, Bare)):
+            raise LanguageError(f"{where}: @derives takes category names, non-negative `minFields`, and `grant`")
+        if grant is not None:
+            out.append((tuple(str(v) for v in a.values), str(grant), mf))
+        else:
+            for v in a.values:
+                out.append(((str(v),), str(v), mf))
+    return tuple(out)
+
+
+def read_type_meta(declaration: Declaration, made, where: str) -> None:
+    """Reads `@layout(size, align)` and `@derives(...)` on a built-in or generic `type`."""
+    if lay := declaration.all("layout"):
+        vals = lay[0].values
+        if (len(lay) > 1 or any(type(v) is not int or v <= 0 for v in vals) or (vals[1] & (vals[1] - 1))
+                or (made.generics and (len(made.generics) != 1 or made.variadic is not None))):
+            raise LanguageError(f"{where}: @layout takes a positive size and power-of-two alignment")
+        made.layout = (vals[0], vals[1])
+    if der := declaration.all("derives"):
+        if not made.generics:
+            raise LanguageError(f"{where}: @derives on a type goes on a generic type")
+        made.derives = parse_derives(der, where)
+
+
+def read_feature_meta(feature: Feature, where: str) -> None:
+    """Validates and stores `@derives`, `@align`, and `@mutating` metadata on a `Feature`."""
+    if der := [a for a in feature.annotations if a.name == "derives"]:
+        if "TypeName" not in feature.declares:
+            raise LanguageError(f"{where}: @derives goes on a feature that declares a type")
+        feature.derives = parse_derives(der, where)
+    wraps = any(p.kind == feature.kind for p in feature.parameters)
+    if feature.annotation("align") is not None:
+        if not wraps or [p.takes for p in feature.parameters].count("Number") != 1:
+            raise LanguageError(f"{where}: @align wraps a declaration with one `Number` parameter")
+        feature.align_wrap = True
+    if feature.annotation("mutating") is not None:
+        if not wraps:
+            raise LanguageError(f"{where}: @mutating goes on a feature that wraps a member")
+        feature.mutating_wrap = True
+
+
+def register_categories(language, declared: list, op_cats: set[str], var_cats: set[str]) -> None:
+    """Populates `language.categories`, `language.counted`, and `language.heap_categories`."""
+    der = {c for t in language.generic.values() for reqs, gr, _ in t.derives for c in (*reqs, gr)}
+    for f in language.features:
+        for a in f.annotations:
+            if a.name == "derives":
+                der.update(str(v) for v in (*a.values, a.named.get("grant")) if isinstance(v, Bare))
+    language.categories |= {c for _, c in declared if c is not None} | op_cats | var_cats | der
+    language.counted = ({c for f, c in declared if f.annotation("referenceCounted")} | op_cats
+                        | {c for t in language.generic.values() if t.counted or t.heap for c in t.categories})
+    non_heap = ({c for t in language.types.values() if not t.heap for c in t.categories}
+                | {c for f, c in declared if not (rc := f.annotation("referenceCounted")) or rc.values})
+    heap = ({c for f, c in declared if (rc := f.annotation("referenceCounted")) and not rc.values}
+            | {c for t in language.generic.values() if t.heap for c in t.categories})
+    language.heap_categories = frozenset(heap - non_heap - {None})
+
+
+def resolve_derived(types, found, parts_fn, visiting: set[str] | None = None) -> None:
+    """Adds transitively satisfied `@derives` categories onto a `UserType` or generic `Type`."""
+    vis = set() if visiting is None else visiting
+    if found.name in vis:
+        return
+    vis.add(found.name)
+    custom_ops: set[str] = set()
+    if found.shape is not None and found.instance_of is None:
+        feat = types.language.by_name.get(found.feature)
+        derives = feat.derives if feat else ()
+        parts = parts_fn(found)
+        custom_ops = {cat for op, cat in types.language.operator_categories.items() if op in found.functions}
+    elif found.instance_of is not None and (gen := types.generic.get(found.instance_of)):
+        derives = gen.derives
+        parts = [e for a in found.arguments.values() for e in (a if isinstance(a, tuple) else (a,))]
+    else:
+        return
+
+    def has_cat(p: str, c: str, seen: set[str]) -> bool:
+        if p in seen or (t := types.get(p)) is None:
+            return False
+        if c not in t.categories and (t.shape is not None or t.instance_of is not None):
+            resolve_derived(types, t, parts_fn, seen)
+        return c in t.categories
+
+    blocked = {reqs for reqs, gr, _ in derives if gr in custom_ops}
+    for reqs, gr, mf in derives:
+        if reqs not in blocked and len(parts) >= mf and all(all(has_cat(p, r, set(vis)) for r in reqs) for p in parts):
+            found.categories |= {gr}

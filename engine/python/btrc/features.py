@@ -6,6 +6,7 @@ once every kind and type is known. Splitting this out keeps both files small.
 
 from __future__ import annotations
 
+from .meta import read_feature_meta
 from .reader import (GROUP, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, Bare, Feature, LanguageError, parse_pattern,
                      part_literals, part_parameters, qualify_type)
 
@@ -373,6 +374,7 @@ def resolve(language, feature: Feature, split, a) -> None:
         feature.components = tuple(texts)
     elif comp_params:
         raise LanguageError(f"{where}: @components on a parameter goes on a @components feature")
+    read_feature_meta(feature, where)
     # Qualify @prelude type names in the signature so they always refer to the prelude's own types.
     if feature.kind == VALUE:
         feature.result = language.qualify(feature.result)
@@ -385,3 +387,18 @@ def resolve(language, feature: Feature, split, a) -> None:
                 parameter.kind = qualify_type(frozenset(str(v) for v in pf.values), parameter.kind)
         if parameter.of is not None:
             parameter.of = language.qualify(parameter.of)
+
+
+def collect_variant_categories(features: list[Feature]) -> set[str]:
+    """Validates and returns category names referenced by `@variant(category=..., zeroCategory=...)`."""
+    found: set[str] = set()
+    for f in features:
+        for p in f.parameters:
+            if p.has("variant"):
+                for key in ("category", "zeroCategory"):
+                    if key in p.annotation("variant").named:
+                        cat = p.annotation("variant").named[key]
+                        if not isinstance(cat, Bare):
+                            raise LanguageError(f"{f.where}: '{f.name}': @variant `{key}` is a category name")
+                        found.add(str(cat))
+    return found

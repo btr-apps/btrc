@@ -18,7 +18,7 @@ expressions that have none by themselves.
 
 from __future__ import annotations
 
-from . import closures, effects, lowering
+from . import closures, effects, layout, lowering
 from .flow_analysis import Flow, ends, variable
 from .inference import Core, Wider
 from .lexer import unescape
@@ -441,9 +441,10 @@ class Checker(Flow):
         if sides:
             self.join(core.values[feature.order[feature.condition]], sides)
         for place, kept in feature.assigns:  # a variable that gets a new value
-            local = core.values[place] if isinstance(core.values[place], Local) else variable(core.values[place])
+            direct = core.values[place] if isinstance(core.values[place], Local) else variable(core.values[place])
+            local = direct or layout.root_value_local(types, core.values[place])
             if local is not None:
-                self.store(local, None if kept is None else core.values[kept])
+                self.store(local, None if kept is None or direct is None else core.values[kept])
         return core
 
     def expand_deferred(self, core: Core) -> None:

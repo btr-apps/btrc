@@ -6,6 +6,7 @@ declaration bindings, and @assignTarget redirections on an object's type.
 
 from __future__ import annotations
 
+from . import layout
 from .inference import Core, Inference
 from .loader import TYPE, a, split
 from .parser import LEAF, MANY, NODE
@@ -17,25 +18,8 @@ class Members(Inference):
     """The part of the type checker that resolves member accesses, names, arguments, operators and setters."""
 
     def assignable(self, feature: Feature, target: Core) -> None:
-        """What a feature assigns to must be an @lvalue expression: a variable, field, property
-        or indexed element. A parameter that refers to an object can't be assigned, because the
-        caller owns that reference and releases it."""
-        if target.feature.annotation("lvalue") is None:
-            raise CheckError(target.word, "E0108", f"'{feature.label}' needs an expression that can be assigned to")
-        if target.feature.components:
-            fp = next(p for p in target.feature.parameters if p.takes == "Field" and p.has("memberOf"))
-            of = str(fp.annotation("memberOf").values[0])
-            base = target.values[next(i for i, p in enumerate(target.feature.parameters) if p.name == of)]
-            if not isinstance(base, Core) or base.feature.name in self.language.setters:
-                raise CheckError(target.word, "E0108", f"'{feature.label}' needs an expression that can be assigned to")
-            self.assignable(feature, base)
-            return
-        for value in target.values:
-            if isinstance(value, Local) and value.immutable:
-                raise CheckError(target.word, "E0108", f"'{value.text}' is a constant, so it can't be assigned")
-            if isinstance(value, Local) and value.borrowed and self.types[value.type].reference_counted:
-                raise CheckError(target.word, "E0108", f"'{value.text}' borrows its object from the caller, so it "
-                                                       f"can't be assigned; copy it into a variable first")
+        """What a feature assigns to must be an assignable `@lvalue` expression."""
+        layout.check_assignable(self, feature, target)
 
     def name(self, core: Core, parameter: Parameter, value: Word, deferred: list) -> None:
         """Checks a type, the name of a type, a field, a category or a number that the program wrote
@@ -117,7 +101,7 @@ class Members(Inference):
                     raise err
             core.types.update(declaring.arguments)
         if field:
-            is_static = word.text in (declaring.shape.get("variants") or ())
+            is_static = word.text in (declaring.shape.get("variants") or ()) or word.text in declaring.static_fields
             want_static = other is not None and other.takes == "TypeName"
             if is_static != want_static:
                 raise CheckError(word, "E0101",
@@ -127,6 +111,8 @@ class Members(Inference):
             raise CheckError(word, "E0101", f"'{word.text}' is called on an object, not on '{type.word}' itself"
                              if member["object"] else f"'{word.text}' is called on '{type.word}' itself, not on an "
                                                       f"object")
+        if not field and not core.feature.callable:
+            layout.check_mutating_call(self, core, member, word)
         return member
 
     def arguments(self, core: Core, index: int, function: dict | None, value: list, deferred: list) -> None:
@@ -229,6 +215,11 @@ class Members(Inference):
             recv = recv.values[0]
         recv_type = self.types[recv.type]
         if setter.name not in self.language.setter_operators:
+            if not setter.accessor:
+                made = self.fitted(Core(setter, [left.values[0], *left.values[1:], given[1]], word), None)
+                if isinstance(made, CheckError):
+                    raise made
+                return self.commit(made) if commit else made
             prop_name = left.values[1]["name"].rpartition(".")[2]
             declaring, fn = self.table.member(recv_type, Word(prop_name, word.token, word.expansion),
                                               False, False, accessor=setter.accessor)
@@ -258,6 +249,8 @@ class Members(Inference):
         known, result = core.resolve(feature.result)
         core.type, core.pending = (result, None) if known else (None, result)
         core.category, core.deferred = None if known else self.category(core, result), deferred
+        if feature.setter_for is not None:
+            layout.check_mutating_call(self, core, fn, word)
         self.compatible(core, deferred)
         return self.commit(core) if commit else core
 
@@ -272,6 +265,11 @@ class Members(Inference):
                             if p.has("declares") and isinstance(core.values[i], Word)), core.word.expansion)
                 self.object = self.table.declare(Word(parameter.name, core.word.token, exp),
                                                  core.types[parameter.kind], True)
+                if not self.types[self.object.type].heap:
+                    if feature.annotation("constructor") is not None or self.table.own.get("mutating"):
+                        self.object.by_ref = True
+                    else:
+                        self.object.immutable = True
             elif self.object is None and self.owner is None:
                 raise CheckError(core.word, "E0101", f"'{feature.label}' is for a function that is called on an object")
             core.values[index] = self.object
@@ -306,7 +304,7 @@ class Members(Inference):
             made.immutable, made.weak = parameter.has("immutable"), feature.weak
             if feature.kind == self.language.top:
                 made.module = self.table.module
-            elif not self.in_body:
+            elif not self.in_body and feature.kind not in self.language.structural:
                 owner_fn = self.current_fn or self.table.own
                 for i, p in enumerate(feature.parameters) if feature.default_value else ():
                     if p.has("defaultValue"):

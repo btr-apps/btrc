@@ -5,33 +5,40 @@
 // exact literal range/precision checks work automatically via @range and @precision.
 
 /// 16-bit IEEE 754 binary16 floating-point number (5-bit exponent, 11-bit significand).
-@is(value, scalar, number, floating, gpuElement, gpuParam, gpuColor, IEquatable, IComparable) @range(-65504.0, 65504.0) @precision(11)
+@is(value, scalar, number, floating, plain, bitwise, structuralEq, gpuElement, gpuParam, gpuColor, IEquatable, IComparable)
+@range(-65504.0, 65504.0) @precision(11) @layout(2, 2)
 type f16;
 
 /// 16-bit brain floating-point number (8-bit exponent, 8-bit significand).
-@is(value, scalar, number, floating, gpuElement, gpuParam, IEquatable, IComparable) @range(-3.3895313892515355e38, 3.3895313892515355e38) @precision(8)
+@is(value, scalar, number, floating, plain, bitwise, structuralEq, gpuElement, gpuParam, IEquatable, IComparable)
+@range(-3.3895313892515355e38, 3.3895313892515355e38) @precision(8) @layout(2, 2)
 type bf16;
 
 // Generic SIMD lane vector and column-major matrix families.
 
 /// 2-lane SIMD vector of a numeric type `T`.
-@is(vector, value, gpuElement, gpuParam, IEquatable) @components(2)
+@is(vector, value, plain, bitwise, structuralEq, gpuElement, gpuParam, IEquatable) @derives(staticInit)
+@components(2) @layout(2, 2)
 type Vec2<T : number>;
 
 /// 3-lane SIMD vector of a numeric type `T`.
-@is(vector, value, gpuElement, gpuParam, IEquatable) @components(3)
+@is(vector, value, plain, bitwise, structuralEq, gpuElement, gpuParam, IEquatable) @derives(staticInit)
+@components(3) @layout(4, 4)
 type Vec3<T : number>;
 
 /// 4-lane SIMD vector of a numeric type `T`.
-@is(vector, value, gpuElement, gpuParam, IEquatable) @components(4)
+@is(vector, value, plain, bitwise, structuralEq, gpuElement, gpuParam, IEquatable) @derives(staticInit)
+@components(4) @layout(4, 4)
 type Vec4<T : number>;
 
 /// 3x3 column-major matrix of a floating-point type `T`.
-@is(matrix, value, gpuElement, gpuParam, IEquatable)
+@is(matrix, value, plain, bitwise, structuralEq, gpuElement, gpuParam, IEquatable) @derives(staticInit)
+@layout(12, 4)
 type Mat3<T : floating>;
 
 /// 4x4 column-major matrix of a floating-point type `T`.
-@is(matrix, value, gpuElement, gpuParam, IEquatable)
+@is(matrix, value, plain, bitwise, structuralEq, gpuElement, gpuParam, IEquatable) @derives(staticInit)
+@layout(16, 4)
 type Mat4<T : floating>;
 
 // Named lane-vector and matrix aliases (`f32x4`, `f16x4`, `i32x3`, `f32x4x4`, ...).
@@ -90,6 +97,10 @@ type ReadBuffer<T : gpuElement>;
 /// Read-write GPU storage buffer of host-shareable elements `T`.
 @is(gpuBuffer, rwBuffer, gpuParam)
 type ReadWriteBuffer<T : gpuElement>;
+
+/// Write-only GPU storage buffer of host-shareable elements `T`.
+@is(gpuBuffer, writeBuffer, gpuParam)
+type WriteBuffer<T : gpuElement>;
 
 // Vector and matrix constructors and scalar splats.
 
@@ -311,6 +322,17 @@ T rwBufferGetI<T : gpuElement, I : integer>(ReadWriteBuffer<T> buffer, I index) 
 	buffer[u32(index)]
 }
 
+@irreducible("buffer[index]", precedence = 15) @lvalue
+T writeBufferSlot<T : gpuElement>(WriteBuffer<T> buffer, u32 index);
+
+@reducible("buffer[index]", precedence = 15) @overload
+T writeBufferSlotI<T : gpuElement, I : integer>(WriteBuffer<T> buffer, I index) {
+	buffer[u32(index)]
+}
+
+@assignTarget(writeBufferSlot)
+void writeBufferSet<T : gpuElement>(WriteBuffer<T> buffer, u32 index, T value);
+
 // Checked `@dsp` (realtime SIMD audio) and `@gpu(compute, vertex, pixel)` entry points and intrinsics.
 
 /// Realtime DSP guarantee: no throws, heap/arena allocations, blocking, or GPU-only intrinsics.
@@ -331,6 +353,9 @@ GpuParameter gpuReadBufferParam<E : gpuElement>(Type<ReadBuffer<E>> type, @decla
 
 @irreducible("type name")
 GpuParameter gpuRwBufferParam<E : gpuElement>(Type<ReadWriteBuffer<E>> type, @declares Variable<ReadWriteBuffer<E>> name);
+
+@irreducible("type name")
+GpuParameter gpuWriteBufferParam<E : gpuElement>(Type<WriteBuffer<E>> type, @declares Variable<WriteBuffer<E>> name);
 
 @irreducible("type name")
 GpuParameter gpuValueParam<T : gpuElement>(Type<T> type, @declares Variable<T> name);

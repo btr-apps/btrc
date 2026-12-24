@@ -1,0 +1,246 @@
+//! ISO C11 companion templates for value `struct`s (POD and RC), `@align(N)` anonymous-union
+//! alignment, `@mut` by-reference receivers, static constants and fields, interface boxing
+//! wrappers, deterministic field-wise hashing, structural equality, and `@alignOf<T>()`.
+
+// Structural equality for value struct fields (`hash` is inherited uniformly from `c.btrd`).
+
+@when(T, struct)
+@emit("{type} {name};", eq = "&& {T.eq}(a__.{name}, b__.{name})")
+irreducible field;
+@when(T, vector, matrix)
+@emit("{type} {name};", eq = "&& {T.eq}(a__.{name}, b__.{name})")
+irreducible field;
+@when(T, f16)
+@emit("{type} {name};", eq = "&& ({helper.f16ToF32}(a__.{name}) == {helper.f16ToF32}(b__.{name}))")
+irreducible field;
+@when(T, bf16)
+@emit("{type} {name};", eq = "&& ({helper.bf16ToF32}(a__.{name}) == {helper.bf16ToF32}(b__.{name}))")
+irreducible field;
+@when(T, f32, f64, integer, discrete, bool)
+@emit("{type} {name};", eq = "&& (a__.{name} == b__.{name})")
+irreducible field;
+
+@when(T, struct)
+@emit("{type} {name};", eq = "&& {T.eq}(a__.{name}, b__.{name})")
+irreducible uninitializedField;
+@when(T, vector, matrix)
+@emit("{type} {name};", eq = "&& {T.eq}(a__.{name}, b__.{name})")
+irreducible uninitializedField;
+@when(T, f16)
+@emit("{type} {name};", eq = "&& ({helper.f16ToF32}(a__.{name}) == {helper.f16ToF32}(b__.{name}))")
+irreducible uninitializedField;
+@when(T, bf16)
+@emit("{type} {name};", eq = "&& ({helper.bf16ToF32}(a__.{name}) == {helper.bf16ToF32}(b__.{name}))")
+irreducible uninitializedField;
+@when(T, f32, f64, integer, discrete, bool)
+@emit("{type} {name};", eq = "&& (a__.{name} == b__.{name})")
+irreducible uninitializedField;
+
+// Value struct declarations (RC and POD). The anonymous `struct` member comes FIRST inside the
+// anonymous `union` so ISO C11 §6.7.9p19/p21 zero-initializes every field on `{ 0 }`, and
+// `struct {name}__box__` lives in `declarations` so `struct btrc__object__` is always complete.
+
+@when(T, referenceCounted)
+@emit("{members.statics:\n}\n\nvoid {name}__start__({name} *made) {{\n\t(void)made;\n\t{members.start:\n}\n}}\n\n{name} {name}__retain__({name} value) {{\n\t{name} *object = &value;\n\t(void)object;\n\t{members.keep:\n}\n\treturn value;\n}}\n\nvoid {name}__release__({name} value) {{\n\t{name} *object = &value;\n\t(void)object;\n\t{members.last:\n}\n}}\n\nvoid {name}__visit__({name} value, {helper.visitFn} cb__, void *ctx__) {{\n\t{name} *object = &value;\n\t(void)object;\n\t(void)cb__;\n\t(void)ctx__;\n\t{members.visit:\n}\n}}\n\n{name} {name}__store__({name} *target, {name} value) {{\n\t{name} old = *target;\n\t*target = value;\n\t{name}__release__(old);\n\treturn value;\n}}\n\nstatic void {name}__box__drop__(void *dropped) {{\n\t{name}__box__ *b__ = dropped;\n\t{name}__release__(b__->value__);\n}}\n\nstatic void {name}__box__visit__(void *visited__, {helper.visitFn} cb__, void *ctx__) {{\n\t{name}__box__ *b__ = visited__;\n\t{name}__visit__(b__->value__, cb__, ctx__);\n}}\n\nstatic const {helper.inherited} {name}__inherits__[] = {{\n\t{members.inherited:\n}\n\t{{ NULL, 0 }}\n}};\n\nconst {helper.slot} {name}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){name}__box__drop__ }},\n\t{{ .data = {name}__inherits__ }},\n\t{{ .function = {visit} }},\n\t{members.slot:\n}\n}};\n\n{name}__box__ *{name}__box__new__({name} value) {{\n\t{name}__box__ *b__ = {helper.alloc}(sizeof({name}__box__), _Alignof({name}__box__), {name}__class__);\n\tb__->value__ = value;\n\treturn b__;\n}}\n\nuint64_t {name}__hash__({name} value, const void *h_id__) {{\n\tif (h_id__ != NULL && {helper.isClass}({name}__class__, h_id__)) {{\n\t\t{name}__box__ box__ = {{ {{ 0 }}, value }};\n\t\tatomic_init(&box__.object__.references__, -1);\n\t\tbox__.object__.class__ = {name}__class__;\n\t\treturn ((uint64_t (*)(void *)){name}__class__[4 + {helper.first}({name}__class__, h_id__)].function)(&box__);\n\t}}\n\tconst {name} *object = &value;\n\t(void)object;\n\t(void)h_id__;\n\tuint64_t h__ = UINT64_C(0);\n\t{members.hash:\n}\n\treturn h__;\n}}",
+	types = "typedef struct {name} {name};\ntypedef struct {name}__box__ {name}__box__;",
+	layouts = "struct {name} {{\n\tunion {{\n\t\tstruct {{\n\t\t\t{members:\n|uint8_t empty__;}\n\t\t}};\n\t\t_Alignas({align}) uint8_t btrc__align__;\n\t}};\n}};",
+	declarations = "struct {name}__box__ {{\n\t{helper.object} object__;\n\t{name} value__;\n}};\nextern const {helper.slot} {name}__class__[];\nvoid {name}__start__({name} *made);\n{name} {name}__retain__({name} value);\nvoid {name}__release__({name} value);\nvoid {name}__visit__({name} value, {helper.visitFn} cb__, void *ctx__);\n{name} {name}__store__({name} *target, {name} value);\n{name}__box__ *{name}__box__new__({name} value);\nuint64_t {name}__hash__({name} value, const void *h_id__);\n{members.staticDecls:\n}",
+	type = "{name}", start = "{name}__start__", id = "{name}__class__",
+	box = "{name}__box__new__", boxType = "{name}__box__", hash = "{name}__hash__",
+	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__",
+	visit = "{name}__visit__", empty = "({name}){{ 0 }}",
+	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
+	temporary = "{name} temporary__{n} = {{ 0 }};",
+	storeTemporary = "{name}__store__(&temporary__{n}, {value})",
+	releaseTemporary = "{name}__store__(&temporary__{n}, ({name}){{ 0 }});",
+	visitSlot = "(void (*)(void)){name}__box__visit__", noVisitSlot = "NULL")
+@include("stdatomic.h", "stddef.h", "stdint.h")
+irreducible structDeclaration;
+
+@emit("{members.statics:\n}\n\nvoid {name}__start__({name} *made) {{\n\t(void)made;\n\t{members.start:\n}\n}}\n\nstatic void {name}__box__drop__(void *dropped) {{\n\t(void)dropped;\n}}\n\nstatic const {helper.inherited} {name}__inherits__[] = {{\n\t{members.inherited:\n}\n\t{{ NULL, 0 }}\n}};\n\nconst {helper.slot} {name}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){name}__box__drop__ }},\n\t{{ .data = {name}__inherits__ }},\n\t{{ .function = NULL }},\n\t{members.slot:\n}\n}};\n\n{name}__box__ *{name}__box__new__({name} value) {{\n\t{name}__box__ *b__ = {helper.alloc}(sizeof({name}__box__), _Alignof({name}__box__), {name}__class__);\n\tb__->value__ = value;\n\treturn b__;\n}}\n\nuint64_t {name}__hash__({name} value, const void *h_id__) {{\n\tif (h_id__ != NULL && {helper.isClass}({name}__class__, h_id__)) {{\n\t\t{name}__box__ box__ = {{ {{ 0 }}, value }};\n\t\tatomic_init(&box__.object__.references__, -1);\n\t\tbox__.object__.class__ = {name}__class__;\n\t\treturn ((uint64_t (*)(void *)){name}__class__[4 + {helper.first}({name}__class__, h_id__)].function)(&box__);\n\t}}\n\tconst {name} *object = &value;\n\t(void)object;\n\t(void)h_id__;\n\tuint64_t h__ = UINT64_C(0);\n\t{members.hash:\n}\n\treturn h__;\n}}\n\nbool {name}__eq__({name} a__, {name} b__) {{\n\t(void)a__;\n\t(void)b__;\n\treturn true {members.eq: };\n}}",
+	types = "typedef struct {name} {name};\ntypedef struct {name}__box__ {name}__box__;",
+	layouts = "struct {name} {{\n\tunion {{\n\t\tstruct {{\n\t\t\t{members:\n|uint8_t empty__;}\n\t\t}};\n\t\t_Alignas({align}) uint8_t btrc__align__;\n\t}};\n}};",
+	declarations = "struct {name}__box__ {{\n\t{helper.object} object__;\n\t{name} value__;\n}};\nextern const {helper.slot} {name}__class__[];\nvoid {name}__start__({name} *made);\n{name}__box__ *{name}__box__new__({name} value);\nuint64_t {name}__hash__({name} value, const void *h_id__);\nbool {name}__eq__({name} a__, {name} b__);\n{members.staticDecls:\n}",
+	type = "{name}", start = "{name}__start__", id = "{name}__class__",
+	box = "{name}__box__new__", boxType = "{name}__box__", hash = "{name}__hash__", eq = "{name}__eq__",
+	constInit = "({name}){{ {{ {{ {args:, |0} }} }} }}", braceInit = "{{ {{ {{ {args:, |0} }} }} }}",
+	visitSlot = "NULL", noVisitSlot = "NULL")
+@include("stdatomic.h", "stdbool.h", "stddef.h", "stdint.h")
+irreducible structDeclaration;
+
+// Struct constructors (zero heap allocation; release partial RC fields on throw; skip `{O.start}` on synthesized memberwise ctors).
+
+@when(O, referenceCounted)
+@emit("static void {name}__set__({O} *{self}{parameters+:, }) {{\n\t{preconditions:\n}\n\t{initStart}\n\tif ({helper.failed}()) {{\n\t\t{unwind:\n}\n\t}}\n\t{body:\n}\n\t{cleanup:\n}\n}}\n\n{O} {name}({parameters:, |void}) {{\n\t{O} made = {{ 0 }};\n\t{name}__set__(&made{parameters.name+:, });\n\tif ({helper.failed}()) {{\n\t\t{O.drop}(made);\n\t\treturn ({O}){{ 0 }};\n\t}}\n\treturn made;\n}}{parameters.defaults+:\n\n}",
+	initStart = "{O.start}({self});",
+	declarations = "{O} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
+	defaults = "{parameters.defaults:\n\n}",
+	inlineDeclarations = "static inline {O} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline void {name}__set__({O} *{self}{parameters+:, }) {{\n\t{preconditions:\n}\n\t{initStart}\n\tif ({helper.failed}()) {{\n\t\t{unwind:\n}\n\t}}\n\t{body:\n}\n\t{cleanup:\n}\n}}\n\nstatic inline {O} {name}({parameters:, |void}) {{\n\t{O} made = {{ 0 }};\n\t{name}__set__(&made{parameters.name+:, });\n\tif ({helper.failed}()) {{\n\t\t{O.drop}(made);\n\t\treturn ({O}){{ 0 }};\n\t}}\n\treturn made;\n}}")
+irreducible structConstructor;
+
+@emit("static void {name}__set__({O} *{self}{parameters+:, }) {{\n\t{preconditions:\n}\n\t{initStart}\n\tif ({helper.failed}()) {{\n\t\t{unwind:\n}\n\t}}\n\t{body:\n}\n\t{cleanup:\n}\n}}\n\n{O} {name}({parameters:, |void}) {{\n\t{O} made = {{ 0 }};\n\t{name}__set__(&made{parameters.name+:, });\n\tif ({helper.failed}()) {{\n\t\treturn ({O}){{ 0 }};\n\t}}\n\treturn made;\n}}{parameters.defaults+:\n\n}",
+	initStart = "{O.start}({self});",
+	declarations = "{O} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
+	defaults = "{parameters.defaults:\n\n}",
+	inlineDeclarations = "static inline {O} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline void {name}__set__({O} *{self}{parameters+:, }) {{\n\t{preconditions:\n}\n\t{initStart}\n\tif ({helper.failed}()) {{\n\t\t{unwind:\n}\n\t}}\n\t{body:\n}\n\t{cleanup:\n}\n}}\n\nstatic inline {O} {name}({parameters:, |void}) {{\n\t{O} made = {{ 0 }};\n\t{name}__set__(&made{parameters.name+:, });\n\tif ({helper.failed}()) {{\n\t\treturn ({O}){{ 0 }};\n\t}}\n\treturn made;\n}}")
+irreducible structConstructor;
+
+// `@mut` and `@align` wrappers, constants, static constants, and static fields.
+
+@emit("{member}", deref = "(*{name})")
+irreducible mutatingMember;
+
+@emit("{declaration}")
+irreducible alignDeclaration;
+
+@when(T, struct)
+@emit("", declarations = "#define {name}__init {value.init}\n#define {name} ({value})")
+irreducible constant;
+
+@when(T, struct, vector, matrix)
+@emit("", staticDecls = "#define {enclosing}__{name}__init {value.init}\n#define {enclosing}__{name} ({value})")
+irreducible staticConstant;
+@when(T, tuple, tagged)
+@emit("", staticDecls = "#define {enclosing}__{name} ({value})")
+irreducible staticConstant;
+@emit("", staticDecls = "#define {enclosing}__{name} (({type}){value})")
+irreducible staticConstant;
+
+@when(T, struct, vector, matrix)
+@emit("", statics = "{type} {enclosing}__{name} = {value.init};",
+	staticDecls = "extern {type} {enclosing}__{name};")
+irreducible staticField;
+@emit("", statics = "{type} {enclosing}__{name} = {value};",
+	staticDecls = "extern {type} {enclosing}__{name};")
+irreducible staticField;
+
+@when(T, struct, vector, matrix) @emit("{name}", init = "{name}__init")
+irreducible read;
+
+@when(O, class) @when(T, struct, vector, matrix) @emit("{type.symbol}__{field}", init = "{type.symbol}__{field}__init")
+irreducible readStatic;
+@when(O, class) @emit("{type.symbol}__{field}")
+irreducible readStatic;
+@when(O, struct) @when(T, struct, vector, matrix) @emit("{type}__{field}", init = "{type}__{field}__init")
+irreducible readStatic;
+@when(O, struct) @emit("{type}__{field}")
+irreducible readStatic;
+
+// Struct methods (mutating by pointer, non-mutating by value + interface box thunk `{name}__direct__`).
+
+@mutating @when(O, struct) @when(R, void)
+@emit("void {name}({O} *{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	declarations = "void {name}({O} *{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
+	inlineDeclarations = "static inline void {name}({O} *{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline void {name}({O} *{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}")
+irreducible method;
+
+@mutating @when(O, struct)
+@emit("{result} {name}({O} *{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	declarations = "{result} {name}({O} *{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
+	inlineDeclarations = "static inline {result} {name}({O} *{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline {result} {name}({O} *{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}")
+irreducible method;
+
+@when(O, struct) @when(R, void)
+@emit("void {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\nvoid {name}__direct__(void *self__{parameters+:, }) {{\n\t{name}((({O.boxType} *)self__)->value__{parameters.name+:, });\n}}{parameters.defaults+:\n\n}",
+	declarations = "void {name}({O} {self}{parameters+:, });\nvoid {name}__direct__(void *self__{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
+	inlineDeclarations = "static inline void {name}({O} {self}{parameters+:, });\nstatic inline void {name}__direct__(void *self__{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline void {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\nstatic inline void {name}__direct__(void *self__{parameters+:, }) {{\n\t{name}((({O.boxType} *)self__)->value__{parameters.name+:, });\n}}")
+irreducible method;
+
+@when(O, struct)
+@emit("{result} {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\n{result} {name}__direct__(void *self__{parameters+:, }) {{\n\treturn {name}((({O.boxType} *)self__)->value__{parameters.name+:, });\n}}{parameters.defaults+:\n\n}",
+	declarations = "{result} {name}({O} {self}{parameters+:, });\n{result} {name}__direct__(void *self__{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
+	inlineDeclarations = "static inline {result} {name}({O} {self}{parameters+:, });\nstatic inline {result} {name}__direct__(void *self__{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline {result} {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\nstatic inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\treturn {name}((({O.boxType} *)self__)->value__{parameters.name+:, });\n}}")
+irreducible method;
+
+@mutating @when(O, struct)
+@emit("{result} {name}({O} *{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	declarations = "{result} {name}({O} *{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
+	inlineDeclarations = "static inline {result} {name}({O} *{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline {result} {name}({O} *{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}")
+irreducible genericMethod;
+
+@when(O, struct)
+@emit("{result} {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	declarations = "{result} {name}({O} {self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
+	inlineDeclarations = "static inline {result} {name}({O} {self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline {result} {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}")
+irreducible genericMethod;
+
+// Member access, mutating calls, setters, and non-RC bound method values on structs.
+
+@when(O, struct) @emit("{object}.{field}")
+irreducible member;
+
+@mutating @when(O, struct) @emit("{method}(&{object}{arguments+:, })")
+irreducible callMethod;
+
+@mutating @when(O, struct) @emit("{method}(&{variable}{arguments+:, })")
+irreducible callOn;
+
+@when(O, struct) @emit("{field}(&{object}, {value})")
+irreducible writeProperty;
+
+@mutating @when(O, struct) @emit("{op}(&{object}, {index}, {value})")
+irreducible indexSet;
+
+@when(R, void)
+@emit("{env}__new__({object})",
+	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t{method}(env__->receiver__{P.argName+:, });\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {helper.plainClass});\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = receiver__;\n\treturn &env__->base__;\n}}")
+@include("stddef.h")
+irreducible boundMethodValue;
+
+@emit("{env}__new__({object})",
+	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic {R} {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\treturn {method}(env__->receiver__{P.argName+:, });\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {helper.plainClass});\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = receiver__;\n\treturn &env__->base__;\n}}")
+@include("stddef.h")
+irreducible boundMethodValue;
+
+// Interface boxing coercions, checked struct unboxing (`as S?`), structural `==`, and `@alignOf<T>()`.
+
+@emit("(({To}){From.box}({value}))")
+irreducible boxStruct;
+
+@emit("(({To}){From.box}__opt__({value}))",
+	helpers = "static inline {From.boxType} *{From.box}__opt__({Optional<From>} v__) {{\n\treturn v__.present ? {From.box}(v__.value) : NULL;\n}}")
+@include("stddef.h")
+irreducible boxStructOptional;
+
+@when(To, struct) @when(To, referenceCounted)
+@emit("btrc__unbox__{To}__({value})",
+	helpers = "static inline {Optional<To>} btrc__unbox__{To}__(void *raw__) {{\n\tif ({helper.isType}(raw__, {To.id})) {{\n\t\treturn ({Optional<To>}){{ .value = {To.keep}((({To.boxType} *)raw__)->value__), .present = true }};\n\t}}\n\treturn ({Optional<To>}){{ .present = false }};\n}}")
+@include("stdbool.h", "stddef.h")
+irreducible tryCast;
+@when(To, struct)
+@emit("btrc__unbox__{To}__({value})",
+	helpers = "static inline {Optional<To>} btrc__unbox__{To}__(void *raw__) {{\n\tif ({helper.isType}(raw__, {To.id})) {{\n\t\treturn ({Optional<To>}){{ .value = (({To.boxType} *)raw__)->value__, .present = true }};\n\t}}\n\treturn ({Optional<To>}){{ .present = false }};\n}}")
+@include("stdbool.h", "stddef.h")
+irreducible tryCast;
+
+@when(To, struct) @when(To, referenceCounted)
+@emit("btrc__unbox__{To}__({value})",
+	helpers = "static inline {Optional<To>} btrc__unbox__{To}__(void *raw__) {{\n\tif ({helper.isType}(raw__, {To.id})) {{\n\t\treturn ({Optional<To>}){{ .value = {To.keep}((({To.boxType} *)raw__)->value__), .present = true }};\n\t}}\n\treturn ({Optional<To>}){{ .present = false }};\n}}")
+@include("stdbool.h", "stddef.h")
+irreducible tryCastOptional;
+@when(To, struct)
+@emit("btrc__unbox__{To}__({value})",
+	helpers = "static inline {Optional<To>} btrc__unbox__{To}__(void *raw__) {{\n\tif ({helper.isType}(raw__, {To.id})) {{\n\t\treturn ({Optional<To>}){{ .value = (({To.boxType} *)raw__)->value__, .present = true }};\n\t}}\n\treturn ({Optional<To>}){{ .present = false }};\n}}")
+@include("stdbool.h", "stddef.h")
+irreducible tryCastOptional;
+
+@emit("{T.eq}({a}, {b})")
+irreducible structEqual;
+
+@emit("((int64_t)_Alignof({T}))")
+@include("stdint.h")
+irreducible alignOf;

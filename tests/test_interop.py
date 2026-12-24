@@ -106,6 +106,7 @@ LINUX_STUB_HEADERS = {
     "usr/include/stdlib.h": (
         "#include <stddef.h>\n"
         "void *calloc(size_t n, size_t s); void *malloc(size_t s); void *realloc(void *p, size_t s);\n"
+        "void *aligned_alloc(size_t a, size_t s);\n"
         "void free(void *p); void abort(void); void exit(int code);\n"
         "char *getenv(const char *name); int setenv(const char *name, const char *value, int overwrite);\n"
         "int unsetenv(const char *name);\n"
@@ -216,6 +217,7 @@ LINUX_STUB_HEADERS = {
     "usr/include/string.h": (
         "#include <stddef.h>\n"
         "void *memcpy(void *d, const void *s, size_t n); void *memmove(void *d, const void *s, size_t n);\n"
+        "void *memset(void *d, int c, size_t n);\n"
         "int memcmp(const void *a, const void *b, size_t n); size_t strlen(const char *s);\n"
         "int strcmp(const char *a, const char *b);\n"
     ),
@@ -303,6 +305,10 @@ WIN32_STUB_HEADERS = {
         "typedef int32_t NTSTATUS;\n"
         "#define BCRYPT_USE_SYSTEM_PREFERRED_RNG 2U\n"
         "NTSTATUS BCryptGenRandom(BCRYPT_ALG_HANDLE hAlgorithm, PUCHAR pbBuffer, ULONG cbBuffer, ULONG dwFlags);\n"
+    ),
+    "usr/include/malloc.h": (
+        "#include <stddef.h>\n"
+        "void *_aligned_malloc(size_t s, size_t a); void _aligned_free(void *p);\n"
     ),
     "usr/include/stdlib.h": LINUX_STUB_HEADERS["usr/include/stdlib.h"],
     "usr/include/string.h": LINUX_STUB_HEADERS["usr/include/string.h"],

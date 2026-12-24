@@ -49,8 +49,8 @@ class Native(Case):
         # A template can put a helper function in the file, and name the headers it needs.
         storage = workspace.c("Library.Core.Storage", instances=True)
         self.assertIn("#include <stdlib.h>\n", storage)
-        self.assertIn("static inline void *btrc__allocate__(int64_t slots__, size_t size__) {\n", storage)
-        self.assertIn("btrc__allocate__(capacity, sizeof(int64_t))", storage)
+        self.assertIn("static inline void *btrc__allocate__(int64_t slots__, size_t size__, size_t align__) {\n", storage)
+        self.assertIn("btrc__allocate__(capacity, sizeof(int64_t), _Alignof(int64_t))", storage)
         # The function has no code of its own, and no declaration.
         self.assertNotIn("allocateZeroed", storage + vector + workspace.c("Library.Core.Memory"))
 

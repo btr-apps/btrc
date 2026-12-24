@@ -579,7 +579,8 @@ class Classes(Case):
          "Program.btrc:19:10: error E0101: 'starting' is called on 'Counter' itself, not on an object"),
         ("Program.btrc", PRINT, "\tCounter.add();",
          "Program.btrc:19:10: error E0101: 'add' is called on an object, not on 'Counter' itself"),
-        ("Program.btrc", PRINT, "\ti32 n = 1;\n\tn.add();", "Program.btrc:20:2: error E0103: expected an object, found i32"),
+        ("Program.btrc", PRINT, "\ti32 n = 1;\n\tn.add();",
+         "Program.btrc:20:2: error E0103: expected a composite, found i32"),
         # A call of a member names its function too, so the error says which argument is wrong, or how many there
         # should be.
         ("Program.btrc", PRINT, "\tcounter.add(1);", "Program.btrc:19:2: error E0103: 'Counter.add' takes 0 arguments, not 1"),

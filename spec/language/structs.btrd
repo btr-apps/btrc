@@ -1,0 +1,60 @@
+//! Value types (`struct`), `@mut` mutating methods, `@align(N)` alignment, static constants and
+//! static fields, interface boxing coercions, and `@alignOf<T>()`.
+
+/// A value struct: stored inline by value with deterministic field order, zero heap allocation for
+/// plain structs, and automatic per-field reference counting when any field is reference counted.
+///
+///     public struct Rect implements IFormattable {
+///         public f64 x = 0.0;
+///         public f64 y = 0.0;
+///         public f64 width = 0.0;
+///         public f64 height = 0.0;
+///     }
+@irreducible("struct name[[<typeParameters, ...>]] [[implements interfaces, ...]] { members ... }")
+@referenceCounted(members) @is(struct, composite)
+@derives(plain, bitwise, staticInit) @derives(gpuElement, gpuParam, minFields = 1)
+@derives(structuralEq, grant = structuralEq)
+@derives(structuralEq, grant = plainStruct)
+@derives(structuralEq, grant = IEquatable)
+Declaration structDeclaration<T : value>(@declares TypeName<T> name, TypeParameter typeParameters,
+	Implemented interfaces, Member members);
+
+/// An explicit constructor on a value struct. Unlike a class constructor, it never allocates on
+/// the heap and has no `super(...)` parent call.
+@irreducible("name(parameters, ...) { body ... }") @constructor
+Member structConstructor<O : struct>(@self O self, @declares Function<O> name, Parameter parameters,
+	@body Statement body);
+
+/// Marks a struct method as mutating its `self` receiver in place: `@mut public void scale(f64 k)`.
+@irreducible("@mut member") @mutating
+Member mutatingMember(Member member);
+
+/// Sets a power-of-two minimum byte alignment (`1..4096`) on a value struct: `@align(64) struct S`.
+@irreducible("@align(alignment) declaration") @align
+Declaration alignDeclaration(Number<i64> alignment, Declaration declaration);
+
+/// A compile-time static constant on a class or struct: `public static const f64 ZERO = 0.0;`.
+@irreducible("static const type name = value;")
+Member staticConstant<T : value>(Type<T> type, @declares @immutable Variable<T> name, T value);
+
+/// A mutable static field on a class or struct: `public static i64 count = 0;`.
+@irreducible("static type name = value;")
+Member staticField<T : staticInit>(Type<T> type, @declares Variable<T> name, T value);
+
+/// Boxes a value struct implementing an interface into a heap interface object when dynamic
+/// dispatch is required. Non-escaping uses (such as `for ... in` and `f"{s}"`) are devirtualized
+/// away before effect checking.
+@coercion(subtype) @effect(allocates) @retains
+To boxStruct<From : struct, To : interface>(@retains From value);
+
+/// Boxes an optional value struct implementing an interface into an optional heap interface object.
+@coercion(subtype) @effect(allocates) @retains
+Optional<To> boxStructOptional<From : struct, To : interface>(@retains Optional<From> value);
+
+/// Structural field-wise equality on plain value structs (overridden by any explicit `operator ==`).
+@irreducible("a == b", precedence = 6)
+bool structEqual<T : plainStruct>(T a, T b);
+
+/// Byte alignment requirement of type `T` on the active target.
+@irreducible("@alignOf<type>()")
+i64 alignOf<T>(Type<T> type);

@@ -14,9 +14,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .features import (ACCESS, GROUP, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, TYPE, VALUE,
-                       part_literals, part_parameters, resolve)
+                       collect_variant_categories, part_literals, part_parameters, resolve)
 from .lexer import ALONE
-from .meta import META, Meta, declare_alias, declare_extra, type_components, validate_aliases
+from .meta import (META, Meta, declare_alias, declare_extra, read_type_meta, register_categories,
+                   type_components, validate_aliases)
 from .reader import (Bare, Declaration, Feature, LanguageError, Reader, a, once, only_one, package, qualifiers,
                      read, split)
 
@@ -46,6 +47,8 @@ class Type:
     native = False  # whether only a package with @native can name it
     flattens = False  # whether one of itself is itself: see @flattens
     components = 0  # lane count for @components(N) generic vector types
+    layout: tuple[int, int] | None = None  # canonical POD (size, align) or multipliers from @layout
+    derives: tuple = ()  # @derives (req_cats, grant_cat, min_fields) triples on a generic type
     category: str | None = None  # the first category it is in, which a message names it by
 
     def __init__(self, name: str, categories: frozenset[str], lowest: int | float | None = None,
@@ -118,6 +121,7 @@ class Language:
         self.effect_kinds: frozenset[str] = frozenset()  # code kinds whose features declare @effect or @forbids
         self.void_type = ""  # the name of the language's @void type, if any
         self.cell: Feature | None = None  # @synthesized(cell) mutable capture cell feature
+        self.mutating_feat: Feature | None = None  # @mutating member wrapper feature, if any
         self.block_lambda: Feature | None = None  # @callable(statements) feature that expression lambdas lower to
         self.expr_stmt: Feature | None = None  # core statement evaluating one expression (for void arrow lambdas)
         self.return_stmt: Feature | None = None  # core statement returning one @result value (for arrow lambdas)
@@ -212,7 +216,8 @@ class Language:
         if target is not None and keyword in self.targets[target].templates:  # these carry the target's templates
             self.meta.check(declaration.annotations, "template")
             others = self.targets[target].templates[keyword].setdefault(name, [])
-            if not declaration.all("when") and not all(each.all("when") for each in others):
+            if (not (declaration.all("when") or declaration.all("mutating"))
+                    and not all(e.all("when") or e.all("mutating") for e in others)):
                 raise LanguageError(f"{where}: {target} already has a template for '{name}'")
             others.append(declaration)
             return
@@ -277,6 +282,7 @@ class Language:
             raise LanguageError(f"{where}: @{void[0].name} on a type names one of its type parameters")
         if made.flattens and (len(made.generics) != 1 or made.variadic is not None):
             raise LanguageError(f"{where}: @flattens goes on a generic type with one type parameter")
+        read_type_meta(declaration, made, where)
         (self.generic if made.generics else self.types)[name] = made
 
 
@@ -314,29 +320,13 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     validate_aliases(language, split)
     language.flattens = frozenset(name for name, type in language.generic.items() if type.flattens)
     for feature in language.features:
-        feature.categories = [str(each) for each in feature.annotation("is").values] if feature.annotation("is") else []
+        feature.categories = [str(v) for a in feature.annotations if a.name == "is" for v in a.values]
     declared = [(feature, category) for feature in language.features for parameter in feature.parameters
                 if parameter.kind == "TypeName" and parameter.has("declares") for category in (
                     feature.generics.get(parameter.of), *feature.categories)]
     op_cats = {str(f.annotation("overload").named["category"]) for f in language.features
                if f.annotation("overload") and "category" in f.annotation("overload").named}
-    var_cats = set()
-    for f in language.features:
-        for p in f.parameters:
-            if p.has("variant") and "category" in p.annotation("variant").named:
-                cat = p.annotation("variant").named["category"]
-                if not isinstance(cat, Bare):
-                    raise LanguageError(f"{f.where}: '{f.name}': @variant `category` is a category name")
-                var_cats.add(str(cat))
-    language.categories |= {category for _, category in declared if category is not None} | op_cats | var_cats
-    language.counted = ({c for f, c in declared if f.annotation("referenceCounted")} | op_cats
-                        | {c for t in language.generic.values() if t.counted or t.heap for c in t.categories})
-    non_heap_cats = {c for t in language.types.values() if not t.heap for c in t.categories} | {
-        c for f, c in declared if not f.annotation("referenceCounted") or f.annotation("referenceCounted").values}
-    heap_cats = ({c for f, c in declared if f.annotation("referenceCounted")
-                  and not f.annotation("referenceCounted").values}
-                 | {c for t in language.generic.values() if t.heap for c in t.categories})
-    language.heap_categories = frozenset(heap_cats - non_heap_cats - {None})
+    register_categories(language, declared, op_cats, collect_variant_categories(language.features))
     symbols, keywords = set(ALONE) | {"."}, set()
     for feature in language.features:
         resolve(language, feature, split, a)
@@ -405,6 +395,7 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     language.handler = only_one([f for f in language.features if f.handles is not None], "@handles")
     language.error_effect = language.handler.handles[0] if language.handler is not None else ""
     language.cell = only_one([f for f in language.features if f.generated == "cell"], "@synthesized(cell)")
+    language.mutating_feat = next((f for f in language.features if f.mutating_wrap), None)
     language.block_lambda = only_one([f for f in language.features if f.callable == "statements"],
                                      "@callable(statements)")
     language.weak_declare = only_one([f for f in language.features if f.weak and "Variable" in f.declares],

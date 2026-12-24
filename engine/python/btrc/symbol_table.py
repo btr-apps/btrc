@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from .loader import TYPE_NAME, Language, Type, a, split
+from .meta import resolve_derived
 from .reader import Feature, qualifiers
 
 
@@ -53,13 +54,35 @@ class Local:
     """A variable. `borrowed` is whether it is a parameter: a parameter's object belongs to the
     caller. `emitted` is its name in the target, once the code generator picks one. `immutable` is
     whether no code can assign to it, and `module` the module of a variable that a module declares."""
-    __slots__ = ("text", "type", "borrowed", "emitted", "immutable", "module", "const_value", "boxed", "token", "weak")
+    __slots__ = ("text", "type", "borrowed", "emitted", "immutable", "module", "const_value", "boxed", "token",
+                 "weak", "by_ref", "static_ok")
 
     def __init__(self, text: str, type: str, borrowed: bool, constant: bool = False, module: str | None = None,
-                 const_value: int | None = None, token: int = -1):
-        self.text, self.type, self.borrowed, self.emitted = text, type, borrowed, ""
-        self.immutable, self.module, self.const_value, self.boxed, self.token, self.weak = (
-            constant, module, const_value, False, token, False)
+                 const_value: int | None = None, token: int = -1, static_ok: bool = True):
+        self.text = text
+        self.type = type
+        self.borrowed = borrowed
+        self.emitted = ""
+        self.immutable = constant
+        self.module = module
+        self.const_value = const_value
+        self.boxed = False
+        self.token = token
+        self.weak = False
+        self.by_ref = False
+        self.static_ok = static_ok
+
+
+def value_parts(t: Type) -> list[str]:
+    """Field and variant payload type names embedded directly by value inside `t`."""
+    if t.shape is None:
+        return []
+    skip = t.shape.get("variants") or ()
+    parts = ([ft for _, ft in t.layout_fields] if not t.heap and t.layout_fields
+             else [ft for fn, (ft, *_) in t.fields.items() if fn not in skip])
+    if t.heap:
+        return parts
+    return parts + [t.of(p) for fns in t.functions.values() for fn in fns if "tag" in fn for p in fn["parameters"]]
 
 
 class UserType(Type):
@@ -76,6 +99,8 @@ class UserType(Type):
         self.heap, self.shape = shape["reference_counted"] is True, shape
         self.reference_counted, self.category = bool(shape["reference_counted"]), shape["categories"][0]
         self.fields, self.functions, self.flat = shape["fields"], shape["functions"], flat
+        self.align, self.layout_fields = shape.get("align", 0), list(shape.get("layout_fields", ()))
+        self.static_fields = dict(shape.get("static_fields", ()))
         self.private_names = frozenset(shape.get("private", ()))
         self.extends, self.implements = shape["extends"], shape["implements"]
         if arguments is None:
@@ -83,6 +108,8 @@ class UserType(Type):
             return
         self.arguments = arguments
         self.fields = {field: [self.of(type), *rest] for field, (type, *rest) in shape["fields"].items()}
+        self.layout_fields = [[fname, self.of(ft)] for fname, ft in shape.get("layout_fields", ())]
+        self.static_fields = {n: [self.of(ft), a, c] for n, (ft, a, c) in shape.get("static_fields", {}).items()}
         self.extends = self.extends and self.of(self.extends)
         self.implements = [self.of(each) for each in self.implements]
 
@@ -124,13 +151,15 @@ class Types(dict):
         self.has_native = any(type.native for type in language.types.values())
         for name, shape in shapes.items():
             (self.generic if shape["generics"] else self)[name] = UserType(name, shape)
-        for name, found in list(self.items()):
-            if isinstance(found, UserType) and found.shape["reference_counted"] is None:
-                found.reference_counted = self.resolve_rc(name, set())
+        users = [found for found in self.values() if isinstance(found, UserType)]
         if language.operator_categories:
-            for found in list(self.values()):
-                if isinstance(found, UserType):
-                    self.add_protocols(found)
+            for found in users:
+                self.add_protocols(found)
+        for found in users:
+            if found.shape["reference_counted"] is None:
+                found.reference_counted = self.resolve_rc(found.name, set())
+        for found in users:
+            resolve_derived(self, found, value_parts)
 
     def resolve_rc(self, name: str, visiting: set[str]) -> bool:
         """Whether `name` is reference counted, resolving field-driven value types transitively."""
@@ -140,7 +169,8 @@ class Types(dict):
         if not isinstance(found, UserType) or found.shape["reference_counted"] is not None:
             return found.reference_counted
         skip = found.shape.get("variants") or ()
-        nested = [ft for fname, (ft, *_) in found.fields.items() if fname not in skip]
+        nested = ([ft for _, ft in found.layout_fields] if found.layout_fields
+                  else [ft for fname, (ft, *_) in found.fields.items() if fname not in skip])
         nested += [found.of(p) for fns in found.functions.values() for fn in fns
                    if "tag" in fn for p in fn["parameters"]]
         return any(self.resolve_rc(each, visiting) for each in nested)
@@ -197,10 +227,11 @@ class Types(dict):
         if generic.shape is not None:  # an instance of a generic class of the program
             made = self[name] = UserType(name, generic.shape, given, self.language.flat)
             made.described = self.language.spell(name)
-            if made.shape["reference_counted"] is None:
-                made.reference_counted = self.resolve_rc(name, set())
             if self.language.operator_categories:
                 self.add_protocols(made)
+            if made.shape["reference_counted"] is None:
+                made.reference_counted = self.resolve_rc(name, set())
+            resolve_derived(self, made, value_parts)
             return made
         made = self[name] = Type(name, generic.categories)
         made.category, made.instance_of, made.native = generic.category, head, generic.native
@@ -215,6 +246,8 @@ class Types(dict):
         made.reference_counted = generic.heap or any(
             any(self.resolve_rc(e, set()) for e in (given[p] if isinstance(given[p], tuple) else (given[p],)))
             for p in generic.counted)
+        if generic.derives:
+            resolve_derived(self, made, value_parts)
         return made
 
     def chain(self, name: str | None) -> list[UserType]:
@@ -302,8 +335,10 @@ class SymbolTable:
         self.generated: bool = bool(job.get("generated"))  # compiler-generated binding module
         self.type_names: dict[str, str] = job["type_names"]  # each type name used here: its qualified name
         # Each variable of a module that is named here: its Local, made from its module and its type.
-        self.variables = {name: Local(name, found["type"], True, True, found["module"], found.get("const_value"))
-                          for name, found in job["variables"].items()}
+        self.variables = {
+            name: Local(name, found["type"], True, True, found["module"], found.get("const_value"),
+                        static_ok=found.get("static_ok", True))
+            for name, found in job["variables"].items()}
         self.types = Types(language, job["types"])
         self.scopes: list[dict[tuple[str, int], Local]] = [{}]
         self.has_rc = False
@@ -352,7 +387,8 @@ class SymbolTable:
         chain = self.types.chain(type.name) or [type]
         searched = chain[1:] if extended else [chain[0], *self.types.inherited(type.name)]
         for each in searched:
-            found = (each.fields if field else each.functions).get(word.text)
+            found = ((each.fields.get(word.text) or each.static_fields.get(word.text)) if field
+                     else each.functions.get(word.text))
             if not field and found is not None:
                 found = [fn for fn in found if fn.get("accessor", "") == accessor
                          and (arity is None or len(fn["parameters"]) == arity)] or None
@@ -465,7 +501,8 @@ def named(types: list) -> set[str]:
 def members(shape: dict) -> set[str]:
     """The types that a type's members name, and the types that it inherits from."""
     found = [shape["extends"], *shape["implements"], *(field[0] for field in shape["fields"].values()),
-             *shape.get("private_rc", ())]
+             *shape.get("private_rc", ()), *(ft for _, ft in shape.get("layout_fields", ())),
+             *(ft for ft, *_ in shape.get("static_fields", {}).values())]
     for overloads in [shape["constructors"], *shape["functions"].values()]:
         for each in overloads:
             found += [*each["parameters"], each["result"]]

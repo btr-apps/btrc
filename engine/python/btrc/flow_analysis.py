@@ -15,6 +15,7 @@ after it.
 
 from __future__ import annotations
 
+from . import layout
 from .inference import Core
 from .loader import TYPE
 from .members import Members
@@ -47,6 +48,10 @@ class Flow(Members):
             if feat is self.language.reads and len(node[4]) == 1 and node[4][0][0] == LEAF:
                 return node[4][0][2]
             if len(feat.parameters) == 1 and feat.parameters[0].takes == "value" and len(node[4]) == 1:
+                node = node[4][0]
+                continue
+            if feat.annotation("lvalue") is not None and any(
+                    p.has("memberOf") and p.takes == "Field" for p in feat.parameters) and node[4]:
                 node = node[4][0]
                 continue
             return None
@@ -457,15 +462,9 @@ def ends(code: Core | list, leaves: str = "") -> bool:
     return all(ends(code.values[parameters.index(name)], leaves) for name in annotation.values)
 
 
-def analyze_captures(declaration: Core) -> None:
+def analyze_captures(declaration: Core, types=None) -> None:
     """Computes bottom-up captures for every closure and marks mutated captured locals `boxed`."""
-    assigned: set[Local] = set()
-    for node in every(declaration):
-        for p, v in zip(node.feature.parameters, node.values):
-            if p.has("lvalue") and isinstance(v, Core):
-                loc = variable(v, True)
-                if loc is not None and loc.module is None:
-                    assigned.add(loc)
+    assigned = layout.mutated_locals(types, declaration, every, variable)
 
     def walk(node) -> tuple[set[Local], list[Local]]:
         if isinstance(node, list):

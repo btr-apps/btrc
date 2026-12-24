@@ -1,7 +1,10 @@
 //! ISO C11 `-pedantic-errors` templates for `@extern` binding bridge features in
 //! `spec/language/bindings.btrd`, companion to `spec/targets/c.btrd`.
 
-@emit("btrc__fn_ptr__", types = "typedef struct btrc__fn_ptr__ {\n\tvoid (*fn)(void);\n} btrc__fn_ptr__;")
+@emit("btrc__fn_ptr__", types = "typedef struct btrc__fn_ptr__ {\n\tvoid (*fn)(void);\n} btrc__fn_ptr__;",
+	hash = "btrc__hash_fn__",
+	helpers = "static inline uint64_t btrc__hash_fn__(btrc__fn_ptr__ f__, const void *h_id__) {\n\t(void)f__;\n\t(void)h_id__;\n\treturn UINT64_C(0);\n}")
+@include("stdint.h")
 type ForeignFn;
 
 @emit("", types = "#include <{header}>")
@@ -61,41 +64,69 @@ irreducible externParam;
 	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .i = (jint){name} }}")
 irreducible externParam;
 
+@when(T, struct)
+@emit("{type} {name}", name = "{name}", arg = "btrc__to_c__{type}__({name})", abi = "{cType}",
+	objcArg = "btrc__to_c__{type}__({name})", objcAbi = "{cType}")
+irreducible externParam;
+
 @emit("{type} {name}", name = "{name}", arg = "({cType}){name}", abi = "{cType}",
-	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .l = (jobject)(uintptr_t){name} }}")
+	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .l = (jobject)(uintptr_t){name} }}", pre = "", post = "")
 @include("stdint.h")
 irreducible externParam;
 
+@emit("{type} {name}", name = "{name}", arg = "((const {cType}[1]){{ btrc__to_c__{type}__({name}) }})",
+	abi = "const {cType} *", objcArg = "((const {cType}[1]){{ btrc__to_c__{type}__({name}) }})",
+	objcAbi = "const {cType} *", pre = "", post = "")
+irreducible externPtrParam;
+
+@emit("{T} *{name}", name = "{name}", arg = "&btrc__out__{name}", abi = "{cType} *",
+	objcArg = "&btrc__out__{name}", objcAbi = "{cType} *",
+	pre = "{cType} btrc__out__{name} = {{ 0 }};",
+	post = "*({name}) = btrc__from_c__{T}__(btrc__out__{name});")
+irreducible externOutStructParam;
+
 @when(R, void)
-@emit("{result} {name}({parameters:, |void}) {{\n\t(void)({symbol}({parameters.arg:, }));\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n\t{parameters.pre:\n}\n\t(void)({symbol}({parameters.arg:, }));\n\t{parameters.post:\n}\n}}",
 	declarations = "{result} {name}({parameters:, |void});")
 irreducible externFn;
 
 @when(R, address)
-@emit("{result} {name}({parameters:, |void}) {{\n\treturn ({result})(uintptr_t)({symbol}({parameters.arg:, }));\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n\t{parameters.pre:\n}\n\t{result} btrc__res__ = ({result})(uintptr_t)({symbol}({parameters.arg:, }));\n\t{parameters.post:\n}\n\treturn btrc__res__;\n}}",
 	declarations = "{result} {name}({parameters:, |void});")
 @include("stdint.h")
 irreducible externFn;
 
-@emit("{result} {name}({parameters:, |void}) {{\n\treturn ({result})({symbol}({parameters.arg:, }));\n}}",
+@when(R, struct)
+@emit("{result} {name}({parameters:, |void}) {{\n\t{parameters.pre:\n}\n\t{result} btrc__res__ = btrc__from_c__{result}__({symbol}({parameters.arg:, }));\n\t{parameters.post:\n}\n\treturn btrc__res__;\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+irreducible externFn;
+
+@emit("{result} {name}({parameters:, |void}) {{\n\t{parameters.pre:\n}\n\t{result} btrc__res__ = ({result})({symbol}({parameters.arg:, }));\n\t{parameters.post:\n}\n\treturn btrc__res__;\n}}",
 	declarations = "{result} {name}({parameters:, |void});")
 irreducible externFn;
 
 @when(R, void)
-@emit("{result} {name}({parameters:, |void}) {{\n\t(void)\"{selector}\";\n\t((void (*)({parameters.objcAbi:, |void}))objc_msgSend)({parameters.objcArg:, });\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n\t(void)\"{selector}\";\n\t{parameters.pre:\n}\n\t((void (*)({parameters.objcAbi:, |void}))objc_msgSend)({parameters.objcArg:, });\n\t{parameters.post:\n}\n}}",
 	types = "extern id objc_retain(id);\nextern void objc_release(id);",
 	declarations = "{result} {name}({parameters:, |void});")
 @include("objc/message.h", "objc/runtime.h", "stdint.h")
 irreducible externObjcMsg;
 
 @when(R, address)
-@emit("{result} {name}({parameters:, |void}) {{\n\t(void)\"{selector}\";\n\t(void)\"{cResult}\";\n\treturn ({result})(uintptr_t)(((void * (*)({parameters.objcAbi:, |void}))objc_msgSend)({parameters.objcArg:, }));\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n\t(void)\"{selector}\";\n\t(void)\"{cResult}\";\n\t{parameters.pre:\n}\n\t{result} btrc__res__ = ({result})(uintptr_t)(((void * (*)({parameters.objcAbi:, |void}))objc_msgSend)({parameters.objcArg:, }));\n\t{parameters.post:\n}\n\treturn btrc__res__;\n}}",
 	types = "extern id objc_retain(id);\nextern void objc_release(id);",
 	declarations = "{result} {name}({parameters:, |void});")
 @include("objc/message.h", "objc/runtime.h", "stdint.h")
 irreducible externObjcMsg;
 
-@emit("{result} {name}({parameters:, |void}) {{\n\t(void)\"{selector}\";\n\t(void)\"{cResult}\";\n\treturn (({result} (*)({parameters.objcAbi:, |void}))objc_msgSend)({parameters.objcArg:, });\n}}",
+@when(R, struct)
+@emit("{result} {name}({parameters:, |void}) {{\n\t(void)\"{selector}\";\n\t{parameters.pre:\n}\n#if defined(__x86_64__)\n\tif (sizeof({cResult}) > 16U) {{\n\t\t{cResult} out__ = {{ 0 }};\n\t\t((void (*)({cResult} *{parameters.objcAbi+:, }))objc_msgSend_stret)(&out__{parameters.objcArg+:, });\n\t\t{parameters.post:\n}\n\t\treturn btrc__from_c__{result}__(out__);\n\t}}\n#endif\n\t{result} btrc__res__ = btrc__from_c__{result}__((({cResult} (*)({parameters.objcAbi:, |void}))objc_msgSend)({parameters.objcArg:, }));\n\t{parameters.post:\n}\n\treturn btrc__res__;\n}}",
+	types = "extern id objc_retain(id);\nextern void objc_release(id);",
+	declarations = "{result} {name}({parameters:, |void});")
+@include("objc/message.h", "objc/runtime.h", "stdint.h")
+irreducible externObjcMsg;
+
+@emit("{result} {name}({parameters:, |void}) {{\n\t(void)\"{selector}\";\n\t(void)\"{cResult}\";\n\t{parameters.pre:\n}\n\t{result} btrc__res__ = (({result} (*)({parameters.objcAbi:, |void}))objc_msgSend)({parameters.objcArg:, });\n\t{parameters.post:\n}\n\treturn btrc__res__;\n}}",
 	types = "extern id objc_retain(id);\nextern void objc_release(id);",
 	declarations = "{result} {name}({parameters:, |void});")
 @include("objc/message.h", "objc/runtime.h", "stdint.h")
@@ -414,3 +445,17 @@ irreducible externRecordFieldAddr;
 	helpers = "static inline int64_t btrc__cstr_len__(const uint8_t *raw__, size_t max__) {{\n\tif (raw__ == NULL) {{\n\t\treturn 0;\n\t}}\n\tsize_t i__ = 0U;\n\twhile (i__ < max__ && raw__[i__] != 0U) {{\n\t\ti__ = i__ + 1U;\n\t}}\n\treturn (int64_t)i__;\n}}")
 @include("stddef.h", "stdint.h")
 irreducible externRecordCstrLen;
+
+@when(T, struct)
+@emit("", toC = "out__.{cField} = btrc__to_c__{T}__(v__.{field});",
+	fromC = "out__.{field} = btrc__from_c__{T}__(v__.{cField});")
+irreducible externRecordField;
+
+@emit("", toC = "out__.{cField} = ({cFieldType})v__.{field};",
+	fromC = "out__.{field} = ({T})v__.{cField};")
+irreducible externRecordField;
+
+@emit("",
+	declarations = "static inline {cType} btrc__to_c__{structType}__({structType} v__);\nstatic inline {structType} btrc__from_c__{structType}__({cType} v__);",
+	helpers = "static inline {cType} btrc__to_c__{structType}__({structType} v__) {{\n\t{cType} out__ = {{ 0 }};\n\t{fields.toC:\n}\n\treturn out__;\n}}\nstatic inline {structType} btrc__from_c__{structType}__({cType} v__) {{\n\t{structType} out__ = {{ 0 }};\n\t{fields.fromC:\n}\n\treturn out__;\n}}")
+irreducible externRecordMap;

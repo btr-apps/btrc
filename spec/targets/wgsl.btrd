@@ -7,7 +7,7 @@
 	"i32", "u32", "f32", "f16", "vec2", "vec3", "vec4", "mat2x2", "mat3x3", "mat4x4", "array",
 	"ptr", "storage", "uniform", "private", "function", "workgroup", "read", "read_write",
 	"dot", "cross", "sqrt", "length", "normalize", "transpose", "select", "all", "any",
-	"workgroupBarrier", "bitcast", "alias", "override", "enable")
+	"workgroupBarrier", "bitcast", "alias", "override", "enable", "self")
 @clarify("logical", "logical")
 @clarify("bitwise", "bitwise")
 @clarify("bitwise", "arithmetic")
@@ -18,7 +18,7 @@
 @clarify("relational", "relational")
 @clarify("equality", "equality")
 @clarify("equality", "relational")
-@file("// {module}, written by btrc for WebGPU (WGSL). Don't edit.\n\n{bindings:\n}\n\n{declarations:\n}\n\n{helpers:\n\n}\n\n{definitions:\n\n}\n",
+@file("// {module}, written by btrc for WebGPU (WGSL). Don't edit.\n\n{layouts:\n\n}\n\n{bindings:\n}\n\n{declarations:\n}\n\n{helpers:\n\n}\n\n{definitions:\n\n}\n",
 	extension = "wgsl")
 target wgsl;
 
@@ -31,8 +31,12 @@ target wgsl;
 @emit("vec2<{T}>") type Vec2;
 @emit("vec3<{T}>") type Vec3;
 @emit("vec4<{T}>") type Vec4;
-@emit("mat3x3<{T}>") type Mat3;
-@emit("mat4x4<{T}>") type Mat4;
+@emit("mat3x3<{T}>", eq = "btrc_qeq_{name}",
+	helpers = "fn btrc_qeq_{name}(a: mat3x3<{T}>, b: mat3x3<{T}>) -> bool {{\n\treturn all(a[0] == b[0]) && all(a[1] == b[1]) && all(a[2] == b[2]);\n}}")
+type Mat3;
+@emit("mat4x4<{T}>", eq = "btrc_qeq_{name}",
+	helpers = "fn btrc_qeq_{name}(a: mat4x4<{T}>, b: mat4x4<{T}>) -> bool {{\n\treturn all(a[0] == b[0]) && all(a[1] == b[1]) && all(a[2] == b[2]) && all(a[3] == b[3]);\n}}")
+type Mat4;
 // ReadBuffer/ReadWriteBuffer omitted as standalone types: WGSL forbids passing storage pointers to helper functions.
 
 @emit("btrc_qgid", declarations = "var<private> btrc_qgid: vec3<u32>;") helper gid;
@@ -47,7 +51,11 @@ target wgsl;
 @emit("", helpers = "{declaration.inlineHelpers}") irreducible inlineDeclaration;
 @emit("", helpers = "{member.inlineHelpers}") irreducible inlineMember;
 @emit("", declarations = "const {name}: {type} = {value};") irreducible constant;
-@emit("{name}: {type}") irreducible parameter;
+@emit("", staticDecls = "const {enclosing}_q{name}: {type} = {value};") irreducible staticConstant;
+@emit("{name}_qp: {type}", paramInit = "var {name}: {type} = {name}_qp;") irreducible parameter;
+@emit("{name}_qp: {type}", paramInit = "var {name}: {type} = {name}_qp;",
+	defaults = "fn {owner}_qdefault_q{index}() -> {type} {{\n\treturn {value};\n}}")
+irreducible defaultParameter;
 
 @emit("",
 	wgslBind = "@group(0) @binding({n}) var<storage, read> {enclosing}_qb{n}: array<{E}>;",
@@ -58,23 +66,84 @@ irreducible gpuReadBufferParam;
 	wgslInit = "let {name} = &{enclosing}_qb{n};")
 irreducible gpuRwBufferParam;
 @emit("",
+	wgslBind = "@group(0) @binding({n}) var<storage, read_write> {enclosing}_qb{n}: array<{E}>;",
+	wgslInit = "let {name} = &{enclosing}_qb{n};")
+irreducible gpuWriteBufferParam;
+@when(T, struct)
+@emit("",
+	wgslBind = "@group(0) @binding({n}) var<storage, read> {enclosing}_qb{n}: {T};",
+	wgslInit = "var {name}: {T} = {enclosing}_qb{n};")
+irreducible gpuValueParam;
+@emit("",
 	wgslBind = "@group(0) @binding({n}) var<uniform> {enclosing}_qb{n}: {T};",
 	wgslInit = "var {name}: {T} = {enclosing}_qb{n};")
 irreducible gpuValueParam;
 
+@when(T, bool) @emit("{name}: {type},", start = "(*made).{name} = {value};", eq = "&& (a__.{name} == b__.{name})") irreducible field;
+@when(T, vector) @emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "(*made).{name} = {value};", eq = "&& all(a__.{name} == b__.{name})") irreducible field;
+@when(T, matrix, struct) @emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "(*made).{name} = {value};", eq = "&& {T.eq}(a__.{name}, b__.{name})") irreducible field;
+@emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "(*made).{name} = {value};", eq = "&& (a__.{name} == b__.{name})") irreducible field;
+@when(T, bool) @emit("{name}: {type},", start = "", eq = "&& (a__.{name} == b__.{name})") irreducible uninitializedField;
+@when(T, vector) @emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "", eq = "&& all(a__.{name} == b__.{name})") irreducible uninitializedField;
+@when(T, matrix, struct) @emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "", eq = "&& {T.eq}(a__.{name}, b__.{name})") irreducible uninitializedField;
+@emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "", eq = "&& (a__.{name} == b__.{name})") irreducible uninitializedField;
+
+@emit("fn {name}_qstart(made: ptr<function, {name}>) {{\n\t{members.start:\n}\n}}\nfn {name}_qeq(a__: {name}, b__: {name}) -> bool {{\n\treturn true {members.eq: };\n}}",
+	layouts = "struct {name} {{\n\t{members:\n|empty__: u32,}\n}};",
+	declarations = "{members.staticDecls:\n}",
+	type = "{name}", start = "{name}_qstart", eq = "{name}_qeq", constInit = "{name}({args:, |0u})")
+irreducible structDeclaration;
+
+@emit("fn {name}({parameters:, }) -> {O} {{\n\tvar made_q: {O};\n\tlet {self} = &made_q;\n\t{parameters.paramInit:\n}\n\t{initStart}\n\t{body:\n}\n\treturn made_q;\n}}{parameters.defaults+:\n\n}",
+	initStart = "{O.start}({self});",
+	inlineHelpers = "fn {name}({parameters:, }) -> {O} {{\n\tvar made_q: {O};\n\tlet {self} = &made_q;\n\t{parameters.paramInit:\n}\n\t{initStart}\n\t{body:\n}\n\treturn made_q;\n}}{parameters.defaults+:\n\n}")
+irreducible structConstructor;
+
+@mutating @when(R, void)
+@emit("fn {name}({self}: ptr<function, {O}>{parameters+:, }) {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	inlineHelpers = "fn {name}({self}: ptr<function, {O}>{parameters+:, }) {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
+irreducible method;
+@mutating
+@emit("fn {name}({self}: ptr<function, {O}>{parameters+:, }) -> {result} {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	inlineHelpers = "fn {name}({self}: ptr<function, {O}>{parameters+:, }) -> {result} {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
+irreducible method;
 @when(R, void)
-@emit("fn {name}({parameters:, }) {{\n\t{body:\n}\n}}",
-	inlineHelpers = "fn {name}({parameters:, }) {{\n\t{body:\n}\n}}")
+@emit("fn {name}({self}: {O}{parameters+:, }) {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	inlineHelpers = "fn {name}({self}: {O}{parameters+:, }) {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
+irreducible method;
+@emit("fn {name}({self}: {O}{parameters+:, }) -> {result} {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	inlineHelpers = "fn {name}({self}: {O}{parameters+:, }) -> {result} {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
+irreducible method;
+
+@mutating @when(R, void)
+@emit("fn {name}({self}: ptr<function, {O}>{parameters+:, }) {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	inlineHelpers = "fn {name}({self}: ptr<function, {O}>{parameters+:, }) {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
+irreducible genericMethod;
+@mutating
+@emit("fn {name}({self}: ptr<function, {O}>{parameters+:, }) -> {result} {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	inlineHelpers = "fn {name}({self}: ptr<function, {O}>{parameters+:, }) -> {result} {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
+irreducible genericMethod;
+@when(R, void)
+@emit("fn {name}({self}: {O}{parameters+:, }) {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	inlineHelpers = "fn {name}({self}: {O}{parameters+:, }) {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
+irreducible genericMethod;
+@emit("fn {name}({self}: {O}{parameters+:, }) -> {result} {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	inlineHelpers = "fn {name}({self}: {O}{parameters+:, }) -> {result} {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
+irreducible genericMethod;
+
+@when(R, void)
+@emit("fn {name}({parameters:, }) {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	inlineHelpers = "fn {name}({parameters:, }) {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
 irreducible function;
-@emit("fn {name}({parameters:, }) -> {result} {{\n\t{body:\n}\n}}",
-	inlineHelpers = "fn {name}({parameters:, }) -> {result} {{\n\t{body:\n}\n}}")
+@emit("fn {name}({parameters:, }) -> {result} {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	inlineHelpers = "fn {name}({parameters:, }) -> {result} {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
 irreducible function;
 @when(R, void)
-@emit("fn {name}({parameters:, }) {{\n\t{body:\n}\n}}",
-	inlineHelpers = "fn {name}({parameters:, }) {{\n\t{body:\n}\n}}")
+@emit("fn {name}({parameters:, }) {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	inlineHelpers = "fn {name}({parameters:, }) {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
 irreducible staticMethod;
-@emit("fn {name}({parameters:, }) -> {result} {{\n\t{body:\n}\n}}",
-	inlineHelpers = "fn {name}({parameters:, }) -> {result} {{\n\t{body:\n}\n}}")
+@emit("fn {name}({parameters:, }) -> {result} {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	inlineHelpers = "fn {name}({parameters:, }) -> {result} {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
 irreducible staticMethod;
 
 @emit("@compute @workgroup_size(64)\nfn {name}(@builtin(global_invocation_id) btrc_qgid_qin: vec3<u32>, @builtin(local_invocation_id) btrc_qlid_qin: vec3<u32>, @builtin(workgroup_id) btrc_qwgid_qin: vec3<u32>) {{\n\t{helper.gid} = btrc_qgid_qin;\n\t{helper.lid} = btrc_qlid_qin;\n\t{helper.wgid} = btrc_qwgid_qin;\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
@@ -159,8 +228,29 @@ irreducible conditional;
 @emit("(-{a})") irreducible vec2NegInt;
 @emit("(-{a})") irreducible vec3NegInt;
 @emit("(-{a})") irreducible vec4NegInt;
+@mutating @when(R, void)
+@emit("",
+	before = "let mptr_q{n} = &({object});\nvar mut_q{n}: {O} = *mptr_q{n};\n{method}(&mut_q{n}{arguments+:, });\n*mptr_q{n} = mut_q{n};")
+irreducible callMethod;
+@mutating
+@emit("mres_q{n}",
+	before = "let mptr_q{n} = &({object});\nvar mut_q{n}: {O} = *mptr_q{n};\nlet mres_q{n}: {R} = {method}(&mut_q{n}{arguments+:, });\n*mptr_q{n} = mut_q{n};")
+irreducible callMethod;
+@emit("{method}({object}{arguments+:, })") irreducible callMethod;
+@mutating
+@emit("",
+	before = "let mptr_q{n} = &({object});\nvar mut_q{n}: {O} = *mptr_q{n};\n{field}(&mut_q{n}, {value});\n*mptr_q{n} = mut_q{n};")
+irreducible writeProperty;
+@emit("{field}({object}, {value})") irreducible writeProperty;
+@mutating
+@emit("",
+	before = "let mptr_q{n} = &({object});\nvar mut_q{n}: {O} = *mptr_q{n};\n{op}(&mut_q{n}, {index}, {value});\n*mptr_q{n} = mut_q{n};")
+irreducible indexSet;
+@emit("{op}({object}, {index}, {value})") irreducible indexSet;
 @emit("(*{buffer})[{index}]") irreducible readBufferGet;
 @emit("(*{buffer})[{index}]") irreducible rwBufferGet;
+@emit("(*{buffer})[{index}]") irreducible writeBufferSlot;
+@emit("(*{buffer})[{index}] = {value}") irreducible writeBufferSet;
 
 @emit("{helper.gid}") irreducible gpuGlobalId;
 @emit("{helper.lid}") irreducible gpuLocalId;

@@ -934,6 +934,59 @@ class GpuTargets(unittest.TestCase):
             self.assertEqual(r_bp.outputs, ())
             self.assertTrue(any("error E0102" in d for d in r_bp.diagnostics), r_bp.diagnostics)
 
+    def test_gpu_structs_zero_copy_layout_parity_and_write_buffer(self):
+        src = (
+            "public struct Inner { public f32 a = 1.0; public f32 b = 2.0; }\n"
+            "public struct Particle {\n\tpublic f32x3 pos;\n\tpublic f32 mass = 1.0;\n\tpublic Inner extra;\n"
+            "\t@mut public void scale(f32 f) { self.pos = self.pos * f; self.mass = self.mass * f; }\n"
+            "\tpublic f32 energy() { return self.mass * self.extra.a; }\n}\n"
+            "@align(64)\npublic struct AlignedCell { public u32 tag; public f32 val; }\n"
+            "@gpu(compute)\npublic void step(ReadBuffer<Particle> src, ReadWriteBuffer<Particle> state, "
+            "WriteBuffer<AlignedCell> out, Inner p0, f32 dt) {\n"
+            "\tu32 i = Gpu.globalId().x;\n\tParticle p = src[i];\n\tp.scale(dt * p0.a);\n"
+            "\tp.extra.a = p.energy();\n\tstate[i] = p;\n\tstate[i].scale(0.5);\n"
+            "\tstate[i].extra = p0;\n\tstate[i].pos.y = p.pos.x;\n\tout[i] = AlignedCell(i, p.mass);\n}\n"
+        )
+        pkg, store = self.make_pkg({"Kernels.btrc": src})
+        naga = find_oracle("/nix/store/*naga*/bin/naga")
+        spv_val = find_oracle("/nix/store/*spirv-tools*/bin/spirv-val")
+        for tgt in ("metal", "wgsl", "cuda", "spirv", "dxil"):
+            with self.subTest(gpu_struct=tgt):
+                res = build(pkg, store, target=tgt)
+                self.assertEqual(res.diagnostics, [], f"{tgt}: {res.diagnostics}")
+                out = res.outputs[0]
+                if tgt == "metal":
+                    msl = Path(out).read_text()
+                    self.assertIn("alignas(64)", msl)
+                    verify_metal_live(out, ("Shaders_qKernels_qstep",))
+                elif tgt == "wgsl":
+                    wgsl = Path(out).read_text()
+                    self.assertIn("@align(16) @size(16) pos: vec3<f32>", wgsl)
+                    self.assertIn("@align(64)", wgsl)
+                    if naga and not in_sandbox():
+                        p = subprocess.run([naga, out], capture_output=True, text=True, timeout=20)
+                        self.assertEqual(p.returncode, 0, f"{p.stderr}\n---\n{wgsl}")
+                elif tgt == "cuda":
+                    self.assertIn("__align__(64)", Path(out).read_text())
+                    verify_cuda_syntax(out)
+                elif tgt == "spirv":
+                    info = verify_spirv(Path(out).read_bytes())
+                    offs = [ops[3] for op, ops in info["ops"] if op == 72 and len(ops) >= 4 and ops[2] == 35]
+                    strides = {ops[2] for op, ops in info["ops"] if op == 71 and len(ops) >= 3 and ops[1] == 6}
+                    non_read = [ops for op, ops in info["ops"] if op == 71 and len(ops) >= 2 and ops[1] == 25]
+                    self.assertTrue({0, 16, 20}.issubset(set(offs)), offs)
+                    self.assertTrue({32, 64}.issubset(strides), strides)
+                    self.assertTrue(non_read, "expected SPIR-V NonReadable(25) decoration on WriteBuffer")
+                    if spv_val and not in_sandbox():
+                        p = subprocess.run([spv_val, "--target-env", "vulkan1.2", out], capture_output=True, text=True)
+                        self.assertEqual(p.returncode, 0, p.stderr)
+                else:
+                    raw = Path(out).read_bytes()
+                    verify_dxil_live(raw, verify_dxil(raw)["bc"])
+        # WriteBuffer<S> rejects reads with E0108.
+        bp, bs = self.make_pkg({"Kernels.btrc": "public struct S { public f32 x; }\n@gpu(compute) public void k(WriteBuffer<S> o) { S s = o[0]; }\n"})
+        self.assertTrue(any("E0108" in d for d in build(bp, bs, target="wgsl").diagnostics))
+
 
 if __name__ == "__main__":
     unittest.main()

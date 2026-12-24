@@ -8,6 +8,7 @@ verification. Delegates the abstract interval/relational domain to `intervals.py
 
 from __future__ import annotations
 
+from . import layout, ownership
 from .flow_analysis import ends, every, variable
 from .inference import Core
 from .intervals import (
@@ -66,15 +67,20 @@ def devirtualize_inline(node: Core, fn_idx: int, fn: dict, recv, env: Env, check
         return fn
     ct = checker.types.get(env.concrete[rl])
     ifc = checker.types.get(rl.type)
-    if not isinstance(ct, UserType) or not isinstance(ifc, UserType):
+    if not isinstance(ct, UserType) or not ct.heap or not isinstance(ifc, UserType):
+        return fn
+    if set(fn.get("generics", ())) - set(ifc.arguments):
         return fn
     mname = fn["name"].rpartition(".")[2]
     acc = fn.get("accessor", "")
     want_sig = ifc.signature(fn)
     cand = next((f for f in ct.functions.get(mname, ()) if f.get("accessor", "") == acc
-                 and f.get("inline") and not f.get("constraints") and ct.signature(f) == want_sig), None)
+                 and f.get("inline") and not f.get("constraints")
+                 and not (set(f.get("generics", ())) - set(ct.arguments))
+                 and ct.signature(f) == want_sig), None)
     if cand is not None:
         node.values[fn_idx] = cand
+        node.generics = {**node.generics, **cand.get("generics", {})}
         node.types.update(ct.arguments)
     return cand or fn
 
@@ -83,7 +89,11 @@ def apply_assigns(node: Core, cur: Env, checker) -> None:
     """Updates `cur` for every variable declaration, reassignment, or field write on `node`."""
     for p_i, v_i in node.feature.assigns:
         lhs = node.values[p_i]
-        loc = lhs if isinstance(lhs, Local) else variable(lhs, True)
+        if (direct := lhs if isinstance(lhs, Local) else variable(lhs, True)) is None:
+            if (root := layout.root_value_local(checker.types, lhs)) is not None:
+                drop_local(cur, root)
+            continue
+        loc = direct
         if loc is not None and loc.module is None and not loc.boxed:
             rhs = node.values[v_i] if v_i is not None and isinstance(node.values[v_i], Core) else None
             rhs_iv = eval_iv(rhs, cur, checker) if rhs is not None else None
@@ -97,8 +107,8 @@ def apply_assigns(node: Core, cur: Env, checker) -> None:
                 rt_iv = type_iv(checker, in_r.type)
                 if y_iv is not None and rt_iv is not None and y_iv[0] - dk >= rt_iv[0] and y_iv[1] - dk <= rt_iv[1]:
                     lt_rhs = yk
-            concrete = (in_r.type if in_r is not None and in_r.type and in_r.type != loc.type
-                        and isinstance(checker.types.get(in_r.type), UserType) else None)
+            ct_r = checker.types.get(in_r.type) if in_r is not None and in_r.type and in_r.type != loc.type else None
+            concrete = in_r.type if isinstance(ct_r, UserType) and ct_r.heap else None
             if concrete is None and isinstance(rhs_k, Local) and rhs_k in cur.concrete and loc.type == rhs_k.type:
                 concrete = cur.concrete[rhs_k]
             drop_local(cur, loc)
@@ -163,6 +173,7 @@ def check(checker, declaration: Core) -> None:
         return
     res_rng = checker.table.own.get("result_range")
     body = next(v for p, v in zip(fn_node.feature.parameters, fn_node.values) if p.has("body"))
+    ownership.elide_box_struct(body, checker)
     break_envs: list[list[Env] | None] = []
 
     def walk_expr(node, cur: Env) -> None:
@@ -197,7 +208,7 @@ def check(checker, declaration: Core) -> None:
                     sub_env = refine(cur, cond, p.guard, checker) if p.guard is not None else cur
                     walk_expr(sub_node, sub_env)
                     if p.guard is not None:
-                        for loc in assigned_locals(sub_node):
+                        for loc in assigned_locals(sub_node, checker.types):
                             drop_local(cur, loc)
                         if any(may_mutate_props(n, checker) for n in every(sub_node)):
                             drop_matching(cur, lambda k: isinstance(k, tuple))
@@ -210,6 +221,9 @@ def check(checker, declaration: Core) -> None:
         elif (parts := call_parts(node)) is not None:
             fn_idx, fn, recv, args = parts
             fn = devirtualize_inline(node, fn_idx, fn, recv, cur, checker)
+            ml = recv if isinstance(recv, Local) else layout.root_value_local(checker.types, recv)
+            if fn.get("mutating") and ml is not None:
+                drop_local(cur, ml)
             for r_idx, lo, hi in fn.get("param_ranges", ()):
                 if r_idx < len(args) and ((a_iv := eval_iv(args[r_idx], cur, checker)) is None
                                           or a_iv[0] < lo or (hi is not None and a_iv[1] > hi)):
@@ -270,7 +284,7 @@ def check(checker, declaration: Core) -> None:
                 b_fin = len(b_slot) if idx == 2 and b_slot is not None else b_start
                 for sub in (part if multi else (part,)):
                     walk_code(sub, cur.copy(), ret_min)
-                part_locs = assigned_locals(part)
+                part_locs = assigned_locals(part, checker.types)
                 for target_env in (cur, *(b_slot[b_start:b_fin] if idx == 2 and b_slot is not None and part else ())):
                     for loc in part_locs:
                         drop_local(target_env, loc)
@@ -315,9 +329,7 @@ def check(checker, declaration: Core) -> None:
             loop_env = cur.copy()
             if any(may_mutate_props(n, checker) for n in all_n):
                 drop_matching(loop_env, lambda k: isinstance(k, tuple))
-            assigned = {loc for n in all_n for p_i, _ in n.feature.assigns
-                        if (loc := n.values[p_i] if isinstance(n.values[p_i], Local)
-                            else variable(n.values[p_i], True)) is not None}
+            assigned = assigned_locals(code, checker.types)
             for loc in assigned:
                 old_iv = cur.iv.get(loc)
                 old_lt = {(a, b) for a, b in loop_env.lt if a is loc}

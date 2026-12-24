@@ -38,49 +38,57 @@ node Block;
 // Types. Every number type says its size, and there is no `int`.
 
 /// True or false.
-@is(value, scalar, IEquatable)
+@is(value, scalar, plain, staticInit, structuralEq, IEquatable) @layout(1, 1)
 type bool;
 
 /// An 8-bit signed integer.
-@is(value, scalar, number, integer, signed, gpuElement, gpuParam, IEquatable, IComparable) @range(-128, 127)
+@is(value, scalar, number, integer, signed, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, IEquatable, IComparable)
+@range(-128, 127) @layout(1, 1)
 type i8;
 
 /// A 16-bit signed integer.
-@is(value, scalar, number, integer, signed, gpuElement, gpuParam, gpuColor, IEquatable, IComparable) @range(-32768, 32767)
+@is(value, scalar, number, integer, signed, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, gpuColor, IEquatable, IComparable)
+@range(-32768, 32767) @layout(2, 2)
 type i16;
 
 /// A 32-bit signed integer.
-@is(value, scalar, number, integer, signed, gpuElement, gpuParam, gpuColor, IEquatable, IComparable) @range(-2147483648, 2147483647)
+@is(value, scalar, number, integer, signed, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, gpuColor, IEquatable, IComparable)
+@range(-2147483648, 2147483647) @layout(4, 4)
 type i32;
 
 /// A 64-bit signed integer.
-@is(value, scalar, number, integer, signed, gpuElement, gpuParam, IEquatable, IComparable) @range(-9223372036854775808, 9223372036854775807)
+@is(value, scalar, number, integer, signed, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, IEquatable, IComparable)
+@range(-9223372036854775808, 9223372036854775807) @layout(8, 8)
 type i64;
 
 /// A byte: an 8-bit unsigned integer.
-@is(value, scalar, number, integer, unsigned, gpuElement, gpuParam, IEquatable, IComparable) @range(0, 255)
+@is(value, scalar, number, integer, unsigned, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, IEquatable, IComparable)
+@range(0, 255) @layout(1, 1)
 type u8;
 
 /// A 16-bit unsigned integer.
-@is(value, scalar, number, integer, unsigned, gpuElement, gpuParam, gpuColor, IEquatable, IComparable) @range(0, 65535)
+@is(value, scalar, number, integer, unsigned, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, gpuColor, IEquatable, IComparable)
+@range(0, 65535) @layout(2, 2)
 type u16;
 
 /// A 32-bit unsigned integer.
-@is(value, scalar, number, integer, unsigned, gpuElement, gpuParam, gpuColor, IEquatable, IComparable) @range(0, 4294967295)
+@is(value, scalar, number, integer, unsigned, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, gpuColor, IEquatable, IComparable)
+@range(0, 4294967295) @layout(4, 4)
 type u32;
 
 /// A 64-bit unsigned integer.
-@is(value, scalar, number, integer, unsigned, gpuElement, gpuParam, IEquatable, IComparable) @range(0, 18446744073709551615)
+@is(value, scalar, number, integer, unsigned, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, IEquatable, IComparable)
+@range(0, 18446744073709551615) @layout(8, 8)
 type u64;
 
 /// A 32-bit floating-point number.
-@is(value, scalar, number, floating, gpuElement, gpuParam, gpuColor, IEquatable, IComparable) @range(-3.4028234663852886e38, 3.4028234663852886e38)
-@precision(24)
+@is(value, scalar, number, floating, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, gpuColor, IEquatable, IComparable)
+@range(-3.4028234663852886e38, 3.4028234663852886e38) @precision(24) @layout(4, 4)
 type f32;
 
 /// A 64-bit floating-point number.
-@is(value, scalar, number, floating, gpuElement, gpuParam, IEquatable, IComparable) @range(-1.7976931348623157e308, 1.7976931348623157e308)
-@precision(53)
+@is(value, scalar, number, floating, plain, bitwise, staticInit, structuralEq, gpuElement, gpuParam, IEquatable, IComparable)
+@range(-1.7976931348623157e308, 1.7976931348623157e308) @precision(53) @layout(8, 8)
 type f64;
 
 /// The type of a function that returns nothing.
@@ -195,7 +203,7 @@ Declaration constant<T : value>(Type<T> type, @declares @immutable Variable<T> n
 ///
 ///     class AudioClip extends Clip implements IShape { ... }
 @irreducible("class name[[<typeParameters, ...>]] [[extends parent]] [[implements interfaces, ...]] { members ... }")
-@referenceCounted @is(class)
+@referenceCounted @is(class) @is(composite)
 Declaration class<T : object, P : class>(@declares TypeName<T> name, TypeParameter typeParameters,
 	@extends Type<P> parent, Implemented interfaces, Member members);
 
@@ -212,7 +220,7 @@ Declaration abstractDeclaration(Declaration declaration);
 ///
 ///     interface IShape { f64 area(); }
 @irreducible("interface name[[<typeParameters, ...>]] [[extends parents, ...]] { functions ... }")
-@referenceCounted @is(interface) @abstract
+@referenceCounted @is(interface, composite) @abstract
 Declaration interface<T : object>(@declares TypeName<T> name, TypeParameter typeParameters, Implemented parents,
 	Signature functions);
 
@@ -272,12 +280,12 @@ Member destructor<O : object>(@self O self, TypeName<O> name, @body Statement bo
 /// class that extends this one can replace it with a method that says `override`, and a call then
 /// runs the method of the object's own class. A private method can't be replaced.
 @irreducible("result name(parameters, ...) { body ... }")
-Member method<O : object, R>(@self O self, Type<R> result, @declares Function<R> name, Parameter parameters,
+Member method<O : composite, R>(@self O self, Type<R> result, @declares Function<R> name, Parameter parameters,
 	@body Statement body, @virtual Number place);
 
 /// A method with type parameters of its own, as a function can have. No class replaces it.
 @irreducible("result name<typeParameters, ...>(parameters, ...) { body ... }")
-Member genericMethod<O : object, R>(@self O self, Type<R> result, @declares Function<R> name,
+Member genericMethod<O : composite, R>(@self O self, Type<R> result, @declares Function<R> name,
 	TypeParameter typeParameters, Parameter parameters, @body Statement body);
 
 /// A method that replaces the parent class's method of the same name. It takes and returns what
@@ -472,15 +480,15 @@ bool false();
 @irreducible("name") @lvalue
 T read<T>(Variable<T> name);
 
-/// Member access: reads a field of an object.
+/// Member access: reads a field of an object or value struct.
 @irreducible("object.field", precedence = 15) @lvalue
-T member<O : object, T>(O object, @memberOf(object) Field<T> field);
+T member<O : composite, T>(O object, @memberOf(object) Field<T> field);
 
 /// A field read through an optional is an optional: `next.title` is a `string?` where `next` is a
 /// `Track?`. Where there is no object, no field is read, so `order.customer.address` stops at the
 /// first one that is missing.
 @reducible("object.field", precedence = 15)
-Optional<T> readThrough<O : object, T>(Optional<O> object, @memberOf(O) Field<T> field) {
+Optional<T> readThrough<O : composite, T>(Optional<O> object, @memberOf(O) Field<T> field) {
 	object != null ? object.field : null
 }
 
@@ -510,7 +518,7 @@ To narrow<From : number, To : number>(TypeName<To> type, From value);
 /// Calls a method on an object. The type arguments are for the method's own type parameters:
 /// the object's type gives those of its class.
 @irreducible("object.method[[<typeArguments, ...>]](arguments, ...)", precedence = 15)
-R callMethod<O : object, R>(O object, @memberOf(object) Function<R> method, TypeArguments typeArguments,
+R callMethod<O : composite, R>(O object, @memberOf(object) Function<R> method, TypeArguments typeArguments,
 	Arguments arguments);
 
 /// Calls a method as the parent class has it, from a method that replaces it:
@@ -523,21 +531,21 @@ R callInherited<O : object, R>(@self O self, @memberOf(O) @super Function<R> met
 @reducible("object.method[[<typeArguments, ...>]](arguments, ...)", precedence = 15)
 @compileError("this may have no value: call the method with `?.`, or check it with `!= null` first",
 	"this may have no value: call the method with `?.`")
-R callOnMissing<O : object, R>(Optional<O> object, @memberOf(O) Function<R> method, TypeArguments typeArguments,
+R callOnMissing<O : composite, R>(Optional<O> object, @memberOf(O) Function<R> method, TypeArguments typeArguments,
 	Arguments arguments);
 
 /// Calls a method on an object that may be missing: `next?.play()`. Where there is no object,
 /// nothing is called, and the arguments aren't evaluated. What the method returns is an optional:
 /// `next?.duration() || 0`.
 @reducible("object?.method[[<typeArguments, ...>]](arguments, ...)", precedence = 15)
-Optional<R> optionalCall<O : object, R>(Optional<O> object, @memberOf(O) Function<R> method,
+Optional<R> optionalCall<O : composite, R>(Optional<O> object, @memberOf(O) Function<R> method,
 	TypeArguments typeArguments, Arguments arguments) {
 	object != null ? object.method<typeArguments>(arguments) : null
 }
 
 /// Calls a method on a variable's object: the same, where the object is one word.
 @irreducible("variable.method[[<typeArguments, ...>]](arguments, ...)")
-R callOn<O : object, R>(Variable<O> variable, @memberOf(variable) Function<R> method, TypeArguments typeArguments,
+R callOn<O : composite, R>(Variable<O> variable, @memberOf(variable) Function<R> method, TypeArguments typeArguments,
 	Arguments arguments);
 
 /// Calls a method on a variable that may have no object, where a test has found that it has one:
@@ -546,7 +554,7 @@ R callOn<O : object, R>(Variable<O> variable, @memberOf(variable) Function<R> me
 ///         next.play();
 ///     }
 @reducible("variable.method[[<typeArguments, ...>]](arguments, ...)")
-R callOnOptional<O : object, R>(Variable<Optional<O>> variable, @memberOf(O) Function<R> method,
+R callOnOptional<O : composite, R>(Variable<Optional<O>> variable, @memberOf(O) Function<R> method,
 	TypeArguments typeArguments, Arguments arguments) {
 	(variable).method<typeArguments>(arguments)
 }

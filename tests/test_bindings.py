@@ -973,6 +973,25 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("public i64 MSG_NOSIGNAL()", src)
         self.assertIn("public i64 SC_CLK_TCK()", src)
 
+    def test_by_value_record_classification_and_emit(self):
+        from btrc import bind_cb
+        r = bind_c.CReader(self.convs["c"], type_ranges=self.type_ranges)
+        r.read_text("typedef struct { double x; double y; } Pt;\nstruct Sz { int w; int h; };\n"
+                    "Pt move_pt(Pt a, struct Sz s);\n")
+        cfg = {"records": [
+            {"name": "Pt", "c-type": "Pt", "by-value": True, "fields": [{"name": "x", "type": "f64"}, {"name": "y", "type": "f64"}]},
+            {"name": "Sz", "c-type": "struct Sz", "by-value": True, "fields": [{"name": "w", "type": "i32"}, {"name": "h", "type": "i32"}]},
+        ]}
+        aug, skip = bind_cb.prepare_convention(self.convs["c"], cfg, self.surf)
+        int_t = frozenset(self.type_ranges)
+        clf = bind_classify.Classifier("M.V", aug, self.surf, r.unit, self.reserved, {}, self.byte_types, int_t, self.signed_types, self.type_ranges)
+        mod = clf.classify_all(["move_pt"], [("v.h", False)])
+        ex, _ = bind_cb.emit_extras(self.surf, aug, cfg, mod, r.unit, self.reserved, int_t | self.float_types | {"bool", "void"}, self.type_ranges, self.signed_types, int_t)
+        src = bind_gen.emit_module(self.surf, aug, mod, r.unit, self.float_types, self.type_ranges, frozenset(skip), ex)
+        self.assertIn('public struct Pt', src)
+        self.assertIn('@externRecordMap("struct Sz", Sz)', src)
+        self.assertIn('@externFn("move_pt", "Pt") Pt raw_move_pt(@abi("Pt") Pt a, @abi("struct Sz") Sz s);', src)
+
 
 if __name__ == "__main__":
     unittest.main()

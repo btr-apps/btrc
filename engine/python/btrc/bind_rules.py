@@ -122,13 +122,11 @@ def _compat_scalar(tm_entry: dict[str, str], got: str, type_ranges: dict[str, tu
 
 def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, bad_toks: frozenset[str],
                    type_ranges: dict[str, tuple[int, int]] | None = None, raw_bool: str = "") -> bool:
-    tm_e = conv.type_maps.get(name, {})
+    if (tm_e := conv.type_maps.get(name, {})).get("valueRecord"):
+        return False
     cur, seen = name, set()
     while cur in unit.types:
-        if cur in seen:
-            return True
-        td = unit.types[cur]
-        if td.kind == "unbindable":
+        if cur in seen or (td := unit.types[cur]).kind == "unbindable":
             return True
         if conv.reader == "c" and td.kind != "type_alias":
             return True
@@ -136,8 +134,7 @@ def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, bad_toks: frozens
             return False
         seen.add(cur)
         tgt = td.target
-        if conv.reader == "c" and (tgt.pointers > 0 or tgt.array_len is not None
-                                   or tgt.fn_ptr is not None or tgt.c_tag):
+        if conv.reader == "c" and (tgt.pointers > 0 or tgt.array_len is not None or tgt.fn_ptr or tgt.c_tag):
             return True
         if tgt.base in conv.type_maps:
             if conv.reader == "c" and tm_e and not _compat_scalar(tm_e, conv.type_maps[tgt.base]["to"],
@@ -170,9 +167,9 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
     """Unfolds foreign `type_alias` chains until reaching a specific handle, `typeMap`, or leaf type."""
     seen, cur, bad_toks = set(), ref, _bad_c_tokens(conv)
     while not cur.c_tag and cur.base in unit.types and cur.base not in seen:
-        td = unit.types[cur.base]
+        td, tm_e = unit.types[cur.base], conv.type_maps.get(cur.raw) or conv.type_maps.get(cur.base) or {}
         if td.kind == "unbindable" or (conv.reader == "c" and td.kind != "type_alias"
-                                       and (cur.raw in conv.type_maps or cur.base in conv.type_maps)):
+                                       and tm_e and not tm_e.get("valueRecord")):
             return RawTypeRef("<unbindable>", "<unbindable>")
         out_h = cur.pointers >= 2 and has_specific_handle(f"{cur.base} {'*' * (cur.pointers - 1)}", cur.c_tag)
         in_tm = (cur.raw in conv.type_maps or cur.base in conv.type_maps) and not _has_bad_alias(
@@ -264,6 +261,7 @@ def is_valid_out_array(ref: RawTypeRef, po: str, conv: Convention, raw_void: str
     """True when a fixed-size C array parameter qualifies as a safe non-const scalar `out_array`."""
     return (not ref.c_tag and not ref.sal_count and ref.pointers == 0 and (ref.array_len or 0) > 0 and not ref.is_const
             and po in ("", "out_array") and ref.base in conv.type_maps
+            and not conv.type_maps[ref.base].get("valueRecord")
             and conv.type_maps[ref.base]["to"] != raw_void and (
                 po == "out_array" or any(r.get("elem") == ref.base and int(r.get("count", "0")) == ref.array_len
                                          for r in conv.rules_of("out_array"))))

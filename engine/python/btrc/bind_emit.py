@@ -106,7 +106,9 @@ def _emit_extern(surf: Surface, conv: Convention, fn: BoundFunc, unit: RawUnit) 
     raw_i64 = surf.part("module", "rawI64")
     for _, item, c_type, len_btrc in ordered:
         if isinstance(item, BoundParam):
-            raw_params.append(ap.format(c_type=chk_abi(item.c_type), raw_type=item.raw_type, name=item.name))
+            tpl = (surf.part("module", "abiPtrParam") if item.check == "const_ptr"
+                   else surf.part("module", "abiOutStructParam") if item.check == "out_valrec" else ap)
+            raw_params.append(tpl.format(c_type=chk_abi(item.c_type), raw_type=item.raw_type, name=item.name))
         else:
             len_t = (len_btrc or raw_i64) if fn.kind == "objc_msg" else raw_i64
             raw_params.append(ap.format(c_type=chk_abi(c_type), raw_type=len_t, name=f"{item}_len"))
@@ -130,8 +132,9 @@ def _emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
     objc_recv = ""
     for p in fn.params:
         if p.role in ("out_scalar", "out_handle"):
-            decls.append(wp("outInit").format(raw_type=p.elem_type, name=p.name,
-                                              zero=_zero_for(surf, p.elem_type, float_types)))
+            zero = (surf.part("cb", "valRecZeroStruct").format(type=p.elem_type) if p.check == "out_valrec"
+                    else _zero_for(surf, p.elem_type, float_types))
+            decls.append(wp("outInit").format(raw_type=p.elem_type, name=p.name, zero=zero))
             arg_by_idx[p.orig_idx] = wp("outArg").format(name=p.name)
             outs.append(p)
             continue

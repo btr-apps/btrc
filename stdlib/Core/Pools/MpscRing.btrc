@@ -25,8 +25,8 @@ import Library.Core.MemoryRange;
 /// Maximum supported MPSC ring capacity (`2^20` slots).
 public const i64 MPSC_MAX_CAPACITY = 1048576;
 
-/// Lock-free multi-producer single-consumer bounded ring buffer for scalar elements.
-public class MpscRing<T : scalar> {
+/// Lock-free multi-producer single-consumer bounded ring buffer for plain value elements.
+public class MpscRing<T : plain> {
 	MemoryRange<T> slots;
 	Address<AtomicCell<i64>> seqs;
 	i64 cap;

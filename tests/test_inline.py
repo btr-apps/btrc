@@ -173,7 +173,7 @@ class Inline(Case):
                  "@inline const i64 X = 1;\n\n", "Console.print(true);"),
                 ("Program.btrc:2:2: error E0122: '@inline' is for a function or property with a body",
                  "class A {\n\t@inline public i64 x = 1;\n}\n\n", "Console.print(true);"),
-                ("Program.btrc:2:2: error E0122: '@inline' is for a function or property with a body",
+                ("Program.btrc:2:17: error E0122: '@inline' is only for value type constructors, not 'A'",
                  "class A {\n\t@inline public A() {}\n}\n\n", "Console.print(true);"),
                 ("Program.btrc:2:2: error E0122: '@inline' is for a function or property with a body",
                  "abstract class A {\n\t@inline public abstract i64 f();\n}\n\n", "Console.print(true);"),

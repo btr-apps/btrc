@@ -44,11 +44,7 @@ public class Map<K : IEquatable, V> {
 	@inline @realtime public bool isEmpty { get => self.liveCount == 0; }
 
 	private u64 hashKey(K key) {
-		IHashable? h = @tryAs<IHashable>(key);
-		if (h != null) {
-			return h.hashCode();
-		}
-		return @hashBits(key);
+		return @hashWith<IHashable>(key);
 	}
 
 	private bool keysEqual(K a, K b) {

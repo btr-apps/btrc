@@ -68,20 +68,20 @@ Catch catchClause<E : object>(@subtype(IError) Type<E> type, @declares Variable<
 @handles(throws, guarded = body, handlers = catches, cleanup = after)
 Statement tryStatement(Block body, Catch catches, Block after);
 
-/// Checked runtime downcast or interface cast: returns `null` if the object is not a `To`.
+/// Checked runtime downcast or interface cast (including unboxing value structs): returns `null` if not a `To`.
 @irreducible("value as target", precedence = 11) @retains
-Optional<To> tryCast<From : object, To : object>(From value, Type<Optional<To>> target);
+Optional<To> tryCast<From : object, To : composite>(From value, Type<Optional<To>> target);
 
-/// Checked runtime cast on an optional object: returns `null` if missing or not a `To`.
+/// Checked runtime cast on an optional object (including unboxing value structs): returns `null` if missing or not a `To`.
 @irreducible("value as target", precedence = 11) @retains
-Optional<To> tryCastOptional<From : object, To : object>(Optional<From> value, Type<Optional<To>> target);
+Optional<To> tryCastOptional<From : object, To : composite>(Optional<From> value, Type<Optional<To>> target);
 
 /// Rejects `value as Type` without `?`.
 @reducible("value as target", precedence = 11)
 @compileError("type cast may fail: write `as Type?` with `?`")
-To tryCastNonOptional<From : object, To : object>(From value, Type<To> target);
+To tryCastNonOptional<From : object, To : composite>(From value, Type<To> target);
 
 /// Rejects `optionalValue as Type` without `?`.
 @reducible("value as target", precedence = 11)
 @compileError("type cast may fail: write `as Type?` with `?`")
-To tryCastOptionalNonOptional<From : object, To : object>(Optional<From> value, Type<To> target);
+To tryCastOptionalNonOptional<From : object, To : composite>(Optional<From> value, Type<To> target);

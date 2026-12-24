@@ -25,9 +25,9 @@ Declaration plainEnum<T : value>(@declares TypeName<T> name, EnumVariant variant
 
 /// A plain enum backed by an explicit integer type: `enum Opcode : u8 { Nop = 0x00, Load = 0x1F }`.
 @irreducible("enum name : underlying { variants, ... }")
-@is(value, IEquatable, discrete)
+@is(value, staticInit, structuralEq, IEquatable, discrete)
 Declaration sizedEnum<T : value, U : integer>(@declares TypeName<T> name, @underlying Type<U> underlying,
-	EnumVariant variants, @variant(category = spare) Number spare);
+	EnumVariant variants, @variant(category = spare, zeroCategory = plain) Number spare);
 
 /// One variant of a tagged-union data enum.
 node DataVariant;
@@ -45,8 +45,8 @@ DataVariant unitVariant<O>(@declares Field<O> name, @variant Number tag);
 @referenceCounted(variants) @is(value, tagged)
 Declaration dataEnum<T : value>(@declares TypeName<T> name, DataVariant variants);
 
-/// Reads a scoped enum variant on its type's name: `Quality.Draft` or `Edit.Reverse`.
-@irreducible("type.field", precedence = 15)
+/// Reads a scoped enum variant, static constant, or static field on its type's name.
+@irreducible("type.field", precedence = 15) @lvalue
 T readStatic<O, T>(TypeName<O> type, @memberOf(type) Field<T> field);
 
 /// Value equality on a plain enum: `q == Quality.Full`.

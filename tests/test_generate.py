@@ -249,7 +249,7 @@ void main() {
 \tConsole.print(hashOf(bf16(0.0)) == hashOf(bf16(-0.0)));
 \tConsole.print(hashOf(true) != hashOf(false));
 \tConsole.print(hashOf(Color.Red) != hashOf(Color.Blue));
-\tConsole.print(hashOf(Plain.Item(5)) == 0);
+\tConsole.print(hashOf(Plain.Item(5)) != hashOf(Plain.Item(6)));
 \tAddress<u64>? a = Memory.allocateZeroed<u64>(2);
 \tif (a != null) {
 \t\tAddress<u8> b = @reinterpretAddress<u8>(a);
@@ -262,9 +262,9 @@ void main() {
         self.assertEqual(res.diagnostics, [])
         self.assertEqual(_run_exe(res.executable).splitlines(),
                          ["true", "true", "8", "true", "true", "true", "true", "true", "true", "true", "true"])
-        # Outside a @native package, @floatBits / @sizeOf / @tryAs / @hashBits fail with E0123.
+        # Outside a @native package, @f32Bits / @floatBits / @tryAs / @hashBits fail with E0123.
         usr = self._pkg("UsrPkg", native=False)
-        _write(usr, "Main.btrc", "void main() { Console.print(@sizeOf<i64>()); }\n")
+        _write(usr, "Main.btrc", "void main() { Console.print(@f64Bits(1.0)); }\n")
         bad = build(usr, self.store)
         self.assertTrue(any("E0123" in d for d in bad.diagnostics), bad.diagnostics)
 

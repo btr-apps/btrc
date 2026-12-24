@@ -12,8 +12,8 @@ import os
 import threading
 from pathlib import Path
 
-from . import (bounds, code_generator, effects, interface as declarations, loader, lowering, meta, ownership, reader,
-               rules, symbol_table, templates)
+from . import (bounds, code_generator, effects, interface as declarations, layout, loader, lowering, meta, ownership,
+               reader, rules, symbol_table, templates)
 from .interface import renumber
 from .lexer import NAMED, LexError, lex, location, number
 from .parser import LEAF, MANY, NODE, Grammar, ParseError, Parser
@@ -287,8 +287,11 @@ def parse(job: dict) -> bytes:
             default, declared = loaded.default_constructor, type["declares"]
             if declared.get("kind") == "TypeName" and declared["constructed"] and not constructor:
                 name, token = declared["name"], declared["token"]  # a type with no constructor gets the default one
-                tree = [*default[:4], [child or [LEAF, 0, name] for child in default[4]]]
-                file.add(type, tree, base + (own[token] if own else token), None, True)
+                tree, acc = (layout.synthesize_memberwise_ctor(loaded, whole, declared)
+                             if declared["reference_counted"] is None
+                             else ([*default[:4], [child or [LEAF, 0, name] for child in default[4]]], "public"))
+                added = file.add(type, tree, base + (own[token] if own else token), None, acc)
+                added["declares"]["memberwise"] = declared["reference_counted"] is None
     for each in file.declarations:  # each tree as one string, now that it is whole
         each["tree"] = written(each["tree"])
         each["hash"] = key(each["tree"])
@@ -306,7 +309,7 @@ class Declarations:
         self.imports: list[list] = []
         self.counts: dict[str, int] = {}  # how many times each name is declared so far
 
-    def add(self, outer: dict | None, tree: list, first: int, table: list | None, implicit: bool = False) -> dict:
+    def add(self, outer: dict | None, tree: list, first: int, table: list | None, implicit: str = "") -> dict:
         """Adds one declaration and returns it: its tree, the declaration of the type it is a member
         of, the token it starts at and, for a type's declaration, the file token of each of its own
         tokens. A member of a generic type has the type's type parameters before its own, and
@@ -317,7 +320,7 @@ class Declarations:
         empty = {"name": None, "label": "", "entry": False, "parameters": [], "labels": [], "defaults": [],
                  "fields": [], "object": False, "access": "", "generics": [], "errors": [],
                  "variants": [], "variant_functions": []}
-        interface = declarations.interface(loaded, tree, empty, "public" if implicit else "")
+        interface = declarations.interface(loaded, tree, empty, implicit)
         for token, message in interface.pop("errors"):
             where = location(self.source, starts[first + (table[token] if table else token)])
             item = [*where, "E0122", message]
@@ -351,16 +354,16 @@ class Declarations:
                 self.again(name, label, first + (table[token] if table else token))
         if raw_cons := interface.pop("constraints", None):
             owner_gens = {g for g, _ in (outer["declares"]["generics"] if outer else ())}
-            kept_cons = []
-            for t_name, cat_name, token in raw_cons:
-                if t_name not in owner_gens:
-                    where = location(self.source, starts[first + (table[token] if table else token)])
-                    msg = f"'{t_name}' isn't a type parameter of '{word or label}'"
-                    self.diagnostics.append([*where, "E0122", msg])
+            kept = []
+            for tn, cn, tok in raw_cons:
+                if tn in owner_gens:
+                    kept.append([tn, cn])
                 else:
-                    kept_cons.append([t_name, cat_name])
-            if kept_cons:
-                interface["constraints"] = kept_cons
+                    where = location(self.source, starts[first + (table[tok] if table else tok)])
+                    self.diagnostics.append([*where, "E0122", f"'{tn}' isn't a type parameter of '{word or label}'"])
+            if kept:
+                interface["constraints"] = kept
+        layout.finish_member(interface, outer, self.counts, self.again, first, table, loaded)
         interface["fields"], interface["generics"] = fields, generics
         self.counts[label] = self.counts.get(label, 0) + 1
         mentions = {kind: sorted(found) for kind, found in names.items()}
@@ -409,14 +412,7 @@ def finish_variants(language: loader.Language, found: dict, counts: dict, again)
             again(name, owner, token)
     found["variants"] = variants
     if is_int:
-        used, spare = set(variants.values()), None
-        if len(used) < backing.highest - backing.lowest + 1:
-            ranges = (range(backing.highest, max(-1, backing.lowest - 1), -1),
-                      range(min(-1, backing.highest), backing.lowest - 1, -1))
-            spare = next((v for r in ranges for v in r if v not in used), None)
-        found["spare"] = spare
-        if spare is not None and spare_cat is not None and spare_cat not in found["categories"]:
-            found["categories"].append(spare_cat)
+        layout.finish_enum_categories(backing, variants, found, spare_cat, found.pop("zero_category", None))
     if kept_fns:
         found["variant_functions"] = kept_fns
 
@@ -436,14 +432,18 @@ def check(job: dict) -> bytes:
     own = job["own"]
     enclosing = target.symbol(job["module"], own["name"], own["types"], own["n"])
     writer = code_generator.Writer(target, checker.types, enclosing, emit_lines=bool(job.get("lines")),
-                                   profile_tpl=job.get("profile_tpl", ""))
+                                   profile_tpl=job.get("profile_tpl", ""), memberwise=bool(own.get("memberwise")))
     try:
         checked = checker.declaration(tree)
-        rules.check(checker, checked)
+        const_static = rules.check(checker, checked)
         ownership.check(checker, checked)
         bounds.check(checker, checked)
         eff = effects.summarize(checker, checked)
         extra = {"effects": eff} if eff else {}
+        if const_static is not None:
+            extra["static_ok"] = const_static[0]
+            if const_static[1]:
+                extra["const_refs"] = const_static[1]
         if job["own"]["generics"] and not job["own"]["types"]:  # a generic function: code is generated per instance
             forward = {"sections": {}, "includes": [], "uses": [], "needs": {}}
             return encode({"definition": "", "forward": forward, "includes": [], "uses": [], "needs": {},

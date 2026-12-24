@@ -71,7 +71,7 @@ Closure<R, P...> staticMethodValue<O, R, P...>(TypeName<O> type, @memberOf(type)
 
 /// Bound instance method value (heap closure retaining `object`, releasing on drop).
 @irreducible("object.method", precedence = 15) @retains @effect(allocates) @callable(bound)
-Closure<R, P...> boundMethodValue<O : object, R, P...>(O object, @memberOf(object) Function<R> method);
+Closure<R, P...> boundMethodValue<O : composite, R, P...>(O object, @memberOf(object) Function<R> method);
 
 /// Calls any callable expression: `getFn()(5)`, `handlers[0](e)`, `((i64 x) => x)(1)`.
 @irreducible("target(arguments, ...)", precedence = 15) @retains @callable(apply)
@@ -91,38 +91,38 @@ R invokeOptionalVariable<R, P...>(Variable<Optional<Closure<R, P...>>> target, P
 
 /// Calls a callable stored in a field of an expression.
 @reducible("object.field(arguments, ...)", precedence = 15)
-R invokeField<O : object, R, P...>(O object, @memberOf(object) Field<Closure<R, P...>> field, P arguments) {
+R invokeField<O : composite, R, P...>(O object, @memberOf(object) Field<Closure<R, P...>> field, P arguments) {
 	(object.field)(arguments)
 }
 
 /// Calls a callable stored in a field of a variable.
 @reducible("variable.field(arguments, ...)")
-R invokeVariableField<O : object, R, P...>(Variable<O> variable, @memberOf(variable) Field<Closure<R, P...>> field,
+R invokeVariableField<O : composite, R, P...>(Variable<O> variable, @memberOf(variable) Field<Closure<R, P...>> field,
 	P arguments) {
 	(variable.field)(arguments)
 }
 
 @reducible("variable.field(arguments, ...)")
-R invokeOptionalVariableField<O : object, R, P...>(Variable<Optional<O>> variable,
+R invokeOptionalVariableField<O : composite, R, P...>(Variable<Optional<O>> variable,
 	@memberOf(O) Field<Closure<R, P...>> field, P arguments) {
 	((variable).field)(arguments)
 }
 
 /// Calls a callable returned by a property getter on an expression.
 @reducible("object.field(arguments, ...)", precedence = 15) @accessor(get)
-R invokeProperty<O : object, R, P...>(O object, @memberOf(object) Function<Closure<R, P...>> field, P arguments) {
+R invokeProperty<O : composite, R, P...>(O object, @memberOf(object) Function<Closure<R, P...>> field, P arguments) {
 	(object.field)(arguments)
 }
 
 /// Calls a callable returned by a property getter on a variable.
 @reducible("variable.field(arguments, ...)") @accessor(get)
-R invokeVariableProperty<O : object, R, P...>(Variable<O> variable,
+R invokeVariableProperty<O : composite, R, P...>(Variable<O> variable,
 	@memberOf(variable) Function<Closure<R, P...>> field, P arguments) {
 	(variable.field)(arguments)
 }
 
 @reducible("variable.field(arguments, ...)") @accessor(get)
-R invokeOptionalVariableProperty<O : object, R, P...>(Variable<Optional<O>> variable,
+R invokeOptionalVariableProperty<O : composite, R, P...>(Variable<Optional<O>> variable,
 	@memberOf(O) Function<Closure<R, P...>> field, P arguments) {
 	((variable).field)(arguments)
 }

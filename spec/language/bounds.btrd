@@ -48,13 +48,13 @@ f32 fromFloat32Bits(u32 bits);
 @native @irreducible("@fromF64Bits(bits)")
 f64 fromFloat64Bits(u64 bits);
 
-/// Byte size of type `T` on the active target (`@native` only).
-@native @irreducible("@sizeOf<type>()")
+/// Byte size of type `T` on the active target.
+@irreducible("@sizeOf<type>()")
 i64 sizeOf<T>(Type<T> type);
 
-/// Reinterprets `Address<T>` as `Address<U>` for checked numeric/byte views (`@native` only; excludes `bool`).
+/// Reinterprets `Address<T>` as `Address<U>` for checked plain/bitwise views (`@native` only).
 @native @irreducible("@reinterpretAddress<type>(address)")
-Address<U> reinterpretAddress<T : number, U : number>(Type<U> type, Address<T> address);
+Address<U> reinterpretAddress<T : bitwise, U : bitwise>(Type<U> type, Address<T> address);
 
 /// Strict-aliasing-safe element load from `Address<T>` (`@native` only; uses `memcpy` for numbers).
 @native @retains @irreducible("@loadElement(address, index)")
@@ -72,6 +72,11 @@ u64 addressInt<T>(Address<T> address);
 @native @retains @irreducible("@tryAs<target>(value)")
 Optional<To> tryAs<T, To : object>(Type<To> target, T value);
 
-/// Value hash for scalars/enums/floats, or `0` for non-scalar types (`@native` only).
+/// Value hash for scalars/enums/floats/vectors/matrices/structs, or `0` for non-value types (`@native` only).
 @native @irreducible("@hashBits(value)")
 u64 hashBits<T>(T value);
+
+/// Zero-allocation hash dispatching `H` (such as `IHashable`) directly on classes and structs, or
+/// falling back to deterministic value hashing (`@native` only).
+@native @irreducible("@hashWith<target>(value)")
+u64 hashWith<T, H : interface>(Type<H> target, T value);

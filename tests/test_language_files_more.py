@@ -896,6 +896,103 @@ class LanguageFilesMore(Case):
                 res = json.loads(gen_btrd.run_gen_job({**base, "schemas": schemas, "template": tpl}))
                 self.assertTrue(any(expected in d[4] for d in res["diagnostics"]), res["diagnostics"])
 
+    def test_derives_align_mutating_and_layout_annotations_and_mini_language(self):
+        import subprocess
+        from btrc.build import build
+        from btrc.loader import load
+        from btrc.reader import LanguageError
+
+        def load_copy(rel: str, old: str, new: str):
+            with tempfile.TemporaryDirectory(prefix="btrc-ann-err-") as d:
+                dst = Path(d) / "spec"
+                shutil.copytree(ROOT / "spec", dst)
+                p = dst / rel
+                txt = p.read_text()
+                self.assertIn(old, txt)
+                p.write_text(txt.replace(old, new, 1))
+                load(dst)
+
+        for label, path, old, new, expected in (
+            ("layout non-pow2", "language/btrc.btrd", "@layout(4, 4)", "@layout(4, 3)", "power-of-two"),
+            ("layout zero", "language/btrc.btrd", "@layout(4, 4)", "@layout(0, 4)", "positive size"),
+            ("derives non-gen", "language/btrc.btrd", "@layout(4, 4)\ntype i32;",
+             "@layout(4, 4)\n@derives(plain)\ntype i32;", "generic type"),
+            ("derives neg min", "language/structs.btrd", "minFields = 1", "minFields = -1", "minFields"),
+            ("derives non-type", "language/structs.btrd", '@irreducible("@alignOf<type>()")',
+             '@derives(plain)\n@irreducible("@alignOf<type>()")', "declares a type"),
+            ("align no num", "language/structs.btrd",
+             '@irreducible("@align(alignment) declaration") @align\nDeclaration alignDeclaration(Number<i64> alignment, Declaration declaration);',
+             '@irreducible("@align declaration") @align\nDeclaration alignDeclaration(Declaration declaration);', "one `Number`"),
+            ("mut non-wrap", "language/structs.btrd", '@irreducible("@alignOf<type>()")',
+             '@mutating\n@irreducible("@alignOf<type>()")', "wraps a member"),
+        ):
+            with self.subTest(misuse=label):
+                with self.assertRaisesRegex(LanguageError, expected):
+                    load_copy(path, old, new)
+
+        with tempfile.TemporaryDirectory(prefix="btrc-mini-rec-") as td:
+            tmp, spec = Path(td), Path(td) / "spec"
+            (spec / "language").mkdir(parents=True)
+            (spec / "targets").mkdir()
+            (spec / "schema.btrd").write_text((ROOT / "spec" / "schema.btrd").read_text())
+            (spec / "language" / "mini.btrd").write_text(
+                "@root(Decl) language mini; node Decl; node Stmt; node Mem; node Param;\n"
+                "@is(num, pod) @range(-2147483648, 2147483647) @layout(4, 4) type int;\n"
+                "@void type void;\n@irreducible(\"name\") Type<T> typeName<T>(TypeName<T> name);\n"
+                "@irreducible(\"fn name() { body ... }\") @entry Decl fn(@declares Function<int> name, @body Stmt body);\n"
+                "@is(rec) @derives(pod, minFields = 1) @referenceCounted(members)\n"
+                "@irreducible(\"rec name { members ... }\") Decl recDecl<O>(@declares TypeName<O> name, Mem members);\n"
+                "@align @irreducible(\"align(bytes) decl\") Decl alignDecl(Number<int> bytes, Decl decl);\n"
+                "@irreducible(\"type name;\") Mem fieldDecl<T>(Type<T> type, @declares Field<T> name);\n"
+                "@mutating @irreducible(\"mut mem\") Mem mutMem(Mem mem);\n"
+                "@constructor @irreducible(\"name(params, ...) { body ... }\")\n"
+                "Mem ctor<O : rec>(@self O self, @declares Function<O> name, Param params, @body Stmt body);\n"
+                "@irreducible(\"type name\") Param param<T>(Type<T> type, @declares Variable<T> name);\n"
+                "@irreducible(\"void name() { body ... }\") Mem meth<O : rec>(@self O self, @declares Function<void> name, @body Stmt body);\n"
+                "@irreducible(\"let type name = value;\") Stmt letS<T>(Type<T> type, @declares Variable<T> name, @retains T value);\n"
+                "@irreducible(\"value;\") Stmt exprS<T>(T value);\n"
+                "@irreducible(\"return value;\") @terminates Stmt ret<R>(@result R value);\n"
+                "@irreducible(\"left = value\", precedence = 1) void assign<T>(@lvalue T left, @retains T value);\n"
+                "@irreducible(\"name\") @lvalue T read<T>(Variable<T> name);\n"
+                "@irreducible(\"obj.field\", precedence = 10) @lvalue T fld<O : rec, T>(O obj, @memberOf(obj) Field<T> field);\n"
+                "@irreducible(\"fn(args, ...)\") R call<R>(Function<R> fn, Arguments args);\n"
+                "@irreducible(\"obj.m(args, ...)\", precedence = 10) R callM<O : rec, R>(O obj, @memberOf(obj) Function<R> m, Arguments args);\n"
+                "@irreducible(\"digits\") T numLit<T : num>(Number<T> digits);\n"
+                "@irreducible(\"a + b\", precedence = 4) T add<T : num>(T a, T b);\n"
+                "@irreducible(\"alignof(type)\") int alignOf<T : pod>(Type<T> type);\n"
+            )
+            (spec / "targets" / "c.btrd").write_text(
+                '@flags("-std=c11", "-pedantic-errors")\n@separator("__")\n@probe("int main(void) { return 0; }\\n")\n'
+                '@file("{includes:\\n}\\n{types:\\n}\\n{layouts:\\n}\\n{declarations:\\n}\\n{definitions:\\n}\\n", extension = "c")\n'
+                '@header("#include <{name}>")\n@default\ntarget c;\n'
+                '@emit("int32_t") @include("stdint.h") type int;\n@emit("void") type void;\n'
+                '@emit("int main(void) {{\\n\\t{body:\\n}\\n}}") irreducible fn;\n'
+                '@emit("", types = "typedef struct {name} {name};", layouts = "struct {name} {{\\n\\tunion {{ _Alignas({align}) struct {{ {members:\\n} }}; }};\\n}};", type = "{name}") @include("stdalign.h") irreducible recDecl;\n'
+                '@emit("{decl}") irreducible alignDecl;\n@emit("{type} {name};") irreducible fieldDecl;\n'
+                '@emit("{mem}", deref = "(*{name})") irreducible mutMem;\n'
+                '@emit("{O} {name}({params:, |void}) {{\\n\\t{O} {self}__ = {{ 0 }};\\n\\t{O} *{self} = &{self}__;\\n\\t{body:\\n}\\n\\treturn {self}__;\\n}}", declarations = "{O} {name}({params:, |void});") irreducible ctor;\n'
+                '@emit("{type} {name}") irreducible param;\n'
+                '@mutating @emit("void {name}({O} *{self}) {{\\n\\t{body:\\n}\\n}}", declarations = "void {name}({O} *{self});") irreducible meth;\n'
+                '@emit("void {name}({O} {self}) {{\\n\\t{body:\\n}\\n}}", declarations = "void {name}({O} {self});") irreducible meth;\n'
+                '@emit("{type} {name} = {value};") irreducible letS;\n@emit("{value};") irreducible exprS;\n'
+                '@emit("return {value};") irreducible ret;\n@emit("{left} = {value}") irreducible assign;\n'
+                '@emit("{name}") irreducible read;\n@emit("{obj}.{field}") irreducible fld;\n'
+                '@emit("{fn}({args:, })") irreducible call;\n'
+                '@mutating @emit("{m}(&({obj}))") irreducible callM;\n@emit("{m}({obj})") irreducible callM;\n'
+                '@emit("{digits}") irreducible numLit;\n@emit("{a} + {b}") irreducible add;\n'
+                '@emit("((int32_t)_Alignof({type}))") @include("stdalign.h") irreducible alignOf;\n'
+            )
+            pkg = tmp / "MiniApp"
+            pkg.mkdir()
+            (pkg / "package.btrd").write_text("package MiniApp;\n")
+            (pkg / "Main.mini").write_text(
+                "align(16) rec Box { int x; mut void bump() { self.x = self.x + 1; } }\n"
+                "fn main() { let Box b = Box(41); b.bump(); return b.x + alignof(Box); }\n"
+            )
+            res = build(pkg, tmp / "store", language=spec, jobs=1)
+            self.assertEqual(res.diagnostics, [], res.diagnostics)
+            self.assertEqual(subprocess.run([res.executable], check=False).returncode, 58)
+
 
 if __name__ == "__main__":
     unittest.main()

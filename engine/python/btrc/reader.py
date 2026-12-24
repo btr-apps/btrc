@@ -111,6 +111,9 @@ class Feature:
         self.closes = False  # @closes wrapper on a method, interface signature, or parameter
         self.constraint = False  # @constraint wrapper narrowing an enclosing type parameter for one member
         self.bounds = self.proven = ""  # @bounds role and @proven fast-path role
+        # @derives (req_cats, grant_cat, min_fields) triples on a type feature
+        self.derives: tuple[tuple[tuple[str, ...], str, int], ...] = ()
+        self.align_wrap = self.mutating_wrap = False  # @align declaration wrapper and @mutating member wrapper
         self.scoped = self.owns_result = False  # @scope / @retains on the feature itself
         self.loops = False  # whether it has a loop: a @loop parameter, or a body that uses a feature which has one
         self.condition: int | None = None  # pattern-order index of the expression @whenTrue and @whenFalse name

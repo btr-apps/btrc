@@ -6,10 +6,10 @@ named templates on the language's `@handles`, `@contract`, and hoisted expressio
 
 from __future__ import annotations
 
-from . import closure_emit, flow_analysis, ownership
+from . import closure_emit, flow_analysis, layout, ownership
 from .inference import Core
 from .loader import HELPER, TYPE_NAME, VALUE, Type
-from .symbol_table import Local
+from .symbol_table import Local, value_parts
 from .templates import Emit, Slot, Template
 
 
@@ -69,12 +69,7 @@ class Control:
         elif type.shape is not None:
             if type.extends and (parent := self.types.get(type.extends)) is not None:
                 deps.add(self.symbol(parent))
-            skip = type.shape.get("variants") or ()
-            deps.update(dep for fname, (ft, *_) in type.fields.items()
-                        if fname not in skip and (dep := self.value_dep(ft)))
-            if not type.heap:
-                deps.update(dep for fns in type.functions.values() for fn in fns if "tag" in fn
-                            for param in fn["parameters"] if (dep := self.value_dep(type.of(param))))
+            deps.update(dep for ft in value_parts(type) if (dep := self.value_dep(ft)))
         return sorted(deps)
 
     def type_fill(self, type: Type, slot: Slot, value: str, number: str, symbol: str, deps: list[str]) -> str:
@@ -94,6 +89,9 @@ class Control:
             if dep := self.value_dep(flat):
                 deps.append(dep)
             return self.type(flat, slot.named)
+        if slot.name in ("stride", "align"):
+            sz, al = layout.type_layout(self.types, type.name)
+            return str(sz if slot.name == "stride" else al)
         return {"value": value, "n": number}.get(slot.name, symbol)
 
     def body_return_type(self, core: Core, name: str | None = None) -> str | None:
@@ -394,8 +392,10 @@ class Control:
         """The expression that this one only passes through, as parentheses do: the target writes
         the two the same way. An object as a type that it inherits from is that object too."""
         feature, template = core.feature, self.target.emit(core, self.types).template
-        if feature.cast or (template.passthrough and template.slots[0].name not in feature.generics):
-            inner = core.values[0 if feature.cast else feature.by_name[template.slots[0].name]]
+        if (feature.cast and not feature.owns_result) or (
+                template.passthrough and template.slots[0].name not in feature.generics):
+            inner = core.values[0 if (feature.cast and not feature.owns_result)
+                                else feature.by_name[template.slots[0].name]]
             return self.source(inner) if isinstance(inner, Core) else core
         return core
 

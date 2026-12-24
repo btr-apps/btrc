@@ -156,16 +156,16 @@ Signature interfacePropertyWrite<T>(Type<T> type, Name name) {
 	@set void name(type value);
 }
 
-/// Reads a property of an object: `items.length` or `track.plays`.
+/// Reads a property of an object or value struct: `items.length` or `track.plays`.
 @irreducible("object.field", precedence = 15) @lvalue @accessor(get)
-T readProperty<O : object, T>(O object, @memberOf(object) Function<T> field);
+T readProperty<O : composite, T>(O object, @memberOf(object) Function<T> field);
 
 /// Reads a property through an optional: `optional.length` is `i64?`.
 @reducible("object.field", precedence = 15) @accessor(get)
-Optional<T> readThroughProperty<O : object, T>(Optional<O> object, @memberOf(O) Function<T> field) {
+Optional<T> readThroughProperty<O : composite, T>(Optional<O> object, @memberOf(O) Function<T> field) {
 	object != null ? object.field : null
 }
 
-/// Assigns a property of an object: `track.plays = 5`.
+/// Assigns a property of an object or value struct: `track.plays = 5`.
 @assignTarget(readProperty) @accessor(set)
-void writeProperty<O : object, T>(O object, @memberOf(object) Function<void> field, T value);
+void writeProperty<O : composite, T>(O object, @memberOf(object) Function<void> field, T value);

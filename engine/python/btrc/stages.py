@@ -33,7 +33,7 @@ from __future__ import annotations
 import json
 import os
 
-from . import gen_btrd, interface as decls, jobs, loader, ownership, reader
+from . import gen_btrd, interface as decls, jobs, layout, loader, ownership, reader
 from .build import ENGINE
 from .lexer import NAMED, lex, location
 from .loader import split
@@ -50,12 +50,8 @@ class Stages(Run):
     failures = (BuildError, reader.LanguageError)
 
     def setup(self) -> str:
-        self.trees: dict[str, dict[tuple[str, int], str]] = {}
-        self.language = jobs.language(self.base)
-        self.target = jobs.target_of(self.base)
-        self.base["target"] = self.target.name
-        self.probe = self.target.probe
-        self.suffix = f".{self.language.name}"  # a language's source files have its name as their extension
+        self.trees, self.language, self.target = {}, jobs.language(self.base), jobs.target_of(self.base)
+        self.base["target"], self.probe, self.suffix = self.target.name, self.target.probe, f".{self.language.name}"
         self.roots = self.packages(self.package, [self.package])[1:] + [self.package]
         self.inputs.find((self.suffix, os.path.splitext(DECLARED)[1]), self.roots)
         entries = [feature.label for feature in self.language.features if feature.annotation("entry") is not None]
@@ -84,7 +80,8 @@ class Stages(Run):
                 "exported types": self.exported_types, "module variables": self.module_variables,
                 "function signature": self.function_signature, "type raw": self.type_raw,
                 "has generics": self.has_generics, "names": self.names, "types": self.types,
-                "variables": self.variables, "const value": self.const_value, "shape": self.shape,
+                "variables": self.variables, "const value": self.const_value, "const init": self.const_static,
+                "shape": self.shape,
                 "private members": self.private_members, "has private": self.has_private,
                 "check": self.check, "forward": self.forward, "diagnostics": self.diagnostics}
 
@@ -195,14 +192,15 @@ class Stages(Run):
                     "access": each["access"], "functions": var_fns, "extends": interface.get("extends"),
                     "implements": interface.get("implements", []), "abstract": interface.get("abstract", False),
                     **{k: interface[k] for k in ("fields", "categories", "reference_counted", "feature", "generics")},
-                    **{k: interface[k] for k in ("underlying", "variants", "spare", "traced") if k in interface}}
+                    **{k: interface[k] for k in ("underlying", "variants", "spare", "traced", "align",
+                                                 "static_fields") if k in interface}}
                 continue
             signature = {"name": each["label"], "n": each["n"], "access": each["access"],
                          **{k: interface[k] for k in ("parameters", "result", "object", "generics")},
                          **{k: interface[k] for k in ("labels", "defaults", "virtual", "inline", "overrides",
                                                       "accessor", "effects", "forbids", "constructor", "closes",
                                                       "closes_params", "constraints", "param_ranges", "result_range",
-                                                      "proven")
+                                                      "proven", "mutating", "memberwise")
                             if interface.get(k)},
                          **({"names": interface["names"]} if "names" in interface else {}),
                          **({"abstract": True} if (types.get(owner, {}).get("abstract") if interface.get("constructor")
@@ -295,12 +293,30 @@ class Stages(Run):
                 return val
         return None
 
+    def const_static(self, path: str, word: str, seen: tuple = ()):
+        """Whether a module constant emits as a target compile-time static initializer."""
+        if (path, word) in seen:
+            return False
+        [decl] = yield [("declaration", path, word, 0)]
+        if decl is None or decl["declares"].get("kind") != "Variable":
+            return False
+        [made] = yield [("check", path, word, 0)]
+        if not made or made["diagnostics"] or not made.get("static_ok"):
+            return False
+        if not (refs := made.get("const_refs")):
+            return True
+        vars_map, table = yield [("variables", path), ("table",)]
+        asked = [(table["names"][vars_map[r]["module"]], r) for r in refs if r in vars_map]
+        oks = yield [("const init", other, r, (*seen, (path, word))) for other, r in asked]
+        return all(oks)
+
     def private_members(self, path: str, word: str):
         """Names of private fields and methods declared on one type, for E0115/E0127 diagnostics."""
         [[type, _]] = yield [("type raw", path, word)]
         if not type:
             return []
         return sorted({n for n, _, a, *_ in type["fields"] if a == "private" and "." not in n}
+                      | {n for n, _, a, *_ in type.get("static_fields", ()) if a == "private"}
                       | {n for n, fns in type["functions"].items() if any(f["access"] == "private" for f in fns)})
 
     def has_private(self, path: str, word: str, name: str):
@@ -319,21 +335,8 @@ class Stages(Run):
         package = table["packages"][table["owner"][path]]
         generic = {name: f"${name}" for name, _ in type["generics"]}
         priv_rc = ownership.private_rc(self.language, type, lambda w: full(visible, w, generic)) if not own else []
-        made = {"module": module, "package": package, "word": word, "access": type["access"],
-                **{name: type[name] for name in ("categories", "reference_counted", "feature", "abstract")},
-                **{name: type[name] for name in ("underlying", "variants", "spare", "traced") if name in type},
-                **({"private_rc": priv_rc} if priv_rc else {}),
-                **({"native": True} if table["native"][table["owner"][path]] else {}),
-                "extends": full(visible, type["extends"], generic),
-                "implements": [full(visible, each, generic) for each in type["implements"]],
-                "constructors": [{**qualified(module, visible, each, named), "package": package} for each in ctors],
-                "generics": {generic[name]: category for name, category in type["generics"]},
-                "fields": {name: [full(visible, written, generic), access, uninitialized, weak]
-                           for name, written, access, uninitialized, weak in type["fields"]
-                           if own or access != "private"},
-                "functions": {name: vis for name, signatures in type["functions"].items()
-                              if (vis := [qualified(module, visible, each, named) for each in signatures
-                                          if own or each["access"] != "private"])}}
+        made = ownership.build_shape(type, ctors, module, package, word, visible, named, own,
+                                     table["native"][table["owner"][path]], priv_rc, full, qualified)
         made["_d"] = key("shape", made)
         return made
 
@@ -364,6 +367,10 @@ class Stages(Run):
             cvals = yield [("const value", table["names"][info["module"]], word) for word, info in variables.items()]
             variables = {word: ({**info, "const_value": val} if val is not None else info)
                          for (word, info), val in zip(variables.items(), cvals)}
+        if interface.get("static_fields") and variables:
+            soks = yield [("const init", table["names"][info["module"]], word) for word, info in variables.items()]
+            variables = {word: (info if ok else {**info, "static_ok": False})
+                         for (word, info), ok in zip(variables.items(), soks)}
         mentioned = {*mentions["TypeName"], split(declaration["owner"] or "")[0],
                      interface["name"] if interface.get("kind") == "TypeName" else None}
         type_names = {word: full(visible, word) for word in sorted(filter(None, mentioned)) if word in visible}
@@ -406,16 +413,7 @@ class Stages(Run):
         asked_priv = [(each, name) for each in ancestors[1:] for name in sorted(own_members)]
         if asked_priv:
             yield from self.mark_private(table, shapes, asked_priv)
-        own = {"module": module, "package": table["packages"][table["owner"][path]], "name": label, "n": n,
-               "parameters": interface["parameters"], "labels": interface.get("labels", []),
-               "defaults": interface.get("defaults", []), "inline": bool(interface.get("inline")),
-               "accessor": interface.get("accessor", ""), "result": interface.get("result"),
-               "generics": interface["generics"], "types": list(types),
-               "constructor": bool(interface.get("constructor")), "closes": bool(interface.get("closes")),
-               "closes_params": interface.get("closes_params", []), "constraints": interface.get("constraints", []),
-               "param_ranges": interface.get("param_ranges", []), "result_range": interface.get("result_range"),
-               "proven": interface.get("proven", []),
-               "effects": interface.get("effects", []), "forbids": interface.get("forbids", [])}
+        own = ownership.build_own(module, table["packages"][table["owner"][path]], label, n, types, interface)
         owner = declaration["owner"] and full(visible, declaration["owner"])
         native, gen = table["native"][table["owner"][path]], path in table.get("generated", ())
         tree = self.trees.get(path, {}).get((label, n))

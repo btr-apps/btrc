@@ -18,14 +18,15 @@ from .bind_rec import (
     resolve_scalar_result,
 )
 from .bind_rules import format_c_abi, resolve_alias
+from .bind_valrec import emit_value_record, order_records, register_value_records
 from .conventions import C_ABI_RE, BindingError, ClassifiedModule, Convention, RawFunc, RawUnit, Surface
 
 OBJC_SEL_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_:]*\Z")
 OBJC_ENC_RE = re.compile(r"\A[vBcCsSiIqQfd@:#^*?:\[\]0-9]+\Z")
 UUID_RE = re.compile(r"\A([0-9A-Fa-f]{8})-([0-9A-Fa-f]{4})-([0-9A-Fa-f]{4})-([0-9A-Fa-f]{4})-([0-9A-Fa-f]{12})\Z")
 CLOSED_VAL_RE = re.compile(r"\A(?:-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?|0x[0-9A-Fa-f]+|)\Z")
-REC_KEYS = frozenset({"name", "c-type", "alloc", "destroy", "release", "closes", "fields", "handle-pattern",
-                      "handle-c-type"})
+REC_KEYS = frozenset({"name", "c-type", "by-value", "alloc", "destroy", "release", "closes", "fields",
+                      "handle-pattern", "handle-c-type"})
 CB_KEYS = frozenset({"name", "sig-type", "mode", "c-result", "result", "closed-value", "realtime", "thread",
                      "params", "calls"})
 DEL_KEYS = frozenset({"name", "objc-name", "super", "protocols", "thread", "handle-pattern", "handle-c-type",
@@ -85,55 +86,49 @@ def validate_entry(entry: dict) -> str | None:
     return None
 
 
+def _compile_pat(pat: str, name: str) -> None:
+    try:
+        re.compile(pat)
+    except re.error as err:
+        raise BindingError("E0144", f"invalid handle-pattern on '{name}': {err}") from None
+
+
 def prepare_convention(conv: Convention, entry: dict, surf: Surface) -> tuple[Convention, set[str]]:
     """Augments `conv` with synthetic handle rules for declared records, delegates, and COM sinks."""
-    extra_handles, skip = [], set()
+    extra_handles = []
+    skip = set()
+    tmaps, has_valrec = register_value_records(conv, entry)
     ptr_t, c_vp = surf.part("module", "rawPtr"), surf.part("cb", "cVoidPtr")
     t_b, f_b = surf.part("wrapper", "trueBool"), surf.part("wrapper", "zeroBool")
     st_kw, un_kw, c_tok = conv.first_token("struct_kw"), conv.first_token("union_kw"), conv.first_token("const_tok")
     c_pfx = f"(?:{re.escape(c_tok)}\\s+)?" if c_tok else ""
     for rec in entry.get("records", ()):
+        if rec.get("by-value"):
+            continue
         name, ct = rec["name"], " ".join(rec["c-type"].split())
         skip.add(name)
-        if st_kw and ct.startswith(st_kw + " "):
-            tag, rtag = ct[len(st_kw) + 1:].strip(), st_kw
-        elif un_kw and ct.startswith(un_kw + " "):
-            tag, rtag = ct[len(un_kw) + 1:].strip(), un_kw
-        else:
-            tag, rtag = ct, "*"
-        rel = rec.get("release", "")
-        alloc = bool(rec.get("alloc", not bool(rel)))
+        kw = next((k for k in (st_kw, un_kw) if k and ct.startswith(k + " ")), "")
+        tag, rtag = (ct[len(kw) + 1:].strip(), kw) if kw else (ct, "*")
+        rel, alloc = rec.get("release", ""), bool(rec.get("alloc", not bool(rec.get("release", ""))))
         own = "unique" if rel else ("rec_alloc" if alloc else "borrowed")
-        extra_handles.append({
-            "pattern": f"^{c_pfx}{re.escape(tag)}\\s*\\*$", "name": name, "ownership": own, "release": rel,
-            "closes": t_b if rec.get("closes") else f_b, "rawType": ptr_t, "cType": f"{ct} *",
-            "noAggregate": f_b, "recTag": rtag, "unify": t_b if rec.get("handle-pattern") else f_b,
-        })
+        base = {"name": name, "ownership": own, "release": rel, "closes": t_b if rec.get("closes") else f_b,
+                "rawType": ptr_t, "noAggregate": f_b}
+        extra_handles.append({**base, "pattern": f"^{c_pfx}{re.escape(tag)}\\s*\\*$", "cType": f"{ct} *",
+                              "recTag": rtag, "unify": t_b if rec.get("handle-pattern") else f_b})
         if pat := rec.get("handle-pattern", ""):
-            try:
-                re.compile(pat)
-            except re.error as err:
-                raise BindingError("E0144", f"invalid handle-pattern on '{name}': {err}") from None
+            _compile_pat(pat, name)
             hc = norm_c_abi(rec.get("handle-c-type", f"{ct} *"), "handle-c-type")
-            extra_handles.append({"pattern": pat, "name": name, "ownership": own, "release": rel,
-                                  "closes": t_b if rec.get("closes") else f_b, "rawType": ptr_t, "cType": hc,
-                                  "noAggregate": f_b, "unify": t_b})
-    for key in ("delegates", "com-sinks"):
-        for it in entry.get(key, ()):
-            skip.add(it["name"])
-            if pat := it.get("handle-pattern", ""):
-                try:
-                    re.compile(pat)
-                except re.error as err:
-                    raise BindingError("E0144", f"invalid handle-pattern on '{it['name']}': {err}") from None
-                hc = norm_c_abi(it.get("handle-c-type", c_vp), "handle-c-type")
-                extra_handles.append({"pattern": pat, "name": it["name"], "ownership": "rec_alloc",
-                                      "rawType": ptr_t, "cType": hc})
-    if not extra_handles:
+            extra_handles.append({**base, "pattern": pat, "cType": hc, "unify": t_b})
+    for it in (x for k in ("delegates", "com-sinks") for x in entry.get(k, ())):
+        skip.add(it["name"])
+        if pat := it.get("handle-pattern", ""):
+            _compile_pat(pat, it["name"])
+            extra_handles.append({"pattern": pat, "name": it["name"], "ownership": "rec_alloc", "rawType": ptr_t,
+                                  "cType": norm_c_abi(it.get("handle-c-type", c_vp), "handle-c-type")})
+    if not extra_handles and not has_valrec and not skip:
         return conv, skip
-    aug = Convention(conv.name, conv.reader, conv.parent, conv.syntax, conv.type_maps,
-                     [*extra_handles, *conv.handles], conv.rules)
-    return aug, skip
+    return Convention(conv.name, conv.reader, conv.parent, conv.syntax, tmaps,
+                      [*extra_handles, *conv.handles], conv.rules), skip
 
 
 def _enc_map(surf: Surface) -> dict[str, str]:
@@ -170,7 +165,8 @@ def _from_raw_func(fn: RawFunc, conv: Convention, surf: Surface, unit: RawUnit,
     c_tok, rb = conv.first_token("const_tok"), surf.part("module", "rawBool")
     c_vp = surf.part("cb", "cVoidPtr")
     res_r = resolve_alias(fn.result, unit, conv, lambda _r, _ct="": False, type_ranges, rb)
-    if res_r.pointers > 0 or res_r.c_tag or res_r.raw not in conv.type_maps:
+    if (res_r.pointers > 0 or res_r.c_tag or res_r.raw not in conv.type_maps
+            or conv.type_maps[res_r.raw].get("valueRecord")):
         raise BindingError("E0144", f"{what}: unbindable result type '{fn.result.raw}'")
     r_raw = format_c_abi(res_r.raw, res_r.c_tag, c_tok)
     r_bt = conv.type_maps[res_r.raw]["to"]
@@ -182,7 +178,8 @@ def _from_raw_func(fn: RawFunc, conv: Convention, surf: Surface, unit: RawUnit,
             ctx_set = True
             ps.append({"name": pname, "c-type": c_vp, "role": "context"})
             continue
-        if pr.pointers > 0 or pr.c_tag or pr.raw not in conv.type_maps:
+        if (pr.pointers > 0 or pr.c_tag or pr.raw not in conv.type_maps
+                or conv.type_maps[pr.raw].get("valueRecord")):
             raise BindingError("E0144", f"{what}: unbindable parameter '{pname}' ({p.type.raw})")
         ps.append({"name": pname, "c-type": format_c_abi(pr.raw, pr.c_tag, c_tok),
                    "type": conv.type_maps[pr.raw]["to"]})
@@ -345,32 +342,31 @@ def emit_extras(surf: Surface, conv: Convention, entry: dict, mod: ClassifiedMod
     blocks, emitted_hlp, raw_ptr = [], {}, surf.part("module", "rawPtr")
     used_top = ({f.safe_name for f in mod.functions} | {c.name for c in mod.consts}
                 | {e[0] for e in mod.enums} | {h for h in mod.handles if h not in {
-                    x["name"] for k in ("records", "delegates", "com-sinks") for x in entry.get(k, ())}})
+                    x["name"] for k in ("records", "delegates", "com-sinks") for x in entry.get(k, ())
+                    if k != "records" or not x.get("by-value")}})
     ptr_handles = ({h.name for h in mod.handles.values() if h.raw_type == raw_ptr}
-                   | {x["name"] for k in ("records", "delegates", "com-sinks") for x in entry.get(k, ())})
+                   | {x["name"] for k in ("records", "delegates", "com-sinks") for x in entry.get(k, ())
+                      if not x.get("by-value")})
+    val_recs = {x["name"]: norm_c_abi(x["c-type"], "record type")
+                for x in entry.get("records", ()) if x.get("by-value")}
     cb_names = {c["name"] for c in entry.get("callbacks", ()) if c.get("mode", "c") == "c"}
     rep = {"records": [], "callbacks": [], "delegates": [], "com_sinks": [], "com_calls": []}
-    for cb in entry.get("callbacks", ()):
-        bs, r = _emit_callback(surf, conv, cb, mod, unit, reserved, scalar_types, type_ranges, used_top)
-        blocks.extend(bs)
-        rep["callbacks"].append(r)
-    for rec in entry.get("records", ()):
-        if rec["name"] in reserved or rec["name"] in used_top:
-            raise BindingError("E0144", f"record '{rec['name']}' collides with reserved or existing symbol")
-        used_top.add(rec["name"])
-        bs, r = emit_record(surf, conv, rec, cb_names, emitted_hlp, unit, scalar_types, reserved)
-        blocks.extend(bs)
-        rep["records"].append(r)
-    for d in entry.get("delegates", ()):
-        bs, r = _emit_multi_sink(surf, conv, "objc", d, unit, reserved, scalar_types, type_ranges, used_top)
-        blocks.extend(bs)
-        rep["delegates"].append(r)
-    for cs in entry.get("com-sinks", ()):
-        bs, r = _emit_multi_sink(surf, conv, "com", cs, unit, reserved, scalar_types, type_ranges, used_top)
-        blocks.extend(bs)
-        rep["com_sinks"].append(r)
-    for cc in entry.get("com-calls", ()):
-        bs, r = emit_com_call(surf, conv, cc, scalar_types, reserved, ptr_handles, signed_types, int_types, used_top)
-        blocks.extend(bs)
-        rep["com_calls"].append(r)
+    for key in ("callbacks", "records", "delegates", "com-sinks", "com-calls"):
+        items = order_records(list(entry.get(key, ()))) if key == "records" else entry.get(key, ())
+        for it in items:
+            if key == "records":
+                if it["name"] in reserved or it["name"] in used_top:
+                    raise BindingError("E0144", f"record '{it['name']}' collides with reserved or existing symbol")
+                used_top.add(it["name"])
+                bs, r = (emit_value_record(surf, conv, it, val_recs, scalar_types, int_types, reserved)
+                         if it.get("by-value")
+                         else emit_record(surf, conv, it, cb_names, emitted_hlp, unit, scalar_types, reserved))
+            else:
+                bs, r = (_emit_callback(surf, conv, it, mod, unit, reserved, scalar_types, type_ranges, used_top)
+                         if key == "callbacks" else _emit_multi_sink(
+                             surf, conv, "objc" if key == "delegates" else "com", it, unit, reserved, scalar_types,
+                             type_ranges, used_top) if key in ("delegates", "com-sinks") else emit_com_call(
+                             surf, conv, it, scalar_types, reserved, ptr_handles, signed_types, int_types, used_top))
+            blocks.extend(bs)
+            rep[key.replace("-", "_")].append(r)
     return blocks, {k: v for k, v in rep.items() if v}

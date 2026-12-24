@@ -7,9 +7,10 @@ and evaluate statically known branch conditions.
 
 from __future__ import annotations
 
+from . import layout
 from .flow_analysis import every, variable
 from .inference import Core
-from .symbol_table import CheckError, Local, Word
+from .symbol_table import CheckError, Local, UserType, Word, value_parts
 
 FLIP = {"lt": "ge", "ge": "lt", "le": "gt", "gt": "le", "eq": "ne", "ne": "eq"}
 SWAP = {"lt": "gt", "gt": "lt", "le": "ge", "ge": "le", "eq": "eq", "ne": "ne"}
@@ -132,9 +133,29 @@ def drop_local(env: Env, loc: Local) -> None:
     env.concrete.pop(loc, None)
 
 
-def assigned_locals(node) -> set[Local]:
-    return {loc for n in every(node) if n.feature.assigns
-            and (loc := variable(n.values[n.feature.assigns[0][0]], True)) is not None}
+def assigned_locals(node, types=None) -> set[Local]:
+    out = {loc for n in every(node) for p_i, _ in n.feature.assigns
+           if (loc := n.values[p_i] if isinstance(n.values[p_i], Local)
+               else variable(n.values[p_i], True)) is not None}
+    if types is not None:
+        out |= layout.mutated_locals(types, node, every, variable)
+    return out
+
+
+def _no_heap_reach(types, t_name: str | None, seen: set[str] | None = None) -> bool:
+    """Whether a value of `t_name` can hold no heap references or raw native addresses."""
+    vis = set() if seen is None else seen
+    if not t_name or t_name in vis or (t := types.get(t_name)) is None:
+        return False
+    if t.heap or t.reference_counted or t.native:
+        return False
+    nxt = vis | {t_name}
+    if isinstance(t, UserType):
+        return all(_no_heap_reach(types, ft, nxt) for ft in value_parts(t))
+    if t.instance_of is not None:
+        return all(_no_heap_reach(types, e, nxt)
+                   for a in t.arguments.values() for e in (a if isinstance(a, tuple) else (a,)))
+    return True
 
 
 def join_env(a: Env, b: Env) -> Env:
@@ -149,25 +170,34 @@ def may_mutate_props(node: Core, checker, orig_proven=()) -> bool:
     if node.feature.callable == "apply":
         return True
     if any(not isinstance(node.values[p_i], Local) and variable(node.values[p_i], True) is None
+           and layout.root_value_local(checker.types, node.values[p_i]) is None
            for p_i, _ in node.feature.assigns):
         return True
     if node.feature.callable in ("reference", "bound"):
         return False
     if (parts := call_parts(node)) is None:
         return False
-    _, fn, _, args = parts
+    _, fn, recv, args = parts
     owner_name = f"{fn['module']}.{fn['name'].rpartition('.')[0]}" if fn.get("module") else ""
     owner_t = (checker.types.generic.get(owner_name) or checker.types.get(owner_name)) if owner_name else None
     trusted = bool(owner_t is not None and owner_t.shape and owner_t.shape.get("native"))
     if trusted and fn.get("accessor") == "get" and fn.get("result_range"):
         return False
+    fn_short = fn["name"].rpartition(".")[2]
     proven = orig_proven or fn.get("proven", ())
-    if trusted and any(p[0] == "index" for p in proven):
+    is_idx = any(p[0] == "index" for p in proven) or (
+        trusted and any(p[0] == "index" and p[2] == fn_short
+                        for fns in owner_t.functions.values() for f in fns for p in f.get("proven", ())))
+    if trusted and is_idx:
         res_t = checker.types.get(node.type)
         is_read = len(fn.get("parameters", ())) == 1 and res_t is not None and not res_t.void
         has_rc_arg = any(isinstance(a, Core) and a.type and checker.types[a.type].reference_counted for a in args)
         if is_read or not has_rc_arg:
             return False
+    recv_type = recv.type if isinstance(recv, (Core, Local)) else None
+    if (fn.get("object") and not fn.get("mutating") and _no_heap_reach(checker.types, recv_type)
+            and all(_no_heap_reach(checker.types, a.type) for a in args if isinstance(a, Core))):
+        return False
     return bool(fn.get("object") or any(
         isinstance(a, Core) and a.type and checker.types[a.type].reference_counted for a in args))
 
@@ -298,7 +328,7 @@ def refine(env: Env, cond: Core, truth: bool, checker) -> Env:
     if (cond.feature.logic == "conjunction" and truth) or (cond.feature.logic == "disjunction" and not truth):
         out = refine(env, cond.values[0], truth, checker)
         rhs = cond.values[1]
-        for loc in assigned_locals(rhs):
+        for loc in assigned_locals(rhs, checker.types):
             drop_local(out, loc)
         if any(may_mutate_props(n, checker) for n in every(rhs)):
             drop_matching(out, lambda k: isinstance(k, tuple))
@@ -335,3 +365,41 @@ def refine(env: Env, cond: Core, truth: bool, checker) -> Env:
                 if cur is not None and c in (cur[0], cur[1]) and cur[0] < cur[1]:
                     out.iv[k] = (c + 1, cur[1]) if cur[0] == c else (cur[0], c - 1)
     return out
+
+
+def constant(core: Core, code: str = "E0118", message: str = "", types=None, allow_ctor: bool = False,
+             req_cat: str | None = None, target=None, refs: list[str] | None = None) -> None:
+    """The value of a module's variable is worked out wherever the variable is read, so it calls
+    nothing and reads only other such variables."""
+    msg = message or "the value of a module's constant is made of numbers, operators and other constants"
+    if core.feature.callable or core.feature.effects:
+        raise CheckError(core.word, code, msg)
+    if req_cat is not None and types is not None and core.type:
+        ct = types.get(core.type)
+        if ct is not None and req_cat not in ct.categories:
+            raise CheckError(core.word, code, msg)
+    has_type = any(p.takes == "TypeName" for p in core.feature.parameters)
+    if has_type and types is not None:
+        tn = next(p for p in core.feature.parameters if p.takes == "TypeName")
+        fp = next((i for i, p in enumerate(core.feature.parameters) if p.takes == "Field"), None)
+        ot = types.get(core.types.get(tn.of)) if fp is not None and isinstance(core.values[fp], Word) else None
+        if ot is not None and (sf := ot.static_fields.get(core.values[fp].text)) is not None and not sf[2]:
+            raise CheckError(core.word, code, msg)
+    ok_ctor = (allow_ctor and types is not None and bool(core.type)
+               and (rt := types.get(core.type)) is not None and not rt.heap and not rt.reference_counted
+               and any(p.takes == "Function" and isinstance(v, dict) and v.get("memberwise")
+                       and not v.get("effects") for p, v in zip(core.feature.parameters, core.values)))
+    if target is not None and not layout.static_node_ok(core, types, target, ok_ctor):
+        raise CheckError(core.word, code, msg)
+    for parameter, value in zip(core.feature.parameters, core.values):
+        is_field = parameter.takes == "Field" and not has_type
+        if (parameter.takes == "Function" and not ok_ctor) or is_field:
+            raise CheckError(core.word, code, msg)
+        if isinstance(value, Local):
+            if value.module is None or (target is not None and refs is None and not value.static_ok):
+                raise CheckError(core.word, code, msg)
+            if refs is not None:
+                refs.append(value.text)
+        for each in value if isinstance(value, list) else [value]:
+            if isinstance(each, Core):
+                constant(each, code, msg, types, allow_ctor, req_cat, target, refs)

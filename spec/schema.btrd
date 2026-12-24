@@ -499,8 +499,8 @@ annotation underlying;
 /// On a feature: declares a variant of the enclosing type. On an unwritten `Number` parameter:
 /// receives the variant's integer value or 1-based tag, or on a type declaration the computed
 /// spare value; with `category = name`, the enclosing type gains that category when a spare value
-/// exists.
-@on(feature, Number) @named(category)
+/// exists; with `zeroCategory = name`, it gains that category when `0` is a valid variant value.
+@on(feature, Number) @named(category, zeroCategory)
 annotation variant;
 
 /// A number that no program writes: the place of the function that the feature declares among the
@@ -676,6 +676,29 @@ annotation negative;
 /// The new variable is a constant: no code can assign to it.
 @on(Variable)
 annotation immutable;
+
+/// On a feature that declares a type, or on a generic type: the type automatically gains each listed
+/// category (or the `grant` category when specified) iff all of its instance fields (including
+/// private fields, or type arguments for a generic type) satisfy that category. With `minFields = N`,
+/// the type must also declare at least N instance fields.
+@on(feature, type) @takes(1, any) @named(minFields, grant)
+annotation derives;
+
+/// Marks a declaration wrapper that specifies an explicit power-of-two byte alignment (`@align(N)`)
+/// on a non-heap value type declaration.
+@on(feature)
+annotation align;
+
+/// On a member wrapper feature (`@mut member`): marks a value-type member function whose receiver is
+/// passed by mutable reference and requires an assignable lvalue at call sites. On a target template:
+/// selects that template when emitting a mutating member definition or call.
+@on(feature, template)
+annotation mutating;
+
+/// Declares canonical POD byte `(size, align)` on a primitive type, or `(sizeMul, alignMul)`
+/// multipliers of the element type's size on a generic vector or matrix type.
+@on(type) @takes(2)
+annotation layout;
 
 // A target.
 

@@ -11,6 +11,15 @@
 @probe("#if !defined(_WIN32)\n#error not Windows\n#endif\nint main(void) {\n\treturn 0;\n}\n", extension = "exe")
 target windows;
 
+@emit("_aligned_free")
+@include("malloc.h")
+helper freeObj;
+
+@emit("btrc__alloc__",
+	helpers = "static inline void *btrc__alloc__(size_t size__, size_t align__, const {helper.slot} *cls__) {{\n\tsize_t use_align__ = align__ > _Alignof(max_align_t) ? align__ : _Alignof(max_align_t);\n\tsize_t alloc_size__ = size__ > 0 ? size__ : use_align__;\n\t{helper.object} *obj__ = _aligned_malloc(alloc_size__, use_align__);\n\tif (obj__ == NULL) {{\n\t\tabort();\n\t}}\n\tmemset(obj__, 0, alloc_size__);\n\tatomic_init(&obj__->references__, 1);\n\tobj__->class__ = cls__;\n\tatomic_init(&obj__->weak__, NULL);\n\tatomic_init(&obj__->gc_flags__, 0);\n\tobj__->gc_slot__ = -1;\n\treturn obj__;\n}}")
+@include("malloc.h", "stdatomic.h", "stddef.h", "stdlib.h", "string.h")
+helper alloc;
+
 @emit("struct btrc__thread__",
 	layouts = "struct btrc__thread__ {{\n\t{helper.object} object__;\n\tHANDLE tid__;\n\tDWORD tid_id__;\n\tSRWLOCK mu__;\n\tCONDITION_VARIABLE cv__;\n\tbool done__;\n\tbool joining__;\n\tbool joined__;\n\tvoid (*invoke__)(void *);\n\tvoid *entry__;\n\tvoid *err__;\n}};",
 	helpers = "static void btrc__thread____drop__(void *raw__) {{\n\tstruct btrc__thread__ *th__ = raw__;\n\t{helper.release}(th__->err__);\n\tif (th__->tid__ != NULL) {{\n\t\tCloseHandle(th__->tid__);\n\t}}\n}}\n\nstatic const {helper.slot} btrc__thread____class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void))btrc__thread____drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = NULL }}\n}};")
@@ -18,7 +27,7 @@ target windows;
 helper threadState;
 
 @emit("btrc__thread_start__",
-	helpers = "static DWORD WINAPI btrc__thread_run__(LPVOID raw__) {{\n\t{helper.threadState} *th__ = raw__;\n\tAcquireSRWLockExclusive(&th__->mu__);\n\tReleaseSRWLockExclusive(&th__->mu__);\n\tth__->invoke__(th__->entry__);\n\tvoid *err__ = {helper.error};\n\t{helper.error} = NULL;\n\t(*btrc__report_slot__()) = NULL;\n\t{helper.release}(th__->entry__);\n\tth__->entry__ = NULL;\n\tif ({helper.error} != NULL) {{\n\t\t{helper.release}({helper.error});\n\t\t{helper.error} = NULL;\n\t\t(*btrc__report_slot__()) = NULL;\n\t}}\n\tAcquireSRWLockExclusive(&th__->mu__);\n\tth__->err__ = err__;\n\tth__->done__ = true;\n\tWakeAllConditionVariable(&th__->cv__);\n\tReleaseSRWLockExclusive(&th__->mu__);\n\t{helper.release}(th__);\n\tatomic_fetch_sub_explicit(&{helper.liveThreads}, 1, memory_order_release);\n\treturn 0;\n}}\nstatic inline {helper.threadState} *btrc__thread_start__(void *entry__, void (*invoke__)(void *)) {{\n\t{helper.threadState} *th__ = {helper.alloc}(sizeof({helper.threadState}), btrc__thread____class__);\n\tInitializeSRWLock(&th__->mu__);\n\tInitializeConditionVariable(&th__->cv__);\n\tth__->invoke__ = invoke__;\n\tth__->entry__ = {helper.retain}(entry__);\n\tatomic_fetch_add_explicit(&th__->object__.references__, 1, memory_order_relaxed);\n\tatomic_fetch_add_explicit(&{helper.liveThreads}, 1, memory_order_acq_rel);\n\tAcquireSRWLockExclusive(&th__->mu__);\n\tth__->tid__ = CreateThread(NULL, 0, btrc__thread_run__, th__, 0, &th__->tid_id__);\n\tReleaseSRWLockExclusive(&th__->mu__);\n\tif (th__->tid__ == NULL) {{\n\t\tatomic_fetch_sub_explicit(&{helper.liveThreads}, 1, memory_order_release);\n\t\t{helper.release}(th__->entry__);\n\t\tth__->entry__ = NULL;\n\t\tth__->joined__ = true;\n\t\tth__->done__ = true;\n\t\tfree(th__);\n\t\treturn NULL;\n\t}}\n\treturn th__;\n}}")
+	helpers = "static DWORD WINAPI btrc__thread_run__(LPVOID raw__) {{\n\t{helper.threadState} *th__ = raw__;\n\tAcquireSRWLockExclusive(&th__->mu__);\n\tReleaseSRWLockExclusive(&th__->mu__);\n\tth__->invoke__(th__->entry__);\n\tvoid *err__ = {helper.error};\n\t{helper.error} = NULL;\n\t(*btrc__report_slot__()) = NULL;\n\t{helper.release}(th__->entry__);\n\tth__->entry__ = NULL;\n\tif ({helper.error} != NULL) {{\n\t\t{helper.release}({helper.error});\n\t\t{helper.error} = NULL;\n\t\t(*btrc__report_slot__()) = NULL;\n\t}}\n\tAcquireSRWLockExclusive(&th__->mu__);\n\tth__->err__ = err__;\n\tth__->done__ = true;\n\tWakeAllConditionVariable(&th__->cv__);\n\tReleaseSRWLockExclusive(&th__->mu__);\n\t{helper.release}(th__);\n\tatomic_fetch_sub_explicit(&{helper.liveThreads}, 1, memory_order_release);\n\treturn 0;\n}}\nstatic inline {helper.threadState} *btrc__thread_start__(void *entry__, void (*invoke__)(void *)) {{\n\t{helper.threadState} *th__ = {helper.alloc}(sizeof({helper.threadState}), _Alignof({helper.threadState}), btrc__thread____class__);\n\tInitializeSRWLock(&th__->mu__);\n\tInitializeConditionVariable(&th__->cv__);\n\tth__->invoke__ = invoke__;\n\tth__->entry__ = {helper.retain}(entry__);\n\tatomic_fetch_add_explicit(&th__->object__.references__, 1, memory_order_relaxed);\n\tatomic_fetch_add_explicit(&{helper.liveThreads}, 1, memory_order_acq_rel);\n\tAcquireSRWLockExclusive(&th__->mu__);\n\tth__->tid__ = CreateThread(NULL, 0, btrc__thread_run__, th__, 0, &th__->tid_id__);\n\tReleaseSRWLockExclusive(&th__->mu__);\n\tif (th__->tid__ == NULL) {{\n\t\tatomic_fetch_sub_explicit(&{helper.liveThreads}, 1, memory_order_release);\n\t\t{helper.release}(th__->entry__);\n\t\tth__->entry__ = NULL;\n\t\tth__->joined__ = true;\n\t\tth__->done__ = true;\n\t\t{helper.freeObj}(th__);\n\t\treturn NULL;\n\t}}\n\treturn th__;\n}}")
 @include("windows.h", "stdatomic.h", "stdbool.h", "stddef.h", "stdlib.h")
 helper threadStart;
 
@@ -36,3 +45,11 @@ helper cpuCountImpl;
 	types = "typedef void (*btrc__live_fn__)(void);")
 @include("windows.h", "stddef.h", "stdint.h", "stdio.h", "stdlib.h", "string.h")
 helper liveImpl;
+
+@emit("btrc__allocate__({count}, sizeof({T}), _Alignof({T}))",
+	helpers = "static inline void *btrc__allocate__(int64_t slots__, size_t size__, size_t align__) {{\n\tif (slots__ < 0 || (uint64_t)slots__ > SIZE_MAX) {{\n\t\treturn NULL;\n\t}}\n\tsize_t count__ = slots__ > 0 ? (size_t)slots__ : 1;\n\tif (size__ > 0 && count__ > SIZE_MAX / size__) {{\n\t\treturn NULL;\n\t}}\n\tsize_t total__ = count__ * size__;\n\tif (total__ == 0) {{\n\t\ttotal__ = align__ > 0 ? align__ : 1;\n\t}}\n\tsize_t use_align__ = align__ > _Alignof(max_align_t) ? align__ : _Alignof(max_align_t);\n\tvoid *p__ = _aligned_malloc(total__, use_align__);\n\tif (p__ != NULL) {{\n\t\tmemset(p__, 0, total__);\n\t}}\n\treturn p__;\n}}")
+@include("malloc.h", "stddef.h", "stdint.h", "string.h")
+native Library.Core.Memory.Memory.allocateZeroed;
+
+@emit("_aligned_free({start})") @include("malloc.h")
+native Library.Core.Memory.Memory.free;

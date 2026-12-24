@@ -25,8 +25,8 @@ public class MemoryRange<T> implements IIterable<T> {
 		self.owned?.unpin();
 	}
 
-	/// Allocates a new zero-initialized range of `count` scalar elements.
-	@when(T : scalar) public static MemoryRange<T> allocate(i64 count) {
+	/// Allocates a new zero-initialized range of `count` plain value elements.
+	@when(T : plain) public static MemoryRange<T> allocate(i64 count) {
 		Storage<T> storage = Storage<T>(count);
 		storage.count = count;
 		return MemoryRange<T>(storage, storage.start, count, 0);
@@ -169,8 +169,8 @@ public class MemoryRange<T> implements IIterable<T> {
 		self.tryCopyRange(0, source, 0, n);
 	}
 
-	/// Zero-copy byte view over numeric scalar elements (excludes `bool`), keeping the underlying storage pinned.
-	@when(T : number) public MemoryRange<u8> asBytes() {
+	/// Zero-copy byte view over bitwise-plain value elements, keeping the underlying storage pinned.
+	@when(T : bitwise) public MemoryRange<u8> asBytes() {
 		i64 elemBytes = @sizeOf<T>();
 		if (elemBytes > 1 && self.count > I64_MAX / elemBytes) {
 			throw InvalidArgumentError("byte length overflow");
@@ -180,10 +180,11 @@ public class MemoryRange<T> implements IIterable<T> {
 		return MemoryRange<u8>(self.owned, @reinterpretAddress<u8>(self.rangeAddr), total, byteOff);
 	}
 
-	/// Zero-copy aligned numeric scalar reinterpretation (excludes `bool`), checking divisibility and alignment.
-	@when(T : number) public MemoryRange<U> reinterpret<U : number>() {
+	/// Zero-copy aligned bitwise value reinterpretation, checking divisibility and alignment.
+	@when(T : bitwise) public MemoryRange<U> reinterpret<U : bitwise>() {
 		i64 srcSize = @sizeOf<T>();
 		i64 dstSize = @sizeOf<U>();
+		i64 dstAlign = @alignOf<U>();
 		if (srcSize > 1 && self.count > I64_MAX / srcSize) {
 			throw InvalidArgumentError("byte length overflow");
 		}
@@ -191,8 +192,8 @@ public class MemoryRange<T> implements IIterable<T> {
 		if (totalBytes % dstSize != 0) {
 			throw InvalidArgumentError("byte length is not divisible by target element size");
 		}
-		if (@addressInt(self.rangeAddr) % u64(dstSize) != 0) {
-			throw InvalidArgumentError("memory address is not aligned to target element size");
+		if (@addressInt(self.rangeAddr) % u64(dstAlign) != 0) {
+			throw InvalidArgumentError("memory address is not aligned to target element alignment");
 		}
 		return MemoryRange<U>(self.owned, @reinterpretAddress<U>(self.rangeAddr), totalBytes / dstSize, self.baseOffset == 0 ? 0 : -1);
 	}

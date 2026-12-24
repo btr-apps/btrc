@@ -35,10 +35,15 @@ target metal;
 @emit("{T}2") type Vec2;
 @emit("{T}3") type Vec3;
 @emit("{T}4") type Vec4;
-@when(T, f32, f16) @emit("{T}3x3") type Mat3;
-@when(T, f32, f16) @emit("{T}4x4") type Mat4;
+@when(T, f32, f16) @emit("{T}3x3", eq = "btrc_qeq_{name}",
+	helpers = "static inline bool btrc_qeq_{name}({T}3x3 a, {T}3x3 b) {{\n\treturn all(a[0] == b[0]) && all(a[1] == b[1]) && all(a[2] == b[2]);\n}}")
+type Mat3;
+@when(T, f32, f16) @emit("{T}4x4", eq = "btrc_qeq_{name}",
+	helpers = "static inline bool btrc_qeq_{name}({T}4x4 a, {T}4x4 b) {{\n\treturn all(a[0] == b[0]) && all(a[1] == b[1]) && all(a[2] == b[2]) && all(a[3] == b[3]);\n}}")
+type Mat4;
 @emit("const device {T}*") type ReadBuffer;
 @emit("device {T}*") type ReadWriteBuffer;
+@emit("device {T}*") type WriteBuffer;
 
 @emit("btrc_qvout", layouts = "struct btrc_qvout {{\n\tfloat4 pos [[position]];\n}};")
 helper vout;
@@ -49,18 +54,67 @@ helper vout;
 irreducible gpuReadBufferParam;
 @emit("{type} {name}", name = "{name}", gpuInit = "", implParam = "device {E}* {name}", gpuParam = "device {E}* {name} [[buffer({n})]]")
 irreducible gpuRwBufferParam;
+@emit("{type} {name}", name = "{name}", gpuInit = "", implParam = "device {E}* {name}", gpuParam = "device {E}* {name} [[buffer({n})]]")
+irreducible gpuWriteBufferParam;
 @emit("{type} {name}", name = "{name}_qin", gpuInit = "{T} {name} = {name}_qin;", implParam = "{T} {name}", gpuParam = "constant {T}& {name}_qin [[buffer({n})]]")
 irreducible gpuValueParam;
 
-@emit("static inline {result} {name}(thread const btrc_qctx& btrc_q{parameters+:, }) {{\n\t{body:\n}\n}}",
-	declarations = "static inline {result} {name}(thread const btrc_qctx& btrc_q{parameters+:, });",
-	inlineDeclarations = "static inline {result} {name}(thread const btrc_qctx& btrc_q{parameters+:, });",
-	inlineHelpers = "static inline {result} {name}(thread const btrc_qctx& btrc_q{parameters+:, }) {{\n\t{body:\n}\n}}")
+@emit("",
+	types = "struct {name};",
+	layouts = "struct alignas({align}) {name} {{\n\t{members:\n}\n}};",
+	declarations = "{members.staticDecls:\n}",
+	helpers = "static inline void {name}_qstart(thread {name} *made) {{\n\t(void)made;\n\t{members.start:\n}\n}}\nstatic inline bool {name}_qeq({name} a__, {name} b__) {{\n\t(void)a__;\n\t(void)b__;\n\treturn true {members.eq: };\n}}",
+	type = "{name}", start = "{name}_qstart", eq = "{name}_qeq", constInit = "{name}{{ {args:, } }}")
+irreducible structDeclaration;
+
+@emit("{type} {name}",
+	defaults = "static inline {type} {owner}_qdefault_q{index}(thread const btrc_qctx& btrc_q) {{\n\treturn {value};\n}}",
+	defaultDeclarations = "static inline {type} {owner}_qdefault_q{index}(thread const btrc_qctx& btrc_q);")
+irreducible defaultParameter;
+@emit("{owner}_qdefault_q{index}(btrc_q)") irreducible omittedArgument;
+
+@emit("static inline {O} {name}(thread const btrc_qctx& btrc_q{parameters+:, }) {{\n\t{O} made_q = {{}};\n\tthread {O} *{self} = &made_q;\n\t{initStart}\n\t{body:\n}\n\treturn made_q;\n}}{parameters.defaults+:\n\n}",
+	initStart = "{O.start}({self});",
+	declarations = "static inline {O} {name}(thread const btrc_qctx& btrc_q{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineDeclarations = "static inline {O} {name}(thread const btrc_qctx& btrc_q{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline {O} {name}(thread const btrc_qctx& btrc_q{parameters+:, }) {{\n\t{O} made_q = {{}};\n\tthread {O} *{self} = &made_q;\n\t{initStart}\n\t{body:\n}\n\treturn made_q;\n}}{parameters.defaults+:\n\n}")
+irreducible structConstructor;
+
+@mutating
+@emit("static inline {result} {name}(thread const btrc_qctx& btrc_q, thread {O} *{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	declarations = "static inline {result} {name}(thread const btrc_qctx& btrc_q, thread {O} *{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineDeclarations = "static inline {result} {name}(thread const btrc_qctx& btrc_q, thread {O} *{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline {result} {name}(thread const btrc_qctx& btrc_q, thread {O} *{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
+irreducible method;
+
+@emit("static inline {result} {name}(thread const btrc_qctx& btrc_q, {O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	declarations = "static inline {result} {name}(thread const btrc_qctx& btrc_q, {O} {self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineDeclarations = "static inline {result} {name}(thread const btrc_qctx& btrc_q, {O} {self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline {result} {name}(thread const btrc_qctx& btrc_q, {O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
+irreducible method;
+
+@mutating
+@emit("static inline {result} {name}(thread const btrc_qctx& btrc_q, thread {O} *{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	declarations = "static inline {result} {name}(thread const btrc_qctx& btrc_q, thread {O} *{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineDeclarations = "static inline {result} {name}(thread const btrc_qctx& btrc_q, thread {O} *{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline {result} {name}(thread const btrc_qctx& btrc_q, thread {O} *{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
+irreducible genericMethod;
+
+@emit("static inline {result} {name}(thread const btrc_qctx& btrc_q, {O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	declarations = "static inline {result} {name}(thread const btrc_qctx& btrc_q, {O} {self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineDeclarations = "static inline {result} {name}(thread const btrc_qctx& btrc_q, {O} {self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline {result} {name}(thread const btrc_qctx& btrc_q, {O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
+irreducible genericMethod;
+
+@emit("static inline {result} {name}(thread const btrc_qctx& btrc_q{parameters+:, }) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	declarations = "static inline {result} {name}(thread const btrc_qctx& btrc_q{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineDeclarations = "static inline {result} {name}(thread const btrc_qctx& btrc_q{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline {result} {name}(thread const btrc_qctx& btrc_q{parameters+:, }) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
 irreducible function;
-@emit("static inline {result} {name}(thread const btrc_qctx& btrc_q{parameters+:, }) {{\n\t{body:\n}\n}}",
-	declarations = "static inline {result} {name}(thread const btrc_qctx& btrc_q{parameters+:, });",
-	inlineDeclarations = "static inline {result} {name}(thread const btrc_qctx& btrc_q{parameters+:, });",
-	inlineHelpers = "static inline {result} {name}(thread const btrc_qctx& btrc_q{parameters+:, }) {{\n\t{body:\n}\n}}")
+@emit("static inline {result} {name}(thread const btrc_qctx& btrc_q{parameters+:, }) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	declarations = "static inline {result} {name}(thread const btrc_qctx& btrc_q{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineDeclarations = "static inline {result} {name}(thread const btrc_qctx& btrc_q{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline {result} {name}(thread const btrc_qctx& btrc_q{parameters+:, }) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
 irreducible staticMethod;
 
 @emit("kernel void {name}(uint3 btrc_qgid [[thread_position_in_grid]], uint3 btrc_qlid [[thread_position_in_threadgroup]], uint3 btrc_qwgid [[threadgroup_position_in_grid]]{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ btrc_qgid, btrc_qlid, btrc_qwgid, 0u, 0u, float4(0.0f) }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
@@ -78,6 +132,29 @@ irreducible gpuPixel4;
 
 @emit("{function}(btrc_q{arguments+:, })") irreducible call;
 @emit("{function}(btrc_q{arguments+:, })") irreducible callStatic;
+@mutating @when(R, void)
+@emit("(void)0",
+	before = "auto mptr_q{n} = &({object});\n{O} mut_q{n} = *mptr_q{n};\n{method}(btrc_q, &mut_q{n}{arguments+:, });\n*mptr_q{n} = mut_q{n};")
+irreducible callMethod;
+@mutating
+@emit("mres_q{n}",
+	before = "auto mptr_q{n} = &({object});\n{O} mut_q{n} = *mptr_q{n};\n{R} mres_q{n} = {method}(btrc_q, &mut_q{n}{arguments+:, });\n*mptr_q{n} = mut_q{n};")
+irreducible callMethod;
+@emit("{method}(btrc_q, {object}{arguments+:, })") irreducible callMethod;
+@mutating @emit("{method}(btrc_q, &{variable}{arguments+:, })") irreducible callOn;
+@emit("{method}(btrc_q, {variable}{arguments+:, })") irreducible callOn;
+@emit("{field}(btrc_q, {object})") irreducible readProperty;
+@mutating
+@emit("(void)0",
+	before = "auto mptr_q{n} = &({object});\n{O} mut_q{n} = *mptr_q{n};\n{field}(btrc_q, &mut_q{n}, {value});\n*mptr_q{n} = mut_q{n};")
+irreducible writeProperty;
+@emit("{field}(btrc_q, {object}, {value})") irreducible writeProperty;
+@emit("{op}(btrc_q, {object}, {index})") irreducible indexGet;
+@mutating
+@emit("(void)0",
+	before = "auto mptr_q{n} = &({object});\n{O} mut_q{n} = *mptr_q{n};\n{op}(btrc_q, &mut_q{n}, {index}, {value});\n*mptr_q{n} = mut_q{n};")
+irreducible indexSet;
+@emit("{op}(btrc_q, {object}, {index}, {value})") irreducible indexSet;
 
 // Metal bfloat16 vector overrides and stage intrinsics.
 
@@ -100,3 +177,5 @@ irreducible gpuPixel4;
 @emit("btrc_q.fpos") irreducible gpuPixelPosition;
 @emit("threadgroup_barrier(mem_flags::mem_threadgroup)") irreducible workgroupBarrier;
 @emit("discard_fragment()") irreducible discardPixel;
+@emit("((long)sizeof({T}))") irreducible sizeOf;
+@emit("((long)alignof({T}))") irreducible alignOf;

@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
+from . import layout
 from .inference import Core
 from .loader import ACCESS, HELPER, TYPE, VALUE, Language, TargetFile, Type, split
 from .meta import LazyMap, byte_escapes, includes, optional_only, parse_flags, validate_line_template
@@ -28,7 +29,7 @@ SLOT = re.compile(r"\{\{|\}\}|\{(\w+(?:<[\w<>,]+>)?)(?:\.(\w+))?(\+)?(?::([^{}|]
 FREE = 99  # a slot that accepts any expression without parentheses
 LAYOUT = ("module", "includes", "definitions")  # the slots of a @file layout that aren't sections
 BUILT_IN = ("value", "n", "enclosing", "before", "cleanup", "unwind", "expr", "ret", "check", "after", "env", "cell",
-            "params", "fields", "drops", "visits", "envParams", "inits", "captureArgs", "name")
+            "params", "fields", "drops", "visits", "envParams", "inits", "captureArgs", "name", *layout.LAYOUT_SLOTS)
 AROUND = ("before", "after")  # a core feature's templates for a line before the statement it is in, and one after
 OF_TYPE = ("name", "value", "n")  # and those of a template of a generic type
 COUNTED = "referenceCounted"  # in @when: the types that are reference counted
@@ -98,10 +99,12 @@ class Emit:
     def __init__(self, target: Target, feature: Feature | Type, written: Declaration, earlier: list[Emit],
                  own: tuple = ()):
         self.name, self.param, self.partial = feature.name, None, bool(written.all("partial"))
-        self.when = {str(each.values[0]): [str(value) for value in each.values[1:]] for each in written.all("when")}
-        language = target.language
-        for generic, wanted in self.when.items():
-            if generic not in feature.generics or set(wanted) - set(language.types) - language.categories - {COUNTED}:
+        self.mutating, self.when = bool(written.all("mutating")), {}
+        for each in written.all("when"):
+            self.when.setdefault(str(each.values[0]), []).append([str(v) for v in each.values[1:]])
+        language, allowed = target.language, set(target.language.types) | target.language.categories | {COUNTED}
+        for generic, groups in self.when.items():
+            if generic not in feature.generics or any(set(w) - allowed for w in groups):
                 raise LanguageError(f"{written.where}: @when names a type parameter of '{feature.name}', then types "
                                     f"and categories")
         if self.partial:
@@ -114,20 +117,20 @@ class Emit:
                            if (category is None or category in type.categories) and self.takes(generic, type)
                            and not any(list(each.when) == [generic] and each.takes(generic, type) for each in earlier)]
                  for generic, category in feature.generics.items()}
-        extra_own = (("cleanup",) if isinstance(feature, Feature) and (
-            feature.scoped or feature.annotation("constructor")) else ()) + (
-            ("preconditions",) if isinstance(feature, Feature) and feature.annotation("constructor") else ()) + (
-            ("unwind",) if isinstance(feature, Feature) and language.handler is not None
-            and feature.kind != VALUE else ()) + (
-            ("visit",) if isinstance(feature, Feature) and "TypeName" in feature.declares else ()) + (
-            ("n", "ret", "expr") if isinstance(feature, Feature) and (feature.handles or feature.effects) else ()) + (
-            ("env",) if isinstance(feature, Feature)
-            and feature.callable in ("statements", "reference", "bound") else ()) + (
-            ("cell",) if isinstance(feature, Feature) and feature.generated == "cell" else ()) + (
-            ("enclosing",) if isinstance(feature, Feature) and "Variable" in feature.declares else ())
+        extra_own = (() if not isinstance(feature, Feature) else (
+            ("cleanup",) * bool(feature.scoped or feature.annotation("constructor"))
+            + ("preconditions", "initStart") * bool(feature.annotation("constructor"))
+            + ("unwind",) * bool(language.handler is not None and feature.kind != VALUE)
+            + ("visit",) * ("TypeName" in feature.declares) + ("n",) * self.mutating
+            + ("n", "ret", "expr") * bool(feature.handles or feature.effects)
+            + ("env",) * (feature.callable in ("statements", "reference", "bound"))
+            + ("cell",) * (feature.generated == "cell") + ("enclosing",) * ("Variable" in feature.declares)
+            + tuple(layout.LAYOUT_SLOTS) * bool("TypeName" in feature.declares or "Field" in feature.declares
+                                                or any(p.has("memberOf") and p.takes == "Field"
+                                                       for p in feature.parameters))))
         main_own = (*own[:1], *extra_own)
         self.template = target.template(emit.text(), feature, types, emit.where, main_own)
-        self.named = {name: target.template(text, feature, types, emit.where, own or BUILT_IN)
+        self.named = {name: target.template(text, feature, types, emit.where, own or (*BUILT_IN, *extra_own))
                       for name, text in emit.named.items()}
         self.around = [(index, self.named[name]) for index, name in enumerate(AROUND) if name in self.named]
         self.includes = includes(written)
@@ -143,13 +146,13 @@ class Emit:
 
     def takes(self, generic: str, type: Type | tuple[Type, ...] | None) -> bool:
         """Whether the template is for this type (or variadic pack of types) of a type parameter."""
-        wanted = self.when.get(generic)
-        if wanted is None:
+        if not (groups := self.when.get(generic)):
             return True
         if isinstance(type, tuple):
             return any(self.takes(generic, each) for each in type)
-        return type is not None and (type.name in wanted or not type.categories.isdisjoint(wanted)
-                                     or (type.reference_counted and COUNTED in wanted))
+        return type is not None and all(
+            type.name in w or not type.categories.isdisjoint(w) or (type.reference_counted and COUNTED in w)
+            for w in groups)
 
 
 class Target:
@@ -223,6 +226,16 @@ class Target:
             (name, [each.takes for each in feature.parameters]) for name, feature in cores.items())
             if "Arguments" in kinds}
         types, self.natives = file.templates["type"], file.templates["native"]
+        self.types = {}  # each type's template, its headers, and what a file that uses it needs in each section
+        for type in language.types:
+            if type not in types or (types[type][0].all("partial") and not any(e.all("when") for e in types[type])):
+                continue
+            if not lazy and (bad := next((each for each in types[type] if each.all("when")), None)) is not None:
+                raise LanguageError(f"{bad.where}: @when goes on a template of an irreducible feature or of a "
+                                    f"generic type, and '{type}' is neither")
+            emit = types[type][-1].only("emit")
+            self.types[type] = emit, includes(types[type][-1]), [(name, emit.named[name])
+                                                                      for name in self.sections if name in emit.named]
         self.helpers: dict[str, list[Emit]] = {}  # each helper, which the templates after it in the file can use
         for helper, written in file.templates[HELPER].items():
             generics = written[0].generics
@@ -248,16 +261,6 @@ class Target:
                     if any(e.all("partial") and (e.all("emit") or (not e.all("when") and len(written) > 1))
                            for e in written):
                         raise LanguageError(f"{written[0].where}: @partial on '{item}' stands alone without @emit")
-        self.types = {}  # each type's template, its headers, and what a file that uses it needs in each section
-        for type in language.types:
-            if type not in types or (types[type][0].all("partial") and not any(e.all("when") for e in types[type])):
-                continue
-            if not lazy and (bad := next((each for each in types[type] if each.all("when")), None)) is not None:
-                raise LanguageError(f"{bad.where}: @when goes on a template of an irreducible feature or of a "
-                                    f"generic type, and '{type}' is neither")
-            emit = types[type][-1].only("emit")
-            self.types[type] = emit, includes(types[type][-1]), [(name, emit.named[name])
-                                                                      for name in self.sections if name in emit.named]
         raw_emits = {name: (cores[name], w) for name, w in file.templates["irreducible"].items()
                      if not (w[0].all("partial") and not w[0].all("when"))}
         raw_generic = {name: (type, types[name], OF_TYPE) for name, type in language.generic.items()
@@ -313,20 +316,20 @@ class Target:
         """The templates of a core feature, or of a generic type: exact @when templates first, then
         category @when templates in the file's order, then the one for the rest."""
         def rank(decl: Declaration) -> tuple[int, int, int]:
-            whens = decl.all("when")
-            if not whens:
+            whens, mut = decl.all("when"), bool(decl.all("mutating"))
+            if not whens and not mut:
                 return (1, 0, 0)
             exact = sum(1 for w in whens if all(str(v) in self.language.types for v in w.values[1:]))
-            return (0, -exact, -len(whens))
+            return (0, -exact, -len(whens) - mut)
 
         made: list[Emit] = []
         for each in sorted(written, key=rank):
             made.append(Emit(self, owner, each, list(made), own))
-        if made[-1].when and not self.partial:
+        if (made[-1].when or made[-1].mutating) and not self.partial:
             raise LanguageError(f"{written[-1].where}: every template of '{owner.name}' has a @when, and one must "
                                 f"be for the rest")
         skip = {*self.sections, *AROUND}
-        if not made[-1].when:
+        if not made[-1].when and not made[-1].mutating:
             for each in made[:-1]:
                 if not each.partial:
                     for key, tpl in made[-1].named.items():
@@ -373,17 +376,15 @@ class Target:
         emits = self.emits.get(core.feature.name)
         if emits is None:
             raise CheckError(core.word, "E0143", f"target '{self.name}' doesn't support '{core.feature.label}'")
-        if len(emits) == 1 and not emits[0].when and not emits[0].partial:
+        if len(emits) == 1 and not emits[0].when and not emits[0].mutating and not emits[0].partial:
             return emits[0]
+        is_mut = None
         for emit in emits:
-            if emit.when:
-                ok = True
-                for g in emit.when:
-                    if not emit.takes(g, types.get(core.resolve(g)[1])):
-                        ok = False
-                        break
-                if not ok:
-                    continue
+            if emit.mutating:
+                is_mut = layout.is_mutating(core) if is_mut is None else is_mut
+            if (emit.mutating and not is_mut) or (
+                    emit.when and not all(emit.takes(g, types.get(core.resolve(g)[1])) for g in emit.when)):
+                continue
             if emit.partial:
                 break
             return emit

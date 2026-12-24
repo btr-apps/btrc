@@ -72,11 +72,7 @@ public class PersistentMap<K : IEquatable, V> {
 	@inline @realtime public bool isEmpty { get => self.count == 0; }
 
 	private static u64 hashKey(K key) {
-		IHashable? h = @tryAs<IHashable>(key);
-		if (h != null) {
-			return h.hashCode();
-		}
-		return @hashBits(key);
+		return @hashWith<IHashable>(key);
 	}
 
 	/// Returns the value bound to `key`, or `null` if absent.

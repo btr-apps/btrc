@@ -160,7 +160,8 @@ def collect_effects(language: Language, node: list, effects_out: list[str], forb
 
 
 def interface(language: Language, node: list, found: dict, access: str = "", inlined: bool = False,
-              accessor: str = "", weak: bool = False, closes: bool = False, rng: list | None = None) -> dict:
+              accessor: str = "", weak: bool = False, closes: bool = False, rng: list | None = None,
+              mut: bool = False, align: int = 0) -> dict:
     """A declaration's interface, which is all that other declarations see of it: the function or
     type it declares, the types of its parameters, its result and its fields as written, and the
     token of its name. Nothing in a @body is read. `access` is who can use what the node
@@ -171,12 +172,18 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         found["errors"].append([node[2], f"a declaration says once who can use it, and '{feature.label}' says it "
                                          f"again"])
     access, is_inline, acc = said or access, feature.annotation("inline") is not None, feature.accessor
-    if (is_inline and inlined) or (feature.closes and closes):
+    if (is_inline and inlined) or (feature.closes and closes) or (feature.mutating_wrap and mut) or (
+            feature.align_wrap and align):
         found["errors"].append([node[2], f"'{feature.label}' is already on this declaration"])
     if acc and accessor:
         found["errors"].append([node[2], f"'{feature.label}' can't be combined with another property accessor"])
     inlined, accessor, weak = is_inline or inlined, acc or accessor, feature.weak or weak
-    closes, parameters = feature.closes or closes, children(language, node)
+    closes, mut, parameters = feature.closes or closes, feature.mutating_wrap or mut, children(language, node)
+    if feature.align_wrap:
+        raw_a = next((number(c[2]) for p, c in parameters if p.takes == "Number" and c[0] == LEAF), None)
+        align = raw_a if isinstance(raw_a, int) and 1 <= raw_a <= 4096 and not (raw_a & (raw_a - 1)) else -1
+        if align < 0:
+            found["errors"].append([node[2], f"alignment must be a power of two from 1 to 4096, not {raw_a}"])
     is_effect_wrap = (bool(feature.order) and feature.parameters[feature.order[-1]].kind == feature.kind
                       and any(p.kind in language.effect_kinds for p in feature.parameters[:-1]))
     eff_label = (next((collect_effects(language, c, found.setdefault("effects", []), found.setdefault("forbids", []))
@@ -226,17 +233,28 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
                          constructed=language.constructed in [each.kind for each in feature.parameters])
             if parameter.kind == "Function":
                 is_virt = virt and access != "private" and not inlined and not found.get("constraints")
-                found.update({k: v for k, v in (("virtual", is_virt), ("inline", inlined),
+                found.update({k: v for k, v in (("virtual", is_virt), ("inline", inlined), ("mutating", mut),
                                                 ("accessor", accessor), ("closes", closes)) if v})
                 if rng is not None:
                     found["result_range"] = rng
                 closes, rng = False, None
             if parameter.kind == "TypeName":  # each member says its own access, @inline, @accessor, @weak, @closes
-                access, inlined, accessor, weak, closes, rng = "", False, "", False, False, None
-                spare = next((str(p.annotation("variant").named["category"]) for p in feature.parameters
-                              if p.has("variant") and "category" in p.annotation("variant").named), None)
-                if spare is not None:
-                    found["spare_category"] = spare
+                if align > 0:
+                    found["align"] = align
+                access = ""
+                inlined = False
+                accessor = ""
+                weak = False
+                closes = False
+                rng = None
+                mut = False
+                align = 0
+                for p in feature.parameters:
+                    if p.has("variant"):
+                        if "category" in p.annotation("variant").named:
+                            found["spare_category"] = str(p.annotation("variant").named["category"])
+                        if "zeroCategory" in p.annotation("variant").named:
+                            found["zero_category"] = str(p.annotation("variant").named["zeroCategory"])
             if parameter.kind == "Variable":
                 val_node = next((c for p, c in parameters if p.takes == "value" and c[0] == NODE), None)
                 if val_node is not None and len(val_node[4]) == 1 and val_node[4][0][0] == LEAF:
@@ -254,6 +272,9 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             uninitialized = not any(each.takes == "value" and nodes(each_child) for each, each_child in parameters)
             found["fields"].append(
                 [child[2], types.get(parameter.of, parameter.of), access, uninitialized, child[1], weak])
+        elif parameter.has("declares") and parameter.kind == "Variable" and found.get("kind") == "TypeName":
+            found.setdefault("static_fields", []).append(
+                [child[2], types.get(parameter.of, parameter.of), access, parameter.has("immutable"), child[1]])
         elif parameter.has("trace"):
             found.setdefault("traced", []).append(child[2])
         elif parameter.has("declares"):
@@ -277,7 +298,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             continue
         for each in nodes(child):
             if each[0] == NODE:
-                interface(language, each, found, access, inlined, accessor, weak, closes, rng)
+                interface(language, each, found, access, inlined, accessor, weak, closes, rng, mut, align)
     bad_acc = (acc and len(found["errors"]) == before and (
         found.get("kind") != "Function" or not found["object"] or found.get("constructor")
         or found["generics"] or found["defaults"] or found["name"] in language.operators
@@ -288,10 +309,18 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         (said and feature.kind == language.top and found["name"] is None,
          f"'{feature.label}' is for a declaration with a name, which other code can use"),
         (feature.annotation("abstract") is not None and "TypeName" not in feature.declares
-         and (found.get("kind") != "TypeName" or not found.get("constructed")),
+         and (found.get("kind") != "TypeName" or not found.get("constructed")
+              or found.get("reference_counted") is not True),
          f"'{feature.label}' is for the declaration of a type" if found.get("kind") != "TypeName"
          else f"'{feature.label}' can't go on '{found['name']}'"),
-        (is_inline and (not found.get("body") or found.get("constructor") or found["name"] is None
+        (feature.align_wrap and len(found["errors"]) == before
+         and (found.get("kind") != "TypeName" or found.get("reference_counted") is True),
+         f"'{feature.label}' is for a value type declaration"),
+        (feature.mutating_wrap and len(found["errors"]) == before and (
+            found.get("kind") != "Function" or not found["object"] or found.get("constructor")
+            or found.get("accessor") or found.get("overrides") or not found.get("body")),
+         f"'{feature.label}' is for a value type member function"),
+        (is_inline and (not found.get("body") or found["name"] is None
                         or found.get("kind") == "TypeName"
                         or any(e in found.get("forbids", ()) for e in found.get("effects", ()))),
          f"'{feature.label}' is for a function or property with a body"),

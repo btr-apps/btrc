@@ -341,3 +341,112 @@ def pack_bitstream(lowerer) -> bytes:
     if len(dig) != digest_info[1]:
         raise ValueError(f"digest length {len(dig)} != declared {digest_info[1]}")
     return bytes(prefix) + dig + tail
+
+
+def lval_chain(lowerer, lval):
+    """Unwraps an extract/conversion lvalue chain into `(cur_ld, conv_ty, steps)`."""
+    conv_op = lowerer.cfg.get("conv_lval")
+    ext_ops = lowerer.cfg.get("ext_lval", ())
+    steps = []
+    cur = lval
+    while isinstance(cur, list) and cur and cur[0] in ("res", "op") and int(cur[1]) in ext_ops:
+        s_i = 3 if cur[0] == "res" else 2
+        idx = cur[s_i + 1]
+        steps.append((int(cur[1]), idx[1] if isinstance(idx, list) and idx and idx[0] == "rel" else idx))
+        nxt = cur[s_i]
+        cur = nxt[1] if isinstance(nxt, list) and nxt and nxt[0] == "rel" else nxt
+    conv_ty = None
+    if (isinstance(cur, list) and len(cur) > 3 and cur[0] == "res" and int(cur[1]) == conv_op
+            and isinstance(cur[3], list) and cur[3] and cur[3][0] == "ld"):
+        conv_ty, cur = cur[2], cur[3]
+    if not (isinstance(cur, list) and cur and cur[0] == "ld"):
+        return None
+    return cur, conv_ty, steps
+
+
+def store_chain(lowerer, cur, ptr, conv_ty, eval_steps, rval) -> None:
+    """Writes `rval` back through an already-evaluated lvalue pointer and step chain."""
+    conv_op = lowerer.cfg.get("conv_lval")
+    ext_ops = lowerer.cfg.get("ext_lval", ())
+    if not eval_steps:
+        if conv_ty:
+            cv = lowerer.fresh()
+            lowerer.emit_fn(conv_op, [cur[1], cv, rval], out_sym=cv)
+            rval = cv
+        lowerer.emit_tpl("st", {"$ptr": ptr, "$val": rval, "$ty": cur[1]})
+        return
+    cur_v = lowerer.fresh()
+    lowerer.emit_tpl("ld", {"$ty": cur[1], "$out": cur_v, "$ptr": ptr}, out_sym=cur_v)
+    if len(ext_ops) == 1 and "ins_lane" in lowerer.tpl:
+        if conv_ty:
+            log = lowerer.fresh()
+            lowerer.emit_fn(conv_op, [conv_ty, log, cur_v], out_sym=log)
+            cur_v = log
+        val = lowerer.fresh()
+        lowerer.emit_tpl("ins_lane", {"$vty": conv_ty or cur[1], "$upd": val, "$val": rval,
+                                      "$cur": cur_v, "lanes": [ix for _, ix, _ in eval_steps]}, out_sym=val)
+        if conv_ty:
+            back = lowerer.fresh()
+            lowerer.emit_fn(conv_op, [cur[1], back, val], out_sym=back)
+            val = back
+    else:
+        stack, val = [], rval
+        for pos, (op, iv, is_dyn) in enumerate(eval_steps):
+            stack.append((cur_v, op, iv))
+            if pos + 1 < len(eval_steps):
+                nxt = lowerer.fresh()
+                lowerer.emit_fn(op, [f"rel:{cur_v}", f"rel:{iv}" if is_dyn else iv], out_sym=nxt)
+                cur_v = nxt
+        for parent_v, op, iv in reversed(stack):
+            nxt = lowerer.fresh()
+            lowerer.emit_tpl("vec_ins" if op == ext_ops[0] else "agg_ins",
+                             {"$acc": parent_v, "$elt": val, "$ik": iv, "$i": iv, "$out": nxt}, out_sym=nxt)
+            val = nxt
+    lowerer.emit_tpl("st", {"$ptr": ptr, "$val": val, "$ty": cur[1]})
+
+
+def mut_lval(lowerer, node: list, as_expr: bool) -> str | int:
+    """Single-evaluation read-modify-write for `@mut` calls on GPU lvalues (`SPIR-V` and `DXIL`)."""
+    ptr_ty = node[1]
+    val_ty = node[2]
+    var_sym = node[3]
+    lval = node[4]
+    call_node = node[5]
+    conv_op = lowerer.cfg.get("conv_lval")
+    ext_ops = lowerer.cfg.get("ext_lval", ())
+    info = lval_chain(lowerer, lval)
+    if info is None:
+        raise ValueError(f"mut_lval target is not an addressable lvalue: {lval!r}")
+    cur, conv_ty, steps = info
+    ptr = lowerer.expr(cur[2])
+    eval_steps = [(op, lowerer.expr(ix) if isinstance(ix, list) else int(ix), isinstance(ix, list))
+                  for op, ix in reversed(steps)]
+    if isinstance(call_node, list) and var_sym in call_node:
+        v_pos = call_node.index(var_sym)
+        call_node = [*call_node[:v_pos + 1], *(lowerer.expr(a) for a in call_node[v_pos + 1:])]
+    init_v = lowerer.fresh()
+    lowerer.emit_tpl("ld", {"$ty": cur[1], "$out": init_v, "$ptr": ptr}, out_sym=init_v)
+    if conv_ty:
+        log = lowerer.fresh()
+        lowerer.emit_fn(conv_op, [conv_ty, log, init_v], out_sym=log)
+        init_v = log
+    if eval_steps:
+        if len(ext_ops) == 1:
+            nxt = lowerer.fresh()
+            lowerer.emit_fn(ext_ops[0], [val_ty, nxt, init_v, *[ix for _, ix, _ in eval_steps]], out_sym=nxt)
+            init_v = nxt
+        else:
+            for op, iv, is_dyn in eval_steps:
+                nxt = lowerer.fresh()
+                lowerer.emit_fn(op, [f"rel:{init_v}", f"rel:{iv}" if is_dyn else iv], out_sym=nxt)
+                init_v = nxt
+    sym = lowerer.bind_local(var_sym)
+    lowerer.emit_tpl("var_loc", {"$vt": ptr_ty, "$vn": sym, "$et": ptr_ty}, lowerer.entry_vars, out_sym=sym)
+    lowerer.emit_tpl("st", {"$ptr": sym, "$val": init_v, "$ty": val_ty})
+    res = lowerer.expr(call_node) if as_expr else ""
+    if not as_expr:
+        lowerer.stmt(call_node)
+    mod_v = lowerer.fresh()
+    lowerer.emit_tpl("ld", {"$ty": val_ty, "$out": mod_v, "$ptr": sym}, out_sym=mod_v)
+    store_chain(lowerer, cur, ptr, conv_ty, eval_steps, mod_v)
+    return res

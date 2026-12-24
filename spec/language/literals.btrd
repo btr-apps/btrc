@@ -152,7 +152,7 @@ FormatPart formatBool(@context StringBuilder builder, bool value) {
 /// Any object implementing `IFormattable`, interpolated into an f-string.
 @reducible("{value}")
 FormatPart formatObject(@context StringBuilder builder, IFormattable value) {
-	builder.appendFormattable(value)
+	builder.append(value.toString())
 }
 
 /// An interpolated string: `f"{count} clips, {total} plays"`.

@@ -23,8 +23,8 @@ import Library.Core.MemoryRange;
 /// Maximum supported ring capacity (`2^30`).
 public const i64 SPSC_MAX_CAPACITY = 1073741824;
 
-/// Lock-free, wait-free single-producer single-consumer ring buffer for scalar elements.
-public class SpscRing<T : scalar> {
+/// Lock-free, wait-free single-producer single-consumer ring buffer for plain value elements.
+public class SpscRing<T : plain> {
 	MemoryRange<T> slots;
 	i64 cap;
 	i64 mask;

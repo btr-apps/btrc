@@ -6,7 +6,7 @@ Knows no target syntax and no btrc names: every emitted fragment is filled from 
 
 from __future__ import annotations
 
-from . import flow_analysis
+from . import flow_analysis, layout
 from .inference import Core
 from .loader import HELPER
 from .symbol_table import CheckError, Local
@@ -52,8 +52,10 @@ def fill_cell(writer, type_name: str, named: str, register: bool = True, **vals:
 
 
 def emit_local(writer, local: Local) -> str:
-    """Emits a `Local` read/write expression, dereferencing active boxed capture cells."""
+    """Emits a `Local` read/write expression, dereferencing active boxed capture cells or by-ref receivers."""
     base = writer.raw_local(local)
+    if local.by_ref and not writer.raw_cell:
+        return layout.deref_by_ref(writer, local.type, base)
     if local in writer.boxed_active and not writer.raw_cell:
         return fill_cell(writer, local.type, "deref", register=not local.weak, value=base)
     return base

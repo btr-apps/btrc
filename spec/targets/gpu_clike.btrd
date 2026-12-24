@@ -41,12 +41,36 @@ target gpu_clike;
 irreducible inlineDeclaration;
 @emit("", declarations = "{member.inlineDeclarations}", helpers = "{member.inlineHelpers}")
 irreducible inlineMember;
-@when(T, vector, matrix)
+@when(T, vector, matrix, struct)
 @emit("", declarations = "#define {name} ({value})")
 irreducible constant;
 @emit("", declarations = "#define {name} (({type})({value}))")
 irreducible constant;
+@emit("{declaration}") irreducible alignDeclaration;
+@emit("{member}") irreducible publicMember;
+@emit("{member}") irreducible privateMember;
+@emit("{member}") irreducible getterMember;
+@emit("{member}") irreducible setterMember;
+@emit("{member}", deref = "(*{name})") irreducible mutatingMember;
+@when(T, vector, matrix, struct)
+@emit("", staticDecls = "#define {enclosing}_q{name} ({value})")
+irreducible staticConstant;
+@emit("", staticDecls = "#define {enclosing}_q{name} (({type})({value}))")
+irreducible staticConstant;
+@partial irreducible staticField;
+@emit("{type}_q{field}") irreducible readStatic;
+@when(T, vector) @emit("{type} {name};", start = "(*made).{name} = {value};", eq = "&& all(a__.{name} == b__.{name})") irreducible field;
+@when(T, matrix, struct) @emit("{type} {name};", start = "(*made).{name} = {value};", eq = "&& {T.eq}(a__.{name}, b__.{name})") irreducible field;
+@emit("{type} {name};", start = "(*made).{name} = {value};", eq = "&& (a__.{name} == b__.{name})") irreducible field;
+@when(T, vector) @emit("{type} {name};", start = "", eq = "&& all(a__.{name} == b__.{name})") irreducible uninitializedField;
+@when(T, matrix, struct) @emit("{type} {name};", start = "", eq = "&& {T.eq}(a__.{name}, b__.{name})") irreducible uninitializedField;
+@emit("{type} {name};", start = "", eq = "&& (a__.{name} == b__.{name})") irreducible uninitializedField;
 @emit("{type} {name}") irreducible parameter;
+@emit("{type} {name}",
+	defaults = "static inline {type} {owner}_qdefault_q{index}() {{\n\treturn {value};\n}}",
+	defaultDeclarations = "static inline {type} {owner}_qdefault_q{index}();")
+irreducible defaultParameter;
+@emit("{owner}_qdefault_q{index}()") irreducible omittedArgument;
 
 // Statements.
 
@@ -180,5 +204,32 @@ irreducible conditional;
 @emit("transpose({m})") irreducible transpose4;
 @emit("{m}[{index}]") irreducible mat3Col;
 @emit("{m}[{index}]") irreducible mat4Col;
+@emit("{object}.{field}") irreducible member;
+@mutating @when(R, void)
+@emit("(void)0",
+	before = "auto *mptr_q{n} = &({object});\n{O} mut_q{n} = *mptr_q{n};\n{method}(&mut_q{n}{arguments+:, });\n*mptr_q{n} = mut_q{n};")
+irreducible callMethod;
+@mutating
+@emit("mres_q{n}",
+	before = "auto *mptr_q{n} = &({object});\n{O} mut_q{n} = *mptr_q{n};\n{R} mres_q{n} = {method}(&mut_q{n}{arguments+:, });\n*mptr_q{n} = mut_q{n};")
+irreducible callMethod;
+@emit("{method}({object}{arguments+:, })") irreducible callMethod;
+@mutating @emit("{method}(&{variable}{arguments+:, })") irreducible callOn;
+@emit("{method}({variable}{arguments+:, })") irreducible callOn;
+@emit("{field}({object})") irreducible readProperty;
+@mutating
+@emit("(void)0",
+	before = "auto *mptr_q{n} = &({object});\n{O} mut_q{n} = *mptr_q{n};\n{field}(&mut_q{n}, {value});\n*mptr_q{n} = mut_q{n};")
+irreducible writeProperty;
+@emit("{field}({object}, {value})") irreducible writeProperty;
+@emit("{op}({object}, {index})") irreducible indexGet;
+@mutating
+@emit("(void)0",
+	before = "auto *mptr_q{n} = &({object});\n{O} mut_q{n} = *mptr_q{n};\n{op}(&mut_q{n}, {index}, {value});\n*mptr_q{n} = mut_q{n};")
+irreducible indexSet;
+@emit("{op}({object}, {index}, {value})") irreducible indexSet;
+@emit("{T.eq}({a}, {b})") irreducible structEqual;
 @emit("{buffer}[{index}]") irreducible readBufferGet;
 @emit("{buffer}[{index}]") irreducible rwBufferGet;
+@emit("{buffer}[{index}]") irreducible writeBufferSlot;
+@emit("{buffer}[{index}] = {value}") irreducible writeBufferSet;

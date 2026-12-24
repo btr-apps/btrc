@@ -1,6 +1,7 @@
 //! btrc in ISO C11 with no extensions, so any C11 compiler takes what clang takes. This file
-//! and its companion files `spec/targets/c/runtime.btrd`, `spec/targets/c/vectors.btrd`, and `spec/targets/c/bindings.btrd` are the only files with C in them: the rest of the
-//! language and the compiler's Python have none.
+//! and its companion files `spec/targets/c/runtime.btrd`, `spec/targets/c/structs.btrd`,
+//! `spec/targets/c/vectors.btrd`, and `spec/targets/c/bindings.btrd` are the only files with C in
+//! them: the rest of the language and the compiler's Python have none.
 //!
 //! spec/schema.btrd explains every annotation used here, and how a template is read.
 
@@ -63,39 +64,45 @@ target c;
 // value of it survives being printed with, `exact` how many print each value exactly enough to
 // read back, and `parse` reads one back.
 
-@emit("bool") @include("stdbool.h")
+@emit("bool", hash = "btrc__hash_int__") @include("stdbool.h")
 type bool;
-@emit("int8_t", math = "uint32_t", format = "PRId8", bits = "8", suffix = "", min = "INT8_MIN", max = "INT8_MAX") @include("stdint.h")
+@emit("int8_t", math = "uint32_t", format = "PRId8", bits = "8", suffix = "", min = "INT8_MIN", max = "INT8_MAX", hash = "btrc__hash_int__") @include("stdint.h")
 type i8;
-@emit("int16_t", math = "uint32_t", format = "PRId16", bits = "16", suffix = "", min = "INT16_MIN", max = "INT16_MAX") @include("stdint.h")
+@emit("int16_t", math = "uint32_t", format = "PRId16", bits = "16", suffix = "", min = "INT16_MIN", max = "INT16_MAX", hash = "btrc__hash_int__") @include("stdint.h")
 type i16;
-@emit("int32_t", math = "uint32_t", format = "PRId32", bits = "32", suffix = "", min = "INT32_MIN", max = "INT32_MAX") @include("stdint.h")
+@emit("int32_t", math = "uint32_t", format = "PRId32", bits = "32", suffix = "", min = "INT32_MIN", max = "INT32_MAX", hash = "btrc__hash_int__") @include("stdint.h")
 type i32;
-@emit("int64_t", math = "uint64_t", format = "PRId64", bits = "64", suffix = "", min = "INT64_MIN", max = "INT64_MAX") @include("stdint.h")
+@emit("int64_t", math = "uint64_t", format = "PRId64", bits = "64", suffix = "", min = "INT64_MIN", max = "INT64_MAX", hash = "btrc__hash_int__") @include("stdint.h")
 type i64;
-@emit("uint8_t", math = "uint32_t", format = "PRIu8", bits = "8", suffix = "", min = "0", max = "UINT8_MAX") @include("stdint.h")
+@emit("uint8_t", math = "uint32_t", format = "PRIu8", bits = "8", suffix = "", min = "0", max = "UINT8_MAX", hash = "btrc__hash_int__") @include("stdint.h")
 type u8;
-@emit("uint16_t", math = "uint32_t", format = "PRIu16", bits = "16", suffix = "", min = "0", max = "UINT16_MAX") @include("stdint.h")
+@emit("uint16_t", math = "uint32_t", format = "PRIu16", bits = "16", suffix = "", min = "0", max = "UINT16_MAX", hash = "btrc__hash_int__") @include("stdint.h")
 type u16;
-@emit("uint32_t", math = "uint32_t", format = "PRIu32", bits = "32", suffix = "U", min = "0", max = "UINT32_MAX") @include("stdint.h")
+@emit("uint32_t", math = "uint32_t", format = "PRIu32", bits = "32", suffix = "U", min = "0", max = "UINT32_MAX", hash = "btrc__hash_int__") @include("stdint.h")
 type u32;
-@emit("uint64_t", math = "uint64_t", format = "PRIu64", bits = "64", suffix = "U", min = "0", max = "UINT64_MAX") @include("stdint.h")
+@emit("uint64_t", math = "uint64_t", format = "PRIu64", bits = "64", suffix = "U", min = "0", max = "UINT64_MAX", hash = "btrc__hash_int__") @include("stdint.h")
 type u64;
-@emit("float", suffix = "f", digits = "6", exact = "9", parse = "strtof")
+@emit("float", suffix = "f", digits = "6", exact = "9", parse = "strtof", hash = "btrc__hash_f64w__")
 type f32;
-@emit("double", suffix = "", digits = "15", exact = "17", parse = "strtod")
+@emit("double", suffix = "", digits = "15", exact = "17", parse = "strtod", hash = "btrc__hash_f64w__")
 type f64;
-@emit("void")
+@emit("void", hash = "")
 type void;
 
 // An optional reference is the reference itself, and C's null pointer is the missing one. It is
 // retained and released as the reference is, and both do nothing to the missing one. An optional
 // address is the address itself, in the same way.
-@when(T, object, address, closure) @emit("{T}")
+@when(T, object) @emit("{T}", hash = "{helper.hashObj}")
+type Optional;
+@when(T, address, closure) @emit("{T}", hash = "btrc__hash_ptr__")
 type Optional;
 
 // A plain enum with an unused integer value stores absence in that spare value at zero extra cost.
-@when(T, spare) @emit("{T}")
+@when(T, spare)
+@emit("{T}",
+	hash = "{name}__hash__",
+	helpers = "static inline uint64_t {name}__hash__({T} v__, const void *h_id__) {{\n\t(void)h_id__;\n\treturn v__ == {T.spare} ? UINT64_C(0) : {helper.hashCombine}(UINT64_C(1), {helper.hashScalar}((uint64_t)v__));\n}}")
+@include("stdint.h")
 type Optional;
 
 // A reference-counted value type (such as a data enum or tuple containing objects) wraps a value
@@ -103,22 +110,25 @@ type Optional;
 @when(T, referenceCounted)
 @emit("{name}",
 	layouts = "typedef struct {name} {{\n\t{T} value;\n\tbool present;\n}} {name};",
-	helpers = "static inline {name} {name}__retain__({name} value) {{\n\tif (value.present) {{\n\t\tvalue.value = {T.keep}(value.value);\n\t}}\n\treturn value;\n}}\n\nstatic inline void {name}__release__({name} value) {{\n\tif (value.present) {{\n\t\t{T.drop}(value.value);\n\t}}\n}}\n\nstatic inline void {name}__visit__({name} value, {helper.visitFn} cb__, void *ctx__) {{\n\tif (value.present) {{\n\t\t{T.visit}(value.value, cb__, ctx__);\n\t}}\n}}\n\nstatic inline {name} {name}__store__({name} *target, {name} value) {{\n\t{name} old = *target;\n\t*target = value;\n\t{name}__release__(old);\n\treturn value;\n}}",
-	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", visit = "{name}__visit__", empty = "({name}){{ 0 }}",
+	helpers = "static inline {name} {name}__retain__({name} value) {{\n\tif (value.present) {{\n\t\tvalue.value = {T.keep}(value.value);\n\t}}\n\treturn value;\n}}\n\nstatic inline void {name}__release__({name} value) {{\n\tif (value.present) {{\n\t\t{T.drop}(value.value);\n\t}}\n}}\n\nstatic inline void {name}__visit__({name} value, {helper.visitFn} cb__, void *ctx__) {{\n\tif (value.present) {{\n\t\t{T.visit}(value.value, cb__, ctx__);\n\t}}\n}}\n\nstatic inline {name} {name}__store__({name} *target, {name} value) {{\n\t{name} old = *target;\n\t*target = value;\n\t{name}__release__(old);\n\treturn value;\n}}\n\nstatic inline uint64_t {name}__hash__({name} value, const void *h_id__) {{\n\treturn value.present ? {helper.hashCombine}(UINT64_C(1), {T.hash}(value.value, h_id__)) : UINT64_C(0);\n}}",
+	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", visit = "{name}__visit__", hash = "{name}__hash__", empty = "({name}){{ 0 }}",
 	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
 	temporary = "{name} temporary__{n} = {{ 0 }};",
 	storeTemporary = "{name}__store__(&temporary__{n}, {value})",
 	releaseTemporary = "{name}__store__(&temporary__{n}, ({name}){{ 0 }});")
-@include("stdbool.h")
+@include("stdbool.h", "stdint.h")
 type Optional;
 
 // Any other optional is a struct of the value and whether it is there.
-@emit("{name}", layouts = "typedef struct {name} {{\n\t{T} value;\n\tbool present;\n}} {name};")
-@include("stdbool.h")
+@emit("{name}",
+	layouts = "typedef struct {name} {{\n\t{T} value;\n\tbool present;\n}} {name};",
+	helpers = "static inline uint64_t {name}__hash__({name} value, const void *h_id__) {{\n\treturn value.present ? {helper.hashCombine}(UINT64_C(1), {T.hash}(value.value, h_id__)) : UINT64_C(0);\n}}",
+	hash = "{name}__hash__")
+@include("stdbool.h", "stdint.h")
 type Optional;
 
 // An address is a pointer.
-@emit("{T} *")
+@emit("{T} *", hash = "btrc__hash_ptr__")
 type Address;
 
 // Parameterized helpers for per-element code generation in variadic types such as Tuple<T...>.
@@ -146,16 +156,20 @@ helper argName<T>;
 @when(T, referenceCounted)
 @emit("{name}",
 	layouts = "typedef struct {name} {{\n\t{T.field:\n}\n}} {name};",
-	helpers = "static inline {name} {name}__retain__({name} value) {{\n\t{T.retainField:\n}\n\treturn value;\n}}\n\nstatic inline void {name}__release__({name} value) {{\n\t{T.releaseField:\n}\n}}\n\nstatic inline void {name}__visit__({name} value, {helper.visitFn} cb__, void *ctx__) {{\n\t(void)value;\n\t(void)cb__;\n\t(void)ctx__;\n\t{T.visitField:\n}\n}}\n\nstatic inline {name} {name}__store__({name} *target, {name} value) {{\n\t{name} old = *target;\n\t*target = value;\n\t{name}__release__(old);\n\treturn value;\n}}",
-	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", visit = "{name}__visit__", empty = "({name}){{ 0 }}",
+	helpers = "static inline {name} {name}__retain__({name} value) {{\n\t{T.retainField:\n}\n\treturn value;\n}}\n\nstatic inline void {name}__release__({name} value) {{\n\t{T.releaseField:\n}\n}}\n\nstatic inline void {name}__visit__({name} value, {helper.visitFn} cb__, void *ctx__) {{\n\t(void)value;\n\t(void)cb__;\n\t(void)ctx__;\n\t{T.visitField:\n}\n}}\n\nstatic inline {name} {name}__store__({name} *target, {name} value) {{\n\t{name} old = *target;\n\t*target = value;\n\t{name}__release__(old);\n\treturn value;\n}}\n\nstatic inline uint64_t {name}__hash__({name} value, const void *h_id__) {{\n\t(void)value;\n\t(void)h_id__;\n\tuint64_t h__ = UINT64_C(0);\n\t{T.hashField:\n}\n\treturn h__;\n}}",
+	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", visit = "{name}__visit__", hash = "{name}__hash__", empty = "({name}){{ 0 }}",
 	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
 	temporary = "{name} temporary__{n} = {{ 0 }};",
 	storeTemporary = "{name}__store__(&temporary__{n}, {value})",
 	releaseTemporary = "{name}__store__(&temporary__{n}, ({name}){{ 0 }});")
+@include("stdint.h")
 type Tuple;
 
 @emit("{name}",
-	layouts = "typedef struct {name} {{\n\t{T.field:\n}\n}} {name};")
+	layouts = "typedef struct {name} {{\n\t{T.field:\n}\n}} {name};",
+	helpers = "static inline uint64_t {name}__hash__({name} value, const void *h_id__) {{\n\t(void)value;\n\t(void)h_id__;\n\tuint64_t h__ = UINT64_C(0);\n\t{T.hashField:\n}\n\treturn h__;\n}}",
+	hash = "{name}__hash__")
+@include("stdint.h")
 type Tuple;
 
 // Closures. Every closure starts with `btrc__object__` followed by `invoke__`; static closures use
@@ -173,7 +187,7 @@ type Closure;
 	layouts = "struct {name} {{\n\t{helper.object} object__;\n\t{R} (*invoke__)(void *{P+:, });\n}};",
 	helpers = "static inline {name} *{name}__retain__({name} *fn__) {{\n\treturn ({name} *){helper.retain}(fn__);\n}}\n\nstatic inline void {name}__release__({name} *fn__) {{\n\t{helper.release}(fn__);\n}}\n\nstatic inline {name} *{name}__store__({name} **target__, {name} *fn__) {{\n\t{name} *old__ = *target__;\n\t*target__ = fn__;\n\t{helper.release}(old__);\n\treturn fn__;\n}}\n\nstatic inline {R} {name}__call__({name} *fn__{P.argParam+:, }) {{\n\treturn fn__->invoke__(fn__{P.argName+:, });\n}}",
 	struct = "{name}", call = "{name}__call__",
-	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", visit = "{helper.visitObj}", empty = "NULL",
+	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", visit = "{helper.visitObj}", hash = "btrc__hash_ptr__", empty = "NULL",
 	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
 	temporary = "{name} *temporary__{n} = NULL;", storeTemporary = "{name}__store__(&temporary__{n}, {value})",
 	releaseTemporary = "{name}__store__(&temporary__{n}, NULL);")
@@ -314,7 +328,8 @@ irreducible parameter;
 	payloadAssign = "arm__->p__{n} = {name};",
 	payloadRetain = "",
 	payloadRelease = "",
-	payloadVisit = "")
+	payloadVisit = "",
+	payloadHash = "h__ = {helper.hashCombine}(h__, {T.hash}(arm__->p__{n}, h_id__));")
 irreducible parameter;
 
 @when(T, referenceCounted)
@@ -333,7 +348,8 @@ irreducible defaultParameter;
 	payloadAssign = "arm__->p__{n} = {name};",
 	payloadRetain = "",
 	payloadRelease = "",
-	payloadVisit = "")
+	payloadVisit = "",
+	payloadHash = "h__ = {helper.hashCombine}(h__, {T.hash}(arm__->p__{n}, h_id__));")
 irreducible defaultParameter;
 
 @emit("{owner}__default__{index}()")
@@ -355,12 +371,12 @@ irreducible constant;
 // it after the parent's constructor. `embedded`, `finalizes` and `drops` are what a class that
 // extends this one writes for it, and `id` is what tells the class from every other type.
 
-@emit("void {name}__finalize__(void *finalized) {{\n\t{members.ending:\n}\n\t{parent.finalizes:\n}\n}}\n\nvoid {name}__drop__(void *dropped) {{\n\t{name} *object = dropped;\n\t(void)object;\n\t{members.last:\n}\n\t{parent.drops:\n}\n}}\n\nvoid {name}__visit__(void *visited__, {helper.visitFn} cb__, void *ctx__) {{\n\t{name} *object = visited__;\n\t(void)object;\n\t(void)cb__;\n\t(void)ctx__;\n\t{members.visit:\n}\n\t{parent.visits:\n}\n}}\n\nstatic const {helper.inherited} {name}__inherits__[] = {{\n\t{members.inherited:\n}\n\t{{ NULL, 0 }}\n}};\n\nconst {helper.slot} {name}__class__[] = {{\n\t{{ .function = (void (*)(void)){name}__finalize__ }},\n\t{{ .function = (void (*)(void)){name}__drop__ }},\n\t{{ .data = {name}__inherits__ }},\n\t{{ .function = {visit} }},\n\t{members.slot:\n}\n}};\n\nvoid {name}__start__({name} *made) {{\n\t(({helper.object} *)made)->class__ = {name}__class__;\n\t{members.start:\n}\n}}\n\n{name} *{name}__new__(void) {{\n\treturn {helper.alloc}(sizeof({name}), NULL);\n}}\n\n{name} *{name}__retain__({name} *object) {{\n\treturn ({name} *){helper.retain}(object);\n}}\n\nvoid {name}__release__({name} *object) {{\n\t{helper.release}(object);\n}}\n\n{name} *{name}__store__({name} **target, {name} *object) {{\n\t{name} *old = *target;\n\t*target = object;\n\t{helper.release}(old);\n\treturn object;\n}}",
+@emit("{members.statics:\n}\n\nvoid {name}__finalize__(void *finalized) {{\n\t{members.ending:\n}\n\t{parent.finalizes:\n}\n}}\n\nvoid {name}__drop__(void *dropped) {{\n\t{name} *object = dropped;\n\t(void)object;\n\t{members.last:\n}\n\t{parent.drops:\n}\n}}\n\nvoid {name}__visit__(void *visited__, {helper.visitFn} cb__, void *ctx__) {{\n\t{name} *object = visited__;\n\t(void)object;\n\t(void)cb__;\n\t(void)ctx__;\n\t{members.visit:\n}\n\t{parent.visits:\n}\n}}\n\nstatic const {helper.inherited} {name}__inherits__[] = {{\n\t{members.inherited:\n}\n\t{{ NULL, 0 }}\n}};\n\nconst {helper.slot} {name}__class__[] = {{\n\t{{ .function = (void (*)(void)){name}__finalize__ }},\n\t{{ .function = (void (*)(void)){name}__drop__ }},\n\t{{ .data = {name}__inherits__ }},\n\t{{ .function = {visit} }},\n\t{members.slot:\n}\n}};\n\nvoid {name}__start__({name} *made) {{\n\t(({helper.object} *)made)->class__ = {name}__class__;\n\t{members.start:\n}\n}}\n\n{name} *{name}__new__(void) {{\n\treturn {helper.alloc}(sizeof({name}), _Alignof({name}), NULL);\n}}\n\n{name} *{name}__retain__({name} *object) {{\n\treturn ({name} *){helper.retain}(object);\n}}\n\nvoid {name}__release__({name} *object) {{\n\t{helper.release}(object);\n}}\n\n{name} *{name}__store__({name} **target, {name} *object) {{\n\t{name} *old = *target;\n\t*target = object;\n\t{helper.release}(old);\n\treturn object;\n}}",
 	types = "typedef struct {name} {name};",
 	layouts = "struct {name} {{\n\tunion {{\n\t\t{helper.object} object__;\n\t\t{parent.embedded:\n}\n\t}};\n\t{members:\n}\n}};",
-	declarations = "extern const {helper.slot} {name}__class__[];\nvoid {name}__finalize__(void *finalized);\nvoid {name}__drop__(void *dropped);\nvoid {name}__visit__(void *visited__, {helper.visitFn} cb__, void *ctx__);\nvoid {name}__start__({name} *made);\n{name} *{name}__new__(void);\n{name} *{name}__retain__({name} *object);\nvoid {name}__release__({name} *object);\n{name} *{name}__store__({name} **target, {name} *object);",
-	type = "{name} *", new = "{name}__new__", start = "{name}__start__", destroy = "{name}__destroy__",
-	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", visit = "{helper.visitObj}", empty = "NULL",
+	declarations = "extern const {helper.slot} {name}__class__[];\nvoid {name}__finalize__(void *finalized);\nvoid {name}__drop__(void *dropped);\nvoid {name}__visit__(void *visited__, {helper.visitFn} cb__, void *ctx__);\nvoid {name}__start__({name} *made);\n{name} *{name}__new__(void);\n{name} *{name}__retain__({name} *object);\nvoid {name}__release__({name} *object);\n{name} *{name}__store__({name} **target, {name} *object);\n{members.staticDecls:\n}",
+	type = "{name} *", symbol = "{name}", new = "{name}__new__", start = "{name}__start__", destroy = "{name}__destroy__",
+	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", visit = "{helper.visitObj}", hash = "{helper.hashObj}", empty = "NULL",
 	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
 	temporary = "{name} *temporary__{n} = NULL;", storeTemporary = "{name}__store__(&temporary__{n}, {value})",
 	releaseTemporary = "{name}__store__(&temporary__{n}, NULL);",
@@ -380,7 +396,7 @@ irreducible abstractDeclaration;
 @emit("const char {name}__type__ = 0;\n\n{name} *{name}__retain__({name} *object) {{\n\treturn ({name} *){helper.retain}(object);\n}}\n\nvoid {name}__release__({name} *object) {{\n\t{helper.release}(object);\n}}\n\n{name} *{name}__store__({name} **target, {name} *object) {{\n\t{name} *old = *target;\n\t*target = object;\n\t{helper.release}(old);\n\treturn object;\n}}",
 	types = "typedef struct {name} {name};",
 	declarations = "extern const char {name}__type__;\n{name} *{name}__retain__({name} *object);\nvoid {name}__release__({name} *object);\n{name} *{name}__store__({name} **target, {name} *object);",
-	type = "{name} *", store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", visit = "{helper.visitObj}", empty = "NULL",
+	type = "{name} *", symbol = "{name}", store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", visit = "{helper.visitObj}", hash = "{helper.hashObj}", empty = "NULL",
 	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
 	temporary = "{name} *temporary__{n} = NULL;", storeTemporary = "{name}__store__(&temporary__{n}, {value})",
 	releaseTemporary = "{name}__store__(&temporary__{n}, NULL);",
@@ -416,11 +432,13 @@ irreducible privateMember;
 irreducible inlineMember;
 
 @when(T, referenceCounted)
-@emit("{type} {name};", last = "{T.drop}(object->{name});", visit = "{T.visit}(object->{name}, cb__, ctx__);")
+@emit("{type} {name};", keep = "object->{name} = {T.keep}(object->{name});",
+	last = "{T.drop}(object->{name});", visit = "{T.visit}(object->{name}, cb__, ctx__);")
 irreducible field;
 @emit("{type} {name};", start = "made->{name} = {value};",
 	cleanup = "{before:\n}\nmade->{name} = {value};\n{cleanup:\n}",
-	visit = "",
+	keep = "", last = "", visit = "",
+	hash = "h__ = {helper.hashCombine}(h__, {T.hash}(object->{name}, h_id__));", eq = "",
 	weak = "{helper.weak} *{name};",
 	weakStart = "made->{name} = {helper.weakMake}({value});",
 	weakStartCleanup = "{before:\n}\nmade->{name} = {helper.weakMake}({value});\n{cleanup:\n}",
@@ -428,9 +446,12 @@ irreducible field;
 	weakVisit = "")
 irreducible field;
 @when(T, referenceCounted)
-@emit("{type} {name};", last = "{T.drop}(object->{name});", visit = "{T.visit}(object->{name}, cb__, ctx__);")
+@emit("{type} {name};", keep = "object->{name} = {T.keep}(object->{name});",
+	last = "{T.drop}(object->{name});", visit = "{T.visit}(object->{name}, cb__, ctx__);")
 irreducible uninitializedField;
-@emit("{type} {name};", visit = "", weak = "{helper.weak} *{name};", weakStart = "",
+@emit("{type} {name};", keep = "", last = "", visit = "",
+	hash = "h__ = {helper.hashCombine}(h__, {T.hash}(object->{name}, h_id__));", eq = "",
+	weak = "{helper.weak} *{name};", weakStart = "",
 	weakLast = "{helper.weakRelease}(object->{name});", weakVisit = "")
 irreducible uninitializedField;
 
@@ -527,9 +548,9 @@ irreducible nativeStaticMethod;
 @when(T, spare)
 @emit("", types = "typedef {underlying} {name};",
 	declarations = "{variants:\n}\n#define {name}__spare__ (({name})({spare}{underlying.suffix}))",
-	type = "{name}", spare = "{name}__spare__")
+	type = "{name}", spare = "{name}__spare__", hash = "btrc__hash_int__")
 irreducible sizedEnum;
-@emit("", types = "typedef {underlying} {name};", declarations = "{variants:\n}", type = "{name}")
+@emit("", types = "typedef {underlying} {name};", declarations = "{variants:\n}", type = "{name}", hash = "btrc__hash_int__")
 irreducible sizedEnum;
 @emit("#define {O}__{name} (({O})({value}{U.suffix}))")
 irreducible plainVariant;
@@ -543,26 +564,29 @@ irreducible negativeVariant;
 	declarations = "{O} {name}({parameters:, });{parameters.defaultDeclarations+:\n}",
 	retain = "case {tag}: {{\n\t{O}__v__{tag} *arm__ = &value.u__.v__{tag};\n\t(void)arm__;\n\t{parameters.payloadRetain:\n}\n\tbreak;\n}}",
 	release = "case {tag}: {{\n\t{O}__v__{tag} *arm__ = &value.u__.v__{tag};\n\t(void)arm__;\n\t{parameters.payloadRelease:\n}\n\tbreak;\n}}",
-	visit = "case {tag}: {{\n\t{O}__v__{tag} *arm__ = &value.u__.v__{tag};\n\t(void)arm__;\n\t{parameters.payloadVisit:\n}\n\tbreak;\n}}")
+	visit = "case {tag}: {{\n\t{O}__v__{tag} *arm__ = &value.u__.v__{tag};\n\t(void)arm__;\n\t{parameters.payloadVisit:\n}\n\tbreak;\n}}",
+	hash = "case {tag}: {{\n\tconst {O}__v__{tag} *arm__ = &value.u__.v__{tag};\n\t(void)arm__;\n\t{parameters.payloadHash:\n}\n\tbreak;\n}}")
 irreducible payloadVariant;
-@emit("", declarations = "#define {O}__{name} (({O}){{ .tag__ = {tag} }})")
+@emit("", declarations = "#define {O}__{name} (({O}){{ .tag__ = {tag} }})", hash = "")
 irreducible unitVariant;
 @when(T, referenceCounted)
-@emit("{variants:\n\n}\n\n{name} {name}__retain__({name} value) {{\n\tswitch (value.tag__) {{\n\t\t{variants.retain:\n}\n\t\tdefault: break;\n\t}}\n\treturn value;\n}}\n\nvoid {name}__release__({name} value) {{\n\tswitch (value.tag__) {{\n\t\t{variants.release:\n}\n\t\tdefault: break;\n\t}}\n}}\n\nvoid {name}__visit__({name} value, {helper.visitFn} cb__, void *ctx__) {{\n\t(void)cb__;\n\t(void)ctx__;\n\tswitch (value.tag__) {{\n\t\t{variants.visit:\n}\n\t\tdefault: break;\n\t}}\n}}\n\n{name} {name}__store__({name} *target, {name} value) {{\n\t{name} old = *target;\n\t*target = value;\n\t{name}__release__(old);\n\treturn value;\n}}",
+@emit("{variants:\n\n}\n\n{name} {name}__retain__({name} value) {{\n\tswitch (value.tag__) {{\n\t\t{variants.retain:\n}\n\t\tdefault: break;\n\t}}\n\treturn value;\n}}\n\nvoid {name}__release__({name} value) {{\n\tswitch (value.tag__) {{\n\t\t{variants.release:\n}\n\t\tdefault: break;\n\t}}\n}}\n\nvoid {name}__visit__({name} value, {helper.visitFn} cb__, void *ctx__) {{\n\t(void)cb__;\n\t(void)ctx__;\n\tswitch (value.tag__) {{\n\t\t{variants.visit:\n}\n\t\tdefault: break;\n\t}}\n}}\n\n{name} {name}__store__({name} *target, {name} value) {{\n\t{name} old = *target;\n\t*target = value;\n\t{name}__release__(old);\n\treturn value;\n}}\n\nuint64_t {name}__hash__({name} value, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashScalar}((uint64_t)value.tag__);\n\tswitch (value.tag__) {{\n\t\t{variants.hash:\n}\n\t\tdefault: break;\n\t}}\n\treturn h__;\n}}",
 	types = "typedef struct {name} {name};",
 	layouts = "{variants.payload:\n\n}\n\nstruct {name} {{\n\tint32_t tag__;\n\tunion {{\n\t\t{variants.arm:\n}\n\t}} u__;\n}};",
-	declarations = "{variants.declarations:\n}\n{name} {name}__retain__({name} value);\nvoid {name}__release__({name} value);\nvoid {name}__visit__({name} value, {helper.visitFn} cb__, void *ctx__);\n{name} {name}__store__({name} *target, {name} value);",
+	declarations = "{variants.declarations:\n}\n{name} {name}__retain__({name} value);\nvoid {name}__release__({name} value);\nvoid {name}__visit__({name} value, {helper.visitFn} cb__, void *ctx__);\n{name} {name}__store__({name} *target, {name} value);\nuint64_t {name}__hash__({name} value, const void *h_id__);",
 	type = "{name}",
-	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", visit = "{name}__visit__", empty = "({name}){{ 0 }}",
+	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", visit = "{name}__visit__", hash = "{name}__hash__", empty = "({name}){{ 0 }}",
 	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
 	temporary = "{name} temporary__{n} = {{ 0 }};",
 	storeTemporary = "{name}__store__(&temporary__{n}, {value})",
 	releaseTemporary = "{name}__store__(&temporary__{n}, ({name}){{ 0 }});")
 @include("stdint.h")
 irreducible dataEnum;
-@emit("{variants:\n\n}", types = "typedef struct {name} {name};",
+@emit("{variants:\n\n}\n\nuint64_t {name}__hash__({name} value, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashScalar}((uint64_t)value.tag__);\n\tswitch (value.tag__) {{\n\t\t{variants.hash:\n}\n\t\tdefault: break;\n\t}}\n\treturn h__;\n}}",
+	types = "typedef struct {name} {name};",
 	layouts = "{variants.payload:\n\n}\n\nstruct {name} {{\n\tint32_t tag__;\n\tunion {{\n\t\t{variants.arm:\n}\n\t}} u__;\n}};",
-	declarations = "{variants.declarations:\n}", type = "{name}")
+	declarations = "{variants.declarations:\n}\nuint64_t {name}__hash__({name} value, const void *h_id__);",
+	type = "{name}", hash = "{name}__hash__")
 @include("stdint.h")
 irreducible dataEnum;
 
@@ -786,7 +810,7 @@ irreducible arrowLambda;
 @when(T, referenceCounted)
 @emit("btrc__cell__{cell}____new__({value})",
 	layouts = "typedef struct btrc__cell__{cell}__ {{\n\t{helper.object} object__;\n\t{T} value;\n}} btrc__cell__{cell}__;",
-	helpers = "static void btrc__cell__{cell}____drop__(void *raw__) {{\n\tbtrc__cell__{cell}__ *cell__ = raw__;\n\t{T.drop}(cell__->value);\n}}\n\nstatic void btrc__cell__{cell}____visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\tbtrc__cell__{cell}__ *cell__ = raw__;\n\t{T.visit}(cell__->value, cb__, ctx__);\n}}\n\nstatic const {helper.slot} btrc__cell__{cell}____class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void))btrc__cell__{cell}____drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void))btrc__cell__{cell}____visit__ }}\n}};\n\nstatic inline btrc__cell__{cell}__ *btrc__cell__{cell}____new__({T} val__) {{\n\tbtrc__cell__{cell}__ *cell__ = {helper.alloc}(sizeof(btrc__cell__{cell}__), btrc__cell__{cell}____class__);\n\tcell__->value = val__;\n\treturn cell__;\n}}",
+	helpers = "static void btrc__cell__{cell}____drop__(void *raw__) {{\n\tbtrc__cell__{cell}__ *cell__ = raw__;\n\t{T.drop}(cell__->value);\n}}\n\nstatic void btrc__cell__{cell}____visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\tbtrc__cell__{cell}__ *cell__ = raw__;\n\t{T.visit}(cell__->value, cb__, ctx__);\n}}\n\nstatic const {helper.slot} btrc__cell__{cell}____class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void))btrc__cell__{cell}____drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void))btrc__cell__{cell}____visit__ }}\n}};\n\nstatic inline btrc__cell__{cell}__ *btrc__cell__{cell}____new__({T} val__) {{\n\tbtrc__cell__{cell}__ *cell__ = {helper.alloc}(sizeof(btrc__cell__{cell}__), _Alignof(btrc__cell__{cell}__), btrc__cell__{cell}____class__);\n\tcell__->value = val__;\n\treturn cell__;\n}}",
 	makeParam = "btrc__cell__{cell}__ *{name} = btrc__cell__{cell}____new__({T.keep}({expr}));",
 	envVisit = "{helper.visitObj}(env__->{name}, cb__, ctx__);",
 	plainInit = "env__->{name} = {T.keep}({name});", plainDrop = "{T.drop}(env__->{name});",
@@ -795,7 +819,7 @@ irreducible arrowLambda;
 irreducible captureCell;
 @emit("btrc__cell__{cell}____new__({value})",
 	layouts = "typedef struct btrc__cell__{cell}__ {{\n\t{helper.object} object__;\n\t{T} value;\n}} btrc__cell__{cell}__;",
-	helpers = "static inline btrc__cell__{cell}__ *btrc__cell__{cell}____new__({T} val__) {{\n\tbtrc__cell__{cell}__ *cell__ = {helper.alloc}(sizeof(btrc__cell__{cell}__), {helper.plainClass});\n\tcell__->value = val__;\n\treturn cell__;\n}}",
+	helpers = "static inline btrc__cell__{cell}__ *btrc__cell__{cell}____new__({T} val__) {{\n\tbtrc__cell__{cell}__ *cell__ = {helper.alloc}(sizeof(btrc__cell__{cell}__), _Alignof(btrc__cell__{cell}__), {helper.plainClass});\n\tcell__->value = val__;\n\treturn cell__;\n}}",
 	makeLocal = "btrc__cell__{cell}__ *{name} = btrc__cell__{cell}____new__({value});",
 	declareBox = "btrc__cell__{cell}__ *{name} = btrc__cell__{cell}____new__(({T}){{ 0 }});",
 	makeParam = "btrc__cell__{cell}__ *{name} = btrc__cell__{cell}____new__({expr});",
@@ -818,14 +842,14 @@ irreducible captureCell;
 @when(R, void)
 @emit("({Closure<R,P>})&{env}",
 	staticDef = "static void {env}__invoke__(void *env__{params+:, }) {{\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};",
-	heapDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{drops:\n}\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t(void)cb__;\n\t(void)ctx__;\n\t{visits:\n}\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic void {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}",
-	heapPlainDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic void {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), {helper.plainClass});\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}")
+	heapDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{drops:\n}\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t(void)cb__;\n\t(void)ctx__;\n\t{visits:\n}\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic void {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}",
+	heapPlainDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic void {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {helper.plainClass});\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}")
 @include("stddef.h")
 irreducible blockLambda;
 @emit("({Closure<R,P>})&{env}",
 	staticDef = "static {R} {env}__invoke__(void *env__{params+:, }) {{\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};",
-	heapDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{drops:\n}\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t(void)cb__;\n\t(void)ctx__;\n\t{visits:\n}\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic {R} {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}",
-	heapPlainDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic {R} {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), {helper.plainClass});\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}",
+	heapDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{drops:\n}\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t(void)cb__;\n\t(void)ctx__;\n\t{visits:\n}\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic {R} {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}",
+	heapPlainDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic {R} {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {helper.plainClass});\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}",
 	heapExpr = "{env}__new__({captureArgs:, })")
 @include("stddef.h")
 irreducible blockLambda;
@@ -847,13 +871,14 @@ irreducible staticMethodValue;
 	thunk = "static {R} {env}__invoke__(void *env__{P.argParam+:, }) {{\n\t(void)env__;\n\treturn {function}({P.argName:, });\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};")
 @include("stddef.h")
 irreducible staticMethodValue;
-@when(R, void)
+@when(O, referenceCounted) @when(R, void)
 @emit("{env}__new__({object})",
-	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.drop}(env__->receiver__);\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.visit}(env__->receiver__, cb__, ctx__);\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic void {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t{method}(env__->receiver__{P.argName+:, });\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = {O.keep}(receiver__);\n\treturn &env__->base__;\n}}")
+	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.drop}(env__->receiver__);\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.visit}(env__->receiver__, cb__, ctx__);\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic void {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t{method}(env__->receiver__{P.argName+:, });\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = {O.keep}(receiver__);\n\treturn &env__->base__;\n}}")
 @include("stddef.h")
 irreducible boundMethodValue;
+@when(O, referenceCounted)
 @emit("{env}__new__({object})",
-	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.drop}(env__->receiver__);\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.visit}(env__->receiver__, cb__, ctx__);\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic {R} {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\treturn {method}(env__->receiver__{P.argName+:, });\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = {O.keep}(receiver__);\n\treturn &env__->base__;\n}}")
+	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.drop}(env__->receiver__);\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.visit}(env__->receiver__, cb__, ctx__);\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic {R} {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\treturn {method}(env__->receiver__{P.argName+:, });\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = {O.keep}(receiver__);\n\treturn &env__->base__;\n}}")
 @include("stddef.h")
 irreducible boundMethodValue;
 @emit("{field}({object})")

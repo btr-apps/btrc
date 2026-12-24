@@ -1,5 +1,6 @@
 """Ownership checks and codegen helpers: `@weak` validation and emission, cycle-edge analysis,
-delegation to `closes.py`, and borrowed-local ARC elision.
+`by_ref` capture guards, non-escaping value-to-interface box devirtualization, delegation to
+`closes.py`, and borrowed-local ARC elision.
 
 Knows no target syntax and no btrc keywords: reads `@weak` and `@closes` directly from the
 language's `.btrd` definitions and fills named templates from the language's `@weak` feature.
@@ -7,7 +8,7 @@ language's `.btrd` definitions and fills named templates from the language's `@w
 
 from __future__ import annotations
 
-from . import closes
+from . import closes, layout
 from .flow_analysis import every, variable
 from .inference import Core
 from .loader import ACCESS, HELPER, VALUE
@@ -171,8 +172,100 @@ def check_weak_type(checker, type_name: str | None, category: str | None, label:
         raise CheckError(word, "E0140", f"'{label}' requires {want}, found {found}")
 
 
+def check_capture_by_ref(declaration: Core) -> None:
+    """Rejects closures capturing a `by_ref` receiver (`E0108`), preventing stack-pointer escape."""
+    for n in every(declaration):
+        for c in ((n.closure or {}).get("captures", ()) if n.feature.callable == "statements" else ()):
+            if c.by_ref:
+                raise CheckError(n.word, "E0108",
+                                 f"can't capture mutable '{c.text}' in a closure; copy it into a variable first")
+
+
+def elide_box_struct(body, checker) -> None:
+    """Eliminates non-escaping value-to-interface boxing coercions before bounds and effect checks."""
+    types = checker.types
+    nodes = every(body)
+    decls: dict[Local, tuple] = {}
+
+    def box_of(nd):
+        if (isinstance(nd, Core) and nd.values and nd.feature.cast and nd.feature.owns_result
+                and isinstance(i := nd.values[0], Core) and i.type and nd.type
+                and isinstance(s := types.get(i.type), UserType) and not s.heap
+                and isinstance(t := types.get(nd.type), UserType) and t.heap):
+            return i, s, t
+        return None
+
+    def match_m(ct: UserType, ifc: UserType, fn: dict) -> dict | None:
+        if set(fn.get("generics", ())) - set(ifc.arguments):
+            return None
+        return next((f for f in ct.functions.get(fn["name"].rpartition(".")[2], ())
+                     if f.get("accessor", "") == fn.get("accessor", "") and not f.get("mutating")
+                     and not f.get("constraints") and not (set(f.get("generics", ())) - set(ct.arguments))
+                     and ct.signature(f) == ifc.signature(fn)), None)
+
+    for n in nodes:
+        fi, ri = layout.member_call_parts(n)
+        if (fi is not None and ri is not None and isinstance(fn := n.values[fi], dict)
+                and (bx := box_of(n.values[ri])) and (c := match_m(bx[1], bx[2], fn))):
+            n.values[ri] = bx[0]
+            n.values[fi] = c
+            n.types[n.feature.parameters[ri].kind] = bx[1].name
+            n.generics = {**n.generics, **c.get("generics", {})}
+            n.types.update(bx[1].arguments)
+        ps = n.feature.parameters
+        if n.feature.generated == "temporary" and isinstance(n.values[0], Local):
+            li, vi = 0, 1
+        elif n.feature.kind != VALUE and not n.feature.weak:
+            li = next((i for i, p in enumerate(ps) if p.has("declares") and p.takes == "Variable"
+                       and isinstance(n.values[i], Local)), None)
+            vi = next((i for i, p in enumerate(ps) if p.takes == "value" and p.has("retains")), None)
+        else:
+            li, vi = None, None
+        if li is not None and vi is not None and (bx := box_of(n.values[vi])):
+            decls[n.values[li]] = (n, vi, *bx)
+    if not decls:
+        return
+    uses, escaped = {loc: [] for loc in decls}, set()
+    read_of = {id(n): (n, rl) for n in nodes if (rl := variable(n, True)) in decls}
+    for n in nodes:
+        escaped.update(c for c in (n.closure or {}).get("captures", ()) if c in decls)
+        fi, ri = layout.member_call_parts(n)
+        for i, val in enumerate(n.values):
+            is_list = isinstance(val, list)
+            for v in (val if is_list else (val,)):
+                if isinstance(v, Local) and v in decls and n is not decls[v][0] and id(n) not in read_of:
+                    loc, rd = v, None
+                elif isinstance(v, Core) and id(v) in read_of:
+                    rd, loc = read_of[id(v)]
+                else:
+                    continue
+                if not is_list and i == ri and fi is not None and isinstance(n.values[fi], dict):
+                    uses[loc].append((n, fi, n.values[fi], rd))
+                else:
+                    escaped.add(loc)
+    for loc, (decl, vi, inner, ct, ifc) in decls.items():
+        if loc in escaped:
+            continue
+        rew = [(cn, fi, c, rd) for cn, fi, fn, rd in uses[loc] if (c := match_m(ct, ifc, fn))]
+        if len(rew) != len(uses[loc]):
+            continue
+        loc.type, decl.values[vi] = ct.name, inner
+        for p in decl.feature.parameters:
+            if p.takes == "Variable" and p.of in decl.types and (p.has("declares") or decl.feature.generated):
+                decl.types[p.of] = ct.name
+        for cn, fi, cand, rd in rew:
+            cn.values[fi], rp = cand, cn.feature.parameters[layout.member_call_parts(cn)[1]]
+            cn.generics = {**cn.generics, **cand.get("generics", {})}
+            cn.types.update(ct.arguments)
+            if (rk := rp.kind if rp.takes == "value" else rp.of) in cn.types:
+                cn.types[rk] = ct.name
+            if rd is not None:
+                rd.type = rd.types[rd.feature.result] = ct.name
+
+
 def check(checker, declaration: Core) -> None:
-    """Validates `@weak` usage (`E0140`) and `@closes` linear obligations (`E0141`) in `declaration`."""
+    """Validates `@weak` (`E0140`), `@closes` (`E0141`), and `by_ref` capture safety (`E0108`)."""
+    check_capture_by_ref(declaration)
     all_nodes = every(declaration)
     for node in all_nodes:
         feat = node.feature
@@ -192,6 +285,8 @@ def check(checker, declaration: Core) -> None:
                       if inner is not None and inner.values is not None else None)
             if fparam is None:
                 raise CheckError(node.word, "E0140", f"'{feat.label}' only goes on a field or local variable")
+            if checker.owner and not checker.types[checker.owner].heap:
+                raise CheckError(node.word, "E0140", f"'{feat.label}' fields are only allowed on heap types")
             check_weak_type(checker, inner.resolve(fparam.of)[1], feat.weak_category, feat.label, node.word)
     tag = closes_label(checker.language)
     closes_params: list[Local] = []
@@ -217,20 +312,26 @@ def check(checker, declaration: Core) -> None:
         closes.ClosesFlow(checker, closes_params, closes_info, tag).run(declaration)
 
 
+def is_rc_passthrough(writer, core: Core, parameter) -> bool:
+    """Whether an RC operand passes straight through without retain/temp-hold."""
+    ce = writer.target.emit(core, writer.types)
+    tpl = ce.named.get(writer.profile_tpl, ce.template) if writer.profile_tpl else ce.template
+    return ((core.feature.cast and not core.feature.owns_result)
+            or layout.is_mut_receiver(core, parameter)
+            or (tpl.passthrough and tpl.slots[0].name == parameter.name))
+
+
 def borrowed_locals(checker, declaration: Core) -> frozenset[Local]:
     """Identifies non-reassigned, non-weak, non-boxed RC locals initialized directly from a borrowed
     parameter or non-reassigned outer local so codegen skips redundant retain and release."""
     if not checker.table.has_rc:
         return frozenset()
     nodes = every(declaration)
-    assigned: set[Local] = set()
+    assigned = layout.mutated_locals(checker.types, declaration, every, variable)
     captured: set[Local] = set()
     for node in nodes:
         if node.closure and "captures" in node.closure:
             captured.update(node.closure["captures"])
-        for p, v in zip(node.feature.parameters, node.values):
-            if p.has("lvalue") and isinstance(v, Core) and (loc := variable(v, True)) is not None:
-                assigned.add(loc)
     borrowed: set[Local] = set()
     for node in nodes:
         feat = node.feature
@@ -247,7 +348,7 @@ def borrowed_locals(checker, declaration: Core) -> frozenset[Local]:
             continue
         cur = inits[0]
         while isinstance(cur, Core) and cur.values:
-            if cur.feature.cast:
+            if cur.feature.cast and not cur.feature.owns_result:
                 cur = cur.values[0]
             elif (cur.feature in checker.language.narrowed and isinstance(cur.values[0], Core)
                   and checker.types[cur.values[0].type].heap):
@@ -305,3 +406,37 @@ def emit_weak_assign(writer, core: Core) -> tuple[str, int, str]:
     finally:
         writer.in_weak = saved_weak
     return fill_weak(writer, "store", left_core.type or "", expr=raw_left, value=val_text)
+
+
+def build_shape(type_raw: dict, ctors: list, module: str, package: str, word: str, visible: dict,
+                named: bool, own: bool, native: bool, priv_rc: list, full_fn, qual_fn) -> dict:
+    """Builds a qualified type shape dictionary for `stages.shape`."""
+    generic = {name: f"${name}" for name, _ in type_raw["generics"]}
+    return {"module": module, "package": package, "word": word, "access": type_raw["access"],
+            **{name: type_raw[name] for name in ("categories", "reference_counted", "feature", "abstract")},
+            **{name: type_raw[name] for name in ("underlying", "variants", "spare", "traced") if name in type_raw},
+            **layout.shape_extras(type_raw, visible, generic, own, full_fn),
+            **({"private_rc": priv_rc} if priv_rc else {}), **({"native": True} if native else {}),
+            "extends": full_fn(visible, type_raw["extends"], generic),
+            "implements": [full_fn(visible, each, generic) for each in type_raw["implements"]],
+            "constructors": [{**qual_fn(module, visible, each, named), "package": package} for each in ctors],
+            "generics": {generic[name]: category for name, category in type_raw["generics"]},
+            "fields": {name: [full_fn(visible, written, generic), access, uninitialized, weak]
+                       for name, written, access, uninitialized, weak in type_raw["fields"]
+                       if own or access != "private"},
+            "functions": {name: vis for name, signatures in type_raw["functions"].items()
+                          if (vis := [qual_fn(module, visible, each, named) for each in signatures
+                                      if own or each["access"] != "private"])}}
+
+
+def build_own(module: str, package: str, label: str, n: int, types: tuple, iface: dict) -> dict:
+    """Builds the `own` declaration metadata dictionary for `stages.check`."""
+    return {
+        "module": module, "package": package, "name": label, "n": n,
+        "parameters": iface["parameters"], "generics": iface["generics"], "types": list(types),
+        **{k: iface.get(k, []) for k in ("labels", "defaults", "closes_params", "constraints",
+                                         "param_ranges", "proven", "effects", "forbids")},
+        **{k: bool(iface.get(k)) for k in ("inline", "constructor", "closes", "mutating", "memberwise")},
+        "accessor": iface.get("accessor", ""), "result": iface.get("result"),
+        "result_range": iface.get("result_range"),
+    }

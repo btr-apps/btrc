@@ -34,6 +34,9 @@ node ExternComIid;
 /// One COM vtable method entry inside an `@externComVtbl` declaration.
 node ExternComMethod;
 
+/// One C-to-btrc field mapping inside an `@externRecordMap` declaration.
+node ExternRecordField;
+
 /// Includes a system SDK header privately in a generated binding module.
 @extern @irreducible("@externHeader(header);")
 Declaration externHeader(String header);
@@ -45,6 +48,15 @@ Declaration externLocalHeader(String header);
 /// One ABI-annotated parameter of a foreign function declaration.
 @extern @irreducible("@abi(cType) type name")
 ExternParam externParam<T>(String cType, Type<T> type, @declares Variable<T> name);
+
+/// One `const T *` input parameter passing a converted by-value foreign struct by pointer.
+@extern @irreducible("@abiPtr(cType) type name")
+ExternParam externPtrParam<T : struct>(String cType, Type<T> type, @declares Variable<T> name);
+
+/// One `T *` out-parameter converting a C struct result back into a btrc value struct.
+@extern @irreducible("@abiOutStruct(cType) type name")
+ExternParam externOutStructParam<T : struct>(String cType, Type<Address<T>> type,
+	@declares Variable<Address<T>> name);
 
 /// Declares a private low-level bridge wrapper calling a foreign C symbol.
 @extern @forbids(throws) @irreducible("@externFn(symbol, cResult) result name(parameters, ...);")
@@ -272,6 +284,15 @@ Address<u8> externRecordFieldAddr(String cType, String fieldName, Number<i64> mi
 @extern @irreducible("@externRecordCstrLen(cType, fieldName, ptr)")
 i64 externRecordCstrLen(String cType, String fieldName, Address<u8> ptr);
 
+/// Declares ISO C11 field-mapping converters between a foreign C struct `cType` and a btrc value `struct`.
+@extern @irreducible("@externRecordMap(cType, structType) { fields ... }")
+Declaration externRecordMap<S : struct>(String cType, Type<S> structType, ExternRecordField fields);
+
+/// Maps one C field path `cField` (of C type `cFieldType`) to a field of `owner` inside `@externRecordMap`.
+@extern @irreducible("@recField(cField, cFieldType, owner, field)")
+ExternRecordField externRecordField<S : struct, T>(String cField, String cFieldType, Type<S> owner,
+	@memberOf(owner) Field<T> field);
+
 // Declarative safe-btrc surface templates used by `bind_gen.py`.
 
 @surface("//! Generated safe bindings for {module}. Do not edit.\n\n{headers}\n\n{body}\n",
@@ -285,6 +306,8 @@ i64 externRecordCstrLen(String cType, String fieldName, Address<u8> ptr);
 	wasmBridge = "@externWasm(\"{owner}\", \"{symbol}\") {raw_result} {raw_name}({raw_params});",
 	wasmHelperBridge = "@externWasm(\"env\", \"{symbol}\") {raw_result} {raw_name}({raw_params});",
 	abiParam = "@abi(\"{c_type}\") {raw_type} {name}",
+	abiPtrParam = "@abiPtr(\"{c_type}\") {raw_type} {name}",
+	abiOutStructParam = "@abiOutStruct(\"{c_type}\") {raw_type} {name}",
 	rawPtr = "Address<u8>",
 	rawVoid = "void",
 	rawByte = "u8",
@@ -472,5 +495,10 @@ surface choice_set;
 	recGetBytes = "\n\tpublic MemoryRange<u8> {btrc}() {{\n\t\tAddress<u8> ptr = @externRecordFieldAddr(\"{c_type}\", \"{field}\", {max_len}, self.rawHandle());\n\t\tMemoryRange<u8> buf = MemoryRange.allocate<u8>({max_len});\n\t\t@externCopyBytes(@externRangeStart(buf), ptr, {max_len});\n\t\treturn buf;\n\t}}\n",
 	recSetBytes = "\n\tpublic void {setter}(MemoryRange<u8> value) {{\n\t\tif (value.length != {max_len}) {{\n\t\t\tthrow PlatformError(\"{setter}\", -1);\n\t\t}}\n\t\tAddress<u8> ptr = @externRecordFieldAddr(\"{c_type}\", \"{field}\", {max_len}, self.rawHandle());\n\t\t@externCopyBytes(ptr, @externRangeStart(value), {max_len});\n\t}}\n",
 	recSetCb = "\n\tpublic void {btrc}({cb_type} cb) {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\tForeignFn f = cb.fnPtr();\n\t\tAddress<u8> ctx = cb.slotRaw();\n\t\tself.pin_{field} = cb;\n\t\t@externRecordSetFn(\"{c_type}\", \"{field}\", \"{fn_c}\", r, f);\n{ctx_set}\t}}\n",
-	recSetCbCtx = "\t\t@externRecordSet(\"{c_type}\", \"{ctx_field}\", \"void *\", r, ctx);\n")
+	recSetCbCtx = "\t\t@externRecordSet(\"{c_type}\", \"{ctx_field}\", \"void *\", r, ctx);\n",
+	valRecStruct = "public struct {name} {{\n{fields}\n}}",
+	valRecField = "\tpublic {type} {name} = {init};",
+	valRecZeroStruct = "{type}()",
+	valRecMap = "@externRecordMap(\"{c_type}\", {name}) {{\n{fields}\n}}",
+	valRecMapField = "\t@recField(\"{c_field}\", \"{c_field_type}\", {owner}, {field})")
 surface cb;

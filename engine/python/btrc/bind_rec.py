@@ -134,7 +134,7 @@ def _pascal(s: str) -> str:
 
 def _reverse_c_type(bt: str, conv: Convention) -> str:
     for c_t, tm in conv.type_maps.items():
-        if tm.get("to") == bt and C_ABI_RE.match(c_t):
+        if tm.get("to") == bt and not tm.get("valueRecord") and C_ABI_RE.match(c_t):
             return c_t
     return ""
 
@@ -284,8 +284,8 @@ def emit_cb_call(surf: Surface, conv: Convention, cb_name: str, mode: str, call_
         else:
             pr = resolve_alias(p.type, unit, conv, lambda _r, _ct="": False, type_ranges, rb)
             ct = norm_c_abi(format_c_abi(pr.raw, pr.c_tag, c_tok), "param")
-            if pr.pointers == 0 and not pr.c_tag and pr.raw in conv.type_maps and (
-                    bt := conv.type_maps[pr.raw]["to"]) != raw_void:
+            if (pr.pointers == 0 and not pr.c_tag and (tm := conv.type_maps.get(pr.raw))
+                    and not tm.get("valueRecord") and (bt := tm["to"]) != raw_void):
                 abi_ps.append(ap.format(c_type=ct, raw_type=bt, name=sname))
                 safe_ps.append(wp("param").format(type=bt, name=sname))
                 call_args.append(sname)
@@ -301,7 +301,7 @@ def emit_cb_call(surf: Surface, conv: Convention, cb_name: str, mode: str, call_
     if not seen_fn or not seen_ctx:
         raise BindingError("E0144", f"callback call '{sym}' missing fn/ctx parameter")
     rr = resolve_alias(fn.result, unit, conv, lambda _r, _ct="": False, type_ranges, rb)
-    if rr.pointers > 0 or rr.c_tag or rr.raw not in conv.type_maps:
+    if rr.pointers > 0 or rr.c_tag or rr.raw not in conv.type_maps or conv.type_maps[rr.raw].get("valueRecord"):
         raise BindingError("E0144", f"callback call '{sym}' result '{fn.result.raw}' not bindable")
     r_ct, r_bt = norm_c_abi(format_c_abi(rr.raw, rr.c_tag, c_tok), "result"), conv.type_maps[rr.raw]["to"]
     out_name = call_spec.get("name", sym)

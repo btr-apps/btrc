@@ -17,7 +17,7 @@ The code generator does three things itself, so that no template has to:
 
 from __future__ import annotations
 
-from . import closure_emit, flow_analysis, ownership
+from . import closure_emit, flow_analysis, layout, ownership
 from .effects import origin
 from .inference import Core
 from .lexer import unescape
@@ -54,33 +54,20 @@ class Writer(Control):
     the function has to release at each point."""
 
     def __init__(self, target: Target, types: Types, enclosing: str = "",
-                 borrowed: frozenset[Local] = frozenset(), emit_lines: bool = False, profile_tpl: str = ""):
+                 borrowed: frozenset[Local] = frozenset(), emit_lines: bool = False, profile_tpl: str = "",
+                 memberwise: bool = False):
         self.target, self.types, self.enclosing = target, types, enclosing
         self.borrowed_locals, self.emit_lines, self.profile_tpl = borrowed, emit_lines, profile_tpl
-        self.counts: dict[str, int] = {}
-        self.includes: set[str] = set()
-        self.uses: set[tuple] = set()  # the functions and types the code uses, each as (module, label, n, types...)
-        self.scopes: list[list[Local]] = []  # the reference-counted variables of each open scope
-        self.statements: list[tuple[list, list]] = [([], [])]  # for each open statement: lines before and after it
-        self.loops = [(0, 0, False)]  # (scopes, statements, is_loop) at function, loop, and branch boundaries
-        self.needs: dict[tuple[str, str], tuple[str, tuple[str, ...]] | None] = {}
-        # The instances of generic functions that a virtual table has, each with the table's nodes for it.
-        self.entries: dict[tuple, list[Core]] = {}
-        self.temporaries = 0
-        self.released = False  # whether the last {cleanup} had anything to release
-        self.item_number = ""  # 0-based index of the current item while filling a repeating list slot
-        self.return_type: str | None = None  # current function's non-void return type for error/contract unwinding
-        self.hoisted: set[int] = set()  # ids of Core nodes hoisted into `before` with their own `after` release
-        self.handlers: list[dict] = []  # stack of active `@handles` (`try`/`catch`/`finally`) frames
-        self.preconditions: list[Core] = []
-        self.postconditions: list[Core] = []
-        self.pre_done, self.pending_locals, self.defer_locals = False, [], False
-        self.closures: list[str] = []
+        self.counts, self.includes, self.uses, self.scopes = {}, set(), set(), []
+        self.statements, self.loops, self.needs, self.entries = [([], [])], [(0, 0, False)], {}, {}
+        self.temporaries, self.released, self.item_number, self.return_type = 0, False, "", None
+        self.hoisted, self.handlers = set(), []
+        self.preconditions, self.postconditions, self.pre_done = [], [], False
+        self.pending_locals, self.defer_locals, self.closures = [], False, []
         self.closure_count, self.env_map, self.boxed_active, self.raw_cell = 0, {}, set(), False
-        self.fn_params: list[Local] = []
-        self.saved_emitted: dict[Local, str] = {}
-        self.fn_hooks, self.fn_leave, self.fn_entered = [], [], False
-        self.in_inline, self.in_weak, self.skip_weak_id, self.current_word = False, False, 0, None
+        self.fn_params, self.saved_emitted, self.fn_hooks, self.fn_leave, self.fn_entered = [], {}, [], [], False
+        self.in_inline, self.in_weak, self.memberwise = False, False, memberwise
+        self.skip_weak_id, self.current_word, self.struct_info = 0, None, None
 
     def declaration(self, core: Core) -> tuple[str, dict, dict, list]:
         """A declaration's definition; its forward declarations, which are its lines for the
@@ -116,6 +103,8 @@ class Writer(Control):
         passes one parameter through uses that parameter's named template."""
         feature = core.feature
         if feature.name not in self.target.emits:
+            if core.values is not None and self.target.partial:
+                raise CheckError(core.word, "E0143", f"target '{self.target.name}' doesn't support '{feature.label}'")
             return ""
         if feature.contract and core not in (self.preconditions if feature.contract == "precondition"
                                              else self.postconditions):
@@ -125,8 +114,8 @@ class Writer(Control):
         template, main = emit.named.get(name), emit.template
         if template is not None:
             saved_ret, saved_params, saved_weak = self.return_type, self.fn_params, self.in_weak
-            saved_hooks = (self.fn_entered, self.in_inline, self.current_word)
-            self.current_word, saved_emitted = core.word, {}
+            saved_hooks = (self.fn_entered, self.in_inline, self.current_word, self.struct_info)
+            self.current_word, self.struct_info, saved_emitted = core.word, layout.struct_info_for(self, core), {}
             try:
                 if core.values and (boxed := closure_emit.emit_boxed_bind(self, core, name, template)) is not None:
                     return boxed
@@ -155,13 +144,16 @@ class Writer(Control):
                                        if s.name in ("before", "cleanup")
                                        else filled.get((s.name, s.named, s.prefix, s.separator), "")
                                        if (s.name, s.named, s.prefix, s.separator) in filled else self.slot(core, s)[0])
-                return template.fill(lambda slot: self.slot(core, slot)[0])
+                text = template.fill(lambda slot: self.slot(core, slot)[0])
+                return layout.padded_field_text(self, core, text, name) if name in ("paddedField", "padDecl") else text
             finally:
                 for p, old in saved_emitted.items():
                     p.emitted = old
                     self.boxed_active.discard(p)
                 self.return_type, self.fn_params, self.in_weak = saved_ret, saved_params, saved_weak
-                self.fn_entered, self.in_inline, self.current_word = saved_hooks
+                self.fn_entered, self.in_inline, self.current_word, self.struct_info = saved_hooks
+        if name == "init":
+            return layout.emit_init(self, core)
         if core.values is None or not main.passthrough or main.slots[0].name in feature.generics:
             return ""
         inner = core.values[feature.by_name[main.slots[0].name]]
@@ -186,6 +178,8 @@ class Writer(Control):
             made = Core(self.target.supplied(function), list(core.values[called[1]]), core.word)
             made.types = {name.lstrip("$"): core.resolve(name)[1] for name in function["generics"]}
             core, made.type = made, core.type
+        elif called and (lit := layout.emit_const_ctor(self, core, called)) is not None:
+            return lit, 0, ""
         emit = self.target.emit(core, self.types)
         template = emit.named.get(self.profile_tpl, emit.template) if self.profile_tpl else emit.template
         cleanup = emit.named.get("cleanup") if core.feature.exits else None
@@ -215,6 +209,10 @@ class Writer(Control):
                     self.needs[name, needed.fill(lambda slot: self.slot(core, slot)[0])] = emit_meta
             finally:
                 self.emit_lines = saved_lines
+        prev_item = self.item_number
+        if emit.mutating:
+            self.temporaries += 1
+            self.item_number = str(self.temporaries)
         for index, around in emit.around:  # a line before the statement that the node is in, or one after it
             self.statements[-1][index].append(around.fill(lambda slot: self.slot(core, slot)[0]))
         if core.feature.exits:
@@ -233,7 +231,9 @@ class Writer(Control):
             return template.fill(lambda s: filled[(s.name, s.named)]), template.precedence, template.operator
         if template.passthrough:
             return ownership.maybe_weak_load(self, core, self.slot(core, template.slots[0]))
-        saved_ret, saved_params, prev_saved = self.return_type, self.fn_params, self.saved_emitted
+        saved_ret, saved_params, prev_saved, prev_si = (
+            self.return_type, self.fn_params, self.saved_emitted, self.struct_info)
+        self.struct_info = layout.struct_info_for(self, core)
         is_fn = bool(core.values and "Function" in core.feature.declares
                      and any(p.has("body") for p in core.feature.parameters))
         self.return_type = self.body_return_type(core)
@@ -259,8 +259,9 @@ class Writer(Control):
             for p, old in saved_emitted.items():
                 p.emitted = old
                 self.boxed_active.discard(p)
-            self.return_type, self.fn_params, self.defer_locals, self.saved_emitted = (
-                saved_ret, saved_params, prev_defer, prev_saved)
+            self.return_type, self.fn_params, self.defer_locals, self.saved_emitted, self.struct_info = (
+                saved_ret, saved_params, prev_defer, prev_saved, prev_si)
+            self.item_number = prev_item
             if scoped:
                 self.scopes.pop()
 
@@ -278,14 +279,12 @@ class Writer(Control):
             return self.type(core.resolve(slot.name)[1], slot.named), 0, ""
         index = feature.by_name.get(slot.name)
         if index is None:
-            if slot.name == "n":
-                return self.item_number, 0, ""
-            if slot.name == "enclosing":
-                return self.enclosing, 0, ""
-            if slot.name == "visit":
-                return self.visit_slot(core), 0, ""
-            if slot.name == "unwind":
-                return slot.separator.join(self.unwind(core.feature.exits)), 0, ""
+            if (lv := layout.slot_value(self, core, slot)) is not None:
+                return lv, 0, ""
+            if slot.name in ("n", "enclosing", "visit", "unwind"):
+                return (self.item_number if slot.name == "n" else self.enclosing if slot.name == "enclosing"
+                        else self.visit_slot(core) if slot.name == "visit"
+                        else slot.separator.join(self.unwind(core.feature.exits))), 0, ""
             if slot.name == "preconditions":
                 self.pre_done = True
                 boxed = closure_emit.box_params(self, self.fn_params) if self.scopes else []
@@ -365,14 +364,19 @@ class Writer(Control):
                 return self.symbol(self.types[type]), 0, ""
             return self.type(type, slot.named), 0, ""
         if parameter.takes == "Variable" or parameter.has("self"):
+            if (parameter.takes == "Variable" and parameter.has("declares")
+                    and core.feature.kind in self.target.language.structural
+                    and core.feature.kind != self.target.language.top):
+                return value.text + self.target.separator * self.target.reserves(value.text), 0, ""
             owned = (self.scopes and not value.borrowed and value not in self.borrowed_locals
                      and (self.types[value.type].reference_counted or value.boxed))
             if (parameter.has("declares") and owned and core.feature.kind != VALUE
                     and value not in self.scopes[-1] and value not in self.pending_locals):
                 (self.pending_locals if self.defer_locals else self.scopes[-1]).append(value)
-            text = self.local(value)
+            is_self_decl = parameter.has("self") and value.by_ref and "Function" in core.feature.declares
+            text = self.raw_local(value) if is_self_decl else self.local(value)
             if (not parameter.has("declares") and value.boxed and not value.weak
-                    and self.types[value.type].reference_counted
+                    and self.types[value.type].reference_counted and not layout.is_mut_receiver(core, parameter)
                     and any(calls(each) for each in core.feature.parameters)):
                 return self.hold_temp(value.type, text, True), 1, ""
             return text, 0, ""
@@ -397,13 +401,7 @@ class Writer(Control):
         text, precedence, operator = self.emit(value)
         self.in_weak = saved_weak
         type = self.types[value.type] if value.type else None
-        if type is not None and type.reference_counted:
-            ce = self.target.emit(core, self.types)
-            tpl = ce.named.get(self.profile_tpl, ce.template) if self.profile_tpl else ce.template
-            is_pass = core.feature.cast or (tpl.passthrough and tpl.slots[0].name == parameter.name)
-        else:
-            is_pass = True
-        if type is not None and type.reference_counted and not is_pass:
+        if type is not None and type.reference_counted and not ownership.is_rc_passthrough(self, core, parameter):
             borrow_decl = (core.feature.kind != VALUE and any(
                 p.has("declares") and isinstance(v, Local) and v in self.borrowed_locals
                 for p, v in zip(core.feature.parameters, core.values)))
@@ -415,7 +413,7 @@ class Writer(Control):
                 owns(source.feature) or ownership.is_weak_expr(self.types, source))
             passed = (core.feature.name in self.target.supplies or core.feature.callable == "apply"
                       or any(calls(each) for each in core.feature.parameters))
-            boxed_recv = (core.feature.annotation("lvalue") is not None
+            boxed_recv = (type.heap and core.feature.annotation("lvalue") is not None
                           and any(isinstance(each, Local) and each.boxed for each in source.values))
             from_field = (not hoisted and not new and (boxed_recv or (
                 passed and source.feature.annotation("lvalue") is not None

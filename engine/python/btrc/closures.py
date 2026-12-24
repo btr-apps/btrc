@@ -51,9 +51,9 @@ def fit(checker, core: Core, function: dict | None) -> Core:
                 if parameter.has("memberOf"):
                     fn_ref = checker.member(core, parameter, value)
                 found_fn = True
-                if "names" in fn_ref:
-                    raise CheckError(value, "E0139",
-                                     f"'{fn_ref['name']}' is native and can't be used as a function value")
+                if "names" in fn_ref or fn_ref.get("mutating"):
+                    why = "is native" if "names" in fn_ref else "mutates its receiver"
+                    raise CheckError(value, "E0139", f"'{fn_ref['name']}' {why} and can't be used as a function value")
                 core.values[index] = fn_ref
                 core.generics = {**feat.generics, **fn_ref.get("generics", {})}
                 for each in [*fn_ref["parameters"], fn_ref["result"]]:

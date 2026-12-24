@@ -193,6 +193,9 @@ class IdeWorkspace:
         if "Exhaustive" in mentions and vrs:
             vrs = {w: ({**vi, "const_value": cv} if (cv := self.query(("const value", table["names"][vi["module"]], w)))
                        is not None else vi) for w, vi in vrs.items()}
+        if iface.get("static_fields") and vrs:
+            vrs = {w: (vi if self.query(("const init", table["names"][vi["module"]], w))
+                       else {**vi, "static_ok": False}) for w, vi in vrs.items()}
         own_w = split(info["owner"] or "")[0] or (iface["name"] if iface.get("kind") == "TypeName" else "")
         own_t = f"{module}.{own_w}" if own_w else ""
         ment = {*mentions["TypeName"], split(info["owner"] or "")[0],
