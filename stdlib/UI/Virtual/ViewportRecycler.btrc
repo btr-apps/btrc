@@ -13,12 +13,18 @@ const i64 DEFAULT_SCROLL_HISTORY_CAPACITY = 16;
 public class ViewportRecycler<T> {
 	SlotPool<T> slotPool;
 	RingWindow<i64> scrollTrack;
-	i64 overscanRows;
-	i64 winFirst = 0;
-	i64 winEnd = 0;
-	i64 scrollDir = 0;
-	i64 totalRecycles = 0;
-	i64 totalEvictions = 0;
+	/// Overscan margin rows per edge.
+	@range(min = 0) public const i64 overscan;
+	/// First item index currently inside the active recycled window.
+	public i64 visibleFirst { get; private set; } = 0;
+	/// Exclusive end item index of the active recycled window.
+	public i64 visibleEnd { get; private set; } = 0;
+	/// Inferred scroll direction (`+1` forward/down, `-1` backward/up, `0` stationary).
+	public i64 scrollDirection { get; private set; } = 0;
+	/// Cumulative newly acquired/recycled slot binds.
+	public i64 recycleCount { get; private set; } = 0;
+	/// Cumulative invisible slots evicted.
+	public i64 evictionCount { get; private set; } = 0;
 	/// How often the window was set.
 	i64 windowSets = 0;
 
@@ -32,7 +38,7 @@ public class ViewportRecycler<T> {
 		}
 		self.slotPool = SlotPool<T>(slotCapacity);
 		self.scrollTrack = RingWindow<i64>(DEFAULT_SCROLL_HISTORY_CAPACITY);
-		self.overscanRows = overscan;
+		self.overscan = overscan;
 	}
 
 	/// Maximum fixed slot capacity.
@@ -40,39 +46,6 @@ public class ViewportRecycler<T> {
 
 	/// Current number of active occupied slots (`<= visibleWindow + 2 * overscan`).
 	@inline @realtime @range(min = 0) public i64 activeSlots { get => self.slotPool.length; }
-
-	/// Overscan margin rows per edge.
-	@inline @realtime @range(min = 0) public i64 overscan { get {
-		i64 v = self.overscanRows;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// First item index currently inside the active recycled window.
-	@inline @realtime @range(min = 0) public i64 visibleFirst { get {
-		i64 v = self.winFirst;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Exclusive end item index of the active recycled window.
-	@inline @realtime @range(min = 0) public i64 visibleEnd { get {
-		i64 v = self.winEnd;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Inferred scroll direction (`+1` forward/down, `-1` backward/up, `0` stationary).
-	@inline @realtime public i64 scrollDirection { get => self.scrollDir; }
-
-	/// Cumulative newly acquired/recycled slot binds.
-	@inline @realtime @range(min = 0) public i64 recycleCount { get {
-		i64 v = self.totalRecycles;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Cumulative invisible slots evicted.
-	@inline @realtime @range(min = 0) public i64 evictionCount { get {
-		i64 v = self.totalEvictions;
-		return v >= 0 ? v : 0;
-	} }
 
 	/// Number of recent scroll anchors currently retained in history.
 	@inline @realtime @range(min = 0) public i64 scrollHistoryCount { get => self.scrollTrack.length; }
@@ -107,22 +80,22 @@ public class ViewportRecycler<T> {
 	/// Binding an item, or letting go of one, can run code that updates the window. The newer call then binds the items of
 	/// its window, and the older one stops where it is.
 	public i64 updateViewport(VirtualIndex index, f64 scrollY, f64 viewportHeight, Function<T(i64)> bindItem) {
-		var (first, end) = index.visibleRange(scrollY, viewportHeight, self.overscanRows);
+		var (first, end) = index.visibleRange(scrollY, viewportHeight, self.overscan);
 		self.windowSets += 1;
 		i64 windowSet = self.windowSets;
 		i64? prev = self.scrollTrack.newest();
 		if (prev != null) {
 			if (first > prev) {
-				self.scrollDir = 1;
+				self.scrollDirection = 1;
 			} else if (first < prev) {
-				self.scrollDir = -1;
+				self.scrollDirection = -1;
 			} else {
-				self.scrollDir = 0;
+				self.scrollDirection = 0;
 			}
 		}
 		self.scrollTrack.push(first);
-		self.winFirst = first;
-		self.winEnd = end;
+		self.visibleFirst = first;
+		self.visibleEnd = end;
 		self.slotPool.setVisibleWindow(first, end);
 		self.evictInvisible();
 
@@ -141,7 +114,7 @@ public class ViewportRecycler<T> {
 					}
 					if (isBound) {
 						acquired += 1;
-						self.totalRecycles += 1;
+						self.recycleCount += 1;
 					}
 				}
 			}
@@ -151,16 +124,16 @@ public class ViewportRecycler<T> {
 
 	private void evictInvisible() {
 		i64 evicted = self.slotPool.evictInvisible();
-		self.totalEvictions += evicted;
+		self.evictionCount += evicted;
 	}
 
 	/// Evicts all active slots and resets scroll direction history.
 	public void clear() {
 		self.windowSets += 1;
 		self.scrollTrack.clear();
-		self.winFirst = 0;
-		self.winEnd = 0;
-		self.scrollDir = 0;
+		self.visibleFirst = 0;
+		self.visibleEnd = 0;
+		self.scrollDirection = 0;
 		self.slotPool.setVisibleWindow(0, 0);
 		self.evictInvisible();
 	}

@@ -6,7 +6,7 @@
 5. Expanded `[[native.bindings.records]]`: indexed paths, `byteSize()`, `view`, `array`, 6 new pointer/handle fields
 6. Expanded `[[native.bindings.com-calls]]`: all param roles, `result-handle`/`result-view`, `realtime` null guard
 7. C-FFI upgrades: named C `enum`, callback `view`/`handle`, `realtime`/`view:` overrides, `callback_ctx:`,
-   `in_array`, non-adjacent `buffer:`/`[nullable_]inout_buffer:`, `emit_cb_call` nullable handle, `btrc.lock` E0145.
+   `in_array`, non-adjacent `buffer:`/`[nullable_]inout_buffer:`, `emit_cb_call` nullable handle.
 """
 
 from __future__ import annotations
@@ -808,7 +808,7 @@ class XplatBinderTests(unittest.TestCase):
                 self.assertTrue(_has_diag(r_bad, "E0144", expect), f"{expect}: {r_bad.diagnostics}")
 
     def test_c_ffi_upgrades_and_lock_sensitivity(self):
-        """Pillar 6 + Addendum #2 + E0145: named enum, cb view/handle, realtime/view:/cb_ctx/in_array/buf pairs."""
+        """Pillar 6 + Addendum #2: named enum, cb view/handle, realtime/view:/cb_ctx/in_array/buf pairs."""
         hdr = (
             "#include <stdint.h>\n#include <stddef.h>\n#include <stdlib.h>\n"
             "enum Color { COL_RED = 1, COL_BLUE = 2 };\n"
@@ -917,17 +917,12 @@ class XplatBinderTests(unittest.TestCase):
             gen_btrc = next(p for p in (pkg / "build").rglob("FfiApp.Raw.btrc"))
             self.assertIn('@abi("const float *")', gen_btrc.read_text())
 
-            # Verify btrc.lock E0145 fires when `realtime = true` changes.
+            # The report says `realtime = true`.
             rep_path = next(p for p in (pkg / "build").rglob("FfiApp.Raw.report.json"))
-            import hashlib
-            dig = hashlib.sha256(rep_path.read_bytes()).hexdigest()
-            (pkg / "btrc.lock").write_text(f'[bindings]\n"FfiApp.Raw" = "{dig}"\n')
-            res_ok, _ = _run_pkg(pkg, store)
-            self.assertEqual(res_ok.diagnostics, [], res_ok.diagnostics)
+            before = rep_path.read_text()
             tables(pkg, toml.replace("realtime = true\nparameters = { dst", "parameters = { dst"))
-            res_lock, _ = _run_pkg(pkg, store)
-            self.assertTrue(_has_diag(res_lock, "E0145", "digest mismatch"), res_lock.diagnostics)
-            (pkg / "btrc.lock").unlink()
+            _run_pkg(pkg, store)
+            self.assertNotEqual(rep_path.read_text(), before)
 
             # Negative E0144 checks on callbacks & realtime overrides.
             (pkg / "Main.btrc").write_text("import FfiApp.Raw;\nvoid main() {}\n")

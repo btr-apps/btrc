@@ -269,6 +269,92 @@ void main() {
            "moved 0 10", "zoom 2, by 10: true, at 5", "moved 0 290", "zoom 2, by 1000: true, at 150",
            "zoom 0.5, by 10: false, at 0", "zoom 0.5, by 1000: false, at 0"])
 
+    def test_a_row_that_shows_the_rows_again_ends_with_the_newer_text(self):
+        """The older call writes last, also when the slot has another item by then. After an error the row is hidden."""
+        self.assertEqual(self.lines("""import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.ControlCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.ElementPool;
+import Library.UI.Tree.Session;
+import Library.UI.View.View;
+import Library.UI.Virtual.Viewport;
+import Library.UI.Virtual.ViewportMode;
+import Library.UI.Virtual.VirtualIndex;
+
+/// Writes the two texts of a row. In between, for one item, it shows the rows again at another place, and may fail after that.
+class Rows {
+	public string name = "a";
+	public i64 again = -1;
+	public f64 to = 0.0;
+	public bool fails = false;
+	public Function<void()> show = () => {};
+	public Rows() {}
+	public void write(ControlHost host, PoolSlot slot, i64 item) {
+		string name = self.name;
+		host.tree.setText(slot.partHandle(0), f"{name}{item}");
+		if (item == self.again) {
+			self.again = -1;
+			self.name = "b";
+			Function<void()> now = self.show;
+			now();
+			if (self.fails) {
+				self.fails = false;
+				host.tree.setText(slot.partHandle(1), f"{name}{item}");
+				throw StateError("failed");
+			}
+		}
+		host.tree.setText(slot.partHandle(1), f"{name}{item}");
+	}
+}
+
+string seen(ControlHost host, ElementPool pool, i64 count) {
+	StringBuilder text = StringBuilder();
+	for (i64 i = 0; i < count; i += 1) {
+		PoolSlot? slot = pool.slotForItem(i);
+		if (slot != null) {
+			string shown = host.tree.isVisible(slot.rootHandle) ? "" : "hidden:";
+			text.append(f"{shown}{i}={host.tree.textOf(slot.partHandle(0))}/{host.tree.textOf(slot.partHandle(1))} ");
+		}
+	}
+	return text.toString();
+}
+
+void main() {
+	UiSession session = UiSession.headless(200, 100, 120.0);
+	try {
+		ControlHost host = session.host;
+		for (i64 way = 0; way < 4; way += 1) {
+			Handle<View> view = host.createNode(ControlKind.Viewport, f"view{way}");
+			ElementPool pool = ElementPool();
+			pool.registerTemplate(1, ControlKind.Grid, f"row{way}", (h, slot) => {
+				slot.addPart(h, ControlKind.Label, "a");
+				slot.addPart(h, ControlKind.Label, "b");
+			}, (h, slot) => {});
+			Viewport port = Viewport(ViewportMode.ScrollY, VirtualIndex.uniform(20, 50.0), pool, 1, 200.0, 100.0, 0);
+			Rows rows = Rows();
+			Function<void()> all = () => { port.syncVisible(host, view, 20, (h, slot, item, _at) => { rows.write(h, slot, item); }); };
+			rows.show = () => { port.scrollTo(0.0, rows.to); all(); };
+			rows.again = 1;
+			// The rows stay, or go on by one, so that the slot gets another item, or go far away.
+			rows.to = way == 1 ? 50.0 : way == 2 ? 500.0 : 0.0;
+			rows.fails = way == 3;
+			try { all(); } catch (StateError error) { Console.print(error.message()); }
+			Console.print(f"{way}: {seen(host, pool, 20)}");
+			if (way == 3) {
+				all();
+				Console.print(f"then: {seen(host, pool, 20)}");
+			}
+			rows.show = () => {};
+		}
+	} finally {
+		session.close();
+	}
+}
+""", UI), ["0: 0=b0/b0 1=b1/b1 ", "1: 1=b1/b1 2=b2/b2 ", "2: 10=b10/b10 11=b11/b11 ", "failed", "3: 0=b0/b0 hidden:1=b1/a1 ",
+           "then: 0=b0/b0 1=b1/b1 "])
+
     def test_a_log_follows_its_end_only_while_the_reader_is_there(self):
         self.assertEqual(self.lines(LOG, UI), ["at the end: line 40 to line 49", "scrolled back: line 20 to line 29", "one more line: line 20 to line 29",
            "after the oldest are gone: line 20 to line 29", "after these are gone too: line 47 to line 56",

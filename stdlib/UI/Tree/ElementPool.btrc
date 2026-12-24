@@ -22,9 +22,9 @@ public const u32 ELEMENT_PIN_IME = 4;
 
 /// One pooled subtree instance mounted once under a container and recycled across item indices.
 public class PoolSlot {
-	private u32 tplId;
-	private i64 idx;
-	private Handle<View> root;
+	public const u32 templateId;
+	public const i64 slotIndex;
+	public const Handle<View> rootHandle;
 	private Vector<Handle<View>> parts;
 	i64 place = -1;
 	i64 itemKey = -1;
@@ -35,25 +35,19 @@ public class PoolSlot {
 	u32 pins = 0;
 
 	PoolSlot(u32 templateId, i64 slotIndex, Handle<View> rootHandle) {
-		self.tplId = templateId;
-		self.idx = slotIndex;
-		self.root = rootHandle;
+		self.templateId = templateId;
+		self.slotIndex = slotIndex;
+		self.rootHandle = rootHandle;
 		self.parts = Vector<Handle<View>>();
 	}
 
 	/// Creates the next part, a node under the root. Its tag is the root's with `name` at the end.
 	public Handle<View> addPart(ControlHost host, ControlKind kind, string name) {
-		Handle<View> part = host.createChild(self.root, kind, f"{host.tree.tagOf(self.root)}_{name}");
+		Handle<View> part = host.createChild(self.rootHandle, kind, f"{host.tree.tagOf(self.rootHandle)}_{name}");
 		self.parts.push(part);
 		return part;
 	}
 
-	@inline @realtime public u32 templateId { get => self.tplId; }
-	@inline @realtime @range(min = 0) public i64 slotIndex { get {
-		i64 v = self.idx;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime public Handle<View> rootHandle { get => self.root; }
 	@inline @realtime public i64 boundItemKey { get => self.itemKey; }
 	@inline @realtime public bool inUse { get => self.active; }
 	@inline @realtime public u32 pinMask { get => self.pins; }
@@ -102,9 +96,9 @@ public class ElementPool {
 	/// The slots that `destroyAll` has yet to destroy.
 	Vector<PoolSlot> leaving = Vector<PoolSlot>();
 	i64 nextSlotIdx = 0;
-	i64 mountedCount = 0;
-	i64 recycledCount = 0;
-	i64 refusedEvictions = 0;
+	public i64 totalMountedCount { get; private set; } = 0;
+	public i64 totalRecycledCount { get; private set; } = 0;
+	public i64 evictionRefusedCount { get; private set; } = 0;
 	i64 windows = 0;
 
 	public ElementPool() {
@@ -114,24 +108,9 @@ public class ElementPool {
 		self.allSlots = Vector<PoolSlot>();
 	}
 
-	@inline @realtime @range(min = 0) public i64 totalMountedCount { get {
-		i64 v = self.mountedCount;
-		return v >= 0 ? v : 0;
-	} }
-
-	@inline @realtime @range(min = 0) public i64 totalRecycledCount { get {
-		i64 v = self.recycledCount;
-		return v >= 0 ? v : 0;
-	} }
-
 	@inline @realtime @range(min = 0) public i64 activeSlotCount { get => self.slotOfItem.length; }
 
 	@inline @realtime @range(min = 0) public i64 totalSlotCount { get => self.allSlots.length; }
-
-	@inline @realtime @range(min = 0) public i64 evictionRefusedCount { get {
-		i64 v = self.refusedEvictions;
-		return v >= 0 ? v : 0;
-	} }
 
 	/// Total idle slots waiting across all template free lists.
 	@range(min = 0) public i64 freeSlotCount { get {
@@ -200,7 +179,7 @@ public class ElementPool {
 			self.allSlots.push(made);
 			free.push(made);
 		});
-		self.mountedCount += 1;
+		self.totalMountedCount += 1;
 	}
 
 	private Vector<PoolSlot> freeListOf(u32 templateId) {
@@ -266,7 +245,7 @@ public class ElementPool {
 		PoolSlot slot = free[free.length - 1];
 		self.slotOfItem[itemKey] = slot.place;
 		free.pop();
-		self.recycledCount += slot.used ? 1 : 0;
+		self.totalRecycledCount += slot.used ? 1 : 0;
 		slot.used = true;
 		slot.itemKey = itemKey;
 		slot.active = true;
@@ -323,7 +302,7 @@ public class ElementPool {
 			return false;
 		}
 		if (slot.isPinned) {
-			self.refusedEvictions += 1;
+			self.evictionRefusedCount += 1;
 			return false;
 		}
 		self.slotOfItem.remove(itemKey);
