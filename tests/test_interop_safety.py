@@ -633,8 +633,6 @@ class Constants(Interop):
 
 
 class Output(Interop):
-    # Today the error text comes first: standard output waits in a buffer until the program ends.
-    @unittest.expectedFailure
     def test_an_error_text_comes_after_what_was_printed_before(self):
         result = self.package('symbols = ["one"]\n', ONE, IN_ORDER)
         self.assertEqual([], result.diagnostics)
@@ -670,8 +668,6 @@ class OnWindows(Interop):
         ran = subprocess.run(["wine", self.program, *given], capture_output=True, env=self.wine, timeout=300)
         self.assertEqual([f"{len(text.encode())} {text}" for text in given], ran.stdout.decode().splitlines()[4:])
 
-    # Today each line ends with \r\n, and the error text comes first.
-    @unittest.expectedFailure
     def test_a_pipe_and_a_file_get_the_bytes_in_order(self):
         program = Path(self.program)
         piped = subprocess.run(["wine", program], capture_output=True, env=self.wine, timeout=300)
