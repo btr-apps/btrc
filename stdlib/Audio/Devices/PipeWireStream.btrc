@@ -8,6 +8,7 @@ import Library.Audio.Devices.CallbackGate;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.LinuxAudioClock;
 import Library.Audio.Devices.PipeWireGraph;
+import Library.Audio.Devices.StreamProgress;
 import Library.Audio.Devices.Linux.RawPipeWire;
 import Library.Core.Atomic;
 import Library.Core.Data.JSON;
@@ -97,7 +98,9 @@ class PipeWireCycle {
 	LinuxAudioClock clock = LinuxAudioClock();
 	i64 seenStarts = 0;
 	i64 lastTicks = 0;
-	bool wasLate = false;
+	GapFinder gaps = GapFinder();
+	/// When this cycle's call began.
+	i64 woke = 0;
 
 	PipeWireCycle(i64 inputChannels, i64 outputChannels, f64 sampleRate) {
 		self.inputChannels = inputChannels;
@@ -109,6 +112,7 @@ class PipeWireCycle {
 
 	/// Reads when this cycle began, and starts to wait anew when the graph has changed its rate.
 	@realtime @noThrow private void readTime(PipeWireClock clock, PwStream stream) {
+		self.woke = self.clock.nanoseconds();
 		clock.read(stream);
 		i64 rate = i64(clock.ticksPerSecond);
 		if (rate != self.graphRate.get(MemoryOrder.Relaxed)) {
@@ -136,17 +140,15 @@ class PipeWireCycle {
 		if (starts != self.seenStarts) {
 			self.seenStarts = starts;
 			self.lastTicks = 0;
-			self.wasLate = false;
+			self.gaps.restart();
 		}
 		f64 cycle = f64(frames) / self.sampleRate;
 		i64 ticks = i64(clock.time.ticks());
-		bool isLate = self.clock.nanoseconds() > clock.time.now() + i64(cycle * 1000000000.0);
 		bool hasJumped = self.lastTicks > 0 && f64(ticks - self.lastTicks) > 1.5 * cycle * clock.ticksPerSecond;
-		if (isLate || hasJumped && !self.wasLate) {
+		if (self.gaps.startsGap(clock.time.now(), i64(cycle * 1000000000.0), self.woke, self.clock.nanoseconds(), hasJumped)) {
 			callback.progress.miss();
 		}
 		self.lastTicks = ticks;
-		self.wasLate = isLate;
 	}
 
 	/// Calls the callback for `frames` frames, or fills them with silence without one.

@@ -7,6 +7,7 @@ From the repository root:
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -467,6 +468,38 @@ void main() {
             self.assertLess(float(noise), -95.0)
             self.assertAlmostEqual(float(loudest), 0.5, delta=0.01)
         self.assertEqual(lines[4], "16 18")
+
+
+class GapTests(unittest.TestCase):
+    # Counts every block that a late one delays, and so up to four gaps where the speaker had one.
+    @unittest.expectedFailure
+    def test_blocks_that_a_late_one_delays_belong_to_its_gap(self):
+        # When each cycle of 5333 us was due, when its callback began and ended, and how many cycles the clock left out:
+        # as measured with PipeWire, whose driver either leaves out what it missed or runs it late.
+        cycles = {
+            "left out": [(37, 61, 0), (45, 20889, 0), (4914, 4935, 2), (24, 42, 0)],
+            "run late": [(77, 104, 0), (839, 21536, 0), (16268, 16289, 0), (10978, 10992, 0), (5679, 5694, 0), (380, 395, 0)],
+            "each slow": [(37, 61, 0), (41, 7020, 0), (1690, 8700, 0), (3370, 10300, 0), (4970, 4990, 0)],
+            "woken late": [(37, 61, 0), (9100, 9120, 0), (3800, 3820, 0), (30, 50, 0)],
+            "two apart": [(45, 20889, 0), (4914, 4935, 2), (24, 42, 0), (40, 20534, 0), (4806, 4826, 2)],
+        }
+        calls = []
+        for name, times in cycles.items():
+            calls.append(f'	begin = 0;\n	count = 0;\n	gaps.restart();')
+            for woke, ended, skipped in times:
+                calls.append(f"	begin += {5333 * (skipped + 1)};\n	count += gaps.startsGap(begin * 1000, 5333000, (begin + {woke}) * 1000, "
+                             f"(begin + {ended}) * 1000, {str(skipped > 0).lower()}) ? 1 : 0;")
+            calls.append(f'	Console.print(f"{name}: {{count}}");')
+        with tempfile.TemporaryDirectory() as raw, mock.patch.dict(os.environ, native_sdks.host_audio(self, Path(raw))):
+            # The class belongs to the package, so the program is a copy of it with a `main`.
+            pkg = Path(raw) / "Audio" / "Devices"
+            shutil.copytree(ROOT / "stdlib" / "Audio", pkg.parent)
+            (pkg / "Main.btrc").write_text("import Library.Audio.Devices.StreamProgress;\n\nvoid main() {\n	GapFinder gaps = GapFinder();\n"
+                                           "	i64 begin = 0;\n	i64 count = 0;\n" + "\n".join(calls) + "\n}\n")
+            res = build(pkg, Path(raw) / "store", jobs=2)
+            self.assertEqual(res.diagnostics, [], res.diagnostics)
+            shown = subprocess.run([res.executable], capture_output=True, text=True, timeout=60, check=True).stdout
+        self.assertEqual(shown.splitlines(), ["left out: 1", "run late: 1", "each slow: 3", "woken late: 1", "two apart: 2"])
 
 
 if __name__ == "__main__":

@@ -43,6 +43,27 @@ class DeviceTime {
 	}
 }
 
+/// Finds the gaps of a device that runs in cycles and doesn't count them itself. It belongs to the audio thread.
+class GapFinder {
+	bool wasLate = false;
+
+	GapFinder() {}
+
+	/// Forgets the cycles before.
+	@inline @realtime void restart() {
+		self.wasLate = false;
+	}
+
+	/// Whether a gap begins with a cycle of `length` nanoseconds that was due from `begin` on, whose callback ran from
+	/// `woke` to `ended`. `skipped` says that the device's clock left out cycles just before it.
+	@realtime @noThrow bool startsGap(i64 begin, i64 length, i64 woke, i64 ended, bool skipped) {
+		bool isLate = ended > begin + length;
+		bool starts = isLate || skipped && !self.wasLate;
+		self.wasLate = isLate;
+		return starts;
+	}
+}
+
 /// Counts and time of one stream. Its audio thread writes them, any thread reads them.
 public class StreamProgress {
 	private Atomic<i64> blocks = Atomic<i64>(0);
