@@ -712,7 +712,7 @@ import Library.System.File;
 import Library.System.Path;
 import Library.Testing.Expect;
 import Library.Testing.TestRunner;
-import Library.Testing.UI.UiDriver;
+import Library.Testing.UI.DriverTools;
 
 void main() {
 	// Drive-relative and colon-segment traversal rejections

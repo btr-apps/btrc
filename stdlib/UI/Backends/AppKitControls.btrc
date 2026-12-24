@@ -119,8 +119,8 @@ NSColor? rgbaToNsColor(u32 rgba) {
 	return NSColor_colorWithSRGBRed_green_blue_alpha(f64(rgbaR(rgba)) / RGBA_CHANNEL_MAX, f64(rgbaG(rgba)) / RGBA_CHANNEL_MAX, f64(rgbaB(rgba)) / RGBA_CHANNEL_MAX, f64(rgbaA(rgba)) / RGBA_CHANNEL_MAX);
 }
 
-/// Converts packed `0xRRGGBBAA` to an sRGB `CGColor` (unified on `NSView` for `CALayer` dispatch).
-NSView? rgbaToCgColor(u32 rgba) {
+/// Converts packed `0xRRGGBBAA` to an sRGB `CGColor`.
+CGColor? rgbaToCgColor(u32 rgba) {
 	return CGColorCreateSRGB(f64(rgbaR(rgba)) / RGBA_CHANNEL_MAX, f64(rgbaG(rgba)) / RGBA_CHANNEL_MAX, f64(rgbaB(rgba)) / RGBA_CHANNEL_MAX, f64(rgbaA(rgba)) / RGBA_CHANNEL_MAX);
 }
 
@@ -166,14 +166,12 @@ struct ActionTargetSlot {
 /// Per-handle table of `@closes UiActionTarget` delegates with deterministic teardown.
 class ActionTargetTable {
 	Map<Handle<View>, ActionTargetSlot> slots;
-	ObjcSel actionSel;
+	ObjcSel actionSelector;
 
 	ActionTargetTable() {
 		self.slots = Map<Handle<View>, ActionTargetSlot>();
-		self.actionSel = sel_registerName("onUiAction:");
+		self.actionSelector = sel_registerName("onUiAction:");
 	}
-
-	@inline @realtime ObjcSel actionSelector { get => self.actionSel; }
 
 	NSView? attach(Handle<View> handle, @closes UiActionTarget target) {
 		NSView? bridged = null;
@@ -471,33 +469,18 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 	}
 	if ((dirtyMask & (PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR)) != 0) {
 		u32? bg = tree.backgroundOf(handle);
-		u32? bdr = tree.borderColorOf(handle);
-		if (bg != null || bdr != null) {
+		u32? border = tree.borderColorOf(handle);
+		if (bg != null || border != null) {
 			NSView_setWantsLayer(v, true);
-			NSView? layer = NSView_layer(v);
+			CALayer? layer = NSView_layer(v);
 			if (layer != null) {
-				NSArray? layerArr = NSArray_arrayWithObject(layer);
-				if (layerArr != null) {
-					NSView? radNum = NSNumber_numberWithDouble(tree.cornerRadiusOf(handle));
-					if (radNum != null) {
-						NSArray_setValue_forKey(layerArr, radNum, makeAppKitString("cornerRadius"));
-					}
-					if (bg != null) {
-						NSView? cgBg = rgbaToCgColor(bg);
-						if (cgBg != null) {
-							NSArray_setValue_forKey(layerArr, cgBg, makeAppKitString("backgroundColor"));
-						}
-					}
-					if (bdr != null) {
-						NSView? cgBdr = rgbaToCgColor(bdr);
-						if (cgBdr != null) {
-							NSArray_setValue_forKey(layerArr, cgBdr, makeAppKitString("borderColor"));
-						}
-						NSView? bwNum = NSNumber_numberWithDouble(tree.borderWidthOf(handle));
-						if (bwNum != null) {
-							NSArray_setValue_forKey(layerArr, bwNum, makeAppKitString("borderWidth"));
-						}
-					}
+				CALayer_setCornerRadius(layer, tree.cornerRadiusOf(handle));
+				if (bg != null) {
+					CALayer_setBackgroundColor(layer, rgbaToCgColor(bg));
+				}
+				if (border != null) {
+					CALayer_setBorderColor(layer, rgbaToCgColor(border));
+					CALayer_setBorderWidth(layer, tree.borderWidthOf(handle));
 				}
 			}
 		}

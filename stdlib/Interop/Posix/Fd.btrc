@@ -25,7 +25,7 @@ public class FileDescriptor {
 		self.closed = Atomic<i32>(0);
 	}
 
-	@noThrow private void closeInternal() {
+	@noThrow @send private void closeInternal() {
 		if (self.closed.trySet(0, 1, MemoryOrder.AcquireRelease)) {
 			close(self.fd);
 		}
@@ -110,15 +110,15 @@ public class FileDescriptor {
 	@inline public bool isTerminal { get => isatty(self.raw()) != 0; }
 
 	/// Closes the underlying descriptor. Safe to call more than once.
-	@closes @noThrow public void close() {
+	@closes @noThrow @send public void close() {
 		self.closeInternal();
 	}
 }
 
 /// Pair of owned read/write pipe descriptors.
 public class PipePair {
-	public FileDescriptor reader;
-	public FileDescriptor writer;
+	public const FileDescriptor reader;
+	public const FileDescriptor writer;
 
 	public PipePair(@closes FileDescriptor reader, @closes FileDescriptor writer) {
 		self.reader = reader;
@@ -154,7 +154,7 @@ public class PipePair {
 	}
 
 	/// Closes both ends of the pipe.
-	@closes @noThrow public void close() {
+	@closes @noThrow @send public void close() {
 		self.reader.close();
 		self.writer.close();
 	}

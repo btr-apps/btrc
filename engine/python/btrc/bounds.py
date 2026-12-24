@@ -40,11 +40,9 @@ def growth(loc: Local, loop_node: Core, env: Env, checker) -> list[tuple[int, in
             if n.values[place] is loc:
                 return []
             if variable(n.values[place], True) is loc:
-                rhs = unwrap_expr(n.values[value]) if value is not None else n
-                if rhs.feature.bounds not in ("plus", "minus") or variable(unwrap_expr(rhs.values[0])) is not loc:
+                if (by := loop_ends.added(loc, n if value is None else n.values[value], env, checker)) is None:
                     return []
-                low, high = eval_iv(rhs.values[1], env, checker)
-                found.append((low, high) if rhs.feature.bounds == "plus" else (-high, -low))
+                found.append(by)
     return found
 
 

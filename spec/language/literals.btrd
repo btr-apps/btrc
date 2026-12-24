@@ -78,7 +78,8 @@ Declaration mainArgs(Type<i32> result, Type<Vector<string>> type, Name param, @b
 	}
 }
 
-/// A string literal: `"hello"`. It is one object in static storage, so using it allocates nothing.
+/// A string literal: `"hello"`. It is one object in static storage, so using it allocates nothing. A backslash starts
+/// `\n`, `\t`, `\r`, `\0`, `\"`, `\'`, `\\`, `\{`, `\}`, or a character by its number in Unicode: `"\u{1F600}"`.
 @irreducible("text")
 string stringLiteral(String text, @count(text) Number length);
 
