@@ -9,8 +9,8 @@ const i64 LIMITS_BYTES_PER_ITEM = 64;
 /// How many instructions, or as much work of a builtin, run between two looks at the clock and the canceller.
 const i64 LIMITS_CHECK_INTERVAL = 256;
 
-/// How many variables the compiler compares with a name for the work of one instruction.
-const i64 LIMITS_NAMES_PER_ITEM = 16;
+/// How many values, variables or instructions the engine copies or compares in a row for the work of one instruction.
+const i64 LIMITS_VALUES_PER_ITEM = 16;
 
 /// Stops a script from any thread. The call that is running ends with a `ScriptCancelledError`, which the script can't catch.
 public class ScriptCanceller {
@@ -44,6 +44,9 @@ class ScriptUsage {
 	i64 startedNanos = 0;
 	i64 untilCheck = 0;
 
+	/// The line that the script is in, for the errors of the limits.
+	i64 line = 0;
+
 	ScriptUsage(ScriptPermissions permissions) {
 		self.maxInstructions = permissions.maxInstructions;
 		self.maxItems = permissions.maxMemoryItems;
@@ -53,6 +56,7 @@ class ScriptUsage {
 
 	/// Starts the counts of a call that the host makes while no script runs.
 	void begin() {
+		self.line = 0;
 		self.restartWork();
 		Function<i64()>? clock = self.clock;
 		if (clock != null) {
@@ -70,7 +74,7 @@ class ScriptUsage {
 	void work(i64 count) {
 		self.instructions = Math.satAdd(self.instructions, count);
 		if (self.instructions > self.maxInstructions) {
-			throw ScriptBudgetError(f"instruction budget exceeded ({self.maxInstructions})");
+			throw ScriptBudgetError(f"instruction budget exceeded ({self.maxInstructions})", self.line);
 		}
 		self.untilCheck -= count;
 		if (self.untilCheck <= 0) {
@@ -86,21 +90,29 @@ class ScriptUsage {
 		}
 	}
 
+	/// Counts the work of copying or comparing `count` values, variables or instructions in a row. Less than 16 are part of
+	/// the instruction that does it.
+	@inline void workOnValues(i64 count) {
+		if (count >= LIMITS_VALUES_PER_ITEM) {
+			self.work(count / LIMITS_VALUES_PER_ITEM);
+		}
+	}
+
 	private void check() {
 		if (self.canceller.isCancelled) {
-			throw ScriptCancelledError("the script was cancelled");
+			throw ScriptCancelledError("the script was cancelled", self.line);
 		}
 		Function<i64()>? clock = self.clock;
 		Duration? limit = self.maxTime;
 		if (clock != null && limit != null && clock() - self.startedNanos > limit.totalNanos) {
-			throw ScriptBudgetError(f"time limit exceeded ({limit})");
+			throw ScriptBudgetError(f"time limit exceeded ({limit})", self.line);
 		}
 	}
 
 	/// Takes memory items before they are allocated.
 	void take(i64 count) {
 		if (count > self.maxItems - self.items) {
-			throw ScriptBudgetError(f"memory item budget exceeded ({self.maxItems})");
+			throw ScriptBudgetError(f"memory item budget exceeded ({self.maxItems})", self.line);
 		}
 		self.items += count;
 	}

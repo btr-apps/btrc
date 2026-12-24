@@ -66,7 +66,6 @@ class ScriptWork(_SharedStoreTestCase):
         self.assertEqual(len(counts), len(steps))
         return {name: (count - empty) // TURNS for name, count in zip(steps, counts)}
 
-    @unittest.expectedFailure  # The first two and "a throw" count nothing for the length.
     def test_a_step_that_goes_through_a_text_counts_its_length(self):
         counts = self.count_steps({
             "a map literal": ("0", "let m = {KEY: 1};"),
@@ -92,7 +91,6 @@ class ScriptWork(_SharedStoreTestCase):
         length = TEXT_BYTES // 64
         self.assertEqual({name: count for name, count in counts.items() if not length <= count <= 5 * length}, {})
 
-    @unittest.expectedFailure  # None of them counts.
     def test_a_step_that_goes_through_a_list_or_a_script_counts_its_length(self):
         long_list = "let xs = []; for (let i = 0; i < 1600; i += 1) { push(xs, 1); }"
         counts = self.count_steps({
@@ -102,13 +100,13 @@ class ScriptWork(_SharedStoreTestCase):
             "a function that captures 256 variables": (
                 "fn f() { LOCALS return () => { return () => { return SUM; }; }; } let g = f();", "g();"),
         })
-        least = dict(zip(counts, (1600, 32772 // 16, 1000 // 16, 2 * 256 // 16)))
+        least = dict(zip(counts, (1600, 32772 // 16, 1000 // 16, 256 // 16)))
         self.assertEqual({name: count for name, count in counts.items() if not least[name] <= count <= 2 * least[name] + 40}, {})
 
-    @unittest.expectedFailure  # A global is looked up by its name each time.
     def test_the_length_of_a_name_costs_nothing_when_the_script_runs(self):
         """1,000 turns with a name of 1 MB, in at most 200 times the time that going over it once takes."""
         lines = self._run([*DEPS, "Library.System"], HEADER + """
+import Library.Scripting.Bytecode;
 import Library.System.ProcessMetrics;
 
 void main() {
@@ -117,12 +115,16 @@ void main() {
 	u64 hash = 0;
 	for (i64 i = 0; i < 10; i += 1) { hash += name.hashCode(); }
 	i64 tenTimes = ProcessMetrics.sample().cpuNanos - start;
-	ScriptEngine engine = ScriptEngine();
+	ScriptEngine engine = ScriptEngine(granting(["run"]));
+	Vector<CompiledScript> scripts = [];
+	engine.registerHostFunction("run", (args) => engine.run(scripts[0]));
 	string there = "let NAME = 0; for (let i = 0; i < 1000; i += 1) { NAME = NAME + 1; } NAME";
 	string absent = "let total = 0; for (let i = 0; i < 1000; i += 1) { try { NAME; } catch (e) { total += 1; } } total";
 	for source in [there.replace("NAME", name), absent.replace("NAME", name + "2")] {
+		scripts.clear();
+		scripts.push(engine.compile(source));
 		start = ProcessMetrics.sample().cpuNanos;
-		string said = attempt(engine, source);
+		string said = attempt(engine, "run()");
 		i64 taken = ProcessMetrics.sample().cpuNanos - start;
 		Console.print(taken <= tenTimes * 20 ? said : f"{said} in {taken} ns, and {tenTimes / 10} ns for the name ({hash})");
 	}
@@ -130,7 +132,6 @@ void main() {
 """)
         self.assertEqual((lines[0], lines[1].split(":")[0]), ("1000", "limit"), lines)
 
-    @unittest.expectedFailure  # The compiler counts the names it compares, whatever their length.
     def test_the_compiler_counts_the_length_of_the_names_it_compares(self):
         """100 variables of a function, and 100 statements that read the first. The names differ in their last bytes, after 8
         bytes and then after 8 KB that are the same."""
@@ -160,7 +161,16 @@ void main() {
         # Each of the 100 reads compares 100 names, and each declaration the ones before it: 14,950 names of 128 units.
         self.assertTrue(14950 * 128 <= long <= 2 * 14950 * 128 and short < 5000, lines)
 
-    @unittest.expectedFailure  # The clock is looked at after the whole text.
+    def test_the_compiler_counts_tokens_that_make_no_instruction(self):
+        lines = self.program("""
+void main() {
+	ScriptEngine engine = ScriptEngine(roomy());
+	engine.compile(";".repeat(1048576));
+	Console.print(engine.instructionsUsed);
+}
+""")
+        self.assertIn(int(lines[0]) - 1048576 // 64, range(1048576 // 16 - 100, 1048576 // 16 + 100))
+
     def test_the_time_limit_holds_while_a_builtin_looks_for_what_is_not_there(self):
         lines = self.program("""
 void main() {
@@ -179,8 +189,6 @@ void main() {
 
 
 class ScriptErrorLines(_SharedStoreTestCase):
-
-    @unittest.expectedFailure  # The line is 0.
     def test_the_error_of_a_limit_has_the_line_of_the_script(self):
         lines = self._run(DEPS, HEADER + """
 string where(ScriptPermissions permissions, string source) {

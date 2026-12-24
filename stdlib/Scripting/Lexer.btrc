@@ -8,6 +8,9 @@ import Library.Scripting.TokenTable;
 /// How many bytes the lexer reads between two counts of its work.
 const i64 LEXER_COUNTED_BYTES = 4096;
 
+/// How many tokens it makes between two counts of them.
+const i64 LEXER_COUNTED_TOKENS = 256;
+
 /// One lexical token with source coordinates.
 struct ScriptToken {
 	string text;
@@ -67,6 +70,7 @@ class ScriptLexer {
 			self.nextCount += LEXER_COUNTED_BYTES;
 			ScriptUsage? usage = self.usage;
 			if (usage != null) {
+				usage.line = self.line;
 				usage.workOnText(LEXER_COUNTED_BYTES);
 			}
 		}
@@ -225,7 +229,11 @@ class ScriptLexer {
 	/// Scans all tokens from `source`, terminating with `ScriptTokenKind.Eof`.
 	Vector<ScriptToken> scanAll() {
 		Vector<ScriptToken> tokens = Vector<ScriptToken>();
+		ScriptUsage? usage = self.usage;
 		while (true) {
+			if (usage != null && tokens.length % LEXER_COUNTED_TOKENS == LEXER_COUNTED_TOKENS - 1) {
+				usage.workOnValues(LEXER_COUNTED_TOKENS);
+			}
 			self.skipTrivia();
 			if (self.atEnd) {
 				tokens.push(ScriptToken(ScriptTokenKind.Eof, "", self.line, self.col));

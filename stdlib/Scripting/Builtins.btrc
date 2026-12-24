@@ -19,7 +19,7 @@ enum ScriptBuiltin : u8 { Len, Type, Str, Int, Float, Abs, Min, Max, Push, Pop, 
 class ScriptBuiltins {
 	ScriptPermissions perms;
 	ScriptUsage usage;
-	Map<string, ScriptBuiltin> named;
+	private Map<string, ScriptBuiltin> named;
 
 	/// The lines that scripts printed, and their memory.
 	Vector<string> output = Vector<string>();
@@ -42,6 +42,11 @@ class ScriptBuiltins {
 		self.printed = ScriptAllocation(self.usage);
 	}
 
+	/// Whether there is a built-in function `name`.
+	bool has(string name) {
+		return self.named.has(name);
+	}
+
 	/// Calls the built-in function `name`, or returns `null` if there is none. What the policy denies, and a limit that is
 	/// reached, are errors that the script can't catch.
 	ScriptValue? invoke(string name, Vector<ScriptValue> args) {
@@ -50,7 +55,7 @@ class ScriptBuiltins {
 			return null;
 		}
 		if (!self.perms.isBuiltinAllowed(name)) {
-			throw ScriptSandboxError(f"builtin '{name}' is disallowed by sandbox policy");
+			throw ScriptSandboxError(f"builtin '{name}' is disallowed by sandbox policy", self.usage.line);
 		}
 		i64 expected = ScriptBuiltins.arity(builtin);
 		if (expected >= 0 && args.length != expected) {
@@ -126,7 +131,7 @@ class ScriptBuiltins {
 
 	private void requireMutation(string name) {
 		if (!self.perms.allowMutation) {
-			throw ScriptSandboxError(f"{name}() is disallowed in read-only sandbox");
+			throw ScriptSandboxError(f"{name}() is disallowed in read-only sandbox", self.usage.line);
 		}
 	}
 
@@ -149,6 +154,10 @@ class ScriptBuiltins {
 				return i;
 			}
 			compared += 1;
+			if (compared >= BUILTIN_FIND_BYTES) {
+				usage.workOnText(compared);
+				compared = 0;
+			}
 		}
 		usage.workOnText(compared);
 		return -1;

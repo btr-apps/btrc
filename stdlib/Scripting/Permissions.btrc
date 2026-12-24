@@ -9,8 +9,9 @@ const i64 DEFAULT_MAX_MEMORY_ITEMS = 10000;
 /// Sandbox policy governing instruction and time budgets, call depth, memory in use, mutations, builtins, and host functions.
 public class ScriptPermissions {
 	/// How many bytecode instructions one call from the host may run. Long work inside one instruction counts too: each list
-	/// item, and each 64 bytes of text, that a builtin or an operator goes through is like an instruction. Compiling a script
-	/// may take as much again: each 64 bytes of its source and each instruction made of them count as one.
+	/// item, and each 64 bytes of text, that a builtin or an operator goes through is like an instruction, and so are 16
+	/// values, variables or instructions that are only copied. Compiling a script may take as much again: each 64 bytes of its
+	/// source or of names that it compares, 16 tokens, and each instruction made of them count as one.
 	public i64 maxInstructions = DEFAULT_MAX_INSTRUCTIONS;
 	public i64 maxCallDepth = DEFAULT_MAX_CALL_DEPTH;
 

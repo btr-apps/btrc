@@ -63,7 +63,16 @@ class TraverseBudget {
 		}
 	}
 
-	/// Counts one value compared, and its bytes of text.
+	/// Counts one value that is formatted.
+	void format() {
+		self.steps += 1;
+		ScriptAllocation? memory = self.memory;
+		if (memory != null) {
+			memory.usage.work(1);
+		}
+	}
+
+	/// Counts one value compared, and its bytes of text or those of its key.
 	void compare(i64 bytes) {
 		ScriptUsage? usage = self.usage;
 		if (usage != null) {
@@ -472,7 +481,7 @@ public struct ScriptValue implements IFormattable, IHashable {
 
 	/// Formats this value with explicit recursion `depth` cap (`<= 16`) and node/byte `budget`.
 	string toStringBounded(i64 depth, TraverseBudget budget) {
-		budget.steps += 1;
+		budget.format();
 		switch (self.payload) {
 			case ScriptData.Null:
 				budget.accountBytes(4);
@@ -769,6 +778,7 @@ public struct ScriptValue implements IFormattable, IHashable {
 							active.steps = 1;
 						}
 						for k, v in entries {
+							active.compare(k.length);
 							ScriptValue? v2 = entries2[k];
 							if (v2 == null || !v.equalsBounded(v2, depth + 1, active)) {
 								return false;
