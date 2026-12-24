@@ -14,11 +14,10 @@ import Library.UI.View.View;
 
 /// How a picker shows its options.
 public enum PickerStyle : u8 {
-	/// The chosen option, and the others in a menu.
-	Menu = 0,
-	/// All options beside each other, for two to five short ones.
-	Segments = 1
-}
+/// The chosen option, and the others in a menu.
+Menu = 0,
+/// All options beside each other, for two to five short ones.
+Segments = 1 }
 
 /// Builds views. What may change is given as a function, which runs again when a state that it read has changed.
 ///
