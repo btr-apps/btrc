@@ -361,8 +361,7 @@ def classify_left_out(cls, fn: RawFunc, p: RawParam, ref: RawTypeRef, pname: str
                       idx: int) -> BoundParam:
     """Classifies a pointer that the btrc function doesn't have and that C gets as null, whatever it points to."""
     name, takes_fn = p.name or pname, br.is_callback_ref(ref, cls.unit)
-    union = br.is_ptr_union_val(ref.base, ref.c_tag, cls.unit)
-    if fn.kind not in ("c_fn", "objc_msg") or not (ref.pointers or takes_fn or union or ref.array_len is not None):
+    if fn.kind not in ("c_fn", "objc_msg") or not (ref.pointers or takes_fn or ref.array_len is not None):
         raise cls._err(f"only a pointer of a C function can be left out, not '{name}' of '{sym_key}'")
     if idx in fn.never_null or ref.nullable is False or (
             ref.nullable is None and (ref.in_nonnull_region or ref.sal_dir)):
@@ -370,10 +369,9 @@ def classify_left_out(cls, fn: RawFunc, p: RawParam, ref: RawTypeRef, pname: str
     c_type = cls.surf.part("cb", "cVoidPtr")
     if p.type.fn_ptr is not None and fn.kind == "c_fn":
         c_type = " ".join(t for t in p.type.raw.split() if t != p.type.fn_ptr.name)
-    elif takes_fn or union:
+    elif takes_fn:
         c_type = cls._c_abi(p.type)
-    return BoundParam(pname, "left_out", "", cls._mp("rawPtr"), c_type, p.type.raw, "manifest",
-                      check="in_union" if union else "", orig_idx=idx)
+    return BoundParam(pname, "left_out", "", cls._mp("rawPtr"), c_type, p.type.raw, "manifest", orig_idx=idx)
 
 
 def classify_memory_result(cls, ov_res: str, rref: RawTypeRef, sym_key: str) -> tuple[str, str, str, str, str]:

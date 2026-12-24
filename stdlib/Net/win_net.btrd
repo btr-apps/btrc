@@ -1,16 +1,9 @@
 //! Package-local Windows Winsock2 & WinCrypt convention extending `windows`.
 //!
-//! Disables `IPV6STRICT` macro poisoning in MinGW-w64 `winsock2.h`, maps Winsock `char *` byte buffers
-//! to `MemoryRange<u8>`, and maps `u_long`/`u_short`/`HCRYPTPROV_LEGACY`.
+//! Maps Winsock `char *` byte buffers to `MemoryRange<u8>`, and maps `u_long`/`u_short`/`HCRYPTPROV_LEGACY`.
 
 @extends(windows) @reader(c)
 convention win_net;
-
-@syntax("IPV6STRICT", "MIDL_PASS", "__midl")
-syntax pp_false;
-
-@syntax("PASCAL", "__MINGW_EXTENSION")
-syntax bare_ignored;
 
 @map(foreign = "char", to = "u8")
 typeMap w_char_u8;
