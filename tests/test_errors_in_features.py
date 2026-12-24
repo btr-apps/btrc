@@ -73,7 +73,6 @@ class InFeatures(Case):
         self.message = "hash"
         self.reaches("goesOn<Bad>(Bad())")
 
-    @unittest.expectedFailure  # the program is built, and the function throws
     def test_a_hash_in_a_function_that_must_not_throw(self):
         workspace = self.workspace("Gallery")
         workspace.write("package.btrd", "@native package Gallery;\n\ndependency Library.Core;\n")
