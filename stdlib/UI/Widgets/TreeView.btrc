@@ -99,7 +99,7 @@ public class TreeView<T> implements IUiWidget, IVirtualView {
 			h.tree.setGridPlacement(disc, 0, 0, 1, 1);
 			h.tree.setGridPlacement(lbl, 1, 0, 1, 1);
 			h.tree.setGridPlacement(badge, 2, 0, 1, 1);
-			h.tree.setFontSize(badge, f64(typeScaleSize(TypeScale.Caption)));
+			h.tree.setFontSize(badge, f64(typeScaleSize(Font.Caption)));
 			h.onClick(disc, (u64 _clicked) => {
 				ControlHost? live = @weak(host);
 				TreeView<T>? tree = @weak(self);

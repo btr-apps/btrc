@@ -311,7 +311,6 @@ def read_java_files(conv: Convention, paths: list[Path]) -> RawUnit:
     jar_exts, cls_exts = conv.syntax_set("java_jar_ext"), tuple(conv.syntax_set("java_class_ext"))
     for p in paths:
         real = p.resolve()
-        unit.files_read.append(real)
         if real.suffix in jar_exts:
             with zipfile.ZipFile(real, "r") as zf:
                 for entry in sorted(zf.namelist()):

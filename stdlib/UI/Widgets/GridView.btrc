@@ -53,7 +53,7 @@ public class GridView<T> implements IUiWidget, IVirtualView {
 			u64 img = slot.addPart(h, ControlKind.Image, "img");
 			u64 cap = slot.addPart(h, ControlKind.Label, "cap");
 			h.tree.setPreferredSize(card, cw, ch);
-			h.tree.setCornerRadius(card, f64(radiusPx(RadiusToken.Md)));
+			h.tree.setCornerRadius(card, f64(radiusPx(Corner.Medium)));
 			Vector<GridTrack> cTracks = Vector<GridTrack>(1);
 			cTracks.push(GridTrack.fr(1.0));
 			Vector<GridTrack> rTracks = Vector<GridTrack>(2);
@@ -63,7 +63,7 @@ public class GridView<T> implements IUiWidget, IVirtualView {
 			h.tree.setGridTrackRows(card, rTracks, 4.0);
 			h.tree.setGridPlacement(img, 0, 0, 1, 1);
 			h.tree.setGridPlacement(cap, 0, 1, 1, 1);
-			h.tree.setFontSize(cap, f64(typeScaleSize(TypeScale.Caption)));
+			h.tree.setFontSize(cap, f64(typeScaleSize(Font.Caption)));
 		}, (ControlHost h, PoolSlot slot) => {
 			u64 img = slot.partHandle(0);
 			if (h.tree.isValid(img)) {

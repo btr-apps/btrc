@@ -87,8 +87,8 @@ public class LogView implements IUiWidget, IVirtualView {
 			h.tree.setGridTrackRows(row, rows, 0.0);
 			h.tree.setGridPlacement(lvl, 0, 0, 1, 1);
 			h.tree.setGridPlacement(msg, 1, 0, 1, 1);
-			h.tree.setFontSize(lvl, f64(typeScaleSize(TypeScale.Caption)));
-			h.tree.setFontSize(msg, f64(typeScaleSize(TypeScale.Caption)));
+			h.tree.setFontSize(lvl, f64(typeScaleSize(Font.Caption)));
+			h.tree.setFontSize(msg, f64(typeScaleSize(Font.Caption)));
 		}, (ControlHost h, PoolSlot slot) => {
 			u64 lv = slot.partHandle(0);
 			if (h.tree.isValid(lv)) {
@@ -122,7 +122,7 @@ public class LogView implements IUiWidget, IVirtualView {
 		host.tree.setTitle(self.followSwH, "Follow");
 		self.countLblH = host.createChild(bar, ControlKind.Label, scopedTag(self.prefix, "count"));
 		host.tree.setText(self.countLblH, "0");
-		host.tree.setFontSize(self.countLblH, f64(typeScaleSize(TypeScale.Caption)));
+		host.tree.setFontSize(self.countLblH, f64(typeScaleSize(Font.Caption)));
 
 		self.vpH = host.createChild(root, ControlKind.Viewport, scopedTag(self.prefix, "vp"));
 		host.tree.setViewportMode(self.vpH, ViewportMode.ScrollY);

@@ -248,8 +248,8 @@ void main() {
 	}
 
 	// 2. Unified synthetic audit: overlap, clip, zero-area interactive & leaf, tiny hit, ellipsis, TextMeasureCache overflow, WCAG low contrast, excessive chrome, Popover/Dialog overlay exemption
-	u32 darkBg = themeColorRgba(ThemeMode.Dark, ColorToken.Surface);
-	u32 goodFg = themeColorRgba(ThemeMode.Dark, ColorToken.TextPrimary);
+	u32 darkBg = themeColorRgba(ThemeMode.Dark, Ink.Surface);
+	u32 goodFg = themeColorRgba(ThemeMode.Dark, Ink.TextPrimary);
 	u32 badLowContrastFg = packRgba(42, 44, 50, 255);
 	Vector<UiInspectNode> defective = [
 		UiInspectNode(1, null, "win", ControlKind.Window, "window", "App", "", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 200.0), 8, 13.0, goodFg, darkBg, 0),
@@ -460,12 +460,12 @@ void main() {
 				Expect.contains(tree.textOf(hud.meanLabelHandle), "144.0Hz");
 				hud.setThemeMode(ses.host, ThemeMode.Light);
 				Expect.equal(hud.themeMode, ThemeMode.Light);
-				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Light, ColorToken.Success));
-				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Light, ColorToken.Success));
+				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Light, Ink.Success));
+				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Light, Ink.Success));
 				hud.update(ses.host, TelemetryStats(1, 1, 144.0, 6944444, 2, 100000, 100000, 100000, 100000, 100000, 3, 3), null);
 				hud.setThemeMode(ses.host, ThemeMode.Dark);
-				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Dark, ColorToken.Danger));
-				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Dark, ColorToken.Warning));
+				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Dark, Ink.Danger));
+				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Dark, Ink.Warning));
 
 				GoalsDrawer drawer = GoalsDrawer(ses.host, hudLayer.hudHandle, "goals_a", "Sprint Goals", ThemeMode.Dark);
 				GoalReport gr = Expect.notNull(rep.goalReport);

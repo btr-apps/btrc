@@ -67,9 +67,9 @@ public class FramebufferView implements IUiWidget {
 		host.tree.setZIndex(ovSurf, 10);
 		host.tree.setMaterial(ovSurf, MaterialKind.Hud);
 		host.tree.setPadding(ovSurf, 8.0, 4.0, 8.0, 4.0);
-		host.tree.setCornerRadius(ovSurf, f64(radiusPx(RadiusToken.Sm)));
+		host.tree.setCornerRadius(ovSurf, f64(radiusPx(Corner.Small)));
 		host.tree.setVisible(ovSurf, false);
-		host.tree.setFontSize(ovLbl, f64(typeScaleSize(TypeScale.Caption)));
+		host.tree.setFontSize(ovLbl, f64(typeScaleSize(Font.Caption)));
 
 		host.appendChild(vp, stage);
 		host.appendChild(stage, canv);

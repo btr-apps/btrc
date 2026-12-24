@@ -674,7 +674,7 @@ import Library.UI.ThemeCatalog;
 void main() {
 	opened((UiSession session, u64 root) => {
 		TelemetryOverlay overlay = TelemetryOverlay(session.host, root, "hud");
-		u32 good = themeColorRgba(ThemeMode.Dark, ColorToken.Success);
+		u32 good = themeColorRgba(ThemeMode.Dark, Ink.Success);
 		Vector<i64> times = [-1, 0, 1000000];
 		for nanos in times {
 			UiTelemetry telemetry = UiTelemetry(120.0);

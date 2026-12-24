@@ -65,7 +65,7 @@ public class CommandPalette implements IUiWidget {
 		host.tree.setVisible(pop, false);
 
 		host.tree.setMaterial(surf, MaterialKind.Popover);
-		host.tree.setCornerRadius(surf, f64(radiusPx(RadiusToken.Lg)));
+		host.tree.setCornerRadius(surf, f64(radiusPx(Corner.Large)));
 		host.tree.setPaddingUniform(surf, f64(spacingPx(SpacingToken.Md)));
 		host.tree.setFlexGrow(surf, 1.0);
 

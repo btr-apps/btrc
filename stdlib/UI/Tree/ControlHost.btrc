@@ -915,15 +915,15 @@ public class ControlHost {
 		ControlKind kind = self.uiTree.kindOf(handle);
 		MaterialKind material = self.uiTree.materialOf(handle);
 		if (kind == ControlKind.Window) {
-			return themeColorRgba(self.activeTheme, ColorToken.Canvas);
+			return themeColorRgba(self.activeTheme, Ink.Canvas);
 		} else if (kind == ControlKind.Button) {
-			return themeColorRgba(self.activeTheme, ColorToken.Accent);
+			return themeColorRgba(self.activeTheme, Ink.Accent);
 		} else if (material != MaterialKind.None && controlIsContainer(kind)) {
 			return materialTintRgba(self.activeTheme, material);
 		} else if (kind == ControlKind.Surface || kind == ControlKind.Canvas || kind == ControlKind.Image || kind == ControlKind.WebView) {
-			return themeColorRgba(self.activeTheme, ColorToken.Surface);
+			return themeColorRgba(self.activeTheme, Ink.Surface);
 		} else if (kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog || kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || kind == ControlKind.Switch) {
-			return themeColorRgba(self.activeTheme, ColorToken.Elevated);
+			return themeColorRgba(self.activeTheme, Ink.Elevated);
 		}
 		return null;
 	}
@@ -936,12 +936,12 @@ public class ControlHost {
 			shown = colorOver(shown, self.paintedBackground(at) || 0);
 			at = self.uiTree.parentOf(at);
 		}
-		return colorOver(shown, themeColorRgba(self.activeTheme, ColorToken.Canvas));
+		return colorOver(shown, themeColorRgba(self.activeTheme, Ink.Canvas));
 	}
 
 	private u32 foregroundShown(u64 handle) {
 		bool button = self.uiTree.kindOf(handle) == ControlKind.Button;
-		return self.uiTree.foregroundOf(handle) || themeColorRgba(self.activeTheme, button ? ColorToken.AccentForeground : ColorToken.TextPrimary);
+		return self.uiTree.foregroundOf(handle) || themeColorRgba(self.activeTheme, button ? Ink.AccentForeground : Ink.TextPrimary);
 	}
 
 	private i64 visibleChildCountOf(u64 handle) {

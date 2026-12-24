@@ -73,7 +73,7 @@ class TestStdlibUi(UiProgram):
     def test_a_catalog_misses_nothing(self):
         """A `switch` that forgets a control, material, color or icon is refused, and so is an icon without a glyph."""
         for module, enum in (("ControlCatalog", "ControlKind"), ("MaterialCatalog", "MaterialKind"),
-                             ("ThemeCatalog", "ColorToken"), ("IconCatalog", "IconKind")):
+                             ("ThemeCatalog", "Ink"), ("IconCatalog", "IconKind")):
             with self.subTest(enum=enum):
                 source = (UI_STDLIB / f"{module}.btrc").read_text()
                 values = re.findall(r"(\w+) = \d+", re.search(rf"enum {enum} : u8 \{{(.*?)\}}", source, re.S)[1])
@@ -96,7 +96,7 @@ class TestStdlibUi(UiProgram):
             self.assertIn("E0103: 'IconNames.IconNames' takes 5 arguments, not 4", joined)
 
     def test_catalogs_theme_wcag_and_hardware_agnosticism(self):
-        """Verifies 20x9 controls, 4x9 services, 7x9 materials + Light/Dark tints, WCAG contrast, RadiusToken, and refresh rate errors."""
+        """Verifies 20x9 controls, 4x9 services, 7x9 materials + Light/Dark tints, WCAG contrast, Corner, and refresh rate errors."""
         lines = self._run_ui_prog("""import Library.UI.Backends.NativeDispatch;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
@@ -108,7 +108,7 @@ void main() {
 	bool rolesOk = controlIsContainer(ControlKind.Grid) && controlIsContainer(ControlKind.Viewport) && !controlIsContainer(ControlKind.Button) && controlIsInteractive(ControlKind.Switch) && controlIsFocusable(ControlKind.TextField) && controlRole(ControlKind.Dialog) == "alertdialog";
 	bool matOk = materialTintRgba(ThemeMode.Light, MaterialKind.Hud) != materialTintRgba(ThemeMode.Dark, MaterialKind.Hud) && rgbaR(materialTintRgba(ThemeMode.Light, MaterialKind.Popover)) > 200 && rgbaR(materialTintRgba(ThemeMode.Dark, MaterialKind.Popover)) < 60 && materialBlurPx(MaterialKind.Sidebar) > 0;
 	bool wcagOk = verifyContrast(ThemeMode.Light) && verifyContrast(ThemeMode.Dark) && verifyContrast(ThemeMode.HighContrast) && themeMinContrast(ThemeMode.HighContrast) >= 7.0;
-	bool tokensOk = spacingPx(SpacingToken.Md) == 12 && radiusPx(RadiusToken.Sm) == 4 && radiusPx(RadiusToken.Full) >= 9999 && contrastRatioRgba(themeColorRgba(ThemeMode.Dark, ColorToken.TextPrimary), themeColorRgba(ThemeMode.Dark, ColorToken.Canvas)) >= 4.5;
+	bool tokensOk = spacingPx(SpacingToken.Md) == 12 && radiusPx(Corner.Small) == 4 && radiusPx(Corner.Full) >= 9999 && contrastRatioRgba(themeColorRgba(ThemeMode.Dark, Ink.TextPrimary), themeColorRgba(ThemeMode.Dark, Ink.Canvas)) >= 4.5;
 	bool rateOk = Math.absFloat(displayRefreshPeriodMs(240.0) - (1000.0 / 240.0)) < 1e-9 && Math.absFloat(displayRefreshPeriodMs(144.0) - (1000.0 / 144.0)) < 1e-9;
 	bool rejZero = false;
 	bool rejNeg = false;
@@ -380,8 +380,8 @@ void main() {
 	MemoryRange<Rect> rectBuf = MemoryRange.allocate<Rect>(1);
 	rectBuf[0] = Rect(1.0, 2.0, 3.0, 4.0);
 	MemoryRange<ThemeColor> tcBuf = MemoryRange.allocate<ThemeColor>(1);
-	tcBuf[0] = themeColor(ThemeMode.Dark, ColorToken.Accent);
-	bool camOk = Math.absFloat(wbx - wax) < 1e-6 && Math.absFloat(wby - way) < 1e-6 && Math.absFloat(cam.zoom - 2.5) < 1e-6 && Math.absFloat(camCopy.x - 109.0) < 1e-6 && rectBuf[0] == Rect(1.0, 2.0, 3.0, 4.0) && f"{rectBuf[0]}".startsWith("Rect(") && tcBuf[0] == themeColor(ThemeMode.Dark, ColorToken.Accent) && f"{tcBuf[0]}".startsWith("ThemeColor(");
+	tcBuf[0] = themeColor(ThemeMode.Dark, Ink.Accent);
+	bool camOk = Math.absFloat(wbx - wax) < 1e-6 && Math.absFloat(wby - way) < 1e-6 && Math.absFloat(cam.zoom - 2.5) < 1e-6 && Math.absFloat(camCopy.x - 109.0) < 1e-6 && rectBuf[0] == Rect(1.0, 2.0, 3.0, 4.0) && f"{rectBuf[0]}".startsWith("Rect(") && tcBuf[0] == themeColor(ThemeMode.Dark, Ink.Accent) && f"{tcBuf[0]}".startsWith("ThemeColor(");
 
 	// Physical-pixel LodRefinery (LodStage.Full + WorkScheduler.close()).
 	i64 physPx = lodTargetPhysicalPixels(160.0, 1.5, 2.0);
@@ -586,7 +586,7 @@ void main() {
 		ses.dispatchEvent(UiSyntheticEvent.SetScale(2.0));
 		RgbaFrame light2x = shot(ses);
 		RgbaFrame blank2x = RgbaFrame.allocate(480, 320, 2.0);
-		blank2x.clearRgba(themeColorRgba(ThemeMode.Light, ColorToken.Canvas));
+		blank2x.clearRgba(themeColorRgba(ThemeMode.Light, Ink.Canvas));
 		bool scaleOk = light2x.width == 480 && light2x.height == 320 && light2x.backingScale == 2.0 && ses.backingScale == 2.0 && light2x.diffPixelCount(blank2x) > 5000;
 
 		Vector<UiInspectNode> nodes = ses.inspectTree();

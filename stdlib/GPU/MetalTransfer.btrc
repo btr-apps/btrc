@@ -1,216 +1,102 @@
-//! MetalTransfer: direct GPU buffer/texture blit copies, direct CPU shared-buffer reads/writes
-//! via `fmemopen` (zero temp `MTLBuffer`, zero extra GPU blits), and canonical depth-stencil readback.
+//! MetalTransfer: copies between Metal's buffers and textures, and reads textures back for the CPU.
 
 import Library.Core.Bytes.CodecOps;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.MetalBlit;
 import Library.GPU.MetalQueue;
+import Library.GPU.MetalResources;
 import Library.GPU.PipelineState;
 import Library.GPU.RawMetal;
 
-const u32 MTL_D24_MAX = 16777215;
-const u32 MTL_D24_MASK = 0xFFFFFF;
-const u32 MTL_STENCIL_SHIFT = 24;
+// Metal's largest row pitch of a copy, in texels.
+const i64 MTL_MAX_COPY_PITCH_TEXELS = 32767;
 
-/// Reads `byteCount` bytes directly from shared `MTLBuffer` at `srcOffset` into `dst[dstOffset..]` (0 GPU blits).
-void readMetalBufferBytes(MtlObject srcBuf, i64 bufByteLength, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
-	if (byteCount == 0) {
-		return;
-	}
-	MemoryRange<u8> dstSlice = dst.slice(dstOffset, byteCount);
-	if (srcOffset == 0) {
-		bcopy(MTLBuffer_contents(srcBuf), dstSlice);
-		return;
-	}
-	MemFile fp = fmemopen(MTLBuffer_contents(srcBuf), bufByteLength, "rb");
-	if (fseeko(fp, srcOffset, i32(SEEK_SET())) != 0) {
-		throw StateError("fseeko failed while reading shared Metal buffer");
-	}
-	if (fread(dstSlice, 1, fp) != 1) {
-		throw StateError("fread failed while reading shared Metal buffer");
-	}
-}
+// Metal copies between buffers only in multiples of this.
+const i64 MTL_BUFFER_COPY_ALIGNMENT = 4;
+const i64 MTL_SCRATCH_WIDTH = 16384;
+const i64 MTL_SCRATCH_ROWS = 64;
 
-/// Writes `src` bytes directly into shared `MTLBuffer` at `dstOffset` (0 temp buffers, 0 GPU blits).
-void writeMetalBufferBytes(MtlObject dstBuf, i64 bufByteLength, i64 dstOffset, MemoryRange<u8> src) {
-	if (src.isEmpty) {
-		return;
-	}
-	if (dstOffset == 0) {
-		memcpy(MTLBuffer_contents(dstBuf), src);
-		return;
-	}
-	MemFile fp = fmemopen(MTLBuffer_contents(dstBuf), bufByteLength, "r+b");
-	if (fseeko(fp, dstOffset, i32(SEEK_SET())) != 0) {
-		throw StateError("fseeko failed while writing shared Metal buffer");
-	}
-	if (fwrite(src, 1, fp) != 1 || fflush(fp) != 0) {
-		throw StateError("fwrite failed while writing shared Metal buffer");
-	}
-}
+/// Copies bytes between buffers, at any offset.
+class MetalByteCopy {
+	MtlObject device;
+	MetalInvocationBridge bridge;
+	// One byte per texel. Metal can copy between a buffer and such a texture from any byte on.
+	MtlObject? scratch = null;
 
-/// Executes buffer-to-buffer copy on GPU blit (aligned distinct buffers) or synchronized direct CPU copy.
-void execMetalCopyBufToBuf(MetalQueueTracker tracker, Map<i64, MetalBufferEntry> buffers, i64 srcId, i64 srcOff, i64 dstId, i64 dstOff, i64 count, MetalCommandBatch batch) {
-	if (count <= 0) {
-		throw InvalidArgumentError("copyBufferToBuffer byteCount must be positive");
+	MetalByteCopy(MtlObject device, MetalInvocationBridge bridge) {
+		self.device = device;
+		self.bridge = bridge;
 	}
-	MetalBufferEntry? src = buffers[srcId];
-	MetalBufferEntry? dst = buffers[dstId];
-	if (src == null || dst == null) {
-		throw StateError("copyBufferToBuffer references unknown or closed buffer");
+
+	private MtlObject scratchTexture() {
+		MTLTextureDescriptor desc = MTLTextureDescriptor_texture2DDescriptorWithPixelFormat_width_height_mipmapped(u64(metalPixelFormat(GpuFormat.R8Unorm)), u64(MTL_SCRATCH_WIDTH), u64(MTL_SCRATCH_ROWS), false);
+		MTLTextureDescriptor_setStorageMode(desc, MTL_STORAGE_MODE_PRIVATE);
+		MtlObject? made = self.scratch || MTLDevice_newTextureWithDescriptor(self.device, desc);
+		if (made == null) {
+			throw OutOfMemory(MTL_SCRATCH_WIDTH * MTL_SCRATCH_ROWS);
+		}
+		self.scratch = made;
+		return made;
 	}
-	if (srcOff < 0 || srcOff > src.byteLength || count > src.byteLength - srcOff) {
-		throw IndexError(srcOff, src.byteLength);
-	}
-	if (dstOff < 0 || dstOff > dst.byteLength || count > dst.byteLength - dstOff) {
-		throw IndexError(dstOff, dst.byteLength);
-	}
-	bool aligned = (srcOff & MTL_BLIT_ALIGN_MASK) == 0 && (dstOff & MTL_BLIT_ALIGN_MASK) == 0 && (count & MTL_BLIT_ALIGN_MASK) == 0;
-	if (srcId != dstId && aligned) {
+
+	void encode(MetalCommandBatch batch, MetalBufferEntry src, i64 srcOffset, MetalBufferEntry dst, i64 dstOffset, i64 count) {
+		batch.use(src);
+		batch.use(dst);
 		MtlObject blit = batch.blitEncoder();
-		MTLBlitCommandEncoder_copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(blit, src.buffer, u64(srcOff), dst.buffer, u64(dstOff), u64(count));
-		batch.recordPendingCopy();
-		return;
+		if ((srcOffset | dstOffset | count) % MTL_BUFFER_COPY_ALIGNMENT == 0) {
+			MTLBlitCommandEncoder_copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(blit, src.buffer, u64(srcOffset), dst.buffer, u64(dstOffset), u64(count));
+			return;
+		}
+		MtlObject texture = self.scratchTexture();
+		i64 done = 0;
+		while (done < count) {
+			i64 width = Math.min(count - done, MTL_SCRATCH_WIDTH);
+			i64 rows = Math.max(1, Math.min((count - done) / MTL_SCRATCH_WIDTH, MTL_SCRATCH_ROWS));
+			self.bridge.encodeBlitBufferToTexture(blit, src.buffer, srcOffset + done, width, 0, i32(width), i32(rows), texture, 0, 0, 0, 0, 0, MTL_BLIT_OPTION_NONE);
+			self.bridge.encodeBlitTextureToBuffer(blit, texture, 0, 0, 0, 0, 0, i32(width), i32(rows), dst.buffer, dstOffset + done, width, 0, MTL_BLIT_OPTION_NONE);
+			done += width * rows;
+		}
 	}
-	tracker.waitIdle();
-	batch.flushSync("MTLCommandBuffer.syncForCpuCopy");
-	MemoryRange<u8> tmp = MemoryRange.allocate<u8>(count);
-	readMetalBufferBytes(src.buffer, src.byteLength, srcOff, tmp, 0, count);
-	writeMetalBufferBytes(dst.buffer, dst.byteLength, dstOff, tmp);
-	batch.recordCompletedCopy();
 }
 
-/// Executes a direct single-call GPU `copyFromBuffer:toTexture:` or `copyFromTexture:toBuffer:` with 1D/2D/3D/Cube parity.
-i64 execMetalCopyTexRegion(MetalInvocationBridge bridge, MtlObject dev, MtlObject queue, MetalQueueTracker tracker, Map<i64, MetalBufferEntry> buffers, Map<i64, MetalTextureEntry> textures, bool bufToTex, i64 bufId, i64 bufOff, i64 bufRowPitch, i64 texId, i32 mipLevel, i32 arrayLayer, i32 texX, i32 texY, i32 width, i32 height, MetalCommandBatch batch) {
-	MetalBufferEntry? buf = buffers[bufId];
-	MetalTextureEntry? td = textures[texId];
-	if (buf == null || td == null) {
-		throw StateError("texture copy references unknown or closed resource");
-	}
-	if (td.sampleCount > 1) {
-		throw InvalidArgumentError("buffer-texture copy does not support multisampled textures");
-	}
-	if (hasStencil(td.format)) {
-		throw InvalidArgumentError("CopyBufferToTexture/CopyTextureToBuffer is not supported for combined depth-stencil formats; use readTextureMipBytes");
-	}
-	if (mipLevel < 0 || mipLevel >= td.mipLevels) {
-		throw IndexError(i64(mipLevel), i64(td.mipLevels));
-	}
-	i32 maxSlices = td.sliceCountForMip(mipLevel);
-	if (arrayLayer < 0 || arrayLayer >= maxSlices) {
-		throw IndexError(i64(arrayLayer), i64(maxSlices));
-	}
-	i32 mipW = textureMipExtent(td.width, mipLevel);
-	i32 mipH = textureMipExtent(td.height, mipLevel);
-	if (texX < 0 || texY < 0 || width <= 0 || height <= 0 || width > mipW || height > mipH || texX > mipW - width || texY > mipH - height) {
-		throw InvalidArgumentError("texture copy region exceeds mip dimensions");
-	}
-	i64 bpp = bytesPerPixel(td.format);
-	i64 copyRowBytes = checkedMulPositive(i64(width), bpp, "texture copy row bytes");
-	if (bufRowPitch < copyRowBytes) {
-		throw InvalidArgumentError("buffer rowPitch smaller than copied row bytes");
-	}
-	if (bufOff < 0 || bufOff > buf.byteLength) {
-		throw IndexError(bufOff, buf.byteLength);
-	}
-	i64 avail = buf.byteLength - bufOff;
-	if (height > 1) {
-		i64 stepRows = i64(height - 1);
-		if (bufRowPitch > avail / stepRows || copyRowBytes > avail - stepRows * bufRowPitch) {
-			throw IndexError(bufOff, buf.byteLength);
-		}
-	} else if (copyRowBytes > avail) {
-		throw IndexError(bufOff, buf.byteLength);
-	}
-	MtlObject mtlTex = td.requireTexture("texture copy");
-	bool is3d = td.dimension == GpuTextureDimension.D3;
-	bool is1d = td.dimension == GpuTextureDimension.D1;
-	i32 slice = is3d ? 0 : arrayLayer;
-	i32 originZ = is3d ? arrayLayer : 0;
-	i64 alignMask = Math.max(bpp, MTL_BLIT_ALIGN_BYTES) - 1;
-	bool directAligned = is1d ? ((bufOff & alignMask) == 0) : ((bufOff & alignMask) == 0 && (bufRowPitch & alignMask) == 0);
-	i64 mtlRowPitch = is1d ? 0 : bufRowPitch;
-	if (directAligned) {
-		if (bufToTex) {
-			bridge.encodeBlitBufferToTexture(batch.blitEncoder(), buf.buffer, bufOff, mtlRowPitch, 0, width, height, mtlTex, slice, mipLevel, texX, texY, originZ, MTL_BLIT_OPTION_NONE);
+/// Copies between a buffer and a rectangle of a texture, `upload` into the texture.
+void encodeMetalBufferTextureCopy(MetalInvocationBridge bridge, MetalCommandBatch batch, MetalBufferEntry buf, i64 offset, i64 pitch, MetalTextureEntry tex, TextureRegion region, i32 width, i32 height, bool upload) {
+	batch.use(buf);
+	MtlObject blit = batch.blitEncoder();
+	MtlObject texture = tex.live();
+	bool is3d = tex.desc.dimension == GpuTextureDimension.D3;
+	i32 slice = is3d ? 0 : region.slice;
+	i32 z = is3d ? region.slice : 0;
+	i64 texel = i64(bytesPerPixel(tex.desc.format));
+	// Rows that lie further apart than Metal allows are copied one by one. A 1D texture has no pitch at all.
+	i32 rowsAtOnce = pitch <= MTL_MAX_COPY_PITCH_TEXELS * texel ? height : 1;
+	i64 metalPitch = tex.desc.dimension == GpuTextureDimension.D1 ? 0 : (rowsAtOnce == 1 ? i64(width) * texel : pitch);
+	for (i32 row = 0; row < height; row += rowsAtOnce) {
+		i64 at = offset + i64(row) * pitch;
+		if (upload) {
+			bridge.encodeBlitBufferToTexture(blit, buf.buffer, at, metalPitch, 0, width, rowsAtOnce, texture, slice, region.mipLevel, region.x, region.y + row, z, MTL_BLIT_OPTION_NONE);
 		} else {
-			bridge.encodeBlitTextureToBuffer(batch.blitEncoder(), mtlTex, slice, mipLevel, texX, texY, originZ, width, height, buf.buffer, bufOff, mtlRowPitch, 0, MTL_BLIT_OPTION_NONE);
+			bridge.encodeBlitTextureToBuffer(blit, texture, slice, region.mipLevel, region.x, region.y + row, z, width, rowsAtOnce, buf.buffer, at, metalPitch, 0, MTL_BLIT_OPTION_NONE);
 		}
-		batch.recordPendingCopy();
-		return 0;
 	}
-	tracker.waitIdle();
-	batch.flushSync("MTLCommandBuffer.syncForUnalignedTexCopy");
-	i64 stagePitch = checkedAlignUp(copyRowBytes, Math.max(bpp, MTL_BLIT_ALIGN_BYTES));
-	i64 stageBytes = checkedMulPositive(stagePitch, i64(height), "unaligned texture copy staging");
-	MtlObject? stageBuf = MTLDevice_newBufferWithLength_options(dev, u64(stageBytes), MTL_RESOURCE_STORAGE_MODE_SHARED);
-	if (stageBuf == null) {
-		throw StateError("MTLDevice.newBufferWithLength:options: failed for texture staging");
-	}
-	i64 mtlStagePitch = is1d ? 0 : stagePitch;
-	if (bufToTex) {
-		MemoryRange<u8> staged = MemoryRange.allocate<u8>(stageBytes);
-		for (i32 row = 0; row < height; row += 1) {
-			readMetalBufferBytes(buf.buffer, buf.byteLength, bufOff + i64(row) * bufRowPitch, staged, i64(row) * stagePitch, copyRowBytes);
-		}
-		memcpy(MTLBuffer_contents(stageBuf), staged);
-		bridge.encodeBlitBufferToTexture(batch.blitEncoder(), stageBuf, 0, mtlStagePitch, 0, width, height, mtlTex, slice, mipLevel, texX, texY, originZ, MTL_BLIT_OPTION_NONE);
-		batch.recordPendingCopy();
-		return 0;
-	}
-	bridge.blitTextureToBufferSync(queue, mtlTex, slice, mipLevel, texX, texY, originZ, width, height, stageBuf, 0, mtlStagePitch, 0, MTL_BLIT_OPTION_NONE);
-	MemoryRange<u8> staged = MemoryRange.allocate<u8>(stageBytes);
-	bcopy(MTLBuffer_contents(stageBuf), staged);
-	for (i32 row = 0; row < height; row += 1) {
-		writeMetalBufferBytes(buf.buffer, buf.byteLength, bufOff + i64(row) * bufRowPitch, staged.slice(i64(row) * stagePitch, copyRowBytes));
-	}
-	batch.recordCompletedCopy();
-	return 1;
 }
 
-/// Encodes a validated texture-to-texture region copy on `batch.blitEncoder()` supporting 1D/2D/3D/Cube/MSAA.
-void execMetalCopyTexToTex(MetalInvocationBridge bridge, Map<i64, MetalTextureEntry> textures, i64 srcTexId, i32 srcMip, i32 srcLayer, i32 srcX, i32 srcY, i64 dstTexId, i32 dstMip, i32 dstLayer, i32 dstX, i32 dstY, i32 width, i32 height, MetalCommandBatch batch) {
-	MetalTextureEntry? srcT = textures[srcTexId];
-	MetalTextureEntry? dstT = textures[dstTexId];
-	if (srcT == null || dstT == null) {
-		throw StateError("CopyTextureToTexture references unknown or closed texture");
-	}
-	if (srcT.format != dstT.format) {
-		throw InvalidArgumentError("CopyTextureToTexture requires matching formats");
-	}
-	if (srcT.sampleCount != dstT.sampleCount) {
-		throw InvalidArgumentError("CopyTextureToTexture requires matching sampleCount");
-	}
-	if (srcMip < 0 || srcMip >= srcT.mipLevels || dstMip < 0 || dstMip >= dstT.mipLevels) {
-		throw IndexError(i64(srcMip), i64(srcT.mipLevels));
-	}
-	i32 srcMaxSlices = srcT.sliceCountForMip(srcMip);
-	i32 dstMaxSlices = dstT.sliceCountForMip(dstMip);
-	if (srcLayer < 0 || srcLayer >= srcMaxSlices || dstLayer < 0 || dstLayer >= dstMaxSlices) {
-		throw IndexError(i64(srcLayer), i64(srcMaxSlices));
-	}
-	i32 smW = textureMipExtent(srcT.width, srcMip);
-	i32 smH = textureMipExtent(srcT.height, srcMip);
-	i32 dmW = textureMipExtent(dstT.width, dstMip);
-	i32 dmH = textureMipExtent(dstT.height, dstMip);
-	if (srcX < 0 || srcY < 0 || dstX < 0 || dstY < 0 || width <= 0 || height <= 0 || width > smW - srcX || height > smH - srcY || width > dmW - dstX || height > dmH - dstY) {
-		throw InvalidArgumentError("CopyTextureToTexture region exceeds mip dimensions");
-	}
-	i32 srcSlice = srcT.dimension == GpuTextureDimension.D3 ? 0 : srcLayer;
-	i32 srcZ = srcT.dimension == GpuTextureDimension.D3 ? srcLayer : 0;
-	i32 dstSlice = dstT.dimension == GpuTextureDimension.D3 ? 0 : dstLayer;
-	i32 dstZ = dstT.dimension == GpuTextureDimension.D3 ? dstLayer : 0;
-	bridge.encodeBlitTextureToTexture(batch.blitEncoder(), srcT.requireTexture("CopyTextureToTexture src"), srcSlice, srcMip, srcX, srcY, srcZ, width, height, dstT.requireTexture("CopyTextureToTexture dst"), dstSlice, dstMip, dstX, dstY, dstZ);
-	batch.recordPendingCopy();
+/// Copies a rectangle between two textures of one format, or of a format and its sRGB form.
+void encodeMetalTextureCopy(MetalInvocationBridge bridge, MetalCommandBatch batch, MetalTextureEntry src, TextureRegion from, MetalTextureEntry dst, TextureRegion to, i32 width, i32 height) {
+	bool sameFormat = src.desc.format == dst.desc.format;
+	bool from3d = src.desc.dimension == GpuTextureDimension.D3;
+	bool to3d = dst.desc.dimension == GpuTextureDimension.D3;
+	bridge.encodeBlitTextureToTexture(batch.blitEncoder(), sameFormat ? src.live() : src.liveLinear(), from3d ? 0 : from.slice, from.mipLevel, from.x, from.y, from3d ? from.slice : 0, width, height, sameFormat ? dst.live() : dst.liveLinear(), to3d ? 0 : to.slice, to.mipLevel, to.x, to.y, to3d ? to.slice : 0);
 }
 
-/// Reads combined `Depth32Float_Stencil8` planes from Metal and packs canonical `D24PlusStencil8` or `D32FloatStencil8` bytes.
-(MemoryRange<u8>, i64) readMetalDepthStencilMipBytes(MtlObject dev, MtlObject queue, MetalInvocationBridge bridge, MetalTextureEntry td, i32 mipLevel, i32 layer) {
-	i32 mw = textureMipExtent(td.width, mipLevel);
-	i32 mh = textureMipExtent(td.height, mipLevel);
-	MipLevelLayout mip = td.mips[i64(mipLevel)];
-	MtlObject mtlTex = td.requireTexture("readTextureMipBytes");
+/// Reads one mip level and layer with depth and stencil, which Metal copies one after the other, and packs them as
+/// the format says.
+MemoryRange<u8> readMetalDepthStencilMipBytes(MtlObject dev, MtlObject queue, MetalInvocationBridge bridge, MetalTextureEntry td, i32 mipLevel, i32 layer) {
+	i32 mw = textureMipExtent(td.desc.width, mipLevel);
+	i32 mh = textureMipExtent(td.desc.height, mipLevel);
+	MipLevelLayout mip = td.mipAt(mipLevel);
+	MtlObject mtlTex = td.live();
 	i64 dPitch = checkedAlignUp(i64(mw) * 4, MTL_BLIT_ALIGN_BYTES);
 	i64 sPitch = checkedAlignUp(i64(mw), MTL_BLIT_ALIGN_BYTES);
 	i64 dBytes = checkedMulPositive(dPitch, i64(mh), "depth readback staging");
@@ -220,37 +106,32 @@ void execMetalCopyTexToTex(MetalInvocationBridge bridge, Map<i64, MetalTextureEn
 	if (dStage == null || sStage == null) {
 		throw StateError("MTLDevice.newBufferWithLength:options: failed for depth-stencil readback");
 	}
-	i64 submitted = 0;
 	MetalCommandBatch batch = MetalCommandBatch(queue);
 	try {
 		MtlObject blit = batch.blitEncoder();
 		bridge.encodeBlitTextureToBuffer(blit, mtlTex, layer, mipLevel, 0, 0, 0, mw, mh, dStage, 0, dPitch, 0, MTL_BLIT_OPTION_DEPTH_FROM_DEPTH_STENCIL);
 		bridge.encodeBlitTextureToBuffer(blit, mtlTex, layer, mipLevel, 0, 0, 0, mw, mh, sStage, 0, sPitch, 0, MTL_BLIT_OPTION_STENCIL_FROM_DEPTH_STENCIL);
-		batch.flushSync("MTLBlitCommandEncoder.readDepthStencil");
+		batch.commitAndWait("MTLBlitCommandEncoder.readDepthStencil");
 	} finally {
 		batch.abort();
-		submitted += batch.committedCount;
 	}
 	MemoryRange<u8> dHost = MemoryRange.allocate<u8>(dBytes);
 	MemoryRange<u8> sHost = MemoryRange.allocate<u8>(sBytes);
-	bcopy(MTLBuffer_contents(dStage), dHost);
-	bcopy(MTLBuffer_contents(sStage), sHost);
+	MTLBuffer_contents(dStage).copyBytesAt(0, dHost);
+	MTLBuffer_contents(sStage).copyBytesAt(0, sHost);
 	MemoryRange<u8> out = MemoryRange.allocate<u8>(mip.byteSize);
 	out.fill(0);
-	i64 bpp = bytesPerPixel(td.format);
+	i64 bpp = bytesPerPixel(td.desc.format);
 	for (i32 y = 0; y < mh; y += 1) {
 		for (i32 x = 0; x < mw; x += 1) {
-			f32 dVal = CodecOps.readF32LE(dHost, i64(y) * dPitch + i64(x) * 4);
-			u8 sVal = sHost[i64(y) * sPitch + i64(x)];
-			i64 dstOff = i64(y) * mip.rowPitch + i64(x) * bpp;
-			if (td.format == GpuFormat.D24PlusStencil8) {
-				u32 d24 = u32(i64(f64(Math.clamp01(dVal)) * f64(MTL_D24_MAX) + 0.5)) & MTL_D24_MASK;
-				CodecOps.writeU32LE(out, dstOff, d24 | (u32(sVal) << MTL_STENCIL_SHIFT));
-			} else {
-				CodecOps.writeF32LE(out, dstOff, dVal);
-				out[dstOff + 4] = sVal;
+			i64 from = i64(y) * dPitch + i64(x) * 4;
+			u32 depth = CodecOps.readU32LE(dHost, from);
+			if (td.desc.format == GpuFormat.D24PlusStencil8) {
+				// Metal keeps this format's depth as a float.
+				depth = u32(f64(Math.clamp01(CodecOps.readF32LE(dHost, from))) * f64(D24_DEPTH_MASK) + 0.5);
 			}
+			writeDepthStencil(out, i64(y) * mip.rowPitch + i64(x) * bpp, td.desc.format, depth, sHost[i64(y) * sPitch + i64(x)]);
 		}
 	}
-	return (out, submitted);
+	return out;
 }
