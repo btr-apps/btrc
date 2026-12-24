@@ -456,7 +456,8 @@ void main() {
 
 				// DevOverlays: TelemetryOverlay (no hardcoded "60 fps") + GoalsDrawer consuming GoalReport directly
 				View hudPanel = UI.surface(UI.column([])).size(360, 280).align(LayoutAlign.End);
-				UI.layers([UI.column([]), hudPanel]).grow().mount(ses.host, stage);
+				View layers = UI.layers([UI.column([]), hudPanel]).grow();
+				layers.mount(ses.host, stage);
 				TelemetryOverlay hud = TelemetryOverlay(ses.host, hudPanel.handle, "tel_hud", "Perf HUD", ThemeMode.Dark);
 				Expect.equalText(tree.textOf(hud.meanLabelHandle), "Mean --");
 				UiTelemetry liveTel = UiTelemetry(144.0);
@@ -472,7 +473,7 @@ void main() {
 				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Dark, Ink.Danger));
 				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Dark, Ink.Warning));
 
-				GoalsDrawer drawer = GoalsDrawer(ses.host, hudLayer.hudHandle, "goals_a", "Sprint Goals", ThemeMode.Dark);
+				GoalsDrawer drawer = GoalsDrawer(ses.host, hudPanel.handle, "goals_a", "Sprint Goals", ThemeMode.Dark);
 				GoalReport gr = Expect.notNull(rep.goalReport);
 				drawer.applyReport(ses.host, gr, goals.milestones);
 				Expect.equal(drawer.goalRowCount, 3);
@@ -487,7 +488,7 @@ void main() {
 				Expect.isFalse(drawer.isOpen);
 				hud.unmount(ses.host);
 				drawer.unmount(ses.host);
-				hudLayer.unmount(ses.host);
+				layers.unmount(ses.host);
 				Console.print(true);
 
 				// Security: validateDriverOutputPath rejects "/tmp/.", ".", "/", "..", trailing sep, NUL, DEL, symlink
