@@ -151,7 +151,7 @@ class MetalSwapchainState {
 
 	/// The layer takes back a drawable that nobody shows, as soon as nothing holds it.
 	void cancel(SwapchainFrame frame) {
-		if (!self.isClosed && frame.isAcquired) {
+		if (!self.isClosed && self.ring.isAcquired(frame)) {
 			self.ring.cancel(frame);
 			PoolRef? pool = pushPool();
 			try {

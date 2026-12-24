@@ -1,6 +1,8 @@
 //! PipelineState: what a pipeline, a sampler, a pass, a barrier and a swapchain can be set to, the number that each GPU
 //! interface has for it, and what each backend can do.
 
+import Library.GPU.ShaderModule;
+
 /// The number of a setting in each interface.
 struct GpuNumbers {
 	u32 metal;
@@ -338,60 +340,56 @@ public enum GpuResourceState : u8 { Undefined = 0, CopySrc = 1, CopyDst = 2, Sha
 /// How an attribute of a vertex is stored.
 public enum VertexFormat : u8 { Float = 0, Float2 = 1, Float3 = 2, Float4 = 3, Int = 4, Int2 = 5, Int3 = 6, Int4 = 7, Uint = 8, Uint2 = 9, Uint3 = 10, Uint4 = 11, Uchar4Unorm = 12, Half2 = 13, Half4 = 14, Ushort2Unorm = 15, Ushort4Unorm = 16, Snorm8x4 = 17, Unorm10_10_10_2 = 18 }
 
-/// `MTLVertexFormat`, `VkFormat` and `DXGI_FORMAT`.
-@inline @realtime GpuNumbers vertexFormatNumbers(VertexFormat value) {
-	switch (value) {
-		case VertexFormat.Float:
-			return GpuNumbers(metal = 28, vulkan = 100, d3d12 = 41);
-		case VertexFormat.Float2:
-			return GpuNumbers(metal = 29, vulkan = 103, d3d12 = 16);
-		case VertexFormat.Float3:
-			return GpuNumbers(metal = 30, vulkan = 106, d3d12 = 6);
-		case VertexFormat.Float4:
-			return GpuNumbers(metal = 31, vulkan = 109, d3d12 = 2);
-		case VertexFormat.Int:
-			return GpuNumbers(metal = 32, vulkan = 99, d3d12 = 43);
-		case VertexFormat.Int2:
-			return GpuNumbers(metal = 33, vulkan = 102, d3d12 = 18);
-		case VertexFormat.Int3:
-			return GpuNumbers(metal = 34, vulkan = 105, d3d12 = 8);
-		case VertexFormat.Int4:
-			return GpuNumbers(metal = 35, vulkan = 108, d3d12 = 4);
-		case VertexFormat.Uint:
-			return GpuNumbers(metal = 36, vulkan = 98, d3d12 = 42);
-		case VertexFormat.Uint2:
-			return GpuNumbers(metal = 37, vulkan = 101, d3d12 = 17);
-		case VertexFormat.Uint3:
-			return GpuNumbers(metal = 38, vulkan = 104, d3d12 = 7);
-		case VertexFormat.Uint4:
-			return GpuNumbers(metal = 39, vulkan = 107, d3d12 = 3);
-		case VertexFormat.Uchar4Unorm:
-			return GpuNumbers(metal = 9, vulkan = 37, d3d12 = 28);
-		case VertexFormat.Half2:
-			return GpuNumbers(metal = 25, vulkan = 83, d3d12 = 34);
-		case VertexFormat.Half4:
-			return GpuNumbers(metal = 27, vulkan = 97, d3d12 = 10);
-		case VertexFormat.Ushort2Unorm:
-			return GpuNumbers(metal = 19, vulkan = 77, d3d12 = 35);
-		case VertexFormat.Ushort4Unorm:
-			return GpuNumbers(metal = 21, vulkan = 91, d3d12 = 11);
-		case VertexFormat.Snorm8x4:
-			return GpuNumbers(metal = 12, vulkan = 38, d3d12 = 31);
-		case VertexFormat.Unorm10_10_10_2:
-			return GpuNumbers(metal = 41, vulkan = 64, d3d12 = 24);
-	}
+/// What an attribute of a format takes, and the number of the format in each interface.
+struct VertexFormatFacts {
+	i64 bytes;
+	/// What a shader reads from it.
+	ShaderNumberKind numbers;
+	/// `MTLVertexFormat`.
+	u32 metal;
+	/// `VkFormat`.
+	u32 vulkan;
+	/// `DXGI_FORMAT`.
+	u32 d3d12;
 }
 
-@inline @realtime public u32 metalVertexFormat(VertexFormat value) {
-	return vertexFormatNumbers(value).metal;
+/// In the order of `VertexFormat`.
+const VertexFormatFacts[19] VERTEX_FORMATS = [
+	VertexFormatFacts(4, ShaderNumberKind.Float, metal = 28, vulkan = 100, d3d12 = 41), // Float
+	VertexFormatFacts(8, ShaderNumberKind.Float, metal = 29, vulkan = 103, d3d12 = 16), // Float2
+	VertexFormatFacts(12, ShaderNumberKind.Float, metal = 30, vulkan = 106, d3d12 = 6), // Float3
+	VertexFormatFacts(16, ShaderNumberKind.Float, metal = 31, vulkan = 109, d3d12 = 2), // Float4
+	VertexFormatFacts(4, ShaderNumberKind.Int, metal = 32, vulkan = 99, d3d12 = 43), // Int
+	VertexFormatFacts(8, ShaderNumberKind.Int, metal = 33, vulkan = 102, d3d12 = 18), // Int2
+	VertexFormatFacts(12, ShaderNumberKind.Int, metal = 34, vulkan = 105, d3d12 = 8), // Int3
+	VertexFormatFacts(16, ShaderNumberKind.Int, metal = 35, vulkan = 108, d3d12 = 4), // Int4
+	VertexFormatFacts(4, ShaderNumberKind.Uint, metal = 36, vulkan = 98, d3d12 = 42), // Uint
+	VertexFormatFacts(8, ShaderNumberKind.Uint, metal = 37, vulkan = 101, d3d12 = 17), // Uint2
+	VertexFormatFacts(12, ShaderNumberKind.Uint, metal = 38, vulkan = 104, d3d12 = 7), // Uint3
+	VertexFormatFacts(16, ShaderNumberKind.Uint, metal = 39, vulkan = 107, d3d12 = 3), // Uint4
+	VertexFormatFacts(4, ShaderNumberKind.Float, metal = 9, vulkan = 37, d3d12 = 28), // Uchar4Unorm
+	VertexFormatFacts(4, ShaderNumberKind.Float, metal = 25, vulkan = 83, d3d12 = 34), // Half2
+	VertexFormatFacts(8, ShaderNumberKind.Float, metal = 27, vulkan = 97, d3d12 = 10), // Half4
+	VertexFormatFacts(4, ShaderNumberKind.Float, metal = 19, vulkan = 77, d3d12 = 35), // Ushort2Unorm
+	VertexFormatFacts(8, ShaderNumberKind.Float, metal = 21, vulkan = 91, d3d12 = 11), // Ushort4Unorm
+	VertexFormatFacts(4, ShaderNumberKind.Float, metal = 12, vulkan = 38, d3d12 = 31), // Snorm8x4
+	VertexFormatFacts(4, ShaderNumberKind.Float, metal = 41, vulkan = 64, d3d12 = 24) // Unorm10_10_10_2
+];
+
+@inline VertexFormatFacts vertexFormatFacts(VertexFormat format) {
+	return VERTEX_FORMATS[i64(format)];
 }
 
-@inline @realtime public u32 vulkanVertexFormat(VertexFormat value) {
-	return vertexFormatNumbers(value).vulkan;
+@inline public u32 metalVertexFormat(VertexFormat format) {
+	return vertexFormatFacts(format).metal;
 }
 
-@inline @realtime public u32 d3d12VertexFormat(VertexFormat value) {
-	return vertexFormatNumbers(value).d3d12;
+@inline public u32 vulkanVertexFormat(VertexFormat format) {
+	return vertexFormatFacts(format).vulkan;
+}
+
+@inline public u32 d3d12VertexFormat(VertexFormat format) {
+	return vertexFormatFacts(format).d3d12;
 }
 
 /// Whether a vertex buffer has an element for each vertex or for each instance.
