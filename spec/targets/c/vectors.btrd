@@ -119,6 +119,20 @@ type Vec3;
 @include("stdbool.h", "stdint.h")
 type Vec3;
 
+// Four lanes of 32 bits are the C compiler's own vector, alone in a structure, so it stays in a vector register.
+// `__math__` is the same vector for arithmetic that wraps.
+@when(T, f32)
+@emit("{name}", layouts = "typedef {T} {name}__lanes__ __attribute__((vector_size(4 * sizeof({T}))));\ntypedef {T} {name}__math__ __attribute__((vector_size(4 * sizeof({T}))));\ntypedef struct {name} {{\n\t{name}__lanes__ lane;\n}} {name};",
+	hash = "btrc__hash_{name}__", eq = "btrc__eq_{name}__",
+	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashFloat}((double)v__.lane[0]);\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double)v__.lane[1]));\n\th__ = {helper.hashCombine}(h__, {helper.hashFloat}((double)v__.lane[2]));\n\treturn {helper.hashCombine}(h__, {helper.hashFloat}((double)v__.lane[3]));\n}}\nstatic inline bool btrc__eq_{name}__({name} a__, {name} b__) {{\n\treturn a__.lane[0] == b__.lane[0] && a__.lane[1] == b__.lane[1] && a__.lane[2] == b__.lane[2] && a__.lane[3] == b__.lane[3];\n}}")
+@include("stdbool.h", "stdint.h")
+type Vec4;
+@when(T, i32, u32)
+@emit("{name}", layouts = "typedef {T} {name}__lanes__ __attribute__((vector_size(4 * sizeof({T}))));\ntypedef {T.math} {name}__math__ __attribute__((vector_size(4 * sizeof({T.math}))));\ntypedef struct {name} {{\n\t{name}__lanes__ lane;\n}} {name};",
+	hash = "btrc__hash_{name}__", eq = "btrc__eq_{name}__",
+	helpers = "static inline uint64_t btrc__hash_{name}__({name} v__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint64_t h__ = {helper.hashScalar}((uint64_t)v__.lane[0]);\n\th__ = {helper.hashCombine}(h__, {helper.hashScalar}((uint64_t)v__.lane[1]));\n\th__ = {helper.hashCombine}(h__, {helper.hashScalar}((uint64_t)v__.lane[2]));\n\treturn {helper.hashCombine}(h__, {helper.hashScalar}((uint64_t)v__.lane[3]));\n}}\nstatic inline bool btrc__eq_{name}__({name} a__, {name} b__) {{\n\treturn a__.lane[0] == b__.lane[0] && a__.lane[1] == b__.lane[1] && a__.lane[2] == b__.lane[2] && a__.lane[3] == b__.lane[3];\n}}")
+@include("stdbool.h", "stdint.h")
+type Vec4;
 @when(T, f32, f64)
 @emit("{name}", layouts = "typedef struct {name} {{\n\t_Alignas(4 * sizeof({T})) {T} lane[4];\n}} {name};",
 	hash = "btrc__hash_{name}__", eq = "btrc__eq_{name}__",
@@ -360,6 +374,10 @@ irreducible vec3Add;
 	helpers = "static inline {Vec3<T>} btrc__add3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn ({Vec3<T>}){{ {{ a__.lane[0] + b__.lane[0], a__.lane[1] + b__.lane[1], a__.lane[2] + b__.lane[2], ({T})0 }} }};\n}}")
 irreducible vec3Add;
 
+@when(T, f32, i32, u32)
+@emit("btrc__add4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__add4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ ({Vec4<T>}__lanes__)(({Vec4<T>}__math__)a__.lane + ({Vec4<T>}__math__)b__.lane) }};\n}}")
+irreducible vec4Add;
 @when(T, f16)
 @emit("btrc__add4__{Vec4<T>}__({a}, {b})",
 	helpers = "static inline {Vec4<T>} btrc__add4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ {helper.f32ToF16}({helper.f16ToF32}(a__.lane[0]) + {helper.f16ToF32}(b__.lane[0])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[1]) + {helper.f16ToF32}(b__.lane[1])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[2]) + {helper.f16ToF32}(b__.lane[2])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[3]) + {helper.f16ToF32}(b__.lane[3])) }} }};\n}}")
@@ -408,6 +426,10 @@ irreducible vec3Sub;
 	helpers = "static inline {Vec3<T>} btrc__sub3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn ({Vec3<T>}){{ {{ a__.lane[0] - b__.lane[0], a__.lane[1] - b__.lane[1], a__.lane[2] - b__.lane[2], ({T})0 }} }};\n}}")
 irreducible vec3Sub;
 
+@when(T, f32, i32, u32)
+@emit("btrc__sub4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__sub4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ ({Vec4<T>}__lanes__)(({Vec4<T>}__math__)a__.lane - ({Vec4<T>}__math__)b__.lane) }};\n}}")
+irreducible vec4Sub;
 @when(T, f16)
 @emit("btrc__sub4__{Vec4<T>}__({a}, {b})",
 	helpers = "static inline {Vec4<T>} btrc__sub4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ {helper.f32ToF16}({helper.f16ToF32}(a__.lane[0]) - {helper.f16ToF32}(b__.lane[0])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[1]) - {helper.f16ToF32}(b__.lane[1])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[2]) - {helper.f16ToF32}(b__.lane[2])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[3]) - {helper.f16ToF32}(b__.lane[3])) }} }};\n}}")
@@ -456,6 +478,10 @@ irreducible vec3Mul;
 	helpers = "static inline {Vec3<T>} btrc__mul3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn ({Vec3<T>}){{ {{ a__.lane[0] * b__.lane[0], a__.lane[1] * b__.lane[1], a__.lane[2] * b__.lane[2], ({T})0 }} }};\n}}")
 irreducible vec3Mul;
 
+@when(T, f32, i32, u32)
+@emit("btrc__mul4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__mul4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ ({Vec4<T>}__lanes__)(({Vec4<T>}__math__)a__.lane * ({Vec4<T>}__math__)b__.lane) }};\n}}")
+irreducible vec4Mul;
 @when(T, f16)
 @emit("btrc__mul4__{Vec4<T>}__({a}, {b})",
 	helpers = "static inline {Vec4<T>} btrc__mul4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ {helper.f32ToF16}({helper.f16ToF32}(a__.lane[0]) * {helper.f16ToF32}(b__.lane[0])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[1]) * {helper.f16ToF32}(b__.lane[1])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[2]) * {helper.f16ToF32}(b__.lane[2])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[3]) * {helper.f16ToF32}(b__.lane[3])) }} }};\n}}")
@@ -496,6 +522,10 @@ irreducible vec3Div;
 	helpers = "static inline {Vec3<T>} btrc__div3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn ({Vec3<T>}){{ {{ a__.lane[0] / b__.lane[0], a__.lane[1] / b__.lane[1], a__.lane[2] / b__.lane[2], ({T})0 }} }};\n}}")
 irreducible vec3Div;
 
+@when(T, f32)
+@emit("btrc__div4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__div4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ ({Vec4<T>}__lanes__)(({Vec4<T>}__math__)a__.lane / ({Vec4<T>}__math__)b__.lane) }};\n}}")
+irreducible vec4Div;
 @when(T, f16)
 @emit("btrc__div4__{Vec4<T>}__({a}, {b})",
 	helpers = "static inline {Vec4<T>} btrc__div4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ {helper.f32ToF16}({helper.f16ToF32}(a__.lane[0]) / {helper.f16ToF32}(b__.lane[0])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[1]) / {helper.f16ToF32}(b__.lane[1])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[2]) / {helper.f16ToF32}(b__.lane[2])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[3]) / {helper.f16ToF32}(b__.lane[3])) }} }};\n}}")
@@ -532,6 +562,10 @@ irreducible vec3Neg;
 	helpers = "static inline {Vec3<T>} btrc__neg3__{Vec3<T>}__({Vec3<T>} a__) {{\n\treturn ({Vec3<T>}){{ {{ -a__.lane[0], -a__.lane[1], -a__.lane[2], ({T})0 }} }};\n}}")
 irreducible vec3Neg;
 
+@when(T, f32)
+@emit("btrc__neg4__{Vec4<T>}__({a})",
+	helpers = "static inline {Vec4<T>} btrc__neg4__{Vec4<T>}__({Vec4<T>} a__) {{\n\treturn ({Vec4<T>}){{ ({Vec4<T>}__lanes__)(-({Vec4<T>}__math__)a__.lane) }};\n}}")
+irreducible vec4Neg;
 @when(T, f16)
 @emit("btrc__neg4__{Vec4<T>}__({a})",
 	helpers = "static inline {Vec4<T>} btrc__neg4__{Vec4<T>}__({Vec4<T>} a__) {{\n\treturn ({Vec4<T>}){{ {{ {helper.f32ToF16}(-{helper.f16ToF32}(a__.lane[0])), {helper.f32ToF16}(-{helper.f16ToF32}(a__.lane[1])), {helper.f32ToF16}(-{helper.f16ToF32}(a__.lane[2])), {helper.f32ToF16}(-{helper.f16ToF32}(a__.lane[3])) }} }};\n}}")
@@ -550,6 +584,10 @@ irreducible vec2NegInt;
 @emit("btrc__neg3i__{Vec3<T>}__({a})",
 	helpers = "static inline {Vec3<T>} btrc__neg3i__{Vec3<T>}__({Vec3<T>} a__) {{\n\treturn ({Vec3<T>}){{ {{ ({T})(({T.math})0 - ({T.math})a__.lane[0]), ({T})(({T.math})0 - ({T.math})a__.lane[1]), ({T})(({T.math})0 - ({T.math})a__.lane[2]), ({T})0 }} }};\n}}")
 irreducible vec3NegInt;
+@when(T, i32)
+@emit("btrc__neg4i__{Vec4<T>}__({a})",
+	helpers = "static inline {Vec4<T>} btrc__neg4i__{Vec4<T>}__({Vec4<T>} a__) {{\n\treturn ({Vec4<T>}){{ ({Vec4<T>}__lanes__)(-({Vec4<T>}__math__)a__.lane) }};\n}}")
+irreducible vec4NegInt;
 @emit("btrc__neg4i__{Vec4<T>}__({a})",
 	helpers = "static inline {Vec4<T>} btrc__neg4i__{Vec4<T>}__({Vec4<T>} a__) {{\n\treturn ({Vec4<T>}){{ {{ ({T})(({T.math})0 - ({T.math})a__.lane[0]), ({T})(({T.math})0 - ({T.math})a__.lane[1]), ({T})(({T.math})0 - ({T.math})a__.lane[2]), ({T})(({T.math})0 - ({T.math})a__.lane[3]) }} }};\n}}")
 irreducible vec4NegInt;
@@ -672,6 +710,10 @@ irreducible mat3MulVec;
 	helpers = "static inline {Vec3<T>} btrc__m3v__{Mat3<T>}__({Mat3<T>} m__, {Vec3<T>} v__) {{\n\t{Vec3<T>} r__ = {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }};\n\tfor (int i__ = 0; i__ < 3; i__ = i__ + 1) {{\n\t\tr__.lane[i__] = m__.col[0].lane[i__] * v__.lane[0] + m__.col[1].lane[i__] * v__.lane[1] + m__.col[2].lane[i__] * v__.lane[2];\n\t}}\n\treturn r__;\n}}")
 irreducible mat3MulVec;
 
+@when(T, f32)
+@emit("btrc__m4v__{Mat4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__m4v__{Mat4<T>}__({Mat4<T>} m__, {Vec4<T>} v__) {{\n\treturn ({Vec4<T>}){{ m__.col[0].lane * v__.lane[0] + m__.col[1].lane * v__.lane[1] + m__.col[2].lane * v__.lane[2] + m__.col[3].lane * v__.lane[3] }};\n}}")
+irreducible mat4MulVec;
 @when(T, f16)
 @emit("btrc__m4v__{Mat4<T>}__({a}, {b})",
 	helpers = "static inline {Vec4<T>} btrc__m4v__{Mat4<T>}__({Mat4<T>} m__, {Vec4<T>} v__) {{\n\t{Vec4<T>} r__ = {{ {{ 0, 0, 0, 0 }} }};\n\tfloat x__ = {helper.f16ToF32}(v__.lane[0]), y__ = {helper.f16ToF32}(v__.lane[1]), z__ = {helper.f16ToF32}(v__.lane[2]), w__ = {helper.f16ToF32}(v__.lane[3]);\n\tfor (int i__ = 0; i__ < 4; i__ = i__ + 1) {{\n\t\tr__.lane[i__] = {helper.f32ToF16}({helper.f16ToF32}(m__.col[0].lane[i__]) * x__ + {helper.f16ToF32}(m__.col[1].lane[i__]) * y__ + {helper.f16ToF32}(m__.col[2].lane[i__]) * z__ + {helper.f16ToF32}(m__.col[3].lane[i__]) * w__);\n\t}}\n\treturn r__;\n}}")
@@ -696,6 +738,10 @@ irreducible mat3MulMat;
 	helpers = "static inline {Mat3<T>} btrc__m3m__{Mat3<T>}__({Mat3<T>} a__, {Mat3<T>} b__) {{\n\t{Mat3<T>} r__ = {{ {{ {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }}, {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }}, {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }} }} }};\n\tfor (int c__ = 0; c__ < 3; c__ = c__ + 1) {{\n\t\tfor (int i__ = 0; i__ < 3; i__ = i__ + 1) {{\n\t\t\tr__.col[c__].lane[i__] = a__.col[0].lane[i__] * b__.col[c__].lane[0] + a__.col[1].lane[i__] * b__.col[c__].lane[1] + a__.col[2].lane[i__] * b__.col[c__].lane[2];\n\t\t}}\n\t}}\n\treturn r__;\n}}")
 irreducible mat3MulMat;
 
+@when(T, f32)
+@emit("btrc__m4m__{Mat4<T>}__({a}, {b})",
+	helpers = "static inline {Mat4<T>} btrc__m4m__{Mat4<T>}__({Mat4<T>} a__, {Mat4<T>} b__) {{\n\treturn ({Mat4<T>}){{ {{ {{ a__.col[0].lane * b__.col[0].lane[0] + a__.col[1].lane * b__.col[0].lane[1] + a__.col[2].lane * b__.col[0].lane[2] + a__.col[3].lane * b__.col[0].lane[3] }}, {{ a__.col[0].lane * b__.col[1].lane[0] + a__.col[1].lane * b__.col[1].lane[1] + a__.col[2].lane * b__.col[1].lane[2] + a__.col[3].lane * b__.col[1].lane[3] }}, {{ a__.col[0].lane * b__.col[2].lane[0] + a__.col[1].lane * b__.col[2].lane[1] + a__.col[2].lane * b__.col[2].lane[2] + a__.col[3].lane * b__.col[2].lane[3] }}, {{ a__.col[0].lane * b__.col[3].lane[0] + a__.col[1].lane * b__.col[3].lane[1] + a__.col[2].lane * b__.col[3].lane[2] + a__.col[3].lane * b__.col[3].lane[3] }} }} }};\n}}")
+irreducible mat4MulMat;
 @when(T, f16)
 @emit("btrc__m4m__{Mat4<T>}__({a}, {b})",
 	helpers = "static inline {Mat4<T>} btrc__m4m__{Mat4<T>}__({Mat4<T>} a__, {Mat4<T>} b__) {{\n\t{Mat4<T>} r__ = {{ {{ {{ {{ 0, 0, 0, 0 }} }}, {{ {{ 0, 0, 0, 0 }} }}, {{ {{ 0, 0, 0, 0 }} }}, {{ {{ 0, 0, 0, 0 }} }} }} }};\n\tfor (int c__ = 0; c__ < 4; c__ = c__ + 1) {{\n\t\tfor (int i__ = 0; i__ < 4; i__ = i__ + 1) {{\n\t\t\tr__.col[c__].lane[i__] = {helper.f32ToF16}({helper.f16ToF32}(a__.col[0].lane[i__]) * {helper.f16ToF32}(b__.col[c__].lane[0]) + {helper.f16ToF32}(a__.col[1].lane[i__]) * {helper.f16ToF32}(b__.col[c__].lane[1]) + {helper.f16ToF32}(a__.col[2].lane[i__]) * {helper.f16ToF32}(b__.col[c__].lane[2]) + {helper.f16ToF32}(a__.col[3].lane[i__]) * {helper.f16ToF32}(b__.col[c__].lane[3]));\n\t\t}}\n\t}}\n\treturn r__;\n}}")

@@ -31,8 +31,10 @@ the names it uses, so the cache serves it across packages, branches and clean ch
 import json
 import os
 
-from . import bind_lazy, captures, gen_btrd, interface as decls, jobs, layout, loader, ownership, reader, releases
+from . import (bind_lazy, captures, effect_graph, gen_btrd, interface as decls, jobs, loader, ownership, reader,
+               releases)
 from .build import ENGINE
+from .fields import imported, mark
 from .lexer import NAMED, lex, location
 from .loader import split
 from .queries import Untracked
@@ -210,6 +212,7 @@ class Stages(Run):
                 functions.setdefault(interface["name"], []).append(signature)
             elif owner in types:
                 types[owner]["functions"].setdefault(interface["name"], []).append(signature)
+        mark(self.language, (parsed or {}).get("declarations", []), types, functions, (yield from imported(path)))
         return {"functions": functions, "types": types, "variables": variables}
 
     def exported_types(self, path: str):
@@ -276,7 +279,7 @@ class Stages(Run):
         return found
 
     def const_value(self, path: str, word: str, seen: tuple = ()):
-        """Compile-time integer value of a module constant, queried only by declarations with @exhaustive."""
+        """The integer that a module's constant is, if it is written as a number or as another constant."""
         [decl] = yield [("declaration", path, word, 0)]
         if decl is None:
             return None
@@ -357,12 +360,13 @@ class Stages(Run):
             return None
         mentions, interface = declaration["mentions"], declaration["declares"]
         named_arg = (True,) if mentions.get("Arguments") else ()
+        asked = mentions["Function"] + [label] * (interface.get("kind") == "Function" and not declaration["owner"])
         answers = yield [("types", path), ("table",), ("variables", path),
-                         *(("names", path, mention, *named_arg) for mention in mentions["Function"])]
+                         *(("names", path, name, *named_arg) for name in asked)]
         visible, table = answers[:2]
-        functions = {mention: found for mention, found in zip(mentions["Function"], answers[3:]) if found}
+        functions = {name: found for name, found in zip(asked, answers[3:]) if found}
         variables = {word: answers[2][word] for word in mentions["TypeName"] if word in answers[2]}
-        if "Exhaustive" in mentions and variables:
+        if variables and interface.get("kind") != "Variable":  # a constant has no index to prove
             cvals = yield [("const value", table["names"][info["module"]], word) for word, info in variables.items()]
             variables = {word: ({**info, "const_value": val} if val is not None else info)
                          for (word, info), val in zip(variables.items(), cvals)}
@@ -413,8 +417,7 @@ class Stages(Run):
         asked_priv = [(each, name) for each in ancestors[1:] for name in sorted(own_members)]
         if asked_priv:
             yield from self.mark_private(table, shapes, asked_priv)
-        own = ownership.build_own(module, table["packages"][table["owner"][path]], label, n, types, interface)
-        own.update({"contracts": declaration["contracts"]} if "contracts" in declaration else {})
+        own = ownership.build_own(module, table["packages"][table["owner"][path]], label, n, types, declaration)
         owner = declaration["owner"] and full(visible, declaration["owner"])
         native, gen = table["native"][table["owner"][path]], path in table.get("generated", ())
         tree = self.trees.get(path, {}).get((label, n))
@@ -446,7 +449,7 @@ class Stages(Run):
         """A declaration's forward declarations: its lines for the sections of the files that use
         it, with the headers and the other declarations that those lines need."""
         [made] = yield [("check", path, label, n, *types)]
-        return made["forward"] if made and not made["diagnostics"] else None
+        return (yield from effect_graph.forward(path, made)) if made and not made["diagnostics"] else None
 
     # Results
 

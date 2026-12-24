@@ -16,8 +16,7 @@ from test_gpu import (
     find_oracle,
     in_sandbox,
     verify_cuda_syntax,
-    verify_dxil,
-    verify_dxil_live,
+    verify_dxil_files,
     verify_metal_live,
     verify_spirv,
 )
@@ -269,7 +268,6 @@ class StructsRound1(unittest.TestCase):
             pkg, store = _gpu_pkg(tmp, "GpuR1", src)
             naga = find_oracle("/nix/store/*naga*/bin/naga")
             spv_val = find_oracle("/nix/store/*spirv-tools*/bin/spirv-val")
-            llvm_dis = find_oracle("/nix/store/*llvm*/bin/llvm-dis")
             for tgt in ("metal", "wgsl", "cuda", "spirv", "dxil"):
                 with self.subTest(gpu_r1=tgt):
                     res = run_build(pkg, store, jobs=1, target=tgt)
@@ -302,17 +300,12 @@ class StructsRound1(unittest.TestCase):
                             p = subprocess.run([spv_val, "--target-env", "vulkan1.2", out], capture_output=True, text=True)
                             self.assertEqual(p.returncode, 0, p.stderr)
                     else:
-                        raw = Path(out).read_bytes()
-                        bc = verify_dxil(raw)["bc"]
-                        verify_dxil_live(raw, bc)
-                        if llvm_dis and not in_sandbox():
-                            p = subprocess.run([llvm_dis, "-o", "-"], input=bc, capture_output=True, timeout=20)
-                            self.assertEqual(p.returncode, 0, p.stderr)
-                            ir = p.stdout.decode()
-                            # Exact DXIL 0-copy layouts: Particle (<4 x float>, float, Inner, [4 x i8] = 32B)
-                            # and Transform ([3 x <4 x float>], float, [12 x i8] = 64B).
-                            self.assertIn("<{ <4 x float>, float, <{ float, float }>, [4 x i8] }>", ir)
-                            self.assertIn("<{ [3 x <4 x float>], float, [12 x i8] }>", ir)
+                        # The layout is the one of the host: Particle has 32 bytes, with its pos in three lanes at 0,
+                        # and its mass and its Inner in three at 16. Transform has 64, with its scale at 48.
+                        [info] = verify_dxil_files(res.outputs).values()
+                        self.assertLessEqual({(0, 7), (16, 7)}, info["stored"])
+                        self.assertIn(48, info["added"])
+                        self.assertLessEqual({32, 64}, info["multiplied"])
 
             # A8: WriteBuffer<S> rejects reads, field reads, partial field writes, and `@mut` calls (`E0108`).
             wb_head = (
@@ -619,7 +612,6 @@ class StructsRound1(unittest.TestCase):
             pkg, store = _gpu_pkg(tmp, "GpuR2", src)
             naga = find_oracle("/nix/store/*naga*/bin/naga")
             spv_val = find_oracle("/nix/store/*spirv-tools*/bin/spirv-val")
-            llvm_dis = find_oracle("/nix/store/*llvm*/bin/llvm-dis")
             for tgt in ("metal", "wgsl", "cuda", "spirv", "dxil"):
                 with self.subTest(gpu_r2=tgt):
                     res = run_build(pkg, store, jobs=1, target=tgt)
@@ -647,15 +639,9 @@ class StructsRound1(unittest.TestCase):
                                                capture_output=True, text=True, timeout=20)
                             self.assertEqual(p.returncode, 0, p.stderr)
                     elif tgt == "dxil":
-                        raw = Path(out).read_bytes()
-                        bc = verify_dxil(raw)["bc"]
-                        verify_dxil_live(raw, bc)
-                        if llvm_dis and not in_sandbox():
-                            p = subprocess.run([llvm_dis, "-o", "-"], input=bc, capture_output=True, timeout=20)
-                            self.assertEqual(p.returncode, 0, p.stderr)
-                            ir = p.stdout.decode()
-                            self.assertIn("<{ float, float, [56 x i8] }>", ir)
-                            self.assertIn("<{ float, [60 x i8], <{ float, float, [56 x i8] }> }>", ir)
+                        [info] = verify_dxil_files(res.outputs).values()
+                        self.assertIn(64, info["added"])  # OuterAligned has 128 bytes, with its AlignedCell at 64
+                        self.assertLessEqual({32, 64, 128}, info["multiplied"])
 
             # Compare #3: GPU `@sizeOf<T>()` and `@alignOf<T>()` across Metal, CUDA, SPIR-V, DXIL (E0143 on WGSL).
             sz_src = (
@@ -683,15 +669,10 @@ class StructsRound1(unittest.TestCase):
                                                capture_output=True, text=True, timeout=20)
                             self.assertEqual(p.returncode, 0, p.stderr)
                     elif tgt == "dxil":
-                        raw = Path(out).read_bytes()
-                        bc = verify_dxil(raw)["bc"]
-                        verify_dxil_live(raw, bc)
-                        if llvm_dis and not in_sandbox():
-                            p = subprocess.run([llvm_dis, "-o", "-"], input=bc, capture_output=True, timeout=20)
-                            self.assertEqual(p.returncode, 0, p.stderr)
-                            ir = p.stdout.decode()
-                            self.assertIn("i64 64", ir)
-                            self.assertIn("i64 128", ir)
+                        [info] = verify_dxil_files(res.outputs).values()
+                        if info["ir"]:
+                            self.assertIn("i64 64", info["ir"])
+                            self.assertIn("i64 128", info["ir"])
             wgsl_sz = run_build(sz_pkg, sz_store, jobs=1, target="wgsl")
             self.assertTrue(any("E0143" in d for d in wgsl_sz.diagnostics), wgsl_sz.diagnostics)
 
@@ -871,8 +852,7 @@ class StructsRound1(unittest.TestCase):
                                                capture_output=True, text=True, timeout=20)
                             self.assertEqual(p.returncode, 0, p.stderr)
                     else:
-                        raw = Path(res.outputs[0]).read_bytes()
-                        verify_dxil_live(raw, verify_dxil(raw)["bc"])
+                        verify_dxil_files(res.outputs)
             wgsl_sc = run_build(sc_pkg, sc_store, jobs=1, target="wgsl")
             self.assertTrue(any("E0143" in d for d in wgsl_sc.diagnostics), wgsl_sc.diagnostics)
             self.assertFalse(any("E0118" in d for d in wgsl_sc.diagnostics), wgsl_sc.diagnostics)

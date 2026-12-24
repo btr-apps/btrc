@@ -19,7 +19,7 @@ from . import captures, effects, layout, ownership
 from .intervals import check_range_override, const_int, constant
 from .flow_analysis import ends, every, marked, within
 from .inference import Core
-from .loader import TYPE, VALUE
+from .loader import TYPE
 from .reader import Parameter
 from .releases import called
 from .symbol_table import CheckError, Local, Word

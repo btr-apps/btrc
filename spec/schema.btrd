@@ -723,7 +723,8 @@ annotation layout;
 annotation partial;
 
 /// Marks a binary target and selects its wire encoder: `words` for 32-bit little-endian opcode
-/// word streams, or `bitstream` for container-wrapped variable-width bitstreams.
+/// word streams, or `bitstream` for container-wrapped variable-width bitstreams, with one file for
+/// each entry point.
 @on(target) @takes(1) @words(words, bitstream)
 annotation format;
 
@@ -732,7 +733,8 @@ annotation format;
 /// when building with that profile (or with `profile = default` when no profile is selected);
 /// `@flags(...)` without `profile` applies to every profile. Adding `lines` enables emitting the
 /// target's `file` line directive for that profile. On a target that `@extends` another, `replace`
-/// replaces the parent's flags for the matching stage and profile instead of appending.
+/// replaces the parent's flags for the matching stage and profile instead of appending. In the flags of the
+/// `patch` profile, which makes a library for a program that runs, `{program}` is the program's file.
 @on(target) @takes(0, any) @named(profile, stage) @words(lines, replace)
 annotation flags;
 
@@ -756,6 +758,13 @@ annotation separator;
 /// or `"wasm"`).
 @on(target) @takes(1) @named(extension)
 annotation probe;
+
+/// The macros that a C compiler defines by itself for the target's system and processor, each as `-D`
+/// takes it. The binder needs them only where the target's own compiler isn't there: the one of this
+/// computer reads the headers then, with these macros in place of the ones for its own system. What
+/// a compiler defines for every target isn't here.
+@on(target) @takes(1, any)
+annotation predefined;
 
 /// The target's binary operators. The lower the `precedence`, the tighter the operator binds; a
 /// name or a literal is 0 and a call is 1. `family` names the group for @clarify. With the word
@@ -816,7 +825,9 @@ annotation escape;
 /// a reference-counted type, `type` is how the type is written, `retain` and `release` raise and
 /// lower an object's reference count, and `temporary`, `storeTemporary` and `releaseTemporary`
 /// keep a new object alive until its statement ends: there {value} is the object, and {n} tells
-/// one statement's temporaries apart.
+/// one statement's temporaries apart. On a feature that declares a class or a structure, `copy` gives the variable of
+/// number {n} a copy of the fields of the object {value} and `copyRead` is how that is read: a loop reads
+/// one instead of an object whose fields never change.
 ///
 /// {helper.name} writes the template of the helper `name`, which the target's file declares as
 /// `helper name;`. A helper is code that many templates share, as every class shares the function
@@ -847,8 +858,14 @@ annotation escape;
 ///   `unwindReturn`, `unwindVoid`, `unwindGoto`, `saveRet`, `saveVoid`, `saveBreak`,
 ///   `saveContinue`, `releaseSaved`, `releaseRet`, `dispatchErr`, `dispatchRet`, `dispatchBreak`,
 ///   `dispatchContinue`, `finallyReturn`, `finallyReturnVoid`, `finallyBreak`, `finallyContinue`.
+///   The {check} of `hoistVoid` and `hoistValue`, whether the call threw, is one of `failed` (reads
+///   the thread's error), `flagged` (reads the call's own flag, which `flag` declares) and `known`
+///   (what the declaration of the function {expr} says: `failed`, or `never` for one that can't throw).
 ///   Main templates on features in a language with `@handles` may use `{unwind}` (and constructors
 ///   may use `{preconditions}` to run preconditions before parent construction).
+/// - An inline function that may throw uses `failingDeclarations` and `failingHelpers` in place of
+///   `inlineDeclarations` and `inlineHelpers`, and leaves through `failReturn` or `failVoid` of the
+///   `@handles` feature, which set its caller's flag. A call to it uses the template `failing`.
 /// - Short-circuit expressions and loops with `@whenTrue`/`@whenFalse` or `@loop` may define `hoisted`
 ///   (plus `hoistedVoid`, `hoistRef`, `hoistEmpty`) using `{param.before}` and `{param.after}`
 ///   slots for any value parameter whose evaluation hoisted statements.

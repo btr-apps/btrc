@@ -6,12 +6,11 @@ constructs behave identically to batch builds; only on a syntax error does it re
 declaration with statement/item recovery or skip to the next top-level synchronization token.
 """
 
-from . import effects, interface as declarations, jobs, lowering, symbol_table
+from . import effects, jobs, symbol_table
 from .flow_analysis import every, operands
 from .lexer import END, LexError, Tokens, lex, location
 from .loader import LITERAL, REPEAT, split
-from .parser import CODE, LEAF, MANY, Grammar, ParseError, Parser
-from .store import key
+from .parser import CODE, Grammar, ParseError, Parser
 from .types import Checker
 
 

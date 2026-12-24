@@ -15,7 +15,6 @@ after it.
 
 from collections.abc import Callable, Iterable
 
-from . import layout
 from .inference import Core
 from .loader import TYPE, VALUE
 from .members import Members
@@ -352,7 +351,13 @@ def steps(node: Core) -> list:
                  if parameter.takes == "code" and not parameter.has("binds")), [])
 
 
-def declared(function: Core) -> list[Local]:
+def declared(node: Core) -> list[Local]:
+    """The variables that a node declares."""
+    return [value for parameter, value in zip(node.feature.parameters, node.values)
+            if parameter.has("declares") and isinstance(value, Local)]
+
+
+def given(function: Core) -> list[Local]:
     """The variables for what a function is given."""
     found = []
     for parameter, value in zip(function.feature.parameters, function.values):
@@ -361,8 +366,7 @@ def declared(function: Core) -> list[Local]:
                 continue
             while each.feature.closes or each.feature.bounds in ("min", "range"):
                 each = each.values[-1]
-            found += [local for one, local in zip(each.feature.parameters, each.values)
-                      if one.has("declares") and isinstance(local, Local)]
+            found += declared(each)
     return found
 
 

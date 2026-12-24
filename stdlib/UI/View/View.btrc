@@ -1,0 +1,179 @@
+//! View: one node of a screen. An app builds its views once, with the functions of `UI`, and mounts them. After that only
+//! the functions run again that read a state which has changed.
+
+import Library.Core.Collections.Handle;
+import Library.UI.ControlCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.NodeStorage;
+
+/// One node of a screen: a control, a container, a canvas or a window. What is true of every view is a method here, and
+/// what is true of one kind only is an argument of the function that builds it.
+///
+/// A method that takes a function binds a property: the function runs when the view is mounted, and again before the next
+/// frame after a state that it read has changed.
+public class View {
+	ControlKind kind;
+	Vector<View> children;
+	/// What the view does to its node when it is mounted: each sets a property, or binds one to a function.
+	Vector<Function<void(ControlHost, Handle<View>)>> steps = [];
+	Handle<View> node = Handle();
+	string tag = "";
+	/// What a form writes beside the view, or nothing.
+	string caption = "";
+	/// Whether the view is a section of a form: its caption is a heading, and its children are lines of the form.
+	bool isSection = false;
+	f64 fixedWidth = 0.0;
+	f64 fixedHeight = 0.0;
+
+	/// A view of `kind` with `children` in it. Apps call the functions of `UI`.
+	View(ControlKind kind, Vector<View> children = []) {
+		self.kind = kind;
+		self.children = children;
+	}
+
+	/// The view's node, which is none while the view isn't mounted.
+	public Handle<View> handle { get => self.node; }
+
+	/// Adds a step for the mount, and returns the view.
+	View with(Function<void(ControlHost, Handle<View>)> step) {
+		self.steps.push(step);
+		return self;
+	}
+
+	/// Shows what `read` returns with `show`, now and whenever a state that `read` has read changes.
+	View bind<T>(Function<T()> read, Function<void(ControlHost, Handle<View>, T)> show) {
+		return self.with((host, node) => {
+			// The host keeps the binding, so the binding must not keep the host.
+			host.bind(node, () => {
+				ControlHost? live = @weak(host);
+				if (live != null) {
+					show(live, node, read());
+				}
+			});
+		});
+	}
+
+	/// Makes the view `width` points wide. Without it, the view is as wide as its content.
+	public View width(f64 width) {
+		self.fixedWidth = width;
+		return self;
+	}
+
+	/// Makes the view `height` points high. Without it, the view is as high as its content.
+	public View height(f64 height) {
+		self.fixedHeight = height;
+		return self;
+	}
+
+	/// Makes the view `width` by `height` points large.
+	public View size(f64 width, f64 height) {
+		return self.width(width).height(height);
+	}
+
+	/// Never lets the view get smaller than `width` by `height`.
+	public View atLeast(f64 width, f64 height = 0.0) {
+		return self.with((host, node) => {
+			host.tree.setMinSize(node, width, height);
+		});
+	}
+
+	/// Never lets the view get larger than `width` by `height`.
+	public View atMost(f64 width, f64 height) {
+		return self.with((host, node) => {
+			host.tree.setMaxSize(node, width, height);
+		});
+	}
+
+	/// Gives the view a share of the room that its row or column has left. A view of weight 2 gets twice as much as one of 1.
+	public View grow(f64 weight = 1.0) {
+		return self.with((host, node) => {
+			host.tree.setFlexGrow(node, weight);
+		});
+	}
+
+	/// Leaves `points` of room between the view's edges and its content.
+	public View pad(f64 points) {
+		return self.with((host, node) => {
+			host.tree.setPaddingUniform(node, points);
+		});
+	}
+
+	/// Places the view across its row or column. `Start` is the left edge, or the right one in a right-to-left language.
+	public View align(LayoutAlign place) {
+		return self.with((host, node) => {
+			host.tree.setAlignSelf(node, place);
+		});
+	}
+
+	/// The text that a form writes beside the view. A control that shows a command's value has the value's label already.
+	public View labeled(string text) {
+		self.caption = text;
+		return self;
+	}
+
+	/// Shows the view only while `shown` returns true. A hidden view takes no room.
+	public View visible(Function<bool()> shown) {
+		return self.bind<bool>(shown, (host, node, now) => {
+			host.tree.setVisible(node, now);
+		});
+	}
+
+	/// Lets the view be used only while `usable` returns true.
+	public View enabled(Function<bool()> usable) {
+		return self.bind<bool>(usable, (host, node, now) => {
+			host.tree.setEnabled(node, now);
+		});
+	}
+
+	/// What a screen reader says for the view. A control with a label has one already.
+	public View describe(Function<string()> text) {
+		return self.bind<string>(text, (host, node, now) => {
+			host.tree.setAriaLabel(node, now);
+		});
+	}
+
+	/// How opaque the view is, from 0 to 1.
+	public View opacity(Function<f64()> amount) {
+		return self.bind<f64>(amount, (host, node, now) => {
+			host.tree.setOpacity(node, now);
+		});
+	}
+
+	/// The name that tests and tools find the view by. It is never shown.
+	public View id(string name) {
+		self.tag = name;
+		return self;
+	}
+
+	/// Makes the node of this view and those of its children at the end of `parent`. After an error none of them is there.
+	/// A view is mounted once: a second mount is an error.
+	Handle<View> mount(ControlHost host, Handle<View> parent) {
+		if (!self.node.isNone) {
+			throw StateError("the view is mounted already");
+		}
+		Handle<View> made = host.createChild(parent, self.kind, self.tag, (node) => {
+			if (self.fixedWidth > 0.0 || self.fixedHeight > 0.0) {
+				host.tree.setPreferredSize(node, self.fixedWidth, self.fixedHeight);
+			}
+			for step in self.steps {
+				step(host, node);
+			}
+			for child in self.children {
+				child.mount(host, node);
+			}
+		});
+		self.node = made;
+		// The bindings are the node's now, so what they captured goes with the node and not with this object.
+		self.steps.clear();
+		return made;
+	}
+
+	/// Takes the view and its children off the screen, and ends their bindings.
+	void unmount(ControlHost host) {
+		Handle<View> mounted = self.node;
+		self.node = Handle();
+		if (host.tree.isValid(mounted)) {
+			host.destroySubtree(mounted);
+		}
+	}
+}

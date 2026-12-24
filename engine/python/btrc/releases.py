@@ -371,21 +371,3 @@ def quiet(types: Types, name: str, exact: bool = False, seen: frozenset[str] = f
     return bool(isinstance(type, UserType) and type.shape.get("native") and not type.shape["abstract"]
                 and (exact or all(each["access"] != "public" for each in type.shape["constructors"]))
                 and all(quiet(types, *each, seen | {name}) for each in owned(types, name)))
-
-
-def runs_code(types: Types, code) -> bool:
-    """Whether what `code` ends when it has run can run code of the program's: what its nodes end,
-    except a variable that `code` itself declares, which lives on after it."""
-    for node in every(code):
-        for each in ended(types, node):
-            if isinstance(each, Local):
-                if node is code:
-                    continue
-                made = next((source(types, value) for parameter, value in zip(node.feature.parameters, node.values)
-                             if parameter.has("retains") and isinstance(value, Core)), None)
-            else:
-                made = each
-            exact = made is not None and bool(called(made).get("constructor"))
-            if not quiet(types, made.type if exact else each.type, exact):
-                return True
-    return False

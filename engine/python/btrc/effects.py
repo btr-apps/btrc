@@ -10,9 +10,9 @@ from collections.abc import Iterable
 from functools import cache
 
 from . import groups, layout, releases
-from .flow_analysis import catches_all, every, marked, origin
+from .flow_analysis import catches_all, declared, every, marked, origin
 from .inference import Core
-from .symbol_table import CheckError, Local, TypeParameter, UserType, Word
+from .symbol_table import CheckError, TypeParameter, UserType, Word
 
 WRITE = "="  # in a summary, beside the effects of the code: it changes an object
 OWN = 2  # added to a call's `caught`: what the call has can't be changed by another thread
@@ -288,7 +288,7 @@ def summarize(checker, declaration: Core) -> dict:
                 walk(item.values[h_idx], is_caught)
                 walk(item.values[c_idx], is_caught)
                 return
-            if any(p.has("declares") and isinstance(v, Local) and v.boxed for p, v in zip(params, item.values)):
+            if any(each.boxed for each in declared(item)):
                 record(cell_effs, item.word, feat.label, is_caught)
             if feat.kind not in effect_kinds and not {"Function", "TypeName"} & {*feat.declares} and (
                     not releases.runs_methods(feat)):
