@@ -1,16 +1,16 @@
 //! ShaderCalls: runs the `@gpu` functions that host code calls by name.
 
+import Library.Core.Collections.Handle;
 import Library.Core.Gpu.GpuArguments;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
-import Library.GPU.Handles;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 
 /// The pipeline of a function, and how many places one of its groups has in each direction.
 struct ReadyPipeline {
-	GpuComputePipelineId id;
+	Handle<GpuComputePipeline> id;
 	i32 groupWidth;
 	i32 groupHeight;
 	i32 groupDepth;
@@ -93,11 +93,11 @@ public class ShaderCalls {
 			i32 slot = i32(n);
 			switch (GpuArguments.at(call, n)) {
 				case GpuArgument.Buffer(handle, offset, read, written):
-					encoder.bindBuffer(slot, GpuBufferId.of(i64(handle)), i64(offset));
+					encoder.bindBuffer(slot, Handle<GpuBuffer>(handle), i64(offset));
 				case GpuArgument.Texture(handle):
-					encoder.bindTexture(slot, GpuTextureId.of(i64(handle)));
+					encoder.bindTexture(slot, Handle<GpuTexture>(handle));
 				case GpuArgument.Sampler(handle):
-					encoder.bindSampler(slot, GpuSamplerId.of(i64(handle)));
+					encoder.bindSampler(slot, Handle<GpuSampler>(handle));
 				case GpuArgument.Value(size):
 					{
 						GpuArguments.copyValue(call, n, self.value);

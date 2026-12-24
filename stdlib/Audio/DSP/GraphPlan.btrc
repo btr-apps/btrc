@@ -4,7 +4,7 @@
 //! processor itself; the control thread changes only the atomic gains that it shares with the plan.
 
 import Library.Audio.DSP.AudioMath;
-import Library.Audio.DSP.ProcessorState;
+import Library.Audio.DSP.AudioProcessor;
 import Library.Core.Atomic;
 
 /// The next sample of an oscillator or of an input. Goes from plan to plan with its node, and belongs to the audio thread.

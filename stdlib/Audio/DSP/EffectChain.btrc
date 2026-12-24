@@ -1,0 +1,292 @@
+//! EffectChain: audio processors one after the other, edited while they play.
+//! ```btrc
+//! import Library.Audio.DSP.EffectChain;
+//! import Library.Audio.DSP.Effects;
+//!
+//! void main() {
+//! 	EffectChain chain = EffectChain();
+//! 	GainProcessor gain = GainProcessor();
+//! 	gain.parameters[GAIN_PARAM_GAIN_DB] = 6.0206;
+//! 	chain.add(gain);
+//! 	chain.prepare(48000.0, 64);
+//! 	MemoryRange<f32> left = MemoryRange.allocate<f32>(4);
+//! 	MemoryRange<f32> right = MemoryRange.allocate<f32>(4);
+//! 	left[0] = 0.25;
+//! 	right[0] = 0.25;
+//! 	chain.processBlock(left, right, 4);
+//! 	Console.print(left[0] > 0.49 && left[0] < 0.51); // => true
+//! }
+//! ```
+
+import Library.Audio.DSP.AudioMath;
+import Library.Audio.DSP.AudioProcessor;
+import Library.Audio.Realtime.PlanSwitch;
+import Library.Core.Atomic;
+import Library.Core.Collections.Handle;
+import Library.Core.Collections.HandleTable;
+
+/// A processor in a chain, for the audio thread. Nothing in it is replaced; the bypass switch is set by any thread.
+class PlanStage {
+	Handle<IAudioProcessor> handle;
+	Atomic<bool> bypassed;
+	/// `null` while the chain has no sample rate.
+	IAudioProcessorState? state;
+
+	PlanStage(Handle<IAudioProcessor> handle, Atomic<bool> bypassed, IAudioProcessorState? state) {
+		self.handle = handle;
+		self.bypassed = bypassed;
+		self.state = state;
+	}
+}
+
+/// The stages an audio thread runs, in order.
+class ChainPlan {
+	Vector<PlanStage> stages;
+	/// The longest block that every stage takes, or 0 while the chain has no sample rate and lets the sound through.
+	i64 blockFrames;
+	/// Room for a piece of a longer block.
+	MemoryRange<f32> pieceL;
+	MemoryRange<f32> pieceR;
+
+	ChainPlan(Vector<PlanStage> stages, i64 blockFrames) {
+		self.stages = stages;
+		self.blockFrames = blockFrames;
+		self.pieceL = MemoryRange.allocate<f32>(blockFrames);
+		self.pieceR = MemoryRange.allocate<f32>(blockFrames);
+	}
+
+	@dsp PlanStage? find(Handle<IAudioProcessor> handle) {
+		Vector<PlanStage> list = self.stages;
+		for (i64 i = 0; i < list.length; i += 1) {
+			PlanStage stage = list[i];
+			if (stage.handle == handle) {
+				return stage;
+			}
+		}
+		return null;
+	}
+
+	@dsp bool setBypassed(Handle<IAudioProcessor> handle, bool bypassed) {
+		PlanStage? stage = self.find(handle);
+		if (stage == null) {
+			return false;
+		}
+		stage.bypassed.set(bypassed);
+		return true;
+	}
+
+	@dsp bool isBypassed(Handle<IAudioProcessor> handle) {
+		PlanStage? stage = self.find(handle);
+		return stage != null && stage.bypassed.get();
+	}
+
+	@dsp void run(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames, bool startOver) {
+		if (startOver) {
+			Vector<PlanStage> list = self.stages;
+			for (i64 i = 0; i < list.length; i += 1) {
+				list[i].state?.reset();
+			}
+		}
+		if (frames <= self.blockFrames) {
+			self.runStages(left, right, frames);
+			return;
+		}
+		i64 done = 0;
+		while (done < frames) {
+			i64 n = Math.min(frames - done, self.blockFrames);
+			if (n <= 0) {
+				return;
+			}
+			self.pieceL.tryCopyRange(0, left, done, n);
+			self.pieceR.tryCopyRange(0, right, done, n);
+			self.runStages(self.pieceL, self.pieceR, n);
+			left.tryCopyRange(done, self.pieceL, 0, n);
+			right.tryCopyRange(done, self.pieceR, 0, n);
+			done += n;
+		}
+	}
+
+	@dsp private void runStages(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
+		Vector<PlanStage> list = self.stages;
+		for (i64 i = 0; i < list.length; i += 1) {
+			PlanStage stage = list[i];
+			if (!stage.bypassed.get()) {
+				stage.state?.processBlock(left, right, frames);
+			}
+		}
+	}
+}
+
+/// A processor in a chain. Control thread only; the audio thread has a `PlanStage` for it.
+class ChainStage {
+	Handle<IAudioProcessor> handle;
+	IAudioProcessor processor;
+	Atomic<bool> bypassed;
+	/// What plays the processor here, or `null` until the chain is prepared.
+	IAudioProcessorState? state = null;
+	/// The longest block `state` was made for.
+	i64 stateFrames = 0;
+
+	ChainStage(Handle<IAudioProcessor> handle, IAudioProcessor processor) {
+		self.handle = handle;
+		self.processor = processor;
+		self.bypassed = Atomic<bool>(false);
+	}
+}
+
+/// Ordered serial chain of pluggable `IAudioProcessor` stages backed by generational `HandleTable` handles.
+///
+/// One control thread adds, removes and prepares stages while an audio thread runs the chain: an edit takes effect in between
+/// two blocks, and the stages that were there keep their state. Everything marked `@dsp` may be called on the audio thread.
+/// Sound passes through unchanged until `prepare` is called, because no stage can run without a sample rate.
+public class EffectChain {
+	HandleTable<IAudioProcessor> table;
+	Vector<ChainStage> activeStages;
+	f64 preparedRate = 0.0;
+	i64 preparedBlock = 0;
+	PlanSwitch<ChainPlan> plans;
+	Atomic<bool> resetAsked;
+
+	public EffectChain() {
+		self.table = HandleTable<IAudioProcessor>(8);
+		self.activeStages = Vector<ChainStage>();
+		self.plans = PlanSwitch<ChainPlan>();
+		self.resetAsked = Atomic<bool>(false);
+		self.publish();
+	}
+
+	/// Number of live stages in the chain.
+	@inline @range(min = 0) public i64 length { get => self.activeStages.length; }
+
+	/// Gives the audio thread the stages as they are now. Call it after each edit.
+	private void publish() {
+		self.plans.noteEdit();
+		self.plans.rebuild(() => self.compile());
+	}
+
+	private ChainPlan compile() {
+		i64 frames = self.preparedBlock;
+		Vector<PlanStage> planned = Vector<PlanStage>(self.activeStages.length);
+		for stage in self.activeStages {
+			frames = Math.min(frames, stage.stateFrames);
+			planned.push(PlanStage(stage.handle, stage.bypassed, stage.state));
+		}
+		return ChainPlan(planned, frames);
+	}
+
+	/// Appends `processor` to the end of the chain and returns its generational handle.
+	public Handle<IAudioProcessor> add(IAudioProcessor processor) {
+		ChainStage stage = ChainStage(self.table.insert(processor), processor);
+		if (self.preparedBlock > 0) {
+			try {
+				// Made again when the chain is prepared for another rate meanwhile.
+				stage.state = self.plans.whole(() => processor.newState(self.preparedRate, self.preparedBlock));
+			} catch (IError refused) {
+				self.table.remove(stage.handle);
+				throw refused;
+			}
+			stage.stateFrames = self.preparedBlock;
+		}
+		self.activeStages.push(stage);
+		self.publish();
+		return stage.handle;
+	}
+
+	/// Removes stage `handle`, invalidating its handle and compacting execution order.
+	public bool remove(Handle<IAudioProcessor> handle) {
+		if (self.table.remove(handle) == null) {
+			return false;
+		}
+		// In place: making another list could run a destructor that finds the stage half gone.
+		for (i64 i = self.activeStages.length - 1; i >= 0; i -= 1) {
+			if (self.activeStages[i].handle == handle) {
+				self.activeStages.removeAt(i);
+			}
+		}
+		self.publish();
+		return true;
+	}
+
+	/// Whether `handle` refers to a live stage in this chain.
+	public bool contains(Handle<IAudioProcessor> handle) {
+		return self.table.isValid(handle);
+	}
+
+	/// Returns the `IAudioProcessor` for live `handle`, or `null` if stale. Its parameters are what it shares with the audio thread,
+	/// which runs a state of its own.
+	public IAudioProcessor? get(Handle<IAudioProcessor> handle) {
+		return self.table[handle];
+	}
+
+	/// Indexed handle lookup: `chain[handle]`.
+	@inline public IAudioProcessor? operator [](Handle<IAudioProcessor> handle) {
+		return self.get(handle);
+	}
+
+	/// Sets bypass state for live stage `handle` without allocating (`@dsp`).
+	@dsp public bool setBypassed(Handle<IAudioProcessor> handle, bool bypassed) {
+		i64? pin = self.plans.enter();
+		if (pin == null) {
+			return false;
+		}
+		bool found = self.plans.plan(pin)?.setBypassed(handle, bypassed) == true;
+		self.plans.leave(pin);
+		return found;
+	}
+
+	/// Whether live stage `handle` is currently bypassed (`@dsp`).
+	@dsp public bool isBypassed(Handle<IAudioProcessor> handle) {
+		i64? pin = self.plans.enter();
+		if (pin == null) {
+			return false;
+		}
+		bool bypassed = self.plans.plan(pin)?.isBypassed(handle) == true;
+		self.plans.leave(pin);
+		return bypassed;
+	}
+
+	/// Gets the chain ready for blocks of up to `maxBlockSize` at `sampleRate`; longer blocks reach the stages in pieces. The stages
+	/// keep their state, except that a new rate starts all of them over, from the block on in which it is heard.
+	public void prepare(f64 sampleRate, i64 maxBlockSize) {
+		requireValidSampleRate(sampleRate, "EffectChain.prepare");
+		if (maxBlockSize <= 0) {
+			throw InvalidArgumentError("EffectChain.prepare: maxBlockSize must be positive");
+		}
+		if (sampleRate != self.preparedRate) {
+			// All of them first, so that a processor that can't run at this rate leaves the chain as it is.
+			Vector<IAudioProcessorState> states = self.plans.whole(() => {
+				Vector<IAudioProcessorState> made = Vector<IAudioProcessorState>(self.activeStages.length);
+				for stage in self.activeStages {
+					made.push(stage.processor.newState(sampleRate, maxBlockSize));
+				}
+				return made;
+			});
+			for (i64 i = 0; i < states.length; i += 1) {
+				self.activeStages[i].state = states[i];
+				self.activeStages[i].stateFrames = maxBlockSize;
+			}
+		}
+		self.preparedRate = sampleRate;
+		self.preparedBlock = maxBlockSize;
+		self.publish();
+	}
+
+	/// Clears the state of every stage before the next block (`@dsp`, zero allocations).
+	@dsp public void reset() {
+		self.resetAsked.set(true);
+	}
+
+	/// Processes `frames` stereo samples in-place through all non-bypassed stages (`@dsp`, zero allocations). One thread at a time
+	/// runs the chain: a second one that calls this meanwhile gets its samples back as they were.
+	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
+		i64 n = clampStereoFrames(left, right, frames);
+		if (n <= 0) {
+			return;
+		}
+		i64? pin = self.plans.enterAlone();
+		if (pin != null) {
+			self.plans.plan(pin)?.run(left, right, n, self.resetAsked.trySet(true, false));
+			self.plans.leaveAlone(pin);
+		}
+	}
+}

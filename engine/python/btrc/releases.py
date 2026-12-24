@@ -82,6 +82,14 @@ def owner(types: Types, core: Core, index: int, itself: bool = True) -> tuple[st
     return None if kept else found
 
 
+def simple(types: Types, core) -> bool:
+    """Whether an object can be found a second time without running code: a variable has it, or a field of one."""
+    if not isinstance(core, Core):
+        return not isinstance(core, Local) or not core.weak
+    return bool(core.feature.annotation("lvalue")) and not is_weak_expr(types, core) and all(
+        simple(types, each) for each in core.values)
+
+
 def changed(node: Core) -> list[int]:
     """The values of a node that are places which it changes itself: what it assigns to, and a struct whose method it
     calls to change it."""

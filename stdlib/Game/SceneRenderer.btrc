@@ -19,10 +19,10 @@
 //! }
 //! ```
 
+import Library.Core.Collections.Handle;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.FrameStream;
-import Library.GPU.Handles;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
@@ -137,16 +137,16 @@ public struct RenderSlot {
 /// Instanced GPU draw batch merging adjacent visible slots with identical pipeline and buffers. Its instances are
 /// `instanceCount` world matrices from `firstInstance` on.
 public struct DrawBatch {
-	GpuRenderPipelineId pipeId;
-	GpuBufferId vbId;
-	GpuBufferId ibId;
-	GpuBufferId slotBufId;
+	Handle<GpuRenderPipeline> pipeId;
+	Handle<GpuBuffer> vbId;
+	Handle<GpuBuffer> ibId;
+	Handle<GpuBuffer> slotBufId;
 	i32 vertCount;
 	i32 idxCount;
 	i32 instCount;
 	i32 firstInst;
 
-	DrawBatch(GpuRenderPipelineId pipelineId, GpuBufferId vertexBufferId, GpuBufferId indexBufferId, GpuBufferId slotBufferId, i32 vertexCount, i32 indexCount, i32 instanceCount, i32 firstInstance) {
+	DrawBatch(Handle<GpuRenderPipeline> pipelineId, Handle<GpuBuffer> vertexBufferId, Handle<GpuBuffer> indexBufferId, Handle<GpuBuffer> slotBufferId, i32 vertexCount, i32 indexCount, i32 instanceCount, i32 firstInstance) {
 		self.pipeId = pipelineId;
 		self.vbId = vertexBufferId;
 		self.ibId = indexBufferId;
@@ -157,10 +157,10 @@ public struct DrawBatch {
 		self.firstInst = firstInstance;
 	}
 
-	@inline @realtime public GpuRenderPipelineId pipelineId { get => self.pipeId; }
-	@inline @realtime public GpuBufferId vertexBufferId { get => self.vbId; }
-	@inline @realtime public GpuBufferId indexBufferId { get => self.ibId; }
-	@inline @realtime public GpuBufferId slotBufferId { get => self.slotBufId; }
+	@inline @realtime public Handle<GpuRenderPipeline> pipelineId { get => self.pipeId; }
+	@inline @realtime public Handle<GpuBuffer> vertexBufferId { get => self.vbId; }
+	@inline @realtime public Handle<GpuBuffer> indexBufferId { get => self.ibId; }
+	@inline @realtime public Handle<GpuBuffer> slotBufferId { get => self.slotBufId; }
 	@inline @realtime @range(min = 0) public i32 vertexCount { get {
 		i32 v = self.vertCount;
 		return v >= 0 ? v : 0;
@@ -681,10 +681,10 @@ public class SceneRenderer {
 		enc.beginRenderPass(colorTarget.id, loadOp, GpuStoreOp.Store, clearR, clearG, clearB, clearA);
 		enc.setViewport(0.0, 0.0, f32(colorTarget.width), f32(colorTarget.height));
 		enc.setScissor(0, 0, colorTarget.width, colorTarget.height);
-		GpuRenderPipelineId boundPipe = GpuRenderPipelineId();
-		GpuBufferId boundVb = GpuBufferId();
-		GpuBufferId boundIb = GpuBufferId();
-		GpuBufferId boundSlot = GpuBufferId();
+		Handle<GpuRenderPipeline> boundPipe = Handle<GpuRenderPipeline>();
+		Handle<GpuBuffer> boundVb = Handle<GpuBuffer>();
+		Handle<GpuBuffer> boundIb = Handle<GpuBuffer>();
+		Handle<GpuBuffer> boundSlot = Handle<GpuBuffer>();
 		InstanceBlock? block = self.instances;
 		if (block != null && !self.batches.isEmpty) {
 			enc.setPushConstants(SCENE_CAMERA_SLOT, SHADER_STAGE_VERTEX | SHADER_STAGE_PIXEL, self.cameraBytes);
