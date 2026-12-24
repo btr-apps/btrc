@@ -5,6 +5,7 @@ import Library.Core.IIterable;
 import Library.Core.Math;
 import Library.Core.Memory;
 import Library.Core.Storage;
+import Library.Core.Vector;
 
 /// Contiguous bounds-checked range over `count` elements of type `T`, keeping its backing storage alive.
 public class MemoryRange<T> implements IIterable<T> {
@@ -13,12 +14,15 @@ public class MemoryRange<T> implements IIterable<T> {
 	i64 count;
 	i64 baseOffset;
 
-	MemoryRange(IStoragePin? owned, Address<T> rangeAddr, i64 count, i64 baseOffset = 0) {
-		self.owned = owned;
-		self.rangeAddr = rangeAddr;
-		self.count = count;
+	/// With a `list`, the range has all values of it and the other arguments don't count. It reads them here, once its own
+	/// object is made: making one can start the cycle collector, whose destructors can change the list. From here on the
+	/// range is open, so nothing can.
+	MemoryRange(IStoragePin? owned, Address<T> rangeAddr, i64 count, i64 baseOffset = 0, Vector<T>? list = null) {
+		self.owned = list == null ? owned : list.storage;
+		self.rangeAddr = list == null ? rangeAddr : list.storage.start;
+		self.count = list == null ? count : list.storage.count;
 		self.baseOffset = baseOffset;
-		owned?.pin();
+		self.owned?.pin();
 	}
 
 	~MemoryRange() {

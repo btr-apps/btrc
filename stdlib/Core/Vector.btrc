@@ -388,7 +388,7 @@ public class Vector<T> implements IIterable<T> {
 	/// Returns a bounds-checked `MemoryRange<T>` over the elements currently in this vector. The vector can't change its
 	/// length while the range is open, except when it has never had room for a value: then the range has nothing to read.
 	@send public MemoryRange<T> memoryRange() {
-		return MemoryRange<T>(self.storage, self.storage.start, self.storage.count, 0);
+		return MemoryRange<T>(null, self.storage.start, 0, 0, self);
 	}
 
 	/// Whether a range over the values is open. While one is, the values stay where they are, and none comes or goes. It
