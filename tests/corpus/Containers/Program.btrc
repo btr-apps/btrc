@@ -9,7 +9,6 @@ import Library.Core.Collections.Heap;
 import Library.Core.Collections.IntervalIndex;
 import Library.Core.Collections.WeightedCache;
 import Library.Core.Pools.RingWindow;
-import Library.Core.Pools.SlabPool;
 import Library.Core.Pools.SlotPool;
 
 /// The act that a destructor runs: that of the item, or of the cycle, that ends when `left` others have.
@@ -330,40 +329,6 @@ void handles(Turn turn) {
 	}, steps);
 }
 
-void slabs(Turn turn) {
-	Vector<Step<SlabPool<Item>>> steps = [];
-	steps.push(Step<SlabPool<Item>>("acquire", (c) => {
-		return f"{c.acquire(Item(9, turn)) >= 0}";
-	}));
-	steps.push(Step<SlabPool<Item>>("release", (c) => {
-		return idOf(c.release(0));
-	}));
-	steps.push(Step<SlabPool<Item>>("set", (c) => {
-		return f"{c.set(0, Item(4, turn))}";
-	}));
-	steps.push(Step<SlabPool<Item>>("clear", (c) => {
-		c.clear();
-		return "";
-	}));
-	check(turn, "SlabPool", () => {
-		SlabPool<Item> c = SlabPool<Item>(3);
-		c.acquire(Item(1, turn));
-		c.acquire(Item(2, turn));
-		return c;
-	}, (c) => {
-		string text = f"{c.length}";
-		for (i64 id = 1; id <= 9; id += 1) {
-			for (i64 slot = 0; slot < c.capacity; slot += 1) {
-				Item? item = c.get(slot);
-				if (item != null && item.id == id) {
-					text = f"{text} {id}";
-				}
-			}
-		}
-		return text;
-	}, steps);
-}
-
 void slots(Turn turn) {
 	Vector<Step<SlotPool<Item>>> steps = [];
 	steps.push(Step<SlotPool<Item>>("load", (c) => {
@@ -610,7 +575,6 @@ void main() {
 	vectors(Turn());
 	deques(Turn());
 	handles(Turn());
-	slabs(Turn());
 	slots(Turn());
 	windows(Turn());
 	maps(Turn());

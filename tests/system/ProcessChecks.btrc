@@ -1,6 +1,7 @@
 //! Child processes. The program starts itself as the child.
 
-import Library.System.{Clock, Directory, Env, File, Path, Process, ProcessMetrics};
+import Library.Core.Time.Clock;
+import Library.System.{Directory, Env, File, Path, Process, ProcessMetrics};
 import SystemChecks.Checks;
 
 i64 openFiles() {

@@ -1,5 +1,4 @@
-//! InputMap: genre-agnostic user-defined `u32` action, axis, chord, and per-action input-buffer
-//! layer over `Library.Hardware.Gamepad` plus keyboard and pointer state with `@realtime` ticking.
+//! InputMap: what the player wants to do, whatever key, button, stick or pointer says so. A game names its actions with numbers.
 //! ```btrc
 //! import Library.Game.InputMap;
 //! import Library.Hardware.Gamepad;
@@ -18,192 +17,162 @@
 //! ```
 
 import Library.Core.Collections.FlatIntMap;
-import Library.Game.Math3D;
+import Library.Geometry.Vectors;
 import Library.Hardware.Gamepad;
 import Library.Hardware.GamepadTables;
 
-const i64 KEY_CODE_SLOTS = 64;
-const i64 POINTER_BUTTON_SLOTS = 8;
 const i64 MAX_ACTIONS = 524288;
 const f64 STALE_BUFFER_AGE = 1.0e9;
 
-/// Canonical keyboard key code for declarative input bindings.
+/// A key of the keyboard. There are fewer than 64.
 public enum KeyCode : u16 { A = 0, B = 1, C = 2, D = 3, E = 4, F = 5, G = 6, H = 7, I = 8, J = 9, K = 10, L = 11, M = 12, N = 13, O = 14, P = 15, Q = 16, R = 17, S = 18, T = 19, U = 20, V = 21, W = 22, X = 23, Y = 24, Z = 25, Digit0 = 26, Digit1 = 27, Digit2 = 28, Digit3 = 29, Digit4 = 30, Digit5 = 31, Digit6 = 32, Digit7 = 33, Digit8 = 34, Digit9 = 35, Space = 36, Enter = 37, Escape = 38, Tab = 39, Backspace = 40, Up = 41, Down = 42, Left = 43, Right = 44, LeftShift = 45, RightShift = 46, LeftControl = 47, RightControl = 48, LeftAlt = 49, RightAlt = 50 }
 
-/// Canonical pointer / mouse button identifier.
+/// A button of the mouse or another pointer.
 public enum PointerButton : u8 { Left = 0, Right = 1, Middle = 2, Back = 3, Forward = 4 }
 
-/// Declarative input binding source targeting a user-defined `u32` digital action or continuous axis.
+/// What can start an action, or move it between -1 and 1.
 public enum InputBinding { GamepadBtn(GamepadButton button), GamepadAxisThreshold(GamepadAxis axis, f32 threshold, bool positive), GamepadAxisDirect(GamepadAxis axis, f32 scale, f32 deadzone), GamepadChord(GamepadButton modifier, GamepadButton trigger), Key(KeyCode key), KeyAxis(KeyCode negativeKey, KeyCode positiveKey), KeyChord(KeyCode modifier, KeyCode trigger), PointerBtn(PointerButton button) }
 
-struct ActionBindingEntry {
-	i64 slotIdx;
-	InputBinding sourceBinding;
+/// A binding and the place in `InputMap.actions` of its action.
+struct ActionBinding {
+	i64 action;
+	InputBinding source;
+}
 
-	ActionBindingEntry(i64 slotIndex, InputBinding binding) {
-		self.slotIdx = slotIndex;
-		self.sourceBinding = binding;
+/// What an input map knows of an action.
+struct ActionState {
+	u32 id;
+	bool isDown = false;
+	bool wasDown = false;
+
+	/// Whether there was a press that `consumeBuffered` hasn't taken yet, and how long ago the last press was.
+	bool hasPress = false;
+	f64 pressAge = STALE_BUFFER_AGE;
+
+	/// How long a press waits to be taken.
+	f64 bufferSeconds = 0.0;
+
+	/// From -1 to 1.
+	f32 axis = 0.0;
+
+	ActionState(u32 id) {
+		self.id = id;
 	}
 }
 
-/// Zero-allocation `@realtime` input evaluator parameterized by user-defined `u32` action IDs
-/// with per-action configurable input-buffer windows.
+/// The actions of a game and what they are bound to. `tick` reads the devices once in a frame and allocates nothing.
 public class InputMap {
-	Vector<u32> actionIds;
-	Vector<ActionBindingEntry> bindings;
+	Vector<ActionState> actions;
+	Vector<ActionBinding> bindings = Vector<ActionBinding>();
+
+	/// The place in `actions` for the number of an action.
 	FlatIntMap actionSlots;
-	MemoryRange<u8> prevDown;
-	MemoryRange<u8> currDown;
-	MemoryRange<f32> currAxis;
-	MemoryRange<f64> pressAgeSec;
-	MemoryRange<f64> bufferWindowSec;
-	MemoryRange<u8> bufferPending;
-	MemoryRange<u8> keyDown;
-	MemoryRange<u8> pointerDown;
+
+	/// One bit for each `KeyCode`, and one for each `PointerButton`.
+	u64 keysDown = 0;
+	u64 pointerDown = 0;
 	f32x2 ptrPos = f32x2(0.0, 0.0);
 	f32x2 ptrPrevPos = f32x2(0.0, 0.0);
 	f32x2 ptrDelta = f32x2(0.0, 0.0);
 
-	/// Creates an empty input map with optional initial action slot capacity (`[0, 524288]`).
+	/// A map without actions, with room for `initialCapacity`, at most 524,288.
 	public InputMap(i64 initialCapacity = 16) {
 		if (initialCapacity < 0 || initialCapacity > MAX_ACTIONS) {
 			throw InvalidArgumentError("InputMap initialCapacity must be in [0, 524288]");
 		}
-		i64 cap = initialCapacity < 8 ? 8 : initialCapacity;
-		self.actionIds = Vector<u32>(cap);
-		self.bindings = Vector<ActionBindingEntry>();
-		self.actionSlots = FlatIntMap(cap * 2);
-		self.prevDown = MemoryRange.allocate<u8>(cap);
-		self.currDown = MemoryRange.allocate<u8>(cap);
-		self.currAxis = MemoryRange.allocate<f32>(cap);
-		MemoryRange<f64> ages = MemoryRange.allocate<f64>(cap);
-		ages.fill(STALE_BUFFER_AGE);
-		self.pressAgeSec = ages;
-		self.bufferWindowSec = MemoryRange.allocate<f64>(cap);
-		self.bufferPending = MemoryRange.allocate<u8>(cap);
-		self.keyDown = MemoryRange.allocate<u8>(KEY_CODE_SLOTS);
-		self.pointerDown = MemoryRange.allocate<u8>(POINTER_BUTTON_SLOTS);
+		i64 room = Math.max(initialCapacity, 8);
+		self.actions = Vector<ActionState>(room);
+		self.actionSlots = FlatIntMap(room * 2);
 	}
 
-	@inline @realtime @range(min = 0) public i64 actionCount { get => self.actionIds.length; }
+	@inline @realtime @range(min = 0) public i64 actionCount { get => self.actions.length; }
 	@inline @realtime @range(min = 0) public i64 bindingCount { get => self.bindings.length; }
-	/// Current pointer screen coordinates (setting ignores non-finite coordinates, `@inline @realtime`).
+
+	/// Where the pointer is on the screen. A place that isn't finite is ignored.
 	@inline @realtime public f32x2 pointerPosition { get => self.ptrPos; set {
 		if (!isFiniteVec2(value)) {
 			return;
 		}
 		self.ptrPos = value;
 	} }
+
+	/// How far the pointer went between the last two calls of `tick`.
 	@inline @realtime public f32x2 pointerDelta { get => self.ptrDelta; }
 
 	@inline @realtime private i64 findSlot(u32 actionId) {
 		return self.actionSlots.getOr(i64(actionId), -1);
 	}
 
-	/// Returns whether `actionId` has been registered (`@inline @realtime`).
+	/// Whether `actionId` was registered or bound.
 	@inline @realtime public bool hasAction(u32 actionId) {
 		return self.actionSlots.has(i64(actionId));
 	}
 
-	/// Makes room for twice as many actions. Making it can run a destructor that adds actions itself, so nothing changes
-	/// before all of it is there, and nothing at all when the map has grown meanwhile.
-	private void growActionStorage() {
-		i64 nextCap = Math.max(8, self.prevDown.length * 2);
-		MemoryRange<u8> nPrev = MemoryRange.allocate<u8>(nextCap);
-		MemoryRange<u8> nCurr = MemoryRange.allocate<u8>(nextCap);
-		MemoryRange<f32> nAxis = MemoryRange.allocate<f32>(nextCap);
-		MemoryRange<f64> nAge = MemoryRange.allocate<f64>(nextCap);
-		nAge.fill(STALE_BUFFER_AGE);
-		MemoryRange<f64> nWin = MemoryRange.allocate<f64>(nextCap);
-		MemoryRange<u8> nPend = MemoryRange.allocate<u8>(nextCap);
-		if (self.prevDown.length >= nextCap) {
+	/// Makes room for one more action, unless `actionId` is there.
+	private void makeRoomFor(u32 actionId) {
+		i64 count = self.actions.length;
+		if (count < self.actions.capacity || self.hasAction(actionId)) {
 			return;
 		}
-		self.actionIds.reserve(nextCap);
-		i64 count = self.actionIds.length;
-		nPrev.copyRange(0, self.prevDown, 0, count);
-		nCurr.copyRange(0, self.currDown, 0, count);
-		nAxis.copyRange(0, self.currAxis, 0, count);
-		nAge.copyRange(0, self.pressAgeSec, 0, count);
-		nWin.copyRange(0, self.bufferWindowSec, 0, count);
-		nPend.copyRange(0, self.bufferPending, 0, count);
-		self.prevDown = nPrev;
-		self.currDown = nCurr;
-		self.currAxis = nAxis;
-		self.pressAgeSec = nAge;
-		self.bufferWindowSec = nWin;
-		self.bufferPending = nPend;
-	}
-
-	/// The slot of an action, or -1 when it has none yet and there is room for it.
-	private i64 makeRoomFor(u32 actionId) {
-		i64 existing = self.findSlot(actionId);
-		while (existing < 0 && self.actionIds.length >= self.prevDown.length) {
-			if (self.actionIds.length >= MAX_ACTIONS) {
-				throw StateError("InputMap action capacity exceeded");
-			}
-			self.growActionStorage();
-			existing = self.findSlot(actionId);
+		if (count >= MAX_ACTIONS) {
+			throw StateError("InputMap action capacity exceeded");
 		}
-		return existing;
+		self.actions.reserve(Math.max(8, count * 2));
 	}
 
-	private i64 ensureActionSlot(u32 actionId) {
-		i64 existing = self.makeRoomFor(actionId);
+	/// The place of `actionId`, which is a new one if it wasn't there.
+	private i64 requireSlot(u32 actionId) {
+		i64 existing = self.findSlot(actionId);
 		if (existing >= 0) {
 			return existing;
 		}
-		// `actionIds` has room, so the action is in both or in neither.
-		i64 slot = self.actionIds.length;
+		self.makeRoomFor(actionId);
+		// `actions` has room, so the action is in both or in neither.
+		i64 slot = self.actions.length;
 		self.actionSlots.put(i64(actionId), slot);
-		self.actionIds.push(actionId);
+		self.actions.push(ActionState(actionId));
 		return slot;
 	}
 
-	/// Registers user-defined `actionId` with default input-buffer window `bufferSeconds` (`>= 0.0`).
+	/// Adds an action, whose presses wait `bufferSeconds` for `consumeBuffered`. One that is there gets the new time.
 	public void registerAction(u32 actionId, f64 bufferSeconds = 0.0) {
 		if (!Math.isFinite(bufferSeconds) || bufferSeconds < 0.0) {
 			throw InvalidArgumentError("InputMap.registerAction: bufferSeconds must be finite and non-negative");
 		}
-		i64 slot = self.ensureActionSlot(actionId);
-		if (slot >= 0 && slot < self.bufferWindowSec.length) {
-			self.bufferWindowSec[slot] = bufferSeconds;
-		}
+		self.actions[self.requireSlot(actionId)].bufferSeconds = bufferSeconds;
 	}
 
-	/// Adds an arbitrary `InputBinding` targeting user-defined `actionId` (auto-registering if absent).
+	/// Lets `binding` start `actionId`, beside what does already. An action that isn't there is added.
 	public void bind(u32 actionId, InputBinding binding) {
-		// Room for the action can run a destructor that binds too, so room for the binding comes after it. With both, a new
-		// action is never left without its binding.
+		// With room for both, a new action is never left without its binding.
 		self.makeRoomFor(actionId);
 		if (self.bindings.length == self.bindings.capacity) {
 			self.bindings.reserve(Math.max(8, self.bindings.length * 2));
 		}
-		i64 slot = self.ensureActionSlot(actionId);
-		self.bindings.push(ActionBindingEntry(slot, binding));
+		self.bindings.push(ActionBinding(self.requireSlot(actionId), binding));
 	}
 
-	/// Binds a keyboard key to `actionId`.
+	/// Lets a key start `actionId`.
 	public void bindKey(u32 actionId, KeyCode key) {
 		self.bind(actionId, InputBinding.Key(key));
 	}
 
-	/// Binds a negative/positive keyboard key pair as a `[-1, 1]` axis on `actionId`.
+	/// Lets one key move `actionId` to -1 and another to 1.
 	public void bindKeyAxis(u32 actionId, KeyCode negativeKey, KeyCode positiveKey) {
 		self.bind(actionId, InputBinding.KeyAxis(negativeKey, positiveKey));
 	}
 
-	/// Binds a two-key chord `(modifier, trigger)` to `actionId`.
+	/// Lets two keys that are held together start `actionId`.
 	public void bindKeyChord(u32 actionId, KeyCode modifier, KeyCode trigger) {
 		self.bind(actionId, InputBinding.KeyChord(modifier, trigger));
 	}
 
-	/// Binds a standard gamepad button to `actionId`.
+	/// Lets a button of the gamepad start `actionId`.
 	public void bindGamepadButton(u32 actionId, GamepadButton button) {
 		self.bind(actionId, InputBinding.GamepadBtn(button));
 	}
 
-	/// Binds a standard gamepad analog axis to `actionId` with `scale` and per-binding `deadzone`.
+	/// Lets a stick or trigger move `actionId` by its own value times `scale`. Below `deadzone` it doesn't move.
 	public void bindGamepadAxis(u32 actionId, GamepadAxis axis, f32 scale = 1.0, f32 deadzone = 0.15) {
 		if (!Math.isFinite(f64(scale)) || !Math.isFinite(f64(deadzone)) || deadzone < 0.0 || deadzone >= 1.0) {
 			throw InvalidArgumentError("InputMap.bindGamepadAxis: scale must be finite and deadzone in [0.0, 1.0)");
@@ -211,7 +180,7 @@ public class InputMap {
 		self.bind(actionId, InputBinding.GamepadAxisDirect(axis, scale, deadzone));
 	}
 
-	/// Binds a gamepad axis threshold (`>= threshold` or `<= -threshold`) to `actionId`.
+	/// Lets a stick or trigger start `actionId` when it goes past `threshold`, or past `-threshold` if not `positive`.
 	public void bindGamepadAxisThreshold(u32 actionId, GamepadAxis axis, f32 threshold = 0.5, bool positive = true) {
 		if (!Math.isFinite(f64(threshold)) || threshold <= 0.0 || threshold >= 1.0) {
 			throw InvalidArgumentError("InputMap.bindGamepadAxisThreshold: threshold must be finite and in (0.0, 1.0)");
@@ -219,293 +188,203 @@ public class InputMap {
 		self.bind(actionId, InputBinding.GamepadAxisThreshold(axis, threshold, positive));
 	}
 
-	/// Binds a two-button gamepad chord `(modifier, trigger)` to `actionId`.
+	/// Lets two buttons that are held together start `actionId`.
 	public void bindGamepadChord(u32 actionId, GamepadButton modifier, GamepadButton trigger) {
 		self.bind(actionId, InputBinding.GamepadChord(modifier, trigger));
 	}
 
-	/// Binds a pointer button to `actionId`.
+	/// Lets a button of the pointer start `actionId`.
 	public void bindPointerButton(u32 actionId, PointerButton button) {
 		self.bind(actionId, InputBinding.PointerBtn(button));
 	}
 
-	/// Clears all registered bindings while keeping registered actions intact.
+	/// Takes every binding away. The actions stay.
 	public void clearBindings() {
 		self.bindings.clear();
 	}
 
-	/// Updates live keyboard state for `key` without allocating (`@inline @realtime`).
+	/// Says that a key went down or up.
 	@inline @realtime public void setKey(KeyCode key, bool pressed) {
-		i64 idx = i64(u16(key));
-		MemoryRange<u8> ks = self.keyDown;
-		if (idx >= 0 && idx < ks.length) {
-			ks[idx] = pressed ? u8(1) : u8(0);
-		}
+		u64 bit = u64(1) << (u64(u16(key)) & 63);
+		self.keysDown = pressed ? self.keysDown | bit : self.keysDown & ~bit;
 	}
 
-	/// Updates live pointer button state without allocating (`@inline @realtime`).
+	/// Says that a button of the pointer went down or up.
 	@inline @realtime public void setPointerButton(PointerButton button, bool pressed) {
-		i64 idx = i64(u8(button));
-		MemoryRange<u8> ps = self.pointerDown;
-		if (idx >= 0 && idx < ps.length) {
-			ps[idx] = pressed ? u8(1) : u8(0);
-		}
+		u64 bit = u64(1) << (u64(u8(button)) & 63);
+		self.pointerDown = pressed ? self.pointerDown | bit : self.pointerDown & ~bit;
 	}
 
 	@inline @realtime private bool isKeyDown(KeyCode key) {
-		i64 idx = i64(u16(key));
-		MemoryRange<u8> ks = self.keyDown;
-		return idx >= 0 && idx < ks.length && ks[idx] != u8(0);
+		return ((self.keysDown >> (u64(u16(key)) & 63)) & 1) != 0;
 	}
 
-	@inline @realtime private bool isPointerDown(PointerButton btn) {
-		i64 idx = i64(u8(btn));
-		MemoryRange<u8> ps = self.pointerDown;
-		return idx >= 0 && idx < ps.length && ps[idx] != u8(0);
+	@inline @realtime private bool isPointerDown(PointerButton button) {
+		return ((self.pointerDown >> (u64(u8(button)) & 63)) & 1) != 0;
 	}
 
-	@inline @realtime private void accumulateAxis(i64 idx, f32 value) {
-		if (!Math.isFinite(f64(value))) {
-			return;
-		}
-		MemoryRange<f32> axes = self.currAxis;
-		if (idx >= 0 && idx < axes.length) {
-			axes[idx] = Math.clamp(axes[idx] + value, f32(-1.0), f32(1.0));
+	/// Moves an action by `value`, and says that it is down if `isDown`.
+	@inline @realtime private void move(i64 action, f32 value, bool isDown) {
+		Vector<ActionState> actions = self.actions;
+		if (action >= 0 && action < actions.length) {
+			ActionState state = actions[action];
+			state.axis = Math.isFinite(f64(value)) ? Math.clamp(state.axis + value, f32(-1.0), f32(1.0)) : state.axis;
+			state.isDown = state.isDown || isDown;
+			actions[action] = state;
 		}
 	}
 
-	@inline @realtime private void markDown(i64 idx) {
-		MemoryRange<u8> cur = self.currDown;
-		if (idx >= 0 && idx < cur.length) {
-			cur[idx] = u8(1);
-		}
-	}
-
-	/// Samples all bindings against `gamepad`, keyboard, and pointer state, advancing edge and buffer timers (`@realtime`).
-	/// When `stickDeadzone > 0.0`, stick axes are filtered once with `applyDeadzone(..., deadzoneMode)` without allocating.
+	/// Reads what every action is bound to, `dtSec` seconds after the last time. With a `stickDeadzone` above 0 the two values of a
+	/// stick are filtered together, in place of the `deadzone` of each binding.
 	@realtime public void tick(f64 dtSec, GamepadState? gamepad = null, f32 stickDeadzone = 0.0, DeadzoneMode deadzoneMode = DeadzoneMode.Radial) {
 		f64 dt = (Math.isFinite(dtSec) && dtSec >= 0.0) ? dtSec : 0.0;
 		self.ptrDelta = self.ptrPos - self.ptrPrevPos;
 		self.ptrPrevPos = self.ptrPos;
-		bool useStickDz = gamepad != null && Math.isFinite(f64(stickDeadzone)) && stickDeadzone > f32(0.0);
-		f32 fLeftX = 0.0;
-		f32 fLeftY = 0.0;
-		f32 fRightX = 0.0;
-		f32 fRightY = 0.0;
-		if (gamepad != null && useStickDz) {
-			var (lx, ly) = applyDeadzone(gamepad[GamepadAxis.LeftX], gamepad[GamepadAxis.LeftY], stickDeadzone, deadzoneMode);
-			var (rx, ry) = applyDeadzone(gamepad[GamepadAxis.RightX], gamepad[GamepadAxis.RightY], stickDeadzone, deadzoneMode);
-			fLeftX = lx;
-			fLeftY = ly;
-			fRightX = rx;
-			fRightY = ry;
+		Vector<ActionState> actions = self.actions;
+		for (i64 i = 0; i < actions.length; i += 1) {
+			ActionState state = actions[i];
+			state.wasDown = state.isDown;
+			state.isDown = false;
+			state.axis = 0.0;
+			state.pressAge = Math.min(state.pressAge + dt, STALE_BUFFER_AGE);
+			actions[i] = state;
 		}
-		MemoryRange<u8> prev = self.prevDown;
-		MemoryRange<u8> cur = self.currDown;
-		MemoryRange<f32> axes = self.currAxis;
-		MemoryRange<f64> ages = self.pressAgeSec;
-		MemoryRange<u8> pend = self.bufferPending;
-		i64 n = self.actionIds.length;
-		for (i64 i = 0; i < n; i += 1) {
-			if (i < prev.length && i < cur.length) {
-				prev[i] = cur[i];
-				cur[i] = u8(0);
-			}
-			if (i < axes.length) {
-				axes[i] = 0.0;
-			}
-			if (i < ages.length) {
-				ages[i] = Math.min(ages[i] + dt, STALE_BUFFER_AGE);
-			}
+		bool filtersSticks = gamepad != null && Math.isFinite(f64(stickDeadzone)) && stickDeadzone > f32(0.0);
+		// Left x and y, right x and y.
+		f32x4 sticks = f32x4(0.0, 0.0, 0.0, 0.0);
+		if (gamepad != null && filtersSticks) {
+			var (leftX, leftY) = applyDeadzone(gamepad[GamepadAxis.LeftX], gamepad[GamepadAxis.LeftY], stickDeadzone, deadzoneMode);
+			var (rightX, rightY) = applyDeadzone(gamepad[GamepadAxis.RightX], gamepad[GamepadAxis.RightY], stickDeadzone, deadzoneMode);
+			sticks = f32x4(leftX, leftY, rightX, rightY);
 		}
-		Vector<ActionBindingEntry> list = self.bindings;
-		for (i64 i = 0; i < list.length; i += 1) {
-			if (i >= list.length) {
-				break;
-			}
-			ActionBindingEntry entry = list[i];
-			i64 actIdx = entry.slotIdx;
-			switch (entry.sourceBinding) {
-				case InputBinding.GamepadBtn(btn):
-					if (gamepad != null && gamepad.isPressed(btn)) {
-						self.markDown(actIdx);
-						self.accumulateAxis(actIdx, 1.0);
-					}
-				case InputBinding.GamepadAxisThreshold(axis, thresh, positive):
+		Vector<ActionBinding> bindings = self.bindings;
+		for (i64 i = 0; i < bindings.length; i += 1) {
+			ActionBinding binding = bindings[i];
+			switch (binding.source) {
+				case InputBinding.GamepadBtn(button):
+					self.press(binding.action, gamepad != null && gamepad.isPressed(button));
+				case InputBinding.GamepadAxisThreshold(axis, threshold, positive):
 					if (gamepad != null) {
-						f32 val = gamepad[axis];
-						f32 th = Math.isFinite(f64(thresh)) ? Math.clamp(Math.abs(thresh), f32(0.01), f32(0.99)) : f32(0.5);
-						bool hit = positive ? (val >= th) : (val <= -th);
-						if (hit) {
-							self.markDown(actIdx);
-							self.accumulateAxis(actIdx, Math.abs(val));
+						f32 value = gamepad[axis];
+						f32 limit = Math.isFinite(f64(threshold)) ? Math.clamp(Math.abs(threshold), f32(0.01), f32(0.99)) : f32(0.5);
+						if (positive ? value >= limit : value <= -limit) {
+							self.move(binding.action, Math.abs(value), true);
 						}
 					}
-				case InputBinding.GamepadAxisDirect(axis, scale, dz):
+				case InputBinding.GamepadAxisDirect(axis, scale, deadzone):
 					if (gamepad != null) {
-						f32 filtered = 0.0;
-						if (gamepadAxisIsTrigger(axis)) {
-							filtered = applyTriggerDeadzone(gamepad[axis], dz);
-						} else if (useStickDz) {
-							switch (axis) {
-								case GamepadAxis.LeftX:
-									filtered = fLeftX;
-								case GamepadAxis.LeftY:
-									filtered = fLeftY;
-								case GamepadAxis.RightX:
-									filtered = fRightX;
-								case GamepadAxis.RightY:
-									filtered = fRightY;
-								case GamepadAxis.LeftTrigger:
-									filtered = applyAxialDeadzone(gamepad[axis], dz);
-								case GamepadAxis.RightTrigger:
-									filtered = applyAxialDeadzone(gamepad[axis], dz);
-							}
-						} else {
-							filtered = applyAxialDeadzone(gamepad[axis], dz);
-						}
-						f32 sc = Math.isFinite(f64(scale)) ? scale : f32(1.0);
-						f32 out = filtered * sc;
-						self.accumulateAxis(actIdx, out);
-						if (Math.abs(out) > f32(0.5)) {
-							self.markDown(actIdx);
-						}
+						f32 value = InputMap.filtered(gamepad[axis], axis, deadzone, filtersSticks, sticks) * (Math.isFinite(f64(scale)) ? scale : f32(1.0));
+						self.move(binding.action, value, Math.abs(value) > f32(0.5));
 					}
-				case InputBinding.GamepadChord(modBtn, trigBtn):
-					if (gamepad != null && gamepad.isPressed(modBtn) && gamepad.isPressed(trigBtn)) {
-						self.markDown(actIdx);
-						self.accumulateAxis(actIdx, 1.0);
-					}
-				case InputBinding.Key(k):
-					if (self.isKeyDown(k)) {
-						self.markDown(actIdx);
-						self.accumulateAxis(actIdx, 1.0);
-					}
-				case InputBinding.KeyAxis(negK, posK):
-					f32 v = 0.0;
-					if (self.isKeyDown(posK)) {
-						v += 1.0;
-					}
-					if (self.isKeyDown(negK)) {
-						v -= 1.0;
-					}
-					self.accumulateAxis(actIdx, v);
-					if (v != 0.0) {
-						self.markDown(actIdx);
-					}
-				case InputBinding.KeyChord(modK, trigK):
-					if (self.isKeyDown(modK) && self.isKeyDown(trigK)) {
-						self.markDown(actIdx);
-						self.accumulateAxis(actIdx, 1.0);
-					}
-				case InputBinding.PointerBtn(pb):
-					if (self.isPointerDown(pb)) {
-						self.markDown(actIdx);
-						self.accumulateAxis(actIdx, 1.0);
-					}
+				case InputBinding.GamepadChord(modifier, trigger):
+					self.press(binding.action, gamepad != null && gamepad.isPressed(modifier) && gamepad.isPressed(trigger));
+				case InputBinding.Key(key):
+					self.press(binding.action, self.isKeyDown(key));
+				case InputBinding.KeyAxis(negativeKey, positiveKey):
+					f32 value = (self.isKeyDown(positiveKey) ? f32(1.0) : f32(0.0)) - (self.isKeyDown(negativeKey) ? f32(1.0) : f32(0.0));
+					self.move(binding.action, value, value != 0.0);
+				case InputBinding.KeyChord(modifier, trigger):
+					self.press(binding.action, self.isKeyDown(modifier) && self.isKeyDown(trigger));
+				case InputBinding.PointerBtn(button):
+					self.press(binding.action, self.isPointerDown(button));
 			}
 		}
-		for (i64 i = 0; i < n; i += 1) {
-			bool rising = false;
-			if (i < cur.length && i < prev.length) {
-				rising = cur[i] != u8(0) && prev[i] == u8(0);
-			}
-			if (rising && i < ages.length && i < pend.length) {
-				ages[i] = 0.0;
-				pend[i] = u8(1);
+		for (i64 i = 0; i < actions.length; i += 1) {
+			ActionState state = actions[i];
+			if (state.isDown && !state.wasDown) {
+				state.pressAge = 0.0;
+				state.hasPress = true;
+				actions[i] = state;
 			}
 		}
 	}
 
-	/// Whether `actionId` is currently active (`@inline @realtime`).
+	/// Moves an action all the way to 1 if its key or button is down.
+	@inline @realtime private void press(i64 action, bool isDown) {
+		if (isDown) {
+			self.move(action, 1.0, true);
+		}
+	}
+
+	/// The value of a stick or trigger without what is in its dead zone.
+	@realtime private static f32 filtered(f32 value, GamepadAxis axis, f32 deadzone, bool filtersSticks, f32x4 sticks) {
+		if (gamepadAxisIsTrigger(axis)) {
+			return applyTriggerDeadzone(value, deadzone);
+		}
+		if (filtersSticks) {
+			switch (axis) {
+				case GamepadAxis.LeftX:
+					return sticks.x;
+				case GamepadAxis.LeftY:
+					return sticks.y;
+				case GamepadAxis.RightX:
+					return sticks.z;
+				case GamepadAxis.RightY:
+					return sticks.w;
+				default:
+					break;
+			}
+		}
+		return applyAxialDeadzone(value, deadzone);
+	}
+
+	/// What the map knows of `actionId`, or of no action.
+	@inline @realtime private ActionState? stateOf(u32 actionId) {
+		i64 slot = self.findSlot(actionId);
+		Vector<ActionState> actions = self.actions;
+		return slot >= 0 && slot < actions.length ? actions[slot] : null;
+	}
+
+	/// Whether the action is down.
 	@inline @realtime public bool isPressed(u32 actionId) {
-		i64 idx = self.findSlot(actionId);
-		MemoryRange<u8> cur = self.currDown;
-		return idx >= 0 && idx < cur.length && cur[idx] != u8(0);
+		ActionState? state = self.stateOf(actionId);
+		return state != null && state.isDown;
 	}
 
-	/// Whether `actionId` transitioned from released to pressed on the current tick (`@inline @realtime`).
+	/// Whether the action went down in the last `tick`.
 	@inline @realtime public bool justPressed(u32 actionId) {
-		i64 idx = self.findSlot(actionId);
-		MemoryRange<u8> cur = self.currDown;
-		MemoryRange<u8> prev = self.prevDown;
-		if (idx < 0 || idx >= cur.length || idx >= prev.length) {
-			return false;
-		}
-		return cur[idx] != u8(0) && prev[idx] == u8(0);
+		ActionState? state = self.stateOf(actionId);
+		return state != null && state.isDown && !state.wasDown;
 	}
 
-	/// Whether `actionId` transitioned from pressed to released on the current tick (`@inline @realtime`).
+	/// Whether the action went up in the last `tick`.
 	@inline @realtime public bool justReleased(u32 actionId) {
-		i64 idx = self.findSlot(actionId);
-		MemoryRange<u8> cur = self.currDown;
-		MemoryRange<u8> prev = self.prevDown;
-		if (idx < 0 || idx >= cur.length || idx >= prev.length) {
-			return false;
-		}
-		return cur[idx] == u8(0) && prev[idx] != u8(0);
+		ActionState? state = self.stateOf(actionId);
+		return state != null && !state.isDown && state.wasDown;
 	}
 
-	/// Current normalized value of `actionId` in `[-1.0, 1.0]` (`@inline @realtime`).
+	/// How far the action is moved, from -1 to 1. It is 0 for one that isn't there.
 	@inline @realtime public f32 axisValue(u32 actionId) {
-		i64 idx = self.findSlot(actionId);
-		MemoryRange<f32> axes = self.currAxis;
-		if (idx < 0 || idx >= axes.length) {
-			return 0.0;
-		}
-		return axes[idx];
+		ActionState? state = self.stateOf(actionId);
+		return state == null ? f32(0.0) : state.axis;
 	}
 
-	/// Combines any two user-defined axis actions `(xActionId, yActionId)` into a 2D vector clamped to unit radius (`@realtime`).
+	/// Two actions as a direction, which is at most 1 long.
 	@realtime public f32x2 axisVector2D(u32 xActionId, u32 yActionId) {
-		f32x2 v = f32x2(self.axisValue(xActionId), self.axisValue(yActionId));
-		f64 len2 = f64(dot(v, v));
-		if (len2 > 1.0) {
-			return v * f32(1.0 / Math.sqrt(len2));
-		}
-		return v;
+		f32x2 direction = f32x2(self.axisValue(xActionId), self.axisValue(yActionId));
+		f64 squares = f64(dot(direction, direction));
+		return squares > 1.0 ? direction * f32(1.0 / Math.sqrt(squares)) : direction;
 	}
 
-	/// Whether an unconsumed press of `actionId` occurred within `windowSec` (or registered per-action window when `null`, `@inline @realtime`).
+	/// Whether the action went down in the last `windowSec` seconds, or in its own time, and `consumeBuffered` hasn't taken that.
 	@inline @realtime public bool hasBuffered(u32 actionId, f64? windowSec = null) {
-		i64 idx = self.findSlot(actionId);
-		MemoryRange<f64> wins = self.bufferWindowSec;
-		if (idx < 0 || idx >= wins.length) {
+		ActionState? state = self.stateOf(actionId);
+		if (state == null || !state.hasPress) {
 			return false;
 		}
-		f64 win = windowSec || wins[idx];
-		if (!Math.isFinite(win) || win < 0.0) {
-			return false;
-		}
-		MemoryRange<u8> pend = self.bufferPending;
-		MemoryRange<f64> ages = self.pressAgeSec;
-		if (idx < 0 || idx >= pend.length || idx >= ages.length) {
-			return false;
-		}
-		return pend[idx] != u8(0) && ages[idx] <= win;
+		f64 window = windowSec || state.bufferSeconds;
+		return Math.isFinite(window) && window >= 0.0 && state.pressAge <= window;
 	}
 
-	/// Consumes a buffered press of `actionId` within `windowSec` (or registered window when `null`), returning `true` at most once per press (`@realtime`).
+	/// The same as `hasBuffered`, and takes the press, so that it counts once.
 	@realtime public bool consumeBuffered(u32 actionId, f64? windowSec = null) {
-		i64 idx = self.findSlot(actionId);
-		MemoryRange<f64> wins = self.bufferWindowSec;
-		if (idx < 0 || idx >= wins.length) {
+		if (!self.hasBuffered(actionId, windowSec)) {
 			return false;
 		}
-		f64 win = windowSec || wins[idx];
-		if (!Math.isFinite(win) || win < 0.0) {
-			return false;
-		}
-		MemoryRange<u8> pend = self.bufferPending;
-		MemoryRange<f64> ages = self.pressAgeSec;
-		if (idx < 0 || idx >= pend.length || idx >= ages.length) {
-			return false;
-		}
-		if (pend[idx] == u8(0) || ages[idx] > win) {
-			return false;
-		}
-		if (idx >= 0 && idx < pend.length) {
-			pend[idx] = u8(0);
+		i64 slot = self.findSlot(actionId);
+		Vector<ActionState> actions = self.actions;
+		if (slot >= 0 && slot < actions.length) {
+			actions[slot].hasPress = false;
 		}
 		return true;
 	}

@@ -41,13 +41,13 @@ public struct Shape {
 /// The lists keep their memory, so painting as many shapes as the last time allocates nothing.
 public class Canvas {
 	/// The shapes in the order in which they are drawn. For a backend.
-	public Vector<Shape> shapes { get; private set; }
+	public const Vector<Shape> shapes;
 	/// The texts of the shapes. For a backend.
-	public Vector<string> texts { get; private set; }
+	public const Vector<string> texts;
 	/// The pictures of the shapes. For a backend.
-	public Vector<RgbaFrame> pictures { get; private set; }
+	public const Vector<RgbaFrame> pictures;
 	/// The samples of the shapes. For a backend.
-	public Vector<MemoryRange<f32>> waves { get; private set; }
+	public const Vector<MemoryRange<f32>> waves;
 	State<Size> size;
 
 	Canvas() {

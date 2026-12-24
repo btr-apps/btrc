@@ -175,7 +175,7 @@ void main() {
 
     def test_pools_all(self):
         lines, _ = _run_prog("""
-import Library.Core.Pools.{Arena, BufferPool, RingWindow, SlabPool, SlotPool};
+import Library.Core.Pools.{Arena, BufferPool, RingWindow, SlotPool};
 @realtime i64 findSlotRt(SlotPool<string> sp, i64 key) { return sp.findSlot(key); }
 
 void main() {
@@ -210,15 +210,6 @@ void main() {
 	var b4 = bp.acquire(90);
 	Console.print(f"bp:{b1.length}:{r1 && r2 && !r3 && bp.length == 1}:{bp.reuseHits}:{b4.length}:{bp.retainedBytes}");
 
-	// SlabPool O(1) acquire/release/full
-	SlabPool<i64> slab = SlabPool<i64>(2);
-	i64 s0 = slab.acquire(11);
-	i64 s1 = slab.acquire(22);
-	i64 sFull = slab.acquire(33);
-	i64? rel = slab.release(s0);
-	i64 s2 = slab.acquire(44);
-	Console.print(f"slab:{sFull == -1}:{rel || 0}:{s2 == s0}:{slab.get(s2) || 0}:{slab.length}");
-
 	// SlotPool residency, pinned window, stale generation drop, .length
 	SlotPool<string> sp = SlotPool<string>(2);
 	sp.setVisibleWindow(10, 12);
@@ -243,7 +234,7 @@ void main() {
 }
 """)
         self.assertEqual(lines, [
-            "arena:true:true:true:0:64", "bp:128:true:1:128:256", "slab:true:11:true:44:2",
+            "arena:true:true:true:0:64", "bp:128:true:1:128:256",
             "sp:true:true:true:true:true:true", "rw:3:30:50:40:5",
         ])
 
@@ -477,7 +468,7 @@ void main() {
         ts_args = [str(int(datetime.datetime(*d, tzinfo=datetime.timezone.utc).timestamp())) for d in test_dates]
 
         lines, _ = _run_prog("""
-import Library.Core.Data.{JSON, JSONTape, TOML, TOMLTape};
+import Library.Core.Data.{JSON, JSONTape, TOML};
 import Library.Core.Time.{DateTime, Duration, Timer};
 
 void main() {
@@ -500,14 +491,8 @@ void main() {
 	i64? missNode = jt.findPath("server.missing");
 	i64? arrNode = jt.findField(0, "arr");
 	i64? arrElem1 = arrNode != null ? jt.elementAt(arrNode, 1) : null;
-	TOMLTape tt = TOMLTape.parse("[srv]\\nport = 8080\\nvals = [3, 4]\\n");
-	i64? tPort = tt.findPath("srv.port");
-	i64? tVals = tt.findPath("srv.vals");
-	i64? tElem0 = tVals != null ? tt.elementAt(tVals, 0) : null;
 	bool jtPathOk = portNode != null && jt.intAt(portNode) == 9090 && missNode == null
-		&& arrNode != null && arrElem1 != null && jt.intAt(arrElem1) == 20 && jt.elementAt(arrNode, 5) == null && jt.findField(0, "none") == null
-		&& tPort != null && tt.intAt(tPort) == 8080 && tt.findPath("srv.nope") == null
-		&& tVals != null && tElem0 != null && tt.intAt(tElem0) == 3 && tt.elementAt(tVals, 5) == null && tt.findField(0, "none") == null;
+		&& arrNode != null && arrElem1 != null && jt.intAt(arrElem1) == 20 && jt.elementAt(arrNode, 5) == null && jt.findField(0, "none") == null;
 	Console.print(f"json_err:{bad0 && bad1 && bad2 && bad3 && jtPathOk}");
 
 	// Strict TOML v1.0 parser + extractors + TOML.stringify round-trip
@@ -538,13 +523,13 @@ void main() {
 
 	// Duration + Timer
 	ManualClock clk = ManualClock(0);
-	Stopwatch sw = Stopwatch.startNew(clk.source());
-	BudgetTimer bt = BudgetTimer(Duration.fromMillis(16), clk.source());
-	Deadline dl = Deadline.after(Duration.fromMillis(10), clk.source());
+	Stopwatch sw = Stopwatch.startNew(clk);
+	BudgetTimer bt = BudgetTimer(Duration.fromMillis(16), clk);
+	Deadline dl = Deadline.after(Duration.fromMillis(10), clk);
 	clk.advance(Duration.fromMillis(8));
 	bool midOk = sw.elapsed() == Duration.fromMillis(8) && !bt.isExpired && bt.remaining() == Duration.fromMillis(8) && !dl.isExpired;
 	clk.advance(Duration.fromMillis(10));
-	Deadline dl2 = Deadline(dl.deadlineNanos, ManualClock(999).source());
+	Deadline dl2 = Deadline(dl.nanos, ManualClock(999));
 	Map<Deadline, i64> dlMap = Map<Deadline, i64>();
 	dlMap[dl] = 11;
 	bool dlHit = dlMap[dl2] == 11;
