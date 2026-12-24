@@ -1,9 +1,8 @@
-//! Image: overflow-checked pixel buffers, format conversion, lossless geometry transforms, resampling, and mipmaps.
+//! Image: a picture in memory, its pixels one by one or row by row, and copies of it in other formats, colors and directions.
 
-import Library.Core.Bytes.CodecOps;
-import Library.Image.{ColorProfile, ColorTables, PixelTables};
+import Library.Image.{Color, ColorConversion, ColorProfile, ColorSpace, PixelFormat, Resize};
 
-/// Maximum single image dimension allowed by safe allocation bounds (`65536` px).
+/// The most pixels that a side of an image can have.
 public const i64 IMAGE_MAX_DIM = 65536;
 
 /// How many bytes a new image may have unless the caller says otherwise: `2` GiB, or 134 megapixels as `RGBA32F`.
@@ -45,7 +44,29 @@ public struct ImageInfo {
 	}
 }
 
-/// Overflow-checked, bounds-safe 2D image buffer supporting 8-bit, 16-bit, half-float, and RGBA32F working surfaces.
+/// How many pixels an image has at least for all processors to work on it.
+const i64 IMAGE_MIN_SHARED_PIXELS = 65536;
+
+/// How far a turn goes along rows and columns before it comes back, so that both sides stay in the processor's cache.
+const i64 TURN_BLOCK = 32;
+
+/// Rows of an image that one thread works on.
+struct RowBand {
+	i64 from;
+	i64 end;
+
+	/// The `height` rows of an image in parts: one if it is small, and a few for each processor if it isn't.
+	static Vector<RowBand> of(i64 width, i64 height) {
+		i64 count = width * height < IMAGE_MIN_SHARED_PIXELS ? 1 : Math.min(Runtime.cpuCount() * 4, height);
+		Vector<RowBand> bands = Vector<RowBand>(count);
+		for (i64 i = 0; i < count; i += 1) {
+			bands.push(RowBand(height * i / count, height * (i + 1) / count));
+		}
+		return bands;
+	}
+}
+
+/// A picture: `height` rows of `width` pixels from the top, without gaps, each as `format` says.
 ///
 /// `colorSpace` says what the values mean as color. An image read from a file whose own profile is none of the color
 /// spaces has a `profile` and no `colorSpace`, and an image with neither has colors that aren't known.
@@ -57,16 +78,33 @@ public struct ImageInfo {
 /// A file that was cut off or damaged after its beginning still gives a picture, as far as it goes. `problem` says what is
 /// wrong, and `completeRows` how much of the picture is whole. Only PNG and Deflate in a TIFF have checksums, so in other files
 /// a pixel that was changed isn't noticed.
+///
+/// ```btrc
+/// import Library.Image.{Color, Image};
+///
+/// void main() {
+/// 	Image image = Image.allocate(4, 4);
+/// 	image.fill(Color.white);
+/// 	image.setColorAt(1, 0, Color(26, 115, 232));
+/// 	Console.print(f"{image.rotate90CW().colorAt(3, 1)}"); // => #1A73E8
+/// 	Console.print(image.resized(2, 2).colorAt(1, 1) == Color.white); // => true
+/// }
+/// ```
 public class Image {
 	i64 imgWidth;
 	i64 imgHeight;
-	PixelFormat imgFormat;
-	ColorSpace? imgColorSpace;
-	ColorProfile? imgProfile;
-	MemoryRange<u8> byteData;
-	MemoryRange<f32> floatData;
-	i64 numPixels;
-	i64 rowStrideBytes;
+
+	/// How a pixel is stored.
+	@send public PixelFormat format { get; private set; }
+
+	/// What the values mean as color, or `null` if only the `profile` says, or nothing does.
+	@send public ColorSpace? colorSpace { get; private set; }
+
+	/// The color profile that this image was read with or `tagged` with, or `null`.
+	@send public ColorProfile? profile { get; private set; }
+
+	/// The pixels, row after row.
+	@send public MemoryRange<u8> bytes { get; private set; }
 
 	/// What the file said, or `null` for an image that isn't from a file.
 	i64? statedOrientation = null;
@@ -75,45 +113,31 @@ public class Image {
 	string? fileProblem = null;
 	i64? wholeRows = null;
 
-	/// Creates a validated `Image`, verifying dimensions, byte stride, and backing storage lengths.
-	/// With a `profile`, the color space is the profile's.
-	public Image(i64 width, i64 height, PixelFormat format, ColorSpace? colorSpace, MemoryRange<u8> bytes, MemoryRange<f32> floats, ColorProfile? profile = null) {
-		i64 bpp = pixelFormatBytesPerPixel(format);
-		i64 expectedBytes = Image.checkedByteSize(width, height, bpp, I64_MAX);
-		if (bytes.length != expectedBytes) {
-			throw InvalidArgumentError("Image byte storage length does not match width * height * bpp");
+	/// An image of the pixels in `bytes`, which it doesn't copy: writing there changes the image. With a `profile`, the color space
+	/// is the profile's. Channels of 16 and 32 bits have to start at a multiple of their size in memory.
+	public Image(i64 width, i64 height, PixelFormat format, MemoryRange<u8> bytes, ColorSpace? colorSpace = ColorSpace.SRGB, ColorProfile? profile = null) {
+		if (!format.isValid) {
+			throw InvalidArgumentError(f"an image can't have {format.channels} channels of {format.bitDepth} bits");
 		}
-		i64 px = width * height;
-		if (px < 0) {
-			throw InvalidArgumentError("Image pixel count overflow");
+		i64 size = Image.checkedByteSize(width, height, format.bytesPerPixel, I64_MAX);
+		if (bytes.length != size) {
+			throw InvalidArgumentError(f"{width} x {height} pixels of {format.name} are {size} bytes, not {bytes.length}");
 		}
-		i64 sb = width * bpp;
-		if (sb < 0) {
-			throw InvalidArgumentError("Image row stride overflow");
-		}
-		bool isFloat32 = format == PixelFormat.RGBA32F || format == PixelFormat.R32F;
-		MemoryRange<u8> actualBytes = bytes;
-		if (isFloat32) {
-			i64 expectedFloats = px * pixelFormatChannels(format);
-			if (floats.length != expectedFloats) {
-				throw InvalidArgumentError("Image float storage length does not match width * height * channels");
-			}
-			actualBytes = floats.asBytes();
-		} else if (!floats.isEmpty) {
-			throw InvalidArgumentError("Image float storage must be empty for non-float formats");
+		if (format.bitDepth == 32) {
+			bytes.reinterpret<f32>();
+		} else if (format.bitDepth == 16) {
+			bytes.reinterpret<u16>();
 		}
 		self.imgWidth = width;
 		self.imgHeight = height;
-		self.imgFormat = format;
-		self.imgColorSpace = profile == null ? colorSpace : profile.colorSpace;
-		self.imgProfile = profile;
-		self.byteData = actualBytes;
-		self.floatData = floats;
-		self.numPixels = px;
-		self.rowStrideBytes = sb;
+		self.format = format;
+		self.bytes = bytes;
+		self.colorSpace = profile == null ? colorSpace : profile.colorSpace;
+		self.profile = profile;
 	}
 
-	/// Computes `width * height * bpp` with overflow, dimension, and budget safety checks.
+	/// How many bytes `width` x `height` pixels of `bpp` bytes take. Throws if a side isn't from 1 to `IMAGE_MAX_DIM`, or if these are
+	/// more than `maxBytes`.
 	public static i64 checkedByteSize(i64 width, i64 height, i64 bpp, i64 maxBytes = IMAGE_MAX_BYTES) {
 		if (maxBytes <= 0) {
 			throw InvalidArgumentError("maxBytes must be positive");
@@ -134,44 +158,17 @@ public class Image {
 		return pixels * bpp;
 	}
 
-	/// Allocates a zero-initialized `Image` of at most `maxBytes` bytes. A null `colorSpace` says that the colors aren't known.
-	public static Image allocate(i64 width, i64 height, PixelFormat format, ColorSpace? colorSpace = ColorSpace.SRGB, i64 maxBytes = IMAGE_MAX_BYTES) {
-		i64 bpp = pixelFormatBytesPerPixel(format);
-		i64 totalBytes = Image.checkedByteSize(width, height, bpp, maxBytes);
-		if (format == PixelFormat.RGBA32F || format == PixelFormat.R32F) {
-			i64 ch = pixelFormatChannels(format);
-			MemoryRange<f32> flts = MemoryRange.allocate<f32>(width * height * ch);
-			return Image(width, height, format, colorSpace, flts.asBytes(), flts);
+	/// An image of at most `maxBytes` bytes in which every value is 0. A `colorSpace` of `null` says that the colors aren't known.
+	public static Image allocate(i64 width, i64 height, PixelFormat format = PixelFormat.RGBA8, ColorSpace? colorSpace = ColorSpace.SRGB, i64 maxBytes = IMAGE_MAX_BYTES) {
+		if (!format.isValid) {
+			throw InvalidArgumentError(f"an image can't have {format.channels} channels of {format.bitDepth} bits");
 		}
-		MemoryRange<u8> raw = MemoryRange.allocate<u8>(totalBytes);
-		MemoryRange<f32> emptyFloats = MemoryRange.allocate<f32>(0);
-		return Image(width, height, format, colorSpace, raw, emptyFloats);
-	}
-
-	/// Allocates a zero-initialized `RGBA8` image.
-	public static Image allocateRGBA8(i64 width, i64 height, ColorSpace? colorSpace = ColorSpace.SRGB, i64 maxBytes = IMAGE_MAX_BYTES) {
-		return Image.allocate(width, height, PixelFormat.RGBA8, colorSpace, maxBytes);
-	}
-
-	/// Allocates an `RGBA8` image populated with a defensive copy of `rgbaBytes`.
-	public static Image fromRGBA8(i64 width, i64 height, MemoryRange<u8> rgbaBytes, ColorSpace? colorSpace = ColorSpace.SRGB) {
-		i64 expected = Image.checkedByteSize(width, height, 4, I64_MAX);
-		if (rgbaBytes.length != expected) {
-			throw InvalidArgumentError("fromRGBA8 byte length must equal width * height * 4");
-		}
-		Image img = Image.allocateRGBA8(width, height, colorSpace, I64_MAX);
-		img.byteData.copyFrom(rgbaBytes);
-		return img;
-	}
-
-	/// Allocates a zero-initialized `RGBA32F` linear working-surface image.
-	public static Image allocateRGBA32F(i64 width, i64 height, ColorSpace? colorSpace = ColorSpace.LinearSRGB, i64 maxBytes = IMAGE_MAX_BYTES) {
-		return Image.allocate(width, height, PixelFormat.RGBA32F, colorSpace, maxBytes);
+		return Image(width, height, format, MemoryRange.allocate<u8>(Image.checkedByteSize(width, height, format.bytesPerPixel, maxBytes)), colorSpace);
 	}
 
 	/// This image's pixels, without a copy, with their colors as `profile` says.
 	public Image tagged(ColorProfile profile) {
-		return Image(self.imgWidth, self.imgHeight, self.imgFormat, null, self.byteData, self.floatData, profile).madeFrom(self, self.completeRows);
+		return Image(self.imgWidth, self.imgHeight, self.format, self.bytes, null, profile).madeFrom(self, self.completeRows);
 	}
 
 	/// This image, whose pixels were made from those of `source`. Whatever makes one image from another says so here, so that the
@@ -180,7 +177,7 @@ public class Image {
 	Image madeFrom(Image source, i64 whole) {
 		self.statedOrientation = source.statedOrientation;
 		// An image with a profile asks that one about its problem.
-		self.fileProblem = self.imgProfile == null ? source.problem : source.fileProblem;
+		self.fileProblem = self.profile == null ? source.problem : source.fileProblem;
 		self.wholeRows = source.completeRows == source.imgHeight ? null : Math.clamp(whole, 0, self.imgHeight);
 		return self;
 	}
@@ -193,8 +190,7 @@ public class Image {
 
 	/// Makes every value 0 from the row `row` on.
 	void clearFrom(i64 row) {
-		self.bytes.sliceFrom(self.bytes.length / self.imgHeight * row).fill(0);
-		self.floats.sliceFrom(self.floats.length / self.imgHeight * row).fill(0.0);
+		self.bytes.sliceFrom(self.strideBytes * row).fill(0);
 	}
 
 	/// This image, whose file has a `problem`, and of which the first `rows` rows are whole. `DecodedRows` works both out.
@@ -208,7 +204,7 @@ public class Image {
 	/// something around it is, or its color profile can't be used. The picture can still be whole: `completeRows` says that.
 	public string? problem { get {
 		string? found = self.fileProblem;
-		ColorProfile? profile = self.imgProfile;
+		ColorProfile? profile = self.profile;
 		return found != null || profile == null ? found : (profile.problem || profile.tableProblem);
 	} }
 
@@ -229,6 +225,8 @@ public class Image {
 
 	/// The picture as it should be shown: this image itself if its `orientation` is 1, or else a copy that is turned.
 	public Image upright() {
+		i64 w = self.imgWidth;
+		i64 h = self.imgHeight;
 		switch (self.orientation) {
 			case 2:
 				return self.flipHorizontal().oriented(1);
@@ -237,11 +235,11 @@ public class Image {
 			case 4:
 				return self.flipVertical().oriented(1);
 			case 5:
-				return self.rotate90CW().flipHorizontal().oriented(1);
+				return self.turned(h, w, 0, h, 1).oriented(1);
 			case 6:
 				return self.rotate90CW().oriented(1);
 			case 7:
-				return self.rotate270CW().flipHorizontal().oriented(1);
+				return self.turned(h, w, w * h - 1, -h, -1).oriented(1);
 			case 8:
 				return self.rotate270CW().oriented(1);
 			default:
@@ -249,469 +247,285 @@ public class Image {
 		}
 	}
 
-	/// A zero-initialized image of another size or format with this image's colors and orientation, for pixels made from this one's.
-	/// Its first `whole` rows will come from whole rows only.
-	private Image sibling(i64 width, i64 height, PixelFormat format, i64 maxBytes, i64 whole = 0) {
-		Image out = Image.allocate(width, height, format, self.imgColorSpace, maxBytes);
-		ColorProfile? profile = self.imgProfile;
+	/// An image of another size or format with this image's colors and orientation, for pixels made from this one's. Its first
+	/// `whole` rows will come from whole rows only.
+	Image sibling(i64 width, i64 height, PixelFormat format, i64 maxBytes, i64 whole = 0) {
+		Image out = Image.allocate(width, height, format, self.colorSpace, maxBytes);
+		ColorProfile? profile = self.profile;
 		return (profile == null ? out : out.tagged(profile)).madeFrom(self, whole);
 	}
 
-	/// Image width in pixels.
-	@inline @realtime @range(min = 1) public i64 width { get {
+	/// How many pixels a row has.
+	@inline @noThrow @realtime @send @range(min = 1) public i64 width { get {
 		i64 v = self.imgWidth;
 		return v >= 1 ? v : 1;
 	} }
 
-	/// Image height in pixels.
-	@inline @realtime @range(min = 1) public i64 height { get {
+	/// How many rows there are.
+	@inline @noThrow @realtime @send @range(min = 1) public i64 height { get {
 		i64 v = self.imgHeight;
 		return v >= 1 ? v : 1;
 	} }
 
-	/// Storage pixel format.
-	@inline @realtime public PixelFormat format { get => self.imgFormat; }
+	/// How many bytes a row takes.
+	@inline @noThrow @realtime @send public i64 strideBytes { get => self.imgWidth * self.format.bytesPerPixel; }
 
-	/// What this image's values mean as color, or `null` if only its `profile` says, or nothing does.
-	@inline @realtime public ColorSpace? colorSpace { get => self.imgColorSpace; }
-
-	/// The color profile that this image was read with or `tagged` with, or `null`.
-	@inline @realtime public ColorProfile? profile { get => self.imgProfile; }
-
-	/// Backing byte buffer view (`length == width * height * bytesPerPixel`).
-	@inline @realtime public MemoryRange<u8> bytes { get => self.byteData; }
-
-	/// Backing float buffer view for `RGBA32F` / `R32F` images (empty for non-float formats).
-	@inline @realtime public MemoryRange<f32> floats { get => self.floatData; }
-
-	/// Number of pixels (`width * height`).
-	@inline @realtime @range(min = 0) public i64 pixelCount { get {
-		i64 v = self.numPixels;
-		return v >= 0 ? v : 0;
+	/// The channels of an image of 32-bit floats, without a copy.
+	public MemoryRange<f32> floats { get {
+		if (self.format.bitDepth != 32) {
+			throw StateError(f"an image in {self.format.name} has no 32-bit floats");
+		}
+		return self.bytes.reinterpret<f32>();
 	} }
 
-	/// Row stride in bytes (`width * bytesPerPixel`).
-	@inline @realtime @range(min = 0) public i64 strideBytes { get {
-		i64 v = self.rowStrideBytes;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Total backing byte length.
-	@inline @realtime @range(min = 0) public i64 byteLength { get => self.byteData.length; }
-
-	private void checkCoords(i64 x, i64 y) {
+	/// Where the pixel `(x, y)` starts in `bytes`.
+	@inline @send private i64 placeOf(i64 x, i64 y) {
 		if (x < 0 || x >= self.imgWidth || y < 0 || y >= self.imgHeight) {
-			throw IndexError(y * self.imgWidth + x, self.numPixels);
+			throw IndexError(y * self.imgWidth + x, self.imgWidth * self.imgHeight);
+		}
+		return (y * self.imgWidth + x) * self.format.bytesPerPixel;
+	}
+
+	/// The red, green, blue and alpha of a pixel as they are stored: from 0 to 1, or any number in a format of floats. Gray is as
+	/// much of all three colors, and a pixel of a format without alpha is opaque.
+	@send public f32x4 pixelAt(i64 x, i64 y) {
+		return self.format.pixelAt(self.bytes, self.placeOf(x, y));
+	}
+
+	/// Stores a pixel. Values below 0 and above 1 become 0 and 1, except in a format of floats. A format of gray gets the
+	/// brightness of the color.
+	@send public void setPixelAt(i64 x, i64 y, f32x4 pixel) {
+		self.format.setPixelAt(self.bytes, self.placeOf(x, y), pixel);
+	}
+
+	/// A pixel in 8 bits for each channel. Like `pixelAt`, it is as the image stores it, without a conversion from its color space.
+	@send public Color colorAt(i64 x, i64 y) {
+		return Color.of(self.pixelAt(x, y));
+	}
+
+	@send public void setColorAt(i64 x, i64 y, Color color) {
+		self.setPixelAt(x, y, color.values);
+	}
+
+	/// Reads the row `y` into `pixels`, as `pixelAt` gives them. This is much faster than one pixel after the other.
+	@send public void readRow(i64 y, MemoryRange<f32x4> pixels) {
+		i64 at = self.placeOf(0, y);
+		if (pixels.length < self.imgWidth) {
+			throw IndexError(self.imgWidth - 1, pixels.length);
+		}
+		PixelFormat format = self.format;
+		MemoryRange<u8> bytes = self.bytes;
+		i64 size = format.bytesPerPixel;
+		for (i64 x = 0; x < self.imgWidth; x += 1) {
+			pixels[x] = format.pixelAt(bytes, at + x * size);
 		}
 	}
 
-	@inline @realtime private static u8 floatToU8(f32 v) {
-		f64 c = Math.clamp(f64(v), 0.0, 1.0);
-		return u8(i64(Math.round(c * 255.0)));
-	}
-
-	@inline @realtime private static u16 floatToU16(f32 v) {
-		f64 c = Math.clamp(f64(v), 0.0, 1.0);
-		return u16(i64(Math.round(c * 65535.0)));
-	}
-
-	/// Reads pixel `(x, y)` normalized to `RGBA` `f32x4` (`[0, 1]` for integer formats, scene values for float formats).
-	public f32x4 getPixelF32(i64 x, i64 y) {
-		self.checkCoords(x, y);
-		i64 idx = y * self.imgWidth + x;
-		f32 inv255 = 1.0 / 255.0;
-		f32 inv65535 = 1.0 / 65535.0;
-		switch (self.imgFormat) {
-			case PixelFormat.RGBA8:
-				i64 o = idx * 4;
-				return f32x4(f32(self.byteData[o]) * inv255, f32(self.byteData[o + 1]) * inv255, f32(self.byteData[o + 2]) * inv255, f32(self.byteData[o + 3]) * inv255);
-			case PixelFormat.BGRA8:
-				i64 o = idx * 4;
-				return f32x4(f32(self.byteData[o + 2]) * inv255, f32(self.byteData[o + 1]) * inv255, f32(self.byteData[o]) * inv255, f32(self.byteData[o + 3]) * inv255);
-			case PixelFormat.RGB8:
-				i64 o = idx * 3;
-				return f32x4(f32(self.byteData[o]) * inv255, f32(self.byteData[o + 1]) * inv255, f32(self.byteData[o + 2]) * inv255, 1.0);
-			case PixelFormat.Gray8:
-				f32 g = f32(self.byteData[idx]) * inv255;
-				return f32x4(g, g, g, 1.0);
-			case PixelFormat.RGBA16:
-				i64 o = idx * 8;
-				f32 r = f32(CodecOps.readU16LE(self.byteData, o)) * inv65535;
-				f32 g = f32(CodecOps.readU16LE(self.byteData, o + 2)) * inv65535;
-				f32 b = f32(CodecOps.readU16LE(self.byteData, o + 4)) * inv65535;
-				f32 a = f32(CodecOps.readU16LE(self.byteData, o + 6)) * inv65535;
-				return f32x4(r, g, b, a);
-			case PixelFormat.RGBA16F:
-				i64 o = idx * 8;
-				f32 r = CodecOps.f16BitsToF32(CodecOps.readU16LE(self.byteData, o));
-				f32 g = CodecOps.f16BitsToF32(CodecOps.readU16LE(self.byteData, o + 2));
-				f32 b = CodecOps.f16BitsToF32(CodecOps.readU16LE(self.byteData, o + 4));
-				f32 a = CodecOps.f16BitsToF32(CodecOps.readU16LE(self.byteData, o + 6));
-				return f32x4(r, g, b, a);
-			case PixelFormat.RGBA32F:
-				i64 o = idx * 4;
-				return f32x4(self.floatData[o], self.floatData[o + 1], self.floatData[o + 2], self.floatData[o + 3]);
-			case PixelFormat.R32F:
-				f32 v = self.floatData[idx];
-				return f32x4(v, v, v, 1.0);
+	/// Stores the row `y`, as `setPixelAt` does.
+	@send public void writeRow(i64 y, MemoryRange<f32x4> pixels) {
+		i64 at = self.placeOf(0, y);
+		if (pixels.length < self.imgWidth) {
+			throw IndexError(self.imgWidth - 1, pixels.length);
+		}
+		PixelFormat format = self.format;
+		MemoryRange<u8> bytes = self.bytes;
+		i64 size = format.bytesPerPixel;
+		for (i64 x = 0; x < self.imgWidth; x += 1) {
+			format.setPixelAt(bytes, at + x * size, pixels[x]);
 		}
 	}
 
-	/// Writes `rgba` (`f32x4`) at pixel `(x, y)`, converting into this image's storage format.
-	public void setPixelF32(i64 x, i64 y, f32x4 rgba) {
-		self.checkCoords(x, y);
-		i64 idx = y * self.imgWidth + x;
-		switch (self.imgFormat) {
-			case PixelFormat.RGBA8:
-				i64 o = idx * 4;
-				self.byteData[o] = Image.floatToU8(rgba.r);
-				self.byteData[o + 1] = Image.floatToU8(rgba.g);
-				self.byteData[o + 2] = Image.floatToU8(rgba.b);
-				self.byteData[o + 3] = Image.floatToU8(rgba.a);
-			case PixelFormat.BGRA8:
-				i64 o = idx * 4;
-				self.byteData[o] = Image.floatToU8(rgba.b);
-				self.byteData[o + 1] = Image.floatToU8(rgba.g);
-				self.byteData[o + 2] = Image.floatToU8(rgba.r);
-				self.byteData[o + 3] = Image.floatToU8(rgba.a);
-			case PixelFormat.RGB8:
-				i64 o = idx * 3;
-				self.byteData[o] = Image.floatToU8(rgba.r);
-				self.byteData[o + 1] = Image.floatToU8(rgba.g);
-				self.byteData[o + 2] = Image.floatToU8(rgba.b);
-			case PixelFormat.Gray8:
-				f32 lum = rgba.r * 0.2126 + rgba.g * 0.7152 + rgba.b * 0.0722;
-				self.byteData[idx] = Image.floatToU8(lum);
-			case PixelFormat.RGBA16:
-				i64 o = idx * 8;
-				CodecOps.writeU16LE(self.byteData, o, Image.floatToU16(rgba.r));
-				CodecOps.writeU16LE(self.byteData, o + 2, Image.floatToU16(rgba.g));
-				CodecOps.writeU16LE(self.byteData, o + 4, Image.floatToU16(rgba.b));
-				CodecOps.writeU16LE(self.byteData, o + 6, Image.floatToU16(rgba.a));
-			case PixelFormat.RGBA16F:
-				i64 o = idx * 8;
-				CodecOps.writeU16LE(self.byteData, o, CodecOps.f32ToF16Bits(rgba.r));
-				CodecOps.writeU16LE(self.byteData, o + 2, CodecOps.f32ToF16Bits(rgba.g));
-				CodecOps.writeU16LE(self.byteData, o + 4, CodecOps.f32ToF16Bits(rgba.b));
-				CodecOps.writeU16LE(self.byteData, o + 6, CodecOps.f32ToF16Bits(rgba.a));
-			case PixelFormat.RGBA32F:
-				i64 o = idx * 4;
-				self.floatData[o] = rgba.r;
-				self.floatData[o + 1] = rgba.g;
-				self.floatData[o + 2] = rgba.b;
-				self.floatData[o + 3] = rgba.a;
-			case PixelFormat.R32F:
-				self.floatData[idx] = rgba.r;
+	/// Makes every pixel `color`.
+	public void fill(Color color) {
+		i64 size = self.format.bytesPerPixel;
+		self.format.setPixelAt(self.bytes, 0, color.values);
+		// Each copy doubles what is done.
+		i64 done = size;
+		while (done < self.bytes.length) {
+			i64 more = Math.min(done, self.bytes.length - done);
+			self.bytes.copyRange(done, self.bytes, 0, more);
+			done += more;
 		}
 	}
 
-	private (u8, u8, u8, u8) getPixelRGBA8ViaF32(i64 x, i64 y) {
-		f32x4 p = self.getPixelF32(x, y);
-		return (Image.floatToU8(p.r), Image.floatToU8(p.g), Image.floatToU8(p.b), Image.floatToU8(p.a));
-	}
-
-	private void setPixelRGBA8ViaF32(i64 x, i64 y, u8 r, u8 g, u8 b, u8 a) {
-		f32 inv = 1.0 / 255.0;
-		self.setPixelF32(x, y, f32x4(f32(r) * inv, f32(g) * inv, f32(b) * inv, f32(a) * inv));
-	}
-
-	/// Reads pixel `(x, y)` as an 8-bit `(r, g, b, a)` tuple.
-	public (u8, u8, u8, u8) getPixelRGBA8(i64 x, i64 y) {
-		self.checkCoords(x, y);
-		i64 idx = y * self.imgWidth + x;
-		switch (self.imgFormat) {
-			case PixelFormat.RGBA8:
-				i64 o = idx * 4;
-				return (self.byteData[o], self.byteData[o + 1], self.byteData[o + 2], self.byteData[o + 3]);
-			case PixelFormat.BGRA8:
-				i64 o = idx * 4;
-				return (self.byteData[o + 2], self.byteData[o + 1], self.byteData[o], self.byteData[o + 3]);
-			case PixelFormat.RGB8:
-				i64 o = idx * 3;
-				return (self.byteData[o], self.byteData[o + 1], self.byteData[o + 2], 255);
-			case PixelFormat.Gray8:
-				u8 g = self.byteData[idx];
-				return (g, g, g, 255);
-			case PixelFormat.RGBA16:
-				return self.getPixelRGBA8ViaF32(x, y);
-			case PixelFormat.RGBA16F:
-				return self.getPixelRGBA8ViaF32(x, y);
-			case PixelFormat.RGBA32F:
-				return self.getPixelRGBA8ViaF32(x, y);
-			case PixelFormat.R32F:
-				return self.getPixelRGBA8ViaF32(x, y);
+	/// A copy in another format, with the same colors, of at most `maxBytes` bytes.
+	public Image toFormat(PixelFormat format, i64 maxBytes = IMAGE_MAX_BYTES) {
+		Image out = self.sibling(self.imgWidth, self.imgHeight, format, maxBytes, self.completeRows);
+		if (self.format == format) {
+			out.bytes.copyFrom(self.bytes);
+			return out;
 		}
-	}
-
-	/// Writes an 8-bit `(r, g, b, a)` pixel at `(x, y)`.
-	public void setPixelRGBA8(i64 x, i64 y, u8 r, u8 g, u8 b, u8 a = 255) {
-		self.checkCoords(x, y);
-		i64 idx = y * self.imgWidth + x;
-		switch (self.imgFormat) {
-			case PixelFormat.RGBA8:
-				i64 o = idx * 4;
-				self.byteData[o] = r;
-				self.byteData[o + 1] = g;
-				self.byteData[o + 2] = b;
-				self.byteData[o + 3] = a;
-			case PixelFormat.BGRA8:
-				i64 o = idx * 4;
-				self.byteData[o] = b;
-				self.byteData[o + 1] = g;
-				self.byteData[o + 2] = r;
-				self.byteData[o + 3] = a;
-			case PixelFormat.RGB8:
-				i64 o = idx * 3;
-				self.byteData[o] = r;
-				self.byteData[o + 1] = g;
-				self.byteData[o + 2] = b;
-			case PixelFormat.Gray8:
-				self.byteData[idx] = r;
-			case PixelFormat.RGBA16:
-				self.setPixelRGBA8ViaF32(x, y, r, g, b, a);
-			case PixelFormat.RGBA16F:
-				self.setPixelRGBA8ViaF32(x, y, r, g, b, a);
-			case PixelFormat.RGBA32F:
-				self.setPixelRGBA8ViaF32(x, y, r, g, b, a);
-			case PixelFormat.R32F:
-				self.setPixelRGBA8ViaF32(x, y, r, g, b, a);
-		}
-	}
-
-	private Image converted(PixelFormat format, i64 maxBytes) {
-		Image dst = self.sibling(self.imgWidth, self.imgHeight, format, maxBytes, self.completeRows);
-		if (self.imgFormat == format) {
-			dst.byteData.copyFrom(self.byteData);
-			return dst;
-		}
-		for (i64 y = 0; y < self.imgHeight; y += 1) {
-			for (i64 x = 0; x < self.imgWidth; x += 1) {
-				dst.setPixelF32(x, y, self.getPixelF32(x, y));
+		parallel for band in RowBand.of(self.imgWidth, self.imgHeight) {
+			MemoryRange<f32x4> row = MemoryRange.allocate<f32x4>(self.width);
+			for (i64 y = band.from; y < band.end; y += 1) {
+				self.readRow(y, row);
+				out.writeRow(y, row);
 			}
 		}
-		return dst;
+		return out;
 	}
 
-	/// Converts this image into an `RGBA32F` working buffer of at most `maxBytes` bytes, preserving its colors.
-	public Image toRGBA32F(i64 maxBytes = IMAGE_MAX_BYTES) {
-		return self.converted(PixelFormat.RGBA32F, maxBytes);
-	}
-
-	/// Converts this image into an `RGBA16` buffer of at most `maxBytes` bytes, preserving its colors.
-	public Image toRGBA16(i64 maxBytes = IMAGE_MAX_BYTES) {
-		return self.converted(PixelFormat.RGBA16, maxBytes);
-	}
-
-	/// Converts this image into an `RGBA8` buffer of at most `maxBytes` bytes, preserving its colors.
 	public Image toRGBA8(i64 maxBytes = IMAGE_MAX_BYTES) {
-		return self.converted(PixelFormat.RGBA8, maxBytes);
+		return self.toFormat(PixelFormat.RGBA8, maxBytes);
 	}
 
-	/// Returns `RGBA8` pixel bytes directly with zero copy when already `PixelFormat.RGBA8`, otherwise allocates a converted copy.
-	/// When zero-copy applies, the returned `MemoryRange<u8>` aliases this buffer's backing storage and should be treated as read-only unless in-place mutation is intended.
+	public Image toRGBA16(i64 maxBytes = IMAGE_MAX_BYTES) {
+		return self.toFormat(PixelFormat.RGBA16, maxBytes);
+	}
+
+	public Image toRGBA32F(i64 maxBytes = IMAGE_MAX_BYTES) {
+		return self.toFormat(PixelFormat.RGBA32F, maxBytes);
+	}
+
+	/// The pixels as `RGBA8`: this image's own `bytes` if it has that format, and else a copy.
 	public MemoryRange<u8> rgba8BytesOrConvert() {
-		if (self.imgFormat == PixelFormat.RGBA8) {
-			return self.byteData;
-		}
-		return self.toRGBA8(I64_MAX).bytes;
+		return self.format == PixelFormat.RGBA8 ? self.bytes : self.toRGBA8(I64_MAX).bytes;
 	}
 
-	/// Crops rectangle `(x, y, w, h)` losslessly via raw row-slice byte copies.
-	public Image crop(i64 x, i64 y, i64 w, i64 h) {
-		if (x < 0 || y < 0 || w <= 0 || h <= 0 || x > self.imgWidth - w || y > self.imgHeight - h) {
+	/// A copy whose colors look the same and are stored in another color space, of at most `maxBytes` bytes. Throws `FormatError`
+	/// if this image has a profile that btrc can't apply.
+	public Image toColorSpace(ColorSpace space, PixelFormat format = PixelFormat.RGBA32F, i64 maxBytes = IMAGE_MAX_BYTES) {
+		Image out = Image.allocate(self.imgWidth, self.imgHeight, format, space, maxBytes);
+		self.convertInto(out);
+		return out;
+	}
+
+	/// Converts the pixels to the color space and the format of `target`, an image of the same size. `target` also gets the
+	/// orientation of this one, its `problem` and its `completeRows`.
+	public void convertInto(Image target) {
+		if (self.imgWidth != target.imgWidth || self.imgHeight != target.imgHeight) {
+			throw InvalidArgumentError("convertInto needs two images of the same size");
+		}
+		ColorConversion conversion = ColorConversion(self, target);
+		parallel for band in RowBand.of(self.imgWidth, self.imgHeight) {
+			MemoryRange<f32x4> row = MemoryRange.allocate<f32x4>(self.width);
+			for (i64 y = band.from; y < band.end; y += 1) {
+				self.readRow(y, row);
+				conversion.convert(row);
+				target.writeRow(y, row);
+			}
+		}
+		target.madeFrom(self, self.completeRows);
+	}
+
+	/// This image itself, or a copy in the color space that a file stores its colors in. 16 bits can hold linear light.
+	Image forFile() {
+		ColorSpace? space = self.colorSpace;
+		if (space == null || space.stored == space || (self.format.bitDepth > 8 && space.isLinear && space != ColorSpace.XYZ_D65)) {
+			return self;
+		}
+		return self.toColorSpace(space.stored, self.format, I64_MAX);
+	}
+
+	/// The ICC profile that says what the values mean in a file of the format `kind`, or `null` if they aren't known. It has one
+	/// curve and no colors if `isGray`. Throws if no profile can say it.
+	MemoryRange<u8>? profileFor(string kind, bool isGray) {
+		ColorSpace? space = self.colorSpace;
+		ColorProfile? own = self.profile;
+		ColorProfile? profile = own != null || space == null ? own : ColorProfile.of(space);
+		if (space != null && profile == null) {
+			throw InvalidArgumentError(f"a {kind} can't say that it is {space.name}: convert the image first");
+		}
+		return profile == null ? null : profile.iccBytes(isGray);
+	}
+
+	/// The `width` x `height` pixels from `(x, y)` on, as a copy.
+	public Image crop(i64 x, i64 y, i64 width, i64 height) {
+		if (x < 0 || y < 0 || width <= 0 || height <= 0 || x > self.imgWidth - width || y > self.imgHeight - height) {
 			throw InvalidArgumentError("crop rectangle out of image bounds");
 		}
-		Image out = self.sibling(w, h, self.imgFormat, I64_MAX, self.completeRows - y);
-		i64 bpp = pixelFormatBytesPerPixel(self.imgFormat);
-		i64 srcStride = self.imgWidth * bpp;
-		i64 dstStride = w * bpp;
-		for (i64 row = 0; row < h; row += 1) {
-			out.byteData.copyRange(row * dstStride, self.byteData, (y + row) * srcStride + x * bpp, dstStride);
+		Image out = self.sibling(width, height, self.format, I64_MAX, self.completeRows - y);
+		i64 stride = out.strideBytes;
+		for (i64 row = 0; row < height; row += 1) {
+			out.bytes.copyRange(row * stride, self.bytes, self.placeOf(x, y + row), stride);
 		}
 		return out;
 	}
 
-	/// Returns a horizontally mirrored copy via lossless raw pixel byte copies.
+	/// A copy that is mirrored from left to right.
 	public Image flipHorizontal() {
-		Image out = self.sibling(self.imgWidth, self.imgHeight, self.imgFormat, I64_MAX, self.completeRows);
-		i64 bpp = pixelFormatBytesPerPixel(self.imgFormat);
-		i64 stride = self.imgWidth * bpp;
-		for (i64 y = 0; y < self.imgHeight; y += 1) {
-			i64 rowBase = y * stride;
-			for (i64 x = 0; x < self.imgWidth; x += 1) {
-				out.byteData.copyRange(rowBase + (self.imgWidth - 1 - x) * bpp, self.byteData, rowBase + x * bpp, bpp);
-			}
-		}
-		return out;
+		Image out = self.turned(self.imgWidth, self.imgHeight, self.imgWidth - 1, -1, self.imgWidth);
+		return out.madeFrom(self, self.completeRows);
 	}
 
-	/// Returns a vertically mirrored copy via lossless raw row-slice byte copies.
+	/// A copy that is mirrored from top to bottom.
 	public Image flipVertical() {
-		Image out = self.sibling(self.imgWidth, self.imgHeight, self.imgFormat, I64_MAX);
-		i64 stride = self.strideBytes;
-		for (i64 y = 0; y < self.imgHeight; y += 1) {
-			out.byteData.copyRange((self.imgHeight - 1 - y) * stride, self.byteData, y * stride, stride);
-		}
-		return out;
+		return self.turned(self.imgWidth, self.imgHeight, (self.imgHeight - 1) * self.imgWidth, 1, -self.imgWidth);
 	}
 
-	/// Returns a copy rotated 90 degrees clockwise via lossless raw pixel byte copies.
+	/// A copy turned by 90 degrees clockwise.
 	public Image rotate90CW() {
-		Image out = self.sibling(self.imgHeight, self.imgWidth, self.imgFormat, I64_MAX);
-		i64 bpp = pixelFormatBytesPerPixel(self.imgFormat);
-		i64 srcStride = self.imgWidth * bpp;
-		i64 dstStride = self.imgHeight * bpp;
-		for (i64 y = 0; y < self.imgHeight; y += 1) {
-			i64 dstXOff = (self.imgHeight - 1 - y) * bpp;
-			i64 srcRow = y * srcStride;
-			for (i64 x = 0; x < self.imgWidth; x += 1) {
-				out.byteData.copyRange(x * dstStride + dstXOff, self.byteData, srcRow + x * bpp, bpp);
-			}
-		}
-		return out;
+		return self.turned(self.imgHeight, self.imgWidth, self.imgHeight - 1, self.imgHeight, -1);
 	}
 
-	/// Returns a copy rotated 180 degrees via lossless raw pixel byte copies.
+	/// A copy turned by 180 degrees.
 	public Image rotate180() {
-		Image out = self.sibling(self.imgWidth, self.imgHeight, self.imgFormat, I64_MAX);
-		i64 bpp = pixelFormatBytesPerPixel(self.imgFormat);
-		i64 stride = self.imgWidth * bpp;
-		for (i64 y = 0; y < self.imgHeight; y += 1) {
-			i64 srcRow = y * stride;
-			i64 dstRow = (self.imgHeight - 1 - y) * stride;
-			for (i64 x = 0; x < self.imgWidth; x += 1) {
-				out.byteData.copyRange(dstRow + (self.imgWidth - 1 - x) * bpp, self.byteData, srcRow + x * bpp, bpp);
-			}
-		}
-		return out;
+		return self.turned(self.imgWidth, self.imgHeight, self.imgWidth * self.imgHeight - 1, -1, -self.imgWidth);
 	}
 
-	/// Returns a copy rotated 270 degrees clockwise (90 degrees counter-clockwise) via lossless raw pixel byte copies.
+	/// A copy turned by 270 degrees clockwise.
 	public Image rotate270CW() {
-		Image out = self.sibling(self.imgHeight, self.imgWidth, self.imgFormat, I64_MAX);
-		i64 bpp = pixelFormatBytesPerPixel(self.imgFormat);
-		i64 srcStride = self.imgWidth * bpp;
-		i64 dstStride = self.imgHeight * bpp;
-		for (i64 y = 0; y < self.imgHeight; y += 1) {
-			i64 dstXOff = y * bpp;
-			i64 srcRow = y * srcStride;
-			for (i64 x = 0; x < self.imgWidth; x += 1) {
-				out.byteData.copyRange((self.imgWidth - 1 - x) * dstStride + dstXOff, self.byteData, srcRow + x * bpp, bpp);
+		return self.turned(self.imgHeight, self.imgWidth, (self.imgWidth - 1) * self.imgHeight, -self.imgHeight, 1);
+	}
+
+	/// A copy of `width` x `height` pixels whose pixel `start` is this image's first one. One pixel to the right here is `right`
+	/// pixels on there, and one down here is `down` pixels on there.
+	private Image turned(i64 width, i64 height, i64 start, i64 right, i64 down) {
+		Image out = self.sibling(width, height, self.format, I64_MAX);
+		parallel for band in RowBand.of(self.imgWidth, self.imgHeight) {
+			switch (self.format.bytesPerPixel) {
+				case 1:
+					self.turn<u8>(out, band, start, right, down);
+				case 2:
+					self.turn<u8[2]>(out, band, start, right, down);
+				case 3:
+					self.turn<u8[3]>(out, band, start, right, down);
+				case 4:
+					self.turn<u8[4]>(out, band, start, right, down);
+				case 6:
+					self.turn<u8[6]>(out, band, start, right, down);
+				case 8:
+					self.turn<u8[8]>(out, band, start, right, down);
+				case 12:
+					self.turn<u8[12]>(out, band, start, right, down);
+				default:
+					self.turn<u8[16]>(out, band, start, right, down);
 			}
 		}
 		return out;
 	}
 
-	/// Bilinearly resamples this image to `(newW, newH)`, in at most `maxBytes` bytes.
-	public Image resizeBilinear(i64 newW, i64 newH, i64 maxBytes = IMAGE_MAX_BYTES) {
-		Image out = self.sibling(newW, newH, self.imgFormat, maxBytes);
-		f64 sx = f64(self.imgWidth) / f64(newW);
-		f64 sy = f64(self.imgHeight) / f64(newH);
-		for (i64 y = 0; y < newH; y += 1) {
-			f64 fy = (f64(y) + 0.5) * sy - 0.5;
-			i64 y0 = Math.clamp(i64(Math.floor(fy)), 0, self.imgHeight - 1);
-			i64 y1 = Math.clamp(y0 + 1, 0, self.imgHeight - 1);
-			f32 ty = f32(Math.clamp(fy - f64(y0), 0.0, 1.0));
-			for (i64 x = 0; x < newW; x += 1) {
-				f64 fx = (f64(x) + 0.5) * sx - 0.5;
-				i64 x0 = Math.clamp(i64(Math.floor(fx)), 0, self.imgWidth - 1);
-				i64 x1 = Math.clamp(x0 + 1, 0, self.imgWidth - 1);
-				f32 tx = f32(Math.clamp(fx - f64(x0), 0.0, 1.0));
-				f32x4 c00 = self.getPixelF32(x0, y0);
-				f32x4 c10 = self.getPixelF32(x1, y0);
-				f32x4 c01 = self.getPixelF32(x0, y1);
-				f32x4 c11 = self.getPixelF32(x1, y1);
-				f32x4 top = c00 * (1.0 - tx) + c10 * tx;
-				f32x4 bot = c01 * (1.0 - tx) + c11 * tx;
-				out.setPixelF32(x, y, top * (1.0 - ty) + bot * ty);
+	/// Does the rows of `band`, for pixels that take as many bytes as a `T`.
+	@send private void turn<T : bitwise>(Image out, RowBand band, i64 start, i64 right, i64 down) {
+		MemoryRange<T> from = self.bytes.reinterpret<T>();
+		MemoryRange<T> to = out.bytes.reinterpret<T>();
+		for (i64 top = band.from; top < band.end; top += TURN_BLOCK) {
+			for (i64 left = 0; left < self.imgWidth; left += TURN_BLOCK) {
+				for (i64 y = top; y < Math.min(top + TURN_BLOCK, band.end); y += 1) {
+					for (i64 x = left; x < Math.min(left + TURN_BLOCK, self.imgWidth); x += 1) {
+						to[start + x * right + y * down] = from[y * self.imgWidth + x];
+					}
+				}
 			}
 		}
+	}
+
+	/// A copy of another size, of at most `maxBytes` bytes. Each new pixel is a mean of those that it covers or lies between, and
+	/// `filter` says how they count. A transparent pixel gives no color to its neighbors.
+	public Image resized(i64 width, i64 height, ResizeFilter filter = ResizeFilter.Lanczos3, i64 maxBytes = IMAGE_MAX_BYTES) {
+		Image out = self.sibling(width, height, self.format, maxBytes);
+		Resizer(self, out, filter).run();
 		return out;
 	}
 
-	@realtime private static f64 lanczos3Weight(f64 x) {
-		f64 ax = Math.absFloat(x);
-		if (ax < 1e-9) {
-			return 1.0;
-		}
-		if (ax >= 3.0) {
-			return 0.0;
-		}
-		f64 px = Math.pi() * ax;
-		f64 px3 = px / 3.0;
-		return (Math.sin(px) / px) * (Math.sin(px3) / px3);
-	}
-
-	/// Separable two-pass Lanczos-3 resampling to `(newW, newH)`. Each of the two working images has at most `maxBytes` bytes.
-	public Image resizeLanczos3(i64 newW, i64 newH, i64 maxBytes = IMAGE_MAX_BYTES) {
-		Image srcF = self.imgFormat == PixelFormat.RGBA32F ? self : self.toRGBA32F(maxBytes);
-		Image horiz = Image.allocateRGBA32F(newW, self.imgHeight, self.imgColorSpace, maxBytes);
-		f64 scaleX = f64(self.imgWidth) / f64(newW);
-		f64 filterScaleX = scaleX > 1.0 ? scaleX : 1.0;
-		f64 radiusX = 3.0 * filterScaleX;
-		for (i64 y = 0; y < self.imgHeight; y += 1) {
-			for (i64 x = 0; x < newW; x += 1) {
-				f64 center = (f64(x) + 0.5) * scaleX - 0.5;
-				i64 lo = Math.max(0, i64(Math.floor(center - radiusX)));
-				i64 hi = Math.min(self.imgWidth - 1, i64(Math.ceil(center + radiusX)));
-				f32x4 acc = f32x4(0.0);
-				f64 wSum = 0.0;
-				for (i64 ix = lo; ix <= hi; ix += 1) {
-					f64 w = Image.lanczos3Weight((f64(ix) - center) / filterScaleX);
-					acc += srcF.getPixelF32(ix, y) * f32(w);
-					wSum += w;
-				}
-				if (wSum > 1e-12) {
-					acc /= f32(wSum);
-				}
-				horiz.setPixelF32(x, y, acc);
-			}
-		}
-		Image out = self.sibling(newW, newH, self.imgFormat, maxBytes);
-		f64 scaleY = f64(self.imgHeight) / f64(newH);
-		f64 filterScaleY = scaleY > 1.0 ? scaleY : 1.0;
-		f64 radiusY = 3.0 * filterScaleY;
-		for (i64 y = 0; y < newH; y += 1) {
-			f64 center = (f64(y) + 0.5) * scaleY - 0.5;
-			i64 lo = Math.max(0, i64(Math.floor(center - radiusY)));
-			i64 hi = Math.min(self.imgHeight - 1, i64(Math.ceil(center + radiusY)));
-			for (i64 x = 0; x < newW; x += 1) {
-				f32x4 acc = f32x4(0.0);
-				f64 wSum = 0.0;
-				for (i64 iy = lo; iy <= hi; iy += 1) {
-					f64 w = Image.lanczos3Weight((f64(iy) - center) / filterScaleY);
-					acc += horiz.getPixelF32(x, iy) * f32(w);
-					wSum += w;
-				}
-				if (wSum > 1e-12) {
-					acc /= f32(wSum);
-				}
-				out.setPixelF32(x, y, acc);
-			}
-		}
-		return out;
-	}
-
-	/// Generates a full box-filtered mipmap chain from this level down to `1x1`.
+	/// This image, one of half its width and height, one of half of those, and so on down to a single pixel. Halves are rounded
+	/// down.
 	public Vector<Image> generateMipmaps() {
 		Vector<Image> chain = [self];
-		Image cur = self;
-		while (cur.width > 1 || cur.height > 1) {
-			i64 nw = cur.width > 1 ? (cur.width / 2) : 1;
-			i64 nh = cur.height > 1 ? (cur.height / 2) : 1;
-			Image next = cur.sibling(nw, nh, cur.format, I64_MAX);
-			for (i64 y = 0; y < nh; y += 1) {
-				i64 sy0 = y * 2;
-				i64 sy1 = Math.min(sy0 + 1, cur.height - 1);
-				for (i64 x = 0; x < nw; x += 1) {
-					i64 sx0 = x * 2;
-					i64 sx1 = Math.min(sx0 + 1, cur.width - 1);
-					f32x4 avg = (cur.getPixelF32(sx0, sy0) + cur.getPixelF32(sx1, sy0) + cur.getPixelF32(sx0, sy1) + cur.getPixelF32(sx1, sy1)) * 0.25;
-					next.setPixelF32(x, y, avg);
-				}
-			}
-			chain.push(next);
-			cur = next;
+		Image last = self;
+		while (last.width > 1 || last.height > 1) {
+			last = last.resized(Math.max(last.width / 2, 1), Math.max(last.height / 2, 1), ResizeFilter.Box, I64_MAX);
+			chain.push(last);
 		}
 		return chain;
 	}

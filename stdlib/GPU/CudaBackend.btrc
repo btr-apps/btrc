@@ -436,15 +436,13 @@ public class CudaGpuBackend implements IGpuBackend {
 					self.clearSlots();
 				case GpuCommand.SetComputePipeline(pipelineId):
 					kernel = self.kernels.at(pipelineId);
-				case GpuCommand.BindBuffer(slot, bufferId, offset):
+				case GpuCommand.BindBuffer(slot, bufferId, offset, _):
 					self.bindBuffer(i64(slot), self.bufferAt(bufferId), offset);
-				case GpuCommand.SetPushConstants(slot, stageMask, index):
+				case GpuCommand.SetPushConstants(slot, _, index):
 					PushPayload payload = cmdBuf.pushPayloadAt(index);
-					if ((stageMask & (SHADER_STAGE_VERTEX | SHADER_STAGE_COMPUTE)) != 0) {
-						self.bindBuffer(i64(slot), null, 0);
-						// A kernel with a parameter in this slot has checked the length. Without one nothing reads it.
-						self.argumentMemory[i64(slot)].writeBytesRangeAt(0, payload.bytes, payload.offset, Math.min(payload.length, CUDA_VALUE_BYTES));
-					}
+					self.bindBuffer(i64(slot), null, 0);
+					// A kernel with a parameter in this slot has checked the length. Without one nothing reads it.
+					self.argumentMemory[i64(slot)].writeBytesRangeAt(0, payload.bytes, payload.offset, Math.min(payload.length, CUDA_VALUE_BYTES));
 				case GpuCommand.Dispatch(x, y, z):
 					if (kernel != null) {
 						self.dispatch(kernel, x, y, z);
@@ -484,9 +482,9 @@ public class CudaGpuBackend implements IGpuBackend {
 					throw computeOnly("render passes");
 				case GpuCommand.EndRenderPass:
 					throw computeOnly("render passes");
-				case GpuCommand.BindTexture(_, _):
+				case GpuCommand.BindTexture(_, _, _):
 					throw computeOnly("textures");
-				case GpuCommand.BindSampler(_, _):
+				case GpuCommand.BindSampler(_, _, _):
 					throw computeOnly("samplers");
 				case GpuCommand.CopyBufferToTexture(_, _, _, _, _, _, _, _, _):
 					throw computeOnly("textures");

@@ -7,7 +7,7 @@ code generation for closures and capture cells lives in closure_emit.py.
 from . import flow_analysis, inference
 from .loader import TYPE, a, split
 from .parser import LEAF, MANY, PARAMETER
-from .reader import qualifiers, qualify_type
+from .reader import covers, qualifiers, qualify_type
 from .symbol_table import CheckError, Word, shadows_callee
 
 
@@ -89,6 +89,22 @@ def fit(checker, core: Core, function: dict | None) -> Core:
     return core
 
 
+def lazy(checker, core: Core, wanted: str, value: Core) -> Core:
+    """What a call gives to a @lazy parameter: the argument if the parameter takes it, or a lambda that it is the body
+    of, which is checked at the argument's place."""
+    trial, deferred, raw = inference.Core(core.feature, core.values, core.word), [], value.raw
+    trial.generics, trial.types, trial.packs, trial.loose = core.generics, dict(core.types), core.packs, None
+    try:
+        if value.closure is None:
+            checker.expect(trial, wanted, value, deferred)
+            checker.compatible(trial, deferred)
+        return value
+    except CheckError:
+        feature = next(each for each in checker.language.features if each.callable == "expression")
+        values = [raw if each.has("body") else ([MANY, []], raw[1]) for each in feature.parameters]
+        return checker.fitted(inference.Core(feature, values, value.word), None)
+
+
 def check_compatible(checker, core: Core, wanted: str, value: Core) -> None:
     """Verifies a deferred closure can match `wanted` without mutating `value` during overload trial."""
     known, target = core.resolve(wanted)
@@ -130,7 +146,7 @@ def match_shape(checker, core: Core, target: str, value: Core) -> bool:
             return False
         return all(t is None or core.unbound(exp) or t == exp for (_, t, _, _), exp in zip(params, args[1:]))
     avail = value.closure["forbids"] | (checker.language.box_effects if value.closure.get("no_box") else frozenset())
-    if not (forbids <= avail):
+    if not covers(avail, forbids):
         return False
     saved = dict(value.types)
     try:
@@ -235,7 +251,7 @@ def infer(checker, value: Core, expected_type: str) -> None:
         resolve_lambda(checker, value, args[0], args[1:], forbids)
         return
     box = checker.language.box_effects if value.closure.get("no_box") else frozenset()
-    if not (forbids <= (value.closure["forbids"] | box)):
+    if not covers(value.closure["forbids"] | box, forbids):
         raise checker.unexpected(value, expected_type)
     try:
         checker.bind(value, value.feature.result, base, value.word)

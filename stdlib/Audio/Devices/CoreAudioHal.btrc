@@ -2,7 +2,7 @@
 
 import Library.Audio.Devices.CoreAudioConstants;
 import Library.Audio.Devices.Apple.RawCoreAudioHal;
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 
 AudioPropertyAddress halAddress(u32 selector, u32 scope) {
 	AudioPropertyAddress addr = AudioPropertyAddress();
@@ -26,7 +26,7 @@ MemoryRange<u8> readHalProperty(u32 objectId, u32 selector, u32 scope) {
 
 u32 readHalU32(u32 objectId, u32 selector, u32 scope) {
 	MemoryRange<u8> raw = readHalProperty(objectId, selector, scope);
-	return raw.length >= 4 ? CodecOps.readU32LE(raw, 0) : 0;
+	return raw.length >= 4 ? Bytes.readU32LE(raw, 0) : 0;
 }
 
 /// The numbers of a property that is a list of `Float64`, such as a list of ranges.
@@ -34,7 +34,7 @@ Vector<f64> readHalNumbers(u32 objectId, u32 selector, u32 scope) {
 	MemoryRange<u8> raw = readHalProperty(objectId, selector, scope);
 	Vector<f64> numbers = [];
 	for (i64 offset = 0; offset + 8 <= raw.length; offset += 8) {
-		numbers.push(Math.f64FromBits(CodecOps.readU64LE(raw, offset)));
+		numbers.push(Math.f64FromBits(Bytes.readU64LE(raw, offset)));
 	}
 	return numbers;
 }

@@ -1,0 +1,80 @@
+//! Frustum: the part of the world that a camera in three dimensions can see.
+
+import Library.Geometry.{Bounds, Vectors};
+
+/// A plane whose normal is shorter than this has no direction.
+const f64 PLANE_EPSILON = 1.0e-7;
+
+/// Six planes around what a camera sees, each as `(normal, distance)` with the normal pointing inwards. In a `GpuBuffer` it
+/// takes 96 bytes.
+public struct Frustum implements IFormattable {
+	public f32x4 left;
+	public f32x4 right;
+	public f32x4 bottom;
+	public f32x4 top;
+	public f32x4 near;
+	public f32x4 far;
+
+	@realtime public Frustum(f32x4 left, f32x4 right, f32x4 bottom, f32x4 top, f32x4 near, f32x4 far) {
+		self.left = left;
+		self.right = right;
+		self.bottom = bottom;
+		self.top = top;
+		self.near = near;
+		self.far = far;
+	}
+
+	@inline @realtime private static f32x4 normalizePlane(f32x4 plane) {
+		f64 length = Math.hypot(Math.hypot(f64(plane.x), f64(plane.y)), f64(plane.z));
+		if (!Math.isFinite(length) || length <= PLANE_EPSILON) {
+			return f32x4(0.0, 0.0, 0.0, 1.0);
+		}
+		return plane * f32(1.0 / length);
+	}
+
+	/// The frustum of a matrix from the world to the view, whose depth goes from 0 at the near plane to `w` at the far one, as
+	/// Metal, Vulkan, Direct3D and WebGPU have it. This is the method of Gribb and Hartmann.
+	@inline @realtime public static Frustum fromViewProjection(f32x4x4 viewProjection) {
+		f32x4x4 rows = transpose(viewProjection);
+		f32x4 x = rows[0];
+		f32x4 y = rows[1];
+		f32x4 z = rows[2];
+		f32x4 w = rows[3];
+		return Frustum(Frustum.normalizePlane(w + x), Frustum.normalizePlane(w - x), Frustum.normalizePlane(w + y), Frustum.normalizePlane(w - y), Frustum.normalizePlane(z), Frustum.normalizePlane(w - z));
+	}
+
+	/// How far `point` is inside of a plane, below 0 if it is outside.
+	@inline @realtime private static f32 depthOf(f32x4 plane, f32x3 point) {
+		return dot(plane.xyz, point) + plane.w;
+	}
+
+	/// How far the corner of `box` is inside of a plane that is the furthest inside.
+	@inline @realtime private static f32 deepestOf(f32x4 plane, Bounds3D box) {
+		return Frustum.depthOf(plane, f32x3(plane.x >= 0.0 ? box.max.x : box.min.x, plane.y >= 0.0 ? box.max.y : box.min.y, plane.z >= 0.0 ? box.max.z : box.min.z));
+	}
+
+	/// Whether no plane has all of `box` on its other side. A box near an edge can be seen as inside although it isn't.
+	@inline @realtime public bool intersects(Bounds3D box) {
+		return Frustum.deepestOf(self.left, box) >= 0.0 && Frustum.deepestOf(self.right, box) >= 0.0 && Frustum.deepestOf(self.bottom, box) >= 0.0 && Frustum.deepestOf(self.top, box) >= 0.0 && Frustum.deepestOf(self.near, box) >= 0.0 && Frustum.deepestOf(self.far, box) >= 0.0;
+	}
+
+	/// Whether `point` is inside or on a plane.
+	@inline @realtime public bool contains(f32x3 point) {
+		return isFiniteVec3(point) && self.reaches(point, 0.0);
+	}
+
+	/// Whether no plane has all of `sphere` on its other side.
+	@inline @realtime public bool intersectsSphere(Sphere sphere) {
+		return self.reaches(sphere.center, -sphere.radius);
+	}
+
+	/// Whether `point` is at least `depth` inside of all planes. One that isn't a number is not.
+	@inline @realtime private bool reaches(f32x3 point, f32 depth) {
+		return Frustum.depthOf(self.left, point) >= depth && Frustum.depthOf(self.right, point) >= depth && Frustum.depthOf(self.bottom, point) >= depth && Frustum.depthOf(self.top, point) >= depth && Frustum.depthOf(self.near, point) >= depth && Frustum.depthOf(self.far, point) >= depth;
+	}
+
+	/// The distances of the six planes.
+	public string toString() {
+		return f"Frustum(left {self.left.w}, right {self.right.w}, bottom {self.bottom.w}, top {self.top.w}, near {self.near.w}, far {self.far.w})";
+	}
+}

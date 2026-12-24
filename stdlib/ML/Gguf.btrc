@@ -4,7 +4,7 @@
 //! tensor is copied out when it is asked for. Shapes are row-major: a matrix of 2 rows and 3 columns is
 //! `[2, 3]`, though the file stores the row length first.
 
-import Library.Core.Bytes.{Bits, Bytes, CodecOps};
+import Library.Core.Bytes.{Bits, ByteReader, Bytes, ByteWriter};
 import Library.Core.Text.UTF8;
 import Library.ML.{DTypeTables, ModelBytes, ModelHeaders, Tensor, TensorDirectory};
 import Library.System.MappedFile;
@@ -90,21 +90,21 @@ public class GgufNumbers {
 			case GgufValueType.Int8:
 				return GgufValue.Int8(i8(bytes[at]));
 			case GgufValueType.UInt16:
-				return GgufValue.UInt16(CodecOps.readU16LE(bytes, at));
+				return GgufValue.UInt16(Bytes.readU16LE(bytes, at));
 			case GgufValueType.Int16:
-				return GgufValue.Int16(CodecOps.readI16LE(bytes, at));
+				return GgufValue.Int16(Bytes.readI16LE(bytes, at));
 			case GgufValueType.UInt32:
-				return GgufValue.UInt32(CodecOps.readU32LE(bytes, at));
+				return GgufValue.UInt32(Bytes.readU32LE(bytes, at));
 			case GgufValueType.Int32:
-				return GgufValue.Int32(CodecOps.readI32LE(bytes, at));
+				return GgufValue.Int32(Bytes.readI32LE(bytes, at));
 			case GgufValueType.UInt64:
-				return GgufValue.UInt64(CodecOps.readU64LE(bytes, at));
+				return GgufValue.UInt64(Bytes.readU64LE(bytes, at));
 			case GgufValueType.Int64:
-				return GgufValue.Int64(CodecOps.readI64LE(bytes, at));
+				return GgufValue.Int64(Bytes.readI64LE(bytes, at));
 			case GgufValueType.Float32:
-				return GgufValue.Float32(CodecOps.readF32LE(bytes, at));
+				return GgufValue.Float32(Bytes.readF32LE(bytes, at));
 			case GgufValueType.Float64:
-				return GgufValue.Float64(CodecOps.readF64LE(bytes, at));
+				return GgufValue.Float64(Bytes.readF64LE(bytes, at));
 			case GgufValueType.Bool:
 				return GgufValue.Bool(bytes[at] != 0);
 			default:
@@ -130,7 +130,7 @@ public class GgufTexts {
 	/// One text. This makes it, so keep it if it's needed again.
 	public string operator [](i64 index) {
 		i64 start = self.starts[index];
-		i64 count = i64(CodecOps.readU64LE(self.bytes, start));
+		i64 count = i64(Bytes.readU64LE(self.bytes, start));
 		return string.fromBytes(self.bytes.slice(start + 8, count), count);
 	}
 }
@@ -382,7 +382,7 @@ public class GgufFile {
 /// Reads the header of a GGUF file, whose length isn't known before its end, from a mapped file one piece at a time.
 class HeaderReader {
 	ModelBytes source;
-	BinaryReader piece;
+	ByteReader piece;
 	i64 pieceStart = 0;
 	i64 limit;
 	/// How many keys, tensors and arrays in arrays it has so far.
@@ -393,7 +393,7 @@ class HeaderReader {
 		i64 limit = Math.min(source.byteLength, maxBytes);
 		self.source = source;
 		self.limit = limit;
-		self.piece = BinaryReader(source.read(0, source.file == null ? limit : Math.min(limit, HEADER_PIECE_BYTES)));
+		self.piece = ByteReader(source.read(0, source.file == null ? limit : Math.min(limit, HEADER_PIECE_BYTES)));
 	}
 
 	/// How far into the file the next read starts.
@@ -403,12 +403,12 @@ class HeaderReader {
 	i64 remaining { get => self.limit - self.position; }
 
 	/// The reader, holding at least the next `count` bytes.
-	BinaryReader next(i64 count) {
+	ByteReader next(i64 count) {
 		self.require(u64(count), 1);
 		if (count > self.piece.remaining) {
 			i64 start = self.position;
 			i64 length = Math.min(Math.max(count, HEADER_PIECE_BYTES), self.remaining);
-			self.piece = BinaryReader(self.source.read(start, length));
+			self.piece = ByteReader(self.source.read(start, length));
 			self.pieceStart = start;
 		}
 		return self.piece;
@@ -421,7 +421,7 @@ class HeaderReader {
 			return;
 		}
 		self.pieceStart = self.position + count;
-		self.piece = BinaryReader(MemoryRange.allocate<u8>(0));
+		self.piece = ByteReader(MemoryRange.allocate<u8>(0));
 	}
 
 	/// The next `count` texts, each of them a length and that many bytes.
@@ -611,7 +611,7 @@ public class GgufCodec {
 		return file;
 	}
 
-	private static void writeGgufString(ByteBuffer out, string s) {
+	private static void writeGgufString(ByteWriter out, string s) {
 		if (!UTF8.isValidString(s)) {
 			throw InvalidArgumentError("GGUF: a text isn't UTF-8");
 		}
@@ -647,7 +647,7 @@ public class GgufCodec {
 		bool emitAlign = alignment != GGUF_DEFAULT_ALIGNMENT;
 		u64 kvTotal = u64(mKeys.length) + (emitAlign ? 1 : 0);
 
-		ByteBuffer out = ByteBuffer();
+		ByteWriter out = ByteWriter();
 		GgufHeader hdr = GgufHeader(GGUF_MAGIC, 3, u64(tKeys.length), kvTotal);
 		out.writeBytes(hdr.encode());
 
@@ -669,7 +669,7 @@ public class GgufCodec {
 			}
 		}
 
-		ByteBuffer dataBuf = ByteBuffer();
+		ByteWriter dataBuf = ByteWriter();
 		for name in tKeys {
 			Tensor? mt = tensors[name];
 			if (mt == null) {

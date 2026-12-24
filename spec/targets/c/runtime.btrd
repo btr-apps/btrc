@@ -73,6 +73,8 @@ irreducible forbidArena;
 @emit("")
 irreducible forbidBlocking;
 @emit("")
+irreducible forbidBlockingKinds;
+@emit("")
 irreducible forbidNamed;
 @emit("")
 irreducible blockingEffect;
@@ -355,6 +357,9 @@ irreducible closesSignature;
 
 @emit("{parameter}")
 irreducible closesParameter;
+
+@emit("{parameter}")
+irreducible lazyParameter;
 
 // Concurrency types, irreducible templates, and C11 atomic / pthread helpers.
 @emit("_Atomic({T})", hash = "")

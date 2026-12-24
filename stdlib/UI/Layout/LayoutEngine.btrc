@@ -5,6 +5,7 @@
 //! ordered by `zIndex`). Emits a double-buffered `O(dirty)` `batchArrange` slot list snapped to
 //! `backingScale` on settle with `view_rebuilds == 0` across resizes.
 
+import Library.Core.Bytes.Hash;
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
@@ -18,8 +19,6 @@ const i64 MAX_SOLVER_TRACKS = 128;
 const i64 TEXT_CACHE_MIN_CAP = 16;
 const i64 TEXT_CACHE_MAX_CAP = 16384;
 const f64 DEFAULT_MEASURE_FONT_PT = 13.0;
-const u64 FNV1A_OFFSET_BASIS = 14695981039346656037;
-const u64 FNV1A_PRIME = 1099511628211;
 const f64 GLYPH_WIDTH_FACTOR = 0.62;
 const f64 GLYPH_LINE_HEIGHT_FACTOR = 1.35;
 
@@ -61,11 +60,7 @@ public class TextMeasureCache {
 	/// Measures `(width, height)` for `text` at `fontSize` with O(1) zero-allocation caching.
 	@ui public (f64, f64) measure(string text, f64 fontSize) {
 		f64 fs = Math.isFinite(fontSize) && fontSize >= 1.0 ? fontSize : DEFAULT_MEASURE_FONT_PT;
-		u64 h = FNV1A_OFFSET_BASIS;
-		for (i64 i = 0; i < text.length; i += 1) {
-			h = (h ^ u64(text.byteAt(i))) * FNV1A_PRIME;
-		}
-		h = h ^ (Math.f64ToBits(fs) * FNV1A_PRIME);
+		u64 h = Hash.combine(Hash.of(text), Math.f64ToBits(fs));
 		if (h == 0) {
 			h = 1;
 		}

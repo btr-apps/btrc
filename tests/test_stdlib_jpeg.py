@@ -54,33 +54,33 @@ class TestStdlibJpeg(unittest.TestCase):
 
     def test_image_rgba8_bytes_or_convert(self):
         lines = self._run("""
-import Library.Image.{ColorTables, Image, PixelTables};
+import Library.Image.{Color, ColorSpace, Image, PixelFormat};
 
 void main() {
 	// 1. Zero-copy when already RGBA8 (mutation through returned range reflects in img.bytes)
-	Image rgba = Image.allocateRGBA8(4, 2);
-	rgba.setPixelRGBA8(1, 0, 10, 20, 30, 40);
+	Image rgba = Image.allocate(4, 2);
+	rgba.setColorAt(1, 0, Color(10, 20, 30, 40));
 	MemoryRange<u8> direct = rgba.rgba8BytesOrConvert();
 	direct[0] = 99;
 	Console.print(rgba.bytes[0] == 99 && direct[4] == 10 && direct[5] == 20 && direct[6] == 30 && direct[7] == 40);
 
 	// 2. Converts RGB8 -> RGBA8 with alpha = 255
 	Image rgb = Image.allocate(2, 1, PixelFormat.RGB8);
-	rgb.setPixelRGBA8(0, 0, 120, 140, 160, 255);
-	rgb.setPixelRGBA8(1, 0, 10, 20, 30, 255);
+	rgb.setColorAt(0, 0, Color(120, 140, 160));
+	rgb.setColorAt(1, 0, Color(10, 20, 30));
 	MemoryRange<u8> fromRgb = rgb.rgba8BytesOrConvert();
 	Console.print(fromRgb.length == 8 && fromRgb[0] == 120 && fromRgb[1] == 140 && fromRgb[2] == 160 && fromRgb[3] == 255 && fromRgb[4] == 10);
 
 	// 3. Converts Gray8 -> RGBA8
 	Image gray = Image.allocate(2, 1, PixelFormat.Gray8);
-	gray.setPixelRGBA8(0, 0, 77, 77, 77, 255);
-	gray.setPixelRGBA8(1, 0, 211, 211, 211, 255);
+	gray.setColorAt(0, 0, Color(77, 77, 77));
+	gray.setColorAt(1, 0, Color(211, 211, 211));
 	MemoryRange<u8> fromGray = gray.rgba8BytesOrConvert();
 	Console.print(fromGray.length == 8 && fromGray[0] == 77 && fromGray[1] == 77 && fromGray[2] == 77 && fromGray[3] == 255 && fromGray[4] == 211);
 
 	// 4. Converts BGRA8 -> RGBA8
 	Image bgra = Image.allocate(1, 1, PixelFormat.BGRA8);
-	bgra.setPixelRGBA8(0, 0, 200, 100, 50, 220);
+	bgra.setColorAt(0, 0, Color(200, 100, 50, 220));
 	MemoryRange<u8> fromBgra = bgra.rgba8BytesOrConvert();
 	Console.print(fromBgra.length == 4 && fromBgra[0] == 200 && fromBgra[1] == 100 && fromBgra[2] == 50 && fromBgra[3] == 220);
 }
@@ -89,15 +89,15 @@ void main() {
 
     def test_jpeg_roundtrip_444_420_grayscale_quality_psnr_and_odd_dims(self):
         lines = self._run("""
-import Library.Image.{ColorTables, Image, ImageHeaders, JpegCodec, PixelTables};
+import Library.Image.{Color, ColorSpace, Image, ImageHeaders, JpegCodec, PixelFormat};
 
 f64 computePsnr(Image a, Image b) {
 	i64 n = a.width * a.height;
 	f64 mse = 0.0;
 	for (i64 y = 0; y < a.height; y += 1) {
 		for (i64 x = 0; x < a.width; x += 1) {
-			var (r1, g1, b1, _) = a.getPixelRGBA8(x, y);
-			var (r2, g2, b2, _) = b.getPixelRGBA8(x, y);
+			Color atR1 = a.colorAt(x, y); u8 r1 = atR1.r; u8 g1 = atR1.g; u8 b1 = atR1.b;
+			Color atR2 = b.colorAt(x, y); u8 r2 = atR2.r; u8 g2 = atR2.g; u8 b2 = atR2.b;
 			f64 dr = f64(i64(r1) - i64(r2));
 			f64 dg = f64(i64(g1) - i64(g2));
 			f64 db = f64(i64(b1) - i64(b2));
@@ -115,13 +115,13 @@ void main() {
 	// Smooth natural gradient image with non-multiple-of-8 odd dimensions (37x29)
 	i64 w = 37;
 	i64 h = 29;
-	Image src = Image.allocateRGBA8(w, h);
+	Image src = Image.allocate(w, h);
 	for (i64 y = 0; y < h; y += 1) {
 		for (i64 x = 0; x < w; x += 1) {
 			u8 r = u8(20 + (x * 200) / w);
 			u8 g = u8(30 + (y * 190) / h);
 			u8 b = u8(220 - ((x + y) * 160) / (w + h));
-			src.setPixelRGBA8(x, y, r, g, b, 255);
+			src.setColorAt(x, y, Color(r, g, b));
 		}
 	}
 
@@ -151,21 +151,21 @@ void main() {
 	for (i64 y = 0; y < 25; y += 1) {
 		for (i64 x = 0; x < 33; x += 1) {
 			u8 v = u8(16 + (x * 110) / 33 + (y * 110) / 25);
-			gray.setPixelRGBA8(x, y, v, v, v, 255);
+			gray.setColorAt(x, y, Color(v, v, v));
 		}
 	}
 	MemoryRange<u8> grayJpg = JpegCodec.encode(gray, 92);
 	Image grayDec = JpegCodec.decode(grayJpg);
-	var (gr, gg, gb, ga) = grayDec.getPixelRGBA8(16, 12);
+	Color atGr = grayDec.colorAt(16, 12); u8 gr = atGr.r; u8 gg = atGr.g; u8 gb = atGr.b; u8 ga = atGr.a;
 	f64 grayPsnr = computePsnr(gray.toRGBA8(), grayDec);
 	Console.print(grayDec.width == 33 && grayDec.height == 25 && gr == gg && gg == gb && ga == 255 && grayPsnr >= 38.0);
 
 	// 4. High-frequency checkerboard (triggers 0xFF byte stuffing and AC ZRL/nonzero runs)
-	Image hiFreq = Image.allocateRGBA8(32, 32);
+	Image hiFreq = Image.allocate(32, 32);
 	for (i64 y = 0; y < 32; y += 1) {
 		for (i64 x = 0; x < 32; x += 1) {
 			bool hi = ((x / 2) + (y / 2)) % 2 == 0;
-			hiFreq.setPixelRGBA8(x, y, hi ? 245 : 10, hi ? 15 : 240, hi ? 230 : 25, 255);
+			hiFreq.setColorAt(x, y, Color(hi ? 245 : 10, hi ? 15 : 240, hi ? 230 : 25));
 		}
 	}
 	MemoryRange<u8> hfJpg = JpegCodec.encode(hiFreq, 95);
@@ -201,7 +201,7 @@ void main() {
         with tempfile.TemporaryDirectory(prefix="btrc-jpeg-oracle-") as td:
             out_jpg = str((Path(td) / "btrc_out.jpg").resolve())
             lines = self._run(f"""
-import Library.Image.{{ColorTables, Image, JpegCodec, PixelTables}};
+import Library.Image.{{Color, ColorSpace, Image, JpegCodec, PixelFormat}};
 import Library.System.File;
 
 void main() {{
@@ -211,14 +211,14 @@ void main() {{
 		raw[i] = rawVec[i];
 	}}
 	Image img = JpegCodec.decode(raw);
-	var (r, g, b, a) = img.getPixelRGBA8(15, 7);
+	Color atR = img.colorAt(15, 7); u8 r = atR.r; u8 g = atR.g; u8 b = atR.b; u8 a = atR.a;
 	Console.print(img.width == 16 && img.height == 8 && r == 128 && g == 128 && b == 128 && a == 255);
 
 	// Emit a 4:2:0 JPEG to disk for macOS sips oracle verification
-	Image out = Image.allocateRGBA8(24, 16);
+	Image out = Image.allocate(24, 16);
 	for (i64 y = 0; y < 16; y += 1) {{
 		for (i64 x = 0; x < 24; x += 1) {{
-			out.setPixelRGBA8(x, y, u8(x * 10), u8(y * 15), 140, 255);
+			out.setColorAt(x, y, Color(u8(x * 10), u8(y * 15), 140));
 		}}
 	}}
 	File.writeBytes("{out_jpg}", JpegCodec.encode(out, 90, true));
@@ -239,7 +239,7 @@ void main() {{
 
     def test_jpeg_malformed_truncated_and_oom_rejection(self):
         lines = self._run("""
-import Library.Image.{ColorTables, Image, ImageHeaders, JpegCodec, PixelTables};
+import Library.Image.{Color, ColorSpace, Image, ImageHeaders, JpegCodec, PixelFormat};
 
 bool rejectsFormat(Vector<u8> v) {
 	MemoryRange<u8> buf = MemoryRange.allocate<u8>(v.length);
@@ -278,8 +278,8 @@ void main() {
 	Vector<u8> badDht = [0xFF, 0xD8, 0xFF, 0xC4, 0x00, 0x16, 0x00, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2];
 	Console.print(rejectsFormat(badDht));
 	// 8. Truncated valid JPEG entropy stream rejected
-	Image img = Image.allocateRGBA8(16, 16);
-	img.setPixelRGBA8(3, 3, 200, 100, 50, 255);
+	Image img = Image.allocate(16, 16);
+	img.setColorAt(3, 3, Color(200, 100, 50));
 	MemoryRange<u8> valid = JpegCodec.encode(img, 85);
 	bool truncRejected = false;
 	try {
@@ -356,13 +356,13 @@ void main() {
     def test_jpeg_exif_icc_passthrough_and_exif_parse_jpeg(self):
         """Tests APP1 EXIF + multi-chunk APP2 ICC passthrough in JpegCodec and ExifReader.parseJpeg."""
         lines = self._run("""
-import Library.Core.Bytes.{Bytes, CodecOps};
-import Library.Image.{Exif, ExifTables, Image, JpegCodec};
+import Library.Core.Bytes.ByteWriter;
+import Library.Image.{Color, Exif, ExifTables, Image, JpegCodec};
 
 MemoryRange<u8> buildCameraExif() {
 	// Little-endian TIFF with IFD0 (Make="Leica", Model="M11", Orientation=6, ExifIFDPointer)
 	// and EXIF Sub-IFD (ExposureTime=1/250, ISOSpeedRatings=800).
-	ByteBuffer b = ByteBuffer(256);
+	ByteWriter b = ByteWriter(256);
 	b.writeU8('I');
 	b.writeU8('I');
 	b.writeU16LE(42);
@@ -424,10 +424,10 @@ MemoryRange<u8> buildCameraExif() {
 }
 
 void main() {
-	Image src = Image.allocateRGBA8(24, 16);
+	Image src = Image.allocate(24, 16);
 	for (i64 y = 0; y < 16; y += 1) {
 		for (i64 x = 0; x < 24; x += 1) {
-			src.setPixelRGBA8(x, y, u8(40 + x * 8), u8(30 + y * 12), 180, 255);
+			src.setColorAt(x, y, Color(u8(40 + x * 8), u8(30 + y * 12), 180));
 		}
 	}
 
@@ -473,7 +473,7 @@ void main() {
 	Console.print(plainMeta.exifPayload == null && plainMeta.iccProfile == null && ExifReader.parseJpeg(plainJpg) == null);
 
 	// 4. Pre-prefixed "Exif\\0\\0" payload passed to encode does not double-prefix
-	ByteBuffer preBuf = ByteBuffer(exifRaw.length + 6);
+	ByteWriter preBuf = ByteWriter(exifRaw.length + 6);
 	preBuf.writeBytes("Exif".toBytes());
 	preBuf.writeU8(0);
 	preBuf.writeU8(0);
@@ -833,7 +833,7 @@ void main() {
                 self.assertIn(f"pixelWidth: {W}", sp.stdout)
                 self.assertIn(f"pixelHeight: {H}", sp.stdout)
             lines = self._run(f"""
-import Library.Image.{{Image, JpegCodec, PixelTables}};
+import Library.Image.{{Color, Image, JpegCodec, PixelFormat}};
 import Library.System.File;
 
 void main() {{
@@ -848,7 +848,7 @@ void main() {{
 			i64 er = 20 + (x * 200) / w;
 			i64 eg = 35 + (y * 185) / h;
 			i64 eb = 215 - ((x + y) * 150) / (w + h);
-			var (r, g, b, a) = dec.getPixelRGBA8(x, y);
+			Color atR = dec.colorAt(x, y); u8 r = atR.r; u8 g = atR.g; u8 b = atR.b; u8 a = atR.a;
 			i64 dr = Math.abs(i64(r) - er);
 			i64 dg = Math.abs(i64(g) - eg);
 			i64 db = Math.abs(i64(b) - eb);
@@ -896,7 +896,7 @@ void main() {{
             return ", ".join(str(x) for x in b)
 
         lines = self._run(f"""
-import Library.Image.{{Image, JpegCodec}};
+import Library.Image.{{Color, Image, JpegCodec}};
 
 MemoryRange<u8> toRange(Vector<u8> v) {{
 	MemoryRange<u8> r = MemoryRange.allocate<u8>(v.length);
@@ -908,14 +908,14 @@ MemoryRange<u8> toRange(Vector<u8> v) {{
 
 void main() {{
 	Image imgIdem = JpegCodec.decode(toRange([{lit(dc_idem)}]));
-	var (r1, g1, b1, a1) = imgIdem.getPixelRGBA8(0, 0);
+	Color atR1 = imgIdem.colorAt(0, 0); u8 r1 = atR1.r; u8 g1 = atR1.g; u8 b1 = atR1.b; u8 a1 = atR1.a;
 	Console.print(r1 == 134 && g1 == 134 && b1 == 134 && a1 == 255);
 
 	Image zrl = JpegCodec.decode(toRange([{lit(bad_zrl)}]));
 	Console.print(zrl.problem != null && zrl.completeRows == 0);
 
 	Image imgStuff = JpegCodec.decode(toRange([{lit(stuffed_ok)}]));
-	var (r2, g2, b2, a2) = imgStuff.getPixelRGBA8(0, 0);
+	Color atR2 = imgStuff.colorAt(0, 0); u8 r2 = atR2.r; u8 g2 = atR2.g; u8 b2 = atR2.b; u8 a2 = atR2.a;
 	Console.print(r2 == 134 && g2 == 134 && b2 == 134 && a2 == 255);
 
 	Image badStuff = JpegCodec.decode(toRange([{lit(stuffed_bad)}]));

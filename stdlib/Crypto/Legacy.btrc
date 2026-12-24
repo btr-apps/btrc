@@ -3,7 +3,7 @@
 //! DO NOT use `SHA1` or `MD5` for signatures, password hashing, integrity checks against
 //! adversaries, or new protocols. Use `SHA256`, `SHA512`, or `BLAKE2b` instead.
 
-import Library.Core.Bytes.{Bits, CodecOps, Hex};
+import Library.Core.Bytes.{Bits, Bytes, Hex};
 import Library.Crypto.Digest;
 
 /// What a digest of SHA-1 starts from (FIPS 180-4, 5.3.1).
@@ -99,7 +99,7 @@ public class SHA1 implements IDigest {
 		}
 		while (pos <= data.length - 64) {
 			for (i64 i = 0; i < 16; i += 1) {
-				self.schedule[i] = CodecOps.readU32BE(data, pos + i * 4);
+				self.schedule[i] = Bytes.readU32BE(data, pos + i * 4);
 			}
 			self.compress();
 			pos += 64;
@@ -136,7 +136,7 @@ public class SHA1 implements IDigest {
 		self.schedule[15] = u32((self.totalBytes << 3) & 0xFFFFFFFF);
 		self.compress();
 		for (i64 i = 0; i < 5; i += 1) {
-			CodecOps.writeU32BE(out, i * 4, self.state[i]);
+			Bytes.writeU32BE(out, i * 4, self.state[i]);
 		}
 		self.reset();
 	}
@@ -278,7 +278,7 @@ public class MD5 implements IDigest {
 		}
 		while (pos <= data.length - 64) {
 			for (i64 i = 0; i < 16; i += 1) {
-				self.schedule[i] = CodecOps.readU32LE(data, pos + i * 4);
+				self.schedule[i] = Bytes.readU32LE(data, pos + i * 4);
 			}
 			self.compress();
 			pos += 64;
@@ -315,7 +315,7 @@ public class MD5 implements IDigest {
 		self.schedule[15] = u32(self.totalBytes >> 29);
 		self.compress();
 		for (i64 i = 0; i < 4; i += 1) {
-			CodecOps.writeU32LE(out, i * 4, self.state[i]);
+			Bytes.writeU32LE(out, i * 4, self.state[i]);
 		}
 		self.reset();
 	}

@@ -40,6 +40,8 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
         checker.lasting = taken.lasting(declaration)
     elements.change(checker, declaration)
     elements.read_in_place(checker, declaration)
+    if checker.table.native:  # only these packages can name a cell
+        elements.check_copied(checker, declaration)
     if checker.has_exhaustive:
         check_exhaustive(checker, declaration)
     if checker.has_handles:
