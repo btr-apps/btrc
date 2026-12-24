@@ -156,26 +156,24 @@ struct PNode<K : IKey, V> {
 /// previous versions, without mutating any existing instance.
 public struct PersistentMap<K : IKey, V> {
 	PNode<K, V>? root;
-	i64 count;
+	/// Number of entries in this version of the map.
+	@realtime @range(min = 0) public i64 length { get; private set; }
 
 	/// Creates an empty persistent map.
 	public PersistentMap() {
 		self.root = null;
-		self.count = 0;
+		self.length = 0;
 	}
 
 	private static PersistentMap<K, V> build(PNode<K, V>? root, i64 count) {
 		PersistentMap<K, V> map = PersistentMap<K, V>();
 		map.root = root;
-		map.count = count;
+		map.length = count;
 		return map;
 	}
 
-	/// Number of entries in this version of the map.
-	@inline @realtime @range(min = 0) public i64 length { get => self.count; }
-
 	/// Whether this version of the map is empty.
-	@inline @realtime public bool isEmpty { get => self.count == 0; }
+	@inline @realtime public bool isEmpty { get => self.length == 0; }
 
 	/// The leaf for the keys with this hash.
 	private PLeaf<K, V>? leafOf(u64 hash) {
@@ -229,7 +227,7 @@ public struct PersistentMap<K : IKey, V> {
 	/// Returns a new map with `key` mapped to `value`, leaving `self` unchanged.
 	public PersistentMap<K, V> set(K key, V value) {
 		PNode<K, V> root = self.root || PNode<K, V>(null, null);
-		return PersistentMap.build<K, V>(root.with(@hashWith<IHashable>(key), key, value, 0), self.count + (self.has(key) ? 0 : 1));
+		return PersistentMap.build<K, V>(root.with(@hashWith<IHashable>(key), key, value, 0), self.length + (self.has(key) ? 0 : 1));
 	}
 
 	/// Returns a new map with `key` removed (or `self` if absent), leaving `self` unchanged.
@@ -238,12 +236,12 @@ public struct PersistentMap<K : IKey, V> {
 		if (root == null || !self.has(key)) {
 			return self;
 		}
-		return PersistentMap.build<K, V>(root.without(@hashWith<IHashable>(key), key, 0), self.count - 1);
+		return PersistentMap.build<K, V>(root.without(@hashWith<IHashable>(key), key, 0), self.length - 1);
 	}
 
 	/// Collects all `(key, value)` pairs in the order of the keys' `hashCode`, which is the same in every run.
 	public Vector<(K, V)> entries() {
-		Vector<(K, V)> out = Vector<(K, V)>(self.count);
+		Vector<(K, V)> out = Vector<(K, V)>(self.length);
 		PNode<K, V>? root = self.root;
 		if (root != null) {
 			root.collect(out);

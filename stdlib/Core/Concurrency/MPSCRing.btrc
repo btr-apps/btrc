@@ -37,7 +37,8 @@ public class MPSCRing<T : plain> {
 	/// For each place the number of the item that can go there, or that number plus one once the item is there.
 	private Storage<AtomicCell<i64>> turns;
 	private Storage<AtomicCell<i64>> cells = LineCells.room(2);
-	private const i64 room;
+	/// How many items the ring has room for.
+	public const i64 capacity;
 	private Atomic<bool> isReaderTaken = Atomic<bool>(false);
 
 	/// A ring with room for at least `minCapacity` items: the next power of two.
@@ -50,20 +51,17 @@ public class MPSCRing<T : plain> {
 		for (i64 at = 0; at < room; at += 1) {
 			Memory.atomicStore(Memory.read(turns.start, at), at, i32(MemoryOrder.Relaxed));
 		}
-		self.room = room;
+		self.capacity = room;
 		self.items = Storage.zeroed<T>(room);
 		self.turns = turns;
 	}
-
-	/// How many items the ring has room for.
-	@inline @dsp @send public i64 capacity { get => self.room; }
 
 	/// Puts `value` in, or returns false if the ring is full.
 	@dsp @send public bool tryPush(T value) {
 		LineCells cells = LineCells(self.cells.start);
 		i64 tail = cells.get(TAIL, MemoryOrder.Relaxed);
 		@proven("some thread always gets ahead") while (true) {
-			i64 place = tail & (self.room - 1);
+			i64 place = tail & (self.capacity - 1);
 			i64 turn = Memory.atomicLoad(Memory.read(self.turns.start, place), i32(MemoryOrder.Acquire));
 			if (turn < tail) {
 				return false;
@@ -83,7 +81,7 @@ public class MPSCRing<T : plain> {
 		if (!self.isReaderTaken.trySet(false, true)) {
 			throw StateError("the ring's reader was taken already");
 		}
-		return MPSCReader<T>(self.items, self.turns, self.cells, self.room);
+		return MPSCReader<T>(self.items, self.turns, self.cells, self.capacity);
 	}
 }
 
