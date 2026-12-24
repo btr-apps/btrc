@@ -85,6 +85,8 @@ def atom_words(atom: str) -> list[int | str]:
 
 def md5_digest(data: bytes, mode: str = "rfc") -> bytes:
     """Computes a 16-byte MD5 digest (`rfc` for standard RFC 1321; `framed` for tail-framed lengths)."""
+    if mode not in ("rfc", "framed"):
+        raise ValueError(f"unknown digest mode {mode!r}")
     n, nbits = len(data), len(data) * 8
     h0, h1, h2, h3 = 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476
 
@@ -105,21 +107,12 @@ def md5_digest(data: bytes, mode: str = "rfc") -> bytes:
     for off in range(0, full, 64):
         step(data[off:off + 64])
     tail, rem = data[full:], n - full
-    if mode == "framed":
-        tag = ((nbits >> 2) | 1) & 0xFFFFFFFF
-        if rem >= 56:
-            step(tail + b"\x80" + b"\x00" * (63 - rem))
-            step(u32(nbits) + b"\x00" * 56 + u32(tag))
-        else:
-            step(u32(nbits) + tail + b"\x80" + b"\x00" * (55 - rem) + u32(tag))
-    elif mode == "rfc":
-        if rem >= 56:
-            step(tail + b"\x80" + b"\x00" * (63 - rem))
-            step(b"\x00" * 56 + nbits.to_bytes(8, "little"))
-        else:
-            step(tail + b"\x80" + b"\x00" * (55 - rem) + nbits.to_bytes(8, "little"))
+    before, after = (b"", nbits.to_bytes(8, "little")) if mode == "rfc" else (u32(nbits), u32((nbits >> 2) | 1))
+    if rem >= 56:
+        step(tail + b"\x80" + bytes(63 - rem))
+        step(before + bytes(56) + after)
     else:
-        raise ValueError(f"unknown digest mode {mode!r}")
+        step(before + tail + b"\x80" + bytes(55 - rem) + after)
     return u32(h0) + u32(h1) + u32(h2) + u32(h3)
 
 
@@ -325,13 +318,9 @@ def pack_bitstream(lowerer) -> bytes:
             dst.extend(unquote(f[1]).encode("ascii")[:4].ljust(4, b"\x00"))
         elif h == "word":
             dst.extend(u32(lowerer.prop_value(f[1][6:]) if f[1].startswith("$prop:") else int(atom_words(f[1])[0])))
-        elif h == "word_total":
-            dst.extend(u32(total_bytes))
-        elif h == "word_parts":
-            dst.extend(u32(len(parts)))
-        elif h == "part_offsets":
-            for o in offsets:
-                dst.extend(u32(o))
+        else:
+            dst.extend(b"".join(u32(each) for each in {"word_total": [total_bytes], "word_parts": [len(parts)],
+                                                       "part_offsets": offsets}[h]))
     tail = bytes(suffix) + bytes(body)
     if digest_info is None:
         return bytes(prefix) + tail
@@ -362,31 +351,31 @@ def lval_chain(lowerer, lval):
     return cur, conv_ty, steps
 
 
+def made(lowerer, op: int, ty, *ops) -> str:
+    """A new value of a type, which an instruction makes from other values."""
+    out = lowerer.fresh()
+    lowerer.emit_fn(op, [ty, out, *ops], out_sym=out)
+    return out
+
+
 def store_chain(lowerer, cur, ptr, conv_ty, eval_steps, rval) -> None:
     """Writes `rval` back through an already-evaluated lvalue pointer and step chain."""
     conv_op = lowerer.cfg.get("conv_lval")
     ext_ops = lowerer.cfg.get("ext_lval", ())
     if not eval_steps:
-        if conv_ty:
-            cv = lowerer.fresh()
-            lowerer.emit_fn(conv_op, [cur[1], cv, rval], out_sym=cv)
-            rval = cv
-        lowerer.emit_tpl("st", {"$ptr": ptr, "$val": rval, "$ty": cur[1]})
+        lowerer.emit_tpl("st", {"$ptr": ptr, "$val": made(lowerer, conv_op, cur[1], rval) if conv_ty else rval,
+                                "$ty": cur[1]})
         return
     cur_v = lowerer.fresh()
     lowerer.emit_tpl("ld", {"$ty": cur[1], "$out": cur_v, "$ptr": ptr}, out_sym=cur_v)
     if len(ext_ops) == 1 and "ins_lane" in lowerer.tpl:
         if conv_ty:
-            log = lowerer.fresh()
-            lowerer.emit_fn(conv_op, [conv_ty, log, cur_v], out_sym=log)
-            cur_v = log
+            cur_v = made(lowerer, conv_op, conv_ty, cur_v)
         val = lowerer.fresh()
         lowerer.emit_tpl("ins_lane", {"$vty": conv_ty or cur[1], "$upd": val, "$val": rval,
                                       "$cur": cur_v, "lanes": [ix for _, ix, _ in eval_steps]}, out_sym=val)
         if conv_ty:
-            back = lowerer.fresh()
-            lowerer.emit_fn(conv_op, [cur[1], back, val], out_sym=back)
-            val = back
+            val = made(lowerer, conv_op, cur[1], val)
     else:
         stack, val = [], rval
         for pos, (op, iv, is_dyn) in enumerate(eval_steps):
@@ -405,12 +394,7 @@ def store_chain(lowerer, cur, ptr, conv_ty, eval_steps, rval) -> None:
 
 def mut_lval(lowerer, node: list, as_expr: bool) -> str | int:
     """Single-evaluation read-modify-write for `@mut` calls on GPU lvalues (`SPIR-V` and `DXIL`)."""
-    ptr_ty = node[1]
-    val_ty = node[2]
-    var_sym = node[3]
-    lval = node[4]
-    call_node = node[5]
-    conv_op = lowerer.cfg.get("conv_lval")
+    _, ptr_ty, val_ty, var_sym, lval, call_node = node[:6]
     ext_ops = lowerer.cfg.get("ext_lval", ())
     info = lval_chain(lowerer, lval)
     if info is None:
@@ -425,14 +409,10 @@ def mut_lval(lowerer, node: list, as_expr: bool) -> str | int:
     init_v = lowerer.fresh()
     lowerer.emit_tpl("ld", {"$ty": cur[1], "$out": init_v, "$ptr": ptr}, out_sym=init_v)
     if conv_ty:
-        log = lowerer.fresh()
-        lowerer.emit_fn(conv_op, [conv_ty, log, init_v], out_sym=log)
-        init_v = log
+        init_v = made(lowerer, lowerer.cfg.get("conv_lval"), conv_ty, init_v)
     if eval_steps:
         if len(ext_ops) == 1:
-            nxt = lowerer.fresh()
-            lowerer.emit_fn(ext_ops[0], [val_ty, nxt, init_v, *[ix for _, ix, _ in eval_steps]], out_sym=nxt)
-            init_v = nxt
+            init_v = made(lowerer, ext_ops[0], val_ty, init_v, *(ix for _, ix, _ in eval_steps))
         else:
             for op, iv, is_dyn in eval_steps:
                 nxt = lowerer.fresh()

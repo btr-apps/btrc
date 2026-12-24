@@ -15,9 +15,9 @@ since the same facts say what is in it: see @virtual and @synthesized(virtualTab
 
 from collections.abc import Callable
 
-from . import effects, layout, ownership
+from . import captures, effects, layout, ownership
 from .intervals import check_range_override, const_int, constant
-from .flow_analysis import analyze_captures, ends, every
+from .flow_analysis import ends, every, within
 from .inference import Core
 from .loader import TYPE, VALUE
 from .reader import Parameter
@@ -34,7 +34,7 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
         if checker.table.owner is not None:
             replaces(checker, declaration)
     if checker.has_lambdas:
-        analyze_captures(declaration, checker.types)
+        checker.lasting = captures.Captures(checker, declaration).lasting(declaration)
     if checker.has_exhaustive:
         check_exhaustive(checker, declaration)
     if checker.has_handles:
@@ -70,15 +70,13 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
     object = next(value for parameter, value in zip(parameters, function.values) if parameter.has("self"))
     before = [each for parameter, value in zip(parameters, function.values) if parameter.takes == "code"
               and not parameter.has("body") for each in value]
-    for node in every(checker.preconditions):
-        if any(value is object and not parameter.has("self")
-               for parameter, value in zip(node.feature.parameters, node.values)):
-            raise CheckError(node.word, "E0116", f"'{object.text}' can't be used in a constructor's precondition")
-    for node in every(before):  # what runs before the body: the constructor of the type that this one extends
-        if any(value is object and not parameter.has("self")
-               for parameter, value in zip(node.feature.parameters, node.values)):
-            raise CheckError(node.word, "E0116", f"'{object.text}' can't be used before the constructor of the type "
-                                                 f"that its type extends has run")
+    # What runs before the body has the constructor of the type that this one extends in it.
+    for code, why in ((checker.preconditions, "in a constructor's precondition"),
+                      (before, "before the constructor of the type that its type extends has run")):
+        for node in every(code):
+            if any(value is object and not parameter.has("self")
+                   for parameter, value in zip(node.feature.parameters, node.values)):
+                raise CheckError(node.word, "E0116", f"'{object.text}' can't be used {why}")
     # Until every field with no initial value is set, a statement of the constructor may assign to
     # a field of the object, and may not use the object for anything else.
     own_type = checker.types[object.type]
@@ -120,20 +118,6 @@ def outer_return(code: Core | list) -> Core | None:
 def field_label(name: str) -> str:
     """The user-facing name of a field (or of a synthetic backing field `Owner.prop.slot`)."""
     return name.split(".")[1] if "." in name else name
-
-
-def within(core: Core, wanted: Callable[[Parameter], bool]) -> Core | None:
-    """The node that this node is, or wraps, which has a parameter that `wanted` holds for."""
-    if core.values is None or core.feature.kind == VALUE:
-        return None
-    if any(wanted(parameter) for parameter in core.feature.parameters):
-        return core
-    for value in core.values:
-        for each in value if isinstance(value, list) else [value]:
-            found = isinstance(each, Core) and within(each, wanted)
-            if found:
-                return found
-    return None
 
 
 def assigned_field(nodes: list[Core], read: Core, own_type) -> str | None:
@@ -300,8 +284,7 @@ def check_override(checker: Checker, type, word: Word, own: dict, inherited, rep
         raise CheckError(word, "E0128", f"'{word.text}' must match '{word.text}' of '{inherited.word}': {detail}")
     if overrides and replaced is not None:
         checker.replaced.append(((inherited, replaced), (type, own)))
-        effects.check_override(word, own.get("forbids", ()), own.get("effects", ()),
-                               replaced.get("forbids", ()), replaced.get("effects", ()), inherited.word)
+        effects.check_override(checker.language, word, own, replaced, inherited.word)
         ownership.check_override(checker.language, word, own, replaced, inherited.word)
         check_range_override(word, own, replaced, inherited.word)
 
@@ -433,8 +416,7 @@ def inherits(checker: Checker, core: Core) -> None:
             if declaring not in chain:
                 checker.replaced.append(((declaring, function), used))
                 w = Word(word, name.token, name.expansion)
-                effects.check_override(w, used[1].get("forbids", ()), used[1].get("effects", ()),
-                                       function.get("forbids", ()), function.get("effects", ()), declaring.word)
+                effects.check_override(checker.language, w, used[1], function, declaring.word)
                 ownership.check_override(checker.language, w, used[1], function, declaring.word)
                 check_range_override(w, used[1], function, declaring.word)
             if slot is not None and emit_vt:

@@ -186,6 +186,8 @@ public class GpuQueue implements IGpuClock {
 			throw err;
 		}
 		self.batches += 1;
-		return self.queueFence.nextTicket();
+		i64 ticket = self.queueFence.nextTicket();
+		cmdBuf.markSubmitted(ticket);
+		return ticket;
 	}
 }

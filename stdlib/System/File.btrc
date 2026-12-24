@@ -1,17 +1,16 @@
-//! Safe deterministic file handles (`@closes`) and high-level filesystem operations.
+//! Safe deterministic file handles (`@closes`) and high-level cross-platform filesystem operations.
 
-import Interop.Posix.Fd;
-import Interop.Posix.FileSystem;
-import Interop.Posix.Process;
-import Interop.Posix.Raw;
-import Library.Core.Bytes.Bytes;
-import Library.System.Clock;
 import Library.System.Error;
-import Library.System.Path;
-import Library.System.RawPosix;
+import Library.System.FileBackend;
+import Library.System.FolderBackend;
+import Library.System.InputBuffer;
 
 const i64 FILE_CHUNK_SIZE = 16384;
-const i64 ATOMIC_WRITE_MAX_ATTEMPTS = 64;
+const u32 PERMISSION_BITS = 0o777;
+const u32 NEW_FILE_MODE = 0o666;
+const i32 FILE_SEEK_START = 0;
+const i32 FILE_SEEK_CURRENT = 1;
+const i32 FILE_SEEK_END = 2;
 
 /// Seek origin for `File.seek`.
 public enum SeekFrom : i32 { Start = 0, Current = 1, End = 2 }
@@ -19,16 +18,22 @@ public enum SeekFrom : i32 { Start = 0, Current = 1, End = 2 }
 /// Portable file metadata snapshot.
 public struct FileInfo {
 	public i64 size;
+	/// When the content last changed, in seconds since 1970. It's negative for a time before that.
 	public i64 modifiedSec;
+	/// The kind of file and its permission bits. Windows has no such bits: there they only say whether the file is marked read-only
+	/// (`0o444`, or else `0o644`) and whether its name is that of a program. Who may read it stands in its access list.
 	public u32 mode;
 	public u32 uid;
 	public bool isFile;
 	public bool isDirectory;
 	public bool isSymlink;
+	/// The part of the time after `modifiedSec`, as precise as the file system keeps it.
+	public u32 modifiedNsec;
 
-	@inline @noThrow public FileInfo(i64 size, bool isFile, bool isDirectory, bool isSymlink, u32 mode, i64 modifiedSec, u32 uid = 0) {
+	@inline @noThrow public FileInfo(i64 size, bool isFile, bool isDirectory, bool isSymlink, u32 mode, i64 modifiedSec, u32 uid = 0, u32 modifiedNsec = 0) {
 		self.size = size;
 		self.modifiedSec = modifiedSec;
+		self.modifiedNsec = modifiedNsec;
 		self.mode = mode;
 		self.uid = uid;
 		self.isFile = isFile;
@@ -36,185 +41,199 @@ public struct FileInfo {
 		self.isSymlink = isSymlink;
 	}
 
-	static FileInfo fromStatBuf(StatBuf buf) {
-		u32 m = buf.mode();
-		u32 kind = m & u32(S_IFMT());
-		return FileInfo(buf.size(), kind == u32(S_IFREG()), kind == u32(S_IFDIR()), kind == u32(S_IFLNK()), m, buf.modifiedSec(), buf.uid());
+}
+
+/// Tells one file from every other on this machine. Every name of a file and every link to it leads to the same `FileId`.
+/// After a file is deleted, the system can give its number to a new one.
+public struct FileId {
+	/// The volume the file is on.
+	public u64 volume;
+	/// The number of the file on that volume.
+	public u64 file;
+
+	@inline @noThrow public FileId(u64 volume, u64 file) {
+		self.volume = volume;
+		self.file = file;
 	}
 }
 
-/// Owned, deterministically closed OS file handle wrapping `Interop.Posix.Fd.FileDescriptor`.
-public class File {
-	private FileDescriptor fd;
-	private string filePath;
+/// Reads a file chunk by chunk for `File.copy`.
+class FileCopier {
+	private File source;
+	private MemoryRange<u8> buffer = MemoryRange.allocate<u8>(FILE_CHUNK_SIZE);
+	i64 total = 0;
 
-	File(@closes FileDescriptor fd, string path) {
-		self.fd = fd;
+	FileCopier(File source) {
+		self.source = source;
+	}
+
+	/// The next chunk, or `null` at the end of the file.
+	MemoryRange<u8>? next() {
+		i64 got = self.source.read(self.buffer);
+		self.total += got;
+		return got > 0 ? self.buffer.slice(0, got) : null;
+	}
+}
+
+/// Owned, deterministically closed OS file handle (`@closes`) backed by the active OS provider.
+public class File {
+	private PlatformFileHandle inner;
+	private string filePath;
+	private bool appends;
+
+	File(@closes PlatformFileHandle inner, string path, bool appends = false) {
+		self.inner = inner;
 		self.filePath = path;
+		self.appends = appends;
 	}
 
 	~File() {
-		self.fd.close();
-	}
-
-	private static File openChecked(string path, i32 flags, u32 mode) {
-		try {
-			i32 raw = open(path, flags, mode);
-			try {
-				fcntl(raw, i32(F_SETFD()), i32(FD_CLOEXEC()));
-			} catch (IError ignored) {}
-			FileDescriptor fd = FileDescriptor(raw);
-			return File(fd, path);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		}
+		self.inner.close();
 	}
 
 	/// Opens an existing file for reading.
 	public static File openRead(string path) {
-		return File.openChecked(path, i32(O_RDONLY()), 0);
+		return File(PlatformFileHandle.openRead(path), path);
 	}
 
 	/// Opens an existing file for reading and writing without truncating its contents.
 	public static File openReadWrite(string path) {
-		return File.openChecked(path, i32(O_RDWR()), 0);
+		return File(PlatformFileHandle.openReadWrite(path), path);
 	}
 
 	/// Opens or creates a file for writing (truncating any existing contents).
 	public static File openWrite(string path, u32 mode = 0o644) {
-		return File.openChecked(path, i32(O_WRONLY() | O_CREAT() | O_TRUNC()), mode);
+		return File(PlatformFileHandle.openWrite(path, mode), path);
 	}
 
 	/// Opens or creates a file for appending at the end.
 	public static File openAppend(string path, u32 mode = 0o644) {
-		return File.openChecked(path, i32(O_WRONLY() | O_CREAT() | O_APPEND()), mode);
+		return File(PlatformFileHandle.openAppend(path, mode), path, true);
 	}
 
 	/// Creates or truncates a file for reading and writing.
 	public static File create(string path, u32 mode = 0o644) {
-		return File.openChecked(path, i32(O_CREAT() | O_RDWR() | O_TRUNC()), mode);
+		return File(PlatformFileHandle.create(path, mode), path);
 	}
 
-	/// Creates a brand-new file exclusively (failing with `AlreadyExists` if present).
-	static File createExclusive(string path, u32 mode = 0o600) {
-		return File.openChecked(path, i32(O_RDWR() | O_CREAT() | O_EXCL()), mode);
+	/// Creates a file for reading and writing that wasn't there before, or throws `SystemErrorKind.AlreadyExists`. Of several
+	/// programs that try at the same time, one succeeds.
+	public static File createNew(string path, u32 mode = 0o644) {
+		return File(PlatformFileHandle.createNew(path, mode), path);
 	}
 
 	/// Whether this file handle has been closed.
-	@inline @realtime public bool isClosed { get => self.fd.isClosed; }
+	@inline @realtime public bool isClosed { get => self.inner.isClosed; }
 
 	/// Reads up to `buffer.length` bytes, retrying on `EINTR`. Returns 0 at EOF.
 	public i64 read(MemoryRange<u8> buffer) {
-		if (buffer.isEmpty) {
-			return 0;
+		return self.inner.read(buffer);
+	}
+
+	/// Reads up to `buffer.length` bytes that start at `offset`, and leaves the position of `read` and `write` where it is. Returns 0
+	/// at the end of the file. This is the way to read a file that another program may shorten meanwhile: memory mapped from it
+	/// can't report that.
+	public i64 readAt(i64 offset, MemoryRange<u8> buffer) {
+		if (offset < 0) {
+			throw InvalidArgumentError("File.readAt offset must not be negative");
 		}
-		while (true) {
-			try {
-				return self.fd.readBytes(buffer);
-			} catch (PlatformError e) {
-				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-					continue;
-				}
-				throw SystemError.fromPlatformError(e, self.filePath);
-			}
-		}
-		return 0;
+		return self.inner.readAt(offset, buffer);
 	}
 
 	/// Writes up to `data.length` bytes, retrying on `EINTR`.
 	public i64 write(MemoryRange<u8> data) {
-		if (data.isEmpty) {
-			return 0;
-		}
-		while (true) {
-			try {
-				return self.fd.writeBytes(data);
-			} catch (PlatformError e) {
-				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-					continue;
-				}
-				throw SystemError.fromPlatformError(e, self.filePath);
-			}
-		}
-		return 0;
+		return self.inner.write(data);
 	}
 
-	/// Reads all remaining bytes from the current position until EOF.
+	/// Reads all remaining bytes from the current position until EOF. The memory is taken once, by the size of the file. What doesn't
+	/// tell its size, or grows meanwhile, is read to its end as well. A file that is larger than the memory throws `OutOfMemory`.
 	public MemoryRange<u8> readAll() {
-		ByteBuffer acc = ByteBuffer();
-		MemoryRange<u8> chunk = MemoryRange.allocate<u8>(FILE_CHUNK_SIZE);
-		while (true) {
-			i64 got = self.read(chunk);
-			if (got <= 0) {
-				break;
-			}
-			acc.writeBytes(chunk.slice(0, got));
+		// With one byte more than there should be, the last read finds the end.
+		InputBuffer input = InputBuffer(Math.satAdd(self.expectedLength(), 1));
+		i64 got = self.read(input.room());
+		while (got > 0) {
+			input.add(got);
+			got = self.read(input.room());
 		}
-		return acc.toMemoryRange();
+		return input.bytes();
+	}
+
+	/// How much there is still to read, as far as the system knows. Pipes, devices and the files in `/proc` don't tell.
+	private i64 expectedLength() {
+		FileInfo info = self.fileInfo();
+		i64 left = info.isFile ? info.size - self.seek(0, SeekFrom.Current) : 0;
+		return left > 0 ? left : FILE_CHUNK_SIZE;
 	}
 
 	/// Writes every byte in `data`, looping on short writes and `EINTR`.
 	public void writeAll(MemoryRange<u8> data) {
-		i64 offset = 0;
-		while (offset < data.length) {
-			i64 wrote = self.write(data.slice(offset, data.length - offset));
-			if (wrote <= 0) {
-				throw SystemError(SystemErrorKind.Other, 0, "writeAll", self.filePath, "short zero write");
-			}
-			offset += wrote;
+		i64 done = 0;
+		while (done < data.length) {
+			done += self.checkWritten(self.write(data.sliceFrom(done)));
 		}
+	}
+
+	/// Writes every byte in `data` from `offset` on, and leaves the position of `read` and `write` where it is. The file grows if
+	/// it has to, and what was never written in between reads as zeros. A file from `openAppend` takes this only at its end, so it
+	/// throws `StateError`.
+	public void writeAt(i64 offset, MemoryRange<u8> data) {
+		if (offset < 0) {
+			throw InvalidArgumentError("File.writeAt offset must not be negative");
+		}
+		if (self.appends) {
+			throw StateError("a file that was opened to append is written only at its end");
+		}
+		i64 done = 0;
+		while (done < data.length) {
+			done += self.checkWritten(self.inner.writeAt(offset + done, data.sliceFrom(done)));
+		}
+	}
+
+	private i64 checkWritten(i64 count) {
+		if (count <= 0) {
+			throw SystemError(SystemErrorKind.Other, 0, "write", self.filePath, "the system wrote nothing and gave no reason");
+		}
+		return count;
 	}
 
 	/// Repositions the file offset relative to `from`, returning the new offset.
 	public i64 seek(i64 offset, SeekFrom from = SeekFrom.Start) {
-		i32 whence = i32(SEEK_SET());
+		i32 origin = FILE_SEEK_START;
 		switch (from) {
 			case SeekFrom.Start:
-				whence = i32(SEEK_SET());
+				origin = FILE_SEEK_START;
 			case SeekFrom.Current:
-				whence = i32(SEEK_CUR());
+				origin = FILE_SEEK_CURRENT;
 			case SeekFrom.End:
-				whence = i32(SEEK_END());
+				origin = FILE_SEEK_END;
 		}
-		try {
-			return self.fd.seek(offset, whence);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, self.filePath);
-		}
+		return self.inner.seek(offset, origin);
 	}
 
-	/// Synchronizes modified data and metadata to persistent storage (`fsync`).
+	/// Writes the file's data through to the disk, so that it lasts through a power cut.
 	public void sync() {
-		try {
-			self.fd.sync();
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, self.filePath);
-		}
+		self.inner.sync();
 	}
 
 	/// Truncates or extends the open file to `length` bytes.
 	public void truncate(i64 length) {
-		try {
-			self.fd.truncate(length);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, self.filePath);
-		}
+		self.inner.truncate(length);
 	}
 
 	/// Returns metadata for this open file handle.
 	public FileInfo fileInfo() {
-		try {
-			StatBuf buf = StatBuf();
-			fstat(self.fd.raw(), buf);
-			return FileInfo.fromStatBuf(buf);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, self.filePath);
-		}
+		return self.inner.fileInfo();
 	}
 
-	/// Closes the underlying file descriptor. Safe to call more than once.
+	/// The identity of this open file.
+	public FileId fileId() {
+		return self.inner.fileId();
+	}
+
+	/// Closes the file. Safe to call more than once. A write error that the system finds only now is lost: call `sync` first
+	/// when the content matters.
 	@closes @noThrow public void close() {
-		self.fd.close();
+		self.inner.close();
 	}
 
 	/// Reads the entire file at `path` as raw bytes.
@@ -249,171 +268,134 @@ public class File {
 
 	/// Returns `true` when `path` exists (following symbolic links).
 	public static bool exists(string path) {
-		try {
-			StatBuf buf = StatBuf();
-			stat(path, buf);
-			return true;
-		} catch (PlatformError ignored) {
-			return false;
-		}
+		return platformFileExists(path);
 	}
 
 	/// Returns metadata for `path`, following symbolic links.
 	public static FileInfo info(string path) {
-		try {
-			StatBuf buf = StatBuf();
-			stat(path, buf);
-			return FileInfo.fromStatBuf(buf);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		}
+		return platformFileInfo(path);
 	}
 
 	/// Returns metadata for `path` without following a trailing symbolic link.
 	public static FileInfo linkInfo(string path) {
-		try {
-			StatBuf buf = StatBuf();
-			lstat(path, buf);
-			return FileInfo.fromStatBuf(buf);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		}
+		return platformFileLinkInfo(path);
+	}
+
+	/// The identity of the file at `path`, following symbolic links. Two paths with the same one name the same file.
+	public static FileId id(string path) {
+		return platformFileId(path);
 	}
 
 	/// Deletes a file or symbolic link at `path`.
 	public static void remove(string path) {
-		try {
-			unlink(path);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		}
+		platformFileRemove(path);
 	}
 
 	/// Atomically renames or moves `from` to `to`.
 	public static void rename(string from, string to) {
-		try {
-			rename(from, to);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, to);
-		}
+		platformFileRename(from, to);
 	}
 
-	/// Copies all bytes from `from` to `to`, returning the number of bytes copied.
+	/// Copies the content of `from` to `to` and returns the number of bytes copied.
+	///
+	/// A new file gets the permission bits of `from` less the umask; a file that is already there keeps its own bits and owner.
+	/// On Windows a new file takes the rights of its folder, as with other programs, but the copy of a file with an access list
+	/// of its own that takes nothing from the folder gets the same list, so nobody else can read it.
+	///
+	/// The mark that a file came from the internet is copied on Windows and macOS (`Zone.Identifier`, `com.apple.quarantine`).
+	/// Other second streams and extended attributes are not, and neither are access lists on macOS and Linux.
+	///
+	/// If the copy fails, a file at `to` still has its old content, because the new content is written beside it first and then
+	/// takes its place, so other hard links to it keep the old content. Where this program may not create files in that folder,
+	/// as in a sandbox that was given just the one file, the copy goes straight into the file, and a failure can leave part of
+	/// it. So it does for a device. A link at `to` is followed. Copying a file onto itself, by whatever name, changes nothing.
 	public static i64 copy(string from, string to) {
-		File src = File.openRead(from);
+		File source = File.openRead(from);
 		try {
-			File dst = File.openWrite(to);
-			try {
-				MemoryRange<u8> buf = MemoryRange.allocate<u8>(FILE_CHUNK_SIZE);
-				i64 total = 0;
-				while (true) {
-					i64 n = src.read(buf);
-					if (n <= 0) {
-						break;
-					}
-					dst.writeAll(buf.slice(0, n));
-					total += n;
+			FileInfo info = source.fileInfo();
+			bool isDevice = false;
+			if (File.exists(to)) {
+				FileInfo there = File.info(to);
+				if (info.isFile && there.isFile && File.id(to) == source.fileId()) {
+					return info.size;
 				}
-				return total;
-			} finally {
-				dst.close();
+				isDevice = !there.isFile && !there.isDirectory;
 			}
-		} finally {
-			src.close();
-		}
-	}
-
-	/// Updates POSIX permission bits on `path`.
-	public static void setPermissions(string path, u32 mode) {
-		try {
-			chmod(path, mode);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		}
-	}
-
-	/// Creates a symbolic link at `linkPath` pointing to `target`.
-	public static void symlink(string target, string linkPath) {
-		try {
-			symlink(target, linkPath);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, linkPath);
-		}
-	}
-
-	/// Reads the target path of a symbolic link.
-	public static string readLink(string path) {
-		try {
-			return readLink(path);
-		} catch (PlatformError e) {
-			if (e.code == i32(ERANGE())) {
-				throw SystemError(SystemErrorKind.InvalidPath, e.code, "readLink", path, "symlink target too long");
-			}
-			throw SystemError.fromPlatformError(e, path);
-		}
-	}
-
-	/// Writes `data` to a sibling temp file, fsyncs it, optionally applies `mode` before rename, and atomically renames it over `path`.
-	/// When `mode` is `null`, temp file creation honors the process `umask` (`0o666 & ~umask`); when `mode` is specified,
-	/// the temp file is created `0o600` first and `chmod`ed to `mode` before rename so secret contents are never briefly world-readable.
-	public static void atomicWrite(string path, MemoryRange<u8> data, u32? mode = null) {
-		string dir = Path.parent(path);
-		string base = Path.fileName(path);
-		i32 pid = processId();
-		i64 stamp = Clock.monotonicNanos();
-		u32 createMode = mode != null ? 0o600 : 0o666;
-		for (i64 attempt = 0; attempt < ATOMIC_WRITE_MAX_ATTEMPTS; attempt += 1) {
-			string tmpName = f".{base}.tmp.{pid}.{stamp}.{attempt}";
-			string tmpPath = Path.join(dir, tmpName);
-			File? maybeFile = null;
-			try {
-				maybeFile = File.createExclusive(tmpPath, createMode);
-			} catch (SystemError e) {
-				if (e.kind == SystemErrorKind.AlreadyExists) {
-					continue;
-				}
-				throw e;
-			}
-			if (maybeFile != null) {
-				File f = maybeFile;
-				bool committed = false;
+			FileCopier copier = FileCopier(source);
+			if (isDevice || !platformReplaceFile(to, info.mode & PERMISSION_BITS, null, false, () => copier.next(), from)) {
+				File target = File.openWrite(to, info.mode & PERMISSION_BITS);
 				try {
-					try {
-						f.writeAll(data);
-						f.sync();
-					} finally {
-						f.close();
+					MemoryRange<u8>? chunk = copier.next();
+					while (chunk != null) {
+						target.writeAll(chunk);
+						chunk = copier.next();
 					}
-					if (mode != null) {
-						File.setPermissions(tmpPath, mode);
+					if (!isDevice) {
+						platformCopyMark(from, target.inner);
 					}
-					File.rename(tmpPath, path);
-					committed = true;
 				} finally {
-					if (!committed) {
-						try {
-							File.remove(tmpPath);
-						} catch (IError ignored) {}
-					}
+					target.close();
 				}
-				return;
 			}
+			return copier.total;
+		} finally {
+			source.close();
 		}
-		throw SystemError(SystemErrorKind.AlreadyExists, i32(EEXIST()), "atomicWrite", path, "could not allocate temp file");
 	}
 
-	/// Atomically writes UTF-8 text `content` over `path`, honoring process `umask` by default or applying explicit `mode` before rename.
+	/// Sets the permission bits of `path`. On Windows a mode without a right to write marks it read-only, and a mode without a right
+	/// for others gives it an access list for the owner, the administrators and the system. Any other mode leaves the list as it
+	/// is, and what is already in a folder keeps its own.
+	public static void setPermissions(string path, u32 mode) {
+		platformFileSetPermissions(path, mode);
+	}
+
+	/// Gives the file at `path` the second name `newName`, on the same volume. Both then name one file, until each is removed. If
+	/// `path` is a symbolic link, `newName` is a second name of that link.
+	public static void hardLink(string path, string newName) {
+		platformFileHardLink(path, newName);
+	}
+
+	/// Creates a symbolic link at `linkPath` pointing to `target`. Windows allows it to administrators, and to others when
+	/// Developer Mode is on. Everyone else gets error 1314 there.
+	public static void symlink(string target, string linkPath) {
+		platformFileSymlink(target, linkPath);
+	}
+
+	/// Reads where the symbolic link at `path` leads, as it's written in the link. Nothing has to exist there. On Windows this
+	/// reads junctions too.
+	public static string readLink(string path) {
+		return platformFileReadLink(path);
+	}
+
+	/// The full path of the file or folder that `path` leads to: every link in it is followed, and it has no `.` or `..`. It has to
+	/// exist.
+	public static string realPath(string path) {
+		return platformFileRealPath(path);
+	}
+
+	/// Replaces the content of `path` in one step: whatever happens, even a power cut, the file has all of the old content or
+	/// all of the new.
+	///
+	/// A file that is already there keeps its permission bits, and its owner and group where the system allows it. On Windows it
+	/// keeps its access list; elsewhere access lists, and everywhere extended attributes and second streams, are not kept. A new
+	/// file gets `0o666` less the umask. `mode` sets the permission bits in both cases, and nobody else can read the new content
+	/// before that. A link at `path` is followed and stays a link. A file that this program may not write to is not replaced, and
+	/// neither is one in a folder where it may not create files.
+	public static void atomicWrite(string path, MemoryRange<u8> data, u32? mode = null) {
+		MemoryRange<u8>? left = data;
+		bool done = platformReplaceFile(path, NEW_FILE_MODE, mode, true, () => {
+			MemoryRange<u8>? chunk = left;
+			left = null;
+			return chunk;
+		});
+		if (!done) {
+			throw SystemError(SystemErrorKind.PermissionDenied, 0, "File.atomicWrite", path, "only a new file can replace it in one step, and the folder takes none from this program");
+		}
+	}
+
+	/// Replaces the content of `path` with `content` as UTF-8, like `atomicWrite`.
 	public static void atomicWriteText(string path, string content, u32? mode = null) {
 		File.atomicWrite(path, content.toBytes(), mode);
 	}
-}
-
-/// Package-internal `WNOHANG` flag from `Interop.Posix.Raw`.
-i32 waitNoHangFlag() {
-	return i32(WNOHANG());
-}
-
-/// Package-internal `@send` blocking `waitpid(pid, 0)` wrapper over `Interop.Posix.Raw.waitpid`.
-@send (i32, i32) waitPidBlocking(i32 pid) {
-	return waitpid(pid, 0);
 }

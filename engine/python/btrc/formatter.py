@@ -170,6 +170,9 @@ def format_source(source: str, loaded: Language) -> str:
         if 0 < idx < n and idx not in raw_gaps:
             breaks[idx] = True
 
+    def starts_line(idx: int) -> bool:
+        return 0 < idx < n and "\n" in source[tokens.ends[idx - 1]:tokens.starts[idx]]
+
     def walk_node(node: list, base: int, bound_end: int, taken: int = 0) -> tuple[int, int]:
         """Annotates gaps inside `node`, returning `(token_index, taken)` immediately after `node`."""
         tag = node[0]
@@ -320,7 +323,11 @@ def format_source(source: str, loaded: Language) -> str:
                 child_i += 1
                 p_idx += 1
                 continue
-            # Inline repeating sequence (possibly with separator or group literals).
+            # Inline repeating sequence (possibly with separator or group literals). A list keeps the lines of
+            # its items where the source has a line break after the literal that opens it.
+            rows = p_idx == 1 and sep is not None and count > 0 and starts_line(pos)
+            if rows:
+                ind_after[pos - 1] = ind_after.get(pos - 1, 0) + 1
             for item_i in range(count):
                 if item_i > 0 and sep is not None:
                     s_tok, s_taken = find_lit(tokens, sep, pos, taken, bound_end)
@@ -329,6 +336,8 @@ def format_source(source: str, loaded: Language) -> str:
                             set_space(s_tok, False)
                         pos, taken = (s_tok, s_taken) if s_taken > 0 else (s_tok + 1, 0)
                         prev_sp, skipped_opt = True, False
+                if rows and starts_line(pos):
+                    set_break(pos)
                 slot = 0
                 for s_kind, s_val in steps:
                     if s_kind == LITERAL:
@@ -344,6 +353,9 @@ def format_source(source: str, loaded: Language) -> str:
                         pos, taken = walk_node(children[child_i + slot][1][item_i], base, bound_end, taken)
                         prev_sp = sp_a
                         slot += 1
+            if rows:
+                set_break(pos)
+                ind_before[pos] = ind_before.get(pos, 0) - 1
             child_i += len(param_steps)
             prev_sp, skipped_opt = None, True
             p_idx += 1
@@ -362,16 +374,7 @@ def format_source(source: str, loaded: Language) -> str:
 
     # Render tokens + comments + normalized indentation.
     out: list[str] = []
-    lead_comments: list[tuple[bool, str]] = []
-    lead_blank = False
-    for line in source[:tokens.starts[0]].split("\n")[:-1]:
-        s = line.strip()
-        if not s:
-            if lead_comments:
-                lead_blank = True
-        elif s.startswith("//"):
-            lead_comments.append((lead_blank, s))
-            lead_blank = False
+    _, lead_comments, lead_blank = parse_gap_comments("\n" + source[:tokens.starts[0]])
     for ci, (had_b, text) in enumerate(lead_comments):
         if ci > 0 and had_b:
             out.append("\n")

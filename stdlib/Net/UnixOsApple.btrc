@@ -8,7 +8,7 @@ import Library.Net.RawUnixSock;
 /// When `allowPeerReset` is `true` (for an already-accepted socket that also inherits `SO_NOSIGPIPE`
 /// from its listening socket), tolerates `EINVAL` returned by Darwin if the peer reset before `accept()`.
 /// All other `setsockopt` failures propagate as `PlatformError`.
-void appleConfigureSocketNoSigpipe(i32 fd, bool allowPeerReset = false) {
+void posixConfigureSocketNoSigpipe(i32 fd, bool allowPeerReset = false) {
 	MemoryRange<i32> flag = MemoryRange.allocate<i32>(1);
 	flag[0] = 1;
 	try {
@@ -22,6 +22,6 @@ void appleConfigureSocketNoSigpipe(i32 fd, bool allowPeerReset = false) {
 }
 
 /// Writes `data` to `fd` without triggering `SIGPIPE` (`SO_NOSIGPIPE` configured on socket).
-@send i64 appleWriteSocketNoSigpipe(i32 fd, MemoryRange<u8> data) {
+@send i64 posixWriteSocketNoSigpipe(i32 fd, MemoryRange<u8> data) {
 	return write(fd, data);
 }

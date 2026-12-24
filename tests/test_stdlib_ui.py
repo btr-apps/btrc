@@ -1,6 +1,6 @@
 """End-to-end tests for Mount-Once Reactive Retained `Library.UI` (Wave S2A).
 
-Verifies zero `Library.Media` dependency, 9-backend declarative `complete` (`E0146`) catalogs,
+Verifies zero `Library.Media` dependency, catalogs that miss nothing,
 hardware-rate agnosticism, `ElementPool` recycling & focus/pointer/IME pinning, unified Z-layered
 `Grid`, `Viewport(Camera2D)` at 1,000,000 rows + physical-pixel `LodRefinery`, `@realtime`
 `Animator`, nanosecond `GestureRecognizer` + `Keymap` + `CommandDispatcher`, reactive `StateCell`/
@@ -12,7 +12,7 @@ distinct `tagPrefix`es, doc samples, and cross-target ISO C11 `-pedantic-errors`
 from __future__ import annotations
 
 import os
-import shutil
+import re
 import subprocess
 import sys
 import tempfile
@@ -30,7 +30,9 @@ UI_STDLIB = ROOT / "stdlib" / "UI"
 UI_DEPS = ("Library.Core", "Library.System", "Library.UI")
 
 
-class TestStdlibUi(unittest.TestCase):
+class UiProgram(unittest.TestCase):
+    """Builds and runs a program with Library.UI."""
+
     @classmethod
     def setUpClass(cls) -> None:
         cls._shared_td = tempfile.TemporaryDirectory(prefix="btrc-ui-store-")
@@ -66,45 +68,32 @@ class TestStdlibUi(unittest.TestCase):
         finally:
             td.cleanup()
 
-    def test_e0146_completeness_matrices(self):
-        """Dropping any joined row or required field from controls, services, materials, theme, or icons fails E0146."""
-        cases = (
-            ("BadControls", "ControlCatalog", "tables/controls.btrd", "tables/controls_emit.btrd",
-             '@row("qt6_control"', "row WebView;", "E0146", "qt6_control", None),
-            ("BadServices", "ServiceCatalog", "tables/services.btrd", "tables/services_emit.btrd",
-             '@row("winui3_service"', "row Clipboard;", "E0146", "winui3_service", None),
-            ("BadMaterialsBackend", "MaterialCatalog", "tables/materials.btrd", "tables/materials_emit.btrd",
-             '@row("android_material"', "row Hud;", "E0146", "android_material", None),
-            ("BadMaterialsTheme", "MaterialCatalog", "tables/materials.btrd", "tables/materials_emit.btrd",
-             '@row("light_material"', "row Popover;", "E0146", "light_material", None),
-            ("BadTheme", "ThemeCatalog", "tables/theme.btrd", "tables/theme_emit.btrd",
-             '@row("high_contrast_color"', "row Accent;", "E0146", "high_contrast_color", None),
-            ("BadIcons", "IconCatalog", "tables/icons.btrd", "tables/icons_emit.btrd",
-             None, None, "E0144", "fluent_glyph", ('fluent_glyph = "E721", ', "")),
-        )
-        with tempfile.TemporaryDirectory(prefix="btrc-ui-e0146-") as raw:
-            td = Path(raw)
-            for name, mod, sch, tpl, pat1, pat2, err_code, exp, replace_pair in cases:
-                with self.subTest(table=name):
-                    pkg = td / name
-                    pkg.mkdir()
-                    shutil.copytree(UI_STDLIB / "tables", pkg / "tables")
-                    (pkg / "package.btrd").write_text(f"package {name};\ndependency Library.Core;\n")
-                    (pkg / "btrc.toml").write_text(
-                        f'[[generate]]\nmodule = "{name}.{mod}"\nschema = ["{sch}"]\ntemplate = "{tpl}"\n'
-                    )
-                    txt = (pkg / sch).read_text()
-                    if replace_pair is not None:
-                        (pkg / sch).write_text(txt.replace(replace_pair[0], replace_pair[1], 1))
-                    else:
-                        (pkg / sch).write_text("\n".join(
-                            ln for ln in txt.splitlines() if not (pat1 in ln and pat2 in ln)
-                        ) + "\n")
-                    (pkg / "Main.btrc").write_text(f"import {name}.{mod};\nvoid main() {{}}\n")
-                    res = build(pkg, self._store, jobs=2, check_only=True)
-                    joined = "\n".join(res.diagnostics)
-                    self.assertIn(err_code, joined, joined)
-                    self.assertIn(exp, joined, joined)
+
+class TestStdlibUi(UiProgram):
+    def test_a_catalog_misses_nothing(self):
+        """A `switch` that forgets a control, material, color or icon is refused, and so is an icon without a glyph."""
+        for module, enum in (("ControlCatalog", "ControlKind"), ("MaterialCatalog", "MaterialKind"),
+                             ("ThemeCatalog", "ColorToken"), ("IconCatalog", "IconKind")):
+            with self.subTest(enum=enum):
+                source = (UI_STDLIB / f"{module}.btrc").read_text()
+                values = re.findall(r"(\w+) = \d+", re.search(rf"enum {enum} : u8 \{{(.*?)\}}", source, re.S)[1])
+                cases = "".join(f"\t\tcase {enum}.{value}: return 1;\n" for value in values[:-1])
+                td, res = self._build_ui_prog(f"import Library.UI.{module};\n\n"
+                                              f"i64 one({enum} kind) {{\n\tswitch (kind) {{\n{cases}\t}}\n}}\n\n"
+                                              f"void main() {{ Console.print(one({enum}.{values[0]})); }}\n")
+                td.cleanup()
+                joined = "\n".join(res.diagnostics)
+                self.assertIn(f"E0135: missing: '{enum}.{values[-1]}'", joined)
+        with tempfile.TemporaryDirectory(prefix="btrc-ui-icons-") as raw:
+            pkg = Path(raw) / "BadIcons"
+            pkg.mkdir()
+            (pkg / "package.btrd").write_text("package BadIcons;\ndependency Library.Core;\n")
+            icons = (UI_STDLIB / "IconCatalog.btrc").read_text()
+            self.assertEqual(icons.count('"E721", '), 1)
+            (pkg / "IconCatalog.btrc").write_text(icons.replace('"E721", ', ""))
+            (pkg / "Main.btrc").write_text("import BadIcons.IconCatalog;\nvoid main() {}\n")
+            joined = "\n".join(build(pkg, self._store, jobs=2, check_only=True).diagnostics)
+            self.assertIn("E0103: 'IconNames.IconNames' takes 5 arguments, not 4", joined)
 
     def test_catalogs_theme_wcag_and_hardware_agnosticism(self):
         """Verifies 20x9 controls, 4x9 services, 7x9 materials + Light/Dark tints, WCAG contrast, RadiusToken, and refresh rate errors."""
@@ -112,13 +101,11 @@ class TestStdlibUi(unittest.TestCase):
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.MaterialCatalog;
-import Library.UI.ServiceCatalog;
 import Library.UI.ThemeCatalog;
 
 void main() {
-	bool countsOk = CONTROL_KIND_COUNT == 20 && UI_BACKEND_COUNT == 9 && UI_SERVICE_COUNT == 4 && MATERIAL_KIND_COUNT == 7 && ICON_KIND_COUNT == 25;
+	bool countsOk = CONTROL_KIND_COUNT == 20 && UI_BACKEND_COUNT == 9 && MATERIAL_KIND_COUNT == 7 && ICON_KIND_COUNT == 25;
 	bool rolesOk = controlIsContainer(ControlKind.Grid) && controlIsContainer(ControlKind.Viewport) && !controlIsContainer(ControlKind.Button) && controlIsInteractive(ControlKind.Switch) && controlIsFocusable(ControlKind.TextField) && controlRole(ControlKind.Dialog) == "alertdialog";
-	bool peersOk = backendPeerName(ControlKind.Switch, UiBackendKind.AppKit) == "NSSwitch" && backendPeerName(ControlKind.Viewport, UiBackendKind.AppKit) == "NSScrollView" && serviceNativeApi(UiServiceKind.FilePicker, UiBackendKind.Gtk4Adw).length > 0;
 	bool matOk = materialTintRgba(ThemeMode.Light, MaterialKind.Hud) != materialTintRgba(ThemeMode.Dark, MaterialKind.Hud) && rgbaR(materialTintRgba(ThemeMode.Light, MaterialKind.Popover)) > 200 && rgbaR(materialTintRgba(ThemeMode.Dark, MaterialKind.Popover)) < 60 && materialBlurPx(MaterialKind.Sidebar) > 0;
 	bool wcagOk = verifyContrast(ThemeMode.Light) && verifyContrast(ThemeMode.Dark) && verifyContrast(ThemeMode.HighContrast) && themeMinContrast(ThemeMode.HighContrast) >= 7.0;
 	bool tokensOk = spacingPx(SpacingToken.Md) == 12 && radiusPx(RadiusToken.Sm) == 4 && radiusPx(RadiusToken.Full) >= 9999 && contrastRatioRgba(themeColorRgba(ThemeMode.Dark, ColorToken.TextPrimary), themeColorRgba(ThemeMode.Dark, ColorToken.Canvas)) >= 4.5;
@@ -129,10 +116,10 @@ void main() {
 	try { displayRefreshPeriodMs(0.0); } catch (InvalidArgumentError _e) { rejZero = true; }
 	try { displayRefreshPeriodMs(-60.0); } catch (InvalidArgumentError _e) { rejNeg = true; }
 	try { displayRefreshPeriodMs(Math.nan()); } catch (InvalidArgumentError _e) { rejNan = true; }
-	Console.print(f"{countsOk}:{rolesOk}:{peersOk}:{matOk}:{wcagOk}:{tokensOk}:{rateOk && rejZero && rejNeg && rejNan}");
+	Console.print(f"{countsOk}:{rolesOk}:{matOk}:{wcagOk}:{tokensOk}:{rateOk && rejZero && rejNeg && rejNan}");
 }
 """)
-        self.assertEqual(lines, ["true:true:true:true:true:true:true"])
+        self.assertEqual(lines, ["true:true:true:true:true:true"])
 
     def test_e0141_closes_obligations(self):
         """Enforces E0141 linear resource leak and double-close checks on UiSession and LodRefinery."""
@@ -181,17 +168,9 @@ void main() {
 	u64 root = host.createNode(ControlKind.Viewport, "root");
 	ElementPool pool = ElementPool();
 	i64 resetCalls = 0;
-	pool.registerTemplate(1, (ControlHost h, u64 parent, i64 slotIdx) => {
-		u64 row = h.createNode(ControlKind.Grid, f"tpl_{slotIdx}");
-		u64 lbl = h.createNode(ControlKind.Label, f"tpl_{slotIdx}_lbl");
-		u64 btn = h.createNode(ControlKind.Button, f"tpl_{slotIdx}_btn");
-		h.appendChild(row, lbl);
-		h.appendChild(row, btn);
-		h.appendChild(parent, row);
-		Vector<u64> parts = Vector<u64>(2);
-		parts.push(lbl);
-		parts.push(btn);
-		return PoolSlot(1, slotIdx, row, parts);
+	pool.registerTemplate(1, ControlKind.Grid, "tpl", (ControlHost h, PoolSlot slot) => {
+		slot.addPart(h, ControlKind.Label, "lbl");
+		slot.addPart(h, ControlKind.Button, "btn");
 	}, (ControlHost h, PoolSlot slot) => {
 		resetCalls += 1;
 		h.tree.setText(slot.partHandle(0), "");
@@ -228,11 +207,7 @@ void main() {
 	pool.pinFocus(2, false);
 	bool releasedPin = pool.release(host, 2) && pool.slotForItem(2) == null;
 	// Acquiring an active pinned item with a DIFFERENT templateId throws StateError.
-	pool.registerTemplate(2, (ControlHost h, u64 parent, i64 idx) => {
-		u64 x = h.createNode(ControlKind.Label, f"t2_{idx}");
-		h.appendChild(parent, x);
-		return PoolSlot(2, idx, x, Vector<u64>());
-	}, (ControlHost _h, PoolSlot _s) => {});
+	pool.registerTemplate(2, ControlKind.Label, "t2", (ControlHost _h, PoolSlot _s) => {}, (ControlHost _h, PoolSlot _s) => {});
 	bool wrongTplThrew = false;
 	try { pool.acquire(host, root, 2, 3); } catch (StateError _e) { wrongTplThrew = true; }
 	Console.print(f"{mountedInitial == 10}:{pinsHeld}:{recycledZeroChurn}:{releasedPin && wrongTplThrew}");
@@ -374,11 +349,7 @@ void main() {
 	host.backingScale = 2.0;
 	u64 vpNode = host.createNode(ControlKind.Viewport, "vp1m");
 	ElementPool pool = ElementPool();
-	pool.registerTemplate(1, (ControlHost h, u64 parent, i64 idx) => {
-		u64 row = h.createNode(ControlKind.Label, f"r_{idx}");
-		h.appendChild(parent, row);
-		return PoolSlot(1, idx, row, Vector<u64>());
-	}, (ControlHost h, PoolSlot slot) => { h.tree.setText(slot.rootHandle, ""); });
+	pool.registerTemplate(1, ControlKind.Label, "r", (ControlHost _h, PoolSlot _s) => {}, (ControlHost h, PoolSlot slot) => { h.tree.setText(slot.rootHandle, ""); });
 
 	VirtualIndex idx1m = VirtualIndex.uniform(1000000, 32.0);
 	Viewport vp = Viewport(ViewportMode.ScrollY, idx1m, pool, 1, 640.0, 480.0, 2, 2.0, 1, 0.0);
@@ -959,7 +930,6 @@ import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Layouts.ThreePaneLayout;
 import Library.UI.MaterialCatalog;
-import Library.UI.ServiceCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
@@ -973,14 +943,14 @@ void main() {
 		ses.host.root = ws.rootHandle;
 		ses.sync();
 		VirtualIndex idx = VirtualIndex.uniform(1000, 24.0);
-		Console.print(f"{uiBackendLabel(bk)}:{displayRefreshPeriodMs(240.0)}:{verifyContrast(ThemeMode.Dark)}:{iconSfSymbol(IconKind.Play)}:{serviceNativeApi(UiServiceKind.Menu, bk)}:{materialBlurPx(MaterialKind.Hud)}:{idx.itemCount}");
+		Console.print(f"{uiBackendLabel(bk)}:{displayRefreshPeriodMs(240.0)}:{verifyContrast(ThemeMode.Dark)}:{iconSfSymbol(IconKind.Play)}:{materialBlurPx(MaterialKind.Hud)}:{idx.itemCount}");
 	} finally {
 		ses.close();
 	}
 }
 """
         lines = self._run_ui_prog(src, target="c")
-        self.assertEqual(lines, ["Qt 6:4.166666666666667:true:play.fill:QMenuBar/QMenu:24:1000"])
+        self.assertEqual(lines, ["Qt 6:4.166666666666667:true:play.fill:24:1000"])
         targets = ["windows", "web"]
         if sys.platform.startswith("linux"):
             targets.extend(["linux", "android"])

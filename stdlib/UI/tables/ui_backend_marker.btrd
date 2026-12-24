@@ -1,7 +1,0 @@
-//! Marker schema for OS-dispatched `Library.UI` backend and service modules.
-
-@schema(fields = "backend", required = "backend")
-schema ui_platform_marker;
-
-@row("ui_platform_marker", backend = "os")
-row active;

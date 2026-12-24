@@ -44,30 +44,37 @@ class Native(Case):
         # parameters, or the type for one of its type parameters.
         vector = workspace.c("Library.Core.Vector", instances=True)
         self.assertIn("\treturn self->storage->start[index];\n", vector)
-        self.assertIn("\tmemmove(larger->start, self->storage->start, (size_t)self->storage->count * sizeof(int64_t));\n",
-                      vector)
-        # A template can put a helper function in the file, and name the headers it needs.
         storage = workspace.c("Library.Core.Storage", instances=True)
+        self.assertIn("\tbtrc__copy__(larger->start, self->start, (size_t)self->count * sizeof(int64_t));\n", storage)
+        # A template can put a helper function in the file, and name the headers it needs.
         self.assertIn("#include <stdlib.h>\n", storage)
-        self.assertIn("static inline void *btrc__allocate__(int64_t slots__, size_t size__, size_t align__) {\n", storage)
-        self.assertIn("btrc__allocate__(capacity, sizeof(int64_t), _Alignof(int64_t))", storage)
+        made = "Library__Core__Storage__Storage__1__i64__0__with_room__("
+        self.assertIn(f"static inline Library__Core__Storage__Storage__1__i64__0 * {made}int64_t slots__, ", storage)
+        self.assertIn(f"{made}capacity, sizeof(int64_t), _Alignof(int64_t))", storage)
         # The function has no code of its own, and no declaration.
-        self.assertNotIn("allocateZeroed", storage + vector + workspace.c("Library.Core.Memory"))
+        self.assertNotIn("allocateObject", storage + vector + workspace.c("Library.Core.Memory"))
 
     def test_a_template_for_some_types_keeps_the_references_of_objects(self):
         workspace = self.prints(["6", "-3", "-2", "101", "-1"], "Vector<Note> notes = Vector<Note>(1);",
                                 "notes.push(Note(1));", "notes.push(Note(2));", "Note first = notes.get(0);",
                                 "notes.set(0, Note(3));",
                                 "Console.print(first.pitch + notes.get(0).pitch + notes.get(1).pitch);",
-                                "notes = Vector<Note>(0);", "Console.print(100 + first.pitch);", before=NOTE,
+                                "notes.clear();", "Console.print(100 + first.pitch);", before=NOTE,
                                 corpus="Gallery")
         # What a call is has a reference of its own, so the template that reads an object retains it.
         vector = workspace.c("Library.Core.Vector", instances=True)
         self.assertIn("\treturn Gallery__Program__Note__retain__(self->storage->start[index]);\n", vector)
         # Memory.write takes the old object out, puts the new one in with a reference of its own, and releases the old one.
-        self.assertIn("\tGallery__Program__Note * old__1 = start[index];\n"
+        # It fills the slot at once, so it asks for no zero there: C wouldn't leave that store out by itself.
+        self.assertIn("\tGallery__Program__Note * old__1 = btrc__move_out__Gallery__Program__Note__release__(start, index, false);\n"
                       "\tstart[index] = Gallery__Program__Note__retain__(value__1);\n"
                       "\tGallery__Program__Note__release__(old__1);\n}", vector)
+        # The helper that takes an object out is written once for each type too. It retains and releases nothing.
+        move_out = "btrc__move_out__Gallery__Program__Note__release__(Gallery__Program__Note * *start__, int64_t index__, bool zero__)"
+        self.assertEqual(vector.count(f"static inline Gallery__Program__Note * {move_out} {{\n"
+                                      "\tGallery__Program__Note * value__ = start__[index__];\n"
+                                      "\tif (zero__) {\n\t\tmemset(&start__[index__], 0, sizeof(value__));\n\t}\n"
+                                      "\treturn value__;\n}\n"), 1)
         # The helper that releases every object is written once for each type.
         storage = workspace.c("Library.Core.Storage", instances=True)
         self.assertEqual(storage.count("static inline void btrc__destroy__Gallery__Program__Note__release__("), 1)

@@ -2,7 +2,7 @@
 //! generational bus handles (`HandleTable`), arbitrary parent submix routing, per-bus dB gain,
 //! mute/solo routing, sidechain ducking, pluggable `IAudioProcessor` inserts, and 2D/3D spatial
 //! mixing over `Library.Audio.DSP.SignalGraph`.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Audio.DSP.BusMixer;
 //!
 //! void main() {
@@ -31,7 +31,6 @@ class BusState {
 	MemoryRange<f32> meterL;
 	MemoryRange<f32> meterR;
 	u64 directGateNode = 0;
-	u64 sumNode = 0;
 	u64 postFaderNode = 0;
 	f32 gainDb;
 	bool muted = false;
@@ -90,6 +89,7 @@ public class AudioBusMixer {
 	Vector<BusState> topDownBuses;
 	Vector<BusState> bottomUpBuses;
 	Vector<SidechainDuckRule> duckRules;
+	i64 rebuilds = 0;
 
 	/// Creates an empty hierarchical audio bus mixer at dynamic `sampleRate` Hz with `maxBlockFrames` preallocated per bus.
 	public AudioBusMixer(f64 sampleRate, i64 maxBlockFrames = 256) {
@@ -212,6 +212,8 @@ public class AudioBusMixer {
 
 	/// Removes `busHandle`, reparenting direct children to the removed bus's parent and pruning related ducking rules.
 	public bool removeBus(u64 busHandle) {
+		Vector<BusState> nextBuses = Vector<BusState>(self.buses.length);
+		Vector<SidechainDuckRule> nextRules = Vector<SidechainDuckRule>(self.duckRules.length);
 		BusState? removed = self.busTable.remove(busHandle);
 		if (removed == null) {
 			return false;
@@ -219,7 +221,6 @@ public class AudioBusMixer {
 		u64? fallbackParent = removed.parentHandle;
 		removed.parentRef = null;
 		removed.children.clear();
-		Vector<BusState> nextBuses = Vector<BusState>(self.buses.length);
 		for b in self.buses {
 			if (b.handle != busHandle) {
 				if (b.parentHandle == busHandle) {
@@ -229,7 +230,6 @@ public class AudioBusMixer {
 			}
 		}
 		self.buses = nextBuses;
-		Vector<SidechainDuckRule> nextRules = Vector<SidechainDuckRule>(self.duckRules.length);
 		for rule in self.duckRules {
 			if (rule.trigHandle != busHandle && rule.tgtHandle != busHandle) {
 				nextRules.push(rule);
@@ -275,13 +275,24 @@ public class AudioBusMixer {
 		self.rebuildGraph();
 	}
 
+	/// Making the graph's nodes can run a destructor that changes the mixer and so builds a newer graph. This one is
+	/// dropped then, and until it is complete the mixer keeps the old one with the old node ids.
 	private void rebuildGraph() {
+		self.rebuilds += 1;
+		i64 rebuild = self.rebuilds;
 		i64 count = self.buses.length;
+		Vector<BusState> topDown = Vector<BusState>(count);
+		Vector<BusState> bottomUp = Vector<BusState>(count);
+		Vector<i64> parents = Vector<i64>(count); // where a bus's parent is in topDown, or -1
+		Vector<(u64, u64, u64)> nodes = Vector<(u64, u64, u64)>(count);
+		SignalGraph g = SignalGraph(self.rate);
+		if (rebuild != self.rebuilds) {
+			return;
+		}
 		for bus in self.buses {
 			bus.children.clear();
 			bus.parentRef = null;
 		}
-		Vector<BusState> topDown = Vector<BusState>(count);
 		for bus in self.buses {
 			u64? pHandle = bus.parentHandle;
 			BusState? parentBus = pHandle != null ? self.busTable[pHandle] : null;
@@ -290,6 +301,7 @@ public class AudioBusMixer {
 				parentBus.children.push(bus);
 			} else {
 				topDown.push(bus);
+				parents.push(-1);
 			}
 		}
 		i64 cursor = 0;
@@ -298,14 +310,13 @@ public class AudioBusMixer {
 			cursor += 1;
 			for ch in cur.children {
 				topDown.push(ch);
+				parents.push(cursor - 1);
 			}
 		}
-		Vector<BusState> bottomUp = Vector<BusState>(topDown.length);
 		for (i64 i = topDown.length - 1; i >= 0; i -= 1) {
 			bottomUp.push(topDown[i]);
 		}
-		SignalGraph g = SignalGraph(self.rate);
-		for bus in self.buses {
+		for bus in topDown {
 			u64 srcId = g.addBufferInput(bus.stageL, bus.stageR);
 			u64 directGateId = g.addMixer(1.0);
 			u64 sumId = g.addMixer(1.0);
@@ -319,20 +330,23 @@ public class AudioBusMixer {
 			}
 			u64 postFaderId = g.addMixer(1.0);
 			g.connect(tailId, postFaderId, 1.0);
-			bus.directGateNode = directGateId;
-			bus.sumNode = sumId;
-			bus.postFaderNode = postFaderId;
+			nodes.push((directGateId, sumId, postFaderId));
 		}
 		u64 outId = g.addOutput();
-		for bus in self.buses {
-			BusState? parentBus = bus.parentRef;
-			if (parentBus != null) {
-				g.connect(bus.postFaderNode, parentBus.sumNode, 1.0);
-			} else {
-				g.connect(bus.postFaderNode, outId, 1.0);
-			}
+		for (i64 i = 0; i < nodes.length; i += 1) {
+			var (_, _, postFaderId) = nodes[i];
+			var (_, sumId, _) = nodes[Math.max(parents[i], 0)];
+			g.connect(postFaderId, parents[i] < 0 ? outId : sumId, 1.0);
 		}
 		g.prepare(self.blockCap);
+		if (rebuild != self.rebuilds) {
+			return;
+		}
+		for (i64 i = 0; i < nodes.length; i += 1) {
+			var (directGateId, _, postFaderId) = nodes[i];
+			topDown[i].directGateNode = directGateId;
+			topDown[i].postFaderNode = postFaderId;
+		}
 		self.graph = g;
 		self.topDownBuses = topDown;
 		self.bottomUpBuses = bottomUp;

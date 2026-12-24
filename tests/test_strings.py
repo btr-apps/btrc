@@ -99,7 +99,7 @@ class Strings(Case):
         )
         workspace = self.prints(
             ["", "0", "plain", "peak 0.5 from 42, ok=true, no=false", "u=255 i=-128 big=18446744073709551615",
-             "at (3, 4)", "braces {x} and \"quotes\"", "nested: inner 7!", "pick yes", "builder=9 f=5", "if 7 class",
+             "at (3, 4)", "braces {x} and \"quotes\"", "nested: inner 7!", "pick yes", "writer=9 f=5", "if 7 class",
              "got '7' here and 7'a'"],
             'string empty = f"";',
             "Console.print(empty);",
@@ -120,18 +120,18 @@ class Strings(Case):
             "i64 seven = 7;",
             'Console.print(f"nested: {f"inner {seven}"}!");',
             'Console.print(f"pick {ok ? "yes" : "no"}");',
-            # Hygiene: `builder` and `f` remain free for user variables.
-            "i64 builder = 9;",
+            # Hygiene: `writer` and `f` remain free for user variables.
+            "i64 writer = 9;",
             "i64 f = 5;",
-            'Console.print(f"builder={builder} f={f}");',
+            'Console.print(f"writer={writer} f={f}");',
             # Keywords and single quotes adjacent to interpolations remain literal text.
             'Console.print(f"if {seven} class");',
             'Console.print(f"got \'{seven}\' here and {seven}\'a\'");',
             before=before, corpus="Gallery")
-        # Each interpolated number appends directly to StringBuilder with no intermediate string allocation.
+        # Each interpolated number is written into the memory of the new string, with no text of its own.
         c = workspace.c("Gallery.Program")
-        self.assertIn("Library__Core__StringBuilder__StringBuilder__appendNumber__1__f32__0(builder__3, peak)", c)
-        self.assertIn("Library__Core__StringBuilder__StringBuilder__appendNumber__1__i64__0(builder__3, start)", c)
+        self.assertIn("Library__Core__TextWriter__TextWriter__appendNumber__1__f32__0(&writer__3, peak)", c)
+        self.assertIn("Library__Core__TextWriter__TextWriter__appendNumber__1__i64__0(&writer__3, start)", c)
 
     def test_f_string_errors_are_reported(self):
         before = "class Plain {\n\tpublic i64 n = 1;\n}\n\n"

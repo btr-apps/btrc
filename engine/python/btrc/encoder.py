@@ -236,6 +236,8 @@ class Lowerer:
                 store_chain(self, cur, self.expr(cur[2]), conv_ty, eval_steps, rval)
             else:
                 self.emit_tpl("st", {"$ptr": self.expr(lval), "$val": rval, "$ty": ""})
+        elif h == "sec" and not self.term:  # an instruction of another section about a value of this function
+            self.add_word(int(node[1]), int(node[2]), [self.arg(a) for a in node[3:]])
         elif h == "eff" and not self.term:
             self.emit_fn(int(node[1]), [self.arg(a) for a in node[2:]])
         elif h == "eff_rel" and not self.term:

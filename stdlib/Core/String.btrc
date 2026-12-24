@@ -11,6 +11,7 @@ import Library.Core.Storage;
 import Library.Core.StringBuilder;
 import Library.Core.Text.FloatFormat;
 import Library.Core.Text.NumberReader;
+import Library.Core.Text.TextSearch;
 import Library.Core.Text.UTF8;
 import Library.Core.Vector;
 
@@ -18,14 +19,15 @@ const u64 STRING_FNV1A64_BASIS = 14695981039346656037;
 const u64 STRING_FNV1A64_PRIME = 1099511628211;
 const u64 I64_MIN_MAGNITUDE = 9223372036854775808;
 
-/// Text: an immutable sequence of UTF-8 bytes. Literals borrow static storage; slices share backing storage O(1).
+/// Text: an immutable sequence of UTF-8 bytes. They are in the same block of memory as the string, so making one takes
+/// one allocation. A literal is in static storage and takes none, and a slice shares the bytes of the string it is from.
 public class string implements IFormattable, IHashable {
-	Storage<u8>? owned;
+	string? whole;
 	Address<u8> start;
 	i64 bytes;
 
-	string(Storage<u8>? owned, Address<u8> start, i64 bytes) {
-		self.owned = owned;
+	string(string? whole, Address<u8> start, i64 bytes) {
+		self.whole = whole;
 		self.start = start;
 		self.bytes = bytes;
 	}
@@ -35,9 +37,16 @@ public class string implements IFormattable, IHashable {
 		return string(null, start, length);
 	}
 
-	/// A string that owns its bytes in `storage`.
-	static string fromStorage(Storage<u8> storage, i64 length) {
-		return string(storage, storage.start, length);
+	/// A string with room for `length` bytes, which the caller writes before anyone else sees it. With none it is a constant.
+	static string withRoom(i64 length) {
+		string? made = Memory.allocateObject<string, u8>(length);
+		if (made == null) {
+			throw OutOfMemory(length);
+		}
+		if (length > 0) {
+			made.bytes = length;
+		}
+		return made;
 	}
 
 	/// How many UTF-8 bytes the string has.
@@ -53,7 +62,7 @@ public class string implements IFormattable, IHashable {
 	/// The byte at an index.
 	@proven(index < length => byteAtUnchecked) @inline public u8 byteAt(i64 index) {
 		if (index < 0 || index >= self.bytes) {
-			throw IndexError(index, self.bytes);
+			return throwOutside<u8>(index, self.bytes);
 		}
 		return Memory.read(self.start, index);
 	}
@@ -65,10 +74,11 @@ public class string implements IFormattable, IHashable {
 		}
 	}
 
-	/// Copies this string's UTF-8 bytes into `dst` starting at `dstOffset`, throwing `IndexError` if out of bounds.
+	/// Copies this string's UTF-8 bytes into `dst` starting at `dstOffset`, throwing `RangeError` if they don't fit.
 	public void copyIntoRange(MemoryRange<u8> dst, i64 dstOffset = 0) {
 		if (dstOffset < 0 || dstOffset > dst.length || dst.length - dstOffset < self.bytes) {
-			throw IndexError(dstOffset, dst.length);
+			throwOutsideRange<bool>(dstOffset, self.bytes, dst.length);
+			return;
 		}
 		self.copyInto(dst.rangeAddr, dstOffset);
 	}
@@ -86,21 +96,15 @@ public class string implements IFormattable, IHashable {
 	/// `NulError` if one of them is a NUL: bytes with a NUL inside go to C as a `MemoryRange<u8>`.
 	@ui public MemoryRange<u8> toNullTerminatedBytes() {
 		self.requireNoNul();
-		Storage<u8> storage = Storage<u8>(self.bytes + 1);
-		if (self.bytes > 0) {
-			Memory.move(storage.start, self.start, self.bytes);
-		}
-		storage.count = self.bytes + 1;
+		Storage<u8> storage = Storage.zeroed<u8>(self.bytes + 1);
+		self.copyInto(storage.start, 0);
 		return MemoryRange<u8>(storage, storage.start, self.bytes + 1, 0);
 	}
 
 	/// Copies this string's UTF-8 bytes into a fresh `MemoryRange<u8>` (not null-terminated).
 	@ui public MemoryRange<u8> toBytes() {
-		Storage<u8> storage = Storage<u8>(self.bytes);
-		if (self.bytes > 0) {
-			Memory.move(storage.start, self.start, self.bytes);
-		}
-		storage.count = self.bytes;
+		Storage<u8> storage = Storage.zeroed<u8>(self.bytes);
+		self.copyInto(storage.start, 0);
 		return MemoryRange<u8>(storage, storage.start, self.bytes, 0);
 	}
 
@@ -110,20 +114,19 @@ public class string implements IFormattable, IHashable {
 		if (n < 0 || n > bytes.length) {
 			throw IndexError(n, bytes.length);
 		}
-		Storage<u8> storage = Storage<u8>(n);
-		if (n > 0) {
-			Memory.move(storage.start, bytes.rangeAddr, n);
+		if (n == 0) {
+			return "";
 		}
-		storage.count = n;
-		return string.fromStorage(storage, n);
+		string text = string.withRoom(n);
+		Memory.move(text.start, bytes.rangeAddr, n);
+		return text;
 	}
 
 	/// Builds a single-byte string from `byte`.
 	public static string fromByte(u8 byte) {
-		Storage<u8> storage = Storage<u8>(1);
-		Memory.initialize(storage.start, 0, byte);
-		storage.count = 1;
-		return string.fromStorage(storage, 1);
+		string text = string.withRoom(1);
+		Memory.initialize(text.start, 0, byte);
+		return text;
 	}
 
 	/// Prints text on a line of its own.
@@ -142,7 +145,11 @@ public class string implements IFormattable, IHashable {
 	}
 
 	/// FNV-1a 64-bit hash over UTF-8 bytes.
-	@noThrow public u64 hashCode() {
+	@inline @noThrow public u64 hashCode() {
+		return self.hashBytes();
+	}
+
+	@noThrow private u64 hashBytes() {
 		u64 h = STRING_FNV1A64_BASIS;
 		for (i64 i = 0; i < self.bytes; i += 1) {
 			h = (h ^ u64(Memory.read(self.start, i))) * STRING_FNV1A64_PRIME;
@@ -158,12 +165,10 @@ public class string implements IFormattable, IHashable {
 		if (other.bytes == 0) {
 			return self;
 		}
-		i64 total = self.bytes + other.bytes;
-		Storage<u8> storage = Storage<u8>(total);
-		self.copyInto(storage.start, 0);
-		other.copyInto(storage.start, self.bytes);
-		storage.count = total;
-		return string.fromStorage(storage, total);
+		string both = string.withRoom(self.bytes + other.bytes);
+		self.copyInto(both.start, 0);
+		other.copyInto(both.start, self.bytes);
+		return both;
 	}
 
 	/// Zero-copy slice covering byte range `[start, end)`.
@@ -177,13 +182,13 @@ public class string implements IFormattable, IHashable {
 		if (start == end) {
 			return "";
 		}
-		return string(self.owned, Memory.offset(self.start, start), end - start);
+		return string(self.whole || self, Memory.offset(self.start, start), end - start);
 	}
 
 	/// Zero-copy slice starting at `start` of `count` bytes.
 	public string substring(i64 start, i64 count) {
 		if (start < 0 || count < 0 || start > self.bytes - count) {
-			throw IndexError(start, self.bytes);
+			return throwOutsideRange<string>(start, count, self.bytes);
 		}
 		return self.slice(start, start + count);
 	}
@@ -224,23 +229,7 @@ public class string implements IFormattable, IHashable {
 		if (needle.bytes > self.bytes || start > self.bytes - needle.bytes) {
 			return -1;
 		}
-		u8 first = Memory.read(needle.start, 0);
-		i64 limit = self.bytes - needle.bytes;
-		for (i64 i = start; i <= limit; i += 1) {
-			if (Memory.read(self.start, i) == first) {
-				bool ok = true;
-				for (i64 j = 1; j < needle.bytes; j += 1) {
-					if (Memory.read(self.start, i + j) != Memory.read(needle.start, j)) {
-						ok = false;
-						break;
-					}
-				}
-				if (ok) {
-					return i;
-				}
-			}
-		}
-		return -1;
+		return TextSearch.first(self.start, self.bytes, needle.start, needle.bytes, start);
 	}
 
 	/// Last byte offset of `needle`, or `-1` if absent.
@@ -251,22 +240,7 @@ public class string implements IFormattable, IHashable {
 		if (needle.bytes > self.bytes) {
 			return -1;
 		}
-		u8 first = Memory.read(needle.start, 0);
-		for (i64 i = self.bytes - needle.bytes; i >= 0; i -= 1) {
-			if (Memory.read(self.start, i) == first) {
-				bool ok = true;
-				for (i64 j = 1; j < needle.bytes; j += 1) {
-					if (Memory.read(self.start, i + j) != Memory.read(needle.start, j)) {
-						ok = false;
-						break;
-					}
-				}
-				if (ok) {
-					return i;
-				}
-			}
-		}
-		return -1;
+		return TextSearch.last(self.start, self.bytes, needle.start, needle.bytes);
 	}
 
 	/// Whether `needle` occurs anywhere in this string.
@@ -311,22 +285,20 @@ public class string implements IFormattable, IHashable {
 
 	/// Returns a copy with ASCII uppercase bytes (`A`..`Z`) lowered.
 	public string toLowerAscii() {
-		Storage<u8> storage = Storage<u8>(self.bytes);
+		string lower = string.withRoom(self.bytes);
 		for (i64 i = 0; i < self.bytes; i += 1) {
-			Memory.initialize(storage.start, i, Ascii.toLowerByte(Memory.read(self.start, i)));
+			Memory.initialize(lower.start, i, Ascii.toLowerByte(Memory.read(self.start, i)));
 		}
-		storage.count = self.bytes;
-		return string.fromStorage(storage, self.bytes);
+		return lower;
 	}
 
 	/// Returns a copy with ASCII lowercase bytes (`a`..`z`) uppercased.
 	public string toUpperAscii() {
-		Storage<u8> storage = Storage<u8>(self.bytes);
+		string upper = string.withRoom(self.bytes);
 		for (i64 i = 0; i < self.bytes; i += 1) {
-			Memory.initialize(storage.start, i, Ascii.toUpperByte(Memory.read(self.start, i)));
+			Memory.initialize(upper.start, i, Ascii.toUpperByte(Memory.read(self.start, i)));
 		}
-		storage.count = self.bytes;
-		return string.fromStorage(storage, self.bytes);
+		return upper;
 	}
 
 	/// Splits this string on every non-overlapping occurrence of `separator`, or into its characters if that is empty. A
@@ -394,13 +366,11 @@ public class string implements IFormattable, IHashable {
 		if (count > I64_MAX / self.bytes) {
 			throw OutOfMemory(count);
 		}
-		i64 total = self.bytes * count;
-		Storage<u8> storage = Storage<u8>(total);
+		string text = string.withRoom(self.bytes * count);
 		for (i64 i = 0; i < count; i += 1) {
-			self.copyInto(storage.start, i * self.bytes);
+			self.copyInto(text.start, i * self.bytes);
 		}
-		storage.count = total;
-		return string.fromStorage(storage, total);
+		return text;
 	}
 
 	/// Joins `parts` with `separator` between adjacent items.
@@ -503,10 +473,15 @@ public class string implements IFormattable, IHashable {
 		return bits != null ? @fromF32Bits(u32(bits)) : null;
 	}
 
-	/// Whether two strings have the same UTF-8 bytes.
-	@noThrow public bool operator ==(string other) {
-		if (self.bytes != other.bytes) {
-			return false;
+	/// Whether two strings have the same UTF-8 bytes. Most that differ have another length, so that needs no call.
+	@inline @noThrow public bool operator ==(string other) {
+		return self.bytes == other.bytes && self.sameBytes(other);
+	}
+
+	/// Whether the bytes are those of another string of the same length.
+	@noThrow private bool sameBytes(string other) {
+		if (@addressInt(self.start) == @addressInt(other.start)) {
+			return true;
 		}
 		for (i64 index = 0; index < self.bytes; index += 1) {
 			if (Memory.read(self.start, index) != Memory.read(other.start, index)) {

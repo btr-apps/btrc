@@ -1,7 +1,7 @@
 //! SignalGraph: topological DAG audio graph over generational `HandleTable` node handles and
 //! pluggable `IAudioProcessor` nodes with cycle rejection, deterministic topological sort,
 //! `Fnv1a64` graph digest, zero-alloc `@dsp` block rendering, and bit-exact offline bounce.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Audio.DSP.SignalGraph;
 //!
 //! void main() {
@@ -181,18 +181,18 @@ public class SignalGraph {
 
 	/// Removes `nodeHandle` and all incident edges, invalidating its generational handle safely.
 	public bool removeNode(u64 nodeHandle) {
+		Vector<u64> nextHandles = Vector<u64>(self.liveHandles.length);
+		Vector<SignalEdge> nextEdges = Vector<SignalEdge>(self.edges.length);
 		SignalNode? removed = self.nodeTable.remove(nodeHandle);
 		if (removed == null) {
 			return false;
 		}
-		Vector<u64> nextHandles = Vector<u64>(self.liveHandles.length);
 		for h in self.liveHandles {
 			if (h != nodeHandle) {
 				nextHandles.push(h);
 			}
 		}
 		self.liveHandles = nextHandles;
-		Vector<SignalEdge> nextEdges = Vector<SignalEdge>(self.edges.length);
 		for e in self.edges {
 			if (e.fromNode != nodeHandle && e.toNode != nodeHandle) {
 				nextEdges.push(e);

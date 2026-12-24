@@ -5,7 +5,6 @@ import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Map;
 import Library.Core.Vector;
-import Library.Core.WeakRef;
 
 struct ListenerEntry {
 	public i64 id;
@@ -456,9 +455,8 @@ public class StateCell<T> {
 
 	/// Subscribes `listener` to updates on this cell, returning a disposable `Subscription` with zero ARC cycles.
 	public Subscription subscribe(Function<void(T)> listener) {
-		WeakRef<StateCell<T>> weakSelf = WeakRef<StateCell<T>>(self);
 		return self.graph.addListener(self.nodeId, () => {
-			StateCell<T>? cell = weakSelf.value;
+			StateCell<T>? cell = @weak(self);
 			if (cell == null) {
 				return false;
 			}
@@ -469,11 +467,9 @@ public class StateCell<T> {
 
 	/// Subscribes with a `@weak` reference to `owner`; auto-unsubscribes once `owner` or this cell is dropped.
 	public Subscription subscribeWeak<O : object>(O owner, Function<void(O, T)> listener) {
-		WeakRef<O> weakOwner = WeakRef<O>(owner);
-		WeakRef<StateCell<T>> weakSelf = WeakRef<StateCell<T>>(self);
 		return self.graph.addListener(self.nodeId, () => {
-			O? live = weakOwner.value;
-			StateCell<T>? cell = weakSelf.value;
+			O? live = @weak(owner);
+			StateCell<T>? cell = @weak(self);
 			if (live == null || cell == null) {
 				return false;
 			}
@@ -495,10 +491,7 @@ public class ComputedCell<T> {
 		self.graph = graph;
 		self.compute = compute;
 		self.nodeId = graph.registerNode(null);
-		WeakRef<ComputedCell<T>> weakSelf = WeakRef<ComputedCell<T>>(self);
-		graph.setRecompute(self.nodeId, () => {
-			weakSelf.value?.recompute();
-		});
+		graph.setRecompute(self.nodeId, () => @weak(self)?.recompute());
 		self.recompute();
 	}
 
@@ -537,9 +530,8 @@ public class ComputedCell<T> {
 
 	/// Subscribes `listener` to settled recomputations of this computed cell with zero ARC cycles.
 	public Subscription subscribe(Function<void(T)> listener) {
-		WeakRef<ComputedCell<T>> weakSelf = WeakRef<ComputedCell<T>>(self);
 		return self.graph.addListener(self.nodeId, () => {
-			ComputedCell<T>? cell = weakSelf.value;
+			ComputedCell<T>? cell = @weak(self);
 			if (cell == null) {
 				return false;
 			}
@@ -551,11 +543,9 @@ public class ComputedCell<T> {
 
 	/// Subscribes with a `@weak` reference to `owner`; auto-unsubscribes once `owner` or this cell is dropped.
 	public Subscription subscribeWeak<O : object>(O owner, Function<void(O, T)> listener) {
-		WeakRef<O> weakOwner = WeakRef<O>(owner);
-		WeakRef<ComputedCell<T>> weakSelf = WeakRef<ComputedCell<T>>(self);
 		return self.graph.addListener(self.nodeId, () => {
-			O? live = weakOwner.value;
-			ComputedCell<T>? cell = weakSelf.value;
+			O? live = @weak(owner);
+			ComputedCell<T>? cell = @weak(self);
 			if (live == null || cell == null) {
 				return false;
 			}

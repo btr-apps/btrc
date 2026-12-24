@@ -43,23 +43,23 @@ public class ApplicationDirectories {
 
 	static string resolveXdg(string xdgVar, string homeSuffix, string appName, Map<string, string>? env) {
 		string? xdg = ApplicationDirectories.envValue(xdgVar, env);
-		if (xdg != null && Path.isAbsolute(xdg)) {
-			return Path.join(xdg, appName);
+		if (xdg != null && Path.isAbsolute(xdg, PathStyle.Posix)) {
+			return Path.join(xdg, appName, PathStyle.Posix);
 		}
 		string home = ApplicationDirectories.requireHome(env);
-		return Path.join(Path.join(home, homeSuffix), appName);
+		return Path.joinAll([home, homeSuffix, appName], PathStyle.Posix);
 	}
 
 	static string resolveWindows(string primaryVar, string profileSuffix, string appName, Map<string, string>? env) {
 		string? primary = ApplicationDirectories.envValue(primaryVar, env);
 		if (primary != null) {
-			return Path.join(primary, appName);
+			return Path.join(primary, appName, PathStyle.Windows);
 		}
 		string? profile = ApplicationDirectories.envValue("USERPROFILE", env);
 		if (profile == null) {
 			throw StateError(f"{primaryVar} and USERPROFILE environment variables are not set");
 		}
-		return Path.join(Path.join(profile, profileSuffix), appName);
+		return Path.joinAll([profile, profileSuffix, appName], PathStyle.Windows);
 	}
 
 	static string resolveDir(string appName, TargetOs? targetOs, Map<string, string>? env, string appleSuffix, string xdgVar, string xdgSuffix, string winVar, string winSuffix, string webRoot) {
@@ -67,11 +67,11 @@ public class ApplicationDirectories {
 		TargetOs os = targetOs || currentTargetOs();
 		switch (os) {
 			case TargetOs.MacOS:
-				return Path.join(Path.join(ApplicationDirectories.requireHome(env), appleSuffix), appName);
+				return Path.joinAll([ApplicationDirectories.requireHome(env), appleSuffix, appName], PathStyle.Posix);
 			case TargetOs.IOS:
-				return Path.join(Path.join(ApplicationDirectories.requireHome(env), appleSuffix), appName);
+				return Path.joinAll([ApplicationDirectories.requireHome(env), appleSuffix, appName], PathStyle.Posix);
 			case TargetOs.IPadOS:
-				return Path.join(Path.join(ApplicationDirectories.requireHome(env), appleSuffix), appName);
+				return Path.joinAll([ApplicationDirectories.requireHome(env), appleSuffix, appName], PathStyle.Posix);
 			case TargetOs.Linux:
 				return ApplicationDirectories.resolveXdg(xdgVar, xdgSuffix, appName, env);
 			case TargetOs.Android:
@@ -79,7 +79,7 @@ public class ApplicationDirectories {
 			case TargetOs.Windows:
 				return ApplicationDirectories.resolveWindows(winVar, winSuffix, appName, env);
 			case TargetOs.Web:
-				return Path.join(webRoot, appName);
+				return Path.join(webRoot, appName, PathStyle.Posix);
 		}
 	}
 
