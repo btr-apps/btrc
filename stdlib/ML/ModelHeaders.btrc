@@ -1,0 +1,64 @@
+//! ModelHeaders: the fixed bytes at the start of a GGUF file and of a Safetensors file.
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.MemoryRange;
+
+/// The start of a GGUF file, version 2 or 3. The metadata comes next, then the list of tensors.
+public struct GgufHeader {
+	/// The bytes `GGUF`, read as a little-endian number: `0x46554747`.
+	public u32 magic;
+	public u32 version;
+	public u64 tensorCount;
+	public u64 metadataKvCount;
+
+	/// Encoded size in bytes.
+	@inline @realtime public static i64 byteSize() {
+		return 24;
+	}
+
+	/// Reads the header at `baseOffset`, and throws `FormatError` if it is cut off or no GGUF header.
+	public static GgufHeader decode(MemoryRange<u8> buf, i64 baseOffset = 0) {
+		BinaryReader bytes = BinaryReader(buf, "GGUF: the file ends inside its header");
+		bytes.skip(baseOffset);
+		GgufHeader header = GgufHeader(0x46554747, 0, 0, 0);
+		bytes.expectU32LE(header.magic, "GGUF: the file doesn't start with GGUF");
+		header.version = bytes.readU32LE();
+		header.tensorCount = bytes.readU64LE();
+		header.metadataKvCount = bytes.readU64LE();
+		return header;
+	}
+
+	/// The header's bytes.
+	public MemoryRange<u8> encode() {
+		ByteBuffer out = ByteBuffer(GgufHeader.byteSize());
+		out.writeU32LE(self.magic);
+		out.writeU32LE(self.version);
+		out.writeU64LE(self.tensorCount);
+		out.writeU64LE(self.metadataKvCount);
+		return out.take();
+	}
+}
+
+/// The start of a Safetensors file: how many bytes of JSON come next.
+public struct SafetensorsHeaderLen {
+	public u64 headerByteLen;
+
+	/// Encoded size in bytes.
+	@inline @realtime public static i64 byteSize() {
+		return 8;
+	}
+
+	/// Reads the length at `baseOffset`, and throws `FormatError` if it is cut off.
+	public static SafetensorsHeaderLen decode(MemoryRange<u8> buf, i64 baseOffset = 0) {
+		BinaryReader bytes = BinaryReader(buf, "Safetensors: the file ends inside its header");
+		bytes.skip(baseOffset);
+		return SafetensorsHeaderLen(bytes.readU64LE());
+	}
+
+	/// The length's bytes.
+	public MemoryRange<u8> encode() {
+		ByteBuffer out = ByteBuffer(SafetensorsHeaderLen.byteSize());
+		out.writeU64LE(self.headerByteLen);
+		return out.take();
+	}
+}

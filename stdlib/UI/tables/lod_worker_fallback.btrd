@@ -1,7 +1,0 @@
-//! Declarative non-POSIX platform selector for `Library.UI.Virtual.LodRefinery`.
-
-@schema(fields = "posix", required = "posix", types = "posix:flag")
-schema lod_platform;
-
-@row("lod_platform", posix = false)
-row active;

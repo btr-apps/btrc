@@ -498,7 +498,7 @@ class Idle implements IUiDriverTarget {
 	public UiInspectNode? inspectNode(u64 handle) { return null; }
 	public bool dispatchEvent(UiSyntheticEvent ev) { self.work(); return true; }
 	public string invokeMcpJson(string requestJson) { return ""; }
-	public void captureFrame(FrameBuffer into) { self.work(); if (!self.blank) { into.resize(8, 8); } }
+	public void captureFrame(FrameBuffer into) { self.work(); if (!self.blank) { into.resize(8, 8); into.frame.setPixelRgba(4, 4, 0xFFFFFFFF); } }
 	public i64 viewRebuildCount { get => 0; }
 	public f64 displayRefreshHz { get => 120.0; }
 	public f64 backingScale { get => 1.0; }
@@ -612,7 +612,7 @@ AutoQaReport check(UiSession session, string metric) {
 void main() {
 	UiSession session = UiSession.headless(640, 400, 120.0);
 	try {
-		button(session, window(session, 640.0, 400.0), "play");
+		session.host.onClick(button(session, window(session, 640.0, 400.0), "play"), (u64 clicked) => {});
 		session.sync();
 		Console.print(status(check(session, "view_rebuilds")));
 		Console.print(status(check(session, "edge_coverage_pct")));

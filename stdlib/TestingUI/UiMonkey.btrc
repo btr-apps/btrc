@@ -16,6 +16,7 @@ import Library.UI.PixelSurface;
 const f64 MONKEY_FALLBACK_VIEWPORT_W = 640.0;
 const f64 MONKEY_FALLBACK_VIEWPORT_H = 400.0;
 const i64 MONKEY_OP_COUNT = 5;
+const i64 RGBA_PIXEL_BYTES = 4;
 const i64 MONKEY_SLIDER_MAX_EXCLUSIVE = 101;
 const i64 MONKEY_RESIZE_MIN_W = 320;
 const i64 MONKEY_RESIZE_SPAN_W = 641;
@@ -198,6 +199,40 @@ public class MonkeyRunReport {
 
 /// Strictly in-process UI benchmark and deterministic `PCG32` monkey fuzzing driver (zero global HID injection).
 public class UiMonkey {
+	/// Adds what `stats` breaks of `budget`, or, without one, that `what` allocated anything in a frame.
+	private static void holdTo(QaBudget? budget, TelemetryStats stats, string what, Vector<QaViolation> violations) {
+		if (budget != null) {
+			for broken in budget.evaluate(stats.timedP99Ns, stats.maxAllocDelta, Measure.residentBytes(), stats.hitchCount) {
+				violations.push(broken);
+			}
+			return;
+		}
+		i64? most = stats.maxAllocDelta;
+		if (most != 0) {
+			violations.push(QaViolation(QaSeverity.Error, "frame_allocs", f"{what}: frame allocations {Measure.text(most)} (expected 0)"));
+		}
+	}
+
+	private static bool passes(Vector<QaViolation> violations) {
+		for found in violations {
+			if (found.failsGate) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// Whether every pixel of `frame` is the same, as when nothing was drawn. It stops at the first one that isn't.
+	private static bool isOneColor(RgbaFrame frame) {
+		MemoryRange<u8> bytes = frame.bytes;
+		for (i64 i = RGBA_PIXEL_BYTES; i < bytes.length; i += 1) {
+			if (bytes[i] != bytes[i - RGBA_PIXEL_BYTES]) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	/// Sweeps viewport `(minW, minH) -> mid -> (maxW, maxH) -> (minW, minH)` in-process via `Resize`, recording `UiTelemetry` and asserting zero view rebuilds.
 	public static ResizeSweepReport benchmarkResizeSweep(IUiDriverTarget target, f64 minW, f64 minH, f64 maxW, f64 maxH, i64 steps, UiTelemetry telemetry, QaBudget? budget = null, IUiWatchdog? watchdog = null) {
 		if (!Math.isFinite(minW) || !Math.isFinite(minH) || !Math.isFinite(maxW) || !Math.isFinite(maxH)) {
@@ -245,22 +280,8 @@ public class UiMonkey {
 		}
 
 		TelemetryStats stats = telemetry.summarize();
-		i64 most = stats.maxAllocDelta || 0;
-		if (budget != null) {
-			for bv in budget.evaluate(stats.timedP99Ns, stats.maxAllocDelta, Measure.residentBytes(), stats.hitchCount) {
-				violations.push(bv);
-			}
-		} else if (most > 0) {
-			violations.push(QaViolation(QaSeverity.Error, "frame_allocs", f"resize sweep incurred {most} frame allocations (expected 0)"));
-		}
-
-		bool passed = true;
-		for v in violations {
-			if (v.failsGate) {
-				passed = false;
-			}
-		}
-		return ResizeSweepReport(passed, steps, rebuildsBefore, rebuildsAfter, stats, violations);
+		UiMonkey.holdTo(budget, stats, "resize sweep", violations);
+		return ResizeSweepReport(UiMonkey.passes(violations), steps, rebuildsBefore, rebuildsAfter, stats, violations);
 	}
 
 	/// Draws `frames` frames into one buffer, recording the time and the allocations of each into `telemetry`.
@@ -279,30 +300,18 @@ public class UiMonkey {
 			i64? made = Measure.between(allocs, Measure.allocations());
 			i64 taken = Measure.between(start, Measure.nanos()) || 0;
 			telemetry.recordFrame(0, 0, 0, taken, 0, 0, made, taken);
-			if (buffer.frame.width * buffer.frame.height <= 1) {
-				violations.push(QaViolation(QaSeverity.Error, "empty_framebuffer", f"captureFrame drew nothing at frame {i}"));
+			if (UiMonkey.isOneColor(buffer.frame)) {
+				violations.push(QaViolation(QaSeverity.Error, "empty_framebuffer", f"frame {i} shows nothing: it is one color throughout"));
 			}
 		}
 		TelemetryStats stats = telemetry.summarize();
-		i64 most = stats.maxAllocDelta || 0;
-		if (budget != null) {
-			for bv in budget.evaluate(stats.timedP99Ns, stats.maxAllocDelta, Measure.residentBytes(), stats.hitchCount) {
-				violations.push(bv);
-			}
-		} else if (most > 0) {
-			violations.push(QaViolation(QaSeverity.Error, "frame_allocs", f"playback incurred {most} frame allocations (expected 0)"));
-		}
-		bool passed = true;
-		for v in violations {
-			if (v.failsGate) {
-				passed = false;
-			}
-		}
-		return PlaybackReport(passed, frames, stats, violations);
+		UiMonkey.holdTo(budget, stats, "playback", violations);
+		return PlaybackReport(UiMonkey.passes(violations), frames, stats, violations);
 	}
 
 	/// Runs a deterministic `PCG32` seeded monkey driving clicks, drags, key presses, text inputs, and resizes strictly via `target.dispatchEvent`.
-	public static MonkeyRunReport runSeededMonkey(IUiDriverTarget target, u64 seed, i64 steps, UiTelemetry telemetry, IUiWatchdog? watchdog = null) {
+	/// Fails when the app takes the input of none of the `steps`. A resize is a step without input.
+	public static MonkeyRunReport runSeededMonkey(IUiDriverTarget target, u64 seed, i64 steps, UiTelemetry telemetry, QaBudget? budget = null, IUiWatchdog? watchdog = null) {
 		if (steps < 0) {
 			throw InvalidArgumentError("runSeededMonkey steps must be non-negative");
 		}
@@ -335,6 +344,7 @@ public class UiMonkey {
 
 			i64 op = rng.nextRange(0, MONKEY_OP_COUNT);
 			string label = "";
+			bool resizes = false;
 			Vector<UiSyntheticEvent> events = Vector<UiSyntheticEvent>(3); // made before anything is measured
 			if (op == 0 && !interactive.isEmpty) {
 				UiInspectNode pick = interactive[rng.nextRange(0, interactive.length)];
@@ -376,44 +386,41 @@ public class UiMonkey {
 				f64 rw = f64(MONKEY_RESIZE_MIN_W + rng.nextRange(0, MONKEY_RESIZE_SPAN_W));
 				f64 rh = f64(MONKEY_RESIZE_MIN_H + rng.nextRange(0, MONKEY_RESIZE_SPAN_H));
 				events.push(UiSyntheticEvent.Resize(rw, rh));
+				resizes = true;
 				label = f"resize:{i64(rw)}x{i64(rh)}";
 			}
-			bool handled = false;
+			bool taken = false; // what the last event did: a press alone does nothing yet, and a resize is no input
 			i64? start = Measure.nanos();
 			i64? allocs = Measure.allocations();
 			try {
 				for event in events {
-					if (target.dispatchEvent(event)) {
-						handled = true;
-					}
+					taken = target.dispatchEvent(event);
 				}
 			} catch (IError err) {
 				label = f"error:step_{step}";
 				violations.push(QaViolation(QaSeverity.Error, "monkey_exception", f"seeded monkey threw at step {step}: {err.message()}"));
 			}
 			i64? made = Measure.between(allocs, Measure.allocations());
-			i64 taken = Measure.between(start, Measure.nanos()) || 0;
-			telemetry.recordFrame(taken, 0, 0, 0, 0, 0, made, taken);
-			if (handled) {
+			i64 spent = Measure.between(start, Measure.nanos()) || 0;
+			telemetry.recordFrame(spent, 0, 0, 0, 0, 0, made, spent);
+			if (taken && !resizes) {
 				dispatched += 1;
 			}
 			actions.push(label);
 		}
 
-		if (steps > 0 && dispatched == 0) {
-			violations.push(QaViolation(QaSeverity.Error, "monkey_did_nothing", f"the app took none of the {steps} events of the seeded monkey run"));
+		if (dispatched == 0) {
+			violations.push(QaViolation(QaSeverity.Error, "monkey_did_nothing", f"the app took the input of 0 of {steps} steps"));
 		}
 		i64 rebuildDelta = Math.max(0, target.viewRebuildCount - rebuildsBefore);
 		if (rebuildDelta > 0) {
 			violations.push(QaViolation(QaSeverity.Error, "view_rebuild_during_monkey", f"viewRebuildCount increased by {rebuildDelta} during seeded monkey run"));
 		}
 
-		bool passed = true;
-		for v in violations {
-			if (v.failsGate) {
-				passed = false;
-			}
+		TelemetryStats stats = telemetry.summarize();
+		if (budget != null) {
+			UiMonkey.holdTo(budget, stats, "monkey run", violations);
 		}
-		return MonkeyRunReport(passed, seed, steps, dispatched, rebuildDelta, actions, telemetry.summarize(), violations);
+		return MonkeyRunReport(UiMonkey.passes(violations), seed, steps, dispatched, rebuildDelta, actions, stats, violations);
 	}
 }

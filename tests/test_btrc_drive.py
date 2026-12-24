@@ -660,9 +660,9 @@ void main() {
 		u64 b = ses.host.createNode(ControlKind.Button, "b");
 		ses.tree.setTitle(b, "OK");
 		ses.tree.setPreferredSize(b, 64.0, 28.0);
-		ses.host.appendChild(w, b);
+		ses.host.appendChild(w, b); ses.host.onClick(b, (u64 clicked) => {});
 		ses.sync();
-		AutoQaReport r = AutoQaHarness.runHeadlessSuite(ses, 120.0, 90.0, 240.0, 180.0, 3, 11, 4);
+		AutoQaReport r = AutoQaHarness.runHeadlessSuite(ses, 120.0, 90.0, 240.0, 180.0, 3, 11, 20);
 		Expect.isTrue(r.passed && r.viewRebuildCount == 0);
 		Expect.isFalse(UiDriver.isBackgroundMode());
 		Console.print("testing-ui-cross-ok");
@@ -861,7 +861,7 @@ i32 main(Vector<string> args) {
                 self.assertEqual(json.loads(drive("events", '[{"type":"click","tag":"accent_btn"},{"type":"text","tag":"note_field","text":"via-events"}]').stdout)["dispatched"], 2)
                 self.assertTrue(json.loads(drive("text", "--tag", "note_field", "--", "--help").stdout)["dispatched"])
                 self.assertEqual(json.loads(drive("inspect", "--tag", "note_field").stdout)["node"]["text"], "--help")
-                self.assertTrue(json.loads(drive("drag", "20", "20", "120", "80", "4").stdout)["dispatched"])
+                self.assertTrue(json.loads(drive("drag", "300", "32", "340", "32", "4").stdout)["dispatched"])
                 self.assertTrue(json.loads(drive("scroll", "--tag", "main_viewport", "40").stdout)["dispatched"])
                 self.assertTrue(json.loads(drive("scroll", "--tag", "main_viewport", "-120").stdout)["dispatched"])
                 self.assertEqual(json.loads(drive("set-theme", "light").stdout)["mode"], "light")
