@@ -157,6 +157,13 @@ TypeParameter typeParameter<T>(@declares TypeName<T> name, OfType<T> category);
 @irreducible("public declaration") @public
 Declaration public(Declaration declaration);
 
+/// Gives a function to the C programs that use this package as a library, under a name of C: `@exported("dsp_gain")`. It
+/// takes and gives numbers, `bool` or nothing. If it can't throw, C gets its result directly. Otherwise C gets 0, or 1 for
+/// an error, and the result through a last parameter. The text of the error is then in the function `Dsp_error` of a
+/// library `Dsp`, until the same thread calls the library again.
+@irreducible("@exported(name) declaration") @exported(staticInit)
+Declaration exportedDeclaration(String name, Declaration declaration);
+
 /// Emits a function inline at its call sites: `@inline public i64 square(i64 x) { ... }`.
 @irreducible("@inline declaration") @inline
 Declaration inlineDeclaration(Declaration declaration);

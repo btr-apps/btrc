@@ -342,6 +342,13 @@ annotation inline;
 @on(feature)
 annotation public;
 
+/// Gives the function in this feature a name for C programs, which is the feature's text: a library has a function by that
+/// name around it. The target writes that one with the templates `inlineWrapper` and `inlinePrototype` of the function, or
+/// with `failingWrapper` and `failingPrototype` if the function can throw, where {enclosing} is the name. What the function
+/// takes and returns is of the category that this names, or nothing.
+@on(feature) @takes(1)
+annotation exported;
+
 /// See @public.
 @on(feature)
 annotation private;

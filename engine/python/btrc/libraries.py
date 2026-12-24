@@ -123,40 +123,52 @@ def linked(run):
             "files": files, "digests": digests, "beside": [os.path.join(folder, name) for name in beside]}
 
 
-def header(run):
-    """Writes the C header of a package that is built as a library: its public functions that can't throw and that take
-    and give what C has too. It names the other public functions, each with the reason why it isn't there."""
-    table, flags, more = yield [("table",), ("link flags",), ("linked",)]
-    part = conventions.load_surface(run.language).part
+def c_name(table: dict) -> str:
+    """The name of the package that is built, as a part of a name in C."""
+    return re.sub(r"\W", "_", table["packages"][-1], flags=re.A)
+
+
+def exports(run):
+    """The functions of the package that is built that C can call: each one's line in the header and its code."""
+    [table] = yield [("table",)]
     own = [path for path, package in sorted(table["owner"].items()) if package == len(table["uses"]) - 1]
-    lines = []
-    for path, each in zip(own, (yield [("signatures", path) for path in own])):
-        public = [found for group in each["functions"].values() for found in group if found["access"] == "public"]
-        made = yield [("forward", path, found["name"], found["n"]) for found in public if not found["generics"]]
-        texts = iter(made)
-        for found in public:
-            name, forward = f"{table['modules'][path]}.{found['name']}", None if found["generics"] else next(texts)
-            why = ("it's generic" if forward is None
-                   else "C doesn't have its types" if forward["needs"] or len(forward["uses"]) > 1
-                   else "" if run.language.error_effect in found.get("forbids", ()) else "it isn't @noThrow")
-            lines.append(part("module", "cHeaderWithout").format(name=name, why=why) if why
-                         else forward["sections"]["declarations"].partition("\n")[0])  # and not what btrc's calls need
-    name = table["packages"][-1]
+    parsed, taken = (yield [("parse", path) for path in own]), {f"{c_name(table)}_error": ()}
+    for path, file in zip(own, parsed):
+        for found in (each for each in (file or {}).get("declarations", ()) if "exported" in each["declares"]):
+            place, name = (path, found["label"], found["n"]), found["declares"]["exported"][0]
+            if taken.setdefault(name, place) != place:
+                raise BuildError("E0111", f"two functions have the name '{name}' for C: " + " and ".join(
+                    f"{table['modules'][each[0]]}.{each[1]}" if each else "the one that gives the text of an error"
+                    for each in (taken[name], place)))
+    made = yield [("forward", *place) for place in taken.values() if place]
+    if not made:
+        label = next(each.label for each in run.language.features if each.annotation("exported"))
+        raise BuildError("E0113", f"a library has functions for C, marked with '{label}', and this one has none")
+    return [each["exported"] for each in made]
+
+
+def header(run):
+    """Writes the C header of a package that is built as a library."""
+    table, flags, more, given = yield [("table",), ("link flags",), ("linked",), ("exports",)]
+    part, name = conventions.load_surface(run.language).part, table["packages"][-1]
     made = os.path.join(run.output, "lib", f"{run.target_name}-{run.profile}", f"{name}.h")
     run.write(made, part("module", "cHeader").format(
-        name=name, guard=re.sub(r"\W", "_", name).upper() + "_H", functions="\n".join(lines),
+        name=name, guard=c_name(table).upper() + "_H", c_name=c_name(table),
+        functions="\n".join(each["sections"]["inlinePrototype"] for each in given),
         flags=" ".join([*more["flags"], *(each for each in run.target.flags_of("link") if each[:2] == "-l"), *flags])
     ).encode())
     return [made]
 
 
 def runtime(run):
-    """The variables of the runtime, which the program's `main` has otherwise."""
+    """The variables of the runtime, which the program's `main` has otherwise, and the functions that C calls."""
     from .code_generator import Writer, grouped
-    writer = Writer(run.target, None)
-    state = {"definition": writer.helper("entryState"), "includes": writer.includes, "needs": grouped(writer.needs)}
-    return run.generate("runtime", run.render_module("runtime", [state], []), "runtime")
-    yield
+    [table, given], writer = (yield [("table",), ("exports",)]), Writer(run.target, None)
+    text = conventions.load_surface(run.language).part("module", "cErrorText")
+    state = [writer.helper("libraryState"), text.format(c_name=c_name(table))]
+    made = [{"definition": "\n\n".join(state), "includes": writer.includes, "uses": [], "needs": grouped(writer.needs)},
+            *({**each, "definition": each["sections"]["inlineWrapper"]} for each in given)]
+    return run.generate("runtime", (yield from run.assembled("runtime", made, [])), "runtime")
 
 
 def runtime_object(run):
@@ -194,5 +206,5 @@ def compile_source(job: dict) -> bytes:
         return made.read_bytes()
 
 
-RULES = {"manifest": manifest, "libraries": libraries, "linked": linked, "c source": c_source, "header": header,
-         "runtime": runtime, "runtime object": runtime_object}
+RULES = {"manifest": manifest, "libraries": libraries, "linked": linked, "c source": c_source, "exports": exports,
+         "header": header, "runtime": runtime, "runtime object": runtime_object}
