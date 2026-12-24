@@ -70,13 +70,13 @@ TILE_SRC = """
 }
 
 /// Texels of 16 x 16 tiles: each has the colour of the picture at the middle of the area that it stands for.
-@send void paint(TileKey tile, TileLodState stage, MemoryRange<u8> into) {
+@send void paint(TileKey tile, TileLodState stage, MemoryRange<u8> into, i64 rowPitch) {
 	i32 mip = tileMipLevel(stage);
 	i64 side = i64(16) >> mip;
 	i64 step = i64(1) << (tile.level + mip);
 	for (i64 y = 0; y < side; y += 1) {
 		for (i64 x = 0; x < side; x += 1) {
-			into[y * side + x] = colourAt((i64(tile.x) * side + x) * step + step / 2, (i64(tile.y) * side + y) * step + step / 2);
+			into[y * rowPitch + x] = colourAt((i64(tile.x) * side + x) * step + step / 2, (i64(tile.y) * side + y) * step + step / 2);
 		}
 	}
 }
@@ -305,9 +305,9 @@ void picture(GpuDevice dev) {
 	JobGroup jobs = JobGroup(2, 1);
 	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 26, 16384); try {
 	Atomic<i64> made = Atomic<i64>(0);
-	TilePyramid pic = TilePyramid(store, 99990, 99990, jobs, (TileKey tile, TileLodState stage, MemoryRange<u8> into) => {
+	TilePyramid pic = TilePyramid(store, 99990, 99990, jobs, (TileKey tile, TileLodState stage, MemoryRange<u8> into, i64 rowPitch) => {
 		made.add(tile.level == 0 ? 1 : 0);
-		paint(tile, stage, into);
+		paint(tile, stage, into, rowPitch);
 	}); try {
 		i64 wrong = 0;
 		i64 blurred = 0;
@@ -332,12 +332,93 @@ void picture(GpuDevice dev) {
 	} finally { pic.close(); } } finally { store.close(); }
 }
 
+/// A worker that has the memory of a tile, and writes it only when it's told to.
+class Writer {
+	private BlockingQueue<i64> gate = BlockingQueue<i64>();
+	private BlockingQueue<i64> started = BlockingQueue<i64>();
+	private BlockingQueue<i64> written = BlockingQueue<i64>();
+	private TilePyramid? picture = null;
+
+	public Writer() {}
+
+	/// Returns when the worker has the memory.
+	public void start(GpuDevice dev, TileStore store) {
+		BlockingQueue<i64> gate = self.gate;
+		BlockingQueue<i64> started = self.started;
+		BlockingQueue<i64> written = self.written;
+		Atomic<i64> isFirst = Atomic<i64>(1);
+		TilePyramid made = TilePyramid(store, 1000, 600, JobGroup(1, 4), (TileKey tile, TileLodState stage, MemoryRange<u8> into, i64 rowPitch) => {
+			if (isFirst.trySet(1, 0)) {
+				started.push(1);
+				gate.pop();
+				into.fill(9);
+				i64 wrong = 0;
+				for (i64 i = 0; i < into.length; i += 1) { wrong += into[i] == 9 ? 0 : 1; }
+				written.push(wrong);
+			}
+		}, 2);
+		self.picture = made;
+		frame(dev, made, 0.0, 0.0, 120.0, 80.0, 1.0);
+		started.pop();
+	}
+
+	/// Lets it write, and returns how many bytes it didn't find again.
+	public i64 finish() {
+		self.gate.push(1);
+		return self.written.pop() || 1000000;
+	}
+
+	~Writer() {
+		try { self.gate.push(1); } catch (IError ignored) {}
+	}
+}
+
+/// A buffer that closes with it.
+class Other {
+	public GpuBuffer buffer;
+	public Other(@closes GpuBuffer buffer) { self.buffer = buffer; }
+	~Other() { self.buffer.close(); }
+}
+
+/// Closes the store, and the device too if `all`, while a worker still has the memory of a tile and writes it afterwards.
+/// That memory stays its own: buffers made after the store has closed don't get it.
+void closes(Function<GpuDevice()> open, bool all) {
+	Writer writer = Writer();
+	i64 wrong = 0;
+	GpuDevice dev = open(); try {
+		TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 80, 4096, 3); try {
+			writer.start(dev, store);
+		} finally { store.close(); }
+		if (!all) {
+			MemoryRange<u8> sevens = MemoryRange.allocate<u8>(4096);
+			sevens.fill(7);
+			dev.queue.waitFor(submitEmpty(dev));
+			Vector<Other> others = Vector<Other>();
+			for (i64 i = 0; i < 64; i += 1) {
+				others.push(Other(dev.createBuffer(sevens.length, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE)));
+				others[i].buffer.writeBytes(0, sevens);
+			}
+			wrong += writer.finish();
+			for other in others {
+				MemoryRange<u8> got = other.buffer.readBytes(0, sevens.length);
+				for (i64 i = 0; i < got.length; i += 1) { wrong += got[i] == 7 ? 0 : 1; }
+			}
+		}
+	} finally { dev.close(); }
+	if (all) { wrong += writer.finish(); }
+	Console.print(f"{wrong} wrong bytes after closing");
+}
+
 void main() {
 	uploads();
 	readbacks();
 	GpuDevice cpu = GpuDevice.createSoftware(); try { rows(cpu); picture(cpu); } finally { cpu.close(); }
+	closes(() => GpuDevice.createSoftware(), false);
+	closes(() => GpuDevice.createSoftware(), true);
 	if (isBackendAvailable(nativeBackendKind())) {
 		GpuDevice native = openNativeDevice(); try { rows(native); picture(native); } finally { native.close(); }
+		closes(() => openNativeDevice(), false);
+		closes(() => openNativeDevice(), true);
 	}
 }
 """
@@ -345,7 +426,7 @@ RING_LINES = [
     "no frame: open a frame of the UploadRing before uploading",
     "too much: 1028 bytes are more than one frame of the UploadRing can upload, which is 1024",
     "true true false",
-    "not submitted: UploadRing endFrame takes the ticket of the submission that has the frame's uploads: call cancelFrame if they weren't submitted",
+    "not submitted: endFrame takes the ticket of the submission that has the frame's uploads: call cancelFrame if they weren't submitted",
     "0 freed, 1024 in use",
     "false with 2 frames waiting",
     "1 frames waiting",
@@ -362,6 +443,8 @@ ROW_LINES = [
     "ended: the frame of this UploadSlice has ended, and the GPU may be reading it",
     "0 wrong bytes",
     "0 wrong parts, complete true, 20 drawn, 0 blurred again, 0 made again",
+    "0 wrong bytes after closing",
+    "0 wrong bytes after closing",
 ]
 
 CACHE_SRC = SLOW_GPU_SRC + """
@@ -575,7 +658,7 @@ void order(JobGroup jobs) {
 	GpuDevice dev = GpuDevice.createSoftware(); try {
 	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 96, 4096, 3); try {
 	BlockingQueue<i64> made = BlockingQueue<i64>();
-	TilePyramid pic = TilePyramid(store, 100000, 100000, jobs, (TileKey tile, TileLodState stage, MemoryRange<u8> into) => {
+	TilePyramid pic = TilePyramid(store, 100000, 100000, jobs, (TileKey tile, TileLodState stage, MemoryRange<u8> into, i64 rowPitch) => {
 		made.push(turnOf(tile, stage));
 	}, 2, 128); try {
 		BlockingQueue<i64> gate = BlockingQueue<i64>();
@@ -612,7 +695,7 @@ void quiet(JobGroup jobs) {
 	GpuDevice dev = GpuDevice.createSoftware(); try {
 	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 80, 4096, 3); try {
 	Atomic<i64> tries = Atomic<i64>(0);
-	TilePyramid pic = TilePyramid(store, 100, 60, jobs, (TileKey tile, TileLodState stage, MemoryRange<u8> into) => {
+	TilePyramid pic = TilePyramid(store, 100, 60, jobs, (TileKey tile, TileLodState stage, MemoryRange<u8> into, i64 rowPitch) => {
 		if (tile.level == 0 && tile.x == 1 && tile.y == 1 && tries.add(1) == 0) {
 			throw StateError("unreadable");
 		}
@@ -695,8 +778,34 @@ void walk(JobGroup jobs) {
 	} finally { pic.close(); } } finally { store.close(); } } finally { dev.close(); }
 }
 
+/// Someone makes the jobs of the lane stale while the view stands still: the tiles are asked for again.
+void staleLane(JobGroup jobs) {
+	BlockingQueue<i64> gate = BlockingQueue<i64>();
+	BlockingQueue<i64> started = BlockingQueue<i64>();
+	Atomic<i64> isFirst = Atomic<i64>(1);
+	GpuDevice dev = GpuDevice.createSoftware(); try {
+	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 80, 4096, 3); try {
+	TilePyramid pic = TilePyramid(store, 1000, 600, jobs, (TileKey tile, TileLodState stage, MemoryRange<u8> into, i64 rowPitch) => {
+		if (isFirst.trySet(1, 0)) {
+			started.push(1);
+			gate.pop();
+		}
+		paint(tile, stage, into, rowPitch);
+	}, 2); try {
+		frame(dev, pic, 0.0, 0.0, 120.0, 80.0, 1.0);
+		started.pop();
+		jobs.startGeneration(2);
+		gate.push(1);
+		for (i64 f = 0; f < 3000 && !pic.isComplete; f += 1) {
+			frame(dev, pic, 0.0, 0.0, 120.0, 80.0, 1.0);
+		}
+		Console.print(f"complete {pic.isComplete}, {wrongParts(pic, store, 0.0, 0.0, 120.0, 80.0, 1.0, 600.0)} wrong");
+	} finally { pic.close(); } } finally { store.close(); } } finally { dev.close(); }
+}
+
 void main() {
 	order(JobGroup(1, 4));
+	staleLane(JobGroup(1, 4));
 	JobGroup jobs = JobGroup(3, 4);
 	Console.print(f"as much memory: {costs(jobs, 4096) == costs(jobs, 100000)}");
 	quiet(jobs);
@@ -730,6 +839,7 @@ class GpuMemoryTests(unittest.TestCase):
     def test_a_frame_costs_the_same_for_a_picture_of_any_size(self):
         self.assertEqual(run_gpu_app("TilePictures", PYRAMID_SRC), [
             "0 too late, 7 coarse, 35 in view, true ahead, 0 for nothing, true dropped",
+            "complete true, 0 wrong",
             "4096 pixels, 9 levels: at most 90 drawn, fewer than 700 looked for: true, 0 blank frames",
             "100000 pixels, 14 levels: at most 90 drawn, fewer than 700 looked for: true, 0 blank frames",
             "as much memory: true",

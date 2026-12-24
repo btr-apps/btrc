@@ -2,6 +2,7 @@
 //! memory, and the queue that lets go of them after the last submission that used them.
 
 import Library.Core.Collections.{Handle, HandleMap};
+import Library.Core.Memory.WeakRef;
 import Library.GPU.D3d12Helpers;
 import Library.GPU.D3d12Memory;
 import Library.GPU.D3d12Pipelines;
@@ -10,6 +11,7 @@ import Library.GPU.D3d12Sync;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
+import Library.GPU.OpenRanges;
 import Library.GPU.PipelineState;
 import Library.GPU.RawD3d12;
 import Library.GPU.RenderPassDesc;
@@ -105,6 +107,8 @@ class D3d12BufferEntry {
 	// What the resource has: `byteLength` rounded up, so that constant buffer views fit.
 	i64 allocated;
 	D3d12Track sync;
+	// What the ranges over the memory hold, while there are any.
+	@weak OpenRanges? ranges = null;
 
 	D3d12BufferEntry(ID3D12Resource resource, D3d12Placed placed, u32 heap, ForeignWriteView? mapped, i64 byteLength, i64 allocated) {
 		self.resource = resource;
@@ -115,6 +119,23 @@ class D3d12BufferEntry {
 		self.byteLength = byteLength;
 		self.allocated = allocated;
 		self.sync = D3d12Track(1);
+	}
+
+	/// The buffer's upload memory for as long as somebody has the range, or null if the buffer lies elsewhere.
+	MemoryRange<u8>? bytes() {
+		ForeignWriteView? view = self.mapped;
+		if (view == null || self.heap != D3D12_HEAP_TYPE_UPLOAD) {
+			return null;
+		}
+		OpenRanges owner = self.ranges || OpenRanges();
+		self.ranges = owner;
+		return view.asRange(owner).sliceTo(self.byteLength);
+	}
+
+	/// For what waits until no range is open: a reference to what they hold, or null if there is none.
+	WeakRef<OpenRanges>? openRanges() {
+		OpenRanges? open = self.ranges;
+		return open == null ? null : WeakRef<OpenRanges>(open);
 	}
 
 	/// Prepares the buffer for a use in state `want`. In CPU memory it has one state, which `chooseD3d12Heap` made sure
@@ -418,17 +439,26 @@ class D3d12Entries {
 	}
 }
 
-/// A resource, pipeline or descriptor heap that is closed. The GPU may still need it until `serial` has finished.
+/// A resource, pipeline or descriptor heap that is closed. The GPU may still need it until `serial` has finished, and the
+/// CPU while one of the `ranges` over it is open.
 struct D3d12Retired {
 	i64 serial;
 	D3d12Placed? placed;
 	ID3D12PipelineState? pipeline;
 	ID3D12DescriptorHeap? heap;
+	WeakRef<OpenRanges>? ranges;
 
-	@inline @noThrow D3d12Retired(i64 serial, D3d12Placed? placed, ID3D12PipelineState? pipeline, ID3D12DescriptorHeap? heap = null) {
+	@inline @noThrow D3d12Retired(i64 serial, D3d12Placed? placed, ID3D12PipelineState? pipeline, ID3D12DescriptorHeap? heap = null, WeakRef<OpenRanges>? ranges = null) {
 		self.serial = serial;
 		self.placed = placed;
 		self.pipeline = pipeline;
 		self.heap = heap;
+		self.ranges = ranges;
+	}
+
+	/// Whether the CPU may still write its memory. Nobody can make a new range over a closed buffer.
+	bool isMapped() {
+		WeakRef<OpenRanges>? open = self.ranges;
+		return open != null && open.isAlive;
 	}
 }

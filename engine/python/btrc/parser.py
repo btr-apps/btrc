@@ -56,6 +56,13 @@ class ParseError(Exception):
         return f"expected {self.expected}, found {tokens.quoted(self.token)}"
 
 
+def below(node: list):
+    """Each part of a syntax tree, the node itself first."""
+    yield node
+    for each in node[4] if node[0] == NODE else node[1] if node[0] == MANY else ():
+        yield from below(each)
+
+
 class State:
     """A node of the trie of patterns: what can come next after the patterns' shared beginning."""
 

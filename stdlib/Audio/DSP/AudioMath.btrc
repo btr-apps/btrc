@@ -12,22 +12,22 @@
 //! ```
 
 /// Minimum supported dynamic audio sample rate in Hz (`1.0`).
-public const f64 AUDIO_MIN_SAMPLE_RATE = 1.0;
+const f64 AUDIO_MIN_SAMPLE_RATE = 1.0;
 
 /// Maximum supported dynamic audio sample rate in Hz (`3,072,000.0`, covering 8 kHz through 768 kHz+ DSD-class rates).
-public const f64 AUDIO_MAX_SAMPLE_RATE = 3072000.0;
+const f64 AUDIO_MAX_SAMPLE_RATE = 3072000.0;
 
 /// Consistent silence floor in decibels (`-180.0 dB`).
 public const f32 AUDIO_MIN_DB = -180.0;
 
 /// Maximum gain ceiling in decibels (`+60.0 dB`).
-public const f32 AUDIO_MAX_DB = 60.0;
+const f32 AUDIO_MAX_DB = 60.0;
 
 /// Subnormal flush floor for `f32` audio samples (`1.0e-24`).
-public const f32 AUDIO_DENORMAL_FLOOR = 1.0e-24;
+const f32 AUDIO_DENORMAL_FLOOR = 1.0e-24;
 
 /// Subnormal flush floor for `f64` audio accumulators (`1.0e-24`).
-public const f64 AUDIO_DENORMAL_FLOOR_F64 = 1.0e-24;
+const f64 AUDIO_DENORMAL_FLOOR_F64 = 1.0e-24;
 
 const f64 SPATIAL_EPSILON = 1.0e-7;
 const f64 LINEAR_FLOOR = 1.0e-9;
@@ -52,7 +52,7 @@ public void requireValidSampleRate(f64 sampleRate, string context) {
 }
 
 /// Sanitizes all four lanes of an `f32x4` SIMD vector (`@inline @dsp`).
-@inline @dsp public f32x4 sanitizeSample4(f32x4 v) {
+@inline @dsp f32x4 sanitizeSample4(f32x4 v) {
 	return f32x4(sanitizeSample(v.x), sanitizeSample(v.y), sanitizeSample(v.z), sanitizeSample(v.w));
 }
 
@@ -99,7 +99,7 @@ public void requireValidSampleRate(f64 sampleRate, string context) {
 }
 
 /// Computes a one-pole exponential smoothing coefficient `exp(-1 / (timeMs * 0.001 * sampleRate))` (`@inline @dsp`).
-@inline @dsp public f32 timeConstantCoeff(f32 timeMs, f64 sampleRate) {
+@inline @dsp f32 timeConstantCoeff(f32 timeMs, f64 sampleRate) {
 	if (!Math.isFinite(f64(timeMs)) || !Math.isFinite(sampleRate) || timeMs <= 0.0 || sampleRate <= 0.0) {
 		return 0.0;
 	}

@@ -24,7 +24,7 @@ public struct MacPowerSnapshot {
 }
 
 /// Returns whether IOKit reports a power sources snapshot on this Mac.
-public bool iopsHasPowerSourcesInfo() {
+bool iopsHasPowerSourcesInfo() {
 	PowerRef? info = IOPSCopyPowerSourcesInfo();
 	return info != null;
 }

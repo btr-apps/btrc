@@ -7,6 +7,7 @@ import Library.GPU.CommandEncoder;
 import Library.GPU.D3d12Device;
 import Library.GPU.D3d12Frames;
 import Library.GPU.D3d12Helpers;
+import Library.GPU.D3d12Memory;
 import Library.GPU.D3d12Objects;
 import Library.GPU.D3d12Pipelines;
 import Library.GPU.D3d12Render;
@@ -17,6 +18,7 @@ import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
 import Library.GPU.FrameClock;
+import Library.GPU.OpenRanges;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RawD3d12;
@@ -113,9 +115,8 @@ public class D3d12GpuBackend implements IGpuBackend {
 		}
 	}
 
-	/// Upload memory stays mapped, but a binding's view of C's memory can't be made a range yet.
 	public MemoryRange<u8>? mappedBytes(Handle<GpuBuffer> bufferId) {
-		return null;
+		return self.live().entries.buffer(bufferId).bytes();
 	}
 
 	/// Memory of at least `byteCount` bytes that the CPU reads fast.
@@ -178,7 +179,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 			d3d.entries.buffers.remove(bufferId);
 			self.resources.removeBuffer(bufferId);
 			if (entry != null) {
-				d3d.submits.retire(entry.sync.lastSerial, entry.placed, null);
+				d3d.submits.retire(entry.sync.lastSerial, entry.placed, null, null, entry.openRanges());
 			}
 		} catch (IError ignored) {}
 	}
@@ -413,6 +414,15 @@ public class D3d12GpuBackend implements IGpuBackend {
 		} catch (IError lost) {
 			// A removed device has no work left to wait for.
 		}
+		try {
+			D3d12LeftBuffers? open = d3d.submits.leftBuffers();
+			for entry in d3d.entries.buffers.items {
+				if (entry != null) {
+					open = D3d12LeftBuffers.add(open, entry.placed, entry.openRanges());
+				}
+			}
+			open?.keep();
+		} catch (IError ignored) {}
 		self.lastTicket = d3d.submits.finishedTicket;
 		self.readback = null;
 		self.objects = null;

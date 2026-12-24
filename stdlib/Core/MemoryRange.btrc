@@ -1,6 +1,5 @@
 //! MemoryRange: a bounds-checked contiguous view over elements of type `T`.
 
-import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.Hash;
 import Library.Core.Error;
 import Library.Core.IHashable;
@@ -189,11 +188,9 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 	}
 
 	/// Fills the range with zeros, for keys and other secrets: the C compiler doesn't leave it out, even if nothing reads the
-	/// memory again. It allocates nothing, so a destructor can call it.
+	/// memory again. It allocates nothing, so a destructor can call it. `@wipe(self.state)` does it for an array in an object.
 	@when(T : bitwise) @realtime @send public void wipe() {
-		MemoryRange<u8>(self.owned, @reinterpretAddress<u8>(self.rangeAddr), self.size * @sizeOf<T>()).fill(0);
-		// An atomic operation on the object that has the memory. No compiler moves a write to that object past it.
-		self.fence();
+		@wipeBytes(@reinterpretAddress<u8>(self.rangeAddr), self.size * @sizeOf<T>());
 	}
 
 	/// Zero-copy byte view over bitwise-plain value elements, keeping the underlying storage pinned.
@@ -288,10 +285,6 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 		return @addressInt(self.rangeAddr);
 	}
 
-	@realtime @send void fence() {
-		self.owned?.fence();
-	}
-
 	@inline @realtime bool coversFullBacking() {
 		IStoragePin? s = self.owned;
 		if (s == null) {
@@ -309,7 +302,6 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 public class ArrayPin<T> implements IStoragePin {
 	Function<Address<T>()> place;
 	i64 count;
-	Atomic<i64> fenced = Atomic<i64>(0);
 
 	public ArrayPin(Function<Address<T>()> place, i64 count) {
 		self.place = place;
@@ -319,15 +311,6 @@ public class ArrayPin<T> implements IStoragePin {
 	/// The array's elements.
 	public MemoryRange<T> range() {
 		return MemoryRange<T>(self, self.place(), self.count);
-	}
-
-	/// A fixed array never moves or grows, so an open range stops nothing.
-	@realtime @send public void pin() {}
-
-	@realtime @send public void unpin() {}
-
-	@realtime @send public void fence() {
-		self.fenced.add(0, MemoryOrder.SequentiallyConsistent);
 	}
 
 	/// The memory is a part of a variable or an object, so nobody can take all of it over.

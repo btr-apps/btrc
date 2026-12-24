@@ -100,9 +100,9 @@ public class VulkanGpuBackend implements IGpuBackend {
 		self.objects.buffer(bufferId).write(dstOffset, src, srcOffset, byteCount);
 	}
 
-	/// Buffers stay mapped, but a binding's view of C's memory can't be made a range yet.
 	public MemoryRange<u8>? mappedBytes(Handle<GpuBuffer> bufferId) {
-		return null;
+		self.requireOpen();
+		return self.objects.buffer(bufferId).bytes();
 	}
 
 	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
@@ -372,9 +372,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 			self.submits.destroyAll();
 			self.objects.destroyAll(self.gpu.memory);
 			self.layouts.destroyAll(self.gpu.device);
-			self.gpu.memory.close();
-			vkDestroyDevice(self.gpu.device, null);
-			vkDestroyInstance(self.gpu.instance, null);
+			self.gpu.memory.close(self.gpu.instance);
 		} catch (IError ignored) {}
 	}
 }

@@ -118,7 +118,6 @@ const u32 DXGI_FORMAT_R16_UINT = 57;
 const u32 DXGI_FORMAT_R8_TYPELESS = 60;
 const u32 WAIT_OBJECT_0 = 0;
 const u32 WAIT_TIMEOUT = 258;
-const u32 WAIT_INFINITE = 0xFFFFFFFF;
 
 // Rows of a texture in a buffer start at multiples of this, and the texture itself at multiples of the next.
 const i64 D3D12_ROW_PITCH_ALIGNMENT = 256;
