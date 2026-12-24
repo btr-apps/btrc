@@ -6,7 +6,7 @@ import Library.Core.Bytes.Hash;
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.Bindings;
 import Library.Core.Reactive.State;
-import Library.Geometry.Rect;
+import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.Drag;
 import Library.UI.Inspection;
@@ -611,8 +611,8 @@ public class ControlHost {
 			frame = self.frames;
 			Handle<View> h = self.tree.handleAtSlot(slot);
 			if (self.tree.isValid(h)) {
-				var (rx, ry, rw, rh) = fr.rectTupleAtSlot(slot);
-				self.backend.arrangeNode(h, rx, ry, rw, rh);
+				Rect place = fr.rectAtSlot(slot);
+				self.backend.arrangeNode(h, place.x, place.y, place.width, place.height);
 			}
 		}
 	}
@@ -680,11 +680,11 @@ public class ControlHost {
 		if (!Math.isFinite(x) || !Math.isFinite(y)) {
 			return Handle();
 		}
+		Point at = Point(x, y);
 		LayoutFrame fr = self.layout.frame;
 		for (i64 i = fr.visibleNodeCount - 1; i >= 0; i -= 1) {
 			i64 s = fr.topoSlotAt(i);
-			var (rx, ry, rw, rh) = fr.rectTupleAtSlot(s);
-			if (x >= rx && x < (rx + rw) && y >= ry && y < (ry + rh)) {
+			if (fr.rectAtSlot(s).contains(at)) {
 				Handle<View> h = self.tree.handleAtSlot(s);
 				if (self.isAttachedAndVisible(h)) {
 					return h;

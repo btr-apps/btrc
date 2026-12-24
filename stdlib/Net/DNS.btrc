@@ -79,7 +79,7 @@ public class DNS {
 	/// Encodes a standard RFC 1035 DNS query packet (default QTYPE `A`, QCLASS `IN`, max 255-byte QNAME).
 	public static MemoryRange<u8> encodeQuery(string domain, u16 id, u16 qtype = DNS_TYPE_A) {
 		ByteWriter pkt = ByteWriter(64);
-		DNSHeader(id, DNS_FLAG_RD, 1, 0, 0, 0).write(pkt);
+		pkt.write(DNSHeader(id, DNS_FLAG_RD, 1, 0, 0, 0));
 		string clean = domain.trim();
 		if (clean.endsWith(".")) {
 			clean = clean.slice(0, clean.length - 1);
@@ -132,7 +132,7 @@ public class DNS {
 		Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
 		ByteReader reader = ByteReader(packet, "DNS: the message is cut off");
 		try {
-			DNSHeader header = DNSHeader.read(reader);
+			DNSHeader header = reader.read<DNSHeader>();
 			bool isAnswer = (header.flags & (DNS_FLAG_QR | DNS_FLAG_TC | DNS_RCODE_MASK)) == DNS_FLAG_QR;
 			if (!isAnswer || (expectedTxId != null && header.id != expectedTxId)) {
 				return out;
@@ -143,7 +143,7 @@ public class DNS {
 			}
 			for (i64 i = 0; i < i64(header.anCount); i += 1) {
 				DNS.skipName(reader);
-				DNSRecordHead record = DNSRecordHead.read(reader);
+				DNSRecordHead record = reader.read<DNSRecordHead>();
 				MemoryRange<u8> data = reader.readBytes(i64(record.rdLength));
 				if (record.rtype == type && record.rclass == DNS_CLASS_IN && data.length == length) {
 					out.push(data);

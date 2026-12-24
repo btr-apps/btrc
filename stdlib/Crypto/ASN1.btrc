@@ -626,13 +626,4 @@ public class ASN1 {
 		}
 		return out.slice(0, written);
 	}
-
-	/// Decodes the first PEM block matching `expectedLabel`, throwing `FormatError` if none exists.
-	public static MemoryRange<u8> decodePEMFirst(string pemText, string expectedLabel) {
-		Vector<PEMBlock> blocks = ASN1.decodePEMBlocks(pemText, expectedLabel);
-		if (blocks.isEmpty) {
-			throw FormatError(f"no PEM block with label '{expectedLabel}' found");
-		}
-		return blocks[0].der;
-	}
 }

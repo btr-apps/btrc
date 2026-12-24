@@ -1,5 +1,5 @@
 //! Menu: declarative `MenuItemSpec`, `Menu`, `MenuBar`, and `ContextMenu` backed on macOS by real
-//! `NSMenu` + `NSMenuItem` + `BtrcUiMenuTarget` dispatching straight into `Commands`.
+//! `NSMenu` + `NSMenuItem` + `BtrcUiActionTarget` dispatching straight into `Commands`.
 
 import Library.Commands.Commands;
 import Library.UI.Services.PlatformServices;

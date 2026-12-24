@@ -1,7 +1,6 @@
 //! PacketHeaders: the descriptors of USB, and the headers of HID reports and Bluetooth LE advertisements, as they are in the bytes.
 
 import Library.Core.Bytes.Bytes;
-import Library.Core.MemoryRange;
 
 /// A copy of `count` bytes of `source` from `offset` on, or of all of them, which stays the same when `source` changes.
 MemoryRange<u8> copyBytes(MemoryRange<u8> source, i64 offset = 0, i64? count = null) {
@@ -18,7 +17,7 @@ public struct UsbDescriptorHeader {
 	public u8 descriptorType = 0;
 }
 
-/// What a USB device says it is (USB 2.0, table 9-8).
+/// What a USB device says it is (USB 2.0, table 9-8). `UsbDescriptorParser` reads the descriptors and checks them.
 @layout(little)
 public struct UsbDeviceDescriptor {
 	public u8 length = 18;
