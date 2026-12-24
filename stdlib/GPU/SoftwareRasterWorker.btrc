@@ -14,6 +14,7 @@
 //!   a block that the shape doesn't cover are computed for that alone, and store nothing.
 
 import Library.Core.Atomic;
+import Library.Core.Thread;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.PipelineDesc;
@@ -487,5 +488,43 @@ class SoftwareRasterWorker {
 		}
 		self.blockLevels.copyRange(first, input.levels, 0, SW_MAX_LEVEL_SAMPLES);
 		self.blockKeys[i64(blockX)] = key;
+	}
+}
+
+/// The workers of a rasterizer: one for the caller's thread, and one for each core once a draw is large enough. The list
+/// only grows in `prepare`, between two loops. In a loop each thread reads it, and has the worker with its number to
+/// itself.
+class SoftwareRasterWorkers {
+	private SoftwareDraw draw;
+	private Vector<SoftwareRasterWorker> all;
+	/// The first row that no worker has taken yet.
+	private Atomic<i32> nextRow = Atomic<i32>(0);
+
+	SoftwareRasterWorkers(SoftwareDraw draw, SoftwareResourceTable resources) {
+		self.draw = draw;
+		self.all = [SoftwareRasterWorker(draw, resources)];
+	}
+
+	/// Draws all shapes on this thread.
+	void drawAlone() {
+		SoftwareRasterWorker worker = self.all[0];
+		worker.begin();
+		worker.drawRows(self.draw.shapes.top, self.draw.shapes.bottom);
+	}
+
+	/// Makes a worker for each core, the first time, and gives all rows with a shape free. Returns how many workers
+	/// there are.
+	i64 prepare(SoftwareResourceTable resources) {
+		while (self.all.length < Thread.cpuCount()) {
+			self.all.push(SoftwareRasterWorker(self.draw, resources));
+		}
+		// Bands begin at even rows, so that no block of 2 x 2 pixels belongs to two of them.
+		self.nextRow.set(self.draw.shapes.top & ~1);
+		return self.all.length;
+	}
+
+	/// Has the worker with a number take bands of rows until there is none left.
+	@send void drawBands(i64 number) {
+		self.all[number].drawBands(self.nextRow);
 	}
 }

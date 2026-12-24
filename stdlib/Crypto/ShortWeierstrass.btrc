@@ -26,7 +26,7 @@ class CurvePoint {
 	}
 
 	@noThrow void wipe() {
-		ConstantTime.wipeU64(self.limbs);
+		ConstantTime.wipe(self.limbs);
 	}
 }
 
@@ -73,7 +73,7 @@ class ShortWeierstrass {
 
 	/// Wipes the working memory; every operation on a secret ends with it.
 	@noThrow void wipeWork() {
-		ConstantTime.wipeU64(self.work);
+		ConstantTime.wipe(self.work);
 		self.field.wipeScratch();
 	}
 

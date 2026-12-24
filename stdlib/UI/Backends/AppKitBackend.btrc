@@ -609,7 +609,9 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 				host.dispatchSelect(handle, idx);
 			}
 		} else if (k == ControlKind.TextField || k == ControlKind.SearchField) {
+			// A field sends its action when Return ends the change.
 			host.dispatchSetText(handle, appKitText(NSControl_stringValue(v)));
+			host.endTextEditing();
 		}
 	}
 

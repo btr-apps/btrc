@@ -185,9 +185,9 @@ void wipes() {
 		MemoryRange<u64> longs = MemoryRange.allocate<u64>(length);
 		count.start();
 		ConstantTime.wipeWithFence(bytes, fence);
-		ConstantTime.wipeU32WithFence(words, fence);
-		ConstantTime.wipeU64WithFence(longs, fence);
-		ConstantTime.wipeRangeWithFence(bytes, fence);
+		ConstantTime.wipeWithFence(words, fence);
+		ConstantTime.wipeWithFence(longs, fence);
+		ConstantTime.wipeWithFence(bytes, fence);
 		count.stop(length);
 	}
 	count.say("wipe");

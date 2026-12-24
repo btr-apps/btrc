@@ -125,6 +125,7 @@ class Language(Spelling):
         self.structural: frozenset[str] = frozenset()  # declaration/member kinds expanded at parse time
         self.variant_kinds: frozenset[str] = frozenset()  # code kinds whose features declare @variant items
         self.effect_kinds: frozenset[str] = frozenset()  # code kinds whose features declare @effect or @forbids
+        self.produced_kinds: frozenset[str] = frozenset()  # those of them whose features only declare @effect
         self.void_type = ""  # the name of the language's @void type, if any
         self.cell: Feature | None = None  # @synthesized(cell) mutable capture cell feature
         self.mutating_feat: Feature | None = None  # @mutating member wrapper feature, if any
@@ -305,8 +306,11 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     symbols |= language.lists
     language.symbols, language.keywords = tuple(sorted(symbols)), frozenset(keywords)
     language.variant_kinds = frozenset(f.kind for f in language.features if f.annotation("variant") is not None)
+    named = {f.kind for f in language.features  # those that have a feature with an annotation of the program
+             if any(p.takes == "Annotation" and not p.has("declares") for p in f.parameters)}
     language.effect_kinds = frozenset({f.kind for f in language.features} - {VALUE, TYPE, language.top} - {
-        f.kind for f in language.features if not (f.effects or f.forbids)})
+        f.kind for f in language.features if not (f.effects or f.forbids or f.kind in named)})
+    language.produced_kinds = language.effect_kinds - {f.kind for f in language.features if f.forbids}
     language.void_type = next((name for name, t in language.types.items() if t.void), "")
     by_name = language.by_name = {feature.name: feature for feature in language.features}
     for feature in language.features:

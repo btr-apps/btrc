@@ -1,0 +1,4 @@
+# The commands of a program: one declaration for its menus, command palette, shortcuts, command line and MCP tools, with undo.
+[package]
+name = "Library.Commands"
+stdlib = ["Library.Core"]
