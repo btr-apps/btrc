@@ -59,13 +59,11 @@ public interface IAudioProcessor {
 
 /// A processor with settings. Extend `AudioProcessorBase` or `StatefulAudioProcessor` rather than this class.
 public abstract class ParameterizedProcessor implements IAudioProcessor {
-	AudioParameters settings;
+	public const AudioParameters parameters;
 
 	public ParameterizedProcessor(Vector<AudioParameter> parameters) {
-		self.settings = AudioParameters(parameters);
+		self.parameters = AudioParameters(parameters);
 	}
-
-	@inline @dsp public AudioParameters parameters { get => self.settings; }
 
 	public abstract IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize);
 }

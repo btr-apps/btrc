@@ -10,8 +10,6 @@ public class AudioBlock {
 	public const Vector<MemoryRange<f32>> inputs;
 	/// Where the samples of each chosen output channel go. They are silent before the callback runs.
 	public const Vector<MemoryRange<f32>> outputs;
-	i64 left = 0;
-	i64 right = 0;
 	/// The longest block that comes.
 	@range(min = 0) public const i64 maxFrames;
 	i64 count = 0;
@@ -26,15 +24,15 @@ public class AudioBlock {
 		self.outputs = AudioBlock.ranges(outputs, maxFrames);
 		self.maxFrames = maxFrames;
 		self.sampleRate = sampleRate;
-		self.right = Math.clamp(outputs - 1, 0, 1);
+		self.stereoRight = Math.clamp(outputs - 1, 0, 1);
 	}
 
 	/// Says where the channels are, and which outputs are the left and the right side.
 	void place(Vector<AudioChannelPosition> inputs, Vector<AudioChannelPosition> outputs, i64 left, i64 right) {
 		self.inputPositions = inputs;
 		self.outputPositions = outputs;
-		self.left = left;
-		self.right = right;
+		self.stereoLeft = left;
+		self.stereoRight = right;
 	}
 
 	private static Vector<MemoryRange<f32>> ranges(i64 count, i64 frames) {
@@ -52,8 +50,8 @@ public class AudioBlock {
 	@realtime public Vector<AudioChannelPosition> outputPositions { get; private set; } = [];
 
 	/// The outputs for the left and the right side of stereo sound. A mono output is both.
-	@inline @realtime public i64 stereoLeft { get => self.left; }
-	@inline @realtime public i64 stereoRight { get => self.right; }
+	@realtime public i64 stereoLeft { get; private set; } = 0;
+	@realtime public i64 stereoRight { get; private set; } = 0;
 
 	/// Frames in this block. Each channel's range has room for `maxFrames`.
 	@inline @realtime @range(min = 0) public i64 frames { get {
