@@ -199,8 +199,6 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             if feature.default_value:
                 found["defaults"].append(len(found["parameters"]) - 1)
             found.get("names", []).append(child[2])
-        elif parameter.kind == "Annotation":
-            found.setdefault("effects", []).append(f":{child[2]}")
         for k, fn in (("extends", "extends"), ("underlying", "underlying")):
             if parameter.has(fn) and types[parameter.of]:
                 found[k] = types[parameter.of]
@@ -211,7 +209,9 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         if parameter.takes in ("value", TYPE):
             continue
         for each in nodes(child):
-            if each[0] == NODE:
+            if each[0] == NODE and parameter.kind in language.produced_kinds and not is_effect_wrap:  # a rule's list
+                collect_effects(language, each, found.setdefault("effects", []), found["effects"])
+            elif each[0] == NODE:
                 interface(language, each, found, access, inlined, accessor, weak, closes, rng, mut, align)
     bad_acc = (acc and len(found["errors"]) == before and (
         found.get("kind") != "Function" or not found["object"] or found.get("constructor")

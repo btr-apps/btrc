@@ -428,6 +428,7 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
     tree = json.loads(job["tree"])
     if target.unwritable.search(job["tree"]) and (bad := check_names(loaded, tree, target)):
         return encode({"diagnostics": bad})
+    loaded.rules = [(frozenset(forbids), label) for forbids, label in job.get("rules", ())]
     checker = Checker(loaded, symbol_table.SymbolTable(loaded, job), target)
     checker.mutated |= mutated
     own = job["own"]
