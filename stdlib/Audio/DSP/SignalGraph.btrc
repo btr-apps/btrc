@@ -158,7 +158,8 @@ public interface ISignalRouting {
 /// Directed acyclic stereo audio graph with generational handles, pluggable `IAudioProcessor` nodes,
 /// deterministic scheduling, and offline/live bit-exact parity.
 public class SignalGraph implements IStereoSource, ISignalRouting {
-	f64 rate;
+	/// Dynamic sample rate of this signal graph in Hz.
+	public const f64 sampleRate;
 	HandleTable<SignalNode> nodeTable;
 	/// The live nodes in the order they were added.
 	Vector<SignalNode> nodes;
@@ -174,16 +175,13 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 	/// Creates an empty signal graph running at dynamic `sampleRate` Hz (`[1.0, 3072000.0]`).
 	public SignalGraph(f64 sampleRate) {
 		requireValidSampleRate(sampleRate, "SignalGraph");
-		self.rate = sampleRate;
+		self.sampleRate = sampleRate;
 		self.nodeTable = HandleTable<SignalNode>(16);
 		self.nodes = Vector<SignalNode>();
 		self.plans = PlanSwitch<GraphPlan>();
 		self.resetAsked = Atomic<bool>(false);
 		self.rewindAsked = Atomic<bool>(false);
 	}
-
-	/// Dynamic sample rate of this signal graph in Hz.
-	@inline @dsp public f64 sampleRate { get => self.rate; }
 
 	/// Number of live nodes currently in the graph.
 	@inline @range(min = 0) public i64 nodeCount { get => self.nodes.length; }
@@ -232,7 +230,7 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 		node.processor = processor;
 		if (self.blockFrames > 0) {
 			// Now rather than in the next compile, so that a processor that can't run at this rate never gets into the graph.
-			node.memory.stateOf(processor, self.rate, self.blockFrames);
+			node.memory.stateOf(processor, self.sampleRate, self.blockFrames);
 		}
 		return self.insertNode(node);
 	}
@@ -374,7 +372,7 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 		Hash hash = Hash();
 		hash.add(u64(self.nodes.length));
 		hash.add(u64(self.edgeTotal));
-		hash.add(Math.f64ToBits(self.rate));
+		hash.add(Math.f64ToBits(self.sampleRate));
 		for node in self.sortedNodes() {
 			hash.add(SignalGraph.numberOf(node));
 			hash.addByte(u8(node.kind));
@@ -441,7 +439,7 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 		i64 longest = blockFrames;
 		for node in order {
 			NodeMemory memory = memories[node.index];
-			PlanStep step = memory.step(node, self.rate, blockFrames);
+			PlanStep step = memory.step(node, self.sampleRate, blockFrames);
 			step.firstInput = inputs.length;
 			for input in node.inputs {
 				NodeMemory source = memories[input.source.index];

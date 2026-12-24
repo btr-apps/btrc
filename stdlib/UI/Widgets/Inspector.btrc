@@ -39,8 +39,8 @@ public class Inspector implements IUiWidget {
 
 			host.tree.setViewportMode(vp, ViewportMode.ScrollY);
 			host.tree.setFlexGrow(vp, 1.0);
-			host.tree.setPaddingUniform(body, f64(spacingPx(SpacingToken.Md)));
-			host.tree.setGap(body, f64(spacingPx(SpacingToken.Sm)));
+			host.tree.setPaddingUniform(body, spacingPx(SpacingToken.Md));
+			host.tree.setGap(body, spacingPx(SpacingToken.Sm));
 			host.tree.setFlexGrow(body, 1.0);
 		} catch (IError error) {
 			host.discard(vp);
@@ -63,7 +63,7 @@ public class Inspector implements IUiWidget {
 		Handle<View> lbl = host.createChild(self.contentH, ControlKind.Label, scopedTag(self.prefix, f"sec_{idx}"));
 		try {
 			host.tree.setText(lbl, title);
-			host.tree.setFontSize(lbl, f64(typeScaleSize(Font.Headline)));
+			host.tree.setFontSize(lbl, typeScaleSize(Font.Headline));
 			host.tree.setPreferredSize(lbl, 0.0, 24.0);
 		} catch (IError error) {
 			host.discard(lbl);

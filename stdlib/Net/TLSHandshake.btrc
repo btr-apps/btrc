@@ -176,7 +176,7 @@ class TLSClientHandshake extends TLSHandshake {
 				ks.close();
 			}
 		} finally {
-			ConstantTime.wipe(sharedSecret);
+			sharedSecret.wipe();
 		}
 	}
 
@@ -292,13 +292,13 @@ class TLSClientHandshake extends TLSHandshake {
 				self.stream.changeWriteKey(clientAppSecret);
 				self.stream.establish(exporterSecret, extensions.alpnProtocol, self.serverName, self.usedHRR);
 			} finally {
-				ConstantTime.wipe(clientAppSecret);
-				ConstantTime.wipe(serverAppSecret);
-				ConstantTime.wipe(exporterSecret);
+				clientAppSecret.wipe();
+				serverAppSecret.wipe();
+				exporterSecret.wipe();
 			}
 		} finally {
-			ConstantTime.wipe(clientSecret);
-			ConstantTime.wipe(serverSecret);
+			clientSecret.wipe();
+			serverSecret.wipe();
 		}
 	}
 
@@ -518,16 +518,16 @@ class TLSServerHandshake extends TLSHandshake {
 					self.stream.changeReadKey(clientAppSecret);
 					self.stream.establish(exporterSecret, self.alpn, hello.serverName, self.usedHRR);
 				} finally {
-					ConstantTime.wipe(clientAppSecret);
-					ConstantTime.wipe(serverAppSecret);
-					ConstantTime.wipe(exporterSecret);
+					clientAppSecret.wipe();
+					serverAppSecret.wipe();
+					exporterSecret.wipe();
 				}
 			} finally {
-				ConstantTime.wipe(clientSecret);
-				ConstantTime.wipe(serverSecret);
+				clientSecret.wipe();
+				serverSecret.wipe();
 			}
 		} finally {
-			ConstantTime.wipe(sharedSecret);
+			sharedSecret.wipe();
 			ks.close();
 		}
 	}

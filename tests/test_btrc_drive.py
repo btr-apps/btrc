@@ -330,7 +330,7 @@ void main() {
 import Library.Geometry.Rect;
 import Library.Commands.{Command, Commands, MCPServer};
 import Library.Core.Collections.Handle;
-import Library.Core.Data.JSON;
+import Library.Core.Data.{JSON, JSONRPC};
 import Library.Net.UnixSocket;
 import Library.Core.Time.Clock;
 import Library.Testing.Expect;
@@ -442,7 +442,7 @@ void main() {
 			Expect.isTrue(JSON.isNull(called(drv, "core.nullop")));
 			Map<string, JSONValue> broke = Expect.notNull(JSON.asObject(answerOf(drv, "core.fails")["result"]));
 			Expect.isTrue(JSON.asBool(broke["isError"]) == true && JSON.stringify(Expect.notNull(broke["content"])).contains("it broke"));
-			Expect.equal(refusalOf(answerOf(drv, "core.missing")), i64(RpcError.InvalidArguments));
+			Expect.equal(refusalOf(answerOf(drv, "core.missing")), i64(RPCError.InvalidArguments));
 			string tools = Expect.notNull(drv.answer("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":4,\\"method\\":\\"tools/list\\"}"));
 			Expect.isTrue(tools.contains("core.echo") && tools.contains("toggleSwitch") && tools.contains("undo"));
 			// A focused Button must not steal the default node of an input
@@ -465,12 +465,12 @@ void main() {
 			// Several inputs in one call, by the short names of a journey too
 			Map<string, JSONValue> both = Expect.notNull(JSON.asObject(called(drv, "events", "{\\"events\\":[{\\"type\\":\\"theme\\",\\"mode\\":\\"dark\\"},{\\"type\\":\\"setScale\\",\\"scale\\":2}]}")));
 			Expect.isTrue(JSON.asInt(both["dispatched"]) == 2 && target.activeTheme == ThemeMode.Dark && target.activeScale == 2.0);
-			Expect.equal(refusalOf(answerOf(drv, "events", "{\\"events\\":[{\\"type\\":\\"inspect\\"}]}")), i64(RpcError.InvalidArguments));
-			Expect.equal(refusalOf(answerOf(drv, "setTheme", "{\\"mode\\":\\"sepia\\"}")), i64(RpcError.InvalidArguments));
+			Expect.equal(refusalOf(answerOf(drv, "events", "{\\"events\\":[{\\"type\\":\\"inspect\\"}]}")), i64(RPCError.InvalidArguments));
+			Expect.equal(refusalOf(answerOf(drv, "setTheme", "{\\"mode\\":\\"sepia\\"}")), i64(RPCError.InvalidArguments));
 			// Malformed RPC requests, bounds checks, and pollOnce(0) fragmented-line read timeout floor (>=500ms, never 1ms)
-			Expect.equal(refusalOf(parseObj(Expect.notNull(drv.answer("{broken")))), i64(RpcError.Parse));
-			Expect.equal(refusalOf(answerOf(drv, "resize", "{\\"width\\":9000,\\"height\\":200}")), i64(RpcError.InvalidArguments));
-			Expect.equal(refusalOf(answerOf(drv, "textInput", "{\\"text\\":\\"" + "x".repeat(600) + "\\"}")), i64(RpcError.InvalidRequest));
+			Expect.equal(refusalOf(parseObj(Expect.notNull(drv.answer("{broken")))), i64(RPCError.Parse));
+			Expect.equal(refusalOf(answerOf(drv, "resize", "{\\"width\\":9000,\\"height\\":200}")), i64(RPCError.InvalidArguments));
+			Expect.equal(refusalOf(answerOf(drv, "textInput", "{\\"text\\":\\"" + "x".repeat(600) + "\\"}")), i64(RPCError.InvalidRequest));
 			Expect.isFalse(drv.pollOnce(0));
 			Expect.isTrue(testPollOnceRoundTrip(drv, sockPath));
 			Console.print(true);
@@ -755,12 +755,14 @@ i32 main(Vector<string> args) {
                     _frame_mcp({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "inspect", "arguments": {"tag": "stage_panel"}}}),
                     _frame_mcp({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "telemetry", "arguments": {}}}),
                     _frame_mcp({"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "layoutAudit", "arguments": {}}}),
+                    b"Content-Length: 2\r\n\r\n\xff\xfe",  # no UTF-8: an error, and the next message is read
                     _frame_mcp({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "undo", "arguments": {}}}),
                 ])
                 mcp_cl = subprocess.run([drive_bin, "--sock", str(sock), "mcp"], input=mcp_in, capture_output=True, timeout=20, env=bg_env)
                 self.assertEqual(mcp_cl.returncode, 0, mcp_cl.stderr)
                 cl_msgs = _parse_framed_mcp(mcp_cl.stdout)
-                self.assertEqual([m["id"] for m in cl_msgs], [1, 2, 3, 4, 5, 6, 7, 8, 9])
+                self.assertEqual([m["id"] for m in cl_msgs], [1, 2, 3, 4, 5, 6, 7, 8, None, 9])
+                self.assertEqual(cl_msgs.pop(8)["error"]["code"], -32700)
                 expected_tools = {
                     "app.set_accent",
                     "inspect", "screenshot", "click", "drag", "textInput", "keyPress", "resize", "scroll",

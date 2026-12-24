@@ -82,9 +82,9 @@ const f64 SW_COORDINATE_LIMIT = 1099511627776.0;
 /// The level of detail from how far a coordinate moves, in texels of level 0, from a pixel to the one on its right and
 /// to the one below: the base 2 logarithm of the longer of the two ways. Vulkan and Direct3D 12 give this formula, and
 /// allow devices to come near it. Coordinates that are NaN or infinite give level 0.
-@realtime f32 softwareLevelOfDetail(f64 rightU, f64 rightV, f64 downU, f64 downV) {
-	f64 right = rightU * rightU + rightV * rightV;
-	f64 down = downU * downU + downV * downV;
+@realtime f32 softwareLevelOfDetail(f64 rightU, f64 rightV, f64 downU, f64 downV, f64 rightW = 0.0, f64 downW = 0.0) {
+	f64 right = rightU * rightU + rightV * rightV + rightW * rightW;
+	f64 down = downU * downU + downV * downV + downW * downW;
 	f64 longer = Math.max(right, down);
 	if (!Math.isFinite(right + down)) {
 		return 0.0;

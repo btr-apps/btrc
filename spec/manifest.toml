@@ -12,6 +12,7 @@ text = ['(?s:.*)', "a text"]
 literal = ['(?s:.*)', "a number, or a text with one"]
 name = ['[A-Za-z_][A-Za-z0-9_]*', "a name"]
 c-type = ['[A-Za-z_][A-Za-z0-9_]*(?:(?: +| *\*+ *)[A-Za-z_][A-Za-z0-9_]*)*(?: *\*)*', "a type of C"]
+field = ['(?a:[A-Za-z_]\w*(?:\[\d+\])*(?:\.[A-Za-z_]\w*(?:\[\d+\])*)*)', "a field of a struct of C, like a.b[0]"]
 c-name = ['[A-Za-z_][A-Za-z0-9_]*(?: +[A-Za-z_][A-Za-z0-9_]*)*', "the name of a type of C"]
 file = ['[A-Za-z0-9_][A-Za-z0-9_+.-]*', "the name of a file: the system decides in which folders it looks"]
 library = ['[A-Za-z0-9_][A-Za-z0-9_+.-]*', "the name of a library"]
@@ -151,7 +152,29 @@ handle-pattern = "{text}"
 handle-c-type = "{text}"
 array-handle-pattern = "{text}"
 array-handle-c-type = "{text}"
-fields = []
+
+# The fields of a struct that the module has. `take` is for a handle that the struct owns. The length of a view, or how
+# many an array has, can be another field of the struct, and `ctx-field` is where a callback finds its own value.
+[[native.bindings.records.fields]]
+"name!" = "{field}"
+btrc = "{name}"
+kind = "scalar|cstr|wstr|bytes|callback|view|handle|cstr_ptr|wstr_ptr|bytes_ptr|str_array|record"
+type = "{text}"
+c-type = "{text}"
+read-only = false
+write-only = false
+take = false
+max-len = 0
+callback = "{name}"
+ctx-field = "{field}"
+fn-c-type = "{text}"
+handle = "{name}"
+view = "{name}"
+length = "{text}"
+len-field = "{field}"
+len-c-type = "{text}"
+count-field = "{field}"
+count-c-type = "{text}"
 
 [[native.bindings.handle-arrays]]
 "name!" = "{name}"
@@ -170,8 +193,16 @@ closed-value = "{literal}"
 realtime = false
 contextless = false
 thread = "ui|caller|worker"
-params = []
 calls = []
+
+[[native.bindings.callbacks.params]]
+name = "{name}"
+role = "value|context|view|handle"
+c-type = "{text}"
+type = "{text}"
+view = "{name}"
+handle = "{name}"
+length = "{text}"
 
 [[native.bindings.delegates]]
 "name!" = "{name}"
@@ -181,7 +212,23 @@ protocols = ["{text}"]
 thread = "ui|caller|worker"
 handle-pattern = "{text}"
 handle-c-type = "{text}"
-methods = []
+
+[[native.bindings.delegates.methods]]
+name = "{name}"
+"selector!" = "{text}"
+c-result = "{text}"
+result = "{text}"
+closed-value = "{literal}"
+encoding = "{text}"
+
+[[native.bindings.delegates.methods.params]]
+name = "{name}"
+role = "value|context|view|handle"
+c-type = "{text}"
+type = "{text}"
+view = "{name}"
+handle = "{name}"
+length = "{text}"
 
 [[native.bindings.com-sinks]]
 "name!" = "{name}"
@@ -189,7 +236,21 @@ iids = ["{uuid}"]
 thread = "ui|caller|worker"
 handle-pattern = "{text}"
 handle-c-type = "{text}"
-methods = []
+
+[[native.bindings.com-sinks.methods]]
+name = "{name}"
+c-result = "{text}"
+result = "{text}"
+closed-value = "{literal}"
+
+[[native.bindings.com-sinks.methods.params]]
+name = "{name}"
+role = "value|context|view|handle"
+c-type = "{text}"
+type = "{text}"
+view = "{name}"
+handle = "{name}"
+length = "{text}"
 
 # Functions that another function of the library finds for one object, as vkGetDeviceProcAddr does for a device. The module
 # gets a class with this name, whose objects have the `functions` as methods. `owner` is the handle that `lookup` takes
@@ -212,4 +273,13 @@ nullable = false
 realtime = false
 status = "{text}"
 length = "{text}"
-params = []
+
+[[native.bindings.com-calls.params]]
+name = "{name}"
+role = "value|buffer|cstr|wstr|handle|view|out_handle|out_scalar|out_view"
+c-type = "{text}"
+type = "{text}"
+handle = "{name}"
+view = "{name}"
+elem = "{text}"
+nullable = false

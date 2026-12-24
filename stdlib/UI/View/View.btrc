@@ -151,7 +151,7 @@ public class View {
 	/// The size and weight of the view's text.
 	public View font(Font font) {
 		return self.with((host, node) => {
-			host.tree.setFontSize(node, f64(typeScaleSize(font)));
+			host.tree.setFontSize(node, typeScaleSize(font));
 		});
 	}
 
@@ -176,7 +176,7 @@ public class View {
 	/// How round the view's corners are.
 	public View corner(Corner corner) {
 		return self.with((host, node) => {
-			host.tree.setCornerRadius(node, f64(radiusPx(corner)));
+			host.tree.setCornerRadius(node, radiusPx(corner));
 		});
 	}
 

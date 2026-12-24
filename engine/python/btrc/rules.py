@@ -15,7 +15,7 @@ since the same facts say what is in it: see @virtual and @synthesized(virtualTab
 
 from collections.abc import Callable
 
-from . import captures, constant_rules, effects, elements, layout, ownership
+from . import captures, constant_rules, effects, elements, layout, ownership, workgroups
 from .intervals import check_range_override, const_int, constant
 from .flow_analysis import ends, every, marked, steps, within
 from .inference import Core
@@ -40,7 +40,7 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
         checker.lasting = taken.lasting(declaration)
     elements.change(checker, declaration)
     elements.read_in_place(checker, declaration)
-    if checker.table.native:  # only these packages can name a cell
+    if checker.has_places:
         elements.check_copied(checker, declaration)
     if checker.has_exhaustive:
         check_exhaustive(checker, declaration)
@@ -51,6 +51,8 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
                 p.takes == "Function" for p in st.parameters):
             raise CheckError(n.word, "E0108", f"'{n.feature.label}' is write-only and can't be read")
     function = within(declaration, lambda parameter: parameter.has("body"))
+    if checker.has_workgroup:
+        workgroups.check(checker.types, function, declaration)
     if function is None:
         declared = within(declaration, lambda parameter: parameter.has("declares") and parameter.takes == "Variable")
         if declared is not None and declared.feature.kind == checker.language.top:
@@ -285,7 +287,8 @@ def check_override(checker: Checker, type, word: Word, own: dict, inherited, rep
     if not overrides and inherited is not None:
         said = next((feature.label for feature in checker.language.features if feature.annotation("overrides")), "")
         who = "a member" if is_prop else "a function"
-        can_replace = replaced and replaced.get("virtual") and replaced.get("accessor", "") == own.get("accessor", "")
+        can_replace = replaced and (replaced.get("virtual") or replaced.get("stored")) and (
+            replaced.get("accessor", "") == own.get("accessor", ""))
         raise CheckError(word, "E0127", f"'{word.text}' is already a member of '{inherited.word}'" + (
             f": {who} that replaces it says '{said}'" if can_replace and said else ""))
     if overrides and (replaced is None or replaced.get("inline")
@@ -378,6 +381,7 @@ def inherits(checker: Checker, core: Core) -> None:
     static_cat = layout.static_init_cat(language, checker.target)
     for node in every(core):
         if node.feature.kind in mem_kinds and "Variable" in node.feature.declares:
+            layout.check_static(type, node.word, marked(node, "declares").text)
             vp = next((p for p in node.feature.parameters if p.has("declares") and p.takes == "Variable"), None)
             for p, v in zip(node.feature.parameters, node.values):
                 if p.takes == "value" and isinstance(v, Core) and not node.feature.effects:  # its value is code

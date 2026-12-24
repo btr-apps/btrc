@@ -18,8 +18,9 @@ from .store import digest
 USAGE = """usage: btrc-build <command> <path...> [options]
 
 Commands:
-  build <pkg>       Build a package's program, or with --as KIND a library for C
-  run <pkg>         Build and run a package
+  build <pkg>       Build a package's program, or with --as KIND a library for C. --target names another system, and
+                    --processor one of its processors, such as aarch64
+  run <pkg>         Build and run a package, with the arguments behind `--`
   check <pkg>       Type-check a package without C compilation or linking
   test <pkg> [arg]  Run the package's program with the arguments, then its fenced doc samples. It fails if objects of the
                     program are left that keep each other, which a debug build lists when it ends
@@ -27,7 +28,7 @@ Commands:
   docs <path...>    Generate Markdown documentation into --out DIR
   docs-test <path>  Compile and run fenced doc samples
   bind <pkg>        Write the C declarations that its bindings keep, from the library's headers
-  lsp <pkg>         Run the stdio language server
+  queries <pkg>     Answer an editor's questions, a line of JSON each
   add <pkg> <where> [version]     Depend on the package in a folder, or in a git repository: the version is a tag or
                     a whole commit, and without one the newest tag like v1.2.3
   update <pkg> [name [version]]   Take another version of one dependency, or the newest one of each
@@ -37,7 +38,7 @@ Commands:
   live <pkg>        Run with live profile and hot-reload edited functions on save
 """
 
-VAL_OPTS = {"--jobs": int, "--store": str, "--keep-days": float, "--language": str, "--target": str,
+VAL_OPTS = {"--jobs": int, "--store": str, "--keep-days": float, "--language": str, "--target": str, "--processor": str,
             "--profile": str, "--as": str, "--out": str, "--interval": int, "--max-cycles": int}
 
 TEST_SECONDS = 60
@@ -45,8 +46,8 @@ TEST_SECONDS = 60
 
 def parse_args(arguments: list[str]) -> tuple[dict, list[str], list[str], list[str], str | None]:
     vals: dict = {"--jobs": os.cpu_count() or 1, "--store": os.path.expanduser("~/.cache/btrc/store"),
-                  "--keep-days": 30.0, "--language": LANGUAGE, "--target": "", "--profile": "", "--as": "",
-                  "--out": "", "--interval": 150, "--max-cycles": 0}
+                  "--keep-days": 30.0, "--language": LANGUAGE, "--target": "", "--profile": "", "--processor": "",
+                  "--as": "", "--out": "", "--interval": 150, "--max-cycles": 0, "--": []}
     flags: set[str] = set()
     deps: list[str] = []
     batches: list[str] = []
@@ -55,7 +56,9 @@ def parse_args(arguments: list[str]) -> tuple[dict, list[str], list[str], list[s
     for word in it:
         has_eq = "=" in word
         name, _, val = word.partition("=")
-        if word in ("--trace", "--check", "--run", "--dry-run"):
+        if word == "--":  # the rest is for the program
+            vals[word] = [*it]
+        elif word in ("--trace", "--check", "--run", "--dry-run"):
             flags.add(word)
         elif name == "--dep":
             deps.append(val if has_eq else next(it, ""))
@@ -85,7 +88,7 @@ def built(pkg: str | Path, vals: dict, profile: str = "", check_only: bool = Fal
             kinds = " or ".join(profile for stage, profile in target.stages if stage == "name")
             raise BuildError("E0004", f"--as takes {kinds} for {target.name}, not '{vals['--as']}'")
     res = build(pkg, vals["--store"], vals["--jobs"], vals["--language"], vals["--keep-days"],
-                vals["--target"], vals["--as"] or profile or vals["--profile"], check_only=check_only)
+                vals["--target"], vals["--as"] or profile or vals["--profile"], check_only, vals["--processor"])
     for d in res.diagnostics if res.diagnostics != said else ():
         print(d, file=sys.stderr)
     return res
@@ -276,7 +279,7 @@ def dispatch_cmd(cmd: str, rest: list[str], vals: dict, deps: list[str], batches
             if res.executable is None:
                 print("btrc-build: this target doesn't produce an executable", file=sys.stderr)
                 return 1
-            return subprocess.run([res.executable]).returncode
+            return subprocess.run([res.executable, *vals["--"]]).returncode
         return 0
     if cmd == "check" and len(rest) == 1:
         return int(bool(built(rest[0], vals, check_only=True).diagnostics))
@@ -291,7 +294,7 @@ def dispatch_cmd(cmd: str, rest: list[str], vals: dict, deps: list[str], batches
         return int(not all(each["ok"] for each in run_samples(rest, vals, named)))
     if cmd == "bind" and len(rest) == 1:
         return cmd_bind(rest[0], vals)
-    if cmd == "lsp" and len(rest) == 1:
+    if cmd == "queries" and len(rest) == 1:
         ws = ide.IdeWorkspace(rest[0], vals["--store"], vals["--language"], vals["--target"])
         try:
             return ide.serve(ws)

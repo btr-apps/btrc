@@ -1,7 +1,8 @@
 //! Properties on classes and interfaces: computed (`get => expr;`, `get { ... }`, `set { ... }`),
 //! auto-properties (`{ get; set; }`, `{ get; set; } = value;`, `{ get; private set; }`),
 //! `override`, `abstract`, and interface properties. Every property form lowers to regular fields
-//! and `@accessor` methods or interface signatures.
+//! and `@accessor` methods or interface signatures. The accessors of an auto-property are `@inline`, so it costs what a
+//! field does, unless the program has an `override` of a property with that name.
 
 /// Marks a member function as a property getter.
 @irreducible("@get member") @accessor(get)

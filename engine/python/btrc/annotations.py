@@ -7,6 +7,7 @@ From there on a rule of a program is checked as the language's own are, by the s
     annotations(path)            the annotations that a module declares
     annotation(path, name)       what one that a module names stands for
     rule names                   how a message names what each rule of the program forbids
+    replaced                     the names of the properties that the program replaces in a class that extends another
 """
 
 import json
@@ -78,3 +79,25 @@ class Annotations:
         names = sorted({name for each in declarations for name in each["mentions"].get("Annotation", ())})
         found = (yield [("annotation", path, name) for name in names]) if names else ()
         return {f":{name}": each for name, each in zip(names, found) if each}
+
+    def interfaces(self, path: str, declared: list[dict]):
+        """What the annotations of a program stand for that some declarations name, and the interface of each
+        declaration with that. The accessors of a property that is a field of its own are inline, so that it costs
+        what a field does, unless the program replaces a property of that name."""
+        known = yield from self.meant(path, declared)
+        [replaced] = (yield [("replaced",)]) if any("stored" in each["declares"] for each in declared) else [()]
+        found = [settle(each["declares"], known) for each in declared]
+        return known, [{**each, "inline": False, "virtual": each["stored"]}
+                       if "stored" in each and each["name"] in replaced else each for each in found]
+
+    def replaces(self, path: str):
+        """The properties of a parent class that a module replaces, by name."""
+        [parsed] = yield [("parse", path)]
+        found = [each["declares"] for each in (parsed or {}).get("declarations", [])]
+        return sorted({each["name"] for each in found if each.get("overrides") and each.get("accessor")})
+
+    def replaced(self):
+        """The names of all properties that the program replaces."""
+        [modules] = yield [("reachable",)]
+        found = yield [("replaces", path) for path in modules]
+        return sorted({name for names in found for name in names})

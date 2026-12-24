@@ -66,11 +66,12 @@ class Source:
     and the last token of each line of `text` that includes one, and its number. `macros` has the parameters
     and the body of each macro at the end, and the header that defines it by name and by path. `values` has what each
     macro of `names` stands for there. `folders` are where the compiler looks for a header, each with whether it has
-    frameworks. `error` is the first one of the compiler.
+    frameworks. `included` has each header as the compiler names it, after the one that includes it. `error` is the
+    first one of the compiler.
     """
 
     def __init__(self, conv: Convention, text: str, names: list[str] = (), language: str = "c", logical: str = ""):
-        self.toks, self.marks, self.parts, self.macros = [], [], [], {}
+        self.toks, self.marks, self.parts, self.macros, self.included = [], [], [], {}, []
         ends = "".join(f'"{VALUES}:{name}" {name}\n' for name in names)
         whole = f'{words(conv)}#line 1 "{MANIFEST}"\n{text}\n#line 1 "{VALUES}"\n{ends}'
         ran = subprocess.run([*conv.command, "-v", "-E", "-dD", "-dI", "-x", language, "-"], input=whole, cwd="/",
@@ -96,6 +97,7 @@ class Source:
                 counted, enters = len(self.toks), at[3][1] == "1"
                 if enters:
                     outer.append(place)
+                    self.included.append((place[1], os.path.normpath(at[2])))
                     place = (None, None) if at[2][0] == "<" else (name, Path(at[2]).resolve())
                     first = counted if len(outer) == 1 else first
                 else:

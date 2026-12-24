@@ -1,8 +1,7 @@
-//! AppKitCapture: live macOS AppKit `NSView` / `CALayer` offscreen RGBA8 framebuffer capture.
+//! AppKitCapture: draws an AppKit view into a `FrameBuffer`, which needs no Screen Recording permission.
 //!
-//! Renders a layer-backed `NSWindow` content view into an `NSBitmapImageRep` via
-//! `NSGraphicsContext.graphicsContextWithBitmapImageRep:` + `CALayer.renderInContext:` and reads
-//! pixels out in one bulk `NSData.getBytes:length:` copy — zero C shims and zero Screen Recording permission.
+//! The layer of the view draws itself with `CALayer.renderInContext:` into a bitmap context that lies over the frame's own
+//! memory, so nothing is copied.
 
 import Library.Image.Color;
 import Library.UI.Backends.AppKitControls;
@@ -10,26 +9,10 @@ import Library.UI.PixelSurface;
 import Library.UI.RawAppKit;
 import Library.UI.ThemeCatalog;
 
-const i64 CAPTURE_BPP = 4;
-const i64 CAPTURE_BITS_PER_SAMPLE = 8;
-const i64 CAPTURE_SAMPLES_PER_PIXEL = 4;
-const u64 CAPTURE_BITMAP_FORMAT_DEFAULT = 0;
-const i64 CAPTURE_BITS_PER_PIXEL = 32;
-const i64 CHANNEL_MAX = 255;
-const i64 CHANNEL_HALF = 127;
-const u32 CG_ALPHA_INFO_MASK = 0x1F;
-const u32 CG_ALPHA_NONE = 0;
-const u32 CG_ALPHA_PREMUL_LAST = 1;
-const u32 CG_ALPHA_PREMUL_FIRST = 2;
-const u32 CG_ALPHA_LAST = 3;
-const u32 CG_ALPHA_FIRST = 4;
-const u32 CG_ALPHA_NONE_SKIP_LAST = 5;
-const u32 CG_ALPHA_NONE_SKIP_FIRST = 6;
-const u32 CG_ALPHA_ONLY = 7;
-const u32 CG_BYTE_ORDER_MASK = 0x7000;
-const u32 CG_BYTE_ORDER_32_LITTLE = 0x2000;
+const u32 CG_ALPHA_PREMULTIPLIED_LAST = 1;
 
-/// Draws the live AppKit view `rootView` into `into`, at logical `(logW, logH)` and `backingScale`.
+/// Draws the live AppKit view `rootView` into `into`, at logical `(logW, logH)` and `backingScale`. What the view leaves free
+/// has the color of the theme's canvas, so every pixel is opaque.
 void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, ThemeMode theme, FrameBuffer into) {
 	if (!Math.isFinite(logW) || !Math.isFinite(logH) || logW < 1.0 || logH < 1.0) {
 		throw StateError("AppKitBackend.captureFrame requires a non-empty root view frame");
@@ -40,10 +23,6 @@ void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, Th
 	if (!Math.isFinite(scaledW) || !Math.isFinite(scaledH)) {
 		throw StateError("AppKitBackend.captureFrame scaled dimensions must be finite");
 	}
-	i64 maxDim = i64(UI_MAX_SURFACE_DIM);
-	i64 pw = i64(Math.clamp(Math.ceil(scaledW), 1.0, UI_MAX_SURFACE_DIM));
-	i64 ph = i64(Math.clamp(Math.ceil(scaledH), 1.0, UI_MAX_SURFACE_DIM));
-
 	NSView_setWantsLayer(rootView, true);
 	NSView_layoutSubtreeIfNeeded(rootView);
 	NSView_displayIfNeeded(rootView);
@@ -52,125 +31,20 @@ void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, Th
 		throw PlatformError("NSView.layer", -1);
 	}
 
-	NSImageRep? made = NSBitmapImageRep_alloc();
-	if (made == null) {
-		throw PlatformError("NSBitmapImageRep.alloc", -1);
+	i64 width = i64(Math.clamp(Math.ceil(scaledW), 1.0, UI_MAX_SURFACE_DIM));
+	i64 height = i64(Math.clamp(Math.ceil(scaledH), 1.0, UI_MAX_SURFACE_DIM));
+	into.resize(width, height, scale);
+	// The context writes here until it's flushed, so the memory is kept for as long.
+	MemoryRange<u8> pixels = into.surface.bytes;
+	CGContext? context = CGBitmapContextCreate(pixels, width, height, RGBA_BITS_PER_COMPONENT, into.surface.strideBytes, CGColorSpaceCreateDeviceRGB(), CG_ALPHA_PREMULTIPLIED_LAST);
+	if (context == null) {
+		throw PlatformError("CGBitmapContextCreate", -1);
 	}
-	NSImageRep? rep = NSBitmapImageRep_initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(made, null, pw, ph, CAPTURE_BITS_PER_SAMPLE, CAPTURE_SAMPLES_PER_PIXEL, true, false, makeAppKitString("NSDeviceRGBColorSpace"), CAPTURE_BITMAP_FORMAT_DEFAULT, pw * CAPTURE_BPP, CAPTURE_BITS_PER_PIXEL);
-	if (rep == null) {
-		throw PlatformError("NSBitmapImageRep.initWithBitmapDataPlanes:", -1);
-	}
-
-	NSGraphicsContext? gctx = NSGraphicsContext_graphicsContextWithBitmapImageRep(rep);
-	if (gctx == null) {
-		throw PlatformError("NSGraphicsContext.graphicsContextWithBitmapImageRep:", -1);
-	}
-	CGContext? cgCtx = NSGraphicsContext_CGContext(gctx);
-	if (cgCtx == null) {
-		throw PlatformError("NSGraphicsContext.CGContext", -1);
-	}
-	CGContextSaveGState(cgCtx);
-	CGContextTranslateCTM(cgCtx, 0.0, f64(ph));
-	CGContextScaleCTM(cgCtx, scale, -scale);
-	CALayer_renderInContext(rootLayer, cgCtx);
-	CGContextRestoreGState(cgCtx);
-	NSGraphicsContext_flushGraphics(gctx);
-
-	CGImage? snap = NSBitmapImageRep_CGImage(rep);
-	if (snap == null) {
-		throw PlatformError("NSBitmapImageRep.CGImage", -1);
-	}
-	i64 imgW = Math.clamp(i64(CGImageGetWidth(snap)), 1, maxDim);
-	i64 imgH = Math.clamp(i64(CGImageGetHeight(snap)), 1, maxDim);
-	i64 bpr = i64(CGImageGetBytesPerRow(snap));
-	u32 bmpInfo = CGImageGetBitmapInfo(snap);
-	u32 alphaInfo = bmpInfo & CG_ALPHA_INFO_MASK;
-	bool isLittle32 = (bmpInfo & CG_BYTE_ORDER_MASK) == CG_BYTE_ORDER_32_LITTLE;
-	bool alphaFirst = alphaInfo == CG_ALPHA_PREMUL_FIRST || alphaInfo == CG_ALPHA_FIRST || alphaInfo == CG_ALPHA_NONE_SKIP_FIRST;
-	bool isPremul = alphaInfo == CG_ALPHA_PREMUL_LAST || alphaInfo == CG_ALPHA_PREMUL_FIRST;
-	bool hasAlpha = alphaInfo == CG_ALPHA_PREMUL_LAST || alphaInfo == CG_ALPHA_PREMUL_FIRST || alphaInfo == CG_ALPHA_LAST || alphaInfo == CG_ALPHA_FIRST || alphaInfo == CG_ALPHA_ONLY;
-	bool isAlphaOnly = alphaInfo == CG_ALPHA_ONLY;
-	CGDataProvider? prov = CGImageGetDataProvider(snap);
-	if (prov == null) {
-		throw PlatformError("CGImageGetDataProvider", -1);
-	}
-	NSData? rawData = CGDataProviderCopyData(prov);
-	if (rawData == null) {
-		throw PlatformError("CGDataProviderCopyData", -1);
-	}
-	u64 rawLen = NSData_length(rawData);
-	if (bpr < imgW * CAPTURE_BPP || u64(bpr) > (rawLen / u64(imgH))) {
-		throw PlatformError("NSData.length", -1);
-	}
-	i64 needLen = bpr * imgH;
-	MemoryRange<u8> rawBuf = MemoryRange.allocate<u8>(needLen);
-	NSData_getBytes_length(rawData, rawBuf);
-
-	Color canvasBg = themeColor(theme, Ink.Canvas);
-	i64 bgR = i64(canvasBg.r);
-	i64 bgG = i64(canvasBg.g);
-	i64 bgB = i64(canvasBg.b);
-	into.resize(imgW, imgH, scale);
-	MemoryRange<u8> dst = into.surface.bytes;
-	i64 dstStride = into.surface.strideBytes;
-	for (i64 y = 0; y < imgH; y += 1) {
-		i64 srcRow = y * bpr;
-		i64 dstRow = y * dstStride;
-		for (i64 x = 0; x < imgW; x += 1) {
-			i64 si = srcRow + x * CAPTURE_BPP;
-			i64 di = dstRow + x * CAPTURE_BPP;
-			u8 c0 = rawBuf[si];
-			u8 c1 = rawBuf[si + 1];
-			u8 c2 = rawBuf[si + 2];
-			u8 c3 = rawBuf[si + 3];
-			i64 r = 0;
-			i64 g = 0;
-			i64 b = 0;
-			i64 a = CHANNEL_MAX;
-			if (isAlphaOnly) {
-				a = i64(c0);
-			} else if (isLittle32) {
-				if (alphaFirst) {
-					b = i64(c0);
-					g = i64(c1);
-					r = i64(c2);
-					a = hasAlpha ? i64(c3) : CHANNEL_MAX;
-				} else {
-					a = hasAlpha ? i64(c0) : CHANNEL_MAX;
-					b = i64(c1);
-					g = i64(c2);
-					r = i64(c3);
-				}
-			} else if (alphaFirst) {
-				a = hasAlpha ? i64(c0) : CHANNEL_MAX;
-				r = i64(c1);
-				g = i64(c2);
-				b = i64(c3);
-			} else {
-				r = i64(c0);
-				g = i64(c1);
-				b = i64(c2);
-				a = hasAlpha ? i64(c3) : CHANNEL_MAX;
-			}
-			if (alphaInfo == CG_ALPHA_NONE || alphaInfo == CG_ALPHA_NONE_SKIP_LAST || alphaInfo == CG_ALPHA_NONE_SKIP_FIRST) {
-				a = CHANNEL_MAX;
-			}
-			if (a < CHANNEL_MAX) {
-				i64 inv = CHANNEL_MAX - a;
-				if (isPremul) {
-					r = Math.clamp(r + (bgR * inv + CHANNEL_HALF) / CHANNEL_MAX, 0, CHANNEL_MAX);
-					g = Math.clamp(g + (bgG * inv + CHANNEL_HALF) / CHANNEL_MAX, 0, CHANNEL_MAX);
-					b = Math.clamp(b + (bgB * inv + CHANNEL_HALF) / CHANNEL_MAX, 0, CHANNEL_MAX);
-				} else {
-					r = Math.clamp((r * a + bgR * inv + CHANNEL_HALF) / CHANNEL_MAX, 0, CHANNEL_MAX);
-					g = Math.clamp((g * a + bgG * inv + CHANNEL_HALF) / CHANNEL_MAX, 0, CHANNEL_MAX);
-					b = Math.clamp((b * a + bgB * inv + CHANNEL_HALF) / CHANNEL_MAX, 0, CHANNEL_MAX);
-				}
-			}
-			dst[di] = u8(r);
-			dst[di + 1] = u8(g);
-			dst[di + 2] = u8(b);
-			dst[di + 3] = u8(CHANNEL_MAX);
-		}
-	}
+	CGContextSetFillColorWithColor(context, cgColorOf(themeColor(theme, Ink.Canvas)));
+	CGContextFillRect(context, CgRect(CgPoint(0.0, 0.0), CgSize(f64(width), f64(height))));
+	// A layer's y goes down, and a bitmap's goes up.
+	CGContextTranslateCTM(context, 0.0, f64(height));
+	CGContextScaleCTM(context, scale, -scale);
+	CALayer_renderInContext(rootLayer, context);
+	CGContextFlush(context);
 }
