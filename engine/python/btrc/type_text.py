@@ -93,12 +93,9 @@ class Spelling:
 
     def spell_forbids(self, forbids: frozenset[str]) -> str:
         """Greedily spells effect-forbid qualifiers using the language's declared @forbids labels."""
-        if not forbids:
-            return ""
-        rem, labels = set(forbids), []
+        left, labels = set(forbids), []
         for tags, label in self.forbid_labels:
-            if tags and tags <= rem:
+            if tags and tags <= left:
                 labels.append(label)
-                rem -= tags
-        labels += [f"@{tag}" for tag in sorted(rem)]
-        return " ".join(labels) + " "
+                left -= tags
+        return "".join(f"{each} " for each in (*labels, *(f"@{tag}" for tag in sorted(left))))

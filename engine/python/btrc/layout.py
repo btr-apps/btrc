@@ -2,6 +2,7 @@
 lvalue root tracking, and constant-initializer emission helpers.
 """
 
+from . import releases
 from .inference import Core
 from .loader import ACCESS, TYPE, VALUE, Language
 from .parser import LEAF, MANY, NODE
@@ -157,8 +158,7 @@ def size_of(types, name: str, inside: tuple[str, ...] = ()) -> int:
     count = generic.layout[0] if generic is not None and generic.layout else 1
     times, parts = str(type.arguments.get(count, count)), value_parts(type) or type.arguments.values()
     return type.layout[0] if type.layout else (int(times) if times.isdecimal() else 0) * sum(
-        size_of(types, one, (*inside, name)) for each in parts
-        for one in (each if isinstance(each, tuple) else (each,)) if not one.isdecimal())
+        size_of(types, each, (*inside, name)) for each in releases.flat(parts) if not each.isdecimal())
 
 
 def check_size(checker, word: Word, name: str, stored: bool) -> None:

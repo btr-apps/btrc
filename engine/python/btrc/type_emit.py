@@ -56,11 +56,9 @@ class TypeWriter:
     def value_dep(self, name: str) -> str | None:
         """Symbol of a non-heap type whose layout/helpers must precede anything containing it by value."""
         found = self.types.get(name)
-        if found is None or found.heap or found.native:
+        if found is None or found.heap or found.native or found.instance_of is None and found.shape is None:
             return None
-        if found.instance_of is not None:
-            return self.target.identifier(found.name)
-        return self.symbol(found) if found.shape is not None else None
+        return self.symbol(found) if found.instance_of is None else self.target.identifier(found.name)
 
     def type_deps(self, type: Type) -> list[str]:
         """Symbols whose layouts/helpers must precede `type`'s own layout/helpers."""
@@ -88,8 +86,7 @@ class TypeWriter:
                 deps.append(dep)
             return self.type(flat, slot.named)
         if slot.name in ("stride", "align"):
-            sz, al = layout.type_layout(self.types, type.name)
-            return str(sz if slot.name == "stride" else al)
+            return str(layout.type_layout(self.types, type.name)[slot.name == "align"])
         return {"value": value, "n": number}.get(slot.name, symbol)
 
     def type_helper(self, name: str | None, type_name: str, number: str = "") -> str:
