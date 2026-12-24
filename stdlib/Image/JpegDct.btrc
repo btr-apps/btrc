@@ -78,8 +78,8 @@ class JpegHuffEncTable {
 }
 
 /// Precomputed orthonormal 8x8 DCT basis matrix (`C[u * 8 + x]`).
-class JpegDctKernel {
-	MemoryRange<f64> basis = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
+struct JpegDctKernel {
+	const MemoryRange<f64> basis = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
 
 	JpegDctKernel() {
 		for (i64 u = 0; u < JPEG_BLOCK_DIM; u += 1) {
