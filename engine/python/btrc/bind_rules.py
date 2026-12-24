@@ -286,22 +286,21 @@ def out_ownership(ref: RawTypeRef, h: HandleSpec) -> str:
     return "borrowed" if lent else ""
 
 
+def _is_number_array(ref: RawTypeRef, conv: Convention, raw_void: str) -> bool:
+    known = conv.type_maps.get(ref.base, {"to": raw_void})
+    return (not ref.c_tag and not ref.sal_count and ref.pointers == 0 and (ref.array_len or 0) > 0
+            and not known.get("valueRecord") and known["to"] != raw_void)
+
+
 def is_valid_out_array(ref: RawTypeRef, po: str, conv: Convention, raw_void: str) -> bool:
     """True when a fixed-size C array parameter qualifies as a safe non-const scalar `out_array`."""
-    return (not ref.c_tag and not ref.sal_count and ref.pointers == 0 and (ref.array_len or 0) > 0 and not ref.is_const
-            and po in ("", "out_array") and ref.base in conv.type_maps
-            and not conv.type_maps[ref.base].get("valueRecord")
-            and conv.type_maps[ref.base]["to"] != raw_void and (
-                po == "out_array" or any(r.get("elem") == ref.base and int(r.get("count", "0")) == ref.array_len
-                                         for r in conv.rules_of("out_array"))))
+    return _is_number_array(ref, conv, raw_void) and not ref.is_const and (po == "out_array" or not po and any(
+        r.get("elem") == ref.base and int(r.get("count", "0")) == ref.array_len for r in conv.rules_of("out_array")))
 
 
 def is_valid_in_array(ref: RawTypeRef, po: str, conv: Convention, raw_void: str) -> bool:
     """True when a fixed-size C array parameter qualifies as a safe `in_array` override."""
-    return (po == "in_array" and not ref.c_tag and not ref.sal_count and ref.pointers == 0
-            and (ref.array_len or 0) > 0 and ref.base in conv.type_maps
-            and not conv.type_maps[ref.base].get("valueRecord")
-            and conv.type_maps[ref.base]["to"] != raw_void)
+    return po == "in_array" and _is_number_array(ref, conv, raw_void)
 
 
 def check_status_compat(chk: str, fn_kind: str, ret_role: str, raw_res: str, raw_ptr: str,
