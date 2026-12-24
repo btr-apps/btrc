@@ -257,7 +257,7 @@ public class Vector<T> implements IIterable<T> {
 	@exclusive public Vector<T> slice(i64 start, i64 end) {
 		Vector<T> out = Vector<T>();
 		if (start < 0 || end < start || end > self.storage.count) {
-			throw IndexError(start < 0 ? start : end, self.storage.count);
+			return throwOutsideRange<Vector<T>>(start, end - start, self.storage.count);
 		}
 		out.reserve(end - start);
 		for (i64 i = start; i < end; i += 1) {

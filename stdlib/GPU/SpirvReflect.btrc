@@ -606,22 +606,22 @@ SpirvInterface reflectSpirv(MemoryRange<u8> code, string entryPoint) {
 		bool readOnly = ids.readOnly[v] != 0 || ids.readOnly[pointee] != 0;
 		bool isBlock = ids.op[pointee] == SPV_OP_TYPE_STRUCT;
 		if (isBlock && (storage == SPV_STORAGE_BUFFER || (storage == SPV_UNIFORM && ids.bufferBlock[pointee] != 0))) {
-			out.bindings.push(ShaderBindingInfo(ids.binding[v], ShaderBindingKind.StorageBuffer, "", readOnly, ids.bytes[pointee]));
+			out.bindings.push(ShaderBindingInfo(ids.binding[v], ShaderBindingKind.StorageBuffer, readOnly = readOnly, byteSize = ids.bytes[pointee]));
 		} else if (isBlock && storage == SPV_UNIFORM) {
-			out.bindings.push(ShaderBindingInfo(ids.binding[v], ShaderBindingKind.UniformBuffer, "", true, ids.bytes[pointee]));
+			out.bindings.push(ShaderBindingInfo(ids.binding[v], ShaderBindingKind.UniformBuffer, readOnly = true, byteSize = ids.bytes[pointee]));
 		} else if (storage == SPV_UNIFORM_CONSTANT && ids.op[pointee] == SPV_OP_TYPE_SAMPLER) {
-			out.bindings.push(ShaderBindingInfo(ids.binding[v], ShaderBindingKind.Sampler, "", true));
+			out.bindings.push(ShaderBindingInfo(ids.binding[v], ShaderBindingKind.Sampler, readOnly = true));
 		} else if (storage == SPV_UNIFORM_CONSTANT && ids.op[pointee] == SPV_OP_TYPE_IMAGE) {
 			// `Sampled` is 1 for a sampled image and 2 for a storage image.
 			bool sampled = ids.detail[pointee] == 1;
-			out.bindings.push(ShaderBindingInfo(ids.binding[v], sampled ? ShaderBindingKind.SampledTexture : ShaderBindingKind.StorageTexture, "", sampled || readOnly, 0, ids.shape(code, pointee, entryPoint)));
+			out.bindings.push(ShaderBindingInfo(ids.binding[v], sampled ? ShaderBindingKind.SampledTexture : ShaderBindingKind.StorageTexture, readOnly = sampled || readOnly, texture = ids.shape(code, pointee, entryPoint)));
 		} else {
 			throw InvalidArgumentError(f"SPIR-V entry point '{entryPoint}' uses an unsupported resource at binding {ids.binding[v]}: combined image samplers and descriptor arrays are not bound");
 		}
 	}
 	if (pushed >= 0) {
 		out.pushSlot = out.freeSlot();
-		out.bindings.push(ShaderBindingInfo(out.pushSlot, ShaderBindingKind.StorageBuffer, "", true, ids.bytes[pushed]));
+		out.bindings.push(ShaderBindingInfo(out.pushSlot, ShaderBindingKind.StorageBuffer, readOnly = true, byteSize = ids.bytes[pushed]));
 	}
 	return out;
 }

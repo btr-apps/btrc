@@ -565,35 +565,44 @@ void main() {{
                         self.assertEqual(r.diagnostics, [], r.diagnostics)
 
     def test_job_queue_drop_blocking_queue_dual_path_and_power_state(self):
-        """Regression: a JobQueue in a field ends with its owner and leaves nothing,
-        BlockingQueue Mutex+CondVar works under backpressure, dual-separator Path handles Windows/UNC,
+        """Regression: a JobQueue in a field ends with its owner, and nothing keeps that,
+        BlockingQueue Mutex+CondVar works under backpressure and with a time limit, dual-separator Path handles Windows/UNC,
         and live macOS PowerState.current() returns valid structured telemetry."""
         lines = self._run(
             ["Library.Core", "Library.System"],
             """import Library.Core.Concurrency.{Atomic, JobQueue, Task};
+import Library.Core.Time.Clock;
 import Library.System.Path;
 import Library.System.Power;
 import Library.System.PowerTypes;
 import Library.System.Sync;
 
 class JobHolder {
-	public JobGroup group = JobGroup(2, 4);
+	public JobGroup group;
 	public JobQueue<i64> jobs;
 
 	public JobHolder(Atomic<i64> ran, BlockingQueue<i64> done) {
-		self.jobs = JobQueue<i64>(self.group, 8, (i64 v, RunningJob job) => {
+		JobGroup group = JobGroup(2, 4);
+		self.group = group;
+		self.jobs = JobQueue<i64>(group, 8, (i64 v, RunningJob job) => {
 			ran.add(1, MemoryOrder.SequentiallyConsistent);
 			done.push(v);
 		});
 	}
 }
 
+class Seen {
+	@weak public JobHolder? holder = null;
+}
+
 void main() {
 	// 1. A JobQueue in a field that nobody closes ends with its owner.
+	Seen seen = Seen();
 	Atomic<i64> ran = Atomic<i64>(0);
 	BlockingQueue<i64> done = BlockingQueue<i64>(4);
 	JobHolder? holder = JobHolder(ran, done);
 	if (holder != null) {
+		seen.holder = holder;
 		for (i64 i = 0; i < 4; i += 1) {
 			holder.jobs.add(i);
 		}
@@ -603,7 +612,7 @@ void main() {
 		done.close();
 	}
 	holder = null;
-	Console.print(ran.get(MemoryOrder.Acquire) == 4);
+	Console.print(ran.get(MemoryOrder.Acquire) == 4 && seen.holder == null);
 
 	// 2. Bounded BlockingQueue built on @send Mutex + CondVar: multi-threaded producer/consumer + backpressure.
 	BlockingQueue<i64> bq = BlockingQueue<i64>(2);
@@ -626,6 +635,19 @@ void main() {
 	}
 	prod.join();
 	Console.print(capOk && p1 == 10 && p2 == 20 && total == 136 && bq.isClosed && bq.length == 0);
+
+	// A wait with a limit ends with the time, with an item, or with the queue.
+	BlockingQueue<i64> slow = BlockingQueue<i64>();
+	i64 asked = Clock.monotonicNanos();
+	bool noneCame = slow.popWithin(20000000) == null && Clock.monotonicNanos() - asked >= 20000000 && slow.popWithin(0) == null;
+	VoidTask later = spawn(() => {
+		Clock.sleepMillis(5);
+		slow.push(3);
+	});
+	i64? three = slow.popWithin(60000000000);
+	later.join();
+	slow.close();
+	Console.print(noneCame && three == 3 && slow.popWithin(60000000000) == null);
 
 	// 3. Windows drives, server shares and both separators, on any system when `PathStyle.Windows` asks for them.
 	bool pathOk = Path.isAbsolute("C:\\\\Users\\\\alice", PathStyle.Windows)
@@ -699,7 +721,7 @@ void main() {
 }
 """, no_rings=True,
         )
-        self.assertEqual(lines, ["true", "true", "true", "true"])
+        self.assertEqual(lines, ["true", "true", "true", "true", "true"])
 
 
 if __name__ == "__main__":

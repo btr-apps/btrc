@@ -2,6 +2,7 @@
 //! command: every record is built once and filled in again for each use.
 
 import Library.Core.Collections.Handle;
+import Library.GPU.Backend;
 import Library.GPU.BindingSets;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Commands;
@@ -23,21 +24,6 @@ import Library.GPU.RawD3d12;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.Resources;
 import Library.GPU.ShaderModule;
-
-/// Commands recorded so far.
-struct D3d12Counts {
-	i64 draws;
-	i64 dispatches;
-	i64 copies;
-	i64 barriers;
-
-	@inline @noThrow D3d12Counts(i64 draws, i64 dispatches, i64 copies, i64 barriers) {
-		self.draws = draws;
-		self.dispatches = dispatches;
-		self.copies = copies;
-		self.barriers = barriers;
-	}
-}
 
 /// A resolve to do when the render pass ends.
 struct D3d12Resolve {
@@ -112,7 +98,7 @@ class D3d12Encoder {
 	Vector<ColorAttachmentDesc> passColors;
 	DepthStencilAttachmentDesc? passDepth = null;
 	Vector<D3d12Resolve> resolves;
-	D3d12Counts counts;
+	GpuCounts counts;
 	MemoryRange<u64> targetHandles;
 	MemoryRange<u64> depthHandle;
 	MemoryRange<f32> color;
@@ -140,10 +126,10 @@ class D3d12Encoder {
 		self.samplers = D3d12ShaderHeap(device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, D3D12_FIRST_SAMPLERS, D3D12_MOST_SAMPLERS);
 		self.key = Vector<u64>(GPU_BINDING_COUNT * SET_KEY_WORDS);
 		self.shaderHeaps = ID3D12DescriptorHeapArray(2);
-		self.variant = D3d12Variant(0.0, 0.0, 0.0, D3D12_STRIP_CUT_NONE);
+		self.variant = D3d12Variant(DepthBias(), D3D12_STRIP_CUT_NONE);
 		self.passColors = Vector<ColorAttachmentDesc>(i64(MAX_COLOR_ATTACHMENTS));
 		self.resolves = Vector<D3d12Resolve>(i64(MAX_COLOR_ATTACHMENTS));
-		self.counts = D3d12Counts(0, 0, 0, 0);
+		self.counts = GpuCounts();
 		self.targetHandles = MemoryRange.allocate<u64>(i64(MAX_COLOR_ATTACHMENTS));
 		self.depthHandle = MemoryRange.allocate<u64>(1);
 		self.color = MemoryRange.allocate<f32>(4);
@@ -176,8 +162,8 @@ class D3d12Encoder {
 	}
 
 	/// Records all of `cmdBuf` for `slot` into `cl` and returns what it recorded.
-	D3d12Counts encode(D3d12SubmitSlot slot, ID3D12GraphicsCommandList cl, GpuCommandBuffer cmdBuf) {
-		self.counts = D3d12Counts(0, 0, 0, 0);
+	GpuCounts encode(D3d12SubmitSlot slot, ID3D12GraphicsCommandList cl, GpuCommandBuffer cmdBuf) {
+		self.counts = GpuCounts();
 		self.pass = 0;
 		self.setHeaps(cl);
 		for (i64 i = 0; i < cmdBuf.length; i += 1) {
@@ -231,7 +217,7 @@ class D3d12Encoder {
 				// The device says that it has one for both faces, so these are equal.
 				D3D12CmdList_omSetStencilRef(cl, frontRef);
 			case GpuCommand.SetDepthBias(bias, slopeScale, clamp):
-				self.setVariant(D3d12Variant(bias, slopeScale, clamp, self.variant.stripCut));
+				self.setVariant(D3d12Variant(DepthBias(bias, slopeScale, clamp), self.variant.stripCut));
 			case GpuCommand.SetVertexBuffer(slotIndex, bufferId, offset):
 				self.setVertexBuffer(slotIndex, bufferId, offset);
 			case GpuCommand.SetIndexBuffer(bufferId, offset, index32):
@@ -398,7 +384,7 @@ class D3d12Encoder {
 			flags |= D3D12_CLEAR_FLAG_STENCIL;
 		}
 		if (flags != 0) {
-			D3D12CmdList_clearDsv(cl, D3d12CpuHandle(i64(self.depthHandle[0])), flags, depth.clearDepth, u8(depth.clearStencil), 0, null);
+			D3D12CmdList_clearDsv(cl, D3d12CpuHandle(i64(self.depthHandle[0])), flags, depth.clearDepth, depth.clearStencil, 0, null);
 		}
 	}
 
@@ -452,7 +438,7 @@ class D3d12Encoder {
 			self.variant = found.own(self.stripCutOf(found));
 			// The strides in the vertex buffer views come from the pipeline.
 			self.vertexDirty = found.vertexSlots;
-			D3D12CmdList_iaSetPrimitiveTopology(cl, d3d12Topology(found.desc.topology));
+			D3D12CmdList_iaSetPrimitiveTopology(cl, d3d12Topology(found.topology));
 			self.setLayout(found.layout);
 		}
 	}

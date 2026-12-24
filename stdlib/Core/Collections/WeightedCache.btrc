@@ -43,7 +43,7 @@ struct CacheLink {
 ///
 /// A key whose `hashCode` or `==` changes while it is in the cache can get lost: it may not be found any more. It does
 /// nothing else, so every search ends, and none finds another key's value.
-public class WeightedCache<K : IEquatable, V> extends KeyTable<K> {
+public class WeightedCache<K : IKey, V> extends KeyTable<K> {
 	Storage<i64> numbers;
 	Storage<V> values;
 	Storage<CacheLink> links;

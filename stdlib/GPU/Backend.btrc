@@ -30,6 +30,19 @@ public struct OpenedBackend {
 	}
 }
 
+/// How many commands of each kind a device has run.
+public struct GpuCounts {
+	public i64 draws = 0;
+	public i64 dispatches = 0;
+	public i64 copies = 0;
+	/// The barriers that the program recorded, without those that a backend adds.
+	public i64 barriers = 0;
+
+	@inline @noThrow @realtime public GpuCounts operator +(GpuCounts more) {
+		return GpuCounts(self.draws + more.draws, self.dispatches + more.dispatches, self.copies + more.copies, self.barriers + more.barriers);
+	}
+}
+
 /// What `GpuWindow.address` is: the address of a `CAMetalLayer`, an `HWND`, the address of a `wl_surface`, the number of an
 /// X11 window, or the address of an `ANativeWindow`.
 public enum GpuWindowKind : u8 { MetalLayer = 0, Win32 = 1, Wayland = 2, Xlib = 3, Android = 4 }
@@ -80,17 +93,8 @@ public interface IGpuBackend {
 	/// Whether this backend has been closed.
 	@realtime bool isClosed { get; }
 
-	/// Total draw commands executed by this backend.
-	@realtime i64 executedDraws { get; }
-
-	/// Total compute dispatch commands executed by this backend.
-	@realtime i64 executedDispatches { get; }
-
-	/// Total copy commands executed by this backend.
-	@realtime i64 executedCopies { get; }
-
-	/// Total resource barrier commands validated by this backend.
-	@realtime i64 executedBarriers { get; }
+	/// The commands that it has run since it was opened.
+	@realtime GpuCounts executed { get; }
 
 	/// What the device can do. `GpuDevice` may promise a program less, but never more.
 	GpuLimits limits { get; }

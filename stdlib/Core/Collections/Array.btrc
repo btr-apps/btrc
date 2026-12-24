@@ -148,7 +148,7 @@ public class Array<T> implements IIterable<T> {
 	/// Returns a new array containing elements in `[start, end)`.
 	@exclusive public Array<T> slice(i64 start, i64 end) {
 		if (start < 0 || end < start || end > self.storage.count) {
-			throw IndexError(start < 0 ? start : end, self.storage.count);
+			return throwOutsideRange<Array<T>>(start, end - start, self.storage.count);
 		}
 		i64 n = end - start;
 		Array<T> out = Array<T>(0);

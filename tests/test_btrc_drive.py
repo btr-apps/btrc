@@ -527,7 +527,7 @@ void main() {
 
         # Static @closes E0141 leak & double-close verification on UiDriver
         for body in (
-            'UiDriver d = UiDriver.bind("/tmp/b_lk.sock", s); Console.print(d.isBackground);',
+            'UiDriver d = UiDriver.bind("/tmp/b_lk.sock", s); Console.print(d.isClosed);',
             'UiDriver d = UiDriver.bind("/tmp/b_db.sock", s); d.close(); d.close();',
         ):
             self._expect_diag("E0141", f'import Library.Testing.UI.UiDriver;\nimport Library.UI.Tree.Session;\nvoid main() {{ UiSession s = UiSession.headless(64, 64, 120.0); try {{ {body} }} finally {{ s.close(); }} }}\n')
@@ -745,7 +745,7 @@ void main() {
             self.assertEqual(r.returncode, 2, f"expected rc=2 for {bad_args}: {r.stdout}")
 
         # 2. Build a real new Library.UI app hosting UiDriver over Library.Net.UnixSocket
-        app_pkg = self._pkg("""import Library.Commands.{Command, CommandParameter, Commands};
+        app_pkg = self._pkg("""import Library.Commands.{Command, Commands, Parameter};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Image.Color;
@@ -822,7 +822,7 @@ i32 main(Vector<string> args) {
 			bool prev = st.accentOn;
 			bool next = args.flag("active", !prev);
 			applyAccent(next);
-			ses.commands.record(() => { applyAccent(prev); }, () => { applyAccent(next); });
+			args.commands.record(() => { applyAccent(prev); }, () => { applyAccent(next); });
 			return JSONValue.Object({"active": JSONValue.Bool(next), "clicks": JSONValue.Int(st.clicks)});
 		});
 
@@ -1024,7 +1024,7 @@ i32 main(Vector<string> args) {
             self.assertTrue(run_json["passed"] and run_json["steps"] == 2)
 
         self.assertFalse((BTRC_DRIVE_PKG / "build").exists(), "tools/btrc-drive left build/ behind")
-        self.assertFalse((ROOT / "stdlib" / "TestingUI" / "build").exists(), "stdlib/TestingUI left build/ behind")
+        self.assertFalse((ROOT / "stdlib" / "Testing" / "UI" / "build").exists(), "stdlib/Testing/UI left build/ behind")
 
 
 if __name__ == "__main__":

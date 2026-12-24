@@ -1,0 +1,86 @@
+//! StdioStream: standard input and output as bytes.
+
+import Library.Core.Bytes.ByteStream;
+import Library.Core.Concurrency.{Atomic, Mutex};
+import Library.System.TerminalBackend;
+
+/// Standard input and output as one stream of bytes, for a program that talks to another one through them. `Stdio.stream()` makes
+/// one. It reads and writes the bytes as they are, and what `Console` has printed before comes out first.
+///
+/// One thread can read while others write. What a thread writes with `writeAll` or `writeText` isn't mixed with what others
+/// write to the same stream.
+///
+/// ```btrc
+/// import Library.System.{StdioStream, Terminal};
+///
+/// /// Gives back what comes, until the end.
+/// void echo(StdioStream stream) {
+/// 	MemoryRange<u8> buffer = MemoryRange.allocate<u8>(65536);
+/// 	i64 got = stream.read(buffer);
+/// 	while (got > 0) {
+/// 		stream.writeAll(buffer.slice(0, got));
+/// 		got = stream.read(buffer);
+/// 	}
+/// }
+///
+/// void main() {
+/// 	StdioStream stream = Stdio.stream();
+/// 	try {
+/// 		echo(stream);
+/// 	} finally {
+/// 		stream.close();
+/// 	}
+/// }
+/// ```
+///
+/// `Stdio.readStdin` can keep the first bytes of a character for its next call, so use one of the two for a program's input. A
+/// console on Windows has characters and no bytes: it needs room for 4 bytes to read, and each character whole to write.
+public class StdioStream implements IByteStream {
+	private const Atomic<bool> closed = Atomic<bool>(false);
+	/// Is locked while a thread writes.
+	private const Mutex<bool> writing = Mutex<bool>(false);
+
+	StdioStream() {}
+
+	@send private void check() {
+		if (self.closed.get()) {
+			throw StateError("this stream of the standard input and output is closed");
+		}
+	}
+
+	/// Reads up to `buffer.length` bytes of standard input, and waits until there is one. Returns how many, or 0 at the end.
+	@send public i64 read(MemoryRange<u8> buffer) {
+		self.check();
+		return buffer.length == 0 ? 0 : platformStdioRead(buffer);
+	}
+
+	/// Writes a part of `data` to standard output, and returns how many bytes.
+	@send public i64 write(MemoryRange<u8> data) {
+		MutexGuard<bool> guard = self.writing.lock();
+		self.check();
+		return data.length == 0 ? 0 : platformStdioWrite(data);
+	}
+
+	/// Writes every byte of `data` to standard output.
+	@send public void writeAll(MemoryRange<u8> data) {
+		MutexGuard<bool> guard = self.writing.lock();
+		self.check();
+		i64 done = 0;
+		while (done < data.length) {
+			done += platformStdioWrite(done == 0 ? data : data.sliceFrom(done));
+		}
+	}
+
+	/// Writes `text` as UTF-8.
+	@send public void writeText(string text) {
+		self.writeAll(text.toBytes());
+	}
+
+	/// Whether `close` has been called.
+	@inline @realtime @send public bool isClosed { get => self.closed.get(); }
+
+	/// Ends the use of this stream. Standard input and output stay open, so `Console` still prints.
+	@closes @noThrow @send public void close() {
+		self.closed.set(true);
+	}
+}

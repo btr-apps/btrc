@@ -41,12 +41,14 @@ class IccTable {
 		self.isLab = isLab;
 		self.scale = isLab ? 1.0 : f32(ICC_MOST_XYZ);
 		self.black = f32(black);
-		if (tag.length < 32 || i64(tag[8]) != inputs || tag[9] != 3) {
+		// All three kinds of table have these fields in the same places.
+		IccPartsHeader header = tag.length < Bytes.sizeOf<IccPartsHeader>() ? IccPartsHeader() : tag.read<IccPartsHeader>();
+		if (i64(header.inputs) != inputs || header.outputs != 3) {
 			throw FormatError(f"its table isn't one from {inputs} to 3 values");
 		}
-		u32 type = Bytes.readU32BE(tag, 0);
+		u32 type = header.type;
 		if (type == ICC_TYPE_CURVES_AND_TABLE) {
-			self.readCurvesAndTable(tag, limit);
+			self.readParts(tag, header, limit);
 		} else if ((type == ICC_TYPE_TABLE8 && tag.length >= 48) || (type == ICC_TYPE_TABLE16 && tag.length >= 52)) {
 			self.readTable(tag, type == ICC_TYPE_TABLE16, limit);
 		} else {
@@ -56,16 +58,19 @@ class IccTable {
 
 	/// Reads a `mft1` or `mft2` tag, whose curves are tables too. Its matrix is for tables that begin with XYZ.
 	private void readTable(MemoryRange<u8> tag, bool isWide, DecodeLimit? limit) {
-		i64 firstSize = isWide ? i64(Bytes.readU16BE(tag, 48)) : 256;
-		i64 lastSize = isWide ? i64(Bytes.readU16BE(tag, 50)) : 256;
+		i64 at = Bytes.sizeOf<IccTableHeader>();
+		i64 places = i64(tag.read<IccTableHeader>().places);
+		IccCurveSizes sizes = isWide ? tag.read<IccCurveSizes>(at) : IccCurveSizes();
+		i64 firstSize = i64(sizes.first);
+		i64 lastSize = i64(sizes.last);
 		i64 size = isWide ? 2 : 1;
-		i64 at = isWide ? 52 : 48;
+		at += isWide ? Bytes.sizeOf<IccCurveSizes>() : 0;
 		if (firstSize < 2 || lastSize < 2 || at + (firstSize * self.inputs + lastSize * 3) * size > tag.length) {
 			throw FormatError("the curves of its table are cut off");
 		}
 		for (i64 input = 0; input < self.inputs; input += 1) {
 			self.inputCurves.push(IccTable.curveAt(tag, at, firstSize, isWide));
-			self.sizes.push(i64(tag[10]));
+			self.sizes.push(places);
 			at += firstSize * size;
 		}
 		at = self.readGrid(tag, at, isWide, limit);
@@ -111,15 +116,15 @@ class IccTable {
 	}
 
 	/// Reads a `mAB ` tag, whose parts are where it says.
-	private void readCurvesAndTable(MemoryRange<u8> tag, DecodeLimit? limit) {
-		i64 matrixAt = i64(Bytes.readU32BE(tag, 16));
-		i64 middleAt = i64(Bytes.readU32BE(tag, 20));
-		i64 gridAt = i64(Bytes.readU32BE(tag, 24));
-		self.lastCurves = IccTable.curvesAt(tag, i64(Bytes.readU32BE(tag, 12)), 3);
-		self.middleCurves = IccTable.curvesAt(tag, middleAt, 3);
-		self.inputCurves = IccTable.curvesAt(tag, i64(Bytes.readU32BE(tag, 28)), self.inputs);
+	private void readParts(MemoryRange<u8> tag, IccPartsHeader header, DecodeLimit? limit) {
+		i64 matrixAt = i64(header.matrix);
+		i64 gridAt = i64(header.grid);
+		i64 gridSize = Bytes.sizeOf<IccGridHeader>();
+		self.lastCurves = IccTable.curvesAt(tag, i64(header.lastCurves), 3);
+		self.middleCurves = IccTable.curvesAt(tag, i64(header.middleCurves), 3);
+		self.inputCurves = IccTable.curvesAt(tag, i64(header.firstCurves), self.inputs);
 		bool hasGrid = gridAt != 0 || self.inputs != 3;
-		if ((hasGrid && (gridAt < 32 || gridAt + 20 > tag.length)) || (matrixAt != 0 && matrixAt + 48 > tag.length)) {
+		if ((hasGrid && (gridAt < 32 || gridAt + gridSize > tag.length)) || (matrixAt != 0 && matrixAt + Bytes.sizeOf<IccMatrix>() > tag.length)) {
 			throw FormatError("a part of its table is missing or cut off");
 		}
 		while (self.inputCurves.length < self.inputs) {
@@ -127,20 +132,20 @@ class IccTable {
 		}
 		if (matrixAt != 0) {
 			self.hasMatrix = true;
-			self.matrix = f32x3x3(IccTable.column(tag, matrixAt, 12), IccTable.column(tag, matrixAt + 4, 12), IccTable.column(tag, matrixAt + 8, 12));
-			self.offset = IccTable.column(tag, matrixAt + 36, 4);
+			IccMatrix matrix = tag.read<IccMatrix>(matrixAt);
+			f32x3 x = matrix.rows[0].value;
+			f32x3 y = matrix.rows[1].value;
+			f32x3 z = matrix.rows[2].value;
+			self.matrix = f32x3x3(f32x3(x.x, y.x, z.x), f32x3(x.y, y.y, z.y), f32x3(x.z, y.z, z.z));
+			self.offset = matrix.offset.value;
 		}
 		if (hasGrid) {
+			IccGridHeader grid = tag.read<IccGridHeader>(gridAt);
 			for (i64 input = 0; input < self.inputs; input += 1) {
-				self.sizes.push(i64(tag[gridAt + input]));
+				self.sizes.push(i64(grid.places[input]));
 			}
-			self.readGrid(tag, gridAt + 20, tag[gridAt + 16] == 2, limit);
+			self.readGrid(tag, gridAt + gridSize, grid.bytesPerValue == 2, limit);
 		}
-	}
-
-	/// Three numbers of the matrix, `step` bytes apart.
-	private static f32x3 column(MemoryRange<u8> tag, i64 at, i64 step) {
-		return f32x3(f32(Bytes.readI32BE(tag, at)), f32(Bytes.readI32BE(tag, at + step)), f32(Bytes.readI32BE(tag, at + step * 2))) / 65536.0;
 	}
 
 	/// The `count` curves that follow each other at `at`, or none if that is 0.
