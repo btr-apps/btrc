@@ -305,7 +305,7 @@ class Run:
         toml_d, lock_d = yield [("file", toml_path), ("file", lock_path)]
         if toml_d is None:
             return {"modules": [], "digests": {}, "lazy": {}, "link_flags": [], "local_incs": {}, "deps": [],
-                    "absent": [], "excluded": [], "diagnostics": []}
+                    "absent": [], "names": {}, "diagnostics": []}
         return (yield from bind_gen.bindings(self, root, toml_path, lock_path, lock_d))
 
     def bind_entry_rule(self, root: str, mod_key: str, host: str, entry_json: str, lock_expected: str):
@@ -346,13 +346,12 @@ class Run:
         wrong = [f"{where}: the package in {self.display(root)} is '{packages[self.roots.index(root)]['name']}', "
                  f"not '{name}'" for package in packages for name, root, where in package["uses"]
                  if packages[self.roots.index(root)]["name"] not in (None, name)]
-        pkg_excl = [set(binfo.get("excluded", ())) for binfo in bound]
         for index, package in enumerate(packages):
             if package["name"] is None:
                 continue
             for path, name in (*package["modules"], *gens[index]["modules"]):
-                if path in pkg_excl[index]:
-                    continue
+                if not (name := bound[index]["names"].get(path, name)):
+                    continue  # a file for another system
                 if name in names:  # as a package `Library` with a folder Core has, beside a package `Library.Core`
                     wrong.append(f"two modules are named '{name}': {self.display(names[name])} and "
                                  f"{self.display(path)}")
@@ -382,7 +381,7 @@ class Run:
                 inside.setdefault(names[outer], []).append(last)
         # Top-level modules of a @prelude package are imported unasked; subfolders remain opt-in.
         preludes = [[path for path, _ in package["modules"]
-                     if path not in pkg_excl[index] and os.path.dirname(path) == self.roots[index]] * package["prelude"]
+                     if bound[index]["names"].get(path, path) and os.path.dirname(path) == self.roots[index]] * package["prelude"]
                     for index, package in enumerate(packages)]
         return {"modules": modules, "names": names, "owner": owner, "uses": uses, "inside": inside,
                 "implicit": [[path for other in each for path in preludes[other]] for each in uses],

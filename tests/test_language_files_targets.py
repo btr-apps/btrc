@@ -182,6 +182,43 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
                     os.environ["BTRC_CC"] = old_cc
             self.assertTrue(any("E0900" in d for d in res_dir_cc.diagnostics), res_dir_cc.diagnostics)
 
+    def test_each_system_has_its_own_file_for_one_module(self):
+        host = "macos" if sys.platform == "darwin" else "linux"
+        entry = '[[platform.modules]]\nmodule = "Demo.Power"\nos = ["{}"]\nfile = "Power{}.btrc"\n\n'
+        files = {
+            "PowerHere.btrc": "public class Power {\n\tpublic static i64 level() {\n\t\treturn 80;\n\t}\n}\n",
+            "PowerThere.btrc": "not btrc, so it must not be read here\n",
+            "Program.btrc": "import Demo.Power;\n\nvoid main() {\n\tConsole.print(Power.level());\n}\n",
+        }
+
+        def output(td: Path, toml: str, name: str = "Demo", target: str = "") -> tuple[list[str], str]:
+            pkg = self._make_pkg(td, files, name, toml)
+            result = build.build(str(pkg), str(td / "store"), 1, str(SPEC), target=target)
+            return result.diagnostics, (subprocess.run([result.executable], check=True, capture_output=True, text=True).stdout
+                                        if result.executable else "")
+
+        with tempfile.TemporaryDirectory() as raw:
+            td = Path(raw)
+            both = entry.format(host, "Here") + entry.format("windows", "There")
+            self.assertEqual(output(td, both), ([], "80\n"))
+            # Editing the manifest gives the module another file.
+            files["PowerThere.btrc"] = files["PowerHere.btrc"].replace("80", "20")
+            self.assertEqual(output(td, entry.format("windows", "Here") + entry.format(host, "There")), ([], "20\n"))
+            # The file has no second name, and a system without a file has no such module.
+            files["Program.btrc"] = files["Program.btrc"].replace("Demo.Power;", "Demo.PowerHere;")
+            self.assertEqual(output(td, both)[0], ["Program.btrc:1:8: error E0112: there's no module 'Demo.PowerHere'"])
+            files["Program.btrc"] = files["Program.btrc"].replace("Demo.PowerHere;", "Demo.Power;")
+            self.assertEqual(output(td, entry.format("windows", "There") + entry.format("web", "Here"))[0],
+                             ["Program.btrc:1:8: error E0112: there's no module 'Demo.Power'"])
+            twice = output(td, entry.format(host, "Here") + entry.format(host, "There"))[0]
+            self.assertEqual(twice, ["error E0004: two modules are named 'Demo.Power': PowerHere.btrc and PowerThere.btrc"])
+            for wrong, message in (
+                    (entry.format(host, "Here").replace("Demo.Power", "Demo.class"), "invalid platform module name 'Demo.class'"),
+                    (f'[[platform.modules]]\nos = ["{host}"]\nmodule = "Demo.Power"\nmodules = ["PowerHere.btrc"]\n',
+                     "invalid btrc.toml: [[platform.modules]] needs 'os' and 'modules' string lists, "
+                     "or 'os', a 'module' name and its 'file'")):
+                self.assertIn(f"btrc.toml: error E0144: {message}", output(td, wrong)[0])
+
     def test_platform_modules_filtering(self):
         with tempfile.TemporaryDirectory() as raw:
             td = Path(raw)
