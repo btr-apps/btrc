@@ -124,6 +124,37 @@ public string politely(string name) {
         self.assertIn("nothing to test", output)
 
 
+class Expectations(Programs):
+    def test_vectors_are_compared_item_by_item(self):
+        self.assertEqual(self.lines("""import Library.Testing.Expect;
+
+void main() {
+	Vector<i64> takes = [1, 2, 3];
+	Vector<string> names = ["kick", "snare"];
+	Expect.equalItems(takes, [1, 2, 3]);
+	Expect.equalItems(names, ["kick", "snare"]);
+	Console.print(Expect.throws(() => { Expect.equalItems(takes, [1, 5, 3]); }));
+	Console.print(Expect.throws(() => { Expect.equalItems(takes, [1, 2]); }));
+	Console.print(Expect.throws(() => { Expect.equalItems(names, ["kick", "hat"], "drums"); }));
+}
+"""), ["assertion failed [equalItems]: expected equal items, got another item 1",
+       "assertion failed [equalItems]: expected 2 items, got 3 items",
+       "assertion failed [equalItems] (drums): expected equal items, got another item 1"])
+
+    # Today it says "expected equal values, got unequal values". A generic function can't make text of a value that it
+    # only knows to be equatable, and nothing tells a function where it was called. Both need a change to the language.
+    @unittest.expectedFailure
+    def test_equal_shows_both_values_and_where_it_was_called(self):
+        [said] = self.lines("""import Library.Testing.Expect;
+
+void main() {
+	Console.print(Expect.throws(() => { Expect.equal(i64(3), 4); }));
+}
+""")
+        self.assertRegex(said, r"expected 4, got 3")
+        self.assertIn("Program.btrc:4", said)
+
+
 class Measurements(Programs):
     """What nobody measured is never 0, and a check that asks for it fails."""
 
@@ -399,6 +430,45 @@ void main() {
 }
 """, UI), ["white on white: low_contrast", "almost clear black: low_contrast", "black on white: passes", "waiting: passes",
            "opens a dialog: passes", "no name: unnamed_control"])
+
+    def test_the_harness_fails_a_goal_nobody_measured_and_an_app_that_did_nothing(self):
+        self.assertEqual(self.lines(WINDOW + """import Library.Core.Data.JSON;
+import Library.Testing.Goals;
+import Library.Testing.UI.UiDriver;
+import Library.UI.Inspection;
+
+string status(AutoQaReport report) {
+	GoalReport? goals = report.goalReport;
+	return f"{report.passed} {codes(report.violations)} {goals != null ? goals.pendingGoals : 0}";
+}
+
+AutoQaReport check(UiSession session, string metric) {
+	GoalRegistry goals = GoalRegistry()
+		.addMilestone(MilestoneSpec("m1", "First", 1))
+		.addGoal(GoalSpec("goal", "Goal", "perf", metric, GoalComparator.LessOrEqual, 1000.0, "count", "test", "m1", 1));
+	return AutoQaHarness.runHeadlessSuite(session, 320.0, 240.0, 640.0, 400.0, 3, 5, 6, null, null, null, goals);
+}
+
+void main() {
+	UiSession session = UiSession.headless(640, 400, 120.0);
+	try {
+		button(session, window(session, 640.0, 400.0), "play");
+		session.sync();
+		Console.print(status(check(session, "view_rebuilds")));
+		Console.print(status(check(session, "edge_coverage_pct")));
+		Console.print(status(check(session, "watchdog_stalls")));
+		u64 seed = 0;
+		MonkeyRunReport ran = UiMonkey.runSeededMonkey(session, seed, 1, UiTelemetry(120.0));
+		while (ran.dispatchedCount > 0 && seed < 100) {
+			seed += 1;
+			ran = UiMonkey.runSeededMonkey(session, seed, 1, UiTelemetry(120.0));
+		}
+		Console.print(f"{ran.passed} {codes(ran.violations)}");
+	} finally {
+		session.close();
+	}
+}
+""", UI), ["true passes 0", "false goals_failed 1", "false goals_failed 1", "false monkey_did_nothing"])
 
     def test_a_list_follows_the_scroll_and_selects_the_clicked_row(self):
         self.assertEqual(self.lines(WINDOW + """import Library.UI.Geometry;
