@@ -173,7 +173,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
                     "test" not in found)
                 found.update({k: v for k, v in (("virtual", is_virt), ("inline", inlined), ("mutating", mut),
                                                 ("accessor", accessor), ("closes", closes),
-                                                ("result_range", rng)) if v})
+                                                ("result_range", accessor != "set" and rng)) if v})
                 closes, rng = False, None
             if parameter.kind == "TypeName":  # each member says its own access, @inline, @accessor, @weak, @closes
                 if align > 0:

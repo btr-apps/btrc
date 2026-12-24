@@ -7,7 +7,7 @@ import Library.GPU.PipelineState;
 
 /// Computes overflow-safe aligned byte pitch for `width` pixels of `bytesPerPixel` bytes aligned to `align`.
 /// Returns `null` when `bytesPerPixel <= 0`, `align <= 0`, or on `i64` overflow, and `0` when `width <= 0`.
-@inline @realtime public i64? alignedRowPitch(i64 bytesPerPixel, i64 width, i64 align = 256) {
+@inline @realtime i64? alignedRowPitch(i64 bytesPerPixel, i64 width, i64 align = 256) {
 	if (bytesPerPixel <= 0 || align <= 0) {
 		return null;
 	}
@@ -40,7 +40,7 @@ import Library.GPU.PipelineState;
 }
 
 /// Returns `true` when `format` uses hardware sRGB EOTF/OETF transfer curves.
-@inline @realtime public bool isSrgbFormat(GpuFormat format) {
+@inline @realtime bool isSrgbFormat(GpuFormat format) {
 	return format == GpuFormat.RGBA8UnormSrgb || format == GpuFormat.BGRA8UnormSrgb;
 }
 

@@ -435,10 +435,6 @@ class VectorPin<T> implements IStoragePin {
 		self.storage.unpin();
 	}
 
-	@realtime @send public void fence() {
-		self.storage.fence();
-	}
-
 	@realtime @send public u64 backingStartAddress() {
 		return self.storage.backingStartAddress();
 	}

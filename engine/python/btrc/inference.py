@@ -30,7 +30,7 @@ class Core:
     refers to: a variable, a function, or the Word itself. A member that is checked by itself has
     no values where its type is declared, and `use` says which declaration it is."""
     __slots__ = ("feature", "values", "word", "generics", "types", "packs", "type", "pending", "category", "deferred",
-                 "loose", "converted", "widened", "use", "narrowed", "others", "closure", "checked", "raw")
+                 "loose", "converted", "widened", "use", "narrowed", "others", "closure", "checked", "raw", "named")
 
     def __init__(self, feature: Feature, values: list, word: Word):
         self.feature, self.values, self.word = feature, values, word
@@ -51,10 +51,11 @@ class Core:
         self.closure: dict | None = None
         self.checked = False  # whether its index is proven to be in range, or checked: see bounds.py
         self.raw: tuple | None = None  # an argument as it is written, for a @lazy parameter
+        self.named = word  # what names the function that it calls: `word` can be the start of its receiver
 
     def become(self, other: Core) -> None:
         """Replaces this node in place with a lowered node once deferred inference finishes."""
-        self.feature, self.values, self.word = other.feature, other.values, other.word
+        self.feature, self.values, self.word, self.named = other.feature, other.values, other.word, other.named
         self.generics, self.types, self.packs, self.type = other.generics, other.types, other.packs, other.type
         self.pending, self.category = other.pending, other.category
         self.deferred, self.converted, self.others, self.closure, self.checked = (

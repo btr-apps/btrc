@@ -1,6 +1,6 @@
 //! MetalResources: the Metal objects of a device's open resources, and what Metal tells of a pipeline's bindings.
 
-import Library.Core.Collections.Handle;
+import Library.Core.Collections.{Handle, HandleMap};
 import Library.GPU.BindingSets;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
@@ -293,27 +293,27 @@ struct MetalComputePipelineEntry {
 	}
 }
 
-/// The Metal objects of the open resources, by the slot of their IDs.
+/// The Metal objects of the open resources, by their handles.
 class MetalObjects {
-	SlotList<GpuBuffer, MetalBufferEntry> buffers;
-	SlotList<GpuTexture, MetalTextureEntry> textures;
-	SlotList<GpuSampler, MtlObject> samplers;
-	SlotList<GpuRenderPipeline, MetalRenderPipelineEntry> renderPipelines;
-	SlotList<GpuComputePipeline, MetalComputePipelineEntry> computePipelines;
+	HandleMap<GpuBuffer, MetalBufferEntry> buffers;
+	HandleMap<GpuTexture, MetalTextureEntry> textures;
+	HandleMap<GpuSampler, MtlObject> samplers;
+	HandleMap<GpuRenderPipeline, MetalRenderPipelineEntry> renderPipelines;
+	HandleMap<GpuComputePipeline, MetalComputePipelineEntry> computePipelines;
 	// The swapchain that a texture belongs to, if it's one's.
-	SlotList<GpuTexture, MetalSwapchainState> swapchains;
+	HandleMap<GpuTexture, MetalSwapchainState> swapchains;
 
 	MetalObjects() {
-		self.buffers = SlotList<GpuBuffer, MetalBufferEntry>();
-		self.textures = SlotList<GpuTexture, MetalTextureEntry>();
-		self.samplers = SlotList<GpuSampler, MtlObject>();
-		self.renderPipelines = SlotList<GpuRenderPipeline, MetalRenderPipelineEntry>();
-		self.computePipelines = SlotList<GpuComputePipeline, MetalComputePipelineEntry>();
-		self.swapchains = SlotList<GpuTexture, MetalSwapchainState>();
+		self.buffers = HandleMap<GpuBuffer, MetalBufferEntry>();
+		self.textures = HandleMap<GpuTexture, MetalTextureEntry>();
+		self.samplers = HandleMap<GpuSampler, MtlObject>();
+		self.renderPipelines = HandleMap<GpuRenderPipeline, MetalRenderPipelineEntry>();
+		self.computePipelines = HandleMap<GpuComputePipeline, MetalComputePipelineEntry>();
+		self.swapchains = HandleMap<GpuTexture, MetalSwapchainState>();
 	}
 
 	MetalBufferEntry buffer(Handle<GpuBuffer> id) {
-		MetalBufferEntry? entry = self.buffers.at(id);
+		MetalBufferEntry? entry = self.buffers[id];
 		if (entry == null) {
 			throw StateError("the buffer is closed");
 		}
@@ -321,7 +321,7 @@ class MetalObjects {
 	}
 
 	MetalTextureEntry texture(Handle<GpuTexture> id) {
-		MetalTextureEntry? entry = self.textures.at(id);
+		MetalTextureEntry? entry = self.textures[id];
 		if (entry == null) {
 			throw StateError("the texture is closed");
 		}
@@ -329,7 +329,7 @@ class MetalObjects {
 	}
 
 	MtlObject sampler(Handle<GpuSampler> id) {
-		MtlObject? state = self.samplers.at(id);
+		MtlObject? state = self.samplers[id];
 		if (state == null) {
 			throw StateError("the sampler is closed");
 		}
@@ -338,8 +338,8 @@ class MetalObjects {
 
 	/// Closes the swapchains, and lets go of everything. It needs an autorelease pool.
 	@noThrow void close() {
-		for chain in self.swapchains.items {
-			chain?.close();
+		for (i64 slot = 0; slot < self.swapchains.slotCount; slot += 1) {
+			self.swapchains.valueAt(slot)?.close();
 		}
 		self.swapchains.clear();
 		self.buffers.clear();

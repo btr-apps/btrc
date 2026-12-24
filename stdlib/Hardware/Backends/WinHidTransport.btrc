@@ -79,7 +79,7 @@ class HidOperation {
 }
 
 /// Live Windows HID transport implementing `IHidTransport`.
-public class WinHidTransport implements IHidTransport {
+class WinHidTransport implements IHidTransport {
 	WinHandle device;
 	HidOperation reading;
 	HidOperation writing;
@@ -124,7 +124,7 @@ public class WinHidTransport implements IHidTransport {
 		i64 got = self.reading.finish(self.device, "ReadFile");
 		// Windows puts a zero report ID in front of a report without one.
 		i64 skip = got > 0 && self.incoming[0] == 0 ? 1 : 0;
-		return got > skip ? copyBytes(self.incoming, skip, got - skip) : null;
+		return got > skip ? self.incoming.slice(skip, got - skip).clone() : null;
 	}
 
 	/// Pads `report` to `length`, which Windows wants to be the longest report of its kind.
@@ -171,7 +171,7 @@ public class WinHidTransport implements IHidTransport {
 		if (!HidD_GetFeature(self.device, framed)) {
 			throw PlatformError("HidD_GetFeature", i32(GetLastError()));
 		}
-		return copyBytes(framed, 1, framed.length - 1);
+		return framed.sliceFrom(1).clone();
 	}
 
 	/// Cancels the running read and waits for it, because Windows writes into `incoming` until then.
@@ -183,7 +183,7 @@ public class WinHidTransport implements IHidTransport {
 }
 
 /// Native Windows HID enumerator and opener (`IHidProvider`).
-public class WinHidProvider implements IHidProvider {
+class WinHidProvider implements IHidProvider {
 	public WinHidProvider() {}
 
 	@inline @realtime public HardwareBackendKind kind { get => HardwareBackendKind.Win32Native; }
