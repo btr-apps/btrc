@@ -35,7 +35,12 @@ public struct Scene {
 """
 KERNEL = STRUCTS + """public const i32[6] ZIGZAG = [0, 1, 8, 16, 9, 2];
 
+public const Light[2] LIGHTS = [Light(f32x3(1, 2, 3), 4), Light(f32x3(5, 6, 7), 8)];
+public const f32[4] HALVES = [0.5; 4];
+public struct Tables { public static const f32[2][2] TURN = [[0, 1], [1, 0]]; public static const f32 GAIN = 2.0; }
+
 f32 total(f32[4] weights) { f32 made = 0; for each in weights { made += each; } return made; }
+f32 power(Light light) { return light.power; }
 
 @gpu(compute)
 public void step(ReadBuffer<Scene> src, ReadWriteBuffer<Scene> state, WriteBuffer<Cell> out, Scene uniform, f32 dt) {
@@ -45,6 +50,12 @@ public void step(ReadBuffer<Scene> src, ReadWriteBuffer<Scene> state, WriteBuffe
 	s.weights[i & 3] += total(uniform.weights);
 	s.lights[i & 1].power = f32(ZIGZAG[i & 3]);
 	s.rows[1][2] = s.points[2].x;
+	s.weights[2] += total(HALVES) + LIGHTS[i & 1].power + power(LIGHTS[1]) + Tables.TURN[i & 1][1] * Tables.GAIN;
+	for each in ZIGZAG { s.count += u32(each); }
+	f32[4] copy = HALVES;
+	f32[2][3] grid = [[dt; 3]; 2];
+	s.rows = grid;
+	if (copy == HALVES) { copy[0] = 1; s.weights = copy; }
 	if (s.weights == uniform.weights) { s.count += 1; }
 	if (s.lights == uniform.lights && s.points == uniform.points && s.rows == uniform.rows) { s.count += 2; }
 	state[i] = s;
@@ -328,6 +339,9 @@ void main() {
         for line in ("@align(16) @size(16) weights: array<f32, 4>,", "@align(16) @size(64) lights: array<",
                      "@align(16) @size(48) points: array<vec3<f32>, 3>,", "@size(24) rows: array<array<f32, 3>, 2>,"):
             self.assertIn(line, Path(made["wgsl"]).read_text())
+        metal = Path(made["metal"]).read_text()  # a constant is stored once
+        self.assertRegex(metal, r"\nconstant \w+ Kernels_qMain_qZIGZAG = \w+\{ \{ 0, 1, 8, 16, 9, 2 \} \};\n")
+        self.assertRegex(metal, r"\nconstant \w+ Kernels_qMain_qTables_qTURN = ")
         verify_metal_live(made["metal"])
         verify_cuda_syntax(made["cuda"])
         if (naga := find_oracle("/nix/store/*naga*/bin/naga")) and not in_sandbox():

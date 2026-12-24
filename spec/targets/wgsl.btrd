@@ -40,7 +40,7 @@ type Mat4;
 @when(T, vector) @emit("all(a_q[i_q] == b_q[i_q])") helper equalItem<T>;
 @when(T, matrix, struct, array) @emit("{T.eq}(a_q[i_q], b_q[i_q])") helper equalItem<T>;
 @emit("a_q[i_q] == b_q[i_q]") helper equalItem<T>;
-@emit("array<{T}, {N}>", eq = "btrc_qeq_{name}",
+@emit("array<{T}, {N}>", eq = "btrc_qeq_{name}", fill = "btrc_qfill_{name}",
 	helpers = "fn btrc_qeq_{name}(a_qp: array<{T}, {N}>, b_qp: array<{T}, {N}>) -> bool {{\n\tvar a_q = a_qp;\n\tvar b_q = b_qp;\n\tfor (var i_q = 0; i_q < {N}; i_q++) {{\n\t\tif (!({T.equalItem})) {{\n\t\t\treturn false;\n\t\t}}\n\t}}\n\treturn true;\n}}")
 type FixedArray;
 // ReadBuffer/ReadWriteBuffer omitted as standalone types: WGSL forbids passing storage pointers to helper functions.
@@ -56,8 +56,8 @@ type FixedArray;
 
 @emit("", helpers = "{declaration.inlineHelpers}") irreducible inlineDeclaration;
 @emit("", helpers = "{member.inlineHelpers}") irreducible inlineMember;
-@emit("", declarations = "const {name}: {type} = {value};") irreducible constant;
-@emit("", staticDecls = "const {enclosing}_q{name}: {type} = {value};") irreducible staticConstant;
+@emit("", declarations = "const {name}: {type} = {value.init};") irreducible constant;
+@emit("", staticDecls = "const {enclosing}_q{name}: {type} = {value.init};") irreducible staticConstant;
 @emit("{name}_qp: {type}", paramInit = "var {name}: {type} = {name}_qp;") irreducible parameter;
 @emit("{name}_qp: {type}", paramInit = "var {name}: {type} = {name}_qp;",
 	defaults = "fn {owner}_qdefault_q{index}() -> {type} {{\n\treturn {value};\n}}")
@@ -268,5 +268,8 @@ irreducible indexSet;
 @emit("discard") irreducible discardPixel;
 
 @emit("{FixedArray<T,N>}({items:, })") irreducible arrayLiteral;
+@emit("{FixedArray<T,N>.fill}({value})", init = "{FixedArray<T,N>}({value.init:, })",
+	helpers = "fn {FixedArray<T,N>.fill}(value_q: {T}) -> {FixedArray<T,N>} {{\n\tvar made_q: {FixedArray<T,N>};\n\tfor (var i_q = 0; i_q < {length}; i_q++) {{\n\t\tmade_q[i_q] = value_q;\n\t}}\n\treturn made_q;\n}}")
+irreducible arrayFill;
 @emit("{values}[{index}]") irreducible arrayElement;
 @emit("{values}[{index}]") irreducible arrayElementI;
