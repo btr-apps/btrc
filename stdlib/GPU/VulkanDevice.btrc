@@ -68,9 +68,10 @@ class VkOpenDevice {
 	string name;
 	string vendor;
 	bool unified;
+	bool isSoftware;
 	bool canPresent;
 
-	VkOpenDevice(VkInstance instance, VkPhysicalDevice physical, VkDevice device, VkQueue queue, u32 queueFamily, i64 timestampBits, VkPhysicalDeviceMemoryProperties memory, VkDeviceLimits limits, string name, string vendor, bool unified, bool canPresent) {
+	VkOpenDevice(VkInstance instance, VkPhysicalDevice physical, VkDevice device, VkQueue queue, u32 queueFamily, i64 timestampBits, VkPhysicalDeviceMemoryProperties memory, VkDeviceLimits limits, string name, string vendor, bool unified, bool isSoftware, bool canPresent) {
 		self.instance = instance;
 		self.physical = physical;
 		self.device = device;
@@ -82,6 +83,7 @@ class VkOpenDevice {
 		self.name = name;
 		self.vendor = vendor;
 		self.unified = unified;
+		self.isSoftware = isSoftware;
 		self.canPresent = canPresent;
 	}
 }
@@ -299,8 +301,9 @@ VkOpenDevice openVkDevice() {
 			throw StateError("vkGetDeviceQueue returned null");
 		}
 		VkDeviceLimits limits = VkDeviceLimits(chosenProps, chosenProps13, enabled.core.samplerAnisotropy() != 0, enabled.core.depthBiasClamp() != 0);
-		bool unified = chosenProps.deviceType() == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-		return VkOpenDevice(inst, chosen, dev, queue, u32(chosenFamily), chosenTimestampBits, memory, limits, chosenProps.deviceName(), gpuVendorName(chosenProps.vendorID()), unified, canPresent);
+		bool isSoftware = chosenProps.deviceType() == VK_PHYSICAL_DEVICE_TYPE_CPU;
+		bool unified = isSoftware || chosenProps.deviceType() == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+		return VkOpenDevice(inst, chosen, dev, queue, u32(chosenFamily), chosenTimestampBits, memory, limits, chosenProps.deviceName(), gpuVendorName(chosenProps.vendorID()), unified, isSoftware, canPresent);
 	} catch (IError err) {
 		if (dev != null) {
 			vkDestroyDevice(dev, null);

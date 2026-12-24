@@ -23,16 +23,18 @@ class D3d12OpenDevice {
 	string name;
 	string vendor;
 	bool unified;
+	bool isSoftware;
 	i64 maxBufferBytes;
 	f64 nanosPerTick;
 
-	D3d12OpenDevice(ID3D12Device device, ID3D12CommandQueue queue, IDXGIFactory4 factory, string name, string vendor, bool unified, i64 maxBufferBytes, f64 nanosPerTick) {
+	D3d12OpenDevice(ID3D12Device device, ID3D12CommandQueue queue, IDXGIFactory4 factory, string name, string vendor, bool unified, bool isSoftware, i64 maxBufferBytes, f64 nanosPerTick) {
 		self.device = device;
 		self.queue = queue;
 		self.factory = factory;
 		self.name = name;
 		self.vendor = vendor;
 		self.unified = unified;
+		self.isSoftware = isSoftware;
 		self.maxBufferBytes = maxBufferBytes;
 		self.nanosPerTick = nanosPerTick;
 	}
@@ -67,5 +69,5 @@ D3d12OpenDevice openD3d12Device() {
 	i64 total = unified ? adapter.sharedMemory() : adapter.ownMemory();
 	i64 largest = Math.min(Math.max(total / 4, D3D12_MIN_MAX_RESOURCE_BYTES), D3D12_MAX_MAX_RESOURCE_BYTES);
 	f64 ticksPerSecond = f64(D3D12CmdQueue_getTimestampFrequency(queue));
-	return D3d12OpenDevice(dev, queue, factory, UTF8.decodeUTF16UnitsNullTerminated(adapter.description()), gpuVendorName(adapter.vendorId()), unified, largest, 1000000000.0 / ticksPerSecond);
+	return D3d12OpenDevice(dev, queue, factory, UTF8.decodeUTF16UnitsNullTerminated(adapter.description()), gpuVendorName(adapter.vendorId()), unified, (adapter.flags() & DXGI_ADAPTER_FLAG_SOFTWARE) != 0, largest, 1000000000.0 / ticksPerSecond);
 }

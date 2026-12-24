@@ -59,7 +59,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 	/// Opens the system's default Direct3D 12 adapter for `GpuDevice.fromBackend`.
 	public static OpenedBackend open() {
 		D3d12GpuBackend made = D3d12GpuBackend.create();
-		return OpenedBackend(made, made.deviceName, made.vendorName, made.hasUnifiedMemory, made.gpu.limits);
+		return OpenedBackend(made, made.deviceName, made.vendorName, made.hasUnifiedMemory, made.gpu.limits, made.gpu.isSoftware);
 	}
 
 	@inline @realtime public string deviceName { get => self.gpu.name; }

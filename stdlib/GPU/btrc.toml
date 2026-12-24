@@ -794,7 +794,7 @@ fields = [{ name = "Type", type = "u32", c-type = "D3D12_QUERY_HEAP_TYPE" }, { n
 [[native.bindings.records]]
 name = "DxgiAdapterDesc1"
 c-type = "DXGI_ADAPTER_DESC1"
-fields = [{ name = "Description", btrc = "description", kind = "wstr", max-len = 128 }, { name = "VendorId", btrc = "vendorId", type = "u32", read-only = true }, { name = "DedicatedVideoMemory", btrc = "ownMemory", type = "i64", read-only = true }, { name = "SharedSystemMemory", btrc = "sharedMemory", type = "i64", read-only = true }]
+fields = [{ name = "Description", btrc = "description", kind = "wstr", max-len = 128 }, { name = "VendorId", btrc = "vendorId", type = "u32", read-only = true }, { name = "DedicatedVideoMemory", btrc = "ownMemory", type = "i64", read-only = true }, { name = "SharedSystemMemory", btrc = "sharedMemory", type = "i64", read-only = true }, { name = "Flags", btrc = "flags", type = "u32", read-only = true }]
 [[native.bindings.records]]
 name = "DwmTimingInfo"
 c-type = "DWM_TIMING_INFO"
