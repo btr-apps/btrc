@@ -50,6 +50,7 @@ class Checker(Flow):
         self.contracts: list[tuple[Core, int]] = []  # queued @contract wrappers checked right before parent/body
         self.preconditions: list[Core] = []  # checked @contract(precondition) cores for constructor rules
         self.has_exhaustive = self.has_handles = self.has_lambdas = False  # fast-path flags for rules.py
+        self.mutated, self.relied = set(), set()  # variables that closures assign, and ones that it relied on, by token
         self.root_tree: list = []  # declaration root tree for closure narrowing soundness
         self.root_exp: Expansion | None = None
         self.inferred_returns: list | None = None  # active return list while inferring a block lambda's return type

@@ -34,7 +34,7 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
         if checker.table.owner is not None:
             replaces(checker, declaration)
     if checker.has_lambdas:
-        analyze_captures(declaration, checker.types)
+        checker.mutated |= analyze_captures(declaration, checker.types)
     if checker.has_exhaustive:
         check_exhaustive(checker, declaration)
     if checker.has_handles:

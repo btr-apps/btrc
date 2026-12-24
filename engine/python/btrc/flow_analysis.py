@@ -28,80 +28,12 @@ class Flow(Members):
     """The part of the type checker that follows what tests tell. types.py has the rest."""
     narrowed: frozenset = frozenset()  # the variables that are narrowed where the checker is
     unwraps = False  # whether the declaration has read a narrowed variable so far
-    root_tree = None  # whole declaration syntax tree for closure-mutation analysis
-    closure_mutated_tokens: frozenset[int] | None = None
 
     def is_closure_mutated(self, local: Local) -> bool:
-        """Whether `local` is directly assigned inside an inner closure (never safe to narrow)."""
-        if local.immutable or local.token < 0:
-            return False
-        if self.closure_mutated_tokens is None:
-            mutated: set[int] = set()
-            if self.root_tree is not None:
-                self.scan_closure_mutations(self.root_tree, 0, [{}], mutated)
-            self.closure_mutated_tokens = frozenset(mutated)
-        return local.token in self.closure_mutated_tokens
-
-    def assigned_var_name(self, node: list) -> str | None:
-        """Direct variable name targeted by an `@lvalue` parse node, unwrapping single-operand grouping."""
-        while node[0] == NODE:
-            feat = self.language.grammar.patterns[node[1]][0]
-            if feat is self.language.reads and len(node[4]) == 1 and node[4][0][0] == LEAF:
-                return node[4][0][2]
-            if len(feat.parameters) == 1 and feat.parameters[0].takes == "value" and len(node[4]) == 1:
-                node = node[4][0]
-                continue
-            if feat.annotation("lvalue") is not None and any(
-                    p.has("memberOf") and p.takes == "Field" for p in feat.parameters) and node[4]:
-                node = node[4][0]
-                continue
-            return None
-        return None
-
-    def scan_closure_mutations(self, node: list, depth: int, scopes: list[dict], mutated: set[int]) -> None:
-        """Scope-aware scan recording declaration tokens assigned from a deeper closure nesting level."""
-        if node[0] == MANY:
-            for each in node[1]:
-                self.scan_closure_mutations(each, depth, scopes, mutated)
-            return
-        if node[0] != NODE:
-            return
-        feat = self.language.grammar.patterns[node[1]][0]
-        is_lam = (node[1] in self.language.lambda_patterns
-                  or feat.callable in ("expression", "statements"))
-        new_depth = depth + (1 if is_lam else 0)
-        pushed = is_lam or feat.scoped or feat.loops or "Function" in feat.declares
-        if pushed:
-            scopes.append({})
-        pending: list[tuple[str, int]] = []
-        for index, child in zip(feat.order, node[4]):
-            param = feat.parameters[index]
-            if param.has("declares") and param.takes == "Variable" and child[0] == LEAF:
-                pending.append((child[2], child[1]))
-                continue
-            if param.has("binds"):
-                bscope = [{}]
-                self.scan_closure_mutations(child, new_depth, bscope, mutated)
-                pending.extend((n, tok) for n, (_, tok) in bscope[0].items())
-                continue
-            if pending and param.takes == "code":
-                for n, tok in pending:
-                    scopes[-1][n] = (new_depth, tok)
-                pending.clear()
-            if param.has("lvalue") and (name := self.assigned_var_name(child)) is not None:
-                found = next((s[name] for s in reversed(scopes) if name in s), None)
-                if found is not None and new_depth > found[0]:
-                    mutated.add(found[1])
-            inner_scope = param.has("scope") or param.has("body")
-            if inner_scope:
-                scopes.append({})
-            self.scan_closure_mutations(child, new_depth, scopes, mutated)
-            if inner_scope:
-                scopes.pop()
-        for n, tok in pending:
-            scopes[-1][n] = (new_depth, tok)
-        if pushed:
-            scopes.pop()
+        """Whether a closure assigns a variable, so a test of it can stop holding at any call. Only checked code
+        tells what closures assign: jobs.py checks a declaration again if a variable that it relied on is one."""
+        self.relied.add(local.token)
+        return local.token in self.mutated
 
     def facts(self, core, truth: bool) -> frozenset:
         """The variables that are narrowed where an expression is true, or where it is false."""
@@ -482,9 +414,10 @@ def ends(code: Core | list, leaves: str = "") -> bool:
     return all(ends(code.values[parameters.index(name)], leaves) for name in annotation.values)
 
 
-def analyze_captures(declaration: Core, types=None) -> None:
-    """Computes bottom-up captures for every closure and marks mutated captured locals `boxed`."""
-    assigned = layout.mutated_locals(types, declaration, every, variable)
+def analyze_captures(declaration: Core, types=None) -> set[int]:
+    """Computes bottom-up captures for every closure and marks mutated captured locals `boxed`.
+    Returns the tokens of those that a closure assigns."""
+    assigned, inside = layout.mutated_locals(types, declaration, every, variable), set()
 
     def walk(node, declared: set[Local], read: list[Local]) -> None:
         if isinstance(node, list):
@@ -498,6 +431,8 @@ def analyze_captures(declaration: Core, types=None) -> None:
             node.closure["captures"] = [*dict.fromkeys(each for each in inner if each not in own)]
             for each in node.closure["captures"]:
                 each.boxed = each.boxed or each in assigned
+            changed = layout.mutated_locals(types, node, every, variable)
+            inside.update(each.token for each in node.closure["captures"] if each in changed)
             read += node.closure["captures"]
             return
         for parameter, value in zip(node.feature.parameters, node.values):
@@ -509,3 +444,4 @@ def analyze_captures(declaration: Core, types=None) -> None:
                 read.append(value)
 
     walk(declaration, set(), [])
+    return inside
