@@ -3,10 +3,9 @@
 import Library.Core.Data.JSON;
 import Library.Crypto.SHA256;
 import Library.Geometry.Rect;
-import Library.Image.{Color, ColorSpace, Image, PixelFormat, PngCodec, Resize};
+import Library.Image.{Color, Image, PixelFormat, PngCodec, Resize};
 import Library.Testing.Expect;
 import Library.UI.BitmapFont;
-import Library.UI.PixelSurface;
 
 /// The most that a channel of two pixels can differ by.
 public const i32 DIFF_MAX_CHANNEL_TOLERANCE = 255;
@@ -90,11 +89,6 @@ public class ImageDiff {
 		return image.format == PixelFormat.RGBA8 ? image : image.toRGBA8();
 	}
 
-	/// The picture that `frame` shows now. It has memory of its own, so the next frame doesn't change it.
-	public static Image imageOf(RgbaFrame frame) {
-		return Image(frame.width, frame.height, PixelFormat.RGBA8, frame.bytes, ColorSpace.SRGB).toRGBA8();
-	}
-
 	/// The first column and row of the pixels that `region` touches, and those after the last.
 	private static (i64, i64, i64, i64) pixelsOf(Rect region, Image image) {
 		if (region.isEmpty || !(region.x >= 0.0 && region.y >= 0.0 && region.right <= f64(image.width) && region.bottom <= f64(image.height))) {
@@ -142,11 +136,6 @@ public class ImageDiff {
 		return ImageDiffResult(changed, total, most, f64(sum) / f64(total * RGBA_CHANNELS), SHA256.hashHex(first.bytes), SHA256.hashHex(second.bytes), shown);
 	}
 
-	/// Compares two frames as `compare` does.
-	public static ImageDiffResult compareFrames(RgbaFrame before, RgbaFrame after, Rect? region = null, i32 channelTolerance = 0) {
-		return ImageDiff.compare(ImageDiff.imageOf(before), ImageDiff.imageOf(after), region, channelTolerance);
-	}
-
 	/// Fails unless at least `minChangedFraction` of the pixels changed.
 	public static ImageDiffResult assertVisualChange(Image before, Image after, f64 minChangedFraction, Rect? region = null, i32 channelTolerance = 0, string detail = "") {
 		if (!(minChangedFraction > 0.0) || minChangedFraction > 1.0) {
@@ -179,14 +168,6 @@ public class ImageDiff {
 		return out;
 	}
 
-	private static void fillRect(Image image, i64 left, i64 top, i64 width, i64 height, Color color) {
-		for (i64 y = top; y < top + height; y += 1) {
-			for (i64 x = left; x < left + width; x += 1) {
-				image.setColorAt(x, y, color);
-			}
-		}
-	}
-
 	/// Copies `image` onto `sheet` with its corner at `(left, top)`. Both are RGBA8.
 	private static void paste(Image sheet, Image image, i64 left, i64 top) {
 		for (i64 y = 0; y < image.height; y += 1) {
@@ -200,7 +181,7 @@ public class ImageDiff {
 			return;
 		}
 		i64 right = left + (width - BITMAP_FONT_WIDTH) / BITMAP_FONT_ADVANCE * BITMAP_FONT_ADVANCE + BITMAP_FONT_WIDTH;
-		BitmapFont.drawText5x7Bytes(sheet.bytes, sheet.width, sheet.height, left, top, text, FILMSTRIP_TEXT_COLOR.rgba, 1, left, top, right, sheet.height);
+		BitmapFont.drawText5x7(sheet, left, top, text, FILMSTRIP_TEXT_COLOR, 1, left, top, right, sheet.height);
 	}
 
 	/// Puts `frames` on one sheet, `columns` in a row, each `thumbWidth` x `thumbHeight` with its label above it.
@@ -226,10 +207,10 @@ public class ImageDiff {
 			i64 left = FILMSTRIP_GAP + i % perRow * (cellWidth + FILMSTRIP_GAP);
 			i64 top = FILMSTRIP_GAP + i / perRow * (cellHeight + FILMSTRIP_GAP);
 			if (i < labels.length) {
-				ImageDiff.fillRect(sheet, left, top, cellWidth, FILMSTRIP_LABEL_HEIGHT, FILMSTRIP_LABEL_COLOR);
+				sheet.fillRect(left, top, cellWidth, FILMSTRIP_LABEL_HEIGHT, FILMSTRIP_LABEL_COLOR);
 				ImageDiff.write(sheet, labels[i], left + FILMSTRIP_TEXT_INSET, top + FILMSTRIP_TEXT_INSET, cellWidth - FILMSTRIP_TEXT_INSET * 2);
 			}
-			ImageDiff.fillRect(sheet, left, top + labelHeight, cellWidth, thumbHeight + FILMSTRIP_BORDER * 2, FILMSTRIP_BORDER_COLOR);
+			sheet.fillRect(left, top + labelHeight, cellWidth, thumbHeight + FILMSTRIP_BORDER * 2, FILMSTRIP_BORDER_COLOR);
 			Image frame = ImageDiff.rgba8(frames[i]);
 			Image thumb = frame.width == thumbWidth && frame.height == thumbHeight ? frame : frame.resized(thumbWidth, thumbHeight, ResizeFilter.Bilinear);
 			ImageDiff.paste(sheet, thumb, left + FILMSTRIP_BORDER, top + labelHeight + FILMSTRIP_BORDER);

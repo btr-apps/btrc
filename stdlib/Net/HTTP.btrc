@@ -1,6 +1,6 @@
 //! Hardened pure-btrc HTTP/1.1 request/response wire codec (anti-smuggling, CRLF-injection safe, overflow-safe).
 
-import Library.Core.Bytes.{Ascii, ByteWriter};
+import Library.Core.Bytes.{ASCII, ByteWriter};
 import Library.Core.Text.UTF8;
 import Library.Net.HTTPReader;
 import Library.Net.HTTPStatus;
@@ -75,7 +75,7 @@ public HTTPMethod parseHTTPMethod(string token) {
 }
 
 bool isHTTPTokenChar(u8 ch) {
-	if (Ascii.isAlphaNum(ch)) {
+	if (ASCII.isAlphaNum(ch)) {
 		return true;
 	}
 	return ch == '!' || ch == '#' || ch == '$' || ch == '%' || ch == '&' || ch == '\'' || ch == '*' || ch == '+' || ch == '-' || ch == '.' || ch == '^' || ch == '_' || ch == '`' || ch == '|' || ch == '~';
@@ -108,7 +108,7 @@ void validateHTTPVersion(string version) {
 	u8 maj = version.byteAt(5);
 	u8 dot = version.byteAt(6);
 	u8 min = version.byteAt(7);
-	if (!Ascii.isDigit(maj) || dot != '.' || !Ascii.isDigit(min)) {
+	if (!ASCII.isDigit(maj) || dot != '.' || !ASCII.isDigit(min)) {
 		throw FormatError(f"invalid HTTP version '{version}'");
 	}
 }
@@ -116,7 +116,7 @@ void validateHTTPVersion(string version) {
 /// Throws unless `Transfer-Encoding` is exactly `chunked`, the only coding that this program reads and writes.
 void validateChunked(HTTPHeaders headers) {
 	Vector<string> codings = headers.getAll("Transfer-Encoding");
-	if (codings.length != 1 || codings[0].toLowerAscii() != "chunked") {
+	if (codings.length != 1 || codings[0].toLowerASCII() != "chunked") {
 		throw FormatError("unsupported or malformed HTTP Transfer-Encoding");
 	}
 }
@@ -174,19 +174,19 @@ public class HTTPHeaders {
 		validateHeaderName(name);
 		validateHeaderValue(value);
 		self.remove(name);
-		self.items.push(HTTPHeader(name, name.toLowerAscii(), value));
+		self.items.push(HTTPHeader(name, name.toLowerASCII(), value));
 	}
 
 	/// Appends a `(name, value)` header without removing existing values for `name`.
 	public void add(string name, string value) {
 		validateHeaderName(name);
 		validateHeaderValue(value);
-		self.items.push(HTTPHeader(name, name.toLowerAscii(), value));
+		self.items.push(HTTPHeader(name, name.toLowerASCII(), value));
 	}
 
 	/// Returns the first value matching `name` (case-insensitively), or `null` if absent.
 	public string? get(string name) {
-		string key = name.toLowerAscii();
+		string key = name.toLowerASCII();
 		for h in self.items {
 			if (h.lowerName == key) {
 				return h.value;
@@ -197,7 +197,7 @@ public class HTTPHeaders {
 
 	/// Returns all values matching `name` (case-insensitively) in order.
 	public Vector<string> getAll(string name) {
-		string key = name.toLowerAscii();
+		string key = name.toLowerASCII();
 		Vector<string> out = Vector<string>();
 		for h in self.items {
 			if (h.lowerName == key) {
@@ -214,7 +214,7 @@ public class HTTPHeaders {
 
 	/// Removes all entries matching `name` (case-insensitively).
 	public void remove(string name) {
-		string key = name.toLowerAscii();
+		string key = name.toLowerASCII();
 		Vector<HTTPHeader> kept = Vector<HTTPHeader>();
 		for h in self.items {
 			if (h.lowerName != key) {
@@ -298,7 +298,7 @@ public class HTTPCodec {
 		i64 acc = 0;
 		for (i64 i = 0; i < text.length; i += 1) {
 			u8 ch = text.byteAt(i);
-			if (!Ascii.isDigit(ch)) {
+			if (!ASCII.isDigit(ch)) {
 				throw FormatError(f"invalid {fieldName} '{text}'");
 			}
 			i64 d = i64(ch - '0');
@@ -318,7 +318,7 @@ public class HTTPCodec {
 		i64 limit = maxChunk > 0 ? maxChunk : HTTP_MAX_CHUNK_SIZE;
 		i64 acc = 0;
 		for (i64 i = 0; i < text.length; i += 1) {
-			i64 d = i64(Ascii.hexNibble(text.byteAt(i)));
+			i64 d = i64(ASCII.hexNibble(text.byteAt(i)));
 			if (d < 0) {
 				throw FormatError(f"invalid hex chunk size '{text}'");
 			}
@@ -378,7 +378,7 @@ public class HTTPCodec {
 		out.writeString("\r\n");
 		for entry in headers.entries() {
 			var (name, value) = entry;
-			if (chunked && name.toLowerAscii() == "content-length") {
+			if (chunked && name.toLowerASCII() == "content-length") {
 				continue;
 			}
 			out.writeString(f"{name}: {value}\r\n");

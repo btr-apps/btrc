@@ -92,22 +92,6 @@ def fit(checker, core: Core, function: dict | None) -> Core:
     return core
 
 
-def lazy(checker, core: Core, wanted: str, value: Core) -> Core:
-    """What a call gives to a @lazy parameter: the argument if the parameter takes it, or a lambda that it is the body
-    of, which is checked at the argument's place."""
-    trial, deferred, raw = inference.Core(core.feature, core.values, core.word), [], value.raw
-    trial.generics, trial.types, trial.packs, trial.loose = core.generics, dict(core.types), core.packs, None
-    try:
-        if value.closure is None:
-            checker.expect(trial, wanted, value, deferred)
-            checker.compatible(trial, deferred)
-        return value
-    except CheckError:
-        feature = next(each for each in checker.language.features if each.callable == "expression")
-        values = [raw if each.has("body") else ([MANY, []], raw[1]) for each in feature.parameters]
-        return checker.fitted(inference.Core(feature, values, value.word), None)
-
-
 def check_compatible(checker, core: Core, wanted: str, value: Core) -> None:
     """Verifies a deferred closure can match `wanted` without mutating `value` during overload trial."""
     known, target = core.resolve(wanted)
@@ -314,7 +298,7 @@ def resolve_lambda(checker, core: Core, expected_r: str | None, param_types: lis
             raise checker.mismatch(word, exp_t, written_t)
     saved = (checker.loops, checker.breaks, checker.result, checker.declared, checker.in_body, checker.narrowed,
              checker.contracts, checker.preconditions, checker.matched, checker.param_index, checker.current_fn,
-             checker.inferred_returns)
+             checker.inferred_returns, checker.provided)
     checker.loops, checker.breaks, checker.matched = 0, 0, None
     checker.contracts, checker.preconditions, checker.param_index, checker.current_fn = [], [], 0, None
     checker.declared = Word(core.feature.label, core.word.token, core.word.expansion)
@@ -324,6 +308,7 @@ def resolve_lambda(checker, core: Core, expected_r: str | None, param_types: lis
     checker.table.open()
     try:
         param_cores, param_locals = [], []
+        checker.provided = param_locals  # for @context parameters
         for (word, _, raw_node, p_exp), p_type in zip(params, param_types):
             p_feat = checker.language.grammar.patterns[raw_node[1]][0]
             local = checker.table.declare(word, p_type, True)
@@ -362,7 +347,7 @@ def resolve_lambda(checker, core: Core, expected_r: str | None, param_types: lis
         checker.table.close()
         (checker.loops, checker.breaks, checker.result, checker.declared, checker.in_body, checker.narrowed,
          checker.contracts, checker.preconditions, checker.matched, checker.param_index, checker.current_fn,
-         checker.inferred_returns) = saved
+         checker.inferred_returns, checker.provided) = saved
     bl = checker.language.block_lambda
     pack = bl.variadic
     p_names = tuple(f"{pack}${i}" for i in range(len(param_types)))

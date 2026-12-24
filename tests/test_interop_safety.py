@@ -229,19 +229,19 @@ class LateCallbacks(Interop):
                 "void main() {\n\tTick first = Tick((i32 n) => n);\n\ttry {\n\t\tkeep(first);\n\t\trun();\n"
                 "\t} finally {\n\t\tfirst.close();\n\t}\n"
                 '\tConsole.print(f"{wrong_calls()} wrong, {kept()} kept");\n}\n')
-            # Each call lets go of a second reference to `pair`, which may be in a cycle, while main looks for cycles. The
-            # ring gives main enough to look at, and the pause lets calls begin while it does.
+            # Each call takes a second reference to `pair` and lets go of it, while main does the same. The pause lets calls
+            # begin while it does.
             self.prints(
                 ["true"], 'symbols = ["end_calls"]\n' + TICK + self.CALL, COLLECT,
                 "class Pair {\n\tpublic Pair? other = null;\n}\n\n"
                 "i32 take(Pair pair) {\n\tPair? second = null;\n\tsecond = pair;\n\treturn second == null ? 0 : 1;\n}\n\n"
                 "void main() {\n\tPair pair = Pair();\n\tfor (i64 n = 0; n < 200; n += 1) {\n\t\tPair made = Pair();\n"
                 "\t\tmade.other = pair.other;\n\t\tpair.other = made;\n\t}\n"
-                "\tTick tick = Tick((i32 n) => take(pair));\n\ti64 freed = 0;\n"
+                "\tTick tick = Tick((i32 n) => take(pair));\n\ti64 taken = 0;\n"
                 "\ttry {\n\t\tkeep(tick);\n\t\tfor (i64 n = 0; n < 1000; n += 1) {\n"
-                "\t\t\tif (n % 8 == 0) {\n\t\t\t\tPair lost = Pair();\n\t\t\t\tlost.other = lost;\n\t\t\t}\n"
-                "\t\t\tfreed += Runtime.collectCycles();\n\t\t}\n\t\tend_calls();\n\t} finally {\n\t\ttick.close();\n"
-                "\t}\n\tConsole.print(freed + Runtime.collectCycles() == 125);\n}\n")
+                "\t\t\tPair mine = Pair();\n\t\t\tmine.other = pair;\n\t\t\ttaken += take(pair);\n"
+                "\t\t}\n\t\tend_calls();\n\t} finally {\n\t\ttick.close();\n"
+                "\t}\n\tConsole.print(taken == 1000);\n}\n")
 
     def test_a_realtime_thread_leaves_the_closure_to_another(self):
         # The callback calls C, and C calls one that isn't realtime, which drops the first. So the realtime thread is

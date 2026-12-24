@@ -1,6 +1,6 @@
 //! TOMLFormat: TOML v1.0 serialization helpers backing `TOML.stringify`.
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.Core.Bytes.Hex;
 import Library.Core.Data.TOML;
 import Library.Core.Map;
@@ -24,7 +24,7 @@ class TOMLFormat {
 		}
 		for (i64 i = 0; i < key.length; i += 1) {
 			u8 c = key.byteAt(i);
-			if (!Ascii.isAlphaNum(c) && c != '_' && c != '-') {
+			if (!ASCII.isAlphaNum(c) && c != '_' && c != '-') {
 				return false;
 			}
 		}

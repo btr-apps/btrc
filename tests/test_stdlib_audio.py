@@ -82,8 +82,8 @@ void main() { Console.print(loudest(SampleFormat.I24)); }
 import Library.Core.Concurrency.Atomic;
 import Library.Core.MemoryRange;
 import Library.Core.Concurrency.BankSwitch;
-import Library.Core.Concurrency.MpscRing;
-import Library.Core.Concurrency.SpscRing;
+import Library.Core.Concurrency.MPSCRing;
+import Library.Core.Concurrency.SPSCRing;
 import Library.Core.Vector;
 
 class ParamSnap {
@@ -94,13 +94,13 @@ class ParamSnap {
 	@send public void fill(i64 rev) { self.rev = rev; self.mirror = rev * 3; }
 }
 
-void pushRange(MpscRing<i64> q, i64 start, i64 count) {
+void pushRange(MPSCRing<i64> q, i64 start, i64 count) {
 	for (i64 i = 0; i < count; i += 1) { while (!q.tryPush(start + i)) {} }
 }
 
 void main() {
-	// 1. Library.Core.Concurrency.SpscRing multi-threaded FIFO stress test.
-	SpscRing<i64> spsc = SpscRing<i64>(64);
+	// 1. Library.Core.Concurrency.SPSCRing multi-threaded FIFO stress test.
+	SPSCRing<i64> spsc = SPSCRing<i64>(64);
 	Console.print(spsc.capacity == 64 && spsc.isEmpty && spsc.availableRead == 0 && spsc.availableWrite == 64 && !spsc.isFull);
 	i64 spscCount = 8000;
 	var prod = spawn(() => { for (i64 i = 1; i <= spscCount; i += 1) { while (!spsc.tryPush(i)) {} } });
@@ -118,8 +118,8 @@ void main() {
 	prod.join();
 	Console.print(cons.join() && spsc.isEmpty);
 
-	// 2. Library.Core.Concurrency.MpscRing 4-producer stress test.
-	MpscRing<i64> mpsc = MpscRing<i64>(128);
+	// 2. Library.Core.Concurrency.MPSCRing 4-producer stress test.
+	MPSCRing<i64> mpsc = MPSCRing<i64>(128);
 	i64 perProd = 1500;
 	var p1 = spawn(() => { pushRange(mpsc, 1, perProd); });
 	var p2 = spawn(() => { pushRange(mpsc, perProd + 1, perProd); });
@@ -908,10 +908,10 @@ import Library.Audio.Realtime.AudioBlockPool;
 import Library.Audio.AudioTransport;
 import Library.Core.MemoryRange;
 import Library.Core.Concurrency.BankSwitch;
-import Library.Core.Concurrency.MpscRing;
-import Library.Core.Concurrency.SpscRing;
+import Library.Core.Concurrency.MPSCRing;
+import Library.Core.Concurrency.SPSCRing;
 
-@dsp (f32x4, bool) hotDspCallback(BiquadFilter f, SmoothParam s, EffectChain chain, SignalGraph g, AudioBusMixer mixer, SpscRing<i64> spsc, MpscRing<i64> mpsc, AudioBlockPool pool, BankSwitch<i64> sw, AudioTransport tr, MpeZone mpe, MidiEvent pbEv, MidiEvent tempoEv, MemoryRange<f32> l, MemoryRange<f32> r) {
+@dsp (f32x4, bool) hotDspCallback(BiquadFilter f, SmoothParam s, EffectChain chain, SignalGraph g, AudioBusMixer mixer, SPSCRing<i64> spsc, MPSCRing<i64> mpsc, AudioBlockPool pool, BankSwitch<i64> sw, AudioTransport tr, MpeZone mpe, MidiEvent pbEv, MidiEvent tempoEv, MemoryRange<f32> l, MemoryRange<f32> r) {
 	BiquadFilter flt = f;
 	SmoothParam sm = s;
 	AudioTransport clk = tr;
@@ -945,7 +945,7 @@ void main() {
 	AudioBusMixer mixer = AudioBusMixer(48000.0, 4); mixer.createBus("Main");
 	AudioTransport tr = AudioTransport(48000.0, 120.0); tr.play();
 	MemoryRange<f32> l = MemoryRange.allocate<f32>(4); MemoryRange<f32> r = MemoryRange.allocate<f32>(4);
-	var (out, ok) = hotDspCallback(f, s, chain, g, mixer, SpscRing<i64>(8), MpscRing<i64>(8), AudioBlockPool(2, 2, 4), BankSwitch<i64>([1, 2], true), tr, MpeZone(), MidiEvent.pitchBend(0, 2, 1024), MidiEvent.setTempoBpm(0, 120.0), l, r);
+	var (out, ok) = hotDspCallback(f, s, chain, g, mixer, SPSCRing<i64>(8), MPSCRing<i64>(8), AudioBlockPool(2, 2, 4), BankSwitch<i64>([1, 2], true), tr, MpeZone(), MidiEvent.pitchBend(0, 2, 1024), MidiEvent.setTempoBpm(0, 120.0), l, r);
 	Console.print(out.x == 0.5 && ok);
 }
 """)
