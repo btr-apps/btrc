@@ -30,6 +30,27 @@ class KnownBugs(Case):
         self.assertEqual(process.returncode, 1)
         self.assertIn("error E0132: ", process.stderr)
 
+    @unittest.expectedFailure  # the struct as a key prints "true -1": the two are equal, and the map doesn't find the key
+    def test_a_struct_with_its_own_equality_and_no_hash_is_no_key(self):
+        self.refuses_as_key("struct")
+
+    @unittest.expectedFailure  # the class as a key prints "true 7", but every key of the map has the hash 0
+    def test_a_class_with_its_own_equality_and_no_hash_is_no_key(self):
+        self.refuses_as_key("class")
+
+    def refuses_as_key(self, kind: str):
+        workspace = self.program(("Map<Name, i64> ages = Map<Name, i64>();", 'ages[Name("ann", 1)] = 7;',
+                                  'Console.print(f"{Name("ann", 1) == Name("ann", 2)} {ages[Name("ann", 2)] || -1}");'),
+                                 kind + """ Name {
+    public string text;
+    public i64 line; // where the name was read, which is no part of it
+    public Name(string text, i64 line) { self.text = text; self.line = line; }
+    public bool operator ==(Name other) { return self.text == other.text; }
+}""", "Gallery", {})
+        result = workspace.build()
+        self.assertIsNone(result.executable)
+        self.assertIn("hashCode", " ".join(result.diagnostics))
+
 
 if __name__ == "__main__":
     unittest.main()
