@@ -1,0 +1,43 @@
+//! Expected: compares what a journey step expects with what the app answered.
+
+import Library.Core.Data.JSON;
+
+/// Compares an answer with the part of it that a journey names.
+public class Expected {
+	/// The first place where `found` isn't what `wanted` says, with both values, or `null` when all of it holds. An
+	/// object only has to hold the fields that `wanted` names, an array has to match item by item, and `1` equals `1.0`.
+	public static string? difference(JSONValue wanted, JSONValue? found, string place = "") {
+		string at = !place.isEmpty ? place : "the answer";
+		if (found == null) {
+			return f"{at} is missing (expected {JSON.stringify(wanted)})";
+		}
+		Map<string, JSONValue>? fields = JSON.asObject(wanted);
+		Map<string, JSONValue>? answered = JSON.asObject(found);
+		if (fields != null && answered != null) {
+			for name in fields.keys() {
+				string? wrong = Expected.difference(fields[name] || JSONValue.Null, answered[name], !place.isEmpty ? f"{place}.{name}" : name);
+				if (wrong != null) {
+					return wrong;
+				}
+			}
+			return null;
+		}
+		Vector<JSONValue>? items = JSON.asArray(wanted);
+		Vector<JSONValue>? given = JSON.asArray(found);
+		if (items != null && given != null && items.length == given.length) {
+			for (i64 i = 0; i < items.length; i += 1) {
+				string? wrong = Expected.difference(items[i], given[i], f"{place}[{i}]");
+				if (wrong != null) {
+					return wrong;
+				}
+			}
+			return null;
+		}
+		f64? number = JSON.asNumber(wanted);
+		f64? answer = JSON.asNumber(found);
+		if ((number != null && answer != null && number == answer) || JSON.stringify(wanted, sortKeys = true) == JSON.stringify(found, sortKeys = true)) {
+			return null;
+		}
+		return f"{at} is {JSON.stringify(found)} (expected {JSON.stringify(wanted)})";
+	}
+}
