@@ -301,6 +301,8 @@ void test() {
 
     def test_closing_an_engine_frees_what_the_host_has_let_go(self):
         lines = self.program("""
+import Library.Core.Memory.WeakRef;
+
 WeakRef<Vector<ScriptValue>> cycleIn(ScriptEngine engine) {
 	return WeakRef<Vector<ScriptValue>>(engine.eval("fn own() { let a = [1]; let f = () => a; a[0] = f; return a; } let kept = own(); kept").asList());
 }

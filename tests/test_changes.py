@@ -43,6 +43,7 @@ class Slot { public Item item; public Slot(Holder h) { self.item = Item(h); } }
 # Calls `read` with the cycle collector about to start: after 0, 1, 2 ... more releases. What it finds has a
 # destructor that empties the list and gives the holder a shorter one.
 COLLECTOR = """
+import Library.Core.Memory.Runtime;
 class Lost {
     Lost? me = null;
     Holder holder;

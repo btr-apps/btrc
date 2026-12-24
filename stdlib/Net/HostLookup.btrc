@@ -1,5 +1,6 @@
 //! HostLookup: a question to the system's resolver that has a deadline.
 
+import Library.Core.Concurrency.{Atomic, Task};
 import Library.Core.Bytes.Bytes;
 import Library.Net.HostResolver;
 import Library.Net.IpAddr;

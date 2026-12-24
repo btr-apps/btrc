@@ -1,6 +1,6 @@
 //! Atomic: lock-free atomic scalars with acquire-release defaults and integer fetch-add/sub.
 
-import Library.Core.Memory;
+import Library.Core.Memory.Memory;
 
 /// Memory ordering for atomic operations. Defaults to `AcquireRelease`; pass another only to weaken or strengthen it.
 public enum MemoryOrder : i32 { Relaxed = 0, Acquire = 1, Release = 2, AcquireRelease = 3, SequentiallyConsistent = 4 }

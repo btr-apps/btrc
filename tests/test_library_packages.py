@@ -75,7 +75,7 @@ class LibraryPackages(unittest.TestCase):
         # Inside a @native package (a copy of Core), all Core .btrd intrinsics compile, run, and work in defaulted fns.
         nat = self.tmp / "NatCore"
         shutil.copytree(CORE, nat)
-        _write(nat, "Main.btrc", """import Library.Core.Memory;
+        _write(nat, "Main.btrc", """import Library.Core.Memory.Memory;
 enum Color : u8 { Red = 1, Blue = 2 }
 interface IKey { u64 keyHash(); }
 class Box implements IKey {

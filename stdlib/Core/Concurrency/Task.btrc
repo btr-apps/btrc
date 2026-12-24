@@ -1,14 +1,14 @@
 //! Task: work on a thread of its own, whose end, value and error another thread can wait for.
 
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Math;
-import Library.Core.Memory;
-import Library.Core.Mutex;
-import Library.Core.Storage;
+import Library.Core.Concurrency.Mutex;
+import Library.Core.Concurrency.Thread;
+import Library.Core.Memory.Memory;
+import Library.Core.Memory.Storage;
 import Library.Core.String;
-import Library.Core.Thread;
 
 /// What a task has behind it, as bits of one number.
 const i32 TASK_ENDED = 1;

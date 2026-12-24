@@ -592,7 +592,8 @@ string nameOf(TlsError error) {
 }
 """
 
-CLIENT = """import Library.Crypto.X509Identity;
+CLIENT = """import Library.Core.Memory.Runtime;
+import Library.Crypto.X509Identity;
 import Library.Net.{Tls, TlsConfig, TlsHandshake, TlsKeySchedule, TlsPeers, TlsRecord, TlsServer, TlsWireCodec, TlsWireTable, TlsWireTypes, Transport, TrustStore};
 import Library.System.File;
 
@@ -692,7 +693,8 @@ void main() {
 }
 """
 
-SERVER = """import Library.Net.{Tls, TlsConfig, TlsHandshake, TlsKeySchedule, TlsPeers, TlsRecord, TlsServer, TlsWireCodec, TlsWireTable, TlsWireTypes, Transport, TrustStore};
+SERVER = """import Library.Core.Memory.Runtime;
+import Library.Net.{Tls, TlsConfig, TlsHandshake, TlsKeySchedule, TlsPeers, TlsRecord, TlsServer, TlsWireCodec, TlsWireTable, TlsWireTypes, Transport, TrustStore};
 import Library.System.File;
 
 void run(string name, string twist, TlsServerConfig config) {

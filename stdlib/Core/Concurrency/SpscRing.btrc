@@ -3,7 +3,7 @@
 //! Preallocates its backing `MemoryRange<T>` once at construction. Both `tryPush` and `tryPop`
 //! are `@dsp` with zero allocations, zero locks, and acquire/release memory ordering.
 //! ```btrc
-//! import Library.Core.Pools.SpscRing;
+//! import Library.Core.Concurrency.SpscRing;
 //!
 //! void main() {
 //! 	SpscRing<i64> q = SpscRing<i64>(8);
@@ -15,12 +15,12 @@
 //! }
 //! ```
 
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
-import Library.Core.Pools.LineCells;
-import Library.Core.Storage;
+import Library.Core.Concurrency.LineCells;
+import Library.Core.Memory.Storage;
 
 /// Maximum supported ring capacity (`2^30`).
 public const i64 SPSC_MAX_CAPACITY = 1073741824;

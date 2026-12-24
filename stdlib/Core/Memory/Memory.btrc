@@ -1,7 +1,7 @@
 //! Memory: the functions that reach memory by its address. Only this package can call them:
 //! every other package reaches memory through its classes.
 
-import Library.Core.Storage;
+import Library.Core.Memory.Storage;
 
 /// Where the calling thread counts the heap allocations that it makes, an `i64`. Each thread that lives has its own.
 const i32 OWN_ALLOCATIONS = 0;
