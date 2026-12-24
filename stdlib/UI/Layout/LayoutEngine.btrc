@@ -5,11 +5,13 @@
 //! ordered by `zIndex`). Emits a double-buffered `O(dirty)` `batchArrange` slot list snapped to
 //! `backingScale` on settle with `view_rebuilds == 0` across resizes.
 
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
 
 const f64 LAYOUT_EPS = 0.001;
 const i64 MAX_SOLVER_TRACKS = 128;
@@ -99,7 +101,7 @@ public class TextMeasureCache {
 /// Double-buffered flat SoA layout frame storing `prev` and `curr` rectangles, Z-sorted DFS order, and dirty slots.
 public class LayoutFrame {
 	i64 cap;
-	MemoryRange<u64> prevHandles;
+	MemoryRange<Handle<View>> prevHandles;
 	MemoryRange<i64> prevParentSlots;
 	MemoryRange<f64> prevX;
 	MemoryRange<f64> prevY;
@@ -130,7 +132,7 @@ public class LayoutFrame {
 	public LayoutFrame(i64 initialCapacity = 128) {
 		i64 c = i64(Math.nextPow2(u64(Math.clamp(initialCapacity, 16, MAX_NODE_STORAGE_CAP))));
 		self.cap = c;
-		self.prevHandles = MemoryRange.allocate<u64>(c);
+		self.prevHandles = MemoryRange.allocate<Handle<View>>(c);
 		self.prevParentSlots = MemoryRange.allocate<i64>(c);
 		self.prevX = MemoryRange.allocate<f64>(c);
 		self.prevY = MemoryRange.allocate<f64>(c);
@@ -227,7 +229,7 @@ public class LayoutFrame {
 
 	@inline @ui public void invalidateSlot(i64 slot) {
 		if (slot >= 0 && slot < self.cap) {
-			self.prevHandles[slot] = 0;
+			self.prevHandles[slot] = Handle();
 			self.prevParentSlots[slot] = -1;
 		}
 	}
@@ -237,7 +239,7 @@ public class LayoutFrame {
 	}
 
 	/// Solved `Rect` for `handle`, or `null` if it is invalid or no layout has placed it.
-	public Rect? rectOf(ViewTree tree, u64 handle) {
+	public Rect? rectOf(ViewTree tree, Handle<View> handle) {
 		i64? slot = tree.slotOf(handle);
 		if (slot == null || slot < 0 || slot >= self.cap || self.prevHandles[slot] != handle) {
 			return null;
@@ -735,7 +737,7 @@ public class LayoutEngine {
 	}
 
 	/// Runs all 6 non-recursive passes for `rootHandle` inside `(viewportWidth, viewportHeight)` at `backingScale`.
-	public i64 solve(ViewTree tree, u64 rootHandle, f64 viewportWidth, f64 viewportHeight, f64 backingScale = 1.0) {
+	public i64 solve(ViewTree tree, Handle<View> rootHandle, f64 viewportWidth, f64 viewportHeight, f64 backingScale = 1.0) {
 		// The tree can grow while the frame does, if that runs a destructor.
 		while (self.layoutFrame.capacity < tree.slotCapacity) {
 			self.layoutFrame.ensureCapacity(tree.slotCapacity);
@@ -744,7 +746,7 @@ public class LayoutEngine {
 	}
 
 	/// Steady-state non-blocking 6-pass layout solve performing zero heap allocations.
-	@ui public i64 solveZeroAlloc(ViewTree tree, u64 rootHandle, f64 viewportWidth, f64 viewportHeight, f64 backingScale = 1.0) {
+	@ui public i64 solveZeroAlloc(ViewTree tree, Handle<View> rootHandle, f64 viewportWidth, f64 viewportHeight, f64 backingScale = 1.0) {
 		if (!Math.isFinite(viewportWidth) || !Math.isFinite(viewportHeight) || viewportWidth < 0.0 || viewportHeight < 0.0) {
 			throw InvalidArgumentError("LayoutEngine viewport dimensions must be finite and non-negative");
 		}
@@ -876,7 +878,7 @@ public class LayoutEngine {
 		i64 dirty = 0;
 		for (i64 i = 0; i < topoLen; i += 1) {
 			i64 s = fr.topoSlots[i];
-			u64 h = st.slotHandles[s];
+			Handle<View> h = st.slotHandles[s];
 			i64 pSlot = st.parentSlots[s];
 			bool changed = fr.prevHandles[s] != h || fr.prevParentSlots[s] != pSlot || Math.absFloat(fr.currX[s] - fr.prevX[s]) > LAYOUT_EPS || Math.absFloat(fr.currY[s] - fr.prevY[s]) > LAYOUT_EPS || Math.absFloat(fr.currW[s] - fr.prevW[s]) > LAYOUT_EPS || Math.absFloat(fr.currH[s] - fr.prevH[s]) > LAYOUT_EPS || Math.absFloat(fr.relX[s] - fr.prevRelX[s]) > LAYOUT_EPS || Math.absFloat(fr.relY[s] - fr.prevRelY[s]) > LAYOUT_EPS;
 			if (changed) {

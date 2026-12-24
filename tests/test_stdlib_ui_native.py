@@ -22,9 +22,10 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc.build import build  # noqa: E402
 from native_macos import live_macos, live_session  # noqa: E402
 from tests import real_headers  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 UI_STDLIB = ROOT / "stdlib" / "UI"
-UI_DEPS = ("Library.Core", "Library.System", "Library.UI")
+UI_DEPS = ("Library.Core", "Library.Geometry", "Library.System", "Library.UI")
 
 
 class TestStdlibUiNative(unittest.TestCase):
@@ -42,8 +43,7 @@ class TestStdlibUiNative(unittest.TestCase):
         root = Path(td.name)
         pkg = root / "UiNativeApp"
         pkg.mkdir()
-        dep_lines = "\n".join(f"dependency {d};" for d in UI_DEPS)
-        (pkg / "package.btrd").write_text(f"package UiNativeApp;\n{dep_lines}\n")
+        (pkg / "btrc.toml").write_text(manifest("UiNativeApp", *UI_DEPS))
         (pkg / "Main.btrc").write_text(code)
         kw: dict[str, object] = {"jobs": 4, "check_only": check_only}
         if target:
@@ -68,7 +68,6 @@ class TestStdlibUiNative(unittest.TestCase):
         lines = self._run_prog("""
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
@@ -231,7 +230,8 @@ import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
+import Library.Geometry.Rect;
+import Library.UI.Virtual.ViewportMode;
 import Library.UI.Inspection;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
@@ -466,7 +466,8 @@ void main() {
 import Library.UI.Backends.AppKitBackend;
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
+import Library.Geometry.Rect;
+import Library.UI.Virtual.ViewportMode;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
@@ -920,7 +921,6 @@ void main() { AppKitBackend b = AppKitBackend(); }
 import Library.Core.Commands.Commands;
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.PixelSurface;
 import Library.UI.Services.Clipboard;
 import Library.UI.Services.FilePicker;

@@ -1,9 +1,14 @@
 //! Concurrency: constrained generic members (`@when`), thread-safe closure restriction (`@send`),
 //! atomic and thread native primitives, `spawn(...)`, and `parallel for`.
 
-/// Atomic storage cell for a scalar value. Only a `@native` package can name it.
-@is(address) @native
+/// Atomic storage cell for a scalar value. Only a package with `native = true` can name it. A static field can be one, so that every
+/// thread counts with the same number.
+@is(address, staticInit) @native
 type AtomicCell<T : scalar>;
+
+/// The first value of a cell, before another thread can reach it (only with `native = true`).
+@native @irreducible("@cell(value)")
+AtomicCell<T> cell<T : scalar>(T value);
 
 /// Background task producing a value of type `T`, supplied by the prelude.
 @prelude(Library.Core.Task.Task)
@@ -19,7 +24,13 @@ type Parallel;
 
 /// Marks a closure or function that any thread can run. It can't use what another thread can change:
 /// a captured local that is assigned, a static field that isn't constant, or a method that isn't
-/// `@send` on an object that it was given. It can use and change the objects that it makes.
+/// `@send` that changes an object that it was given, as a capture or an argument. A closure can use
+/// and change what it makes itself, as long as nothing that it was given can lead there. The code
+/// that starts a thread can't change what the closure has until the variable with the task has
+/// joined it or ends. A closure that only calls `@send` methods on an object can have it for as long
+/// as it likes: an audio callback reads its settings through a `@send` getter that reads an `Atomic`.
+/// What a function or a method with `@send` writes is up to its author, who holds a lock there or
+/// knows that no other thread looks.
 @irreducible("@send") @forbids(sharedMut)
 Effect sendEffect();
 

@@ -1,13 +1,13 @@
 //! GpuSdfBackend: zero-alloc packed-color deterministic RGBA8 SDF renderer (`IUiBackend` + `IFrameCapture`).
 //!
-//! Renders to lightweight `RgbaFrame` (zero `Library.Media` dependency), scales SDF anti-aliasing
+//! Renders to lightweight `RgbaFrame` (zero `Library.Image` dependency), scales SDF anti-aliasing
 //! feather width by `1.0 / backingScale`, resolves theme-aware Light/Dark/HighContrast `MaterialKind`
 //! tints via packed `u32` `themeColorRgba` / `materialTintRgba`, and draws in Z-sorted order.
 
+import Library.Core.Collections.Handle;
 import Library.UI.Backends.RoundedBox;
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.Inspection;
 import Library.UI.Layout.LayoutEngine;
 import Library.UI.MaterialCatalog;
@@ -16,6 +16,7 @@ import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
 
 const f64 ALPHA_EPS = 0.001;
 const f64 TEXT_CLIP_MIN_COORD = -65536.0;
@@ -32,7 +33,7 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 	/// What is drawn into: the caller's frame during a capture, and one unused pixel otherwise.
 	RgbaFrame surface;
 	RgbaFrame idleSurface;
-	Map<u64, ControlKind> peerKinds;
+	Map<Handle<View>, ControlKind> peerKinds;
 	ViewTree? boundTree = null;
 	LayoutEngine? boundLayout = null;
 	i64 batchDepth = 0;
@@ -63,7 +64,7 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 		RgbaFrame unused = RgbaFrame.allocate(1, 1);
 		self.idleSurface = unused;
 		self.surface = unused;
-		self.peerKinds = Map<u64, ControlKind>();
+		self.peerKinds = Map<Handle<View>, ControlKind>();
 	}
 
 	@inline @realtime public ThemeMode themeMode { get => self.mode; }
@@ -155,18 +156,18 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 		self.fbHeight = ph;
 	}
 
-	public void createNativeNode(u64 handle, ControlKind kind) {
+	public void createNativeNode(Handle<View> handle, ControlKind kind) {
 		self.peerKinds[handle] = kind;
 	}
 
-	public void destroyNativeNode(u64 handle) {
+	public void destroyNativeNode(Handle<View> handle) {
 		self.peerKinds.remove(handle);
 	}
 
-	public void attachChild(u64 parent, u64 child) {}
-	public void detachChild(u64 parent, u64 child) {}
+	public void attachChild(Handle<View> parent, Handle<View> child) {}
+	public void detachChild(Handle<View> parent, Handle<View> child) {}
 
-	public void updateProps(ViewTree tree, u64 handle, u64 dirtyMask) {
+	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
 		self.boundTree = tree;
 		self.propUpdates += 1;
 	}
@@ -175,7 +176,7 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 		self.batchDepth += 1;
 	}
 
-	public void arrangeNode(u64 handle, f64 x, f64 y, f64 width, f64 height) {
+	public void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height) {
 		self.arrangeCalls += 1;
 	}
 
@@ -283,7 +284,7 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 		BitmapFont.drawText5x7(self.surface, cursorX, baseY, text, effRgba, pixScale, self.clipX0, self.clipY0, cx1, self.clipY1);
 	}
 
-	private void renderNode(ViewTree tree, u64 handle, f64 x, f64 y, f64 w, f64 h) {
+	private void renderNode(ViewTree tree, Handle<View> handle, f64 x, f64 y, f64 w, f64 h) {
 		ControlKind kind = tree.kindOf(handle);
 		f64 op = tree.opacityOf(handle);
 		if (!tree.isEnabled(handle)) {
@@ -406,8 +407,8 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 			f64 fh = f64(self.fbHeight);
 			for (i64 i = 0; i < fr.visibleNodeCount; i += 1) {
 				i64 s = fr.topoSlotAt(i);
-				u64 h = tree.handleAtSlot(s);
-				if (h != 0 && tree.isValid(h)) {
+				Handle<View> h = tree.handleAtSlot(s);
+				if (!h.isNone) {
 					self.clipX0 = 0;
 					self.clipY0 = 0;
 					self.clipX1 = self.fbWidth;

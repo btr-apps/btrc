@@ -27,6 +27,7 @@ import Library.Audio.DSP.MeterChannel;
 import Library.Audio.DSP.ProcessorState;
 import Library.Audio.DSP.ReverbDelay;
 import Library.Audio.Realtime.PlanSwitch;
+import Library.Core.Collections.Handle;
 import Library.Core.Collections.HandleTable;
 
 /// Parameter scaling law for DSP parameter metadata.
@@ -876,13 +877,13 @@ public class EffectChain {
 	/// Appends `processor` to the end of the chain and returns its generational handle.
 	public u64 add(IAudioProcessor processor) {
 		ChainStage stage = ChainStage(processor);
-		stage.handle = self.table.insert(stage);
+		stage.handle = self.table.insert(stage).bits;
 		if (self.preparedBlock > 0) {
 			try {
 				// Made again when the chain is prepared for another rate meanwhile.
 				stage.state = self.plans.whole(() => processor.newState(self.preparedRate, self.preparedBlock));
 			} catch (IError refused) {
-				self.table.remove(stage.handle);
+				self.table.remove(Handle<ChainStage>(stage.handle));
 				throw refused;
 			}
 			stage.stateFrames = self.preparedBlock;
@@ -894,7 +895,7 @@ public class EffectChain {
 
 	/// Removes stage `handle`, invalidating its handle and compacting execution order.
 	public bool remove(u64 handle) {
-		if (self.table.remove(handle) == null) {
+		if (self.table.remove(Handle<ChainStage>(handle)) == null) {
 			return false;
 		}
 		// In place: making another list could run a destructor that finds the stage half gone.
@@ -909,13 +910,13 @@ public class EffectChain {
 
 	/// Whether `handle` refers to a live stage in this chain.
 	public bool contains(u64 handle) {
-		return self.table.isValid(handle);
+		return self.table.isValid(Handle<ChainStage>(handle));
 	}
 
 	/// Returns the `IAudioProcessor` for live `handle`, or `null` if stale. Its parameters are what it shares with the audio thread,
 	/// which runs a state of its own.
 	public IAudioProcessor? get(u64 handle) {
-		ChainStage? st = self.table[handle];
+		ChainStage? st = self.table[Handle<ChainStage>(handle)];
 		return st.processor;
 	}
 

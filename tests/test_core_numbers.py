@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest, tables  # noqa: E402
 
 getcontext().prec = 60
 
@@ -123,8 +124,8 @@ class Program:
         case.addClassCleanup(folder.cleanup)
         package = Path(folder.name) / name
         package.mkdir()
-        (package / "package.btrd").write_text(f"package {name};\ndependency Library.Core;\n")
-        (package / "btrc.toml").write_text(toml)
+        (package / "btrc.toml").write_text(manifest(name, "Library.Core"))
+        tables(package, toml)
         (package / "Main.btrc").write_text(code)
         result = build(package, Path(folder.name) / "store", jobs=2, profile=profile)
         if result.diagnostics:

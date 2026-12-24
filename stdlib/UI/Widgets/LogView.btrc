@@ -4,15 +4,18 @@
 //! While the switch is on, new entries keep the view at its end if that is where the reader is. A reader who scrolls
 //! back keeps what they read in place until they scroll to the end again or turn the switch on.
 
+import Library.Core.Collections.Handle;
 import Library.Core.Pools.RingWindow;
+import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layouts.Widget;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ElementPool;
+import Library.UI.View.View;
 import Library.UI.Virtual.Viewport;
+import Library.UI.Virtual.ViewportMode;
 import Library.UI.Virtual.VirtualIndex;
 
 const u32 LOG_ROW_TEMPLATE_ID = 5;
@@ -44,11 +47,11 @@ public struct LogEntry {
 
 /// Virtualized streaming log viewer backed by a fixed-capacity `RingWindow` and follow-tail toggle.
 public class LogView implements IUiWidget, IVirtualView {
-	u64 rootH = 0;
-	u64 searchH = 0;
-	u64 followSwH = 0;
-	u64 countLblH = 0;
-	u64 vpH = 0;
+	Handle<View> rootH = Handle();
+	Handle<View> searchH = Handle();
+	Handle<View> followSwH = Handle();
+	Handle<View> countLblH = Handle();
+	Handle<View> vpH = Handle();
 	Viewport viewport;
 	RingWindow<LogEntry> ring;
 	Vector<LogEntry> filtered;
@@ -61,7 +64,7 @@ public class LogView implements IUiWidget, IVirtualView {
 	bool unmounted = false;
 
 	/// Mounts a bounded `LogView` with toolbar (`SearchField` + follow-tail `Switch` + count `Label`) and virtual `Viewport`.
-	public LogView(ControlHost host, u64? parentHandle, string tagPrefix, i64 ringCapacity = 4096, f64 rowHeight = 22.0, i64 overscan = 4) {
+	public LogView(ControlHost host, Handle<View> parentHandle, string tagPrefix, i64 ringCapacity = 4096, f64 rowHeight = 22.0, i64 overscan = 4) {
 		if (ringCapacity < MIN_LOG_RING_CAPACITY || !Math.isFinite(rowHeight) || rowHeight <= 0.0) {
 			throw InvalidArgumentError("LogView parameters out of range");
 		}
@@ -73,9 +76,9 @@ public class LogView implements IUiWidget, IVirtualView {
 		ElementPool pool = ElementPool();
 		f64 rh = rowHeight;
 		pool.registerTemplate(LOG_ROW_TEMPLATE_ID, ControlKind.Grid, scopedTag(tagPrefix, "log"), (ControlHost h, PoolSlot slot) => {
-			u64 row = slot.rootHandle;
-			u64 lvl = slot.addPart(h, ControlKind.Label, "lvl");
-			u64 msg = slot.addPart(h, ControlKind.Label, "msg");
+			Handle<View> row = slot.rootHandle;
+			Handle<View> lvl = slot.addPart(h, ControlKind.Label, "lvl");
+			Handle<View> msg = slot.addPart(h, ControlKind.Label, "msg");
 			h.tree.setPreferredSize(row, 0.0, rh);
 			Vector<GridTrack> cols = Vector<GridTrack>(2);
 			cols.push(GridTrack.fixed(56.0));
@@ -89,11 +92,11 @@ public class LogView implements IUiWidget, IVirtualView {
 			h.tree.setFontSize(lvl, f64(typeScaleSize(Font.Caption)));
 			h.tree.setFontSize(msg, f64(typeScaleSize(Font.Caption)));
 		}, (ControlHost h, PoolSlot slot) => {
-			u64 lv = slot.partHandle(0);
+			Handle<View> lv = slot.partHandle(0);
 			if (h.tree.isValid(lv)) {
 				h.tree.setText(lv, "");
 			}
-			u64 ms = slot.partHandle(1);
+			Handle<View> ms = slot.partHandle(1);
 			if (h.tree.isValid(ms)) {
 				h.tree.setText(ms, "");
 			}
@@ -102,12 +105,12 @@ public class LogView implements IUiWidget, IVirtualView {
 		self.rootH = host.createChild(parentHandle, ControlKind.Grid, scopedTag(tagPrefix, "root"), (root) => self.fillRoot(host, root));
 	}
 
-	private void fillRoot(ControlHost host, u64 root) {
+	private void fillRoot(ControlHost host, Handle<View> root) {
 		host.tree.setFlexGrow(root, 1.0);
 		host.tree.setGridTrackColumns(root, [GridTrack.fr(1.0)], 0.0);
 		host.tree.setGridTrackRows(root, [GridTrack.fixed(34.0), GridTrack.fr(1.0)], 4.0);
 
-		u64 bar = host.createChild(root, ControlKind.Toolbar, scopedTag(self.prefix, "toolbar"));
+		Handle<View> bar = host.createChild(root, ControlKind.Toolbar, scopedTag(self.prefix, "toolbar"));
 		host.tree.setHorizontal(bar, true);
 		host.tree.setGap(bar, 8.0);
 		host.tree.setPadding(bar, 8.0, 4.0, 8.0, 4.0);
@@ -128,13 +131,13 @@ public class LogView implements IUiWidget, IVirtualView {
 		host.tree.setGridPlacement(self.vpH, 0, 1, 1, 1);
 		followScroll(host, self.vpH, self);
 
-		host.onToggled(self.followSwH, (u64 _h, bool checked) => {
+		host.onToggled(self.followSwH, (Handle<View> _h, bool checked) => {
 			ControlHost? liveHost = @weak(host);
 			if (liveHost != null) {
 				self.setFollowTail(liveHost, checked);
 			}
 		});
-		host.onTextChanged(self.searchH, (u64 _h, string text) => {
+		host.onTextChanged(self.searchH, (Handle<View> _h, string text) => {
 			ControlHost? liveHost = @weak(host);
 			if (liveHost != null) {
 				self.setFilter(liveHost, text);
@@ -142,10 +145,10 @@ public class LogView implements IUiWidget, IVirtualView {
 		});
 	}
 
-	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @realtime public Handle<View> rootHandle { get => self.rootH; }
 	@inline @noThrow public string tagPrefix { get => self.prefix; }
-	@inline @realtime public u64 searchFieldHandle { get => self.searchH; }
-	@inline @realtime public u64 followSwitchHandle { get => self.followSwH; }
+	@inline @realtime public Handle<View> searchFieldHandle { get => self.searchH; }
+	@inline @realtime public Handle<View> followSwitchHandle { get => self.followSwH; }
 	@inline @realtime public Viewport view { get => self.viewport; }
 	@inline @realtime public bool isFollowTail { get => self.followTailFlag; }
 	@inline @realtime @range(min = 0) public i64 storedEntryCount { get => self.ring.length; }
@@ -260,11 +263,11 @@ public class LogView implements IUiWidget, IVirtualView {
 			return;
 		}
 		LogEntry entry = self.filtered[pos];
-		u64 level = slot.partHandle(0);
+		Handle<View> level = slot.partHandle(0);
 		if (host.tree.isValid(level)) {
 			host.tree.setText(level, LogView.levelTag(entry.level));
 		}
-		u64 message = slot.partHandle(1);
+		Handle<View> message = slot.partHandle(1);
 		if (host.tree.isValid(message)) {
 			host.tree.setText(message, entry.message);
 		}

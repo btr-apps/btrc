@@ -100,7 +100,7 @@ type void;
 @is(optional) @referenceCounted(T) @void(T) @flattens
 type Optional<T>;
 
-/// The address of a T in memory. Only a package that says `@native` can name it: every other
+/// The address of a T in memory. Only a package with `native = true` can name it: every other
 /// package reaches memory through the classes of such a package.
 @is(address) @native
 type Address<T>;
@@ -141,7 +141,7 @@ Declaration function<R>(Type<R> result, @declares Function<R> name, TypeParamete
 	Parameter parameters, @body Statement body);
 
 /// A function that the target supplies. It has no body: the target's file has its code, under
-/// the function's name. Only a package that says `@native` can declare one.
+/// the function's name. Only a package with `native = true` can declare one.
 ///
 ///     @native i64 clock();
 @irreducible("@native result name[[<typeParameters, ...>]](parameters, ...);") @native
@@ -751,11 +751,10 @@ bool fallbackBool(Optional<bool> value, @whenFalse(value) bool fallback);
 /// error. A variable or a field that referred to an object refers to the new one, and the old one
 /// is released.
 ///
-/// The object that has the field is found first, then the value, and then the value is stored. So
-/// `one.next.id = make()` writes to the object that `one.next` was before `make` ran, even if `make`
-/// puts another one there. That holds for `+=` and the like, for a property and for an index too, but
-/// not for what else they read: finding the value may come before or after the index and the old value
-/// are read. Where the value's code changes one of those, read it into a variable first.
+/// The object that has the field is found first, then an index, the old value for `+=` and the like, and
+/// the new value, which is then stored. So `one.next.id = make()` writes to the object that `one.next`
+/// was before `make` ran, even if `make` puts another one there, and `list[i.n] += i.next()` uses the
+/// `n` from before the call. A property and an index work as a field does.
 @irreducible("left = value", precedence = 1)
 void assign<T>(@lvalue T left, @retains T value);
 

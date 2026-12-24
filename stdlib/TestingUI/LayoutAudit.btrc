@@ -1,16 +1,18 @@
 //! LayoutAudit: unified static layout, typography overflow (`TextMeasureCache`), and WCAG contrast auditor
 //! using `UiInspectNode.parentHandle` directly (immune to hidden-child stack drift and Z-layered overlays).
 
+import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
+import Library.Geometry.Rect;
 import Library.Testing.QaSuite;
 import Library.Testing.QaTables;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.Inspection;
 import Library.UI.Layout.LayoutEngine;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
+import Library.UI.View.View;
 
 /// Default minimum touch/click hit target size in logical pixels (`24.0px`).
 public const f64 LAYOUT_MIN_HIT_TARGET_PX = 24.0;
@@ -54,13 +56,13 @@ public class LayoutViolation {
 	private QaSeverity sevVal;
 	private string codeVal;
 	private string msgVal;
-	private u64 handleVal;
+	private Handle<View> handleVal;
 	private string tagVal;
-	private u64 otherHandleVal;
+	private Handle<View> otherHandleVal;
 	private Rect? rectVal;
 
 	/// Creates an immutable `LayoutViolation`.
-	public LayoutViolation(QaSeverity severity, string code, string message, u64 handle = 0, string tag = "", u64 otherHandle = 0, Rect? rect = null) {
+	public LayoutViolation(QaSeverity severity, string code, string message, Handle<View> handle = Handle(), string tag = "", Handle<View> otherHandle = Handle(), Rect? rect = null) {
 		self.sevVal = severity;
 		self.codeVal = code;
 		self.msgVal = message;
@@ -79,14 +81,14 @@ public class LayoutViolation {
 	/// Human-readable description of the layout or design defect.
 	@inline @realtime public string message { get => self.msgVal; }
 
-	/// Primary offending node handle (`0` for viewport-level findings).
-	@inline @realtime public u64 handle { get => self.handleVal; }
+	/// Primary offending node, or none for a finding about the whole viewport.
+	@inline @realtime public Handle<View> handle { get => self.handleVal; }
 
 	/// Primary offending node tag, if set.
 	@inline @realtime public string tag { get => self.tagVal; }
 
-	/// Secondary colliding sibling handle (`0` if not an overlap).
-	@inline @realtime public u64 otherHandle { get => self.otherHandleVal; }
+	/// The sibling that the node overlaps, or none.
+	@inline @realtime public Handle<View> otherHandle { get => self.otherHandleVal; }
 
 	/// Offending layout rectangle, or `null` if viewport-level.
 	@inline @realtime public Rect? rect { get => self.rectVal; }
@@ -105,16 +107,16 @@ public class LayoutViolation {
 		obj["severity"] = JSONValue.Text(qaSeverityName(self.sevVal));
 		obj["code"] = JSONValue.Text(self.codeVal);
 		obj["message"] = JSONValue.Text(self.msgVal);
-		obj["handle"] = JSONValue.Int(i64(self.handleVal));
+		obj["handle"] = JSONValue.Int(i64(self.handleVal.bits));
 		if (!self.tagVal.isEmpty) {
 			obj["tag"] = JSONValue.Text(self.tagVal);
 		}
-		if (self.otherHandleVal != 0) {
-			obj["other_handle"] = JSONValue.Int(i64(self.otherHandleVal));
+		if (!self.otherHandleVal.isNone) {
+			obj["other_handle"] = JSONValue.Int(i64(self.otherHandleVal.bits));
 		}
 		Rect? r = self.rectVal;
 		if (r != null) {
-			obj["rect"] = r.toJSON();
+			obj["rect"] = rectJSON(r);
 		}
 		return JSONValue.Object(obj);
 	}
@@ -309,7 +311,7 @@ public class LayoutAudit {
 		}
 
 		i64 n = nodes.length;
-		Map<u64, i64> handleToIdx = Map<u64, i64>(Math.max(AUDIT_HANDLE_MAP_MIN_CAP, n));
+		Map<Handle<View>, i64> handleToIdx = Map<Handle<View>, i64>(Math.max(AUDIT_HANDLE_MAP_MIN_CAP, n));
 		for (i64 i = 0; i < n; i += 1) {
 			handleToIdx[nodes[i].handle] = i;
 		}
@@ -317,8 +319,8 @@ public class LayoutAudit {
 		// Resolve parent relationships directly from `node.parentHandle` (immune to hidden children).
 		Vector<i64?> parentIdx = Vector<i64?>(n);
 		for (i64 i = 0; i < n; i += 1) {
-			u64? ph = nodes[i].parentHandle;
-			i64? resolved = ph != null ? handleToIdx[ph] : null;
+			Handle<View> ph = nodes[i].parentHandle;
+			i64? resolved = !ph.isNone ? handleToIdx[ph] : null;
 			if (resolved == i) {
 				resolved = null;
 			}
@@ -390,18 +392,18 @@ public class LayoutAudit {
 			if (controlIsInteractive(node.kind)) {
 				interactiveCount += 1;
 				if (r.isEmpty) {
-					violations.push(LayoutViolation(QaSeverity.Error, "zero_area_interactive", f"visible interactive node \"{label}\" has zero area ({r.width}x{r.height})", node.handle, node.tag, 0, r));
+					violations.push(LayoutViolation(QaSeverity.Error, "zero_area_interactive", f"visible interactive node \"{label}\" has zero area ({r.width}x{r.height})", node.handle, node.tag, Handle(), r));
 				} else if (r.width < minHitTargetPx || r.height < minHitTargetPx) {
-					violations.push(LayoutViolation(QaSeverity.Error, "undersized_hit_target", f"interactive node \"{label}\" ({r.width}x{r.height}) is below {minHitTargetPx}px hit target", node.handle, node.tag, 0, r));
+					violations.push(LayoutViolation(QaSeverity.Error, "undersized_hit_target", f"interactive node \"{label}\" ({r.width}x{r.height}) is below {minHitTargetPx}px hit target", node.handle, node.tag, Handle(), r));
 				}
 			} else if (!controlIsContainer(node.kind) && r.isEmpty) {
-				violations.push(LayoutViolation(QaSeverity.Error, "zero_area_node", f"visible leaf node \"{label}\" has zero area ({r.width}x{r.height})", node.handle, node.tag, 0, r));
+				violations.push(LayoutViolation(QaSeverity.Error, "zero_area_node", f"visible leaf node \"{label}\" has zero area ({r.width}x{r.height})", node.handle, node.tag, Handle(), r));
 			}
 
 			// 2. Out-of-viewport bounds clipping check (exempt overlays and descendants of clipping Viewports).
 			if (viewportW > 0.0 && viewportH > 0.0 && overlays[i] < 0 && !inViewportClip[i] && !r.isEmpty) {
 				if (r.x < -LAYOUT_CLIP_EPS || r.y < -LAYOUT_CLIP_EPS || r.right > viewportW + LAYOUT_CLIP_EPS || r.bottom > viewportH + LAYOUT_CLIP_EPS) {
-					violations.push(LayoutViolation(QaSeverity.Error, "viewport_clip", f"node \"{label}\" ({r.x},{r.y},{r.width}x{r.height}) clips outside viewport ({viewportW}x{viewportH})", node.handle, node.tag, 0, r));
+					violations.push(LayoutViolation(QaSeverity.Error, "viewport_clip", f"node \"{label}\" ({r.x},{r.y},{r.width}x{r.height}) clips outside viewport ({viewportW}x{viewportH})", node.handle, node.tag, Handle(), r));
 				}
 			}
 
@@ -409,7 +411,7 @@ public class LayoutAudit {
 			string shown = endsWithEllipsis(node.text) ? node.text : node.title;
 			var (shownWidth, _) = textCache.measure(shown, node.fontSize);
 			if (endsWithEllipsis(shown) && shownWidth > r.width + LAYOUT_CLIP_EPS) {
-				violations.push(LayoutViolation(QaSeverity.Error, "truncated_label", f"node \"{label}\" displays truncated label \"{shown}\"", node.handle, node.tag, 0, r));
+				violations.push(LayoutViolation(QaSeverity.Error, "truncated_label", f"node \"{label}\" displays truncated label \"{shown}\"", node.handle, node.tag, Handle(), r));
 			}
 
 			// 4. Typography text-overflow check using `TextMeasureCache`.
@@ -420,7 +422,7 @@ public class LayoutAudit {
 				if (!displayed.isEmpty) {
 					var (tw, th) = textCache.measure(displayed, node.fontSize);
 					if (tw > r.width - 2.0 * textInsetOf(node.kind) + LAYOUT_CLIP_EPS || th > r.height + LAYOUT_CLIP_EPS) {
-						violations.push(LayoutViolation(QaSeverity.Error, "text_overflow", f"node \"{label}\" text ({tw}x{th}px at {node.fontSize}pt) overflows bounds ({r.width}x{r.height}px)", node.handle, node.tag, 0, r));
+						violations.push(LayoutViolation(QaSeverity.Error, "text_overflow", f"node \"{label}\" text ({tw}x{th}px at {node.fontSize}pt) overflows bounds ({r.width}x{r.height}px)", node.handle, node.tag, Handle(), r));
 					}
 				}
 			}
@@ -431,16 +433,16 @@ public class LayoutAudit {
 				u32? behind = node.bgRgba;
 				f64? ratio = text != null && behind != null && (behind & 0xFF) == 0xFF ? contrastRatioRgba(colorOver(text, behind), behind) : null;
 				if (ratio == null) {
-					violations.push(LayoutViolation(QaSeverity.Error, "contrast_not_measured", f"node \"{label}\" doesn't say which color its text has, or which opaque color is behind it", node.handle, node.tag, 0, r));
+					violations.push(LayoutViolation(QaSeverity.Error, "contrast_not_measured", f"node \"{label}\" doesn't say which color its text has, or which opaque color is behind it", node.handle, node.tag, Handle(), r));
 				} else if (ratio < minContrast) {
-					violations.push(LayoutViolation(QaSeverity.Error, "low_contrast", f"node \"{label}\" contrast ratio {ratio} is below WCAG minimum {minContrast}", node.handle, node.tag, 0, r));
+					violations.push(LayoutViolation(QaSeverity.Error, "low_contrast", f"node \"{label}\" contrast ratio {ratio} is below WCAG minimum {minContrast}", node.handle, node.tag, Handle(), r));
 				}
 			}
 
 			// 6. A control without a name says nothing to a screen reader.
 			if (!LayoutAudit.hasName(node, named[i])) {
 				string missing = node.kind == ControlKind.Button ? "title, no text and no label inside it" : "accessibility label";
-				violations.push(LayoutViolation(QaSeverity.Error, "unnamed_control", f"{controlKindName(node.kind)} \"{label}\" has no {missing}", node.handle, node.tag, 0, r));
+				violations.push(LayoutViolation(QaSeverity.Error, "unnamed_control", f"{controlKindName(node.kind)} \"{label}\" has no {missing}", node.handle, node.tag, Handle(), r));
 			}
 
 			// 7. Top-level chrome area accumulation (avoid double-counting nested chrome).

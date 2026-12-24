@@ -360,6 +360,7 @@ public class UiTelemetry {
 		MemoryRange<i64> fTot = self.slotTotalNs;
 		MemoryRange<i64> fAlc = self.slotAllocDelta;
 		MemoryRange<u8> fHit = self.slotHitch;
+		i64 allocations = Measure.store(allocDelta);
 		if (pos < fIdx.length && pos < fInp.length && pos < fRec.length && pos < fLay.length && pos < fPnt.length && pos < fUpl.length && pos < fPrs.length && pos < fTot.length && pos < fAlc.length && pos < fHit.length) {
 			fIdx[pos] = Math.max(0, frameIndex);
 			fInp[pos] = Math.max(0, inputNs);
@@ -369,7 +370,7 @@ public class UiTelemetry {
 			fUpl[pos] = Math.max(0, uploadNs);
 			fPrs[pos] = Math.max(0, presentNs);
 			fTot[pos] = Math.max(0, totalNs);
-			fAlc[pos] = Measure.store(allocDelta);
+			fAlc[pos] = allocations;
 			fHit[pos] = isHitch ? 1 : 0;
 		}
 		pos += 1;

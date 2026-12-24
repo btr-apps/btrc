@@ -1,20 +1,22 @@
 //! Inspector: scrollable property sheet built from `Viewport(ScrollY)` + `Grid` of
 //! `LabeledSlider`, `Knob`, `Switch`, `Picker`, and `TextField` rows wired to `CommandDispatcher`.
 
+import Library.Core.Collections.Handle;
 import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layouts.Widget;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
+import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
 import Library.UI.Widgets.Knob;
 
 /// Domain-agnostic scrollable inspector sheet wiring typed controls to `CommandDispatcher`.
 public class Inspector implements IUiWidget {
-	u64 rootH;
-	u64 contentH;
+	Handle<View> rootH;
+	Handle<View> contentH;
 	string prefix;
 	CommandDispatcher? dispatcher = null;
 	i64 rowCount = 0;
@@ -23,14 +25,14 @@ public class Inspector implements IUiWidget {
 	bool unmounted = false;
 
 	/// Mounts an `Inspector` property sheet under `parentHandle`, optionally bound to `commands`.
-	public Inspector(ControlHost host, u64? parentHandle, string tagPrefix, CommandDispatcher? commands = null) {
+	public Inspector(ControlHost host, Handle<View> parentHandle, string tagPrefix, CommandDispatcher? commands = null) {
 		self.prefix = tagPrefix;
 		self.dispatcher = commands;
 		self.sliders = Vector<LabeledSlider>();
 		self.knobs = Vector<Knob>();
 
-		u64 vp = host.createNode(ControlKind.Viewport, scopedTag(tagPrefix, "root"));
-		u64 body = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "content"));
+		Handle<View> vp = host.createNode(ControlKind.Viewport, scopedTag(tagPrefix, "root"));
+		Handle<View> body = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "content"));
 		self.rootH = vp;
 		self.contentH = body;
 
@@ -41,24 +43,24 @@ public class Inspector implements IUiWidget {
 		host.tree.setFlexGrow(body, 1.0);
 		host.appendChild(vp, body);
 
-		if (parentHandle != null) {
+		if (!parentHandle.isNone) {
 			host.appendChild(parentHandle, vp);
 		}
 	}
 
-	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @realtime public Handle<View> rootHandle { get => self.rootH; }
 	@inline @noThrow public string tagPrefix { get => self.prefix; }
-	@inline @realtime public u64 contentHandle { get => self.contentH; }
+	@inline @realtime public Handle<View> contentHandle { get => self.contentH; }
 	@inline @realtime @range(min = 0) public i64 controlRowCount { get {
 		i64 v = self.rowCount;
 		return v >= 0 ? v : 0;
 	} }
 
 	/// Adds a section heading `Label` inside the inspector sheet.
-	public u64 addSectionHeader(ControlHost host, string title) {
+	public Handle<View> addSectionHeader(ControlHost host, string title) {
 		i64 idx = self.rowCount;
 		self.rowCount += 1;
-		u64 lbl = host.createNode(ControlKind.Label, scopedTag(self.prefix, f"sec_{idx}"));
+		Handle<View> lbl = host.createNode(ControlKind.Label, scopedTag(self.prefix, f"sec_{idx}"));
 		host.tree.setText(lbl, title);
 		host.tree.setFontSize(lbl, f64(typeScaleSize(Font.Headline)));
 		host.tree.setPreferredSize(lbl, 0.0, 24.0);
@@ -109,12 +111,12 @@ public class Inspector implements IUiWidget {
 	}
 
 	/// Mounts a `Grid` + `Label` + `Switch` row wired to `commandName` with boolean parameter `paramName`.
-	public u64 addSwitch(ControlHost host, string label, bool initialChecked, string commandName = "", string paramName = "enabled") {
+	public Handle<View> addSwitch(ControlHost host, string label, bool initialChecked, string commandName = "", string paramName = "enabled") {
 		i64 idx = self.rowCount;
 		self.rowCount += 1;
-		u64 row = host.createNode(ControlKind.Grid, scopedTag(self.prefix, f"swrow_{idx}"));
-		u64 lbl = host.createNode(ControlKind.Label, scopedTag(self.prefix, f"swlbl_{idx}"));
-		u64 sw = host.createNode(ControlKind.Switch, scopedTag(self.prefix, f"sw_{idx}"));
+		Handle<View> row = host.createNode(ControlKind.Grid, scopedTag(self.prefix, f"swrow_{idx}"));
+		Handle<View> lbl = host.createNode(ControlKind.Label, scopedTag(self.prefix, f"swlbl_{idx}"));
+		Handle<View> sw = host.createNode(ControlKind.Switch, scopedTag(self.prefix, f"sw_{idx}"));
 		host.tree.setPreferredSize(row, 0.0, 28.0);
 		Vector<GridTrack> cols = Vector<GridTrack>(2);
 		cols.push(GridTrack.fr(1.0));
@@ -135,7 +137,7 @@ public class Inspector implements IUiWidget {
 			CommandDispatcher? cmd = self.dispatcher;
 			string cName = commandName;
 			string pName = paramName;
-			host.onToggled(sw, (u64 _h, bool checked) => {
+			host.onToggled(sw, (Handle<View> _h, bool checked) => {
 				if (cmd != null) {
 					Map<string, JSONValue> args = Map<string, JSONValue>();
 					args[pName] = JSONValue.Bool(checked);
@@ -147,12 +149,12 @@ public class Inspector implements IUiWidget {
 	}
 
 	/// Mounts a `Grid` + `Label` + `Picker` row wired optionally to `options` and `commandName`, returning the `Picker` handle.
-	public u64 addPicker(ControlHost host, string label, string initialChoice, i64 initialIndex = 0, Vector<string>? options = null, string commandName = "", string paramName = "index") {
+	public Handle<View> addPicker(ControlHost host, string label, string initialChoice, i64 initialIndex = 0, Vector<string>? options = null, string commandName = "", string paramName = "index") {
 		i64 idx = self.rowCount;
 		self.rowCount += 1;
-		u64 row = host.createNode(ControlKind.Grid, scopedTag(self.prefix, f"pkrow_{idx}"));
-		u64 lbl = host.createNode(ControlKind.Label, scopedTag(self.prefix, f"pklbl_{idx}"));
-		u64 pk = host.createNode(ControlKind.Picker, scopedTag(self.prefix, f"pk_{idx}"));
+		Handle<View> row = host.createNode(ControlKind.Grid, scopedTag(self.prefix, f"pkrow_{idx}"));
+		Handle<View> lbl = host.createNode(ControlKind.Label, scopedTag(self.prefix, f"pklbl_{idx}"));
+		Handle<View> pk = host.createNode(ControlKind.Picker, scopedTag(self.prefix, f"pk_{idx}"));
 		host.tree.setPreferredSize(row, 0.0, 28.0);
 		Vector<GridTrack> cols = Vector<GridTrack>(2);
 		cols.push(GridTrack.fixed(96.0));
@@ -181,7 +183,7 @@ public class Inspector implements IUiWidget {
 			CommandDispatcher? cmd = self.dispatcher;
 			string cName = commandName;
 			string pName = paramName;
-			host.onSelected(pk, (u64 _h, i64 selected) => {
+			host.onSelected(pk, (Handle<View> _h, i64 selected) => {
 				if (cmd != null) {
 					Map<string, JSONValue> args = Map<string, JSONValue>();
 					args[pName] = JSONValue.Int(selected);
@@ -193,12 +195,12 @@ public class Inspector implements IUiWidget {
 	}
 
 	/// Mounts a `Grid` + `Label` + `TextField` row wired to `commandName` with string parameter `paramName`.
-	public u64 addTextField(ControlHost host, string label, string initialText, string placeholder = "", string commandName = "", string paramName = "text") {
+	public Handle<View> addTextField(ControlHost host, string label, string initialText, string placeholder = "", string commandName = "", string paramName = "text") {
 		i64 idx = self.rowCount;
 		self.rowCount += 1;
-		u64 row = host.createNode(ControlKind.Grid, scopedTag(self.prefix, f"tfrow_{idx}"));
-		u64 lbl = host.createNode(ControlKind.Label, scopedTag(self.prefix, f"tflbl_{idx}"));
-		u64 tf = host.createNode(ControlKind.TextField, scopedTag(self.prefix, f"tf_{idx}"));
+		Handle<View> row = host.createNode(ControlKind.Grid, scopedTag(self.prefix, f"tfrow_{idx}"));
+		Handle<View> lbl = host.createNode(ControlKind.Label, scopedTag(self.prefix, f"tflbl_{idx}"));
+		Handle<View> tf = host.createNode(ControlKind.TextField, scopedTag(self.prefix, f"tf_{idx}"));
 		host.tree.setPreferredSize(row, 0.0, 28.0);
 		Vector<GridTrack> cols = Vector<GridTrack>(2);
 		cols.push(GridTrack.fixed(96.0));
@@ -220,7 +222,7 @@ public class Inspector implements IUiWidget {
 			CommandDispatcher? cmd = self.dispatcher;
 			string cName = commandName;
 			string pName = paramName;
-			host.onTextChanged(tf, (u64 _h, string txt) => {
+			host.onTextChanged(tf, (Handle<View> _h, string txt) => {
 				if (cmd != null) {
 					Map<string, JSONValue> args = Map<string, JSONValue>();
 					args[pName] = JSONValue.Text(txt);

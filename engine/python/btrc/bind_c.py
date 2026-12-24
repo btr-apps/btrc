@@ -418,6 +418,7 @@ def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set
         for here, there in ((unit.functions, full.functions), (unit.consts, full.consts), (unit.sized, full.sized)):
             here.update({name: replace(each, header_path=None) for name, each in there.items() if name not in here})
         for here, there in ((unit.types, full.types), (unit.tags, full.tags)):
-            here.update({name: each for name, each in there.items() if name not in here})
+            unit.objc_types |= (added := there.keys() - here.keys())
+            here.update({name: there[name] for name in added})
         unit.protocols, unit.objc_headers = full.protocols, {(name, is_sdk) for name, is_sdk, _ in others}
     return plain

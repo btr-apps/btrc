@@ -24,8 +24,8 @@ from btrc.build import build as run_build  # noqa: E402
 def _build_and_run(tmp: Path, name: str, files: dict[str, str], target: str = "", native: bool = False) -> tuple:
     pkg = make_package(tmp, name, files)
     if native:
-        pb = pkg / "package.btrd"
-        pb.write_text("@native\n" + pb.read_text())
+        pb = pkg / "btrc.toml"
+        pb.write_text(pb.read_text().replace("[package]\n", "[package]\nnative = true\n"))
     store = tmp / f"store_{name}"
     kw = {"target": target} if target else {}
     res = run_build(pkg, store, jobs=1, **kw)
@@ -524,7 +524,7 @@ void main() {
                     "\tstring.printLine(f\"{checkPlain(mutIt)},{it.read()}\");\n}\n"
                 ),
             })
-            (pkg / "package.btrd").write_text("@native\n" + (pkg / "package.btrd").read_text())
+            (pkg / "btrc.toml").write_text((pkg / "btrc.toml").read_text().replace("[package]\n", "[package]\nnative = true\n"))
             r1 = run_build(pkg, store, jobs=1)
             self.assertEqual(r1.diagnostics, [], r1.diagnostics)
             self.assertEqual(subprocess.check_output([r1.executable], text=True).strip(), "16,0")

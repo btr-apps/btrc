@@ -5,13 +5,12 @@ import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.Memory;
 
-/// Package-private pin contract allowing `MemoryRange<U>` views to keep underlying `Storage<T>` alive.
+/// What a `MemoryRange` keeps alive. Its functions aren't `@send`, because who has a range can write to its memory: so a
+/// range that another thread has is like an object of a class with a method that isn't `@send`.
 interface IStoragePin {
-	@realtime @send void pin();
-	@realtime @send void unpin();
-	@realtime @send void fence();
-	@realtime @send u64 backingStartAddress();
-	@realtime @send i64 backingByteCapacity();
+	@realtime void fence();
+	@realtime u64 backingStartAddress();
+	@realtime i64 backingByteCapacity();
 }
 
 /// `capacity` slots, of which the first `count` hold values. The slots are in the same block of memory as the object, so
@@ -33,7 +32,7 @@ class Storage<T> implements IStoragePin {
 	Address<T> start;
 	i64 capacity = 0;
 	i64 count = 0;
-	AtomicCell<i64> pins = Memory.cellOf<i64>(0);
+	AtomicCell<i64> pins = @cell(i64(0));
 	@trace(start, count);
 
 	/// Storage comes from `withRoom` only: `Memory.allocateObject` sets `start` and runs no constructor.
@@ -42,7 +41,7 @@ class Storage<T> implements IStoragePin {
 	}
 
 	/// Storage with room for `capacity` values, and none in it.
-	static Storage<T> withRoom(i64 capacity) {
+	@send static Storage<T> withRoom(i64 capacity) {
 		if (capacity < 0) {
 			throw IndexError(capacity, 0);
 		}
@@ -57,7 +56,7 @@ class Storage<T> implements IStoragePin {
 	}
 
 	/// Storage with `count` values that are all zero.
-	static Storage<T> zeroed(i64 count) {
+	@send static Storage<T> zeroed(i64 count) {
 		Storage<T> made = Storage.withRoom<T>(count);
 		if (count > 0) {
 			made.count = count;
@@ -66,7 +65,7 @@ class Storage<T> implements IStoragePin {
 	}
 
 	/// Storage with `count` values that are all `value`.
-	static Storage<T> filled(i64 count, T value) {
+	@send static Storage<T> filled(i64 count, T value) {
 		Storage<T> made = Storage.withRoom<T>(count);
 		for (i64 index = 0; index < count; index += 1) {
 			Memory.initialize(made.start, index, value);
@@ -75,6 +74,13 @@ class Storage<T> implements IStoragePin {
 			made.count = count;
 		}
 		return made;
+	}
+
+	/// Puts the first value in storage that has none. A task's thread does this for the one that started it. That's no
+	/// race, because the starter waits for the thread to end and reads the value only after it.
+	@send void begin(T value) {
+		Memory.initialize(self.start, 0, value);
+		self.count = 1;
 	}
 
 	/// New storage with room for `capacity` values, which this one's values move to. The caller stores it at once:
@@ -92,11 +98,11 @@ class Storage<T> implements IStoragePin {
 	/// Whether this is the constant object that all storage with no room shares. It can't be pinned.
 	@inline @realtime bool isShared { get => @addressInt(self.start) == 0; }
 
-	@realtime @send public void pin() {
+	@realtime @send void pin() {
 		self.addPins(1);
 	}
 
-	@realtime @send public void unpin() {
+	@realtime @send void unpin() {
 		self.addPins(-1);
 	}
 

@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 def _run_prog(code: str, deps: tuple[str, ...] = ("Library.Core", "Library.Hardware")) -> list[str]:
@@ -24,8 +25,7 @@ def _run_prog(code: str, deps: tuple[str, ...] = ("Library.Core", "Library.Hardw
         td = Path(raw)
         pkg = td / "HwSysTest"
         pkg.mkdir()
-        dep_lines = "\n".join(f"dependency {d};" for d in deps)
-        (pkg / "package.btrd").write_text(f"package HwSysTest;\n{dep_lines}\n")
+        (pkg / "btrc.toml").write_text(manifest("HwSysTest", *deps))
         (pkg / "Main.btrc").write_text(code)
         res = build(pkg, td / "store", jobs=2)
         if res.diagnostics:
@@ -39,8 +39,7 @@ def _build_diags(code: str, deps: tuple[str, ...] = ("Library.Core", "Library.Ha
         td = Path(raw)
         pkg = td / "NegCheck"
         pkg.mkdir()
-        dep_lines = "\n".join(f"dependency {d};" for d in deps)
-        (pkg / "package.btrd").write_text(f"package NegCheck;\n{dep_lines}\n")
+        (pkg / "btrc.toml").write_text(manifest("NegCheck", *deps))
         (pkg / "Main.btrc").write_text(code)
         res = build(pkg, td / "store", jobs=2)
         return list(res.diagnostics)

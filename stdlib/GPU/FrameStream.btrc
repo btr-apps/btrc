@@ -13,35 +13,24 @@ public enum FrameSlotState : u8 { Available = 0, Recording = 1, Submitted = 2 }
 /// How long one frame took. It starts when the frame is acquired and ends when the device has finished it,
 /// or at the present call as long as the device hasn't said when that was (`finishedNs` is 0).
 public struct FrameTiming {
-	i64 frameIdx;
-	i64 acqNs;
-	i64 presNs;
-	i64 doneNs;
-	i64 durNs;
-	i64 budgNs;
-	bool isOver;
+	public i64 frameIndex;
+	public i64 acquireNs;
+	public i64 presentNs;
+	/// When the device finished the frame, or 0 while that isn't known.
+	public i64 finishedNs;
+	public i64 frameDurationNs;
+	public i64 budgetNs;
+	public bool overBudget;
 
 	@inline @noThrow FrameTiming(i64 frameIndex, i64 acquireNs, i64 presentNs, i64 finishedNs, i64 frameDurationNs, i64 budgetNs, bool overBudget) {
-		self.frameIdx = frameIndex;
-		self.acqNs = acquireNs;
-		self.presNs = presentNs;
-		self.doneNs = finishedNs;
-		self.durNs = frameDurationNs;
-		self.budgNs = budgetNs;
-		self.isOver = overBudget;
+		self.frameIndex = frameIndex;
+		self.acquireNs = acquireNs;
+		self.presentNs = presentNs;
+		self.finishedNs = finishedNs;
+		self.frameDurationNs = frameDurationNs;
+		self.budgetNs = budgetNs;
+		self.overBudget = overBudget;
 	}
-
-	@inline @realtime @range(min = 0) public i64 frameIndex { get {
-		i64 v = self.frameIdx;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime public i64 acquireNs { get => self.acqNs; }
-	@inline @realtime public i64 presentNs { get => self.presNs; }
-	/// When the device finished the frame, or 0 while that isn't known.
-	@inline @realtime public i64 finishedNs { get => self.doneNs; }
-	@inline @realtime public i64 frameDurationNs { get => self.durNs; }
-	@inline @realtime public i64 budgetNs { get => self.budgNs; }
-	@inline @realtime public bool overBudget { get => self.isOver; }
 }
 
 /// One preallocated swapchain buffer slot owned by a specific `FrameStream` (read-only public view).

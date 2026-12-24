@@ -174,16 +174,13 @@ i64 checkedMulPositive(i64 a, i64 b, string what) {
 struct MipLevelLayout {
 	i64 byteOffset;
 	i64 rowPitch;
+	// The bytes of one layer, or of one slice of a 3D texture.
 	i64 byteSize;
-	i64 sliceStride;
-	i32 depthSlices;
 
-	@inline @noThrow MipLevelLayout(i64 byteOffset, i64 rowPitch, i64 byteSize, i64 sliceStride = 0, i32 depthSlices = 1) {
+	@inline @noThrow MipLevelLayout(i64 byteOffset, i64 rowPitch, i64 byteSize) {
 		self.byteOffset = byteOffset;
 		self.rowPitch = rowPitch;
 		self.byteSize = byteSize;
-		self.sliceStride = sliceStride > 0 ? sliceStride : byteSize;
-		self.depthSlices = depthSlices > 0 ? depthSlices : 1;
 	}
 }
 

@@ -24,22 +24,27 @@ import threading
 import time
 from collections.abc import Callable
 
-from .store import Store
+from .store import Store, changed
 
-STAGES = ("probe", "generate", "bind", "parse", "check", "compile", "link")
+STAGES = ("probe", "bind", "parse", "check", "compile", "link")
 INTERVAL = 0.0001  # the switch interval while a build has workers, in seconds
 DEFAULT_WARMUP, DEFAULT_COST = 0.04, 0.002  # estimates before a fresh store has measured this machine
 
 
+class Again(Exception):
+    """A file that the build read is another one now, so the build starts again."""
+
+
 class Job:
     """One job: `run(input)`, unless the cache has its output under `key`."""
-    __slots__ = ("stage", "label", "run", "input", "key", "process", "cache", "token")
+    __slots__ = ("stage", "label", "run", "input", "key", "process", "cache", "reads", "token")
 
     def __init__(self, stage: str, label: str, run: Callable[[dict], bytes], input: dict, key: str = "",
-                 process: bool = False, cache: bool = True):
+                 process: bool = False, cache: bool = True, reads: dict | None = None):
         self.stage, self.label, self.run, self.input, self.key = stage, label, run, input, key
         self.process = process  # runs an outside program
         self.cache = cache  # whether the output is cached under `key` once it runs
+        self.reads = reads or {}  # the files that it opens itself, with their stamps and the hashes that `key` has
         self.token = None  # whatever the caller needs back with the output
 
     def __lt__(self, other: Job) -> bool:
@@ -100,17 +105,25 @@ class Pool:
                 return finished
 
     def execute(self, job: Job, call: Callable) -> tuple:
-        started = time.perf_counter()
+        started, output, error = time.perf_counter(), None, None
         try:
-            return job, call(job.run, job.input), None, time.perf_counter() - started
-        except Exception as error:
-            return job, None, error, time.perf_counter() - started
+            output = call(job.run, job.input)
+        except Exception as raised:
+            error = raised
+        # Somebody can save a file after the build hashed it and before the job opened it. Then the output isn't what
+        # `key` says, and an error can be about half of a file.
+        for path, known in job.reads.items():
+            if changed(path, known):
+                error = Again(path)
+        return job, output, error, time.perf_counter() - started
 
     def handle(self, job: Job | None, output: bytes | None, error: Exception | None, seconds: float):
         if job is None:  # a worker is ready, `seconds` after it started
             self.warmups.append(seconds)
             return None
         self.running -= 1
+        if isinstance(error, Again):
+            raise error
         if error is not None:
             raise RuntimeError(f"{job.stage} {job.label}: {error}") from error
         self.spent[job.stage][0] += seconds

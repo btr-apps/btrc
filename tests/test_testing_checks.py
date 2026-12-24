@@ -18,7 +18,6 @@ from test_testing_tools import UI, WINDOW, Player, Programs
 
 NODES = WINDOW + """import Library.Core.Data.JSON;
 import Library.Testing.UI.UiDriver;
-import Library.UI.Geometry;
 import Library.UI.Inspection;
 
 u64 node(UiSession session, u64 parent, ControlKind kind, string tag, f64 width, f64 height) {
@@ -653,18 +652,18 @@ class Drive(Player):
             self.assertEqual((ran.returncode, ran.stdout), (2, ""), ran.stderr)
             self.assertIn("step 1", ran.stderr)
             self.assertFalse(Path(shot).exists())  # no step ran
-        self.assertEqual(self.lines("""import Library.Media.Image;
+        self.assertEqual(self.lines("""import Library.Image.Image;
 import Library.Testing.UI.ImageDiff;
 
 void main() {
-	ImageBuffer image = ImageBuffer.allocateRGBA8(8, 8);
+	Image image = Image.allocateRGBA8(8, 8);
 	try {
 		ImageDiff.assertVisualChange(image, image, 0.0);
 	} catch (InvalidArgumentError wrong) {
 		Console.print("it can't fail");
 	}
 }
-""", (*UI, "Library.Media")), ["it can't fail"])
+""", (*UI, "Library.Image")), ["it can't fail"])
 
 
 class Overlay(Programs):

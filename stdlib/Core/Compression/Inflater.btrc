@@ -94,14 +94,14 @@ public class Inflater {
 	i64 copyLeft = 0;
 	i64 copyDistance = 0;
 	/// The last bytes that `read` gave out: byte `n` of the stream is at `n` modulo the window's size.
-	MemoryRange<u8> window;
+	private MemoryRange<u8> window;
 	/// How many bytes `read` gave out.
 	i64 given = 0;
 	Adler32 checksum = Adler32();
 	PrefixCode literals = PrefixCode(INFLATE_FIXED_LITERALS);
 	PrefixCode distances = PrefixCode(INFLATE_MAX_DISTANCES);
 	PrefixCode lengthCode = PrefixCode(CODE_LENGTH_ORDER.length);
-	MemoryRange<u8> lengths = MemoryRange.allocate<u8>(INFLATE_FIXED_LITERALS + INFLATE_MAX_DISTANCES);
+	private MemoryRange<u8> lengths = MemoryRange.allocate<u8>(INFLATE_FIXED_LITERALS + INFLATE_MAX_DISTANCES);
 	bool hasFixedCodes = false;
 	/// For every value of the next `INFLATE_RUN_BITS` bits, the literals that they are the codes of, the first one lowest, then in 4
 	/// bits how long these codes are, and in the highest how many there are. It is 0 if something else comes first.

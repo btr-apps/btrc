@@ -24,12 +24,12 @@ from pathlib import Path
 
 from btrc import build
 from tests import real_headers
+from manifests import manifest, tables
 
 TOOL = r"""import Library.Core.Time.{Duration, Timer};
 import Library.System.Clock;
 import Library.System.Directory;
 import Library.System.Env;
-import Library.System.Error;
 import Library.System.File;
 import Library.System.MappedFile;
 import Library.System.Path;
@@ -66,7 +66,7 @@ i64 longestRun(i32 count) {
 File? openNothing() {
 	try {
 		return File.openRead("/dev/null");
-	} catch (SystemError full) {
+	} catch (PlatformError full) {
 		return null;
 	}
 }
@@ -101,7 +101,7 @@ void run(string command, string a, string b) {
 				} else {
 					Process.run("/bin/sh", ["-c", a], timeoutMs = 60000, maxOutputBytes = b.parseI64() || 0);
 				}
-			} catch (SystemError e) {
+			} catch (PlatformError e) {
 				Console.print(kindName(e.kind));
 			}
 			quickest = Math.min(quickest, Clock.monotonicNanos() - start);
@@ -137,7 +137,7 @@ void run(string command, string a, string b) {
 		Task<string> other = spawn(() => Process.run("/bin/sh", ["-c", b], timeoutMs = 60000).stdout.trim());
 		try {
 			Process.run("/bin/sh", ["-c", a], timeoutMs = 1000);
-		} catch (SystemError e) {
+		} catch (PlatformError e) {
 			Console.print(f"{kindName(e.kind)} and {other.join()}");
 		}
 	} else if (command == "beside") {
@@ -151,7 +151,7 @@ void run(string command, string a, string b) {
 		for (i32 i = 0; i < 3; i += 1) {
 			try {
 				Process.run("/bin/sh", ["-c", a], timeoutMs = 1000);
-			} catch (SystemError e) {}
+			} catch (PlatformError e) {}
 		}
 		Console.print(f"{other.join()} wrong");
 	} else if (command == "hidden") {
@@ -168,7 +168,7 @@ void run(string command, string a, string b) {
 			i64 start = Clock.monotonicNanos();
 			try {
 				Process.run("sleep", ["60"], timeoutMs = 300);
-			} catch (SystemError e) {}
+			} catch (PlatformError e) {}
 			quickest = Math.min(quickest, Clock.monotonicNanos() - start);
 		}
 		Console.print(f"{other.join()} {quickest / 1000000}");
@@ -272,19 +272,19 @@ void run(string command, string a, string b) {
 	}
 }
 
-string kindName(SystemErrorKind kind) {
+string kindName(ErrorKind kind) {
 	switch (kind) {
-		case SystemErrorKind.NotFound:
+		case ErrorKind.NotFound:
 			return "NotFound";
-		case SystemErrorKind.PermissionDenied:
+		case ErrorKind.PermissionDenied:
 			return "PermissionDenied";
-		case SystemErrorKind.IsDirectory:
+		case ErrorKind.IsDirectory:
 			return "IsDirectory";
-		case SystemErrorKind.TimedOut:
+		case ErrorKind.TimedOut:
 			return "TimedOut";
-		case SystemErrorKind.Unsupported:
+		case ErrorKind.Unsupported:
 			return "Unsupported";
-		case SystemErrorKind.TooMuchOutput:
+		case ErrorKind.TooMuchOutput:
 			return "TooMuchOutput";
 		default:
 			return f"of kind {i32(kind)}";
@@ -295,8 +295,8 @@ i32 main() {
 	Vector<string> args = Runtime.args();
 	try {
 		run(args[1], args[2], args.length > 3 ? args[3] : "");
-	} catch (SystemError e) {
-		Console.print(f"error {kindName(e.kind)} {e.osCode}");
+	} catch (PlatformError e) {
+		Console.print(f"error {kindName(e.kind)} {e.code}");
 		return 2;
 	}
 	return 0;
@@ -335,9 +335,9 @@ class TestSystemProcess(unittest.TestCase):
         cls.addClassCleanup(cls.shared.cleanup)
         package = Path(cls.shared.name) / "ProcessTool"
         package.mkdir()
-        (package / "package.btrd").write_text(
-            "package ProcessTool;\ndependency Library.Core;\ndependency Library.System;\n")
-        (package / "btrc.toml").write_text(TOOL_BINDINGS)
+        (package / "btrc.toml").write_text(
+            manifest("ProcessTool", "Library.Core", "Library.System"))
+        tables(package, TOOL_BINDINGS)
         (package / "Main.btrc").write_text(TOOL)
         result = build.build(package, Path(cls.shared.name) / "store", jobs=4)
         if result.diagnostics:

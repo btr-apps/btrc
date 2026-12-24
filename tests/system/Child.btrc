@@ -1,6 +1,6 @@
 //! The program as a child of itself.
 
-import Library.System.{Clock, Directory, Env, Error, File, Path, Process, Terminal};
+import Library.System.{Clock, Directory, Env, File, Path, Process, Terminal};
 import SystemChecks.ConsoleWindow;
 
 /// Longer than the check that reads takes on a busy machine. If that check is ended, its readers end too.
@@ -19,7 +19,7 @@ i32 readUntil(string path, string stop) {
 				Console.print(f"{text.length} letters");
 				failed += 1;
 			}
-		} catch (SystemError e) {
+		} catch (PlatformError e) {
 			Console.print(e.message());
 			failed += 1;
 		}
@@ -65,8 +65,8 @@ public i32 child(string mode, Vector<string> args, string own) {
 		Console.print(Process.findExecutable(args[0]) || "none");
 		try {
 			Console.print(Process.run(args[0], ["code", "0"]).exitCode);
-		} catch (SystemError e) {
-			Console.print(e.kind == SystemErrorKind.NotFound ? "NotFound" : e.message());
+		} catch (PlatformError e) {
+			Console.print(e.kind == ErrorKind.NotFound ? "NotFound" : e.message());
 		}
 	} else if (mode == "place") {
 		string folder = Path.parent(Path.normalize(Process.executablePath()));
@@ -74,8 +74,8 @@ public i32 child(string mode, Vector<string> args, string own) {
 	} else if (mode == "startIn") {
 		try {
 			Console.print(Process.run(args[1], ["place"], cwd = args[0]).stdout.trim());
-		} catch (SystemError e) {
-			Console.print(e.kind == SystemErrorKind.NotFound ? "NotFound" : e.message());
+		} catch (PlatformError e) {
+			Console.print(e.kind == ErrorKind.NotFound ? "NotFound" : e.message());
 		}
 	} else if (mode == "spawner") {
 		ChildProcess one = Process.spawn(own, ["args", "from the child"]);

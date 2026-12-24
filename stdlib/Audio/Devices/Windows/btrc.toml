@@ -1,3 +1,9 @@
+# The C and COM interfaces of WASAPI and of the scheduler for audio threads that `Library.Audio.Devices` plays and records
+# through on Windows.
+[package]
+name = "Library.Audio.Devices.Windows"
+stdlib = ["Library.Core"]
+
 # How the audio interfaces of Windows are bound, for Library.Audio.Devices.
 
 [[native.bindings]]

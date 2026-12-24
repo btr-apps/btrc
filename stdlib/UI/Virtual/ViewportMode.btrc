@@ -1,0 +1,4 @@
+//! ViewportMode: what a scrolling view lets the user do.
+
+/// Which ways a viewport can be moved: not at all, down, sideways, or freely and with a zoom.
+public enum ViewportMode : u8 { Fixed = 0, ScrollY = 1, ScrollX = 2, PanZoom2D = 3 }
