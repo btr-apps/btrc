@@ -364,7 +364,7 @@ void main() {
             "[PASS] Sums.adds (not measured)", "Summary", "false true"])
 
 
-UI = (*CORE, "Library.Geometry", "Library.UI", "Library.Testing.UI")
+UI = (*CORE, "Library.Commands", "Library.Geometry", "Library.UI", "Library.Testing.UI")
 
 WINDOW = """import Library.Testing.UI.AutoQaHarness;
 import Library.Core.Collections.Handle;
@@ -484,7 +484,8 @@ void main() {
            "opens a dialog: passes", "no name: unnamed_control"])
 
     def test_only_the_allocations_of_the_app_are_counted(self):
-        self.assertEqual(self.lines("""import Library.Testing.QaSuite;
+        self.assertEqual(self.lines("""import Library.Commands.Commands;
+import Library.Testing.QaSuite;
 import Library.Core.Collections.Handle;
 import Library.Testing.UI.UiMonkey;
 import Library.Testing.UiTelemetry;
@@ -505,7 +506,8 @@ class Idle implements IUiDriverTarget {
 	public UiInspectNode? inspectNode(Handle<View> handle) { return null; }
 	public Handle<View> pressedNode { get => Handle(); }
 	public bool dispatchEvent(UiSyntheticEvent ev) { self.work(); return true; }
-	public string invokeMcpJson(string requestJson) { return ""; }
+	private Commands none = Commands();
+	public Commands commands { get => self.none; }
 	public void captureFrame(FrameBuffer into) { self.work(); if (!self.blank) { into.resize(8, 8); into.frame.setPixelRgba(4, 4, 0xFFFFFFFF); } }
 	public i64 viewRebuildCount { get => 0; }
 	public f64 displayRefreshHz { get => 120.0; }
@@ -568,12 +570,11 @@ void main() {
 """, UI), ["0 0", "3 944x400 1510400", "320x240 0"])
 
     def test_a_key_press_is_compared_as_numbers(self):
-        self.assertEqual(self.lines("""import Library.Core.Commands.Commands;
-import Library.Core.Data.JSON;
+        self.assertEqual(self.lines("""import Library.Commands.Commands;
 import Library.Testing.Measure;
 import Library.UI.Input.Keymap;
 
-i64 cost(Keymap keys, CommandDispatcher commands, string chord) {
+i64 cost(Keymap keys, Commands commands, string chord) {
 	i64 before = Measure.allocations();
 	keys.dispatch(chord, commands, true);
 	return Measure.allocations() - before;
@@ -588,7 +589,7 @@ void main() {
 		Console.print(KeyChord.parse(text) == null);
 	}
 	Keymap keys = Keymap();
-	CommandDispatcher commands = CommandDispatcher();
+	Commands commands = Commands();
 	keys.bind("Primary+Shift+K", "clear");
 	Console.print(f"{keys.lookupCommand("shift+cmd+k", true) || "none"} {keys.lookupCommand("shift+cmd+k", false) || "none"} {keys.lookupCommand("Cmd+K", true) || "none"}");
 	Console.print(f"{keys.press(KeyChord(KeyName.of("Tab"), shift = true), commands, true) == KeyDispatchOutcome.FocusPrev} {keys.unbind("Ctrl+Shift+K")} {keys.bindingCount}");
@@ -821,7 +822,7 @@ void main() {
 class Player(Programs):
     """btrc-drive, and a player for it to drive."""
 
-    PLAYER = WINDOW + """import Library.Core.Commands.Commands;
+    PLAYER = WINDOW + """import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
@@ -843,9 +844,9 @@ void main() {
 			playing = !playing;
 			host.tree.setTitle(clicked, playing ? "Pause" : "Play");
 		});
-		session.commands.register(CommandSpec("player.view", "What the player shows"), (JSONValue params) => {
+		session.commands.register(Command("player.view", description = "What the player shows"), (args) => {
 			Map<string, JSONValue> track = {"name": JSONValue.Text("Intro"), "loaded": JSONValue.Bool(loaded.isExpired)};
-			return CommandOutcome(JSONValue.Object({"playing": JSONValue.Bool(playing), "volume": JSONValue.Int(1), "track": JSONValue.Object(track)}));
+			return JSONValue.Object({"playing": JSONValue.Bool(playing), "volume": JSONValue.Int(1), "track": JSONValue.Object(track)});
 		});
 		session.sync();
 		AutoQaHarness.serveIfDriverSockSet(session, UiTelemetry(120.0));

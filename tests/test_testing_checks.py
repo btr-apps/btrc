@@ -52,10 +52,12 @@ import Library.Testing.TestRunner;
 import Library.UI.View.View;
 
 void ask(UiDriver driver, string method, Map<string, JSONValue> params) {
-	JSONValue request = JSONValue.Object({"method": JSONValue.Text(method), "params": JSONValue.Object(params)});
-	Map<string, JSONValue> answer = JSON.asObject(JSON.parse(driver.handleJsonRpc(JSON.stringify(request)))) || Map<string, JSONValue>();
+	JSONValue call = JSONValue.Object({"name": JSONValue.Text(method), "arguments": JSONValue.Object(params)});
+	JSONValue request = JSONValue.Object({"id": JSONValue.Int(1), "method": JSONValue.Text("tools/call"), "params": call});
+	Map<string, JSONValue> answer = JSON.asObject(JSON.parse(driver.answer(JSON.stringify(request)) || "{}")) || Map<string, JSONValue>();
 	Map<string, JSONValue> error = JSON.asObject(answer["error"]) || Map<string, JSONValue>();
-	Map<string, JSONValue> result = JSON.asObject(answer["result"]) || Map<string, JSONValue>();
+	Map<string, JSONValue> told = JSON.asObject(answer["result"]) || Map<string, JSONValue>();
+	Map<string, JSONValue> result = JSON.asObject(told["structuredContent"]) || Map<string, JSONValue>();
 	Console.print(JSON.asString(error["message"]) || f"{method} {JSON.asBool(result["dispatched"]) == true}");
 	if (result.has("reason")) {
 		Console.print(JSON.asString(result["reason"]) || "no text");
@@ -243,7 +245,7 @@ void main() {
            "covered: true true false true", "closed", "true true", "false false"])
 
     def test_a_shortcut_on_space_or_return(self):
-        self.assertEqual(self.lines(NODES + """import Library.Core.Commands.Commands;
+        self.assertEqual(self.lines(NODES + """import Library.Commands.Commands;
 import Library.Core.Collections.Handle;
 import Library.UI.View.View;
 
@@ -252,10 +254,7 @@ void main() {
 		Handle<View> mute = button(session, root, "mute");
 		Handle<View> name = node(session, root, ControlKind.TextField, "name", 200.0, 28.0);
 		session.host.onClick(mute, (Handle<View> clicked) => { Console.print("mute"); });
-		session.commands.register(CommandSpec("play", "Plays or pauses"), (JSONValue params) => {
-			Console.print("play");
-			return CommandOutcome(JSONValue.Null);
-		});
+		session.commands.action("play", "Plays or pauses", () => { Console.print("play"); });
 		session.sync();
 		Vector<string> chords = ["Space", "Return", "p", "Shift+P", "Ctrl+P"];
 		for chord in chords {
@@ -340,7 +339,8 @@ void main() {
            "slow click: false frame_budget hitch_count 15", "true"])
 
     def test_a_run_that_did_nothing_fails(self):
-        self.assertEqual(self.lines(NODES + """import Library.Testing.Goals;
+        self.assertEqual(self.lines(NODES + """import Library.Commands.Commands;
+import Library.Testing.Goals;
 import Library.Core.Collections.Handle;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
@@ -354,7 +354,8 @@ class Picture implements IUiDriverTarget {
 	public UiInspectNode? inspectNode(Handle<View> handle) { return null; }
 	public Handle<View> pressedNode { get => Handle(); }
 	public bool dispatchEvent(UiSyntheticEvent ev) { return false; }
-	public string invokeMcpJson(string requestJson) { return ""; }
+	private Commands none = Commands();
+	public Commands commands { get => self.none; }
 	public void captureFrame(FrameBuffer into) {
 		into.resize(64, 64);
 		MemoryRange<u8> bytes = into.frame.bytes;

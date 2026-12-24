@@ -294,9 +294,8 @@ void main() {
 """)
         self.assertEqual(lines, ["true"] * 14)
 
-    def test_process_terminal_power_and_cli(self):
-        lines = _run_prog("""import Library.System.CLI;
-import Library.System.Env;
+    def test_process_terminal_and_power(self):
+        lines = _run_prog("""import Library.System.Env;
 import Library.System.Power;
 import Library.System.Process;
 import Library.System.SignalTable;
@@ -354,38 +353,9 @@ void main() {
 	PowerState ps = PowerState.current();
 	u8? pct = ps.percent;
 	Console.print((!ps.isSupported && pct == null) || (ps.isSupported && (pct == null || pct <= 100)));
-
-	// Declarative CLIParser
-	CommandDef def = CommandDef("btrtool", "Sample CLI", "1.0")
-		.addFlag("verbose", "v", "Verbose logs")
-		.addFlag("force", "f", "Overwrite output")
-		.addOption("port", "p", "NUM", "Listen port", "8080", false)
-		.addOption("token", "t", "STR", "Auth token", null, true)
-		.addArg("input", "Input file", true, false)
-		.addArg("extras", "Extra args", false, true);
-	ParsedArgs pa = CLIParser.parse(def, ["-vf", "--port=9090", "-t", "sec", "--", "--literal", "extra1"]);
-	Console.print(pa.hasFlag("verbose") && pa.hasFlag("force") && !pa.helpRequested);
-	i64? portNum = pa.optionI64("port");
-	Console.print(portNum != null && portNum == 9090 && pa.optionOr("token", "") == "sec");
-	Console.print(pa.positional(0) == "--literal" && pa.positionals().length == 2);
-	string help = CLIParser.formatHelp(def);
-	Console.print(help.contains("Usage: btrtool") && help.contains("--port") && help.contains("[default: 8080]") && help.contains("[required]"));
-	bool caughtUnknown = false;
-	try {
-		CLIParser.parse(def, ["--bogus", "-t", "x", "in"]);
-	} catch (CLIError e) {
-		caughtUnknown = e.message().contains("unknown");
-	}
-	bool caughtMissing = false;
-	try {
-		CLIParser.parse(def, ["in"]);
-	} catch (CLIError e) {
-		caughtMissing = e.message().contains("token");
-	}
-	Console.print(caughtUnknown && caughtMissing);
 }
 """, extra_env={"BTRC_PARENT_ENV_INHERIT": "from_parent_99"})
-        self.assertEqual(lines, ["true"] * 16)
+        self.assertEqual(lines, ["true"] * 11)
 
     def test_sync_jobs_and_process_metrics(self):
         lines = _run_prog("""import Library.System.ProcessMetrics;

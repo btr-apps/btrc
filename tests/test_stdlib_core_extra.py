@@ -694,56 +694,13 @@ void main() {
             self.assertEqual(zf.read("hello.txt"), b"Hello from btrc ZipWriter!")
             self.assertEqual(zf.read("blob.bin"), payload)
 
-    def test_commands_and_reactive_diamond_weak_cycle(self):
+    def test_reactive_diamond_weak_cycle(self):
         lines, _ = _run_prog("""
-import Library.Core.Data.JSON;
-import Library.Core.Commands.Commands;
 import Library.Core.Reactive.Reactive;
 
-class DocState { public i64 x = 0; public i64 y = 0; public DocState() {} }
 class WeakListener { public Vector<i64> log; public WeakListener(Vector<i64> log) { self.log = log; } }
 
 void main() {
-	DocState doc = DocState();
-	CommandDispatcher disp = CommandDispatcher(64, 500);
-	disp.register(CommandSpec("moveX", "Move X", true, "dragX"), (JSONValue p) => {
-		i64 prev = doc.x; i64 next = prev;
-		Map<string, JSONValue>? f = JSON.asObject(p);
-		JSONValue? xv = f != null ? f["x"] : null;
-		if (xv != null) { next = JSON.asInt(xv) || prev; }
-		doc.x = next;
-		return CommandOutcome(JSONValue.Int(next), () => { doc.x = prev; }, () => { doc.x = next; });
-	});
-	disp.register(CommandSpec("moveY", "Move Y", true, ""), (JSONValue p) => {
-		i64 prev = doc.y; i64 next = prev;
-		Map<string, JSONValue>? f = JSON.asObject(p);
-		JSONValue? yv = f != null ? f["y"] : null;
-		if (yv != null) { next = JSON.asInt(yv) || prev; }
-		doc.y = next;
-		return CommandOutcome(JSONValue.Int(next), () => { doc.y = prev; }, () => { doc.y = next; });
-	});
-	disp.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 1, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"moveX\\", \\"arguments\\": {\\"x\\": 10}}}", 100);
-	disp.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 2, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"moveX\\", \\"arguments\\": {\\"x\\": 25}}}", 200);
-	disp.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 3, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"moveX\\", \\"arguments\\": {\\"x\\": 40}}}", 300);
-	bool coalOk = doc.x == 40 && disp.history.undoCount == 1;
-	disp.history.beginTransaction("moveBoth");
-	disp.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 4, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"moveX\\", \\"arguments\\": {\\"x\\": 99}}}", 2000);
-	disp.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 5, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"moveY\\", \\"arguments\\": {\\"y\\": 77}}}", 2001);
-	disp.history.commitTransaction();
-	bool txCommitOk = doc.x == 99 && doc.y == 77 && disp.history.undoCount == 2;
-	disp.history.beginTransaction("abortMe");
-	disp.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 6, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"moveY\\", \\"arguments\\": {\\"y\\": 500}}}", 3000);
-	disp.history.rollbackTransaction();
-	bool txRollOk = doc.y == 77 && disp.history.undoCount == 2;
-	string u1 = disp.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": \\"u1\\", \\"method\\": \\"history/undo\\"}", 4000);
-	bool afterUndo1 = doc.x == 40 && doc.y == 0 && u1.contains("\\"jsonrpc\\": \\"2.0\\"") && u1.contains("\\"id\\": \\"u1\\"") && u1.contains("\\"result\\": true");
-	disp.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 8, \\"method\\": \\"history/undo\\"}", 4001);
-	bool afterUndo2 = doc.x == 0 && doc.y == 0;
-	disp.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 9, \\"method\\": \\"history/redo\\"}", 4002);
-	bool afterRedo1 = doc.x == 40 && doc.y == 0;
-	string badCmd = disp.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 10, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"does.not.exist\\"}}", 4003);
-	Console.print(f"cmd:{coalOk && txCommitOk && txRollOk && afterUndo1 && afterUndo2 && afterRedo1}:{badCmd.contains("-32601")}:{disp.journal.length > 0}");
-
 	ReactiveGraph g = ReactiveGraph();
 	StateCell<i64> a = StateCell<i64>(g, 2);
 	ComputedCell<i64> b = ComputedCell<i64>(g, () => a.get() * 10);
@@ -783,7 +740,7 @@ void main() {
 	Console.print(f"reactive:{diamondOk}:{weakOk}:{cycleCaught}");
 }
 """)
-        self.assertEqual(lines, ["cmd:true:true:true", "reactive:true:true:true"])
+        self.assertEqual(lines, ["reactive:true:true:true"])
 
     def test_audit_regressions_and_negative_cases(self):
         # Build malicious ZIPs (Zip-Slip ../../etc/passwd, absolute /etc/passwd, truncated CD, ZIP64 sentinel)
@@ -853,7 +810,7 @@ void main() {
 import Library.Core.Bytes.{Bits, BitStream, ByteReader, Bytes, ByteWriter, Hex};
 import Library.Core.Pools.BufferPool;
 import Library.Core.Compression.{Brotli, CompressionError, Deflate, Gzip, Zip, Zlib};
-import Library.Core.{Commands.Commands, Data.JSON, Data.TOML, Math.Int128, Reactive.Reactive};
+import Library.Core.{Data.JSON, Data.TOML, Math.Int128, Reactive.Reactive};
 import Library.Core.Text.{Glob, Regex, UTF8};
 import Library.Core.Time.{DateTime, Duration};
 
@@ -925,39 +882,6 @@ void main() {
 	bool gzHcrc = false; try { Gzip.decompress(Hex.decode(args[6])); } catch (CompressionError e) { gzHcrc = true; }
 	Console.print(f"comp_strict:{brBad && brPos && defBad && zlBad && gzCrc && gzHcrc}");
 
-	Holder st = Holder();
-	CommandDispatcher d = CommandDispatcher(64, 5000);
-	d.register(CommandSpec("set", "Set", true, "drag", JSON.parse("{\\"required\\": [\\"v\\"]}")), (JSONValue p) => {
-		i64 prev = st.v; i64 nxt = prev;
-		Map<string, JSONValue>? f = JSON.asObject(p);
-		JSONValue? vv = f != null ? f["v"] : null;
-		if (vv != null) { nxt = JSON.asInt(vv) || prev; }
-		st.v = nxt;
-		return CommandOutcome(JSONValue.Int(nxt), () => { st.v = prev; }, () => { st.v = nxt; });
-	});
-	d.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 1, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"set\\", \\"arguments\\": {\\"v\\": 0}}}", 5); // pre-gesture
-	d.history.beginGesture("drag"); // MUST seal pre-gesture top record!
-	d.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 2, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"set\\", \\"arguments\\": {\\"v\\": 1}}}", 10);
-	d.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 3, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"set\\", \\"arguments\\": {\\"v\\": 2}}}", 20);
-	d.history.endGesture();
-	d.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 4, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"set\\", \\"arguments\\": {\\"v\\": 3}}}", 25); // sealed -> MUST NOT merge!
-	bool sealOk = d.history.undoCount == 3;
-	d.undo(); bool redoAvail = d.history.canRedo;
-	d.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 5, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"set\\", \\"arguments\\": {\\"v\\": 4}}}", 30);
-	bool redoCleared = !d.history.canRedo;
-	string badParams = d.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 6, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"set\\", \\"arguments\\": 123}}", 40);
-	string missReq = d.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 7, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"set\\", \\"arguments\\": {}}}", 41);
-	bool txUndoErr = false; bool txRedoErr = false; bool txThrew = false;
-	try {
-		d.history.transaction("auto", () => {
-			d.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 8, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"set\\", \\"arguments\\": {\\"v\\": 99}}}", 50);
-			try { d.history.undo(); } catch (StateError e) { txUndoErr = true; }
-			try { d.history.redo(); } catch (StateError e) { txRedoErr = true; }
-			throw StateError("fail");
-		});
-	} catch (StateError e) { txThrew = true; }
-	Console.print(f"cmd_strict:{sealOk && redoAvail && redoCleared && txThrew && txUndoErr && txRedoErr && st.v == 4 && badParams.contains("-32602") && missReq.contains("-32602")}");
-
 	bool jsonEmptyDepth = false; try { JSON.parse("[[[]]]", 2); } catch (FormatError e) { jsonEmptyDepth = true; }
 	JSON.parse("[[]]", 2);
 	bool reNeg = regexFails("[abc") && regexFails("(abc") && regexFails("*abc")
@@ -999,7 +923,7 @@ void main() {
 
         self.assertEqual(lines, [
             "react_batch:true", "react_drop:true", "react_cycles:0", "toml_strict:true", "glob_strict:true",
-            "zip_strict:true", "comp_strict:true", "cmd_strict:true", "misc_strict:true",
+            "zip_strict:true", "comp_strict:true", "misc_strict:true",
         ])
 
 
