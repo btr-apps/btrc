@@ -182,9 +182,9 @@ public struct MidiEvent {
 }
 
 /// The events of one track.
-public class MidiTrack {
+public struct MidiTrack {
 	/// In any order. `MidiFile.encode` writes them by their ticks.
-	public Vector<MidiEvent> events = [];
+	public const Vector<MidiEvent> events = [];
 
 	public MidiTrack() {}
 
@@ -196,9 +196,9 @@ public class MidiTrack {
 
 /// From where on a tempo holds: its tick, its microseconds in a quarter note, and the seconds that passed until then.
 public struct TempoEntry {
-	public i64 tick;
-	public i64 microsPerQuarter;
-	public f64 secondsAtTick;
+	public const i64 tick;
+	public const i64 microsPerQuarter;
+	public const f64 secondsAtTick;
 
 	@inline @noThrow public TempoEntry(i64 tick, i64 microsPerQuarter, f64 secondsAtTick) {
 		self.tick = tick;
@@ -212,10 +212,10 @@ public struct TempoEntry {
 }
 
 /// Variable-Length Quantity (VLQ) and Standard MIDI File (SMF Type 0 & Type 1) codec.
-public class MidiFile {
-	u16 fmtType;
-	u16 divVal;
-	public Vector<MidiTrack> tracks;
+public struct MidiFile {
+	public const u16 formatType;
+	public const u16 division;
+	public const Vector<MidiTrack> tracks;
 
 	/// Creates a MIDI file (`formatType` 0 or 1, `division` ticks per quarter note).
 	public MidiFile(u16 formatType = 1, u16 division = 480) {
@@ -225,13 +225,11 @@ public class MidiFile {
 		if (division == u16(0) || (division & u16(0x8000)) != u16(0)) {
 			throw InvalidArgumentError("MidiFile division must be positive PPQN (1..32767)");
 		}
-		self.fmtType = formatType;
-		self.divVal = division;
+		self.formatType = formatType;
+		self.division = division;
 		self.tracks = Vector<MidiTrack>();
 	}
 
-	@inline @realtime public u16 formatType { get => self.fmtType; }
-	@inline @realtime public u16 division { get => self.divVal; }
 	/// Encodes a 28-bit non-negative integer as MIDI Variable-Length Quantity (1..4 bytes).
 	public static void encodeVlq(i64 value, ByteWriter out) {
 		if (value < 0 || value > 0x0FFFFFFF) {
@@ -281,14 +279,14 @@ public class MidiFile {
 
 	/// Encodes this `MidiFile` to a valid SMF byte buffer without mutating caller tracks.
 	public MemoryRange<u8> encode() {
-		if (self.fmtType == u16(0) && self.tracks.length > 1) {
+		if (self.formatType == u16(0) && self.tracks.length > 1) {
 			throw InvalidArgumentError("SMF format 0 allows at most 1 track");
 		}
 		if (self.tracks.length > 65535) {
 			throw InvalidArgumentError("MidiFile track count exceeds u16 maximum");
 		}
 		ByteWriter out = ByteWriter(128);
-		MidiMthdHeader(self.fmtType, u16(self.tracks.length), self.divVal).write(out);
+		MidiMthdHeader(self.formatType, u16(self.tracks.length), self.division).write(out);
 		for trk in self.tracks {
 			Vector<MidiEvent> sorted = trk.events.clone();
 			sorted.sortBy((a, b) => a.tick < b.tick ? -1 : (a.tick > b.tick ? 1 : 0));

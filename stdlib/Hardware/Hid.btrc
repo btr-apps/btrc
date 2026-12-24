@@ -487,13 +487,14 @@ public class VirtualHidTransport implements IHidTransport {
 
 /// Owned, deterministically closed (`@closes`) HID device session backed by `IHidTransport`.
 public class HidDevice {
-	HidDeviceInfo devInfo;
+	/// Identification metadata for this HID device.
+	public const HidDeviceInfo info;
 	IHidTransport transport;
 	i64 writtenCount = 0;
 	bool closed = false;
 
 	HidDevice(HidDeviceInfo info, IHidTransport transport) {
-		self.devInfo = info;
+		self.info = info;
 		self.transport = transport;
 	}
 
@@ -514,9 +515,6 @@ public class HidDevice {
 			throw StateError("HID device is closed");
 		}
 	}
-
-	/// Identification metadata for this HID device.
-	@inline @realtime public HidDeviceInfo info { get => self.devInfo; }
 
 	/// Whether this device handle has been closed.
 	@inline @realtime public bool isClosed { get => self.closed; }
