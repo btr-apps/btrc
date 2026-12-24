@@ -119,8 +119,8 @@ public abstract class Field<T> implements IValue<T> {
 		self.live().dropPreview(self.name);
 	}
 
-	private JSONValue arguments(T value) {
-		return JSONValue.Object({"value": self.toJSON(self.accepted(value))});
+	private Map<string, JSONValue> arguments(T value) {
+		return {"value": self.toJSON(self.accepted(value))};
 	}
 
 	private Commands live() {
