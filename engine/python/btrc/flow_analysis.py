@@ -371,7 +371,7 @@ def given(function: Core) -> list[Local]:
         for each in value if isinstance(value, list) else [value]:
             if parameter.takes != "code" or parameter.has("body") or not isinstance(each, Core):
                 continue
-            while each.feature.closes or each.feature.bounds in ("min", "range"):
+            while not declared(each) and each.values and isinstance(each.values[-1], Core):  # after an annotation
                 each = each.values[-1]
             found += declared(each)
     return found

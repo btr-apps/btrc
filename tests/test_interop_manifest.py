@@ -215,6 +215,19 @@ class RecordsOfObjectiveC(Interop):
             "\tConsole.print(MTLTextureDescriptor_pixelFormat(flat));\n}\n"))
 
 
+    @live_macos
+    def test_a_function_and_a_variable_of_an_objective_c_header(self):
+        self.prints(["true", "true", "true"], (
+            'symbols = []\n[[native.bindings]]\nmodule = "App.Metal"\n'
+            'sdk-header = ["objc/runtime.h", "Foundation/NSString.h", "Metal/MTLDevice.h", "Metal/MTLCommandBuffer.h"]\n'
+            'symbols = ["MTLCreateSystemDefaultDevice", "MTLDevice.hasUnifiedMemory", "MTLCommandBufferErrorDomain", '
+            '"NSString.length"]\n[native.bindings.resources]\nMtlObject = { types = ["id"], prefixes = ["MTL"] }\n'), "", (
+            "import App.Metal;\n\nvoid main() {\n\tMtlObject? device = MTLCreateSystemDefaultDevice();\n"
+            "\tConsole.print(device != null);\n\tif (device != null) {\n"
+            "\t\tConsole.print(MTLDevice_hasUnifiedMemory(device));\n\t}\n"
+            "\tNSString domain = MTLCommandBufferErrorDomain();\n\tConsole.print(NSString_length(domain) > 5);\n}\n"))
+
+
 class Resources(Interop):
     """`[native.bindings.resources]` says which class holds a library's objects, and which function ends one."""
 
@@ -250,8 +263,9 @@ class Resources(Interop):
         self.runs(["4", "4", "close 4"], "lib_open lib_number lib_first lib_row_number", (
             '[native.bindings.resources]\nDatabase = { types = ["lib_db"], release = "lib_close" }\n'
             'Row = { types = ["lib_row"], ownership = "borrowed" }\n'), (
-            "\tDatabase database = lib_open(4);\n\tConsole.print(lib_number(database));\n"
-            "\tConsole.print(lib_row_number(lib_first(database)));\n"))
+            "\tDatabase? database = lib_open(4);\n\tif (database != null) {\n\t\tConsole.print(lib_number(database));\n"
+            "\t\tRow? row = lib_first(database);\n\t\tif (row != null) {\n"
+            "\t\t\tConsole.print(lib_row_number(row));\n\t\t}\n\t}\n"))
 
     def test_without_types_a_class_has_the_name_of_its_type(self):
         self.runs(["true", "close 5"], "lib_open", (
@@ -262,7 +276,8 @@ class Resources(Interop):
         self.runs(["6", "release 6, 1 left", "release 6, 0 left"], "lib_open lib_first", (
             '[native.bindings.resources]\nDatabase = { types = ["lib_db", "lib_row"], retain = "lib_retain", '
             'release = "lib_release" }\n[native.bindings.overrides.lib_first]\nresult = "borrowed"\n'), (
-            "\tDatabase database = lib_open(6);\n\tDatabase? again = lib_first(database);\n\tConsole.print(6);\n"))
+            "\tDatabase? database = lib_open(6);\n\tif (database != null) {\n"
+            "\t\tDatabase? again = lib_first(database);\n\t\tConsole.print(\"6\");\n\t}\n"))
 
     def test_an_object_can_be_a_number(self):
         self.runs(["leave 9"], "lib_connect", (
@@ -296,12 +311,15 @@ class Resources(Interop):
             'symbols = []\n[[native.bindings]]\nmodule = "App.Lists"\n'
             'sdk-header = ["objc/runtime.h", "CoreFoundation/CFBase.h", '
             '"Foundation/NSString.h", "Foundation/NSError.h"]\n'
-            'symbols = ["NSString.stringWithContentsOfFile:encoding:error:", "CFCopyDescription"]\n'
+            'symbols = ["NSString.stringWithUTF8String:", "NSString.stringWithContentsOfFile:encoding:error:", '
+            '"CFCopyDescription"]\n'
             '[native.bindings.resources]\nAny = { types = ["CFTypeRef", "id"], prefixes = ["CF", "NS"] }\n'), "", (
             "import App.Lists;\n\nvoid main() {\n\tfor (i64 i = 0; i < 2; i += 1) {\n"
-            '\t\tvar (text, error) = NSString_stringWithContentsOfFile_encoding_error("/no such file", 4);\n'
+            '\t\tAny? path = NSString_stringWithUTF8String("/no such file");\n\t\tif (path == null) {\n'
+            "\t\t\treturn;\n\t\t}\n"
+            "\t\tvar (text, error) = NSString_stringWithContentsOfFile_encoding_error(path, 4);\n"
             "\t\tConsole.print(text == null && error != null);\n\t\tif (error != null) {\n"
-            "\t\t\tAny described = CFCopyDescription(error);\n\t\t}\n\t}\n}\n"))
+            "\t\t\tAny? described = CFCopyDescription(error);\n\t\t}\n\t}\n}\n"))
 
 
 class Statements(unittest.TestCase):

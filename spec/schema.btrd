@@ -516,6 +516,12 @@ annotation constant;
 @on(Number) @takes(1)
 annotation count;
 
+/// A parameter that no program writes: where the feature stands in the program. A `Number` is the number of the line,
+/// and a `String` the name of the module. A default value that is such a feature stands where the call is that leaves the
+/// argument out, so a function can say where it was called.
+@on(Number, String)
+annotation place;
+
 /// The module is inside the one that another parameter names: its name is that one's name, a dot,
 /// and what the program writes here. The parameter it names is then no module by itself, as
 /// `Library` isn't in `import Library.{System.Process, System.Platform};`.
@@ -642,6 +648,12 @@ annotation closes;
 /// Marks a feature around a parameter whose argument the function reads itself: a call makes a closure of it.
 @on(feature)
 annotation lazy;
+
+/// Marks a feature around a parameter whose object the function has alone from the call on, or around a function whose
+/// caller has the result alone: nothing else that the program goes on using leads to the object. With `receiver`, the
+/// caller has the result alone only until it uses the object that it called the function on for anything else.
+@on(feature) @takes(0, 1) @words(receiver)
+annotation exclusive;
 
 /// Marks a member wrapper that constrains an enclosing generic type's type parameter to a
 /// category for that member (such as `@when(T : integer) member`).

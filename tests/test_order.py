@@ -11,6 +11,7 @@ from btrc.build import build
 from manifests import declare, here, manifest
 from test_build import ROOT
 from test_gpu import verify_spirv
+from test_interop_safety import Interop
 from test_soundness import Programs
 
 BOX = """
@@ -457,6 +458,17 @@ class Places(Programs):
                      "range 2 104", "read 202 201 102"], *KINDS.partition("void main() {\n")[2].rpartition("}")[0].split("\n"),
                     before=KINDS.partition("void main() {\n")[0])
 
+    def test_a_part_of_what_no_variable_has_is_read_from_a_copy(self):
+        """`cross` keeps its operands in variables, which stay before what is computed from them."""
+        self.prints(["3", "12", "5"], "Console.print(i64(cross(made(1), made(2)).y));", "Console.print((step() > 0 ? spot(step()) : spot(9)).n);",
+                    "Console.print(step());", before="""import Library.Core.Math;
+struct Spot { public i64 n = 0; }
+class At { public static i64 n = 0; }
+i64 step() { At.n += 1; return At.n; }
+Spot spot(i64 n) { Spot made = Spot(); made.n = n * 3; return made; }
+f32x3 made(i64 n) { step(); return f32x3(f32(n), 2.0, 3.0); }
+""")
+
     def test_a_loop_sees_what_another_thread_writes_to_a_cell(self):
         """All fields of the object are private and never assigned, but its cell changes, so a loop can't read a copy."""
         workspace = self.program((
@@ -480,3 +492,38 @@ public class Raised {
         result = workspace.build()
         self.assertEqual([], result.diagnostics)
         self.assertEqual(["3"], workspace.output(result))
+
+
+class Foreign(Interop):
+    """What a C function gets, by value or by address, is what the operand was when it was evaluated."""
+
+    HEADER = (
+        "#include <stdint.h>\ntypedef struct { int32_t x; int32_t y; } spot_t;\n"
+        "static inline int32_t both(const spot_t *spot, int32_t by) { return spot->x * 10 + spot->y + by; }\n"
+        "static inline int32_t two(const spot_t *a, const spot_t *b) { return a->x * 100 + b->x; }\n"
+        "static inline int32_t value(spot_t s, int32_t by) { return s.x * 10 + s.y + by; }\n"
+        "static inline int32_t add(int32_t *to, int32_t by) { *to += by; return by; }\n")
+    MANIFEST = (
+        'symbols = ["both", "two", "value", "add"]\n[native.bindings.overrides.add]\nparameters = { to = "inout" }\n'
+        '[[native.bindings.records]]\nname = "Spot"\nc-type = "spot_t"\nby-value = true\n'
+        'fields = [{ name = "x", type = "i32", c-type = "int32_t" }, { name = "y", type = "i32", c-type = "int32_t" }]\n')
+
+    def test_a_structure_passed_by_address(self):
+        cases = {
+            "both(h.spot, h.move())": "112", "both(h.table[0], h.move())": "112", "both(h.all[0], h.move())": "112",
+            "value(h.spot, h.move())": "112", "two(h.spot, h.moved())": "105", "two(h.moved(), h.spot)": "507",
+            "two(h.spot, h.spot)": "101", "two(h.next().spot, h.spot)": "107", "two(own, h.moved()) + own.x": "106",
+            "added(h) + h.spot.x": "35"}
+        self.prints([*cases.values()], self.MANIFEST, self.HEADER, """class Holder {
+	public Spot spot = Spot(1, 2);
+	public Spot[2] table = [Spot(1, 2), Spot(3, 4)];
+	public Vector<Spot> all = [Spot(1, 2), Spot(3, 4)];
+	i32 move() { self.spot = Spot(7, 0); self.table[0] = Spot(8, 0); self.all[0] = Spot(9, 0); return 100; }
+	Spot moved() { self.move(); return Spot(5, 5); }
+	Holder next() { self.move(); return Holder(); }
+}
+i32 added(Holder h) { var (by, to) = add(h.spot.x, 3); return by * 10 + to; }
+void main() {
+	Holder h = Holder();
+	Spot own = h.spot;
+""" + "".join(f"\th = Holder();\n\tConsole.print({each});\n" for each in cases) + "}\n")

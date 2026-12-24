@@ -30,6 +30,7 @@ BUILT_IN = ("value", "n", "enclosing", "before", "cleanup", "unwind", "expr", "r
             "params", "fields", "drops", "visits", "envParams", "inits", "captureArgs", "name", *layout.LAYOUT_SLOTS)
 AROUND = ("before", "after")  # a core feature's templates for a line before the statement it is in, and one after
 OF_TYPE = ("name", "value", "n", "stride", "align")  # and those of a template of a generic type
+OF_HELPER = ("n", "fields", "size", "offset", "count")  # and those of a helper that is written for a type
 COUNTED = "referenceCounted"  # in @when: the types that are reference counted
 
 
@@ -135,7 +136,7 @@ class Emit:
             + tuple(layout.LAYOUT_SLOTS) * bool("TypeName" in feature.declares or "Field" in feature.declares
                                                 or any(p.has("memberOf") and p.takes == "Field"
                                                        for p in feature.parameters))))
-        main_own = (*own[:1], *extra_own)
+        main_own = (*(own if own == OF_HELPER else own[:1]), *extra_own)
         self.template = target.template(emit.text(), feature, types, emit.where, main_own)
         self.named = {name: target.template(text, feature, types, emit.where, own or (*BUILT_IN, *extra_own))
                       for name, text in emit.named.items()}
@@ -251,7 +252,7 @@ class Target:
             if any(each.generics != generics for each in written) or len(generics) > 1:
                 raise LanguageError(f"{written[0].where}: helper '{helper}' takes at most one type parameter")
             feature = Feature(helper, VALUE, None, generics, [], [], None, written[0].where)
-            emits = self.templates(feature, written, ("n",) if generics else (COMPILED,))
+            emits = self.templates(feature, written, OF_HELPER if generics else (COMPILED,))
             for each in emits:
                 each.param = next(iter(generics), None)
             (self.type_helpers if generics else self.helpers)[helper] = emits

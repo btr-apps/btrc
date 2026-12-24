@@ -30,18 +30,18 @@ const i64 MAX_SCENE_HIERARCHY_DEPTH = 256;
 
 /// What draws an entity.
 public struct Renderable {
-	public Handle<GpuRenderPipeline> pipelineId;
-	public Handle<GpuBuffer> vertexBufferId;
-	public Handle<GpuBuffer> indexBufferId;
+	public const Handle<GpuRenderPipeline> pipelineId;
+	public const Handle<GpuBuffer> vertexBufferId;
+	public const Handle<GpuBuffer> indexBufferId;
 
 	/// The buffer in the shaders' slot 0, if there is one.
-	public Handle<GpuBuffer> slotBufferId;
-	public i32 vertexCount;
-	public i32 indexCount;
+	public const Handle<GpuBuffer> slotBufferId;
+	public const i32 vertexCount;
+	public const i32 indexCount;
 
 	/// What has a lower key is drawn first.
-	public i32 sortKey;
-	public u32 layerMask;
+	public const i32 sortKey;
+	public const u32 layerMask;
 
 	/// Vertices, or indices if there are any, for a pipeline to draw. Without a pipeline or without a count this is an
 	/// `InvalidArgumentError`.

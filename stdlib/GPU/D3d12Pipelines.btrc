@@ -144,8 +144,8 @@ class D3d12Layout {
 }
 
 /// Every distinct root signature that the device's pipelines use.
-class D3d12LayoutCache {
-	Vector<D3d12Layout> layouts;
+struct D3d12LayoutCache {
+	const Vector<D3d12Layout> layouts;
 
 	D3d12LayoutCache() {
 		self.layouts = Vector<D3d12Layout>();
@@ -317,25 +317,20 @@ class D3d12RenderPipelineEntry {
 	RenderPipelineDesc desc;
 	bool isStrip;
 	// The bytes from one vertex to the next, by vertex buffer slot, and a bit for each slot in use.
-	MemoryRange<u32> strides;
-	u32 vertexSlots;
+	u32[MAX_VERTEX_BUFFER_SLOTS] strides = [0; MAX_VERTEX_BUFFER_SLOTS];
+	u32 vertexSlots = 0;
 
 	D3d12RenderPipelineEntry(D3d12GraphicsPsoDesc record, D3d12Layout layout, RenderPipelineDesc desc, bool isStrip) {
-		MemoryRange<u32> bySlot = MemoryRange.allocate<u32>(i64(MAX_VERTEX_BUFFER_SLOTS));
-		bySlot.fill(0);
-		u32 inUse = 0;
-		for l in desc.vertexLayouts {
-			bySlot[i64(l.bufferSlot)] = u32(l.stride);
-			inUse |= u32(1) << u32(l.bufferSlot);
-		}
 		self.record = record;
 		self.variants = Vector<D3d12Variant>();
 		self.pipelines = Vector<ID3D12PipelineState>();
 		self.layout = layout;
 		self.desc = desc;
 		self.isStrip = isStrip;
-		self.strides = bySlot;
-		self.vertexSlots = inUse;
+		for l in desc.vertexLayouts {
+			self.strides[l.bufferSlot] = u32(l.stride);
+			self.vertexSlots |= u32(1) << u32(l.bufferSlot);
+		}
 	}
 
 	/// The variant with the depth bias of the pipeline's description.
@@ -369,9 +364,9 @@ class D3d12RenderPipelineEntry {
 	}
 }
 
-class D3d12ComputePipelineEntry {
-	ID3D12PipelineState pipeline;
-	D3d12Layout layout;
+struct D3d12ComputePipelineEntry {
+	const ID3D12PipelineState pipeline;
+	const D3d12Layout layout;
 
 	D3d12ComputePipelineEntry(ID3D12PipelineState pipeline, D3d12Layout layout) {
 		self.pipeline = pipeline;

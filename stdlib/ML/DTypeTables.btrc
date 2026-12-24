@@ -285,31 +285,15 @@ StoredType? ggufStoredType(u32 code) {
 /// How many bytes a number of this type takes in a GGUF header, or 0 for a text or an array.
 @inline @realtime public i64 ggufValueTypeBytes(GgufValueType type) {
 	switch (type) {
-		case GgufValueType.UInt8:
+		case GgufValueType.UInt8, GgufValueType.Int8, GgufValueType.Bool:
 			return 1;
-		case GgufValueType.Int8:
-			return 1;
-		case GgufValueType.Bool:
-			return 1;
-		case GgufValueType.UInt16:
+		case GgufValueType.UInt16, GgufValueType.Int16:
 			return 2;
-		case GgufValueType.Int16:
-			return 2;
-		case GgufValueType.UInt32:
+		case GgufValueType.UInt32, GgufValueType.Int32, GgufValueType.Float32:
 			return 4;
-		case GgufValueType.Int32:
-			return 4;
-		case GgufValueType.Float32:
-			return 4;
-		case GgufValueType.UInt64:
+		case GgufValueType.UInt64, GgufValueType.Int64, GgufValueType.Float64:
 			return 8;
-		case GgufValueType.Int64:
-			return 8;
-		case GgufValueType.Float64:
-			return 8;
-		case GgufValueType.String:
-			return 0;
-		case GgufValueType.Array:
+		case GgufValueType.String, GgufValueType.Array:
 			return 0;
 	}
 }
