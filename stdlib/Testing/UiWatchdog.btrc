@@ -59,11 +59,6 @@ public struct StallEvent {
 	public string toJSON(bool pretty = false) {
 		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
-
-	/// Whether two events say the same in every field.
-	@inline @noThrow public bool operator ==(StallEvent other) {
-		return self.stallIndex == other.stallIndex && self.detectedAtNanos == other.detectedAtNanos && self.stallDurationNanos == other.stallDurationNanos && self.frameIndex == other.frameIndex && self.phase == other.phase && (self.instructionAddress || 0) == (other.instructionAddress || 0) && self.symbolName == other.symbolName;
-	}
 }
 
 /// A heartbeat of the app, and what the app was doing then.

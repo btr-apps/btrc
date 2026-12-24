@@ -101,11 +101,6 @@ public struct MilestoneSpec {
 	public string toJSON(bool pretty = false) {
 		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
-
-	/// Exact milestone equality.
-	@inline @noThrow public bool operator ==(MilestoneSpec other) {
-		return self.order == other.order && self.id == other.id && self.title == other.title;
-	}
 }
 
 /// A goal: a metric, and the target that it has to reach.

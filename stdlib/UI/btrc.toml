@@ -267,7 +267,7 @@ symbols = [
 	"NSMenu.setAutoenablesItems:",
 	"NSMenu.performActionForItemAtIndex:",
 	"NSMenuItem.initWithTitle:action:keyEquivalent:",
-	"NSMenuItem.separatorItem",
+	"NSMenuItem.separatorItem", "NSMenuItem.isSeparatorItem",
 	"NSMenuItem.setTarget:",
 	"NSMenuItem.setAction:",
 	"NSMenuItem.setEnabled:",

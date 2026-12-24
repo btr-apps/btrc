@@ -41,7 +41,7 @@ BOX = (
 ONE = "static inline int one(void) { return 1; }\n"
 IN_ORDER = (
     'void main() {\n\tConsole.print(one());\n\tConsole.print("zwei é");\n\tConsole.print(one() + 2);\n'
-    '\tstring.printError("fehler ü");\n\tConsole.print(one() == 1);\n}\n')
+    '\tConsole.printError("fehler ü");\n\tConsole.print(one() == 1);\n}\n')
 PRINTED = "1\nzwei é\n3\nfehler ü\ntrue\n"
 
 

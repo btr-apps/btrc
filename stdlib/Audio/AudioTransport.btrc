@@ -1,0 +1,263 @@
+//! AudioTransport: sample-accurate audio transport clock with BPM, time signature, beat/bar/tick math,
+//! recording/playback state, and seamless loop region wrapping.
+//! ```btrc
+//! import Library.Audio.AudioTransport;
+//!
+//! void main() {
+//! 	AudioTransport tr = AudioTransport(48000.0, 120.0, 4, 4, 480);
+//! 	tr.setLoop(0, 96000, true);
+//! 	tr.play();
+//! 	var (pos, wraps) = tr.advance(120000);
+//! 	Console.print(pos == 24000 && wraps == 1); // => true
+//! }
+//! ```
+
+import Library.Audio.DSP.AudioMath;
+
+const f64 MIN_BPM = 1.0;
+const f64 MAX_BPM = 999.0;
+const f64 MAX_SAFE_SAMPLE_F64 = 9.0e18;
+
+/// Lifecycle state of an `AudioTransport`.
+public enum TransportState : u8 { Stopped = 0, Playing = 1, Recording = 2 }
+
+/// Sample-accurate DAW/sequencer transport clock and musical timeline converter (packed 64B cache-line aligned).
+@align(64) public struct AudioTransport {
+	f64 rate;
+	f64 tempoBpm;
+	i64 ticksPerQuarter;
+	i64 position = 0;
+	i64 loopStart = 0;
+	i64 loopEnd = 0;
+	i32 sigNumerator;
+	i32 sigDenominator;
+	bool looping = false;
+	TransportState currentState = TransportState.Stopped;
+
+	/// Creates a transport clock at dynamic `sampleRate` Hz (`[1.0, 3072000.0]`) and `bpm` (`[1.0, 999.0]`).
+	public AudioTransport(f64 sampleRate, f64 bpm = 120.0, i32 numerator = 4, i32 denominator = 4, i64 ppqn = 480) {
+		requireValidSampleRate(sampleRate, "AudioTransport");
+		if (!Math.isFinite(bpm) || bpm < MIN_BPM || bpm > MAX_BPM) {
+			throw InvalidArgumentError("AudioTransport bpm must be finite and in [1.0, 999.0]");
+		}
+		if (numerator <= 0 || denominator <= 0 || (denominator & (denominator - 1)) != 0) {
+			throw InvalidArgumentError("AudioTransport time signature must have positive numerator and power-of-two denominator");
+		}
+		if (ppqn <= 0) {
+			throw InvalidArgumentError("AudioTransport ppqn must be positive");
+		}
+		self.rate = sampleRate;
+		self.tempoBpm = bpm;
+		self.sigNumerator = numerator;
+		self.sigDenominator = denominator;
+		self.ticksPerQuarter = ppqn;
+	}
+
+	/// Current sample rate in Hz (setting ignores values outside finite `[1.0, 3072000.0]`, `@dsp`).
+	@inline @dsp public f64 sampleRate { get => self.rate; set {
+		if (Math.isFinite(value) && value >= AUDIO_MIN_SAMPLE_RATE && value <= AUDIO_MAX_SAMPLE_RATE) {
+			self.rate = value;
+		}
+	} }
+
+	/// Current tempo in beats (quarter notes) per minute (setting clamps finite values to `[1.0, 999.0]`, `@dsp`).
+	@inline @dsp public f64 bpm { get => self.tempoBpm; set {
+		if (Math.isFinite(value)) {
+			self.tempoBpm = Math.clamp(value, MIN_BPM, MAX_BPM);
+		}
+	} }
+
+	/// Time signature numerator (beats per bar).
+	@inline @dsp public i32 numerator { get => self.sigNumerator; }
+
+	/// Time signature denominator (note value receiving one beat, power of two).
+	@inline @dsp public i32 denominator { get => self.sigDenominator; }
+
+	/// Pulses (ticks) per quarter note (`>= 1`).
+	@inline @dsp @range(min = 1) public i64 ppqn { get {
+		i64 v = self.ticksPerQuarter;
+		return v >= 1 ? v : 1;
+	} }
+
+	/// Current playhead position in samples (`>= 0`).
+	@inline @dsp @range(min = 0) public i64 samplePosition { get {
+		i64 v = self.position;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Current transport state (`Stopped`, `Playing`, or `Recording`).
+	@inline @dsp public TransportState state { get => self.currentState; }
+
+	/// Whether loop wrapping is enabled.
+	@inline @dsp public bool loopEnabled { get => self.looping; }
+
+	/// Inclusive loop start sample (`>= 0`).
+	@inline @dsp @range(min = 0) public i64 loopStartSample { get {
+		i64 v = self.loopStart;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Exclusive loop end sample (`>= 0`).
+	@inline @dsp @range(min = 0) public i64 loopEndSample { get {
+		i64 v = self.loopEnd;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Number of samples per quarter-note beat (`@dsp`).
+	@inline @dsp public f64 samplesPerBeat { get => self.rate * 60.0 / self.tempoBpm; }
+
+	/// Number of samples per musical bar (`@dsp`).
+	@inline @dsp public f64 samplesPerBar { get => self.samplesPerBeat * f64(self.sigNumerator) * (4.0 / f64(self.sigDenominator)); }
+
+	/// Updates time signature (`@dsp`, ignored if invalid).
+	@mut @inline @dsp public void setTimeSignature(i32 numerator, i32 denominator) {
+		if (numerator > 0 && denominator > 0 && (denominator & (denominator - 1)) == 0) {
+			self.sigNumerator = numerator;
+			self.sigDenominator = denominator;
+		}
+	}
+
+	/// Configures loop region `[startSample, endSample)` and enable flag (`@dsp`).
+	@mut @inline @dsp public void setLoop(i64 startSample, i64 endSample, bool enabled) {
+		i64 s = startSample < 0 ? 0 : startSample;
+		i64 e = endSample < s ? s : endSample;
+		self.loopStart = s;
+		self.loopEnd = e;
+		self.looping = enabled && e > s;
+	}
+
+	/// Starts playback (`@dsp`).
+	@mut @inline @dsp public void play() {
+		self.currentState = TransportState.Playing;
+	}
+
+	/// Starts recording (`@dsp`).
+	@mut @inline @dsp public void record() {
+		self.currentState = TransportState.Recording;
+	}
+
+	/// Stops transport without changing playhead position (`@dsp`).
+	@mut @inline @dsp public void stop() {
+		self.currentState = TransportState.Stopped;
+	}
+
+	/// Moves playhead to `sample` (clamped `>= 0`, `@dsp`).
+	@mut @inline @dsp public void seekSample(i64 sample) {
+		self.position = sample < 0 ? 0 : sample;
+	}
+
+	/// Moves playhead to musical `beat` (0-based quarter-note beats, `@dsp`).
+	@mut @inline @dsp public void seekBeat(f64 beat) {
+		self.position = self.beatToSample(beat);
+	}
+
+	/// Converts sample offset to 0-based quarter-note beat position (`@dsp`).
+	@inline @dsp public f64 sampleToBeat(i64 sample) {
+		return f64(sample) / self.samplesPerBeat;
+	}
+
+	/// Converts 0-based quarter-note beat position to nearest non-negative sample (`@dsp`).
+	@inline @dsp @range(min = 0) public i64 beatToSample(f64 beat) {
+		if (beat <= 0.0 || !Math.isFinite(beat)) {
+			return 0;
+		}
+		f64 raw = beat * self.samplesPerBeat;
+		if (!Math.isFinite(raw) || raw <= 0.0) {
+			return 0;
+		}
+		if (raw >= MAX_SAFE_SAMPLE_F64) {
+			i64 maxVal = I64_MAX;
+			return maxVal >= 0 ? maxVal : 0;
+		}
+		i64 res = i64(Math.round(raw));
+		return res >= 0 ? res : 0;
+	}
+
+	/// Converts sample offset to seconds (`@dsp`).
+	@inline @dsp public f64 sampleToSeconds(i64 sample) {
+		return f64(sample) / self.rate;
+	}
+
+	/// Converts seconds to nearest non-negative sample (`@dsp`).
+	@inline @dsp @range(min = 0) public i64 secondsToSample(f64 seconds) {
+		if (seconds <= 0.0 || !Math.isFinite(seconds)) {
+			return 0;
+		}
+		f64 raw = seconds * self.rate;
+		if (!Math.isFinite(raw) || raw <= 0.0) {
+			return 0;
+		}
+		if (raw >= MAX_SAFE_SAMPLE_F64) {
+			i64 maxVal = I64_MAX;
+			return maxVal >= 0 ? maxVal : 0;
+		}
+		i64 res = i64(Math.round(raw));
+		return res >= 0 ? res : 0;
+	}
+
+	/// Converts `sample` into `(bar, beat, tick)` where `bar >= 1`, `beat in [1, numerator]`, `tick in [0, ppqn)`.
+	@dsp public (i64, i64, i64) sampleToBarBeatTick(i64 sample) {
+		i64 s = sample < 0 ? 0 : sample;
+		f64 quarterNotes = f64(s) / self.samplesPerBeat;
+		f64 sigBeats = quarterNotes * (f64(self.sigDenominator) / 4.0);
+		if (!Math.isFinite(sigBeats) || sigBeats < 0.0) {
+			return (1, 1, 0);
+		}
+		if (sigBeats > MAX_SAFE_SAMPLE_F64) {
+			sigBeats = MAX_SAFE_SAMPLE_F64;
+		}
+		i64 wholeBeats = i64(Math.floor(sigBeats));
+		f64 fracBeat = sigBeats - f64(wholeBeats);
+		f64 tpsbRaw = f64(self.ticksPerQuarter) * (4.0 / f64(self.sigDenominator));
+		i64 ticksPerSigBeat = (Math.isFinite(tpsbRaw) && tpsbRaw < MAX_SAFE_SAMPLE_F64) ? i64(Math.round(tpsbRaw)) : 1;
+		if (ticksPerSigBeat < 1) {
+			ticksPerSigBeat = 1;
+		}
+		f64 tickRaw = fracBeat * f64(ticksPerSigBeat) + 1.0e-9;
+		i64 tick = (Math.isFinite(tickRaw) && tickRaw >= 0.0 && tickRaw < MAX_SAFE_SAMPLE_F64) ? i64(Math.floor(tickRaw)) : 0;
+		if (tick >= ticksPerSigBeat) {
+			tick = 0;
+			if (wholeBeats < I64_MAX) {
+				wholeBeats += 1;
+			}
+		}
+		i64 num = i64(self.sigNumerator);
+		if (num < 1) {
+			num = 1;
+		}
+		i64 bar = 1 + (wholeBeats / num);
+		i64 beat = 1 + (wholeBeats % num);
+		return (bar, beat, tick);
+	}
+
+	/// Advances playhead by `frames` samples when playing or recording, wrapping inside the active loop region
+	/// without signed integer overflow. Returns `(newSamplePosition, loopWrapCount)` (`@dsp`, zero allocations).
+	@mut @dsp public (i64, i64) advance(i64 frames) {
+		if (self.currentState == TransportState.Stopped || frames <= 0) {
+			return (self.position, 0);
+		}
+		i64 pos = self.position;
+		if (self.looping && self.loopEnd > self.loopStart && pos < self.loopEnd) {
+			i64 loopStart = self.loopStart;
+			i64 loopEnd = self.loopEnd;
+			i64 loopLen = loopEnd - loopStart;
+			i64 distToEnd = loopEnd - pos;
+			if (frames < distToEnd) {
+				i64 nextPos = pos + frames;
+				self.position = nextPos;
+				return (nextPos, 0);
+			}
+			i64 pastEnd = frames - distToEnd;
+			if (loopLen > 0) {
+				i64 extraWraps = pastEnd / loopLen;
+				i64 wraps = extraWraps < I64_MAX ? (1 + extraWraps) : I64_MAX;
+				i64 nextPos = loopStart + (pastEnd % loopLen);
+				self.position = nextPos;
+				return (nextPos, wraps);
+			}
+		}
+		i64 nextPos = frames > I64_MAX - pos ? I64_MAX : (pos + frames);
+		self.position = nextPos;
+		return (nextPos, 0);
+	}
+}

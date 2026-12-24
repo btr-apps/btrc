@@ -22,7 +22,7 @@ struct TrustSetting {
 
 	/// Whether the entry may be about TLS: it is for every policy, for `kSecPolicyAppleX509Basic`, for `kSecPolicyAppleSSL`, or for one that
 	/// couldn't be read.
-	bool isForTls { get => self.policy == null || self.policy == "" || self.policy == "1.2.840.113635.100.1.2" || self.policy == "1.2.840.113635.100.1.3"; }
+	bool isForTLS { get => self.policy == null || self.policy == "" || self.policy == "1.2.840.113635.100.1.2" || self.policy == "1.2.840.113635.100.1.3"; }
 }
 
 /// What the settings in one domain say about a certificate in TLS.
@@ -38,7 +38,7 @@ TrustSettingVerdict trustVerdict(Vector<TrustSetting>? settings) {
 	}
 	TrustSettingVerdict verdict = settings.isEmpty ? TrustSettingVerdict.Trust : TrustSettingVerdict.Nothing;
 	for setting in settings {
-		if (setting.isForTls) {
+		if (setting.isForTLS) {
 			i64 result = setting.result || TRUST_SETTING_ROOT;
 			if (result == TRUST_SETTING_ROOT || result == TRUST_SETTING_AS_ROOT) {
 				if (!setting.limited) {

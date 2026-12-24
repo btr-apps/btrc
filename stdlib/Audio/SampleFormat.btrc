@@ -1,0 +1,60 @@
+//! SampleFormat: how a sample is stored in a file or handed to a device.
+
+/// PCM and floating-point sample formats.
+public enum SampleFormat : u8 { F32 = 0, F64 = 1, I16 = 2, I24 = 3, I32 = 4, U8 = 5 }
+
+/// Number of sample formats.
+@inline @realtime @range(min = 1) public i64 sampleFormatCount() {
+	return 6;
+}
+
+/// Bytes that one sample takes. An `I24` sample is packed into three.
+@inline @realtime @range(min = 1) public i64 sampleFormatBytes(SampleFormat fmt) {
+	switch (fmt) {
+		case SampleFormat.F32:
+			return 4;
+		case SampleFormat.F64:
+			return 8;
+		case SampleFormat.I16:
+			return 2;
+		case SampleFormat.I24:
+			return 3;
+		case SampleFormat.I32:
+			return 4;
+		case SampleFormat.U8:
+			return 1;
+	}
+}
+
+/// Bits of one sample.
+@inline @realtime public i64 sampleFormatBitDepth(SampleFormat fmt) {
+	return sampleFormatBytes(fmt) * 8;
+}
+
+/// Whether `fmt` is an IEEE floating-point format.
+@inline @realtime public bool sampleFormatIsFloat(SampleFormat fmt) {
+	return fmt == SampleFormat.F32 || fmt == SampleFormat.F64;
+}
+
+/// Whether silence is 0. In `U8`, the one unsigned format, it is 128.
+@inline @realtime public bool sampleFormatIsSigned(SampleFormat fmt) {
+	return fmt != SampleFormat.U8;
+}
+
+/// Short name of `fmt`, as in `f32`.
+@noThrow public string sampleFormatName(SampleFormat fmt) {
+	switch (fmt) {
+		case SampleFormat.F32:
+			return "f32";
+		case SampleFormat.F64:
+			return "f64";
+		case SampleFormat.I16:
+			return "i16";
+		case SampleFormat.I24:
+			return "i24";
+		case SampleFormat.I32:
+			return "i32";
+		case SampleFormat.U8:
+			return "u8";
+	}
+}

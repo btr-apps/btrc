@@ -286,11 +286,6 @@ public struct BleAdStructure {
 	/// The number of a `BleAdType`, or one that btrc has no name for.
 	public u8 adType;
 	public MemoryRange<u8> data;
-
-	/// Value equality on AD type and payload bytes.
-	@noThrow public bool operator ==(BleAdStructure other) {
-		return self.adType == other.adType && self.data == other.data;
-	}
 }
 
 /// What a Bluetooth LE device advertises.
@@ -426,60 +421,6 @@ public interface IBleTransport {
 
 	/// Releases transport resources when the owning `BleDevice` closes.
 	@noThrow void closeTransport();
-}
-
-/// Deterministic in-memory `IBleTransport` test double for host-independent GATT testing.
-public class VirtualBleTransport implements IBleTransport {
-	Map<BleUuid, BleCharacteristic> characteristics;
-	bool closed = false;
-
-	public VirtualBleTransport() {
-		self.characteristics = Map<BleUuid, BleCharacteristic>();
-	}
-
-	private void requireOpen() {
-		if (self.closed) {
-			throw StateError("VirtualBleTransport is closed");
-		}
-	}
-
-	/// Registers a GATT characteristic exposed by this virtual peripheral.
-	public void registerCharacteristic(BleCharacteristic characteristic) {
-		self.requireOpen();
-		self.characteristics[characteristic.uuid] = characteristic;
-	}
-
-	public BleCharacteristic? characteristic(BleUuid uuid) {
-		self.requireOpen();
-		return self.characteristics[uuid];
-	}
-
-	public MemoryRange<u8> readCharacteristic(BleUuid uuid) {
-		self.requireOpen();
-		BleCharacteristic? ch = self.characteristics[uuid];
-		if (ch == null) {
-			throw StateError("BLE characteristic not found");
-		}
-		return ch.readValue();
-	}
-
-	public void writeCharacteristic(BleUuid uuid, MemoryRange<u8> data) {
-		self.requireOpen();
-		BleCharacteristic? ch = self.characteristics[uuid];
-		if (ch == null) {
-			throw StateError("BLE characteristic not found");
-		}
-		ch.writeValue(data);
-	}
-
-	@noThrow public void closeTransport() {
-		if (!self.closed) {
-			self.closed = true;
-			try {
-				self.characteristics.clear();
-			} catch (IError ignored) {}
-		}
-	}
 }
 
 /// Owned, deterministically closed (`@closes`) Bluetooth LE peripheral session backed by `IBleTransport`.

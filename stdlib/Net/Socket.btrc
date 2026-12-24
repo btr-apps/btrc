@@ -3,7 +3,7 @@
 import Library.Core.Bytes.Ascii;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.Hash;
-import Library.Net.IpAddr;
+import Library.Net.IPAddr;
 
 const i64 MAX_SCOPE_ID_DIGITS = 9;
 const i64 SOCKADDR_PORT_BYTES = 2;

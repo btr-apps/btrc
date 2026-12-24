@@ -1,7 +1,6 @@
 //! USB 2.0/3.x speed/transfer enums, descriptor parsing, `IUsbTransport`, and `@closes` `UsbDevice`.
 
 import Library.Core.Bytes.Bytes;
-import Library.Core.Collections.Deque;
 import Library.Hardware.PacketHeaders;
 import Library.Hardware.UsbTables;
 
@@ -258,90 +257,6 @@ public interface IUsbTransport {
 
 	/// Releases transport resources when the owning `UsbDevice` closes.
 	@noThrow void closeTransport();
-}
-
-/// Deterministic in-memory `IUsbTransport` test double for host-independent USB protocol testing.
-public class VirtualUsbTransport implements IUsbTransport {
-	Map<u8, Deque<MemoryRange<u8>>> bulkInQueues;
-	Vector<MemoryRange<u8>> sentOutPayloads;
-	bool closed = false;
-
-	public VirtualUsbTransport() {
-		self.bulkInQueues = Map<u8, Deque<MemoryRange<u8>>>();
-		self.sentOutPayloads = Vector<MemoryRange<u8>>();
-	}
-
-	/// Number of OUT transfers captured by this virtual transport.
-	@inline @realtime @range(min = 0) public i64 sentOutCount { get => self.sentOutPayloads.length; }
-
-	/// Returns a defensive copy of captured OUT payload at `index`.
-	public MemoryRange<u8> sentOutAt(i64 index) {
-		return copyBytes(self.sentOutPayloads[index]);
-	}
-
-	private void requireOpen() {
-		if (self.closed) {
-			throw StateError("VirtualUsbTransport is closed");
-		}
-	}
-
-	/// Queues synthetic IN endpoint bytes for deterministic virtual reads.
-	public void enqueueBulkIn(u8 endpointAddress, MemoryRange<u8> payload) {
-		self.requireOpen();
-		if ((endpointAddress & USB_ENDPOINT_DIR_IN) == 0) {
-			throw InvalidArgumentError("enqueueBulkIn requires an IN endpoint address (bit 7 set)");
-		}
-		Deque<MemoryRange<u8>>? q = self.bulkInQueues[endpointAddress];
-		if (q == null) {
-			q = Deque<MemoryRange<u8>>();
-			self.bulkInQueues[endpointAddress] = q;
-		}
-		q.pushBack(copyBytes(payload));
-	}
-
-	public void setConfiguration(u8 configValue) {
-		self.requireOpen();
-	}
-
-	public void claimInterface(u8 interfaceNumber) {
-		self.requireOpen();
-	}
-
-	public void releaseInterface(u8 interfaceNumber) {
-		self.requireOpen();
-	}
-
-	public MemoryRange<u8>? bulkTransferIn(u8 endpointAddress, i64 maxLength) {
-		self.requireOpen();
-		Deque<MemoryRange<u8>>? q = self.bulkInQueues[endpointAddress];
-		if (q == null) {
-			return null;
-		}
-		MemoryRange<u8>? pkt = q.peekFront();
-		if (pkt == null) {
-			return null;
-		}
-		if (pkt.length > maxLength) {
-			throw StateError("USB bulk IN babble: packet length exceeds requested maxLength");
-		}
-		return q.popFront();
-	}
-
-	public i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload) {
-		self.requireOpen();
-		self.sentOutPayloads.push(copyBytes(payload));
-		return payload.length;
-	}
-
-	@noThrow public void closeTransport() {
-		if (!self.closed) {
-			self.closed = true;
-			try {
-				self.bulkInQueues.clear();
-				self.sentOutPayloads.clear();
-			} catch (IError ignored) {}
-		}
-	}
 }
 
 /// Owned, deterministically closed (`@closes`) USB device session backed by `IUsbTransport`.
