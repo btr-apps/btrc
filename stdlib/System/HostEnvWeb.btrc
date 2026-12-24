@@ -1,0 +1,43 @@
+//! Web host environment provider. A page has no environment variables. What the browser says about itself is in
+//! `Interop.Web.WebSystem`, and what a page stores is in its `readStorageItem` and `writeStorageItem`.
+
+import Library.System.Error;
+
+const i64 WASM_LINEAR_PAGE_BYTES = 65536;
+
+void webRequireEnvName(string name) {
+	if (name.isEmpty || name.contains("=") || name.contains("\0")) {
+		throw InvalidArgumentError("an environment variable's name must not be empty and must not contain '=' or a NUL byte");
+	}
+}
+
+/// Always `null`: no variable is ever set.
+@inline string? lookupHostEnv(string name) {
+	return null;
+}
+
+/// Always throws, because nothing could read the variable.
+void setHostEnv(string name, string value) {
+	webRequireEnvName(name);
+	throw SystemError(SystemErrorKind.Unsupported, 0, "Env.set", "", "a web page has no environment variables");
+}
+
+/// Does nothing: no variable is ever set.
+void unsetHostEnv(string name) {
+	webRequireEnvName(name);
+}
+
+/// Always empty.
+Vector<string> readHostEnvironment() {
+	return [];
+}
+
+/// Always throws: browsers do not reveal the name of the machine they run on.
+string hostMachineName() {
+	throw SystemError(SystemErrorKind.Unsupported, 0, "Env.hostName", "", "the host machine name is not available on WebAssembly");
+}
+
+/// Returns the W3C WebAssembly linear memory page size (64 KiB).
+@inline @realtime i64 hostPageSize() {
+	return WASM_LINEAR_PAGE_BYTES;
+}

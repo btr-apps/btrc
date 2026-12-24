@@ -36,7 +36,7 @@ void showRowSelected(ControlHost host, PoolSlot slot, bool on) {
 
 /// Virtualized vertical list displaying arbitrary `T` rows in recycled multi-node `ElementPool` slots.
 public class ListView<T> implements IUiWidget, IVirtualView {
-	u64 rootH;
+	u64 rootH = 0;
 	ElementPool slotPool;
 	Viewport viewport;
 	string prefix;
@@ -59,25 +59,16 @@ public class ListView<T> implements IUiWidget, IVirtualView {
 		self.formatTitle = titleFormatter || ((i64 idx, T _item) => f"Item {idx}");
 		self.formatSubtitle = subtitleFormatter || ((i64 _idx, T _item) => "");
 
-		u64 vpNode = host.createNode(ControlKind.Viewport, scopedTag(tagPrefix, "root"));
-		self.rootH = vpNode;
-		host.tree.setViewportMode(vpNode, ViewportMode.ScrollY);
-		host.tree.setFlexGrow(vpNode, 1.0);
-		if (parentHandle != null) {
-			host.appendChild(parentHandle, vpNode);
-		}
-
 		ElementPool pool = ElementPool();
 		self.slotPool = pool;
 		self.viewport = Viewport(ViewportMode.ScrollY, VirtualIndex.uniform(0, rowHeight), pool, LIST_ROW_TEMPLATE_ID, 320.0, 400.0, overscan, host.backingScale, 1, 0.0);
-		string pfx = tagPrefix;
 		f64 rh = rowHeight;
 		WeakListViewRef<T> weakSelf = WeakListViewRef<T>(self);
 		WeakControlHostRef weakHost = WeakControlHostRef(host);
-		pool.registerTemplate(LIST_ROW_TEMPLATE_ID, (ControlHost h, u64 container, i64 slotIdx) => {
-			u64 row = h.createNode(ControlKind.Grid, scopedTag(pfx, f"row_{slotIdx}"));
-			u64 title = h.createNode(ControlKind.Label, scopedTag(pfx, f"row_{slotIdx}_title"));
-			u64 sub = h.createNode(ControlKind.Label, scopedTag(pfx, f"row_{slotIdx}_sub"));
+		pool.registerTemplate(LIST_ROW_TEMPLATE_ID, ControlKind.Grid, scopedTag(tagPrefix, "row"), (ControlHost h, PoolSlot slot) => {
+			u64 row = slot.rootHandle;
+			u64 title = slot.addPart(h, ControlKind.Label, "title");
+			u64 sub = slot.addPart(h, ControlKind.Label, "sub");
 			h.tree.setPreferredSize(row, 0.0, rh);
 			h.tree.setPadding(row, 10.0, 4.0, 10.0, 4.0);
 			Vector<GridTrack> cols = Vector<GridTrack>(2);
@@ -90,21 +81,13 @@ public class ListView<T> implements IUiWidget, IVirtualView {
 			h.tree.setGridPlacement(title, 0, 0, 1, 1);
 			h.tree.setGridPlacement(sub, 1, 0, 1, 1);
 			h.tree.setFontSize(sub, f64(typeScaleSize(TypeScale.Caption)));
-			h.appendChild(row, title);
-			h.appendChild(row, sub);
-			h.appendChild(container, row);
-			Vector<u64> parts = Vector<u64>(2);
-			parts.push(title);
-			parts.push(sub);
-			PoolSlot made = PoolSlot(LIST_ROW_TEMPLATE_ID, slotIdx, row, parts);
 			h.onClick(row, (u64 _clicked) => {
 				ControlHost? live = weakHost.value;
 				ListView<T>? list = weakSelf.value;
 				if (live != null && list != null) {
-					list.selectIndex(live, made.boundItemKey);
+					list.selectIndex(live, slot.boundItemKey);
 				}
 			});
-			return made;
 		}, (ControlHost h, PoolSlot slot) => {
 			u64 t = slot.partHandle(0);
 			if (h.tree.isValid(t)) {
@@ -118,7 +101,11 @@ public class ListView<T> implements IUiWidget, IVirtualView {
 				showRowSelected(h, slot, false);
 			}
 		}, preserveHandlers = true);
-		followScroll(host, vpNode, self);
+		self.rootH = host.createChild(parentHandle, ControlKind.Viewport, scopedTag(tagPrefix, "root"), (node) => {
+			host.tree.setViewportMode(node, ViewportMode.ScrollY);
+			host.tree.setFlexGrow(node, 1.0);
+			followScroll(host, node, self);
+		});
 	}
 
 	@inline @realtime public u64 rootHandle { get => self.rootH; }
@@ -138,11 +125,13 @@ public class ListView<T> implements IUiWidget, IVirtualView {
 
 	/// Replaces the item dataset and refreshes the visible recycled row window.
 	public void setItems(ControlHost host, Vector<T> nextItems, f64 viewportW = 320.0, f64 viewportH = 400.0) {
-		self.items = nextItems.clone();
-		if (self.selectedIdx >= self.items.length) {
-			self.selectedIdx = -1;
+		i64 change = self.viewport.startItemChange();
+		Vector<T> next = nextItems.clone();
+		if (!self.viewport.setItemCount(change, next.length, self.rowH)) {
+			return;
 		}
-		self.viewport.index = VirtualIndex.uniform(self.items.length, self.rowH);
+		self.selectedIdx = self.selectedIdx < next.length ? self.selectedIdx : -1;
+		self.items = next;
 		self.syncVisible(host, viewportW, viewportH);
 	}
 
@@ -156,11 +145,12 @@ public class ListView<T> implements IUiWidget, IVirtualView {
 		if (index < 0 || index >= self.items.length) {
 			return false;
 		}
+		T chosen = self.items[index];
 		self.selectedIdx = index;
 		self.showItems(host, false);
 		Function<void(i64, T)>? cb = self.selectHandler;
 		if (cb != null) {
-			cb(index, self.items[index]);
+			cb(index, chosen);
 		}
 		return true;
 	}
@@ -189,15 +179,19 @@ public class ListView<T> implements IUiWidget, IVirtualView {
 			return;
 		}
 		T entry = self.items[item];
+		string titleText = self.formatTitle(item, entry);
+		string subtitleText = self.formatSubtitle(item, entry);
 		u64 title = slot.partHandle(0);
 		if (host.tree.isValid(title)) {
-			host.tree.setText(title, self.formatTitle(item, entry));
+			host.tree.setText(title, titleText);
 		}
 		u64 subtitle = slot.partHandle(1);
 		if (host.tree.isValid(subtitle)) {
-			host.tree.setText(subtitle, self.formatSubtitle(item, entry));
+			host.tree.setText(subtitle, subtitleText);
 		}
-		showRowSelected(host, slot, item == self.selectedIdx);
+		if (host.tree.isValid(slot.rootHandle)) {
+			showRowSelected(host, slot, item == self.selectedIdx);
+		}
 	}
 
 	public void unmount(ControlHost host) {

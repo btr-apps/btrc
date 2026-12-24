@@ -840,7 +840,8 @@ annotation escape;
 ///   slots for any value parameter whose evaluation hoisted statements.
 /// - `@callable(statements)` defines `staticDef`, `heapDef`, `heapPlainDef`, and `heapExpr` (with
 ///   `{env}`, `{params}`, `{body}`, `{fields}`, `{drops}`, `{envParams}`, `{inits}`, `{captureArgs}`).
-///   `@callable(reference)` and `@callable(bound)` define `thunk` (with `{env}`).
+///   `@callable(reference)` and `@callable(bound)` define `thunk` (with `{env}`, and `{before}` and `{after}`
+///   the call for what the effects of the function write, and those of the type that the value is given to).
 /// - `@synthesized(cell)` defines `makeLocal`, `declareBox`, `makeParam`, `makeOwned`, `deref`,
 ///   `release`, `envRead`, `envField`, `envParam`, `envInit`, `envDrop`, `plainField`, `plainParam`,
 ///   `plainInit`, `plainDrop` (using `{cell}`, `{name}`, `{value}`, `{expr}`), and when `@weak` is
@@ -855,7 +856,11 @@ annotation escape;
 ///   alongside per-type `visit` templates, and `@callable(statements)` may use `{visits}` with
 ///   `@synthesized(cell)` defining `envVisit`, `plainVisit`, `weakEnvVisit`, and `weakPlainVisit`.
 /// - Effect features (such as `@realtime`) may define `enter` and `leave` templates emitted on
-///   function/closure entry and every exit.
+///   function/closure entry and every exit. An `@inline` function has neither: it is code of its caller. If it's a
+///   method that can release something, `inlineDeclarationsEntered` and `inlineHelpersEntered` replace the templates
+///   without `Entered`: they add the function that an object's table has, which has these lines around the call.
+/// - A template of a call may define `entry`, which calls an `@inline` method as the object's table would, for a call
+///   through an interface whose object is known, and `inline`, for one of an `@inline` method that skips the table.
 /// - A target template may define a `profile_<name>` named template (such as `profile_live`) which
 ///   code generation uses in place of the main template when building with profile `<name>`.
 /// - Non-section, non-around named templates omitted on a `@when` variant inherit from the default

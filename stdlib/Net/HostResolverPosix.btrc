@@ -1,0 +1,49 @@
+//! HostResolverPosix: name lookup through `getaddrinfo` on `macos`, `ios`, `ipados`, `linux`, and `android`.
+
+import Library.Net.HostLookup;
+import Library.Net.RawNet;
+import Library.Net.RawNetDns;
+import Library.Net.Socket;
+import Library.System.Error;
+
+const i64 POSIX_DNS_MAX_RESULTS = 256;
+
+/// The error for a lookup of `host` that `getaddrinfo` ended with `code`. A name that has no address is as good as none, and Android gives
+/// the same code for both.
+SystemError posixLookupError(i32 code, string host) {
+	bool isUnknown = code == i32(EAI_NONAME()) || code == i32(EAI_NODATA());
+	SystemErrorKind kind = isUnknown ? SystemErrorKind.NotFound : SystemErrorKind.Other;
+	// Android's header promises a text, and the others don't.
+	string? reason = gai_strerror(code);
+	return SystemError(kind, code, "getaddrinfo", host, reason || "");
+}
+
+/// Asks the system's resolver for the IPv4 and IPv6 addresses of `host`, in its order.
+HostAddresses osResolveHost(string host) {
+	// One socket type, so the resolver lists each address once.
+	AddrInfo hints = AddrInfo();
+	hints.setSocktype(i32(SOCK_STREAM()));
+	try {
+		AddrInfoView found = getaddrinfo(host, null, hints);
+		try {
+			Vector<SocketAddr> all = Vector<SocketAddr>();
+			AddrInfoView each = found;
+			for (i64 i = 0; !each.isNull() && i < POSIX_DNS_MAX_RESULTS; i += 1) {
+				ForeignReadView address = each.addr();
+				bool isIpv6 = each.family() == i32(AF_INET6());
+				i64 size = isIpv6 ? SockAddrInet.byteSize() : SockAddrIn.byteSize();
+				if (!address.isNull() && (isIpv6 || each.family() == i32(AF_INET())) && i64(each.addrLen()) >= size) {
+					MemoryRange<u8> bytes = MemoryRange.allocate<u8>(size);
+					address.copyBytesAt(0, bytes);
+					addHostAddress(all, bytes, isIpv6);
+				}
+				each = each.next();
+			}
+			return HostAddresses(all);
+		} finally {
+			freeaddrinfo(found);
+		}
+	} catch (PlatformError e) {
+		throw posixLookupError(e.code, host);
+	}
+}

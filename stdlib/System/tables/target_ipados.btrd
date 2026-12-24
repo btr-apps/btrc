@@ -1,4 +1,0 @@
-//! Compile-time target OS template for iPadOS.
-
-@render("file", body = "//! Generated compile-time target OS constant (`TargetOs.IPadOS`). Do not edit.\n\nimport Library.System.PlatformTable;\n\n@inline @realtime TargetOs currentTargetOs() {{\n\treturn TargetOs.IPadOS;\n}}\n")
-render file;

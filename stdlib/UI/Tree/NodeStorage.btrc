@@ -75,6 +75,22 @@ class NodeSubTable {
 		}
 	}
 
+	/// Takes the subscriptions of `handle` out, and returns them with `rest` after them.
+	BoundSubNode? takeBefore(BoundSubNode? rest, u64 handle) {
+		BoundSubNode? head = self.byHandle.remove(handle);
+		if (head == null) {
+			return rest;
+		}
+		BoundSubNode last = head;
+		BoundSubNode? next = last.next;
+		while (next != null) {
+			last = next;
+			next = last.next;
+		}
+		last.next = rest;
+		return head;
+	}
+
 	i64 clearHandle(u64 handle) {
 		BoundSubNode? head = self.byHandle.remove(handle);
 		if (head == null) {

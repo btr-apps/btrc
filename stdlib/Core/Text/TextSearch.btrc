@@ -8,6 +8,10 @@ import Library.Core.Memory;
 /// gives it more: four for each byte.
 const i64 COMPARED_FREELY = 256;
 
+/// What comparing the needle at one place costs before its first byte, in bytes compared. Without it, a needle that differs
+/// early at every place would look cheap.
+const i64 COMPARED_PER_PLACE = 8;
+
 /// How many places a search looks at one by one before it looks at eight at once, and how long the needle may be for that.
 /// Most texts are short, as a path or a line is, and what is looked for is often near.
 const i64 LOOKED_AT_DIRECTLY = 16;
@@ -101,7 +105,7 @@ class TextSearch {
 					if (same == size) {
 						return place;
 					}
-					compared += same;
+					compared += same + COMPARED_PER_PLACE;
 					places &= places - 1;
 				}
 				at += 8;
@@ -137,7 +141,7 @@ class TextSearch {
 					if (same == size) {
 						return end + byte;
 					}
-					compared += same;
+					compared += same + COMPARED_PER_PLACE;
 					places ^= u64(0x80) << u64(byte * 8);
 				}
 				if (compared > COMPARED_FREELY + (upTo - end) * 4) {
