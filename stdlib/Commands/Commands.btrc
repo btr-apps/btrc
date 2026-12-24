@@ -14,7 +14,7 @@ const i64 JOURNAL_LIMIT = 4096;
 
 /// Thrown for a command that somebody has to agree to, when nobody has. Ask, and run it again with `confirmed = true`.
 public class ConfirmationError extends Error {
-	public Command command;
+	public const Command command;
 
 	public ConfirmationError(Command command) {
 		super(f"'{command.name}' needs a confirmation");
@@ -24,8 +24,8 @@ public class ConfirmationError extends Error {
 
 /// A command and the function that does it.
 struct RegisteredCommand {
-	Command command;
-	Function<JSONValue(CommandArguments)> handler;
+	const Command command;
+	const Function<JSONValue(CommandArguments)> handler;
 
 	RegisteredCommand(Command command, Function<JSONValue(CommandArguments)> handler) {
 		self.command = command;
@@ -35,8 +35,8 @@ struct RegisteredCommand {
 
 /// A command that ran in a transaction, for the journal.
 struct LoggedCommand {
-	string name;
-	string arguments;
+	const string name;
+	const string arguments;
 
 	LoggedCommand(string name, string arguments) {
 		self.name = name;
@@ -74,9 +74,9 @@ struct LoggedCommand {
 public class Commands {
 	private Map<string, RegisteredCommand> registered = Map<string, RegisteredCommand>();
 	private Vector<Command> inOrder = [];
-	private CommandHistory history;
+	private const CommandHistory history;
 	/// Which commands ran, in their order.
-	public CommandJournal journal;
+	public const CommandJournal journal;
 	/// What the open run has recorded: a command, a transaction or a preview. Null when none is open.
 	private UndoEntry? open = null;
 	/// The name of the open run, if it's a preview.

@@ -32,9 +32,9 @@ public abstract class Field<T> implements IValue<T> {
 	public T initial { get; private set; }
 	/// The commands keep this object, so it can't keep them.
 	@weak Commands? commands;
-	State<T> state;
-	Function<T()>? read;
-	Function<void(T)>? write;
+	const State<T> state;
+	const Function<T()>? read;
+	const Function<void(T)>? write;
 	/// The run of a command that has kept the old value already.
 	i64 recordedIn = -1;
 
