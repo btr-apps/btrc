@@ -1,0 +1,171 @@
+"""`btrc-build bind` writes the C declarations that a binding uses into a file of its package. The file has all that C
+needs and nothing else, and it says the same as the header.
+
+From the repository root:
+    nix develop -c python3 -B -m unittest discover -s tests
+"""
+
+import contextlib
+import io
+import shutil
+import subprocess
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+
+from btrc import cli
+
+HEADER = """#ifndef BAND_H
+#define BAND_H
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#define BAND_API extern
+#define BAND_NAME_LENGTH 24
+#define BAND_VERSION "2.1"
+#define BAND_LIMIT (4 * 1024u)
+#define band_open band_open_v2
+
+typedef uint32_t BandFlags;
+struct band;                          /* a program sees no more of it */
+struct tuning;
+typedef struct band *Band;
+typedef struct Song Song;
+typedef struct Album { struct Song *first; const Song *const *songs; } Album;
+struct Song { Album *album; char title[BAND_NAME_LENGTH]; Song *next; };
+
+typedef enum BandResult { BAND_OK, BAND_MORE = 5, BAND_BUSY, BAND_LOST = -1, BAND_BROKEN = -2 } BandResult;
+typedef enum BandStyle { BAND_SWING, BAND_BEBOP, BAND_COOL } BandStyle;
+typedef enum BandMask { BAND_LOW = 1, BAND_ALL = 0xFFFFFFFF } BandMask;
+enum { BAND_STRINGS = 6, BAND_FRETS = 24 };
+
+/* A type and a function can have one name, as stat has. */
+struct tuning { double strings[BAND_STRINGS]; union { int32_t cents; float ratio; } by; unsigned int open : 1; };
+int tuning(const struct tuning *link, size_t index);
+
+typedef void (*BandListener)(Band band, struct setlist *list, BandResult result, void *user);
+typedef struct Unused { FILE *file; long double much; } Unused;
+
+BAND_API BandResult band_open_v2(const char *name, BandFlags flags, Band *out);
+BAND_API void band_listen(Band band, BandListener listener, void *user);
+BAND_API void band_close(Band band);
+BAND_API int band_say(Band band, const char *format, ...);
+BAND_API Unused *band_unused(void);
+BAND_API BandMask band_mask(BandStyle style);
+BAND_API int link(int index);
+static inline int band_twice(int value) { return 2 * value; }
+#endif
+"""
+MANIFEST = """[[native.bindings]]
+module = "Band.Raw"
+conventions = "c"
+header = ["band.h"]
+declarations = ["band.toml"]
+symbols = ["band_open", "band_close", "band_say", "band_mask", "tuning", "BandStyle", "BAND_VERSION", "BAND_LIMIT",
+	"BAND_BUSY", "BAND_ALL"]
+
+[[native.bindings.records]]
+name = "Album"
+c-type = "Album"
+
+[[native.bindings.callbacks]]
+name = "OnBand"
+sig-type = "BandListener"
+"""
+
+
+class Declarations(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="btrc-test-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.package = self.root / "Band"
+        self.package.mkdir()
+        (self.package / "package.btrd").write_text("@native\npackage Band;\n\ndependency Library.Core;\n")
+        (self.package / "band.h").write_text(HEADER)
+        self.file = self.package / "band.toml"
+
+    def bind(self, manifest: str = MANIFEST) -> tuple[int, str]:
+        (self.package / "btrc.toml").write_text(manifest)
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            status = cli.main(["bind", str(self.package), "--store", str(self.root / "store")])
+        return status, said.getvalue()
+
+    def rows(self, manifest: str = MANIFEST) -> dict[str, str]:
+        status, said = self.bind(manifest)
+        self.assertEqual(status, 0, said)
+        rows = tomllib.loads(self.file.read_text())
+        self.assertEqual(said, f"{self.file}: {len(rows)} declarations\n")
+        return rows
+
+    def test_the_file_has_what_the_module_uses_and_nothing_else(self):
+        rows = self.rows()
+        self.assertEqual(rows, {
+            "BandFlags": "typedef uint32_t BandFlags;",
+            "struct band": "struct band;",
+            "Band": "typedef struct band *Band;",
+            "Song": "typedef struct Song Song;",
+            "Album": "typedef struct Album { struct Song *first; const Song *const *songs; } Album;",
+            "struct Song": "struct Song { Album *album; char title[24]; Song *next; };",
+            "BandResult": "typedef enum BandResult { BAND_OK = 0, BAND_BUSY = 6, BAND_LOST = -1 } BandResult;",
+            "BandStyle": "typedef enum BandStyle { BAND_SWING = 0, BAND_BEBOP = 1, BAND_COOL = 2 } BandStyle;",
+            "BandMask": "typedef enum BandMask { BAND_LOW = 1 } BandMask;",
+            "BAND_STRINGS": "enum { BAND_STRINGS = 6 };",
+            "struct tuning": "struct tuning { double strings[BAND_STRINGS]; union { int32_t cents; float ratio; } by; "
+                             "unsigned int open : 1; };",
+            "tuning": "int tuning(const struct tuning *link, size_t index);",
+            "BandListener": "struct setlist; typedef void (*BandListener)(Band band, struct setlist *list, "
+                            "BandResult result, void *user);",
+            "band_open_v2": "extern BandResult band_open_v2(const char *name, BandFlags flags, Band *out);",
+            "band_close": "extern void band_close(Band band);",
+            "band_say": "extern int band_say(Band band, const char *format, ...);",
+            "band_mask": "extern BandMask band_mask(BandStyle style);",
+            "band_open": "#define band_open band_open_v2",
+            "BAND_VERSION": '#define BAND_VERSION "2.1"',
+            "BAND_LIMIT": "#define BAND_LIMIT 4096",
+            "BAND_ALL": "#define BAND_ALL 4294967295",
+        })
+
+    def test_c_takes_the_file_alone_and_lays_everything_out_as_the_header_does(self):
+        rows = self.rows()
+        facts = ["sizeof(Album)", "offsetof(Album, songs)", "sizeof(struct Song)", "offsetof(struct Song, title)",
+                 "offsetof(struct Song, next)", "sizeof(struct tuning)", "offsetof(struct tuning, by)",
+                 "sizeof(BandResult)", "(BandResult)-1 < 0", "sizeof(BandStyle)", "(BandStyle)-1 < 0",
+                 "sizeof(BandMask)", "(BandMask)-1 < 0", "sizeof(Band)", "sizeof(BAND_VERSION)", "BAND_LIMIT",
+                 "BAND_BUSY", "BAND_ALL", "_Generic(&band_open, BandResult (*)(const char *, uint32_t, struct band **): 1)",
+                 "_Generic(&tuning, int (*)(const struct tuning *, size_t): 1)"]
+        answers = []
+        for name, top in (("header", '#include "band.h"\n'), ("file", "\n".join(rows.values()) + "\n")):
+            source = self.package / f"{name}.c"
+            source.write_text("#include <stddef.h>\n#include <stdint.h>\n#include <stdio.h>\n" + top
+                              + "int main(void) {\n" + "".join(f'\tprintf("%lld\\n", (long long)({each}));\n'
+                                                               for each in facts) + "\treturn 0;\n}\n")
+            program = self.root / name
+            # The program only asks for types, so the functions don't have to be there.
+            subprocess.run([shutil.which("cc"), "-std=c11", "-pedantic-errors", "-Werror" if name == "file" else "-w",
+                            "-Wno-tautological-compare", "-o", str(program), str(source)], check=True)
+            answers.append(subprocess.run([str(program)], check=True, capture_output=True, text=True).stdout.split())
+        self.assertEqual(dict(zip(facts, answers[0])), dict(zip(facts, answers[1])))
+        self.assertEqual(len(answers[0]), len(facts))
+
+    def test_the_first_line_says_where_the_file_comes_from_and_no_place_of_this_computer(self):
+        self.rows()
+        first = self.file.read_text().splitlines()[0]
+        self.assertRegex(first, r"^# `btrc-build bind` wrote this file from band\.h \(SHA-256 [0-9a-f]{64}\)\. "
+                                r"Don't edit it\.$")
+        self.assertNotIn(str(self.root), self.file.read_text())
+
+    def test_what_no_library_has_is_an_error_and_writes_nothing(self):
+        for name in ("band_twice", "band_away"):
+            with self.subTest(name):
+                status, said = self.bind(MANIFEST.replace('"tuning"', f'"tuning", "{name}"'))
+                self.assertEqual((status, said), (
+                    1, f"{self.file}: the headers have no '{name}' that a library could have\n"))
+                self.assertFalse(self.file.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

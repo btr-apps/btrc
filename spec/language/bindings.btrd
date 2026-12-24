@@ -37,6 +37,9 @@ node ExternComMethod;
 /// One C-to-btrc field mapping inside an `@externRecordMap` declaration.
 node ExternRecordField;
 
+/// One name inside an `@externLibrary` declaration: of a library's file, or of a C function.
+node ExternLibraryName;
+
 /// Includes a system SDK header privately in a generated binding module.
 @extern @irreducible("@externHeader(header);")
 Declaration externHeader(String header);
@@ -119,6 +122,32 @@ ExternParam externInoutParam<T : plain>(String cType, Type<Address<T>> type,
 /// Declares a private low-level bridge wrapper calling a foreign C symbol.
 @extern @forbids(throws) @irreducible("@externFn(symbol, cResult) result name(parameters, ...);")
 Declaration externFn<R>(String symbol, String cResult, Type<R> result, @declares Function<R> name,
+	ExternParam parameters);
+
+/// Declares one name in C, as a package keeps it for a library whose header a build doesn't read.
+@extern @irreducible("@externDeclaration(text);")
+Declaration externDeclaration(String text);
+
+/// The name of a file that a library can have, or of a C function.
+@extern @irreducible("@libraryName(text)")
+ExternLibraryName externLibraryName(String text);
+
+/// The library that has this module's C functions. The program isn't linked with it. `name` opens it: the first of the
+/// `files` that the system has and that has all the functions in `needs`. It looks up every function and says whether
+/// there is such a library. Only the first call does that, and the library stays open. `@externFn` calls a function
+/// that is named here where it was found, so a program first asks `@externFnFound`.
+@extern @effect(allocates, blocks) @forbids(throws) @irreducible("@externLibrary(files, ...) result name(functions, ...[[; needs, ...]]);")
+Declaration externLibrary<R>(ExternLibraryName files, Type<R> result, @declares Function<R> name,
+	ExternLibraryName functions, ExternLibraryName needs);
+
+/// Whether the library of this module is open and has this C function. It only reads, so realtime code can ask.
+@extern @irreducible("@externFnFound(symbol)")
+bool externFnFound(String symbol);
+
+/// Declares a private bridge that calls the function at an address, which another function of the library gave. It has
+/// the type of `symbol`, a function that C knows. The caller has checked that the address isn't null.
+@extern @forbids(throws) @irreducible("@externPointerFn(symbol) result name(at[[, parameters, ...]]);")
+Declaration externPointerFn<R>(String symbol, Type<R> result, @declares Function<R> name, ExternParam at,
 	ExternParam parameters);
 
 /// Declares a private Objective-C message-send bridge using typed C11 `objc_msgSend`.
@@ -523,6 +552,9 @@ ExternRecordField externRecordField<S : struct, T>(String cField, String cFieldT
 	wasmHelperBridge = "@externWasm(\"env\", \"{symbol}\") {raw_result} {raw_name}({raw_params});",
 	abiParam = "@abi(\"{c_type}\") {raw_type} {name}",
 	abiUnionParam = "@abiUnion(\"{c_type}\") {raw_type} {name}",
+	pointerBridge = "@externPointerFn(\"{symbol}\") {raw_result} {raw_name}({raw_params});",
+	declared = "@externDeclaration(\"{text}\");",
+	cConstant = "#define {name} {value}",
 	cHeader = "/* The library {name}, which btrc-build wrote. The linker needs: {flags} */\n#ifndef {guard}\n#define {guard}\n\n#include <stdbool.h>\n#include <stdint.h>\n\n#ifdef __cplusplus\nextern \"C\" {{\n#endif\n\n{functions}\n\n#ifdef __cplusplus\n}}\n#endif\n\n#endif\n",
 	cHeaderWithout = "/* {name} isn't here: {why} */",
 	abiPtrParam = "@abiPtr(\"{c_type}\") {raw_type} {name}",
@@ -547,6 +579,24 @@ ExternRecordField externRecordField<S : struct, T>(String cField, String cFieldT
 	addrType = "Address<{elem}>",
 	pairType = "({elems})")
 surface module;
+
+@surface("public enum {name}Function {{ {names} }}\n\n/// The library that has this module's functions. The first question opens it.\npublic class {name}Library {{\n\t/// Whether this computer has the library.\n\tpublic static bool isLoaded() {{\n\t\treturn library_opened();\n\t}}\n\n\t/// Whether the library has a function. An older one can lack some.\n\tpublic static bool has({name}Function function) {{\n\t\tif (!library_opened()) {{\n\t\t\treturn false;\n\t\t}}\n\t\tswitch (function) {{\n{cases}\n\t\t}}\n\t}}\n}}",
+	answer = "\t\t\tcase {name}Function.{function}:\n\t\t\t\treturn {test};",
+	text = "@libraryName(\"{text}\")",
+	declaration = "@externLibrary({files}) bool library_opened({functions}{needs});",
+	found = "@externFnFound(\"{symbol}\")",
+	foundAt = "!@externIsNull(self.{name}_at)",
+	absent = "!@externFnFound(\"{symbol}\")",
+	absentUnopened = "!library_opened() || !@externFnFound(\"{symbol}\")",
+	absentAt = "@externIsNull(self.{name}_at)",
+	check = "\tif ({absent}) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
+	checkRealtime = "\tif ({absent}) {{\n\t\t{ret_zero}\n\t}}",
+	at = "self.{name}_at",
+	atParam = "@abi(\"void *\") Address<u8> at",
+	place = "\tprivate Address<u8> {name}_at;",
+	find = "\t\tself.{name}_at = {table}.find(of, \"{symbol}\");",
+	table = "@externFn(\"{lookup}\", \"void *\") Address<u8> raw_{name}_find(@abi(\"{owner_type}\") {raw_type} owner, @abi(\"{name_type}\") Address<u8> name);\n\npublic enum {name}Function {{ {names} }}\n\n/// The functions that {lookup} finds for one {owner}.\npublic class {name} {{\n\tprivate {owner} owner;\n{fields}\n\n\tpublic {name}({owner} owner) {{\n{check}\t\t{raw_type} of = owner.rawHandle();\n\t\tself.owner = owner;\n{finds}\n\t}}\n\n\tprivate static Address<u8> find({raw_type} owner, string name) {{\n\t\tMemoryRange<u8> name_buf = name.toNullTerminatedBytes();\n\t\treturn raw_{name}_find(owner, @externRangeStart(name_buf));\n\t}}\n\n\t/// Whether there is such a function for this object.\n\tpublic bool has({name}Function function) {{\n\t\tswitch (function) {{\n{cases}\n\t\t}}\n\t}}\n\n{methods}\n}}")
+surface library;
 
 @surface("{os}",
 	targets = "macos,linux,windows,ios,ipados,android,web",

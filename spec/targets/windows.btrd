@@ -90,6 +90,17 @@ helper tryAlloc;
 @include("windows.h")
 helper nap;
 
+// Windows looks in its own folders and in the program's, and not in the folder that the program is started from.
+@emit("btrc__open_library__",
+	helpers = "static inline void *btrc__open_library__(const char *file__) {{\n\treturn (void *)LoadLibraryExA(file__, NULL, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);\n}}")
+@include("windows.h")
+helper openLibrary;
+
+@emit("btrc__find_function__",
+	helpers = "static inline btrc__function__ btrc__find_function__(void *library__, const char *name__) {{\n\treturn (btrc__function__)GetProcAddress((HMODULE)library__, name__);\n}}")
+@include("windows.h")
+helper findFunction;
+
 // `WaitOnAddress` and the exact clock are in no library that all compilers for Windows have, so the first wait asks for their
 // addresses. A wake-up that finds none has nobody to wake: whoever sleeps has stored them before it compared its cell, and
 // the one that wakes changed the cell before it looks for them. So a wake-up never asks for them, which takes a lock.

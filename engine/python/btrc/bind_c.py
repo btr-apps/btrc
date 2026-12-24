@@ -147,8 +147,9 @@ class CReader:
                 if stmt:
                     self._parse_stmt(stmt, header, assume_nonnull, real, lead)
                 if kept is not None:
-                    kept.update((name, lead + stmt) for name, each in self._known(stmt).items()
-                                if each != before.get(name))
+                    for name in [name for name, each in self._known(stmt).items() if each != before.get(name)]:
+                        kept.pop(name, None)  # a struct has its place where it says its fields
+                        kept[name] = lead + stmt
                     if len(stmt) == 2 and stmt[0] in self.s_c_tags:
                         kept.setdefault(" ".join(stmt), stmt)  # `struct x;`
                 lead, pos = [], end + (1 if end < n and toks[end] == ";" else 0)

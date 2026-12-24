@@ -13,9 +13,11 @@ literal = ['(?s:.*)', "a number, or a text with one"]
 name = ['[A-Za-z_][A-Za-z0-9_]*', "a name"]
 c-type = ['[A-Za-z_][A-Za-z0-9_]*(?:(?: +| *\*+ *)[A-Za-z_][A-Za-z0-9_]*)*(?: *\*)*', "a type of C"]
 c-name = ['[A-Za-z_][A-Za-z0-9_]*(?: +[A-Za-z_][A-Za-z0-9_]*)*', "the name of a type of C"]
+file = ['[A-Za-z0-9_][A-Za-z0-9_+.-]*', "the name of a file: the system decides in which folders it looks"]
 library = ['[A-Za-z0-9_][A-Za-z0-9_+.-]*', "the name of a library"]
 path = ['(?:[\w+@][\w+@. -]*/)*[\w+@][\w+@. -]*', "a path inside the package"]
 module = ['[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*', "the name of a module"]
+declared = ['(?:[\w+@][\w+@. -]*/)*[\w+@][\w+@. -]*\.toml', "a .toml file inside the package"]
 package = ['[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*', "the name of a package"]
 folder = ['[^\\]+', "a folder, with / between its parts"]
 repository = ['(?:https://|ssh://(?:\w[\w.-]*@)?)\w[^\s\\]*|file:///[^\s\\]+', "the address of a git repository"]
@@ -58,9 +60,10 @@ modules = ["{path}"]
 module = "{module}"
 file = "{path}"
 
-# A library that a program is linked with: always, or with `modules` only if it uses one of them. An entry has one of
-# these for a system:
-# - system, framework: the system has it.
+# A library whose functions some modules of this package have. Without `modules` the program always takes it, and with
+# them only if it uses one. An entry has one of these for a system:
+# - load: the program opens the first of these files that the system has, when it first needs one, and starts without it.
+# - system, framework: the system has it, and the program is linked with it.
 # - pkg-config: the same, and pkg-config says where it and its headers are.
 # - file: a static or a shared library in the package. A shared one is copied beside the program and has to have the name
 #   that it gives itself, on macOS with @rpath/ before it.
@@ -69,6 +72,7 @@ file = "{path}"
 [[native.libraries]]
 os = ["{targets}"]
 modules = ["{module}"]
+load = ["{file}"]
 system = "{library}"
 framework = "{name}"
 pkg-config = "{library}"
@@ -88,6 +92,7 @@ conventions = "{text}"
 conventions-file = "{text}"
 sdk-header = ["{text}"]
 header = ["{text}"]
+declarations = ["{declared}"]
 include-dirs = ["{text}"]
 jar = ["{text}"]
 sdk-jar = ["{text}"]
@@ -181,6 +186,15 @@ iids = ["{uuid}"]
 handle-pattern = "{text}"
 handle-c-type = "{text}"
 methods = []
+
+# Functions that another function of the library finds for one object, as vkGetDeviceProcAddr does for a device. The module
+# gets a class with this name, whose objects have the `functions` as methods. `owner` is the handle that `lookup` takes
+# before the name of a function.
+[[native.bindings.tables]]
+"name!" = "{name}"
+"owner!" = "{name}"
+"lookup!" = "{name}"
+"functions!" = ["{name}"]
 
 [[native.bindings.com-calls]]
 "name!" = "{name}"
