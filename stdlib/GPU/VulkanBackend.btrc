@@ -91,7 +91,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 		VkBufferEntry entry = createVkBuffer(self.gpu.memory, byteLength, alignedByteLength, usage);
 		entry.clear();
 		Handle<GpuBuffer> id = self.resources.addBuffer(byteLength, usage);
-		self.objects.buffers.put(id, entry);
+		self.objects.buffers[id] = entry;
 		return id;
 	}
 
@@ -141,8 +141,8 @@ public class VulkanGpuBackend implements IGpuBackend {
 
 	@noThrow public void destroyBuffer(Handle<GpuBuffer> bufferId) {
 		try {
-			VkBufferEntry? entry = self.objects.buffers.at(bufferId);
-			self.objects.buffers.drop(bufferId);
+			VkBufferEntry? entry = self.objects.buffers[bufferId];
+			self.objects.buffers.remove(bufferId);
 			self.resources.removeBuffer(bufferId);
 			if (entry != null) {
 				self.submits.retire(VkRetired.ofBuffer(entry.sync.lastSerial, entry));
@@ -158,7 +158,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 		}
 		VkTextureEntry entry = createVkTexture(self.gpu.physical, self.gpu.memory, desc, mips);
 		Handle<GpuTexture> id = self.resources.addTexture(desc);
-		self.objects.textures.put(id, entry);
+		self.objects.textures[id] = entry;
 		return (id, totalBytes);
 	}
 
@@ -217,8 +217,8 @@ public class VulkanGpuBackend implements IGpuBackend {
 
 	@noThrow public void destroyTexture(Handle<GpuTexture> textureId) {
 		try {
-			VkTextureEntry? entry = self.objects.textures.at(textureId);
-			self.objects.textures.drop(textureId);
+			VkTextureEntry? entry = self.objects.textures[textureId];
+			self.objects.textures.remove(textureId);
 			self.resources.removeTexture(textureId);
 			if (entry != null) {
 				self.submits.retire(VkRetired.ofTexture(entry.sync.lastSerial, entry));
@@ -230,14 +230,14 @@ public class VulkanGpuBackend implements IGpuBackend {
 		self.requireOpen();
 		VkSampler made = buildVkSampler(self.gpu.device, desc, self.gpu.limits.maxAnisotropy);
 		Handle<GpuSampler> id = self.resources.addSampler();
-		self.objects.samplers.put(id, made);
+		self.objects.samplers[id] = made;
 		return id;
 	}
 
 	@noThrow public void destroySampler(Handle<GpuSampler> samplerId) {
 		try {
-			VkSampler? sampler = self.objects.samplers.at(samplerId);
-			self.objects.samplers.drop(samplerId);
+			VkSampler? sampler = self.objects.samplers[samplerId];
+			self.objects.samplers.remove(samplerId);
 			self.resources.removeSampler(samplerId);
 			if (sampler != null) {
 				self.submits.retire(VkRetired.ofSampler(self.submits.lastSerial, sampler));
@@ -250,14 +250,14 @@ public class VulkanGpuBackend implements IGpuBackend {
 		GpuPipelineFacts facts = GpuPipelineFacts.ofRender(desc);
 		VkRenderPipelineEntry entry = buildVkRenderPipeline(self.gpu, self.layouts, desc, facts, self.resources.features);
 		Handle<GpuRenderPipeline> id = self.resources.addRenderPipeline(facts);
-		self.objects.renderPipelines.put(id, entry);
+		self.objects.renderPipelines[id] = entry;
 		return id;
 	}
 
 	@noThrow public void destroyRenderPipeline(Handle<GpuRenderPipeline> pipelineId) {
 		try {
-			VkRenderPipelineEntry? entry = self.objects.renderPipelines.at(pipelineId);
-			self.objects.renderPipelines.drop(pipelineId);
+			VkRenderPipelineEntry? entry = self.objects.renderPipelines[pipelineId];
+			self.objects.renderPipelines.remove(pipelineId);
 			self.resources.removeRenderPipeline(pipelineId);
 			if (entry != null) {
 				self.submits.retire(VkRetired.ofPipeline(self.submits.lastSerial, entry.pipeline));
@@ -275,14 +275,14 @@ public class VulkanGpuBackend implements IGpuBackend {
 		facts.addNeeds(shader.reflection, STAGE_FIRST);
 		VkComputePipelineEntry entry = buildVkComputePipeline(self.gpu, self.layouts, shader, specializationConstants || Vector<ShaderSpecConstant>(), facts, self.limits, self.resources.features);
 		Handle<GpuComputePipeline> id = self.resources.addComputePipeline(facts);
-		self.objects.computePipelines.put(id, entry);
+		self.objects.computePipelines[id] = entry;
 		return id;
 	}
 
 	@noThrow public void destroyComputePipeline(Handle<GpuComputePipeline> pipelineId) {
 		try {
-			VkComputePipelineEntry? entry = self.objects.computePipelines.at(pipelineId);
-			self.objects.computePipelines.drop(pipelineId);
+			VkComputePipelineEntry? entry = self.objects.computePipelines[pipelineId];
+			self.objects.computePipelines.remove(pipelineId);
 			self.resources.removeComputePipeline(pipelineId);
 			if (entry != null) {
 				self.submits.retire(VkRetired.ofPipeline(self.submits.lastSerial, entry.pipeline));
@@ -312,7 +312,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 	/// The submission also hands the image of `frame` to the display, so `present` has nothing left to submit.
 	public void submitCommandBuffer(GpuCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame) {
 		self.requireOpen();
-		VulkanSwapchainState? target = frame == null ? null : self.objects.swapchains.at(frame.textureId);
+		VulkanSwapchainState? target = frame == null ? null : self.objects.swapchains[frame.textureId];
 		VkSubmitSlot slot = self.submits.begin();
 		try {
 			GpuCounts counts = self.encoder.encode(slot, cmdBuf);
@@ -358,8 +358,8 @@ public class VulkanGpuBackend implements IGpuBackend {
 			return;
 		}
 		// Swapchains first: they still need the queue and the device.
-		for state in self.objects.swapchains.items {
-			state?.close();
+		for (i64 slot = 0; slot < self.objects.swapchains.slotCount; slot += 1) {
+			self.objects.swapchains.valueAt(slot)?.close();
 		}
 		self.isClosed = true;
 		self.objects.closed = true;
