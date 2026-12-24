@@ -790,7 +790,6 @@ class GpuLinuxLiveTests(unittest.TestCase):
         print(device, file=sys.stderr)
         self.assertEqual(lines, LIVE_RESULT)
 
-
     def test_vulkan_tells_a_driver_for_the_cpu_from_a_gpu(self):
         """Mesa's lavapipe is a Vulkan driver that computes on the CPU."""
         loader = find_vulkan_loader()
