@@ -998,11 +998,30 @@ class Soundness(Case):
         self.reports_code("E0136", "Task<Work> one = spawn(() => { Work work = Work(); work.step(1); return work; });",
                           "VoidTask two = spawn(() => { Work work = one.join(); work.step(1); });", "two.join();", before=work)
 
-    # Today only the methods that a spawned closure calls are checked, and not the fields that it writes: phase 3.
-    @unittest.expectedFailure
-    def test_a_spawned_closure_cant_write_a_field_of_an_object_that_it_was_given(self):
-        self.reports_code("E0136", "Counter c = Counter();", "VoidTask task = spawn(() => { c.n += 1; });",
-                          "c.n += 1;", "task.join();", before="class Counter {\n\tpublic i64 n = 0;\n}\n\n")
+    @unittest.expectedFailure  # only the methods that a closure calls are checked, and not what it writes
+    def test_a_spawned_closure_cant_write_to_an_object_that_it_was_given(self):
+        given = """
+        struct Spot { public i64 x = 0; @mut public void move() { self.x += 1; } }
+        class Point {
+            public i64 x = 0;
+            public Spot spot = Spot();
+            public Point? next = null;
+            public Vector<i64> list = [1];
+            @inline public void step() { self.x += 1; }
+            public static void change(Point point) { point.x = 4; }
+        }
+        """
+        for write in ("p.x = 4;", "p.x += 1;", "p.spot.x = 4;", "p.spot.move();", "p.list[0] = 2;", "list[0] = 2;", "p.step();",
+                      "Point.change(p);", "Point? next = p.next; if (next != null) { next.x = 4; }", "p.next = null;",
+                      "Function<void()> inner = () => { p.x = 4; }; inner();"):
+            with self.subTest(write):
+                message = self.reports_code("E0136", "Point p = Point();", "Vector<i64> list = [1];", f"spawn(() => {{ {write} }}).join();",
+                                            "Console.print(p.x + list[0]);", before=given)
+                self.assertIn("another thread can change", message)
+        self.prints(["8 3 2"], "Atomic<i64> sum = Atomic<i64>(0);", "Task<Point> task = spawn(() => {", "\tPoint p = Point();",
+                    "\tp.x = 7;", "\tp.step();", "\tp.spot.move();", "\tp.list[0] = 3;", "\tSpot spot = Spot();", "\tspot.x = 1;",
+                    "\tspot.move();", "\tsum.add(spot.x);", "\treturn p;", "});", "Point p = task.join();",
+                    'Console.print(f"{p.x} {p.list[0]} {sum.get()}");', before=given)
 
 
 if __name__ == "__main__":
