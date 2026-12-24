@@ -50,12 +50,17 @@ public class HandleMap<K, V> {
 
 	@inline @realtime public bool isEmpty { get => self.valueCount == 0; }
 
-	/// `handleAt` has the handle of each slot below this, so a loop up to here meets every value.
+	/// `handleAt` and `valueAt` have what is in each slot below this, so a loop up to here meets every value.
 	@inline @realtime @range(min = 0) public i64 slotCount { get => self.highest + 1; }
 
 	/// The handle that has a value in `slot`, or the one that stands for none.
 	@inline @realtime @noThrow public Handle<K> handleAt(i64 slot) {
 		return Handle<K>(slot >= 0 && slot < self.keys.count ? Memory.read(self.keys.start, slot) : 0);
+	}
+
+	/// The value in `slot`, or null if there is none.
+	@inline @realtime public V? valueAt(i64 slot) {
+		return self.handleAt(slot).isNone ? null : Memory.read(self.values.start, slot);
 	}
 
 	/// The row of `handle`, or -1 if it has no value here.
@@ -108,7 +113,7 @@ public class HandleMap<K, V> {
 	}
 
 	/// Removes every value. It needs no memory. A value that another one's destructor adds stays.
-	public void clear() {
+	@noThrow public void clear() {
 		i64 rows = self.slotCount;
 		self.valueCount = 0;
 		self.highest = -1;

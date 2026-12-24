@@ -211,7 +211,7 @@ class Box { public Handle<Item> handle = Handle<Item>(); }
 """)
 
     def test_handle_map(self):
-        self.prints(["1: 3 true", "set", "4: 2 false", "removed", "2: 0 false", "3: 0 false", "cleared 0 0"],
+        self.prints(["1: 3 true", "set", "4: 2 false", "removed 5 0 0", "2: 0 false", "3: 0 false", "cleared 0 0"],
                     "Collections.Handle Collections.HandleMap", """
 void run() {
 	HandleAllocator<string> names = HandleAllocator<string>();
@@ -224,7 +224,9 @@ void run() {
 	map[first] = Item(4, see);
 	Console.print("set");
 	map.remove(first);
-	Console.print("removed");
+	i64 sum = 0;
+	for (i64 slot = 0; slot < map.slotCount; slot += 1) { sum += idOf(map.valueAt(slot)); }
+	Console.print(f"removed {sum} {idOf(map.valueAt(first.slot))} {idOf(map.valueAt(-1))}");
 	map.clear();
 	Console.print(f"cleared {map.length} {map.slotCount}");
 }
