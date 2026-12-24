@@ -60,6 +60,8 @@ def blocks() -> list[list[float]]:
         [(-1.0) ** i for i in range(32)],
         [i / 2 - 8 for i in range(32)],
         [i / 2 - 7.5 for i in range(32)],
+        # Halves of Q8_0's scale, which 64 bits round differently from 32.
+        [f32(1.3), *(f32((i * 4 + 0.5) * f32(f32(1.3) / 127)) for i in range(31))],
     ]
     for size in (1.0, 1e-3, 300.0):
         found += [[f32(numbers.gauss(0, size)) for _ in range(32)] for _ in range(20)]
@@ -87,7 +89,6 @@ void main() {
 """)
         self.assertEqual(lines, ["1409630208 5376", "true", "too large"])
 
-    @unittest.expectedFailure  # Q4_0 divides the largest amount by 7 and never uses -8.
     def test_blocks_have_the_bytes_that_ggml_writes(self):
         found = blocks()
         rows = ", ".join(str(list(struct.unpack("<32I", struct.pack("<32f", *block)))) for block in found)
@@ -120,7 +121,6 @@ void main() {
                 self.assertEqual(read[block * 2].hex(" "), q4_0(values).hex(" "))
                 self.assertEqual(read[block * 2 + 1].hex(" "), q8_0(values).hex(" "))
 
-    @unittest.expectedFailure  # relu makes 0 of it, and argmax passes over it.
     def test_what_is_not_a_number_stays_visible(self):
         """numpy and PyTorch give NaN for relu, with the gradient that comes in, and the place of the first NaN for argmax."""
         lines = self.program("""

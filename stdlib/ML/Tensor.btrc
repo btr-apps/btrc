@@ -435,12 +435,12 @@ public class Tensor implements IFormattable {
 		return out;
 	}
 
-	/// Element-wise ReLU activation `max(0, x)`.
+	/// Element-wise ReLU activation `max(0, x)`. NaN stays NaN.
 	public Tensor relu() {
 		Tensor out = Tensor.zeros(self.shapeDims);
 		for (i64 i = 0; i < self.elemCount; i += 1) {
 			f32 v = self.elemData[i];
-			out.elemData[i] = v > 0.0 ? v : 0.0;
+			out.elemData[i] = v <= 0.0 ? 0.0 : v;
 		}
 		return out;
 	}
@@ -649,13 +649,16 @@ public class Tensor implements IFormattable {
 		return self.sum() / f32(self.elemCount);
 	}
 
-	/// Flat index of the maximum element.
+	/// Flat index of the maximum element. If there are NaNs, that of the first one.
 	public i64 argmax() {
 		i64 bestIdx = 0;
 		f32 bestVal = self.elemData[0];
 		for (i64 i = 1; i < self.elemCount; i += 1) {
 			f32 v = self.elemData[i];
-			if (v > bestVal) {
+			if (Math.isNaN(f64(bestVal))) {
+				break;
+			}
+			if (v > bestVal || Math.isNaN(f64(v))) {
 				bestVal = v;
 				bestIdx = i;
 			}

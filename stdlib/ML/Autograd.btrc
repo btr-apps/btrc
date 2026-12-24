@@ -348,7 +348,7 @@ public class AutogradTape {
 					if (a.reqGrad) {
 						MemoryRange<f32> aGrad = a.gradTensor.data;
 						for (i64 i = 0; i < a.valueTensor.elementCount; i += 1) {
-							if (a.valueTensor.data[i] > 0.0) {
+							if (!(a.valueTensor.data[i] <= 0.0)) {
 								aGrad[i] += dy.data[i];
 							}
 						}
