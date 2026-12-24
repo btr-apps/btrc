@@ -840,7 +840,7 @@ void addRows(ViewTree tree, Handle<View> root, Vector<Handle<View>> rows, i64 co
 		LayoutFrame frame = engine.frame;
 		if (frame.capacity <= rows.length) { return false; }
 		// Each of the frame's arrays has as many places as it says.
-		frame.rectTupleAtSlot(frame.capacity - 1);
+		frame.rectAtSlot(frame.capacity - 1);
 		frame.invalidateSlot(frame.capacity - 1);
 		frame.topoSlotAt(frame.capacity - 1);
 		f64 bottom = -1.0;
