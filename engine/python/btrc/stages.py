@@ -84,6 +84,7 @@ class Stages(Annotations, Constants, Run):
         return {**super().rules(), "parse": self.parse, "package": self.package_rule,
                 "declarations": self.declarations, "declaration": self.declaration, "signatures": self.signatures,
                 "annotations": self.annotations, "annotation": self.annotation,
+                "rule names": self.rule_names,
                 "exported types": self.exported_types, "module variables": self.module_variables,
                 "function signature": self.function_signature, "type raw": self.type_raw,
                 "has generics": self.has_generics, "names": self.names, "types": self.types,
@@ -211,7 +212,7 @@ class Stages(Annotations, Constants, Run):
                          **{k: interface[k] for k in ("parameters", "result", "object", "generics")},
                          **{k: interface[k] for k in ("labels", "defaults", "virtual", "inline", "overrides",
                                                       "accessor", "effects", "forbids", "promises", "constructor",
-                                                      "closes", "closes_params", "constraints", "param_ranges",
+                                                      "closes", "closes_params", "lazy", "constraints", "param_ranges",
                                                       "result_range", "proven", "mutating", "memberwise")
                             if interface.get(k)},
                          **({"names": interface["names"]} if "names" in interface else {}),
@@ -410,25 +411,29 @@ class Stages(Annotations, Constants, Run):
             self.trees[path] = {(e["label"], e["n"]): e["tree"] for e in json.loads(raw).get("declarations", [])}
             tree = self.trees[path][(label, n)]
         tag = f"{module}.{label}" + (f"<{', '.join(types)}>" if types else "")
-        read, retry = {}, False
+        read, retry, rules = {}, False, []
         while True:
             prof_tpl = f"profile_{self.profile}" if self.profile in self.target.profile_templates else ""
             job = {**self.base, "module": module, "tree": tree, "own": own, "owner": owner,
                    "functions": functions, "types": shapes, "type_names": type_names,
                    "variables": {word: {**info, "const_value": values[word]} for word, info in variables.items()},
-                   "native": native, **({"generated": True} if gen else {}),
+                   "native": native, "rules": rules, **({"generated": True} if gen else {}),
                    **({"annotations": declaration["annotations"]} if "annotations" in declaration else {}),
                    **({"lines": True} if self.emit_lines else {}), **({"profile_tpl": prof_tpl} if prof_tpl else {})}
             shape_keys = {k: (s["_d"], s.get("private")) for k, s in shapes.items()}
             extra_key = ("profile_opts", self.emit_lines, prof_tpl, gen) if (self.emit_lines or prof_tpl or gen) else ()
             output = yield Job("check", tag, jobs.check, job, key("check", self.identity, self.target.name, module,
                                declaration["hash"], own, owner, functions, shape_keys, type_names, variables, native,
-                               *([read] if read else ()), *extra_key, *filter(None, [job.get("annotations")])))
+                               *([read] if read else ()), *extra_key, *filter(None, [job.get("annotations"), rules])))
             result = json.loads(output)
             used = result.pop("values", {})
             if any(values[word] != value for word, value in used.items()):  # it was saved for other values
                 read |= {word: values[word] for word in used}
                 continue
+            if not rules and any("@" in message for *_, message in result["diagnostics"]):  # it can be about a rule
+                [rules] = yield [("rule names",)]
+                if rules:
+                    continue
             rest = ([] if retry or not result["diagnostics"] or not member_names
                     else [(e, nm) for e in sorted(shapes) if e != own_type for nm in sorted(member_names)
                           if (e, nm) not in asked_priv])

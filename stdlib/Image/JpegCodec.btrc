@@ -1,24 +1,14 @@
 //! JpegCodec: pure-btrc ISO/IEC 10918-1 JPEG codec with APP1 EXIF & APP2 ICC passthrough: writes baseline (`SOF0`) files, reads
 //! those, extended (`SOF1`) and progressive (`SOF2`) ones, and the samples of lossless (`SOF3`) ones.
 
-import Library.Image.{ColorTables, Exif, Image, JpegDecoder, JpegFrame, JpegLossless, JpegWriter, PixelTables};
+import Library.Image.{ColorSpace, Exif, Image, JpegDecoder, JpegFrame, JpegLossless, JpegWriter, PixelFormat};
 
 /// Optional JPEG metadata segments extracted from `APP1` (`Exif\0\0`) and multi-chunk `APP2` (`ICC_PROFILE\0`).
 public struct JpegMetadata {
-	MemoryRange<u8>? exifBytes;
-	MemoryRange<u8>? iccBytes;
-
-	/// Creates a `JpegMetadata` container holding optional raw TIFF EXIF bytes and ICC profile bytes.
-	public JpegMetadata(MemoryRange<u8>? exifPayload = null, MemoryRange<u8>? iccProfile = null) {
-		self.exifBytes = exifPayload;
-		self.iccBytes = iccProfile;
-	}
-
-	/// Raw TIFF/EXIF payload extracted from `APP1` (`Exif\0\0`) without the 6-byte `Exif\0\0` prefix, or `null` if absent.
-	@inline @realtime public MemoryRange<u8>? exifPayload { get => self.exifBytes; }
-
+	/// The EXIF data from `APP1` (`Exif\0\0`) without these 6 bytes, or `null` if there is none.
+	public MemoryRange<u8>? exifPayload = null;
 	/// The color profile from the `APP2` (`ICC_PROFILE\0`) segments, or `null` if there is none or a piece of it is missing.
-	@inline @realtime public MemoryRange<u8>? iccProfile { get => self.iccBytes; }
+	public MemoryRange<u8>? iccProfile = null;
 
 	@noThrow private static bool optionalBytesEqual(MemoryRange<u8>? a, MemoryRange<u8>? b) {
 		if (a == null && b == null) {
@@ -31,7 +21,7 @@ public struct JpegMetadata {
 	}
 
 	@noThrow public bool operator ==(JpegMetadata other) {
-		return JpegMetadata.optionalBytesEqual(self.exifBytes, other.exifBytes) && JpegMetadata.optionalBytesEqual(self.iccBytes, other.iccBytes);
+		return JpegMetadata.optionalBytesEqual(self.exifPayload, other.exifPayload) && JpegMetadata.optionalBytesEqual(self.iccProfile, other.iccProfile);
 	}
 }
 
