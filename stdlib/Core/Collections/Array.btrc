@@ -191,6 +191,6 @@ public class Array<T> implements IIterable<T> {
 
 	/// Returns a bounds-checked `MemoryRange<T>` pinning this array's storage.
 	public MemoryRange<T> memoryRange() {
-		return MemoryRange<T>(self.storage, self.storage.start, self.storage.count, 0);
+		return MemoryRange<T>(self.storage, self.storage.start, self.storage.count);
 	}
 }

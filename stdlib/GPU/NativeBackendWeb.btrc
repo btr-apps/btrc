@@ -1,0 +1,21 @@
+//! NativeBackend on the web, where btrc has no GPU backend yet.
+//!
+//! WebGPU takes dictionaries, promises and a `GPUDevice` from the page, and btrc's WebIDL bindings have none
+//! of them, so opening it is an error. The software device works in every browser.
+
+import Library.GPU.Backend;
+import Library.GPU.PipelineState;
+
+/// The kind of GPU backend that belongs to this system.
+@inline @realtime GpuBackendKind nativeKind() {
+	return GpuBackendKind.WebGPU;
+}
+
+/// Whether btrc can open it.
+@inline @realtime bool hasNativeBackend() {
+	return false;
+}
+
+OpenedBackend openNativeBackend() {
+	throw StateError("btrc has no WebGPU backend yet: use GpuDevice.createSoftware() on the web");
+}

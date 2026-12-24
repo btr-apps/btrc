@@ -2,13 +2,18 @@
 release runs, and releasing an object of any size works. Each program here broke one of those.
 """
 
+import os
+import shutil
 import subprocess
+import sys
 import unittest
 from unittest import mock
 
+from test_build import HELLO, ROOT, Workspace
 from test_language import Case
 
 from btrc import effect_graph
+from manifests import manifest
 
 COUNTER = """
 interface ICounts { void add(); }
@@ -64,9 +69,9 @@ class Soundness(Case):
 
     def program(self, lines: tuple, before: str, corpus: str, modules: dict):
         workspace = super().program(lines, before, corpus, modules)
-        if "@hashWith" in before:  # only a @native package can use it
-            package = workspace.package / "package.btrd"
-            package.write_text("@native " + package.read_text())
+        if "@hashWith" in before:  # only a package with `native = true` can use it
+            package = workspace.package / "btrc.toml"
+            package.write_text(package.read_text().replace("[package]\n", "[package]\nnative = true\n"))
         return workspace
 
     def reports_code(self, code: str, *lines: str, before: str = "", corpus: str = "Gallery", **modules: str) -> str:
@@ -844,11 +849,11 @@ class Soundness(Case):
             public override f64 size() { Loud.calls += 1; Console.print("size"); return 2.0; }
         }
         """, "Gallery", {})
-        workspace.add("Bases", 'package Bases;\n@path("../Core")\ndependency Library.Core;\n',
+        workspace.add("Bases", manifest("Bases", folders={"Library.Core": "../Core"}),
                       Base="public class Base { public Base() {} public f64 size() { return 1.0; } }",
                       User="import Bases.Base;\n@ui public f64 draw(Base base) { return base.size(); }")
-        declared = workspace.package / "package.btrd"
-        declared.write_text(declared.read_text() + '@path("../Bases")\ndependency Bases;\n')
+        declared = workspace.package / "btrc.toml"
+        declared.write_text(declared.read_text() + 'Bases = { path = "../Bases" }\n')
         found = workspace.build().diagnostics
         self.assertEqual(2, len(found), found)
         self.assertTrue(any("'draw' forbids 'blocks'" in each for each in found), found)
@@ -864,11 +869,11 @@ class Soundness(Case):
             public i64 ask() { Loud.calls += 1; return 2; }
         }
         """, "Gallery", {})
-        workspace.add("Bases", 'package Bases;\n@path("../Core")\ndependency Library.Core;\n',
+        workspace.add("Bases", manifest("Bases", folders={"Library.Core": "../Core"}),
                       IAsked="public interface IAsked { i64 ask(); }",
                       User="import Bases.IAsked;\npublic i64 asked(IAsked each) { return each.ask(); }")
-        declared = workspace.package / "package.btrd"
-        declared.write_text(declared.read_text() + '@path("../Bases")\ndependency Bases;\n')
+        declared = workspace.package / "btrc.toml"
+        declared.write_text(declared.read_text() + 'Bases = { path = "../Bases" }\n')
         found = workspace.build().diagnostics
         self.assertEqual(1, len(found), found)
         self.assertIn("reached 'sharedMut' via main > asked > IAsked.ask > Loud.ask", found[0])
@@ -977,6 +982,90 @@ class Soundness(Case):
         void run(Function<void()> work) { work(); }
         void each(Function<void(i64)> work) { work(3); }
         """)
+
+    # Today it only says that no '==' takes them, or that an IEquatable is needed.
+    @unittest.expectedFailure
+    def test_a_struct_without_an_equality_says_which_field_is_why(self):
+        for field, value, name, type in (
+                ("i64? count;", "null", "count", "i64?"), ("string name;", '"a"', "name", "string"),
+                ("i64 id; Vector<i64> list;", "1, []", "list", "Vector<i64>"),
+                ("i64 id; Inner inner;", "1, Inner(null)", "inner.link", "i64?")):
+            why = (f": Sample has no 'operator ==' because of its field '{name}' ({type}), so it has to declare one")
+            before = f"struct Inner {{ i64? link; }} struct Sample {{ {field} }}\n"
+            for code, message, lines in (
+                    ("E0106", "no '==' takes (Sample, Sample)", ["Console.print(one == one);"]),
+                    ("E0106", "no '!=' takes (Sample, Sample)", ["Console.print(one != one);"]),
+                    ("E0103", "'contains' requires an IEquatable, not Sample",
+                     ["Vector<Sample> list = [one];", "Console.print(list.contains(one));"]),
+                    ("E0102", "'Map<Sample, i64>' is no type: it takes an IEquatable, not Sample",
+                     ["Map<Sample, i64> map = {};"])):
+                with self.subTest(field, message=message):
+                    self.assertIn(message + why, self.reports_code(code, f"Sample one = Sample({value});", *lines,
+                                                                   before=before))
+
+    # Today a parameter list or a result that `main` can't have is an error about a type in the shorthand's body.
+    @unittest.expectedFailure
+    def test_a_main_that_no_program_can_start_with_says_which_ones_can(self):
+        for main in ("void main(Vector<string> args) {}", "i64 main() { return 1; }", "public string main() { return 1; }",
+                     "i32 main(i32 count) { return 1; }", "i64 main(Vector<i64> args) { return 1; }"):
+            with self.subTest(main):
+                workspace = self.workspace("Gallery")
+                workspace.write("Program.btrc", main + "\n")
+                [message] = workspace.build().diagnostics
+                self.assertTrue(message.startswith("Program.btrc:1:"), message)
+                self.assertIn("error E0113: a program starts with one of `void main()`, `i32 main()` and "
+                              "`i32 main(Vector<string> args)`", message)
+
+
+class AStore(unittest.TestCase):
+    """What the compiler keeps from the last build is used where it fits and is otherwise as if it weren't there."""
+
+    def test_two_checkouts_of_the_compiler_build_the_same_package(self):
+        workspace = Workspace(self)
+        (workspace.package / "btrc.toml").write_text(manifest("Hello", "Library.Core"))
+        for name in ("one", "two", "one"):
+            checkout = workspace.root / name
+            if not checkout.exists():
+                shutil.copytree(ROOT / "engine", checkout / "engine", ignore=shutil.ignore_patterns("__pycache__"))
+                shutil.copytree(ROOT / "spec", checkout / "spec")
+                shutil.copytree(ROOT / "stdlib" / "Core", checkout / "stdlib" / "Core",
+                                ignore=shutil.ignore_patterns("build"))
+            ran = subprocess.run([sys.executable, "-B", "-c", "import sys; from btrc.build import build; "
+                                  "print(*build(*sys.argv[1:]).diagnostics)", workspace.package, workspace.store],
+                                 env={**os.environ, "PYTHONPATH": str(checkout / "engine" / "python")},
+                                 capture_output=True, text=True)
+            self.assertEqual((ran.stdout, ran.stderr), ("\n", ""), name)
+
+    def test_a_link_to_a_package_that_names_another_one_is_followed_again(self):
+        workspace = Workspace(self)
+        for name, number in (("first", 1), ("second", 2)):
+            workspace.add(name, manifest("Library.Number"), Number=f"public i64 number() {{ return {number}; }}\n")
+        (workspace.package / "btrc.toml").write_text(
+            manifest("Hello", folders={"Library.Core": "../Core", "Library.Number": "../link"}))
+        workspace.main("Console.print(number());", before="import Library.Number.Number;\n\n")
+        for name, number in (("first", "1"), ("second", "2")):
+            (workspace.root / "link").unlink(missing_ok=True)
+            (workspace.root / "link").symlink_to(workspace.root / name)
+            result = workspace.build()
+            self.assertEqual((result.diagnostics, workspace.output(result)), ([], [number]))
+
+    def test_a_damaged_store_is_read_as_if_it_were_empty(self):
+        workspace = Workspace(self)
+        first = workspace.build()
+        self.assertEqual(first.diagnostics, [])
+        kept = {path: path.read_bytes() for folder in ("actions", "blobs", "lang")
+                for path in (workspace.store / folder).rglob("*") if path.is_file()}
+        self.assertGreater(len(kept), 5)
+        for name, damage in (("empty", lambda data: b""), ("cut short", lambda data: data[:len(data) // 2]),
+                             ("zeros", lambda data: bytes(len(data)))):
+            with self.subTest(name):
+                shutil.rmtree(workspace.package / "build")
+                for path, data in kept.items():
+                    path.write_bytes(damage(data))
+                result = workspace.build()
+                self.assertEqual((result.diagnostics, workspace.output(result)), ([], HELLO))
+                shutil.rmtree(workspace.package / "build")
+                self.assertEqual(workspace.build().ran(), [])
 
 
 if __name__ == "__main__":

@@ -12,6 +12,8 @@
 //! It is no type by itself. `Optional<i64>` is one: an instance of it, with `i64` as its type
 //! argument. A feature's signature can name `Optional<T>` with its own type parameter T wherever
 //! it can name a type. `T : category` allows only the types in that category as the type argument.
+//! `N : Number` is a type parameter that stands for a whole number instead of a type, as the length
+//! of `FixedArray<i32, 64>` is, and a feature's parameter of the type `Number<N>` takes that number.
 //!
 //! A language's files declare one `language`, its `node`s and `type`s, and its features. A target's
 //! file declares the `target`, and then a template for each of the language's types and irreducible
@@ -19,8 +21,7 @@
 //! for that type or irreducible feature, and `native Module.name;` carries it for a function that a
 //! package declares with no code of its own: see @native. `helper name;` (or `helper name<T>;` for a
 //! type-parameterized helper used across variadic type arguments) carries code of the target's own
-//! that its templates share: see @emit. A package's package.btrd declares its `package`, and then
-//! a `dependency` for each package it uses. This file declares every `annotation` and the built-in
+//! that its templates share: see @emit. This file declares every `annotation` and the built-in
 //! `node`s.
 //!
 //! A language named `btrc` is written in files that end in `.btrc`.
@@ -87,21 +88,13 @@ annotation named;
 @on(annotation) @takes(1, any)
 annotation words;
 
-// A package.
-
-/// On a package: every module of a package that depends on it imports every module of it, with no
-/// `import`. What a module declares itself or imports by name comes first.
-///
-/// On a type: names the full type (`Module.Type`) that a prelude package declares, which feature
+/// Names the full type (`Module.Type`) that a prelude package declares, which feature
 /// signatures and reducible bodies in the language's files can name directly. No declaration in a
 /// program can change what it refers to, and a package with no prelude that declares it gets an
 /// error where a feature uses it.
-@on(package, type) @takes(0, 1)
+@on(type) @takes(1)
 annotation prelude;
 
-/// On a package: its modules can declare functions that the target supplies, and name the types
-/// that only such a package can name.
-///
 /// On a feature: the function it declares is one that the target supplies. It has no code in the
 /// program, so the feature has no @body. The target's file has a template for the function,
 /// `native Module.name;`, under the function's name with its module's before it, and with its
@@ -111,12 +104,13 @@ annotation prelude;
 /// call is has, so a template that reads an object retains it. A target with no template for
 /// the function refuses a program that calls it.
 ///
-/// On a type: only a module of a package with @native can name the type.
-@on(package, feature, type)
+/// On a feature: only a package with `native = true` can write it, and the body of a reducible feature, which any
+/// package can then use. On a type: only a module of a package with `native = true` can name the type.
+@on(feature, type)
 annotation native;
 
 /// On an irreducible feature: only compiler-generated binding modules can use it. Hand-written
-/// source files (even inside `@native` packages) are rejected with `E0123`.
+/// source files (even in a package with `native = true`) are rejected with `E0123`.
 @on(feature)
 annotation extern;
 
@@ -161,17 +155,19 @@ annotation row;
 @on(render) @takes(1) @named(body, each, when, unless, sep, empty, sort, filter, unique)
 annotation render;
 
-/// The folder of a package that this one depends on, from this one's folder. A module can import
-/// the modules of its own package and of the packages that its package depends on, and no others.
-@on(dependency) @takes(1)
-annotation path;
-
 // A language.
 
 /// The root node a source file is a list of. Each one is a top-level declaration: the compiler
 /// checks it by itself, in a scope of its own, and it sees only the interfaces of the others.
 @on(language) @takes(1)
 annotation root;
+
+/// How a program writes several symbols that start the same way as one list. The text is what they
+/// start with and then `(`. With `@list("@(")`, `@(inline, range(min = 0))` is another way to write
+/// `@inline @range(min = 0)`. Each item is the rest of a symbol from a pattern, and then what the
+/// pattern has in brackets after it.
+@on(language) @takes(1)
+annotation list;
 
 /// On a `node`: every feature of this node is a @reducible whose body is code of the named node,
 /// so lowering replaces each instance of this node with one of that node.
@@ -222,7 +218,8 @@ annotation void;
 /// with exactly one.
 ///
 /// A feature whose result is `Type<...>` is a way to write a type. It has no template, since each
-/// type has its own.
+/// type has its own. With `right`, the type written first is the outermost one, as `f32[2][3]` is two
+/// arrays of three.
 @on(feature) @takes(1, 2) @named(precedence) @words(right)
 annotation irreducible;
 
@@ -297,7 +294,12 @@ annotation synthesized;
 
 /// An irreducible feature that no program writes directly: assignment to a node of the named @lvalue
 /// feature uses this feature instead, passing that node's operands and the assigned value.
-@on(feature) @takes(1)
+///
+/// The node's value is a copy, so a change to a part of it, as in `items[0].x = 5`, needs the place where the value is
+/// stored: `part` names the @reducible feature that gives it, from the same operands. They are evaluated first, and so is
+/// what is assigned, because it can change `items`. Where a @mut method changes the value, as in `items[0].scale(2)`,
+/// `around` names the @reducible feature that the call goes in, with the first operand.
+@on(feature) @takes(1) @named(part, around)
 annotation assignTarget;
 
 /// On an `@irreducible` feature whose result is `Function` or `Function<T>`: declares an operator name
@@ -475,7 +477,10 @@ annotation declares;
 /// the name is looked up in that type, as `@memberOf(O)` does beside an `Optional<O> object`.
 /// A member of a type is also a member of every type that inherits from it. A field that is found
 /// in a type that the object's type extends is read from the object as that type.
-@on(Field, Function) @takes(1)
+///
+/// With a second name, as in `@memberOf(values, length)` on a field, the feature is what that name
+/// means for a type of the language, which has no fields of its own.
+@on(Field, Function) @takes(1, 2)
 annotation memberOf;
 
 /// The function is one of the type that this declaration's type extends. With @memberOf, it is
@@ -515,8 +520,14 @@ annotation variant;
 @on(Number)
 annotation virtual;
 
+/// A number that a program can write as an expression, of numbers, of constants and of the steps between
+/// them that @bounds names: `TAPS / 2 + 1`. It is known when the program is compiled.
+@on(Number)
+annotation constant;
+
 /// A number that no program writes: how many values the program wrote for the named parameter
-/// that repeats, or how many UTF-8 bytes the named `String` has.
+/// that repeats, how many UTF-8 bytes the named `String` has, or how many elements the named
+/// expression has, whose type has that number as a type argument.
 @on(Number) @takes(1)
 annotation count;
 
@@ -528,7 +539,9 @@ annotation inside;
 
 /// On a feature: the expression can be assigned to. It is a variable or a field. On a parameter:
 /// the expression written there must be one that can be assigned to, because the feature assigns
-/// to it. A reducible feature's body can use an assignable parameter more than once.
+/// to it. A reducible feature's body can use an assignable parameter more than once. A body that assigns
+/// to a parameter that takes an expression needs that parameter to be @lvalue; a variable or a field can
+/// be assigned to as it is.
 @on(feature, value)
 annotation lvalue;
 
@@ -647,14 +660,22 @@ annotation closes;
 annotation constraint;
 
 /// Declares a feature's role for static interval and bounds proofs: comparison (`lt`, `le`, `gt`,
-/// `ge`, `eq`, `ne`), integer arithmetic (`plus`, `minus`, `times`, `bitAnd`), or range wrapper
-/// (`min`, `range`).
-@on(feature) @takes(1) @words(lt, le, gt, ge, eq, ne, plus, minus, times, bitAnd, min, range)
+/// `ge`, `eq`, `ne`), integer arithmetic (`plus`, `minus`, `times`, `bitAnd`, `rightShift`), or range wrapper
+/// (`min`, `range`). What a @constant number can be made of is `plus`, `minus`, `times`, `dividedBy`, `leftShift`
+/// and `rightShift`, and an expression that is the `same` as its operand, which parentheses are.
+@on(feature) @takes(1)
+@words(lt, le, gt, ge, eq, ne, plus, minus, times, dividedBy, leftShift, rightShift, same, bitAnd, min, range)
 annotation bounds;
 
 /// Marks a member wrapper that attaches a provably-safe fast-path replacement (`index`, `nonzero`,
-/// or `safeDiv`) to a checked function or operator, rewritten before effect verification.
-@on(feature) @takes(1) @words(index, nonzero, safeDiv)
+/// or `safeDiv`) to a checked function or operator, rewritten before effect verification. With
+/// `index`, the checked function raises an error where the index isn't in range, so in a package that
+/// has @native functions the index is known to be in range after a call.
+///
+/// On an irreducible expression that indexes a type with a length in it: `@proven(index, otherwise = name)`
+/// puts an index that isn't proven to be in range inside the reducible feature of that name, which takes
+/// the index and the length. An index that is never in range is an error.
+@on(feature) @takes(1) @named(otherwise) @words(index, nonzero, safeDiv)
 annotation proven;
 
 /// On a `type`: declares a type alias that resolves to the named type (including generic
@@ -703,8 +724,11 @@ annotation align;
 annotation mutating;
 
 /// Declares canonical POD byte `(size, align)` on a primitive type, or `(sizeMul, alignMul)`
-/// multipliers of the element type's size on a generic vector or matrix type.
-@on(type) @takes(2)
+/// multipliers of the element type's size on a generic vector or matrix type. With one value, a type
+/// parameter that is a number: that many elements, one after the other, aligned as one of them is.
+/// `most` is how many bytes any type that is made with it can take, and `local` how many a variable, a
+/// parameter or a result of a function can, since those are on the stack of the thread that runs it.
+@on(type) @takes(1, 2) @named(most, local)
 annotation layout;
 
 // A target.
@@ -716,7 +740,8 @@ annotation layout;
 annotation partial;
 
 /// Marks a binary target and selects its wire encoder: `words` for 32-bit little-endian opcode
-/// word streams, or `bitstream` for container-wrapped variable-width bitstreams.
+/// word streams, or `bitstream` for container-wrapped variable-width bitstreams, with one file for
+/// each entry point.
 @on(target) @takes(1) @words(words, bitstream)
 annotation format;
 
@@ -725,7 +750,8 @@ annotation format;
 /// when building with that profile (or with `profile = default` when no profile is selected);
 /// `@flags(...)` without `profile` applies to every profile. Adding `lines` enables emitting the
 /// target's `file` line directive for that profile. On a target that `@extends` another, `replace`
-/// replaces the parent's flags for the matching stage and profile instead of appending.
+/// replaces the parent's flags for the matching stage and profile instead of appending. In the flags of the
+/// `patch` profile, which makes a library for a program that runs, `{program}` is the program's file.
 @on(target) @takes(0, any) @named(profile, stage) @words(lines, replace)
 annotation flags;
 
@@ -749,6 +775,13 @@ annotation separator;
 /// or `"wasm"`).
 @on(target) @takes(1) @named(extension)
 annotation probe;
+
+/// The macros that a C compiler defines by itself for the target's system and processor, each as `-D`
+/// takes it. The binder needs them only where the target's own compiler isn't there: the one of this
+/// computer reads the headers then, with these macros in place of the ones for its own system. What
+/// a compiler defines for every target isn't here.
+@on(target) @takes(1, any)
+annotation predefined;
 
 /// The target's binary operators. The lower the `precedence`, the tighter the operator binds; a
 /// name or a literal is 0 and a call is 1. `family` names the group for @clarify. With the word
@@ -791,7 +824,8 @@ annotation escape;
 /// The target's code for a type or an irreducible feature. The text is a template: {parameter} is what the
 /// program wrote for a parameter, {T} the type of a type parameter, and {T.name} that type's
 /// template named `name`. A type made of type parameters goes there too: {Optional<T>}.
-/// {parameter:separator} writes a repeating parameter with that text
+/// In the template of a fixed array, {parameter:separator} of a parameter that is one expression writes it
+/// once for each element. {parameter:separator} writes a repeating parameter with that text
 /// between its items, {parameter+:prefix} with it before each one, {parameter:separator|empty}
 /// writes `empty` when there are none, and {{ and }} are braces. The code generator adds the
 /// parentheses an expression needs where it is written, and keeps a parameter's lines at the
@@ -803,13 +837,18 @@ annotation escape;
 /// `{parameter.name}` writes that template of each item of a parameter, with `{n}` set to each item's
 /// 0-based position and `{enclosing}` to the enclosing declaration's target symbol. On a feature that returns
 /// from the function or leaves a loop, `cleanup` is written instead of the main template where the
-/// scope still has references to release, and {cleanup} in it is those releases. On any other
+/// scope still has references to release, and {cleanup} in it is those releases. Its `kept` template is
+/// written instead of that one where the value is in a variable that no release changes. On a feature that stores
+/// a value, `place` names where in the target's code, and a value with an `into` template is made there, with
+/// `into` instead of the main template and `{place}` in it: a large one has no copy on the stack. On any other
 /// feature with a `cleanup` template, a named template that fills value parameters runs in its own
 /// statement frame and uses `cleanup` (with {before} and {cleanup}) if temporaries were created. On the feature that declares
 /// a reference-counted type, `type` is how the type is written, `retain` and `release` raise and
 /// lower an object's reference count, and `temporary`, `storeTemporary` and `releaseTemporary`
 /// keep a new object alive until its statement ends: there {value} is the object, and {n} tells
-/// one statement's temporaries apart.
+/// one statement's temporaries apart. On a feature that declares a class or a structure, `copy` gives the variable of
+/// number {n} a copy of the fields of the object {value} and `copyRead` is how that is read: a loop reads
+/// one instead of an object whose fields never change.
 ///
 /// {helper.name} writes the template of the helper `name`, which the target's file declares as
 /// `helper name;`. A helper is code that many templates share, as every class shares the function
@@ -840,11 +879,20 @@ annotation escape;
 ///   `unwindReturn`, `unwindVoid`, `unwindGoto`, `saveRet`, `saveVoid`, `saveBreak`,
 ///   `saveContinue`, `releaseSaved`, `releaseRet`, `dispatchErr`, `dispatchRet`, `dispatchBreak`,
 ///   `dispatchContinue`, `finallyReturn`, `finallyReturnVoid`, `finallyBreak`, `finallyContinue`.
+///   The {check} of `hoistVoid` and `hoistValue`, whether the call threw, is one of `failed` (reads
+///   the thread's error), `flagged` (reads the call's own flag, which `flag` declares) and `known`
+///   (what the declaration of the function {expr} says: `failed`, or `never` for one that can't throw).
 ///   Main templates on features in a language with `@handles` may use `{unwind}` (and constructors
 ///   may use `{preconditions}` to run preconditions before parent construction).
+/// - An inline function that may throw uses `failingDeclarations` and `failingHelpers` in place of
+///   `inlineDeclarations` and `inlineHelpers`, and leaves through `failReturn` or `failVoid` of the
+///   `@handles` feature, which set its caller's flag. A call to it uses the template `failing`.
 /// - Short-circuit expressions and loops with `@whenTrue`/`@whenFalse` or `@loop` may define `hoisted`
 ///   (plus `hoistedVoid`, `hoistRef`, `hoistEmpty`) using `{param.before}` and `{param.after}`
 ///   slots for any value parameter whose evaluation hoisted statements.
+/// - Other statements with branches may define `hoisted`, a line that puts the value which chooses the branch in a
+///   variable and then ends the value's temporaries (`{param.after}`), and `hoistRef`, the variable. Without them,
+///   and where the value has no temporaries, the main template takes the value, and temporaries end after the statement.
 /// - `@callable(statements)` defines `staticDef`, `heapDef`, `heapPlainDef`, and `heapExpr` (with
 ///   `{env}`, `{params}`, `{body}`, `{fields}`, `{drops}`, `{envParams}`, `{inits}`, `{captureArgs}`).
 ///   `@callable(reference)` and `@callable(bound)` define `thunk` (with `{env}`, and `{before}` and `{after}`

@@ -5,8 +5,6 @@ Zero third-party tools or metadata: parses JVM classfiles directly via `int.from
 same unified `RawUnit` IR as `bind_c.py`.
 """
 
-from __future__ import annotations
-
 import re
 import zipfile
 from pathlib import Path
@@ -35,6 +33,11 @@ def _u(b: bytes, off: int, n: int) -> tuple[int, int]:
     if off + n > len(b):
         raise ValueError("truncated JVM binary")
     return int.from_bytes(b[off:off + n], "big"), off + n
+
+
+def _u2s(data: bytes, off: int, count: int) -> tuple[list[int], int]:
+    """Reads several unsigned 16-bit integers, and returns them with the offset after them."""
+    return [_u(data, off + 2 * i, 2)[0] for i in range(count)], off + 2 * count
 
 
 def _skip(b: bytes, off: int, n: int) -> int:
@@ -204,10 +207,7 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
     s_jstr = conv.syntax_set("java_string_desc")
     f_count, off = _u(data, off, 2)
     for _ in range(f_count):
-        f_acc, off = _u(data, off, 2)
-        f_name_i, off = _u(data, off, 2)
-        f_desc_i, off = _u(data, off, 2)
-        a_count, off = _u(data, off, 2)
+        (f_acc, f_name_i, f_desc_i, a_count), off = _u2s(data, off, 4)
         cval = None
         for _ in range(a_count):
             an_i, off = _u(data, off, 2)
@@ -245,10 +245,7 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
     s_av = conv.syntax_set("java_availability")
     m_count, off = _u(data, off, 2)
     for _ in range(m_count):
-        m_acc, off = _u(data, off, 2)
-        m_name_i, off = _u(data, off, 2)
-        m_desc_i, off = _u(data, off, 2)
-        a_count, off = _u(data, off, 2)
+        (m_acc, m_name_i, m_desc_i, a_count), off = _u2s(data, off, 4)
         m_anns, p_anns, p_names = [], [], []
         for _ in range(a_count):
             an_i, off = _u(data, off, 2)
@@ -314,7 +311,6 @@ def read_java_files(conv: Convention, paths: list[Path]) -> RawUnit:
     jar_exts, cls_exts = conv.syntax_set("java_jar_ext"), tuple(conv.syntax_set("java_class_ext"))
     for p in paths:
         real = p.resolve()
-        unit.files_read.append(real)
         if real.suffix in jar_exts:
             with zipfile.ZipFile(real, "r") as zf:
                 for entry in sorted(zf.namelist()):

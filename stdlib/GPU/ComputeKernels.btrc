@@ -1,23 +1,35 @@
-//! ComputeKernels: portable `@gpu(compute)` kernels compiling across ALL 5 GPU targets
-//! (`metal`, `wgsl`, `cuda`, `spirv`, and `dxil`).
+//! ComputeKernels: `@gpu(compute)` functions for every GPU target, on pixels in buffers, row after row.
 
 import Library.GPU.KernelMath;
 
-/// Generates a 2x2 box-filtered mip level from `src` (`srcWidth` stride) into `dst` (`dstWidth x dstHeight`).
-@gpu(compute) public void mipDownsample2x2(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, u32 dstWidth, u32 dstHeight, u32 srcWidth) {
-	u32 x = Gpu.globalId().x;
-	u32 y = Gpu.globalId().y;
-	if (x >= dstWidth || y >= dstHeight) {
-		return;
-	}
-	u32 sx = x * 2;
-	u32 sy = y * 2;
-	u32 row0 = sy * srcWidth;
-	u32 row1 = (sy + 1) * srcWidth;
-	dst[y * dstWidth + x] = downsampleBox2x2(src[row0 + sx], src[row0 + sx + 1], src[row1 + sx], src[row1 + sx + 1]);
+/// The width and height of the mip level that is read and of the one that is written.
+public struct MipLevels {
+	public u32x2 source;
+	public u32x2 target;
 }
 
-/// Applies exposure-scaled ACES filmic tone mapping to `count` linear HDR pixels.
+/// The width and height of an image, and how many pixels a blur takes on each side.
+public struct BlurSize {
+	public u32x2 image;
+	public u32 radius;
+}
+
+/// Makes a mip level from the next larger one, each pixel from four. Where the larger one is a single pixel wide or high,
+/// that pixel counts twice.
+@gpu(compute) public void mipDownsample2x2(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, MipLevels levels) {
+	u32 x = Gpu.globalId().x;
+	u32 y = Gpu.globalId().y;
+	if (x >= levels.target.x || y >= levels.target.y) {
+		return;
+	}
+	u32 left = min(x * 2, levels.source.x - 1);
+	u32 right = min(x * 2 + 1, levels.source.x - 1);
+	u32 upper = min(y * 2, levels.source.y - 1) * levels.source.x;
+	u32 lower = min(y * 2 + 1, levels.source.y - 1) * levels.source.x;
+	dst[y * levels.target.x + x] = downsampleBox2x2(src[upper + left], src[upper + right], src[lower + left], src[lower + right]);
+}
+
+/// Applies the ACES film curve to `count` linear pixels.
 @gpu(compute) public void acesToneMapCompute(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, u32 count, f32 exposure) {
 	u32 idx = Gpu.globalId().x;
 	if (idx >= count) {
@@ -26,21 +38,19 @@ import Library.GPU.KernelMath;
 	dst[idx] = acesToneMapRgba(src[idx], exposure);
 }
 
-/// Applies a separable 1D box blur of radius `radius` along rows of `src` (`width x height`) into `dst`.
-@gpu(compute) public void boxBlurHorizontal(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, u32 width, u32 height, u32 radius) {
+/// Blurs each row of an image: a pixel becomes the average of those up to `radius` away from it that are in the image.
+@gpu(compute) public void boxBlurHorizontal(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, BlurSize size) {
 	u32 x = Gpu.globalId().x;
 	u32 y = Gpu.globalId().y;
-	if (x >= width || y >= height) {
+	if (x >= size.image.x || y >= size.image.y) {
 		return;
 	}
-	u32 lo = x > radius ? (x - radius) : 0;
-	u32 hi = x + radius < width ? (x + radius) : (width - 1);
+	u32 row = y * size.image.x;
+	u32 first = x - min(size.radius, x);
+	u32 last = x + min(size.radius, size.image.x - 1 - x);
 	f32x4 sum = f32x4(0.0);
-	u32 rowBase = y * width;
-	u32 count = 0;
-	for (u32 sx = lo; sx <= hi; sx += 1) {
-		sum += src[rowBase + sx];
-		count += 1;
+	for (u32 at = first; at <= last; at += 1) {
+		sum += src[row + at];
 	}
-	dst[rowBase + x] = sum / f32(count);
+	dst[row + x] = sum / f32(last - first + 1);
 }

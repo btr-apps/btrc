@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 KINDS = (("U16", "u16", 2), ("I16", "i16", 2), ("U32", "u32", 4), ("I32", "i32", 4), ("U64", "u64", 8),
          ("I64", "i64", 8))
@@ -27,7 +28,7 @@ class Ranges(unittest.TestCase):
         """Builds a program, with another C compiler command when one is given."""
         package = Path(folder) / "Bytes"
         package.mkdir()
-        (package / "package.btrd").write_text("package Bytes;\ndependency Library.Core;\n")
+        (package / "btrc.toml").write_text(manifest("Bytes", "Library.Core"))
         (package / "Main.btrc").write_text(code)
         environment = {}
         if compiler:

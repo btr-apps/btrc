@@ -1,5 +1,5 @@
 //! Web host environment provider. A page has no environment variables. What the browser says about itself is in
-//! `Interop.Web.WebSystem`, and what a page stores is in its `readStorageItem` and `writeStorageItem`.
+//! `Library.Interop.Web.WebSystem`, and what a page stores is in its `readStorageItem` and `writeStorageItem`.
 
 import Library.System.Error;
 

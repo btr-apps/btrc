@@ -75,14 +75,6 @@ def owner(types: Types, core: Core, index: int, itself: bool = True) -> tuple[st
     return None
 
 
-def simple(types: Types, core) -> bool:
-    """Whether an object can be found a second time without running code: a variable has it, or a field of one."""
-    if not isinstance(core, Core):
-        return not isinstance(core, Local) or not core.weak
-    return bool(core.feature.annotation("lvalue")) and not is_weak_expr(types, core) and all(
-        simple(types, each) for each in core.values)
-
-
 def called(core: Core) -> dict:
     """The function that a node calls, if it names one."""
     return next((value for parameter, value in zip(core.feature.parameters, core.values)
@@ -234,8 +226,10 @@ def ended(types: Types, node: Core) -> Iterator[Core | Local]:
 
 
 def runs_methods(feature: Feature) -> bool:
-    """Whether an expression has the error effect, because it runs methods that it doesn't name."""
-    return feature.kind == VALUE and feature.language.error_effect in feature.effects
+    """Whether an expression has the error effect because it runs methods that it doesn't name: those of an interface that
+    it is given."""
+    return feature.kind == VALUE and feature.language.error_effect in feature.effects and any(
+        each.takes == TYPE for each in feature.parameters)
 
 
 def methods(types: Types, node: Core) -> list[tuple[Type, dict]]:
@@ -261,12 +255,6 @@ def runs_functions(node: Core) -> bool:
     return node.feature.callable == "apply" or runs_methods(node.feature) or any(
         calls(parameter) and isinstance(value, dict) and "names" not in value
         for parameter, value in zip(node.feature.parameters, node.values))
-
-
-def may_end(code: Core | list) -> bool:
-    """Whether finding a value can end an object that something else has: it calls a function, or it makes a function
-    value, where the cycle collector can start."""
-    return any(runs_functions(node) or taken(node) for node in every(code))
 
 
 def may_release(types: Types, borrowed: frozenset[Local], body) -> bool:
@@ -334,22 +322,3 @@ def quiet(types: Types, name: str, exact: bool = False, seen: frozenset[str] = f
     return bool(isinstance(type, UserType) and type.shape.get("native") and not type.shape["abstract"]
                 and (exact or all(each["access"] != "public" for each in type.shape["constructors"]))
                 and all(quiet(types, *each, seen | {name}) for each in owned(types, name)))
-
-
-def runs_code(types: Types, code) -> bool:
-    """Whether what `code` ends when it has run can run code of the program's: what its nodes end,
-    except a variable that `code` itself declares, which lives on after it."""
-    for node in every(code):
-        for each in ended(types, node):
-            if isinstance(each, Local):
-                if node is code:
-                    continue
-                made = next((source(types, value) for parameter, value in zip(node.feature.parameters, node.values)
-                             if parameter.has("retains") and isinstance(value, Core)), None)
-            else:
-                made = each
-            exact = made is not None and any(calls(parameter) and value.get("constructor") for parameter, value
-                                             in zip(made.feature.parameters, made.values) if isinstance(value, dict))
-            if not quiet(types, made.type if exact else each.type, exact):
-                return True
-    return False

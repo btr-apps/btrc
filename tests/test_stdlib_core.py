@@ -19,6 +19,7 @@ SPEC = ROOT / "spec"
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 def _run_prog(code: str) -> list[str]:
@@ -26,7 +27,7 @@ def _run_prog(code: str) -> list[str]:
         td = Path(raw)
         pkg = td / "CoreTest"
         pkg.mkdir()
-        (pkg / "package.btrd").write_text("package CoreTest;\ndependency Library.Core;\n")
+        (pkg / "btrc.toml").write_text(manifest("CoreTest", "Library.Core"))
         (pkg / "Main.btrc").write_text(code)
         res = build(pkg, td / "store", jobs=2)
         if res.diagnostics:
@@ -216,7 +217,7 @@ void main() {
             td = Path(raw)
             pkg = td / "BadReinterp"
             pkg.mkdir()
-            (pkg / "package.btrd").write_text("package BadReinterp;\ndependency Library.Core;\n")
+            (pkg / "btrc.toml").write_text(manifest("BadReinterp", "Library.Core"))
             (pkg / "Main.btrc").write_text(
                 "void main() {\n"
                 "\tMemoryRange<u8> bs = MemoryRange.allocate<u8>(4);\n"
@@ -232,7 +233,7 @@ void main() {
             td = Path(raw)
             pkg = td / "ReleaseCheck"
             pkg.mkdir()
-            (pkg / "package.btrd").write_text("package ReleaseCheck;\ndependency Library.Core;\n")
+            (pkg / "btrc.toml").write_text(manifest("ReleaseCheck", "Library.Core"))
             (pkg / "Main.btrc").write_text("""f32 aliasSum(MemoryRange<u32> r, MemoryRange<f32> fr) {
 	f32 before = fr[0];
 	r[0] = 0x40000000;
@@ -339,7 +340,7 @@ void main() {
             # Negative compile check: MemoryRange<bool>.asBytes() is refused to prevent mutable _Bool aliasing UB.
             bad_pkg = td / "BoolBytesBad"
             bad_pkg.mkdir()
-            (bad_pkg / "package.btrd").write_text("package BoolBytesBad;\ndependency Library.Core;\n")
+            (bad_pkg / "btrc.toml").write_text(manifest("BoolBytesBad", "Library.Core"))
             (bad_pkg / "Main.btrc").write_text(
                 "void main() {\n"
                 "\tMemoryRange<bool> bm = MemoryRange.allocate<bool>(4);\n"
@@ -555,7 +556,7 @@ void main() {
             td = Path(raw)
             pkg = td / "LeakSub"
             pkg.mkdir()
-            (pkg / "package.btrd").write_text("package LeakSub;\ndependency Library.Core;\n")
+            (pkg / "btrc.toml").write_text(manifest("LeakSub", "Library.Core"))
             (pkg / "Main.btrc").write_text(
                 "import Library.Core.Reactive.Reactive;\n"
                 "void main() {\n"

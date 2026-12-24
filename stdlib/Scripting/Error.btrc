@@ -12,9 +12,10 @@ public class ScriptError extends Error {
 		self.column = column;
 	}
 
+	/// The text, after the line and the column where they are known.
 	public override string message() {
 		if (self.line > 0) {
-			return f"line {self.line}:{self.column}: {self.text}";
+			return self.column > 0 ? f"line {self.line}:{self.column}: {self.text}" : f"line {self.line}: {self.text}";
 		}
 		return self.text;
 	}

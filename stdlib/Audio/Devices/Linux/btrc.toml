@@ -1,0 +1,457 @@
+# The C interfaces of ALSA, PipeWire and the kernel that `Library.Audio.Devices` plays and records through on Linux. Android
+# shares the clock.
+[package]
+name = "Library.Audio.Devices.Linux"
+stdlib = ["Library.Core"]
+
+# How the audio libraries and system calls of Linux are bound, for Library.Audio.Devices.
+
+[[native.bindings]]
+module = "Library.Audio.Devices.Linux.RawLinuxClock"
+os = ["linux", "android"]
+conventions = "linux_audio"
+conventions-file = "linux_audio.btrd"
+sdk-header = ["time.h"]
+symbols = ["clock_gettime", "CLOCK_MONOTONIC"]
+
+# "The following functions are async-signal-safe": signal-safety(7) lists it, and POSIX asks it of every system.
+[native.bindings.overrides.clock_gettime]
+status = "none"
+realtime = true
+parameters = { arg1 = "view:LinuxTimespecView" }
+
+[[native.bindings.records]]
+name = "LinuxTimespec"
+c-type = "struct timespec"
+view = true
+fields = [
+	{ name = "tv_sec", btrc = "seconds", type = "i64", read-only = true },
+	{ name = "tv_nsec", btrc = "nanoseconds", type = "i64", c-type = "long" },
+]
+
+[[native.bindings]]
+module = "Library.Audio.Devices.Linux.RawLinuxThreads"
+os = ["linux"]
+conventions = "linux_audio"
+conventions-file = "linux_audio.btrd"
+sdk-header = ["sched.h", "unistd.h", "sys/syscall.h"]
+symbols = ["syscall", "SYS_sched_getscheduler", "SYS_sched_setscheduler", "SCHED_FIFO", "SCHED_RR", "SCHED_RESET_ON_FORK"]
+
+[native.bindings.overrides.syscall]
+variadic = ["long", "long", "struct sched_param *"]
+status = "none"
+parameters = { arg3 = "nullable" }
+
+[[native.bindings.records]]
+name = "LinuxPriority"
+c-type = "struct sched_param"
+fields = [{ name = "sched_priority", btrc = "level", type = "i32", c-type = "int" }]
+
+[[native.bindings]]
+module = "Library.Audio.Devices.Linux.RawAlsa"
+os = ["linux"]
+conventions = "linux_audio"
+conventions-file = "linux_audio.btrd"
+sdk-header = ["alsa/asoundlib.h"]
+symbols = [
+	"snd_card_next", "snd_ctl_open", "snd_ctl_close", "snd_ctl_card_info_malloc", "snd_ctl_card_info_free",
+	"snd_ctl_card_info", "snd_ctl_card_info_get_name", "snd_ctl_card_info_get_id", "snd_ctl_pcm_next_device",
+	"snd_ctl_pcm_info", "snd_pcm_info_malloc", "snd_pcm_info_free", "snd_pcm_info_set_device", "snd_pcm_info_set_stream",
+	"snd_pcm_info_get_name", "snd_pcm_open", "snd_pcm_close", "snd_pcm_nonblock", "snd_pcm_link", "snd_pcm_hw_params_malloc",
+	"snd_pcm_hw_params_free", "snd_pcm_hw_params_any", "snd_pcm_hw_params_set_access", "snd_pcm_hw_params_set_format",
+	"snd_pcm_hw_params_set_channels_near", "snd_pcm_hw_params_set_rate_near", "snd_pcm_hw_params_set_period_size_near",
+	"snd_pcm_hw_params_get_rate_min", "snd_pcm_hw_params_get_rate_max", "snd_pcm_hw_params_test_rate",
+	"snd_pcm_hw_params_get_period_size", "snd_pcm_hw_params_get_period_size_min", "snd_pcm_hw_params_get_period_size_max",
+	"snd_pcm_hw_params_get_buffer_size", "snd_pcm_hw_params_get_channels_max", "snd_pcm_hw_params_set_buffer_size_near",
+	"snd_pcm_hw_params", "snd_pcm_prepare", "snd_pcm_start", "snd_pcm_drop", "snd_pcm_wait", "snd_pcm_recover", "snd_pcm_state",
+	"SND_PCM_STATE_PREPARED", "SND_PCM_STATE_RUNNING",
+	"snd_pcm_writei", "snd_pcm_readi", "snd_pcm_delay", "SND_PCM_STREAM_PLAYBACK", "SND_PCM_STREAM_CAPTURE", "SND_PCM_NONBLOCK",
+	"SND_PCM_ACCESS_RW_INTERLEAVED", "SND_PCM_FORMAT_FLOAT_LE",
+	"snd_pcm_info", "snd_pcm_info_get_subdevices_count", "snd_pcm_get_chmap", "snd_pcm_chmap_print",
+]
+
+[native.bindings.overrides]
+snd_card_next = { status = "none", parameters = { arg0 = "inout" } }
+snd_ctl_open = { status = "negative", parameters = { arg0 = "out" } }
+snd_ctl_card_info_malloc = { status = "negative", parameters = { arg0 = "out" } }
+snd_ctl_card_info = { status = "negative" }
+snd_ctl_pcm_next_device = { status = "negative", parameters = { arg1 = "inout" } }
+snd_ctl_pcm_info = { status = "none" }
+snd_pcm_info_malloc = { status = "negative", parameters = { arg0 = "out" } }
+snd_pcm_info = { status = "negative" }
+snd_pcm_chmap_print = { status = "none", parameters = { arg2 = "buffer:arg1" } }
+snd_pcm_nonblock = { status = "negative" }
+snd_pcm_link = { status = "none" }
+snd_pcm_state = { status = "none" }
+snd_pcm_open = { status = "negative", parameters = { arg0 = "out" } }
+snd_pcm_hw_params_malloc = { status = "negative", parameters = { arg0 = "out" } }
+snd_pcm_hw_params_any = { status = "negative" }
+snd_pcm_hw_params_set_access = { status = "negative" }
+snd_pcm_hw_params_set_format = { status = "negative" }
+snd_pcm_hw_params_set_channels_near = { status = "negative", parameters = { arg2 = "inout" } }
+snd_pcm_hw_params_set_rate_near = { status = "negative", parameters = { arg2 = "inout", arg3 = "nullable_raw_buffer" } }
+snd_pcm_hw_params_set_period_size_near = { status = "negative", parameters = { arg2 = "inout", arg3 = "nullable_raw_buffer" } }
+snd_pcm_hw_params_get_rate_min = { status = "negative", parameters = { arg1 = "out", arg2 = "nullable_raw_buffer" } }
+snd_pcm_hw_params_get_rate_max = { status = "negative", parameters = { arg1 = "out", arg2 = "nullable_raw_buffer" } }
+snd_pcm_hw_params_test_rate = { status = "none" }
+snd_pcm_hw_params_get_period_size = { status = "negative", parameters = { arg1 = "out", arg2 = "nullable_raw_buffer" } }
+snd_pcm_hw_params_get_period_size_min = { status = "negative", parameters = { arg1 = "out", arg2 = "nullable_raw_buffer" } }
+snd_pcm_hw_params_get_period_size_max = { status = "negative", parameters = { arg1 = "out", arg2 = "nullable_raw_buffer" } }
+snd_pcm_hw_params_get_buffer_size = { status = "negative", parameters = { arg1 = "out" } }
+snd_pcm_hw_params_set_buffer_size_near = { status = "negative", parameters = { arg2 = "inout" } }
+snd_pcm_hw_params_get_channels_max = { status = "negative", parameters = { arg1 = "out" } }
+snd_pcm_hw_params = { status = "negative" }
+snd_pcm_prepare = { status = "none" }
+snd_pcm_start = { status = "none" }
+snd_pcm_drop = { status = "none" }
+snd_pcm_wait = { status = "none" }
+snd_pcm_delay = { status = "none", parameters = { arg1 = "out" } }
+snd_pcm_recover = { status = "none" }
+snd_pcm_writei = { status = "none", parameters = { arg1 = "raw_buffer" } }
+snd_pcm_readi = { status = "none", parameters = { arg1 = "raw_buffer" } }
+
+[[native.bindings]]
+module = "Library.Audio.Devices.Linux.RawPipeWire"
+os = ["linux"]
+conventions = "linux_audio"
+conventions-file = "linux_audio.btrd"
+sdk-header = [
+	"pipewire/pipewire.h",
+	"pipewire/extensions/metadata.h",
+	"spa/param/audio/format-utils.h",
+]
+symbols = [
+	"pw_init", "pw_thread_loop_new", "pw_thread_loop_destroy", "pw_thread_loop_start",
+	"pw_thread_loop_stop", "pw_thread_loop_lock", "pw_thread_loop_unlock", "pw_thread_loop_get_loop",
+	"pw_context_new", "pw_context_destroy", "pw_context_connect", "pw_context_get_data_loop",
+	"pw_core_get_registry", "pw_registry_bind", "pw_proxy_sync", "pw_proxy_destroy",
+	"PW_VERSION_REGISTRY", "PW_VERSION_METADATA",
+	"pw_properties_new_string", "pw_stream_new", "pw_stream_destroy", "pw_stream_connect",
+	"pw_stream_set_active", "pw_stream_get_time_n", "pw_stream_dequeue_buffer", "pw_stream_queue_buffer",
+	"pw_stream_trigger_process", "PW_ID_ANY", "SPA_DIRECTION_OUTPUT", "SPA_DIRECTION_INPUT",
+	"PW_STREAM_STATE_ERROR", "PW_STREAM_STATE_UNCONNECTED",
+	"PW_STREAM_FLAG_AUTOCONNECT", "PW_STREAM_FLAG_MAP_BUFFERS", "PW_STREAM_FLAG_RT_PROCESS",
+	"PW_STREAM_FLAG_DONT_RECONNECT", "PW_STREAM_FLAG_TRIGGER", "PW_STREAM_FLAG_ASYNC",
+	"spa_pod_builder_push_object", "spa_pod_builder_prop", "spa_pod_builder_id", "spa_pod_builder_int",
+	"spa_pod_builder_array", "spa_pod_builder_pop", "spa_pod_builder_deref", "SPA_TYPE_Id", "SPA_TYPE_OBJECT_Format", "SPA_PARAM_EnumFormat",
+	"SPA_FORMAT_mediaType", "SPA_FORMAT_mediaSubtype", "SPA_FORMAT_AUDIO_format", "SPA_FORMAT_AUDIO_rate",
+	"SPA_FORMAT_AUDIO_channels", "SPA_FORMAT_AUDIO_position", "SPA_MEDIA_TYPE_audio", "SPA_MEDIA_SUBTYPE_raw",
+	"SPA_AUDIO_FORMAT_F32", "SPA_AUDIO_CHANNEL_AUX0",
+]
+
+[native.bindings.overrides.pw_data_loop_invoke]
+parameters = { data = "nullable_raw_buffer" }
+
+[native.bindings.overrides.pw_init]
+parameters = { arg0 = "nullable_raw_buffer", arg1 = "nullable" }
+
+[native.bindings.overrides.pw_thread_loop_start]
+status = "negative"
+
+[native.bindings.overrides.pw_context_new]
+parameters = { arg1 = "nullable" }
+
+[native.bindings.overrides.pw_context_connect]
+parameters = { arg1 = "nullable" }
+
+[native.bindings.overrides.pw_proxy_sync]
+status = "none"
+
+[native.bindings.overrides.pw_stream_connect]
+status = "negative"
+parameters = { arg4 = "nullable" }
+
+[native.bindings.overrides.pw_stream_set_active]
+status = "negative"
+
+[native.bindings.overrides.spa_pod_builder_push_object]
+status = "negative"
+
+[native.bindings.overrides.spa_pod_builder_prop]
+status = "negative"
+
+[native.bindings.overrides.spa_pod_builder_id]
+status = "negative"
+
+[native.bindings.overrides.spa_pod_builder_int]
+status = "negative"
+
+[native.bindings.overrides.spa_pod_builder_array]
+status = "negative"
+parameters = { arg4 = "raw_buffer" }
+
+# pipewire/stream.h says "RT safe" of this and of the next three functions.
+[native.bindings.overrides.pw_stream_get_time_n]
+status = "none"
+realtime = true
+parameters = { arg1 = "view:PwTimeView", arg2 = "as:u64" }
+
+[native.bindings.overrides.pw_stream_dequeue_buffer]
+realtime = true
+result = "view:PwBufferRecView"
+
+[native.bindings.overrides.pw_stream_queue_buffer]
+realtime = true
+status = "none"
+parameters = { arg1 = "view:PwBufferRecView" }
+
+[native.bindings.overrides.pw_stream_trigger_process]
+realtime = true
+status = "none"
+
+[[native.bindings.handle-arrays]]
+name = "SpaPodArray"
+handle = "SpaPod"
+c-type = "struct spa_pod *"
+handle-pattern = "^const\\s+spa_pod\\s*\\*\\*$"
+handle-c-type = "const struct spa_pod **"
+
+# PipeWire calls these on the thread that pw_thread_loop_start makes: "All events and callbacks are called with the thread lock
+# held. An exception to this is for the data processing callbacks", says its page on the threaded loop.
+[[native.bindings.callbacks]]
+name = "PwCoreError"
+c-result = "void"
+result = "void"
+thread = "worker"
+params = [
+	{ name = "data", c-type = "void *", role = "context" },
+	{ name = "id", c-type = "uint32_t", type = "u32" },
+	{ name = "seq", c-type = "int", type = "i32" },
+	{ name = "res", c-type = "int", type = "i32" },
+	{ name = "message", c-type = "const char *", role = "view", view = "ForeignReadView" },
+]
+
+[[native.bindings.callbacks.calls]]
+name = "listenForCoreError"
+symbol = "pw_proxy_add_object_listener"
+fn = "funcs.error"
+fn-c-type = "struct pw_core_events"
+ctx = "data"
+values = { version = "PW_VERSION_CORE_EVENTS" }
+
+[[native.bindings.callbacks]]
+name = "PwDone"
+c-result = "void"
+result = "void"
+thread = "worker"
+params = [
+	{ name = "data", c-type = "void *", role = "context" },
+	{ name = "seq", c-type = "int", type = "i32" },
+]
+
+[[native.bindings.callbacks.calls]]
+name = "listenForDone"
+symbol = "pw_proxy_add_listener"
+fn = "events.done"
+ctx = "data"
+values = { version = "PW_VERSION_PROXY_EVENTS" }
+
+[[native.bindings.callbacks]]
+name = "PwGlobalAdded"
+c-result = "void"
+result = "void"
+thread = "worker"
+params = [
+	{ name = "data", c-type = "void *", role = "context" },
+	{ name = "id", c-type = "uint32_t", type = "u32" },
+	{ name = "permissions", c-type = "uint32_t", type = "u32" },
+	{ name = "type", c-type = "const char *", role = "view", view = "ForeignReadView" },
+	{ name = "version", c-type = "uint32_t", type = "u32" },
+	{ name = "props", c-type = "const struct spa_dict *", role = "view", view = "SpaDictRecView" },
+]
+
+[[native.bindings.callbacks.calls]]
+name = "listenForAdded"
+symbol = "pw_proxy_add_object_listener"
+fn = "funcs.global"
+fn-c-type = "struct pw_registry_events"
+ctx = "data"
+values = { version = "PW_VERSION_REGISTRY_EVENTS" }
+
+[[native.bindings.callbacks]]
+name = "PwGlobalRemoved"
+c-result = "void"
+result = "void"
+thread = "worker"
+params = [
+	{ name = "data", c-type = "void *", role = "context" },
+	{ name = "id", c-type = "uint32_t", type = "u32" },
+]
+
+[[native.bindings.callbacks.calls]]
+name = "listenForRemoved"
+symbol = "pw_proxy_add_object_listener"
+fn = "funcs.global_remove"
+fn-c-type = "struct pw_registry_events"
+ctx = "data"
+values = { version = "PW_VERSION_REGISTRY_EVENTS" }
+
+[[native.bindings.callbacks]]
+name = "PwPropertyChanged"
+c-result = "int"
+result = "i32"
+thread = "worker"
+params = [
+	{ name = "data", c-type = "void *", role = "context" },
+	{ name = "subject", c-type = "uint32_t", type = "u32" },
+	{ name = "key", c-type = "const char *", role = "view", view = "ForeignReadView" },
+	{ name = "type", c-type = "const char *", role = "view", view = "ForeignReadView" },
+	{ name = "value", c-type = "const char *", role = "view", view = "ForeignReadView" },
+]
+
+[[native.bindings.callbacks.calls]]
+name = "listenForProperty"
+symbol = "pw_proxy_add_object_listener"
+fn = "funcs.property"
+fn-c-type = "struct pw_metadata_events"
+ctx = "data"
+values = { version = "PW_VERSION_METADATA_EVENTS" }
+
+[[native.bindings.callbacks]]
+name = "PwStateChanged"
+c-result = "void"
+result = "void"
+thread = "worker"
+params = [
+	{ name = "data", c-type = "void *", role = "context" },
+	{ name = "old", c-type = "enum pw_stream_state", type = "i32" },
+	{ name = "state", c-type = "enum pw_stream_state", type = "i32" },
+	{ name = "error", c-type = "const char *", role = "view", view = "ForeignReadView" },
+]
+
+[[native.bindings.callbacks.calls]]
+name = "listenForState"
+symbol = "pw_stream_add_listener"
+fn = "events.state_changed"
+ctx = "data"
+values = { version = "PW_VERSION_STREAM_EVENTS" }
+
+[[native.bindings.callbacks]]
+name = "PwDataLoopCall"
+c-result = "int"
+result = "i32"
+thread = "worker"
+params = [
+	{ name = "loop", c-type = "struct spa_loop *", role = "view", view = "ForeignReadView" },
+	{ name = "async", c-type = "bool", type = "bool" },
+	{ name = "seq", c-type = "uint32_t", type = "u32" },
+	{ name = "data", c-type = "const void *", role = "view", view = "ForeignReadView" },
+	{ name = "size", c-type = "size_t", type = "u64" },
+	{ name = "user_data", c-type = "void *", role = "context" },
+]
+
+[[native.bindings.callbacks.calls]]
+name = "runOnDataLoop"
+symbol = "pw_data_loop_invoke"
+fn = "func"
+ctx = "user_data"
+
+[[native.bindings.callbacks]]
+name = "PwProcess"
+c-result = "void"
+result = "void"
+realtime = true
+params = [
+	{ name = "data", c-type = "void *", role = "context" },
+]
+
+[[native.bindings.callbacks.calls]]
+name = "listenForProcess"
+symbol = "pw_stream_add_listener"
+fn = "events.process"
+ctx = "data"
+values = { version = "PW_VERSION_STREAM_EVENTS" }
+
+[[native.bindings.records]]
+name = "PwTime"
+c-type = "struct pw_time"
+view = true
+fields = [
+	{ name = "rate.num", btrc = "rateNum", type = "u32", read-only = true },
+	{ name = "rate.denom", btrc = "rateDenom", type = "u32", read-only = true },
+	{ name = "now", btrc = "now", type = "i64", read-only = true },
+	{ name = "ticks", btrc = "ticks", type = "u64", read-only = true },
+	{ name = "delay", btrc = "delay", type = "i64", read-only = true },
+	{ name = "buffered", btrc = "buffered", type = "u64", read-only = true },
+	{ name = "size", btrc = "size", type = "u64", c-type = "uint64_t" },
+]
+
+[[native.bindings.records]]
+name = "SpaPodBuilder"
+c-type = "struct spa_pod_builder"
+fields = [
+	{ name = "data", btrc = "data", kind = "bytes_ptr", c-type = "void *", len-field = "size", len-c-type = "uint32_t" },
+]
+
+[[native.bindings.records]]
+name = "SpaPodFrame"
+c-type = "struct spa_pod_frame"
+fields = []
+
+[[native.bindings.records]]
+name = "SpaHook"
+c-type = "struct spa_hook"
+fields = []
+
+[[native.bindings.records]]
+name = "SpaDictItemRec"
+c-type = "struct spa_dict_item"
+alloc = false
+view = true
+fields = [
+	{ name = "key", btrc = "key", kind = "view", view = "ForeignReadView", read-only = true },
+	{ name = "value", btrc = "value", kind = "view", view = "ForeignReadView", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "SpaDictRec"
+c-type = "struct spa_dict"
+alloc = false
+view = true
+fields = [
+	{ name = "n_items", btrc = "count", type = "u32", read-only = true },
+	{ name = "items", btrc = "items", kind = "view", view = "SpaDictItemRecView", length = "n_items", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "SpaChunkRec"
+c-type = "struct spa_chunk"
+alloc = false
+view = true
+fields = [
+	{ name = "offset", btrc = "offset", type = "u32", c-type = "uint32_t" },
+	{ name = "size", btrc = "size", type = "u32", c-type = "uint32_t" },
+	{ name = "stride", btrc = "stride", type = "i32", c-type = "int32_t" },
+]
+
+[[native.bindings.records]]
+name = "SpaDataRec"
+c-type = "struct spa_data"
+alloc = false
+view = true
+fields = [
+	{ name = "maxsize", btrc = "maxSize", type = "u32", read-only = true },
+	{ name = "data", btrc = "data", kind = "view", view = "ForeignWriteView", length = "maxsize", read-only = true },
+	{ name = "chunk", btrc = "chunk", kind = "view", view = "SpaChunkRecView", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "SpaBufferRec"
+c-type = "struct spa_buffer"
+alloc = false
+view = true
+fields = [
+	{ name = "n_datas", btrc = "numDatas", type = "u32", read-only = true },
+	{ name = "datas", btrc = "datas", kind = "view", view = "SpaDataRecView", length = "n_datas", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "PwBufferRec"
+c-type = "struct pw_buffer"
+alloc = false
+view = true
+fields = [
+	{ name = "buffer", btrc = "buffer", kind = "view", view = "SpaBufferRecView", read-only = true },
+	{ name = "requested", btrc = "requested", type = "u64", read-only = true },
+	{ name = "size", btrc = "size", type = "u64", c-type = "uint64_t" },
+]

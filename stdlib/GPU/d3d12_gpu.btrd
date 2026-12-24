@@ -1,0 +1,60 @@
+//! Package-local Direct3D 12 + DXGI 1.6 binding convention extending `windows`.
+//!
+//! Inherits `windows` COM `IUnknown::AddRef`/`Release` RC handles, LLP64 scalar mappings,
+//! `HRESULT` negative-status checks, and `-ld3d12 -ldxgi` linker flags.
+
+@extends(windows) @reader(c)
+convention d3d12_gpu;
+
+@syntax("__WIDL__")
+syntax pp_false;
+
+@syntax("__C89_NAMELESS", "__C89_NAMELESSUNIONNAME", "EXTERN_C", "WINUSERAPI")
+syntax bare_ignored;
+
+@map(foreign = "WINBOOL", to = "i32")
+typeMap d3d_winbool;
+@map(foreign = "UINT16", to = "u16")
+typeMap d3d_uint16;
+@map(foreign = "UINT8", to = "u8")
+typeMap d3d_uint8;
+@map(foreign = "UINT64", to = "u64")
+typeMap d3d_uint64;
+@map(foreign = "FLOAT", to = "f32")
+typeMap d3d_float;
+@map(foreign = "D3D12_GPU_VIRTUAL_ADDRESS", to = "u64")
+typeMap d3d_gpu_va;
+@map(foreign = "DXGI_USAGE", to = "u32")
+typeMap d3d_dxgi_usage;
+
+// Nullable pointer handles for optional Win32 / DXGI / D3D12 descriptor arguments.
+@map(pattern = "^LPSECURITY_ATTRIBUTES$", name = "WinSecAttr", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "LPSECURITY_ATTRIBUTES")
+handle d3d_sec_attr;
+@map(pattern = "^(?:const\\s+)?DXGI_SWAP_CHAIN_FULLSCREEN_DESC\\s*\\*$", name = "DxgiFullscreenDesc", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "const DXGI_SWAP_CHAIN_FULLSCREEN_DESC *", recTag = "*")
+handle d3d_dxgi_fs;
+@map(pattern = "^(?:const\\s+)?D3D12_CLEAR_VALUE\\s*\\*$", name = "D3d12OptClearValue", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "const D3D12_CLEAR_VALUE *", recTag = "*")
+handle d3d_opt_clear;
+@map(pattern = "^(?:const\\s+)?D3D12_RECT\\s*\\*$", name = "D3d12RectPtr", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "const D3D12_RECT *", recTag = "*")
+handle d3d_rect_ptr;
+
+// D3D12 / DXGI enum scalar mappings.
+@map(kind = "enum_scalar", foreign = "D3D_FEATURE_LEVEL", to = "u32")
+rule d3d_enum_fl;
+@map(kind = "enum_scalar", foreign = "D3D_ROOT_SIGNATURE_VERSION", to = "u32")
+rule d3d_enum_rs_ver;
+@map(kind = "enum_scalar", foreign = "D3D12_COMMAND_LIST_TYPE", to = "u32")
+rule d3d_enum_cl_type;
+@map(kind = "enum_scalar", foreign = "D3D12_DESCRIPTOR_HEAP_TYPE", to = "u32")
+rule d3d_enum_dh_type;
+@map(kind = "enum_scalar", foreign = "D3D12_HEAP_FLAGS", to = "u32")
+rule d3d_enum_heap_flags;
+@map(kind = "enum_scalar", foreign = "D3D12_RESOURCE_STATES", to = "u32")
+rule d3d_enum_res_states;
+@map(kind = "enum_scalar", foreign = "D3D12_PRIMITIVE_TOPOLOGY", to = "u32")
+rule d3d_enum_topo;
+@map(kind = "enum_scalar", foreign = "D3D12_CLEAR_FLAGS", to = "u32")
+rule d3d_enum_clear_flags;
+@map(kind = "enum_scalar", foreign = "DXGI_FORMAT", to = "u32")
+rule d3d_enum_dxgi_fmt;
+@map(kind = "enum_scalar", foreign = "DXGI_COLOR_SPACE_TYPE", to = "u32")
+rule d3d_enum_color_space;

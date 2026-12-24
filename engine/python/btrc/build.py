@@ -78,10 +78,7 @@ class Inputs:
         folders of the package and of the packages it depends on, with the package last."""
         self.suffixes, self.roots = tuple(suffixes), tuple(roots or self.roots)
         self.packages = [
-            (root, sorted(sources(root, root, self.suffixes)) + [
-                p for name in ("btrc.toml", "btrc.lock") if os.path.isfile(p := os.path.join(root, name))
-            ] if os.path.isdir(root) else [])
-            for root in self.roots
+            (root, sorted(sources(root, root, self.suffixes)) if os.path.isdir(root) else []) for root in self.roots
         ]
 
     def files(self, compiles: bool = True) -> list[str]:
@@ -119,7 +116,8 @@ def unchanged(last: dict, inputs: Inputs, store: str, target: str, profile: str 
     if (last.get("store") != store or last.get("target", "") != target or last.get("profile", "") != profile
             or last.get("list") != inputs.files(compiles)
             or last.get("environment") != cur_env
-            or any(os.path.exists(p) for p in last.get("absent_inputs", ()))):
+            or any(os.path.exists(p) for p in last.get("absent_inputs", ()))
+            or any(os.path.realpath(path) != folder for path, folder in last.get("places", {}).items())):
         return False
     saved = last["saved"]
     for stamps in (last["inputs"], last["outputs"]):

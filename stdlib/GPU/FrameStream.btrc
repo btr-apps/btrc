@@ -1,24 +1,31 @@
-//! FrameStream: runtime-refresh-paced triple-buffered swapchain ring and zero-alloc SoA frame-timing telemetry.
+//! FrameStream: the ring of a swapchain's frames, and how long each one took next to the display's refresh period.
 
 import Library.Core.Time.Duration;
+import Library.GPU.FrameClock;
 import Library.System.Clock;
+
+// How many frame timings a stream keeps unless told otherwise.
+const i64 FRAMES_TIMED = 120;
 
 /// Lifecycle state of one swapchain ring slot.
 public enum FrameSlotState : u8 { Available = 0, Recording = 1, Submitted = 2 }
 
-/// Immutable completed frame timing telemetry record materialized on demand from `FrameStream`'s SoA history ring.
-public class FrameTiming {
+/// How long one frame took. It starts when the frame is acquired and ends when the device has finished it,
+/// or at the present call as long as the device hasn't said when that was (`finishedNs` is 0).
+public struct FrameTiming {
 	i64 frameIdx;
 	i64 acqNs;
 	i64 presNs;
+	i64 doneNs;
 	i64 durNs;
 	i64 budgNs;
 	bool isOver;
 
-	FrameTiming(i64 frameIndex, i64 acquireNs, i64 presentNs, i64 frameDurationNs, i64 budgetNs, bool overBudget) {
+	@inline @noThrow FrameTiming(i64 frameIndex, i64 acquireNs, i64 presentNs, i64 finishedNs, i64 frameDurationNs, i64 budgetNs, bool overBudget) {
 		self.frameIdx = frameIndex;
 		self.acqNs = acquireNs;
 		self.presNs = presentNs;
+		self.doneNs = finishedNs;
 		self.durNs = frameDurationNs;
 		self.budgNs = budgetNs;
 		self.isOver = overBudget;
@@ -30,6 +37,8 @@ public class FrameTiming {
 	} }
 	@inline @realtime public i64 acquireNs { get => self.acqNs; }
 	@inline @realtime public i64 presentNs { get => self.presNs; }
+	/// When the device finished the frame, or 0 while that isn't known.
+	@inline @realtime public i64 finishedNs { get => self.doneNs; }
 	@inline @realtime public i64 frameDurationNs { get => self.durNs; }
 	@inline @realtime public i64 budgetNs { get => self.budgNs; }
 	@inline @realtime public bool overBudget { get => self.isOver; }
@@ -41,6 +50,11 @@ public class FrameSlot {
 	i64 frameIdx = 0;
 	i64 fenceVal = 0;
 	i64 acqNs = 0;
+	// Where the frame's timing is kept, and whether it is known to have taken too long.
+	i64 historyPos = 0;
+	bool late = false;
+	// Whether the caller gave the times: they aren't on the clock that the device's times are on.
+	bool callerTimes = false;
 	FrameSlotState slotState = FrameSlotState.Available;
 
 	FrameSlot(i32 slotIndex) {
@@ -68,8 +82,10 @@ public class FrameSlot {
 	/// Current lifecycle state of this slot.
 	@inline @realtime public FrameSlotState state { get => self.slotState; }
 
-	@inline @realtime void markRecording(i64 frameIndex, i64 acquireNs) {
+	@inline @realtime void markRecording(i64 frameIndex, i64 acquireNs, bool callerTimes) {
 		self.frameIdx = frameIndex;
+		self.callerTimes = callerTimes;
+		self.late = false;
 		self.fenceVal = 0;
 		self.acqNs = acquireNs;
 		self.slotState = FrameSlotState.Recording;
@@ -86,35 +102,47 @@ public class FrameSlot {
 	}
 }
 
-/// Multi-buffered (default triple-buffered) swapchain pacing ring and zero-alloc SoA timing telemetry tracker.
+void requireRefreshRate(f64 refreshRateHz) {
+	if (!(refreshRateHz > 0.0) || refreshRateHz > f64(NANOS_PER_SECOND)) {
+		throw InvalidArgumentError("a display's refresh rate must be above 0 and at most 1000000000 Hz");
+	}
+}
+
+/// The ring of frames that a swapchain has in flight, and the timing of the latest ones.
+///
+/// A frame is late when it takes longer than one refresh period of the display. With a `gpuClock`, that
+/// counts the time until the device finished it. Nothing here allocates after the constructor.
 public class FrameStream {
 	Vector<FrameSlot> slots;
 	MemoryRange<i64> histFrameIdx;
 	MemoryRange<i64> histAcqNs;
 	MemoryRange<i64> histPresNs;
+	MemoryRange<i64> histDoneNs;
 	MemoryRange<i64> histDurNs;
 	MemoryRange<i64> histBudgNs;
 	MemoryRange<u8> histOver;
 	i64 histCap;
 	i64 histWritePos = 0;
 	i64 histCount = 0;
+	i64 lastFrame = 0;
 	i64 lastDurNs = 0;
 	bool lastOver = false;
 	i32 numBuffers;
 	i32 cursor = 0;
-	i64 refreshHz;
-	i64 targetNs;
+	IGpuClock? clock = null;
+	f64 rateHz;
+	f64 periodNs;
 	i64 nextFrameIndex = 0;
 	i64 inFlight = 0;
 	i64 presented = 0;
 	i64 dropped = 0;
 	i64 missedDeadlines = 0;
 
-	/// Creates a swapchain ring with `bufferCount` slots (`2..8`, default `3`) paced to live `refreshRateHz`.
-	public FrameStream(i64 refreshRateHz, i32 bufferCount = 3, i64 historyFrames = 120) {
-		if (refreshRateHz <= 0 || refreshRateHz > NANOS_PER_SECOND) {
-			throw InvalidArgumentError("FrameStream refreshRateHz must be in 1..1000000000");
-		}
+	/// Creates a ring of `bufferCount` slots (`2..8`) for a display with a whole number of refreshes a second.
+	/// `forDisplay` takes the exact rate. `historyFrames` is how many frame timings the stream keeps.
+	public FrameStream(i64 refreshRateHz, i32 bufferCount = 3, i64 historyFrames = FRAMES_TIMED) {
+		f64 rate = f64(refreshRateHz);
+		requireRefreshRate(rate);
 		if (bufferCount < 2 || bufferCount > 8) {
 			throw InvalidArgumentError("FrameStream bufferCount must be in 2..8");
 		}
@@ -129,23 +157,53 @@ public class FrameStream {
 		self.histFrameIdx = MemoryRange.allocate<i64>(historyFrames);
 		self.histAcqNs = MemoryRange.allocate<i64>(historyFrames);
 		self.histPresNs = MemoryRange.allocate<i64>(historyFrames);
+		self.histDoneNs = MemoryRange.allocate<i64>(historyFrames);
 		self.histDurNs = MemoryRange.allocate<i64>(historyFrames);
 		self.histBudgNs = MemoryRange.allocate<i64>(historyFrames);
 		self.histOver = MemoryRange.allocate<u8>(historyFrames);
 		self.histCap = historyFrames;
 		self.numBuffers = bufferCount;
-		self.refreshHz = refreshRateHz;
-		self.targetNs = FrameStream.frameBudgetNs(refreshRateHz);
+		self.rateHz = rate;
+		self.periodNs = f64(NANOS_PER_SECOND) / rate;
 	}
 
-	/// Computes one display refresh period in nanoseconds (`floor(1e9 / refreshRateHz)`, `0` if `refreshRateHz <= 0`).
-	@inline @realtime @range(min = 0) public static i64 frameBudgetNs(i64 refreshRateHz) {
-		if (refreshRateHz <= 0) {
+	/// Creates a ring for a display that refreshes `displayRateHz` times a second, such as 59.94 or 120.
+	/// `gpuClock` tells when the device finished a frame.
+	public static FrameStream forDisplay(f64 displayRateHz, i32 bufferCount = 3, i64 historyFrames = FRAMES_TIMED, IGpuClock? gpuClock = null) {
+		FrameStream made = FrameStream(1, bufferCount, historyFrames);
+		made.displayRateHz = displayRateHz;
+		made.clock = gpuClock;
+		return made;
+	}
+
+	/// One refresh period in whole nanoseconds, rounded down, or 0 if `refreshRateHz` isn't positive.
+	@inline @realtime @range(min = 0) public static i64 frameBudgetNs(f64 refreshRateHz) {
+		if (!(refreshRateHz > 0.0)) {
 			return 0;
 		}
-		i64 ns = NANOS_PER_SECOND / refreshRateHz;
+		i64 ns = i64(f64(NANOS_PER_SECOND) / refreshRateHz);
 		return ns > 0 ? ns : 0;
 	}
+
+	/// Tells when the device finished a frame. A swapchain sets it; an app that keeps its own stream sets
+	/// it to its device's queue.
+	@inline public IGpuClock? gpuClock { get => self.clock; set {
+		self.clock = value;
+	} }
+
+	/// How often the display refreshes per second. Set it when the window moves to another display.
+	@get @inline @realtime public f64 displayRateHz() {
+		return self.rateHz;
+	}
+
+	@set public void displayRateHz(f64 refreshRateHz) {
+		requireRefreshRate(refreshRateHz);
+		self.rateHz = refreshRateHz;
+		self.periodNs = f64(NANOS_PER_SECOND) / refreshRateHz;
+	}
+
+	/// The display's refresh period in nanoseconds.
+	@inline @realtime public f64 refreshPeriodNs { get => self.periodNs; }
 
 	/// Number of swapchain ring slots (e.g. `3` for triple buffering).
 	@inline @realtime @range(min = 1) public i32 bufferCount { get {
@@ -153,21 +211,17 @@ public class FrameStream {
 		return v >= 1 ? v : 1;
 	} }
 
-	/// Active display refresh rate in Hz (`@inline @realtime` read; setting updates display refresh pacing at runtime).
+	/// `displayRateHz` as the nearest whole number. Frames are timed by the exact rate.
 	@get @inline @realtime public i64 refreshRateHz() {
-		return self.refreshHz;
+		return i64(self.rateHz + 0.5);
 	}
 
 	@set public void refreshRateHz(i64 refreshRateHz) {
-		if (refreshRateHz <= 0 || refreshRateHz > NANOS_PER_SECOND) {
-			throw InvalidArgumentError("refreshRateHz must be in 1..1000000000");
-		}
-		self.refreshHz = refreshRateHz;
-		self.targetNs = FrameStream.frameBudgetNs(refreshRateHz);
+		self.displayRateHz = f64(refreshRateHz);
 	}
 
-	/// Target frame budget in nanoseconds derived from the current display refresh rate.
-	@inline @realtime public i64 targetBudgetNs { get => self.targetNs; }
+	/// `refreshPeriodNs` in whole nanoseconds, rounded down.
+	@inline @realtime public i64 targetBudgetNs { get => i64(self.periodNs); }
 
 	/// Current count of slots recording or submitted without mutating queue state (`@inline @realtime`).
 	@inline @realtime @range(min = 0) public i64 inFlightCount { get {
@@ -187,7 +241,7 @@ public class FrameStream {
 		return v >= 0 ? v : 0;
 	} }
 
-	/// Total presented frames whose duration exceeded `targetBudgetNs`.
+	/// Total presented frames that took longer than one refresh period.
 	@inline @realtime @range(min = 0) public i64 missedDeadlineCount { get {
 		i64 v = self.missedDeadlines;
 		return v >= 0 ? v : 0;
@@ -205,7 +259,7 @@ public class FrameStream {
 		return v >= 0 ? v : 0;
 	} }
 
-	/// Whether the most recently presented frame exceeded `targetBudgetNs`.
+	/// Whether the most recently presented frame took longer than one refresh period.
 	@inline @realtime public bool lastFrameOverBudget { get => self.lastOver; }
 
 	@inline @realtime private i64 physicalHistorySlot(i64 logicalIndex) {
@@ -218,7 +272,7 @@ public class FrameStream {
 	}
 
 	private FrameTiming materializeTiming(i64 slot) {
-		return FrameTiming(self.histFrameIdx[slot], self.histAcqNs[slot], self.histPresNs[slot], self.histDurNs[slot], self.histBudgNs[slot], self.histOver[slot] != 0);
+		return FrameTiming(self.histFrameIdx[slot], self.histAcqNs[slot], self.histPresNs[slot], self.histDoneNs[slot], self.histDurNs[slot], self.histBudgNs[slot], self.histOver[slot] != 0);
 	}
 
 	/// Materializes the retained `FrameTiming` at logical index `index` (`0` = oldest, `historyLength - 1` = newest).
@@ -299,11 +353,43 @@ public class FrameStream {
 		return peak >= 0 ? peak : 0;
 	} }
 
+	/// Corrects the timing of a presented frame that ran until `untilNs` at least. `finished` tells whether
+	/// the device finished it then.
+	private void extendTiming(FrameSlot slot, i64 untilNs, bool finished) {
+		i64 duration = untilNs - slot.acquireNs;
+		bool late = f64(duration) > self.periodNs;
+		if (late && !slot.late) {
+			slot.late = true;
+			self.missedDeadlines += 1;
+		}
+		i64 pos = slot.historyPos;
+		if (self.histFrameIdx[pos] != slot.frameIndex) {
+			return;
+		}
+		if (finished) {
+			self.histDoneNs[pos] = untilNs;
+		}
+		if (late) {
+			self.histOver[pos] = 1;
+		}
+		if (duration > self.histDurNs[pos]) {
+			self.histDurNs[pos] = duration;
+			if (slot.frameIndex == self.lastFrame) {
+				self.lastDurNs = duration;
+				self.lastOver = late;
+			}
+		}
+	}
+
 	/// Retires any submitted swapchain slots whose GPU fence has completed.
 	public i64 retireCompleted(i64 completedFence) {
 		i64 retired = 0;
 		for s in self.slots {
 			if (s.state == FrameSlotState.Submitted && s.fenceValue <= completedFence) {
+				i64 finished = s.callerTimes ? 0 : (self.clock?.finishedNs(s.fenceValue) || 0);
+				if (finished > 0) {
+					self.extendTiming(s, finished, true);
+				}
 				s.markAvailable();
 				self.inFlight -= 1;
 				retired += 1;
@@ -331,6 +417,15 @@ public class FrameStream {
 			throw InvalidArgumentError("FrameStream timestamp must be non-negative");
 		}
 		self.retireCompleted(completedFence);
+		i64 now = nowNs || Clock.monotonicNanos();
+		if (nowNs == null && self.clock != null) {
+			// A frame that the device still works on after a whole period is late, whenever it ends.
+			for s in self.slots {
+				if (s.state == FrameSlotState.Submitted && !s.callerTimes && f64(now - s.acquireNs) > self.periodNs) {
+					self.extendTiming(s, now, false);
+				}
+			}
+		}
 		for (i32 step = 0; step < self.numBuffers; step += 1) {
 			i32 idx = self.cursor + step;
 			if (idx >= self.numBuffers) {
@@ -338,12 +433,8 @@ public class FrameStream {
 			}
 			FrameSlot slot = self.slots[i64(idx)];
 			if (slot.state == FrameSlotState.Available) {
-				i64 ts = nowNs || Clock.monotonicNanos();
-				if (ts < 0) {
-					throw InvalidArgumentError("FrameStream timestamp must be non-negative");
-				}
 				self.nextFrameIndex += 1;
-				slot.markRecording(self.nextFrameIndex, ts);
+				slot.markRecording(self.nextFrameIndex, now, nowNs != null);
 				self.inFlight += 1;
 				self.cursor = idx + 1;
 				if (self.cursor == self.numBuffers) {
@@ -356,23 +447,28 @@ public class FrameStream {
 		return null;
 	}
 
-	@realtime private void recordTimingSoa(i64 frameIndex, i64 acquireNs, i64 presentNs, i64 durationNs, i64 budgetNs, bool over) {
+	/// Keeps the timing of a frame and returns where.
+	@realtime private i64 recordTiming(i64 frameIndex, i64 acquireNs, i64 presentNs, i64 durationNs, i64 budgetNs, bool over) {
+		self.lastFrame = frameIndex;
 		self.lastDurNs = durationNs;
 		self.lastOver = over;
 		i64 pos = self.histWritePos;
 		if (pos < 0 || pos >= self.histCap) {
 			pos = 0;
 		}
+		i64 kept = pos;
 		MemoryRange<i64> fIdx = self.histFrameIdx;
 		MemoryRange<i64> fAcq = self.histAcqNs;
 		MemoryRange<i64> fPres = self.histPresNs;
+		MemoryRange<i64> fDone = self.histDoneNs;
 		MemoryRange<i64> fDur = self.histDurNs;
 		MemoryRange<i64> fBudg = self.histBudgNs;
 		MemoryRange<u8> fOver = self.histOver;
-		if (pos < fIdx.length && pos < fAcq.length && pos < fPres.length && pos < fDur.length && pos < fBudg.length && pos < fOver.length) {
+		if (pos < fIdx.length && pos < fAcq.length && pos < fPres.length && pos < fDone.length && pos < fDur.length && pos < fBudg.length && pos < fOver.length) {
 			fIdx[pos] = frameIndex;
 			fAcq[pos] = acquireNs;
 			fPres[pos] = presentNs;
+			fDone[pos] = 0;
 			fDur[pos] = durationNs;
 			fBudg[pos] = budgetNs;
 			fOver[pos] = over ? 1 : 0;
@@ -385,6 +481,30 @@ public class FrameStream {
 		if (self.histCount < self.histCap) {
 			self.histCount += 1;
 		}
+		return kept;
+	}
+
+	/// Gives back a recording slot that will not be presented, such as when the display has no free image.
+	/// The next `acquireNextFrame` hands out the same slot and frame index.
+	void cancelFrame(FrameSlot slot) {
+		if (i64(slot.slotIndex) >= self.slots.length || self.slots[i64(slot.slotIndex)] !== slot || slot.state != FrameSlotState.Recording) {
+			throw StateError("FrameSlot is not currently recording on this FrameStream");
+		}
+		slot.markAvailable();
+		self.inFlight -= 1;
+		if (slot.frameIndex == self.nextFrameIndex) {
+			self.nextFrameIndex -= 1;
+			self.cursor = slot.slotIndex;
+		}
+	}
+
+	/// Gives back a recording slot whose commands the device has, but which the display refused. The slot is free when
+	/// the device reaches `submittedFence`.
+	void dropFrame(FrameSlot slot, i64 submittedFence) {
+		// It has no timing to correct when it's done.
+		slot.callerTimes = true;
+		slot.markSubmitted(submittedFence);
+		self.recordDroppedFrame();
 	}
 
 	/// Submits a recording `FrameSlot` owned by this stream for presentation and records timing into the SoA ring with zero heap allocations.
@@ -410,12 +530,16 @@ public class FrameStream {
 			throw InvalidArgumentError("FrameStream timestamp must be non-negative");
 		}
 		i64 duration = ts >= owned.acquireNs ? (ts - owned.acquireNs) : 0;
-		bool over = self.targetNs > 0 && duration > self.targetNs;
+		bool over = f64(duration) > self.periodNs;
 		if (over) {
 			self.missedDeadlines += 1;
 		}
+		owned.late = over;
+		if (nowNs != null) {
+			owned.callerTimes = true;
+		}
 		owned.markSubmitted(submittedFence);
 		self.presented += 1;
-		self.recordTimingSoa(owned.frameIndex, owned.acquireNs, ts, duration, self.targetNs, over);
+		owned.historyPos = self.recordTiming(owned.frameIndex, owned.acquireNs, ts, duration, self.targetBudgetNs, over);
 	}
 }

@@ -1,0 +1,14 @@
+//! Handle: names something that a table keeps, without keeping it alive.
+
+/// Names a `T` in a table: which slot has it, how often the slot was used before, and which table it is. So the handle of
+/// something that is closed, or of another table's, finds nothing and never a wrong `T`. A `Handle<GpuTexture>` isn't
+/// accepted where a `Handle<GpuBuffer>` is expected. Without a value it names nothing.
+///
+///     Handle<GpuBuffer> vertices = buffer.id;
+public struct Handle<T> {
+	/// The number that the table made. Only the table knows what its parts mean.
+	public u64 bits = 0;
+
+	/// Whether it names nothing.
+	@inline @realtime public bool isNone { get => self.bits == 0; }
+}

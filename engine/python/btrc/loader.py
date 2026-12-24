@@ -8,7 +8,6 @@ annotation and every kind of parameter, so a language can use only what the comp
 """
 
 import re
-from collections.abc import Callable
 from pathlib import Path
 
 from .features import (ACCESS, GROUP, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, TYPE, VALUE,
@@ -16,12 +15,17 @@ from .features import (ACCESS, GROUP, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, TY
 from .lexer import ALONE
 from .meta import (META, Meta, declare_alias, declare_extra, read_type_meta, register_categories,
                    type_components, validate_aliases)
-from .reader import (Bare, Declaration, Feature, LanguageError, Reader, a, once, only_one, package, qualifiers,
-                     read, split)
+from .reader import Bare, Declaration, Feature, LanguageError, a, once, only_one, read, split
+from .type_text import Spelling, worked_out
 
 COMPILED = "compiled"  # in a helper: the declaration it is used in, as another target compiles it: see embedded.py
 HELPER = "helper"  # in a target's file: code of the target's own that its templates share, as {helper.name}
 TYPE_NAME = re.compile(r"(?<![@:\w.$])[\w.$]+")  # one name in a type, skipping `@tag` effect prefixes
+
+
+def renamed(type: str, names: dict) -> str:
+    """A type with each name in it that `names` has something for replaced by that."""
+    return TYPE_NAME.sub(lambda found: names.get(found.group(), found.group()), type)
 
 
 class Type:
@@ -48,7 +52,7 @@ class Type:
     native = False  # whether only a package with @native can name it
     flattens = False  # whether one of itself is itself: see @flattens
     components = 0  # lane count for @components(N) generic vector types
-    layout: tuple[int, int] | None = None  # canonical POD (size, align) or multipliers from @layout
+    layout: tuple | None = None  # POD (size, align) or multipliers, and the most bytes and local bytes: @layout
     derives: tuple = ()  # @derives (req_cats, grant_cat, min_fields) triples on a generic type
     category: str | None = None  # the first category it is in, which a message names it by
 
@@ -80,7 +84,7 @@ class TargetFile:
         self.templates: dict[str, dict] = {"type": {}, "irreducible": {}, "native": {}, HELPER: {}}
 
 
-class Language:
+class Language(Spelling):
     def __init__(self, meta: Meta):
         self.meta = meta
         self.name = ""
@@ -99,6 +103,7 @@ class Language:
         self.features: list[Feature] = []
         self.targets: dict[str, TargetFile] = {}  # by target
         self.symbols: tuple[str, ...] = ()
+        self.lists: set[str] = set()  # the symbols that start a list of what follows their first part
         self.keywords: frozenset[str] = frozenset()  # the words in its patterns, which no name can be
         self.grammar = self.target = None  # parser, lowering, and code generator caches
         self.pruned_targets = False
@@ -152,11 +157,11 @@ class Language:
         """Replaces each @prelude type name in a type string with its full name."""
         if type is None or not self.prelude:
             return type
-        return TYPE_NAME.sub(lambda found: self.prelude.get(found.group(), found.group()), type)
+        return renamed(type, self.prelude)
 
     def flat(self, type: str) -> str:
         """A type with each @flattens type of itself replaced by the inner one: a `T??` is a `T?`."""
-        if "<" not in type or not self.flattens or not any(f in type for f in self.flattens):
+        if "<" not in (type := worked_out(type)) or not any(f in type for f in self.flattens):
             return type
         head, arguments = split(type)
         arguments = [self.flat(each) for each in arguments]
@@ -166,56 +171,6 @@ class Language:
     def converts(self, feature: Feature) -> bool:
         """Whether a feature's value is the one of its first parameter, as another type."""
         return feature.cast or feature in self.narrowed or feature in self.implicit
-
-    def spell(self, type: str, full: bool = False) -> str:
-        """A type as a program writes it, for a message: `i64?` for `Optional<i64>`, and `Box<i64>`
-        for a generic class of the program. A name is written without its module, unless `full`."""
-        forbids, type = qualifiers(type)
-        prefix = self.spell_forbids(forbids)
-        if type in self.alias_names:
-            return prefix + self.alias_names[type]
-        head, arguments = split(type)
-        feature = self.spelled.get(head, self.spelled.get(""))
-        if feature is None or not arguments:
-            return prefix + (head if full else head.rpartition(".")[2]).lstrip("$")
-        (generic, names), made = split(feature.of), ""
-        if len(arguments) < len(names) - (1 if feature.variadic else 0):
-            return prefix + f"{head}<{', '.join(self.spell(a, full) for a in arguments)}>"
-        of = {generic: [head], **dict(zip(names, ([each] for each in arguments)))}
-        of[names[-1]] = arguments[len(names) - 1:]  # the last one writes the rest of them
-        for part in feature.parts:
-            if part[0] == REPEAT:
-                first_param = next(each[1] for each in part[1] if each[0] != LITERAL)
-                count = len(of.get(feature.parameters[first_param].of, ()))
-                chunks = []
-                for idx in range(count):
-                    chunk = ""
-                    for inner in part[1]:
-                        piece = inner[1] if inner[0] == LITERAL else self.spell(
-                            of[feature.parameters[inner[1]].of][idx], full)
-                        gap = chunk and piece and (chunk[-1] == "," or (chunk[-1].isalnum() and piece[0].isalnum()))
-                        chunk += f" {piece}" if gap else piece
-                    chunks.append(chunk)
-                text = (f"{part[2]} " if part[2] else "").join(chunks)
-            else:
-                written = [part[1]] if part[0] == LITERAL else of[feature.parameters[part[1]].of]
-                texts = written if part[0] == LITERAL else [self.spell(each, full) for each in written]
-                text = f"{part[2]} ".join(texts) if part[0] == SEVERAL else texts[0]
-            gap = made and text and (made[-1] == "," or (made[-1].isalnum() and text[0].isalnum()))
-            made += f" {text}" if gap else text
-        return prefix + made
-
-    def spell_forbids(self, forbids: frozenset[str]) -> str:
-        """Greedily spells effect-forbid qualifiers using the language's declared @forbids labels."""
-        if not forbids:
-            return ""
-        rem, labels = set(forbids), []
-        for tags, label in self.forbid_labels:
-            if tags and tags <= rem:
-                labels.append(label)
-                rem -= tags
-        labels += [f"@{tag}" for tag in sorted(rem)]
-        return " ".join(labels) + " "
 
     def declare(self, declaration: Declaration, target: str | None) -> None:
         keyword, name, where = declaration.keyword, declaration.name, declaration.where
@@ -232,6 +187,9 @@ class Language:
             self.targets[name].target = declaration
         elif keyword == "language" and not self.name:
             self.name, self.top = name, str(declaration.all("root")[0].values[0]) if declaration.all("root") else ""
+            self.lists = {each.text() for each in declaration.all("list")}
+            if any(len(each) < 2 or not each.endswith("(") or each[0].isalnum() for each in self.lists):
+                raise LanguageError(f"{where}: @list takes a symbol and then `(`, as in `@list(\"@(\")`")
         elif keyword == "node" and name not in self.kinds and name != VALUE:
             self.kinds.append(name)
             if declaration.all("reducesTo"):
@@ -344,17 +302,17 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
         literals = part_literals(feature.parts)
         keywords.update(literal for literal in literals if literal.isidentifier() and literal not in feature.contextual)
         symbols.update(literal for literal in literals if not literal.isidentifier())
+    symbols |= language.lists
     language.symbols, language.keywords = tuple(sorted(symbols)), frozenset(keywords)
     language.variant_kinds = frozenset(f.kind for f in language.features if f.annotation("variant") is not None)
-    by_kind: dict[str, list[Feature]] = {}
-    for f in language.features:
-        by_kind.setdefault(f.kind, []).append(f)
-    language.effect_kinds = frozenset(k for k, fs in by_kind.items()
-                                      if k not in (VALUE, TYPE, language.top)
-                                      and all(f.effects or f.forbids for f in fs))
+    language.effect_kinds = frozenset({f.kind for f in language.features} - {VALUE, TYPE, language.top} - {
+        f.kind for f in language.features if not (f.effects or f.forbids)})
     language.void_type = next((name for name, t in language.types.items() if t.void), "")
     by_name = language.by_name = {feature.name: feature for feature in language.features}
     for feature in language.features:
+        for name in (feature.otherwise, feature.part, feature.part_call):
+            if name and (name not in by_name or by_name[name].body is None):
+                raise LanguageError(f"{feature.where}: '{feature.name}': '{name}' is no @reducible feature")
         if feature.setter_for is None:
             continue
         target = by_name.get(feature.setter_for)

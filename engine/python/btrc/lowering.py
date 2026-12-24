@@ -174,7 +174,7 @@ def check_uses(language: Language, feature: Feature, where: str) -> None:
             and any(use[0] in feature.repeats and not use[1] for use in found)):
         raise LanguageError(f"{where}: its body uses a parameter that repeats where only one node can go")
     for index, _, assigned, _ in found:
-        if assigned and not feature.parameters[index].has("lvalue"):
+        if assigned and feature.parameters[index].takes == "value" and not feature.parameters[index].has("lvalue"):
             raise LanguageError(f"{where}: its body assigns to '{feature.parameters[index].name}', so that "
                                 f"parameter is @lvalue")
 
@@ -258,7 +258,7 @@ def expand(checker: types.Checker, core: Core) -> Core:
     for index in core.feature.repeated:
         value = core.values[index]
         if core.feature.parameters[index].has("lvalue"):
-            if not repeatable(checker.place(value)):
+            if not repeatable(checker.types, checker.place(value)):
                 raise CheckError(value.word, "E0108", f"'{core.feature.label}' reads this more than once, so it must "
                                                       f"be a variable or a field of one")
         elif ((var := variable(value)) is None or checker.is_closure_mutated(var)) and not constant(value):
@@ -274,6 +274,8 @@ def expand(checker: types.Checker, core: Core) -> Core:
             else checker.node(core.feature.tree, expansion))
     for index in late:
         checker.late(core, index)
+    if core.type and made.pending is not None:
+        checker.infer(made, core.type)
     declared, found = core.type or core.category, made.type or made.category
     if core.feature.kind in checker.language.lowers:
         pass
@@ -320,6 +322,8 @@ def expand_steps(checker: types.Checker, core: Core, expansion: Expansion) -> Co
         repeats = step[2]
         if not repeats:
             effect = checker.node(step[1], expansion)
+            if constant(effect) or repeatable(checker.types, effect, False):  # it only reads, so there is nothing to do
+                return run(position + 1)
             return checker.added(checker.language.sequence, [effect, run(position + 1)], core.word)
         items = {}
         for index in repeats:
@@ -359,15 +363,20 @@ def constant(core: Core) -> bool:
                for v in core.values)
 
 
-def repeatable(core: Core, root: bool = True) -> bool:
+def repeatable(types, core: Core, root: bool = True) -> bool:
     """Whether evaluating an expression twice is the same as evaluating it once: a variable, a
-    field of one, or a root property/index whose operands are repeatable or constant."""
+    field of one, a root property/index whose operands are repeatable or constant, or as the operand
+    of one an operator that does nothing else."""
     if core.feature.annotation("coercion") is not None:
-        return repeatable(core.values[0], False)
-    if core.feature.annotation("lvalue") is None or (not root and any(
-            p.takes == "Function" and not p.has("declares") for p in core.feature.parameters)):
+        return repeatable(types, core.values[0], False)
+    feature = core.feature
+    if feature.annotation("lvalue") is None and (root or feature.callable or feature.assigns or feature.effects):
         return False
-    return all(repeatable(value, False) or constant(value)
+    setter = feature.language.setters.get(feature.name)
+    if not root and not (setter and setter.part and not types[core.type].heap) and any(
+            p.takes == "Function" and not p.has("declares") for p in feature.parameters):
+        return False
+    return all(isinstance(value, Core) and (repeatable(types, value, False) or constant(value))
                for parameter, value in zip(core.feature.parameters, core.values) if parameter.takes == "value")
 
 

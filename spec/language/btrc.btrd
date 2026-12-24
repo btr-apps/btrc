@@ -4,8 +4,9 @@
 //!
 //! `spec/schema.btrd` explains every annotation and node used here.
 
-/// btrc. A file is a list of declarations.
-@root(Declaration)
+/// btrc. A file is a list of declarations. Annotations can be written as one list, so
+/// `@(dsp, inline)` is `@dsp @inline`, and `@(dsp)` is `@dsp`.
+@root(Declaration) @list("@(")
 language btrc;
 
 /// What a file is made of: imports, functions and classes.
@@ -99,7 +100,7 @@ type void;
 @is(optional) @referenceCounted(T) @void(T) @flattens
 type Optional<T>;
 
-/// The address of a T in memory. Only a package that says `@native` can name it: every other
+/// The address of a T in memory. Only a package with `native = true` can name it: every other
 /// package reaches memory through the classes of such a package.
 @is(address) @native
 type Address<T>;
@@ -140,7 +141,7 @@ Declaration function<R>(Type<R> result, @declares Function<R> name, TypeParamete
 	Parameter parameters, @body Statement body);
 
 /// A function that the target supplies. It has no body: the target's file has its code, under
-/// the function's name. Only a package that says `@native` can declare one.
+/// the function's name. Only a package with `native = true` can declare one.
 ///
 ///     @native i64 clock();
 @irreducible("@native result name[[<typeParameters, ...>]](parameters, ...);") @native
@@ -614,12 +615,12 @@ T subtract<T : number>(T a, T b);
 
 /// Shifts the bits left. Only the low bits of the count are used, as on a GPU, so every count has
 /// a result: an `i32` shifts by `b & 31`.
-@irreducible("a << b", precedence = 11)
+@irreducible("a << b", precedence = 11) @bounds(leftShift)
 T shiftLeft<T : integer>(T a, T b);
 
 /// Shifts the bits right, and keeps the sign of a signed number. Only the low bits of the count
 /// are used.
-@irreducible("a >> b", precedence = 11)
+@irreducible("a >> b", precedence = 11) @bounds(rightShift)
 T shiftRight<T : integer>(T a, T b);
 
 /// The bits that both have. It binds tighter than a comparison, so `a & b == c` is `(a & b) == c`.
@@ -762,7 +763,7 @@ void assign<T>(@lvalue T left, @retains T value);
 
 /// An expression in parentheses is that expression. The C that is written has parentheses where C
 /// needs them, which is not always where the program has them.
-@reducible("(inner)")
+@reducible("(inner)") @bounds(same)
 T group<T>(T inner) {
 	inner
 }

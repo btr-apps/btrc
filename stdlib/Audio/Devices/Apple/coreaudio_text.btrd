@@ -1,0 +1,25 @@
+//! Package-local binding convention for the CoreAudio properties that are a CFString, which the caller has to release.
+
+@extends(apple) @reader(c)
+convention coreaudio_text;
+
+@syntax("__sized_by_or_null", "__alloc_size", "__alloc_align", "_MALLOC_TYPED", "__SWIFT_UNAVAILABLE_MSG")
+syntax ignored;
+
+@map(foreign = "AudioObjectID", to = "u32")
+typeMap ca_audio_object_id;
+
+@map(foreign = "AudioObjectPropertySelector", to = "u32")
+typeMap ca_prop_selector;
+
+@map(foreign = "AudioObjectPropertyScope", to = "u32")
+typeMap ca_prop_scope;
+
+@map(foreign = "AudioObjectPropertyElement", to = "u32")
+typeMap ca_prop_element;
+
+@map(pattern = "^(CFTypeRef|CFStringRef|NSString\\s*\\*)$", name = "HalString", ownership = "unique", release = "CFRelease", noAggregate = "true", rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
+handle ca_hal_string;
+
+@map(kind = "infallible", symbols = "CFRelease")
+rule ca_infallible;

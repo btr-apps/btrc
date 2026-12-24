@@ -95,6 +95,7 @@ class Feature:
         self.overload_category: str | None = None  # category added to types declaring this operator for themselves
         self.derived = False  # whether this @reducible is a derived @overload that yields to direct overloads
         self.setter_for: str | None = None  # the @lvalue core feature whose assignments redirect here
+        self.part = self.part_call = None  # @assignTarget: the features for a change to a part of the value
         self.contextual: frozenset[str] = frozenset()  # identifier literals that stay free as program names
         self.accessor = ""  # @accessor role: "get", "set", or ""
         self.default_value = self.named_argument = self.default_argument = False  # default and named arguments
@@ -109,6 +110,7 @@ class Feature:
         self.closes = False  # @closes wrapper on a method, interface signature, or parameter
         self.constraint = False  # @constraint wrapper narrowing an enclosing type parameter for one member
         self.bounds = self.proven = ""  # @bounds role and @proven fast-path role
+        self.otherwise: str | None = None  # @proven on an expression: the feature that checks an unproven index
         # @derives (req_cats, grant_cat, min_fields) triples on a type feature
         self.derives: tuple[tuple[tuple[str, ...], str, int], ...] = ()
         self.align_wrap = self.mutating_wrap = False  # @align declaration wrapper and @mutating member wrapper
@@ -193,7 +195,7 @@ class Reader:
         while self.tokens.kinds[self.position] != END:
             where, annotations = self.where(), self.annotations()
             (first, of), name = self.kind("a declaration"), self.take(NAME, "a name")
-            while self.skip("."):  # a declaration's name can have parts, as a package's has
+            while self.skip("."):  # a declaration's name can have parts, as a module's has
                 name += "." + self.take(NAME, "a name")
             generics, variadic = self.generics()
             ended = self.skip(";")
@@ -339,31 +341,6 @@ def split(type: str) -> tuple[str, list[str]]:
     return head, [*found, inside[start:]] if inside else []
 
 
-def package(source: str, file: str, meta) -> dict:
-    """What a package's package.btrd declares: the package's name, whether it is a prelude,
-    whether it can declare what the target supplies, and each package it depends on."""
-    declared = Reader(source, file).declarations()
-    keywords = [each.keyword if isinstance(each, Declaration) else None for each in declared]
-    if keywords != ["package", *["dependency"] * (len(declared) - 1)]:
-        raise LanguageError(f"{file}: a package file is `package Name;`, and then a `dependency Name;` for each "
-                            f"package it uses")
-    for each in declared:
-        meta.check(each.annotations, each.keyword)
-    for each in declared[0].all("prelude"):
-        if each.values:
-            raise LanguageError(f"{each.where}: @prelude takes 0 values, and this has {len(each.values)}")
-    std, uses = None, []
-    for each in declared[1:]:
-        if each.all("path"):
-            uses.append([each.name, each.only("path").text(), each.where])
-        else:
-            std = meta.stdlib_packages() if std is None else std
-            uses.append([each.name, std[each.name], each.where] if each.name in std
-                        else [each.name, each.only("path").text(), each.where])
-    return {"name": declared[0].name, "where": declared[0].where, "prelude": bool(declared[0].all("prelude")),
-            "native": bool(declared[0].all("native")), "uses": uses}
-
-
 def pack(declarations: list) -> list:
     """Serializes parsed btrd declarations into marshal-safe tuples."""
     def val(v):
@@ -397,6 +374,7 @@ def unpack(raw: list) -> list:
 PATTERN = re.compile(r'[A-Za-z_]\w*"|@?[A-Za-z_]\w*|\.\.\.|\[\[|\]\]|[()\[\]{},;]|[^\s\w()\[\]{},;]+')
 LITERAL, ONE, SEVERAL, REPEAT = range(4)
 GROUP = ("[[", "]]")
+LENGTH = "Number"  # the category of a type parameter that is a whole number, as in `N : Number`
 
 
 def part_parameters(part: tuple) -> list[int]:

@@ -4,12 +4,7 @@
 @extends(posix) @reader(c)
 convention apple;
 
-@map(kind = "sdk_depth", depth = "2")
-rule apple_sdk_depth;
-
 // Objective-C, Darwin & CoreFoundation syntax roles.
-@syntax("import")
-syntax pp_include;
 @syntax("@interface")
 syntax objc_interface;
 @syntax("@protocol")
@@ -41,11 +36,15 @@ syntax objc_sel;
 syntax block_op;
 @syntax("CF_ENUM", "NS_ENUM", "CF_OPTIONS", "NS_OPTIONS", "CF_CLOSED_ENUM", "NS_CLOSED_ENUM")
 syntax cf_enum;
+@syntax("CoreFoundation/CFAvailability.h")
+syntax words_header;
 @syntax("CF_ASSUME_NONNULL_BEGIN", "NS_ASSUME_NONNULL_BEGIN", "DISPATCH_ASSUME_NONNULL_BEGIN",
-	"OS_WORKGROUP_ASSUME_NONNULL_BEGIN", "XPC_ASSUME_NONNULL_BEGIN", "SEC_ASSUME_NONNULL_BEGIN")
+	"OS_WORKGROUP_ASSUME_NONNULL_BEGIN", "XPC_ASSUME_NONNULL_BEGIN", "SEC_ASSUME_NONNULL_BEGIN",
+	"#pragma clang assume_nonnull begin")
 syntax assume_nonnull_begin;
 @syntax("CF_ASSUME_NONNULL_END", "NS_ASSUME_NONNULL_END", "DISPATCH_ASSUME_NONNULL_END",
-	"OS_WORKGROUP_ASSUME_NONNULL_END", "XPC_ASSUME_NONNULL_END", "SEC_ASSUME_NONNULL_END")
+	"OS_WORKGROUP_ASSUME_NONNULL_END", "XPC_ASSUME_NONNULL_END", "SEC_ASSUME_NONNULL_END",
+	"#pragma clang assume_nonnull end")
 syntax assume_nonnull_end;
 @syntax("CF_RETURNS_RETAINED", "NS_RETURNS_RETAINED", "DISPATCH_RETURNS_RETAINED",
 	"OS_WORKGROUP_RETURNS_RETAINED", "DISPATCH_RETURNS_RETAINED_BLOCK", "XPC_RETURNS_RETAINED", "SEC_RETURNS_RETAINED")
@@ -101,6 +100,8 @@ syntax ignored_blocks;
 // Apple macro-to-handle constant rule (`CFSTR("...")` -> `CFStringRef`).
 @map(kind = "const_macro", macro = "CFSTR", type = "CFStringRef")
 rule apple_cfstr_macro;
+@map(kind = "const_macro", macro = "__builtin___CFStringMakeConstantString", type = "CFStringRef")
+rule apple_cfstr_builtin;
 
 // Apple scalar typedefs.
 @map(foreign = "CFIndex", to = "i64")
@@ -195,10 +196,9 @@ rule apple_status_nonzero;
 rule apple_objc_runtime_prelude;
 
 // Apple SDK framework header locations (evaluated before inherited `usr/include` paths).
-@map(kind = "sdk_path", root = "sdk", split = "/", pattern = "System/Library/Frameworks/{head}.framework/Headers/{rest}")
-rule apple_sdk_fw_headers;
-@map(kind = "sdk_path", root = "sdk", split = "/", pattern = "System/Library/Frameworks/{head}.framework/Versions/A/Headers/{rest}")
-rule apple_sdk_fw_ver_headers;
+@syntax("System/Library/Frameworks", "System/Library/SubFrameworks")
+syntax sdk_frameworks;
+
 
 // Infallible Apple getters and retain/release helpers.
 @map(kind = "infallible", symbols = "CFStringGetLength,CFRetain,CFRelease,CFGetRetainCount,CFStringCreateWithCString,IOPSCopyPowerSourcesInfo,IOServiceGetMatchingService")

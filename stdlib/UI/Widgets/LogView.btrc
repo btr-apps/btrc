@@ -5,14 +5,15 @@
 //! back keeps what they read in place until they scroll to the end again or turn the switch on.
 
 import Library.Core.Pools.RingWindow;
+import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layouts.Widget;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ElementPool;
 import Library.UI.Virtual.Viewport;
+import Library.UI.Virtual.ViewportMode;
 import Library.UI.Virtual.VirtualIndex;
 
 const u32 LOG_ROW_TEMPLATE_ID = 5;
@@ -86,8 +87,8 @@ public class LogView implements IUiWidget, IVirtualView {
 			h.tree.setGridTrackRows(row, rows, 0.0);
 			h.tree.setGridPlacement(lvl, 0, 0, 1, 1);
 			h.tree.setGridPlacement(msg, 1, 0, 1, 1);
-			h.tree.setFontSize(lvl, f64(typeScaleSize(TypeScale.Caption)));
-			h.tree.setFontSize(msg, f64(typeScaleSize(TypeScale.Caption)));
+			h.tree.setFontSize(lvl, f64(typeScaleSize(Font.Caption)));
+			h.tree.setFontSize(msg, f64(typeScaleSize(Font.Caption)));
 		}, (ControlHost h, PoolSlot slot) => {
 			u64 lv = slot.partHandle(0);
 			if (h.tree.isValid(lv)) {
@@ -121,7 +122,7 @@ public class LogView implements IUiWidget, IVirtualView {
 		host.tree.setTitle(self.followSwH, "Follow");
 		self.countLblH = host.createChild(bar, ControlKind.Label, scopedTag(self.prefix, "count"));
 		host.tree.setText(self.countLblH, "0");
-		host.tree.setFontSize(self.countLblH, f64(typeScaleSize(TypeScale.Caption)));
+		host.tree.setFontSize(self.countLblH, f64(typeScaleSize(Font.Caption)));
 
 		self.vpH = host.createChild(root, ControlKind.Viewport, scopedTag(self.prefix, "vp"));
 		host.tree.setViewportMode(self.vpH, ViewportMode.ScrollY);

@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 class _SharedStoreTestCase(unittest.TestCase):
@@ -40,8 +41,7 @@ class _SharedStoreTestCase(unittest.TestCase):
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"{self.__class__.__name__}_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
-        dep_lines = "".join(f"dependency {d};\n" for d in deps)
-        (pkg / "package.btrd").write_text(f"package {pkg.name};\n{dep_lines}")
+        (pkg / "btrc.toml").write_text(manifest(pkg.name, *deps))
         (pkg / "Main.btrc").write_text(code)
         res = build(pkg, self._store, jobs=4)
         if res.diagnostics:
@@ -53,8 +53,7 @@ class _SharedStoreTestCase(unittest.TestCase):
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"{self.__class__.__name__}_err_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
-        dep_lines = "".join(f"dependency {d};\n" for d in deps)
-        (pkg / "package.btrd").write_text(f"package {pkg.name};\n{dep_lines}")
+        (pkg / "btrc.toml").write_text(manifest(pkg.name, *deps))
         (pkg / "Main.btrc").write_text(code)
         return build(pkg, self._store, jobs=4).diagnostics
 

@@ -15,9 +15,13 @@
 /// A warning is an error only where the C is wrong or undefined, which a mistake in a template can
 /// cause and no program can. What a C compiler finds suspicious in a valid program is no error:
 /// a variable compared with itself, a function that always calls itself.
+///
+/// `-fstack-clash-protection` has a function with a large frame touch each of its pages in turn, so that a
+/// thread that runs out of stack stops at the page after it. The compilers for Apple's systems and for
+/// Windows always do that, and ignore the option.
 @flags("-std=c11", "-pedantic-errors", "-D_DEFAULT_SOURCE", "-D_GNU_SOURCE", "-Werror=return-type",
 	"-Werror=uninitialized", "-Werror=format", "-Werror=sign-compare", "-Werror=shift-count-overflow",
-	"-Werror=shift-count-negative", "-Werror=strict-prototypes", "-ffp-contract=off")
+	"-Werror=shift-count-negative", "-Werror=strict-prototypes", "-ffp-contract=off", "-fstack-clash-protection")
 @flags("-O0", profile = default)
 @flags("-O0", "-g", "-fdebug-prefix-map={directory}=.", profile = debug, lines)
 @flags("-O2", profile = release)
@@ -213,16 +217,6 @@ helper first;
 @emit("btrc__abstract__", helpers = "static _Noreturn void btrc__abstract__(void) {{\n\tabort();\n}}")
 @include("stdlib.h")
 helper abstract;
-@emit("(*btrc__error_slot__())",
-	declarations = "void **btrc__error_slot__(void);\nvoid (**btrc__report_slot__(void))(void *);")
-helper error;
-@emit("btrc__failed__", helpers = "static inline bool btrc__failed__(void) {{\n\treturn {helper.error} != NULL;\n}}")
-@include("stdbool.h", "stddef.h")
-helper failed;
-@emit("btrc__contract__",
-	helpers = "static _Noreturn void btrc__contract__(const char *kind__) {{\n\t(void)fflush(stdout);\n\tfputs(kind__, stderr);\n\tfputc('\\n', stderr);\n\texit(1);\n}}")
-@include("stdio.h", "stdlib.h")
-helper contract;
 
 // Declarations.
 
@@ -234,18 +228,22 @@ irreducible importSeveral;
 @when(R, void)
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	profile_live = "static void {name}__v0__({parameters:, |void});\nvoid {name}({parameters:, |void}) {{\n\t((void (*)({parameters.type:, |void})){helper.liveDecl}(\"{name}\", (btrc__live_fn__){name}__v0__))({parameters.name:, });\n}}\nstatic void {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
-	declarations = "{result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
+	declarations = "{result} {name}({parameters:, |void});\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
-	inlineHelpers = "static inline {result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}")
+	inlineHelpers = "static inline {result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}",
+	failingDeclarations = "static inline {result} {name}__try__(_Bool *failed__{parameters+:, });\nstatic inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
+	failingHelpers = "static inline {result} {name}({parameters:, |void}) {{\n\t_Bool failed__ = 0;\n\t{name}__try__(&failed__{parameters.name+:, });\n}}\n\nstatic inline {result} {name}__try__(_Bool *failed__{parameters+:, }) {{\n\t{body:\n}\n}}")
 irreducible function;
 
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	profile_live = "static {result} {name}__v0__({parameters:, |void});\n{result} {name}({parameters:, |void}) {{\n\treturn (({result} (*)({parameters.type:, |void})){helper.liveDecl}(\"{name}\", (btrc__live_fn__){name}__v0__))({parameters.name:, });\n}}\nstatic {result} {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
-	declarations = "{result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
+	declarations = "{result} {name}({parameters:, |void});\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
-	inlineHelpers = "static inline {result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}")
+	inlineHelpers = "static inline {result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}",
+	failingDeclarations = "static inline {result} {name}__try__(_Bool *failed__{parameters+:, });\nstatic inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
+	failingHelpers = "static inline {result} {name}({parameters:, |void}) {{\n\t_Bool failed__ = 0;\n\treturn {name}__try__(&failed__{parameters.name+:, });\n}}\n\nstatic inline {result} {name}__try__(_Bool *failed__{parameters+:, }) {{\n\t{body:\n}\n}}")
 irreducible function;
 
 @emit("")
@@ -355,7 +353,8 @@ irreducible constant;
 	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", visit = "{helper.visitObj}", into = "{helper.into}", hash = "{helper.hashObj}", empty = "NULL",
 	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
 	temporary = "{name} *temporary__{n} = NULL;", storeTemporary = "{name}__store__(&temporary__{n}, {value})",
-	releaseTemporary = "{name}__store__(&temporary__{n}, NULL);",
+	releaseTemporary = "{name}__store__(&temporary__{n}, NULL);", copyRead = "(&fixed__{n})",
+	copy = "{name} fixed__{n};\n__builtin_memcpy((unsigned char *)&fixed__{n} + sizeof({helper.object}), (const unsigned char *){value} + sizeof({helper.object}), sizeof({name}) - sizeof({helper.object}));",
 	embedded = "{name} parent__;", finalizes = "{name}__finalize__(finalized);", drops = "{name}__drop__(dropped);",
 	visits = "{name}__visit__(visited__, cb__, ctx__);",
 	visitSlot = "(void (*)(void)){name}__visit__", noVisitSlot = "NULL",
@@ -411,7 +410,7 @@ irreducible inlineMember;
 @emit("{type} {name};", keep = "object->{name} = {T.keep}(object->{name});",
 	last = "{T.drop}(object->{name});", visit = "{T.visit}(object->{name}, cb__, ctx__);")
 irreducible field;
-@emit("{type} {name};", start = "made->{name} = {value};",
+@emit("{type} {name};", start = "made->{name} = {value};", place = "made->{name}",
 	cleanup = "{before:\n}\nmade->{name} = {value};\n{cleanup:\n}",
 	keep = "", last = "", visit = "",
 	hash = "h__ = {helper.hashCombine}(h__, {T.hash}(object->{name}, h_id__));", eq = "",
@@ -456,34 +455,52 @@ irreducible destructor;
 // `{name}__direct__`, which the table has, does what a method with these effects does first and last.
 @when(R, void)
 @emit("void {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
-	declarations = "void {name}__direct__(void *self__{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	declarations = "void {name}__direct__(void *self__{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "static inline void {name}(void *self__{parameters+:, }) {{\n\t((void (*)(void *{parameters.type+:, }))(({helper.object} *)self__)->class__[4 + {place}].function)(self__{parameters.name+:, });\n}}",
 	direct = "#define {name} {name}__direct__",
 	defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline void {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__{parameters.defaultDeclarations+:\n}",
 	inlineHelpers = "static inline void {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
+	failingDeclarations = "static inline void {name}__try__(_Bool *failed__, void *self__{parameters+:, });\nstatic inline void {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__{parameters.defaultDeclarations+:\n}",
+	failingHelpers = "static inline void {name}__direct__(void *self__{parameters+:, }) {{\n\t_Bool failed__ = 0;\n\t{name}__try__(&failed__, self__{parameters.name+:, });\n}}\n\nstatic inline void {name}__try__(_Bool *failed__, void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
 	inlineDeclarationsEntered = "static inline void {name}__inline__(void *self__{parameters+:, });\nstatic inline void {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__inline__{parameters.defaultDeclarations+:\n}",
 	inlineHelpersEntered = "static inline void {name}__inline__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}\n\nstatic inline void {name}__direct__(void *self__{parameters+:, }) {{\n\t{helper.rtEnter}();\n\t{name}__inline__(self__{parameters.name+:, });\n\t{helper.rtLeave}();\n}}")
 irreducible method;
 
 @emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
-	declarations = "{result} {name}__direct__(void *self__{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	declarations = "{result} {name}__direct__(void *self__{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "static inline {result} {name}(void *self__{parameters+:, }) {{\n\treturn (({result} (*)(void *{parameters.type+:, }))(({helper.object} *)self__)->class__[4 + {place}].function)(self__{parameters.name+:, });\n}}",
 	direct = "#define {name} {name}__direct__",
 	defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__{parameters.defaultDeclarations+:\n}",
 	inlineHelpers = "static inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
+	failingDeclarations = "static inline {result} {name}__try__(_Bool *failed__, void *self__{parameters+:, });\nstatic inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__{parameters.defaultDeclarations+:\n}",
+	failingHelpers = "static inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t_Bool failed__ = 0;\n\treturn {name}__try__(&failed__, self__{parameters.name+:, });\n}}\n\nstatic inline {result} {name}__try__(_Bool *failed__, void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
 	inlineDeclarationsEntered = "static inline {result} {name}__inline__(void *self__{parameters+:, });\nstatic inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__inline__{parameters.defaultDeclarations+:\n}",
 	inlineHelpersEntered = "static inline {result} {name}__inline__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}\n\nstatic inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{helper.rtEnter}();\n\t{result} result__ = {name}__inline__(self__{parameters.name+:, });\n\t{helper.rtLeave}();\n\treturn result__;\n}}")
 irreducible method;
 
+@when(R, void)
 @emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
-	declarations = "{result} {name}__direct__(void *self__{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	declarations = "{result} {name}__direct__(void *self__{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "#define {name} {name}__direct__",
 	direct = "#define {name} {name}__direct__",
 	defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__{parameters.defaultDeclarations+:\n}",
-	inlineHelpers = "static inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}")
+	inlineHelpers = "static inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
+	failingDeclarations = "static inline {result} {name}__try__(_Bool *failed__, void *self__{parameters+:, });\nstatic inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__{parameters.defaultDeclarations+:\n}",
+	failingHelpers = "static inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t_Bool failed__ = 0;\n\t{name}__try__(&failed__, self__{parameters.name+:, });\n}}\n\nstatic inline {result} {name}__try__(_Bool *failed__, void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}")
+irreducible genericMethod;
+
+@emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	declarations = "{result} {name}__direct__(void *self__{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
+	helpers = "#define {name} {name}__direct__",
+	direct = "#define {name} {name}__direct__",
+	defaults = "{parameters.defaults:\n\n}",
+	inlineDeclarations = "static inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
+	failingDeclarations = "static inline {result} {name}__try__(_Bool *failed__, void *self__{parameters+:, });\nstatic inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__{parameters.defaultDeclarations+:\n}",
+	failingHelpers = "static inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t_Bool failed__ = 0;\n\treturn {name}__try__(&failed__, self__{parameters.name+:, });\n}}\n\nstatic inline {result} {name}__try__(_Bool *failed__, void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}")
 irreducible genericMethod;
 
 // A method that replaces one has only its code: a call names the method that it replaces.
@@ -492,6 +509,8 @@ irreducible genericMethod;
 	declarations = "void {name}__direct__(void *self__{parameters+:, });",
 	inlineDeclarations = "static inline void {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__",
 	inlineHelpers = "static inline void {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
+	failingDeclarations = "static inline void {name}__try__(_Bool *failed__, void *self__{parameters+:, });\nstatic inline void {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__",
+	failingHelpers = "static inline void {name}__direct__(void *self__{parameters+:, }) {{\n\t_Bool failed__ = 0;\n\t{name}__try__(&failed__, self__{parameters.name+:, });\n}}\n\nstatic inline void {name}__try__(_Bool *failed__, void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
 	inlineDeclarationsEntered = "static inline void {name}__inline__(void *self__{parameters+:, });\nstatic inline void {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__inline__",
 	inlineHelpersEntered = "static inline void {name}__inline__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}\n\nstatic inline void {name}__direct__(void *self__{parameters+:, }) {{\n\t{helper.rtEnter}();\n\t{name}__inline__(self__{parameters.name+:, });\n\t{helper.rtLeave}();\n}}")
 irreducible overrideMethod;
@@ -500,6 +519,8 @@ irreducible overrideMethod;
 	declarations = "{result} {name}__direct__(void *self__{parameters+:, });",
 	inlineDeclarations = "static inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__",
 	inlineHelpers = "static inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
+	failingDeclarations = "static inline {result} {name}__try__(_Bool *failed__, void *self__{parameters+:, });\nstatic inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__",
+	failingHelpers = "static inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t_Bool failed__ = 0;\n\treturn {name}__try__(&failed__, self__{parameters.name+:, });\n}}\n\nstatic inline {result} {name}__try__(_Bool *failed__, void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
 	inlineDeclarationsEntered = "static inline {result} {name}__inline__(void *self__{parameters+:, });\nstatic inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__inline__",
 	inlineHelpersEntered = "static inline {result} {name}__inline__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}\n\nstatic inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{helper.rtEnter}();\n\t{result} result__ = {name}__inline__(self__{parameters.name+:, });\n\t{helper.rtLeave}();\n\treturn result__;\n}}")
 irreducible overrideMethod;
@@ -525,11 +546,23 @@ irreducible inheritedType;
 	helpers = "#define {function}__direct__ {helper.abstract}")
 irreducible virtualFunction;
 
+@when(R, void)
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
-	declarations = "{result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
+	declarations = "{result} {name}({parameters:, |void});\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
-	inlineHelpers = "static inline {result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}")
+	inlineHelpers = "static inline {result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}",
+	failingDeclarations = "static inline {result} {name}__try__(_Bool *failed__{parameters+:, });\nstatic inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
+	failingHelpers = "static inline {result} {name}({parameters:, |void}) {{\n\t_Bool failed__ = 0;\n\t{name}__try__(&failed__{parameters.name+:, });\n}}\n\nstatic inline {result} {name}__try__(_Bool *failed__{parameters+:, }) {{\n\t{body:\n}\n}}")
+irreducible staticMethod;
+
+@emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	declarations = "{result} {name}({parameters:, |void});\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
+	defaults = "{parameters.defaults:\n\n}",
+	inlineDeclarations = "static inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline {result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}",
+	failingDeclarations = "static inline {result} {name}__try__(_Bool *failed__{parameters+:, });\nstatic inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
+	failingHelpers = "static inline {result} {name}({parameters:, |void}) {{\n\t_Bool failed__ = 0;\n\treturn {name}__try__(&failed__{parameters.name+:, });\n}}\n\nstatic inline {result} {name}__try__(_Bool *failed__{parameters+:, }) {{\n\t{body:\n}\n}}")
 irreducible staticMethod;
 
 @emit("")
@@ -611,15 +644,20 @@ irreducible destructure;
 irreducible block;
 @emit("{block}")
 irreducible nested;
-@emit("if ({condition}) {then}")
+@emit("if ({condition}) {then}",
+	hoisted = "_Bool if__{n} = {condition};\n{condition.after:\n}", hoistRef = "if__{n}")
 irreducible ifThen;
-@emit("if ({condition}) {then} else {otherwise}")
+@emit("if ({condition}) {then} else {otherwise}",
+	hoisted = "_Bool if__{n} = {condition};\n{condition.after:\n}", hoistRef = "if__{n}")
 irreducible ifElse;
-@emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__.tag__) {{\n\t\t{cases:\n}\n\t}}\n}}")
+@emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__.tag__) {{\n\t\t{cases:\n}\n\t}}\n}}",
+	hoisted = "{T} chosen__{n} = {value};\n{value.after:\n}", hoistRef = "chosen__{n}")
 irreducible switchDataEnum;
-@emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__) {{\n\t\t{cases:\n}\n\t}}\n}}")
+@emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__) {{\n\t\t{cases:\n}\n\t}}\n}}",
+	hoisted = "{T} chosen__{n} = {value};\n{value.after:\n}", hoistRef = "chosen__{n}")
 irreducible switchPlainEnum;
-@emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__) {{\n\t\t{cases:\n}\n\t}}\n}}")
+@emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__) {{\n\t\t{cases:\n}\n\t}}\n}}",
+	hoisted = "{T} chosen__{n} = {value};\n{value.after:\n}", hoistRef = "chosen__{n}")
 irreducible switchInteger;
 @emit("case {tag}: {{\n\t{O}__v__{tag} value__ = switch__.u__.v__{tag};\n\t(void)value__;\n\t{bindings.bind:\n}\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
 irreducible casePayload;
@@ -634,46 +672,6 @@ irreducible caseValue;
 irreducible caseDefault;
 @emit("default: {helper.abstract}();")
 irreducible unreachableCase;
-
-@emit("{helper.raise}({value}, btrc__report__{fn}__);\n{unwind:\n}",
-	helpers = "static inline void btrc__report__{fn}__(void *err__) {{\n\t{fn}(err__);\n}}")
-irreducible raiseError;
-
-@emit("if ({helper.isType}({helper.error}, {E.id})) {{\n\t{type} {name} = ({type}){helper.error};\n\t{helper.error} = NULL;\n\t{body:\n}\n\t{cleanup:\n}\n}}",
-	boxed = "if ({helper.isType}({helper.error}, {E.id})) {{\n\t{expr}\n\t{helper.error} = NULL;\n\t{body:\n}\n\t{cleanup:\n}\n}}",
-	boxedVal = "({type}){helper.error}")
-irreducible catchClause;
-
-@emit("{{\n\t{body}\n\tgoto done__{n};\ncatch__{n}:;\n\t{catches: else |if (0) ;} else {{\n\t\t{unwind:\n}\n\t}}\ndone__{n}:;\n\t{expr}\n}}",
-	withFinally = "{{\n\tint action__{n} = 0;\n\tvoid *saved__{n} = NULL;\n\tvoid (*saved_report__{n})(void *) = NULL;\n\t{ret} ret__{n} = ({ret}){{ 0 }};\n\t(void)ret__{n};\n\t{body}\n\tgoto finally__{n};\ncatch__{n}:;\n\t{catches: else |if (0) ;} else {{\n\t\tgoto finally_err__{n};\n\t}}\n\tgoto finally__{n};\nfinally_err__{n}:;\n\tsaved__{n} = {helper.error};\n\tsaved_report__{n} = (*btrc__report_slot__());\n\t{helper.error} = NULL;\n\taction__{n} = 4;\nfinally__{n}:;\n\t{after}\n\t{check:\n}\n\t{expr}\n}}",
-	withFinallyVoid = "{{\n\tint action__{n} = 0;\n\tvoid *saved__{n} = NULL;\n\tvoid (*saved_report__{n})(void *) = NULL;\n\t{body}\n\tgoto finally__{n};\ncatch__{n}:;\n\t{catches: else |if (0) ;} else {{\n\t\tgoto finally_err__{n};\n\t}}\n\tgoto finally__{n};\nfinally_err__{n}:;\n\tsaved__{n} = {helper.error};\n\tsaved_report__{n} = (*btrc__report_slot__());\n\t{helper.error} = NULL;\n\taction__{n} = 4;\nfinally__{n}:;\n\t{after}\n\t{check:\n}\n}}",
-	unreachable = "{helper.abstract}();",
-	catchLabel = "catch__{n}",
-	finallyErrLabel = "finally_err__{n}",
-	retRef = "ret__{n}",
-	hoistVoid = "{expr};\nif ({helper.failed}()) {{\n\t{unwind:\n}\n}}",
-	hoistValue = "{ret} call__{n} = {expr};\nif ({helper.failed}()) {{\n\t{unwind:\n}\n}}",
-	hoistRef = "call__{n}",
-	hoistEmpty = "(void)0",
-	unwindReturn = "{cleanup:\n}\nreturn ({ret}){{ 0 }};",
-	unwindVoid = "{cleanup:\n}\nreturn;",
-	unwindGoto = "{cleanup:\n}\ngoto {expr};",
-	saveRet = "ret__{n} = {value};\n{cleanup:\n}\naction__{n} = 1;\ngoto finally__{n};",
-	saveVoid = "{cleanup:\n}\naction__{n} = 1;\ngoto finally__{n};",
-	saveBreak = "{cleanup:\n}\naction__{n} = 2;\ngoto finally__{n};",
-	saveContinue = "{cleanup:\n}\naction__{n} = 3;\ngoto finally__{n};",
-	releaseSaved = "if (saved__{n} != NULL) {{\n\t{helper.release}(saved__{n});\n\tsaved__{n} = NULL;\n}}",
-	releaseRet = "if (action__{n} == 1) {{\n\t{expr}\n}}",
-	dispatchErr = "if (action__{n} == 4) {{\n\t{helper.error} = saved__{n};\n\t(*btrc__report_slot__()) = saved_report__{n};\n\tsaved__{n} = NULL;\n\t{unwind:\n}\n}}",
-	dispatchRet = "if (action__{n} == 1) {{\n\t{expr}\n}}",
-	dispatchBreak = "if (action__{n} == 2) {{\n\t{expr}\n}}",
-	dispatchContinue = "if (action__{n} == 3) {{\n\t{expr}\n}}",
-	finallyReturn = "{check:\n}\n{cleanup:\n}\nreturn ret__{n};",
-	finallyReturnVoid = "{check:\n}\n{cleanup:\n}\nreturn;",
-	finallyBreak = "{cleanup:\n}\nbreak;",
-	finallyContinue = "{cleanup:\n}\ncontinue;")
-@include("stddef.h")
-irreducible tryStatement;
 
 @emit("while ({condition}) {body}",
 	hoisted = "for (;;) {{\n\t{condition.before:\n}\n\tbool loop__{n} = {condition};\n\t{condition.after:\n}\n\tif (!loop__{n}) {{\n\t\tbreak;\n\t}}\n\t{body}\n}}")
@@ -691,7 +689,8 @@ irreducible forStep;
 irreducible break;
 @emit("continue;", cleanup = "{cleanup:\n}\ncontinue;")
 irreducible continue;
-@emit("return {value};", cleanup = "{{\n\t{R} value__return = {value};\n\t{cleanup:\n}\n\treturn value__return;\n}}")
+@emit("return {value};", cleanup = "{{\n\t{R} value__return = {value};\n\t{cleanup:\n}\n\treturn value__return;\n}}",
+	kept = "{cleanup:\n}\nreturn {value};")
 irreducible returnValue;
 @emit("return;", cleanup = "{cleanup:\n}\nreturn;")
 irreducible returnNothing;
@@ -777,19 +776,25 @@ irreducible false;
 irreducible read;
 @emit("{object}->{field}")
 irreducible member;
-@emit("{function}({arguments:, })")
+@emit("{function}({arguments:, })",
+	failing = "{function}__try__(&failed__{n}{arguments+:, })")
 irreducible call;
-@emit("{method}({object}{arguments+:, })", entry = "{method}__direct__({object}{arguments+:, })")
+@emit("{method}({object}{arguments+:, })", entry = "{method}__direct__({object}{arguments+:, })",
+	failing = "{method}__try__(&failed__{n}, {object}{arguments+:, })")
 irreducible callMethod;
 @emit("{method}__direct__({self}{arguments+:, })", inline = "{method}({self}{arguments+:, })")
 irreducible callInherited;
-@emit("{method}({variable}{arguments+:, })", entry = "{method}__direct__({variable}{arguments+:, })")
+@emit("{method}({variable}{arguments+:, })", entry = "{method}__direct__({variable}{arguments+:, })",
+	failing = "{method}__try__(&failed__{n}, {variable}{arguments+:, })")
 irreducible callOn;
-@emit("{function}({arguments:, })")
+@emit("{function}({arguments:, })",
+	failing = "{function}__try__(&failed__{n}{arguments+:, })")
 irreducible callStatic;
-@emit("{op}({object}, {index})", entry = "{op}__direct__({object}, {index})")
+@emit("{op}({object}, {index})", entry = "{op}__direct__({object}, {index})",
+	failing = "{op}__try__(&failed__{n}, {object}, {index})")
 irreducible indexGet;
-@emit("{op}({object}, {index}, {value})", entry = "{op}__direct__({object}, {index}, {value})")
+@emit("{op}({object}, {index}, {value})", entry = "{op}__direct__({object}, {index}, {value})",
+	failing = "{op}__try__(&failed__{n}, {object}, {index}, {value})")
 irreducible indexSet;
 @emit("{member}")
 irreducible getterMember;
@@ -884,9 +889,11 @@ irreducible boundMethodValue;
 	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.drop}(env__->receiver__);\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.visit}(env__->receiver__, cb__, ctx__);\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic {R} {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;{before+:\n}\n\t{R} result__ = {method}(env__->receiver__{P.argName+:, });{after+:\n}\n\treturn result__;\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.make}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = {O.keep}(receiver__);\n\treturn &env__->base__;\n}}")
 @include("stddef.h")
 irreducible boundMethodValue;
-@emit("{field}({object})", entry = "{field}__direct__({object})")
+@emit("{field}({object})", entry = "{field}__direct__({object})",
+	failing = "{field}__try__(&failed__{n}, {object})")
 irreducible readProperty;
-@emit("{field}({object}, {value})", entry = "{field}__direct__({object}, {value})")
+@emit("{field}({object}, {value})", entry = "{field}__direct__({object}, {value})",
+	failing = "{field}__try__(&failed__{n}, {object}, {value})")
 irreducible writeProperty;
 
 // Writes a number that snprintf made. A locale can put another sign than a point into it, of several bytes even.
@@ -983,8 +990,3 @@ irreducible or;
 	hoistedVoid = "if ({condition}) {{\n\t{then.before:\n}\n\t{then};\n\t{then.after:\n}\n}} else {{\n\t{otherwise.before:\n}\n\t{otherwise};\n\t{otherwise.after:\n}\n}}",
 	hoistRef = "cond__{n}", hoistEmpty = "(void)0")
 irreducible conditional;
-@when(T, referenceCounted)
-@emit("{T.store}(&{left}, {value})", shared = "{T.store}(&{left}, {T.into}({owner}, {value}))")
-irreducible assign;
-@emit("{left} = {value}")
-irreducible assign;

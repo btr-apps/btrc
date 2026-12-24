@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc import build  # noqa: E402
 from native_macos import live_macos  # noqa: E402
 from tests.test_bindings import build_synthetic_classfile  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 SPEC = ROOT / "spec"
 CORE = ROOT / "stdlib" / "Core"
@@ -43,10 +44,8 @@ def _unwrapped_clang() -> str | None:
 def _make_consumer(tmp: Path, name: str, deps: list[tuple[str, Path]], files: dict[str, str]) -> Path:
     pkg = (tmp / name).resolve()
     pkg.mkdir(parents=True, exist_ok=True)
-    lines = [f"package {name};", f'@path("{os.path.relpath(CORE.resolve(), pkg)}") dependency Library.Core;']
-    for dep_name, dep_path in deps:
-        lines.append(f'@path("{os.path.relpath(dep_path.resolve(), pkg)}") dependency {dep_name};')
-    (pkg / "package.btrd").write_text("\n".join(lines) + "\n")
+    folders = {other: os.path.relpath(path.resolve(), pkg) for other, path in (("Library.Core", CORE), *deps)}
+    files = {**files, "btrc.toml": f"{files.get('btrc.toml', '')}\n" + manifest(name, folders=folders)}
     for rel, text in files.items():
         p = pkg / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -374,20 +373,20 @@ WIN32_STUB_HEADERS = {
 class InteropPackagesTests(unittest.TestCase):
     @live_macos
     def test_live_macos_posix_and_apple_interop(self):
-        """Live build and execute on macOS exercising `Interop.Posix` and `Interop.Apple`."""
+        """Live build and execute on macOS exercising `Library.Interop.Posix` and `Library.Interop.Apple`."""
         with tempfile.TemporaryDirectory(prefix="btrc-interop-mac-") as td:
             tmp = Path(td)
             work = tmp / "work"
             work.mkdir()
             true_bin = shutil.which("true") or "/usr/bin/true"
             main_src = (
-                "import Interop.Posix.Fd;\n"
-                "import Interop.Posix.FileSystem;\n"
-                "import Interop.Posix.Process;\n"
-                "import Interop.Posix.Sync;\n"
-                "import Interop.Apple.CoreFoundation;\n"
-                "import Interop.Apple.Foundation;\n"
-                "import Interop.Apple.MacPower;\n"
+                "import Library.Interop.Posix.Fd;\n"
+                "import Library.Interop.Posix.FileSystem;\n"
+                "import Library.Interop.Posix.Process;\n"
+                "import Library.Interop.Posix.Sync;\n"
+                "import Library.Interop.Apple.CoreFoundation;\n"
+                "import Library.Interop.Apple.Foundation;\n"
+                "import Library.Interop.Apple.MacPower;\n"
                 "void main() {\n"
                 f'\tstring root = "{work}";\n'
                 '\tstring sub = f"{root}/sub";\n'
@@ -477,8 +476,8 @@ class InteropPackagesTests(unittest.TestCase):
                 "}\n"
             )
             pkg = _make_consumer(tmp, "MacInteropApp", [
-                ("Interop.Posix", STDLIB / "Interop" / "Posix"),
-                ("Interop.Apple", STDLIB / "Interop" / "Apple"),
+                ("Library.Interop.Posix", STDLIB / "Interop" / "Posix"),
+                ("Library.Interop.Apple", STDLIB / "Interop" / "Apple"),
             ], {"Main.btrc": main_src})
             res = build.build(pkg, tmp / "store", jobs=2, language=SPEC, target="macos")
             self.assertEqual(res.diagnostics, [], res.diagnostics)
@@ -488,18 +487,18 @@ class InteropPackagesTests(unittest.TestCase):
             self.assertEqual(out[1], "posix=true:true:2:hello:ok42:true:true:true:true:1:true:true:true")
             self.assertEqual(out[2], "apple=13:5:true:13:foundation-ok:true:true:true:true")
             # Raw release functions for unique handles must NOT be exported publicly (prevents double-free).
-            raw_posix = next((pkg / "build").rglob("*Interop.Posix.Raw.btrc")).read_text()
+            raw_posix = next((pkg / "build").rglob("*Library.Interop.Posix.Raw.btrc")).read_text()
             self.assertNotIn("public i32 closedir(", raw_posix)
-            raw_mac = next((pkg / "build").rglob("*Interop.Apple.RawMac.btrc")).read_text()
+            raw_mac = next((pkg / "build").rglob("*Library.Interop.Apple.RawMac.btrc")).read_text()
             self.assertNotIn("public void IOPMAssertionRelease(", raw_mac)
 
             # Verify iOS target excludes macOS-only MacPower.btrc cleanly.
             ios_pkg = _make_consumer(tmp, "IosInteropApp", [
-                ("Interop.Apple", STDLIB / "Interop" / "Apple"),
+                ("Library.Interop.Apple", STDLIB / "Interop" / "Apple"),
             ], {
                 "Main.btrc": (
-                    "import Interop.Apple.CoreFoundation;\n"
-                    "import Interop.Apple.Foundation;\n"
+                    "import Library.Interop.Apple.CoreFoundation;\n"
+                    "import Library.Interop.Apple.Foundation;\n"
                     "void main() {\n"
                     "\tvar s = createCFString(\"ios-ok\");\n"
                     "\tConsole.print(cfStringLength(s));\n"
@@ -516,9 +515,9 @@ class InteropPackagesTests(unittest.TestCase):
             tmp = Path(td)
             main_src = (
                 "import Library.Core.Text.Locale;\n"
-                "import Interop.Windows.WideString;\n"
-                "import Interop.Android.AndroidTypes;\n"
-                "import Interop.Web.WebPlatform;\n"
+                "import Library.Interop.Windows.WideString;\n"
+                "import Library.Interop.Android.AndroidTypes;\n"
+                "import Library.Interop.Web.WebPlatform;\n"
                 "void main() {\n"
                 "\tMemoryRange<u8> bmp = MemoryRange.allocate<u8>(6);\n"
                 "\tbmp[0] = 65; bmp[1] = 195; bmp[2] = 169; bmp[3] = 228; bmp[4] = 184; bmp[5] = 173;\n"
@@ -536,9 +535,8 @@ class InteropPackagesTests(unittest.TestCase):
                 "\tMemoryRange<u16> badAgain = utf8ToWideNullTerminated(r3);\n"
                 "\tbool halfOk = badAgain.length == 2 && badAgain[0] == 55296 && badAgain[1] == 0;\n"
                 '\tMemoryRange<u16> wempty = utf8ToWideNullTerminated("");\n'
-                "\tMemoryRange<u8> ovl = MemoryRange.allocate<u8>(2);\n"
-                "\tovl[0] = 192; ovl[1] = 175;\n"
-                "\tMemoryRange<u16> wovl = utf8ToWideNullTerminated(string.fromBytes(ovl, 2));\n"
+                '\tstring half = "é".slice(0, 1);\n'
+                "\tMemoryRange<u16> wovl = utf8ToWideNullTerminated(half + half);\n"
                 "\tbool ovlOk = wovl.length == 3 && wovl[0] == 65533 && wovl[1] == 65533 && wovl[2] == 0;\n"
                 '\tstring loc = Locale.normalizeTag("EN_us");\n'
                 '\tstring loc2 = Locale.normalizeTag("zh_Hans_cn");\n'
@@ -551,9 +549,9 @@ class InteropPackagesTests(unittest.TestCase):
                 "}\n"
             )
             pkg = _make_consumer(tmp, "PureInteropApp", [
-                ("Interop.Windows", STDLIB / "Interop" / "Windows"),
-                ("Interop.Android", STDLIB / "Interop" / "Android"),
-                ("Interop.Web", STDLIB / "Interop" / "Web"),
+                ("Library.Interop.Windows", STDLIB / "Interop" / "Windows"),
+                ("Library.Interop.Android", STDLIB / "Interop" / "Android"),
+                ("Library.Interop.Web", STDLIB / "Interop" / "Web"),
             ], {"Main.btrc": main_src})
             res = build.build(pkg, tmp / "store", jobs=2, language=SPEC)
             self.assertEqual(res.diagnostics, [], res.diagnostics)
@@ -569,17 +567,17 @@ class InteropPackagesTests(unittest.TestCase):
             tmp = Path(td)
             old_sdk = os.environ.get("SDKROOT")
             try:
-                # 1. Linux target (`Interop.Posix` incl. `LinuxExtra.btrc` + `RawLinux`).
+                # 1. Linux target (`Library.Interop.Posix` incl. `LinuxExtra.btrc` + `RawLinux`).
                 lin_sdk = tmp / "linux_sdk"
                 _write_tree(lin_sdk, LINUX_STUB_HEADERS)
                 os.environ["SDKROOT"] = str(lin_sdk)
-                lin_pkg = _make_consumer(tmp, "LinuxApp", [("Interop.Posix", STDLIB / "Interop" / "Posix")], {
+                lin_pkg = _make_consumer(tmp, "LinuxApp", [("Library.Interop.Posix", STDLIB / "Interop" / "Posix")], {
                     "Main.btrc": (
-                        "import Interop.Posix.Fd;\n"
-                        "import Interop.Posix.FileSystem;\n"
-                        "import Interop.Posix.Process;\n"
-                        "import Interop.Posix.Sync;\n"
-                        "import Interop.Posix.LinuxExtra;\n"
+                        "import Library.Interop.Posix.Fd;\n"
+                        "import Library.Interop.Posix.FileSystem;\n"
+                        "import Library.Interop.Posix.Process;\n"
+                        "import Library.Interop.Posix.Sync;\n"
+                        "import Library.Interop.Posix.LinuxExtra;\n"
                         "void main() {\n"
                         "\tFileDescriptor ev = createEventFd(1);\n"
                         "\ttry {\n"
@@ -600,7 +598,7 @@ class InteropPackagesTests(unittest.TestCase):
                 self.assertTrue(any("LinuxExtra" in p for p in lin_c), lin_c)
                 if unw:
                     for c_file in lin_c:
-                        if "Interop.Posix" in c_file or "LinuxApp" in c_file:
+                        if "Library.Interop.Posix" in c_file or "LinuxApp" in c_file:
                             cp = subprocess.run(
                                 [unw, "--target=x86_64-linux-gnu", "-std=c11", "-pedantic-errors",
                                  "-isystem", str(lin_sdk / "usr" / "include"), "-c", c_file,
@@ -609,14 +607,14 @@ class InteropPackagesTests(unittest.TestCase):
                             )
                             self.assertEqual(cp.returncode, 0, f"{c_file}: {cp.stderr}")
 
-                # 2. Windows target (`Interop.Windows` incl. `Win32.btrc` + `WideString.btrc` + `Raw`).
+                # 2. Windows target (`Library.Interop.Windows` incl. `Win32.btrc` + `WideString.btrc` + `Raw`).
                 win_sdk = tmp / "win_sdk"
                 _write_tree(win_sdk, WIN32_STUB_HEADERS)
                 os.environ["SDKROOT"] = str(win_sdk)
-                win_pkg = _make_consumer(tmp, "WinApp", [("Interop.Windows", STDLIB / "Interop" / "Windows")], {
+                win_pkg = _make_consumer(tmp, "WinApp", [("Library.Interop.Windows", STDLIB / "Interop" / "Windows")], {
                     "Main.btrc": (
-                        "import Interop.Windows.Win32;\n"
-                        "import Interop.Windows.WideString;\n"
+                        "import Library.Interop.Windows.Win32;\n"
+                        "import Library.Interop.Windows.WideString;\n"
                         "void main() {\n"
                         '\tvar h = createFile("C:/test.txt");\n'
                         "\ttry {\n"
@@ -639,7 +637,7 @@ class InteropPackagesTests(unittest.TestCase):
                 self.assertTrue(any("Win32" in p for p in r_win.outputs), r_win.outputs)
                 if unw:
                     for c_file in r_win.outputs:
-                        if "Interop.Windows" in c_file or "WinApp" in c_file:
+                        if "Library.Interop.Windows" in c_file or "WinApp" in c_file:
                             cp = subprocess.run(
                                 [unw, "--target=x86_64-pc-windows-gnu", "-std=c11", "-pedantic-errors",
                                  "-isystem", str(win_sdk / "usr" / "include"), "-c", c_file,
@@ -648,9 +646,9 @@ class InteropPackagesTests(unittest.TestCase):
                             )
                             self.assertEqual(cp.returncode, 0, f"{c_file}: {cp.stderr}")
 
-                # 3. Android target (`Interop.Android` incl. `AndroidLog.btrc` + `RawNdk` + live `@externJni` `__ANDROID__` check).
+                # 3. Android target (`Library.Interop.Android` incl. `AndroidLog.btrc` + `RawNdk` + live `@externJni` `__ANDROID__` check).
                 os.environ["SDKROOT"] = str(lin_sdk)
-                and_pkg = _make_consumer(tmp, "AndroidApp", [("Interop.Android", STDLIB / "Interop" / "Android")], {
+                and_pkg = _make_consumer(tmp, "AndroidApp", [("Library.Interop.Android", STDLIB / "Interop" / "Android")], {
                     "btrc.toml": (
                         '[[native.bindings]]\n'
                         'module = "AndroidApp.Power"\n'
@@ -660,8 +658,8 @@ class InteropPackagesTests(unittest.TestCase):
                     ),
                     "Main.btrc": (
                         "import Library.Core.Text.Locale;\n"
-                        "import Interop.Android.AndroidTypes;\n"
-                        "import Interop.Android.AndroidLog;\n"
+                        "import Library.Interop.Android.AndroidTypes;\n"
+                        "import Library.Interop.Android.AndroidLog;\n"
                         "import AndroidApp.Power;\n"
                         "void main() {\n"
                         '\tlogWrite(LogPriority.Info, "btrc", Locale.normalizeTag("fr_fr"));\n'
@@ -678,7 +676,7 @@ class InteropPackagesTests(unittest.TestCase):
                 self.assertTrue(any("AndroidLog" in p for p in r_and.outputs), r_and.outputs)
                 if unw:
                     for c_file in r_and.outputs:
-                        if "Interop.Android" in c_file or "AndroidApp" in c_file:
+                        if "Library.Interop.Android" in c_file or "AndroidApp" in c_file:
                             cp = subprocess.run(
                                 [unw, "--target=aarch64-linux-android", "-std=c11", "-pedantic-errors",
                                  "-isystem", str(lin_sdk / "usr" / "include"), "-c", c_file,
@@ -687,8 +685,8 @@ class InteropPackagesTests(unittest.TestCase):
                             )
                             self.assertEqual(cp.returncode, 0, f"{c_file}: {cp.stderr}")
 
-                # 4. Web target (`Interop.Web` + synthetic WebIDL binding compiled to WASM32 + live host C11 oracle).
-                web_pkg = _make_consumer(tmp, "WebApp", [("Interop.Web", STDLIB / "Interop" / "Web")], {
+                # 4. Web target (`Library.Interop.Web` + synthetic WebIDL binding compiled to WASM32 + live host C11 oracle).
+                web_pkg = _make_consumer(tmp, "WebApp", [("Library.Interop.Web", STDLIB / "Interop" / "Web")], {
                     "host.webidl": (
                         "namespace WebHost {\n"
                         "  undefined logCode(long code);\n"
@@ -703,7 +701,7 @@ class InteropPackagesTests(unittest.TestCase):
                         'symbols = ["WebHost.logCode", "WebHost.nowMillis"]\n'
                     ),
                     "Main.btrc": (
-                        "import Interop.Web.WebPlatform;\n"
+                        "import Library.Interop.Web.WebPlatform;\n"
                         "import WebApp.Host;\n"
                         "void main() {\n"
                         "\tWebHost_logCode(42);\n"
@@ -719,7 +717,7 @@ class InteropPackagesTests(unittest.TestCase):
                 self.assertTrue(r_web.outputs)
                 if unw:
                     for c_file in r_web.outputs:
-                        if "Interop.Web" in c_file or "WebApp" in c_file:
+                        if "Library.Interop.Web" in c_file or "WebApp" in c_file:
                             cp = subprocess.run(
                                 [unw, "--target=wasm32", "-std=c11", "-pedantic-errors",
                                  "-isystem", str(lin_sdk / "usr" / "include"), "-c", c_file,

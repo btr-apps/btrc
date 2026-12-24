@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from tests import real_headers  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 def _run_prog(code: str, deps: tuple[str, ...] = ("Library.Core", "Library.System"), args: list[str] = (), run_in_tempdir: bool = False, extra_env: dict[str, str] | None = None) -> list[str]:
@@ -27,8 +28,7 @@ def _run_prog(code: str, deps: tuple[str, ...] = ("Library.Core", "Library.Syste
         td = Path(raw)
         pkg = td / "SysNetTest"
         pkg.mkdir()
-        dep_lines = "\n".join(f"dependency {d};" for d in deps)
-        (pkg / "package.btrd").write_text(f"package SysNetTest;\n{dep_lines}\n")
+        (pkg / "btrc.toml").write_text(manifest("SysNetTest", *deps))
         (pkg / "Main.btrc").write_text(code)
         res = build(pkg, td / "store", jobs=2)
         if res.diagnostics:
@@ -391,18 +391,17 @@ import Library.System.Sync;
 import Library.System.WorkScheduler;
 
 void main() {
-	// 1. Mutex withLock, CondVar wakeOne/wakeAll, and @send cross-thread lock/wait/wakeOne
-	Mutex mu = Mutex();
+	// 1. Mutex, CondVar wakeOne/wakeAll, and a lock, a wait and a wake-up on two threads
+	Mutex<i64> counter = Mutex<i64>(0);
+	Mutex<i32> readyFlag = Mutex<i32>(0);
 	CondVar cv = CondVar();
 	cv.wakeOne();
 	cv.wakeAll();
-	i64 counter = 0;
-	mu.withLock(() => { counter += 42; });
-	Atomic<i32> readyFlag = Atomic<i32>(0);
-	var wakeTask = spawn(() => { mu.lock(); try { readyFlag.set(1); cv.wakeOne(); } finally { mu.unlock(); } });
-	mu.lock(); try { while (readyFlag.get() == 0) { cv.wait(mu); } } finally { mu.unlock(); }
+	{ MutexGuard<i64> guard = counter.lock(); guard.value += 42; }
+	var wakeTask = spawn(() => { MutexGuard<i32> guard = readyFlag.lock(); guard.value = 1; cv.wakeOne(); });
+	{ MutexGuard<i32> guard = readyFlag.lock(); while (guard.value == 0) { cv.wait(guard); } }
 	wakeTask.join();
-	Console.print(counter == 42 && readyFlag.get() == 1);
+	Console.print(counter.lock().value == 42 && readyFlag.lock().value == 1);
 
 	// 2. BlockingQueue tryPush / tryPop / close()
 	BlockingQueue<i64> bq = BlockingQueue<i64>(2);
@@ -907,9 +906,7 @@ void main() {
             td = Path(raw)
             pkg = td / "CrossTargetCheck"
             pkg.mkdir()
-            (pkg / "package.btrd").write_text(
-                "package CrossTargetCheck;\ndependency Library.Core;\ndependency Library.System;\ndependency Library.Net;\n"
-            )
+            (pkg / "btrc.toml").write_text(manifest("CrossTargetCheck", "Library.Core", "Library.System", "Library.Net"))
             (pkg / "Main.btrc").write_text(
                 "import Library.Net.{Http, HttpStatus, IpAddr, MimeType, UnixSocket, Url};\n"
                 "import Library.System.{CLI, Error, Path, PlatformTable, ProcessMetrics, SignalTable, Symbols, TerminalTable};\n\n"

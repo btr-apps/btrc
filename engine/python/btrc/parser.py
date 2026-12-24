@@ -85,7 +85,7 @@ def shape(feature: Feature, index: int) -> tuple:
         return (FUNCTION_NAME,)
     if parameter.kind == "Arguments" and feature.language.named_argument is not None:
         return (ARGUMENT,)
-    if parameter.kind in WORDS:
+    if parameter.kind in WORDS and not parameter.has("constant"):
         return WORD, WORDS[parameter.kind]
     if parameter.kind == "Module":
         return (PATH,)

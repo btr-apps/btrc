@@ -1,9 +1,6 @@
 //! Field25519: constant-time arithmetic modulo 2^255 - 19, on five limbs of 51 bits.
-//!
-//! Every operation writes into a number that already exists, so a secret leaves no copies behind and one wipe removes them all.
 
 import Library.Core.Bytes.CodecOps;
-import Library.Crypto.ConstantTime;
 import Library.Crypto.Limbs;
 import Library.Crypto.Errors;
 
@@ -11,69 +8,23 @@ const i64 FIELD25519_LIMBS = 5;
 const i64 FIELD25519_BYTES = 32;
 const u64 FIELD25519_MASK = 0x7ffffffffffff;
 
-/// Room for a fixed count of field elements, wiped as a whole.
-class Field25519Memory {
-	MemoryRange<u64> limbs;
-	private i64 used = 0;
-	private Atomic<u64> wipeFence;
-
-	Field25519Memory(i64 count) {
-		self.limbs = MemoryRange.allocate<u64>(count * FIELD25519_LIMBS);
-		self.wipeFence = Atomic<u64>(0);
-	}
-
-	~Field25519Memory() {
-		self.wipe();
-	}
-
-	/// The next unused element, which is zero.
-	Field25519 take() {
-		Field25519 made = Field25519(self.limbs.slice(self.used * FIELD25519_LIMBS, FIELD25519_LIMBS));
-		self.used += 1;
-		return made;
-	}
-
-	@realtime void wipe() {
-		ConstantTime.wipeU64WithFence(self.limbs, self.wipeFence);
-	}
-}
-
-/// An element of the field in a `Field25519Memory`. The result of an operation may be one of its operands.
+/// An element of the field, a value that allocates nothing.
 ///
-/// Every operation but `setSum` leaves limbs of 51 bits and a little; a sum of up to four such elements may be an operand of any operation.
-class Field25519 {
-	private MemoryRange<u64> h;
+/// Every operation but `+` leaves limbs of 51 bits and a little; a sum of up to four such elements may be an operand of any operation.
+/// Whoever keeps a secret element in an object overwrites it there. What an operation had in registers and on the stack isn't wiped.
+struct Field25519 {
+	u64[FIELD25519_LIMBS] limbs = [0; FIELD25519_LIMBS];
 
-	Field25519(MemoryRange<u64> limbs) {
-		self.h = limbs;
-	}
-
-	/// Sets this to a small constant.
-	void setSmall(u64 value) {
-		self.h.fill(0);
-		self.h[0] = value;
-	}
-
-	/// Copies `a` into this.
-	void set(Field25519 a) {
-		self.h.copyFrom(a.h);
-	}
-
-	/// Sets the limbs after passing on once what each has beyond its 51 bits, for limbs of up to 63.
-	private void setCarried(u64 l0, u64 l1, u64 l2, u64 l3, u64 l4) {
-		MemoryRange<u64> h = self.h;
-		if (h.length < FIELD25519_LIMBS) {
-			throw IndexError(FIELD25519_LIMBS, h.length);
-		}
-		h[0] = (l0 & FIELD25519_MASK) + (l4 >> 51) * 19;
-		h[1] = (l1 & FIELD25519_MASK) + (l0 >> 51);
-		h[2] = (l2 & FIELD25519_MASK) + (l1 >> 51);
-		h[3] = (l3 & FIELD25519_MASK) + (l2 >> 51);
-		h[4] = (l4 & FIELD25519_MASK) + (l3 >> 51);
+	/// The element with these limbs after passing on once what each has beyond its 51 bits, for limbs of up to 63.
+	@realtime private static Field25519 carried(u64 l0, u64 l1, u64 l2, u64 l3, u64 l4) {
+		return Field25519([
+			(l0 & FIELD25519_MASK) + (l4 >> 51) * 19, (l1 & FIELD25519_MASK) + (l0 >> 51), (l2 & FIELD25519_MASK) + (l1 >> 51),
+			(l3 & FIELD25519_MASK) + (l2 >> 51), (l4 & FIELD25519_MASK) + (l3 >> 51)
+		]);
 	}
 
 	/// Decodes 32 little-endian bytes (ignoring bit 255 per RFC 7748 / RFC 8032).
-	void setBytes(MemoryRange<u8> s) {
+	static Field25519 fromBytes(MemoryRange<u8> s) {
 		if (s.length != FIELD25519_BYTES) {
 			throw InvalidKeyError("Field25519 byte encoding must be 32 bytes");
 		}
@@ -81,46 +32,36 @@ class Field25519 {
 		u64 w1 = CodecOps.readU64LE(s, 8);
 		u64 w2 = CodecOps.readU64LE(s, 16);
 		u64 w3 = CodecOps.readU64LE(s, 24);
-		self.h[0] = w0 & FIELD25519_MASK;
-		self.h[1] = ((w0 >> 51) | (w1 << 13)) & FIELD25519_MASK;
-		self.h[2] = ((w1 >> 38) | (w2 << 26)) & FIELD25519_MASK;
-		self.h[3] = ((w2 >> 25) | (w3 << 39)) & FIELD25519_MASK;
-		self.h[4] = (w3 >> 12) & FIELD25519_MASK;
+		return Field25519([
+			w0 & FIELD25519_MASK, ((w0 >> 51) | (w1 << 13)) & FIELD25519_MASK, ((w1 >> 38) | (w2 << 26)) & FIELD25519_MASK,
+			((w2 >> 25) | (w3 << 39)) & FIELD25519_MASK, (w3 >> 12) & FIELD25519_MASK
+		]);
 	}
 
-	/// Sets this to `a + b`.
-	void setSum(Field25519 a, Field25519 b) {
-		MemoryRange<u64> f = a.h;
-		MemoryRange<u64> g = b.h;
-		MemoryRange<u64> h = self.h;
+	@realtime Field25519 operator +(Field25519 b) {
+		Field25519 sum = self;
 		for (i64 i = 0; i < FIELD25519_LIMBS; i += 1) {
-			h[i] = f[i] + g[i];
+			sum.limbs[i] += b.limbs[i];
 		}
+		return sum;
 	}
 
-	/// Sets this to `a - b`.
-	void setDifference(Field25519 a, Field25519 b) {
-		MemoryRange<u64> f = a.h;
-		MemoryRange<u64> g = b.h;
+	@realtime Field25519 operator -(Field25519 b) {
+		u64[FIELD25519_LIMBS] f = self.limbs;
+		u64[FIELD25519_LIMBS] g = b.limbs;
 		// Eight times the modulus on top keeps every limb from going below zero.
-		self.setCarried(f[0] + 0x3fffffffffff68 - g[0], f[1] + 0x3ffffffffffff8 - g[1], f[2] + 0x3ffffffffffff8 - g[2], f[3] + 0x3ffffffffffff8 - g[3], f[4] + 0x3ffffffffffff8 - g[4]);
-	}
-
-	/// Sets this to `-a`.
-	void setNegated(Field25519 a) {
-		MemoryRange<u64> g = a.h;
-		self.setCarried(0x3fffffffffff68 - g[0], 0x3ffffffffffff8 - g[1], 0x3ffffffffffff8 - g[2], 0x3ffffffffffff8 - g[3], 0x3ffffffffffff8 - g[4]);
+		return Field25519.carried(f[0] + 0x3fffffffffff68 - g[0], f[1] + 0x3ffffffffffff8 - g[1], f[2] + 0x3ffffffffffff8 - g[2], f[3] + 0x3ffffffffffff8 - g[3], f[4] + 0x3ffffffffffff8 - g[4]);
 	}
 
 	/// A sum of 128 bits, as its upper and its lower half, plus `a * b`.
-	@inline private static (u64, u64) plusProduct(u64 high, u64 low, u64 a, u64 b) {
+	@inline @realtime private static (u64, u64) plusProduct(u64 high, u64 low, u64 a, u64 b) {
 		var (h, l) = Math.mulU64Wide(a, b);
 		u64 sum = low + l;
 		return (high + h + Limbs.carryOf(low, l, sum), sum);
 	}
 
 	/// The sum of five products.
-	@inline private static (u64, u64) dot(u64 a0, u64 b0, u64 a1, u64 b1, u64 a2, u64 b2, u64 a3, u64 b3, u64 a4, u64 b4) {
+	@inline @realtime private static (u64, u64) dot(u64 a0, u64 b0, u64 a1, u64 b1, u64 a2, u64 b2, u64 a3, u64 b3, u64 a4, u64 b4) {
 		var (h0, l0) = Math.mulU64Wide(a0, b0);
 		var (h1, l1) = Field25519.plusProduct(h0, l0, a1, b1);
 		var (h2, l2) = Field25519.plusProduct(h1, l1, a2, b2);
@@ -128,8 +69,8 @@ class Field25519 {
 		return Field25519.plusProduct(h3, l3, a4, b4);
 	}
 
-	/// Sets the limbs to five sums of 128 bits, each given as its upper and its lower half.
-	@inline private void setReduced(u64 h0, u64 l0, u64 h1, u64 l1, u64 h2, u64 l2, u64 h3, u64 l3, u64 h4, u64 l4) {
+	/// The element whose limbs are five sums of 128 bits, each given as its upper and its lower half.
+	@inline @realtime private static Field25519 reduced(u64 h0, u64 l0, u64 h1, u64 l1, u64 h2, u64 l2, u64 h3, u64 l3, u64 h4, u64 l4) {
 		u64 carry = (h0 << 13) | (l0 >> 51);
 		u64 s1 = l1 + carry;
 		u64 t1 = h1 + Limbs.carryOf(l1, carry, s1);
@@ -144,106 +85,94 @@ class Field25519 {
 		u64 t4 = h4 + Limbs.carryOf(l4, carry, s4);
 		carry = (t4 << 13) | (s4 >> 51);
 		u64 first = (l0 & FIELD25519_MASK) + carry * 19;
-		self.setCarried(first, s1 & FIELD25519_MASK, s2 & FIELD25519_MASK, s3 & FIELD25519_MASK, s4 & FIELD25519_MASK);
+		return Field25519.carried(first, s1 & FIELD25519_MASK, s2 & FIELD25519_MASK, s3 & FIELD25519_MASK, s4 & FIELD25519_MASK);
 	}
 
-	/// Sets this to `a * b`.
-	void setProduct(Field25519 a, Field25519 b) {
-		MemoryRange<u64> f = a.h;
-		MemoryRange<u64> g = b.h;
-		if (f.length < FIELD25519_LIMBS || g.length < FIELD25519_LIMBS) {
-			throw IndexError(FIELD25519_LIMBS, Math.min(f.length, g.length));
-		}
-		u64 f0 = f[0];
-		u64 f1 = f[1];
-		u64 f2 = f[2];
-		u64 f3 = f[3];
-		u64 f4 = f[4];
-		u64 g0 = g[0];
-		u64 g1 = g[1];
-		u64 g2 = g[2];
-		u64 g3 = g[3];
-		u64 g4 = g[4];
+	@realtime Field25519 operator *(Field25519 b) {
+		u64[FIELD25519_LIMBS] f = self.limbs;
+		u64[FIELD25519_LIMBS] g = b.limbs;
 		// 2^255 is 19, so what lies above it comes back 19 times.
-		u64 r1 = g1 * 19;
-		u64 r2 = g2 * 19;
-		u64 r3 = g3 * 19;
-		u64 r4 = g4 * 19;
-		var (h0, l0) = Field25519.dot(f0, g0, f1, r4, f2, r3, f3, r2, f4, r1);
-		var (h1, l1) = Field25519.dot(f0, g1, f1, g0, f2, r4, f3, r3, f4, r2);
-		var (h2, l2) = Field25519.dot(f0, g2, f1, g1, f2, g0, f3, r4, f4, r3);
-		var (h3, l3) = Field25519.dot(f0, g3, f1, g2, f2, g1, f3, g0, f4, r4);
-		var (h4, l4) = Field25519.dot(f0, g4, f1, g3, f2, g2, f3, g1, f4, g0);
-		self.setReduced(h0, l0, h1, l1, h2, l2, h3, l3, h4, l4);
+		u64 r1 = g[1] * 19;
+		u64 r2 = g[2] * 19;
+		u64 r3 = g[3] * 19;
+		u64 r4 = g[4] * 19;
+		var (h0, l0) = Field25519.dot(f[0], g[0], f[1], r4, f[2], r3, f[3], r2, f[4], r1);
+		var (h1, l1) = Field25519.dot(f[0], g[1], f[1], g[0], f[2], r4, f[3], r3, f[4], r2);
+		var (h2, l2) = Field25519.dot(f[0], g[2], f[1], g[1], f[2], g[0], f[3], r4, f[4], r3);
+		var (h3, l3) = Field25519.dot(f[0], g[3], f[1], g[2], f[2], g[1], f[3], g[0], f[4], r4);
+		var (h4, l4) = Field25519.dot(f[0], g[4], f[1], g[3], f[2], g[2], f[3], g[1], f[4], g[0]);
+		return Field25519.reduced(h0, l0, h1, l1, h2, l2, h3, l3, h4, l4);
 	}
 
 	/// The sum of three products.
-	@inline private static (u64, u64) dot3(u64 a0, u64 b0, u64 a1, u64 b1, u64 a2, u64 b2) {
+	@inline @realtime private static (u64, u64) dot3(u64 a0, u64 b0, u64 a1, u64 b1, u64 a2, u64 b2) {
 		var (h0, l0) = Math.mulU64Wide(a0, b0);
 		var (h1, l1) = Field25519.plusProduct(h0, l0, a1, b1);
 		return Field25519.plusProduct(h1, l1, a2, b2);
 	}
 
-	private void setSquare(Field25519 a) {
-		MemoryRange<u64> f = a.h;
-		if (f.length < FIELD25519_LIMBS) {
-			throw IndexError(FIELD25519_LIMBS, f.length);
-		}
-		u64 f0 = f[0];
-		u64 f1 = f[1];
-		u64 f2 = f[2];
-		u64 f3 = f[3];
-		u64 f4 = f[4];
-		u64 d0 = f0 * 2;
-		u64 d1 = f1 * 2;
-		u64 d2 = f2 * 2;
-		u64 r3 = f3 * 19;
-		u64 r4 = f4 * 19;
-		var (h0, l0) = Field25519.dot3(f0, f0, d1, r4, d2, r3);
-		var (h1, l1) = Field25519.dot3(d0, f1, d2, r4, f3, r3);
-		var (h2, l2) = Field25519.dot3(d0, f2, f1, f1, f3 * 2, r4);
-		var (h3, l3) = Field25519.dot3(d0, f3, d1, f2, f4, r4);
-		var (h4, l4) = Field25519.dot3(d0, f4, d1, f3, f2, f2);
-		self.setReduced(h0, l0, h1, l1, h2, l2, h3, l3, h4, l4);
+	@realtime private Field25519 square() {
+		u64[FIELD25519_LIMBS] f = self.limbs;
+		u64 d0 = f[0] * 2;
+		u64 d1 = f[1] * 2;
+		u64 d2 = f[2] * 2;
+		u64 r3 = f[3] * 19;
+		u64 r4 = f[4] * 19;
+		var (h0, l0) = Field25519.dot3(f[0], f[0], d1, r4, d2, r3);
+		var (h1, l1) = Field25519.dot3(d0, f[1], d2, r4, f[3], r3);
+		var (h2, l2) = Field25519.dot3(d0, f[2], f[1], f[1], f[3] * 2, r4);
+		var (h3, l3) = Field25519.dot3(d0, f[3], d1, f[2], f[4], r4);
+		var (h4, l4) = Field25519.dot3(d0, f[4], d1, f[3], f[2], f[2]);
+		return Field25519.reduced(h0, l0, h1, l1, h2, l2, h3, l3, h4, l4);
 	}
 
-	/// Sets this to `a^(2^times)`.
-	void setSquared(Field25519 a, i64 times = 1) {
-		self.setSquare(a);
+	/// This to the power of `2^times`.
+	@realtime Field25519 squared(i64 times = 1) {
+		Field25519 power = self.square();
 		for (i64 i = 1; i < times; i += 1) {
-			self.setSquare(self);
+			power = power.square();
 		}
+		return power;
 	}
 
-	/// Sets this to `121665 a`, for X25519.
-	void setTimes121665(Field25519 a) {
-		MemoryRange<u64> f = a.h;
-		var (h0, l0) = Math.mulU64Wide(f[0], 121665);
-		var (h1, l1) = Math.mulU64Wide(f[1], 121665);
-		var (h2, l2) = Math.mulU64Wide(f[2], 121665);
-		var (h3, l3) = Math.mulU64Wide(f[3], 121665);
-		var (h4, l4) = Math.mulU64Wide(f[4], 121665);
-		self.setReduced(h0, l0, h1, l1, h2, l2, h3, l3, h4, l4);
+	/// This times 121665, for X25519.
+	@realtime Field25519 times121665() {
+		var (h0, l0) = Math.mulU64Wide(self.limbs[0], 121665);
+		var (h1, l1) = Math.mulU64Wide(self.limbs[1], 121665);
+		var (h2, l2) = Math.mulU64Wide(self.limbs[2], 121665);
+		var (h3, l3) = Math.mulU64Wide(self.limbs[3], 121665);
+		var (h4, l4) = Math.mulU64Wide(self.limbs[4], 121665);
+		return Field25519.reduced(h0, l0, h1, l1, h2, l2, h3, l3, h4, l4);
 	}
 
-	/// Swaps two elements when `bit` is 1, with the same work when it is 0.
-	void swapWithIf(u64 bit, Field25519 other) {
-		MemoryRange<u64> a = self.h;
-		MemoryRange<u64> b = other.h;
+	/// Two elements in their order when `bit` is 0 and exchanged when it is 1, with the same work.
+	@realtime static (Field25519, Field25519) swappedIf(u64 bit, Field25519 a, Field25519 b) {
 		u64 mask = 0 - (bit & 1);
+		Field25519 first = a;
+		Field25519 second = b;
 		for (i64 i = 0; i < FIELD25519_LIMBS; i += 1) {
-			u64 difference = mask & (a[i] ^ b[i]);
-			a[i] ^= difference;
-			b[i] ^= difference;
+			u64 difference = mask & (a.limbs[i] ^ b.limbs[i]);
+			first.limbs[i] ^= difference;
+			second.limbs[i] ^= difference;
 		}
+		return (first, second);
 	}
 
-	/// Encodes this element canonically in `[0, 2^255 - 20]` as 32 little-endian bytes.
-	MemoryRange<u8> toBytes() {
-		MemoryRange<u64> h = self.h;
-		// Two passes leave less than 2^255 + 2^51 of any operand. The number stays the same.
-		self.setCarried(h[0], h[1], h[2], h[3], h[4]);
-		self.setCarried(h[0], h[1], h[2], h[3], h[4]);
+	/// `sum` with the limbs of this where `mask` is all ones, for choosing one of several elements: `sum` is zero until then.
+	@realtime Field25519 addedIf(u64 mask, Field25519 sum) {
+		Field25519 made = sum;
+		for (i64 i = 0; i < FIELD25519_LIMBS; i += 1) {
+			made.limbs[i] |= self.limbs[i] & mask;
+		}
+		return made;
+	}
+
+	/// The limbs of the same element in `[0, 2^255 - 20]`, each below 2^51.
+	@realtime private Field25519 canonical() {
+		u64[FIELD25519_LIMBS] a = self.limbs;
+		// Two passes leave less than 2^255 + 2^51 of any operand.
+		u64[FIELD25519_LIMBS] b = Field25519.carried(a[0], a[1], a[2], a[3], a[4]).limbs;
+		u64[FIELD25519_LIMBS] h = Field25519.carried(b[0], b[1], b[2], b[3], b[4]).limbs;
 		// How often the modulus goes into it, 0 or 1: whether adding 19 carries beyond bit 255.
 		u64 times = (h[0] + 19) >> 51;
 		times = (h[1] + times) >> 51;
@@ -255,99 +184,58 @@ class Field25519 {
 		u64 h2 = h[2] + (h1 >> 51);
 		u64 h3 = h[3] + (h2 >> 51);
 		u64 h4 = h[4] + (h3 >> 51);
-		h0 &= FIELD25519_MASK;
-		h1 &= FIELD25519_MASK;
-		h2 &= FIELD25519_MASK;
-		h3 &= FIELD25519_MASK;
-		h4 &= FIELD25519_MASK;
+		return Field25519([h0 & FIELD25519_MASK, h1 & FIELD25519_MASK, h2 & FIELD25519_MASK, h3 & FIELD25519_MASK, h4 & FIELD25519_MASK]);
+	}
+
+	/// Encodes this element canonically as 32 little-endian bytes.
+	MemoryRange<u8> toBytes() {
+		u64[FIELD25519_LIMBS] h = self.canonical().limbs;
 		MemoryRange<u8> s = MemoryRange.allocate<u8>(FIELD25519_BYTES);
-		CodecOps.writeU64LE(s, 0, h0 | (h1 << 51));
-		CodecOps.writeU64LE(s, 8, (h1 >> 13) | (h2 << 38));
-		CodecOps.writeU64LE(s, 16, (h2 >> 26) | (h3 << 25));
-		CodecOps.writeU64LE(s, 24, (h3 >> 39) | (h4 << 12));
+		CodecOps.writeU64LE(s, 0, h[0] | (h[1] << 51));
+		CodecOps.writeU64LE(s, 8, (h[1] >> 13) | (h[2] << 38));
+		CodecOps.writeU64LE(s, 16, (h[2] >> 26) | (h[3] << 25));
+		CodecOps.writeU64LE(s, 24, (h[3] >> 39) | (h[4] << 12));
 		return s;
 	}
 
 	/// Returns `1` if the canonical representative is odd ("negative" in Ed25519), else `0`.
-	u8 isNegative() {
-		MemoryRange<u8> bytes = self.toBytes();
-		u8 odd = bytes[0] & 1;
-		ConstantTime.wipe(bytes);
-		return odd;
+	@realtime u8 isNegative() {
+		return u8(self.canonical().limbs[0] & 1);
 	}
 
 	/// Whether this is zero modulo `2^255 - 19`; only the answer is public.
-	bool isZero { get {
-		MemoryRange<u8> bytes = self.toBytes();
-		u8 acc = 0;
-		for b in bytes {
-			acc |= b;
-		}
-		ConstantTime.wipe(bytes);
-		return ConstantTime.isZeroU8(acc) == 1;
+	@realtime bool isZero { get {
+		u64[FIELD25519_LIMBS] h = self.canonical().limbs;
+		return (h[0] | h[1] | h[2] | h[3] | h[4]) == 0;
 	} }
-}
 
-/// The two long powers that inverses and square roots need, with their working memory.
-class Field25519Powers {
-	private Field25519Memory memory;
-	private Field25519 z11;
-	private Field25519 e10;
-	private Field25519 e50;
-	private Field25519 t;
-	private Field25519 w;
-
-	Field25519Powers() {
-		Field25519Memory memory = Field25519Memory(5);
-		self.memory = memory;
-		self.z11 = memory.take();
-		self.e10 = memory.take();
-		self.e50 = memory.take();
-		self.t = memory.take();
-		self.w = memory.take();
+	/// `a^(2^250 - 1)` and `a^11`, from which both powers below come. An `eN` is `a^(2^N - 1)`.
+	@realtime private (Field25519, Field25519) longPowers() {
+		Field25519 z2 = self.squared();
+		Field25519 z9 = z2.squared(2) * self;
+		Field25519 z11 = z9 * z2;
+		Field25519 e5 = z11.squared() * z9;
+		Field25519 e10 = e5.squared(5) * e5;
+		Field25519 e20 = e10.squared(10) * e10;
+		Field25519 e40 = e20.squared(20) * e20;
+		Field25519 e50 = e40.squared(10) * e10;
+		Field25519 e100 = e50.squared(50) * e50;
+		Field25519 e200 = e100.squared(100) * e100;
+		return (e200.squared(50) * e50, z11);
 	}
 
-	/// `t = a^(2^250 - 1)` and `z11 = a^11`. An `eN` is `a^(2^N - 1)`.
-	private void raise(Field25519 a) {
-		Field25519 t = self.t;
-		Field25519 w = self.w;
-		t.setSquared(a);
-		w.setSquared(t, 2);
-		w.setProduct(w, a);
-		self.z11.setProduct(w, t);
-		t.setSquared(self.z11);
-		t.setProduct(t, w);
-		w.setSquared(t, 5);
-		self.e10.setProduct(w, t);
-		w.setSquared(self.e10, 10);
-		t.setProduct(w, self.e10);
-		w.setSquared(t, 20);
-		w.setProduct(w, t);
-		w.setSquared(w, 10);
-		self.e50.setProduct(w, self.e10);
-		w.setSquared(self.e50, 50);
-		t.setProduct(w, self.e50);
-		w.setSquared(t, 100);
-		w.setProduct(w, t);
-		w.setSquared(w, 50);
-		t.setProduct(w, self.e50);
+	/// `a^(2^255 - 21)`, the inverse of `a`; zero gives zero.
+	@realtime Field25519 inverse() {
+		var (e250, z11) = self.longPowers();
+		return e250.squared(5) * z11;
 	}
 
-	/// `out = a^(2^255 - 21)`, the inverse of `a`; zero gives zero.
-	void invertInto(Field25519 a, Field25519 out) {
-		self.raise(a);
-		self.t.setSquared(self.t, 5);
-		out.setProduct(self.t, self.z11);
-	}
-
-	/// `out = a^(2^252 - 3)`, for Ed25519 square roots.
-	void rootInto(Field25519 a, Field25519 out) {
-		self.raise(a);
-		self.t.setSquared(self.t, 2);
-		out.setProduct(self.t, a);
-	}
-
-	@realtime void wipe() {
-		self.memory.wipe();
+	/// `a^(2^252 - 3)`, for Ed25519 square roots.
+	@realtime Field25519 rootPower() {
+		var (e250, _) = self.longPowers();
+		return e250.squared(2) * self;
 	}
 }
+
+/// 1, as an element of the field.
+const Field25519 FIELD25519_ONE = Field25519([1, 0, 0, 0, 0]);

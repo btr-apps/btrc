@@ -227,7 +227,7 @@ public class ByteBuffer {
 			return;
 		}
 		self.reserve(len);
-		Memory.move(Memory.offset(self.storage.start, self.storage.count), data.rangeAddr, len);
+		Memory.move(Memory.offset(self.storage.start, self.storage.count), data.address, len);
 		self.storage.count += len;
 	}
 
@@ -271,17 +271,17 @@ public class ByteBuffer {
 			Memory.move(copy.start, self.storage.start, len);
 			copy.count = len;
 		}
-		return MemoryRange<u8>(copy, copy.start, len, 0);
+		return MemoryRange<u8>(copy, copy.start, len);
 	}
 
 	/// Gives the accumulated bytes away without a copy. The buffer is empty afterwards.
 	public MemoryRange<u8> take() {
 		Storage<u8> full = self.storage;
 		self.storage = Storage.withRoom<u8>(0);
-		return MemoryRange<u8>(full, full.start, full.count, 0);
+		return MemoryRange<u8>(full, full.start, full.count);
 	}
 
-	/// Copies the accumulated bytes into a UTF-8 `string`.
+	/// Copies the accumulated bytes into a `string`. Throws `EncodingError` if they are no UTF-8.
 	public string toString() {
 		return string.fromBytes(self.toMemoryRange());
 	}
@@ -289,8 +289,8 @@ public class ByteBuffer {
 
 /// Bounds-checked sequential binary reader over a `MemoryRange<u8>`.
 public class BinaryReader {
-	MemoryRange<u8> data;
-	string tooShort;
+	private MemoryRange<u8> data;
+	private string tooShort;
 	i64 pos = 0;
 
 	/// Creates a reader positioned at byte offset `0` of `data`. A read past the end throws `FormatError(tooShort)`.
@@ -457,7 +457,7 @@ public class BinaryReader {
 		return view;
 	}
 
-	/// Reads the next `count` bytes as a UTF-8 `string`.
+	/// Reads the next `count` bytes as a `string`. Throws `EncodingError` if they are no UTF-8.
 	public string readString(i64 count) {
 		MemoryRange<u8> slice = self.readBytes(count);
 		return string.fromBytes(slice, count);
@@ -481,7 +481,7 @@ public class Bytes {
 		return text.toBytes();
 	}
 
-	/// Copies `data` into a `string`.
+	/// Copies `data` into a `string`. Throws `EncodingError` if it is no UTF-8.
 	public static string toString(MemoryRange<u8> data) {
 		return string.fromBytes(data);
 	}

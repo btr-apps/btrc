@@ -1,0 +1,548 @@
+# The C and COM interfaces of WASAPI and of the scheduler for audio threads that `Library.Audio.Devices` plays and records
+# through on Windows.
+[package]
+name = "Library.Audio.Devices.Windows"
+stdlib = ["Library.Core"]
+
+# How the audio interfaces of Windows are bound, for Library.Audio.Devices.
+
+[[native.bindings]]
+module = "Library.Audio.Devices.Windows.RawWasapiAvrt"
+os = ["windows"]
+conventions = "wasapi_avrt"
+conventions-file = "wasapi_avrt.btrd"
+sdk-header = ["windows.h", "avrt.h"]
+symbols = ["AvSetMmThreadCharacteristicsW", "AvRevertMmThreadCharacteristics"]
+
+[native.bindings.overrides.AvSetMmThreadCharacteristicsW]
+status = "nullWin"
+parameters = { arg0 = "wide_text", arg1 = "raw_buffer" }
+
+[[native.bindings]]
+module = "Library.Audio.Devices.Windows.RawWasapi"
+os = ["windows"]
+conventions = "wasapi_audio"
+conventions-file = "wasapi_audio.btrd"
+sdk-header = ["windows.h", "wtypesbase.h", "wtypes.h", "objbase.h", "propidl.h", "mmreg.h", "mmdeviceapi.h", "audiosessiontypes.h", "audioclient.h", "audiopolicy.h", "combaseapi.h"]
+symbols = [
+	"CreateEventW", "SetEvent", "WaitForSingleObject", "WAIT_OBJECT_0", "INFINITE", "CoInitializeEx", "CoUninitialize", "CoCreateInstance", "CoGetMalloc", "PropVariantClear",
+	"COINIT_MULTITHREADED", "MEMCTX_TASK", "STGM_READ", "VT_LPWSTR",
+	"eRender", "eCapture", "eConsole", "DEVICE_STATE_ACTIVE", "WAVE_FORMAT_EXTENSIBLE", "SPEAKER_FRONT_CENTER",
+	"AUDCLNT_SHAREMODE_SHARED", "AUDCLNT_SHAREMODE_EXCLUSIVE", "AUDCLNT_STREAMFLAGS_EVENTCALLBACK", "AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM",
+	"AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY", "AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY",
+	"AUDCLNT_BUFFERFLAGS_SILENT", "AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR",
+	"CoIncrementMTAUsage", "CoDecrementMTAUsage", "AUDCLNT_STREAMOPTIONS_NONE", "AUDCLNT_STREAMOPTIONS_RAW",
+	"AudioCategory_Media", "AudioCategory_Movie", "AudioCategory_GameEffects", "AudioCategory_Communications", "AudioCategory_Alerts",
+]
+
+[native.bindings.overrides]
+CreateEventW = { status = "nullWin", parameters = { arg0 = "nullable", arg3 = "nullable_wide_text" } }
+SetEvent = { status = "none" }
+WaitForSingleObject = { status = "none" }
+CoInitializeEx = { status = "none", parameters = { arg0 = "nullable_raw_buffer" } }
+CoCreateInstance = { parameters = { arg1 = "nullable", arg4 = "out_handle:IMMDeviceEnumerator" } }
+CoGetMalloc = { parameters = { arg1 = "out" } }
+CoIncrementMTAUsage = { parameters = { arg0 = "out" } }
+
+[[native.bindings.records]]
+name = "SecurityAttributes"
+c-type = "SECURITY_ATTRIBUTES"
+alloc = false
+
+[[native.bindings.records]]
+name = "ComGuid"
+c-type = "GUID"
+handle-pattern = "^(?:const\\s+)?(?:GUID|IID|CLSID|REFCLSID|REFIID|LPGUID|LPCGUID)(?:\\s*\\*)?$"
+handle-c-type = "const GUID *"
+fields = [
+	{ name = "Data1", btrc = "data1", type = "u32", c-type = "uint32_t" },
+	{ name = "Data2", btrc = "data2", type = "u16", c-type = "uint16_t" },
+	{ name = "Data3", btrc = "data3", type = "u16", c-type = "uint16_t" },
+	{ name = "Data4", btrc = "data4", kind = "bytes", max-len = 8 },
+]
+
+[[native.bindings.records]]
+name = "PropertyKey"
+c-type = "PROPERTYKEY"
+fields = [
+	{ name = "fmtid.Data1", btrc = "data1", type = "u32", c-type = "uint32_t" },
+	{ name = "fmtid.Data2", btrc = "data2", type = "u16", c-type = "uint16_t" },
+	{ name = "fmtid.Data3", btrc = "data3", type = "u16", c-type = "uint16_t" },
+	{ name = "fmtid.Data4", btrc = "data4", kind = "bytes", max-len = 8 },
+	{ name = "pid", btrc = "pid", type = "u32", c-type = "DWORD" },
+]
+
+[[native.bindings.records]]
+name = "PropVariant"
+c-type = "PROPVARIANT"
+fields = [
+	{ name = "vt", btrc = "kind", type = "u16", read-only = true },
+	{ name = "pwszVal", btrc = "text", kind = "view", view = "ForeignWriteView", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "AudioClientProperties"
+c-type = "AudioClientProperties"
+fields = [
+	{ name = "cbSize", btrc = "size", type = "u32", c-type = "UINT32" },
+	{ name = "eCategory", btrc = "category", type = "u32", c-type = "AUDIO_STREAM_CATEGORY" },
+	{ name = "Options", btrc = "options", type = "u32", c-type = "AUDCLNT_STREAMOPTIONS" },
+]
+
+[[native.bindings.records]]
+name = "WaveFormatEx"
+c-type = "WAVEFORMATEX"
+
+[[native.bindings.records]]
+name = "WaveFormatExtensible"
+c-type = "WAVEFORMATEXTENSIBLE"
+view = true
+fields = [
+	{ name = "Format.wFormatTag", btrc = "tag", type = "u16", c-type = "WORD" },
+	{ name = "Format.nChannels", btrc = "channels", type = "u16", c-type = "WORD" },
+	{ name = "Format.nSamplesPerSec", btrc = "sampleRate", type = "u32", c-type = "DWORD" },
+	{ name = "Format.nAvgBytesPerSec", btrc = "bytesPerSecond", type = "u32", c-type = "DWORD" },
+	{ name = "Format.nBlockAlign", btrc = "frameBytes", type = "u16", c-type = "WORD" },
+	{ name = "Format.wBitsPerSample", btrc = "bitsPerSample", type = "u16", c-type = "WORD" },
+	{ name = "Format.cbSize", btrc = "extraBytes", type = "u16", c-type = "WORD" },
+	{ name = "Samples.wValidBitsPerSample", btrc = "validBits", type = "u16", c-type = "WORD" },
+	{ name = "dwChannelMask", btrc = "speakers", type = "u32", c-type = "DWORD" },
+	{ name = "SubFormat.Data1", btrc = "subFormat1", type = "u32", c-type = "uint32_t" },
+	{ name = "SubFormat.Data2", btrc = "subFormat2", type = "u16", c-type = "uint16_t" },
+	{ name = "SubFormat.Data3", btrc = "subFormat3", type = "u16", c-type = "uint16_t" },
+	{ name = "SubFormat.Data4", btrc = "subFormat4", kind = "bytes", max-len = 8 },
+]
+
+# Windows calls it on a thread that isn't one of the program's. Its documentation names none, only what holds on any: "The methods
+# of the interface must be nonblocking. The client should never wait on a synchronization object during an event callback."
+[[native.bindings.com-sinks]]
+name = "WasapiNotifySink"
+iids = ["7991EEC9-7E89-4D85-8390-6C703CEC60C0"]
+methods = [
+	{ name = "onDeviceStateChanged", c-result = "HRESULT", result = "i32", closed-value = "0", params = [{ name = "pwstrDeviceId", c-type = "uintptr_t", type = "u64" }, { name = "dwNewState", c-type = "DWORD", type = "u32" }] },
+	{ name = "onDeviceAdded", c-result = "HRESULT", result = "i32", closed-value = "0", params = [{ name = "pwstrDeviceId", c-type = "uintptr_t", type = "u64" }] },
+	{ name = "onDeviceRemoved", c-result = "HRESULT", result = "i32", closed-value = "0", params = [{ name = "pwstrDeviceId", c-type = "uintptr_t", type = "u64" }] },
+	{ name = "onDefaultDeviceChanged", c-result = "HRESULT", result = "i32", closed-value = "0", params = [{ name = "flow", c-type = "UINT32", type = "u32" }, { name = "role", c-type = "UINT32", type = "u32" }, { name = "pwstrDefaultDeviceId", c-type = "uintptr_t", type = "u64" }] },
+	{ name = "onPropertyValueChanged", c-result = "HRESULT", result = "i32", closed-value = "0", params = [{ name = "pwstrDeviceId", c-type = "uintptr_t", type = "u64" }, { name = "keyPtr", c-type = "uintptr_t", type = "u64" }] },
+]
+
+[[native.bindings.com-calls]]
+name = "comMallocFreeFormat"
+handle = "IMalloc"
+slot = 5
+result = "void"
+params = [{ name = "pv", role = "view", view = "WaveFormatExtensibleView", c-type = "void *" }]
+
+[[native.bindings.com-calls]]
+name = "comMallocFreeText"
+handle = "IMalloc"
+slot = 5
+result = "void"
+params = [{ name = "pv", role = "view", view = "ForeignWriteView", c-type = "void *" }]
+
+[[native.bindings.com-calls]]
+name = "deviceEnumAudioEndpoints"
+handle = "IMMDeviceEnumerator"
+slot = 3
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "dataFlow", c-type = "UINT32", type = "u32" },
+	{ name = "dwStateMask", c-type = "DWORD", type = "u32" },
+	{ name = "ppDevices", role = "out_handle", handle = "IMMDeviceCollection", c-type = "void **" },
+]
+
+[[native.bindings.com-calls]]
+name = "deviceEnumGetDefaultEndpoint"
+handle = "IMMDeviceEnumerator"
+slot = 4
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "dataFlow", c-type = "UINT32", type = "u32" },
+	{ name = "role", c-type = "UINT32", type = "u32" },
+	{ name = "ppEndpoint", role = "out_handle", handle = "IMMDevice", c-type = "void **" },
+]
+
+[[native.bindings.com-calls]]
+name = "deviceEnumGetDevice"
+handle = "IMMDeviceEnumerator"
+slot = 5
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "pwstrId", role = "wstr", c-type = "const WCHAR *" },
+	{ name = "ppDevice", role = "out_handle", handle = "IMMDevice", c-type = "void **" },
+]
+
+[[native.bindings.com-calls]]
+name = "deviceCollGetCount"
+handle = "IMMDeviceCollection"
+slot = 3
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [{ name = "pcDevices", role = "out_scalar", type = "u32", c-type = "UINT *" }]
+
+[[native.bindings.com-calls]]
+name = "deviceCollItem"
+handle = "IMMDeviceCollection"
+slot = 4
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "nDevice", c-type = "UINT", type = "u32" },
+	{ name = "ppDevice", role = "out_handle", handle = "IMMDevice", c-type = "void **" },
+]
+
+[[native.bindings.com-calls]]
+name = "deviceGetId"
+handle = "IMMDevice"
+slot = 5
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [{ name = "ppstrId", role = "out_view", view = "ForeignWriteView", c-type = "WCHAR **" }]
+
+[[native.bindings.com-calls]]
+name = "deviceOpenPropertyStore"
+handle = "IMMDevice"
+slot = 4
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "stgmAccess", c-type = "DWORD", type = "u32" },
+	{ name = "ppProperties", role = "out_handle", handle = "IPropertyStore", c-type = "void **" },
+]
+
+[[native.bindings.com-calls]]
+name = "propertyStoreGetValue"
+handle = "IPropertyStore"
+slot = 5
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "key", role = "handle", handle = "PropertyKey", c-type = "const PROPERTYKEY *" },
+	{ name = "pv", role = "handle", handle = "PropVariant", c-type = "PROPVARIANT *" },
+]
+
+[[native.bindings.com-calls]]
+name = "deviceEnumRegisterNotify"
+handle = "IMMDeviceEnumerator"
+slot = 6
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [{ name = "pClient", role = "handle", handle = "WasapiNotifySink", c-type = "void *" }]
+
+[[native.bindings.com-calls]]
+name = "deviceEnumUnregisterNotify"
+handle = "IMMDeviceEnumerator"
+slot = 7
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [{ name = "pClient", role = "handle", handle = "WasapiNotifySink", c-type = "void *" }]
+
+[[native.bindings.com-calls]]
+name = "deviceActivate"
+handle = "IMMDevice"
+slot = 3
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "iid", role = "handle", handle = "ComGuid", c-type = "const GUID *" },
+	{ name = "dwClsCtx", c-type = "DWORD", type = "u32" },
+	{ name = "pActivationParams", role = "buffer", elem = "u8", c-type = "void *", nullable = true },
+	{ name = "ppInterface", role = "out_handle", handle = "IAudioClient", c-type = "void **" },
+]
+
+[[native.bindings.com-calls]]
+name = "audioClientInitialize"
+handle = "IAudioClient"
+slot = 3
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "shareMode", c-type = "UINT32", type = "u32" },
+	{ name = "streamFlags", c-type = "DWORD", type = "u32" },
+	{ name = "hnsBufferDuration", c-type = "REFERENCE_TIME", type = "i64" },
+	{ name = "hnsPeriodicity", c-type = "REFERENCE_TIME", type = "i64" },
+	{ name = "pFormat", role = "handle", handle = "WaveFormatExtensible", c-type = "const WAVEFORMATEXTENSIBLE *" },
+	{ name = "audioSessionGuid", role = "handle", handle = "ComGuid", c-type = "const GUID *", nullable = true },
+]
+
+[[native.bindings.com-calls]]
+name = "audioClientTryInitialize"
+handle = "IAudioClient"
+slot = 3
+c-result = "HRESULT"
+result = "i32"
+params = [
+	{ name = "shareMode", c-type = "UINT32", type = "u32" },
+	{ name = "streamFlags", c-type = "DWORD", type = "u32" },
+	{ name = "hnsBufferDuration", c-type = "REFERENCE_TIME", type = "i64" },
+	{ name = "hnsPeriodicity", c-type = "REFERENCE_TIME", type = "i64" },
+	{ name = "pFormat", role = "handle", handle = "WaveFormatExtensible", c-type = "const WAVEFORMATEXTENSIBLE *" },
+	{ name = "audioSessionGuid", role = "handle", handle = "ComGuid", c-type = "const GUID *", nullable = true },
+]
+
+# This one is `IAudioClient2`'s, and the next two are `IAudioClient3`'s: only for a client that was activated as one.
+[[native.bindings.com-calls]]
+name = "audioClientSetProperties"
+handle = "IAudioClient"
+slot = 16
+c-result = "HRESULT"
+result = "i32"
+params = [{ name = "pProperties", role = "handle", handle = "AudioClientProperties", c-type = "const AudioClientProperties *" }]
+
+[[native.bindings.com-calls]]
+name = "audioClientGetSharedModeEnginePeriod"
+handle = "IAudioClient"
+slot = 18
+c-result = "HRESULT"
+result = "i32"
+params = [
+	{ name = "pFormat", role = "handle", handle = "WaveFormatExtensible", c-type = "const WAVEFORMATEXTENSIBLE *" },
+	{ name = "pDefaultPeriodInFrames", role = "out_scalar", type = "u32", c-type = "UINT32 *" },
+	{ name = "pFundamentalPeriodInFrames", role = "out_scalar", type = "u32", c-type = "UINT32 *" },
+	{ name = "pMinPeriodInFrames", role = "out_scalar", type = "u32", c-type = "UINT32 *" },
+	{ name = "pMaxPeriodInFrames", role = "out_scalar", type = "u32", c-type = "UINT32 *" },
+]
+
+[[native.bindings.com-calls]]
+name = "audioClientInitializeShared"
+handle = "IAudioClient"
+slot = 20
+c-result = "HRESULT"
+result = "i32"
+params = [
+	{ name = "streamFlags", c-type = "DWORD", type = "u32" },
+	{ name = "periodInFrames", c-type = "UINT32", type = "u32" },
+	{ name = "pFormat", role = "handle", handle = "WaveFormatExtensible", c-type = "const WAVEFORMATEXTENSIBLE *" },
+	{ name = "audioSessionGuid", role = "handle", handle = "ComGuid", c-type = "const GUID *", nullable = true },
+]
+
+[[native.bindings.com-calls]]
+name = "audioClientIsFormatSupported"
+handle = "IAudioClient"
+slot = 7
+c-result = "HRESULT"
+result = "i32"
+params = [
+	{ name = "shareMode", c-type = "UINT32", type = "u32" },
+	{ name = "pFormat", role = "handle", handle = "WaveFormatExtensible", c-type = "const WAVEFORMATEXTENSIBLE *" },
+	{ name = "ppClosestMatch", role = "buffer", elem = "u8", c-type = "void *", nullable = true },
+]
+
+[[native.bindings.com-calls]]
+name = "audioClientGetStreamLatency"
+handle = "IAudioClient"
+slot = 5
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [{ name = "phnsLatency", role = "out_scalar", type = "i64", c-type = "REFERENCE_TIME *" }]
+
+[[native.bindings.com-calls]]
+name = "audioClientReset"
+handle = "IAudioClient"
+slot = 12
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+
+[[native.bindings.com-calls]]
+name = "audioClientGetBufferSize"
+handle = "IAudioClient"
+slot = 4
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [{ name = "pNumBufferFrames", role = "out_scalar", type = "u32", c-type = "UINT32 *" }]
+
+[[native.bindings.com-calls]]
+name = "audioClientGetCurrentPadding"
+handle = "IAudioClient"
+slot = 6
+c-result = "HRESULT"
+result = "i32"
+params = [{ name = "pNumPaddingFrames", role = "out_scalar", type = "u32", c-type = "UINT32 *" }]
+
+[[native.bindings.com-calls]]
+name = "audioClientGetMixFormat"
+handle = "IAudioClient"
+slot = 8
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [{ name = "ppDeviceFormat", role = "out_view", view = "WaveFormatExtensibleView", c-type = "WAVEFORMATEXTENSIBLE **" }]
+
+[[native.bindings.com-calls]]
+name = "audioClientGetDevicePeriod"
+handle = "IAudioClient"
+slot = 9
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "phnsDefaultDevicePeriod", role = "out_scalar", type = "i64", c-type = "REFERENCE_TIME *" },
+	{ name = "phnsMinimumDevicePeriod", role = "out_scalar", type = "i64", c-type = "REFERENCE_TIME *" },
+]
+
+[[native.bindings.com-calls]]
+name = "audioClientStart"
+handle = "IAudioClient"
+slot = 10
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+
+[[native.bindings.com-calls]]
+name = "audioClientStop"
+handle = "IAudioClient"
+slot = 11
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+
+[[native.bindings.com-calls]]
+name = "audioClientSetEventHandle"
+handle = "IAudioClient"
+slot = 13
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [{ name = "eventHandle", role = "handle", handle = "WinHandle", c-type = "HANDLE" }]
+
+[[native.bindings.com-calls]]
+name = "audioClientGetRenderService"
+handle = "IAudioClient"
+slot = 14
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "riid", role = "handle", handle = "ComGuid", c-type = "const GUID *" },
+	{ name = "ppv", role = "out_handle", handle = "IAudioRenderClient", c-type = "void **" },
+]
+
+[[native.bindings.com-calls]]
+name = "audioClientGetCaptureService"
+handle = "IAudioClient"
+slot = 14
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "riid", role = "handle", handle = "ComGuid", c-type = "const GUID *" },
+	{ name = "ppv", role = "out_handle", handle = "IAudioCaptureClient", c-type = "void **" },
+]
+
+[[native.bindings.com-calls]]
+name = "audioClientGetClockService"
+handle = "IAudioClient"
+slot = 14
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "riid", role = "handle", handle = "ComGuid", c-type = "const GUID *" },
+	{ name = "ppv", role = "out_handle", handle = "IAudioClock", c-type = "void **" },
+]
+
+[[native.bindings.com-calls]]
+name = "audioClientGetSession"
+handle = "IAudioClient"
+slot = 14
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "riid", role = "handle", handle = "ComGuid", c-type = "const GUID *" },
+	{ name = "ppv", role = "out_handle", handle = "IAudioSessionControl", c-type = "void **" },
+]
+
+[[native.bindings.com-calls]]
+name = "audioSessionSetName"
+handle = "IAudioSessionControl"
+slot = 5
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "value", role = "wstr", c-type = "const WCHAR *" },
+	{ name = "eventContext", role = "handle", handle = "ComGuid", c-type = "const GUID *", nullable = true },
+]
+
+[[native.bindings.com-calls]]
+name = "audioClockGetFrequency"
+handle = "IAudioClock"
+slot = 3
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [{ name = "pu64Frequency", role = "out_scalar", type = "u64", c-type = "UINT64 *" }]
+
+[[native.bindings.com-calls]]
+name = "audioClockGetPosition"
+handle = "IAudioClock"
+slot = 4
+c-result = "HRESULT"
+result = "i32"
+params = [
+	{ name = "pu64Position", role = "out_scalar", type = "u64", c-type = "UINT64 *" },
+	{ name = "pu64QPCPosition", role = "out_scalar", type = "u64", c-type = "UINT64 *" },
+]
+
+[[native.bindings.com-calls]]
+name = "renderClientGetBuffer"
+handle = "IAudioRenderClient"
+slot = 3
+c-result = "HRESULT"
+result = "i32"
+params = [
+	{ name = "numFramesRequested", c-type = "UINT32", type = "u32" },
+	{ name = "ppData", role = "out_view", view = "ForeignWriteView", c-type = "BYTE **" },
+]
+
+[[native.bindings.com-calls]]
+name = "renderClientReleaseBuffer"
+handle = "IAudioRenderClient"
+slot = 4
+c-result = "HRESULT"
+result = "i32"
+params = [
+	{ name = "numFramesWritten", c-type = "UINT32", type = "u32" },
+	{ name = "dwFlags", c-type = "DWORD", type = "u32" },
+]
+
+[[native.bindings.com-calls]]
+name = "captureClientGetBuffer"
+handle = "IAudioCaptureClient"
+slot = 3
+c-result = "HRESULT"
+result = "i32"
+params = [
+	{ name = "ppData", role = "out_view", view = "ForeignReadView", c-type = "BYTE **" },
+	{ name = "pNumFramesToRead", role = "out_scalar", type = "u32", c-type = "UINT32 *" },
+	{ name = "pdwFlags", role = "out_scalar", type = "u32", c-type = "DWORD *" },
+	{ name = "pu64DevicePos", role = "out_scalar", type = "u64", c-type = "UINT64 *" },
+	{ name = "pu64QpcPos", role = "out_scalar", type = "u64", c-type = "UINT64 *" },
+]
+
+[[native.bindings.com-calls]]
+name = "captureClientReleaseBuffer"
+handle = "IAudioCaptureClient"
+slot = 4
+c-result = "HRESULT"
+result = "i32"
+params = [{ name = "numFramesRead", c-type = "UINT32", type = "u32" }]

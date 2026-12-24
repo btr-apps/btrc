@@ -7,6 +7,14 @@ import Library.Scripting.VM;
 import Library.Scripting.Value;
 
 /// High-level sandboxed scripting engine combining compilation, VM execution, globals, and host callbacks.
+///
+/// Functions of a script share the variables around them. Each iteration of a loop has variables of its own, also the one
+/// that a `for` declares, so a function that is made in a loop keeps those of its iteration.
+///
+/// The host may give values of one engine to another one. A function keeps to the global variables of the engine that made it,
+/// whichever one calls it. All else is that of the engine that runs it: the host functions, the permissions and the limits.
+/// Lists, maps and functions of two engines that refer to each other are not freed, not even by `close`, while the program has
+/// another thread.
 public class ScriptEngine {
 	private ScriptVM vm;
 
@@ -58,6 +66,18 @@ public class ScriptEngine {
 		return self.vm.callFunction(fnName, args);
 	}
 
+	/// Ends the use of this engine and frees all values of its scripts but those that the host still has, which stay as they
+	/// are. After that there are no globals and no output: `getGlobal` returns `null`, and `output` an empty list. Running,
+	/// calling or compiling a script, setting a global and registering a function are a `StateError`, and so is closing an
+	/// engine whose script is running. When the host has let go of its values, another `close` frees those that refer to each
+	/// other.
+	///
+	/// An engine that nothing refers to closes itself. A host function that refers to its engine keeps it, and only `close`
+	/// ends that.
+	public void close() {
+		self.vm.close();
+	}
+
 	/// Returns all lines captured from script `print(...)` calls.
 	public Vector<string> output() {
 		return self.vm.output();
@@ -68,7 +88,8 @@ public class ScriptEngine {
 		self.vm.clearOutput();
 	}
 
-	/// How many memory items the scripts have in use now, of the policy's `maxMemoryItems`.
+	/// How many memory items the scripts have in use now, of the policy's `maxMemoryItems`. It includes values that the search
+	/// for ones that only refer to each other will free.
 	@inline @realtime @range(min = 0) public i64 memoryItemsUsed { get => self.vm.allocatedItems; }
 
 	/// Number of bytecode instructions executed during the most recent `run`/`eval`/`call`, and as much work of builtins.

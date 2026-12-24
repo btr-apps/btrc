@@ -1,26 +1,531 @@
-# Declarative hardware mapping tables and binary packet codecs for Library.Hardware.
+# Declarative cross-platform hardware I/O: HID, Gamepads, USB, and Bluetooth LE.
+[package]
+name = "Library.Hardware"
+stdlib = ["Library.Core"]
 
-[[generate]]
-module = "Library.Hardware.GamepadTables"
-schema = ["tables/gamepad_layouts.btrd"]
-template = "tables/gamepad_layouts_emit.btrd"
+# How each system's hardware libraries are bound, for Library.Hardware.
 
-[[generate]]
-module = "Library.Hardware.HidTables"
-schema = ["tables/hid_tables.btrd"]
-template = "tables/hid_tables_emit.btrd"
+[[platform.modules]]
+module = "Library.Hardware.Backends.PlatformHardware"
+os = ["macos"]
+file = "Backends/PlatformMac.btrc"
 
-[[generate]]
-module = "Library.Hardware.UsbTables"
-schema = ["tables/usb_tables.btrd"]
-template = "tables/usb_tables_emit.btrd"
+[[platform.modules]]
+module = "Library.Hardware.Backends.PlatformHardware"
+os = ["ios", "ipados"]
+file = "Backends/PlatformAppleMobile.btrc"
 
-[[generate]]
-module = "Library.Hardware.BluetoothTables"
-schema = ["tables/bluetooth_tables.btrd"]
-template = "tables/bluetooth_tables_emit.btrd"
+[[platform.modules]]
+module = "Library.Hardware.Backends.PlatformHardware"
+os = ["linux"]
+file = "Backends/PlatformLinux.btrc"
 
-[[generate]]
-module = "Library.Hardware.PacketHeaders"
-schema = ["@Library.Core:tables/binary_codec.btrd", "tables/hw_packets.btrd"]
-template = "@Library.Core:tables/binary_codec_emit.btrd"
+[[platform.modules]]
+module = "Library.Hardware.Backends.PlatformHardware"
+os = ["windows"]
+file = "Backends/PlatformWindows.btrc"
+
+[[platform.modules]]
+module = "Library.Hardware.Backends.PlatformHardware"
+os = ["android"]
+file = "Backends/PlatformAndroid.btrc"
+
+[[platform.modules]]
+module = "Library.Hardware.Backends.PlatformHardware"
+os = ["web"]
+file = "Backends/PlatformWeb.btrc"
+
+[[platform.modules]]
+os = ["macos"]
+modules = ["Backends/IoKitHidTransport.btrc", "Backends/IoKitUsbTransport.btrc"]
+
+[[platform.modules]]
+os = ["linux", "android"]
+modules = ["Backends/KernelDevices.btrc", "Backends/UsbfsTransport.btrc"]
+
+[[platform.modules]]
+os = ["linux"]
+modules = ["Backends/HidrawTransport.btrc", "Backends/LinuxUsbProvider.btrc"]
+
+[[platform.modules]]
+os = ["android"]
+modules = ["Backends/AndroidUsbProvider.btrc"]
+
+[[platform.modules]]
+os = ["windows"]
+modules = ["Backends/WinDevicePaths.btrc", "Backends/WinHidTransport.btrc", "Backends/WinUsbTransport.btrc"]
+
+# --- macOS IOKit HID & USB (`macos`) ---
+
+[[native.bindings]]
+module = "Library.Hardware.Backends.RawIoKitHid"
+os = ["macos"]
+conventions = "iokit_hw"
+conventions-file = "Backends/iokit_hw.btrd"
+sdk-header = [
+	"CoreFoundation/CFBase.h",
+	"CoreFoundation/CFString.h",
+	"CoreFoundation/CFNumber.h",
+	"CoreFoundation/CFData.h",
+	"CoreFoundation/CFRunLoop.h",
+	"Foundation/NSSet.h",
+	"Foundation/NSArray.h",
+	"Foundation/NSString.h",
+	"Foundation/NSValue.h",
+	"IOKit/IOKitLib.h",
+	"IOKit/hid/IOHIDDeviceTypes.h",
+	"IOKit/hid/IOHIDKeys.h",
+	"IOKit/hid/IOHIDManager.h",
+	"IOKit/hid/IOHIDDevice.h",
+]
+symbols = [
+	"IOHIDManagerCreate", "IOHIDManagerSetDeviceMatching", "IOHIDManagerOpen", "IOHIDManagerClose",
+	"IOHIDManagerCopyDevices", "IOHIDManagerScheduleWithRunLoop", "IOHIDManagerUnscheduleFromRunLoop",
+	"IORegistryEntryIDMatching", "IOHIDDeviceGetProperty", "IOHIDDeviceSetReport", "IOHIDDeviceGetReport",
+	"NSSet.allObjects", "NSArray.count", "NSArray.objectAtIndex:", "NSString.UTF8String",
+	"NSNumber.integerValue", "CFGetTypeID", "CFStringGetTypeID", "CFNumberGetTypeID", "CFDataGetTypeID",
+	"CFDataGetLength", "CFDataGetBytePtr", "CFRunLoopGetCurrent", "CFRunLoopRunInMode",
+	"CFStringCreateWithCString", "kCFStringEncodingUTF8",
+]
+
+[native.bindings.overrides.IOHIDManagerCreate]
+parameters = { arg0 = "nullable" }
+
+[native.bindings.overrides.IOHIDManagerSetDeviceMatching]
+parameters = { arg1 = "nullable" }
+
+[native.bindings.overrides.CFStringCreateWithCString]
+parameters = { arg0 = "nullable" }
+
+[native.bindings.overrides.CFDataGetBytePtr]
+result = "view:ForeignReadView"
+length = "CFDataGetLength"
+
+[native.bindings.overrides.IOHIDDeviceGetReport]
+parameters = { arg3 = "inout_buffer:arg4" }
+
+[[native.bindings.callbacks]]
+name = "IoHidInputCallback"
+c-result = "void"
+result = "void"
+params = [
+	{ name = "context", c-type = "void *", role = "context" },
+	{ name = "result", c-type = "IOReturn", type = "i32" },
+	{ name = "sender", c-type = "void *", role = "view", view = "ForeignReadView" },
+	{ name = "type", c-type = "IOHIDReportType", type = "u32" },
+	{ name = "reportID", c-type = "uint32_t", type = "u32" },
+	{ name = "report", c-type = "uint8_t *", role = "view", view = "ForeignReadView", length = "reportLength" },
+	{ name = "reportLength", c-type = "CFIndex", type = "i64" },
+]
+calls = [{ name = "registerHidInputCallback", symbol = "IOHIDManagerRegisterInputReportCallback", fn = "callback", ctx = "context", fn-c-type = "IOHIDReportCallback" }]
+
+[[native.bindings]]
+module = "Library.Hardware.Backends.RawIoKitUsb"
+os = ["macos"]
+conventions = "iokit_hw"
+conventions-file = "Backends/iokit_hw.btrd"
+sdk-header = [
+	"CoreFoundation/CFBase.h",
+	"CoreFoundation/CFString.h",
+	"CoreFoundation/CFNumber.h",
+	"CoreFoundation/CFUUID.h",
+	"Foundation/NSString.h",
+	"Foundation/NSValue.h",
+	"IOKit/IOKitLib.h",
+	"IOKit/IOCFPlugIn.h",
+	"IOKit/usb/IOUSBLib.h",
+]
+symbols = [
+	"IOServiceMatching",
+	"IOServiceGetMatchingServices",
+	"IOIteratorNext",
+	"IOObjectGetRetainCount",
+	"IORegistryEntryCreateCFProperty",
+	"IORegistryEntryGetRegistryEntryID",
+	"IOObjectRelease",
+	"IOCreatePlugInInterfaceForService",
+	"IODestroyPlugInInterface",
+	"kIOMainPortDefault",
+	"NSString.UTF8String",
+	"NSNumber.integerValue",
+	"CFGetTypeID",
+	"CFStringGetTypeID",
+	"CFNumberGetTypeID",
+	"CFStringCreateWithCString",
+	"CFUUIDGetConstantUUIDWithBytes",
+	"CFUUIDGetUUIDBytes",
+	"kCFStringEncodingUTF8",
+]
+
+[native.bindings.overrides.IOServiceGetMatchingServices]
+parameters = { arg1 = "consumed", arg2 = "out" }
+
+[native.bindings.overrides.IORegistryEntryCreateCFProperty]
+parameters = { arg2 = "nullable" }
+
+[native.bindings.overrides.IORegistryEntryGetRegistryEntryID]
+parameters = { arg1 = "out" }
+
+[native.bindings.overrides.CFStringCreateWithCString]
+parameters = { arg0 = "nullable" }
+
+[native.bindings.overrides.CFUUIDGetConstantUUIDWithBytes]
+parameters = { arg0 = "nullable" }
+
+[native.bindings.overrides.IOCreatePlugInInterfaceForService]
+parameters = { arg3 = "out", arg4 = "raw_buffer" }
+
+[[native.bindings.records]]
+name = "CfUuidBytes"
+c-type = "CFUUIDBytes"
+by-value = true
+fields = [
+	{ name = "byte0", type = "u8", c-type = "UInt8" },
+	{ name = "byte1", type = "u8", c-type = "UInt8" },
+	{ name = "byte2", type = "u8", c-type = "UInt8" },
+	{ name = "byte3", type = "u8", c-type = "UInt8" },
+	{ name = "byte4", type = "u8", c-type = "UInt8" },
+	{ name = "byte5", type = "u8", c-type = "UInt8" },
+	{ name = "byte6", type = "u8", c-type = "UInt8" },
+	{ name = "byte7", type = "u8", c-type = "UInt8" },
+	{ name = "byte8", type = "u8", c-type = "UInt8" },
+	{ name = "byte9", type = "u8", c-type = "UInt8" },
+	{ name = "byte10", type = "u8", c-type = "UInt8" },
+	{ name = "byte11", type = "u8", c-type = "UInt8" },
+	{ name = "byte12", type = "u8", c-type = "UInt8" },
+	{ name = "byte13", type = "u8", c-type = "UInt8" },
+	{ name = "byte14", type = "u8", c-type = "UInt8" },
+	{ name = "byte15", type = "u8", c-type = "UInt8" },
+]
+
+[[native.bindings.com-calls]]
+name = "ioPlugInQueryUsbDevice"
+handle = "IoPlugInHandle"
+slot = 1
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "iid", role = "value", type = "CfUuidBytes" },
+	{ name = "ppv", role = "out_handle", handle = "IoUsbDevice", c-type = "void **" },
+]
+
+[[native.bindings.com-calls]]
+name = "usbDevRelease"
+handle = "IoUsbDevice"
+slot = 3
+c-result = "ULONG"
+result = "u32"
+
+[[native.bindings.com-calls]]
+name = "usbDevOpen"
+handle = "IoUsbDevice"
+slot = 8
+c-result = "IOReturn"
+result = "i32"
+status = "nonZero"
+
+[[native.bindings.com-calls]]
+name = "usbDevClose"
+handle = "IoUsbDevice"
+slot = 9
+c-result = "IOReturn"
+result = "i32"
+status = "nonZero"
+
+[[native.bindings.com-calls]]
+name = "usbDevGetConfigDescPtr"
+handle = "IoUsbDevice"
+slot = 21
+c-result = "IOReturn"
+result = "i32"
+status = "nonZero"
+params = [
+	{ name = "configIndex", c-type = "UInt8", type = "u8" },
+	{ name = "desc", role = "out_view", view = "ForeignReadView", c-type = "const void **" },
+]
+
+[[native.bindings.com-calls]]
+name = "usbDevSetConfiguration"
+handle = "IoUsbDevice"
+slot = 23
+c-result = "IOReturn"
+result = "i32"
+status = "nonZero"
+params = [{ name = "configNum", c-type = "UInt8", type = "u8" }]
+
+[[native.bindings.com-calls]]
+name = "ioPlugInQueryUsbInterface"
+handle = "IoPlugInHandle"
+slot = 1
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "iid", role = "value", type = "CfUuidBytes" },
+	{ name = "ppv", role = "out_handle", handle = "IoUsbInterface", c-type = "void **" },
+]
+
+[[native.bindings.com-calls]]
+name = "usbIntfRelease"
+handle = "IoUsbInterface"
+slot = 3
+c-result = "ULONG"
+result = "u32"
+
+[[native.bindings.com-calls]]
+name = "usbIntfOpen"
+handle = "IoUsbInterface"
+slot = 8
+c-result = "IOReturn"
+result = "i32"
+status = "nonZero"
+
+[[native.bindings.com-calls]]
+name = "usbIntfClose"
+handle = "IoUsbInterface"
+slot = 9
+c-result = "IOReturn"
+result = "i32"
+status = "nonZero"
+
+[[native.bindings.com-calls]]
+name = "usbIntfGetNumEndpoints"
+handle = "IoUsbInterface"
+slot = 19
+c-result = "IOReturn"
+result = "i32"
+status = "nonZero"
+params = [{ name = "numEndpoints", role = "out_scalar", type = "u8", c-type = "UInt8 *" }]
+
+[[native.bindings.com-calls]]
+name = "usbIntfGetPipeProps"
+handle = "IoUsbInterface"
+slot = 26
+c-result = "IOReturn"
+result = "i32"
+status = "nonZero"
+params = [
+	{ name = "pipeRef", c-type = "UInt8", type = "u8" },
+	{ name = "direction", role = "out_scalar", type = "u8", c-type = "UInt8 *" },
+	{ name = "number", role = "out_scalar", type = "u8", c-type = "UInt8 *" },
+	{ name = "transferType", role = "out_scalar", type = "u8", c-type = "UInt8 *" },
+	{ name = "maxPacketSize", role = "out_scalar", type = "u16", c-type = "UInt16 *" },
+	{ name = "interval", role = "out_scalar", type = "u8", c-type = "UInt8 *" },
+]
+
+[[native.bindings.com-calls]]
+name = "usbIntfClearPipeStallBothEnds"
+handle = "IoUsbInterface"
+slot = 45
+c-result = "IOReturn"
+result = "i32"
+status = "nonZero"
+params = [{ name = "pipeRef", c-type = "UInt8", type = "u8" }]
+
+[[native.bindings.com-calls]]
+name = "usbIntfReadPipeTimeout"
+handle = "IoUsbInterface"
+slot = 39
+c-result = "IOReturn"
+result = "i32"
+status = "nonZero"
+params = [
+	{ name = "pipeRef", c-type = "UInt8", type = "u8" },
+	{ name = "buf", role = "buffer", elem = "u8", c-type = "void *" },
+	{ name = "size", role = "buffer", elem = "u32", c-type = "UInt32 *" },
+	{ name = "noDataTimeout", c-type = "UInt32", type = "u32" },
+	{ name = "completionTimeout", c-type = "UInt32", type = "u32" },
+]
+
+[[native.bindings.com-calls]]
+name = "usbIntfWritePipeTimeout"
+handle = "IoUsbInterface"
+slot = 40
+c-result = "IOReturn"
+result = "i32"
+status = "nonZero"
+params = [
+	{ name = "pipeRef", c-type = "UInt8", type = "u8" },
+	{ name = "buf", role = "buffer", elem = "u8", c-type = "void *" },
+	{ name = "size", c-type = "UInt32", type = "u32" },
+	{ name = "noDataTimeout", c-type = "UInt32", type = "u32" },
+	{ name = "completionTimeout", c-type = "UInt32", type = "u32" },
+]
+
+# --- Linux hidraw & usbfs (`linux`, `android`) ---
+
+[[native.bindings]]
+module = "Library.Hardware.Backends.RawKernelHw"
+os = ["linux", "android"]
+conventions = "kernel_hw"
+conventions-file = "Backends/kernel_hw.btrd"
+sdk-header = [
+	"errno.h",
+	"fcntl.h",
+	"unistd.h",
+	"dirent.h",
+	"sys/ioctl.h",
+	"linux/hidraw.h",
+	"linux/usbdevice_fs.h",
+]
+symbols = [
+	"open", "close", "read", "write", "lseek", "ioctl", "opendir", "readdir", "closedir",
+	"O_RDONLY", "O_RDWR", "O_NONBLOCK", "O_CLOEXEC", "SEEK_SET", "EAGAIN",
+	"USBDEVFS_SETCONFIGURATION", "USBDEVFS_CLAIMINTERFACE", "USBDEVFS_RELEASEINTERFACE", "USBDEVFS_GET_SPEED",
+]
+
+[native.bindings.overrides.open]
+variadic = ["int"]
+status = "errno"
+
+[native.bindings.overrides.ioctl]
+variadic = ["void *"]
+status = "errno"
+parameters = { arg1 = "as:u32", arg2 = "raw_buffer" }
+
+[[native.bindings.records]]
+name = "KernelDirent"
+c-type = "struct dirent"
+alloc = false
+fields = [{ name = "d_name", btrc = "name", kind = "cstr", read-only = true }]
+
+# `ioctl` once more, with the record that usbfs transfers take in place of plain bytes.
+[[native.bindings]]
+module = "Library.Hardware.Backends.RawUsbfsBulk"
+os = ["linux", "android"]
+conventions = "kernel_hw"
+conventions-file = "Backends/kernel_hw.btrd"
+sdk-header = ["errno.h", "sys/ioctl.h", "linux/ioctl.h", "linux/usbdevice_fs.h"]
+symbols = ["ioctl", "USBDEVFS_BULK", "ETIMEDOUT"]
+
+[native.bindings.overrides.ioctl]
+variadic = ["struct usbdevfs_bulktransfer *"]
+status = "errno"
+parameters = { arg1 = "as:u32" }
+
+[[native.bindings.records]]
+name = "UsbfsBulkTransfer"
+c-type = "struct usbdevfs_bulktransfer"
+fields = [
+	{ name = "ep", btrc = "endpoint", type = "u32", c-type = "unsigned int", write-only = true },
+	{ name = "len", btrc = "length", type = "u32", c-type = "unsigned int", write-only = true },
+	{ name = "timeout", btrc = "timeoutMillis", type = "u32", c-type = "unsigned int", write-only = true },
+	{ name = "data", kind = "bytes_ptr", c-type = "void *", write-only = true },
+]
+
+# --- Windows HID & WinUSB (`windows`) ---
+
+[[native.bindings]]
+module = "Library.Hardware.Backends.RawWinHw"
+os = ["windows"]
+conventions = "win_hw"
+conventions-file = "Backends/win_hw.btrd"
+sdk-header = ["windows.h", "setupapi.h", "hidsdi.h", "winusb.h"]
+symbols = [
+	"LocalAlloc", "LocalFree", "CreateFileW", "CreateEventW", "ResetEvent", "WaitForSingleObject",
+	"GetOverlappedResult", "CancelIoEx", "GetLastError", "ReadFile", "WriteFile",
+	"SetupDiGetClassDevsW", "SetupDiEnumDeviceInterfaces", "SetupDiGetDeviceInterfaceDetailW",
+	"SetupDiDestroyDeviceInfoList", "HidD_GetHidGuid", "HidD_GetAttributes",
+	"HidD_GetManufacturerString", "HidD_GetProductString", "HidD_GetSerialNumberString",
+	"HidD_SetFeature", "HidD_GetFeature", "HidD_GetPreparsedData", "HidD_FreePreparsedData", "HidP_GetCaps",
+	"WinUsb_Initialize", "WinUsb_Free", "WinUsb_GetDescriptor", "WinUsb_GetAssociatedInterface",
+	"WinUsb_QueryInterfaceSettings", "WinUsb_QueryPipe", "WinUsb_QueryDeviceInformation", "WinUsb_SetPipePolicy",
+	"WinUsb_ReadPipe", "WinUsb_WritePipe",
+	"GENERIC_READ", "GENERIC_WRITE", "FILE_SHARE_READ", "FILE_SHARE_WRITE", "OPEN_EXISTING", "FILE_ATTRIBUTE_NORMAL",
+	"FILE_FLAG_OVERLAPPED", "DIGCF_PRESENT", "DIGCF_DEVICEINTERFACE", "LPTR", "WAIT_OBJECT_0", "WAIT_TIMEOUT",
+	"ERROR_IO_PENDING", "ERROR_NO_MORE_ITEMS", "ERROR_SEM_TIMEOUT", "PIPE_TRANSFER_TIMEOUT", "DEVICE_SPEED",
+]
+
+[native.bindings.overrides]
+LocalAlloc = { status = "nullWin" }
+CreateFileW = { status = "invalidWin", parameters = { arg0 = "wide_text", arg3 = "nullable", arg6 = "nullable" } }
+CreateEventW = { status = "nullWin", parameters = { arg0 = "nullable", arg3 = "nullable_wide_text" } }
+ResetEvent = { status = "none" }
+WaitForSingleObject = { status = "none" }
+GetOverlappedResult = { status = "none", parameters = { arg2 = "out" } }
+CancelIoEx = { status = "none", parameters = { arg1 = "nullable" } }
+ReadFile = { status = "none", parameters = { arg3 = "out", arg4 = "nullable" } }
+WriteFile = { status = "none", parameters = { arg3 = "out", arg4 = "nullable" } }
+SetupDiGetClassDevsW = { status = "invalidWin", parameters = { arg1 = "nullable_wide_text", arg2 = "nullable" } }
+SetupDiEnumDeviceInterfaces = { parameters = { arg1 = "nullable" } }
+SetupDiGetDeviceInterfaceDetailW = { status = "none", parameters = { arg2 = "nullable", arg4 = "out", arg5 = "nullable" } }
+HidD_GetPreparsedData = { parameters = { arg1 = "out" } }
+WinUsb_Initialize = { parameters = { arg1 = "out_handle:WinUsbHandle" } }
+WinUsb_GetAssociatedInterface = { parameters = { arg2 = "out_handle:WinUsbHandle" } }
+WinUsb_GetDescriptor = { parameters = { arg6 = "out" } }
+WinUsb_QueryDeviceInformation = { parameters = { arg3 = "inout_buffer:arg2" } }
+WinUsb_SetPipePolicy = { parameters = { arg4 = "buffer:arg3" } }
+WinUsb_ReadPipe = { parameters = { arg4 = "out", arg5 = "nullable" } }
+WinUsb_WritePipe = { parameters = { arg4 = "out", arg5 = "nullable" } }
+
+[[native.bindings.records]]
+name = "SecurityAttributes"
+c-type = "SECURITY_ATTRIBUTES"
+alloc = false
+
+[[native.bindings.records]]
+name = "Overlapped"
+c-type = "OVERLAPPED"
+fields = [{ name = "hEvent", btrc = "event", kind = "handle", handle = "WinHandle", c-type = "HANDLE", write-only = true }]
+
+[[native.bindings.records]]
+name = "SpDevInfoData"
+c-type = "SP_DEVINFO_DATA"
+alloc = false
+
+[[native.bindings.records]]
+name = "SpDeviceInterfaceDetail"
+c-type = "SP_DEVICE_INTERFACE_DETAIL_DATA_W"
+alloc = false
+handle-pattern = "^$__never_match_detail$"
+
+[[native.bindings.records]]
+name = "WinGuid"
+c-type = "GUID"
+handle-pattern = "^(?:const\\s+)?(?:GUID|LPGUID|LPCGUID)(?:\\s*\\*)?$"
+handle-c-type = "GUID *"
+fields = [
+	{ name = "Data1", btrc = "data1", type = "u32", c-type = "uint32_t" },
+	{ name = "Data2", btrc = "data2", type = "u16", c-type = "uint16_t" },
+	{ name = "Data3", btrc = "data3", type = "u16", c-type = "uint16_t" },
+	{ name = "Data4", btrc = "data4", kind = "bytes", max-len = 8 },
+]
+
+[[native.bindings.records]]
+name = "SpDeviceInterfaceData"
+c-type = "SP_DEVICE_INTERFACE_DATA"
+fields = [{ name = "cbSize", btrc = "cbSize", type = "u32", c-type = "DWORD" }]
+
+[[native.bindings.records]]
+name = "HiddAttributes"
+c-type = "HIDD_ATTRIBUTES"
+fields = [
+	{ name = "Size", btrc = "size", type = "u32", c-type = "ULONG" },
+	{ name = "VendorID", btrc = "vendorId", type = "u16", read-only = true },
+	{ name = "ProductID", btrc = "productId", type = "u16", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "HidpCaps"
+c-type = "HIDP_CAPS"
+fields = [
+	{ name = "Usage", btrc = "usage", type = "u16", read-only = true },
+	{ name = "UsagePage", btrc = "usagePage", type = "u16", read-only = true },
+	{ name = "InputReportByteLength", btrc = "inputReportByteLength", type = "u16", read-only = true },
+	{ name = "OutputReportByteLength", btrc = "outputReportByteLength", type = "u16", read-only = true },
+	{ name = "FeatureReportByteLength", btrc = "featureReportByteLength", type = "u16", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "UsbInterfaceDesc"
+c-type = "USB_INTERFACE_DESCRIPTOR"
+fields = [
+	{ name = "bInterfaceNumber", btrc = "interfaceNumber", type = "u8", read-only = true },
+	{ name = "bNumEndpoints", btrc = "numEndpoints", type = "u8", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "WinUsbPipeInfo"
+c-type = "WINUSB_PIPE_INFORMATION"
+fields = [{ name = "PipeId", btrc = "pipeId", type = "u8", read-only = true }]

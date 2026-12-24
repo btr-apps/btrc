@@ -1,0 +1,71 @@
+//! FrameClock: when the device finished each submission, on the computer's own clock.
+
+/// Tells when the device finished a submission.
+public interface IGpuClock {
+	/// When the device finished `ticket`, in `Clock.monotonicNanos()` time, or 0 if it isn't known.
+	i64 finishedNs(i64 ticket);
+}
+
+const i64 FINISH_TIMES_KEPT = 64;
+
+/// The finish times of the latest submissions.
+class FinishTimes implements IGpuClock {
+	MemoryRange<i64> tickets;
+	MemoryRange<i64> times;
+
+	FinishTimes() {
+		self.tickets = MemoryRange.allocate<i64>(FINISH_TIMES_KEPT);
+		self.times = MemoryRange.allocate<i64>(FINISH_TIMES_KEPT);
+	}
+
+	void record(i64 ticket, i64 atNs) {
+		if (ticket <= 0) {
+			return;
+		}
+		i64 slot = ticket & (FINISH_TIMES_KEPT - 1);
+		self.tickets[slot] = ticket;
+		self.times[slot] = atNs;
+	}
+
+	public i64 finishedNs(i64 ticket) {
+		if (ticket <= 0) {
+			return 0;
+		}
+		i64 slot = ticket & (FINISH_TIMES_KEPT - 1);
+		return self.tickets[slot] == ticket ? self.times[slot] : 0;
+	}
+}
+
+// How far two clocks can drift apart: 100 parts in a million, more than a computer's or a GPU's clock does.
+const f64 CLOCK_DRIFT = 0.0001;
+
+/// Places the timestamps that a device writes on the computer's clock.
+///
+/// Work can't start on the device before it was submitted, and usually starts right then, so the largest
+/// "submitted minus started" of late is the distance between the clocks. It also can't have finished
+/// after the computer saw it finished.
+class DeviceClock {
+	f64 distance = 0.0;
+	i64 measuredNs = 0;
+
+	DeviceClock() {}
+
+	/// When the work ended that was submitted at `submittedNs`, ran from `started` to `ended` on the
+	/// device's clock in nanoseconds, and was seen finished at `seenNs`.
+	i64 place(i64 submittedNs, f64 started, f64 ended, i64 seenNs) {
+		f64 measured = f64(submittedNs) - started;
+		f64 expected = self.distance - f64(seenNs - self.measuredNs) * CLOCK_DRIFT;
+		if (self.measuredNs == 0 || measured > expected) {
+			self.distance = measured;
+		} else {
+			self.distance = expected;
+		}
+		self.measuredNs = seenNs;
+		f64 end = ended + self.distance;
+		if (end > f64(seenNs)) {
+			self.distance -= end - f64(seenNs);
+			return seenNs;
+		}
+		return i64(end);
+	}
+}
