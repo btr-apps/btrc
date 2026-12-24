@@ -2,6 +2,7 @@
 //! mount-once `Reactive` bindings (`StateCell`/`ComputedCell`) under `quietDepth > 0`,
 //! focus traversal, pointer capture, slider gestures, and full `UiInspectNode` snapshots.
 
+import Library.Core.Bytes.Fnv1a64;
 import Library.Core.Reactive.Reactive;
 import Library.UI.ControlCatalog;
 import Library.UI.Geometry;
@@ -105,7 +106,8 @@ public class ControlHost {
 	u64? focusedNode = null;
 	u64? capturedNode = null;
 	i64 rebuildCount = 0;
-	Map<string, i64> destroyedViews = Map<string, i64>();
+	/// How many views were destroyed at each `placeOf`. Its room is made at the start, so destroying one needs no memory.
+	Map<u64, i64> destroyedViews = Map<u64, i64>(DESTROYED_VIEWS_REMEMBERED);
 	i64 arrangeTxCount = 0;
 	i64 arrangedNodeCount = 0;
 	i64 reconciledPropCount = 0;
@@ -249,15 +251,16 @@ public class ControlHost {
 		return h;
 	}
 
-	private string placeOf(u64 parent, u64 handle) {
-		return f"{parent}/{controlKindName(self.uiTree.kindOf(handle))}/{self.uiTree.tagOf(handle)}";
+	/// A number for the parent, kind and tag of a view, which takes no memory to make.
+	private u64 placeOf(u64 parent, u64 handle) {
+		return ((parent * FNV1A64_PRIME) ^ u64(self.uiTree.kindOf(handle))) * FNV1A64_PRIME ^ self.uiTree.tagOf(handle).hashCode();
 	}
 
 	private void countRebuild(u64 parent, u64 built) {
 		if (self.destroyedViews.isEmpty) {
 			return;
 		}
-		string place = self.placeOf(parent, built);
+		u64 place = self.placeOf(parent, built);
 		i64 gone = self.destroyedViews[place] || 0;
 		if (gone > 0) {
 			self.rebuildCount += 1;
@@ -269,7 +272,7 @@ public class ControlHost {
 		if (self.destroyedViews.length >= DESTROYED_VIEWS_REMEMBERED) {
 			self.destroyedViews.clear();
 		}
-		string place = self.placeOf(parent, handle);
+		u64 place = self.placeOf(parent, handle);
 		self.destroyedViews[place] = (self.destroyedViews[place] || 0) + 1;
 	}
 
@@ -317,22 +320,20 @@ public class ControlHost {
 		if (oldParent != null || self.rootNode == subtreeRoot) {
 			self.rememberDestroyed(oldParent || 0, subtreeRoot);
 		}
-		Vector<u64> destroyed = self.uiTree.destroySubtree(subtreeRoot);
-		for h in destroyed {
-			self.uiBackend.destroyNativeNode(h);
-			self.clearNodeHandlers(h);
-			if (self.focusedNode == h) {
-				self.focusedNode = null;
+		i64 slot = self.uiTree.takeSubtree(subtreeRoot);
+		try {
+			while (slot >= 0) {
+				var (next, h) = self.uiTree.freeSlot(slot);
+				slot = next;
+				self.uiBackend.destroyNativeNode(h);
+				self.clearNodeHandlers(h);
+				self.focusedNode = self.focusedNode == h ? null : self.focusedNode;
+				self.capturedNode = self.capturedNode == h ? null : self.capturedNode;
+				self.sliderActive = self.sliderActive && self.sliderNode != h;
+				self.rootNode = self.rootNode == h ? 0 : self.rootNode;
 			}
-			if (self.capturedNode == h) {
-				self.capturedNode = null;
-			}
-			if (self.sliderActive && self.sliderNode == h) {
-				self.sliderActive = false;
-			}
-			if (self.rootNode == h) {
-				self.rootNode = 0;
-			}
+		} finally {
+			self.uiTree.freeSlotsFrom(slot);
 		}
 	}
 

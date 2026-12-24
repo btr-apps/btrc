@@ -331,8 +331,6 @@ void main() {
 }
 """)
 
-    # Destroying a subtree makes three lists, and the host makes a text for each view that it destroys or builds.
-    @unittest.expectedFailure
     def test_a_subtree_that_is_destroyed_without_memory(self):
         self.prints(["failed 0, wrong 0"], "UI", """Core.Reactive.Reactive UI.Backends.GpuSdfBackend UI.ControlCatalog UI.ThemeCatalog
                     UI.Tree.ControlHost UI.Tree.ViewTree""", """
@@ -692,7 +690,7 @@ class Shown {
 	}
 	/// Whether each slot is either free or an item's.
 	public bool isWhole { get => self.pool.freeSlotCount + self.pool.activeSlotCount == self.pool.totalSlotCount; }
-	/// Whether there are nodes that are no slot's. `destroySubtree` takes memory, so after a second failure there can be.
+	/// Whether there are nodes that are no slot's.
 	public bool hasLostNodes { get => self.host.tree.nodeCount != 1 + self.pool.totalSlotCount; }
 }
 class Rows implements ICellBinder {
@@ -722,7 +720,7 @@ bool isFailing(bool isUniform, i64 what, i64 at, i64 again, Count wrong) {
 	}
 	failAt(0);
 	i64 first = (what & 1) != 0 ? 2 : 0;
-	bool isRight = shown.isWhole && (hasFailed || shown.isRight(first)) && (again > 0 || !shown.hasLostNodes);
+	bool isRight = shown.isWhole && (hasFailed || shown.isRight(first)) && !shown.hasLostNodes;
 	shown.show(rows, true);
 	wrong.count += isRight && shown.isWhole && shown.isRight(first) ? 0 : 1;
 	return hasFailed;
