@@ -106,8 +106,8 @@ public class AudioBusMixer implements IStereoSource {
 	/// Number of live user-defined buses.
 	@inline @range(min = 0) public i64 busCount { get => self.buses.length; }
 
-	/// Underlying `SignalGraph` routing all live buses and their processors, to look at.
-	@inline public SignalGraph signalGraph { get => self.graph; }
+	/// The nodes and connections that all live buses and their processors are played with, to look at.
+	@inline public ISignalRouting signalGraph { get => self.graph; }
 
 	/// Returns whether `busHandle` refers to a currently live bus.
 	public bool hasBus(u64 busHandle) {
@@ -430,22 +430,24 @@ public class AudioBusMixer implements IStereoSource {
 		return result;
 	}
 
-	/// Clears all per-bus staging buffers back to silence (`@dsp`). Audio thread only.
+	/// Clears all per-bus staging buffers back to silence (`@dsp`). For the thread that plays the mixer; on another one it does
+	/// nothing while that is at a block.
 	@dsp public void clearBusInputs() {
-		i64? pin = self.plans.enter();
+		i64? pin = self.plans.enterAlone();
 		if (pin != null) {
 			self.plans.plan(pin)?.clearInputs();
-			self.plans.leave(pin);
+			self.plans.leaveAlone(pin);
 		}
 	}
 
 	/// Mixes a stereo voice buffer into `busHandle` scaled by `(leftGain, rightGain)` for the block being built (`@dsp`, zero
-	/// alloc). Takes up to `maxBlockFrames` frames. Audio thread only.
+	/// alloc). Takes up to `maxBlockFrames` frames. For the thread that plays the mixer; a voice from another one is left out while
+	/// that is at a block.
 	@dsp public void mixVoiceStereo(u64 busHandle, MemoryRange<f32> srcL, MemoryRange<f32> srcR, i64 frames, f32 leftGain = 1.0, f32 rightGain = 1.0) {
-		i64? pin = self.plans.enter();
+		i64? pin = self.plans.enterAlone();
 		if (pin != null) {
 			self.plans.plan(pin)?.addVoice(busHandle, srcL, srcR, frames, leftGain, rightGain);
-			self.plans.leave(pin);
+			self.plans.leaveAlone(pin);
 		}
 	}
 
@@ -463,13 +465,17 @@ public class AudioBusMixer implements IStereoSource {
 
 	/// Renders one `@dsp`-safe stereo block through post-child sidechain metering, sample-rate-agnostic `f64`
 	/// ducking envelopes, post-insert bus faders/mutes, and the underlying `SignalGraph` with zero heap allocations.
-	/// Voices reach the first `maxBlockFrames` frames; a longer block goes on without them.
+	/// Voices reach the first `maxBlockFrames` frames; a longer block goes on without them. Writes silence while another thread plays
+	/// the mixer.
 	@dsp public void processBlock(MemoryRange<f32> outL, MemoryRange<f32> outR, i64 frames) {
 		i64 n = clampStereoFrames(outL, outR, frames);
-		i64? pin = self.plans.enter();
-		if (pin != null) {
-			self.plans.plan(pin)?.render(outL, outR, n);
-			self.plans.leave(pin);
+		i64? pin = self.plans.enterAlone();
+		if (pin == null) {
+			outL.tryFillRange(0.0, 0, n);
+			outR.tryFillRange(0.0, 0, n);
+			return;
 		}
+		self.plans.plan(pin)?.render(outL, outR, n);
+		self.plans.leaveAlone(pin);
 	}
 }

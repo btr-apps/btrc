@@ -136,9 +136,27 @@ class NodeMemory {
 	}
 }
 
+/// The nodes and connections of a graph, to look at from its control thread.
+public interface ISignalRouting {
+	/// Number of live nodes.
+	@range(min = 0) i64 nodeCount { get; }
+
+	/// Number of directed edges.
+	@range(min = 0) i64 edgeCount { get; }
+
+	/// Whether `nodeHandle` refers to a currently live node.
+	bool hasNode(u64 nodeHandle);
+
+	/// All live node handles, each after the ones that feed it.
+	Vector<u64> topologicalOrder();
+
+	/// Differs when the nodes, their connections or their parameters do.
+	u64 digest();
+}
+
 /// Directed acyclic stereo audio graph with generational handles, pluggable `IAudioProcessor` nodes,
 /// deterministic scheduling, and offline/live bit-exact parity.
-public class SignalGraph implements IStereoSource {
+public class SignalGraph implements IStereoSource, ISignalRouting {
 	f64 rate;
 	HandleTable<SignalNode> nodeTable;
 	/// The live nodes in the order they were added.
@@ -439,20 +457,20 @@ public class SignalGraph implements IStereoSource {
 	}
 
 	/// Renders `frames` samples into `(outL, outR)` with zero heap allocations (`@dsp`), from the plan published last. Writes
-	/// silence when there is none.
+	/// silence when there is none, and while another thread plays the graph.
 	@dsp public void processBlock(MemoryRange<f32> outL, MemoryRange<f32> outR, i64 frames) {
 		i64 n = clampStereoFrames(outL, outR, frames);
 		if (n <= 0) {
 			return;
 		}
-		i64? pin = self.plans.enter();
+		i64? pin = self.plans.enterAlone();
 		if (pin == null) {
 			outL.tryFillRange(0.0, 0, n);
 			outR.tryFillRange(0.0, 0, n);
 			return;
 		}
 		self.renderPlan(pin, outL, outR, n);
-		self.plans.leave(pin);
+		self.plans.leaveAlone(pin);
 	}
 
 	@dsp private void renderPlan(i64 pin, MemoryRange<f32> outL, MemoryRange<f32> outR, i64 frames) {

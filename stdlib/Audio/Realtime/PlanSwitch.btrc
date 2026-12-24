@@ -4,6 +4,10 @@
 //! plans in one atomic step; audio threads pin the current one for the length of a block. Neither side waits for the other,
 //! and a plan is freed on the control thread, after every audio thread has left it.
 //!
+//! A plan that plays something changes what it holds, such as the memory of a filter. One thread at a time may do that, so it
+//! pins the plan with `enterAlone`, and a second thread gets none until the first one has left. Threads that only read a plan, or
+//! set an `Atomic` in it, use `enter`.
+//!
 //! Making objects can start the cycle collector, and a destructor that it runs can edit the very thing that a plan is being
 //! made from. So whoever makes plans from something that has edits calls `noteEdit` at each of them and publishes with
 //! `rebuild`: the plan that audio threads get in the end has all edits, whenever they came.
@@ -23,6 +27,7 @@
 //! }
 //! ```
 
+import Library.Core.Atomic;
 import Library.Core.Pools.BankSwitch;
 
 /// What one bank holds: a plan, or nothing.
@@ -41,6 +46,8 @@ class PlanSlot<T> {
 public class PlanSwitch<T> {
 	/// One published, one that a block in progress may still use, and one to fill.
 	BankSwitch<PlanSlot<T>> banks;
+	/// Whether a thread is in a plan alone.
+	Atomic<bool> isAlone;
 	/// What a bank without a plan holds.
 	PlanSlot<T> empty;
 	/// The edits of what the plans are made from, and how many of them have been asked to be published.
@@ -52,6 +59,7 @@ public class PlanSwitch<T> {
 	public PlanSwitch() {
 		PlanSlot<T> empty = PlanSlot<T>(null);
 		self.empty = empty;
+		self.isAlone = Atomic<bool>(false);
 		self.banks = BankSwitch<PlanSlot<T>>([empty, empty, empty], false);
 	}
 
@@ -103,9 +111,7 @@ public class PlanSwitch<T> {
 		PlanSlot<T> slot = PlanSlot<T>(plan);
 		while (true) {
 			i64? spare = self.banks.tryStage();
-			if (spare != null) {
-				self.banks.setStagingBank(spare, slot);
-				self.banks.publish(spare);
+			if (spare != null && self.banks.setStagingBank(spare, slot) && self.banks.publish(spare)) {
 				self.freeReplaced();
 				return;
 			}
@@ -129,7 +135,26 @@ public class PlanSwitch<T> {
 		return self.banks.enter();
 	}
 
-	/// The plan that `enter` pinned.
+	/// Pins the current plan for this thread alone, to change what is in it, or returns `null` when there is none or another thread
+	/// is in it alone. Call `leaveAlone` with the result when the block is done.
+	@dsp public i64? enterAlone() {
+		if (!self.isAlone.trySet(false, true)) {
+			return null;
+		}
+		i64? pin = self.enter();
+		if (pin == null) {
+			self.isAlone.set(false);
+		}
+		return pin;
+	}
+
+	/// Gives up a pin of `enterAlone`.
+	@dsp public void leaveAlone(i64 pin) {
+		self.leave(pin);
+		self.isAlone.set(false);
+	}
+
+	/// The plan that `enter` or `enterAlone` pinned.
 	@inline @dsp public T? plan(i64 pin) {
 		PlanSlot<T>? slot = self.banks.bank(pin);
 		if (slot == null) {

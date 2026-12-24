@@ -205,13 +205,16 @@ class StatelessRun implements IAudioProcessorState {
 public abstract class StatefulAudioProcessor extends ParameterizedProcessor {
 	/// The state that `processBlock` runs when the processor is used without a graph, bus or chain.
 	PlanSwitch<IAudioProcessorState> ownState;
+	Atomic<bool> resetAsked;
 
 	public StatefulAudioProcessor(Vector<ParamSpec> paramSpecs) {
 		super(paramSpecs);
 		self.ownState = PlanSwitch<IAudioProcessorState>();
+		self.resetAsked = Atomic<bool>(false);
 	}
 
-	/// Gets the processor ready to be used by itself. A block that runs meanwhile ends with the state it began with.
+	/// Gets the processor ready to be used by itself. Control thread only. A block that another thread runs meanwhile ends with the
+	/// state it began with.
 	public void prepare(f64 sampleRate, i64 maxBlockSize) {
 		requireValidSampleRate(sampleRate, "StatefulAudioProcessor.prepare");
 		if (maxBlockSize <= 0) {
@@ -220,22 +223,32 @@ public abstract class StatefulAudioProcessor extends ParameterizedProcessor {
 		self.ownState.publish(self.newState(sampleRate, maxBlockSize));
 	}
 
-	/// Clears what `prepare` made (`@dsp`). Called on the thread that runs the processor.
+	/// Clears what `prepare` made (`@dsp`), before the next block when another thread is in one now.
 	@dsp public void reset() {
-		i64? pin = self.ownState.enter();
+		self.resetAsked.set(true);
+		i64? pin = self.start();
 		if (pin != null) {
-			self.ownState.plan(pin)?.reset();
-			self.ownState.leave(pin);
+			self.ownState.leaveAlone(pin);
 		}
 	}
 
-	/// Processes `frames` stereo samples in place (`@dsp`), and leaves them as they are before the first `prepare`.
+	/// Processes `frames` stereo samples in place (`@dsp`), and leaves them as they are before the first `prepare`. One thread at a
+	/// time runs the processor by itself: a second one that calls this meanwhile gets its samples back as they were.
 	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
-		i64? pin = self.ownState.enter();
+		i64? pin = self.start();
 		if (pin != null) {
 			self.ownState.plan(pin)?.processBlock(left, right, frames);
-			self.ownState.leave(pin);
+			self.ownState.leaveAlone(pin);
 		}
+	}
+
+	/// Pins the state for this thread alone, cleared if that was asked for.
+	@dsp private i64? start() {
+		i64? pin = self.ownState.enterAlone();
+		if (pin != null && self.resetAsked.trySet(true, false)) {
+			self.ownState.plan(pin)?.reset();
+		}
+		return pin;
 	}
 }
 
@@ -899,7 +912,8 @@ public class EffectChain {
 		return self.table.isValid(handle);
 	}
 
-	/// Returns the `IAudioProcessor` for live `handle`, or `null` if stale.
+	/// Returns the `IAudioProcessor` for live `handle`, or `null` if stale. Its parameters are what it shares with the audio thread,
+	/// which runs a state of its own.
 	public IAudioProcessor? get(u64 handle) {
 		ChainStage? st = self.table[handle];
 		return st.processor;
@@ -963,16 +977,17 @@ public class EffectChain {
 		self.resetAsked.set(true);
 	}
 
-	/// Processes `frames` stereo samples in-place through all non-bypassed stages (`@dsp`, zero allocations).
+	/// Processes `frames` stereo samples in-place through all non-bypassed stages (`@dsp`, zero allocations). One thread at a time
+	/// runs the chain: a second one that calls this meanwhile gets its samples back as they were.
 	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
 		i64 n = clampStereoFrames(left, right, frames);
 		if (n <= 0) {
 			return;
 		}
-		i64? pin = self.plans.enter();
+		i64? pin = self.plans.enterAlone();
 		if (pin != null) {
 			self.plans.plan(pin)?.run(left, right, n, self.resetAsked.trySet(true, false));
-			self.plans.leave(pin);
+			self.plans.leaveAlone(pin);
 		}
 	}
 }
