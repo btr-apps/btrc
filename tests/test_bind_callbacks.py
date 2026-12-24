@@ -81,7 +81,7 @@ class BindCallbackTests(unittest.TestCase):
             'symbols = ["invoke_table", "fill_table_labels"]\n'
             '\n'
             '[[native.bindings.callbacks]]\n'
-            'name = "MathCb"\n'
+            'name = "MathCb"\nthread = "caller"\n'
             'c-result = "int32_t"\n'
             'result = "i32"\n'
             'closed-value = "-99"\n'
@@ -92,7 +92,7 @@ class BindCallbackTests(unittest.TestCase):
             'calls = [{ symbol = "invoke_direct", fn = "fn", ctx = "ctx", fn-c-type = "math_cb_t" }]\n'
             '\n'
             '[[native.bindings.callbacks]]\n'
-            'name = "SigCb"\n'
+            'name = "SigCb"\nthread = "caller"\n'
             'sig-type = "math_cb_t"\n'
             'closed-value = "-55"\n'
             'calls = [{ name = "invoke_sig", symbol = "invoke_direct", fn = "fn", ctx = "ctx", fn-c-type = "math_cb_t" }]\n'
@@ -271,7 +271,7 @@ class BindCallbackTests(unittest.TestCase):
             'symbols = ["probe_qi"]\n'
             '\n'
             '[[native.bindings.com-sinks]]\n'
-            'name = "CalcSink"\n'
+            'name = "CalcSink"\nthread = "caller"\n'
             'iids = ["24918ACC-64B3-37C1-8CA9-74A66E9957A8"]\n'
             "handle-pattern = '^probe_com_t$'\n"
             'handle-c-type = "probe_com_t"\n'
@@ -358,7 +358,7 @@ class BindCallbackTests(unittest.TestCase):
             'symbols = ["run_objc_probe"]\n'
             '\n'
             '[[native.bindings.delegates]]\n'
-            'name = "MathDelegate"\n'
+            'name = "MathDelegate"\nthread = "ui"\n'
             'objc-name = "BtrcTestMathDelegate"\n'
             'super = "NSObject"\n'
             'protocols = ["ProbeMathProto"]\n'
@@ -369,7 +369,7 @@ class BindCallbackTests(unittest.TestCase):
             ']\n'
             '\n'
             '[[native.bindings.callbacks]]\n'
-            'name = "MathBlock"\n'
+            'name = "MathBlock"\nthread = "caller"\n'
             'mode = "objcBlock"\n'
             'c-result = "int32_t"\n'
             'result = "i32"\n'
@@ -556,9 +556,9 @@ class BindCallbackTests(unittest.TestCase):
             'module = "RelApp.Raw"\nconventions = "c"\nheader = ["box.h"]\n'
             'symbols = ["box_make", "box_consume"]\n'
             '[native.bindings.overrides.box_consume.parameters]\nb = "consumed"\n'
-            '[[native.bindings.callbacks]]\nname = "KwCb"\nsig-type = "ok_cb_t"\n'
+            '[[native.bindings.callbacks]]\nname = "KwCb"\nthread = "caller"\nsig-type = "ok_cb_t"\n'
             'calls = [{ symbol = "run_kw", fn = "in", ctx = "var", fn-c-type = "ok_cb_t" }]\n'
-            '[[native.bindings.callbacks]]\nname = "CtxCb"\nc-result = "int32_t"\nresult = "i32"\n'
+            '[[native.bindings.callbacks]]\nname = "CtxCb"\nthread = "caller"\nc-result = "int32_t"\nresult = "i32"\n'
             'params = [{ name = "ctx", c-type = "struct my_ctx *", role = "context" }, { name = "EOF", c-type = "int32_t", type = "i32" }]\n'
             'calls = [{ symbol = "run_struct_ctx", fn = "fn", ctx = "ctx", fn-c-type = "ctx_cb_t" }]\n'
             '[[native.bindings.records]]\n'
@@ -596,7 +596,7 @@ class BindCallbackTests(unittest.TestCase):
                  '[[native.bindings.records]]\nname = "BoxRec"\nc-type = "box_t"\n'),
                 # com-sink handle returned by C function rejected
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["sink_get"]\n'
-                 '[[native.bindings.com-sinks]]\nname = "MySink"\nhandle-pattern = "^sink_t$"\nhandle-c-type = "sink_t"\n'
+                 '[[native.bindings.com-sinks]]\nname = "MySink"\nthread = "caller"\nhandle-pattern = "^sink_t$"\nhandle-c-type = "sink_t"\n'
                  'methods = [{ name = "ping", c-result = "int32_t", result = "i32" }]\n'),
                 # result = "text" on scalar int rejected
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
@@ -607,58 +607,58 @@ class BindCallbackTests(unittest.TestCase):
                  'fields = [{ name = "v", btrc = "val", type = "string", read-only = true }]\n'),
                 # Pointer c-result on callback rejected (M2)
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
-                 '[[native.bindings.callbacks]]\nname = "Cb"\nc-result = "void *"\n'
+                 '[[native.bindings.callbacks]]\nname = "Cb"\nthread = "caller"\nc-result = "void *"\n'
                  'params = [{ name = "c", c-type = "void *", role = "context" }]\n'),
                 # Void mismatch on com-call rejected (M2)
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
-                 '[[native.bindings.com-sinks]]\nname = "MySink"\nmethods = [{ name = "f", c-result = "int32_t", result = "i32" }]\n'
+                 '[[native.bindings.com-sinks]]\nname = "MySink"\nthread = "caller"\nmethods = [{ name = "f", c-result = "int32_t", result = "i32" }]\n'
                  '[[native.bindings.com-calls]]\nname = "callF"\nhandle = "MySink"\nslot = 3\nc-result = "int32_t"\nresult = "void"\n'),
                 # Unsigned status = "negative" on com-call rejected (M3)
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
-                 '[[native.bindings.com-sinks]]\nname = "MySink"\nmethods = [{ name = "f", c-result = "int32_t", result = "i32" }]\n'
+                 '[[native.bindings.com-sinks]]\nname = "MySink"\nthread = "caller"\nmethods = [{ name = "f", c-result = "int32_t", result = "i32" }]\n'
                  '[[native.bindings.com-calls]]\nname = "callF"\nhandle = "MySink"\nslot = 3\nc-result = "uint32_t"\nresult = "u32"\nstatus = "negative"\n'),
                 # Variadic / double-pointer / nested callable sig-types rejected (M5)
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
-                 '[[native.bindings.callbacks]]\nname = "Cb"\nsig-type = "var_cb_t"\n'),
+                 '[[native.bindings.callbacks]]\nname = "Cb"\nthread = "caller"\nsig-type = "var_cb_t"\n'),
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
-                 '[[native.bindings.callbacks]]\nname = "Cb"\nsig-type = "dbl_cb_t"\n'),
+                 '[[native.bindings.callbacks]]\nname = "Cb"\nthread = "caller"\nsig-type = "dbl_cb_t"\n'),
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
-                 '[[native.bindings.callbacks]]\nname = "Cb"\nsig-type = "ret_fn_t"\n'),
+                 '[[native.bindings.callbacks]]\nname = "Cb"\nthread = "caller"\nsig-type = "ret_fn_t"\n'),
                 # Variadic callback call rejected (M6)
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
-                 '[[native.bindings.callbacks]]\nname = "Cb"\nsig-type = "ok_cb_t"\n'
+                 '[[native.bindings.callbacks]]\nname = "Cb"\nthread = "caller"\nsig-type = "ok_cb_t"\n'
                  'calls = [{ symbol = "reg_var", fn = "fn", ctx = "ctx", fn-c-type = "ok_cb_t" }]\n'),
                 # Software f16 scalar rejected on delegate (M8)
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
-                 '[[native.bindings.delegates]]\nname = "D"\nobjc-name = "BtrcD"\n'
+                 '[[native.bindings.delegates]]\nname = "D"\nthread = "ui"\nobjc-name = "BtrcD"\n'
                  'methods = [{ name = "f", selector = "foo", c-result = "uint16_t", result = "f16" }]\n'),
                 # Unsafe fn-c-type injection rejected
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
-                 '[[native.bindings.callbacks]]\nname = "Cb"\nc-result = "int"\nresult = "i32"\n'
+                 '[[native.bindings.callbacks]]\nname = "Cb"\nthread = "caller"\nc-result = "int"\nresult = "i32"\n'
                  'params = [{ name = "c", c-type = "void *", role = "context" }]\n'
                  'calls = [{ symbol = "scalar_fn", fn = "x", fn-c-type = "int); abort(); (" }]\n'),
                 # Unsafe ObjC encoding injection rejected
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
-                 '[[native.bindings.delegates]]\nname = "D"\nobjc-name = "BtrcD"\n'
+                 '[[native.bindings.delegates]]\nname = "D"\nthread = "ui"\nobjc-name = "BtrcD"\n'
                  'methods = [{ name = "f", selector = "foo", encoding = "v@:\\" ); abort(); //" }]\n'),
                 # c-type = "void" with scalar type rejected in params and record fields (R3 M2)
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
-                 '[[native.bindings.callbacks]]\nname = "Cb"\nc-result = "int32_t"\nresult = "i32"\n'
+                 '[[native.bindings.callbacks]]\nname = "Cb"\nthread = "caller"\nc-result = "int32_t"\nresult = "i32"\n'
                  'params = [{ name = "c", c-type = "void *", role = "context" }, { name = "x", c-type = "void", type = "i32" }]\n'),
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
                  '[[native.bindings.records]]\nname = "BoxRec"\nc-type = "box_t"\n'
                  'fields = [{ name = "v", btrc = "val", type = "i32", c-type = "void" }]\n'),
                 # Non-pointer context C type rejected in callback params and emit_cb_call (R3 M3)
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
-                 '[[native.bindings.callbacks]]\nname = "Cb"\nc-result = "int32_t"\nresult = "i32"\n'
+                 '[[native.bindings.callbacks]]\nname = "Cb"\nthread = "caller"\nc-result = "int32_t"\nresult = "i32"\n'
                  'params = [{ name = "c", c-type = "int32_t", role = "context" }]\n'),
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
-                 '[[native.bindings.callbacks]]\nname = "Cb"\nc-result = "int32_t"\nresult = "i32"\n'
+                 '[[native.bindings.callbacks]]\nname = "Cb"\nthread = "caller"\nc-result = "int32_t"\nresult = "i32"\n'
                  'params = [{ name = "c", c-type = "void *", role = "context" }, { name = "x", c-type = "int32_t", type = "i32" }]\n'
                  'calls = [{ symbol = "run_bad_ctx", fn = "fn", ctx = "ctx", fn-c-type = "bad_ctx_cb_t" }]\n'),
                 # objcBlock callback cannot be bound to record callback field (R3 m3)
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
-                 '[[native.bindings.callbacks]]\nname = "Blk"\nmode = "objcBlock"\nc-result = "int32_t"\nresult = "i32"\n'
+                 '[[native.bindings.callbacks]]\nname = "Blk"\nthread = "caller"\nmode = "objcBlock"\nc-result = "int32_t"\nresult = "i32"\n'
                  'params = [{ name = "x", c-type = "int32_t", type = "i32" }]\n'
                  '[[native.bindings.records]]\nname = "BoxRec"\nc-type = "box_t"\n'
                  'fields = [{ name = "v", btrc = "setH", kind = "callback", callback = "Blk", fn-c-type = "ok_cb_t" }]\n'),
@@ -686,7 +686,7 @@ class BindCallbackTests(unittest.TestCase):
             def _report_of(tag: str, closed_v: str, ro: str) -> bytes:
                 t = (
                     '[[native.bindings]]\nmodule = "LockSens.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
-                    f'[[native.bindings.callbacks]]\nname = "Cb"\nc-result = "int32_t"\nresult = "i32"\nclosed-value = "{closed_v}"\n'
+                    f'[[native.bindings.callbacks]]\nname = "Cb"\nthread = "caller"\nc-result = "int32_t"\nresult = "i32"\nclosed-value = "{closed_v}"\n'
                     'params = [{ name = "c", c-type = "void *", role = "context" }]\n'
                     '[[native.bindings.records]]\nname = "BoxRec"\nc-type = "box_t"\n'
                     f'fields = [{{ name = "v", btrc = "val", type = "i32", c-type = "int32_t", read-only = {ro} }}]\n'
@@ -768,7 +768,7 @@ class BindCallbackTests(unittest.TestCase):
             '[[native.bindings]]\n'
             'module = "ConcApp.Raw"\nconventions = "c"\nheader = ["conc.h"]\n'
             'symbols = ["sleep_ms", "join_self_closer"]\n'
-            '[[native.bindings.callbacks]]\nname = "PingCb"\nc-result = "void"\nresult = "void"\n'
+            '[[native.bindings.callbacks]]\nname = "PingCb"\nthread = "caller"\nc-result = "void"\nresult = "void"\n'
             'params = [{ name = "ctx", c-type = "void *", role = "context" }, { name = "kind", c-type = "int32_t", type = "i32" }]\n'
             'calls = [\n'
             '    { symbol = "run_mutual_self_close", fn = "fn", ctx = "ctx", fn-c-type = "ping_cb_t" },\n'
