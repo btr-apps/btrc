@@ -29,8 +29,8 @@ void showRowSelected(ControlHost host, PoolSlot slot, bool on) {
 	}
 	host.tree.setSelectedIndex(slot.rootHandle, on ? 1 : 0);
 	host.tree.setBackground(slot.rootHandle, on ? themeColorRgba(host.themeMode, ColorToken.Accent) : 0);
-	for part in slot.allHandles() {
-		host.tree.setForeground(part, themeColorRgba(host.themeMode, on ? ColorToken.AccentForeground : ColorToken.TextPrimary));
+	for (i64 part = 0; part < slot.partCount; part += 1) {
+		host.tree.setForeground(slot.partHandle(part), themeColorRgba(host.themeMode, on ? ColorToken.AccentForeground : ColorToken.TextPrimary));
 	}
 }
 
@@ -157,7 +157,7 @@ public class ListView<T> implements IUiWidget, IVirtualView {
 			return false;
 		}
 		self.selectedIdx = index;
-		self.showItems(host);
+		self.showItems(host, false);
 		Function<void(i64, T)>? cb = self.selectHandler;
 		if (cb != null) {
 			cb(index, self.items[index]);
@@ -175,30 +175,29 @@ public class ListView<T> implements IUiWidget, IVirtualView {
 	/// Synchronizes the visible window of recycled multi-node row slots in viewport-relative coordinates.
 	public i64 syncVisible(ControlHost host, f64 viewportW, f64 viewportH) {
 		self.viewport.setViewportSize(viewportW, viewportH, host.backingScale);
-		return self.showItems(host);
+		return self.showItems(host, false);
 	}
 
-	/// Shows the items that are in the window now, in recycled slots, and returns how many there are.
-	public i64 showItems(ControlHost host) {
-		Vector<T> data = self.items;
-		Function<string(i64, T)> fmtTitle = self.formatTitle;
-		Function<string(i64, T)> fmtSub = self.formatSubtitle;
-		i64 sel = self.selectedIdx;
-		return self.viewport.syncVisible(host, self.rootH, data.length, (ControlHost h, PoolSlot slot, i64 itemKey, Rect _relRect) => {
-			if (itemKey < 0 || itemKey >= data.length) {
-				return;
-			}
-			T entry = data[itemKey];
-			u64 t = slot.partHandle(0);
-			if (h.tree.isValid(t)) {
-				h.tree.setText(t, fmtTitle(itemKey, entry));
-			}
-			u64 s = slot.partHandle(1);
-			if (h.tree.isValid(s)) {
-				h.tree.setText(s, fmtSub(itemKey, entry));
-			}
-			showRowSelected(h, slot, itemKey == sel);
-		});
+	/// Shows the items that are in the window now, in recycled slots, and returns how many there are: see `IVirtualView`.
+	public i64 showItems(ControlHost host, bool scrolled) {
+		return self.viewport.showCells(host, self.rootH, self.items.length, self, scrolled);
+	}
+
+	/// Shows item `item` in a row.
+	public void bindCell(ControlHost host, PoolSlot slot, i64 item, Rect _at) {
+		if (item < 0 || item >= self.items.length) {
+			return;
+		}
+		T entry = self.items[item];
+		u64 title = slot.partHandle(0);
+		if (host.tree.isValid(title)) {
+			host.tree.setText(title, self.formatTitle(item, entry));
+		}
+		u64 subtitle = slot.partHandle(1);
+		if (host.tree.isValid(subtitle)) {
+			host.tree.setText(subtitle, self.formatSubtitle(item, entry));
+		}
+		showRowSelected(host, slot, item == self.selectedIdx);
 	}
 
 	public void unmount(ControlHost host) {

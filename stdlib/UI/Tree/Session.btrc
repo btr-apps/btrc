@@ -120,6 +120,136 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		return self.uiHost.inspectNode(handle);
 	}
 
+	/// Where scrolling by `delta` takes a camera at `from` that shows `shown` of `content`, which is 0 when it isn't known.
+	private static f64 scrolledTo(f64 from, f64 delta, f64 content, f64 shown) {
+		f64 to = Math.max(0.0, from + delta);
+		f64 last = content > 0.0 ? Math.max(0.0, content - shown) : to;
+		return Math.isFinite(to) ? Math.min(to, last) : from;
+	}
+
+	/// Moves the camera of the viewport `node` as far as its content goes, and returns how far that was.
+	private (f64, f64) moveCamera(u64 node, f64 deltaX, f64 deltaY) {
+		ViewTree tree = self.uiHost.tree;
+		ViewportMode mode = tree.viewportModeOf(node);
+		bool both = mode == ViewportMode.PanZoom2D;
+		f64 fromX = tree.viewportScrollXOf(node);
+		f64 fromY = tree.viewportScrollYOf(node);
+		f64 zoom = tree.viewportZoomOf(node);
+		Rect? solved = self.uiHost.layout.frame.rectOf(tree, node);
+		f64 width = solved != null && solved.width > 0.0 ? solved.width : self.viewportW;
+		f64 height = solved != null && solved.height > 0.0 ? solved.height : self.viewportH;
+		f64 toX = both || mode == ViewportMode.ScrollX ? UiSession.scrolledTo(fromX, deltaX, tree.viewportContentWidthOf(node), width / zoom) : fromX;
+		f64 toY = both || mode == ViewportMode.ScrollY ? UiSession.scrolledTo(fromY, deltaY, tree.viewportContentHeightOf(node), height / zoom) : fromY;
+		if (toX != fromX || toY != fromY) {
+			tree.setViewportCamera(node, toX, toY, zoom);
+		}
+		return (toX - fromX, toY - fromY);
+	}
+
+	/// Scrolls the nearest container that can still move that way, from `target` outwards to its window, popover or
+	/// dialog, and returns whether one did. Each direction finds its own container: a strip in a list moves sideways and
+	/// leaves the list to move up and down. A container that reaches its end takes the whole scroll, and the next one
+	/// goes on to the container outside it. Any other node with a scroll handler takes every scroll that reaches it.
+	private bool scrollFrom(u64 target, f64 deltaX, f64 deltaY) {
+		ViewTree tree = self.uiHost.tree;
+		f64 restX = deltaX;
+		f64 restY = deltaY;
+		bool taken = false;
+		i64 slot = tree.slotOf(target) || -1;
+		while (slot >= 0 && (restX != 0.0 || restY != 0.0)) {
+			u64 node = tree.handleAtSlot(slot);
+			ControlKind kind = tree.kindOf(node);
+			if (kind == ControlKind.Viewport && tree.viewportModeOf(node) != ViewportMode.Fixed) {
+				var (movedX, movedY) = self.moveCamera(node, restX, restY);
+				if (movedX != 0.0 || movedY != 0.0) {
+					self.uiHost.dispatchScroll(node, movedX, movedY);
+					taken = true;
+					restX = movedX != 0.0 ? 0.0 : restX;
+					restY = movedY != 0.0 ? 0.0 : restY;
+				}
+			} else if (self.uiHost.scrollHandlers.has(node)) {
+				self.uiHost.dispatchScroll(node, restX, restY);
+				taken = true;
+				break;
+			}
+			if (kind == ControlKind.Window || kind == ControlKind.Popover || kind == ControlKind.Dialog || !tree.isValid(node)) {
+				break;
+			}
+			slot = tree.storage.parentSlots[slot];
+		}
+		if (taken) {
+			self.uiHost.syncFrame(self.viewportW, self.viewportH);
+		}
+		return taken;
+	}
+
+	/// Presses the node at `(x, y)`, and returns whether the press is for something: a slider that can now be dragged, or
+	/// a node that takes a click.
+	private bool press(f64 x, f64 y, i64 timestampNanos) {
+		ControlHost host = self.uiHost;
+		u64? hit = host.hitTest(x, y);
+		if (hit == null || !host.isInteractable(hit)) {
+			return false;
+		}
+		host.setFocus(hit);
+		if (host.pressedBy(hit) == null) {
+			return false;
+		}
+		host.capturedHandle = hit;
+		if (host.tree.kindOf(hit) == ControlKind.Slider) {
+			f64 low = host.tree.minValueOf(hit);
+			f64 high = host.tree.maxValueOf(hit);
+			Rect? solved = host.layout.frame.rectOf(host.tree, hit);
+			f64 sweep = solved != null && solved.width > 0.0 ? solved.width : DEFAULT_DRAG_SWEEP_PX;
+			f64 perPixel = high > low ? (high - low) / sweep : DEFAULT_VALUE_PER_PIXEL;
+			self.gestureMachine.pointerDown(hit, x, y, timestampNanos, host.tree.valueOf(hit), low, high, perPixel);
+			return host.beginSliderGesture(hit);
+		}
+		self.gestureMachine.pointerDown(hit, x, y, timestampNanos);
+		return true;
+	}
+
+	/// Ends the press at `(x, y)`, and returns whether something took it: a slider that was dragged, or the node that was
+	/// pressed when the pointer is on it again, wherever it has been in between. Then it is a click.
+	private bool release(f64 x, f64 y, i64 timestampNanos) {
+		ControlHost host = self.uiHost;
+		u64 pressed = self.gestureMachine.isActive ? self.gestureMachine.activeTarget : 0;
+		GestureActionKind ended = self.gestureMachine.pointerUp(x, y, timestampNanos);
+		host.capturedHandle = null;
+		if (pressed == 0 || !host.tree.isValid(pressed)) {
+			host.endSliderGesture();
+			return false;
+		}
+		if (host.tree.kindOf(pressed) == ControlKind.Slider) {
+			if (ended == GestureActionKind.DragCommit) {
+				bool committed = host.dispatchSlider(pressed, self.gestureMachine.previewValue, true);
+				host.endSliderGesture();
+				return committed;
+			}
+			host.endSliderGesture();
+			return ended == GestureActionKind.DoubleClick && host.dispatchDoubleClick(pressed) || host.isInteractable(pressed);
+		}
+		u64? taker = host.pressedBy(pressed);
+		u64? over = host.hitTest(x, y);
+		if (taker == null || over == null || host.pressedBy(over) != taker) {
+			return false;
+		}
+		bool clicked = host.dispatchClick(pressed);
+		bool twice = ended == GestureActionKind.DoubleClick && host.dispatchDoubleClick(pressed);
+		return clicked || twice;
+	}
+
+	/// Clicks the node that has the focus, as Space and Return do. A field keeps them for its text.
+	private bool activateFocused() {
+		u64? focused = self.uiHost.focusedHandle;
+		if (focused == null) {
+			return false;
+		}
+		ControlKind kind = self.uiHost.tree.kindOf(focused);
+		bool clicks = kind == ControlKind.Button || kind == ControlKind.Switch || kind == ControlKind.Canvas;
+		return clicks && self.uiHost.dispatchClick(focused);
+	}
+
 	public bool dispatchEvent(UiSyntheticEvent ev) {
 		self.ensureOpen();
 		switch (ev) {
@@ -131,7 +261,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 				}
 				return self.uiHost.dispatchDoubleClick(target);
 			case UiSyntheticEvent.Drag(target, startX, startY, endX, endY, optionFine, commit):
-				if (!self.uiHost.tree.isValid(target)) {
+				if (!self.uiHost.isSlider(target)) {
 					return false;
 				}
 				f64 lo = self.uiHost.tree.minValueOf(target);
@@ -147,54 +277,19 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 				}
 				return self.uiHost.dispatchSlider(target, self.gestureMachine.previewValue, false);
 			case UiSyntheticEvent.PointerDown(x, y, ts):
-				u64? hit = self.uiHost.hitTest(x, y);
-				if (hit != null) {
-					if (!self.uiHost.isInteractable(hit)) {
-						return false;
-					}
-					self.uiHost.capturedHandle = hit;
-					if (self.uiHost.tree.kindOf(hit) == ControlKind.Slider) {
-						f64 lo = self.uiHost.tree.minValueOf(hit);
-						f64 hi = self.uiHost.tree.maxValueOf(hit);
-						f64 cur = self.uiHost.tree.valueOf(hit);
-						f64 span = hi - lo;
-						Rect? solved = self.uiHost.layout.frame.rectOf(self.uiHost.tree, hit);
-						f64 sweep = (solved != null && solved.width > 0.0) ? solved.width : DEFAULT_DRAG_SWEEP_PX;
-						f64 vpp = span > 0.0 ? (span / sweep) : DEFAULT_VALUE_PER_PIXEL;
-						self.gestureMachine.pointerDown(hit, x, y, ts, cur, lo, hi, vpp);
-						self.uiHost.setFocus(hit);
-						return self.uiHost.beginSliderGesture(hit);
-					}
-					self.gestureMachine.pointerDown(hit, x, y, ts);
-					return self.uiHost.dispatchClick(hit);
-				}
-				return false;
+				return self.press(x, y, ts);
 			case UiSyntheticEvent.PointerMove(x, y, ts):
-				if (self.gestureMachine.isActive) {
-					GestureActionKind moveAct = self.gestureMachine.pointerMove(x, y, ts, false);
-					u64 active = self.gestureMachine.activeTarget;
-					if (moveAct == GestureActionKind.DragPreview && active != 0 && self.uiHost.tree.isValid(active) && self.uiHost.tree.kindOf(active) == ControlKind.Slider) {
-						return self.uiHost.dispatchSlider(active, self.gestureMachine.previewValue, false);
-					}
-					return true;
+				if (!self.gestureMachine.isActive) {
+					return false;
 				}
-				return self.uiHost.hitTest(x, y) != null;
-			case UiSyntheticEvent.PointerUp(x, y, ts):
-				u64 upTarget = self.gestureMachine.activeTarget;
-				GestureActionKind upAct = self.gestureMachine.pointerUp(x, y, ts);
-				self.uiHost.capturedHandle = null;
-				if (upAct == GestureActionKind.DragCommit && upTarget != 0 && self.uiHost.tree.isValid(upTarget) && self.uiHost.tree.kindOf(upTarget) == ControlKind.Slider) {
-					bool committed = self.uiHost.dispatchSlider(upTarget, self.gestureMachine.previewValue, true);
-					if (!committed) {
-						self.uiHost.endSliderGesture();
-					}
-					return committed;
-				}
-				self.uiHost.endSliderGesture();
-				if (upAct == GestureActionKind.DoubleClick && upTarget != 0 && self.uiHost.tree.isValid(upTarget)) {
-					return self.uiHost.dispatchDoubleClick(upTarget);
+				GestureActionKind moveAct = self.gestureMachine.pointerMove(x, y, ts, false);
+				u64 active = self.gestureMachine.activeTarget;
+				if (moveAct == GestureActionKind.DragPreview && active != 0 && self.uiHost.tree.isValid(active) && self.uiHost.tree.kindOf(active) == ControlKind.Slider) {
+					return self.uiHost.dispatchSlider(active, self.gestureMachine.previewValue, false);
 				}
 				return true;
+			case UiSyntheticEvent.PointerUp(x, y, ts):
+				return self.release(x, y, ts);
 			case UiSyntheticEvent.KeyPress(chord):
 				KeyDispatchOutcome res = self.keyMap.dispatch(chord, self.cmdDispatcher, self.appleShortcuts);
 				switch (res) {
@@ -211,45 +306,13 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 						return true;
 					case KeyDispatchOutcome.Redo:
 						return true;
+					case KeyDispatchOutcome.Activate:
+						return self.activateFocused();
 					case KeyDispatchOutcome.Unhandled:
 						return false;
 				}
 			case UiSyntheticEvent.Scroll(target, deltaX, deltaY):
-				if (!self.uiHost.tree.isValid(target) || !Math.isFinite(deltaX) || !Math.isFinite(deltaY) || !self.uiHost.isInteractable(target)) {
-					return false;
-				}
-				if (self.uiHost.tree.kindOf(target) == ControlKind.Viewport) {
-					ViewportMode vm = self.uiHost.tree.viewportModeOf(target);
-					f64 curX = self.uiHost.tree.viewportScrollXOf(target);
-					f64 curY = self.uiHost.tree.viewportScrollYOf(target);
-					f64 zoom = self.uiHost.tree.viewportZoomOf(target);
-					f64 safeZoom = (Math.isFinite(zoom) && zoom > 0.0) ? zoom : 1.0;
-					f64 nx = (vm == ViewportMode.ScrollX || vm == ViewportMode.PanZoom2D) ? (curX + deltaX) : curX;
-					f64 ny = (vm == ViewportMode.ScrollY || vm == ViewportMode.PanZoom2D) ? (curY + deltaY) : curY;
-					Rect? vpRect = self.uiHost.layout.frame.rectOf(self.uiHost.tree, target);
-					f64 vpW = (vpRect != null && Math.isFinite(vpRect.width) && vpRect.width > 0.0) ? vpRect.width : self.viewportW;
-					f64 vpH = (vpRect != null && Math.isFinite(vpRect.height) && vpRect.height > 0.0) ? vpRect.height : self.viewportH;
-					f64 contentW = self.uiHost.tree.viewportContentWidthOf(target);
-					f64 contentH = self.uiHost.tree.viewportContentHeightOf(target);
-					if (Math.isFinite(contentW) && contentW > 0.0) {
-						f64 maxX = Math.max(0.0, contentW - (vpW / safeZoom));
-						nx = Math.clamp(nx, 0.0, maxX);
-					} else {
-						nx = Math.max(0.0, nx);
-					}
-					if (Math.isFinite(contentH) && contentH > 0.0) {
-						f64 maxY = Math.max(0.0, contentH - (vpH / safeZoom));
-						ny = Math.clamp(ny, 0.0, maxY);
-					} else {
-						ny = Math.max(0.0, ny);
-					}
-					if (Math.isFinite(nx) && Math.isFinite(ny)) {
-						self.uiHost.tree.setViewportCamera(target, nx, ny, safeZoom);
-					}
-				}
-				bool scrolled = self.uiHost.dispatchScroll(target, deltaX, deltaY);
-				self.uiHost.syncFrame(self.viewportW, self.viewportH);
-				return scrolled;
+				return Math.isFinite(deltaX) && Math.isFinite(deltaY) && self.uiHost.isInteractable(target) && self.scrollFrom(target, deltaX, deltaY);
 			case UiSyntheticEvent.Resize(width, height):
 				if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
 					return false;
@@ -268,10 +331,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 			case UiSyntheticEvent.Focus(target):
 				return self.uiHost.setFocus(target);
 			case UiSyntheticEvent.Blur(target):
-				if (self.uiHost.focusedHandle == target) {
-					return self.uiHost.setFocus(null);
-				}
-				return true;
+				return self.uiHost.focusedHandle == target && self.uiHost.setFocus(null);
 			case UiSyntheticEvent.SetTheme(themeMode):
 				self.uiBackend.setThemeMode(themeMode);
 				self.mode = themeMode;

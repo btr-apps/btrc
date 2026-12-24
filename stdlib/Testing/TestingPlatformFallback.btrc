@@ -3,7 +3,7 @@
 import Library.System.Clock;
 
 /// Web fallback runtime services backing `Library.Testing.PlatformBridge`.
-class TestingPlatformFallback {
+class TestingPlatformBackend {
 	/// Web target is single-threaded (no preemptive background OS threads).
 	@inline @realtime static bool hasBackgroundThreads() {
 		return false;

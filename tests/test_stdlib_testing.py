@@ -127,9 +127,10 @@ class TestLibraryTesting(unittest.TestCase):
         ):
             self.assertFalse((testing_dir / removed).exists(), f"relocated/demo file still present: {removed}")
         # Ensure zero hardcoded RefreshPreset / 60Hz defaults in QaTables
-        qa_table_text = (testing_dir / "tables" / "qa_tables.btrd").read_text()
+        qa_table_text = (testing_dir / "QaTables.btrc").read_text()
         self.assertNotIn("refresh_preset", qa_table_text)
         self.assertNotIn("Hz60", qa_table_text)
+        self.assertNotRegex(qa_table_text, r"60|16\.6|16_?66")
         self.assertFalse((testing_dir / "build").exists())
 
     def test_expect_test_runner_and_test_dir(self):
@@ -286,7 +287,7 @@ void main() {
 	Expect.equal(rep.totalEdges, 5);
 	Expect.equal(rep.visitedEdges, 5);
 	Expect.near(rep.stateCoveragePct, 100.0, 1e-6);
-	Expect.near(rep.edgeCoveragePct, 100.0, 1e-6);
+	Expect.near(rep.edgeCoveragePct || 0.0, 100.0, 1e-6);
 	Expect.isTrue(JSON.asObject(rep.toJSONValue()) != null);
 	Expect.isTrue(JSON.asObject(JSON.parse(rep.toJSON())) != null);
 	Console.print(true);
@@ -295,7 +296,7 @@ void main() {
 	QaCoverageReport mk1 = suite.runMonkey(1337, 30);
 	QaCoverageReport mk2 = suite.runMonkey(1337, 30);
 	QaCoverageReport mk3 = suite.runMonkey(9001, 30);
-	Expect.isTrue(mk1.passed && mk2.passed && mk1.trace.length == 30 && mk2.trace.length == 30);
+	Expect.isTrue(mk1.passed && mk2.passed && mk1.executedSteps == 30 && mk2.executedSteps == 30 && mk1.trace[0] == "<reset>");
 	bool identical = true;
 	bool differs = false;
 	for (i64 i = 0; i < 30; i += 1) {
@@ -730,7 +731,7 @@ void main() {
         # Verify target=windows compiles to C11 cleanly and reports hasBackgroundThreads() == false (zero watchdog spin)
         res_win = build(cross_pkg, Path(self._tmp.name) / "store_win", target="windows", jobs=2)
         self.assertEqual(res_win.diagnostics, [], f"target=windows failed: {res_win.diagnostics}")
-        win_plat_c = next(Path(p) for p in res_win.outputs if "TestingPlatformWindows" in p).read_text()
+        win_plat_c = next(Path(p) for p in res_win.outputs if "Library.Testing.PlatformBackend" in p).read_text()
         self.assertIn("return false;", win_plat_c)
         self.assertNotIn("return true;", win_plat_c)
 

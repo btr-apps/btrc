@@ -26,11 +26,8 @@ const i64 DEFAULT_PUMP_EVENT_LIMIT = 64;
 /// Safe non-WindowServer probe verifying live `Foundation` + `AppKit` linkage (`NSString` & `NSArray`).
 public bool probeAppKitRuntime() {
 	string probeToken = "btrc-appkit-ok";
-	NSString? ns = NSString_stringWithUTF8String(probeToken);
-	if (ns == null) {
-		return false;
-	}
-	string roundtrip = NSString_UTF8String(ns) || "";
+	NSString ns = makeAppKitString(probeToken);
+	string roundtrip = appKitText(ns);
 	u64 len = NSString_length(ns);
 	NSArray? empty = NSArray_array();
 	return roundtrip == probeToken && len == u64(probeToken.length) && empty != null;
@@ -220,6 +217,7 @@ public class AppKitWindow {
 public class AppKitBackend implements IUiBackend, IFrameCapture {
 	Map<u64, NSView> views;
 	Map<u64, NSView> scrollDocs;
+	Map<u64, NSView> scrollClips;
 	Map<u64, Vector<u64>> scrollChildren;
 	Map<u64, f64> scrollContentW;
 	Map<u64, f64> scrollContentH;
@@ -246,6 +244,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		ensureFlippedViewClass();
 		self.views = Map<u64, NSView>();
 		self.scrollDocs = Map<u64, NSView>();
+		self.scrollClips = Map<u64, NSView>();
 		self.scrollChildren = Map<u64, Vector<u64>>();
 		self.scrollContentW = Map<u64, f64>();
 		self.scrollContentH = Map<u64, f64>();
@@ -476,7 +475,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 			return null;
 		}
 		NSString? nsName = NSAppearance_name(app);
-		return nsName != null ? NSString_UTF8String(nsName) : null;
+		return nsName != null ? appKitText(nsName) : null;
 	}
 
 	/// Returns whether `handle`'s native `NSView` (or `Viewport` document view) uses top-left-origin flipped coordinates.
@@ -514,7 +513,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		if (sv == null) {
 			return false;
 		}
-		NSView? clip = NSScrollView_contentView(sv);
+		NSView? clip = self.scrollClips[handle];
 		if (clip == null) {
 			return false;
 		}
@@ -607,9 +606,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 				host.dispatchSelect(handle, idx);
 			}
 		} else if (k == ControlKind.TextField || k == ControlKind.SearchField) {
-			NSString? ns = NSControl_stringValue(v);
-			string txt = ns != null ? (NSString_UTF8String(ns) || "") : "";
-			host.dispatchSetText(handle, txt);
+			host.dispatchSetText(handle, appKitText(NSControl_stringValue(v)));
 		}
 	}
 
@@ -628,6 +625,11 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 				NSAppearanceCustomization_setAppearance(created, app);
 			}
 			self.views[handle] = created;
+			// Each read of a scroll view's clip view wraps it anew, so a scroll takes the one kept here.
+			NSView? clip = kind == ControlKind.Viewport ? NSScrollView_contentView(created) : null;
+			if (clip != null) {
+				self.scrollClips[handle] = clip;
+			}
 			if (isInteractiveAppKitControl(kind)) {
 				u64 hCopy = handle;
 				WeakAppKitBackendRef weakSelf = WeakAppKitBackendRef(self);
@@ -667,6 +669,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 			self.windowNodeHandle = 0;
 		}
 		self.scrollDocs.remove(handle);
+		self.scrollClips.remove(handle);
 		self.scrollChildren.remove(handle);
 		self.scrollContentW.remove(handle);
 		self.scrollContentH.remove(handle);
@@ -897,6 +900,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 			}
 			self.actionTargets.clearAll();
 			self.scrollDocs.clear();
+			self.scrollClips.clear();
 			self.scrollChildren.clear();
 			self.scrollContentW.clear();
 			self.scrollContentH.clear();

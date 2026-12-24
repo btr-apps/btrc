@@ -3,183 +3,22 @@
 import Library.Core.Bytes.BitStream;
 import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Bytes;
-import Library.Core.Bytes.CodecOps;
-import Library.Core.Compression.CompressionError;
 import Library.Core.Compression.DeflateTables;
-import Library.Core.Compression.PrefixCode;
+import Library.Core.Compression.Inflater;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
-import Library.Core.Vector;
 
 /// Pure-btrc RFC 1951 raw Deflate compressor and decompressor.
 public class Deflate {
-	private static PrefixCode fixedLitTree() {
-		Vector<i64> lens = Vector<i64>(288);
-		for (i64 i = 0; i < 288; i += 1) {
-			lens.push(deflateFixedLitBits(i));
-		}
-		return PrefixCode(lens);
-	}
-
-	private static PrefixCode fixedDistTree() {
-		Vector<i64> lens = Vector<i64>(32);
-		for (i64 i = 0; i < 32; i += 1) {
-			lens.push(5);
-		}
-		return PrefixCode(lens);
-	}
-
-	private static (PrefixCode, PrefixCode) readDynamicTrees(BitReader br) {
-		i64 hlit = i64(br.readBitsLSB(5)) + 257;
-		i64 hdist = i64(br.readBitsLSB(5)) + 1;
-		i64 hclen = i64(br.readBitsLSB(4)) + 4;
-		if (hlit > 286 || hdist > 32) {
-			throw CompressionError("invalid dynamic Huffman header counts");
-		}
-		Vector<i64> clLens = Vector<i64>(19);
-		clLens.resize(19, 0);
-		for (i64 i = 0; i < hclen; i += 1) {
-			clLens[deflateCodeLenOrder(i)] = i64(br.readBitsLSB(3));
-		}
-		PrefixCode clTree = PrefixCode(clLens);
-		if (clTree.hasGaps) {
-			throw CompressionError("incomplete Deflate code for code lengths");
-		}
-		i64 total = hlit + hdist;
-		Vector<i64> lengths = Vector<i64>(total);
-		while (lengths.length < total) {
-			i64 sym = clTree.decode(br);
-			if (sym < 16) {
-				lengths.push(sym);
-			} else {
-				switch (sym) {
-					case 16:
-						if (lengths.length == 0) {
-							throw CompressionError("repeat code 16 with no previous length");
-						}
-						i64 prev = lengths[lengths.length - 1];
-						i64 rep = i64(br.readBitsLSB(2)) + 3;
-						if (lengths.length + rep > total) {
-							throw CompressionError("code length repeat exceeds total");
-						}
-						for (i64 k = 0; k < rep; k += 1) {
-							lengths.push(prev);
-						}
-					case 17:
-						i64 rep = i64(br.readBitsLSB(3)) + 3;
-						if (lengths.length + rep > total) {
-							throw CompressionError("zero repeat 17 exceeds total");
-						}
-						for (i64 k = 0; k < rep; k += 1) {
-							lengths.push(0);
-						}
-					case 18:
-						i64 rep = i64(br.readBitsLSB(7)) + 11;
-						if (lengths.length + rep > total) {
-							throw CompressionError("zero repeat 18 exceeds total");
-						}
-						for (i64 k = 0; k < rep; k += 1) {
-							lengths.push(0);
-						}
-					default:
-						throw CompressionError("invalid code-length symbol");
-				}
-			}
-		}
-		Vector<i64> litLens = lengths.slice(0, hlit);
-		Vector<i64> distLens = lengths.slice(hlit, total);
-		return (Deflate.requireWhole(PrefixCode(litLens)), Deflate.requireWhole(PrefixCode(distLens)));
-	}
-
-	/// Refuses a code with gaps. As in zlib, a code of a single bit may have one, and a block without copies has no
-	/// distance codes at all.
-	private static PrefixCode requireWhole(PrefixCode code) {
-		if (code.hasGaps && code.symbols.length > 0 && !(code.symbols.length == 1 && code.counts[1] == 1)) {
-			throw CompressionError("incomplete Deflate prefix code");
-		}
-		return code;
-	}
-
-	private static void decodeHuffmanBlock(BitReader br, PrefixCode litTree, PrefixCode distTree, ByteBuffer out, i64? maxOutputBytes) {
-		while (true) {
-			i64 sym = litTree.decode(br);
-			if (sym < 256) {
-				if (maxOutputBytes != null && out.length >= maxOutputBytes) {
-					throw CompressionError("Deflate output exceeds maximum allowed size");
-				}
-				out.writeU8(u8(sym));
-			} else if (sym == 256) {
-				return;
-			} else {
-				i64 lenIdx = sym - 257;
-				if (lenIdx < 0 || lenIdx >= 29) {
-					throw CompressionError("invalid Deflate length symbol");
-				}
-				i64 length = deflateLenBase(lenIdx) + i64(br.readBitsLSB(deflateLenExtra(lenIdx)));
-				i64 distSym = distTree.decode(br);
-				if (distSym < 0 || distSym >= 30) {
-					throw CompressionError("invalid Deflate distance symbol");
-				}
-				i64 dist = deflateDistBase(distSym) + i64(br.readBitsLSB(deflateDistExtra(distSym)));
-				if (dist <= 0 || dist > out.length) {
-					throw CompressionError("Deflate backreference distance exceeds output buffer");
-				}
-				if (maxOutputBytes != null && length > maxOutputBytes - out.length) {
-					throw CompressionError("Deflate output exceeds maximum allowed size");
-				}
-				out.copyBack(dist, length);
-			}
-		}
-	}
-
 	/// Decompresses a raw RFC 1951 Deflate stream with an optional output byte cap (`null` means uncapped).
 	public static (MemoryRange<u8>, i64) decompressWithConsumed(MemoryRange<u8> input, i64? maxOutputBytes = null) {
 		if (maxOutputBytes != null && maxOutputBytes < 0) {
 			throw InvalidArgumentError("maxOutputBytes must be non-negative");
 		}
-		try {
-			return Deflate.decompressWithConsumedInner(input, maxOutputBytes);
-		} catch (FormatError err) {
-			throw CompressionError(err.message());
-		}
-	}
-
-	private static (MemoryRange<u8>, i64) decompressWithConsumedInner(MemoryRange<u8> input, i64? maxOutputBytes) {
-		BitReader br = BitReader(input);
-		i64 initCap = Math.min(Math.satAdd(Math.satMul(input.length, 2), 16), 65536);
-		if (maxOutputBytes != null) {
-			initCap = Math.min(initCap, maxOutputBytes);
-		}
-		ByteBuffer out = ByteBuffer(initCap);
-		bool isFinal = false;
-		while (!isFinal) {
-			isFinal = br.readBitsLSB(1) != 0;
-			u64 btype = br.readBitsLSB(2);
-			switch (btype) {
-				case 0:
-					MemoryRange<u8> hdr = br.readAlignedBytes(4);
-					u16 len = CodecOps.readU16LE(hdr, 0);
-					u16 nlen = CodecOps.readU16LE(hdr, 2);
-					if ((len ^ nlen) != 0xFFFF) {
-						throw CompressionError("corrupt Deflate stored block length complement");
-					}
-					if (maxOutputBytes != null && i64(len) > maxOutputBytes - out.length) {
-						throw CompressionError("Deflate output exceeds maximum allowed size");
-					}
-					MemoryRange<u8> raw = br.readAlignedBytes(i64(len));
-					out.writeBytes(raw);
-				case 1:
-					Deflate.decodeHuffmanBlock(br, Deflate.fixedLitTree(), Deflate.fixedDistTree(), out, maxOutputBytes);
-				case 2:
-					var (lt, dt) = Deflate.readDynamicTrees(br);
-					Deflate.decodeHuffmanBlock(br, lt, dt, out, maxOutputBytes);
-				default:
-					throw CompressionError("reserved Deflate block type 3");
-			}
-		}
-		br.alignToByte();
-		return (out.toMemoryRange(), br.bytePosition);
+		Inflater stream = Inflater.whole(input, false);
+		MemoryRange<u8> out = stream.readAll(maxOutputBytes);
+		return (out, stream.inputUsed);
 	}
 
 	/// Decompresses a raw RFC 1951 Deflate stream with an optional maximum output byte limit (`null` means uncapped).

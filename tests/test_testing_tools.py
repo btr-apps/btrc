@@ -178,6 +178,25 @@ void main() {
 }
 """), ["frame_time_not_measured frame_allocs_not_measured rss_not_measured", "passes", "frame_allocs", "passes"])
 
+    def test_a_process_says_when_nobody_counted_its_allocations(self):
+        self.assertEqual(self.lines("""import Library.Core.Data.JSON;
+import Library.System.ProcessMetrics;
+
+string counted(ProcessSnapshot sample) {
+	return JSON.stringify((JSON.asObject(sample.toJSONValue()) || Map<string, JSONValue>())["heap_allocs"] || JSONValue.Text("nothing"));
+}
+
+void main() {
+	ProcessSnapshot alone = ProcessMetrics.sample();
+	ProcessSnapshot before = ProcessMetrics.sample(10);
+	ProcessSnapshot after = ProcessMetrics.sample(25);
+	Console.print(f"{counted(alone)} {counted(before)} {counted(ProcessMetrics.sample(0))}");
+	Console.print(f"{ProcessMetrics.diff(before, after).allocDelta == 15} {ProcessMetrics.diff(before, alone).allocDelta == -10}");
+	ProcessSnapshot none = ProcessSnapshot(1, 2, 3);
+	Console.print(f"{none == ProcessSnapshot(1, 2, 3)} {none == ProcessSnapshot(1, 2, 3, 0)} {ProcessDelta(1, 2, 3, 0) == ProcessDelta(1, 2, 3, null)}");
+}
+"""), ["null 10 0", "true false", "true false false"])
+
     def test_telemetry_without_measurements_is_not_within_budget(self):
         self.assertEqual(self.lines("""import Library.Core.Data.JSON;
 import Library.Testing.UiTelemetry;
@@ -208,9 +227,11 @@ import Library.Testing.QaSuite;
 class App {
 	public string state = "closed";
 	public bool stuck = false;
+	Vector<i64> waits = [];
 	public App() {}
 
 	public void open(i64 millis) {
+		self.waits = [millis]; // allocates, whatever the clock does
 		Clock.sleepMillis(millis);
 		self.state = self.stuck ? "closed" : "open";
 	}
@@ -477,7 +498,7 @@ class Idle implements IUiDriverTarget {
 	public UiInspectNode? inspectNode(u64 handle) { return null; }
 	public bool dispatchEvent(UiSyntheticEvent ev) { self.work(); return true; }
 	public string invokeMcpJson(string requestJson) { return ""; }
-	public void captureFrame(FrameBuffer into) { self.work(); if (!self.blank) { into.resize(8, 8); } }
+	public void captureFrame(FrameBuffer into) { self.work(); if (!self.blank) { into.resize(8, 8); into.frame.setPixelRgba(4, 4, 0xFFFFFFFF); } }
 	public i64 viewRebuildCount { get => 0; }
 	public f64 displayRefreshHz { get => 120.0; }
 	public f64 backingScale { get => 1.0; }
@@ -591,7 +612,7 @@ AutoQaReport check(UiSession session, string metric) {
 void main() {
 	UiSession session = UiSession.headless(640, 400, 120.0);
 	try {
-		button(session, window(session, 640.0, 400.0), "play");
+		session.host.onClick(button(session, window(session, 640.0, 400.0), "play"), (u64 clicked) => {});
 		session.sync();
 		Console.print(status(check(session, "view_rebuilds")));
 		Console.print(status(check(session, "edge_coverage_pct")));

@@ -49,7 +49,7 @@ syntax pp_defined;
 syntax pp_false;
 @syntax("_Nullable", "__nullable", "nullable", "__null_unspecified", "_Null_unspecified", "_Nullable_result")
 syntax nullable;
-@syntax("_Nonnull", "__nonnull", "nonnull")
+@syntax("_Nonnull", "__nonnull", "nonnull", "__nonnull__")
 syntax nonnull;
 @syntax("__const")
 syntax const_kw;

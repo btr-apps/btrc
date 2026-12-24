@@ -9,6 +9,7 @@ import gzip
 import io
 import random
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -68,6 +69,19 @@ void main() {
 	}
 }
 """), ["4", "1", "4", *(line for at in (1, 0, 3) for line in [f"C would end this text at the NUL in byte {at}"] * 2)])
+
+    def test_text_goes_whole_to_an_interface_that_takes_its_length(self):
+        self.assertEqual(self.run_program("CountedText", """
+import Library.Core.Text.UTF8;
+
+void main() {
+	for text in ["", "a\\0b", "é".slice(0, 1) + "b", "日🎧"] {
+		string units = "";
+		for unit in UTF8.encodeUTF16Units(text) { units += f" {i64(unit)}"; }
+		Console.print(f"{UTF8.encodeUTF16Units(text).length}:{units}");
+	}
+}
+"""), ["0:", "3: 97 0 98", "2: 65533 98", "3: 26085 55356 57255"])
 
     def test_a_file_is_not_deleted_by_a_name_with_a_nul(self):
         lines = self.run_program("NulUnlink", """
@@ -185,6 +199,31 @@ i32 main(Vector<string> args) {
             self.assertEqual(archive.namelist(), ["plain.txt", "é/中.txt", "😀", b"half\xc3".decode("cp437")])
             self.assertIsNone(archive.testzip())
         self.assertEqual(lines[1:], [b"a\xffb".hex()])
+
+    def test_a_count_of_entries_that_the_directory_has_no_room_for(self):
+        self.run_program("ZipCount", """
+import Library.Core.Bytes.Bytes;
+import Library.Core.Compression.{CompressionError, Zip};
+
+i32 main(Vector<string> args) {
+	for (i64 i = 1; i < args.length; i += 1) {
+		try {
+			Console.print(ZipReader.open(Bytes.hexDecode(args[i])).entries().length);
+		} catch (CompressionError error) {
+			Console.print(error.message());
+		}
+	}
+	return 0;
+}
+""")
+        kept = io.BytesIO()
+        with zipfile.ZipFile(kept, "w") as archive:
+            archive.writestr("a", "")
+        right = kept.getvalue()
+        claims = [data[:-14] + struct.pack("<HH", count, count) + data[-10:]
+                  for data, count in ((right, 1), (right, 2), (bytes.fromhex("504b0506") + bytes(18), 65534))]
+        short = "the ZIP directory is too short for its entries"
+        self.assertEqual(self.run_again([claim.hex() for claim in claims]), ["1", short, short])
 
 
 class RegularExpressions(Text):

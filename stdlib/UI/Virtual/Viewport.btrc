@@ -1,12 +1,17 @@
 //! Viewport: `Camera2D`-driven clipped viewport integrating `ViewportMode`, `VirtualIndex`,
-//! `ViewportRecycler`, and `ElementPool` to position visible recycled subtrees in viewport-relative
+//! and `ElementPool` to position visible recycled subtrees in viewport-relative
 //! `backingScale`-snapped coordinates safe at 1,000,000+ rows.
+//!
+//! A scroll binds only the items that come into the window, and allocates nothing: the slots of a full window of rows
+//! that are all as high are mounted with the first items.
 
 import Library.UI.Geometry;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ElementPool;
-import Library.UI.Virtual.ViewportRecycler;
 import Library.UI.Virtual.VirtualIndex;
+
+/// How near a view has to be to its end to be at it: a system rounds the positions it scrolls to.
+const f64 END_SLACK = 0.5;
 
 /// Snapshot of one active visible recycled cell inside a `Viewport`.
 public struct ViewportCell {
@@ -31,13 +36,33 @@ public struct ViewportCell {
 	@inline @realtime public PoolSlot slot { get => self.slotRef; }
 }
 
+/// What shows an item in a slot of a viewport.
+public interface ICellBinder {
+	/// Shows `item` in `slot`, which is at `at` in the viewport.
+	void bindCell(ControlHost host, PoolSlot slot, i64 item, Rect at);
+}
+
 /// A view that shows the items in its viewport's window in recycled slots, such as a list or a grid.
-public interface IVirtualView {
+public interface IVirtualView extends ICellBinder {
 	/// Where the view is scrolled to, and how large its window is.
 	Viewport view { get; }
 
-	/// Shows the items that are in the window now, and returns how many there are.
-	i64 showItems(ControlHost host);
+	/// Shows the items that are in the window now, and returns how many there are. After a scroll, the items that were in
+	/// the window before only move: `scrolled` says that nothing else has changed.
+	i64 showItems(ControlHost host, bool scrolled);
+}
+
+/// Shows items with a function.
+class FunctionBinder implements ICellBinder {
+	Function<void(ControlHost, PoolSlot, i64, Rect)> bind;
+
+	FunctionBinder(Function<void(ControlHost, PoolSlot, i64, Rect)> bind) {
+		self.bind = bind;
+	}
+
+	public void bindCell(ControlHost host, PoolSlot slot, i64 item, Rect at) {
+		self.bind(host, slot, item, at);
+	}
 }
 
 /// Weak reference that keeps a node's callbacks from owning the view they belong to.
@@ -67,16 +92,15 @@ public void followScroll(ControlHost host, u64 node, IVirtualView view) {
 			window.setViewportSize(solved.width, window.mode == ViewportMode.ScrollX ? window.viewportHeight : solved.height, live.backingScale);
 		}
 		window.scrollTo(live.tree.viewportScrollXOf(scrolled), live.tree.viewportScrollYOf(scrolled));
-		shown.showItems(live);
+		shown.showItems(live, true);
 	});
 }
 
-/// Clipped virtualized viewport over `Camera2D`, `VirtualIndex`, `ViewportRecycler`, and `ElementPool`.
+/// Clipped virtualized viewport over `Camera2D`, `VirtualIndex`, and `ElementPool`.
 public class Viewport {
 	private Camera2D cam;
 	private ViewportMode vpMode;
 	private VirtualIndex idx;
-	private ViewportRecycler<i64> rec;
 	private ElementPool slotPool;
 	private u32 tplId;
 	private f64 vpW;
@@ -85,6 +109,13 @@ public class Viewport {
 	private i64 columns;
 	private f64 colGap;
 	private Vector<ViewportCell> activeCells;
+	private bool scrolledToEnd = true;
+	private i64 overscanRows;
+	private i64 windowFirst = -1;
+	private i64 windowEnd = 0;
+	private i64 direction = 0;
+	private i64 reservedSlots = 0;
+	private bool changed = false;
 
 	/// Creates a `Viewport` driving recycled cells over `index` and `pool` with `mode` and `overscan`.
 	public Viewport(ViewportMode mode, VirtualIndex index, ElementPool pool, u32 templateId, f64 width, f64 height, i64 overscan = 2, f64 backingScale = 1.0, i64 columns = 1, f64 columnGap = 0.0) {
@@ -100,7 +131,7 @@ public class Viewport {
 		self.cam = Camera2D(0.0, 0.0, 1.0);
 		self.vpMode = mode;
 		self.idx = index;
-		self.rec = ViewportRecycler<i64>(Math.max(16, (overscan * 2 + 64) * columns), overscan);
+		self.overscanRows = overscan;
 		self.slotPool = pool;
 		self.tplId = templateId;
 		self.vpW = width;
@@ -114,7 +145,16 @@ public class Viewport {
 	/// Snapshot copy of this viewport's `Camera2D` (assign back or call `scrollBy`/`scrollTo`/`zoomAt`/`setZoomLimits` to mutate).
 	@inline @realtime public Camera2D camera { get => self.cam; set {
 		self.cam = value;
+		self.noteEnd();
 	} }
+
+	/// Whether the last scroll left the view at the end of its items. Items that are added and a new size don't change that.
+	@inline @realtime public bool isAtEnd { get => self.scrolledToEnd; }
+
+	@realtime private void noteEnd() {
+		f64 seen = self.vpMode == ViewportMode.ScrollX ? self.cam.x + self.vpW / self.cam.zoom : self.cam.y + self.vpH / self.cam.zoom;
+		self.scrolledToEnd = seen >= self.idx.totalHeight - END_SLACK;
+	}
 
 	/// Updates minimum and maximum zoom bounds in place while preserving current position and clamped zoom.
 	public void setZoomLimits(f64 minZoom, f64 maxZoom) {
@@ -123,14 +163,26 @@ public class Viewport {
 	@inline @realtime public ViewportMode mode { get => self.vpMode; }
 	@inline @realtime public VirtualIndex index { get => self.idx; set {
 		self.idx = value;
+		self.changed = true;
 	} }
+
+	/// Says that what the cells show has changed, so every one of them is bound the next time they are shown.
+	@inline @realtime public void markChanged() {
+		self.changed = true;
+	}
 	@inline @realtime public ElementPool pool { get => self.slotPool; }
 	@inline @realtime public f64 viewportWidth { get => self.vpW; }
 	@inline @realtime public f64 viewportHeight { get => self.vpH; }
 	@inline @realtime public f64 backingScale { get => self.scale; }
-	@inline @realtime public i64 scrollDirection { get => self.rec.scrollDirection; }
-	@inline @realtime @range(min = 0) public i64 visibleFirst { get => self.rec.visibleFirst; }
-	@inline @realtime @range(min = 0) public i64 visibleEnd { get => self.rec.visibleEnd; }
+	@inline @realtime public i64 scrollDirection { get => self.direction; }
+	@inline @realtime @range(min = 0) public i64 visibleFirst { get {
+		i64 v = self.windowFirst;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 visibleEnd { get {
+		i64 v = self.windowEnd;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Updates viewport size and display backing scale.
 	public void setViewportSize(f64 width, f64 height, f64 backingScale = 1.0) {
@@ -159,6 +211,7 @@ public class Viewport {
 			case ViewportMode.PanZoom2D:
 				self.cam.panBy(deltaX, deltaY);
 		}
+		self.noteEnd();
 	}
 
 	/// Jumps the camera directly to world position `(x, y)` clamped to content bounds for scroll modes.
@@ -175,6 +228,7 @@ public class Viewport {
 			case ViewportMode.PanZoom2D:
 				self.cam.setPosition(x, y);
 		}
+		self.noteEnd();
 	}
 
 	/// Applies magnification around viewport anchor `(anchorVx, anchorVy)` when in `PanZoom2D` mode.
@@ -198,73 +252,102 @@ public class Viewport {
 		return self.cam.cellViewportFrame(wx, offset, cellW, extent, self.scale);
 	}
 
+	private void moveWindow(i64 first, i64 end) {
+		bool same = self.windowFirst < 0 || first == self.windowFirst;
+		self.direction = same ? 0 : first > self.windowFirst ? 1 : -1;
+		self.windowFirst = first;
+		self.windowEnd = end;
+	}
+
+	/// Mounts the slots that a window `extent` long can need wherever it is scrolled to. How many rows of different
+	/// heights fit isn't known before they are shown, so their slots are mounted when they come.
+	private void reserveSlots(ControlHost host, u64 viewportHandle, i64 totalItems, f64 extent) {
+		if (!self.idx.isUniform) {
+			return;
+		}
+		f64 rows = Math.ceil(extent / self.idx.heightOf(0)) + 1.0 + 2.0 * f64(self.overscanRows);
+		i64 count = i64(Math.min(rows * f64(self.columns), f64(totalItems)));
+		if (count > self.reservedSlots) {
+			self.slotPool.reserve(host, viewportHandle, self.tplId, count);
+			self.activeCells.reserve(count);
+			self.reservedSlots = count;
+		}
+	}
+
+	private void place(ControlHost host, PoolSlot slot, Rect at) {
+		if (host.tree.isValid(slot.rootHandle)) {
+			host.tree.setLocalPosition(slot.rootHandle, at.x, at.y);
+			host.tree.setPreferredSize(slot.rootHandle, at.width, at.height);
+		}
+	}
+
 	/// Synchronizes visible cells in `ElementPool` under `viewportHandle`, releasing unpinned invisible slots
 	/// and binding every visible cell in viewport-relative snapped coordinates.
 	public i64 syncVisible(ControlHost host, u64 viewportHandle, i64 totalItems, Function<void(ControlHost, PoolSlot, i64, Rect)> bindCell) {
+		return self.showCells(host, viewportHandle, totalItems, FunctionBinder(bindCell));
+	}
+
+	/// Shows the cells in the window as `syncVisible` does. When only the scroll position changed, `scrolled` is true, and
+	/// `cells` binds only those that came into the window, unless `markChanged` was called.
+	public i64 showCells(ControlHost host, u64 viewportHandle, i64 totalItems, ICellBinder cells, bool scrolled = false) {
+		bool all = !scrolled || self.changed;
+		self.changed = false;
+		self.activeCells.clear();
 		if (totalItems <= 0 || self.idx.itemCount == 0) {
 			self.slotPool.releaseOutsideWindow(host, 0, 0);
-			self.activeCells.clear();
+			self.moveWindow(0, 0);
 			host.tree.setViewportMode(viewportHandle, self.vpMode);
 			host.tree.setViewportCamera(viewportHandle, self.cam.x, self.cam.y, self.cam.zoom);
 			host.tree.setViewportContentSize(viewportHandle, self.vpW, 0.0);
 			return 0;
 		}
-		f64 axisScroll = self.vpMode == ViewportMode.ScrollX ? self.cam.x : self.cam.y;
-		f64 axisExtent = (self.vpMode == ViewportMode.ScrollX ? self.vpW : self.vpH) / self.cam.zoom;
-		self.rec.updateViewport(self.idx, axisScroll, axisExtent, (i64 k) => k);
-		i64 firstRow = self.rec.visibleFirst;
-		i64 endRow = self.rec.visibleEnd;
+		bool sideways = self.vpMode == ViewportMode.ScrollX;
+		f64 extentShown = (sideways ? self.vpW : self.vpH) / self.cam.zoom;
+		var (firstRow, endRow) = self.idx.visibleRange(sideways ? self.cam.x : self.cam.y, extentShown, self.overscanRows);
+		self.moveWindow(firstRow, endRow);
 		i64 firstItem = Math.clamp(firstRow * self.columns, 0, totalItems);
 		i64 endItem = Math.clamp(endRow * self.columns, firstItem, totalItems);
 		self.slotPool.releaseOutsideWindow(host, firstItem, endItem);
-		self.activeCells.clear();
+		self.reserveSlots(host, viewportHandle, totalItems, extentShown);
 
-		// Reposition any pinned slots that survived outside [firstItem, endItem) to their true off-screen coordinates.
-		for pinnedSlot in self.slotPool.activeSlots() {
-			i64 pKey = pinnedSlot.boundItemKey;
-			if (pKey >= 0 && (pKey < firstItem || pKey >= endItem)) {
-				i64 pRow = pKey / self.columns;
-				if (pRow < self.idx.itemCount) {
-					Rect offR = self.cellViewportRect(pKey);
-					u64 pRoot = pinnedSlot.rootHandle;
-					host.withQuiet(() => {
-						if (host.tree.isValid(pRoot)) {
-							host.tree.setLocalPosition(pRoot, offR.x, offR.y);
-							host.tree.setPreferredSize(pRoot, offR.width, offR.height);
-						}
-					});
-				}
+		// A pinned slot stays with its item outside the window: it moves along, and shows a change when it comes back.
+		for slot in self.slotPool.allSlots {
+			i64 item = slot.boundItemKey;
+			if (item >= 0 && (item < firstItem || item >= endItem) && item / self.columns < self.idx.itemCount) {
+				self.place(host, slot, self.cellViewportRect(item));
+				slot.unbound = slot.unbound || all;
 			}
 		}
 
-		f64 contentW = self.vpMode == ViewportMode.ScrollX ? self.idx.totalHeight : self.vpW;
-		f64 contentH = self.vpMode == ViewportMode.ScrollX ? self.vpH : self.idx.totalHeight;
 		host.tree.setViewportMode(viewportHandle, self.vpMode);
 		host.tree.setViewportCamera(viewportHandle, self.cam.x, self.cam.y, self.cam.zoom);
-		host.tree.setViewportContentSize(viewportHandle, contentW, contentH);
+		host.tree.setViewportContentSize(viewportHandle, sideways ? self.idx.totalHeight : self.vpW, sideways ? self.vpH : self.idx.totalHeight);
 
 		f64 cellW = self.columns > 1 ? Math.max(0.0, (self.vpW - self.colGap * f64(self.columns - 1)) / f64(self.columns)) : self.vpW;
 		i64 bound = 0;
-		for (i64 item = firstItem; item < endItem; item += 1) {
-			i64 row = item / self.columns;
-			i64 col = item % self.columns;
-			if (row >= self.idx.itemCount) {
-				break;
-			}
-			f64 offset = self.idx.offsetOf(row);
-			f64 extent = self.idx.heightOf(row);
-			Rect worldR = self.vpMode == ViewportMode.ScrollX ? Rect(offset, 0.0, extent, self.vpH) : Rect(f64(col) * (cellW + self.colGap), offset, cellW, extent);
-			Rect viewR = self.cam.cellViewportFrame(worldR.x, worldR.y, worldR.width, worldR.height, self.scale);
-			PoolSlot slot = self.slotPool.acquire(host, viewportHandle, self.tplId, item);
-			host.withQuiet(() => {
-				if (host.tree.isValid(slot.rootHandle)) {
-					host.tree.setLocalPosition(slot.rootHandle, viewR.x, viewR.y);
-					host.tree.setPreferredSize(slot.rootHandle, viewR.width, viewR.height);
+		host.beginQuiet();
+		try {
+			for (i64 item = firstItem; item < endItem; item += 1) {
+				i64 row = item / self.columns;
+				i64 col = item % self.columns;
+				if (row >= self.idx.itemCount) {
+					break;
 				}
-				bindCell(host, slot, item, viewR);
-			});
-			self.activeCells.push(ViewportCell(item, worldR, viewR, slot));
-			bound += 1;
+				f64 offset = self.idx.offsetOf(row);
+				f64 extent = self.idx.heightOf(row);
+				Rect worldR = sideways ? Rect(offset, 0.0, extent, self.vpH) : Rect(f64(col) * (cellW + self.colGap), offset, cellW, extent);
+				Rect viewR = self.cam.cellViewportFrame(worldR.x, worldR.y, worldR.width, worldR.height, self.scale);
+				PoolSlot slot = self.slotPool.acquire(host, viewportHandle, self.tplId, item);
+				self.place(host, slot, viewR);
+				if (slot.unbound || all) {
+					cells.bindCell(host, slot, item, viewR);
+					slot.unbound = false;
+				}
+				self.activeCells.push(ViewportCell(item, worldR, viewR, slot));
+				bound += 1;
+			}
+		} finally {
+			host.endQuiet();
 		}
 		return bound;
 	}

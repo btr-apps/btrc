@@ -6,6 +6,7 @@ import re
 
 from . import bind_memory as bmem, bind_report as brep
 from .bind_const import check_c_sym, emit_const
+from .bind_rec import valid_fnptr
 from .bind_rules import format_c_abi
 from .conventions import (C_ABI_RE, BindingError, BoundFunc, BoundParam, ClassifiedModule, Convention,
                           HandleSpec, RawUnit, Surface)
@@ -20,7 +21,7 @@ def _check_lit(val: str, what: str, forbid: str = "") -> str:
 
 
 def _check_c_abi(val: str, what: str = "abi") -> str:
-    if not C_ABI_RE.match(val):
+    if not (C_ABI_RE.match(val) or valid_fnptr(val)):
         raise BindingError("E0144", f"unsafe C {what} '{val}'")
     return val
 
@@ -105,6 +106,9 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
     safe_params, decls, preps, commits, outs, arg_by_idx = [], [], [], [], [], {}
     str_arrs, jni_refs, rt_guards, objc_recv = [], [], [], ""
     for p in fn.params:
+        if p.role == "left_out":
+            arg_by_idx[p.orig_idx] = wp("zeroPtr")
+            continue
         if p.role in ("out_scalar", "out_handle", "out_view"):
             zero = (surf.part("cb", "valRecZeroStruct").format(type=p.elem_type) if p.check == "out_valrec"
                     else brep.zero_literal(surf, p.elem_type, float_types))

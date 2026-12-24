@@ -165,7 +165,7 @@ class CReader:
     def _parse_tokens(self, toks: list[str], header: str, real: Path | None, dirs: list[tuple[int, str, object]] = (),
                       depth: int = 0, cur_dir: Path | None = None, is_sdk: bool = False,
                       assume_nonnull: bool = False, expand: bool = True) -> bool:
-        pos, n, saw_objc, di = 0, len(toks), False, 0
+        pos, n, saw_objc, di, lead = 0, len(toks), False, 0, []
         s_nb, s_ne, s_oskip = (
             self.conv.syntax_set(r) for r in ("assume_nonnull_begin", "assume_nonnull_end", "objc_skip"))
         while pos < n:
@@ -182,8 +182,9 @@ class CReader:
                 saw_objc = True
                 pos, assume_nonnull = bind_objc.parse_objc_block(self, toks, pos, header, assume_nonnull, real)
             elif tok in self.s_ign:
-                pos = (bind_scan.skip_balanced(toks, pos + 1, "(", ")")
+                end = (bind_scan.skip_balanced(toks, pos + 1, "(", ")")
                        if pos + 1 < n and toks[pos + 1] == "(" else pos + 1)
+                lead, pos = lead + toks[pos:end], end
             elif tok == "{":
                 pos = bind_scan.skip_balanced(toks, pos, "{", "}")
             elif expand and tok in self.defines.calls and toks[pos + 1:pos + 2] == ["("]:
@@ -197,8 +198,8 @@ class CReader:
                                               self._not_macros)
                 if stmt := bind_scan.expand_type_macros(toks[pos:end], self.macros, self._type_words, self.s_c_tags,
                                                         self._named):
-                    self._parse_stmt(stmt, header, assume_nonnull, real)
-                pos = end + (1 if end < n and toks[end] == ";" else 0)
+                    self._parse_stmt(stmt, header, assume_nonnull, real, lead)
+                lead, pos = [], end + (1 if end < n and toks[end] == ";" else 0)
         saw_objc |= self._flush_pp(dirs, di, n, header, real, depth, cur_dir, is_sdk)[1]
         if saw_objc and real is None:
             self.unit.objc_headers.add((header, False))
@@ -223,7 +224,8 @@ class CReader:
                                                 eval_failed=fail, header=header)
                 self._sync_cast(name)
 
-    def _parse_stmt(self, stmt: list[str], header: str, assume_nonnull: bool, real: Path | None) -> None:
+    def _parse_stmt(self, stmt: list[str], header: str, assume_nonnull: bool, real: Path | None,
+                    lead: list[str]) -> None:
         if stmt[0] in self.conv.syntax_set("type_decl"):
             return self._parse_typedef(stmt[1:], header, real)
         if stmt[0] in self.conv.syntax_set("cf_enum"):
@@ -242,7 +244,8 @@ class CReader:
                 params, variadic = bind_c_decl.parse_c_params(self, split[1], assume_nonnull)
                 self.unit.functions[head[-1]] = RawFunc(
                     head[-1], self._parse_type_ref(head[:-1], meta, assume_nonnull), params, variadic, "c_fn",
-                    availability=meta["avail"], header=header, header_path=real)
+                    availability=meta["avail"], header=header, header_path=real,
+                    never_null=bind_c_decl.never_null(lead + split[0] + split[2], len(params), self.conv))
                 return
         if stmt[0] in self.s_c_tags:
             return (self._parse_enum(stmt, header, real) if stmt[0] in self.s_enum

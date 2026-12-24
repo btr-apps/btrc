@@ -9,7 +9,7 @@ const i64 TIMERFD_EXPIRATION_BYTES = 8;
 const i64 LINUX_WATCH_MAX_SLEEP_MS = 500;
 
 /// Linux/Android watchdog clock backend using `CLOCK_MONOTONIC` `timerfd`.
-class PosixLinuxClock {
+class PosixClockBackend {
 	/// Opens and arms a periodic `CLOCK_MONOTONIC` `timerfd` paced to `sliceMs`, returning `(tfd, sliceNs, 1)`.
 	static (i32, u64, u64) watchClockOpen(i64 sliceMs) {
 		i64 clampedMs = Math.min(Math.max(1, sliceMs), I64_MAX / NANOS_PER_MILLI);

@@ -1,4 +1,4 @@
-//! Lexer: source-location-tracking tokenizer driven by generated `TokenTable`.
+//! Lexer: source-location-tracking tokenizer driven by `TokenTable`.
 
 import Library.Core.Bytes.Ascii;
 import Library.Scripting.Error;

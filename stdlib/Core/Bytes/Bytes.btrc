@@ -279,6 +279,13 @@ public class ByteBuffer {
 		return MemoryRange<u8>(copy, copy.start, len, 0);
 	}
 
+	/// Gives the accumulated bytes away without a copy. The buffer is empty afterwards.
+	public MemoryRange<u8> take() {
+		Storage<u8> full = self.storage;
+		self.storage = Storage<u8>(0);
+		return MemoryRange<u8>(full, full.start, full.count, 0);
+	}
+
 	/// Copies the accumulated bytes into a UTF-8 `string`.
 	public string toString() {
 		return string.fromBytes(self.toMemoryRange());
@@ -288,11 +295,13 @@ public class ByteBuffer {
 /// Bounds-checked sequential binary reader over a `MemoryRange<u8>`.
 public class BinaryReader {
 	MemoryRange<u8> data;
+	string tooShort;
 	i64 pos = 0;
 
-	/// Creates a reader positioned at byte offset `0` of `data`.
-	public BinaryReader(MemoryRange<u8> data) {
+	/// Creates a reader positioned at byte offset `0` of `data`. A read past the end throws `FormatError(tooShort)`.
+	public BinaryReader(MemoryRange<u8> data, string tooShort = "unexpected end of binary input") {
 		self.data = data;
+		self.tooShort = tooShort;
 	}
 
 	/// Current byte offset.
@@ -317,15 +326,13 @@ public class BinaryReader {
 
 	/// Advances the read cursor by `count` bytes.
 	public void skip(i64 count) {
-		if (count < 0 || count > self.data.length - self.pos) {
-			throw FormatError("unexpected end of binary input");
-		}
+		self.require(count);
 		self.pos += count;
 	}
 
 	private void require(i64 n) {
 		if (n < 0 || n > self.data.length - self.pos) {
-			throw FormatError("unexpected end of binary input");
+			throw FormatError(self.tooShort);
 		}
 	}
 
@@ -344,6 +351,7 @@ public class BinaryReader {
 
 	/// Reads a little-endian `u16`.
 	public u16 readU16LE() {
+		self.require(2);
 		u16 v = CodecOps.readU16LE(self.data, self.pos);
 		self.pos += 2;
 		return v;
@@ -351,6 +359,7 @@ public class BinaryReader {
 
 	/// Reads a big-endian `u16`.
 	public u16 readU16BE() {
+		self.require(2);
 		u16 v = CodecOps.readU16BE(self.data, self.pos);
 		self.pos += 2;
 		return v;
@@ -368,13 +377,22 @@ public class BinaryReader {
 
 	/// Reads a little-endian `u32`.
 	public u32 readU32LE() {
+		self.require(4);
 		u32 v = CodecOps.readU32LE(self.data, self.pos);
 		self.pos += 4;
 		return v;
 	}
 
+	/// Reads a little-endian `u32` that must be `value`, and throws `FormatError(otherwise)` if it isn't.
+	public void expectU32LE(u32 value, string otherwise) {
+		if (self.readU32LE() != value) {
+			throw FormatError(otherwise);
+		}
+	}
+
 	/// Reads a big-endian `u32`.
 	public u32 readU32BE() {
+		self.require(4);
 		u32 v = CodecOps.readU32BE(self.data, self.pos);
 		self.pos += 4;
 		return v;
@@ -392,6 +410,7 @@ public class BinaryReader {
 
 	/// Reads a little-endian `u64`.
 	public u64 readU64LE() {
+		self.require(8);
 		u64 v = CodecOps.readU64LE(self.data, self.pos);
 		self.pos += 8;
 		return v;
@@ -399,6 +418,7 @@ public class BinaryReader {
 
 	/// Reads a big-endian `u64`.
 	public u64 readU64BE() {
+		self.require(8);
 		u64 v = CodecOps.readU64BE(self.data, self.pos);
 		self.pos += 8;
 		return v;

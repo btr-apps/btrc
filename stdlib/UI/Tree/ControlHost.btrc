@@ -214,12 +214,21 @@ public class ControlHost {
 
 	/// Runs `action` with `quietDepth` incremented so programmatic sync cannot re-enter event handlers.
 	public void withQuiet(Function<void()> action) {
-		self.quietLevel += 1;
+		self.beginQuiet();
 		try {
 			action();
 		} finally {
-			self.quietLevel -= 1;
+			self.endQuiet();
 		}
+	}
+
+	/// Does what `withQuiet` does without a closure, for code that runs on every frame. `endQuiet` belongs in a `finally`.
+	@inline @realtime void beginQuiet() {
+		self.quietLevel += 1;
+	}
+
+	@inline @realtime void endQuiet() {
+		self.quietLevel -= 1;
 	}
 
 	/// Creates a node in both `ViewTree` and the bound backend.
@@ -546,6 +555,7 @@ public class ControlHost {
 		self.requireValidHandle(handle);
 		self.selectHandlers[handle] = handler;
 	}
+	/// Calls `handler` with the node and how far it moved, or for a node that isn't a viewport, how far the scroll goes.
 	public void onScroll(u64 handle, Function<void(u64, f64, f64)> handler) {
 		self.requireValidHandle(handle);
 		self.scrollHandlers[handle] = handler;
@@ -689,43 +699,58 @@ public class ControlHost {
 		return null;
 	}
 
-	/// Calls the handler that a click on `target` is for: its own, or else that of the nearest container around it that has
-	/// one. A button or another control keeps its clicks, and so does a window.
-	private void callClickHandler(Map<u64, Function<void(u64)>> handlers, u64 target) {
+	/// The node whose handler takes a click on `target`: its own, or else the nearest container around it that has one. A
+	/// button or another control keeps its clicks, and so does a window. `null` when none does.
+	private u64? handledBy(Map<u64, Function<void(u64)>> handlers, u64 target) {
 		i64 slot = self.uiTree.slotOf(target) || -1;
 		while (slot >= 0) {
 			u64 node = self.uiTree.handleAtSlot(slot);
-			Function<void(u64)>? handler = handlers[node];
-			if (handler != null) {
-				handler(node);
-				return;
-			}
 			ControlKind kind = self.uiTree.kindOf(node);
-			bool isWindow = kind == ControlKind.Window || kind == ControlKind.Popover || kind == ControlKind.Dialog;
-			if (isWindow || controlIsInteractive(kind) && !controlIsContainer(kind)) {
-				return;
+			if (handlers.has(node)) {
+				return node;
 			}
-			slot = self.uiTree.storage.parentSlots[slot];
+			bool isWindow = kind == ControlKind.Window || kind == ControlKind.Popover || kind == ControlKind.Dialog;
+			slot = isWindow || controlIsInteractive(kind) && !controlIsContainer(kind) ? -1 : self.uiTree.storage.parentSlots[slot];
 		}
+		return null;
+	}
+
+	/// Whether a control of this `kind` does something with a click by itself: a field takes the focus, a switch turns. A
+	/// button and a canvas only do what a handler does.
+	@inline private static bool actsAlone(ControlKind kind) {
+		return controlIsInteractive(kind) && !controlIsContainer(kind) && kind != ControlKind.Button && kind != ControlKind.Canvas;
+	}
+
+	/// The node that a press on `target` is for, or `null` when a click or a double click there does nothing.
+	public u64? pressedBy(u64 target) {
+		if (!self.isInteractable(target)) {
+			return null;
+		}
+		return ControlHost.actsAlone(self.uiTree.kindOf(target)) ? target : self.handledBy(self.clickHandlers, target) || self.handledBy(self.doubleClickHandlers, target);
+	}
+
+	/// Calls the handler that a click on `target` is for, and returns whether there is one.
+	private bool callClickHandler(Map<u64, Function<void(u64)>> handlers, u64 target) {
+		u64? node = self.handledBy(handlers, target);
+		Function<void(u64)>? handler = node != null ? handlers[node] : null;
+		if (node != null && handler != null && self.quietLevel == 0) {
+			handler(node);
+		}
+		return node != null;
 	}
 
 	/// Clicks `target`. The click goes to its handler, or else to the nearest container around it that has one, as a real
-	/// click on a label goes to the card that the label is in. False when `target` can't be clicked.
+	/// click on a label goes to the card that the label is in. Returns whether something took it.
 	public bool dispatchClick(u64 target) {
 		if (!self.isInteractable(target)) {
 			return false;
 		}
-		if (controlIsFocusable(self.uiTree.kindOf(target))) {
-			self.setFocus(target);
-		}
-		if (self.uiTree.kindOf(target) == ControlKind.Switch) {
+		self.setFocus(target);
+		ControlKind kind = self.uiTree.kindOf(target);
+		if (kind == ControlKind.Switch) {
 			return self.dispatchToggle(target);
 		}
-		if (self.quietLevel > 0) {
-			return true;
-		}
-		self.callClickHandler(self.clickHandlers, target);
-		return true;
+		return self.callClickHandler(self.clickHandlers, target) || ControlHost.actsAlone(kind);
 	}
 
 	/// Double-clicks `target`, which reaches an `onDoubleClick` handler as `dispatchClick` reaches an `onClick` one.
@@ -733,14 +758,8 @@ public class ControlHost {
 		if (!self.isInteractable(target)) {
 			return false;
 		}
-		if (controlIsFocusable(self.uiTree.kindOf(target))) {
-			self.setFocus(target);
-		}
-		if (self.quietLevel > 0) {
-			return true;
-		}
-		self.callClickHandler(self.doubleClickHandlers, target);
-		return true;
+		self.setFocus(target);
+		return self.callClickHandler(self.doubleClickHandlers, target);
 	}
 
 	/// Dispatches an option or segment selection index change on `target` (`Picker` / `SegmentedControl`).
@@ -784,8 +803,13 @@ public class ControlHost {
 		return true;
 	}
 
+	/// Replaces the text of the field `target`, or of any node with a text handler. False when `target` takes no text.
 	public bool dispatchSetText(u64 target, string text) {
 		if (!self.isInteractable(target)) {
+			return false;
+		}
+		ControlKind kind = self.uiTree.kindOf(target);
+		if (kind != ControlKind.TextField && kind != ControlKind.SearchField && !self.textHandlers.has(target)) {
 			return false;
 		}
 		self.uiTree.setText(target, text);
@@ -799,8 +823,9 @@ public class ControlHost {
 		return true;
 	}
 
+	/// Turns the switch `target`, or any node with a toggle handler. False when `target` doesn't turn.
 	public bool dispatchToggle(u64 target) {
-		if (!self.isInteractable(target)) {
+		if (!self.isInteractable(target) || self.uiTree.kindOf(target) != ControlKind.Switch && !self.toggleHandlers.has(target)) {
 			return false;
 		}
 		bool next = !self.uiTree.isChecked(target);
@@ -815,8 +840,13 @@ public class ControlHost {
 		return true;
 	}
 
+	/// Whether `target` can be set to a value: a slider, or any node with a slider handler.
+	public bool isSlider(u64 target) {
+		return self.isInteractable(target) && (self.uiTree.kindOf(target) == ControlKind.Slider || self.sliderHandlers.has(target));
+	}
+
 	public bool beginSliderGesture(u64 target) {
-		if (!self.isInteractable(target)) {
+		if (!self.isSlider(target)) {
 			return false;
 		}
 		self.sliderActive = true;
@@ -828,7 +858,7 @@ public class ControlHost {
 	}
 
 	public bool dispatchSlider(u64 target, f64 value, bool commit) {
-		if (!Math.isFinite(value) || !self.isInteractable(target)) {
+		if (!Math.isFinite(value) || !self.isSlider(target)) {
 			return false;
 		}
 		if (!self.sliderActive || self.sliderNode != target) {

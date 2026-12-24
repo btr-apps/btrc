@@ -6,7 +6,7 @@ import Library.Testing.RawAppleClock;
 const i64 APPLE_WATCH_MAX_SLEEP_MS = 500;
 
 /// Apple watchdog clock backend using `mach_continuous_time` and `mach_timebase_info`.
-class PosixAppleClock {
+class PosixClockBackend {
 	/// Initializes Apple watchdog clock timing, returning `(watchFd = -1, numer, denom)` via `mach_timebase_info`.
 	static (i32, u64, u64) watchClockOpen(i64 sliceMs) {
 		MachTimebaseInfo tb = MachTimebaseInfo();

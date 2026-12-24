@@ -2,6 +2,7 @@
 
 import Interop.Apple.MacPowerSources;
 import Interop.Apple.RawMac;
+import Library.Core.Text.UTF8;
 
 /// An owned macOS IOKit power assertion released deterministically via `close()` or when dropped.
 public class PowerAssertion {
@@ -29,9 +30,9 @@ public class PowerAssertion {
 
 	/// Prevents user-idle display sleep for the lifetime of the returned `PowerAssertion`.
 	public static PowerAssertion preventDisplaySleep(string reason) {
-		CFString? cfReason = CFStringCreateWithCString(null, reason, kCFStringEncodingUTF8());
+		CFString? cfReason = CFStringCreateWithBytes(null, UTF8.encodeUTF16LE(reason), kCFStringEncodingUTF16LE(), false);
 		if (cfReason == null) {
-			throw PlatformError("CFStringCreateWithCString", -1);
+			throw PlatformError("CFStringCreateWithBytes", -1);
 		}
 		IOPMAssertion id = IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleDisplaySleep(), u32(kIOPMAssertionLevelOn()), cfReason);
 		return PowerAssertion(id);
