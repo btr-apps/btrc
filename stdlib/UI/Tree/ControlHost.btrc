@@ -63,15 +63,6 @@ class HostReconcileSink implements IUiReconcileSink {
 	}
 }
 
-/// Weak non-owning reference wrapper for `ControlHost`, preventing ARC cycles in widget callbacks.
-public class WeakControlHostRef {
-	@weak public ControlHost? value;
-
-	public WeakControlHostRef(ControlHost? host) {
-		self.value = host;
-	}
-}
-
 /// The packed colour that shows when `top` is painted over `below`, both `0xRRGGBBAA`.
 @realtime public u32 colorOver(u32 top, u32 below) {
 	u32 alpha = top & 0xFF;

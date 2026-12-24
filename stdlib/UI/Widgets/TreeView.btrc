@@ -49,14 +49,6 @@ struct FlattenedTreeRow {
 	}
 }
 
-class WeakTreeViewRef<T> {
-	@weak TreeView<T>? value;
-
-	WeakTreeViewRef(TreeView<T>? target) {
-		self.value = target;
-	}
-}
-
 /// Virtualized hierarchical tree flattening visible nodes onto `Viewport(ScrollY)` + `ElementPool`.
 public class TreeView<T> implements IUiWidget, IVirtualView {
 	u64 rootH;
@@ -98,8 +90,6 @@ public class TreeView<T> implements IUiWidget, IVirtualView {
 		self.viewport = Viewport(ViewportMode.ScrollY, VirtualIndex.uniform(0, rowHeight), pool, TREE_ROW_TEMPLATE_ID, 300.0, 400.0, overscan, host.backingScale, 1, 0.0);
 		string pfx = tagPrefix;
 		f64 rh = rowHeight;
-		WeakTreeViewRef<T> weakSelf = WeakTreeViewRef<T>(self);
-		WeakControlHostRef weakHost = WeakControlHostRef(host);
 		Vector<i64> slotIds = self.slotNodeIds;
 		pool.registerTemplate(TREE_ROW_TEMPLATE_ID, (ControlHost h, u64 container, i64 slotIdx) => {
 			u64 row = h.createNode(ControlKind.Grid, scopedTag(pfx, f"row_{slotIdx}"));
@@ -126,10 +116,10 @@ public class TreeView<T> implements IUiWidget, IVirtualView {
 			while (slotIds.length <= slotIdx) {
 				slotIds.push(-1);
 			}
-			TreeView<T>? owner = weakSelf.value;
+			TreeView<T>? owner = @weak(self);
 			if (owner != null) {
 				h.onClick(disc, (u64 _btn) => {
-					ControlHost? liveHost = weakHost.value;
+					ControlHost? liveHost = @weak(host);
 					if (liveHost == null) {
 						return;
 					}

@@ -152,15 +152,14 @@ public class LogView implements IUiWidget, IVirtualView {
 		self.viewport = Viewport(ViewportMode.ScrollY, VirtualIndex.uniform(0, rowHeight), pool, LOG_ROW_TEMPLATE_ID, 480.0, 300.0, overscan, host.backingScale, 1, 0.0);
 		followScroll(host, vpNode, self);
 
-		WeakControlHostRef weakHost = WeakControlHostRef(host);
 		host.onToggled(follow, (u64 _h, bool checked) => {
-			ControlHost? liveHost = weakHost.value;
+			ControlHost? liveHost = @weak(host);
 			if (liveHost != null) {
 				self.setFollowTail(liveHost, checked);
 			}
 		});
 		host.onTextChanged(search, (u64 _h, string text) => {
-			ControlHost? liveHost = weakHost.value;
+			ControlHost? liveHost = @weak(host);
 			if (liveHost != null) {
 				self.setFilter(liveHost, text);
 			}

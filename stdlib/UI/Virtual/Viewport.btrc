@@ -65,23 +65,12 @@ class FunctionBinder implements ICellBinder {
 	}
 }
 
-/// Weak reference that keeps a node's callbacks from owning the view they belong to.
-class WeakVirtualViewRef {
-	@weak IVirtualView? value;
-
-	WeakVirtualViewRef(IVirtualView? target) {
-		self.value = target;
-	}
-}
-
 /// Makes `view` show its items wherever `node`, the scrolling node that its items are in, is scrolled to, at the size
 /// that layout gave the node. Every virtualized view calls this once, when it is made.
 public void followScroll(ControlHost host, u64 node, IVirtualView view) {
-	WeakControlHostRef weakHost = WeakControlHostRef(host);
-	WeakVirtualViewRef weakView = WeakVirtualViewRef(view);
 	host.onScroll(node, (u64 scrolled, f64 _deltaX, f64 _deltaY) => {
-		ControlHost? live = weakHost.value;
-		IVirtualView? shown = weakView.value;
+		ControlHost? live = @weak(host);
+		IVirtualView? shown = @weak(view);
 		if (live == null || shown == null) {
 			return;
 		}

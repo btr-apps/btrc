@@ -109,3 +109,63 @@ class WeakCaptures(WeakCase):
                 ("E0140", "requires an optional object type", "i64 x = 1;", "Function<i64()> f = () => @weak(x) || 1;")):
             with self.subTest(lines=lines):
                 self.reports_code(code, *lines, before=BUTTON + "}\n", contains=why)
+
+
+SELF = "'self' keeps this lambda, which keeps 'self', so neither ever ends: use '@weak(self)' in a lambda"
+
+
+class KeptLambdas(WeakCase):
+    """A lambda that is kept by an object that it keeps is an error where one function shows it."""
+
+    def member(self, *lines: str) -> str:
+        code = "\n".join(f"\t\t{line}" for line in lines)
+        return BUTTON + f"\tpublic Button? extra = null;\n\tpublic void more() {{\n{code}\n\t}}\n}}\n"
+
+    def test_an_object_that_keeps_the_lambda_that_keeps_it(self):
+        for lines in (["self.button.onClick = () => self.count();"],
+                      ["Button button = self.button;", "button.onClick = () => self.count();"],
+                      ["View me = self;", "me.button.onClick = () => self.count();"],
+                      ["Function<void()> f = () => self.count();", "self.button.onClick = f;"],
+                      ["Button made = Button();", "made.onClick = () => self.count();", "self.extra = made;"],
+                      ["Button made = Button();", "self.extra = made;", "made.onClick = () => { self.count(); };"],
+                      ["if (self.clicks > 0) { self.button.onClick = () => { if (true) { self.count(); } }; }"],
+                      ["self.button.onClick = () => { Function<void()> g = () => self.count(); g(); };"],
+                      ["Function<void()> f = () => { self.button.onClick = () => self.count(); };", "f();"]):
+            with self.subTest(lines=lines):
+                self.reports_code("E0140", "View().more();", before=self.member(*lines), contains=SELF)
+
+    def test_other_variables_and_methods(self):
+        self.reports_code("E0140", "Button button = Button();", "button.onClick = () => button.click();",
+                          before=BUTTON + "}\n", contains="use '@weak(button)' in a lambda")
+        self.reports_code("E0140", "View view = View();", "Button button = view.button;",
+                          "button.onClick = () => view.count();", before=BUTTON + "}\n", contains="use '@weak(view)' in a")
+        self.reports_code("E0140", "View().more();", before=self.member("self.button.onClick = self.count;"),
+                          contains="'self' keeps this method, which keeps 'self', so neither ever ends")
+
+    def test_what_builds(self):
+        # A lambda that nothing keeps, one that an object keeps that it doesn't name, one that a variable has only for a
+        # while, one that is kept through a weak field, and one that a call is given, whatever the call does with it.
+        self.prints(["1", "2", "3", "4", "button ends", "4", "view ends", "button ends"],
+                    "{", "\tView view = View();", "\tview.more(Button());", "\tConsole.print(view.clicks);", "}",
+                    before="""class Watcher {
+	@weak public View? view = null;
+}
+""" + BUTTON + """	public Watcher watcher = Watcher();
+	void run(Function<void()> f) { f(); }
+	public void more(Button other) {
+		Function<void()> once = () => self.count();
+		once();
+		other.onClick = () => self.count();
+		other.click();
+		other.onClick = null;
+		self.run(() => self.count());
+		self.watcher.view = self;
+		self.button.onClick = () => Console.print("not this one");
+		Button now = self.button;
+		now = other;
+		now.onClick = () => self.count();
+		now.click();
+		now.onClick = null;
+	}
+}
+""")

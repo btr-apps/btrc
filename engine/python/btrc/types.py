@@ -243,7 +243,7 @@ class Checker(Flow):
             self.setup_variadic(core)
         try:
             if feature.callable in ("expression", "statements", "reference", "bound"):
-                self.has_lambdas = self.has_lambdas or feature.callable in ("expression", "statements")
+                self.has_lambdas = self.has_lambdas or feature.callable != "reference"
                 return closures.fit(self, core, function)
             if feature.annotation("variant") is not None:
                 self.fit_variant(core)

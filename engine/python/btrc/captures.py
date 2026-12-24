@@ -1,12 +1,15 @@
-"""What a lambda takes with it: the variables from outside that its code uses.
+"""What a lambda takes with it: the variables from outside that its code uses, and whether one of them keeps it.
 
 A variable that a lambda shares and that is assigned lives in a cell. A @weak expression takes a variable's object
 without keeping it alive: it becomes a read of a weak variable, whose `source` is the variable that the program named.
 The weak variable is made from its source where the lambda is made. A lambda inside another lambda gets the weak
 variable of the outer one, unless the outer one keeps the source itself.
+
+An object that keeps a lambda that keeps the object never ends. That is an error where one function shows it with
+nothing but fields, variables and what lambdas take. A call can do anything with a lambda, so nothing follows from one.
 """
 
-from . import layout, ownership
+from . import layout, ownership, releases
 from .flow_analysis import every, variable
 from .inference import Core
 from .loader import VALUE
@@ -65,3 +68,55 @@ def analyze(checker, declaration: Core) -> None:
             raise CheckError(node.word, "E0140", why)
 
     walk(declaration, set(), [], None)
+    check_kept(checker, declaration, assigned)
+
+
+def check_kept(checker, declaration: Core, assigned: set[Local]) -> None:
+    """Reports a lambda, or a method taken as a value, that is kept by an object that it keeps."""
+    weak = next((each.label for each in checker.language.features if each.weak and each.kind == VALUE), None)
+    types = checker.types
+    keeps: dict[Local | int, list] = {}  # by variable or by the id of a lambda: the variables and lambdas that it keeps
+
+    def root(value) -> tuple[Local | int | None, bool]:
+        """The variable or lambda that a value is, or that it is in a field of, and whether it is in a field."""
+        inside = False
+        while isinstance(value, Core) and value.values and variable(value, True) is None:
+            feature, first = value.feature, value.values[0]
+            if feature.callable in ("statements", "bound"):
+                return id(value), inside
+            if releases.field_of(types, value)[1] and not releases.is_weak_expr(types, value):
+                inside = True
+            elif len(value.values) > 1 or not isinstance(first, Core) or not feature.cast and releases.objects(
+                    types, value.type) != releases.objects(types, first.type):
+                return None, inside
+            value = first
+        local = value if isinstance(value, Local) else variable(value)
+        return (None if local is None or local.weak or local.module or local in assigned else local), inside
+
+    def reaches(start, wanted: int, seen: set) -> bool:
+        seen.add(start)
+        return start == wanted or any(each not in seen and reaches(each, wanted, seen) for each in keeps.get(start, ()))
+
+    lambdas = []
+    for node in every(declaration):
+        feature, edges = node.feature, []
+        if feature.callable in ("statements", "bound"):
+            lambdas.append((node, [root(each)[0] for each in (
+                node.closure["captures"] if feature.callable == "statements" else node.values)]))
+            edges = [(id(node), each) for each in lambdas[-1][1]]
+        for place, value in feature.assigns or ([(0, 1)] if feature.generated == "temporary" else ()):
+            (kept, part), (holder, inside) = root(node.values[value]) if value is not None else (None, True), root(
+                node.values[place])
+            if isinstance(node.values[place], Local):  # a new variable is what it starts as, or a part of that
+                edges += [(kept, holder)] if part else [(holder, kept), (kept, holder)]
+            elif inside and not part:
+                edges.append((holder, kept))
+        for holder, kept in edges:
+            keeps.setdefault(holder, []).append(kept)
+    keeps.pop(None, None)
+    for node, taken in lambdas if weak else ():
+        for each in taken:
+            if each is not None and reaches(each, id(node), set()):
+                name, what = f"'{each.text}'", "lambda" if node.feature.callable == "statements" else "method"
+                raise CheckError(node.word, "E0140", f"{name} keeps this {what}, which keeps {name}, so neither ever "
+                                                     f"ends: use '{weak}({each.text})' in a lambda")

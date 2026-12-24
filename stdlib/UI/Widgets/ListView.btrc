@@ -13,15 +13,6 @@ import Library.UI.Virtual.VirtualIndex;
 
 const u32 LIST_ROW_TEMPLATE_ID = 1;
 
-/// Weak reference that keeps a row's callbacks from owning the list they belong to.
-class WeakListViewRef<T> {
-	@weak ListView<T>? value;
-
-	WeakListViewRef(ListView<T>? target) {
-		self.value = target;
-	}
-}
-
 /// Shows whether a row is selected, by its colours and in the inspector.
 void showRowSelected(ControlHost host, PoolSlot slot, bool on) {
 	if ((host.tree.selectedIndexOf(slot.rootHandle) == 1) == on) {
@@ -72,8 +63,6 @@ public class ListView<T> implements IUiWidget, IVirtualView {
 		self.viewport = Viewport(ViewportMode.ScrollY, VirtualIndex.uniform(0, rowHeight), pool, LIST_ROW_TEMPLATE_ID, 320.0, 400.0, overscan, host.backingScale, 1, 0.0);
 		string pfx = tagPrefix;
 		f64 rh = rowHeight;
-		WeakListViewRef<T> weakSelf = WeakListViewRef<T>(self);
-		WeakControlHostRef weakHost = WeakControlHostRef(host);
 		pool.registerTemplate(LIST_ROW_TEMPLATE_ID, (ControlHost h, u64 container, i64 slotIdx) => {
 			u64 row = h.createNode(ControlKind.Grid, scopedTag(pfx, f"row_{slotIdx}"));
 			u64 title = h.createNode(ControlKind.Label, scopedTag(pfx, f"row_{slotIdx}_title"));
@@ -98,8 +87,8 @@ public class ListView<T> implements IUiWidget, IVirtualView {
 			parts.push(sub);
 			PoolSlot made = PoolSlot(LIST_ROW_TEMPLATE_ID, slotIdx, row, parts);
 			h.onClick(row, (u64 _clicked) => {
-				ControlHost? live = weakHost.value;
-				ListView<T>? list = weakSelf.value;
+				ControlHost? live = @weak(host);
+				ListView<T>? list = @weak(self);
 				if (live != null && list != null) {
 					list.selectIndex(live, made.boundItemKey);
 				}
