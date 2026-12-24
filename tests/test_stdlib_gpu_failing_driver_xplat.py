@@ -191,9 +191,9 @@ class D3d12FailureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             own = Changed("FailingD3d12.Main", {"driver": "return gpu_test_driver(what, number);"})
-            source = failing_source(D3D12_MAIN, "OffscreenStage(GpuBackendKind.D3D12)", 'Env.get("GPU_TEST_LOSES") == null ? FAIL_ONE : LOSE').replace("\tenc.generateMipmaps(rig.mips.id);\n", "")
+            source = failing_source(D3D12_MAIN, "OffscreenStage(GpuBackendKind.D3D12)", "driver(WANTS_LOSE, 0) == 0 ? FAIL_ONE : LOSE").replace("\tenc.generateMipmaps(rig.mips.id);\n", "")
             with library_for_tests(tmp):
-                app = make_gpu_app(tmp, "FailingD3d12", "import FailingD3d12.RawHlsl;\nimport Library.System.Env;\n" + source)
+                app = make_gpu_app(tmp, "FailingD3d12", "import FailingD3d12.RawHlsl;\n" + source)
             (app / "btrc.toml").write_text(HLSL_TOML.replace("LiveD3d12", "FailingD3d12"))
             (app / "hlsl.btrd").write_text(HLSL_CONVENTION)
             with cross_target_sdkroot("windows", tmp) as inc:
