@@ -312,6 +312,82 @@ void main() {
 }
 """
 
+ITEMS = HEAD + """
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Selection, StateList};
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.Tree.ViewTree;
+
+struct Photo {
+	public const string name;
+	public const i64 stars;
+
+	public Photo(string name, i64 stars) {
+		self.name = name;
+		self.stars = stars;
+	}
+}
+
+void main() {
+	UiSession session = UiSession.headless(400, 300, 120.0);
+	try {
+		Commands commands = session.commands;
+		Vector<Photo> many = [];
+		for (i64 i = 0; i < 100000; i += 1) {
+			many.push(Photo(f"photo {i}", i % 6));
+		}
+		StateList<Photo> photos = commands.list<Photo>(many);
+		Selection selection = Selection();
+		State<f64> tile = State(100.0);
+		i64 cells = 0;
+		View grid = UI.items<Photo>(photos, (photo) => {
+			cells += 1;
+			return UI.column([UI.label(f"{photo.value.name}, {photo.value.stars} stars, number {photo.index}")]);
+		}, ItemLayout.Grid(tile.value), selection);
+		UI.window("Photos", 400, 300).body(grid).mount(session.host);
+		ControlHost host = session.host;
+		// The cell whose label is at (10, y).
+		Function<void(string, f64)> say = (what, y) => {
+			host.syncFrame(400.0, 300.0);
+			string first = "none";
+			ViewTree tree = host.tree;
+			Handle<View> hit = host.hitTest(10.0, y);
+			Handle<View> cell = tree.parentOf(hit);
+			Rect? place = host.layout.frame.rectOf(tree, cell);
+			if (place != null) {
+				first = f"{tree.textOf(hit)} at {place.x} {place.y} {place.width} {place.height}, selected {(tree.backgroundOf(cell) || 0) != 0}";
+			}
+			Console.print(f"{what}: {first}, {cells} cells, {tree.nodeCount} nodes");
+		};
+		say("at first", 5.0);
+		session.dispatchEvent(UiSyntheticEvent.Scroll(grid.handle, 0.0, 250.0));
+		say("scrolled by 250", 55.0);
+		session.dispatchEvent(UiSyntheticEvent.Scroll(grid.handle, 0.0, 1.0e9));
+		say("at the end", 5.0);
+		session.dispatchEvent(UiSyntheticEvent.Scroll(grid.handle, 0.0, -1.0e9));
+		session.dispatchEvent(UiSyntheticEvent.Click(host.hitTest(10.0, 5.0)));
+		say("clicked", 5.0);
+		commands.action("photo.remove", "Remove", () => { photos.remove(selection); });
+		commands.action("photo.add", "Add", () => { photos.insert(0, Photo("new", 5)); });
+		commands.action("photo.rate", "Rate", () => { photos.change(selection, (photo) => Photo(photo.name, 9)); });
+		commands.execute("photo.add");
+		say("one added before it", 5.0);
+		commands.undo();
+		commands.execute("photo.rate");
+		say("rated", 5.0);
+		commands.execute("photo.remove");
+		say("removed", 5.0);
+		commands.undo();
+		say("undone", 5.0);
+		tile.value = 200.0;
+		say("larger", 5.0);
+	} finally {
+		session.close();
+	}
+}
+"""
+
 DOCUMENT = HEAD + """
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Data.JSON;
@@ -459,6 +535,19 @@ class Screens(test_stdlib_ui.UiProgram):
             "typed, Return: Sea, 1 steps",
             "slider: 0.6, 2 steps",
             "button: Song, 3 steps",
+        ])
+
+    def test_100000_items_need_only_the_cells_that_are_seen(self):
+        self.assertEqual(self._run_ui_prog(ITEMS), [
+            "at first: photo 0, 0 stars, number 0 at 0 0 100 100, selected false, 32 cells, 66 nodes",
+            "scrolled by 250: photo 12, 0 stars, number 12 at 0 50 100 100, selected false, 32 cells, 66 nodes",
+            "at the end: photo 99988, 4 stars, number 99988 at 0 0 100 100, selected false, 32 cells, 66 nodes",
+            "clicked: photo 0, 0 stars, number 0 at 0 0 100 100, selected true, 32 cells, 66 nodes",
+            "one added before it: new, 5 stars, number 0 at 0 0 100 100, selected false, 32 cells, 66 nodes",
+            "rated: photo 0, 9 stars, number 0 at 0 0 100 100, selected true, 32 cells, 66 nodes",
+            "removed: photo 1, 1 stars, number 0 at 0 0 100 100, selected false, 32 cells, 66 nodes",
+            "undone: photo 0, 9 stars, number 0 at 0 0 100 100, selected true, 32 cells, 66 nodes",
+            "larger: photo 0, 9 stars, number 0 at 0 0 200 200, selected true, 32 cells, 66 nodes",
         ])
 
 
