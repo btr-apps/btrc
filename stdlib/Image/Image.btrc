@@ -387,8 +387,8 @@ public class Image {
 		}
 		i64 stop = start + (end - from) * size;
 		if (!self.isOpaque(start, stop)) {
-			for (i64 at = start; at < stop; at += size) {
-				self.blendPixel(at, color, f32(alpha));
+			for (i64 i = 0; i < end - from; i += 1) {
+				self.blendPixel(start + i * size, color, f32(alpha));
 			}
 			return;
 		}
