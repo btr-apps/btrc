@@ -4,6 +4,7 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest tests.test_core_text
 """
 
+import base64
 import gzip
 import random
 import re
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -386,6 +388,113 @@ i32 main(Vector<string> args) {{
         found = self.run_again([text])
         self.assertEqual(found[:len(cases)], list(cases.values()))
         self.assertEqual(found[len(cases):], list(cases.values()))
+
+
+class BrotliStreams(Text):
+    # Streams that brotli 1.2.0 wrote, with the length and the CRC-32 of what is in them.
+    WRITTEN_ELSEWHERE = [
+        # A word of the dictionary.
+        (98, 0xfb21d3e6,
+         "4QgDQCZ/7q+vpHd9+8gQMgAPuPiQUp0WusUU8JC1alMuBTzfHio1T7XSKpxSVTTPSqMi1AW2wuOLc/xn0tbX9z89ROuDwq5LBYU4AAiYj6VvPxATrEahqqoQ"),
+        # One of the last four distances.
+        (115, 0xafa0cb3e,
+         "E3IAAICqqqrq/3RluBvY4XA2O9lBDwagp5OYGSiYgamp2OFKPAAHY0EkJokB7rRpUKliEN4IOk0cLnRSXukkJzmJBzJAMwNq59+kv54a5AaDDaa8c7vw0lSU/1AnlxeCj89lFhU="),
+        # Contexts of UTF-8 text.
+        (365, 0x3ec79b7f,
+         "IZQBQGOkRmqa2zU0CEt0veFxvz6HQ7kuJRG1ucFpoFwW8IADRYNuA+42Bp7pEHE8oXGCTiU6yIG2183jgXY6H8tiSHQXPmpw9i+W3c3N5YIXUDcAFgEMfWeMH2EQgMZIjdQ0t4OJHGlA"
+         "n1+EChxywHoP2iJKgmADDtwCDCKexAaHnNF3bQEFhW3IpGHiz6PZfZonyP6TowI="),
+        # Contexts of numbers with a sign.
+        (654, 0xf0287ae1,
+         "olEAxDN53HtULefuqfdnn2faNlIhv7vocTAkl5SKAIh/yy7UnxTKA3h5KJ/bdnMPk8mlvFnBUvMgWEi3JA2cH/2UImxb/n8QS4KIpXYcE2ysQcKld6AJvNTQu8BT+Pz+TzdP+duvcMtC"
+         "LxUlUx96MWaNpmjuRM01F8hKGm4+v2t7PWYttYbCv9K5EmyVKCpCVpYLb10mUowkRErIaDn50FjorTpqUH3yPfc5jPvZ3R38ed0BArS6hcyrD5rFS310rchajQ4L3O5tw4p5h9fl9uA7"
+         "LgyzNDBOqDfxoQ8QigjBAmCoDNv/T0XjMW2eq9qwNWjwluhdDAIfeJWSjMrAAQ=="),
+        # Block types.
+        (2000, 0xc1b6ffdc,
+         "G88HI5KGzRyIOhPsGMqUAsJngJ5XNsf503qzclrxJ2iwLxR/FBKhVhinGo103bI3cGpAvA0NVRUdPpvjK6p6D1bJH/Q5mFhc36JuCzk/Gw4PbdEwUMbxHFQI4HKPD/hg/Pdz0ti1aU6g"
+         "BCOJKdYoAktBvYlvhZSjIzxskWaJ34dBxgpQ++O7jL8eqTwQX/UP2f82KFHI41jTpOCnGGhWbx6/AXfnde8SBC+kTr9BMpO1//SdtW8fMgw/mUH4AF5VH32leB8GIXEt/aF5w+BZ3kr3"
+         "9tvvFxWSV22Fs7qoxPIw/vJQiEimN9J1UveeV8tVmFMixqlIOg3W19KvZ5Wmh9i+oqv1/+AWom2HlACVFq7KdBgeE43iqsJhNrDUH7M3GH/AT/4oOH4+8Tqufrupe9PNQpf36pff8d4L"
+         "ZiHJ74YDXVPOCdwBekAfAAgMAoZAIsAIPM6szIBKABPYFP6ZsFs9lzsZPqXZ4dyVZm70UPcipmpf8BHSGe/20oNFyTjApRK8KN7AVd4JX3Uybwa+W0Z4VNbkNNTJYsqTYoddHdKX+EaP"
+         "WioNwgJkNQuXHsBMOICYdkOe5kGHZoqPTvIuPURZ5QPAyznqV63ql2k+ZKONMNPYOJzM7hT4wT2VKXz21LyqsTgN1CZM+0koMZOgeMdhO+3pErwUVpi/sqjdRRxKESYd4Fce1SIut/Ik"
+         "ljph70Bxhf2VurrvSRH+oaIxgykrnUlbBXWDrXSmGbuHomEmj7u8qdRmfDJwlEIWcTEXU+tcwT46bCI862RopRlSoI4gO9O5O9pv0nAsNk2ylO6ArxGaIw1S4SVNHU6iOH3Kn6knJpzU"
+         "uMQvmAqNB1t50pe6jmCSlgOaysPiAlt4IwknLQhBtw8l+wYccrDRnBfJaGqlWU3NdtnB7gxrU2ADp5NsuuFGCt2uHFqEJsZcqjbFN+ZJIg0XOuQr5DpAL/Mbbq5dfH3vchWBzgiub66v"
+         "XmZdl+gT8nLnQ195VWh4xSLm08uzPcqr5FOofpKo6qsUggA="),
+    ]
+    # For words of 4 to 24 bytes, how many bits the number of a word has.
+    NUMBER_BITS = dict(zip(range(4, 25), [10, 10, 11, 11, 10, 10, 10, 10, 10, 9, 9, 8, 7, 7, 8, 7, 7, 6, 6, 5, 5], strict=True))
+    # How much longer each of the 121 transforms makes a word.
+    ADDED = [
+        0, 1, 2, -1, 1, 5, 1, 3, 4, 0, 5, -2, -1, 3, 2, 2, 4, 4, 3, 1, 1, 2, 1, -3, 1, 5, -3, -2, 3, 6, 1, 2, 1, 3, -4, 6, 1, 6, 4, -5,
+        -6, 5, -4, 6, 0, 4, 4, 4, -7, 3, 2, 1, 3, 3, -9, -7, -6, 1, 2, -8, 4, 3, 9, -5, -9, 3, 1, 2, 1, 2, 2, 2, 5, 13, 1, 7, 1, 2, 1, 1,
+        5, 3, 3, 2, 3, 1, 2, 1, 2, 2, 4, 3, 4, 5, 1, 4, 2, 2, 3, 1, 4, 1, 2, 2, 2, 2, 4, 2, 2, 2, 3, 3, 1, 1, 2, 2, 2, 3, 3, 3, 3]
+
+    def decompress(self, streams: list[bytes]) -> list[bytes | str]:
+        self.run_program("BrotliStreams", """
+import Library.Core.Bytes.Bytes;
+import Library.Core.Compression.{Brotli, CompressionError};
+
+i32 main(Vector<string> args) {
+	for (i64 at = 1; at < args.length; at += 1) {
+		try {
+			Console.print("=" + Bytes.hexEncode(Brotli.decompress(Bytes.hexDecode(args[at]))));
+		} catch (CompressionError error) {
+			Console.print(error.message());
+		}
+	}
+	return 0;
+}
+""")
+        return [bytes.fromhex(line[1:]) if line.startswith("=") else line for line in self.run_again([stream.hex() for stream in streams])]
+
+    def words(self, words: list[tuple[int, int, int]]) -> bytes:
+        """What comes out of streams that only name words of the dictionary, each with its size in the output, its own length and its number."""
+        copies = [(2, 0), (3, 0), (4, 0), (5, 0), (6, 0), (7, 0), (8, 0), (9, 0), (10, 1), (12, 1), (14, 2), (18, 2), (22, 3)]
+        distances = [(((2 + (code & 1)) << 1 + (code >> 1)) - 4, 1 + (code >> 1)) for code in range(48)]
+        streams = []
+        for start in range(0, len(words), 1000):
+            fields, done = [(1, 1), (7, 3)], 0
+            for size, length, number in words[start:start + 1000]:
+                # No copy reaches further back than the start of the output, so a longer distance is a word.
+                distance = done + number
+                copy = max(index for index, (base, _) in enumerate(copies) if base <= length)
+                code = max(index for index, (base, _) in enumerate(distances) if base <= distance)
+                # The header of a meta-block, then codes of one symbol for the literals, the commands and the distances.
+                fields += [(0, 3), (size - 1, 16), (0, 14), (1, 4), (0, 8), (1, 4), ((128 if copy < 8 else 192) + copy % 8, 10), (1, 4), (16 + code, 6)]
+                fields += [(length - copies[copy][0], copies[copy][1]), (distance - distances[code][0], distances[code][1])]
+                done += size
+            bits, count = 0, 0
+            for value, width in [*fields, (3, 2)]:
+                bits, count = bits | value << count, count + width
+            streams.append(bits.to_bytes((count + 7) // 8, "little"))
+        found = self.decompress(streams)
+        self.assertEqual([part for part in found if isinstance(part, str)], [])
+        return b"".join(part for part in found if isinstance(part, bytes))
+
+    @unittest.expectedFailure  # "multi-block-type", "multi-tree", "unsupported distance ring code" and "out of bounds".
+    def test_streams_of_another_encoder(self):
+        found = self.decompress([base64.b64decode(text) for _, _, text in self.WRITTEN_ELSEWHERE])
+        self.assertEqual([part if isinstance(part, str) else (len(part), zlib.crc32(part)) for part in found],
+                         [(length, check) for length, check, _ in self.WRITTEN_ELSEWHERE])
+
+    @unittest.expectedFailure  # There is no dictionary.
+    def test_every_word_of_the_dictionary(self):
+        words = [(length, length, number) for length, bits in self.NUMBER_BITS.items() for number in range(1 << bits)]
+        # The size and the CRC-32 that appendix A of RFC 7932 gives.
+        found = self.words(words)
+        self.assertEqual((len(found), zlib.crc32(found)), (122784, 0x5136cb04))
+
+    @unittest.expectedFailure  # There is no dictionary.
+    def test_every_transform_of_a_word(self):
+        words = [(length + added, length, number | transform << self.NUMBER_BITS[length]) for transform, added in enumerate(self.ADDED)
+                 for length in range(10, 15) for number in range(transform % 32, 1 << self.NUMBER_BITS[length], 32)]
+        # The CRC-32 of what brotli 1.2.0 makes of these streams.
+        self.assertEqual(zlib.crc32(self.words(words)), 0x4d42e503)
+
+    @unittest.expectedFailure  # The first one is accepted.
+    def test_damaged_streams(self):
+        whole = base64.b64decode(self.WRITTEN_ELSEWHERE[0][2])
+        found = self.decompress([whole + b"\0", whole[:-1], b"\x11", b""])
+        self.assertEqual(found, ["data after the end of the Brotli stream", "unexpected end of bit stream", "invalid Brotli window size",
+                                 "unexpected end of bit stream"])
 
 
 if __name__ == "__main__":
