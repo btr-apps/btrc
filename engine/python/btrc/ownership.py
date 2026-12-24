@@ -294,8 +294,8 @@ def holder(types: Types, core: Core) -> tuple[str, Core] | None:
 
 
 def passes(writer, core: Core) -> bool:
-    """Whether a node gives its values to a function that can run code of the program. One that the target supplies can't
-    if it has a restriction, as @realtime is."""
+    """Whether a node gives its values to a function that can run code of the program. One that the target supplies
+    can't if it has a restriction, as @realtime is."""
     supplied = writer.target.supplies.get(core.feature.name)
     return (core.feature.callable == "apply" or any(map(releases.calls, core.feature.parameters)) if supplied is None
             else not supplied[2])
