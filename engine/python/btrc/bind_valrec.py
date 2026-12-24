@@ -9,7 +9,8 @@ from __future__ import annotations
 from . import bind_handles as bhand, bind_report as brep, bind_rules as br
 from .bind_rec import C_FIELD_RE, _reverse_c_type, check_scalar_type, is_id, norm_c_abi
 from .bind_report import check_bind
-from .conventions import ANON_TAG, BindingError, BoundParam, Convention, RawParam, RawTypeRef, RawUnit, Surface
+from .conventions import (ANON_TAG, BindingError, BoundParam, Convention, HandleSpec, RawParam, RawTypeRef, RawUnit,
+                          Surface)
 
 VALREC_FORBID = ("alloc", "destroy", "release", "closes", "handle-pattern", "handle-c-type",
                  "view", "array", "array-handle-pattern", "array-handle-c-type")
@@ -34,7 +35,7 @@ def type_map_for(conv: Convention, ref: RawTypeRef) -> dict[str, str] | None:
 def _check_valrec_ptr(cls, ref: RawTypeRef, p: RawParam, pname: str, po: str, sym_key: str,
                       nxt: RawParam | None) -> None:
     """Rejects `_Nullable` and `(T*, count)` array-pair patterns on by-value foreign record pointers."""
-    if ref.nullable is True or p.optional or po == "nullable":
+    if po == "nullable" or (po != "out" and (ref.nullable is True or p.optional)):
         raise cls._err(f"nullable by-value pointer '{p.name or pname}' of '{sym_key}' is not supported")
     if nxt is not None and cls._int_len_type(nxt):
         unnamed = {x.strip() for r in cls.conv.rules_of("buffer_unnamed")
@@ -50,7 +51,7 @@ def classify_out_value(cls, ref: RawTypeRef, p: RawParam, pname: str, tier: str,
     if ref.pointers != 1 or ref.is_const or ref.array_len is not None or ref.fn_ptr is not None:
         return None
     if (tm := _valrec_lookup(cls.conv, ref)) is not None:
-        _check_valrec_ptr(cls, ref, p, pname, "", sym_key, nxt)
+        _check_valrec_ptr(cls, ref, p, pname, "out" if tier == "manifest" else "", sym_key, nxt)
         to_t = tm["to"]
         return BoundParam(pname, "out_scalar", to_t, cls._mp("addrType").format(elem=to_t),
                           tm["foreign"], ref.raw, tier, elem_type=to_t, check="out_valrec", orig_idx=orig_idx)
@@ -307,10 +308,7 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
                           "manifest", handle=vn, elem_type=rp, orig_idx=idx)
     if po.startswith(("out_handle:", "nullable_out_handle:")):
         is_null, hn = po.startswith("nullable_"), po.split(":", 1)[1]
-        is_vpp = (ref.pointers == 2 and not ref.is_const and not ref.mid_const and not ref.c_tag
-                  and ref.array_len is None and ref.fn_ptr is None and not ref.sal_count
-                  and cls.conv.type_maps.get(ref.base, {}).get("to") == raw_void)
-        bh = bhand.materialize_in_classifier(cls, hn) if is_vpp else None
+        bh = bhand.materialize_in_classifier(cls, hn) if _void_stars(cls, ref) == 2 and not ref.is_const else None
         if bh is None or bh.ownership == "rec_alloc" or bh.raw_type != cls._mp("rawPtr"):
             raise cls._err(f"out_handle override '{po}' on incompatible '{p.name or pname}' of '{sym_key}'")
         at = cls._mp("addrType").format(elem=bh.raw_type)
@@ -318,11 +316,9 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
                           "manifest", is_null, handle=bh.name, elem_type=bh.raw_type, orig_idx=idx)
     if po.startswith(("callback_ctx:", "nullable_callback_ctx:")):
         is_null, cbn = po.startswith("nullable_"), po.split(":", 1)[1]
-        is_vp = (ref.pointers == 1 and ref.array_len is None and ref.fn_ptr is None and not ref.c_tag
-                 and not ref.sal_count and cls.conv.type_maps.get(ref.base, {}).get("to") == raw_void)
         cb = next((c for c in cls.callbacks if c["name"] == cbn and brep.takes_context(c)), None)
         own = [q["c-type"] for q in (cb or {}).get("params", ()) if isinstance(q, dict) and q.get("role") == "context"]
-        if cb is None or not (is_vp or cls._c_abi(ref) in own):
+        if cb is None or not (_void_stars(cls, ref) == 1 or cls._c_abi(ref) in own):
             raise cls._err(f"callback_ctx override '{po}' on incompatible '{p.name or pname}' of '{sym_key}'")
         return BoundParam(pname, "callback_ctx", cls._opt(cbn, is_null), cls._mp("rawPtr"), cls._c_abi(ref), ref.raw,
                           "manifest", is_null, handle=cbn, orig_idx=idx)
@@ -342,8 +338,12 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
 def classify_array_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str, sym_key: str,
                          idx: int, raw_void: str) -> BoundParam:
     """Classifies fixed-size C array parameters as `in_array` or `out_array`."""
+    if (rec := _valrec_lookup(cls.conv, ref)) and not (po or ref.pointers or ref.sal_count) and ref.array_len:
+        return BoundParam(pname, "in_array", cls._mp("rangeType").format(elem=rec["to"]),
+                          cls._mp("addrType").format(elem=rec["to"]), rec["foreign"], ref.raw, "convention",
+                          count=ref.array_len, check="in_records" if ref.is_const else "inout_records", orig_idx=idx)
     if br.is_valid_in_array(ref, po, cls.conv, raw_void):
-        elem = cls.conv.type_maps[ref.base]["to"]
+        elem = cls.conv.element_type(ref.base)
         ctok = cls.conv.first_token("const_tok")
         c_abi = f"{ctok} {ref.base} *" if (ref.is_const and ctok) else f"{ref.base} *"
         return BoundParam(pname, "in_array", cls._mp("rangeType").format(elem=elem),
@@ -351,18 +351,23 @@ def classify_array_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
                           elem_type=elem, count=ref.array_len, orig_idx=idx)
     if not br.is_valid_out_array(ref, po, cls.conv, raw_void):
         raise cls._err(f"fixed-size array '{p.name or pname}' of '{sym_key}' ({p.type.raw}) not bindable")
-    elem = cls.conv.type_maps[ref.base]["to"]
+    elem = cls.conv.element_type(ref.base)
     return BoundParam(pname, "out_array", elem, cls._mp("addrType").format(elem=elem),
                       f"{ref.base} *", ref.raw, "manifest" if po else "convention",
                       elem_type=elem, count=ref.array_len, orig_idx=idx)
 
 
 def classify_left_out(cls, fn: RawFunc, p: RawParam, ref: RawTypeRef, pname: str, sym_key: str,
-                      idx: int) -> BoundParam:
-    """Classifies a pointer that the btrc function doesn't have and that C gets as null, whatever it points to."""
+                      idx: int, constant: str) -> BoundParam:
+    """Classifies a pointer that the btrc function doesn't have. C gets null or a constant, whatever it points to."""
     name, takes_fn = p.name or pname, br.is_callback_ref(ref, cls.unit)
     if fn.kind not in ("c_fn", "objc_msg") or not (ref.pointers or takes_fn or ref.array_len is not None):
         raise cls._err(f"only a pointer of a C function can be left out, not '{name}' of '{sym_key}'")
+    if constant:
+        check_bind(constant not in cls.unit.macros,
+                   f"override '{sym_key}.parameters.{name}' names '{constant}', which no header defines")
+        return BoundParam(pname, "left_out", "", cls._mp("rawPtr"), constant, p.type.raw, "manifest",
+                          check="c_constant", orig_idx=idx)
     if idx in fn.never_null or ref.nullable is False or (
             ref.nullable is None and (ref.in_nonnull_region or ref.sal_dir)):
         raise cls._err(f"parameter '{name}' of '{sym_key}' is never null, so it can't be left out")
@@ -374,10 +379,30 @@ def classify_left_out(cls, fn: RawFunc, p: RawParam, ref: RawTypeRef, pname: str
     return BoundParam(pname, "left_out", "", cls._mp("rawPtr"), c_type, p.type.raw, "manifest", orig_idx=idx)
 
 
+def _void_stars(cls, ref: RawTypeRef) -> int:
+    """1 for a `void *` and 2 for a `void **`, but 0 for any other type. A typedef counts as the type it stands for."""
+    ref = br.resolve_alias(ref, cls.unit, cls.conv, lambda *_: False)
+    plain = not (ref.c_tag or ref.mid_const or ref.fn_ptr or ref.sal_count) and ref.array_len is None
+    return ref.pointers if plain and cls.conv.type_maps.get(ref.base, {}).get("to") == cls._mp("rawVoid") else 0
+
+
+def named_handle(cls, ov_res: str, rref: RawTypeRef, sym_key: str) -> HandleSpec | None:
+    """The class that the manifest names for a handle that C returns as a `void *`, or that its type has anyway."""
+    if not (name := ov_res.partition("handle:")[2]):
+        return None
+    h = (bhand.materialize_in_classifier(cls, name) if _void_stars(cls, rref) == 1 and not rref.is_const
+         else cls._match_handle(rref.raw, rref.c_tag))
+    if h is None or h.name != name or h.ownership == "rec_alloc" or h.raw_type != cls._mp("rawPtr"):
+        raise cls._err(f"result override '{ov_res}' is incompatible with '{sym_key}'")
+    return h
+
+
 def classify_memory_result(cls, ov_res: str, rref: RawTypeRef, sym_key: str) -> tuple[str, str, str, str, str]:
-    """Validates and classifies a result that is a view, a `copy` or, as a `str_array`, a copy of a list of texts."""
+    """Validates and classifies a result that is a view, a `copy` or, as a `str_array`, a copy of a list of texts.
+
+    A function can also give the address of the variable with such a list, as `_NSGetEnviron` does."""
     vn, raw_ptr, texts = ov_res[5:], cls._mp("rawPtr"), ov_res == "str_array"
-    if rref.pointers != 1 + texts or rref.array_len is not None or (
+    if rref.pointers not in ((2, 3) if texts else (1,)) or rref.array_len is not None or (
             cls._buf_elem(rref) not in cls.byte_types if not vn or texts
             else vn not in cls.valid_views or (cls.valid_views[vn] == "rw" and rref.is_const)):
         raise cls._err(f"result override '{ov_res}' is incompatible with '{sym_key}'")

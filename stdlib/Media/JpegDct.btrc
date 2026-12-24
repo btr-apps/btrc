@@ -18,8 +18,8 @@ MemoryRange<i32> jpegScaleStdQuantTable(bool isLuma, i64 quality) {
 	i64 scale = quality < JPEG_QUANT_MID_QUALITY ? (JPEG_QUANT_LOW_NUMERATOR / quality) : (JPEG_QUANT_HIGH_BASE - quality * 2);
 	MemoryRange<i32> out = MemoryRange.allocate<i32>(JPEG_BLOCK_SIZE);
 	for (i64 i = 0; i < JPEG_BLOCK_SIZE; i += 1) {
-		i32 baseVal = isLuma ? jpegStdLumaQuant(i) : jpegStdChromaQuant(i);
-		i64 v = (i64(baseVal) * scale + JPEG_QUANT_ROUND_OFFSET) / JPEG_QUANT_SCALE_DIVISOR;
+		u8 base = isLuma ? JPEG_LUMA_QUANT[i] : JPEG_CHROMA_QUANT[i];
+		i64 v = (i64(base) * scale + JPEG_QUANT_ROUND_OFFSET) / JPEG_QUANT_SCALE_DIVISOR;
 		out[i] = i32(Math.clamp(v, JPEG_QUANT_MIN_VAL, JPEG_QUANT_MAX_BASELINE));
 	}
 	return out;
@@ -31,17 +31,17 @@ MemoryRange<i32> jpegScaleStdQuantTable(bool isLuma, i64 quality) {
 	MemoryRange<u8> bits = MemoryRange.allocate<u8>(JPEG_MAX_HUFF_BITS);
 	for (i64 i = 0; i < bits.length; i += 1) {
 		if (isAc) {
-			bits[i] = isLuma ? jpegStdAcLumaBits(i) : jpegStdAcChromaBits(i);
+			bits[i] = isLuma ? JPEG_AC_LUMA_LENGTHS[i] : JPEG_AC_CHROMA_LENGTHS[i];
 		} else {
-			bits[i] = isLuma ? jpegStdDcLumaBits(i) : jpegStdDcChromaBits(i);
+			bits[i] = isLuma ? JPEG_DC_LUMA_LENGTHS[i] : JPEG_DC_CHROMA_LENGTHS[i];
 		}
 	}
-	MemoryRange<u8> vals = MemoryRange.allocate<u8>(isAc ? JPEG_STD_AC_HUFF_VAL_COUNT : JPEG_STD_DC_HUFF_VAL_COUNT);
+	MemoryRange<u8> vals = MemoryRange.allocate<u8>(isAc ? JPEG_AC_LUMA_SYMBOLS.length : JPEG_DC_SYMBOLS);
 	for (i64 i = 0; i < vals.length; i += 1) {
 		if (isAc) {
-			vals[i] = isLuma ? jpegStdAcLumaVal(i) : jpegStdAcChromaVal(i);
+			vals[i] = isLuma ? JPEG_AC_LUMA_SYMBOLS[i] : JPEG_AC_CHROMA_SYMBOLS[i];
 		} else {
-			vals[i] = isLuma ? jpegStdDcLumaVal(i) : jpegStdDcChromaVal(i);
+			vals[i] = u8(i);
 		}
 	}
 	return (bits, vals);
