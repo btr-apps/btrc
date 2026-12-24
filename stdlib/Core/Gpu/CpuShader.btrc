@@ -14,11 +14,13 @@ const i64 FIRST_CPU_SLOT = 2;
 /// Where a run has the addresses that a vertex or a pixel function works with: behind the slots.
 const i64 FIRST_CPU_ADDRESS = FIRST_CPU_SLOT + CPU_SLOTS * 2;
 const i64 CPU_ADDRESSES = 7;
-/// What a run returns, beside the place of a fault. A pixel function that is done gave floats.
-const i64 CPU_DONE = -1;
+/// What a run returns, beside -1 when it is done. A pixel function that is done gave floats. A fault has its kind in the
+/// bits from 56 on: a slot, or one of the others here.
 const i64 CPU_DISCARDED = -2;
 const i64 CPU_INTEGERS = -3;
-const i64 CPU_CANT_WAIT = I64_MAX;
+const i64 CPU_SHARED_FAULT = 62;
+const i64 CPU_LOOP_FAULT = 61;
+const i64 CPU_ATOMIC_FAULT = 60;
 
 /// A `@gpu` function, compiled for the CPU. `GpuArguments.onCpu` has the one that a call names.
 public struct CpuShader {
@@ -108,13 +110,15 @@ public struct CpuPixel {
 public enum CpuColor : u8 { Floats = 0, Integers = 1, Discarded = 2 }
 
 /// A run of a `@gpu` function on the CPU: what its slots hold, and what its stage works with. An object is there for one run
-/// after another, and a run allocates nothing.
+/// after another, and a run allocates nothing. Only a compute function whose threads wait for each other, or share memory,
+/// takes a block for that while it runs on a thread.
 ///
 /// `dispatch` runs a compute function over all cores. Groups run in any order and at the same time, as on a GPU: where two of
 /// them write the same element, one of the values stays. `vertices` and `pixel` run a vertex and a pixel function on the
 /// thread that calls them, so each thread has a run of its own.
 ///
-/// A function that reads or writes outside its memory ends the run with an `IndexError`.
+/// A function that reads or writes outside its memory ends the run with an `IndexError`. A `StateError` ends it when the
+/// threads of a workgroup disagree about a loop in which they wait, or when a `GpuAtomic` isn't at a multiple of its size.
 public class CpuRun implements ILoopItems {
 	private Storage<u64> facts = Storage.zeroed<u64>(FIRST_CPU_ADDRESS + CPU_ADDRESSES);
 	private CpuShader? shader = null;
@@ -191,12 +195,22 @@ public class CpuRun implements ILoopItems {
 	/// Calls the code, and throws if it says that it was outside its memory.
 	@send private i64 enter(CpuShader shader, i64 first, i64 end) {
 		i64 fault = @gpuRun(shader.code, self.facts.start, self.textures, first, end);
-		if (fault == CPU_CANT_WAIT) {
-			throw StateError("a function that waits for its group with workgroupBarrier() can't run on the CPU");
-		}
 		if (fault >= 0) {
-			throw IndexError(fault & ((1 << 56) - 1), i64(Memory.read(self.facts.start, FIRST_CPU_SLOT + (fault >> 56) * 2 + 1)));
+			self.report(fault >> 56, fault & ((1 << 56) - 1));
 		}
 		return fault;
+	}
+
+	@send private void report(i64 kind, i64 place) {
+		if (kind == CPU_LOOP_FAULT) {
+			throw StateError("some threads of a workgroup left a loop in which the others wait for them");
+		}
+		if (kind == CPU_ATOMIC_FAULT) {
+			throw StateError("the memory of a GpuAtomic has to start at a multiple of its size");
+		}
+		if (kind == CPU_SHARED_FAULT) {
+			throw IndexError(place & i64(U32_MAX), place >> 32);
+		}
+		throw IndexError(place, i64(Memory.read(self.facts.start, FIRST_CPU_SLOT + kind * 2 + 1)));
 	}
 }

@@ -1,5 +1,6 @@
 //! The standard streams on Windows. A console takes and gives UTF-16; a file or pipe has bytes.
 
+import Library.Core.Text.UTF8;
 import Library.Interop.Windows.WideString;
 import Library.System.RawStdio;
 import Library.System.RawWinPseudo;
@@ -10,6 +11,8 @@ const i32 WIN_STDERR_FD = 2;
 const i64 WIN_STDIO_MAX_CHUNK = 65536;
 /// The most UTF-16 units in one console call. Older versions refuse more than 64 KB.
 const i64 WIN_CONSOLE_MAX_UNITS = 8192;
+/// The most bytes that a character has.
+const i64 MAX_CHARACTER_BYTES = 4;
 const u16 CTRL_Z = 0x1A;
 const u64 WIN_INVALID_HANDLE_U64 = 0xFFFFFFFFFFFFFFFF;
 const u64 WIN_INVALID_HANDLE_U32 = 0xFFFFFFFF;
@@ -66,7 +69,7 @@ void flushConsole() {
 
 /// Writes to a console, which acts on the codes of `Terminal` only in a mode of its own. That mode is on for this text alone, so the
 /// console is as it was when the program ends, however it ends.
-void writeWinConsole(WinPseudoHandle h, u32 mode, string text) {
+@send void writeWinConsole(WinPseudoHandle h, u32 mode, string text) {
 	MemoryRange<u16> units = utf8ToWideNullTerminated(text.replace(string.fromByte(0), ""));
 	u32 styled = mode | u32(ENABLE_PROCESSED_OUTPUT() | ENABLE_VIRTUAL_TERMINAL_PROCESSING());
 	bool changed = false;
@@ -110,12 +113,34 @@ void writeWinStdStream(i32 fd, string text, string op) {
 	MemoryRange<u8> bytes = text.toBytes();
 	i64 offset = 0;
 	while (offset < bytes.length) {
-		u32 wrote = WriteFile(h, bytes.slice(offset, Math.min(bytes.length - offset, WIN_STDIO_MAX_CHUNK)), null);
-		if (wrote == 0) {
-			throw PlatformError(op, kind = ErrorKind.Other, detail = "short write to Windows stdio");
-		}
-		offset += i64(wrote);
+		offset += writeWinBytes(h, bytes.sliceFrom(offset), op);
 	}
+}
+
+/// Writes a part of `bytes`, which has at least one, to a file or a pipe, and returns how many.
+@send i64 writeWinBytes(WinPseudoHandle h, MemoryRange<u8> bytes, string op) {
+	i64 wrote = i64(WriteFile(h, bytes.slice(0, Math.min(bytes.length, WIN_STDIO_MAX_CHUNK)), null));
+	if (wrote == 0) {
+		throw PlatformError(op, kind = ErrorKind.Other, detail = "a standard stream took no bytes");
+	}
+	return wrote;
+}
+
+/// Writes a part of `data`, which has at least one byte, to standard output, and returns how many. A console shows the bytes as text,
+/// and what is no UTF-8 as U+FFFD.
+@send i64 platformStdioWrite(MemoryRange<u8> data) {
+	string op = "StdioStream.write";
+	WinPseudoHandle? h = winStdHandleForFd(WIN_STDOUT_FD);
+	if (h == null) {
+		throw PlatformError(op, kind = ErrorKind.Other, detail = "standard stream handle is unavailable");
+	}
+	flushConsole();
+	u32? mode = winConsoleMode(h);
+	if (mode == null) {
+		return writeWinBytes(h, data, op);
+	}
+	writeWinConsole(h, mode, UTF8.decodeLossy(data));
+	return data.length;
 }
 
 void platformStdioWriteStdout(string text) {
@@ -126,36 +151,45 @@ void platformStdioWriteStderr(string text) {
 	writeWinStdStream(WIN_STDERR_FD, text, "Stdio.writeStderr");
 }
 
-/// What was typed, up to `maxBytes` as UTF-8, or one character. Ctrl+Z at the start of a line is the end, as it is for a file.
-MemoryRange<u8> readWinConsole(WinPseudoHandle h, i64 maxBytes) {
-	// No unit takes more than three bytes. One place is kept for the second half of a pair.
-	MemoryRange<u16> units = MemoryRange.allocate<u16>(Math.max(1, Math.min(maxBytes / 3, WIN_CONSOLE_MAX_UNITS)) + 1);
+/// Reads what was typed as UTF-8, in whole characters. Ctrl+Z at the start of a line is the end, as it is for a file.
+@send i64 readWinConsole(WinPseudoHandle h, MemoryRange<u8> buffer) {
+	if (buffer.length < MAX_CHARACTER_BYTES) {
+		throw InvalidArgumentError(f"a console needs room for a whole character, which can have {MAX_CHARACTER_BYTES} bytes");
+	}
+	// A unit takes up to three bytes, and the second half of a pair one more. That half has a place of its own.
+	MemoryRange<u16> units = MemoryRange.allocate<u16>(Math.min((buffer.length - 1) / 3, WIN_CONSOLE_MAX_UNITS) + 1);
 	i64 got = i64(ReadConsoleW(h, units.asBytes(), u32(units.length - 1), null));
 	if (got > 0 && isHighSurrogate(units[got - 1])) {
 		got += i64(ReadConsoleW(h, units.slice(got, 1).asBytes(), 1, null));
 	}
 	if (got == 0 || units[0] == CTRL_Z) {
-		return MemoryRange.allocate<u8>(0);
+		return 0;
 	}
-	return wideToUtf8(units.slice(0, got)).toBytes();
+	MemoryRange<u8> typed = wideToUtf8(units.slice(0, got)).toBytes();
+	buffer.copyFrom(typed);
+	return typed.length;
 }
 
-/// What is there to read, up to `maxBytes`. Empty at the end.
-MemoryRange<u8> platformStdioRead(i64 maxBytes) {
-	MemoryRange<u8> buffer = MemoryRange.allocate<u8>(Math.min(maxBytes, WIN_STDIO_MAX_CHUNK));
+/// How many bytes a read needs room for to get `wanted` of them: a console gives whole characters.
+i64 platformStdinRoom(i64 wanted) {
+	return wanted < MAX_CHARACTER_BYTES && platformTerminalIsTty(WIN_STDIN_FD) ? MAX_CHARACTER_BYTES : wanted;
+}
+
+/// Reads what is there into `buffer`, and waits until something is. Returns how many bytes, or 0 at the end.
+@send i64 platformStdioRead(MemoryRange<u8> buffer) {
 	WinPseudoHandle? h = winStdHandleForFd(WIN_STDIN_FD);
 	if (h == null) {
-		return buffer.slice(0, 0);
+		return 0;
 	}
 	flushConsole();
 	try {
 		if (winConsoleMode(h) != null) {
-			return readWinConsole(h, maxBytes);
+			return readWinConsole(h, buffer);
 		}
-		return buffer.slice(0, i64(ReadFile(h, buffer, null)));
+		return i64(ReadFile(h, buffer.slice(0, Math.min(buffer.length, WIN_STDIO_MAX_CHUNK)), null));
 	} catch (PlatformError e) {
 		if (e.kind == ErrorKind.BrokenPipe) {
-			return buffer.slice(0, 0);
+			return 0;
 		}
 		throw e;
 	}

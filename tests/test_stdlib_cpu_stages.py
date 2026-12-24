@@ -262,6 +262,11 @@ GPU = """			GpuDevice gpu = openNativeDevice();
 """
 
 
+# Red goes from 3 to 251 over the width of a sprite. The second triangle of a sprite has half the tint, from its first vertex.
+PICTURES = ["0 0 0 255, 194 0 155 255, 35 0 155 255, 0 0 0 255", "119 8 32 255, 24 8 32 255",
+            "4 20 1 5, 48 24 0 5, 0 0 0 1", "255 0 51 255, 255 0 51 255"]
+
+
 class CpuStages(unittest.TestCase):
 
     def lines(self, native: bool) -> list[str]:
@@ -278,12 +283,13 @@ class CpuStages(unittest.TestCase):
             return ran.stdout.splitlines()
 
     def test_the_cpu_draws(self):
-        self.assertEqual(self.lines(False), [])
+        """Fields, discarded pixels, layers, a mip level between two, integers, and a buffer that is too short."""
+        self.assertEqual(self.lines(False), [*PICTURES, "index 64 out of range for length 64"])
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "needs a GPU of this system")
     def test_the_gpu_draws_the_same(self):
         lines = self.lines(True)
-        self.assertEqual(lines[5:9], lines[:4])
+        self.assertEqual(lines[5:9], PICTURES)
         self.assertEqual(lines[9:], ["0 0 0"])
 
 

@@ -312,10 +312,7 @@ class JpegDecoder {
 	/// Keeps EXIF, the color profile and what says how the colors are stored. Other application data and comments are skipped.
 	private void parseApplicationData(u8 marker, i64 start, i64 length) {
 		if (marker == JPEG_APP1 && self.exifPayload == null && jpegHasExifPrefix(self.bytes, start, length)) {
-			i64 tiffLen = length - JPEG_EXIF_HEADER_LEN;
-			MemoryRange<u8> copy = MemoryRange.allocate<u8>(tiffLen);
-			copy.copyRange(0, self.bytes, start + JPEG_EXIF_HEADER_LEN, tiffLen);
-			self.exifPayload = copy;
+			self.exifPayload = self.bytes.slice(start + JPEG_EXIF_HEADER_LEN, length - JPEG_EXIF_HEADER_LEN).clone();
 		} else if (marker == JPEG_APP2 && length + 2 >= Bytes.sizeOf<JpegIccHeader>() && self.startsWith(start, length, "ICC_PROFILE")) {
 			JpegIccHeader header = self.bytes.read<JpegIccHeader>(start - 2);
 			i64 seqNo = i64(header.piece);
@@ -334,9 +331,7 @@ class JpegDecoder {
 			if (self.iccDamage != null) {
 				return;
 			}
-			MemoryRange<u8> chunk = MemoryRange.allocate<u8>(chunkLen);
-			chunk.copyRange(0, self.bytes, start - 2 + Bytes.sizeOf<JpegIccHeader>(), chunkLen);
-			self.iccChunks[seqNo] = chunk;
+			self.iccChunks[seqNo] = self.bytes.slice(start + length - chunkLen, chunkLen).clone();
 			self.iccTotalBytes += chunkLen;
 		} else if (marker == JPEG_APP0 && self.startsWith(start, length, "JFIF")) {
 			self.isJfif = true;

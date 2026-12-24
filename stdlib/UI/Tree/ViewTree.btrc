@@ -528,8 +528,10 @@ public class ViewTree {
 
 	private void setStringProp(Handle<View> handle, Vector<string> arr, string val, u64 dirtyBit) {
 		i64 s = self.requireSlot(handle);
-		if (arr[s] != val) {
-			arr[s] = val;
+		bool isNew = arr[s] != val;
+		// The same text is taken too: whoever wrote it can then use the memory of the one that was here for its next text.
+		arr[s] = val;
+		if (isNew) {
 			self.markDirtySlot(s, dirtyBit);
 		}
 	}

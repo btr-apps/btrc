@@ -233,6 +233,7 @@ irreducible indexSet;
 @emit("{buffer}[{index}]") irreducible rwBufferGet;
 @emit("{buffer}[{index}]") irreducible writeBufferSlot;
 @emit("{buffer}[{index}] = {value}") irreducible writeBufferSet;
+@emit("{memory}[{index}]") irreducible sharedElement;
 
 // Fixed arrays: a struct around an array.
 
