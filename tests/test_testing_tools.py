@@ -339,20 +339,16 @@ void main() {
 
     def test_a_heartbeat_never_waits(self):
         """What a heartbeat ends goes into a ring. When that is full, the stall is dropped and counted."""
-        self.assertEqual(self.lines("""import Library.Core.Concurrency.Task;
-import Library.Core.Time.Clock;
+        self.assertEqual(self.lines("""import Library.Core.Time.Clock;
 import Library.Testing.UiWatchdog;
 
 void beatFromFour(IUiWatchdog shown) {
-	Vector<VoidTask> threads = Vector<VoidTask>();
-	for (i64 t = 0; t < 4; t += 1) {
-		threads.push(spawn(() => {
-			for (i64 i = 0; i < 200000; i += 1) {
-				shown.beat(i);
-			}
-		}));
+	Vector<i64> threads = [1, 2, 3, 4];
+	parallel for _thread in threads {
+		for (i64 i = 0; i < 200000; i += 1) {
+			shown.beat(i);
+		}
 	}
-	for thread in threads { thread.join(); }
 }
 
 /// Four threads beat at the same time, while the watchdog's own looks.

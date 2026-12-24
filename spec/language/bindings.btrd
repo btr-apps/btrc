@@ -883,7 +883,7 @@ surface thread;
 	recGetWstr = "\n\tpublic MemoryRange<u16> {btrc}() {{\n\t\tAddress<u8> ptr = @externRecordFieldAddr(\"{c_type}\", \"{field}\", {min_bytes}, self.rawHandle());\n\t\ti64 n = @externWstrLen(ptr, {max_len});\n\t\tMemoryRange<u16> buf = MemoryRange.allocate<u16>(n);\n\t\t@externCopyU16(@externRangeStart(buf), ptr, n);\n\t\treturn buf;\n\t}}\n",
 	recGetBytes = "\n\tpublic MemoryRange<u8> {btrc}() {{\n\t\tAddress<u8> ptr = @externRecordFieldAddr(\"{c_type}\", \"{field}\", {max_len}, self.rawHandle());\n\t\tMemoryRange<u8> buf = MemoryRange.allocate<u8>({max_len});\n\t\t@externCopyBytes(@externRangeStart(buf), ptr, {max_len});\n\t\treturn buf;\n\t}}\n",
 	recSetBytes = "\n\tpublic void {setter}(MemoryRange<u8> value) {{\n\t\tif (value.length != {max_len}) {{\n\t\t\tthrow PlatformError(\"{setter}\", -1);\n\t\t}}\n\t\tAddress<u8> ptr = @externRecordFieldAddr(\"{c_type}\", \"{field}\", {max_len}, self.rawHandle());\n\t\t@externCopyBytes(ptr, @externRangeStart(value), {max_len});\n\t}}\n",
-	recSetCb = "\n\tpublic void {btrc}({cb_type} cb) {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\tForeignFn f = cb.fnPtr();\n{ctx_set}\t\tself.pin_{field} = cb;\n\t\t@externRecordSetFn(\"{c_type}\", \"{field}\", \"{fn_c}\", r, f);\n\t}}\n",
+	recSetCb = "\n\tpublic void {btrc}({cb_type} cb) {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\tForeignFn f = cb.fnPtr();\n{ctx_set}\t\tself.pin_{pin_id} = cb;\n\t\t@externRecordSetFn(\"{c_type}\", \"{field}\", \"{fn_c}\", r, f);\n\t}}\n",
 	recSetCbCtx = "\t\tAddress<u8> ctx = cb.slotRaw();\n\t\t@externRecordSet(\"{c_type}\", \"{ctx_field}\", \"void *\", r, ctx);\n",
 	valRecStruct = "public struct {name} {{\n{fields}\n}}",
 	valRecField = "\tpublic {type} {name} = {init};",
