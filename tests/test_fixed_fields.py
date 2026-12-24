@@ -1,0 +1,296 @@
+"""A private field that only its class's constructors assign never changes once the object is made, so a
+proof about it holds across a call and a loop reads it once.
+
+`Proven` has programs that need no check and no reference count in the loop because of that. `Changed` has a
+field for each way in which one can still change: each program there has to keep its check, or to read the
+new value.
+"""
+
+import re
+import unittest
+
+from test_bounds_proofs import CLASSES, Bounds
+
+FIELDS = CLASSES + """
+class Counter {
+    public i64 n = 0;
+    public void add() { self.n += 1; }
+}
+class Table {
+    private MemoryRange<i32> cells;
+    private MemoryRange<i32> sums;
+    private i64 width;
+    public i64 reads = 0;
+    public Table(i64 width) {
+        self.width = width;
+        self.cells = range(width * width);
+        self.sums = range(width);
+    }
+    @inline @realtime public i64 size { get => self.width; }
+    public i32 total(Counter c) {
+        if (self.cells.length < 16 || self.sums.length < 4) { return -1; }
+        c.add();
+        for (i64 y = 0; y < 4; y += 1) {
+            i32 sum = 0;
+            for (i64 x = 0; x < 4; x += 1) { sum += self.cells[y * 4 + x]; c.add(); self.reads += 1; }
+            self.sums[y] = sum;
+        }
+        c.add();
+        return self.sums[3];
+    }
+}
+"""
+
+
+class Fields(Bounds):
+    first = FIELDS
+    check = re.compile(r"if \(failed__\d+\)")  # of an index, not the one that follows a call
+
+    def body(self, workspace, name: str) -> str:
+        return re.search(rf"Gallery__Program__{name}\([^)]*\) \{{.*?\n\}}\n", workspace.c("Gallery.Program"), re.S)[0]
+
+
+class Proven(Fields):
+    def test_a_length_after_a_call(self):
+        self.proves(["2016", "3", "28"], ["afterCall(range(64), Counter())", "getter(range(8), Table(4), Counter())",
+                                          "inTheLoop(range(8), Counter())"], """
+i32 afterCall(MemoryRange<i32> r, Counter counter) {
+    if (r.length < 64) { return -1; }
+    counter.add();
+    i32 sum = 0;
+    for (i64 i = 0; i < 64; i += 1) { sum += r[i]; }
+    return sum;
+}
+i32 getter(MemoryRange<i32> r, Table t, Counter counter) {
+    if (t.size < 1 || t.size > r.length) { return -1; }
+    counter.add();
+    return r[t.size - 1];
+}
+i32 inTheLoop(MemoryRange<i32> r, Counter counter) {
+    i32 sum = 0;
+    for (i64 i = 0; i < r.length; i += 1) { counter.add(); sum += r[i]; }
+    return sum;
+}
+""")
+
+    def test_a_loop_reads_a_fixed_field_once(self):
+        workspace = self.prints(["54", "16", "0", "10", "6"], "Table t = Table(4);", "Console.print(t.total(Counter()));",
+                                "Console.print(t.reads);", "Console.print(maybe(null));", "Console.print(maybe(range(5)));",
+                                "Console.print(replaced(range(4), range(2)));", before=FIELDS + """
+i32 maybe(MemoryRange<i32>? r) {
+    i32 sum = 0;
+    for (i64 i = 0; r != null && i < r.length; i += 1) { sum += r[i]; }
+    return sum;
+}
+i32 replaced(MemoryRange<i32> r, MemoryRange<i32> other) {
+    MemoryRange<i32> now = r;
+    i32 sum = 0;
+    for (i64 i = 0; i < 4 && i < now.length; i += 1) {
+        sum += now[i];
+        if (i == 3) { now = other; }
+    }
+    return sum;
+}
+""", corpus="Gallery")
+        c = workspace.c("Gallery.Program")
+        total = re.search(r"Table__total__direct__\([^)]*\) \{.*?\n\}\n", c, re.S)[0]
+        self.assertNotRegex(total[total.index("for ("):total.rindex("Counter__add")], r"retain|store__|failed__\d")
+
+    def test_a_loop_in_a_closure_and_one_that_is_left_early(self):
+        self.prints(["28", "15", "caught", "cleaned", "6"], "MemoryRange<i32> r = range(8);",
+                    "Function<i32(i64)> f = (n) => upTo(r, n);", "Console.print(f(8));", "Console.print(inside(r)(6));",
+                    'try { left(r, 9); } catch (IError e) { Console.print("caught"); }',
+                    "Console.print(left(r, 4));", before=FIELDS + """
+i32 upTo(MemoryRange<i32> r, i64 n) {
+    i32 sum = 0;
+    for (i64 i = 0; i < n; i += 1) { sum += r[i]; }
+    return sum;
+}
+Function<i32(i64)> inside(MemoryRange<i32> r) {
+    return (n) => {
+        i32 sum = 0;
+        for (i64 i = 0; i < n; i += 1) { sum += r[i]; }
+        return sum;
+    };
+}
+i32 left(MemoryRange<i32> r, i64 n) {
+    i32 sum = 0;
+    try {
+        for (i64 i = 0; i < n; i += 1) { sum += r[i]; }
+    } finally {
+        for (i64 i = 0; i < 1; i += 1) { if (n == 4) { Console.print("cleaned"); } sum += r[i]; }
+    }
+    return sum;
+}
+""", corpus="Gallery")
+
+
+CHANGING = (FIELDS + """
+class Window {
+    private i64 size = 4;
+    private i64 count = 4;
+    private i64 steps = 4;
+    private i64 taken = 4;
+    private i64 late = 4;
+    public i64 open = 4;
+    private Cursor cursor = Cursor(4);
+    public Function<void()> grow;
+    public Window() {
+        self.grow = () => {};
+        self.grow = () => { self.late = 100; };
+    }
+    @inline @realtime public i64 width { get => self.size; }
+    @inline @realtime public i64 length { get => self.count; }
+    @inline @realtime public i64 stepped { get => self.steps; }
+    @inline @realtime public i64 given { get => self.taken; }
+    @inline @realtime public i64 closed { get => self.late; }
+    @inline @realtime public i64 at { get => self.cursor.x; }
+    public void assign() { self.size = 100; }
+    public void add() { self.count += 96; }
+    public void step() { for (i64 i = 0; i < 96; i += 1) { self.steps++; } }
+    public void give(Window other) { other.taken = 100; }
+    public void move(Holder h) { self.cursor.lead(h); }
+}
+class Early {
+    private i64 size;
+    public i32 seen = 0;
+    public Early(MemoryRange<i32> r) {
+        self.size = 4;
+        if (self.size <= r.length) { self.size = 100; self.seen = r[self.size - 1]; }
+    }
+}
+class Shown {
+    private i64 size;
+    public Shown(Function<void(Shown)> show) {
+        self.size = 4;
+        show(self);
+        self.size = 100;
+    }
+    @inline @realtime public i64 width { get => self.size; }
+}
+class Drawing {
+    private Cursor cursor = Cursor(1);
+    private i64 unused = 0;
+    @inline @realtime public i64 x { get => self.cursor.x; }
+    @inline public i64 next() { return self.cursor.x + 1; }
+    public void move() { self.cursor.go(); }
+    public i64 moved() {
+        i64 sum = 0;
+        for (i64 i = 0; i < 3; i += 1) { sum += self.next(); self.move(); }
+        return sum;
+    }
+}
+""").replace("struct Cursor {", "struct Cursor {\n    @mut void go() { self.x += 10; }")
+
+
+class Changed(Fields):
+    first = CHANGING
+
+    def test_a_field_that_code_assigns(self):
+        """An assignment in a method, with an operator, through another object, in a closure and from outside."""
+        self.keeps([f"{name}(range(8), Window())" for name in (
+            "assigned", "added", "stepped", "given", "closure", "outside")], """
+i32 assigned(MemoryRange<i32> r, Window w) {
+    if (w.width > r.length) { return -1; }
+    w.assign();
+    return r[w.width - 1];
+}
+i32 added(MemoryRange<i32> r, Window w) {
+    if (w.length > r.length) { return -1; }
+    w.add();
+    return r[w.length - 1];
+}
+i32 stepped(MemoryRange<i32> r, Window w) {
+    if (w.stepped > r.length) { return -1; }
+    w.step();
+    return r[w.stepped - 1];
+}
+i32 given(MemoryRange<i32> r, Window w) {
+    if (w.given > r.length) { return -1; }
+    Window().give(w);
+    return r[w.given - 1];
+}
+i32 closure(MemoryRange<i32> r, Window w) {
+    if (w.closed > r.length) { return -1; }
+    w.grow();
+    return r[w.closed - 1];
+}
+i32 outside(MemoryRange<i32> r, Window w) {
+    if (w.open > r.length) { return -1; }
+    w.open = 100;
+    return r[w.open - 1];
+}
+""")
+
+    def test_a_field_that_the_constructor_assigns_again(self):
+        self.prints(["caught"], "try { Early e = Early(range(8)); Console.print(e.seen); }",
+                    'catch (IError e) { Console.print("caught"); }', before=CHANGING, corpus="Gallery")
+
+    def test_an_object_that_its_constructor_shows_before_it_is_whole(self):
+        found = self.checks(["3"], ["whole(range(8), Table(4), Counter())"], """
+i32 whole(MemoryRange<i32> r, Table t, Counter counter) {
+    if (t.size < 1 || t.size > r.length) { return -1; }
+    counter.add();
+    return r[t.size - 1];
+}
+i32 shown(MemoryRange<i32> r, Shown s, Counter counter) {
+    if (s.width < 1 || s.width > r.length) { return -1; }
+    counter.add();
+    return r[s.width - 1];
+}
+""")
+        self.assertEqual(found, {"whole": 0, "shown": 1})
+
+    def test_a_structure_that_a_method_changes_in_place(self):
+        self.prints(["36", "31", "2", "12", "22"], "Drawing d = Drawing();", "Console.print(d.moved());", "Console.print(d.x);",
+                    "Drawing other = Drawing();",
+                    "for (i64 i = 0; i < 3; i += 1) { Console.print(other.next()); other.move(); }",
+                    before=CHANGING, corpus="Gallery")
+
+    def test_a_variable_that_other_code_assigns_during_the_loop(self):
+        """A closure that the loop calls can put another object in the variable, as the loop itself can."""
+        self.prints(["14", "14"], "Console.print(captured(range(4)));", "Console.print(second(range(4)));",
+                    before=CHANGING + """
+i32 captured(MemoryRange<i32> given) {
+    MemoryRange<i32> r = given;
+    Function<void()> grow = () => { r = range(8); r[3] = 11; };
+    i32 sum = 0;
+    for (i64 i = 0; i < r.length && i < 4; i += 1) { if (i == 3) { grow(); } sum += r[i]; }
+    return sum;
+}
+i32 second(MemoryRange<i32> given) {
+    MemoryRange<i32> r = given;
+    i32 sum = 0;
+    for (i64 i = 0; i < 4; i += 1) { if (i == 3) { r = range(8); r[3] = 11; } sum += r[i]; }
+    return sum;
+}
+""", corpus="Gallery")
+
+    def test_a_field_that_starts_to_change(self):
+        """Another module's proof is made again when the class assigns the field in a method."""
+        part = """public class Part {{
+    private i64 size = 4;
+    @inline @realtime public i64 width {{ get => self.size; }}
+    public void change() {{ {} }}
+}}
+"""
+        lines = ("Part p = Part();", "MemoryRange<i32> r = MemoryRange.allocate<i32>(8);",
+                 "try { Console.print(use(r, p)); } catch (IError e) { Console.print(\"caught\"); }")
+        workspace = self.program(lines, """import Gallery.Part;
+
+i32 use(MemoryRange<i32> r, Part p) {
+    if (p.width < 1 || p.width > r.length) { return -1; }
+    p.change();
+    return r[p.width - 1];
+}
+""", "Gallery", {"Part": part.format("")})
+        for body, expected in (("", "0"), ("self.size = 100;", "caught"), ("", "0")):
+            workspace.write("Part.btrc", part.format(body))
+            result = workspace.build()
+            self.assertEqual(result.diagnostics, [])
+            self.assertEqual(workspace.output(result), [expected])
+            self.assertEqual("getUnchecked" in self.body(workspace, "use"), expected == "0")
+
+
+if __name__ == "__main__":
+    unittest.main()

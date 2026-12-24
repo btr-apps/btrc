@@ -5,6 +5,7 @@ From the repository root:
 """
 
 import shutil
+import os
 import subprocess
 import sys
 import tempfile
@@ -72,7 +73,8 @@ class Programs(unittest.TestCase):
         package = self.package(files)
         result = build(package, self.folder / "store")
         self.assertEqual(result.diagnostics, [])
-        done = subprocess.run([result.executable], capture_output=True, text=True, timeout=30)
+        scribbled = {**os.environ, "MALLOC_PERTURB_": "165", "MallocScribble": "1"}  # what is freed gets other bytes
+        done = subprocess.run([result.executable], capture_output=True, text=True, timeout=30, env=scribbled)
         self.assertEqual((done.stdout.splitlines(), done.stderr, done.returncode), (expected, "", 0))
         return package.name
 
@@ -739,6 +741,39 @@ BODY = """struct Body {
 """
 
 
+GROWS = "a list can't grow or shrink while a MemoryRange of it is open, or while a method changes one of its values"
+LOST = """class P { public i64 id; public Function<i64()>? run = null; public P(i64 id) { self.id = id; } }
+struct Slot {
+	public i64 n = 0;
+	public P p = P(0);
+	public Function<i64()>? run = null;
+	public @mut void make(i64 id) { P made = P(id); self.p = made; self.n = id; }
+}
+class O { public Vector<Slot> list = [Slot(1), Slot(2)]; public O() {} }
+class Lost {
+	Lost? me = null;
+	Function<void()> act;
+	public Lost(Function<void()> act) { self.act = act; }
+	public void lose() { self.me = self; }
+	~Lost() { try { Function<void()> f = self.act; f(); } catch (IError e) { } }
+}
+void main() {
+	Vector<P> keep = [];
+	for (i64 i = 0; i < 300; i += 1) { keep.push(P(i)); }
+	Vector<string> said = [];
+	Lost(() => { keep.reserve(400); }).lose();
+	Runtime.collectCycles();
+	O o = O();
+	i64 k = 3;
+	Lost(() => { said.push("acts"); %s said.push("done"); }).lose();
+	for (i64 i = 0; i < 300; i += 1) { P one = keep[i]; }
+	try { %s } catch (Error e) { Console.print(e.message()); }
+	Console.print(o.list.length > 0 ? f"{o.list[0].n} {o.list[0].p.id}" : "none");
+	Console.print(string.join(said, " "));
+}
+"""
+
+
 class Elements(Programs):
     """A change to a part of an element: a field of it, or a call of its @mut method."""
 
@@ -792,23 +827,6 @@ void main() {
 }
 """, ["1 11 1 2 7 1", "3 6 2", "4 8 6", "index 2 out of range for length 2", "index -1 out of range for length 2"])
 
-    def test_a_struct_in_a_map_is_changed_in_place(self):
-        self.prints(BODY + """
-void main() {
-	Map<string, Body> bodies = {"a": Body(1), "b": Body(2)};
-	bodies["b"].x = 5;
-	bodies["b"].scale(2);
-	bodies["b"].x += 1;
-	bodies["a"].at[1] = 7;
-	Console.print(f"{bodies["b"].hit()} {bodies["b"].hit()} {bodies.length}");
-	Body? a = bodies["a"];
-	Body? b = bodies["b"];
-	if (a != null && b != null) { Console.print(f"{a.x} {b.x} {b.hits} {a.at[1]}"); }
-	try { bodies["c"].x = 1; } catch (Error e) { Console.print(e.message()); }
-	Console.print(f"{bodies.length}");
-}
-""", ["1 2 2", "1 11 2 7", "there is no element here to change", "2"])
-
     def test_what_the_change_needs_is_evaluated_before_the_element_is_read(self):
         self.prints(BODY + """
 f32 grow(Vector<Body> bodies) { bodies[0].hits += 5; bodies.push(Body(2)); return 7; }
@@ -843,8 +861,111 @@ void main() {
         self.reports(BODY + """
 @realtime void at(Vector<Body> bodies, i64 i) { bodies[i].x = 1; }
 void main() {}
-""", ["Main.btrc:10:55: E0136: 'at' forbids 'throws', reached 'throws' via at > Vector.operator []",
-      "Main.btrc:10:55: E0136: 'at' forbids 'allocates', reached 'allocates' via at > Vector.operator []"])
+""", ["Main.btrc:10:55: E0136: 'at' forbids 'throws', reached 'throws' via at > Vector.place",
+      "Main.btrc:10:55: E0136: 'at' forbids 'allocates', reached 'allocates' via at > Vector.place"])
+
+    def test_the_object_of_a_changed_element_lasts_until_the_change_is_done(self):
+        """Also where a method, or the value that is stored, replaces the object or makes a list longer."""
+        self.prints("""class Note { public i64 id; public Note(i64 id) { self.id = id; } }
+struct Slot {
+	public i64 n = 0;
+	public Note note = Note(0);
+	public @mut void change(O o, i64 id) { o.list = []; self.note = Note(id); self.n = id; }
+	public @mut void push(O o, i64 id) { o.list.push(Slot(id)); self.n = id; }
+	public @mut void swap(O o, i64 id) { o.box = Box(); self.note = Note(id); self.n = id; }
+}
+class Box { public Slot[2] slots = [Slot(5), Slot(6)]; public i64[4] array = [0, 0, 0, 0]; public Vector<i64> values = [1, 2]; public Box() {} }
+class O { public Vector<Slot> list = [Slot(1), Slot(2)]; public Box box = Box(); public O() {} }
+i64 make(O o) { o.box = Box(); return 7; }
+i64 more(O o) { for (i64 i = 0; i < 100; i += 1) { o.box.values.push(i); } return 8; }
+void main() {
+	O o = O();
+	Vector<Slot> list = o.list;
+	o.list[1].change(o, 11);
+	Console.print(f"list {list[1].n} {list[1].note.id} {o.list.length}");
+	o.list = [Slot(3)];
+	try { o.list[0].push(o, 12); } catch (Error e) { Console.print(e.message()); }
+	Console.print(f"push {o.list[0].n} {o.list.length}");
+	Box box = o.box;
+	o.box.slots[1].swap(o, 13);
+	Console.print(f"box {box.slots[1].n} {o.box.slots[1].n}");
+	box = o.box;
+	o.box.array[2] = make(o);
+	Console.print(f"array {box.array[2]} {o.box.array[2]}");
+	o.box.values[0] = more(o);
+	o.box.values[1] += more(o);
+	Console.print(f"values {o.box.values[0]} {o.box.values[1]} {o.box.values.length}");
+}
+""", ["list 11 11 0", GROWS, "push 3 1", "box 13 6", "array 0 7", "values 8 10 202"])
+        self.prints("""class Note { public i64 id; public Note(i64 id) { self.id = id; } }
+struct Slot {
+	public i64 n = 0;
+	public Note note = Note(0);
+	public @mut void change(O o, i64 id) { o.list = []; self.note = Note(id); self.n = id; }
+	public @mut void swap(O o, i64 id) { o.box = Box(); self.note = Note(id); self.n = id; }
+}
+class Box { public Slot[2] slots = [Slot(5), Slot(6)]; public i64[4] array = [0, 0, 0, 0]; public Vector<i64> values = [1, 2]; public Box() {} }
+class O { public Vector<Slot> list = [Slot(1), Slot(2)]; public Box box = Box(); public O() {} }
+i64 make(O o) { o.box = Box(); return 7; }
+i64 lists(O o) { o.box.values = [5, 6]; return 9; }
+void main() {
+	O o = O();
+	o.list[1].change(o, 11);
+	o.list = [Slot(3)];
+	o.box.array[2] = make(o);
+	Console.print(f"array {o.box.array[2]}");
+	o.box.values[1] = lists(o);
+	Console.print(f"values {o.box.values[1]}");
+	o.box.slots[1].swap(o, 13);
+	Console.print(f"box {o.box.slots[1].n}");
+}
+""", ["array 7", "values 9", "box 6"])
+
+    def test_the_cycle_collector_can_run_while_an_element_changes(self):
+        """It starts where an object is made, and ends one whose destructor clears or replaces the list."""
+        for act, change, expected in (
+                ("o.list.clear();", "o.list[0].run = () => k;", None),
+                ("o.list = [];", "o.list[0].run = () => k;", None),
+                ("o.list.clear();", "o.list[0].make(9);", ["9 9", "acts"]),
+                ("o.list = [];", "o.list[0].make(9);", ["none", "acts done"]),
+                ("o.list.clear();", "o.list[0].p = P(5);", ["index 0 out of range for length 0", "none", "acts done"])):
+            with self.subTest(act=act, change=change):
+                self.prints(LOST % (act, change), expected or ["1 0", ""])
+
+    def test_a_changed_element_leaves_what_is_known_about_other_lists(self):
+        self.prints("""class Biquad {
+	public f32[4] z = [0.0, 0.0, 0.0, 0.0];
+	public f32[3] b = [0.5, 0.25, 0.25];
+	@realtime public void run(Vector<f32> from, Vector<f32> to) {
+		for (i64 i = 0; i < from.length && i < to.length; i += 1) {
+			f32 x = from[i];
+			f32 y = x * self.b[0] + self.z[0];
+			self.z[0] = x * self.b[1] + self.z[1];
+			self.z[1] = x * self.b[2];
+			self.z[i & 3] += 0.0;
+			to[i] = y;
+		}
+	}
+}
+void main() {
+	Vector<f32> from = [1.0, 0.0, 0.0, 0.0];
+	Vector<f32> to = [0.0, 0.0, 0.0, 0.0];
+	Biquad().run(from, to);
+	Console.print(f"{to[0]} {to[1]} {to[2]} {to[3]}");
+}
+""", ["0.5 0.25 0.25 0"])
+        self.prints("""struct Body {
+	public i64 n = 0;
+	public @mut i32 change(Vector<Body> bodies, Vector<i32> xs) {
+		if (self.n >= 0 && self.n < xs.length) { bodies[0].n = 100; return xs[self.n]; }
+		return 0;
+	}
+}
+void main() {
+	Vector<Body> bodies = [Body()];
+	try { Console.print(f"{bodies[0].change(bodies, [1, 2])}"); } catch (Error e) { Console.print(e.message()); }
+}
+""", ["index 100 out of range for length 2"])
 
     def test_a_shorter_vector_is_checked_again(self):
         self.prints("""void cut(Vector<i32> values) { values.pop(); }
@@ -872,13 +993,9 @@ struct Slot { public Node node; public string name = "slot"; @mut public void se
 
 void fill(Counter counter) {
 	Vector<Slot> slots = [Slot(Node(1, counter)), Slot(Node(2, counter))];
-	Map<string, Slot> named = {"a": Slot(Node(3, counter))};
 	slots[0].node = Node(4, counter);
 	slots[1].set(Node(5, counter));
 	slots[1].name = "s" + slots[0].name;
-	named["a"].node = Node(6, counter);
-	named["a"].set(Node(7, counter));
-	try { named["b"].node = Node(8, counter); } catch (Error e) { Console.print(e.message()); }
 	try { slots[2].set(Node(9, counter)); } catch (Error e) { Console.print(e.message()); }
 	Console.print(f"{slots[0].node.id} {slots[1].node.id} {slots[1].name} {counter.live}");
 }
@@ -888,16 +1005,18 @@ void main() {
 	fill(counter);
 	Console.print(f"{counter.live}");
 }
-""", ["there is no element here to change", "index 2 out of range for length 2", "4 5 sslot 3", "0"])
+""", ["index 2 out of range for length 2", "4 5 sslot 2", "0"])
 
     def test_a_language_file_that_names_no_shorthand(self):
-        for file, old, name, feature in (("operators", "presentElement", "nope", "indexSet"),
-                                         ("structs", "checkedIndex", "raised", "arrayElement")):
+        for file, old, new, feature in (("operators", "part = elementPlace", "part = nope", "indexSet"),
+                                        ("operators", "call = elementCall", "call = counted", "indexSet"),
+                                        ("structs", "otherwise = checkedIndex", "otherwise = raised", "arrayElement")):
+            name = new.split()[-1]
             with self.subTest(name):
                 spec = self.folder / name
                 shutil.copytree(ROOT / "spec", spec)
                 changed = spec / "language" / f"{file}.btrd"
-                changed.write_text(changed.read_text().replace(f"otherwise = {old}", f"otherwise = {name}"))
+                changed.write_text(changed.read_text().replace(old, new))
                 with self.assertRaisesRegex(jobs.reader.LanguageError, f"^language/{file}.btrd:[0-9]+: '{feature}': "
                                                                        f"'{name}' is no @reducible feature$"):
                     jobs.language({"language": str(spec), "identity": ""})

@@ -145,7 +145,7 @@ class Types(dict):
 
     def __init__(self, language: Language, shapes: dict):
         super().__init__(language.types)
-        self.language, self.generic = language, dict(language.generic)
+        self.language, self.generic, self.starting = language, dict(language.generic), False
         self.has_native = any(type.native for type in language.types.values())
         for name, shape in shapes.items():
             (self.generic if shape["generics"] else self)[name] = UserType(name, shape)
@@ -381,7 +381,8 @@ class SymbolTable:
         the members of its type, and what isn't exported is for its package, and for the bodies of the language."""
         if access == "private" and split(type)[0] != split(self.owner or "")[0]:
             return CheckError(word, "E0115", f"'{name}' is private to '{split(type)[0].rpartition('.')[2]}'")
-        if not access and package != self.own["package"] and getattr(word.expansion, "feature", None) is None:
+        if not access and package != self.own["package"] and (
+                word.expansion is None or word.expansion.feature is None):
             return CheckError(word, "E0115", f"'{name}' isn't exported, so only its package can use it")
         return None
 

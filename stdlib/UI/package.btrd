@@ -1,5 +1,5 @@
 //! Mount-once reactive retained cross-platform native UI foundation:
-//! 9-backend completeness catalogs (`ControlCatalog`, `ServiceCatalog`, `MaterialCatalog`,
+//! catalogs of controls, materials, themes and icons (`ControlCatalog`, `MaterialCatalog`,
 //! `ThemeCatalog`, `IconCatalog`), `ElementPool` subtree recycling with focus/pointer/IME pinning,
 //! unified Z-layered `Grid`, `Viewport(Camera2D)` with native scroll bridge and physical-pixel
 //! `LodRefinery`, framerate-independent `Animator`, nanosecond `GestureRecognizer` + `Keymap`,

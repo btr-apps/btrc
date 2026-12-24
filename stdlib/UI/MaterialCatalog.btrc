@@ -1,0 +1,330 @@
+//! MaterialCatalog: the translucent surfaces of an app, by the role that each has, and what each system calls them.
+
+import Library.UI.ControlCatalog;
+import Library.UI.ThemeCatalog;
+
+/// Role-based semantic surface materials across all 9 UI backends.
+public enum MaterialKind : u8 { None = 0, Hud = 1, Sidebar = 2, Popover = 3, Sheet = 4, Toolbar = 5, Overlay = 6 }
+
+/// Total number of canonical role-based materials.
+public const i64 MATERIAL_KIND_COUNT = 7;
+
+/// Blur radius in logical pixels for `mat`.
+@inline @realtime @range(min = 0) public i64 materialBlurPx(MaterialKind mat) {
+	switch (mat) {
+		case MaterialKind.None:
+			return 0;
+		case MaterialKind.Hud:
+			return 24;
+		case MaterialKind.Sidebar:
+			return 20;
+		case MaterialKind.Popover:
+			return 28;
+		case MaterialKind.Sheet:
+			return 32;
+		case MaterialKind.Toolbar:
+			return 16;
+		case MaterialKind.Overlay:
+			return 14;
+	}
+}
+
+/// Shadow elevation level for `mat`.
+@inline @realtime @range(min = 0) public i64 materialElevation(MaterialKind mat) {
+	switch (mat) {
+		case MaterialKind.None:
+			return 0;
+		case MaterialKind.Hud:
+			return 4;
+		case MaterialKind.Sidebar:
+			return 1;
+		case MaterialKind.Popover:
+			return 6;
+		case MaterialKind.Sheet:
+			return 8;
+		case MaterialKind.Toolbar:
+			return 2;
+		case MaterialKind.Overlay:
+			return 3;
+	}
+}
+
+/// Bright frosted surfaces in light mode, and nearly opaque ones in high contrast.
+@inline @realtime ThemedColor materialTint(MaterialKind mat) {
+	switch (mat) {
+		case MaterialKind.None:
+			return ThemedColor(0x00000000, 0x00000000, 0x00000000);
+		case MaterialKind.Hud:
+			return ThemedColor(0xF5F7FCE6, 0x1A1E26D8, 0x080A0EF5);
+		case MaterialKind.Sidebar:
+			return ThemedColor(0xEEF1F7EB, 0x1E222AE0, 0x0C0E12F5);
+		case MaterialKind.Popover:
+			return ThemedColor(0xFFFFFFF2, 0x222630E8, 0x0E1016FA);
+		case MaterialKind.Sheet:
+			return ThemedColor(0xFAFBFFF5, 0x242832EC, 0x101218FA);
+		case MaterialKind.Toolbar:
+			return ThemedColor(0xF3F5FAEB, 0x1C2028DF, 0x0A0C10F5);
+		case MaterialKind.Overlay:
+			return ThemedColor(0xF0F3F9DC, 0x12151CC4, 0x06080CF0);
+	}
+}
+
+/// Hairlines that are hardly seen, but bright in high contrast.
+@inline @realtime ThemedColor materialBorder(MaterialKind mat) {
+	switch (mat) {
+		case MaterialKind.None:
+			return ThemedColor(0x00000000, 0x00000000, 0x00000000);
+		case MaterialKind.Hud:
+			return ThemedColor(0x14181F28, 0xFFFFFF2E, 0xFFFFFFFF);
+		case MaterialKind.Sidebar:
+			return ThemedColor(0x14181F20, 0xFFFFFF1F, 0xFFFFFFFF);
+		case MaterialKind.Popover:
+			return ThemedColor(0x14181F2E, 0xFFFFFF33, 0xFFFFFFFF);
+		case MaterialKind.Sheet:
+			return ThemedColor(0x14181F33, 0xFFFFFF38, 0xFFFFFFFF);
+		case MaterialKind.Toolbar:
+			return ThemedColor(0x14181F24, 0xFFFFFF24, 0xFFFFFFFF);
+		case MaterialKind.Overlay:
+			return ThemedColor(0x14181F2A, 0xFFFFFF2A, 0xFFFFFFFF);
+	}
+}
+
+/// Packed `0xRRGGBBAA` translucent tint color for `(mode, mat)`.
+@inline @realtime public u32 materialTintRgba(ThemeMode mode, MaterialKind mat) {
+	return materialTint(mat).inMode(mode);
+}
+
+/// Packed `0xRRGGBBAA` hairline border color for `(mode, mat)`.
+@inline @realtime public u32 materialBorderRgba(ThemeMode mode, MaterialKind mat) {
+	return materialBorder(mat).inMode(mode);
+}
+
+/// How `NSVisualEffectView` draws a material: an `NSVisualEffectMaterial` and an `NSVisualEffectBlendingMode`.
+struct VisualEffect {
+	i64 material;
+	i64 blending;
+}
+
+@inline @realtime VisualEffect visualEffect(MaterialKind mat) {
+	switch (mat) {
+		case MaterialKind.None:
+			return VisualEffect(12, 0);
+		case MaterialKind.Hud:
+			return VisualEffect(13, 0);
+		case MaterialKind.Sidebar:
+			return VisualEffect(7, 0);
+		case MaterialKind.Popover:
+			return VisualEffect(6, 0);
+		case MaterialKind.Sheet:
+			return VisualEffect(11, 0);
+		case MaterialKind.Toolbar:
+			return VisualEffect(3, 1);
+		case MaterialKind.Overlay:
+			return VisualEffect(15, 1);
+	}
+}
+
+/// macOS `NSVisualEffectMaterial` enum scalar for `mat`.
+@inline @realtime public i64 appkitVisualEffectMaterial(MaterialKind mat) {
+	return visualEffect(mat).material;
+}
+
+/// macOS `NSVisualEffectBlendingMode` scalar for `mat` (`0` = behind window, `1` = within window).
+@inline @realtime public i64 appkitVisualEffectBlending(MaterialKind mat) {
+	return visualEffect(mat).blending;
+}
+
+/// Native material specification string for `mat` on `backend`.
+@noThrow public string materialBackendSpec(MaterialKind mat, UiBackendKind backend) {
+	switch (backend) {
+		case UiBackendKind.AppKit:
+			return appkitMaterialSpec(mat);
+		case UiBackendKind.UIKit:
+			return uikitMaterialSpec(mat);
+		case UiBackendKind.WinUI3:
+			return winui3MaterialSpec(mat);
+		case UiBackendKind.Win32:
+			return win32MaterialSpec(mat);
+		case UiBackendKind.Gtk4Adw:
+			return gtk4MaterialSpec(mat);
+		case UiBackendKind.Qt6:
+			return qt6MaterialSpec(mat);
+		case UiBackendKind.AndroidView:
+			return androidMaterialSpec(mat);
+		case UiBackendKind.WebDom:
+			return webMaterialSpec(mat);
+		case UiBackendKind.GpuSdf:
+			return gpuMaterialSpec(mat);
+	}
+}
+
+@noThrow string appkitMaterialSpec(MaterialKind mat) {
+	switch (mat) {
+		case MaterialKind.None:
+			return "NSVisualEffectMaterialWindowBackground";
+		case MaterialKind.Hud:
+			return "NSVisualEffectMaterialHUDWindow";
+		case MaterialKind.Sidebar:
+			return "NSVisualEffectMaterialSidebar";
+		case MaterialKind.Popover:
+			return "NSVisualEffectMaterialPopover";
+		case MaterialKind.Sheet:
+			return "NSVisualEffectMaterialSheet";
+		case MaterialKind.Toolbar:
+			return "NSVisualEffectMaterialTitlebar";
+		case MaterialKind.Overlay:
+			return "NSVisualEffectMaterialFullScreenUI";
+	}
+}
+
+@noThrow string uikitMaterialSpec(MaterialKind mat) {
+	switch (mat) {
+		case MaterialKind.None:
+			return "none";
+		case MaterialKind.Hud:
+			return "UIBlurEffectStyleSystemChromeMaterial";
+		case MaterialKind.Sidebar:
+			return "UIBlurEffectStyleSystemMaterial";
+		case MaterialKind.Popover:
+			return "UIBlurEffectStyleSystemThickMaterial";
+		case MaterialKind.Sheet:
+			return "UIBlurEffectStyleSystemThickMaterial";
+		case MaterialKind.Toolbar:
+			return "UIBlurEffectStyleSystemThinMaterial";
+		case MaterialKind.Overlay:
+			return "UIBlurEffectStyleSystemUltraThinMaterial";
+	}
+}
+
+@noThrow string winui3MaterialSpec(MaterialKind mat) {
+	switch (mat) {
+		case MaterialKind.None:
+			return "SolidColorBrush";
+		case MaterialKind.Hud:
+			return "DesktopAcrylicBackdrop";
+		case MaterialKind.Sidebar:
+			return "MicaBackdrop(BaseAlt)";
+		case MaterialKind.Popover:
+			return "DesktopAcrylicBackdrop(Transient)";
+		case MaterialKind.Sheet:
+			return "MicaBackdrop(Base)";
+		case MaterialKind.Toolbar:
+			return "MicaBackdrop(Base)";
+		case MaterialKind.Overlay:
+			return "AcrylicBrush(InApp)";
+	}
+}
+
+@noThrow string win32MaterialSpec(MaterialKind mat) {
+	switch (mat) {
+		case MaterialKind.None:
+			return "DWMSBT_NONE";
+		case MaterialKind.Hud:
+			return "DWMSBT_TRANSIENTWINDOW";
+		case MaterialKind.Sidebar:
+			return "DWMSBT_TABBEDWINDOW";
+		case MaterialKind.Popover:
+			return "DWMSBT_TRANSIENTWINDOW";
+		case MaterialKind.Sheet:
+			return "DWMSBT_MAINWINDOW";
+		case MaterialKind.Toolbar:
+			return "DWMSBT_MAINWINDOW";
+		case MaterialKind.Overlay:
+			return "DWM_BLURBEHIND";
+	}
+}
+
+@noThrow string gtk4MaterialSpec(MaterialKind mat) {
+	switch (mat) {
+		case MaterialKind.None:
+			return "surface-solid";
+		case MaterialKind.Hud:
+			return "osd";
+		case MaterialKind.Sidebar:
+			return "sidebar-pane";
+		case MaterialKind.Popover:
+			return "popover";
+		case MaterialKind.Sheet:
+			return "dialog-sheet";
+		case MaterialKind.Toolbar:
+			return "headerbar";
+		case MaterialKind.Overlay:
+			return "osd-overlay";
+	}
+}
+
+@noThrow string qt6MaterialSpec(MaterialKind mat) {
+	switch (mat) {
+		case MaterialKind.None:
+			return "QPalette::Window";
+		case MaterialKind.Hud:
+			return "WA_TranslucentBackground+Blur24";
+		case MaterialKind.Sidebar:
+			return "WA_TranslucentBackground+Sidebar";
+		case MaterialKind.Popover:
+			return "WA_TranslucentBackground+Popup";
+		case MaterialKind.Sheet:
+			return "WA_TranslucentBackground+Sheet";
+		case MaterialKind.Toolbar:
+			return "WA_TranslucentBackground+Toolbar";
+		case MaterialKind.Overlay:
+			return "WA_TranslucentBackground+Overlay";
+	}
+}
+
+@noThrow string androidMaterialSpec(MaterialKind mat) {
+	switch (mat) {
+		case MaterialKind.None:
+			return "colorSurface";
+		case MaterialKind.Hud:
+			return "RenderEffect.createBlurEffect(24)";
+		case MaterialKind.Sidebar:
+			return "colorSurfaceContainerLow";
+		case MaterialKind.Popover:
+			return "colorSurfaceContainerHighest";
+		case MaterialKind.Sheet:
+			return "colorSurfaceContainerHigh";
+		case MaterialKind.Toolbar:
+			return "colorSurfaceContainer";
+		case MaterialKind.Overlay:
+			return "RenderEffect.createBlurEffect(14)";
+	}
+}
+
+@noThrow string webMaterialSpec(MaterialKind mat) {
+	switch (mat) {
+		case MaterialKind.None:
+			return "none";
+		case MaterialKind.Hud:
+			return "blur(24px) saturate(180%)";
+		case MaterialKind.Sidebar:
+			return "blur(20px) saturate(160%)";
+		case MaterialKind.Popover:
+			return "blur(28px) saturate(180%)";
+		case MaterialKind.Sheet:
+			return "blur(32px) saturate(190%)";
+		case MaterialKind.Toolbar:
+			return "blur(16px) saturate(150%)";
+		case MaterialKind.Overlay:
+			return "blur(14px) saturate(140%)";
+	}
+}
+
+@noThrow string gpuMaterialSpec(MaterialKind mat) {
+	switch (mat) {
+		case MaterialKind.None:
+			return "sdf:opaque";
+		case MaterialKind.Hud:
+			return "sdf:dual-kawase-24";
+		case MaterialKind.Sidebar:
+			return "sdf:dual-kawase-20";
+		case MaterialKind.Popover:
+			return "sdf:dual-kawase-28";
+		case MaterialKind.Sheet:
+			return "sdf:dual-kawase-32";
+		case MaterialKind.Toolbar:
+			return "sdf:dual-kawase-16";
+		case MaterialKind.Overlay:
+			return "sdf:dual-kawase-14";
+	}
+}

@@ -34,7 +34,6 @@ class Storage<T> implements IStoragePin {
 	i64 capacity = 0;
 	i64 count = 0;
 	AtomicCell<i64> pins = Memory.cellOf<i64>(0);
-	i64 changes = 0;
 	@trace(start, count);
 
 	/// Storage comes from `withRoom` only: `Memory.allocateObject` sets `start` and runs no constructor.

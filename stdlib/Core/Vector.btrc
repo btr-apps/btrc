@@ -12,6 +12,9 @@ import Library.Core.Storage;
 public class Vector<T> implements IIterable<T> {
 	Storage<T> storage;
 
+	/// How many methods are changing one of the values: `items[0].scale(2)`. They have its address.
+	i64 changes = 0;
+
 	/// An empty list with room for `capacity` values.
 	public Vector(i64 capacity = 0) {
 		self.storage = Storage.withRoom<T>(capacity);
@@ -77,11 +80,6 @@ public class Vector<T> implements IIterable<T> {
 	@inline @realtime Address<T> placeUnchecked(i64 index) {
 		return Memory.offset(self.storage.start, index);
 	}
-
-	/// Keeps the values where they are while a method changes one of them: `items[0].scale(2)`.
-	@inline @realtime void hold() { self.storage.changes += 1; }
-
-	@inline @realtime void letGo() { self.storage.changes -= 1; }
 
 	/// Returns the first element, or `null` when empty.
 	@inline @realtime public T? first() {
@@ -412,7 +410,7 @@ public class Vector<T> implements IIterable<T> {
 	/// where they are, and none comes or goes. It reads the fields of the storage and calls no method on it, which would
 	/// make the collector look at the list again.
 	@inline @realtime private bool isOpen {
-		get => self.storage.changes > 0 || Memory.atomicLoad(self.storage.pins, i32(MemoryOrder.Acquire)) > 0;
+		get => self.changes > 0 || Memory.atomicLoad(self.storage.pins, i32(MemoryOrder.Acquire)) > 0;
 	}
 
 	private void grow() {

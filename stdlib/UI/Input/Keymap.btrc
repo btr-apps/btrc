@@ -201,7 +201,7 @@ struct KeyBinding {
 }
 
 /// Action kind returned when resolving a keyboard chord against `Keymap`.
-public enum KeyDispatchOutcome : u8 { Unhandled = 0, Command = 1, Undo = 2, Redo = 3, FocusNext = 4, FocusPrev = 5, Cancel = 6 }
+public enum KeyDispatchOutcome : u8 { Unhandled = 0, Command = 1, Undo = 2, Redo = 3, FocusNext = 4, FocusPrev = 5, Cancel = 6, Activate = 7 }
 
 /// Keyboard shortcut registry dispatching chords to `Library.Core.Commands.CommandDispatcher` and focus traversal.
 public class Keymap {
@@ -211,8 +211,11 @@ public class Keymap {
 	KeyChord tabChord;
 	KeyChord shiftTabChord;
 	KeyChord escChord;
+	KeyChord spaceChord;
+	KeyChord returnChord;
+	KeyChord enterChord;
 
-	/// Creates a `Keymap` with standard `Primary+Z`, `Primary+Shift+Z`, `Tab`, `Shift+Tab`, and `Escape` bindings.
+	/// Creates a `Keymap` with standard `Primary+Z`, `Primary+Shift+Z`, `Tab`, `Shift+Tab`, `Escape`, `Space` and `Return` bindings.
 	public Keymap() {
 		self.bindings = Vector<KeyBinding>();
 		self.undoChord = KeyChord(KeyName.of("z"), primary = true);
@@ -220,6 +223,9 @@ public class Keymap {
 		self.tabChord = KeyChord(KeyName.of("tab"));
 		self.shiftTabChord = KeyChord(KeyName.of("tab"), shift = true);
 		self.escChord = KeyChord(KeyName.of("escape"));
+		self.spaceChord = KeyChord(KeyName.of("space"));
+		self.returnChord = KeyChord(KeyName.of("return"));
+		self.enterChord = KeyChord(KeyName.of("enter"));
 	}
 
 	/// Number of custom command bindings currently registered.
@@ -319,6 +325,9 @@ public class Keymap {
 		}
 		if (incoming.matches(self.undoChord, isApple)) {
 			return dispatcher.undo(timestampNanos) ? KeyDispatchOutcome.Undo : KeyDispatchOutcome.Unhandled;
+		}
+		if (incoming.matches(self.spaceChord, isApple) || incoming.matches(self.returnChord, isApple) || incoming.matches(self.enterChord, isApple)) {
+			return KeyDispatchOutcome.Activate;
 		}
 		return KeyDispatchOutcome.Unhandled;
 	}

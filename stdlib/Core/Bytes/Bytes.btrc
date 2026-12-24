@@ -226,7 +226,7 @@ public class ByteBuffer {
 			return;
 		}
 		self.reserve(len);
-		Memory.move(Memory.offset(self.storage.start, self.storage.count), data.rangeAddr, len);
+		Memory.move(Memory.offset(self.storage.start, self.storage.count), data.address, len);
 		self.storage.count += len;
 	}
 

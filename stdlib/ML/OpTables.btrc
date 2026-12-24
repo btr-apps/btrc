@@ -1,0 +1,91 @@
+//! OpTables: the operations that an `AutogradTape` records.
+
+/// Recorded operations on `AutogradTape`.
+public enum TapeOp : u8 { Add = 0, Sub = 1, Mul = 2, MatMul = 3, Relu = 4, Gelu = 5, Silu = 6, Softmax = 7, LayerNorm = 8, RmsNorm = 9, Sum = 10, Mean = 11, CrossEntropy = 12, Reshape = 13, Transpose = 14 }
+
+/// How an operation is recorded: how many tensors it takes, and whether a gradient flows back through it.
+struct TapeOpShape {
+	i64 arity;
+	bool differentiable;
+}
+
+@inline @realtime TapeOpShape tapeOpShape(TapeOp op) {
+	switch (op) {
+		case TapeOp.Add:
+			return TapeOpShape(2, true);
+		case TapeOp.Sub:
+			return TapeOpShape(2, true);
+		case TapeOp.Mul:
+			return TapeOpShape(2, true);
+		case TapeOp.MatMul:
+			return TapeOpShape(2, true);
+		case TapeOp.Relu:
+			return TapeOpShape(1, true);
+		case TapeOp.Gelu:
+			return TapeOpShape(1, true);
+		case TapeOp.Silu:
+			return TapeOpShape(1, true);
+		case TapeOp.Softmax:
+			return TapeOpShape(1, true);
+		case TapeOp.LayerNorm:
+			return TapeOpShape(1, true);
+		case TapeOp.RmsNorm:
+			return TapeOpShape(1, true);
+		case TapeOp.Sum:
+			return TapeOpShape(1, true);
+		case TapeOp.Mean:
+			return TapeOpShape(1, true);
+		case TapeOp.CrossEntropy:
+			return TapeOpShape(2, true);
+		case TapeOp.Reshape:
+			return TapeOpShape(1, true);
+		case TapeOp.Transpose:
+			return TapeOpShape(1, true);
+	}
+}
+
+/// Operand arity (`1` or `2`) of `op`.
+@inline @realtime public i64 tapeOpArity(TapeOp op) {
+	return tapeOpShape(op).arity;
+}
+
+/// Whether `op` supports reverse-mode automatic differentiation.
+@inline @realtime public bool tapeOpIsDifferentiable(TapeOp op) {
+	return tapeOpShape(op).differentiable;
+}
+
+/// Canonical lowercase name of `op`.
+@noThrow public string tapeOpName(TapeOp op) {
+	switch (op) {
+		case TapeOp.Add:
+			return "add";
+		case TapeOp.Sub:
+			return "sub";
+		case TapeOp.Mul:
+			return "mul";
+		case TapeOp.MatMul:
+			return "matmul";
+		case TapeOp.Relu:
+			return "relu";
+		case TapeOp.Gelu:
+			return "gelu";
+		case TapeOp.Silu:
+			return "silu";
+		case TapeOp.Softmax:
+			return "softmax";
+		case TapeOp.LayerNorm:
+			return "layer_norm";
+		case TapeOp.RmsNorm:
+			return "rms_norm";
+		case TapeOp.Sum:
+			return "sum";
+		case TapeOp.Mean:
+			return "mean";
+		case TapeOp.CrossEntropy:
+			return "cross_entropy";
+		case TapeOp.Reshape:
+			return "reshape";
+		case TapeOp.Transpose:
+			return "transpose";
+	}
+}

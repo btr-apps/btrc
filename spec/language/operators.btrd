@@ -60,19 +60,19 @@ T elementPlace<O : composite, K, T>(O object, K index) {
 }
 
 /// A call of a @mut method that changes an element where it is stored: `bodies[0].scale(2.0)`. The method can reach the
-/// object too, which doesn't move or end an element between `hold` and `letGo`.
+/// object too, which moves and ends no element while `changes` is more than 0.
 @reducible("@elementCall(object, call)")
 R elementCall<O : composite, R>(O object, R call) {
-	@held(object.hold(), call, object.letGo())
+	@counted(object.changes, call)
 }
 
 /// The value at an address.
 @native @irreducible("@valueAt(address)") @lvalue
 T valueAt<T>(Address<T> address);
 
-/// A call while something is held. `letGo` comes right after it, even if it raises an error.
-@native @irreducible("@held(hold, call, letGo)")
-T held<B, T, A>(B hold, @retains T call, A letGo);
+/// A call that is counted in a field, `running`, until it ends, even if it raises an error.
+@native @irreducible("@counted(running, call)")
+T counted<T>(i64 running, @retains T call);
 
 // Derived comparisons on any `IEquatable` or `IComparable` type.
 

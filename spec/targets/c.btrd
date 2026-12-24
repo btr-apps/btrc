@@ -374,7 +374,8 @@ irreducible constant;
 	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", visit = "{helper.visitObj}", hash = "{helper.hashObj}", empty = "NULL",
 	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
 	temporary = "{name} *temporary__{n} = NULL;", storeTemporary = "{name}__store__(&temporary__{n}, {value})",
-	releaseTemporary = "{name}__store__(&temporary__{n}, NULL);",
+	releaseTemporary = "{name}__store__(&temporary__{n}, NULL);", copyRead = "(&fixed__{n})",
+	copy = "{name} fixed__{n};\n__builtin_memcpy((unsigned char *)&fixed__{n} + sizeof({helper.object}), (const unsigned char *){value} + sizeof({helper.object}), sizeof({name}) - sizeof({helper.object}));",
 	embedded = "{name} parent__;", finalizes = "{name}__finalize__(finalized);", drops = "{name}__drop__(dropped);",
 	visits = "{name}__visit__(visited__, cb__, ctx__);",
 	visitSlot = "(void (*)(void)){name}__visit__", noVisitSlot = "NULL",
@@ -800,11 +801,11 @@ irreducible callStatic;
 irreducible indexGet;
 @emit("(*{address})")
 irreducible valueAt;
-@emit("", after = "{letGo};",
-	hoisted = "{ret} call__{n};\n{hold};\n{{\n\t{call.before:\n}\n\tcall__{n} = {call};\n\t{call.after:\n}\n}}",
-	hoistedVoid = "{hold};\n{{\n\t{call.before:\n}\n\t{call};\n\t{call.after:\n}\n}}",
+@emit("", after = "{running} -= 1;",
+	hoisted = "{ret} call__{n};\n{running} += 1;\n{{\n\t{call.before:\n}\n\tcall__{n} = {call};\n\t{call.after:\n}\n}}",
+	hoistedVoid = "{running} += 1;\n{{\n\t{call.before:\n}\n\t{call};\n\t{call.after:\n}\n}}",
 	hoistRef = "call__{n}", hoistEmpty = "(void)0")
-irreducible held;
+irreducible counted;
 @emit("{op}({object}, {index}, {value})",
 	failing = "{op}__try__(&failed__{n}, {object}, {index}, {value})")
 irreducible indexSet;

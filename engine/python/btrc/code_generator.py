@@ -18,7 +18,7 @@ The code generator does three things itself, so that no template has to:
 import contextlib
 import hashlib
 
-from . import closure_emit, flow_analysis, layout, ownership
+from . import closure_emit, flow_analysis, layout, loop_reads, ownership
 from .effects import origin
 from .inference import Core
 from .lexer import unescape
@@ -52,7 +52,7 @@ class Writer(Control):
         self.released, self.item_number, self.closures, self.closure_count = False, "", [], 0
         self.raw_cell, self.in_inline, self.in_weak, self.own, self.placed = False, False, False, own or {}, True
         self.skip_weak_id, self.current_word, self.struct_info = 0, None, None
-        self.fails = False
+        self.fails: set[tuple[str, int]] = set()  # what makes it throw: functions of its file, or ("", 0)
         self.begin()
 
     def begin(self) -> None:
@@ -63,7 +63,7 @@ class Writer(Control):
         self.preconditions, self.postconditions, self.pre_done = [], [], False
         self.pending_locals, self.defer_locals, self.env_map, self.boxed_active = [], False, {}, set()
         self.fn_params, self.saved_emitted, self.fn_hooks, self.fn_leave = [], {}, [], []
-        self.fn_entered, self.failing = False, False
+        self.fn_entered, self.failing, self.copies = False, False, {}
 
     @contextlib.contextmanager
     def within(self, core: Core, name: str | None = None):
@@ -201,7 +201,8 @@ class Writer(Control):
         if "calling" in emit.named and any(map(runs_functions, flow_analysis.every(core))):
             template = emit.named["calling"]
         throws, function = self.throws(core), called_function(core)
-        if flags := throws and "failing" in emit.named and function.get("inline") and not function.get("virtual"):
+        if flags := throws and "failing" in emit.named and function.get("inline") and not (
+                function.get("virtual") or function.get("constructor")):
             template = emit.named["failing"]
         cleanup = emit.named.get("cleanup") if core.feature.exits else None
         self.includes.update(emit.includes)
@@ -215,7 +216,8 @@ class Writer(Control):
         if core.feature.handles is not None:
             return self.emit_handles(core, emit)
         if "hoisted" in emit.named and (core.feature.kind == VALUE or core.feature.loops):
-            return self.emit_hoisted(core, emit)
+            with loop_reads.copied(self, core):
+                return self.emit_hoisted(core, emit)
         if emit.needs:
             emit_deps = tuple(sorted({d for t in core.types.values()
                                       if isinstance(t, str) and (d := self.value_dep(t))}))
@@ -272,9 +274,10 @@ class Writer(Control):
                 return (self.item_number if slot.name == "n" else self.enclosing if slot.name == "enclosing"
                         else self.visit_slot(core) if slot.name == "visit"
                         else slot.separator.join(self.unwind(core.feature.exits))), 0, ""
-            if slot.name == "check":  # new code can take the function's place while a live build runs
-                named = self.handler_emit().named
-                return self.fill(named["failed" if self.fails or self.profile_tpl else "never"]), 0, ""
+            if slot.name == "check":  # effect_graph.forward chooses. Live code can be replaced
+                names = ["failed"] if self.profile_tpl else ["failed", "never"] if self.fails else ["never"]
+                return "\0".join(self.fill(self.handler_emit().named[each]) for each in names).join(
+                    ["\0", "\0"] if len(names) > 1 else ["", ""]), 0, ""
             if slot.name == "preconditions":
                 self.pre_done = True
                 boxed = closure_emit.box_params(self, self.fn_params) if self.scopes else []
@@ -351,6 +354,8 @@ class Writer(Control):
         function, because the function can assign to that field and still needs the object. A
         node that only passes the value through, as parentheses do, does neither: what takes the
         node's value does."""
+        if self.copies and (copy := loop_reads.copy(self, core, value)):
+            return self.type(value.type, "copyRead", "", copy), 0, ""
         if parameter.takes in (TYPE, "TypeName"):
             type = core.types.get(parameter.of, value.text)
             if parameter.has("declares"):
@@ -396,9 +401,8 @@ class Writer(Control):
         self.in_weak = saved_weak
         type = self.types[value.type] if value.type else None
         if type is not None and type.reference_counted and not ownership.is_rc_passthrough(self, core, parameter):
-            borrow_decl = (core.feature.kind != VALUE and any(
-                p.has("declares") and isinstance(v, Local) and v in self.borrowed_locals
-                for p, v in zip(core.feature.parameters, core.values)))
+            borrow_decl = core.feature.kind != VALUE and not self.borrowed_locals.isdisjoint(
+                flow_analysis.declared(core))
             source, stored = self.source(value), (not self.in_weak and not borrow_decl) and (
                 parameter.has("retains") or parameter.has("result"))
             hoisted = id(source) in self.hoisted

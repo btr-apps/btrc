@@ -4,16 +4,16 @@ the element is replaced by the place where it is stored. See @assignTarget."""
 from . import layout
 from .flow_analysis import every, variable
 from .inference import Core
+from .intervals import may_mutate_props
 from .lowering import constant
-from .releases import may_end
+from .releases import called, runs_functions, taken
 from .symbol_table import CheckError, Local
 
 
 def change(checker, declaration: Core) -> None:
     """Replaces each element that checked code changes a part of."""
     for core in every(declaration):
-        parameters = core.feature.parameters
-        changed = [value for parameter, value in zip(parameters, core.values) if isinstance(value, Core)
+        changed = [value for parameter, value in zip(core.feature.parameters, core.values) if isinstance(value, Core)
                    and (parameter.has("lvalue") or layout.is_mut_receiver(core, parameter))]
         for element in changed:
             while (base := layout.projected(checker.types, element)) is not None:
@@ -23,47 +23,52 @@ def change(checker, declaration: Core) -> None:
                 place(checker, core, element, setter)
 
 
+def moves(checker, node: Core) -> bool:
+    """Whether a node can run code that moves or ends an element: it is given an object, or it can make one, where the
+    cycle collector can start."""
+    forbidden = {*checker.table.own.get("forbids", ()), *called(node).get("forbids", ())}
+    return may_mutate_props(node, checker) or bool(taken(node)) or (
+        runs_functions(node) and not {*checker.language.cell.effects} <= forbidden)
+
+
 def place(checker, core: Core, element: Core, setter) -> None:
-    """Replaces the element that a node changes. Code can move the element, so what the node needs is evaluated before
-    the element is found, and the element's object is held for a method, which gets the element's address."""
-    language, kept = checker.language, []
+    """Replaces the element that a node changes. What else the node needs is evaluated before the element is found if it
+    can move that. If the node itself can, as a method can that gets the element's address, the element's object counts
+    it while it runs."""
+    language, kept, operands = checker.language, [], [element.values[index] for index in element.feature.order]
 
-    def settle(value):
+    def wrap(node: Core, feature, before: list) -> None:
+        """Puts a node inside one of another feature."""
+        same = Core(node.feature, node.values, node.word)
+        same.become(node)
+        node.become(checker.added(feature, [*before, same], node.word))
+
+    def settle(value) -> None:
         """Keeps each part of a value in a variable. A constant, a lambda and a variable need none."""
-        if isinstance(value, list):
-            return [settle(each) for each in value]
-        if not isinstance(value, Core) or constant(value) or value.feature.callable in ("expression", "statements") or (
-                (found := variable(value)) is not None and not checker.is_closure_mutated(found)):
-            return value
-        if element not in every(value):
-            kept.append((Local("kept", value.type, False), value))
-            return checker.added(language.reads, [kept[-1][0]], value.word)
-        for index in value.feature.order:
-            if value.feature.parameters[index].guard is None:
-                value.values[index] = settle(value.values[index])
-        return value
+        if isinstance(value, list) or isinstance(value, Core) and element in every(value):
+            for each in value if isinstance(value, list) else [value.values[index] for index in value.feature.order]:
+                settle(each)
+        elif isinstance(value, Core) and not constant(value) and not value.feature.callable and (
+                (found := variable(value)) is None or checker.is_closure_mutated(found)):
+            same = Core(value.feature, value.values, value.word)
+            same.become(value)
+            kept.append((Local("kept", value.type, False), same))
+            value.become(checker.added(language.reads, [kept[-1][0]], value.word))
 
-    def runs() -> bool:
-        saved, element.values = element.values, []  # what the element itself runs, it runs first
-        try:
-            return may_end(core)
-        finally:
-            element.values = saved
+    def others() -> list[Core]:
+        inside = every(element)
+        return [each for each in every(core) if each not in inside]
 
-    if runs():
+    if any(moves(checker, each) for each in others() if each is not core):
         settle(core)
-    held, operands = runs(), [element.values[index] for index in element.feature.order]
     try:
         part = language.by_name[setter.part]
         element.become(checker.added(part, operands, element.word, **{part.result: element.type}))
     except CheckError:
         raise CheckError(element.word, "E0108", f"'{language.spell(operands[0].type)}' gives a copy of an element: "
                                                 f"change a variable, and set the element to it") from None
-    if held:
-        same = Core(core.feature, core.values, core.word)
-        same.become(core)
-        core.become(checker.added(language.by_name[setter.part_call], [operands[0], same], core.word))
+    if any(moves(checker, each) for each in others()):
+        settle(operands[0])
+        wrap(core, language.by_name[setter.part_call], operands[:1])
     for local, value in reversed(kept):
-        same = Core(core.feature, core.values, core.word)
-        same.become(core)
-        core.become(checker.added(language.temporary, [local, value, same], core.word))
+        wrap(core, language.temporary, [local, value])

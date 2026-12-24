@@ -31,8 +31,9 @@ the names it uses, so the cache serves it across packages, branches and clean ch
 import json
 import os
 
-from . import bind_lazy, gen_btrd, interface as decls, jobs, layout, loader, ownership, reader, releases
+from . import bind_lazy, effect_graph, gen_btrd, interface as decls, jobs, layout, loader, ownership, reader, releases
 from .build import ENGINE
+from .fields import mark
 from .lexer import NAMED, lex, location
 from .loader import TYPE, split
 from .queries import Untracked
@@ -211,6 +212,7 @@ class Stages(Run):
                 functions.setdefault(name, []).append(signature)
             elif owner in types:
                 types[owner]["functions"].setdefault(name, []).append(signature)
+        mark((parsed or {}).get("declarations", []), types)
         return {"functions": functions, "types": types, "variables": variables}
 
     def exported_types(self, path: str):
@@ -452,7 +454,7 @@ class Stages(Run):
         """A declaration's forward declarations: its lines for the sections of the files that use
         it, with the headers and the other declarations that those lines need."""
         [made] = yield [("check", path, label, n, *types)]
-        return made["forward"] if made and not made["diagnostics"] else None
+        return (yield from effect_graph.forward(path, made)) if made and not made["diagnostics"] else None
 
     # Results
 

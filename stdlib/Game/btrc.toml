@@ -1,6 +1,0 @@
-# Declarative schema-driven table generation for Library.Game.
-
-[[generate]]
-module = "Library.Game.GameTables"
-schema = ["tables/game_tables.btrd"]
-template = "tables/game_tables_emit.btrd"

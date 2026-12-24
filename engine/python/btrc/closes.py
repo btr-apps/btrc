@@ -164,7 +164,7 @@ class ClosesFlow:
             self.emit_exit("err" if is_err else "ret", env, node.word)
             return None
         if "Variable" in feat.declares and not feat.weak:
-            loc = next(v for p, v in zip(feat.parameters, node.values) if p.has("declares") and isinstance(v, Local))
+            loc = flow_analysis.declared(node)[0]
             init = next((v for p, v in zip(feat.parameters, node.values)
                          if p.takes == "value" and isinstance(v, Core)), None)
             st = self.eval_init(init, env) if init is not None else ABSENT

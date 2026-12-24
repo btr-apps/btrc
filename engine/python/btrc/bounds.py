@@ -7,7 +7,7 @@ verification. Delegates the abstract interval/relational domain to `intervals.py
 """
 
 from . import layout, lengths, ownership
-from .flow_analysis import ends, every, variable
+from .flow_analysis import declared, ends, every, variable
 from .inequalities import Env, join
 from .inference import Core
 from .intervals import (
@@ -15,24 +15,16 @@ from .intervals import (
     getter_key, guards, may_mutate_props, not_eq, owner, proves_lt, refine, rooted, settled, type_iv,
     unwrap_expr,
 )
-from .releases import runs_code
+from .releases import called, runs_code, runs_functions
 from .rules import returns, within
 from .symbol_table import CheckError, Local, UserType
 
 
-def matching_fast_path(owner_t: UserType | None, fn: dict, fast_n: str) -> dict | None:
-    """Finds an overload of `fast_n` on `owner_t` with exact matching signature, kind, and generics."""
-    if owner_t is None:
-        return None
-    want_sig = owner_t.signature(fn)
-    want_obj = bool(fn.get("object"))
-    want_gen = list(fn.get("generics", ()))
-    for cand in owner_t.functions.get(fast_n, ()):
-        if (bool(cand.get("object")) == want_obj and not cand.get("accessor")
-                and list(cand.get("generics", ())) == want_gen
-                and owner_t.signature(cand) == want_sig):
-            return cand
-    return None
+def matching_fast_path(kind: UserType | None, fn: dict, name: str) -> dict | None:
+    """The method of this name that takes and gives the same as `fn`, another method of the type."""
+    return next((each for each in (kind.functions.get(name, ()) if kind is not None else ()) if not each.get("accessor")
+                 and all((each.get(key) or None) == (fn.get(key) or None) for key in ("object", "generics"))
+                 and kind.signature(each) == kind.signature(fn)), None)
 
 
 def steps(loc: Local, loop_node: Core, env: Env, checker) -> list[tuple[int, int]]:
@@ -90,9 +82,7 @@ def devirtualize_inline(node: Core, fn_idx: int, fn: dict, recv, env: Env, check
         return fn
     if (cand := ownership.own_method(ct, ifc, fn)) is None or not cand.get("inline"):
         return fn
-    node.values[fn_idx] = cand
-    node.generics = {**node.generics, **cand.get("generics", {})}
-    node.types.update(ct.arguments)
+    ownership.call_directly(node, fn_idx, cand, ct)
     return cand
 
 
@@ -106,9 +96,9 @@ def apply_assigns(node: Core, cur: Env, checker) -> None:
         key, concrete = expr_key(place, checker), None
         if not view.settled and isinstance(key, tuple) and isinstance(key[1], tuple):
             key = None  # the object that had the field may be another by now
-        value = form(rhs, view, checker)
+        value = form(rhs, view, checker) if (limits := type_iv(checker, place.type)) is not None else None
         if key is not None and value is not None:
-            cur.types[key] = type_iv(checker, place.type)
+            cur.types[key] = limits
         if key is loc is not None and isinstance(rhs, Core) and rhs.type:
             in_r = unwrap_expr(rhs)
             made = checker.types.get(in_r.type) if in_r.type != loc.type else None
@@ -118,8 +108,6 @@ def apply_assigns(node: Core, cur: Env, checker) -> None:
                    among(assigned_fields(node, checker)) if loc is None else rooted(loc))
         if concrete is not None:
             cur.concrete[loc] = concrete
-        if key is loc is not None and view.settled and value is None and (same := expr_key(rhs, checker)) is not None:
-            cur.share(same, loc)
     if assigned_fields(node, checker) is None or may_mutate_props(node, checker):
         forget(cur, None)
 
@@ -129,9 +117,8 @@ def seed_env(checker, declaration: Core, fn_node: Core | None) -> Env:
     own = checker.table.own
     env = Env()
     word = checker.declared or declaration.word
-    params = [x for p, v in (zip(fn_node.feature.parameters, fn_node.values) if fn_node is not None else ())
-              if p.takes == "code" and not p.has("body") for n in every(v)
-              for pp, x in zip(n.feature.parameters, n.values) if pp.has("declares") and isinstance(x, Local)]
+    params = [each for p, v in (zip(fn_node.feature.parameters, fn_node.values) if fn_node is not None else ())
+              if p.takes == "code" and not p.has("body") for n in every(v) for each in declared(n)]
     targets = ([(p.type, f"'{p.text}'", p) for p in params] if fn_node is not None
                else [(t, f"parameter {i}", None) for i, t in enumerate(own.get("parameters", ()))])
     for idx, lo, hi in own.get("param_ranges", ()):
@@ -167,9 +154,11 @@ def seed_env(checker, declaration: Core, fn_node: Core | None) -> Env:
 def check(checker, declaration: Core) -> None:
     """Validates `@range`/`@proven`, proves bounds and divisors, and rewrites proven calls."""
     fn_node = within(declaration, lambda p: p.has("body"))
+    checker.types.starting = bool(checker.table.own.get("constructor"))  # which can assign fixed fields
     env = seed_env(checker, declaration, fn_node)
     res_rng = checker.table.own.get("result_range")
     break_envs: list[list[Env] | None] = []
+    instead: dict[int, list] = {}  # the statements that a list has for one of its own
 
     def walk_expr(node, cur: Env) -> None:
         if isinstance(node, list):
@@ -184,16 +173,6 @@ def check(checker, declaration: Core) -> None:
             sub.drop(lambda each: each not in captures or each.boxed)
             walk_code(next(v for p, v in zip(feat.parameters, node.values) if p.has("body")), sub, None)
             return
-        if feat.callable in ("reference", "bound"):
-            for p, v in zip(feat.parameters, node.values):
-                if p.takes == "value" and isinstance(v, Core):
-                    walk_expr(v, cur)
-            fn_v = next((v for p, v in zip(feat.parameters, node.values)
-                         if p.takes == "Function" and not p.has("declares") and isinstance(v, dict)), None)
-            if fn_v is not None and fn_v.get("param_ranges"):
-                raise CheckError(node.word, "E0142",
-                                 f"'{fn_v['name']}' has range constraints and can't be used as a function value")
-            return
         if feat.condition is not None:
             c_idx = feat.order[feat.condition]
             cond = node.values[c_idx]
@@ -204,15 +183,22 @@ def check(checker, declaration: Core) -> None:
                     sub_env = refine(cur, cond, p.guard, checker) if p.guard is not None else cur
                     walk_expr(sub_node, sub_env)
                     if p.guard is not None:
-                        for loc in assigned_locals(sub_node, checker.types):
-                            cur.drop(rooted(loc))
+                        cur.drop(rooted(*assigned_locals(sub_node, checker.types)))
                         forget(cur, changes(sub_node, checker))
             return
         for v in node.values:
+            if feat is checker.language.temporary and v is node.values[-1] and (
+                    same := expr_key(node.values[1], checker)) is not None:
+                cur.share(same, node.values[0])
             if isinstance(v, (Core, list)):
                 walk_expr(v, cur)
         if feat.otherwise:
             lengths.check_index(checker, node, cur)
+        if feat.callable in ("reference", "bound"):
+            if (function := called(node)).get("param_ranges"):
+                raise CheckError(node.word, "E0142",
+                                 f"'{function['name']}' has range constraints and can't be used as a function value")
+            return
         if feat.callable == "apply":
             forget(cur, None)
         elif (parts := call_parts(node)) is not None:
@@ -241,7 +227,7 @@ def check(checker, declaration: Core) -> None:
                     if cand is not None:
                         node.values[fn_idx] = cand
                         break
-            if may_mutate_props(node, checker, orig_proven):
+            if may_mutate_props(node, checker):
                 forget(cur, None)
         if feat.assigns:
             apply_assigns(node, cur, checker)
@@ -252,24 +238,24 @@ def check(checker, declaration: Core) -> None:
                 cur = walk_code(item, cur, ret_min)
                 if runs_code(checker.types, item):  # what the statement ends goes now
                     forget(cur, None)
+            code[:] = [each for item in code for each in instead.get(id(item), [item])]
             return cur
         if not isinstance(code, Core) or code.values is None:
             return cur
         feat = code.feature
         if feat.handles is not None:
-            _, g_i, h_i, c_i = feat.handles
-            b_slot = break_envs[-1] if break_envs and break_envs[-1] is not None else None
-            b_start = len(b_slot) if b_slot is not None else 0
-            for idx, (part, multi) in enumerate(((code.values[g_i], False), (code.values[h_i], True),
-                                                 (code.values[c_i], False))):
-                b_fin = len(b_slot) if idx == 2 and b_slot is not None else b_start
-                for sub in (part if multi else (part,)):
-                    walk_code(sub, cur.copy(), ret_min)
-                part_locs = assigned_locals(part, checker.types)
-                for target_env in (cur, *(b_slot[b_start:b_fin] if idx == 2 and b_slot is not None and part else ())):
-                    for loc in part_locs:
-                        target_env.drop(rooted(loc))
-                    forget(target_env, None)
+            guarded, handlers, last = (code.values[i] for i in feat.handles[1:])
+            moved = rooted(*assigned_locals(code, checker.types))
+            left = break_envs[-1] if break_envs and break_envs[-1] is not None else []
+            start = len(left)
+            walk_code(guarded, cur.copy(), ret_min)
+            cur.drop(moved)
+            forget(cur, None)
+            for each in (*handlers, last):
+                walk_code(each, cur.copy(), ret_min)
+            for env in left[start:]:  # the last part runs before the statement is left
+                env.drop(moved)
+                forget(env, None)
             return cur
         if (lv := feat.annotation("exits")) is not None:
             if "loop" not in lv.words() and break_envs and break_envs[-1] is not None:
@@ -278,40 +264,29 @@ def check(checker, declaration: Core) -> None:
         if feat.scrutinee is not None:
             walk_expr(code.values[feat.scrutinee], cur)
             arms = next(v for p, v in zip(feat.parameters, code.values) if p.has("matches") and p.takes == "code")
-            outs = []
-            has_default = False
-            break_envs.append([])
-            try:
-                for arm in arms:
-                    if arm.feature.generated == "unreachable":
-                        has_default = True
-                        continue
-                    exh = arm.feature.annotation("exhaustive")
-                    if exh is not None and "wildcard" in exh.words():
-                        has_default = True
+            outs, whole = [], False
+            break_envs.append(outs)
+            for arm in arms:
+                exhaustive = arm.feature.annotation("exhaustive")
+                whole |= arm.feature.generated == "unreachable" or (
+                    exhaustive is not None and "wildcard" in exhaustive.words())
+                if arm.feature.generated != "unreachable":
                     arm_stmts = next((v for p, v in zip(arm.feature.parameters, arm.values)
                                       if p.takes == "code" and not p.has("binds")), [])
                     arm_env = walk_code(arm_stmts, cur.copy(), ret_min)
-                    if not ends(arm_stmts, "any"):
-                        outs.append(arm_env)
-            finally:
-                outs.extend(break_envs.pop() or ())
-            if not has_default:
-                outs.append(cur.copy())
-            if not outs:
-                return cur
-            return join(outs)
+                    outs += [] if ends(arm_stmts, "any") else [arm_env]
+            break_envs.pop()
+            outs += [] if whole else [cur.copy()]
+            return join(outs) if outs else cur
         if feat.loops:
             cond = code.values[feat.order[feat.condition]] if feat.condition is not None else None
             loop_env, assigned = cur.copy(), assigned_locals(code, checker.types)
             forget(loop_env, changes(code, checker))
             round_env = loop_env.copy()
-            for loc in assigned:
-                round_env.drop(rooted(loc))
+            round_env.drop(rooted(*assigned))
             found = {loc: made for loc in {variable(each) for each in every(cond or [])} & assigned
                      if (made := loop_range(loc, code, cond, cur, round_env.copy(), checker)) is not None}
-            for loc in assigned - found.keys():
-                loop_env.drop(rooted(loc))
+            loop_env.drop(rooted(*assigned - found.keys()))
             loop_env.drop(lambda _: False, {loc: way for loc, (way, *_) in found.items()})
             loop_env.iv.update((loc, ends) for loc, (_, ends, *_) in found.items())
             if cond is not None:
@@ -322,22 +297,22 @@ def check(checker, declaration: Core) -> None:
                 body_env.iv[loc] = ((low, high - (high - first) % step) if way > 0
                                     else (low + (first - low) % step, high))
             break_envs.append(None)
-            try:
-                for p, v in zip(feat.parameters, code.values):
-                    if p.has("loop"):
-                        walk_code(v, body_env, ret_min)
-                    elif p.guard is not None and isinstance(v, (Core, list)):
-                        walk_expr(v, loop_env.copy())
-            finally:
-                break_envs.pop()
+            for p, v in zip(feat.parameters, code.values):
+                if p.has("loop"):
+                    walk_code(v, body_env, ret_min)
+                elif p.guard is not None and isinstance(v, (Core, list)):
+                    walk_expr(v, loop_env.copy())
+            break_envs.pop()
             return loop_env
         if feat.condition is not None:
             cond = code.values[feat.order[feat.condition]]
             walk_expr(cond, cur)
             paths = [(i, refine(cur, cond, truth, checker)) for i, truth in zip(guards(feat), (True, False))]
             taken = [path for path in paths if not path[1].impossible] or paths
-            for i, _ in paths if len(taken) == 1 and not all(
-                    i is not None and ends(code.values[i], "any") for i, _ in paths) else ():
+            whole = all(i is not None and ends(code.values[i], "any") for i, _ in paths)
+            if len(taken) == 1 and whole and not any(n.feature.assigns or runs_functions(n) for n in every(cond)):
+                instead[id(code)] = live if isinstance(live := code.values[taken[0][0]], list) else [live]
+            for i, _ in paths if len(taken) == 1 and not whole else ():
                 old = code.values[i] if i not in (None, taken[0][0]) else None  # what never runs
                 if isinstance(old, list):
                     code.values[i] = []
