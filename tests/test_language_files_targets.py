@@ -40,6 +40,16 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
             (pkg / "btrc.toml").write_text(toml)
         return pkg
 
+    def test_the_names_in_a_supplied_functions_template_are_reserved_from_the_start(self):
+        # Reserved at the first call, they gave a local named `slot` one name in C or another, depending on what the
+        # same worker had built before.
+        target = templates.load(loader.load(SPEC), "c")
+        texts = [text for written in target.natives.values() for each in written if each.all("emit")
+                 for text in (each.only("emit").text(), *each.only("emit").named.values())]
+        for name in ("slot", "fwrite"):
+            self.assertTrue(any(name in text for text in texts), name)
+            self.assertIn(name, target.identifiers)
+
     def test_target_extends_chain_flags_replace_and_probe_ext(self):
         with tempfile.TemporaryDirectory() as raw:
             td = Path(raw)

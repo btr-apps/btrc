@@ -3,5 +3,7 @@
 package Library.Net;
 
 dependency Library.Core;
+dependency Library.Crypto;
 dependency Library.System;
 dependency Interop.Posix;
+dependency Interop.Windows;

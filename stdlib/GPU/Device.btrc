@@ -612,6 +612,7 @@ public class GpuQueue {
 		i64 pendingTicket = self.queueFence.submittedValue + 1;
 		self.gpuImpl.submitCommandBuffer(cmdBuf, self.deviceLimits.maxBindGroups, self.deviceLimits.maxVertexBuffers, pendingTicket);
 		i64 ticket = self.queueFence.nextTicket();
+		cmdBuf.markSubmitted(ticket);
 		self.batches += 1;
 		self.poll();
 		return ticket;
@@ -634,6 +635,7 @@ public class GpuQueue {
 		i64 pendingTicket = self.queueFence.submittedValue + 1;
 		self.gpuImpl.submitAndPresent(cmdBuf, swapchain, frame, self.deviceLimits.maxBindGroups, self.deviceLimits.maxVertexBuffers, pendingTicket, nowNs);
 		i64 ticket = self.queueFence.nextTicket();
+		cmdBuf.markSubmitted(ticket);
 		self.batches += 1;
 		self.poll();
 		return ticket;

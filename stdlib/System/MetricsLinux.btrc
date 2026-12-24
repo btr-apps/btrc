@@ -1,0 +1,27 @@
+//! Memory and CPU time of this process on Linux and Android.
+
+import Library.System.Error;
+import Library.System.PosixMetrics;
+import Library.System.ProcFile;
+
+const i64 BYTES_PER_KIB = 1024;
+
+/// The resident memory now and at most so far, in bytes, and the CPU time in nanoseconds. `getrusage` knows the most as well,
+/// but starts with what the program had that was there before `exec`.
+(i64, i64, i64) platformProcessUsage() {
+	try {
+		MemoryRange<u8> text = MemoryRange.allocate<u8>(STATUS_BYTES);
+		i64 length = readProcFile("/proc/self/status", text);
+		while (length == text.length) {
+			text = MemoryRange.allocate<u8>(length * 4);
+			length = readProcFile("/proc/self/status", text);
+		}
+		i64 now = numberAfter(text, length, "VmRSS:");
+		if (now == 0) {
+			throw SystemError(SystemErrorKind.Other, 0, "ProcessMetrics.sample", "/proc/self/status", "it has no memory use in it");
+		}
+		return (now * BYTES_PER_KIB, numberAfter(text, length, "VmHWM:") * BYTES_PER_KIB, posixCpuNanos());
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, "/proc/self/status");
+	}
+}
