@@ -112,6 +112,7 @@ type FixedArray;
 @emit("") irreducible realtimeEffect;
 @emit("") irreducible allocNoneEffect;
 @emit("") irreducible sendEffect;
+@emit("") irreducible namedEffect;
 @emit("{declaration}") irreducible public;
 @emit("{declaration}") irreducible effectDeclaration;
 @emit("{member}") irreducible effectMember;

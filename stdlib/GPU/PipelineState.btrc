@@ -618,7 +618,7 @@ struct GpuBackendFacts {
 		case GpuBackendKind.WebGPU:
 			return GpuBackendFacts("wgsl", compute = true, graphics = true, readback = true);
 		case GpuBackendKind.Cuda:
-			return GpuBackendFacts("cuda", compute = true, graphics = false, readback = true);
+			return GpuBackendFacts("ptx", compute = true, graphics = false, readback = true);
 	}
 }
 

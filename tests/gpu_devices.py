@@ -128,18 +128,43 @@ def ok(result: int, what: str) -> None:
     assert result == 0, f"{what} gave {result}"
 
 
-def cuda(path: str, kernel: str, buffers: list[bytes | Texture], count: int, fast: bool) -> list[bytes] | None:
+def cuda_device():
+    """NVIDIA's driver and a context on its first GPU, or None."""
     api = loaded("/run/opengl-driver/lib/libcuda.so.1", "/usr/lib/x86_64-linux-gnu/libcuda.so.1")
     if api is None or api.cuInit(0):
         return None
-    device, context, module, function = C.c_int(), C.c_void_p(), C.c_void_p(), C.c_void_p()
+    device, context = C.c_int(), C.c_void_p()
     ok(api.cuDeviceGet(C.byref(device), 0), "cuDeviceGet")
     ok(api.cuCtxCreate_v2(C.byref(context), 0, device), "cuCtxCreate")
+    return api, context
+
+
+def cuda_module(api, text: bytes) -> tuple[C.c_void_p, str]:
+    """What the driver compiles PTX to, or what it says is wrong with it."""
+    module, log = C.c_void_p(), C.create_string_buffer(8192)
+    options, values = (C.c_int * 2)(5, 6), (C.c_void_p * 2)(C.addressof(log), len(log))  # where the errors go, and the size
+    status = api.cuModuleLoadDataEx(C.byref(module), C.c_char_p(text + b"\0"), 2, options, values)
+    return module, f"the driver says {status}: {log.value.decode(errors='replace')}" if status else ""
+
+
+def ptx_errors(text: str) -> str:
+    """What NVIDIA's driver says is wrong with PTX: nothing without a driver."""
+    if (made := cuda_device()) is None:
+        return ""
     try:
-        log = C.create_string_buffer(8192)  # options 5 and 6: where the compiler's errors go, and how many bytes fit
-        options, values = (C.c_int * 2)(5, 6), (C.c_void_p * 2)(C.addressof(log), len(log))
-        loading = api.cuModuleLoadDataEx(C.byref(module), C.c_char_p(Path(path).read_bytes() + b"\0"), 2, options, values)
-        ok(loading, f"cuModuleLoadDataEx, with {log.value.decode(errors='replace')!r},")
+        return cuda_module(made[0], text.encode())[1]
+    finally:
+        made[0].cuCtxDestroy_v2(made[1])
+
+
+def cuda(path: str, kernel: str, buffers: list[bytes | Texture], count: int, fast: bool) -> list[bytes] | None:
+    if (made := cuda_device()) is None:
+        return None
+    (api, context), function = made, C.c_void_p()
+    try:
+        module, errors = cuda_module(api, Path(path).read_bytes())
+        if errors:
+            raise RuntimeError(errors)
         ok(api.cuModuleGetFunction(C.byref(function), module, kernel.encode()), "cuModuleGetFunction")
         places = [C.c_uint64() for _ in buffers]
         for place, each in zip(places, buffers):
