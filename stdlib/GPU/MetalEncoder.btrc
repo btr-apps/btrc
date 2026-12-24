@@ -52,7 +52,7 @@ class MetalEncoder {
 	i32 passHeight = 0;
 	u64 cullMode = 0;
 	u64 winding = 0;
-	MetalDepthBias depthBias;
+	DepthBias depthBias;
 	MetalBufferEntry? indexes = null;
 	i64 indexOffset = 0;
 	bool index32 = true;
@@ -67,7 +67,7 @@ class MetalEncoder {
 		self.targets = MetalPassTargets();
 		self.first = GpuStageBinds();
 		self.pixel = GpuStageBinds();
-		self.depthBias = MetalDepthBias(0.0, 0.0, 0.0);
+		self.depthBias = DepthBias();
 		self.vertexIds = MemoryRange.allocate<u64>(MTL_VERTEX_BUFFERS);
 		self.vertexOffsets = MemoryRange.allocate<i64>(MTL_VERTEX_BUFFERS);
 	}
@@ -168,7 +168,7 @@ class MetalEncoder {
 			case GpuCommand.SetStencilReference(front, back):
 				MTLRenderCommandEncoder_setStencilFrontReferenceValue_backReferenceValue(self.encoder(), front & STENCIL_MASK_ALL, back & STENCIL_MASK_ALL);
 			case GpuCommand.SetDepthBias(bias, slopeScale, clamp):
-				self.setDepthBias(self.encoder(), MetalDepthBias(bias, slopeScale, clamp));
+				self.setDepthBias(self.encoder(), DepthBias(bias, slopeScale, clamp));
 			case GpuCommand.Draw(vertices, instances, firstVertex, firstInstance):
 				MtlObject enc = self.encoder();
 				u64 primitive = self.prepareDraw(enc, cmdBuf);
@@ -247,7 +247,7 @@ class MetalEncoder {
 		self.vertexIds.fill(0);
 		self.cullMode = 0;
 		self.winding = 0;
-		self.depthBias = MetalDepthBias(0.0, 0.0, 0.0);
+		self.depthBias = DepthBias();
 		self.pass = enc;
 	}
 
@@ -279,7 +279,7 @@ class MetalEncoder {
 		}
 	}
 
-	private void setDepthBias(MtlObject enc, MetalDepthBias bias) {
+	private void setDepthBias(MtlObject enc, DepthBias bias) {
 		if (self.depthBias != bias) {
 			self.depthBias = bias;
 			MTLRenderCommandEncoder_setDepthBias_slopeScale_clamp(enc, bias.amount, bias.slopeScale, bias.clamp);

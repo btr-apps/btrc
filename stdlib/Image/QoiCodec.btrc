@@ -4,7 +4,6 @@ import Library.Core.Bytes.{Bytes, ByteWriter};
 import Library.Image.{ColorSpace, DecodeLimit, DecodedRows, Image, ImageHeaders, PixelFormat};
 
 /// QOI v1.0 wire constants.
-const u32 QOI_MAGIC = 0x716F6966;
 const i64 QOI_MAX_RUN = 62;
 const u64 QOI_END_MARKER = 1;
 const i64 QOI_END_BYTES = 8;
@@ -41,10 +40,9 @@ public class QoiCodec {
 		i64 ch = i64(channels);
 		i64 pixelBytes = Image.checkedByteSize(img.width, img.height, ch, I64_MAX);
 		u8 csFlag = img.colorSpace == ColorSpace.LinearSRGB ? u8(1) : u8(0);
-		QoiHeader hdr = QoiHeader(QOI_MAGIC, u32(img.width), u32(img.height), channels, csFlag);
 		i64 totalPixels = img.width * img.height;
-		ByteWriter out = ByteWriter(QoiHeader.byteSize() + pixelBytes + QOI_END_BYTES);
-		out.writeBytes(hdr.encode());
+		ByteWriter out = ByteWriter(Bytes.sizeOf<QoiHeader>() + pixelBytes + QOI_END_BYTES);
+		out.write(QoiHeader(width = u32(img.width), height = u32(img.height), channels = channels, colorspace = csFlag));
 
 		MemoryRange<u8> table = MemoryRange.allocate<u8>(256);
 		u8 pr = 0;
@@ -116,7 +114,7 @@ public class QoiCodec {
 
 	/// Where the end marker of a file is, or `null` if it has none. Bytes after it don't matter.
 	private static i64? endOf(MemoryRange<u8> bytes) {
-		for (i64 at = bytes.length - QOI_END_BYTES; at >= QoiHeader.byteSize(); at -= 1) {
+		for (i64 at = bytes.length - QOI_END_BYTES; at >= Bytes.sizeOf<QoiHeader>(); at -= 1) {
 			if (bytes[at + 7] == 1 && Bytes.readU64BE(bytes, at) == QOI_END_MARKER) {
 				return at;
 			}
@@ -130,12 +128,12 @@ public class QoiCodec {
 	/// no row counts as whole.
 	public static Image decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
 		DecodeLimit limit = DecodeLimit("QOI", maxBytes);
-		i64 minLen = QoiHeader.byteSize() + QOI_END_BYTES;
+		i64 minLen = Bytes.sizeOf<QoiHeader>() + QOI_END_BYTES;
 		if (bytes.length < minLen) {
 			throw FormatError("QOI: buffer shorter than minimum 22 bytes");
 		}
-		QoiHeader hdr = QoiHeader.decode(bytes, 0);
-		if (hdr.width == 0 || hdr.height == 0 || (hdr.channels != 3 && hdr.channels != 4) || hdr.colorspace > 1) {
+		QoiHeader hdr = bytes.read<QoiHeader>();
+		if (!hdr.isValid) {
 			throw FormatError("QOI: invalid header fields");
 		}
 		i64 w = i64(hdr.width);
@@ -158,7 +156,7 @@ public class QoiCodec {
 		u8 b = 0;
 		u8 a = 255;
 		i64 run = 0;
-		i64 pos = QoiHeader.byteSize();
+		i64 pos = Bytes.sizeOf<QoiHeader>();
 		i64 totalPixels = w * h;
 		i64 done = 0;
 
