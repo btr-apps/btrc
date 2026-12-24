@@ -1,0 +1,635 @@
+//! JpegDecoder: reads a JPEG's segments, and decodes baseline (`SOF0`), extended (`SOF1`) and progressive (`SOF2`) images at
+//! full or reduced size, and lossless ones (`SOF3`) to their samples.
+
+import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Image.{ColorProfile, ColorTables, DecodeLimit, DecodedRows, Exif, ExifTables, Image, ImageHeaders, InkTable, JpegBands, JpegBits, JpegFrame, JpegLossless, JpegPixels, JpegReader, JpegScan, JpegTables, PixelTables};
+import Library.System.WorkScheduler;
+
+const u8 JPEG_SOF1 = 0xC1;
+const u8 JPEG_SOF5 = 0xC5;
+const u8 JPEG_SOF7 = 0xC7;
+const u8 JPEG_SOF9 = 0xC9;
+const u8 JPEG_SOF11 = 0xCB;
+const u8 JPEG_SOF13 = 0xCD;
+const u8 JPEG_SOF15 = 0xCF;
+const i64 JPEG_MAX_TABLE_SLOTS = 4;
+const i64 JPEG_MAX_MCU_BLOCKS = 10;
+const i64 JPEG_MAX_SAMPLING_FACTOR = 4;
+const i64 JPEG_HUFF_MAX_DECODED = 256;
+/// The scans of a file may go over each block of the image this many times on average, or over this many blocks in all if that
+/// is more. A progressive file for the web goes over each about 6 times.
+const i64 JPEG_MAX_VISITS = 64;
+const i64 JPEG_MIN_VISITED_BLOCKS = 4096;
+
+/// One JPEG being read. `nextScan` reads up to the start of the next scan's data, and `decode` all of the image.
+class JpegDecoder {
+	MemoryRange<u8> bytes;
+	i64 pos = 2;
+	Map<i32, MemoryRange<i32>> quantTables = Map<i32, MemoryRange<i32>>();
+	Map<i32, JpegHuffDecTable> dcTables = Map<i32, JpegHuffDecTable>();
+	Map<i32, JpegHuffDecTable> acTables = Map<i32, JpegHuffDecTable>();
+	JpegFrame? frame = null;
+	MemoryRange<u8>? exifPayload = null;
+	Map<i64, MemoryRange<u8>> iccChunks = Map<i64, MemoryRange<u8>>();
+	i64 iccExpectedTotal = 0;
+	i64 iccTotalBytes = 0;
+	/// What is wrong with the pieces of the color profile, or `null` if nothing is so far.
+	string? iccDamage = null;
+	/// Why the profile of a CMYK image isn't used, or `null` if it is or there is none.
+	string? inkProblem = null;
+	/// What is wrong with the data of several scans, or `null` if nothing is, the first row of MCUs that lacks any of its detail, and
+	/// the first that has none.
+	string? damage = null;
+	i64 damagedRow = I64_MAX;
+	i64 stopRow = I64_MAX;
+	bool isJfif = false;
+	i32 adobeTransform = -1;
+	bool isProgressive = false;
+	bool isLossless = false;
+	i64 precision = 8;
+	i64 restartInterval = 0;
+	/// The current scan.
+	JpegScanHeader header = JpegScanHeader();
+	/// How many blocks the scans have gone over so far.
+	i64 visitedBlocks = 0;
+	/// The scan of several that is being read, and whether any was read before it.
+	JpegScan? openScan = null;
+	bool hasReadScan = false;
+
+	JpegDecoder(MemoryRange<u8> bytes) {
+		if (bytes.length < 4 || bytes[0] != JPEG_MARKER_PREFIX || bytes[1] != JPEG_SOI) {
+			throw FormatError("JPEG: missing SOI marker (0xFF 0xD8)");
+		}
+		self.bytes = bytes;
+	}
+
+	private static i64 readSegmentLength(MemoryRange<u8> bytes, i64 pos) {
+		if (pos + 2 > bytes.length) {
+			throw FormatError("JPEG: truncated segment length");
+		}
+		i64 segLen = i64(CodecOps.readU16BE(bytes, pos));
+		if (segLen < 2 || pos + segLen > bytes.length) {
+			throw FormatError("JPEG: segment length out of bounds");
+		}
+		return segLen;
+	}
+
+	private void parseDqt(i64 start, i64 end) {
+		if (start >= end) {
+			throw FormatError("JPEG: empty DQT segment");
+		}
+		i64 p = start;
+		while (p < end) {
+			u8 pqTq = self.bytes[p];
+			p += 1;
+			i32 pq = i32((pqTq >> 4) & 0x0F);
+			i32 tq = i32(pqTq & 0x0F);
+			if (pq > 1 || tq >= i32(JPEG_MAX_TABLE_SLOTS)) {
+				throw FormatError("JPEG: invalid DQT precision or table ID");
+			}
+			i64 need = pq == 0 ? JPEG_BLOCK_SIZE : (JPEG_BLOCK_SIZE * 2);
+			if (p + need > end) {
+				throw FormatError("JPEG: truncated DQT quantization table");
+			}
+			MemoryRange<i32> qNat = MemoryRange.allocate<i32>(JPEG_BLOCK_SIZE);
+			for (i64 i = 0; i < JPEG_BLOCK_SIZE; i += 1) {
+				i32 qv = 0;
+				if (pq == 0) {
+					qv = i32(self.bytes[p]);
+					p += 1;
+				} else {
+					qv = i32(CodecOps.readU16BE(self.bytes, p));
+					p += 2;
+				}
+				if (qv <= 0) {
+					throw FormatError("JPEG: zero quantization coefficient in DQT");
+				}
+				qNat[i64(jpegZigzagNatural(i))] = qv;
+			}
+			self.quantTables[tq] = qNat;
+		}
+	}
+
+	private void parseDht(i64 start, i64 end) {
+		if (start >= end) {
+			throw FormatError("JPEG: empty DHT segment");
+		}
+		i64 p = start;
+		while (p < end) {
+			u8 tcTh = self.bytes[p];
+			p += 1;
+			i32 tc = i32((tcTh >> 4) & 0x0F);
+			i32 th = i32(tcTh & 0x0F);
+			if (tc > 1 || th >= i32(JPEG_MAX_TABLE_SLOTS)) {
+				throw FormatError("JPEG: invalid DHT table class or ID");
+			}
+			if (p + JPEG_MAX_HUFF_BITS > end) {
+				throw FormatError("JPEG: truncated DHT bit counts");
+			}
+			MemoryRange<u8> bits = self.bytes.slice(p, JPEG_MAX_HUFF_BITS);
+			p += JPEG_MAX_HUFF_BITS;
+			i64 totalSyms = 0;
+			for (i64 i = 0; i < JPEG_MAX_HUFF_BITS; i += 1) {
+				totalSyms += i64(bits[i]);
+			}
+			if (totalSyms > JPEG_HUFF_MAX_DECODED || p + totalSyms > end) {
+				throw FormatError("JPEG: invalid or truncated DHT symbol payload");
+			}
+			MemoryRange<u8> vals = self.bytes.slice(p, totalSyms);
+			p += totalSyms;
+			JpegHuffDecTable tbl = JpegHuffDecTable(bits, vals, tc == 1);
+			if (tc == 0) {
+				self.dcTables[th] = tbl;
+			} else {
+				self.acTables[th] = tbl;
+			}
+		}
+	}
+
+	/// The marker at the reader's position, past it and its fill bytes.
+	private u8 nextMarker() {
+		if (self.bytes[self.pos] != JPEG_MARKER_PREFIX) {
+			throw FormatError("JPEG: expected 0xFF marker prefix");
+		}
+		while (self.pos < self.bytes.length && self.bytes[self.pos] == JPEG_MARKER_PREFIX) {
+			self.pos += 1;
+		}
+		if (self.pos >= self.bytes.length) {
+			throw FormatError("JPEG: truncated marker code");
+		}
+		self.pos += 1;
+		return self.bytes[self.pos - 1];
+	}
+
+	/// Reads segments up to and with the header of the next scan. Returns false at the end of the image instead.
+	bool nextScan() {
+		while (self.pos < self.bytes.length) {
+			u8 marker = self.nextMarker();
+			if (marker == JPEG_STUFF_ZERO) {
+				throw FormatError("JPEG: unexpected 0x00 byte after 0xFF marker prefix");
+			}
+			if (marker == JPEG_SOI) {
+				throw FormatError("JPEG: duplicate SOI marker inside stream");
+			}
+			if (marker == JPEG_EOI) {
+				return false;
+			}
+			if (marker == JPEG_TEM || (marker >= JPEG_RST0 && marker <= JPEG_RST7)) {
+				continue;
+			}
+			i64 segStart = self.pos;
+			i64 segLen = JpegDecoder.readSegmentLength(self.bytes, segStart);
+			self.pos = segStart + segLen;
+			if (marker == JPEG_DQT) {
+				self.parseDqt(segStart + 2, self.pos);
+			} else if (marker == JPEG_DHT) {
+				self.parseDht(segStart + 2, self.pos);
+			} else if (marker == JPEG_DRI) {
+				if (segLen != 4) {
+					throw FormatError("JPEG: invalid DRI segment length");
+				}
+				self.restartInterval = i64(CodecOps.readU16BE(self.bytes, segStart + 2));
+			} else if (marker == JPEG_SOF0 || marker == JPEG_SOF1 || marker == JPEG_SOF2 || marker == JPEG_SOF3) {
+				self.isProgressive = marker == JPEG_SOF2;
+				self.isLossless = marker == JPEG_SOF3;
+				self.parseFrame(segStart, segLen);
+			} else if ((marker >= JPEG_SOF5 && marker <= JPEG_SOF7) || (marker >= JPEG_SOF9 && marker <= JPEG_SOF11) || (marker >= JPEG_SOF13 && marker <= JPEG_SOF15)) {
+				throw FormatError(marker < JPEG_SOF9 ? "JPEG: hierarchical images aren't supported" : "JPEG: arithmetic coding isn't supported");
+			} else if (marker == JPEG_SOS) {
+				self.parseScan(segStart, segLen);
+				return true;
+			} else {
+				self.parseApplicationData(marker, segStart + 2, segLen - 2);
+			}
+		}
+		throw FormatError("JPEG: reached end of stream without image scan");
+	}
+
+	private void parseFrame(i64 segStart, i64 segLen) {
+		if (self.frame != null) {
+			throw FormatError("JPEG: duplicate SOF frame header");
+		}
+		if (segLen < JpegSof0Header.byteSize()) {
+			throw FormatError("JPEG: truncated SOF header");
+		}
+		JpegSof0Header sof = JpegSof0Header.decode(self.bytes, segStart);
+		i64 height = i64(sof.height);
+		i64 width = i64(sof.width);
+		self.precision = i64(sof.precision);
+		i64 numComps = i64(sof.componentCount);
+		if (self.isLossless ? (self.precision < 2 || self.precision > 16) : self.precision != 8) {
+			throw FormatError(f"JPEG: samples of {self.precision} bits aren't supported");
+		}
+		if (width <= 0 || height <= 0) {
+			throw FormatError("JPEG: SOF width and height must be positive");
+		}
+		if (self.isLossless ? (numComps < 1 || numComps > 4) : (numComps != 1 && numComps != 3 && numComps != 4)) {
+			throw FormatError(f"JPEG: images with {numComps} components aren't supported");
+		}
+		if (segLen != JpegSof0Header.byteSize() + numComps * JpegSofComponent.byteSize()) {
+			throw FormatError("JPEG: SOF length does not match component count");
+		}
+		Vector<JpegComponent> components = Vector<JpegComponent>(numComps);
+		for (i64 c = 0; c < numComps; c += 1) {
+			JpegSofComponent spec = JpegSofComponent.decode(self.bytes, segStart + JpegSof0Header.byteSize() + c * JpegSofComponent.byteSize());
+			i64 hSamp = i64(spec.samplingFactors >> 4);
+			i64 vSamp = i64(spec.samplingFactors & 0x0F);
+			i64 qId = i64(spec.quantTableId);
+			if (hSamp < 1 || hSamp > JPEG_MAX_SAMPLING_FACTOR || vSamp < 1 || vSamp > JPEG_MAX_SAMPLING_FACTOR) {
+				throw FormatError("JPEG: invalid component sampling factors");
+			}
+			if (qId >= JPEG_MAX_TABLE_SLOTS) {
+				throw FormatError("JPEG: invalid SOF quantization table selector");
+			}
+			for existing in components {
+				if (existing.id == spec.componentId) {
+					throw FormatError("JPEG: duplicate component ID in SOF");
+				}
+			}
+			// A scan of one component has one block after another, whatever its sampling factors.
+			components.push(numComps == 1 ? JpegComponent(spec.componentId, 1, 1, qId) : JpegComponent(spec.componentId, hSamp, vSamp, qId));
+		}
+		self.frame = JpegFrame(width, height, components);
+	}
+
+	private void parseScan(i64 segStart, i64 segLen) {
+		JpegFrame? frame = self.frame;
+		if (frame == null) {
+			throw FormatError("JPEG: encountered SOS before SOF");
+		}
+		if (segLen < 6) {
+			throw FormatError("JPEG: truncated SOS header");
+		}
+		i64 payloadStart = segStart + 2;
+		i64 ns = i64(self.bytes[payloadStart]);
+		if (ns < 1 || ns > frame.components.length || segLen != 6 + 2 * ns) {
+			throw FormatError("JPEG: invalid SOS component count or length");
+		}
+		Vector<JpegScanPart> parts = Vector<JpegScanPart>(ns);
+		i64 blocksPerMcu = 0;
+		for (i64 i = 0; i < ns; i += 1) {
+			u8 cs = self.bytes[payloadStart + 1 + i * 2];
+			u8 tdTa = self.bytes[payloadStart + 2 + i * 2];
+			i32 td = i32((tdTa >> 4) & 0x0F);
+			i32 ta = i32(tdTa & 0x0F);
+			if (td >= i32(JPEG_MAX_TABLE_SLOTS) || ta >= i32(JPEG_MAX_TABLE_SLOTS)) {
+				throw FormatError("JPEG: invalid SOS Huffman table selector");
+			}
+			JpegComponent component = JpegDecoder.componentOf(frame, cs);
+			for part in parts {
+				if (part.component.id == cs) {
+					throw FormatError("JPEG: duplicate component in SOS");
+				}
+			}
+			blocksPerMcu += component.hSamp * component.vSamp;
+			parts.push(JpegScanPart(component, JpegHuffDecTable.orEmpty(self.dcTables[td]), JpegHuffDecTable.orEmpty(self.acTables[ta])));
+		}
+		if (ns > 1 && blocksPerMcu > JPEG_MAX_MCU_BLOCKS) {
+			throw FormatError("JPEG: MCU block count exceeds ISO/IEC 10918-1 limit (10)");
+		}
+		JpegScanHeader header = JpegScanHeader();
+		header.parts = parts;
+		header.first = i64(self.bytes[payloadStart + 1 + 2 * ns]);
+		header.last = i64(self.bytes[payloadStart + 2 + 2 * ns]);
+		header.approximation = i64(self.bytes[payloadStart + 3 + 2 * ns]);
+		header.restartInterval = self.restartInterval;
+		self.header = header;
+	}
+
+	private static JpegComponent componentOf(JpegFrame frame, u8 id) {
+		for component in frame.components {
+			if (component.id == id) {
+				return component;
+			}
+		}
+		throw FormatError("JPEG: SOS references unknown component ID");
+	}
+
+	private bool startsWith(i64 start, i64 length, string name) {
+		i64 n = name.length;
+		return length > n && string.fromBytes(self.bytes.slice(start, n), n) == name && self.bytes[start + n] == 0;
+	}
+
+	/// Keeps EXIF, the color profile and what says how the colors are stored. Other application data and comments are skipped.
+	private void parseApplicationData(u8 marker, i64 start, i64 length) {
+		if (marker == JPEG_APP1 && self.exifPayload == null && jpegHasExifPrefix(self.bytes, start, length)) {
+			i64 tiffLen = length - JPEG_EXIF_HEADER_LEN;
+			MemoryRange<u8> copy = MemoryRange.allocate<u8>(tiffLen);
+			copy.copyRange(0, self.bytes, start + JPEG_EXIF_HEADER_LEN, tiffLen);
+			self.exifPayload = copy;
+		} else if (marker == JPEG_APP2 && length >= JPEG_ICC_HEADER_LEN && self.startsWith(start, length, "ICC_PROFILE")) {
+			i64 seqNo = i64(self.bytes[start + JPEG_ICC_ID_LEN]);
+			i64 totalChunks = i64(self.bytes[start + JPEG_ICC_ID_LEN + 1]);
+			i64 chunkLen = length - JPEG_ICC_HEADER_LEN;
+			if (self.iccExpectedTotal == 0) {
+				self.iccExpectedTotal = totalChunks;
+			}
+			if (seqNo < 1 || seqNo > totalChunks || totalChunks != self.iccExpectedTotal) {
+				self.iccDamage = "its pieces are numbered wrongly";
+			} else if (self.iccChunks.has(seqNo)) {
+				self.iccDamage = "a piece of it is there twice";
+			} else if (chunkLen > JPEG_MAX_ICC_BYTES - self.iccTotalBytes) {
+				self.iccDamage = f"it has more than {JPEG_MAX_ICC_BYTES} bytes";
+			}
+			if (self.iccDamage != null) {
+				return;
+			}
+			MemoryRange<u8> chunk = MemoryRange.allocate<u8>(chunkLen);
+			chunk.copyRange(0, self.bytes, start + JPEG_ICC_HEADER_LEN, chunkLen);
+			self.iccChunks[seqNo] = chunk;
+			self.iccTotalBytes += chunkLen;
+		} else if (marker == JPEG_APP0 && self.startsWith(start, length, "JFIF")) {
+			self.isJfif = true;
+		} else if (marker == JPEG_APP14 && length >= 12 && string.fromBytes(self.bytes.slice(start, 5), 5) == "Adobe") {
+			self.adobeTransform = i32(self.bytes[start + 11]);
+		}
+	}
+
+	/// Why the color profile can't be put together from its pieces, or `null` if it can or there is none.
+	private string? iccProblem() {
+		string? damage = self.iccDamage;
+		if (damage == null && self.iccChunks.length < self.iccExpectedTotal) {
+			damage = "a piece of it is missing";
+		}
+		return damage == null ? null : f"the profile can't be read: {damage}";
+	}
+
+	/// The color profile from its pieces, or `null` if the file has none or not all of it.
+	MemoryRange<u8>? iccProfile() {
+		if (self.iccExpectedTotal == 0 || self.iccProblem() != null) {
+			return null;
+		}
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(self.iccTotalBytes);
+		i64 off = 0;
+		for (i64 seq = 1; seq <= self.iccExpectedTotal; seq += 1) {
+			MemoryRange<u8>? part = self.iccChunks[seq];
+			if (part != null) {
+				out.copyRange(off, part, 0, part.length);
+				off += part.length;
+			}
+		}
+		return out;
+	}
+
+	/// What the components are: the Adobe marker's transform says it, or the names of the components. A JFIF file is YCbCr.
+	private JpegColors storedColors(JpegFrame frame) {
+		Vector<JpegComponent> components = frame.components;
+		if (components.length == 1) {
+			return JpegColors.Gray;
+		}
+		if (components.length == 4) {
+			return self.adobeTransform == 2 ? JpegColors.Ycck : JpegColors.Cmyk;
+		}
+		bool isNamedRgb = components[0].id == 'R' && components[1].id == 'G' && components[2].id == 'B';
+		bool isRgb = !self.isJfif && (self.adobeTransform >= 0 ? self.adobeTransform == 0 : isNamedRgb);
+		return isRgb ? JpegColors.Rgb : JpegColors.YCbCr;
+	}
+
+	/// The colors that the decoded image has: those of the file's profile, or Adobe RGB if a camera marked it so in EXIF. `null`
+	/// means sRGB, which inks always become.
+	ColorProfile? colors(JpegFrame frame) {
+		if (frame.components.length == 4) {
+			return null;
+		}
+		string? damage = self.iccProblem();
+		if (damage != null) {
+			return ColorProfile.unusable(damage, "", MemoryRange.allocate<u8>(0));
+		}
+		MemoryRange<u8>? icc = self.iccProfile();
+		if (icc != null) {
+			return ColorProfile.fromIcc(icc);
+		}
+		MemoryRange<u8>? exif = self.exifPayload;
+		if (exif != null) {
+			try {
+				if (ExifReader.parse(exif).interoperabilityIndex == "R03") {
+					return ColorProfile.of(ColorSpace.AdobeRGB);
+				}
+			} catch (FormatError damaged) {}
+		}
+		return null;
+	}
+
+	/// The colors of the inks of a CMYK image, or `null` if the file has no profile for them that can be read.
+	private InkTable? inks(JpegFrame frame, DecodeLimit limit) {
+		if (frame.components.length != 4) {
+			return null;
+		}
+		self.inkProblem = self.iccProblem();
+		MemoryRange<u8>? icc = self.iccProfile();
+		if (icc == null) {
+			return null;
+		}
+		try {
+			return InkTable.fromIcc(icc, limit);
+		} catch (FormatError error) {
+			self.inkProblem = f"the profile can't be read: {error.message()}";
+			return null;
+		}
+	}
+
+	/// Decodes a lossless image to its samples, in at most `maxBytes` bytes.
+	JpegSamples decodeLossless(i64 maxBytes) {
+		DecodeLimit limit = DecodeLimit("JPEG", maxBytes);
+		JpegFrame? found = self.nextScan() ? self.frame : null;
+		if (found == null || !self.isLossless) {
+			throw FormatError("JPEG: not a lossless image (SOF3)");
+		}
+		JpegFrame frame = found;
+		if (frame.maxH > 1 || frame.maxV > 1) {
+			throw FormatError("JPEG: lossless images with components of different sizes aren't supported");
+		}
+		i64 count = frame.components.length;
+		limit.requireBytes(frame.width * frame.height * 2 * count);
+		JpegSamples out = JpegSamples(frame.width, frame.height, count, self.precision);
+		Vector<u8> finished = Vector<u8>(count);
+		bool more = true;
+		while (more) {
+			for part in self.header.parts {
+				if (finished.contains(part.component.id)) {
+					throw FormatError("JPEG: a component of a lossless image is in two scans");
+				}
+				finished.push(part.component.id);
+			}
+			self.pos = out.readScan(self.header, JpegBitReader(self.bytes, self.pos));
+			if (finished.length == count) {
+				return out;
+			}
+			more = self.pos < self.bytes.length && self.nextScan();
+		}
+		throw FormatError("JPEG: a component of the lossless image is missing");
+	}
+
+	/// The frame of the image, after its first scan was found. Refuses a lossless JPEG, whose samples have no color that the file
+	/// would say.
+	JpegFrame requireImage() {
+		JpegFrame? frame = self.nextScan() ? self.frame : null;
+		if (frame == null) {
+			throw FormatError("JPEG: reached EOI before SOS image scan");
+		}
+		if (self.isLossless) {
+			throw FormatError("JPEG: this is a lossless JPEG: read its samples with JpegCodec.decodeLossless");
+		}
+		return frame;
+	}
+
+	/// The current scan, ready to be read. The quantization tables of its components are those that are there now.
+	private JpegScan startScan(JpegFrame frame) {
+		for part in self.header.parts {
+			JpegComponent component = part.component;
+			if (component.quant != null) {
+				if (!self.isProgressive) {
+					throw FormatError("JPEG: a component of a baseline image is in two scans");
+				}
+				continue;
+			}
+			MemoryRange<i32>? quant = self.quantTables[i32(component.quantId)];
+			if (quant == null) {
+				throw FormatError("JPEG: a scan needs a quantization table that isn't there");
+			}
+			component.quant = quant;
+		}
+		JpegScan scan = JpegScan(frame, self.header, self.isProgressive, JpegBitReader(self.bytes, self.pos));
+		self.visitedBlocks += scan.blockCount;
+		if (self.visitedBlocks > JpegDecoder.mostVisits(frame)) {
+			throw FormatError(f"JPEG: its scans go over more than {JpegDecoder.mostVisits(frame)} blocks of the image");
+		}
+		return scan;
+	}
+
+	private static i64 mostVisits(JpegFrame frame) {
+		return Math.max(frame.blockCount * JPEG_MAX_VISITS, JPEG_MIN_VISITED_BLOCKS);
+	}
+
+	/// Decodes the image into at most `maxBytes` bytes, at the smallest of its full size, a half, a quarter and an eighth that is
+	/// at least `minWidth` x `minHeight` pixels. The threads of `workers` help if there are any.
+	Image decode(i64 minWidth, i64 minHeight, i64 maxBytes, WorkScheduler? workers, WorkPriority priority) {
+		DecodeLimit limit = DecodeLimit("JPEG", maxBytes);
+		JpegFrame frame = self.requireImage();
+		i64 dim = 1;
+		while (dim < JPEG_BLOCK_DIM && (jpegReducedSize(frame.width, dim) < minWidth || jpegReducedSize(frame.height, dim) < minHeight)) {
+			dim *= 2;
+		}
+		i64 width = jpegReducedSize(frame.width, dim);
+		i64 height = jpegReducedSize(frame.height, dim);
+		limit.requireImage(width, height, PixelFormat.RGBA8);
+		bool isOneScan = !self.isProgressive && self.header.parts.length == frame.components.length;
+		if (!isOneScan) {
+			limit.take(JpegBlocks.bytesFor(frame));
+		}
+		InkTable? inks = self.inks(frame, limit);
+		Image image = Image.allocateRGBA8(width, height, ColorSpace.SRGB, maxBytes);
+		JpegBands bands = JpegBands(frame, self.storedColors(frame), inks, dim, image.bytes);
+		if (isOneScan) {
+			bands.decode(self.startScan(frame), workers, priority);
+		} else {
+			JpegBlocks blocks = JpegBlocks(frame, frame.mcuRows);
+			self.collect(frame, dim, blocks);
+			bands.draw(blocks, self.damagedRow, self.stopRow, workers, priority);
+		}
+		DecodedRows known = DecodedRows(height);
+		string? problem = bands.problem || self.damage;
+		if (problem != null) {
+			known.noteDamage(problem);
+		}
+		string? around = self.inkProblem;
+		if (around != null) {
+			known.noteAround(around);
+		}
+		known.add(bands.wholeLines, RowCheck.Unchecked);
+		known.add(bands.shownLines - bands.wholeLines, RowCheck.Unchecked, false);
+		known.finish(image);
+		ColorProfile? colors = self.colors(frame);
+		image.oriented(ExifReader.orientationOf(self.exifPayload));
+		return colors == null ? image : image.tagged(colors);
+	}
+
+	/// Collects the coefficients of an image from all of its scans. What is wrong with them goes into `damage`, `damagedRow` and
+	/// `stopRow`. Throws only if not even the first scan has any.
+	private void collect(JpegFrame frame, i64 dim, JpegBlocks blocks) {
+		JpegProgress progress = JpegProgress(frame);
+		try {
+			self.readScan(frame, dim, blocks, progress);
+			while (self.goOn()) {
+				self.readScan(frame, dim, blocks, progress);
+			}
+			return;
+		} catch (FormatError error) {
+			JpegScan? open = self.openScan;
+			if (self.visitedBlocks > JpegDecoder.mostVisits(frame) || (!self.hasReadScan && (open == null || open.mcuRowsBegun == 0))) {
+				throw error;
+			}
+			self.goWithout(error.message(), frame, dim, progress);
+		}
+	}
+
+	/// Notes what the image lacks if nothing more of the file can be read because of `problem`.
+	private void goWithout(string problem, JpegFrame frame, i64 dim, JpegProgress progress) {
+		i64 complete = frame.mcuRows;
+		JpegScan? open = self.openScan;
+		if (open != null) {
+			complete = open.mcuRowsRead;
+			self.noteDamage(open);
+			self.stopRow = self.hasReadScan ? I64_MAX : open.mcuRowsBegun;
+			self.note(open, progress);
+		}
+		for component in frame.components {
+			if (component.quant == null) {
+				// No scan gave it any coefficients, so this is only there to stand in the place of its table.
+				component.quant = MemoryRange.allocate<i32>(JPEG_BLOCK_SIZE);
+			}
+			if (!progress.isComplete(component, JpegPixels.needsOnlyFirst(frame, dim, component) ? 1 : JPEG_BLOCK_SIZE)) {
+				complete = 0;
+			}
+		}
+		// Otherwise only what follows the image is damaged or missing.
+		if (complete < Math.min(self.damagedRow, frame.mcuRows)) {
+			self.damagedRow = complete;
+			self.damage = problem;
+		}
+	}
+
+	/// Notes what a scan found damaged and went on after.
+	private void noteDamage(JpegScan scan) {
+		if (scan.damagedRow < self.damagedRow) {
+			self.damagedRow = scan.damagedRow;
+			self.damage = scan.problem;
+		}
+	}
+
+	/// Goes on to the next scan. Returns false at the end of the image.
+	private bool goOn() {
+		if (self.pos >= self.bytes.length) {
+			throw FormatError("JPEG: the file ends without an end marker (EOI)");
+		}
+		return self.nextScan();
+	}
+
+	/// Reads the current scan into `blocks`.
+	private void readScan(JpegFrame frame, i64 dim, JpegBlocks blocks, JpegProgress progress) {
+		// An eighth of the size needs none of the detail in a scan of later coefficients.
+		if (self.isProgressive && self.header.first > 0 && self.header.parts.length == 1 && JpegPixels.needsOnlyFirst(frame, dim, self.header.parts[0].component)) {
+			self.pos = JpegBitReader.nextSegment(self.bytes, self.pos);
+			return;
+		}
+		JpegScan scan = self.startScan(frame);
+		scan.canEndEarly = true;
+		self.openScan = scan;
+		scan.readInto(blocks);
+		while (scan.nextRow < scan.rows) {
+			scan.readRow(scan.nextRow);
+		}
+		self.pos = JpegBitReader.nextSegment(self.bytes, scan.reader.window.pos);
+		self.note(scan, progress);
+		self.noteDamage(scan);
+		self.openScan = null;
+		self.hasReadScan = true;
+	}
+
+	/// Notes what a scan gives to the coefficients.
+	private void note(JpegScan scan, JpegProgress progress) {
+		for part in scan.parts {
+			progress.add(part.component, scan.header.first, scan.header.last, u8(scan.shift));
+		}
+	}
+}

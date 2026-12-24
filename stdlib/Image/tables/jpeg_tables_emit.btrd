@@ -1,0 +1,93 @@
+//! Renderer for `Library.Image.JpegTables`.
+
+@render("file", body = "//! Generated ISO/IEC 10918-1 Annex K zigzag, quantization, and Huffman lookup tables. Do not edit.\n\n{@consts}\n\n{@zigzag_fn}\n\n{@quant_luma_fn}\n\n{@quant_chroma_fn}\n\n{@dc_luma_bits_fn}\n\n{@dc_chroma_bits_fn}\n\n{@ac_luma_bits_fn}\n\n{@ac_chroma_bits_fn}\n\n{@dc_luma_val_fn}\n\n{@dc_chroma_val_fn}\n\n{@ac_luma_val_fn}\n\n{@ac_chroma_val_fn}\n")
+render file;
+
+@render("consts", body = "/// Number of symbols in Annex K.3/K.4 standard DC Huffman tables.\nconst i64 JPEG_STD_DC_HUFF_VAL_COUNT = {@dc_val_count};\n\n/// Number of symbols in Annex K.5/K.6 standard AC Huffman tables.\nconst i64 JPEG_STD_AC_HUFF_VAL_COUNT = {@ac_val_count};")
+render consts;
+
+@render("zigzag_fn", body = "/// Maps zigzag scan index `0..63` to natural row-major 8x8 index `0..63`.\n@inline @realtime i32 jpegZigzagNatural(i64 idx) {{\n\tswitch (idx) {{\n{@zz_cases}\n\t\tdefault: return 0;\n\t}}\n}}")
+render zigzag_fn;
+
+@render("quant_luma_fn", body = "/// Standard ISO/IEC 10918-1 Table K.1 luminance base quantization entry at natural index `0..63`.\n@inline @realtime i32 jpegStdLumaQuant(i64 idx) {{\n\tswitch (idx) {{\n{@ql_cases}\n\t\tdefault: return 16;\n\t}}\n}}")
+render quant_luma_fn;
+
+@render("quant_chroma_fn", body = "/// Standard ISO/IEC 10918-1 Table K.2 chrominance base quantization entry at natural index `0..63`.\n@inline @realtime i32 jpegStdChromaQuant(i64 idx) {{\n\tswitch (idx) {{\n{@qc_cases}\n\t\tdefault: return 17;\n\t}}\n}}")
+render quant_chroma_fn;
+
+@render("dc_luma_bits_fn", body = "/// Standard Annex K.3 luminance DC Huffman code count for bit length `idx + 1` (`0..15`).\n@inline @realtime u8 jpegStdDcLumaBits(i64 idx) {{\n\tswitch (idx) {{\n{@dclb_cases}\n\t\tdefault: return 0;\n\t}}\n}}")
+render dc_luma_bits_fn;
+
+@render("dc_chroma_bits_fn", body = "/// Standard Annex K.4 chrominance DC Huffman code count for bit length `idx + 1` (`0..15`).\n@inline @realtime u8 jpegStdDcChromaBits(i64 idx) {{\n\tswitch (idx) {{\n{@dccb_cases}\n\t\tdefault: return 0;\n\t}}\n}}")
+render dc_chroma_bits_fn;
+
+@render("ac_luma_bits_fn", body = "/// Standard Annex K.5 luminance AC Huffman code count for bit length `idx + 1` (`0..15`).\n@inline @realtime u8 jpegStdAcLumaBits(i64 idx) {{\n\tswitch (idx) {{\n{@aclb_cases}\n\t\tdefault: return 0;\n\t}}\n}}")
+render ac_luma_bits_fn;
+
+@render("ac_chroma_bits_fn", body = "/// Standard Annex K.6 chrominance AC Huffman code count for bit length `idx + 1` (`0..15`).\n@inline @realtime u8 jpegStdAcChromaBits(i64 idx) {{\n\tswitch (idx) {{\n{@accb_cases}\n\t\tdefault: return 0;\n\t}}\n}}")
+render ac_chroma_bits_fn;
+
+@render("dc_luma_val_fn", body = "/// Standard Annex K.3 luminance DC Huffman symbol value at index `0..11`.\n@inline @realtime u8 jpegStdDcLumaVal(i64 idx) {{\n\tswitch (idx) {{\n{@dclv_cases}\n\t\tdefault: return 0;\n\t}}\n}}")
+render dc_luma_val_fn;
+
+@render("dc_chroma_val_fn", body = "/// Standard Annex K.4 chrominance DC Huffman symbol value at index `0..11`.\n@inline @realtime u8 jpegStdDcChromaVal(i64 idx) {{\n\tswitch (idx) {{\n{@dccv_cases}\n\t\tdefault: return 0;\n\t}}\n}}")
+render dc_chroma_val_fn;
+
+@render("ac_luma_val_fn", body = "/// Standard Annex K.5 luminance AC Huffman symbol value at index `0..161`.\n@inline @realtime u8 jpegStdAcLumaVal(i64 idx) {{\n\tswitch (idx) {{\n{@aclv_cases}\n\t\tdefault: return 0;\n\t}}\n}}")
+render ac_luma_val_fn;
+
+@render("ac_chroma_val_fn", body = "/// Standard Annex K.6 chrominance AC Huffman symbol value at index `0..161`.\n@inline @realtime u8 jpegStdAcChromaVal(i64 idx) {{\n\tswitch (idx) {{\n{@accv_cases}\n\t\tdefault: return 0;\n\t}}\n}}")
+render ac_chroma_val_fn;
+
+@render("dc_val_count", each = "dc_huff_val", sep = "", empty = "0", body = "{@first_count}")
+render dc_val_count;
+
+@render("ac_val_count", each = "ac_huff_val", sep = "", empty = "0", body = "{@first_count}")
+render ac_val_count;
+
+@render("first_count", when = "index=0", body = "{count}")
+render first_count;
+
+@render("zz_cases", each = "zigzag_entry", sort = "idx", sep = "\n",
+	body = "\t\tcase {idx}: return {nat};")
+render zz_cases;
+
+@render("ql_cases", each = "quant_entry", sort = "idx", sep = "\n",
+	body = "\t\tcase {idx}: return {luma};")
+render ql_cases;
+
+@render("qc_cases", each = "quant_entry", sort = "idx", sep = "\n",
+	body = "\t\tcase {idx}: return {chroma};")
+render qc_cases;
+
+@render("dclb_cases", each = "huff_bits", sort = "idx", sep = "\n",
+	body = "\t\tcase {idx}: return {dc_luma};")
+render dclb_cases;
+
+@render("dccb_cases", each = "huff_bits", sort = "idx", sep = "\n",
+	body = "\t\tcase {idx}: return {dc_chroma};")
+render dccb_cases;
+
+@render("aclb_cases", each = "huff_bits", sort = "idx", sep = "\n",
+	body = "\t\tcase {idx}: return {ac_luma};")
+render aclb_cases;
+
+@render("accb_cases", each = "huff_bits", sort = "idx", sep = "\n",
+	body = "\t\tcase {idx}: return {ac_chroma};")
+render accb_cases;
+
+@render("dclv_cases", each = "dc_huff_val", sort = "idx", sep = "\n",
+	body = "\t\tcase {idx}: return {luma};")
+render dclv_cases;
+
+@render("dccv_cases", each = "dc_huff_val", sort = "idx", sep = "\n",
+	body = "\t\tcase {idx}: return {chroma};")
+render dccv_cases;
+
+@render("aclv_cases", each = "ac_huff_val", sort = "idx", sep = "\n",
+	body = "\t\tcase {idx}: return {luma};")
+render aclv_cases;
+
+@render("accv_cases", each = "ac_huff_val", sort = "idx", sep = "\n",
+	body = "\t\tcase {idx}: return {chroma};")
+render accv_cases;

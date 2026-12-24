@@ -5,6 +5,6 @@ package BtrcDrive;
 dependency Library.Core;
 dependency Library.System;
 dependency Library.Net;
-dependency Library.Media;
+dependency Library.Image;
 dependency Library.Testing;
 dependency Library.Testing.UI;
