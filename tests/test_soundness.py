@@ -978,9 +978,6 @@ class Soundness(Case):
         void each(Function<void(i64)> work) { work(3); }
         """)
 
-    # Today `Atomic.get`, `set` and `trySet` don't say that any thread can call them, so a closure that has an Atomic
-    # can't change an object that it made itself.
-    @unittest.expectedFailure
     def test_a_closure_with_an_atomic_can_change_the_objects_that_it_makes(self):
         work = ("class Work {\n\ti64 n = 0;\n\tpublic void step() { self.n += 1; }\n"
                 "\tpublic i64 total() { return self.n; }\n}\n\n")
