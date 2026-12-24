@@ -1,101 +1,41 @@
-//! Web/WASM host environment provider backed by W3C `Navigator` and `Storage` (`localStorage`).
+//! Web host environment provider. A page has no environment variables. What the browser says about itself is in
+//! `Interop.Web.WebSystem`, and what a page stores is in its `readStorageItem` and `writeStorageItem`.
 
-import Interop.Web.WebPlatform;
-import Interop.Web.WebSystem;
 import Library.System.Error;
 
 const i64 WASM_LINEAR_PAGE_BYTES = 65536;
 
-@inline bool webContainsNul(string s) {
-	for (i64 i = 0; i < s.length; i += 1) {
-		if (s.byteAt(i) == 0) {
-			return true;
-		}
+void webRequireEnvName(string name) {
+	if (name.isEmpty || name.contains("=") || name.contains("\0")) {
+		throw InvalidArgumentError("an environment variable's name must not be empty and must not contain '=' or a NUL byte");
 	}
-	return false;
 }
 
-/// Reads an environment-like key from `localStorage` or browser `Navigator` metadata.
-string? webLookupHostEnv(string name) {
-	if (name.isEmpty || name.contains("=") || webContainsNul(name)) {
-		return null;
-	}
-	string? stored = readStorageItem(StorageArea.Local, name);
-	if (stored != null) {
-		return stored;
-	}
-	if (name == "USER_AGENT") {
-		return userAgent();
-	}
-	if (name == "LANG") {
-		return language();
-	}
-	if (name == "HARDWARE_CONCURRENCY") {
-		u32 cores = hardwareConcurrency();
-		return cores > 0 ? f"{cores}" : null;
-	}
+/// Always `null`: no variable is ever set.
+@inline string? webLookupHostEnv(string name) {
 	return null;
 }
 
-/// Persists `name = value` in browser `localStorage`; throws `Unsupported` when storage is unavailable.
+/// Always throws, because nothing could read the variable.
 void webSetHostEnv(string name, string value) {
-	if (name.isEmpty || name.contains("=")) {
-		throw InvalidArgumentError("environment variable name must be non-empty and must not contain '='");
-	}
-	if (webContainsNul(name) || webContainsNul(value)) {
-		throw InvalidArgumentError("environment variable name and value must not contain NUL bytes");
-	}
-	if (!writeStorageItem(StorageArea.Local, name, value)) {
-		throw SystemError(SystemErrorKind.Unsupported, 0, "Env.set", "", "Web Storage localStorage is unavailable");
-	}
+	webRequireEnvName(name);
+	throw SystemError(SystemErrorKind.Unsupported, 0, "Env.set", "", "a web page has no environment variables");
 }
 
-/// Removes `name` from browser `localStorage` when available.
+/// Does nothing: no variable is ever set.
 void webUnsetHostEnv(string name) {
-	if (name.isEmpty || name.contains("=")) {
-		throw InvalidArgumentError("environment variable name must be non-empty and must not contain '='");
-	}
-	if (webContainsNul(name)) {
-		throw InvalidArgumentError("environment variable name must not contain NUL bytes");
-	}
-	removeStorageItem(StorageArea.Local, name);
+	webRequireEnvName(name);
 }
 
-/// No-op on Web where `Storage` keys are directly enumerable via `Storage.key`.
+/// Nothing to track, because `Env.set` always throws.
 void webRecordTrackedEnvKey(string key) {}
 
-/// No-op on Web where `Storage.removeItem` updates the backing store directly.
+/// Nothing to track, because `Env.set` always throws.
 void webRemoveTrackedEnvKey(string key) {}
 
-/// Snapshots `localStorage` entries plus live `Navigator` metadata as `KEY=VALUE` strings.
+/// Always empty.
 Vector<string> webReadHostEnvironment() {
-	Vector<string> out = listStorageEntries(StorageArea.Local);
-	Map<string, bool> seen = Map<string, bool>();
-	for entry in out {
-		i64 eq = entry.indexOf("=");
-		if (eq > 0) {
-			seen[entry.slice(0, eq)] = true;
-		}
-	}
-	if (!seen.has("USER_AGENT")) {
-		string? ua = userAgent();
-		if (ua != null && !ua.isEmpty) {
-			out.push(f"USER_AGENT={ua}");
-		}
-	}
-	if (!seen.has("LANG")) {
-		string? lang = language();
-		if (lang != null && !lang.isEmpty) {
-			out.push(f"LANG={lang}");
-		}
-	}
-	if (!seen.has("HARDWARE_CONCURRENCY")) {
-		u32 cores = hardwareConcurrency();
-		if (cores > 0) {
-			out.push(f"HARDWARE_CONCURRENCY={cores}");
-		}
-	}
-	return out;
+	return [];
 }
 
 /// Always throws: browsers do not reveal the name of the machine they run on.

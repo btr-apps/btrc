@@ -674,7 +674,7 @@ void main() {
 
 	PlatformInfo plat = Env.platform();
 	i64 page = Env.pageSize();
-	string? ua = Env.get("USER_AGENT");
+	string? ua = Env.get("USER_AGENT") || Env.get("LANG") || Env.get("HARDWARE_CONCURRENCY");
 	bool envSetUnsupported = false;
 	try {
 		Env.set("BTRC_WEB_KEY", "ok");
@@ -755,6 +755,9 @@ void main() {
                 'import_module("Storage"), import_name("getItem")',
             ):
                 self.assertIn(marker, joined_c, f"Expected W3C WebIDL WASM import `{marker}` in emitted C")
+            # What a page keeps in localStorage is not an environment variable.
+            env_c = next(Path(p).read_text() for p in r_app.outputs if p.endswith("Library.System.HostEnvWeb.c"))
+            self.assertNotIn("Interop__Web", env_c)
 
             if unw:
                 lin_sdk = td / "wasm_sdk"
