@@ -4,8 +4,6 @@ Tracks 32/64-bit integer width and target-dependent `long` width across unary/bi
 validated casts, character/FourCC literals, and macro/enum symbol tables without clang.
 """
 
-from __future__ import annotations
-
 import re
 from functools import lru_cache
 

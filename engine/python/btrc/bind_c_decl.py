@@ -4,8 +4,6 @@ A declaration has a base type and then names, and each name's type is what C wri
 `*`, `[` or `(`. The words of the language come from the `syntax` tables in spec/conventions.
 """
 
-from __future__ import annotations
-
 from dataclasses import dataclass, field, replace
 
 from .bind_eval import C_TOKEN

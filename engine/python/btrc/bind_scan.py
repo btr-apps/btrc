@@ -4,8 +4,6 @@ Handles comment/continuation stripping, balanced bracket skipping and top-level 
 search-path rules come declaratively from `Convention`.
 """
 
-from __future__ import annotations
-
 import os
 import re
 import subprocess

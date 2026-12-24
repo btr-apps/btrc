@@ -124,9 +124,8 @@ def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, bad_toks: frozens
         return False
     cur, seen = name, set()
     while cur in unit.types:
-        if cur in seen or (td := unit.types[cur]).kind == "unbindable":
-            return True
-        if conv.reader == "c" and td.kind != "type_alias":
+        td = unit.types[cur]
+        if cur in seen or (conv.reader == "c" and td.kind != "type_alias"):
             return True
         if td.kind != "type_alias" or td.target is None:
             return False
@@ -178,8 +177,7 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
     seen, cur, bad_toks = set(), ref, _bad_c_tokens(conv)
     while not cur.c_tag and cur.base in unit.types and cur.base not in seen:
         td, tm_e = unit.types[cur.base], conv.type_maps.get(cur.raw) or conv.type_maps.get(cur.base) or {}
-        if td.kind == "unbindable" or (conv.reader == "c" and td.kind != "type_alias"
-                                       and tm_e and not tm_e.get("valueRecord")):
+        if conv.reader == "c" and td.kind != "type_alias" and tm_e and not tm_e.get("valueRecord"):
             return RawTypeRef("<unbindable>", "<unbindable>")
         out_h = cur.pointers >= 2 and has_specific_handle(f"{cur.base} {'*' * (cur.pointers - 1)}", cur.c_tag)
         in_tm = (cur.raw in conv.type_maps or cur.base in conv.type_maps) and not _has_bad_alias(
@@ -383,7 +381,7 @@ def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention, no_aggregate: 
             break
         seen.add((cur, in_tag))
         td = tbl[cur]
-        if td.kind in ("choice_set", "callable_sig", "unbindable", "union_agg"):
+        if td.kind in ("choice_set", "callable_sig", "union_agg"):
             return True
         if td.kind == "ptr_union":
             if not (is_ptr_h and allow_aggregate):

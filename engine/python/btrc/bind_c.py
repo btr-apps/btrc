@@ -3,8 +3,6 @@
 The text is what the C compiler of the program makes of the headers (bind_pp.py), and bind_c_decl.py has the grammar.
 """
 
-from __future__ import annotations
-
 import re
 from dataclasses import replace
 from functools import partial

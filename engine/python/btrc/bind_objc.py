@@ -1,7 +1,5 @@
 """Reads the classes and protocols of Objective-C: their methods, their properties, and what they inherit."""
 
-from __future__ import annotations
-
 from .bind_c_decl import Base, Named, Unreadable
 from .conventions import RawFunc, RawParam, RawTypeRef
 
