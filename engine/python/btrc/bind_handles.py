@@ -114,7 +114,7 @@ def _make_handle_spec(hname: str, spec: dict[str, str], c_type: str, unit: RawUn
     return HandleSpec(hname, spec["ownership"], raw_t, c_type, spec.get("retain", ""), spec.get("release", ""),
                       closes, spec.get("nullable", "").startswith("t"), spec.get("outRetain", "").startswith("t"),
                       "cType" in spec, spec.get("abiType", ""), mem, sig,
-                      spec.get("_synthetic", "").startswith("t"))
+                      spec.get("_synthetic", "").startswith("t"), spec.get("send", "").startswith("t"))
 
 
 def _register_spec(hname: str, spec: dict[str, str], c_type: str, conv: Convention, mod: ClassifiedModule,

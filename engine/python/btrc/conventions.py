@@ -31,6 +31,7 @@ class HandleSpec:
     memory: str = ""
     sig: tuple[str, str, str] = ("", "", "")
     is_synthetic: bool = False
+    send: bool = False
 
 
 @dataclass

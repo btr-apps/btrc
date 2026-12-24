@@ -129,7 +129,7 @@ class Classifier:
                                spec.get("cType", br.format_c_abi(raw, c_tag, ct)), spec.get("retain", ""),
                                spec.get("release", ""), closes, spec.get("nullable", "").startswith("t"),
                                spec.get("outRetain", "").startswith("t"), "cType" in spec, spec.get("abiType", ""),
-                               mem, sig, spec.get("_synthetic", "").startswith("t"))
+                               mem, sig, *(spec.get(k, "").startswith("t") for k in ("_synthetic", "send")))
                 self.handles[hname], self._handle_raw[hname] = h, sig
                 return h
         return None

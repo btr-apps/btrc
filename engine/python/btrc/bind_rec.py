@@ -396,7 +396,7 @@ def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str],
         methods.append(cp("recCloseMethod").format(close_body=(dtor or surf.part("handle", "noopRelease")) + sa_clean))
     methods.extend((
         cp("recByteSize").format(c_type=ct), surf.part("handle", "rawAddrMethod"),
-        surf.part("handle", "rawRtGetter").format(raw_type=raw_ptr, zero=wp("zeroPtr")),
+        surf.part("handle", "rawRtGetter").format(send="", raw_type=raw_ptr, zero=wp("zeroPtr")),
         *(cp("recAsView").format(name=name) for _ in range(int(has_view))),
         cp("recRawOwned" if (rel or rec.get("closes")) else "recRawSend").format(name=name),
     ))

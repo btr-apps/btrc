@@ -137,6 +137,10 @@ annotation syntax;
 
 /// On a `typeMap`, `handle`, or `rule` declaration inside a convention file: declarative type
 /// mapping, handle lifecycle, or parameter/status/callback classification parameters.
+///
+/// `send = "true"` on a `handle` is its author's claim that the library lets any thread use such a
+/// handle, as alsa-lib says of `snd_pcm_t`. The compiler can't check it. Functions that take the
+/// handle can then run in a `spawn` closure. `close()` never can.
 @on(typeMap, handle, rule) @named(any)
 annotation map;
 

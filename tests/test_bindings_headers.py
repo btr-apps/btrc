@@ -173,6 +173,31 @@ class Headers(Bindings):
             self.assertIn("btrc.toml: error E0144: BadParam.Raw: override 'as:u32' needs an integer type that fits in "
                           f"'{parameter}' of 'plain' (type '{declared}')", res.diagnostics)
 
+    def test_a_handle_that_any_thread_can_use(self):
+        header = ("#include <stdlib.h>\ntypedef struct thing thing_t;\n"
+                  "static inline thing_t *thing_new(void) { return (thing_t *)calloc(1, 8); }\n"
+                  "static inline int thing_state(thing_t *t) { return t != NULL ? 3 : 0; }\n"
+                  "static inline int thing_ready(thing_t *t) { return t != NULL ? 4 : 0; }\n"
+                  "static inline void thing_free(thing_t *t) { free(t); }\n")
+        toml = binding("SendHandle.Raw", ["thing_new", "thing_state", "thing_ready"], "thing", (
+            'conventions-file = "thing.btrd"\n[native.bindings.overrides.thing_new]\nstatus = "nullErrno"\n'
+            '[native.bindings.overrides.thing_ready]\nstatus = "none"\nrealtime = true\n'))
+        main = ("class Voice {\n\tprivate Thing thing;\n\n"
+                "\tpublic Voice(@closes Thing thing) {\n\t\tself.thing = thing;\n\t}\n\n"
+                "\tpublic i32 run() {\n\t\tThing own = self.thing;\n"
+                "\t\tvar task = spawn(() => { CALL });\n\t\treturn task.join();\n\t}\n\n"
+                "\t@closes public void close() {\n\t\tself.thing.close();\n\t}\n}\n\n"
+                "void main() {\n\tVoice voice = Voice(thing_new());\n\ttry {\n\t\tConsole.print(voice.run());\n"
+                "\t} finally {\n\t\tvoice.close();\n\t}\n}\n")
+        plain = THING.replace("extends(c)", "extends(posix)")
+        send = plain.replace('closes = "true"', 'closes = "true", send = "true"')
+        use = main.replace("CALL", "return thing_state(own) + thing_ready(own);")
+        res, out = self.bind("SendHandle", header, toml, use, thing=send)
+        self.assertEqual((res.diagnostics, out.strip()), ([], "7"))
+        for thing, body in ((plain, use), (send, main.replace("CALL", "own.close(); return i32(0);"))):
+            res, _ = self.bind("SendHandle", header, toml, body, thing=thing)
+            self.assertTrue(res.diagnostics and all("error E0136: " in d for d in res.diagnostics), res.diagnostics)
+
     def test_an_enum_constant_is_not_the_macro_with_parameters_that_has_its_name(self):
         for macro in ("#define FIRST(x) ((x) + 1)\n", "#define FIRST(x) SECOND(x)\n#define SECOND(x) FIRST(x)\n"):
             unit = self.read("posix", f"enum order {{ FIRST = 42 }};\n{macro}#define NEXT (FIRST + 1)\n")
