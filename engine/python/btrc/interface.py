@@ -152,7 +152,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             found["generics"].append([child[2], category[0][0][2] if category[0] else None, child[1]])
         elif parameter.has("declares") and (parameter.kind in ("Function", "TypeName") or feature.kind == language.top):
             rc = feature.annotation("referenceCounted")
-            found.update(name=child[2], token=child[1], kind=parameter.kind, access=access, feature=feature.name,
+            name = f"@{child[2]}" if parameter.kind == "Annotation" else child[2]  # a function can have its name too
+            found.update(name=name, token=child[1], kind=parameter.kind, access=access, feature=feature.name,
                          result=types.get(parameter.of, parameter.of),
                          categories=[feature.generics.get(parameter.of), *feature.categories],
                          reference_counted=None if rc is not None and rc.values else (rc is not None),
@@ -198,6 +199,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             if feature.default_value:
                 found["defaults"].append(len(found["parameters"]) - 1)
             found.get("names", []).append(child[2])
+        elif parameter.kind == "Annotation":
+            found.setdefault("effects", []).append(f":{child[2]}")
         for k, fn in (("extends", "extends"), ("underlying", "underlying")):
             if parameter.has(fn) and types[parameter.of]:
                 found[k] = types[parameter.of]
@@ -296,7 +299,8 @@ def variant_interface(language: Language, parameters: list[tuple], found: dict) 
 
 
 # What the name in a child of each kind is looked up as.
-LOOKED_UP = {"Function": ("Function",), "TypeName": ("TypeName", TYPE), "Variable": ("TypeName",)}
+LOOKED_UP = {"Function": ("Function",), "TypeName": ("TypeName", TYPE), "Variable": ("TypeName",),
+             "Annotation": ("Annotation",)}
 
 
 def mentioned(language: Language) -> list[list[tuple]]:

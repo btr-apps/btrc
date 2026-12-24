@@ -1,7 +1,7 @@
 //! UTF8: strict RFC 3629 UTF-8 validation/encoding/decoding and UTF-16LE interop with Unicode maximal-subpart U+FFFD replacement.
 
 import Library.Core.Bytes.Bytes;
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.ByteWriter;
 import Library.Core.Error;
 import Library.Core.IIterable;
 import Library.Core.Math;
@@ -208,7 +208,7 @@ public class UTF8 {
 		if (text.length > I64_MAX / 2) {
 			throw OutOfMemory(text.length);
 		}
-		ByteBuffer out = ByteBuffer(text.length * 2);
+		ByteWriter out = ByteWriter(text.length * 2);
 		i64 i = 0;
 		while (i < text.length) {
 			var (cp, step) = UTF8.decodeNextString(text, i);
@@ -306,11 +306,11 @@ public class UTF8 {
 		StringBuilder sb = StringBuilder(units);
 		i64 i = 0;
 		while (i < units) {
-			u16 u = CodecOps.readU16LE(bytes, i * 2);
+			u16 u = Bytes.readU16LE(bytes, i * 2);
 			i += 1;
 			if (u >= 0xD800 && u <= 0xDBFF) {
 				if (i < units) {
-					u16 low = CodecOps.readU16LE(bytes, i * 2);
+					u16 low = Bytes.readU16LE(bytes, i * 2);
 					if (low >= 0xDC00 && low <= 0xDFFF) {
 						i += 1;
 						i32 cp = 0x10000 + ((i32(u - 0xD800) << 10) | i32(low - 0xDC00));

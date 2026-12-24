@@ -375,6 +375,7 @@ PATTERN = re.compile(r'[A-Za-z_]\w*"|@?[A-Za-z_]\w*|\.\.\.|\[\[|\]\]|[()\[\]{},;
 LITERAL, ONE, SEVERAL, REPEAT = range(4)
 GROUP = ("[[", "]]")
 LENGTH = "Number"  # the category of a type parameter that is a whole number, as in `N : Number`
+PLACE = "place"  # the category of a type whose values are places in memory, so that a copy of one is another one
 
 
 def part_parameters(part: tuple) -> list[int]:
@@ -397,7 +398,9 @@ def part_literals(parts: list[tuple]) -> list[str]:
 def parse_pattern(feature: Feature, syntax, names: list[str], where: str) -> None:
     """Breaks a feature's pattern string into literals, parameters, optional groups and repeats."""
     parts, opened = feature.parts, None
-    words, position = PATTERN.findall(syntax.text() if syntax else ""), 0
+    named = {f"@{each.name}": ("@", each.name) for each in feature.parameters if each.kind == "Annotation"}
+    words = [part for word in PATTERN.findall(syntax.text() if syntax else "") for part in named.get(word, (word,))]
+    position = 0
     while position < len(words):
         word = words[position]
         if word in GROUP:

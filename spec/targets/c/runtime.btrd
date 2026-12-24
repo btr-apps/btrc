@@ -57,6 +57,24 @@ irreducible allocArenaEffect;
 @emit("")
 irreducible uiEffect;
 @emit("")
+irreducible namedEffect;
+@emit("")
+irreducible effectAnnotation;
+@emit("")
+irreducible ruleAnnotation;
+@emit("")
+irreducible publicRuleAnnotation;
+@emit("")
+irreducible forbidThrows;
+@emit("")
+irreducible forbidAllocates;
+@emit("")
+irreducible forbidArena;
+@emit("")
+irreducible forbidBlocking;
+@emit("")
+irreducible forbidNamed;
+@emit("")
 irreducible blockingEffect;
 @emit("")
 irreducible allocatesEffect;

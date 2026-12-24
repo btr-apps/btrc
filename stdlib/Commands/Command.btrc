@@ -1,0 +1,155 @@
+//! Command: what a program can be asked to do, declared once for the menu, the command palette, the shortcut, the command
+//! line and MCP.
+
+import Library.Core.Data.JSON;
+
+/// What kind of value a parameter takes.
+public enum ParameterKind : u8 { Text = 0, Integer = 1, Number = 2, Flag = 3, List = 4, Object = 5 }
+
+/// One parameter of a command.
+public struct CommandParameter {
+	public string name;
+	public ParameterKind kind;
+	public bool required;
+	public string description;
+	/// The value when none is given. A parameter that has one isn't required.
+	public JSONValue? fallback;
+	/// On a command line, the letter that stands for it: `-p` for `--port`.
+	public string letter;
+	/// Whether a command line gives it by its place, without a name. A list takes all the words that are left.
+	public bool positional;
+
+	public CommandParameter(string name, ParameterKind kind = ParameterKind.Text, bool required = true, string description = "", JSONValue? fallback = null, string letter = "", bool positional = false) {
+		self.name = name;
+		self.kind = kind;
+		self.required = required && fallback == null;
+		self.description = description;
+		self.fallback = fallback;
+		self.letter = letter;
+		self.positional = positional;
+	}
+
+	/// The name of a kind in a JSON Schema.
+	@inline @noThrow public static string schemaType(ParameterKind kind) {
+		switch (kind) {
+			case ParameterKind.Text:
+				return "string";
+			case ParameterKind.Integer:
+				return "integer";
+			case ParameterKind.Number:
+				return "number";
+			case ParameterKind.Flag:
+				return "boolean";
+			case ParameterKind.List:
+				return "array";
+			case ParameterKind.Object:
+				return "object";
+		}
+	}
+
+	/// Whether `value` is of this parameter's kind. A whole number is one of kind Number too.
+	@noThrow public bool accepts(JSONValue value) {
+		switch (self.kind) {
+			case ParameterKind.Text:
+				return JSON.asString(value) != null;
+			case ParameterKind.Integer:
+				return JSON.asInt(value) != null;
+			case ParameterKind.Number:
+				return JSON.asNumber(value) != null;
+			case ParameterKind.Flag:
+				return JSON.asBool(value) != null;
+			case ParameterKind.List:
+				return JSON.asArray(value) != null;
+			case ParameterKind.Object:
+				return JSON.asObject(value) != null;
+		}
+	}
+
+	JSONValue schema() {
+		Map<string, JSONValue> made = {"type": JSONValue.Text(CommandParameter.schemaType(self.kind))};
+		if (!self.description.isEmpty) {
+			made["description"] = JSONValue.Text(self.description);
+		}
+		JSONValue? fallback = self.fallback;
+		if (fallback != null) {
+			made["default"] = fallback;
+		}
+		return JSONValue.Object(made);
+	}
+}
+
+/// What a program can be asked to do. `Commands` runs it.
+///
+/// ```btrc
+/// import Library.Commands.Command;
+///
+/// void main() {
+/// 	Command rename = Command("layer.rename", "Rename Layer", shortcut = "Primary+R", menu = "Layer", parameters = [
+/// 		CommandParameter("name", description = "The new name")
+/// 	]);
+/// 	Console.print(rename.label); // => Rename Layer
+/// }
+/// ```
+public class Command {
+	/// The name for programs: `"layer.rename"`.
+	public string name;
+	/// The name for people, as a menu or a button shows it.
+	public string label;
+	public string description;
+	/// The keys that run it: `"Primary+Shift+Z"`, where Primary is Command on Apple and Control elsewhere.
+	public string shortcut;
+	/// The menu it's in: `"File"`, or `"File/Export"` for a menu in a menu. Empty when it's in none.
+	public string menu;
+	public Vector<CommandParameter> parameters;
+	/// Whether it does something that can't be undone. The steps before it can't be undone either, once it has run.
+	public bool destructive;
+	/// Whether somebody has to agree each time before it runs.
+	public bool needsConfirmation;
+
+	public Command(string name, string label = "", string description = "", string shortcut = "", string menu = "", Vector<CommandParameter>? parameters = null, bool destructive = false, bool needsConfirmation = false) {
+		if (name.isEmpty || name.trim() != name || name.startsWith("-")) {
+			throw InvalidArgumentError(f"'{name}' can't be the name of a command");
+		}
+		self.name = name;
+		self.label = label.isEmpty ? name : label;
+		self.description = description;
+		self.shortcut = shortcut;
+		self.menu = menu;
+		self.parameters = parameters || Vector<CommandParameter>();
+		self.destructive = destructive;
+		self.needsConfirmation = needsConfirmation;
+		for (i64 i = 0; i < self.parameters.length; i += 1) {
+			if (self.parameters[i].name.isEmpty) {
+				throw InvalidArgumentError(f"a parameter of '{name}' has no name");
+			}
+			for (i64 earlier = 0; earlier < i; earlier += 1) {
+				if (self.parameters[earlier].name == self.parameters[i].name) {
+					throw InvalidArgumentError(f"'{name}' has two parameters '{self.parameters[i].name}'");
+				}
+			}
+		}
+	}
+
+	/// The parameter called `name`, or null.
+	public CommandParameter? parameter(string name) {
+		for each in self.parameters {
+			if (each.name == name) {
+				return each;
+			}
+		}
+		return null;
+	}
+
+	/// The JSON Schema of its parameters.
+	public JSONValue schema() {
+		Map<string, JSONValue> properties = Map<string, JSONValue>();
+		Vector<JSONValue> required = [];
+		for each in self.parameters {
+			properties[each.name] = each.schema();
+			if (each.required) {
+				required.push(JSONValue.Text(each.name));
+			}
+		}
+		return JSONValue.Object({"type": JSONValue.Text("object"), "properties": JSONValue.Object(properties), "required": JSONValue.Array(required), "additionalProperties": JSONValue.Bool(false)});
+	}
+}

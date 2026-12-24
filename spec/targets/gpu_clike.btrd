@@ -30,6 +30,7 @@ target gpu_clike;
 @emit("") irreducible typeParameter;
 @emit("") irreducible dspEffect;
 @emit("") irreducible noThrowEffect;
+@emit("") irreducible namedEffect;
 @emit("") irreducible realtimeEffect;
 @emit("") irreducible allocNoneEffect;
 @emit("") irreducible sendEffect;

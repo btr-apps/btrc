@@ -20,7 +20,7 @@
 import Library.Audio.ContainerHeaders;
 import Library.Audio.DSP.AudioMath;
 import Library.Audio.Formats;
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 
 const u32 FOURCC_FMT = 0x666D7420;
 const u32 FOURCC_DATA = 0x64617461;
@@ -28,15 +28,15 @@ const u16 WAV_FORMAT_PCM = 1;
 const u16 WAV_FORMAT_IEEE_FLOAT = 3;
 const u16 WAV_FORMAT_EXTENSIBLE = 0xFFFE;
 
-/// Decoded or encodable multi-channel audio container in deinterleaved normalized `f32` channels.
-public class WavAudio {
-	i64 sampleRateVal;
-	i64 channelsVal;
-	i64 frameCountVal;
-	SampleFormat formatVal;
-	Vector<MemoryRange<f32>> channelsData;
+/// The sound of a WAV file: 1 to 64 channels of samples from -1 to 1.
+public struct WavAudio {
+	/// Samples per second of each channel.
+	public i64 sampleRate;
+	/// How a file stores the samples. In memory they are `f32`, so `I32` and `F64` keep their upper 24 bits.
+	public SampleFormat format;
+	/// The samples of each channel, all of the same length.
+	public Vector<MemoryRange<f32>> channelData;
 
-	/// Constructs a `WavAudio` from deinterleaved per-channel `MemoryRange<f32>` buffers.
 	public WavAudio(i64 sampleRate, SampleFormat format, Vector<MemoryRange<f32>> channelData) {
 		if (sampleRate <= 0 || f64(sampleRate) > AUDIO_MAX_SAMPLE_RATE) {
 			throw InvalidArgumentError("WavAudio sampleRate must be in [1, 3072000]");
@@ -50,40 +50,18 @@ public class WavAudio {
 				throw InvalidArgumentError("WavAudio channel lengths must match");
 			}
 		}
-		self.sampleRateVal = sampleRate;
-		self.channelsVal = channelData.length;
-		self.frameCountVal = frames;
-		self.formatVal = format;
-		self.channelsData = channelData.clone();
+		self.sampleRate = sampleRate;
+		self.format = format;
+		self.channelData = channelData;
 	}
 
-	/// Sample rate in Hz.
-	@inline @realtime @range(min = 1) public i64 sampleRate { get {
-		i64 v = self.sampleRateVal;
-		return v >= 1 ? v : 1;
-	} }
+	@range(min = 0) public i64 channels { get => self.channelData.length; }
 
-	/// Channel count (`[1, 64]`).
-	@inline @realtime @range(min = 1) public i64 channels { get {
-		i64 v = self.channelsVal;
-		return v >= 1 ? v : 1;
-	} }
+	/// Samples of each channel.
+	@range(min = 0) public i64 frameCount { get => self.channelData.isEmpty ? 0 : self.channelData[0].length; }
 
-	/// Samples per channel.
-	@inline @realtime @range(min = 0) public i64 frameCount { get {
-		i64 v = self.frameCountVal;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// How a file stores the samples. In memory they are `f32`, so `I32` and `F64` keep their upper 24 bits.
-	@inline @realtime public SampleFormat format { get => self.formatVal; }
-
-	/// Per-channel sample buffers (shallow copy of the channel list to preserve invariants).
-	public Vector<MemoryRange<f32>> channelData { get => self.channelsData.clone(); }
-
-	/// Zero-allocation access to channel `index` sample buffer.
-	@inline public MemoryRange<f32> channel(i64 index) {
-		return self.channelsData[index];
+	public MemoryRange<f32> channel(i64 index) {
+		return self.channelData[index];
 	}
 }
 
@@ -129,15 +107,15 @@ public class WavCodec {
 			case SampleFormat.U8:
 				out[at] = u8(WavCodec.quantize(sample, 128.0) + 128);
 			case SampleFormat.I16:
-				CodecOps.writeI16LE(out, at, i16(WavCodec.quantize(sample, 32768.0)));
+				Bytes.writeI16LE(out, at, i16(WavCodec.quantize(sample, 32768.0)));
 			case SampleFormat.I24:
-				CodecOps.writeI24LE(out, at, i32(WavCodec.quantize(sample, 8388608.0)));
+				Bytes.writeI24LE(out, at, i32(WavCodec.quantize(sample, 8388608.0)));
 			case SampleFormat.I32:
-				CodecOps.writeI32LE(out, at, i32(WavCodec.quantize(sample, 2147483648.0)));
+				Bytes.writeI32LE(out, at, i32(WavCodec.quantize(sample, 2147483648.0)));
 			case SampleFormat.F32:
-				CodecOps.writeF32LE(out, at, sample);
+				Bytes.writeF32LE(out, at, sample);
 			case SampleFormat.F64:
-				CodecOps.writeF64LE(out, at, f64(sample));
+				Bytes.writeF64LE(out, at, f64(sample));
 		}
 	}
 
@@ -146,15 +124,15 @@ public class WavCodec {
 			case SampleFormat.U8:
 				return f32(i64(bytes[at]) - 128) / 128.0;
 			case SampleFormat.I16:
-				return f32(CodecOps.readI16LE(bytes, at)) / 32768.0;
+				return f32(Bytes.readI16LE(bytes, at)) / 32768.0;
 			case SampleFormat.I24:
-				return f32(CodecOps.readI24LE(bytes, at)) / 8388608.0;
+				return f32(Bytes.readI24LE(bytes, at)) / 8388608.0;
 			case SampleFormat.I32:
-				return f32(f64(CodecOps.readI32LE(bytes, at)) / 2147483648.0);
+				return f32(f64(Bytes.readI32LE(bytes, at)) / 2147483648.0);
 			case SampleFormat.F32:
-				return CodecOps.readF32LE(bytes, at);
+				return Bytes.readF32LE(bytes, at);
 			case SampleFormat.F64:
-				return f32(CodecOps.readF64LE(bytes, at));
+				return f32(Bytes.readF64LE(bytes, at));
 		}
 	}
 
@@ -196,7 +174,7 @@ public class WavCodec {
 		dataHdr.encodeInto(out, dataHdrOff);
 
 		i64 pos = headerBytes;
-		Vector<MemoryRange<f32>> channels = audio.channelsData;
+		Vector<MemoryRange<f32>> channels = audio.channelData;
 		for (i64 f = 0; f < audio.frameCount; f += 1) {
 			for chBuf in channels {
 				WavCodec.writeSample(out, pos, chBuf[f], format);

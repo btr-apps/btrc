@@ -22,7 +22,7 @@ from test_stdlib_tls import _find_openssl3, _generate_tls_pki  # noqa: E402
 
 PEERS = """//! Scripted TLS peers for tests/test_stdlib_tls_protocol.py.
 
-import Library.Core.Bytes.{Bytes, CodecOps, Hex};
+import Library.Core.Bytes.{Bytes, ByteWriter, Hex};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.SystemRandom;
@@ -122,15 +122,15 @@ class Extensions {
 		self.entries = Vector<(u16, MemoryRange<u8>)>();
 		i64 at = offset + 2;
 		while (at < message.length) {
-			i64 length = i64(CodecOps.readU16BE(message, at + 2));
-			self.entries.push((CodecOps.readU16BE(message, at), message.slice(at + 4, length)));
+			i64 length = i64(Bytes.readU16BE(message, at + 2));
+			self.entries.push((Bytes.readU16BE(message, at), message.slice(at + 4, length)));
 			at += 4 + length;
 		}
 	}
 
 	static Extensions ofClientHello(MemoryRange<u8> message) {
 		i64 at = 38 + 1 + i64(message[38]);
-		at += 2 + i64(CodecOps.readU16BE(message, at));
+		at += 2 + i64(Bytes.readU16BE(message, at));
 		return Extensions(message, at + 1 + i64(message[at]));
 	}
 
@@ -158,14 +158,14 @@ class Extensions {
 	}
 
 	MemoryRange<u8> message() {
-		ByteBuffer list = ByteBuffer(512);
+		ByteWriter list = ByteWriter(512);
 		for entry in self.entries {
 			var (k, data) = entry;
 			list.writeU16BE(k);
 			list.writeU16BE(u16(data.length));
 			list.writeBytes(data);
 		}
-		ByteBuffer body = ByteBuffer(512);
+		ByteWriter body = ByteWriter(512);
 		body.writeBytes(self.head);
 		body.writeU16BE(u16(list.toMemoryRange().length));
 		body.writeBytes(list.toMemoryRange());

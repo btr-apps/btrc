@@ -4,7 +4,7 @@
 //! sockets too (`afunix.h`), but the framing, deadlines and closing here wait on POSIX descriptors, so a program there uses TCP on the
 //! loopback interface instead.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.{Bytes, ByteStream};
 import Library.Core.Text.UTF8;
 import Library.Core.Time.Duration;
 import Library.Net.UnixSocketBackend;
@@ -47,7 +47,7 @@ i32 unixSocketRemainingMs(i64 deadlineNs) {
 }
 
 /// Owned, deterministically closed `AF_UNIX` stream transport (`@closes`) with buffered `@send`-safe line and frame protocols.
-public class UnixStream {
+public class UnixStream extends ByteStream {
 	private PlatformUnixStream backend;
 	private MemoryRange<u8> rxData;
 	private i64 rxPos = 0;
@@ -80,12 +80,12 @@ public class UnixStream {
 	}
 
 	/// Writes up to `data.length` bytes to the peer (`@send`).
-	@send public i64 write(MemoryRange<u8> data) {
+	@send public override i64 write(MemoryRange<u8> data) {
 		return self.backend.write(data);
 	}
 
 	/// Writes every byte in `data` to the peer (`@send`). Each time the system takes only a part, the rest needs a new view, which allocates.
-	@send public void writeAll(MemoryRange<u8> data) {
+	@send public override void writeAll(MemoryRange<u8> data) {
 		self.backend.writeAll(data);
 	}
 
@@ -145,31 +145,20 @@ public class UnixStream {
 		return take;
 	}
 
-	/// Reads up to `buffer.length` bytes, blocking until data or EOF (`@send`).
-	@send public i64 readBlocking(MemoryRange<u8> buffer) {
-		if (buffer.length == 0) {
-			return 0;
-		}
+	/// Reads up to `buffer.length` bytes, first those that a line or frame has left, and waits for the first as long as it takes (`@send`).
+	/// Returns 0 at the end.
+	@send public override i64 read(MemoryRange<u8> buffer) {
 		i64 taken = self.drainBuffered(buffer);
-		if (taken > 0) {
-			return taken;
-		}
-		return self.backend.readBlocking(buffer);
+		return taken > 0 || buffer.length == 0 ? taken : self.backend.readBlocking(buffer);
 	}
 
-	/// Reads up to `buffer.length` bytes (draining any internally buffered bytes first).
-	public i64 read(MemoryRange<u8> buffer, i32 timeoutMs = -1) {
-		if (timeoutMs < 0) {
-			return self.readBlocking(buffer);
-		}
-		if (buffer.length == 0) {
-			return 0;
+	/// Like `read`, but waits until `deadlineNs`, a time of `Clock.monotonicNanos()` (null for no limit).
+	public i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
+		if (deadlineNs == null || buffer.length == 0) {
+			return self.read(buffer);
 		}
 		i64 taken = self.drainBuffered(buffer);
-		if (taken > 0) {
-			return taken;
-		}
-		return self.backend.read(buffer, timeoutMs);
+		return taken > 0 ? taken : self.backend.read(buffer, unixSocketRemainingMs(deadlineNs));
 	}
 
 	/// Sends one newline-terminated UTF-8 message line (rejects embedded CR/LF to preserve framing, `@send`).
@@ -276,7 +265,7 @@ public class UnixStream {
 			throw InvalidArgumentError("UnixStream frame payload exceeds u32 length prefix");
 		}
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(payload.length + 4);
-		CodecOps.writeU32BE(out, 0, u32(payload.length));
+		Bytes.writeU32BE(out, 0, u32(payload.length));
 		if (payload.length > 0) {
 			out.copyRange(4, payload, 0, payload.length);
 		}
@@ -312,7 +301,7 @@ public class UnixStream {
 	}
 
 	@send private i64 parseBufferedFrameLength(i64 maxBytes) {
-		i64 payloadLen = i64(CodecOps.readU32BE(self.rxData, self.rxPos));
+		i64 payloadLen = i64(Bytes.readU32BE(self.rxData, self.rxPos));
 		if (payloadLen > maxBytes) {
 			throw FormatError("UnixStream frame exceeds maxBytes");
 		}

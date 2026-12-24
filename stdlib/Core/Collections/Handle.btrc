@@ -13,6 +13,7 @@
 //! }
 //! ```
 
+import Library.Core.Bytes.Hash;
 import Library.Core.Error;
 import Library.Core.IFormattable;
 import Library.Core.IHashable;
@@ -61,7 +62,7 @@ public struct Handle<T> implements IFormattable, IHashable {
 	}
 
 	@inline @realtime public u64 hashCode() {
-		return self.bits * 0x9E3779B97F4A7C15;
+		return Hash.mix(self.bits);
 	}
 
 	/// The table, the slot and the generation, as `3:17:1`, or `none`.

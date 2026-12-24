@@ -343,6 +343,17 @@ def indexes(place: Core) -> list[tuple[Parameter, Core]]:
     return indexes(given[0][1]) + given[1:] if given else []
 
 
+def found_with(types: Types, parameter: Parameter, value: Core) -> list[tuple[Parameter, Core]]:
+    """What finds a part of a value: the object that has the value, and the indexes. The value itself is no operand: a
+    copy of an array or a cell would be read, or written to, in place of the array or the cell."""
+    if releases.is_place(types, value) and releases.called(value):  # a native function finds the cell
+        return operands(value)
+    if value.feature.annotation("lvalue") is None or releases.called(value) or types[value.type].heap:
+        return [(parameter, value)]
+    given = operands(value)
+    return found_with(types, *given[0]) + given[1:] if given else []
+
+
 def first(writer, core: Core) -> tuple[str, Core] | None:
     """What a node has to find before the rest of it, with a name for the variable that it goes in: the object that it
     writes to, and each operand that the code in another one can change. Those run in the order that they are written
@@ -361,7 +372,10 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
             bool(releases.called(node)) and kept[1] in node.values for node in every(core)) > 1
             or named_twice(writer.types, core, kept[1])):
         return kept
-    written = [each for given in in_order(core) for each in (indexes(given[1]) if given[0].has("lvalue") else [given])]
+    written = [each for given in in_order(core) for each in (
+        indexes(given[1]) if given[0].has("lvalue") or itself and given[1] is core.values[changed] else
+        found_with(writer.types, *given) if feature.annotation("lvalue") and not releases.called(core)
+        or releases.is_place(writer.types, given[1]) else [given])]
     if not itself:  # the variable whose object or value a method is called on is an operand too
         written = [(parameter, value if isinstance(value, Core) else reading(writer, value, core.word))
                    for parameter, value in zip(feature.parameters, core.values) if parameter.takes == "Variable"

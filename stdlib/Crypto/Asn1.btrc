@@ -1,6 +1,6 @@
 //! Asn1: strict bounds-checked X.690 DER parser/encoder and RFC 7468 PEM decoder.
 
-import Library.Core.Bytes.{Ascii, Base64, Bytes};
+import Library.Core.Bytes.{Ascii, Base64, ByteWriter};
 import Library.Core.Text.UTF8;
 import Library.Core.Time.DateTime;
 import Library.Crypto.ConstantTime;
@@ -571,7 +571,7 @@ public class Asn1 {
 		if (len > ASN1_LEN_4BYTE_MAX) {
 			throw FormatError("DER TLV length exceeds 4-byte maximum");
 		}
-		ByteBuffer buf = ByteBuffer(len + 6);
+		ByteWriter buf = ByteWriter(len + 6);
 		buf.writeU8(tag);
 		if (len < ASN1_SHORT_LEN_LIMIT) {
 			buf.writeU8(u8(len));
@@ -594,7 +594,7 @@ public class Asn1 {
 
 	/// Encodes a DER `SEQUENCE` wrapping concatenated `items`.
 	public static MemoryRange<u8> encodeSequence(Vector<MemoryRange<u8>> items) {
-		ByteBuffer body = ByteBuffer();
+		ByteWriter body = ByteWriter();
 		for item in items {
 			body.writeBytes(item);
 		}
@@ -607,7 +607,7 @@ public class Asn1 {
 		while (start < bigEndianBytes.length && bigEndianBytes[start] == 0) {
 			start += 1;
 		}
-		ByteBuffer body = ByteBuffer(bigEndianBytes.length - start + 1);
+		ByteWriter body = ByteWriter(bigEndianBytes.length - start + 1);
 		if (start == bigEndianBytes.length) {
 			body.writeU8(0);
 		} else {
