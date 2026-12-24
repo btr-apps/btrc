@@ -14,7 +14,7 @@ can, and a cycle that takes more than one assignment isn't found.
 from collections import Counter
 
 from . import layout, ownership, releases
-from .flow_analysis import every, variable
+from .flow_analysis import every, reassigned, variable
 from .inference import Core
 from .loader import VALUE, split
 from .symbol_table import CheckError, Local
@@ -28,6 +28,7 @@ class Captures:
         self.assigned = layout.mutated_locals(checker.types, declaration, every, variable)
         self.made: dict[Local, Local] = {}  # the weak variable of each one that a lambda takes without keeping it
         self.starts: dict[Local, Core] = {}  # what each variable starts as
+        self.changed: set[int] = set()  # the tokens of the variables from outside that a closure assigns
         self.walk(declaration, set(), [], None)
 
     def walk(self, node, declared: set[Local], read: list[Local], taken: list[tuple[Core, Local]] | None) -> None:
@@ -63,6 +64,7 @@ class Captures:
                                  f"assigned again somewhere: copy the object that you mean into a variable first")
         node.closure["captures"] = found = [*dict.fromkeys(
             each for each in inner if each not in own and each.source not in kept)]
+        self.changed.update(each.token for each in reassigned(node.values) if each in found)
         for each in found:
             each.boxed = each.boxed or each in self.assigned
             if each.by_ref:

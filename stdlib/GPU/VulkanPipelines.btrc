@@ -19,7 +19,7 @@ import Library.GPU.VulkanHelpers;
 import Library.GPU.VulkanResources;
 
 /// One shader stage of a pipeline being built: its code, its entry point and its bindings.
-class VkStageSource {
+struct VkStageSource {
 	MemoryRange<u8> code;
 	string entryPoint;
 	SpirvInterface declared;

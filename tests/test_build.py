@@ -5,6 +5,8 @@ From the repository root:
     nix develop -c python3 -B -m unittest discover -s tests
 """
 
+import os
+import re
 import shutil
 import subprocess
 import sys
@@ -29,6 +31,16 @@ def run_program(executable, seconds: int = 40, **options) -> subprocess.Complete
     the clock, so a busy machine doesn't stop a program that is right."""
     return subprocess.run(["sh", "-c", f'ulimit -S -t {seconds}; exec "$0"', str(executable)], capture_output=True, text=True,
                           timeout=600, **options)
+
+
+def declared(file: str, name: str) -> str:
+    """Where the language declares a feature, as an error says it: the file, the line of its first annotation and its
+    name."""
+    lines = (ROOT / "spec" / "language" / file).read_text().splitlines()
+    [line] = [at for at, text in enumerate(lines) if re.match(rf"\w.* {name}[<(]", text)]
+    while lines[line - 1].startswith("@"):
+        line -= 1
+    return f"language/{file}:{line + 1}: '{name}'"
 
 
 class Workspace:
@@ -387,6 +399,18 @@ class Parallel(unittest.TestCase):
         self.assertGreater(result.in_workers, 0)
         for path in sorted((serial.package / "build" / "c").iterdir()):
             self.assertEqual(path.read_bytes(), (parallel.package / "build" / "c" / path.name).read_bytes())
+
+    def test_a_program_gives_the_same_c_wherever_its_nodes_are_in_memory(self):
+        code = ("import sys; from btrc.build import build; used = [bytes(each % 400) for each in range(int(sys.argv[3]))]; "
+                "del used[::2]; print(*build(sys.argv[1], sys.argv[2], jobs=1).diagnostics)")
+        made = []
+        for used in (0, 7919):
+            workspace = Workspace(self, "Objects")
+            ran = subprocess.run([sys.executable, "-c", code, workspace.package, workspace.store, str(used)], text=True,
+                                 capture_output=True, env={**os.environ, "PYTHONPATH": str(ROOT / "engine" / "python")})
+            self.assertEqual((ran.stdout, ran.stderr), ("\n", ""))
+            made.append({path.name: path.read_text() for path in sorted((workspace.package / "build" / "c").rglob("*.c"))})
+        self.assertEqual(*made)
 
     def test_step8_incremental_invalidation_and_parallel_determinism(self):
         # Editing a plain enum (adding variant / losing spare), data enum payload, or const used in switch

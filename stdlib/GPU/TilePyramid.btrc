@@ -75,10 +75,10 @@ public struct TileKey implements IHashable {
 		self.layerVal = layer;
 	}
 
-	@inline @realtime public i32 level { get => self.levelVal; }
-	@inline @realtime public i32 x { get => self.xVal; }
-	@inline @realtime public i32 y { get => self.yVal; }
-	@inline @realtime public i32 layer { get => self.layerVal; }
+	@inline @realtime @send public i32 level { get => self.levelVal; }
+	@inline @realtime @send public i32 x { get => self.xVal; }
+	@inline @realtime @send public i32 y { get => self.yVal; }
+	@inline @realtime @send public i32 layer { get => self.layerVal; }
 
 	/// A number of 45 bits that no other tile has.
 	@inline @realtime public i64 packedKey { get => (i64(self.layerVal) << 37) | (i64(self.levelVal) << 32) | (i64(self.yVal) << 16) | i64(self.xVal); }
