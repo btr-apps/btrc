@@ -2,6 +2,7 @@
 
 import Library.Scripting.Error;
 import Library.Scripting.Lexer;
+import Library.Scripting.Limits;
 import Library.Scripting.OpcodeTable;
 import Library.Scripting.TokenTable;
 import Library.Scripting.Value;
@@ -578,15 +579,17 @@ class ScriptCell {
 	}
 }
 
-/// Runtime closure binding a `CompiledFunction` index to its captured upvalue cells.
+/// A function value of a running script: the code it runs, and the variables that it captured.
 class ScriptClosure {
+	i64 id;
+	Vector<CompiledFunction> functions;
 	i64 funcIndex;
-	i64 funcOffset;
 	Vector<ScriptCell> upvalues;
 
-	ScriptClosure(i64 funcIndex, i64 funcOffset, Vector<ScriptCell> upvalues) {
+	ScriptClosure(i64 id, Vector<CompiledFunction> functions, i64 funcIndex, Vector<ScriptCell> upvalues) {
+		self.id = id;
+		self.functions = functions;
 		self.funcIndex = funcIndex;
-		self.funcOffset = funcOffset;
 		self.upvalues = upvalues;
 	}
 }
@@ -596,12 +599,15 @@ class CallFrame {
 	ScriptClosure closure;
 	CompiledFunction fn;
 	Vector<ScriptCell> locals;
+	ScriptAllocation memory;
 	i64 ip = 0;
 	i64 stackBase;
 
-	CallFrame(ScriptClosure closure, CompiledFunction fn, i64 stackBase) {
+	/// `memory` holds what the frame's variables take, until the frame ends.
+	CallFrame(ScriptClosure closure, CompiledFunction fn, i64 stackBase, ScriptAllocation memory) {
 		self.closure = closure;
 		self.fn = fn;
+		self.memory = memory;
 		self.stackBase = stackBase;
 		Vector<ScriptCell> cells = Vector<ScriptCell>(fn.localCount);
 		for (i64 i = 0; i < fn.localCount; i += 1) {

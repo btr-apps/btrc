@@ -45,20 +45,19 @@ class ScriptLimits(_SharedStoreTestCase):
     def program(self, body: str) -> list[str]:
         return self._run(DEPS, HEADER + body)
 
-    # Today the call back clears the stack and the frames of the script that is running: `a + r` gives 42.
-    @unittest.expectedFailure
     def test_a_host_function_can_call_the_script(self):
         lines = self.program("""
 void main() {
-	ScriptEngine engine = ScriptEngine(granting(["twice", "nested", "fails", "loops"]));
+	ScriptEngine engine = ScriptEngine(granting(["twice", "nested", "fails", "loops", "again"]));
 	engine.registerHostFunction("twice", (args) => engine.call("double", args));
+	engine.registerHostFunction("again", (args) => engine.call("deeper", []));
 	engine.registerHostFunction("nested", (args) => engine.eval("let inner = twice(4); inner + 1"));
 	engine.registerHostFunction("fails", (args) => engine.call("boom", args));
 	engine.registerHostFunction("loops", (args) => {
 		try { engine.call("forever", []); } catch (ScriptBudgetError e) {}
 		return ScriptValue.ofInt(1);
 	});
-	engine.eval("fn double(n) { return n * 2; } fn boom() { try { throw \\"inner\\"; } catch (e) { throw e + \\" again\\"; } } fn forever() { while (true) {} }");
+	engine.eval("fn double(n) { return n * 2; } fn boom() { try { throw \\"inner\\"; } catch (e) { throw e + \\" again\\"; } } fn forever() { while (true) {} } fn deeper() { return again(); }");
 	Console.print(attempt(engine, "fn run() { let a = 5; let r = twice(21); return a + r; } run()"));
 	Console.print(attempt(engine, "let r = twice(21); r + 1"));
 	Console.print(attempt(engine, "let xs = [1, twice(2), twice(twice(3)), nested()]; str(xs)"));
@@ -68,15 +67,15 @@ void main() {
 	// A call back uses the same limits as the script around it.
 	Console.print(attempt(engine, "loops(); \\"went on\\""));
 	Console.print(attempt(engine, "fn dive(n) { return twice(n) + dive(n + 1); } dive(0)"));
+	Console.print(attempt(engine, "deeper()"));
 	Console.print(attempt(engine, "twice(1) + twice(2)"));
 }
 """)
         self.assertEqual(lines, [
             "47", "43", "[1, 4, 12, 9]", "inner again2", "error: inner again",
-            "limit: instruction budget exceeded (100000)", "limit: call stack depth exceeded (64)", "6"])
+            "limit: instruction budget exceeded (100000)", "limit: call stack depth exceeded (64)",
+            "limit: too many calls from host functions inside each other (16)", "6"])
 
-    # Today everything ever allocated counts: the first loop stops after 3,332 calls, and the engine never runs again.
-    @unittest.expectedFailure
     def test_the_memory_limit_is_for_what_is_in_use(self):
         lines = self.program("""
 import Library.Core.Runtime;
@@ -133,8 +132,8 @@ void main() {
 	host.registerHostFunction("read", (args) => ScriptValue.ofText("0123456789abcdef".repeat(4000)));
 	host.setGlobal("rows", ScriptValue.ofList(rows));
 	Console.print(calls(host, "fn frame(t) { push(rows, t); }"));
-	rows.clear();
-	Console.print(calls(host, "fn frame(t) { rows = null; let text = read(); return len(text); }", 100));
+	host.setGlobal("rows", ScriptValue.ofNull());
+	Console.print(calls(host, "fn frame(t) { let text = read(); return len(text); }", 100));
 	Console.print(calls(host, "let all = []; fn frame(t) { push(all, read()); }", 100));
 
 	// A list that holds itself is in use until the cycle collector frees it.
@@ -153,22 +152,20 @@ void main() {
             self.assertTrue(line.endswith(f" calls, then {stop}"), line)
             counts.append(int(line.split()[0]))
         numbers, keys, functions, printed, slices, pieces, names, copies = counts
-        self.assertTrue(9900 < numbers < 10000 and 4900 < keys < 10000 and 3000 < functions < 10000 and 4900 < printed < 10000, counts)
+        self.assertTrue(9900 < numbers < 10000 and 4900 < keys < 5000 and 3300 < functions < 3400 and 9400 < printed < 10000, counts)
         self.assertTrue(all(90 < n < 100 for n in (slices, pieces, names, copies)), counts)
-        self.assertEqual(lines[13:16], [lines[5], "9000", "1"])
+        self.assertEqual(lines[13:16], [lines[5], "9000", "0"])
         self.assertTrue(lines[16].startswith("99"), lines[16])
         self.assertEqual(lines[17], "all 100 calls")
         self.assertEqual(lines[18], f"9 calls, then {stop}")
         self.assertEqual(lines[19], "50 cycles, 1 items in use")
 
-    # Today there is no time limit and no way to stop a script, and one builtin call counts as one instruction.
-    @unittest.expectedFailure
     def test_time_and_cancelling_hold_inside_one_builtin_call(self):
         lines = self.program("""
-import Library.Core.Thread;
-
 /// A text and a part that is almost in it everywhere, which takes 32768 x 32768 steps to find out.
-const string SLOW = "let s = \\"aaaaaaaaaaaaaaaa\\"; for (let i = 0; i < 12; i += 1) { s = s + s; } let n = slice(s, 0, 32768) + \\"b\\"; ";
+string slow() {
+	return "let s = \\"aaaaaaaaaaaaaaaa\\"; for (let i = 0; i < 12; i += 1) { s = s + s; } let n = slice(s, 0, 32768) + \\"b\\"; ";
+}
 
 ScriptPermissions large() {
 	ScriptPermissions permissions = ScriptPermissions.standard();
@@ -191,12 +188,12 @@ void main() {
 	for call in ["contains(s, n)", "split(s, n)", "range(1000000000)", "while (true) {}"] {
 		ManualClock clock = ManualClock();
 		ScriptEngine engine = timed(clock, 50);
-		string said = attempt(engine, SLOW + "try { " + call + "; } catch (e) { 0 }");
+		string said = attempt(engine, slow() + "try { " + call + "; } catch (e) { 0 }");
 		Console.print(f"{said} at {clock.nowNanos() / 1000000} ms; then {attempt(engine, "1 + 1")}");
 	}
 
 	// The instruction limit holds inside a builtin too.
-	Console.print(attempt(ScriptEngine(), SLOW + "contains(s, n)"));
+	Console.print(attempt(ScriptEngine(), slow() + "contains(s, n)"));
 
 	// Cancelled in the middle of one builtin call, by the clock that the limits look at.
 	ScriptPermissions permissions = large();
@@ -209,30 +206,25 @@ void main() {
 	});
 	ScriptEngine engine = ScriptEngine(permissions);
 	cancellers.push(engine.canceller);
-	Console.print(attempt(engine, SLOW + "contains(s, n)"));
+	Console.print(attempt(engine, slow() + "contains(s, n)"));
 	Console.print(attempt(engine, "1 + 1"));
 	engine.canceller.reset();
 	Console.print(attempt(engine, "1 + 1"));
 
 	// Cancelled from another thread.
 	ScriptEngine endless = ScriptEngine(large());
-	Atomic<bool> stop = endless.canceller.flag;
-	Thread<i64> other = spawn {
-		stop.set(true);
-		return 1;
-	};
+	ScriptCanceller canceller = endless.canceller;
+	var other = spawn(() => { canceller.cancel(); });
 	Console.print(attempt(endless, "while (true) {}"));
 	other.join();
 }
 """)
         self.assertEqual(lines, [
-            *["limit: time limit exceeded (50 ms) at 51 ms; then 2"] * 4,
+            *["limit: time limit exceeded (50ms) at 52 ms; then 2"] * 4,
             "limit: instruction budget exceeded (100000)",
             "cancelled: the script was cancelled", "cancelled: the script was cancelled", "2",
             "cancelled: the script was cancelled"])
 
-    # Today every host function runs, under every policy.
-    @unittest.expectedFailure
     def test_a_host_function_needs_its_permission(self):
         lines = self.program("""
 void main() {

@@ -1,0 +1,149 @@
+//! Limits: what a running script has used of its instructions, memory and time, and how the host cancels it.
+
+import Library.Core.Time.Duration;
+import Library.Scripting.{Bytecode, Error, Permissions};
+
+/// How many bytes of text make one memory item, and one instruction of a builtin's work.
+const i64 LIMITS_BYTES_PER_ITEM = 64;
+
+/// How many instructions, or as much work of a builtin, run between two looks at the clock and the canceller.
+const i64 LIMITS_CHECK_INTERVAL = 256;
+
+/// Stops a script from any thread. The call that is running ends with a `ScriptCancelledError`, which the script can't catch.
+public class ScriptCanceller {
+	Atomic<bool> flag = Atomic<bool>(false);
+
+	ScriptCanceller() {}
+
+	/// Stops the running call, and every later one until `reset`.
+	@inline @realtime public void cancel() {
+		self.flag.set(true);
+	}
+
+	/// Whether the script is cancelled.
+	@inline @realtime public bool isCancelled { get => self.flag.get(); }
+
+	/// Lets the script run again.
+	@inline @realtime public void reset() {
+		self.flag.set(false);
+	}
+}
+
+/// The counts of one engine: instructions and time since its call began, and memory that is in use now.
+class ScriptUsage {
+	i64 maxInstructions;
+	i64 maxItems;
+	Duration? maxTime;
+	Function<i64()>? clock;
+	ScriptCanceller canceller = ScriptCanceller();
+	i64 instructions = 0;
+	i64 items = 0;
+	i64 startedNanos = 0;
+	i64 untilCheck = 0;
+
+	ScriptUsage(ScriptPermissions permissions) {
+		self.maxInstructions = permissions.maxInstructions;
+		self.maxItems = permissions.maxMemoryItems;
+		self.maxTime = permissions.maxTime;
+		self.clock = permissions.clock;
+	}
+
+	/// Starts the counts of a call that the host makes while no script runs.
+	void begin() {
+		self.instructions = 0;
+		self.untilCheck = 0;
+		Function<i64()>? clock = self.clock;
+		if (clock != null) {
+			self.startedNanos = clock();
+		}
+	}
+
+	/// Counts instructions, or a builtin's work as if it were instructions.
+	void work(i64 count) {
+		self.instructions = Math.satAdd(self.instructions, count);
+		if (self.instructions > self.maxInstructions) {
+			throw ScriptBudgetError(f"instruction budget exceeded ({self.maxInstructions})");
+		}
+		self.untilCheck -= count;
+		if (self.untilCheck <= 0) {
+			self.untilCheck = LIMITS_CHECK_INTERVAL;
+			self.check();
+		}
+	}
+
+	/// Counts the work of going through text. Less than 64 bytes are part of the instruction that does it.
+	@inline void workOnText(i64 bytes) {
+		if (bytes >= LIMITS_BYTES_PER_ITEM) {
+			self.work(bytes / LIMITS_BYTES_PER_ITEM);
+		}
+	}
+
+	private void check() {
+		if (self.canceller.isCancelled) {
+			throw ScriptCancelledError("the script was cancelled");
+		}
+		Function<i64()>? clock = self.clock;
+		Duration? limit = self.maxTime;
+		if (clock != null && limit != null && clock() - self.startedNanos > limit.totalNanos) {
+			throw ScriptBudgetError(f"time limit exceeded ({limit})");
+		}
+	}
+
+	/// Takes memory items before they are allocated.
+	void take(i64 count) {
+		if (count > self.maxItems - self.items) {
+			throw ScriptBudgetError(f"memory item budget exceeded ({self.maxItems})");
+		}
+		self.items += count;
+	}
+
+	@inline @noThrow void giveBack(i64 count) {
+		self.items -= count;
+	}
+}
+
+/// The memory of one list, map, text or function of a script. Every copy of the value refers to it, and with the last copy
+/// the memory is given back.
+class ScriptAllocation {
+	ScriptUsage usage;
+	i64 items = 0;
+
+	/// The length of a list or map that the host made, which doesn't count.
+	i64 hostLength = 0;
+	i64 textBytes = 0;
+
+	/// What a function runs, or `null` for other values.
+	ScriptClosure? closure = null;
+
+	ScriptAllocation(ScriptUsage usage) {
+		self.usage = usage;
+	}
+
+	~ScriptAllocation() {
+		self.usage.giveBack(self.items);
+	}
+
+	void add(i64 count) {
+		self.usage.take(count);
+		self.items += count;
+	}
+
+	/// Adds bytes of text: one item for each 64 of all bytes added so far.
+	void addText(i64 bytes) {
+		i64 before = (self.textBytes + LIMITS_BYTES_PER_ITEM - 1) / LIMITS_BYTES_PER_ITEM;
+		self.textBytes = Math.satAdd(self.textBytes, bytes);
+		i64 grown = (Math.satAdd(self.textBytes, LIMITS_BYTES_PER_ITEM - 1) / LIMITS_BYTES_PER_ITEM) - before;
+		if (grown > 0) {
+			self.add(grown);
+			self.usage.work(grown);
+		}
+	}
+
+	/// Makes room for a list of `length` values. A list keeps its memory when it gets shorter, so growing again costs nothing.
+	void growTo(i64 length) {
+		i64 needed = length + 1 - self.hostLength;
+		if (needed > self.items) {
+			self.add(needed - self.items);
+		}
+	}
+}

@@ -1,11 +1,14 @@
-//! Builtins: sandboxed standard built-in functions with permission and memory-budget checks.
+//! Builtins: sandboxed standard built-in functions, whose memory and work count against the script's limits.
 
 import Library.Scripting.Error;
+import Library.Scripting.Limits;
 import Library.Scripting.Permissions;
 import Library.Scripting.Value;
 
-const i64 BUILTIN_BYTES_PER_MEMORY_UNIT = 64;
 const i64 BUILTIN_TRAVERSE_BUDGET = 2048;
+
+/// How many bytes `find` compares between two counts of its work.
+const i64 BUILTIN_FIND_BYTES = 4096;
 const f64 I64_MIN_AS_F64 = -9223372036854775808.0;
 const f64 I64_UPPER_BOUND_F64 = 9223372036854775808.0;
 
@@ -31,14 +34,38 @@ class ScriptBuiltins {
 		}
 	}
 
-	private static void chargeBytes(i64 byteCount, Function<void(i64)> chargeMemory) {
-		i64 safeBytes = byteCount > 0 ? byteCount : 0;
-		i64 units = Math.satAdd(safeBytes, BUILTIN_BYTES_PER_MEMORY_UNIT - 1) / BUILTIN_BYTES_PER_MEMORY_UNIT;
-		chargeMemory(Math.max(1, units));
+	/// Where `part` starts in `text` from `from` on, or -1. It counts each byte that it compares.
+	private static i64 find(string text, string part, i64 from, ScriptUsage usage) {
+		i64 compared = 0;
+		for (i64 i = from; i <= text.length - part.length; i += 1) {
+			i64 same = 0;
+			while (same < part.length && text.byteAt(i + same) == part.byteAt(same)) {
+				same += 1;
+				compared += 1;
+				if (compared >= BUILTIN_FIND_BYTES) {
+					usage.workOnText(compared);
+					compared = 0;
+				}
+			}
+			if (same == part.length) {
+				usage.workOnText(compared);
+				return i;
+			}
+			compared += 1;
+		}
+		usage.workOnText(compared);
+		return -1;
 	}
 
-	/// Invokes built-in `name`, enforcing `perms` (uncatchable `ScriptSandboxError`/`ScriptBudgetError`).
-	static ScriptValue invoke(string name, Vector<ScriptValue> args, ScriptPermissions perms, Vector<string> output, Function<void(i64)> chargeMemory) {
+	/// A list of the script's own, with room for `length` values in its memory.
+	private static ScriptValue listOf(Vector<ScriptValue> items, ScriptAllocation memory) {
+		memory.growTo(items.length);
+		return ScriptValue.allocated(ScriptData.List(items), memory);
+	}
+
+	/// Invokes built-in `name`, enforcing `perms` (uncatchable `ScriptSandboxError`/`ScriptBudgetError`). `printed` is the
+	/// memory of `output`, and `hostGrowth` that of what the script adds to lists inside the host's own.
+	static ScriptValue invoke(string name, Vector<ScriptValue> args, ScriptPermissions perms, Vector<string> output, ScriptUsage usage, ScriptAllocation printed, ScriptAllocation hostGrowth) {
 		if (!perms.isBuiltinAllowed(name)) {
 			throw ScriptSandboxError(f"builtin '{name}' is disallowed by sandbox policy");
 		}
@@ -72,7 +99,11 @@ class ScriptBuiltins {
 		}
 		if (name == "str") {
 			ScriptBuiltins.checkArity(name, args, 1);
-			return ScriptValue.ofText(args[0].toStringWithBudget(chargeMemory));
+			if (args[0].isText) {
+				return args[0];
+			}
+			ScriptAllocation memory = ScriptAllocation(usage);
+			return ScriptValue.allocated(ScriptData.Text(args[0].toStringInto(memory)), memory);
 		}
 		if (name == "int") {
 			ScriptBuiltins.checkArity(name, args, 1);
@@ -87,6 +118,7 @@ class ScriptBuiltins {
 				case ScriptData.Bool(b):
 					return ScriptValue.ofInt(b ? 1 : 0);
 				case ScriptData.Text(s):
+					usage.workOnText(s.length);
 					i64? parsed = s.trim().parseI64();
 					if (parsed == null) {
 						throw ScriptRuntimeError(f"cannot parse '{s}' as int");
@@ -113,6 +145,7 @@ class ScriptBuiltins {
 				case ScriptData.Float(f):
 					return ScriptValue.ofFloat(f);
 				case ScriptData.Text(s):
+					usage.workOnText(s.length);
 					f64? parsed = s.trim().parseF64();
 					if (parsed == null) {
 						throw ScriptRuntimeError(f"cannot parse '{s}' as float");
@@ -177,8 +210,13 @@ class ScriptBuiltins {
 			if (!perms.allowMutation) {
 				throw ScriptSandboxError("push() is disallowed in read-only sandbox");
 			}
-			chargeMemory(1);
 			Vector<ScriptValue> items = args[0].asList();
+			ScriptAllocation? memory = args[0].memory;
+			if (memory == null) {
+				hostGrowth.add(1);
+			} else {
+				memory.growTo(items.length + 1);
+			}
 			items.push(args[1]);
 			return ScriptValue.ofInt(items.length);
 		}
@@ -194,32 +232,45 @@ class ScriptBuiltins {
 		if (name == "keys") {
 			ScriptBuiltins.checkArity(name, args, 1);
 			Map<string, ScriptValue> m = args[0].asMap();
-			chargeMemory(m.length + 1);
+			ScriptAllocation memory = ScriptAllocation(usage);
+			memory.growTo(m.length);
+			usage.work(m.length);
 			Vector<ScriptValue> out = Vector<ScriptValue>(m.length);
 			for k, v in m {
-				out.push(ScriptValue.ofText(k));
+				ScriptAllocation text = ScriptAllocation(usage);
+				text.addText(k.length);
+				out.push(ScriptValue.allocated(ScriptData.Text(k), text));
 			}
-			return ScriptValue.ofList(out);
+			return ScriptBuiltins.listOf(out, memory);
 		}
 		if (name == "values") {
 			ScriptBuiltins.checkArity(name, args, 1);
 			Map<string, ScriptValue> m = args[0].asMap();
-			chargeMemory(m.length + 1);
+			ScriptAllocation memory = ScriptAllocation(usage);
+			memory.growTo(m.length);
+			usage.work(m.length);
 			Vector<ScriptValue> out = Vector<ScriptValue>(m.length);
 			for k, v in m {
 				out.push(v);
 			}
-			return ScriptValue.ofList(out);
+			return ScriptBuiltins.listOf(out, memory);
 		}
 		if (name == "contains") {
 			ScriptBuiltins.checkArity(name, args, 2);
 			switch (args[0].data) {
 				case ScriptData.Text(s):
-					return ScriptValue.ofBool(s.contains(args[1].asText()));
+					return ScriptValue.ofBool(ScriptBuiltins.find(s, args[1].asText(), 0, usage) >= 0);
 				case ScriptData.Map(m):
+					usage.workOnText(args[1].asText().length);
 					return ScriptValue.ofBool(m.has(args[1].asText()));
 				case ScriptData.List(items):
-					return ScriptValue.ofBool(items.contains(args[1]));
+					for item in items {
+						usage.work(1);
+						if (item.equalsWithin(args[1], usage)) {
+							return ScriptValue.ofBool(true);
+						}
+					}
+					return ScriptValue.ofBool(false);
 				case ScriptData.Null:
 					break;
 				case ScriptData.Bool(_):
@@ -239,37 +290,37 @@ class ScriptBuiltins {
 			ScriptBuiltins.checkArity(name, args, 2);
 			string src = args[0].asText();
 			string sep = args[1].asText();
-			ScriptBuiltins.chargeBytes(src.length, chargeMemory);
-			if (sep.isEmpty) {
-				chargeMemory(src.length + 1);
+			ScriptAllocation memory = ScriptAllocation(usage);
+			Vector<ScriptValue> out = Vector<ScriptValue>();
+			// The parts are slices, each of which keeps the whole text in memory. An empty separator gives single bytes.
+			i64 start = 0;
+			bool more = !sep.isEmpty || !src.isEmpty;
+			while (more) {
+				i64 end = sep.isEmpty ? (start + 1) : ScriptBuiltins.find(src, sep, start, usage);
+				more = sep.isEmpty ? end < src.length : end >= 0;
+				memory.growTo(out.length + 1);
+				usage.work(1);
+				out.push(ScriptValue.allocated(ScriptData.Text(src.slice(start, end < 0 ? src.length : end)), args[0].memory));
+				start = end + sep.length;
 			}
-			Vector<string> parts = src.split(sep);
-			if (!sep.isEmpty) {
-				chargeMemory(parts.length + 1);
-			}
-			Vector<ScriptValue> out = Vector<ScriptValue>(parts.length);
-			for p in parts {
-				out.push(ScriptValue.ofText(p));
-			}
-			return ScriptValue.ofList(out);
+			return ScriptBuiltins.listOf(out, memory);
 		}
 		if (name == "join") {
 			ScriptBuiltins.checkArity(name, args, 2);
 			Vector<ScriptValue> items = args[0].asList();
 			string sep = args[1].asText();
-			TraverseBudget budget = TraverseBudget(BUILTIN_TRAVERSE_BUDGET, chargeMemory);
+			ScriptAllocation memory = ScriptAllocation(usage);
+			TraverseBudget budget = TraverseBudget(BUILTIN_TRAVERSE_BUDGET, memory);
 			StringBuilder sb = StringBuilder();
 			for (i64 i = 0; i < items.length; i += 1) {
+				usage.work(1);
 				if (i > 0) {
 					budget.accountBytes(sep.length);
 					sb.append(sep);
 				}
 				sb.append(items[i].toStringBounded(0, budget));
 			}
-			if (budget.chargedUnits == 0) {
-				chargeMemory(1);
-			}
-			return ScriptValue.ofText(sb.toString());
+			return ScriptValue.allocated(ScriptData.Text(sb.toString()), memory);
 		}
 		if (name == "slice") {
 			if (args.length != 2 && args.length != 3) {
@@ -280,13 +331,15 @@ class ScriptBuiltins {
 				case ScriptData.Text(s):
 					i64 sStart = Math.clamp(start, 0, s.length);
 					i64 sEnd = args.length == 3 ? Math.clamp(args[2].asInt(), sStart, s.length) : s.length;
-					ScriptBuiltins.chargeBytes(sEnd - sStart, chargeMemory);
-					return ScriptValue.ofText(s.slice(sStart, sEnd));
+					// The slice keeps the whole text in memory.
+					return ScriptValue.allocated(ScriptData.Text(s.slice(sStart, sEnd)), args[0].memory);
 				case ScriptData.List(items):
 					i64 lStart = Math.clamp(start, 0, items.length);
 					i64 lEnd = args.length == 3 ? Math.clamp(args[2].asInt(), lStart, items.length) : items.length;
-					chargeMemory((lEnd - lStart) + 1);
-					return ScriptValue.ofList(items.slice(lStart, lEnd));
+					ScriptAllocation memory = ScriptAllocation(usage);
+					memory.growTo(lEnd - lStart);
+					usage.work(lEnd - lStart);
+					return ScriptBuiltins.listOf(items.slice(lStart, lEnd), memory);
 				case ScriptData.Null:
 					break;
 				case ScriptData.Bool(_):
@@ -324,12 +377,14 @@ class ScriptBuiltins {
 			if (step == 0) {
 				throw ScriptRuntimeError("range() step cannot be 0");
 			}
+			ScriptAllocation memory = ScriptAllocation(usage);
 			Vector<ScriptValue> out = Vector<ScriptValue>();
 			if (step > 0) {
 				if (start < stop) {
 					i64 cur = start;
 					while (true) {
-						chargeMemory(1);
+						memory.growTo(out.length + 1);
+						usage.work(1);
 						out.push(ScriptValue.ofInt(cur));
 						if (u64(stop) - u64(cur) <= u64(step)) {
 							break;
@@ -341,7 +396,8 @@ class ScriptBuiltins {
 				i64 cur = start;
 				u64 negStep = 0 - u64(step);
 				while (true) {
-					chargeMemory(1);
+					memory.growTo(out.length + 1);
+					usage.work(1);
 					out.push(ScriptValue.ofInt(cur));
 					if (u64(cur) - u64(stop) <= negStep) {
 						break;
@@ -349,10 +405,10 @@ class ScriptBuiltins {
 					cur += step;
 				}
 			}
-			return ScriptValue.ofList(out);
+			return ScriptBuiltins.listOf(out, memory);
 		}
 		if (name == "print") {
-			TraverseBudget budget = TraverseBudget(BUILTIN_TRAVERSE_BUDGET, chargeMemory);
+			TraverseBudget budget = TraverseBudget(BUILTIN_TRAVERSE_BUDGET, printed);
 			StringBuilder sb = StringBuilder();
 			for (i64 i = 0; i < args.length; i += 1) {
 				if (i > 0) {
@@ -361,7 +417,7 @@ class ScriptBuiltins {
 				}
 				sb.append(args[i].toStringBounded(0, budget));
 			}
-			chargeMemory(1);
+			printed.add(1);
 			output.push(sb.toString());
 			return ScriptValue.ofNull();
 		}

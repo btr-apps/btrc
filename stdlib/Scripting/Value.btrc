@@ -1,8 +1,8 @@
 //! Value: tagged-union dynamic runtime value for `Library.Scripting`.
 
 import Library.Scripting.Error;
+import Library.Scripting.Limits;
 
-const i64 TRAVERSE_BYTES_PER_UNIT = 64;
 const i64 TRAVERSE_FORMAT_BUDGET = 2048;
 const i64 TRAVERSE_EQUALITY_BUDGET = 4096;
 const i64 MAX_FORMAT_DEPTH = 16;
@@ -42,30 +42,32 @@ const u8 SCRIPT_TAG_NATIVE = 8;
 /// Tagged-union payload backing every dynamic `ScriptValue`.
 public enum ScriptData { Null, Bool(bool b), Int(i64 i), Float(f64 f), Text(string s), List(Vector<ScriptValue> items), Map(Map<string, ScriptValue> entries), Func(i64 index), Native(string name) }
 
-/// Step and byte-budget counter guarding recursive formatting and structural comparisons against cyclic graphs and amplification.
+/// Step counter guarding recursive formatting and structural comparisons against cyclic graphs, and the memory that formatted text takes.
 class TraverseBudget {
 	i64 steps = 0;
 	i64 limit;
-	i64 totalBytes = 0;
-	i64 chargedUnits = 0;
-	Function<void(i64)>? onUnits;
+	ScriptAllocation? memory;
+	ScriptUsage? usage;
 
-	TraverseBudget(i64 limit, Function<void(i64)>? onUnits = null) {
+	TraverseBudget(i64 limit, ScriptAllocation? memory = null, ScriptUsage? usage = null) {
 		self.limit = limit;
-		self.onUnits = onUnits;
+		self.memory = memory;
+		self.usage = usage;
 	}
 
-	/// Accounts `count` output bytes, charging 1 memory unit per 64 bytes via `onUnits` before allocation grows.
+	/// Takes memory for `count` output bytes before the output grows.
 	void accountBytes(i64 count) {
-		Function<void(i64)>? fn = self.onUnits;
-		if (fn != null && count > 0) {
-			self.totalBytes = Math.satAdd(self.totalBytes, count);
-			i64 wantUnits = Math.satAdd(self.totalBytes, TRAVERSE_BYTES_PER_UNIT - 1) / TRAVERSE_BYTES_PER_UNIT;
-			if (wantUnits > self.chargedUnits) {
-				i64 delta = wantUnits - self.chargedUnits;
-				self.chargedUnits = wantUnits;
-				fn(delta);
-			}
+		ScriptAllocation? memory = self.memory;
+		if (memory != null) {
+			memory.addText(count);
+		}
+	}
+
+	/// Counts one value compared, and its bytes of text.
+	void compare(i64 bytes) {
+		ScriptUsage? usage = self.usage;
+		if (usage != null) {
+			usage.work(1 + bytes / LIMITS_BYTES_PER_ITEM);
 		}
 	}
 }
@@ -73,11 +75,22 @@ class TraverseBudget {
 /// Value wrapper around `ScriptData` with predicates, coercions, equality, hashing, and formatting.
 public struct ScriptValue implements IFormattable, IHashable {
 	private ScriptData payload;
+	private ScriptAllocation? held = null;
 
 	/// Wraps a `ScriptData` variant.
 	@inline @noThrow public ScriptValue(ScriptData data) {
 		self.payload = data;
 	}
+
+	/// Wraps a variant whose memory a running script takes.
+	@inline @noThrow static ScriptValue allocated(ScriptData data, ScriptAllocation? memory) {
+		ScriptValue out = ScriptValue(data);
+		out.held = memory;
+		return out;
+	}
+
+	/// The memory that this value takes, or `null` if a script didn't allocate it.
+	@inline @noThrow ScriptAllocation? memory { get => self.held; }
 
 	/// Tagged-union payload stored in this value.
 	@inline @noThrow public ScriptData data { get => self.payload; }
@@ -117,7 +130,7 @@ public struct ScriptValue implements IFormattable, IHashable {
 		return ScriptValue(ScriptData.Map(entries));
 	}
 
-	/// Creates a script function/closure handle referencing VM closure index `index`.
+	/// Creates a value that shows as the script function number `index`. Only the functions that a script makes can be called.
 	@inline @noThrow public static ScriptValue ofFunc(i64 index) {
 		return ScriptValue(ScriptData.Func(index));
 	}
@@ -452,48 +465,9 @@ public struct ScriptValue implements IFormattable, IHashable {
 		}
 	}
 
-	/// Formats this value while incrementally charging memory units via `onUnits` (zero `TraverseBudget` alloc for scalars).
-	string toStringWithBudget(Function<void(i64)> onUnits) {
-		switch (self.payload) {
-			case ScriptData.Null:
-				onUnits(1);
-				return "null";
-			case ScriptData.Bool(b):
-				onUnits(1);
-				return b ? "true" : "false";
-			case ScriptData.Int(i):
-				onUnits(1);
-				return f"{i}";
-			case ScriptData.Float(f):
-				onUnits(1);
-				return f"{f}";
-			case ScriptData.Text(s):
-				i64 units = s.length > 0 ? (Math.satAdd(s.length, TRAVERSE_BYTES_PER_UNIT - 1) / TRAVERSE_BYTES_PER_UNIT) : 1;
-				onUnits(units);
-				return s;
-			case ScriptData.Func(idx):
-				onUnits(1);
-				return f"<fn#{idx}>";
-			case ScriptData.Native(name):
-				string res = f"<native:{name}>";
-				i64 units = res.length > 0 ? (Math.satAdd(res.length, TRAVERSE_BYTES_PER_UNIT - 1) / TRAVERSE_BYTES_PER_UNIT) : 1;
-				onUnits(units);
-				return res;
-			case ScriptData.List(_):
-				TraverseBudget budget = TraverseBudget(TRAVERSE_FORMAT_BUDGET, onUnits);
-				string out = self.toStringBounded(0, budget);
-				if (budget.chargedUnits == 0) {
-					onUnits(1);
-				}
-				return out;
-			case ScriptData.Map(_):
-				TraverseBudget budget = TraverseBudget(TRAVERSE_FORMAT_BUDGET, onUnits);
-				string out = self.toStringBounded(0, budget);
-				if (budget.chargedUnits == 0) {
-					onUnits(1);
-				}
-				return out;
-		}
+	/// Formats this value into text that `memory` takes.
+	string toStringInto(ScriptAllocation memory) {
+		return self.toStringBounded(0, TraverseBudget(TRAVERSE_FORMAT_BUDGET, memory));
 	}
 
 	/// Formats this value with explicit recursion `depth` cap (`<= 16`) and node/byte `budget`.
@@ -729,6 +703,18 @@ public struct ScriptValue implements IFormattable, IHashable {
 		return self.equalsBounded(other, 0, null);
 	}
 
+	/// Equality as `==` has it, whose work `usage` counts.
+	bool equalsWithin(ScriptValue other, ScriptUsage usage) {
+		u8 kind = self.kindTag();
+		if (kind == SCRIPT_TAG_LIST || kind == SCRIPT_TAG_MAP) {
+			return self.equalsBounded(other, 0, TraverseBudget(TRAVERSE_EQUALITY_BUDGET, null, usage));
+		}
+		if (kind == SCRIPT_TAG_TEXT) {
+			usage.workOnText(self.asText().length);
+		}
+		return self.equalsBounded(other, 0, null);
+	}
+
 	/// Depth- and step-bounded structural equality (allocates `TraverseBudget` lazily only when descending into non-empty lists or maps).
 	bool equalsBounded(ScriptValue other, i64 depth, TraverseBudget? budget) {
 		if (budget != null) {
@@ -736,6 +722,7 @@ public struct ScriptValue implements IFormattable, IHashable {
 			if (depth > MAX_EQUALITY_DEPTH || budget.steps > budget.limit) {
 				throw ScriptRuntimeError("maximum comparison depth exceeded");
 			}
+			budget.compare(self.kindTag() == SCRIPT_TAG_TEXT ? self.asText().length : 0);
 		}
 		switch (self.payload) {
 			case ScriptData.Null:
