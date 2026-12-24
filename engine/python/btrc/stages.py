@@ -36,7 +36,7 @@ from . import (bind_lazy, captures, effect_graph, interface as decls, jobs, mani
 from .annotations import Annotations, settle
 from .build import ENGINE, folder_of
 from .constant_rules import Constants
-from .fields import imported, mark
+from .fields import harmless, imported, mark
 from .lexer import NAMED, lex, location
 from .loader import TYPE, split
 from .manifest import MANIFEST, OLD
@@ -88,7 +88,7 @@ class Stages(Annotations, Constants, Run):
                 "exported types": self.exported_types, "module variables": self.module_variables,
                 "function signature": self.function_signature, "type raw": self.type_raw,
                 "has generics": self.has_generics, "names": self.names, "types": self.types,
-                "variables": self.variables, "shape": self.shape,
+                "variables": self.variables, "shape": self.shape, "harmless": lambda path: harmless(self, path),
                 "private members": self.private_members, "has private": self.has_private,
                 "check": self.check, "forward": self.forward, "diagnostics": self.diagnostics}
 
@@ -206,7 +206,7 @@ class Stages(Annotations, Constants, Run):
                     "implements": interface.get("implements", []), "abstract": interface.get("abstract", False),
                     **{k: interface[k] for k in ("fields", "categories", "reference_counted", "feature", "generics")},
                     **{k: interface[k] for k in ("underlying", "variants", "spare", "traced", "align",
-                                                 "static_fields") if k in interface}}
+                                                 "static_fields", "consts") if k in interface}}
                 continue
             signature = {"name": each["label"], "n": each["n"], "access": each["access"],
                          **{k: interface[k] for k in ("parameters", "result", "object", "generics")},
@@ -224,7 +224,7 @@ class Stages(Annotations, Constants, Run):
                 functions.setdefault(name, []).append(signature)
             elif owner in types:
                 types[owner]["functions"].setdefault(name, []).append(signature)
-        mark(self.language, (parsed or {}).get("declarations", []), types, functions, (yield from imported(path)))
+        mark(self.language, (parsed or {}).get("declarations", []), types, functions, *(yield from imported(path)))
         return {"functions": functions, "types": types, "variables": variables}
 
     def exported_types(self, path: str):
