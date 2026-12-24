@@ -179,7 +179,7 @@ def resolve(language, feature: Feature, split, a) -> None:
         raise LanguageError(f"{where}: an @assignTarget feature is an expression")
     feature.unwritten = [index for index, p in enumerate(feature.parameters)
                          if any(p.has(a) for a in ("self", "virtual", "count", "context", "overload", "defaultValue",
-                                                   "components"))
+                                                   "components", "place"))
                          or (p.has("binds") and p.takes == "Number")
                          or (p.has("variant") and p.takes == "Number")
                          or (p.has("result") and p.takes == "Variable")
