@@ -1,4 +1,4 @@
-//! Apple live process environment snapshot via `NSProcessInfo.processInfo.environment`.
+//! The environment, machine name and page size on Apple systems.
 
 import Interop.Posix.Process;
 import Interop.Posix.Raw;
@@ -50,7 +50,8 @@ i64 hostPageSize() {
 	}
 }
 
-/// Snapshots the live process environment as `KEY=VALUE` entries from `NSProcessInfo.environment`.
+/// The variables as they are now, as `NAME=value`. `NSProcessInfo` has all names, but it changes a value that isn't UTF-8, so the values
+/// come from the C library. A variable whose name isn't UTF-8 is left out.
 Vector<string> readHostEnvironment() {
 	Vector<string> out = Vector<string>();
 	NSProcessInfo? info = NSProcessInfo_processInfo();
@@ -71,14 +72,10 @@ Vector<string> readHostEnvironment() {
 		if (keyObj == null) {
 			continue;
 		}
-		NSString? valObj = NSDictionary_objectForKey(envDict, keyObj);
-		if (valObj == null) {
-			continue;
-		}
-		string? k = NSString_UTF8String(keyObj);
-		string? v = NSString_UTF8String(valObj);
-		if (k != null && !k.isEmpty && v != null) {
-			out.push(f"{k}={v}");
+		string? name = NSString_UTF8String(keyObj);
+		string? value = name != null ? getEnv(name) : null;
+		if (name != null && value != null) {
+			out.push(f"{name}={value}");
 		}
 	}
 	return out;

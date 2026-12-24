@@ -1,0 +1,18 @@
+//! What starting a child takes on Android.
+
+import Library.System.ProcessRun;
+import Library.System.RawPosix;
+import Library.System.RawSpawn;
+
+/// None: every descriptor that this package opens is marked in the same call, so that no child gets it.
+@inline i16 spawnFlags() {
+	return 0;
+}
+
+/// Nothing to do: the child gets what isn't marked.
+@inline void shareDescriptor(SpawnFileActions actions, i32 fd) {}
+
+/// Android has a call for it only since version 14, and this package runs from version 9.
+void startInFolder(SpawnFileActions actions, string cwd) {
+	throw noChildFolder(i32(EOPNOTSUPP()), cwd);
+}

@@ -1,114 +1,169 @@
-//! Linux and Android `epoll` event multiplexer and `AF_UNIX` `MSG_NOSIGNAL` stdin socket helpers for `Process.run`.
+//! Linux and Android: the pipes of a child, and one wait for all of them and for its end.
 
 import Interop.Posix.Fd;
+import Interop.Posix.Raw;
 import Interop.Posix.RawLinux;
 import Library.Core.Time.Duration;
 import Library.System.Error;
+import Library.System.PidFd;
+import Library.System.ProcessRun;
 import Library.System.RawLinuxEpoll;
 import Library.System.RawLinuxFcntl;
-import Library.System.RawLinuxStdinSock;
 import Library.System.RawPosix;
+import Library.System.RawSignalMask;
+
+/// How often to ask for the end of a child where the kernel can't report it.
+const i64 CHILD_POLL_NANOS = 10000000;
 
 /// The two ends of a new pipe, which close themselves in every program that another thread starts meanwhile.
 (i32, i32) createPipeFds() {
 	return pipe2(i32(O_CLOEXEC()));
 }
 
-/// Like `createPipeFds`, but sockets: `MSG_NOSIGNAL`, which keeps `SIGPIPE` away from each write, only works for those.
-(i32, i32) createStdinFdPair() {
-	return socketpair(i32(AF_UNIX()), i32(SOCK_STREAM() | SOCK_CLOEXEC()), 0);
+/// Writes to a pipe. If nobody reads it any more, that's an error and never the signal `SIGPIPE`, which would end this program:
+/// the signal is held back from this thread during the write and then taken away. What the program itself does about it stays as is.
+class QuietPipeWriter {
+	private i32 fd = -1;
+	private SignalSet brokenPipe = SignalSet();
+	private SignalSet found = SignalSet();
+
+	/// To be called before the first `write`, with the end of the pipe to write to.
+	void open(i32 fd) {
+		self.fd = fd;
+		sigemptyset(self.brokenPipe);
+		sigaddset(self.brokenPipe, i32(SIGPIPE()));
+	}
+
+	i64 write(MemoryRange<u8> data) {
+		sigpending(self.found);
+		if (sigismember(self.found, i32(SIGPIPE())) != 0) {
+			// The program holds one back itself, and a second one changes nothing.
+			return write(self.fd, data);
+		}
+		pthread_sigmask(i32(SIG_BLOCK()), self.brokenPipe, self.found);
+		try {
+			return write(self.fd, data);
+		} catch (PlatformError e) {
+			if (e.code == i32(EPIPE())) {
+				self.takeSignal();
+			}
+			throw e;
+		} finally {
+			pthread_sigmask(i32(SIG_SETMASK()), self.found, null);
+		}
+	}
+
+	/// Takes the signal away. There is none if the program ignores it.
+	private void takeSignal() {
+		bool isInterrupted = true;
+		while (isInterrupted) {
+			isInterrupted = false;
+			try {
+				sigtimedwait(self.brokenPipe, NoTime());
+			} catch (PlatformError e) {
+				isInterrupted = e.code == i32(EINTR());
+			}
+		}
+	}
 }
 
-/// No-op on Linux/Android where `MSG_NOSIGNAL` is supplied per `send()` call.
-@inline @noThrow void configureStdinNoSigpipe(i32 fd) {}
-
-/// Writes `data` to `fd` with `MSG_NOSIGNAL` so closed child stdin returns `EPIPE` instead of `SIGPIPE`.
-@send i64 writeStdinNoSigpipe(i32 fd, MemoryRange<u8> data) {
-	return send(fd, data, i32(MSG_NOSIGNAL()));
-}
-
-/// Kernel `epoll` event multiplexer for non-blocking child stdio and wake-pipe dispatch.
+/// Waits for several pipes and for the end of one child at once.
 class ProcessMux {
-	FileDescriptor epFd;
-	EpollEvent ctlEv;
-	EpollEvent outEv;
+	private FileDescriptor epFd;
+	private EpollEvent change = EpollEvent();
+	private EpollEvent event = EpollEvent();
+	private FileDescriptor? child = null;
+	private i32 childFd = -1;
+	/// The child that has to be asked for, or 0.
+	private i32 askedChild = 0;
 
-	ProcessMux(@closes FileDescriptor epFd) {
-		self.epFd = epFd;
-		self.ctlEv = EpollEvent();
-		self.outEv = EpollEvent();
+	ProcessMux() {
+		self.epFd = FileDescriptor(epoll_create1(i32(EPOLL_CLOEXEC())));
 	}
 
-	static ProcessMux create() {
-		try {
-			return ProcessMux(FileDescriptor(epoll_create1(i32(EPOLL_CLOEXEC()))));
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
+	private void add(i32 fd, u32 events) {
+		self.change.setEvents(events);
+		self.change.setFd(fd);
+		epoll_ctl(self.epFd.raw(), i32(EPOLL_CTL_ADD()), fd, self.change);
 	}
 
-	private void addFilter(i32 fd, u32 evMask) {
-		self.ctlEv.setEvents(evMask);
-		self.ctlEv.setFd(fd);
-		try {
-			epoll_ctl(self.epFd.raw(), i32(EPOLL_CTL_ADD()), fd, self.ctlEv);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
+	void addRead(i32 fd) {
+		self.add(fd, u32(EPOLLIN()));
 	}
 
-	@noThrow private void removeFd(i32 fd) {
+	void addWrite(i32 fd) {
+		self.add(fd, u32(EPOLLOUT()));
+	}
+
+	@noThrow void remove(i32 fd) {
 		try {
 			epoll_ctl(self.epFd.raw(), i32(EPOLL_CTL_DEL()), fd, null);
 		} catch (IError ignored) {}
 	}
 
-	void addRead(i32 fd) {
-		self.addFilter(fd, u32(EPOLLIN()));
-	}
-
-	@noThrow void removeRead(i32 fd) {
-		self.removeFd(fd);
-	}
-
-	void addWrite(i32 fd) {
-		self.addFilter(fd, u32(EPOLLOUT()));
-	}
-
-	@noThrow void removeWrite(i32 fd) {
-		self.removeFd(fd);
-	}
-
-	/// Waits up to `timeoutNs` (`< 0` for infinite), returning `(fd, isWrite, isEofOrErr)` or `(-1, false, false)` on timeout/`EINTR`.
-	(i32, bool, bool) waitOne(i64 timeoutNs) {
-		i32 waitMs = -1;
-		if (timeoutNs >= 0) {
-			i64 remMs = Math.satAdd(timeoutNs, NANOS_PER_MILLI - 1) / NANOS_PER_MILLI;
-			waitMs = i32(Math.min(remMs, i64(I32_MAX)));
+	/// Waits for the end of the child `pid` too.
+	void addChild(i32 pid) {
+		FileDescriptor? process = openProcess(pid);
+		self.child = process;
+		if (process != null) {
+			self.childFd = process.raw();
+			self.addRead(self.childFd);
+		} else {
+			self.askedChild = pid;
 		}
-		i32 ready = 0;
+	}
+
+	private bool hasAskedChildEnded() {
+		SignalInfo info = SignalInfo();
 		try {
-			ready = epoll_wait(self.epFd.raw(), self.outEv, 1, waitMs);
+			waitid(i32(P_PID()), u32(self.askedChild), info, i32(WEXITED() | WNOWAIT() | WNOHANG()));
 		} catch (PlatformError e) {
-			if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-				return (-1, false, false);
+			// This program ignores the end of its children, so the system has forgotten it already.
+			return e.code != i32(EINTR());
+		}
+		return info.signalNumber() != 0;
+	}
+
+	/// Waits up to `nanos`, or without end if that's negative, for one of them to need attention. Returns its descriptor,
+	/// `CHILD_ENDED`, or `NOTHING_READY` when the time is up or a signal came, and whether a pipe is broken.
+	(i32, bool) waitOne(i64 nanos) {
+		i64 left = nanos;
+		if (self.askedChild != 0) {
+			if (self.hasAskedChildEnded()) {
+				self.askedChild = 0;
+				return (CHILD_ENDED, false);
 			}
-			throw SystemError.fromPlatformError(e);
+			left = nanos < 0 ? CHILD_POLL_NANOS : Math.min(nanos, CHILD_POLL_NANOS);
 		}
-		if (ready <= 0) {
-			return (-1, false, false);
+		i32 millis = left < 0 ? -1 : i32(Math.min(Math.satAdd(left, NANOS_PER_MILLI - 1) / NANOS_PER_MILLI, i64(I32_MAX)));
+		try {
+			if (epoll_wait(self.epFd.raw(), self.event, 1, millis) == 0) {
+				return (NOTHING_READY, false);
+			}
+		} catch (PlatformError e) {
+			if (e.code == i32(EINTR())) {
+				return (NOTHING_READY, false);
+			}
+			throw e;
 		}
-		u32 evs = self.outEv.events();
-		bool isWrite = (evs & u32(EPOLLOUT())) != 0;
-		bool isEof = (evs & u32(EPOLLHUP() | EPOLLERR())) != 0;
-		return (self.outEv.fd(), isWrite, isEof);
+		i32 fd = self.event.fd();
+		if (fd == self.childFd) {
+			self.remove(fd);
+			return (CHILD_ENDED, false);
+		}
+		return (fd, (self.event.events() & u32(EPOLLERR())) != 0);
+	}
+
+	@noThrow private void closeInternal() {
+		self.child?.close();
+		self.epFd.close();
 	}
 
 	@closes @noThrow void close() {
-		self.epFd.close();
+		self.closeInternal();
 	}
 
 	~ProcessMux() {
-		self.epFd.close();
+		self.closeInternal();
 	}
 }

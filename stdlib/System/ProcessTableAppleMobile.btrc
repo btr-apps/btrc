@@ -1,0 +1,27 @@
+//! iOS and iPadOS show a program no other process, not even those that it started.
+
+import Library.System.ProcessFacts;
+
+bool canSeeProcesses() {
+	return false;
+}
+
+ProcessFacts? readProcessFacts(i32 pid) {
+	return null;
+}
+
+Vector<ProcessFacts> readProcessTable() {
+	return [];
+}
+
+string pipeName(i32 reader) {
+	return "";
+}
+
+bool holdsPipe(i32 pid, Vector<string> names) {
+	return false;
+}
+
+bool endProcess(ProcessFacts seen) {
+	return true;
+}

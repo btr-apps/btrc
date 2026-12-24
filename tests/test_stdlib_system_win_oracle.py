@@ -93,7 +93,7 @@ void main() {
 
 	ProcessSnapshot snap = ProcessMetrics.sample();
 	ProcessOutput out = Process.run("cmd.exe", ["/c", "echo ok"], {"PATH": "C:\\\\Windows"}, "C:\\\\temp", "data".toBytes(), 500);
-	ChildProcess ch = Process.spawn("cmd.exe", ["/c", "exit 259"], ["FOO=bar"]);
+	ChildProcess ch = Process.spawn("cmd.exe", ["/c", "exit 259"], {"FOO": "bar"});
 	try {
 		i32? code = ch.tryWait();
 		Console.print(code || 0);

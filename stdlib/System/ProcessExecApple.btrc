@@ -1,60 +1,24 @@
-//! Apple current executable path lookup via `_NSGetExecutablePath` from `<mach-o/dyld.h>`.
+//! The path of the running program on Apple systems.
 
 import Library.System.Error;
 import Library.System.RawAppleDyld;
 
-const i64 EXEC_PATH_INITIAL_CAP = 4096;
-const i64 EXEC_PATH_MAX_CAP = 65536;
+const i64 EXEC_PATH_FIRST_BYTES = 1024;
 
-/// Returns the current executable path on Apple platforms via `_NSGetExecutablePath`.
 string currentExecutablePath() {
-	i64 cap = EXEC_PATH_INITIAL_CAP;
-	MemoryRange<u32> sizeScratch = MemoryRange.allocate<u32>(1);
-	DyldPtr? sizePtr = null;
-	DyldPtr? pathBuf = null;
-	try {
-		DyldPtr sp = calloc(1, 4);
-		sizePtr = sp;
-		DyldPtr pb = calloc(cap, 1);
-		pathBuf = pb;
-		sizeScratch[0] = u32(cap);
-		memcpy(sp, sizeScratch.asBytes());
-		i32 rc = NSGetExecutablePath(pb, sp);
-		if (rc != 0) {
-			bcopy(sp, sizeScratch.asBytes());
-			i64 needed = i64(sizeScratch[0]);
-			if (needed <= 0 || needed > EXEC_PATH_MAX_CAP) {
-				throw SystemError(SystemErrorKind.InvalidPath, 0, "Process.executablePath", "", "executable path exceeds maximum supported length");
-			}
-			free(pb);
-			pathBuf = null;
-			cap = needed;
-			pb = calloc(cap, 1);
-			pathBuf = pb;
-			sizeScratch[0] = u32(cap);
-			memcpy(sp, sizeScratch.asBytes());
-			if (NSGetExecutablePath(pb, sp) != 0) {
-				throw SystemError(SystemErrorKind.Other, 0, "Process.executablePath", "", "_NSGetExecutablePath failed");
-			}
-		}
-		MemoryRange<u8> outBytes = MemoryRange.allocate<u8>(cap);
-		bcopy(pb, outBytes);
-		i64 nulPos = 0;
-		while (nulPos < cap && outBytes[nulPos] != 0) {
-			nulPos += 1;
-		}
-		if (nulPos == 0) {
-			throw SystemError(SystemErrorKind.NotFound, 0, "Process.executablePath", "", "empty executable path");
-		}
-		return string.fromBytes(outBytes, nulPos);
-	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, "executablePath");
-	} finally {
-		if (pathBuf != null) {
-			free(pathBuf);
-		}
-		if (sizePtr != null) {
-			free(sizePtr);
+	MemoryRange<i8> path = MemoryRange.allocate<i8>(EXEC_PATH_FIRST_BYTES);
+	var (result, needed) = NSGetExecutablePath(path);
+	if (result != 0) {
+		// It has just said how long the path is.
+		path = MemoryRange.allocate<i8>(i64(needed));
+		var (again, _) = NSGetExecutablePath(path);
+		if (again != 0) {
+			throw SystemError(SystemErrorKind.Other, 0, "Process.executablePath", "", "the system gave no path for this program");
 		}
 	}
+	i64 length = 0;
+	while (length < path.length && path[length] != 0) {
+		length += 1;
+	}
+	return string.fromBytes(path.asBytes(), length);
 }

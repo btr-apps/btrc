@@ -35,6 +35,102 @@ void checkRelativePrograms(Checks check, string own, string top) {
 	starts("far", "NotFound", ".");
 }
 
+/// Runs `command`, which `/bin/sh` or a batch file takes, with a time limit.
+ProcessOutput shell(string top, string command) {
+	if (hostPathStyle() == PathStyle.Posix) {
+		return Process.run("/bin/sh", ["-c", command], timeoutMs = 60000);
+	}
+	string file = Path.join(top, "command.bat");
+	File.writeText(file, f"@echo off\r\n{command}\r\n");
+	return Process.run(file, timeoutMs = 60000);
+}
+
+/// Wine has a program of this name that does nothing.
+bool hasPowerShell() {
+	return Process.findExecutable("powershell") != null && Process.run("powershell", ["-NoProfile", "-Command", "'works'"]).stdout.trim() == "works";
+}
+
+/// A process that the child leaves behind when it ends as it should. `own` is the path of this program.
+void checkLeftBehind(Checks check, string own, string top) {
+	bool windows = hostPathStyle() == PathStyle.Windows;
+	string mark = Path.join(top, "mark");
+	string held = "";
+	string quiet = "";
+	if (windows) {
+		held = shell(top, f"start /b \"\" \"{own}\" mark \"{mark}\" 1000\r\necho now").stdout.replace("\r\n", "\n");
+	} else {
+		held = shell(top, f"'{own}' mark '{mark}' 1000 &\necho now").stdout;
+	}
+	check.that(held == "now\nlate\n", f"a run lasts as long as its output is held: {held}");
+	check.that(File.exists(mark), "what held the output has come to its end");
+	File.remove(mark);
+	if (!windows) {
+		quiet = shell(top, f"'{own}' mark '{mark}' 2000 >/dev/null 2>&1 &\necho now").stdout.trim();
+	} else if (hasPowerShell()) {
+		// What `cmd` starts gets every handle that `cmd` has, so it always holds the output. This doesn't.
+		string start = f"Start-Process -WindowStyle Hidden '{own}' 'mark \"{mark}\" 2000'; 'now'";
+		quiet = Process.run("powershell", ["-NoProfile", "-Command", start], timeoutMs = 60000).stdout.trim();
+	} else {
+		Console.print("NOT TESTED: a process that lives on without the output: there is no PowerShell here");
+		return;
+	}
+	check.that(quiet == "now" && !File.exists(mark), f"a run doesn't wait for what no longer holds its output: {quiet}");
+	for (i32 i = 0; i < 400 && !File.exists(mark); i += 1) {
+		Clock.sleepMillis(50);
+	}
+	check.that(File.exists(mark), "what the child left behind lives on");
+}
+
+/// What only Windows does with a child.
+void checkWindowsRuns(Checks check, string own, string top) {
+	string percent = Path.join(top, "a%OS%b");
+	Directory.create(percent);
+	File.writeText(Path.join(percent, "it.bat"), "@echo wrong\r\n");
+	check.refuses("percent in the path of a batch file", () => {
+		Process.run(Path.join(percent, "it.bat"));
+	});
+	string window = Process.run(own, ["withoutConsole"]).stdout.trim();
+	check.that(window == "no window", f"the child of a program without a console: {window}");
+	string beats = Path.join(top, "beats");
+	ChildProcess parent = Process.spawn(own, ["runs", "beat", beats]);
+	try {
+		for (i32 i = 0; i < 400 && !File.exists(beats); i += 1) {
+			Clock.sleepMillis(50);
+		}
+		parent.kill();
+		parent.wait();
+	} finally {
+		parent.close();
+	}
+	Clock.sleepMillis(1000);
+	i64 size = File.info(beats).size;
+	Clock.sleepMillis(1000);
+	check.that(size > 0 && File.info(beats).size == size, "a child ends with the program that ran it");
+}
+
+/// What the child wrote, byte by byte, and what isn't a program.
+void checkBytesAndKinds(Checks check, string own, string top) {
+	MemoryRange<u8> bytes = Process.run(own, ["bytes"]).stdoutBytes;
+	check.that(bytes.length == 3 && bytes[0] == 0xFF && bytes[1] == 0 && bytes[2] == 'z', f"every byte of the output: {bytes.length}");
+	string text = Path.join(top, hostPathStyle() == PathStyle.Windows ? "text.exe" : "text");
+	File.copy(own, text);
+	File.writeText(text, "echo no program");
+	check.kind(SystemErrorKind.Unsupported, "a file that is no program", () => {
+		Process.run(text);
+	});
+	check.kind(SystemErrorKind.Unsupported, "a file that is no program, to spawn", () => {
+		Process.spawn(text, []).close();
+	});
+	Map<string, string> all = Env.all();
+	check.that(all["BTRC_CHECK_ONE"] == "parent", "all variables");
+	all.remove("BTRC_CHECK_ONE");
+	string left = Process.run(own, ["env", "BTRC_CHECK_ONE"], all, inheritEnv = false).stdout.trim();
+	check.that(left == "none", f"a variable that was left out: {left}");
+	ProcessOutput much = Process.run(own, ["flood", "32000"], timeoutMs = 60000);
+	check.that(much.stdoutBytes.length == 32000000, "32 MB within a minute");
+	check.that(Process.runStatus(own, ["flood", "100000"]) == 0, "the status of a child that writes 100 MB");
+}
+
 /// Works in the empty folder `top`. `own` is the path of this program.
 public void checkProcesses(Checks check, string own, string top) {
 	bool windows = hostPathStyle() == PathStyle.Windows;
@@ -77,10 +173,10 @@ public void checkProcesses(Checks check, string own, string top) {
 	check.refuses("negative time", () => {
 		Process.run(own, timeoutMs = -1);
 	});
-	check.kind(SystemErrorKind.Other, "too much output", () => {
+	check.kind(SystemErrorKind.TooMuchOutput, "too much output", () => {
 		Process.run(own, ["flood", "1001"], maxOutputBytes = 1000000);
 	});
-	check.kind(SystemErrorKind.Other, "too many errors", () => {
+	check.kind(SystemErrorKind.TooMuchOutput, "too many errors", () => {
 		Process.run(own, ["flood", "1001", "x"], maxOutputBytes = 1000000);
 	});
 	check.that(Process.run(own, ["flood", "1000"], maxOutputBytes = 1000000).stdout.length == 1000000, "just enough output");
@@ -156,6 +252,7 @@ public void checkProcesses(Checks check, string own, string top) {
 			}
 		}
 		check.that(isGone, "what the child started has ended");
+		checkWindowsRuns(check, own, inner);
 		string deep = Path.join(Path.join(top, "a long name ".repeat(12).trim()), "another long name ".repeat(9).trim());
 		Directory.createAll(deep);
 		File.copy(own, Path.join(deep, "far.exe"));
@@ -166,6 +263,8 @@ public void checkProcesses(Checks check, string own, string top) {
 		}
 	}
 
+	checkBytesAndKinds(check, own, inner);
+	checkLeftBehind(check, own, inner);
 	checkRelativePrograms(check, own, Path.join(top, "relative"));
 	ChildProcess slow = Process.spawn(own, ["sleep", "60000"]);
 	try {
@@ -178,7 +277,7 @@ public void checkProcesses(Checks check, string own, string top) {
 	} finally {
 		slow.close();
 	}
-	ChildProcess quick = Process.spawn(own, ["code", "200"], ["BTRC=1", f"PATH={Env.getOr("PATH", "")}", f"SystemRoot={Env.getOr("SystemRoot", "")}"]);
+	ChildProcess quick = Process.spawn(own, ["code", "200"], {"BTRC": "1"});
 	try {
 		check.that(quick.wait() == 200, "spawn with variables");
 	} finally {
@@ -193,7 +292,7 @@ public void checkProcesses(Checks check, string own, string top) {
 	i64 before = openFiles();
 	for (i32 i = 0; i < 20; i += 1) {
 		Process.run(own, ["cat"], stdinData = "x".toBytes());
-		check.kind(SystemErrorKind.Other, "too much again", () => {
+		check.kind(SystemErrorKind.TooMuchOutput, "too much again", () => {
 			Process.run(own, ["flood", "10"], maxOutputBytes = 1);
 		});
 		check.kind(SystemErrorKind.NotFound, "missing again", () => {

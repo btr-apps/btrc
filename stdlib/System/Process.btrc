@@ -143,26 +143,29 @@ public class ShellWords {
 	}
 }
 
-/// Captured exit status and standard output/error streams of a completed child process.
+/// How a child ended, and what it wrote.
 public struct ProcessOutput {
 	public i32 exitCode;
 	public i32 signal;
-	public string stdout;
-	public string stderr;
+	/// What the child wrote to its two output streams, byte by byte.
+	public MemoryRange<u8> stdoutBytes;
+	public MemoryRange<u8> stderrBytes;
 
-	public ProcessOutput(i32 exitCode, i32 signal, string stdout, string stderr) {
+	public ProcessOutput(i32 exitCode, i32 signal, MemoryRange<u8> stdoutBytes, MemoryRange<u8> stderrBytes) {
 		self.exitCode = exitCode;
 		self.signal = signal;
-		self.stdout = stdout;
-		self.stderr = stderr;
+		self.stdoutBytes = stdoutBytes;
+		self.stderrBytes = stderrBytes;
 	}
+
+	/// The standard output as text. Each call reads the bytes again, and those that aren't UTF-8 become U+FFFD.
+	public string stdout { get => UTF8.decodeLossy(self.stdoutBytes); }
+
+	/// The errors as text, like `stdout`.
+	public string stderr { get => UTF8.decodeLossy(self.stderrBytes); }
 
 	/// True when the child exited normally with exit status 0.
 	@inline @realtime public bool isSuccess { get => self.exitCode == 0 && self.signal == 0; }
-
-	@inline @noThrow public bool operator ==(ProcessOutput other) {
-		return self.exitCode == other.exitCode && self.signal == other.signal && self.stdout == other.stdout && self.stderr == other.stderr;
-	}
 }
 
 /// Owned child process handle (`@closes`) supporting `wait`, `tryWait`, and typed `kill(Signal)`.
@@ -273,31 +276,42 @@ public class Process {
 		return signalDescription(sig);
 	}
 
-	/// Spawns `program` with `args` (excluding `argv[0]`) inheriting stdio and full parent environment unless `env` is given.
-	/// `program` is looked up as `findExecutable` does.
-	public static ChildProcess spawn(string program, Vector<string> args, Vector<string>? env = null) {
-		return ChildProcess(platformSpawnProcess(program, args, env));
+	/// Starts `program`, which shares the three standard streams of this program, and doesn't wait for it. The program is looked up, and
+	/// `env` and `inheritEnv` are taken, as in `run`.
+	public static ChildProcess spawn(string program, Vector<string> args, Map<string, string>? env = null, bool inheritEnv = true) {
+		checkChildEnv(env);
+		return ChildProcess(platformSpawnProcess(program, args, env, inheritEnv));
 	}
 
-	/// Runs `program` in the folder `cwd` to its end and returns what it wrote. It's looked up as `findExecutable` does. A relative path
-	/// starts from the folder of this program, not from `cwd`, and so does a relative folder in `PATH`. `args` don't include the
-	/// program itself, and `env` adds to this program's own variables.
+	/// Runs `program` in the folder `cwd` and returns what it wrote. It's looked up as `findExecutable` does. A relative path starts from
+	/// the folder of this program, not from `cwd`, and so does a relative folder in `PATH`. `args` don't include the program itself.
+	/// Android, iOS and iPadOS can't start a child in another folder, so `cwd` throws `SystemErrorKind.Unsupported` there.
 	///
-	/// The program reads `stdinData`, or nothing without it. With `shareStdin` it reads the input of this program instead.
+	/// The child gets this program's variables with those of `env` added or in their place. With `inheritEnv = false` it gets only `env`;
+	/// so to leave one out, take it from a copy of `Env.all()`. Many programs for Windows don't start without `SystemRoot`.
 	///
-	/// After `timeoutMs` the child and the processes it started are ended, and this throws `SystemErrorKind.TimedOut`. The same happens
-	/// with `SystemErrorKind.Other` when it writes more than `maxOutputBytes` to one of its two output streams. Bytes that aren't UTF-8
-	/// become U+FFFD.
+	/// The child reads `stdinData`, or nothing without it. With `shareStdin` it reads the input of this program instead. It belongs to
+	/// the same terminal as this program: it can ask there for a password, and Ctrl-C ends both.
+	///
+	/// This returns when the child has ended and both of its output streams are at their end. A process that the child leaves behind
+	/// in the background may hold those open for longer than the child itself. On Windows one that `cmd` started always does.
+	///
+	/// After `timeoutMs` this throws `SystemErrorKind.TimedOut`, and `SystemErrorKind.TooMuchOutput` when the child writes more than
+	/// `maxOutputBytes` to one of its two output streams: 64 MiB (67,108,864 bytes) unless you say otherwise. Either one ends the child
+	/// and the processes that it started. A process survives it if its own parent has ended and it has also left the child's group or
+	/// session, as a daemon does, or no longer holds the output; on Windows if it has asked to leave the child's job. So does everything
+	/// that this program may not end, such as `sudo`, and on iOS and iPadOS everything but the child.
 	///
 	/// On Windows a `.bat` or `.cmd` program throws `InvalidArgumentError` for an argument that contains `"`, `%` or a line
-	/// break, because `cmd.exe` could run part of it as a command.
-	public static ProcessOutput run(string program, Vector<string>? args = null, Map<string, string>? env = null, string? cwd = null, MemoryRange<u8>? stdinData = null, i32? timeoutMs = null, bool shareStdin = false, i64 maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES) {
-		var (exitCode, sig, output, errors) = platformRunProcess(ProcessRun(program, args || Vector<string>(), env, cwd, stdinData, timeoutMs, shareStdin, maxOutputBytes));
-		return ProcessOutput(exitCode, sig, UTF8.decodeLossy(output), UTF8.decodeLossy(errors));
+	/// break, and for a path that contains `%`, because `cmd.exe` would take part of it for a variable or a command.
+	public static ProcessOutput run(string program, Vector<string>? args = null, Map<string, string>? env = null, string? cwd = null, MemoryRange<u8>? stdinData = null, i32? timeoutMs = null, bool shareStdin = false, i64 maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES, bool inheritEnv = true) {
+		var (exitCode, sig, output, errors) = platformRunProcess(ProcessRun(program, args || Vector<string>(), env, inheritEnv, cwd, stdinData, timeoutMs, shareStdin, maxOutputBytes));
+		return ProcessOutput(exitCode, sig, output, errors);
 	}
 
-	/// Like `run`, but returns only the exit code.
-	public static i32 runStatus(string program, Vector<string>? args = null, Map<string, string>? env = null, string? cwd = null, MemoryRange<u8>? stdinData = null, i32? timeoutMs = null, bool shareStdin = false, i64 maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES) {
-		return Process.run(program, args, env, cwd, stdinData, timeoutMs, shareStdin, maxOutputBytes).exitCode;
+	/// Like `run`, but returns only the exit code. What the child writes is dropped, however much it is.
+	public static i32 runStatus(string program, Vector<string>? args = null, Map<string, string>? env = null, string? cwd = null, MemoryRange<u8>? stdinData = null, i32? timeoutMs = null, bool shareStdin = false, bool inheritEnv = true) {
+		var (exitCode, _, _, _) = platformRunProcess(ProcessRun(program, args || Vector<string>(), env, inheritEnv, cwd, stdinData, timeoutMs, shareStdin, null));
+		return exitCode;
 	}
 }

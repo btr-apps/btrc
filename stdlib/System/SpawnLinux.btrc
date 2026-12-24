@@ -1,0 +1,15 @@
+//! What starting a child takes on Linux.
+
+import Library.System.RawSpawn;
+
+/// None: every descriptor that this package opens is marked in the same call, so that no child gets it.
+@inline i16 spawnFlags() {
+	return 0;
+}
+
+/// Nothing to do: the child gets what isn't marked.
+@inline void shareDescriptor(SpawnFileActions actions, i32 fd) {}
+
+void startInFolder(SpawnFileActions actions, string cwd) {
+	posix_spawn_file_actions_addchdir_np(actions, cwd);
+}

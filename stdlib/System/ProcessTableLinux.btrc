@@ -1,0 +1,100 @@
+//! The processes of Linux and Android, from `/proc`.
+
+import Interop.Posix.Fd;
+import Interop.Posix.Process;
+import Interop.Posix.Raw;
+import Library.System.DirectoryBackend;
+import Library.System.Error;
+import Library.System.File;
+import Library.System.PidFd;
+import Library.System.ProcessFacts;
+import Library.System.RawPidFd;
+import Library.System.RawPosix;
+
+/// Where the numbers stand in `/proc/<pid>/stat`, counted from the one after the program's name.
+const i64 STAT_PARENT = 1;
+const i64 STAT_GROUP = 2;
+const i64 STAT_SESSION = 3;
+const i64 STAT_STARTED = 19;
+
+/// Whether `/proc` is there and counts processes as this program does. In a container it can be that of the system outside.
+bool canSeeProcesses() {
+	try {
+		return File.readLink("/proc/self") == f"{processId()}";
+	} catch (SystemError none) {
+		return false;
+	}
+}
+
+/// Reads what there is to know about `pid`, or returns `null` if it has ended or `/proc` doesn't show it.
+ProcessFacts? readProcessFacts(i32 pid) {
+	try {
+		string text = File.readText(f"/proc/{pid}/stat");
+		// The name comes in parentheses and may itself contain spaces and parentheses.
+		i64 end = text.lastIndexOf(") ");
+		Vector<string> numbers = text.slice(end + 2, text.length).split(" ");
+		if (end < 0 || numbers.length <= STAT_STARTED) {
+			return null;
+		}
+		return ProcessFacts(pid, i32(numbers[STAT_PARENT].parseI64() || 0), i32(numbers[STAT_GROUP].parseI64() || 0), i32(numbers[STAT_SESSION].parseI64() || 0), numbers[STAT_STARTED].parseI64() || 0);
+	} catch (SystemError gone) {
+		return null;
+	}
+}
+
+/// Every process that this program can see.
+Vector<ProcessFacts> readProcessTable() {
+	Vector<ProcessFacts> table = [];
+	for name in platformListDirectory("/proc") {
+		i64? pid = name.parseI64();
+		ProcessFacts? facts = pid != null ? readProcessFacts(i32(pid)) : null;
+		if (facts != null) {
+			table.push(facts);
+		}
+	}
+	return table;
+}
+
+/// What a process that holds the pipe of `reader` shows for it.
+string pipeName(i32 reader) {
+	return File.readLink(f"/proc/self/fd/{reader}");
+}
+
+/// Whether `pid` holds one of the pipes `names`, as far as this program may know.
+bool holdsPipe(i32 pid, Vector<string> names) {
+	try {
+		string folder = f"/proc/{pid}/fd";
+		for fd in platformListDirectory(folder) {
+			try {
+				if (names.contains(File.readLink(f"{folder}/{fd}"))) {
+					return true;
+				}
+			} catch (SystemError closed) {}
+		}
+	} catch (SystemError hidden) {}
+	return false;
+}
+
+/// Ends the process `seen` if it's still the same. Returns `false` if it has changed meanwhile and has to be looked at again.
+bool endProcess(ProcessFacts seen) {
+	FileDescriptor? process = openProcess(seen.pid);
+	try {
+		ProcessFacts? now = readProcessFacts(seen.pid);
+		if (now == null) {
+			return true;
+		}
+		if (!seen.isUnchanged(now)) {
+			return false;
+		}
+		if (process != null) {
+			syscall(i64(SYS_pidfd_send_signal()), i64(process.raw()), i64(SIGKILL()), 0, 0);
+		} else {
+			sendSignal(seen.pid, i32(SIGKILL()));
+		}
+	} catch (PlatformError ignored) {
+		// It has ended, or it belongs to another user.
+	} finally {
+		process?.close();
+	}
+	return true;
+}

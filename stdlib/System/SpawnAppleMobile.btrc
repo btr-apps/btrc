@@ -1,0 +1,26 @@
+//! What starting a child takes on iOS and iPadOS, which allow it only in the simulator.
+
+import Interop.Posix.Raw;
+import Library.System.ProcessRun;
+import Library.System.RawPosix;
+import Library.System.RawSpawn;
+
+/// The child gets no descriptor but the ones that it's given by name.
+i16 spawnFlags() {
+	return i16(POSIX_SPAWN_CLOEXEC_DEFAULT());
+}
+
+/// Leaves the standard stream `fd` as it is in this program, which may have closed it.
+void shareDescriptor(SpawnFileActions actions, i32 fd) {
+	try {
+		fcntl(fd, i32(F_GETFD()), 0);
+	} catch (PlatformError closed) {
+		return;
+	}
+	posix_spawn_file_actions_addinherit_np(actions, fd);
+}
+
+/// The system has no call for it.
+void startInFolder(SpawnFileActions actions, string cwd) {
+	throw noChildFolder(i32(EOPNOTSUPP()), cwd);
+}

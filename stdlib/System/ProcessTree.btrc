@@ -1,0 +1,95 @@
+//! Ends a child together with what it started. Only a run that has reached a limit needs this, and only such a run pays for it.
+
+import Interop.Posix.Process;
+import Interop.Posix.Raw;
+import Library.Core.Time.Duration;
+import Library.System.Clock;
+import Library.System.Error;
+import Library.System.ProcessFacts;
+import Library.System.ProcessTable;
+import Library.System.RawPosix;
+
+/// How long to look for processes that start faster than they're ended.
+const i64 TREE_SEARCH_NANOS = 1000000000;
+
+/// The processes of one run: its child, those that descend from it, and those that lost their parent and still hold its output.
+class ProcessTree {
+	private ProcessFacts own;
+	private ProcessFacts child;
+	private Vector<string> pipes;
+
+	ProcessTree(ProcessFacts own, ProcessFacts child, Vector<string> pipes) {
+		self.own = own;
+		self.child = child;
+		self.pipes = pipes;
+	}
+
+	/// Whether `one` was left behind by the run. Holding its output isn't enough, because a program can hand a descriptor to one that
+	/// was there before, as `ssh` does with its connection to a computer. So it must have started after the child and still be in the
+	/// group and session that the child started in, which a daemon leaves. A child of this program belongs to another run.
+	private bool isLeftBehind(ProcessFacts one) {
+		return one.isLaterThan(self.child) && one.group == self.own.group && one.session == self.own.session && one.parent != self.own.pid && one.pid != self.own.pid && holdsPipe(one.pid, self.pipes);
+	}
+
+	/// The processes of the run in `table`, parents before their children.
+	private Vector<ProcessFacts> findIn(Vector<ProcessFacts> table) {
+		Vector<ProcessFacts> found = [];
+		for one in table {
+			if (one == self.child || self.isLeftBehind(one)) {
+				found.push(one);
+			}
+		}
+		for (i64 i = 0; i < found.length; i += 1) {
+			i32 parent = found[i].pid;
+			for one in table {
+				if (one.parent == parent && one.pid != self.own.pid && !found.contains(one)) {
+					found.push(one);
+				}
+			}
+		}
+		return found;
+	}
+
+	/// Ends them all. What one of them starts in the meantime shows up in the next round.
+	void end() {
+		Vector<ProcessFacts> ended = [];
+		i64 deadline = Clock.monotonicNanos() + TREE_SEARCH_NANOS;
+		bool isSearching = true;
+		while (isSearching && Clock.monotonicNanos() < deadline) {
+			isSearching = false;
+			for one in self.findIn(readProcessTable()) {
+				if (!ended.contains(one)) {
+					isSearching = true;
+					if (endProcess(one)) {
+						ended.push(one);
+					}
+				}
+			}
+		}
+	}
+}
+
+/// Ends the child `pid` of this program alone. Its number is still its own, because nobody has waited for it yet, unless this program
+/// ignores the end of its children.
+void endChildAlone(i32 pid) {
+	waitid(i32(P_PID()), u32(pid), SignalInfo(), i32(WEXITED() | WNOWAIT() | WNOHANG()));
+	sendSignal(pid, i32(SIGKILL()));
+}
+
+/// Ends the child `pid` of this program and what it started, as far as this program may. `pipes` are the names of its output pipes.
+///
+/// A process survives this if it has lost its parent and also left the group or gave up the output.
+@noThrow void endProcessTree(i32 pid, Vector<string> pipes) {
+	try {
+		bool canSee = canSeeProcesses();
+		ProcessFacts? own = canSee ? readProcessFacts(processId()) : null;
+		ProcessFacts? child = canSee ? readProcessFacts(pid) : null;
+		if (own != null && child != null && child.parent == own.pid) {
+			ProcessTree(own, child, pipes).end();
+		} else {
+			endChildAlone(pid);
+		}
+	} catch (IError ignored) {
+		// Nothing is left that this program could end.
+	}
+}

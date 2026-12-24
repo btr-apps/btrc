@@ -9,25 +9,53 @@ import Library.System.File;
 /// The most that one output stream may hold unless the caller says otherwise.
 public const i64 DEFAULT_MAX_OUTPUT_BYTES = 67108864;
 
+/// What the wait for a child returns instead of a descriptor.
+const i32 NOTHING_READY = -1;
+const i32 CHILD_ENDED = -2;
+
+/// The error for a file that is there and isn't a program.
+SystemError notAProgram(string operation, i32 code, string program) {
+	return SystemError(SystemErrorKind.Unsupported, code, operation, program, "this system can't run this file; a script has to name its program in a first line that starts with #!");
+}
+
+/// The error on a system that can't start a child in another folder.
+SystemError noChildFolder(i32 code, string cwd) {
+	return SystemError(SystemErrorKind.Unsupported, code, "Process.run", cwd, "this system can't start a program in another folder");
+}
+
+/// Checks the variables that a caller wants for a child.
+void checkChildEnv(Map<string, string>? env) {
+	if (env == null) {
+		return;
+	}
+	for name in env.keys() {
+		if (name.isEmpty || name.contains("=") || name.contains("\0") || (env[name] || "").contains("\0")) {
+			throw InvalidArgumentError("names of environment variables must not be empty or contain '=', and neither names nor values may contain NUL bytes");
+		}
+	}
+}
+
 /// One run of a program, with everything the caller asked for.
 struct ProcessRun {
 	string program;
 	Vector<string> args;
 	Map<string, string>? env;
+	bool inheritEnv;
 	string? cwd;
 	MemoryRange<u8>? stdinData;
 	bool shareStdin;
 	i32? timeoutMs;
-	i64 maxOutputBytes;
+	/// `null` if nobody wants the output, which is then read and dropped.
+	i64? maxOutputBytes;
 	/// When the time is up, on the monotonic clock. `I64_MAX` is never.
 	i64 deadlineNanos;
 
 	/// Checks the request. The time starts now.
-	ProcessRun(string program, Vector<string> args, Map<string, string>? env, string? cwd, MemoryRange<u8>? stdinData, i32? timeoutMs, bool shareStdin, i64 maxOutputBytes) {
+	ProcessRun(string program, Vector<string> args, Map<string, string>? env, bool inheritEnv, string? cwd, MemoryRange<u8>? stdinData, i32? timeoutMs, bool shareStdin, i64? maxOutputBytes) {
 		if (timeoutMs != null && timeoutMs < 0) {
 			throw InvalidArgumentError("Process.run timeoutMs must not be negative");
 		}
-		if (maxOutputBytes < 0) {
+		if (maxOutputBytes != null && maxOutputBytes < 0) {
 			throw InvalidArgumentError("Process.run maxOutputBytes must not be negative");
 		}
 		if (shareStdin && stdinData != null) {
@@ -41,16 +69,11 @@ struct ProcessRun {
 				throw SystemError(SystemErrorKind.NotDirectory, 0, "Process.run", cwd, "working directory is not a directory");
 			}
 		}
-		if (env != null) {
-			for name in env.keys() {
-				if (name.isEmpty || name.contains("=") || name.contains("\0") || (env[name] || "").contains("\0")) {
-					throw InvalidArgumentError("Process.run environment names must not be empty or contain '=', and neither names nor values may contain NUL bytes");
-				}
-			}
-		}
+		checkChildEnv(env);
 		self.program = program;
 		self.args = args;
 		self.env = env;
+		self.inheritEnv = inheritEnv;
 		self.cwd = cwd;
 		self.stdinData = stdinData;
 		self.shareStdin = shareStdin;
@@ -71,8 +94,12 @@ struct ProcessRun {
 
 	/// Adds what the child wrote to what is kept of that stream.
 	void keep(ByteBuffer kept, MemoryRange<u8> bytes) {
-		if (kept.length + bytes.length > self.maxOutputBytes) {
-			throw SystemError(SystemErrorKind.Other, 0, "Process.run", self.program, f"the program wrote more than {self.maxOutputBytes} bytes to one stream");
+		i64? limit = self.maxOutputBytes;
+		if (limit == null) {
+			return;
+		}
+		if (kept.length + bytes.length > limit) {
+			throw SystemError(SystemErrorKind.TooMuchOutput, 0, "Process.run", self.program, f"the program wrote more than {limit} bytes to one stream");
 		}
 		kept.writeBytes(bytes);
 	}

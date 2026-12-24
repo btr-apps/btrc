@@ -20,7 +20,7 @@ const i32 ERR_KIND_OTHER = 11;
 const i32 ERR_KIND_UNSUPPORTED = 12;
 
 /// Portable classification of OS and I/O errors.
-public enum SystemErrorKind : i32 { NotFound = 0, PermissionDenied = 1, AlreadyExists = 2, IsDirectory = 3, NotDirectory = 4, InvalidPath = 5, Interrupted = 6, WouldBlock = 7, BrokenPipe = 8, TimedOut = 9, ConnectionRefused = 10, Other = 11, Unsupported = 12 }
+public enum SystemErrorKind : i32 { NotFound = 0, PermissionDenied = 1, AlreadyExists = 2, IsDirectory = 3, NotDirectory = 4, InvalidPath = 5, Interrupted = 6, WouldBlock = 7, BrokenPipe = 8, TimedOut = 9, ConnectionRefused = 10, Other = 11, Unsupported = 12, TooMuchOutput = 13 }
 
 @inline @realtime SystemErrorKind systemErrorKindFromId(i32 id) {
 	switch (id) {
@@ -99,6 +99,8 @@ public class SystemError extends Error {
 				return "connection refused";
 			case SystemErrorKind.Unsupported:
 				return "unsupported";
+			case SystemErrorKind.TooMuchOutput:
+				return "too much output";
 			case SystemErrorKind.Other:
 				return "system error";
 		}

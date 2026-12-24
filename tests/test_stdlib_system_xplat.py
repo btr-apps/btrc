@@ -187,13 +187,12 @@ void main() {
                     "DeleteProcThreadAttributeList",
                     "PROC_THREAD_ATTRIBUTE_HANDLE_LIST",
                     "CreateEventW",
-                    "ResetEvent",
                     "WaitForMultipleObjects",
-                    "CREATE_SUSPENDED",
-                    "AssignProcessToJobObject",
+                    "CREATE_NO_WINDOW",
+                    "PROC_THREAD_ATTRIBUTE_JOB_LIST",
                     "TerminateJobObject",
                     "JOB_OBJECT_LIMIT_BREAKAWAY_OK",
-                    "ResumeThread",
+                    "JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE",
                     "CreateToolhelp32Snapshot",
                     "WAIT_FAILED",
                     "GetOverlappedResult",
@@ -231,7 +230,7 @@ void main() {
                     "GetConsoleMode",
                 ):
                     self.assertIn(api, joined_c, f"Expected real Win32 API `{api}` in emitted C")
-                for forbidden in ("SetStdHandle", "OpenProcess", "SetFilePointer(", "STILL_ACTIVE", "fmemopen", "__BTRC_TRACKED_ENV_KEYS"):
+                for forbidden in ("SetStdHandle", "PeekNamedPipe", "OpenProcess", "SetFilePointer(", "STILL_ACTIVE", "fmemopen", "__BTRC_TRACKED_ENV_KEYS"):
                     self.assertNotIn(forbidden, joined_c, f"Forbidden workaround `{forbidden}` still present in Windows C")
 
                 windows.compile(r_app.outputs, td)

@@ -1,0 +1,66 @@
+//! Starts a child on every POSIX system. `Process.run` and `Process.spawn` differ only in where the child's three standard streams lead.
+
+import Interop.Posix.Raw;
+import Library.System.Error;
+import Library.System.ProcessRun;
+import Library.System.RawPosix;
+import Library.System.RawSpawn;
+import Library.System.SpawnTarget;
+
+/// For a stream that the child shares with this program.
+const i32 SHARED_STREAM = -1;
+/// For an input with nothing in it.
+const i32 NO_INPUT = -2;
+
+/// Where the three standard streams of a child lead: to a descriptor of this program, `SHARED_STREAM` or `NO_INPUT`.
+struct ChildStreams {
+	i32 input;
+	i32 output;
+	i32 errors;
+
+	ChildStreams(i32 input, i32 output, i32 errors) {
+		self.input = input;
+		self.output = output;
+		self.errors = errors;
+	}
+}
+
+void addStream(SpawnFileActions actions, i32 from, i32 to) {
+	if (from == SHARED_STREAM) {
+		shareDescriptor(actions, to);
+	} else if (from == NO_INPUT) {
+		posix_spawn_file_actions_addopen(actions, to, "/dev/null", i32(O_RDONLY()), 0);
+	} else {
+		posix_spawn_file_actions_adddup2(actions, from, to);
+	}
+}
+
+/// Starts the program `path` in the folder `cwd` and returns its process id. It stays in the process group of this program: a
+/// terminal sends Ctrl-C to that group, and stops every other one that reads from it.
+i32 startPosixChild(string path, Vector<string> argv, Vector<string> envp, string? cwd, ChildStreams streams) {
+	SpawnFileActions actions = SpawnFileActions();
+	posix_spawn_file_actions_init(actions);
+	try {
+		SpawnAttr attr = SpawnAttr();
+		posix_spawnattr_init(attr);
+		try {
+			posix_spawnattr_setflags(attr, spawnFlags());
+			if (cwd != null) {
+				startInFolder(actions, cwd);
+			}
+			addStream(actions, streams.input, i32(STDIN_FILENO()));
+			addStream(actions, streams.output, i32(STDOUT_FILENO()));
+			addStream(actions, streams.errors, i32(STDERR_FILENO()));
+			return posix_spawn(path, actions, attr, argv, envp);
+		} finally {
+			posix_spawnattr_destroy(attr);
+		}
+	} catch (PlatformError e) {
+		if (e.code == i32(ENOEXEC())) {
+			throw notAProgram("posix_spawn", e.code, path);
+		}
+		throw SystemError.fromPlatformError(e, path);
+	} finally {
+		posix_spawn_file_actions_destroy(actions);
+	}
+}

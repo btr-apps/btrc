@@ -7,8 +7,5 @@ convention win_proc;
 	rawType = "Address<u8>", cType = "HANDLE")
 handle win_proc_handle;
 
-@map(kind = "buffer_pair", lenNames = "nBufferSize")
-rule win_proc_peek_pair;
-
 @map(kind = "enum_scalar", foreign = "JOBOBJECTINFOCLASS", to = "i32")
 rule win_proc_job_info_class;

@@ -96,6 +96,9 @@ public string buildWinCommandLine(string program, Vector<string> args) {
 		throw InvalidArgumentError("Windows executable program name must be non-empty and must not contain '\"' or NUL bytes");
 	}
 	bool isBatch = isWinBatchFile(program);
+	if (isBatch && program.contains("%")) {
+		throw InvalidArgumentError(f"cmd.exe would take a part of the batch file's own path for a variable, because it contains '%': {program}");
+	}
 	Vector<string> parts = Vector<string>(args.length + 1);
 	parts.push(f"\"{program}\"");
 	for a in args {
