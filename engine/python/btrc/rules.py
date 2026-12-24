@@ -15,9 +15,9 @@ since the same facts say what is in it: see @virtual and @synthesized(virtualTab
 
 from collections.abc import Callable
 
-from . import effects, layout, ownership
+from . import captures, effects, layout, ownership
 from .intervals import check_range_override, const_int, constant
-from .flow_analysis import analyze_captures, ends, every, marked
+from .flow_analysis import ends, every, marked, within
 from .inference import Core
 from .loader import TYPE, VALUE
 from .reader import Parameter
@@ -35,7 +35,9 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
         if checker.table.owner is not None:
             replaces(checker, declaration)
     if checker.has_lambdas:
-        checker.mutated |= analyze_captures(declaration, checker.types)
+        taken = captures.Captures(checker, declaration)
+        checker.mutated |= taken.changed
+        checker.lasting = taken.lasting(declaration)
     if checker.has_exhaustive:
         check_exhaustive(checker, declaration)
     if checker.has_handles:
@@ -119,20 +121,6 @@ def outer_return(code: Core | list) -> Core | None:
 def field_label(name: str) -> str:
     """The user-facing name of a field (or of a synthetic backing field `Owner.prop.slot`)."""
     return name.split(".")[1] if "." in name else name
-
-
-def within(core: Core, wanted: Callable[[Parameter], bool]) -> Core | None:
-    """The node that this node is, or wraps, which has a parameter that `wanted` holds for."""
-    if core.values is None or core.feature.kind == VALUE:
-        return None
-    if any(wanted(parameter) for parameter in core.feature.parameters):
-        return core
-    for value in core.values:
-        for each in value if isinstance(value, list) else [value]:
-            found = isinstance(each, Core) and within(each, wanted)
-            if found:
-                return found
-    return None
 
 
 def assigned_field(nodes: list[Core], read: Core, own_type) -> str | None:
@@ -296,8 +284,7 @@ def check_override(checker: Checker, type, word: Word, own: dict, inherited, rep
         raise CheckError(word, "E0128", f"'{word.text}' must match '{word.text}' of '{inherited.word}': {detail}")
     if overrides and replaced is not None:
         checker.replaced.append(((inherited, replaced), (type, own)))
-        effects.check_override(word, own.get("forbids", ()), own.get("effects", ()),
-                               replaced.get("forbids", ()), replaced.get("effects", ()), inherited.word)
+        effects.check_override(checker.language, word, own, replaced, inherited.word)
         ownership.check_override(checker.language, word, own, replaced, inherited.word)
         check_range_override(word, own, replaced, inherited.word)
 
@@ -427,8 +414,7 @@ def inherits(checker: Checker, core: Core) -> None:
             if declaring not in chain:
                 checker.replaced.append(((declaring, function), used))
                 w = Word(word, name.token, name.expansion)
-                effects.check_override(w, used[1].get("forbids", ()), used[1].get("effects", ()),
-                                       function.get("forbids", ()), function.get("effects", ()), declaring.word)
+                effects.check_override(checker.language, w, used[1], function, declaring.word)
                 ownership.check_override(checker.language, w, used[1], function, declaring.word)
                 check_range_override(w, used[1], function, declaring.word)
             if slot is not None and emit_vt:

@@ -58,7 +58,7 @@ def _write_tree(root: Path, files: dict[str, str]) -> None:
     for rel, text in files.items():
         p = root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text)
+        p.write_text("#pragma once\n" + text if p.suffix == ".h" else text)  # like real headers, they are included more than once
 
 
 LINUX_STUB_HEADERS = {
@@ -67,6 +67,7 @@ LINUX_STUB_HEADERS = {
         "typedef int32_t pid_t; typedef uint32_t uid_t; typedef uint32_t gid_t;\n"
         "typedef int64_t off_t; typedef int64_t ssize_t; typedef uint32_t mode_t;\n"
         "#define SEEK_SET 0\n#define SEEK_CUR 1\n#define SEEK_END 2\n#define _SC_NPROCESSORS_ONLN 84\n"
+        "#define STDIN_FILENO 0\n#define STDOUT_FILENO 1\n#define STDERR_FILENO 2\n"
         "int close(int fd);\n"
         "ssize_t read(int fd, void *buf, size_t nbyte);\n"
         "ssize_t write(int fd, const void *buf, size_t nbyte);\n"
@@ -89,20 +90,26 @@ LINUX_STUB_HEADERS = {
         "int open(const char *path, int oflag, ...);\n"
     ),
     "usr/include/sys/stat.h": (
-        "#include <stdint.h>\n"
+        "#include <stdint.h>\n#include <time.h>\n#include <unistd.h>\n"
         "#define S_IFMT 61440\n#define S_IFDIR 16384\n#define S_IFREG 32768\n#define S_IFLNK 40960\n"
-        "struct stat { int64_t st_size; uint32_t st_mode; uint32_t st_uid; uint32_t st_gid; uint64_t st_nlink; int64_t st_mtime; };\n"
+        "struct stat { int64_t st_size; uint32_t st_mode; uint32_t st_uid; uint32_t st_gid; uint64_t st_nlink; uint64_t st_dev; uint64_t st_ino; "
+        "struct timespec st_mtim; };\n"
         "int stat(const char *path, struct stat *buf);\n"
         "int lstat(const char *path, struct stat *buf);\n"
-        "int fstat(int fd, struct stat *buf);\n"
+        "int fstat(int fd, struct stat *buf); int fstatat(int fd, const char *path, struct stat *buf, int flags);\n"
         "int mkdir(const char *path, mode_t mode);\n"
         "int chmod(const char *path, mode_t mode);\n"
+    ),
+    "usr/include/sys/vfs.h": (
+        "#include <stdint.h>\n"
+        "struct statfs { int64_t f_bsize; uint64_t f_bavail; int64_t f_frsize; };\n"
+        "int statfs(const char *path, struct statfs *buf);\n"
     ),
     "usr/include/dirent.h": (
         "#include <stdint.h>\n"
         "typedef struct __dirstream DIR;\n"
         "struct dirent { uint8_t d_type; char d_name[256]; };\n"
-        "DIR *opendir(const char *name); struct dirent *readdir(DIR *dirp); int closedir(DIR *dirp);\n"
+        "DIR *opendir(const char *name); DIR *fdopendir(int fd); struct dirent *readdir(DIR *dirp); int closedir(DIR *dirp);\n"
     ),
     "usr/include/stdlib.h": (
         "#include <stddef.h>\n"
@@ -151,8 +158,18 @@ LINUX_STUB_HEADERS = {
         "int posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *attr, char *const argv[], char *const envp[]);\n"
         "int posix_spawnp(pid_t *pid, const char *file, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *attr, char *const argv[], char *const envp[]);\n"
     ),
-    "usr/include/sys/wait.h": "#define WNOHANG 1\npid_t waitpid(pid_t pid, int *status, int options);\n",
-    "usr/include/signal.h": "int kill(pid_t pid, int sig);\n",
+    "usr/include/sys/wait.h": (
+        "#include <signal.h>\n"
+        "#define WNOHANG 1\n#define WEXITED 4\n#define WNOWAIT 0x01000000\n"
+        "typedef enum { P_ALL, P_PID, P_PGID } idtype_t;\n"
+        "pid_t waitpid(pid_t pid, int *status, int options);\n"
+        "int waitid(idtype_t type, unsigned int id, siginfo_t *info, int options);\n"
+    ),
+    "usr/include/signal.h": (
+        "#ifndef _SIGNAL_H\n#define _SIGNAL_H\n#include <unistd.h>\n"
+        "typedef struct { int si_signo; int others[31]; } siginfo_t;\n"
+        "int kill(pid_t pid, int sig);\n#endif\n"
+    ),
     "usr/include/sys/socket.h": "int socket(int domain, int type, int proto); int shutdown(int fd, int how);\n",
     "usr/include/poll.h": (
         "#include <stdint.h>\n"
@@ -298,6 +315,8 @@ WIN32_STUB_HEADERS = {
         "BOOL CreateDirectoryW(LPCWSTR lpPathName, LPSECURITY_ATTRIBUTES lpSecurityAttributes);\n"
         "BOOL RemoveDirectoryW(LPCWSTR lpPathName);\n"
         "DWORD GetCurrentProcessId(void);\n"
+        "DWORD GetFullPathNameW(LPCWSTR lpFileName, DWORD nBufferLength, LPWSTR lpBuffer, LPWSTR *lpFilePart);\n"
+        "UINT GetSystemDirectoryW(LPWSTR lpBuffer, UINT uSize); DWORD GetTempPathW(DWORD nBufferLength, LPWSTR lpBuffer);\n"
         "BOOL QueryPerformanceCounter(LARGE_INTEGER *lpPerformanceCount);\n"
         "BOOL QueryPerformanceFrequency(LARGE_INTEGER *lpFrequency);\n"
         "void Sleep(DWORD dwMilliseconds);\n"
@@ -514,11 +533,11 @@ class InteropPackagesTests(unittest.TestCase):
                 "\tMemoryRange<u16> bad = MemoryRange.allocate<u16>(2);\n"
                 "\tbad[0] = 55296; bad[1] = 0;\n"
                 "\tstring r3 = wideToUtf8(bad);\n"
-                "\tbool repOk = r3.length == 3 && r3.byteAt(0) == 239 && r3.byteAt(1) == 191 && r3.byteAt(2) == 189;\n"
+                "\tMemoryRange<u16> badAgain = utf8ToWideNullTerminated(r3);\n"
+                "\tbool halfOk = badAgain.length == 2 && badAgain[0] == 55296 && badAgain[1] == 0;\n"
                 '\tMemoryRange<u16> wempty = utf8ToWideNullTerminated("");\n'
-                "\tMemoryRange<u8> ovl = MemoryRange.allocate<u8>(2);\n"
-                "\tovl[0] = 192; ovl[1] = 175;\n"
-                "\tMemoryRange<u16> wovl = utf8ToWideNullTerminated(string.fromBytes(ovl, 2));\n"
+                '\tstring half = "é".slice(0, 1);\n'
+                "\tMemoryRange<u16> wovl = utf8ToWideNullTerminated(half + half);\n"
                 "\tbool ovlOk = wovl.length == 3 && wovl[0] == 65533 && wovl[1] == 65533 && wovl[2] == 0;\n"
                 '\tstring loc = Locale.normalizeTag("EN_us");\n'
                 '\tstring loc2 = Locale.normalizeTag("zh_Hans_cn");\n'
@@ -527,7 +546,7 @@ class InteropPackagesTests(unittest.TestCase):
                 '\tbool sec1 = isSecureOrigin("https://example.com") && isSecureOrigin("http://localhost:8080/a") && isSecureOrigin("https://[::1]:443");\n'
                 '\tbool sec2 = isSecureOrigin("http://example.com") || isSecureOrigin("http://localhost.evil.com") || isSecureOrigin("http://127.0.0.1.evil.com") || isSecureOrigin("http://localhost@evil.com") || isSecureOrigin("https://") || isSecureOrigin("https://?foo") || isSecureOrigin("https://#bar") || isSecureOrigin("http://localhost:99999") || isSecureOrigin("https://[not!ipv6]");\n'
                 '\tWebPowerState wps = WebPowerState(true, 90);\n'
-                '\tConsole.print(f"{w1.length}:{w1[0]}:{w1[1]}:{w1[2]}:{w1[3]}:{r1 == s1}:{wr.length}:{wr[0]}:{wr[1]}:{r2 == rocket}:{repOk && ovlOk}:{wempty.length == 1 && wempty[0] == 0}:{loc}:{loc2}:{loc3}:{loc4}:{sec1}:{sec2}:{wps.charging}");\n'
+                '\tConsole.print(f"{w1.length}:{w1[0]}:{w1[1]}:{w1[2]}:{w1[3]}:{r1 == s1}:{wr.length}:{wr[0]}:{wr[1]}:{r2 == rocket}:{halfOk && ovlOk}:{wempty.length == 1 && wempty[0] == 0}:{loc}:{loc2}:{loc3}:{loc4}:{sec1}:{sec2}:{wps.charging}");\n'
                 "}\n"
             )
             pkg = _make_consumer(tmp, "PureInteropApp", [

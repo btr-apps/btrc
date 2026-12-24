@@ -19,6 +19,7 @@ from .meta import (META, Meta, declare_alias, declare_extra, read_type_meta, reg
 from .reader import (Bare, Declaration, Feature, LanguageError, Reader, a, once, only_one, package, qualifiers,
                      read, split)
 
+COMPILED = "compiled"  # in a helper: the declaration it is used in, as another target compiles it: see embedded.py
 HELPER = "helper"  # in a target's file: code of the target's own that its templates share, as {helper.name}
 TYPE_NAME = re.compile(r"(?<![@:\w.$])[\w.$]+")  # one name in a type, skipping `@tag` effect prefixes
 
@@ -98,6 +99,7 @@ class Language:
         self.features: list[Feature] = []
         self.targets: dict[str, TargetFile] = {}  # by target
         self.symbols: tuple[str, ...] = ()
+        self.lists: set[str] = set()  # the symbols that start a list of what follows their first part
         self.keywords: frozenset[str] = frozenset()  # the words in its patterns, which no name can be
         self.grammar = self.target = None  # parser, lowering, and code generator caches
         self.pruned_targets = False
@@ -161,6 +163,10 @@ class Language:
         arguments = [self.flat(each) for each in arguments]
         nested = head in self.flattens and split(arguments[0])[0] == head
         return arguments[0] if nested else f"{head}<{','.join(arguments)}>"
+
+    def converts(self, feature: Feature) -> bool:
+        """Whether a feature's value is the one of its first parameter, as another type."""
+        return feature.cast or feature in self.narrowed or feature in self.implicit
 
     def spell(self, type: str, full: bool = False) -> str:
         """A type as a program writes it, for a message: `i64?` for `Optional<i64>`, and `Box<i64>`
@@ -227,6 +233,9 @@ class Language:
             self.targets[name].target = declaration
         elif keyword == "language" and not self.name:
             self.name, self.top = name, str(declaration.all("root")[0].values[0]) if declaration.all("root") else ""
+            self.lists = {each.text() for each in declaration.all("list")}
+            if any(len(each) < 2 or not each.endswith("(") or each[0].isalnum() for each in self.lists):
+                raise LanguageError(f"{where}: @list takes a symbol and then `(`, as in `@list(\"@(\")`")
         elif keyword == "node" and name not in self.kinds and name != VALUE:
             self.kinds.append(name)
             if declaration.all("reducesTo"):
@@ -339,6 +348,7 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
         literals = part_literals(feature.parts)
         keywords.update(literal for literal in literals if literal.isidentifier() and literal not in feature.contextual)
         symbols.update(literal for literal in literals if not literal.isidentifier())
+    symbols |= language.lists
     language.symbols, language.keywords = tuple(sorted(symbols)), frozenset(keywords)
     language.variant_kinds = frozenset(f.kind for f in language.features if f.annotation("variant") is not None)
     by_kind: dict[str, list[Feature]] = {}

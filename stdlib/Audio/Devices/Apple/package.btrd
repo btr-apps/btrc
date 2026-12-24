@@ -1,0 +1,6 @@
+//! The C interfaces of CoreAudio, AudioToolbox and AVFAudio that `Library.Audio.Devices` plays and records through on macOS,
+//! iOS and iPadOS.
+
+package Library.Audio.Devices.Apple;
+
+dependency Library.Core;

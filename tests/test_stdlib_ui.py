@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -72,9 +71,9 @@ class UiProgram(unittest.TestCase):
 
 class TestStdlibUi(UiProgram):
     def test_a_catalog_misses_nothing(self):
-        """A `switch` that forgets a control, material or color is refused, and so is an icon without a glyph."""
+        """A `switch` that forgets a control, material, color or icon is refused, and so is an icon without a glyph."""
         for module, enum in (("ControlCatalog", "ControlKind"), ("MaterialCatalog", "MaterialKind"),
-                             ("ThemeCatalog", "ColorToken")):
+                             ("ThemeCatalog", "ColorToken"), ("IconCatalog", "IconKind")):
             with self.subTest(enum=enum):
                 source = (UI_STDLIB / f"{module}.btrc").read_text()
                 values = re.findall(r"(\w+) = \d+", re.search(rf"enum {enum} : u8 \{{(.*?)\}}", source, re.S)[1])
@@ -87,16 +86,14 @@ class TestStdlibUi(UiProgram):
                 self.assertIn(f"E0135: missing: '{enum}.{values[-1]}'", joined)
         with tempfile.TemporaryDirectory(prefix="btrc-ui-icons-") as raw:
             pkg = Path(raw) / "BadIcons"
-            shutil.copytree(UI_STDLIB / "tables", pkg / "tables")
+            pkg.mkdir()
             (pkg / "package.btrd").write_text("package BadIcons;\ndependency Library.Core;\n")
-            (pkg / "btrc.toml").write_text('[[generate]]\nmodule = "BadIcons.IconCatalog"\n'
-                                           'schema = ["tables/icons.btrd"]\ntemplate = "tables/icons_emit.btrd"\n')
-            icons = pkg / "tables" / "icons.btrd"
-            icons.write_text(icons.read_text().replace('fluent_glyph = "E721", ', "", 1))
+            icons = (UI_STDLIB / "IconCatalog.btrc").read_text()
+            self.assertEqual(icons.count('"E721", '), 1)
+            (pkg / "IconCatalog.btrc").write_text(icons.replace('"E721", ', ""))
             (pkg / "Main.btrc").write_text("import BadIcons.IconCatalog;\nvoid main() {}\n")
             joined = "\n".join(build(pkg, self._store, jobs=2, check_only=True).diagnostics)
-            self.assertIn("E0144", joined)
-            self.assertIn("fluent_glyph", joined)
+            self.assertIn("E0103: 'IconNames.IconNames' takes 5 arguments, not 4", joined)
 
     def test_catalogs_theme_wcag_and_hardware_agnosticism(self):
         """Verifies 20x9 controls, 4x9 services, 7x9 materials + Light/Dark tints, WCAG contrast, RadiusToken, and refresh rate errors."""
@@ -171,17 +168,9 @@ void main() {
 	u64 root = host.createNode(ControlKind.Viewport, "root");
 	ElementPool pool = ElementPool();
 	i64 resetCalls = 0;
-	pool.registerTemplate(1, (ControlHost h, u64 parent, i64 slotIdx) => {
-		u64 row = h.createNode(ControlKind.Grid, f"tpl_{slotIdx}");
-		u64 lbl = h.createNode(ControlKind.Label, f"tpl_{slotIdx}_lbl");
-		u64 btn = h.createNode(ControlKind.Button, f"tpl_{slotIdx}_btn");
-		h.appendChild(row, lbl);
-		h.appendChild(row, btn);
-		h.appendChild(parent, row);
-		Vector<u64> parts = Vector<u64>(2);
-		parts.push(lbl);
-		parts.push(btn);
-		return PoolSlot(1, slotIdx, row, parts);
+	pool.registerTemplate(1, ControlKind.Grid, "tpl", (ControlHost h, PoolSlot slot) => {
+		slot.addPart(h, ControlKind.Label, "lbl");
+		slot.addPart(h, ControlKind.Button, "btn");
 	}, (ControlHost h, PoolSlot slot) => {
 		resetCalls += 1;
 		h.tree.setText(slot.partHandle(0), "");
@@ -218,11 +207,7 @@ void main() {
 	pool.pinFocus(2, false);
 	bool releasedPin = pool.release(host, 2) && pool.slotForItem(2) == null;
 	// Acquiring an active pinned item with a DIFFERENT templateId throws StateError.
-	pool.registerTemplate(2, (ControlHost h, u64 parent, i64 idx) => {
-		u64 x = h.createNode(ControlKind.Label, f"t2_{idx}");
-		h.appendChild(parent, x);
-		return PoolSlot(2, idx, x, Vector<u64>());
-	}, (ControlHost _h, PoolSlot _s) => {});
+	pool.registerTemplate(2, ControlKind.Label, "t2", (ControlHost _h, PoolSlot _s) => {}, (ControlHost _h, PoolSlot _s) => {});
 	bool wrongTplThrew = false;
 	try { pool.acquire(host, root, 2, 3); } catch (StateError _e) { wrongTplThrew = true; }
 	Console.print(f"{mountedInitial == 10}:{pinsHeld}:{recycledZeroChurn}:{releasedPin && wrongTplThrew}");
@@ -364,11 +349,7 @@ void main() {
 	host.backingScale = 2.0;
 	u64 vpNode = host.createNode(ControlKind.Viewport, "vp1m");
 	ElementPool pool = ElementPool();
-	pool.registerTemplate(1, (ControlHost h, u64 parent, i64 idx) => {
-		u64 row = h.createNode(ControlKind.Label, f"r_{idx}");
-		h.appendChild(parent, row);
-		return PoolSlot(1, idx, row, Vector<u64>());
-	}, (ControlHost h, PoolSlot slot) => { h.tree.setText(slot.rootHandle, ""); });
+	pool.registerTemplate(1, ControlKind.Label, "r", (ControlHost _h, PoolSlot _s) => {}, (ControlHost h, PoolSlot slot) => { h.tree.setText(slot.rootHandle, ""); });
 
 	VirtualIndex idx1m = VirtualIndex.uniform(1000000, 32.0);
 	Viewport vp = Viewport(ViewportMode.ScrollY, idx1m, pool, 1, 640.0, 480.0, 2, 2.0, 1, 0.0);

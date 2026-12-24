@@ -55,7 +55,7 @@ public class AssertionError extends Error {
 
 /// Structured assertion helpers throwing `AssertionError` on mismatch.
 ///
-/// ```btrc ignore
+/// ```btrc
 /// import Library.Testing.Expect;
 ///
 /// void main() {

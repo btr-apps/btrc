@@ -2,12 +2,9 @@
 //!
 //! Orders pending background jobs by priority (visibility and direction of motion) with FIFO
 //! tie-breaking via an O(log n) amortized intrusive skew heap, drops stale work in O(1) by
-//! atomic lane generation, parks idle workers in the OS kernel via `@send Mutex` + `CondVar`
+//! atomic lane generation, parks idle workers in the OS kernel via `Mutex` and `CondVar`
 //! at 0% idle CPU, breaks worker ARC cycles via factored `WorkSchedulerState`, tracks failed
 //! jobs atomically, and drains deterministically via `@closes close()` or `~WorkScheduler()`.
-
-import Library.System.Sync;
-import Library.System.SyncBackend;
 
 const i64 MAX_WORKERS = 64;
 const i64 MAX_LANES = 4096;
@@ -34,55 +31,28 @@ class ScheduledJob {
 	}
 }
 
-/// Shared worker state factored out of `WorkScheduler` so spawned worker closures never capture the owning handle.
-class WorkSchedulerState {
-	private Mutex mu;
-	private CondVar notEmpty;
-	private Atomic<i32> stopping;
-	private Atomic<i64> nextSeq;
-	private Atomic<i64> completed;
-	private Atomic<i64> failed;
-	private Atomic<i64> droppedStale;
-	private Atomic<i64> pending;
-	private Vector<Atomic<i64>> laneGens;
-	private ScheduledJob? heapRoot = null;
+/// The jobs that wait, the next one first. Its methods are `@send` because only the thread that has a guard of the
+/// scheduler's mutex calls them.
+class JobHeap {
+	ScheduledJob? root = null;
 
-	public WorkSchedulerState(Vector<Atomic<i64>> laneGens) {
-		self.mu = Mutex();
-		self.notEmpty = CondVar();
-		self.stopping = Atomic<i32>(0);
-		self.nextSeq = Atomic<i64>(0);
-		self.completed = Atomic<i64>(0);
-		self.failed = Atomic<i64>(0);
-		self.droppedStale = Atomic<i64>(0);
-		self.pending = Atomic<i64>(0);
-		self.laneGens = laneGens;
-	}
+	JobHeap() {}
 
 	@noThrow @send private static bool comesBefore(ScheduledJob a, ScheduledJob b) {
-		if (a.score != b.score) {
-			return a.score < b.score;
-		}
-		return a.seq < b.seq;
+		return a.score != b.score ? a.score < b.score : a.seq < b.seq;
 	}
 
-	@noThrow @send private static ScheduledJob? mergeHeaps(ScheduledJob? h1, ScheduledJob? h2) {
-		if (h1 == null) {
-			return h2;
+	@noThrow @send private static ScheduledJob? merged(ScheduledJob? first, ScheduledJob? second) {
+		if (first == null) {
+			return second;
 		}
-		if (h2 == null) {
-			return h1;
+		if (second == null) {
+			return first;
 		}
-		ScheduledJob a = h1;
-		ScheduledJob b = h2;
-		if (!WorkSchedulerState.comesBefore(a, b)) {
-			ScheduledJob tmp = a;
-			a = b;
-			b = tmp;
-		}
-		ScheduledJob root = a;
+		bool inOrder = JobHeap.comesBefore(first, second);
+		ScheduledJob root = inOrder ? first : second;
 		ScheduledJob cur = root;
-		ScheduledJob? other = b;
+		ScheduledJob? other = inOrder ? second : first;
 		while (other != null) {
 			ScheduledJob? rightChild = cur.right;
 			cur.right = cur.left;
@@ -90,7 +60,7 @@ class WorkSchedulerState {
 				cur.left = other;
 				break;
 			}
-			if (WorkSchedulerState.comesBefore(rightChild, other)) {
+			if (JobHeap.comesBefore(rightChild, other)) {
 				cur.left = rightChild;
 				cur = rightChild;
 			} else {
@@ -100,6 +70,47 @@ class WorkSchedulerState {
 			}
 		}
 		return root;
+	}
+
+	@send void add(ScheduledJob job) {
+		self.root = JobHeap.merged(self.root, job);
+	}
+
+	@noThrow @send ScheduledJob? takeNext() {
+		ScheduledJob? next = self.root;
+		if (next != null) {
+			self.root = JobHeap.merged(next.left, next.right);
+			next.left = null;
+			next.right = null;
+		}
+		return next;
+	}
+}
+
+/// Shared worker state factored out of `WorkScheduler` so spawned worker closures never capture the owning handle.
+class WorkSchedulerState {
+	/// Whether the scheduler has stopped. Only a method that has a guard of this uses `jobs`.
+	private Mutex<bool> hasStopped = Mutex<bool>(false);
+	private CondVar notEmpty = CondVar();
+	private JobHeap jobs = JobHeap();
+	private bool hasThreads = Runtime.hasThreads();
+	/// `hasStopped` again, for a look that waits for no other thread.
+	private Atomic<i32> stopping;
+	private Atomic<i64> nextSeq;
+	private Atomic<i64> completed;
+	private Atomic<i64> failed;
+	private Atomic<i64> droppedStale;
+	private Atomic<i64> pending;
+	private Vector<Atomic<i64>> laneGens;
+
+	public WorkSchedulerState(Vector<Atomic<i64>> laneGens) {
+		self.stopping = Atomic<i32>(0);
+		self.nextSeq = Atomic<i64>(0);
+		self.completed = Atomic<i64>(0);
+		self.failed = Atomic<i64>(0);
+		self.droppedStale = Atomic<i64>(0);
+		self.pending = Atomic<i64>(0);
+		self.laneGens = laneGens;
 	}
 
 	@inline @realtime @send @range(min = 0) public i64 laneCount { get => self.laneGens.length; }
@@ -141,7 +152,7 @@ class WorkSchedulerState {
 			self.droppedStale.add(1, MemoryOrder.Release);
 			return false;
 		}
-		if (!platformSupportsBackgroundThreads()) {
+		if (!self.hasThreads) {
 			try {
 				work();
 			} catch (IError ignored) {
@@ -152,43 +163,26 @@ class WorkSchedulerState {
 		}
 		i64 seq = self.nextSeq.add(1, MemoryOrder.Relaxed);
 		ScheduledJob job = ScheduledJob(score, seq, lane, generation, work);
-		self.mu.lock();
-		try {
-			if (self.stopping.get(MemoryOrder.Acquire) != 0) {
-				return false;
-			}
-			self.heapRoot = WorkSchedulerState.mergeHeaps(self.heapRoot, job);
-			self.pending.add(1, MemoryOrder.Release);
-			self.notEmpty.wakeOne();
-			return true;
-		} finally {
-			self.mu.unlock();
+		MutexGuard<bool> guard = self.hasStopped.lock();
+		if (guard.value) {
+			return false;
 		}
+		self.jobs.add(job);
+		self.pending.add(1, MemoryOrder.Release);
+		self.notEmpty.wakeOne();
+		return true;
 	}
 
 	@send private ScheduledJob? waitNextJob() {
-		self.mu.lock();
-		try {
-			while (self.heapRoot == null && self.stopping.get(MemoryOrder.Acquire) == 0) {
-				self.notEmpty.wait(self.mu);
-			}
-			if (self.stopping.get(MemoryOrder.Acquire) != 0) {
-				return null;
-			}
-			ScheduledJob? root = self.heapRoot;
-			if (root == null) {
-				return null;
-			}
-			ScheduledJob? l = root.left;
-			ScheduledJob? r = root.right;
-			root.left = null;
-			root.right = null;
-			self.heapRoot = WorkSchedulerState.mergeHeaps(l, r);
-			self.pending.sub(1, MemoryOrder.Release);
-			return root;
-		} finally {
-			self.mu.unlock();
+		MutexGuard<bool> guard = self.hasStopped.lock();
+		while (self.jobs.root == null && !guard.value) {
+			self.notEmpty.wait(guard);
 		}
+		if (guard.value) {
+			return null;
+		}
+		self.pending.sub(1, MemoryOrder.Release);
+		return self.jobs.takeNext();
 	}
 
 	@send public void workerLoop() {
@@ -214,38 +208,22 @@ class WorkSchedulerState {
 	}
 
 	@noThrow @send public void signalStop() {
+		self.stopping.set(1, MemoryOrder.SequentiallyConsistent);
 		try {
-			self.mu.lock();
-			try {
-				self.stopping.set(1, MemoryOrder.SequentiallyConsistent);
-				self.notEmpty.wakeAll();
-			} finally {
-				self.mu.unlock();
-			}
-		} catch (IError ignored) {
-			self.stopping.set(1, MemoryOrder.SequentiallyConsistent);
-		}
+			self.hasStopped.lock().value = true;
+		} catch (IError ignored) {}
+		self.notEmpty.wakeAll();
 	}
 
+	/// The jobs end after the mutex is unlocked, because ending one can run a destructor that uses this scheduler.
 	@noThrow @send public void clearHeap() {
-		try {
-			self.mu.lock();
-			try {
-				while (self.heapRoot != null) {
-					ScheduledJob? cur = self.heapRoot;
-					if (cur != null) {
-						ScheduledJob? l = cur.left;
-						ScheduledJob? r = cur.right;
-						cur.left = null;
-						cur.right = null;
-						self.heapRoot = WorkSchedulerState.mergeHeaps(l, r);
-					}
-				}
-				self.pending.set(0, MemoryOrder.Release);
-			} finally {
-				self.mu.unlock();
-			}
-		} catch (IError ignored) {}
+		JobHeap ended = self.jobs;
+		{
+			MutexGuard<bool> guard = self.hasStopped.lock();
+			self.jobs = JobHeap();
+			self.pending.set(0, MemoryOrder.Release);
+		}
+		while (ended.takeNext() != null) {}
 	}
 }
 
@@ -269,8 +247,8 @@ public class WorkScheduler {
 		WorkSchedulerState st = WorkSchedulerState(gens);
 		self.state = st;
 		self.closed = Atomic<i32>(0);
-		Vector<VoidTask> tasks = Vector<VoidTask>(platformSupportsBackgroundThreads() ? nWorkers : 0);
-		if (platformSupportsBackgroundThreads()) {
+		Vector<VoidTask> tasks = Vector<VoidTask>(Runtime.hasThreads() ? nWorkers : 0);
+		if (Runtime.hasThreads()) {
 			try {
 				for (i64 w = 0; w < nWorkers; w += 1) {
 					tasks.push(spawn(() => {

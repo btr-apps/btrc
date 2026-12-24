@@ -1,6 +1,6 @@
 //! SpatialHash2D: broad-phase 2D spatial hash grid backed by flat preallocated storage
 //! for zero-allocation `@realtime` insertion and AABB overlap queries.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Game.Math3D;
 //! import Library.Game.SpatialHash2D;
 //!

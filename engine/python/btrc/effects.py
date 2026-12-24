@@ -79,17 +79,21 @@ def check_contracts(checker, body_raw: tuple | None) -> None:
         checker.narrowed = saved_narrowed
 
 
-def check_override(word: Word, own_forbids: Iterable[str], own_effects: Iterable[str],
-                   base_forbids: Iterable[str], base_effects: Iterable[str], base_word: str) -> None:
+def check_override(language, word: Word, own: dict, base: dict, base_word: str) -> None:
     """Enforces Liskov subtyping on effects for overrides and interface implementations (`E0137`)."""
-    for required in base_forbids:
-        if required not in own_forbids:
+    for required in base.get("forbids", ()):
+        if required not in own.get("forbids", ()):
             raise CheckError(word, "E0137",
                              f"'{word.text}' must keep effect restriction '{required}' from '{base_word}'")
-    for added in own_effects:
-        if matching_forbid(base_effects, added) is None:
+    for added in own.get("effects", ()):
+        if matching_forbid(base.get("effects", ()), added) is None:
             raise CheckError(word, "E0137",
                              f"'{word.text}' adds effect '{added}', which '{base_word}' doesn't allow")
+    # One effect has to forbid all that one of the base does: what forbids the same as @realtime isn't realtime code.
+    kept = [language.by_name[each].forbids for each in own.get("promises", ())]
+    for promised in (language.by_name[each] for each in base.get("promises", ())):
+        if promised.forbids and not any({*promised.forbids} <= {*forbids} for forbids in kept):
+            raise CheckError(word, "E0137", f"'{word.text}' must be '{promised.label}', as in '{base_word}'")
 
 
 def shares(checker, name: str, seen: tuple[str, ...] = (), inside: bool = True) -> bool:
@@ -315,8 +319,11 @@ def summarize(checker, declaration: Core) -> dict:
                         or not isinstance(val, dict)):
                     continue
                 fn_forbids = val.get("forbids", ())
-                if both := [each for each in val.get("effects", ()) if each in fn_forbids]:
-                    raise CheckError(item.word, "E0136",
+                if any(p.takes == "Arguments" for p in params) and set(feat.effects) - set(val.get("effects", ())):
+                    raise CheckError(item.word, "E0136", f"'{feat.label}' takes a function with effect "
+                                                         f"'{feat.effects[0]}', which '{val['name']}' doesn't have")
+                if both := [each for each in val.get("effects", ()) if each in fn_forbids and each not in feat.effects]:
+                    raise CheckError(item.word, "E0136",  # only a feature with that effect names it
                                      f"'{val['name']}' has effect '{both[0]}', so it can't be called directly")
                 open_ = "names" not in val and val.get("module") and "tag" not in val
                 if feat.callable in ("reference", "bound"):

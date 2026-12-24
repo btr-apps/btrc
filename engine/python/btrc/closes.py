@@ -37,9 +37,7 @@ class ClosesFlow:
                 for loc in live[0] if all(loc in each for each in live)} if live else None
 
     def root_local(self, core) -> Local | None:
-        while isinstance(core, Core) and core.values and (
-                core.feature.cast or core.feature in self.checker.language.narrowed
-                or core.feature in self.checker.language.implicit):
+        while isinstance(core, Core) and core.values and self.checker.language.converts(core.feature):
             core = core.values[0]
         return flow_analysis.variable(core, True)
 
@@ -59,6 +57,12 @@ class ClosesFlow:
     def check_alive(self, env: dict[Local, int], loc: Local, word: Word) -> None:
         if (st := env.get(loc)) in (CLOSED, MAYBE):
             self.refuse(word, f"'{loc.text}' {'may already be' if st == MAYBE else 'was already'} closed")
+
+    def check_kept(self, env: dict[Local, int], loc: Local | None, word: Word) -> None:
+        """A lambda and a @weak variable take no obligation, and could close the object a second time."""
+        self.check_alive(env, loc, word)
+        if env.get(loc) in UNCLOSED:
+            self.refuse(word, f"'{loc.text}' must be closed here, not captured while open")
 
     def run(self, declaration: Core) -> None:
         body_node = next((n for n in every(declaration) if n.feature.callable != "statements"
@@ -133,6 +137,9 @@ class ClosesFlow:
             return self.join([self.stmt(arm, each, []) if isinstance(arm, Core) else each
                               for arm, each in self.guarded(node, env)])
         self.operands(node, env)
+        if feat.weak and "Variable" in feat.declares:
+            self.check_kept(env, self.root_local(next(v for p, v in zip(feat.parameters, node.values)
+                                                      if p.takes == "value")), node.word)
         return env
 
     def operands(self, node: Core, env: dict[Local, int], consume: str | bool = False) -> None:
@@ -217,9 +224,7 @@ class ClosesFlow:
         feat = node.feature
         if feat.callable == "statements" and node.closure is not None:
             for cap in node.closure["captures"]:
-                self.check_alive(env, cap, node.word)
-                if env.get(cap) in UNCLOSED:
-                    self.refuse(node.word, f"'{cap.text}' must be closed here, not captured while open")
+                self.check_kept(env, cap.source or cap, node.word)
             inner = ClosesFlow(self.checker, [], self.info_fn, self.tag)
             if (after := inner.stmt(marked(node, "body"), {}, [])) is not None:
                 inner.ensure_closed(after, list(after), node.word, " before leaving this closure")
@@ -253,7 +258,7 @@ class ClosesFlow:
             env.clear()
             env.update(merged)
             return join_state(STORED if t_r is None else t_r, STORED if e_r is None else e_r, self.info(node.type)[1])
-        if feat.cast or feat in self.checker.language.implicit or feat in self.checker.language.narrowed:
+        if self.checker.language.converts(feat):
             return self.expr(node.values[0], env, consume)
         if feat.annotation("lvalue") is not None and len(node.values) == 1 and isinstance(node.values[0], Local):
             loc = node.values[0]
@@ -316,5 +321,5 @@ class ClosesFlow:
                 env[loc] = st
             return STORED
         self.operands(left, env)
-        self.expr(rhs, env, "store")
+        self.expr(rhs, env, not releases.is_weak_expr(self.checker.types, left) and "store")
         return STORED

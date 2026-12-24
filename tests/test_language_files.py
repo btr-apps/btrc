@@ -80,6 +80,15 @@ class LanguageFiles(Case):
                                 language=self.DIFFER, target='\n@emit("{a} != {b}")\nirreducible differ;\n')
         self.assertIn("\tif (one != two) {\n", workspace.c("Hello.Program"))
 
+    def test_a_language_says_how_a_list_of_symbols_starts(self):
+        workspace = self.language()
+        file = workspace.language / "language" / "btrc.btrd"
+        whole = file.read_text()
+        for value in ('"@"', '"("', '"list("'):
+            file.write_text(whole.replace('@list("@(")', f"@list({value})"))
+            self.assertEqual(workspace.build().diagnostics, [
+                "error E0003: language/btrc.btrd:9: @list takes a symbol and then `(`, as in `@list(\"@(\")`"])
+
     def test_a_shorthand_is_a_pattern_and_a_body(self):
         # The body's variable `held` and the program's are different variables.
         workspace = self.prints(["2", "1"], "i32 held = 1;", "i32 other = 2;", "exchange held, other;",

@@ -1,8 +1,12 @@
-//! JpegBits: MSB-first JPEG entropy bit writer (`0xFF -> 0xFF 0x00` byte stuffing) and
-//! entropy bit reader (unstuffing, `0xFF` fill bytes, and `RSTm` restart markers).
+//! JpegBits: the markers and sizes of the JPEG format, and the writer of a scan's bits (`0xFF -> 0xFF 0x00` byte stuffing).
 
 import Library.Core.Bytes.Bytes;
-import Library.Media.JpegDct;
+
+const i64 JPEG_BLOCK_DIM = 8;
+const i64 JPEG_BLOCK_SIZE = 64;
+/// The most pixels that an image has on a side.
+const i64 JPEG_MAX_SIDE = 65535;
+const i64 JPEG_MAX_HUFF_BITS = 16;
 
 const u8 JPEG_MARKER_PREFIX = 0xFF;
 const u8 JPEG_STUFF_ZERO = 0x00;
@@ -20,11 +24,19 @@ const u8 JPEG_DRI = 0xDD;
 const u8 JPEG_APP0 = 0xE0;
 const u8 JPEG_APP1 = 0xE1;
 const u8 JPEG_APP2 = 0xE2;
+const u8 JPEG_APP14 = 0xEE;
 const u8 JPEG_APP15 = 0xEF;
 const u8 JPEG_COM = 0xFE;
 const u16 JPEG_JFIF_MARKER = 0xFFE0;
 const u32 JPEG_JFIF_MAGIC = 0x4A464946;
 const i64 JPEG_EXIF_HEADER_LEN = 6;
+const u8 JPEG_AC_EOB = 0x00;
+const u8 JPEG_AC_ZRL = 0xF0;
+const u8 JPEG_SPECTRAL_END = 63;
+const i64 JPEG_ZRL_RUN = 16;
+const i64 JPEG_ICC_ID_LEN = 12;
+const i64 JPEG_ICC_HEADER_LEN = 14;
+const i64 JPEG_MAX_ICC_BYTES = 16707345;
 
 /// Returns whether `bytes[offset .. offset + length)` starts with the 6-byte JPEG APP1 `Exif\0\0` header.
 @inline bool jpegHasExifPrefix(MemoryRange<u8> bytes, i64 offset, i64 length) {
@@ -76,166 +88,5 @@ class JpegBitWriter {
 			u32 padBits = (u32(1) << u32(pad)) - 1;
 			self.writeBits(padBits, pad);
 		}
-	}
-}
-
-/// MSB-first JPEG entropy bit reader handling `0xFF 0x00` unstuffing, fill bytes, and `RSTm` markers.
-class JpegBitReader {
-	MemoryRange<u8> data;
-	i64 pos;
-	u32 bitBuf = 0;
-	i32 bitCount = 0;
-	u8 pendingMarker = 0;
-
-	JpegBitReader(MemoryRange<u8> data, i64 startPos) {
-		self.data = data;
-		self.pos = startPos;
-	}
-
-	private void fillUpTo(i32 needed) {
-		while (self.bitCount < needed && self.pendingMarker == 0 && self.pos < self.data.length) {
-			u8 b = self.data[self.pos];
-			self.pos += 1;
-			if (b == JPEG_MARKER_PREFIX) {
-				i64 ffCount = 1;
-				while (self.pos < self.data.length && self.data[self.pos] == JPEG_MARKER_PREFIX) {
-					self.pos += 1;
-					ffCount += 1;
-				}
-				if (self.pos >= self.data.length) {
-					throw FormatError("JPEG: truncated marker inside entropy stream");
-				}
-				u8 next = self.data[self.pos];
-				self.pos += 1;
-				if (next == JPEG_STUFF_ZERO) {
-					if (ffCount > 1) {
-						throw FormatError("JPEG: invalid stuffed 0x00 byte after fill 0xFF markers");
-					}
-				} else {
-					self.pendingMarker = next;
-					return;
-				}
-			}
-			self.bitBuf = (self.bitBuf << 8) | u32(b);
-			self.bitCount += 8;
-		}
-	}
-
-	i32 decodeSymbol(JpegHuffDecTable tbl) {
-		self.fillUpTo(16);
-		if (self.bitCount == 0) {
-			throw FormatError("JPEG: unexpected end of entropy stream");
-		}
-		if (self.bitCount >= JPEG_FAST_HUFF_BITS) {
-			i64 peek8 = i64((self.bitBuf >> u32(self.bitCount - JPEG_FAST_HUFF_BITS)) & 0xFF);
-			i32 flen = tbl.fastLen[peek8];
-			if (flen > 0) {
-				self.bitCount -= flen;
-				return tbl.fastSym[peek8];
-			}
-		}
-		i32 code = 0;
-		for (i64 bitLen = 1; bitLen <= JPEG_MAX_HUFF_BITS; bitLen += 1) {
-			if (self.bitCount == 0) {
-				self.fillUpTo(1);
-			}
-			if (self.bitCount == 0) {
-				throw FormatError("JPEG: truncated Huffman code in entropy stream");
-			}
-			self.bitCount -= 1;
-			code = (code << 1) | i32((self.bitBuf >> u32(self.bitCount)) & 1);
-			i32 maxC = tbl.maxCode[bitLen];
-			if (maxC >= 0 && code >= tbl.minCode[bitLen] && code <= maxC) {
-				i64 idx = i64(tbl.valPtr[bitLen] + (code - tbl.minCode[bitLen]));
-				if (idx < 0 || idx >= tbl.symbols.length) {
-					throw FormatError("JPEG: Huffman table index out of bounds");
-				}
-				return i32(tbl.symbols[idx]);
-			}
-		}
-		throw FormatError("JPEG: invalid Huffman code in entropy stream");
-	}
-
-	i32 readBits(i32 count) {
-		if (count == 0) {
-			return 0;
-		}
-		self.fillUpTo(count);
-		if (self.bitCount < count) {
-			throw FormatError("JPEG: truncated coefficient magnitude bits");
-		}
-		self.bitCount -= count;
-		u32 mask = (u32(1) << u32(count)) - 1;
-		return i32((self.bitBuf >> u32(self.bitCount)) & mask);
-	}
-
-	void refineCoeff(MemoryRange<i32> coeffs, i64 idx, i32 p1) {
-		i32 cur = coeffs[idx];
-		if (cur != 0 && self.readBits(1) != 0) {
-			if ((u32(cur) & u32(p1)) == 0) {
-				coeffs[idx] = cur > 0 ? (cur + p1) : (cur - p1);
-			}
-		}
-	}
-
-	void consumeRestartMarker(u8 expectedRst) {
-		self.bitBuf = 0;
-		self.bitCount = 0;
-		u8 marker = self.pendingMarker;
-		self.pendingMarker = 0;
-		if (marker == 0) {
-			if (self.pos >= self.data.length || self.data[self.pos] != JPEG_MARKER_PREFIX) {
-				throw FormatError("JPEG: expected restart marker");
-			}
-			while (self.pos < self.data.length && self.data[self.pos] == JPEG_MARKER_PREFIX) {
-				self.pos += 1;
-			}
-			if (self.pos >= self.data.length) {
-				throw FormatError("JPEG: truncated restart marker");
-			}
-			marker = self.data[self.pos];
-			self.pos += 1;
-		}
-		if (marker != expectedRst) {
-			throw FormatError("JPEG: mismatched restart marker sequence");
-		}
-	}
-
-	/// Ends the current entropy scan, discards remaining bit padding, and returns `(nextMarker, posAfterMarker)`.
-	/// Returns `(0, pos)` if the stream ended without another marker.
-	(u8, i64) finishScan() {
-		self.bitBuf = 0;
-		self.bitCount = 0;
-		if (self.pendingMarker != 0) {
-			u8 m = self.pendingMarker;
-			self.pendingMarker = 0;
-			return (m, self.pos);
-		}
-		while (self.pos < self.data.length) {
-			while (self.pos < self.data.length && self.data[self.pos] != JPEG_MARKER_PREFIX) {
-				self.pos += 1;
-			}
-			if (self.pos >= self.data.length) {
-				return (0, self.pos);
-			}
-			i64 ffCount = 0;
-			while (self.pos < self.data.length && self.data[self.pos] == JPEG_MARKER_PREFIX) {
-				self.pos += 1;
-				ffCount += 1;
-			}
-			if (self.pos >= self.data.length) {
-				throw FormatError("JPEG: truncated marker after entropy scan");
-			}
-			u8 m = self.data[self.pos];
-			self.pos += 1;
-			if (m == JPEG_STUFF_ZERO) {
-				if (ffCount > 1) {
-					throw FormatError("JPEG: invalid stuffed 0x00 byte after fill 0xFF markers");
-				}
-				continue;
-			}
-			return (m, self.pos);
-		}
-		return (0, self.pos);
 	}
 }

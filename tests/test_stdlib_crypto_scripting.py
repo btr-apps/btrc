@@ -388,7 +388,7 @@ void main() {
         )
         lines = self._run(["Library.Core", "Library.Crypto"], f"""
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{{BigInt, Channel, ConstantTime, ECDH, ECDSA, Ed25519, Errors, KeyPair, Keys, RSA, SecretStream, SystemRandom, X25519}};
+import Library.Crypto.{{BigInt, Channel, ConstantTime, ECDH, Ed25519, Errors, KeyPair, Keys, NistCurve, RSA, SecretStream, SystemRandom, X25519}};
 
 class CloseBox {{
 	SecretStreamPush? p = null;
@@ -427,7 +427,11 @@ void main() {{
 	MemoryRange<u8> dhdr = MemoryRange.allocate<u8>(24);
 	box.p = SecretStreamPush.initWithHeader(sharedAB, dhdr);
 	box.q = SecretStreamPull.init(sharedAB, dhdr);
-	box.c = SecureChannel.createInitiator(sharedAB);
+	ChannelHandshake boxA = ChannelPairing(Ed25519SigningKey.generate()).initiator();
+	ChannelHandshake boxB = ChannelPairing(Ed25519SigningKey.generate()).responder();
+	boxA.receive(boxB.receive(boxA.receive(boxB.receive(boxA.start()))));
+	box.c = boxA.finish();
+	box.c?.confirmPairing();
 	box.closeAll();
 	box.closeAll();
 	SecretStreamPush? bp = box.p;
@@ -482,16 +486,16 @@ void main() {{
 	Console.print(Ed25519.verify(nonCanonPub, empty, sig1));
 
 	// 3. P-256 ECDH & deterministic RFC 6979 ECDSA via KeyPair + tamper rejection
-	KeyPair pa = ECDH.generateKeyPairP256();
-	KeyPair pb = ECDH.generateKeyPairP256();
+	KeyPair pa = NistCurve.p256().generateKeyPair();
+	KeyPair pb = NistCurve.p256().generateKeyPair();
 	MemoryRange<u8> pSec1 = ECDH.sharedSecret(NamedCurve.P256, pa.secretKey, pb.publicKey);
 	MemoryRange<u8> pSec2 = ECDH.sharedSecret(NamedCurve.P256, pb.secretKey, pa.publicKey);
 	Console.print(ConstantTime.equals(pSec1, pSec2));
-	MemoryRange<u8> ecSigA = ECDSA.signP256(pa.secretKey, "deterministic".toBytes());
-	MemoryRange<u8> ecSigB = ECDSA.signP256(pa.secretKey, "deterministic".toBytes());
+	MemoryRange<u8> ecSigA = NistCurve.p256().sign(pa.secretKey, "deterministic".toBytes());
+	MemoryRange<u8> ecSigB = NistCurve.p256().sign(pa.secretKey, "deterministic".toBytes());
 	Console.print(ConstantTime.equals(ecSigA, ecSigB));
-	Console.print(ECDSA.verifyP256(pa.publicKey, "deterministic".toBytes(), ecSigA));
-	Console.print(ECDSA.verifyP256(pa.publicKey, "modified".toBytes(), ecSigA));
+	Console.print(NistCurve.p256().verify(pa.publicKey, "deterministic".toBytes(), ecSigA));
+	Console.print(NistCurve.p256().verify(pa.publicKey, "modified".toBytes(), ecSigA));
 
 	// 4. RSA PKCS#1 v1.5 & RSASSA-PSS (SHA-256 / MGF1-SHA256)
 	RSAPrivateKey rsaPriv = RSAPrivateKey.fromHex("{rsa_n}", "{rsa_e}", "{rsa_d}");
@@ -522,12 +526,13 @@ void main() {{
 	MemoryRange<u8> ks = sk.sign("artifact".toBytes());
 	Console.print(biOpsOk && ringOk ? (ring.verifyAny("artifact".toBytes(), ks) || "none") : "fail");
 
-	SecureChannel chA = SecureChannel.createInitiator(sharedAB);
+	ChannelHandshake hsA = ChannelHandshake.initiator(sk, ring);
+	ChannelHandshake hsB = ChannelHandshake.responder(sk, ring);
+	hsA.receive(hsB.receive(hsA.receive(hsB.receive(hsA.start()))));
+	SecureChannel chA = hsA.finish();
 	try {{
-		SecureChannel chB = SecureChannel.createResponder(sharedAB);
+		SecureChannel chB = hsB.finish();
 		try {{
-			chA.acceptPeerHeader(chB.outboundHeader());
-			chB.acceptPeerHeader(chA.outboundHeader());
 			Vector<MemoryRange<u8>> frames = [chA.send("hello".toBytes()), chA.sendRekey(), chA.send("after-rekey".toBytes()), chA.sendClose()];
 			Vector<string> parts = Vector<string>();
 			for fr in frames {{
@@ -559,14 +564,14 @@ void main() {{
 
     def test_closes_and_encapsulation_enforcement(self):
         for deps, code, err in [
-            (["Library.Core", "Library.Crypto"], "import Library.Crypto.Channel;\nvoid main() { SecureChannel c = SecureChannel.createInitiator(MemoryRange.allocate<u8>(32)); Console.print(c.isClosed); }\n", "E0141"),
+            (["Library.Core", "Library.Crypto"], "import Library.Crypto.{Channel, Keys};\nvoid main() { SecureChannel c = ChannelPairing(Ed25519SigningKey.generate()).initiator().finish(); Console.print(c.isClosed); }\n", "E0141"),
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.SecretStream;\nvoid main() { SecretStreamPush s = SecretStreamPush.init(MemoryRange.allocate<u8>(32)); Console.print(s.isClosed); }\n", "E0141"),
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.SecretStream;\nvoid main() { SecretStreamPull s = SecretStreamPull.init(MemoryRange.allocate<u8>(32), MemoryRange.allocate<u8>(24)); Console.print(s.isClosed); }\n", "E0141"),
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.Field25519;\nvoid main() { Field25519 f = Field25519.zero(); }\n", ""),
-            (["Library.Core", "Library.Crypto"], "import Library.Crypto.ECDH;\nvoid main() { P256Point p = P256Point.infinity(); }\n", ""),
+            (["Library.Core", "Library.Crypto"], "import Library.Crypto.ShortWeierstrass;\nvoid main() { CurvePoint(4); }\n", "E0115"),
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.X25519;\nvoid main() { X25519.scalarMultRaw(MemoryRange.allocate<u8>(32), MemoryRange.allocate<u8>(32)); }\n", ""),
-            (["Library.Core", "Library.Crypto"], "import Library.Crypto.AESGCM;\nvoid main() { AESGCMKey k = AESGCMKey(MemoryRange.allocate<u8>(16)); k.encryptBlock(MemoryRange.allocate<u8>(16), MemoryRange.allocate<u8>(16)); }\n", ""),
-            (["Library.Core", "Library.Crypto"], "import Library.Crypto.RSA;\nvoid main() { RSA.mgf1Sha256(MemoryRange.allocate<u8>(4), 4); }\n", ""),
+            (["Library.Core", "Library.Crypto"], "import Library.Crypto.{AESBlocks, AESGCM};\nvoid main() { AESGCMKey k = AESGCMKey(MemoryRange.allocate<u8>(16)); AESBlocks().block(k.round, 0); }\n", "E0115"),
+            (["Library.Core", "Library.Crypto"], "import Library.Crypto.{Errors, RSA};\nvoid main() { RSA.mgf1(HashAlgorithm.SHA256, MemoryRange.allocate<u8>(4), 4); }\n", "E0115"),
             (["Library.Core", "Library.Scripting"], "import Library.Scripting.Lexer;\nvoid main() { ScriptLexer l = ScriptLexer(\"1\"); }\n", ""),
             (["Library.Core", "Library.Scripting"], "import Library.Scripting.{Permissions, VM};\nvoid main() { ScriptVM v = ScriptVM(ScriptPermissions()); Console.print(v.globals.length); }\n", ""),
             (["Library.Core", "Library.Scripting"], "import Library.Scripting.Value;\nvoid main() { ScriptValue v = ScriptValue.ofInt(1); v.data = ScriptData.Null; }\n", ""),
@@ -580,7 +585,7 @@ void main() {{
         rsa_n, rsa_e, rsa_d = self._RSA_N, self._RSA_E, self._RSA_D
         lines = self._run(["Library.Core", "Library.Crypto"], f"""
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{{BigInt, ChaCha20, ConstantTime, ECDH, ECDSA, Ed25519, Errors, RSA, SHA256, SecretStream}};
+import Library.Crypto.{{BigInt, ChaCha20, ConstantTime, Ed25519, Errors, NistCurve, RSA, SHA256, SecretStream}};
 
 void main() {{
 	// 1. Authoritative draft-irtf-cfrg-xchacha §A.3.1 vector
@@ -594,31 +599,31 @@ void main() {{
 
 	// 2. Authoritative RFC 6979 §A.2.5 P-256 SHA-256 "sample" vector + negative ECDSA verify
 	MemoryRange<u8> rfcPriv = Hex.decode("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721");
-	MemoryRange<u8> rfcPub = ECDH.publicKeyP256(rfcPriv);
-	MemoryRange<u8> rfcSig = ECDSA.signP256(rfcPriv, "sample".toBytes());
+	MemoryRange<u8> rfcPub = NistCurve.p256().publicKey(rfcPriv);
+	MemoryRange<u8> rfcSig = NistCurve.p256().sign(rfcPriv, "sample".toBytes());
 	Console.print(Hex.encode(rfcPub));
 	Console.print(Hex.encode(rfcSig));
-	Console.print(ECDSA.verifyP256(rfcPub, "sample".toBytes(), rfcSig));
+	Console.print(NistCurve.p256().verify(rfcPub, "sample".toBytes(), rfcSig));
 	MemoryRange<u8> z32 = MemoryRange.allocate<u8>(32);
 	MemoryRange<u8> nBytes = BigInt.fromHex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551").toBigEndian(32);
 	MemoryRange<u8> badSig = MemoryRange.allocate<u8>(64);
 	// r == 0, s == 0, r >= n, s >= n, off-curve pubkey
 	badSig.copyFrom(rfcSig);
 	for (i64 i = 0; i < 32; i += 1) {{ badSig[i] = z32[i]; }}
-	bool r0Fail = !ECDSA.verifyP256(rfcPub, "sample".toBytes(), badSig);
+	bool r0Fail = !NistCurve.p256().verify(rfcPub, "sample".toBytes(), badSig);
 	badSig.copyFrom(rfcSig);
 	for (i64 i = 0; i < 32; i += 1) {{ badSig[32 + i] = z32[i]; }}
-	bool s0Fail = !ECDSA.verifyP256(rfcPub, "sample".toBytes(), badSig);
+	bool s0Fail = !NistCurve.p256().verify(rfcPub, "sample".toBytes(), badSig);
 	badSig.copyFrom(rfcSig);
 	for (i64 i = 0; i < 32; i += 1) {{ badSig[i] = nBytes[i]; }}
-	bool rGeNFail = !ECDSA.verifyP256(rfcPub, "sample".toBytes(), badSig);
+	bool rGeNFail = !NistCurve.p256().verify(rfcPub, "sample".toBytes(), badSig);
 	badSig.copyFrom(rfcSig);
 	for (i64 i = 0; i < 32; i += 1) {{ badSig[32 + i] = nBytes[i]; }}
-	bool sGeNFail = !ECDSA.verifyP256(rfcPub, "sample".toBytes(), badSig);
+	bool sGeNFail = !NistCurve.p256().verify(rfcPub, "sample".toBytes(), badSig);
 	MemoryRange<u8> offCurve = MemoryRange.allocate<u8>(65);
 	offCurve.copyFrom(rfcPub);
 	offCurve[64] = offCurve[64] ^ 1;
-	bool offFail = !ECDSA.verifyP256(offCurve, "sample".toBytes(), rfcSig);
+	bool offFail = !NistCurve.p256().verify(offCurve, "sample".toBytes(), rfcSig);
 	Console.print(r0Fail && s0Fail && rGeNFail && sGeNFail && offFail);
 
 	// 3. RSA PKCS#1 v1.5 Bleichenbacher & PSS negative tests (forged via BigInt directly)

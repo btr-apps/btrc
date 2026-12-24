@@ -2,6 +2,7 @@
 
 import Interop.Posix.Fd;
 import Interop.Posix.Raw;
+import Interop.Posix.RawStat;
 
 /// Metadata snapshot of a POSIX filesystem entry.
 public class FileInfo {
@@ -31,8 +32,8 @@ public class FileInfo {
 	@inline public bool isSymlink { get => (self.mode & u32(S_IFMT())) == u32(S_IFLNK()); }
 }
 
-FileInfo infoFromStat(StatBuf buf) {
-	return FileInfo(buf.size(), buf.mode(), buf.uid(), buf.gid(), buf.links(), buf.modifiedSec());
+FileInfo infoFromStat(FileStat buf) {
+	return FileInfo(buf.size, buf.mode, buf.uid, buf.gid, buf.links, buf.modifiedSec);
 }
 
 /// Opens a file with raw POSIX flags and permission mode.
@@ -52,23 +53,17 @@ public FileDescriptor createFile(string path, u32 mode = 0o644) {
 
 /// Reads metadata for `path`, following symbolic links.
 public FileInfo statPath(string path) {
-	StatBuf buf = StatBuf();
-	stat(path, buf);
-	return infoFromStat(buf);
+	return infoFromStat(stat(path));
 }
 
 /// Reads metadata for `path` without following a trailing symbolic link.
 public FileInfo lstatPath(string path) {
-	StatBuf buf = StatBuf();
-	lstat(path, buf);
-	return infoFromStat(buf);
+	return infoFromStat(lstat(path));
 }
 
 /// Reads metadata for an open `FileDescriptor`.
 public FileInfo statFd(FileDescriptor file) {
-	StatBuf buf = StatBuf();
-	fstat(file.raw(), buf);
-	return infoFromStat(buf);
+	return infoFromStat(fstat(file.raw()));
 }
 
 /// Creates a directory at `path` with the given mode (default 0o755).
@@ -103,7 +98,7 @@ public string readLink(string path) {
 		MemoryRange<i8> raw = MemoryRange.allocate<i8>(cap);
 		i64 n = readlink(path, raw);
 		if (n < cap) {
-			return string.fromBytes(raw.asBytes(), n);
+			return string.fromSystemBytes(raw.asBytes(), n);
 		}
 		cap *= 2;
 	}
@@ -132,23 +127,40 @@ public void changeDirectory(string path) {
 	chdir(path);
 }
 
-/// Lists entry names inside `path`, excluding `.` and `..`.
-public Vector<string> listDirectory(string path) {
-	Vector<string> names = Vector<string>();
-	DirectoryStream stream = opendir(path);
+/// A name in a folder, and the kind of file that the folder says it is: `DT_DIR`, `DT_REG` and so on, or `DT_UNKNOWN`.
+public struct FolderItem {
+	public string name;
+	public u8 type;
+
+	public FolderItem(string name, u8 type) {
+		self.name = name;
+		self.type = type;
+	}
+}
+
+/// Reads what is left in `stream`, without `.` and `..`, and closes it.
+public Vector<FolderItem> readFolder(@closes DirectoryStream stream) {
 	try {
-		while (true) {
-			DirEntry? entry = readdir(stream);
-			if (entry == null) {
-				break;
-			}
+		Vector<FolderItem> items = [];
+		DirEntry? entry = readdir(stream);
+		while (entry != null) {
 			string name = entry.name();
 			if (name != "." && name != "..") {
-				names.push(name);
+				items.push(FolderItem(name, entry.entryType()));
 			}
+			entry = readdir(stream);
 		}
+		return items;
 	} finally {
 		stream.close();
+	}
+}
+
+/// Lists entry names inside `path`, excluding `.` and `..`.
+public Vector<string> listDirectory(string path) {
+	Vector<string> names = [];
+	for item in readFolder(opendir(path)) {
+		names.push(item.name);
 	}
 	return names;
 }

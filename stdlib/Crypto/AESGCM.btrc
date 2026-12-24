@@ -1,71 +1,33 @@
-//! AESGCM: FIPS 197 AES-128/AES-256 + NIST SP 800-38D GCM with ZERO lookup tables.
+//! AESGCM: AES-128 and AES-256 (FIPS 197) in Galois/Counter Mode (NIST SP 800-38D), without lookup tables.
 //!
-//! Security: SubBytes is computed via branchless GF(2^8) inversion (`x^254`) and affine transform;
-//! GHASH is computed via branchless bit-by-bit GF(2^128) multiplication with constant-time masking.
-//! No S-box, T-table, or GHASH lookup array exists anywhere in memory.
+//! AES runs as logic on single bits (`AESBlocks`) and GHASH as integer multiplications (`GHASH`), so neither reads memory at an address
+//! that depends on a key or a text.
 
 import Library.Core.Bytes.{Bits, CodecOps};
+import Library.Crypto.AESBlocks;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
+import Library.Crypto.GHASH;
 
-const i64 AESGCM_BLOCK_BYTES = 16;
 const i64 AESGCM_TAG_BYTES = 16;
+const i64 AESGCM_NONCE_BYTES = 12;
 const i64 AESGCM_MAX_PLAINTEXT_BYTES = 68719476704;
 
-/// Pre-expanded AES-128 or AES-256 key with precomputed GHASH subkey `H = AES_K(0^128)`.
+/// Pre-expanded AES-128 or AES-256 key with the powers of the GHASH subkey `H = AES_K(0^128)`.
 public class AESGCMKey {
-	private MemoryRange<u32> roundKeys;
-	private Atomic<u64> wipeFence;
-	private i64 rounds;
-	u64 hHi;
-	u64 hLo;
+	AESRoundKeys round;
+	GHASHKey hash;
 
-	/// Expands a 16-byte (AES-128) or 32-byte (AES-256) key and precomputes the GHASH subkey `H`.
+	/// Expands a 16-byte (AES-128) or 32-byte (AES-256) key.
 	public AESGCMKey(MemoryRange<u8> key) {
 		if (key.length != 16 && key.length != 32) {
 			throw InvalidKeyError("AES-GCM key must be 16 (AES-128) or 32 (AES-256) bytes");
 		}
-		i64 nk = key.length >> 2;
-		i64 nr = nk + 6;
-		i64 totalWords = 4 * (nr + 1);
-		MemoryRange<u32> w = MemoryRange.allocate<u32>(totalWords);
-		for (i64 i = 0; i < nk; i += 1) {
-			w[i] = CodecOps.readU32BE(key, i * 4);
-		}
-		u8 rcon = 0x01;
-		for (i64 i = nk; i < totalWords; i += 1) {
-			u32 temp = w[i - 1];
-			if (i % nk == 0) {
-				temp = AESGCM.subWord(Bits.rotl32(temp, 8)) ^ (u32(rcon) << 24);
-				rcon = AESGCM.gf256Xtime(rcon);
-			} else if (nk == 8 && (i % nk) == 4) {
-				temp = AESGCM.subWord(temp);
-			}
-			w[i] = w[i - nk] ^ temp;
-		}
-		MemoryRange<u8> zeroBlock = MemoryRange.allocate<u8>(AESGCM_BLOCK_BYTES);
-		MemoryRange<u8> hBlock = MemoryRange.allocate<u8>(AESGCM_BLOCK_BYTES);
-		AESGCM.encryptBlockRaw(w, nr, zeroBlock, hBlock);
-		self.roundKeys = w;
-		self.wipeFence = Atomic<u64>(0);
-		self.rounds = nr;
-		self.hHi = CodecOps.readU64BE(hBlock, 0);
-		self.hLo = CodecOps.readU64BE(hBlock, 8);
-		ConstantTime.wipeWithFence(hBlock, self.wipeFence);
-	}
-
-	~AESGCMKey() {
-		ConstantTime.wipeU32WithFence(self.roundKeys, self.wipeFence);
-		self.hHi = 0;
-		self.hLo = 0;
-	}
-
-	/// Encrypts a single 16-byte block `src` into `dst` using this pre-expanded key (internal GCM primitive).
-	void encryptBlock(MemoryRange<u8> src, MemoryRange<u8> dst) {
-		if (src.length < AESGCM_BLOCK_BYTES || dst.length < AESGCM_BLOCK_BYTES) {
-			throw InvalidArgumentError("AES block buffers must be at least 16 bytes");
-		}
-		AESGCM.encryptBlockRaw(self.roundKeys, self.rounds, src, dst);
+		AESBlocks blocks = AESBlocks();
+		AESRoundKeys round = AESRoundKeys(key, blocks);
+		var (first, second) = blocks.block(round, 0);
+		self.round = round;
+		self.hash = GHASHKey(Bits.bswap64(first), Bits.bswap64(second));
 	}
 
 	/// Encrypts `plaintext` with `nonce` and `aad`, returning `ciphertext || 16-byte tag`.
@@ -79,262 +41,154 @@ public class AESGCMKey {
 	}
 }
 
-/// Branchless table-free FIPS 197 AES + NIST SP 800-38D GCM AEAD.
-public class AESGCM {
-	/// Branchless GF(2^8) multiplication by `x` modulo `x^8 + x^4 + x^3 + x + 1` (`0x11B`).
-	@inline @realtime static u8 gf256Xtime(u8 a) {
-		u8 hi = 0 - ((a >> 7) & 1);
-		return u8((a << 1) ^ (hi & 0x1B));
+/// Preallocated scratch workspace for zero-allocation AES-GCM record encryption and decryption.
+public class AESGCMScratch {
+	private AESBlocks blocks;
+	private GHASH hash;
+	private MemoryRange<u8> made;
+	/// The counter of the block that hides the tag. The text starts at the next.
+	private u32 counter = 1;
+	private MemoryRange<u8> expectedTag;
+	private Atomic<u64> wipeFence;
+
+	/// Allocates a reusable AES-GCM scratch workspace.
+	public AESGCMScratch() {
+		self.blocks = AESBlocks();
+		self.hash = GHASH();
+		self.made = MemoryRange.allocate<u8>(16);
+		self.expectedTag = MemoryRange.allocate<u8>(AESGCM_TAG_BYTES);
+		self.wipeFence = Atomic<u64>(0);
 	}
 
-	/// Branchless constant-time GF(2^8) multiplication (`a * b mod 0x11B`) with zero lookup tables.
-	@realtime static u8 gf256Mul(u8 a, u8 b) {
-		u8 p = 0;
-		u8 aa = a;
-		u8 bb = b;
-		for (i64 i = 0; i < 8; i += 1) {
-			u8 mask = 0 - (bb & 1);
-			p ^= aa & mask;
-			aa = AESGCM.gf256Xtime(aa);
-			bb >>= 1;
-		}
-		return p;
+	~AESGCMScratch() {
+		self.wipe();
 	}
 
-	/// Branchless GF(2^8) multiplicative inverse via `x^254` squaring/multiply chain (`0 -> 0`).
-	@realtime static u8 gf256Inv(u8 x) {
-		u8 x2 = AESGCM.gf256Mul(x, x);
-		u8 x3 = AESGCM.gf256Mul(x2, x);
-		u8 x6 = AESGCM.gf256Mul(x3, x3);
-		u8 x12 = AESGCM.gf256Mul(x6, x6);
-		u8 x15 = AESGCM.gf256Mul(x12, x3);
-		u8 x30 = AESGCM.gf256Mul(x15, x15);
-		u8 x60 = AESGCM.gf256Mul(x30, x30);
-		u8 x120 = AESGCM.gf256Mul(x60, x60);
-		u8 x126 = AESGCM.gf256Mul(x120, x6);
-		u8 x127 = AESGCM.gf256Mul(x126, x);
-		return AESGCM.gf256Mul(x127, x127);
+	/// Wipes all scratch buffers with a sequentially consistent memory fence.
+	@noThrow public void wipe() {
+		self.blocks.wipe();
+		self.hash.wipe();
+		ConstantTime.wipeWithFence(self.made, self.wipeFence);
+		ConstantTime.wipeWithFence(self.expectedTag, self.wipeFence);
 	}
 
-	/// Branchless FIPS 197 AES SubBytes S-box: GF(2^8) inversion followed by the affine transform.
-	@realtime static u8 sbox(u8 x) {
-		u8 s = AESGCM.gf256Inv(x);
-		u8 r1 = u8((s << 1) | (s >> 7));
-		u8 r2 = u8((s << 2) | (s >> 6));
-		u8 r3 = u8((s << 3) | (s >> 5));
-		u8 r4 = u8((s << 4) | (s >> 4));
-		return s ^ r1 ^ r2 ^ r3 ^ r4 ^ 0x63;
-	}
-
-	/// Applies branchless `sbox` to each of the 4 bytes of `word`.
-	@realtime static u32 subWord(u32 word) {
-		u8 b0 = AESGCM.sbox(u8((word >> 24) & 0xFF));
-		u8 b1 = AESGCM.sbox(u8((word >> 16) & 0xFF));
-		u8 b2 = AESGCM.sbox(u8((word >> 8) & 0xFF));
-		u8 b3 = AESGCM.sbox(u8(word & 0xFF));
-		return (u32(b0) << 24) | (u32(b1) << 16) | (u32(b2) << 8) | u32(b3);
-	}
-
-	private static void addRoundKey(MemoryRange<u8> st, MemoryRange<u32> w, i64 round) {
-		i64 base = round * 4;
-		for (i64 c = 0; c < 4; c += 1) {
-			u32 rk = w[base + c];
-			i64 o0 = c * 4;
-			i64 o1 = o0 + 1;
-			i64 o2 = o0 + 2;
-			i64 o3 = o0 + 3;
-			st[o0] ^= u8((rk >> 24) & 0xFF);
-			st[o1] ^= u8((rk >> 16) & 0xFF);
-			st[o2] ^= u8((rk >> 8) & 0xFF);
-			st[o3] ^= u8(rk & 0xFF);
-		}
-	}
-
-	private static void shiftRows(MemoryRange<u8> st) {
-		u8 t1 = st[1];
-		st[1] = st[5];
-		st[5] = st[9];
-		st[9] = st[13];
-		st[13] = t1;
-
-		u8 t2a = st[2];
-		u8 t2b = st[6];
-		st[2] = st[10];
-		st[6] = st[14];
-		st[10] = t2a;
-		st[14] = t2b;
-
-		u8 t3 = st[15];
-		st[15] = st[11];
-		st[11] = st[7];
-		st[7] = st[3];
-		st[3] = t3;
-	}
-
-	private static void mixColumns(MemoryRange<u8> st) {
-		for (i64 c = 0; c < 4; c += 1) {
-			i64 o = c * 4;
-			u8 s0 = st[o];
-			u8 s1 = st[o + 1];
-			u8 s2 = st[o + 2];
-			u8 s3 = st[o + 3];
-			u8 t = s0 ^ s1 ^ s2 ^ s3;
-			st[o] = s0 ^ t ^ AESGCM.gf256Xtime(s0 ^ s1);
-			st[o + 1] = s1 ^ t ^ AESGCM.gf256Xtime(s1 ^ s2);
-			st[o + 2] = s2 ^ t ^ AESGCM.gf256Xtime(s2 ^ s3);
-			st[o + 3] = s3 ^ t ^ AESGCM.gf256Xtime(s3 ^ s0);
-		}
-	}
-
-	static void encryptBlockRaw(MemoryRange<u32> w, i64 rounds, MemoryRange<u8> src, MemoryRange<u8> dst) {
-		dst.copyRange(0, src, 0, AESGCM_BLOCK_BYTES);
-		AESGCM.addRoundKey(dst, w, 0);
-		for (i64 r = 1; r < rounds; r += 1) {
-			for (i64 i = 0; i < AESGCM_BLOCK_BYTES; i += 1) {
-				dst[i] = AESGCM.sbox(dst[i]);
-			}
-			AESGCM.shiftRows(dst);
-			AESGCM.mixColumns(dst);
-			AESGCM.addRoundKey(dst, w, r);
-		}
-		for (i64 i = 0; i < AESGCM_BLOCK_BYTES; i += 1) {
-			dst[i] = AESGCM.sbox(dst[i]);
-		}
-		AESGCM.shiftRows(dst);
-		AESGCM.addRoundKey(dst, w, rounds);
-	}
-
-	/// Branchless bit-by-bit GF(2^128) multiplication (NIST SP 800-38D §6.3) with ZERO lookup tables.
-	@realtime static (u64, u64) gf128Mul(u64 xHi, u64 xLo, u64 yHi, u64 yLo) {
-		u64 zHi = 0;
-		u64 zLo = 0;
-		u64 vHi = yHi;
-		u64 vLo = yLo;
-		for (i64 i = 0; i < 64; i += 1) {
-			u64 bit = (xHi >> u64(63 - i)) & 1;
-			u64 mask = 0 - bit;
-			zHi ^= vHi & mask;
-			zLo ^= vLo & mask;
-			u64 rMask = 0 - (vLo & 1);
-			vLo = (vLo >> 1) | ((vHi & 1) << 63);
-			vHi = (vHi >> 1) ^ (0xE100000000000000 & rMask);
-		}
-		for (i64 i = 0; i < 64; i += 1) {
-			u64 bit = (xLo >> u64(63 - i)) & 1;
-			u64 mask = 0 - bit;
-			zHi ^= vHi & mask;
-			zLo ^= vLo & mask;
-			u64 rMask = 0 - (vLo & 1);
-			vLo = (vLo >> 1) | ((vHi & 1) << 63);
-			vHi = (vHi >> 1) ^ (0xE100000000000000 & rMask);
-		}
-		return (zHi, zLo);
-	}
-
-	private static (u64, u64) ghashUpdate(u64 yHi, u64 yLo, u64 hHi, u64 hLo, MemoryRange<u8> data) {
-		u64 curHi = yHi;
-		u64 curLo = yLo;
-		i64 pos = 0;
-		while (data.length - pos >= AESGCM_BLOCK_BYTES) {
-			curHi ^= CodecOps.readU64BE(data, pos);
-			curLo ^= CodecOps.readU64BE(data, pos + 8);
-			var (nh, nl) = AESGCM.gf128Mul(curHi, curLo, hHi, hLo);
-			curHi = nh;
-			curLo = nl;
-			pos += AESGCM_BLOCK_BYTES;
-		}
-		if (pos < data.length) {
-			MemoryRange<u8> tail = MemoryRange.allocate<u8>(AESGCM_BLOCK_BYTES);
-			tail.copyRange(0, data, pos, data.length - pos);
-			curHi ^= CodecOps.readU64BE(tail, 0);
-			curLo ^= CodecOps.readU64BE(tail, 8);
-			var (nh, nl) = AESGCM.gf128Mul(curHi, curLo, hHi, hLo);
-			curHi = nh;
-			curLo = nl;
-			ConstantTime.wipe(tail);
-		}
-		return (curHi, curLo);
-	}
-
-	private static MemoryRange<u8> buildJ0(AESGCMKey key, MemoryRange<u8> nonce) {
+	/// Starts with a nonce. One that hasn't 12 bytes is hashed to the 16 that a nonce and its counter have.
+	void start(AESGCMKey key, MemoryRange<u8> nonce) {
 		if (nonce.length == 0) {
 			throw InvalidKeyError("AES-GCM nonce must not be empty");
 		}
-		MemoryRange<u8> j0 = MemoryRange.allocate<u8>(AESGCM_BLOCK_BYTES);
-		if (nonce.length == 12) {
-			j0.copyRange(0, nonce, 0, 12);
-			j0[15] = 1;
-			return j0;
+		if (nonce.length == AESGCM_NONCE_BYTES) {
+			self.blocks.start(nonce);
+			self.counter = 1;
+			return;
 		}
-		var (ghHi, ghLo) = AESGCM.ghashUpdate(0, 0, key.hHi, key.hLo, nonce);
-		u64 nBits = u64(nonce.length) << 3;
-		var (fHi, fLo) = AESGCM.gf128Mul(ghHi, ghLo ^ nBits, key.hHi, key.hLo);
-		CodecOps.writeU64BE(j0, 0, fHi);
-		CodecOps.writeU64BE(j0, 8, fLo);
-		return j0;
+		self.hash.reset();
+		self.hash.updateRange(key.hash, nonce, 0, nonce.length);
+		self.hash.updateBlock(key.hash, 0, u64(nonce.length) << 3);
+		var (high, low) = self.hash.value();
+		CodecOps.writeU64BE(self.made, 0, high);
+		CodecOps.writeU64BE(self.made, 8, low);
+		self.blocks.start(self.made);
+		self.counter = CodecOps.readU32BE(self.made, AESGCM_NONCE_BYTES);
 	}
 
-	private static void inc32(MemoryRange<u8> counter) {
-		u32 v = CodecOps.readU32BE(counter, 12) + 1;
-		CodecOps.writeU32BE(counter, 12, v);
+	/// Encrypts or decrypts `length` bytes of `text` from `at` on in place.
+	void xorRange(AESGCMKey key, MemoryRange<u8> text, i64 at, i64 length) {
+		self.blocks.xorRange(key.round, text, at, length, self.counter + 1);
 	}
 
-	private static void gctr(AESGCMKey key, MemoryRange<u8> icb, MemoryRange<u8> input, MemoryRange<u8> output) {
-		MemoryRange<u8> cb = MemoryRange.allocate<u8>(AESGCM_BLOCK_BYTES);
-		MemoryRange<u8> ks = MemoryRange.allocate<u8>(AESGCM_BLOCK_BYTES);
-		cb.copyFrom(icb);
-		i64 pos = 0;
-		while (pos < input.length) {
-			key.encryptBlock(cb, ks);
-			AESGCM.inc32(cb);
-			i64 take = Math.min(input.length - pos, AESGCM_BLOCK_BYTES);
-			for (i64 i = 0; i < take; i += 1) {
-				output[pos + i] = input[pos + i] ^ ks[i];
-			}
-			pos += take;
-		}
-		ConstantTime.wipe(cb);
-		ConstantTime.wipe(ks);
+	/// Writes the tag of `length` encrypted bytes of `text` from `at` on, and of `aad`, to `into` from `tagAt` on.
+	void writeTag(AESGCMKey key, MemoryRange<u8> text, i64 at, i64 length, MemoryRange<u8> aad, MemoryRange<u8> into, i64 tagAt) {
+		self.hash.reset();
+		self.hash.updateRange(key.hash, aad, 0, aad.length);
+		self.hash.updateRange(key.hash, text, at, length);
+		self.hash.updateBlock(key.hash, u64(aad.length) << 3, u64(length) << 3);
+		var (high, low) = self.hash.value();
+		var (first, second) = self.blocks.block(key.round, self.counter);
+		CodecOps.writeU64BE(into, tagAt, high ^ Bits.bswap64(first));
+		CodecOps.writeU64BE(into, tagAt + 8, low ^ Bits.bswap64(second));
 	}
 
-	private static void computeTag(AESGCMKey key, MemoryRange<u8> j0, MemoryRange<u8> aad, MemoryRange<u8> ct, MemoryRange<u8> tagOut) {
-		var (yHi, yLo) = AESGCM.ghashUpdate(0, 0, key.hHi, key.hLo, aad);
-		var (y2Hi, y2Lo) = AESGCM.ghashUpdate(yHi, yLo, key.hHi, key.hLo, ct);
-		u64 aadBits = u64(aad.length) << 3;
-		u64 ctBits = u64(ct.length) << 3;
-		var (sHi, sLo) = AESGCM.gf128Mul(y2Hi ^ aadBits, y2Lo ^ ctBits, key.hHi, key.hLo);
-		MemoryRange<u8> sBlock = MemoryRange.allocate<u8>(AESGCM_BLOCK_BYTES);
-		MemoryRange<u8> eJ0 = MemoryRange.allocate<u8>(AESGCM_BLOCK_BYTES);
-		CodecOps.writeU64BE(sBlock, 0, sHi);
-		CodecOps.writeU64BE(sBlock, 8, sLo);
-		key.encryptBlock(j0, eJ0);
-		for (i64 i = 0; i < AESGCM_TAG_BYTES; i += 1) {
-			tagOut[i] = sBlock[i] ^ eJ0[i];
+	/// Checks the tag that follows `length` encrypted bytes of `text` from `at` on, and wipes this workspace if it is wrong.
+	bool verifyTag(AESGCMKey key, MemoryRange<u8> text, i64 at, i64 length, MemoryRange<u8> aad) {
+		self.writeTag(key, text, at, length, aad, self.expectedTag, 0);
+		bool ok = ConstantTime.equalsAt(self.expectedTag, text, at + length);
+		if (!ok) {
+			self.wipe();
 		}
-		ConstantTime.wipe(sBlock);
-		ConstantTime.wipe(eJ0);
+		return ok;
+	}
+}
+
+/// AES-GCM authenticated encryption (NIST SP 800-38D) with a 16-byte tag.
+public class AESGCM {
+	/// Encrypts `length` bytes of `buffer` from `at` on in place, and writes the 16-byte tag behind them. Allocates nothing.
+	public static void sealInPlace(AESGCMKey key, MemoryRange<u8> nonce, MemoryRange<u8> buffer, i64 at, i64 length, MemoryRange<u8> aad, AESGCMScratch scratch) {
+		if (length > AESGCM_MAX_PLAINTEXT_BYTES) {
+			throw InvalidArgumentError("AES-GCM plaintext exceeds NIST SP 800-38D 32-bit counter limit");
+		}
+		if (at < 0 || length < 0 || buffer.length - AESGCM_TAG_BYTES < length || at > buffer.length - AESGCM_TAG_BYTES - length) {
+			throw InvalidArgumentError("AES-GCM output buffer smaller than plaintext + 16-byte tag");
+		}
+		scratch.start(key, nonce);
+		scratch.xorRange(key, buffer, at, length);
+		scratch.writeTag(key, buffer, at, length, aad, buffer, at + length);
+	}
+
+	/// Verifies the tag behind `length` encrypted bytes of `buffer` from `at` on, and only then decrypts them in place. Allocates nothing.
+	/// Throws `AuthenticationError` if the tag is wrong, and leaves the buffer as it was.
+	public static void openInPlace(AESGCMKey key, MemoryRange<u8> nonce, MemoryRange<u8> buffer, i64 at, i64 length, MemoryRange<u8> aad, AESGCMScratch scratch) {
+		if (length > AESGCM_MAX_PLAINTEXT_BYTES) {
+			throw InvalidArgumentError("AES-GCM ciphertext exceeds NIST SP 800-38D 32-bit counter limit");
+		}
+		if (at < 0 || length < 0 || buffer.length - AESGCM_TAG_BYTES < length || at > buffer.length - AESGCM_TAG_BYTES - length) {
+			throw AuthenticationError("AES-GCM ciphertext shorter than 16-byte tag");
+		}
+		scratch.start(key, nonce);
+		if (!scratch.verifyTag(key, buffer, at, length, aad)) {
+			throw AuthenticationError("AES-GCM tag verification failed");
+		}
+		scratch.xorRange(key, buffer, at, length);
+	}
+
+	/// Zero-allocation AES-GCM encryption into `out` (`out.length >= plaintext.length + 16`) using preallocated `scratch`.
+	public static void sealIntoWithScratch(AESGCMKey key, MemoryRange<u8> nonce, MemoryRange<u8> plaintext, MemoryRange<u8> aad, MemoryRange<u8> out, AESGCMScratch scratch) {
+		if (out.length - AESGCM_TAG_BYTES < plaintext.length) {
+			throw InvalidArgumentError("AES-GCM output buffer smaller than plaintext + 16-byte tag");
+		}
+		scratch.start(key, nonce);
+		out.copyRange(0, plaintext, 0, plaintext.length);
+		AESGCM.sealInPlace(key, nonce, out, 0, plaintext.length, aad, scratch);
+	}
+
+	/// Zero-allocation AES-GCM tag verification and decryption into `out` (`out.length >= ciphertextAndTag.length - 16`).
+	/// A wrong tag throws `AuthenticationError` and leaves zeros in `out`.
+	public static void openIntoWithScratch(AESGCMKey key, MemoryRange<u8> nonce, MemoryRange<u8> ciphertextAndTag, MemoryRange<u8> aad, MemoryRange<u8> out, AESGCMScratch scratch) {
+		i64 length = ciphertextAndTag.length - AESGCM_TAG_BYTES;
+		if (length < 0) {
+			throw AuthenticationError("AES-GCM ciphertext shorter than 16-byte tag");
+		}
+		if (length > AESGCM_MAX_PLAINTEXT_BYTES) {
+			throw InvalidArgumentError("AES-GCM ciphertext exceeds NIST SP 800-38D 32-bit counter limit");
+		}
+		if (out.length < length) {
+			throw InvalidArgumentError("AES-GCM plaintext output buffer too small");
+		}
+		scratch.start(key, nonce);
+		if (!scratch.verifyTag(key, ciphertextAndTag, 0, length, aad)) {
+			ConstantTime.wipe(out.slice(0, length));
+			throw AuthenticationError("AES-GCM tag verification failed");
+		}
+		out.copyRange(0, ciphertextAndTag, 0, length);
+		scratch.xorRange(key, out, 0, length);
 	}
 
 	/// Encrypts `plaintext` with `aad` using pre-expanded `key`, returning `ciphertext || 16-byte tag`.
 	public static MemoryRange<u8> sealWithKey(AESGCMKey key, MemoryRange<u8> nonce, MemoryRange<u8> plaintext, MemoryRange<u8> aad) {
-		if (plaintext.length > AESGCM_MAX_PLAINTEXT_BYTES) {
-			throw InvalidArgumentError("AES-GCM plaintext exceeds NIST SP 800-38D 32-bit counter limit");
-		}
-		MemoryRange<u8> j0 = AESGCM.buildJ0(key, nonce);
-		MemoryRange<u8> icb = MemoryRange.allocate<u8>(AESGCM_BLOCK_BYTES);
-		try {
-			icb.copyFrom(j0);
-			AESGCM.inc32(icb);
-			MemoryRange<u8> out = MemoryRange.allocate<u8>(plaintext.length + AESGCM_TAG_BYTES);
-			MemoryRange<u8> ctSlice = out.slice(0, plaintext.length);
-			MemoryRange<u8> tagSlice = out.slice(plaintext.length, AESGCM_TAG_BYTES);
-			AESGCM.gctr(key, icb, plaintext, ctSlice);
-			AESGCM.computeTag(key, j0, aad, ctSlice, tagSlice);
-			return out;
-		} finally {
-			ConstantTime.wipe(j0);
-			ConstantTime.wipe(icb);
-		}
+		AESGCMScratch sc = AESGCMScratch();
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(plaintext.length + AESGCM_TAG_BYTES);
+		AESGCM.sealIntoWithScratch(key, nonce, plaintext, aad, out, sc);
+		return out;
 	}
 
 	/// Verifies the tag in constant time BEFORE decrypting; throws `AuthenticationError` on failure.
@@ -342,30 +196,10 @@ public class AESGCM {
 		if (ciphertextAndTag.length < AESGCM_TAG_BYTES) {
 			throw AuthenticationError("AES-GCM ciphertext shorter than 16-byte tag");
 		}
-		i64 ctLen = ciphertextAndTag.length - AESGCM_TAG_BYTES;
-		if (ctLen > AESGCM_MAX_PLAINTEXT_BYTES) {
-			throw InvalidArgumentError("AES-GCM ciphertext exceeds NIST SP 800-38D 32-bit counter limit");
-		}
-		MemoryRange<u8> j0 = AESGCM.buildJ0(key, nonce);
-		MemoryRange<u8> icb = MemoryRange.allocate<u8>(AESGCM_BLOCK_BYTES);
-		MemoryRange<u8> expectedTag = MemoryRange.allocate<u8>(AESGCM_TAG_BYTES);
-		try {
-			MemoryRange<u8> ctSlice = ciphertextAndTag.slice(0, ctLen);
-			MemoryRange<u8> givenTag = ciphertextAndTag.slice(ctLen, AESGCM_TAG_BYTES);
-			AESGCM.computeTag(key, j0, aad, ctSlice, expectedTag);
-			if (!ConstantTime.equals(expectedTag, givenTag)) {
-				throw AuthenticationError("AES-GCM tag verification failed");
-			}
-			icb.copyFrom(j0);
-			AESGCM.inc32(icb);
-			MemoryRange<u8> pt = MemoryRange.allocate<u8>(ctLen);
-			AESGCM.gctr(key, icb, ctSlice, pt);
-			return pt;
-		} finally {
-			ConstantTime.wipe(expectedTag);
-			ConstantTime.wipe(j0);
-			ConstantTime.wipe(icb);
-		}
+		AESGCMScratch sc = AESGCMScratch();
+		MemoryRange<u8> pt = MemoryRange.allocate<u8>(ciphertextAndTag.length - AESGCM_TAG_BYTES);
+		AESGCM.openIntoWithScratch(key, nonce, ciphertextAndTag, aad, pt, sc);
+		return pt;
 	}
 
 	/// One-shot AES-128-GCM / AES-256-GCM authenticated encryption returning `ciphertext || 16-byte tag`.

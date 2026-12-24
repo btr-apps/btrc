@@ -7,9 +7,14 @@
 	"-Werror=shift-count-overflow", "-Werror=shift-count-negative", "-Werror=strict-prototypes",
 	"-ffp-contract=off", replace)
 @flags("-lkernel32", "-lws2_32", "-municode", stage = link)
+@flags("-Wl,--gc-sections", stage = link, profile = release)
 @flags("-municode", stage = link, profile = live, replace)
 @probe("#if !defined(_WIN32)\n#error not Windows\n#endif\nint wmain(void) {\n\treturn 0;\n}\n", extension = "exe")
 target windows;
+
+// What the devices of this system read: a `@gpu` function that the program calls is compiled for it too.
+@emit("static const _Alignas(16) unsigned char dxil__[] = {{ {compiled.dxil:, } }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"dxil\", dxil__, sizeof dxil__ }}, {{ NULL, NULL, 0U }} }};")
+helper gpuShaders;
 
 @emit("_aligned_free")
 @include("malloc.h")
@@ -20,21 +25,40 @@ helper freeObj;
 @include("malloc.h", "stdatomic.h", "stddef.h", "stdlib.h", "string.h")
 helper tryAlloc;
 
-@emit("struct btrc__thread__",
-	layouts = "struct btrc__thread__ {{\n\t{helper.object} object__;\n\tHANDLE tid__;\n\tDWORD tid_id__;\n\tSRWLOCK mu__;\n\tCONDITION_VARIABLE cv__;\n\tbool done__;\n\tbool joining__;\n\tbool joined__;\n\tvoid (*invoke__)(void *);\n\tvoid *entry__;\n\tvoid *err__;\n}};",
-	helpers = "static void btrc__thread____drop__(void *raw__) {{\n\tstruct btrc__thread__ *th__ = raw__;\n\t{helper.release}(th__->err__);\n\tif (th__->tid__ != NULL) {{\n\t\tCloseHandle(th__->tid__);\n\t}}\n}}\n\nstatic const {helper.slot} btrc__thread____class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void))btrc__thread____drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = NULL }}\n}};")
-@include("windows.h", "stdbool.h", "stddef.h")
-helper threadState;
+@emit("btrc__nap__", helpers = "static inline void btrc__nap__(void) {{\n\tSleep(1);\n}}")
+@include("windows.h")
+helper nap;
 
-@emit("btrc__thread_start__",
-	helpers = "static DWORD WINAPI btrc__thread_run__(LPVOID raw__) {{\n\t{helper.threadState} *th__ = raw__;\n\tAcquireSRWLockExclusive(&th__->mu__);\n\tReleaseSRWLockExclusive(&th__->mu__);\n\tth__->invoke__(th__->entry__);\n\tvoid *err__ = {helper.error};\n\t{helper.error} = NULL;\n\t(*btrc__report_slot__()) = NULL;\n\t{helper.release}(th__->entry__);\n\tth__->entry__ = NULL;\n\tif ({helper.error} != NULL) {{\n\t\t{helper.release}({helper.error});\n\t\t{helper.error} = NULL;\n\t\t(*btrc__report_slot__()) = NULL;\n\t}}\n\tAcquireSRWLockExclusive(&th__->mu__);\n\tth__->err__ = err__;\n\tth__->done__ = true;\n\tWakeAllConditionVariable(&th__->cv__);\n\tReleaseSRWLockExclusive(&th__->mu__);\n\t{helper.release}(th__);\n\tatomic_fetch_sub_explicit(&{helper.liveThreads}, 1, memory_order_release);\n\treturn 0;\n}}\nstatic inline {helper.threadState} *btrc__thread_start__(void *entry__, void (*invoke__)(void *)) {{\n\t{helper.threadState} *th__ = {helper.alloc}(sizeof({helper.threadState}), _Alignof({helper.threadState}), btrc__thread____class__);\n\tInitializeSRWLock(&th__->mu__);\n\tInitializeConditionVariable(&th__->cv__);\n\tth__->invoke__ = invoke__;\n\tth__->entry__ = {helper.retain}(entry__);\n\tatomic_fetch_add_explicit(&th__->object__.references__, 1, memory_order_relaxed);\n\tatomic_fetch_add_explicit(&{helper.liveThreads}, 1, memory_order_acq_rel);\n\tAcquireSRWLockExclusive(&th__->mu__);\n\tth__->tid__ = CreateThread(NULL, 0, btrc__thread_run__, th__, 0, &th__->tid_id__);\n\tReleaseSRWLockExclusive(&th__->mu__);\n\tif (th__->tid__ == NULL) {{\n\t\tatomic_fetch_sub_explicit(&{helper.liveThreads}, 1, memory_order_release);\n\t\t{helper.release}(th__->entry__);\n\t\tth__->entry__ = NULL;\n\t\tth__->joined__ = true;\n\t\tth__->done__ = true;\n\t\t{helper.freeObj}(th__);\n\t\treturn NULL;\n\t}}\n\treturn th__;\n}}")
-@include("windows.h", "stdatomic.h", "stdbool.h", "stddef.h", "stdlib.h")
-helper threadStart;
+// `WaitOnAddress` and the exact clock are in no library that all compilers for Windows have, so the first wait asks for their
+// addresses. A wake-up that finds none has nobody to wake: whoever sleeps has stored them before it compared its cell, and
+// the one that wakes changed the cell before it looks for them. So a wake-up never asks for them, which takes a lock.
+@emit("btrc__wait_calls__", types = "typedef BOOL (WINAPI *btrc__wait_call__)(volatile void *, void *, size_t, DWORD);\ntypedef void (WINAPI *btrc__wake_call__)(void *);\ntypedef void (WINAPI *btrc__clock_call__)(ULONGLONG *);\ntypedef struct btrc__waits__ {{\n	_Atomic(btrc__clock_call__) clock__;\n	_Atomic(btrc__wait_call__) wait__;\n	_Atomic(btrc__wake_call__) wake_one__;\n	_Atomic(btrc__wake_call__) wake_all__;\n}} btrc__waits__;",
+	declarations = "extern btrc__waits__ btrc__wait_calls__;\nvoid btrc__find_waits__(void);")
+@include("windows.h", "stdatomic.h", "stddef.h")
+helper waitCalls;
 
-@emit("btrc__thread_join__",
-	helpers = "static inline void *btrc__thread_join__({helper.threadState} *th__, bool release_handle__) {{\n\tAcquireSRWLockExclusive(&th__->mu__);\n\tif (!th__->done__ && GetCurrentThreadId() == th__->tid_id__) {{\n\t\tif (release_handle__ && !th__->joined__) {{\n\t\t\tth__->joined__ = true;\n\t\t}}\n\t\tReleaseSRWLockExclusive(&th__->mu__);\n\t\tif (release_handle__) {{\n\t\t\t{helper.release}(th__);\n\t\t}}\n\t\treturn NULL;\n\t}}\n\twhile (!th__->done__ || th__->joining__) {{\n\t\tSleepConditionVariableSRW(&th__->cv__, &th__->mu__, INFINITE, 0);\n\t}}\n\tif (!th__->joined__) {{\n\t\tth__->joining__ = true;\n\t\tReleaseSRWLockExclusive(&th__->mu__);\n\t\tif (th__->tid__ != NULL) {{\n\t\t\t(void)WaitForSingleObject(th__->tid__, INFINITE);\n\t\t}}\n\t\tAcquireSRWLockExclusive(&th__->mu__);\n\t\tth__->joined__ = true;\n\t\tth__->joining__ = false;\n\t\tWakeAllConditionVariable(&th__->cv__);\n\t}}\n\tvoid *err__ = release_handle__ ? NULL : {helper.retain}(th__->err__);\n\tReleaseSRWLockExclusive(&th__->mu__);\n\tif (release_handle__) {{\n\t\t{helper.release}(th__);\n\t}}\n\treturn err__;\n}}")
+@emit("",
+	helpers = "btrc__waits__ {helper.waitCalls};\n\nvoid btrc__find_waits__(void) {{\n	HMODULE base__ = GetModuleHandleW(L\"kernelbase.dll\");\n	btrc__clock_call__ clock__ = (btrc__clock_call__)(void (*)(void))GetProcAddress(base__, \"QueryUnbiasedInterruptTimePrecise\");\n	btrc__wait_call__ wait__ = (btrc__wait_call__)(void (*)(void))GetProcAddress(base__, \"WaitOnAddress\");\n	btrc__wake_call__ one__ = (btrc__wake_call__)(void (*)(void))GetProcAddress(base__, \"WakeByAddressSingle\");\n	btrc__wake_call__ all__ = (btrc__wake_call__)(void (*)(void))GetProcAddress(base__, \"WakeByAddressAll\");\n	if (clock__ == NULL || wait__ == NULL || one__ == NULL || all__ == NULL) {{\n		(void)fputs(\"this program needs Windows 10 or later\\n\", stderr);\n		abort();\n	}}\n	atomic_store(&btrc__wait_calls__.clock__, clock__);\n	atomic_store(&btrc__wait_calls__.wait__, wait__);\n	atomic_store(&btrc__wait_calls__.wake_one__, one__);\n	atomic_store(&btrc__wait_calls__.wake_all__, all__);\n}}")
+@include("windows.h", "stdatomic.h", "stddef.h", "stdio.h", "stdlib.h")
+helper sharedWaits;
+
+// The system ends a wait with a tick of its timer, 64 times in a second, and counts the time from the tick before. So a
+// wait can end a tick too early, and this one then waits again until the time is over. The clock is the one that is exact
+// and leaves out time that the system slept, in units of 100 ns. It is read a unit late, because it was rounded down.
+@emit("btrc__wait__",
+	helpers = "static inline int64_t btrc__wait__(_Atomic int32_t *cell__, int32_t expected__, int64_t nanos__) {{\n	if (nanos__ <= 0) {{\n		return 0;\n	}}\n	if (atomic_load(&{helper.waitCalls}.wake_all__) == NULL) {{\n		btrc__find_waits__();\n	}}\n	atomic_thread_fence(memory_order_seq_cst);\n	btrc__wait_call__ sleep__ = atomic_load(&{helper.waitCalls}.wait__);\n	if (nanos__ == INT64_MAX) {{\n		(void)sleep__((void *)cell__, &expected__, sizeof(expected__), INFINITE);\n		return nanos__;\n	}}\n	btrc__clock_call__ clock__ = atomic_load(&{helper.waitCalls}.clock__);\n	ULONGLONG start__ = 0;\n	ULONGLONG now__ = 0;\n	clock__(&start__);\n	int64_t left__ = nanos__;\n	bool late__ = true;\n	while (late__ && left__ > 0) {{\n		int64_t millis__ = left__ < 2000000 ? 1 : left__ / 1000000;\n		late__ = !sleep__((void *)cell__, &expected__, sizeof(expected__), millis__ < INFINITE ? (DWORD)millis__ : INFINITE - 1) && GetLastError() == ERROR_TIMEOUT;\n		clock__(&now__);\n		left__ = now__ > start__ ? nanos__ - (int64_t)(now__ - start__ - 1) * 100 : nanos__;\n	}}\n	return left__ > 0 ? left__ : 0;\n}}")
+@include("windows.h", "stdatomic.h", "stdbool.h", "stddef.h", "stdint.h")
+helper wait;
+
+@emit("btrc__wake__",
+	helpers = "static inline void btrc__wake__(_Atomic int32_t *cell__, bool all__) {{\n	atomic_thread_fence(memory_order_seq_cst);\n	btrc__wake_call__ wake__ = atomic_load(all__ ? &{helper.waitCalls}.wake_all__ : &{helper.waitCalls}.wake_one__);\n	if (wake__ != NULL) {{\n		wake__((void *)cell__);\n	}}\n}}")
+@include("windows.h", "stdatomic.h", "stdbool.h", "stddef.h", "stdint.h")
+helper wake;
+
+@emit("btrc__thread_run__",
+	helpers = "static DWORD WINAPI btrc__thread_main__(LPVOID raw__) {{\n\t{helper.threadWork}(raw__);\n\treturn 0;\n}}\n\nstatic inline bool btrc__thread_run__(btrc__thread__ *made__) {{\n\tHANDLE thread__ = CreateThread(NULL, 0, btrc__thread_main__, made__, 0, NULL);\n\tif (thread__ != NULL) {{\n\t\t(void)CloseHandle(thread__);\n\t}}\n\treturn thread__ != NULL;\n}}")
 @include("windows.h", "stdbool.h", "stddef.h")
-helper threadJoin;
+helper threadRun;
 
 @emit("btrc__cpu_count__()",
 	helpers = "static inline int64_t btrc__cpu_count__(void) {{\n\tSYSTEM_INFO si__;\n\tGetSystemInfo(&si__);\n\treturn si__.dwNumberOfProcessors > 0 ? (int64_t)si__.dwNumberOfProcessors : 1;\n}}")
@@ -49,7 +73,7 @@ helper liveImpl;
 // Windows has a program's arguments as UTF-16, and `main` would get them in the code page of the system. An argument
 // with half a surrogate pair, which a file name can have, keeps it as three bytes. Output is what the program wrote:
 // C would write "\r\n" for each "\n".
-@emit("int wmain(int argc__, wchar_t **argv__) {{\n\tbtrc__argc__ = argc__;\n\tbtrc__argv__ = btrc__utf8_args__(argc__, argv__);\n\t(void)_setmode(_fileno(stdout), _O_BINARY);\n\t(void)_setmode(_fileno(stderr), _O_BINARY);",
+@emit("int wmain(int argc__, wchar_t **argv__) {{\n\tbtrc__argc__ = argc__;\n\tbtrc__argv__ = btrc__utf8_args__(argc__, argv__);\n\t(void)_setmode(_fileno(stdout), _O_BINARY);\n\t(void)_setmode(_fileno(stderr), _O_BINARY);\n\t{helper.ownThread} = true;",
 	helpers = "static char **btrc__utf8_args__(int count__, wchar_t **args__) {{\n\tchar **out__ = calloc((size_t)count__ + 1, sizeof(char *));\n\tif (out__ == NULL) {{\n\t\tabort();\n\t}}\n\tfor (int i__ = 0; i__ < count__; i__++) {{\n\t\tconst wchar_t *from__ = args__[i__];\n\t\tchar *to__ = malloc(wcslen(from__) * 3 + 1);\n\t\tif (to__ == NULL) {{\n\t\t\tabort();\n\t\t}}\n\t\tout__[i__] = to__;\n\t\twhile (*from__ != 0) {{\n\t\t\tuint32_t code__ = *from__++;\n\t\t\tif (code__ >= 0xD800 && code__ < 0xDC00 && *from__ >= 0xDC00 && *from__ < 0xE000) {{\n\t\t\t\tcode__ = 0x10000 + ((code__ - 0xD800) << 10) + (uint32_t)(*from__++ - 0xDC00);\n\t\t\t}}\n\t\t\tint more__ = (code__ >= 0x80) + (code__ >= 0x800) + (code__ >= 0x10000);\n\t\t\t*to__++ = (char)((more__ == 0 ? 0 : (0xFF00 >> (more__ + 1)) & 0xFF) | (int)(code__ >> (6 * more__)));\n\t\t\twhile (more__-- > 0) {{\n\t\t\t\t*to__++ = (char)(0x80 | ((code__ >> (6 * more__)) & 0x3F));\n\t\t\t}}\n\t\t}}\n\t\t*to__ = 0;\n\t}}\n\treturn out__;\n}}")
 @include("fcntl.h", "io.h", "stddef.h", "stdint.h", "stdio.h", "stdlib.h", "wchar.h")
 helper entryStart;

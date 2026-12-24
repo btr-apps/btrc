@@ -1,0 +1,113 @@
+//! HidTables: the usage pages and the tags of short items that a USB HID 1.11 report descriptor is made of.
+
+/// What the usages of a report are about, from the HID Usage Tables.
+public enum HidUsagePage : u16 { GenericDesktop = 0x01, Simulation = 0x02, Keyboard = 0x07, Led = 0x08, Button = 0x09, Consumer = 0x0C, Digitizer = 0x0D }
+
+/// The usage page with number `code`, or `null` for one that `HidUsagePage` doesn't have.
+@inline @realtime public HidUsagePage? hidUsagePageFromCode(u16 code) {
+	switch (code) {
+		case 0x01:
+			return HidUsagePage.GenericDesktop;
+		case 0x02:
+			return HidUsagePage.Simulation;
+		case 0x07:
+			return HidUsagePage.Keyboard;
+		case 0x08:
+			return HidUsagePage.Led;
+		case 0x09:
+			return HidUsagePage.Button;
+		case 0x0C:
+			return HidUsagePage.Consumer;
+		case 0x0D:
+			return HidUsagePage.Digitizer;
+		default:
+			return null;
+	}
+}
+
+/// The tag of a main item, which adds a field to the report or opens or closes a collection (HID 1.11, 6.2.2.4).
+public enum HidMainTag : u8 { Input = 0x8, Output = 0x9, Collection = 0xA, Feature = 0xB, EndCollection = 0xC }
+
+/// The main item with tag `raw`, or `null` for a reserved one.
+@inline @realtime public HidMainTag? hidMainTagFromRaw(u8 raw) {
+	switch (raw) {
+		case 0x8:
+			return HidMainTag.Input;
+		case 0x9:
+			return HidMainTag.Output;
+		case 0xA:
+			return HidMainTag.Collection;
+		case 0xB:
+			return HidMainTag.Feature;
+		case 0xC:
+			return HidMainTag.EndCollection;
+		default:
+			return null;
+	}
+}
+
+/// The tag of a global item, which holds for all fields that follow (HID 1.11, 6.2.2.7).
+public enum HidGlobalTag : u8 { UsagePage = 0x0, LogicalMinimum = 0x1, LogicalMaximum = 0x2, PhysicalMinimum = 0x3, PhysicalMaximum = 0x4, UnitExponent = 0x5, Unit = 0x6, ReportSize = 0x7, ReportId = 0x8, ReportCount = 0x9, Push = 0xA, Pop = 0xB }
+
+/// The global item with tag `raw`, or `null` for a reserved one.
+@inline @realtime public HidGlobalTag? hidGlobalTagFromRaw(u8 raw) {
+	switch (raw) {
+		case 0x0:
+			return HidGlobalTag.UsagePage;
+		case 0x1:
+			return HidGlobalTag.LogicalMinimum;
+		case 0x2:
+			return HidGlobalTag.LogicalMaximum;
+		case 0x3:
+			return HidGlobalTag.PhysicalMinimum;
+		case 0x4:
+			return HidGlobalTag.PhysicalMaximum;
+		case 0x5:
+			return HidGlobalTag.UnitExponent;
+		case 0x6:
+			return HidGlobalTag.Unit;
+		case 0x7:
+			return HidGlobalTag.ReportSize;
+		case 0x8:
+			return HidGlobalTag.ReportId;
+		case 0x9:
+			return HidGlobalTag.ReportCount;
+		case 0xA:
+			return HidGlobalTag.Push;
+		case 0xB:
+			return HidGlobalTag.Pop;
+		default:
+			return null;
+	}
+}
+
+/// The tag of a local item, which holds up to the next main item (HID 1.11, 6.2.2.8).
+public enum HidLocalTag : u8 { Usage = 0x0, UsageMinimum = 0x1, UsageMaximum = 0x2, DesignatorIndex = 0x3, DesignatorMinimum = 0x4, DesignatorMaximum = 0x5, StringIndex = 0x7, StringMinimum = 0x8, StringMaximum = 0x9, Delimiter = 0xA }
+
+/// The local item with tag `raw`, or `null` for a reserved one.
+@inline @realtime public HidLocalTag? hidLocalTagFromRaw(u8 raw) {
+	switch (raw) {
+		case 0x0:
+			return HidLocalTag.Usage;
+		case 0x1:
+			return HidLocalTag.UsageMinimum;
+		case 0x2:
+			return HidLocalTag.UsageMaximum;
+		case 0x3:
+			return HidLocalTag.DesignatorIndex;
+		case 0x4:
+			return HidLocalTag.DesignatorMinimum;
+		case 0x5:
+			return HidLocalTag.DesignatorMaximum;
+		case 0x7:
+			return HidLocalTag.StringIndex;
+		case 0x8:
+			return HidLocalTag.StringMinimum;
+		case 0x9:
+			return HidLocalTag.StringMaximum;
+		case 0xA:
+			return HidLocalTag.Delimiter;
+		default:
+			return null;
+	}
+}

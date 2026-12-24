@@ -142,6 +142,15 @@ STRESS = (  # three threads make and drop callbacks, while three others call the
     "    for (int i = 0; i < 3; i++) pthread_create(&makers[i], NULL, make_all, NULL);\n"
     "    for (int i = 0; i < 3; i++) pthread_join(makers[i], NULL);\n    atomic_store(&stop, 1);\n"
     "    for (int i = 0; i < 3; i++) pthread_join(callers[i], NULL);\n}\n")
+COLLECT = (  # four threads call one callback until the program ends them
+    "#include <pthread.h>\n#include <stdatomic.h>\n#include <stdint.h>\n#include <unistd.h>\n"
+    "typedef int32_t (*tick_fn)(void *ctx, int32_t n);\nstatic tick_fn call_fn;\nstatic void *call_ctx;\nstatic atomic_int stop;\nstatic pthread_t callers[4];\n"
+    "static void *call_all(void *arg) {\n    (void)arg;\n    while (!atomic_load(&stop)) { call_fn(call_ctx, 3); usleep(1); }\n"
+    "    return NULL;\n}\n"
+    "static inline void keep(tick_fn fn, void *ctx) {\n    call_fn = fn;\n    call_ctx = ctx;\n"
+    "    for (int i = 0; i < 4; i++) pthread_create(&callers[i], NULL, call_all, NULL);\n}\n"
+    "static inline void end_calls(void) {\n    atomic_store(&stop, 1);\n"
+    "    for (int i = 0; i < 4; i++) pthread_join(callers[i], NULL);\n}\n")
 
 
 class LateCallbacks(Interop):
@@ -194,6 +203,19 @@ class LateCallbacks(Interop):
                 "void main() {\n\tTick first = Tick((i32 n) => n);\n\ttry {\n\t\tkeep(first);\n\t\trun();\n"
                 "\t} finally {\n\t\tfirst.close();\n\t}\n"
                 '\tConsole.print(f"{wrong_calls()} wrong, {kept()} kept");\n}\n')
+            # Each call lets go of a second reference to `pair`, which may be in a cycle, while main looks for cycles. The
+            # ring gives main enough to look at, and the pause lets calls begin while it does.
+            self.prints(
+                ["true"], 'symbols = ["end_calls"]\n' + TICK + self.CALL, COLLECT,
+                "class Pair {\n\tpublic Pair? other = null;\n}\n\n"
+                "i32 take(Pair pair) {\n\tPair? second = null;\n\tsecond = pair;\n\treturn second == null ? 0 : 1;\n}\n\n"
+                "void main() {\n\tPair pair = Pair();\n\tfor (i64 n = 0; n < 200; n += 1) {\n\t\tPair made = Pair();\n"
+                "\t\tmade.other = pair.other;\n\t\tpair.other = made;\n\t}\n"
+                "\tTick tick = Tick((i32 n) => take(pair));\n\ti64 freed = 0;\n"
+                "\ttry {\n\t\tkeep(tick);\n\t\tfor (i64 n = 0; n < 1000; n += 1) {\n"
+                "\t\t\tif (n % 8 == 0) {\n\t\t\t\tPair lost = Pair();\n\t\t\t\tlost.other = lost;\n\t\t\t}\n"
+                "\t\t\tfreed += Runtime.collectCycles();\n\t\t}\n\t\tend_calls();\n\t} finally {\n\t\ttick.close();\n"
+                "\t}\n\tConsole.print(freed + Runtime.collectCycles() == 125);\n}\n")
 
     def test_a_realtime_thread_leaves_the_closure_to_another(self):
         # The callback calls C, and C calls one that isn't realtime, which drops the first. So the realtime thread is
@@ -291,6 +313,95 @@ class CallsWithCallbacks(Interop):
             'calls = [{ symbol = "say", fn = "seen", ctx = "name" }]\n',
             "#include <stdint.h>\n#include <stdio.h>\ntypedef void (*seen_fn)(void *ctx, int32_t byte);\n"
             "static inline void say(seen_fn seen, const char *name) { seen(NULL, puts(name)); }\n")
+
+
+LISTENED = (
+    "#include <stddef.h>\n#include <stdint.h>\n#define OBJECT_VERSION 3\nstruct names { const char *first; };\n"
+    "struct object_events {\n    uint32_t version;\n    void (*added)(void *data, uint32_t id, const struct names *names);\n"
+    "    void (*removed)(void *data, uint32_t id);\n    int32_t (*count)(void *data), size;\n};\n"
+    "typedef struct { const struct object_events *events; void *data; } hook;\nstatic hook hooks[2];\n"
+    "static inline int32_t object_listen(int32_t at, const void *events, void *data) {\n"
+    "    hooks[at] = (hook){ events, data };\n    return (int32_t)hooks[at].events->version;\n}\n"
+    "static inline void object_watch(int32_t at, const struct object_events *events, void *data) {\n"
+    "    object_listen(at, events, data);\n}\n"
+    "static inline void object_change(struct object_events *events, void *data) { (void)events; (void)data; }\n"
+    "static inline void object_send(uint32_t id) {\n    static const struct names names = { \"first\" };\n"
+    "    for (int i = 0; i < 2; i++) {\n        const struct object_events *each = hooks[i].events;\n"
+    "        if (each && each->added) each->added(hooks[i].data, id, &names);\n"
+    "        if (each && each->removed) each->removed(hooks[i].data, id + 1);\n    }\n}\n")
+
+
+class CallbacksInRecords(Interop):
+    """A C function that takes a record of functions, and one context for them."""
+
+    BOTH = (
+        'symbols = ["object_send"]\n[[native.bindings.records]]\nname = "Names"\nc-type = "struct names"\n'
+        "view = true\nalloc = false\n"
+        '[[native.bindings.callbacks]]\nname = "Added"\nc-result = "void"\nparams = [\n'
+        '    { name = "data", c-type = "void *", role = "context" }, { name = "id", c-type = "unsigned int" },\n'
+        '    { name = "names", c-type = "const struct names *", role = "view", view = "NamesView" }]\n'
+        '[[native.bindings.callbacks.calls]]\nname = "listenForAdded"\nsymbol = "object_listen"\n'
+        'fn = "events.added"\nfn-c-type = "struct object_events"\nctx = "data"\n'
+        'values = { version = "OBJECT_VERSION", size = 8 }\n'
+        '[[native.bindings.callbacks]]\nname = "Removed"\nc-result = "void"\nparams = [\n'
+        '    { name = "data", c-type = "void *", role = "context" }, { name = "id", c-type = "uint32_t" }]\n'
+        '[[native.bindings.callbacks.calls]]\nsymbol = "object_watch"\nctx = "data"\nfn = "events.removed"\n')
+
+    def test_each_listener_gets_its_own_callback(self):
+        program = (
+            "class Seen {\n\tpublic i64 added = 0;\n\tpublic i64 removed = 0;\n}\n\n"
+            "void listenOnce(Seen seen) {\n\tAdded added = Added((u32 id, NamesView names) => {\n"
+            "\t\tseen.added += names.isNull() ? -1 : i64(id);\n\t});\n\ttry {\n"
+            "\t\tConsole.print(listenForAdded(added, 0));\n"
+            "\t\tRemoved removed = Removed((u32 id) => {\n\t\t\tseen.removed += i64(id);\n\t\t});\n"
+            "\t\ttry {\n\t\t\tobject_watch(removed, 1);\n\t\t\tobject_send(1);\n"
+            "\t\t} finally {\n\t\t\tremoved.close();\n\t\t}\n\t} finally {\n\t\tadded.close();\n\t}\n}\n\n"
+            "void main() {\n\tSeen seen = Seen();\n\tlistenOnce(seen);\n\tobject_send(5);\n"
+            '\tConsole.print(f"{seen.added} {seen.removed}");\n}\n')
+        self.prints(["3", "1 2"], self.BOTH, LISTENED, program)
+
+    def test_a_field_that_does_not_fit_is_refused(self):
+        for old, new, message in (
+                ("events.added", "events.moved", "'struct object_events' has no field 'moved'"),
+                ("events.added", "events.version", "'version' of 'struct object_events' is no function"),
+                ("events.added", "events.removed", "'removed' of 'struct object_events' takes (void *, u32), not "
+                                                   "(void *, u32, const struct names *)"),
+                ("events.removed", "events.count", "'count' of 'struct object_events' gives i32, not void"),
+                ("size = 8", "length = 8", "'struct object_events' has no field 'length'"),
+                ("size = 8", 'size = "OBJECT_SIZE"', "'OBJECT_SIZE' is no constant"),
+                ("size = 8", "removed = 8", "'removed' of 'struct object_events' is no number"),
+                ('fn = "events.removed"', 'fn = "events.removed"\nvalues = 8', "'values' are for the other fields"),
+                ('fn = "events.removed"', 'fn = "events"\nvalues = { size = 8 }', "'values' are for the other fields"),
+                (', c-type = "unsigned int"', "", "takes (void *, u32, const struct names *), not (void *, "),
+                ('"struct object_events"', '"struct object_event"', "in no record 'struct object_event'"),
+                ("object_watch", "object_change", "C can write to 'events' of 'object_change'"),
+                ('ctx = "data"\nfn = "events.removed"', 'fn = "events.removed"', "names no 'fn' or 'ctx'")):
+            with self.subTest(new=new):
+                self.assertIn(old, self.BOTH)
+                self.refuses(message, self.BOTH.replace(old, new), LISTENED)
+
+    def test_a_listener_of_pipewire(self):
+        if (pipewire := next(iter(sorted(Path("/nix/store").glob("*-pipewire-*-dev/include"))), None)) is None:
+            self.skipTest("no PipeWire headers in the Nix store")
+        self.prints(
+            ["7 3 true"], f'include-dirs = ["{pipewire}/pipewire-0.3", "{pipewire}/spa-0.2"]\n'
+            '[[native.bindings.callbacks]]\nname = "Global"\nc-result = "void"\nparams = [\n'
+            '    { name = "data", c-type = "void *", role = "context" }, { name = "id", c-type = "uint32_t" },\n'
+            '    { name = "permissions", c-type = "uint32_t" },\n'
+            '    { name = "type", c-type = "const char *", role = "view", view = "ForeignReadView" },\n'
+            '    { name = "version", c-type = "uint32_t" },\n'
+            '    { name = "props", c-type = "const struct spa_dict *", role = "view", view = "ForeignReadView" }]\n'
+            '[[native.bindings.callbacks.calls]]\nname = "listen"\nsymbol = "announce"\nctx = "data"\n'
+            'fn = "events.global"\nfn-c-type = "struct pw_registry_events"\n'
+            'values = { version = "PW_VERSION_REGISTRY_EVENTS" }\n',
+            "#include <pipewire/pipewire.h>\nstatic inline void announce(const void *events, void *data) {\n"
+            "    const struct pw_registry_events *each = events;\n"
+            "    if (!each->global_remove) each->global(data, 7, 0, PW_TYPE_INTERFACE_Node, 3, NULL);\n}\n",
+            "class Seen {\n\tpublic i64 id = 0;\n\tpublic i64 version = 0;\n\tpublic bool bare = false;\n}\n\n"
+            "void main() {\n\tSeen seen = Seen();\n\tGlobal all = Global((u32 id, u32 permissions, ForeignReadView type, "
+            "u32 version, ForeignReadView props) => {\n\t\tseen.id = i64(id);\n\t\tseen.version = i64(version);\n"
+            "\t\tseen.bare = props.isNull();\n\t});\n\ttry {\n\t\tlisten(all);\n"
+            '\t\tConsole.print(f"{seen.id} {seen.version} {seen.bare}");\n\t} finally {\n\t\tall.close();\n\t}\n}\n')
 
 
 SAMPLES = (

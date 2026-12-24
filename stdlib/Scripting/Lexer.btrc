@@ -1,8 +1,16 @@
 //! Lexer: source-location-tracking tokenizer driven by `TokenTable`.
 
 import Library.Core.Bytes.Ascii;
+import Library.Core.Text.UTF8;
 import Library.Scripting.Error;
+import Library.Scripting.Limits;
 import Library.Scripting.TokenTable;
+
+/// How many bytes the lexer reads between two counts of its work.
+const i64 LEXER_COUNTED_BYTES = 4096;
+
+/// How many tokens it makes between two counts of them.
+const i64 LEXER_COUNTED_TOKENS = 256;
 
 /// One lexical token with source coordinates.
 struct ScriptToken {
@@ -30,14 +38,19 @@ class ScriptLexer {
 	i64 line = 1;
 	i64 col = 1;
 
+	i64 nextCount = LEXER_COUNTED_BYTES;
+	/// What counts the work, if anything does.
+	ScriptUsage? usage;
+
 	/// Creates a lexer over `source`.
-	ScriptLexer(string source) {
+	ScriptLexer(string source, ScriptUsage? usage) {
 		self.source = source;
+		self.usage = usage;
 	}
 
 	/// Tokenizes `source` into a vector ending with `ScriptTokenKind.Eof`.
-	static Vector<ScriptToken> tokenize(string source) {
-		ScriptLexer lexer = ScriptLexer(source);
+	static Vector<ScriptToken> tokenize(string source, ScriptUsage? usage) {
+		ScriptLexer lexer = ScriptLexer(source, usage);
 		return lexer.scanAll();
 	}
 
@@ -54,6 +67,14 @@ class ScriptLexer {
 	private u8 advance() {
 		u8 ch = self.source.byteAt(self.pos);
 		self.pos += 1;
+		if (self.pos == self.nextCount) {
+			self.nextCount += LEXER_COUNTED_BYTES;
+			ScriptUsage? usage = self.usage;
+			if (usage != null) {
+				usage.line = self.line;
+				usage.workOnText(LEXER_COUNTED_BYTES);
+			}
+		}
 		if (ch == '\n') {
 			self.line += 1;
 			self.col = 1;
@@ -209,7 +230,11 @@ class ScriptLexer {
 	/// Scans all tokens from `source`, terminating with `ScriptTokenKind.Eof`.
 	Vector<ScriptToken> scanAll() {
 		Vector<ScriptToken> tokens = Vector<ScriptToken>();
+		ScriptUsage? usage = self.usage;
 		while (true) {
+			if (usage != null && tokens.length % LEXER_COUNTED_TOKENS == LEXER_COUNTED_TOKENS - 1) {
+				usage.workOnValues(LEXER_COUNTED_TOKENS);
+			}
 			self.skipTrivia();
 			if (self.atEnd) {
 				tokens.push(ScriptToken(ScriptTokenKind.Eof, "", self.line, self.col));
@@ -331,7 +356,8 @@ class ScriptLexer {
 						throw ScriptCompileError("expected '||'", sl, sc);
 					}
 				default:
-					throw ScriptCompileError(f"unexpected character '{string.fromByte(ch)}'", sl, sc);
+					var (_, size) = UTF8.decodeNextString(self.source, self.pos - 1);
+					throw ScriptCompileError(f"unexpected character '{self.source.slice(self.pos - 1, self.pos - 1 + size)}'", sl, sc);
 			}
 		}
 		return tokens;

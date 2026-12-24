@@ -4,16 +4,22 @@ import Library.Scripting.Bytecode;
 import Library.Scripting.Error;
 import Library.Scripting.ExprCompiler;
 import Library.Scripting.Lexer;
+import Library.Scripting.Limits;
 import Library.Scripting.OpcodeTable;
 import Library.Scripting.TokenTable;
 import Library.Scripting.Value;
 
 /// Compiles script source text into a `CompiledScript` bytecode artifact.
 public class ScriptCompiler {
-	/// Tokenizes and compiles `source` into bytecode.
+	/// Tokenizes and compiles `source` into bytecode, without a limit. `ScriptEngine.compile` has the limits of its engine.
 	public static CompiledScript compile(string source) {
-		Vector<ScriptToken> tokens = ScriptLexer.tokenize(source);
-		ScriptCompileState st = ScriptCompileState(tokens);
+		return ScriptCompiler.compileWithin(source, null);
+	}
+
+	/// Compiles `source`, and counts that as work of `usage`.
+	static CompiledScript compileWithin(string source, ScriptUsage? usage) {
+		Vector<ScriptToken> tokens = ScriptLexer.tokenize(source, usage);
+		ScriptCompileState st = ScriptCompileState(tokens, usage);
 		st.compileBlockFn = ScriptCompiler.compileBlock;
 		bool lastWasExpr = false;
 		while (!st.check(ScriptTokenKind.Eof)) {
@@ -57,8 +63,7 @@ public class ScriptCompiler {
 		st.match(ScriptTokenKind.Semicolon);
 		if (st.current.scopeDepth > 0) {
 			i64 slot = st.addLocal(nameTok.text, nameTok.line, nameTok.column);
-			st.emit(ScriptOpcode.SetLocal, slot, 0, nameTok.line);
-			st.emit(ScriptOpcode.Pop, 0, 0, nameTok.line);
+			st.emitFirstValue(slot, nameTok.line);
 		} else {
 			i64 nameConst = st.addConst(ScriptValue.ofText(nameTok.text));
 			st.emit(ScriptOpcode.DefineGlobal, nameConst, 0, nameTok.line);
@@ -82,8 +87,10 @@ public class ScriptCompiler {
 		if (st.current.scopeDepth > 0) {
 			localSlot = st.addLocal(nameTok.text, nameTok.line, nameTok.column);
 		}
-		ScriptExprCompiler.compileLambdaBody(st, nameTok.text, params, true, kw.line, kw.column);
-		if (localSlot >= 0) {
+		ScriptExprCompiler.compileLambdaBody(st, nameTok.text, params, true, kw.line, kw.column, localSlot);
+		if (localSlot >= 0 && !st.isCaptured(localSlot)) {
+			st.emitFirstValue(localSlot, nameTok.line);
+		} else if (localSlot >= 0) {
 			st.emit(ScriptOpcode.SetLocal, localSlot, 0, nameTok.line);
 			st.emit(ScriptOpcode.Pop, 0, 0, nameTok.line);
 		} else {
@@ -92,26 +99,35 @@ public class ScriptCompiler {
 		}
 	}
 
+	/// Compiles an `if` with all branches of its chain, which aren't nested.
 	private static void compileIf(ScriptCompileState st) {
-		ScriptToken kw = st.advance();
-		st.enterNesting(kw.line, kw.column);
+		ScriptToken first = st.peek(0);
+		st.enterNesting(first.line, first.column);
 		try {
-			st.expect(ScriptTokenKind.LParen, "expected '(' after 'if'");
-			ScriptExprCompiler.compileExpression(st);
-			st.expect(ScriptTokenKind.RParen, "expected ')' after 'if' condition");
-			i64 elseJump = st.emit(ScriptOpcode.JumpIfFalse, 0, 0, kw.line);
-			ScriptCompiler.compileBlock(st);
-			if (st.match(ScriptTokenKind.KwElse)) {
-				i64 endJump = st.emit(ScriptOpcode.Jump, 0, 0, st.peek(0).line);
-				st.current.fn.chunk.patchA(elseJump, st.current.fn.chunk.length);
-				if (st.check(ScriptTokenKind.KwIf)) {
-					ScriptCompiler.compileIf(st);
+			Vector<i64> endJumps = [];
+			bool goesOn = true;
+			while (goesOn) {
+				ScriptToken kw = st.advance();
+				st.countBranch(endJumps.length + 1, kw);
+				st.expect(ScriptTokenKind.LParen, "expected '(' after 'if'");
+				ScriptExprCompiler.compileExpression(st);
+				st.expect(ScriptTokenKind.RParen, "expected ')' after 'if' condition");
+				i64 elseJump = st.emit(ScriptOpcode.JumpIfFalse, 0, 0, kw.line);
+				ScriptCompiler.compileBlock(st);
+				goesOn = false;
+				if (st.match(ScriptTokenKind.KwElse)) {
+					endJumps.push(st.emit(ScriptOpcode.Jump, 0, 0, st.peek(0).line));
+					st.current.fn.chunk.patchA(elseJump, st.current.fn.chunk.length);
+					goesOn = st.check(ScriptTokenKind.KwIf);
+					if (!goesOn) {
+						ScriptCompiler.compileBlock(st);
+					}
 				} else {
-					ScriptCompiler.compileBlock(st);
+					st.current.fn.chunk.patchA(elseJump, st.current.fn.chunk.length);
 				}
-				st.current.fn.chunk.patchA(endJump, st.current.fn.chunk.length);
-			} else {
-				st.current.fn.chunk.patchA(elseJump, st.current.fn.chunk.length);
+			}
+			for jump in endJumps {
+				st.current.fn.chunk.patchA(jump, st.current.fn.chunk.length);
 			}
 		} finally {
 			st.leaveNesting();
@@ -173,8 +189,7 @@ public class ScriptCompiler {
 			st.emit(ScriptOpcode.GetLocal, listSlot, 0, kw.line);
 			st.emit(ScriptOpcode.GetLocal, idxSlot, 0, kw.line);
 			st.emit(ScriptOpcode.GetIndex, 0, 0, kw.line);
-			st.emit(ScriptOpcode.SetLocal, itemSlot, 0, kw.line);
-			st.emit(ScriptOpcode.Pop, 0, 0, kw.line);
+			st.emitFirstValue(itemSlot, kw.line);
 
 			LoopScope loop = LoopScope(st.current.tryDepth);
 			st.current.loops.push(loop);
@@ -201,8 +216,10 @@ public class ScriptCompiler {
 			return;
 		}
 		// Classic C-style `for (init; cond; step) { body }`.
+		i64 loopSlot = -1;
 		if (!st.match(ScriptTokenKind.Semicolon)) {
 			if (st.check(ScriptTokenKind.KwLet) || st.check(ScriptTokenKind.KwVar)) {
+				loopSlot = st.current.nextSlot;
 				ScriptCompiler.compileVarDecl(st);
 			} else {
 				ScriptExprCompiler.compileExpression(st);
@@ -231,6 +248,13 @@ public class ScriptCompiler {
 		st.current.loops.push(loop);
 		ScriptCompiler.compileBlock(st);
 		st.current.loops.pop();
+		i64 iterationEnd = st.current.fn.chunk.length;
+		if (loopSlot >= 0 && st.isCaptured(loopSlot)) {
+			// The next iteration has a variable of its own, which starts with the value of this one.
+			st.emit(ScriptOpcode.GetLocal, loopSlot, 0, kw.line);
+			st.emit(ScriptOpcode.NewLocal, loopSlot, 0, kw.line);
+			st.emit(ScriptOpcode.Pop, 0, 0, kw.line);
+		}
 		st.emit(ScriptOpcode.Jump, stepStart, 0, kw.line);
 		i64 afterLoop = st.current.fn.chunk.length;
 		if (exitJump >= 0) {
@@ -240,7 +264,7 @@ public class ScriptCompiler {
 			st.current.fn.chunk.patchA(jmp, afterLoop);
 		}
 		for jmp in loop.continueJumps {
-			st.current.fn.chunk.patchA(jmp, stepStart);
+			st.current.fn.chunk.patchA(jmp, iterationEnd);
 		}
 		st.endScope();
 	}

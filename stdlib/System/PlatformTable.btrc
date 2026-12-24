@@ -1,0 +1,37 @@
+//! The systems that btrc builds for, and what differs between them.
+
+/// Supported compile-time and runtime target operating systems.
+public enum TargetOs : u8 { MacOS = 0, IOS = 1, IPadOS = 2, Linux = 3, Windows = 4, Android = 5, Web = 6 }
+
+/// What a program has to know about a system. The defaults are those of Unix.
+struct PlatformFacts {
+	string name;
+	string family;
+	string dylibSuffix;
+	string exeSuffix = "";
+	string pathSep = "/";
+	string listSep = ":";
+	string lineEnding = "\n";
+	bool isPosix = true;
+	bool isDesktop = false;
+	bool isMobile = false;
+}
+
+PlatformFacts platformFacts(TargetOs os) {
+	switch (os) {
+		case TargetOs.MacOS:
+			return PlatformFacts("macos", "apple", ".dylib", isDesktop = true);
+		case TargetOs.IOS:
+			return PlatformFacts("ios", "apple", ".dylib", isMobile = true);
+		case TargetOs.IPadOS:
+			return PlatformFacts("ipados", "apple", ".dylib", isMobile = true);
+		case TargetOs.Linux:
+			return PlatformFacts("linux", "unix", ".so", isDesktop = true);
+		case TargetOs.Windows:
+			return PlatformFacts("windows", "windows", ".dll", exeSuffix = ".exe", pathSep = "\\", listSep = ";", lineEnding = "\r\n", isPosix = false, isDesktop = true);
+		case TargetOs.Android:
+			return PlatformFacts("android", "unix", ".so", isMobile = true);
+		case TargetOs.Web:
+			return PlatformFacts("web", "web", ".wasm", exeSuffix = ".wasm", isPosix = false);
+	}
+}

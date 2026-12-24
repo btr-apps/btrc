@@ -24,6 +24,13 @@ from benchmark import write_package  # noqa: E402
 HELLO = ["385", "3000000000", "-2147483648"]  # what the Hello package prints
 
 
+def run_program(executable, seconds: int = 40, **options) -> subprocess.CompletedProcess:
+    """Runs a program that a test built. One that never ends is stopped by the processor time that it used, not by
+    the clock, so a busy machine doesn't stop a program that is right."""
+    return subprocess.run(["sh", "-c", f'ulimit -S -t {seconds}; exec "$0"', str(executable)], capture_output=True, text=True,
+                          timeout=600, **options)
+
+
 def declared(file: str, name: str) -> str:
     """Where the language declares a feature, as an error says it: the file, the line of its first annotation and its
     name."""
@@ -87,8 +94,7 @@ class Workspace:
         return (self.package / "build" / "c" / ("instances" if instances else "") / f"{module}.c").read_text()
 
     def output(self, result: Result) -> list[str]:
-        process = subprocess.run([str(result.executable)], capture_output=True, text=True, timeout=10, check=True)
-        return process.stdout.splitlines()
+        return run_program(result.executable, check=True).stdout.splitlines()
 
 
 class Incremental(unittest.TestCase):

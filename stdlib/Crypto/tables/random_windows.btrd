@@ -1,4 +1,0 @@
-//! Thin Windows CSPRNG dispatch shim (`RandomWindows`).
-
-@render("file", body = "//! Generated Windows CSPRNG dispatch shim. Do not edit.\n\nimport Library.Crypto.RandomWindows;\n\nvoid fillPlatformRandom(MemoryRange<u8> out) {{ windowsFillRandom(out); }}\n")
-render file;

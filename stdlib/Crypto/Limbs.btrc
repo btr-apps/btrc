@@ -1,0 +1,164 @@
+//! Limbs: numbers of a fixed width as little-endian arrays of 64-bit limbs, for secrets.
+//!
+//! The work depends on the width alone. `BigInt` drops leading zero limbs and is for public numbers.
+
+import Library.Crypto.ConstantTime;
+
+const i64 LIMB_BYTES = 8;
+const i64 LIMB_BITS = 64;
+/// How many multiples or powers a table for four bits of a secret has.
+const i64 LIMB_CHOICES = 16;
+
+/// Fixed-width arithmetic whose branches and memory accesses don't depend on the values.
+class Limbs {
+	/// Whether `bytes` fits `count` limbs; both lengths are public.
+	private static void requireRoom(i64 bytes, i64 count) {
+		if (bytes > count * LIMB_BYTES) {
+			throw InvalidArgumentError("number is wider than its limbs");
+		}
+	}
+
+	/// Reads a big-endian number of at most `count` limbs.
+	static MemoryRange<u64> fromBigEndian(MemoryRange<u8> bytes, i64 count) {
+		Limbs.requireRoom(bytes.length, count);
+		MemoryRange<u64> out = MemoryRange.allocate<u64>(count);
+		i64 last = bytes.length - 1;
+		for (i64 i = 0; i < bytes.length; i += 1) {
+			i64 limb = i >> 3;
+			out[limb] |= u64(bytes[last - i]) << u64((i & 7) * 8);
+		}
+		return out;
+	}
+
+	/// Reads a little-endian number of at most `count` limbs.
+	static MemoryRange<u64> fromLittleEndian(MemoryRange<u8> bytes, i64 count) {
+		Limbs.requireRoom(bytes.length, count);
+		MemoryRange<u64> out = MemoryRange.allocate<u64>(count);
+		for (i64 i = 0; i < bytes.length; i += 1) {
+			i64 limb = i >> 3;
+			out[limb] |= u64(bytes[i]) << u64((i & 7) * 8);
+		}
+		return out;
+	}
+
+	/// Writes `a` as `byteLen` big-endian bytes; the bytes that don't fit must be zero, as they are for a number below its modulus.
+	static MemoryRange<u8> toBigEndian(MemoryRange<u64> a, i64 byteLen) {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(byteLen);
+		i64 count = Math.min(byteLen, a.length * LIMB_BYTES);
+		for (i64 i = 0; i < count; i += 1) {
+			out[byteLen - 1 - i] = u8((a[i >> 3] >> u64((i & 7) * 8)) & 0xff);
+		}
+		return out;
+	}
+
+	/// Writes `a` as `byteLen` little-endian bytes; the bytes that don't fit must be zero.
+	static MemoryRange<u8> toLittleEndian(MemoryRange<u64> a, i64 byteLen) {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(byteLen);
+		i64 count = Math.min(byteLen, a.length * LIMB_BYTES);
+		for (i64 i = 0; i < count; i += 1) {
+			out[i] = u8((a[i >> 3] >> u64((i & 7) * 8)) & 0xff);
+		}
+		return out;
+	}
+
+	/// 1 if `a + b`, or that and 1 more, went past 64 bits to give `sum`, else 0. Comparing them could become a branch.
+	@inline static u64 carryOf(u64 a, u64 b, u64 sum) {
+		return ((a & b) | ((a | b) & ~sum)) >> 63;
+	}
+
+	/// `a + b + carry` for a carry of 0 or 1: the limb and the next carry.
+	@inline static (u64, u64) add(u64 a, u64 b, u64 carry) {
+		u64 sum = a + b + carry;
+		return (sum, Limbs.carryOf(a, b, sum));
+	}
+
+	/// `a - b - borrow` for a borrow of 0 or 1: the limb and the next borrow.
+	@inline static (u64, u64) subtract(u64 a, u64 b, u64 borrow) {
+		u64 difference = a - b - borrow;
+		return (difference, ((~a & b) | ((~a | b) & difference)) >> 63);
+	}
+
+	/// `a * b + c + d`, which always fits: the lower limb and the upper one.
+	@inline static (u64, u64) multiplyAdd(u64 a, u64 b, u64 c, u64 d) {
+		var (high, low) = Math.mulU64Wide(a, b);
+		u64 part = low + c;
+		u64 sum = part + d;
+		return (sum, high + Limbs.carryOf(low, c, part) + Limbs.carryOf(part, d, sum));
+	}
+
+	/// `1` if `a < b`, else `0`; both have the same width.
+	static u64 isLess(MemoryRange<u64> a, MemoryRange<u64> b) {
+		u64 borrow = 0;
+		for (i64 i = 0; i < a.length; i += 1) {
+			var (_, next) = Limbs.subtract(a[i], b[i], borrow);
+			borrow = next;
+		}
+		return borrow;
+	}
+
+	/// `1` if `a` is zero, else `0`.
+	static u64 isZero(MemoryRange<u64> a) {
+		u64 any = 0;
+		for (i64 i = 0; i < a.length; i += 1) {
+			any |= a[i];
+		}
+		return ConstantTime.isZeroU64(any);
+	}
+
+	/// `1` if `a == b`, else `0`; both have the same width.
+	static u64 isEqual(MemoryRange<u64> a, MemoryRange<u64> b) {
+		u64 any = 0;
+		for (i64 i = 0; i < a.length; i += 1) {
+			any |= a[i] ^ b[i];
+		}
+		return ConstantTime.isZeroU64(any);
+	}
+
+	/// Whether `1 <= a < limit`, which is what a private scalar must be. Only the answer is public.
+	static bool isScalar(MemoryRange<u64> a, MemoryRange<u64> limit) {
+		return ((Limbs.isZero(a) ^ 1) & Limbs.isLess(a, limit)) == 1;
+	}
+
+	/// Bit `at` of `a`. Only `at` decides which limb is read.
+	@inline static u64 bit(MemoryRange<u64> a, i64 at) {
+		return (a[at >> 6] >> u64(at & 63)) & 1;
+	}
+
+	/// The four bits of `a` from bit `4 at` on. Only `at` decides which limb is read.
+	@inline static u64 digit(MemoryRange<u64> a, i64 at) {
+		return (a[at >> 4] >> u64((at & 15) * 4)) & 15;
+	}
+
+	/// `out` = the entry with the number `choice`, below `LIMB_CHOICES`, of a table that starts at `from`, whose entries are as long as
+	/// `out`. Every entry is read, so the memory accesses don't tell which one it was.
+	static void pickInto(MemoryRange<u64> table, i64 from, u64 choice, MemoryRange<u64> out) {
+		i64 width = out.length;
+		if (from < 0 || from > table.length - LIMB_CHOICES * width) {
+			throw IndexError(from, table.length);
+		}
+		out.fill(0);
+		for (i64 entry = 0; entry < LIMB_CHOICES; entry += 1) {
+			u64 mask = 0 - ConstantTime.isZeroU64(choice ^ u64(entry));
+			i64 start = from + entry * width;
+			for (i64 i = 0; i < width; i += 1) {
+				out[i] |= table[start + i] & mask;
+			}
+		}
+	}
+
+	/// `out = a * b + c`, where `out` has the limbs of `a` and `b` together and `c` no more than `a`.
+	static void mulAddInto(MemoryRange<u64> a, MemoryRange<u64> b, MemoryRange<u64> c, MemoryRange<u64> out) {
+		out.fill(0);
+		out.copyRange(0, c, 0, c.length);
+		for (i64 j = 0; j < b.length; j += 1) {
+			u64 carry = 0;
+			u64 factor = b[j];
+			for (i64 i = 0; i < a.length; i += 1) {
+				var (low, high) = Limbs.multiplyAdd(a[i], factor, out[i + j], carry);
+				out[i + j] = low;
+				carry = high;
+			}
+			out[j + a.length] = carry;
+		}
+	}
+}

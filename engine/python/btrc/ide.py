@@ -121,12 +121,6 @@ class IdeWorkspace:
         eng.change(("file", real), d)
         return real
 
-    def open(self, path: str | Path, text: str) -> None:
-        self.set_buffer(path, text)
-
-    def change(self, path: str | Path, text: str) -> None:
-        self.set_buffer(path, text)
-
     def close(self, path: str | Path) -> None:
         self.set_buffer(path, None)
 

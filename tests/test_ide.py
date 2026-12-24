@@ -87,7 +87,7 @@ class IdeTests(unittest.TestCase):
         self.assertEqual(d_twice["line"], 10)
         # Dot completions on `r.` via in-memory overlay (disk file stays untouched).
         overlay = (ws.package / "Program.btrc").read_text().replace("Console.print(a);", "r.\n\tConsole.print(a);")
-        server.open("Program.btrc", overlay)
+        server.set_buffer("Program.btrc", overlay)
         ov_lines = overlay.splitlines()
         ln_dot = next(i for i, l in enumerate(ov_lines, 1) if l.strip() == "r.")
         comps = {c["label"]: c for c in server.completions("Program.btrc", ln_dot, ov_lines[ln_dot - 1].index("r.") + 3)}
@@ -109,7 +109,7 @@ class IdeTests(unittest.TestCase):
         self.assertEqual(server.hover("Two.btrc", 1, 34)["type"], "i64")
         cached_before = len(server.facts_cache)
         # Editing `second` must hit the cached facts for `first`.
-        server.change("Two.btrc", (
+        server.set_buffer("Two.btrc", (
             "public i64 first(i64 x) { return x + 1; }\n"
             "public i64 second(i64 y) { return y + 99; }\n"
         ))
@@ -180,11 +180,11 @@ class IdeTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
         # Clean diagnostics, then open a broken overlay: Engine.done must invalidate.
         self.assertEqual(server.diagnostics("Two.btrc"), [])
-        server.open("Two.btrc", "public i64 first(i64 x) { i64 = ; return x; }\n")
+        server.set_buffer("Two.btrc", "public i64 first(i64 x) { i64 = ; return x; }\n")
         broken_diags = server.diagnostics("Two.btrc")
         self.assertTrue(any(d["code"] == "E0001" for d in broken_diags), broken_diags)
         # Restore valid buffer and hover `x` on line 1.
-        server.change("Two.btrc", (
+        server.set_buffer("Two.btrc", (
             "public i64 first(i64 x) { return x + 1; }\n"
             "public i64 second(i64 y) { return y + 2; }\n"
         ))
@@ -194,7 +194,7 @@ class IdeTests(unittest.TestCase):
         self.assertEqual(h1["range"], [1, 34, 1, 35])
         cached = len(server.facts_cache)
         # Insert 5 blank lines above `first`: hits facts_cache AND shifts hover range to line 6.
-        server.change("Two.btrc", (
+        server.set_buffer("Two.btrc", (
             "\n\n\n\n\n"
             "public i64 first(i64 x) { return x + 1; }\n"
             "public i64 second(i64 y) { return y + 2; }\n"
@@ -204,7 +204,7 @@ class IdeTests(unittest.TestCase):
         self.assertEqual(h6["range"], [6, 34, 6, 35])
         self.assertEqual(len(server.facts_cache), cached)
         # Edit `first` return type from i64 to bool: hover must reflect the new type.
-        server.change("Two.btrc", "public bool first(bool x) { return x; }\n")
+        server.set_buffer("Two.btrc", "public bool first(bool x) { return x; }\n")
         h_bool = server.hover("Two.btrc", 1, 36)
         self.assertEqual(h_bool["type"], "bool")
 
@@ -270,18 +270,18 @@ class IdeTests(unittest.TestCase):
         self.assertEqual(server.hover("Two.btrc", 1, 34)["type"], "i64")
         self.assertEqual(server.hover("Two.btrc", 2, 35)["type"], "i64")
         # Interleaved edit B -> query A -> edit A -> query B MUST see B's edit.
-        server.change("B.btrc", "public i64 fb() { return true; }\n")
+        server.set_buffer("B.btrc", "public i64 fb() { return true; }\n")
         self.assertEqual(server.diagnostics("A.btrc"), [])
-        server.change("A.btrc", "public i64 fa() { return 9; }\n")
+        server.set_buffer("A.btrc", "public i64 fa() { return 9; }\n")
         b_diags = server.diagnostics("B.btrc")
         self.assertTrue(any(d["code"] == "E0103" for d in b_diags), b_diags)
         # Edit Two.second -> hover only Two.first -> edit A -> hover Two.second MUST see bool.
-        server.change("Two.btrc", (
+        server.set_buffer("Two.btrc", (
             "public i64 first(i64 x) { return x + 1; }\n"
             "public bool second(bool y) { return y; }\n"
         ))
         self.assertEqual(server.hover("Two.btrc", 1, 34)["type"], "i64")
-        server.change("A.btrc", "public i64 fa() { return 10; }\n")
+        server.set_buffer("A.btrc", "public i64 fa() { return 10; }\n")
         self.assertEqual(server.hover("Two.btrc", 2, 37)["type"], "bool")
         # Field `b.x` jumps to class B (line 3), not top-level `x()` (line 1) or `A.x()` (line 2).
         df = server.definition("Fields.btrc", 4, 34)
@@ -289,7 +289,7 @@ class IdeTests(unittest.TestCase):
         self.assertEqual(df["line"], 3)
         self.assertEqual(df["symbol"], "x")
         # Hover on first character of multi-char field `r.width` selects `width`, not `.`.
-        server.open("FieldHover.btrc", (
+        server.set_buffer("FieldHover.btrc", (
             "public class Rect { public i64 width = 5; }\n"
             "public i64 w(Rect r) { return r.width; }\n"
         ))
