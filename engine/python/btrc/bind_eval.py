@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from functools import lru_cache
 
-from .conventions import Convention, RawConst
+from .conventions import Convention
 
 C_TOKEN = re.compile(  # C11 6.4, where a number is any run that starts like one, as the `10_15` of `__MAC_##version`
     r'@[A-Za-z_]\w*|[A-Za-z_]\w*|\.?[0-9](?:[eEpP][+-]|[\w.])*|'
@@ -58,24 +58,6 @@ def cast_spec(conv: Convention, type_ranges: dict[str, tuple[int, int]] | None =
     return frozenset(words), ranges, drop
 
 
-def resolve_scalar_type(name: str, unit_types: dict, parse_ref) -> str:
-    """Resolves a C scalar type name through `unit_types` aliases, returning `""` on non-scalar targets."""
-    tr = parse_ref(name.split(), {}, False)
-    if tr.c_tag or tr.pointers > 0:
-        return ""
-    cur, seen = tr.raw, set()
-    while cur and cur not in seen:
-        td = unit_types.get(cur)
-        if td is None:
-            break
-        if (td.kind != "type_alias" or td.target is None or td.target.pointers > 0
-                or td.target.c_tag or td.target.array_len is not None or td.target.fn_ptr is not None):
-            return ""
-        seen.add(cur)
-        cur = td.target.raw
-    return cur
-
-
 def match_str_macro(btoks: list[str], skip_bal, const_macros: dict[str, str]) -> tuple[str, str] | None:
     """Matches a C string-literal or `const_macro("...")` `#define` body into `(value, type_hint)`."""
     is_str = lambda ts: bool(ts) and all(
@@ -89,48 +71,32 @@ def match_str_macro(btoks: list[str], skip_bal, const_macros: dict[str, str]) ->
     return None
 
 
-def eval_enum_body(toks: list[str], header: str, real, type_hint: str, cast_ranges: dict, enum_vals: dict,
-                   consts: dict, resolve_fn, eval_fn, skip_bal, split_fn) -> tuple[list, bool, list[str]]:
-    """Evaluates C/ObjC enum enumerators with fixed-underlying or plain ISO C11 §6.7.2.2 typing."""
-    if not toks or toks[0] != "{":
-        return [], False, []
-    if (end := skip_bal(toks, 0, "{", "}") - 1) <= 0 or toks[end] != "}":
-        return [], True, []
-    chunks = [cur for cur in split_fn(toks[1:end], ",", "(", ")") if cur[0].isidentifier()]
-    fixed, names = type_hint != "<int_lit>", [cur[0] for cur in chunks]
-    under_rng = cast_ranges.get(resolve_fn(type_hint)) if fixed else None
-    drop = lambda nm: (enum_vals.pop(nm, None), consts.pop(nm, None))
-    if fixed and cast_ranges and under_rng is None:
-        for nm in names:
-            drop(nm)
-        return [], True, names
-    items, failed = [], False
-    next_pair: tuple[int, int] | None = convert_enum_val(0, under_rng, True) if under_rng else (0, 0)
-    for cur in chunks:
-        vname = cur[0]
-        if "=" in cur:
-            tv = eval_fn(cur[cur.index("=") + 1:])
-            cur_pair = (None if tv is None else convert_enum_val(tv[0], under_rng, True) if under_rng
-                        else ((tv[0], 0) if -0x80000000 <= tv[0] <= 0x7FFFFFFF else tv))
-        else:
-            cur_pair = (convert_enum_val(next_pair[0], under_rng, False)
-                        if under_rng else next_pair) if next_pair else None
-        if cur_pair is None:
-            drop(vname)
-            failed, next_pair = True, None
+def enum_values(items: list[tuple[str, list[str] | None]], limits: tuple[int, int] | None, known: dict,
+                value_of) -> tuple[list[tuple[str, int]], bool]:
+    """The value of each name in an enum, and whether one can't be told. `limits` are those of the type that the enum
+    is declared with. `known` gets the names, each with the type that C 6.7.2.2 gives it."""
+    found, failed = [], False
+    after = convert_enum_val(0, limits, True) if limits else (0, 0)
+    for name, toks in items:
+        if toks is None:
+            pair = convert_enum_val(after[0], limits, False) if limits and after else after
+        elif (pair := value_of(toks)) is not None:
+            pair = convert_enum_val(pair[0], limits, True) if limits else (
+                (pair[0], 0) if -0x80000000 <= pair[0] <= 0x7FFFFFFF else pair)
+        if pair is None:
+            known.pop(name, None)
+            failed, after = True, None
             continue
-        enum_vals[vname] = cur_pair
-        consts[vname] = RawConst(vname, str(cur_pair[0]), type_hint, header, False, True, header_path=real)
-        items.append((vname, cur_pair[0]))
-        next_pair = next_enum_val(cur_pair[0], cur_pair[1])
-    if under_rng is None and items:
-        if failed or (ek := enum_underlying_kind(items)) is None:
-            failed = True
-            for vn, _ in items:
-                drop(vn)
-        else:
-            enum_vals.update((vn, (vv, ek)) for vn, vv in items)
-    return items, failed, names
+        known[name], after = pair, next_enum_val(*pair)
+        found.append((name, pair[0]))
+    if limits is None and found:
+        kind = None if failed else enum_underlying_kind(found)
+        failed = kind is None
+        for name, value in found:
+            known[name] = value, kind
+            if failed:
+                del known[name]
+    return found, failed
 
 
 def convert_c_const(val: int, rng: tuple[int, int] | None, is_bool: bool = False) -> tuple[int, int] | None:
@@ -303,7 +269,6 @@ def eval_int_typed(expr: str | list[str], known: dict[str, int | tuple[int, int]
                    cast_types: frozenset[str] = frozenset(),
                    cast_ranges: dict[str, tuple[int, int]] | None = None,
                    drop_quals: frozenset[str] = frozenset(),
-                   int_macros: frozenset[str] = frozenset(),
                    size_ops: frozenset[str] = frozenset(),
                    char_unsigned: bool | None = None) -> tuple[int | None, int] | None:
     """Evaluates C integer constant expressions with C11 §6.3.1.8 conversions and returns `(val, kind)`.
@@ -323,8 +288,6 @@ def eval_int_typed(expr: str | list[str], known: dict[str, int | tuple[int, int]
     while pos < len(toks):
         tok, pos = toks[pos], pos + 1
         after = toks[pos] if pos < len(toks) else ""
-        if tok in int_macros and after == "(":
-            continue
         if tok == "-" and "u" not in after.lower() and after.rstrip("lL") == "9223372036854775808":
             v, pos = (-0x8000000000000000, 2), pos + 1
         elif tok in ("-", "+", "~", "!"):

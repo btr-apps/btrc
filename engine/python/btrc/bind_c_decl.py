@@ -1,285 +1,60 @@
-"""C11 declarator, type-reference, parameter-list, and attribute parser for foreign headers.
+"""C's grammar for declarations, over the tokens of a text that a C compiler has preprocessed and accepts.
 
-Driven entirely by `Convention.syntax` tables from `spec/conventions/*.btrd`: extracts nullability,
-ownership, SAL, and availability metadata, splits typedef bases and function prototypes, parses
-recursive C/ObjC declarators and parameter lists, and collects unbindable declarator identifiers.
+A declaration has a base type and then names, and each name's type is what C writes around it, from the name outwards:
+`*`, `[` or `(`. The words of the language come from the `syntax` tables in spec/conventions.
 """
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 
-from .bind_c_valid import valid_param_list
-from .bind_scan import (C_TOKEN, match_angles, matched_close, skip_angle, skip_balanced, split_delim, strip_angles,
-                        strip_array_dims)
-from .conventions import Convention, RawFunc, RawParam, RawTypeRef
-
-PARAM_NUMBERS = frozenset("(),0123456789")
-
-
-def parse_c_type_ref(toks: list[str], meta: dict, assume_nonnull: bool, conv: Convention,
-                     s_const: frozenset[str], s_c_tags: frozenset[str], arr_len: int | None = None,
-                     extra_ptrs: int = 0, top_const: bool = False, allow_angle: bool = False) -> RawTypeRef:
-    """Builds a `RawTypeRef` from cleaned C/ObjC/SAL type tokens and extracted attribute metadata."""
-    toks = strip_angles(toks) if allow_angle else toks
-    stars = [i for i, t in enumerate(toks) if t == "*"]
-    ptrs = len(stars) + extra_ptrs
-    first_star = stars[0] if stars else len(toks)
-    last_star = len(toks) if extra_ptrs else (stars[-1] if stars else len(toks))
-    base_const = any(t in s_const for t in (toks[:first_star] if ptrs else toks))
-    mid_const = ptrs == 2 and bool(stars) and any(
-        t in s_const for t in toks[first_star + 1:(stars[1] if len(stars) >= 2 else len(toks))])
-    is_const = base_const or mid_const or any(t in s_const for t in (toks[:last_star] if ptrs else toks))
-    tc = top_const or (ptrs > 0 and not extra_ptrs and any(t in s_const for t in toks[last_star + 1:]))
-    c_tag = next((t for t in toks if t in s_c_tags), "")
-    if c_tag and c_tag in conv.syntax_set("struct_kw"):
-        c_tag = conv.first_token("struct_kw")
-    skip = s_const | s_c_tags | conv.syntax_set("ptr_drop_qual")
-    base_toks = [t for t in toks if t != "*" and t not in skip]
-    base = " ".join(base_toks).strip()
-    if len(base_toks) > 1 and base not in conv.type_maps:
-        sb = tuple(sorted(base_toks))
-        base = next((k for k in conv.type_maps if " " in k and tuple(sorted(k.split())) == sb), base)
-    c_tok = conv.first_token("const_tok")
-    if mid_const and c_tok:
-        raw = " ".join(([c_tok] if base_const else []) + ([base] if base else []) + ["*", c_tok, "*"])
-    else:
-        raw = " ".join(([c_tok] if is_const and ptrs and c_tok else []) + ([base] if base else []))
-        raw = f"{raw} {'*' * ptrs}" if ptrs else raw
-    raw = f"{raw} [{arr_len}]" if arr_len is not None else raw
-    inner_null, outer_null = meta.get("inner_null"), meta.get("nullable")
-    nv = outer_null if ptrs >= 2 else (outer_null if outer_null is not None else inner_null)
-    nullable = False if (nv is None and assume_nonnull and ptrs == 1) else nv
-    return RawTypeRef(raw, base, ptrs, is_const, nullable, arr_len, None, meta.get("sal_dir", ""),
-                      meta.get("sal_count", ""), meta.get("own", ""), in_nonnull_region=assume_nonnull,
-                      sal_bytes=bool(meta.get("sal_bytes")), inner_null=inner_null, c_tag=c_tag,
-                      top_const=tc, mid_const=mid_const)
-
-
-def split_typedef_base(toks: list[str], conv: Convention, s_const: frozenset[str],
-                       s_c_tags: frozenset[str], allow_angle: bool = False) -> tuple[list[str], list[str]]:
-    """Splits a C11/ObjC typedef's first declarator into `(base_specifiers, declarator_tokens)`."""
-    s_at, s_tkw, s_to = conv.syntax_set("atomic_kw"), conv.syntax_set("c_type_kw"), conv.syntax_set("typeof_kw")
-    t_quals = (conv.syntax_set("qualifiers") - s_tkw) | s_const | s_at
-    spec_words = s_tkw | {w for k in conv.type_maps if " " in k for w in k.split()}
-    k, n, saw_at_spec = 0, len(toks), False
-    while k < n and toks[k] in t_quals:
-        if toks[k] in s_at and k + 1 < n and toks[k + 1] == "(":
-            k, saw_at_spec = skip_balanced(toks, k + 1, "(", ")"), True
-            break
-        k += 1
-    if not saw_at_spec:
-        if k < n and toks[k] in s_to and k + 1 < n and toks[k + 1] == "(":
-            k = skip_balanced(toks, k + 1, "(", ")")
-        elif k < n and toks[k] in s_c_tags:
-            k += 2 if k + 1 < n and toks[k + 1].isidentifier() else 1
-        elif k < n and toks[k] in spec_words:
-            while k + 1 < n and toks[k] in (spec_words | t_quals):
-                k = skip_balanced(toks, k + 1, "(", ")") if toks[k] in s_at and toks[k + 1] == "(" else k + 1
-        elif k < n and toks[k].isidentifier():
-            k += 1
-            if allow_angle and k < n and toks[k] == "<" and (ang := skip_angle(toks, k)) is not None:
-                k = ang[0]
-    while k < n and toks[k] in t_quals:
-        k = skip_balanced(toks, k + 1, "(", ")") if toks[k] in s_at and k + 1 < n and toks[k + 1] == "(" else k + 1
-    return toks[:k], toks[k:]
-
-
-def _valid_fn_suf(suf: list[str], ctx: tuple, is_fnptr: bool, depth: int = 0) -> bool:
-    return matched_close(suf, 0, "(", ")") == len(suf) and valid_param_list(suf[1:-1], ctx, is_fnptr, depth + 1)
-
-
-def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: frozenset[str],
-                       eval_fn, s_const: frozenset[str], forbid: frozenset[str], bad_quals: frozenset[str],
-                       p_ctx: tuple, depth: int = 0) -> tuple[str, int, str, int | None, bool, bool, bool, str] | None:
-    """Parses a C/ObjC declarator into `(name, ptrs, kind, arr_len, had_arr, ptr_const, top_const, shape)`."""
-    if depth > 64:
-        return None
-    i, ptrs, is_blk, c_seen, p_const, has_bad = 0, 0, False, False, False, False
-    while i < len(toks) and (toks[i] == "*" or toks[i] in block_ops
-                             or (ptrs > 0 and (toks[i] in drop_quals or toks[i] in bad_quals))):
-        if toks[i] == "*" or toks[i] in block_ops:
-            is_blk, p_const, ptrs, c_seen = (is_blk or toks[i] in block_ops), (p_const or c_seen), ptrs + 1, False
-        elif toks[i] in bad_quals:
-            if toks[i] in p_ctx[3] and i + 1 < len(toks) and toks[i + 1] == "(":
-                return None
-            has_bad = True
-        elif toks[i] in s_const:
-            c_seen = True
-        i += 1
-    if not (core := toks[i:]):
-        return None
-    if core[0] == "(":
-        if (rp := matched_close(core, 0, "(", ")")) < 0:
-            return None
-        sub = parse_c_declarator(core[1:rp - 1], block_ops, drop_quals, eval_fn, s_const, forbid, bad_quals,
-                                 p_ctx, depth + 1)
-        if sub is None:
-            return None
-        name, sp, sk, sa, sh, spc, stc, sshape = sub
-        pc, tc = (p_const or spc or (c_seen and sp > 0)), (stc if sp > 0 else (stc or c_seen))
-        rk, suf = ("unbindable" if (has_bad or sk == "unbindable") else sk), core[rp:]
-        if suf and suf[0] == "(":
-            if sshape in ("fn", "arr") or not _valid_fn_suf(suf, p_ctx, sshape == "ptr", depth):
-                return None
-            return (name, ptrs + sp, "unbindable" if rk == "unbindable" else "callable", None, False, pc, tc,
-                    "ptr" if ptrs else "fn")
-        if suf and suf[0] == "[":
-            if sshape == "fn":
-                return None
-            head, alen, harr = strip_array_dims(["_"] + suf, eval_fn)
-            if not harr or head != ["_"]:
-                return None
-            out_s = "ptr" if ptrs else "arr"
-            if sp > 0 or rk != "plain" or sh:
-                return name, ptrs + sp, "ptr_array" if (sp > 0 and rk == "plain") else rk, 0, True, pc, tc, out_s
-            return name, ptrs, "plain", alen, harr, pc, tc, out_s
-        k_out = "unbindable" if rk == "unbindable" else ("callable" if is_blk else rk)
-        return (name, ptrs + sp, k_out, sa, sh, pc, tc, "ptr" if ptrs else sshape) if not suf else None
-    if not core[0].isidentifier() or core[0] in forbid or core[0] in drop_quals or core[0] in bad_quals:
-        return None
-    name, suf = core[0], core[1:]
-    ck = "unbindable" if has_bad else "callable"
-    if suf and suf[0] == "(":
-        return (name, ptrs, ck, None, False, p_const, c_seen, "ptr" if ptrs else "fn") if _valid_fn_suf(
-            suf, p_ctx, False, depth) else None
-    if is_blk:
-        return (name, ptrs, ck, None, False, p_const, c_seen, "ptr") if not suf else None
-    if suf and suf[0] == "[":
-        head, alen, harr = strip_array_dims([name] + suf, eval_fn)
-        if not harr or head != [name]:
-            return None
-        return name, ptrs, "unbindable" if has_bad else "plain", alen, harr, p_const, c_seen, "ptr" if ptrs else "arr"
-    return (name, ptrs, "unbindable" if has_bad else "plain", None, False, p_const, c_seen,
-            "ptr" if ptrs else "plain") if not suf else None
-
+from .bind_eval import C_TOKEN
+from .bind_scan import BRACKET_PAIR, matched_close, skip_angle
+from .conventions import ANON_TAG, Convention, RawFunc, RawParam, RawType, RawTypeRef, RawUnit
 
 OWNERS = {"retained": "returns_retained", "not_retained": "returns_not_retained", "consumed": "consumed"}
+EVERY = -1  # among the parameters that are never null: all of them
 
 
-def clean_attrs(toks: list[str], conv: Convention, s_ign: frozenset[str], s_bare: frozenset[str] = frozenset(),
-                allow_angle: bool = False) -> tuple[list[str], dict]:
-    """Extracts nullability, ownership, SAL, and availability attrs while keeping pointee vs outer nullability."""
-    out = []
-    meta = {"nullable": None, "inner_null": None, "own": "", "sal_dir": "", "sal_count": "", "sal_bytes": False,
-            "avail": ""}
-    (s_in_r, s_out_w, s_in, s_out, s_opt, s_nl, s_nn, s_sbytes, s_avail, s_bavail, s_stor) = (
-        conv.syntax_set(r) for r in ("sal_in_reads", "sal_out_writes", "sal_in", "sal_out", "sal_opt", "nullable",
-                                     "nonnull", "sal_bytes", "avail_macro", "bare_avail", "storage"))
-    owners = {each: own for own, role in OWNERS.items() for each in conv.syntax_set(role)}
-    s_skip_p = s_ign | s_avail | s_in_r | s_out_w
-    ang = match_angles(toks) if (allow_angle and "<" in toks) else {}
-    last_star, idx, n, kind, s_mode, s_kind = (
-        -1, 0, len(toks), "", conv.syntax_set("attribute_mode"), conv.syntax_set("attribute_type"))
-    while idx < n:
-        if idx in ang:
-            idx = ang[idx]
-        elif toks[idx] == "[":
-            idx = skip_balanced(toks, idx, "[", "]")
-        elif toks[idx] in s_skip_p and idx + 1 < n and toks[idx + 1] == "(":
-            idx = skip_balanced(toks, idx + 1, "(", ")")
-        else:
-            last_star, idx = (idx if toks[idx] == "*" else last_star), idx + 1
-    i = 0
-    while i < n:
-        t = toks[i]
-        if i in ang and (sa := skip_angle(toks, i)) is not None:
-            out.extend(("<", *clean_attrs(sa[1], conv, s_ign, s_bare, False)[0], ">"))
-            i = ang[i]
-        elif t in s_nn and toks[i + 1:i + 2] == ["("] and PARAM_NUMBERS.issuperset(
-                "".join(toks[i + 1:(end := skip_balanced(toks, i + 1, "(", ")"))])):
-            i = end  # glibc's `__nonnull ((1, 2))`: those parameters are never null, and the result still can be
-        elif t in s_nl or t in s_nn:
-            nv = t in s_nl
-            if t in s_out:
-                meta["inner_null"], meta["sal_dir"] = nv, "out"
-            elif last_star >= 0 and i < last_star and out:
-                meta["inner_null"] = nv
-            else:
-                meta["nullable"] = nv
-            i += 1
-        elif t in owners:
-            meta["own"], i = owners[t], i + 1
-        elif t in s_in_r or t in s_out_w or t in s_in or t in s_out:
-            meta["sal_dir"] = "out" if (t in s_out_w or t in s_out) else "inp"
-            if t in s_opt:
-                meta["nullable"], meta["inner_null"] = True, (True if t in s_out else meta["inner_null"])
-            meta["sal_bytes"], i = (meta["sal_bytes"] or t in s_sbytes), i + 1
-            if (t in s_in_r or t in s_out_w) and i < n and toks[i] == "(":
-                if (end := matched_close(toks, i, "(", ")")) > 0:
-                    meta["sal_count"], i = "".join(toks[i + 1:end - 1]).strip(), end
-                else:
-                    i = n
-        elif t in s_avail:
-            if i + 1 < n and toks[i + 1] == "(":
-                end = matched_close(toks, i + 1, "(", ")")
-                meta["avail"], i = (" ".join(toks[i + 2:end - 1]), end) if end > 0 else (meta["avail"], n)
-            else:
-                meta["avail"], i = t, i + 1
-        elif t in s_bavail:
-            meta["avail"], i = t, i + 1
-        elif t in s_bare or t in s_stor:
-            i += 1
-        elif t in s_ign:
-            end = skip_balanced(toks, i + 1, "(", ")") if i + 1 < n and toks[i + 1] == "(" else i + 1
-            meta["own"] = next((owners[tok] for tok in toks[i:end] if tok in owners), meta["own"])
-            since = [" ".join(toks[j + 2:skip_balanced(toks, j + 1, "(", ")") - 1]) for j in range(i, end - 2)
-                     if toks[j] in s_avail and toks[j + 1] == "("]
-            meta["avail"] = "; ".join(filter(None, (meta["avail"], *since)))
-            kind, i = next((toks[j + 2 * (toks[j] in s_mode)] for j in range(i, end - 2)
-                            if toks[j] in s_kind or toks[j] in s_mode and toks[j + 1] == "("), kind), end
-        else:
-            out.append(t)
-            i += 1
-    if kind:  # another type than its words say, and none that is known if no rule has it
-        rule = next((each for each in conv.rules_of("mode") if kind in each["names"].split(",")), {"of": "", "to": ""})
-        out = ([] if rule["of"] in out else [kind]) + [rule["to"] if tok == rule["of"] else tok for tok in out]
-    return out, meta
+class Unreadable(Exception):
+    """The grammar has no rule for the next token. The declaration is left out, so a binding can't use its names."""
 
 
-def is_ptr_only_union(raw_members: list[list[str]], reader, assume_nonnull: bool, outer: list[str]) -> bool:
-    """True iff a C union has a transparent-union attr/macro without other `(...)` attrs and only pointer fields."""
-    cs = reader.conv.syntax_set
-    s_tu_mac, s_tu_attr, s_gnu = cs("transparent_union_macro"), cs("transparent_union_attr"), cs("gnu_attr")
-    has_tu, i = False, 0
-    while i < len(outer):
-        if outer[i] in s_tu_mac:
-            has_tu, i = True, i + 1
-        elif outer[i] == "(":
-            if (rp := matched_close(outer, i, "(", ")")) < 0:
-                return False
-            inner = outer[i + 1:rp - 1]
-            if (i == 0 or outer[i - 1] not in s_gnu or len(inner) < 3 or inner[0] != "(" or inner[-1] != ")"
-                    or not all(t in s_tu_attr for t in inner[1:-1])):
-                return False
-            has_tu, i = True, rp
-        else:
-            i += 1
-    if not has_tu:
-        return False
-    count = 0
-    for cur in raw_members:
-        if "(" in cur:
-            return False
-        cl, meta = reader._clean_attrs(cur)
-        if not cl:
-            continue
-        count += 1
-        if ({"{", "(", "[", ",", ":"} & set(cl)) or len(cl) < 2 or not cl[-1].isidentifier() or (
-                reader._parse_type_ref(cl[:-1], meta, assume_nonnull).pointers < 1):
-            return False
-    return count > 0
+@dataclass
+class Base:
+    """The type that a declaration starts with. `made` is the record or enum whose body it has."""
+
+    words: list[str] = field(default_factory=list)
+    const: bool = False
+    tag: str = ""
+    made: RawType | None = None
+    at: tuple[int, int] = (0, 0)
 
 
-def never_null(toks: list[str], count: int, conv: Convention) -> frozenset[int]:
-    """The positions of the parameters that a function's attributes call never null: all `count` if one lists none."""
-    found, names = set(), conv.syntax_set("nonnull")
-    for i, t in enumerate(toks):
-        if t in names and toks[i + 1:i + 2] == ["("]:
-            found.update(int(n) - 1 for n in toks[i + 2:skip_balanced(toks, i + 1, "(", ")")] if n.isdecimal())
-        elif t in names and toks[i - 1] in ("(", ","):
-            found.update(range(count))
-    return frozenset(found)
+@dataclass
+class Named:
+    """A name of a declaration: `shape` is its type from the name outwards, and `said` what the words around it say."""
+
+    name: str
+    shape: list[tuple]
+    said: dict
+    at: tuple[int, int]
+    value: list[str] | None = None
+
+
+def facts(conv: Convention) -> dict[str, dict]:
+    """What each word says that can stand in a declaration and isn't part of the type."""
+    role, found = conv.syntax_set, {word: {} for word in conv.syntax_union("ignored", "bare_ignored", "objc_skip")}
+    found |= {word: {"stored": True} for word in role("storage")} | {word: {"named": True} for word in role("type_decl")}
+    for direction, roles in (("inp", ("sal_in", "sal_in_reads")), ("out", ("sal_out", "sal_out_writes"))):
+        for word in conv.syntax_union(*roles):
+            found[word] = {"sal_dir": direction, **({"sal_bytes": True} if word in role("sal_bytes") else {}),
+                           **({"nullable": True} if word in role("sal_opt") else {}),
+                           **({"inner_null": True} if word in role("sal_opt") & role("sal_out") else {})}
+    for said, name in ((True, "nullable"), (False, "nonnull")):
+        for word in role(name):
+            found[word] = {"inner_null": said, "sal_dir": "out"} if word in role("sal_out") else {"nullable": said}
+    return found
 
 
 def declared_again(was: RawFunc | None, now: RawFunc) -> RawFunc:
@@ -297,92 +72,370 @@ def declared_again(was: RawFunc | None, now: RawFunc) -> RawFunc:
                    never_null=was.never_null | now.never_null)
 
 
-def parse_c_params(reader, toks: list[str], assume_nonnull: bool, depth: int = 0) -> tuple[list[RawParam], bool]:
-    """Parses a C function parameter list into `(params, is_variadic)`."""
-    if depth > 64:
-        return [], False
-    chunks = split_delim(toks, ",", allow_angle=bool(reader.s_objc_if))
-    s_void = reader.conv.syntax_set("void_tok")
-    if not chunks or (len(chunks) == 1 and len(chunks[0]) == 1 and chunks[0][0] in s_void):
-        return [], False
-    params, variadic = [], False
-    s_var, s_qual = reader.conv.syntax_set("varargs"), reader.conv.syntax_set("qualifiers")
-    for ch in chunks:
-        if len(ch) == 1 and ch[0] in s_var:
-            variadic = True
-            continue
-        cl, meta = reader._clean_attrs(ch)
-        if reader.s_objc_if and "<" in cl:
-            cl = strip_angles(cl)
-        if not cl:
-            continue
-        lp = next((i for i, t in enumerate(cl) if t == "("), -1)
-        if lp > 0 and lp + 1 < len(cl) and (cl[lp + 1] == "*" or cl[lp + 1] in reader.s_block):
-            if (rp1 := matched_close(cl, lp, "(", ")")) > 0:
-                if (rp1 < len(cl) and cl[rp1] == "(") or cl[lp + 1] in reader.s_block:
-                    inner = [tok for tok in cl[lp + 2:rp1 - 1] if tok not in s_qual]
-                    pname = next(filter(str.isidentifier, inner), "")
-                    rp2 = (matched_close(cl, rp1, "(", ")") - 1
-                           if rp1 < len(cl) and cl[rp1] == "(" else rp1)
-                    fp_p, fp_v = (parse_c_params(reader, cl[rp1 + 1:rp2], assume_nonnull, depth + 1)
-                                  if rp2 > rp1 else ([], False))
-                    fn = RawFunc(pname, reader._parse_type_ref(cl[:lp], {}, assume_nonnull), fp_p, fp_v, "c_fn")
-                    tref = RawTypeRef(" ".join(cl), pname or "cb", 1, fn_ptr=None if "*" in inner else fn,
-                                      nullable=meta["nullable"], in_nonnull_region=assume_nonnull,
-                                      array_len=0 if "[" in inner else None)
-                    params.append(RawParam(pname, tref))
-                    continue
-                if rp1 == len(cl):
-                    cl = cl[:lp] + cl[lp + 1:rp1 - 1]
-        arr_len, decayed = None, 0
-        if cl.count("[") == 1 and cl[-1] == "]":
-            bi = cl.index("[")
-            if not (inner_b := [t for t in cl[bi + 1:-1] if t not in reader.drop_quals]):
-                decayed, cl = 1, cl[:bi]
-            elif (arr_len := reader._eval(" ".join(inner_b))) is not None:
-                cl = cl[:bi]
-        pname = ""
-        if (len(cl) >= 2 and cl[-1].isidentifier() and cl[-1] not in s_qual and cl[-1] not in s_void
-                and cl[-1] not in reader.s_forbid and cl[-1] not in reader.drop_quals and cl[-2] not in reader.s_c_tags
-                and cl[-1] not in reader.conv.type_maps and cl[-1] not in reader.unit.types):
-            pname, cl = cl[-1], cl[:-1]
-        params.append(RawParam(pname, reader._parse_type_ref(cl, meta, assume_nonnull, arr_len, decayed)))
-    return params, variadic
+class Grammar:
+    """Reads the declaration at `pos` in `toks`. A subclass keeps what a name stands for."""
+
+    def __init__(self, conv: Convention):
+        role = conv.syntax_set
+        self.conv, self.unit, self.toks, self.pos, self.nonnull = conv, RawUnit(), [], 0, False
+        self.header, self.real = "", None
+        self.facts, self.dropped = facts(conv), set()  # and the places of the tokens that aren't part of a type
+        self.pointers, self.objc_types = {"*"} | role("block_op"), set(conv.syntax_union("objc_id", "objc_sel",
+                                                                                      "objc_instancetype"))
+        words = role("c_type_kw")
+        self.kinds = {
+            **{word: "qualifier" for word in role("qualifiers") - words}, **{word: "word" for word in words},
+            **{word: "dropped" for word in role("ptr_drop_qual")},
+            **{word: "const" for word in conv.syntax_union("const_tok", "const_kw")},
+            **{word: "tag" for word in conv.syntax_union("struct_kw", "union_kw", "enum_kw")},
+            **{word: "group" for word in conv.syntax_union("typeof_kw", "atomic_kw")}, **{word: "enum" for word in role("cf_enum")}}
+        self.notes = {
+            **{word: ("own", own) for own, name in OWNERS.items() for word in role(name)},
+            **{word: ("avail", "") for word in role("availability")},
+            **{word: ("mode", "") for word in role("attribute_mode")},
+            **{word: ("kind", word) for word in role("attribute_type")},
+            **{word: ("first", True) for word in role("transparent_union_attr")},
+            **{word: ("never", "") for word in role("nonnull")}}
+        self.grouped = conv.syntax_union("ignored", "sal_in_reads", "sal_out_writes")
+        self.spelled = {tuple(sorted(name.split())): name for name in conv.type_maps if " " in name}
+        self.const, self.anonymous = conv.first_token("const_tok"), 0
+
+    def know(self, table: dict, name: str, what: object, tag: str = "") -> None:
+        table[name] = what
+
+    def value(self, toks: list[str]) -> int | None:
+        """What a constant expression is worth, if this reader knows."""
+        return None
+
+    def variants(self, name: str, under: RawTypeRef | None) -> RawType:
+        raise Unreadable
+
+    def close(self) -> int:
+        """The place after the bracket that closes the one at `pos`."""
+        tok = self.toks[self.pos]
+        if (end := matched_close(self.toks, self.pos, tok, BRACKET_PAIR[tok])) < 0:
+            raise Unreadable
+        return end
+
+    def take(self, *wanted: str) -> str:
+        tok = self.toks[self.pos]
+        if tok not in wanted:
+            raise Unreadable
+        self.pos += 1
+        return tok
+
+    def until(self, *ends: str) -> list[str]:
+        """The tokens before the next of `ends` that isn't between brackets."""
+        start = self.pos
+        while (tok := self.toks[self.pos]) not in ends:
+            if not tok:
+                raise Unreadable
+            self.pos = self.close() if tok in BRACKET_PAIR else self.pos + 1
+        return self.toks[start:self.pos]
+
+    def text(self, *spans: tuple[int, int]) -> str:
+        return " ".join(self.toks[at] for span in spans for at in range(*span) if at not in self.dropped)
+
+    def says(self, said: dict) -> bool:
+        """Takes a word that isn't part of the type, and puts what it says into `said`. Returns whether there was one."""
+        start, tok = self.pos, self.toks[self.pos]
+        if (fact := self.facts.get(tok)) is None:
+            return False
+        self.pos += 1
+        if tok in self.grouped and self.toks[self.pos] == "(":
+            self.pos = self.close()
+            if "sal_dir" in fact:
+                said["sal_count"] = "".join(self.toks[start + 2:self.pos - 1])
+            else:
+                self._attributes(start + 1, said)
+        said.update(fact)
+        self.dropped.update(range(start, self.pos))
+        return True
+
+    def _attributes(self, start: int, said: dict) -> None:
+        toks = self.toks
+        for at in range(start, self.pos):
+            if (note := self.notes.get(toks[at])) is None:
+                continue
+            key, what = note
+            inside = toks[at + 2:matched_close(toks, at + 1, "(", ")") - 1] if toks[at + 1] == "(" else []
+            if key == "avail":
+                said[key] = "; ".join(filter(None, (said.get(key, ""), " ".join(inside))))
+            elif key == "never":
+                said[key] = said.get(key, frozenset()) | {int(each) - 1 for each in inside if each.isdecimal()} | (
+                    set() if inside else {EVERY})
+            elif key != "mode":
+                said[key] = what
+            elif inside:
+                said["kind"] = inside[0]
+
+    def angle(self) -> list[str]:
+        """Takes what Objective-C has in angle brackets after a type."""
+        if self.toks[self.pos] != "<" or (found := skip_angle(self.toks, self.pos)) is None:
+            return []
+        self.dropped.update(range(self.pos, found[0]))
+        self.pos = found[0]
+        return found[1]
+
+    def base(self, said: dict) -> Base:
+        """The type at the start of a declaration, among the words that C allows there in any order."""
+        found, after, typed = Base(at=(self.pos, 0)), {}, False
+        while True:
+            tok = self.toks[self.pos]
+            if tok in self.facts:
+                self.says(after if typed else said)
+                continue
+            kind = self.kinds.get(tok)
+            if kind == "tag" and not typed:
+                self._tag(found, said)
+                typed = True
+                continue
+            if kind == "enum" and not typed:
+                self._named_enum(found)
+                typed = True
+                continue
+            if kind == "group" and self.toks[self.pos + 1] == "(":
+                start, self.pos = self.pos, self.pos + 1
+                self.pos, typed = self.close(), True
+                found.words += self.toks[start:self.pos]
+                continue
+            if kind == "const":
+                found.const = True
+            elif kind in ("word", "qualifier", "group"):
+                found.words.append(tok)
+                typed = typed or kind == "word"
+            elif kind is None and not typed and tok.isidentifier():
+                found.words.append(tok)
+                typed = True
+            elif kind != "dropped":
+                break
+            self.pos += 1
+            self.angle()
+        if not typed:
+            raise Unreadable
+        if "nullable" in after:
+            said["base_null"] = after.pop("nullable")
+        said.update(after)
+        found.at = found.at[0], self.pos
+        return found
+
+    def _tag(self, found: Base, said: dict) -> None:
+        """A `struct x`, with its body if there is one."""
+        conv, word, inner = self.conv, self.toks[self.pos], {}
+        is_enum, is_union = word in conv.syntax_set("enum_kw"), word in conv.syntax_set("union_kw")
+        found.tag = word if is_enum or is_union else conv.first_token("struct_kw")
+        self.pos += 1
+        while self.says(inner):
+            pass
+        name = self.toks[self.pos] if self.toks[self.pos].isidentifier() else ""
+        self.pos += bool(name)
+        while self.says(inner):
+            pass
+        under = None
+        if is_enum and self.toks[self.pos] == ":" and not self.toks[self.pos + 1].isdecimal():
+            self.pos += 1
+            under = self.type_of(self.base({}), Named("", [], {}, (0, 0)))
+        self.anonymous += not name
+        found.words = [name or f"{ANON_TAG}{self.anonymous}"]
+        if self.toks[self.pos] == "{":
+            made = self.variants(name, under) if is_enum else RawType(
+                name, "union_agg" if is_union else "aggregate", fields=self._fields(), header=self.header, c_tag=name)
+            found.made, named = replace(made, name=found.words[0]), self.unit.types.get(name)
+            self.know(self.unit.tags, found.words[0], found.made, found.tag)
+            if under is not None and named is not None and named.target is not None and named.target.c_tag == word:
+                self.know(self.unit.types, name, made)  # `typedef enum E : T E;` came before
+        said.update({key: inner[key] for key in ("first",) if key in inner})
+
+    def _named_enum(self, found: Base) -> None:
+        """What Apple's `CF_ENUM(type, name) { ... }` declares: an enum of that type, by that name if it has one."""
+        self.pos += 1
+        self.take("(")
+        under = self.type_of(self.base({}), Named("", [], {}, (0, 0)))
+        name = self.toks[self.pos + 1] if self.take(",", ")") == "," else ""
+        if name:
+            name = self.toks[self.pos]
+            self.pos += 1
+            self.take(")")
+        self.anonymous += not name
+        found.words = [name or f"{ANON_TAG}{self.anonymous}"]
+        if self.toks[self.pos] == "{":
+            made = self.variants(name, under)
+            if name:
+                self.know(self.unit.types, name, made)
+
+    def _fields(self) -> list[RawParam]:
+        self.take("{")
+        fields = []
+        while self.toks[self.pos] != "}":
+            said = {}
+            while self.says(said):
+                pass
+            if self.toks[self.pos] == ";":
+                self.pos += 1
+                continue
+            base = self.base(said)
+            names = self.names(base, said)
+            self.take(";")
+            if base.made is not None and base.made.kind != "choice_set" and not names:
+                fields += base.made.fields  # `union { int a; };` has no name, and its fields are the outer record's
+            fields += [RawParam(each.name, self.type_of(base, each)) for each in names]
+        self.pos += 1
+        return fields
+
+    def names(self, base: Base, said: dict) -> list[Named]:
+        """The names of a declaration, up to what ends it."""
+        found = []
+        while self.toks[self.pos] not in (";", "{", "}"):
+            start, own = self.pos, dict(said)
+            name, shape = self.declarator(own)
+            each = Named(name, shape, own, (start, self.pos))
+            if self.toks[self.pos] == ":":  # the width of a bit field, which no program can have the address of
+                self.until(",", ";")
+                each.shape, each.at = [(":",)], (start, self.pos)
+            if self.toks[self.pos] == "=":
+                self.pos += 1
+                each.value = self.until(",", ";")
+            found.append(each)
+            if self.toks[self.pos] != ",":
+                break
+            self.pos += 1
+        return found
+
+    def _is_type(self, name: str) -> bool:
+        return name in self.kinds or name in self.conv.type_maps or name in self.unit.types or name in self.objc_types
+
+    def _nests(self) -> bool:
+        """Whether the parenthesis at `pos` is around a name, and not around parameters."""
+        at = self.pos + 1
+        while self.toks[at] in self.facts:
+            at += 1
+            if self.toks[at] == "(" and self.toks[at - 1] in self.grouped:
+                at = matched_close(self.toks, at, "(", ")")
+        tok = self.toks[at]
+        return tok in self.pointers or tok in ("(", "[") or tok.isidentifier() and not self._is_type(tok)
+
+    def declarator(self, said: dict) -> tuple[str, list[tuple]]:
+        """A name, or "" without one, and the shape of its type from the name outwards: `("*", is const, is nullable)`,
+        `("[", length, is nullable)` and `("(", parameters, is variadic)`."""
+        name, shape, stars, own = "", [], [], {}
+        while True:
+            tok = self.toks[self.pos]
+            if tok in self.pointers:
+                stars.append([tok, False, None])
+            elif tok in self.facts:
+                self.says(own)
+                if stars and "nullable" in own:
+                    stars[-1][2] = own.pop("nullable")
+                continue
+            elif stars and self.kinds.get(tok) in ("const", "dropped", "qualifier"):
+                stars[-1][1] = stars[-1][1] or self.kinds[tok] == "const"
+            else:
+                break
+            self.pos += 1
+        if tok == "(" and self._nests():
+            self.pos += 1
+            name, shape = self.declarator(said)
+            self.take(")")
+        elif tok.isidentifier() and tok not in self.kinds:
+            name = tok
+            self.pos += 1
+        while (tok := self.toks[self.pos]) in ("(", "[") or tok in self.facts:
+            if tok == "(":
+                shape.append(("(", *self._parameters()))
+            elif tok == "[":
+                shape.append(self._dimension())
+            else:
+                self.says(own)
+        said.update(own)
+        return name, shape + [tuple(star) for star in reversed(stars)]
+
+    def _dimension(self) -> tuple:
+        """The length of an array: None if there is none, and 0 if only the C compiler knows it."""
+        self.pos, end = self.pos + 1, self.close()
+        said = {}
+        while self.says(said) or self.toks[self.pos] in self.kinds:
+            if self.toks[self.pos] in self.kinds:
+                self.pos += 1
+        toks, self.pos = self.toks[self.pos:end - 1], end
+        return "[", max(self.value(toks) or 0, 0) if toks else None, said.get("nullable")
+
+    def _parameters(self) -> tuple[list[RawParam], bool]:
+        self.take("(")
+        params, variadic = [], False
+        if self.toks[self.pos] in self.conv.syntax_set("void_tok") and self.toks[self.pos + 1] == ")":
+            self.pos += 1
+        while self.toks[self.pos] != ")":
+            if self.toks[self.pos] in self.conv.syntax_set("varargs"):
+                variadic, self.pos = True, self.pos + 1
+            else:
+                params.append(self.parameter())
+            if self.toks[self.pos] != ")":
+                self.take(",")
+        self.pos += 1
+        return params, variadic
+
+    def parameter(self) -> RawParam:
+        base, start = self.base(said := {}), self.pos
+        name, shape = self.declarator(said)
+        if shape and shape[0][0] == "(":
+            shape = [("*", False, None), *shape]  # a function is given by its address
+        elif shape and shape[0][0] == "[" and shape[0][1] is None:
+            shape = [("*", False, shape[0][2]), *shape[1:]]
+        return RawParam(name, self.type_of(base, Named(name, shape, said, (start, self.pos))))
+
+    def type_of(self, base: Base, named: Named, skip: int = 0) -> RawTypeRef:
+        """The type of a name. With `skip`, the one that its shape has after so many parts."""
+        shape, said, dims = named.shape[skip:], named.said, 0
+        while shape and shape[0][0] == "[":
+            dims, length, shape = dims + 1, shape[0][1], shape[1:]
+        if any(part[0] not in self.pointers for part in shape) or shape and shape[0][0] != "*":
+            return self._type_of_function(base, named, shape, dims)
+        words, kind = base.words, said.get("kind")
+        if kind:  # another type than its words say, and none that is known if no rule has it
+            rule = next((each for each in self.conv.rules_of("mode") if kind in each["names"].split(",")), {"of": "", "to": ""})
+            words = [*([] if rule["of"] in words else [kind]), *(rule["to"] if tok == rule["of"] else tok for tok in words)]
+        name, count, const = " ".join(words), len(shape), self.const
+        if len(words) > 1 and name not in self.conv.type_maps:
+            name = self.spelled.get(tuple(sorted(words)), name)
+        middle = count == 2 and shape[1][1]
+        is_const = base.const or any(star[1] for star in shape[1:])
+        raw = f"{const} {name}" if (base.const if middle else is_const) and count else name
+        raw += f" * {const} *" if middle else f" {'*' * count}" if count else ""
+        length = None if not dims else length if dims == 1 and length else 0
+        outer = shape[0][2] if shape and shape[0][2] is not None else said.get("nullable")
+        inner = said.get("inner_null", shape[1][2] if count > 1 and shape[1][2] is not None else said.get("base_null"))
+        nullable = inner if outer is None and count < 2 else outer
+        if nullable is None and self.nonnull and count == 1:
+            nullable = False
+        return RawTypeRef(
+            raw if length is None else f"{raw} [{length}]", name, count, is_const, nullable, length, None,
+            said.get("sal_dir", ""), said.get("sal_count", ""), said.get("own", ""), in_nonnull_region=self.nonnull,
+            sal_bytes=said.get("sal_bytes", False), inner_null=inner, c_tag=base.tag,
+            top_const=bool(shape and shape[0][1]), mid_const=bool(middle))
+
+    def _type_of_function(self, base: Base, named: Named, shape: list[tuple], dims: int) -> RawTypeRef:
+        """The type of a pointer to a function, or of what isn't that, a number, a record or a pointer to one. No
+        binding can use the last ones: they have no `fn_ptr`, and no name of a type."""
+        text, fn = self.text(base.at, named.at), None
+        if len(shape) > 1 and shape[0][0] in self.pointers and shape[1][0] == "(" and all(
+                part[0] == "*" for part in shape[2:]):
+            result = self.type_of(base, Named("", shape[2:], {}, named.at))
+            fn = RawFunc(named.name, result, *shape[1][1:], "c_fn")
+        null = shape[0][2] if shape[0][0] in self.pointers and shape[0][2] is not None else named.said.get("nullable")
+        return RawTypeRef(text, text, 1, fn_ptr=fn, nullable=null, in_nonnull_region=self.nonnull,
+                          array_len=0 if dims or fn is None else None)
+
+    def function(self, base: Base, named: Named) -> RawFunc:
+        params, variadic, never = *named.shape[0][1:], named.said.get("never", frozenset())
+        return RawFunc(named.name, self.type_of(base, named, 1), params, variadic, "c_fn",
+                       availability=named.said.get("avail", ""), header=self.header, header_path=self.real,
+                       never_null=frozenset(range(len(params))) if EVERY in never else frozenset(never))
 
 
 def parse_variadic_types(c_types: list[str], conv: Convention) -> list[RawParam]:
-    """Parses explicit manifest `variadic = [...]` C type strings into `RawParam` entries."""
-    s_const = conv.syntax_union("const_tok", "const_kw")
-    s_c_tags = conv.syntax_union("struct_kw", "union_kw", "enum_kw")
-    out: list[RawParam] = []
-    for idx, spec in enumerate(c_types):
-        toks = C_TOKEN.findall(spec)
-        out.append(RawParam(f"varg{idx}", parse_c_type_ref(toks, {}, False, conv, s_const, s_c_tags)))
-    return out
-
-
-def declarations(toks: list[str]) -> list[list[str]]:
-    """A declaration for each name of a field's: `int a` and `int *b[2]` for `int a, *b[2]`."""
-    first, *rest = split_delim(toks, ",")
-    end = next((i - (tok == "[") for i, tok in enumerate(first) if tok in ("*", "(", "[")), len(first) - 1)
-    return [first, *([*first[:end], *each] for each in rest)]
-
-
-def parse_callable_sig(reader, name: str, base_spec: list[str], decl_toks: list[str], dm: dict,
-                       assume_nonnull: bool) -> RawFunc | None:
-    """Parses a simple `typedef R (*Name)(params...)` callable declarator into its `RawFunc`."""
-    lp = next((i for i, t in enumerate(decl_toks)
-               if t == "(" and matched_close(decl_toks, i, "(", ")") == len(decl_toks)), -1)
-    if lp < 4 or decl_toks[lp - 1] != ")":
-        return None
-    gl = next((i for i in range(lp - 1, -1, -1)
-               if decl_toks[i] == "(" and matched_close(decl_toks, i, "(", ")") == lp), -1)
-    if gl < 0 or any(t in ("(", ")") for t in decl_toks[:gl]):
-        return None
-    inner = decl_toks[gl + 1:lp - 1]
-    if len(inner) < 2 or inner[0] not in reader._ptr_ops or inner[-1] != name or any(
-            t not in reader.drop_quals for t in inner[1:-1]):
-        return None
-    ret = reader._parse_type_ref(base_spec + decl_toks[:gl], dm, assume_nonnull)
-    params, variadic = parse_c_params(reader, decl_toks[lp + 1:-1], assume_nonnull)
-    return RawFunc(name, ret, params, variadic, "c_fn")
+    """The types that a manifest gives for the arguments in place of `...`."""
+    grammar, found = Grammar(conv), []
+    for at, text in enumerate(c_types):
+        grammar.toks, grammar.pos = [*C_TOKEN.findall(text), "", "", ""], 0
+        found.append(replace(grammar.parameter(), name=f"varg{at}"))
+    return found

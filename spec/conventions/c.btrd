@@ -16,9 +16,6 @@ syntax enum_kw;
 syntax qualifiers;
 @syntax("restrict", "__restrict", "__restrict__", "register")
 syntax ptr_drop_qual;
-// What the name of a type says without: `signed long int` is `long`. A `signed char` is another type than `char`.
-@syntax("\\bsigned (?!char\\b)|(?<=ed|ng|rt) int\\b")
-syntax implied;
 // `__attribute__((mode(word)))` gives a type another width. A rule of kind `mode` says which type that is, and
 // without one the type can't be bound.
 @syntax("mode", "__mode__")
@@ -29,14 +26,13 @@ syntax attribute_mode;
 	"__neon_vector_type__", "neon_polyvector_type", "__neon_polyvector_type__", "matrix_type", "__matrix_type__",
 	"arm_sve_vector_bits", "__arm_sve_vector_bits__", "address_space", "__address_space__")
 syntax attribute_type;
-@syntax("extern", "static", "inline", "__inline", "__inline__", "_Noreturn")
+@syntax("extern", "static", "inline", "__inline", "__inline__", "__forceinline", "_Noreturn")
 syntax storage;
-@syntax("__attribute__", "__asm", "__asm__", "__declspec", "_Alignas", "alignas",
-	"__printflike", "__scanflike", "__sized_by", "__counted_by", "__ended_by")
+// Words of C compilers that aren't part of a type: with something in parentheses after them, and alone. What a reader
+// needs of the first, the roles for attributes say.
+@syntax("__attribute__", "__asm", "__asm__", "__declspec", "_Alignas", "alignas", "_Static_assert", "static_assert")
 syntax ignored;
-@syntax("__extension__", "__BEGIN_DECLS", "__END_DECLS", "__dead2", "__pure2", "__cold", "__deprecated",
-	"__unavailable", "__unused", "__warn_unused_result", "__result_use_check",
-	"__header_always_inline", "__null_terminated")
+@syntax("__extension__", "__stdcall", "__cdecl", "__fastcall")
 syntax bare_ignored;
 // How a C file includes a header of the system, one of the package, and one that may not be there.
 @syntax("#include <{name}>")
@@ -66,7 +62,7 @@ syntax varargs;
 @syntax("unsigned long")
 syntax ulong_type;
 @syntax("void", "_Bool", "char", "short", "int", "long", "float", "double", "signed", "unsigned",
-	"_Complex", "_Imaginary", "_Atomic")
+	"_Complex", "_Imaginary", "_Atomic", "__int64", "__int128")
 syntax c_type_kw;
 @syntax("_Atomic")
 syntax atomic_kw;
@@ -92,8 +88,6 @@ rule c_signed_spellings;
 rule c_volatile_spellings;
 @map(kind = "spelling", words = "__const__", word = "const")
 rule c_const_spellings;
-@syntax("__attribute__")
-syntax gnu_attr;
 @syntax("__transparent_union__", "transparent_union")
 syntax transparent_union_attr;
 
