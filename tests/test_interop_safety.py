@@ -848,6 +848,18 @@ class LeftOut(Interop):
             self.assertIn(message, "\n".join(result.diagnostics))
             self.assertEqual(bool(message), bool(result.diagnostics), result.diagnostics)
 
+    CONSTANTS = (
+        "typedef void (*free_fn)(void *);\n#define TRANSIENT ((free_fn)-1)\n#define POLICY_SSL ((const char *)4)\n"
+        "static inline int take(const char *policy, int n, free_fn done) {\n"
+        "    return n + (policy == POLICY_SSL) + 2 * (done == TRANSIENT);\n}\n")
+
+    @unittest.expectedFailure  # E0144: override 'take.parameters.policy' has unknown value 'constant:POLICY_SSL'
+    def test_c_gets_a_constant_of_its_header(self):
+        """SQLITE_TRANSIENT and CERT_CHAIN_POLICY_SSL are numbers in place of a pointer, which a program can't choose."""
+        entry = 'symbols = ["take"]\n[native.bindings.overrides.take]\nparameters = { policy = "constant:%s", done = "constant:TRANSIENT" }\n'
+        self.prints(["13"], entry % "POLICY_SSL", self.CONSTANTS, "void main() {\n\tConsole.print(take(10));\n}\n")
+        self.refuses("'take.parameters.policy' names 'POLICY_TLS', which no header defines", entry % "POLICY_TLS", self.CONSTANTS)
+
     def test_a_number_is_refused(self):
         self.refuses("only a pointer of a C function can be left out, not 'period' of 'set_timer'",
                      self.leave_out("set_timer", "due", "done", "context", "period"), self.HEADER)
