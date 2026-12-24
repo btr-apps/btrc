@@ -113,7 +113,7 @@ struct WorkDeque {
 	/// that loop. It tries again while other threads are faster, and each time one of them has got a piece.
 	@noThrow @realtime @send WorkPiece? steal(i64 loop = ANY_LOOP) {
 		i64 top = self.ends.get(TOP, MemoryOrder.SequentiallyConsistent);
-		while (top < self.ends.get(BOTTOM, MemoryOrder.SequentiallyConsistent)) {
+		@proven("some thread always gets ahead") while (top < self.ends.get(BOTTOM, MemoryOrder.SequentiallyConsistent)) {
 			WorkPiece oldest = self.read(top);
 			if (loop != ANY_LOOP && oldest.loop != loop) {
 				return null;

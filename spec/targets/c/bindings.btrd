@@ -19,6 +19,12 @@ irreducible externRecordCopy;
 @emit("", types = "#ifndef btrc__{guard}__\n#define btrc__{guard}__\n{tag} {{{fields} }};\n#endif")
 irreducible externTagCopy;
 
+@emit("", types = "extern {cResult} {symbol}({cTypes});")
+irreducible externFunctionCopy;
+
+@emit("", types = "extern {cType} {symbol};")
+irreducible externVariableCopy;
+
 @emit("", types = "#include <{header}>")
 irreducible externHeader;
 

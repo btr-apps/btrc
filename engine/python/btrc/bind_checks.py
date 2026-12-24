@@ -47,20 +47,44 @@ def _in_c(conv: Convention, unit: RawUnit, ref: RawTypeRef, blocks: dict[str, st
     return name
 
 
-def _records(conv: Convention, unit: RawUnit, records: list[dict], part) -> list[str]:
+def _declared(conv: Convention, unit: RawUnit, mod: ClassifiedModule, blocks: dict[str, str], part) -> None:
+    """The functions and variables that only Objective-C headers declare, declared again for the C file. `blocks` get
+    them, and the module's functions the types that C has for theirs."""
+    for bound in mod.functions:
+        fn = unit.functions.get(bound.sym_key) or unit.functions.get(bound.name)
+        if bound.kind != "c_fn" or not unit.not_in_c(fn.header_path):
+            continue
+        result, *types = [_in_c(conv, unit, each, blocks, part) for each in (fn.result, *(p.type for p in fn.params))]
+        bound.c_result = result
+        for param in bound.params:
+            param.c_type = types[param.orig_idx]
+        blocks[fn.name] = part("functionCopy").format(
+            symbol=fn.name, c_result=check_lit(result, "abi"),
+            c_types=check_lit(", ".join(types), "abi") or part("rawVoid"))
+    for const in mod.consts:
+        raw = unit.consts.get(const.symbol)
+        if raw is not None and raw.is_variable and unit.not_in_c(raw.header_path):
+            base = c_base_type(raw.type_hint, conv.first_token("const_tok"))
+            ref = RawTypeRef(raw.type_hint, base, raw.type_hint.count("*"), c_tag=raw.c_tag)
+            blocks[const.symbol] = part("variableCopy").format(
+                symbol=const.symbol, c_type=check_lit(_in_c(conv, unit, ref, blocks, part), "abi"))
+
+
+def _records(conv: Convention, unit: RawUnit, records: list[dict], blocks: dict[str, str], part) -> None:
     """The records that only Objective-C headers declare, declared again for the C file."""
-    blocks, tags = {}, conv.syntax_union("struct_kw", "union_kw")
+    tags = conv.syntax_union("struct_kw", "union_kw")
     for each in records:
         words = each.get("c-type", "").split()
         tag = words[0] if words and words[0] in tags else ""
         if words and words[-1] in unit.objc_types:
             _in_c(conv, unit, RawTypeRef(words[-1], words[-1], c_tag=tag), blocks, part)
-    return list(blocks.values())
 
 
 def emit_checks(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: RawUnit,
                 type_ranges: dict[str, tuple[int, int]], records: list[dict]) -> list[str]:
-    part, c_types = partial(surf.part, "module"), set()
+    part, c_types, again = partial(surf.part, "module"), set(), {}
+    _records(conv, unit, records, again, part)
+    _declared(conv, unit, mod, again, part)
     called = {name for each in mod.handles.values() for name in (each.retain, each.release)}
     called |= {each.get(key, "") for each in records for key in ("release", "destroy")}
     for fn in mod.functions:
@@ -69,7 +93,7 @@ def emit_checks(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
             c_types |= {c_type for _, item, c_type, _, _ in _abi_order(fn, unit)
                         if isinstance(item, str) or item.role != "text"}
             c_types |= {fn.c_result} if fn.ret_role != "text" else set()
-    blocks = _records(conv, unit, records, part) + _functions(surf, conv, unit, called)
+    blocks = [*again.values(), *_functions(surf, conv, unit, called - again.keys())]
     for name in sorted({c_base_type(each, conv.first_token("const_tok")) for each in c_types}):
         known, raw = conv.type_maps.get(name, {}), name
         while known.get("compat") and (alias := unit.types.get(raw)) is not None and alias.target is not None:
@@ -82,6 +106,8 @@ def emit_checks(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
             blocks.append(part("numberCheck").format(c_type=name, type=kind))
     for const in mod.consts:
         raw = unit.consts.get(const.symbol)
+        if const.symbol in again:
+            continue
         if raw is not None and raw.is_variable:
             blocks.append(part("variableCheck").format(
                 symbol=const.symbol, c_type=check_lit(raw.type_hint, "abi")))

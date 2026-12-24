@@ -463,7 +463,7 @@ public class Tilemap {
 		if ((first - tile) * step > 0 || (tile - last) * step > 0) {
 			return null;
 		}
-		while ((end - tile) * step >= 0) {
+		for (i64 left = (end - tile) * step; left >= 0; left -= 1) {
 			i32 along = i32(tile - base);
 			for (i64 side = low; side <= high; side += 1) {
 				i32 across = i32(side - sideBase);
@@ -494,7 +494,7 @@ public class Tilemap {
 			}
 			return nearest;
 		}
-		while (nearest == null && (end - chunk) * step >= 0) {
+		for (i64 left = (end - chunk) * step; nearest == null && left >= 0; left -= 1) {
 			for (i64 side = sideChunk0; side <= sideChunk1; side += 1) {
 				TileChunk? resident = alongX ? self.findChunk(i32(chunk), i32(side)) : self.findChunk(i32(side), i32(chunk));
 				i64? found = resident == null ? null : Tilemap.firstInChunk(resident, alongX, first, last, side0, side1, mask);

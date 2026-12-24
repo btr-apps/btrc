@@ -485,7 +485,7 @@ class VkEncoder {
 		Vector<i64> movable = stage.movable;
 		i64 offsets = movable.length;
 		for (i64 i = 0; i < offsets; i += 1) {
-			self.dynamicOffsets[i] = u32(binds.offsets[movable[i]] & 0xFFFFFFFF);
+			self.dynamicOffsets[i] = u32(binds.places[movable[i]].offset & 0xFFFFFFFF);
 		}
 		self.bindSet.set(0, stage.sets.sets[bound.set]);
 		vkCmdBindDescriptorSets(slot.commands, bindPoint, layout.handle, setNumber, 1, self.bindSet, u32(offsets), offsets == 0 ? null : self.dynamicOffsets);
@@ -527,9 +527,10 @@ class VkEncoder {
 	}
 
 	private void describeBuffer(VkSubmitSlot slot, VkDescriptorBufferInfo info, GpuStageBinds binds, VkStageLayout stage, i64 at) {
-		i64 chunk = binds.pushMemory(at);
-		VkBufferEntry buf = chunk >= 0 ? slot.pushes.chunkAt(chunk) : self.objects.buffer(Handle<GpuBuffer>(binds.ids[at]));
-		i64 offset = binds.offsets[at];
+		GpuBufferPlace place = binds.places[at];
+		bool isPushed = place.pushMemory >= 0;
+		VkBufferEntry buf = isPushed ? slot.pushes.chunkAt(place.pushMemory) : self.objects.buffer(Handle<GpuBuffer>(binds.ids[at]));
+		i64 offset = place.offset;
 		info.setBuffer(buf.buffer);
 		if (stage.isDynamic(at)) {
 			info.setOffset(u64(offset >> 32) << 32);
@@ -538,7 +539,7 @@ class VkEncoder {
 		}
 		bool uniform = u32(stage.types[at]) == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
 		// A uniform block may be padded past the last member. A storage range tells the shader the length.
-		i64 available = chunk >= 0 ? binds.pushLengths[at] : (uniform ? buf.alignedByteLength : buf.byteLength) - offset;
+		i64 available = isPushed ? place.pushLength : (uniform ? buf.alignedByteLength : buf.byteLength) - offset;
 		info.setOffset(u64(offset));
 		info.setRange(u64(Math.min(available, uniform ? self.gpu.limits.maxUniformRange : self.gpu.limits.maxStorageRange)));
 	}
