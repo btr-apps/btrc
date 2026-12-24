@@ -14,8 +14,10 @@ import re
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import benchmark_gpu
 from gpu_failing_driver import NO_BYTES_C, Changed, failing_source, kernels_source, library_for_tests, rebuild, run_tool, runs_of
 from gpu_rule_scenes import RULES_SRC
 from test_stdlib_gpu_rules import METAL_MAIN
@@ -251,6 +253,128 @@ void main() {
 }
 """
 
+# Eight columns, each drawn alone, with bindings that change before a draw that reads them or one that doesn't.
+BINDINGS_MSL = """#include <metal_stdlib>
+using namespace metal;
+vertex float4 column(uint id [[vertex_id]], constant float &at [[buffer(0)]]) {
+    float2 corner = float2(id == 1 || id == 4 || id == 5, id == 2 || id == 3 || id == 5);
+    return float4((at + corner.x) / 4 - 1, corner.y * 2 - 1, 0, 1);
+}
+fragment float4 white() { return float4(1); }
+fragment float4 filled(constant float4 &color [[buffer(1)]]) { return color; }
+fragment float4 sampled(texture2d<float> picture [[texture(1)]], sampler s [[sampler(2)]]) { return picture.sample(s, float2(0.5)); }
+kernel void add(device float *to [[buffer(0)]], constant float &more [[buffer(1)]]) { to[0] += more; }
+"""
+BINDINGS_SRC = f"""
+ShaderModule own(string name, GpuShaderStage stage) {{
+	return ShaderModule(ShaderFormat.Msl, ShaderReflection(name, stage), {json.dumps(BINDINGS_MSL)});
+}}
+
+GpuRenderPipeline drawing(GpuDevice dev, string pixel) {{
+	return dev.createRenderPipelineFromDesc(RenderPipelineDesc.create(pixel, own("column", GpuShaderStage.Vertex), own(pixel, GpuShaderStage.Pixel), [], [], [ColorTargetState(GpuFormat.RGBA8Unorm)]));
+}}
+
+MemoryRange<u8> shade(f32 digit) {{
+	return floats([digit / 15.0, 0.0, 0.0, 1.0]);
+}}
+
+void drawAt(GpuCommandEncoder enc, f32 column) {{
+	enc.setPushConstants(0, SHADER_STAGE_VERTEX, floats([column]));
+	enc.draw(6);
+}}
+
+void drawAll(Canvas c, GpuRenderPipeline white, GpuRenderPipeline filled, GpuRenderPipeline sampled, GpuBuffer shades, GpuTexture four, GpuTexture six, GpuSampler sampler) {{
+	GpuCommandEncoder enc = c.dev.createCommandEncoder();
+	for (i32 i = 0; i < 3; i += 1) {{
+		shades.writeBytes(i64(i) * 256, shade(f32(i + 1)));
+	}}
+	enc.beginRenderPass(four.id, GpuLoadOp.Clear, GpuStoreOp.Store, 4.0 / 15.0, 0.0, 0.0, 1.0);
+	enc.endRenderPass();
+	enc.beginRenderPass(six.id, GpuLoadOp.Clear, GpuStoreOp.Store, 6.0 / 15.0, 0.0, 0.0, 1.0);
+	enc.endRenderPass();
+	enc.beginRenderPass(c.color.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0);
+	enc.setRenderPipeline(filled.id);
+	enc.bindBuffer(1, shades.id);
+	drawAt(enc, 0.0);
+	enc.bindBuffer(1, shades.id, 256);
+	drawAt(enc, 1.0);
+	// This one doesn't read the new offset, and the next one does.
+	enc.setRenderPipeline(white.id);
+	enc.bindBuffer(1, shades.id, 512);
+	drawAt(enc, 2.0);
+	enc.setRenderPipeline(filled.id);
+	drawAt(enc, 3.0);
+	enc.setPushConstants(1, SHADER_STAGE_PIXEL, shade(5.0));
+	drawAt(enc, 4.0);
+	enc.bindBuffer(1, shades.id, 512);
+	drawAt(enc, 5.0);
+	enc.setRenderPipeline(sampled.id);
+	enc.bindSampler(2, sampler.id);
+	enc.bindTexture(1, four.id);
+	drawAt(enc, 6.0);
+	enc.bindTexture(1, six.id);
+	enc.bindTexture(1, four.id);
+	enc.bindTexture(1, six.id);
+	drawAt(enc, 7.0);
+	enc.endRenderPass();
+	// A new pass has no bindings, also none that are equal to the last ones.
+	enc.beginRenderPass(c.color.id, GpuLoadOp.Load, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0);
+	enc.setRenderPipeline(filled.id);
+	enc.bindBuffer(1, shades.id, 512);
+	drawAt(enc, 0.0);
+	enc.setRenderPipeline(sampled.id);
+	enc.bindSampler(2, sampler.id);
+	enc.bindTexture(1, six.id);
+	drawAt(enc, 1.0);
+	c.end(enc);
+	Console.print(picture(c.color).split("/")[0]);
+}}
+
+void addAll(GpuDevice dev, GpuComputePipeline add, GpuBuffer sums) {{
+	sums.writeBytes(0, floats([0.0]));
+	sums.writeBytes(256, floats([0.0]));
+	GpuCommandEncoder enc = dev.createCommandEncoder();
+	enc.beginComputePass();
+	enc.setComputePipeline(add.id);
+	enc.bindBuffer(0, sums.id);
+	enc.setPushConstants(1, SHADER_STAGE_COMPUTE, floats([1.0]));
+	enc.dispatch(1);
+	enc.setPushConstants(1, SHADER_STAGE_COMPUTE, floats([2.0]));
+	enc.dispatch(1);
+	enc.dispatch(1);
+	enc.bindBuffer(0, sums.id, 256);
+	enc.dispatch(1);
+	enc.endComputePass();
+	enc.beginComputePass();
+	enc.setComputePipeline(add.id);
+	enc.bindBuffer(0, sums.id, 256);
+	enc.setPushConstants(1, SHADER_STAGE_COMPUTE, floats([4.0]));
+	enc.dispatch(1);
+	enc.endComputePass();
+	dev.queue.submit(enc.finish());
+	MemoryRange<u8> read = sums.readBytes(0, 512);
+	Console.print(f"{{CodecOps.readF32LE(read, 0)}} {{CodecOps.readF32LE(read, 256)}}");
+}}
+
+void main() {{
+	GpuDevice dev = createForBackend(GpuBackendKind.Metal); try {{
+	Canvas c = Canvas(dev); try {{
+	GpuRenderPipeline white = drawing(dev, "white"); try {{
+	GpuRenderPipeline filled = drawing(dev, "filled"); try {{
+	GpuRenderPipeline sampled = drawing(dev, "sampled"); try {{
+	GpuComputePipeline add = dev.createComputePipelineFromShader(own("add", GpuShaderStage.Compute)); try {{
+	GpuBuffer shades = dev.createBuffer(768, BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST); try {{
+	GpuBuffer sums = dev.createBuffer(512, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST); try {{
+	GpuTexture four = dev.createTexture(1, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET); try {{
+	GpuTexture six = dev.createTexture(1, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET); try {{
+	GpuSampler sampler = dev.createSampler(); try {{
+		drawAll(c, white, filled, sampled, shades, four, six, sampler);
+		addAll(dev, add, sums);
+	}} finally {{ sampler.close(); }} }} finally {{ six.close(); }} }} finally {{ four.close(); }} }} finally {{ sums.close(); }} }} finally {{ shades.close(); }}
+	}} finally {{ add.close(); }} }} finally {{ sampled.close(); }} }} finally {{ filled.close(); }} }} finally {{ white.close(); }} }} finally {{ c.close(); }} }} finally {{ dev.close(); }}
+}}
+"""
+
 # Functions that each read one kind of texture, and the textures that each may get. Nothing declares what they read, so
 # btrc has it from Metal.
 READERS = {
@@ -401,6 +525,13 @@ class MetalDescriptionTests(unittest.TestCase):
             output, _ = run_tool([str(rebuild(app, NO_BYTES_C, [], METAL_CC, METAL_LINK))], timeout=120, env={**os.environ, "MTL_DEBUG_LAYER": "1"})
         self.assertEqual(output.splitlines(), READERS_EXPECTED)
 
+    def test_a_draw_has_the_newest_bindings(self):
+        """Also those that changed while other pipelines drew, and those of a second pass."""
+        with tempfile.TemporaryDirectory() as td:
+            app = self.program(Path(td), "Bindings", BINDINGS_SRC)
+            output, _ = run_tool([str(rebuild(app, NO_BYTES_C, [], METAL_CC, METAL_LINK))], timeout=120, env={**os.environ, "MTL_DEBUG_LAYER": "1"})
+        self.assertEqual(output.splitlines(), ["36f35346", "5.0 6.0"])
+
 
 # A frame of draws that differ only in where their part of a buffer starts, written the plain way: each draw sets all
 # that it needs.
@@ -502,14 +633,101 @@ class MetalFrameTests(unittest.TestCase):
             output, _ = run_tool([str(program)], timeout=120, env={**os.environ, "BTRC_GUI_BACKGROUND": "1"})
         cls.frames = {int(draws): (int(calls), int(allocated)) for draws, calls, allocated in map(str.split, output.splitlines())}
 
-    # Today: every draw sends all of its bindings again, to both functions, and its pipeline.
-    @unittest.expectedFailure
     def test_a_draw_sends_only_what_changed(self):
         """One call for the place in the buffer, and one for the draw."""
         self.assertEqual((self.frames[1000][0] - self.frames[1][0]) / 999, 2)
 
     def test_draws_allocate_nothing(self):
         self.assertEqual(self.frames[1000][1], self.frames[1][1])
+
+
+# The shaders of the benchmark for other GPUs, for Metal.
+BENCHMARK_MSL = """#include <metal_stdlib>
+using namespace metal;
+struct Place { float4 place; };
+vertex float4 placed(uint id [[vertex_id]], constant Place &p [[buffer(0)]]) {
+    return float4(p.place.xy + float2(id & 1, id >> 1) * 0.01, 0.5, 1);
+}
+fragment float4 shown(texture2d<float> picture [[texture(1)]]) { return picture.read(uint2(0)); }
+kernel void fill(device uint *words [[buffer(0)]]) { words[0] += 1; }
+"""
+
+
+def metal_benchmark() -> str:
+    """The program of `benchmark_gpu`, with these shaders and on Metal."""
+    head, _, rest = benchmark_gpu.PROGRAM.partition("ShaderModule spirv(")
+    main = rest.partition("\n}\n")[2].replace("GpuBackendKind.Vulkan", "GpuBackendKind.Metal")
+    shader = f"ShaderModule(ShaderFormat.Msl, ShaderReflection(name, stage), {json.dumps(BENCHMARK_MSL)})"
+    return f"{head}ShaderModule spirv(string name, GpuShaderStage stage) {{\n\treturn {shader};\n}}\n{main}"
+
+
+def counted_loops(tmp: Path, sizes: list[int], textures: int) -> dict[int, dict[str, list[dict[str, int]]]]:
+    """What three frames of each loop cost, for each number of calls in a frame: allocations, retains, releases, and
+    the calls of each of Metal's functions."""
+    app = make_gpu_app(tmp, "BenchmarkMetal", metal_benchmark())
+    built = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
+    if built.diagnostics:
+        raise AssertionError("\n".join(map(str, built.diagnostics)))
+    names = ["retain", "release"]
+
+    def raw(found: re.Match[str]) -> str:
+        names.append(found["name"])
+        return f"{found[0]}\tbenchmark_count({len(names) - 1}, 1);\n"
+
+    folder = tmp / "counting"
+    folder.mkdir()
+    (folder / "counting.h").write_text(benchmark_gpu.COUNTING_H)
+    (folder / "counting.c").write_text(benchmark_gpu.COUNTING_C)
+    sources = [folder / "counting.c"]
+    for number, linked in enumerate(sorted((app / "build" / "objects").rglob("*.o"))):
+        text = (app / "build" / linked.relative_to(app / "build" / "objects")).with_suffix(".c").read_text()
+        for head, line in benchmark_gpu.BODIES.items():
+            text = re.sub(rf"^{head} \{{\n", lambda found, line=line: f"{found[0]}\t{line}\n", text, flags=re.MULTILINE)
+        text = re.sub(r"^[\w *]*\bLibrary__GPU__Raw\w+__raw_(?P<name>\w+)\([^;{}]*\) \{\n", raw, text, flags=re.MULTILINE)
+        sources.append(folder / f"{number}.c")
+        sources[-1].write_text('#include "counting.h"\n' + text)
+    program = folder / "program"
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda source: run_tool([*METAL_CC, "-w", "-std=c11", "-c", str(source), "-o", str(source.with_suffix(".o"))]), sources))
+    run_tool([*METAL_CC, *(str(source.with_suffix(".o")) for source in sources), *METAL_LINK, "-o", str(program)])
+    found = {}
+    for calls in sizes:
+        output, _ = run_tool([str(program), str(calls), str(textures), "3", str(len(names)), *benchmark_gpu.LOOPS], timeout=120, env={**os.environ, "BTRC_GUI_BACKGROUND": "1"})
+        found[calls] = {loop: [] for loop in benchmark_gpu.LOOPS}
+        for line in output.splitlines()[1:]:
+            loop, *numbers = line.split("\t")
+            found[calls][loop].append(dict(zip(["allocations", *names], map(int, numbers), strict=True)))
+    return found
+
+
+@unittest.skipUnless(sys.platform == "darwin", "needs macOS")
+class MetalCommandTests(unittest.TestCase):
+    """The loops that `test_stdlib_gpu_commands` counts on Vulkan."""
+
+    @classmethod
+    def setUpClass(cls):
+        with tempfile.TemporaryDirectory() as td:
+            few, many = counted_loops(Path(td), [50, 200], textures=24).values()
+        cls.frames = many
+        cls.each = {loop: {name: (many[loop][2][name] - few[loop][2][name]) / 150 for name in many[loop][2]} for loop in many}
+
+    def sent(self, loop: str) -> dict[str, float]:
+        """The calls of Metal's functions for each draw or dispatch."""
+        return {name: count for name, count in self.each[loop].items() if count and name not in ("retain", "release")}
+
+    def test_a_draw_sends_what_changed(self):
+        draw = "MTLRenderCommandEncoder_drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance"
+        self.assertEqual(self.sent("draw"), {draw: 1})
+        self.assertEqual(self.sent("offset and draw"), {draw: 1, "MTLRenderCommandEncoder_setVertexBuffer_offset_atIndex": 1})
+        self.assertEqual(self.sent("texture and draw"), {draw: 1, "MTLRenderCommandEncoder_setFragmentTexture_atIndex": 1})
+
+    def test_a_dispatch_sends_only_itself(self):
+        """The two calls that make up a dispatch, whose sizes C can't pass."""
+        self.assertEqual(self.sent("dispatch"), {"NSInvocation_setTarget": 1, "NSInvocation_invoke": 1})
+
+    def test_an_equal_frame_allocates_nothing(self):
+        for loop, (_, *equal) in self.frames.items():
+            self.assertEqual([frame["allocations"] for frame in equal], [0, 0], loop)
 
 
 if __name__ == "__main__":

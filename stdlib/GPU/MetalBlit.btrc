@@ -73,6 +73,8 @@ class MetalInvocationBridge {
 	MemoryRange<u8> u64Scratch;
 	MemoryRange<u8> sizeScratch;
 	MemoryRange<u8> structScratch;
+	// The number of workgroups and their size that `dispatchThreadgroupsInv` holds. No dispatch has zeros.
+	MemoryRange<u64> dispatchSizes;
 
 	MetalInvocationBridge(MtlObject dev) {
 		self.selfInv = MetalInvocationBridge.makeInvocation("@@:", "self");
@@ -116,6 +118,7 @@ class MetalInvocationBridge {
 		self.structMemory = MTLBuffer_contents(structBuffer);
 		self.u64Scratch = MemoryRange.allocate<u8>(MTL_U64_BYTES);
 		self.sizeScratch = MemoryRange.allocate<u8>(MTL_SIZE_STRUCT_BYTES);
+		self.dispatchSizes = MemoryRange.allocate<u64>(6);
 		self.structScratch = MemoryRange.allocate<u8>(MTL_VIEWPORT_STRUCT_BYTES);
 	}
 
@@ -270,12 +273,9 @@ class MetalInvocationBridge {
 		RawVoidPtr dst = self.structMemory;
 		dst.asWriteView().writeBytesRangeAt(0, self.structScratch, 0, byteLen);
 		NSInvocation_setArgument_atIndex(inv, dst, OBJC_ARG_0);
+		// An invocation doesn't own its target, and each use sets another one first. So it can keep this one.
 		NSInvocation_setTarget(inv, target);
-		try {
-			NSInvocation_invoke(inv);
-		} finally {
-			NSInvocation_setTarget(inv, null);
-		}
+		NSInvocation_invoke(inv);
 	}
 
 	void invokeSetClearColor(MtlObject colorAttachment, f64 r, f64 g, f64 b, f64 a) {
@@ -422,23 +422,30 @@ class MetalInvocationBridge {
 		return NSObject_valueForKey(drawable, self.keyTexture);
 	}
 
-	private void invokeDispatch(NSInvocation inv, MtlObject encoder, u64 gridX, u64 gridY, u64 gridZ, u64 tgX, u64 tgY, u64 tgZ) {
-		self.setSizeArg(inv, OBJC_ARG_0, gridX, gridY, gridZ);
+	void invokeDispatchThreads(MtlObject encoder, u64 threadsX, u64 threadsY, u64 threadsZ, u64 tgX, u64 tgY, u64 tgZ) {
+		NSInvocation inv = self.dispatchThreadsInv;
+		self.setSizeArg(inv, OBJC_ARG_0, threadsX, threadsY, threadsZ);
 		self.setSizeArg(inv, OBJC_ARG_1, tgX, tgY, tgZ);
 		NSInvocation_setTarget(inv, encoder);
-		try {
-			NSInvocation_invoke(inv);
-		} finally {
-			NSInvocation_setTarget(inv, null);
+		NSInvocation_invoke(inv);
+	}
+
+	/// Sets a size of `dispatchThreadgroupsInv` where it differs from the one in there, which is at `at` in `dispatchSizes`.
+	private void setDispatchSize(i64 idx, i64 at, u64 x, u64 y, u64 z) {
+		MemoryRange<u64> known = self.dispatchSizes;
+		if (known[at] != x || known[at + 1] != y || known[at + 2] != z) {
+			self.setSizeArg(self.dispatchThreadgroupsInv, idx, x, y, z);
+			known[at] = x;
+			known[at + 1] = y;
+			known[at + 2] = z;
 		}
 	}
 
-	void invokeDispatchThreads(MtlObject encoder, u64 threadsX, u64 threadsY, u64 threadsZ, u64 tgX, u64 tgY, u64 tgZ) {
-		self.invokeDispatch(self.dispatchThreadsInv, encoder, threadsX, threadsY, threadsZ, tgX, tgY, tgZ);
-	}
-
 	void invokeDispatchThreadgroups(MtlObject encoder, u64 groupsX, u64 groupsY, u64 groupsZ, u64 tgX, u64 tgY, u64 tgZ) {
-		self.invokeDispatch(self.dispatchThreadgroupsInv, encoder, groupsX, groupsY, groupsZ, tgX, tgY, tgZ);
+		self.setDispatchSize(OBJC_ARG_0, 0, groupsX, groupsY, groupsZ);
+		self.setDispatchSize(OBJC_ARG_1, 3, tgX, tgY, tgZ);
+		NSInvocation_setTarget(self.dispatchThreadgroupsInv, encoder);
+		NSInvocation_invoke(self.dispatchThreadgroupsInv);
 	}
 
 	void encodeBlitBufferToTexture(MtlObject blitEnc, MtlObject srcBuf, i64 srcOffset, i64 srcBytesPerRow, i64 srcBytesPerImage, i32 width, i32 height, MtlObject dstTex, i32 dstSlice, i32 dstLevel, i32 dstX, i32 dstY, i32 dstZ, u64 options) {
