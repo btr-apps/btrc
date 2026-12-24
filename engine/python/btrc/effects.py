@@ -34,35 +34,27 @@ def check_handles(checker, body) -> None:
             raise CheckError(node.word, "E0138", f"'{node.feature.label}' needs at least one handler or cleanup block")
         seen: list[str] = []
         for handler in handlers:
-            tp = next((p for p in handler.feature.parameters if p.subtype is not None), None)
-            if tp is None:
-                continue
-            caught = handler.resolve(tp.of)[1]
-            for prev in seen:
-                if caught == prev or checker.types.subtype(caught, prev):
-                    what = checker.language.spell(caught)
-                    msg = (f"duplicate handler for '{what}'" if caught == prev
-                           else f"handler for '{what}' is already covered by '{checker.language.spell(prev)}'")
-                    raise CheckError(handler.word, "E0138", msg)
-            seen.append(caught)
+            for caught in [handler.resolve(p.of)[1] for p in handler.feature.parameters if p.subtype is not None]:
+                for prev in seen:
+                    if caught == prev or checker.types.subtype(caught, prev):
+                        what = checker.language.spell(caught)
+                        msg = (f"duplicate handler for '{what}'" if caught == prev
+                               else f"handler for '{what}' is already covered by '{checker.language.spell(prev)}'")
+                        raise CheckError(handler.word, "E0138", msg)
+                seen.append(caught)
 
 
 def check_contracts(checker, body_raw: tuple | None) -> None:
     """Checks queued @requires (before parent/body) and @ensures (with body-unassigned narrowing)."""
-    queued = list(checker.contracts)
-    checker.contracts.clear()
-    posts: list[tuple[Core, int]] = []
+    queued, posts = ([each for each in checker.contracts if (each[0].feature.contract == "postcondition") is post]
+                     for post in (False, True))
+    checker.contracts[:] = posts if body_raw is None else []
     for contract_core, cond_index in queued:
-        if contract_core.feature.contract == "postcondition":
-            posts.append((contract_core, cond_index))
-            continue
         contract_core.values[cond_index] = checker.checked(*contract_core.values[cond_index])
         checker.late(contract_core, cond_index)
         checker.preconditions.append(contract_core.values[cond_index])
         checker.narrowed |= checker.facts(contract_core.values[cond_index], True)
-    if body_raw is None or not posts:
-        if body_raw is None:
-            checker.contracts.extend(posts)
+    if body_raw is None:
         return
     saved_narrowed = checker.narrowed
     checker.narrowed = checker.unassigned(saved_narrowed, *body_raw)
@@ -71,23 +63,18 @@ def check_contracts(checker, body_raw: tuple | None) -> None:
             feature = contract_core.feature
             res_idx, res_param = next((i, p) for i, p in enumerate(feature.parameters)
                                       if p.has("result") and p.takes == "Variable")
-            opened = checker.result is not None
-            if opened:
-                checker.table.open()
+            contract_core.values[res_idx] = None
+            contract_core.types[res_param.of] = checker.result or checker.language.void_type
+            checker.table.open()
+            if checker.result is not None:
                 word = Word(res_param.name, contract_core.word.token, contract_core.word.expansion)
-                local = checker.table.declare(word, checker.result, True)
+                local = contract_core.values[res_idx] = checker.table.declare(word, checker.result, True)
                 local.immutable = True
-                contract_core.values[res_idx] = local
-                contract_core.types[res_param.of] = checker.result
-            else:
-                contract_core.values[res_idx] = None
-                contract_core.types[res_param.of] = checker.language.void_type
             try:
                 contract_core.values[cond_index] = checker.checked(*contract_core.values[cond_index])
                 checker.late(contract_core, cond_index)
             finally:
-                if opened:
-                    checker.table.close()
+                checker.table.close()
     finally:
         checker.narrowed = saved_narrowed
 
@@ -95,13 +82,12 @@ def check_contracts(checker, body_raw: tuple | None) -> None:
 def check_override(word: Word, own_forbids: Iterable[str], own_effects: Iterable[str],
                    base_forbids: Iterable[str], base_effects: Iterable[str], base_word: str) -> None:
     """Enforces Liskov subtyping on effects for overrides and interface implementations (`E0137`)."""
-    own_forbid_set, base_list = set(own_forbids), list(base_effects)
     for required in base_forbids:
-        if required not in own_forbid_set:
+        if required not in own_forbids:
             raise CheckError(word, "E0137",
                              f"'{word.text}' must keep effect restriction '{required}' from '{base_word}'")
     for added in own_effects:
-        if not any(added == allowed or added.startswith(allowed + ":") for allowed in base_list):
+        if matching_forbid(base_effects, added) is None:
             raise CheckError(word, "E0137",
                              f"'{word.text}' adds effect '{added}', which '{base_word}' doesn't allow")
 
@@ -161,9 +147,8 @@ def summarize(checker, declaration: Core) -> dict:
         inner = nxt
     self_eff, self_forb = set(inner.feature.effects), list(inner.feature.forbids)
     for eff in own_effects:
-        if (forbid := matching_forbid(own_forbids, eff)) is not None:
-            if eff in self_eff and matching_forbid(self_forb, eff) is not None:
-                continue
+        if (forbid := matching_forbid(own_forbids, eff)) is not None and (
+                eff not in self_eff or matching_forbid(self_forb, eff) is None):
             raise CheckError(decl_word, "E0136",
                              f"effect '{eff}' conflicts with restriction '{forbid}' on '{decl_name}'")
     nodes: list[list] = []
@@ -312,9 +297,8 @@ def summarize(checker, declaration: Core) -> dict:
             if (named := layout.static_field(types, item)) is not None and not named[2]:  # any thread can change it
                 record(box_effs, item.word, next(v.text for p, v in zip(params, item.values) if p.takes == "Field"),
                        is_caught)
-            for each in ends.get(id(item), ()):
-                for key in dropped(each):
-                    call(item, key)
+            for key in [key for each in ends.get(id(item), ()) for key in dropped(each)]:
+                call(item, key)
             if releases.writes(types, item, new):
                 direct.setdefault(WRITE, origin(item.word))
                 if id(item) in reach.busy or limited and at(item):
@@ -332,10 +316,9 @@ def summarize(checker, declaration: Core) -> dict:
                         or not isinstance(val, dict)):
                     continue
                 fn_forbids = val.get("forbids", ())
-                for eff in val.get("effects", ()):
-                    if eff in fn_forbids:
-                        raise CheckError(item.word, "E0136",
-                                         f"'{val['name']}' has effect '{eff}', so it can't be called directly")
+                if both := [each for each in val.get("effects", ()) if each in fn_forbids]:
+                    raise CheckError(item.word, "E0136",
+                                     f"'{val['name']}' has effect '{both[0]}', so it can't be called directly")
                 open_ = "names" not in val and val.get("module") and "tag" not in val
                 if feat.callable in ("reference", "bound"):
                     forbids = sorted(types[item.type].forbids) if item.type and open_ else ()
@@ -368,23 +351,23 @@ def summarize(checker, declaration: Core) -> dict:
             if own.get("constructor") and checker.table.owner is not None:
                 calls[(checker.table.module, types[checker.table.owner].word, 0, False)] = origin(decl_word)
         walk(node, False)
-        inners.extend([box_effs, sorted(map(list, rows)), why, False] for why, rows in waiting.items())
+        inners.extend([box_effs, sorted(map(list, uses)), why, False] for why, uses in waiting.items())
         return {k: v for k, v in (
             ("direct", sorted([e, t * tokens] for e, t in direct.items())),
-            ("calls", sorted([[*k[:4], t * tokens, *k[4:]] for k, t in calls.items()],
-                             key=lambda row: (len(row), row))), ("vcalls", vcalls)) if v}
+            ("calls", rows({key: token * tokens for key, token in calls.items()})), ("vcalls", vcalls)) if v}
 
-    def rows(keys: Iterable[tuple]) -> dict:
-        return {"calls": sorted(([*k[:4], 0, *k[4:]] for k in set(keys)), key=lambda row: (len(row), row))}
+    def rows(calls: dict[tuple, int]) -> list[list]:
+        return sorted(([*key[:4], token, *key[4:]] for key, token in calls.items()), key=lambda row: (len(row), row))
 
     made = summary(declaration, own_forbids, bool(own_forbids))
     under = {(release(to), release(each)) for to, each in moved}
     if results:
-        nodes.append([own["name"] + "$", own["n"], rows(key for each in results for key in dropped(each))])
+        ways = dict.fromkeys((key for each in results for key in dropped(each)), 0)
+        nodes.append([own["name"] + "$", own["n"], {"calls": rows(ways)}])
     if checker.owner is not None and types[checker.owner].heap:  # what a release of one of its objects runs
         ending += [release(name) for each, _ in releases.owned(types, checker.owner)
                    for name in releases.objects(types, each)]
-        nodes.append([f"{types[checker.owner].word}#", 0, rows(ending)])
+        nodes.append([f"{types[checker.owner].word}#", 0, {"calls": rows(dict.fromkeys(ending, 0))}])
         under |= {(release(each.name), release(checker.owner)) for each in types.chain(checker.owner)[1:]}
     under |= {tuple(target(each["module"], each["name"] + mark, each["n"], type.arguments.values())
                     for type, each in pair) for pair in checker.replaced for mark in ("#", "#$")}
