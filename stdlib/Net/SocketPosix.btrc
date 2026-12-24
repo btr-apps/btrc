@@ -1,6 +1,6 @@
 //! SocketPosix: POSIX TCP/UDP socket backend (`macos`, `ios`, `ipados`, `linux`, `android`) with real `SO_ERROR` and `inout` `socklen_t`.
 
-import Interop.Posix.Fd;
+import Library.Interop.Posix.Fd;
 import Library.Net.RawNet;
 import Library.Net.Socket;
 import Library.Net.SocketDeadline;

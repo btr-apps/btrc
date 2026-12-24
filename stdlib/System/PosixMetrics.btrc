@@ -1,6 +1,6 @@
 //! What this process has used, as every POSIX system tells it.
 
-import Interop.Posix.Process;
+import Library.Interop.Posix.Process;
 import Library.System.RawPosixMetrics;
 
 i64 posixCpuNanos() {

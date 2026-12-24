@@ -291,6 +291,11 @@ i64 externCstrLenAt(Address<u8> src, i64 byteOffset, i64 maxBytes);
 /// closure: if it is the last to leave a dropped one, the next `@externCbNew` or `@externCbClose` that isn't in realtime
 /// code does. A program that makes and closes no more callbacks keeps that closure until it ends.
 ///
+/// A rule for whoever writes a manifest, because nothing checks it yet: if C can call the closure on a thread of its own
+/// while the program runs, which is what `thread = "worker"` and `realtime` are for, the closure must not change an object
+/// that other code reads. It can set an `Atomic` or hand its work to the program's own thread. A loop reads a length once
+/// and leaves out the checks that it proves, so a list that gets shorter meanwhile would be read outside its memory.
+///
 /// A call from C to one that isn't `realtime` can wait on a thread that the program didn't start: while the program looks
 /// for cycles, until it has found them. That takes up to 25 milliseconds for 100,000 objects that it reaches. So where C
 /// says that a callback must not block, the callback should only pass on that something happened.

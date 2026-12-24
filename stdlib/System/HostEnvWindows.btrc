@@ -1,6 +1,6 @@
 //! Windows live host environment, hostname, and page-size provider via Win32 Unicode APIs (`GetEnvironmentStringsW` / `FreeEnvironmentStringsW`, `GetEnvironmentVariableW`, `SetEnvironmentVariableW`, `GetComputerNameW`, `GetSystemInfo`).
 
-import Interop.Windows.WideString;
+import Library.Interop.Windows.WideString;
 import Library.System.Error;
 import Library.System.RawWinFs;
 import Library.System.WinProcessFormat;

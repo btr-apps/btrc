@@ -1,9 +1,9 @@
 //! Pure-btrc Windows command-line quoting (`CommandLineToArgvW`), case-insensitive environment merging, and UTF-16LE `CREATE_UNICODE_ENVIRONMENT` block encoding.
 
-import Interop.Windows.WideString;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Text.UTF8;
 import Library.Core.Text.Unicode;
+import Library.Interop.Windows.WideString;
 
 const i32 ASCII_LIMIT = 0x80;
 

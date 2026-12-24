@@ -1,7 +1,7 @@
 //! Safe Windows Win32, SRWLOCK, QPC, Power, and CNG RNG wrappers.
 
-import Interop.Windows.Raw;
-import Interop.Windows.WidePath;
+import Library.Interop.Windows.Raw;
+import Library.Interop.Windows.WidePath;
 
 const u32 FILE_SHARE_READ = 1;
 const u8 AC_LINE_ONLINE = 1;

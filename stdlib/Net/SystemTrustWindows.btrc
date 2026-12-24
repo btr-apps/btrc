@@ -1,6 +1,6 @@
 //! SystemTrustWindows: the roots that Windows trusts, those that it distrusts, and the verifier that asks it.
 
-import Interop.Windows.WideString;
+import Library.Interop.Windows.WideString;
 import Library.Net.ChainVerifierWindows;
 import Library.Net.RawWinCrypt;
 import Library.Net.TlsKeySchedule;

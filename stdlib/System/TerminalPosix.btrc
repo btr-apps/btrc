@@ -1,7 +1,7 @@
 //! POSIX terminal TTY and raw stdio provider backing `Library.System.Terminal`.
 
-import Interop.Posix.Fd;
-import Interop.Posix.Raw;
+import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.Raw;
 import Library.System.Error;
 import Library.System.RawStdio;
 

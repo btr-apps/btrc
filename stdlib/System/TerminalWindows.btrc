@@ -1,6 +1,6 @@
 //! The standard streams on Windows. A console takes and gives UTF-16; a file or pipe has bytes.
 
-import Interop.Windows.WideString;
+import Library.Interop.Windows.WideString;
 import Library.System.Error;
 import Library.System.RawStdio;
 import Library.System.RawWinPseudo;
