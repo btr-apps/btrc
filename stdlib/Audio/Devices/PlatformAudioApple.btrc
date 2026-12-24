@@ -1,6 +1,7 @@
 //! PlatformAudio on macOS, iOS and iPadOS.
 
 import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.CoreAudioBackend;
 
 /// Kind of the backend that `createPlatformAudioBackend` returns.

@@ -1,0 +1,7 @@
+//! StereoSource: anything that makes stereo sound a block at a time, such as a `SignalGraph`.
+
+/// Makes stereo sound for an audio thread.
+public interface IStereoSource {
+	/// Fills the first `frames` samples of both sides.
+	@dsp void processBlock(MemoryRange<f32> outL, MemoryRange<f32> outR, i64 frames);
+}

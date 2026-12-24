@@ -1,0 +1,23 @@
+//! CoreAudioText: the names and ids of CoreAudio's objects, which are CFStrings.
+
+import Library.Audio.Devices.RawCoreAudioText;
+
+/// Bytes of the pointer that such a property is.
+const u32 POINTER_BYTES = 8;
+
+/// The text of a property, or empty when the object doesn't have it.
+string readHalText(u32 objectId, u32 selector, u32 scope, u32 element) {
+	HalTextAddress address = HalTextAddress();
+	address.setSelector(selector);
+	address.setScope(scope);
+	address.setElement(element);
+	try {
+		HalObject object = HalObject();
+		AudioObjectGetPropertyData(objectId, address, 0, null, POINTER_BYTES, object.asView());
+		// The caller owns the string.
+		HalString? text = object.takeText();
+		return text == null ? "" : NSString_UTF8String(text) || "";
+	} catch (IError missing) {
+		return "";
+	}
+}

@@ -77,3 +77,17 @@ row halPropStreams;
 row auPropRunning;
 @row("caConst", ident = "kAudioTimeStampHostTimeValid", value = "2")
 row timeHostValid;
+@row("caConst", ident = "kAudioTimeStampSampleTimeValid", value = "1")
+row timeSampleValid;
+@row("caConst", ident = "kAudioObjectPropertyName", value = "1819173229")
+row halPropName;
+@row("caConst", ident = "kAudioObjectPropertyElementName", value = "1818454126")
+row halPropElementName;
+@row("caConst", ident = "kAudioDevicePropertyDeviceUID", value = "1969841184")
+row halPropUid;
+@row("caConst", ident = "kAudioDevicePropertyAvailableNominalSampleRates", value = "1853059619")
+row halPropRates;
+@row("caConst", ident = "kAudioDevicePropertyBufferFrameSizeRange", value = "1718843939")
+row halPropBufRange;
+@row("caConst", ident = "kAudioDevicePropertyHogMode", value = "1869180523")
+row halPropHogMode;

@@ -1,6 +1,7 @@
 //! PlatformAudio on Linux.
 
 import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.PipeWireBackend;
 
 /// Kind of the backend that `createPlatformAudioBackend` returns.

@@ -138,6 +138,7 @@ c-type = "AudioTimeStamp"
 alloc = false
 view = true
 fields = [
+	{ name = "mSampleTime", btrc = "sampleTime", type = "f64", read-only = true },
 	{ name = "mHostTime", btrc = "hostTime", type = "u64", read-only = true },
 	{ name = "mFlags", btrc = "flags", type = "u32", read-only = true },
 ]
@@ -240,6 +241,41 @@ name = "AudioBufferListRec"
 c-type = "AudioBufferList"
 alloc = false
 fields = []
+
+# The same function for the properties that are a CFString.
+[[native.bindings]]
+module = "Library.Audio.Devices.RawCoreAudioText"
+os = ["macos"]
+conventions = "coreaudio_text"
+conventions-file = "coreaudio_text.btrd"
+sdk-header = [
+	"CoreFoundation/CFBase.h",
+	"CoreAudio/AudioHardware.h",
+	"Foundation/NSString.h",
+]
+symbols = ["AudioObjectGetPropertyData", "NSString.UTF8String"]
+
+[native.bindings.overrides.AudioObjectGetPropertyData]
+parameters = { arg3 = "nullable_raw_buffer", arg4 = "inout", arg5 = "view:HalObjectView" }
+
+# Room for the CFString that the HAL hands over: the first field is a pointer, and nothing is written past it.
+[[native.bindings.records]]
+name = "HalObject"
+c-type = "AudioValueTranslation"
+view = true
+fields = [
+	{ name = "mInputData", btrc = "text", kind = "handle", handle = "HalString", c-type = "void *", take = true },
+	{ name = "mInputDataSize", btrc = "unused", type = "u32", c-type = "UInt32" },
+]
+
+[[native.bindings.records]]
+name = "HalTextAddress"
+c-type = "AudioObjectPropertyAddress"
+fields = [
+	{ name = "mSelector", btrc = "selector", type = "u32", c-type = "AudioObjectPropertySelector" },
+	{ name = "mScope", btrc = "scope", type = "u32", c-type = "AudioObjectPropertyScope" },
+	{ name = "mElement", btrc = "element", type = "u32", c-type = "AudioObjectPropertyElement" },
+]
 
 [[native.bindings]]
 module = "Library.Audio.Devices.RawAppleMobileAudio"

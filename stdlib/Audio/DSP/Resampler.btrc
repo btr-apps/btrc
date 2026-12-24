@@ -1,0 +1,218 @@
+//! Resampler: changes the sample rate of sound by any factor, which may change a little while it runs.
+//!
+//! Each output frame is the sum of the 32 input frames around it, weighted by a sinc under a Kaiser window. The weights
+//! are computed once, for 512 positions between two input frames, and interpolated in between. The sound comes out
+//! `LATENCY_FRAMES` input frames late.
+//! ```btrc
+//! import Library.Audio.DSP.Resampler;
+//!
+//! void main() {
+//! 	MemoryRange<f32> second = MemoryRange.allocate<f32>(44100);
+//! 	Console.print(Resampler.convert(second, 44100.0, 48000.0).length); // => 48000
+//! }
+//! ```
+
+import Library.Audio.DSP.AudioMath;
+
+/// Input frames that one output frame is made of, when the output has the higher rate. A lower rate needs more, so that
+/// the sound above half of it doesn't fold back.
+const i64 TAPS = 32;
+/// Positions between two input frames that have weights of their own.
+const i64 PHASES = 512;
+/// Shape of the Kaiser window: a higher number has less noise and a wider transition.
+const f64 KAISER_BETA = 9.0;
+
+/// The modified Bessel function of the first kind and order zero, which the Kaiser window is made of.
+f64 besselI0(f64 x) {
+	f64 sum = 1.0;
+	f64 term = 1.0;
+	for (i64 k = 1; term > sum * 1.0e-17; k += 1) {
+		f64 factor = x / 2.0 / f64(k);
+		term *= factor * factor;
+		sum += term;
+	}
+	return sum;
+}
+
+/// The four values of `range` from `index` on.
+@inline @dsp f32x4 fourFrom(MemoryRange<f32> range, i64 index) {
+	i64 second = index + 1;
+	i64 third = index + 2;
+	i64 fourth = index + 3;
+	if (index < 0 || fourth >= range.length || third >= range.length || second >= range.length || index >= range.length || second < 0 || third < 0 || fourth < 0) {
+		return f32x4(0.0);
+	}
+	return f32x4(range[index], range[second], range[third], range[fourth]);
+}
+
+/// Turns the frames of one or more channels at one rate into frames at another. For an audio thread: it allocates only
+/// when it is made.
+public class Resampler {
+	i64 taps;
+	i64 channelCount;
+	/// `PHASES + 1` rows of `taps` weights.
+	MemoryRange<f32> weights;
+	/// The last `taps` input samples of each channel, twice in a row, so that they are always in one piece.
+	MemoryRange<f32> history;
+	i64 newest = 0;
+	/// Input frames from the middle of `history` to the next output frame, in [0, 1) once `needed` is 0.
+	f64 position = 1.0;
+	f64 nominalStep;
+	f64 step;
+
+	public Resampler(f64 inputRate, f64 outputRate, i64 channels = 1) {
+		requireValidSampleRate(inputRate, "Resampler");
+		requireValidSampleRate(outputRate, "Resampler");
+		if (channels <= 0) {
+			throw InvalidArgumentError("Resampler: channels must be positive");
+		}
+		f64 step = inputRate / outputRate;
+		i64 taps = step <= 1.0 ? TAPS : i64(Math.ceil(f64(TAPS) * step / 4.0)) * 4;
+		self.taps = taps;
+		self.channelCount = channels;
+		self.nominalStep = step;
+		self.step = step;
+		self.history = MemoryRange.allocate<f32>(channels * taps * 2);
+		self.weights = Resampler.windowedSinc(taps, 0.5 * Math.min(1.0, 1.0 / step));
+	}
+
+	/// The weights of a low-pass filter for sound up to `cutoff` cycles per input frame. Each row sums to one.
+	private static MemoryRange<f32> windowedSinc(i64 taps, f64 cutoff) {
+		MemoryRange<f32> weights = MemoryRange.allocate<f32>((PHASES + 1) * taps);
+		Vector<f64> row = Vector<f64>();
+		f64 half = f64(taps) / 2.0;
+		f64 scale = besselI0(KAISER_BETA);
+		for (i64 phase = 0; phase <= PHASES; phase += 1) {
+			row.clear();
+			f64 sum = 0.0;
+			for (i64 tap = 0; tap < taps; tap += 1) {
+				f64 x = f64(tap) - (half - 1.0) - f64(phase) / f64(PHASES);
+				f64 w = x / half;
+				f64 angle = Math.tau() * cutoff * x;
+				f64 value = Math.absFloat(angle) < 1.0e-9 ? 1.0 : Math.sin(angle) / angle;
+				value *= besselI0(KAISER_BETA * Math.sqrt(Math.max(0.0, 1.0 - w * w))) / scale;
+				row.push(value);
+				sum += value;
+			}
+			for (i64 tap = 0; tap < taps; tap += 1) {
+				weights[phase * taps + tap] = f32(row[tap] / sum);
+			}
+		}
+		return weights;
+	}
+
+	/// Input frames that a sound is late.
+	@inline @dsp public i64 latencyFrames { get => self.taps / 2; }
+
+	/// Input frames for each output frame, as the two rates say.
+	@inline @dsp public f64 nominalRatio { get => self.nominalStep; }
+
+	/// Runs the input faster or slower than the two rates say: 1.0001 reads one frame more in ten thousand.
+	@dsp public void setSpeed(f64 speed) {
+		self.step = self.nominalStep * speed;
+	}
+
+	/// Input frames to `push` before the next `pull`.
+	@inline @dsp public i64 needed { get => i64(self.position); }
+
+	/// Input frames that `count` calls of `pull` need in all.
+	@dsp public i64 neededFor(i64 count) {
+		return count <= 0 ? 0 : i64(self.position + f64(count - 1) * self.step);
+	}
+
+	/// Takes input frame `index` of `packed`, which has one sample for each channel in each frame.
+	@dsp public void push(MemoryRange<f32> packed, i64 index) {
+		i64 taps = self.taps;
+		i64 at = self.newest + 1 >= taps ? 0 : self.newest + 1;
+		MemoryRange<f32> history = self.history;
+		i64 from = index * self.channelCount;
+		for (i64 channel = 0; channel < self.channelCount; channel += 1) {
+			i64 source = from + channel;
+			f32 sample = source >= 0 && source < packed.length ? packed[source] : 0.0;
+			i64 first = channel * taps * 2 + at;
+			i64 second = first + taps;
+			if (first >= 0 && first < history.length) {
+				history[first] = sample;
+			}
+			if (second >= 0 && second < history.length) {
+				history[second] = sample;
+			}
+		}
+		self.newest = at;
+		self.position -= 1.0;
+	}
+
+	/// Writes output frame `index` of `packed`.
+	@dsp public void pull(MemoryRange<f32> packed, i64 index) {
+		i64 taps = self.taps;
+		f64 exact = Math.clamp(self.position, 0.0, 1.0) * f64(PHASES);
+		i64 phase = i64(exact);
+		phase = phase >= PHASES ? PHASES - 1 : phase;
+		f32 mix = f32(exact - f64(phase));
+		i64 row = phase * taps;
+		i64 oldest = self.newest + 1;
+		i64 to = index * self.channelCount;
+		for (i64 channel = 0; channel < self.channelCount; channel += 1) {
+			f32 sample = self.weigh(channel * taps * 2 + oldest, row, mix);
+			i64 target = to + channel;
+			if (target >= 0 && target < packed.length) {
+				packed[target] = sample;
+			}
+		}
+		self.position += self.step;
+	}
+
+	/// The sum of `taps` samples from `start` on, weighted by the row at `row` and the next one.
+	@dsp private f32 weigh(i64 start, i64 row, f32 mix) {
+		MemoryRange<f32> samples = self.history;
+		MemoryRange<f32> weights = self.weights;
+		i64 taps = self.taps;
+		f32x4 near = f32x4(0.0);
+		f32x4 far = f32x4(0.0);
+		for (i64 i = 0; i < taps; i += 4) {
+			f32x4 four = fourFrom(samples, start + i);
+			near = near + four * fourFrom(weights, row + i);
+			far = far + four * fourFrom(weights, row + taps + i);
+		}
+		f32x4 sum = near + (far - near) * f32x4(mix);
+		return sum.x + sum.y + sum.z + sum.w;
+	}
+
+	/// Where the next output frame lies, in input frames after frame `latencyFrames + 1` from the end of those pushed.
+	@inline @dsp public f64 offset { get => self.position; }
+
+	/// Moves the next output frame to `position` input frames after that frame.
+	@dsp public void seek(f64 position) {
+		self.position = position;
+	}
+
+	/// Forgets the sound so far.
+	@dsp public void reset() {
+		self.history.fill(0.0);
+		self.newest = 0;
+		self.position = 1.0;
+		self.step = self.nominalStep;
+	}
+
+	/// All of `samples` at another rate, with the filter's latency taken out: a sound keeps its place and its length.
+	public static MemoryRange<f32> convert(MemoryRange<f32> samples, f64 inputRate, f64 outputRate) {
+		Resampler resampler = Resampler(inputRate, outputRate);
+		i64 count = i64(Math.round(f64(samples.length) / resampler.nominalRatio));
+		MemoryRange<f32> output = MemoryRange.allocate<f32>(count);
+		i64 next = 0;
+		// The first output frame lies on the first input frame, which is in the middle of the history by then.
+		for (i64 i = 0; i < resampler.latencyFrames + 1; i += 1) {
+			resampler.push(samples, next);
+			next += 1;
+		}
+		resampler.seek(0.0);
+		for (i64 i = 0; i < count; i += 1) {
+			while (resampler.needed > 0) {
+				resampler.push(samples, next);
+				next += 1;
+			}
+			resampler.pull(output, i);
+		}
+		return output;
+	}
+}

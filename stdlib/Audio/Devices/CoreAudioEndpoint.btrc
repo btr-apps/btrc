@@ -1,33 +1,33 @@
-//! Audio unit subtype, device, rate and buffer size that one CoreAudio stream opens with.
+//! CoreAudioEndpoint: the audio unit, device and format that one CoreAudio stream opens with.
 
-/// Resolved CoreAudio endpoint (`deviceId == 0` follows the system's current default route).
+import Library.Audio.Devices.DeviceBackend;
+
+/// What `CoreAudioPlatform` finds out for a request.
 class CoreAudioEndpoint {
 	public u32 unitSubType;
+	/// The HAL's number of the device, or zero for the route of an iPhone or iPad.
 	public u32 deviceId;
-	public i32 channels;
-	public f64 sampleRate;
-	public i64 bufferFrames;
-	/// Frames between the time CoreAudio gives for a sample and the speaker or the microphone.
-	public i64 hardwareFrames;
-	/// Frames between the callback and the speaker or the microphone.
-	public i64 latencyFrames;
+	public DeviceFormat format;
+	/// Nanoseconds from the time that CoreAudio gives for a block back to when its input passed the microphone, and on to
+	/// when its output passes the speaker.
+	public i64 inputNanoseconds;
+	public i64 outputNanoseconds;
+	/// The rate to set again when the stream closes, or zero.
+	public f64 restoredRate = 0.0;
+	/// Whether this stream keeps other programs off the device.
+	public bool isExclusive = false;
 
-	public CoreAudioEndpoint(u32 unitSubType, u32 deviceId, i32 channels, f64 sampleRate, i64 bufferFrames, i64 hardwareFrames, i64 latencyFrames) {
-		if (channels <= 0) {
-			throw StateError("CoreAudio: the device has no channels in the requested direction");
-		}
-		if (sampleRate <= 0.0) {
-			throw StateError("CoreAudio: the device reports no sample rate");
-		}
-		if (bufferFrames <= 0) {
-			throw StateError("CoreAudio: the device reports no buffer size");
-		}
+	public CoreAudioEndpoint(u32 unitSubType, u32 deviceId, DeviceFormat format, i64 inputNanoseconds, i64 outputNanoseconds) {
 		self.unitSubType = unitSubType;
 		self.deviceId = deviceId;
-		self.channels = channels;
-		self.sampleRate = sampleRate;
-		self.bufferFrames = bufferFrames;
-		self.hardwareFrames = hardwareFrames;
-		self.latencyFrames = latencyFrames;
+		self.format = format;
+		self.inputNanoseconds = inputNanoseconds;
+		self.outputNanoseconds = outputNanoseconds;
 	}
+}
+
+/// The most frames that a slice may have when the device asks for `bufferFrames`. The system asks for more at once when
+/// another program makes the device's buffer larger, or when the screen of a phone is locked.
+i64 largestSlice(i64 bufferFrames) {
+	return Math.max(bufferFrames * 4, 4096);
 }

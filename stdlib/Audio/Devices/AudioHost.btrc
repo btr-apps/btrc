@@ -1,79 +1,124 @@
-//! Portable `AudioDeviceHost` factory auto-selecting the native OS audio backend across all 7 targets:
-//! CoreAudio (`macos`, `ios`, `ipados`), PipeWire/ALSA (`linux`), WASAPI (`windows`),
-//! AAudio (`android`), and WebAudio (`web`).
+//! AudioDeviceHost: the audio devices of this computer, and streams on them.
+//!
+//! CoreAudio on macOS, iOS and iPadOS, WASAPI on Windows, PipeWire or ALSA on Linux and AAudio on Android.
+//! ```btrc
+//! import Library.Audio.Devices.AudioBlock;
+//! import Library.Audio.Devices.AudioDevice;
+//! import Library.Audio.Devices.AudioHost;
+//! import Library.Audio.Devices.AudioStream;
+//! import Library.Audio.Devices.VirtualAudio;
+//!
+//! /// Passes a guitar on to both speakers.
+//! class Amp implements IAudioCallback {
+//! 	@dsp public void process(AudioBlock block) {
+//! 		for (i64 c = 0; c < block.outputs.length; c += 1) {
+//! 			block.outputs[c].tryCopyRange(0, block.inputs[0], 0, block.frames);
+//! 		}
+//! 	}
+//! }
+//!
+//! void main() {
+//! 	AudioDeviceHost host = AudioDeviceHost.withBackend(VirtualAudioBackend.simple(48000.0, 128));
+//! 	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint(), input = AudioEndpoint(channels = [1])), Amp());
+//! 	stream.start();
+//! 	Console.print(f"{stream.sampleRate} {stream.bufferFrames}"); // => 48000 128
+//! 	stream.close();
+//! }
+//! ```
 
+import Library.Audio.Devices.AudioBlock;
 import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioStream;
+import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.PlatformAudio;
+import Library.Core.WeakRef;
 
-/// Cross-platform audio device host delegating to the active target's native `IAudioDeviceBackend`.
+/// Lists devices and opens streams.
 public class AudioDeviceHost {
 	IAudioDeviceBackend activeBackend;
 	i64? seenVersion = null;
+	Vector<WeakRef<AudioStream>> streams = [];
 
 	AudioDeviceHost(IAudioDeviceBackend backend) {
 		self.activeBackend = backend;
 	}
 
-	/// Returns the native OS `AudioBackendKind` compiled for the current target.
+	/// The kind of this system's own backend.
 	@inline @realtime public static AudioBackendKind platformBackendKind() {
 		return platformAudioBackendKind();
 	}
 
-	/// Instantiates the current OS's native `IAudioDeviceBackend`.
-	public static IAudioDeviceBackend createDefaultBackend() {
-		return createPlatformAudioBackend();
-	}
-
-	/// Creates an `AudioDeviceHost` bound to the current OS's native audio backend.
+	/// The devices of this system.
 	public static AudioDeviceHost system() {
 		return AudioDeviceHost(createPlatformAudioBackend());
 	}
 
-	/// Creates an `AudioDeviceHost` backed by an explicit `IAudioDeviceBackend` (such as `VirtualAudioDeviceBackend`).
+	/// The devices of another backend, such as `VirtualAudioBackend`.
 	public static AudioDeviceHost withBackend(IAudioDeviceBackend backend) {
 		return AudioDeviceHost(backend);
 	}
 
-	/// Active backend wrapped by this host.
 	@inline @realtime public IAudioDeviceBackend backend { get => self.activeBackend; }
 
-	/// Enumerates audio devices on the current OS backend.
-	public Vector<AudioDeviceInfo> enumerateDevices() {
-		return self.activeBackend.enumerateDevices();
+	/// Every device there is now.
+	public Vector<AudioDevice> devices() {
+		return self.activeBackend.devices();
 	}
 
-	/// Queries the current OS default output device, or `null` if none exists.
-	public AudioDeviceInfo? defaultOutputDevice() {
-		return self.activeBackend.defaultOutputDevice();
+	/// The device that plays when an app doesn't choose one, or `null` when there is none.
+	public AudioDevice? defaultOutput() {
+		return AudioEndpoint().find(self.devices(), false);
 	}
 
-	/// Queries the current OS default input device, or `null` if none exists.
-	public AudioDeviceInfo? defaultInputDevice() {
-		return self.activeBackend.defaultInputDevice();
+	/// The device that records when an app doesn't choose one, or `null` when there is none.
+	public AudioDevice? defaultInput() {
+		return AudioEndpoint().find(self.devices(), true);
 	}
 
-	/// Whether a device came, went or became the default since the last call. List the devices again when it did.
-	/// The first call only takes note of the devices. Call it from a timer of the user interface, not for every frame.
+	/// Opens a stream, which the caller starts and closes. It throws when a device or a channel isn't there; what a device
+	/// can't do and the stream converts is in `AudioStream.conversions`.
 	///
-	/// Throws `AudioUnsupportedError` on Android and the web, which don't say. A stream whose device went away has the
-	/// state `Failed` on every system.
-	public bool takeDeviceChange() {
+	/// Call `update` a few times a second from then on. An app that doesn't keeps playing on the device it started with,
+	/// also when the user chooses another one, and falls silent when that device goes: the stream is `Failed`.
+	public AudioStream open(AudioStreamConfig config, IAudioCallback callback) {
+		if (self.seenVersion == null) {
+			self.seenVersion = self.activeBackend.deviceVersion();
+		}
+		AudioStream stream = AudioStream(self.activeBackend, config, callback, self.devices());
+		try {
+			self.streams.push(WeakRef<AudioStream>(stream));
+		} catch (IError e) {
+			stream.close();
+			throw e;
+		}
+		return stream;
+	}
+
+	/// Whether a device came, went, changed or became the default since the last call, so that a list of devices is out of
+	/// date. Without a stream, the first call only takes note of the devices.
+	///
+	/// It also moves the streams of this host: one on the default device goes to the new default, and one that lost its
+	/// device goes on when the device is back. Moving takes as long as opening the device.
+	public bool update() {
 		i64 version = self.activeBackend.deviceVersion();
 		i64? seen = self.seenVersion;
+		bool changed = seen != null && seen != version;
 		self.seenVersion = version;
-		return seen != null && seen != version;
-	}
-
-	/// Opens an owned `@closes` `AudioDeviceStream` with `config` and `@dsp` `callback`.
-	public AudioDeviceStream openStream(AudioStreamConfig config, IAudioRenderCallback callback) {
-		AudioBackendKind kind = self.activeBackend.kind;
-		IAudioStream stream = self.activeBackend.openStream(config, callback);
-		return AudioDeviceStream(stream, kind);
-	}
-
-	/// Convenience helper opening the OS default output device using hardware-queried rate and buffer size.
-	public AudioDeviceStream openDefaultOutput(IAudioRenderCallback callback, f64 sampleRate = 0.0, i64 bufferFrames = 0) {
-		AudioStreamConfig cfg = AudioStreamConfig("", AudioStreamDirection.Output, sampleRate, bufferFrames, 0, 2, true);
-		return self.openStream(cfg, callback);
+		Vector<WeakRef<AudioStream>> open = [];
+		Vector<AudioDevice>? devices = null;
+		for reference in self.streams {
+			AudioStream? stream = reference.value;
+			if (stream == null || stream.isClosed) {
+				continue;
+			}
+			open.push(reference);
+			if (changed || stream.isLost) {
+				Vector<AudioDevice> listed = devices || self.devices();
+				devices = listed;
+				stream.reconnect(listed);
+			}
+		}
+		self.streams = open;
+		return changed;
 	}
 }

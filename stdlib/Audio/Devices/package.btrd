@@ -4,3 +4,4 @@ package Library.Audio.Devices;
 
 dependency Library.Core;
 dependency Library.Audio;
+dependency Library.System;

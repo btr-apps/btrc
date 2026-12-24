@@ -2,6 +2,7 @@
 
 import Library.Audio.Devices.AAudioBackend;
 import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.DeviceBackend;
 
 /// Kind of the backend that `createPlatformAudioBackend` returns.
 @inline @realtime AudioBackendKind platformAudioBackendKind() {

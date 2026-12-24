@@ -1,11 +1,14 @@
 //! AppleAudioClock: turns the host times of CoreAudio into times on the system's monotonic clock.
 
 import Library.Audio.Devices.RawAppleClock;
+import Library.Core.Atomic;
 
 /// Converts host times. It asks the system for the length of a host tick once, when it is made.
 class AppleAudioClock {
 	i64 numerator;
 	i64 denominator;
+	/// Nanoseconds that the machine has slept, during which host time stands still and the monotonic clock goes on.
+	Atomic<i64> asleep = Atomic<i64>(0);
 
 	public AppleAudioClock() {
 		MachTimebase timebase = MachTimebase();
@@ -14,16 +17,14 @@ class AppleAudioClock {
 		self.denominator = Math.max(i64(timebase.denominator()), 1);
 	}
 
-	/// The length of `hostTime` in nanoseconds.
+	/// The monotonic time of a host time, in nanoseconds.
 	@dsp public i64 nanoseconds(u64 hostTime) {
 		i64 divisor = self.denominator;
-		return divisor < 1 ? 0 : i64(hostTime) * self.numerator / divisor;
+		return divisor < 1 ? 0 : i64(hostTime) * self.numerator / divisor + self.asleep.get(MemoryOrder.Relaxed);
 	}
 
-	/// The monotonic time of a host time in nanoseconds. Host time stops while the machine sleeps, and the monotonic
-	/// clock goes on.
-	public static i64 monotonic(i64 hostNanoseconds) {
-		i64 asleep = i64(clock_gettime_nsec_np(i32(CLOCK_MONOTONIC()))) - i64(clock_gettime_nsec_np(i32(CLOCK_UPTIME_RAW())));
-		return hostNanoseconds + asleep;
+	/// Asks again how long the machine has slept. For a control thread.
+	public void refresh() {
+		self.asleep.set(i64(clock_gettime_nsec_np(i32(CLOCK_MONOTONIC()))) - i64(clock_gettime_nsec_np(i32(CLOCK_UPTIME_RAW()))), MemoryOrder.Relaxed);
 	}
 }

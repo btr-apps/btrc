@@ -1,0 +1,178 @@
+//! DeviceBackend: what a system's audio library has to do for `AudioStream`, which does the rest for all of them.
+//!
+//! A backend lists devices, opens one of them and calls a `DeviceCallback` from the device's audio thread with packed
+//! 32-bit samples. Choosing channels, cutting blocks, fading and bringing two devices together happen above it.
+
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.StreamProgress;
+import Library.Core.Atomic;
+import Library.System.Clock;
+
+/// How an opened device runs. All frames count at `sampleRate`.
+public struct DeviceFormat {
+	/// The rate of the samples that the device's audio thread passes on.
+	public f64 sampleRate = 0.0;
+	/// The rate the device itself runs at. The system converts when it's another one.
+	public f64 deviceRate = 0.0;
+	/// Samples in each packed frame that comes in, and in each that goes out. Zero for a direction that isn't open.
+	public i64 inputChannels = 0;
+	public i64 outputChannels = 0;
+	/// Frames the device asks for at a time.
+	public i64 bufferFrames = 0;
+	/// The most it ever asks for at a time.
+	public i64 maxFrames = 0;
+	/// Frames from the microphone to the callback, and from the callback to the speaker.
+	public i64 inputLatency = 0;
+	public i64 outputLatency = 0;
+
+	public DeviceFormat(f64 sampleRate, f64 deviceRate, i64 inputChannels, i64 outputChannels, i64 bufferFrames, i64 maxFrames, i64 inputLatency = 0, i64 outputLatency = 0) {
+		self.sampleRate = sampleRate;
+		self.deviceRate = deviceRate;
+		self.inputChannels = inputChannels;
+		self.outputChannels = outputChannels;
+		self.bufferFrames = bufferFrames;
+		self.maxFrames = maxFrames;
+		self.inputLatency = inputLatency;
+		self.outputLatency = outputLatency;
+	}
+}
+
+/// What to open: an output, an input, or both when the backend said that they run together.
+public class DeviceRequest {
+	public AudioDevice? output;
+	public AudioDevice? input;
+	/// The rate for the output, or for the input alone. A backend whose system can't convert an input opens it at its own
+	/// rate and says so in the format.
+	public f64 sampleRate;
+	/// Frames at a time, or zero for what the device has now.
+	public i64 bufferFrames;
+	/// Whether no other program may use the device meanwhile. Then the device itself runs at `sampleRate`.
+	public bool exclusive;
+
+	public DeviceRequest(AudioDevice? output, AudioDevice? input, f64 sampleRate, i64 bufferFrames = 0, bool exclusive = false) {
+		self.output = output;
+		self.input = input;
+		self.sampleRate = sampleRate;
+		self.bufferFrames = bufferFrames;
+		self.exclusive = exclusive;
+	}
+}
+
+/// What the audio thread of a device calls. The device's input samples are in `input` before `process`, and its output
+/// samples in `output` after it: packed, one sample for each channel in each frame.
+public abstract class DeviceCallback {
+	public MemoryRange<f32> input;
+	public MemoryRange<f32> output;
+	/// The same samples as bytes, in the machine's byte order.
+	public MemoryRange<u8> inputBytes;
+	public MemoryRange<u8> outputBytes;
+	/// Counts what the backend's system reports as late or lost.
+	public StreamProgress progress;
+
+	DeviceCallback(MemoryRange<f32> input, MemoryRange<f32> output, StreamProgress progress) {
+		self.input = input;
+		self.output = output;
+		self.inputBytes = input.asBytes();
+		self.outputBytes = output.asBytes();
+		self.progress = progress;
+	}
+
+	/// Handles `frames` frames, at most the format's `maxFrames`. The times are those at which the first of them passes
+	/// the microphone and the speaker, on the system's monotonic clock.
+	@dsp public abstract void process(i64 frames, i64 inputTime, i64 outputTime);
+}
+
+/// An open device. `start` and `stop` may follow each other as often as the app likes.
+public abstract class DeviceStream {
+	public DeviceFormat format;
+	Atomic<bool> gone = Atomic<bool>(false);
+	Atomic<bool> urgent = Atomic<bool>(true);
+
+	public DeviceStream(DeviceFormat format) {
+		self.format = format;
+	}
+
+	/// Whether the device went away, or changed so that this stream can't go on.
+	public bool isLost { get => self.gone.get(MemoryOrder.Acquire) || self.deviceIsLost(); }
+
+	/// Whether the system runs the audio thread before all others, as sound without gaps needs.
+	public bool hasRealtimePriority { get => self.urgent.get(MemoryOrder.Acquire); }
+
+	/// Marks the device as gone, from any thread.
+	@inline @dsp void lose() {
+		self.gone.set(true, MemoryOrder.Release);
+	}
+
+	/// Asks the system about the device, for a backend that isn't told.
+	bool deviceIsLost() {
+		return false;
+	}
+
+	/// Starts calling `callback`.
+	public abstract void start(DeviceCallback callback);
+
+	/// Ends the calls and waits for the last one.
+	public abstract void stop();
+
+	/// Lets the device run for this long.
+	void letRun(i64 nanoseconds) {
+		Clock.sleepNanos(nanoseconds);
+	}
+
+	/// Ends the calls, waits for the last one, then frees everything of the system's.
+	@closes @noThrow public abstract void close();
+}
+
+/// The audio library of one system, or another way to reach a device.
+public interface IAudioDeviceBackend {
+	@realtime AudioBackendKind kind { get; }
+	string name { get; }
+
+	/// Every device there is now.
+	Vector<AudioDevice> devices();
+
+	/// A number that differs once a device came, went, changed or became the default. Cheap enough to ask a few times a
+	/// second.
+	i64 deviceVersion();
+
+	/// Whether one audio thread can run `output` and `input` at `sampleRate`, on one clock and without a conversion.
+	bool runsTogether(AudioDevice output, AudioDevice input, f64 sampleRate);
+
+	/// Opens a device. It throws when the device isn't there any more, and when it can't do what was asked and neither can
+	/// the system: a conversion is never silent.
+	DeviceStream open(DeviceRequest request);
+}
+
+/// Backend of a system on which this library can't play or record: every operation throws `AudioUnsupportedError`.
+public class UnsupportedAudioBackend implements IAudioDeviceBackend {
+	AudioBackendKind system;
+	string reason;
+
+	public UnsupportedAudioBackend(AudioBackendKind system, string reason) {
+		self.system = system;
+		self.reason = reason;
+	}
+
+	@inline @realtime public AudioBackendKind kind { get => self.system; }
+	public string name { get => "Audio (not supported)"; }
+
+	/// Always throws `AudioUnsupportedError`.
+	public Vector<AudioDevice> devices() {
+		throw AudioUnsupportedError(self.reason);
+	}
+
+	/// Always throws `AudioUnsupportedError`.
+	public i64 deviceVersion() {
+		throw AudioUnsupportedError(self.reason);
+	}
+
+	/// Always throws `AudioUnsupportedError`.
+	public bool runsTogether(AudioDevice output, AudioDevice input, f64 sampleRate) {
+		throw AudioUnsupportedError(self.reason);
+	}
+
+	/// Always throws `AudioUnsupportedError`.
+	public DeviceStream open(DeviceRequest request) {
+		throw AudioUnsupportedError(self.reason);
+	}
+}
