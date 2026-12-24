@@ -188,5 +188,144 @@ void main() {
 """, UI), ["0", "false false the app took the input of 0 of 0 steps", "true true "])
 
 
+class Runs(Programs):
+    maxDiff = None
+
+    @unittest.expectedFailure  # the monkey has no budget, the suite gets a frame of the resize sweep, and nobody's stalls are 0
+    def test_the_harness_holds_every_part_to_the_budget(self):
+        self.assertEqual(self.lines(NODES + """import Library.Testing.Measure;
+
+void busy() {
+	i64 start = Measure.nanos() || 0;
+	while ((Measure.nanos() || 0) - start < 30000000) {}
+}
+
+QaSuite suite(QaBudget budget, bool slow) {
+	return QaSuite("App", "here", () => {}, () => "here", budget).addEdge("here", "stay", "here", () => {
+		if (slow) {
+			busy();
+		}
+	});
+}
+
+void main() {
+	QaBudget budget = QaBudget(120.0, null, 0, 0);
+	Vector<string> cases = ["fast", "slow suite", "slow click"];
+	for what in cases {
+		opened((UiSession session, u64 root) => {
+			u64 play = node(session, root, ControlKind.Button, "play", 600.0, 380.0);
+			session.tree.setTitle(play, "Play");
+			session.host.onClick(play, (u64 clicked) => {
+				if (what == "slow click") {
+					busy();
+				}
+			});
+			session.sync();
+			QaSuite steps = suite(budget, what == "slow suite");
+			AutoQaReport report = AutoQaHarness.runHeadlessSuite(session, 320.0, 240.0, 640.0, 400.0, 3, 5, 12, null, budget, steps);
+			Console.print(f"{what}: {report.passed} {codes(report.violations)} {report.telemetryStats.sampleCount}");
+			Console.print(report.toJSON().contains("\\"watchdog_stalls\\": \\"not measured\\""));
+		});
+	}
+}
+""", UI), ["fast: true passes 15", "true", "slow suite: false frame_budget hitch_count 15", "true",
+           "slow click: false frame_budget hitch_count 15", "true"])
+
+    @unittest.expectedFailure  # each of these passes
+    def test_a_run_that_did_nothing_fails(self):
+        self.assertEqual(self.lines(NODES + """import Library.Testing.Goals;
+import Library.UI.PixelSurface;
+import Library.UI.ThemeCatalog;
+
+/// An app whose picture is one color, except for its last pixel when it isn't blank.
+class Picture implements IUiDriverTarget {
+	bool blank;
+	public Picture(bool blank) { self.blank = blank; }
+	public Vector<UiInspectNode> inspectTree() { return Vector<UiInspectNode>(); }
+	public UiInspectNode? inspectNode(u64 handle) { return null; }
+	public bool dispatchEvent(UiSyntheticEvent ev) { return false; }
+	public string invokeMcpJson(string requestJson) { return ""; }
+	public void captureFrame(FrameBuffer into) {
+		into.resize(64, 64);
+		MemoryRange<u8> bytes = into.frame.bytes;
+		for (i64 i = 0; i < bytes.length; i += 1) { bytes[i] = 200; }
+		if (!self.blank) { bytes[bytes.length - 4] = 0; }
+	}
+	public i64 viewRebuildCount { get => 0; }
+	public f64 displayRefreshHz { get => 120.0; }
+	public f64 backingScale { get => 1.0; }
+	public ThemeMode themeMode { get => ThemeMode.Dark; }
+}
+
+void show(QaCoverageReport report) {
+	Console.print(f"{report.passed} {codes(report.violations)} {report.executedSteps} {report.toJSON().contains("\\"edge_coverage_pct\\": \\"not measured\\"")}");
+}
+
+void main() {
+	QaSuite alone = QaSuite("App", "here", () => {}, () => "here");
+	show(alone.verifyFullCoverage());
+	show(alone.runMonkey(1, 50));
+	alone.addEdge("here", "stay", "here", () => {});
+	show(alone.runMonkey(1, 0));
+	show(alone.runMonkey(1, 50));
+	GoalReport none = GoalRegistry().evaluate(Map<string, f64>());
+	Console.print(f"{none.allPassed} {none.progressPercent}");
+	Console.print(codes(UiMonkey.benchmarkPlayback(Picture(true), 1, UiTelemetry(120.0)).violations));
+	Console.print(codes(UiMonkey.benchmarkPlayback(Picture(false), 1, UiTelemetry(120.0)).violations));
+}
+""", UI), ["false nothing_to_cover 0 true", "false walk_did_nothing 0 true", "false walk_did_nothing 0 false",
+           "true passes 50 false", "false 0", "empty_framebuffer", "passes"])
+
+    @unittest.expectedFailure  # the trace leaves out where the walk started over
+    def test_a_walk_can_be_repeated_from_its_trace(self):
+        self.assertEqual(self.lines("""import Library.Testing.QaSuite;
+
+void main() {
+	i64 at = 0;
+	QaSuite suite = QaSuite("App", "a", () => { at = 0; }, () => at == 0 ? "a" : at == 1 ? "b" : "c")
+		.addEdge("a", "go", "b", () => { at = 1; })
+		.addEdge("b", "back", "a", () => { at = 0; })
+		.addEdge("b", "end", "c", () => { at = 2; });
+	QaCoverageReport walked = suite.runMonkey(3, 12);
+	string last = "nowhere";
+	for action in walked.trace {
+		if (action == "<reset>") {
+			last = "a";
+		} else if (action == "go" && last == "a") {
+			last = "b";
+		} else if (action == "back" && last == "b") {
+			last = "a";
+		} else if (action == "end" && last == "b") {
+			last = "c";
+		} else {
+			Console.print(f"{action} doesn't start in {last}");
+		}
+	}
+	Console.print(f"{walked.executedSteps} {last == (at == 0 ? "a" : at == 1 ? "b" : "c")} {walked.trace.contains("end")}");
+}
+""")[-1:], ["12 true true"])
+
+    @unittest.expectedFailure  # the address is 0
+    def test_a_stall_says_when_nobody_gave_its_address(self):
+        self.assertEqual(self.lines("""import Library.Testing.QaTables;
+import Library.Testing.UiWatchdog;
+
+void main() {
+	Vector<u64> addresses = [0, 4096];
+	for address in addresses {
+		UiWatchdog dog = UiWatchdog(20, 5);
+		try {
+			dog.beatAt(1, 0, QaPhase.Present, address);
+			dog.beatAt(60000001, 1);
+			string shown = dog.toJSON();
+			Console.print(f"{dog.stallCount > 0} {shown.contains("\\"address\\": 0")} {shown.contains("\\"address\\": \\"not measured\\"")}");
+		} finally {
+			dog.close();
+		}
+	}
+}
+"""), ["true false true", "true false false"])
+
+
 if __name__ == "__main__":
     unittest.main()
