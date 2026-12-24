@@ -814,6 +814,29 @@ void main() {}
 """, ["Main.btrc:1:35: E0103: 'taps' takes 2147483648 bytes, and 2147483647 is the most a type can have",
       "Main.btrc:2:48: E0103: 'all' takes 18446744073709551616 bytes, and 2147483647 is the most a type can have"])
 
+    def test_how_much_an_enum_and_an_empty_struct_take(self):
+        self.prints("""enum Color { red, green }
+enum Tag : u8 { a, b }
+enum Shape { one(i32[3000] points), other(i32[3000] points), none }
+void main() {
+	Color[4096] colors = [Color.green; 4096];
+	Tag[16384] tags = [Tag.b; 16384];
+	Shape shape = Shape.one([7; 3000]);
+	Console.print(f"{i32(colors[4095])} {i32(tags[16383])}");
+}
+""", ["1 1"])
+        advice = "16384 is the most on the stack: put it in an object's field, or use a MemoryRange"
+        self.reports("""enum Color { red, green }
+enum Shape { one(i32 point), other(i32[5000] points) }
+struct Nothing { }
+void enums() { Color[4097] colors = [Color.green; 4097]; }
+void cases() { Shape shape = Shape.one(7); }
+void main() { Nothing[16385] all = [Nothing(); 16385]; }
+""", [f"Main.btrc:2:14: E0103: 'one' takes 20000 bytes, and {advice}",
+      f"Main.btrc:4:28: E0103: 'colors' takes 16388 bytes, and {advice}",
+      f"Main.btrc:5:22: E0103: 'shape' takes 20000 bytes, and {advice}",
+      f"Main.btrc:6:30: E0103: 'all' takes 16385 bytes, and {advice}"])
+
     def test_a_large_array_in_an_object_a_constant_and_a_type(self):
         self.prints("""const u8[20000] TABLE = [7; 20000];
 class Page { public static u8[40000] marks = [1; 40000]; public u8[40000] own = [2; 40000]; }

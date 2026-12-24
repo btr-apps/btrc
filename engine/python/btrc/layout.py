@@ -150,15 +150,18 @@ def aggregate_layout(types, user: UserType, visiting: set[str] | None = None) ->
 
 
 def size_of(types, name: str, inside: tuple[str, ...] = ()) -> int:
-    """How many bytes a value takes at least: without what is between fields, and none for a type parameter."""
+    """How many bytes a value takes at least: without what is between fields, and one for a type parameter. An enum
+    takes what its number does, or its largest case."""
     type = types.get(name)
     if type is None or type.heap or type.native or name in inside:
         return 8
     generic = types.generic.get(type.instance_of)
     count = generic.layout[0] if generic is not None and generic.layout else 1
-    times, parts = str(type.arguments.get(count, count)), value_parts(type) or type.arguments.values()
-    return type.layout[0] if type.layout else (int(times) if times.isdecimal() else 0) * sum(
-        size_of(types, each, (*inside, name)) for each in releases.flat(parts) if not each.isdecimal())
+    times, shape = str(type.arguments.get(count, count)), type.shape or {}
+    cases = [map(type.of, each["parameters"]) for functions in type.functions.values() for each in functions
+             if "tag" in each] or [[shape["underlying"]] if "underlying" in shape else releases.inside(type)]
+    return type.layout[0] if type.layout else (int(times) if times.isdecimal() else 0) * max(1, *(sum(
+        size_of(types, each, (*inside, name)) for each in case if not each.isdecimal()) for case in cases))
 
 
 def check_size(checker, word: Word, name: str, stored: bool) -> None:
