@@ -13,7 +13,9 @@
 //! never go through a float. Such a varying isn't interpolated, so `flatVaryingMask` has to name it. The first vertex
 //! of a triangle or a line gives the flat varyings, as in Vulkan and Direct3D 12.
 
+import Library.Core.Collections.Handle;
 import Library.Core.Parallel;
+import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.PipelineDesc;
@@ -513,7 +515,7 @@ class SoftwareRasterizer {
 	SoftwareRasterWorkers workers;
 	/// Has the worker with a number take bands. It's kept, so that a draw allocates nothing.
 	@send Function<void(i64)> drawBands;
-	MemoryRange<i64> vbIds;
+	MemoryRange<Handle<GpuBuffer>> vbIds;
 	MemoryRange<i64> vbOffsets;
 	Vector<SoftwareTextureData?> colorTexs;
 	MemoryRange<i32> colorMips;
@@ -556,7 +558,7 @@ class SoftwareRasterizer {
 		self.draw = draw;
 		self.workers = workers;
 		self.drawBands = (i64 number) => workers.drawBands(number);
-		self.vbIds = MemoryRange.allocate<i64>(SW_MAX_VB_SLOTS);
+		self.vbIds = MemoryRange.allocate<Handle<GpuBuffer>>(SW_MAX_VB_SLOTS);
 		self.vbOffsets = MemoryRange.allocate<i64>(SW_MAX_VB_SLOTS);
 		self.colorTexs = ct;
 		self.colorMips = MemoryRange.allocate<i32>(i64(MAX_COLOR_ATTACHMENTS));
@@ -594,13 +596,13 @@ class SoftwareRasterizer {
 	}
 
 	@inline @realtime void clearVertexBuffers() {
-		self.vbIds.fill(0);
+		self.vbIds.fill(Handle<GpuBuffer>());
 		self.vbOffsets.fill(0);
 	}
 
-	@inline @realtime void setVertexBuffer(i32 slot, i64 bufferId, i64 offset) {
+	@inline @realtime void setVertexBuffer(i32 slot, Handle<GpuBuffer> bufferId, i64 offset) {
 		i64 idx = i64(slot);
-		MemoryRange<i64> ids = self.vbIds;
+		MemoryRange<Handle<GpuBuffer>> ids = self.vbIds;
 		MemoryRange<i64> offs = self.vbOffsets;
 		if (idx >= 0 && idx < ids.length && idx < offs.length) {
 			ids[idx] = bufferId;

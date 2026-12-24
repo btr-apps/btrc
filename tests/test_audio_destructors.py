@@ -95,11 +95,15 @@ void tell(i64 places) { Console.print(f"wrong {Places.wrong} inside {places > 0}
 """
 
 IMPORTS = """import Library.Audio.DSP.BusMixer;
+import Library.Audio.DSP.AudioParameters;
+import Library.Audio.DSP.AudioProcessor;
+import Library.Audio.DSP.EffectChain;
 import Library.Audio.DSP.Effects;
-import Library.Audio.DSP.ProcessorState;
 import Library.Audio.DSP.SignalGraph;
 import Library.Audio.DSP.StereoSource;
 import Library.Audio.Realtime.PlanSwitch;
+import Library.Core.Collections.Handle;
+import Library.Core.Math.ParameterRange;
 """
 
 SOUND = """
@@ -138,9 +142,9 @@ class DestructorsInside(unittest.TestCase):
         self.none_wrong("""
 class Buses {
 	public AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
-	public Vector<u64> all = [];
-	public u64 add(string name, u64? parent) {
-		u64 bus = self.mixer.createBus(name, parent);
+	public Vector<Handle<AudioBus>> all = [];
+	public Handle<AudioBus> add(string name, Handle<AudioBus>? parent) {
+		Handle<AudioBus> bus = self.mixer.createBus(name, parent);
 		self.all.push(bus);
 		return bus;
 	}
@@ -152,7 +156,7 @@ class Buses {
 			if (self.mixer.hasBus(self.all[i])) {
 				live += 1;
 				expected += 1 << i;
-				u64? parent = self.mixer.busParent(self.all[i]);
+				Handle<AudioBus>? parent = self.mixer.busParent(self.all[i]);
 				if (parent != null && !self.mixer.hasBus(parent)) { return false; }
 			}
 		}
@@ -171,10 +175,10 @@ class Buses {
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 which, i64 what) {
 	Buses buses = Buses();
 	AudioBusMixer mixer = buses.mixer;
-	u64 master = buses.add("Master", null);
-	u64 music = buses.add("Music", master);
-	u64 drums = buses.add("Drums", music);
-	u64 voice = buses.add("Voice", master);
+	Handle<AudioBus> master = buses.add("Master", null);
+	Handle<AudioBus> music = buses.add("Music", master);
+	Handle<AudioBus> drums = buses.add("Drums", music);
+	Handle<AudioBus> voice = buses.add("Voice", master);
 	mixer.addDuckingRule(voice, drums, -12.0, 1000000.0); // nothing is that loud
 	i64 count = 4;
 	Function<void()> call = () => { mixer.removeBus(music); };
@@ -210,7 +214,7 @@ class Adds extends AudioProcessorBase {
 	f32 amount;
 	public f64 lastRate = 0.0;
 	public Adds(f32 amount) {
-		super([ParamSpec(0, "unused", "norm", 0.0, 1.0, 0.0, ParamTaper.Linear)]);
+		super([AudioParameter("unused", "", ParameterRange(0.0, 1.0, 0.0))]);
 		self.amount = amount;
 	}
 	public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
@@ -226,12 +230,12 @@ class Adds extends AudioProcessorBase {
 }
 class Stages {
 	public EffectChain chain = EffectChain();
-	public Vector<u64> all = [];
+	public Vector<Handle<IAudioProcessor>> all = [];
 	public Vector<Adds> made = [];
-	public u64 add() {
+	public Handle<IAudioProcessor> add() {
 		Adds adds = Adds(f32(1 << self.made.length));
 		self.made.push(adds);
-		u64 stage = self.chain.add(adds);
+		Handle<IAudioProcessor> stage = self.chain.add(adds);
 		self.all.push(stage);
 		return stage;
 	}
@@ -240,9 +244,9 @@ class Stages {
 	Stages stages = Stages();
 	EffectChain chain = stages.chain;
 	chain.prepare(48000.0, 64);
-	u64 first = stages.add();
-	u64 second = stages.add();
-	u64 third = stages.add();
+	Handle<IAudioProcessor> first = stages.add();
+	Handle<IAudioProcessor> second = stages.add();
+	Handle<IAudioProcessor> third = stages.add();
 	Function<void()> call = () => { chain.remove(second); };
 	if (which == 1) { call = () => { stages.add(); }; }
 	if (which == 2) { call = () => { chain.prepare(96000.0, 64); }; }
@@ -282,22 +286,22 @@ void main() {
         self.none_wrong("""
 class Nodes {
 	public SignalGraph graph = SignalGraph(48000.0);
-	public Vector<u64> all = [];
-	public u64 output = 0;
+	public Vector<Handle<SignalNode>> all = [];
+	public Handle<SignalNode> output = Handle<SignalNode>();
 	public Nodes() {
 		self.graph.prepare(64);
 		self.output = self.graph.addOutput();
 	}
 	/// An input that is as loud as its number, and a mixer after it.
-	public u64 add() {
+	public Handle<SignalNode> add() {
 		// Its number is taken first, because another `add` can run in the middle of this one.
 		i64 number = self.all.length;
 		self.all.push(0);
 		MemoryRange<f32> value = MemoryRange.allocate<f32>(1 << 16);
 		value.fill(f32(1 << number));
-		u64 input = self.graph.addBufferInput(value, value);
+		Handle<SignalNode> input = self.graph.addBufferInput(value, value);
 		self.all[number] = input;
-		u64 mixer = self.graph.addMixer();
+		Handle<SignalNode> mixer = self.graph.addMixer();
 		self.graph.connect(input, mixer);
 		self.graph.connect(mixer, self.output);
 		return input;
@@ -306,8 +310,8 @@ class Nodes {
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 which, i64 what) {
 	Nodes nodes = Nodes();
 	SignalGraph graph = nodes.graph;
-	u64 first = nodes.add();
-	u64 second = nodes.add();
+	Handle<SignalNode> first = nodes.add();
+	Handle<SignalNode> second = nodes.add();
 	nodes.add();
 	i64 rendered = -1;
 	Function<void()> call = () => {
