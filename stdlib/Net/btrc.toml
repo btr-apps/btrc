@@ -1,11 +1,6 @@
 # Declarative table packs, 7-target platform module filters, and POSIX/Apple/Windows/Web bindings for Library.Net.
 
 [[generate]]
-module = "Library.Net.DnsPackets"
-schema = ["@Library.Core:tables/binary_codec.btrd", "tables/dns_headers.btrd"]
-template = "@Library.Core:tables/binary_codec_emit.btrd"
-
-[[generate]]
 module = "Library.Net.TlsWireTable"
 schema = ["tables/tls_wire.btrd"]
 template = "tables/tls_wire_emit.btrd"
