@@ -298,7 +298,7 @@ class Runs(Programs):
 
 void busy() {
 	i64 start = Measure.nanos() || 0;
-	while ((Measure.nanos() || 0) - start < 30000000) {}
+	while ((Measure.nanos() || 0) - start < 360000000) {}
 }
 
 QaSuite suite(QaBudget budget, bool slow) {
@@ -310,7 +310,7 @@ QaSuite suite(QaBudget budget, bool slow) {
 }
 
 void main() {
-	QaBudget budget = QaBudget(120.0, null, 0, 0);
+	QaBudget budget = QaBudget(10.0, null, 0, 0);
 	Vector<string> cases = ["fast", "slow suite", "slow click"];
 	for what in cases {
 		opened((UiSession session, u64 root) => {

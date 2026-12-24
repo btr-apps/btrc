@@ -305,7 +305,14 @@ native Library.Core.Memory.Memory.destroy;
 native Library.Core.Memory.Memory.destroy;
 @emit("{start} + {count}")
 native Library.Core.Memory.Memory.offset;
-@emit("memmove({to}, {from}, (size_t){count} * sizeof({T}))") @include("string.h")
+@when(T, referenceCounted)
+@emit("btrc__move__({to}, {from}, (size_t){count} * sizeof({T}))",
+	helpers = "static inline bool btrc__move__(void *to__, const void *from__, size_t bytes__) {{\n\tmemmove(to__, from__, bytes__);\n\treturn false;\n}}")
+@include("stdbool.h", "stddef.h", "string.h")
+native Library.Core.Memory.Memory.move;
+@emit("btrc__copy__({to}, {from}, (size_t){count} * sizeof({T}))",
+	helpers = "static inline bool btrc__copy__(void *to__, const void *from__, size_t bytes__) {{\n\tmemmove(to__, from__, bytes__);\n\treturn true;\n}}")
+@include("stdbool.h", "stddef.h", "string.h")
 native Library.Core.Memory.Memory.move;
 // Standard error has no buffer, so what the program printed before goes out first.
 @emit("btrc__write_line__({start}, {length}, {toError})",
@@ -452,7 +459,9 @@ irreducible fromFloat64Bits;
 @include("stdint.h")
 irreducible sizeOf;
 
-@emit("(({U} *)(void *)({address}))")
+// What `Library.Core` reads through another type is little-endian, so a C compiler for a big-endian processor stops here.
+@emit("(({U} *)(void *)({address}))",
+	helpers = "#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__\n#error \"btrc needs a little-endian processor\"\n#endif")
 irreducible reinterpretAddress;
 
 @when(T, plain)

@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -72,9 +71,9 @@ class UiProgram(unittest.TestCase):
 
 class TestStdlibUi(UiProgram):
     def test_a_catalog_misses_nothing(self):
-        """A `switch` that forgets a control, material or color is refused, and so is an icon without a glyph."""
+        """A `switch` that forgets a control, material, color or icon is refused, and so is an icon without a glyph."""
         for module, enum in (("ControlCatalog", "ControlKind"), ("MaterialCatalog", "MaterialKind"),
-                             ("ThemeCatalog", "ColorToken")):
+                             ("ThemeCatalog", "ColorToken"), ("IconCatalog", "IconKind")):
             with self.subTest(enum=enum):
                 source = (UI_STDLIB / f"{module}.btrc").read_text()
                 values = re.findall(r"(\w+) = \d+", re.search(rf"enum {enum} : u8 \{{(.*?)\}}", source, re.S)[1])
@@ -87,16 +86,14 @@ class TestStdlibUi(UiProgram):
                 self.assertIn(f"E0135: missing: '{enum}.{values[-1]}'", joined)
         with tempfile.TemporaryDirectory(prefix="btrc-ui-icons-") as raw:
             pkg = Path(raw) / "BadIcons"
-            shutil.copytree(UI_STDLIB / "tables", pkg / "tables")
+            pkg.mkdir()
             (pkg / "package.btrd").write_text("package BadIcons;\ndependency Library.Core;\n")
-            (pkg / "btrc.toml").write_text('[[generate]]\nmodule = "BadIcons.IconCatalog"\n'
-                                           'schema = ["tables/icons.btrd"]\ntemplate = "tables/icons_emit.btrd"\n')
-            icons = pkg / "tables" / "icons.btrd"
-            icons.write_text(icons.read_text().replace('fluent_glyph = "E721", ', "", 1))
+            icons = (UI_STDLIB / "IconCatalog.btrc").read_text()
+            self.assertEqual(icons.count('"E721", '), 1)
+            (pkg / "IconCatalog.btrc").write_text(icons.replace('"E721", ', ""))
             (pkg / "Main.btrc").write_text("import BadIcons.IconCatalog;\nvoid main() {}\n")
             joined = "\n".join(build(pkg, self._store, jobs=2, check_only=True).diagnostics)
-            self.assertIn("E0144", joined)
-            self.assertIn("fluent_glyph", joined)
+            self.assertIn("E0103: 'IconNames.IconNames' takes 5 arguments, not 4", joined)
 
     def test_catalogs_theme_wcag_and_hardware_agnosticism(self):
         """Verifies 20x9 controls, 4x9 services, 7x9 materials + Light/Dark tints, WCAG contrast, RadiusToken, and refresh rate errors."""
