@@ -9,43 +9,44 @@ const i64 CODE_BLOCK_LIMIT = 100;
 /// What an instruction does with its registers `a`, `b` and `c` and its operand `d`. In a jump `d` has the way to go and what
 /// the block counts if it jumps, see `Code.jump`; `c` is what the block counts if it doesn't.
 enum CodeOp : u8 {
-/// Values: `a` gets the constant `d`, the number `d`, null, the bool `d`, or the value of `b`.
-Const = 0, Int = 1, Null = 2, Bool = 3, Move = 4,
-/// `a` gets the value of the register `d`, and the other way around, for the registers that 8 bits can't name.
-LoadFar = 5, StoreFar = 6,
-/// Globals have the number `d`. `DefineGlobal` makes a new one.
-GetGlobal = 7, SetGlobal = 8, DefineGlobal = 9,
-/// A variable that a function captured: in the register `b` or `a` of this frame, or number `d` of the function's own.
-GetCell = 10, SetCell = 11, GetCapture = 12, SetCapture = 13,
-/// `a` gets the result of `b` and `c`, or of `b` and the number `d`.
-Add = 20, Sub = 21, Mul = 22, Div = 23, Mod = 24, AddInt = 25, MulInt = 26, ModInt = 27, Neg = 28, Not = 29, Equal = 30, NotEqual = 31, Less = 32, LessEqual = 33,
-/// Jumps, always or if the condition holds for `a`, for `a` and `b`, or for `a` and the number `b - 128`.
-Jump = 40, JumpIfTrue = 41, JumpIfFalse = 42, JumpIfLess = 43, JumpUnlessLess = 44, JumpIfLessEqual = 45, JumpUnlessLessEqual = 46, JumpIfEqual = 47, JumpUnlessEqual = 48, JumpIfLessInt = 49, JumpUnlessLessInt = 50, JumpIfGreaterInt = 51, JumpUnlessGreaterInt = 52, JumpIfEqualInt = 53, JumpUnlessEqualInt = 54,
-/// A new list or map from the `a + 256 * b` values from the register `d` on, which gets it. In a map each value comes after
-/// its key. For `MakeRecord` the keys are known, and the next word has their number.
-MakeList = 60, MakeMap = 61, MakeRecord = 62,
-/// `a` gets what is at the index `c` of `b`, the property of `b` that the key `d` names, or the length of `b`.
-GetIndex = 63, GetField = 64, Length = 65,
-/// The index `b` of `a`, or the property `d` of it, gets the value of `c`.
-SetIndex = 66, SetField = 67,
-/// `a` gets a new function that runs the code of the function `d`.
-MakeFunction = 70,
-/// Calls what is in the register `d` with the `a + 256 * b` values after it, and puts the result there.
-Call = 71,
-/// Returns the value of `a`.
-Return = 72,
-/// Errors until the matching `PopTry` go to the code `d` further on, with their text in the register `a + 256 * b`.
-PushTry = 80, PopTry = 81, Throw = 82,
-/// An error of the bytecode, `d` says which.
-Fail = 83,
-/// Counts a block that is longer than the limit, or that goes on into the start of a loop.
-Count = 90,
-/// Stops at the limit for operands if this frame has `d` of them.
-CheckOperands = 91,
-/// The rest of the instruction before it.
-Data = 92,
-/// The instruction budget ends here. The engine puts it in the place of another one, see `ScriptMachine.guard`.
-Stop = 93 }
+	/// Values: `a` gets the constant `d`, the number `d`, null, the bool `d`, or the value of `b`.
+	Const = 0, Int = 1, Null = 2, Bool = 3, Move = 4,
+	/// `a` gets the value of the register `d`, and the other way around, for the registers that 8 bits can't name.
+	LoadFar = 5, StoreFar = 6,
+	/// Globals have the number `d`. `DefineGlobal` makes a new one.
+	GetGlobal = 7, SetGlobal = 8, DefineGlobal = 9,
+	/// A variable that a function captured: in the register `b` or `a` of this frame, or number `d` of the function's own.
+	GetCell = 10, SetCell = 11, GetCapture = 12, SetCapture = 13,
+	/// `a` gets the result of `b` and `c`, or of `b` and the number `d`.
+	Add = 20, Sub = 21, Mul = 22, Div = 23, Mod = 24, AddInt = 25, MulInt = 26, ModInt = 27, Neg = 28, Not = 29, Equal = 30, NotEqual = 31, Less = 32, LessEqual = 33,
+	/// Jumps, always or if the condition holds for `a`, for `a` and `b`, or for `a` and the number `b - 128`.
+	Jump = 40, JumpIfTrue = 41, JumpIfFalse = 42, JumpIfLess = 43, JumpUnlessLess = 44, JumpIfLessEqual = 45, JumpUnlessLessEqual = 46, JumpIfEqual = 47, JumpUnlessEqual = 48, JumpIfLessInt = 49, JumpUnlessLessInt = 50, JumpIfGreaterInt = 51, JumpUnlessGreaterInt = 52, JumpIfEqualInt = 53, JumpUnlessEqualInt = 54,
+	/// A new list or map from the `a + 256 * b` values from the register `d` on, which gets it. In a map each value comes after
+	/// its key. For `MakeRecord` the keys are known, and the next word has their number.
+	MakeList = 60, MakeMap = 61, MakeRecord = 62,
+	/// `a` gets what is at the index `c` of `b`, the property of `b` that the key `d` names, or the length of `b`.
+	GetIndex = 63, GetField = 64, Length = 65,
+	/// The index `b` of `a`, or the property `d` of it, gets the value of `c`.
+	SetIndex = 66, SetField = 67,
+	/// `a` gets a new function that runs the code of the function `d`.
+	MakeFunction = 70,
+	/// Calls what is in the register `d` with the `a + 256 * b` values after it, and puts the result there.
+	Call = 71,
+	/// Returns the value of `a`.
+	Return = 72,
+	/// Errors until the matching `PopTry` go to the code `d` further on, with their text in the register `a + 256 * b`.
+	PushTry = 80, PopTry = 81, Throw = 82,
+	/// An error of the bytecode, `d` says which.
+	Fail = 83,
+	/// Counts a block that is longer than the limit, or that goes on into the start of a loop.
+	Count = 90,
+	/// Stops at the limit for operands if this frame has `d` of them.
+	CheckOperands = 91,
+	/// The rest of the instruction before it.
+	Data = 92,
+	/// The instruction budget ends here. The engine puts it in the place of another one, see `ScriptMachine.guard`.
+	Stop = 93,
+}
 
 /// How many values an instruction has if the number in it is this one: the next word has it.
 const i64 CODE_MANY = 65535;

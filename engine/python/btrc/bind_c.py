@@ -408,6 +408,7 @@ def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set
         others += [each for line, each in enumerate(left, 1) if line in found]
         left = [each for line, each in enumerate(left, 1) if line not in found]
         text = source(left)
+    conv = replace(conv, syntax={**conv.syntax, "predefined": tuple(text.macros)})  # what the compiler really has
     reader = partial(CReader, conv.with_char("__CHAR_UNSIGNED__" in text.macros), type_ranges, bool_type)
     plain, unit = reader(), RawUnit(statements=statements)
     plain.unit = unit

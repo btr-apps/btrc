@@ -53,7 +53,7 @@ public void saxpy(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, f32 scale) 
 	for (u32 i = 0; i < 4; i += 1) {
 		acc = acc + f32x4(0.25);
 	}
-	workgroupBarrier();
+	Gpu.waitForWorkgroup();
 	dst[idx] = acc;
 }
 
@@ -84,7 +84,7 @@ public void scaleBuf(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, f32 k) {
 	if (dot(out, out) > 0.0) {
 		out = out + f32x4(1.0);
 	}
-	workgroupBarrier();
+	Gpu.waitForWorkgroup();
 	dst[i] = out;
 }
 """
@@ -151,7 +151,7 @@ public void stress(ReadBuffer<f32x4> src, ReadBuffer<f32x4x4> mats, ReadWriteBuf
 	u32 sh = (idx << 2) >> 1;
 	i32 ssh = (si << 1) >> 1;
 	v.z = f32(sh) + f32(ssh);
-	workgroupBarrier();
+	Gpu.waitForWorkgroup();
 	dst[idx] = v;
 }
 """

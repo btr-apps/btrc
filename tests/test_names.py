@@ -62,6 +62,18 @@ class Names(Case):
                         "class Note {\n\tpublic i64 pitch = 3;\n}\n\nclass Pair {\n\tpublic Note int;\n\tpublic Note? NULL = null;\n\n"
                         "\tpublic Pair(Note first) {\n\t\tself.int = first;\n\t}\n}\n\n"))
 
+    def test_a_name_can_be_a_macro_of_the_windows_headers(self):
+        for name in ("near", "far", "pascal", "cdecl", "small", "hyper", "min", "environ", "s_addr", "lstrlen"):
+            workspace = self.program(("Note note = Note(1);", f"i64 {name} = note.{name};", f"Function<i64()> held = () => {name} + 1;",
+                                      f"Console.print(held() + note.sum({name}));"), (
+                f"class Note {{\n\tpublic i64 {name};\n\n\tpublic Note(i64 {name}) {{\n\t\tself.{name} = {name};\n\t}}\n\n"
+                f"\tpublic i64 sum(i64 {name}) {{\n\t\treturn self.{name} + {name};\n\t}}\n}}\n\n"), "Hello", {})
+            workspace.target = "windows"
+            self.assertEqual(workspace.build().diagnostics, [])
+            program = workspace.c("Hello.Program")
+            self.assertIn(f"\tint64_t {name}__;\n", program)
+            self.assertNotRegex(program, rf"\b{name}\b")
+
     def test_a_module_cant_declare_the_name_of_a_module_inside_it(self):
         workspace = self.workspace()
         (workspace.package / "Program").mkdir()
