@@ -12,6 +12,9 @@ import Library.Core.Storage;
 public class Vector<T> implements IIterable<T> {
 	Storage<T> storage;
 
+	/// How many methods are changing one of the values: `items[0].scale(2)`. They have its address.
+	i64 changes = 0;
+
 	/// An empty list with room for `capacity` values.
 	public Vector(i64 capacity = 0) {
 		self.storage = Storage.withRoom<T>(capacity);
@@ -66,6 +69,19 @@ public class Vector<T> implements IIterable<T> {
 			return;
 		}
 		Memory.write(self.storage.start, index, value);
+	}
+
+	/// Where the value at an index is stored, for a change to a part of it: `items[0].x = 5`. What a
+	/// method changed before it threw stays changed.
+	@proven(index < length => placeUnchecked) @inline @ui Address<T> place(i64 index) {
+		if (index < 0 || index >= self.storage.count) {
+			throw IndexError(index, self.storage.count);
+		}
+		return Memory.offset(self.storage.start, index);
+	}
+
+	@inline @realtime Address<T> placeUnchecked(i64 index) {
+		return Memory.offset(self.storage.start, index);
 	}
 
 	/// Returns the first element, or `null` when empty.
@@ -393,9 +409,10 @@ public class Vector<T> implements IIterable<T> {
 		return MemoryRange<T>(null, self.storage.start, 0, 0, self);
 	}
 
-	/// Whether a range over the values is open. While one is, the values stay where they are, and none comes or goes. It
-	/// reads the field of the storage and calls no method on it, which would make the collector look at the list again.
-	@inline @realtime private bool isOpen { get => Memory.atomicLoad(self.storage.pins, i32(MemoryOrder.Acquire)) > 0; }
+	/// Whether a range over the values is open, or a method is changing one of them. While that is so, the values stay
+	/// where they are, and none comes or goes. It reads the fields of the storage and calls no method on it, which would
+	/// make the collector look at the list again.
+	@inline @realtime private bool isOpen { get => self.changes > 0 || Memory.atomicLoad(self.storage.pins, i32(MemoryOrder.Acquire)) > 0; }
 
 	private void grow() {
 		self.reserve(Math.max(8, self.storage.capacity * 2));

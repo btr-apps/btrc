@@ -1,6 +1,0 @@
-# The numbers of JPEG's standard tables.
-
-[[generate]]
-module = "Library.Image.JpegTables"
-schema = ["tables/jpeg_tables.btrd"]
-template = "tables/jpeg_tables_emit.btrd"

@@ -103,7 +103,7 @@ class JpegDecoder {
 				if (qv <= 0) {
 					throw FormatError("JPEG: zero quantization coefficient in DQT");
 				}
-				qNat[i64(jpegZigzagNatural(i))] = qv;
+				qNat[i64(JPEG_ZIGZAG[i])] = qv;
 			}
 			self.quantTables[tq] = qNat;
 		}

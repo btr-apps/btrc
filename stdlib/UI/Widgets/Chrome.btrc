@@ -55,8 +55,8 @@ public class StatusBar implements IUiWidget {
 	public u64 addSegment(ControlHost host, string key, string initialText, f64 flexGrow = 0.0) {
 		u64 seg = host.createNode(ControlKind.Label, scopedTag(self.prefix, f"seg_{key}"));
 		host.tree.setText(seg, initialText);
-		host.tree.setFontSize(seg, f64(typeScaleSize(TypeScale.Caption)));
-		host.tree.setForeground(seg, themeColorRgba(self.mode, ColorToken.TextSecondary));
+		host.tree.setFontSize(seg, f64(typeScaleSize(Font.Caption)));
+		host.tree.setForeground(seg, themeColorRgba(self.mode, Ink.TextSecondary));
 		if (flexGrow > 0.0) {
 			host.tree.setFlexGrow(seg, flexGrow);
 		}
@@ -80,7 +80,7 @@ public class StatusBar implements IUiWidget {
 		self.mode = themeMode;
 		host.tree.setBackground(self.rootH, materialTintRgba(themeMode, MaterialKind.Toolbar));
 		host.tree.setBorderColor(self.rootH, materialBorderRgba(themeMode, MaterialKind.Toolbar));
-		u32 fg = themeColorRgba(themeMode, ColorToken.TextSecondary);
+		u32 fg = themeColorRgba(themeMode, Ink.TextSecondary);
 		for h in self.segments.values() {
 			if (host.tree.isValid(h)) {
 				host.tree.setForeground(h, fg);
@@ -138,7 +138,7 @@ public class StatusCard implements IUiWidget {
 		self.progressH = prog;
 		self.metricsH = metrics;
 
-		host.tree.setCornerRadius(surf, f64(radiusPx(RadiusToken.Md)));
+		host.tree.setCornerRadius(surf, f64(radiusPx(Corner.Medium)));
 		host.tree.setPaddingUniform(surf, f64(spacingPx(SpacingToken.Md)));
 		host.tree.setBorderWidth(surf, 1.0);
 
@@ -154,11 +154,11 @@ public class StatusCard implements IUiWidget {
 		host.tree.setGridTrackRows(grid, rows, f64(spacingPx(SpacingToken.Sm)));
 
 		host.tree.setText(titleLbl, title);
-		host.tree.setFontSize(titleLbl, f64(typeScaleSize(TypeScale.Headline)));
+		host.tree.setFontSize(titleLbl, f64(typeScaleSize(Font.Headline)));
 		host.tree.setGridPlacement(titleLbl, 0, 0, 1, 1);
 
 		host.tree.setText(stateLbl, stateText);
-		host.tree.setFontSize(stateLbl, f64(typeScaleSize(TypeScale.Caption)));
+		host.tree.setFontSize(stateLbl, f64(typeScaleSize(Font.Caption)));
 		host.tree.setGridPlacement(stateLbl, 1, 0, 1, 1);
 
 		host.tree.setProgress(prog, 0.0);
@@ -191,18 +191,18 @@ public class StatusCard implements IUiWidget {
 		return v >= 0 ? v : 0;
 	} }
 
-	@inline @realtime private static ColorToken toneColorToken(StatusTone t) {
+	@inline @realtime private static Ink toneColorToken(StatusTone t) {
 		switch (t) {
 			case StatusTone.Neutral:
-				return ColorToken.TextSecondary;
+				return Ink.TextSecondary;
 			case StatusTone.Accent:
-				return ColorToken.Accent;
+				return Ink.Accent;
 			case StatusTone.Success:
-				return ColorToken.Success;
+				return Ink.Success;
 			case StatusTone.Warning:
-				return ColorToken.Warning;
+				return Ink.Warning;
 			case StatusTone.Danger:
-				return ColorToken.Danger;
+				return Ink.Danger;
 		}
 	}
 
@@ -237,12 +237,12 @@ public class StatusCard implements IUiWidget {
 		host.tree.setGridTrackColumns(row, cols, f64(spacingPx(SpacingToken.Sm)));
 		host.tree.setGridTrackRows(row, rows, 0.0);
 		host.tree.setText(kLbl, label);
-		host.tree.setFontSize(kLbl, f64(typeScaleSize(TypeScale.Caption)));
-		host.tree.setForeground(kLbl, themeColorRgba(self.mode, ColorToken.TextSecondary));
+		host.tree.setFontSize(kLbl, f64(typeScaleSize(Font.Caption)));
+		host.tree.setForeground(kLbl, themeColorRgba(self.mode, Ink.TextSecondary));
 		host.tree.setGridPlacement(kLbl, 0, 0, 1, 1);
 		host.tree.setText(vLbl, initialValue);
-		host.tree.setFontSize(vLbl, f64(typeScaleSize(TypeScale.Caption)));
-		host.tree.setForeground(vLbl, themeColorRgba(self.mode, ColorToken.TextPrimary));
+		host.tree.setFontSize(vLbl, f64(typeScaleSize(Font.Caption)));
+		host.tree.setForeground(vLbl, themeColorRgba(self.mode, Ink.TextPrimary));
 		host.tree.setGridPlacement(vLbl, 1, 0, 1, 1);
 		host.appendChild(row, kLbl);
 		host.appendChild(row, vLbl);
@@ -265,12 +265,12 @@ public class StatusCard implements IUiWidget {
 	/// Applies theme-aware surface, border, and text tokens from `ThemeCatalog` for `themeMode`.
 	public void setThemeMode(ControlHost host, ThemeMode themeMode) {
 		self.mode = themeMode;
-		host.tree.setBackground(self.rootH, themeColorRgba(themeMode, ColorToken.Surface));
-		host.tree.setBorderColor(self.rootH, themeColorRgba(themeMode, ColorToken.Border));
-		host.tree.setForeground(self.titleH, themeColorRgba(themeMode, ColorToken.TextPrimary));
+		host.tree.setBackground(self.rootH, themeColorRgba(themeMode, Ink.Surface));
+		host.tree.setBorderColor(self.rootH, themeColorRgba(themeMode, Ink.Border));
+		host.tree.setForeground(self.titleH, themeColorRgba(themeMode, Ink.TextPrimary));
 		host.tree.setForeground(self.stateH, themeColorRgba(themeMode, StatusCard.toneColorToken(self.tone)));
-		u32 secFg = themeColorRgba(themeMode, ColorToken.TextSecondary);
-		u32 priFg = themeColorRgba(themeMode, ColorToken.TextPrimary);
+		u32 secFg = themeColorRgba(themeMode, Ink.TextSecondary);
+		u32 priFg = themeColorRgba(themeMode, Ink.TextPrimary);
 		for kh in self.metricLabels {
 			if (host.tree.isValid(kh)) {
 				host.tree.setForeground(kh, secFg);

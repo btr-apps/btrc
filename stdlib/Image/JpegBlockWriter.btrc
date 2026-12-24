@@ -36,7 +36,7 @@ class JpegBlockWriter {
 		self.dct.forward(block, self.work, self.frequencies);
 		MemoryRange<i32> quantized = self.quantized;
 		for (i64 i = 0; i < JPEG_BLOCK_SIZE; i += 1) {
-			i64 place = i64(jpegZigzagNatural(i));
+			i64 place = i64(JPEG_ZIGZAG[i]);
 			i64 rounded = i64(Math.round(self.frequencies[place] / f64(self.quant[place])));
 			i32 least = i == 0 ? JPEG_BASELINE_DC_MIN : JPEG_BASELINE_AC_MIN;
 			i32 most = i == 0 ? JPEG_BASELINE_DC_MAX : JPEG_BASELINE_AC_MAX;

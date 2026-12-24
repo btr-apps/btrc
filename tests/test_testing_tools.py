@@ -667,7 +667,7 @@ void main() {
 			session.dispatchEvent(UiSyntheticEvent.PointerDown(at.x + 4.0, at.y + 4.0, 1));
 			session.dispatchEvent(UiSyntheticEvent.PointerUp(at.x + 4.0, at.y + 4.0, 2));
 			session.sync();
-			u32 accent = themeColorRgba(ThemeMode.Dark, ColorToken.Accent);
+			u32 accent = themeColorRgba(ThemeMode.Dark, Ink.Accent);
 			UiInspectNode? picked = shown(session, "Song 5002");
 			UiInspectNode? other = shown(session, "Song 5003");
 			Console.print(f"{picked != null && picked.bgRgba == accent} {other != null && other.bgRgba == accent}");

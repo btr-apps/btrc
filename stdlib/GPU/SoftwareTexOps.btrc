@@ -1,6 +1,16 @@
-//! SoftwareTexOps: pure-btrc pixel format encoding/decoding (23 formats with sRGB EOTF/OETF,
-//! direct integer formats, depth+stencil preservation), zero-alloc clears, mip/compare texture
-//! sampling, 2x2 mipmap generation, and texture-to-texture blits.
+//! SoftwareTexOps: the memory of the software device's buffers and textures, and how each format's texel is read,
+//! written, cleared, averaged and copied to smaller mip levels.
+//!
+//! Colors are stored as Vulkan and Direct3D 12 say: NaN becomes 0, a value outside the format's range becomes the
+//! nearest end of it, and what is between two codes goes to the nearest one, a half upwards. Four things differ
+//! between the APIs or are left open, and btrc does this:
+//!
+//! - The nearest code is exact. Direct3D 12 allows an error of 0.6 codes, and Vulkan only recommends the nearest one, so
+//!   a device may store the code next to it.
+//! - `R16Float` and its kin round to the nearest value, and to the even one of two as near, as Vulkan allows and most
+//!   devices do. Direct3D 12 rounds towards zero, so a device may be one unit in the last place lower.
+//! - A whole number that `R16Uint` has no room for becomes 65535. Vulkan leaves it undefined.
+//! - A depth of `D24PlusStencil8` has the 16777216 steps of a 24-bit whole number, rounded to the nearest.
 
 import Library.Core.Bytes.CodecOps;
 import Library.GPU.FormatMath;
@@ -10,295 +20,150 @@ import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 
 const i64 SW_CLEAR_SCRATCH_BYTES = 16;
-const f32 SW_DEFAULT_LOD_MAX = 32.0;
-const u32 SW_RGB10_MASK = 1023;
-const u32 SW_A2_MASK = 3;
-const f32 SW_RGB10_INV = 1.0 / 1023.0;
-const f32 SW_A2_INV = 1.0 / 3.0;
-const u32 SW_D24_MASK = 0xFFFFFF;
+const u32 SW_RGB10_MAX = 1023;
+const u32 SW_A2_MAX = 3;
 const u32 SW_D24_MAX = 16777215;
-const f32 SW_D24_INV = 1.0 / 16777215.0;
 const u32 SW_STENCIL_MASK = 0xFF000000;
-const u32 SW_STENCIL_SHIFT = 24;
 const u32 SW_U16_MAX = 65535;
-const f32 SW_U16_INV = 1.0 / 65535.0;
-const f32 SW_U8_INV = 1.0 / 255.0;
-const f64 SW_SRGB_ENC_CUTOFF = 0.0031308;
+const i64 SW_SRGB_CODES = 256;
 const f64 SW_SRGB_DEC_CUTOFF = 0.04045;
 const f64 SW_SRGB_LINEAR_SCALE = 12.92;
 const f64 SW_SRGB_A = 0.055;
-const f64 SW_SRGB_ONE_PLUS_A = 1.055;
 const f64 SW_SRGB_GAMMA = 2.4;
-const f64 SW_SRGB_INV_GAMMA = 1.0 / 2.4;
 
-/// IEC 61966-2-1 linear-to-sRGB OETF for one color channel clamped to `[0, 1]`.
-@inline @realtime f32 linearToSrgb(f32 c) {
-	f64 v = f64(Math.clamp01(c));
-	if (v <= SW_SRGB_ENC_CUTOFF) {
-		return f32(v * SW_SRGB_LINEAR_SCALE);
-	}
-	return f32(SW_SRGB_ONE_PLUS_A * Math.pow(v, SW_SRGB_INV_GAMMA) - SW_SRGB_A);
+/// The linear value of an sRGB value from 0 to 1.
+@realtime f64 softwareSrgbToLinear(f64 v) {
+	return v <= SW_SRGB_DEC_CUTOFF ? v / SW_SRGB_LINEAR_SCALE : Math.pow((v + SW_SRGB_A) / (1.0 + SW_SRGB_A), SW_SRGB_GAMMA);
 }
 
-/// IEC 61966-2-1 sRGB-to-linear EOTF for one color channel clamped to `[0, 1]`.
-@inline @realtime f32 srgbToLinear(f32 c) {
-	f64 v = f64(Math.clamp01(c));
-	if (v <= SW_SRGB_DEC_CUTOFF) {
-		return f32(v / SW_SRGB_LINEAR_SCALE);
-	}
-	return f32(Math.pow((v + SW_SRGB_A) / SW_SRGB_ONE_PLUS_A, SW_SRGB_GAMMA));
-}
+/// The sRGB curve for 8 bits as two tables, so that no texel takes a power. A texture whose format has it owns one.
+struct SoftwareSrgbTable {
+	/// The linear value of each code.
+	MemoryRange<f32> linear;
+	/// The smallest linear value that is stored as each code: where the curve is half a code below it.
+	MemoryRange<f32> smallest;
 
-@inline @realtime u8 floatToUnorm8(f32 c) {
-	return u8(i32(Math.clamp01(c) * 255.0 + 0.5));
-}
-
-@inline @realtime u32 floatToUnormBits(f32 c, u32 maxVal) {
-	return u32(i64(f64(Math.clamp01(c)) * f64(maxVal) + 0.5));
-}
-
-@inline @realtime u32 floatToU32Direct(f32 c) {
-	f64 v = f64(c);
-	if (!Math.isFinite(v) || v <= 0.0) {
-		return 0;
-	}
-	if (v >= f64(U32_MAX)) {
-		return U32_MAX;
-	}
-	return u32(i64(v));
-}
-
-@inline @realtime i32 floatToI32Direct(f32 c) {
-	f64 v = f64(c);
-	if (!Math.isFinite(v)) {
-		return 0;
-	}
-	if (v <= f64(I32_MIN)) {
-		return I32_MIN;
-	}
-	if (v >= f64(I32_MAX)) {
-		return I32_MAX;
-	}
-	return i32(v);
-}
-
-/// Encodes one RGBA `f32x4` pixel into `dst` at `off` according to `format`, preserving stencil bits on depth-stencil formats.
-void writeFormatPixel(MemoryRange<u8> dst, i64 off, GpuFormat format, f32x4 rgba) {
-	switch (format) {
-		case GpuFormat.R8Unorm:
-			dst[off] = floatToUnorm8(rgba.x);
-		case GpuFormat.RG8Unorm:
-			dst[off] = floatToUnorm8(rgba.x);
-			dst[off + 1] = floatToUnorm8(rgba.y);
-		case GpuFormat.RGBA8Unorm:
-			dst[off] = floatToUnorm8(rgba.x);
-			dst[off + 1] = floatToUnorm8(rgba.y);
-			dst[off + 2] = floatToUnorm8(rgba.z);
-			dst[off + 3] = floatToUnorm8(rgba.w);
-		case GpuFormat.RGBA8UnormSrgb:
-			dst[off] = floatToUnorm8(linearToSrgb(rgba.x));
-			dst[off + 1] = floatToUnorm8(linearToSrgb(rgba.y));
-			dst[off + 2] = floatToUnorm8(linearToSrgb(rgba.z));
-			dst[off + 3] = floatToUnorm8(rgba.w);
-		case GpuFormat.BGRA8Unorm:
-			dst[off] = floatToUnorm8(rgba.z);
-			dst[off + 1] = floatToUnorm8(rgba.y);
-			dst[off + 2] = floatToUnorm8(rgba.x);
-			dst[off + 3] = floatToUnorm8(rgba.w);
-		case GpuFormat.BGRA8UnormSrgb:
-			dst[off] = floatToUnorm8(linearToSrgb(rgba.z));
-			dst[off + 1] = floatToUnorm8(linearToSrgb(rgba.y));
-			dst[off + 2] = floatToUnorm8(linearToSrgb(rgba.x));
-			dst[off + 3] = floatToUnorm8(rgba.w);
-		case GpuFormat.R16Float:
-			CodecOps.writeU16LE(dst, off, CodecOps.f32ToF16Bits(rgba.x));
-		case GpuFormat.RG16Float:
-			CodecOps.writeU16LE(dst, off, CodecOps.f32ToF16Bits(rgba.x));
-			CodecOps.writeU16LE(dst, off + 2, CodecOps.f32ToF16Bits(rgba.y));
-		case GpuFormat.RGBA16Float:
-			CodecOps.writeU16LE(dst, off, CodecOps.f32ToF16Bits(rgba.x));
-			CodecOps.writeU16LE(dst, off + 2, CodecOps.f32ToF16Bits(rgba.y));
-			CodecOps.writeU16LE(dst, off + 4, CodecOps.f32ToF16Bits(rgba.z));
-			CodecOps.writeU16LE(dst, off + 6, CodecOps.f32ToF16Bits(rgba.w));
-		case GpuFormat.R32Float:
-			CodecOps.writeF32LE(dst, off, rgba.x);
-		case GpuFormat.RG32Float:
-			CodecOps.writeF32LE(dst, off, rgba.x);
-			CodecOps.writeF32LE(dst, off + 4, rgba.y);
-		case GpuFormat.RGBA32Float:
-			CodecOps.writeF32LE(dst, off, rgba.x);
-			CodecOps.writeF32LE(dst, off + 4, rgba.y);
-			CodecOps.writeF32LE(dst, off + 8, rgba.z);
-			CodecOps.writeF32LE(dst, off + 12, rgba.w);
-		case GpuFormat.R32Uint:
-			CodecOps.writeU32LE(dst, off, floatToU32Direct(rgba.x));
-		case GpuFormat.RG32Uint:
-			CodecOps.writeU32LE(dst, off, floatToU32Direct(rgba.x));
-			CodecOps.writeU32LE(dst, off + 4, floatToU32Direct(rgba.y));
-		case GpuFormat.RGBA32Uint:
-			CodecOps.writeU32LE(dst, off, floatToU32Direct(rgba.x));
-			CodecOps.writeU32LE(dst, off + 4, floatToU32Direct(rgba.y));
-			CodecOps.writeU32LE(dst, off + 8, floatToU32Direct(rgba.z));
-			CodecOps.writeU32LE(dst, off + 12, floatToU32Direct(rgba.w));
-		case GpuFormat.RGB10A2Unorm:
-			u32 r10 = floatToUnormBits(rgba.x, SW_RGB10_MASK);
-			u32 g10 = floatToUnormBits(rgba.y, SW_RGB10_MASK);
-			u32 b10 = floatToUnormBits(rgba.z, SW_RGB10_MASK);
-			u32 a2 = floatToUnormBits(rgba.w, SW_A2_MASK);
-			CodecOps.writeU32LE(dst, off, r10 | (g10 << 10) | (b10 << 20) | (a2 << 30));
-		case GpuFormat.D32Float:
-			CodecOps.writeF32LE(dst, off, rgba.x);
-		case GpuFormat.D24PlusStencil8:
-			u32 prevStencil = CodecOps.readU32LE(dst, off) & SW_STENCIL_MASK;
-			u32 d24 = floatToUnormBits(rgba.x, SW_D24_MAX);
-			CodecOps.writeU32LE(dst, off, prevStencil | (d24 & SW_D24_MASK));
-		case GpuFormat.D32FloatStencil8:
-			CodecOps.writeF32LE(dst, off, rgba.x);
-		case GpuFormat.R16Unorm:
-			CodecOps.writeU16LE(dst, off, u16(floatToUnormBits(rgba.x, SW_U16_MAX)));
-		case GpuFormat.RGBA16Unorm:
-			CodecOps.writeU16LE(dst, off, u16(floatToUnormBits(rgba.x, SW_U16_MAX)));
-			CodecOps.writeU16LE(dst, off + 2, u16(floatToUnormBits(rgba.y, SW_U16_MAX)));
-			CodecOps.writeU16LE(dst, off + 4, u16(floatToUnormBits(rgba.z, SW_U16_MAX)));
-			CodecOps.writeU16LE(dst, off + 6, u16(floatToUnormBits(rgba.w, SW_U16_MAX)));
-		case GpuFormat.R16Uint:
-			u32 u = floatToU32Direct(rgba.x);
-			CodecOps.writeU16LE(dst, off, u > SW_U16_MAX ? u16(SW_U16_MAX) : u16(u));
-		case GpuFormat.R32Sint:
-			CodecOps.writeI32LE(dst, off, floatToI32Direct(rgba.x));
-	}
-}
-
-@inline u8 readStencilU8(MemoryRange<u8> src, i64 off, GpuFormat format) {
-	if (format == GpuFormat.D24PlusStencil8) {
-		return u8((CodecOps.readU32LE(src, off) >> SW_STENCIL_SHIFT) & STENCIL_MASK_ALL);
-	}
-	if (format == GpuFormat.D32FloatStencil8) {
-		return src[off + 4];
-	}
-	return 0;
-}
-
-@inline void writeStencilU8(MemoryRange<u8> dst, i64 off, GpuFormat format, u8 stencilVal) {
-	if (format == GpuFormat.D24PlusStencil8) {
-		u32 curDepth = CodecOps.readU32LE(dst, off) & SW_D24_MASK;
-		CodecOps.writeU32LE(dst, off, curDepth | (u32(stencilVal) << SW_STENCIL_SHIFT));
-	} else if (format == GpuFormat.D32FloatStencil8) {
-		dst[off + 4] = stencilVal;
-	}
-}
-
-/// Decodes one RGBA `f32x4` pixel from `src` at `off` according to `format`.
-f32x4 readFormatPixel(MemoryRange<u8> src, i64 off, GpuFormat format) {
-	switch (format) {
-		case GpuFormat.R8Unorm:
-			return f32x4(f32(src[off]) * SW_U8_INV, 0.0, 0.0, 1.0);
-		case GpuFormat.RG8Unorm:
-			return f32x4(f32(src[off]) * SW_U8_INV, f32(src[off + 1]) * SW_U8_INV, 0.0, 1.0);
-		case GpuFormat.RGBA8Unorm:
-			return f32x4(f32(src[off]) * SW_U8_INV, f32(src[off + 1]) * SW_U8_INV, f32(src[off + 2]) * SW_U8_INV, f32(src[off + 3]) * SW_U8_INV);
-		case GpuFormat.RGBA8UnormSrgb:
-			return f32x4(srgbToLinear(f32(src[off]) * SW_U8_INV), srgbToLinear(f32(src[off + 1]) * SW_U8_INV), srgbToLinear(f32(src[off + 2]) * SW_U8_INV), f32(src[off + 3]) * SW_U8_INV);
-		case GpuFormat.BGRA8Unorm:
-			return f32x4(f32(src[off + 2]) * SW_U8_INV, f32(src[off + 1]) * SW_U8_INV, f32(src[off]) * SW_U8_INV, f32(src[off + 3]) * SW_U8_INV);
-		case GpuFormat.BGRA8UnormSrgb:
-			return f32x4(srgbToLinear(f32(src[off + 2]) * SW_U8_INV), srgbToLinear(f32(src[off + 1]) * SW_U8_INV), srgbToLinear(f32(src[off]) * SW_U8_INV), f32(src[off + 3]) * SW_U8_INV);
-		case GpuFormat.R16Float:
-			return f32x4(CodecOps.f16BitsToF32(CodecOps.readU16LE(src, off)), 0.0, 0.0, 1.0);
-		case GpuFormat.RG16Float:
-			return f32x4(CodecOps.f16BitsToF32(CodecOps.readU16LE(src, off)), CodecOps.f16BitsToF32(CodecOps.readU16LE(src, off + 2)), 0.0, 1.0);
-		case GpuFormat.RGBA16Float:
-			return f32x4(CodecOps.f16BitsToF32(CodecOps.readU16LE(src, off)), CodecOps.f16BitsToF32(CodecOps.readU16LE(src, off + 2)), CodecOps.f16BitsToF32(CodecOps.readU16LE(src, off + 4)), CodecOps.f16BitsToF32(CodecOps.readU16LE(src, off + 6)));
-		case GpuFormat.R32Float:
-			return f32x4(CodecOps.readF32LE(src, off), 0.0, 0.0, 1.0);
-		case GpuFormat.RG32Float:
-			return f32x4(CodecOps.readF32LE(src, off), CodecOps.readF32LE(src, off + 4), 0.0, 1.0);
-		case GpuFormat.RGBA32Float:
-			return f32x4(CodecOps.readF32LE(src, off), CodecOps.readF32LE(src, off + 4), CodecOps.readF32LE(src, off + 8), CodecOps.readF32LE(src, off + 12));
-		case GpuFormat.R32Uint:
-			return f32x4(f32(CodecOps.readU32LE(src, off)), 0.0, 0.0, 1.0);
-		case GpuFormat.RG32Uint:
-			return f32x4(f32(CodecOps.readU32LE(src, off)), f32(CodecOps.readU32LE(src, off + 4)), 0.0, 1.0);
-		case GpuFormat.RGBA32Uint:
-			return f32x4(f32(CodecOps.readU32LE(src, off)), f32(CodecOps.readU32LE(src, off + 4)), f32(CodecOps.readU32LE(src, off + 8)), f32(CodecOps.readU32LE(src, off + 12)));
-		case GpuFormat.RGB10A2Unorm:
-			u32 packed = CodecOps.readU32LE(src, off);
-			return f32x4(f32(packed & SW_RGB10_MASK) * SW_RGB10_INV, f32((packed >> 10) & SW_RGB10_MASK) * SW_RGB10_INV, f32((packed >> 20) & SW_RGB10_MASK) * SW_RGB10_INV, f32((packed >> 30) & SW_A2_MASK) * SW_A2_INV);
-		case GpuFormat.D32Float:
-			f32 d = CodecOps.readF32LE(src, off);
-			return f32x4(d, d, d, 1.0);
-		case GpuFormat.D24PlusStencil8:
-			f32 d24 = f32(CodecOps.readU32LE(src, off) & SW_D24_MASK) * SW_D24_INV;
-			return f32x4(d24, d24, d24, 1.0);
-		case GpuFormat.D32FloatStencil8:
-			f32 d32 = CodecOps.readF32LE(src, off);
-			return f32x4(d32, d32, d32, 1.0);
-		case GpuFormat.R16Unorm:
-			return f32x4(f32(CodecOps.readU16LE(src, off)) * SW_U16_INV, 0.0, 0.0, 1.0);
-		case GpuFormat.RGBA16Unorm:
-			return f32x4(f32(CodecOps.readU16LE(src, off)) * SW_U16_INV, f32(CodecOps.readU16LE(src, off + 2)) * SW_U16_INV, f32(CodecOps.readU16LE(src, off + 4)) * SW_U16_INV, f32(CodecOps.readU16LE(src, off + 6)) * SW_U16_INV);
-		case GpuFormat.R16Uint:
-			return f32x4(f32(CodecOps.readU16LE(src, off)), 0.0, 0.0, 1.0);
-		case GpuFormat.R32Sint:
-			return f32x4(f32(CodecOps.readI32LE(src, off)), 0.0, 0.0, 1.0);
-	}
-}
-
-/// Fills a 2D surface slice `(width x height, rowPitch)` at `sliceBase` using preallocated `pixelScratch` (zero heap allocs).
-void fillClearSurface(MemoryRange<u8> dst, i64 sliceBase, i32 width, i32 height, i64 pitch, GpuFormat format, f32 cr, f32 cg, f32 cb, f32 ca, MemoryRange<u8> pixelScratch) {
-	i64 bpp = bytesPerPixel(format);
-	i64 rowBytes = i64(width) * bpp;
-	if (format == GpuFormat.R8Unorm) {
-		dst.fillRange(floatToUnorm8(cr), sliceBase, rowBytes);
-		for (i32 y = 1; y < height; y += 1) {
-			dst.copyRange(sliceBase + i64(y) * pitch, dst, sliceBase, rowBytes);
-		}
-		return;
-	}
-	if (format == GpuFormat.D24PlusStencil8 || format == GpuFormat.D32FloatStencil8) {
-		for (i32 y = 0; y < height; y += 1) {
-			i64 rowOff = sliceBase + i64(y) * pitch;
-			for (i32 x = 0; x < width; x += 1) {
-				writeFormatPixel(dst, rowOff + i64(x) * bpp, format, f32x4(cr, cg, cb, ca));
+	SoftwareSrgbTable() {
+		MemoryRange<f32> linear = MemoryRange.allocate<f32>(SW_SRGB_CODES);
+		MemoryRange<f32> smallest = MemoryRange.allocate<f32>(SW_SRGB_CODES);
+		for (i64 code = 0; code < SW_SRGB_CODES; code += 1) {
+			linear[code] = f32(softwareSrgbToLinear(f64(code) / 255.0));
+			if (code > 0) {
+				f64 exact = softwareSrgbToLinear((f64(code) - 0.5) / 255.0);
+				f32 near = f32(exact);
+				smallest[code] = f64(near) < exact ? Math.f32FromBits(Math.f32ToBits(near) + 1) : near;
 			}
 		}
-		return;
+		self.linear = linear;
+		self.smallest = smallest;
 	}
-	pixelScratch.fillRange(0, 0, bpp);
-	writeFormatPixel(pixelScratch, 0, format, f32x4(cr, cg, cb, ca));
-	for (i32 x = 0; x < width; x += 1) {
-		dst.copyRange(sliceBase + i64(x) * bpp, pixelScratch, 0, bpp);
-	}
-	for (i32 y = 1; y < height; y += 1) {
-		dst.copyRange(sliceBase + i64(y) * pitch, dst, sliceBase, rowBytes);
-	}
-}
 
-void fillClearStencilSurface(MemoryRange<u8> dst, i64 sliceBase, i32 width, i32 height, i64 pitch, GpuFormat format, u8 stencilVal) {
-	if (!hasStencil(format)) {
-		return;
-	}
-	i64 bpp = bytesPerPixel(format);
-	for (i32 y = 0; y < height; y += 1) {
-		i64 rowOff = sliceBase + i64(y) * pitch;
-		for (i32 x = 0; x < width; x += 1) {
-			writeStencilU8(dst, rowOff + i64(x) * bpp, format, stencilVal);
+	/// The code of a linear value: the last one whose smallest value isn't above it. NaN becomes 0.
+	@inline @send u8 encode(f32 value) {
+		i64 code = 0;
+		for (i64 step = SW_SRGB_CODES / 2; step > 0; step >>= 1) {
+			if (value >= self.smallest[code + step]) {
+				code += step;
+			}
 		}
+		return u8(code);
 	}
 }
 
-/// Backing storage and barrier state for one software reference buffer (DAG leaf).
-class SoftwareBufferData {
+/// The nearest of the codes from 0 to `most` for a value from 0 to 1.
+@inline @realtime u32 floatToUnorm(f32 value, u32 most) {
+	return u32(i64(f64(Math.clamp01(value)) * f64(most) + 0.5));
+}
+
+@inline @realtime u8 floatToUnorm8(f32 value) {
+	return u8(floatToUnorm(value, 255));
+}
+
+/// The whole number at or towards zero from `value`. NaN becomes 0, and what is out of range the nearest end.
+@inline @realtime u32 floatToU32(f32 value) {
+	return u32(Math.clamp(i64(value), 0, i64(U32_MAX)));
+}
+
+@inline @realtime i32 floatToI32(f32 value) {
+	return i32(Math.clamp(i64(value), i64(I32_MIN), i64(I32_MAX)));
+}
+
+/// The whole numbers of an integer format as the floats nearest to them.
+@inline @realtime f32x4 integerToFloat(u32x4 bits, bool isSigned) {
+	return isSigned ? f32x4(f32(i32(bits.x)), f32(i32(bits.y)), f32(i32(bits.z)), f32(i32(bits.w))) : f32x4(f32(bits.x), f32(bits.y), f32(bits.z), f32(bits.w));
+}
+
+/// The bits of floats as whole numbers.
+@inline @realtime u32x4 floatToInteger(f32x4 value, bool isSigned) {
+	return isSigned ? u32x4(u32(floatToI32(value.x)), u32(floatToI32(value.y)), u32(floatToI32(value.z)), u32(floatToI32(value.w))) : u32x4(floatToU32(value.x), floatToU32(value.y), floatToU32(value.z), floatToU32(value.w));
+}
+
+/// Writes the channels that an integer `format` has.
+@send void writeIntegerPixel(MemoryRange<u8> dst, i64 off, GpuFormat format, u32x4 bits) {
+	if (format == GpuFormat.R16Uint) {
+		CodecOps.writeU16LE(dst, off, u16(Math.min(bits.x, SW_U16_MAX)));
+		return;
+	}
+	CodecOps.writeU32LE(dst, off, bits.x);
+	if (format == GpuFormat.RG32Uint || format == GpuFormat.RGBA32Uint) {
+		CodecOps.writeU32LE(dst, off + 4, bits.y);
+	}
+	if (format == GpuFormat.RGBA32Uint) {
+		CodecOps.writeU32LE(dst, off + 8, bits.z);
+		CodecOps.writeU32LE(dst, off + 12, bits.w);
+	}
+}
+
+/// The channels of a texel of an integer format, with 0, 0 and 1 for a missing green, blue and alpha.
+@send u32x4 readIntegerPixel(MemoryRange<u8> src, i64 off, GpuFormat format) {
+	if (format == GpuFormat.R16Uint) {
+		return u32x4(u32(CodecOps.readU16LE(src, off)), 0, 0, 1);
+	}
+	u32 r = CodecOps.readU32LE(src, off);
+	if (format == GpuFormat.RG32Uint) {
+		return u32x4(r, CodecOps.readU32LE(src, off + 4), 0, 1);
+	}
+	if (format == GpuFormat.RGBA32Uint) {
+		return u32x4(r, CodecOps.readU32LE(src, off + 4), CodecOps.readU32LE(src, off + 8), CodecOps.readU32LE(src, off + 12));
+	}
+	return u32x4(r, 0, 0, 1);
+}
+
+@inline @send u8 readStencilU8(MemoryRange<u8> src, i64 off, GpuFormat format) {
+	return src[off + (format == GpuFormat.D24PlusStencil8 ? 3 : 4)];
+}
+
+@inline @send void writeStencilU8(MemoryRange<u8> dst, i64 off, GpuFormat format, u8 stencil) {
+	dst[off + (format == GpuFormat.D24PlusStencil8 ? 3 : 4)] = stencil;
+}
+
+/// A depth as a comparison sees it: what the format stores, in steps of a 24-bit whole number for `D24PlusStencil8`.
+/// Each such step is a float too, so that every format compares floats.
+@inline @realtime f32 depthToStored(f32 depth, GpuFormat format) {
+	return format == GpuFormat.D24PlusStencil8 ? f32(floatToUnorm(depth, SW_D24_MAX)) : depth;
+}
+
+@inline @send f32 readStoredDepth(MemoryRange<u8> src, i64 off, GpuFormat format) {
+	u32 bits = CodecOps.readU32LE(src, off);
+	return format == GpuFormat.D24PlusStencil8 ? f32(bits & SW_D24_MAX) : Math.f32FromBits(bits);
+}
+
+/// Writes a depth in the steps of `depthToStored`, and leaves the stencil value next to it alone.
+@inline @send void writeStoredDepth(MemoryRange<u8> dst, i64 off, GpuFormat format, f32 stored) {
+	if (format == GpuFormat.D24PlusStencil8) {
+		CodecOps.writeU32LE(dst, off, (CodecOps.readU32LE(dst, off) & SW_STENCIL_MASK) | u32(i64(stored)));
+	} else {
+		CodecOps.writeF32LE(dst, off, stored);
+	}
+}
+
+/// The bytes of a software buffer.
+struct SoftwareBufferData {
 	MemoryRange<u8> bytes;
-	GpuResourceState state;
-
-	SoftwareBufferData(MemoryRange<u8> bytes, GpuResourceState state = GpuResourceState.Undefined) {
-		self.bytes = bytes;
-		self.state = state;
-	}
 }
 
-/// Backing storage, mip layout, and barrier state for one software reference texture (DAG leaf).
+/// The texels of a software texture, and where each mip level begins. A texture with several samples for each texel
+/// has all texels' first samples, then all second ones, and so on.
 class SoftwareTextureData {
 	i32 width;
 	i32 height;
@@ -309,410 +174,399 @@ class SoftwareTextureData {
 	GpuFormat format;
 	Vector<MipLevelLayout> mips;
 	i64 layerStrideBytes;
+	i64 texelBytes;
+	/// From a sample of a texel to its next one.
+	i64 sampleStrideBytes;
+	SoftwareSrgbTable? srgb;
+	bool integers;
 	MemoryRange<u8> bytes;
-	GpuResourceState state;
 
-	SoftwareTextureData(i32 width, i32 height, i32 arrayLayers, i32 mipLevels, GpuFormat format, Vector<MipLevelLayout> mips, i64 layerStrideBytes, MemoryRange<u8> bytes, GpuResourceState state = GpuResourceState.Undefined, GpuTextureDimension dimension = GpuTextureDimension.D2, i32 sampleCount = 1) {
-		self.width = width;
-		self.height = height;
-		self.arrayLayers = arrayLayers;
-		self.mipLevels = mipLevels;
-		self.sampleCount = sampleCount;
-		self.dimension = dimension;
-		self.format = format;
+	/// `bytes` has room for one sample of each texel. With more samples, the texture allocates its own memory.
+	SoftwareTextureData(GpuTextureDesc desc, Vector<MipLevelLayout> mips, i64 layerStrideBytes, MemoryRange<u8> bytes) {
+		self.width = desc.width;
+		self.height = desc.height;
+		self.arrayLayers = desc.depthOrArrayLayers;
+		self.mipLevels = desc.mipLevels;
+		self.sampleCount = desc.sampleCount;
+		self.dimension = desc.dimension;
+		self.format = desc.format;
 		self.mips = mips;
 		self.layerStrideBytes = layerStrideBytes;
-		self.bytes = bytes;
-		self.state = state;
+		self.texelBytes = i64(bytesPerPixel(desc.format));
+		self.sampleStrideBytes = bytes.length;
+		self.srgb = isSrgbFormat(desc.format) ? SoftwareSrgbTable() : null;
+		self.integers = isInteger(desc.format);
+		self.bytes = desc.sampleCount > 1 ? MemoryRange.allocate<u8>(checkedMulPositive(bytes.length, i64(desc.sampleCount), "texture samples")) : bytes;
 	}
 
-	@inline @range(min = 1) i32 sliceCountForMip(i32 mipLevel) {
-		if (self.dimension == GpuTextureDimension.D3) {
-			i32 m = Math.clamp(mipLevel, 0, self.mipLevels - 1);
-			return clampMin1I32(self.mips[i64(m)].depthSlices);
+	MipLevelLayout mipAt(i32 mipLevel) {
+		if (mipLevel < 0 || mipLevel >= self.mipLevels) {
+			throw IndexError(i64(mipLevel), i64(self.mipLevels));
 		}
-		return clampMin1I32(self.arrayLayers);
+		return self.mips[i64(mipLevel)];
 	}
 
-	@inline i64 sliceBaseOffset(i32 mipLevel, i32 arrayLayer) {
+	@inline @send @range(min = 1) i32 sliceCountForMip(i32 mipLevel) {
+		return self.dimension == GpuTextureDimension.D3 ? textureMipExtent(self.arrayLayers, mipLevel) : clampMin1I32(self.arrayLayers);
+	}
+
+	@inline @send i64 sliceBaseOffset(i32 mipLevel, i32 arrayLayer) {
 		MipLevelLayout mip = self.mips[i64(mipLevel)];
 		if (self.dimension == GpuTextureDimension.D3) {
-			return mip.byteOffset + i64(arrayLayer) * mip.sliceStride;
+			return mip.byteOffset + i64(arrayLayer) * mip.byteSize;
 		}
 		return i64(arrayLayer) * self.layerStrideBytes + mip.byteOffset;
 	}
-}
 
-@inline @realtime f32x4 borderColorRgba(GpuBorderColor color) {
-	switch (color) {
-		case GpuBorderColor.TransparentBlack:
-			return f32x4(0.0, 0.0, 0.0, 0.0);
-		case GpuBorderColor.OpaqueBlack:
-			return f32x4(0.0, 0.0, 0.0, 1.0);
-		case GpuBorderColor.OpaqueWhite:
-			return f32x4(1.0, 1.0, 1.0, 1.0);
+	/// Where the first sample of a texel is. The caller has checked that there is such a texel.
+	@inline @send i64 texelOffset(i32 x, i32 y, i32 mipLevel, i32 layer) {
+		return self.sliceBaseOffset(mipLevel, layer) + i64(y) * self.mips[i64(mipLevel)].rowPitch + i64(x) * self.texelBytes;
+	}
+
+	/// Writes a color at a byte offset. An integer format takes the whole numbers towards zero from it, and a depth
+	/// format its first channel, without changing the stencil value.
+	@send void write(i64 off, f32x4 rgba) {
+		MemoryRange<u8> dst = self.bytes;
+		switch (self.format) {
+			case GpuFormat.R8Unorm:
+				dst[off] = floatToUnorm8(rgba.x);
+			case GpuFormat.RG8Unorm:
+				dst[off] = floatToUnorm8(rgba.x);
+				dst[off + 1] = floatToUnorm8(rgba.y);
+			case GpuFormat.RGBA8Unorm:
+				CodecOps.writeU32LE(dst, off, floatToUnorm(rgba.x, 255) | (floatToUnorm(rgba.y, 255) << 8) | (floatToUnorm(rgba.z, 255) << 16) | (floatToUnorm(rgba.w, 255) << 24));
+			case GpuFormat.BGRA8Unorm:
+				CodecOps.writeU32LE(dst, off, floatToUnorm(rgba.z, 255) | (floatToUnorm(rgba.y, 255) << 8) | (floatToUnorm(rgba.x, 255) << 16) | (floatToUnorm(rgba.w, 255) << 24));
+			case GpuFormat.RGBA8UnormSrgb:
+				self.writeSrgb(off, rgba.x, rgba.y, rgba.z, rgba.w);
+			case GpuFormat.BGRA8UnormSrgb:
+				self.writeSrgb(off, rgba.z, rgba.y, rgba.x, rgba.w);
+			case GpuFormat.R16Float:
+				CodecOps.writeU16LE(dst, off, CodecOps.f32ToF16Bits(rgba.x));
+			case GpuFormat.RG16Float:
+				CodecOps.writeU16LE(dst, off, CodecOps.f32ToF16Bits(rgba.x));
+				CodecOps.writeU16LE(dst, off + 2, CodecOps.f32ToF16Bits(rgba.y));
+			case GpuFormat.RGBA16Float:
+				CodecOps.writeU16LE(dst, off, CodecOps.f32ToF16Bits(rgba.x));
+				CodecOps.writeU16LE(dst, off + 2, CodecOps.f32ToF16Bits(rgba.y));
+				CodecOps.writeU16LE(dst, off + 4, CodecOps.f32ToF16Bits(rgba.z));
+				CodecOps.writeU16LE(dst, off + 6, CodecOps.f32ToF16Bits(rgba.w));
+			case GpuFormat.R32Float:
+				CodecOps.writeF32LE(dst, off, rgba.x);
+			case GpuFormat.RG32Float:
+				CodecOps.writeF32LE(dst, off, rgba.x);
+				CodecOps.writeF32LE(dst, off + 4, rgba.y);
+			case GpuFormat.RGBA32Float:
+				CodecOps.writeF32LE(dst, off, rgba.x);
+				CodecOps.writeF32LE(dst, off + 4, rgba.y);
+				CodecOps.writeF32LE(dst, off + 8, rgba.z);
+				CodecOps.writeF32LE(dst, off + 12, rgba.w);
+			case GpuFormat.RGB10A2Unorm:
+				CodecOps.writeU32LE(dst, off, floatToUnorm(rgba.x, SW_RGB10_MAX) | (floatToUnorm(rgba.y, SW_RGB10_MAX) << 10) | (floatToUnorm(rgba.z, SW_RGB10_MAX) << 20) | (floatToUnorm(rgba.w, SW_A2_MAX) << 30));
+			case GpuFormat.R16Unorm:
+				CodecOps.writeU16LE(dst, off, u16(floatToUnorm(rgba.x, SW_U16_MAX)));
+			case GpuFormat.RGBA16Unorm:
+				CodecOps.writeU16LE(dst, off, u16(floatToUnorm(rgba.x, SW_U16_MAX)));
+				CodecOps.writeU16LE(dst, off + 2, u16(floatToUnorm(rgba.y, SW_U16_MAX)));
+				CodecOps.writeU16LE(dst, off + 4, u16(floatToUnorm(rgba.z, SW_U16_MAX)));
+				CodecOps.writeU16LE(dst, off + 6, u16(floatToUnorm(rgba.w, SW_U16_MAX)));
+			case GpuFormat.R16Uint:
+				writeIntegerPixel(dst, off, GpuFormat.R16Uint, floatToInteger(rgba, false));
+			case GpuFormat.R32Uint:
+				writeIntegerPixel(dst, off, GpuFormat.R32Uint, floatToInteger(rgba, false));
+			case GpuFormat.RG32Uint:
+				writeIntegerPixel(dst, off, GpuFormat.RG32Uint, floatToInteger(rgba, false));
+			case GpuFormat.RGBA32Uint:
+				writeIntegerPixel(dst, off, GpuFormat.RGBA32Uint, floatToInteger(rgba, false));
+			case GpuFormat.R32Sint:
+				writeIntegerPixel(dst, off, GpuFormat.R32Sint, floatToInteger(rgba, true));
+			case GpuFormat.D32Float:
+				writeStoredDepth(dst, off, GpuFormat.D32Float, depthToStored(rgba.x, GpuFormat.D32Float));
+			case GpuFormat.D24PlusStencil8:
+				writeStoredDepth(dst, off, GpuFormat.D24PlusStencil8, depthToStored(rgba.x, GpuFormat.D24PlusStencil8));
+			case GpuFormat.D32FloatStencil8:
+				writeStoredDepth(dst, off, GpuFormat.D32FloatStencil8, depthToStored(rgba.x, GpuFormat.D32FloatStencil8));
+		}
+	}
+
+	@send private void writeSrgb(i64 off, f32 first, f32 second, f32 third, f32 alpha) {
+		SoftwareSrgbTable? table = self.srgb;
+		if (table != null) {
+			CodecOps.writeU32LE(self.bytes, off, u32(table.encode(first)) | (u32(table.encode(second)) << 8) | (u32(table.encode(third)) << 16) | (floatToUnorm(alpha, 255) << 24));
+		}
+	}
+
+	/// The color at a byte offset. A missing green or blue is 0, and a missing alpha 1.
+	@send f32x4 read(i64 off) {
+		MemoryRange<u8> src = self.bytes;
+		switch (self.format) {
+			case GpuFormat.R8Unorm:
+				return f32x4(f32(src[off]) / 255.0, 0.0, 0.0, 1.0);
+			case GpuFormat.RG8Unorm:
+				return f32x4(f32(src[off]) / 255.0, f32(src[off + 1]) / 255.0, 0.0, 1.0);
+			case GpuFormat.RGBA8Unorm:
+				u32 rgba = CodecOps.readU32LE(src, off);
+				return f32x4(f32(rgba & 255), f32((rgba >> 8) & 255), f32((rgba >> 16) & 255), f32(rgba >> 24)) / 255.0;
+			case GpuFormat.BGRA8Unorm:
+				u32 bgra = CodecOps.readU32LE(src, off);
+				return f32x4(f32((bgra >> 16) & 255), f32((bgra >> 8) & 255), f32(bgra & 255), f32(bgra >> 24)) / 255.0;
+			case GpuFormat.RGBA8UnormSrgb:
+				return self.readSrgb(off, 0, 2);
+			case GpuFormat.BGRA8UnormSrgb:
+				return self.readSrgb(off, 2, 0);
+			case GpuFormat.R16Float:
+				return f32x4(CodecOps.f16BitsToF32(CodecOps.readU16LE(src, off)), 0.0, 0.0, 1.0);
+			case GpuFormat.RG16Float:
+				return f32x4(CodecOps.f16BitsToF32(CodecOps.readU16LE(src, off)), CodecOps.f16BitsToF32(CodecOps.readU16LE(src, off + 2)), 0.0, 1.0);
+			case GpuFormat.RGBA16Float:
+				return f32x4(CodecOps.f16BitsToF32(CodecOps.readU16LE(src, off)), CodecOps.f16BitsToF32(CodecOps.readU16LE(src, off + 2)), CodecOps.f16BitsToF32(CodecOps.readU16LE(src, off + 4)), CodecOps.f16BitsToF32(CodecOps.readU16LE(src, off + 6)));
+			case GpuFormat.R32Float:
+				return f32x4(CodecOps.readF32LE(src, off), 0.0, 0.0, 1.0);
+			case GpuFormat.RG32Float:
+				return f32x4(CodecOps.readF32LE(src, off), CodecOps.readF32LE(src, off + 4), 0.0, 1.0);
+			case GpuFormat.RGBA32Float:
+				return f32x4(CodecOps.readF32LE(src, off), CodecOps.readF32LE(src, off + 4), CodecOps.readF32LE(src, off + 8), CodecOps.readF32LE(src, off + 12));
+			case GpuFormat.RGB10A2Unorm:
+				u32 packed = CodecOps.readU32LE(src, off);
+				return f32x4(f32(packed & SW_RGB10_MAX), f32((packed >> 10) & SW_RGB10_MAX), f32((packed >> 20) & SW_RGB10_MAX), f32(packed >> 30)) / f32x4(1023.0, 1023.0, 1023.0, 3.0);
+			case GpuFormat.R16Unorm:
+				return f32x4(f32(CodecOps.readU16LE(src, off)) / 65535.0, 0.0, 0.0, 1.0);
+			case GpuFormat.RGBA16Unorm:
+				return f32x4(f32(CodecOps.readU16LE(src, off)), f32(CodecOps.readU16LE(src, off + 2)), f32(CodecOps.readU16LE(src, off + 4)), f32(CodecOps.readU16LE(src, off + 6))) / 65535.0;
+			case GpuFormat.R16Uint:
+				return integerToFloat(readIntegerPixel(src, off, GpuFormat.R16Uint), false);
+			case GpuFormat.R32Uint:
+				return integerToFloat(readIntegerPixel(src, off, GpuFormat.R32Uint), false);
+			case GpuFormat.RG32Uint:
+				return integerToFloat(readIntegerPixel(src, off, GpuFormat.RG32Uint), false);
+			case GpuFormat.RGBA32Uint:
+				return integerToFloat(readIntegerPixel(src, off, GpuFormat.RGBA32Uint), false);
+			case GpuFormat.R32Sint:
+				return integerToFloat(readIntegerPixel(src, off, GpuFormat.R32Sint), true);
+			case GpuFormat.D32Float:
+				return f32x4(readStoredDepth(src, off, GpuFormat.D32Float), 0.0, 0.0, 1.0);
+			case GpuFormat.D24PlusStencil8:
+				return f32x4(readStoredDepth(src, off, GpuFormat.D24PlusStencil8) / f32(SW_D24_MAX), 0.0, 0.0, 1.0);
+			case GpuFormat.D32FloatStencil8:
+				return f32x4(readStoredDepth(src, off, GpuFormat.D32FloatStencil8), 0.0, 0.0, 1.0);
+		}
+	}
+
+	@send private f32x4 readSrgb(i64 off, i64 red, i64 blue) {
+		SoftwareSrgbTable? table = self.srgb;
+		if (table == null) {
+			return f32x4(0.0);
+		}
+		MemoryRange<u8> src = self.bytes;
+		return f32x4(table.linear[i64(src[off + red])], table.linear[i64(src[off + 1])], table.linear[i64(src[off + blue])], f32(src[off + 3]) / 255.0);
+	}
+
+	/// Checks that a shader reads or writes this texture as what it holds.
+	@inline @send void requireIntegers(bool isSigned) {
+		if (!self.integers || isSignedInteger(self.format) != isSigned) {
+			throw InvalidArgumentError(isSigned ? "the texture's format doesn't hold signed whole numbers" : "the texture's format doesn't hold unsigned whole numbers");
+		}
+	}
+
+	/// The offset of the texel nearest to the one named, so that a load outside the texture reads its edge.
+	@send i64 nearestTexel(i32 x, i32 y, i32 mipLevel, i32 layer) {
+		i32 mip = Math.clamp(mipLevel, 0, self.mipLevels - 1);
+		i32 slice = Math.clamp(layer, 0, self.sliceCountForMip(mip) - 1);
+		i32 inX = Math.clamp(x, 0, textureMipExtent(self.width, mip) - 1);
+		i32 inY = Math.clamp(y, 0, textureMipExtent(self.height, mip) - 1);
+		return self.texelOffset(inX, inY, mip, slice);
+	}
+
+	/// Whether the texture has such a texel. A store to one that it doesn't have does nothing.
+	@send bool hasTexel(i32 x, i32 y, i32 mipLevel, i32 layer) {
+		return mipLevel >= 0 && mipLevel < self.mipLevels && layer >= 0 && layer < self.sliceCountForMip(mipLevel) && x >= 0 && y >= 0 && x < textureMipExtent(self.width, mipLevel) && y < textureMipExtent(self.height, mipLevel);
 	}
 }
 
-@inline @realtime i32 wrapTexelCoord(i32 coord, i32 extent, GpuAddressMode mode) {
-	if (extent <= 1) {
-		return 0;
+/// Fills all samples of a mip level's slice with one color. `scratch` has room for one texel.
+void clearSoftwareColor(SoftwareTextureData tex, i32 mip, i32 layer, f32x4 rgba, MemoryRange<u8> scratch) {
+	i64 texel = tex.texelBytes;
+	i64 first = tex.sliceBaseOffset(mip, layer);
+	tex.write(first, rgba);
+	scratch.copyRange(0, tex.bytes, first, texel);
+	i32 width = textureMipExtent(tex.width, mip);
+	for (i32 x = 1; x < width; x += 1) {
+		tex.bytes.copyRange(first + i64(x) * texel, scratch, 0, texel);
 	}
-	switch (mode) {
-		case GpuAddressMode.ClampToEdge:
-			return Math.clamp(coord, 0, extent - 1);
-		case GpuAddressMode.ClampToBorder:
-			return Math.clamp(coord, 0, extent - 1);
-		case GpuAddressMode.Repeat:
-			f64 ef = f64(extent);
-			i32 r = coord - i32(Math.floor(f64(coord) / ef)) * extent;
-			return Math.clamp(r, 0, extent - 1);
-		case GpuAddressMode.MirrorRepeat:
-			i32 period = extent * 2;
-			f64 pf = f64(period);
-			i32 m = coord - i32(Math.floor(f64(coord) / pf)) * period;
-			if (m < 0) {
-				m = 0;
+	i64 pitch = tex.mips[i64(mip)].rowPitch;
+	i32 height = textureMipExtent(tex.height, mip);
+	for (i64 s = 0; s < i64(tex.sampleCount); s += 1) {
+		for (i32 y = 0; y < height; y += 1) {
+			i64 row = first + s * tex.sampleStrideBytes + i64(y) * pitch;
+			if (row != first) {
+				tex.bytes.copyRange(row, tex.bytes, first, i64(width) * texel);
 			}
-			return m >= extent ? Math.clamp(period - 1 - m, 0, extent - 1) : Math.clamp(m, 0, extent - 1);
-	}
-}
-
-@inline @realtime f32 wrapNormalizedCoord(f32 u, GpuAddressMode mode) {
-	f64 d = f64(u);
-	if (!Math.isFinite(d)) {
-		return 0.0;
-	}
-	switch (mode) {
-		case GpuAddressMode.ClampToEdge:
-			return Math.clamp01(u);
-		case GpuAddressMode.ClampToBorder:
-			return u;
-		case GpuAddressMode.Repeat:
-			return f32(d - Math.floor(d));
-		case GpuAddressMode.MirrorRepeat:
-			f64 period = d - 2.0 * Math.floor(d * 0.5);
-			return period <= 1.0 ? f32(period) : f32(2.0 - period);
-	}
-}
-
-f32x4 readTextureTexel(SoftwareTextureData td, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
-	i32 mipIdx = Math.clamp(mipLevel, 0, td.mipLevels - 1);
-	i32 layIdx = Math.clamp(layer, 0, td.sliceCountForMip(mipIdx) - 1);
-	i32 mw = textureMipExtent(td.width, mipIdx);
-	i32 mh = textureMipExtent(td.height, mipIdx);
-	i32 cx = Math.clamp(x, 0, mw - 1);
-	i32 cy = Math.clamp(y, 0, mh - 1);
-	MipLevelLayout mip = td.mips[i64(mipIdx)];
-	i64 off = td.sliceBaseOffset(mipIdx, layIdx) + i64(cy) * mip.rowPitch + i64(cx) * bytesPerPixel(td.format);
-	return readFormatPixel(td.bytes, off, td.format);
-}
-
-void writeTextureTexel(SoftwareTextureData td, i32 x, i32 y, f32x4 rgba, i32 mipLevel = 0, i32 layer = 0) {
-	if (mipLevel < 0 || mipLevel >= td.mipLevels || layer < 0 || layer >= td.sliceCountForMip(mipLevel)) {
-		return;
-	}
-	i32 mw = textureMipExtent(td.width, mipLevel);
-	i32 mh = textureMipExtent(td.height, mipLevel);
-	if (x < 0 || y < 0 || x >= mw || y >= mh) {
-		return;
-	}
-	MipLevelLayout mip = td.mips[i64(mipLevel)];
-	i64 off = td.sliceBaseOffset(mipLevel, layer) + i64(y) * mip.rowPitch + i64(x) * bytesPerPixel(td.format);
-	writeFormatPixel(td.bytes, off, td.format, rgba);
-}
-
-f32x4 fetchSampledTexel(SoftwareTextureData td, i32 x, i32 y, i32 mipIdx, i32 layer, GpuAddressMode addrU, GpuAddressMode addrV, GpuBorderColor border) {
-	i32 mw = textureMipExtent(td.width, mipIdx);
-	i32 mh = textureMipExtent(td.height, mipIdx);
-	if ((addrU == GpuAddressMode.ClampToBorder && (x < 0 || x >= mw)) || (addrV == GpuAddressMode.ClampToBorder && (y < 0 || y >= mh))) {
-		return borderColorRgba(border);
-	}
-	return readTextureTexel(td, wrapTexelCoord(x, mw, addrU), wrapTexelCoord(y, mh, addrV), mipIdx, layer);
-}
-
-f32x4 sampleSingleMip(SoftwareTextureData td, i32 mipIdx, i32 layer, GpuFilterMode filt, GpuAddressMode addrU, GpuAddressMode addrV, GpuBorderColor border, f32 u, f32 v) {
-	i32 w = textureMipExtent(td.width, mipIdx);
-	i32 h = textureMipExtent(td.height, mipIdx);
-	f32 wu = wrapNormalizedCoord(u, addrU);
-	f32 wv = wrapNormalizedCoord(v, addrV);
-	switch (filt) {
-		case GpuFilterMode.Nearest:
-			i32 ix = clampFiniteToI32(Math.floor(f64(wu) * f64(w)), -1, w);
-			i32 iy = clampFiniteToI32(Math.floor(f64(wv) * f64(h)), -1, h);
-			return fetchSampledTexel(td, ix, iy, mipIdx, layer, addrU, addrV, border);
-		case GpuFilterMode.Linear:
-			f64 tx = f64(wu) * f64(w) - 0.5;
-			f64 ty = f64(wv) * f64(h) - 0.5;
-			i32 x0 = clampFiniteToI32(Math.floor(tx), -2, w + 1);
-			i32 y0 = clampFiniteToI32(Math.floor(ty), -2, h + 1);
-			f32 fx = Math.clamp01(f32(tx - Math.floor(tx)));
-			f32 fy = Math.clamp01(f32(ty - Math.floor(ty)));
-			f32x4 c00 = fetchSampledTexel(td, x0, y0, mipIdx, layer, addrU, addrV, border);
-			f32x4 c10 = fetchSampledTexel(td, x0 + 1, y0, mipIdx, layer, addrU, addrV, border);
-			f32x4 c01 = fetchSampledTexel(td, x0, y0 + 1, mipIdx, layer, addrU, addrV, border);
-			f32x4 c11 = fetchSampledTexel(td, x0 + 1, y0 + 1, mipIdx, layer, addrU, addrV, border);
-			f32x4 top = c00 + (c10 - c00) * f32x4(fx);
-			f32x4 bot = c01 + (c11 - c01) * f32x4(fx);
-			return top + (bot - top) * f32x4(fy);
-	}
-}
-
-f32x4 sampleTexture2DLevel(SoftwareTextureData td, SamplerDesc? sampler, f32 u, f32 v, f32 lod = 0.0, i32 layer = 0) {
-	GpuFilterMode magF = sampler.magFilter || GpuFilterMode.Nearest;
-	GpuFilterMode minF = sampler.minFilter || GpuFilterMode.Nearest;
-	GpuFilterMode mipF = sampler.mipFilter || GpuFilterMode.Nearest;
-	GpuAddressMode addrU = sampler.addressU || GpuAddressMode.ClampToEdge;
-	GpuAddressMode addrV = sampler.addressV || GpuAddressMode.ClampToEdge;
-	GpuBorderColor border = sampler.borderColor || GpuBorderColor.TransparentBlack;
-	f32 lodMin = sampler.lodMinClamp || 0.0;
-	f32 lodMax = sampler.lodMaxClamp || SW_DEFAULT_LOD_MAX;
-	f32 cleanLod = Math.isFinite(f64(lod)) ? Math.clamp(lod, lodMin, lodMax) : lodMin;
-	f32 clampedLod = Math.clamp(cleanLod, 0.0, f32(td.mipLevels - 1));
-	GpuFilterMode filt = clampedLod > 0.0 ? minF : magF;
-	if (td.mipLevels <= 1 || mipF == GpuFilterMode.Nearest) {
-		i32 mipIdx = clampFiniteToI32(Math.floor(f64(clampedLod) + 0.5), 0, td.mipLevels - 1);
-		return sampleSingleMip(td, mipIdx, layer, filt, addrU, addrV, border, u, v);
-	}
-	i32 m0 = clampFiniteToI32(Math.floor(f64(clampedLod)), 0, td.mipLevels - 1);
-	i32 m1 = Math.min(m0 + 1, td.mipLevels - 1);
-	f32 frac = clampedLod - f32(m0);
-	f32x4 s0 = sampleSingleMip(td, m0, layer, filt, addrU, addrV, border, u, v);
-	if (m1 == m0 || frac <= 0.0) {
-		return s0;
-	}
-	f32x4 s1 = sampleSingleMip(td, m1, layer, filt, addrU, addrV, border, u, v);
-	return s0 + (s1 - s0) * f32x4(frac);
-}
-
-f32x4 sampleTexture2D(SoftwareTextureData td, SamplerDesc? sampler, f32 u, f32 v) {
-	return sampleTexture2DLevel(td, sampler, u, v, 0.0, 0);
-}
-
-f32x4 sampleTexture1D(SoftwareTextureData td, SamplerDesc? sampler, f32 u, f32 lod = 0.0) {
-	return sampleTexture2DLevel(td, sampler, u, 0.5, lod, 0);
-}
-
-f32x4 sampleTexture3D(SoftwareTextureData td, SamplerDesc? sampler, f32 u, f32 v, f32 w, f32 lod = 0.0) {
-	GpuFilterMode magF = sampler.magFilter || GpuFilterMode.Nearest;
-	GpuFilterMode minF = sampler.minFilter || GpuFilterMode.Nearest;
-	GpuAddressMode addrU = sampler.addressU || GpuAddressMode.ClampToEdge;
-	GpuAddressMode addrV = sampler.addressV || GpuAddressMode.ClampToEdge;
-	GpuAddressMode addrW = sampler.addressW || GpuAddressMode.ClampToEdge;
-	GpuBorderColor border = sampler.borderColor || GpuBorderColor.TransparentBlack;
-	f32 lodMin = sampler.lodMinClamp || 0.0;
-	f32 lodMax = sampler.lodMaxClamp || SW_DEFAULT_LOD_MAX;
-	f32 clampedLod = Math.clamp(Math.isFinite(f64(lod)) ? Math.clamp(lod, lodMin, lodMax) : lodMin, 0.0, f32(td.mipLevels - 1));
-	i32 mipIdx = clampFiniteToI32(Math.floor(f64(clampedLod) + 0.5), 0, td.mipLevels - 1);
-	GpuFilterMode filt = clampedLod > 0.0 ? minF : magF;
-	i32 d = td.sliceCountForMip(mipIdx);
-	f32 ww = wrapNormalizedCoord(w, addrW);
-	if (filt == GpuFilterMode.Nearest) {
-		i32 iz = clampFiniteToI32(Math.floor(f64(ww) * f64(d)), -1, d);
-		if (addrW == GpuAddressMode.ClampToBorder && (iz < 0 || iz >= d)) {
-			return borderColorRgba(border);
-		}
-		return sampleSingleMip(td, mipIdx, wrapTexelCoord(iz, d, addrW), filt, addrU, addrV, border, u, v);
-	}
-	f64 tz = f64(ww) * f64(d) - 0.5;
-	i32 z0 = clampFiniteToI32(Math.floor(tz), -2, d + 1);
-	f32 fz = Math.clamp01(f32(tz - Math.floor(tz)));
-	f32x4 c0 = (addrW == GpuAddressMode.ClampToBorder && (z0 < 0 || z0 >= d)) ? borderColorRgba(border) : sampleSingleMip(td, mipIdx, wrapTexelCoord(z0, d, addrW), filt, addrU, addrV, border, u, v);
-	f32x4 c1 = (addrW == GpuAddressMode.ClampToBorder && (z0 + 1 < 0 || z0 + 1 >= d)) ? borderColorRgba(border) : sampleSingleMip(td, mipIdx, wrapTexelCoord(z0 + 1, d, addrW), filt, addrU, addrV, border, u, v);
-	return c0 + (c1 - c0) * f32x4(fz);
-}
-
-f32x4 sampleTextureCube(SoftwareTextureData td, SamplerDesc? sampler, f32 dx, f32 dy, f32 dz, f32 lod = 0.0) {
-	f64 ax = Math.absFloat(f64(dx));
-	f64 ay = Math.absFloat(f64(dy));
-	f64 az = Math.absFloat(f64(dz));
-	i32 face = 0;
-	f64 sc = 0.0;
-	f64 tc = 0.0;
-	f64 ma = 1.0;
-	if (ax >= ay && ax >= az && ax > 0.0) {
-		ma = ax;
-		if (dx >= 0.0) {
-			face = 0;
-			sc = -f64(dz);
-			tc = -f64(dy);
-		} else {
-			face = 1;
-			sc = f64(dz);
-			tc = -f64(dy);
-		}
-	} else if (ay >= ax && ay >= az && ay > 0.0) {
-		ma = ay;
-		if (dy >= 0.0) {
-			face = 2;
-			sc = f64(dx);
-			tc = f64(dz);
-		} else {
-			face = 3;
-			sc = f64(dx);
-			tc = -f64(dz);
-		}
-	} else if (az > 0.0) {
-		ma = az;
-		if (dz >= 0.0) {
-			face = 4;
-			sc = f64(dx);
-			tc = -f64(dy);
-		} else {
-			face = 5;
-			sc = -f64(dx);
-			tc = -f64(dy);
 		}
 	}
-	f32 u = f32(0.5 * (sc / ma + 1.0));
-	f32 v = f32(0.5 * (tc / ma + 1.0));
-	return sampleTexture2DLevel(td, sampler, u, v, lod, face);
 }
 
-f32 sampleCompareSingleMip(SoftwareTextureData td, i32 mipIdx, i32 layer, GpuCompareOp cmpOp, GpuFilterMode filt, GpuAddressMode addrU, GpuAddressMode addrV, GpuBorderColor border, f32 u, f32 v, f32 refDepth) {
-	i32 w = textureMipExtent(td.width, mipIdx);
-	i32 h = textureMipExtent(td.height, mipIdx);
-	f32 wu = wrapNormalizedCoord(u, addrU);
-	f32 wv = wrapNormalizedCoord(v, addrV);
-	switch (filt) {
-		case GpuFilterMode.Nearest:
-			i32 ix = clampFiniteToI32(Math.floor(f64(wu) * f64(w)), -1, w);
-			i32 iy = clampFiniteToI32(Math.floor(f64(wv) * f64(h)), -1, h);
-			return evalCompareOp(cmpOp, refDepth, fetchSampledTexel(td, ix, iy, mipIdx, layer, addrU, addrV, border).x) ? 1.0 : 0.0;
-		case GpuFilterMode.Linear:
-			f64 tx = f64(wu) * f64(w) - 0.5;
-			f64 ty = f64(wv) * f64(h) - 0.5;
-			i32 x0 = clampFiniteToI32(Math.floor(tx), -2, w + 1);
-			i32 y0 = clampFiniteToI32(Math.floor(ty), -2, h + 1);
-			f32 fx = Math.clamp01(f32(tx - Math.floor(tx)));
-			f32 fy = Math.clamp01(f32(ty - Math.floor(ty)));
-			f32 p00 = evalCompareOp(cmpOp, refDepth, fetchSampledTexel(td, x0, y0, mipIdx, layer, addrU, addrV, border).x) ? 1.0 : 0.0;
-			f32 p10 = evalCompareOp(cmpOp, refDepth, fetchSampledTexel(td, x0 + 1, y0, mipIdx, layer, addrU, addrV, border).x) ? 1.0 : 0.0;
-			f32 p01 = evalCompareOp(cmpOp, refDepth, fetchSampledTexel(td, x0, y0 + 1, mipIdx, layer, addrU, addrV, border).x) ? 1.0 : 0.0;
-			f32 p11 = evalCompareOp(cmpOp, refDepth, fetchSampledTexel(td, x0 + 1, y0 + 1, mipIdx, layer, addrU, addrV, border).x) ? 1.0 : 0.0;
-			f32 top = p00 + (p10 - p00) * fx;
-			f32 bot = p01 + (p11 - p01) * fx;
-			return top + (bot - top) * fy;
+/// Sets the depth, the stencil value or both of all samples of a mip level's slice. What is `null` stays.
+void clearSoftwareDepthStencil(SoftwareTextureData tex, i32 mip, i32 layer, f32? depth, u8? stencil) {
+	bool stores = stencil != null && hasStencil(tex.format);
+	f32 stored = depthToStored(depth || 0.0, tex.format);
+	i64 pitch = tex.mips[i64(mip)].rowPitch;
+	i32 width = textureMipExtent(tex.width, mip);
+	i32 height = textureMipExtent(tex.height, mip);
+	for (i64 s = 0; s < i64(tex.sampleCount); s += 1) {
+		for (i32 y = 0; y < height; y += 1) {
+			i64 at = tex.sliceBaseOffset(mip, layer) + s * tex.sampleStrideBytes + i64(y) * pitch;
+			for (i32 x = 0; x < width; x += 1) {
+				if (depth != null) {
+					writeStoredDepth(tex.bytes, at, tex.format, stored);
+				}
+				if (stores) {
+					writeStencilU8(tex.bytes, at, tex.format, stencil || 0);
+				}
+				at += tex.texelBytes;
+			}
+		}
 	}
 }
 
-f32 sampleTexture2DCompare(SoftwareTextureData td, SamplerDesc? sampler, f32 u, f32 v, f32 refDepth, f32 lod = 0.0, i32 layer = 0) {
-	GpuCompareOp cmpOp = sampler.compareOp || GpuCompareOp.LessEqual;
-	GpuFilterMode magF = sampler.magFilter || GpuFilterMode.Nearest;
-	GpuFilterMode minF = sampler.minFilter || GpuFilterMode.Nearest;
-	GpuFilterMode mipF = sampler.mipFilter || GpuFilterMode.Nearest;
-	GpuAddressMode addrU = sampler.addressU || GpuAddressMode.ClampToEdge;
-	GpuAddressMode addrV = sampler.addressV || GpuAddressMode.ClampToEdge;
-	GpuBorderColor border = sampler.borderColor || GpuBorderColor.OpaqueWhite;
-	f32 lodMin = sampler.lodMinClamp || 0.0;
-	f32 lodMax = sampler.lodMaxClamp || SW_DEFAULT_LOD_MAX;
-	f32 cleanLod = Math.isFinite(f64(lod)) ? Math.clamp(lod, lodMin, lodMax) : lodMin;
-	f32 clampedLod = Math.clamp(cleanLod, 0.0, f32(td.mipLevels - 1));
-	GpuFilterMode filt = clampedLod > 0.0 ? minF : magF;
-	if (td.mipLevels <= 1 || mipF == GpuFilterMode.Nearest) {
-		i32 mipIdx = clampFiniteToI32(Math.floor(f64(clampedLod) + 0.5), 0, td.mipLevels - 1);
-		return sampleCompareSingleMip(td, mipIdx, layer, cmpOp, filt, addrU, addrV, border, u, v, refDepth);
-	}
-	i32 m0 = clampFiniteToI32(Math.floor(f64(clampedLod)), 0, td.mipLevels - 1);
-	i32 m1 = Math.min(m0 + 1, td.mipLevels - 1);
-	f32 frac = clampedLod - f32(m0);
-	f32 c0 = sampleCompareSingleMip(td, m0, layer, cmpOp, filt, addrU, addrV, border, u, v, refDepth);
-	if (m1 == m0 || frac <= 0.0) {
-		return c0;
-	}
-	f32 c1 = sampleCompareSingleMip(td, m1, layer, cmpOp, filt, addrU, addrV, border, u, v, refDepth);
-	return c0 + (c1 - c0) * frac;
+/// Whether each byte of a texel is a color from 0 to 1 without a curve. Averages of those are exact in whole numbers.
+@inline @realtime bool hasPlainBytes(GpuFormat format) {
+	return format == GpuFormat.RGBA8Unorm || format == GpuFormat.BGRA8Unorm || format == GpuFormat.RG8Unorm || format == GpuFormat.R8Unorm;
 }
 
-void generateSoftwareMipmaps(SoftwareTextureData td) {
-	if (isDepth(td.format) || isInteger(td.format) || td.sampleCount > 1 || td.dimension == GpuTextureDimension.D1) {
-		throw InvalidArgumentError("GenerateMipmaps requires a single-sample filterable color 2D/2DArray/3D/Cube texture");
-	}
-	if (td.mipLevels <= 1) {
-		return;
-	}
-	if (td.dimension == GpuTextureDimension.D3) {
-		for (i32 m = 1; m < td.mipLevels; m += 1) {
-			i32 srcW = textureMipExtent(td.width, m - 1);
-			i32 srcH = textureMipExtent(td.height, m - 1);
-			i32 srcD = td.sliceCountForMip(m - 1);
-			i32 dstW = textureMipExtent(td.width, m);
-			i32 dstH = textureMipExtent(td.height, m);
-			i32 dstD = td.sliceCountForMip(m);
-			for (i32 z = 0; z < dstD; z += 1) {
-				i32 sz0 = z * 2;
-				i32 sz1 = Math.min(sz0 + 1, srcD - 1);
-				for (i32 y = 0; y < dstH; y += 1) {
-					i32 sy0 = y * 2;
-					i32 sy1 = Math.min(sy0 + 1, srcH - 1);
-					for (i32 x = 0; x < dstW; x += 1) {
-						i32 sx0 = x * 2;
-						i32 sx1 = Math.min(sx0 + 1, srcW - 1);
-						f32x4 a = readTextureTexel(td, sx0, sy0, m - 1, sz0) + readTextureTexel(td, sx1, sy0, m - 1, sz0) + readTextureTexel(td, sx0, sy1, m - 1, sz0) + readTextureTexel(td, sx1, sy1, m - 1, sz0);
-						f32x4 b = readTextureTexel(td, sx0, sy0, m - 1, sz1) + readTextureTexel(td, sx1, sy0, m - 1, sz1) + readTextureTexel(td, sx0, sy1, m - 1, sz1) + readTextureTexel(td, sx1, sy1, m - 1, sz1);
-						writeTextureTexel(td, x, y, (a + b) * f32x4(0.125), m, z);
+/// The texels along one axis that a level's texel `at` is made of, and how much of the second goes in.
+@inline @realtime (i32, i32, f32) mipSource(i32 at, i32 from, i32 to) {
+	f64 center = (f64(at) + 0.5) * f64(from) / f64(to) - 0.5;
+	i32 first = i32(Math.floor(center));
+	return (first, Math.min(first + 1, from - 1), f32(center - f64(first)));
+}
+
+/// Fills every mip level from the one above it.
+///
+/// Each texel is a linear sample of the level above at its own center, which is what `vkCmdBlitImage` with a linear
+/// filter does: the average of 2 x 2 texels where a side is even. Where a side is odd, the four texels nearest to the
+/// center count by their distance. sRGB colors are averaged as linear ones. Direct3D 12 has no such command, and Metal
+/// doesn't say how `generateMipmaps` weighs the texels of an odd side.
+void generateSoftwareMipmaps(SoftwareTextureData tex) {
+	i32 layers = tex.dimension == GpuTextureDimension.D3 ? 1 : tex.arrayLayers;
+	for (i32 m = 1; m < tex.mipLevels; m += 1) {
+		i32 fromW = textureMipExtent(tex.width, m - 1);
+		i32 fromH = textureMipExtent(tex.height, m - 1);
+		i32 toW = textureMipExtent(tex.width, m);
+		i32 toH = textureMipExtent(tex.height, m);
+		bool plain = hasPlainBytes(tex.format) && tex.dimension != GpuTextureDimension.D3;
+		for (i32 layer = 0; layer < layers; layer += 1) {
+			if (plain && (fromW & 1) == 0 && (fromH & 1) == 0) {
+				halveSoftwareLevel(tex, m, layer, toW, toH);
+				continue;
+			}
+			if (plain) {
+				averageSoftwareLevel(tex, m, layer, fromW, fromH, toW, toH);
+				continue;
+			}
+			i32 slices = tex.dimension == GpuTextureDimension.D3 ? tex.sliceCountForMip(m) : 1;
+			for (i32 z = 0; z < slices; z += 1) {
+				var (z0, z1, fz) = tex.dimension == GpuTextureDimension.D3 ? mipSource(z, tex.sliceCountForMip(m - 1), slices) : (layer, layer, f32(0.0));
+				for (i32 y = 0; y < toH; y += 1) {
+					var (y0, y1, fy) = mipSource(y, fromH, toH);
+					for (i32 x = 0; x < toW; x += 1) {
+						var (x0, x1, fx) = mipSource(x, fromW, toW);
+						f32x4 near = blendFourTexels(tex, m - 1, z0, x0, x1, fx, y0, y1, fy);
+						f32x4 far = z1 == z0 ? near : blendFourTexels(tex, m - 1, z1, x0, x1, fx, y0, y1, fy);
+						tex.write(tex.texelOffset(x, y, m, tex.dimension == GpuTextureDimension.D3 ? z : layer), near + (far - near) * fz);
 					}
 				}
 			}
 		}
-		return;
 	}
-	for (i32 lay = 0; lay < td.arrayLayers; lay += 1) {
-		for (i32 m = 1; m < td.mipLevels; m += 1) {
-			i32 srcW = textureMipExtent(td.width, m - 1);
-			i32 srcH = textureMipExtent(td.height, m - 1);
-			i32 dstW = textureMipExtent(td.width, m);
-			i32 dstH = textureMipExtent(td.height, m);
-			for (i32 y = 0; y < dstH; y += 1) {
-				i32 sy0 = y * 2;
-				i32 sy1 = Math.min(sy0 + 1, srcH - 1);
-				for (i32 x = 0; x < dstW; x += 1) {
-					i32 sx0 = x * 2;
-					i32 sx1 = Math.min(sx0 + 1, srcW - 1);
-					f32x4 avg = (readTextureTexel(td, sx0, sy0, m - 1, lay) + readTextureTexel(td, sx1, sy0, m - 1, lay) + readTextureTexel(td, sx0, sy1, m - 1, lay) + readTextureTexel(td, sx1, sy1, m - 1, lay)) * f32x4(0.25);
-					writeTextureTexel(td, x, y, avg, m, lay);
-				}
+}
+
+f32x4 blendFourTexels(SoftwareTextureData tex, i32 mip, i32 slice, i32 x0, i32 x1, f32 fx, i32 y0, i32 y1, f32 fy) {
+	f32x4 upperLeft = tex.read(tex.texelOffset(x0, y0, mip, slice));
+	f32x4 upperRight = tex.read(tex.texelOffset(x1, y0, mip, slice));
+	f32x4 lowerLeft = tex.read(tex.texelOffset(x0, y1, mip, slice));
+	f32x4 lowerRight = tex.read(tex.texelOffset(x1, y1, mip, slice));
+	f32x4 upper = upperLeft + (upperRight - upperLeft) * fx;
+	f32x4 lower = lowerLeft + (lowerRight - lowerLeft) * fx;
+	return upper + (lower - upper) * fy;
+}
+
+/// Fills a level from one with twice its width and height, byte by byte.
+void halveSoftwareLevel(SoftwareTextureData tex, i32 mip, i32 layer, i32 width, i32 height) {
+	MemoryRange<u8> bytes = tex.bytes;
+	i64 texel = tex.texelBytes;
+	i64 pitch = tex.mips[i64(mip - 1)].rowPitch;
+	for (i32 y = 0; y < height; y += 1) {
+		i64 from = tex.texelOffset(0, y * 2, mip - 1, layer);
+		i64 to = tex.texelOffset(0, y, mip, layer);
+		for (i32 x = 0; x < width; x += 1) {
+			for (i64 c = 0; c < texel; c += 1) {
+				u32 sum = u32(bytes[from + c]) + u32(bytes[from + texel + c]) + u32(bytes[from + pitch + c]) + u32(bytes[from + pitch + texel + c]);
+				bytes[to + c] = u8((sum + 2) >> 2);
 			}
+			from += texel * 2;
+			to += texel;
 		}
 	}
 }
 
-void copySoftwareTextureToTexture(SoftwareTextureData src, i32 srcMip, i32 srcLayer, i32 srcX, i32 srcY, SoftwareTextureData dst, i32 dstMip, i32 dstLayer, i32 dstX, i32 dstY, i32 width, i32 height) {
-	if (src.format != dst.format) {
-		throw InvalidArgumentError("CopyTextureToTexture requires matching source and destination formats");
-	}
-	if (src.sampleCount != dst.sampleCount) {
-		throw InvalidArgumentError("CopyTextureToTexture requires matching sample counts");
-	}
-	if (srcMip < 0 || srcMip >= src.mipLevels || dstMip < 0 || dstMip >= dst.mipLevels) {
-		throw IndexError(i64(srcMip), i64(src.mipLevels));
-	}
-	i32 srcSlices = src.sliceCountForMip(srcMip);
-	i32 dstSlices = dst.sliceCountForMip(dstMip);
-	if (srcLayer < 0 || srcLayer >= srcSlices || dstLayer < 0 || dstLayer >= dstSlices) {
-		throw IndexError(i64(srcLayer), i64(srcSlices));
-	}
-	i32 sw = textureMipExtent(src.width, srcMip);
-	i32 sh = textureMipExtent(src.height, srcMip);
-	i32 dw = textureMipExtent(dst.width, dstMip);
-	i32 dh = textureMipExtent(dst.height, dstMip);
-	if (srcX < 0 || srcY < 0 || dstX < 0 || dstY < 0 || width <= 0 || height <= 0 || width > sw || height > sh || srcX > sw - width || srcY > sh - height || width > dw || height > dh || dstX > dw - width || dstY > dh - height) {
-		throw InvalidArgumentError("CopyTextureToTexture region exceeds mip dimensions");
-	}
-	i64 bpp = bytesPerPixel(src.format);
-	i64 rowBytes = i64(width) * bpp;
-	MipLevelLayout sm = src.mips[i64(srcMip)];
-	MipLevelLayout dm = dst.mips[i64(dstMip)];
-	i64 sBase = src.sliceBaseOffset(srcMip, srcLayer);
-	i64 dBase = dst.sliceBaseOffset(dstMip, dstLayer);
-	bool reverseRows = src === dst && srcMip == dstMip && srcLayer == dstLayer && dstY > srcY;
-	if (reverseRows) {
-		for (i32 r = height - 1; r >= 0; r -= 1) {
-			dst.bytes.copyRange(dBase + i64(dstY + r) * dm.rowPitch + i64(dstX) * bpp, src.bytes, sBase + i64(srcY + r) * sm.rowPitch + i64(srcX) * bpp, rowBytes);
+/// Fills a level from one with any size, byte by byte. The weights are whole numbers over twice the new size, so a value
+/// in the middle between two codes is seen as that, and rounded up.
+void averageSoftwareLevel(SoftwareTextureData tex, i32 mip, i32 layer, i32 fromW, i32 fromH, i32 toW, i32 toH) {
+	MemoryRange<u8> bytes = tex.bytes;
+	i64 texel = tex.texelBytes;
+	i64 stepX = i64(toW) * 2;
+	i64 stepY = i64(toH) * 2;
+	i64 whole = stepX * stepY;
+	for (i32 y = 0; y < toH; y += 1) {
+		i64 atY = i64(y * 2 + 1) * i64(fromH) - i64(toH);
+		i32 y0 = i32(atY / stepY);
+		i64 down = atY - i64(y0) * stepY;
+		i64 upper = tex.texelOffset(0, y0, mip - 1, layer);
+		i64 lower = tex.texelOffset(0, Math.min(y0 + 1, fromH - 1), mip - 1, layer);
+		i64 to = tex.texelOffset(0, y, mip, layer);
+		for (i32 x = 0; x < toW; x += 1) {
+			i64 atX = i64(x * 2 + 1) * i64(fromW) - i64(toW);
+			i64 x0 = atX / stepX;
+			i64 across = atX - x0 * stepX;
+			i64 left = x0 * texel;
+			i64 right = Math.min(x0 + 1, i64(fromW) - 1) * texel;
+			for (i64 c = 0; c < texel; c += 1) {
+				i64 above = i64(bytes[upper + left + c]) * (stepX - across) + i64(bytes[upper + right + c]) * across;
+				i64 below = i64(bytes[lower + left + c]) * (stepX - across) + i64(bytes[lower + right + c]) * across;
+				bytes[to + c] = u8(((above * (stepY - down) + below * down) * 2 + whole) / (whole * 2));
+			}
+			to += texel;
 		}
-		return;
 	}
-	for (i32 r = 0; r < height; r += 1) {
-		dst.bytes.copyRange(dBase + i64(dstY + r) * dm.rowPitch + i64(dstX) * bpp, src.bytes, sBase + i64(srcY + r) * sm.rowPitch + i64(srcX) * bpp, rowBytes);
+}
+
+/// Writes the average of the samples of each texel of `source` to `target`, which has one sample. sRGB colors are
+/// averaged as linear ones, as both APIs say.
+void resolveSoftwareSamples(SoftwareTextureData source, TextureRegion from, SoftwareTextureData target, TextureRegion to, i32 width, i32 height) {
+	i64 samples = i64(source.sampleCount);
+	bool plain = hasPlainBytes(source.format) && source.format == target.format;
+	f32 share = 1.0 / f32(source.sampleCount);
+	for (i32 y = 0; y < height; y += 1) {
+		i64 at = source.texelOffset(from.x, from.y + y, from.mipLevel, from.slice);
+		i64 out = target.texelOffset(to.x, to.y + y, to.mipLevel, to.slice);
+		for (i32 x = 0; x < width; x += 1) {
+			if (plain) {
+				for (i64 c = 0; c < source.texelBytes; c += 1) {
+					i64 sum = 0;
+					for (i64 s = 0; s < samples; s += 1) {
+						sum += i64(source.bytes[at + s * source.sampleStrideBytes + c]);
+					}
+					target.bytes[out + c] = u8((sum * 2 + samples) / (samples * 2));
+				}
+			} else {
+				f32x4 sum = source.read(at);
+				for (i64 s = 1; s < samples; s += 1) {
+					sum += source.read(at + s * source.sampleStrideBytes);
+				}
+				target.write(out, sum * share);
+			}
+			at += source.texelBytes;
+			out += target.texelBytes;
+		}
 	}
 }

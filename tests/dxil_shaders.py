@@ -70,6 +70,10 @@ struct Span {
 HELPERS = """
 const f32 GAIN = 1.5;
 const f32x4 BIAS = f32x4(0.25, 0.5, 0.75, 1.0) * GAIN;
+const f32 PART = GAIN * 0.25;
+const f32 CHOSEN = GAIN > 1.0 ? PART : 3.0;
+const f32 OTHER = GAIN < 1.0 ? 4.0 : PART * 2.0;
+const f32 BOTH = OTHER > 100.0 ? CHOSEN : OTHER + (PART > 0.0 ? 0.5 : GAIN);
 
 f32 pick(bool first, f32 a, f32 b) { return first ? a : b; }
 
@@ -120,6 +124,10 @@ KERNELS = {
     # Calls that follow one another, which are written in place and share their variables.
     **{name: Kernel("f32", f"f32 x = a; {'x = sumTo(x, 3) * 0.25; ' * calls}return x;", (reals("f32", 1),))
        for name, calls in {"twice": 2, "often": 40}.items()},
+    # Constants that need others, some of them first inside of a branch, and that are first read between calls.
+    "chosen": Kernel("f32", "return a > 0.0 ? CHOSEN * a : PART - a;", (reals("f32", 1),)),
+    "early": Kernel("f32", "f32 x = sumTo(a, 4); x = larger(x, a) + sumTo(x, 2); f32 y = OTHER; x = sumTo(x, 3); return x + y * BOTH + OTHER;",
+                    (reals("f32", 1),)),
     # Every kind of f32 as an integer: it stops at the type's lowest and highest value, and NaN gives 0.
     "stopped": Kernel("i64x4", "f32 x = Math.f32FromBits(a); return i64x4(i64(i32(x)) ^ i64(u32(x)) << 1, i64(x), i64(u64(x)), "
                                "i64(i8(x)) * 7 + i64(u8(x)) * 77777 + i64(i16(x)) * 777777777 + i64(u16(x)) * 7777777777777);",
@@ -197,6 +205,21 @@ public struct Tint { f32x4 color; f32 gain; }
 	output[i] = u32x4(Gpu.localId().x, Gpu.workgroupId().x, Gpu.globalId().y, i);
 }
 
+u32 twisted(u32 x) {
+	u32 y = x * 3;
+	if (y > 40) { return y - 7; }
+	return y + 1;
+}
+
+/// Reads its values after calls, whose variables other calls use again.
+@gpu(compute) public void late(WriteBuffer<u32> output, u32 k, Tint tint) {
+	u32 i = Gpu.globalId().x;
+	u32 a = twisted(i);
+	u32 b = twisted(a);
+	output[i] = b + k;
+	if (i % 2 == 0) { output[i] = twisted(b) + k + u32(tint.gain); }
+}
+
 f32 readAt(ReadBuffer<f32> from, u32 i) { return from[i]; }
 
 void addTo(ReadWriteBuffer<Inner> to, u32 i, f32 by) { to[i].uv.y += by; to[i].count += 1; }
@@ -235,6 +258,57 @@ void addTo(ReadWriteBuffer<Inner> to, u32 i, f32 by) { to[i].uv.y += by; to[i].c
 }
 """
 
+# Shaders that read textures, which the CPU has none of.
+TEXTURES = """
+/// Every kind of texture, through a function that takes it.
+f32x4 texel(Texture2D<f32> from, u32x2 at, u32 level) { return load(from, at, level); }
+
+@gpu(compute) public void pictures(Texture2D<f32> flat, Texture2DArray<f32> pages, Texture3D<f32> solid, Sampler smooth, WriteBuffer<f32x4> output) {
+	u32 i = Gpu.globalId().x;
+	u32x2 at = u32x2(i % 8, i / 8);
+	f32x2 middle = f32x2((f32(at.x) + 1.0) / 8.0, (f32(at.y) + 1.0) / 8.0);
+	output[i * 8] = texel(flat, at, 0);
+	output[i * 8 + 1] = texel(flat, u32x2(at.x / 2, at.y / 2), 1);
+	output[i * 8 + 2] = load(pages, at, i % 3, 0);
+	output[i * 8 + 3] = load(solid, u32x3(at.x, at.y, i % 4), 0);
+	output[i * 8 + 4] = sampleLevel(flat, smooth, middle, 0.0);
+	output[i * 8 + 5] = sampleLevel(pages, smooth, middle, i % 3, 0.0);
+	output[i * 8 + 6] = sampleLevel(solid, smooth, f32x3(middle.x, middle.y, 0.25), 0.0);
+	output[i * 8 + 7] = sampleLevel(flat, smooth, middle, 0.5);
+}
+
+@gpu(compute) public void sizes(Texture2D<u32> flat, Texture2DArray<i32> pages, Texture3D<f32> solid, WriteBuffer<u32x4> output) {
+	u32 i = Gpu.globalId().x;
+	if (i > 0) { return; }
+	u32x2 a = size(flat, 1);
+	u32x2 b = size(pages, 0);
+	u32x3 c = size(solid, 0);
+	output[0] = u32x4(a.x, a.y, b.x, b.y);
+	output[1] = u32x4(c.x, c.y, c.z, layers(pages));
+	output[2] = load(flat, u32x2(1, 2), 0);
+	i32x4 d = load(pages, u32x2(3, 1), 2, 0);
+	output[3] = u32x4(u32(d.x), u32(d.y), u32(d.z), u32(d.w));
+}
+
+/// Halves a picture: each pixel is the mean of the four texels that it covers. One draw for each level of a texture.
+@gpu(pixel) public f32x4 halvedFrag(Texture2D<f32> picture) {
+	f32x4 place = Gpu.pixelPosition();
+	u32x2 last = size(picture, 0);
+	u32 x = u32(place.x) * 2;
+	u32 y = u32(place.y) * 2;
+	u32 right = min(x + 1, last.x - 1);
+	u32 below = min(y + 1, last.y - 1);
+	f32x4 above = load(picture, u32x2(x, y), 0) + load(picture, u32x2(right, y), 0);
+	return (above + load(picture, u32x2(x, below), 0) + load(picture, u32x2(right, below), 0)) * 0.25;
+}
+
+/// The same with a filter, which takes the mean between four texels.
+@gpu(pixel) public f32x4 smoothFrag(Texture2D<f32> picture, Sampler smooth) {
+	f32x4 place = Gpu.pixelPosition();
+	return sample(picture, smooth, f32x2(place.x / 16.0, place.y / 16.0));
+}
+"""
+
 PICTURES = {
     "positionFrag": Picture("f32x4", "return at * f32x4(0.5, 0.25, 1.0, 2.0);", 2, "f32x4", "pixel"),
     "tintedFrag": Picture("f32x4", "return k.color * (at.x * l + k.gain);", 2, "f32x4", "pixel",
@@ -249,7 +323,7 @@ PICTURES = {
 
 def source() -> str:
     """The module `Shaders.Kernels`."""
-    text = ["import Library.Core.Math;\n", TYPES.replace("\nstruct ", "\npublic struct "), HELPERS, MORE]
+    text = ["import Library.Core.Math;\n", TYPES.replace("\nstruct ", "\npublic struct "), HELPERS, MORE, TEXTURES]
     for name, kernel in KERNELS.items():
         inputs = [kind for kind, _ in kernel.inputs]
         values = [kind for kind, _ in kernel.values]

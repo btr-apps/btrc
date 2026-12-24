@@ -18,11 +18,17 @@ from pathlib import Path
 from . import (bind_c, bind_cb, bind_checks, bind_emit, bind_foreign, bind_pp, bind_scan, conventions, jobs, reader,
                templates)
 from .bind_classify import Classifier
+from .bind_com import type_fields
 from .bind_emit import emit_module  # noqa: F401
 from .bind_report import finalize_report, validate_override
 from .conventions import ENTRY_KEYS, BindingError
 from .scheduler import Job
 from .store import digest, key
+
+LISTS = ("generate", "native.bindings", "native.libraries", "platform.modules")  # the tables of a btrc.toml
+TABLES = ("package", "dependencies")  # those that it has once
+ONE_PER_ENTRY = {"module", "os", "conventions", "conventions-file", "on"}
+
 
 def bind_dir(run, root: str) -> str:
     """Writable target- and package-scoped directory under the consumer's `build/bindings`."""
@@ -54,7 +60,34 @@ def _valid_entry(entry, surf: conventions.Surface) -> str | None:
         for sym, ov in ovs.items():
             if (err := validate_override(sym, ov, surf)) is not None:
                 return err
-    return bind_cb.validate_entry(entry)
+    if err := bind_cb.validate_entry(entry):
+        return err
+    if not isinstance(on := entry.get("on", {}), dict):
+        return "binding field 'on' must be a table"
+    module, systems = entry.get("module", ""), entry.get("os") or surf.part("host", "targets").split(",")
+    for system, more in on.items():
+        if system not in systems:
+            return f"'{module}' has 'on.{system}', but it isn't bound for that system"
+        if (err := _valid_entry(more, surf)) is not None:
+            return err
+        if extra := sorted(more.keys() & ONE_PER_ENTRY):
+            return f"'{module}' has '{extra[0]}' in 'on.{system}': an entry has one for all its systems"
+        for k, part in more.items():
+            if twice := sorted(_names(part) & _names(entry.get(k, ()))):
+                return f"'{module}' has '{twice[0]}' in '{k}' and again in 'on.{system}'"
+    return None
+
+
+def _names(part) -> set[str]:
+    return {each.get("name", "") if isinstance(each, dict) else each for each in part}
+
+
+def _entry_on(entry: dict, system: str) -> dict:
+    """The entry for one system. What `[native.bindings.on.<system>]` lists comes after the rest."""
+    out = {k: v for k, v in entry.items() if k != "on"}
+    for k, more in entry.get("on", {}).get(system, {}).items():
+        out[k] = {**out.get(k, {}), **more} if isinstance(more, dict) else [*out.get(k, ()), *more]
+    return out
 
 
 def parse_manifest(root: str, toml_text: str, lock_text: str, host_os: str, surf: conventions.Surface,
@@ -77,18 +110,21 @@ def parse_manifest(root: str, toml_text: str, lock_text: str, host_os: str, surf
             locks = dict(raw_locks)
         except ValueError as err:
             return [], {}, {}, [], [["btrc.lock", 0, 0, "E0145", f"invalid btrc.lock: {err}"]]
-    nat = data.get("native", {})
-    if not isinstance(nat, dict) or not isinstance(raw_bs := nat.get("bindings", []), list):
-        return [], {}, {}, [], [["btrc.toml", 0, 0, "E0144", "invalid btrc.toml: [[native.bindings]] must be tables"]]
-    plat = data.get("platform", {})
-    if not isinstance(plat, dict) or not isinstance(raw_pm := plat.get("modules", []), list):
-        return [], {}, {}, [], [["btrc.toml", 0, 0, "E0144", "invalid btrc.toml: [[platform.modules]] must be tables"]]
+    tables = {".".join(filter(None, (name, part))): inner for name, value in data.items()
+              if name not in TABLES or not isinstance(value, dict)
+              for part, inner in (value.items() if isinstance(value, dict) else [("", value)])}
+    if wrong := [name for name in sorted(tables) if name not in LISTS or not isinstance(tables[name], list)]:
+        return [], {}, {}, [], [["btrc.toml", 0, 0, "E0144",
+                                 f"invalid btrc.toml: '{wrong[0]}' isn't one of its tables, "
+                                 + "which are " + ", ".join([f"[{name}]" for name in TABLES]
+                                                            + [f"[[{name}]]" for name in LISTS])]]
+    raw_bs, raw_pm = tables.get("native.bindings", []), tables.get("platform.modules", [])
     active, diags, names, own, absent_pm = [], [], {}, set(), []
     for e in raw_bs:
         if (err := _valid_entry(e, surf)) is not None:
             diags.append(["btrc.toml", 0, 0, "E0144", f"invalid btrc.toml: {err}"])
         elif not e.get("os") or host_os in e.get("os", ()):
-            active.append(e)
+            active.append(_entry_on(e, host_os))
     root_res = Path(root).resolve()
     for pm in raw_pm:
         # `modules` lists files that keep their own names; `module` and `file` name the module that a file is.
@@ -196,7 +232,7 @@ def sdk_note(target: str, other: str) -> str:
 
 
 def read_c(job: dict, conv: conventions.Convention, type_ranges: dict, bool_type: str,
-           seen: tuple[dict, dict]) -> bind_c.CReader:
+           seen: tuple[dict, dict], statements: dict | None) -> bind_c.CReader:
     """Reads the headers of a job as the C compiler for its target does. Without that one, another compiler reads the
     target's SDK. If only the SDK of another system is there, a header that needs one is read as that system's compiler
     does: a program can be checked with it, not built."""
@@ -215,7 +251,7 @@ def read_c(job: dict, conv: conventions.Convention, type_ranges: dict, bool_type
             folders += bind_scan.sdk_flags(conv, job["cc"], system == (other or target))
         try:
             return bind_c.read_files(replace(compiler, command=(job["cc"], *flags, *folders)), job["files"], wanted,
-                                     named, sources, type_ranges, bool_type)
+                                     named, sources, type_ranges, bool_type, statements)
         except BindingError as err:
             missing = isinstance(err, conventions.MissingHeader)
             if system == other or not (other and missing):
@@ -247,29 +283,36 @@ def note_files(source: bind_pp.Source, own: list[Path], names: list[str], seen: 
                 seen[1][place] = None
 
 
+def _int_ranges(loaded) -> dict[str, tuple[int, int]]:
+    return {name: (t.lowest, t.highest) for name, t in loaded.types.items()
+            if t.lowest is not None and t.highest is not None and t.mantissa is None}
+
+
+def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, dict] = ({}, {}),
+              statements: dict | None = None) -> tuple[conventions.Convention, conventions.RawUnit]:
+    """Reads the foreign declarations of a job as a build does. `seen` gets the digest of each header, and the places
+    without one. `statements` gets the tokens of each name's declaration."""
+    all_convs = conventions.load_conventions(loaded, [(rel, Path(real)) for rel, real in job.get("conv_files", ())])
+    if (conv := all_convs.get(job["conventions"])) is None:
+        raise BindingError("E0144", f"{job['module']}: unknown convention '{job['conventions']}'")
+    if conv.reader != "c":
+        reads = bind_foreign.read_java_files if conv.reader == "java" else bind_foreign.read_webidl_files
+        return conv, reads(conv, [Path(real) for _, _, real in job["files"]])
+    c_reader = read_c(job, conv, _int_ranges(loaded), surf.part("module", "rawBool"), seen, statements)
+    return c_reader.conv, c_reader.unit
+
+
 def run_bind_job(job: dict) -> bytes:
     """Cached `"bind"` job: reads foreign declarations, classifies, checks lock, emits safe `.btrc`. It also names
     the headers that it read, each with its digest, and the places where it looked for one."""
     loaded, read, absent = jobs.language(job), {}, {}
     surf = conventions.load_surface(loaded)
     try:
-        c_specs = [(rel, Path(real)) for rel, real in job.get("conv_files", ())]
-        all_convs = conventions.load_conventions(loaded, c_specs)
-        if (conv := all_convs.get(job["conventions"])) is None:
-            raise BindingError("E0144", f"{job['module']}: unknown convention '{job['conventions']}'")
-        files = [(name, is_sdk, Path(real)) for name, is_sdk, real in job["files"]]
-        type_ranges = {name: (t.lowest, t.highest) for name, t in loaded.types.items()
-                       if t.lowest is not None and t.highest is not None and t.mantissa is None}
+        conv, unit = read_unit(job, loaded, surf, (read, absent))
+        type_ranges = _int_ranges(loaded)
         int_types = frozenset(type_ranges.keys())
         signed_types = frozenset(name for name, (lo, _) in type_ranges.items() if lo < 0)
         byte_types = frozenset(name for name, (lo, hi) in type_ranges.items() if lo >= -128 and hi <= 255)
-        if conv.reader == "c":
-            c_reader = read_c(job, conv, type_ranges, surf.part("module", "rawBool"), (read, absent))
-            conv, unit = c_reader.conv, c_reader.unit
-        elif conv.reader == "java":
-            unit = bind_foreign.read_java_files(conv, [real for _, _, real in files])
-        else:
-            unit = bind_foreign.read_webidl_files(conv, [real for _, _, real in files])
         reserved = frozenset(loaded.keywords | set(loaded.types) | set(loaded.aliases)
                              | set(loaded.prelude) | set(loaded.generic))
         float_types = frozenset(name for name, t in loaded.types.items() if t.mantissa is not None)
@@ -278,7 +321,8 @@ def run_bind_job(job: dict) -> bytes:
         valid_views = bind_cb.collect_views(extras_cfg, surf)
         clf = Classifier(job["module"], aug_conv, surf, unit, reserved, job.get("overrides", {}),
                          byte_types, int_types, signed_types, type_ranges, valid_views, extras_cfg.get("callbacks", ()))
-        classified = clf.classify_all(job["symbols"], [(name, is_sdk) for name, is_sdk, _ in files])
+        type_fields(clf, extras_cfg.get("records", ()))
+        classified = clf.classify_all(job["symbols"], [(name, is_sdk) for name, is_sdk, _ in job["files"]])
         native_floats = frozenset(name for name, t in loaded.types.items()
                                   if t.mantissa is not None and t.mantissa >= 24)
         scalar_types = int_types | native_floats | frozenset({
@@ -376,12 +420,7 @@ def bindings(run, root: str, toml_path: str, lock_path: str, lock_d: str | None)
     surf = conventions.load_surface(run.language)
     host = active_os(surf, run.target_name)
     toml_text = run.read(toml_path)
-    has_plat = False
-    try:
-        has_plat = "platform" in tomllib.loads(toml_text)
-    except ValueError:
-        pass
-    pkg_files = {str(Path(p).resolve()) for p in (yield [("files", root)])[0]} if has_plat else None
+    pkg_files = ({str(Path(p).resolve()) for p in (yield [("files", root)])[0]} if "platform" in toml_text else None)
     entries, locks, names, absent_pm, diags = parse_manifest(
         root, toml_text, run.read(lock_path) if lock_d else "", host, surf, pkg_files)
     diags += [["btrc.toml", 0, 0, "E0144", f"invalid platform module name '{name}'"]

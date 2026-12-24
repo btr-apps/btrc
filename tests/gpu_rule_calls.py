@@ -1,0 +1,438 @@
+"""More calls for test_stdlib_gpu_rules.py: what WebGPU refuses, and what a device does with descriptions that change."""
+
+from __future__ import annotations
+
+# Goes after `RULES_SRC` of gpu_rule_scenes.py, in the same program.
+CALLS_SRC = """
+void makeTexture(GpuDevice dev, GpuFormat format, u32 usage, GpuTextureDimension dimension, i32 layers = 1, i32 samples = 1) {
+	i32 height = dimension == GpuTextureDimension.D1 ? 1 : 16;
+	dev.createTextureWithDesc(GpuTextureDesc(16, height, format, usage, dimension, 1, layers, samples)).close();
+}
+
+void wrongDescriptions(GpuDevice dev) {
+	wrong("depth in 3D", () => makeTexture(dev, GpuFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D3, 4));
+	wrong("depth in 1D", () => makeTexture(dev, GpuFormat.D32Float, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D1));
+	wrong("depth in a cube", () => makeTexture(dev, GpuFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.Cube, 6));
+	wrong("one dimension to draw into", () => makeTexture(dev, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D1));
+	wrong("samples that nothing draws", () => makeTexture(dev, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D2, 1, 4));
+	wrong("texture without a usage", () => makeTexture(dev, GpuFormat.RGBA8Unorm, 0, GpuTextureDimension.D2));
+	wrong("texture with an unknown usage", () => makeTexture(dev, GpuFormat.RGBA8Unorm, 32, GpuTextureDimension.D2));
+	wrong("buffer without a usage", () => dev.createBuffer(16, 0).close());
+	wrong("buffer with an unknown usage", () => dev.createBuffer(16, 256 | BUFFER_USAGE_COPY_SRC).close());
+	wrong("anisotropy between nearest texels", () => dev.createSampler(GpuFilterMode.Nearest, GpuFilterMode.Nearest, GpuFilterMode.Nearest, GpuAddressMode.ClampToEdge, GpuAddressMode.ClampToEdge, GpuAddressMode.ClampToEdge, 4).close());
+	wrong("stencil test without a stencil", () => {
+		DepthStencilState made = DepthStencilState(GpuFormat.D32Float, GpuCompareOp.Less, true, StencilFaceState());
+	});
+	wrong("depth cleared to 2", () => {
+		GpuTexture depth = dev.createTexture(N, N, GpuFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET); try {
+			emptyPass(dev, RenderPassDesc([], DepthStencilAttachmentDesc(depth.id, GpuLoadOp.Clear, GpuStoreOp.Store, 2.0)));
+		} finally { depth.close(); }
+	});
+}
+
+void pipelineWith(GpuDevice dev, Kernels k, Vector<VertexBufferLayoutDesc> layouts, Vector<VertexAttributeDesc> attributes, Vector<ColorTargetState> targets, GpuTopology topology = GpuTopology.TriangleList, DepthStencilState? depth = null) {
+	dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("wrong", k.pulled, k.shaded, layouts, attributes, targets, depth, topology)).close();
+}
+
+/// The vertex buffers and attributes that `pulled` reads.
+Vector<VertexBufferLayoutDesc> pulledLayouts() {
+	return [VertexBufferLayoutDesc(0, 8), VertexBufferLayoutDesc(1, 4, VertexStepMode.PerInstance), VertexBufferLayoutDesc(2, 4, VertexStepMode.PerInstance)];
+}
+
+Vector<VertexAttributeDesc> pulledAttributes(VertexFormat corner = VertexFormat.Float2, VertexFormat column = VertexFormat.Float) {
+	return [attribute(0, corner), attribute(1, column), attribute(2, VertexFormat.Float)];
+}
+
+void wrongPipelines(GpuDevice dev, Kernels k) {
+	Vector<ColorTargetState> plain = [ColorTargetState(GpuFormat.RGBA8Unorm)];
+	wrong("stride of 6", () => pipelineWith(dev, k, [VertexBufferLayoutDesc(0, 6)], [], plain));
+	wrong("stride of 4096", () => pipelineWith(dev, k, [VertexBufferLayoutDesc(0, 4096)], [], plain));
+	wrong("attribute at byte 2", () => pipelineWith(dev, k, pulledLayouts(), [VertexAttributeDesc(0, 0, 2, VertexFormat.Float)], plain));
+	wrong("attribute past its stride", () => pipelineWith(dev, k, pulledLayouts(), pulledAttributes(VertexFormat.Float4), plain));
+	wrong("one location twice", () => {
+		Vector<VertexAttributeDesc> twice = pulledAttributes();
+		twice.push(attribute(2, VertexFormat.Float));
+		pipelineWith(dev, k, pulledLayouts(), twice, plain);
+	});
+	wrong("one buffer slot twice", () => {
+		Vector<VertexBufferLayoutDesc> twice = pulledLayouts();
+		twice.push(VertexBufferLayoutDesc(2, 4));
+		pipelineWith(dev, k, twice, pulledAttributes(), plain);
+	});
+	wrong("attribute that isn't described", () => pipelineWith(dev, k, pulledLayouts(), [attribute(0, VertexFormat.Float2), attribute(1, VertexFormat.Float)], plain));
+	wrong("integers for a float attribute", () => pipelineWith(dev, k, pulledLayouts(), pulledAttributes(VertexFormat.Float2, VertexFormat.Uint), plain));
+	wrong("floats for an integer target", () => pipelineWith(dev, k, pulledLayouts(), pulledAttributes(), [ColorTargetState(GpuFormat.R32Uint)]));
+	wrong("target without an output", () => pipelineWith(dev, k, pulledLayouts(), pulledAttributes(), [ColorTargetState(), ColorTargetState()]));
+	ColorTargetState unwritten = ColorTargetState(GpuFormat.RGBA8Unorm, false, GpuBlendFactor.One, GpuBlendFactor.Zero, GpuBlendOp.Add, GpuBlendFactor.One, GpuBlendFactor.Zero, GpuBlendOp.Add, COLOR_WRITE_NONE);
+	wrong("target that isn't written", () => pipelineWith(dev, k, pulledLayouts(), pulledAttributes(), [ColorTargetState(), unwritten]));
+	wrong("depth bias on lines", () => pipelineWith(dev, k, pulledLayouts(), pulledAttributes(), plain, GpuTopology.LineList, DepthStencilState(GpuFormat.D32Float, GpuCompareOp.Less, true, null, null, 255, 255, 4.0)));
+}
+
+/// A vertex buffer with a stride of 0: every instance has the shade of the first.
+void strideOfNothing(Canvas c, Kernels k) {
+	GpuRenderPipeline pipe = c.dev.createRenderPipelineFromDesc(RenderPipelineDesc.create(
+		"still", k.pulled, k.shaded, [VertexBufferLayoutDesc(0, 8), VertexBufferLayoutDesc(1, 4, VertexStepMode.PerInstance), VertexBufferLayoutDesc(2, 0, VertexStepMode.PerInstance)],
+		pulledAttributes(), [ColorTargetState()]
+	)); try {
+		drawWith(c, pipe, (GpuCommandEncoder enc) => {
+			c.bind(enc);
+			enc.draw(6, 8);
+		});
+		Console.print(f"stride of 0: {picture(c.color)}");
+	} finally { pipe.close(); }
+}
+
+/// Three draws of one pass that start elsewhere. The last one takes vertexes 6 to 11 back to 0.
+void drawStarts(Canvas c, GpuRenderPipeline pipe, GpuBuffer indexes) {
+	drawWith(c, pipe, (GpuCommandEncoder enc) => {
+		enc.draw(6, 1, 0, 1);
+		enc.draw(6, 1, 6, 4);
+		enc.setIndexBuffer(indexes.id, 0, true);
+		enc.drawIndexed(6, 1, 0, -6, 6);
+	});
+	Console.print(f"three starts: {picture(c.color)}");
+}
+
+void startNumbers(Canvas c, ShaderModule numbered, ShaderModule shaded) {
+	GpuRenderPipeline pipe = c.dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("starts", numbered, shaded, [], [], [ColorTargetState()])); try {
+	GpuBuffer indexes = c.dev.createBuffer(24, BUFFER_USAGE_INDEX | BUFFER_USAGE_COPY_DST); try {
+		MemoryRange<u8> list = MemoryRange.allocate<u8>(24);
+		for (i64 i = 0; i < 6; i += 1) {
+			CodecOps.writeU32LE(list, i * 4, u32(i + 6));
+		}
+		indexes.writeBytes(0, list);
+		drawStarts(c, pipe, indexes);
+	} finally { indexes.close(); } } finally { pipe.close(); }
+}
+
+ColorAttachmentDesc cleared(GpuTexture to, f32 shade) {
+	return ColorAttachmentDesc(to.id, GpuLoadOp.Clear, GpuStoreOp.Store, shade);
+}
+
+/// Two passes from one list, which is empty before they are submitted, and a command buffer whose encoder goes on.
+void changedLists(GpuDevice dev) {
+	GpuTexture a = dev.createTexture(N, N, GpuFormat.RGBA8Unorm, DRAWN); try {
+	GpuTexture b = dev.createTexture(N, N, GpuFormat.RGBA8Unorm, DRAWN); try {
+		GpuCommandEncoder enc = dev.createCommandEncoder();
+		Vector<ColorAttachmentDesc> list = [cleared(a, 0.4)];
+		enc.beginRenderPassWithDesc(RenderPassDesc(list));
+		enc.endRenderPass();
+		list[0] = cleared(b, 0.8);
+		RenderPassDesc second = RenderPassDesc(list);
+		enc.beginRenderPassWithDesc(second);
+		enc.endRenderPass();
+		list.clear();
+		second.colorAttachments.clear();
+		dev.queue.submit(enc.finish());
+		Console.print(f"one list for two passes: {picture(a)} and {picture(b)}");
+		wrong("pass without attachments", () => emptyPass(dev, second));
+
+		enc.reset();
+		enc.beginRenderPassWithDesc(RenderPassDesc([cleared(a, 0.2)]));
+		enc.endRenderPass();
+		GpuCommandBuffer first = enc.finish();
+		enc.reset();
+		enc.beginRenderPassWithDesc(RenderPassDesc([cleared(b, 0.6)]));
+		enc.endRenderPass();
+		GpuCommandBuffer later = enc.finish();
+		dev.queue.submit(first);
+		Console.print(f"after its encoder went on: {picture(a)} and {picture(b)}");
+	} finally { b.close(); } } finally { a.close(); }
+}
+
+const i32 LARGEST = 2147483647;
+
+void wrongRasterState(Canvas c, GpuRenderPipeline pipe) {
+	wrong("viewport far to the left", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setViewport(-1.0e30, 0.0, 8.0, 8.0)));
+	wrong("viewport wider than a texture", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setViewport(0.0, 0.0, 1.0e9, 8.0)));
+	wrong("viewport around the pass", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setViewport(-8.0, -8.0, 24.0, 24.0)));
+	wrong("scissor past the edge", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setScissor(1, 0, LARGEST, LARGEST)));
+	wrong("scissor of the whole pass", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setScissor(0, 0, N, N)));
+	wrong("draw after the last vertex", () => drawWith(c, pipe, (GpuCommandEncoder enc) => {
+		c.bind(enc);
+		enc.draw(LARGEST, 1, LARGEST);
+	}));
+}
+
+GpuRenderPipeline mixedPipeline(GpuDevice dev, ShaderModule vertex, ShaderModule mixed) {
+	return dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("mixed", vertex, mixed, [], [], [ColorTargetState()]));
+}
+
+/// A block of two colors, which the shader adds: `second` has 16 bytes, or all 32.
+void drawMixed(Canvas c, GpuRenderPipeline pipe, Vector<f32> second) {
+	drawWith(c, pipe, (GpuCommandEncoder enc) => {
+		enc.setPushConstants(0, SHADER_STAGE_VERTEX, floats([2.0]));
+		enc.setPushConstants(0, SHADER_STAGE_PIXEL, floats([0.2, 0.0, 0.0, 1.0, 0.4, 0.0, 0.0, 0.0]));
+		enc.draw(6);
+		enc.setPushConstants(0, SHADER_STAGE_VERTEX, floats([5.0]));
+		enc.setPushConstants(0, SHADER_STAGE_PIXEL, floats(second));
+		enc.draw(6);
+	});
+	Console.print(f"push constants of 32 bytes: {picture(c.color)}");
+}
+
+void drawTooFew(Canvas c, GpuRenderPipeline pipe) {
+	wrong("push constants of 16 bytes", () => drawMixed(c, pipe, [0.2, 0.0, 0.0, 1.0]));
+}
+
+void shortConstants(Canvas c, Kernels k) {
+	GpuRenderPipeline pipe = mixedPipeline(c.dev, k.placed, k.mixed); try {
+		drawMixed(c, pipe, [0.4, 0.0, 0.0, 0.5, 0.4, 0.0, 0.0, 0.5]);
+		drawTooFew(c, pipe);
+	} finally { pipe.close(); }
+}
+
+void wrongCopySizes(GpuDevice dev, GpuBuffer a, GpuBuffer b, GpuTexture tex) {
+	wrong("copy of 3 bytes", () => copyBytes(dev, a, 0, b, 0, 3));
+	wrong("copy from byte 2", () => copyBytes(dev, a, 2, b, 0, 4));
+	wrong("row pitch over 32 bits", () => {
+		GpuCommandEncoder enc = dev.createCommandEncoder();
+		enc.copyBufferToTexture(a.id, 0, 8589934592, tex.id, 0, 0, 0, N, 1);
+		dev.queue.submit(enc.finish());
+	});
+}
+
+void wrongSampleSizes(GpuDevice dev, GpuTexture wide, GpuTexture next) {
+	wrong("16 bytes for a sample", () => emptyPass(dev, RenderPassDesc([cleared(wide, 0.0)])));
+	wrong("32 bytes for a sample", () => emptyPass(dev, RenderPassDesc([cleared(wide, 0.0), cleared(next, 0.0)])));
+}
+
+void wrongSizes(GpuDevice dev, GpuDevice other) {
+	GpuBuffer a = dev.createBuffer(256, COPIED); try {
+	GpuBuffer b = dev.createBuffer(256, COPIED); try {
+	GpuTexture tex = dev.createTexture(N, N, GpuFormat.RGBA8Unorm, DRAWN | TEXTURE_USAGE_COPY_DST); try {
+		wrongCopySizes(dev, a, b, tex);
+	} finally { tex.close(); } } finally { b.close(); } } finally { a.close(); }
+	GpuTexture wide = other.createTexture(N, N, GpuFormat.RGBA32Float, TEXTURE_USAGE_RENDER_TARGET); try {
+	GpuTexture next = other.createTexture(N, N, GpuFormat.RGBA32Float, TEXTURE_USAGE_RENDER_TARGET); try {
+		wrongSampleSizes(other, wide, next);
+	} finally { next.close(); } } finally { wide.close(); }
+}
+
+void paintFrom(GpuDevice dev, GpuComputePipeline paint, GpuTexture to, GpuTextureDesc from) {
+	GpuTexture other = dev.createTextureWithDesc(from); try {
+		paintTexture(dev, paint, to, other);
+	} finally { other.close(); }
+}
+
+/// Textures that aren't what the shader takes them for: one of 2D, with one sample, of floats.
+void wrongTextureShapes(GpuDevice dev, GpuComputePipeline paint, GpuTexture to, GpuTexture otherFormat) {
+	wrong("plain texture", () => paintFrom(dev, paint, to, GpuTextureDesc(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED)));
+	wrong("layers for a plain texture", () => paintFrom(dev, paint, to, GpuTextureDesc(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D2Array, 1, 2)));
+	wrong("3D for a plain texture", () => paintFrom(dev, paint, to, GpuTextureDesc(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D3, 1, 2)));
+	wrong("integers for a plain texture", () => paintFrom(dev, paint, to, GpuTextureDesc(N, N, GpuFormat.R32Uint, TEXTURE_USAGE_SAMPLED)));
+	wrong("samples for a plain texture", () => paintFrom(dev, paint, to, GpuTextureDesc(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2, 1, 1, 4)));
+	wrong("storage of another format", () => paintFrom(dev, paint, otherFormat, GpuTextureDesc(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED)));
+}
+
+void wrongShapes(GpuDevice dev, Kernels k) {
+	GpuComputePipeline paint = dev.createComputePipelineFromShader(k.paint); try {
+	GpuTexture to = dev.createTexture(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_STORAGE); try {
+	GpuTexture otherFormat = dev.createTexture(N, N, GpuFormat.R32Float, TEXTURE_USAGE_STORAGE); try {
+		wrongTextureShapes(dev, paint, to, otherFormat);
+	} finally { otherFormat.close(); } } finally { to.close(); } } finally { paint.close(); }
+}
+
+/// Compares what a device says that it can with what it does.
+void promised(string name, bool can, Function<void()> run) {
+	bool did = true;
+	try {
+		run();
+	} catch (InvalidArgumentError e) {
+		did = false;
+	}
+	if (did != can) {
+		Console.print(f"{name}: {can} was promised, and {did} is true");
+	}
+}
+
+void promisedFeatures(GpuDevice dev, Kernels k) {
+	GpuFeatures can = dev.features;
+	promised("mipmaps", can.mipmaps, () => {
+		GpuTexture tex = dev.createTexture(N, N, GpuFormat.RGBA8Unorm, COPY_BOTH | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET, 2); try {
+			GpuCommandEncoder enc = dev.createCommandEncoder();
+			enc.generateMipmaps(tex.id);
+			dev.queue.submit(enc.finish());
+		} finally { tex.close(); }
+	});
+	promised("sampled layers of several samples", can.sampledMultisampledArrays, () => makeTexture(dev, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2Array, 2, 4));
+	promised("specialization constants", can.specializationConstants, () => dev.createRenderPipelineFromDesc(RenderPipelineDesc.create(
+		"special", k.pulled, k.shaded, pulledLayouts(), pulledAttributes(), [ColorTargetState()], null, GpuTopology.TriangleList, GpuCullMode.None,
+		FrontFaceWinding.CounterClockwise, 1, 0, [ShaderSpecConstant.fromBool(7, true)]
+	)).close());
+	promised("largest step rate", can.maxStepRate == LARGEST, () => pulledPipeline(dev, k, GpuTopology.TriangleList, LARGEST).close());
+	Console.print("every promise was compared");
+}
+
+void promisedCommands(Canvas c, GpuRenderPipeline pipe, GpuFeatures can) {
+	promised("two stencil references", can.stencilReferencePerFace, () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setStencilReference(1, 2)));
+	promised("one stencil reference", true, () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setStencilReference(1)));
+	promised("clamp of the depth bias", can.depthBiasClamp, () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setDepthBias(1.0, 0.0, 0.5)));
+}
+
+/// The commands of a frame that is only cleared.
+GpuCommandBuffer clearFrame(GpuDevice dev, SwapchainFrame frame) {
+	GpuCommandEncoder enc = dev.createCommandEncoder();
+	enc.beginRenderPass(frame.textureId);
+	enc.endRenderPass();
+	return enc.finish();
+}
+
+/// Draws up to `count` frames, and returns how many were presented. The drawing of the first `failing` ones throws.
+i32 drawFrames(GpuDevice dev, IGpuSwapchain chain, i32 count, i32 failing) {
+	i32 shown = 0;
+	i32 begun = 0;
+	for (i32 n = 0; n < 1000 && shown < count; n += 1) {
+		try {
+			i64? ticket = dev.queue.drawFrame(chain, (SwapchainFrame frame) => {
+				begun += 1;
+				if (begun <= failing) {
+					throw StateError("the drawing failed");
+				}
+				return clearFrame(dev, frame);
+			});
+			if (ticket == null) {
+				dev.queue.waitIdle();
+			} else {
+				shown += 1;
+			}
+		} catch (StateError e) {}
+	}
+	return shown;
+}
+
+void wrongPresents(GpuDevice dev, IGpuSwapchain chain, SwapchainFrame held, IGpuSwapchain foreign, SwapchainFrame strange) {
+	wrong("frame of another device", () => {
+		dev.queue.submitAndPresent(clearFrame(dev, held), foreign, strange);
+	});
+	wrong("present for a ticket that nobody got", () => chain.present(held, 1000000));
+	dev.queue.submitAndPresent(clearFrame(dev, held), chain, held);
+}
+
+void framesBeside(GpuDevice dev, IGpuSwapchain chain, GpuDevice other, IGpuSwapchain foreign) {
+	Console.print(f"frames after 5 failed ones: {drawFrames(dev, chain, 6, 5)}");
+	dev.queue.waitIdle();
+	wrong("frame after work that isn't done", () => {
+		chain.acquireNextDrawable(1000000);
+	});
+	SwapchainFrame? held = chain.acquireNextDrawable(dev.queue.poll());
+	SwapchainFrame? strange = foreign.acquireNextDrawable(other.queue.poll());
+	if (held == null || strange == null) {
+		Console.print("no frame was free");
+		return;
+	}
+	wrongPresents(dev, chain, held, foreign, strange);
+	Console.print(f"frames after it: {drawFrames(dev, chain, 6, 0)} and {drawFrames(other, foreign, 6, 0)}");
+}
+
+/// Counts the frames that a swapchain gives out while the device has finished work that the queue hasn't heard of:
+/// reading a texture waits for the device, and not through the queue.
+void framesAfterReading(GpuDevice dev, IGpuSwapchain chain) {
+	GpuTexture target = dev.createTexture(N, N, GpuFormat.RGBA8Unorm, DRAWN); try {
+		i32 given = 0;
+		for (i32 n = 0; n < 20; n += 1) {
+			emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(target.id)]));
+			target.readMipBytes();
+			SwapchainFrame? frame = chain.acquireNextDrawable();
+			if (frame != null) {
+				chain.cancel(frame);
+				given += 1;
+			}
+		}
+		Console.print(f"frames after reading a texture: {given}");
+	} finally { target.close(); }
+}
+
+void wrongFrames(GpuDevice dev, GpuDevice other) {
+	IGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(N, N, 60.0)); try {
+	IGpuSwapchain foreign = other.createSwapchain(SwapchainDesc(N, N, 60.0)); try {
+		framesBeside(dev, chain, other, foreign);
+		dev.queue.waitIdle();
+		framesAfterReading(dev, chain);
+	} finally { foreign.close(); } } finally { chain.close(); }
+	wrong("wait for a ticket that nobody got", () => dev.queue.waitFor(1000000));
+	wrong("wait with the fence for it", () => {
+		dev.queue.fence.waitFor(1000000);
+	});
+}
+
+void runCalls(GpuDevice dev, GpuDevice other, Kernels k) {
+	Canvas c = Canvas(dev); try {
+		wrongDescriptions(dev);
+		wrongPipelines(dev, k);
+		changedLists(dev);
+		shortConstants(c, k);
+		GpuRenderPipeline pipe = pulledPipeline(dev, k, GpuTopology.TriangleList, 1); try {
+			wrongRasterState(c, pipe);
+			promisedCommands(c, pipe, dev.features);
+		} finally { pipe.close(); }
+	} finally { c.close(); }
+	wrongSizes(dev, other);
+	wrongShapes(dev, k);
+	promisedFeatures(dev, k);
+	wrongFrames(dev, other);
+}
+"""
+
+# What every device prints.
+CALLS_EXPECTED = [
+    "depth in 3D: InvalidArgumentError",
+    "depth in 1D: InvalidArgumentError",
+    "depth in a cube: no error",
+    "one dimension to draw into: InvalidArgumentError",
+    "samples that nothing draws: InvalidArgumentError",
+    "texture without a usage: InvalidArgumentError",
+    "texture with an unknown usage: InvalidArgumentError",
+    "buffer without a usage: InvalidArgumentError",
+    "buffer with an unknown usage: InvalidArgumentError",
+    "anisotropy between nearest texels: InvalidArgumentError",
+    "stencil test without a stencil: InvalidArgumentError",
+    "depth cleared to 2: InvalidArgumentError",
+    "stride of 6: InvalidArgumentError",
+    "stride of 4096: InvalidArgumentError",
+    "attribute at byte 2: InvalidArgumentError",
+    "attribute past its stride: InvalidArgumentError",
+    "one location twice: InvalidArgumentError",
+    "one buffer slot twice: InvalidArgumentError",
+    "attribute that isn't described: InvalidArgumentError",
+    "integers for a float attribute: InvalidArgumentError",
+    "floats for an integer target: InvalidArgumentError",
+    "target without an output: InvalidArgumentError",
+    "target that isn't written: no error",
+    "depth bias on lines: InvalidArgumentError",
+    f"one list for two passes: {'/'.join(['66666666'] * 8)} and {'/'.join(['cccccccc'] * 8)}",
+    "pass without attachments: InvalidArgumentError",
+    f"after its encoder went on: {'/'.join(['33333333'] * 8)} and {'/'.join(['cccccccc'] * 8)}",
+    f"push constants of 32 bytes: {'/'.join(['00900c00'] * 8)}",
+    "push constants of 16 bytes: InvalidArgumentError",
+    "viewport far to the left: InvalidArgumentError",
+    "viewport wider than a texture: InvalidArgumentError",
+    "viewport around the pass: no error",
+    "scissor past the edge: InvalidArgumentError",
+    "scissor of the whole pass: no error",
+    "draw after the last vertex: IndexError",
+    "copy of 3 bytes: InvalidArgumentError",
+    "copy from byte 2: InvalidArgumentError",
+    "row pitch over 32 bits: InvalidArgumentError",
+    "16 bytes for a sample: no error",
+    "32 bytes for a sample: InvalidArgumentError",
+    "plain texture: no error",
+    "layers for a plain texture: InvalidArgumentError",
+    "3D for a plain texture: InvalidArgumentError",
+    "integers for a plain texture: InvalidArgumentError",
+    "samples for a plain texture: InvalidArgumentError",
+    "storage of another format: InvalidArgumentError",
+    "every promise was compared",
+    "frames after 5 failed ones: 6",
+    "frame after work that isn't done: InvalidArgumentError",
+    "frame of another device: StateError",
+    "present for a ticket that nobody got: InvalidArgumentError",
+    "frames after it: 6 and 6",
+    "frames after reading a texture: 20",
+    "wait for a ticket that nobody got: InvalidArgumentError",
+    "wait with the fence for it: InvalidArgumentError",
+]
+
+# Drawn on every device but Metal's, which can't make such a pipeline yet.
+STRIDE_EXPECTED = f"stride of 0: {'/'.join(['33333333'] * 8)}"
+STARTS_EXPECTED = f"three starts: {'/'.join(['0600c060'] * 8)}"

@@ -41,9 +41,9 @@ class TestLibrarySystemWindowsRealSdkAndFormat(unittest.TestCase):
                 "package WinMinGWApp;\n"
                 "dependency Library.Core;\n"
                 "dependency Library.System;\n"
-                "dependency Interop.Windows;\n"
+                "dependency Library.Interop.Windows;\n"
             )
-            (app / "Main.btrc").write_text("""import Interop.Windows.Win32;
+            (app / "Main.btrc").write_text("""import Library.Interop.Windows.Win32;
 import Library.System.Clock;
 import Library.System.Directory;
 import Library.System.Env;
@@ -117,7 +117,7 @@ void main() {
                 # Confirm all 5 Windows binding modules were emitted against real MinGW-w64 headers.
                 emitted_names = {Path(p).name for p in r_app.outputs}
                 for mod in (
-                    "Interop.Windows.Raw.c",
+                    "Library.Interop.Windows.Raw.c",
                     "Library.System.RawWinFs.c",
                     "Library.System.RawWinMapping.c",
                     "Library.System.RawWinProc.c",
@@ -129,7 +129,7 @@ void main() {
                 clock_c = next(Path(p).read_text() for p in r_app.outputs if p.endswith("Library.System.ClockBackend.c"))
                 self.assertNotIn("calloc", clock_c)
                 # The binding wrappers the clock calls return their struct by value, so they allocate no record either.
-                for mod, fn in (("Interop.Windows.Raw", "QueryPerformanceCounter"), ("Interop.Windows.Raw", "QueryPerformanceFrequency"),
+                for mod, fn in (("Library.Interop.Windows.Raw", "QueryPerformanceCounter"), ("Library.Interop.Windows.Raw", "QueryPerformanceFrequency"),
                                 ("Library.System.RawWinFs", "GetSystemTimePreciseAsFileTime")):
                     raw_c = next(Path(p).read_text() for p in r_app.outputs if p.endswith(f"{mod}.c"))
                     start = raw_c.index(f"__{fn}(void) {{")
@@ -160,9 +160,9 @@ void main() {
                 "package WinFmtHostApp;\n"
                 "dependency Library.Core;\n"
                 "dependency Library.System;\n"
-                "dependency Interop.Windows;\n"
+                "dependency Library.Interop.Windows;\n"
             )
-            (app / "Main.btrc").write_text("""import Interop.Windows.WideString;
+            (app / "Main.btrc").write_text("""import Library.Interop.Windows.WideString;
 import Library.System.Path;
 import Library.System.WinProcessFormat;
 

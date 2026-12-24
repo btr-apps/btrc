@@ -163,6 +163,7 @@ class RawFunc:
     header: str = ""
     header_path: Path | None = None
     never_null: frozenset[int] = frozenset()
+    symbol: str = ""  # its name in the library, where a macro gives it another one
 
 
 @dataclass
@@ -205,11 +206,13 @@ class RawUnit:
     types: dict[str, RawType] = field(default_factory=dict)
     tags: dict[str, RawType] = field(default_factory=dict)
     consts: dict[str, RawConst] = field(default_factory=dict)
-    files_read: list[Path] = field(default_factory=list)
     objc_headers: set[tuple[str, bool]] = field(default_factory=set)  # the ones that the C file doesn't include
     c_included_paths: set[Path] = field(default_factory=set)
     protocols: dict[str, dict[str, RawFunc]] = field(default_factory=dict)
     sized: dict[str, RawConst] = field(default_factory=dict)  # macros whose value only the C compiler knows
+    macros: frozenset[str] = frozenset()
+    # The tokens of the declaration of each name, `struct x` for a tag, for those who ask with an empty dict.
+    statements: dict[str, list[str]] | None = None
 
     def not_in_c(self, path: Path | None) -> bool:
         """Whether the C file of a binding has nothing from the header at `path`. Without headers nothing is known."""
@@ -235,6 +238,7 @@ class Convention:
     rules: list[dict[str, str]] = field(default_factory=list)
     foreign: str = ""
     command: tuple[str, ...] = ("cc", "-std=c11", "-w")  # the C compiler, and what it always gets
+    char_unsigned: bool = False  # whether a plain `char` has no sign
     _sets: dict[str, frozenset[str]] = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -252,6 +256,16 @@ class Convention:
         return replace(self, syntax={**self.syntax, "predefined": tuple(given)}, foreign=foreign, command=(
             "cc", "-std=c11", "-w", "-nostdinc", sign, *(f"-U{name}" for name in other),
             *(f"-D{each}" for each in given)))
+
+    def with_char(self, unsigned: bool) -> Convention:
+        """The convention where a plain `char` has no sign, or has one."""
+        maps = {k: {**each, "to": each.get("unsigned", each["to"])} for k, each in self.type_maps.items()}
+        return replace(self, type_maps=maps, char_unsigned=True) if unsigned else self
+
+    def element_type(self, base: str) -> str:
+        """The type that a buffer of this C type has in btrc, or none if a scalar can't have that type."""
+        entry = self.type_maps.get(base, {})
+        return "" if entry.get("valueRecord") else entry.get("element") or entry.get("to", "")
 
     def syntax_set(self, role: str) -> frozenset[str]:
         return self._sets.get(role, frozenset())
@@ -368,7 +382,8 @@ def _extract_raw(head: Declaration, items: list[Declaration],
                 raise LanguageError(f"{item.where}: {kw} '{item.name}' needs one @map")
             entry = {**{k: str(v) for k, v in anns[0].named.items()}, "_id": item.name, "_where": item.where}
             if kw == "typeMap":
-                if "foreign" not in entry or "to" not in entry or not BTRC_TYPE_RE.match(entry["to"]):
+                if "foreign" not in entry or "to" not in entry or not all(
+                        BTRC_TYPE_RE.match(entry[k]) for k in ("to", "unsigned", "element") if k in entry):
                     raise LanguageError(f"{item.where}: typeMap '{item.name}' requires `foreign` and valid `to`")
                 type_maps[entry["foreign"]] = entry
             elif kw == "handle":
@@ -484,5 +499,5 @@ def load_conventions(language, extra_files: list[Path | tuple[str, Path]] = ()) 
 
 
 ENTRY_KEYS = frozenset({"module", "conventions", "conventions-file", "os", "sdk-header", "header",
-                        "jar", "sdk-jar", "idl", "include-dirs", "symbols", "overrides",
+                        "jar", "sdk-jar", "idl", "include-dirs", "symbols", "overrides", "on",
                         "records", "handle-arrays", "callbacks", "delegates", "com-sinks", "com-calls"})

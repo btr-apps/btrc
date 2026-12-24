@@ -1,6 +1,7 @@
 //! FormatMath: overflow-safe aligned row byte pitch, alignment, checked multiplication,
 //! scalar clamping/compare helpers, and backend-neutral texture mip layout helpers shared across all GPU backends.
 
+import Library.Core.Bytes.CodecOps;
 import Library.GPU.Formats;
 import Library.GPU.PipelineState;
 
@@ -41,6 +42,20 @@ import Library.GPU.PipelineState;
 /// Returns `true` when `format` uses hardware sRGB EOTF/OETF transfer curves.
 @inline @realtime public bool isSrgbFormat(GpuFormat format) {
 	return format == GpuFormat.RGBA8UnormSrgb || format == GpuFormat.BGRA8UnormSrgb;
+}
+
+/// The format with the same channels that stores colors without the sRGB curve.
+@realtime GpuFormat linearFormat(GpuFormat format) {
+	if (format == GpuFormat.RGBA8UnormSrgb) {
+		return GpuFormat.RGBA8Unorm;
+	}
+	return format == GpuFormat.BGRA8UnormSrgb ? GpuFormat.BGRA8Unorm : format;
+}
+
+/// Whether a display can show frames of this format. The driver of a window's surface may still refuse one of them.
+@realtime bool canPresent(GpuFormat format) {
+	GpuFormat linear = linearFormat(format);
+	return linear == GpuFormat.BGRA8Unorm || linear == GpuFormat.RGBA8Unorm || format == GpuFormat.RGB10A2Unorm || format == GpuFormat.RGBA16Float;
 }
 
 /// Overflow-safe checked alignment helper for positive power-of-two alignments.
@@ -156,18 +171,113 @@ i64 checkedMulPositive(i64 a, i64 b, string what) {
 }
 
 /// Layout geometry for a single texture mip level shared across software and hardware GPU backends.
-class MipLevelLayout {
+struct MipLevelLayout {
 	i64 byteOffset;
 	i64 rowPitch;
 	i64 byteSize;
 	i64 sliceStride;
 	i32 depthSlices;
 
-	MipLevelLayout(i64 byteOffset, i64 rowPitch, i64 byteSize, i64 sliceStride = 0, i32 depthSlices = 1) {
+	@inline @noThrow MipLevelLayout(i64 byteOffset, i64 rowPitch, i64 byteSize, i64 sliceStride = 0, i32 depthSlices = 1) {
 		self.byteOffset = byteOffset;
 		self.rowPitch = rowPitch;
 		self.byteSize = byteSize;
 		self.sliceStride = sliceStride > 0 ? sliceStride : byteSize;
 		self.depthSlices = depthSlices > 0 ? depthSlices : 1;
 	}
+}
+
+/// Computes the aligned mip layouts and the total bytes across `mipLevels` and `depthOrArrayLayers`.
+(Vector<MipLevelLayout>, i64) buildMipChain(i32 width, i32 height, i32 depthOrArrayLayers, i32 mipLevels, GpuFormat format, i64 rowPitchAlignment, GpuTextureDimension dimension) {
+	i32 maxMips = calculateTextureMipLevels(width, height, dimension == GpuTextureDimension.D3 ? depthOrArrayLayers : 1);
+	if (mipLevels > maxMips) {
+		throw InvalidArgumentError("texture mipLevels exceeds maximum mip chain for dimensions");
+	}
+	Vector<MipLevelLayout> mips = Vector<MipLevelLayout>(i64(mipLevels));
+	i64 total = 0;
+	for (i32 m = 0; m < mipLevels; m += 1) {
+		i32 mw = textureMipExtent(width, m);
+		i32 mh = textureMipExtent(height, m);
+		i32 slices = dimension == GpuTextureDimension.D3 ? textureMipExtent(depthOrArrayLayers, m) : depthOrArrayLayers;
+		i64? pitchOpt = rowPitch(format, i64(mw), rowPitchAlignment);
+		if (pitchOpt == null) {
+			throw InvalidArgumentError("texture rowPitch overflow");
+		}
+		i64 pitch = pitchOpt;
+		i64 sliceBytes = checkedMulPositive(pitch, i64(mh), "texture mip slice");
+		mips.push(MipLevelLayout(total, pitch, sliceBytes));
+		i64 mipTotal = checkedMulPositive(sliceBytes, i64(slices), "texture mip total");
+		if (total > I64_MAX - mipTotal) {
+			throw InvalidArgumentError("texture total bytes overflows i64");
+		}
+		total += mipTotal;
+	}
+	return (mips, total);
+}
+
+/// A rectangle of one mip level and one array layer or 3D slice.
+struct TextureRegion {
+	i32 mipLevel;
+	i32 slice;
+	i32 x;
+	i32 y;
+
+	@inline @noThrow TextureRegion(i32 mipLevel, i32 slice, i32 x, i32 y) {
+		self.mipLevel = mipLevel;
+		self.slice = slice;
+		self.x = x;
+		self.y = y;
+	}
+	/// Checks that `width` x `height` texels from here lie inside the mip level of a texture of this size.
+	void requireInside(i32 textureWidth, i32 textureHeight, i32 width, i32 height) {
+		i32 mw = textureMipExtent(textureWidth, self.mipLevel);
+		i32 mh = textureMipExtent(textureHeight, self.mipLevel);
+		if (self.x < 0 || self.y < 0 || width <= 0 || height <= 0 || self.x > mw - width || self.y > mh - height) {
+			throw InvalidArgumentError(f"copy of {width}x{height} at ({self.x}, {self.y}) is outside the {mw}x{mh} mip level");
+		}
+	}
+}
+
+/// Whether the elements from 0 to `last` fit in `length` bytes: element 0 is at `offset`, each other one `stride` bytes
+/// after the one before, and each has `reach` bytes. No sizes make the arithmetic overflow.
+@realtime bool elementsFit(i64 offset, i64 last, i64 stride, i64 reach, i64 length) {
+	if (offset < 0 || last < 0 || stride < 0 || reach < 0 || offset > length || reach > length - offset) {
+		return false;
+	}
+	i64? span = checkedProduct(last, stride);
+	return span != null && span <= length - offset - reach;
+}
+
+/// Throws unless the elements from 0 to `last` fit, as in `elementsFit`.
+void requireElements(i64 offset, i64 last, i64 stride, i64 reach, i64 length) {
+	if (!elementsFit(offset, last, stride, reach, length)) {
+		throw IndexError(offset, length);
+	}
+}
+
+/// Checks that `count` bytes from `offset` lie inside a buffer of `length` bytes.
+void requireByteRange(i64 offset, i64 count, i64 length) {
+	requireElements(offset, 0, 0, count, length);
+}
+
+/// The product of two numbers of at least 0, or null if it doesn't fit.
+@inline @realtime i64? checkedProduct(i64 a, i64 b) {
+	if (((a | b) >> 31) != 0 && a > 0 && b > I64_MAX / a) {
+		return null;
+	}
+	return a * b;
+}
+
+// The bits of a D24PlusStencil8 texel that hold its depth, below the 8 bits of its stencil value.
+const u32 D24_DEPTH_MASK = 0xFFFFFF;
+const u32 D24_STENCIL_SHIFT = 24;
+
+/// Writes one texel of `format` to `out` at `at`: `depth` has the depth's bits as the format stores them.
+void writeDepthStencil(MemoryRange<u8> out, i64 at, GpuFormat format, u32 depth, u8 stencil) {
+	if (format == GpuFormat.D24PlusStencil8) {
+		CodecOps.writeU32LE(out, at, (depth & D24_DEPTH_MASK) | (u32(stencil) << D24_STENCIL_SHIFT));
+		return;
+	}
+	CodecOps.writeU32LE(out, at, depth);
+	out[at + 4] = stencil;
 }

@@ -124,7 +124,7 @@ public class JpegWriter {
 		out.writeU16BE(u16(2 + 1 + JPEG_BLOCK_SIZE));
 		out.writeU8(tableId);
 		for (i64 i = 0; i < JPEG_BLOCK_SIZE; i += 1) {
-			out.writeU8(u8(quantNat[i64(jpegZigzagNatural(i))]));
+			out.writeU8(u8(quantNat[i64(JPEG_ZIGZAG[i])]));
 		}
 	}
 

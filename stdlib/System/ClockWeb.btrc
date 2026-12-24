@@ -1,6 +1,6 @@
 //! Web/WASM monotonic and wall clock provider for `Library.System.Clock` via W3C `Performance.now()` and `Date.now()`.
 
-import Interop.Web.WebSystem;
+import Library.Interop.Web.WebSystem;
 import Library.System.Error;
 
 const f64 WEB_NANOS_PER_MILLI = 1000000.0;

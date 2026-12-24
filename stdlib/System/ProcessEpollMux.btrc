@@ -1,9 +1,9 @@
 //! Linux and Android: the pipes of a child, and one wait for all of them and for its end.
 
-import Interop.Posix.Fd;
-import Interop.Posix.Raw;
-import Interop.Posix.RawLinux;
 import Library.Core.Time.Duration;
+import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.Raw;
+import Library.Interop.Posix.RawLinux;
 import Library.System.Error;
 import Library.System.PidFd;
 import Library.System.ProcessRun;

@@ -15,9 +15,13 @@
 /// A warning is an error only where the C is wrong or undefined, which a mistake in a template can
 /// cause and no program can. What a C compiler finds suspicious in a valid program is no error:
 /// a variable compared with itself, a function that always calls itself.
+///
+/// `-fstack-clash-protection` has a function with a large frame touch each of its pages in turn, so that a
+/// thread that runs out of stack stops at the page after it. The compilers for Apple's systems and for
+/// Windows always do that, and ignore the option.
 @flags("-std=c11", "-pedantic-errors", "-D_DEFAULT_SOURCE", "-D_GNU_SOURCE", "-Werror=return-type",
 	"-Werror=uninitialized", "-Werror=format", "-Werror=sign-compare", "-Werror=shift-count-overflow",
-	"-Werror=shift-count-negative", "-Werror=strict-prototypes", "-ffp-contract=off")
+	"-Werror=shift-count-negative", "-Werror=strict-prototypes", "-ffp-contract=off", "-fstack-clash-protection")
 @flags("-O0", profile = default)
 @flags("-O0", "-g", "-fdebug-prefix-map={directory}=.", profile = debug, lines)
 @flags("-O2", profile = release)
@@ -406,7 +410,7 @@ irreducible inlineMember;
 @emit("{type} {name};", keep = "object->{name} = {T.keep}(object->{name});",
 	last = "{T.drop}(object->{name});", visit = "{T.visit}(object->{name}, cb__, ctx__);")
 irreducible field;
-@emit("{type} {name};", start = "made->{name} = {value};",
+@emit("{type} {name};", start = "made->{name} = {value};", place = "made->{name}",
 	cleanup = "{before:\n}\nmade->{name} = {value};\n{cleanup:\n}",
 	keep = "", last = "", visit = "",
 	hash = "h__ = {helper.hashCombine}(h__, {T.hash}(object->{name}, h_id__));", eq = "",
@@ -685,7 +689,8 @@ irreducible forStep;
 irreducible break;
 @emit("continue;", cleanup = "{cleanup:\n}\ncontinue;")
 irreducible continue;
-@emit("return {value};", cleanup = "{{\n\t{R} value__return = {value};\n\t{cleanup:\n}\n\treturn value__return;\n}}")
+@emit("return {value};", cleanup = "{{\n\t{R} value__return = {value};\n\t{cleanup:\n}\n\treturn value__return;\n}}",
+	kept = "{cleanup:\n}\nreturn {value};")
 irreducible returnValue;
 @emit("return;", cleanup = "{cleanup:\n}\nreturn;")
 irreducible returnNothing;
@@ -985,7 +990,3 @@ irreducible or;
 	hoistedVoid = "if ({condition}) {{\n\t{then.before:\n}\n\t{then};\n\t{then.after:\n}\n}} else {{\n\t{otherwise.before:\n}\n\t{otherwise};\n\t{otherwise.after:\n}\n}}",
 	hoistRef = "cond__{n}", hoistEmpty = "(void)0")
 irreducible conditional;
-@when(T, referenceCounted) @emit("{T.store}(&{left}, {value})")
-irreducible assign;
-@emit("{left} = {value}")
-irreducible assign;

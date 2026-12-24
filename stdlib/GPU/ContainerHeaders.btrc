@@ -1,0 +1,139 @@
+//! ContainerHeaders: what the files of compiled shaders start with.
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.CodecOps;
+import Library.Core.Error;
+import Library.Core.MemoryRange;
+
+/// The start of a SPIR-V module (SPIR-V specification, 2.3).
+public struct SpirvHeader {
+	/// `0x07230203`.
+	public u32 magic = 0;
+	/// `0x00010500` for 1.5.
+	public u32 version = 0;
+	/// The number of the compiler that wrote the module.
+	public u32 generator = 0;
+	/// Every ID in the module is below this.
+	public u32 bound = 0;
+	/// Always 0.
+	public u32 schema = 0;
+
+	@inline @realtime public static i64 byteSize() {
+		return 20;
+	}
+
+	/// Reads the header at `at`, or throws `FormatError` when there is none.
+	public static SpirvHeader decode(MemoryRange<u8> buf, i64 at = 0) {
+		SpirvHeader it = SpirvHeader();
+		it.magic = CodecOps.readU32LE(buf, at);
+		it.version = CodecOps.readU32LE(buf, at + 4);
+		it.generator = CodecOps.readU32LE(buf, at + 8);
+		it.bound = CodecOps.readU32LE(buf, at + 12);
+		it.schema = CodecOps.readU32LE(buf, at + 16);
+		if (it.magic != 0x07230203) {
+			throw FormatError("SPIR-V: this is no module");
+		}
+		return it;
+	}
+
+	public MemoryRange<u8> encode() {
+		ByteBuffer out = ByteBuffer(20);
+		out.writeU32LE(self.magic);
+		out.writeU32LE(self.version);
+		out.writeU32LE(self.generator);
+		out.writeU32LE(self.bound);
+		out.writeU32LE(self.schema);
+		return out.toMemoryRange();
+	}
+}
+
+/// The start of a DXBC container, which holds the parts of a DXIL shader. The offset of each part comes next.
+public struct DxbcHeader {
+	/// `DXBC`, read as a big-endian number.
+	public u32 magic = 0;
+	/// The four words of the MD5 sum of what follows them.
+	public u32 checksum0 = 0;
+	public u32 checksum1 = 0;
+	public u32 checksum2 = 0;
+	public u32 checksum3 = 0;
+	/// Always 1.
+	public u32 version = 0;
+	/// How many bytes the container has with this header.
+	public u32 totalSize = 0;
+	public u32 partCount = 0;
+
+	@inline @realtime public static i64 byteSize() {
+		return 32;
+	}
+
+	/// Reads the header at `at`, or throws `FormatError` when there is none.
+	public static DxbcHeader decode(MemoryRange<u8> buf, i64 at = 0) {
+		DxbcHeader it = DxbcHeader();
+		it.magic = CodecOps.readU32BE(buf, at);
+		it.checksum0 = CodecOps.readU32LE(buf, at + 4);
+		it.checksum1 = CodecOps.readU32LE(buf, at + 8);
+		it.checksum2 = CodecOps.readU32LE(buf, at + 12);
+		it.checksum3 = CodecOps.readU32LE(buf, at + 16);
+		it.version = CodecOps.readU32LE(buf, at + 20);
+		it.totalSize = CodecOps.readU32LE(buf, at + 24);
+		it.partCount = CodecOps.readU32LE(buf, at + 28);
+		if (it.magic != 0x44584243) {
+			throw FormatError("DXBC: this is no container");
+		}
+		return it;
+	}
+
+	public MemoryRange<u8> encode() {
+		ByteBuffer out = ByteBuffer(32);
+		out.writeU32BE(self.magic);
+		out.writeU32LE(self.checksum0);
+		out.writeU32LE(self.checksum1);
+		out.writeU32LE(self.checksum2);
+		out.writeU32LE(self.checksum3);
+		out.writeU32LE(self.version);
+		out.writeU32LE(self.totalSize);
+		out.writeU32LE(self.partCount);
+		return out.toMemoryRange();
+	}
+}
+
+/// The start of a file that holds one shader for several targets.
+public struct GpuShaderBundleHeader {
+	/// `BTGS`, read as a big-endian number.
+	public u32 magic = 0;
+	public u16 version = 0;
+	public u16 targetCount = 0;
+	public u32 flags = 0;
+	public u32 payloadBytes = 0;
+	public u64 checksum = 0;
+
+	@inline @realtime public static i64 byteSize() {
+		return 24;
+	}
+
+	/// Reads the header at `at`, or throws `FormatError` when there is none.
+	public static GpuShaderBundleHeader decode(MemoryRange<u8> buf, i64 at = 0) {
+		GpuShaderBundleHeader it = GpuShaderBundleHeader();
+		it.magic = CodecOps.readU32BE(buf, at);
+		it.version = CodecOps.readU16LE(buf, at + 4);
+		it.targetCount = CodecOps.readU16LE(buf, at + 6);
+		it.flags = CodecOps.readU32LE(buf, at + 8);
+		it.payloadBytes = CodecOps.readU32LE(buf, at + 12);
+		it.checksum = CodecOps.readU64LE(buf, at + 16);
+		if (it.magic != 0x42544753) {
+			throw FormatError("this is no shader bundle");
+		}
+		return it;
+	}
+
+	public MemoryRange<u8> encode() {
+		ByteBuffer out = ByteBuffer(24);
+		out.writeU32BE(self.magic);
+		out.writeU16LE(self.version);
+		out.writeU16LE(self.targetCount);
+		out.writeU32LE(self.flags);
+		out.writeU32LE(self.payloadBytes);
+		out.writeU64LE(self.checksum);
+		return out.toMemoryRange();
+	}
+}
