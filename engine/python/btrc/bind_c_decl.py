@@ -10,7 +10,8 @@ from dataclasses import dataclass, field, replace
 
 from .bind_eval import C_TOKEN
 from .bind_scan import BRACKET_PAIR, matched_close, skip_angle
-from .conventions import ANON_TAG, Convention, RawFunc, RawParam, RawType, RawTypeRef, RawUnit
+from .conventions import (ANON_TAG, BindingError, Convention, RawFunc, RawParam, RawType, RawTypeRef,
+                          RawUnit)
 
 OWNERS = {"retained": "returns_retained", "not_retained": "returns_not_retained", "consumed": "consumed"}
 EVERY = -1  # among the parameters that are never null: all of them
@@ -40,6 +41,7 @@ class Named:
     said: dict
     at: tuple[int, int]
     value: list[str] | None = None
+    bits: int | None = None
 
 
 def facts(conv: Convention) -> dict[str, dict]:
@@ -278,7 +280,7 @@ class Grammar:
             self.take(";")
             if base.made is not None and base.made.kind != "choice_set" and not names:
                 fields += base.made.fields  # `union { int a; };` has no name, and its fields are the outer record's
-            fields += [RawParam(each.name, self.type_of(base, each)) for each in names]
+            fields += [RawParam(each.name, self.type_of(base, each), bits=each.bits) for each in names]
         self.pos += 1
         return fields
 
@@ -289,9 +291,9 @@ class Grammar:
             start, own = self.pos, dict(said)
             name, shape = self.declarator(own)
             each = Named(name, shape, own, (start, self.pos))
-            if self.toks[self.pos] == ":":  # the width of a bit field, which no program can have the address of
-                self.until(",", ";")
-                each.shape, each.at = [(":",)], (start, self.pos)
+            if self.toks[self.pos] == ":":
+                self.pos += 1
+                each.bits = self.value(self.until(",", ";")) or 0
             if self.toks[self.pos] == "=":
                 self.pos += 1
                 each.value = self.until(",", ";")
@@ -385,9 +387,9 @@ class Grammar:
 
     def type_of(self, base: Base, named: Named, skip: int = 0) -> RawTypeRef:
         """The type of a name. With `skip`, the one that its shape has after so many parts."""
-        shape, said, dims = named.shape[skip:], named.said, 0
+        shape, said, dims = named.shape[skip:], named.said, ()
         while shape and shape[0][0] == "[":
-            dims, length, shape = dims + 1, shape[0][1], shape[1:]
+            dims, shape = (*dims, shape[0][1] or 0), shape[1:]
         if any(part[0] not in self.pointers for part in shape) or shape and shape[0][0] != "*":
             return self._type_of_function(base, named, shape, dims)
         words, kind = base.words, said.get("kind")
@@ -399,21 +401,24 @@ class Grammar:
             name = self.spelled.get(tuple(sorted(words)), name)
         middle = count == 2 and shape[1][1]
         is_const = base.const or any(star[1] for star in shape[1:])
-        raw = f"{const} {name}" if (base.const if middle else is_const) and count else name
+        raw = f"{const} {name}" if (base.const if middle else is_const) and (count or dims) else name
         raw += f" * {const} *" if middle else f" {'*' * count}" if count else ""
-        length = None if not dims else length if dims == 1 and length else 0
-        outer = shape[0][2] if shape and shape[0][2] is not None else said.get("nullable")
-        inner = said.get("inner_null", shape[1][2] if count > 1 and shape[1][2] is not None else said.get("base_null"))
-        nullable = inner if outer is None and count < 2 else outer
-        if nullable is None and self.nonnull and count == 1:
-            nullable = False
+        if dims:
+            raw += f" {const} " * bool(shape and shape[0][1]) or " "
+            raw += "".join(f"[{length or ''}]" for length in dims)
+        said_inner = shape[1][2] if count > 1 and shape[1][2] is not None else said.get("base_null")
+        inner, near = said.get("inner_null", said_inner if count else None), self.nonnull and "named" not in said
+        nullable = shape[0][2] if shape and shape[0][2] is not None else said.get("nullable")
+        if nullable is None and count < 2:
+            nullable = inner if count else said_inner
         return RawTypeRef(
-            raw if length is None else f"{raw} [{length}]", name, count, is_const, nullable, length, None,
-            said.get("sal_dir", ""), said.get("sal_count", ""), said.get("own", ""), in_nonnull_region=self.nonnull,
-            sal_bytes=said.get("sal_bytes", False), inner_null=inner, c_tag=base.tag,
-            top_const=bool(shape and shape[0][1]), mid_const=bool(middle))
+            raw, name, count, is_const, False if nullable is None and near and count == 1 else nullable,
+            None if not dims else dims[0] if len(dims) == 1 else 0, None, said.get("sal_dir", ""),
+            said.get("sal_count", ""), said.get("own", ""), in_nonnull_region=near, dims=dims, c_tag=base.tag,
+            sal_bytes=said.get("sal_bytes", False), inner_null=inner, top_const=bool(shape and shape[0][1]),
+            mid_const=bool(middle))
 
-    def _type_of_function(self, base: Base, named: Named, shape: list[tuple], dims: int) -> RawTypeRef:
+    def _type_of_function(self, base: Base, named: Named, shape: list[tuple], dims: tuple) -> RawTypeRef:
         """The type of a pointer to a function, or of what isn't that, a number, a record or a pointer to one. No
         binding can use the last ones: they have no `fn_ptr`, and no name of a type."""
         text, fn = self.text(base.at, named.at), None
@@ -422,8 +427,9 @@ class Grammar:
             result = self.type_of(base, Named("", shape[2:], {}, named.at))
             fn = RawFunc(named.name, result, *shape[1][1:], "c_fn")
         null = shape[0][2] if shape[0][0] in self.pointers and shape[0][2] is not None else named.said.get("nullable")
-        return RawTypeRef(text, text, 1, fn_ptr=fn, nullable=null, in_nonnull_region=self.nonnull,
-                          array_len=0 if dims or fn is None else None)
+        near = self.nonnull and "named" not in named.said
+        return RawTypeRef(text, text, 1, fn_ptr=fn, nullable=False if null is None and near else null, dims=dims,
+                          in_nonnull_region=near, array_len=0 if dims or fn is None else None)
 
     def function(self, base: Base, named: Named) -> RawFunc:
         params, variadic, never = *named.shape[0][1:], named.said.get("never", frozenset())
@@ -436,6 +442,11 @@ def parse_variadic_types(c_types: list[str], conv: Convention) -> list[RawParam]
     """The types that a manifest gives for the arguments in place of `...`."""
     grammar, found = Grammar(conv), []
     for at, text in enumerate(c_types):
-        grammar.toks, grammar.pos = [*C_TOKEN.findall(text), "", "", ""], 0
-        found.append(replace(grammar.parameter(), name=f"varg{at}"))
+        grammar.toks, grammar.pos = [*(toks := C_TOKEN.findall(text)), "", "", ""], 0
+        try:
+            found.append(replace(grammar.parameter(), name=f"varg{at}"))
+        except Unreadable:
+            grammar.pos = -1
+        if grammar.pos != len(toks):
+            raise BindingError("E0144", f"'{text}' isn't the name of a C type")
     return found

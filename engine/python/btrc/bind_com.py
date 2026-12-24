@@ -180,7 +180,7 @@ def _fields_of(cls, record: RawTypeRef) -> dict[str, RawTypeRef]:
     """The C type of each field of a record that the headers show."""
     record = _in_c(cls, record)
     known = (cls.unit.tags if record.c_tag else cls.unit.types).get(record.base)
-    return {p.name: cls._resolve_alias(p.type) for p in (known.fields if known else ())}
+    return {p.name: cls._resolve_alias(p.type) for p in (known.fields if known else ()) if p.bits is None}
 
 
 def type_fields(cls, records: list[dict]) -> None:

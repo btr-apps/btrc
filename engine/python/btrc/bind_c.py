@@ -82,7 +82,7 @@ class CReader(Grammar):
         if kept is None:
             return
         words = self.toks[start:self.pos - (self.toks[self.pos - 1] == ";")]
-        for name in self.stated:
+        for name in (each for each in self.stated if ANON_TAG not in each):
             kept.pop(name, None)  # a struct has its place where it says its fields
             kept[name] = words
         if len(words) == 2 and self.kinds.get(words[0]) == "tag":

@@ -41,7 +41,8 @@ def _in_c(conv: Convention, unit: RawUnit, ref: RawTypeRef, blocks: dict[str, st
     if name not in blocks:
         fields = [part("recordCopyField").format(
             c_type=_in_c(conv, unit, each.type, blocks, part), name=each.name,
-            length="" if each.type.array_len is None else f"[{each.type.array_len}]") for each in known.fields]
+            length="".join(f"[{length}]" for length in each.type.dims) if each.bits is None else f" : {each.bits}")
+            for each in known.fields]
         blocks[name] = part("recordCopyTag" if ref.c_tag else "recordCopy").format(
             c_type=name, guard=name.replace(" ", "_"), fields=check_lit("".join(fields), "abi"))
     return name

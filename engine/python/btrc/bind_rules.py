@@ -72,14 +72,10 @@ def format_c_abi(raw: str, c_tag: str, const_tok: str) -> str:
 
 
 def format_declared(ref: RawTypeRef, const_tok: str) -> str:
-    """The C type of a parameter or result as the header has it. `raw` leaves out the `const` of an array's elements,
-    and of a value, whose type can be an array too."""
-    raw = ref.raw
-    if ref.array_len is not None and ref.pointers and ref.top_const:
-        raw = raw.replace(" [", f" {const_tok} [", 1)
-    if ref.is_const and not ref.pointers and not raw.startswith(const_tok + " "):
-        raw = f"{const_tok} {raw}"
-    return format_c_abi(raw, ref.c_tag, const_tok)
+    """The C type of a parameter or result as the header has it. `raw` leaves out the `const` of a value, whose type
+    can be an array."""
+    is_value = ref.is_const and not ref.pointers and not ref.dims
+    return format_c_abi(f"{const_tok} {ref.raw}" if is_value else ref.raw, ref.c_tag, const_tok)
 
 
 def _alias_props(name: str, unit: RawUnit) -> tuple[bool, bool | None]:

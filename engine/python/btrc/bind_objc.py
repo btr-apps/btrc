@@ -99,6 +99,8 @@ def _type(reader, said: dict, owner: str = "") -> tuple[Base, Named]:
     if reader.toks[reader.pos] != "(":
         return Base([reader.conv.first_token("objc_id")]), Named("", [], said, (0, 0))
     reader.pos += 1
+    while reader.toks[reader.pos] in reader.conv.syntax_set("objc_direction"):
+        reader.pos += 1
     base, start = reader.base(said), reader.pos
     shape, end = reader.declarator(said)[1], reader.pos
     reader.take(")")
