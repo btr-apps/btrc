@@ -173,7 +173,7 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
                 key = last[0]
                 step = re.split("[#$@']", key[1])[0] if key[0] else key[1][:-1]
                 chain += [step] * (chain[-1] != step)
-                if ends(key):
+                if ends(key) and last[1] is not GIVEN:
                     why = (f": this can drop the last reference to a '{step}', so hand it to code "
                            f"without this restriction and drop it there")
             what, call = broken(*last, forbid)[0]

@@ -116,6 +116,8 @@ def shares(checker, name: str, seen: tuple[str, ...] = (), inside: bool = True) 
     if isinstance(types[name], TypeParameter):
         return True
     for each in releases.objects(types, name):
+        if each in checker.language.texts:
+            continue
         if not isinstance(types[each], UserType):
             if not wanted <= types[each].forbids:
                 return True

@@ -48,16 +48,16 @@ public class SPSCRing<T : plain> {
 		self.slots = MemoryRange.allocate<T>(cap);
 	}
 
-	@inline @dsp private LineCells ends { get => LineCells(self.endWords.start); }
+	@inline @dsp @send private LineCells ends { get => LineCells(self.endWords.start); }
 
 	/// Fixed power-of-two capacity of this ring buffer.
-	@inline @dsp @range(min = 2) public i64 capacity { get {
+	@inline @dsp @send @range(min = 2) public i64 capacity { get {
 		i64 v = self.cap;
 		return v >= 2 ? v : 2;
 	} }
 
 	/// Approximate number of items currently available for reading.
-	@inline @dsp @range(min = 0) public i64 availableRead { get {
+	@inline @dsp @send @range(min = 0) public i64 availableRead { get {
 		i64 t = self.ends.get(TAIL, MemoryOrder.Acquire);
 		i64 h = self.ends.get(HEAD, MemoryOrder.Acquire);
 		i64 diff = t - h;
@@ -65,19 +65,19 @@ public class SPSCRing<T : plain> {
 	} }
 
 	/// Approximate number of free slots currently available for writing.
-	@inline @dsp @range(min = 0) public i64 availableWrite { get {
+	@inline @dsp @send @range(min = 0) public i64 availableWrite { get {
 		i64 free = self.cap - self.availableRead;
 		return free > 0 ? free : 0;
 	} }
 
 	/// Whether the ring currently contains zero unread items.
-	@inline @dsp public bool isEmpty { get => self.ends.get(HEAD, MemoryOrder.Acquire) == self.ends.get(TAIL, MemoryOrder.Acquire); }
+	@inline @dsp @send public bool isEmpty { get => self.ends.get(HEAD, MemoryOrder.Acquire) == self.ends.get(TAIL, MemoryOrder.Acquire); }
 
 	/// Whether the ring is currently full.
-	@inline @dsp public bool isFull { get => self.ends.get(TAIL, MemoryOrder.Acquire) - self.ends.get(HEAD, MemoryOrder.Acquire) >= self.cap; }
+	@inline @dsp @send public bool isFull { get => self.ends.get(TAIL, MemoryOrder.Acquire) - self.ends.get(HEAD, MemoryOrder.Acquire) >= self.cap; }
 
 	/// Attempts to push `value` from the producer thread without blocking or allocating.
-	@dsp public bool tryPush(T value) {
+	@dsp @send public bool tryPush(T value) {
 		i64 t = self.ends.get(TAIL, MemoryOrder.Relaxed);
 		i64 h = self.ends.get(HEAD, MemoryOrder.Acquire);
 		if (t - h >= self.cap) {
@@ -94,7 +94,7 @@ public class SPSCRing<T : plain> {
 	}
 
 	/// Attempts to pop the oldest item from the consumer thread without blocking or allocating.
-	@dsp public T? tryPop() {
+	@dsp @send public T? tryPop() {
 		i64 h = self.ends.get(HEAD, MemoryOrder.Relaxed);
 		i64 t = self.ends.get(TAIL, MemoryOrder.Acquire);
 		if (h == t) {
@@ -111,7 +111,7 @@ public class SPSCRing<T : plain> {
 	}
 
 	/// Peeks at the oldest unread item from the consumer thread without removing it.
-	@dsp public T? tryPeek() {
+	@dsp @send public T? tryPeek() {
 		i64 h = self.ends.get(HEAD, MemoryOrder.Relaxed);
 		i64 t = self.ends.get(TAIL, MemoryOrder.Acquire);
 		if (h == t) {

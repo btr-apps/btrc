@@ -551,10 +551,12 @@ class Threads(Programs):
             with self.subTest(change):
                 self.assertIn("another thread uses 'v', which this could change too, until 't' is joined", self.reports_code(
                     "E0136", "", before=self.SUM + f"void both(Vector<i64> v, Vector<i64> w, Box b) {{ Task<i64> t = spawn(() => sum(v)); "
-                                                   f"{change} t.join(); }}"))
+                                                   f"try {{ {change} }} finally {{ t.join(); }} }}"))
         self.prints(["3"], "Vector<i64> v = [1, 2];", "both(v, v);", before=self.SUM + """
         void both(Vector<i64> v, Vector<i64> w) {
-            Vector<i64> own = []; Task<i64> t = spawn(() => sum(v)); own.push(w.length); own.push(t.join()); Console.print(own[1]); w.push(1);
+            Vector<i64> own = []; Task<i64> t = spawn(() => sum(v));
+            try { own.push(w.length); } finally { own.push(t.join()); }
+            Console.print(own[1]); w.push(1);
         }
         """)
 
