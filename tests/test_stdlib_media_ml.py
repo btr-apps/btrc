@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from test_build import run_program  # noqa: E402
 from test_gpu import (  # noqa: E402
     find_oracle,
     in_sandbox,
@@ -54,7 +55,7 @@ class _SharedStoreTestCase(unittest.TestCase):
         res = build(pkg, self._store, jobs=4)
         if res.diagnostics:
             raise AssertionError("\n".join(res.diagnostics))
-        proc = subprocess.run([res.executable], capture_output=True, text=True, timeout=60)
+        proc = run_program(res.executable, seconds=60)
         if proc.returncode != 0:
             raise AssertionError(f"exit={proc.returncode}\nstdout={proc.stdout}\nstderr={proc.stderr}")
         return proc.stdout.splitlines()

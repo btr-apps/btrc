@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from test_build import run_program  # noqa: E402
 
 
 class TestStdlibJpeg(unittest.TestCase):
@@ -48,7 +49,7 @@ class TestStdlibJpeg(unittest.TestCase):
         res = build(pkg, self._store, jobs=4)
         if res.diagnostics:
             raise AssertionError("\n".join(res.diagnostics))
-        proc = subprocess.run([res.executable], check=True, capture_output=True, text=True, timeout=60)
+        proc = run_program(res.executable, seconds=60, check=True)
         return proc.stdout.splitlines()
 
     def test_image_rgba8_bytes_or_convert(self):

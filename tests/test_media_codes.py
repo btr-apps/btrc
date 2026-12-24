@@ -10,7 +10,6 @@ From the repository root:
 from __future__ import annotations
 
 import re
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -20,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from test_build import run_program  # noqa: E402
 
 MEDIA = ROOT / "stdlib" / "Media"
 D65, D50 = (0.3127, 0.3290), (0.3457, 0.3585)
@@ -79,7 +79,7 @@ class TestMediaCodes(unittest.TestCase):
             (app / "Main.btrc").write_text(code)
             result = build(app, Path(raw) / "store", jobs=2)
             self.assertEqual(result.diagnostics, [])
-            done = subprocess.run([result.executable], capture_output=True, text=True, timeout=60)
+            done = run_program(result.executable, seconds=60)
             self.assertEqual(done.returncode, 0, done.stderr)
             return done.stdout.splitlines()
 
