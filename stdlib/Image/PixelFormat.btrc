@@ -1,0 +1,112 @@
+//! PixelFormat: how an image stores a pixel.
+
+import Library.Core.Bytes.Bits;
+import Library.Core.Bytes.Bytes;
+
+/// How many channels a pixel has, and how each is stored. The channels follow each other, and so do the pixels.
+///
+/// One channel is gray. Two are gray and alpha, three red, green and blue, and four those and alpha. Whole numbers stand for
+/// values from 0 to 1. Floats can go beyond that.
+public struct PixelFormat implements IFormattable {
+	/// 1 to 4.
+	public i64 channels;
+	/// How many bits a channel has: 8 or 16, or 16 or 32 for floats.
+	public i64 bitDepth;
+	public bool isFloat = false;
+	/// Whether blue comes first and red third, as in Windows' bitmaps.
+	public bool isBlueFirst = false;
+
+	public static const PixelFormat RGBA8 = PixelFormat(4, 8, false, false);
+	public static const PixelFormat BGRA8 = PixelFormat(4, 8, false, true);
+	public static const PixelFormat RGB8 = PixelFormat(3, 8, false, false);
+	public static const PixelFormat Gray8 = PixelFormat(1, 8, false, false);
+	public static const PixelFormat RGBA16 = PixelFormat(4, 16, false, false);
+	public static const PixelFormat RGBA16F = PixelFormat(4, 16, true, false);
+	public static const PixelFormat RGBA32F = PixelFormat(4, 32, true, false);
+	public static const PixelFormat R32F = PixelFormat(1, 32, true, false);
+
+	/// Whether an image can have this format.
+	@noThrow @realtime public bool isValid { get {
+		bool isDepth = self.bitDepth == 16 || self.bitDepth == (self.isFloat ? 32 : 8);
+		return isDepth && self.channels >= 1 && self.channels <= 4 && (!self.isBlueFirst || self.channels >= 3);
+	} }
+
+	@inline @noThrow @realtime public i64 bytesPerPixel { get => self.channels * self.bitDepth / 8; }
+
+	@inline @noThrow @realtime public bool hasAlpha { get => self.channels == 2 || self.channels == 4; }
+
+	/// The channel at byte `at` as a value from 0 to 1, or as the float that it is.
+	@inline @send private f32 channelAt(MemoryRange<u8> bytes, i64 at) {
+		if (self.bitDepth == 8) {
+			return f32(bytes[at]) * f32(1.0 / 255.0);
+		}
+		if (self.bitDepth == 32) {
+			return Bytes.readF32LE(bytes, at);
+		}
+		u16 stored = Bytes.readU16LE(bytes, at);
+		return self.isFloat ? Bits.f16BitsToF32(stored) : (f32(stored) * f32(1.0 / 65535.0));
+	}
+
+	@inline @send private void setChannelAt(MemoryRange<u8> bytes, i64 at, f32 value) {
+		if (self.bitDepth == 8) {
+			bytes[at] = u8(i32(Math.clamp(f64(value), 0.0, 1.0) * 255.0 + 0.5));
+		} else if (self.bitDepth == 32) {
+			Bytes.writeF32LE(bytes, at, value);
+		} else {
+			Bytes.writeU16LE(bytes, at, self.isFloat ? Bits.f32ToF16Bits(value) : u16(i32(Math.clamp(f64(value), 0.0, 1.0) * 65535.0 + 0.5)));
+		}
+	}
+
+	/// The pixel that starts at byte `at` as red, green, blue and alpha. Gray is as much of all three, and a pixel without alpha
+	/// is opaque.
+	@inline @send f32x4 pixelAt(MemoryRange<u8> bytes, i64 at) {
+		i64 size = self.bitDepth / 8;
+		f32 first = self.channelAt(bytes, at);
+		f32 alpha = self.hasAlpha ? self.channelAt(bytes, at + (self.channels - 1) * size) : 1.0;
+		if (self.channels < 3) {
+			return f32x4(first, first, first, alpha);
+		}
+		f32 second = self.channelAt(bytes, at + size);
+		f32 third = self.channelAt(bytes, at + size * 2);
+		return self.isBlueFirst ? f32x4(third, second, first, alpha) : f32x4(first, second, third, alpha);
+	}
+
+	/// Stores a pixel from byte `at` on. Gray gets the color's brightness (ITU-R BT.709), but a single float, which can be
+	/// anything, gets the red as it is.
+	@inline @send void setPixelAt(MemoryRange<u8> bytes, i64 at, f32x4 pixel) {
+		i64 size = self.bitDepth / 8;
+		if (self.hasAlpha) {
+			self.setAlphaAt(bytes, at, pixel.a);
+		}
+		if (self.channels < 3) {
+			bool isRed = self.isFloat && self.channels == 1;
+			self.setChannelAt(bytes, at, isRed ? pixel.r : (pixel.r * 0.2126 + pixel.g * 0.7152 + pixel.b * 0.0722));
+			return;
+		}
+		self.setChannelAt(bytes, at, self.isBlueFirst ? pixel.b : pixel.r);
+		self.setChannelAt(bytes, at + size, pixel.g);
+		self.setChannelAt(bytes, at + size * 2, self.isBlueFirst ? pixel.r : pixel.b);
+	}
+
+	/// Stores the alpha of the pixel that starts at byte `at`, if the format has one.
+	@inline @send void setAlphaAt(MemoryRange<u8> bytes, i64 at, f32 alpha) {
+		self.setChannelAt(bytes, at + (self.channels - 1) * (self.bitDepth / 8), alpha);
+	}
+
+	/// What the format is called, such as `RGBA8` or `RGBA16F`.
+	public string name { get {
+		string order = "Gray";
+		if (self.channels == 1 && self.isFloat) {
+			order = "R";
+		} else if (self.channels == 2) {
+			order = "GrayA";
+		} else if (self.channels >= 3) {
+			order = f"{self.isBlueFirst ? "BGR" : "RGB"}{self.hasAlpha ? "A" : ""}";
+		}
+		return f"{order}{self.bitDepth}{self.isFloat ? "F" : ""}";
+	} }
+
+	public string toString() {
+		return self.name;
+	}
+}

@@ -1,0 +1,153 @@
+//! Resize: how the pixels of an image give those of a larger or smaller one.
+
+import Library.Image.{Image, PixelFormat};
+
+/// How much the pixels around a place count. Whoever makes an image smaller widens it, so that every pixel counts.
+///
+/// `Box` is the plain mean of what a new pixel covers, `Bilinear` falls off evenly to the next pixel, and `Lanczos3` keeps
+/// the most detail and can overshoot a little at hard edges.
+public enum ResizeFilter : u8 { Box = 0, Bilinear = 1, Lanczos3 = 2 }
+
+/// How far from its middle a filter counts pixels.
+@noThrow f64 filterRadius(ResizeFilter filter) {
+	switch (filter) {
+		case ResizeFilter.Box:
+			return 0.5;
+		case ResizeFilter.Bilinear:
+			return 1.0;
+		case ResizeFilter.Lanczos3:
+			return 3.0;
+	}
+}
+
+/// How much a pixel counts whose middle is `x` away.
+@noThrow f64 filterWeight(ResizeFilter filter, f64 x) {
+	f64 away = Math.absFloat(x);
+	switch (filter) {
+		case ResizeFilter.Box:
+			return 1.0;
+		case ResizeFilter.Bilinear:
+			return Math.max(1.0 - away, 0.0);
+		case ResizeFilter.Lanczos3:
+			if (away < 1e-9) {
+				return 1.0;
+			}
+			f64 turn = Math.pi() * away;
+			return away >= 3.0 ? 0.0 : (Math.sin(turn) / turn * (Math.sin(turn / 3.0) / (turn / 3.0)));
+	}
+}
+
+/// Along one side of the images: which pixels each new one is made of, and how much each of them counts.
+class ResizeWeights {
+	/// How many a new pixel is made of at most, the first of them for each, and what they count. Those of a new pixel add up to 1.
+	i64 most;
+	MemoryRange<i64> first;
+	MemoryRange<f32> weights;
+
+	ResizeWeights(i64 size, i64 newSize, ResizeFilter filter) {
+		f64 step = f64(size) / f64(newSize);
+		f64 width = Math.max(step, 1.0);
+		f64 radius = filterRadius(filter) * width;
+		i64 most = Math.min(i64(Math.ceil(radius * 2.0)) + 1, size);
+		self.most = most;
+		self.first = MemoryRange.allocate<i64>(newSize);
+		self.weights = MemoryRange.allocate<f32>(newSize * most);
+		for (i64 at = 0; at < newSize; at += 1) {
+			f64 middle = (f64(at) + 0.5) * step;
+			i64 first = Math.clamp(i64(Math.floor(middle - radius)), 0, size - most);
+			f64 sum = 0.0;
+			for (i64 i = 0; i < most; i += 1) {
+				f64 from = f64(first + i);
+				// A box counts pixels by how much of them it covers.
+				f64 weight = filter == ResizeFilter.Box ? Math.max(Math.min(from + 1.0, middle + radius) - Math.max(from, middle - radius), 0.0) : filterWeight(filter, (from + 0.5 - middle) / width);
+				self.weights[at * most + i] = f32(weight);
+				sum += weight;
+			}
+			for (i64 i = 0; i < most; i += 1) {
+				self.weights[at * most + i] /= f32(sum);
+			}
+			self.first[at] = first;
+		}
+	}
+}
+
+/// Makes the pixels of one image from those of another.
+class Resizer {
+	Image image;
+	Image out;
+	ResizeWeights across;
+	ResizeWeights down;
+
+	Resizer(Image image, Image out, ResizeFilter filter) {
+		self.image = image;
+		self.out = out;
+		self.across = ResizeWeights(image.width, out.width, filter);
+		self.down = ResizeWeights(image.height, out.height, filter);
+	}
+
+	void run() {
+		parallel for band in RowBand.of(Math.max(self.image.width, self.out.width), self.out.height) {
+			self.makeRows(band);
+		}
+	}
+
+	/// Makes some rows. Those of the image that they need are resized across once each, and kept while a later row needs them too.
+	@send private void makeRows(RowBand band) {
+		i64 width = self.out.width;
+		i64 most = self.down.most;
+		MemoryRange<f32x4> row = MemoryRange.allocate<f32x4>(Math.max(self.image.width, width));
+		MemoryRange<f32x4> kept = MemoryRange.allocate<f32x4>(most * width);
+		i64 next = self.down.first[band.from];
+		for (i64 y = band.from; y < band.end; y += 1) {
+			i64 first = self.down.first[y];
+			next = Math.max(next, first);
+			while (next < first + most) {
+				self.image.readRow(next, row);
+				Resizer.multiply(row.slice(0, self.image.width));
+				self.resizeRow(row, kept.slice(next % most * width, width));
+				next += 1;
+			}
+			row.fill(f32x4(0.0));
+			for (i64 i = 0; i < most; i += 1) {
+				f32 weight = self.down.weights[y * most + i];
+				MemoryRange<f32x4> from = kept.slice((first + i) % most * width, width);
+				for (i64 x = 0; x < width; x += 1) {
+					row[x] += from[x] * weight;
+				}
+			}
+			Resizer.divide(row.slice(0, width));
+			self.out.writeRow(y, row);
+		}
+	}
+
+	@send private void resizeRow(MemoryRange<f32x4> row, MemoryRange<f32x4> to) {
+		i64 most = self.across.most;
+		for (i64 x = 0; x < to.length; x += 1) {
+			i64 first = self.across.first[x];
+			f32x4 sum = f32x4(0.0);
+			for (i64 i = 0; i < most; i += 1) {
+				sum += row[first + i] * self.across.weights[x * most + i];
+			}
+			to[x] = sum;
+		}
+	}
+
+	/// Weighs colors by how opaque they are.
+	@send private static void multiply(MemoryRange<f32x4> row) {
+		for (i64 x = 0; x < row.length; x += 1) {
+			f32x4 pixel = row[x];
+			if (pixel.a != 1.0) {
+				row[x] = f32x4(pixel.r * pixel.a, pixel.g * pixel.a, pixel.b * pixel.a, pixel.a);
+			}
+		}
+	}
+
+	@send private static void divide(MemoryRange<f32x4> row) {
+		for (i64 x = 0; x < row.length; x += 1) {
+			f32x4 pixel = row[x];
+			if (pixel.a != 1.0 && pixel.a > 0.0) {
+				row[x] = f32x4(pixel.r / pixel.a, pixel.g / pixel.a, pixel.b / pixel.a, pixel.a);
+			}
+		}
+	}
+}

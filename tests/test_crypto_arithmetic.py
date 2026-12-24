@@ -139,9 +139,9 @@ class TestArithmetic(LimitsTestCase):
     def test_the_table_of_base_points(self) -> None:
         for curve in (P256, P384):
             limbs, step = curve.bytes // 8, curve.bytes
-            table = re.search(rf"const u64\[32\]\[{2 * limbs}\] {curve.name.upper()}_POINTS = \[(.*?)\n\];", TABLE.read_text(), re.S)
+            table = re.search(rf"const u64\[32\]\[2\]\[{limbs}\] {curve.name.upper()}_POINTS = \[(.*?)\n\];", TABLE.read_text(), re.S)
             assert table is not None
-            rows = [[int(limb, 16) for limb in row.split(",")] for row in re.findall(r"\[(.*?)\]", table[1])]
+            rows = [[int(limb, 16) for limb in f"{x},{y}".split(",")] for x, y in re.findall(r"\[\[(.*?)\],\s*\[(.*?)\]\]", table[1])]
             self.assertEqual(len(rows), 32)
             for at, row in enumerate(rows):
                 side, choice = divmod(at, 16)
@@ -149,6 +149,18 @@ class TestArithmetic(LimitsTestCase):
                 assert point is not None
                 wanted = [(value << 64 * limbs) % curve.p >> 64 * i & 2**64 - 1 for value in point for i in range(limbs)]
                 self.assertEqual(row, wanted, (curve.name, at))
+
+    def test_the_numbers_of_the_curves(self) -> None:
+        for curve in (P256, P384):
+            bits, p = 8 * curve.bytes, curve.p
+            b = (curve.g[1] ** 2 - curve.g[0] ** 3 + 3 * curve.g[0]) % p
+            for name, value in (("PRIME", p), ("R", 2**bits % p), ("R2", 4**bits % p), ("B", (b << bits) % p), ("ORDER", curve.n)):
+                found = re.search(rf"const \S+ {curve.name.upper()}_{name} = [^\[]*\[(.*?)\]", TABLE.read_text())
+                assert found is not None
+                self.assertEqual([int(limb, 16) for limb in found[1].split(",")], [value >> at & 2**64 - 1 for at in range(0, bits, 64)], (curve.name, name))
+            made = re.search(rf"{curve.name.upper()}_R2, (\w+)\)", TABLE.with_name("NistCurve.btrc").read_text())
+            assert made is not None
+            self.assertEqual(int(made[1], 0), -pow(p, -1, 2**64) % 2**64, curve.name)
 
     def test_multiples_of_points(self) -> None:
         cases, wanted = [], []

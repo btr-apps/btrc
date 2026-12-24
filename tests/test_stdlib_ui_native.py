@@ -1,6 +1,6 @@
 """End-to-end tests for Wave S2C native macOS AppKit UI, OS Services, and `RgbaFrame` blitting.
 
-Verifies `RgbaFrame` blitting, `FramebufferView`, `ZoomCanvas`, `GridView`/`StripView` `bindTile`,
+Verifies `RgbaFrame` blitting, `GridView`/`StripView` `bindTile`,
 `Inspector` picker, `ControlHost` handlers, live macOS `AppKitBackend`, OS services (`Clipboard`,
 `Menu`, `FilePicker`, `TrayItem`), `E0141` `@closes`, cross-target `windows`/`web`, and zero shims.
 """
@@ -67,20 +67,22 @@ class TestStdlibUiNative(unittest.TestCase):
         """GpuSdfBackend blits RgbaFrames with exact color, rounded-corner clipping, and zero dark alpha fringe."""
         lines = self._run_prog("""
 import Library.UI.BitmapFont;
+import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
+import Library.UI.View.View;
 
 RgbaFrame shot(UiSession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.frame; }
 void main() {
 	UiSession ses = UiSession.headless(240, 180, 120.0, ThemeMode.Light, 1.0);
 	try {
-		u64 root = ses.host.createNode(ControlKind.Window, "root");
-		u64 img = ses.host.createNode(ControlKind.Image, "img");
-		u64 fringe = ses.host.createNode(ControlKind.Canvas, "fringe");
-		u64 pk = ses.host.createNode(ControlKind.Picker, "pk");
-		u64 seg = ses.host.createNode(ControlKind.SegmentedControl, "seg");
+		Handle<View> root = ses.host.createNode(ControlKind.Window, "root");
+		Handle<View> img = ses.host.createNode(ControlKind.Image, "img");
+		Handle<View> fringe = ses.host.createNode(ControlKind.Canvas, "fringe");
+		Handle<View> pk = ses.host.createNode(ControlKind.Picker, "pk");
+		Handle<View> seg = ses.host.createNode(ControlKind.SegmentedControl, "seg");
 		ses.host.appendChild(root, img);
 		ses.host.appendChild(root, fringe);
 		ses.host.appendChild(root, pk);
@@ -96,7 +98,7 @@ void main() {
 		ses.tree.setImage(img, src);
 
 		// Premultiplied bilinear fringe test: opaque white next to transparent black (0,0,0,0) over a pure white Surface.
-		u64 whiteBg = ses.host.createNode(ControlKind.Surface, "white_bg");
+		Handle<View> whiteBg = ses.host.createNode(ControlKind.Surface, "white_bg");
 		ses.host.appendChild(root, whiteBg);
 		ses.tree.setLocalPosition(whiteBg, 98.0, 8.0);
 		ses.tree.setPreferredSize(whiteBg, 84.0, 44.0);
@@ -154,9 +156,9 @@ void main() {
 		bool clearedOk = rgbaR(clearedPx) != 0x20 || rgbaB(clearedPx) != 0xF0;
 
 		// Blocker #1: Ancestor ControlKind.Viewport clips overflowing child Surfaces and Labels.
-		u64 clipVp = ses.host.createNode(ControlKind.Viewport, "clip_vp");
-		u64 clipChild = ses.host.createNode(ControlKind.Surface, "clip_child");
-		u64 clipLbl = ses.host.createNode(ControlKind.Label, "clip_lbl");
+		Handle<View> clipVp = ses.host.createNode(ControlKind.Viewport, "clip_vp");
+		Handle<View> clipChild = ses.host.createNode(ControlKind.Surface, "clip_child");
+		Handle<View> clipLbl = ses.host.createNode(ControlKind.Label, "clip_lbl");
 		ses.host.appendChild(root, clipVp);
 		ses.host.appendChild(clipVp, clipChild);
 		ses.host.appendChild(clipVp, clipLbl);
@@ -178,8 +180,8 @@ void main() {
 		bool vpClipOk = rgbaR(inVp) == 255 && rgbaG(inVp) == 0 && rgbaR(outVp) > 240 && rgbaG(outVp) > 240 && rgbaR(outLbl) > 240;
 
 		// Round-2 #2: Huge viewport extent (> i64_max) clamps in f64 before i64 cast without UB or false cull.
-		u64 hugeVp = ses.host.createNode(ControlKind.Viewport, "huge_vp");
-		u64 hugeChild = ses.host.createNode(ControlKind.Surface, "huge_child");
+		Handle<View> hugeVp = ses.host.createNode(ControlKind.Viewport, "huge_vp");
+		Handle<View> hugeChild = ses.host.createNode(ControlKind.Surface, "huge_child");
 		ses.host.appendChild(root, hugeVp);
 		ses.host.appendChild(hugeVp, hugeChild);
 		ses.tree.setLocalPosition(hugeVp, 0.0, 0.0);
@@ -201,7 +203,7 @@ void main() {
 		ThemeColor tc = themeColor(ThemeMode.Dark, Ink.Accent);
 		bool themeNameOk = tc.packedRgba == themeColorRgba(ThemeMode.Dark, Ink.Accent) && ThemeColor(tc.r, tc.g, tc.b, tc.a).packedRgba == tc.packedRgba && themeModeName(ThemeMode.Dark) == "Dark" && themeModeWireName(ThemeMode.Light) == "light" && themeModeWireName(ThemeMode.Dark) == "dark" && themeModeWireName(ThemeMode.HighContrast) == "high_contrast" && parseThemeMode("high_contrast") == ThemeMode.HighContrast && parseThemeMode("light") == ThemeMode.Light && parseThemeMode("nope") == null;
 
-		u64 lvlRange = ses.host.createNode(ControlKind.LevelIndicator, "lvl_range");
+		Handle<View> lvlRange = ses.host.createNode(ControlKind.LevelIndicator, "lvl_range");
 		ses.host.appendChild(root, lvlRange);
 		ses.tree.setLocalPosition(lvlRange, 10.0, 148.0);
 		ses.tree.setPreferredSize(lvlRange, 100.0, 12.0);
@@ -224,13 +226,15 @@ void main() {
         self.assertEqual(lines, ["true:true:true:255:-1:true:true:true:true:true:true:2:true"])
 
     def test_widgets_image_binding_picker_zoom_and_local_lod(self):
-        """Verifies FramebufferView, ZoomCanvas wipe clamp/syncFrame, GridView/StripView bindTile, Inspector picker, and LodRefinery."""
+        """Verifies GridView/StripView bindTile, Inspector picker, and LodRefinery."""
         lines = self._run_prog("""
 import Library.Core.Commands.Commands;
+import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
 import Library.Geometry.Rect;
+import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 import Library.UI.Inspection;
 import Library.UI.PixelSurface;
@@ -241,57 +245,27 @@ import Library.UI.Tree.Session;
 import Library.UI.Virtual.LodRefinery;
 import Library.UI.Virtual.ViewportRecycler;
 import Library.UI.Widgets.CurveEditor;
-import Library.UI.Widgets.FramebufferView;
 import Library.UI.Widgets.GridView;
 import Library.UI.Widgets.Inspector;
 import Library.UI.Widgets.StripView;
 import Library.UI.Widgets.TreeView;
-import Library.UI.Widgets.ZoomCanvas;
 
 void main() {
 	UiSession ses = UiSession.headless(400, 300, 120.0, ThemeMode.Dark, 1.0);
 	try {
-		u64 root = ses.host.createNode(ControlKind.Window, "root");
-		FramebufferView fb = FramebufferView(ses.host, root, "fb", 32, 24);
+		Handle<View> root = ses.host.createNode(ControlKind.Window, "root");
+		Handle<View> spot = ses.host.createNode(ControlKind.Canvas, "spot");
+		ses.host.appendChild(root, spot);
 		RgbaFrame green = RgbaFrame.allocate(16, 12, 1.0);
 		green.clearRgba(0x10D040FF);
-		fb.presentFrame(ses.host, green);
-		bool fbOk = fb.sourceWidth == 16 && fb.sourceHeight == 12 && ses.tree.imageOf(fb.canvasHandle) != null;
-
-		ZoomCanvas zc = ZoomCanvas(ses.host, root, "zc", 200.0, 100.0);
-		zc.setImage(ses.host, green);
-		zc.setSplitWipe(ses.host, true, 1.0);
-		zc.setCropRect(ses.host, true, Rect(0.25, 0.5, 0.5, 0.25));
-		ses.tree.setLocalPosition(zc.rootHandle, 0.0, 0.0);
-		ses.tree.setPreferredSize(zc.rootHandle, 400.0, 300.0);
-		ses.sync();
-		zc.syncFrame(ses.host);
-		ses.sync();
-		Rect? canvasRect = ses.host.layout.frame.rectOf(ses.tree, zc.canvasHandle);
-		Rect? wipeRect = ses.host.layout.frame.rectOf(ses.tree, zc.wipeHandle);
-		Rect? cropRectSolved = ses.host.layout.frame.rectOf(ses.tree, zc.cropHandle);
-		f64 stageW = canvasRect != null ? canvasRect.width : 200.0;
-		f64 stageH = canvasRect != null ? canvasRect.height : 100.0;
-		f64 stageX = canvasRect != null ? canvasRect.x : 0.0;
-		bool wipeClamped = wipeRect != null && Math.absFloat((wipeRect.x - stageX) - Math.max(0.0, stageW - 2.0)) < 0.01 && Math.absFloat(wipeRect.width - 2.0) < 0.01;
-		bool cropSynced = cropRectSolved != null && Math.absFloat((cropRectSolved.x - stageX) - (0.25 * stageW)) < 0.01 && Math.absFloat(cropRectSolved.height - (0.25 * stageH)) < 0.01;
-
-		// Resize viewport and verify syncFrame refreshes overlay geometry.
-		ses.tree.setPreferredSize(zc.rootHandle, 300.0, 200.0);
-		ses.sync();
-		zc.syncFrame(ses.host);
-		ses.sync();
-		Rect? resizedCanvas = ses.host.layout.frame.rectOf(ses.tree, zc.canvasHandle);
-		Rect? resizedWipe = ses.host.layout.frame.rectOf(ses.tree, zc.wipeHandle);
-		f64 nextW = resizedCanvas != null ? resizedCanvas.width : 300.0;
-		f64 nextX = resizedCanvas != null ? resizedCanvas.x : 0.0;
-		bool resizedOk = resizedWipe != null && Math.absFloat((resizedWipe.x - nextX) - Math.max(0.0, nextW - 2.0)) < 0.01;
+		ses.tree.setImage(spot, green);
+		bool imageOk = ses.tree.imageOf(spot) != null;
 
 		// GridView & StripView bindTile + slot reset clearing image.
 		GridView<i64> grid = GridView<i64>(ses.host, root, "gv", 2, 80.0, 80.0, 4.0, 1);
 		i64 gridBound = 0;
-		u64 firstGridImg = 0;
-		grid.bindTile = (ControlHost h, u64 imgH, u64 _lblH, i64 idx) => {
+		Handle<View> firstGridImg = Handle();
+		grid.bindTile = (ControlHost h, Handle<View> imgH, Handle<View> _lblH, i64 idx) => {
 			gridBound += 1;
 			if (firstGridImg == 0) {
 				firstGridImg = imgH;
@@ -305,8 +279,8 @@ void main() {
 
 		StripView<string> strip = StripView<string>(ses.host, root, "sv", 60.0, 60.0, 1);
 		i64 stripBound = 0;
-		u64 firstStripImg = 0;
-		strip.bindTile = (ControlHost h, u64 imgH, u64 _lblH, i64 idx) => {
+		Handle<View> firstStripImg = Handle();
+		strip.bindTile = (ControlHost h, Handle<View> imgH, Handle<View> _lblH, i64 idx) => {
 			stripBound += 1;
 			if (firstStripImg == 0) {
 				firstStripImg = imgH;
@@ -332,7 +306,7 @@ void main() {
 		});
 		Inspector insp = Inspector(ses.host, root, "insp", ses.commands);
 		Vector<string> codecs = ["RAW", "HEIF", "PNG"];
-		u64 pk = insp.addPicker(ses.host, "Format", "", 0, codecs, "codec.select", "choice");
+		Handle<View> pk = insp.addPicker(ses.host, "Format", "", 0, codecs, "codec.select", "choice");
 		ses.host.dispatchSelect(pk, 2);
 		bool oobSelect = ses.host.dispatchSelect(pk, 99);
 		bool pickerOk = pickedIdx == 2 && !oobSelect && ses.tree.selectedIndexOf(pk) == 2 && ses.tree.optionsOf(pk).length == 3;
@@ -340,9 +314,9 @@ void main() {
 		bool emptyResetOk = ses.tree.selectedIndexOf(pk) == 0;
 
 		// Blocker #2: UiSession.dispatchEvent slider drag (PointerDown/Move/Up), double-click via PointerUp, and clamped Scroll.
-		u64 dragSld = ses.host.createNode(ControlKind.Slider, "drag_sld");
-		u64 dblBtn = ses.host.createNode(ControlKind.Button, "dbl_btn");
-		u64 scrollVp = ses.host.createNode(ControlKind.Viewport, "scroll_vp");
+		Handle<View> dragSld = ses.host.createNode(ControlKind.Slider, "drag_sld");
+		Handle<View> dblBtn = ses.host.createNode(ControlKind.Button, "dbl_btn");
+		Handle<View> scrollVp = ses.host.createNode(ControlKind.Viewport, "scroll_vp");
 		ses.host.appendChild(root, dragSld);
 		ses.host.appendChild(root, dblBtn);
 		ses.host.appendChild(root, scrollVp);
@@ -361,7 +335,7 @@ void main() {
 		i64 previewCalls = 0;
 		i64 commitCalls = 0;
 		f64 committedVal = 0.0;
-		ses.host.onSliderChanged(dragSld, (u64 _h, f64 v, bool commit) => {
+		ses.host.onSliderChanged(dragSld, (Handle<View> _h, f64 v, bool commit) => {
 			if (commit) {
 				commitCalls += 1;
 				committedVal = v;
@@ -384,11 +358,11 @@ void main() {
 		bool noStaleEsc = Math.absFloat(ses.tree.valueOf(dragSld) - 42.0) < 0.01;
 		ses.tree.setEnabled(dragSld, false);
 		bool disDown = ses.dispatchEvent(UiSyntheticEvent.PointerDown(20.0, 20.0, 5000000));
-		bool disGateOk = !disDown && ses.host.capturedHandle == null && !ses.gestures.isActive;
+		bool disGateOk = !disDown && ses.host.capturedHandle.isNone && !ses.gestures.isActive;
 		ses.tree.setEnabled(dragSld, true);
 
 		i64 ptrDbl = 0;
-		ses.host.onDoubleClick(dblBtn, (u64 _h) => { ptrDbl += 1; });
+		ses.host.onDoubleClick(dblBtn, (Handle<View> _h) => { ptrDbl += 1; });
 		ses.dispatchEvent(UiSyntheticEvent.PointerDown(30.0, 60.0, 10000000));
 		ses.dispatchEvent(UiSyntheticEvent.PointerUp(30.0, 60.0, 11000000));
 		ses.dispatchEvent(UiSyntheticEvent.PointerDown(30.0, 60.0, 12000000));
@@ -410,10 +384,9 @@ void main() {
 		tv.setNodes(ses.host, tNodes, 300.0, 200.0);
 		tv.selectedId = 1;
 		bool tvToggleOk = tv.toggleExpanded(ses.host, 1, 300.0, 200.0) && tv.visibleRowCount == 2 && tv.selectedId == 1;
-		fb.scalingMode = FrameScaleMode.IntegerScale;
 		strip.selectedIndex = 1;
 		ViewportRecycler<i64> rec = ViewportRecycler<i64>(4, 1);
-		bool propOk = tvToggleOk && fb.scalingMode == FrameScaleMode.IntegerScale && strip.selectedIndex == 1 && rec.residentOf(0) == null;
+		bool propOk = tvToggleOk && strip.selectedIndex == 1 && rec.residentOf(0) == null;
 		ses.sync();
 		Rect? ceHandleRect = ses.host.layout.frame.rectOf(ses.tree, ce.pointNodeHandle(0));
 		PoolSlot? tvRowSlot = tv.pool.slotForItem(0);
@@ -422,12 +395,12 @@ void main() {
 
 		i64 dblCount = 0;
 		f64 scrollSum = 0.0;
-		ses.host.onDoubleClick(fb.canvasHandle, (u64 _h) => { dblCount += 1; });
-		ses.host.onScroll(fb.canvasHandle, (u64 _h, f64 dx, f64 dy) => { scrollSum += dx + dy; });
-		ses.host.dispatchDoubleClick(fb.canvasHandle);
-		ses.host.dispatchScroll(fb.canvasHandle, 3.0, -7.0);
-		fb.unmount(ses.host);
-		ses.host.dispatchDoubleClick(fb.canvasHandle);
+		ses.host.onDoubleClick(spot, (Handle<View> _h) => { dblCount += 1; });
+		ses.host.onScroll(spot, (Handle<View> _h, f64 dx, f64 dy) => { scrollSum += dx + dy; });
+		ses.host.dispatchDoubleClick(spot);
+		ses.host.dispatchScroll(spot, 3.0, -7.0);
+		ses.host.destroySubtree(spot);
+		ses.host.dispatchDoubleClick(spot);
 		bool eventsOk = dblCount == 1 && Math.absFloat(scrollSum + 4.0) < 0.001 && dragOk && noStaleEsc && disGateOk && ptrDblOk && scrollClampOk && scrollGateOk && emptyResetOk && curveHitOk;
 
 		// Portable 4-arg LodRefinery inline mode (matches windows/web API).
@@ -451,22 +424,24 @@ void main() {
 			lod.close();
 		}
 
-		Console.print(f"{fbOk}:{wipeClamped}:{cropSynced}:{resizedOk}:{gridImgBound}:{gridImgCleared}:{stripImgBound}:{pickerOk}:{eventsOk}:{lodOk}");
+		Console.print(f"{imageOk}:{gridImgBound}:{gridImgCleared}:{stripImgBound}:{pickerOk}:{eventsOk}:{lodOk}");
 	} finally {
 		ses.close();
 	}
 }
 """)
-        self.assertEqual(lines, ["true:true:true:true:true:true:true:true:true:true"])
+        self.assertEqual(lines, ["true:true:true:true:true:true:true"])
 
     @live_macos
     def test_live_macos_appkit_controls_actions_events_and_capture(self):
         """Mounts all 15+ real macOS AppKit controls, fires real BtrcUiActionTarget callbacks, pumps events, and captures live Retina RGBA8 frames."""
         lines = self._run_prog("""
 import Library.UI.Backends.AppKitBackend;
+import Library.Core.Collections.Handle;
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
 import Library.Geometry.Rect;
+import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
@@ -496,21 +471,21 @@ void main() {
 			UiSession ses = UiSession.withBackend(be, 420.0, 320.0, 120.0, be, ThemeMode.Dark, win.backingScaleFactor, 128, true);
 			try {
 				be.attachHost(ses.host);
-				u64 root = ses.host.createNode(ControlKind.Window, "root");
-				u64 vp = ses.host.createNode(ControlKind.Viewport, "vp");
-				u64 grid = ses.host.createNode(ControlKind.Grid, "grid");
-				u64 surf = ses.host.createNode(ControlKind.Surface, "surf");
-				u64 lbl = ses.host.createNode(ControlKind.Label, "lbl");
-				u64 btn = ses.host.createNode(ControlKind.Button, "btn");
-				u64 tf = ses.host.createNode(ControlKind.TextField, "tf");
-				u64 sf = ses.host.createNode(ControlKind.SearchField, "sf");
-				u64 sld = ses.host.createNode(ControlKind.Slider, "sld");
-				u64 sw = ses.host.createNode(ControlKind.Switch, "sw");
-				u64 pk = ses.host.createNode(ControlKind.Picker, "pk");
-				u64 seg = ses.host.createNode(ControlKind.SegmentedControl, "seg");
-				u64 prog = ses.host.createNode(ControlKind.ProgressIndicator, "prog");
-				u64 lvl = ses.host.createNode(ControlKind.LevelIndicator, "lvl");
-				u64 img = ses.host.createNode(ControlKind.Image, "img");
+				Handle<View> root = ses.host.createNode(ControlKind.Window, "root");
+				Handle<View> vp = ses.host.createNode(ControlKind.Viewport, "vp");
+				Handle<View> grid = ses.host.createNode(ControlKind.Grid, "grid");
+				Handle<View> surf = ses.host.createNode(ControlKind.Surface, "surf");
+				Handle<View> lbl = ses.host.createNode(ControlKind.Label, "lbl");
+				Handle<View> btn = ses.host.createNode(ControlKind.Button, "btn");
+				Handle<View> tf = ses.host.createNode(ControlKind.TextField, "tf");
+				Handle<View> sf = ses.host.createNode(ControlKind.SearchField, "sf");
+				Handle<View> sld = ses.host.createNode(ControlKind.Slider, "sld");
+				Handle<View> sw = ses.host.createNode(ControlKind.Switch, "sw");
+				Handle<View> pk = ses.host.createNode(ControlKind.Picker, "pk");
+				Handle<View> seg = ses.host.createNode(ControlKind.SegmentedControl, "seg");
+				Handle<View> prog = ses.host.createNode(ControlKind.ProgressIndicator, "prog");
+				Handle<View> lvl = ses.host.createNode(ControlKind.LevelIndicator, "lvl");
+				Handle<View> img = ses.host.createNode(ControlKind.Image, "img");
 
 				ses.host.appendChild(root, img);
 				ses.host.appendChild(root, surf);
@@ -608,13 +583,13 @@ void main() {
 				i64 segSel = -1;
 				string tfVal = "";
 				string sfVal = "";
-				ses.host.onClick(btn, (u64 _h) => { btnClicks += 1; });
-				ses.host.onToggled(sw, (u64 _h, bool on) => { swCalls += 1; swVal = on; });
-				ses.host.onSliderChanged(sld, (u64 _h, f64 v, bool _commit) => { sldVal = v; });
-				ses.host.onSelected(pk, (u64 _h, i64 idx) => { pkSel = idx; });
-				ses.host.onSelected(seg, (u64 _h, i64 idx) => { segSel = idx; });
-				ses.host.onTextChanged(tf, (u64 _h, string txt) => { tfVal = txt; });
-				ses.host.onTextChanged(sf, (u64 _h, string txt) => { sfVal = txt; });
+				ses.host.onClick(btn, (Handle<View> _h) => { btnClicks += 1; });
+				ses.host.onToggled(sw, (Handle<View> _h, bool on) => { swCalls += 1; swVal = on; });
+				ses.host.onSliderChanged(sld, (Handle<View> _h, f64 v, bool _commit) => { sldVal = v; });
+				ses.host.onSelected(pk, (Handle<View> _h, i64 idx) => { pkSel = idx; });
+				ses.host.onSelected(seg, (Handle<View> _h, i64 idx) => { segSel = idx; });
+				ses.host.onTextChanged(tf, (Handle<View> _h, string txt) => { tfVal = txt; });
+				ses.host.onTextChanged(sf, (Handle<View> _h, string txt) => { sfVal = txt; });
 
 				ses.sync();
 				i64 pumped = be.pumpEvents(16);
@@ -919,6 +894,7 @@ void main() { AppKitBackend b = AppKitBackend(); }
         # Cross-target windows and web typecheck using portable LodRefinery + Widgets + all 4 Services.
         cross_code = """
 import Library.Core.Commands.Commands;
+import Library.Core.Collections.Handle;
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
 import Library.UI.PixelSurface;
@@ -928,12 +904,13 @@ import Library.UI.Services.Menu;
 import Library.UI.Services.TrayItem;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
+import Library.UI.View.Pane;
+import Library.UI.View.UI;
+import Library.UI.View.View;
 import Library.UI.Virtual.LodRefinery;
-import Library.UI.Widgets.FramebufferView;
 import Library.UI.Widgets.GridView;
 import Library.UI.Widgets.Inspector;
 import Library.UI.Widgets.StripView;
-import Library.UI.Widgets.ZoomCanvas;
 
 void main() {
 	LodRefinery<i64> lod = createLocalLodRefinery<i64>(4, 4, 4, 4);
@@ -974,9 +951,8 @@ void main() {
 
 	UiSession ses = UiSession.headless(128, 96, 120.0, ThemeMode.Dark, 1.0);
 	try {
-		u64 root = ses.host.createNode(ControlKind.Window, "root");
-		FramebufferView _fb = FramebufferView(ses.host, root, "fb", 32, 24);
-		ZoomCanvas _zc = ZoomCanvas(ses.host, root, "zc", 64.0, 64.0);
+		Handle<View> root = ses.host.createNode(ControlKind.Window, "root");
+		UI.split([UI.pane(UI.image(() => RgbaFrame.allocate(32, 24))), UI.pane(UI.canvas((_canvas) => {}), PaneRole.Inspector)]).mount(ses.host, root);
 		GridView<i64> _gv = GridView<i64>(ses.host, root, "gv");
 		StripView<i64> _sv = StripView<i64>(ses.host, root, "sv");
 		Inspector _insp = Inspector(ses.host, root, "insp", cmds);

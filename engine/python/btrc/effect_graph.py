@@ -5,6 +5,7 @@ import re
 from collections.abc import Iterable
 
 from .effects import OWN, WRITE, matching_forbid, plain
+from .reader import covers
 
 
 def forward(path: str, made: dict):
@@ -93,7 +94,7 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
         return [("a write to an object" if effect == WRITE else f"'{plain(effect)}'", []) for effect, _ in info.get(
             "direct", ()) if matching_forbid((forbid,), effect) or given and effect == WRITE] + [
             ("unguaranteed call", [name.rstrip("'#")]) for name, forbids, caught, _ in info.get("vcalls", ())
-            if forbid not in forbids and not (caught and forbid == err_eff) and not (made and name[-1] in "'#")]
+            if not (covers(forbids, (forbid,)) or caught and forbid == err_eff or made and name[-1] in "'#")]
 
     def search(forbid: str, strict: bool, made: bool, given: bool) -> dict[tuple, tuple | None]:
         """Every node that reaches one that breaks a restriction, each with the next one on its way

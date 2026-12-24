@@ -2,7 +2,7 @@
 
 import Library.Core.Bytes.Bytes;
 import Library.Core.Compression.{CompressionError, Inflater};
-import Library.Image.{ColorTables, PixelTables, PngChunks};
+import Library.Image.{ColorSpace, PixelFormat, PngChunks};
 
 /// Pixels of 3 to 8 bytes get their filters undone one at a time, in words of 8 bytes that have the pixel in the lowest ones.
 const i64 PNG_WORD_BYTES = 8;
