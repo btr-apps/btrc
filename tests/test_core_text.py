@@ -6,12 +6,14 @@ From the repository root:
 
 import base64
 import gzip
+import io
 import random
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 import zlib
 from pathlib import Path
 
@@ -151,6 +153,39 @@ void main() {{
             f"junk: error, byte {len(first)} after the last Gzip member is no padding",
             "damaged: error, Gzip CRC-32 checksum mismatch", "cut: error, truncated Gzip CRC32/ISIZE trailer",
             "marker: error, truncated Gzip stream", "at most 12: first,second", *[f"at most {most}: {large}" for most in (11, 6, 5)]])
+
+
+class ZipNames(Text):
+    @unittest.expectedFailure  # The archive doesn't say that its names are UTF-8, so others read them as code page 437.
+    def test_other_programs_read_the_names(self):
+        self.run_program("ZipNames", """
+import Library.Core.Bytes.Bytes;
+import Library.Core.Compression.Zip;
+
+i32 main(Vector<string> args) {
+	ZipWriter writer = ZipWriter();
+	for name in ["plain.txt", "é/中.txt", "😀", "half" + "é".slice(0, 1)] {
+		writer.addText(name, name);
+	}
+	Console.print(Bytes.hexEncode(writer.finish()));
+	if (args.length > 1) {
+		for entry in ZipReader.open(Bytes.hexDecode(args[1])).entries() {
+			Console.print(Bytes.hexEncode(entry.name.toBytes()));
+		}
+	}
+	return 0;
+}
+""")
+        # An archive as Info-ZIP writes it, with the bytes of the name as the system has them and no flag.
+        plain = io.BytesIO()
+        with zipfile.ZipFile(plain, "w") as archive:
+            archive.writestr("aXb", "1")
+        raw = plain.getvalue().replace(b"aXb", b"a\xffb")
+        lines = self.run_again([raw.hex()])
+        with zipfile.ZipFile(io.BytesIO(bytes.fromhex(lines[0]))) as archive:
+            self.assertEqual(archive.namelist(), ["plain.txt", "é/中.txt", "😀", b"half\xc3".decode("cp437")])
+            self.assertIsNone(archive.testzip())
+        self.assertEqual(lines[1:], [b"a\xffb".hex()])
 
 
 class RegularExpressions(Text):
