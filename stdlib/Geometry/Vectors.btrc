@@ -1,0 +1,16 @@
+//! Vectors: whether a vector of the graphics types `f32x2`, `f32x3` and `f32x4` has only finite numbers.
+
+/// Whether no part of `v` is infinite or NaN.
+@inline @realtime public bool isFiniteVec2(f32x2 v) {
+	return Math.isFinite(f64(v.x)) && Math.isFinite(f64(v.y));
+}
+
+/// Whether no part of `v` is infinite or NaN.
+@inline @realtime public bool isFiniteVec3(f32x3 v) {
+	return Math.isFinite(f64(v.x)) && Math.isFinite(f64(v.y)) && Math.isFinite(f64(v.z));
+}
+
+/// Whether no part of `v` is infinite or NaN.
+@inline @realtime public bool isFiniteVec4(f32x4 v) {
+	return Math.isFinite(f64(v.x)) && Math.isFinite(f64(v.y)) && Math.isFinite(f64(v.z)) && Math.isFinite(f64(v.w));
+}
