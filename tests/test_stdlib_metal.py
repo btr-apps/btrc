@@ -81,8 +81,9 @@ class TestStdlibMetal(unittest.TestCase):
                 "\t}\n"
                 "}\n"
             )
+            from test_stdlib_gpu_xplat import cross_target_sdkroot
             for tgt in ("windows", "web"):
-                with self.subTest(target=tgt):
+                with self.subTest(target=tgt), cross_target_sdkroot(tgt, td):
                     r_gpu = build(gpu_copy, td / f"store_gpu_{tgt}", target=tgt, jobs=2, check_only=True)
                     self.assertEqual(r_gpu.diagnostics, [], r_gpu.diagnostics)
                     r_app = build(app, td / f"store_app_{tgt}", target=tgt, jobs=2, check_only=True)

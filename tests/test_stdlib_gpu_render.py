@@ -906,6 +906,7 @@ void main() {{
 
     def test_cross_target_check_only_gpu_and_game(self):
         """Verifies `stdlib/GPU` and `stdlib/Game` type-check cleanly across all host-supported OS targets."""
+        from test_stdlib_gpu_xplat import cross_target_sdkroot
         targets = ("macos", "ios", "ipados", "windows", "web") if sys.platform == "darwin" else ("linux", "android", "windows", "web")
         with tempfile.TemporaryDirectory(prefix="btrc-gpu-7tgt-") as raw:
             td = Path(raw)
@@ -914,12 +915,13 @@ void main() {{
             shutil.copytree(ROOT / "stdlib" / "GPU", gpu_copy)
             shutil.copytree(ROOT / "stdlib" / "Game", game_copy)
             for tgt in targets:
-                with self.subTest(pkg="GPU", target=tgt):
-                    r_gpu = build(gpu_copy, td / f"store_gpu_{tgt}", target=tgt, jobs=2, check_only=True)
-                    self.assertEqual(r_gpu.diagnostics, [], r_gpu.diagnostics)
-                with self.subTest(pkg="Game", target=tgt):
-                    r_game = build(game_copy, td / f"store_game_{tgt}", target=tgt, jobs=2, check_only=True)
-                    self.assertEqual(r_game.diagnostics, [], r_game.diagnostics)
+                with cross_target_sdkroot(tgt, td):
+                    with self.subTest(pkg="GPU", target=tgt):
+                        r_gpu = build(gpu_copy, td / f"store_gpu_{tgt}", target=tgt, jobs=2, check_only=True)
+                        self.assertEqual(r_gpu.diagnostics, [], r_gpu.diagnostics)
+                    with self.subTest(pkg="Game", target=tgt):
+                        r_game = build(game_copy, td / f"store_game_{tgt}", target=tgt, jobs=2, check_only=True)
+                        self.assertEqual(r_game.diagnostics, [], r_game.diagnostics)
 
 
 if __name__ == "__main__":

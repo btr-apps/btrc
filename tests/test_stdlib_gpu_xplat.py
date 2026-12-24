@@ -1,7 +1,9 @@
-"""Cross-platform `Library.GPU` backend compilation, C11 syntax verification, and dispatch tests."""
+"""Cross-platform `Library.GPU` backend compilation, C11 syntax verification, SDKROOT helper, and dispatch tests."""
 
 from __future__ import annotations
 
+import contextlib
+import glob
 import os
 import re
 import subprocess
@@ -18,8 +20,143 @@ from btrc import build  # noqa: E402
 LANGUAGE = ROOT / "spec"
 STDLIB_GPU = ROOT / "stdlib" / "GPU"
 
+CUDA_H = """#ifndef BTRC_CUDA_H
+#define BTRC_CUDA_H
+#include <stddef.h>
+#include <stdint.h>
+#define CUDAAPI
+typedef int CUdevice;
+typedef uint64_t CUdeviceptr;
+typedef struct CUctx_st *CUcontext;
+typedef struct CUmod_st *CUmodule;
+typedef struct CUfunc_st *CUfunction;
+typedef struct CUstream_st *CUstream;
+typedef struct CUevent_st *CUevent;
+typedef enum cudaError_enum { CUDA_SUCCESS = 0, CUDA_ERROR_NOT_READY = 600 } CUresult;
+CUresult CUDAAPI cuInit(unsigned int Flags);
+CUresult CUDAAPI cuDeviceGet(CUdevice *device, int ordinal);
+CUresult CUDAAPI cuDeviceTotalMem_v2(size_t *bytes, CUdevice dev);
+CUresult CUDAAPI cuCtxCreate_v2(CUcontext *pctx, unsigned int flags, CUdevice dev);
+CUresult CUDAAPI cuCtxDestroy_v2(CUcontext ctx);
+CUresult CUDAAPI cuCtxSetCurrent(CUcontext ctx);
+CUresult CUDAAPI cuMemAlloc_v2(CUdeviceptr *dptr, size_t bytesize);
+CUresult CUDAAPI cuMemFree_v2(CUdeviceptr dptr);
+CUresult CUDAAPI cuMemAllocHost_v2(void **pp, size_t bytesize);
+CUresult CUDAAPI cuMemFreeHost(void *p);
+CUresult CUDAAPI cuMemcpyHtoD_v2(CUdeviceptr dstDevice, const void *srcHost, size_t ByteCount);
+CUresult CUDAAPI cuMemcpyDtoH_v2(void *dstHost, CUdeviceptr srcDevice, size_t ByteCount);
+CUresult CUDAAPI cuMemcpyDtoDAsync_v2(CUdeviceptr dstDevice, CUdeviceptr srcDevice, size_t ByteCount, CUstream hStream);
+CUresult CUDAAPI cuModuleLoadData(CUmodule *module, const void *image);
+CUresult CUDAAPI cuModuleUnload(CUmodule hmod);
+CUresult CUDAAPI cuModuleGetFunction(CUfunction *hfunc, CUmodule hmod, const char *name);
+CUresult CUDAAPI cuLaunchKernel(CUfunction f, unsigned int gridDimX, unsigned int gridDimY, unsigned int gridDimZ, unsigned int blockDimX, unsigned int blockDimY, unsigned int blockDimZ, unsigned int sharedMemBytes, CUstream hStream, void **kernelParams, void **extra);
+CUresult CUDAAPI cuStreamCreate(CUstream *phStream, unsigned int Flags);
+CUresult CUDAAPI cuStreamDestroy_v2(CUstream hStream);
+CUresult CUDAAPI cuStreamSynchronize(CUstream hStream);
+CUresult CUDAAPI cuEventCreate(CUevent *phEvent, unsigned int Flags);
+CUresult CUDAAPI cuEventDestroy_v2(CUevent hEvent);
+CUresult CUDAAPI cuEventRecord(CUevent hEvent, CUstream hStream);
+CUresult CUDAAPI cuEventQuery(CUevent hEvent);
+CUresult CUDAAPI cuEventSynchronize(CUevent hEvent);
+#endif
+"""
 
-def _make_gpu_app(tmp: Path, name: str, main_src: str) -> Path:
+NVRTC_H = """#ifndef BTRC_NVRTC_H
+#define BTRC_NVRTC_H
+#include <stddef.h>
+typedef enum { NVRTC_SUCCESS = 0 } nvrtcResult;
+typedef struct _nvrtcProgram *nvrtcProgram;
+nvrtcResult nvrtcCreateProgram(nvrtcProgram *prog, const char *src, const char *name, int numHeaders, const char * const *headers, const char * const *includeNames);
+nvrtcResult nvrtcCompileProgram(nvrtcProgram prog, int numOptions, const char * const *options);
+nvrtcResult nvrtcGetPTXSize(nvrtcProgram prog, size_t *ptxSizeRet);
+nvrtcResult nvrtcGetPTX(nvrtcProgram prog, char *ptx);
+nvrtcResult nvrtcDestroyProgram(nvrtcProgram *prog);
+#endif
+"""
+
+
+def find_mingw_include() -> Path | None:
+    """Finds real MinGW-w64 Windows SDK headers (`d3d12.h`, `dxgi1_4.h`) from Zig or nix store."""
+    for pat in ("/nix/store/*-zig-*/lib/zig/libc/include/any-windows-any",):
+        for hit in sorted(glob.glob(pat), reverse=True):
+            p = Path(hit)
+            if (p / "d3d12.h").is_file() and (p / "dxgi1_4.h").is_file():
+                return p
+    return None
+
+
+def find_zig_bin() -> Path | None:
+    """Finds real `zig` binary for strict `zig cc -target x86_64-windows-gnu` verification."""
+    for pat in ("/nix/store/*-zig-*/bin/zig",):
+        for hit in sorted(glob.glob(pat), reverse=True):
+            p = Path(hit)
+            if p.is_file():
+                return p
+    return None
+
+
+def find_ndk_sysroot() -> tuple[Path | None, Path | None]:
+    """Finds real Android NDK sysroot include dir (`vulkan/vulkan_core.h`) and `aarch64-linux-android29-clang`."""
+    for pat in ("/nix/store/*android-sdk-ndk*/libexec/android-sdk/ndk/*/toolchains/llvm/prebuilt/*",):
+        for hit in sorted(glob.glob(pat), reverse=True):
+            base = Path(hit)
+            inc = base / "sysroot" / "usr" / "include"
+            cc = base / "bin" / "aarch64-linux-android29-clang"
+            if (inc / "vulkan" / "vulkan_core.h").is_file():
+                return inc, (cc if cc.is_file() else None)
+    return None, None
+
+
+@contextlib.contextmanager
+def cross_target_sdkroot(target: str, tmp_dir: Path):
+    """Sets up a temporary overlay `SDKROOT` with real NDK Vulkan, MinGW D3D12/DXGI, host POSIX, and CUDA headers."""
+    if target in ("macos", "ios", "ipados", "web"):
+        yield None
+        return
+    ndk_inc, _ = find_ndk_sysroot()
+    mingw = find_mingw_include()
+    sdk_root = (tmp_dir / f"sdk_{target}").resolve()
+    inc = sdk_root / "usr" / "include"
+    inc.mkdir(parents=True, exist_ok=True)
+    if target == "windows":
+        if mingw is None:
+            raise unittest.SkipTest("MinGW-w64 d3d12.h / dxgi1_4.h headers required for target=windows")
+        for item in mingw.iterdir():
+            dst = inc / item.name
+            if not dst.exists() and not dst.is_symlink():
+                dst.symlink_to(item)
+    else:
+        host_sdk = os.environ.get("SDKROOT", "")
+        host_inc = Path(host_sdk) / "usr" / "include" if host_sdk else Path("/usr/include")
+        if host_inc.is_dir():
+            for item in host_inc.iterdir():
+                if item.name in ("vulkan", "vk_video", "cuda.h", "nvrtc.h"):
+                    continue
+                dst = inc / item.name
+                if not dst.exists() and not dst.is_symlink():
+                    dst.symlink_to(item)
+    if ndk_inc is None:
+        raise unittest.SkipTest("Vulkan headers (vulkan/vulkan_core.h) required for Vulkan targets")
+    for sub in ("vulkan", "vk_video"):
+        src_sub = ndk_inc / sub
+        dst_sub = inc / sub
+        if src_sub.is_dir() and not dst_sub.exists() and not dst_sub.is_symlink():
+            dst_sub.symlink_to(src_sub)
+    if target in ("linux", "windows"):
+        (inc / "cuda.h").write_text(CUDA_H)
+        (inc / "nvrtc.h").write_text(NVRTC_H)
+    old_sdk = os.environ.get("SDKROOT")
+    os.environ["SDKROOT"] = str(sdk_root)
+    try:
+        yield inc
+    finally:
+        if old_sdk is None:
+            os.environ.pop("SDKROOT", None)
+        else:
+            os.environ["SDKROOT"] = old_sdk
+
+
+def make_gpu_app(tmp: Path, name: str, main_src: str) -> Path:
     pkg = (tmp / name).resolve()
     pkg.mkdir(parents=True, exist_ok=True)
     rel_core = os.path.relpath((ROOT / "stdlib" / "Core").resolve(), pkg)
@@ -151,7 +288,7 @@ class GpuXplatTests(unittest.TestCase):
         """Full WebGPU backend + RawWebGpu WebIDL compiles cleanly and passes strict ISO C11 `-pedantic-errors`."""
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            pkg = _make_gpu_app(tmp, "WebGpuCheck", WEBGPU_EXERCISE_SRC)
+            pkg = make_gpu_app(tmp, "WebGpuCheck", WEBGPU_EXERCISE_SRC)
             res = build.build(pkg, tmp / "store", jobs=4, language=LANGUAGE, target="web")
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertTrue(res.outputs, "expected emitted C11 outputs for target=web")
@@ -171,7 +308,7 @@ class GpuXplatTests(unittest.TestCase):
             self.assertGreaterEqual(checked, 6, f"expected >= 6 checked WebGPU C files, got {checked}")
 
     def test_cross_target_check_only_gpu_dispatch(self):
-        """`Library.GPU` and `GpuDevice.createNative()` compile cleanly across host-available targets."""
+        """`Library.GPU` and `GpuDevice.createNative()` compile cleanly across all 7 OS targets."""
         src = (
             "import Library.GPU.Device;\n"
             "import Library.GPU.PipelineState;\n"
@@ -183,16 +320,17 @@ class GpuXplatTests(unittest.TestCase):
             "\tif (sw && k != GpuBackendKind.Software) { Console.print(\"hw\"); }\n"
             "}\n"
         )
-        targets = ["windows", "web"]
+        targets = ["linux", "android", "windows", "web"]
         if sys.platform == "darwin" and os.environ.get("SDKROOT"):
             targets.extend(["macos", "ios", "ipados"])
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            pkg = _make_gpu_app(tmp, "GpuAllTargets", src)
+            pkg = make_gpu_app(tmp, "GpuAllTargets", src)
             for tgt in targets:
                 with self.subTest(target=tgt):
-                    res = build.build(pkg, tmp / f"store_{tgt}", jobs=4, language=LANGUAGE, target=tgt, check_only=True)
-                    self.assertEqual(res.diagnostics, [], f"{tgt}: {res.diagnostics}")
+                    with cross_target_sdkroot(tgt, tmp):
+                        res = build.build(pkg, tmp / f"store_{tgt}", jobs=4, language=LANGUAGE, target=tgt, check_only=True)
+                        self.assertEqual(res.diagnostics, [], f"{tgt}: {res.diagnostics}")
 
     @unittest.skipUnless(sys.platform == "darwin" and bool(os.environ.get("SDKROOT")), "macOS SDK required")
     def test_macos_live_native_dispatch_selects_metal(self):
@@ -233,7 +371,7 @@ class GpuXplatTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            pkg = _make_gpu_app(tmp, "GpuMacDispatch", src)
+            pkg = make_gpu_app(tmp, "GpuMacDispatch", src)
             res = build.build(pkg, tmp / "store", jobs=4, language=LANGUAGE)
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertIsNotNone(res.executable)
@@ -243,7 +381,8 @@ class GpuXplatTests(unittest.TestCase):
             self.assertEqual(proc.stdout.strip(), "true,true,false,true,true,false,true,true,true")
 
     def test_gpu_stdlib_hygiene_and_line_caps(self):
-        """Every hand-written file under `stdlib/GPU/` stays `<= 900` LOC with zero `snprintf`/`sscanf` or closed-enum `default:`."""
+        """Every file under `stdlib/GPU/` stays `<= 900` LOC with zero fallback table, `fmemopen`, `snprintf`, or `default:`."""
+        self.assertFalse((STDLIB_GPU / "tables" / "gpu_backend_fallback.btrd").exists(), "gpu_backend_fallback.btrd must be deleted")
         for path in sorted(STDLIB_GPU.rglob("*")):
             if not path.is_file() or path.name.startswith("."):
                 continue
@@ -252,6 +391,7 @@ class GpuXplatTests(unittest.TestCase):
             self.assertLessEqual(len(lines), 900, f"{path.name} has {len(lines)} lines (> 900)")
             for idx, ln in enumerate(lines, 1):
                 self.assertLessEqual(len(ln), 1000, f"{path.name}:{idx} exceeds 1000 chars")
+            self.assertNotIn("fmemopen", text, f"{path.name} must not use fmemopen")
             if path.suffix == ".btrc":
                 self.assertNotIn("snprintf", text, f"{path.name} must not use snprintf")
                 self.assertNotIn("sscanf", text, f"{path.name} must not use sscanf")
