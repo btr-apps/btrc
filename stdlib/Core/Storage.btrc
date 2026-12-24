@@ -19,7 +19,8 @@ interface IStoragePin {
 /// The destructor of a value can use the container that lets the value go, and the cycle collector can run other
 /// destructors at any release. So every container makes itself whole first, without the value and with its counts
 /// right, and lets the value end last. `Memory.take` moves a value out of its slot and runs no code, `Memory.write`
-/// puts the new value in place before the old one ends, and `shorten` ends several values.
+/// puts the new value in place before the old one ends, and `shorten` ends several values. The destructor ends them
+/// itself and doesn't call `shorten`, because only what a destructor's own code ends doesn't grow the stack.
 class Storage<T> implements IStoragePin {
 	Address<T> start;
 	i64 capacity;
@@ -41,8 +42,10 @@ class Storage<T> implements IStoragePin {
 	}
 
 	~Storage() {
-		self.shorten(0);
+		i64 ending = self.count;
+		self.count = 0;
 		self.capacity = 0;
+		Memory.destroy(self.start, ending);
 		Memory.free(self.start);
 	}
 

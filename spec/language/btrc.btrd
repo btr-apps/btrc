@@ -273,6 +273,12 @@ Member constructor<O : object>(@self O self, @declares Function<O> name, Paramet
 ParentCall callParent<O : object, P : class>(@self O self, @super Function<P> constructor, Arguments arguments);
 
 /// The destructor, named `~` and its class. It runs when the object's reference count reaches zero.
+///
+/// The objects that the fields refer to end after it, and so do those that a `Memory.destroy` in its own code ends:
+/// one after another, so a long chain of objects doesn't grow the stack. Any other release in it, or in a method that
+/// it calls, ends its object before the next line runs, because that line can rely on it: `self.task = null;` has
+/// waited for the task's thread when `Memory.free(self.buffer);` runs. So a chain does grow the stack if each
+/// object's destructor calls a method that lets go of the next object.
 @irreducible("~name() { body ... }") @forbids(throws)
 Member destructor<O : object>(@self O self, TypeName<O> name, @body Statement body);
 

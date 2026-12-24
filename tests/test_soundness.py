@@ -239,7 +239,6 @@ class Soundness(Case):
         class Link { public Function<bool()>? next = null; }
         """)
 
-    @unittest.expectedFailure  # signal 11: Storage's destructor calls `shorten`, which ends the values before it returns
     def test_releasing_a_deep_tree_uses_no_stack(self):
         self.prints(["done"], """
         Tree? top = null;
@@ -247,6 +246,27 @@ class Soundness(Case):
         top = null;
         Console.print("done");
         """, before="class Tree { public Vector<Tree> kids = Vector<Tree>(); }")
+
+    def test_a_release_in_a_destructor_ends_its_object_before_the_next_line(self):
+        self.prints(["first", "closed", "second", "after", "third", "done"], """
+        Whole? whole = Whole();
+        whole = null;
+        Console.print("done");
+        """, before="""
+        class Part {
+            string name;
+            public Part(string name) { self.name = name; }
+            @noThrow public ~Part() { string.printLine(self.name); }
+        }
+        class Whole {
+            Part? first = Part("first");
+            Part? second = Part("second");
+            Part? third = Part("third");
+            public Whole() {}
+            @noThrow void close() { self.first = null; string.printLine("closed"); }
+            @noThrow public ~Whole() { self.close(); self.second = null; string.printLine("after"); }
+        }
+        """)
 
     def test_objects_end_in_the_order_of_their_fields(self):
         named = """
