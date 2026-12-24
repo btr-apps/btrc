@@ -144,8 +144,8 @@ class D3d12Layout {
 }
 
 /// Every distinct root signature that the device's pipelines use.
-class D3d12LayoutCache {
-	Vector<D3d12Layout> layouts;
+struct D3d12LayoutCache {
+	const Vector<D3d12Layout> layouts;
 
 	D3d12LayoutCache() {
 		self.layouts = Vector<D3d12Layout>();
@@ -369,9 +369,9 @@ class D3d12RenderPipelineEntry {
 	}
 }
 
-class D3d12ComputePipelineEntry {
-	ID3D12PipelineState pipeline;
-	D3d12Layout layout;
+struct D3d12ComputePipelineEntry {
+	const ID3D12PipelineState pipeline;
+	const D3d12Layout layout;
 
 	D3d12ComputePipelineEntry(ID3D12PipelineState pipeline, D3d12Layout layout) {
 		self.pipeline = pipeline;

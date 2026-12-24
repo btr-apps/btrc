@@ -9,11 +9,11 @@ import Library.GPU.VulkanResources;
 const i64 VK_SETS_PER_POOL = 16;
 
 /// The descriptor sets of one stage layout.
-class VkSetTable {
-	GpuSetTable table;
-	Vector<VkDescriptorPool> pools;
+struct VkSetTable {
+	const GpuSetTable table;
+	const Vector<VkDescriptorPool> pools;
 	// By their number in `table`.
-	Vector<VkDescriptorSet> sets;
+	const Vector<VkDescriptorSet> sets;
 
 	VkSetTable(i64 bindings) {
 		self.table = GpuSetTable(bindings);

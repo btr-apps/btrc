@@ -47,6 +47,9 @@ public struct ImageInfo {
 /// How many pixels an image has at least for all processors to work on it.
 const i64 IMAGE_MIN_SHARED_PIXELS = 65536;
 
+/// Less than this of a color can't be seen, so it isn't drawn.
+const f64 IMAGE_MIN_ALPHA = 0.001;
+
 /// How far a turn goes along rows and columns before it comes back, so that both sides stay in the processor's cache.
 const i64 TURN_BLOCK = 32;
 
@@ -106,6 +109,9 @@ public class Image {
 
 	/// The pixels, row after row.
 	public const MemoryRange<u8> bytes;
+
+	/// How many pixels there are for each point of the display that the picture is for, such as 2 for one of twice the resolution.
+	public f64 backingScale { get; private set; } = 1.0;
 
 	/// What the file said, or `null` for an image that isn't from a file.
 	i64? statedOrientation = null;
@@ -172,11 +178,22 @@ public class Image {
 		return Image(self.width, self.height, self.format, self.bytes, null, profile).madeFrom(self, self.completeRows);
 	}
 
+	/// This image's pixels, without a copy, for a display with `backingScale` pixels for each point.
+	public Image forDisplay(f64 backingScale) {
+		if (!Math.isFinite(backingScale) || backingScale <= 0.0) {
+			throw InvalidArgumentError("an image has more than 0 pixels for each point");
+		}
+		Image shown = Image(self.width, self.height, self.format, self.bytes, self.colorSpace, self.profile).madeFrom(self, self.completeRows);
+		shown.backingScale = backingScale;
+		return shown;
+	}
+
 	/// This image, whose pixels were made from those of `source`. Whatever makes one image from another says so here, so that the
 	/// new one keeps what is known: how to turn it, what was wrong with the file, and which rows are whole. That is the first
 	/// `whole` ones, if they come from whole rows of `source` only.
 	Image madeFrom(Image source, i64 whole) {
 		self.statedOrientation = source.statedOrientation;
+		self.backingScale = source.backingScale;
 		// An image with a profile asks that one about its problem.
 		self.fileProblem = self.profile == null ? source.problem : source.fileProblem;
 		self.wholeRows = source.completeRows == source.height ? null : Math.clamp(whole, 0, self.height);
@@ -325,16 +342,78 @@ public class Image {
 	}
 
 	/// Makes every pixel `color`.
-	public void fill(Color color) {
-		i64 size = self.format.bytesPerPixel;
-		self.format.setPixelAt(self.bytes, 0, color.values);
-		// Each copy doubles what is done.
-		i64 done = size;
-		while (done < self.bytes.length) {
-			i64 more = Math.min(done, self.bytes.length - done);
-			self.bytes.copyRange(done, self.bytes, 0, more);
+	@realtime public void fill(Color color) {
+		self.repeat(0, self.bytes.length, color);
+	}
+
+	/// Makes the pixels in the `length` bytes from `at` on `color`. Each copy doubles what is done, so it takes a handful of them.
+	@realtime private void repeat(i64 at, i64 length, Color color) {
+		self.format.setPixelAt(self.bytes, at, color.values);
+		i64 done = self.format.bytesPerPixel;
+		while (done < length) {
+			i64 more = Math.min(done, length - done);
+			self.bytes.tryCopyRange(at + done, self.bytes, at, more);
 			done += more;
 		}
+	}
+
+	/// Draws `color` over `count` pixels from `(x, y)` to the right. `coverage`, from 0 to 1, is how much of each pixel it covers.
+	/// The part that is outside the image is left out.
+	@realtime public void blendRun(i64 x, i64 y, i64 count, Color color, f64 coverage = 1.0) {
+		i64 from = Math.max(x, 0);
+		i64 end = Math.min(x + count, self.width);
+		f64 alpha = f64(color.a) / 255.0 * Math.min(coverage, 1.0);
+		if (y < 0 || y >= self.height || from >= end || !(alpha > IMAGE_MIN_ALPHA)) {
+			return;
+		}
+		PixelFormat format = self.format;
+		MemoryRange<u8> bytes = self.bytes;
+		i64 size = format.bytesPerPixel;
+		i64 start = (y * self.width + from) * size;
+		if (alpha >= 1.0) {
+			self.repeat(start, (end - from) * size, color);
+			return;
+		}
+		f32x4 top = color.values;
+		f32 cover = f32(alpha);
+		for (i64 i = 0; i < end - from; i += 1) {
+			f32x4 below = format.pixelAt(bytes, start + i * size);
+			f32 under = below.a * (1.0 - cover);
+			f32 total = cover + under;
+			f32x3 mixed = (top.rgb * cover + below.rgb * under) / total;
+			format.setPixelAt(bytes, start + i * size, f32x4(mixed.x, mixed.y, mixed.z, total));
+		}
+	}
+
+	/// The pixel nearest to `(x, y)`, which is one at the edge if that is outside the image.
+	@realtime public Color nearestColor(i64 x, i64 y) {
+		i64 at = Math.clamp(y, 0, self.height - 1) * self.width + Math.clamp(x, 0, self.width - 1);
+		return Color.of(self.format.pixelAt(self.bytes, at * self.format.bytesPerPixel));
+	}
+
+	/// The mix of the four pixels around a place in the image, whose top left corner is `(0, 0)`. The middle of its first pixel is
+	/// `(0.5, 0.5)`. Outside, the pixels at the edge go on. A transparent pixel gives no color to the mix.
+	@realtime public f32x4 sampleAt(f64 x, f64 y) {
+		f64 left = Math.floor(x - 0.5);
+		f64 top = Math.floor(y - 0.5);
+		f32 right = f32(x - 0.5 - left);
+		f32 down = f32(y - 0.5 - top);
+		f32x4 upper = self.weighed(i64(left), i64(top)) * (1.0 - right) + self.weighed(i64(left) + 1, i64(top)) * right;
+		f32x4 lower = self.weighed(i64(left), i64(top) + 1) * (1.0 - right) + self.weighed(i64(left) + 1, i64(top) + 1) * right;
+		f32x4 sum = upper * (1.0 - down) + lower * down;
+		return sum.a > 0.0 ? f32x4(sum.r / sum.a, sum.g / sum.a, sum.b / sum.a, sum.a) : f32x4(0.0);
+	}
+
+	/// The pixel nearest to `(x, y)` with its color multiplied by its alpha.
+	@realtime private f32x4 weighed(i64 x, i64 y) {
+		i64 at = Math.clamp(y, 0, self.height - 1) * self.width + Math.clamp(x, 0, self.width - 1);
+		f32x4 pixel = self.format.pixelAt(self.bytes, at * self.format.bytesPerPixel);
+		return f32x4(pixel.r * pixel.a, pixel.g * pixel.a, pixel.b * pixel.a, pixel.a);
+	}
+
+	/// An image with a copy of the pixels, which stays as it is when this one changes.
+	public Image clone() {
+		return self.toFormat(self.format, I64_MAX);
 	}
 
 	/// A copy in another format, with the same colors, of at most `maxBytes` bytes.
