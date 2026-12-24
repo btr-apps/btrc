@@ -107,7 +107,7 @@ public class MetalDriver implements IGpuBackend {
 			string name = NSString_UTF8String(MTLDevice_name(device)) || "Apple Metal GPU";
 			MetalInvocationBridge bridge = MetalInvocationBridge(device);
 			MetalGpuFacts gpu = MetalGpuFacts(device, bridge);
-			MetalEncoder encoder = MetalEncoder(device, bridge, gpu, MetalObjects(), MetalCommandBatch(MetalQueueTracker(pools, queue)));
+			MetalEncoder encoder = MetalEncoder(bridge, gpu, MetalObjects(), MetalCommandBatch(MetalQueueTracker(pools, queue)));
 			return (encoder, name, MTLDevice_hasUnifiedMemory(device), MetalDriver.readLimits(device, bridge, gpu));
 		} finally {
 			pools.drainPool(pool);

@@ -12,58 +12,6 @@ import Library.GPU.RawMetal;
 // Metal's largest row pitch of a copy, in texels.
 const i64 MTL_MAX_COPY_PITCH_TEXELS = 32767;
 
-// Metal copies between buffers only in multiples of this.
-const i64 MTL_BUFFER_COPY_ALIGNMENT = 4;
-const i64 MTL_SCRATCH_WIDTH = 16384;
-const i64 MTL_SCRATCH_ROWS = 64;
-
-/// Copies bytes between buffers, at any offset.
-class MetalByteCopy {
-	MtlObject device;
-	MetalInvocationBridge bridge;
-	// One byte per texel. Metal can copy between a buffer and such a texture from any byte on.
-	MtlObject? scratch = null;
-
-	MetalByteCopy(MtlObject device, MetalInvocationBridge bridge) {
-		self.device = device;
-		self.bridge = bridge;
-	}
-
-	private MtlObject scratchTexture() {
-		MtlObject? kept = self.scratch;
-		if (kept != null) {
-			return kept;
-		}
-		MTLTextureDescriptor desc = MTLTextureDescriptor_texture2DDescriptorWithPixelFormat_width_height_mipmapped(u64(metalPixelFormat(GpuFormat.R8Unorm)), u64(MTL_SCRATCH_WIDTH), u64(MTL_SCRATCH_ROWS), false);
-		MTLTextureDescriptor_setStorageMode(desc, MTL_STORAGE_MODE_PRIVATE);
-		MtlObject? made = MTLDevice_newTextureWithDescriptor(self.device, desc);
-		if (made == null) {
-			throw OutOfMemory(MTL_SCRATCH_WIDTH * MTL_SCRATCH_ROWS);
-		}
-		self.scratch = made;
-		return made;
-	}
-
-	void encode(MetalCommandBatch batch, MetalBufferEntry src, i64 srcOffset, MetalBufferEntry dst, i64 dstOffset, i64 count) {
-		batch.use(src);
-		batch.use(dst);
-		MtlObject blit = batch.blitEncoder();
-		if ((srcOffset | dstOffset | count) % MTL_BUFFER_COPY_ALIGNMENT == 0) {
-			MTLBlitCommandEncoder_copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(blit, src.buffer, u64(srcOffset), dst.buffer, u64(dstOffset), u64(count));
-			return;
-		}
-		MtlObject texture = self.scratchTexture();
-		i64 done = 0;
-		while (done < count) {
-			i64 width = Math.min(count - done, MTL_SCRATCH_WIDTH);
-			i64 rows = Math.max(1, Math.min((count - done) / MTL_SCRATCH_WIDTH, MTL_SCRATCH_ROWS));
-			self.bridge.encodeBlitBufferToTexture(blit, src.buffer, srcOffset + done, width, 0, i32(width), i32(rows), texture, 0, 0, 0, 0, 0, MTL_BLIT_OPTION_NONE);
-			self.bridge.encodeBlitTextureToBuffer(blit, texture, 0, 0, 0, 0, 0, i32(width), i32(rows), dst.buffer, dstOffset + done, width, 0, MTL_BLIT_OPTION_NONE);
-			done += width * rows;
-		}
-	}
-}
-
 /// Copies between a buffer and a rectangle of a texture, `upload` into the texture.
 void encodeMetalBufferTextureCopy(MetalInvocationBridge bridge, MetalCommandBatch batch, MetalBufferEntry buf, i64 offset, i64 pitch, MetalTextureEntry tex, TextureRegion region, i32 width, i32 height, bool upload) {
 	batch.use(buf);

@@ -24,13 +24,11 @@ const u64 MTL_INDEX_TYPE_UINT32 = 1;
 /// Records one command buffer after the other into `batch`. It keeps its objects, so a frame allocates nothing. To
 /// make one, Metal needs an autorelease pool, as it does to let go of it.
 class MetalEncoder {
-	MtlObject device;
 	MetalInvocationBridge bridge;
 	MetalGpuFacts gpu;
 	MetalObjects objects;
 	MetalCommandBatch batch;
 	MetalPassTargets targets;
-	MetalByteCopy bytes;
 	// The encoder of the open render pass, and the size of its targets.
 	MtlObject? pass = null;
 	i32 passWidth = 0;
@@ -46,14 +44,12 @@ class MetalEncoder {
 	i64 copies = 0;
 	i64 barriers = 0;
 
-	MetalEncoder(MtlObject device, MetalInvocationBridge bridge, MetalGpuFacts gpu, MetalObjects objects, MetalCommandBatch batch) {
-		self.device = device;
+	MetalEncoder(MetalInvocationBridge bridge, MetalGpuFacts gpu, MetalObjects objects, MetalCommandBatch batch) {
 		self.bridge = bridge;
 		self.gpu = gpu;
 		self.objects = objects;
 		self.batch = batch;
 		self.targets = MetalPassTargets();
-		self.bytes = MetalByteCopy(device, bridge);
 	}
 
 	/// Encodes all commands of `cmdBuf`. The batch commits them, or drops them if this throws.
@@ -173,7 +169,7 @@ class MetalEncoder {
 					self.dispatches += 1;
 				}
 			case GpuCommand.CopyBufferToBuffer(src, srcOffset, dst, dstOffset, count):
-				self.bytes.encode(self.batch, self.objects.buffer(src), srcOffset, self.objects.buffer(dst), dstOffset, count);
+				self.copyBuffer(self.objects.buffer(src), srcOffset, self.objects.buffer(dst), dstOffset, count);
 				self.copies += 1;
 			case GpuCommand.CopyBufferToTexture(buffer, offset, pitch, texture, mip, x, y, width, height):
 				self.copyBufferTexture(buffer, offset, pitch, texture, TextureRegion(mip, 0, x, y), width, height, true);
@@ -304,6 +300,12 @@ class MetalEncoder {
 		u64 offset = u64(self.indexOffset + i64(firstIndex) * (self.index32 ? 4 : 2));
 		MTLRenderCommandEncoder_drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount_baseVertex_baseInstance(self.encoder(), self.primitive, u64(indexes), self.index32 ? MTL_INDEX_TYPE_UINT32 : MTL_INDEX_TYPE_UINT16, buffer.buffer, offset, u64(instances), i64(baseVertex), u64(firstInstance));
 		self.draws += 1;
+	}
+
+	private void copyBuffer(MetalBufferEntry src, i64 srcOffset, MetalBufferEntry dst, i64 dstOffset, i64 count) {
+		self.batch.use(src);
+		self.batch.use(dst);
+		MTLBlitCommandEncoder_copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(self.batch.blitEncoder(), src.buffer, u64(srcOffset), dst.buffer, u64(dstOffset), u64(count));
 	}
 
 	private void copyBufferTexture(GpuBufferId buffer, i64 offset, i64 pitch, GpuTextureId texture, TextureRegion region, i32 width, i32 height, bool upload) {
