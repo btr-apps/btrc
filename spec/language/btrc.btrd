@@ -457,7 +457,7 @@ T numberLiteral<T : number>(Number<T> digits);
 @irreducible("-digits")
 T negativeLiteral<T : number>(@negative Number<T> digits);
 
-/// A character in single quotes is its byte: `'a'` is 97.
+/// A character in single quotes is its byte: `'a'` is 97, and so is `'\u{61}'`.
 @irreducible("character")
 u8 characterLiteral(Character character);
 
