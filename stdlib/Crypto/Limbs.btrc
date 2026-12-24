@@ -61,17 +61,21 @@ class Limbs {
 		return out;
 	}
 
+	/// 1 if `a + b`, or that and 1 more, went past 64 bits to give `sum`, else 0. Comparing them could become a branch.
+	@inline static u64 carryOf(u64 a, u64 b, u64 sum) {
+		return ((a & b) | ((a | b) & ~sum)) >> 63;
+	}
+
 	/// `a + b + carry` for a carry of 0 or 1: the limb and the next carry.
 	@inline static (u64, u64) add(u64 a, u64 b, u64 carry) {
-		u64 part = a + b;
-		u64 sum = part + carry;
-		return (sum, u64(part < a ? 1 : 0) | u64(sum < part ? 1 : 0));
+		u64 sum = a + b + carry;
+		return (sum, Limbs.carryOf(a, b, sum));
 	}
 
 	/// `a - b - borrow` for a borrow of 0 or 1: the limb and the next borrow.
 	@inline static (u64, u64) subtract(u64 a, u64 b, u64 borrow) {
-		u64 part = a - b;
-		return (part - borrow, u64(a < b ? 1 : 0) | u64(part < borrow ? 1 : 0));
+		u64 difference = a - b - borrow;
+		return (difference, ((~a & b) | ((~a | b) & difference)) >> 63);
 	}
 
 	/// `a * b + c + d`, which always fits: the lower limb and the upper one.
@@ -79,7 +83,7 @@ class Limbs {
 		var (high, low) = Math.mulU64Wide(a, b);
 		u64 part = low + c;
 		u64 sum = part + d;
-		return (sum, high + u64(part < low ? 1 : 0) + u64(sum < part ? 1 : 0));
+		return (sum, high + Limbs.carryOf(low, c, part) + Limbs.carryOf(part, d, sum));
 	}
 
 	/// `1` if `a < b`, else `0`; both have the same width.

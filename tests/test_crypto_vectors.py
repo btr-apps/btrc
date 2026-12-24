@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -781,7 +782,7 @@ class TestSecureChannel(_SharedStoreTestCase):
 
 # One operation on a secret, named by the first argument; the secrets are the arguments after it.
 SECRET_OPERATIONS = """import Library.Core.Bytes.Hex;
-import Library.Crypto.{BigInt, Ed25519, P256, P384, RSA, X25519};
+import Library.Crypto.{AESGCM, BigInt, ChaCha20, Ed25519, Errors, HMAC, P256, P384, RSA, X25519};
 
 MemoryRange<u8> secret(i64 index) {
 	return Hex.decode(Runtime.arg(index));
@@ -789,6 +790,24 @@ MemoryRange<u8> secret(i64 index) {
 
 BigInt number(i64 index) {
 	return BigInt.fromHex(Runtime.arg(index));
+}
+
+MemoryRange<u8> seal(bool aes, MemoryRange<u8> key, MemoryRange<u8> text) {
+	MemoryRange<u8> nonce = MemoryRange.allocate<u8>(12);
+	return aes ? AESGCM.seal(key, nonce, text, nonce) : ChaCha20Poly1305.seal(key, nonce, text, nonce);
+}
+
+/// Opens what was sealed after changing one byte of its tag.
+MemoryRange<u8> refuse(bool aes, MemoryRange<u8> key, MemoryRange<u8> text, i64 changed) {
+	MemoryRange<u8> nonce = MemoryRange.allocate<u8>(12);
+	MemoryRange<u8> sealed = seal(aes, key, text);
+	i64 at = text.length + changed;
+	sealed[at] ^= 1;
+	try {
+		return aes ? AESGCM.open(key, nonce, sealed, nonce) : ChaCha20Poly1305.open(key, nonce, sealed, nonce);
+	} catch (AuthenticationError e) {
+		return "refused".toBytes();
+	}
 }
 
 MemoryRange<u8> run(string operation) {
@@ -824,6 +843,18 @@ MemoryRange<u8> run(string operation) {
 	}
 	if (operation == "p384-sign") {
 		return P384.signHash(secret(2), digest);
+	}
+	if (operation == "aes" || operation == "chacha") {
+		return seal(operation == "aes", secret(2), secret(3));
+	}
+	if (operation == "aes-refused" || operation == "chacha-refused") {
+		return refuse(operation == "aes-refused", secret(2), secret(3), Runtime.arg(4).parseI64() || 0);
+	}
+	if (operation == "hmac-256") {
+		return HMAC.compute(HashAlgorithm.SHA256, secret(2), secret(3));
+	}
+	if (operation == "hmac-384") {
+		return HMAC.compute(HashAlgorithm.SHA384, secret(2), secret(3));
 	}
 	if (operation == "rsa-d") {
 		return RSA.signPkcs1v15(RSAPrivateKey(number(2), number(3), number(4)), message);
@@ -910,6 +941,16 @@ class TestNoBranchOnSecrets(_SharedStoreTestCase):
         self.same_branches("p384-key", (full,), (small,))
         self.same_branches("p384-ecdh", (full, peer), (small, peer))
         self.same_branches("p384-sign", (full,), (small,))
+
+    def test_ciphers_and_macs(self) -> None:
+        pick = random.Random(6)
+        one, two = [(pick.randbytes(32).hex(), pick.randbytes(3000).hex()) for _ in range(2)]
+        nothing = ("00" * 32, "00" * 3000)
+        for operation in ("aes", "chacha", "hmac-256", "hmac-384"):
+            self.same_branches(operation, one, two)
+            self.same_branches(operation, one, nothing)
+        for operation in ("aes-refused", "chacha-refused"):
+            self.same_branches(operation, (*one, "01"), (*two, "15"), same_result=True)
 
     def test_rsa(self) -> None:
         order = (RSA_P - 1) * (RSA_Q - 1) // 2

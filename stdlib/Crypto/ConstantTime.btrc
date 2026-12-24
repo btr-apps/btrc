@@ -57,7 +57,7 @@ public class ConstantTime {
 		return 0 - nz;
 	}
 
-	/// Constant-time select between `a` (when `chooseA` is true) and `b`.
+	/// `a` when `chooseA` is true, else `b`. A secret choice belongs in the mask of `selectU8Mask`: turning a `bool` into one may branch.
 	@inline @realtime public static u8 selectU8(bool chooseA, u8 a, u8 b) {
 		u8 mask = 0 - (chooseA ? u8(1) : u8(0));
 		return (a & mask) | (b & ~mask);
@@ -68,7 +68,7 @@ public class ConstantTime {
 		return (a & mask) | (b & ~mask);
 	}
 
-	/// Constant-time select between `a` (when `chooseA` is true) and `b`.
+	/// `a` when `chooseA` is true, else `b`. A secret choice belongs in the mask of `selectU32Mask`: turning a `bool` into one may branch.
 	@inline @realtime public static u32 selectU32(bool chooseA, u32 a, u32 b) {
 		u32 mask = 0 - (chooseA ? u32(1) : u32(0));
 		return (a & mask) | (b & ~mask);
@@ -79,7 +79,7 @@ public class ConstantTime {
 		return (a & mask) | (b & ~mask);
 	}
 
-	/// Constant-time select between `a` (when `chooseA` is true) and `b`.
+	/// `a` when `chooseA` is true, else `b`. A secret choice belongs in the mask of `selectU64Mask`: turning a `bool` into one may branch.
 	@inline @realtime public static u64 selectU64(bool chooseA, u64 a, u64 b) {
 		u64 mask = 0 - (chooseA ? u64(1) : u64(0));
 		return (a & mask) | (b & ~mask);
