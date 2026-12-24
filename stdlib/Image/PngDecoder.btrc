@@ -62,9 +62,11 @@ class PngDecoder {
 	i64 confirmedBytes = 0;
 
 	PngDecoder(MemoryRange<u8> bytes) {
-		PngSignature.decode(bytes, 0);
+		if (bytes.length < Bytes.sizeOf<PngSignature>() || !bytes.read<PngSignature>().isValid) {
+			throw FormatError("PNG: the file doesn't start with PNG's signature");
+		}
 		self.bytes = bytes;
-		self.pos = PngSignature.byteSize();
+		self.pos = Bytes.sizeOf<PngSignature>();
 	}
 
 	@inline @realtime private static PngColorType? colorTypeFromByte(u8 code) {
@@ -82,6 +84,14 @@ class PngDecoder {
 			default:
 				return null;
 		}
+	}
+
+	/// The header of the chunk at the reader's position.
+	private PngChunkHeader chunkHeader() {
+		if (self.bytes.length - self.pos < Bytes.sizeOf<PngChunkHeader>()) {
+			throw FormatError("PNG: the file ends inside the header of a chunk");
+		}
+		return self.bytes.read<PngChunkHeader>(self.pos);
 	}
 
 	/// The content of the chunk with this header at the reader's position, which goes past it, and whether its checksum is right.
@@ -146,14 +156,17 @@ class PngDecoder {
 	} }
 
 	private void parseIhdr(PngChunkHeader header) {
-		if (header.chunkType != u32(PngChunkType.IHDR) || i64(header.length) != PngIhdr.byteSize()) {
+		if (header.chunkType != u32(PngChunkType.IHDR) || i64(header.length) != Bytes.sizeOf<PngIhdr>()) {
 			throw FormatError("PNG: first chunk must be 13-byte IHDR");
 		}
 		var (content, isRight) = self.readChunk(header);
 		if (!isRight) {
 			throw FormatError("PNG: chunk CRC-32 mismatch");
 		}
-		PngIhdr ihdr = PngIhdr.decode(content, 0);
+		PngIhdr ihdr = content.read<PngIhdr>();
+		if (!ihdr.isValid) {
+			throw FormatError("PNG: the way the image is compressed, filtered or interlaced is unknown");
+		}
 		PngColorType? type = PngDecoder.colorTypeFromByte(ihdr.colorType);
 		if (type == null) {
 			throw FormatError("PNG: unsupported color type");
@@ -161,8 +174,8 @@ class PngDecoder {
 		i64 depth = i64(ihdr.bitDepth);
 		bool whole = depth == 8 || (depth == 16 && type != PngColorType.Indexed);
 		bool packed = (depth == 1 || depth == 2 || depth == 4) && (type == PngColorType.Gray || type == PngColorType.Indexed);
-		if (ihdr.width == 0 || ihdr.height == 0 || !(whole || packed) || ihdr.interlaceMethod > 1) {
-			throw FormatError("PNG: invalid dimensions, bit depth, or interlacing");
+		if (ihdr.width == 0 || ihdr.height == 0 || !(whole || packed)) {
+			throw FormatError("PNG: invalid dimensions or bit depth");
 		}
 		self.width = i64(ihdr.width);
 		self.height = i64(ihdr.height);
@@ -174,9 +187,9 @@ class PngDecoder {
 
 	/// Reads the chunks before the image data. Only the start of the first data chunk needs to be there.
 	void readHeader() {
-		self.parseIhdr(PngChunkHeader.decode(self.bytes, self.pos));
+		self.parseIhdr(self.chunkHeader());
 		while (self.pos < self.bytes.length) {
-			PngChunkHeader header = PngChunkHeader.decode(self.bytes, self.pos);
+			PngChunkHeader header = self.chunkHeader();
 			if (header.chunkType == u32(PngChunkType.IDAT)) {
 				if (self.colorType == PngColorType.Indexed && self.palette.isEmpty) {
 					throw FormatError("PNG: indexed color image missing PLTE chunk");
@@ -257,8 +270,8 @@ class PngDecoder {
 		bool isRightSoFar = true;
 		bool hasEnded = false;
 		bool isDamagedAfter = false;
-		while (self.bytes.length - self.pos >= PngChunkHeader.byteSize()) {
-			PngChunkHeader header = PngChunkHeader.decode(self.bytes, self.pos);
+		while (self.bytes.length - self.pos >= Bytes.sizeOf<PngChunkHeader>()) {
+			PngChunkHeader header = self.chunkHeader();
 			u32 type = header.chunkType;
 			bool isData = type == u32(PngChunkType.IDAT);
 			if (!isData && !isRightSoFar) {
@@ -280,7 +293,7 @@ class PngDecoder {
 					self.isCut = true;
 				}
 				if (isData) {
-					i64 start = self.pos + PngChunkHeader.byteSize();
+					i64 start = self.pos + Bytes.sizeOf<PngChunkHeader>();
 					parts.push(self.bytes.slice(start, Math.min(i64(header.length), self.bytes.length - start)));
 				}
 				return parts;

@@ -37,8 +37,7 @@ class JpegHuffDecTable {
 	/// The code with `counts[n]` codes of `n + 1` bits, whose symbols are in order in `symbols`. If `isAc`, a symbol is a run of
 	/// zeros and the size of the number after it, otherwise just a size.
 	JpegHuffDecTable(MemoryRange<u8> counts, MemoryRange<u8> symbols, bool isAc) {
-		self.symbols = MemoryRange.allocate<u8>(symbols.length);
-		self.symbols.copyFrom(symbols);
+		self.symbols = symbols.clone();
 		i64 code = 0;
 		i64 place = 0;
 		for (i64 length = 1; length <= JPEG_MAX_HUFF_BITS; length += 1) {

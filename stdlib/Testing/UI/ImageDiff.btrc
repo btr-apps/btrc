@@ -51,7 +51,7 @@ public struct ImageDiffResult {
 			"max_channel_delta": JSONValue.Int(i64(self.maxChannelDelta)),
 			"mean_abs_error": JSONValue.Number(self.meanAbsError),
 			"before_sha256": JSONValue.Text(self.beforeSha256),
-			"after_sha256": JSONValue.Text(self.afterSha256)
+			"after_sha256": JSONValue.Text(self.afterSha256),
 		});
 	}
 
@@ -61,9 +61,9 @@ public struct ImageDiffResult {
 	}
 
 	/// Fails the check `name` when not `holds`, and says what it asked for.
-	void require(string name, bool holds, string wanted, string detail) {
+	void require(string name, bool holds, string wanted, string detail, SourceLocation at) {
 		if (!holds) {
-			throw AssertionError(name, wanted, f"{self.changedFraction} ({self.changedPixels}/{self.totalPixels} px, maxDelta={self.maxChannelDelta})", detail);
+			throw AssertionError(name, wanted, f"{self.changedFraction} ({self.changedPixels}/{self.totalPixels} px, maxDelta={self.maxChannelDelta})", detail, at);
 		}
 	}
 }
@@ -137,22 +137,22 @@ public class ImageDiff {
 	}
 
 	/// Fails unless at least `minChangedFraction` of the pixels changed.
-	public static ImageDiffResult assertVisualChange(Image before, Image after, f64 minChangedFraction, Rect? region = null, i32 channelTolerance = 0, string detail = "") {
+	public static ImageDiffResult assertVisualChange(Image before, Image after, f64 minChangedFraction, Rect? region = null, i32 channelTolerance = 0, string detail = "", SourceLocation at = @sourceLocation()) {
 		if (!(minChangedFraction > 0.0) || minChangedFraction > 1.0) {
 			throw InvalidArgumentError("minChangedFraction must be more than 0.0, which always holds, and at most 1.0");
 		}
 		ImageDiffResult result = ImageDiff.compare(before, after, region, channelTolerance);
-		result.require("assertVisualChange", result.changedFraction >= minChangedFraction, f"changedFraction >= {minChangedFraction}", detail);
+		result.require("assertVisualChange", result.changedFraction >= minChangedFraction, f"changedFraction >= {minChangedFraction}", detail, at);
 		return result;
 	}
 
 	/// Fails when more than `maxChangedFraction` of the pixels changed.
-	public static ImageDiffResult assertNoJump(Image before, Image after, f64 maxChangedFraction, Rect? region = null, i32 channelTolerance = 0, string detail = "") {
+	public static ImageDiffResult assertNoJump(Image before, Image after, f64 maxChangedFraction, Rect? region = null, i32 channelTolerance = 0, string detail = "", SourceLocation at = @sourceLocation()) {
 		if (Math.isNaN(maxChangedFraction) || maxChangedFraction < 0.0 || maxChangedFraction > 1.0) {
 			throw InvalidArgumentError("maxChangedFraction must be in 0.0..1.0");
 		}
 		ImageDiffResult result = ImageDiff.compare(before, after, region, channelTolerance);
-		result.require("assertNoJump", result.changedFraction <= maxChangedFraction, f"changedFraction <= {maxChangedFraction}", detail);
+		result.require("assertNoJump", result.changedFraction <= maxChangedFraction, f"changedFraction <= {maxChangedFraction}", detail, at);
 		return result;
 	}
 

@@ -513,7 +513,7 @@ def build_own(module: str, package: str, label: str, n: int, types: tuple, decla
         "module": module, "package": package, "name": label, "n": n,
         "parameters": iface["parameters"], "generics": iface["generics"], "types": list(types),
         **{k: iface.get(k, []) for k in ("labels", "defaults", "closes_params", "exclusive_params", "constraints",
-                                         "param_ranges", "proven", "effects", "forbids", "consts")},
+                                         "param_ranges", "proven", "effects", "forbids", "promises", "consts")},
         **{k: bool(iface.get(k)) for k in ("inline", "constructor", "closes", "mutating", "memberwise", "derived",
                                           "test")},
         "accessor": iface.get("accessor", ""), "result": iface.get("result"), "exclusive": iface.get("exclusive", ""),

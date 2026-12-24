@@ -1,0 +1,276 @@
+"""The queue of jobs: their order while they are moved and taken back, handles, closing, and what it costs."""
+
+import unittest
+
+from test_soundness import Programs
+
+HELPERS = """
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.{Atomic, JobQueue, Mutex, Parallel};
+import Library.Core.Memory.Runtime;
+
+
+class Ends {
+	Atomic<i64> ends;
+	public Ends(Atomic<i64> ends) { self.ends = ends; }
+	public ~Ends() { self.ends.add(1); }
+}
+
+struct TileJob { Ends owner; i64 at; }
+
+/// A job that the model knows of.
+class Known {
+	public Handle<i64> handle;
+	public i64 number;
+	public i64 priority;
+	public i64 distance;
+	public Known(Handle<i64> handle, i64 number, i64 priority, i64 distance) {
+		self.handle = handle;
+		self.number = number;
+		self.priority = priority;
+		self.distance = distance;
+	}
+	public bool isBefore(Known other) {
+		if (self.priority != other.priority) { return self.priority < other.priority; }
+		return self.distance != other.distance ? self.distance < other.distance : self.number < other.number;
+	}
+}
+
+JobPriority priorityOf(i64 n) {
+	return n == 0 ? JobPriority.Critical : n == 1 ? JobPriority.Visible : n == 2 ? JobPriority.Prefetch : JobPriority.Background;
+}
+
+/// A queue whose jobs wait until the gate opens.
+class Held {
+	public JobGroup group;
+	public Atomic<i64> isOpen;
+	public Mutex<Vector<i64>> ran;
+	public JobQueue<i64> jobs;
+	public Held(i64 capacity) {
+		Atomic<i64> isOpen = Atomic<i64>(0);
+		Mutex<Vector<i64>> ran = Mutex<Vector<i64>>([]);
+		JobGroup group = JobGroup(1, 2);
+		self.isOpen = isOpen;
+		self.ran = ran;
+		self.group = group;
+		self.jobs = JobQueue<i64>(group, capacity, (i64 number, RunningJob job) => {
+			if (number < 0) {
+				while (isOpen.get() == 0) {}
+				return;
+			}
+			ran.lock().value.push(number);
+		});
+		self.jobs.add(-1, JobPriority.Critical);
+		while (self.group.waitingCount > 0) {}
+	}
+	public void finish() {
+		self.isOpen.set(1);
+		while (self.group.waitingCount > 0 || self.group.doneCount == 0) {}
+		self.jobs.close();
+	}
+}
+
+bool againstModel(u64 seed) {
+	u64 state = seed;
+	i64 capacity = 40;
+	Held held = Held(capacity);
+	Vector<Known> all = [];
+	Vector<Handle<i64>> old = [];
+	i64 number = 0;
+	bool isFine = true;
+	for (i64 step = 0; step < 600; step += 1) {
+		state = state * 6364136223846793005 + 1442695040888963407;
+		i64 what = i64(state >> 33) % 10;
+		i64 pick = i64(state >> 40) % 1000;
+		i64 priority = i64(state >> 50) % 4;
+		i64 distance = i64(state >> 53) % 8;
+		if (what < 5) {
+			Handle<i64> made = held.jobs.add(number, priorityOf(priority), distance);
+			isFine = isFine && made.isNone == (all.length == capacity);
+			if (!made.isNone) { all.push(Known(made, number, priority, distance)); }
+			number += 1;
+		} else if (what < 8 && all.length > 0) {
+			Known one = all[pick % all.length];
+			isFine = isFine && held.jobs.move(one.handle, priorityOf(priority), distance);
+			one.priority = priority;
+			one.distance = distance;
+		} else if (all.length > 0) {
+			i64 at = pick % all.length;
+			isFine = isFine && held.jobs.cancel(all[at].handle) && !held.jobs.cancel(all[at].handle);
+			old.push(all[at].handle);
+			all.removeAt(at);
+		}
+		if (old.length > 0) {
+			Handle<i64> gone = old[pick % old.length];
+			isFine = isFine && !held.jobs.move(gone, JobPriority.Critical) && !held.jobs.cancel(gone);
+		}
+		isFine = isFine && held.group.waitingCount == all.length;
+	}
+	held.finish();
+	Vector<i64> ran = held.ran.lock().value.clone();
+	isFine = isFine && ran.length == all.length;
+	for (i64 at = 0; at < ran.length && at < all.length; at += 1) {
+		i64 first = 0;
+		for (i64 other = 1; other < all.length; other += 1) {
+			if (all[first].number < 0 || all[other].number >= 0 && all[other].isBefore(all[first])) { first = other; }
+		}
+		isFine = isFine && all[first].number == ran[at];
+		all[first].number = -1;
+	}
+	return isFine;
+}
+
+/// Each job runs once, or a cancel of it returned true once.
+bool byThreads(i64 rounds) {
+	JobGroup group = JobGroup(4);
+	i64 count = 4;
+	Atomic<i64> ran = Atomic<i64>(0);
+	Atomic<i64> ends = Atomic<i64>(0);
+	Atomic<i64> given = Atomic<i64>(0);
+	Atomic<i64> takenBack = Atomic<i64>(0);
+	JobQueue<TileJob> jobs = JobQueue<TileJob>(group, 64, (TileJob tile, RunningJob job) => { ran.add(1); });
+	Parallel.forRange(0, count, (i64 worker) => {
+		u64 state = u64(worker) * 77 + 5;
+		Vector<Handle<TileJob>> mine = [];
+		for (i64 round = 0; round < rounds; round += 1) {
+			state = state * 6364136223846793005 + 1442695040888963407;
+			i64 what = i64(state >> 33) % 8;
+			if (what < 3 || mine.length == 0) {
+				Handle<TileJob> made = jobs.add(TileJob(Ends(ends), round), priorityOf(what % 4), i64(state >> 50) % 100);
+				given.add(1);
+				if (made.isNone) { takenBack.add(1); } else { mine.push(made); }
+			} else if (what < 6) {
+				jobs.move(mine[i64(state >> 40) % mine.length], priorityOf(what - 3), i64(state >> 50) % 100);
+			} else {
+				i64 at = i64(state >> 40) % mine.length;
+				if (jobs.cancel(mine[at])) { takenBack.add(1); }
+				mine.removeAt(at);
+			}
+		}
+	});
+	while (group.waitingCount > 0) { runNextJob(); }
+	jobs.close();
+	bool isFine = ran.get() + takenBack.get() == given.get() && ends.get() == given.get();
+	if (!isFine) { Console.print(f"ran {ran.get()} back {takenBack.get()} given {given.get()} ended {ends.get()} waiting {group.waitingCount}"); }
+	return isFine;
+}
+
+i64 countFine(i64 rounds, Function<bool(i64)> isFine) {
+	i64 fine = 0;
+	for (i64 round = 1; round <= rounds; round += 1) { fine += isFine(round) ? 1 : 0; }
+	return fine;
+}
+"""
+
+
+class Jobs(Programs):
+    def program(self, lines, before, corpus, modules):
+        return super().program(lines, HELPERS + before, corpus, modules)
+
+    def test_moved_and_cancelled_jobs_run_in_the_order_of_a_model(self):
+        self.prints(["200"], "Console.print(countFine(200, (i64 seed) => againstModel(u64(seed) * 7919)));")
+
+    def test_each_job_runs_or_is_cancelled_once(self):
+        self.prints(["20"], "Console.print(countFine(20, (i64 round) => byThreads(20000)));")
+
+    def test_a_cancelled_job_frees_its_room_and_its_object(self):
+        self.prints(["true", "true", "2", "true", "false", "false", "false"], """
+            Atomic<i64> ends = Atomic<i64>(0);
+            Held held = Held(1);
+            JobQueue<TileJob> tiles = JobQueue<TileJob>(held.group, 1, (TileJob tile, RunningJob job) => {});
+            Handle<TileJob> tile = tiles.add(TileJob(Ends(ends), 1));
+            Console.print(tiles.add(TileJob(Ends(ends), 2)).isNone);
+            Console.print(tiles.cancel(tile));
+            Console.print(ends.get());
+            Handle<TileJob> again = tiles.add(TileJob(Ends(ends), 3));
+            Console.print(again.slot == tile.slot);
+            Console.print(tiles.move(tile, JobPriority.Critical) || tiles.cancel(tile));
+            Console.print(held.jobs.cancel(Handle<i64>(again.bits)));
+            Console.print(tiles.cancel(Handle<TileJob>()));
+            held.finish();""")
+
+    def test_a_moved_job_belongs_to_the_lanes_generation_of_now(self):
+        self.prints(["true", "1", "2"], """
+            Held held = Held(2);
+            held.jobs.add(1, JobPriority.Background, 0, 1);
+            Handle<i64> renewed = held.jobs.add(2, JobPriority.Background, 5, 1);
+            held.group.startGeneration(1);
+            Console.print(held.jobs.move(renewed, JobPriority.Visible));
+            held.finish();
+            Console.print(held.ran.lock().value.length);
+            Console.print(held.ran.lock().value[0]);""")
+
+    def test_jobs_and_ranges_allocate_nothing(self):
+        self.prints(["0", "0"], """
+            Held held = Held(2);
+            Handle<i64> one = held.jobs.add(2);
+            i64 before = Runtime.allocationCount();
+            for (i64 i = 0; i < 1000; i += 1) {
+                held.jobs.move(one, JobPriority.Visible, i);
+                held.jobs.cancel(one);
+                one = held.jobs.add(2, JobPriority.Prefetch, i);
+            }
+            Console.print(Runtime.allocationCount() - before);
+            held.finish();
+            Atomic<i64> sum = Atomic<i64>(0);
+            @send Function<void(i64)> add = (i64 i) => { sum.add(i); };
+            for (i64 i = 0; i < 100; i += 1) { Parallel.forRange(0, 1000, add); }
+            before = Runtime.allocationCount();
+            for (i64 i = 0; i < 100; i += 1) { Parallel.forRange(0, 1000, add); }
+            Console.print(Runtime.allocationCount() - before);""")
+
+    def test_closing_ends_the_jobs_that_run(self):
+        """`close` waits for them, except in a job of the same queue, which would wait for itself."""
+        self.prints(["true", "true", "1", "0"], """
+            Atomic<i64> running = Atomic<i64>(0);
+            Atomic<i64> done = Atomic<i64>(0);
+            JobQueue<i64> slow = JobQueue<i64>(JobGroup(2), 8, (i64 number, RunningJob job) => {
+                running.add(1);
+                Clock.sleepMillis(20);
+                done.add(1);
+            });
+            for (i64 i = 0; i < 8; i += 1) { slow.add(i); }
+            while (running.get() == 0) {}
+            slow.close();
+            Console.print(done.get() == running.get());
+            Console.print(slow.add(1).isNone);
+
+            JobGroup group = JobGroup(1);
+            Mutex<Vector<JobQueue<i64>>> queues = Mutex<Vector<JobQueue<i64>>>([]);
+            JobQueue<i64> own = JobQueue<i64>(group, 8, (i64 number, RunningJob job) => {
+                for mine in queues.lock().value { mine.close(); }
+            });
+            {
+                // The first job waits for the list until both are there.
+                MutexGuard<Vector<JobQueue<i64>>> guard = queues.lock();
+                guard.value.push(own);
+                own.add(1);
+                own.add(2);
+            }
+            while (group.waitingCount > 0 || group.doneCount == 0) {}
+            Console.print(group.doneCount + group.droppedCount - 1);
+            Console.print(group.waitingCount);
+            queues.lock().value.clear();""", before="import Library.Core.Time.Clock;")
+
+    def test_places_of_queues_are_used_again(self):
+        self.prints(["3000", "1000"], """
+            Atomic<i64> ran = Atomic<i64>(0);
+            for (i64 i = 0; i < 3000; i += 1) {
+                JobQueue<i64> one = JobQueue<i64>(JobGroup(), 1, (i64 number, RunningJob job) => { ran.add(number); });
+                one.add(1);
+                while (ran.get() <= i) { runNextJob(); }
+                one.close();
+            }
+            Console.print(ran.get());
+            JobGroup group = JobGroup();
+            Vector<JobQueue<i64>> all = [];
+            for (i64 i = 0; i < 1000; i += 1) {
+                all.push(JobQueue<i64>(group, 1, (i64 number, RunningJob job) => { ran.add(number); }));
+            }
+            for each in all { each.add(1); }
+            while (ran.get() < 4000) { runNextJob(); }
+            Console.print(ran.get() - 3000);""")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -290,7 +290,9 @@ annotation assignTarget;
 
 /// On an `@irreducible` feature whose result is `Function` or `Function<T>`: declares an operator name
 /// (such as `operator +`) that a type's member function can use, naming the expression pattern(s)
-/// that it overloads and optionally a `category` added to any type that defines it for itself.
+/// that it overloads and optionally a `category` added to any type that defines it for itself. With `key` and `hash`,
+/// a type is in the category `key` as well if it has the method `hash` of an interface, or if it gets the operator from the
+/// values in it by `@derives` and each of those is in the category.
 ///
 /// On a `@reducible` expression feature (with no values): marks a derived overload that yields to
 /// direct overloads when both fit. With `last`, it yields to every other overload that fits, also to one that converts an
@@ -298,7 +300,7 @@ annotation assignTarget;
 ///
 /// On a `Function` parameter of an `@irreducible` or `@assignTarget` feature: an unwritten parameter
 /// filled by the program-declared operator resolved on the receiver.
-@on(feature, Function) @takes(0, any) @named(category)
+@on(feature, Function) @takes(0, any) @named(category, key, hash)
 annotation overload;
 
 /// Words in this feature's pattern that stay free as names in programs (such as `get` and `set`),
@@ -689,6 +691,11 @@ annotation lazy;
 /// caller has the result alone only until it uses the object that it called the function on for anything else.
 @on(feature) @takes(0, 1) @words(receiver)
 annotation exclusive;
+
+/// Marks the effect of a function that waits for other threads. In the package of the language's tasks, such a function has
+/// let every thread end that can run a closure it was given, when it returns.
+@on(feature)
+annotation waits;
 
 /// Marks a member wrapper that constrains an enclosing generic type's type parameter to a
 /// category for that member (such as `@when(T : integer) member`).

@@ -36,7 +36,7 @@ const i64 KEY_TABLE_ATTEMPTS = 100;
 /// After its last look at `changes` nothing runs the program's code, so what it returns is right until the caller calls
 /// a key's `==` or `hashCode`, lets a key or value go, or makes an object. `insert`, `takeOut` and `compact` do none of
 /// that.
-abstract class KeyTable<K : IEquatable> {
+abstract class KeyTable<K : IKey> {
 	Storage<K> keyStorage;
 	Storage<u64> slots;
 	/// The number of slots minus 1, or 0 when there is no table.
@@ -168,7 +168,11 @@ abstract class KeyTable<K : IEquatable> {
 		return (self.giveUp(), 0);
 	}
 
-	i64 giveUp() {
+	@inline i64 giveUp() {
+		return self.noEnd();
+	}
+
+	private i64 noEnd() {
 		throw StateError("the == or hashCode of a key changes the container each time it is called");
 	}
 

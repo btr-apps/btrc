@@ -16,7 +16,7 @@ converts to.
 """
 
 from .lexer import number
-from .loader import TYPE_NAME, Language, a, renamed, split
+from .loader import TYPE_NAME, VALUE, Language, a, renamed, split
 from .parser import MANY
 from .reader import Feature, Parameter, qualifiers, qualify_type
 from .symbol_table import CheckError, SymbolTable, Types, Word
@@ -271,12 +271,15 @@ class Inference(TypeCode):
 
     def rank(self, core: Core) -> tuple:
         """How well an overload fits, where less is better: how many expressions it converts, and how specific it is.
+        A member or a declaration for each type yields to one for a category.
         A number with no type yet is converted where a type is expected that no number has."""
         later = [(value.category, self.types.get(core.resolve(wanted)[1])) for wanted, value in core.deferred
                  if isinstance(value, Core) and value.category is not None]
         converts = len(core.converted) + sum(
             type is not None and category not in type.categories for category, type in later)
-        return core.feature.last, converts or core.widened, core.feature.derived, len(core.feature.generics)
+        generics = core.feature.generics.values()
+        return core.feature.last, converts or core.widened, core.feature.derived, len(generics), (
+            core.feature.kind != VALUE and sum(category is None for category in generics))
 
     def makers(self, type: str, word: Word):
         """Each @coercion feature that makes a type, with the types of its type parameters, and what is known
@@ -390,7 +393,8 @@ class Inference(TypeCode):
             if bound is not None and bound.void and non_feat:
                 raise CheckError(word, "E0103", f"expected a value, found {self.language.spell(type)}")
             if bound is not None and category is not None and category not in bound.categories:
-                raise CheckError(word, "E0103", f"expected {a(category)}, found {self.language.spell(type)}")
+                raise CheckError(word, "E0103", f"expected {a(category)}, found {self.language.spell(type)}"
+                                 + self.types.lacks(type, category))
             core.types[expected] = type
             return
         exp_q, exp_base = qualifiers(expected)

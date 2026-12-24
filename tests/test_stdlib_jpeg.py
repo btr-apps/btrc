@@ -128,9 +128,9 @@ void main() {
 	// 1. 4:4:4 quality sensitivity: high quality (95) has larger byte size and higher PSNR than low quality (25)
 	MemoryRange<u8> jpgHi = JpegCodec.encode(src, 95, false);
 	MemoryRange<u8> jpgLo = JpegCodec.encode(src, 25, false);
-	JpegJfifApp0Header app0 = JpegJfifApp0Header.decode(jpgHi, 2);
+	JpegJfifHeader app0 = jpgHi.read<JpegJfifHeader>(4);
 	bool markersOk = jpgHi.length > 20
-		&& jpgHi[0] == 0xFF && jpgHi[1] == 0xD8
+		&& jpgHi[0] == 0xFF && jpgHi[1] == 0xD8 && jpgHi[2] == 0xFF && jpgHi[3] == 0xE0 && app0.isValid
 		&& app0.versionMajor == 1 && app0.versionMinor == 1 && app0.segmentLength == 16
 		&& jpgHi[jpgHi.length - 2] == 0xFF && jpgHi[jpgHi.length - 1] == 0xD9;
 	Image decHi = JpegCodec.decode(jpgHi);
@@ -239,7 +239,8 @@ void main() {{
 
     def test_jpeg_malformed_truncated_and_oom_rejection(self):
         lines = self._run("""
-import Library.Image.{Color, ColorSpace, Image, ImageHeaders, JpegCodec, PixelFormat};
+import Library.Core.Bytes.{Bytes, CRC32};
+import Library.Image.{Color, ColorSpace, Image, ImageHeaders, JpegCodec, PixelFormat, PngCodec};
 
 bool rejectsFormat(Vector<u8> v) {
 	MemoryRange<u8> buf = MemoryRange.allocate<u8>(v.length);
@@ -315,18 +316,16 @@ void main() {
 	Console.print(rejectsFormat([0xFF, 0xD8, 0xFF, 0xD8, 0xFF, 0xD9]));
 	Console.print(rejectsFormat([0xFF, 0xD8, 0xFF, 0xDB, 0x00, 0x02, 0xFF, 0xD9]));
 	Console.print(rejectsFormat([0xFF, 0xD8, 0xFF, 0xC4, 0x00, 0x02, 0xFF, 0xD9]));
-	// 12. JpegJfifApp0Header.decode enforces check = "0" on identifierNull (and PngIhdr enforces check = "0")
-	MemoryRange<u8> corruptApp0 = JpegJfifApp0Header(0xFFE0, 16, 0x4A464946, 1, 1, 1, 0, 1, 1, 0, 0).encode();
-	bool badApp0Null = false;
-	try {
-		JpegJfifApp0Header.decode(corruptApp0, 0);
-	} catch (FormatError e) {
-		badApp0Null = true;
-	}
-	MemoryRange<u8> corruptIhdr = PngIhdr(4, 4, 8, 6, 1, 0, 0).encode();
+	// 12. The zero after JFIF has to be there, and a PNG's compression has to be 0
+	MemoryRange<u8> corruptApp0 = MemoryRange.allocate<u8>(16);
+	corruptApp0.write(0, JpegJfifHeader(identifierNull = 1));
+	bool badApp0Null = !corruptApp0.read<JpegJfifHeader>().isValid;
+	MemoryRange<u8> corruptIhdr = PngCodec.encode(Image.allocate(4, 4));
+	corruptIhdr[26] = 1;
+	Bytes.writeU32BE(corruptIhdr, 29, CRC32.compute(corruptIhdr.slice(12, 17)));
 	bool badIhdrComp = false;
 	try {
-		PngIhdr.decode(corruptIhdr, 0);
+		PngCodec.decode(corruptIhdr);
 	} catch (FormatError e) {
 		badIhdrComp = true;
 	}

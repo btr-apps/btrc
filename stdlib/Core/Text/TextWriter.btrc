@@ -152,7 +152,7 @@ public struct TextWriter {
 		self.close(list.length - shown, "]");
 	}
 
-	@mut void appendMap<K : IEquatable, V>(Map<K, V> map) {
+	@mut void appendMap<K : IKey, V>(Map<K, V> map) {
 		self.open("{");
 		i64 left = map.length;
 		for key, value in map {

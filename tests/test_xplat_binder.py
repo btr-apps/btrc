@@ -106,7 +106,7 @@ class XplatBinderTests(unittest.TestCase):
             self.assertEqual(res2.diagnostics, [], res2.diagnostics)
             self.assertEqual(out2.strip(), "142")
 
-            # 3. Importing the broken lazy dependency surfaces E0144 via missing_diagnostics.
+            # 3. Importing the broken lazy dependency surfaces E0144.
             (app / "Main.btrc").write_text(
                 "import DepLib.UnusedBroken;\n"
                 "void main() {\n"
@@ -861,7 +861,7 @@ class XplatBinderTests(unittest.TestCase):
             '    { name = "buf", role = "view", view = "ForeignWriteView", c-type = "void *" },\n'
             ']\n'
             'calls = [{ symbol = "run_rt_cb", fn = "fn", ctx = "ctx", fn-c-type = "rt_view_cb_t" }]\n\n'
-            '[[native.bindings.callbacks]]\nname = "DevCb"\nc-result = "int32_t"\nresult = "i32"\n'
+            '[[native.bindings.callbacks]]\nname = "DevCb"\nthread = "caller"\nc-result = "int32_t"\nresult = "i32"\n'
             'params = [\n'
             '    { name = "ctx", role = "context", c-type = "void *" },\n'
             '    { name = "dev", role = "handle", handle = "DevH", c-type = "my_dev_t *" },\n'
@@ -934,7 +934,7 @@ class XplatBinderTests(unittest.TestCase):
                 ('[[native.bindings]]\nmodule = "FfiApp.Raw"\nconventions = "fficonv"\nconventions-file = "ffi.btrd"\n'
                  'header = ["ffi.h"]\nsymbols = ["rt_get_mem"]\n'
                  '[native.bindings.overrides.rt_get_mem]\nrealtime = true\nparameters = { ctx = "callback_ctx:Blk" }\n'
-                 '[[native.bindings.callbacks]]\nname = "Blk"\nmode = "objcBlock"\nparams = []\n', "callback_ctx"),
+                 '[[native.bindings.callbacks]]\nname = "Blk"\nthread = "caller"\nmode = "objcBlock"\nparams = []\n', "callback_ctx"),
                 ('[[native.bindings]]\nmodule = "FfiApp.Raw"\nconventions = "fficonv"\nconventions-file = "ffi.btrd"\n'
                  'header = ["ffi.h"]\nsymbols = ["read_inout"]\n'
                  '[native.bindings.overrides.read_inout]\nrealtime = true\n'

@@ -1,423 +1,270 @@
-//! ImageHeaders: the fixed records of PNG, QOI, TIFF, ICC and JPEG files, field by field.
+//! ImageHeaders: the fixed records of PNG, QOI, ICC and JPEG files, field by field, as they are in the bytes.
+//! ```btrc
+//! import Library.Image.ImageHeaders;
+//!
+//! void main() {
+//! 	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(14);
+//! 	bytes.write(0, QoiHeader(width = 640, height = 480));
+//! 	QoiHeader header = bytes.read<QoiHeader>();
+//! 	Console.print(f"{header.width} {header.height}"); // => 640 480
+//! }
+//! ```
 
-import Library.Core.Bytes.{Bytes, ByteWriter};
-import Library.Core.Error;
-import Library.Core.MemoryRange;
+// The names of the kinds of tags in an ICC profile: `XYZ `, `curv`, `para` and `mluc`.
+const u32 ICC_TYPE_XYZ = 0x58595A20;
+const u32 ICC_TYPE_CURVE = 0x63757276;
+const u32 ICC_TYPE_FORMULA = 0x70617261;
+const u32 ICC_TYPE_TEXTS = 0x6D6C7563;
 
-/// Throws `FormatError` if `buf` ends before the `size` bytes at `at`.
-@inline void expectBytes(MemoryRange<u8> buf, i64 at, i64 size, string format) {
-	if (at < 0 || at > buf.length || buf.length - at < size) {
-		throw FormatError(f"{format}: the file ends inside a header");
-	}
-}
+/// `Exif` and two zeros, which an EXIF block in a JPEG file begins with.
+const u8[6] JPEG_EXIF_NAME = [0x45, 0x78, 0x69, 0x66, 0, 0];
+/// `ICC_PROFILE` and a zero, which each piece of a profile in a JPEG file begins with.
+const u8[12] JPEG_ICC_NAME = [0x49, 0x43, 0x43, 0x5F, 0x50, 0x52, 0x4F, 0x46, 0x49, 0x4C, 0x45, 0];
 
 /// What a PNG file starts with: a byte that isn't ASCII, `PNG`, and line ends that a transfer as text would change.
-public struct PngSignature {
-	public u32 sigHi = 0;
-	public u32 sigLo = 0;
+@layout(big) public struct PngSignature {
+	public u64 value = 0x89504E470D0A1A0A;
 
-	/// Encoded size in bytes.
-	@inline @realtime public static i64 byteSize() {
-		return 8;
-	}
-
-	/// Reads the record at `at`, or throws `FormatError` when there is none.
-	public static PngSignature decode(MemoryRange<u8> buf, i64 at = 0) {
-		expectBytes(buf, at, 8, "PNG");
-		PngSignature it = PngSignature();
-		it.sigHi = Bytes.readU32BE(buf, at);
-		it.sigLo = Bytes.readU32BE(buf, at + 4);
-		if (it.sigHi != 0x89504E47 || it.sigLo != 0x0D0A1A0A) {
-			throw FormatError("PNG: the file doesn't start with PNG's signature");
-		}
-		return it;
-	}
-
-	/// The record's bytes.
-	public MemoryRange<u8> encode() {
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(8);
-		Bytes.writeU32BE(out, 0, self.sigHi);
-		Bytes.writeU32BE(out, 4, self.sigLo);
-		return out;
-	}
+	public bool isValid { get => self.value == 0x89504E470D0A1A0A; }
 }
 
-/// What stands in front of each chunk of a PNG file: the size of its data, and its name as a big-endian number.
-public struct PngChunkHeader {
+/// What stands in front of each chunk of a PNG file: the size of its data, and its name as a number.
+@layout(big) public struct PngChunkHeader {
 	public u32 length = 0;
 	public u32 chunkType = 0;
-
-	/// Encoded size in bytes.
-	@inline @realtime public static i64 byteSize() {
-		return 8;
-	}
-
-	/// Reads the record at `at`, or throws `FormatError` when there is none.
-	public static PngChunkHeader decode(MemoryRange<u8> buf, i64 at = 0) {
-		expectBytes(buf, at, 8, "PNG");
-		PngChunkHeader it = PngChunkHeader();
-		it.length = Bytes.readU32BE(buf, at);
-		it.chunkType = Bytes.readU32BE(buf, at + 4);
-		return it;
-	}
-
-	/// The record's bytes.
-	public MemoryRange<u8> encode() {
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(8);
-		Bytes.writeU32BE(out, 0, self.length);
-		Bytes.writeU32BE(out, 4, self.chunkType);
-		return out;
-	}
 }
 
 /// The first chunk of a PNG file.
-public struct PngIhdr {
+@layout(big) public struct PngIhdr {
 	public u32 width = 0;
 	public u32 height = 0;
-	public u8 bitDepth = 0;
+	public u8 bitDepth = 8;
 	public u8 colorType = 0;
 	public u8 compressionMethod = 0;
 	public u8 filterMethod = 0;
+	/// 1 if the rows come in seven passes.
 	public u8 interlaceMethod = 0;
 
-	/// Encoded size in bytes.
-	@inline @realtime public static i64 byteSize() {
-		return 13;
-	}
-
-	/// Reads the record at `at`, or throws `FormatError` when there is none.
-	public static PngIhdr decode(MemoryRange<u8> buf, i64 at = 0) {
-		expectBytes(buf, at, 13, "PNG");
-		PngIhdr it = PngIhdr();
-		it.width = Bytes.readU32BE(buf, at);
-		it.height = Bytes.readU32BE(buf, at + 4);
-		it.bitDepth = buf[at + 8];
-		it.colorType = buf[at + 9];
-		it.compressionMethod = buf[at + 10];
-		it.filterMethod = buf[at + 11];
-		it.interlaceMethod = buf[at + 12];
-		if (it.compressionMethod != 0 || it.filterMethod != 0) {
-			throw FormatError("PNG: the compression and the filter must be 0");
-		}
-		return it;
-	}
-
-	/// The record's bytes.
-	public MemoryRange<u8> encode() {
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(13);
-		Bytes.writeU32BE(out, 0, self.width);
-		Bytes.writeU32BE(out, 4, self.height);
-		out[8] = self.bitDepth;
-		out[9] = self.colorType;
-		out[10] = self.compressionMethod;
-		out[11] = self.filterMethod;
-		out[12] = self.interlaceMethod;
-		return out;
-	}
+	/// Whether the image is compressed and filtered in the one way that there is.
+	public bool isValid { get => self.compressionMethod == 0 && self.filterMethod == 0 && self.interlaceMethod <= 1; }
 }
 
 /// The start of a QOI file.
-public struct QoiHeader {
-	/// `qoif`, as a big-endian number.
-	public u32 magic = 0;
+@layout(big) public struct QoiHeader {
+	/// `qoif`.
+	public u32 magic = 0x716F6966;
 	public u32 width = 0;
 	public u32 height = 0;
-	public u8 channels = 0;
+	public u8 channels = 4;
+	/// 0 for sRGB, 1 for linear light.
 	public u8 colorspace = 0;
 
-	/// Encoded size in bytes.
-	@inline @realtime public static i64 byteSize() {
-		return 14;
-	}
-
-	/// Reads the record at `at`, or throws `FormatError` when there is none.
-	public static QoiHeader decode(MemoryRange<u8> buf, i64 at = 0) {
-		expectBytes(buf, at, 14, "QOI");
-		QoiHeader it = QoiHeader();
-		it.magic = Bytes.readU32BE(buf, at);
-		it.width = Bytes.readU32BE(buf, at + 4);
-		it.height = Bytes.readU32BE(buf, at + 8);
-		it.channels = buf[at + 12];
-		it.colorspace = buf[at + 13];
-		if (it.magic != 0x716F6966) {
-			throw FormatError("QOI: the file doesn't start with qoif");
-		}
-		return it;
-	}
-
-	/// The record's bytes.
-	public MemoryRange<u8> encode() {
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(14);
-		Bytes.writeU32BE(out, 0, self.magic);
-		Bytes.writeU32BE(out, 4, self.width);
-		Bytes.writeU32BE(out, 8, self.height);
-		out[12] = self.channels;
-		out[13] = self.colorspace;
-		return out;
-	}
+	public bool isValid { get => self.magic == 0x716F6966 && self.width > 0 && self.height > 0 && (self.channels == 3 || self.channels == 4) && self.colorspace <= 1; }
 }
 
-/// The start of an EXIF block, as of a TIFF file: `II` or `MM` for the order of its bytes, 42, and where the first directory is.
-public struct TiffHeader {
-	public bool isBigEndian = false;
-	public u32 ifd0Offset = 0;
+/// Three numbers of an ICC profile, each in units of 1/65536.
+@layout(big) public struct IccXYZ {
+	public i32 x = 0;
+	public i32 y = 0;
+	public i32 z = 0;
 
-	/// Encoded size in bytes.
-	@inline @realtime public static i64 byteSize() {
-		return 8;
+	/// The numbers closest to those of `value`.
+	static IccXYZ of(f32x3 value) {
+		return IccXYZ(iccFixed(f64(value.x)), iccFixed(f64(value.y)), iccFixed(f64(value.z)));
 	}
 
-	/// Reads the header at `at`, or throws `FormatError` when there is none.
-	public static TiffHeader decode(MemoryRange<u8> buf, i64 at = 0) {
-		expectBytes(buf, at, 8, "EXIF");
-		bool isBigEndian = buf[at] == 'M';
-		if (buf[at] != buf[at + 1] || (buf[at] != 'I' && !isBigEndian)) {
-			throw FormatError("EXIF: the data doesn't start with II or MM");
-		}
-		if ((isBigEndian ? Bytes.readU16BE(buf, at + 2) : Bytes.readU16LE(buf, at + 2)) != 42) {
-			throw FormatError("EXIF: 42 doesn't come after the order of the bytes");
-		}
-		return TiffHeader(isBigEndian, isBigEndian ? Bytes.readU32BE(buf, at + 4) : Bytes.readU32LE(buf, at + 4));
-	}
-
-	/// The header's bytes.
-	public MemoryRange<u8> encode() {
-		ByteWriter out = ByteWriter(8);
-		out.writeString(self.isBigEndian ? "MM" : "II");
-		if (self.isBigEndian) {
-			out.writeU16BE(42);
-			out.writeU32BE(self.ifd0Offset);
-		} else {
-			out.writeU16LE(42);
-			out.writeU32LE(self.ifd0Offset);
-		}
-		return out.take();
-	}
+	f32x3 value { get => f32x3(f32(f64(self.x) / 65536.0), f32(f64(self.y) / 65536.0), f32(f64(self.z) / 65536.0)); }
 }
 
-/// The first 40 bytes of an ICC profile's header of 128 (ICC.1:2022, 7.2).
-public struct IccProfileHeader {
+/// The header of an ICC profile (ICC.1:2022, 7.2), and the number of its tags, which comes next.
+@layout(big) public struct IccProfileHeader {
 	public u32 profileSize = 0;
 	public u32 cmmType = 0;
-	public u32 version = 0;
-	public u32 deviceClass = 0;
-	public u32 colorSpace = 0;
+	/// The version of the format, `0x04300000` for 4.3.
+	public u32 version = 0x04300000;
+	/// `mntr` for a display.
+	public u32 deviceClass = 0x6D6E7472;
+	/// The space of the profile's colors, such as `RGB ` or `GRAY`.
+	public u32 colorSpace = 0x52474220;
 	/// The space that the profile connects through, `XYZ ` or `Lab `.
-	public u32 pcs = 0;
+	public u32 pcs = 0x58595A20;
 	/// The date and time when the profile was made, in UTC.
-	public u16 year = 0;
-	public u16 month = 0;
-	public u16 day = 0;
+	public u16 year = 2026;
+	public u16 month = 1;
+	public u16 day = 1;
 	public u16 hour = 0;
 	public u16 minute = 0;
 	public u16 second = 0;
-	/// `acsp`, as a big-endian number.
-	public u32 signature = 0;
+	/// `acsp`.
+	public u32 signature = 0x61637370;
+	public u32 platform = 0;
+	public u32 flags = 0;
+	public u32 manufacturer = 0;
+	public u32 model = 0;
+	public u64 attributes = 0;
+	public u32 intent = 0;
+	/// The white of the space that the profile connects through.
+	public IccXYZ white = IccXYZ();
+	public u32 creator = 0;
+	public u8[16] id = [0; 16];
+	public u8[28] reserved = [0; 28];
+	public u32 tagCount = 0;
 
-	/// Encoded size in bytes.
-	@inline @realtime public static i64 byteSize() {
-		return 40;
-	}
-
-	/// Reads the record at `at`, or throws `FormatError` when there is none.
-	public static IccProfileHeader decode(MemoryRange<u8> buf, i64 at = 0) {
-		expectBytes(buf, at, 40, "ICC");
-		IccProfileHeader it = IccProfileHeader();
-		it.profileSize = Bytes.readU32BE(buf, at);
-		it.cmmType = Bytes.readU32BE(buf, at + 4);
-		it.version = Bytes.readU32BE(buf, at + 8);
-		it.deviceClass = Bytes.readU32BE(buf, at + 12);
-		it.colorSpace = Bytes.readU32BE(buf, at + 16);
-		it.pcs = Bytes.readU32BE(buf, at + 20);
-		it.year = Bytes.readU16BE(buf, at + 24);
-		it.month = Bytes.readU16BE(buf, at + 26);
-		it.day = Bytes.readU16BE(buf, at + 28);
-		it.hour = Bytes.readU16BE(buf, at + 30);
-		it.minute = Bytes.readU16BE(buf, at + 32);
-		it.second = Bytes.readU16BE(buf, at + 34);
-		it.signature = Bytes.readU32BE(buf, at + 36);
-		if (it.signature != 0x61637370) {
-			throw FormatError("ICC: the profile doesn't have the signature acsp");
-		}
-		return it;
-	}
-
-	/// The record's bytes.
-	public MemoryRange<u8> encode() {
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(40);
-		Bytes.writeU32BE(out, 0, self.profileSize);
-		Bytes.writeU32BE(out, 4, self.cmmType);
-		Bytes.writeU32BE(out, 8, self.version);
-		Bytes.writeU32BE(out, 12, self.deviceClass);
-		Bytes.writeU32BE(out, 16, self.colorSpace);
-		Bytes.writeU32BE(out, 20, self.pcs);
-		Bytes.writeU16BE(out, 24, self.year);
-		Bytes.writeU16BE(out, 26, self.month);
-		Bytes.writeU16BE(out, 28, self.day);
-		Bytes.writeU16BE(out, 30, self.hour);
-		Bytes.writeU16BE(out, 32, self.minute);
-		Bytes.writeU16BE(out, 34, self.second);
-		Bytes.writeU32BE(out, 36, self.signature);
-		return out;
-	}
+	public bool isValid { get => self.signature == 0x61637370; }
 }
 
-/// One entry of an ICC profile's list of tags: its name as a big-endian number, and where its data is.
-public struct IccTagRecord {
+/// One entry of an ICC profile's list of tags: its name as a number, and where its data is.
+@layout(big) public struct IccTagRecord {
 	public u32 signature = 0;
 	public u32 offset = 0;
 	public u32 size = 0;
-
-	/// Encoded size in bytes.
-	@inline @realtime public static i64 byteSize() {
-		return 12;
-	}
-
-	/// Reads the record at `at`, or throws `FormatError` when there is none.
-	public static IccTagRecord decode(MemoryRange<u8> buf, i64 at = 0) {
-		expectBytes(buf, at, 12, "ICC");
-		IccTagRecord it = IccTagRecord();
-		it.signature = Bytes.readU32BE(buf, at);
-		it.offset = Bytes.readU32BE(buf, at + 4);
-		it.size = Bytes.readU32BE(buf, at + 8);
-		return it;
-	}
-
-	/// The record's bytes.
-	public MemoryRange<u8> encode() {
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(12);
-		Bytes.writeU32BE(out, 0, self.signature);
-		Bytes.writeU32BE(out, 4, self.offset);
-		Bytes.writeU32BE(out, 8, self.size);
-		return out;
-	}
 }
 
-/// The JFIF segment of a JPEG file, with its marker `FF E0`.
-public struct JpegJfifApp0Header {
-	public u16 marker = 0;
-	/// The size of the segment without its marker: 16.
-	public u16 segmentLength = 0;
-	/// `JFIF`, as a big-endian number, and a zero after it.
-	public u32 identifier = 0;
+/// A tag of an ICC profile with a color.
+@layout(big) struct IccXYZTag {
+	u32 type = ICC_TYPE_XYZ;
+	u32 reserved = 0;
+	IccXYZ color = IccXYZ();
+}
+
+/// The start of a tag with a curve that is a table, whose `count` values of 16 bits come next.
+@layout(big) struct IccCurveHeader {
+	u32 type = ICC_TYPE_CURVE;
+	u32 reserved = 0;
+	u32 count = 0;
+}
+
+/// The start of a tag with a curve that is a formula, whose numbers come next.
+@layout(big) struct IccFormulaHeader {
+	u32 type = ICC_TYPE_FORMULA;
+	u32 reserved = 0;
+	u16 kind = 0;
+	u16 reservedToo = 0;
+}
+
+/// The start of a tag with a text in several languages. `count` records follow it.
+@layout(big) struct IccTextsHeader {
+	u32 type = ICC_TYPE_TEXTS;
+	u32 reserved = 0;
+	u32 count = 1;
+	u32 recordSize = 12;
+}
+
+/// One text of such a tag: its language and its country, as `en` and `US`, and where its UTF-16 is in the tag.
+@layout(big) struct IccTextRecord {
+	u16 language = 0x656E;
+	u16 country = 0x5553;
+	u32 length = 0;
+	u32 offset = 28;
+}
+
+/// The start of a `mft1` or `mft2` tag, which has a table of colors between two curves for each value.
+@layout(big) struct IccTableHeader {
+	u32 type = 0;
+	u32 reserved = 0;
+	u8 inputs = 0;
+	u8 outputs = 0;
+	/// How many places the table has for each input.
+	u8 places = 0;
+	u8 padding = 0;
+	i32[9] matrix = [0; 9];
+}
+
+/// What comes next in a `mft2` tag: how many values each curve has.
+@layout(big) struct IccCurveSizes {
+	u16 first = 256;
+	u16 last = 256;
+}
+
+/// The start of a `mAB ` tag, which says where its parts are, and 0 for one that it doesn't have.
+@layout(big) struct IccPartsHeader {
+	u32 type = 0;
+	u32 reserved = 0;
+	u8 inputs = 0;
+	u8 outputs = 0;
+	u16 padding = 0;
+	u32 lastCurves = 0;
+	u32 matrix = 0;
+	u32 middleCurves = 0;
+	u32 grid = 0;
+	u32 firstCurves = 0;
+}
+
+/// The matrix of such a tag, row by row, and what is added after it.
+@layout(big) struct IccMatrix {
+	IccXYZ[3] rows = [IccXYZ(); 3];
+	IccXYZ offset = IccXYZ();
+}
+
+/// What stands in front of the table of such a tag: how many places it has for each input, and how many bytes a value.
+@layout(big) struct IccGridHeader {
+	u8[16] places = [0; 16];
+	u8 bytesPerValue = 0;
+	u8[3] padding = [0; 3];
+}
+
+/// The JFIF segment of a JPEG file, after its marker. Without other values it says that the pixels are square.
+@layout(big) public struct JpegJfifHeader {
+	public u16 segmentLength = 16;
+	/// `JFIF` and a zero.
+	public u32 identifier = 0x4A464946;
 	public u8 identifierNull = 0;
-	public u8 versionMajor = 0;
-	public u8 versionMinor = 0;
+	public u8 versionMajor = 1;
+	public u8 versionMinor = 1;
 	public u8 densityUnits = 0;
-	public u16 xDensity = 0;
-	public u16 yDensity = 0;
+	public u16 xDensity = 1;
+	public u16 yDensity = 1;
 	public u8 thumbWidth = 0;
 	public u8 thumbHeight = 0;
 
-	/// Encoded size in bytes.
-	@inline @realtime public static i64 byteSize() {
-		return 18;
-	}
-
-	/// Reads the record at `at`, or throws `FormatError` when there is none.
-	public static JpegJfifApp0Header decode(MemoryRange<u8> buf, i64 at = 0) {
-		expectBytes(buf, at, 18, "JPEG");
-		JpegJfifApp0Header it = JpegJfifApp0Header();
-		it.marker = Bytes.readU16BE(buf, at);
-		it.segmentLength = Bytes.readU16BE(buf, at + 2);
-		it.identifier = Bytes.readU32BE(buf, at + 4);
-		it.identifierNull = buf[at + 8];
-		it.versionMajor = buf[at + 9];
-		it.versionMinor = buf[at + 10];
-		it.densityUnits = buf[at + 11];
-		it.xDensity = Bytes.readU16BE(buf, at + 12);
-		it.yDensity = Bytes.readU16BE(buf, at + 14);
-		it.thumbWidth = buf[at + 16];
-		it.thumbHeight = buf[at + 17];
-		if (it.marker != 0xFFE0 || it.identifier != 0x4A464946 || it.identifierNull != 0) {
-			throw FormatError("JPEG: the segment isn't JFIF's");
-		}
-		return it;
-	}
-
-	/// The record's bytes.
-	public MemoryRange<u8> encode() {
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(18);
-		Bytes.writeU16BE(out, 0, self.marker);
-		Bytes.writeU16BE(out, 2, self.segmentLength);
-		Bytes.writeU32BE(out, 4, self.identifier);
-		out[8] = self.identifierNull;
-		out[9] = self.versionMajor;
-		out[10] = self.versionMinor;
-		out[11] = self.densityUnits;
-		Bytes.writeU16BE(out, 12, self.xDensity);
-		Bytes.writeU16BE(out, 14, self.yDensity);
-		out[16] = self.thumbWidth;
-		out[17] = self.thumbHeight;
-		return out;
-	}
+	public bool isValid { get => self.identifier == 0x4A464946 && self.identifierNull == 0; }
 }
 
-/// The start of a JPEG frame's header, after the marker SOF0, SOF2 or SOF3. One `JpegSofComponent` per component is next.
-public struct JpegSof0Header {
+/// The start of a JPEG file's EXIF segment, after its marker.
+@layout(big) struct JpegExifHeader {
+	u16 segmentLength = 0;
+	u8[6] name = JPEG_EXIF_NAME;
+}
+
+/// The start of a JPEG segment with a piece of a color profile, after its marker. The pieces count from 1.
+@layout(big) struct JpegIccHeader {
+	u16 segmentLength = 0;
+	u8[12] name = JPEG_ICC_NAME;
+	u8 piece = 1;
+	u8 pieces = 1;
+}
+
+/// The start of a JPEG frame's header, after its marker. One `JpegFrameComponent` per component is next.
+@layout(big) public struct JpegFrameHeader {
 	public u16 segmentLength = 0;
-	public u8 precision = 0;
+	public u8 precision = 8;
 	public u16 height = 0;
 	public u16 width = 0;
 	public u8 componentCount = 0;
-
-	/// Encoded size in bytes.
-	@inline @realtime public static i64 byteSize() {
-		return 8;
-	}
-
-	/// Reads the record at `at`, or throws `FormatError` when there is none.
-	public static JpegSof0Header decode(MemoryRange<u8> buf, i64 at = 0) {
-		expectBytes(buf, at, 8, "JPEG");
-		JpegSof0Header it = JpegSof0Header();
-		it.segmentLength = Bytes.readU16BE(buf, at);
-		it.precision = buf[at + 2];
-		it.height = Bytes.readU16BE(buf, at + 3);
-		it.width = Bytes.readU16BE(buf, at + 5);
-		it.componentCount = buf[at + 7];
-		return it;
-	}
-
-	/// The record's bytes.
-	public MemoryRange<u8> encode() {
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(8);
-		Bytes.writeU16BE(out, 0, self.segmentLength);
-		out[2] = self.precision;
-		Bytes.writeU16BE(out, 3, self.height);
-		Bytes.writeU16BE(out, 5, self.width);
-		out[7] = self.componentCount;
-		return out;
-	}
 }
 
 /// How a JPEG frame stores one component.
-public struct JpegSofComponent {
+@layout(big) public struct JpegFrameComponent {
 	public u8 componentId = 0;
 	/// The horizontal factor in the upper four bits, the vertical one in the lower.
-	public u8 samplingFactors = 0;
+	public u8 samplingFactors = 0x11;
 	public u8 quantTableId = 0;
+}
 
-	/// Encoded size in bytes.
-	@inline @realtime public static i64 byteSize() {
-		return 3;
-	}
+/// Which component a JPEG scan has, and its Huffman tables: that of the first coefficients in the upper four bits.
+@layout(big) struct JpegScanComponent {
+	u8 componentId = 0;
+	u8 tables = 0;
+}
 
-	/// Reads the record at `at`, or throws `FormatError` when there is none.
-	public static JpegSofComponent decode(MemoryRange<u8> buf, i64 at = 0) {
-		expectBytes(buf, at, 3, "JPEG");
-		JpegSofComponent it = JpegSofComponent();
-		it.componentId = buf[at];
-		it.samplingFactors = buf[at + 1];
-		it.quantTableId = buf[at + 2];
-		return it;
-	}
+/// The end of a JPEG scan's header: which coefficients the scan has, and which of their bits.
+@layout(big) struct JpegScanRange {
+	u8 first = 0;
+	u8 last = 63;
+	u8 approximation = 0;
+}
 
-	/// The record's bytes.
-	public MemoryRange<u8> encode() {
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(3);
-		out[0] = self.componentId;
-		out[1] = self.samplingFactors;
-		out[2] = self.quantTableId;
-		return out;
-	}
+/// `value` in units of 1/65536, as ICC profiles have their numbers.
+i32 iccFixed(f64 value) {
+	return i32(Math.round(value * 65536.0));
 }

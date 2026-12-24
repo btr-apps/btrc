@@ -35,7 +35,7 @@ void appendListValue<T>(@lvalue TextWriter writer, IIterable<T> value) {
 }
 
 @native @reducible("@append(writer, value)")
-void appendMapValue<K : IEquatable, V>(@lvalue TextWriter writer, Map<K, V> value) {
+void appendMapValue<K : IKey, V>(@lvalue TextWriter writer, Map<K, V> value) {
 	writer.appendMap(value)
 }
 

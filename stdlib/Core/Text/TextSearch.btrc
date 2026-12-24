@@ -27,10 +27,9 @@ class TextSearch {
 		return (word - EACH_BYTE_LOW) & ~word & EACH_BYTE_HIGH;
 	}
 
-	/// The index of the lowest byte in a word that isn't zero. `Bits.ctz64` is a realtime function that calls another one, and
-	/// each call of such a function takes as long as looking at eight places.
+	/// The index of the lowest byte in a word that isn't zero.
 	@noThrow @inline private static i64 lowestByte(u64 word) {
-		return Bits.popcount64(~word & (word - 1)) / 8;
+		return Bits.ctz64(word) / 8;
 	}
 
 	/// The index of the highest place among those that `placesFrom` gave.
