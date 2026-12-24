@@ -1,0 +1,145 @@
+//! ModelBytes: a model file's bytes, in memory or in a mapped file that is read one tensor at a time.
+
+import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.ML.{DTypeTables, Quantization, Tensor};
+import Library.System.MappedFile;
+
+/// How much of a mapped file's header is read at once (`1` MiB).
+const i64 HEADER_PIECE_BYTES = 1048576;
+
+/// How many values are converted at once from a mapped file.
+const i64 VALUES_PER_PIECE = 65536;
+
+/// The bytes of one model file. Of a mapped file, only the parts that are asked for are copied into memory.
+class ModelBytes {
+	MemoryRange<u8> memory;
+	MappedFile? file;
+	i64 byteLength;
+
+	ModelBytes(MemoryRange<u8> memory, MappedFile? file, i64 byteLength) {
+		self.memory = memory;
+		self.file = file;
+		self.byteLength = byteLength;
+	}
+
+	static ModelBytes inMemory(MemoryRange<u8> bytes) {
+		return ModelBytes(bytes, null, bytes.length);
+	}
+
+	static ModelBytes mapped(MappedFile file) {
+		return ModelBytes(MemoryRange.allocate<u8>(0), file, file.length);
+	}
+
+	/// `count` bytes from `offset`: a slice of the bytes in memory, or a copy of that part of the file.
+	MemoryRange<u8> read(i64 offset, i64 count) {
+		MappedFile? source = self.file;
+		return source == null ? self.memory.slice(offset, count) : source.readSlice(offset, count);
+	}
+
+	/// Fills `out` with the scalars stored as `dtype` from `offset` on. Each one fits an `f32` exactly.
+	private void loadScalars(DType dtype, i64 offset, MemoryRange<f32> out) {
+		i64 width = dtypeBlockBytes(dtype);
+		MappedFile? source = self.file;
+		i64 piece = source == null ? out.length : Math.min(out.length, VALUES_PER_PIECE);
+		MemoryRange<u8> raw = source == null ? self.memory.slice(offset, out.length * width) : MemoryRange.allocate<u8>(piece * width);
+		for (i64 done = 0; done < out.length; done += piece) {
+			i64 count = Math.min(piece, out.length - done);
+			if (source != null) {
+				source.copyInto(offset + done * width, raw, 0, count * width);
+			}
+			switch (dtype) {
+				case DType.F32:
+					for (i64 i = 0; i < count; i += 1) {
+						out[done + i] = CodecOps.readF32LE(raw, i * 4);
+					}
+				case DType.F16:
+					for (i64 i = 0; i < count; i += 1) {
+						out[done + i] = CodecOps.f16BitsToF32(CodecOps.readU16LE(raw, i * 2));
+					}
+				case DType.BF16:
+					for (i64 i = 0; i < count; i += 1) {
+						out[done + i] = CodecOps.bf16BitsToF32(CodecOps.readU16LE(raw, i * 2));
+					}
+				default:
+					throw InvalidArgumentError(f"{dtypeName(dtype)} isn't a floating-point type");
+			}
+		}
+	}
+
+	/// The tensor stored from `offset` on. `what` names it in errors, and `typeName` is its type as the file has it.
+	Tensor load(string what, string typeName, DType? dtype, Vector<i64> shape, i64 offset) {
+		if (dtype == null || !(dtypeIsFloat(dtype) || dtypeIsQuantized(dtype))) {
+			throw FormatError(f"{what} has type {typeName}, which can't be loaded as f32");
+		}
+		for extent in shape {
+			if (extent == 0) {
+				throw FormatError(f"{what} has no elements, which a Tensor can't hold");
+			}
+		}
+		if (shape.length == 0) {
+			throw FormatError(f"{what} is a single value without dimensions, which a Tensor can't hold");
+		}
+		var (count, strides) = Tensor.checkedLayout(shape);
+		if (dtype == DType.Q8_0) {
+			return Quantization.dequantizeQ8_0(self.read(offset, dtypeStorageBytes(dtype, count)), shape);
+		}
+		if (dtype == DType.Q4_0) {
+			return Quantization.dequantizeQ4_0(self.read(offset, dtypeStorageBytes(dtype, count)), shape);
+		}
+		MemoryRange<f32> values = MemoryRange.allocate<f32>(count);
+		self.loadScalars(dtype, offset, values);
+		return Tensor(shape, strides, values, count);
+	}
+}
+
+/// Reads a header whose length isn't known before its end, from a mapped file one piece at a time.
+class HeaderReader {
+	ModelBytes source;
+	BinaryReader piece;
+	i64 pieceStart = 0;
+	i64 limit;
+
+	/// A header of at most `maxBytes` bytes.
+	HeaderReader(ModelBytes source, i64 maxBytes) {
+		i64 limit = Math.min(source.byteLength, maxBytes);
+		self.source = source;
+		self.limit = limit;
+		self.piece = BinaryReader(source.read(0, source.file == null ? limit : Math.min(limit, HEADER_PIECE_BYTES)));
+	}
+
+	/// How far into the file the next read starts.
+	i64 position { get => self.pieceStart + self.piece.position; }
+
+	/// How many bytes the rest of the header can have.
+	i64 remaining { get => self.limit - self.position; }
+
+	/// The reader, holding at least the next `count` bytes.
+	BinaryReader next(i64 count) {
+		self.require(u64(count), 1);
+		if (count > self.piece.remaining) {
+			i64 start = self.position;
+			i64 length = Math.min(Math.max(count, HEADER_PIECE_BYTES), self.remaining);
+			self.piece = BinaryReader(self.source.read(start, length));
+			self.pieceStart = start;
+		}
+		return self.piece;
+	}
+
+	/// Refuses a list of `count` items, each of at least `itemBytes` bytes, that the rest of the header can't hold.
+	void require(u64 count, i64 itemBytes) {
+		if (count <= u64(self.remaining / itemBytes)) {
+			return;
+		}
+		if (self.limit < self.source.byteLength) {
+			throw FormatError(f"GGUF: the header has more than {self.limit} bytes, the maxHeaderBytes it was read with");
+		}
+		throw FormatError("GGUF: the file ends inside its header");
+	}
+
+	/// A length and that many bytes of text.
+	string text() {
+		u64 count = self.next(8).readU64LE();
+		self.require(count, 1);
+		return self.next(i64(count)).readString(i64(count));
+	}
+}

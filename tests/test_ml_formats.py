@@ -64,8 +64,6 @@ class _FormatTestCase(_SharedStoreTestCase):
 
 class GgufFiles(_FormatTestCase):
 
-    # Today: shapes keep ggml's order, so a matrix of 2 rows and 3 columns reads as 3 x 2.
-    @unittest.expectedFailure
     def test_shapes_and_values_of_a_file_built_by_hand(self):
         content = gguf([text("general.architecture") + struct.pack("<I", STRING) + text("test")], [
             ("matrix", [3, 2], GGML_F32, struct.pack("<6f", 1, 2, 3, 4, 5, 6)),
@@ -86,8 +84,6 @@ void main() {
 """.replace("PATH", str(path)))
         self.assertEqual(lines, ["2x3: 1 3 4 6", "3x1x2: 15"])
 
-    # Today: the encoder writes the dimensions in btrc's order and doesn't pad the last tensor.
-    @unittest.expectedFailure
     def test_the_encoder_writes_the_bytes_that_the_format_asks_for(self):
         lines = self._run(["Library.Core", "Library.ML"], """
 import Library.Core.Bytes.Bytes;
@@ -112,8 +108,6 @@ void main() {
         ])
         self.assertEqual(bytes(int(b) for b in lines[0].split()), content)
 
-    # Today: a type that btrc doesn't decode refuses the whole file, and half precision can't be loaded.
-    @unittest.expectedFailure
     def test_an_unknown_type_refuses_only_its_own_tensor(self):
         content = gguf([], [
             ("blocks", [256, 2], GGML_Q4_K, bytes(288)),
@@ -143,8 +137,6 @@ void main() {
             "GGUF: tensor 'blocks' has type 12, which can't be loaded as f32",
         ])
 
-    # Today: a vocabulary stops at 65,536 entries and a tensor at 268,435,456 elements.
-    @unittest.expectedFailure
     def test_the_sizes_of_a_large_model_are_read_from_a_mapped_file(self):
         """128,256 tokens and their embeddings of 4,096 values, in a file with a hole in place of the embeddings."""
         tokens = [f"token{i}" for i in range(128256)]
@@ -183,10 +175,73 @@ void main() {
 """.replace("PATH", str(path)))
         self.assertEqual(lines, ["128256", "128256x4096, 1050673152 bytes", "3"])
 
+    def test_quantized_rows_are_loaded_from_a_mapped_file(self):
+        """Two rows of one Q4_0 block each: a scale, then 16 bytes with value i in the low and i + 16 in the high bits."""
+        rows = [struct.pack("<e", scale) + bytes(16 * (i % 16) + (15 - i % 16) for i in range(16)) for scale in (0.5, 2)]
+        path = self.write("quantized.gguf", gguf([], [("w", [32, 2], GGML_Q4_0, b"".join(rows))]))
+        lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
+import Library.ML.{ModelFormats, Tensor};
+import Library.System.MappedFile;
+
+void main() {
+	MappedFile map = MappedFile.openReadOnly("PATH");
+	try {
+		Tensor w = GgufCodec.decodeMapped(map).tensorF32("w");
+		Console.print(f"{w.shape[0]}x{w.shape[1]}: {w.at2D(0, 0)} {w.at2D(0, 31)} {w.at2D(1, 1)} {w.at2D(1, 16)}");
+	} finally {
+		map.close();
+	}
+}
+""".replace("PATH", str(path)))
+        self.assertEqual(lines, ["2x32: 3.5 3.5 12 -16"])
+
+    def test_malformed_headers_are_refused_with_the_reason(self):
+        key = text("a") + struct.pack("<II", U32, 1)
+        huge = text("a") + struct.pack("<IIQ", ARRAY, U32, 1 << 62)
+        files = {
+            "twice": gguf([key, key], []),
+            "count": header([huge], 0, b""),
+            "row": gguf([], [("w", [16, 2], GGML_Q4_0, bytes(18))]),
+            "past": header([], 1, info("w", [8], GGML_Q4_K, 1 << 40)),
+            "ends": gguf([key], [])[:30],
+            "cut": gguf([], [("w", [1], GGML_F32, bytes(4))])[:-1],
+        }
+        directory = Path(self._tmp.name)
+        for name, content in files.items():
+            (directory / f"{name}.gguf").write_bytes(content)
+        lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
+import Library.ML.{ModelFormats, Tensor};
+import Library.System.File;
+
+void main() {
+	for name in ["twice", "count", "row", "past", "ends", "cut"] {
+		try { GgufCodec.decode(File.readBytes(f"DIR/{name}.gguf")); } catch (FormatError e) { Console.print(e.message()); }
+	}
+	try { GgufCodec.decode(File.readBytes("DIR/twice.gguf"), 32); } catch (FormatError e) { Console.print(e.message()); }
+	Vector<i64> ranks = [5, 1];
+	for rank in ranks {
+		Vector<i64> shape = Vector<i64>();
+		shape.resize(rank, 1);
+		Map<string, Tensor> tensors = Map<string, Tensor>();
+		tensors["n".repeat(rank == 1 ? 64 : 1)] = Tensor.zeros(shape);
+		try { GgufCodec.encode(tensors); } catch (InvalidArgumentError e) { Console.print(e.message()); }
+	}
+}
+""".replace("DIR", str(directory)))
+        self.assertEqual(lines, [
+            "GGUF: duplicate metadata key 'a'",
+            "GGUF: the file ends inside its header",
+            "GGUF: tensor 'w' has rows of 16 values, which Q4_0 can't store",
+            "GGUF: tensor offset exceeds data section",
+            "GGUF: the file ends inside its header",
+            "GGUF: the file ends inside the padding of tensor 'w'",
+            "GGUF: the header has more than 32 bytes, the maxHeaderBytes it was read with",
+            "GGUF: tensor 'n' has 5 dimensions, and the format has at most 4",
+            f"GGUF: tensor name '{'n' * 64}' is longer than 63 bytes",
+        ])
+
 
 class SafetensorsFiles(_FormatTestCase):
-    # Today: one tensor of another type, a scalar or an empty tensor refuses the whole file.
-    @unittest.expectedFailure
     def test_types_and_shapes_that_a_tensor_cannot_hold_refuse_only_themselves(self):
         path = self.write("types.safetensors", safetensors({
             "mask": {"dtype": "BOOL", "shape": [2], "data_offsets": [0, 2]},
@@ -222,8 +277,6 @@ void main() {
             "none F32 rank 2, 0 bytes", "Safetensors: tensor 'none' has no elements, which a Tensor can't hold",
         ] * 2)
 
-    # Today: accepted, though the format says that every byte belongs to a tensor.
-    @unittest.expectedFailure
     def test_bytes_that_belong_to_no_tensor_are_refused(self):
         entry = {"dtype": "F32", "shape": [1], "data_offsets": [4, 8]}
         hole = self.write("hole.safetensors", safetensors({"a": entry}, bytes(8)))
