@@ -23,6 +23,8 @@ public const u16 ZIP_METHOD_DEFLATE = 8;
 /// How many bytes `ZipDirectoryEnd` has, and so the shortest archive.
 const i64 ZIP_END_LENGTH = 22;
 const i64 ZIP_COMMENT_MAX = 65535;
+/// How many bytes an entry of the directory has without its name, extra bytes and comment.
+const i64 ZIP_ENTRY_LENGTH = 46;
 
 /// Immutable metadata for one entry inside a ZIP archive.
 public struct ZipEntry {
@@ -156,6 +158,10 @@ public class ZipReader {
 			throw CompressionError("ZIP Central Directory bounds out of range");
 		}
 		BinaryReader directory = BinaryReader(archive.slice(i64(end.directoryOffset), i64(end.directorySize)), "the ZIP directory ends too early");
+		// A few bytes can claim 65,534 entries, so nothing is reserved for more than fit.
+		if (entryCount > directory.length / ZIP_ENTRY_LENGTH) {
+			throw CompressionError("the ZIP directory is too short for its entries");
+		}
 		Vector<ZipEntry> entries = Vector<ZipEntry>(entryCount);
 		Map<string, i64> index = Map<string, i64>(entryCount);
 		for (i64 i = 0; i < entryCount; i += 1) {
