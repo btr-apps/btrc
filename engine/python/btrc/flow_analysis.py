@@ -13,13 +13,14 @@ the loop assigns anywhere isn't narrowed in it, and nothing that the loop narrow
 after it.
 """
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 from . import layout
 from .inference import Core
-from .loader import TYPE
+from .loader import TYPE, VALUE
 from .members import Members
 from .parser import LEAF, MANY, NODE, PARAMETER
+from .reader import Parameter
 from .symbol_table import CheckError, Expansion, Local, Word
 
 
@@ -406,6 +407,20 @@ def every(code) -> list[Core]:
             for value in each.values:
                 found += every(value) if isinstance(value, (Core, list)) else []
     return found
+
+
+def within(core: Core, wanted: Callable[[Parameter], bool]) -> Core | None:
+    """The node that this node is, or wraps, which has a parameter that `wanted` holds for."""
+    if core.values is None or core.feature.kind == VALUE:
+        return None
+    if any(wanted(parameter) for parameter in core.feature.parameters):
+        return core
+    for value in core.values:
+        for each in value if isinstance(value, list) else [value]:
+            found = isinstance(each, Core) and within(each, wanted)
+            if found:
+                return found
+    return None
 
 
 def escapes(code: Core | list, breaks: bool = True, continues: bool = True) -> bool:

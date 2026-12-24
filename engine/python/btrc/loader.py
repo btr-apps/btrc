@@ -162,6 +162,10 @@ class Language:
         nested = head in self.flattens and split(arguments[0])[0] == head
         return arguments[0] if nested else f"{head}<{','.join(arguments)}>"
 
+    def converts(self, feature: Feature) -> bool:
+        """Whether a feature's value is the one of its first parameter, as another type."""
+        return feature.cast or feature in self.narrowed or feature in self.implicit
+
     def spell(self, type: str, full: bool = False) -> str:
         """A type as a program writes it, for a message: `i64?` for `Optional<i64>`, and `Box<i64>`
         for a generic class of the program. A name is written without its module, unless `full`."""

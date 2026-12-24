@@ -17,7 +17,7 @@ from collections.abc import Callable
 
 from . import captures, effects, layout, ownership
 from .intervals import check_range_override, const_int, constant
-from .flow_analysis import ends, every
+from .flow_analysis import ends, every, within
 from .inference import Core
 from .loader import TYPE, VALUE
 from .reader import Parameter
@@ -34,7 +34,7 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
         if checker.table.owner is not None:
             replaces(checker, declaration)
     if checker.has_lambdas:
-        captures.analyze(checker, declaration)
+        checker.lasting = captures.Captures(checker, declaration).lasting(declaration)
     if checker.has_exhaustive:
         check_exhaustive(checker, declaration)
     if checker.has_handles:
@@ -118,20 +118,6 @@ def outer_return(code: Core | list) -> Core | None:
 def field_label(name: str) -> str:
     """The user-facing name of a field (or of a synthetic backing field `Owner.prop.slot`)."""
     return name.split(".")[1] if "." in name else name
-
-
-def within(core: Core, wanted: Callable[[Parameter], bool]) -> Core | None:
-    """The node that this node is, or wraps, which has a parameter that `wanted` holds for."""
-    if core.values is None or core.feature.kind == VALUE:
-        return None
-    if any(wanted(parameter) for parameter in core.feature.parameters):
-        return core
-    for value in core.values:
-        for each in value if isinstance(value, list) else [value]:
-            found = isinstance(each, Core) and within(each, wanted)
-            if found:
-                return found
-    return None
 
 
 def assigned_field(nodes: list[Core], read: Core, own_type) -> str | None:

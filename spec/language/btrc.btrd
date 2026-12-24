@@ -549,6 +549,11 @@ Optional<R> optionalCall<O : composite, R>(Optional<O> object, @memberOf(O) Func
 	object != null ? object.method<typeArguments>(arguments) : null
 }
 
+/// `?.` is for a call. A field is read with `.` through an object that may be missing too.
+@reducible("object?.field", precedence = 15)
+@compileError("read a field with `.`: `next.title` has no value where `next` has none")
+Optional<T> optionalField<O : composite, T>(Optional<O> object, @memberOf(O) Field<T> field);
+
 /// Calls a method on a variable's object: the same, where the object is one word.
 @irreducible("variable.method[[<typeArguments, ...>]](arguments, ...)")
 R callOn<O : composite, R>(Variable<O> variable, @memberOf(variable) Function<R> method, TypeArguments typeArguments,

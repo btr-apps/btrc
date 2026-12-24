@@ -1,5 +1,5 @@
 """Tests for `@weak(x)` in a lambda, which takes a variable's object without keeping it alive, and for the error of a
-lambda that keeps the object alive which stores it."""
+lambda that keeps the object for good which stores it."""
 
 from __future__ import annotations
 
@@ -106,52 +106,166 @@ class WeakCaptures(WeakCase):
                 ("E0140", twice, view, lambda_with("@weak(x)?.count(); Function<void()> g = () => x.count(); g();")),
                 ("E0140", "'x' is assigned again somewhere: copy the object that you mean into a variable first", view,
                  "x = View();", lambda_with("@weak(x)?.count();")),
-                ("E0140", "requires an optional object type", "i64 x = 1;", "Function<i64()> f = () => @weak(x) || 1;")):
+                ("E0140", "'@weak' requires an object type, found i64", "i64 x = 1;",
+                 "Function<i64()> f = () => @weak(x) || 1;"),
+                ("E0121", "'@weak' takes a variable: copy the object into one before the lambda", view,
+                 lambda_with("@weak(x.button)?.click();")),
+                ("E0121", "'@weak' takes a variable", lambda_with("@weak(View())?.count();")),
+                ("E0121", "read a field with `.`", view, "Function<i64()> f = () => @weak(x)?.clicks || 0;")):
             with self.subTest(lines=lines):
                 self.reports_code(code, *lines, before=BUTTON + "}\n", contains=why)
 
 
-SELF = "'self' keeps this function, which keeps 'self', so neither ever ends: use '@weak(self)' in a lambda"
+INTERFACE = """
+interface IShape { i64 area(); }
+struct Square implements IShape {
+	public i64 side;
+	public i64 area() { return self.side * self.side; }
+	public i64 inside() { IShape me = self; Function<i64()> f = () => @weak(me)?.area() || -1; return f(); }
+}
+"""
+ENDS = """
+class Last {
+	public i64 way = 0;
+	public Last? other = null;  // so it can be in a cycle, and the collector has to know it
+	public Last(i64 way) { self.way = way; }
+	~Last() {
+		try {
+			if (self.way == 0) { Last? same = self; Console.print(same != null); }
+			else if (self.way == 1) { Vector<Last> both = [self, self]; Console.print(both.length); }
+			else if (self.way == 2) { @weak Last? weak = self; Last? same = weak; Console.print(same != null); }
+			else if (self.way == 3) { Function<i64()> f = () => self.way; Console.print(f()); }
+			else { Function<i64()> f = () => @weak(self).way || -1; Console.print(f()); }
+		} catch (IError e) {}
+	}
+}
+void end(i64 way) { Last last = Last(way); Last same = last; }
+"""
+FILE = """
+class File {
+	public bool open = true;
+	public File() {}
+	@closes public void close() { Console.print(self.open); self.open = false; }
+	public i64 size() { return 5; }
+}
+class Holder { public File? file = null; @weak public File? seen = null; public Holder() {} }
+"""
+
+
+class WeakObjects(WeakCase):
+    def test_a_struct_behind_an_interface(self):
+        self.prints(["4", "9"], "IShape shape = Square(2);", "Function<i64()> f = () => @weak(shape)?.area() || -1;",
+                    "Console.print(f());", "Console.print(Square(3).inside());", before=INTERFACE)
+
+    def test_a_destructor_that_makes_references_to_its_object(self):
+        # Each leaves the object in the collector's list, which has to forget it before it is freed.
+        self.prints(["true", "2", "true", "3", "4", "0", "true", "2", "true", "3", "4", "0"],
+                    "for (i64 round = 0; round < 2; round += 1) {",
+                    "\tfor (i64 way = 0; way < 5; way += 1) { end(way); }",
+                    "\tConsole.print(Runtime.collectCycles());", "}", before=ENDS)
+
+    def test_an_object_that_must_be_closed(self):
+        for code in ("Function<void()> f = () => @weak(file)?.close(); f(); file.close();",
+                     "@weak File? weak = file; weak?.close(); file.close();"):
+            with self.subTest(code=code):
+                self.reports_code("E0141", "File file = File();", code, before=FILE,
+                                  contains="'file' must be closed here, not captured while open")
+        self.reports_code("E0141", "Holder holder = Holder();", "File file = File();", "holder.seen = file;",
+                          before=FILE, contains="'file' must be closed")
+        self.prints(["5", "5", "true"], "Holder holder = Holder();", "File file = File();", "holder.file = file;",
+                    "holder.seen = holder.file;", "@weak File? weak = holder.file;", "Console.print(weak?.size() || 0);",
+                    "File? mine = holder.file;", "Function<i64()> f = () => @weak(mine)?.size() || 0;",
+                    "Console.print(f());", "holder.seen?.close();", before=FILE)
+
+
+KEEPS = ("this function keeps '{0}' for good, because nothing clears '{1}': use '@weak({0})' in a lambda, or clear it "
+         "when the work is done").format
 
 
 class KeptLambdas(WeakCase):
-    """A lambda that is kept by an object that it keeps is an error where one function shows it."""
+    """A lambda that is kept for good by an object that it keeps is an error where one assignment shows it."""
 
-    def member(self, *lines: str) -> str:
+    def view(self, *lines: str, members: str = "") -> str:
         code = "\n".join(f"\t\t{line}" for line in lines)
-        return BUTTON + f"\tpublic Button? extra = null;\n\tpublic void more() {{\n{code}\n\t}}\n}}\n"
+        return (BUTTON + f"\tpublic Button? extra = null;\n\tpublic Function<void()>? own = null;\n{members}\n"
+                f"\tpublic void more() {{\n{code}\n\t}}\n}}\n")
 
     def test_an_object_that_keeps_the_lambda_that_keeps_it(self):
         for lines in (["self.button.onClick = () => self.count();"],
                       ["Button button = self.button;", "button.onClick = () => self.count();"],
                       ["View me = self;", "me.button.onClick = () => self.count();"],
                       ["Function<void()> f = () => self.count();", "self.button.onClick = f;"],
-                      ["Button made = Button();", "made.onClick = () => self.count();", "self.extra = made;"],
-                      ["Button made = Button();", "self.extra = made;", "made.onClick = () => { self.count(); };"],
                       ["if (self.clicks > 0) { self.button.onClick = () => { if (true) { self.count(); } }; }"],
                       ["self.button.onClick = () => { Function<void()> g = () => self.count(); g(); };"],
-                      ["Function<void()> f = () => { self.button.onClick = () => self.count(); };", "f();"]):
+                      ["Function<void()> f = () => { self.button.onClick = () => self.count(); };", "f();"],
+                      ["self.button.onClick = self.count;"],
+                      ["self.own = () => self.count();", "self.button.onClick = () => self.count();"]):
             with self.subTest(lines=lines):
-                self.reports_code("E0140", "View().more();", before=self.member(*lines), contains=SELF)
+                self.reports_code("E0140", "View().more();", before=self.view(*lines), contains=KEEPS("self", "onClick"))
 
-    def test_other_variables_and_methods(self):
+    def test_other_variables(self):
         self.reports_code("E0140", "Button button = Button();", "button.onClick = () => button.click();",
-                          before=BUTTON + "}\n", contains="use '@weak(button)' in a lambda")
+                          before=BUTTON + "}\n", contains=KEEPS("button", "onClick"))
         self.reports_code("E0140", "View view = View();", "Button button = view.button;",
                           "button.onClick = () => view.count();", before=BUTTON + "}\n",
-                          contains="use '@weak(view)' in a lambda")
-        self.reports_code("E0140", "View().more();", before=self.member("self.button.onClick = self.count;"),
-                          contains="'self' keeps this function, which keeps 'self', so neither ever ends")
+                          contains=KEEPS("view", "onClick"))
+
+    def test_a_field_that_something_clears(self):
+        # Each view ends: the lambda, the function or another method lets go of the lambda or of the button that has it.
+        for lines, members in (
+                (["self.button.onClick = () => { self.count(); self.button.onClick = null; };",
+                  "self.button.click();"], ""),
+                (["try { self.button.onClick = () => self.count(); self.button.click(); }",
+                  "finally { self.button.onClick = null; }"], ""),
+                (["self.button.onClick = () => self.count();", "self.button.click();", "self.button = Button();"], ""),
+                (["self.button.onClick = () => self.count();", "self.button.click();", "self.close();"],
+                 "\tvoid close() { self.button.onClick = null; }"),
+                (["Button made = Button();", "if (self.clicks == 0) { self.extra = made; }",
+                  "else { made.onClick = () => self.count(); }", "self.count();"], "")):
+            with self.subTest(lines=lines):
+                workspace = self.program(("View().more();",), self.view(*lines, members=members), "Gallery", {})
+                result = workspace.build()
+                self.assertEqual(result.diagnostics, [])
+                self.assertEqual([each for each in workspace.output(result) if each != "button ends"], ["1", "view ends"])
+
+    def test_the_file_of_the_class_that_has_the_field(self):
+        # A request that drops its callback at its end keeps a download until then, which is right without @weak.
+        request = """public class Request {
+	public Function<void(i64)>? onDone = null;
+	public Request() {}
+	public void finish(i64 n) {
+		Function<void(i64)>? done = self.onDone;
+%s		if (done != null) { done(n); }
+	}
+	~Request() { Console.print("request ends"); }
+}
+"""
+        download = """
+class Download {
+	public Request request = Request();
+	public Download() {}
+	public Request start() { self.request.onDone = (i64 n) => self.finished(n); return self.request; }
+	void finished(i64 n) { Console.print(f"finished {n}"); }
+	~Download() { Console.print("download ends"); }
+}
+"""
+        lines = "Request request = Download().start();", "request.finish(7);"
+        self.prints(["finished 7", "download ends", "request ends"], *lines,
+                    before="import Gallery.Requests;\n" + download, Requests=request % "\t\tself.onDone = null;\n")
+        self.reports_code("E0140", *lines, before="import Gallery.Requests;\n" + download, Requests=request % "",
+                          contains=KEEPS("self", "onDone"))
 
     def test_what_builds(self):
         # A lambda that nothing keeps, one that an object keeps that it doesn't name, one that a variable has only for a
-        # while, one that is kept through a weak field, and one that a call is given, whatever the call does with it.
-        self.prints(["1", "2", "3", "4", "button ends", "4", "view ends", "button ends"],
-                    "{", "\tView view = View();", "\tview.more(Button());", "\tConsole.print(view.clicks);", "}",
-                    before="""class Watcher {
+        # while, one that is kept through a weak field, one that a call is given, whatever the call does with it, and one
+        # that takes two assignments to keep the view.
+        self.prints(["1", "2", "3", "4", "button ends", "4", "view ends", "button ends", "button ends"],
+                    "{", "\tView view = View();", "\tview.more(Button());", "\tConsole.print(view.clicks);",
+                    "\tview.extra = null;", "}", before="""class Watcher {
 	@weak public View? view = null;
 }
 """ + BUTTON + """	public Watcher watcher = Watcher();
+	public Button? extra = null;
 	void run(Function<void()> f) { f(); }
 	public void more(Button other) {
 		Function<void()> once = () => self.count();
@@ -167,6 +281,13 @@ class KeptLambdas(WeakCase):
 		now.onClick = () => self.count();
 		now.click();
 		now.onClick = null;
+		Button made = Button();
+		made.onClick = () => self.count();
+		self.extra = made;
 	}
 }
 """)
+
+
+if __name__ == "__main__":
+    unittest.main()
