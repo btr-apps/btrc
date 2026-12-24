@@ -8,6 +8,7 @@ import Library.Core.Data.JSON;
 import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Map;
+import Library.Core.Math;
 import Library.Core.Pools.RingWindow;
 import Library.Core.String;
 import Library.Core.Vector;
@@ -459,11 +460,14 @@ public class CommandHistory {
 		self.beginTransaction(name);
 		try {
 			body();
+			self.commitTransaction();
 		} catch (IError err) {
-			self.rollbackTransaction();
+			// `body` can have ended the transaction itself.
+			if (self.inTransaction) {
+				self.rollbackTransaction();
+			}
 			throw err;
 		}
-		self.commitTransaction();
 	}
 
 	/// Starts an atomic transaction grouping all pushed commands into a single undo/redo entry on commit.
@@ -476,7 +480,8 @@ public class CommandHistory {
 		self.txBuffer.clear();
 	}
 
-	/// Commits the open transaction as a single compound undo/redo record.
+	/// Commits the open transaction as a single compound undo/redo record. When there is no memory for the record, the
+	/// transaction stays open and can be rolled back.
 	public void commitTransaction() {
 		// Making the step can run a destructor that uses this history. So it's made while the transaction is open, and gets
 		// the commands after that.
@@ -493,11 +498,14 @@ public class CommandHistory {
 		if (!self.inTransaction) {
 			throw StateError("no open transaction to commit");
 		}
-		self.inTransaction = false;
 		if (self.txBuffer.isEmpty) {
+			self.inTransaction = false;
 			return;
 		}
 		steps.extend(self.txBuffer);
+		self.undoStack.reserve(self.undoStack.length + 1);
+		// All the room is there, so nothing fails from here on.
+		self.inTransaction = false;
 		self.txBuffer.clear();
 		compound.nameStep(self.allocateId(), self.txName, steps[steps.length - 1].timestampNanos);
 		self.pushCommitted(compound);
@@ -527,8 +535,9 @@ public class CommandHistory {
 		self.pushCommitted(record);
 	}
 
+	/// The steps that could be redone end last: that can run a destructor that uses this history, and when there is no
+	/// memory for the new step, they're still there.
 	private void pushCommitted(CommandRecord record) {
-		self.redoStack.clear();
 		if (!self.undoStack.isEmpty && !record.coalesceKey.isEmpty) {
 			CommandRecord? top = self.undoStack.peekBack();
 			if (top != null) {
@@ -537,11 +546,13 @@ public class CommandHistory {
 				bool withinWindow = record.timestampNanos > 0 && top.timestampNanos > 0 && record.timestampNanos >= top.timestampNanos && (record.timestampNanos - top.timestampNanos) <= self.coalesceWindowNanos;
 				if (sameKey && (inGesture || withinWindow)) {
 					top.coalesceWith(record);
+					self.redoStack.clear();
 					return;
 				}
 			}
 		}
 		self.undoStack.pushBack(record);
+		self.redoStack.clear();
 		if (self.maxDepth > 0 && self.undoStack.length > self.maxDepth) {
 			self.undoStack.popFront();
 		}
@@ -555,6 +566,10 @@ public class CommandHistory {
 		CommandRecord? rec = self.undoStack.peekBack();
 		if (rec == null) {
 			return false;
+		}
+		// There is room for the step on the other stack before anything is undone.
+		if (self.redoStack.length == self.redoStack.capacity) {
+			self.redoStack.reserve(Math.max(8, self.redoStack.length * 2));
 		}
 		rec.undoAction();
 		self.undoStack.popBack();
@@ -571,6 +586,7 @@ public class CommandHistory {
 			return false;
 		}
 		CommandRecord rec = self.redoStack[self.redoStack.length - 1];
+		self.undoStack.reserve(self.undoStack.length + 1);
 		rec.redoAction();
 		self.redoStack.pop();
 		self.undoStack.pushBack(rec);

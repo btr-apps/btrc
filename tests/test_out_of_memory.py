@@ -330,8 +330,6 @@ void main() {
 }
 """)
 
-    # Today: `destroyed` grows while nodes are removed, so some are gone after the error and their listeners are not.
-    @unittest.expectedFailure
     def test_a_subtree_that_is_not_destroyed(self):
         self.prints(["failed true, wrong 0"], "UI", "UI.Tree.ViewTree UI.ControlCatalog Core.Reactive.Reactive", """
 class Heard { public i64 count = 0; }
@@ -398,8 +396,6 @@ void main() {
 }
 """)
 
-    # Today: a commit closes the transaction before it has room for the step, and `undo` runs before it has room too.
-    @unittest.expectedFailure
     def test_a_history_that_has_no_room(self):
         self.prints(["failed true, wrong 0"], "", "Core.Commands.Commands", """
 class Value { public i64 now = 0; }
@@ -457,8 +453,6 @@ void main() {
 }
 """)
 
-    # Today: the tile is in the cache before its slot is written down, so the next tile gets the same slot.
-    @unittest.expectedFailure
     def test_a_tile_that_has_no_room(self):
         self.prints(["failed true, wrong 0"], "GPU System", "GPU.TilePyramid System.WorkScheduler", """
 class Count { public i64 count = 0; }

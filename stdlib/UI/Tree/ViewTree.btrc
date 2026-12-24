@@ -283,7 +283,6 @@ public class ViewTree {
 		Vector<i64> order = Vector<i64>();
 		Vector<u64> destroyed = Vector<u64>();
 		i64 rootSlot = self.requireSlot(root);
-		self.detachSlot(rootSlot);
 		stack.push(rootSlot);
 		while (!stack.isEmpty) {
 			i64? popped = stack.pop();
@@ -298,6 +297,9 @@ public class ViewTree {
 				ch = self.store.nextSiblings[ch];
 			}
 		}
+		destroyed.reserve(order.length);
+		// All the room is there. Nothing fails from here on, so either every node goes or none does.
+		self.detachSlot(rootSlot);
 		for (i64 i = order.length - 1; i >= 0; i -= 1) {
 			i64 s = order[i];
 			u64 h = self.store.slotHandles[s];
