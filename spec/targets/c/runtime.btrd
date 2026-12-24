@@ -355,7 +355,9 @@ irreducible closesSignature;
 
 @emit("{parameter}")
 irreducible closesParameter;
-@emit("{parameter}") irreducible lazyParameter;
+
+@emit("{parameter}")
+irreducible lazyParameter;
 
 // Concurrency types, irreducible templates, and C11 atomic / pthread helpers.
 @emit("_Atomic({T})", hash = "")

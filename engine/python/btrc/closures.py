@@ -92,7 +92,7 @@ def fit(checker, core: Core, function: dict | None) -> Core:
 def lazy(checker, core: Core, wanted: str, value: Core) -> Core:
     """What a call gives to a @lazy parameter: the argument if the parameter takes it, or a lambda that it is the body
     of, which is checked at the argument's place."""
-    trial, deferred = inference.Core(core.feature, core.values, core.word), []
+    trial, deferred, raw = inference.Core(core.feature, core.values, core.word), [], value.raw
     trial.generics, trial.types, trial.packs, trial.loose = core.generics, dict(core.types), core.packs, None
     try:
         if value.closure is None:
@@ -101,9 +101,8 @@ def lazy(checker, core: Core, wanted: str, value: Core) -> Core:
         return value
     except CheckError:
         feature = next(each for each in checker.language.features if each.callable == "expression")
-        made = inference.Core(feature, [value.raw if p.has("body") else ([MANY, []], value.raw[1]) for p in feature.parameters],
-                    value.word)
-        return checker.fitted(made, None)
+        values = [raw if each.has("body") else ([MANY, []], raw[1]) for each in feature.parameters]
+        return checker.fitted(inference.Core(feature, values, value.word), None)
 
 
 def check_compatible(checker, core: Core, wanted: str, value: Core) -> None:

@@ -168,10 +168,9 @@ class Members(Inference):
                                                      f"argument{'s' * (len(expected) != 1)}, not {len(value)}")
             else:
                 ordered[pos], pos = each, pos + 1
-        for slot, wanted in enumerate(expected):
-            if slot in lazy and ordered[slot] is not None:
-                ordered[slot] = self.closures.lazy(self, core, wanted, ordered[slot])
-            if ordered[slot] is not None:
+        for slot, (wanted, each) in enumerate(zip(expected, ordered)):
+            if each is not None:
+                ordered[slot] = self.closures.lazy(self, core, wanted, each) if slot in lazy else each
                 self.expect(core, wanted, ordered[slot], deferred)
         for slot, wanted in enumerate(expected):
             if ordered[slot] is not None:

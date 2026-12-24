@@ -108,8 +108,7 @@ public class ShaderCalls {
 					{}
 			}
 		}
-		encoder.dispatch(groups(width, ready.pipeline.workgroupX), groups(height, ready.pipeline.workgroupY),
-			groups(depth, ready.pipeline.workgroupZ));
+		encoder.dispatch(groups(width, ready.pipeline.workgroupX), groups(height, ready.pipeline.workgroupY), groups(depth, ready.pipeline.workgroupZ));
 	}
 
 	/// Closes the pipelines. A call makes its own again.

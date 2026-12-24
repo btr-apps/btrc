@@ -639,8 +639,7 @@ annotation trace;
 @on(feature)
 annotation closes;
 
-/// Marks a feature around a parameter whose argument is code that runs later: where a call gives an expression that
-/// the parameter's type doesn't take, the @callable(expression) feature makes a closure of it.
+/// Marks a feature around a parameter whose argument the function reads itself: a call makes a closure of it.
 @on(feature)
 annotation lazy;
 
