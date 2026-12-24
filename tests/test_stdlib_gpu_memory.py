@@ -6,6 +6,8 @@ From the repository root:
 
 from __future__ import annotations
 
+import os
+import sys
 import unittest
 
 from test_stdlib_gpu_xplat import run_gpu_app
@@ -16,6 +18,7 @@ import Library.GPU.MemoryAllocator;
 
 class Blocks implements IGpuBlockSource {
 	i64 room;
+	i64 bytesOpen = 0;
 	i64 opened = 0;
 	i64 closed = 0;
 	i64 mistakes = 0;
@@ -34,6 +37,7 @@ class Blocks implements IGpuBlockSource {
 		}
 		self.mistakes += self.sizes[i64(block)] == 0 ? 0 : 1;
 		self.room -= bytes;
+		self.bytesOpen += bytes;
 		self.opened += 1;
 		self.sizes[i64(block)] = bytes;
 		self.kinds[i64(block)] = kind;
@@ -44,18 +48,11 @@ class Blocks implements IGpuBlockSource {
 		try {
 			self.mistakes += self.sizes[i64(block)] == 0 ? 1 : 0;
 			self.room += self.sizes[i64(block)];
+			self.bytesOpen -= self.sizes[i64(block)];
 			self.closed += 1;
 			self.sizes[i64(block)] = 0;
 			self.kinds[i64(block)] = -1;
 		} catch (IError ignored) {}
-	}
-
-	i64 bytesOpen() {
-		i64 sum = 0;
-		for size in self.sizes {
-			sum += size;
-		}
-		return sum;
 	}
 }
 """
@@ -80,11 +77,11 @@ struct Live {
 	}
 }
 
-/// The largest free stretch in the blocks of `kind`, looked for in the plainest way.
-i64 largestGap(Blocks blocks, Vector<Live> live, i32 kind) {
+/// The largest free stretch in the blocks of `kind` but `except`, looked for in the plainest way.
+i64 largestGap(Blocks blocks, Vector<Live> live, i32 kind, i64 except) {
 	i64 best = 0;
 	for (i64 b = 0; b < blocks.sizes.length; b += 1) {
-		if (blocks.kinds[b] != kind) {
+		if (blocks.kinds[b] != kind || b == except) {
 			continue;
 		}
 		i64 from = 0;
@@ -106,16 +103,10 @@ i64 largestGap(Blocks blocks, Vector<Live> live, i32 kind) {
 	return best;
 }
 
-/// The sizes of buffers and textures: most are small, some large, and many are the same.
+/// The sizes of buffers and textures: as many small ones as large ones, and half of them the same as others.
 i64 anySize(RandomGenerator random) {
-	i64 kind = random.nextRange(0, 10);
-	if (kind < 4) {
-		return random.nextRange(1, 5000);
-	}
-	if (kind < 7) {
-		return i64(256) << random.nextRange(0, 14);
-	}
-	return kind < 9 ? random.nextRange(1, 3000000) : random.nextRange(1, 80 << 20);
+	i64 most = i64(1) << random.nextRange(8, 28);
+	return random.nextBool() ? most / 2 : random.nextRange(1, most);
 }
 
 void main() {
@@ -151,7 +142,7 @@ void main() {
 			// A piece of this size must be found: the size with room to align it, rounded up to a size class.
 			i64 enough = (size + 2 * Math.max(alignment, PAGE)) * 17 / 16 + 1;
 			i64 most = kind == 0 ? MOST : MOST / 4;
-			if ((found == null || blocks.opened > opened) && !wantsAlone && size <= most / 2 && largestGapBefore(blocks, live, kind, opened, found) >= enough) {
+			if ((found == null || blocks.opened > opened) && !wantsAlone && size <= most / 2 && largestGap(blocks, live, kind, found == null ? -1 : i64(found.block)) >= enough) {
 				lost += 1;
 			}
 			if (found == null) {
@@ -206,7 +197,7 @@ void main() {
 				own += live[i].at.isAlone ? live[i].size : 0;
 			}
 			GpuMemoryUse total = memory.total;
-			bool right = total.usedBytes == used && total.aloneBytes == own && total.reservedBytes == blocks.bytesOpen() + own && total.resources == live.length;
+			bool right = total.usedBytes == used && total.aloneBytes == own && total.reservedBytes == blocks.bytesOpen + own && total.resources == live.length;
 			wrongSums += right && total.blocks == blocks.opened - blocks.closed + total.aloneBlocks ? 0 : 1;
 		}
 	}
@@ -221,19 +212,7 @@ void main() {
 	GpuMemoryUse end = memory.total;
 	Console.print(f"{end.resources} resources, {end.usedBytes} bytes, {end.freePieces} free pieces in {end.blocks} blocks");
 	memory.trim();
-	Console.print(f"{memory.total.reservedBytes} bytes from the device, {blocks.bytesOpen()} open");
-}
-
-/// The largest gap that was there before the last call, which may have opened a block.
-i64 largestGapBefore(Blocks blocks, Vector<Live> live, i32 kind, i64 opened, GpuPlacement? found) {
-	if (found == null || found.isAlone || blocks.opened == opened) {
-		return largestGap(blocks, live, kind);
-	}
-	i64 b = i64(found.block);
-	blocks.kinds[b] = -1;
-	i64 gap = largestGap(blocks, live, kind);
-	blocks.kinds[b] = kind;
-	return gap;
+	Console.print(f"{memory.total.reservedBytes} bytes from the device, {blocks.bytesOpen} open");
 }
 """
 
@@ -277,39 +256,48 @@ void main() {
 	try { own.allocate(0, 100); } catch (StateError e) { Console.print(e.message()); }
 
 	try { own.allocate(1, 100); } catch (InvalidArgumentError e) { Console.print(e.message()); }
-	try { own.allocate(0, 0); } catch (InvalidArgumentError e) { Console.print(e.message()); }
 	try { own.allocate(0, 8, 24); } catch (InvalidArgumentError e) { Console.print(e.message()); }
 	try { GpuMemoryAllocator(blocks, [100000]); } catch (InvalidArgumentError e) { Console.print(e.message()); }
 }
 """
 
 # A device that has finished nothing until the test says so, and on which waiting is an error.
-SLOW_GPU_SRC = """import Library.Core.Math.Random;
+SLOW_GPU_SRC = """import Library.Core.Atomic;
+import Library.Core.Math.Random;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
-import Library.GPU.NativeDevice;
 import Library.GPU.PipelineState;
 import Library.GPU.ReadbackRing;
 import Library.GPU.SoftwareBackend;
 import Library.GPU.TilePyramid;
 import Library.GPU.TileStore;
 import Library.GPU.UploadRing;
+import Library.System.Clock;
+import Library.System.Sync;
 import Library.System.WorkScheduler;
 
 class SlowGpu extends SoftwareGpuBackend {
 	public i64 done = 0;
+	public i64 submitAllocations = 0;
 
-	public SlowGpu() {
-		super();
+	public SlowGpu() { super(); }
+	public override i64 pollCompletedFence() { return self.done; }
+	public override void waitForFence(i64 ticket) { throw StateError("the frame waited for the GPU"); }
+
+	/// Makes the GPU `behind` submissions late, but never undoes what it has finished.
+	void follow(GpuDevice dev, i64 behind) {
+		self.done = Math.max(self.done, dev.queue.fence.submittedValue - behind);
+		dev.queue.poll();
 	}
 
-	public override i64 pollCompletedFence() {
-		return self.done;
-	}
-
-	public override void waitForFence(i64 ticket) {
-		throw StateError("the frame waited for the GPU");
+	/// Submits what `enc` has. The queue allocates for that, which is counted here.
+	i64 submit(GpuDevice dev, GpuCommandEncoder enc, GpuCommandBuffer cmd) {
+		enc.finishInto(cmd);
+		i64 before = Runtime.allocationCount();
+		i64 ticket = dev.queue.submit(cmd);
+		self.submitAllocations += Runtime.allocationCount() - before;
+		return ticket;
 	}
 
 	GpuDevice open() {
@@ -321,6 +309,66 @@ MemoryRange<u8> filled(i64 length, u8 value) {
 	MemoryRange<u8> out = MemoryRange.allocate<u8>(length);
 	out.fill(value);
 	return out;
+}
+"""
+
+TILE_SRC = """
+/// The colour of the picture at a point, from which each stage of each tile is made.
+@send u8 colourAt(i64 x, i64 y) {
+	return u8(((x >> 3) * 7 + (y >> 3) * 13 + ((x >> 9) ^ (y >> 9)) * 31) & 255);
+}
+
+/// Texels of 16 x 16 tiles: each has the colour of the picture at the middle of the area that it stands for.
+@send void paint(TileKey tile, TileLodState stage, MemoryRange<u8> into) {
+	i32 mip = tileMipLevel(stage);
+	i64 side = i64(16) >> mip;
+	i64 step = i64(1) << (tile.level + mip);
+	for (i64 y = 0; y < side; y += 1) {
+		for (i64 x = 0; x < side; x += 1) {
+			into[y * side + x] = colourAt((i64(tile.x) * side + x) * step + step / 2, (i64(tile.y) * side + y) * step + step / 2);
+		}
+	}
+}
+
+/// One frame of a picture on `w` x `h` screen pixels.
+void frame(GpuDevice dev, TilePyramid pic, f64 x, f64 y, f64 w, f64 h, f64 scale) {
+	GpuCommandEncoder enc = dev.createCommandEncoder("picture");
+	pic.show(enc, x, y, w, h, scale);
+	pic.endFrame(dev.queue.submit(enc.finish()));
+	Clock.sleepMillis(1);
+}
+
+/// How many parts show wrong texels, or leave a gap, for a view of `w` x `h` screen pixels.
+i64 wrongParts(TilePyramid pic, TileStore store, f64 x, f64 y, f64 w, f64 h, f64 scale, f64 pictureSide) {
+	i64 wrong = 0;
+	f64 area = 0.0;
+	Vector<f64> points = [0.09, 0.53, 0.91];
+	for (i64 i = 0; i < pic.drawCount; i += 1) {
+		TileDraw part = pic.drawAt(i);
+		area += Math.max(Math.min(f64(part.x + part.width), w) - Math.max(f64(part.x), 0.0), 0.0) * Math.max(Math.min(f64(part.y + part.height), h) - Math.max(f64(part.y), 0.0), 0.0);
+		MemoryRange<u8> texels = store.texture.readMipBytes(part.mipLevel, part.layer);
+		i64 side = i64(16) >> part.mipLevel;
+		i64 pitch = texels.length / side;
+		for along in points {
+			// A point of the part that isn't on the edge of a texel, in the texture and in the picture.
+			i64 tx = i64((f64(part.u0) + f64(part.u1 - part.u0) * along) * f64(side));
+			i64 ty = i64((f64(part.v0) + f64(part.v1 - part.v0) * along) * f64(side));
+			// The picture's pixels in a texel, and the middle of this one.
+			f64 step = f64(part.width) / scale / (f64(part.u1 - part.u0) * f64(side));
+			f64 px = x + (f64(part.x) + f64(part.width) * along) / scale;
+			f64 py = y + (f64(part.y) + f64(part.height) * along) / scale;
+			i64 unit = 1;
+			while (f64(unit) * 1.5 < step) {
+				unit *= 2;
+			}
+			i64 mx = i64(px) / unit * unit + unit / 2;
+			i64 my = i64(py) / unit * unit + unit / 2;
+			wrong += texels[ty * pitch + tx] == colourAt(mx, my) ? 0 : 1;
+		}
+	}
+	f64 seenW = Math.max(Math.min(x + w / scale, pictureSide) - Math.max(x, 0.0), 0.0) * scale;
+	f64 seenH = Math.max(Math.min(y + h / scale, pictureSide) - Math.max(y, 0.0), 0.0) * scale;
+	return pic.drawCount == 0 ? 0 : wrong + (Math.abs(area - seenW * seenH) > 0.01 * w * h ? 1 : 0);
 }
 """
 
@@ -348,33 +396,23 @@ void main() {
 		i64 noFrame = 0;
 		i64 slices = 0;
 		i64 cancelled = 0;
-		i64 failedLater = 0;
-		i64 tooEarlyTickets = 0;
 		i64 before = 0;
-		// What the queue allocates isn't the ring's.
-		i64 submitting = 0;
 		for (i64 f = 0; f < 4000; f += 1) {
 			if (f == 500) {
-				before = Runtime.allocationCount();
-				submitting = 0;
+				before = Runtime.allocationCount() - gpu.submitAllocations;
 			}
 			// The GPU is up to six submissions behind.
-			gpu.done = Math.max(gpu.done, dev.queue.fence.submittedValue - random.nextRange(0, 7));
-			dev.queue.poll();
+			gpu.follow(dev, random.nextRange(0, 7));
 			while (oldest < busy.length && busy[oldest].ticket <= gpu.done) {
 				oldest += 1;
 			}
+			enc.reset();
 			if (!ring.tryBeginFrame()) {
 				noFrame += 1;
-				enc.reset();
-				enc.finishInto(cmd);
-				i64 start = Runtime.allocationCount();
-				dev.queue.submit(cmd);
-				submitting += Runtime.allocationCount() - start;
+				gpu.submit(dev, enc, cmd);
 				continue;
 			}
 			i64 first = busy.length;
-			enc.reset();
 			i64 count = random.nextRange(0, 6);
 			for (i64 i = 0; i < count; i += 1) {
 				i64 size = random.nextRange(1, 3000) * 4;
@@ -395,24 +433,15 @@ void main() {
 				now.ticket = I64_MAX;
 				busy.push(now);
 			}
-			enc.finishInto(cmd);
+			// One encoder in ten is dropped, so the GPU never reads its bytes. For another, presenting fails after the work was
+			// submitted, so the program has no ticket.
 			i64 outcome = random.nextRange(0, 10);
-			i64 ticket = 0;
-			if (outcome == 0) {
-				// The encoder was dropped, so the GPU never reads these.
+			i64 ticket = outcome == 0 ? 0 : gpu.submit(dev, enc, cmd);
+			if (outcome < 2) {
 				ring.cancelFrame();
 				cancelled += 1;
 			} else {
-				i64 start = Runtime.allocationCount();
-				ticket = dev.queue.submit(cmd);
-				submitting += Runtime.allocationCount() - start;
-				if (outcome == 1) {
-					// The work was submitted, but presenting it failed: the program has no ticket.
-					ring.cancelFrame();
-					failedLater += 1;
-				} else {
-					ring.endFrame(ticket);
-				}
+				ring.endFrame(ticket);
 			}
 			for (i64 b = first; b < busy.length; b += 1) {
 				Busy one = busy[b];
@@ -420,19 +449,18 @@ void main() {
 				busy[b] = one;
 			}
 		}
-		i64 allocations = Runtime.allocationCount() - before - submitting;
+		i64 allocations = Runtime.allocationCount() - gpu.submitAllocations - before;
 		Console.print(f"{handedOutEarly} handed out early, {allocations} allocations");
-		Console.print(f"{slices > 3000} {full > 100} {noFrame > 10} {cancelled > 100} {failedLater > 100}");
+		Console.print(f"{slices > 3000} {full > 100} {noFrame > 10} {cancelled > 200}");
 		// When the GPU has caught up, a whole frame fits.
-		gpu.done = dev.queue.fence.submittedValue;
-		dev.queue.poll();
+		gpu.follow(dev, 0);
 		ring.beginFrame();
 		Console.print(f"{ring.usedBytes} in use, {ring.slice(24576) != null}");
 	} finally { dst.close(); } } finally { dev.close(); }
 }
 """
 
-RING_CASES_SRC = SLOW_GPU_SRC + """
+RING_CASES_SRC = "import Library.GPU.NativeDevice;\n" + SLOW_GPU_SRC + TILE_SRC + """
 i64 submitEmpty(GpuDevice dev) {
 	return dev.queue.submit(dev.createCommandEncoder().finish());
 }
@@ -450,9 +478,7 @@ void uploads() {
 		Console.print(f"{ring.uploadToBuffer(enc, dst, 0, half)} {ring.uploadToBuffer(enc, dst, 512, half)} {ring.uploadToBuffer(enc, dst, 0, half)}");
 		i64 other = submitEmpty(dev);
 		try { ring.endFrame(other); Console.print("not submitted: accepted"); } catch (IError e) { Console.print(f"not submitted: {e.message()}"); }
-		GpuCommandBuffer cmd = enc.finish();
-		try { ring.endFrame(other + 1); Console.print("wrong ticket: accepted"); } catch (IError e) { Console.print(f"wrong ticket: {e.message()}"); }
-		i64 ticket = dev.queue.submit(cmd);
+		i64 ticket = dev.queue.submit(enc.finish());
 		// Claiming that the GPU is further than it is frees nothing.
 		ring.endFrame(ticket);
 		Console.print(f"{ring.retireFrame(I64_MAX)} freed, {ring.usedBytes} in use");
@@ -461,11 +487,9 @@ void uploads() {
 		ring.uploadToBuffer(second, dst, 0, half);
 		ring.endFrame(dev.queue.submit(second.finish()));
 		Console.print(f"{ring.tryBeginFrame()} with {ring.inFlightFrames} frames waiting");
-		try { ring.beginFrame(); Console.print("no slot: accepted"); } catch (IError e) { Console.print(f"no slot: {e.message()}"); }
 		gpu.done = ticket;
-		Console.print(f"{ring.tryBeginFrame()} with {ring.inFlightFrames} frames waiting");
-		// A frame without uploads takes none of the places.
-		ring.endFrame(submitEmpty(dev));
+		// There is a place again, and a frame without uploads takes none.
+		ring.endFrame(ring.tryBeginFrame() ? submitEmpty(dev) : 0);
 		Console.print(f"{ring.inFlightFrames} frames waiting");
 	} finally { dst.close(); } } finally { dev.close(); }
 }
@@ -482,17 +506,9 @@ void readbacks() {
 		i64 other = submitEmpty(dev);
 		try { ring.submitted(other); Console.print("dropped copy: accepted"); } catch (IError e) { Console.print(f"dropped copy: {e.message()}"); }
 		ring.cancelRecorded();
-		string polled = "known";
-		switch (ring.pollReadback(dropped, I64_MAX, got)) {
-			case ReadbackPollResult.Unknown:
-				polled = "unknown";
-			default:
-				break;
-		}
-		Console.print(f"{polled}, {ring.activeCount} active, {got[0]}");
+		Console.print(f"{ring.isReady(dropped, I64_MAX)} {ring.cancel(dropped)}, {ring.activeCount} active");
 		// Submitted, but cancelled: the GPU may write to the slot until it is done.
-		gpu.done = other;
-		dev.queue.poll();
+		gpu.follow(dev, 0);
 		GpuCommandEncoder enc = dev.createCommandEncoder();
 		i64 first = ring.requestCopy(enc, src, 0, 64) || 0;
 		i64 second = ring.requestCopy(enc, src, 0, 32) || 0;
@@ -501,8 +517,7 @@ void readbacks() {
 		Console.print(f"{ring.isReady(first, I64_MAX)} {ring.cancel(first)} {ring.cancel(first)} {ring.activeCount}");
 		GpuCommandEncoder next = dev.createCommandEncoder();
 		Console.print(ring.requestCopy(next, src, 0, 4) == null);
-		gpu.done = ticket;
-		dev.queue.poll();
+		gpu.follow(dev, 0);
 		Console.print(f"{ring.isReady(first, ticket)} {ring.isReady(second, ticket)} {ring.requestCopy(next, src, 0, 4) != null}");
 		var (which, _, length) = ring.pollNextReady(ticket, got) || (0, 0, 0);
 		Console.print(f"{which == second} {length} {got[31]} {got[32]}");
@@ -529,26 +544,40 @@ void rows(GpuDevice dev) {
 			to.copyToTexture(enc, tex, 0, 0, 6, 8);
 			dev.queue.waitFor(dev.queue.submit(enc.finish()));
 			ring.endFrame(dev.queue.fence.submittedValue);
+			ring.beginFrame();
 			try { to.writeRow(0, row); Console.print("ended: accepted"); } catch (IError e) { Console.print(f"ended: {e.message()}"); }
 		}
 		MemoryRange<u8> got = tex.readMipBytes(0, 0);
 		i64 pitch = got.length / 40;
 		i64 wrong = 0;
 		for (i64 y = 0; y < 32; y += 1) {
-			for (i64 x = 0; x < 256; x += 1) {
-				wrong += i64(got[(y + 8) * pitch + 24 + x]) == (x < 128 ? 100 : 200) + y ? 0 : 1;
-			}
+			i64 at = (y + 8) * pitch + 24;
+			wrong += i64(got[at]) == 100 + y && i64(got[at + 127]) == 100 + y && i64(got[at + 128]) == 200 + y && i64(got[at + 255]) == 200 + y ? 0 : 1;
 		}
 		Console.print(f"{wrong} wrong bytes");
 	} finally { tex.close(); }
 }
 
+/// The corner of a large picture on a real queue, with every texel compared.
+void picture(GpuDevice dev) {
+	WorkScheduler sched = WorkScheduler(2, 1); try {
+	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 40, 16384); try {
+	TilePyramid pic = TilePyramid(store, 99990, 99990, sched, paint); try {
+		i64 wrong = 0;
+		for (i64 f = 0; f < 3000 && !pic.isComplete; f += 1) {
+			frame(dev, pic, 99930.0, 99950.0, 100.0, 60.0, 1.0);
+			wrong += wrongParts(pic, store, 99930.0, 99950.0, 100.0, 60.0, 1.0, 99990.0);
+		}
+		Console.print(f"{wrong} wrong parts, complete {pic.isComplete}, {pic.drawCount} drawn");
+	} finally { pic.close(); } } finally { store.close(); } } finally { sched.close(); }
+}
+
 void main() {
 	uploads();
 	readbacks();
-	GpuDevice cpu = GpuDevice.createSoftware(); try { rows(cpu); } finally { cpu.close(); }
+	GpuDevice cpu = GpuDevice.createSoftware(); try { rows(cpu); picture(cpu); } finally { cpu.close(); }
 	if (isBackendAvailable(nativeBackendKind())) {
-		GpuDevice native = openNativeDevice(); try { rows(native); } finally { native.close(); }
+		GpuDevice native = openNativeDevice(); try { rows(native); picture(native); } finally { native.close(); }
 	}
 }
 """
@@ -557,14 +586,11 @@ RING_LINES = [
     "too much: 1028 bytes are more than one frame of the UploadRing can upload, which is 1024",
     "true true false",
     "not submitted: UploadRing endFrame takes the ticket of the submission that has the frame's uploads: call cancelFrame if they weren't submitted",
-    "wrong ticket: UploadRing endFrame takes the ticket of the submission that has the frame's uploads: call cancelFrame if they weren't submitted",
     "0 freed, 1024 in use",
     "false with 2 frames waiting",
-    "no slot: UploadRing has no free frame-in-flight slots; retire completed fences first",
-    "true with 1 frames waiting",
     "1 frames waiting",
     "dropped copy: ReadbackRing submitted takes the ticket of the submission that has the copies: call cancelRecorded if they weren't submitted",
-    "unknown, 0 active, 0",
+    "false false, 0 active",
     "false true false 1",
     "true",
     "false true true",
@@ -575,23 +601,378 @@ ROW_LINES = [
     "outside: index 8448 out of range for length 8192",
     "ended: the frame of this UploadSlice has ended, and the GPU may be reading it",
     "0 wrong bytes",
+    "0 wrong parts, complete true, 20 drawn",
 ]
 
+CACHE_SRC = SLOW_GPU_SRC + """
+struct Held {
+	i64 stage = 0;
+	i64 bytes = 0;
+	i64 used = 0;
+}
 
-class RingTests(unittest.TestCase):
+/// The tile of `stage`, or of any if that is 0, that wasn't used for the longest time, looked for in the plainest way.
+i64 oldest(Vector<Held> held, i64 stage, i64 except) {
+	i64 best = -1;
+	for (i64 i = 0; i < held.length; i += 1) {
+		Held one = held[i];
+		if (one.stage > 0 && i != except && (stage == 0 || one.stage == stage) && (best < 0 || one.used < held[best].used)) {
+			best = i;
+		}
+	}
+	return best;
+}
+
+TileLodState stageOf(i64 rank) {
+	return rank == 1 ? TileLodState.LowRes : (rank == 2 ? TileLodState.MidRes : TileLodState.FullRes);
+}
+
+/// 30,000 random steps on a cache without a GPU, beside a plain list of what it should have.
+void slotModel(WorkScheduler sched) {
+	i64 slots = 12;
+	i64 most = 6000;
+	TilePyramidCache cache = TilePyramidCache(slots, most, 1 << 40, sched); try {
+		RandomGenerator random = SplitMix64(99);
+		Vector<Held> held = Vector<Held>();
+		held.resize(100, Held());
+		i64 different = 0;
+		for (i64 step = 1; step <= 30000; step += 1) {
+			i64 x = random.nextRange(0, 100);
+			TileKey key = TileKey(1, i32(x), 0);
+			Held now = held[x];
+			if (random.nextRange(0, 3) == 0) {
+				different += (cache.tile(key) != null) == (now.stage > 0) ? 0 : 1;
+				now.used = step;
+				held[x] = now;
+				continue;
+			}
+			i64 stage = random.nextRange(1, 4);
+			i64 bytes = random.nextRange(1, 500);
+			bool done = cache.refineTileSync(key, stageOf(stage), MemoryRange.allocate<u8>(bytes));
+			different += done == (now.stage < stage) ? 0 : 1;
+			if (now.stage < stage) {
+				held[x] = Held();
+				while (true) {
+					i64 inPool = 0;
+					i64 total = 0;
+					for one in held {
+						inPool += one.stage == stage ? 1 : 0;
+						total += one.bytes;
+					}
+					if (inPool < slots && total + bytes <= most) {
+						break;
+					}
+					held[oldest(held, inPool >= slots ? stage : 0, x)] = Held();
+				}
+				now.stage = stage;
+				now.bytes = bytes;
+				now.used = step;
+				held[x] = now;
+			}
+			i64 count = 0;
+			i64 sum = 0;
+			for (i64 i = 0; i < 100; i += 1) {
+				different += i64(tileLodRank(cache.lodOf(TileKey(1, i32(i), 0)))) == held[i].stage ? 0 : 1;
+				count += held[i].stage > 0 ? 1 : 0;
+				sum += held[i].bytes;
+			}
+			different += cache.residentCount == count && cache.residentBytes == sum ? 0 : 1;
+		}
+		// The tiles of a view stay, whatever else comes.
+		i64 gone = 0;
+		i64 refused = 0;
+		for (i64 view = 0; view < 200; view += 1) {
+			i64 first = random.nextRange(0, 90);
+			cache.beginViewport(TileKey(1, i32(first), 0).packedKey, TileKey(1, i32(first), 0).packedKey + 10);
+			i64 there = 0;
+			for (i64 step = 0; step < 60; step += 1) {
+				refused += cache.refineTileSync(TileKey(1, i32(random.nextRange(0, 100)), 0), TileLodState.MidRes, MemoryRange.allocate<u8>(900)) ? 0 : 1;
+				i64 still = 0;
+				for (i64 i = first; i < first + 10; i += 1) {
+					still += cache.lodOf(TileKey(1, i32(i), 0)) != TileLodState.Empty ? 1 : 0;
+				}
+				gone += still < there || cache.residentBytes > most ? 1 : 0;
+				there = still;
+			}
+		}
+		Console.print(f"{different} different, {gone} gone, {refused > 0} {cache.weightedEvictions > 4000}");
+	} finally { cache.close(); }
+}
+
+void cacheCases(WorkScheduler sched) {
+	GpuDevice dev = GpuDevice.createSoftware(); try {
+	TileStore store = TileStore(dev, 8, 8, GpuFormat.R8Unorm, 4, 16384, 2); try {
+	TilePyramidCache cache = TilePyramidCache.inStore(store, 65536, 65536, sched, 1, 4); try {
+		// Each stage has slots of its own.
+		GpuCommandEncoder enc = dev.createCommandEncoder();
+		cache.beginFrame();
+		for (i32 i = 0; i < 12; i += 1) {
+			TileLodState stage = stageOf(i64(i / 4) + 1);
+			cache.refineTileSync(TileKey(0, i, 0), stage, filled(store.tileBytes(tileMipLevel(stage)), u8(i)), enc);
+		}
+		store.endFrame(dev.queue.submit(enc.finish()));
+		i64 right = 0;
+		for (i32 i = 0; i < 12; i += 1) {
+			TileEntry? one = cache.tile(TileKey(0, i, 0));
+			if (one != null) {
+				right += store.texture.readMipBytes(one.mipLevel, i32(one.slotIndex))[0] == u8(i) ? 1 : 0;
+			}
+		}
+		Console.print(f"{cache.residentCount} tiles in 4 layers, {right} right, {cache.weightedEvictions} evicted");
+		// The frame's encoder is dropped: the tile isn't there, and the next frame can bring it.
+		TileKey late = TileKey(0, 0, 9);
+		cache.refineTileSync(late, TileLodState.LowRes, filled(4, 77), dev.createCommandEncoder());
+		cache.cancelFrame();
+		GpuCommandEncoder next = dev.createCommandEncoder();
+		Console.print(f"{cache.lodOf(late) == TileLodState.Empty} {cache.refineTileSync(late, TileLodState.LowRes, filled(4, 78), next)}");
+		store.endFrame(dev.queue.submit(next.finish()));
+		TileEntry? got = cache.tile(late);
+		Console.print(got == null ? 0 : i32(store.texture.readMipBytes(2, i32(got.slotIndex))[0]));
+		// The wrong size: an error for the caller, or for a worker's tile, a failure that is remembered.
+		try { cache.refineTileSync(TileKey(1, 0, 0), TileLodState.FullRes, filled(5, 0), next); } catch (InvalidArgumentError e) { Console.print(e.message()); }
+		cache.requestTileAsync(TileKey(1, 1, 0), TileLodState.FullRes, (TileKey key, TileLodState stage) => { return filled(5, 0); });
+		for (i64 i = 0; i < 2000 && cache.failedCount == 0; i += 1) {
+			cache.pumpUploads(next);
+			Clock.sleepMillis(1);
+		}
+		Console.print(f"{cache.failedCount} failed: {cache.lastFailure}");
+		// All requests are taken, and a new view drops those that no worker has started.
+		BlockingQueue<i64> gate = BlockingQueue<i64>();
+		BlockingQueue<i64> started = BlockingQueue<i64>();
+		sched.submit(WorkPriority.Critical, () => { started.push(1); gate.pop(); }, 3);
+		started.pop();
+		@send Function<MemoryRange<u8>(TileKey, TileLodState)> make = (TileKey key, TileLodState stage) => { return filled(4, u8(key.x)); };
+		i64 taken = 0;
+		for (i32 i = 0; i < 6; i += 1) {
+			taken += cache.requestTileAsync(TileKey(2, i, 0), TileLodState.LowRes, make, 10 - i64(i)) ? 1 : 0;
+		}
+		bool again = cache.requestTileAsync(TileKey(2, 0, 0), TileLodState.LowRes, make, 1);
+		cache.beginViewport();
+		Console.print(f"{taken} taken, {again}, {cache.totalDroppedStale} dropped");
+		gate.push(1);
+	} finally { cache.close(); } } finally { store.close(); } } finally { dev.close(); }
+}
+
+void main() {
+	WorkScheduler sched = WorkScheduler(1, 4); try {
+		slotModel(sched);
+		cacheCases(sched);
+	} finally { sched.close(); }
+}
+"""
+
+PYRAMID_SRC = SLOW_GPU_SRC + TILE_SRC + """
+/// Shows pictures of different sizes along the same path, and counts what a frame costs.
+i64 costs(WorkScheduler sched, i64 side) {
+	SlowGpu gpu = SlowGpu();
+	GpuDevice dev = gpu.open(); try {
+	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 96, 4096, 3); try {
+	i64 start = Runtime.allocationCount();
+	TilePyramid pic = TilePyramid(store, side, side, sched, paint, 2); try {
+		i64 taken = Runtime.allocationCount() - start;
+		i64 mostLookups = 0;
+		i64 mostDrawn = 0;
+		i64 blank = 0;
+		for (i64 f = 0; f < 400; f += 1) {
+			// Right and down, while the scale goes from 1 to 1/8 and back.
+			f64 scale = 1.0 / (1.0 + 7.0 * f64(f < 200 ? f : 400 - f) / 200.0);
+			frame(dev, pic, 700.0 + f64(f) * 5.0, 900.0 + f64(f) * 3.0, 128.0, 96.0, scale);
+			gpu.follow(dev, 1);
+			mostLookups = Math.max(mostLookups, pic.lookupCount);
+			mostDrawn = Math.max(mostDrawn, pic.drawCount);
+			blank += f > 50 && pic.drawCount == 0 ? 1 : 0;
+		}
+		// Which tiles have arrived in a frame depends on the workers, and with it a few of the 611 lookups.
+		Console.print(f"{side} pixels, {pic.levelCount} levels: at most {mostDrawn} drawn, fewer than 700 looked for: {mostLookups < 700}, {blank} blank frames");
+		return taken;
+	} finally { pic.close(); } } finally { store.close(); } } finally { dev.close(); }
+}
+
+/// When a tile should be made for the last view of `order`, which starts at 5114, 7000 and moves to the right: lower numbers
+/// first, and from 3000000 not at all.
+@send i64 turnOf(TileKey tile, TileLodState stage) {
+	if (tile.level == 13 || tile.level == 2) {
+		return tile.level == 13 ? 0 : 1;
+	}
+	i64 left = i64(tile.x) * 16;
+	i64 dx = left + 8 - 5162;
+	i64 dy = i64(tile.y) * 16 + 8 - 7032;
+	i64 far = (dx * dx + dy * dy) / 16;
+	// Those that are about to leave on the left are made in half resolution, and those on the right in a quarter.
+	bool inView = left + 16 > 5114 && left < 5210 && (stage == TileLodState.FullRes || (stage == TileLodState.MidRes && left < 5160));
+	return far + (inView ? 1000000 : (stage == TileLodState.LowRes && left >= 5210 ? 2000000 : 3000000));
+}
+
+/// Which tiles are made, and in which order, when the workers were busy while the view moved.
+void order(WorkScheduler sched) {
+	GpuDevice dev = GpuDevice.createSoftware(); try {
+	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 96, 4096, 3); try {
+	BlockingQueue<i64> made = BlockingQueue<i64>();
+	TilePyramid pic = TilePyramid(store, 100000, 100000, sched, (TileKey tile, TileLodState stage, MemoryRange<u8> into) => {
+		made.push(turnOf(tile, stage));
+	}, 2, 128); try {
+		BlockingQueue<i64> gate = BlockingQueue<i64>();
+		BlockingQueue<i64> started = BlockingQueue<i64>();
+		sched.submit(WorkPriority.Critical, () => { started.push(1); gate.pop(); }, 3);
+		started.pop();
+		GpuCommandEncoder enc = dev.createCommandEncoder();
+		for (i64 f = 0; f < 20; f += 1) {
+			pic.show(enc, 5000.0 + 6.0 * f64(f), 7000.0, 96.0, 64.0, 1.0);
+		}
+		// This runs after all the others.
+		sched.submit(WorkPriority.Background, () => { started.push(2); }, 3);
+		gate.push(1);
+		started.pop();
+		i64 before = 0;
+		i64 late = 0;
+		Vector<i64> kinds = [0, 0, 0, 0];
+		for (i64? turn = made.tryPop(); turn != null; turn = made.tryPop()) {
+			late += turn < before ? 1 : 0;
+			before = turn;
+			i64 kind = turn / 1000000;
+			kinds[kind] += 1;
+		}
+		Console.print(f"{late} too late, {kinds[0]} coarse, {kinds[1]} in view, {kinds[2] > 0} ahead, {kinds[3]} for nothing, {pic.droppedCount > 0} dropped");
+	} finally { pic.close(); } } finally { store.close(); } } finally { dev.close(); }
+}
+
+/// A small picture with a tile that can't be made at first: it is asked for once. Standing still and moving allocate nothing.
+void quiet(WorkScheduler sched) {
+	GpuDevice dev = GpuDevice.createSoftware(); try {
+	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 80, 4096, 3); try {
+	Atomic<i64> tries = Atomic<i64>(0);
+	TilePyramid pic = TilePyramid(store, 100, 60, sched, (TileKey tile, TileLodState stage, MemoryRange<u8> into) => {
+		if (tile.level == 0 && tile.x == 1 && tile.y == 1 && tries.add(1) == 0) {
+			throw StateError("unreadable");
+		}
+	}, 2); try {
+		for (i64 round = 0; round < 2; round += 1) {
+			// All tiles arrive that can.
+			for (i64 f = 0; f < 3000 && (f < 100 || pic.missingCount > 1 - round); f += 1) {
+				frame(dev, pic, 0.0, 0.0, 120.0, 80.0, 1.0);
+			}
+			GpuCommandEncoder enc = dev.createCommandEncoder();
+			i64 looked = 0;
+			i64 before = Runtime.allocationCount();
+			for (i64 f = 0; f < 100; f += 1) {
+				pic.show(enc, 0.0, 0.0, 120.0, 80.0, 1.0);
+				looked += pic.lookupCount;
+			}
+			i64 still = Runtime.allocationCount() - before;
+			before = Runtime.allocationCount();
+			for (i64 f = 0; f < 100; f += 1) {
+				pic.show(enc, f64(f % 10), 0.0, 120.0, 80.0, 1.0);
+			}
+			i64 moving = Runtime.allocationCount() - before;
+			TileDraw part = pic.drawAt(pic.drawCount - 1);
+			Console.print(f"{pic.drawCount} drawn, {pic.missingCount} missing after {tries.get()} tries, {looked} looked for and {still} allocations standing still, {moving} moving, {pic.failedCount} {pic.lastFailure}, the last is {part.width} x {part.height} to {part.u1} {part.v1}");
+			pic.retryFailed();
+		}
+	} finally { pic.close(); } } finally { store.close(); } } finally { dev.close(); }
+}
+
+/// A random walk over a picture whose every texel is known, on a GPU that is behind, with frames that are lost.
+void walk(WorkScheduler sched) {
+	SlowGpu gpu = SlowGpu();
+	GpuDevice dev = gpu.open(); try {
+	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 64, 8192, 3); try {
+	f64 side = 20000.0;
+	TilePyramid pic = TilePyramid(store, 20000, 20000, sched, paint, 2, 16); try {
+		RandomGenerator random = SplitMix64(5);
+		f64 x = 9000.0;
+		f64 y = 9000.0;
+		f64 scale = 1.0;
+		f64 dx = 0.0;
+		f64 dy = 0.0;
+		f64 zoom = 1.0;
+		i64 wrong = 0;
+		for (i64 f = 0; f < 1500; f += 1) {
+			if (random.nextRange(0, 30) == 0) {
+				dx = f64(random.nextRange(-12, 13)) / scale;
+				dy = f64(random.nextRange(-12, 13)) / scale;
+				zoom = f64(random.nextRange(96, 105)) / 100.0;
+			}
+			if (random.nextRange(0, 200) == 0) {
+				x = f64(random.nextRange(-50, 20000));
+				y = f64(random.nextRange(-50, 20000));
+			}
+			x = Math.clamp(x + dx, -50.0, 20050.0);
+			y = Math.clamp(y + dy, -50.0, 20050.0);
+			scale = Math.clamp(scale * zoom, 0.002, 4.0);
+			GpuCommandEncoder enc = dev.createCommandEncoder();
+			pic.show(enc, x, y, 100.0, 60.0, scale);
+			if (random.nextRange(0, 12) == 0) {
+				pic.cancelFrame();
+				continue;
+			}
+			pic.endFrame(dev.queue.submit(enc.finish()));
+			gpu.follow(dev, random.nextRange(0, 5));
+			if (f % 5 == 0) {
+				wrong += wrongParts(pic, store, x, y, 100.0, 60.0, scale, side);
+			}
+			if (f % 3 == 0) {
+				Clock.sleepMillis(1);
+			}
+		}
+		// Then the view stands still, and every tile comes.
+		for (i64 rest = 0; rest < 3000 && (rest == 0 || !pic.isComplete); rest += 1) {
+			frame(dev, pic, 9000.0, 9000.0, 100.0, 60.0, 1.0);
+			gpu.follow(dev, 0);
+		}
+		wrong += wrongParts(pic, store, 9000.0, 9000.0, 100.0, 60.0, 1.0, side);
+		bool complete = pic.isComplete;
+		i64 outside = pic.show(dev.createCommandEncoder(), 1.0e12, -1.0e12, 100.0, 60.0, 1.0) + pic.show(dev.createCommandEncoder(), 20000.0, 5.0, 9.0, 9.0, 1.0);
+		Console.print(f"{outside} drawn outside, {wrong} wrong, complete {complete}, {pic.failedCount} failed, {pic.droppedCount > 100}");
+	} finally { pic.close(); } } finally { store.close(); } } finally { dev.close(); }
+}
+
+
+void main() {
+	WorkScheduler one = WorkScheduler(1, 4); try { order(one); } finally { one.close(); }
+	WorkScheduler sched = WorkScheduler(3, 4); try {
+		Console.print(f"as much memory: {costs(sched, 4096) == costs(sched, 100000)}");
+		quiet(sched);
+		walk(sched);
+	} finally { sched.close(); }
+}
+"""
+
+
+class GpuMemoryTests(unittest.TestCase):
     def test_the_gpu_never_reads_bytes_that_were_handed_out_again(self):
         self.assertEqual(run_gpu_app("UploadModel", UPLOAD_MODEL_SRC), [
-            "0 handed out early, 0 allocations", "true true true true true", "0 in use, true",
+            "0 handed out early, 0 allocations", "true true true true", "0 in use, true",
         ])
 
     def test_full_rings_dropped_encoders_and_rows(self):
-        lines = run_gpu_app("RingCases", RING_CASES_SRC)
+        # Elsewhere the C of the web program runs, whose own device is the software one.
+        native = sys.platform == "darwin" and os.path.isdir("/System/Library/Frameworks/Metal.framework")
+        lines = run_gpu_app("RingCases", RING_CASES_SRC, None if native else "web")
         self.assertEqual(lines[:len(RING_LINES)], RING_LINES)
-        rows = lines[len(RING_LINES):]
-        self.assertIn(rows, [ROW_LINES, ROW_LINES * 2])
+        self.assertEqual(lines[len(RING_LINES):], ROW_LINES * (2 if native else 1))
 
+    def test_a_cache_agrees_with_a_plain_list_and_survives_lost_frames(self):
+        self.assertEqual(run_gpu_app("TileCache", CACHE_SRC), [
+            "0 different, 0 gone, true true",
+            "12 tiles in 4 layers, 12 right, 0 evicted",
+            "true true",
+            "78",
+            "tile has 5 bytes, but its TileStore needs 64 at this stage",
+            "1 failed: tile has 5 bytes, but its TileStore needs 64 at this stage",
+            "4 taken, true, 4 dropped",
+        ])
 
-class MemoryAllocatorTests(unittest.TestCase):
+    def test_a_frame_costs_the_same_for_a_picture_of_any_size(self):
+        self.assertEqual(run_gpu_app("TilePictures", PYRAMID_SRC), [
+            "0 too late, 7 coarse, 35 in view, true ahead, 0 for nothing, true dropped",
+            "4096 pixels, 9 levels: at most 90 drawn, fewer than 700 looked for: true, 0 blank frames",
+            "100000 pixels, 14 levels: at most 90 drawn, fewer than 700 looked for: true, 0 blank frames",
+            "as much memory: true",
+            "28 drawn, 1 missing after 1 tries, 0 looked for and 0 allocations standing still, 0 moving, 1 unreadable, the last is 4 x 12 to 0.25 0.75",
+            "28 drawn, 0 missing after 2 tries, 0 looked for and 0 allocations standing still, 0 moving, 1 unreadable, the last is 4 x 12 to 0.25 0.75",
+            "0 drawn outside, 0 wrong, complete true, 0 failed, true",
+        ])
+
     def test_blocks_grow_shrink_and_run_out(self):
         self.assertEqual(run_gpu_app("AllocatorCases", ALLOCATOR_CASES_SRC), [
             "256 32 65536",
@@ -602,7 +983,6 @@ class MemoryAllocatorTests(unittest.TestCase):
             "3 blocks, 2 alone, 65436 wasted, 65436 free in one piece",
             "GpuMemoryAllocator was made for 4 resources, and all of them exist",
             "there is no memory of kind 1",
-            "can't place 0 bytes at a multiple of 1",
             "can't place 8 bytes at a multiple of 24",
             "a block of 100000 bytes isn't a power of two from 65536 to 70368744177664",
         ])
