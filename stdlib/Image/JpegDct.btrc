@@ -1,9 +1,9 @@
 //! JpegDct: what the JPEG encoder computes: ISO/IEC 10918-1 Annex K quantization and Huffman tables, the orthonormal 8x8
 //! forward DCT, and BT.601 full-range YCbCr.
 
+import Library.Core.Bytes.BitStream;
 import Library.Image.{JpegBits, JpegTables};
 
-const i64 JPEG_HUFF_MAX_SYMBOLS = 256;
 const f64 JPEG_LEVEL_SHIFT = 128.0;
 const i64 JPEG_QUANT_MID_QUALITY = 50;
 const i64 JPEG_QUANT_LOW_NUMERATOR = 5000;
@@ -47,15 +47,13 @@ MemoryRange<i32> jpegScaleStdQuantTable(bool isLuma, i64 quality) {
 	return (bits, vals);
 }
 
-/// Canonical JPEG Huffman encoder lookup table mapping symbol `0..255` to `(code, bitLength)`.
+/// A Huffman code to write with: the code of each symbol and how many bits it has, 0 for a symbol without one.
 class JpegHuffEncTable {
-	MemoryRange<u32> codes;
-	MemoryRange<i32> lengths;
+	u16[256] codes = [0; 256];
+	u8[256] lengths = [0; 256];
 
 	JpegHuffEncTable(MemoryRange<u8> bits, MemoryRange<u8> vals) {
-		self.codes = MemoryRange.allocate<u32>(JPEG_HUFF_MAX_SYMBOLS);
-		self.lengths = MemoryRange.allocate<i32>(JPEG_HUFF_MAX_SYMBOLS);
-		u32 code = 0;
+		i64 code = 0;
 		i64 symIdx = 0;
 		for (i64 bitLen = 1; bitLen <= JPEG_MAX_HUFF_BITS; bitLen += 1) {
 			i64 count = i64(bits[bitLen - 1]);
@@ -64,13 +62,18 @@ class JpegHuffEncTable {
 					throw FormatError("JPEG: Huffman encoder table truncated");
 				}
 				i64 sym = i64(vals[symIdx]);
-				self.codes[sym] = code;
-				self.lengths[sym] = i32(bitLen);
+				self.codes[sym] = u16(code);
+				self.lengths[sym] = u8(bitLen);
 				code += 1;
 				symIdx += 1;
 			}
 			code <<= 1;
 		}
+	}
+
+	/// Writes the code of `symbol`.
+	@inline void write(BitWriter bits, i64 symbol) {
+		bits.writeBitsMSB(u64(self.codes[symbol]), i64(self.lengths[symbol]));
 	}
 }
 
