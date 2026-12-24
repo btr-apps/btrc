@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import random
 import re
 import shutil
@@ -79,7 +81,7 @@ GCM_NONCES = [
 ]
 
 PROGRAM = """import Library.Core.Bytes.{CodecOps, Hex};
-import Library.Crypto.{AESGCM, Asn1, ChaCha20, ConstantTime, Errors, HKDF, P256, P384, X25519};
+import Library.Crypto.{AESGCM, Asn1, ChaCha20, ConstantTime, Digest, Errors, HKDF, HMAC, P256, P384, X25519};
 import Library.System.{Error, Terminal};
 
 MemoryRange<u8> bytes(i64 index) {
@@ -120,6 +122,29 @@ void seal(string cipher, i64 length, i64 aadLength, MemoryRange<u8> key, MemoryR
 	}
 }
 
+/// Hashes and signs the first `n` bytes of `text` for every `n`, with the same objects throughout and in pieces of 1, 2, 3 and more bytes.
+void digest(HashAlgorithm algo, MemoryRange<u8> key, MemoryRange<u8> text) {
+	IDigest hash = createDigest(algo);
+	HMAC mac = HMAC(algo, key);
+	for (i64 n = 0; n <= text.length; n += 1) {
+		// What was taken in before a reset must not count.
+		hash.update(key);
+		hash.reset();
+		if (n % 3 != 0) {
+			mac.update(key);
+			mac.reset();
+		}
+		i64 at = 0;
+		for (i64 piece = 1; at < n; piece += 1) {
+			i64 length = Math.min(piece, n - at);
+			hash.update(text.slice(at, length));
+			mac.update(text.slice(at, length));
+			at += length;
+		}
+		Console.print(f"{Hex.encode(hash.finish())} {Hex.encode(mac.finish())}");
+	}
+}
+
 void run(string what) {
 	if (what == "p384-key") {
 		Console.print(Hex.encode(P384.publicKey(bytes(2))));
@@ -153,6 +178,9 @@ void run(string what) {
 		MemoryRange<u8> key = HKDF.extract(HashAlgorithm.SHA256, bytes(2), bytes(3));
 		Console.print(Hex.encode(key));
 		Console.print(Hex.encode(HKDF.expand(HashAlgorithm.SHA256, key, bytes(4), Runtime.arg(5).parseI64() || 0)));
+	} else if (what == "digest") {
+		HashAlgorithm algo = Runtime.arg(2) == "sha256" ? HashAlgorithm.SHA256 : Runtime.arg(2) == "sha384" ? HashAlgorithm.SHA384 : HashAlgorithm.SHA512;
+		digest(algo, bytes(3), bytes(4));
 	} else if (what == "gcm") {
 		MemoryRange<u8> sealed = AESGCM.seal(bytes(2), bytes(3), bytes(4), bytes(5));
 		Console.print(Hex.encode(sealed));
@@ -412,6 +440,13 @@ class TestKnownAnswers(LimitsTestCase):
     def test_hkdf_rfc5869(self) -> None:
         for secret, salt, info, key, output in HKDF_RFC5869:
             self.assertEqual(self.lines("hkdf", secret, salt, info, len(output) // 2), [key, output])
+
+    def test_hashes_and_macs_of_every_length_with_one_object(self) -> None:
+        text = random.Random(180).randbytes(300)
+        for name in ("sha256", "sha384", "sha512"):
+            for key in (text[:7], text[:64], text[:128], text[:200]):
+                wanted = [f"{hashlib.new(name, text[:n]).hexdigest()} {hmac.new(key, text[:n], name).hexdigest()}" for n in range(len(text) + 1)]
+                self.assertEqual(self.lines("digest", name, key.hex(), text.hex()), wanted, (name, len(key)))
 
     def test_gcm_with_nonces_of_other_lengths(self) -> None:
         for key, nonce, sealed in GCM_NONCES:
