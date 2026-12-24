@@ -3,9 +3,11 @@ files can use. The loader checks each annotation it reads against this, so a lan
 what the compiler reads.
 """
 
+import os
 import re
 from pathlib import Path
 
+from .build import stdlib_files
 from .reader import COMMENTS, Annotation, Bare, Declaration, Feature, LanguageError, read
 
 META = Path(__file__).resolve().parents[3] / "spec" / "schema.btrd"
@@ -56,17 +58,13 @@ class Meta:
                 raise LanguageError(f"{where}: @{name} has no word `{word}`")
 
     def stdlib_packages(self) -> dict[str, str]:
-        """Maps declared package names under `stdlib/` to their resolved folder paths."""
-        root, found = META.parents[1] / "stdlib", {}
-        if not root.is_dir():
-            return found
-        for pkg_file in sorted(root.rglob("package.btrd")):
-            if "build" in pkg_file.relative_to(root).parts:
-                continue
+        """The folder of each package under `stdlib/`, by the package's name."""
+        found = {}
+        for file in filter(os.path.isfile, stdlib_files()):
             try:
-                decls = read(pkg_file, str(pkg_file))
+                decls = read(Path(file), file)
                 if decls and isinstance(decls[0], Declaration) and decls[0].keyword == "package":
-                    found[decls[0].name] = str(pkg_file.parent.resolve())
+                    found[decls[0].name] = os.path.realpath(os.path.dirname(file))
             except LanguageError:
                 pass
         return found

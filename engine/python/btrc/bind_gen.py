@@ -272,11 +272,13 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
            "flags": run.flags}
     bkey = key("bind", run.identity, host, run.flags, mod_name, entry_json, [rel for rel, _ in convs], digests,
                lock_expected, custom_inc, quote_dirs, os.environ.get("SDKROOT", ""))
-    found = None
+    found, headers = None, paths
     while True:  # a result names the headers that it depends on, and counts only for the files that it read
-        res = json.loads((yield Job("bind", mod_name, run_bind_job, job, bkey)))
-        run.stamp([*res["files"], *res["absent"]])
-        last, found = found, (yield [("file", p) for p in [*res["files"], *res["absent"]]])
+        res = json.loads((yield Job("bind", mod_name, run_bind_job, job, bkey,
+                                    reads={path: run.stamps.get(path) for path in headers})))
+        headers = [*res["files"], *res["absent"]]
+        run.stamp(headers)
+        last, found = found, (yield [("file", p) for p in headers])
         if found in (last, [*res["files"].values(), *(None for _ in res["absent"])]):
             break
         bkey = key(bkey, found)
@@ -295,7 +297,7 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
     inc_flags = (["-iquote", root] if quote_dirs else []) + [part for d in custom_inc for part in ("-isystem", d)]
     return {"module": [btrc_path, mod_name], "digest": digest(src_bytes), "deps": paths, "absent": absent,
             "link_flags": res["link_flags"], "diagnostics": [],
-            "local_inc": [inc_flags, found] if entry.get("sdk-header") or quote_dirs else None}
+            "local_inc": [inc_flags, found, headers] if entry.get("sdk-header") or quote_dirs else None}
 
 
 def bindings(run, root: str, lock_path: str, lock_d: str | None):

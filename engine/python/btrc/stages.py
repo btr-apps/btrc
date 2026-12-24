@@ -32,7 +32,7 @@ import json
 import os
 
 from . import bind_lazy, gen_btrd, interface as decls, jobs, layout, loader, ownership, reader, releases
-from .build import ENGINE
+from .build import ENGINE, folder_of
 from .lexer import NAMED, lex, location
 from .loader import split
 from .queries import Untracked
@@ -50,6 +50,9 @@ class Stages(Run):
     def setup(self) -> str:
         self.trees, self.language, self.target = {}, jobs.language(self.base), jobs.target_of(self.base)
         self.base["target"], self.probe, self.suffix = self.target.name, self.target.probe, f".{self.language.name}"
+        # Package -> the folders of the packages it depends on, which can move without a change to it, and each folder
+        # as the package names it -> which one that is.
+        self.uses, self.folders = {}, {}
         self.roots = self.packages(self.package, [self.package])[1:] + [self.package]
         self.inputs.find((self.suffix, os.path.splitext(DECLARED)[1]), self.roots)
         entries = [feature.label for feature in self.language.features if feature.annotation("entry") is not None]
@@ -65,8 +68,9 @@ class Stages(Run):
                 uses = loader.package(file.read(), "", self.language.meta)["uses"]
         except (OSError, reader.LanguageError):
             uses = []
-        for _, path, _ in uses:
-            other = os.path.realpath(os.path.join(root, path))
+        self.uses[root] = [os.path.realpath(os.path.join(root, path)) for _, path, _ in uses]
+        self.folders.update((path, folder_of(path)) for path in (os.path.join(root, path) for _, path, _ in uses))
+        for other in self.uses[root]:
             if other not in found:
                 found.append(other)
                 self.packages(other, found)
@@ -99,7 +103,7 @@ class Stages(Run):
         return parsed
 
     def package_rule(self, root: str):
-        [files] = yield [("files", root)]
+        files, folders = yield [("files", root), ("uses", root)]
         declared = os.path.join(root, DECLARED)
         result = {"name": None, "prelude": False, "native": False, "uses": [], "modules": [], "files": files,
                   "diagnostics": []}
@@ -130,7 +134,7 @@ class Stages(Run):
                 else:  # and a file that can't name one is no module
                     result["diagnostics"].append([self.display(path), 0, 0, "E0004", "a module is named with names "
                                                   f"of the language, and '{wrong}' isn't one"])
-        uses = [[other, os.path.realpath(os.path.join(root, path)), where] for other, path, where in found["uses"]]
+        uses = [[other, folder, where] for (other, _, where), folder in zip(found["uses"], folders)]
         result.update(name=name, prelude=found["prelude"], native=found["native"], modules=modules, uses=uses)
         return result
 
