@@ -432,15 +432,12 @@ u64 hashViaInterface(IHashable h) {
 }
 
 @realtime bool realtimePacketRoundTrip(MemoryRange<u8> buf) {
+	if (buf.length < 8) {
+		return false;
+	}
 	HidReportHeader hdr = HidReportHeader(u8(7), u8(2), u16(512));
-	if (!hdr.tryEncodeInto(buf, 4)) {
-		return false;
-	}
-	HidReportHeader? dec = HidReportHeader.tryDecode(buf, 4);
-	if (dec == null || !(dec == hdr)) {
-		return false;
-	}
-	if (hdr.tryEncodeInto(buf, buf.length - 2) || hdr.tryEncodeInto(buf, -1)) {
+	buf.write(4, hdr);
+	if (buf.read<HidReportHeader>(4) != hdr) {
 		return false;
 	}
 	bool codecOpsOk = Bytes.tryWriteU64BE(buf, 0, u64(0x0102030405060708))
@@ -449,7 +446,7 @@ u64 hashViaInterface(IHashable h) {
 		&& !Bytes.tryWriteU64BE(buf, buf.length - 4, u64(1))
 		&& Bytes.tryWriteF64LE(buf, 8, 3.25)
 		&& (Bytes.tryReadF64LE(buf, 8) || 0.0) == 3.25;
-	return codecOpsOk && HidReportHeader.tryDecode(buf, buf.length - 2) == null;
+	return codecOpsOk && Bytes.tryReadU32LE(buf, buf.length - 2) == null;
 }
 
 @realtime bool verifyRealtimeConstructors() {
@@ -511,14 +508,18 @@ void main() {
 		&& ArgSpec("src", "input", true, false) == ArgSpec("src", "input", true, false);
 	Console.print(hwExifOk);
 
-	// 3. @realtime Bytes.tryRead/tryWrite + tryEncodeInto/tryDecode round-trip + @realtime POD constructors.
+	// 3. @realtime Bytes.tryRead/tryWrite, a struct with a layout in @realtime code, and @realtime POD constructors.
 	MemoryRange<u8> wire = MemoryRange.allocate<u8>(16);
 	bool rtCodecOk = realtimePacketRoundTrip(wire);
 	HidReportHeader hEnc = HidReportHeader(u8(7), u8(2), u16(512));
-	MemoryRange<u8> refEnc = hEnc.encode();
 	MemoryRange<u8> wire2 = MemoryRange.allocate<u8>(16);
-	bool wireMatch = hEnc.tryEncodeInto(wire2, 4) && wire2[4] == refEnc[0] && wire2[5] == refEnc[1] && wire2[6] == refEnc[2] && wire2[7] == refEnc[3];
-	Console.print(rtCodecOk && wireMatch && verifyRealtimeConstructors());
+	wire2.write(4, hEnc);
+	bool wireMatch = wire2[4] == 7 && wire2[5] == 2 && wire2[6] == 0 && wire2[7] == 2;
+	i64 refused = 0;
+	try { wire2.write(14, hEnc); } catch (FormatError _past) { refused += 1; }
+	try { wire2.write(-1, hEnc); } catch (FormatError _before) { refused += 1; }
+	try { wire2.read<HidReportHeader>(14); } catch (FormatError _cut) { refused += 1; }
+	Console.print(rtCodecOk && wireMatch && refused == 3 && verifyRealtimeConstructors());
 }
 """, native=True)
         self.assertEqual(lines, ["true", "true", "true"])

@@ -877,7 +877,7 @@ void main() {
 class Player(Programs):
     """btrc-drive, and a player for it to drive."""
 
-PLAYER = WINDOW + """import Library.Commands.{Command, Commands};
+    PLAYER = WINDOW + """import Library.Commands.{Command, Commands};
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
 import Library.Core.Time.Timer;
