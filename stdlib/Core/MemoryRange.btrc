@@ -209,6 +209,24 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 		return MemoryRange<U>(self.owned, @reinterpretAddress<U>(self.rangeAddr), totalBytes / dstSize);
 	}
 
+	/// The struct with a `@layout` that begins at byte `offset`: `ZipEnd end = bytes.read<ZipEnd>(at)`. A `FormatError` if
+	/// it isn't whole. The bytes needn't be aligned.
+	@when(T : bitwise) @inline public S read<S : record>(i64 offset = 0) {
+		if (offset < 0 || offset > self.size * @sizeOf<T>() - @layoutSize<S>()) {
+			return throwIncomplete<S>();
+		}
+		return @loadLayout<S>(Memory.offset(@reinterpretAddress<u8>(self.rangeAddr), offset));
+	}
+
+	/// Puts the bytes of a struct with a `@layout` at byte `offset`. A `FormatError` if they don't fit, and none are changed.
+	@when(T : bitwise) @inline public void write<S : record>(i64 offset, S value) {
+		if (offset < 0 || offset > self.size * @sizeOf<T>() - @layoutSize<S>()) {
+			throwIncomplete<bool>();
+			return;
+		}
+		@storeLayout(Memory.offset(@reinterpretAddress<u8>(self.rangeAddr), offset), value);
+	}
+
 	/// Elementwise equality comparison against `other`.
 	@when(T : IEquatable) public bool operator ==(MemoryRange<T> other) {
 		if (self.size != other.size) {

@@ -8,6 +8,7 @@ import Library.Commands.Field;
 import Library.Commands.Parameter;
 import Library.Core.Data.JSON;
 import Library.Core.Math.ParameterRange;
+import Library.Core.Reactive.StateList;
 
 const i64 UNDO_LIMIT = 512;
 const i64 JOURNAL_LIMIT = 4096;
@@ -71,7 +72,7 @@ struct LoggedCommand {
 ///
 /// While something is dragged, `preview` changes it again and again, `keepPreview` makes one step of it all, and
 /// `dropPreview` takes it back.
-public class Commands {
+public class Commands implements IUndoLog {
 	private Map<string, RegisteredCommand> registered = Map<string, RegisteredCommand>();
 	private Vector<Command> inOrder = [];
 	private const CommandHistory history;
@@ -430,5 +431,10 @@ public class Commands {
 	/// Declares a text of the document.
 	public Text text(string name, string label, string initial = "", Function<string()>? read = null, Function<void(string)>? write = null) {
 		return Text(self, name, label, initial, read, write);
+	}
+
+	/// Makes a list of the document, with `items` in it at first. Only a command can change it.
+	public StateList<T> list<T>(Vector<T> items = []) {
+		return StateList<T>(items, self);
 	}
 }

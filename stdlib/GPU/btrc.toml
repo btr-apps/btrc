@@ -118,6 +118,8 @@ symbols = [
 	"MTLRenderCommandEncoder.setFragmentBytes:length:atIndex:", "MTLRenderCommandEncoder.setVertexTexture:atIndex:", "MTLRenderCommandEncoder.setFragmentTexture:atIndex:", "MTLRenderCommandEncoder.setVertexSamplerState:atIndex:", "MTLRenderCommandEncoder.setFragmentSamplerState:atIndex:",
 	"CALayer.setOpaque:", "CAMetalLayer.setDevice:", "CAMetalLayer.setPixelFormat:", "CAMetalLayer.setFramebufferOnly:", "CAMetalLayer.setDrawableSize:", "CAMetalLayer.setMaximumDrawableCount:", "CAMetalLayer.setAllowsNextDrawableTimeout:",
 	"CAMetalLayer.setDisplaySyncEnabled:", "CAMetalLayer.setColorspace:", "CAMetalLayer.setWantsExtendedDynamicRangeContent:", "CAMetalLayer.nextDrawable", "CAMetalDrawable.texture", "CAMetalLayer.preferredDevice",
+	"MTLDevice.supportsFamily:", "MTLDevice.supports32BitFloatFiltering", "MTLDevice.supports32BitMSAA", "MTLTextureBinding.textureType", "MTLTextureBinding.textureDataType", "MTLTextureBinding.depthTexture", "MTLTextureBinding.arrayLength",
+	"MTLFunction.vertexAttributes", "MTLVertexAttribute.active", "MTLVertexAttribute.attributeIndex", "MTLVertexAttribute.attributeType",
 	"MTLRenderCommandEncoder.drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", "MTLRenderCommandEncoder.drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:",
 ]
 

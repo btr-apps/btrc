@@ -8,7 +8,7 @@ import Library.Net.Transport;
 import Library.Net.TrustStore;
 
 /// Configuration for a TLS 1.3 client connection.
-public class TlsConfig {
+public struct TlsConfig {
 	/// Server hostname or IP literal used for SNI and X.509 certificate verification.
 	public string serverName;
 	/// Ordered TLS 1.3 AEAD cipher suites to offer.
@@ -71,7 +71,7 @@ public class TlsConfig {
 }
 
 /// Configuration for a TLS 1.3 server (`TlsServer`).
-public class TlsServerConfig {
+public struct TlsServerConfig {
 	/// The certificate and key this server shows its clients (ECDSA P-256, ECDSA P-384, Ed25519, or RSA).
 	public X509Identity identity;
 	/// Enabled TLS 1.3 AEAD cipher suites in server preference order.

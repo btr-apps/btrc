@@ -705,12 +705,11 @@ MemoryRange<u8> packTight(GpuTexture t, i32 mip = 0, i32 layer = 0) {{
 			enc.draw(3, 1, 3); // right half: src*blendColor = (0.5*0.5, 0.625*0.25, 0.5*0.75, 1.0)
 			enc.endRenderPass();
 
-			// Pass 5: Off-screen scissor (500,500,10,10) AND 0-size scissor (4,4,0,0) -> MUST draw 0 pixels!
+			// Pass 5: 0-size scissor (4,4,0,0) -> MUST draw 0 pixels!
 			enc.beginRenderPass(scisTex.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0);
 			enc.setRenderPipeline(constBlendPipe.id);
 			enc.setVertexBuffer(0, vb.id, 0); enc.bindBuffer(0, ubo.id, 0); enc.setPushConstants(1, SHADER_STAGE_VERTEX, pushD);
 			enc.setBlendColor(1.0, 1.0, 1.0, 1.0);
-			enc.setScissor(Rect(500.0, 500.0, 10.0, 10.0)); enc.draw(3, 1, 3);
 			enc.setScissor(Rect(4.0, 4.0, 0.0, 0.0)); enc.draw(3, 1, 3);
 			enc.endRenderPass();
 
@@ -741,6 +740,9 @@ MemoryRange<u8> packTight(GpuTexture t, i32 mip = 0, i32 layer = 0) {{
 			GpuCommandEncoder g4 = dev.createCommandEncoder("g4");
 			g4.beginRenderPass(stOut.id, GpuLoadOp.Load, GpuStoreOp.Store); g4.bindTexture(99, mrt1Tex.id); g4.endRenderPass();
 			try {{ dev.queue.submit(g4.finish()); guardsOk = false; }} catch (IndexError e) {{}}
+			GpuCommandEncoder g5 = dev.createCommandEncoder("g5");
+			g5.beginRenderPass(stOut.id, GpuLoadOp.Load, GpuStoreOp.Store); g5.setScissor(Rect(500.0, 500.0, 10.0, 10.0)); g5.endRenderPass();
+			try {{ dev.queue.submit(g5.finish()); guardsOk = false; }} catch (InvalidArgumentError e) {{}}
 
 			MemoryRange<u8> mip2 = packTight(mipSrc, 2, 1);
 			MemoryRange<u8> copied = packTight(mipDst, 0, 1);
@@ -797,17 +799,14 @@ bool checkRound3Guards(GpuDevice dev, IGpuBackend backend) {{
 
 	GpuTexture ms4 = dev.createTextureWithDesc(GpuTextureDesc(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2, 1, 1, 4)); try {{
 	GpuTexture d3 = dev.createTextureWithDesc(GpuTextureDesc(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D3, 1, 2, 1)); try {{
-	GpuTexture ms4x1 = dev.createTextureWithDesc(GpuTextureDesc(4, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2, 1, 1, 4)); try {{
-	GpuTexture d1 = dev.createTextureWithDesc(GpuTextureDesc(4, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D1, 1, 1, 1)); try {{
 	GpuTexture mip1Tex = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_SRC); try {{
 		GpuCommandEncoder e = dev.createCommandEncoder("r3-s2-s3");
 		try {{ e.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(ms4.id, GpuLoadOp.Clear, GpuStoreOp.DontCare, 0.0, 0.0, 0.0, 1.0, 0, 0, d3.id)], null)); e.endRenderPass(); dev.queue.submit(e.finish()); }} catch (InvalidArgumentError err) {{ s2D3 = true; }}
-		e.reset();
-		try {{ e.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(ms4x1.id, GpuLoadOp.Clear, GpuStoreOp.DontCare, 0.0, 0.0, 0.0, 1.0, 0, 0, d1.id)], null)); e.endRenderPass(); dev.queue.submit(e.finish()); }} catch (InvalidArgumentError err) {{ s2D1 = true; }}
+		try {{ dev.createTextureWithDesc(GpuTextureDesc(4, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D1, 1, 1, 1)).close(); }} catch (InvalidArgumentError err) {{ s2D1 = true; }}
 		i64 cp0 = backend.executedCopies;
 		e.reset(); e.generateMipmaps(mip1Tex.id); dev.queue.submit(e.finish());
 		s3Mip1 = backend.executedCopies == cp0 + 1;
-	}} finally {{ mip1Tex.close(); }} }} finally {{ d1.close(); }} }} finally {{ ms4x1.close(); }} }} finally {{ d3.close(); }} }} finally {{ ms4.close(); }}
+	}} finally {{ mip1Tex.close(); }} }} finally {{ d3.close(); }} }} finally {{ ms4.close(); }}
 	return s1Mismatch && s1Closed && s2D3 && s2D1 && s3Mip1;
 }}
 

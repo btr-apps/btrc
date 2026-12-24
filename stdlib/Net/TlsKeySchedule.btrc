@@ -223,14 +223,14 @@ public interface ITlsKeyExchange {
 
 /// Ephemeral ECDHE key exchange (`X25519`, `secp256r1`, `secp384r1`) with deterministic secret wiping (`@closes`).
 public class EcdheKeyExchange implements ITlsKeyExchange {
-	private TlsNamedGroup grp;
+	private const TlsNamedGroup used;
 	/// Null for X25519.
 	private NistCurve? curve;
 	private KeyPair kp;
 	private bool closed = false;
 
-	private EcdheKeyExchange(TlsNamedGroup grp, NistCurve? curve) {
-		self.grp = grp;
+	private EcdheKeyExchange(TlsNamedGroup group, NistCurve? curve) {
+		self.used = group;
 		self.curve = curve;
 		self.kp = curve == null ? X25519.generateKeyPair() : curve.generateKeyPair();
 	}
@@ -259,7 +259,7 @@ public class EcdheKeyExchange implements ITlsKeyExchange {
 	}
 
 	/// Negotiated TLS named group.
-	@inline @realtime public TlsNamedGroup group { get => self.grp; }
+	@inline @realtime public TlsNamedGroup group { get => self.used; }
 
 	/// Returns the public key share bytes to send in `key_share`.
 	public MemoryRange<u8> publicKey() {
@@ -271,7 +271,7 @@ public class EcdheKeyExchange implements ITlsKeyExchange {
 		if (self.closed) {
 			throw TlsError("ephemeral ECDHE key exchange already closed", TlsAlertDescription.InternalError);
 		}
-		if (peerShare.length != tlsNamedGroupPublicKeyBytes(self.grp)) {
+		if (peerShare.length != tlsNamedGroupPublicKeyBytes(self.used)) {
 			throw TlsError("peer key_share length does not match negotiated named group", TlsAlertDescription.IllegalParameter);
 		}
 		MemoryRange<u8> sk = self.kp.secretKey;
@@ -292,8 +292,8 @@ public class EcdheKeyExchange implements ITlsKeyExchange {
 }
 
 /// Running RFC 8446 §4.4.1 handshake transcript supporting HelloRetryRequest `message_hash` replacement.
-public class TlsTranscript {
-	private ByteWriter raw;
+public struct TlsTranscript {
+	private const ByteWriter raw;
 
 	public TlsTranscript() {
 		self.raw = ByteWriter(4096);
@@ -321,8 +321,10 @@ public class TlsTranscript {
 
 /// RFC 8446 §7.1 TLS 1.3 key schedule (`@closes`, wipes all intermediate secrets on `close()` / destruction).
 public class TlsKeySchedule {
-	private TlsCipherSuite suite;
-	private HashAlgorithm hashAlgo;
+	/// Negotiated cipher suite.
+	public const TlsCipherSuite cipherSuite;
+	/// Hash algorithm bound to the negotiated cipher suite.
+	public const HashAlgorithm hashAlgorithm;
 	private i64 hashLen;
 	private MemoryRange<u8> currentSecret;
 	private Atomic<u64> wipeFence;
@@ -335,8 +337,8 @@ public class TlsKeySchedule {
 		MemoryRange<u8> zeros = MemoryRange.allocate<u8>(hLen);
 		// Note: Library.Crypto.HKDF.extract(algo, ikm, salt) takes IKM 2nd and salt 3rd.
 		MemoryRange<u8> earlySecret = HKDF.extract(algo, zeros, zeros);
-		self.suite = suite;
-		self.hashAlgo = algo;
+		self.cipherSuite = suite;
+		self.hashAlgorithm = algo;
 		self.hashLen = hLen;
 		self.currentSecret = earlySecret;
 		self.wipeFence = Atomic<u64>(0);
@@ -352,12 +354,6 @@ public class TlsKeySchedule {
 			ConstantTime.wipeWithFence(self.currentSecret, self.wipeFence);
 		}
 	}
-
-	/// Active cipher suite for this key schedule.
-	@inline @realtime public TlsCipherSuite cipherSuite { get => self.suite; }
-
-	/// Transcript hash algorithm (`HashAlgorithm.SHA256` or `HashAlgorithm.SHA384`).
-	@inline @realtime public HashAlgorithm hashAlgorithm { get => self.hashAlgo; }
 
 	/// RFC 8446 §7.1 `HKDF-Expand-Label(Secret, Label, Context, Length)` enforcing `0 <= length <= 65535`.
 	public static MemoryRange<u8> hkdfExpandLabel(HashAlgorithm algo, MemoryRange<u8> secret, string label, MemoryRange<u8> context, i64 length) {
@@ -424,14 +420,14 @@ public class TlsKeySchedule {
 		if (self.closed) {
 			throw StateError("TlsKeySchedule has already been closed");
 		}
-		MemoryRange<u8> emptyHash = hashWith(self.hashAlgo, MemoryRange.allocate<u8>(0));
-		MemoryRange<u8> derived = TlsKeySchedule.deriveSecret(self.hashAlgo, self.currentSecret, "derived", emptyHash);
+		MemoryRange<u8> emptyHash = hashWith(self.hashAlgorithm, MemoryRange.allocate<u8>(0));
+		MemoryRange<u8> derived = TlsKeySchedule.deriveSecret(self.hashAlgorithm, self.currentSecret, "derived", emptyHash);
 		try {
-			MemoryRange<u8> hsSecret = HKDF.extract(self.hashAlgo, sharedSecret, derived);
+			MemoryRange<u8> hsSecret = HKDF.extract(self.hashAlgorithm, sharedSecret, derived);
 			ConstantTime.wipeWithFence(self.currentSecret, self.wipeFence);
 			self.currentSecret = hsSecret;
-			MemoryRange<u8> cHs = TlsKeySchedule.deriveSecret(self.hashAlgo, hsSecret, "c hs traffic", transcriptHash);
-			MemoryRange<u8> sHs = TlsKeySchedule.deriveSecret(self.hashAlgo, hsSecret, "s hs traffic", transcriptHash);
+			MemoryRange<u8> cHs = TlsKeySchedule.deriveSecret(self.hashAlgorithm, hsSecret, "c hs traffic", transcriptHash);
+			MemoryRange<u8> sHs = TlsKeySchedule.deriveSecret(self.hashAlgorithm, hsSecret, "s hs traffic", transcriptHash);
 			return (cHs, sHs);
 		} finally {
 			ConstantTime.wipe(derived);
@@ -443,16 +439,16 @@ public class TlsKeySchedule {
 		if (self.closed) {
 			throw StateError("TlsKeySchedule has already been closed");
 		}
-		MemoryRange<u8> emptyHash = hashWith(self.hashAlgo, MemoryRange.allocate<u8>(0));
-		MemoryRange<u8> derived = TlsKeySchedule.deriveSecret(self.hashAlgo, self.currentSecret, "derived", emptyHash);
+		MemoryRange<u8> emptyHash = hashWith(self.hashAlgorithm, MemoryRange.allocate<u8>(0));
+		MemoryRange<u8> derived = TlsKeySchedule.deriveSecret(self.hashAlgorithm, self.currentSecret, "derived", emptyHash);
 		MemoryRange<u8> zeros = MemoryRange.allocate<u8>(self.hashLen);
 		try {
-			MemoryRange<u8> masterSecret = HKDF.extract(self.hashAlgo, zeros, derived);
+			MemoryRange<u8> masterSecret = HKDF.extract(self.hashAlgorithm, zeros, derived);
 			ConstantTime.wipeWithFence(self.currentSecret, self.wipeFence);
 			self.currentSecret = masterSecret;
-			MemoryRange<u8> cApp = TlsKeySchedule.deriveSecret(self.hashAlgo, masterSecret, "c ap traffic", transcriptHash);
-			MemoryRange<u8> sApp = TlsKeySchedule.deriveSecret(self.hashAlgo, masterSecret, "s ap traffic", transcriptHash);
-			MemoryRange<u8> expSec = TlsKeySchedule.deriveSecret(self.hashAlgo, masterSecret, "exp master", transcriptHash);
+			MemoryRange<u8> cApp = TlsKeySchedule.deriveSecret(self.hashAlgorithm, masterSecret, "c ap traffic", transcriptHash);
+			MemoryRange<u8> sApp = TlsKeySchedule.deriveSecret(self.hashAlgorithm, masterSecret, "s ap traffic", transcriptHash);
+			MemoryRange<u8> expSec = TlsKeySchedule.deriveSecret(self.hashAlgorithm, masterSecret, "exp master", transcriptHash);
 			return (cApp, sApp, expSec);
 		} finally {
 			ConstantTime.wipe(derived);
@@ -471,7 +467,7 @@ public class TlsKeySchedule {
 		if (self.closed) {
 			throw StateError("TlsKeySchedule has already been closed");
 		}
-		return TlsKeySchedule.deriveSecret(self.hashAlgo, self.currentSecret, "res master", clientFinishedTranscriptHash);
+		return TlsKeySchedule.deriveSecret(self.hashAlgorithm, self.currentSecret, "res master", clientFinishedTranscriptHash);
 	}
 
 	/// Wipes all live key schedule secret material deterministically.
@@ -490,8 +486,6 @@ public class TlsRecordCipher {
 	private MemoryRange<u8> keyBytes;
 	private MemoryRange<u8> ivBytes;
 	private MemoryRange<u8> nonceScratch;
-	/// The header of the record in work, which its tag covers as well.
-	private MemoryRange<u8> header;
 	private AESGCMKey? aesKey;
 	private AESGCMScratch? aesScratch;
 	private ChaCha20Poly1305Scratch? chachaScratch;
@@ -515,7 +509,6 @@ public class TlsRecordCipher {
 		self.keyBytes = key;
 		self.ivBytes = iv;
 		self.nonceScratch = MemoryRange.allocate<u8>(TLS_NONCE_BYTES);
-		self.header = MemoryRange.allocate<u8>(TLS_RECORD_HEADER_BYTES);
 		self.aesKey = useChaCha ? null : AESGCMKey(key);
 		self.aesScratch = useChaCha ? null : AESGCMScratch();
 		self.chachaScratch = useChaCha ? ChaCha20Poly1305Scratch() : null;
@@ -548,13 +541,10 @@ public class TlsRecordCipher {
 	/// Whether an AES-GCM cipher has reached the RFC 8446 §5.5 `2^24` record confidentiality rekey threshold.
 	@inline @realtime public bool needsRekey { get => !self.isChaCha && self.seq >= TLS_AES_GCM_REKEY_LIMIT; }
 
-	private void prepareNonce(u64 seqNum) {
+	/// Makes the nonce of the next record: the key's own, with the record's number in its last eight bytes (RFC 8446 section 5.3).
+	private void prepareNonce() {
 		self.nonceScratch.copyFrom(self.ivBytes);
-		for (i64 i = 0; i < 8; i += 1) {
-			u8 seqByte = u8((seqNum >> u64(56 - i * 8)) & 0xFF);
-			i64 idx = TLS_SEQ_OFFSET + i;
-			self.nonceScratch[idx] ^= seqByte;
-		}
+		Bytes.writeU64BE(self.nonceScratch, TLS_SEQ_OFFSET, Bytes.readU64BE(self.ivBytes, TLS_SEQ_OFFSET) ^ self.seq);
 	}
 
 	/// Performs RFC 8446 §7.2 `KeyUpdate` rekeying (`application_traffic_secret_N+1`), resetting sequence number to `0`.
@@ -580,9 +570,9 @@ public class TlsRecordCipher {
 		self.seq = 0;
 	}
 
-	/// Encrypts a record in place and returns its length. `buffer` has `length` bytes of content behind the room for the header, and behind
-	/// them room for the content type, `zeroPadBytes` of padding (RFC 8446 section 5.4) and the tag.
-	public i64 seal(TlsContentType contentType, MemoryRange<u8> buffer, i64 length, i64 zeroPadBytes = 0) {
+	/// Encrypts a record in place and returns it, the first part of `buffer`. That has `length` bytes of content behind the room for the
+	/// header, and behind them room for the content type, `zeroPadBytes` of padding (RFC 8446 section 5.4) and the tag.
+	public MemoryRange<u8> seal(TlsContentType contentType, MemoryRange<u8> buffer, i64 length, i64 zeroPadBytes = 0) {
 		if (self.closed) {
 			throw StateError("TlsRecordCipher is closed");
 		}
@@ -600,46 +590,35 @@ public class TlsRecordCipher {
 		if (buffer.length < TLS_RECORD_HEADER_BYTES + ctLen) {
 			throw InvalidArgumentError("TLS output record buffer too small");
 		}
-		buffer[0] = u8(TlsContentType.ApplicationData);
-		Bytes.writeU16BE(buffer, 1, TLS_LEGACY_VERSION);
-		Bytes.writeU16BE(buffer, 3, u16(ctLen));
-		buffer[TLS_RECORD_HEADER_BYTES + length] = u8(contentType);
-		if (zeroPadBytes > 0) {
-			buffer.fillRange(0, TLS_RECORD_HEADER_BYTES + length + 1, zeroPadBytes);
-		}
-		self.prepareNonce(self.seq);
-		self.header.copyRange(0, buffer, 0, TLS_RECORD_HEADER_BYTES);
+		MemoryRange<u8> header = buffer.sliceTo(TLS_RECORD_HEADER_BYTES);
+		MemoryRange<u8> sealed = buffer.slice(TLS_RECORD_HEADER_BYTES, ctLen);
+		header[0] = u8(TlsContentType.ApplicationData);
+		Bytes.writeU16BE(header, 1, TLS_LEGACY_VERSION);
+		Bytes.writeU16BE(header, 3, u16(ctLen));
+		sealed[length] = u8(contentType);
+		sealed.fillRange(0, length + 1, zeroPadBytes);
+		self.prepareNonce();
 		ChaCha20Poly1305Scratch? csc = self.chachaScratch;
 		AESGCMKey? ak = self.aesKey;
 		AESGCMScratch? asc = self.aesScratch;
 		if (csc != null) {
-			ChaCha20Poly1305.sealInPlace(self.keyBytes, self.nonceScratch, buffer, TLS_RECORD_HEADER_BYTES, innerLen, self.header, csc);
+			ChaCha20Poly1305.sealInPlace(self.keyBytes, self.nonceScratch, sealed, header, csc);
 		} else if (ak != null && asc != null) {
-			AESGCM.sealInPlace(ak, self.nonceScratch, buffer, TLS_RECORD_HEADER_BYTES, innerLen, self.header, asc);
+			AESGCM.sealInPlace(ak, self.nonceScratch, sealed, header, asc);
 		} else {
 			throw StateError("TLS record key unavailable");
 		}
 		self.seq += 1;
-		return TLS_RECORD_HEADER_BYTES + ctLen;
+		return buffer.sliceTo(TLS_RECORD_HEADER_BYTES + ctLen);
 	}
 
 	/// Decrypts `record`, header included, in place, and returns the type of its content and the content, which is a part of `record`.
-	/// A record that was changed throws `AuthenticationError`; the next one may still be the one expected here.
+	/// A record that was changed throws `AuthenticationError`; the next one may still be the one expected here. Allocates nothing.
 	public (u8, MemoryRange<u8>) open(MemoryRange<u8> record) {
-		var (contentType, length) = self.openRange(record, 0, record.length);
-		return (contentType, record.slice(TLS_RECORD_HEADER_BYTES, length));
-	}
-
-	/// Decrypts the record that takes `length` bytes of `buffer` from `at` on, header included, in place. Returns the type of its content
-	/// and how many bytes it has, which start where the header ends. Allocates nothing, and throws as `open` does.
-	public (u8, i64) openRange(MemoryRange<u8> buffer, i64 at, i64 length) {
 		if (self.closed) {
 			throw StateError("TlsRecordCipher is closed");
 		}
-		if (at < 0 || length < 0 || at > buffer.length - length) {
-			throw InvalidArgumentError("TLS record is outside its buffer");
-		}
-		i64 innerLen = length - TLS_RECORD_HEADER_BYTES - TLS_AEAD_TAG_BYTES;
+		i64 innerLen = record.length - TLS_RECORD_HEADER_BYTES - TLS_AEAD_TAG_BYTES;
 		if (innerLen < 1) {
 			throw TlsError("TLS ciphertext record shorter than minimum authenticated frame", TlsAlertDescription.BadRecordMac);
 		}
@@ -649,22 +628,23 @@ public class TlsRecordCipher {
 		if (self.seq >= TLS_MAX_RECORD_SEQ) {
 			throw TlsError("TLS receive sequence number overflow", TlsAlertDescription.InternalError);
 		}
-		i64 inner = at + TLS_RECORD_HEADER_BYTES;
-		self.prepareNonce(self.seq);
-		self.header.copyRange(0, buffer, at, TLS_RECORD_HEADER_BYTES);
+		MemoryRange<u8> header = record.sliceTo(TLS_RECORD_HEADER_BYTES);
+		MemoryRange<u8> sealed = record.sliceFrom(TLS_RECORD_HEADER_BYTES);
+		self.prepareNonce();
 		ChaCha20Poly1305Scratch? csc = self.chachaScratch;
 		AESGCMKey? ak = self.aesKey;
 		AESGCMScratch? asc = self.aesScratch;
 		if (csc != null) {
-			ChaCha20Poly1305.openInPlace(self.keyBytes, self.nonceScratch, buffer, inner, innerLen, self.header, csc);
+			ChaCha20Poly1305.openInPlace(self.keyBytes, self.nonceScratch, sealed, header, csc);
 		} else if (ak != null && asc != null) {
-			AESGCM.openInPlace(ak, self.nonceScratch, buffer, inner, innerLen, self.header, asc);
+			AESGCM.openInPlace(ak, self.nonceScratch, sealed, header, asc);
 		} else {
 			throw StateError("TLS record key unavailable");
 		}
 		self.seq += 1;
+		// The content's type is the last byte that isn't padding.
 		i64 end = innerLen - 1;
-		while (end >= 0 && buffer[inner + end] == 0) {
+		while (end >= 0 && sealed[end] == 0) {
 			end -= 1;
 		}
 		if (end < 0) {
@@ -673,7 +653,7 @@ public class TlsRecordCipher {
 		if (end > TLS_MAX_PLAINTEXT_BYTES) {
 			throw TlsError("decrypted TLS plaintext exceeds 16384 bytes", TlsAlertDescription.RecordOverflow);
 		}
-		return (buffer[inner + end], end);
+		return (sealed[end], sealed.sliceTo(end));
 	}
 
 	/// Wipes traffic secret, AEAD key, IV, and scratch buffers deterministically.

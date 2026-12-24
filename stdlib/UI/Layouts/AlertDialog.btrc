@@ -12,12 +12,12 @@ import Library.UI.View.View;
 
 /// Theme-aware confirmation / alert dialog sheet.
 public class AlertDialog implements IUiWidget {
-	Handle<View> rootH;
-	Handle<View> sheetH;
-	Handle<View> titleH;
-	Handle<View> messageH;
-	Handle<View> cancelH;
-	Handle<View> confirmH;
+	Handle<View> rootH = Handle();
+	Handle<View> sheetH = Handle();
+	Handle<View> titleH = Handle();
+	Handle<View> messageH = Handle();
+	Handle<View> cancelH = Handle();
+	Handle<View> confirmH = Handle();
 	string prefix;
 	bool destructive;
 	ThemeMode mode;
@@ -29,71 +29,65 @@ public class AlertDialog implements IUiWidget {
 		self.destructive = isDestructive;
 		self.mode = themeMode;
 
-		Handle<View> dlg = host.createNode(ControlKind.Dialog, scopedTag(tagPrefix, "root"));
-		Handle<View> sheet = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "sheet"));
-		Handle<View> grid = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "grid"));
-		Handle<View> titleLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "title"));
-		Handle<View> msgLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "message"));
-		Handle<View> row = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "buttons"));
-		Handle<View> cancelBtn = host.createNode(ControlKind.Button, scopedTag(tagPrefix, "cancel"));
-		Handle<View> confirmBtn = host.createNode(ControlKind.Button, scopedTag(tagPrefix, "confirm"));
+		Handle<View> dlg = host.createChild(parentHandle, ControlKind.Dialog, scopedTag(tagPrefix, "root"));
+		try {
+			Handle<View> sheet = host.createChild(dlg, ControlKind.Surface, scopedTag(tagPrefix, "sheet"));
+			Handle<View> grid = host.createChild(sheet, ControlKind.Grid, scopedTag(tagPrefix, "grid"));
+			Handle<View> titleLbl = host.createChild(grid, ControlKind.Label, scopedTag(tagPrefix, "title"));
+			Handle<View> msgLbl = host.createChild(grid, ControlKind.Label, scopedTag(tagPrefix, "message"));
+			Handle<View> row = host.createChild(grid, ControlKind.Grid, scopedTag(tagPrefix, "buttons"));
+			Handle<View> cancelBtn = host.createChild(row, ControlKind.Button, scopedTag(tagPrefix, "cancel"));
+			Handle<View> confirmBtn = host.createChild(row, ControlKind.Button, scopedTag(tagPrefix, "confirm"));
 
-		self.rootH = dlg;
-		self.sheetH = sheet;
-		self.titleH = titleLbl;
-		self.messageH = msgLbl;
-		self.cancelH = cancelBtn;
-		self.confirmH = confirmBtn;
+			self.rootH = dlg;
+			self.sheetH = sheet;
+			self.titleH = titleLbl;
+			self.messageH = msgLbl;
+			self.cancelH = cancelBtn;
+			self.confirmH = confirmBtn;
 
-		host.tree.setPreferredSize(dlg, 380.0, 176.0);
-		host.tree.setMaterial(sheet, MaterialKind.Sheet);
-		host.tree.setCornerRadius(sheet, f64(radiusPx(Corner.Large)));
-		host.tree.setFlexGrow(sheet, 1.0);
-		host.tree.setPaddingUniform(sheet, f64(spacingPx(SpacingToken.Lg)));
+			host.tree.setPreferredSize(dlg, 380.0, 176.0);
+			host.tree.setMaterial(sheet, MaterialKind.Sheet);
+			host.tree.setCornerRadius(sheet, f64(radiusPx(Corner.Large)));
+			host.tree.setFlexGrow(sheet, 1.0);
+			host.tree.setPaddingUniform(sheet, f64(spacingPx(SpacingToken.Lg)));
 
-		host.tree.setFlexGrow(grid, 1.0);
-		Vector<GridTrack> cols = Vector<GridTrack>(1);
-		cols.push(GridTrack.fr(1.0));
-		Vector<GridTrack> rows = Vector<GridTrack>(3);
-		rows.push(GridTrack.fixed(26.0));
-		rows.push(GridTrack.fr(1.0));
-		rows.push(GridTrack.fixed(34.0));
-		host.tree.setGridTrackColumns(grid, cols, 0.0);
-		host.tree.setGridTrackRows(grid, rows, f64(spacingPx(SpacingToken.Md)));
+			host.tree.setFlexGrow(grid, 1.0);
+			Vector<GridTrack> cols = Vector<GridTrack>(1);
+			cols.push(GridTrack.fr(1.0));
+			Vector<GridTrack> rows = Vector<GridTrack>(3);
+			rows.push(GridTrack.fixed(26.0));
+			rows.push(GridTrack.fr(1.0));
+			rows.push(GridTrack.fixed(34.0));
+			host.tree.setGridTrackColumns(grid, cols, 0.0);
+			host.tree.setGridTrackRows(grid, rows, f64(spacingPx(SpacingToken.Md)));
 
-		host.tree.setText(titleLbl, title);
-		host.tree.setFontSize(titleLbl, f64(typeScaleSize(Font.Title)));
-		host.tree.setGridPlacement(titleLbl, 0, 0, 1, 1);
+			host.tree.setText(titleLbl, title);
+			host.tree.setFontSize(titleLbl, f64(typeScaleSize(Font.Title)));
+			host.tree.setGridPlacement(titleLbl, 0, 0, 1, 1);
 
-		host.tree.setText(msgLbl, message);
-		host.tree.setFontSize(msgLbl, f64(typeScaleSize(Font.Body)));
-		host.tree.setGridPlacement(msgLbl, 0, 1, 1, 1);
+			host.tree.setText(msgLbl, message);
+			host.tree.setFontSize(msgLbl, f64(typeScaleSize(Font.Body)));
+			host.tree.setGridPlacement(msgLbl, 0, 1, 1, 1);
 
-		Vector<GridTrack> btnCols = Vector<GridTrack>(2);
-		btnCols.push(GridTrack.fr(1.0));
-		btnCols.push(GridTrack.fr(1.0));
-		Vector<GridTrack> btnRows = Vector<GridTrack>(1);
-		btnRows.push(GridTrack.fr(1.0));
-		host.tree.setGridTrackColumns(row, btnCols, f64(spacingPx(SpacingToken.Sm)));
-		host.tree.setGridTrackRows(row, btnRows, 0.0);
-		host.tree.setGridPlacement(row, 0, 2, 1, 1);
+			Vector<GridTrack> btnCols = Vector<GridTrack>(2);
+			btnCols.push(GridTrack.fr(1.0));
+			btnCols.push(GridTrack.fr(1.0));
+			Vector<GridTrack> btnRows = Vector<GridTrack>(1);
+			btnRows.push(GridTrack.fr(1.0));
+			host.tree.setGridTrackColumns(row, btnCols, f64(spacingPx(SpacingToken.Sm)));
+			host.tree.setGridTrackRows(row, btnRows, 0.0);
+			host.tree.setGridPlacement(row, 0, 2, 1, 1);
 
-		host.tree.setTitle(cancelBtn, cancelLabel);
-		host.tree.setGridPlacement(cancelBtn, 0, 0, 1, 1);
-		host.tree.setTitle(confirmBtn, confirmLabel);
-		host.tree.setGridPlacement(confirmBtn, 1, 0, 1, 1);
+			host.tree.setTitle(cancelBtn, cancelLabel);
+			host.tree.setGridPlacement(cancelBtn, 0, 0, 1, 1);
+			host.tree.setTitle(confirmBtn, confirmLabel);
+			host.tree.setGridPlacement(confirmBtn, 1, 0, 1, 1);
 
-		host.appendChild(dlg, sheet);
-		host.appendChild(sheet, grid);
-		host.appendChild(grid, titleLbl);
-		host.appendChild(grid, msgLbl);
-		host.appendChild(grid, row);
-		host.appendChild(row, cancelBtn);
-		host.appendChild(row, confirmBtn);
-
-		self.setThemeMode(host, themeMode);
-		if (!parentHandle.isNone) {
-			host.appendChild(parentHandle, dlg);
+			self.setThemeMode(host, themeMode);
+		} catch (IError error) {
+			host.discard(dlg);
+			throw error;
 		}
 	}
 

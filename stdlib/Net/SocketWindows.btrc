@@ -77,7 +77,7 @@ PlatformError winSocketError(i32 code, string op, string target = "") {
 }
 
 /// Asks the system's resolver for the IPv4 and IPv6 addresses of `host`, in its order.
-HostAddresses windowsResolveHost(string host) {
+Vector<SocketAddr> windowsResolveHost(string host) {
 	PlatformRawSocket.startWinsock();
 	try {
 		// One socket type, so the resolver lists each address once.
@@ -98,7 +98,7 @@ HostAddresses windowsResolveHost(string host) {
 				}
 				each = each.next();
 			}
-			return HostAddresses(all);
+			return all;
 		} finally {
 			freeaddrinfo(found);
 		}

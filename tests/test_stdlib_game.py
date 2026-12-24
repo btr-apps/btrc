@@ -52,7 +52,7 @@ def _run_game_prog(code: str, extra_deps: tuple[str, ...] = ()) -> list[str]:
     try:
         if res.diagnostics:
             raise AssertionError("\n".join(res.diagnostics))
-        proc = subprocess.run([res.executable], capture_output=True, text=True, timeout=30)
+        proc = run_program(res.executable)
         if proc.returncode != 0:
             raise AssertionError(f"exit={proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
         return proc.stdout.splitlines()
