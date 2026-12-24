@@ -92,10 +92,6 @@ def check_override(word: Word, own_forbids: Iterable[str], own_effects: Iterable
                              f"'{word.text}' adds effect '{added}', which '{base_word}' doesn't allow")
 
 
-def risky(type: str | None) -> str:
-    return f": the closure has a '{type}', which another thread can change" if type else ""
-
-
 def shares(checker, name: str, seen: tuple[str, ...] = (), inside: bool = True) -> bool:
     """Whether code that is given a value of a type can reach something with it that other threads
     could change: an object, but for text and one that all it can do with is @send, or a closure
@@ -134,7 +130,7 @@ def summarize(checker, declaration: Core) -> dict:
     can run, `Task#` a release of a `Task`, `Task.start$` a release of what `Task.start` returns,
     `Vector.resize@1` the default of a parameter, and `main'1` a closure that `main` makes. `nodes`
     are those that this declaration alone can describe, `inner` the closures with a restriction, each
-    with the type of what it takes that other threads could change, or an empty string, and `under` pairs of one of
+    with a text that says what it takes that other threads could change, and `under` pairs of one of
     those labels and one of the methods or types that it is."""
     own, err_eff, types = checker.table.own, checker.language.error_effect, checker.types
     own_forbids, own_effects = list(own.get("forbids", ())), list(own.get("effects", ()))
@@ -192,14 +188,14 @@ def summarize(checker, declaration: Core) -> dict:
         return [callee(each, function, mark="$")]
 
     def risk_of(item: Core, given: Iterable[str]) -> str:
-        """The type of the first thing that a closure takes that other threads could change."""
-        return next((checker.language.spell(each) for each in (*releases.taken(item), *given)
-                     if shares(checker, each)), "")
+        """Why a closure could change what other threads use: the type of the first such thing that it takes."""
+        return next((f": the closure has a '{checker.language.spell(each)}', which another thread can change"
+                     for each in (*releases.taken(item), *given) if shares(checker, each)), "")
 
     def summary(node, enforced: list[str], tokens: bool, risk: str | None = None) -> dict:
         """What some code does by itself, with each fact's first token, or 0 for all without `tokens`.
-        `risk` is the type of what a closure takes that other threads could change, or "" if there is
-        none: then it can change only objects that it made, and call only the closures that it made.
+        `risk` says what a closure takes that other threads could change, and is "" if there is
+        nothing: then it can change only objects that it made, and call only the closures that it made.
         So can a node that groups.py finds nothing of the kind for, and each row of `calls` says that."""
         direct: dict[str, int] = {}
         calls: dict[tuple, int] = {}
@@ -331,8 +327,8 @@ def summarize(checker, declaration: Core) -> dict:
                         call(item, callee(item, val, mark="'"))
                     if forbids and not val.get("abstract"):
                         key, taken = callee(item, val), risk_of(item, val["parameters"])
-                        inners.append([forbids, [[*key[:3], OWN * (taken == ""), origin(item.word), *key[4:]]],
-                                       risky(taken), True])
+                        row = [*key[:3], OWN * (taken == ""), origin(item.word), *key[4:]]
+                        inners.append([forbids, [row], taken, True])
                     continue
                 record(val.get("effects", ()), item.word, val["name"], is_caught)
                 if feat.default_argument and "names" not in val and val.get("module"):
