@@ -1,0 +1,139 @@
+//! Formats: the pixel formats of textures and render targets, and the number that each GPU interface has for them.
+
+import Library.GPU.FormatMath;
+
+/// How the pixels of a texture or a render target are stored.
+public enum GpuFormat : u8 { R8Unorm = 1, RG8Unorm = 2, RGBA8Unorm = 3, RGBA8UnormSrgb = 4, BGRA8Unorm = 5, BGRA8UnormSrgb = 6, R16Float = 7, RG16Float = 8, RGBA16Float = 9, R32Float = 10, RG32Float = 11, RGBA32Float = 12, R32Uint = 13, RG32Uint = 14, RGBA32Uint = 15, RGB10A2Unorm = 16, D32Float = 17, D24PlusStencil8 = 18, D32FloatStencil8 = 19, R16Unorm = 20, RGBA16Unorm = 21, R16Uint = 22, R32Sint = 23 }
+
+/// What a pixel of a format is made of, and the number of the format in each interface.
+struct FormatFacts {
+	/// `GPUTextureFormat` of WebGPU.
+	string webgpu;
+	/// How many bytes a pixel takes. No format here is compressed, so a pixel is also the smallest block.
+	i64 bytes;
+	i32 channels;
+	/// `MTLPixelFormat`.
+	u32 metal;
+	/// `VkFormat`.
+	i32 vulkan;
+	/// `DXGI_FORMAT`.
+	u32 dxgi;
+	bool isFloat = false;
+	bool isInteger = false;
+	bool isSrgb = false;
+	bool isDepth = false;
+	bool hasStencil = false;
+}
+
+@inline @realtime FormatFacts formatFacts(GpuFormat fmt) {
+	switch (fmt) {
+		case GpuFormat.R8Unorm:
+			return FormatFacts("r8unorm", 1, 1, metal = 10, vulkan = 9, dxgi = 61);
+		case GpuFormat.RG8Unorm:
+			return FormatFacts("rg8unorm", 2, 2, metal = 30, vulkan = 16, dxgi = 49);
+		case GpuFormat.RGBA8Unorm:
+			return FormatFacts("rgba8unorm", 4, 4, metal = 70, vulkan = 37, dxgi = 28);
+		case GpuFormat.RGBA8UnormSrgb:
+			return FormatFacts("rgba8unorm-srgb", 4, 4, metal = 71, vulkan = 43, dxgi = 29, isSrgb = true);
+		case GpuFormat.BGRA8Unorm:
+			return FormatFacts("bgra8unorm", 4, 4, metal = 80, vulkan = 44, dxgi = 87);
+		case GpuFormat.BGRA8UnormSrgb:
+			return FormatFacts("bgra8unorm-srgb", 4, 4, metal = 81, vulkan = 50, dxgi = 91, isSrgb = true);
+		case GpuFormat.R16Float:
+			return FormatFacts("r16float", 2, 1, metal = 25, vulkan = 76, dxgi = 54, isFloat = true);
+		case GpuFormat.RG16Float:
+			return FormatFacts("rg16float", 4, 2, metal = 65, vulkan = 83, dxgi = 34, isFloat = true);
+		case GpuFormat.RGBA16Float:
+			return FormatFacts("rgba16float", 8, 4, metal = 115, vulkan = 97, dxgi = 10, isFloat = true);
+		case GpuFormat.R32Float:
+			return FormatFacts("r32float", 4, 1, metal = 55, vulkan = 100, dxgi = 41, isFloat = true);
+		case GpuFormat.RG32Float:
+			return FormatFacts("rg32float", 8, 2, metal = 105, vulkan = 103, dxgi = 16, isFloat = true);
+		case GpuFormat.RGBA32Float:
+			return FormatFacts("rgba32float", 16, 4, metal = 125, vulkan = 109, dxgi = 2, isFloat = true);
+		case GpuFormat.R32Uint:
+			return FormatFacts("r32uint", 4, 1, metal = 53, vulkan = 98, dxgi = 42, isInteger = true);
+		case GpuFormat.RG32Uint:
+			return FormatFacts("rg32uint", 8, 2, metal = 103, vulkan = 101, dxgi = 17, isInteger = true);
+		case GpuFormat.RGBA32Uint:
+			return FormatFacts("rgba32uint", 16, 4, metal = 123, vulkan = 107, dxgi = 3, isInteger = true);
+		case GpuFormat.RGB10A2Unorm:
+			return FormatFacts("rgb10a2unorm", 4, 4, metal = 90, vulkan = 64, dxgi = 24);
+		case GpuFormat.D32Float:
+			return FormatFacts("depth32float", 4, 1, metal = 252, vulkan = 126, dxgi = 40, isFloat = true, isDepth = true);
+		// Apple's chips have no 24 bit depth, so Metal takes the format with 32 bits.
+		case GpuFormat.D24PlusStencil8:
+			return FormatFacts("depth24plus-stencil8", 4, 2, metal = 260, vulkan = 129, dxgi = 45, isDepth = true, hasStencil = true);
+		case GpuFormat.D32FloatStencil8:
+			return FormatFacts("depth32float-stencil8", 8, 2, metal = 260, vulkan = 130, dxgi = 20, isFloat = true, isDepth = true, hasStencil = true);
+		case GpuFormat.R16Unorm:
+			return FormatFacts("r16unorm", 2, 1, metal = 20, vulkan = 70, dxgi = 56);
+		case GpuFormat.RGBA16Unorm:
+			return FormatFacts("rgba16unorm", 8, 4, metal = 110, vulkan = 91, dxgi = 11);
+		case GpuFormat.R16Uint:
+			return FormatFacts("r16uint", 2, 1, metal = 23, vulkan = 74, dxgi = 57, isInteger = true);
+		case GpuFormat.R32Sint:
+			return FormatFacts("r32sint", 4, 1, metal = 54, vulkan = 99, dxgi = 43, isInteger = true);
+	}
+}
+
+/// How many bytes a pixel of `fmt` takes.
+@inline @realtime public i64 bytesPerPixel(GpuFormat fmt) {
+	return formatFacts(fmt).bytes;
+}
+
+/// How many channels `fmt` has, 1 to 4.
+@inline @realtime public i32 channelCount(GpuFormat fmt) {
+	return formatFacts(fmt).channels;
+}
+
+/// Whether the GPU converts between `fmt`'s sRGB values and linear ones.
+@inline @realtime public bool isSrgb(GpuFormat fmt) {
+	return formatFacts(fmt).isSrgb;
+}
+
+/// Whether `fmt` stores depth.
+@inline @realtime public bool isDepth(GpuFormat fmt) {
+	return formatFacts(fmt).isDepth;
+}
+
+/// Whether `fmt` stores a stencil value.
+@inline @realtime public bool hasStencil(GpuFormat fmt) {
+	return formatFacts(fmt).hasStencil;
+}
+
+/// Whether `fmt` stores floating-point numbers.
+@inline @realtime public bool isFloat(GpuFormat fmt) {
+	return formatFacts(fmt).isFloat;
+}
+
+/// Whether shaders read `fmt` as whole numbers.
+@inline @realtime public bool isInteger(GpuFormat fmt) {
+	return formatFacts(fmt).isInteger;
+}
+
+/// How many bytes lie between two rows of `width` pixels when each row starts at a multiple of `align`: `null` when
+/// `align <= 0` or when the number is larger than an `i64`, and `0` when `width <= 0`.
+@inline @realtime public i64? rowPitch(GpuFormat fmt, i64 width, i64 align = 256) {
+	return alignedRowPitch(bytesPerPixel(fmt), width, align);
+}
+
+/// The `MTLPixelFormat` of `fmt`.
+@inline @realtime public u32 metalPixelFormat(GpuFormat fmt) {
+	return formatFacts(fmt).metal;
+}
+
+/// The `VkFormat` of `fmt`.
+@inline @realtime public i32 vulkanFormat(GpuFormat fmt) {
+	return formatFacts(fmt).vulkan;
+}
+
+/// The `DXGI_FORMAT` of `fmt`.
+@inline @realtime public u32 dxgiFormat(GpuFormat fmt) {
+	return formatFacts(fmt).dxgi;
+}
+
+/// The `GPUTextureFormat` of `fmt`, which error messages also call it.
+@inline @noThrow public string webgpuFormatName(GpuFormat fmt) {
+	return formatFacts(fmt).webgpu;
+}
