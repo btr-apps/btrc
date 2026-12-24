@@ -343,7 +343,7 @@ void main() {
 	HidReportHeader tryHdr = HidReportHeader(1, 2, 16);
 	ByteWriter tryBuf = ByteWriter();
 	tryBuf.write(tryHdr);
-	HidReportHeader? tryDec = HidReportHeader.tryDecode(tryBuf.toMemoryRange(), 0);
+	HidReportHeader? tryDec = tryBuf.toMemoryRange().tryRead<HidReportHeader>(0);
 	Console.print(hidUuid == hidUuid2 && hidUuid.hashCode() == hidUuid2.hashCode() && hidUuid.shortId == 0x1812 && hidUuid.knownServiceName == "Human Interface Device" && midiUuid.shortId == 0 && midiUuid.knownServiceName == "MIDI over BLE" && tryDec != null && tryDec == tryHdr);
 
 	// BLE AD TLV decode, full PDU decode, and negative length rejection
