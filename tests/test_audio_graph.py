@@ -480,8 +480,6 @@ void show(string hex) {
 void main() {
 """ + calls + "}\n")
 
-    # Today: "FLAC unsupported frame sample rate override code", the first thing in which it differs from our own encoder's.
-    @unittest.expectedFailure
     def test_flac_files_of_the_reference_encoder_decode(self):
         lpc = _tone(500, 9000, 90, 6, 1)
         sounds = [(44100, 16, [lpc, [v * 3 // 4 + w for v, w in zip(lpc, _tone(500, 40, 17, 3, 2))]]),
@@ -492,8 +490,6 @@ void main() {
         self.assertEqual(self._decode_flac(files),
                          [f"{rate} {bits} {len(pcm)} {len(pcm[0])} {_sum(pcm)}" for rate, bits, pcm in sounds])
 
-    # Today: a length and an MD5 sum the encoder left out are taken as zero, so every such file has a wrong sum.
-    @unittest.expectedFailure
     def test_a_flac_stream_of_unknown_length_decodes_to_its_end(self):
         sound = _tone(60, 9000, 25, 6, 9)
         info = struct.pack(">HHHIHQ", 16, 40, 0, 0, 0, 0)[:10] + struct.pack(">Q", 16000 << 44 | 15 << 36) + bytes(16)
@@ -504,8 +500,6 @@ void main() {
         self.assertEqual(self._decode_flac([head + body, bytes(damaged), head + body[:-9]]),
                          [f"16000 16 1 60 {_sum([sound])}", "FLAC frame footer CRC-16 mismatch", "FLAC file ends inside a frame"])
 
-    # Today: "WAV unsupported audio format tag or bit depth" for each of them.
-    @unittest.expectedFailure
     def test_wav_takes_the_extensible_header_and_every_sample_format(self):
         halves = [0.0, 0.5, -1.0]
         files = [_wav(1, 24, 24, b"".join(int(v * 0x800000).to_bytes(3, "little", signed=True) for v in halves)),

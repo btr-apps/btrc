@@ -23,6 +23,17 @@ row WavFmtPcm;
 @row("field", parent = "WavFmtPcm", offset = 12, type = "u16", endian = "le") row blockAlign;
 @row("field", parent = "WavFmtPcm", offset = 14, type = "u16", endian = "le") row bitsPerSample;
 
+// The 24 bytes WAVE_FORMAT_EXTENSIBLE adds. The subformat is a GUID: the plain format tag, then 14 bytes that are always the same
+@row("packet", size = 24, doc = "RIFF/WAVE extension of the fmt chunk: the real format tag, valid bits and speaker positions.")
+row WavFmtExtension;
+@row("field", parent = "WavFmtExtension", offset = 0, type = "u16", endian = "le") row extensionSize;
+@row("field", parent = "WavFmtExtension", offset = 2, type = "u16", endian = "le") row validBitsPerSample;
+@row("field", parent = "WavFmtExtension", offset = 4, type = "u32", endian = "le") row channelMask;
+@row("field", parent = "WavFmtExtension", offset = 8, type = "u16", endian = "le") row audioFormat;
+@row("field", parent = "WavFmtExtension", offset = 10, type = "u16", endian = "be", check = "0") row guidZero;
+@row("field", parent = "WavFmtExtension", offset = 12, type = "u32", endian = "be", check = "0x00001000") row guidMiddle;
+@row("field", parent = "WavFmtExtension", offset = 16, type = "u64", endian = "be", check = "0x800000AA00389B71") row guidEnd;
+
 // FLAC 4-byte stream magic ("fLaC")
 @row("packet", size = 4, doc = "FLAC 4-byte stream magic marker ('fLaC').")
 row FlacMagicHeader;
