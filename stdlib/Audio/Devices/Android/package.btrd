@@ -1,0 +1,5 @@
+//! The C interface of AAudio that `Library.Audio.Devices` plays and records through on Android.
+
+package Library.Audio.Devices.Android;
+
+dependency Library.Core;

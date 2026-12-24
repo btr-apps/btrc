@@ -1,0 +1,345 @@
+//! CoreAudioBackend: audio on macOS, iOS and iPadOS through one output audio unit for each stream.
+//!
+//! The unit of a device that plays and records runs both in its render callback: the callback fetches the input of the
+//! same cycle first. The unit of a device that only records has an input callback instead.
+
+import Library.Audio.Devices.AppleAudioClock;
+import Library.Audio.Devices.AppleMicrophone;
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.CallbackGate;
+import Library.Audio.Devices.CoreAudioBytes;
+import Library.Audio.Devices.CoreAudioConstants;
+import Library.Audio.Devices.CoreAudioEndpoint;
+import Library.Audio.Devices.CoreAudioPlatform;
+import Library.Audio.Devices.DeviceBackend;
+import Library.Audio.Devices.Apple.RawAudioUnit;
+import Library.Core.Atomic;
+
+const u32 OUTPUT_ELEMENT = 0;
+const u32 INPUT_ELEMENT = 1;
+
+/// What the audio thread of one unit works with. The control thread sets `unit` and `callback` while `gate` is shut, so no
+/// slice reads them then.
+class CoreAudioRenderState {
+	/// Shut whenever the unit doesn't run. Apple doesn't say that `AudioOutputUnitStop` waits for a slice that has begun.
+	public CallbackGate gate = CallbackGate();
+	public AudioUnitHandle? unit = null;
+	public DeviceCallback? callback = null;
+	AudioBufferListRec inputList;
+	/// The same list for the audio thread, which may not ask an object of the control thread for it.
+	AudioBufferListRecView input;
+	MemoryRange<f32> nothing = MemoryRange.allocate<f32>(0);
+	DeviceFormat format;
+	i64 inputNanoseconds;
+	i64 outputNanoseconds;
+	AppleAudioClock clock = AppleAudioClock();
+	/// The sample time that the next slice should have. Zero before the first one, and when the system itself reports late
+	/// blocks.
+	f64 expectedTime = 0.0;
+
+	public CoreAudioRenderState(CoreAudioEndpoint endpoint) {
+		AudioBufferListRec list = AudioBufferListRec();
+		self.inputList = list;
+		self.input = list.asView();
+		self.format = endpoint.format;
+		self.inputNanoseconds = endpoint.inputNanoseconds;
+		self.outputNanoseconds = endpoint.outputNanoseconds;
+	}
+
+	/// Gets ready for a start.
+	public void attach(AudioUnitHandle unit, DeviceCallback callback) {
+		self.unit = unit;
+		self.callback = callback;
+		self.expectedTime = 0.0;
+		self.clock.refresh();
+		self.inputList.setNumBuffers(1);
+		self.inputList.setBuf0Channels(u32(self.format.inputChannels));
+		self.inputList.setBuf0Data(callback.inputBytes);
+	}
+
+	/// Handles one slice, or leaves it silent when the stream doesn't run.
+	@realtime @send @noThrow public i32 runSlice(ForeignWriteView flags, AudioTimeStampRecView timeStamp, i64 frames, AudioBufferListRecView ioData) {
+		bool isOpen = self.gate.enter();
+		DeviceCallback? callback = isOpen ? self.callback : null;
+		if (callback != null && frames <= self.format.maxFrames) {
+			self.render(callback, flags, timeStamp, frames, ioData);
+		} else {
+			self.fill(ioData, self.nothing, 0);
+			if (callback != null) {
+				callback.miss();
+			}
+		}
+		if (isOpen) {
+			self.gate.leave();
+		}
+		return 0;
+	}
+
+	/// Fetches the input of a slice, lets the callback run, and fills the unit's buffers with its output.
+	@realtime @send @noThrow private void render(DeviceCallback callback, ForeignWriteView flags, AudioTimeStampRecView timeStamp, i64 frames, AudioBufferListRecView ioData) {
+		i64 now = self.clock.current();
+		i64 time = self.noteTime(timeStamp, frames, callback);
+		if (self.format.inputChannels > 0) {
+			self.fetchInput(flags, timeStamp, frames, callback);
+		}
+		callback.process(frames, now, time == 0 ? 0 : time - self.inputNanoseconds, time == 0 ? 0 : time + self.outputNanoseconds);
+		self.fill(ioData, callback.output, frames);
+	}
+
+	/// The time of the slice in nanoseconds, or zero. The sample time jumps over blocks that the device didn't get in time.
+	@realtime @send @noThrow private i64 noteTime(AudioTimeStampRecView timeStamp, i64 frames, DeviceCallback callback) {
+		if (timeStamp.isNull()) {
+			return 0;
+		}
+		u32 flags = timeStamp.flags();
+		if ((flags & kAudioTimeStampSampleTimeValid()) != 0) {
+			f64 now = timeStamp.sampleTime();
+			if (self.expectedTime != 0.0 && now - self.expectedTime > 1.0) {
+				callback.miss();
+			}
+			self.expectedTime = CoreAudioLateBlocks.areReported() ? 0.0 : now + f64(frames);
+		}
+		return (flags & kAudioTimeStampHostTimeValid()) == 0 ? 0 : self.clock.nanoseconds(timeStamp.hostTime());
+	}
+
+	@realtime @send @noThrow private void fetchInput(ForeignWriteView flags, AudioTimeStampRecView timeStamp, i64 frames, DeviceCallback callback) {
+		AudioUnitHandle? source = self.unit;
+		if (source == null) {
+			return;
+		}
+		self.input.buffers().setDataByteSize(u32(frames * self.format.inputChannels * 4));
+		if (AudioUnitRender(source, flags, timeStamp, INPUT_ELEMENT, u32(frames), self.input) != 0) {
+			callback.input.fill(0.0);
+			callback.miss();
+		}
+	}
+
+	/// Spreads the packed samples over the unit's buffers, which hold one or more channels each. What is left is silent.
+	@realtime @send @noThrow private void fill(AudioBufferListRecView list, MemoryRange<f32> packed, i64 frames) {
+		i64 stride = self.format.outputChannels;
+		if (stride == 0 || list.isNull()) {
+			return;
+		}
+		i64 channel = 0;
+		AudioBufferRecView first = list.buffers();
+		for (i64 b = 0; b < i64(list.numBuffers()); b += 1) {
+			AudioBufferRecView buffer = first.atOffset(b);
+			ForeignWriteView data = buffer.data();
+			i64 channels = i64(buffer.channels());
+			if (data.isNull()) {
+				channel += channels;
+				continue;
+			}
+			i64 room = i64(buffer.dataByteSize()) / 4;
+			for (i64 i = 0; i < room; i += 1) {
+				i64 frame = channels > 0 ? i / channels : 0;
+				i64 at = frame * stride + channel + (i - frame * channels);
+				data.writeF32At(i * 4, frame < frames && at >= 0 && at < packed.length ? packed[at] : 0.0);
+			}
+			channel += channels;
+		}
+	}
+}
+
+/// An open device: its audio unit and the callback the unit calls.
+class CoreAudioStream extends DeviceStream {
+	AudioUnitHandle? unit;
+	AuRenderCallback? renderCallback;
+	CoreAudioRenderState state;
+	CoreAudioEndpoint endpoint;
+	CoreAudioLateBlocks lateBlocks;
+	bool isInitialized = false;
+	bool wasRefused = false;
+	bool isRunning = false;
+
+	CoreAudioStream(@closes AudioUnitHandle unit, @closes AuRenderCallback callback, CoreAudioRenderState state, CoreAudioEndpoint endpoint) {
+		super(endpoint.format);
+		self.unit = unit;
+		self.renderCallback = callback;
+		self.state = state;
+		self.endpoint = endpoint;
+		self.lateBlocks = CoreAudioLateBlocks(endpoint.deviceId);
+	}
+
+	~CoreAudioStream() {
+		self.dispose();
+	}
+
+	override bool deviceIsLost() {
+		self.state.clock.refresh();
+		AudioUnitHandle? unit = self.unit;
+		return unit == null || self.isRefused() || coreAudioStreamLost(unit, self.endpoint, self.isRunning);
+	}
+
+	/// Whether the user said no when the system asked if this program may record.
+	private bool isRefused() {
+		if (self.endpoint.mayBeRefused && !AppleMicrophone.isUndecided()) {
+			self.endpoint.mayBeRefused = false;
+			self.wasRefused = AppleMicrophone.isRefused();
+		}
+		return self.wasRefused;
+	}
+
+	public override void start(DeviceCallback callback) {
+		AudioUnitHandle? unit = self.unit;
+		if (unit == null) {
+			throw StateError("CoreAudio: the stream is closed");
+		}
+		self.state.attach(unit, callback);
+		if (!self.isInitialized) {
+			AudioUnitInitialize(unit);
+			self.isInitialized = true;
+		}
+		self.lateBlocks.listen(callback.progress);
+		self.state.gate.letThrough();
+		try {
+			AudioOutputUnitStart(unit);
+		} catch (IError e) {
+			self.state.gate.shut();
+			self.lateBlocks.close();
+			throw e;
+		}
+		self.isRunning = true;
+	}
+
+	public override void stop() {
+		AudioUnitHandle? unit = self.unit;
+		if (unit != null && self.isRunning) {
+			self.isRunning = false;
+			try {
+				AudioOutputUnitStop(unit);
+			} finally {
+				self.state.gate.shut();
+				self.lateBlocks.close();
+			}
+		}
+	}
+
+	/// Stops the unit and waits for a running slice, then disposes the unit before the callback it calls.
+	@noThrow private void dispose() {
+		AudioUnitHandle? unit = self.unit;
+		if (unit == null) {
+			return;
+		}
+		if (self.isRunning) {
+			try {
+				AudioOutputUnitStop(unit);
+			} catch (IError gone) {}
+			self.state.gate.shut();
+			self.lateBlocks.close();
+		}
+		if (self.isInitialized) {
+			try {
+				AudioUnitUninitialize(unit);
+			} catch (IError gone) {}
+		}
+		self.state.unit = null;
+		self.unit = null;
+		unit.close();
+		AuRenderCallback? callback = self.renderCallback;
+		self.renderCallback = null;
+		if (callback != null) {
+			callback.close();
+		}
+		self.endpoint.hold.release();
+	}
+
+	@closes @noThrow public override void close() {
+		self.dispose();
+	}
+}
+
+void configureUnit(AudioUnitHandle unit, CoreAudioEndpoint endpoint, AuRenderCallback callback) {
+	u32 globalScope = kAudioUnitScope_Global();
+	u32 inputScope = kAudioUnitScope_Input();
+	u32 outputScope = kAudioUnitScope_Output();
+	DeviceFormat format = endpoint.format;
+	bool records = format.inputChannels > 0;
+	bool plays = format.outputChannels > 0;
+	AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO(), inputScope, INPUT_ELEMENT, bytesOfU32(records ? 1 : 0));
+	AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO(), outputScope, OUTPUT_ELEMENT, bytesOfU32(plays ? 1 : 0));
+	if (endpoint.deviceId != 0) {
+		AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice(), globalScope, OUTPUT_ELEMENT, bytesOfU32(endpoint.deviceId));
+	}
+	AudioUnitSetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice(), globalScope, OUTPUT_ELEMENT, bytesOfU32(u32(format.maxFrames)));
+	// The unit hands input over on the output side of its input element, and takes output on the input side of the other.
+	if (records) {
+		AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat(), outputScope, INPUT_ELEMENT, bytesOfFloatFormat(format.sampleRate, format.inputChannels));
+	}
+	if (plays) {
+		AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat(), inputScope, OUTPUT_ELEMENT, bytesOfFloatFormat(format.sampleRate, format.outputChannels));
+	}
+	AuRenderCallbackStruct callbackStruct = AuRenderCallbackStruct();
+	callbackStruct.setInputProc(callback);
+	MemoryRange<u8> callbackBytes = bytesOfCallback(callbackStruct);
+	if (plays) {
+		AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback(), inputScope, OUTPUT_ELEMENT, callbackBytes);
+	} else {
+		AudioUnitSetProperty(unit, kAudioOutputUnitProperty_SetInputCallback(), globalScope, OUTPUT_ELEMENT, callbackBytes);
+	}
+}
+
+/// Creates and configures the unit for `endpoint`; `callback` must outlive it.
+AudioUnitHandle openUnit(CoreAudioEndpoint endpoint, AuRenderCallback callback) {
+	AudioComponentDesc desc = AudioComponentDesc();
+	desc.setComponentType(kAudioUnitType_Output());
+	desc.setComponentSubType(endpoint.unitSubType);
+	desc.setComponentManufacturer(kAudioUnitManufacturer_Apple());
+	AudioComp? component = AudioComponentFindNext(null, desc);
+	if (component == null) {
+		throw StateError("CoreAudio: no output audio unit is installed");
+	}
+	AudioUnitHandle? unit = AudioComponentInstanceNew(component);
+	if (unit == null) {
+		throw StateError("CoreAudio: AudioComponentInstanceNew returned null");
+	}
+	try {
+		configureUnit(unit, endpoint, callback);
+	} catch (IError e) {
+		unit.close();
+		throw e;
+	}
+	return unit;
+}
+
+/// Native Apple CoreAudio backend (`macos`, `ios`, `ipados`).
+public class CoreAudioBackend implements IAudioDeviceBackend {
+	CoreAudioPlatformDevices system;
+
+	/// `records` says that the app also uses inputs, which iOS lists only for such an app.
+	public CoreAudioBackend(bool records = false) {
+		self.system = CoreAudioPlatformDevices(records);
+	}
+
+	@inline @realtime public AudioBackendKind kind { get => AudioBackendKind.CoreAudio; }
+	public string name { get => "CoreAudio"; }
+
+	public Vector<AudioDevice> devices() {
+		return self.system.list();
+	}
+
+	public i64 deviceVersion() {
+		return self.system.version();
+	}
+
+	public bool runsTogether(DeviceRequest request) {
+		return self.system.runsTogether(request);
+	}
+
+	public DeviceStream open(DeviceRequest request) {
+		CoreAudioEndpoint endpoint = self.system.open(request);
+		CoreAudioRenderState state = CoreAudioRenderState(endpoint);
+		AuRenderCallback callback = AuRenderCallback((ForeignWriteView flags, AudioTimeStampRecView timeStamp, u32 bus, u32 frames, AudioBufferListRecView ioData) => {
+			return state.runSlice(flags, timeStamp, i64(frames), ioData);
+		});
+		AudioUnitHandle? unit = null;
+		try {
+			unit = openUnit(endpoint, callback);
+		} catch (IError e) {
+			callback.close();
+			endpoint.hold.release();
+			throw e;
+		}
+		return CoreAudioStream(unit, callback, state, endpoint);
+	}
+}

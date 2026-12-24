@@ -202,7 +202,7 @@ void main() {
             "twice": gguf([key, key], []),
             "count": header([huge], 0, b""),
             "row": gguf([], [("w", [16, 2], GGML_Q4_0, bytes(18))]),
-            "past": header([], 1, info("w", [8], GGML_Q4_K, 1 << 40)),
+            "past": header([], 1, info("w", [256], GGML_Q4_K, 1 << 40)),
             "ends": gguf([key], [])[:30],
             "cut": gguf([], [("w", [1], GGML_F32, bytes(4))])[:-1],
         }
@@ -311,6 +311,70 @@ void main() {
 """.replace("DIR", self._tmp.name))
         self.assertEqual(lines, ["GGUF: the header has more than 262144 keys, tensors and arrays in arrays"] * 3)
 
+    def test_no_choice_of_names_makes_a_header_slow_to_read(self):
+        lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
+import Library.Core.Bytes.Bytes;
+import Library.Core.Time.Duration;
+import Library.ML.Gguf;
+import Library.System.Clock;
+
+const i64 COUNT = 16384;
+
+/// A file with a key and an empty tensor of each name.
+MemoryRange<u8> fileOf(Vector<string> names) {
+	ByteBuffer file = ByteBuffer();
+	file.writeU32LE(0x46554747);
+	file.writeU32LE(3);
+	file.writeU64LE(u64(names.length));
+	file.writeU64LE(u64(names.length));
+	for name in names {
+		file.writeU64LE(u64(name.length));
+		file.writeBytes(name.toBytes());
+		file.writeU32LE(4);
+		file.writeU32LE(1);
+	}
+	for name in names {
+		file.writeU64LE(u64(name.length));
+		file.writeBytes(name.toBytes());
+		file.writeU32LE(1);
+		file.writeU64LE(0);
+		file.writeU32LE(0);
+		file.writeU64LE(0);
+	}
+	while (file.length % 32 != 0) { file.writeU8(0); }
+	return file.toMemoryRange();
+}
+
+/// The least time of three.
+i64 nanos(MemoryRange<u8> file) {
+	i64 least = I64_MAX;
+	for (i64 i = 0; i < 3; i += 1) {
+		i64 start = Clock.monotonicNanos();
+		GgufCodec.decode(file);
+		least = Math.min(least, Clock.monotonicNanos() - start);
+	}
+	return least;
+}
+
+void main() {
+	Vector<string> plain = [];
+	Vector<string> chosen = [];
+	// Names whose hash belongs into the first 128th of a table, whatever its size.
+	for (i64 i = 0; chosen.length < COUNT; i += 1) {
+		string name = f"n{i}";
+		u64 hash = name.hashCode();
+		if ((((hash ^ (hash >> 32)) * 0x9E3779B97F4A7C15) >> 32) & 0xFFFF < 512) { chosen.push(name); }
+		if (i < COUNT) { plain.push(f"m{i}"); }
+	}
+	GgufFile file = GgufCodec.decode(fileOf(chosen));
+	Console.print(f"{file.length} {file.findTensor(chosen[77]) != null} {file.findTensor("n") == null} {file.metadataValue(chosen[COUNT - 1]) != null}");
+	i64 ordinary = nanos(fileOf(plain));
+	i64 slow = nanos(fileOf(chosen));
+	Console.print(slow < ordinary * 8 ? "alike" : f"{ordinary} and {slow} ns");
+}
+""")
+        self.assertEqual(lines, ["16384 true true true", "alike"])
+
 
 class SafetensorsFiles(_FormatTestCase):
     def test_types_and_shapes_that_a_tensor_cannot_hold_refuse_only_themselves(self):
@@ -347,6 +411,35 @@ void main() {
             "steps I64 rank 0, 8 bytes", "Safetensors: tensor 'steps' has type I64, which can't be loaded as f32",
             "none F32 rank 2, 0 bytes", "Safetensors: tensor 'none' has no elements, which a Tensor can't hold",
         ] * 2)
+
+    def test_a_name_that_is_there_twice_is_refused(self):
+        entry = '{"dtype":"U8","shape":[0],"data_offsets":[0,0]EXTRA}'
+        heads = [
+            '{"z":%s,"b":%s,"m":%s,"b":%s,"z":%s}' % ((entry.replace("EXTRA", ""),) * 5),
+            '{"__metadata__":{"k":"1","a":"2","k":"3"},"t":%s}' % entry.replace("EXTRA", ""),
+            '{"t":%s}' % entry.replace("EXTRA", ',"y":1,"x":[2],"y":{}'),
+            '{"t":%s}' % entry.replace("EXTRA", ',"shape":[0]'),
+            '{"z":%s,"b":%s,"":%s}' % ((entry.replace("EXTRA", ',"y":1,"x":2'),) * 3)]
+        for number, head in enumerate(heads):
+            self.write(f"{number}.safetensors", struct.pack("<Q", len(head)) + head.encode())
+        lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
+import Library.ML.Safetensors;
+import Library.System.File;
+
+void main() {
+	for (i64 i = 0; i < 5; i += 1) {
+		try {
+			SafetensorsFile file = SafetensorsCodec.decode(File.readBytes(f"DIR/{i}.safetensors"));
+			Console.print(f"{file.length} {file.findTensor("") != null} {file.findTensor("b") != null} {file.findTensor("a") == null}");
+		} catch (FormatError e) {
+			Console.print(e.message());
+		}
+	}
+}
+""".replace("DIR", self._tmp.name))
+        self.assertEqual(lines, [
+            "Safetensors: duplicate tensor name 'b'", "Safetensors: duplicate metadata key 'k'",
+            "Safetensors: tensor 't' has two fields 'y'", "Safetensors: tensor 't' has two fields 'shape'", "3 true true true"])
 
     def test_bytes_that_belong_to_no_tensor_are_refused(self):
         entry = {"dtype": "F32", "shape": [1], "data_offsets": [4, 8]}

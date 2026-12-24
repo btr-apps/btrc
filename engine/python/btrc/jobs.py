@@ -10,8 +10,8 @@ import os
 import threading
 from pathlib import Path
 
-from . import (bounds, code_generator, effects, interface as declarations, layout, loader, lowering, meta, ownership,
-               reader, rules, symbol_table, templates)
+from . import (bounds, changes, code_generator, effects, interface as declarations, layout, loader, lowering, meta,
+               ownership, reader, rules, symbol_table, templates)
 from .interface import renumber
 from .lexer import NAMED, LexError, lex, location, number
 from .parser import LEAF, MANY, NODE, Grammar, ParseError, Parser
@@ -450,6 +450,7 @@ def check(job: dict) -> bytes:
         ownership.check(checker, checked)
         bounds.check(checker, checked)
         eff = effects.summarize(checker, checked)
+        changes.confirm(checker, checked)
         extra = {"effects": eff} if eff else {}
         extra |= {"lasting": [[*lowering.located(e), f] for e, f in checker.lasting]} if checker.lasting else {}
         if const_static is not None:
@@ -464,7 +465,7 @@ def check(job: dict) -> bytes:
             forward["layout"] = [writer.symbol(owner_type), writer.type_deps(owner_type)]
         if job["own"].get("inline"):
             forward["inline"] = True
-        extra |= {"entries": runs} if runs else {}
+        extra.update({key: found for key, found in (("entries", runs), ("fails", sorted(writer.fails))) if found})
     except symbol_table.CheckError as error:
         return encode({"diagnostics": [lowering.located(error)]})
     return encode({"definition": definition, "forward": forward, "includes": sorted(writer.includes),

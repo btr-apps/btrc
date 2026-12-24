@@ -1,12 +1,12 @@
 //! The processes of Linux and Android, from `/proc`.
 
-import Interop.Posix.Fd;
-import Interop.Posix.FileSystem;
-import Interop.Posix.Process;
-import Interop.Posix.Raw;
-import Library.System.FolderBackend;
+import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.FileSystem;
+import Library.Interop.Posix.Process;
+import Library.Interop.Posix.Raw;
 import Library.System.Error;
 import Library.System.File;
+import Library.System.FolderBackend;
 import Library.System.PidFd;
 import Library.System.ProcFile;
 import Library.System.ProcessFacts;

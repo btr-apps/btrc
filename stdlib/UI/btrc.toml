@@ -21,8 +21,7 @@ modules = [
 [[native.bindings]]
 module = "Library.UI.RawCoreAnimation"
 os = ["macos"]
-conventions = "ca_ui"
-conventions-file = "ca_ui.btrd"
+conventions = "apple"
 sdk-header = [
 	"QuartzCore/CATransaction.h",
 ]
@@ -94,7 +93,7 @@ symbols = [
 	"NSProgressIndicator.setMinValue:", "NSProgressIndicator.setMaxValue:", "NSProgressIndicator.setDoubleValue:",
 	"NSProgressIndicator.doubleValue", "NSProgressIndicator.setIndeterminate:", "NSProgressIndicator.setStyle:",
 	"NSLevelIndicator.setMinValue:", "NSLevelIndicator.setMaxValue:", "NSLevelIndicator.setWarningValue:", "NSLevelIndicator.setCriticalValue:",
-	"NSImage.init", "NSImage.addRepresentation:", "NSImage.setSize:",
+	"NSImage.initWithSize:", "NSImage.addRepresentation:",
 	"NSImage.imageWithSystemSymbolName:accessibilityDescription:",
 	"NSBitmapImageRep.initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bitmapFormat:bytesPerRow:bitsPerPixel:",
 	"NSBitmapImageRep.initWithCGImage:", "NSBitmapImageRep.CGImage",

@@ -1,0 +1,63 @@
+//! PipeWireBackend: audio on Linux through PipeWire (`pipewire/pipewire.h`), which mixes the sound of all programs.
+
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.DeviceBackend;
+import Library.Audio.Devices.PipeWireGraph;
+import Library.Audio.Devices.PipeWireStream;
+import Library.Audio.Devices.Linux.RawPipeWire;
+
+/// Native Linux backend.
+public class PipeWireBackend implements IAudioDeviceBackend {
+	PipeWireGraph graph;
+	/// Changes of the graphs that others took the place of.
+	i64 earlierChanges = 0;
+
+	/// Connects to the daemon of this user, or throws `PipeWireUnavailableError`.
+	public PipeWireBackend() {
+		pw_init(null, null);
+		self.graph = PipeWireGraph.open();
+	}
+
+	@inline @realtime public AudioBackendKind kind { get => AudioBackendKind.PipeWire; }
+	public string name { get => "PipeWire"; }
+
+	/// The graph as it is now: a new one if the daemon ended and runs again, or if this program didn't look for too long.
+	/// Streams that run keep the connection that they were opened on.
+	private PipeWireGraph connected() {
+		if (self.graph.isOutdated) {
+			PipeWireGraph fresh = PipeWireGraph.open();
+			self.earlierChanges += self.graph.objects.version;
+			self.graph = fresh;
+		}
+		self.graph.catchUp();
+		return self.graph;
+	}
+
+	/// The devices of the graph, or none while no daemon runs.
+	public Vector<AudioDevice> devices() {
+		try {
+			return self.connected().devices();
+		} catch (PipeWireUnavailableError noDaemon) {
+			return [];
+		}
+	}
+
+	public i64 deviceVersion() {
+		try {
+			return self.connected().objects.version + self.earlierChanges;
+		} catch (PipeWireUnavailableError noDaemon) {
+			// Differs from the number before the daemon ended, and from the one after it is back.
+			return -1;
+		}
+	}
+
+	public bool runsTogether(DeviceRequest request) {
+		AudioDevice? output = request.output;
+		AudioDevice? input = request.input;
+		return output != null && input != null && self.graph.isOneCard(output.id, input.id) && output.outputs.offers(request.sampleRate) && input.inputs.offers(request.sampleRate);
+	}
+
+	public DeviceStream open(DeviceRequest request) {
+		return PipeWireStream.open(self.connected(), request);
+	}
+}

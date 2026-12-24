@@ -1,0 +1,38 @@
+//! CallbackGate: tells a control thread when the last callback of a device has ended, for systems whose stop doesn't wait.
+
+import Library.Core.Atomic;
+import Library.System.Clock;
+
+/// Lets the audio thread through while it is open. The audio thread never waits here.
+class CallbackGate {
+	Atomic<bool> open = Atomic<bool>(false);
+	Atomic<bool> busy = Atomic<bool>(false);
+
+	/// Whether the callback may run. If so, it calls `leave` at its end.
+	@inline @dsp bool enter() {
+		self.busy.set(true, MemoryOrder.SequentiallyConsistent);
+		if (self.open.get(MemoryOrder.SequentiallyConsistent)) {
+			return true;
+		}
+		self.busy.set(false, MemoryOrder.Release);
+		return false;
+	}
+
+	@inline @dsp void leave() {
+		self.busy.set(false, MemoryOrder.Release);
+	}
+
+	void letThrough() {
+		self.open.set(true, MemoryOrder.SequentiallyConsistent);
+	}
+
+	/// Lets no further callback through, and waits for the one that runs.
+	@noThrow void shut() {
+		self.open.set(false, MemoryOrder.SequentiallyConsistent);
+		while (self.busy.get(MemoryOrder.SequentiallyConsistent)) {
+			try {
+				Clock.sleepNanos(200000);
+			} catch (IError notSlept) {}
+		}
+	}
+}

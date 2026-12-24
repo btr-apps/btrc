@@ -1,7 +1,7 @@
 //! TrustFilesWindows: the files and variables that `TrustStore` reads, on Windows.
 
-import Interop.Windows.WideString;
 import Library.Core.Bytes.Bytes;
+import Library.Interop.Windows.WideString;
 import Library.Net.RawWinFind;
 import Library.Net.RawWinFs;
 import Library.Net.SystemTrust;

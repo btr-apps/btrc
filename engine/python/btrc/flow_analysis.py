@@ -398,6 +398,12 @@ def variable(core, include_weak: bool = False) -> Local | None:
     return None
 
 
+def declared(node: Core) -> list[Local]:
+    """The variables that a node declares."""
+    return [value for parameter, value in zip(node.feature.parameters, node.values)
+            if parameter.has("declares") and isinstance(value, Local)]
+
+
 def every(code) -> list[Core]:
     """Each node of some checked code, and every node inside it."""
     found = []

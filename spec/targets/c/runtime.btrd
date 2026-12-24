@@ -1,6 +1,19 @@
 //! C11 runtime, atomic reference counting, lock-free weak control blocks, Bacon-Rajan cycle
 //! collector, and `@native` templates companion to `spec/targets/c.btrd`.
 
+// The error that a thread is throwing, and a contract that doesn't hold.
+
+@emit("(*btrc__error_slot__())",
+	declarations = "void **btrc__error_slot__(void);\nvoid (**btrc__report_slot__(void))(void *);")
+helper error;
+@emit("btrc__failed__", helpers = "static inline bool btrc__failed__(void) {{\n\treturn {helper.error} != NULL;\n}}")
+@include("stdbool.h", "stddef.h")
+helper failed;
+@emit("btrc__contract__",
+	helpers = "static _Noreturn void btrc__contract__(const char *kind__) {{\n\t(void)fflush(stdout);\n\tfputs(kind__, stderr);\n\tfputc('\\n', stderr);\n\texit(1);\n}}")
+@include("stdio.h", "stdlib.h")
+helper contract;
+
 // Atomic reference-counted object header, weak control blocks, and cycle-collector hooks.
 
 @emit("btrc__visit_fn__", types = "typedef void (*btrc__visit_fn__)(void *, void *);")
@@ -203,6 +216,52 @@ helper cast;
 @emit("btrc__raise__", declarations = "void btrc__raise__(void *err__, void (*report__)(void *));")
 helper raise;
 
+// Throwing and catching errors, and how a call that failed leaves the function that it is in.
+
+@emit("{helper.raise}({value}, btrc__report__{fn}__);\n{unwind:\n}",
+	helpers = "static inline void btrc__report__{fn}__(void *err__) {{\n\t{fn}(err__);\n}}")
+irreducible raiseError;
+
+@emit("if ({helper.isType}({helper.error}, {E.id})) {{\n\t{type} {name} = ({type}){helper.error};\n\t{helper.error} = NULL;\n\t{body:\n}\n\t{cleanup:\n}\n}}",
+	boxed = "if ({helper.isType}({helper.error}, {E.id})) {{\n\t{expr}\n\t{helper.error} = NULL;\n\t{body:\n}\n\t{cleanup:\n}\n}}",
+	boxedVal = "({type}){helper.error}")
+irreducible catchClause;
+
+@emit("{{\n\t{body}\n\tgoto done__{n};\ncatch__{n}:;\n\t{catches: else |if (0) ;} else {{\n\t\t{unwind:\n}\n\t}}\ndone__{n}:;\n\t{expr}\n}}",
+	withFinally = "{{\n\tint action__{n} = 0;\n\tvoid *saved__{n} = NULL;\n\tvoid (*saved_report__{n})(void *) = NULL;\n\t{ret} ret__{n} = ({ret}){{ 0 }};\n\t(void)ret__{n};\n\t{body}\n\tgoto finally__{n};\ncatch__{n}:;\n\t{catches: else |if (0) ;} else {{\n\t\tgoto finally_err__{n};\n\t}}\n\tgoto finally__{n};\nfinally_err__{n}:;\n\tsaved__{n} = {helper.error};\n\tsaved_report__{n} = (*btrc__report_slot__());\n\t{helper.error} = NULL;\n\taction__{n} = 4;\nfinally__{n}:;\n\t{after}\n\t{check:\n}\n\t{expr}\n}}",
+	withFinallyVoid = "{{\n\tint action__{n} = 0;\n\tvoid *saved__{n} = NULL;\n\tvoid (*saved_report__{n})(void *) = NULL;\n\t{body}\n\tgoto finally__{n};\ncatch__{n}:;\n\t{catches: else |if (0) ;} else {{\n\t\tgoto finally_err__{n};\n\t}}\n\tgoto finally__{n};\nfinally_err__{n}:;\n\tsaved__{n} = {helper.error};\n\tsaved_report__{n} = (*btrc__report_slot__());\n\t{helper.error} = NULL;\n\taction__{n} = 4;\nfinally__{n}:;\n\t{after}\n\t{check:\n}\n}}",
+	unreachable = "{helper.abstract}();",
+	catchLabel = "catch__{n}",
+	finallyErrLabel = "finally_err__{n}",
+	retRef = "ret__{n}",
+	hoistVoid = "{before}{expr};\nif ({check}) {{\n\t{unwind:\n}\n}}",
+	hoistValue = "{before}{ret} call__{n} = {expr};\nif ({check}) {{\n\t{unwind:\n}\n}}",
+	failed = "{helper.failed}()", never = "0", known = "{expr}__fails__",
+	flag = "_Bool failed__{n} = 0;\n", flagged = "failed__{n}",
+	hoistRef = "call__{n}",
+	hoistEmpty = "(void)0",
+	unwindReturn = "{cleanup:\n}\nreturn ({ret}){{ 0 }};",
+	unwindVoid = "{cleanup:\n}\nreturn;",
+	failReturn = "{cleanup:\n}\n*failed__ = 1;\nreturn ({ret}){{ 0 }};",
+	failVoid = "{cleanup:\n}\n*failed__ = 1;\nreturn;",
+	unwindGoto = "{cleanup:\n}\ngoto {expr};",
+	saveRet = "ret__{n} = {value};\n{cleanup:\n}\naction__{n} = 1;\ngoto finally__{n};",
+	saveVoid = "{cleanup:\n}\naction__{n} = 1;\ngoto finally__{n};",
+	saveBreak = "{cleanup:\n}\naction__{n} = 2;\ngoto finally__{n};",
+	saveContinue = "{cleanup:\n}\naction__{n} = 3;\ngoto finally__{n};",
+	releaseSaved = "if (saved__{n} != NULL) {{\n\t{helper.release}(saved__{n});\n\tsaved__{n} = NULL;\n}}",
+	releaseRet = "if (action__{n} == 1) {{\n\t{expr}\n}}",
+	dispatchErr = "if (action__{n} == 4) {{\n\t{helper.error} = saved__{n};\n\t(*btrc__report_slot__()) = saved_report__{n};\n\tsaved__{n} = NULL;\n\t{unwind:\n}\n}}",
+	dispatchRet = "if (action__{n} == 1) {{\n\t{expr}\n}}",
+	dispatchBreak = "if (action__{n} == 2) {{\n\t{expr}\n}}",
+	dispatchContinue = "if (action__{n} == 3) {{\n\t{expr}\n}}",
+	finallyReturn = "{check:\n}\n{cleanup:\n}\nreturn ret__{n};",
+	finallyReturnVoid = "{check:\n}\n{cleanup:\n}\nreturn;",
+	finallyBreak = "{cleanup:\n}\nbreak;",
+	finallyContinue = "{cleanup:\n}\ncontinue;")
+@include("stddef.h")
+irreducible tryStatement;
+
 @emit("btrc__drop_partial__",
 	helpers = "static inline void btrc__drop_partial__(void *partial__) {{\n\t{helper.object} *object__ = partial__;\n\tif (object__ == NULL) {{\n\t\treturn;\n\t}}\n\tatomic_store_explicit(&object__->references__, 0, memory_order_release);\n\tif ((atomic_load_explicit(&object__->gc_flags__, memory_order_acquire) & 8U) != 0U) {{\n\t\tif ({helper.rtDepth} != 0) {{\n\t\t\tatomic_fetch_or_explicit(&object__->gc_flags__, 16U, memory_order_release);\n\t\t\treturn;\n\t\t}}\n\t\t{helper.gcUnregister}(object__);\n\t}}\n\t{helper.weakClear}(object__);\n\tif (object__->class__ != NULL) {{\n\t\t((void (*)(void *))object__->class__[1].function)(object__);\n\t}}\n\t{helper.freeObj}(object__);\n}}")
 @include("stdatomic.h", "stddef.h", "stdlib.h")
@@ -240,9 +299,6 @@ irreducible closesParameter;
 @emit("_Atomic({T})", hash = "")
 @include("stdatomic.h")
 type AtomicCell;
-
-@emit("btrc__thread__", types = "typedef struct btrc__thread__ btrc__thread__;", hash = "")
-type ThreadSlot;
 
 @emit("{member}", helpers = "{member.direct}")
 irreducible constrainedMember;
@@ -295,25 +351,65 @@ helper moStore;
 @include("stdatomic.h", "stdint.h")
 helper moFail;
 
-@emit("struct btrc__thread__",
-	layouts = "struct btrc__thread__ {{\n\t{helper.object} object__;\n\tpthread_t tid__;\n\tpthread_mutex_t mu__;\n\tpthread_cond_t cv__;\n\tbool done__;\n\tbool joining__;\n\tbool joined__;\n\tvoid (*invoke__)(void *);\n\tvoid *entry__;\n\tvoid *err__;\n}};",
-	helpers = "static void btrc__thread____drop__(void *raw__) {{\n\tstruct btrc__thread__ *th__ = raw__;\n\t{helper.release}(th__->err__);\n\tpthread_cond_destroy(&th__->cv__);\n\tpthread_mutex_destroy(&th__->mu__);\n}}\n\nstatic const {helper.slot} btrc__thread____class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void))btrc__thread____drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = NULL }}\n}};")
+// Apple's systems before macOS 14.4 and iOS 17.4 have no public call that sleeps on a cell. There each thread that sleeps has
+// a place in a list, with the address of its cell and a semaphore. A wake-up clears the address and then signals the semaphore,
+// so each semaphore gets one signal for one sleep, and the thread that wakes waits for nobody. A thread that gives up clears
+// the address itself, or else takes the signal that is on its way. Places are used again and never freed.
+@emit("btrc__older_apple_", declarations = "#if defined(__APPLE__)\nbool btrc__older_apple_wait__(_Atomic int32_t *cell__, int32_t expected__, int64_t nanos__);\nvoid btrc__older_apple_wake__(const void *cell__, bool all__);\n#endif")
+@include("stdatomic.h", "stdbool.h", "stdint.h")
+helper olderApple;
+
+// What the waits of a whole program share. It's in the file with the program's start.
+@emit("",
+	helpers = "#if defined(__APPLE__)\n#include <mach/mach.h>\ntypedef struct btrc__sleeper__ {{\n	struct btrc__sleeper__ *next__;\n	_Atomic bool taken__;\n	_Atomic(const void *) cell__;\n	semaphore_t woken__;\n}} btrc__sleeper__;\nstatic _Atomic(btrc__sleeper__ *) btrc__sleepers__ = NULL;\n\nstatic btrc__sleeper__ *btrc__sleeper_for__(const void *cell__) {{\n	for (btrc__sleeper__ *each__ = atomic_load(&btrc__sleepers__); each__ != NULL; each__ = each__->next__) {{\n		bool free__ = false;\n		if (atomic_compare_exchange_strong(&each__->taken__, &free__, true)) {{\n			atomic_store(&each__->cell__, cell__);\n			return each__;\n		}}\n	}}\n	btrc__sleeper__ *made__ = malloc(sizeof(*made__));\n	if (made__ == NULL || semaphore_create(mach_task_self(), &made__->woken__, SYNC_POLICY_FIFO, 0) != KERN_SUCCESS) {{\n		abort();\n	}}\n	atomic_init(&made__->taken__, true);\n	atomic_init(&made__->cell__, cell__);\n	made__->next__ = atomic_load(&btrc__sleepers__);\n	while (!atomic_compare_exchange_weak(&btrc__sleepers__, &made__->next__, made__)) {{\n	}}\n	return made__;\n}}\n\nbool btrc__older_apple_wait__(_Atomic int32_t *cell__, int32_t expected__, int64_t nanos__) {{\n	btrc__sleeper__ *own__ = btrc__sleeper_for__((const void *)cell__);\n	kern_return_t got__ = KERN_ABORTED;\n	if (atomic_load(cell__) == expected__) {{\n		int64_t seconds__ = nanos__ / 1000000000;\n		mach_timespec_t limit__ = {{ .tv_sec = seconds__ < INT32_MAX ? (unsigned int)seconds__ : INT32_MAX, .tv_nsec = (clock_res_t)(nanos__ % 1000000000) }};\n		got__ = nanos__ == INT64_MAX ? semaphore_wait(own__->woken__) : semaphore_timedwait(own__->woken__, limit__);\n	}}\n	const void *asleep__ = (const void *)cell__;\n	if (got__ != KERN_SUCCESS && !atomic_compare_exchange_strong(&own__->cell__, &asleep__, NULL)) {{\n		do {{\n			got__ = semaphore_wait(own__->woken__);\n		}} while (got__ == KERN_ABORTED);\n	}}\n	atomic_store(&own__->taken__, false);\n	return got__ == KERN_OPERATION_TIMED_OUT;\n}}\n\nvoid btrc__older_apple_wake__(const void *cell__, bool all__) {{\n	atomic_thread_fence(memory_order_seq_cst);\n	bool more__ = true;\n	for (btrc__sleeper__ *each__ = atomic_load(&btrc__sleepers__); more__ && each__ != NULL; each__ = each__->next__) {{\n		const void *asleep__ = cell__;\n		if (atomic_compare_exchange_strong(&each__->cell__, &asleep__, NULL)) {{\n			(void)semaphore_signal(each__->woken__);\n			more__ = all__;\n		}}\n	}}\n}}\n#endif")
+@include("stdatomic.h", "stdbool.h", "stddef.h", "stdint.h", "stdlib.h")
+helper sharedWaits;
+
+// A wait enters the kernel to sleep, and it sleeps only while the cell has the expected value. The kernel compares the
+// two, so a wake-up between the caller's own look and the sleep isn't lost. 128 and 129 are the futex operations
+// FUTEX_WAIT and FUTEX_WAKE for one process: not every system with Linux has the kernel's headers.
+@emit("btrc__wait__",
+	types = "#include <errno.h>\n#include <time.h>\n#if defined(__APPLE__)\n#include <os/os_sync_wait_on_address.h>\n#else\n#include <sys/syscall.h>\n#include <unistd.h>\n#endif",
+	helpers = "static inline int64_t btrc__now__(void) {{\n\tstruct timespec now__;\n#if defined(__APPLE__)\n\t(void)clock_gettime(CLOCK_UPTIME_RAW, &now__);\n#else\n\t(void)clock_gettime(CLOCK_MONOTONIC, &now__);\n#endif\n\treturn (int64_t)now__.tv_sec * 1000000000 + (int64_t)now__.tv_nsec;\n}}\n\nstatic inline int64_t btrc__wait__(_Atomic int32_t *cell__, int32_t expected__, int64_t nanos__) {{\n\tif (nanos__ <= 0) {{\n\t\treturn 0;\n\t}}\n\tbool limited__ = nanos__ != INT64_MAX;\n\tint64_t start__ = limited__ ? btrc__now__() : 0;\n\tbool late__ = false;\n\tstruct timespec limit__ = {{ .tv_sec = (time_t)(nanos__ / 1000000000), .tv_nsec = (long)(nanos__ % 1000000000) }};\n#if defined(__APPLE__)\n\tif (__builtin_available(macOS 14.4, iOS 17.4, *)) {{\n\t\tint got__ = limited__ ? os_sync_wait_on_address_with_timeout((void *)cell__, (uint32_t)expected__, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE, OS_CLOCK_MACH_ABSOLUTE_TIME, (uint64_t)nanos__) : os_sync_wait_on_address((void *)cell__, (uint32_t)expected__, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE);\n\t\tlate__ = got__ < 0 && errno == ETIMEDOUT;\n\t}} else {{\n\t\tlate__ = {helper.olderApple}wait__(cell__, expected__, nanos__);\n\t}}\n#else\n\tlate__ = syscall(SYS_futex, (void *)cell__, 128, expected__, limited__ ? &limit__ : NULL, NULL, 0) < 0 && errno == ETIMEDOUT;\n#endif\n\tint64_t left__ = !limited__ ? nanos__ : late__ ? 0 : nanos__ - (btrc__now__() - start__);\n\treturn left__ > 0 ? left__ : 0;\n}}")
+@include("stdatomic.h", "stdbool.h", "stddef.h", "stdint.h")
+helper wait;
+
+@emit("btrc__wake__",
+	types = "#if defined(__APPLE__)\n#include <os/os_sync_wait_on_address.h>\n#else\n#include <sys/syscall.h>\n#include <unistd.h>\n#endif",
+	helpers = "static inline void btrc__wake__(_Atomic int32_t *cell__, bool all__) {{\n#if defined(__APPLE__)\n\tif (__builtin_available(macOS 14.4, iOS 17.4, *)) {{\n\t\t(void)(all__ ? os_sync_wake_by_address_all((void *)cell__, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE) : os_sync_wake_by_address_any((void *)cell__, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE));\n\t}} else {{\n\t\t{helper.olderApple}wake__((const void *)cell__, all__);\n\t}}\n#else\n\t(void)syscall(SYS_futex, (void *)cell__, 129, all__ ? INT32_MAX : 1, NULL, NULL, 0);\n#endif\n}}")
+@include("stdatomic.h", "stdbool.h", "stddef.h", "stdint.h")
+helper wake;
+
+// What a task adds to the threads that the cycle collector counts. It runs only while none runs beside the first one.
+@emit("1")
+helper countedThreads;
+
+// The work of a new thread. It lets go of the closure, and counts itself out, before it says that it's over: whoever
+// waits for that finds none of the thread's objects alive, and can start the cycle collector. `owner__` is the object
+// with the cell `over__`. It has no fields that are objects, so letting go of it then doesn't concern the collector.
+@emit("btrc__thread_work__", types = "typedef struct btrc__thread__ {{\n\tvoid (*invoke__)(void *);\n\tvoid *entry__;\n\tvoid *owner__;\n\t_Atomic int32_t *over__;\n}} btrc__thread__;",
+	helpers = "static inline void btrc__thread_work__(void *raw__) {{\n\tbtrc__thread__ thread__ = *(btrc__thread__ *)raw__;\n\tfree(raw__);\n\tthread__.invoke__(thread__.entry__);\n\t{helper.release}(thread__.entry__);\n\tatomic_fetch_sub_explicit(&{helper.liveThreads}, {helper.countedThreads}, memory_order_release);\n\tatomic_store_explicit(thread__.over__, 1, memory_order_release);\n\t{helper.wake}(thread__.over__, true);\n\t{helper.release}(thread__.owner__);\n}}")
+@include("stdatomic.h", "stdbool.h", "stdint.h", "stdlib.h")
+helper threadWork;
+
+@emit("btrc__thread_run__",
+	helpers = "static void *btrc__thread_main__(void *raw__) {{\n\t{helper.threadWork}(raw__);\n\treturn NULL;\n}}\n\nstatic inline bool btrc__thread_run__(btrc__thread__ *made__) {{\n\tpthread_t id__;\n\tbool ran__ = pthread_create(&id__, NULL, btrc__thread_main__, made__) == 0;\n\tif (ran__) {{\n\t\t(void)pthread_detach(id__);\n\t}}\n\treturn ran__;\n}}")
 @include("pthread.h", "stdbool.h", "stddef.h")
-helper threadState;
+helper threadRun;
 
 @emit("btrc__thread_start__",
-	helpers = "static void *btrc__thread_run__(void *raw__) {{\n\t{helper.threadState} *th__ = raw__;\n\tpthread_mutex_lock(&th__->mu__);\n\tpthread_mutex_unlock(&th__->mu__);\n\tth__->invoke__(th__->entry__);\n\tvoid *err__ = {helper.error};\n\t{helper.error} = NULL;\n\t(*btrc__report_slot__()) = NULL;\n\t{helper.release}(th__->entry__);\n\tth__->entry__ = NULL;\n\tif ({helper.error} != NULL) {{\n\t\t{helper.release}({helper.error});\n\t\t{helper.error} = NULL;\n\t\t(*btrc__report_slot__()) = NULL;\n\t}}\n\tpthread_mutex_lock(&th__->mu__);\n\tth__->err__ = err__;\n\tth__->done__ = true;\n\tpthread_cond_broadcast(&th__->cv__);\n\tpthread_mutex_unlock(&th__->mu__);\n\t{helper.release}(th__);\n\tatomic_fetch_sub_explicit(&{helper.liveThreads}, 1, memory_order_release);\n\treturn NULL;\n}}\nstatic inline {helper.threadState} *btrc__thread_start__(void *entry__, void (*invoke__)(void *)) {{\n\t{helper.threadState} *th__ = {helper.alloc}(sizeof({helper.threadState}), _Alignof({helper.threadState}), btrc__thread____class__);\n\tif (pthread_mutex_init(&th__->mu__, NULL) != 0) {{\n\t\t{helper.freeObj}(th__);\n\t\treturn NULL;\n\t}}\n\tif (pthread_cond_init(&th__->cv__, NULL) != 0) {{\n\t\tpthread_mutex_destroy(&th__->mu__);\n\t\t{helper.freeObj}(th__);\n\t\treturn NULL;\n\t}}\n\tth__->invoke__ = invoke__;\n\tth__->entry__ = {helper.retain}(entry__);\n\tatomic_fetch_add_explicit(&th__->object__.references__, 1, memory_order_relaxed);\n\tatomic_fetch_add_explicit(&{helper.liveThreads}, 1, memory_order_acq_rel);\n\tpthread_mutex_lock(&th__->mu__);\n\tint rc__ = pthread_create(&th__->tid__, NULL, btrc__thread_run__, th__);\n\tpthread_mutex_unlock(&th__->mu__);\n\tif (rc__ != 0) {{\n\t\tatomic_fetch_sub_explicit(&{helper.liveThreads}, 1, memory_order_release);\n\t\t{helper.release}(th__->entry__);\n\t\tth__->entry__ = NULL;\n\t\tth__->joined__ = true;\n\t\tth__->done__ = true;\n\t\tpthread_cond_destroy(&th__->cv__);\n\t\tpthread_mutex_destroy(&th__->mu__);\n\t\t{helper.freeObj}(th__);\n\t\treturn NULL;\n\t}}\n\treturn th__;\n}}")
-@include("pthread.h", "stdatomic.h", "stdbool.h", "stddef.h", "stdlib.h")
+	helpers = "static inline bool btrc__thread_start__(void (*invoke__)(void *), void *entry__, void *owner__, _Atomic int32_t *over__) {{\n\tbtrc__thread__ *made__ = malloc(sizeof(*made__));\n\tif (made__ == NULL) {{\n\t\treturn false;\n\t}}\n\t*made__ = (btrc__thread__){{ invoke__, {helper.retain}(entry__), {helper.retain}(owner__), over__ }};\n\tatomic_fetch_add_explicit(&{helper.liveThreads}, {helper.countedThreads}, memory_order_acq_rel);\n\tif ({helper.threadRun}(made__)) {{\n\t\treturn true;\n\t}}\n\tatomic_fetch_sub_explicit(&{helper.liveThreads}, {helper.countedThreads}, memory_order_release);\n\t{helper.release}(owner__);\n\t{helper.release}(entry__);\n\tfree(made__);\n\treturn false;\n}}")
+@include("stdatomic.h", "stdbool.h", "stddef.h", "stdint.h", "stdlib.h")
 helper threadStart;
 
-@emit("btrc__thread_join__",
-	helpers = "static inline void *btrc__thread_join__({helper.threadState} *th__, bool release_handle__) {{\n\tbool do_detach__ = false;\n\tpthread_mutex_lock(&th__->mu__);\n\tif (!th__->done__ && pthread_equal(pthread_self(), th__->tid__)) {{\n\t\tif (release_handle__ && !th__->joined__) {{\n\t\t\tth__->joined__ = true;\n\t\t\tdo_detach__ = true;\n\t\t}}\n\t\tpthread_mutex_unlock(&th__->mu__);\n\t\tif (do_detach__) {{\n\t\t\t(void)pthread_detach(th__->tid__);\n\t\t}}\n\t\tif (release_handle__) {{\n\t\t\t{helper.release}(th__);\n\t\t}}\n\t\treturn NULL;\n\t}}\n\twhile (!th__->done__ || th__->joining__) {{\n\t\tpthread_cond_wait(&th__->cv__, &th__->mu__);\n\t}}\n\tif (!th__->joined__) {{\n\t\tth__->joining__ = true;\n\t\tpthread_mutex_unlock(&th__->mu__);\n\t\t(void)pthread_join(th__->tid__, NULL);\n\t\tpthread_mutex_lock(&th__->mu__);\n\t\tth__->joined__ = true;\n\t\tth__->joining__ = false;\n\t\tpthread_cond_broadcast(&th__->cv__);\n\t}}\n\tvoid *err__ = release_handle__ ? NULL : {helper.retain}(th__->err__);\n\tpthread_mutex_unlock(&th__->mu__);\n\tif (release_handle__) {{\n\t\t{helper.release}(th__);\n\t}}\n\treturn err__;\n}}")
-@include("pthread.h", "stdbool.h", "stddef.h")
-helper threadJoin;
-
 // Runtime functions supplied by C under `@native`.
-@emit("{helper.allocations}")
-native Library.Core.Memory.Memory.allocationCount;
+// The words that Core keeps for the calling thread, its count of allocations and its seat, and for the whole program: the
+// count of threads that run, and the pool with the state in which it is.
+@emit("(({T} *)btrc__own__({place}))",
+	declarations = "extern _Alignas(8) unsigned char btrc__pool__[16];\nextern _Thread_local int64_t btrc__seat__;",
+	helpers = "static inline void *btrc__own__(int32_t place__) {{\n\tstatic _Thread_local int64_t processors__ = 0;\n\tswitch (place__) {{\n\tcase 0: return &{helper.allocations};\n\tcase 1: break;\n\tcase 2: return &btrc__seat__;\n\tcase 3: return (void *)&{helper.liveThreads};\n\tdefault: return btrc__pool__;\n\t}}\n\tprocessors__ = {helper.cpuCountImpl};\n\treturn &processors__;\n}}")
+@include("stdint.h")
+native Library.Core.Memory.Memory.own;
 // An object with room behind its fields, which starts where the first slot is aligned.
 @emit("{O.symbol}__with_room__({count}, sizeof({T}), _Alignof({T}))",
 	helpers = "static const {O.symbol} {O.symbol}__no_room__ = {{ {{ .object__ = {{ .references__ = -1, .class__ = {O.id} }} }} }};\n\nstatic inline {O} {O.symbol}__with_room__(int64_t slots__, size_t slot__, size_t align__) {{\n\tif (slots__ == 0) {{\n\t\treturn ({O})&{O.symbol}__no_room__;\n\t}}\n\tsize_t room__ = (sizeof({O.symbol}) + align__ - 1U) / align__ * align__;\n\tif (slots__ < 0 || (uint64_t)slots__ > (SIZE_MAX - room__) / slot__) {{\n\t\treturn NULL;\n\t}}\n\tsize_t most__ = align__ > _Alignof({O.symbol}) ? align__ : _Alignof({O.symbol});\n\t{O} made__ = {helper.tryAlloc}(room__ + (size_t)slots__ * slot__, most__, {O.id});\n\tif (made__ != NULL) {{\n\t\t{O.start}(made__);\n\t\t(*made__).start = ({T} *)(void *)((char *)made__ + room__);\n\t}}\n\treturn made__;\n}}")
@@ -374,18 +470,17 @@ native Library.Core.Memory.Memory.atomicCompareExchange;
 @emit("atomic_fetch_add_explicit(&({cell}), {delta}, {helper.mo}({order}))")
 @include("stdatomic.h")
 native Library.Core.Memory.Memory.atomicFetchAdd;
-@emit("btrc__thread_tramp__({entry})",
-	helpers = "static void btrc__thread_invoke__(void *raw__) {{\n\t{Closure<void>.call}(({Closure<void>})raw__);\n}}\nstatic inline btrc__thread__ *btrc__thread_tramp__({Closure<void>} entry__) {{\n\treturn {helper.threadStart}(entry__, btrc__thread_invoke__);\n}}")
+@emit("{helper.threadStart}(btrc__thread_invoke__, {entry}, {owner}, &({isOver}))",
+	helpers = "static void btrc__thread_invoke__(void *raw__) {{\n\t{Closure<void>.call}(({Closure<void>})raw__);\n}}")
 native Library.Core.Thread.Thread.start;
-@emit("{helper.threadJoin}({handle}, {releaseHandle})")
-native Library.Core.Thread.Thread.join;
+@emit("{helper.wait}(&({cell}), {expected}, {nanos})")
+native Library.Core.Thread.Thread.wait;
+@emit("{helper.wake}(&({cell}), {all})")
+native Library.Core.Thread.Thread.wake;
 @emit("btrc__cpu_count__()",
 	helpers = "static inline int64_t btrc__cpu_count__(void) {{\n#if defined(_SC_NPROCESSORS_ONLN)\n\tlong n__ = sysconf(_SC_NPROCESSORS_ONLN);\n\treturn n__ > 0 ? (int64_t)n__ : 1;\n#else\n\treturn 1;\n#endif\n}}")
 @include("stdint.h", "unistd.h")
 helper cpuCountImpl;
-
-@emit("{helper.cpuCountImpl}")
-native Library.Core.Thread.Thread.cpuCount;
 
 // Live function hot-reload lookup table (emitted only under `profile = live`).
 
@@ -402,7 +497,7 @@ helper liveImpl;
 @emit("")
 helper targetEntryState;
 
-@emit("static _Thread_local void *btrc__error__ = NULL;\nstatic _Thread_local void (*btrc__report__)(void *) = NULL;\nstatic _Thread_local int btrc__rt_depth__ = 0;\nstatic _Thread_local void *btrc__cb_top__ = NULL;\n_Atomic uint64_t btrc__cb_free__ = 0U;\n_Atomic uint32_t btrc__cb_left__ = 0U;\n_Atomic uint64_t btrc__cb_made__ = 0U;\n_Atomic(void *) btrc__cb_parts__[26] = {{ NULL }};\nint btrc__argc__ = 0;\nchar **btrc__argv__ = NULL;\nvoid **btrc__error_slot__(void) {{\n\treturn &btrc__error__;\n}}\nvoid (**btrc__report_slot__(void))(void *) {{\n\treturn &btrc__report__;\n}}\nvoid btrc__raise__(void *err__, void (*report__)(void *)) {{\n\t{helper.release}(btrc__error__);\n\tbtrc__error__ = err__;\n\tbtrc__report__ = report__;\n}}\nint *btrc__rt_depth_slot__(void) {{\n\treturn &btrc__rt_depth__;\n}}\nvoid **btrc__cb_top_slot__(void) {{\n\treturn &btrc__cb_top__;\n}}\n{helper.gcImpl}{helper.targetEntryState}")
+@emit("static _Thread_local void *btrc__error__ = NULL;\nstatic _Thread_local void (*btrc__report__)(void *) = NULL;\nstatic _Thread_local int btrc__rt_depth__ = 0;\nstatic _Thread_local void *btrc__cb_top__ = NULL;\n_Atomic uint64_t btrc__cb_free__ = 0U;\n_Atomic uint32_t btrc__cb_left__ = 0U;\n_Atomic uint64_t btrc__cb_made__ = 0U;\n_Atomic(void *) btrc__cb_parts__[26] = {{ NULL }};\nint btrc__argc__ = 0;\nchar **btrc__argv__ = NULL;\nvoid **btrc__error_slot__(void) {{\n\treturn &btrc__error__;\n}}\nvoid (**btrc__report_slot__(void))(void *) {{\n\treturn &btrc__report__;\n}}\nvoid btrc__raise__(void *err__, void (*report__)(void *)) {{\n\t{helper.release}(btrc__error__);\n\tbtrc__error__ = err__;\n\tbtrc__report__ = report__;\n}}\nint *btrc__rt_depth_slot__(void) {{\n\treturn &btrc__rt_depth__;\n}}\nvoid **btrc__cb_top_slot__(void) {{\n\treturn &btrc__cb_top__;\n}}\n_Alignas(8) unsigned char btrc__pool__[16] = {{ 0 }};\n_Thread_local int64_t btrc__seat__ = 0;\n{helper.gcImpl}{helper.sharedWaits}{helper.targetEntryState}")
 @include("stddef.h")
 helper entryState;
 
@@ -511,8 +606,8 @@ irreducible reinterpretAddress;
 
 @when(T, plain)
 @emit("btrc__load__{T}__({address}, {index})",
-	helpers = "static inline {T} btrc__load__{T}__(const void *p__, int64_t i__) {{\n\t{T} v__;\n\tmemcpy(&v__, (const unsigned char *)p__ + (size_t)i__ * sizeof({T}), sizeof({T}));\n\treturn v__;\n}}")
-@include("stddef.h", "stdint.h", "string.h")
+	helpers = "static inline {T} btrc__load__{T}__(const void *p__, int64_t i__) {{\n\t{T} v__;\n\t__builtin_memcpy(&v__, (const unsigned char *)p__ + (size_t)i__ * sizeof({T}), sizeof({T}));\n\treturn v__;\n}}")
+@include("stddef.h", "stdint.h")
 irreducible loadElement;
 @when(T, referenceCounted) @emit("{T.keep}({address}[{index}])")
 irreducible loadElement;
@@ -521,8 +616,8 @@ irreducible loadElement;
 
 @when(T, plain)
 @emit("btrc__store__{T}__({address}, {index}, {value})",
-	helpers = "static inline void btrc__store__{T}__(void *p__, int64_t i__, {T} v__) {{\n\tunsigned char b__[sizeof({T})];\n\tmemcpy(b__, &v__, sizeof({T}));\n\tmemcpy((unsigned char *)p__ + (size_t)i__ * sizeof({T}), b__, sizeof({T}));\n}}")
-@include("stddef.h", "stdint.h", "string.h")
+	helpers = "static inline void btrc__store__{T}__(void *p__, int64_t i__, {T} v__) {{\n\tunsigned char b__[sizeof({T})];\n\t__builtin_memcpy(b__, &v__, sizeof({T}));\n\t__builtin_memcpy((unsigned char *)p__ + (size_t)i__ * sizeof({T}), b__, sizeof({T}));\n}}")
+@include("stddef.h", "stdint.h")
 irreducible storeElement;
 @when(T, referenceCounted) @emit("{T.store}(&{address}[{index}], {T.keep}({value}))")
 irreducible storeElement;

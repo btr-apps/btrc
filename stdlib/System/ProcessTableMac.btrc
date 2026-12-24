@@ -1,6 +1,6 @@
 //! The processes of macOS, from `libproc`.
 
-import Interop.Posix.Process;
+import Library.Interop.Posix.Process;
 import Library.System.ProcessFacts;
 import Library.System.RawLibproc;
 import Library.System.RawPosix;

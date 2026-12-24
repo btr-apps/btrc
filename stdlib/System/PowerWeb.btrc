@@ -1,7 +1,7 @@
 //! Web/WASM battery telemetry provider for `Library.System.Power` via W3C `Navigator.battery()` and `BatteryManager`.
 
-import Interop.Web.WebPlatform;
-import Interop.Web.WebSystem;
+import Library.Interop.Web.WebPlatform;
+import Library.Interop.Web.WebSystem;
 import Library.System.PowerTypes;
 
 const u8 WEB_BATTERY_FULL_PERCENT = 100;

@@ -2,6 +2,7 @@
 lvalue root tracking, and constant-initializer emission helpers.
 """
 
+from . import releases
 from .inference import Core
 from .loader import ACCESS, HELPER, TYPE, VALUE, Language
 from .parser import LEAF, MANY, NODE
@@ -283,11 +284,10 @@ def check_mutating_call(checker, core: Core, function: dict, word: Word) -> None
 
 def is_mutating(core: Core) -> bool:
     """Whether `core` is a mutating member definition or a call to a mutating member."""
-    ps = list(zip(core.feature.parameters, core.values or ()))
     if "Function" in core.feature.declares:
-        return any(p.has("self") and isinstance(v, Local) and v.by_ref for p, v in ps)
-    return any(p.takes == "Function" and not p.has("declares") and isinstance(v, dict)
-               and v.get("mutating") for p, v in ps)
+        return any(p.has("self") and isinstance(v, Local) and v.by_ref
+                   for p, v in zip(core.feature.parameters, core.values or ()))
+    return core.values is not None and bool(releases.called(core).get("mutating"))
 
 
 def is_mut_receiver(core: Core, param) -> bool:

@@ -1,0 +1,570 @@
+//! Operations: what the instructions of a script do that takes more than numbers and the values in one table.
+
+import Library.Scripting.{Code, Error, Heap, Layouts, Limits, Natives, Permissions, Program, Slot, Usage, Value};
+
+/// Operations on slots, whose memory and work count against the script's limits.
+///
+/// A collection can run whenever an operation takes memory or counts work. So what an operation makes has to be pinned until
+/// it is in a register, and the memory that it took belongs to the operation until `ownItems` gives it to an entry.
+class ScriptOperations {
+	ScriptHeap heap;
+	EngineUsage usage;
+	ScriptPermissions permissions;
+	ScriptNatives natives = ScriptNatives();
+
+	/// Values that operations are making.
+	Vector<Slot> pinned = [];
+	private i64 firstPinned = 0;
+
+	/// Memory items that no entry has yet.
+	private i64 taken = 0;
+	private i64 firstTaken = 0;
+	private Vector<i64> outer = [];
+
+	ScriptOperations(ScriptHeap heap, EngineUsage usage, ScriptPermissions permissions) {
+		self.heap = heap;
+		self.usage = usage;
+		self.permissions = permissions;
+	}
+
+	/// Starts a run inside an operation, which keeps what it has.
+	void enter() {
+		self.outer.push(self.firstPinned);
+		self.outer.push(self.firstTaken);
+		self.firstPinned = self.pinned.length;
+		self.firstTaken = self.taken;
+	}
+
+	/// Ends a run.
+	void leave() {
+		self.finish();
+		self.firstTaken = self.outer.pop() || 0;
+		self.firstPinned = self.outer.pop() || 0;
+	}
+
+	/// Ends an operation: gives back the memory that it still has, and lets go of what it pinned.
+	void finish() {
+		self.usage.giveBack(self.taken - self.firstTaken);
+		self.taken = self.firstTaken;
+		self.pinned.resize(self.firstPinned, Slot.ofNull());
+	}
+
+	/// Keeps `slot` until the operation ends.
+	void pin(Slot slot) {
+		self.pinned.push(slot);
+	}
+
+	/// Takes memory for what the operation makes.
+	void take(i64 count) {
+		self.usage.take(count);
+		self.taken += count;
+	}
+
+	/// Takes memory for text of `bytes`.
+	void takeText(i64 bytes) {
+		i64 items = Math.satAdd(bytes, LIMITS_BYTES_PER_ITEM - 1) / LIMITS_BYTES_PER_ITEM;
+		if (items > 0) {
+			self.take(items);
+			self.usage.work(items);
+		}
+	}
+
+	/// All that the operation has taken, which the entry that the caller makes has from now on.
+	i64 ownItems() {
+		i64 items = self.taken - self.firstTaken;
+		self.taken = self.firstTaken;
+		return items;
+	}
+
+	/// A new text of the script's own.
+	Slot newText(string text) {
+		self.takeText(text.length);
+		return self.heap.makeText(text, self.ownItems());
+	}
+
+	// Text of values.
+
+	/// The text of a value, as `str` has it.
+	string textOf(Slot value) {
+		if (value.kind == SlotKind.Text) {
+			string text = self.heap.textOf(value);
+			self.usage.work(1);
+			self.takeText(text.length);
+			return text;
+		}
+		return self.format(value, 0, FormatBudget());
+	}
+
+	/// The text of a value that is `depth` lists or maps deep inside the one that is formatted.
+	string format(Slot value, i64 depth, FormatBudget budget) {
+		budget.steps += 1;
+		self.usage.work(1);
+		string text = "";
+		switch (value.kind) {
+			case SlotKind.Bool:
+				text = value.bits != 0 ? "true" : "false";
+			case SlotKind.Int:
+				text = f"{value.bits}";
+			case SlotKind.Float:
+				text = f"{value.float}";
+			case SlotKind.Text:
+				text = self.heap.textOf(value);
+			case SlotKind.Closure:
+				text = f"<fn#{self.heap.function(value).number}>";
+			case SlotKind.Native:
+				text = f"<native:{self.natives.get(value.bits).name}>";
+			case SlotKind.List:
+				return self.formatAll(value, depth, budget, "[", "]");
+			case SlotKind.Map:
+				return self.formatAll(value, depth, budget, "{", "}");
+			default:
+				text = "null";
+		}
+		budget.add(self, text.length);
+		return text;
+	}
+
+	private string formatAll(Slot value, i64 depth, FormatBudget budget, string open, string close) {
+		if (depth >= MAX_FORMAT_DEPTH || budget.steps > TRAVERSE_FORMAT_BUDGET) {
+			budget.add(self, 5);
+			return open + "..." + close;
+		}
+		budget.add(self, 2);
+		StringBuilder text = StringBuilder();
+		text.append(open);
+		for (i64 i = 0; i < self.heap.lengthOf(value); i += 1) {
+			if (i > 0) {
+				budget.add(self, 2);
+				text.append(", ");
+			}
+			if (budget.steps > TRAVERSE_FORMAT_BUDGET) {
+				budget.add(self, 3);
+				text.append("...");
+				break;
+			}
+			if (value.kind == SlotKind.Map) {
+				string key = self.heap.keyOf(value, i);
+				budget.add(self, key.length + 2);
+				text.append(key);
+				text.append(": ");
+			}
+			text.append(self.format(self.heap.itemOf(value, i), depth + 1, budget));
+		}
+		text.append(close);
+		return text.toString();
+	}
+
+	// Truth and order.
+
+	bool isTrue(Slot value) {
+		switch (value.kind) {
+			case SlotKind.Null:
+				return false;
+			case SlotKind.Float:
+				return value.float != 0.0 && !Math.isNaN(value.float);
+			case SlotKind.Text:
+				return !self.heap.textOf(value).isEmpty;
+			case SlotKind.List:
+				return self.heap.lengthOf(value) != 0;
+			case SlotKind.Map:
+				return self.heap.lengthOf(value) != 0;
+			case SlotKind.Closure:
+				return true;
+			case SlotKind.Native:
+				return true;
+			default:
+				return value.bits != 0;
+		}
+	}
+
+	/// Whether two values are equal, as `==` has it.
+	bool equal(Slot x, Slot y) {
+		if (x.kind == SlotKind.List || x.kind == SlotKind.Map) {
+			return self.equalInside(x, y, 0, FormatBudget());
+		}
+		if (x.kind == SlotKind.Text) {
+			self.usage.workOnText(self.heap.textOf(x).length);
+		}
+		return self.equalSimple(x, y);
+	}
+
+	/// Whether two values are equal of which the first is no list and no map.
+	private bool equalSimple(Slot x, Slot y) {
+		if (x.isNumber && y.isNumber) {
+			if (x.kind == y.kind) {
+				return x.kind == SlotKind.Int ? x.bits == y.bits : x.float == y.float;
+			}
+			i64 whole = x.kind == SlotKind.Int ? x.bits : y.bits;
+			f64 number = x.kind == SlotKind.Int ? y.float : x.float;
+			return Math.isFinite(number) && Math.trunc(number) == number && number >= I64_MIN_EXACT_F64 && number < I64_UPPER_BOUND_F64 && i64(number) == whole;
+		}
+		if (x.kind != y.kind) {
+			return false;
+		}
+		if (x.kind == SlotKind.Text) {
+			return self.heap.textOf(x) == self.heap.textOf(y);
+		}
+		return x.bits == y.bits;
+	}
+
+	private bool equalInside(Slot x, Slot y, i64 depth, FormatBudget budget) {
+		budget.steps += 1;
+		if (depth > MAX_EQUALITY_DEPTH || budget.steps > TRAVERSE_EQUALITY_BUDGET) {
+			throw ScriptRuntimeError("maximum comparison depth exceeded");
+		}
+		self.usage.work(1 + (x.kind == SlotKind.Text ? self.heap.textOf(x).length / LIMITS_BYTES_PER_ITEM : 0));
+		bool isMap = x.kind == SlotKind.Map;
+		if (x.kind != SlotKind.List && !isMap) {
+			return self.equalSimple(x, y);
+		}
+		i64 length = self.heap.lengthOf(x);
+		if (y.kind != x.kind || self.heap.lengthOf(y) != length) {
+			return false;
+		}
+		for (i64 i = 0; i < length; i += 1) {
+			Slot other = Slot.ofNull();
+			if (isMap) {
+				string key = self.heap.keyOf(x, i);
+				self.usage.work(1 + key.length / LIMITS_BYTES_PER_ITEM);
+				other = self.heap.read(y, key);
+				if (other.kind == SlotKind.Undefined) {
+					return false;
+				}
+			} else {
+				other = self.heap.itemOf(y, i);
+			}
+			if (!self.equalInside(self.heap.itemOf(x, i), other, depth + 1, budget)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// Whether `x < y`, or `x <= y` with `orEqual`. The script has them the other way around if `isSwapped`.
+	bool isOrdered(Slot x, Slot y, bool orEqual, bool isSwapped) {
+		if (x.kind == SlotKind.Int && y.kind == SlotKind.Int) {
+			return orEqual ? x.bits <= y.bits : x.bits < y.bits;
+		}
+		if (x.isNumber && y.isNumber) {
+			return orEqual ? x.number <= y.number : x.number < y.number;
+		}
+		if (x.kind != SlotKind.Text || y.kind != SlotKind.Text) {
+			throw ScriptRuntimeError(f"cannot order '{isSwapped ? y.typeName : x.typeName}' and '{isSwapped ? x.typeName : y.typeName}'");
+		}
+		string left = self.heap.textOf(x);
+		string right = self.heap.textOf(y);
+		self.usage.workOnText(Math.min(left.length, right.length));
+		return orEqual ? left <= right : left < right;
+	}
+
+	// Numbers.
+
+	Slot arithmetic(CodeOp op, Slot x, Slot y) {
+		if (op == CodeOp.Add && (x.kind == SlotKind.Text || y.kind == SlotKind.Text)) {
+			return self.joined(x, y);
+		}
+		if (x.kind == SlotKind.Int && y.kind == SlotKind.Int) {
+			return ScriptOperations.ofInts(op, x.bits, y.bits);
+		}
+		if (!x.isNumber || !y.isNumber) {
+			throw ScriptRuntimeError(f"invalid operands '{x.typeName}' and '{y.typeName}'");
+		}
+		switch (op) {
+			case CodeOp.Add:
+				return Slot.ofFloat(x.number + y.number);
+			case CodeOp.Sub:
+				return Slot.ofFloat(x.number - y.number);
+			case CodeOp.Mul:
+				return Slot.ofFloat(x.number * y.number);
+			case CodeOp.Div:
+				if (y.number == 0.0) {
+					throw ScriptRuntimeError("division by zero");
+				}
+				return Slot.ofFloat(x.number / y.number);
+			default:
+				throw ScriptRuntimeError("modulo requires integer operands");
+		}
+	}
+
+	private static Slot ofInts(CodeOp op, i64 x, i64 y) {
+		if (op == CodeOp.Div || op == CodeOp.Mod) {
+			if (y == 0) {
+				throw ScriptRuntimeError("division by zero");
+			}
+			if (x == I64_MIN && y == -1) {
+				throw ScriptRuntimeError("integer division overflow");
+			}
+			return Slot.ofInt(op == CodeOp.Div ? x / y : x % y);
+		}
+		i64 result = 0;
+		bool fits = false;
+		string sign = "*";
+		if (op == CodeOp.Add) {
+			sign = "+";
+			result = x + y;
+			fits = ((x ^ result) & (y ^ result)) >= 0;
+		} else if (op == CodeOp.Sub) {
+			sign = "-";
+			result = x - y;
+			fits = ((x ^ y) & (x ^ result)) >= 0;
+		} else {
+			result = x * y;
+			fits = x == -1 ? y != I64_MIN : (x == 0 || result / x == y);
+		}
+		if (!fits) {
+			throw ScriptRuntimeError(f"integer overflow in {x} {sign} {y}");
+		}
+		return Slot.ofInt(result);
+	}
+
+	Slot negated(Slot x) {
+		if (x.kind == SlotKind.Int && x.bits == I64_MIN) {
+			throw ScriptRuntimeError(f"integer overflow in -({I64_MIN})");
+		}
+		if (!x.isNumber) {
+			throw ScriptRuntimeError(f"cannot negate '{x.typeName}'");
+		}
+		return x.kind == SlotKind.Int ? Slot.ofInt(-x.bits) : Slot.ofFloat(-x.float);
+	}
+
+	/// The texts of two values as one.
+	private Slot joined(Slot x, Slot y) {
+		string left = x.kind == SlotKind.Text ? self.heap.textOf(x) : self.textOf(x);
+		string right = y.kind == SlotKind.Text ? self.heap.textOf(y) : self.textOf(y);
+		i64 parts = self.taken;
+		self.takeText(left.length + right.length);
+		i64 items = self.taken - parts;
+		self.taken = parts;
+		return self.heap.makeText(left + right, items);
+	}
+
+	// Lists and maps.
+
+	/// How many times `for` goes through a value.
+	Slot iterationCount(Slot value) {
+		if (value.kind == SlotKind.Text) {
+			return Slot.ofInt(self.heap.textOf(value).length);
+		}
+		if (value.kind != SlotKind.List && value.kind != SlotKind.Map) {
+			throw ScriptRuntimeError(f"cannot iterate over '{value.typeName}'");
+		}
+		return Slot.ofInt(self.heap.lengthOf(value));
+	}
+
+	Slot getIndex(Slot target, Slot key) {
+		switch (target.kind) {
+			case SlotKind.List:
+				i64 length = self.heap.lengthOf(target);
+				if (key.kind != SlotKind.Int) {
+					throw ScriptRuntimeError("list index must be an integer");
+				}
+				if (key.bits < 0 || key.bits >= length) {
+					throw ScriptRuntimeError(f"list index {key.bits} out of range (length {length})");
+				}
+				return self.heap.itemOf(target, key.bits);
+			case SlotKind.Map:
+				Slot found = self.heap.read(target, self.keyOf(key));
+				return found.kind == SlotKind.Undefined ? Slot.ofNull() : found;
+			case SlotKind.Text:
+				if (key.kind != SlotKind.Int) {
+					throw ScriptRuntimeError("string index must be an integer");
+				}
+				string text = self.heap.textOf(target);
+				if (key.bits < 0 || key.bits >= text.length) {
+					throw ScriptRuntimeError(f"string index {key.bits} out of range");
+				}
+				return self.heap.makePart(target, text.slice(key.bits, key.bits + 1));
+			default:
+				throw ScriptRuntimeError(f"cannot index value of type '{target.typeName}'");
+		}
+	}
+
+	private string keyOf(Slot key) {
+		if (key.kind != SlotKind.Text) {
+			throw ScriptRuntimeError("map key must be a string");
+		}
+		string name = self.heap.textOf(key);
+		self.usage.workOnText(name.length);
+		return name;
+	}
+
+	/// Reads the property that the code names at the place `site`, which remembers where it is.
+	Slot getField(ScriptProgram program, i64 site, Slot target) {
+		Slot key = program.constants[i64(program.sites[site].constant)];
+		if (target.kind == SlotKind.Map) {
+			self.remember(program, site, target, key);
+		}
+		return self.getIndex(target, key);
+	}
+
+	/// Notes the layout of a map and where it has the key `key`, for the next time. A long key counts as work each time, so it
+	/// always takes the slow way.
+	private void remember(ScriptProgram program, i64 site, Slot map, Slot key) {
+		MapEntry entry = self.heap.map(map);
+		string name = self.heap.textOf(key);
+		if (entry.layout < 0 || name.length >= LIMITS_BYTES_PER_ITEM) {
+			return;
+		}
+		KeySite seen = program.sites[site];
+		if (seen.key < 0) {
+			seen.key = i32(self.heap.layouts.numberOf(name));
+		}
+		i64 place = self.heap.layouts.find(i64(entry.layout), i64(seen.key));
+		seen.layout = place < 0 ? SITE_UNKNOWN : entry.layout;
+		seen.place = i32(place);
+		seen.after = -1;
+		program.sites[site] = seen;
+	}
+
+	void setIndex(Slot target, Slot key, Slot value) {
+		if (!self.permissions.allowMutation) {
+			throw ScriptSandboxError("index assignment is disallowed in read-only sandbox", self.usage.line);
+		}
+		if (target.kind == SlotKind.List) {
+			if (key.kind != SlotKind.Int) {
+				throw ScriptRuntimeError("list index must be an integer");
+			}
+			if (key.bits < 0 || key.bits >= self.heap.lengthOf(target)) {
+				throw ScriptRuntimeError(f"list index {key.bits} out of range");
+			}
+			self.heap.setItem(target, key.bits, value);
+			return;
+		}
+		if (target.kind != SlotKind.Map) {
+			throw ScriptRuntimeError(f"cannot assign index on '{target.typeName}'");
+		}
+		string name = self.keyOf(key);
+		if (self.heap.read(target, name).kind == SlotKind.Undefined) {
+			self.take(1);
+			self.usage.workOnText(name.length);
+			name = self.newKey(key, name);
+			self.heap.addItems(target, self.ownItems());
+		}
+		self.heap.write(target, name, value, self.heap.isFree(key));
+	}
+
+	/// Writes the property that the code names at the place `site`.
+	void setField(ScriptProgram program, i64 site, Slot target, Slot value) {
+		Slot key = program.constants[i64(program.sites[site].constant)];
+		if (target.kind != SlotKind.Map || !self.permissions.allowMutation) {
+			self.setIndex(target, key, value);
+			return;
+		}
+		KeySite seen = program.sites[site];
+		MapEntry entry = self.heap.map(target);
+		if (seen.after >= 0 && entry.layout == seen.layout) {
+			self.take(1);
+			// A collection may have forgotten the layouts.
+			seen = program.sites[site];
+			if (seen.after >= 0) {
+				self.heap.addItems(target, self.ownItems());
+				self.heap.addValue(target.bits, i64(seen.after), value);
+				return;
+			}
+			self.finish();
+		}
+		i32 before = entry.layout;
+		self.setIndex(target, key, value);
+		self.remember(program, site, target, key);
+		seen = program.sites[site];
+		if (before >= 0 && seen.layout >= 0 && seen.layout != before) {
+			seen.after = seen.layout;
+			seen.layout = before;
+			program.sites[site] = seen;
+		}
+	}
+
+	/// The text of a new key, whose memory the map takes. A part of a text is copied, or it would keep the whole text.
+	private string newKey(Slot key, string name) {
+		if (self.heap.isFree(key)) {
+			return name;
+		}
+		self.take(1 + name.length / LIMITS_BYTES_PER_ITEM);
+		return string.fromBytes(name.toBytes());
+	}
+
+	/// A new list of the `count` values in the registers from `first` on.
+	Slot makeList(MemoryRange<Slot> registers, i64 first, i64 count) {
+		self.take(count + 1);
+		i64 items = self.ownItems();
+		Slot made = self.heap.makeList(count, items);
+		self.heap.values.copyRange(i64(self.heap.list(made).first), registers, first, count);
+		return made;
+	}
+
+	/// A new map of the `count` keys and values in the registers from `first` on.
+	Slot makeMap(MemoryRange<Slot> registers, i64 first, i64 count) {
+		self.take(count + 1);
+		return self.fillMap(registers, first, count);
+	}
+
+	private Slot fillMap(MemoryRange<Slot> registers, i64 first, i64 count) {
+		Slot made = self.heap.makeMap(LAYOUT_EMPTY, 0);
+		self.pin(made);
+		for (i64 i = 0; i < count; i += 1) {
+			Slot key = registers[first + i * 2];
+			string name = self.newKey(key, self.keyOf(key));
+			self.heap.write(made, name, registers[first + i * 2 + 1], self.heap.isFree(key));
+		}
+		self.heap.addItems(made, self.ownItems());
+		return made;
+	}
+
+	/// A new map with the `count` keys that the code names from the place `site` on, each of whose values is in the register
+	/// after the one for the key.
+	Slot makeRecord(ScriptProgram program, i64 site, MemoryRange<Slot> registers, i64 first, i64 count) {
+		self.take(count + 1);
+		if (program.sites[site].place > 0) {
+			self.usage.work(i64(program.sites[site].place));
+		}
+		KeySite seen = program.sites[site];
+		if (seen.layout < 0) {
+			for (i64 i = 0; i < count; i += 1) {
+				registers[first + i * 2] = program.constants[i64(program.sites[site + i].constant)];
+			}
+			Slot made = self.fillMap(registers, first, count);
+			seen.layout = self.heap.map(made).layout;
+			seen.place = 0;
+			for (i64 i = 0; i < count; i += 1) {
+				i64 bytes = self.heap.textOf(registers[first + i * 2]).length;
+				seen.place += i32(bytes / LIMITS_BYTES_PER_ITEM);
+			}
+			if (seen.layout >= 0 && self.heap.layouts.countOf(i64(seen.layout)) == count) {
+				program.sites[site] = seen;
+			}
+			return made;
+		}
+		Slot made = self.heap.makeMap(i64(seen.layout), self.ownItems());
+		i64 at = i64(self.heap.map(made).first);
+		for (i64 i = 0; i < count; i += 1) {
+			self.heap.values[at + i] = registers[first + i * 2 + 1];
+		}
+		return made;
+	}
+
+	/// Calls the native function `callee` with the `count` values in the registers from `first` on.
+	Slot callNative(Slot callee, MemoryRange<Slot> registers, i64 first, i64 count) {
+		NativeFunction function = self.natives.get(callee.bits);
+		self.usage.workOnText(function.name.length);
+		return self.natives.call(function, self, NativeArguments(registers, first, count));
+	}
+}
+
+/// How far a value has been formatted or compared, and the bytes of its text.
+class FormatBudget {
+	i64 steps = 0;
+	private i64 bytes = 0;
+
+	FormatBudget() {}
+
+	/// Takes memory for `count` more bytes before the text grows: one item for each 64 of all bytes so far.
+	void add(ScriptOperations operations, i64 count) {
+		i64 before = (self.bytes + LIMITS_BYTES_PER_ITEM - 1) / LIMITS_BYTES_PER_ITEM;
+		self.bytes = Math.satAdd(self.bytes, count);
+		i64 items = (Math.satAdd(self.bytes, LIMITS_BYTES_PER_ITEM - 1) / LIMITS_BYTES_PER_ITEM) - before;
+		if (items > 0) {
+			operations.take(items);
+			operations.usage.work(items);
+		}
+	}
+}
