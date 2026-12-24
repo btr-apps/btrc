@@ -190,7 +190,7 @@ class Packages(Case):
         (workspace.root / "Shapes" / "Solids" / "Cubes.btrc").write_text(
             "public i64 volume(i64 side) {\n\treturn side * side * side;\n}\n")
         for before, expected in (("import Shapes.{Boxes, Lids, Solids.Cubes};", ["40"]),
-                                 ("import Shapes.{Boxes};\nimport Shapes.{Lids, Solids.Cubes};", ["40"]),
+                                 ("import Shapes.{Boxes,};\nimport Shapes.{Lids, Solids.Cubes};", ["40"]),
                                  ("import Shapes.{};\nimport Shapes.Solids.{Cubes};\nimport Shapes.{Lids, Boxes};", ["40"])):
             workspace.main("Console.print(area(Box(2)) + weigh(Lid.light()) + volume(3));", before=f"{before}\n\n")
             result = workspace.build()
@@ -201,7 +201,7 @@ class Packages(Case):
                 ("import Shapes.{Boxes, Missing};", "1:23: error E0112: there's no module 'Shapes.Missing'"),
                 ("import Shapes.{Boxes};\nimport Shapes;", "2:8: error E0112: there's no module 'Shapes'"),
                 ("import Shapes.{Boxes, Solids.{Cubes}};", "1:29: error E0001: expected '}', found '.'"),
-                ("import Shapes.{Boxes,};", "1:22: error E0001: expected a name, found '}'"),
+                ("import Shapes.{Boxes,,};", "1:22: error E0001: expected a name, found ','"),
                 ("import Shapes.;", "1:15: error E0001: expected '{', found ';'")):
             workspace.main("Console.print(true);", before=f"{before}\n\n")
             self.assertEqual(workspace.build().diagnostics, [f"Program.btrc:{expected}"])

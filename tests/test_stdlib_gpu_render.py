@@ -490,7 +490,7 @@ void main() {{
 				}}
 			}} finally {{ hdrSc.close(); }}
 			postCloseSc = metalDev.createSwapchain(SwapchainDesc(16, 16, 60));
-			swapchainOk = frame1Ok && resizeOk && adoptOk && metalDev.executedDraws == 3;
+			swapchainOk = frame1Ok && resizeOk && adoptOk && metalDev.executed.draws == 3;
 		}} finally {{ sc.close(); }}
 	}} finally {{ metalDev.close(); }}
 
@@ -517,7 +517,7 @@ void main() {{
 	GpuDevice softDev = GpuDevice.create(sw, GpuAdapterInfo("sw-parity", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
 	try {{
 		var (sp, sd) = renderParityScene(softDev, ShaderModule.fromSoftware("sceneVert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("texturedFrag", GpuShaderStage.Pixel), ShaderModule.fromSoftware("flatFrag", GpuShaderStage.Pixel, 1, 1, 1, 2), ShaderModule.fromSoftware("solidFrag", GpuShaderStage.Pixel));
-		softPixels = sp; softDepth = sd; softDrawsOk = softDev.executedDraws == 3;
+		softPixels = sp; softDepth = sd; softDrawsOk = softDev.executed.draws == 3;
 	}} finally {{ softDev.close(); }}
 
 	i32 maxDiff = 0; i32 diffPixels = 0; i32 nonClearPixels = 0; i32 depthDiffPixels = 0;
@@ -803,9 +803,9 @@ bool checkRound3Guards(GpuDevice dev, IGpuBackend backend) {{
 		GpuCommandEncoder e = dev.createCommandEncoder("r3-s2-s3");
 		try {{ e.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(ms4.id, GpuLoadOp.Clear, GpuStoreOp.DontCare, 0.0, 0.0, 0.0, 1.0, 0, 0, d3.id)], null)); e.endRenderPass(); dev.queue.submit(e.finish()); }} catch (InvalidArgumentError err) {{ s2D3 = true; }}
 		try {{ dev.createTextureWithDesc(GpuTextureDesc(4, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D1, 1, 1, 1)).close(); }} catch (InvalidArgumentError err) {{ s2D1 = true; }}
-		i64 cp0 = backend.executedCopies;
+		i64 cp0 = backend.executed.copies;
 		e.reset(); e.generateMipmaps(mip1Tex.id); dev.queue.submit(e.finish());
-		s3Mip1 = backend.executedCopies == cp0 + 1;
+		s3Mip1 = backend.executed.copies == cp0 + 1;
 	}} finally {{ mip1Tex.close(); }} }} finally {{ d3.close(); }} }} finally {{ ms4.close(); }}
 	return s1Mismatch && s1Closed && s2D3 && s2D1 && s3Mip1;
 }}

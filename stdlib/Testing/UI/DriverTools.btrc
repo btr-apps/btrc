@@ -6,13 +6,12 @@ import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Core.Time.Clock;
 import Library.Crypto.SHA256;
-import Library.Image.PngCodec;
+import Library.Image.{Image, PngCodec};
 import Library.System.File;
 import Library.System.Path;
 import Library.System.ProcessMetrics;
 import Library.Testing.Goals;
 import Library.Testing.Measure;
-import Library.Testing.UI.ImageDiff;
 import Library.Testing.UI.LayoutAudit;
 import Library.Testing.UiTelemetry;
 import Library.Testing.UiWatchdog;
@@ -401,8 +400,8 @@ class DriverTools {
 			validateDriverOutputPath(path);
 		}
 		self.target.captureFrame(self.captured);
-		RgbaFrame frame = self.captured.frame;
-		MemoryRange<u8> png = PngCodec.encode(ImageDiff.imageOf(frame));
+		Image frame = self.captured.copy();
+		MemoryRange<u8> png = PngCodec.encode(frame);
 		Map<string, JSONValue> answer = {"width": JSONValue.Int(frame.width), "height": JSONValue.Int(frame.height), "bytes": JSONValue.Int(png.length), "sha256": JSONValue.Text(SHA256.hashHex(frame.bytes)), "png_sha256": JSONValue.Text(SHA256.hashHex(png))};
 		if (path != null) {
 			File.writeBytes(path, png);

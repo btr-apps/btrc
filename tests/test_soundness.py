@@ -198,21 +198,21 @@ class Soundness(Programs):
     def test_a_call_that_drops_an_object_ends_what_is_proven(self):
         last = """
         class Last {
-            public static Last? one = null;
             Vector<i64> v;
             public Last(Vector<i64> v) { self.v = v; }
             ~Last() { try { self.v.clear(); self.v.push(7); } catch (IError e) { } }
         }
         class Plain { public i64 n = 0; public i64 get() { return self.n; } }
         struct Pair { public i64 n = 0; public i64 made() { return make(); } }
-        i64 make() { Plain one = Plain(); Last.one = null; return one.n; }
+        i64 empty(Vector<i64> v) { Last last = Last(v); return v.length; }
+        i64 make() { return empty([1]); }
         i64 given(i64 n = make()) { return n; }
         """
-        self.prints(["checked 1"], "Vector<i64> v = [11, 22, 33];", "Last.one = Last(v);",
+        self.prints(["checked 1"], "Vector<i64> v = [11, 22, 33];",
                     'try { Console.print(third(v)); } catch (IndexError e) { Console.print(f"checked {v.length}"); }',
-                    before=last + "i64 third(Vector<i64> v) { i64 i = 2; if (i < v.length) { make(); return v[i]; } return -1; }")
+                    before=last + "i64 third(Vector<i64> v) { i64 i = 2; if (i < v.length) { empty(v); return v[i]; } return -1; }")
         for code in ("i64 n = make();", "make();", "i64 n = pair.made();", "i64 n = given();", "i64 n = i > 1 ? make() : 0;",
-                     "if (make() == 0) { }", "while (make() == 1) { }", "i64 n = 0; n += make();", "Last.one = null;",
+                     "if (make() == 0) { }", "while (make() == 1) { }", "i64 n = 0; n += make();", "Last([1]);",
                      "for (i64 k = 0; k < 2; k += 1) { Function<i64()> f = () => q.n; }", "(i64, i64) two = (make(), 1);"):
             for use in ("return v[i];", "v[i] = 5; return 0;"):
                 with self.subTest(code, use=use):
@@ -245,13 +245,12 @@ class Soundness(Programs):
         types = """
         class P { public i64 id; public P(i64 id) { self.id = id; } }
         class Last {
-            public static Last? one = null;
             Vector<P> v;
             public Last(Vector<P> v) { self.v = v; }
             ~Last() { try { cut(self.v); } catch (IError e) { } }
         }
         i64 cut(Vector<P> v) { v[2].id = 44; v[2] = P(55); v.clear(); v.push(P(7)); return 0; }
-        i64 made() { Last.one = null; return 0; }
+        i64 made() { Last last = Last([P(1)]); return 0; }
         """
         for before, after in (("return ", " + {};"), ("i64 s = 0; s += ", " + {}; return s;"), ("return Math.max(", ", {});"),
                               ("var (a, b) = (", ", {}); return a + b;"), ("return ", " + (i > 1 ? {} : 0);")):
@@ -895,8 +894,8 @@ class Soundness(Programs):
     def test_what_a_task_captures_is_checked_again_when_its_type_changes(self):
         workspace = self.prints(["3"], "Fixed three = Fixed();", "Console.print(spawn(() => three.size()).join());",
                                 before="import Gallery.Fixed;\n",
-                                Fixed="public class Fixed { @send public i64 size() { return 3; } }")
-        workspace.write("Fixed.btrc", "public class Fixed { public i64 size() { return 3; } }")
+                                Fixed="public class Fixed { public i64 n = 0; @send public i64 size() { return 3; } }")
+        workspace.write("Fixed.btrc", "public class Fixed { public i64 n = 0; public i64 size() { self.n += 1; return 3; } }")
         self.assertIn("sharedMut", str(workspace.build().diagnostics))
 
     # Contracts

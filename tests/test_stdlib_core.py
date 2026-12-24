@@ -22,18 +22,21 @@ from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 
-def _run_prog(code: str) -> list[str]:
+def _run_prog(code: str, no_rings: bool = False) -> list[str]:
+    """What a program prints. With `no_rings` it is an error if it leaves objects that keep each other."""
     with tempfile.TemporaryDirectory() as raw:
         td = Path(raw)
         pkg = td / "CoreTest"
         pkg.mkdir()
         (pkg / "btrc.toml").write_text(manifest("CoreTest", "Library.Core"))
         (pkg / "Main.btrc").write_text(code)
-        res = build(pkg, td / "store", jobs=2)
+        res = build(pkg, td / "store", jobs=2, profile="debug" if no_rings else "")
         if res.diagnostics:
             raise AssertionError("\n".join(res.diagnostics))
-        out = subprocess.run([res.executable], check=True, capture_output=True, text=True).stdout
-        return out.splitlines()
+        ran = subprocess.run([res.executable], check=True, capture_output=True, text=True)
+        if no_rings and ran.stderr:
+            raise AssertionError(ran.stderr)
+        return ran.stdout.splitlines()
 
 
 class TestStdlibCorePrelude(unittest.TestCase):
@@ -743,9 +746,9 @@ void main() {
 
 		wcSoundOk = afterInsertOk && afterUpdateOk && reentOk && clearedOk && reuseAfterClear && optIntOk && optObjOk;
 	}
-	Console.print(f"wc_sound:{wcSoundOk && Runtime.collectCycles() == 0}");
+	Console.print(f"wc_sound:{wcSoundOk}");
 }
-""")
+""", no_rings=True)
         self.assertEqual(lines, ["cellbox:true", "reactive:true", "wc_sound:true"])
 
     def test_step19_weakref_json_opt_and_24bit_codecs(self):

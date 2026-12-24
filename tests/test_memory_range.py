@@ -198,10 +198,10 @@ class Ranges(Case):
         struct Pair { public MemoryRange<i64> a; public MemoryRange<i64> b; }
         """)
 
-    def test_a_range_keeps_its_memory_and_a_cycle_through_one_ends(self):
+    def test_a_range_keeps_its_memory_and_an_object_that_closes_its_own_ends(self):
         self.prints(["15 2", "10"], "MemoryRange<i64> kept = firstTwo();",
                     'Console.print(f"{kept[0] + kept[1]} {kept.length}");',
-                    "for (i64 i = 0; i < 10; i += 1) { knot(); }", "Runtime.collectCycles();",
+                    "for (i64 i = 0; i < 10; i += 1) { knot(); }",
                     "Console.print(Knot.ended);", before="""
         MemoryRange<i64> firstTwo() { Vector<i64> list = [7, 8, 9]; return list.memoryRange().sliceTo(2); }
         class Knot {
@@ -210,7 +210,7 @@ class Ranges(Case):
             public MemoryRange<Knot>? open = null;
             ~Knot() { Knot.ended += 1; }
         }
-        void knot() { Knot made = Knot(); made.list.push(made); made.open = made.list.memoryRange(); }
+        void knot() { Knot made = Knot(); made.list.push(made); made.open = made.list.memoryRange(); made.open = null; made.list.clear(); }
         """)
 
     def test_only_new_memory_and_a_range_of_a_list_allocate(self):

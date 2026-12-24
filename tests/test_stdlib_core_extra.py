@@ -29,20 +29,22 @@ from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 
-def _run_prog(code: str, args: list[str] | None = None) -> tuple[list[str], float]:
+def _run_prog(code: str, args: list[str] | None = None, no_rings: bool = False) -> tuple[list[str], float]:
+    """What a program prints, and how long it ran. With `no_rings` it is an error if it leaves objects that keep each
+    other."""
     with tempfile.TemporaryDirectory() as raw:
         td = Path(raw)
         pkg = td / "CoreExtraTest"
         pkg.mkdir()
         (pkg / "btrc.toml").write_text(manifest("CoreExtraTest", "Library.Core"))
         (pkg / "Main.btrc").write_text(code)
-        res = build(pkg, td / "store", jobs=4)
+        res = build(pkg, td / "store", jobs=4, profile="debug" if no_rings else "")
         if res.diagnostics:
             raise AssertionError("\n".join(res.diagnostics))
         t0 = time.perf_counter()
         proc = subprocess.run([res.executable, *(args or [])], capture_output=True, text=True)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        if proc.returncode != 0:
+        if proc.returncode != 0 or no_rings and proc.stderr:
             raise AssertionError(f"exit {proc.returncode}\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
         return proc.stdout.splitlines(), elapsed_ms
 
@@ -50,7 +52,6 @@ def _run_prog(code: str, args: list[str] | None = None) -> tuple[list[str], floa
 class TestStdlibCoreExtra(unittest.TestCase):
     def test_collections_all_and_weighted_cache_zero_cycles(self):
         lines, _ = _run_prog("""
-import Library.Core.Memory.Runtime;
 import Library.Core.Collections.{Array, Deque, FlatIntMap, Handle, Heap, HandleTable, PersistentMap, WeightedCache, IntervalIndex, RangeMaximum};
 @realtime i64 flatIntLookupRt(FlatIntMap m, i64 k) { return m.has(k) ? (m.get(k) || -1) : -1; }
 @realtime bool flatIntRemoveRt(FlatIntMap m, i64 k) { return m.remove(k); }
@@ -135,8 +136,6 @@ void main() {
 			&& evictedKeys[1] == "cb2:c" && evictedIds[1] == 3;
 		Console.print(f"wc:{okCache}");
 	}
-	i64 cycles = Runtime.collectCycles();
-	Console.print(f"wc_cycles:{cycles}");
 
 	// IntervalIndex point & range overlap queries
 	IntervalIndex<string> idx = IntervalIndex<string>();
@@ -168,10 +167,10 @@ void main() {
 	flatIntClearRt(fm);
 	Console.print(f"fm:{fmOk && fm.isEmpty && fm.capacity == capBeforeClear && flatIntLookupRt(fm, I64_MIN) == -1}");
 }
-""")
+""", no_rings=True)
         self.assertEqual(lines, [
             "arr:39:0:10:3", "dq:-19:19:28", "heap:true:a:mid", "ht:v1:true:true:true:v3:true:2",
-            "pm:0:120:119:50:9999:true:true", "wc:true", "wc_cycles:0", "ii:2:2:3", "rm:9:100:4:true", "fm:true",
+            "pm:0:120:119:50:9999:true:true", "wc:true", "ii:2:2:3", "rm:9:100:4:true", "fm:true",
         ])
 
     def test_pools_all(self):
@@ -840,7 +839,6 @@ void main() {
 		i64 beforeSet = dh.v; ds.value = 100;
 		Console.print(f"react_drop:{beforeSet == 5 && dh.v == 5}");
 	}
-	Console.print(f"react_cycles:{Runtime.collectCycles()}");
 
 	string deep = "[".repeat(70) + "1" + "]".repeat(70);
 	StringBuilder ctrl = StringBuilder(); ctrl.append("a = \\"x"); ctrl.appendByte(7); ctrl.append("\\"");
@@ -909,10 +907,10 @@ void main() {
 }
 """, args=[z_slip.hex(), z_abs.hex(), bytes(z_trunc).hex(), bytes(z_zip64).hex(),
            bytes(gz_bad_crc).hex(), bytes(gz_bad_hcrc).hex(), bytes(zl_bad).hex(),
-           br_dup.hex(), br_over.hex(), br_single_cl.hex(), br_complex_multi.hex()])
+           br_dup.hex(), br_over.hex(), br_single_cl.hex(), br_complex_multi.hex()], no_rings=True)
 
         self.assertEqual(lines, [
-            "react_batch:true", "react_drop:true", "react_cycles:0", "toml_strict:true", "glob_strict:true",
+            "react_batch:true", "react_drop:true", "toml_strict:true", "glob_strict:true",
             "zip_strict:true", "comp_strict:true", "misc_strict:true",
         ])
 

@@ -201,17 +201,16 @@ void main() {
         self.assertEqual(lines, ["15", "30", "45", "v=21", "22"])
 
     def test_memory_arc_cycles_weak_and_exceptions(self):
-        lines = _run("""import Library.Core.Memory.Runtime;
-class Node {
+        lines = _run("""class Node {
 	public string name;
 	public Node? next = null;
 	@weak public Node? back = null;
 	public Node(string name) { self.name = name; }
 }
 
-class CycleNode {
-	public CycleNode? peer = null;
-	public CycleNode() {}
+class PeerNode {
+	public PeerNode? peer = null;
+	public PeerNode() {}
 }
 
 i64 runGuarded(bool fail) {
@@ -240,20 +239,22 @@ void main() {
 		Node? check = b.back;
 		Console.print(check != null ? check.name : "gone");
 	}
-	Console.print(Runtime.collectCycles());
-	// Deliberate strong cycle is reclaimed by cycle collector.
+	// Two objects that keep each other end once one of them lets go.
+	@weak PeerNode? seen = null;
 	{
-		CycleNode c1 = CycleNode();
-		CycleNode c2 = CycleNode();
+		PeerNode c1 = PeerNode();
+		PeerNode c2 = PeerNode();
 		c1.peer = c2;
 		c2.peer = c1;
+		seen = c2;
+		c1.peer = null;
 	}
-	Console.print(Runtime.collectCycles() >= 2);
+	Console.print(seen == null);
 	Console.print(runGuarded(false));
 	Console.print(runGuarded(true));
 }
 """)
-        self.assertEqual(lines, ["a", "0", "true", "102", "110"])
+        self.assertEqual(lines, ["a", "true", "102", "110"])
 
     def test_concurrency_threads_atomic_and_parallel_for(self):
         lines = _run("""import Library.Core.Concurrency.{Atomic, Task};
