@@ -186,7 +186,7 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     def written(definition: Template, value: Template) -> tuple[str, int, str]:
         filled, text = (each.fill(lambda s: fill_lambda_slot(writer, core, s, env, param_texts, body_lines, extra))
                         for each in (definition, value))
-        writer.closures.append(filled)
+        writer.closures.append(writer.on_line(core, filled))
         return text, value.precedence, value.operator
 
     if core.feature.callable in ("reference", "bound"):
@@ -216,12 +216,7 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     body_lines = list(box_params(inner, param_locals)) + c_enter
     for stmt in stmts:
         inner.statements.append(([], []))
-        line = inner.emit(stmt)[0]
-        before, after = inner.statement()
-        body_lines.append("\n".join([*before, line, *after]) if line else "")
-        if inner.pending_locals and inner.scopes:
-            inner.scopes[-1].extend(inner.pending_locals)
-            inner.pending_locals.clear()
+        body_lines.append(inner.end_statement(stmt, inner.emit(stmt)[0]))
     if not flow_analysis.ends(stmts, "any"):
         body_lines += [inner.release(loc) for loc in reversed(inner.scopes[-1])]
         body_lines += list(reversed(inner.fn_leave))

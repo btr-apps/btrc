@@ -13,7 +13,7 @@ const i64 POWER_MAX_BATTERY_PERCENT = 100;
 	}
 	try {
 		string rawCap = File.readText(capPath).trim();
-		string rawStat = File.readText(statPath).trim().toLowerAscii();
+		string rawStat = File.readText(statPath).trim().toLowerASCII();
 		i64? parsed = rawCap.parseI64();
 		u8? pct = null;
 		if (parsed != null && parsed >= 0) {

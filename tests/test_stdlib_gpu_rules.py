@@ -34,7 +34,7 @@ string mslSource() {{
 
 ShaderModule metal(string name, GpuShaderStage stage, Vector<ShaderBindingInfo>? bindings = null, i32 x = 1, i32 y = 1, i32 z = 1, Vector<ShaderVariable>? inputs = null) {{
 	Vector<ShaderVariable>? outputs = stage == GpuShaderStage.Pixel ? [ShaderVariable(0)] : null;
-	return ShaderModule(ShaderFormat.Msl, ShaderReflection(name, stage, x, y, z, bindings, null, 0, 0, 0, inputs, outputs), mslSource());
+	return ShaderModule(ShaderFormat.Msl, ShaderReflection(name, stage, workgroupX = x, workgroupY = y, workgroupZ = z, bindings = bindings, inputs = inputs, outputs = outputs), mslSource());
 }}
 
 void main() {{
@@ -84,7 +84,7 @@ D3D12_MAIN = HLSL_KERNEL_SRC + f"""
 ShaderModule dxil(string name, GpuShaderStage stage, Vector<ShaderBindingInfo>? bindings = null, i32 x = 1, i32 y = 1, i32 z = 1) {{
 	Map<string, string> sources = {{{", ".join(f"{json.dumps(name)}: {json.dumps(source)}" for name, (_, source) in HLSL.items())}}};
 	string profile = stage == GpuShaderStage.Vertex ? "vs_5_0" : (stage == GpuShaderStage.Pixel ? "ps_5_0" : "cs_5_0");
-	return ShaderModule.fromEmbedded(ShaderFormat.Dxil, ShaderReflection(name, stage, x, y, z, bindings), compileHlsl(name, profile, sources[name] || ""));
+	return ShaderModule.fromEmbedded(ShaderFormat.Dxil, ShaderReflection(name, stage, workgroupX = x, workgroupY = y, workgroupZ = z, bindings = bindings), compileHlsl(name, profile, sources[name] || ""));
 }}
 
 /// "numbered" as btrc compiles it: it adds the first vertex and the first instance, which are in b0 of space 1.

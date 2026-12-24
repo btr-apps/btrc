@@ -201,17 +201,16 @@ void main() {
         self.assertEqual(lines, ["15", "30", "45", "v=21", "22"])
 
     def test_memory_arc_cycles_weak_and_exceptions(self):
-        lines = _run("""import Library.Core.Memory.Runtime;
-class Node {
+        lines = _run("""class Node {
 	public string name;
 	public Node? next = null;
 	@weak public Node? back = null;
 	public Node(string name) { self.name = name; }
 }
 
-class CycleNode {
-	public CycleNode? peer = null;
-	public CycleNode() {}
+class PeerNode {
+	public PeerNode? peer = null;
+	public PeerNode() {}
 }
 
 i64 runGuarded(bool fail) {
@@ -240,20 +239,22 @@ void main() {
 		Node? check = b.back;
 		Console.print(check != null ? check.name : "gone");
 	}
-	Console.print(Runtime.collectCycles());
-	// Deliberate strong cycle is reclaimed by cycle collector.
+	// Two objects that keep each other end once one of them lets go.
+	@weak PeerNode? seen = null;
 	{
-		CycleNode c1 = CycleNode();
-		CycleNode c2 = CycleNode();
+		PeerNode c1 = PeerNode();
+		PeerNode c2 = PeerNode();
 		c1.peer = c2;
 		c2.peer = c1;
+		seen = c2;
+		c1.peer = null;
 	}
-	Console.print(Runtime.collectCycles() >= 2);
+	Console.print(seen == null);
 	Console.print(runGuarded(false));
 	Console.print(runGuarded(true));
 }
 """)
-        self.assertEqual(lines, ["a", "0", "true", "102", "110"])
+        self.assertEqual(lines, ["a", "true", "102", "110"])
 
     def test_concurrency_threads_atomic_and_parallel_for(self):
         lines = _run("""import Library.Core.Concurrency.{Atomic, Task};
@@ -280,9 +281,9 @@ import Library.Core.Compression.Zip;
 import Library.Core.Text.Regex;
 import Library.Core.Time.DateTime;
 import Library.System.Path;
-import Library.Net.Url;
-import Library.Net.MimeType;
-import Library.Net.HttpStatus;
+import Library.Net.URL;
+import Library.Net.MIMEType;
+import Library.Net.HTTPStatus;
 import Library.Crypto.SHA256;
 import Library.Scripting.Engine;
 
@@ -301,8 +302,8 @@ void main() {
 	DateTime dt = DateTime.fromUnixSeconds(0);
 	Console.print(dt.formatISO8601());
 	Console.print(Path.normalize("/a/b/../c/./app.json"));
-	Url u = Url.parse("https://example.com:8443/api/v1?x=1");
-	Console.print(f"{u.host}:{u.effectivePort || 0}:{MimeType.fromPath("/c/app.json")}:{HttpStatus.reasonPhrase(200)}");
+	URL u = URL.parse("https://example.com:8443/api/v1?x=1");
+	Console.print(f"{u.host}:{u.effectivePort || 0}:{MIMEType.fromPath("/c/app.json")}:{HTTPStatus.reasonPhrase(200)}");
 	ScriptEngine eng = ScriptEngine();
 	Console.print(eng.eval("let xs = [1, 2, 3, 4]; let s = 0; for (let x in xs) { s = s + x * x; } s;").toString());
 }
@@ -451,13 +452,13 @@ void main() {
 
     def test_step16_round2_safety_regressions(self):
         # BufferPool full-backing check across asBytes/reinterpret slices, Deque 2^62 overflow guard,
-        # WeightedCache overflow-safe eviction, HttpCodec 3-digit status & CTL reasonPhrase,
+        # WeightedCache overflow-safe eviction, HTTPCodec 3-digit status & CTL reasonPhrase,
         # ScriptBytecode captures cap + MakeClosure pre-charge.
         lines = _run("""
 import Library.Core.Memory.BufferPool;
 import Library.Core.Collections.Deque;
 import Library.Core.Collections.WeightedCache;
-import Library.Net.Http;
+import Library.Net.HTTP;
 import Library.Scripting.{Bytecode, Engine, Error, OpcodeTable, Permissions, VM};
 
 void main() {
@@ -486,13 +487,13 @@ void main() {
 	wc.put("b", 2, 5000000000000000000);
 	bool wcOk = wc.length == 1 && wc.totalWeight == 5000000000000000000 && wc.evictions == 1 && !wc.has("a") && wc.has("b");
 
-	// 4. HttpCodec rejects 4-digit status codes ("0200") and CTL bytes in reasonPhrase.
+	// 4. HTTPCodec rejects 4-digit status codes ("0200") and CTL bytes in reasonPhrase.
 	bool badStatus = false;
-	try { HttpCodec.decodeResponse("HTTP/1.1 0200 OK\\r\\n\\r\\n".toBytes()); } catch (FormatError e) { badStatus = true; }
+	try { HTTPCodec.decodeResponse("HTTP/1.1 0200 OK\\r\\n\\r\\n".toBytes()); } catch (FormatError e) { badStatus = true; }
 	bool badReason = false;
 	try {
-		HttpResponse r = HttpResponse(200, "OK\\r\\nInjected: 1");
-		HttpCodec.encodeResponse(r);
+		HTTPResponse r = HTTPResponse(200, "OK\\r\\nInjected: 1");
+		HTTPCodec.encodeResponse(r);
 	} catch (FormatError e) { badReason = true; }
 
 	// 5. ScriptBytecode verifier rejects > 256 captures; Map rehashes after compact to 0.
@@ -600,7 +601,7 @@ void main() {
 	jobs.add(3, JobPriority.Visible, 200, 0, now);
 	jobs.add(1, JobPriority.Visible, 50, 0, now);
 	jobs.add(2, JobPriority.Visible, 100, 0, now);
-	bool wasStaleTaken = jobs.add(-2, JobPriority.Critical, 0, 0, old);
+	bool wasStaleTaken = !jobs.add(-2, JobPriority.Critical, 0, 0, old).isNone;
 	gate.push(1);
 	Console.print(f"{order.pop() || 0} {order.pop() || 0} {order.pop() || 0} {order.pop() || 0}");
 	Console.print(f"{wasStaleTaken}, {staleRan.get()} ran, {group.droppedCount} dropped");
@@ -610,7 +611,7 @@ void main() {
 
     def test_core_sin_eating_helpers(self):
         lines = _run("""
-import Library.Core.Bytes.{Ascii, Bits};
+import Library.Core.Bytes.{ASCII, Bits};
 import Library.Core.Data.JSON;
 import Library.Core.Math;
 
@@ -623,8 +624,8 @@ void main() {
 	b.copyRange(2, b, 1, 4);
 	bool rangeOk = a[1] == 0 && a[2] == 7 && a[5] == 7 && a[6] == 0
 		&& b[1] == 7 && b[2] == 7 && b[5] == 7 && !b.tryCopyRange(6, a, 0, 4);
-	bool ascOk = Ascii.hexNibble('a') == 10 && Ascii.hexNibble('F') == 15 && Ascii.hexNibble('9') == 9
-		&& Ascii.hexNibble('z') == -1 && Ascii.isSpace('\\t') && Ascii.toLowerByte('Z') == 'z'
+	bool ascOk = ASCII.hexNibble('a') == 10 && ASCII.hexNibble('F') == 15 && ASCII.hexNibble('9') == 9
+		&& ASCII.hexNibble('z') == -1 && ASCII.isSpace('\\t') && ASCII.toLowerByte('Z') == 'z'
 		&& I64_MAX == 9223372036854775807 && I64_MIN == -9223372036854775808;
 	u16 subH = Bits.f32ToF16Bits(Math.f32FromBits(0x33400000));
 	u16 oneH = Bits.f32ToF16Bits(1.5);

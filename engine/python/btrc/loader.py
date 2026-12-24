@@ -53,7 +53,7 @@ class Type:
     flattens = False  # whether one of itself is itself: see @flattens
     components = 0  # lane count for @components(N) generic vector types
     layout: tuple | None = None  # POD (size, align) or multipliers, and the most bytes and local bytes: @layout
-    derives: tuple = ()  # @derives (req_cats, grant_cat, min_fields, member) on a generic type
+    derives: tuple = ()  # @derives (req_cats, grant_cat, min_fields, makes) on a generic type
     category: str | None = None  # the first category it is in, which a message names it by
 
     def __init__(self, name: str, categories: frozenset[str], lowest: int | float | None = None,
@@ -114,6 +114,8 @@ class Language(Spelling):
         self.setters: dict[str, Feature] = {}  # @lvalue core feature name -> its @assignTarget feature
         self.operators: dict[str, Feature] = {}  # operator name (e.g. `operator +`) -> its @overload Feature
         self.operator_categories: dict[str, str] = {}  # operator name -> category added to types declaring it
+        # operator name -> the category of types that have a method of an interface too, that interface, and the method
+        self.keys: dict[str, tuple[str, str, str]] = {}
         self.pattern_operators, self.setter_operators, self.op_feats = {}, {}, frozenset()
         self.method_call: Feature | None = None  # the core feature that calls a method on an object
         self.named_argument: Feature | None = None  # the @namedArgument feature for `name = value` arguments
@@ -140,6 +142,7 @@ class Language(Spelling):
         self.weak_declare: Feature | None = None  # @weak feature declaring a weak variable
         self.weak_effects: tuple[str, ...] = ()  # @effect tags produced by creating or storing a @weak reference
         self.box_effects: frozenset[str] = frozenset()  # @effect tags on `@synthesized(cell)` value parameter
+        self.waits: frozenset[str] = frozenset()  # @effect tags of the features with @waits
         self.texts: frozenset[str] = frozenset()  # the types of string literals, whose objects never change
         self.heap_categories: frozenset[str] = frozenset()  # categories whose every type is a heap object
 
@@ -291,8 +294,8 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     declared = [(feature, category) for feature in language.features for parameter in feature.parameters
                 if parameter.kind == "TypeName" and parameter.has("declares") for category in (
                     feature.generics.get(parameter.of), *feature.categories)]
-    op_cats = {str(f.annotation("overload").named["category"]) for f in language.features
-               if f.annotation("overload") and "category" in f.annotation("overload").named}
+    op_cats = {str(f.annotation("overload").named[name]) for f in language.features if f.annotation("overload")
+               for name in ("category", "key") if name in f.annotation("overload").named}
     register_categories(language, declared, op_cats, collect_variant_categories(language.features))
     symbols, keywords = set(ALONE) | {"."}, set()
     for feature in language.features:
@@ -302,6 +305,9 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
             language.operators[name] = feature
             if feature.overload_category:
                 language.operator_categories[name] = feature.overload_category
+                if key := feature.annotation("overload").named.get("key"):
+                    method = str(feature.annotation("overload").named["hash"])
+                    language.keys[name] = str(key), language.prelude[method.partition(".")[0]], method
         literals = part_literals(feature.parts)
         keywords.update(literal for literal in literals if literal.isidentifier() and literal not in feature.contextual)
         symbols.update(literal for literal in literals if not literal.isidentifier())
@@ -375,6 +381,7 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
                                      if (ea := p.annotation("effect")) is not None for v in ea.values)
     language.tasks = frozenset(split(f.result)[0] for f in language.features if any(
         language.box_effects and language.box_effects <= qualifiers(p.kind)[0] for p in f.parameters))
+    language.waits = frozenset(f"{e}:{f.label}" for f in language.features if f.annotation("waits") for e in f.effects)
     language.texts = frozenset(f.result for f in language.features if any(p.takes == "String" for p in f.parameters))
     language.forbid_labels = sorted(
         [(frozenset(f.forbids), f.label) for f in language.features if f.forbids and f.kind in language.effect_kinds],

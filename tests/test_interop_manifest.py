@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from native_macos import live_macos
-from test_interop_safety import BINDING, BOX_RULES, ROOT, Interop
+from test_interop_safety import BINDING, BOX_RULES, LATE, ROOT, TICK, Interop
 
 from btrc import bind_gen, conventions, loader
 
@@ -292,13 +292,16 @@ class MethodsOfObjectiveC(Interop):
             "static CFArrayRef kept;\n"
             "static inline CFArrayRef box_copy(void) CF_RETURNS_NOT_RETAINED;\n"
             "static inline CFArrayRef box_copy(void) { if (!kept) kept = made(); return kept; }\n"
+            "static inline void box_lend(CFArrayRef *CF_RETURNS_NOT_RETAINED out) { *out = box_copy(); }\n"
+            "static inline void box_give(CFArrayRef *CF_RETURNS_RETAINED out) { *out = made(); }\n"
             "static inline int64_t box_owners(CFArrayRef box) { return CFGetRetainCount(box); }\n")
-        for name, owners in (("box_get", 1), ("box_all", 1), ("box_copy", 2)):
+        for name, owners in (("box_get", 1), ("box_all", 1), ("box_copy", 2), ("box_lend", 2), ("box_give", 1)):
             with self.subTest(name=name):
                 self.prints([str(owners)], (
                     'symbols = []\n[[native.bindings]]\nmodule = "App.Box"\nheader = ["box.h"]\n'
                     f'symbols = ["{name}", "box_owners"]\n[native.bindings.resources]\nBox = {{ types = ["CFArrayRef"] }}\n'
-                    '[[native.libraries]]\nframework = "CoreFoundation"\n'),
+                    + f'[native.bindings.overrides.{name}]\nparameters = {{ out = "out" }}\n' * (name in ("box_lend", "box_give"))
+                    + '[[native.libraries]]\nframework = "CoreFoundation"\n'),
                     header, (
                     f"import App.Box;\n\nvoid main() {{\n\tBox? box = {name}();\n\tif (box != null) {{\n"
                     "\t\tConsole.print(box_owners(box));\n\t}\n}\n"))
@@ -398,6 +401,41 @@ class Resources(Interop):
             "\t\t\tAny? described = CFCopyDescription(error);\n\t\t}\n\t}\n}\n"))
 
 
+class WhatHeadersSay(unittest.TestCase):
+    """The compiler gives the reader attributes in place of macros, and what they say of an object is easily lost."""
+
+    OWNERS = ("cf_returns_retained", "cf_returns_not_retained", "ns_returns_retained", "ns_returns_not_retained")
+    CONSUMED = ("cf_consumed", "ns_consumed")
+
+    def read(self, target: str, headers: list[str]) -> tuple[dict, dict]:
+        """The functions that the headers declare, and the words of each declaration."""
+        language, texts = loader.load(ROOT / "spec"), {}
+        job = {"module": "App.Raw", "conventions": "apple", "target": target, "flags": [], "other": "", "native": True,
+               "language": str(ROOT / "spec"), "identity": "", "cc": "cc", "files": [(name, True, "") for name in headers],
+               "symbols": ["NSObject.new"], "extras": {}, "overrides": {}, "quote_dirs": [], "search_dirs": []}
+        return bind_gen.read_unit(job, language, conventions.load_surface(language), statements=texts)[1].functions, texts
+
+    @live_macos
+    def test_owners_and_availability_are_read(self):
+        functions, texts = self.read("macos", ["Foundation/Foundation.h", "Metal/Metal.h", "CoreVideo/CoreVideo.h"])
+        kinds = {kind: [fn for fn in functions.values() if fn.kind == kind] for kind in ("c_fn", "objc_msg")}
+        for kind, found in kinds.items():
+            with self.subTest(kind=kind):
+                self.assertGreater(sum(bool(fn.result.ownership_attr) for fn in found), 0)
+                self.assertGreater(sum(any(p.type.ownership_attr for p in fn.params) for fn in found), 0)
+                self.assertGreater(sum(bool(fn.availability) for fn in found), 0)
+        lost = []
+        for name in texts.keys() & functions.keys():
+            words, fn = set(texts[name]), functions[name]
+            if fn.kind == "c_fn" and (
+                    not words.isdisjoint(self.OWNERS) and not (
+                        fn.result.ownership_attr or any(p.type.ownership_attr for p in fn.params))
+                    or not words.isdisjoint(self.CONSUMED) and not any(p.type.ownership_attr for p in fn.params)
+                    or "availability" in words and not fn.availability):
+                lost.append(name)
+        self.assertEqual([], sorted(lost))
+
+
 class Statements(unittest.TestCase):
     """What `btrc-build bind` writes a file of declarations from."""
 
@@ -428,6 +466,31 @@ class Statements(unittest.TestCase):
              "hidden": "typedef struct hidden hidden", "twice": "static inline int twice ( int n ) { return 2 * n ; }"},
             {name: " ".join(tokens) for name, tokens in texts.items()})
         self.assertEqual(("area_v2", ""), (unit.functions["area"].symbol, unit.functions["area_v2"].symbol))
+
+
+class Threads(Interop):
+    """Each callback says which thread C calls it on. tests/test_threads.py has what a closure can touch there."""
+
+    FIRE = 'symbols = ["fire"]\n'
+    CALL = 'calls = [{ symbol = "keep", fn = "fn", ctx = "ctx" }]\n'
+
+    def test_a_callback_says_which_thread_calls_it(self):
+        message = "must say which thread C calls it on"
+        for wrong in ("", "realtime = false\n", 'realtime = true\nthread = "worker"\n'):
+            with self.subTest(wrong=wrong):
+                self.refuses(f"callback 'Tick' {message}", self.FIRE + TICK + wrong + self.CALL, LATE)
+        self.refuses("'main' in 'native.bindings.callbacks.thread' isn't one of ui, caller, worker",
+                     self.FIRE + TICK + 'thread = "main"\n' + self.CALL, LATE)
+        for table, more in (("delegate", 'objc-name = "Other"\n'), ("com-sink", "")):
+            with self.subTest(table=table):
+                self.refuses(f"{table} 'Other' {message}",
+                             f'symbols = []\n[[native.bindings.{table}s]]\nname = "Other"\n{more}', LATE)
+
+    def test_a_callback_during_a_call_can_change_what_the_caller_has(self):
+        self.prints(["2"], self.FIRE + TICK + 'thread = "caller"\n' + self.CALL, LATE, (
+            "class Counter {\n\tpublic i32 count = 0;\n}\n\nvoid main() {\n\tCounter counter = Counter();\n"
+            "\tTick tick = Tick((i32 n) => {\n\t\tcounter.count += n;\n\t\treturn n;\n\t});\n\ttry {\n\t\tkeep(tick);\n"
+            "\t\ti32 got = fire(2);\n\t} finally {\n\t\ttick.close();\n\t}\n\tConsole.print(counter.count);\n}\n"))
 
 
 class Tables(Interop):

@@ -19,7 +19,6 @@ import contextlib
 import hashlib
 
 from . import closure_emit, flow_analysis, layout, loop_reads, ownership, workgroups
-from .effects import origin
 from .inference import Core
 from .lexer import unescape
 from .loader import HELPER, TYPE, VALUE
@@ -104,7 +103,7 @@ class Writer(Control):
         entries of its virtual table that are instances of generic functions. Each of those is the
         functions whose call can reach the entry, the entry's function, and the lines that the
         entry's node has for the sections of the file: see @synthesized(virtualTable)."""
-        definition = closure_emit.prepend_closures(self, self.emit(core)[0])
+        definition = closure_emit.prepend_closures(self, self.on_line(core, self.emit(core)[0]))
         self.emit_lines = self.placed = False
         entries = [[sorted({node.use for node in nodes}), use, {
             name: text for name in self.target.sections for text in [self.named(nodes[0], name)] if text}]
@@ -282,9 +281,8 @@ class Writer(Control):
                 return lv, 0, ""
             if slot.name in ("owner", "inside"):
                 return ownership.owner_slot(self, core, slot), 0, ""
-            if slot.name in ("n", "enclosing", "inFunction", "place", "visit", "unwind"):
+            if slot.name in ("n", "enclosing", "place", "visit", "unwind"):
                 return (self.item_number if slot.name == "n" else self.enclosing if slot.name == "enclosing"
-                        else self.own["name"] if slot.name == "inFunction"
                         else self.places[id(core)] if slot.name == "place"
                         else self.visit_slot(core) if slot.name == "visit"
                         else slot.separator.join(self.unwind(core.feature.exits))), 0, ""
@@ -333,16 +331,7 @@ class Writer(Control):
             text = self.named(each, slot.named) if slot.named and isinstance(each, Core) else self.value(
                 core, parameter, each, slot)[0]
             self.item_number = prev_num
-            if is_stmt:  # a statement: its temporaries are declared before it and released after it
-                before, after = self.statement()
-                text = "\n".join([*before, text, *after]) if text else text
-                if (self.emit_lines and "\n" in slot.separator and isinstance(each, Core) and text
-                        and (tok := origin(each.word)) >= 0):
-                    text = f"\x00L{tok}\x00\n{text}"
-                if self.pending_locals and self.scopes:
-                    self.scopes[-1].extend(self.pending_locals)
-                    self.pending_locals.clear()
-            texts.append(text)
+            texts.append(self.end_statement(each, text, "\n" in slot.separator) if is_stmt else text)
         if branch:
             self.loops.pop()
         if parameter.has("body") and self.postconditions and self.return_type is None and not flow_analysis.ends(value):

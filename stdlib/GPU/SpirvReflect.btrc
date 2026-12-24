@@ -2,12 +2,11 @@
 //! layout matches what the shader declares, and moves them to another descriptor set.
 
 import Library.Core.Bytes.Bytes;
+import Library.GPU.ContainerHeaders;
 import Library.GPU.Formats;
 import Library.GPU.PipelineState;
 import Library.GPU.ShaderModule;
 
-const u32 SPIRV_MAGIC = 0x07230203;
-const i64 SPIRV_HEADER_BYTES = 20;
 // Version 1.3, the first with storage buffers of their own class.
 const u32 SPIRV_VERSION_1_3 = 0x00010300;
 
@@ -477,10 +476,12 @@ void requireFloatModes(u32 wanted, u32 has, string entryPoint) {
 /// A module can hold many entry points, and before SPIR-V 1.4 none of them lists its resources, so this
 /// follows the code of each function that the entry point reaches.
 SpirvInterface reflectSpirv(MemoryRange<u8> code, string entryPoint) {
-	if (code.length < SPIRV_HEADER_BYTES || (code.length & 3) != 0 || Bytes.readU32LE(code, 0) != SPIRV_MAGIC) {
+	i64 headerBytes = Bytes.sizeOf<SpirvHeader>();
+	SpirvHeader header = code.length < headerBytes ? SpirvHeader(magic = 0) : code.read<SpirvHeader>();
+	if (header.magic != SPIRV_MAGIC || (code.length & 3) != 0) {
 		throw InvalidArgumentError("shader is not a little-endian SPIR-V module");
 	}
-	i64 bound = i64(Bytes.readU32LE(code, 12));
+	i64 bound = i64(header.bound);
 	// Every id is the result of an instruction of at least two words.
 	if (bound <= 0 || bound > code.length) {
 		throw InvalidArgumentError("SPIR-V module has an impossible id bound");
@@ -492,7 +493,7 @@ SpirvInterface reflectSpirv(MemoryRange<u8> code, string entryPoint) {
 	Vector<i64> interfaces = Vector<i64>();
 	i64 entry = 0;
 	i64 function = 0;
-	i64 at = SPIRV_HEADER_BYTES;
+	i64 at = headerBytes;
 	while (at < code.length) {
 		u32 head = Bytes.readU32LE(code, at);
 		u32 op = head & 0xFFFF;
@@ -605,22 +606,22 @@ SpirvInterface reflectSpirv(MemoryRange<u8> code, string entryPoint) {
 		bool readOnly = ids.readOnly[v] != 0 || ids.readOnly[pointee] != 0;
 		bool isBlock = ids.op[pointee] == SPV_OP_TYPE_STRUCT;
 		if (isBlock && (storage == SPV_STORAGE_BUFFER || (storage == SPV_UNIFORM && ids.bufferBlock[pointee] != 0))) {
-			out.bindings.push(ShaderBindingInfo(ids.binding[v], ShaderBindingKind.StorageBuffer, "", readOnly, ids.bytes[pointee]));
+			out.bindings.push(ShaderBindingInfo(ids.binding[v], ShaderBindingKind.StorageBuffer, readOnly = readOnly, byteSize = ids.bytes[pointee]));
 		} else if (isBlock && storage == SPV_UNIFORM) {
-			out.bindings.push(ShaderBindingInfo(ids.binding[v], ShaderBindingKind.UniformBuffer, "", true, ids.bytes[pointee]));
+			out.bindings.push(ShaderBindingInfo(ids.binding[v], ShaderBindingKind.UniformBuffer, readOnly = true, byteSize = ids.bytes[pointee]));
 		} else if (storage == SPV_UNIFORM_CONSTANT && ids.op[pointee] == SPV_OP_TYPE_SAMPLER) {
-			out.bindings.push(ShaderBindingInfo(ids.binding[v], ShaderBindingKind.Sampler, "", true));
+			out.bindings.push(ShaderBindingInfo(ids.binding[v], ShaderBindingKind.Sampler, readOnly = true));
 		} else if (storage == SPV_UNIFORM_CONSTANT && ids.op[pointee] == SPV_OP_TYPE_IMAGE) {
 			// `Sampled` is 1 for a sampled image and 2 for a storage image.
 			bool sampled = ids.detail[pointee] == 1;
-			out.bindings.push(ShaderBindingInfo(ids.binding[v], sampled ? ShaderBindingKind.SampledTexture : ShaderBindingKind.StorageTexture, "", sampled || readOnly, 0, ids.shape(code, pointee, entryPoint)));
+			out.bindings.push(ShaderBindingInfo(ids.binding[v], sampled ? ShaderBindingKind.SampledTexture : ShaderBindingKind.StorageTexture, readOnly = sampled || readOnly, texture = ids.shape(code, pointee, entryPoint)));
 		} else {
 			throw InvalidArgumentError(f"SPIR-V entry point '{entryPoint}' uses an unsupported resource at binding {ids.binding[v]}: combined image samplers and descriptor arrays are not bound");
 		}
 	}
 	if (pushed >= 0) {
 		out.pushSlot = out.freeSlot();
-		out.bindings.push(ShaderBindingInfo(out.pushSlot, ShaderBindingKind.StorageBuffer, "", true, ids.bytes[pushed]));
+		out.bindings.push(ShaderBindingInfo(out.pushSlot, ShaderBindingKind.StorageBuffer, readOnly = true, byteSize = ids.bytes[pushed]));
 	}
 	return out;
 }

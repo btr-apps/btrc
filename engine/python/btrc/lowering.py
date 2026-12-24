@@ -163,7 +163,7 @@ def check_uses(language: Language, feature: Feature, where: str) -> None:
     for index, parameter in enumerate(feature.parameters):
         kept = keeps and parameter.takes == "value" and parameter.guard is None and index not in feature.repeats
         again = counts[index] > 1 and (kept or parameter.has("lvalue"))
-        must_use = not parameter.has("self") and (
+        must_use = not (parameter.has("self") or parameter.has("context")) and (
             parameter.takes in ("value", "Arguments", "TypeArguments") or parameter.kind in language.lowers)
         if must_use and counts[index] != 1 and not again:
             raise LanguageError(f"{where}: its body must use '{parameter.name}' once, and uses it {counts[index]} "
@@ -447,7 +447,7 @@ def slots(node: list, args: dict[int, list] | None) -> list[dict[int, list] | No
                 set().union(*map(used, each[4])) if each[0] == NODE else set())
 
     repeats = used(node) if args is not None else ()
-    return [{**args, **dict(zip(repeats, each))} for each in zip(*(args[i][1] for i in repeats))] if repeats else [args]
+    return [{**args, **dict(zip(repeats, n))} for n in zip(*(args[i][1] for i in repeats))] if repeats else [args]
 
 
 def expand_item(language: Language, node: list, owner: str | None) -> list[list]:

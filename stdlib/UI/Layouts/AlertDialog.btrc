@@ -12,22 +12,22 @@ import Library.UI.View.View;
 
 /// Theme-aware confirmation / alert dialog sheet.
 public class AlertDialog implements IUiWidget {
-	Handle<View> rootH = Handle();
-	Handle<View> sheetH = Handle();
-	Handle<View> titleH = Handle();
-	Handle<View> messageH = Handle();
-	Handle<View> cancelH = Handle();
-	Handle<View> confirmH = Handle();
-	string prefix;
-	bool destructive;
-	ThemeMode mode;
-	bool unmounted = false;
+	public Handle<View> rootHandle { get; private set; } = Handle();
+	public string tagPrefix { get; private set; }
+	public Handle<View> cancelButtonHandle { get; private set; } = Handle();
+	public Handle<View> confirmButtonHandle { get; private set; } = Handle();
+	public ThemeMode themeMode { get; private set; }
+	private Handle<View> sheet = Handle();
+	private Handle<View> title = Handle();
+	private Handle<View> message = Handle();
+	private const bool isDestructive;
+	private bool isUnmounted = false;
 
 	/// Mounts a theme-aware `AlertDialog` under `parentHandle` with cancel and confirm `Button`s.
 	public AlertDialog(ControlHost host, Handle<View> parentHandle, string tagPrefix, string title, string message, string confirmLabel = "Confirm", string cancelLabel = "Cancel", bool isDestructive = false, ThemeMode themeMode = ThemeMode.Light) {
-		self.prefix = tagPrefix;
-		self.destructive = isDestructive;
-		self.mode = themeMode;
+		self.tagPrefix = tagPrefix;
+		self.isDestructive = isDestructive;
+		self.themeMode = themeMode;
 
 		Handle<View> dlg = host.createChild(parentHandle, ControlKind.Dialog, scopedTag(tagPrefix, "root"));
 		try {
@@ -39,12 +39,12 @@ public class AlertDialog implements IUiWidget {
 			Handle<View> cancelBtn = host.createChild(row, ControlKind.Button, scopedTag(tagPrefix, "cancel"));
 			Handle<View> confirmBtn = host.createChild(row, ControlKind.Button, scopedTag(tagPrefix, "confirm"));
 
-			self.rootH = dlg;
-			self.sheetH = sheet;
-			self.titleH = titleLbl;
-			self.messageH = msgLbl;
-			self.cancelH = cancelBtn;
-			self.confirmH = confirmBtn;
+			self.rootHandle = dlg;
+			self.sheet = sheet;
+			self.title = titleLbl;
+			self.message = msgLbl;
+			self.cancelButtonHandle = cancelBtn;
+			self.confirmButtonHandle = confirmBtn;
 
 			host.tree.setPreferredSize(dlg, 380.0, 176.0);
 			host.tree.setMaterial(sheet, MaterialKind.Sheet);
@@ -91,44 +91,38 @@ public class AlertDialog implements IUiWidget {
 		}
 	}
 
-	@inline @realtime public Handle<View> rootHandle { get => self.rootH; }
-	@inline @noThrow public string tagPrefix { get => self.prefix; }
-	@inline @realtime public Handle<View> cancelButtonHandle { get => self.cancelH; }
-	@inline @realtime public Handle<View> confirmButtonHandle { get => self.confirmH; }
-	@inline @realtime public ThemeMode themeMode { get => self.mode; }
-
 	/// Applies theme-aware colors from `ThemeCatalog` and `MaterialCatalog` for `themeMode`.
 	public void setThemeMode(ControlHost host, ThemeMode themeMode) {
-		self.mode = themeMode;
-		host.tree.setBackground(self.sheetH, materialTintRgba(themeMode, MaterialKind.Sheet));
-		host.tree.setBorderColor(self.sheetH, materialBorderRgba(themeMode, MaterialKind.Sheet));
-		host.tree.setForeground(self.titleH, themeColorRgba(themeMode, Ink.TextPrimary));
-		host.tree.setForeground(self.messageH, themeColorRgba(themeMode, Ink.TextSecondary));
-		host.tree.setBackground(self.cancelH, themeColorRgba(themeMode, Ink.Elevated));
-		host.tree.setForeground(self.cancelH, themeColorRgba(themeMode, Ink.TextPrimary));
-		Ink confirmBg = self.destructive ? Ink.Danger : Ink.Accent;
-		host.tree.setBackground(self.confirmH, themeColorRgba(themeMode, confirmBg));
-		host.tree.setForeground(self.confirmH, themeColorRgba(themeMode, Ink.AccentForeground));
+		self.themeMode = themeMode;
+		host.tree.setBackground(self.sheet, materialTint(themeMode, MaterialKind.Sheet));
+		host.tree.setBorderColor(self.sheet, materialBorder(themeMode, MaterialKind.Sheet));
+		host.tree.setForeground(self.title, themeColor(themeMode, Ink.TextPrimary));
+		host.tree.setForeground(self.message, themeColor(themeMode, Ink.TextSecondary));
+		host.tree.setBackground(self.cancelButtonHandle, themeColor(themeMode, Ink.Elevated));
+		host.tree.setForeground(self.cancelButtonHandle, themeColor(themeMode, Ink.TextPrimary));
+		Ink confirmBg = self.isDestructive ? Ink.Danger : Ink.Accent;
+		host.tree.setBackground(self.confirmButtonHandle, themeColor(themeMode, confirmBg));
+		host.tree.setForeground(self.confirmButtonHandle, themeColor(themeMode, Ink.AccentForeground));
 	}
 
 	/// Binds click callbacks to the cancel and confirm buttons.
 	public void bindActions(ControlHost host, Function<void(Handle<View>)> onCancel, Function<void(Handle<View>)> onConfirm) {
-		host.onClick(self.cancelH, onCancel);
-		host.onClick(self.confirmH, onConfirm);
+		host.onClick(self.cancelButtonHandle, onCancel);
+		host.onClick(self.confirmButtonHandle, onConfirm);
 	}
 
 	/// Opens or closes the dialog visibility in place.
 	public void setOpen(ControlHost host, bool open) {
-		host.tree.setVisible(self.rootH, open);
+		host.tree.setVisible(self.rootHandle, open);
 	}
 
 	public void unmount(ControlHost host) {
-		if (self.unmounted) {
+		if (self.isUnmounted) {
 			return;
 		}
-		self.unmounted = true;
-		if (host.tree.isValid(self.rootH)) {
-			host.destroySubtree(self.rootH);
+		self.isUnmounted = true;
+		if (host.tree.isValid(self.rootHandle)) {
+			host.destroySubtree(self.rootHandle);
 		}
 	}
 }

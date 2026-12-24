@@ -1,6 +1,6 @@
 //! ConnectRace: connects to whichever of a name's addresses answers first (RFC 8305, "Happy Eyeballs").
 
-import Library.Net.IpAddr;
+import Library.Net.IPAddr;
 import Library.Net.NetSocketBackend;
 import Library.Net.Socket;
 import Library.Net.SocketDeadline;

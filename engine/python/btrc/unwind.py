@@ -4,7 +4,7 @@ Base class for `code_generator.Writer`. Knows no target syntax: every emitted fr
 named templates on the language's `@handles`, `@contract`, and hoisted expression/loop core features.
 """
 
-from . import closure_emit, flow_analysis, ownership, releases, workgroups
+from . import closure_emit, flow_analysis, layout, ownership, releases, workgroups
 from .inference import Core
 from .loader import COMPILED, HELPER, VALUE
 from .symbol_table import Local
@@ -44,7 +44,7 @@ class Control(TypeWriter):
     def body_return_type(self, core: Core, name: str | None = None) -> str | None:
         """Non-void return type for a declaration's body, default helper, or start helper."""
         feat = core.feature
-        if feat.default_value and name == "defaults":
+        if feat.default_value and name == "defaults" or feat.effects and name == "statics":
             return core.resolve(next(p for p in feat.parameters if p.has("declares") and p.takes == "Variable").of)[1]
         if name == "start" or not any(p.has("body") for p in feat.parameters):
             return None if name == "start" else self.return_type
@@ -138,7 +138,7 @@ class Control(TypeWriter):
         if core.type is None or self.types[core.type].void:
             return self.fill(emit.named["hoistEmpty"], types=types, **values), 0, ""
         ref = self.fill(emit.named["hoistRef"], types=types, **values)
-        if self.types[core.type].reference_counted:
+        if self.types[core.type].reference_counted and not layout.made_field(self.types, core):
             self.hoisted[core] = self.type(core.type, "release", ref)
             self.statements[-1][1].append(self.hoisted[core])
         return ref, 0, ""
@@ -182,6 +182,20 @@ class Control(TypeWriter):
         """Ends a statement: the lines that go before it, and those after it."""
         before, after = self.statements.pop()
         return before, [line for line in after if not isinstance(line, ownership.Given)]
+
+    def end_statement(self, core: Core, text: str, lines: bool = True) -> str:
+        """A statement with the temporaries that are declared before it and released after it."""
+        before, after = self.statement()
+        if self.pending_locals and self.scopes:
+            self.scopes[-1].extend(self.pending_locals)
+            self.pending_locals.clear()
+        text = "\n".join([*before, text, *after]) if text else text
+        return self.on_line(core, text) if lines else text
+
+    def on_line(self, core: Core, text: str) -> str:
+        """Code with a marker of the token that it comes from, in a profile that keeps the program's lines."""
+        token = flow_analysis.origin(core.word) if self.emit_lines and text else -1
+        return f"\x00L{token}\x00\n{text}" if token >= 0 else text
 
     def emit_exit(self, core: Core, template: Template, emit: Emit) -> tuple[str, int, str]:
         """A statement that leaves a block or a function: its slots are filled once, and then its `cleanup` template

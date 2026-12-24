@@ -12,7 +12,8 @@
 ///     }
 ///
 /// Two values of a struct can be compared, and one can be a key of a map, if each field's type has an `==`: they are
-/// equal when every field is. A struct can define its own `==` instead, and then a `hashCode` with it.
+/// equal when every field is. A struct can define its own `==` instead. To be a key it then implements `IHashable` too,
+/// because a map finds a key by its hash first.
 ///
 /// A struct is immutable if each of its fields is `const`, or private and assigned only by the constructors, and it has
 /// no `@mut` method. Then only an assignment to the variable or the field that holds the struct changes it. Where an
@@ -26,7 +27,7 @@
 @derives(structuralEq, grant = structuralEq)
 @derives(structuralEq, grant = plainStruct)
 @derives(structuralEq, grant = IEquatable)
-@derives(IEquatable, grant = IEquatable, member = equalFields)
+@derives(IEquatable, grant = IEquatable, makes = equalFields)
 Declaration structDeclaration<T : value>(@declares TypeName<T> name, TypeParameter typeParameters,
 	Implemented interfaces, Member members);
 
@@ -88,6 +89,20 @@ Member staticConstant<T>(Type<T> type, @declares @immutable Variable<T> name, T 
 /// A mutable static field on a class or struct: `public static i64 count = 0;`.
 @irreducible("static type name = value;")
 Member staticField<T : staticInit>(Type<T> type, @declares Variable<T> name, T value);
+
+/// A static field that is made when the program first uses it, for a type whose values are no data:
+///
+///     private static Map<string, string> byExtension = {"html": "text/html", "css": "text/css"};
+///
+/// Nothing runs at the start of the program, so no field waits for a module that is loaded later. Of two threads that come at
+/// once, one makes the value and the other waits for it. Where making it throws an error, the read does, and the next read
+/// tries again. Every thread can have the value from then on, so nothing can change
+/// it: it can be read, but not assigned, stored in an object or returned. A field that needs its own value ends the program.
+///
+/// The first use allocates and can wait, so `@realtime` code can't read such a field. A constant array and a search in it do
+/// the same with no memory and no wait: `const Kind[2] KINDS = [Kind("html", "text/html"), Kind("css", "text/css")];`.
+@irreducible("static type name = value;") @effect(allocates, blocks)
+Member madeField<T>(Type<T> type, @declares Variable<T> name, T value);
 
 /// Boxes a value struct implementing an interface into a heap interface object when dynamic
 /// dispatch is required. Non-escaping uses (such as `for ... in` and `f"{s}"`) are devirtualized

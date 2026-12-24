@@ -101,7 +101,8 @@ import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View};
 
 /// Scrolls a view from its start to its end and back in `frames` frames each way, and prints how many of them allocated.
-void scrollThrough(string name, UiSession session, View shown, bool sideways, f64 length, i64 frames) {
+/// The first `uncounted` of them may allocate.
+void scrollThrough(string name, UiSession session, View shown, bool sideways, f64 length, i64 frames, i64 uncounted = 0) {
 	UI.window("Songs", 320, 200).body(shown).mount(session.host);
 	FrameBuffer frame = FrameBuffer();
 	session.sync();
@@ -118,8 +119,10 @@ void scrollThrough(string name, UiSession session, View shown, bool sideways, f6
 		moved += session.dispatchEvent(i < frames ? on : back) ? 1 : 0;
 		session.captureFrame(frame);
 		i64 made = Measure.allocations() - before;
-		allocating += made > 0 ? 1 : 0;
-		most = Math.max(most, made);
+		if (i >= uncounted) {
+			allocating += made > 0 ? 1 : 0;
+			most = Math.max(most, made);
+		}
 	}
 	Console.print(f"{name}: {moved > frames} {allocating} frames allocated, {most} at most");
 }
@@ -139,6 +142,9 @@ i32 main(Vector<string> args) {
 			scrollThrough(shown, session, UI.items<string>(list, cell, ItemLayout.Rows(40.0)), false, f64(rows) * 40.0, 100);
 		} else if (shown == "list by the pixel") {
 			scrollThrough(shown, session, UI.items<string>(list, cell, ItemLayout.Rows(40.0)), false, 90.0, 90);
+		} else if (shown == "numbered") {
+			// Each text is put together while it is shown. A label has its memory after three of them.
+			scrollThrough(shown, session, UI.items<string>(list, (song) => UI.label(f"Track {100000 + song.index}").describe(f"{100000 + song.index}"), ItemLayout.Rows(40.0)), false, f64(rows) * 40.0, 100, 3);
 		} else if (shown == "filtered") {
 			Filtered<string> some = list.filtered((song) => song.endsWith("7"));
 			scrollThrough(shown, session, UI.items<string>(some, cell, ItemLayout.Rows(40.0), Selection()), false, f64(rows) * 4.0, 40);
@@ -386,7 +392,7 @@ void main() {
     def test_a_scroll_through_a_long_list_allocates_nothing(self):
         made = build(self.package("Program", {"Program.btrc": LONG}, UI), self.store, jobs=2)
         self.assertEqual(made.diagnostics, [])
-        views = ("list", "list by the pixel", "filtered", "grid", "strip", "tree", "log")
+        views = ("list", "list by the pixel", "numbered", "filtered", "grid", "strip", "tree", "log")
         running = [subprocess.Popen([made.executable, view], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                    for view in views]
         try:
@@ -402,14 +408,16 @@ void main() {
     def test_a_scroll_in_a_real_window_allocates_nothing_but_the_text_of_new_rows(self):
         self.assertEqual(self.lines("""import Library.Testing.Measure;
 import Library.Core.Collections.Handle;
+import Library.Core.Reactive.StateList;
 import Library.UI.Backends.AppKitBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
+import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.Session;
+import Library.UI.View.UI;
 import Library.UI.View.View;
-import Library.UI.Widgets.ListView;
 
 /// The most that one of `frames` scrolls by `step` allocates.
 i64 most(UiSession session, Handle<View> view, f64 step, i64 frames) {
@@ -438,10 +446,9 @@ void main() {
 				session.tree.setPreferredSize(root, 320.0, 200.0);
 				Vector<string> songs = Vector<string>();
 				for (i64 i = 0; i < 100000; i += 1) { songs.push(f"Song {100000 + i}"); }
-				ListView<string> list = ListView<string>(session.host, root, "list", 40.0, 2, (i64 _index, string song) => song);
-				list.setItems(session.host, songs, 320.0, 200.0);
+				StateList<string> list = StateList<string>(songs);
+				Handle<View> view = UI.items<string>(list, (song) => UI.label(song.value), ItemLayout.Rows(40.0)).mount(session.host, root);
 				session.sync();
-				Handle<View> view = list.rootHandle;
 				most(session, view, 40.0, 10);
 				i64 near = most(session, view, 40.0, 10);
 				most(session, view, 1.0, 1);

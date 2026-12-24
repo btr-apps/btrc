@@ -109,6 +109,7 @@ parameters = { arg3 = "inout_buffer:arg4" }
 
 [[native.bindings.callbacks]]
 name = "IoHidInputCallback"
+thread = "caller"
 c-result = "void"
 result = "void"
 params = [

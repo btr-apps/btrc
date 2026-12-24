@@ -15,6 +15,7 @@ From the repository root:
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -40,7 +41,7 @@ from manifests import manifest
 GPU_STDLIB = ROOT / "stdlib" / "GPU"
 
 
-def _build_gpu_prog(code: str, extra_deps: tuple[str, ...] = ()):
+def _build_gpu_prog(code: str, extra_deps: tuple[str, ...] = (), profile: str = ""):
     td = tempfile.TemporaryDirectory(prefix="btrc-gpu-std-")
     root = Path(td.name)
     pkg = root / "GpuTestApp"
@@ -48,15 +49,16 @@ def _build_gpu_prog(code: str, extra_deps: tuple[str, ...] = ()):
     deps = ("Library.Core", "Library.Geometry", "Library.System", "Library.GPU", *extra_deps)
     (pkg / "btrc.toml").write_text(manifest("GpuTestApp", *deps))
     (pkg / "Main.btrc").write_text(code)
-    return td, build(pkg, root / "store", jobs=2)
+    return td, build(pkg, root / "store", jobs=2, profile=profile)
 
 
-def _run_gpu_prog(code: str, extra_deps: tuple[str, ...] = ()) -> list[str]:
-    td, res = _build_gpu_prog(code, extra_deps)
+def _run_gpu_prog(code: str, extra_deps: tuple[str, ...] = (), profile: str = "") -> list[str]:
+    """What the program prints. One built for debugging fails here if it leaves objects that keep each other."""
+    td, res = _build_gpu_prog(code, extra_deps, profile)
     try:
         if res.diagnostics:
             raise AssertionError("\n".join(res.diagnostics))
-        proc = subprocess.run([res.executable], capture_output=True, text=True, timeout=30)
+        proc = subprocess.run([res.executable], capture_output=True, text=True, timeout=30, env={**os.environ, "BTRC_REPORT": "fail"})
         if proc.returncode != 0:
             raise AssertionError(f"exit={proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
         return proc.stdout.splitlines()
@@ -66,7 +68,7 @@ def _run_gpu_prog(code: str, extra_deps: tuple[str, ...] = ()) -> list[str]:
 
 class TestStdlibGpu(unittest.TestCase):
     def test_formats_and_pipeline_state(self):
-        lines = _run_gpu_prog("""import Library.Core.Bytes.Ascii;
+        lines = _run_gpu_prog("""import Library.Core.Bytes.ASCII;
 import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.GPU.PipelineState;
@@ -151,9 +153,9 @@ void main() {
             ("GpuDevice", "import Library.GPU.Device;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); }\n"),
             ("GpuBuffer", "import Library.GPU.Device;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuBuffer b = d.createBuffer(64, BUFFER_USAGE_STORAGE); } finally { d.close(); } }\n"),
             ("GpuTexture", "import Library.GPU.Device;\nimport Library.GPU.Formats;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuTexture t = d.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED); } finally { d.close(); } }\n"),
-            ("GpuRenderPipeline", "import Library.GPU.Device;\nimport Library.GPU.Formats;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuRenderPipeline p = d.createRenderPipeline(GpuPipelineDesc(\"rp\", GpuFormat.RGBA8Unorm)); } finally { d.close(); } }\n"),
+            ("GpuRenderPipeline", "import Library.GPU.Device;\nimport Library.GPU.PipelineDesc;\nimport Library.GPU.PipelineState;\nimport Library.GPU.ShaderModule;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuRenderPipeline p = d.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware(\"v\", GpuShaderStage.Vertex), ShaderModule.fromSoftware(\"p\", GpuShaderStage.Pixel))); } finally { d.close(); } }\n"),
             ("GpuComputePipeline", "import Library.GPU.Device;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuComputePipeline p = d.createComputePipeline(\"mipDownsample2x2\"); } finally { d.close(); } }\n"),
-            ("TilePyramidCache", "import Library.GPU.TilePyramid;\nvoid main() { TilePyramidCache c = TilePyramidCache(4, 1024, 512, JobGroup(1, 2), 0); }\n"),
+            ("TilePyramidCache", "import Library.Core.Concurrency.JobQueue;\nimport Library.GPU.TilePyramid;\nvoid main() { TilePyramidCache c = TilePyramidCache(4, 1024, 512, JobGroup(1, 2), 0); }\n"),
         )
         for label, src in cases:
             with self.subTest(closes=label):
@@ -164,26 +166,27 @@ void main() {
                     td.cleanup()
 
     def test_container_headers_binary_codecs_and_errors(self):
-        lines = _run_gpu_prog("""import Library.GPU.ContainerHeaders;
+        lines = _run_gpu_prog("""import Library.Core.Bytes.Bytes;
+import Library.GPU.ContainerHeaders;
 
 void main() {
 	SpirvHeader spv = SpirvHeader(0x07230203, 0x00010500, 0x00000000, 64, 0);
 	MemoryRange<u8> spvRaw = spv.encode();
 	SpirvHeader spvDec = SpirvHeader.decode(spvRaw);
-	bool spvOk = SpirvHeader.byteSize() == 20 && spvRaw.length == 20
+	bool spvOk = Bytes.sizeOf<SpirvHeader>() == 20 && spvRaw.length == 20
 		&& spvDec.magic == 0x07230203 && spvDec.version == 0x00010500 && spvDec.bound == 64;
 
-	DxbcHeader dx = DxbcHeader(0x44584243, 0x11223344, 0x55667788, 0x99AABBCC, 0xDDEEFF00, 1, 512, 4);
+	DxbcHeader dx = DxbcHeader(0x43425844, [0x11223344, 0x55667788, 0x99AABBCC, 0xDDEEFF00], 1, 512, 4);
 	MemoryRange<u8> dxRaw = dx.encode();
 	DxbcHeader dxDec = DxbcHeader.decode(dxRaw);
-	bool dxOk = DxbcHeader.byteSize() == 32 && dxRaw.length == 32
+	bool dxOk = Bytes.sizeOf<DxbcHeader>() == 32 && dxRaw.length == 32
 		&& dxRaw[0] == 0x44 && dxRaw[1] == 0x58 && dxRaw[2] == 0x42 && dxRaw[3] == 0x43
-		&& dxDec.version == 1 && dxDec.totalSize == 512 && dxDec.partCount == 4 && dxDec.checksum1 == 0x55667788;
+		&& dxDec.version == 1 && dxDec.totalSize == 512 && dxDec.partCount == 4 && dxDec.checksum[1] == 0x55667788;
 
-	GpuShaderBundleHeader bun = GpuShaderBundleHeader(0x42544753, 1, 5, 0x0003, 4096, 0x123456789ABCDEF0);
+	GpuShaderBundleHeader bun = GpuShaderBundleHeader(0x53475442, 1, 5, 0x0003, 4096, 0x123456789ABCDEF0);
 	MemoryRange<u8> bunRaw = bun.encode();
 	GpuShaderBundleHeader bunDec = GpuShaderBundleHeader.decode(bunRaw);
-	bool bunOk = GpuShaderBundleHeader.byteSize() == 24 && bunRaw.length == 24
+	bool bunOk = Bytes.sizeOf<GpuShaderBundleHeader>() == 24 && bunRaw.length == 24
 		&& bunDec.version == 1 && bunDec.targetCount == 5 && bunDec.payloadBytes == 4096
 		&& bunDec.checksum == 0x123456789ABCDEF0;
 
@@ -207,7 +210,7 @@ void main() {
         self.assertEqual(lines, ["true", "true"])
 
     def test_command_encoder_state_machine_and_software_device(self):
-        lines = _run_gpu_prog("""import Library.Core.Bytes.Ascii;
+        lines = _run_gpu_prog("""import Library.Core.Bytes.ASCII;
 import Library.Core.Math;
 import Library.GPU.Backend;
 import Library.GPU.Commands;
@@ -218,6 +221,7 @@ import Library.Core.Collections.Handle;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.Queue;
+import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
@@ -331,11 +335,11 @@ void main() {
 					} finally {
 						dev2.close();
 					}
-					GpuPipelineDesc rpDesc = GpuPipelineDesc("ui", GpuFormat.RGBA8Unorm);
-					bool descDefaultsEmpty = rpDesc.vertexEntry == "" && rpDesc.pixelEntry == "";
+					RenderPipelineDesc rpDesc = RenderPipelineDesc();
+					bool descDefaultsEmpty = rpDesc.vertexShader == null && rpDesc.pixelShader == null && rpDesc.label == "" && rpDesc.colorTargets.length == 1 && rpDesc.colorTargets[0].format == GpuFormat.RGBA8Unorm;
 					Handle<GpuRenderPipeline> closedRpId = Handle<GpuRenderPipeline>();
 					Handle<GpuComputePipeline> closedCpId = Handle<GpuComputePipeline>();
-					GpuRenderPipeline rp = dev.createRenderPipelineFromDesc(RenderPipelineDesc("ui", null, null, "outsideVert", "whiteFrag", null, null, GpuFormat.RGBA8Unorm));
+					GpuRenderPipeline rp = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("outsideVert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("whiteFrag", GpuShaderStage.Pixel), label = "ui"));
 					try {
 					closedRpId = rp.id;
 					GpuComputePipeline cp = dev.createComputePipeline("mipDownsample2x2", 64, 1, 1, "mip");
@@ -386,7 +390,7 @@ void main() {
 						&& dev.queue.fence.waitFor(3)
 						&& !rp.isClosed && !cp.isClosed
 						&& built.drawCount == 2 && built.dispatchCount == 1 && built.copyCount == 2 && built.barrierCount == 4
-						&& dev.executedDraws == 2 && dev.executedDispatches == 1
+						&& dev.executed.draws == 2 && dev.executed.dispatches == 1
 						&& back[0] == 255 && back[1] == 128 && back[2] == 0 && back[3] == 255
 						&& dev.textureState(tex.id) == GpuResourceState.CopyDst
 						&& dev.bufferState(padBuf.id) == GpuResourceState.CopySrc
@@ -602,7 +606,7 @@ void main() {
     def test_tile_pyramid_and_frame_stream(self):
         lines = _run_gpu_prog("""import Library.Core.Concurrency.JobQueue;
 import Library.Core.Memory.Runtime;
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.GPU.FrameStream;
 import Library.GPU.TilePyramid;
 import Library.Core.Time.Clock;
@@ -708,7 +712,7 @@ void main() {
 			slotPress.close();
 		}
 
-		// Audit #4 P1 #5: O(1) WeightedCache eviction callback sync across repeated evictions + zero ARC cycles.
+		// Audit #4 P1 #5: O(1) WeightedCache eviction callback sync across repeated evictions.
 		bool o1EvictOk = true;
 		{
 			TilePyramidCache evCache = TilePyramidCache(32, 512, 32768, jobs, 2);
@@ -739,7 +743,7 @@ void main() {
 				evCache.close();
 			}
 		}
-		slotPressOk = slotPressOk && o1EvictOk && Runtime.collectCycles() == 0;
+		slotPressOk = slotPressOk && o1EvictOk;
 	}
 
 	// 2. FrameStream: refresh bounds, foreign-slot rejection, overflow-safe averageFrameNs, triple-buffering.
@@ -807,7 +811,7 @@ void main() {
 	Console.print(keyOk && tileSyncOk && tileCancelSyncOk && slotPressOk);
 	Console.print(fsBoundsOk && negTsOk && foreignRejected && fsOk && bigAvgOk);
 }
-""")
+""", profile="debug")
         self.assertEqual(lines, ["true", "true"])
 
     def test_gpu_kernels_compile_across_targets_and_headers_decode_real_binaries(self):
@@ -914,7 +918,7 @@ void main() {{
 	f32x4 avg = downsampleBox2x2(f32x4(1.0), f32x4(3.0), f32x4(5.0), f32x4(7.0));
 
 	Console.print(sh.magic == 0x07230203 && sh.version == 0x00010500 && sh.bound > 0);
-	Console.print(dh.magic == 0x44584243 && dh.version == 1 && dh.partCount == 5 && dh.totalSize > 32);
+	Console.print(dh.magic == 0x43425844 && dh.version == 1 && dh.partCount == 5 && dh.totalSize > 32);
 	Console.print(toneHi > 0.90 && toneHi <= 1.0 && toneVec.w == 1.0 && avg.x == 4.0);
 }}
 """)

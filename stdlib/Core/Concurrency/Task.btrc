@@ -8,6 +8,7 @@ import Library.Core.Concurrency.Mutex;
 import Library.Core.Concurrency.Thread;
 import Library.Core.Memory.Memory;
 import Library.Core.Memory.Storage;
+import Library.Core.SourceLocation;
 import Library.Core.String;
 
 /// What a task has behind it, as bits of one number.
@@ -25,13 +26,13 @@ class TaskThread {
 	private AtomicCell<i32> state = @cell(i32(0));
 	/// 1 once a `join` has thrown the error, or the program has said that nobody needs to hear of the task.
 	private AtomicCell<i32> isSettled = @cell(i32(0));
-	/// The name of the function that started the task.
-	private Address<u8> startedIn;
+	/// The name of the function that started the task. It is a constant, so the program can print it when the task is gone.
+	private string startedIn;
 	/// Whether the program names the task if it ends first, and the cell that has the name, or 0 if none was free.
 	private bool isNamed = false;
 	private i64 nameCell = 0;
 
-	TaskThread(Address<u8> startedIn) {
+	TaskThread(string startedIn) {
 		self.startedIn = startedIn;
 	}
 
@@ -87,7 +88,7 @@ class TaskThread {
 		self.isNamed = true;
 		Address<AtomicCell<i64>> cells = Memory.own<AtomicCell<i64>>(OWN_TASKS);
 		Memory.atomicFetchAdd(Memory.read(cells, 0), i64(1), i32(MemoryOrder.Relaxed));
-		i64 name = i64(@addressInt(self.startedIn));
+		i64 name = i64(@addressInt(self.startedIn.start));
 		for (i64 at = 1; at < TASK_CELLS; at += 1) {
 			if (Memory.atomicCompareExchange(Memory.read(cells, at), i64(0), name, i32(MemoryOrder.Relaxed))) {
 				self.nameCell = at;
@@ -115,16 +116,11 @@ class TaskThread {
 		if (self.error.count == 0) {
 			return;
 		}
-		i64 length = 0;
-		while (Memory.read(self.startedIn, length) != 0) {
-			length += 1;
-		}
 		IError thrown = self.takeError();
 		try {
-			string name = string.literal(self.startedIn, length);
-			string.printError(f"unhandled error in a task that '{name}' started: {thrown.message()}");
+			Console.printError(f"unhandled error in a task that '{self.startedIn}' started: {thrown.message()}");
 		} catch (IError ignored) {
-			string.printError("unhandled error in a task, and an error in its message()");
+			Console.printError("unhandled error in a task, and an error in its message()");
 		}
 	}
 
@@ -143,9 +139,9 @@ class TaskThread {
 	}
 }
 
-/// Starts `work` on a new thread, for the function with this name.
-@blocking(spawn) @allocates TaskThread threadFor(@send Function<void()> work, Address<u8> startedIn) {
-	TaskThread made = TaskThread(startedIn);
+/// Starts `work` on a new thread, for the function at `place`.
+@blocking(spawn) @allocates TaskThread threadFor(@send Function<void()> work, SourceLocation place) {
+	TaskThread made = TaskThread(place.function);
 	made.start(() => {
 		made.run(work);
 	});
@@ -171,11 +167,11 @@ public class Task<T> {
 	}
 
 	/// Starts `entry` on a new background thread, for the function with this name. Programs write `spawn(entry)`.
-	@blocking(spawn) @allocates public static Task<T> start(@send Function<T()> entry, Address<u8> startedIn) {
+	@blocking(spawn) @allocates public static Task<T> start(@send Function<T()> entry, SourceLocation place = @sourceLocation()) {
 		Storage<T> box = Storage.withRoom<T>(1);
 		return Task<T>(threadFor(() => {
 			box.begin(entry());
-		}, startedIn), box);
+		}, place), box);
 	}
 
 	/// Waits until the task is over, or until `nanos` nanoseconds have passed. Returns whether it is over: `join` returns at
@@ -255,8 +251,8 @@ public class VoidTask {
 	}
 
 	/// Starts `entry` on a new background thread, for the function with this name. Programs write `spawn(entry)`.
-	@blocking(spawn) @allocates public static VoidTask start(@send Function<void()> entry, Address<u8> startedIn) {
-		return VoidTask(threadFor(entry, startedIn));
+	@blocking(spawn) @allocates public static VoidTask start(@send Function<void()> entry, SourceLocation place = @sourceLocation()) {
+		return VoidTask(threadFor(entry, place));
 	}
 
 	/// Waits until the task is over, or until `nanos` nanoseconds have passed. Returns whether it is over.

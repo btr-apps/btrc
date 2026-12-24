@@ -377,8 +377,8 @@ def declare_extra(language, declaration: Declaration) -> bool:
 
 
 def parse_derives(anns: list, where: str) -> tuple[tuple[tuple[str, ...], str, int, str], ...]:
-    """Parses `@derives(cat..., [minFields = N], [grant = G], [member = M])` into `(req_cats, grant_cat, min_fields,
-    member)`."""
+    """Parses `@derives(cat..., [minFields = N], [grant = G], [makes = M])` into `(req_cats, grant_cat, min_fields,
+    makes)`."""
     out: list[tuple[tuple[str, ...], str, int, str]] = []
     for a in anns:
         mf = a.number("minFields") or 0
@@ -387,7 +387,7 @@ def parse_derives(anns: list, where: str) -> tuple[tuple[tuple[str, ...], str, i
             raise LanguageError(f"{where}: @derives takes category names, non-negative `minFields`, and `grant`")
         for needed in [a.values] if grant is not None else [(v,) for v in a.values]:
             out.append((tuple(str(v) for v in needed), str(needed[0] if grant is None else grant), mf,
-                        str(a.named.get("member", ""))))
+                        str(a.named.get("makes", ""))))
     return tuple(out)
 
 
@@ -438,41 +438,3 @@ def register_categories(language, declared: list, op_cats: set[str], var_cats: s
     heap = ({c for f, c in declared if (rc := f.annotation("referenceCounted")) and not rc.values}
             | {c for t in language.generic.values() if t.heap for c in t.categories})
     language.heap_categories = frozenset(heap - non_heap - {None})
-
-
-def resolve_derived(types, found, parts_fn, visiting: set[str] | None = None) -> None:
-    """Adds transitively satisfied `@derives` categories onto a `UserType` or generic `Type`."""
-    vis = set() if visiting is None else visiting
-    if found.name in vis:
-        return
-    vis.add(found.name)
-    custom_ops: set[str] = set()
-    if found.shape is not None and found.instance_of is None:
-        feat = types.language.by_name.get(found.feature)
-        derives = (*(feat.derives if feat else ()), *(
-            types.language.by_name[around].derives if (around := found.shape.get("layout")) else ()))
-        parts = parts_fn(found)
-        custom_ops = {cat for op, cat in types.language.operator_categories.items()
-                      if any(not each.get("derived") for each in found.functions.get(op, ()))}
-    elif found.instance_of is not None and (gen := types.generic.get(found.instance_of)):
-        derives = gen.derives
-        parts = [e for n, a in found.arguments.items() for e in (a if isinstance(a, tuple) else (a,))
-                 if gen.generics.get(n) != LENGTH]
-    else:
-        return
-
-    def has_cat(p: str, c: str, seen: set[str]) -> bool:
-        if p in seen or (t := types.get(p)) is None:
-            return False
-        if c not in t.categories and (t.shape is not None or t.instance_of is not None):
-            resolve_derived(types, t, parts_fn, seen)
-        return c in t.categories
-
-    blocked, granted = {reqs for reqs, gr, *_ in derives if gr in custom_ops}, set()
-    for reqs, gr, mf, member in derives:
-        if (reqs not in blocked and not (member and gr in granted) and len(parts) >= mf
-                and all(all(has_cat(p, r, set(vis)) for r in reqs) for p in parts)):
-            found.categories |= {gr}
-            granted.add(gr)
-        elif member:
-            found.functions = {op: each for op, each in found.functions.items() if not each[0].get("derived")}

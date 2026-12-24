@@ -16,6 +16,7 @@ c-name = ['[A-Za-z_][A-Za-z0-9_]*(?: +[A-Za-z_][A-Za-z0-9_]*)*', "the name of a 
 file = ['[A-Za-z0-9_][A-Za-z0-9_+.-]*', "the name of a file: the system decides in which folders it looks"]
 library = ['[A-Za-z0-9_][A-Za-z0-9_+.-]*', "the name of a library"]
 path = ['(?:[\w+@][\w+@. -]*/)*[\w+@][\w+@. -]*', "a path inside the package"]
+input = ['[^\x00-\x1f]+', "a path from the package's folder"]
 module = ['[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*', "the name of a module"]
 declared = ['(?:[\w+@][\w+@. -]*/)*[\w+@][\w+@. -]*\.toml', "a .toml file inside the package"]
 package = ['[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*', "the name of a package"]
@@ -25,6 +26,10 @@ version = ['\w[\w.+@-]*(?:/\w[\w.+@-]*)*', "a tag or a whole commit of the repos
 commit = ['[0-9a-f]{40}', "a whole commit"]
 hash = ['[0-9a-f]{64}', "a SHA-256 hash"]
 uuid = ['[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}', "a UUID"]
+
+# In a package that came from a repository these take the place of the kinds above.
+[fetched]
+input = ['\.|(?:\./)?[\w+@][\w+@. -]*(?:/[\w+@][\w+@. -]*)*/?', "a path that stays in its folder, and a package from a repository reads no others"]
 
 # What the package is. `stdlib` has the packages that come with btrc and that this one uses. A program that uses this
 # package has the names of a `prelude` without an import, and a `native` one can declare what the target supplies.
@@ -86,14 +91,14 @@ include-dirs = ["{path}"]
 "module!" = "{module}"
 os = ["{targets}"]
 conventions = "{text}"
-conventions-file = "{text}"
-sdk-header = ["{text}"]
-header = ["{text}"]
+conventions-file = "{input}"
+sdk-header = ["{input}"]
+header = ["{input}"]
 declarations = ["{declared}"]
-include-dirs = ["{text}"]
-jar = ["{text}"]
-sdk-jar = ["{text}"]
-idl = ["{text}"]
+include-dirs = ["{input}"]
+jar = ["{input}"]
+sdk-jar = ["{input}"]
+idl = ["{input}"]
 symbols = ["{text}"]
 infallible = ["{text}"]
 
@@ -164,7 +169,7 @@ result = "{text}"
 closed-value = "{literal}"
 realtime = false
 contextless = false
-thread = "|ui|worker"
+thread = "ui|caller|worker"
 params = []
 calls = []
 
@@ -173,7 +178,7 @@ calls = []
 "objc-name!" = "{name}"
 super = "{text}"
 protocols = ["{text}"]
-thread = "|ui|worker"
+thread = "ui|caller|worker"
 handle-pattern = "{text}"
 handle-c-type = "{text}"
 methods = []
@@ -181,6 +186,7 @@ methods = []
 [[native.bindings.com-sinks]]
 "name!" = "{name}"
 iids = ["{uuid}"]
+thread = "ui|caller|worker"
 handle-pattern = "{text}"
 handle-c-type = "{text}"
 methods = []

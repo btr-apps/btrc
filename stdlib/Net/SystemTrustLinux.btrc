@@ -1,14 +1,14 @@
 //! SystemTrustLinux: Linux and Android have their roots in files (see `TrustFilesPosix`), and nothing that judges a chain.
 
-import Library.Net.TlsKeySchedule;
+import Library.Net.TLSKeySchedule;
 
 /// None: the roots are in files.
-Vector<MemoryRange<u8>> osSystemAnchorDers() {
+Vector<MemoryRange<u8>> osSystemAnchorDERs() {
 	return Vector<MemoryRange<u8>>();
 }
 
 /// None: what isn't trusted isn't in the files.
-Vector<MemoryRange<u8>> osDistrustedDers() {
+Vector<MemoryRange<u8>> osDistrustedDERs() {
 	return Vector<MemoryRange<u8>>();
 }
 

@@ -106,6 +106,14 @@ class Ranges(Case):
                     "MemoryRange<string> all = more.memoryRange();",
                     'Console.print(f"{set.has(all.sliceFrom(1))} {set.has(all)}");')
 
+    def test_a_wipe_zeroes_the_part_alone_and_a_clone_has_memory_of_its_own(self):
+        self.prints(["7 0 0 0 7", "7 7 false 0", "0 0"],
+                    "MemoryRange<u32> words = MemoryRange.allocate<u32>(5);", "words.fill(7);", "MemoryRange<u32> other = words.clone();",
+                    "words.slice(1, 3).wipe();", 'Console.print(f"{words[0]} {words[1]} {words[2]} {words[3]} {words[4]}");',
+                    'Console.print(f"{other[1]} {other[3]} {other == words} {words.slice(0, 0).clone().length}");',
+                    "Vector<u16> list = [1, 2];", "list.memoryRange().wipe();", "MemoryRange.allocate<u8>(0).wipe();",
+                    'Console.print(f"{list[0]} {list[1]}");')
+
     def test_the_error_of_a_fill_names_its_start_and_its_count(self):
         self.prints(["start 3 with count 2 is out of range for length 4",
                      "start 9223372036854775807 with count 9223372036854775807 is out of range for length 4",
@@ -190,10 +198,10 @@ class Ranges(Case):
         struct Pair { public MemoryRange<i64> a; public MemoryRange<i64> b; }
         """)
 
-    def test_a_range_keeps_its_memory_and_a_cycle_through_one_ends(self):
+    def test_a_range_keeps_its_memory_and_an_object_that_closes_its_own_ends(self):
         self.prints(["15 2", "10"], "MemoryRange<i64> kept = firstTwo();",
                     'Console.print(f"{kept[0] + kept[1]} {kept.length}");',
-                    "for (i64 i = 0; i < 10; i += 1) { knot(); }", "Runtime.collectCycles();",
+                    "for (i64 i = 0; i < 10; i += 1) { knot(); }",
                     "Console.print(Knot.ended);", before="""
         MemoryRange<i64> firstTwo() { Vector<i64> list = [7, 8, 9]; return list.memoryRange().sliceTo(2); }
         class Knot {
@@ -202,7 +210,7 @@ class Ranges(Case):
             public MemoryRange<Knot>? open = null;
             ~Knot() { Knot.ended += 1; }
         }
-        void knot() { Knot made = Knot(); made.list.push(made); made.open = made.list.memoryRange(); }
+        void knot() { Knot made = Knot(); made.list.push(made); made.open = made.list.memoryRange(); made.open = null; made.list.clear(); }
         """)
 
     def test_only_new_memory_and_a_range_of_a_list_allocate(self):

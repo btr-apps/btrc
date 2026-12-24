@@ -30,21 +30,24 @@ public struct OpenedBackend {
 	}
 }
 
-/// What `GpuWindow.address` is the address of.
-public enum GpuWindowKind : u8 {
-	/// A `CAMetalLayer`.
-	MetalLayer = 0,
-	/// An `HWND`.
-	Win32 = 1,
-	/// A `wl_surface`.
-	Wayland = 2,
-	/// An X11 window, which has a number in place of an address.
-	Xlib = 3,
-	/// An `ANativeWindow`.
-	Android = 4
+/// How many commands of each kind a device has run.
+public struct GpuCounts {
+	public i64 draws = 0;
+	public i64 dispatches = 0;
+	public i64 copies = 0;
+	/// The barriers that the program recorded, without those that a backend adds.
+	public i64 barriers = 0;
+
+	@inline @noThrow @realtime public GpuCounts operator +(GpuCounts more) {
+		return GpuCounts(self.draws + more.draws, self.dispatches + more.dispatches, self.copies + more.copies, self.barriers + more.barriers);
+	}
 }
 
-/// A window that a swapchain shows its frames in.
+/// What `GpuWindow.address` is: the address of a `CAMetalLayer`, an `HWND`, the address of a `wl_surface`, the number of an
+/// X11 window, or the address of an `ANativeWindow`.
+public enum GpuWindowKind : u8 { MetalLayer = 0, Win32 = 1, Wayland = 2, Xlib = 3, Android = 4 }
+
+/// A window that a swapchain shows its frames in. The program keeps the window open until it has closed the swapchain.
 public struct GpuWindow {
 	public const GpuWindowKind kind;
 	public const u64 address;
@@ -54,11 +57,16 @@ public struct GpuWindow {
 
 string windowNoun(GpuWindowKind kind) {
 	switch (kind) {
-		case GpuWindowKind.MetalLayer: return "a CAMetalLayer";
-		case GpuWindowKind.Win32: return "an HWND";
-		case GpuWindowKind.Wayland: return "a wl_surface";
-		case GpuWindowKind.Xlib: return "an X11 window";
-		case GpuWindowKind.Android: return "an ANativeWindow";
+		case GpuWindowKind.MetalLayer:
+			return "a CAMetalLayer";
+		case GpuWindowKind.Win32:
+			return "an HWND";
+		case GpuWindowKind.Wayland:
+			return "a wl_surface";
+		case GpuWindowKind.Xlib:
+			return "an X11 window";
+		case GpuWindowKind.Android:
+			return "an ANativeWindow";
 	}
 }
 
@@ -85,17 +93,8 @@ public interface IGpuBackend {
 	/// Whether this backend has been closed.
 	@realtime bool isClosed { get; }
 
-	/// Total draw commands executed by this backend.
-	@realtime i64 executedDraws { get; }
-
-	/// Total compute dispatch commands executed by this backend.
-	@realtime i64 executedDispatches { get; }
-
-	/// Total copy commands executed by this backend.
-	@realtime i64 executedCopies { get; }
-
-	/// Total resource barrier commands validated by this backend.
-	@realtime i64 executedBarriers { get; }
+	/// The commands that it has run since it was opened.
+	@realtime GpuCounts executed { get; }
 
 	/// What the device can do. `GpuDevice` may promise a program less, but never more.
 	GpuLimits limits { get; }
@@ -104,7 +103,8 @@ public interface IGpuBackend {
 	/// allows on no device, such as storing to an sRGB format.
 	GpuFormatSupport formatSupport(GpuFormat format);
 
-	/// The open resources. Every `create` adds to it, and every `destroy` takes out.
+	/// The open resources. Every `create` adds to it, and every `destroy` takes out. Only this package can fill a table, so a
+	/// backend of another package is made of one of btrc's: it extends that one, or passes its calls and its table on.
 	GpuResourceTable resources { get; }
 
 	/// Makes a buffer of `byteLength` bytes, for which `alignedByteLength` are allocated.
