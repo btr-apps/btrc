@@ -414,6 +414,15 @@ class Soundness(Case):
         workspace.write("Fixed.btrc", "public class Fixed { public i64 size() { return 3; } }")
         self.assertIn("sharedMut", str(workspace.build().diagnostics))
 
+    # Text
+
+    @unittest.expectedFailure  # a backslash before any other character is left out
+    def test_an_escape_that_means_nothing_is_an_error(self):
+        for line in ('string s = "a\\d";', 'string s = f"a\\d{1}";', "u8 c = u8('\\d');", 'string s = "\\u{41}";'):
+            with self.subTest(line):
+                self.assertIn("isn't an escape: a backslash is written '\\\\'", self.reports_code("E0001", line))
+        self.prints(["\"'\\{}\t.", "'{1}"], r'''Console.print("\"\'\\\{\}\t.");''', "i64 one = 1;",
+                    r'''Console.print(f"\'\{{one}\}");''')
 
     # Programs that crashed the compiler or gave C that doesn't compile
 
