@@ -1,5 +1,6 @@
 //! MetalQueue: collects commands in one Metal command buffer, and knows which command buffers the GPU still works on.
 
+import Library.Core.Collections.Deque;
 import Library.Core.Time.Duration;
 import Library.GPU.CommandEncoder;
 import Library.GPU.FormatMath;
@@ -13,7 +14,7 @@ import Library.GPU.RawUptime;
 import Library.System.Clock;
 
 const i64 MTL_MAX_INLINE_BYTES = 4096;
-/// How many command buffers can be on their way. A power of two, so that `number & (count - 1)` is a slot.
+/// How many command buffers can be on their way.
 const i64 MTL_MAX_INFLIGHT_CMDBUFS = 16;
 const i64 MTL_BLIT_ALIGN_BYTES = 4;
 const u64 MTL_RESOURCE_STORAGE_MODE_SHARED = 0;
@@ -29,38 +30,43 @@ string metalFailure(MtlObject cmdBuf) {
 	return f"the GPU gave up a command buffer: {reason}";
 }
 
+/// A command buffer that was committed, and the ticket of the submission that it belongs to.
+struct MetalSubmission {
+	MtlObject cmdBuf;
+	i64 ticket;
+
+	@inline @noThrow MetalSubmission(MtlObject cmdBuf, i64 ticket) {
+		self.cmdBuf = cmdBuf;
+		self.ticket = ticket;
+	}
+}
+
 /// The command queue, and its command buffers that the GPU still works on. They have numbers, from 1.
 class MetalQueueTracker {
 	MetalAutoreleaseHelper pools;
 	// Null once the device is closed.
 	MtlObject? queue;
-	// By the number's last bits.
-	Vector<MtlObject?> cmdBufs;
-	MemoryRange<i64> tickets;
+	// The last ones that were committed, the oldest first. Those that have finished stay until the next commit.
+	Deque<MetalSubmission> submissions;
 	FinishTimes finishTimes;
-	// The number of the last one that was committed, that has finished, and that is released.
+	// The number of the last one that was committed, and of the last that has finished.
 	i64 committed = 0;
 	i64 finished = 0;
-	i64 released = 0;
 	i64 completedTicket = 0;
 	string? pendingError = null;
 
 	MetalQueueTracker(MetalAutoreleaseHelper pools, MtlObject queue) {
-		Vector<MtlObject?> buffers = Vector<MtlObject?>(MTL_MAX_INFLIGHT_CMDBUFS);
-		buffers.resize(MTL_MAX_INFLIGHT_CMDBUFS, null);
-		MemoryRange<i64> tickets = MemoryRange.allocate<i64>(MTL_MAX_INFLIGHT_CMDBUFS);
-		tickets.fill(0);
 		self.pools = pools;
 		self.queue = queue;
-		self.cmdBufs = buffers;
-		self.tickets = tickets;
+		self.submissions = Deque<MetalSubmission>(MTL_MAX_INFLIGHT_CMDBUFS);
 		self.finishTimes = FinishTimes();
 	}
 
 	@inline @realtime @range(min = 0) i64 completedFence { get => clampMin0I64(self.completedTicket); }
 
-	@inline @realtime private static i64 slotOf(i64 number) {
-		return number & (MTL_MAX_INFLIGHT_CMDBUFS - 1);
+	/// The oldest command buffer that wasn't seen to finish, if there is one.
+	private MetalSubmission? next() {
+		return self.finished < self.committed ? self.submissions[self.submissions.length - (self.committed - self.finished)] : null;
 	}
 
 	MtlObject newCommandBuffer() {
@@ -74,11 +80,11 @@ class MetalQueueTracker {
 
 	/// Notes that the oldest command buffer has finished, if it has or if this may wait for it. Returns whether it did.
 	private bool finishNext(bool wait) {
-		i64 slot = MetalQueueTracker.slotOf(self.finished + 1);
-		MtlObject? oldest = self.finished < self.committed ? self.cmdBufs[slot] : null;
-		if (oldest == null) {
+		MetalSubmission? next = self.next();
+		if (next == null) {
 			return false;
 		}
+		MtlObject oldest = next.cmdBuf;
 		u64 status = MTLCommandBuffer_status(oldest);
 		if (status != MTL_STATUS_COMPLETED && status != MTL_STATUS_ERROR) {
 			if (!wait) {
@@ -91,14 +97,13 @@ class MetalQueueTracker {
 		if (status == MTL_STATUS_ERROR) {
 			self.noteFailure(oldest);
 		}
-		i64 ticket = self.tickets[slot];
-		if (ticket > self.completedTicket) {
-			self.completedTicket = ticket;
+		if (next.ticket > self.completedTicket) {
+			self.completedTicket = next.ticket;
 			f64 ended = MTLCommandBuffer_GPUEndTime(oldest);
 			if (ended > 0.0) {
 				// Metal's times are on the clock that stops while the computer sleeps.
 				i64 ago = i64(clock_gettime_nsec_np(i32(CLOCK_UPTIME_RAW()))) - i64(ended * f64(NANOS_PER_SECOND));
-				self.finishTimes.record(ticket, Clock.monotonicNanos() - ago);
+				self.finishTimes.record(next.ticket, Clock.monotonicNanos() - ago);
 			}
 		}
 		return true;
@@ -143,8 +148,9 @@ class MetalQueueTracker {
 			self.completedTicket = Math.max(self.completedTicket, ticket);
 			return;
 		}
-		i64 last = MetalQueueTracker.slotOf(self.committed);
-		self.tickets[last] = Math.max(self.tickets[last], ticket);
+		i64 last = self.submissions.length - 1;
+		MetalSubmission newest = self.submissions[last];
+		self.submissions[last] = MetalSubmission(newest.cmdBuf, Math.max(newest.ticket, ticket));
 	}
 
 	/// Commits `cmdBuf`, and shows `presentDrawable` when the GPU has finished it. It doesn't throw the error of an
@@ -154,23 +160,24 @@ class MetalQueueTracker {
 		if (self.committed - self.finished >= MTL_MAX_INFLIGHT_CMDBUFS) {
 			self.finishNext(true);
 		}
-		while (self.released < self.finished) {
-			self.released += 1;
-			self.cmdBufs[MetalQueueTracker.slotOf(self.released)] = null;
+		while (self.submissions.length > self.committed - self.finished) {
+			self.submissions.popFront();
 		}
 		if (presentDrawable != null) {
 			MTLCommandBuffer_presentDrawable(cmdBuf, presentDrawable);
 		}
 		MTLCommandBuffer_commit(cmdBuf);
 		self.committed += 1;
-		i64 slot = MetalQueueTracker.slotOf(self.committed);
-		self.cmdBufs[slot] = cmdBuf;
-		self.tickets[slot] = ticket;
+		self.submissions.pushBack(MetalSubmission(cmdBuf, ticket));
 	}
 
 	/// Blocks until the submission `ticket` and all before it have finished.
 	void waitForTicket(i64 ticket) {
-		while (self.finished < self.committed && (self.completedTicket < ticket || self.tickets[MetalQueueTracker.slotOf(self.finished + 1)] <= ticket) && self.finishNext(true)) {}
+		MetalSubmission? next = self.next();
+		while (next != null && (self.completedTicket < ticket || next.ticket <= ticket)) {
+			self.finishNext(true);
+			next = self.next();
+		}
 		self.raiseIfError();
 	}
 
@@ -193,7 +200,7 @@ class MetalQueueTracker {
 		self.pendingError = null;
 		self.queue = null;
 		try {
-			self.cmdBufs.clear();
+			self.submissions.clear();
 		} catch (IError ignored) {}
 		self.finished = self.committed;
 	}
