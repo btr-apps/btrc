@@ -8,7 +8,7 @@ import Library.Interop.Windows.WideString;
 const i32 ASCII_LIMIT = 0x80;
 
 /// Returns `true` when `text` contains an embedded NUL byte (`0x00`).
-public bool stringContainsNul(string text) {
+bool stringContainsNul(string text) {
 	for (i64 i = 0; i < text.length; i += 1) {
 		if (text.byteAt(i) == 0) {
 			return true;
@@ -109,7 +109,7 @@ public string buildWinCommandLine(string program, Vector<string> args) {
 }
 
 /// Validates a `KEY=VALUE` environment entry (non-empty key before `'='`, zero embedded NUL bytes).
-public void validateWinEnvEntry(string entry) {
+void validateWinEnvEntry(string entry) {
 	if (stringContainsNul(entry)) {
 		throw InvalidArgumentError("Windows environment entry must not contain NUL bytes");
 	}

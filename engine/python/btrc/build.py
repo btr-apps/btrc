@@ -69,21 +69,8 @@ class Inputs:
                        **{p: os.path.relpath(p, language) for p in btrd}, META: os.path.basename(META)}
         self.suffixes: tuple = ()
         self.packages: list[tuple] = []
-        self._cc: str | None = None
-        self._cc_done = False
-        self._env: dict[str, str] | None = None
-
-    @property
-    def cc(self) -> str | None:
-        if not self._cc_done:
-            self._cc, self._cc_done = resolve_cc(), True
-        return self._cc
-
-    @property
-    def environment(self) -> dict[str, str]:
-        if self._env is None:
-            self._env = {k: v for k, v in os.environ.items() if k.startswith(COMPILER_ENVIRONMENT)}
-        return self._env
+        self.cc = resolve_cc()
+        self.environment = {name: value for name, value in os.environ.items() if name.startswith(COMPILER_ENVIRONMENT)}
 
     def find(self, suffixes: tuple | list, roots: tuple | list | None = None) -> None:
         """Lists each package's sources: its files that end in one of `suffixes`. `roots` are the
@@ -285,3 +272,10 @@ def resolve_cc() -> str | None:
     if os.sep in custom:
         return os.path.realpath(custom) if os.path.isfile(custom) and os.access(custom, os.X_OK) else None
     return executable_on_path(custom)
+
+
+if __name__ == "__main__":  # `tool` in tools.py builds with this: it prints where the program is, or what is wrong
+    result = build(sys.argv[1], sys.argv[2], os.cpu_count() or 1, profile="release")
+    print(result.executable or "")
+    print("\n".join(result.diagnostics) or result.why, file=sys.stderr)
+    sys.exit(result.executable is None or bool(result.diagnostics))

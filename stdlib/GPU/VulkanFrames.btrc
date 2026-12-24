@@ -2,7 +2,7 @@
 //! pool, fence and push constant memory until the GPU has finished with them.
 
 import Library.Core.Bytes.Bytes;
-import Library.GPU.CommandEncoder;
+import Library.GPU.Commands;
 import Library.GPU.FrameClock;
 import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
@@ -346,7 +346,7 @@ class VkSubmitQueue {
 			}
 			self.finish(oldest);
 		}
-		if (self.finishedSerial != before) {
+		if (self.finishedSerial != before || self.retired.waitsForRange) {
 			self.retired.collect(self.gpu.memory, self.finishedSerial);
 		}
 	}
@@ -389,7 +389,7 @@ class VkSubmitQueue {
 
 	/// Destroys everything. The device must be idle.
 	void destroyAll() {
-		self.retired.collect(self.gpu.memory, I64_MAX);
+		self.retired.destroyAll(self.gpu.memory);
 		for s in self.slots {
 			s.destroy(self.gpu.memory);
 		}

@@ -58,16 +58,14 @@ class UploadPool {
 	GpuBuffer memory;
 	GpuQueue queue;
 	// What a thread writes into: the buffer's own memory, or if the device can't map it, memory of the CPU that is copied
-	// to the buffer when a part is recorded.
-	MemoryRange<u8> bytes;
+	// to the buffer when a part is recorded. It is null once the pool is closed.
+	MemoryRange<u8>? bytes = null;
 	bool isMapped = false;
 	Vector<UploadPartRecord> parts;
 	i64 firstFree = 0;
 	// The slots that the open frame has recorded, and the parts that the GPU may still read, the oldest first.
 	Vector<i64> recorded;
 	Deque<UploadWait> waiting;
-	// How many parts are `Writable`.
-	i64 writableCount = 0;
 	i64 partBytes;
 	i64 rowAlignment;
 	// The last ticket from before the open frame, and the encoder that got its last copy.
@@ -88,7 +86,6 @@ class UploadPool {
 			records.push(one);
 		}
 		self.queue = device.queue;
-		self.bytes = MemoryRange.allocate<u8>(0);
 		self.parts = records;
 		self.recorded = Vector<i64>(count);
 		self.waiting = Deque<UploadWait>(count);
@@ -134,9 +131,6 @@ class UploadPool {
 		record.state = UploadPartState.Writable;
 		record.use += 1;
 		self.parts[slot] = record;
-		self.writableCount += 1;
-		GpuResourceTable open = self.memory.ownerBackend.resources;
-		open.writers += 1;
 		out.slot = slot;
 		out.use = record.use;
 		return out;
@@ -146,17 +140,18 @@ class UploadPool {
 		return part.slot >= 0 && part.slot < self.parts.length && self.parts[part.slot].use == part.use && self.parts[part.slot].state == UploadPartState.Writable;
 	}
 
-	private void requireWritable(UploadPart part) {
+	/// The memory of a part that was taken, for one thread to write until the part is recorded or given back. It stays for as
+	/// long as that thread has the range, also if the pool or the device closes. The CPU reads this memory very slowly on
+	/// some devices, so make the data elsewhere if it needs what it wrote before.
+	MemoryRange<u8> bytesOf(UploadPart part) {
+		MemoryRange<u8>? all = self.bytes;
+		if (all == null) {
+			throw StateError("the UploadPool is closed");
+		}
 		if (!self.isWritable(part)) {
 			throw StateError("this part of the UploadPool was recorded or given back, and is somebody else's now");
 		}
-	}
-
-	/// The memory of a part that was taken, for one thread to write until the part is recorded or given back. The CPU
-	/// reads this memory very slowly on some devices, so make the data elsewhere if it needs what it wrote before.
-	MemoryRange<u8> bytesOf(UploadPart part) {
-		self.requireWritable(part);
-		return self.bytes.slice(part.slot * self.partBytes, self.partBytes);
+		return all.slice(part.slot * self.partBytes, self.partBytes);
 	}
 
 	/// Records in `enc` that the GPU copies the first `byteCount` bytes of a part to `dst` at `dstOffset`. Both are
@@ -172,19 +167,18 @@ class UploadPool {
 	void copyToTexture(GpuCommandEncoder enc, UploadPart part, GpuTexture dst, i32 mipLevel, i32 layer, i32 x, i32 y, i32 width, i32 height) {
 		i64 pitch = self.rowPitch(dst.format, width);
 		self.prepare(part, pitch * i64(height));
-		enc.copyBufferToTextureLayer(self.memory.id, part.slot * self.partBytes, pitch, dst.id, mipLevel, layer, x, y, width, height);
+		enc.copyBufferToTexture(BufferRows(self.memory.id, part.slot * self.partBytes, pitch), TextureRegion(dst.id, x, y, width, height, mipLevel, layer));
 		self.keep(enc, part);
 	}
 
 	/// Makes sure that the GPU can read the first `byteCount` bytes of a part.
 	private void prepare(UploadPart part, i64 byteCount) {
-		self.requireWritable(part);
+		MemoryRange<u8> made = self.bytesOf(part);
 		if (byteCount < 1 || byteCount > self.partBytes) {
 			throw IndexError(byteCount, self.partBytes);
 		}
 		if (!self.isMapped) {
-			i64 start = part.slot * self.partBytes;
-			self.memory.writeBytes(start, self.bytes, start, byteCount);
+			self.memory.writeBytes(part.slot * self.partBytes, made, 0, byteCount);
 		}
 	}
 
@@ -198,23 +192,6 @@ class UploadPool {
 		record.state = UploadPartState.Recorded;
 		self.parts[part.slot] = record;
 		self.recorded.push(part.slot);
-		self.stopWriting();
-	}
-
-	/// Counts one part less that a thread may write into, and closes what waited for the last one.
-	@noThrow private void stopWriting() {
-		self.writableCount -= 1;
-		if (self.closedFlag && self.writableCount == 0) {
-			self.memory.close();
-		}
-		try {
-			IGpuBackend backend = self.memory.ownerBackend;
-			GpuResourceTable open = backend.resources;
-			open.writers -= 1;
-			if (open.closesLater && open.writers == 0) {
-				backend.closeBackend();
-			}
-		} catch (IError ignored) {}
 	}
 
 	/// Returns a part that no thread writes into any more. It does nothing for one that was recorded: that comes back when
@@ -223,7 +200,6 @@ class UploadPool {
 		try {
 			if (self.isWritable(part)) {
 				self.free(part.slot);
-				self.stopWriting();
 			}
 		} catch (IError ignored) {}
 	}
@@ -277,13 +253,12 @@ class UploadPool {
 	@noThrow private void closeInternal() {
 		if (!self.closedFlag) {
 			self.closedFlag = true;
-			if (self.writableCount == 0) {
-				self.memory.close();
-			}
+			self.bytes = null;
+			self.memory.close();
 		}
 	}
 
-	/// Frees the memory, once the GPU is done with it and no thread writes into it any more.
+	/// Frees the memory, once the GPU is done with it and no thread has a range over a part any more.
 	@closes @noThrow void close() {
 		self.closeInternal();
 	}
