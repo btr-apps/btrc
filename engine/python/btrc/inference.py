@@ -388,16 +388,10 @@ class Inference:
             known, type = core.resolve(wanted)
             if known and isinstance(value, Word):
                 self.literal(core, value, self.types[type])
-            elif known and (value.category is None or value.category in self.types[type].categories):
-                self.infer(value, type)
-            elif known:  # the expression gets a type that a @coercion feature makes this one from
-                found = self.through(type, value.category, value.word)
-                if found is None:
-                    raise self.unexpected(value, type)
-                feature, types, source = found
-                self.infer(value, source)
-                core.converted += ((value, [(feature, types)]),)
-                self.convert(core)
+            elif known:
+                if through := self.closures.settle(self, value, type):
+                    core.converted += ((value, [through]),)
+                    self.convert(core)
             elif core.pending is not None and set(core.unbound(type)) <= set(core.unbound(core.pending)):
                 core.deferred.append((wanted, value))
             else:

@@ -248,6 +248,19 @@ def infer(checker, value: Core, expected_type: str) -> None:
     value.pending = None
 
 
+def settle(checker, value: Core, type: str) -> tuple | None:
+    """Gives an expression that has no type yet the one that is expected, or one that a @coercion feature makes it
+    from, which it then returns with its types."""
+    if value.category is None or value.category in checker.types[type].categories:
+        checker.infer(value, type)
+        return None
+    if (found := checker.through(type, value.category, value.word)) is None:
+        raise checker.unexpected(value, type)
+    feature, types, source = found
+    checker.infer(value, source)
+    return feature, types
+
+
 def wrap_implicit(core: Core, conversion: list[tuple]) -> Core:
     """Wraps `core` in an ordered list of `@coercion` conversion features."""
     made = core
@@ -424,15 +437,8 @@ def unify_returns(checker, core: Core, body_core: Core, eager: bool) -> str | No
                     break
     for rc, v in val_rets:
         if v.pending is not None:
-            if v.category is not None and v.category not in checker.types[r_type].categories:
-                found = checker.through(r_type, v.category, v.word)
-                if found is None:
-                    raise checker.unexpected(v, r_type)
-                feat, ftypes, source = found
-                checker.infer(v, source)
-                rc.values = [wrap_implicit(v, [(feat, ftypes)]) if each is v else each for each in rc.values]
-            else:
-                checker.infer(v, r_type)
+            if through := settle(checker, v, r_type):
+                rc.values = [wrap_implicit(v, [through]) if each is v else each for each in rc.values]
         elif v.type != r_type:
             conv = checker.conversion(v.type, r_type, v.word)
             if conv is None:
