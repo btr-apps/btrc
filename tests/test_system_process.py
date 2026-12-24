@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import contextlib
 import os
+import pty
+import select
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -48,6 +51,17 @@ i64 readMapped(string path) {
 	}
 }
 
+/// The nanoseconds that the longest of `count` runs of a program that does nothing takes.
+i64 longestRun(i32 count) {
+	i64 longest = 0;
+	for (i32 i = 0; i < count; i += 1) {
+		i64 start = Clock.monotonicNanos();
+		Process.run("true");
+		longest = Math.max(longest, Clock.monotonicNanos() - start);
+	}
+	return longest;
+}
+
 void run(string command, string a, string b) {
 	if (command == "shell") {
 		ProcessOutput out = Process.run("/bin/sh", ["-c", a], timeoutMs = b.isEmpty ? null : i32(b.parseI64() || 0));
@@ -61,6 +75,33 @@ void run(string command, string a, string b) {
 		given.fill('x');
 		Console.print(Process.run("cat", stdinData = given).stdout.length);
 		Console.print(Process.runStatus("true", stdinData = given));
+	} else if (command == "status") {
+		Console.print(Process.runStatus("/bin/sh", ["-c", a]));
+	} else if (command == "program") {
+		Console.print(Process.run(a).stdout);
+	} else if (command == "device") {
+		Console.print(Process.run("cat", ["/dev/stdin"], stdinData = a.toBytes()).stdout);
+	} else if (command == "both") {
+		Task<string> other = spawn(() => Process.run("/bin/sh", ["-c", b], timeoutMs = 60000).stdout.trim());
+		try {
+			Process.run("/bin/sh", ["-c", a], timeoutMs = 1000);
+		} catch (SystemError e) {
+			Console.print(f"{kindName(e.kind)} and {other.join()}");
+		}
+	} else if (command == "neighbours") {
+		Vector<Task<i64>> quick = [];
+		for (i32 i = 0; i < 6; i += 1) {
+			quick.push(spawn(() => longestRun(200)));
+		}
+		Vector<Task<i32>> slow = [];
+		for (i32 i = 0; i < 120; i += 1) {
+			slow.push(spawn(() => Process.runStatus("sleep", ["4"])));
+		}
+		i64 longest = 0;
+		for one in quick {
+			longest = Math.max(longest, one.join());
+		}
+		Console.print(longest < 3500000000 ? "fast" : f"{longest} ns");
 	} else if (command == "allocations") {
 		i64 start = Runtime.allocationCount();
 		i64 sum = 0;
@@ -149,6 +190,8 @@ string kindName(SystemErrorKind kind) {
 			return "IsDirectory";
 		case SystemErrorKind.TimedOut:
 			return "TimedOut";
+		case SystemErrorKind.Unsupported:
+			return "Unsupported";
 		default:
 			return f"of kind {i32(kind)}";
 	}
@@ -271,6 +314,146 @@ class TestSystemProcess(unittest.TestCase):
         done = subprocess.run([sys.executable, "-c", ignored, self.tool, "shell", "exit 3"], cwd=self.dir,
                               capture_output=True, text=True, timeout=60)
         self.assertIn(done.stdout, ("3 0 \n",) if sys.platform == "darwin" else ("error of kind 11 10\n",))
+
+    def in_terminal(self, *args) -> tuple[int, int]:
+        """Starts the tool as the first program of a new terminal. Returns its process id and our end of the terminal."""
+        number, ours = pty.fork()
+        if number == 0:
+            os.chdir(self.dir)
+            os.execv(self.tool, [self.tool, *args])
+        self.addCleanup(os.close, ours)
+        self.addCleanup(os.waitpid, number, 0)
+        self.addCleanup(os.kill, number, signal.SIGKILL)
+        return number, ours
+
+    def read_until(self, ours: int, want: str, limit: float = 10) -> None:
+        text, end = "", time.monotonic() + limit
+        while want not in text:
+            self.assertTrue(select.select([ours], [], [], max(0, end - time.monotonic()))[0], f"no {want!r} in {text!r}")
+            text += os.read(ours, 1000).decode()
+
+    def number_in(self, name: str, limit: float = 30) -> int:
+        """The process id that a shell writes to the file `name`."""
+        file, end = self.dir / name, time.monotonic() + limit
+        while not (file.exists() and file.read_text().endswith("\n")):
+            self.assertLess(time.monotonic(), end, f"no file {name}")
+            time.sleep(0.01)
+        return int(file.read_text())
+
+    def is_running(self, number: int, limit: float = 5) -> bool:
+        """Whether the process still runs after `limit` seconds. Returns as soon as it has ended."""
+        end = time.monotonic() + limit
+        while time.monotonic() < end:
+            state = subprocess.run(["ps", "-o", "stat=", "-p", str(number)], capture_output=True, text=True).stdout.strip()
+            if not state or state.startswith("Z"):
+                return False
+            time.sleep(0.05)
+        return True
+
+    # Today the child gets a group of its own, and a terminal stops a program that reads from it in the background.
+    @unittest.expectedFailure
+    def test_a_child_reads_from_the_terminal(self):
+        _, ours = self.in_terminal("share", "")
+        os.write(ours, b"typed\n\x04")
+        self.read_until(ours, "typed\r\ntyped")
+        _, ours = self.in_terminal("shell", "read word < /dev/tty; echo $word again")
+        os.write(ours, b"secret\n")
+        self.read_until(ours, "secret again")
+
+    # Today only the program itself gets the signal.
+    @unittest.expectedFailure
+    def test_control_c_ends_the_child_too(self):
+        number, ours = self.in_terminal("shell", "echo $$ > number; exec sleep 60", "60000")
+        child = self.number_in("number")
+        self.addCleanup(contextlib.suppress(ProcessLookupError)(os.kill), child, signal.SIGKILL)
+        os.write(ours, b"\x03")
+        self.assertFalse(self.is_running(number))
+        self.assertFalse(self.is_running(child))
+
+    def test_a_deadline_ends_a_process_that_has_lost_its_parent(self):
+        self.assertRegex(self.run_tool("shell", "(sleep 60 & echo $! > number); sleep 60", "1000"), "^error TimedOut")
+        self.assertFalse(self.is_running(self.number_in("number")))
+
+    def test_a_deadline_leaves_others_that_hold_the_output_alone(self):
+        # A program that was there before gets the child's output over a socket, as the first `ssh` to a computer does from the next.
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(self.dir / "s"))
+            listener.listen()
+            helper = subprocess.Popen(
+                [sys.executable, "-c", "import socket, sys, time; s = socket.socket(fileno=int(sys.argv[1])); "
+                 "c = s.accept()[0]; held = socket.recv_fds(c, 1, 2); c.send(b'x'); time.sleep(60)",
+                 str(listener.fileno())], pass_fds=[listener.fileno()])
+        self.addCleanup(helper.wait)
+        self.addCleanup(helper.kill)
+        give = ("import socket; c = socket.socket(socket.AF_UNIX); c.connect('s'); socket.send_fds(c, [b'x'], [1, 2]); c.recv(1); "
+                "open('given', 'w').close()")
+        daemon = ("import os, time; os.fork() and os._exit(0); os.setsid(); f = open('number', 'w'); print(os.getpid(), file=f); "
+                  "f.close(); time.sleep(60)")
+        script = f"{sys.executable} -c \"{give}\"; {sys.executable} -c \"{daemon}\"; sleep 60"
+        self.assertRegex(self.run_tool("shell", script, "10000"), "^error TimedOut")
+        self.assertTrue((self.dir / "given").exists())
+        in_own_session = self.number_in("number")
+        self.addCleanup(os.kill, in_own_session, signal.SIGKILL)
+        self.assertTrue(self.is_running(in_own_session, 1))
+        self.assertIsNone(helper.poll())
+
+    def test_a_deadline_ends_only_its_own_run(self):
+        self.assertEqual(self.run_tool("both", "sleep 60 & wait", "(sleep 3; echo late) & sleep 2; echo now"), "TimedOut and now\nlate")
+
+    # Today it waits until the child ends by itself.
+    @unittest.expectedFailure
+    def test_a_deadline_ends_a_run_whose_child_it_may_not_end(self):
+        if not shutil.which("strace"):
+            real_headers.not_tested(f"{self.id()}: it needs strace, which makes the system call fail")
+            self.skipTest("no strace")
+        start = time.monotonic()
+        done = subprocess.run(["strace", "-qq", "-o", "/dev/null", "-e", "trace=kill,pidfd_send_signal",
+                               "-e", "inject=kill,pidfd_send_signal:error=EPERM", self.tool, "shell", "exec sleep 30", "500"],
+                              capture_output=True, text=True, timeout=60)
+        self.assertRegex(done.stdout, "^error TimedOut")
+        self.assertLess(time.monotonic() - start, 20)
+
+    # Today a child on Linux gets a socket, which can't be opened by name.
+    @unittest.skipIf(sys.platform == "darwin", "it can there")
+    @unittest.expectedFailure
+    def test_a_child_can_open_its_input_by_name(self):
+        self.assertEqual(self.run_tool("device", "given"), "given")
+
+    # Today the limit of `run` holds for output that nobody asked for.
+    @unittest.expectedFailure
+    def test_the_status_of_a_child_that_writes_much(self):
+        self.assertEqual(self.run_tool("status", "head -c 70000000 /dev/zero; exit 3"), "3")
+
+    # Today macOS gives such a file to `/bin/sh`, as a shell would, and Linux refuses it with a bare number.
+    @unittest.expectedFailure
+    def test_a_script_that_does_not_name_its_program(self):
+        script = self.dir / "script"
+        script.write_text("echo ran\n")
+        script.chmod(0o755)
+        self.assertEqual(self.run_tool("program", script), "error Unsupported 8")
+
+    # Today a program that another thread starts in the same moment can get the pipe on macOS, and hold it until it ends.
+    @unittest.skipUnless(sys.platform == "darwin", "Linux opens a pipe that no other program gets in one call")
+    @unittest.expectedFailure
+    def test_a_child_does_not_wait_for_a_neighbour(self):
+        self.assertEqual(self.run_tool("neighbours", ""), "fast")
+
+    # Today it gets every descriptor that somebody in the program forgot to mark.
+    @unittest.skipUnless(sys.platform == "darwin", "no other system has a flag for that")
+    @unittest.expectedFailure
+    def test_a_child_gets_no_other_descriptor(self):
+        with open(self.tool, "rb") as file:
+            done = subprocess.run([self.tool, "shell", f"[ -e /dev/fd/{file.fileno()} ] && echo open || echo closed"],
+                                  pass_fds=[file.fileno()], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.stdout, "0 7 closed\n")
+
+    # Today macOS replaces what isn't UTF-8.
+    @unittest.skipUnless(sys.platform == "darwin", "Linux keeps them")
+    @unittest.expectedFailure
+    def test_a_child_gets_every_byte_of_a_variable(self):
+        done = subprocess.run([self.tool, "shell", "printf %s \"$ODD\" | od -An -tx1"], capture_output=True, text=True,
+                              env={**os.environb, b"ODD": b"a\xff\xfe"}, timeout=60)
+        self.assertEqual(done.stdout.split()[2:], ["61", "ff", "fe"])
 
     # Memory and streams
 
