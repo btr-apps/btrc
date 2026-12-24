@@ -224,11 +224,11 @@ class Stage {
 /// Runs `body` with a software device whose vertex shader places a square with the entity's matrix and the camera's.
 void onStage(Function<void(Stage)> body) {
 	SoftwareGpuBackend sw = SoftwareGpuBackend();
-	onDevice(sw, sw, body);
+	onDevice(sw, body);
 }
 
-void onDevice(IGpuBackend backend, SoftwareGpuBackend sw, Function<void(Stage)> body) {
-	GpuDevice dev = GpuDevice.create(backend, GpuAdapterInfo("sw", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
+void onDevice(SoftwareGpuBackend sw, Function<void(Stage)> body) {
+	GpuDevice dev = GpuDevice.create(sw, GpuAdapterInfo("sw", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
 	try {
 		sw.registerVertexShader("v", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
 			f32x4x4 world = f32x4x4(inp.attribute(0), inp.attribute(1), inp.attribute(2), inp.attribute(3));
@@ -284,44 +284,12 @@ LATE_DEVICE = """
 import Library.GPU.RenderPassDesc;
 
 /// A software device that has finished only the work up to the ticket `done`.
-class LateBackend implements IGpuBackend {
-	public SoftwareGpuBackend software = SoftwareGpuBackend();
+class LateBackend extends SoftwareGpuBackend {
 	public i64 done = 0;
 
-	public LateBackend() {}
-
-	public i64 pollCompletedFence() { return self.done; }
-	public void waitForFence(i64 ticket) {}
-	public void waitUntilIdle() {}
-	@realtime public GpuBackendKind kind { get => self.software.kind; }
-	@realtime public bool isClosed { get => self.software.isClosed; }
-	@realtime public i64 executedDraws { get => self.software.executedDraws; }
-	@realtime public i64 executedDispatches { get => self.software.executedDispatches; }
-	@realtime public i64 executedCopies { get => self.software.executedCopies; }
-	@realtime public i64 executedBarriers { get => self.software.executedBarriers; }
-	public GpuLimits limits { get => self.software.limits; }
-	public GpuFormatSupport formatSupport(GpuFormat format) { return self.software.formatSupport(format); }
-	public GpuResourceTable resources { get => self.software.resources; }
-	public Handle<GpuBuffer> createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label) { return self.software.createBuffer(byteLength, alignedByteLength, usage, label); }
-	public void writeBufferBytes(Handle<GpuBuffer> bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) { self.software.writeBufferBytes(bufferId, dstOffset, src, srcOffset, byteCount); }
-	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) { self.software.readBufferInto(bufferId, srcOffset, dst, dstOffset, byteCount); }
-	@noThrow public void destroyBuffer(Handle<GpuBuffer> bufferId) { self.software.destroyBuffer(bufferId); }
-	public (Handle<GpuTexture>, i64) createTexture(GpuTextureDesc desc, i64 rowPitchAlignment, i64 maxMemoryBytes) { return self.software.createTexture(desc, rowPitchAlignment, maxMemoryBytes); }
-	public i64 textureMipRowPitch(Handle<GpuTexture> textureId, i32 mipLevel) { return self.software.textureMipRowPitch(textureId, mipLevel); }
-	public i64 textureMipByteSize(Handle<GpuTexture> textureId, i32 mipLevel) { return self.software.textureMipByteSize(textureId, mipLevel); }
-	public MemoryRange<u8> readTextureMipBytes(Handle<GpuTexture> textureId, i32 mipLevel, i32 layer) { return self.software.readTextureMipBytes(textureId, mipLevel, layer); }
-	@noThrow public void destroyTexture(Handle<GpuTexture> textureId) { self.software.destroyTexture(textureId); }
-	public Handle<GpuSampler> createSampler(SamplerDesc desc) { return self.software.createSampler(desc); }
-	@noThrow public void destroySampler(Handle<GpuSampler> samplerId) { self.software.destroySampler(samplerId); }
-	public Handle<GpuRenderPipeline> createRenderPipeline(RenderPipelineDesc desc) { return self.software.createRenderPipeline(desc); }
-	@noThrow public void destroyRenderPipeline(Handle<GpuRenderPipeline> pipelineId) { self.software.destroyRenderPipeline(pipelineId); }
-	public Handle<GpuComputePipeline> createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) { return self.software.createComputePipeline(entryPoint, workgroupX, workgroupY, workgroupZ, label); }
-	public Handle<GpuComputePipeline> createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) { return self.software.createComputePipelineFromShader(shader, label, specializationConstants); }
-	@noThrow public void destroyComputePipeline(Handle<GpuComputePipeline> pipelineId) { self.software.destroyComputePipeline(pipelineId); }
-	public IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle) { return self.software.createSwapchain(desc, nativeSurfaceHandle); }
-	public i64 finishedNs(i64 ticket) { return ticket <= self.done ? self.software.finishedNs(ticket) : 0; }
-	public void submitCommandBuffer(GpuCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame) { self.software.submitCommandBuffer(cmdBuf, fenceTicket, frame); }
-	@noThrow public void closeBackend() { self.software.closeBackend(); }
+	public LateBackend() { super(); }
+	public override i64 pollCompletedFence() { return self.done; }
+	public override i64 finishedNs(i64 ticket) { return ticket <= self.done ? super.finishedNs(ticket) : 0; }
 }
 """
 
@@ -518,7 +486,7 @@ void check(LateBackend late, Stage stage) {
 
 void main() {
 	LateBackend late = LateBackend();
-	onDevice(late, late.software, (stage) => { check(late, stage); });
+	onDevice(late, (stage) => { check(late, stage); });
 }
 """)
         self.assertEqual(lines, [
