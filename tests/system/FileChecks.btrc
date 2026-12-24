@@ -1,6 +1,6 @@
 //! Files, links and folders, with what each system does the same.
 
-import Library.System.{Directory, Error, File, Path, ProcessMetrics};
+import Library.System.{Directory, File, Path, ProcessMetrics};
 import SystemChecks.Checks;
 
 /// Works in the empty folder `top`, and leaves some files there.

@@ -23,7 +23,7 @@ from test_net_limits import KILL_AFTER, LimitsTestCase
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAM = """import Library.Net.{Dns, IpAddr, Socket, Tcp, Udp, UnixSocket};
-import Library.System.{Clock, Error, Process};
+import Library.System.{Clock, Process};
 
 string failure(PlatformError e) {
 	return f"{PlatformError.kindLabel(e.kind)}, code {e.code == 0 ? "missing" : "given"}, {e.operation}";
@@ -168,7 +168,7 @@ HostAddresses osResolveHost(string host) {
 """
 
 NAMES = """import Library.Net.{Dns, IpAddr, Socket, Tcp};
-import Library.System.{Clock, Error, Process, Terminal};
+import Library.System.{Clock, Process, Terminal};
 
 string asks(i32 timeoutMs) {
 	i64 start = Clock.monotonicMillis();

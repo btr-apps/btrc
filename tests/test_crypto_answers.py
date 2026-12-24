@@ -81,7 +81,7 @@ GCM_NONCES = [
 
 PROGRAM = """import Library.Core.Bytes.{CodecOps, Hex};
 import Library.Crypto.{AESGCM, Asn1, ChaCha20, ConstantTime, Digest, Errors, HKDF, HMAC, KeyPair, NistCurve, X25519};
-import Library.System.{Error, Terminal};
+import Library.System.Terminal;
 
 MemoryRange<u8> bytes(i64 index) {
 	return Hex.decode(Runtime.arg(index));
@@ -238,7 +238,7 @@ void main() {
 # Runs with a copy of `Library.Crypto` whose source of random numbers always fails.
 BROKEN_SOURCE = """import Library.Crypto.{BigInt, Ed25519, Errors, NistCurve, RSA, SecretStream, SystemRandom, X25519};
 import Library.Net.{IpAddr, Socket, Tcp, Tls, TlsConfig, TlsServer};
-import Library.System.{Error, File};
+import Library.System.File;
 
 string make(string what) {
 	try {

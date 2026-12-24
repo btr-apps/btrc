@@ -9,7 +9,6 @@ import Library.Net.SystemTrust;
 import Library.Net.TlsKeySchedule;
 import Library.Net.TlsWireTable;
 import Library.System.Clock;
-import Library.System.ErrorTable;
 
 /// Seconds from the epoch of `FILETIME` (1601) to Unix's, and how many of its ticks a second has.
 const i64 WIN_EPOCH_SECONDS_BEFORE_UNIX = 11644473600;

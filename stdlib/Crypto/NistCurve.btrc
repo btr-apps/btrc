@@ -93,12 +93,12 @@ public class NistCurve {
 
 	/// NIST P-256 (`secp256r1`), with SHA-256.
 	public static NistCurve p256() {
-		return NistCurve("P-256", 32, HashAlgorithm.SHA256, "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff", "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551", "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b", p256Point);
+		return NistCurve("P-256", 32, HashAlgorithm.SHA256, "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff", "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551", "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b", (at, limb) => P256_POINTS[at][limb]);
 	}
 
 	/// NIST P-384 (`secp384r1`), with SHA-384.
 	public static NistCurve p384() {
-		return NistCurve("P-384", 48, HashAlgorithm.SHA384, "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff", "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973", "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef", p384Point);
+		return NistCurve("P-384", 48, HashAlgorithm.SHA384, "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff", "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973", "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef", (at, limb) => P384_POINTS[at][limb]);
 	}
 
 	/// The length of a private key, a shared secret and the curve's own hash.

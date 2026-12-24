@@ -1,3 +1,4 @@
+# One file per system for each module that differs between them.
 [platform]
 modules = [
 	{ module = "Library.Core.Errors.HostErrors", os = ["linux", "android"], file = "Errors/HostErrorsLinux.btrc" },
@@ -5,24 +6,3 @@ modules = [
 	{ module = "Library.Core.Errors.HostErrors", os = ["windows"], file = "Errors/HostErrorsWindows.btrc" },
 	{ module = "Library.Core.Errors.HostErrors", os = ["web"], file = "Errors/HostErrorsWeb.btrc" },
 ]
-
-[[generate]]
-module = "Library.Core.Bytes.Crc32Tables"
-schema = ["tables/crc32.btrd"]
-template = "tables/crc32_emit.btrd"
-
-[[generate]]
-module = "Library.Core.Text.UnicodeTables"
-schema = ["tables/unicode.btrd"]
-template = "tables/unicode_emit.btrd"
-
-[[generate]]
-module = "Library.Core.Compression.DeflateTables"
-schema = ["tables/deflate.btrd"]
-template = "tables/deflate_emit.btrd"
-
-[[generate]]
-module = "Library.Core.Compression.BrotliTables"
-schema = ["tables/brotli.btrd"]
-template = "tables/brotli_emit.btrd"
-

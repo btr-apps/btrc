@@ -1,6 +1,6 @@
 //! The program as a child of itself.
 
-import Library.System.{Clock, Directory, Env, Error, File, Path, Process, Terminal};
+import Library.System.{Clock, Directory, Env, File, Path, Process, Terminal};
 import SystemChecks.ConsoleWindow;
 
 /// Longer than the check that reads takes on a busy machine. If that check is ended, its readers end too.

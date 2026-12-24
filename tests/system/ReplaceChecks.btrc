@@ -1,6 +1,6 @@
 //! Other programs that read a file while it is replaced.
 
-import Library.System.{Error, File, Path, Process};
+import Library.System.{File, Path, Process};
 import SystemChecks.Checks;
 
 const i32 READERS = 3;

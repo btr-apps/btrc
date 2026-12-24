@@ -6,7 +6,7 @@ import Library.Core.MemoryRange;
 
 /// Bit-level stream reader supporting both LSB-first (Deflate, Brotli) and MSB-first orders.
 public class BitReader {
-	MemoryRange<u8> data;
+	private MemoryRange<u8> data;
 	i64 bytePos = 0;
 	u64 bitBuf = 0;
 	i64 bitCount = 0;

@@ -5,7 +5,6 @@ import Library.Interop.Windows.WideString;
 import Library.Net.ChainVerifierWindows;
 import Library.Net.RawWinCrypt;
 import Library.Net.TlsKeySchedule;
-import Library.System.ErrorTable;
 
 const u32 WIN_CERT_CLOSE_STORE_FLAGS = 0;
 const i32 WIN_ERROR_NO_MORE_FILES = 18;

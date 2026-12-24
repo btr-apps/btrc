@@ -594,7 +594,7 @@ string nameOf(TlsError error) {
 
 CLIENT = """import Library.Crypto.X509Identity;
 import Library.Net.{Tls, TlsConfig, TlsHandshake, TlsKeySchedule, TlsPeers, TlsRecord, TlsServer, TlsWireCodec, TlsWireTable, TlsWireTypes, Transport, TrustStore};
-import Library.System.{Error, File};
+import Library.System.File;
 
 void run(string name, string twist, TlsConfig config, X509Identity identity, string serverName = "localhost") {
 	MemoryTransport mine = MemoryTransport.create();

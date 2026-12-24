@@ -191,7 +191,7 @@ void main() {
 import Library.Testing.Expect;
 import Library.Testing.UI.LayoutAudit;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
+import Library.Geometry.Rect;
 import Library.UI.Inspection;
 import Library.UI.Layouts.OverlayLayout;
 import Library.UI.MaterialCatalog;
@@ -248,8 +248,8 @@ void main() {
 	}
 
 	// 2. Unified synthetic audit: overlap, clip, zero-area interactive & leaf, tiny hit, ellipsis, TextMeasureCache overflow, WCAG low contrast, excessive chrome, Popover/Dialog overlay exemption
-	u32 darkBg = themeColorRgba(ThemeMode.Dark, ColorToken.Surface);
-	u32 goodFg = themeColorRgba(ThemeMode.Dark, ColorToken.TextPrimary);
+	u32 darkBg = themeColorRgba(ThemeMode.Dark, Ink.Surface);
+	u32 goodFg = themeColorRgba(ThemeMode.Dark, Ink.TextPrimary);
 	u32 badLowContrastFg = packRgba(42, 44, 50, 255);
 	Vector<UiInspectNode> defective = [
 		UiInspectNode(1, null, "win", ControlKind.Window, "window", "App", "", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 200.0), 8, 13.0, goodFg, darkBg, 0),
@@ -460,12 +460,12 @@ void main() {
 				Expect.contains(tree.textOf(hud.meanLabelHandle), "144.0Hz");
 				hud.setThemeMode(ses.host, ThemeMode.Light);
 				Expect.equal(hud.themeMode, ThemeMode.Light);
-				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Light, ColorToken.Success));
-				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Light, ColorToken.Success));
+				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Light, Ink.Success));
+				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Light, Ink.Success));
 				hud.update(ses.host, TelemetryStats(1, 1, 144.0, 6944444, 2, 100000, 100000, 100000, 100000, 100000, 3, 3), null);
 				hud.setThemeMode(ses.host, ThemeMode.Dark);
-				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Dark, ColorToken.Danger));
-				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Dark, ColorToken.Warning));
+				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Dark, Ink.Danger));
+				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Dark, Ink.Warning));
 
 				GoalsDrawer drawer = GoalsDrawer(ses.host, hudLayer.hudHandle, "goals_a", "Sprint Goals", ThemeMode.Dark);
 				GoalReport gr = Expect.notNull(rep.goalReport);
@@ -522,14 +522,15 @@ void main() {
             self._expect_diag("E0141", f'import Library.Testing.UI.UiDriver;\nimport Library.UI.Tree.Session;\nvoid main() {{ UiSession s = UiSession.headless(64, 64, 120.0); try {{ {body} }} finally {{ s.close(); }} }}\n')
 
     def test_driver_rpc_unwrap_mcp_and_cross_target_web_c11(self):
-        lines = self._run("""import Library.Core.Commands.Commands;
+        lines = self._run("""import Library.Geometry.Rect;
+import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.Net.UnixSocket;
 import Library.System.Clock;
 import Library.Testing.Expect;
 import Library.Testing.TestRunner;
 import Library.Testing.UI.UiDriver;
-import Library.UI.{ControlCatalog, Geometry, Inspection, PixelSurface, ThemeCatalog};
+import Library.UI.{ControlCatalog, Inspection, PixelSurface, ThemeCatalog};
 
 class Rpc2DriverTarget implements IUiDriverTarget {
 	public CommandDispatcher disp;
@@ -715,7 +716,7 @@ import Library.Testing.Goals;
 import Library.Testing.UiTelemetry;
 import Library.Testing.UI.AutoQaHarness;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
+import Library.UI.Virtual.ViewportMode;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.Session;

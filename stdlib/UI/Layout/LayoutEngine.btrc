@@ -5,8 +5,8 @@
 //! ordered by `zIndex`). Emits a double-buffered `O(dirty)` `batchArrange` slot list snapped to
 //! `backingScale` on settle with `view_rebuilds == 0` across resizes.
 
+import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.ViewTree;

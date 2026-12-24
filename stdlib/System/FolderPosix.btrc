@@ -101,13 +101,13 @@ class PosixFolder {
 	}
 
 	string readLink(string name) {
-		MemoryRange<i8> target = MemoryRange.allocate<i8>(1024);
+		MemoryRange<u8> target = MemoryRange.allocate<u8>(1024);
 		i64 length = readlinkat(self.fd.raw(), name, target);
 		while (length == target.length) {
-			target = MemoryRange.allocate<i8>(target.length * 2);
+			target = MemoryRange.allocate<u8>(target.length * 2);
 			length = readlinkat(self.fd.raw(), name, target);
 		}
-		return string.fromBytes(target.asBytes(), length);
+		return string.fromBytes(target, length);
 	}
 
 	private void unlink(string name, i32 flags) {

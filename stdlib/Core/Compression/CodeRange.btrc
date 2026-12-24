@@ -1,0 +1,7 @@
+//! CodeRange: what one code of a compressed format stands for.
+
+/// The lengths or distances that one code stands for: `base` plus the number in the `extra` bits after it.
+struct CodeRange {
+	public i64 base;
+	public i64 extra;
+}

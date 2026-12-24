@@ -7,7 +7,6 @@
 import Library.UI.Backends.RoundedBox;
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.Inspection;
 import Library.UI.Layout.LayoutEngine;
 import Library.UI.MaterialCatalog;
@@ -289,13 +288,13 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 		if (!tree.isEnabled(handle)) {
 			op *= 0.5;
 		}
-		u32 surf = themeColorRgba(self.mode, ColorToken.Surface);
-		u32 elev = themeColorRgba(self.mode, ColorToken.Elevated);
-		u32 canv = themeColorRgba(self.mode, ColorToken.Canvas);
-		u32 ink = themeColorRgba(self.mode, ColorToken.TextPrimary);
-		u32 acc = themeColorRgba(self.mode, ColorToken.Accent);
-		u32 accInk = themeColorRgba(self.mode, ColorToken.AccentForeground);
-		u32 bdr = themeColorRgba(self.mode, ColorToken.Border);
+		u32 surf = themeColorRgba(self.mode, Ink.Surface);
+		u32 elev = themeColorRgba(self.mode, Ink.Elevated);
+		u32 canv = themeColorRgba(self.mode, Ink.Canvas);
+		u32 ink = themeColorRgba(self.mode, Ink.TextPrimary);
+		u32 acc = themeColorRgba(self.mode, Ink.Accent);
+		u32 accInk = themeColorRgba(self.mode, Ink.AccentForeground);
+		u32 bdr = themeColorRgba(self.mode, Ink.Border);
 		u32? customBg = tree.backgroundOf(handle);
 		u32? customFg = tree.foregroundOf(handle);
 		u32? customBdr = tree.borderColorOf(handle);
@@ -395,7 +394,7 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 	public void captureFrame(FrameBuffer into) {
 		into.resize(self.fbWidth, self.fbHeight, self.scale);
 		self.surface = into.frame;
-		self.surface.clearRgba(themeColorRgba(self.mode, ColorToken.Canvas));
+		self.surface.clearRgba(themeColorRgba(self.mode, Ink.Canvas));
 		ViewTree? tree = self.boundTree;
 		LayoutEngine? layout = self.boundLayout;
 		if (tree != null && layout != null) {

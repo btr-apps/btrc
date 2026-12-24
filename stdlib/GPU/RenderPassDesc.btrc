@@ -3,6 +3,7 @@
 
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
+import Library.GPU.Handles;
 import Library.GPU.PipelineState;
 
 /// Buffer usage flag bit constants shared across neutral descriptors and backends.
@@ -48,6 +49,16 @@ public const i32 MAX_COLOR_ATTACHMENTS = 8;
 /// Maximum vertex buffer slots isolated from uniform/storage bind slots.
 public const i32 MAX_VERTEX_BUFFER_SLOTS = 8;
 
+/// Largest stride of a vertex buffer, and the largest end of an attribute. Every device can do as much, and Direct3D 12 no more.
+public const i64 MAX_VERTEX_BUFFER_STRIDE = 2048;
+
+/// What the strides of vertex buffers and the offsets of their attributes are multiples of.
+const i64 VERTEX_ALIGNMENT = 4;
+
+/// Every `BUFFER_USAGE_` flag, and every `TEXTURE_USAGE_` flag.
+const u32 ALL_BUFFER_USAGES = 255;
+const u32 ALL_TEXTURE_USAGES = 31;
+
 /// Maximum inline push-constant payload size in bytes (Metal `setBytes` 4 KiB ceiling).
 public const i64 MAX_PUSH_CONSTANT_BYTES = 4096;
 
@@ -56,27 +67,35 @@ public const i64 MAX_PUSH_CONSTANT_BYTES = 4096;
 	return sampleCount == 1 || sampleCount == 2 || sampleCount == 4 || sampleCount == 8;
 }
 
+/// Throws unless every component of a clear color is a finite number.
+void requireClearColor(f32 r, f32 g, f32 b, f32 a) {
+	if (!Math.isFinite(f64(r)) || !Math.isFinite(f64(g)) || !Math.isFinite(f64(b)) || !Math.isFinite(f64(a))) {
+		throw InvalidArgumentError("the components of a clear color must be finite");
+	}
+}
+
 /// Single color attachment target in a `RenderPassDesc` (supports mip/layer selection and MSAA resolve).
-public class ColorAttachmentDesc {
-	i64 texId;
-	GpuLoadOp load;
-	GpuStoreOp store;
+public struct ColorAttachmentDesc {
+	GpuTextureId texId;
+	GpuTextureId resolveId;
 	f32 cR;
 	f32 cG;
 	f32 cB;
 	f32 cA;
 	i32 mip;
 	i32 layer;
-	i64 resolveId;
 	i32 resMip;
 	i32 resLayer;
+	GpuLoadOp load;
+	GpuStoreOp store;
 
-	public ColorAttachmentDesc(i64 textureId, GpuLoadOp loadOp = GpuLoadOp.Clear, GpuStoreOp storeOp = GpuStoreOp.Store, f32 clearR = 0.0, f32 clearG = 0.0, f32 clearB = 0.0, f32 clearA = 1.0, i32 mipLevel = 0, i32 arrayLayer = 0, i64 resolveTargetId = 0, i32 resolveMipLevel = 0, i32 resolveArrayLayer = 0) {
-		if (textureId <= 0) {
-			throw InvalidArgumentError("ColorAttachmentDesc requires a positive textureId");
+	public ColorAttachmentDesc(GpuTextureId textureId, GpuLoadOp loadOp = GpuLoadOp.Clear, GpuStoreOp storeOp = GpuStoreOp.Store, f32 clearR = 0.0, f32 clearG = 0.0, f32 clearB = 0.0, f32 clearA = 1.0, i32 mipLevel = 0, i32 arrayLayer = 0, GpuTextureId resolveTargetId = GpuTextureId(), i32 resolveMipLevel = 0, i32 resolveArrayLayer = 0) {
+		if (textureId.isNone) {
+			throw InvalidArgumentError("ColorAttachmentDesc requires a texture");
 		}
-		if (mipLevel < 0 || arrayLayer < 0 || resolveTargetId < 0 || resolveMipLevel < 0 || resolveArrayLayer < 0) {
-			throw InvalidArgumentError("ColorAttachmentDesc mip/layer/resolve indices must be non-negative");
+		requireClearColor(clearR, clearG, clearB, clearA);
+		if (mipLevel < 0 || arrayLayer < 0 || resolveMipLevel < 0 || resolveArrayLayer < 0) {
+			throw InvalidArgumentError("ColorAttachmentDesc mip and layer must be non-negative");
 		}
 		self.texId = textureId;
 		self.load = loadOp;
@@ -92,7 +111,7 @@ public class ColorAttachmentDesc {
 		self.resLayer = resolveArrayLayer;
 	}
 
-	@inline @realtime public i64 textureId { get => self.texId; }
+	@inline @realtime public GpuTextureId textureId { get => self.texId; }
 	@inline @realtime public GpuLoadOp loadOp { get => self.load; }
 	@inline @realtime public GpuStoreOp storeOp { get => self.store; }
 	@inline @realtime public f32 clearR { get => self.cR; }
@@ -107,7 +126,7 @@ public class ColorAttachmentDesc {
 		i32 v = self.layer;
 		return v >= 0 ? v : 0;
 	} }
-	@inline @realtime public i64 resolveTargetId { get => self.resolveId; }
+	@inline @realtime public GpuTextureId resolveTargetId { get => self.resolveId; }
 	@inline @realtime @range(min = 0) public i32 resolveMipLevel { get {
 		i32 v = self.resMip;
 		return v >= 0 ? v : 0;
@@ -119,23 +138,23 @@ public class ColorAttachmentDesc {
 }
 
 /// Depth and optional stencil attachment target in a `RenderPassDesc`.
-public class DepthStencilAttachmentDesc {
-	i64 texId;
-	GpuLoadOp dLoad;
-	GpuStoreOp dStore;
+public struct DepthStencilAttachmentDesc {
+	GpuTextureId texId;
 	f32 cDepth;
-	GpuLoadOp sLoad;
-	GpuStoreOp sStore;
 	u32 cStencil;
 	i32 mip;
 	i32 layer;
+	GpuLoadOp dLoad;
+	GpuStoreOp dStore;
+	GpuLoadOp sLoad;
+	GpuStoreOp sStore;
 
-	public DepthStencilAttachmentDesc(i64 textureId, GpuLoadOp depthLoadOp = GpuLoadOp.Clear, GpuStoreOp depthStoreOp = GpuStoreOp.Store, f32 clearDepth = 1.0, GpuLoadOp stencilLoadOp = GpuLoadOp.DontCare, GpuStoreOp stencilStoreOp = GpuStoreOp.DontCare, u32 clearStencil = 0, i32 mipLevel = 0, i32 arrayLayer = 0) {
-		if (textureId <= 0) {
-			throw InvalidArgumentError("DepthStencilAttachmentDesc requires a positive textureId");
+	public DepthStencilAttachmentDesc(GpuTextureId textureId, GpuLoadOp depthLoadOp = GpuLoadOp.Clear, GpuStoreOp depthStoreOp = GpuStoreOp.Store, f32 clearDepth = 1.0, GpuLoadOp stencilLoadOp = GpuLoadOp.DontCare, GpuStoreOp stencilStoreOp = GpuStoreOp.DontCare, u32 clearStencil = 0, i32 mipLevel = 0, i32 arrayLayer = 0) {
+		if (textureId.isNone) {
+			throw InvalidArgumentError("DepthStencilAttachmentDesc requires a texture");
 		}
-		if (!Math.isFinite(f64(clearDepth))) {
-			throw InvalidArgumentError("DepthStencilAttachmentDesc clearDepth must be finite");
+		if (!isUnitDepth(clearDepth)) {
+			throw InvalidArgumentError("DepthStencilAttachmentDesc clearDepth must be from 0 to 1");
 		}
 		if (mipLevel < 0 || arrayLayer < 0) {
 			throw InvalidArgumentError("DepthStencilAttachmentDesc mipLevel and arrayLayer must be non-negative");
@@ -151,7 +170,7 @@ public class DepthStencilAttachmentDesc {
 		self.layer = arrayLayer;
 	}
 
-	@inline @realtime public i64 textureId { get => self.texId; }
+	@inline @realtime public GpuTextureId textureId { get => self.texId; }
 	@inline @realtime public GpuLoadOp depthLoadOp { get => self.dLoad; }
 	@inline @realtime public GpuStoreOp depthStoreOp { get => self.dStore; }
 	@inline @realtime public f32 clearDepth { get => self.cDepth; }
@@ -168,10 +187,16 @@ public class DepthStencilAttachmentDesc {
 	} }
 }
 
-/// Complete render-pass descriptor supporting up to 8 MRT color targets and depth-only passes.
-public class RenderPassDesc {
-	Vector<ColorAttachmentDesc> colors;
+/// Whether `depth` is a number from 0 to 1.
+@inline @realtime bool isUnitDepth(f32 depth) {
+	return depth >= 0.0 && depth <= 1.0;
+}
+
+/// Complete render-pass descriptor supporting up to 8 MRT color targets and depth-only passes. It copies the list of
+/// attachments. For a frame that allocates nothing, make it once for each texture and keep it.
+public struct RenderPassDesc {
 	DepthStencilAttachmentDesc? depthStencil;
+	Vector<ColorAttachmentDesc> colors;
 
 	public RenderPassDesc(Vector<ColorAttachmentDesc> colorAttachments, DepthStencilAttachmentDesc? depthStencilAttachment = null) {
 		if (colorAttachments.length > i64(MAX_COLOR_ATTACHMENTS)) {
@@ -180,7 +205,7 @@ public class RenderPassDesc {
 		if (colorAttachments.isEmpty && depthStencilAttachment == null) {
 			throw InvalidArgumentError("RenderPassDesc requires at least one color or depth-stencil attachment");
 		}
-		self.colors = colorAttachments;
+		self.colors = colorAttachments.clone();
 		self.depthStencil = depthStencilAttachment;
 	}
 
@@ -190,9 +215,8 @@ public class RenderPassDesc {
 }
 
 /// Per-attachment pixel format, blend equation, and RGBA write-mask state for MRT pipelines.
-public class ColorTargetState {
+public struct ColorTargetState {
 	GpuFormat fmt;
-	bool blendOn;
 	GpuBlendFactor srcC;
 	GpuBlendFactor dstC;
 	GpuBlendOp opC;
@@ -200,10 +224,14 @@ public class ColorTargetState {
 	GpuBlendFactor dstA;
 	GpuBlendOp opA;
 	u8 mask;
+	bool blendOn;
 
 	public ColorTargetState(GpuFormat format = GpuFormat.RGBA8Unorm, bool blendEnabled = false, GpuBlendFactor srcColorBlend = GpuBlendFactor.SrcAlpha, GpuBlendFactor dstColorBlend = GpuBlendFactor.OneMinusSrcAlpha, GpuBlendOp colorBlendOp = GpuBlendOp.Add, GpuBlendFactor srcAlphaBlend = GpuBlendFactor.One, GpuBlendFactor dstAlphaBlend = GpuBlendFactor.OneMinusSrcAlpha, GpuBlendOp alphaBlendOp = GpuBlendOp.Add, u8 writeMask = COLOR_WRITE_ALL) {
 		if (isDepth(format)) {
 			throw InvalidArgumentError("ColorTargetState format must not be a depth format");
+		}
+		if (writeMask > COLOR_WRITE_ALL) {
+			throw InvalidArgumentError("ColorTargetState writeMask needs COLOR_WRITE_ flags");
 		}
 		self.fmt = format;
 		self.blendOn = blendEnabled;
@@ -213,7 +241,7 @@ public class ColorTargetState {
 		self.srcA = srcAlphaBlend;
 		self.dstA = dstAlphaBlend;
 		self.opA = alphaBlendOp;
-		self.mask = writeMask & COLOR_WRITE_ALL;
+		self.mask = writeMask;
 	}
 
 	@inline @realtime public GpuFormat format { get => self.fmt; }
@@ -225,16 +253,25 @@ public class ColorTargetState {
 	@inline @realtime public GpuBlendFactor dstAlphaBlend { get => self.dstA; }
 	@inline @realtime public GpuBlendOp alphaBlendOp { get => self.opA; }
 	@inline @realtime public u8 writeMask { get => self.mask; }
+
+	/// Whether `other` has the same blending and the same write mask.
+	bool blendsLike(ColorTargetState other) {
+		if (self.blendOn != other.blendOn || self.mask != other.mask) {
+			return false;
+		}
+		bool sameColor = self.srcC == other.srcC && self.dstC == other.dstC && self.opC == other.opC;
+		return !self.blendOn || (sameColor && self.srcA == other.srcA && self.dstA == other.dstA && self.opA == other.opA);
+	}
 }
 
 /// Front or back face stencil comparison and update operations.
-public class StencilFaceState {
+public struct StencilFaceState {
 	GpuCompareOp cmp;
 	GpuStencilOp sFail;
 	GpuStencilOp dFail;
 	GpuStencilOp pass;
 
-	public StencilFaceState(GpuCompareOp compareOp = GpuCompareOp.Always, GpuStencilOp failOp = GpuStencilOp.Keep, GpuStencilOp depthFailOp = GpuStencilOp.Keep, GpuStencilOp passOp = GpuStencilOp.Keep) {
+	@inline @noThrow public StencilFaceState(GpuCompareOp compareOp = GpuCompareOp.Always, GpuStencilOp failOp = GpuStencilOp.Keep, GpuStencilOp depthFailOp = GpuStencilOp.Keep, GpuStencilOp passOp = GpuStencilOp.Keep) {
 		self.cmp = compareOp;
 		self.sFail = failOp;
 		self.dFail = depthFailOp;
@@ -248,17 +285,17 @@ public class StencilFaceState {
 }
 
 /// Combined depth-stencil test, write, stencil face, and polygon depth-bias pipeline state.
-public class DepthStencilState {
-	GpuFormat fmt;
-	GpuCompareOp depthCmp;
-	bool depthWr;
-	StencilFaceState? frontFace;
-	StencilFaceState? backFace;
+public struct DepthStencilState {
 	u32 readMaskVal;
 	u32 writeMaskVal;
 	f32 bias;
 	f32 biasSlope;
 	f32 biasClamp;
+	StencilFaceState? frontFace;
+	StencilFaceState? backFace;
+	GpuFormat fmt;
+	GpuCompareOp depthCmp;
+	bool depthWr;
 
 	public DepthStencilState(GpuFormat format, GpuCompareOp depthCompare = GpuCompareOp.Less, bool depthWrite = false, StencilFaceState? stencilFront = null, StencilFaceState? stencilBack = null, u32 stencilReadMask = STENCIL_MASK_ALL, u32 stencilWriteMask = STENCIL_MASK_ALL, f32 depthBias = 0.0, f32 depthBiasSlopeScale = 0.0, f32 depthBiasClamp = 0.0) {
 		if (!isDepth(format)) {
@@ -266,6 +303,9 @@ public class DepthStencilState {
 		}
 		if (!Math.isFinite(f64(depthBias)) || !Math.isFinite(f64(depthBiasSlopeScale)) || !Math.isFinite(f64(depthBiasClamp))) {
 			throw InvalidArgumentError("DepthStencilState depth bias parameters must be finite");
+		}
+		if (!hasStencil(format) && (stencilFront != null || stencilBack != null)) {
+			throw InvalidArgumentError(f"DepthStencilState has a stencil test, and {webgpuFormatName(format)} no stencil");
 		}
 		self.fmt = format;
 		self.depthCmp = depthCompare;
@@ -292,23 +332,33 @@ public class DepthStencilState {
 }
 
 /// Full texture creation descriptor supporting 1D/2D/2DArray/3D/Cube dimensions and MSAA sample counts.
-public class GpuTextureDesc {
+public struct GpuTextureDesc {
+	string nameLabel;
 	i32 w;
 	i32 h;
-	GpuFormat fmt;
 	u32 usageFlags;
-	GpuTextureDimension dim;
 	i32 layersOrDepth;
 	i32 mips;
 	i32 samples;
-	string nameLabel;
+	GpuFormat fmt;
+	GpuTextureDimension dim;
 
-	public GpuTextureDesc(i32 width, i32 height, GpuFormat format, u32 usage, GpuTextureDimension dimension = GpuTextureDimension.D2, i32 depthOrArrayLayers = 1, i32 mipLevels = 1, i32 sampleCount = 1, string label = "") {
+	public GpuTextureDesc(i32 width, i32 height, GpuFormat format, u32 usage, GpuTextureDimension dimension = GpuTextureDimension.D2, i32 mipLevels = 1, i32 depthOrArrayLayers = 1, i32 sampleCount = 1, string label = "") {
 		if (width <= 0 || height <= 0 || depthOrArrayLayers <= 0 || mipLevels <= 0) {
 			throw InvalidArgumentError("GpuTextureDesc dimensions, layers, and mipLevels must be positive");
 		}
 		if (!isValidSampleCount(sampleCount)) {
 			throw InvalidArgumentError("GpuTextureDesc sampleCount must be 1, 2, 4, or 8");
+		}
+		if (usage == 0 || (usage & ~ALL_TEXTURE_USAGES) != 0) {
+			throw InvalidArgumentError("GpuTextureDesc needs a usage of TEXTURE_USAGE_ flags");
+		}
+		bool flat = dimension != GpuTextureDimension.D1 && dimension != GpuTextureDimension.D3;
+		if (isDepth(format) && !flat) {
+			throw InvalidArgumentError("GpuTextureDesc depth formats need a 2D texture, one with layers, or a cube");
+		}
+		if (dimension == GpuTextureDimension.D1 && (usage & GPU_TEXTURE_USAGE_RENDER_TARGET) != 0) {
+			throw InvalidArgumentError("GpuTextureDesc D1 texture does not support TEXTURE_USAGE_RENDER_TARGET");
 		}
 		if (dimension == GpuTextureDimension.D1 && (height != 1 || depthOrArrayLayers != 1 || mipLevels != 1)) {
 			throw InvalidArgumentError("GpuTextureDesc D1 texture requires height == 1, depthOrArrayLayers == 1, and mipLevels == 1");
@@ -328,6 +378,9 @@ public class GpuTextureDesc {
 			}
 			if (dimension != GpuTextureDimension.D2 && dimension != GpuTextureDimension.D2Array) {
 				throw InvalidArgumentError("GpuTextureDesc multisampled texture requires D2 or D2Array dimension");
+			}
+			if ((usage & GPU_TEXTURE_USAGE_RENDER_TARGET) == 0) {
+				throw InvalidArgumentError("GpuTextureDesc multisampled texture needs TEXTURE_USAGE_RENDER_TARGET: nothing else fills it");
 			}
 			if ((usage & GPU_TEXTURE_USAGE_STORAGE) != 0) {
 				throw InvalidArgumentError("GpuTextureDesc multisampled texture does not support TEXTURE_USAGE_STORAGE");

@@ -26,7 +26,7 @@ class PBranch<K : IEquatable, V> {
 	}
 }
 
-class PNode<K : IEquatable, V> {
+struct PNode<K : IEquatable, V> {
 	public PLeaf<K, V>? leaf;
 	public PBranch<K, V>? branch;
 
@@ -48,7 +48,7 @@ class PNode<K : IEquatable, V> {
 ///
 /// Every `set` or `remove` returns a new `PersistentMap` sharing untouched subtrees with
 /// previous versions, without mutating any existing instance.
-public class PersistentMap<K : IEquatable, V> {
+public struct PersistentMap<K : IEquatable, V> {
 	PNode<K, V>? root;
 	i64 count;
 

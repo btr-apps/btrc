@@ -18,7 +18,6 @@ from test_testing_tools import UI, WINDOW, Player, Programs
 
 NODES = WINDOW + """import Library.Core.Data.JSON;
 import Library.Testing.UI.UiDriver;
-import Library.UI.Geometry;
 import Library.UI.Inspection;
 
 u64 node(UiSession session, u64 parent, ControlKind kind, string tag, f64 width, f64 height) {
@@ -675,7 +674,7 @@ import Library.UI.ThemeCatalog;
 void main() {
 	opened((UiSession session, u64 root) => {
 		TelemetryOverlay overlay = TelemetryOverlay(session.host, root, "hud");
-		u32 good = themeColorRgba(ThemeMode.Dark, ColorToken.Success);
+		u32 good = themeColorRgba(ThemeMode.Dark, Ink.Success);
 		Vector<i64> times = [-1, 0, 1000000];
 		for nanos in times {
 			UiTelemetry telemetry = UiTelemetry(120.0);

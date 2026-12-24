@@ -1,21 +1,29 @@
-//! ReadbackRing: fixed-slot asynchronous GPU-to-CPU readback ring with fence-ticket tracking
-//! and zero per-frame heap allocations.
+//! ReadbackRing: a fixed number of slots for data on its way from the GPU to the CPU. It allocates nothing
+//! after the constructor, and nothing in it waits for the GPU.
 
+import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
+import Library.GPU.Queue;
 
-/// Lifecycle state of one preallocated readback slot.
-enum ReadbackSlotState : u8 { Free = 0, Pending = 1 }
+const i64 MAX_SLOTS = 256;
 
-/// Outcome of polling an asynchronous readback ticket.
+/// Lifecycle state of one preallocated readback slot. A recorded copy has no fence until it is submitted.
+enum ReadbackSlotState : u8 { Free = 0, Recorded = 1, Pending = 2 }
+
+/// Outcome of polling an asynchronous readback ticket. `Unknown` is a ticket that was read, cancelled, or whose copy
+/// was never submitted.
 public enum ReadbackPollResult { Ready(i64 byteLength), Pending, Unknown }
 
 /// Fixed preallocated readback slot header.
 class ReadbackSlot {
 	public ReadbackSlotState state = ReadbackSlotState.Free;
+	// 0 if nobody wants the data any more. The slot is free once the GPU can't write to it.
 	public i64 ticket = 0;
 	public i64 fence = 0;
 	public i64 byteLength = 0;
 	public i64 tag = 0;
+	// GPU memory of its own, so that reading one slot never waits for a copy into another.
+	GpuBuffer? memory = null;
 
 	public ReadbackSlot() {}
 
@@ -28,20 +36,30 @@ class ReadbackSlot {
 	}
 }
 
-/// Fixed-capacity ring of preallocated readback staging slots tracked by monotonic fence tickets.
+/// Slots for data that the GPU sends back, each of which is ready once the GPU has passed its fence.
+///
+/// With a device every slot is a GPU buffer that the CPU can read. `requestCopy` records a copy into a slot,
+/// `submitted` says which submission has the copies, and polling reads a slot only after that submission has
+/// finished. If the encoder was dropped or refused, call `cancelRecorded` in its place. Without a device the slots are CPU memory, for data that is there already.
 public class ReadbackRing {
 	MemoryRange<u8> backing;
+	// The device's queue, if the slots are on the GPU.
+	GpuQueue? queue = null;
+	// The last ticket from before the first recorded copy, and the encoder that has the last one.
+	i64 ticketBefore = 0;
+	GpuCommandEncoder? encoder = null;
 	Vector<ReadbackSlot> slots;
 	i64 numSlots;
 	i64 perSlotBytes;
-	i64 nextTicketId = 1;
+	// Counts the tickets. A ticket is its count times `MAX_SLOTS`, plus its slot.
+	i64 ticketCount = 0;
 	i64 inFlight = 0;
 	i64 allocCursor = 0;
 
-	/// Preallocates `slotCount` readback slots of `slotCapacityBytes` each in one contiguous range.
+	/// Allocates `slotCount` slots of `slotCapacityBytes` each in CPU memory.
 	public ReadbackRing(i64 slotCount, i64 slotCapacityBytes) {
-		if (slotCount < 1 || slotCount > 256) {
-			throw InvalidArgumentError("ReadbackRing slotCount must be in 1..256");
+		if (slotCount < 1 || slotCount > MAX_SLOTS) {
+			throw InvalidArgumentError(f"ReadbackRing slotCount must be in 1..{MAX_SLOTS}");
 		}
 		if (slotCapacityBytes < 1 || slotCount > I64_MAX / slotCapacityBytes) {
 			throw InvalidArgumentError("ReadbackRing slotCapacityBytes invalid or overflows i64");
@@ -54,6 +72,17 @@ public class ReadbackRing {
 		self.slots = ring;
 		self.numSlots = slotCount;
 		self.perSlotBytes = slotCapacityBytes;
+	}
+
+	/// Creates a ring like the constructor does, but every slot is a buffer of `device` that the GPU copies into.
+	public static ReadbackRing forDevice(GpuDevice device, i64 slotCount, i64 slotCapacityBytes) {
+		ReadbackRing ring = ReadbackRing(slotCount, slotCapacityBytes);
+		for slot in ring.slots {
+			slot.memory = device.createBuffer(slotCapacityBytes, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ, 256, "readback");
+		}
+		ring.queue = device.queue;
+		ring.backing = MemoryRange.allocate<u8>(0);
+		return ring;
 	}
 
 	/// Total fixed readback slots in this ring.
@@ -71,13 +100,21 @@ public class ReadbackRing {
 		return v >= 0 ? v : 0;
 	} }
 
+	/// How far the GPU is, for a ring that has a device: what the caller says can be too much.
+	private i64 passedFence(i64 completedFence) {
+		GpuQueue? gpu = self.queue;
+		return gpu == null ? completedFence : Math.min(completedFence, gpu.completedFence);
+	}
+
 	private i64? findFreeSlot() {
+		i64 passed = self.passedFence(I64_MAX);
 		for (i64 i = 0; i < self.numSlots; i += 1) {
 			i64 idx = self.allocCursor + i;
 			if (idx >= self.numSlots) {
 				idx -= self.numSlots;
 			}
-			if (self.slots[idx].state == ReadbackSlotState.Free) {
+			ReadbackSlot s = self.slots[idx];
+			if (s.state == ReadbackSlotState.Free || (s.ticket == 0 && s.state == ReadbackSlotState.Pending && s.fence <= passed)) {
 				self.allocCursor = idx + 1;
 				if (self.allocCursor == self.numSlots) {
 					self.allocCursor = 0;
@@ -89,25 +126,17 @@ public class ReadbackRing {
 	}
 
 	private i64? findTicketSlot(i64 ticket) {
-		if (ticket <= 0) {
-			return null;
-		}
-		for (i64 i = 0; i < self.numSlots; i += 1) {
-			ReadbackSlot s = self.slots[i];
-			if (s.state == ReadbackSlotState.Pending && s.ticket == ticket) {
-				return i;
-			}
-		}
-		return null;
+		i64 slot = ticket & (MAX_SLOTS - 1);
+		return ticket > 0 && slot < self.numSlots && self.slots[slot].ticket == ticket ? slot : null;
 	}
 
-	private i64 claimSlot(i64 slotIdx, i64 byteLength, i64 fenceValue, i64 tag) {
-		i64 ticket = self.nextTicketId;
-		self.nextTicketId += 1;
+	private i64 claimSlot(i64 slotIdx, i64 byteLength, i64? fenceValue, i64 tag) {
+		self.ticketCount += 1;
+		i64 ticket = self.ticketCount * MAX_SLOTS + slotIdx;
 		ReadbackSlot s = self.slots[slotIdx];
-		s.state = ReadbackSlotState.Pending;
+		s.state = fenceValue == null ? ReadbackSlotState.Recorded : ReadbackSlotState.Pending;
 		s.ticket = ticket;
-		s.fence = fenceValue;
+		s.fence = fenceValue || 0;
 		s.byteLength = byteLength;
 		s.tag = tag;
 		self.inFlight += 1;
@@ -120,16 +149,109 @@ public class ReadbackRing {
 		if (dst.length < byteLen) {
 			throw InvalidArgumentError("destination buffer smaller than readback payload");
 		}
-		i64 base = slotIdx * self.perSlotBytes;
-		dst.copyRange(0, self.backing, base, byteLen);
+		GpuBuffer? memory = s.memory;
+		if (memory != null) {
+			memory.readInto(0, dst, 0, byteLen);
+		} else {
+			dst.copyRange(0, self.backing, slotIdx * self.perSlotBytes, byteLen);
+		}
 		s.reset();
 		self.inFlight -= 1;
 		return byteLen;
 	}
 
+	/// Records a copy of `byteCount` bytes of `src` into a free slot, both multiples of 4, and returns a ticket to
+	/// poll with, or `null` if every slot is busy. `submitted` must follow once `enc` has been submitted, or
+	/// `cancelRecorded` if it wasn't.
+	public i64? requestCopy(GpuCommandEncoder enc, GpuBuffer src, i64 srcOffset, i64 byteCount, i64 tag = 0) {
+		GpuQueue? gpu = self.queue;
+		if (gpu == null) {
+			throw StateError("this ReadbackRing is CPU memory: create it with forDevice to copy from the GPU");
+		}
+		if (byteCount <= 0 || byteCount > self.perSlotBytes) {
+			throw InvalidArgumentError("readback byteCount invalid or exceeds slotCapacityBytes");
+		}
+		if (((srcOffset | byteCount) & 3) != 0) {
+			throw InvalidArgumentError("readback offset and byteCount must be multiples of 4");
+		}
+		i64? slot = self.findFreeSlot();
+		if (slot == null) {
+			return null;
+		}
+		GpuBuffer? memory = self.slots[slot].memory;
+		if (memory == null) {
+			return null;
+		}
+		enc.copyBufferToBuffer(src.id, srcOffset, memory.id, 0, byteCount);
+		if (self.encoder == null) {
+			self.ticketBefore = gpu.fence.submittedValue;
+		}
+		self.encoder = enc;
+		return self.claimSlot(slot, byteCount, null, tag);
+	}
+
+	/// Says that all copies recorded since the last call were submitted, the last of them with ticket `fenceValue`. They
+	/// can be read when the GPU has finished everything that was submitted so far.
+	public void submitted(i64 fenceValue) {
+		GpuQueue? gpu = self.queue;
+		GpuCommandEncoder? last = self.encoder;
+		if (gpu == null || last == null) {
+			return;
+		}
+		i64 newest = gpu.fence.submittedValue;
+		if (!last.isFinished || fenceValue <= self.ticketBefore || fenceValue > newest) {
+			throw InvalidArgumentError("ReadbackRing submitted takes the ticket of the submission that has the copies: call cancelRecorded if they weren't submitted");
+		}
+		self.settleRecorded(newest, true);
+	}
+
+	/// Says that the copies recorded since the last call to `submitted` won't happen, because their encoder was dropped, or
+	/// because submitting it failed. It must not be submitted after this. Polling their tickets gives `Unknown`.
+	public void cancelRecorded() {
+		GpuQueue? gpu = self.queue;
+		if (gpu != null && self.encoder != null) {
+			// If something was submitted and presenting failed after that, it was these copies, and the GPU makes them now.
+			i64 newest = gpu.fence.submittedValue;
+			self.settleRecorded(newest > self.ticketBefore ? newest : 0, false);
+		}
+	}
+
+	/// Gives every recorded copy the fence after which the GPU can't write to its slot.
+	private void settleRecorded(i64 fence, bool wanted) {
+		for (i64 i = 0; i < self.numSlots; i += 1) {
+			ReadbackSlot s = self.slots[i];
+			if (s.state == ReadbackSlotState.Recorded) {
+				s.state = ReadbackSlotState.Pending;
+				s.fence = fence;
+				if (!wanted) {
+					self.giveUp(s);
+				}
+			}
+		}
+		self.encoder = null;
+	}
+
+	/// Forgets the ticket of `s`. The GPU may still write to a slot in its memory, so that is free only after its fence.
+	private void giveUp(ReadbackSlot s) {
+		if (s.ticket != 0) {
+			s.ticket = 0;
+			self.inFlight -= 1;
+		}
+		if (self.queue == null) {
+			s.reset();
+		}
+	}
+
+	private void requireCpuMemory() {
+		if (self.queue != null) {
+			throw StateError("the slots of this ReadbackRing are GPU buffers: fill them with requestCopy");
+		}
+	}
+
 	/// Enqueues a readback payload copied from `source` to become ready at `fenceValue`.
 	/// Returns a positive ticket ID, or `null` if all fixed slots are currently busy. Zero heap allocations.
 	public i64? requestReadback(MemoryRange<u8> source, i64 fenceValue, i64 tag = 0) {
+		self.requireCpuMemory();
 		if (fenceValue <= 0) {
 			throw InvalidArgumentError("ReadbackRing fenceValue must be positive");
 		}
@@ -145,8 +267,10 @@ public class ReadbackRing {
 		return self.claimSlot(slot, source.length, fenceValue, tag);
 	}
 
-	/// Enqueues a readback directly from a `GpuBuffer` slice into a preallocated slot (zero per-frame heap allocations).
+	/// Reads `srcBuf` now, which waits until the GPU has finished writing it, and hands the bytes out at
+	/// `fenceValue`. To read without waiting, create the ring with `forDevice` and use `requestCopy`.
 	public i64? requestFromBuffer(GpuBuffer srcBuf, i64 srcOffset, i64 byteCount, i64 fenceValue, i64 tag = 0) {
+		self.requireCpuMemory();
 		if (fenceValue <= 0) {
 			throw InvalidArgumentError("ReadbackRing fenceValue must be positive");
 		}
@@ -168,7 +292,12 @@ public class ReadbackRing {
 		if (slotOpt == null) {
 			return false;
 		}
-		return completedFence >= self.slots[slotOpt].fence;
+		return self.isPassed(self.slots[slotOpt], self.passedFence(completedFence));
+	}
+
+	/// Whether somebody waits for `s` and its data is there.
+	@realtime private bool isPassed(ReadbackSlot s, i64 passed) {
+		return s.ticket != 0 && s.state == ReadbackSlotState.Pending && s.fence <= passed;
 	}
 
 	/// Polls `ticket` against `completedFence`, copying its bytes into `dst` and recycling the slot when ready.
@@ -177,25 +306,23 @@ public class ReadbackRing {
 		if (slotOpt == null) {
 			return ReadbackPollResult.Unknown;
 		}
-		i64 slot = slotOpt;
-		if (completedFence < self.slots[slot].fence) {
+		if (!self.isPassed(self.slots[slotOpt], self.passedFence(completedFence))) {
 			return ReadbackPollResult.Pending;
 		}
-		return ReadbackPollResult.Ready(self.consumeSlot(slot, dst));
+		return ReadbackPollResult.Ready(self.consumeSlot(slotOpt, dst));
 	}
 
 	/// Polls the oldest ready readback slot (smallest ticket ID), copying into `dst` without rescanning.
 	/// Returns `(ticket, tag, byteLength)` or `null` when nothing is ready.
 	public (i64, i64, i64)? pollNextReady(i64 completedFence, MemoryRange<u8> dst) {
+		i64 passed = self.passedFence(completedFence);
 		i64? bestSlot = null;
 		i64 bestTicket = 0;
 		for (i64 i = 0; i < self.numSlots; i += 1) {
 			ReadbackSlot s = self.slots[i];
-			if (s.state == ReadbackSlotState.Pending && completedFence >= s.fence) {
-				if (bestSlot == null || s.ticket < bestTicket) {
-					bestTicket = s.ticket;
-					bestSlot = i;
-				}
+			if (self.isPassed(s, passed) && (bestSlot == null || s.ticket < bestTicket)) {
+				bestTicket = s.ticket;
+				bestSlot = i;
 			}
 		}
 		if (bestSlot == null) {
@@ -207,14 +334,13 @@ public class ReadbackRing {
 		return (bestTicket, tag, byteLen);
 	}
 
-	/// Cancels a pending readback ticket and immediately recycles its slot.
+	/// Cancels a ticket. Its slot is free as soon as the GPU can't write to it.
 	public bool cancel(i64 ticket) {
 		i64? slotOpt = self.findTicketSlot(ticket);
 		if (slotOpt == null) {
 			return false;
 		}
-		self.slots[slotOpt].reset();
-		self.inFlight -= 1;
+		self.giveUp(self.slots[slotOpt]);
 		return true;
 	}
 }

@@ -1,6 +1,8 @@
 //! What only Windows has: long paths, devices, attributes, access lists, and names that aren't text.
 
-import Library.System.{Directory, Error, File, Path, Process};
+import Library.Core.Errors.ErrorCodes;
+import Library.Core.Errors.HostErrors;
+import Library.System.{Directory, File, Path, Process};
 import SystemChecks.Checks;
 
 /// Works in the empty folder `top`. `own` is the path of this program.

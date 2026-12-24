@@ -436,7 +436,7 @@ void main() {
             (app / "package.btrd").write_text(
                 "package MmapLiveApp;\ndependency Library.Core;\ndependency Library.System;\n"
             )
-            (app / "Main.btrc").write_text("""import Library.System.{Directory, Error, File, MappedFile, Path};
+            (app / "Main.btrc").write_text("""import Library.System.{Directory, File, MappedFile, Path};
 
 void main() {
 	string dir = Directory.makeTempDir("btrc_mmap_");

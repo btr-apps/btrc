@@ -22,7 +22,7 @@ SIZE = 50_000_000
 
 PROGRAM = """import Library.Crypto.X509;
 import Library.Net.{Http, HttpClient, HttpFraming};
-import Library.System.{Clock, Error, File, Process};
+import Library.System.{Clock, File, Process};
 
 /// A body in which every place has another byte than its neighbours, so that nothing can be lost, doubled or out of order unnoticed.
 MemoryRange<u8> body(i64 size) {

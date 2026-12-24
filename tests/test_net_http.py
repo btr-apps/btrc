@@ -20,7 +20,7 @@ from test_stdlib_tls import _find_openssl3, _generate_tls_pki
 PROGRAM = """import Library.Core.Bytes.Hex;
 import Library.Net.{Http, HttpClient, HttpFraming, Transport};
 import Library.Crypto.X509;
-import Library.System.{Clock, Error, File};
+import Library.System.{Clock, File};
 
 string request(string hex) {
 	HttpRequest got = HttpCodec.decodeRequest(Hex.decode(hex));
