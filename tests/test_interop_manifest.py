@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
-from test_interop_safety import BINDING, BOX_RULES, Interop
+from test_interop_safety import BINDING, BOX_RULES, ROOT, Interop
+
+from btrc import bind_gen, conventions, loader
 
 HOST, OTHER = ("macos", "linux") if sys.platform == "darwin" else ("linux", "macos")
 
@@ -142,6 +146,37 @@ class LeftOut(Interop):
     def test_a_number_is_refused(self):
         self.refuses("only a pointer of a C function can be left out, not 'period' of 'set_timer'",
                      self.leave_out("set_timer", "due", "done", "context", "period"), self.HEADER)
+
+
+class Statements(unittest.TestCase):
+    """What `btrc-build bind` writes a file of declarations from."""
+
+    HEADER = (
+        "typedef struct point { int x, y; } point;\nstruct list { struct node { int n; } first; const point *points; };\n"
+        "typedef enum mode { FAST = 1, SLOW } mode;\ntypedef union { int whole; float part; } either;\nstruct hidden;\n"
+        "extern int counter;\n__attribute__((const)) int area_v2(point size);\n#define area area_v2\n"
+        "typedef int number, *place;\ntypedef struct hidden hidden;\nstruct hidden;\nstruct point;\n"
+        "static inline int twice(int n) { return 2 * n; }\nint area_v2(point size);\n")
+
+    def test_each_name_has_the_tokens_of_its_declaration(self):
+        language = loader.load(ROOT / "spec")
+        with tempfile.TemporaryDirectory(prefix="btrc-bind-") as folder:
+            (Path(folder) / "all.h").write_text(self.HEADER)
+            job = {"module": "App.Raw", "conventions": "c", "target": "linux", "flags": [],
+                   "files": [("all.h", False, f"{folder}/all.h")]}
+            texts = {}
+            unit = bind_gen.read_unit(job, language, conventions.load_surface(language), statements=texts)[1]
+        self.assertIs(texts, unit.statements)
+        point, mode = "typedef struct point { int x , y ; } point", "typedef enum mode { FAST = 1 , SLOW } mode"
+        nested = "struct list { struct node { int n ; } first ; const point * points ; }"
+        self.assertEqual(
+            {"struct point": point, "point": point, "struct list": nested, "enum mode": mode, "mode": mode, "FAST": mode,
+             "SLOW": mode, "either": "typedef union { int whole ; float part ; } either", "struct hidden": "struct hidden",
+             "counter": "extern int counter", "area_v2": "__attribute__ ( ( const ) ) int area_v2 ( point size )",
+             "number": "typedef int number , * place", "place": "typedef int number , * place",
+             "hidden": "typedef struct hidden hidden", "twice": "static inline int twice ( int n ) { return 2 * n ; }"},
+            {name: " ".join(tokens) for name, tokens in texts.items()})
+        self.assertEqual(("area_v2", ""), (unit.functions["area"].symbol, unit.functions["area_v2"].symbol))
 
 
 class Tables(Interop):

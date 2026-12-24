@@ -223,34 +223,43 @@ def resolve_inputs(root: str, entry: dict, loaded) -> tuple[list[tuple[str, bool
     return files, convs, sorted(set(absent)), diags
 
 
+def _int_ranges(loaded) -> dict[str, tuple[int, int]]:
+    return {name: (t.lowest, t.highest) for name, t in loaded.types.items()
+            if t.lowest is not None and t.highest is not None and t.mantissa is None}
+
+
+def read_unit(job: dict, loaded, surf: conventions.Surface, read: dict | None = None, absent: dict | None = None,
+              statements: dict | None = None) -> tuple[conventions.Convention, conventions.RawUnit]:
+    """Reads the foreign declarations of a job as a build does. The dicts get, as it goes on, the digest of each header,
+    the places without one, and the tokens of each name's declaration."""
+    all_convs = conventions.load_conventions(loaded, [(rel, Path(real)) for rel, real in job.get("conv_files", ())])
+    if (conv := all_convs.get(job["conventions"])) is None:
+        raise BindingError("E0144", f"{job['module']}: unknown convention '{job['conventions']}'")
+    conv = conv.compiled_for(loaded.targets[job["target"]].target, job["flags"])
+    if conv.reader != "c":
+        reads = bind_foreign.read_java_files if conv.reader == "java" else bind_foreign.read_webidl_files
+        return conv, reads(conv, [Path(real) for _, _, real in job["files"]])
+    c_reader = bind_c.CReader(conv, [Path(d) for d in job.get("search_dirs", ())], _int_ranges(loaded),
+                              [Path(d) for d in job.get("quote_dirs", ())], surf.part("module", "rawBool"))
+    c_reader.unit.statements = statements
+    if read is not None:
+        c_reader.pp.files, c_reader.pp.missing = read, absent
+    for name, is_sdk, real in job["files"]:
+        c_reader.read_header(name, Path(real), is_sdk)
+    return conv, c_reader.unit
+
+
 def run_bind_job(job: dict) -> bytes:
     """Cached `"bind"` job: reads foreign declarations, classifies, checks lock, emits safe `.btrc`. It also names
     the headers that it read, each with its digest, and the places where it looked for one."""
     loaded, read, absent = jobs.language(job), {}, {}
     surf = conventions.load_surface(loaded)
     try:
-        c_specs = [(rel, Path(real)) for rel, real in job.get("conv_files", ())]
-        all_convs = conventions.load_conventions(loaded, c_specs)
-        if (conv := all_convs.get(job["conventions"])) is None:
-            raise BindingError("E0144", f"{job['module']}: unknown convention '{job['conventions']}'")
-        conv = conv.compiled_for(loaded.targets[job["target"]].target, job["flags"])
-        files = [(name, is_sdk, Path(real)) for name, is_sdk, real in job["files"]]
-        type_ranges = {name: (t.lowest, t.highest) for name, t in loaded.types.items()
-                       if t.lowest is not None and t.highest is not None and t.mantissa is None}
+        conv, unit = read_unit(job, loaded, surf, read, absent)
+        type_ranges = _int_ranges(loaded)
         int_types = frozenset(type_ranges.keys())
         signed_types = frozenset(name for name, (lo, _) in type_ranges.items() if lo < 0)
         byte_types = frozenset(name for name, (lo, hi) in type_ranges.items() if lo >= -128 and hi <= 255)
-        if conv.reader == "c":
-            c_reader = bind_c.CReader(conv, [Path(d) for d in job.get("search_dirs", ())], type_ranges,
-                                      [Path(d) for d in job.get("quote_dirs", ())], surf.part("module", "rawBool"))
-            read, absent = c_reader.pp.files, c_reader.pp.missing
-            for name, is_sdk, real in files:
-                c_reader.read_header(name, real, is_sdk)
-            unit = c_reader.unit
-        elif conv.reader == "java":
-            unit = bind_foreign.read_java_files(conv, [real for _, _, real in files])
-        else:
-            unit = bind_foreign.read_webidl_files(conv, [real for _, _, real in files])
         reserved = frozenset(loaded.keywords | set(loaded.types) | set(loaded.aliases)
                              | set(loaded.prelude) | set(loaded.generic))
         float_types = frozenset(name for name, t in loaded.types.items() if t.mantissa is not None)
@@ -259,7 +268,7 @@ def run_bind_job(job: dict) -> bytes:
         valid_views = bind_cb.collect_views(extras_cfg, surf)
         clf = Classifier(job["module"], aug_conv, surf, unit, reserved, job.get("overrides", {}),
                          byte_types, int_types, signed_types, type_ranges, valid_views, extras_cfg.get("callbacks", ()))
-        classified = clf.classify_all(job["symbols"], [(name, is_sdk) for name, is_sdk, _ in files])
+        classified = clf.classify_all(job["symbols"], [(name, is_sdk) for name, is_sdk, _ in job["files"]])
         native_floats = frozenset(name for name, t in loaded.types.items()
                                   if t.mantissa is not None and t.mantissa >= 24)
         scalar_types = int_types | native_floats | frozenset({

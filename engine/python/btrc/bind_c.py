@@ -120,7 +120,7 @@ class CReader:
             elif len(toks) == 1 and toks[0] in self.consts:
                 unit.consts[name] = replace(self.consts[toks[0]], name=name, header=header, header_path=real)
             elif len(toks) == 1 and toks[0] in unit.functions:
-                unit.functions[name] = replace(unit.functions[toks[0]], name=name)
+                unit.functions[name] = replace(unit.functions[toks[0]], name=name, symbol=toks[0])
 
     def _parse_tokens(self, toks: list[str], marks: list[tuple[int, str, object]], header: str,
                       real: Path | None = None, assume_nonnull: bool = False) -> None:
@@ -157,9 +157,25 @@ class CReader:
             else:
                 end = bind_scan.find_decl_end(toks, pos, self.s_tags, self.s_attr_paren, self.s_objc_if, self._ptr_ops,
                                               self._not_macros)
-                if end > pos:
-                    self._parse_stmt(toks[pos:end], header, assume_nonnull, real, lead)
+                stmt, kept = toks[pos:end], self.unit.statements
+                before = {} if kept is None else self._known(stmt)
+                if stmt:
+                    self._parse_stmt(stmt, header, assume_nonnull, real, lead)
+                if kept is not None:
+                    kept.update((name, lead + stmt) for name, each in self._known(stmt).items()
+                                if each != before.get(name))
+                    if len(stmt) == 2 and stmt[0] in self.s_c_tags:
+                        kept.setdefault(" ".join(stmt), stmt)  # `struct x;`
                 lead, pos = [], end + (1 if end < n and toks[end] == ";" else 0)
+
+    def _known(self, stmt: list[str]) -> dict[str, object]:
+        """What is known by each name in a declaration. A tag goes by two words, `struct x`."""
+        unit, words = self.unit, {"aggregate": "struct_kw", "choice_set": "enum_kw"}
+        names = [name for name in stmt if name.isidentifier()]
+        tags = {f"{self.conv.first_token(words.get(tag.kind, 'union_kw'))} {name}": tag
+                for name in names if (tag := unit.tags.get(name))}
+        return tags | {name: known for name in names if any(
+            known := (unit.types.get(name), unit.functions.get(name), self.consts.get(name)))}
 
     def _clean_attrs(self, toks: list[str]) -> tuple[list[str], dict]:
         return bind_c_decl.clean_attrs(toks, self.conv, self.s_ign, self.s_bare, bool(self.s_objc_if))

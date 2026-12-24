@@ -162,6 +162,7 @@ class RawFunc:
     header: str = ""
     header_path: Path | None = None
     never_null: frozenset[int] = frozenset()
+    symbol: str = ""  # its name in the library, where a macro gives it another one
 
 
 @dataclass
@@ -203,13 +204,14 @@ class RawUnit:
     types: dict[str, RawType] = field(default_factory=dict)
     tags: dict[str, RawType] = field(default_factory=dict)
     consts: dict[str, RawConst] = field(default_factory=dict)
-    files_read: list[Path] = field(default_factory=list)
     objc_headers: set[tuple[str, bool]] = field(default_factory=set)
     objc_paths: set[Path] = field(default_factory=set)
     c_included_paths: set[Path] = field(default_factory=set)
     protocols: dict[str, dict[str, RawFunc]] = field(default_factory=dict)
     sized: dict[str, RawConst] = field(default_factory=dict)  # macros whose value only the C compiler knows
     macros: frozenset[str] = frozenset()
+    # The tokens of the declaration of each name, `struct x` for a tag, for those who ask with an empty dict.
+    statements: dict[str, list[str]] | None = None
 
 
 @dataclass

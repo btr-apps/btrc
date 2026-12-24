@@ -177,6 +177,5 @@ def read_webidl_files(conv: Convention, paths: list[Path]) -> RawUnit:
     reader = WebIdlReader(conv)
     for p in paths:
         real = p.resolve()
-        reader.unit.files_read.append(real)
         reader.read_text(real.read_text(errors="replace"), real.name)
     return reader.unit
