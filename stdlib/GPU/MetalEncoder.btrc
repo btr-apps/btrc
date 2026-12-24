@@ -28,6 +28,7 @@ enum MetalFunctionKind { Vertex, Pixel, Kernel }
 /// Records one command buffer after the other into `batch`. It keeps its objects, so a frame allocates nothing. To
 /// make one, Metal needs an autorelease pool, as it does to let go of it.
 class MetalEncoder {
+	MtlObject device;
 	MetalInvocationBridge bridge;
 	MetalGpuFacts gpu;
 	MetalObjects objects;
@@ -58,7 +59,8 @@ class MetalEncoder {
 	i64 copies = 0;
 	i64 barriers = 0;
 
-	MetalEncoder(MetalInvocationBridge bridge, MetalGpuFacts gpu, MetalObjects objects, MetalCommandBatch batch) {
+	MetalEncoder(MtlObject device, MetalInvocationBridge bridge, MetalGpuFacts gpu, MetalObjects objects, MetalCommandBatch batch) {
+		self.device = device;
 		self.bridge = bridge;
 		self.gpu = gpu;
 		self.objects = objects;
