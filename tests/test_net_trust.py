@@ -51,6 +51,9 @@ void main() {
 			TrustStore store = TrustStore.fromPemFile(arguments[0]);
 			arguments.removeAt(0);
 			check(store, arguments);
+		} else if (what == "load") {
+			TrustStore store = arguments.isEmpty ? TrustStore.system() : TrustStore.fromPemFile(arguments[0]);
+			Console.print(f"{store.length} loaded");
 		}
 	} catch (IError e) {
 		Console.print(e.message());
@@ -110,6 +113,84 @@ class TestTrust(LimitsTestCase):
         """The status that `arguments` lead to, and the words."""
         number, words = self.lines(*arguments)[0].split(" ", 1)
         return STATUS[int(number)], words
+
+    def refused(self, *names: str, host: str = "localhost") -> tuple[str, str]:
+        return self.verdict("store", str(self.made.folder / "root.pem"), host, "0", self.made.chain(*names))
+
+    # Today such a store is empty and nobody says so.
+    @unittest.expectedFailure
+    def test_a_store_that_loads_nothing_is_an_error_that_says_why(self) -> None:
+        folder, good = self.made.folder, (self.made.folder / "root.pem").read_text()
+        head, body, tail = good.split("\n", 1)[0], good.split("\n", 1)[1].rsplit("\n", 2)[0], "-----END CERTIFICATE-----\n"
+        damaged = f"{head}\n{body.replace(body[40:60], 'A' * 20)}\n{tail}"
+        for name, text, why in (("words", "not a certificate", "no certificate"), ("damaged", damaged, "tag"), ("key", (folder / "root.key").read_text(), "no certificate"),
+                                ("cut", good.rsplit("\n", 2)[0], "unterminated"), ("base64", f"{head}\n****\n{tail}", "Base64")):
+            path = folder / f"{name}.txt"
+            path.write_text(text)
+            for line in (self.lines("load", str(path))[0], self.lines("load", SSL_CERT_FILE=str(path))[0]):
+                self.assertTrue(line.endswith("loaded") is False and why in line, (name, line))
+        self.assertIn("nothing-here.pem", self.lines("load", str(folder / "nothing-here.pem"))[0])
+        empty = folder / "empty"
+        empty.mkdir()
+        self.assertIn(str(empty), self.lines("load", SSL_CERT_DIR=str(empty))[0])
+        (empty / "damaged.pem").write_text(damaged)
+        self.assertIn("damaged.pem", self.lines("load", SSL_CERT_DIR=str(empty))[0])
+
+    # Today the common name counts as a host name when there are no alternative names.
+    @unittest.expectedFailure
+    def test_a_common_name_is_no_host_name(self) -> None:
+        self.made.make("no_names", "ca", LEAF.replace("subjectAltName=DNS:localhost\n", ""), subject="/CN=localhost")
+        self.assertEqual(self.refused("no_names", "ca")[0], "HostnameMismatch")
+
+    # Today only the alternative names are held against such a constraint.
+    @unittest.expectedFailure
+    def test_a_constraint_on_mail_addresses_covers_the_subjects(self) -> None:
+        self.made.make("mail_ca", "root", CA + "nameConstraints=critical,permitted;email:example.org\n")
+        self.made.make("mail", "mail_ca", LEAF, subject="/CN=mail/emailAddress=someone@example.com")
+        self.made.make("no_mail", "mail_ca", LEAF)
+        self.assertEqual((self.refused("mail", "mail_ca")[0], self.refused("no_mail", "mail_ca")[0]), ("NameConstraintsViolation", "Valid"))
+
+    def test_only_a_certificate_authority_can_issue(self) -> None:
+        made = self.made
+        made.make("plain", "root", LEAF)
+        made.make("not_said", "root", "keyUsage=critical,keyCertSign\n")
+        made.make("no_sign", "root", "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,digitalSignature\n")
+        for issuer, status in (("plain", "NotCa"), ("not_said", "NotCa"), ("no_sign", "KeyUsageViolation")):
+            made.make(f"under_{issuer}", issuer, LEAF)
+            self.assertEqual(self.refused(f"under_{issuer}", issuer)[0], status, issuer)
+
+    # Today a critical policy extension is refused as unknown, and one that isn't critical has no effect.
+    @unittest.expectedFailure
+    def test_policies_are_checked_as_openssl_does(self) -> None:
+        made, one, two, any_policy = self.made, "1.2.3.4.1", "1.2.3.4.2", "2.5.29.32.0"
+        need, wrong = "policyConstraints=critical,requireExplicitPolicy:{}\n", {}
+        cases = {
+            # name: (extensions of the outer CA, of the inner one, of the leaf, whether the chain is good)
+            "same": (f"certificatePolicies=critical,{one}\n" + need.format(0), f"certificatePolicies={one}\n", f"certificatePolicies={one}\n", True),
+            "other": (f"certificatePolicies={one}\n" + need.format(0), f"certificatePolicies={one}\n", f"certificatePolicies={two}\n", False),
+            "none": (f"certificatePolicies={one}\n" + need.format(0), f"certificatePolicies={one}\n", "", False),
+            "gap": (f"certificatePolicies={one}\n" + need.format(0), "", f"certificatePolicies={one}\n", False),
+            "nobody_asks": (f"certificatePolicies={one}\n", "", f"certificatePolicies={two}\n", True),
+            "any": (f"certificatePolicies={any_policy}\n" + need.format(0), f"certificatePolicies={any_policy}\n", f"certificatePolicies={two}\n", True),
+            "any_inhibited": (f"certificatePolicies={any_policy}\ninhibitAnyPolicy=critical,0\n" + need.format(0), f"certificatePolicies={any_policy}\n", f"certificatePolicies={two}\n", False),
+            "any_inhibited_later": (f"certificatePolicies={any_policy}\ninhibitAnyPolicy=critical,1\n" + need.format(0), f"certificatePolicies={any_policy}\n", f"certificatePolicies={two}\n", True),
+            "mapped": (f"certificatePolicies={one}\npolicyMappings=critical,{one}:{two}\n" + need.format(0), f"certificatePolicies={two}\n", f"certificatePolicies={two}\n", True),
+            "mapped_away": (f"certificatePolicies={one}\npolicyMappings=critical,{one}:{two}\n" + need.format(0), f"certificatePolicies={one}\n", f"certificatePolicies={one}\n", False),
+            "mapped_from_any": (f"certificatePolicies={any_policy}\npolicyMappings={one}:{two}\n" + need.format(0), f"certificatePolicies={two}\n", f"certificatePolicies={two}\n", True),
+            "mapping_inhibited": (f"certificatePolicies={one}\npolicyConstraints=critical,requireExplicitPolicy:0,inhibitPolicyMapping:0\n",
+                                  f"certificatePolicies={one}\npolicyMappings={one}:{two}\n", f"certificatePolicies={two}\n", False),
+            "asked_one_later": (need.format(1), "", "", False), "asked_two_later": (need.format(2), "", "", False), "asked_too_late": (need.format(3), "", "", True),
+            "leaf_asks": ("", "", need.format(0), False),
+        }
+        for name, (outer, inner, leaf, good) in cases.items():
+            for part, issuer, extensions in ((f"{name}_outer", "root", CA + outer), (f"{name}_inner", f"{name}_outer", CA + inner), (f"{name}_leaf", f"{name}_inner", LEAF + leaf)):
+                made.make(part, issuer, extensions)
+            names = (f"{name}_leaf", f"{name}_inner", f"{name}_outer")
+            says = subprocess.run([made.openssl, "verify", "-policy_check", "-policy", any_policy, "-CAfile", "root.pem", "-untrusted", made.chain(*names[1:]), f"{names[0]}.pem"],
+                                  cwd=made.folder, capture_output=True, text=True, timeout=60, check=False)
+            if (self.refused(*names)[0], says.returncode == 0) != ("Valid" if good else "PolicyViolation", good):
+                wrong[name] = (self.refused(*names), says.stdout + says.stderr)
+        self.assertEqual(wrong, {})
 
     @unittest.skipUnless(sys.platform == "darwin", "asks macOS")
     def test_macos_says_what_is_wrong(self) -> None:
