@@ -261,7 +261,7 @@ void main() {
 	bool cmdLineOk = buildWinCommandLine("app.exe", ["plain", "two words", ""]) == "\\"app.exe\\" plain \\"two words\\" \\"\\"";
 	bool dirSlashOk = buildWinCommandLine("C:\\\\my tools\\\\x", []) == "\\"C:\\\\my tools\\\\x\\"";
 	bool batchOk = isWinBatchFile("a.bat") && isWinBatchFile("C:\\\\b.CMD. .") && !isWinBatchFile("bat") && !isWinBatchFile("a.bat.exe")
-		&& buildWinCommandLine("a.bat", ["x&y", "z"]) == "\\"a.bat\\" \\"x&y\\" \\"z\\"";
+		&& buildWinCommandLine("a.bat", ["x&y", "z"]) == "cmd.exe /e:on /v:off /d /c \\"\\"a.bat\\" \\"x&y\\" \\"z\\"\\"";
 	bool unsafeRejected = rejects("a.bat", "q\\"&calc") && rejects("a.cmd", "%PATH%") && rejects("a.bat ", "x\\ny") && rejects("a\\"b.exe", "x") && !rejects("a.exe", "%q\\"");
 
 	bool qNulRejected = false;

@@ -62,7 +62,7 @@ public string quoteWinArg(string arg, bool always = false) {
 	return sb.toString();
 }
 
-/// Whether Windows runs `program` as a batch file, that is through `cmd.exe`. Windows ignores spaces and dots after the extension.
+/// Whether `program` is a batch file, which only `cmd.exe` can run. Windows ignores spaces and dots after the extension.
 public bool isWinBatchFile(string program) {
 	i64 end = program.length;
 	while (end > 0 && (program.byteAt(end - 1) == ' ' || program.byteAt(end - 1) == '.')) {
@@ -87,6 +87,10 @@ string quoteWinBatchArg(string arg) {
 /// Builds a Windows command line string from `program` and `args`, rejecting NUL bytes in program or arguments.
 ///
 /// Windows reads the program name up to its closing quote without backslash escapes, so a name cannot contain `"`.
+///
+/// For a batch file it's the command line of `cmd.exe`: one that runs no commands of the user first (`/d`), leaves `!` alone
+/// (`/v:off`), and has the whole command between quotes. `cmd.exe` takes the first and the last quote away when it finds an `&` or
+/// one of its other signs between them, and would then run what follows that sign.
 public string buildWinCommandLine(string program, Vector<string> args) {
 	if (program.isEmpty || program.contains("\"") || stringContainsNul(program)) {
 		throw InvalidArgumentError("Windows executable program name must be non-empty and must not contain '\"' or NUL bytes");
@@ -97,7 +101,8 @@ public string buildWinCommandLine(string program, Vector<string> args) {
 	for a in args {
 		parts.push(isBatch ? quoteWinBatchArg(a) : quoteWinArg(a));
 	}
-	return string.join(parts, " ");
+	string line = string.join(parts, " ");
+	return isBatch ? f"cmd.exe /e:on /v:off /d /c \"{line}\"" : line;
 }
 
 /// Validates a `KEY=VALUE` environment entry (non-empty key before `'='`, zero embedded NUL bytes).

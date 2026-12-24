@@ -347,6 +347,11 @@ string winProgramPath(string program) {
 	return fullPath(found);
 }
 
+/// What `CreateProcessW` has to start for `path`: the program itself, or the system's `cmd.exe` for a batch file.
+MemoryRange<u16> winStartedFile(string path) {
+	return isWinBatchFile(path) ? widePath(f"{systemDirectory()}\\cmd.exe") : widePath(path);
+}
+
 /// The handles that one child inherits. Without such a list, `CreateProcessW` gives it every inheritable handle of this process,
 /// and so the pipe ends that another thread has just made for its own child.
 class WinInheritedHandles {
@@ -405,7 +410,7 @@ PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, V
 	WinProcessInfo started = WinProcessInfo();
 	u32 flags = u32(EXTENDED_STARTUPINFO_PRESENT()) | (env != null ? u32(CREATE_UNICODE_ENVIRONMENT()) : 0);
 	try {
-		CreateProcessW(widePath(path), utf8ToWideNullTerminated(buildWinCommandLine(path, args)), null, null, 0, flags, env != null ? encodeWinEnvBlock(env) : null, null, startup, started);
+		CreateProcessW(winStartedFile(path), utf8ToWideNullTerminated(buildWinCommandLine(path, args)), null, null, 0, flags, env != null ? encodeWinEnvBlock(env) : null, null, startup, started);
 		ownedWinHandle(started.threadHandle()).close();
 		return PlatformChildProcess(ownedWinHandle(started.processHandle()), i32(started.processId()));
 	} catch (PlatformError e) {
@@ -591,7 +596,7 @@ class WinRunningChild {
 				startup.setStdOutput(ends.at(1));
 				startup.setStdError(ends.at(2));
 				startup.setAttributes(inherited.list());
-				CreateProcessW(widePath(path), utf8ToWideNullTerminated(buildWinCommandLine(path, run.args)), null, null, 1, flags, envBlock, folder, startup, started);
+				CreateProcessW(winStartedFile(path), utf8ToWideNullTerminated(buildWinCommandLine(path, run.args)), null, null, 1, flags, envBlock, folder, startup, started);
 			} finally {
 				inherited.close();
 			}
