@@ -22,48 +22,23 @@ import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
 import Library.GPU.SoftwareRasterOps;
 import Library.GPU.SoftwareRasterShapes;
+import Library.GPU.SoftwareRasterVertices;
 import Library.GPU.SoftwareTexOps;
 
 const i64 SW_MAX_SAMPLES = 8;
 
-/// Where a sample is, in 1/256 pixel from the upper left corner of its pixel: the standard patterns of both APIs.
+/// Where the samples of a pixel are: the standard patterns of both APIs. Each sample has a byte, the first one the lowest,
+/// with 1/16 pixels to the right in its low half and 1/16 pixels down in the high one.
+const i64 SW_ONE_SAMPLE = 0x88;
+const i64 SW_TWO_SAMPLES = 0x44CC;
+const i64 SW_FOUR_SAMPLES = 0xEAA26E26;
+const i64 SW_EIGHT_SAMPLES = 0x1FFB71D3359DB759;
+
+/// Where a sample is, in 1/256 pixel from the upper left corner of its pixel.
 @realtime (i64, i64) samplePosition(i32 samples, i32 sample) {
-	if (samples == 2) {
-		return sample == 0 ? (i64(192), i64(192)) : (i64(64), i64(64));
-	}
-	if (samples == 4) {
-		switch (sample) {
-			case 0:
-				return (96, 32);
-			case 1:
-				return (224, 96);
-			case 2:
-				return (32, 160);
-			default:
-				return (160, 224);
-		}
-	}
-	if (samples == 8) {
-		switch (sample) {
-			case 0:
-				return (144, 80);
-			case 1:
-				return (112, 176);
-			case 2:
-				return (208, 144);
-			case 3:
-				return (80, 48);
-			case 4:
-				return (48, 208);
-			case 5:
-				return (16, 112);
-			case 6:
-				return (176, 240);
-			default:
-				return (240, 16);
-		}
-	}
-	return (SW_HALF_PIXEL, SW_HALF_PIXEL);
+	i64 all = samples == 8 ? SW_EIGHT_SAMPLES : (samples == 4 ? SW_FOUR_SAMPLES : (samples == 2 ? SW_TWO_SAMPLES : SW_ONE_SAMPLE));
+	i64 at = all >> i64(sample * 8);
+	return ((at & 15) * 16, ((at >> 4) & 15) * 16);
 }
 
 /// A color target of a draw, and how colors are stored in it.

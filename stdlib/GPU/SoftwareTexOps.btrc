@@ -274,12 +274,22 @@ class SoftwareTextureData {
 				CodecOps.writeU16LE(dst, off + 2, u16(floatToUnorm(rgba.y, SW_U16_MAX)));
 				CodecOps.writeU16LE(dst, off + 4, u16(floatToUnorm(rgba.z, SW_U16_MAX)));
 				CodecOps.writeU16LE(dst, off + 6, u16(floatToUnorm(rgba.w, SW_U16_MAX)));
-			default:
-				if (self.integers) {
-					writeIntegerPixel(dst, off, self.format, floatToInteger(rgba, isSignedInteger(self.format)));
-				} else {
-					writeStoredDepth(dst, off, self.format, depthToStored(rgba.x, self.format));
-				}
+			case GpuFormat.R16Uint:
+				writeIntegerPixel(dst, off, GpuFormat.R16Uint, floatToInteger(rgba, false));
+			case GpuFormat.R32Uint:
+				writeIntegerPixel(dst, off, GpuFormat.R32Uint, floatToInteger(rgba, false));
+			case GpuFormat.RG32Uint:
+				writeIntegerPixel(dst, off, GpuFormat.RG32Uint, floatToInteger(rgba, false));
+			case GpuFormat.RGBA32Uint:
+				writeIntegerPixel(dst, off, GpuFormat.RGBA32Uint, floatToInteger(rgba, false));
+			case GpuFormat.R32Sint:
+				writeIntegerPixel(dst, off, GpuFormat.R32Sint, floatToInteger(rgba, true));
+			case GpuFormat.D32Float:
+				writeStoredDepth(dst, off, GpuFormat.D32Float, depthToStored(rgba.x, GpuFormat.D32Float));
+			case GpuFormat.D24PlusStencil8:
+				writeStoredDepth(dst, off, GpuFormat.D24PlusStencil8, depthToStored(rgba.x, GpuFormat.D24PlusStencil8));
+			case GpuFormat.D32FloatStencil8:
+				writeStoredDepth(dst, off, GpuFormat.D32FloatStencil8, depthToStored(rgba.x, GpuFormat.D32FloatStencil8));
 		}
 	}
 
@@ -327,11 +337,22 @@ class SoftwareTextureData {
 				return f32x4(f32(CodecOps.readU16LE(src, off)) / 65535.0, 0.0, 0.0, 1.0);
 			case GpuFormat.RGBA16Unorm:
 				return f32x4(f32(CodecOps.readU16LE(src, off)), f32(CodecOps.readU16LE(src, off + 2)), f32(CodecOps.readU16LE(src, off + 4)), f32(CodecOps.readU16LE(src, off + 6))) / 65535.0;
-			default:
-				if (self.integers) {
-					return integerToFloat(readIntegerPixel(src, off, self.format), isSignedInteger(self.format));
-				}
-				return f32x4(readStoredDepth(src, off, self.format) / (self.format == GpuFormat.D24PlusStencil8 ? f32(SW_D24_MAX) : 1.0), 0.0, 0.0, 1.0);
+			case GpuFormat.R16Uint:
+				return integerToFloat(readIntegerPixel(src, off, GpuFormat.R16Uint), false);
+			case GpuFormat.R32Uint:
+				return integerToFloat(readIntegerPixel(src, off, GpuFormat.R32Uint), false);
+			case GpuFormat.RG32Uint:
+				return integerToFloat(readIntegerPixel(src, off, GpuFormat.RG32Uint), false);
+			case GpuFormat.RGBA32Uint:
+				return integerToFloat(readIntegerPixel(src, off, GpuFormat.RGBA32Uint), false);
+			case GpuFormat.R32Sint:
+				return integerToFloat(readIntegerPixel(src, off, GpuFormat.R32Sint), true);
+			case GpuFormat.D32Float:
+				return f32x4(readStoredDepth(src, off, GpuFormat.D32Float), 0.0, 0.0, 1.0);
+			case GpuFormat.D24PlusStencil8:
+				return f32x4(readStoredDepth(src, off, GpuFormat.D24PlusStencil8) / f32(SW_D24_MAX), 0.0, 0.0, 1.0);
+			case GpuFormat.D32FloatStencil8:
+				return f32x4(readStoredDepth(src, off, GpuFormat.D32FloatStencil8), 0.0, 0.0, 1.0);
 		}
 	}
 

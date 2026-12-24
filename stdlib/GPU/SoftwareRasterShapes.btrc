@@ -346,22 +346,15 @@ class SoftwareShapes {
 	@inline private f64 distance(MemoryRange<f64> from, i64 corner, i32 plane) {
 		i64 at = corner * SW_CORNER_VALUES;
 		f64 w = from[at + 3];
-		switch (plane) {
-			case 0:
-				return w - SW_SMALLEST_W;
-			case 1:
-				return from[at + 2];
-			case 2:
-				return w - from[at + 2];
-			case 3:
-				return w * SW_GUARD_PIXELS + from[at];
-			case 4:
-				return w * SW_GUARD_PIXELS - from[at];
-			case 5:
-				return w * SW_GUARD_PIXELS + from[at + 1];
-			default:
-				return w * SW_GUARD_PIXELS - from[at + 1];
+		if (plane == 0) {
+			return w - SW_SMALLEST_W;
 		}
+		if (plane <= 2) {
+			return plane == 1 ? from[at + 2] : w - from[at + 2];
+		}
+		// Left and right are 3 and 4, and the two others 5 and 6.
+		f64 along = from[at + (plane <= 4 ? 0 : 1)];
+		return w * SW_GUARD_PIXELS + ((plane & 1) != 0 ? along : -along);
 	}
 
 	/// The planes that a corner is outside of, as bits.

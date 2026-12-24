@@ -430,6 +430,11 @@ def printed() -> dict[str, list[str]]:
 class SoftwareDeviceTests(unittest.TestCase):
     maxDiff = None
 
+    @classmethod
+    def setUpClass(cls):
+        # Builds and runs the program here, so that a mistake in it is one error and not one for each test.
+        printed()
+
     def assert_pictures(self, name: str, covered, shapes: list[tuple[int, ...]], samples: int = 1) -> None:
         rows = picture(printed()[name])
         self.assertEqual(len(rows), len(shapes) * SIZE)
