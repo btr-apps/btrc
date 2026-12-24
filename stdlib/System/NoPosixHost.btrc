@@ -1,7 +1,0 @@
-//! The signal numbers of a system without POSIX: there are none.
-
-import Library.System.SignalTable;
-
-i32 generatedHostSignalNumber(Signal sig) {
-	return 0;
-}

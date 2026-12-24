@@ -7,6 +7,7 @@ From the repository root:
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,7 @@ from pathlib import Path
 import real_headers
 from test_stdlib_system_net import _run_prog
 
+SYSTEM = Path(__file__).parents[1] / "stdlib" / "System"
 HERE = "darwin" if sys.platform == "darwin" else "linux"
 
 
@@ -65,6 +67,25 @@ void main() {
         self.agrees("linux", "errno.h", numbers["linux"])
         self.agrees("android", "errno.h", numbers["linux"])
         self.agrees("windows", "errno.h", numbers["posix"])
+
+    def test_a_signal_has_the_number_that_the_headers_give_it(self):
+        signals = [name for name in re.findall(r"SIG[A-Z0-9]+(?= = )", (SYSTEM / "SignalTable.btrc").read_text())]
+        lines = _run_prog(f"""import Library.System.PlatformTable;
+import Library.System.Process;
+import Library.System.SignalTable;
+
+void main() {{
+	for sig in [{", ".join(f"Signal.{name}" for name in signals)}] {{
+		Console.print(f"{{Process.signalName(sig)}} {{Process.signalNumber(sig)}} {{Process.signalNumberForOs(TargetOs.Linux, sig)}} {{Process.signalNumberForOs(TargetOs.MacOS, sig)}}");
+	}}
+}}
+""")
+        self.assertEqual([line.split()[0] for line in lines], signals)
+        here, linux, apple = ({line.split()[0]: int(line.split()[column]) for line in lines} for column in (1, 2, 3))
+        self.assertEqual(here, apple if HERE == "darwin" else linux)
+        self.agrees("here", "signal.h", here)
+        self.agrees("linux", "signal.h", linux)
+        self.agrees("android", "signal.h", linux)
 
     @unittest.skipUnless(sys.platform == "darwin", "these are numbers of Apple's systems")
     def test_an_error_of_apple_has_its_name(self):

@@ -1,10 +1,8 @@
 # Declarative table packs, OS-dispatched backends, platform module filters, and native bindings for Library.System.
 
 generate = [
-	{ module = "Library.System.SignalTable", schema = ["tables/signals.btrd"], template = "tables/emit_signals.btrd" },
 	{ module = "Library.System.TerminalTable", schema = ["tables/terminal_vt.btrd"], template = "tables/emit_terminal_vt.btrd" },
 	{ module = "Library.System.PlatformTable", schema = ["tables/platform_dispatch.btrd"], template = "tables/emit_platform.btrd" },
-	{ module = "Library.System.PosixHostTables", os = ["macos", "ios", "ipados", "linux", "android"], schema = ["tables/signals.btrd"], template = "tables/emit_posix_host.btrd" },
 	{ module = "Library.System.SymbolHeaders", schema = ["@Library.Core:tables/binary_codec.btrd", "tables/symbol_headers.btrd"], template = "@Library.Core:tables/binary_codec_emit.btrd" },
 ]
 
@@ -44,7 +42,6 @@ modules = [
 	{ module = "Library.System.CurrentTarget", os = ["windows"], file = "TargetWindows.btrc" },
 	{ module = "Library.System.CurrentTarget", os = ["android"], file = "TargetAndroid.btrc" },
 	{ module = "Library.System.CurrentTarget", os = ["web"], file = "TargetWeb.btrc" },
-	{ module = "Library.System.PosixHostTables", os = ["windows", "web"], file = "NoPosixHost.btrc" },
 	{ module = "Library.System.HostEnvBackend", os = ["macos", "ios", "ipados"], file = "HostEnvApple.btrc" },
 	{ module = "Library.System.HostEnvBackend", os = ["linux", "android"], file = "HostEnvLinux.btrc" },
 	{ module = "Library.System.HostEnvBackend", os = ["windows"], file = "HostEnvWindows.btrc" },
@@ -131,10 +128,7 @@ symbols = [
 	"rename", "fcntl",
 	"F_GETFD", "F_GETFL", "F_SETFL", "F_SETFD", "FD_CLOEXEC", "F_DUPFD_CLOEXEC", "O_NONBLOCK", "O_EXCL", "O_CLOEXEC", "_SC_PAGESIZE",
 	"EPERM", "ENOENT", "ENOEXEC", "ESRCH", "EIO", "EACCES", "EEXIST", "EISDIR", "EINVAL", "EROFS", "ETXTBSY", "EPIPE", "ELOOP",
-	"ETIMEDOUT", "EOPNOTSUPP",
-	"SIGHUP", "SIGINT", "SIGQUIT", "SIGILL", "SIGTRAP", "SIGABRT", "SIGBUS", "SIGFPE", "SIGKILL",
-	"SIGUSR1", "SIGSEGV", "SIGUSR2", "SIGPIPE", "SIGALRM", "SIGTERM", "SIGCHLD", "SIGCONT", "SIGSTOP",
-	"SIGTSTP", "SIGTTIN", "SIGTTOU", "SIGURG", "SIGXCPU", "SIGXFSZ", "SIGVTALRM", "SIGPROF", "SIGWINCH",
+	"ETIMEDOUT", "EOPNOTSUPP", "SIGKILL", "SIGPIPE",
 ]
 
 [native.bindings.overrides.fcntl]

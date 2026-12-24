@@ -15,7 +15,6 @@ import Library.System.Error;
 import Library.System.File;
 import Library.System.HostEnvBackend;
 import Library.System.Path;
-import Library.System.PosixHostTables;
 import Library.System.ProcessMux;
 import Library.System.ProcessRun;
 import Library.System.ProcessSpawn;
@@ -122,7 +121,7 @@ class PlatformChildProcess {
 			return;
 		}
 		try {
-			sendSignal(self.childPid, generatedHostSignalNumber(sig));
+			sendSignal(self.childPid, hostSignalNumber(sig));
 		} catch (PlatformError e) {
 			throw SystemError.fromPlatformError(e);
 		}

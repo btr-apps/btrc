@@ -5,7 +5,6 @@ import Library.Core.Text.UTF8;
 import Library.System.CurrentTarget;
 import Library.System.ExecPathBackend;
 import Library.System.PlatformTable;
-import Library.System.PosixHostTables;
 import Library.System.ProcessBackend;
 import Library.System.ProcessRun;
 import Library.System.SignalTable;
@@ -248,7 +247,7 @@ public class Process {
 
 	/// Returns the live host OS `<signal.h>` number for `sig`.
 	@inline public static i32 signalNumber(Signal sig) {
-		return generatedHostSignalNumber(sig);
+		return hostSignalNumber(sig);
 	}
 
 	/// Returns the OS-specific signal number for `sig` on `os`.
@@ -258,22 +257,22 @@ public class Process {
 
 	/// Returns the canonical POSIX signal name (e.g. `"SIGTERM"`).
 	@inline @noThrow public static string signalName(Signal sig) {
-		return signalName(sig);
+		return signalFacts(sig).name;
 	}
 
 	/// Returns the default OS disposition for `sig`.
 	@inline @realtime public static SignalAction signalDefaultAction(Signal sig) {
-		return signalDefaultAction(sig);
+		return signalFacts(sig).action;
 	}
 
 	/// Whether user code can install a handler for `sig` (`false` for `SIGKILL`/`SIGSTOP`).
 	@inline @realtime public static bool signalIsCatchable(Signal sig) {
-		return signalIsCatchable(sig);
+		return signalFacts(sig).catchable;
 	}
 
 	/// Human-readable description of `sig`.
 	@inline @noThrow public static string signalDescription(Signal sig) {
-		return signalDescription(sig);
+		return signalFacts(sig).description;
 	}
 
 	/// Starts `program`, which shares the three standard streams of this program, and doesn't wait for it. The program is looked up, and
