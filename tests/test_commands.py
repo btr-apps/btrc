@@ -39,7 +39,7 @@ Commands sample(Counter counter, i64 undoLimit = 512) {
 		i64 before = counter.now;
 		i64 after = before + args.integer("amount");
 		counter.now = after;
-		commands.record(() => { counter.now = before; }, () => { counter.now = after; });
+		args.commands.record(() => { counter.now = before; }, () => { counter.now = after; });
 		return JSONValue.Int(after);
 	});
 	commands.register(Command("count.reset", "Reset", destructive = true, needsConfirmation = true), (args) => {
@@ -47,7 +47,7 @@ Commands sample(Counter counter, i64 undoLimit = 512) {
 		return JSONValue.Null;
 	});
 	commands.register(Command("count.fail", "Fail"), (args) => {
-		commands.execute("count.add", {"amount": JSONValue.Int(100)});
+		args.commands.execute("count.add", {"amount": JSONValue.Int(100)});
 		throw StateError("no more");
 		return JSONValue.Null;
 	});
@@ -111,6 +111,27 @@ class Commands(unittest.TestCase):
        "count.add:Primary+A, count.reset:, count.fail:",
        "a history keeps one step or more"])
 
+    def test_commands_end_with_the_last_that_uses_them(self):
+        self.assertEqual(self.lines("""class Seen { @weak public Commands? commands = null; }
+
+void use(Counter counter, Seen seen) {
+	Commands commands = sample(counter);
+	seen.commands = commands;
+	commands.execute("count.add");
+	commands.execute("count.add");
+	commands.undo();
+	Console.print(f"{counter.now} {seen.commands == null}");
+}
+
+void main() {
+	Counter counter = Counter();
+	Seen seen = Seen();
+	use(counter, seen);
+	Console.print(f"{counter.now} {seen.commands == null}");
+	Console.print(failure(() => { CommandArguments().commands.undo(); }));
+}
+"""), ["1 false", "1 true", "these arguments aren't those of a command that runs"])
+
     def test_transactions_and_commands_in_commands(self):
         self.assertEqual(self.lines("""void main() {
 	Counter counter = Counter();
@@ -128,8 +149,8 @@ class Commands(unittest.TestCase):
 	Console.print(f"{commands.undoCount} {commands.revision}");
 	// A command that ran another one and went on after its error keeps the rest.
 	commands.register(Command("count.tries"), (args) => {
-		commands.execute("count.add");
-		Console.print(failure(() => { commands.execute("count.fail"); }));
+		args.commands.execute("count.add");
+		Console.print(failure(() => { args.commands.execute("count.fail"); }));
 		return JSONValue.Null;
 	});
 	commands.execute("count.tries");
@@ -192,8 +213,8 @@ class Commands(unittest.TestCase):
 	};
 	commands.register(Command("both"), (args) => {
 		counter.now += 11;
-		commands.record(takeBack, () => { counter.now += 1; });
-		commands.record(() => { counter.now -= 10; }, () => { counter.now += 10; });
+		args.commands.record(takeBack, () => { counter.now += 1; });
+		args.commands.record(() => { counter.now -= 10; }, () => { counter.now += 10; });
 		if (args.has("fail")) {
 			throw StateError("failed");
 		}
@@ -206,8 +227,8 @@ class Commands(unittest.TestCase):
 	Console.print(f"{commands.undo()} {counter.now} {commands.redo()} {counter.now}");
 	allowed.now = 0;
 	commands.register(Command("both", parameters = [CommandParameter("fail", ParameterKind.Flag, required = false)]), (args) => {
-		commands.record(takeBack, () => {});
-		commands.record(() => { counter.now -= 10; }, () => {});
+		args.commands.record(takeBack, () => {});
+		args.commands.record(() => { counter.now -= 10; }, () => {});
 		counter.now += 11;
 		throw StateError("failed");
 		return JSONValue.Null;
@@ -215,7 +236,7 @@ class Commands(unittest.TestCase):
 	Console.print(f"{failure(() => { commands.execute("both"); })} {counter.now} {commands.undoCount} {commands.all().length}");
 	// A function that takes a step back can't run commands or record.
 	commands.register(Command("wrong"), (args) => {
-		commands.record(() => { commands.execute("both"); }, () => {});
+		args.commands.record(() => { args.commands.execute("both"); }, () => {});
 		return JSONValue.Null;
 	});
 	commands.execute("wrong");

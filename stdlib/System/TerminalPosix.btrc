@@ -21,24 +21,36 @@ void flushConsole() {
 	}
 }
 
-void writeAllPosixFd(i32 fd, string text) {
+/// Writes a part of `bytes`, which has at least one, and returns how many.
+i64 writePosixFd(i32 fd, MemoryRange<u8> bytes) {
 	flushConsole();
+	while (true) {
+		try {
+			i64 wrote = write(fd, oneTransfer(bytes));
+			if (wrote <= 0) {
+				throw PlatformError("write", kind = ErrorKind.Other, detail = "a standard stream took no bytes");
+			}
+			return wrote;
+		} catch (PlatformError e) {
+			if (e.kind != ErrorKind.Interrupted) {
+				throw e;
+			}
+		}
+	}
+	return 0;
+}
+
+void writeAllPosixFd(i32 fd, string text) {
 	MemoryRange<u8> bytes = text.toBytes();
 	i64 offset = 0;
 	while (offset < bytes.length) {
-		try {
-			i64 wrote = write(fd, oneTransfer(bytes.sliceFrom(offset)));
-			if (wrote <= 0) {
-				throw PlatformError("write", kind = ErrorKind.Other, detail = "short write to stdio");
-			}
-			offset += wrote;
-		} catch (PlatformError e) {
-			if (e.code == i32(EINTR())) {
-				continue;
-			}
-			throw e;
-		}
+		offset += writePosixFd(fd, bytes.sliceFrom(offset));
 	}
+}
+
+/// Writes a part of `data`, which has at least one byte, to standard output, and returns how many.
+i64 platformStdioWrite(MemoryRange<u8> data) {
+	return writePosixFd(POSIX_STDOUT_FD, data);
 }
 
 void platformStdioWriteStdout(string text) {
@@ -49,18 +61,22 @@ void platformStdioWriteStderr(string text) {
 	writeAllPosixFd(POSIX_STDERR_FD, text);
 }
 
-/// What is there to read, up to `maxBytes`. Empty at the end.
-MemoryRange<u8> platformStdioRead(i64 maxBytes) {
+/// How many bytes a read needs room for to get `wanted` of them.
+@inline i64 platformStdinRoom(i64 wanted) {
+	return wanted;
+}
+
+/// Reads what is there into `buffer`, and waits until something is. Returns how many bytes, or 0 at the end.
+i64 platformStdioRead(MemoryRange<u8> buffer) {
 	flushConsole();
-	MemoryRange<u8> buffer = MemoryRange.allocate<u8>(maxBytes);
 	while (true) {
 		try {
-			return buffer.slice(0, read(POSIX_STDIN_FD, oneTransfer(buffer)));
+			return read(POSIX_STDIN_FD, oneTransfer(buffer));
 		} catch (PlatformError e) {
-			if (e.code != i32(EINTR())) {
+			if (e.kind != ErrorKind.Interrupted) {
 				throw e;
 			}
 		}
 	}
-	return buffer;
+	return 0;
 }
