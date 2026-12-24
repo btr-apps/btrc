@@ -166,6 +166,19 @@ Statement forInMap<K : IEquatable, V>(@declares Variable<K> key, @declares Varia
 	}
 }
 
+/// The same for anything that gives pairs, such as a `Vector<(string, i64)>`.
+@reducible("for key, value in pairs body")
+Statement forInPairs<K, V>(@declares Variable<K> key, @declares Variable<V> value, IIterable<Tuple<K, V>> pairs,
+	Block body) {
+	{
+		var source = pairs;
+		for (i64 index = 0; index < source.length; index += 1) {
+			var (key, value) = source.get(index);
+			body
+		}
+	}
+}
+
 /// One piece of an f-string: literal text, or an expression in braces.
 @reducesTo(Expression)
 node FormatPart;
