@@ -7,6 +7,8 @@ import Library.Media.{DecodedRows, TiffTables};
 const i64 LZW_CLEAR = 256;
 const i64 LZW_END = 257;
 const i64 LZW_ENTRIES = 4096;
+/// The most bytes of rows below the image that are unpacked at once.
+const i64 TIFF_UNUSED_BYTES = 65536;
 
 /// Undoes the compression and the predictor of the strips or tiles of one TIFF.
 class TiffUnpacker {
@@ -22,7 +24,7 @@ class TiffUnpacker {
 	MemoryRange<i64> lengths;
 	/// A copy of the row whose bytes are being put into order.
 	MemoryRange<u8> row;
-	/// Room for a row that the image doesn't have, which only counts for the checksum.
+	/// Room for a part of the rows that the image doesn't have, which only count for the checksum.
 	MemoryRange<u8> unused;
 	/// How many bytes of such rows may still be unpacked.
 	i64 spare;
@@ -57,7 +59,7 @@ class TiffUnpacker {
 		self.starts = MemoryRange.allocate<i64>(entries);
 		self.lengths = MemoryRange.allocate<i64>(entries);
 		self.row = MemoryRange.allocate<u8>(used == TIFF_FLOAT_DIFFERENCE ? rowBytes : 0);
-		self.unused = MemoryRange.allocate<u8>(isDeflate ? rowBytes : 0);
+		self.unused = MemoryRange.allocate<u8>(isDeflate ? Math.min(rowBytes, TIFF_UNUSED_BYTES) : 0);
 	}
 
 	/// Whether samples of 16 and 32 bits have their high byte first in the unpacked rows.
@@ -150,7 +152,7 @@ class TiffUnpacker {
 				if (at < out.length) {
 					stream.read(out, at, Math.min(self.rowBytes, out.length - at));
 				} else {
-					stream.read(self.unused, 0, self.rowBytes);
+					stream.read(self.unused, 0, self.unused.length);
 				}
 			}
 			self.isAtEnd = stream.isFinished;

@@ -68,8 +68,10 @@ class JpegScan {
 	/// which weren't read are lost: they have no coefficients.
 	i64 column = 0;
 	i64 resumeAt = 0;
-	/// Whether other scans can follow that need nothing of this one, so that it may end early if it has restart markers.
+	/// Whether other scans can follow that need nothing of this one, so that rows at its end may be lost.
 	bool canEndEarly = false;
+	/// Why nothing of the scan can be read any more, if that ends the image too.
+	FormatError? ended = null;
 	/// The first row of the frame's MCUs for which anything is damaged or lost, and why, unless an error ends the scan there.
 	i64 damagedRow = I64_MAX;
 	string? problem = null;
@@ -209,6 +211,7 @@ class JpegScan {
 		self.reader.window = JpegBitWindow(self.places[first / self.rowStep]);
 		self.reader.restarts = first * self.columns / self.restartInterval;
 		self.resumeAt = 0;
+		self.ended = null;
 		self.damagedRow = I64_MAX;
 		self.begin();
 		for (i64 row = first; row < end; row += 1) {
@@ -233,12 +236,17 @@ class JpegScan {
 		}
 	}
 
-	/// Reads the row `row` of the scan. Where data is damaged it goes on at the next restart marker, and throws if there is none.
+	/// Reads the row `row` of the scan. Where data is damaged it goes on at the next restart marker. Throws if the image ends before
+	/// this row or, in a file that is cut off or has no restart markers, in it.
 	@send void readRow(i64 row) {
 		self.column = 0;
 		while (self.column < self.columns) {
 			i64 lost = self.resumeAt - row * self.columns - self.column;
 			if (lost > 0) {
+				FormatError? ended = self.ended;
+				if (self.column == 0 && ended != null) {
+					throw ended;
+				}
 				self.column = Math.min(self.column + lost, self.columns);
 				continue;
 			}
@@ -282,7 +290,7 @@ class JpegScan {
 		self.reader.requireData();
 	}
 
-	/// Finds where the data goes on after `error`. Throws it if that is nowhere, so that the rest of the scan is missing.
+	/// Finds where the data goes on after `error`. Throws it if the scan has no restart markers, or if the file is cut off here.
 	@send private void recover(FormatError error) {
 		i64 interval = self.restartInterval;
 		if (interval == 0) {
@@ -297,11 +305,11 @@ class JpegScan {
 		i64 left = JpegFrame.unitsFor(total, interval) - current - 2;
 		i64 gap = left < 0 ? -1 : reader.findRestart(left);
 		if (gap < 0) {
-			i64 next = JpegBitReader.nextMarker(reader.data, reader.window.pos);
-			if (!self.canEndEarly || next >= reader.data.length - 1) {
+			if (JpegBitReader.nextMarker(reader.data, reader.window.pos) >= reader.data.length - 1) {
 				throw error;
 			}
 			self.resumeAt = total;
+			self.ended = self.canEndEarly ? null : error;
 		} else {
 			self.resumeAt = reader.restarts * interval;
 			self.begin();

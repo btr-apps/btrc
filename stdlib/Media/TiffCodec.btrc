@@ -253,7 +253,8 @@ class TiffDecoder {
 		i64 rowBytes = (blockW * perPixel * self.bits + 7) / 8;
 		// There is no room for rows below the image.
 		i64 mostRows = Math.min(blockH, self.height);
-		limit.take(Math.satMul(rowBytes, mostRows));
+		i64 predictor = self.number(TiffTag.Predictor, TIFF_NO_PREDICTOR);
+		limit.take(Math.satMul(rowBytes, mostRows + (predictor == TIFF_FLOAT_DIFFERENCE ? 1 : 0)));
 		i64 across = (self.width + blockW - 1) / blockW;
 		i64 down = (self.height + blockH - 1) / blockH;
 		i64 planes = self.isPlanar ? self.colors + (self.hasAlpha ? 1 : 0) : 1;
@@ -266,7 +267,7 @@ class TiffDecoder {
 		i64 compression = self.number(TiffTag.Compression, TIFF_NONE);
 		DecodedRows known = DecodedRows(self.height);
 		i64 spare = mostUnpacked - rowBytes * self.height * across * planes;
-		TiffUnpacker unpacker = TiffUnpacker(known, spare, compression, self.number(TiffTag.Predictor, TIFF_NO_PREDICTOR), self.bits, self.isFloat, perPixel, rowBytes, self.isBigEndian);
+		TiffUnpacker unpacker = TiffUnpacker(known, spare, compression, predictor, self.bits, self.isFloat, perPixel, rowBytes, self.isBigEndian);
 		if (offsets.length < across * down * planes || (counts.length < across * down * planes && compression != TIFF_NONE)) {
 			throw FormatError("TIFF: strips or tiles are missing");
 		}

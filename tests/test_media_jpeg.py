@@ -165,6 +165,8 @@ void main() {
         add("first", 6, 1, [1], without(1), early)
         add("two", 6, 5, [5, 6], without(5, 6), early)
         add("apart", 6, 2, [2, 9], without(2, 9), early)
+        add("last", 4, 17, [17], without(17), early)
+        add("end", 6, 11, [11], without(11), early)
         add("number", 6, 5, [], lambda file, starts: file[:starts[5] - 1] + b"\xd1" + file[starts[5]:])
         add("fine", 6, 5, [5], without(5), early, True)
         got = self.wrong_blocks(files)

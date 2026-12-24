@@ -2,15 +2,10 @@
 
 import Library.Media.Image;
 
-/// What is known about the data that some rows come from.
-enum RowCheck : u8 {
-	/// The format has no checksum for it.
-	Unchecked = 0,
-	/// Every checksum that covers it was read, and all of them are right.
-	Confirmed = 1,
-	/// A checksum that covers it is wrong or was not reached, or it is damaged in another way that says nothing about the place.
-	Unconfirmed = 2
-}
+/// What is known about the data that some rows come from. `Unchecked`: the format has no checksum for it. `Confirmed`: every
+/// checksum that covers it was read and is right. `Unconfirmed`: one of these is wrong or was not reached, or the data is damaged
+/// in a way that says nothing about the place.
+enum RowCheck : u8 { Unchecked = 0, Confirmed = 1, Unconfirmed = 2 }
 
 /// What a decoder knows about the rows of its image. It adds them from the top down, and `finish` tells the image.
 ///
