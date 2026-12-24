@@ -94,6 +94,7 @@ public class ElementPool {
 	i64 mountedCount = 0;
 	i64 recycledCount = 0;
 	i64 refusedEvictions = 0;
+	i64 windows = 0;
 
 	public ElementPool() {
 		self.templates = Map<u32, CellTemplate>();
@@ -166,13 +167,39 @@ public class ElementPool {
 		return place >= 0 ? self.allSlots[place] : null;
 	}
 
-	private PoolSlot mount(ControlHost host, u64 containerHandle, CellTemplate template) {
-		PoolSlot made = template.mountSubtree(host, containerHandle, self.nextSlotIdx);
+	/// Mounts one more hidden slot, which is then free. `mountSubtree` and the objects that are made here can run code that
+	/// uses this pool, so nothing in the pool changes before the slot is there.
+	private void addSpare(ControlHost host, u64 containerHandle, CellTemplate template) {
+		i64 index = self.nextSlotIdx;
 		self.nextSlotIdx += 1;
-		made.place = self.allSlots.length;
-		self.allSlots.push(made);
+		PoolSlot made = template.mountSubtree(host, containerHandle, index);
+		try {
+			if (made.templateId != template.templateId) {
+				throw InvalidArgumentError(f"ElementPool template {template.templateId} mounted a slot of template {made.templateId}");
+			}
+			Vector<PoolSlot> free = self.freeListOf(made.templateId);
+			// With room for every slot, giving one back never runs out of memory.
+			if (free.capacity <= self.allSlots.length) {
+				free.reserve(Math.max(8, self.allSlots.length * 2));
+			}
+			self.slotOfItem.reserve(self.allSlots.length + 1);
+			made.place = self.allSlots.length;
+			self.allSlots.push(made);
+			free.push(made);
+		} catch (IError error) {
+			host.destroySubtree(made.rootHandle);
+			throw error;
+		}
 		self.mountedCount += 1;
-		return made;
+		self.show(host, made, false);
+	}
+
+	private Vector<PoolSlot> freeListOf(u32 templateId) {
+		Vector<PoolSlot>? free = self.freeLists[templateId];
+		if (free == null) {
+			throw InvalidArgumentError(f"ElementPool unknown templateId {templateId}");
+		}
+		return free;
 	}
 
 	private CellTemplate templateOf(u32 templateId) {
@@ -192,51 +219,49 @@ public class ElementPool {
 			have += slot.templateId == templateId ? 1 : 0;
 		}
 		for (i64 i = have; i < count; i += 1) {
-			PoolSlot spare = self.mount(host, containerHandle, template);
-			host.tree.setVisible(spare.rootHandle, false);
-			self.giveBack(spare);
-		}
-		self.slotOfItem.reserve(self.allSlots.length);
-		Vector<PoolSlot>? free = self.freeLists[templateId];
-		if (free != null) {
-			free.reserve(self.allSlots.length);
+			self.addSpare(host, containerHandle, template);
 		}
 	}
 
-	private void giveBack(PoolSlot slot) {
-		Vector<PoolSlot>? free = self.freeLists[slot.templateId];
-		if (free != null) {
-			free.push(slot);
-		} else {
-			self.freeLists[slot.templateId] = [slot];
+	/// Makes sure that `acquire` finds a slot for the item without mounting one: the item's own or a free one.
+	public void prepare(ControlHost host, u64 containerHandle, u32 templateId, i64 itemKey) {
+		// Letting go of a slot and mounting one can run code that takes this item's slot, so look again after either.
+		while (true) {
+			PoolSlot? existing = self.slotForItem(itemKey);
+			if (existing == null) {
+				if (!self.freeListOf(templateId).isEmpty) {
+					return;
+				}
+				self.addSpare(host, containerHandle, self.templateOf(templateId));
+			} else if (existing.templateId == templateId) {
+				return;
+			} else if (existing.isPinned) {
+				throw StateError(f"ElementPool cannot rebind pinned item {itemKey} from template {existing.templateId} to {templateId}");
+			} else {
+				self.release(host, itemKey);
+			}
 		}
 	}
 
 	/// Acquires an existing, recycled, or freshly mounted `PoolSlot` for `(templateId, itemKey)`.
 	/// Recycled slots are unhided in place with zero OS `addSubview`/`removeFromSuperview` churn.
 	public PoolSlot acquire(ControlHost host, u64 containerHandle, u32 templateId, i64 itemKey) {
-		PoolSlot? existing = self.slotForItem(itemKey);
-		if (existing != null) {
-			if (existing.templateId == templateId) {
-				self.show(host, existing, true);
-				return existing;
-			}
-			if (!existing.isPinned) {
-				self.release(host, itemKey);
-			} else {
-				throw StateError(f"ElementPool cannot rebind pinned item {itemKey} from template {existing.templateId} to {templateId}");
-			}
-		}
-		CellTemplate template = self.templateOf(templateId);
-		Vector<PoolSlot>? free = self.freeLists[templateId];
-		PoolSlot slot = (free != null ? free.pop() : null) || self.mount(host, containerHandle, template);
+		self.prepare(host, containerHandle, templateId, itemKey);
+		PoolSlot slot = self.slotForItem(itemKey) || self.take(self.freeListOf(templateId), itemKey);
+		self.show(host, slot, true);
+		return slot;
+	}
+
+	/// Gives the last free slot to an item. There is room for that since the slot was mounted.
+	private PoolSlot take(Vector<PoolSlot> free, i64 itemKey) {
+		PoolSlot slot = free[free.length - 1];
+		self.slotOfItem[itemKey] = slot.place;
+		free.pop();
 		self.recycledCount += slot.used ? 1 : 0;
 		slot.used = true;
 		slot.itemKey = itemKey;
 		slot.active = true;
 		slot.unbound = true;
-		self.slotOfItem[itemKey] = slot.place;
-		self.show(host, slot, true);
 		return slot;
 	}
 
@@ -306,11 +331,12 @@ public class ElementPool {
 			for (i64 part = 0; part < slot.partCount; part += 1) {
 				self.letGo(host, slot.partHandle(part), keepHandlers);
 			}
-			self.show(host, slot, false);
 		} finally {
+			// The slot is free only now, so that no code which `resetSubtree` runs can take it. After an error it's free too.
+			self.show(host, slot, false);
 			host.endQuiet();
+			self.freeListOf(slot.templateId).push(slot);
 		}
-		self.giveBack(slot);
 		return true;
 	}
 
@@ -323,10 +349,16 @@ public class ElementPool {
 		}
 	}
 
-	/// Releases every unpinned active slot outside `[firstKey, endKey)`, preserving all pinned slots.
+	/// Releases every unpinned active slot outside `[firstKey, endKey)`, preserving all pinned slots. When a slot's reset
+	/// releases those outside another window, that one is newer, and this call stops.
 	public i64 releaseOutsideWindow(ControlHost host, i64 firstKey, i64 endKey) {
+		self.windows += 1;
+		i64 window = self.windows;
 		i64 released = 0;
 		for slot in self.allSlots {
+			if (self.windows != window) {
+				break;
+			}
 			if (slot.active && (slot.itemKey < firstKey || slot.itemKey >= endKey) && self.release(host, slot.itemKey)) {
 				released += 1;
 			}

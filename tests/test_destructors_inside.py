@@ -349,8 +349,6 @@ void main() {
 """)
 
 
-    # Today the older call goes on with its own window, so cells show the wrong items, or some are missing.
-    @unittest.expectedFailure
     def test_a_viewport_that_is_shown_again(self):
         self.none_wrong("UI", """UI.Backends.GpuSdfBackend UI.ControlCatalog UI.Geometry UI.ThemeCatalog UI.Tree.ControlHost
                         UI.Tree.ElementPool UI.Virtual.Viewport UI.Virtual.VirtualIndex""", """

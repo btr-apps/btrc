@@ -625,8 +625,6 @@ void main() {
 }
 """)
 
-    # Today a row that was being mounted or let go is lost: no slot has it, or its slot is neither free nor an item's.
-    @unittest.expectedFailure
     def test_a_viewport_that_has_no_room(self):
         self.prints(["failed true, wrong 0"], "UI", """UI.Backends.GpuSdfBackend UI.ControlCatalog UI.Geometry UI.ThemeCatalog UI.Tree.ControlHost
                     UI.Tree.ElementPool UI.Virtual.Viewport UI.Virtual.VirtualIndex""", """
