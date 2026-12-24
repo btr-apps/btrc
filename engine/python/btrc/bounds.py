@@ -187,9 +187,6 @@ def check(checker, declaration: Core) -> None:
                         forget(cur, changes(sub_node, checker))
             return
         for v in node.values:
-            if feat is checker.language.temporary and v is node.values[-1] and (
-                    same := expr_key(node.values[1], checker)) is not None:
-                cur.share(same, node.values[0])
             if isinstance(v, (Core, list)):
                 walk_expr(v, cur)
         if feat.otherwise:

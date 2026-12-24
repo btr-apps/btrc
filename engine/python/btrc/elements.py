@@ -37,11 +37,18 @@ def place(checker, core: Core, element: Core, setter) -> None:
     it while it runs."""
     language, kept, operands = checker.language, [], [element.values[index] for index in element.feature.order]
 
-    def wrap(node: Core, feature, before: list) -> None:
-        """Puts a node inside one of another feature."""
+    def copy(node: Core) -> Core:
         same = Core(node.feature, node.values, node.word)
         same.become(node)
-        node.become(checker.added(feature, [*before, same], node.word))
+        return same
+
+    def wrap(feature, *before) -> None:
+        """Puts what changes the element inside a node of another feature."""
+        core.become(checker.added(feature, [*before, copy(core)], core.word))
+
+    def keep(value: Core) -> None:
+        kept.append((Local("kept", value.type, False), copy(value)))
+        value.become(checker.added(language.reads, [kept[-1][0]], value.word))
 
     def settle(value) -> None:
         """Keeps each part of a value in a variable. A constant, a lambda and a variable need none."""
@@ -50,10 +57,7 @@ def place(checker, core: Core, element: Core, setter) -> None:
                 settle(each)
         elif isinstance(value, Core) and not constant(value) and not value.feature.callable and (
                 (found := variable(value)) is None or checker.is_closure_mutated(found)):
-            same = Core(value.feature, value.values, value.word)
-            same.become(value)
-            kept.append((Local("kept", value.type, False), same))
-            value.become(checker.added(language.reads, [kept[-1][0]], value.word))
+            keep(value)
 
     def others() -> list[Core]:
         inside = every(element)
@@ -67,8 +71,10 @@ def place(checker, core: Core, element: Core, setter) -> None:
     except CheckError:
         raise CheckError(element.word, "E0108", f"'{language.spell(operands[0].type)}' gives a copy of an element: "
                                                 f"change a variable, and set the element to it") from None
-    if any(moves(checker, each) for each in others()):
+    if held := any(moves(checker, each) for each in others()):
         settle(operands[0])
-        wrap(core, language.by_name[setter.part_call], operands[:1])
+    keep(element.values[0])  # the address, which is found once
+    if held:
+        wrap(language.by_name[setter.part_call], operands[0])
     for local, value in reversed(kept):
-        wrap(core, language.temporary, [local, value])
+        wrap(language.temporary, local, value)

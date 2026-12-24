@@ -143,17 +143,6 @@ class Env:
             one in ways or changed(one) for product in each[0] for one in product)]
         self.concrete = {each: name for each, name in self.concrete.items() if not changed(each)}
 
-    def share(self, old, new) -> None:
-        """Says of `new`, which has the same object as `old`, what is known about what is read through that."""
-        def moved(each):
-            return new if each == old else (each[0], moved(each[1]), *each[2:]) if isinstance(each, tuple) else each
-
-        for known in (self.iv, self.types):
-            known.update([(moved(each), ends) for each, ends in known.items() if moved(each) != each])
-        for terms, low, high in list(self.facts.values()):
-            terms = {tuple(sorted(map(moved, product), key=hash)): count for product, count in terms.items()}
-            self.facts.setdefault(frozenset(terms.items()), (terms, low, high))
-
     def assign(self, variable, value: Sum | None, changed: Callable[[object], bool]) -> None:
         """Gives a variable a new value. Where that is its old one and a number, the facts about it move."""
         moved = [plus(fact, number(-fact[0].get((variable,), 0) * value[1])) for fact in self.facts.values()
