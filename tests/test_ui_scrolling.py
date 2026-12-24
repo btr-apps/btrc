@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import unittest
 
+from native_macos import live_macos
 from test_testing_tools import UI, WINDOW, Programs
 
 
@@ -250,6 +251,63 @@ void main() {
 }
 """, UI), [f"{name}: true 0 frames allocated, 0 at most"
            for name in ("list", "list by the pixel", "grid", "strip", "tree", "log")])
+
+    # Each string literal makes an object, and each scroll one for the scroll view's clip view.
+    @unittest.expectedFailure
+    @live_macos
+    def test_a_scroll_in_a_real_window_allocates_nothing_but_the_text_of_new_rows(self):
+        self.assertEqual(self.lines("""import Library.Testing.Measure;
+import Library.UI.Backends.AppKitBackend;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.Session;
+import Library.UI.Widgets.ListView;
+
+/// The most that one of `frames` scrolls by `step` allocates.
+i64 most(UiSession session, u64 view, f64 step, i64 frames) {
+	UiSyntheticEvent on = UiSyntheticEvent.Scroll(view, 0.0, step);
+	i64 found = 0;
+	for (i64 i = 0; i < frames; i += 1) {
+		i64 before = Measure.allocations();
+		session.dispatchEvent(on);
+		found = Math.max(found, Measure.allocations() - before);
+	}
+	return found;
+}
+
+void main() {
+	AppKitWindow win = AppKitWindow.create("Scroll", ThemeMode.Dark);
+	try {
+		win.setContentSize(320.0, 200.0);
+		win.show();
+		AppKitBackend backend = AppKitBackend(ThemeMode.Dark);
+		try {
+			backend.attachWindow(win);
+			UiSession session = UiSession.withBackend(backend, 320.0, 200.0, 120.0, backend, ThemeMode.Dark, win.backingScaleFactor, 128, true);
+			try {
+				backend.attachHost(session.host);
+				u64 root = session.host.createNode(ControlKind.Window, "window");
+				session.tree.setPreferredSize(root, 320.0, 200.0);
+				Vector<string> songs = Vector<string>();
+				for (i64 i = 0; i < 100000; i += 1) { songs.push(f"Song {100000 + i}"); }
+				ListView<string> list = ListView<string>(session.host, root, "list", 40.0, 2, (i64 _index, string song) => song);
+				list.setItems(session.host, songs, 320.0, 200.0);
+				session.sync();
+				u64 view = list.rootHandle;
+				most(session, view, 40.0, 10);
+				i64 near = most(session, view, 40.0, 10);
+				most(session, view, 1.0, 1);
+				i64 moved = most(session, view, 1.0, 30);
+				most(session, view, 9.0, 1);
+				most(session, view, 3000000.0, 1);
+				Console.print(f"{moved} for no new row, {most(session, view, 40.0, 10) - near} more for one far down");
+			} finally { session.close(); }
+		} finally { backend.close(); }
+	} finally { win.close(); }
+}
+""", UI), ["0 for no new row, 0 more for one far down"])
 
 
 if __name__ == "__main__":
