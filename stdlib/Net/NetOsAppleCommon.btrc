@@ -109,7 +109,7 @@ string appleErrorText(SecRef error) {
 /// the certificate says about itself is checked here as well, before the system is asked.
 ///
 /// The system isn't allowed to fetch a missing certificate from the network, which could take longer than a handshake may.
-public class AppleSecTrustVerifier implements ICertificateVerifier {
+class AppleSecTrustVerifier implements ICertificateVerifier {
 	public AppleSecTrustVerifier() {}
 
 	private static TLSCertificateError internalError(string text) {

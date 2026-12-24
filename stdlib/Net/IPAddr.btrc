@@ -244,11 +244,8 @@ public struct IPv6Addr implements IFormattable, IHashable {
 			if (left.length + right.length >= IPV6_GROUPS) {
 				return null;
 			}
-			i64 rightStart = IPV6_GROUPS - right.length;
-			left.resize(IPV6_GROUPS, 0);
-			for (i64 i = 0; i < right.length; i += 1) {
-				left[rightStart + i] = right[i];
-			}
+			left.resize(IPV6_GROUPS - right.length, 0);
+			left.extend(right);
 			return IPv6Addr(left[0], left[1], left[2], left[3], left[4], left[5], left[6], left[7]);
 		}
 		Vector<u16> groups = Vector<u16>();
