@@ -359,7 +359,8 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
     src_bytes = res["source"].encode("utf-8")
     run.write(btrc_path, src_bytes)
     run.loaded[btrc_path] = src_bytes
-    inc_flags = (["-iquote", root] if has_local_c else []) + [f"-I{d}" for d in custom_inc]
+    # A library's own headers needn't be strict C11, as the system's needn't.
+    inc_flags = (["-iquote", root] if has_local_c else []) + [part for d in custom_inc for part in ("-isystem", d)]
     local_inc = [inc_flags, [list(f_digs) + list(e_digs), edges]] if (has_sdk or has_local_c) else None
     return {"module": [btrc_path, mod_name], "digest": digest(src_bytes), "deps": dep_paths, "absent": absent,
             "link_flags": res.get("link_flags", []), "local_inc": local_inc, "diagnostics": []}

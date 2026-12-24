@@ -1,7 +1,7 @@
 //! Tilemap: chunked 16x16 2D tile storage over flat `MemoryRange<u32>`, user-defined 16-bit
 //! tile masks, animated tile frame resolution, zero-allocation camera frustum chunk culling,
 //! and swept AABB collision.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Game.Tilemap;
 //!
 //! void main() {

@@ -405,8 +405,8 @@ class CReader:
         if rb < 0 or (self._tag_stop & set(head)):
             return self._mark_unbindable(toks[lb:], header, raw=True) if (rb < 0 and is_typedef) else None
         raw_m = bind_scan.split_delim(toks[lb + 1:rb - 1], ";", "{(", "})")
-        fields = [RawParam(cl[-1], self._parse_type_ref(cl[:-1], meta, assume_nonnull))
-                  for cur in raw_m for cl, meta in [self._clean_attrs(cur)] if len(cl) >= 2 and cl[-1].isidentifier()]
+        fields = [each for cur in raw_m if cur for one in bind_c_decl.declarations(cur)
+                  for each in bind_c_decl.parse_c_params(self, one, assume_nonnull)[0]]
         is_u = bool(head) and head[0] in self.conv.syntax_set("union_kw")
         is_pu = is_u and bind_c_decl.is_ptr_only_union(raw_m, self, assume_nonnull,
                                                        (raw_pre if raw_pre is not None else toks[:lb]) + toks[rb:])

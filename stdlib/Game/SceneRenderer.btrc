@@ -5,7 +5,7 @@
 //! entity's world matrix in the per-instance vertex buffer `SCENE_INSTANCE_SLOT`. `SceneRenderer.instanceLayout()`
 //! and `instanceAttributes(location)` describe that buffer to the pipeline. The position to return is
 //! `camera.viewProjection * (world * f32x4(local, 1.0))`.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.GPU.Device;
 //! import Library.GPU.Formats;
 //! import Library.GPU.FrameStream;

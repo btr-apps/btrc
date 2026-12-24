@@ -1,7 +1,7 @@
 //! Scene: dense SoA entity-component-system backed by `HandleTable` generational handles,
 //! parent/child transform hierarchy with cycle detection, monotonic revision counters,
 //! and zero-allocation `@realtime` queries and physics integration.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Game.Scene;
 //!
 //! void main() {
