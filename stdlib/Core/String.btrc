@@ -160,16 +160,6 @@ public class string implements IFormattable, IHashable {
 		return text;
 	}
 
-	/// Prints text on a line of its own.
-	public static void printLine(string value) {
-		Memory.writeLine(value.start, value.bytes, false);
-	}
-
-	/// Prints text to standard error on a line of its own.
-	public static void printError(string value) {
-		Memory.writeLine(value.start, value.bytes, true);
-	}
-
 	/// A string is already text.
 	@inline @realtime public string toString() {
 		return self;

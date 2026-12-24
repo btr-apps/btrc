@@ -38,7 +38,7 @@ class ValRecPointerTests(unittest.TestCase):
             res, out = _build_and_run(tmp, "ValOk", {
                 "pt.h": ok_hdr,
                 "btrc.toml": ok_toml,
-                "Main.btrc": "import ValOk.Geo;\nvoid main() { string.printLine(f\"{pt_with_flag(Pt(2.0, 3.0), 4)}\"); }\n",
+                "Main.btrc": "import ValOk.Geo;\nvoid main() { Console.print(f\"{pt_with_flag(Pt(2.0, 3.0), 4)}\"); }\n",
             })
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertEqual(out, "9")
