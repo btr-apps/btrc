@@ -82,19 +82,20 @@ AlsaPcmInfo = { types = ["snd_pcm_info_t"], release = "snd_pcm_info_free" }
 AlsaChannelMap = { types = ["snd_pcm_chmap_t"], release = "free", nullable = true }
 
 [native.bindings.overrides]
-snd_card_next = { status = "none", parameters = { arg0 = "inout" } }
-snd_ctl_open = { status = "negative", parameters = { arg0 = "out" } }
+snd_pcm_close.blocking = "threadWait"
+snd_card_next = { blocking = "io", status = "none", parameters = { arg0 = "inout" } }
+snd_ctl_open = { blocking = "io", status = "negative", parameters = { arg0 = "out" } }
 snd_ctl_card_info_malloc = { status = "negative", parameters = { arg0 = "out" } }
-snd_ctl_card_info = { status = "negative" }
-snd_ctl_pcm_next_device = { status = "negative", parameters = { arg1 = "inout" } }
-snd_ctl_pcm_info = { status = "none" }
+snd_ctl_card_info = { blocking = "io", status = "negative" }
+snd_ctl_pcm_next_device = { blocking = "io", status = "negative", parameters = { arg1 = "inout" } }
+snd_ctl_pcm_info = { blocking = "io", status = "none" }
 snd_pcm_info_malloc = { status = "negative", parameters = { arg0 = "out" } }
 snd_pcm_info = { status = "negative" }
 snd_pcm_chmap_print = { status = "none", parameters = { arg2 = "buffer:arg1" } }
 snd_pcm_nonblock = { status = "negative" }
 snd_pcm_link = { status = "none" }
 snd_pcm_state = { status = "none" }
-snd_pcm_open = { status = "negative", parameters = { arg0 = "out" } }
+snd_pcm_open = { blocking = "io", status = "negative", parameters = { arg0 = "out" } }
 snd_pcm_hw_params_malloc = { status = "negative", parameters = { arg0 = "out" } }
 snd_pcm_hw_params_any = { status = "negative" }
 snd_pcm_hw_params_set_access = { status = "negative" }
@@ -111,15 +112,15 @@ snd_pcm_hw_params_get_period_size_max = { status = "negative", parameters = { ar
 snd_pcm_hw_params_get_buffer_size = { status = "negative", parameters = { arg1 = "out" } }
 snd_pcm_hw_params_set_buffer_size_near = { status = "negative", parameters = { arg2 = "inout" } }
 snd_pcm_hw_params_get_channels_max = { status = "negative", parameters = { arg1 = "out" } }
-snd_pcm_hw_params = { status = "negative" }
-snd_pcm_prepare = { status = "none" }
-snd_pcm_start = { status = "none" }
-snd_pcm_drop = { status = "none" }
-snd_pcm_wait = { status = "none" }
+snd_pcm_hw_params = { blocking = "io", status = "negative" }
+snd_pcm_prepare = { blocking = "io", status = "none" }
+snd_pcm_start = { blocking = "io", status = "none" }
+snd_pcm_drop = { blocking = "threadWait", status = "none" }
+snd_pcm_wait = { blocking = "io", status = "none" }
 snd_pcm_delay = { status = "none", parameters = { arg1 = "out" } }
-snd_pcm_recover = { status = "none" }
-snd_pcm_writei = { status = "none", parameters = { arg1 = "raw_buffer" } }
-snd_pcm_readi = { status = "none", parameters = { arg1 = "raw_buffer" } }
+snd_pcm_recover = { blocking = "io", status = "none" }
+snd_pcm_writei = { blocking = "io", status = "none", parameters = { arg1 = "raw_buffer" } }
+snd_pcm_readi = { blocking = "io", status = "none", parameters = { arg1 = "raw_buffer" } }
 
 [[native.libraries]]
 os = ["linux"]
@@ -168,6 +169,11 @@ PwProps = { types = ["struct pw_properties"], ownership = "borrowed", nullable =
 SpaPod = { types = ["struct spa_pod"], ownership = "borrowed", nullable = true }
 PwArgv = { types = ["char ***"], ownership = "borrowed", nullable = true }
 
+[native.bindings.overrides]
+pw_thread_loop_lock.blocking = "threadWait"
+pw_thread_loop_stop.blocking = "threadWait"
+pw_thread_loop_destroy.blocking = "threadWait"
+
 [native.bindings.overrides.pw_data_loop_invoke]
 parameters = { data = "nullable_raw_buffer" }
 
@@ -184,6 +190,7 @@ status = "negative"
 parameters = { arg1 = "nullable" }
 
 [native.bindings.overrides.pw_context_connect]
+blocking = "io"
 parameters = { arg1 = "nullable" }
 
 # Both return a `void *`: the proxy of the object, whatever kind it is of, and the pod that was built.

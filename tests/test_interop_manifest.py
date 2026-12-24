@@ -429,6 +429,40 @@ class Resources(Interop):
             "\t\t\tAny? described = CFCopyDescription(error);\n\t\t}\n\t}\n}\n"))
 
 
+class FunctionsThatWait(Interop):
+    """`@ui` code can't call a function that the convention of its system lists, or that the manifest marks."""
+
+    HEADER = "static inline int lib_wait(void) { return 1; }\nstatic inline int lib_now(void) { return 2; }\n"
+
+    @staticmethod
+    def entry(overrides: str = "") -> str:
+        return ('symbols = []\n[[native.bindings]]\nmodule = "App.Lib"\nheader = ["box.h"]\nsdk-header = ["unistd.h"]\n'
+                f'symbols = ["lib_wait", "lib_now", "usleep", "getpid"]\n[native.bindings.overrides]\n{overrides}')
+
+    @staticmethod
+    def program(*lines: str) -> str:
+        body = "".join(f"\t{line}\n" for line in lines)
+        return (f"import App.Lib;\n\n@ui void press() {{\n{body}}}\n\n"
+                'void main() {\n\tpress();\n\tConsole.print("pressed");\n}\n')
+
+    def test_the_convention_or_the_manifest_says_which_function_waits(self):
+        for name, kind, overrides in (("usleep", "threadWait", ""), ("lib_wait", "io", 'lib_wait.blocking = "io"\n')):
+            with self.subTest(function=name):
+                self.refuses(f"'{name}' has effect 'blocks:{kind}'", self.entry(overrides), self.HEADER,
+                             self.program("usleep(1);" if name == "usleep" else "lib_wait();"))
+
+    def test_a_manifest_can_take_the_mark_away(self):
+        self.prints(["pressed"], self.entry('usleep.blocking = ""\n'), self.HEADER,
+                    self.program("usleep(1);", "getpid();", "lib_now();", "lib_wait();"))
+
+    @live_macos
+    def test_a_method_waits_in_each_class_that_has_it(self):
+        self.refuses("'NSRecursiveLock_lock' has effect 'blocks:threadWait'", (
+            'symbols = []\n[[native.bindings]]\nmodule = "App.Lib"\nsdk-header = ["Foundation/Foundation.h"]\n'
+            'symbols = ["NSRecursiveLock.new", "NSRecursiveLock.lock"]\n'), "",
+            self.program("NSRecursiveLock? lock = NSRecursiveLock_new();", "if (lock != null) { NSRecursiveLock_lock(lock); }"))
+
+
 class WhatHeadersSay(unittest.TestCase):
     """The compiler gives the reader attributes in place of macros, and what they say of an object is easily lost."""
 

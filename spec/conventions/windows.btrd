@@ -247,7 +247,7 @@ rule windows_io_folders;
 rule windows_io_handles;
 @map(kind = "blocking", to = "io", symbols = "DeviceIoControl,GetOverlappedResult,GetOverlappedResultEx,GetQueuedCompletionStatus,GetQueuedCompletionStatusEx,ConnectNamedPipe,PeekNamedPipe,TransactNamedPipe,GetCommState,SetCommState,SetupComm,PurgeComm,TransmitCommChar,WaitCommEvent")
 rule windows_io_devices;
-@map(kind = "blocking", to = "io", symbols = "NtCreateFile,NtOpenFile,NtReadFile,NtWriteFile,NtDeviceIoControlFile,NtFsControlFile,NtQueryInformationFile,NtSetInformationFile,NtQueryVolumeInformationFile,NtSetVolumeInformationFile")
+@map(kind = "blocking", to = "io", symbols = "NtCreateFile,NtOpenFile,NtDeviceIoControlFile,NtFsControlFile,NtQueryInformationFile,NtSetInformationFile,NtQueryVolumeInformationFile,NtSetVolumeInformationFile")
 rule windows_io_native_files;
 @map(kind = "blocking", to = "io", endings = "A,W", symbols = "WaitNamedPipe,CallNamedPipe,ReadConsole,ReadConsoleInput,PeekConsoleInput,WriteConsole,WriteConsoleInput,ReadConsoleOutput,WriteConsoleOutput,ReadConsoleOutputCharacter,WriteConsoleOutputCharacter")
 rule windows_io_pipes_and_consoles;
@@ -313,6 +313,10 @@ rule windows_starts_processes;
 rule windows_starts_threads;
 @map(kind = "blocking", to = "spawn", symbols = "_spawnl,_spawnle,_spawnlp,_spawnlpe,_spawnv,_spawnve,_spawnvp,_spawnvpe,_wspawnl,_wspawnle,_wspawnlp,_wspawnlpe,_wspawnv,_wspawnve,_wspawnvp,_wspawnvpe,_execl,_execle,_execlp,_execlpe,_execv,_execve,_execvp,_execvpe,_wexecl,_wexecle,_wexeclp,_wexeclpe,_wexecv,_wexecve,_wexecvp,_wexecvpe")
 rule windows_starts_c_library;
+@map(kind = "blocking", to = "io", symbols = "D3D12CreateDevice,D3D11CreateDevice,D3D11CreateDeviceAndSwapChain,CreateDXGIFactory,CreateDXGIFactory1,CreateDXGIFactory2")
+rule windows_io_graphics;
+@map(kind = "blocking", to = "compute", symbols = "D3DCompile,D3DCompile2,D3DCompileFromFile")
+rule windows_computes_graphics;
 @map(kind = "blocking", to = "gpuWait", symbols = "DwmFlush,SwapBuffers")
 rule windows_waits_for_display;
 @map(kind = "blocking", to = "compute", symbols = "BCryptDeriveKeyPBKDF2,BCryptFinalizeKeyPair")

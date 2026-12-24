@@ -130,15 +130,9 @@ MtlObject = { types = [
 RawVoidPtr = { types = ["void *"], ownership = "borrowed", memory = "readWrite" }
 
 [native.bindings.overrides]
-"NSURL.fileURLWithPath:".blocking = "io"
-MTLCreateSystemDefaultDevice.blocking = "io"
-"MTLDevice.newLibraryWithSource:options:error:".blocking = "compute"
-"MTLDevice.newLibraryWithURL:error:".blocking = "io"
-"MTLCommandBuffer.waitUntilCompleted".blocking = "gpuWait"
-"CAMetalLayer.nextDrawable".blocking = "gpuWait"
 "MTLBuffer.contents" = { length = "MTLBuffer.length" }
-"MTLDevice.newComputePipelineStateWithFunction:options:reflection:error:" = { blocking = "compute", parameters = { reflection = "out" } }
-"MTLDevice.newRenderPipelineStateWithDescriptor:options:reflection:error:" = { blocking = "compute", parameters = { reflection = "out" } }
+"MTLDevice.newComputePipelineStateWithFunction:options:reflection:error:" = { parameters = { reflection = "out" } }
+"MTLDevice.newRenderPipelineStateWithDescriptor:options:reflection:error:" = { parameters = { reflection = "out" } }
 "MTLFunctionConstantValues.setConstantValue:type:atIndex:" = { parameters = { value = "raw_buffer" } }
 "NSInvocation.setArgument:atIndex:" = { parameters = { argumentLocation = "raw_buffer" } }
 "NSInvocation.getReturnValue:" = { parameters = { retLoc = "raw_buffer" } }
@@ -792,9 +786,9 @@ D3d12OptClearValue = { types = ["D3D12_CLEAR_VALUE"], ownership = "borrowed", nu
 D3d12RectPtr = { types = ["D3D12_RECT"], ownership = "borrowed", nullable = true }
 
 [native.bindings.overrides]
-D3D12CreateDevice = { blocking = "io", parameters = { adapter = "nullable", device = "out_handle:ID3D12Device" } }
+D3D12CreateDevice = { parameters = { adapter = "nullable", device = "out_handle:ID3D12Device" } }
 D3D12SerializeRootSignature = { parameters = { blob = "out", error_blob = "out" } }
-CreateDXGIFactory2 = { blocking = "io", parameters = { factory = "out_handle:IDXGIFactory4" } }
+CreateDXGIFactory2 = { parameters = { factory = "out_handle:IDXGIFactory4" } }
 WaitForSingleObjectEx = { blocking = "gpuWait", status = "none" }
 DwmGetCompositionTimingInfo = { status = "none", parameters = { hwnd = "nullable" } }
 

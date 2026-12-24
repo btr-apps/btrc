@@ -105,7 +105,7 @@ rule posix_io_folders;
 rule posix_io_streams;
 @map(kind = "blocking", to = "io", symbols = "accept,accept4,connect,recv,recvfrom,recvmsg,recvmmsg,send,sendto,sendmsg,sendmmsg")
 rule posix_io_sockets;
-@map(kind = "blocking", to = "io", symbols = "poll,ppoll,select,pselect,epoll_wait,epoll_pwait,epoll_pwait2,aio_suspend,lio_listio,eventfd_read,eventfd_write,mq_receive,mq_send,mq_timedreceive,mq_timedsend")
+@map(kind = "blocking", to = "io", symbols = "poll,ppoll,select,pselect,epoll_wait,epoll_pwait,epoll_pwait2,kevent,kevent64,aio_suspend,lio_listio,eventfd_read,eventfd_write,mq_receive,mq_send,mq_timedreceive,mq_timedsend")
 rule posix_io_ready;
 @map(kind = "blocking", to = "io", symbols = "ioctl,tcdrain,tcsendbreak,tcsetattr,ttyname,ttyname_r,syslog,vsyslog")
 rule posix_io_devices;
