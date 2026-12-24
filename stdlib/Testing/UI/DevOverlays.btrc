@@ -35,14 +35,14 @@ const f64 MAX_FORMAT_TENTHS_ABS = 900000000000000000.0;
 Handle<View> labelUnder(ControlHost host, Handle<View> parent, string tag, string text, Font font) {
 	return host.createChild(parent, ControlKind.Label, tag, (label) => {
 		host.tree.setText(label, text);
-		host.tree.setFontSize(label, f64(typeScaleSize(font)));
+		host.tree.setFontSize(label, typeScaleSize(font));
 	});
 }
 
 /// A column under `parent` with `gap` between its rows.
 Handle<View> columnUnder(ControlHost host, Handle<View> parent, string tag, SpacingToken gap) {
 	return host.createChild(parent, ControlKind.Grid, tag, (column) => {
-		host.tree.setGap(column, f64(spacingPx(gap)));
+		host.tree.setGap(column, spacingPx(gap));
 		host.tree.setAlign(column, LayoutAlign.Start);
 	});
 }
@@ -73,8 +73,8 @@ public class TelemetryOverlay implements IUiWidget {
 		self.root = root;
 		try {
 			host.tree.setMaterial(root, MaterialKind.Hud);
-			host.tree.setCornerRadius(root, f64(radiusPx(Corner.Medium)));
-			host.tree.setPaddingUniform(root, f64(spacingPx(SpacingToken.Sm)));
+			host.tree.setCornerRadius(root, radiusPx(Corner.Medium));
+			host.tree.setPaddingUniform(root, spacingPx(SpacingToken.Sm));
 			host.tree.setBorderWidth(root, 1.0);
 			host.tree.setZIndex(root, zIndex);
 
@@ -211,8 +211,8 @@ public class GoalsDrawer implements IUiWidget {
 		self.root = root;
 		try {
 			host.tree.setMaterial(root, MaterialKind.Popover);
-			host.tree.setCornerRadius(root, f64(radiusPx(Corner.Medium)));
-			host.tree.setPaddingUniform(root, f64(spacingPx(SpacingToken.Md)));
+			host.tree.setCornerRadius(root, radiusPx(Corner.Medium));
+			host.tree.setPaddingUniform(root, spacingPx(SpacingToken.Md));
 			host.tree.setBorderWidth(root, 1.0);
 			host.tree.setZIndex(root, zIndex);
 			host.tree.setVisible(root, open);

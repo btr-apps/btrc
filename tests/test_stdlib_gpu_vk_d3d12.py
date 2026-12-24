@@ -359,6 +359,7 @@ LIVE_KERNELS_SRC = """@gpu(vertex) public f32x4 pulledVert(ReadBuffer<f32x4> ver
 """
 
 LIVE_SCENES_SRC = """import Library.Core.Bytes.Bytes;
+import Library.Core.Memory.Runtime;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;

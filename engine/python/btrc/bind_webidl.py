@@ -1,7 +1,5 @@
 """Own Web IDL declaration reader emitting the unified `RawUnit` IR."""
 
-from __future__ import annotations
-
 import re
 from pathlib import Path
 

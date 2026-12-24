@@ -1,0 +1,176 @@
+//! Engine: a `btrc-build` that answers questions about one package while the editor has files of it open.
+
+import Library.Core.Bytes.ByteStream;
+import Library.Core.Concurrency.Task;
+import Library.Core.Data.JSON;
+import Library.Net.RPCReader;
+import Library.System.{ChildPipe, Env, Process, Sync, Terminal};
+
+/// The number that the editor's messages have among those of the engines.
+const i64 FROM_EDITOR = 0;
+
+/// What a question to the engine is about.
+enum QuestionKind { Text, Close, Files, Errors, Hover, Definition, Completion, Format }
+
+/// A question that the engine hasn't answered yet, and which request of the editor wants the answer.
+struct Question {
+	const QuestionKind kind;
+	const string path;
+	/// The number of the text that the question is about.
+	const i64 version;
+	const JSONValue? id;
+
+	Question(QuestionKind kind, string path = "", i64 version = 0, JSONValue? id = null) {
+		self.kind = kind;
+		self.path = path;
+		self.version = version;
+		self.id = id;
+	}
+
+	/// The engine's name for it.
+	string name { get {
+		switch (self.kind) {
+			case QuestionKind.Text:
+				return "text";
+			case QuestionKind.Close:
+				return "close";
+			case QuestionKind.Files:
+				return "files";
+			case QuestionKind.Errors:
+				return "diagnostics";
+			case QuestionKind.Hover:
+				return "hover";
+			case QuestionKind.Definition:
+				return "definition";
+			case QuestionKind.Completion:
+				return "completions";
+			case QuestionKind.Format:
+				return "format";
+		}
+	} }
+}
+
+/// A message, and which program sent it: the editor or the engine with that number. A null text is the end of its messages.
+class Arrival {
+	const i64 from;
+	const string? text;
+
+	Arrival(i64 from, string? text) {
+		self.from = from;
+		self.text = text;
+	}
+
+	/// Puts every message of a stream into `arrivals`, until there are no more. No other thread may read from the stream.
+	@send static void follow(IByteStream stream, i64 from, BlockingQueue<Arrival> arrivals) {
+		try {
+			RPCReader reader = RPCReader(stream);
+			string? text = reader.next();
+			while (text != null) {
+				string known = text;
+				arrivals.push(Arrival(from, known));
+				text = reader.next();
+			}
+		} catch (IError error) {
+			Stdio.writeStderr(f"btrc-editor: {error.message()}\n");
+		}
+		arrivals.push(Arrival(from, null));
+	}
+}
+
+/// One engine. A thread writes its questions and another reads its answers, so that the editor never waits for either.
+class Engine {
+	const i64 number;
+	/// The folder of the package.
+	const string package;
+	/// The system that it checks the package for, or an empty text for the one that it runs on.
+	const string target;
+	private const ChildProcess child;
+	private const BlockingQueue<string> questions = BlockingQueue<string>();
+	private Map<i64, Question> waiting = Map<i64, Question>();
+	private i64 asked = 0;
+	/// Every file of the package, and those that may have other errors since the last change.
+	Vector<string> files = [];
+	Vector<string> unchecked = [];
+
+	Engine(i64 number, string package, string target, BlockingQueue<Arrival> arrivals) {
+		self.number = number;
+		self.package = package;
+		self.target = target;
+		Vector<string> command = Engine.command(package);
+		if (!target.isEmpty) {
+			command.extend(["--target", target]);
+		}
+		ChildProcess child = Process.spawn(command[0], command.slice(1, command.length), pipes = true);
+		self.child = child;
+		ChildPipe input = child.input;
+		ChildPipe output = child.output;
+		BlockingQueue<string> questions = self.questions;
+		spawn(() => {
+			string? question = questions.pop();
+			while (question != null) {
+				input.writeText(question);
+				question = questions.pop();
+			}
+			input.close();
+		}).detach();
+		spawn(() => {
+			Arrival.follow(output, number, arrivals);
+		}).detach();
+	}
+
+	/// The program that answers questions about a package, and its arguments. `btrc-build` gives the first of them to the tools that
+	/// it starts.
+	static Vector<string> command(string package) {
+		Vector<string> words = [];
+		for word in JSON.asArray(JSON.parse(Env.getOr("BTRC_ENGINE", "[\"btrc-build\"]"))) || Vector<JSONValue>() {
+			words.push(JSON.asString(word) || "");
+		}
+		if (words.isEmpty) {
+			throw InvalidArgumentError("BTRC_ENGINE must be a JSON list with the command that starts the engine");
+		}
+		words.extend(["queries", package]);
+		return words;
+	}
+
+	/// Whether it has answered everything.
+	bool isIdle { get => self.waiting.isEmpty; }
+
+	/// Asks a question. Its answer arrives later, with `parameters` read by the engine.
+	void ask(Question question, Map<string, JSONValue> parameters) {
+		self.asked += 1;
+		self.waiting[self.asked] = question;
+		self.questions.push(JSON.stringify(JSONValue.Object({
+			"id": JSONValue.Int(self.asked), "query": JSONValue.Text(question.name), "params": JSONValue.Object(parameters)
+		})) + "\n");
+	}
+
+	/// The question that the answer with this `id` is for.
+	Question? answered(i64 id) {
+		return self.waiting.remove(id);
+	}
+
+	/// Forgets which request a question is for, if that is this one. Returns whether it was.
+	bool drop(JSONValue id) {
+		string wanted = JSON.stringify(id);
+		for number in self.waiting.keys() {
+			JSONValue? asked = self.waiting[number].id;
+			if (asked != null && JSON.stringify(asked) == wanted) {
+				self.waiting[number] = Question(QuestionKind.Text);
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// The questions that no answer has come for.
+	Vector<Question> unanswered { get => self.waiting.values(); }
+
+	/// Ends the program with the object. It isn't left to end by itself, because it finishes its answer first.
+	~Engine() {
+		self.questions.close();
+		try {
+			self.child.kill();
+		} catch (IError ignored) {}
+		self.child.close();
+	}
+}

@@ -28,8 +28,10 @@ public interface IUiReconcileSink {
 /// Dense SoA retained UI node store with generational handles and `O(dirty_props)` reconciliation.
 ///
 /// ```btrc
+/// import Library.Core.Collections.Handle;
 /// import Library.UI.ControlCatalog;
 /// import Library.UI.Tree.ViewTree;
+/// import Library.UI.View.View;
 ///
 /// void main() {
 /// 	ViewTree tree = ViewTree();

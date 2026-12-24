@@ -222,6 +222,9 @@ class Checker(Flow):
             functions = owner.shape["constructors"] if owner and owner.shape else []
         elif callee is not None and shadows_callee(self, callee):
             functions = []
+        elif callee is not None and callee.text not in self.table.functions and (
+                made := self.types.get(self.table.type_names.get(callee.text))) and made.shape:  # an alias of a type
+            functions, types = made.shape["constructors"], {**made.arguments, **dict(types)}
         else:
             functions = self.table.functions.get(callee.text, []) if callee is not None else [
                 each for type in extended for each in type.shape["constructors"]] or [None]
@@ -304,7 +307,7 @@ class Checker(Flow):
                     elif function.get("abstract"):
                         raise CheckError(value, "E0125", f"'{split(function['result'])[0].rpartition('.')[2]}' has no "
                                                          f"objects of its own: only a type that extends it has")
-                    core.values[index] = function if feature.body is None else value
+                    core.values[index], core.named = function if feature.body is None else value, value
                     self.has_exclusive |= "exclusive" in function or "exclusive_params" in function
                     target = self.target or self.language.target  # only a function that the target supplies has `names`
                     if "names" in function and feature.body is None and target.supplied(function) is None:

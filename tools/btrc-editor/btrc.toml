@@ -1,0 +1,4 @@
+# The language server of btrc: editors speak LSP with it, and it asks the engine's queries.
+[package]
+name = "BtrcEditor"
+stdlib = ["Library.Core", "Library.Commands", "Library.Net", "Library.System"]

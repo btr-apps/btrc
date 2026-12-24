@@ -10,6 +10,7 @@ Parameter rangeParameter(Number<i64> low, Number<i64> high, Parameter parameter)
 
 /// Guarantees a member's integer return value is at least `low` (such as `@range(min = 0)` on `length`), or the value of
 /// a `const` field: `@range(min = 0) public const i64 length;`. What a constructor sets the field to has to be proven.
+/// Of a property it's the range of what the getter gives.
 @irreducible("@range(min = low) member") @contextual("min") @bounds(min)
 Member rangeMinMember(Number<i64> low, Member member);
 

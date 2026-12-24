@@ -118,8 +118,8 @@ public interface IGpuBackend {
 	/// later submission sees what was written. The caller makes sure that none in flight reads those bytes.
 	///
 	/// The CPU reads this memory very slowly on some devices, so a decoder that needs the row above keeps a copy of it.
-	/// The range is good until the buffer is destroyed. Whoever hands it to another thread counts that in
-	/// `GpuResourceTable.writers`, and destroys the buffer only after that thread is done.
+	/// The range keeps the memory, also after the buffer or the device is closed: closing them never waits for a thread that
+	/// still writes, and the memory goes with the last range.
 	MemoryRange<u8>? mappedBytes(Handle<GpuBuffer> bufferId);
 
 	/// Copies `byteCount` bytes from the buffer at `srcOffset` into `dst` at `dstOffset`.
