@@ -1,6 +1,6 @@
 """End-to-end tests for Wave S2C native macOS AppKit UI, OS Services, and `RgbaFrame` blitting.
 
-Verifies `RgbaFrame` blitting, `FramebufferView`, `ZoomCanvas`, `GridView`/`StripView` `bindTile`,
+Verifies `RgbaFrame` blitting, `GridView`/`StripView` `bindTile`,
 `Inspector` picker, `ControlHost` handlers, live macOS `AppKitBackend`, OS services (`Clipboard`,
 `Menu`, `FilePicker`, `TrayItem`), `E0141` `@closes`, cross-target `windows`/`web`, and zero shims.
 """
@@ -224,7 +224,7 @@ void main() {
         self.assertEqual(lines, ["true:true:true:255:-1:true:true:true:true:true:true:2:true"])
 
     def test_widgets_image_binding_picker_zoom_and_local_lod(self):
-        """Verifies FramebufferView, ZoomCanvas wipe clamp/syncFrame, GridView/StripView bindTile, Inspector picker, and LodRefinery."""
+        """Verifies GridView/StripView bindTile, Inspector picker, and LodRefinery."""
         lines = self._run_prog("""
 import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
@@ -241,51 +241,21 @@ import Library.UI.Tree.Session;
 import Library.UI.Virtual.LodRefinery;
 import Library.UI.Virtual.ViewportRecycler;
 import Library.UI.Widgets.CurveEditor;
-import Library.UI.Widgets.FramebufferView;
 import Library.UI.Widgets.GridView;
 import Library.UI.Widgets.Inspector;
 import Library.UI.Widgets.StripView;
 import Library.UI.Widgets.TreeView;
-import Library.UI.Widgets.ZoomCanvas;
 
 void main() {
 	UiSession ses = UiSession.headless(400, 300, 120.0, ThemeMode.Dark, 1.0);
 	try {
 		u64 root = ses.host.createNode(ControlKind.Window, "root");
-		FramebufferView fb = FramebufferView(ses.host, root, "fb", 32, 24);
+		u64 spot = ses.host.createNode(ControlKind.Canvas, "spot");
+		ses.host.appendChild(root, spot);
 		RgbaFrame green = RgbaFrame.allocate(16, 12, 1.0);
 		green.clearRgba(0x10D040FF);
-		fb.presentFrame(ses.host, green);
-		bool fbOk = fb.sourceWidth == 16 && fb.sourceHeight == 12 && ses.tree.imageOf(fb.canvasHandle) != null;
-
-		ZoomCanvas zc = ZoomCanvas(ses.host, root, "zc", 200.0, 100.0);
-		zc.setImage(ses.host, green);
-		zc.setSplitWipe(ses.host, true, 1.0);
-		zc.setCropRect(ses.host, true, Rect(0.25, 0.5, 0.5, 0.25));
-		ses.tree.setLocalPosition(zc.rootHandle, 0.0, 0.0);
-		ses.tree.setPreferredSize(zc.rootHandle, 400.0, 300.0);
-		ses.sync();
-		zc.syncFrame(ses.host);
-		ses.sync();
-		Rect? canvasRect = ses.host.layout.frame.rectOf(ses.tree, zc.canvasHandle);
-		Rect? wipeRect = ses.host.layout.frame.rectOf(ses.tree, zc.wipeHandle);
-		Rect? cropRectSolved = ses.host.layout.frame.rectOf(ses.tree, zc.cropHandle);
-		f64 stageW = canvasRect != null ? canvasRect.width : 200.0;
-		f64 stageH = canvasRect != null ? canvasRect.height : 100.0;
-		f64 stageX = canvasRect != null ? canvasRect.x : 0.0;
-		bool wipeClamped = wipeRect != null && Math.absFloat((wipeRect.x - stageX) - Math.max(0.0, stageW - 2.0)) < 0.01 && Math.absFloat(wipeRect.width - 2.0) < 0.01;
-		bool cropSynced = cropRectSolved != null && Math.absFloat((cropRectSolved.x - stageX) - (0.25 * stageW)) < 0.01 && Math.absFloat(cropRectSolved.height - (0.25 * stageH)) < 0.01;
-
-		// Resize viewport and verify syncFrame refreshes overlay geometry.
-		ses.tree.setPreferredSize(zc.rootHandle, 300.0, 200.0);
-		ses.sync();
-		zc.syncFrame(ses.host);
-		ses.sync();
-		Rect? resizedCanvas = ses.host.layout.frame.rectOf(ses.tree, zc.canvasHandle);
-		Rect? resizedWipe = ses.host.layout.frame.rectOf(ses.tree, zc.wipeHandle);
-		f64 nextW = resizedCanvas != null ? resizedCanvas.width : 300.0;
-		f64 nextX = resizedCanvas != null ? resizedCanvas.x : 0.0;
-		bool resizedOk = resizedWipe != null && Math.absFloat((resizedWipe.x - nextX) - Math.max(0.0, nextW - 2.0)) < 0.01;
+		ses.tree.setImage(spot, green);
+		bool imageOk = ses.tree.imageOf(spot) != null;
 
 		// GridView & StripView bindTile + slot reset clearing image.
 		GridView<i64> grid = GridView<i64>(ses.host, root, "gv", 2, 80.0, 80.0, 4.0, 1);
@@ -410,10 +380,9 @@ void main() {
 		tv.setNodes(ses.host, tNodes, 300.0, 200.0);
 		tv.selectedId = 1;
 		bool tvToggleOk = tv.toggleExpanded(ses.host, 1, 300.0, 200.0) && tv.visibleRowCount == 2 && tv.selectedId == 1;
-		fb.scalingMode = FrameScaleMode.IntegerScale;
 		strip.selectedIndex = 1;
 		ViewportRecycler<i64> rec = ViewportRecycler<i64>(4, 1);
-		bool propOk = tvToggleOk && fb.scalingMode == FrameScaleMode.IntegerScale && strip.selectedIndex == 1 && rec.residentOf(0) == null;
+		bool propOk = tvToggleOk && strip.selectedIndex == 1 && rec.residentOf(0) == null;
 		ses.sync();
 		Rect? ceHandleRect = ses.host.layout.frame.rectOf(ses.tree, ce.pointNodeHandle(0));
 		PoolSlot? tvRowSlot = tv.pool.slotForItem(0);
@@ -422,12 +391,12 @@ void main() {
 
 		i64 dblCount = 0;
 		f64 scrollSum = 0.0;
-		ses.host.onDoubleClick(fb.canvasHandle, (u64 _h) => { dblCount += 1; });
-		ses.host.onScroll(fb.canvasHandle, (u64 _h, f64 dx, f64 dy) => { scrollSum += dx + dy; });
-		ses.host.dispatchDoubleClick(fb.canvasHandle);
-		ses.host.dispatchScroll(fb.canvasHandle, 3.0, -7.0);
-		fb.unmount(ses.host);
-		ses.host.dispatchDoubleClick(fb.canvasHandle);
+		ses.host.onDoubleClick(spot, (u64 _h) => { dblCount += 1; });
+		ses.host.onScroll(spot, (u64 _h, f64 dx, f64 dy) => { scrollSum += dx + dy; });
+		ses.host.dispatchDoubleClick(spot);
+		ses.host.dispatchScroll(spot, 3.0, -7.0);
+		ses.host.destroySubtree(spot);
+		ses.host.dispatchDoubleClick(spot);
 		bool eventsOk = dblCount == 1 && Math.absFloat(scrollSum + 4.0) < 0.001 && dragOk && noStaleEsc && disGateOk && ptrDblOk && scrollClampOk && scrollGateOk && emptyResetOk && curveHitOk;
 
 		// Portable 4-arg LodRefinery inline mode (matches windows/web API).
@@ -451,7 +420,7 @@ void main() {
 			lod.close();
 		}
 
-		Console.print(f"{fbOk}:{wipeClamped}:{cropSynced}:{resizedOk}:{gridImgBound}:{gridImgCleared}:{stripImgBound}:{pickerOk}:{eventsOk}:{lodOk}");
+		Console.print(f"{imageOk}:{gridImgBound}:{gridImgCleared}:{stripImgBound}:{pickerOk}:{eventsOk}:{lodOk}");
 	} finally {
 		ses.close();
 	}
@@ -928,12 +897,12 @@ import Library.UI.Services.Menu;
 import Library.UI.Services.TrayItem;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
+import Library.UI.View.Pane;
+import Library.UI.View.UI;
 import Library.UI.Virtual.LodRefinery;
-import Library.UI.Widgets.FramebufferView;
 import Library.UI.Widgets.GridView;
 import Library.UI.Widgets.Inspector;
 import Library.UI.Widgets.StripView;
-import Library.UI.Widgets.ZoomCanvas;
 
 void main() {
 	LodRefinery<i64> lod = createLocalLodRefinery<i64>(4, 4, 4, 4);
@@ -975,8 +944,7 @@ void main() {
 	UiSession ses = UiSession.headless(128, 96, 120.0, ThemeMode.Dark, 1.0);
 	try {
 		u64 root = ses.host.createNode(ControlKind.Window, "root");
-		FramebufferView _fb = FramebufferView(ses.host, root, "fb", 32, 24);
-		ZoomCanvas _zc = ZoomCanvas(ses.host, root, "zc", 64.0, 64.0);
+		UI.split([UI.pane(UI.image(() => RgbaFrame.allocate(32, 24))), UI.pane(UI.canvas((_canvas) => {}), PaneRole.Inspector)]).mount(ses.host, root);
 		GridView<i64> _gv = GridView<i64>(ses.host, root, "gv");
 		StripView<i64> _sv = StripView<i64>(ses.host, root, "sv");
 		Inspector _insp = Inspector(ses.host, root, "insp", cmds);

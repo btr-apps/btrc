@@ -5,12 +5,21 @@ import Library.Commands.Field;
 import Library.Commands.Parameter;
 import Library.Core.Math.ParameterRange;
 import Library.Core.Reactive.State;
+import Library.Geometry.{PanZoom, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.GridTrack;
+import Library.UI.MaterialCatalog;
+import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
+import Library.UI.View.Canvas;
+import Library.UI.View.Edit;
+import Library.UI.View.ImageFit;
+import Library.UI.View.Pane;
+import Library.UI.View.Scroll;
 import Library.UI.View.View;
+import Library.UI.View.Window;
 
 /// How a picker shows its options.
 public enum PickerStyle : u8 {
@@ -59,6 +68,15 @@ public class UI {
 			host.tree.setGridTrackColumns(node, [GridTrack.fr()], 0.0);
 			host.tree.setGridTrackRows(node, [GridTrack.fr()], 0.0);
 			host.tree.setAlign(node, LayoutAlign.Stretch);
+		});
+	}
+
+	/// Puts `content` on a surface of its own, such as a panel that floats over a photo. The system draws `material` its own
+	/// way, with Liquid Glass on Apple's systems.
+	public static View surface(View content, MaterialKind material = MaterialKind.Overlay) {
+		return View(ControlKind.Surface, [content.grow()]).with((host, node) => {
+			host.tree.setAlign(node, LayoutAlign.Stretch);
+			host.tree.setMaterial(node, material);
 		});
 	}
 
@@ -169,21 +187,53 @@ public class UI {
 		// The control goes from 0 to 1, so that every taper works on every system.
 		View slider = View(ControlKind.Slider).with((host, node) => {
 			host.tree.setRange(node, 0.0, 1.0);
-			host.onSliderChanged(node, (_node, position, isLast) => {
-				f64 next = range.valueAt(position);
-				if (parameter == null) {
-					value.value = next;
-					return;
-				}
-				parameter.preview(next);
-				if (isLast) {
-					parameter.commit();
-				}
+			host.onSliderChanged(node, (_node, position, phase) => {
+				UI.edit<f64>(value, parameter, range.valueAt(position), phase);
 			});
 		}).bind<f64>(() => range.positionOf(value.value), (host, node, now) => {
 			host.tree.setValue(node, now);
 		});
 		return parameter != null ? UI.named(slider, parameter.label) : slider;
+	}
+
+	/// Shows a step of an edit in `value`. The whole edit is one undo step of `field`, if `value` is one.
+	private static void edit<T>(IValue<T> value, Field<T>? field, T next, EditPhase phase) {
+		if (field == null) {
+			value.value = next;
+			return;
+		}
+		if (phase == EditPhase.Cancel) {
+			field.cancel();
+			return;
+		}
+		field.preview(next);
+		if (phase == EditPhase.End) {
+			field.commit();
+		}
+	}
+
+	/// A field for one line of text. `value` follows what is typed. For a document's text, all that is typed until Return,
+	/// or until the focus leaves, is one undo step, and Escape takes it back.
+	public static View textField(IValue<string> value, string placeholder = "") {
+		return UI.typed(ControlKind.TextField, value, placeholder);
+	}
+
+	/// A field for what a person looks for, with the system's sign for a search.
+	public static View searchField(IValue<string> value, string placeholder = "") {
+		return UI.typed(ControlKind.SearchField, value, placeholder);
+	}
+
+	private static View typed(ControlKind kind, IValue<string> value, string placeholder) {
+		Field<string>? field = value as Field<string>?;
+		View typed = View(kind).with((host, node) => {
+			host.tree.setPlaceholder(node, placeholder);
+			host.onTextEdited(node, (_node, text, phase) => {
+				UI.edit<string>(value, field, text, phase);
+			});
+		}).bind<string>(() => value.value, (host, node, now) => {
+			host.tree.setText(node, now);
+		});
+		return field != null ? UI.named(typed, field.label) : typed;
 	}
 
 	/// A switch for `value`. A document's flag brings its label, and turning it is one undo step.
@@ -221,6 +271,59 @@ public class UI {
 	private static View named(View control, string label) {
 		return control.labeled(label).with((host, node) => {
 			host.tree.setAriaLabel(node, label);
+		});
+	}
+
+	/// A window that opens with a size of `width` by `height`: `UI.window("Photos", 1280, 800).body(photos)`.
+	public static Window window(string title, f64 width, f64 height) {
+		return Window(title, width, height);
+	}
+
+	/// Places `panes` beside each other, or with `Axis.Vertical` from top to bottom, with dividers that can be dragged. The
+	/// last pane without a role fills what the others leave.
+	public static View split(Vector<Pane> panes, Axis axis = Axis.Horizontal) {
+		return splitView(panes, axis);
+	}
+
+	/// A part of a split, which stays between `min` and `max`. It is `size` large at first, or 240 as far as the two allow
+	/// that. The app opens and closes it with `open`.
+	public static Pane pane(View content, PaneRole role = PaneRole.Content, f64? size = null, f64 min = 160.0, f64 max = 640.0, State<bool>? open = null) {
+		return Pane(content, role, size || Math.max(min, Math.min(max, 240.0)), min, max, open || State(true));
+	}
+
+	/// A view of `content` that can be scrolled along `axis`. All of the content is mounted: many items go into `UI.items`.
+	public static View scroll(View content, Axis axis = Axis.Vertical) {
+		return scrollView(content, axis);
+	}
+
+	/// A view of `content` that can be scrolled and zoomed, such as a photo or a plan. The content is `size` large at zoom
+	/// 1. `camera` says what part is seen, and follows when a person scrolls.
+	public static View zoomable(View content, Size size, State<PanZoom> camera) {
+		return scrollView(content, Axis.Both, camera, size);
+	}
+
+	/// A picture, or nothing while `picture` returns none: `UI.image(() => photo.value.picture)`.
+	public static View image(Function<RgbaFrame?()> picture, ImageFit fit = ImageFit.Fit) {
+		return View(ControlKind.Image).with((host, node) => {
+			host.tree.setImageFit(node, fit);
+		}).bind<RgbaFrame?>(picture, (host, node, now) => {
+			host.tree.setImage(node, now);
+		});
+	}
+
+	/// A view that the app draws. `paint` runs again when a state that it read has changed, or when it read
+	/// `canvas.bounds` and the view got another size.
+	public static View canvas(Function<void(Canvas)> paint) {
+		Canvas canvas = Canvas();
+		return View(ControlKind.Canvas).with((host, node) => {
+			host.onResized(node, (_node, size) => {
+				canvas.size.value = size;
+			});
+			host.bind(node, (live) => {
+				canvas.clear();
+				paint(canvas);
+				live.tree.setDrawing(node, canvas);
+			});
 		});
 	}
 

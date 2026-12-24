@@ -3,6 +3,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
+import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
 
@@ -135,6 +136,34 @@ public class View {
 		});
 	}
 
+	/// The size and weight of the view's text.
+	public View font(Font font) {
+		return self.with((host, node) => {
+			host.tree.setFontSize(node, f64(typeScaleSize(font)));
+		});
+	}
+
+	/// The color of the view's text.
+	public View color(Ink ink) {
+		return self.with((host, node) => {
+			host.tree.setForeground(node, themeColorRgba(host.themeMode, ink));
+		});
+	}
+
+	/// The color behind the view.
+	public View background(Ink ink) {
+		return self.with((host, node) => {
+			host.tree.setBackground(node, themeColorRgba(host.themeMode, ink));
+		});
+	}
+
+	/// How round the view's corners are.
+	public View corner(Corner corner) {
+		return self.with((host, node) => {
+			host.tree.setCornerRadius(node, f64(radiusPx(corner)));
+		});
+	}
+
 	/// The name that tests and tools find the view by. It is never shown.
 	public View id(string name) {
 		self.tag = name;
@@ -142,8 +171,9 @@ public class View {
 	}
 
 	/// Makes the node of this view and those of its children at the end of `parent`. After an error none of them is there.
-	/// A view is mounted once: a second mount is an error.
-	Handle<View> mount(ControlHost host, Handle<View> parent) {
+	/// A view is mounted once: a second mount is an error. An app opens a window instead. This is for a test, and for a
+	/// screen that still makes some of its nodes itself.
+	public Handle<View> mount(ControlHost host, Handle<View> parent) {
 		if (!self.node.isNone) {
 			throw StateError("the view is mounted already");
 		}
@@ -165,7 +195,7 @@ public class View {
 	}
 
 	/// Takes the view and its children off the screen, and ends their bindings.
-	void unmount(ControlHost host) {
+	public void unmount(ControlHost host) {
 		Handle<View> mounted = self.node;
 		self.node = Handle();
 		if (host.tree.isValid(mounted)) {
