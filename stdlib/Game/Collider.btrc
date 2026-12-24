@@ -1,0 +1,86 @@
+//! Collider: the shapes that collide, and the part of an entity that says how it does.
+
+import Library.Geometry.Vectors;
+
+/// What a collider looks like.
+public enum ColliderShape : u8 { Bounds2D = 0, Circle = 1, Bounds3D = 2, Sphere = 3, Capsule3D = 4, TileGrid = 5 }
+
+/// How many shapes there are.
+@inline @realtime @range(min = 0) public i64 colliderShapeCount() {
+	return 6;
+}
+
+/// Whether `shape` is in 2 or in 3 dimensions.
+@inline @realtime @range(min = 2) public i32 colliderShapeDimensions(ColliderShape shape) {
+	switch (shape) {
+		case ColliderShape.Bounds2D, ColliderShape.Circle:
+			return 2;
+		case ColliderShape.Bounds3D, ColliderShape.Sphere, ColliderShape.Capsule3D:
+			return 3;
+		case ColliderShape.TileGrid:
+			return 2;
+	}
+}
+
+/// Whether the line between any two points of `shape` stays inside of it.
+@inline @realtime public bool colliderShapeIsConvex(ColliderShape shape) {
+	switch (shape) {
+		case ColliderShape.TileGrid:
+			return false;
+		default:
+			return true;
+	}
+}
+
+/// What an editor calls `shape`.
+@noThrow public string colliderShapeName(ColliderShape shape) {
+	switch (shape) {
+		case ColliderShape.Bounds2D:
+			return "AABB 2D";
+		case ColliderShape.Circle:
+			return "Circle";
+		case ColliderShape.Bounds3D:
+			return "AABB 3D";
+		case ColliderShape.Sphere:
+			return "Sphere";
+		case ColliderShape.Capsule3D:
+			return "Capsule 3D";
+		case ColliderShape.TileGrid:
+			return "Tile Grid";
+	}
+}
+
+/// How an entity collides. The layers are the program's own, one for each bit.
+public struct ColliderComponent {
+	/// Half the size of a box.
+	public const f32x3 halfExtents;
+	/// The radius of a circle, a sphere or a capsule.
+	public const f32 radius;
+	/// The layers that this is in, and those that it collides with.
+	public const u32 layerMask;
+	public const u32 collisionMask;
+	public const ColliderShape shape;
+	/// Whether it only reports what touches it, and lets it through.
+	public bool isTrigger;
+
+	/// A collider, or `InvalidArgumentError` for a size that isn't finite or is below 0.
+	public ColliderComponent(ColliderShape shape, u32 layerMask = 1, f32x3 halfExtents = f32x3(0.5, 0.5, 0.5), f32 radius = 0.5, u32 collisionMask = 0xFFFFFFFF, bool isTrigger = false) {
+		if (!isFiniteVec3(halfExtents) || halfExtents.x < 0.0 || halfExtents.y < 0.0 || halfExtents.z < 0.0) {
+			throw InvalidArgumentError("ColliderComponent halfExtents must be finite and non-negative");
+		}
+		if (!Math.isFinite(f64(radius)) || radius < 0.0) {
+			throw InvalidArgumentError("ColliderComponent radius must be finite and non-negative");
+		}
+		self.halfExtents = halfExtents;
+		self.radius = radius;
+		self.layerMask = layerMask;
+		self.collisionMask = collisionMask;
+		self.shape = shape;
+		self.isTrigger = isTrigger;
+	}
+
+	/// Whether each of the two is in a layer that the other collides with.
+	@inline @realtime public bool canCollideWith(ColliderComponent other) {
+		return (self.collisionMask & other.layerMask) != 0 && (other.collisionMask & self.layerMask) != 0;
+	}
+}

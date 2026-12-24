@@ -105,7 +105,7 @@ public class MetalDriver implements IGpuBackend {
 			}
 			string name = NSString_UTF8String(MTLDevice_name(device)) || "Apple Metal GPU";
 			MetalInvocationBridge bridge = MetalInvocationBridge(device);
-			MetalGpuFacts gpu = MetalGpuFacts(device, bridge);
+			MetalGpuFacts gpu = MetalGpuFacts(device);
 			MetalEncoder encoder = MetalEncoder(device, bridge, gpu, MetalObjects(), MetalCommandBatch(MetalQueueTracker(pools, queue)));
 			return (encoder, name, MTLDevice_hasUnifiedMemory(device), MetalDriver.readLimits(device, gpu));
 		} finally {
@@ -222,7 +222,7 @@ public class MetalDriver implements IGpuBackend {
 			throw StateError("Metal doesn't tell what the function of the compute pipeline reads");
 		}
 		Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
-		addMetalNeeds(open.bridge, found, MTLComputePipelineReflection_bindings(reflection), STAGE_FIRST);
+		addMetalNeeds(found, MTLComputePipelineReflection_bindings(reflection), STAGE_FIRST);
 		facts.compiled(found);
 		MetalComputePipelineEntry entry = MetalComputePipelineEntry(pso, facts, x, y, z);
 		Handle<GpuComputePipeline> id = self.table.addComputePipeline(facts);
@@ -324,6 +324,12 @@ public class MetalDriver implements IGpuBackend {
 		self.objects.buffer(bufferId).memory.asWriteView().writeBytesRangeAt(dstOffset, src, srcOffset, byteCount);
 	}
 
+	public MemoryRange<u8>? mappedBytes(Handle<GpuBuffer> bufferId) {
+		self.requireOpen("map a buffer");
+		MetalBufferEntry entry = self.objects.buffer(bufferId);
+		return ArrayPin<u8>(() => entry.memory.rawHandleRt(), entry.byteLength).range();
+	}
+
 	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
 		self.requireOpen("read a buffer");
 		MetalBufferEntry entry = self.objects.buffer(bufferId);
@@ -341,8 +347,8 @@ public class MetalDriver implements IGpuBackend {
 	}
 
 	/// The Metal description of `desc`.
-	private static MTLTextureDescriptor describeTexture(GpuTextureDesc desc) {
-		MTLTextureDescriptor out = MTLTextureDescriptor_texture2DDescriptorWithPixelFormat_width_height_mipmapped(u64(metalPixelFormat(desc.format)), u64(desc.width), u64(desc.height), desc.mipLevels > 1);
+	private static MtlObject describeTexture(GpuTextureDesc desc) {
+		MtlObject out = MTLTextureDescriptor_texture2DDescriptorWithPixelFormat_width_height_mipmapped(u64(metalPixelFormat(desc.format)), u64(desc.width), u64(desc.height), desc.mipLevels > 1);
 		MTLTextureDescriptor_setMipmapLevelCount(out, u64(desc.mipLevels));
 		bool layered = desc.dimension == GpuTextureDimension.D2Array;
 		if (desc.sampleCount > 1) {

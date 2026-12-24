@@ -17,10 +17,9 @@ from pathlib import Path
 from test_testing_tools import UI, WINDOW, Player, Programs
 
 NODES = WINDOW + """import Library.Core.Data.JSON;
-import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
 import Library.Testing.UI.UiDriver;
 import Library.UI.Inspection;
-import Library.UI.View.View;
 
 Handle<View> node(UiSession session, Handle<View> parent, ControlKind kind, string tag, f64 width, f64 height) {
 	Handle<View> made = session.host.createNode(kind, tag);
@@ -52,10 +51,12 @@ import Library.Testing.TestRunner;
 import Library.UI.View.View;
 
 void ask(UiDriver driver, string method, Map<string, JSONValue> params) {
-	JSONValue request = JSONValue.Object({"method": JSONValue.Text(method), "params": JSONValue.Object(params)});
-	Map<string, JSONValue> answer = JSON.asObject(JSON.parse(driver.handleJsonRpc(JSON.stringify(request)))) || Map<string, JSONValue>();
+	JSONValue call = JSONValue.Object({"name": JSONValue.Text(method), "arguments": JSONValue.Object(params)});
+	JSONValue request = JSONValue.Object({"id": JSONValue.Int(1), "method": JSONValue.Text("tools/call"), "params": call});
+	Map<string, JSONValue> answer = JSON.asObject(JSON.parse(driver.answer(JSON.stringify(request)) || "{}")) || Map<string, JSONValue>();
 	Map<string, JSONValue> error = JSON.asObject(answer["error"]) || Map<string, JSONValue>();
-	Map<string, JSONValue> result = JSON.asObject(answer["result"]) || Map<string, JSONValue>();
+	Map<string, JSONValue> told = JSON.asObject(answer["result"]) || Map<string, JSONValue>();
+	Map<string, JSONValue> result = JSON.asObject(told["structuredContent"]) || Map<string, JSONValue>();
 	Console.print(JSON.asString(error["message"]) || f"{method} {JSON.asBool(result["dispatched"]) == true}");
 	if (result.has("reason")) {
 		Console.print(JSON.asString(result["reason"]) || "no text");
@@ -106,7 +107,7 @@ void main() {
 				Rect at = Expect.notNull(session.inspectNode(slider)).frame;
 				Map<string, JSONValue> along = {"x0": JSONValue.Number(at.x + 20.0), "y0": JSONValue.Number(at.y + 15.0), "x1": JSONValue.Number(at.x + 120.0), "y1": JSONValue.Number(at.y + 15.0)};
 				ask(driver, "drag", along);
-				session.host.onSliderChanged(slider, (Handle<View> moved, f64 value, bool done) => { session.host.destroySubtree(moved); });
+				session.host.onSliderChanged(slider, (moved, _value, _phase) => { session.host.destroySubtree(moved); });
 				ask(driver, "drag", along);
 				Handle<View> play = button(session, root, "play");
 				session.host.onClick(play, (Handle<View> clicked) => { Console.print("play"); });
@@ -206,7 +207,7 @@ void during(string what, Function<void(UiSession, Handle<View>)> between) {
 		session.sync();
 		bool moved = session.dispatchEvent(UiSyntheticEvent.PointerMove(21.0, 20.0, 2000));
 		bool up = session.dispatchEvent(UiSyntheticEvent.PointerUp(20.0, 20.0, 3000));
-		Console.print(f"{what}: {down} {moved} {up} {session.host.capturedHandle == null}");
+		Console.print(f"{what}: {down} {moved} {up} {session.host.capturedHandle.isNone}");
 	});
 }
 
@@ -243,7 +244,7 @@ void main() {
            "covered: true true false true", "closed", "true true", "false false"])
 
     def test_a_shortcut_on_space_or_return(self):
-        self.assertEqual(self.lines(NODES + """import Library.Core.Commands.Commands;
+        self.assertEqual(self.lines(NODES + """import Library.Commands.Commands;
 import Library.Core.Collections.Handle;
 import Library.UI.View.View;
 
@@ -252,15 +253,12 @@ void main() {
 		Handle<View> mute = button(session, root, "mute");
 		Handle<View> name = node(session, root, ControlKind.TextField, "name", 200.0, 28.0);
 		session.host.onClick(mute, (Handle<View> clicked) => { Console.print("mute"); });
-		session.commands.register(CommandSpec("play", "Plays or pauses"), (JSONValue params) => {
-			Console.print("play");
-			return CommandOutcome(JSONValue.Null);
-		});
+		session.commands.action("play", "Plays or pauses", () => { Console.print("play"); });
 		session.sync();
 		Vector<string> chords = ["Space", "Return", "p", "Shift+P", "Ctrl+P"];
 		for chord in chords {
 			session.keymap.bind(chord, "play");
-			Vector<Handle<View>> places = [null, mute, name];
+			Vector<Handle<View>> places = [Handle(), mute, name];
 			for place in places {
 				session.host.setFocus(place);
 				Console.print(f"{chord} {session.dispatchEvent(UiSyntheticEvent.KeyPress(chord))}");
@@ -340,7 +338,8 @@ void main() {
            "slow click: false frame_budget hitch_count 15", "true"])
 
     def test_a_run_that_did_nothing_fails(self):
-        self.assertEqual(self.lines(NODES + """import Library.Testing.Goals;
+        self.assertEqual(self.lines(NODES + """import Library.Commands.Commands;
+import Library.Testing.Goals;
 import Library.Core.Collections.Handle;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
@@ -354,7 +353,8 @@ class Picture implements IUiDriverTarget {
 	public UiInspectNode? inspectNode(Handle<View> handle) { return null; }
 	public Handle<View> pressedNode { get => Handle(); }
 	public bool dispatchEvent(UiSyntheticEvent ev) { return false; }
-	public string invokeMcpJson(string requestJson) { return ""; }
+	private Commands none = Commands();
+	public Commands commands { get => self.none; }
 	public void captureFrame(FrameBuffer into) {
 		into.resize(64, 64);
 		MemoryRange<u8> bytes = into.frame.bytes;
@@ -439,6 +439,7 @@ void main() {
 
 AUDIT = NODES + """import Library.Testing.UI.LayoutAudit;
 import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.View;
 
@@ -524,8 +525,8 @@ UiInspectNode shown(Handle<View> handle, Handle<View> parent, ControlKind kind, 
 }
 
 void overlap(string what, Vector<UiInspectNode> inside) {
-	Vector<UiInspectNode> all = [shown(1, null, ControlKind.Window, Rect(0.0, 0.0, 640.0, 400.0)), shown(2, 1, ControlKind.Label, Rect(10.0, 10.0, 200.0, 40.0)),
-		shown(3, 1, ControlKind.Popover, Rect(0.0, 0.0, 300.0, 200.0)), shown(4, 1, ControlKind.Dialog, Rect(20.0, 20.0, 300.0, 200.0))];
+	Vector<UiInspectNode> all = [shown(Handle(1), Handle(), ControlKind.Window, Rect(0.0, 0.0, 640.0, 400.0)), shown(Handle(2), Handle(1), ControlKind.Label, Rect(10.0, 10.0, 200.0, 40.0)),
+		shown(Handle(3), Handle(1), ControlKind.Popover, Rect(0.0, 0.0, 300.0, 200.0)), shown(Handle(4), Handle(1), ControlKind.Dialog, Rect(20.0, 20.0, 300.0, 200.0))];
 	for each in inside {
 		all.push(each);
 	}
@@ -535,9 +536,9 @@ void overlap(string what, Vector<UiInspectNode> inside) {
 void main() {
 	Rect first = Rect(30.0, 30.0, 100.0, 30.0);
 	Rect second = Rect(60.0, 40.0, 100.0, 30.0);
-	overlap("in one popover", [shown(5, 3, ControlKind.Label, first), shown(6, 3, ControlKind.Label, second)]);
-	overlap("in one dialog", [shown(5, 4, ControlKind.Label, first), shown(6, 4, ControlKind.Label, second)]);
-	overlap("in two", [shown(5, 3, ControlKind.Label, first), shown(6, 4, ControlKind.Label, second)]);
+	overlap("in one popover", [shown(Handle(5), Handle(3), ControlKind.Label, first), shown(Handle(6), Handle(3), ControlKind.Label, second)]);
+	overlap("in one dialog", [shown(Handle(5), Handle(4), ControlKind.Label, first), shown(Handle(6), Handle(4), ControlKind.Label, second)]);
+	overlap("in two", [shown(Handle(5), Handle(3), ControlKind.Label, first), shown(Handle(6), Handle(4), ControlKind.Label, second)]);
 }
 """, UI), ["in one popover: sibling_overlap", "in one dialog: sibling_overlap", "in two: passes"])
 

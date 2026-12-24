@@ -25,16 +25,16 @@ class FieldStep<T> {
 /// photos that are selected. What `write` changes are fields and lists again, and they keep the old values.
 public abstract class Field<T> implements IValue<T> {
 	/// The name of its command, such as `sound.volume`.
-	public string name { get; private set; }
+	public const string name;
 	/// What a form, a menu and the undo item call it.
-	public string label { get; private set; }
+	public const string label;
 	/// The value to start with, and to go back to.
-	public T initial { get; private set; }
+	public const T initial;
 	/// The commands keep this object, so it can't keep them.
 	@weak Commands? commands;
-	State<T> state;
-	Function<T()>? read;
-	Function<void(T)>? write;
+	const State<T> state;
+	const Function<T()>? read;
+	const Function<void(T)>? write;
 	/// The run of a command that has kept the old value already.
 	i64 recordedIn = -1;
 

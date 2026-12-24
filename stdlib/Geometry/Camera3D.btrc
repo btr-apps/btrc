@@ -25,17 +25,38 @@ const f32 MAX_FOV_DEG = 179.99;
 /// A lens that `Camera3D.fromPreset` has.
 public enum CameraPreset : u8 { PerspectiveStandard = 0, PerspectiveWide = 1, PerspectiveTelephoto = 2, Orthographic2D = 3, OrthographicIsometric = 4 }
 
+/// How many presets there are.
+@inline @realtime @range(min = 0) public i64 cameraPresetCount() {
+	return 5;
+}
+
+/// What an editor calls `preset`.
+@noThrow public string cameraPresetName(CameraPreset preset) {
+	switch (preset) {
+		case CameraPreset.PerspectiveStandard:
+			return "Perspective Standard";
+		case CameraPreset.PerspectiveWide:
+			return "Perspective Wide";
+		case CameraPreset.PerspectiveTelephoto:
+			return "Perspective Telephoto";
+		case CameraPreset.Orthographic2D:
+			return "Orthographic 2D";
+		case CameraPreset.OrthographicIsometric:
+			return "Orthographic Isometric";
+	}
+}
+
 /// What a camera preset sets. One without perspective has no field of view, and one with it doesn't use `orthoSize`.
 public struct CameraLens {
-	public bool isOrthographic;
+	public const bool isOrthographic;
 
 	/// The angle from the bottom to the top of the view, in degrees.
-	public f32 fovDegrees;
-	public f32 nearPlane;
-	public f32 farPlane;
+	public const f32 fovDegrees;
+	public const f32 nearPlane;
+	public const f32 farPlane;
 
 	/// Half the height of the view in the world.
-	public f32 orthoSize;
+	public const f32 orthoSize;
 
 	/// What `preset` stands for.
 	@inline @realtime public static CameraLens of(CameraPreset preset) {

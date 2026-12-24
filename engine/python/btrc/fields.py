@@ -57,8 +57,21 @@ def uses(language: Language, tree: list, found: dict[str, set]) -> None:
     visit(tree, "", False, None, "")
 
 
+def settled_default(language: Language, node: list) -> str | None:
+    """What a default value is that no code has to run for: "" for a number or a text, or two names such as
+    `Quality.Full`, which can be a case of an enum. None for any other."""
+    first, words = language.grammar.patterns[node[1]][0], node[4]
+    if first.callable or first.effects or any(each[0] == MANY for each in words):
+        return None
+    if {each.takes for each in first.parameters} <= {"value", "Number", "Character", "String"}:
+        return "" if all(each[0] == LEAF or settled_default(language, each) == "" for each in words) else None
+    names = [each if each[0] == LEAF else each[4][0] for each in words if each[0] == LEAF or len(each[4]) == 1]
+    return ".".join(each[2] for each in names) if len(names) == len(words) == 2 and names[0][0] == names[1][0] == LEAF \
+        else None
+
+
 def imported(path: str):
-    """The names that the modules which a module can use declare, and the harmless functions of those."""
+    """The names that the modules which a module can use declare, and what is harmless of those."""
     [scope] = yield [("scope", path)]
     others = yield [("declarations", other) for other in scope["visible"]]
     found = yield [("harmless", other) for other in scope["visible"]]
@@ -66,12 +79,17 @@ def imported(path: str):
 
 
 def harmless(run, path: str):
-    """The static functions of a @native module's types that run no code of the program's by the rules of changes.py:
-    they forbid allocation, have no effect and take only numbers."""
+    """What runs no code of the program's by the rules of changes.py: the cases of a module's enums that are stored as
+    numbers, and the static functions of a @native module's types that forbid allocation, have no effect and take only
+    numbers."""
     language = run.language
     table, parsed = yield [("table",), ("parse", path)]
-    if parsed is None or not language.cell or not table["native"][table["owner"][path]]:
+    if parsed is None:
         return []
+    cases = [f"{made['name']}.{case}" for each in parsed["declarations"] if (made := each["declares"]).get("underlying")
+             for case in made.get("variants", ())]
+    if not language.cell or not table["native"][table["owner"][path]]:
+        return cases
     kinds = [(each.name, each.categories, not (each.reference_counted or each.heap or each.native or each.abstract))
              for each in language.types.values()]
     plain = {name for name, _, number in kinds if number} | {
@@ -85,7 +103,7 @@ def harmless(run, path: str):
             found[each["label"]] = found.get(each["label"], True) and not (made["object"] or made.get("effects")) and {
                 *language.cell.effects} <= {*made.get("forbids", ())} and all(
                 limits.get(type, type) in plain for type in made["parameters"])
-    return sorted(label for label, holds in found.items() if holds)
+    return cases + sorted(label for label, holds in found.items() if holds)
 
 
 def mark(language: Language, declared: list[dict], types: dict[str, dict], functions: dict[str, list],
@@ -98,7 +116,7 @@ def mark(language: Language, declared: list[dict], types: dict[str, dict], funct
     make an object either. One
     that reads a module's constant isn't, since that can be a structure with operators of its own. A structure
     is immutable if all its fields are fixed and it has no @mut method, so that only an assignment to its place
-    changes it."""
+    changes it. A function also gets the numbers of its parameters whose default values run no code."""
     assigned = {name for each in declared for name in each["mentions"].get("Assigned", ())}
     here = {each["declares"]["name"] for each in declared}
     known = language.types.keys() - others - here
@@ -136,3 +154,12 @@ def mark(language: Language, declared: list[dict], types: dict[str, dict], funct
                     function.update({key: True for key, holds in (
                         ("gives", alone and function.get("accessor") == "get"),
                         ("fixed", copied and function.get("inline"))) if holds})
+    cases = safe | {f"{word}.{case}" for word, type in types.items() if type.get("underlying")
+                    for case in type.get("variants", ())}
+    for each in declared:
+        made, word = each["declares"], split(each["owner"] or "")[0]
+        inside = functions if not word or made.get("constructor") else types.get(word, {}).get("functions", {})
+        for function in inside.get(made["name"], ()) if made.get("constants") else ():
+            if function["n"] == each["n"]:
+                function["settled"] = [index for index, said in zip(made["defaults"], made["constants"])
+                                       if said == "" or said in cases]

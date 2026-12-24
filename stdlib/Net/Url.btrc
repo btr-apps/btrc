@@ -10,15 +10,15 @@ const u16 DEFAULT_FTP_PORT = 21;
 const u16 DEFAULT_SSH_PORT = 22;
 
 /// Parsed RFC 3986 URI/URL with strict IPv6 authority validation, relative resolution, and query helpers.
-public class Url implements IFormattable {
-	public string scheme;
-	public string userInfo;
-	public string host;
-	public u16? port;
-	public string path;
-	public string? query;
-	public string? fragment;
-	public bool hasAuthority;
+public struct Url implements IFormattable {
+	public const string scheme;
+	public const string userInfo;
+	public const string host;
+	public const u16? port;
+	public const string path;
+	public const string? query;
+	public const string? fragment;
+	public const bool hasAuthority;
 
 	public Url(string scheme, string userInfo, string host, u16? port, string path, string? query, string? fragment, bool hasAuthority = true) {
 		self.scheme = scheme;

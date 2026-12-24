@@ -3,7 +3,7 @@
 Verifies zero `Library.Image` dependency, catalogs that miss nothing,
 hardware-rate agnosticism, `ElementPool` recycling & focus/pointer/IME pinning, unified Z-layered
 `Grid`, `Viewport(Camera2D)` at 1,000,000 rows + physical-pixel `LodRefinery`, `@realtime`
-`Animator`, nanosecond `GestureRecognizer` + `Keymap` + `CommandDispatcher`, bindings that show
+`Animator`, nanosecond `GestureRecognizer` + `Keymap` + `Commands`, bindings that show
 `State` and `Computed`, `GpuSdfBackend` `RgbaFrame` + `UiInspectNode` S2A<->S2B
 contract, live macOS `AppKitBackend` (zero Auto Layout), all thin composed scaffolds with
 distinct `tagPrefix`es, doc samples, and cross-target ISO C11 `-pedantic-errors` compilation.
@@ -28,7 +28,7 @@ from native_macos import live_macos  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 UI_STDLIB = ROOT / "stdlib" / "UI"
-UI_DEPS = ("Library.Core", "Library.Geometry", "Library.System", "Library.UI")
+UI_DEPS = ("Library.Core", "Library.Commands", "Library.Geometry", "Library.System", "Library.UI")
 
 
 class UiProgram(unittest.TestCase):
@@ -421,8 +421,8 @@ void main() {
         self.assertEqual(lines, ["true:true:true"])
 
     def test_animator_gesture_keymap_and_command_dispatcher(self):
-        """Tests @realtime Animator (spring velocity interrupt, bezier, arbitrary VRR dt, Reduce Motion) and Gesture/Keymap/CommandDispatcher."""
-        lines = self._run_ui_prog("""import Library.Core.Commands.Commands;
+        """Tests @realtime Animator (spring velocity interrupt, bezier, arbitrary VRR dt, Reduce Motion) and Gesture/Keymap/Commands."""
+        lines = self._run_ui_prog("""import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.UI.ControlCatalog;
@@ -443,39 +443,38 @@ import Library.UI.View.View;
 void main() {
 	// 1. Animator: spring interrupt preserving velocity, arbitrary 240Hz/360Hz/VRR dt, cubic bezier, Reduce Motion snap.
 	Animator anim = Animator(16);
-	i64 spSlot = anim.animateSpring(10, 1, 0.0, 100.0, SpringSpec.snappy());
+	i64 spSlot = anim.animateSpring(Handle(10), 1, 0.0, 100.0, Spring.snappy());
 	for (i64 i = 0; i < 12; i += 1) {
 		stepRealtime(anim, spSlot, 1.0 / 240.0);
 	}
 	f64 vMid = anim.velocityOf(spSlot);
 	f64 xMid = anim.valueOf(spSlot);
 	// Retarget mid-flight: velocity must be preserved smoothly (no discontinuity).
-	i64 spSlot2 = anim.animateSpring(10, 1, 0.0, 20.0, SpringSpec.snappy());
+	i64 spSlot2 = anim.animateSpring(Handle(10), 1, 0.0, 20.0, Spring.snappy());
 	bool interruptOk = spSlot2 == spSlot && vMid > 50.0 && Math.absFloat(anim.velocityOf(spSlot) - vMid) < 1e-6 && Math.absFloat(anim.valueOf(spSlot) - xMid) < 1e-6;
 	// Advance with mixed VRR dt until settled and reclaimed.
 	for (i64 i = 0; i < 400; i += 1) {
 		f64 dt = (i % 3 == 0) ? (1.0 / 360.0) : ((i % 3 == 1) ? (1.0 / 144.0) : (1.0 / 90.0));
 		anim.tick(dt);
 	}
-	bool settledOk = anim.activeCount == 0 && anim.reclaimedCount >= 1;
-	i64 bzSlot = anim.animateBezier(20, 2, 0.0, 50.0, BezierSpec.easeInOut(0.2));
+	bool settledOk = anim.activeCount == 0 && anim.endedCount >= 1;
+	i64 bzSlot = anim.animateEasing(Handle(20), 2, 0.0, 50.0, Easing.easeInOut(0.2));
 	anim.tick(0.1);
 	f64 bzMid = anim.valueOf(bzSlot);
 	anim.tick(0.15);
 	bool bezierOk = bzMid > 15.0 && bzMid < 35.0 && anim.activeCount == 0;
 	// Strongly overdamped spring (zeta = 50) rationalizes roots without cancellation or NaN.
-	i64 odSlot = anim.animateSpring(25, 2, 0.0, 100.0, SpringSpec(100.0, 1000.0, 1.0));
+	i64 odSlot = anim.animateSpring(Handle(25), 2, 0.0, 100.0, Spring(100.0, 1000.0, 1.0));
 	for (i64 i = 0; i < 60; i += 1) { anim.tick(0.05); }
 	f64 odVal = anim.valueOf(odSlot);
 	bool overdampOk = Math.isFinite(odVal) && odVal > 20.0 && odVal <= 100.01;
 	anim.reduceMotion = true;
-	i64 rmSlot = anim.animateSpring(30, 3, 0.0, 1.0, SpringSpec.gentle());
-	i64 rmSlot2 = anim.animateBezier(31, 3, 0.0, 2.0, BezierSpec.linear(0.2));
-	MemoryRange<SpringSpec> spBuf = MemoryRange.allocate<SpringSpec>(1);
-	spBuf[0] = SpringSpec.snappy();
-	MemoryRange<BezierSpec> bzBuf = MemoryRange.allocate<BezierSpec>(1);
-	bzBuf[0] = BezierSpec.easeInOut(0.2);
-	bool reduceOk = anim.activeCount == 0 && rmSlot != rmSlot2 && Math.absFloat(anim.valueOf(rmSlot) - 1.0) < 1e-9 && Math.absFloat(anim.valueOf(rmSlot2) - 2.0) < 1e-9 && overdampOk && spBuf[0].stiffness == 420.0 && bzBuf[0].durationSeconds == 0.2;
+	i64 rmSlot = anim.animateSpring(Handle(30), 3, 0.0, 1.0, Spring.gentle());
+	i64 rmSlot2 = anim.animateEasing(Handle(31), 3, 0.0, 2.0, Easing.linear(0.2));
+	MemoryRange<Spring> spBuf = MemoryRange.allocate<Spring>(1);
+	spBuf[0] = Spring.snappy();
+	Vector<Easing> bzBuf = [Easing.easeInOut(0.2)];
+	bool reduceOk = anim.activeCount == 0 && rmSlot != rmSlot2 && Math.absFloat(anim.valueOf(rmSlot) - 1.0) < 1e-9 && Math.absFloat(anim.valueOf(rmSlot2) - 2.0) < 1e-9 && overdampOk && spBuf[0].stiffness == 420.0 && bzBuf[0].seconds == 0.2;
 
 	// 2. GestureRecognizer (ns timestamps, Option fine 0.1x, live preview -> 1 coalesced Command undo -> Escape cancel) + Keymap Primary+.
 	UiSession ses = UiSession.headless(320, 200, 240.0, ThemeMode.Dark, 1.0, 32, true);
@@ -485,25 +484,22 @@ void main() {
 		Handle<View> sld = ses.host.createNode(ControlKind.Slider, "gain");
 		ses.tree.setRange(sld, 0.0, 100.0);
 		ses.tree.setValue(sld, modelVal);
-		CommandDispatcher cmds = ses.commands;
+		Commands cmds = ses.commands;
 		ViewTree sesTree = ses.tree;
-		cmds.register(
-			CommandSpec("param.setGain", "Set Gain"),
-			(JSONValue args) => {
-				f64 prev = modelVal;
-				Map<string, JSONValue>? obj = JSON.asObject(args);
-				f64 next = obj != null ? (JSON.asNumber(obj["v"] || JSONValue.Null) || prev) : prev;
+		cmds.register(Command("param.setGain", "Set Gain", parameters = [CommandParameter("v", ParameterKind.Number)]), (args) => {
+			f64 prev = modelVal;
+			f64 next = args.number("v");
+			modelVal = next;
+			sesTree.setValue(sld, next);
+			cmds.record(() => {
+				modelVal = prev;
+				sesTree.setValue(sld, prev);
+			}, () => {
 				modelVal = next;
 				sesTree.setValue(sld, next);
-				return CommandOutcome(JSONValue.Number(next), () => {
-					modelVal = prev;
-					sesTree.setValue(sld, prev);
-				}, () => {
-					modelVal = next;
-					sesTree.setValue(sld, next);
-				});
-			}
-		);
+			});
+			return JSONValue.Number(next);
+		});
 		GestureRecognizer g = ses.gestures;
 		// Live drag with Option fine 0.1x -> preview -> commit -> 1 undo entry!
 		g.pointerDown(sld, 10.0, 100.0, 1000000000, 50.0, 0.0, 100.0, 1.0);
@@ -512,9 +508,8 @@ void main() {
 		GestureActionKind a2 = g.pointerMove(10.0, 60.0, 1020000000, true);
 		f64 v2 = g.previewValue;
 		GestureActionKind aUp = g.pointerUp(10.0, 60.0, 1030000000);
-		Map<string, JSONValue> pMap = {"v": JSONValue.Number(g.previewValue)};
-		ses.commands.execute("param.setGain", JSONValue.Object(pMap));
-		bool dragCommitOk = a1 == GestureActionKind.DragPreview && a2 == GestureActionKind.DragPreview && aUp == GestureActionKind.DragCommit && Math.absFloat(v1 - 80.0) < 0.01 && Math.absFloat((v2 - v1) - 1.0) < 0.01 && ses.commands.history.undoCount == 1;
+		ses.commands.execute("param.setGain", {"v": JSONValue.Number(g.previewValue)});
+		bool dragCommitOk = a1 == GestureActionKind.DragPreview && a2 == GestureActionKind.DragPreview && aUp == GestureActionKind.DragCommit && Math.absFloat(v1 - 80.0) < 0.01 && Math.absFloat((v2 - v1) - 1.0) < 0.01 && ses.commands.undoCount == 1;
 		// Keymap built-in Primary+Z (Cmd+Z on Apple) undoes the coalesced gesture!
 		bool undoKey = ses.dispatchEvent(UiSyntheticEvent.KeyPress("Primary+Z"));
 		bool undoRestored = undoKey && Math.absFloat(modelVal - 50.0) < 1e-6;
@@ -532,7 +527,7 @@ void main() {
 
     def test_gpu_sdf_rgba_frame_scaling_and_inspection_contract(self):
         """Tests GpuSdfBackend RgbaFrame at 1x & 2x backingScale, Light vs Dark tints, undo pixel restore, and UiInspectNode.parentHandle."""
-        lines = self._run_ui_prog("""import Library.Core.Commands.Commands;
+        lines = self._run_ui_prog("""import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.UI.ControlCatalog;
@@ -567,13 +562,13 @@ void main() {
 		ses.host.appendChild(win, sw);
 		ses.host.appendChild(win, hiddenChild);
 
-		CommandDispatcher sesCmds = ses.commands;
-		sesCmds.register(CommandSpec("demo.toggle", "Toggle"), (JSONValue _a) => {
+		Commands sesCmds = ses.commands;
+		sesCmds.action("demo.toggle", "Toggle", () => {
 			bool prev = tree.isChecked(sw);
 			tree.setChecked(sw, !prev);
-			return CommandOutcome(JSONValue.Bool(!prev), () => { tree.setChecked(sw, prev); }, () => { tree.setChecked(sw, !prev); });
+			sesCmds.record(() => { tree.setChecked(sw, prev); }, () => { tree.setChecked(sw, !prev); });
 		});
-		ses.host.onClick(btn, (Handle<View> _h) => { sesCmds.execute("demo.toggle", JSONValue.Object(Map<string, JSONValue>())); });
+		ses.host.onClick(btn, (Handle<View> _h) => { sesCmds.execute("demo.toggle"); });
 		ses.sync();
 
 		// 1. Focus button and capture 1x Dark baseline + verify clone isolation.
@@ -584,11 +579,11 @@ void main() {
 		RgbaFrame dark1xClean = shot(ses);
 		bool isoOk = dark1xClean.bytes[0] == orig0 && dark1xClean.width == 240 && dark1xClean.height == 160 && dark1xClean.backingScale == 1.0;
 
-		// 2. Click button -> pixels change; MCP undo -> exact byte-for-byte restore!
+		// 2. Click button -> pixels change; undo -> exact byte-for-byte restore!
 		ses.dispatchEvent(UiSyntheticEvent.Click(btn));
 		RgbaFrame afterClick = shot(ses);
 		i64 clickDiff = dark1xClean.diffPixelCount(afterClick);
-		ses.invokeMcpJson("{\\"method\\":\\"history/undo\\"}");
+		ses.commands.undo();
 		RgbaFrame afterUndo = shot(ses);
 		bool undoOk = clickDiff > 50 && dark1xClean.diffPixelCount(afterUndo) == 0;
 
@@ -608,7 +603,7 @@ void main() {
 		UiInspectNode? winSnap = ses.inspectNode(win);
 		UiInspectNode? btnSnap = ses.inspectNode(btn);
 		UiInspectNode? hidSnap = ses.inspectNode(hiddenChild);
-		bool inspectOk = nodes.length == 4 && winSnap != null && winSnap.parentHandle == null && btnSnap != null && btnSnap.parentHandle == surf && btnSnap.fontSize > 0.0 && btnSnap.fgRgba != 0 && btnSnap.bgRgba != 0 && hidSnap != null && hidSnap.parentHandle == win && !hidSnap.visible && ses.viewRebuildCount == 0;
+		bool inspectOk = nodes.length == 4 && winSnap != null && winSnap.parentHandle.isNone && btnSnap != null && btnSnap.parentHandle == surf && btnSnap.fontSize > 0.0 && btnSnap.fgRgba != 0 && btnSnap.bgRgba != 0 && hidSnap != null && hidSnap.parentHandle == win && !hidSnap.visible && ses.viewRebuildCount == 0;
 		Console.print(f"{isoOk}:{undoOk}:{themeDiffOk}:{scaleOk}:{inspectOk}");
 	} finally { ses.close(); }
 }
@@ -617,7 +612,7 @@ void main() {
 
     def test_all_composed_scaffolds_with_distinct_tag_prefixes(self):
         """Mounts all Layouts/Widgets with distinct tagPrefixes proving zero tag collisions and real child primitive mounts."""
-        lines = self._run_ui_prog("""import Library.Core.Commands.Commands;
+        lines = self._run_ui_prog("""import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.UI.Backends.GpuSdfBackend;
@@ -652,15 +647,14 @@ Handle<View> part(ControlHost host, Handle<View> parent, string tag) {
 void main() {
 	GpuSdfBackend be = GpuSdfBackend(1280, 800, ThemeMode.Light);
 	ControlHost host = ControlHost(be, 256);
-	CommandDispatcher cmds = CommandDispatcher();
+	Commands cmds = Commands();
 	i64 cmdRuns = 0;
-	cmds.register(CommandSpec("app.export", "Export project"), (JSONValue _a) => {
+	cmds.action("app.export", "Export project", () => { cmdRuns += 1; });
+	cmds.register(Command("app.gain", "Update gain", parameters = [
+		CommandParameter("v", ParameterKind.Number, required = false), CommandParameter("b", ParameterKind.Flag, required = false)
+	]), (_args) => {
 		cmdRuns += 1;
-		return CommandOutcome(JSONValue.Int(cmdRuns));
-	});
-	cmds.register(CommandSpec("app.gain", "Update gain"), (JSONValue _a) => {
-		cmdRuns += 1;
-		return CommandOutcome(JSONValue.Int(cmdRuns));
+		return JSONValue.Int(cmdRuns);
 	});
 
 	Handle<View> root = host.createNode(ControlKind.Window, "app");
@@ -724,7 +718,7 @@ void main() {
 	kb.applyDragDelta(host, -18.0, true, false);
 	f64 kFine = kb.value;
 	kb.resetToDefault(host);
-	bool knobOk = kFine > k0 && Math.absFloat(kb.value - 1000.0) < 1e-3 && ls.sliderHandle != 0;
+	bool knobOk = kFine > k0 && Math.absFloat(kb.value - 1000.0) < 1e-3 && !ls.sliderHandle.isNone;
 	insp.addSwitch(host, "Bypass", false, "app.gain", "b");
 	insp.addPicker(host, "Mode", "Fast", 0);
 	insp.addTextField(host, "Name", "Track 1", "Enter name");
@@ -932,7 +926,7 @@ void main() {
 	UiBackendKind bk = selectUiBackend("linux", false, true, false);
 	UiSession ses = UiSession.headless(160, 120, 240.0, ThemeMode.Light);
 	try {
-		UI.window("App", 160, 120).body(UI.split([UI.pane(UI.text("List"), PaneRole.Sidebar), UI.pane(UI.text("Stage"))])).mount(ses.host);
+		UI.window("App", 160, 120).body(UI.split([UI.pane(UI.label("List"), PaneRole.Sidebar), UI.pane(UI.label("Stage"))])).mount(ses.host);
 		ses.sync();
 		VirtualIndex idx = VirtualIndex.uniform(1000, 24.0);
 		Console.print(f"{uiBackendLabel(bk)}:{displayRefreshPeriodMs(240.0)}:{verifyContrast(ThemeMode.Dark)}:{iconSfSymbol(IconKind.Play)}:{materialBlurPx(MaterialKind.Hud)}:{idx.itemCount}");

@@ -7,7 +7,7 @@
 import Library.Interop.Posix.Fd;
 import Library.Interop.Posix.Process;
 import Library.Interop.Posix.Raw;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.Directory;
 import Library.System.Env;
 import Library.System.File;
@@ -46,21 +46,21 @@ const i32 SIGNAL_EXIT_BASE = 128;
 
 /// Owned POSIX child process handle (`@closes`) supporting `wait`, `tryWait`, and typed `kill(Signal)`.
 class PlatformChildProcess {
-	private i32 childPid;
-	private bool waited = false;
+	const i32 pid;
+	bool isClosed = false;
+	i32 terminationSignal = 0;
 	private i32 cachedExit = 0;
-	private i32 cachedSignal = 0;
 
 	PlatformChildProcess(i32 pid) {
-		self.childPid = pid;
+		self.pid = pid;
 	}
 
 	@noThrow private void reapInternal() {
-		if (!self.waited) {
+		if (!self.isClosed) {
 			try {
 				self.wait();
 			} catch (IError ignored) {
-				self.waited = true;
+				self.isClosed = true;
 			}
 		}
 	}
@@ -77,43 +77,37 @@ class PlatformChildProcess {
 		return (SIGNAL_EXIT_BASE + sig, sig);
 	}
 
-	@inline @realtime i32 pid { get => self.childPid; }
-
-	@inline @realtime bool isClosed { get => self.waited; }
-
-	@inline @realtime i32 terminationSignal { get => self.cachedSignal; }
-
 	i32 wait() {
-		if (self.waited) {
+		if (self.isClosed) {
 			return self.cachedExit;
 		}
-		var (code, sig) = PlatformChildProcess.decodeWaitStatus(waitPosixPid(self.childPid));
+		var (code, sig) = PlatformChildProcess.decodeWaitStatus(waitPosixPid(self.pid));
 		self.cachedExit = code;
-		self.cachedSignal = sig;
-		self.waited = true;
+		self.terminationSignal = sig;
+		self.isClosed = true;
 		return self.cachedExit;
 	}
 
 	i32? tryWait() {
-		if (self.waited) {
+		if (self.isClosed) {
 			return self.cachedExit;
 		}
-		var (wpid, rawStatus) = waitProcess(self.childPid, posixWaitNoHangFlag());
+		var (wpid, rawStatus) = waitProcess(self.pid, posixWaitNoHangFlag());
 		if (wpid == 0) {
 			return null;
 		}
 		var (code, sig) = PlatformChildProcess.decodeWaitStatus(rawStatus);
 		self.cachedExit = code;
-		self.cachedSignal = sig;
-		self.waited = true;
+		self.terminationSignal = sig;
+		self.isClosed = true;
 		return code;
 	}
 
 	void kill(Signal sig) {
-		if (self.waited) {
+		if (self.isClosed) {
 			return;
 		}
-		sendSignal(self.childPid, hostSignalNumber(sig));
+		sendSignal(self.pid, hostSignalNumber(sig));
 	}
 
 	@closes @noThrow void close() {

@@ -44,8 +44,8 @@ public DispatchQueue createDispatchQueue(string label) {
 }
 
 /// Safe wrapper around an RC-managed `dispatch_semaphore_t`.
-public class Semaphore {
-	DispatchSemaphore inner;
+public struct Semaphore {
+	const DispatchSemaphore inner;
 
 	Semaphore(DispatchSemaphore inner) {
 		self.inner = inner;

@@ -1,7 +1,7 @@
 //! What `Process.run` was asked for, checked once for every system.
 
 import Library.Core.Time.Duration;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.File;
 import Library.System.InputBuffer;
 

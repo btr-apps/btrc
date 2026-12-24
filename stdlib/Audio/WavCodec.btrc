@@ -31,11 +31,11 @@ const u16 WAV_FORMAT_EXTENSIBLE = 0xFFFE;
 /// The sound of a WAV file: 1 to 64 channels of samples from -1 to 1.
 public struct WavAudio {
 	/// Samples per second of each channel.
-	public i64 sampleRate;
+	public const i64 sampleRate;
 	/// How a file stores the samples. In memory they are `f32`, so `I32` and `F64` keep their upper 24 bits.
-	public SampleFormat format;
+	public const SampleFormat format;
 	/// The samples of each channel, all of the same length.
-	public Vector<MemoryRange<f32>> channelData;
+	public const Vector<MemoryRange<f32>> channelData;
 
 	public WavAudio(i64 sampleRate, SampleFormat format, Vector<MemoryRange<f32>> channelData) {
 		if (sampleRate <= 0 || f64(sampleRate) > AUDIO_MAX_SAMPLE_RATE) {

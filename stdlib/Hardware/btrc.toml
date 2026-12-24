@@ -60,8 +60,6 @@ modules = ["Backends/WinDevicePaths.btrc", "Backends/WinHidTransport.btrc", "Bac
 [[native.bindings]]
 module = "Library.Hardware.Backends.RawIoKitHid"
 os = ["macos"]
-conventions = "iokit_hw"
-conventions-file = "Backends/iokit_hw.btrd"
 sdk-header = [
 	"CoreFoundation/CFBase.h",
 	"CoreFoundation/CFString.h",
@@ -87,6 +85,11 @@ symbols = [
 	"CFDataGetLength", "CFDataGetBytePtr", "CFRunLoopGetCurrent", "CFRunLoopRunInMode",
 	"CFStringCreateWithCString", "kCFStringEncodingUTF8",
 ]
+
+[native.bindings.resources]
+IoKitRef = { types = ["CFTypeRef", "IOHIDManagerRef", "IOHIDDeviceRef", "id"], prefixes = ["CF", "NS"] }
+IoServiceConn = { types = ["io_connect_t"], release = "IOServiceClose", closes = true }
+IoObject = { types = ["io_object_t", "io_service_t", "io_iterator_t", "io_registry_entry_t"] }
 
 [native.bindings.overrides.IOHIDManagerCreate]
 parameters = { arg0 = "nullable" }
@@ -122,8 +125,6 @@ calls = [{ name = "registerHidInputCallback", symbol = "IOHIDManagerRegisterInpu
 [[native.bindings]]
 module = "Library.Hardware.Backends.RawIoKitUsb"
 os = ["macos"]
-conventions = "iokit_hw"
-conventions-file = "Backends/iokit_hw.btrd"
 sdk-header = [
 	"CoreFoundation/CFBase.h",
 	"CoreFoundation/CFString.h",
@@ -156,6 +157,15 @@ symbols = [
 	"CFUUIDGetUUIDBytes",
 	"kCFStringEncodingUTF8",
 ]
+infallible = ["IODestroyPlugInInterface"]
+
+[native.bindings.resources]
+IoKitRef = { types = ["CFTypeRef", "id"], prefixes = ["CF", "NS"] }
+IoServiceConn = { types = ["io_connect_t"], release = "IOServiceClose", closes = true }
+IoObject = { types = ["io_object_t", "io_service_t", "io_iterator_t", "io_registry_entry_t"] }
+IoPlugInHandle = { types = ["IOCFPlugInInterface **"], release = "IODestroyPlugInInterface", closes = true }
+IoUsbInterface = { types = ["IOUSBInterfaceInterface", "IOUSBInterfaceInterface100"], ownership = "borrowed" }
+IoUsbDevice = { types = ["IOUSBDeviceInterface", "IOUSBDeviceInterface182"], ownership = "borrowed" }
 
 [native.bindings.overrides.IOServiceGetMatchingServices]
 parameters = { arg1 = "consumed", arg2 = "out" }
@@ -358,8 +368,6 @@ params = [
 [[native.bindings]]
 module = "Library.Hardware.Backends.RawKernelHw"
 os = ["linux", "android"]
-conventions = "kernel_hw"
-conventions-file = "Backends/kernel_hw.btrd"
 sdk-header = [
 	"errno.h",
 	"fcntl.h",
@@ -375,6 +383,7 @@ symbols = [
 	"USBDEVFS_SETCONFIGURATION", "USBDEVFS_CLAIMINTERFACE", "USBDEVFS_RELEASEINTERFACE", "USBDEVFS_GET_SPEED",
 ]
 
+infallible = ["close", "closedir"]
 [native.bindings.overrides.open]
 variadic = ["int"]
 status = "errno"
@@ -394,8 +403,6 @@ fields = [{ name = "d_name", btrc = "name", kind = "cstr", read-only = true }]
 [[native.bindings]]
 module = "Library.Hardware.Backends.RawUsbfsBulk"
 os = ["linux", "android"]
-conventions = "kernel_hw"
-conventions-file = "Backends/kernel_hw.btrd"
 sdk-header = ["errno.h", "sys/ioctl.h", "linux/ioctl.h", "linux/usbdevice_fs.h"]
 symbols = ["ioctl", "USBDEVFS_BULK", "ETIMEDOUT"]
 
@@ -419,8 +426,6 @@ fields = [
 [[native.bindings]]
 module = "Library.Hardware.Backends.RawWinHw"
 os = ["windows"]
-conventions = "win_hw"
-conventions-file = "Backends/win_hw.btrd"
 sdk-header = ["windows.h", "setupapi.h", "hidsdi.h", "winusb.h"]
 symbols = [
 	"LocalAlloc", "LocalFree", "CreateFileW", "CreateEventW", "ResetEvent", "WaitForSingleObject",
@@ -436,6 +441,13 @@ symbols = [
 	"FILE_FLAG_OVERLAPPED", "DIGCF_PRESENT", "DIGCF_DEVICEINTERFACE", "LPTR", "WAIT_OBJECT_0", "WAIT_TIMEOUT",
 	"ERROR_IO_PENDING", "ERROR_NO_MORE_ITEMS", "ERROR_SEM_TIMEOUT", "PIPE_TRANSFER_TIMEOUT", "DEVICE_SPEED",
 ]
+infallible = ["SetupDiDestroyDeviceInfoList", "WinUsb_Free"]
+
+[native.bindings.resources]
+SetupDevInfo = { types = ["HDEVINFO"], release = "SetupDiDestroyDeviceInfoList", closes = true }
+WinUsbHandle = { types = ["WINUSB_INTERFACE_HANDLE"], release = "WinUsb_Free", closes = true }
+HidPreparsedData = { types = ["PHIDP_PREPARSED_DATA"], release = "HidD_FreePreparsedData" }
+WinDetailBuf = { types = ["HLOCAL", "PSP_DEVICE_INTERFACE_DETAIL_DATA_W"], release = "LocalFree", closes = true, memory = "readWrite" }
 
 [native.bindings.overrides]
 LocalAlloc = { status = "nullWin" }

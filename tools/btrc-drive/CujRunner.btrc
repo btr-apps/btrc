@@ -5,9 +5,10 @@ import BtrcDrive.Expected;
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
 import Library.Core.Time.Timer;
+import Library.Geometry.Rect;
 import Library.Image.Image;
 import Library.Image.PngCodec;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.File;
 import Library.System.Path;
 import Library.Testing.UI.ImageDiff;
@@ -41,8 +42,8 @@ public class CujScript {
 
 /// Visual verification and scripted Critical User Journey runner over `DriverClient` and `ImageDiff`.
 public class CujRunner {
-	/// Parses a comma-separated `"x,y,w,h"` region string into a validated `ImageRegion`.
-	public static ImageRegion parseRoiSpec(string spec) {
+	/// Reads a part of a picture from `"x,y,w,h"`, in pixels.
+	public static Rect parseRoiSpec(string spec) {
 		Vector<string> parts = spec.split(",");
 		if (parts.length != 4) {
 			throw InvalidArgumentError(f"invalid --roi '{spec}' (expected x,y,w,h)");
@@ -54,7 +55,7 @@ public class CujRunner {
 		if (x == null || y == null || w == null || h == null) {
 			throw InvalidArgumentError(f"invalid integer component in --roi '{spec}'");
 		}
-		return ImageRegion(x, y, w, h);
+		return Rect(f64(x), f64(y), f64(w), f64(h));
 	}
 
 	/// Parses an events spec from either inline JSON (array, `{"events":[...]}`, or single event object) or a JSON file path.
@@ -82,11 +83,9 @@ public class CujRunner {
 		throw FormatError("events payload must be a JSON array or object");
 	}
 
-	/// Decodes PNG files `beforePath` and `afterPath`, compares them via `ImageDiff.comparePng`, and optionally writes the diff image.
-	public static ImageDiffResult diffPngFiles(string beforePath, string afterPath, ImageRegion? roi = null, i32 channelTolerance = 0, string? diffOutPath = null) {
-		MemoryRange<u8> beforeBytes = File.readBytes(beforePath);
-		MemoryRange<u8> afterBytes = File.readBytes(afterPath);
-		ImageDiffResult res = ImageDiff.comparePng(beforeBytes, afterBytes, roi, channelTolerance);
+	/// Decodes PNG files `beforePath` and `afterPath`, compares them, and optionally writes the diff image.
+	public static ImageDiffResult diffPngFiles(string beforePath, string afterPath, Rect? roi = null, i32 channelTolerance = 0, string? diffOutPath = null) {
+		ImageDiffResult res = ImageDiff.compare(PngCodec.decode(File.readBytes(beforePath)), PngCodec.decode(File.readBytes(afterPath)), roi, channelTolerance);
 		if (diffOutPath != null) {
 			validateDriverOutputPath(diffOutPath);
 			File.writeBytes(diffOutPath, PngCodec.encode(res.diffImage));
@@ -338,7 +337,7 @@ public class CujRunner {
 		if (limit < 0) {
 			throw InvalidArgumentError("CUJ wait 'timeoutMs' must be non-negative");
 		}
-		Deadline end = Clock.deadlineAfter(Duration.fromMillis(limit));
+		Deadline end = Deadline.after(Duration.fromMillis(limit));
 		while (!end.isExpired) {
 			var (answer, ok) = CujRunner.lookOnce(client, step);
 			if (ok) {
@@ -438,7 +437,7 @@ public class CujRunner {
 		return (raw, true);
 	}
 
-	private static ImageRegion? optRoi(Map<string, JSONValue> obj, string key) {
+	private static Rect? optRoi(Map<string, JSONValue> obj, string key) {
 		JSONValue? v = obj[key];
 		if (v == null || JSON.isNull(v)) {
 			return null;
@@ -447,11 +446,7 @@ public class CujRunner {
 		if (roiObj == null) {
 			throw InvalidArgumentError(f"CUJ step field '{key}' must be an object with x, y, width, and height");
 		}
-		i64 x = CujRunner.reqInt(roiObj, "x");
-		i64 y = CujRunner.reqInt(roiObj, "y");
-		i64 w = CujRunner.reqInt(roiObj, "width");
-		i64 h = CujRunner.reqInt(roiObj, "height");
-		return ImageRegion(x, y, w, h);
+		return Rect(f64(CujRunner.reqInt(roiObj, "x")), f64(CujRunner.reqInt(roiObj, "y")), f64(CujRunner.reqInt(roiObj, "width")), f64(CujRunner.reqInt(roiObj, "height")));
 	}
 
 	private static JSONValue executeFilmstripStep(Map<string, JSONValue> step) {
@@ -586,7 +581,7 @@ public class CujRunner {
 		} else if (op == "diff") {
 			string a = CujRunner.reqStr(step, "before");
 			string b = CujRunner.reqStr(step, "after");
-			ImageRegion? roi = CujRunner.optRoi(step, "roi");
+			Rect? roi = CujRunner.optRoi(step, "roi");
 			i64 tol = CujRunner.optInt(step, "tolerance") || 0;
 			if (tol < 0 || tol > i64(DIFF_MAX_CHANNEL_TOLERANCE)) {
 				throw InvalidArgumentError(f"CUJ diff 'tolerance' must be in 0..{DIFF_MAX_CHANNEL_TOLERANCE}");

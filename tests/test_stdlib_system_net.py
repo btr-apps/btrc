@@ -114,7 +114,7 @@ def _make_synthetic_pecoff() -> bytes:
 class TestLibrarySystem(unittest.TestCase):
     def test_tables_error_path_and_env_clock(self):
         lines = _run_prog("""import Library.Core.Time.{Duration, Timer};
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.Env;
 import Library.Core.Errors.ErrorCodes;
 import Library.Core.Errors.HostErrors;
@@ -134,17 +134,17 @@ void main() {
 	Console.print(errorFacts(ErrorPlatform.Linux, 11).symbol == "EAGAIN" && errorFacts(ErrorPlatform.Linux, 35).symbol == "EDEADLK" && errorFacts(ErrorPlatform.Linux, 111).symbol == "ECONNREFUSED" && errorFacts(ErrorPlatform.Posix, 35).symbol == "UNKNOWN");
 	Console.print(hostErrorFacts(i32(EAGAIN())).kind == ErrorKind.WouldBlock && hostErrorFacts(i32(ECONNREFUSED())).kind == ErrorKind.ConnectionRefused);
 
-	// Typed Signal + SignalAction + TargetOs
+	// Typed Signal + SignalAction + TargetOS
 	Console.print(Process.signalNumber(Signal.SIGCHLD) == i32(SIGCHLD()) && Process.signalNumber(Signal.SIGSTOP) == i32(SIGSTOP()));
-	Console.print(Process.signalNumberForOs(TargetOs.MacOS, Signal.SIGCHLD) == 20 && Process.signalNumberForOs(TargetOs.MacOS, Signal.SIGTSTP) == 18 && Process.signalNumberForOs(TargetOs.MacOS, Signal.SIGBUS) == 10 && Process.signalNumberForOs(TargetOs.MacOS, Signal.SIGURG) == 16 && Process.signalNumberForOs(TargetOs.MacOS, Signal.SIGSTOP) == 17);
-	Console.print(Process.signalNumberForOs(TargetOs.Linux, Signal.SIGCHLD) == 17 && Process.signalNumberForOs(TargetOs.Linux, Signal.SIGTSTP) == 20 && Process.signalNumberForOs(TargetOs.Linux, Signal.SIGBUS) == 7 && Process.signalNumberForOs(TargetOs.Linux, Signal.SIGURG) == 23 && Process.signalNumberForOs(TargetOs.Linux, Signal.SIGSTOP) == 19);
+	Console.print(Process.signalNumberForOs(TargetOS.MacOS, Signal.SIGCHLD) == 20 && Process.signalNumberForOs(TargetOS.MacOS, Signal.SIGTSTP) == 18 && Process.signalNumberForOs(TargetOS.MacOS, Signal.SIGBUS) == 10 && Process.signalNumberForOs(TargetOS.MacOS, Signal.SIGURG) == 16 && Process.signalNumberForOs(TargetOS.MacOS, Signal.SIGSTOP) == 17);
+	Console.print(Process.signalNumberForOs(TargetOS.Linux, Signal.SIGCHLD) == 17 && Process.signalNumberForOs(TargetOS.Linux, Signal.SIGTSTP) == 20 && Process.signalNumberForOs(TargetOS.Linux, Signal.SIGBUS) == 7 && Process.signalNumberForOs(TargetOS.Linux, Signal.SIGURG) == 23 && Process.signalNumberForOs(TargetOS.Linux, Signal.SIGSTOP) == 19);
 	Console.print(!Process.signalIsCatchable(Signal.SIGKILL) && Process.signalIsCatchable(Signal.SIGTERM) && Process.signalDefaultAction(Signal.SIGTERM) == SignalAction.Terminate && Process.signalName(Signal.SIGTERM) == "SIGTERM");
 
-	PlatformInfo win = PlatformInfo.forOs(TargetOs.Windows);
+	PlatformInfo win = PlatformInfo.forOs(TargetOS.Windows);
 	Console.print(win.pathSep == "\\\\" && win.exeSuffix == ".exe" && win.lineEnding == "\\r\\n" && !win.isPosix);
-	PlatformInfo mac = PlatformInfo.forOs(TargetOs.MacOS);
+	PlatformInfo mac = PlatformInfo.forOs(TargetOS.MacOS);
 	Console.print(mac.dylibSuffix == ".dylib" && mac.isPosix && mac.isDesktop && !mac.isMobile);
-	PlatformInfo web = PlatformInfo.forOs(TargetOs.Web);
+	PlatformInfo web = PlatformInfo.forOs(TargetOS.Web);
 	Console.print(web.exeSuffix == ".wasm" && !web.isPosix);
 	PlatformInfo cur = PlatformInfo.current();
 	Console.print(cur.isPosix && !cur.os.isEmpty);
@@ -181,9 +181,9 @@ void main() {
 	Console.print(boolOk);
 	Console.print(Process.pid() > 0 && Process.parentPid() > 0 && Env.pageSize() >= 4096 && Runtime.cpuCount() >= 1 && !Env.hostName().isEmpty);
 
-	Stopwatch sw = Clock.stopwatch();
-	Deadline dl = Clock.deadlineAfter(Duration.fromMillis(500));
-	BudgetTimer bt = Clock.budgetTimer(Duration.fromMillis(500));
+	Stopwatch sw = Stopwatch.startNew();
+	Deadline dl = Deadline.after(Duration.fromMillis(500));
+	BudgetTimer bt = BudgetTimer(Duration.fromMillis(500));
 	Clock.sleep(Duration.fromMillis(15));
 	Console.print(sw.elapsed().totalNanos >= 10000000 && !dl.isExpired && !bt.isExpired && Clock.unixSeconds() > 1700000000);
 
@@ -294,9 +294,8 @@ void main() {
 """)
         self.assertEqual(lines, ["true"] * 14)
 
-    def test_process_terminal_power_and_cli(self):
-        lines = _run_prog("""import Library.System.CLI;
-import Library.System.Env;
+    def test_process_terminal_and_power(self):
+        lines = _run_prog("""import Library.System.Env;
 import Library.System.Power;
 import Library.System.Process;
 import Library.System.SignalTable;
@@ -354,38 +353,9 @@ void main() {
 	PowerState ps = PowerState.current();
 	u8? pct = ps.percent;
 	Console.print((!ps.isSupported && pct == null) || (ps.isSupported && (pct == null || pct <= 100)));
-
-	// Declarative CLIParser
-	CommandDef def = CommandDef("btrtool", "Sample CLI", "1.0")
-		.addFlag("verbose", "v", "Verbose logs")
-		.addFlag("force", "f", "Overwrite output")
-		.addOption("port", "p", "NUM", "Listen port", "8080", false)
-		.addOption("token", "t", "STR", "Auth token", null, true)
-		.addArg("input", "Input file", true, false)
-		.addArg("extras", "Extra args", false, true);
-	ParsedArgs pa = CLIParser.parse(def, ["-vf", "--port=9090", "-t", "sec", "--", "--literal", "extra1"]);
-	Console.print(pa.hasFlag("verbose") && pa.hasFlag("force") && !pa.helpRequested);
-	i64? portNum = pa.optionI64("port");
-	Console.print(portNum != null && portNum == 9090 && pa.optionOr("token", "") == "sec");
-	Console.print(pa.positional(0) == "--literal" && pa.positionals().length == 2);
-	string help = CLIParser.formatHelp(def);
-	Console.print(help.contains("Usage: btrtool") && help.contains("--port") && help.contains("[default: 8080]") && help.contains("[required]"));
-	bool caughtUnknown = false;
-	try {
-		CLIParser.parse(def, ["--bogus", "-t", "x", "in"]);
-	} catch (CLIError e) {
-		caughtUnknown = e.message().contains("unknown");
-	}
-	bool caughtMissing = false;
-	try {
-		CLIParser.parse(def, ["in"]);
-	} catch (CLIError e) {
-		caughtMissing = e.message().contains("token");
-	}
-	Console.print(caughtUnknown && caughtMissing);
 }
 """, extra_env={"BTRC_PARENT_ENV_INHERIT": "from_parent_99"})
-        self.assertEqual(lines, ["true"] * 16)
+        self.assertEqual(lines, ["true"] * 11)
 
     def test_sync_jobs_and_process_metrics(self):
         lines = _run_prog("""import Library.System.ProcessMetrics;
@@ -910,9 +880,8 @@ void main() {
             (pkg / "btrc.toml").write_text(manifest("CrossTargetCheck", "Library.Core", "Library.System", "Library.Net"))
             (pkg / "Main.btrc").write_text(
                 "import Library.Net.{Http, HttpStatus, IpAddr, MimeType, UnixSocket, Url};\n"
-                "import Library.Core.Errors.ErrorCodes;
-import Library.Core.Errors.HostErrors;
-import Library.System.{CLI, Path, PlatformTable, ProcessMetrics, SignalTable, Symbols, TerminalTable};\n\n"
+                "import Library.Core.Errors.ErrorCodes;\nimport Library.Core.Errors.HostErrors;\n"
+                "import Library.System.{CLI, Path, PlatformTable, ProcessMetrics, SignalTable, Symbols, TerminalTable};\n\n"
                 "void main() {\n"
                 "\tstring p = Path.join(\"/a\", \"b.txt\");\n"
                 "\tUrl u = Url.parse(\"https://example.com/\" + p);\n"
@@ -921,13 +890,13 @@ import Library.System.{CLI, Path, PlatformTable, ProcessMetrics, SignalTable, Sy
                 "\tbool okCat = HttpStatus.category(200) == HttpStatusCategory.Success;\n"
                 "\tIPAddr ip = parseIPAddr(\"127.0.0.1\");\n"
                 "\tProcessSnapshot snap = ProcessMetrics.sample();\n"
-                "\tTargetOs osTag = TargetOs.Windows;\n"
+                "\tTargetOs osTag = TargetOS.Windows;\n"
                 "\tErrorPlatform ep = ErrorPlatform.Windows;\n"
                 "\tSignal sig = Signal.SIGTERM;\n"
                 "\tSgrStyle st = SgrStyle.Bold;\n"
                 "\tvalidateUnixSocketPath(\"/tmp/a.sock\");\n"
                 "\tHttpRequest req = HttpRequest.withText(HttpMethod.Get, u.path, m + r);\n"
-                "\tConsole.print(f\"{req.target}:{okCat}:{snap.rssBytes}:{osTag == TargetOs.Windows}:{ep == ErrorPlatform.Windows}:{sig == Signal.SIGTERM}:{st == SgrStyle.Bold}\");\n"
+                "\tConsole.print(f\"{req.target}:{okCat}:{snap.rssBytes}:{osTag == TargetOS.Windows}:{ep == ErrorPlatform.Windows}:{sig == Signal.SIGTERM}:{st == SgrStyle.Bold}\");\n"
                 "}\n"
             )
             sys_copy = td / "SystemCopy"

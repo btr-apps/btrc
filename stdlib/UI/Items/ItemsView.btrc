@@ -1,0 +1,171 @@
+//! ItemsView: shows the items that are seen, in slots that are used again and again.
+
+import Library.Core.Collections.{FlatIntMap, Handle};
+import Library.Core.Reactive.{Bindings, Selection, State, StateList};
+import Library.Geometry.Rect;
+import Library.UI.ControlCatalog;
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
+
+/// How opaque the colour behind a selected item is, so its text is still easy to read.
+const u32 SELECTED_ALPHA = 0x40;
+
+/// A cell, and the item in it. A free slot has no place.
+class ItemSlot<T> {
+	const Item<T> item;
+	const View view;
+	i64 index = -1;
+
+	ItemSlot(Item<T> item, View view) {
+		self.item = item;
+		self.view = view;
+	}
+}
+
+/// The slots of one items view. There are as many as can be seen at once, however many items there are. An item keeps its
+/// slot while it's seen, also when it moves, and a slot that a person types in or drags keeps its item while that lasts.
+class ItemsView<T> {
+	Function<IItems<T>()> items;
+	Function<View(Item<T>)> cell;
+	Function<ItemLayout()> layout;
+	Selection? selection;
+	f64 gap;
+	Handle<View> node = Handle();
+	State<Size> size = State(Size());
+	State<f64> scrolled = State(0.0);
+	private Vector<ItemSlot<T>> slots = [];
+	/// The slot of each item that is seen, and the slots that are free.
+	private FlatIntMap slotOf = FlatIntMap();
+	private Vector<i64> free = [];
+
+	ItemsView(Function<IItems<T>()> items, Function<View(Item<T>)> cell, Function<ItemLayout()> layout, Selection? selection, f64 gap) {
+		self.items = items;
+		self.cell = cell;
+		self.layout = layout;
+		self.selection = selection;
+		self.gap = gap;
+	}
+
+	/// Shows the items that are seen now. It runs again after a scroll, for another size, and when the items, the layout or
+	/// the selection have changed.
+	void show(ControlHost host) {
+		IItems<T> items = self.items();
+		Size size = self.size.value;
+		ItemPlaces places = ItemPlaces.of(self.layout(), items.length, size, self.gap);
+		f64 shown = places.isSideways ? size.width : size.height;
+		f64 from = Math.clamp(self.scrolled.value, 0.0, Math.max(0.0, places.length - shown));
+		if (from != self.scrolled.peek()) {
+			self.scrolled.value = from;
+		}
+		host.tree.setViewportMode(self.node, places.isSideways ? ViewportMode.ScrollX : ViewportMode.ScrollY);
+		host.tree.setViewportContentSize(self.node, places.isSideways ? places.length : size.width, places.isSideways ? size.height : places.length);
+		host.tree.setViewportCamera(self.node, places.isSideways ? from : 0.0, places.isSideways ? 0.0 : from);
+		var (first, end) = places.seen(from, shown);
+		self.sort(host, items, first, end);
+		for (i64 index = first; index < end; index += 1) {
+			if (!self.slotOf.has(index)) {
+				i64 slot = self.free.pop() || self.addSlot(host, items, index);
+				self.slots[slot].index = index;
+			}
+		}
+		for slot in self.slots {
+			bool isUsed = slot.index >= 0;
+			host.tree.setVisible(slot.view.handle, isUsed);
+			if (isUsed) {
+				self.fill(host, slot, items, places, from);
+			}
+		}
+		// The slots that a scroll can need are made now, so a scroll makes none.
+		for (i64 i = self.slots.length; i < places.mostSeen(shown); i += 1) {
+			host.tree.setVisible(self.slots[self.addSlot(host, items, first)].view.handle, false);
+		}
+	}
+
+	/// Finds the slot of each item from `first` to `end` that has one, and frees the slots of all others.
+	private void sort(ControlHost host, IItems<T> items, i64 first, i64 end) {
+		Handle<View> focused = self.cellAround(host, host.focusedHandle);
+		Handle<View> pressed = self.cellAround(host, host.capturedHandle);
+		self.slotOf.clear();
+		self.free.clear();
+		for (i64 i = 0; i < self.slots.length; i += 1) {
+			ItemSlot<T> slot = self.slots[i];
+			i64 index = slot.index >= 0 ? items.placeOf(slot.item.key) : -1;
+			bool isInUse = !slot.view.handle.isNone && (slot.view.handle == focused || slot.view.handle == pressed);
+			bool stays = index >= 0 && (index >= first && index < end || isInUse);
+			slot.index = stays ? index : -1;
+			if (stays) {
+				self.slotOf[index] = i;
+			} else {
+				self.free.push(i);
+			}
+		}
+	}
+
+	/// The cell that `node` is in, or none.
+	private Handle<View> cellAround(ControlHost host, Handle<View> node) {
+		Handle<View> at = node;
+		while (host.tree.isValid(at)) {
+			Handle<View> parent = host.tree.parentOf(at);
+			if (parent == self.node) {
+				return at;
+			}
+			at = parent;
+		}
+		return Handle();
+	}
+
+	/// Shows its item in a slot, as far as the slot doesn't show it yet, and places the cell.
+	private void fill(ControlHost host, ItemSlot<T> slot, IItems<T> items, ItemPlaces places, f64 from) {
+		i64 index = slot.index;
+		Handle<T> key = items.keyAt(index);
+		i64 revision = items.revisionAt(index);
+		if (!slot.item.isCurrent(key, revision)) {
+			slot.item.show(items.get(index), key, revision);
+		}
+		slot.item.setIndex(index);
+		Selection? selection = self.selection;
+		slot.item.setSelected(selection != null && selection.has<T>(key));
+		Rect place = places.at(index);
+		Rect seen = (places.isSideways ? Rect(place.x - from, place.y, place.width, place.height) : Rect(place.x, place.y - from, place.width, place.height)).snapped(host.backingScale);
+		host.tree.setLocalPosition(slot.view.handle, seen.x, seen.y);
+		host.tree.setPreferredSize(slot.view.handle, seen.width, seen.height);
+	}
+
+	/// Makes one more slot, with the item at `index`, and returns its number.
+	private i64 addSlot(ControlHost host, IItems<T> items, i64 index) {
+		Item<T> item = Item<T>(items.get(index), items.keyAt(index), items.revisionAt(index), index);
+		View? made = null;
+		Bindings.build(() => {
+			made = self.cell(item);
+		});
+		View? view = made;
+		if (view == null) {
+			throw StateError("the cell of an item wasn't built");
+		}
+		Handle<View> node = view.mount(host, self.node);
+		self.slots.push(ItemSlot<T>(item, view));
+		Selection? selection = self.selection;
+		if (selection != null) {
+			self.letSelect(host, node, item, selection);
+		}
+		return self.slots.length - 1;
+	}
+
+	/// Lets a click on a cell select its item, and shows whether it is. A cell that has its own handler or colour keeps it.
+	private void letSelect(ControlHost host, Handle<View> node, Item<T> item, Selection selection) {
+		if (!host.clickHandlers.has(node)) {
+			host.onClick(node, (_node) => {
+				selection.set<T>(item.key);
+			});
+		}
+		if (host.tree.backgroundOf(node) == null) {
+			host.bind(node, (live) => {
+				u32 accent = themeColorRgba(live.themeMode, Ink.Accent);
+				live.tree.setBackground(node, item.isSelected ? accent & 0xFFFFFF00 | SELECTED_ALPHA : 0);
+			});
+		}
+	}
+}

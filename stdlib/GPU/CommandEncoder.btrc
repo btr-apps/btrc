@@ -6,12 +6,20 @@ import Library.GPU.Commands;
 import Library.GPU.Device;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
+import Library.Geometry.Rect;
 
 const i64 INITIAL_PUSH_SLAB_BYTES = 4096;
 const i64 BIND_BUFFER_OFFSET_MASK = 3;
+// Further right or down than any texture goes. Edges up to here fit an i32, and so do their distances.
+const f64 FARTHEST_PIXEL = 1073741824.0;
 
 /// Internal pass-state machine state for `GpuCommandEncoder`.
 enum EncoderPassState : u8 { Outside = 0, Render = 1, Compute = 2, Finished = 3 }
+
+/// The edge between pixels at `edge`, or the nearest one that a texture can have.
+i32 pixelEdge(f64 edge) {
+	return i32(Math.clamp(edge, 0.0, FARTHEST_PIXEL));
+}
 
 /// The push constants of one command: `length` bytes at `offset` in the memory that its command buffer has for all of them.
 struct PushPayload {
@@ -446,8 +454,12 @@ public class GpuCommandEncoder {
 
 	/// Sets the render viewport inside an active render pass. Supports standard and reverse-Z (`minDepth > maxDepth`).
 	/// Its sides are up to `maxTextureDimension2D` long, and it lies within twice that around the origin.
-	public void setViewport(f32 x, f32 y, f32 width, f32 height, f32 minDepth = 0.0, f32 maxDepth = 1.0) {
+	public void setViewport(Rect area, f32 minDepth = 0.0, f32 maxDepth = 1.0) {
 		self.requireRender("setViewport");
+		f32 x = f32(area.x);
+		f32 y = f32(area.y);
+		f32 width = f32(area.width);
+		f32 height = f32(area.height);
 		if (!Math.isFinite(f64(x)) || !Math.isFinite(f64(y)) || !Math.isFinite(f64(width)) || !Math.isFinite(f64(height)) || !Math.isFinite(f64(minDepth)) || !Math.isFinite(f64(maxDepth))) {
 			throw InvalidArgumentError("viewport coordinates and depth bounds must be finite");
 		}
@@ -457,14 +469,17 @@ public class GpuCommandEncoder {
 		self.ops.push(GpuCommand.SetViewport(x, y, width, height, minDepth, maxDepth));
 	}
 
-	/// Sets the scissor rectangle inside an active render pass (`width == 0` or `height == 0` clips all pixels). It lies
-	/// inside the attachments.
-	public void setScissor(i32 x, i32 y, i32 width, i32 height) {
+	/// Draws only inside of `clip` from here on, whose edges go to the nearest pixels. What lies outside of the render
+	/// pass is cut off, and an empty rectangle lets nothing through.
+	public void setScissor(Rect clip) {
 		self.requireRender("setScissor");
-		if (x < 0 || y < 0 || width < 0 || height < 0) {
-			throw InvalidArgumentError("invalid scissor rectangle");
+		if (!Math.isFinite(clip.x) || !Math.isFinite(clip.y) || !Math.isFinite(clip.right) || !Math.isFinite(clip.bottom)) {
+			throw InvalidArgumentError("a scissor rectangle has finite sides");
 		}
-		self.ops.push(GpuCommand.SetScissor(x, y, width, height));
+		Rect pixels = clip.snapped(1.0);
+		i32 left = pixelEdge(pixels.x);
+		i32 top = pixelEdge(pixels.y);
+		self.ops.push(GpuCommand.SetScissor(left, top, pixelEdge(pixels.right) - left, pixelEdge(pixels.bottom) - top));
 	}
 
 	/// Sets the dynamic constant blend color used by `ConstantColor` and `OneMinusConstantColor` blend factors.
@@ -665,9 +680,9 @@ public class GpuCommandEncoder {
 			case GpuCommand.SetIndexBuffer(bid, off, i32Flag):
 				self.setIndexBuffer(bid, off, i32Flag);
 			case GpuCommand.SetViewport(vx, vy, vw, vh, mn, mx):
-				self.setViewport(vx, vy, vw, vh, mn, mx);
+				self.setViewport(Rect(f64(vx), f64(vy), f64(vw), f64(vh)), mn, mx);
 			case GpuCommand.SetScissor(sx, sy, sw, sh):
-				self.setScissor(sx, sy, sw, sh);
+				self.setScissor(Rect(f64(sx), f64(sy), f64(sw), f64(sh)));
 			case GpuCommand.Draw(vc, ic, fv, fi):
 				self.draw(vc, ic, fv, fi);
 			case GpuCommand.DrawIndexed(ic, inst, fi, bv, finst):

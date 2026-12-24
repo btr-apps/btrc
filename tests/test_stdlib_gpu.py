@@ -27,10 +27,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from ptx_text import verify_ptx_files  # noqa: E402
 from test_gpu import (  # noqa: E402
     find_oracle,
     in_sandbox,
-    verify_cuda_syntax,
     verify_dxil_files,
     verify_metal_live,
     verify_spirv,
@@ -45,7 +45,7 @@ def _build_gpu_prog(code: str, extra_deps: tuple[str, ...] = ()):
     root = Path(td.name)
     pkg = root / "GpuTestApp"
     pkg.mkdir()
-    deps = ("Library.Core", "Library.System", "Library.GPU", *extra_deps)
+    deps = ("Library.Core", "Library.Geometry", "Library.System", "Library.GPU", *extra_deps)
     (pkg / "btrc.toml").write_text(manifest("GpuTestApp", *deps))
     (pkg / "Main.btrc").write_text(code)
     return td, build(pkg, root / "store", jobs=2)
@@ -122,7 +122,7 @@ void main() {
 		&& metalResourceState(GpuResourceState.RenderTarget) == 3
 		&& vulkanResourceState(GpuResourceState.CopySrc) == 6
 		&& d3d12ResourceState(GpuResourceState.CopyDst) == 1024
-		&& cudaBe.shaderTarget == "cuda" && cudaBe.supportsCompute && !cudaBe.supportsGraphics
+		&& cudaBe.shaderTarget == "ptx" && cudaBe.supportsCompute && !cudaBe.supportsGraphics
 		&& metalBe.shaderTarget == "metal" && metalBe.supportsGraphics && metalBe.supportsReadback;
 
 	Console.print(fmtOk && pitchOk && backendOk);
@@ -221,6 +221,7 @@ import Library.GPU.Queue;
 import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
+import Library.Geometry.Rect;
 
 Handle<GpuTexture> closedTexture() {
 	GpuDevice dev = GpuDevice.createSoftware();
@@ -251,14 +252,14 @@ void main() {
 	try { bad.beginComputePass(); encErrs = false; } catch (StateError e) {}
 	try { bad.dispatch(1); encErrs = false; } catch (StateError e) {}
 	try { bad.copyBufferToBuffer(b1, 0, b1, 0, 4); encErrs = false; } catch (StateError e) {}
-	try { bad.setViewport(0.0, 0.0, 0.0, 100.0); encErrs = false; } catch (InvalidArgumentError e) {}
+	try { bad.setViewport(Rect(0.0, 0.0, 0.0, 100.0)); encErrs = false; } catch (InvalidArgumentError e) {}
 	f32 nanF = f32(Math.nan());
 	f32 infF = f32(Math.inf());
-	try { bad.setViewport(nanF, 0.0, 10.0, 10.0); encErrs = false; } catch (InvalidArgumentError e) {}
-	try { bad.setViewport(0.0, 0.0, nanF, 10.0); encErrs = false; } catch (InvalidArgumentError e) {}
-	try { bad.setViewport(0.0, 0.0, infF, 10.0); encErrs = false; } catch (InvalidArgumentError e) {}
-	try { bad.setViewport(0.0, 0.0, 10.0, 10.0, nanF, 1.0); encErrs = false; } catch (InvalidArgumentError e) {}
-	try { bad.setScissor(-1, 0, 10, 10); encErrs = false; } catch (InvalidArgumentError e) {}
+	try { bad.setViewport(Rect(f64(nanF), 0.0, 10.0, 10.0)); encErrs = false; } catch (InvalidArgumentError e) {}
+	try { bad.setViewport(Rect(0.0, 0.0, f64(nanF), 10.0)); encErrs = false; } catch (InvalidArgumentError e) {}
+	try { bad.setViewport(Rect(0.0, 0.0, f64(infF), 10.0)); encErrs = false; } catch (InvalidArgumentError e) {}
+	try { bad.setViewport(Rect(0.0, 0.0, 10.0, 10.0), nanF, 1.0); encErrs = false; } catch (InvalidArgumentError e) {}
+	try { bad.setScissor(Rect(Math.nan(), 0.0, 10.0, 10.0)); encErrs = false; } catch (InvalidArgumentError e) {}
 	try { bad.finish(); encErrs = false; } catch (StateError e) {}
 	bad.endRenderPass();
 	bad.beginComputePass();
@@ -359,8 +360,8 @@ void main() {
 					enc.textureBarrier(tex.id, GpuResourceState.Undefined, GpuResourceState.RenderTarget);
 					enc.beginRenderPass(tex.id, GpuLoadOp.Clear, GpuStoreOp.Store, 1.0, 0.5, 0.0, 1.0);
 					enc.setRenderPipeline(rp.id);
-					enc.setViewport(0.0, 0.0, 4.0, 4.0);
-					enc.setScissor(0, 0, 4, 4);
+					enc.setViewport(Rect(0.0, 0.0, 4.0, 4.0));
+					enc.setScissor(Rect(0.0, 0.0, 4.0, 4.0));
 					enc.setVertexBuffer(0, padBuf.id, 0);
 					enc.setIndexBuffer(dstBuf.id, 0, true);
 					enc.draw(3);
@@ -602,7 +603,7 @@ void main() {
         lines = _run_gpu_prog("""import Library.Core.Bytes.Ascii;
 import Library.GPU.FrameStream;
 import Library.GPU.TilePyramid;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.Sync;
 
 void main() {
@@ -866,11 +867,10 @@ void main() {
             (cu_pkg / "btrc.toml").write_text(manifest("Library.GPU"))
             for name in ("KernelMath.btrc", "ComputeKernels.btrc"):
                 shutil.copy2(GPU_STDLIB / name, cu_pkg / name)
-            r_cu = build(cu_pkg, td / "store_cu", jobs=2, target="cuda")
+            r_cu = build(cu_pkg, td / "store_cu", jobs=2, target="ptx")
             self.assertEqual(r_cu.diagnostics, [], r_cu.diagnostics)
-            cu_out = next(p for p in r_cu.outputs if Path(p).stem == "Library.GPU.ComputeKernels")
-            self.assertNotIn("__syncthreads", Path(cu_out).read_text())
-            verify_cuda_syntax(cu_out)
+            for each in verify_ptx_files(r_cu.outputs).values():
+                self.assertNotIn("bar.sync", each["used"])
 
             user_pkg = td / "UserShader"
             user_pkg.mkdir()
@@ -883,7 +883,7 @@ void main() {
                 "\tdst[i] = acesToneMapRgba(src[i], exp);\n"
                 "}\n"
             )
-            for tgt in ("metal", "wgsl", "cuda", "spirv", "dxil"):
+            for tgt in ("metal", "wgsl", "ptx", "spirv", "dxil"):
                 with self.subTest(cross_pkg=tgt):
                     r_u = build(user_pkg, td / "store_user", jobs=2, target=tgt)
                     self.assertEqual(r_u.diagnostics, [], r_u.diagnostics)

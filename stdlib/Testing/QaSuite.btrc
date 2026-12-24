@@ -3,154 +3,118 @@
 import Library.Core.Collections.Deque;
 import Library.Core.Data.JSON;
 import Library.Core.Math.Random;
+import Library.Testing.FrameBudget;
 import Library.Testing.Measure;
 import Library.Testing.QaTables;
 
 /// Default peak RSS budget (512 MiB).
 public const i64 QA_DEFAULT_MAX_RSS_BYTES = 536870912;
 
-/// Immutable performance and resource budget enforced by `QaSuite` and `UiMonkey`.
+/// What a run may cost at most, which `QaSuite` and `UiMonkey` check.
 public struct QaBudget {
-	private f64 refreshHzVal;
-	private i64 frameBudgetNsVal;
-	private i64 maxFrameAllocsVal;
-	private i64 maxRssBytesVal;
-	private i64 maxHitchesVal;
+	/// The refresh rate of the display, and the time that it leaves for one frame.
+	public const f64 displayRefreshHz;
+	public const i64 frameBudgetNanos;
+	/// Heap allocations allowed in one frame, or `null` when this budget doesn't ask about them.
+	public const i64? maxFrameAllocs;
+	/// The most resident memory in bytes, where 0 means any amount.
+	public const i64 maxRssBytes;
+	/// How many frames may take longer than `frameBudgetNanos`.
+	public const i64 maxHitches;
 
 	/// Creates a validated `QaBudget` keyed to live `displayRefreshHz` (no hardcoded refresh default).
-	/// A `null` `maxFrameAllocs` doesn't ask about allocations.
 	public QaBudget(f64 displayRefreshHz, i64? maxFrameAllocs = 0, i64 maxRssBytes = QA_DEFAULT_MAX_RSS_BYTES, i64 maxHitches = 0) {
-		i64 frameBudgetNs = frameBudgetNanosForHz(displayRefreshHz);
 		if ((maxFrameAllocs != null && maxFrameAllocs < 0) || maxRssBytes < 0 || maxHitches < 0) {
 			throw InvalidArgumentError("QaBudget limits must be non-negative");
 		}
-		self.refreshHzVal = displayRefreshHz;
-		self.frameBudgetNsVal = frameBudgetNs;
-		self.maxFrameAllocsVal = Measure.store(maxFrameAllocs);
-		self.maxRssBytesVal = maxRssBytes;
-		self.maxHitchesVal = maxHitches;
+		self.displayRefreshHz = displayRefreshHz;
+		self.frameBudgetNanos = FrameBudget.nanosForHz(displayRefreshHz);
+		self.maxFrameAllocs = maxFrameAllocs;
+		self.maxRssBytes = maxRssBytes;
+		self.maxHitches = maxHitches;
 	}
 
 	/// Creates a strict zero-alloc, zero-hitch budget for a display running at live `refreshHz`.
 	public static QaBudget forRefreshHz(f64 refreshHz) {
-		return QaBudget(refreshHz, 0, QA_DEFAULT_MAX_RSS_BYTES, 0);
+		return QaBudget(refreshHz);
 	}
 
 	/// Returns a copy with an updated per-frame allocation limit (`null` stops asking about allocations).
 	public QaBudget withMaxFrameAllocs(i64? limit) {
-		return QaBudget(self.refreshHzVal, limit, self.maxRssBytesVal, self.maxHitchesVal);
+		return QaBudget(self.displayRefreshHz, limit, self.maxRssBytes, self.maxHitches);
 	}
 
 	/// Returns a copy with an updated peak RSS byte cap (`0` disables the RSS cap).
 	public QaBudget withMaxRssBytes(i64 limitBytes) {
-		return QaBudget(self.refreshHzVal, self.maxFrameAllocs, limitBytes, self.maxHitchesVal);
+		return QaBudget(self.displayRefreshHz, self.maxFrameAllocs, limitBytes, self.maxHitches);
 	}
 
 	/// Returns a copy with an updated maximum allowed hitch count.
 	public QaBudget withMaxHitches(i64 limit) {
-		return QaBudget(self.refreshHzVal, self.maxFrameAllocs, self.maxRssBytesVal, limit);
+		return QaBudget(self.displayRefreshHz, self.maxFrameAllocs, self.maxRssBytes, limit);
 	}
 
-	/// Target display refresh rate in Hz.
-	@inline @realtime public f64 displayRefreshHz { get => self.refreshHzVal; }
-
-	/// Single-frame refresh period budget in nanoseconds (`round(1e9 / displayRefreshHz)`).
-	@inline @realtime @range(min = 1) public i64 frameBudgetNanos { get {
-		i64 v = self.frameBudgetNsVal;
-		return v >= 1 ? v : 1;
-	} }
-
-	/// Maximum allowed heap allocations per frame (default `0`), or `null` when this budget doesn't ask.
-	@inline @realtime public i64? maxFrameAllocs { get => Measure.stored(self.maxFrameAllocsVal); }
-
-	/// Peak RSS byte cap (`0` means uncapped).
-	@inline @realtime @range(min = 0) public i64 maxRssBytes { get {
-		i64 v = self.maxRssBytesVal;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Maximum allowed frame hitches (default `0`).
-	@inline @realtime @range(min = 0) public i64 maxHitches { get {
-		i64 v = self.maxHitchesVal;
-		return v >= 0 ? v : 0;
-	} }
+	/// Whether two budgets ask for the same.
+	@inline @noThrow public bool operator ==(QaBudget other) {
+		return self.displayRefreshHz == other.displayRefreshHz && Measure.same(self.maxFrameAllocs, other.maxFrameAllocs) && self.maxRssBytes == other.maxRssBytes && self.maxHitches == other.maxHitches;
+	}
 
 	/// Evaluates observed metrics against this budget, returning any violations. A metric that is `null` wasn't
 	/// measured, which is a violation of every limit that asks for it.
 	public Vector<QaViolation> evaluate(i64? frameNanos, i64? maxObservedAllocs, i64? peakRssBytes, i64 hitchCount) {
-		Vector<QaViolation> out = Vector<QaViolation>();
+		Vector<QaViolation> found = Vector<QaViolation>();
 		i64 budgetNs = self.frameBudgetNanos;
 		if (frameNanos == null) {
-			out.push(QaViolation(QaSeverity.Error, "frame_time_not_measured", f"the budget asks for frames within {budgetNs}ns, and no frame time was measured"));
+			found.push(QaViolation(QaSeverity.Error, "frame_time_not_measured", f"the budget asks for frames within {budgetNs}ns, and no frame time was measured"));
 		} else if (frameNanos > budgetNs) {
-			out.push(QaViolation(QaSeverity.Error, "frame_budget", f"frame time {frameNanos}ns exceeds {self.refreshHzVal}Hz budget {budgetNs}ns"));
+			found.push(QaViolation(QaSeverity.Error, "frame_budget", f"frame time {frameNanos}ns exceeds {self.displayRefreshHz}Hz budget {budgetNs}ns"));
 		}
 		i64? maxAllocs = self.maxFrameAllocs;
 		if (maxAllocs != null && maxObservedAllocs == null) {
-			out.push(QaViolation(QaSeverity.Error, "frame_allocs_not_measured", f"the budget asks for at most {maxAllocs} allocations per frame, and nobody counted them"));
+			found.push(QaViolation(QaSeverity.Error, "frame_allocs_not_measured", f"the budget asks for at most {maxAllocs} allocations per frame, and nobody counted them"));
 		} else if (maxAllocs != null && maxObservedAllocs != null && maxObservedAllocs > maxAllocs) {
-			out.push(QaViolation(QaSeverity.Error, "frame_allocs", f"frame allocations {maxObservedAllocs} exceed limit {maxAllocs}"));
+			found.push(QaViolation(QaSeverity.Error, "frame_allocs", f"frame allocations {maxObservedAllocs} exceed limit {maxAllocs}"));
 		}
-		if (self.maxRssBytesVal > 0 && peakRssBytes == null) {
-			out.push(QaViolation(QaSeverity.Error, "rss_not_measured", f"the budget asks for at most {self.maxRssBytesVal}B of memory, and nobody measured it"));
-		} else if (self.maxRssBytesVal > 0 && peakRssBytes != null && peakRssBytes > self.maxRssBytesVal) {
-			out.push(QaViolation(QaSeverity.Error, "rss_cap", f"peak RSS {peakRssBytes}B exceeds cap {self.maxRssBytesVal}B"));
+		if (self.maxRssBytes > 0 && peakRssBytes == null) {
+			found.push(QaViolation(QaSeverity.Error, "rss_not_measured", f"the budget asks for at most {self.maxRssBytes}B of memory, and nobody measured it"));
+		} else if (self.maxRssBytes > 0 && peakRssBytes != null && peakRssBytes > self.maxRssBytes) {
+			found.push(QaViolation(QaSeverity.Error, "rss_cap", f"peak RSS {peakRssBytes}B exceeds cap {self.maxRssBytes}B"));
 		}
-		if (hitchCount > self.maxHitchesVal) {
-			out.push(QaViolation(QaSeverity.Error, "hitch_count", f"hitch count {hitchCount} exceeds limit {self.maxHitchesVal}"));
+		if (hitchCount > self.maxHitches) {
+			found.push(QaViolation(QaSeverity.Error, "hitch_count", f"hitch count {hitchCount} exceeds limit {self.maxHitches}"));
 		}
-		return out;
+		return found;
 	}
 }
 
-/// One QA invariant, reachability, or budget finding.
-public class QaViolation {
-	private QaSeverity sevVal;
-	private string codeVal;
-	private string msgVal;
-	private string stateVal;
-	private string edgeVal;
-
-	/// Creates an immutable `QaViolation`.
-	public QaViolation(QaSeverity severity, string code, string message, string stateName = "", string edgeName = "") {
-		self.sevVal = severity;
-		self.codeVal = code;
-		self.msgVal = message;
-		self.stateVal = stateName;
-		self.edgeVal = edgeName;
-	}
-
-	/// Finding severity level.
-	@inline @realtime public QaSeverity severity { get => self.sevVal; }
-
-	/// Machine-readable violation code.
-	@inline @realtime public string code { get => self.codeVal; }
-
-	/// Human-readable description.
-	@inline @realtime public string message { get => self.msgVal; }
-
-	/// Associated state name, if applicable.
-	@inline @realtime public string stateName { get => self.stateVal; }
-
-	/// Associated edge action name, if applicable.
-	@inline @realtime public string edgeName { get => self.edgeVal; }
+/// Something wrong that a run found: a state it can't reach, an invariant that doesn't hold, or a limit of the budget.
+public struct QaViolation {
+	public const QaSeverity severity;
+	/// What kind of mistake it is, for a program to read, such as `"invariant_failed"`.
+	public const string code;
+	/// What happened, for a person to read.
+	public const string message;
+	/// The state and the action where it happened, or `""`.
+	public const string stateName = "";
+	public const string edgeName = "";
 
 	/// Whether this violation fails the QA gate.
-	@inline @realtime public bool failsGate { get => qaSeverityFailsGate(self.sevVal); }
+	@inline @realtime public bool failsGate { get => qaSeverityFailsGate(self.severity); }
 
 	/// Serializes this violation into a `JSONValue.Object`.
 	public JSONValue toJSONValue() {
-		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj["severity"] = JSONValue.Text(qaSeverityName(self.sevVal));
-		obj["code"] = JSONValue.Text(self.codeVal);
-		obj["message"] = JSONValue.Text(self.msgVal);
-		if (!self.stateVal.isEmpty) {
-			obj["state"] = JSONValue.Text(self.stateVal);
+		Map<string, JSONValue> fields = {
+			"severity": JSONValue.Text(qaSeverityName(self.severity)),
+			"code": JSONValue.Text(self.code),
+			"message": JSONValue.Text(self.message)
+		};
+		if (!self.stateName.isEmpty) {
+			fields["state"] = JSONValue.Text(self.stateName);
 		}
-		if (!self.edgeVal.isEmpty) {
-			obj["edge"] = JSONValue.Text(self.edgeVal);
+		if (!self.edgeName.isEmpty) {
+			fields["edge"] = JSONValue.Text(self.edgeName);
 		}
-		return JSONValue.Object(obj);
+		return JSONValue.Object(fields);
 	}
 
 	/// Serializes this violation to JSON text.
@@ -159,182 +123,100 @@ public class QaViolation {
 	}
 }
 
-/// Directed state transition registered on a `QaSuite`.
-public class QaEdge {
-	private i64 idVal;
-	private string fromVal;
-	private string actionVal;
-	private string toVal;
-	private Function<void()> fnVal;
-
-	/// Creates an immutable directed transition edge.
-	public QaEdge(string fromState, string actionName, string toState, Function<void()> transition, i64 edgeId = 0) {
-		self.idVal = Math.max(0, edgeId);
-		self.fromVal = fromState;
-		self.actionVal = actionName;
-		self.toVal = toState;
-		self.fnVal = transition;
-	}
-
-	/// Stable zero-based registration index within its `QaSuite`.
-	@inline @realtime @range(min = 0) public i64 id { get {
-		i64 v = self.idVal;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Source state name.
-	@inline @realtime public string fromState { get => self.fromVal; }
-
-	/// Action label identifying this transition.
-	@inline @realtime public string actionName { get => self.actionVal; }
-
-	/// Destination state name.
-	@inline @realtime public string toState { get => self.toVal; }
+/// An action of the app that leads from one state to another, as `QaSuite.addEdge` registered it.
+public struct QaEdge {
+	/// Its place among the edges of the suite, counted from 0.
+	public const i64 id;
+	public const string fromState;
+	public const string actionName;
+	public const string toState;
+	/// Does the action in the app.
+	public const Function<void()> transition;
 
 	/// Display edge label `"from->action->to"`.
-	public string key { get => f"{self.fromVal}->{self.actionVal}->{self.toVal}"; }
-
-	/// Executes the transition action.
-	public void invoke() {
-		self.fnVal();
-	}
+	public string key { get => f"{self.fromState}->{self.actionName}->{self.toState}"; }
 }
 
+/// Something that has to hold in every state.
 struct QaInvariant {
-	public string name;
-	public Function<bool()> check;
-	public QaSeverity severity;
-
-	public QaInvariant(string name, QaSeverity severity, Function<bool()> check) {
-		self.name = name;
-		self.severity = severity;
-		self.check = check;
-	}
+	const string name;
+	const QaSeverity severity;
+	const Function<bool()> check;
 }
 
+/// Actions that a user does one after the other, from the initial state.
 struct QaJourney {
-	public string name;
-	public Vector<string> actions;
-
-	public QaJourney(string name, Vector<string> actions) {
-		self.name = name;
-		self.actions = actions;
-	}
+	const string name;
+	const Vector<string> actions;
 }
 
-/// Immutable coverage, monkey-trace, and budget report emitted by `QaSuite`.
-public class QaCoverageReport {
-	private string suiteNameVal;
-	private bool passedVal;
-	private i64 totalStatesVal;
-	private i64 visitedStatesVal;
-	private i64 totalEdgesVal;
-	private i64 visitedEdgesVal;
-	private Vector<string> unreachableStatesVal;
-	private Vector<string> unreachableEdgesVal;
-	private Vector<QaViolation> violationsVal;
-	private i64 executedStepsVal;
-	private Vector<string> traceVal;
-
-	/// Creates an immutable `QaCoverageReport`.
-	public QaCoverageReport(string suiteName, bool passed, i64 totalStates, i64 visitedStates, i64 totalEdges, i64 visitedEdges, Vector<string> unreachableStates, Vector<string> unreachableEdges, Vector<QaViolation> violations, i64 executedSteps, Vector<string> trace) {
-		self.suiteNameVal = suiteName;
-		self.passedVal = passed;
-		self.totalStatesVal = Math.max(0, totalStates);
-		self.visitedStatesVal = Math.max(0, visitedStates);
-		self.totalEdgesVal = Math.max(0, totalEdges);
-		self.visitedEdgesVal = Math.max(0, visitedEdges);
-		self.unreachableStatesVal = unreachableStates.clone();
-		self.unreachableEdgesVal = unreachableEdges.clone();
-		self.violationsVal = violations.clone();
-		self.executedStepsVal = Math.max(0, executedSteps);
-		self.traceVal = trace.clone();
-	}
-
-	/// Suite name.
-	@inline @realtime public string suiteName { get => self.suiteNameVal; }
-
+/// What a run of a `QaSuite` covered, what it found, and every step that it took. The lists that it gives are the caller's own.
+public struct QaCoverageReport {
+	public const string suiteName;
 	/// Whether all coverage, invariant, journey, and budget checks passed.
-	@inline @realtime public bool passed { get => self.passedVal; }
+	public const bool passed;
+	/// How many states and edges the suite has, and how many of them the run got to.
+	public const i64 totalStates;
+	public const i64 visitedStates;
+	public const i64 totalEdges;
+	public const i64 visitedEdges;
+	/// How many actions the run did.
+	public const i64 executedSteps;
+	private const Vector<string> statesOutOfReach;
+	private const Vector<string> edgesOutOfReach;
+	private const Vector<QaViolation> found;
+	private const Vector<string> steps;
 
-	/// Total registered states.
-	@inline @realtime @range(min = 0) public i64 totalStates { get {
-		i64 v = self.totalStatesVal;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Distinct states visited during the run.
-	@inline @realtime @range(min = 0) public i64 visitedStates { get {
-		i64 v = self.visitedStatesVal;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Total registered directed edges.
-	@inline @realtime @range(min = 0) public i64 totalEdges { get {
-		i64 v = self.totalEdgesVal;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Distinct directed edges traversed during the run.
-	@inline @realtime @range(min = 0) public i64 visitedEdges { get {
-		i64 v = self.visitedEdgesVal;
-		return v >= 0 ? v : 0;
-	} }
+	QaCoverageReport(string suiteName, bool passed, i64 totalStates, i64 totalEdges, QaRun run, Vector<string> unreachableStates, Vector<string> unreachableEdges) {
+		self.suiteName = suiteName;
+		self.passed = passed;
+		self.totalStates = totalStates;
+		self.visitedStates = run.visitedStates.length;
+		self.totalEdges = totalEdges;
+		self.visitedEdges = run.visitedEdges.length;
+		self.executedSteps = run.executed;
+		self.statesOutOfReach = unreachableStates;
+		self.edgesOutOfReach = unreachableEdges;
+		self.found = run.violations;
+		self.steps = run.trace;
+	}
 
 	/// Percentage of registered states covered (`0.0..100.0`).
-	@inline @realtime public f64 stateCoveragePct { get => self.totalStatesVal > 0 ? (f64(self.visitedStatesVal) * 100.0) / f64(self.totalStatesVal) : 100.0; }
+	@inline @realtime public f64 stateCoveragePct { get => self.totalStates > 0 ? f64(self.visitedStates) * 100.0 / f64(self.totalStates) : 100.0; }
 
 	/// Percentage of registered edges covered (`0.0..100.0`), or `null` when the suite has none.
-	@inline @realtime public f64? edgeCoveragePct { get => self.totalEdgesVal > 0 ? (f64(self.visitedEdgesVal) * 100.0) / f64(self.totalEdgesVal) : null; }
+	@inline @realtime public f64? edgeCoveragePct { get => self.totalEdges > 0 ? f64(self.visitedEdges) * 100.0 / f64(self.totalEdges) : null; }
 
-	/// States unreachable from the suite's initial state (defensive copy).
-	public Vector<string> unreachableStates { get => self.unreachableStatesVal.clone(); }
+	/// States unreachable from the suite's initial state.
+	public Vector<string> unreachableStates { get => self.statesOutOfReach.clone(); }
 
-	/// Edge labels unreachable from the suite's initial state (defensive copy).
-	public Vector<string> unreachableEdges { get => self.unreachableEdgesVal.clone(); }
+	/// Edge labels unreachable from the suite's initial state.
+	public Vector<string> unreachableEdges { get => self.edgesOutOfReach.clone(); }
 
-	/// All violations recorded during the run (defensive copy).
-	public Vector<QaViolation> violations { get => self.violationsVal.clone(); }
-
-	/// Total transition steps executed.
-	@inline @realtime @range(min = 0) public i64 executedSteps { get {
-		i64 v = self.executedStepsVal;
-		return v >= 0 ? v : 0;
-	} }
+	/// All violations recorded during the run.
+	public Vector<QaViolation> violations { get => self.found.clone(); }
 
 	/// Every action in the order it ran, with `<reset>` where the app was put back in its initial state, so that doing the
-	/// same again leads to the same place (defensive copy).
-	public Vector<string> trace { get => self.traceVal.clone(); }
+	/// same again leads to the same place.
+	public Vector<string> trace { get => self.steps.clone(); }
 
 	/// Serializes this report into a `JSONValue.Object`.
 	public JSONValue toJSONValue() {
-		Vector<JSONValue> unStates = Vector<JSONValue>(self.unreachableStatesVal.length);
-		for s in self.unreachableStatesVal {
-			unStates.push(JSONValue.Text(s));
-		}
-		Vector<JSONValue> unEdges = Vector<JSONValue>(self.unreachableEdgesVal.length);
-		for e in self.unreachableEdgesVal {
-			unEdges.push(JSONValue.Text(e));
-		}
-		Vector<JSONValue> viols = Vector<JSONValue>(self.violationsVal.length);
-		for v in self.violationsVal {
-			viols.push(v.toJSONValue());
-		}
-		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj["suite"] = JSONValue.Text(self.suiteNameVal);
-		obj["passed"] = JSONValue.Bool(self.passedVal);
-		obj["total_states"] = JSONValue.Int(self.totalStatesVal);
-		obj["visited_states"] = JSONValue.Int(self.visitedStatesVal);
-		obj["total_edges"] = JSONValue.Int(self.totalEdgesVal);
-		obj["visited_edges"] = JSONValue.Int(self.visitedEdgesVal);
-		obj["state_coverage_pct"] = JSONValue.Number(self.stateCoveragePct);
 		f64? covered = self.edgeCoveragePct;
-		obj["edge_coverage_pct"] = covered != null ? JSONValue.Number(covered) : Measure.json(null);
-		obj["executed_steps"] = JSONValue.Int(self.executedStepsVal);
-		obj["unreachable_states"] = JSONValue.Array(unStates);
-		obj["unreachable_edges"] = JSONValue.Array(unEdges);
-		obj["violations"] = JSONValue.Array(viols);
-		return JSONValue.Object(obj);
+		return JSONValue.Object({
+			"suite": JSONValue.Text(self.suiteName),
+			"passed": JSONValue.Bool(self.passed),
+			"total_states": JSONValue.Int(self.totalStates),
+			"visited_states": JSONValue.Int(self.visitedStates),
+			"total_edges": JSONValue.Int(self.totalEdges),
+			"visited_edges": JSONValue.Int(self.visitedEdges),
+			"state_coverage_pct": JSONValue.Number(self.stateCoveragePct),
+			"edge_coverage_pct": covered != null ? JSONValue.Number(covered) : Measure.json(null),
+			"executed_steps": JSONValue.Int(self.executedSteps),
+			"unreachable_states": JSONValue.Array(self.statesOutOfReach.map((name) => JSONValue.Text(name))),
+			"unreachable_edges": JSONValue.Array(self.edgesOutOfReach.map((key) => JSONValue.Text(key))),
+			"violations": JSONValue.Array(self.found.map((violation) => violation.toJSONValue()))
+		});
 	}
 
 	/// Serializes this report to JSON text.
@@ -407,17 +289,18 @@ class QaRun {
 
 /// Deterministic finite-state graph QA harness covering 100% of reachable states/edges, journeys, `PCG32` monkey walks, and optional live-Hz budgets.
 public class QaSuite {
-	private string suiteNameVal;
-	private string initialStateVal;
-	private Function<void()> resetFn;
-	private Function<string()> currentStateFn;
-	private QaBudget? activeBudget;
-	private Vector<string> stateList;
-	private Set<string> stateSet;
-	private Vector<QaEdge> edgeList;
-	private Map<string, Vector<QaEdge>> outgoing;
-	private Vector<QaInvariant> invariants;
-	private Vector<QaJourney> journeys;
+	public const string name;
+	/// What a run may cost at most, or `null` to check only coverage and invariants.
+	public QaBudget? budget;
+	private string initialState;
+	private Function<void()> resetState;
+	private Function<string()> currentState;
+	private Vector<string> states = Vector<string>();
+	private Vector<QaEdge> edges = Vector<QaEdge>();
+	/// The edges that start in each state.
+	private Map<string, Vector<QaEdge>> outgoing = Map<string, Vector<QaEdge>>();
+	private Vector<QaInvariant> invariants = Vector<QaInvariant>();
+	private Vector<QaJourney> journeys = Vector<QaJourney>();
 	private FrameTally recorded = FrameTally();
 
 	/// Creates a `QaSuite` rooted at `initialState`. `resetState` puts the app there, and `currentState` names the
@@ -426,30 +309,12 @@ public class QaSuite {
 		if (name.isEmpty || initialState.isEmpty) {
 			throw InvalidArgumentError("QaSuite name and initialState must not be empty");
 		}
-		self.suiteNameVal = name;
-		self.initialStateVal = initialState;
-		self.resetFn = resetState;
-		self.currentStateFn = currentState;
-		self.activeBudget = budget;
-		self.stateList = Vector<string>();
-		self.stateSet = Set<string>();
-		self.edgeList = Vector<QaEdge>();
-		self.outgoing = Map<string, Vector<QaEdge>>();
-		self.invariants = Vector<QaInvariant>();
-		self.journeys = Vector<QaJourney>();
+		self.name = name;
+		self.initialState = initialState;
+		self.resetState = resetState;
+		self.currentState = currentState;
+		self.budget = budget;
 		self.addState(initialState);
-	}
-
-	/// Suite name.
-	@inline @realtime public string name { get => self.suiteNameVal; }
-
-	/// Configured `QaBudget`, or `null` when enforcing graph coverage and invariants only.
-	@inline @realtime public QaBudget? budget { get => self.activeBudget; }
-
-	/// Replaces or clears the active `QaBudget`.
-	public QaSuite setBudget(QaBudget? budget) {
-		self.activeBudget = budget;
-		return self;
 	}
 
 	/// Registers state `stateName` (idempotent).
@@ -457,11 +322,9 @@ public class QaSuite {
 		if (stateName.isEmpty) {
 			throw InvalidArgumentError("stateName must not be empty");
 		}
-		if (!self.stateSet.has(stateName)) {
-			Vector<QaEdge> edges = Vector<QaEdge>();
-			self.stateSet.add(stateName);
-			self.stateList.push(stateName);
-			self.outgoing[stateName] = edges;
+		if (!self.outgoing.has(stateName)) {
+			self.states.push(stateName);
+			self.outgoing[stateName] = Vector<QaEdge>();
 		}
 		return self;
 	}
@@ -473,8 +336,8 @@ public class QaSuite {
 		}
 		self.addState(fromState);
 		self.addState(toState);
-		QaEdge edge = QaEdge(fromState, actionName, toState, action, self.edgeList.length);
-		self.edgeList.push(edge);
+		QaEdge edge = QaEdge(self.edges.length, fromState, actionName, toState, action);
+		self.edges.push(edge);
 		self.outgoing[fromState]?.push(edge);
 		return self;
 	}
@@ -500,7 +363,7 @@ public class QaSuite {
 	/// Records one real frame for budget enforcement: its time, and its allocations and the process's memory when
 	/// the caller measured them. A suite that is given no frame holds its own steps to the budget.
 	@realtime public void recordFrameSample(i64 frameNanos, i64? allocDelta = null, i64? rssBytes = null) {
-		self.recorded.record(frameNanos > 0 ? frameNanos : null, allocDelta, rssBytes, self.activeBudget);
+		self.recorded.record(frameNanos > 0 ? frameNanos : null, allocDelta, rssBytes, self.budget);
 	}
 
 	/// Forgets every recorded frame.
@@ -511,7 +374,7 @@ public class QaSuite {
 	private (Set<string>, Map<string, QaEdge>) bfsFrom(string startState) {
 		Set<string> seen = Set<string>();
 		Map<string, QaEdge> prevEdge = Map<string, QaEdge>();
-		if (!self.stateSet.has(startState)) {
+		if (!self.outgoing.has(startState)) {
 			return (seen, prevEdge);
 		}
 		Deque<string> queue = Deque<string>();
@@ -556,7 +419,7 @@ public class QaSuite {
 
 	/// Computes the BFS shortest path of edges from `fromState` to `toState`, or `null` if unreachable.
 	public Vector<QaEdge>? shortestPath(string fromState, string toState) {
-		if (!self.stateSet.has(fromState) || !self.stateSet.has(toState)) {
+		if (!self.outgoing.has(fromState) || !self.outgoing.has(toState)) {
 			return null;
 		}
 		if (fromState == toState) {
@@ -587,15 +450,15 @@ public class QaSuite {
 	/// Puts the app in the initial state, and returns whether the app says that it is there.
 	private bool reset(QaRun run) {
 		run.trace.push("<reset>");
-		self.resetFn();
-		return self.arrive(run, self.initialStateVal, "<reset>", "reset");
+		self.resetState();
+		return self.arrive(run, self.initialState, "<reset>", "reset");
 	}
 
 	/// Counts `state` as visited when the app says it is there, and returns whether it does.
 	private bool arrive(QaRun run, string state, string edgeName, string how) {
 		string actual = "";
 		try {
-			actual = self.currentStateFn();
+			actual = self.currentState();
 		} catch (IError err) {
 			run.addMisplaced(state, edgeName, f"after {how}, asking the app for its state threw: {err.message()}");
 			return false;
@@ -610,11 +473,11 @@ public class QaSuite {
 
 	/// Runs one transition, timing it when there is a budget, and returns whether the app got where the edge leads.
 	private bool step(QaRun run, QaEdge edge, string label) {
-		bool measured = self.activeBudget != null;
+		bool measured = self.budget != null;
 		i64? start = measured ? Measure.nanos() : null;
 		i64? allocs = measured ? Measure.allocations() : null;
 		try {
-			edge.invoke();
+			edge.transition();
 		} catch (IError err) {
 			run.violations.push(QaViolation(QaSeverity.Error, "edge_threw", f"edge \"{edge.key}\" threw: {err.message()}", edge.fromState, edge.actionName));
 			return false;
@@ -622,7 +485,7 @@ public class QaSuite {
 		if (measured) {
 			i64? made = Measure.between(allocs, Measure.allocations());
 			i64? taken = Measure.between(start, Measure.nanos());
-			run.steps.record(taken, made, null, self.activeBudget);
+			run.steps.record(taken, made, null, self.budget);
 		}
 		run.trace.push(edge.actionName);
 		run.executed += 1;
@@ -649,7 +512,7 @@ public class QaSuite {
 
 	/// Holds the frames the caller recorded, or else this run's own steps, to the budget.
 	private void checkBudget(QaRun run) {
-		QaBudget? budget = self.activeBudget;
+		QaBudget? budget = self.budget;
 		if (budget == null) {
 			return;
 		}
@@ -661,36 +524,36 @@ public class QaSuite {
 	}
 
 	private QaCoverageReport report(QaRun run, bool passed, Vector<string> unreachableStates, Vector<string> unreachableEdges) {
-		return QaCoverageReport(self.suiteNameVal, passed, self.stateList.length, run.visitedStates.length, self.edgeList.length, run.visitedEdges.length, unreachableStates, unreachableEdges, run.violations, run.executed, run.trace);
+		return QaCoverageReport(self.name, passed, self.states.length, self.edges.length, run, unreachableStates, unreachableEdges);
 	}
 
 	/// Computes BFS shortest paths to cover 100% of reachable states and edges, replays all journeys, and checks
 	/// that the app got to every state, the invariants, and the `QaBudget`. A suite without edges has nothing to cover,
 	/// and fails.
 	public QaCoverageReport verifyFullCoverage() {
-		var (reachableStates, prevEdge) = self.bfsFrom(self.initialStateVal);
+		var (reachableStates, prevEdge) = self.bfsFrom(self.initialState);
 		Vector<string> unStates = Vector<string>();
 		Vector<string> unEdges = Vector<string>();
 		QaRun run = QaRun();
 
-		for st in self.stateList {
+		for st in self.states {
 			if (!reachableStates.has(st)) {
 				unStates.push(st);
-				run.violations.push(QaViolation(QaSeverity.Error, "unreachable_state", f"state \"{st}\" is unreachable from \"{self.initialStateVal}\"", st));
+				run.violations.push(QaViolation(QaSeverity.Error, "unreachable_state", f"state \"{st}\" is unreachable from \"{self.initialState}\"", st));
 			}
 		}
 
 		if (self.reset(run)) {
-			self.checkInvariants(self.initialStateVal, "<init>", run.violations);
+			self.checkInvariants(self.initialState, "<init>", run.violations);
 		}
 
-		for edge in self.edgeList {
+		for edge in self.edges {
 			if (!reachableStates.has(edge.fromState)) {
 				unEdges.push(edge.key);
-				run.violations.push(QaViolation(QaSeverity.Error, "unreachable_edge", f"edge \"{edge.key}\" is unreachable from \"{self.initialStateVal}\"", edge.fromState, edge.actionName));
+				run.violations.push(QaViolation(QaSeverity.Error, "unreachable_edge", f"edge \"{edge.key}\" is unreachable from \"{self.initialState}\"", edge.fromState, edge.actionName));
 				continue;
 			}
-			Vector<QaEdge> path = self.reconstructPath(self.initialStateVal, edge.fromState, prevEdge);
+			Vector<QaEdge> path = self.reconstructPath(self.initialState, edge.fromState, prevEdge);
 			path.push(edge);
 			bool there = self.reset(run);
 			for next in path {
@@ -702,7 +565,7 @@ public class QaSuite {
 		}
 
 		for journey in self.journeys {
-			string cur = self.initialStateVal;
+			string cur = self.initialState;
 			if (!self.reset(run)) {
 				continue;
 			}
@@ -720,11 +583,11 @@ public class QaSuite {
 			}
 		}
 
-		if (self.edgeList.isEmpty) {
+		if (self.edges.isEmpty) {
 			run.violations.push(QaViolation(QaSeverity.Error, "nothing_to_cover", "the suite has no edges, so it did nothing with the app"));
 		}
 		self.checkBudget(run);
-		bool covered = unStates.isEmpty && unEdges.isEmpty && run.visitedStates.length == self.stateList.length && run.visitedEdges.length == self.edgeList.length;
+		bool covered = unStates.isEmpty && unEdges.isEmpty && run.visitedStates.length == self.states.length && run.visitedEdges.length == self.edges.length;
 		return self.report(run, covered && run.passed, unStates, unEdges);
 	}
 
@@ -736,7 +599,7 @@ public class QaSuite {
 		}
 		PCG32 rng = PCG32(seed);
 		QaRun run = QaRun();
-		string cur = self.initialStateVal;
+		string cur = self.initialState;
 		bool there = self.reset(run);
 		if (there) {
 			self.checkInvariants(cur, "<monkey:init>", run.violations);
@@ -745,7 +608,7 @@ public class QaSuite {
 			Vector<QaEdge>? edges = self.outgoing[cur];
 			if (!there || edges == null || edges.isEmpty) {
 				there = self.reset(run);
-				cur = self.initialStateVal;
+				cur = self.initialState;
 				edges = self.outgoing[cur];
 				if (!there || edges == null || edges.isEmpty) {
 					break;

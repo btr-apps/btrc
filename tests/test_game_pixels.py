@@ -28,9 +28,11 @@ import Library.GPU.PipelineState;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareRaster;
-import Library.Game.Camera;
-import Library.Game.GameTables;
-import Library.Game.Math3D;
+import Library.Geometry.{Camera2D, Camera3D, Frustum};
+import Library.Game.Collider;
+import Library.Geometry.Camera3D;
+import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
+import Library.Core.Collections.Handle;
 import Library.Game.Scene;
 import Library.Game.SceneRenderer;
 
@@ -117,7 +119,7 @@ void check(string name, Camera3D cam, f32 near, f32 far) {
 		f32x3 at = f32x3(0.0, 0.0, -d);
 		bool drawn = drawSquare(cam.viewProjectionMatrix, at, cam.isOrthographic ? f32(2.0) : d * f32(0.2)).count > 0;
 		f32x3? seen = cam.project(at, 64.0, 64.0);
-		bool contained = cam.frustum.containsPoint(at);
+		bool contained = cam.frustum.contains(at);
 		if (drawn != expected[i] || (seen != null) != expected[i] || contained != expected[i]) {
 			ok = false;
 			Console.print(f"{name} depth {d}: drawn={drawn} project={seen != null} frustum={contained}");
@@ -171,23 +173,23 @@ void main() {
 
     def test_a_turned_camera2d_stays_inside_its_world_bounds(self):
         lines = _run_game_prog("""import Library.Core.Math;
-import Library.Game.Camera;
+import Library.Geometry.{Bounds, Camera2D};
 
 void main() {
 	Camera2D cam = Camera2D(800.0, 600.0, 1.0);
-	cam.setWorldBounds(f32x2(0.0, 0.0), f32x2(2000.0, 2000.0));
+	cam.worldBounds = Bounds2D(f32x2(0.0, 0.0), f32x2(2000.0, 2000.0));
 	cam.position = f32x2(0.0, 0.0);
 	Vector<f32> turns = [0.0, 0.785398, 1.5707964, 2.5];
 	for turn in turns {
 		cam.rotation = turn;
 		cam.position = f32x2(0.0, 5000.0);
-		var (lo, hi) = cam.visibleWorldMinMax();
-		Console.print(lo.x > -0.01 && lo.x < 0.01 && hi.y < 2000.01 && hi.y > 1999.99);
+		Bounds2D seen = cam.visibleWorld;
+		Console.print(seen.min.x > -0.01 && seen.min.x < 0.01 && seen.max.y < 2000.01 && seen.max.y > 1999.99);
 	}
 	cam.rotation = 0.0;
 	cam.position = f32x2(0.0, 0.0);
 	cam.rotation = 0.785398;
-	var (after, _) = cam.visibleWorldMinMax();
+	f32x2 after = cam.visibleWorld.min;
 	Console.print(after.x > -0.01 && after.y > -0.01);
 }
 """)
@@ -222,11 +224,11 @@ class Stage {
 /// Runs `body` with a software device whose vertex shader places a square with the entity's matrix and the camera's.
 void onStage(Function<void(Stage)> body) {
 	SoftwareGpuBackend sw = SoftwareGpuBackend();
-	onDevice(sw, sw, body);
+	onDevice(sw, body);
 }
 
-void onDevice(IGpuBackend backend, SoftwareGpuBackend sw, Function<void(Stage)> body) {
-	GpuDevice dev = GpuDevice.create(backend, GpuAdapterInfo("sw", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
+void onDevice(SoftwareGpuBackend sw, Function<void(Stage)> body) {
+	GpuDevice dev = GpuDevice.create(sw, GpuAdapterInfo("sw", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
 	try {
 		sw.registerVertexShader("v", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
 			f32x4x4 world = f32x4x4(inp.attribute(0), inp.attribute(1), inp.attribute(2), inp.attribute(3));
@@ -247,11 +249,11 @@ void onDevice(IGpuBackend backend, SoftwareGpuBackend sw, Function<void(Stage)> 
 	} finally { dev.close(); }
 }
 
-EntityId place(Scene scene, Stage stage, f32x3 at, i32 vertices = 6, i32 sortKey = 0) {
-	EntityId e = scene.spawn("square");
+Handle<Entity> place(Scene scene, Stage stage, f32x3 at, i32 vertices = 6, i32 sortKey = 0) {
+	Handle<Entity> e = scene.spawn("square");
 	scene.setPosition(e, at);
-	scene.setBounds(e, Aabb3D(f32x3(-0.5, -0.5, -0.5), f32x3(0.5, 0.5, 0.5)));
-	scene.setRenderable(e, Renderable(stage.pipe.id, vertices, 0, 0, 0, 0, sortKey));
+	scene.setBounds(e, Bounds3D(f32x3(-0.5, -0.5, -0.5), f32x3(0.5, 0.5, 0.5)));
+	scene.setRenderable(e, Renderable(stage.pipe.id, vertices, sortKey = sortKey));
 	return e;
 }
 
@@ -282,44 +284,12 @@ LATE_DEVICE = """
 import Library.GPU.RenderPassDesc;
 
 /// A software device that has finished only the work up to the ticket `done`.
-class LateBackend implements IGpuBackend {
-	public SoftwareGpuBackend software = SoftwareGpuBackend();
+class LateBackend extends SoftwareGpuBackend {
 	public i64 done = 0;
 
-	public LateBackend() {}
-
-	public i64 pollCompletedFence() { return self.done; }
-	public void waitForFence(i64 ticket) {}
-	public void waitUntilIdle() {}
-	@realtime public GpuBackendKind kind { get => self.software.kind; }
-	@realtime public bool isClosed { get => self.software.isClosed; }
-	@realtime public i64 executedDraws { get => self.software.executedDraws; }
-	@realtime public i64 executedDispatches { get => self.software.executedDispatches; }
-	@realtime public i64 executedCopies { get => self.software.executedCopies; }
-	@realtime public i64 executedBarriers { get => self.software.executedBarriers; }
-	public i64 createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label) { return self.software.createBuffer(byteLength, alignedByteLength, usage, label); }
-	public void writeBufferBytes(i64 bufferId, i64 dstOffset, MemoryRange<u8> src) { self.software.writeBufferBytes(bufferId, dstOffset, src); }
-	public void readBufferInto(i64 bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) { self.software.readBufferInto(bufferId, srcOffset, dst, dstOffset, byteCount); }
-	@noThrow public void destroyBuffer(i64 bufferId) { self.software.destroyBuffer(bufferId); }
-	public GpuResourceState? bufferState(i64 bufferId) { return self.software.bufferState(bufferId); }
-	public (i64, i64) createTexture(i32 width, i32 height, i32 arrayLayers, i32 mipLevels, GpuFormat format, u32 usage, i64 rowPitchAlignment, i64 maxMemoryBytes, string label) { return self.software.createTexture(width, height, arrayLayers, mipLevels, format, usage, rowPitchAlignment, maxMemoryBytes, label); }
-	public (i64, i64) createTextureWithDesc(GpuTextureDesc desc, i64 rowPitchAlignment, i64 maxMemoryBytes) { return self.software.createTextureWithDesc(desc, rowPitchAlignment, maxMemoryBytes); }
-	public i64 textureMipRowPitch(i64 textureId, i32 mipLevel) { return self.software.textureMipRowPitch(textureId, mipLevel); }
-	public i64 textureMipByteSize(i64 textureId, i32 mipLevel) { return self.software.textureMipByteSize(textureId, mipLevel); }
-	public MemoryRange<u8> readTextureMipBytes(i64 textureId, i32 mipLevel, i32 layer) { return self.software.readTextureMipBytes(textureId, mipLevel, layer); }
-	@noThrow public void destroyTexture(i64 textureId) { self.software.destroyTexture(textureId); }
-	public GpuResourceState? textureState(i64 textureId) { return self.software.textureState(textureId); }
-	public i64 createSampler(SamplerDesc desc) { return self.software.createSampler(desc); }
-	@noThrow public void destroySampler(i64 samplerId) { self.software.destroySampler(samplerId); }
-	public i64 createRenderPipeline(RenderPipelineDesc desc) { return self.software.createRenderPipeline(desc); }
-	@noThrow public void destroyRenderPipeline(i64 pipelineId) { self.software.destroyRenderPipeline(pipelineId); }
-	public i64 createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) { return self.software.createComputePipeline(entryPoint, workgroupX, workgroupY, workgroupZ, label); }
-	public i64 createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) { return self.software.createComputePipelineFromShader(shader, label, specializationConstants); }
-	@noThrow public void destroyComputePipeline(i64 pipelineId) { self.software.destroyComputePipeline(pipelineId); }
-	public IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle) { return self.software.createSwapchain(desc, nativeSurfaceHandle); }
-	public void submitCommandBuffer(GpuCommandBuffer cmdBuf, i32 maxBindGroups, i32 maxVertexBuffers, i64 fenceTicket = 0) { self.software.submitCommandBuffer(cmdBuf, maxBindGroups, maxVertexBuffers, fenceTicket); }
-	public void submitAndPresent(GpuCommandBuffer cmdBuf, IGpuSwapchain swapchain, SwapchainFrame frame, i32 maxBindGroups, i32 maxVertexBuffers, i64 fenceTicket, i64? nowNs) { self.software.submitAndPresent(cmdBuf, swapchain, frame, maxBindGroups, maxVertexBuffers, fenceTicket, nowNs); }
-	@noThrow public void closeBackend() { self.software.closeBackend(); }
+	public LateBackend() { super(); }
+	public override i64 pollCompletedFence() { return self.done; }
+	public override i64 finishedNs(i64 ticket) { return ticket <= self.done ? super.finishedNs(ticket) : 0; }
 }
 """
 
@@ -330,9 +300,9 @@ class ScenePixels(unittest.TestCase):
 void check(Stage stage) {
 	Scene scene = Scene();
 	Camera3D cam = front();
-	EntityId left = place(scene, stage, f32x3(-2.0, 0.0, 0.0));
-	EntityId middle = place(scene, stage, f32x3(0.0, 0.0, 0.0));
-	EntityId right = place(scene, stage, f32x3(2.0, 0.0, 0.0));
+	Handle<Entity> left = place(scene, stage, f32x3(-2.0, 0.0, 0.0));
+	Handle<Entity> middle = place(scene, stage, f32x3(0.0, 0.0, 0.0));
+	Handle<Entity> right = place(scene, stage, f32x3(2.0, 0.0, 0.0));
 
 	GpuCommandBuffer cmd = stage.draw(scene, cam);
 	Console.print(f"three apart: {stage.redAt(cam, f32x3(-2.0, 0.0, 0.0))} {stage.redAt(cam, f32x3(0.0, 0.0, 0.0))} {stage.redAt(cam, f32x3(2.0, 0.0, 0.0))} gap {stage.redAt(cam, f32x3(1.0, 0.0, 0.0))} draws {cmd.drawCount}");
@@ -364,12 +334,12 @@ void main() { onStage(check); }
 void check(Stage stage) {
 	Scene scene = Scene();
 	Camera3D cam = front();
-	EntityId bar = place(scene, stage, f32x3(-2.0, 0.0, 0.0));
+	Handle<Entity> bar = place(scene, stage, f32x3(-2.0, 0.0, 0.0));
 	scene.setScale(bar, f32x3(3.0, 0.4, 1.0));
 	scene.setRotation(bar, Quaternion.fromAxisAngle(f32x3(0.0, 0.0, 1.0), 1.5707964));
-	EntityId parent = scene.spawn("parent");
+	Handle<Entity> parent = scene.spawn("parent");
 	scene.setPosition(parent, f32x3(2.0, 1.0, 0.0));
-	EntityId child = place(scene, stage, f32x3(0.0, 1.0, 0.0));
+	Handle<Entity> child = place(scene, stage, f32x3(0.0, 1.0, 0.0));
 	scene.setParent(child, parent);
 	place(scene, stage, f32x3(2.0, -2.0, 0.0), 3, 5);
 
@@ -429,7 +399,7 @@ void check(Stage stage) {
 	}
 	Console.print(f"camera moved 10 times: uploads {stage.renderer.instanceUploadCount}, commands {stage.renderer.commandRebuildCount}, draws {stage.renderer.batchedDrawCount}, visible {stage.renderer.visibleSlotCount}");
 
-	EntityId moving = place(scene, stage, f32x3(0.0, 3.0, 0.0));
+	Handle<Entity> moving = place(scene, stage, f32x3(0.0, 3.0, 0.0));
 	for (i64 i = 0; i < 10; i += 1) {
 		scene.setPosition(moving, f32x3(f32(i) * 0.1, 3.0, 0.0));
 		stage.draw(scene, cam);
@@ -516,7 +486,7 @@ void check(LateBackend late, Stage stage) {
 
 void main() {
 	LateBackend late = LateBackend();
-	onDevice(late, late.software, (stage) => { check(late, stage); });
+	onDevice(late, (stage) => { check(late, stage); });
 }
 """)
         self.assertEqual(lines, [
@@ -605,7 +575,7 @@ void main() { onStage(check); }
         lines = _run_game_prog(SCENE + """
 import Library.Core.Runtime;
 
-i64 allocations(Stage stage, Scene scene, Camera3D cam, EntityId moving, i64 frames, bool submits) {
+i64 allocations(Stage stage, Scene scene, Camera3D cam, Handle<Entity> moving, i64 frames, bool submits) {
 	i64 most = 0;
 	for (i64 i = 0; i < frames; i += 1) {
 		// The camera turns, so that entities come and go, and one entity moves.
@@ -628,7 +598,7 @@ void check(Stage stage) {
 	for (i64 i = 0; i < 400; i += 1) {
 		place(scene, stage, f32x3(f32(i % 40) - f32(20.0), f32(i / 40) - f32(5.0), 0.0));
 	}
-	EntityId moving = place(scene, stage, f32x3(0.0, 3.0, 0.0));
+	Handle<Entity> moving = place(scene, stage, f32x3(0.0, 3.0, 0.0));
 	Camera3D cam = front();
 	allocations(stage, scene, cam, moving, 24, true);
 	i64 uploads = stage.renderer.instanceUploadCount;
@@ -644,7 +614,7 @@ void main() { onStage(check); }
         lines = _run_game_prog(SCENE + """
 void check(Stage stage) {
 	Scene scene = Scene();
-	EntityId moving = place(scene, stage, f32x3(0.0, 0.0, 0.0));
+	Handle<Entity> moving = place(scene, stage, f32x3(0.0, 0.0, 0.0));
 	Camera3D cam = front();
 	FrameStream stream = FrameStream(60, 3);
 	while (stream.acquireNextFrame(0, 1000000) != null) {

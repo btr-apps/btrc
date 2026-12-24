@@ -39,11 +39,11 @@ class FailingFrames(unittest.TestCase):
         lines = _run_game_prog(FRAMES + """
 void check(LateBackend late, Stage stage) {
 	Scene scene = Scene();
-	EntityId good = place(scene, stage, f32x3(0.0, 0.0, 0.0));
+	Handle<Entity> good = place(scene, stage, f32x3(0.0, 0.0, 0.0));
 	Camera3D cam = front();
 	FrameStream stream = FrameStream(60, 3);
-	EntityId bad = scene.spawn("no such pipeline");
-	scene.setRenderable(bad, Renderable(987654, 6, 0, 0, 0, 0, 1));
+	Handle<Entity> bad = scene.spawn("no such pipeline");
+	scene.setRenderable(bad, Renderable(Handle<GpuRenderPipeline>(987654), 6, sortKey = 1));
 	i64 failed = 0;
 	for (i64 i = 0; i < 300; i += 1) {
 		scene.setPosition(good, f32x3(f32(i) * f32(0.001), 0.0, 0.0));
@@ -66,7 +66,7 @@ void check(LateBackend late, Stage stage) {
 
 void main() {
 	LateBackend late = LateBackend();
-	onDevice(late, late.software, (Stage stage) => { check(late, stage); });
+	onDevice(late, (Stage stage) => { check(late, stage); });
 }
 """)
         self.assertEqual(lines, ["failed 300, instance buffers 1", "in flight 0, shown 0, dropped 0", "frame 1", "frame 2", "frame 3", "dropped",
@@ -76,7 +76,7 @@ void main() {
         lines = _run_game_prog(FRAMES + """
 void check(Stage stage) {
 	Scene scene = Scene();
-	EntityId square = place(scene, stage, f32x3(0.0, 0.0, 0.0));
+	Handle<Entity> square = place(scene, stage, f32x3(0.0, 0.0, 0.0));
 	Camera3D cam = front();
 	FrameStream stream = FrameStream(60, 3);
 	i64 refused = 0;
@@ -103,7 +103,7 @@ class ShownFrames(unittest.TestCase):
         lines = _run_game_prog(FRAMES + """
 void check(Stage stage) {
 	Scene scene = Scene();
-	EntityId square = place(scene, stage, f32x3(0.0, 0.0, 0.0));
+	Handle<Entity> square = place(scene, stage, f32x3(0.0, 0.0, 0.0));
 	Camera3D cam = front();
 	IGpuSwapchain window = stage.dev.createSwapchain(SwapchainDesc(64, 64, 60));
 	try {
@@ -192,23 +192,23 @@ class ChangedScenes(unittest.TestCase):
         lines = _run_game_prog(CHANGES + """
 void check(Stage stage) {
 	Scene scene = Scene();
-	Vector<EntityId> squares = [];
+	Vector<Handle<Entity>> squares = [];
 	for (i64 i = 0; i < SQUARES; i += 1) {
 		squares.push(place(scene, stage, f32x3(f32(i % 20) - f32(10.0), f32(i / 20) - f32(7.0), 0.0)));
 	}
 	Camera3D cam = front();
 	stage.draw(scene, cam);
-	Function<void(string, Function<void(EntityId, i64)>)> after = (string name, Function<void(EntityId, i64)> change) => {
+	Function<void(string, Function<void(Handle<Entity>, i64)>)> after = (string name, Function<void(Handle<Entity>, i64)> change) => {
 		i64 slots = stage.renderer.slotRebuildCount;
 		i64 commands = stage.renderer.commandRebuildCount;
 		i64 most = allocations(stage, scene, cam, (i64 i) => { for square in squares { change(square, i); } });
 		Console.print(f"{name}: {most} allocations, slots {stage.renderer.slotRebuildCount - slots}, commands {stage.renderer.commandRebuildCount - commands}");
 	};
-	after("velocity", (EntityId e, i64 i) => { scene.setVelocity(e, f32x3(f32(i), 0.0, 0.0)); });
-	after("flags", (EntityId e, i64 i) => { scene.setUserFlags(e, u32(i) << 5); });
-	after("more flags", (EntityId e, i64 i) => { if (i % 2 == 0) { scene.addUserFlags(e, 1 << 9); } else { scene.removeUserFlags(e, 1 << 9); } });
-	after("layers", (EntityId e, i64 i) => { scene.setLayerMask(e, u32(i)); });
-	after("collider", (EntityId e, i64 i) => { scene.setCollider(e, i % 2 == 0 ? ColliderComponent(ColliderShape.Sphere) : null); });
+	after("velocity", (Handle<Entity> e, i64 i) => { scene.setVelocity(e, f32x3(f32(i), 0.0, 0.0)); });
+	after("flags", (Handle<Entity> e, i64 i) => { scene.setUserFlags(e, u32(i) << 5); });
+	after("more flags", (Handle<Entity> e, i64 i) => { if (i % 2 == 0) { scene.addUserFlags(e, 1 << 9); } else { scene.removeUserFlags(e, 1 << 9); } });
+	after("layers", (Handle<Entity> e, i64 i) => { scene.setLayerMask(e, u32(i)); });
+	after("collider", (Handle<Entity> e, i64 i) => { scene.setCollider(e, i % 2 == 0 ? ColliderComponent(ColliderShape.Sphere) : null); });
 }
 
 void main() { onStage(check); }
@@ -219,15 +219,15 @@ void main() { onStage(check); }
         lines = _run_game_prog(CHANGES + """
 void check(Stage stage) {
 	Scene scene = Scene();
-	Vector<EntityId> squares = [];
+	Vector<Handle<Entity>> squares = [];
 	for (i64 i = 0; i < SQUARES; i += 1) {
 		squares.push(place(scene, stage, f32x3(f32(i % 20) - f32(10.0), f32(i / 20) - f32(7.0), 0.0)));
 	}
 	Camera3D cam = front();
 	i64 slots = stage.renderer.slotRebuildCount;
-	i64 most = allocations(stage, scene, cam, (i64 i) => { scene.setRenderable(squares[i * 5], Renderable(stage.pipe.id, 6, 0, 0, 0, 0, i32(i % 3))); });
+	i64 most = allocations(stage, scene, cam, (i64 i) => { scene.setRenderable(squares[i * 5], Renderable(stage.pipe.id, 6, sortKey = i32(i % 3))); });
 	Console.print(f"look: {most} allocations, slots {stage.renderer.slotRebuildCount - slots}");
-	most = allocations(stage, scene, cam, (i64 i) => { scene.setBounds(squares[i], Aabb3D(f32x3(-0.5, -0.5, -0.5), f32x3(f32(i), 0.5, 0.5))); });
+	most = allocations(stage, scene, cam, (i64 i) => { scene.setBounds(squares[i], Bounds3D(f32x3(-0.5, -0.5, -0.5), f32x3(f32(i), 0.5, 0.5))); });
 	Console.print(f"bounds: {most} allocations");
 	most = allocations(stage, scene, cam, (i64 i) => { scene.destroy(squares[SQUARES - 1 - i]); });
 	Console.print(f"fewer: {most} allocations, slots {stage.renderer.retainedSlotCount}");
@@ -244,7 +244,7 @@ void main() { onStage(check); }
         lines = _run_game_prog(CHANGES + """
 void check(Stage stage) {
 	Scene scene = Scene();
-	Vector<EntityId> squares = [];
+	Vector<Handle<Entity>> squares = [];
 	for (i64 i = 0; i < 200; i += 1) {
 		squares.push(place(scene, stage, f32x3(0.0, 0.0, 0.0), i32(6 + i), i32(i * i % 7)));
 	}
@@ -252,7 +252,7 @@ void check(Stage stage) {
 	Console.print(drawn(stage.draw(scene, cam)));
 	// The last square takes the place of the first one, and gets the lowest key.
 	scene.destroy(squares[0]);
-	scene.setRenderable(squares[199], Renderable(stage.pipe.id, 205, 0, 0, 0, 0, -1));
+	scene.setRenderable(squares[199], Renderable(stage.pipe.id, 205, sortKey = -1));
 	Console.print(drawn(stage.draw(scene, cam)));
 	scene.setRenderable(squares[1], null);
 	scene.setVisible(squares[7], false);

@@ -349,7 +349,7 @@ void main() {
         elf_path.write_bytes(_make_synthetic_elf64())
         lines = self._run("""import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.Env;
 import Library.System.File;
 import Library.System.Symbols;
@@ -592,8 +592,7 @@ void main() {
 
         # 2. Cross-target ISO C11 -pedantic-errors verification on web (+ live C11 oracle), windows, and host (Core + System + Testing ONLY!)
         cross_pkg = self._pkg(
-            """import Library.Core.Commands.Commands;
-import Library.Core.Compression.Zip;
+            """import Library.Core.Compression.Zip;
 import Library.Core.Math.Int128;
 import Library.Core.Text.Regex;
 import Library.Core.Time.DateTime;
@@ -626,8 +625,6 @@ void main() {
 	Expect.isTrue(d2.subtract(Duration.fromSeconds(60)) == DateTime(2025, 12, 31, 23, 59, 0, 0));
 	Int128 i1 = Int128.one();
 	Expect.isTrue(i1 == Int128.fromI64(1) && Int128.fromI64(3).bitAnd(Int128.fromI64(5)) == i1 && Int128.fromI64(3).bitOr(Int128.fromI64(5)) == Int128.fromI64(7) && Int128.fromI64(3).bitXor(Int128.fromI64(5)) == Int128.fromI64(6) && Int128.zero().bitNot() == Int128.fromI64(-1));
-	Expect.isTrue(CommandParam("x", ParamKind.Int, true, "d") == CommandParam("x", ParamKind.Int, true, "d"));
-	Expect.isTrue(JournalEntry(1, JournalEventKind.Exec, "cmd", "{}", 10) == JournalEntry(1, JournalEventKind.Exec, "cmd", "{}", 10));
 	Expect.isTrue(RegexMatch(1, 3, "ab") == RegexMatch(1, 3, "ab"));
 	Expect.isTrue(ZipEntry("f.txt", 0, 0, 0, 0, 0) == ZipEntry("f.txt", 0, 0, 0, 0, 0));
 	Expect.isTrue(StallEvent(0, 10, 20, 1, QaPhase.Input, 0, "fn") == StallEvent(0, 10, 20, 1, QaPhase.Input, 0, "fn"));

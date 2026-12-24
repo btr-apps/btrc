@@ -9,6 +9,10 @@
 	"-ffp-contract=off", replace)
 @flags("-lkernel32", "-lws2_32", "-municode", stage = link)
 @flags("-Wl,--gc-sections", stage = link, profile = release)
+@flags("-O2", stage = source, replace)
+@flags("-O2", profile = static, replace)
+@flags("-O2", profile = shared, replace)
+@flags("{name}.dll", stage = name, profile = shared, replace)
 @flags("-municode", stage = link, profile = live, replace)
 @predefined("_WIN32", "_WIN32_WINNT=0x0a00", "_WIN64", "__BIGGEST_ALIGNMENT__=16", "__BITINT_MAXWIDTH__=8388608",
 	"__FLT16_DECIMAL_DIG__=5", "__FLT16_DENORM_MIN__=5.9604644775390625e-8F16", "__FLT16_DIG__=3",
@@ -62,8 +66,15 @@
 @probe("#if !defined(_WIN32)\n#error not Windows\n#endif\nint wmain(void) {\n\treturn 0;\n}\n", extension = "exe")
 target windows;
 
-// What the devices of this system read: a `@gpu` function that the program calls is compiled for it too.
-@emit("static const _Alignas(16) unsigned char dxil__[] = {{ {compiled.dxil:, } }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"dxil\", dxil__, sizeof dxil__ }}, {{ NULL, NULL, 0U }} }};")
+// The C runtime's own. Its header declares it only behind a macro.
+@emit("btrc__random__",
+	helpers = "extern int rand_s(unsigned int *number__);\n\nstatic inline void btrc__random__(uint64_t *number__) {{\n\tunsigned int low__ = 0U;\n\tunsigned int high__ = 0U;\n\tif (rand_s(&low__) != 0 || rand_s(&high__) != 0) {{\n\t\tabort();\n\t}}\n\t*number__ = (uint64_t)high__ << 32 | low__;\n}}")
+@include("stdint.h", "stdlib.h")
+helper random;
+
+// What the devices of this system read: a `@gpu` function that the program calls is compiled for it too. The CUDA
+// device reads PTX, which has compute alone, so a function that PTX can't have has no bytes there.
+@emit("static const _Alignas(16) unsigned char dxil__[] = {{ {compiled.dxil:, } }};\nstatic const _Alignas(16) unsigned char ptx__[] = {{ {compiled.ptx:, |0} }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"dxil\", dxil__, sizeof dxil__ }}, {{ \"ptx\", ptx__, sizeof ptx__ }}, {{ NULL, NULL, 0U }} }};")
 helper gpuShaders;
 
 @emit("_aligned_free")
@@ -71,7 +82,7 @@ helper gpuShaders;
 helper freeObj;
 
 @emit("btrc__try_alloc__",
-	helpers = "static inline void *btrc__try_alloc__(size_t size__, size_t align__, const {helper.slot} *cls__) {{\n\tsize_t use_align__ = align__ > _Alignof(max_align_t) ? align__ : _Alignof(max_align_t);\n\tsize_t alloc_size__ = size__ > 0 ? size__ : use_align__;\n\t{helper.object} *obj__ = _aligned_malloc(alloc_size__, use_align__);\n\tif (obj__ == NULL) {{\n\t\treturn NULL;\n\t}}\n\t{helper.allocations} += 1;\n\tmemset(obj__, 0, alloc_size__);\n\tatomic_init(&obj__->references__, 1);\n\tobj__->class__ = cls__;\n\tatomic_init(&obj__->weak__, NULL);\n\tatomic_init(&obj__->gc_flags__, 0);\n\tobj__->gc_slot__ = -1;\n\treturn obj__;\n}}")
+	helpers = "static inline void *btrc__try_alloc__(size_t size__, size_t align__, const {helper.slot} *cls__) {{\n\tsize_t use_align__ = align__ > _Alignof(max_align_t) ? align__ : _Alignof(max_align_t);\n\tsize_t room__ = {helper.room}(use_align__);\n\tsize_t whole__ = room__ + (size__ > 0 ? size__ : use_align__);\n\tvoid *memory__ = whole__ < size__ ? NULL : _aligned_malloc(whole__, use_align__);\n\tif (memory__ == NULL) {{\n\t\treturn NULL;\n\t}}\n\t{helper.allocations} += 1;\n\tmemset(memory__, 0, whole__);\n\t{helper.object} *object = {helper.bear}(memory__, room__);\n\tatomic_init(&object->references__, {helper.one});\n\tobject->class__ = cls__;\n\treturn object;\n}}")
 @include("malloc.h", "stdatomic.h", "stddef.h", "stdlib.h", "string.h")
 helper tryAlloc;
 
@@ -105,6 +116,21 @@ helper wait;
 @include("windows.h", "stdatomic.h", "stdbool.h", "stddef.h", "stdint.h")
 helper wake;
 
+// The counter's ticks are split into whole seconds and the rest, so that the product with 10^9 fits. The time of day is in
+// units of 100 ns since 1601.
+@emit("btrc__clock__",
+	helpers = "static inline int64_t btrc__clock__(bool since_1970__) {{\n	if (since_1970__) {{\n		FILETIME now__;\n		GetSystemTimePreciseAsFileTime(&now__);\n		return ((int64_t)((uint64_t)now__.dwHighDateTime << 32 | now__.dwLowDateTime) - 116444736000000000) * 100;\n	}}\n	LARGE_INTEGER ticks__;\n	LARGE_INTEGER rate__;\n	(void)QueryPerformanceCounter(&ticks__);\n	(void)QueryPerformanceFrequency(&rate__);\n	return ticks__.QuadPart / rate__.QuadPart * 1000000000 + ticks__.QuadPart % rate__.QuadPart * 1000000000 / rate__.QuadPart;\n}}")
+@include("windows.h", "stdbool.h", "stdint.h")
+helper clock;
+
+// A timer of high resolution ends within about half a millisecond of its time. Windows before version 1803 refuses that
+// kind, and its other timers end with a tick of the system, of which there are 64 in a second. A time below zero counts
+// from now, in units of 100 ns.
+@emit("btrc__pause__",
+	helpers = "static inline void btrc__pause__(int64_t nanos__) {{\n	DWORD access__ = TIMER_MODIFY_STATE | SYNCHRONIZE;\n	HANDLE timer__ = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, access__);\n	if (timer__ == NULL) {{\n		timer__ = CreateWaitableTimerExW(NULL, NULL, 0, access__);\n	}}\n	LARGE_INTEGER due__ = {{ .QuadPart = -((nanos__ - 1) / 100 + 1) }};\n	if (timer__ == NULL || !SetWaitableTimer(timer__, &due__, 0, NULL, NULL, FALSE)) {{\n		Sleep(1);\n	}} else {{\n		(void)WaitForSingleObject(timer__, INFINITE);\n	}}\n	if (timer__ != NULL) {{\n		(void)CloseHandle(timer__);\n	}}\n}}")
+@include("windows.h", "stddef.h", "stdint.h")
+helper pause;
+
 @emit("btrc__thread_run__",
 	helpers = "static DWORD WINAPI btrc__thread_main__(LPVOID raw__) {{\n\t{helper.threadWork}(raw__);\n\treturn 0;\n}}\n\nstatic inline bool btrc__thread_run__(btrc__thread__ *made__) {{\n\tHANDLE thread__ = CreateThread(NULL, 0, btrc__thread_main__, made__, 0, NULL);\n\tif (thread__ != NULL) {{\n\t\t(void)CloseHandle(thread__);\n\t}}\n\treturn thread__ != NULL;\n}}")
 @include("windows.h", "stdbool.h", "stddef.h")
@@ -123,7 +149,7 @@ helper liveImpl;
 // Windows has a program's arguments as UTF-16, and `main` would get them in the code page of the system. An argument
 // with half a surrogate pair, which a file name can have, keeps it as three bytes. Output is what the program wrote:
 // C would write "\r\n" for each "\n".
-@emit("int wmain(int argc__, wchar_t **argv__) {{\n\tbtrc__argc__ = argc__;\n\tbtrc__argv__ = btrc__utf8_args__(argc__, argv__);\n\t(void)_setmode(_fileno(stdout), _O_BINARY);\n\t(void)_setmode(_fileno(stderr), _O_BINARY);\n\t{helper.ownThread} = true;",
+@emit("int wmain(int argc__, wchar_t **argv__) {{\n\tbtrc__argc__ = argc__;\n\tbtrc__argv__ = btrc__utf8_args__(argc__, argv__);\n\t(void)_setmode(_fileno(stdout), _O_BINARY);\n\t(void)_setmode(_fileno(stderr), _O_BINARY);\n\t{helper.ownThread} = true;\n\t{helper.reportAtEnd}();",
 	helpers = "static char **btrc__utf8_args__(int count__, wchar_t **args__) {{\n\tchar **out__ = calloc((size_t)count__ + 1, sizeof(char *));\n\tif (out__ == NULL) {{\n\t\tabort();\n\t}}\n\tfor (int i__ = 0; i__ < count__; i__++) {{\n\t\tconst wchar_t *from__ = args__[i__];\n\t\tchar *to__ = malloc(wcslen(from__) * 3 + 1);\n\t\tif (to__ == NULL) {{\n\t\t\tabort();\n\t\t}}\n\t\tout__[i__] = to__;\n\t\twhile (*from__ != 0) {{\n\t\t\tuint32_t code__ = *from__++;\n\t\t\tif (code__ >= 0xD800 && code__ < 0xDC00 && *from__ >= 0xDC00 && *from__ < 0xE000) {{\n\t\t\t\tcode__ = 0x10000 + ((code__ - 0xD800) << 10) + (uint32_t)(*from__++ - 0xDC00);\n\t\t\t}}\n\t\t\tint more__ = (code__ >= 0x80) + (code__ >= 0x800) + (code__ >= 0x10000);\n\t\t\t*to__++ = (char)((more__ == 0 ? 0 : (0xFF00 >> (more__ + 1)) & 0xFF) | (int)(code__ >> (6 * more__)));\n\t\t\twhile (more__-- > 0) {{\n\t\t\t\t*to__++ = (char)(0x80 | ((code__ >> (6 * more__)) & 0x3F));\n\t\t\t}}\n\t\t}}\n\t\t*to__ = 0;\n\t}}\n\treturn out__;\n}}")
 @include("fcntl.h", "io.h", "stddef.h", "stdint.h", "stdio.h", "stdlib.h", "wchar.h")
 helper entryStart;

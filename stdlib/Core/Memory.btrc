@@ -9,10 +9,10 @@ const i32 OWN_ALLOCATIONS = 0;
 const i32 OWN_PROCESSORS = 1;
 /// The seat of the calling thread in the pool, plus one, an `i64`. It is 0 for a thread that has none.
 const i32 OWN_SEAT = 2;
-/// How many threads run beside the first one, a cell of `i64`. The cycle collector starts only while that is 0.
-const i32 OWN_THREADS = 3;
 /// The pool of the program, an object, and 8 bytes further a cell of `i32`: whether there is a pool.
-const i32 OWN_POOL = 4;
+const i32 OWN_POOL = 3;
+/// A random odd number, a `u64`: the same one for as long as the program runs, and another one in the next run.
+const i32 OWN_SEED = 4;
 
 /// Memory by its address. The target supplies most of these.
 class Memory {
@@ -82,9 +82,6 @@ class Memory {
 
 	/// Writes `length` bytes to standard output (or standard error when `toError` is true) followed by a newline.
 	@blocking(io) @send @native static void writeLine(Address<u8> start, i64 length, bool toError);
-
-	/// Runs the cycle collector and returns how many unreachable cyclic objects were freed.
-	@blocking(compute) @native static i64 collectCycles();
 
 	/// Atomically loads the scalar value in `cell` with `order`. Here and below `cell` is a field or a slot itself.
 	@realtime @native static T atomicLoad<T : scalar>(AtomicCell<T> cell, i32 order);

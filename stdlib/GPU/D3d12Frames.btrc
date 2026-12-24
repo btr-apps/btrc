@@ -9,7 +9,7 @@ import Library.GPU.D3d12Sync;
 import Library.GPU.FrameClock;
 import Library.GPU.RawD3d12;
 import Library.GPU.RenderPassDesc;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 const i64 D3D12_UPLOAD_CHUNK_BYTES = 1048576;
 // Writes to GPU memory wait for the next submission, and get one of their own once this much waits.
@@ -80,15 +80,6 @@ class D3d12UploadArena {
 	}
 }
 
-/// The memory for the commands of one list in one submission.
-class D3d12CommandMemory {
-	ID3D12CommandAllocator allocator;
-
-	D3d12CommandMemory(ID3D12Device dev) {
-		self.allocator = createD3d12Allocator(dev);
-	}
-}
-
 ID3D12CommandAllocator createD3d12Allocator(ID3D12Device dev) {
 	return D3D12Device_createCommandAllocator(dev, D3D12_COMMAND_LIST_TYPE_DIRECT, iidID3D12CommandAllocator());
 }
@@ -97,8 +88,9 @@ ID3D12CommandAllocator createD3d12Allocator(ID3D12Device dev) {
 class D3d12SubmitSlot {
 	// Its place among the slots.
 	i64 number;
-	D3d12CommandMemory commands;
-	D3d12CommandMemory uploadCommands;
+	// The memory for its commands, and for those that copy its uploads.
+	ID3D12CommandAllocator commands;
+	ID3D12CommandAllocator uploadCommands;
 	D3d12UploadArena arena;
 	// Push constants. They have chunks of their own, so that a frame like the last one has them at the same addresses.
 	D3d12UploadArena pushes;
@@ -118,8 +110,8 @@ class D3d12SubmitSlot {
 		D3d12QueryHeapDesc qd = D3d12QueryHeapDesc();
 		qd.setType(D3D12_QUERY_HEAP_TYPE_TIMESTAMP);
 		qd.setCount(2);
-		self.commands = D3d12CommandMemory(dev);
-		self.uploadCommands = D3d12CommandMemory(dev);
+		self.commands = createD3d12Allocator(dev);
+		self.uploadCommands = createD3d12Allocator(dev);
 		self.arena = D3d12UploadArena();
 		self.pushes = D3d12UploadArena();
 		self.times = D3D12Device_createQueryHeap(dev, qd, iidID3D12QueryHeap());
@@ -135,8 +127,8 @@ class D3d12List {
 	// Whether it couldn't be closed. Such a list is lost, and so is the memory that it records into.
 	bool failed = false;
 
-	D3d12List(ID3D12Device dev, D3d12CommandMemory memory) {
-		ID3D12GraphicsCommandList made = createD3d12List(dev, memory.allocator);
+	D3d12List(ID3D12Device dev, ID3D12CommandAllocator memory) {
+		ID3D12GraphicsCommandList made = createD3d12List(dev, memory);
 		D3D12CmdList_close(made);
 		ID3D12CommandListArray one = ID3D12CommandListArray(1);
 		one.set(0, made);
@@ -144,20 +136,22 @@ class D3d12List {
 		self.array = one;
 	}
 
-	/// Starts recording into `memory`, whose last commands the GPU has finished.
-	void begin(ID3D12Device dev, D3d12CommandMemory memory) {
+	/// Starts recording into `memory`, whose last commands the GPU has finished, or into new memory after a list that
+	/// couldn't be closed. Returns the memory that it records into.
+	ID3D12CommandAllocator begin(ID3D12Device dev, ID3D12CommandAllocator memory) {
+		ID3D12CommandAllocator used = memory;
 		if (self.failed) {
-			ID3D12CommandAllocator allocator = createD3d12Allocator(dev);
-			ID3D12GraphicsCommandList made = createD3d12List(dev, allocator);
-			memory.allocator = allocator;
+			used = createD3d12Allocator(dev);
+			ID3D12GraphicsCommandList made = createD3d12List(dev, used);
 			self.commands = made;
 			self.array.set(0, made);
 			self.failed = false;
 		} else {
-			D3D12CmdAlloc_reset(memory.allocator);
-			D3D12CmdList_reset(self.commands, memory.allocator, null);
+			D3D12CmdAlloc_reset(used);
+			D3D12CmdList_reset(self.commands, used, null);
 		}
 		self.open = true;
+		return used;
 	}
 
 	void close() {
@@ -253,7 +247,7 @@ class D3d12SubmitQueue {
 	D3d12SubmitSlot begin() {
 		D3d12SubmitSlot slot = self.nextSlot();
 		slot.pushes.reset();
-		self.list.begin(self.gpu.device, slot.commands);
+		slot.commands = self.list.begin(self.gpu.device, slot.commands);
 		D3D12CmdList_endQuery(self.list.commands, slot.times, D3D12_QUERY_TYPE_TIMESTAMP, 0);
 		return slot;
 	}
@@ -298,7 +292,7 @@ class D3d12SubmitQueue {
 	}
 
 	private void recordUploads(D3d12SubmitSlot slot) {
-		self.uploads.begin(self.gpu.device, slot.uploadCommands);
+		slot.uploadCommands = self.uploads.begin(self.gpu.device, slot.uploadCommands);
 		for u in self.staged {
 			// A buffer in the common state goes to the copy state by itself, and back when the list has run.
 			D3D12CmdList_copyBufferRegion(self.uploads.commands, u.target.resource, u64(u.offset), u.source.buffer.resource, u64(u.source.offset), u64(u.byteCount));

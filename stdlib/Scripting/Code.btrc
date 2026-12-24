@@ -104,15 +104,7 @@ struct Code {
 	/// Whether nothing after this instruction belongs to its block.
 	@noThrow bool endsBlock { get {
 		switch (self.op) {
-			case CodeOp.Call:
-				return true;
-			case CodeOp.Return:
-				return true;
-			case CodeOp.Throw:
-				return true;
-			case CodeOp.Fail:
-				return true;
-			case CodeOp.Count:
+			case CodeOp.Call, CodeOp.Return, CodeOp.Throw, CodeOp.Fail, CodeOp.Count:
 				return true;
 			default:
 				return self.isJump;

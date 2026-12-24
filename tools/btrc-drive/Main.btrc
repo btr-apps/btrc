@@ -7,7 +7,8 @@ import Library.Commands.{Command, CommandArguments, CommandLine, Commands};
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
 import Library.Core.Time.Timer;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
+import Library.Geometry.Rect;
 import Library.System.Directory;
 import Library.System.Env;
 import Library.System.File;
@@ -53,8 +54,7 @@ void registerAll(Commands commands, CommandArguments options) {
 		Command("click", description = "Clicks the place x y, or a node", parameters = [
 			CommandParameter("x", ParameterKind.Number, false, positional = true), CommandParameter("y", ParameterKind.Number, false, positional = true), handle, tag
 		]),
-		Command("drag", description = "Drags from one place to another", parameters = [number("x0"), number("y0"), number("x1"), number("y1"),
-			CommandParameter("steps", ParameterKind.Integer, description = "How many moves it makes", fallback = JSONValue.Int(DRIVER_DEFAULT_DRAG_STEPS), positional = true)]),
+		Command("drag", description = "Drags from one place to another", parameters = [number("x0"), number("y0"), number("x1"), number("y1"), CommandParameter("steps", ParameterKind.Integer, description = "How many moves it makes", fallback = JSONValue.Int(DRIVER_DEFAULT_DRAG_STEPS), positional = true)]),
 		Command("text", description = "Types a text into the field that is named, or that has the focus", parameters = [word("text"), handle, tag]),
 		Command("key", description = "Presses keys such as Primary+Z or Tab", parameters = [word("chord")]),
 		Command("resize", description = "Resizes the window's content", parameters = [number("width"), number("height")]),
@@ -168,7 +168,7 @@ JSONValue shown(JSONValue answer, bool passed) {
 }
 
 JSONValue diff(CommandArguments args) {
-	ImageRegion? roi = args.has("roi") ? CujRunner.parseRoiSpec(args.text("roi")) : null;
+	Rect? roi = args.has("roi") ? CujRunner.parseRoiSpec(args.text("roi")) : null;
 	if (args.has("minChanged") && args.integer("minChanged") < 1) {
 		throw InvalidArgumentError("--min-changed must be at least 1: any two pictures differ in 0 pixels or more");
 	}
@@ -233,7 +233,7 @@ ChildProcess spawnManagedApp(string appBin, Vector<string> appArgs, string sockP
 		try {
 			child.kill(Signal.SIGTERM);
 		} catch (IError ignored) {}
-		Deadline grace = Clock.deadlineAfter(Duration.fromMillis(graceMs > 0 ? graceMs : 1));
+		Deadline grace = Deadline.after(Duration.fromMillis(graceMs > 0 ? graceMs : 1));
 		i64 sleepMs = MANAGED_POLL_INITIAL_MS;
 		while (child.tryWait() == null) {
 			if (grace.isExpired) {
@@ -250,7 +250,7 @@ ChildProcess spawnManagedApp(string appBin, Vector<string> appArgs, string sockP
 }
 
 DriverClient connectManagedApp(ChildProcess child, string appBin, string sockPath, i32 timeoutMs) {
-	Deadline waitSocket = Clock.deadlineAfter(Duration.fromMillis(i64(timeoutMs)));
+	Deadline waitSocket = Deadline.after(Duration.fromMillis(i64(timeoutMs)));
 	string lastErr = "";
 	i64 sleepMs = MANAGED_POLL_INITIAL_MS;
 	while (true) {
@@ -320,7 +320,7 @@ JSONValue runManagedApp(string appBin, Vector<string> appArgs, CujScript? script
 			} finally {
 				client.close();
 			}
-			Deadline waitExit = Clock.deadlineAfter(Duration.fromMillis(i64(timeoutMs)));
+			Deadline waitExit = Deadline.after(Duration.fromMillis(i64(timeoutMs)));
 			i64 sleepMs = MANAGED_POLL_INITIAL_MS;
 			while (child.tryWait() == null) {
 				if (waitExit.isExpired) {

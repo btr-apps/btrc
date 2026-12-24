@@ -25,7 +25,7 @@ from tests import real_headers  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 UI_STDLIB = ROOT / "stdlib" / "UI"
-UI_DEPS = ("Library.Core", "Library.Geometry", "Library.System", "Library.UI")
+UI_DEPS = ("Library.Core", "Library.Commands", "Library.Geometry", "Library.System", "Library.UI")
 
 
 class TestStdlibUiNative(unittest.TestCase):
@@ -228,11 +228,12 @@ void main() {
     def test_widgets_image_binding_picker_zoom_and_local_lod(self):
         """Verifies GridView/StripView bindTile, Inspector picker, and LodRefinery."""
         lines = self._run_prog("""
-import Library.Core.Commands.Commands;
+import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
+import Library.UI.Input.Drag;
 import Library.Geometry.Rect;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -267,13 +268,13 @@ void main() {
 		Handle<View> firstGridImg = Handle();
 		grid.bindTile = (ControlHost h, Handle<View> imgH, Handle<View> _lblH, i64 idx) => {
 			gridBound += 1;
-			if (firstGridImg == 0) {
+			if (firstGridImg.isNone) {
 				firstGridImg = imgH;
 			}
 			h.tree.setImage(imgH, green);
 		};
 		grid.setItemCount(ses.host, 20, 200.0, 180.0);
-		bool gridImgBound = gridBound > 0 && firstGridImg != 0 && ses.tree.imageOf(firstGridImg) != null;
+		bool gridImgBound = gridBound > 0 && !firstGridImg.isNone && ses.tree.imageOf(firstGridImg) != null;
 		grid.setItemCount(ses.host, 0, 200.0, 180.0);
 		bool gridImgCleared = ses.tree.imageOf(firstGridImg) == null;
 
@@ -282,27 +283,20 @@ void main() {
 		Handle<View> firstStripImg = Handle();
 		strip.bindTile = (ControlHost h, Handle<View> imgH, Handle<View> _lblH, i64 idx) => {
 			stripBound += 1;
-			if (firstStripImg == 0) {
+			if (firstStripImg.isNone) {
 				firstStripImg = imgH;
 			}
 			h.tree.setImage(imgH, green);
 		};
 		Vector<string> sItems = ["A", "B", "C"];
 		strip.setItems(ses.host, sItems, 200.0);
-		bool stripImgBound = stripBound >= 3 && firstStripImg != 0 && ses.tree.imageOf(firstStripImg) != null;
+		bool stripImgBound = stripBound >= 3 && !firstStripImg.isNone && ses.tree.imageOf(firstStripImg) != null;
 
 		// Inspector.addPicker + ControlHost.{onSelected, onDoubleClick, onScroll} + cleanup.
 		i64 pickedIdx = -1;
-		ses.commands.register(CommandSpec("codec.select", "Select Codec"), (JSONValue args) => {
-			switch (args) {
-				case JSONValue.Object(fields):
-					JSONValue? v = fields["choice"];
-					if (v != null) {
-						pickedIdx = JSON.asInt(v) || -1;
-					}
-				default:
-			}
-			return CommandOutcome(JSONValue.Null);
+		ses.commands.register(Command("codec.select", "Select Codec", parameters = [CommandParameter("choice", ParameterKind.Integer)]), (args) => {
+			pickedIdx = args.integer("choice");
+			return JSONValue.Null;
 		});
 		Inspector insp = Inspector(ses.host, root, "insp", ses.commands);
 		Vector<string> codecs = ["RAW", "HEIF", "PNG"];
@@ -335,8 +329,8 @@ void main() {
 		i64 previewCalls = 0;
 		i64 commitCalls = 0;
 		f64 committedVal = 0.0;
-		ses.host.onSliderChanged(dragSld, (Handle<View> _h, f64 v, bool commit) => {
-			if (commit) {
+		ses.host.onSliderChanged(dragSld, (_h, v, phase) => {
+			if (phase == DragPhase.End) {
 				commitCalls += 1;
 				committedVal = v;
 			} else {
@@ -358,7 +352,7 @@ void main() {
 		bool noStaleEsc = Math.absFloat(ses.tree.valueOf(dragSld) - 42.0) < 0.01;
 		ses.tree.setEnabled(dragSld, false);
 		bool disDown = ses.dispatchEvent(UiSyntheticEvent.PointerDown(20.0, 20.0, 5000000));
-		bool disGateOk = !disDown && ses.host.capturedHandle == null && !ses.gestures.isActive;
+		bool disGateOk = !disDown && ses.host.capturedHandle.isNone && !ses.gestures.isActive;
 		ses.tree.setEnabled(dragSld, true);
 
 		i64 ptrDbl = 0;
@@ -585,7 +579,7 @@ void main() {
 				string sfVal = "";
 				ses.host.onClick(btn, (Handle<View> _h) => { btnClicks += 1; });
 				ses.host.onToggled(sw, (Handle<View> _h, bool on) => { swCalls += 1; swVal = on; });
-				ses.host.onSliderChanged(sld, (Handle<View> _h, f64 v, bool _commit) => { sldVal = v; });
+				ses.host.onSliderChanged(sld, (_h, v, _phase) => { sldVal = v; });
 				ses.host.onSelected(pk, (Handle<View> _h, i64 idx) => { pkSel = idx; });
 				ses.host.onSelected(seg, (Handle<View> _h, i64 idx) => { segSel = idx; });
 				ses.host.onTextChanged(tf, (Handle<View> _h, string txt) => { tfVal = txt; });
@@ -694,9 +688,9 @@ void main() {
 
     @live_session
     def test_live_macos_os_services(self):
-        """Verifies live macOS Clipboard (named pasteboard), Menu (real NSMenuItem separator & CommandDispatcher), FilePicker panels, and TrayItem."""
+        """Verifies live macOS Clipboard (named pasteboard), Menu (real NSMenuItem separator & Commands), FilePicker panels, and TrayItem."""
         lines = self._run_prog("""
-import Library.Core.Commands.Commands;
+import Library.Commands.{Command, Commands};
 import Library.Core.Data.JSON;
 import Library.UI.Services.Clipboard;
 import Library.UI.Services.FilePicker;
@@ -725,14 +719,14 @@ void main() {
 	string? afterClear = Clipboard.readTextNamed(board);
 	bool clipOk = wOk && rVal == "btrc-native-clip" && afterClear == null;
 
-	// Menu + real NSMenuItem.separatorItem + submenu + disabled item + MenuBar + ContextMenu -> CommandDispatcher.
-	CommandDispatcher cmds = CommandDispatcher();
+	// Menu + real NSMenuItem.separatorItem + submenu + disabled item + MenuBar + ContextMenu -> Commands.
+	Commands cmds = Commands();
 	i64 newCount = 0;
 	i64 subCount = 0;
 	i64 disabledCount = 0;
-	cmds.register(CommandSpec("doc.new", "New"), (JSONValue _a) => { newCount += 1; return CommandOutcome(JSONValue.Null); });
-	cmds.register(CommandSpec("doc.export", "Export"), (JSONValue _a) => { subCount += 1; return CommandOutcome(JSONValue.Null); });
-	cmds.register(CommandSpec("doc.locked", "Locked"), (JSONValue _a) => { disabledCount += 1; return CommandOutcome(JSONValue.Null); });
+	cmds.action("doc.new", "New", () => { newCount += 1; });
+	cmds.action("doc.export", "Export", () => { subCount += 1; });
+	cmds.action("doc.locked", "Locked", () => { disabledCount += 1; });
 
 	Vector<MenuItemSpec> subSpecs = Vector<MenuItemSpec>();
 	subSpecs.push(MenuItemSpec.item("doc.export", "Export PNG", "Mod+Shift+E"));
@@ -893,7 +887,7 @@ void main() { AppKitBackend b = AppKitBackend(); }
 
         # Cross-target windows and web typecheck using portable LodRefinery + Widgets + all 4 Services.
         cross_code = """
-import Library.Core.Commands.Commands;
+import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
@@ -928,7 +922,7 @@ void main() {
 	string? _txt = Clipboard.readText();
 	Clipboard.clear();
 
-	CommandDispatcher cmds = CommandDispatcher();
+	Commands cmds = Commands();
 	Vector<MenuItemSpec> items = Vector<MenuItemSpec>();
 	items.push(MenuItemSpec.item("a", "A"));
 	items.push(MenuItemSpec.separator());
@@ -952,7 +946,7 @@ void main() {
 	UiSession ses = UiSession.headless(128, 96, 120.0, ThemeMode.Dark, 1.0);
 	try {
 		Handle<View> root = ses.host.createNode(ControlKind.Window, "root");
-		UI.split([UI.pane(UI.image(() => RgbaFrame.allocate(32, 24))), UI.pane(UI.canvas((_canvas) => {}), PaneRole.Inspector)]).mount(ses.host, root);
+		UI.split([UI.pane(UI.image(RgbaFrame.allocate(32, 24))), UI.pane(UI.canvas((_canvas) => {}), PaneRole.Inspector)]).mount(ses.host, root);
 		GridView<i64> _gv = GridView<i64>(ses.host, root, "gv");
 		StripView<i64> _sv = StripView<i64>(ses.host, root, "sv");
 		Inspector _insp = Inspector(ses.host, root, "insp", cmds);

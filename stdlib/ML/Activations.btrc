@@ -1,0 +1,57 @@
+//! Activations: the functions that a layer applies to each number, and their slopes. Tensors, the tape and the GPU use the same.
+
+/// Where SiLU is 0 or `x` to the last bit, so that `exp` isn't needed.
+const f64 SILU_LIMIT = 60.0;
+
+/// The root of 2 over pi.
+const f64 GELU_SCALE = 0.7978845608028654;
+const f64 GELU_CUBE = 0.044715;
+
+/// `x`, or 0 if it is below 0. NaN stays NaN.
+@inline @realtime public f32 relu(f32 x) {
+	return x <= f32(0.0) ? f32(0.0) : x;
+}
+
+/// The tanh in GELU's approximation.
+@inline @realtime f64 geluTanh(f64 x) {
+	f64 inner = GELU_SCALE * (x + GELU_CUBE * x * x * x);
+	if (inner > 20.0) {
+		return 1.0;
+	}
+	if (inner < -20.0) {
+		return -1.0;
+	}
+	f64 e2 = Math.exp(2.0 * inner);
+	return (e2 - 1.0) / (e2 + 1.0);
+}
+
+/// GELU, with the approximation through tanh by Hendrycks and Gimpel.
+@inline @realtime public f64 gelu(f64 x) {
+	return 0.5 * x * (1.0 + geluTanh(x));
+}
+
+/// How fast `gelu` grows at `x`.
+@inline @realtime public f64 geluSlope(f64 x) {
+	f64 t = geluTanh(x);
+	return 0.5 * (1.0 + t) + 0.5 * x * (1.0 - t * t) * GELU_SCALE * (1.0 + 3.0 * GELU_CUBE * x * x);
+}
+
+/// SiLU, `x / (1 + exp(-x))`.
+@inline @realtime public f64 silu(f64 x) {
+	if (x < -SILU_LIMIT) {
+		return 0.0;
+	}
+	return x > SILU_LIMIT ? x : x * (1.0 / (1.0 + Math.exp(-x)));
+}
+
+/// How fast `silu` grows at `x`.
+@inline @realtime public f64 siluSlope(f64 x) {
+	if (x < -SILU_LIMIT) {
+		return 0.0;
+	}
+	if (x > SILU_LIMIT) {
+		return 1.0;
+	}
+	f64 part = 1.0 / (1.0 + Math.exp(-x));
+	return part * (1.0 + x * (1.0 - part));
+}

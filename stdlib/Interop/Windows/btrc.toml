@@ -15,12 +15,10 @@ symbols = [
 	"DeleteFileW", "CreateDirectoryW", "RemoveDirectoryW",
 	"GetCurrentProcessId", "GetCurrentThreadId", "QueryPerformanceCounter", "QueryPerformanceFrequency", "Sleep",
 	"WaitForSingleObject", "GetSystemInfo",
-	"InitializeSRWLock", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive",
-	"InitializeConditionVariable", "WakeConditionVariable", "WakeAllConditionVariable",
-	"SleepConditionVariableSRW", "GetSystemPowerStatus",
+	"GetSystemPowerStatus",
 	"BCryptGenRandom",
 	"GENERIC_READ", "GENERIC_WRITE", "CREATE_ALWAYS", "OPEN_EXISTING",
-	"FILE_ATTRIBUTE_NORMAL", "ERROR_TIMEOUT", "INFINITE", "BCRYPT_USE_SYSTEM_PREFERRED_RNG",
+	"FILE_ATTRIBUTE_NORMAL", "BCRYPT_USE_SYSTEM_PREFERRED_RNG",
 ]
 
 [native.bindings.overrides.CreateFileW]
@@ -69,14 +67,6 @@ realtime = true
 parameters = { arg0 = "out" }
 
 [[native.bindings.records]]
-name = "SrwLock"
-c-type = "SRWLOCK"
-
-[[native.bindings.records]]
-name = "ConditionVariable"
-c-type = "CONDITION_VARIABLE"
-
-[[native.bindings.records]]
 name = "LargeInteger"
 c-type = "LARGE_INTEGER"
 by-value = true
@@ -115,10 +105,11 @@ alloc = false
 [[native.bindings]]
 module = "Library.Interop.Windows.RawPath"
 os = ["windows"]
-conventions = "win_path"
-conventions-file = "win_path.btrd"
 sdk-header = ["windows.h"]
 symbols = ["GetFullPathNameW", "GetSystemDirectoryW", "GetTempPathW"]
+
+[native.bindings.resources]
+WinNamePart = { types = ["LPWSTR *"], ownership = "borrowed" }
 
 [native.bindings.overrides.GetFullPathNameW.parameters]
 arg0 = "wide_text"

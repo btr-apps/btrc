@@ -10,7 +10,7 @@ import Library.Audio.Devices.Linux.RawPipeWire;
 import Library.Core.Atomic;
 import Library.Core.Data.JSON;
 import Library.Core.Text.UTF8;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.Sync;
 
 /// How often a thread that waits for the daemon looks, and how long it waits. A sound card that sleeps needs a while.

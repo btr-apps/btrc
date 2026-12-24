@@ -1,0 +1,55 @@
+//! Item: what one slot of an items view shows now.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+
+/// The item that a cell shows. The function that builds a cell gets it once for each slot, and after that the slot shows one
+/// item after another. So a cell reads it where a value can change: `UI.label(photo.value.name)`.
+public class Item<T> {
+	private State<T> shown;
+	private State<i64> place;
+	private State<bool> chosen;
+	/// The key of the item. A command changes the item with it: `photos.changeItem(photo.key, ...)`.
+	public Handle<T> key { get; private set; }
+	private i64 revision;
+
+	Item(T value, Handle<T> key, i64 revision, i64 index) {
+		self.shown = State(value);
+		self.place = State(index);
+		self.chosen = State(false);
+		self.key = key;
+		self.revision = revision;
+	}
+
+	public T value { get => self.shown.value; }
+
+	/// Its place among the items that the view shows, from 0.
+	public i64 index { get => self.place.value; }
+
+	/// Whether it's in the selection of the view.
+	public bool isSelected { get => self.chosen.value; }
+
+	/// Whether the slot has this item, as it is after its last change.
+	bool isCurrent(Handle<T> key, i64 revision) {
+		return self.key == key && self.revision == revision;
+	}
+
+	/// Gives the slot another item, or the same one after a change.
+	void show(T value, Handle<T> key, i64 revision) {
+		self.key = key;
+		self.revision = revision;
+		self.shown.value = value;
+	}
+
+	void setIndex(i64 index) {
+		if (self.place.peek() != index) {
+			self.place.value = index;
+		}
+	}
+
+	void setSelected(bool isSelected) {
+		if (self.chosen.peek() != isSelected) {
+			self.chosen.value = isSelected;
+		}
+	}
+}

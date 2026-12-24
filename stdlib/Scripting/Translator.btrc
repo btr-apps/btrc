@@ -818,9 +818,7 @@ class Translator {
 	/// Whether a constant counts as true, or `null` if the operand isn't one.
 	private static bool? truth(Operand operand, CompiledFunction fn) {
 		switch (operand.kind) {
-			case OperandKind.Register:
-				return null;
-			case OperandKind.Variable:
+			case OperandKind.Register, OperandKind.Variable:
 				return null;
 			case OperandKind.Constant:
 				return fn.chunk.constants[operand.value].isTruthy;

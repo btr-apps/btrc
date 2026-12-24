@@ -26,6 +26,7 @@ import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
+import Library.Geometry.Rect;
 
 const u32 DRAWN = TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC;
 const u32 PLAIN = TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_STORAGE;
@@ -520,7 +521,7 @@ void depths(Rig rig, string name, DepthStencilState state, f32 near, f32 far, Me
 	GpuRenderPipeline pipe = rig.pipeline("shown", GpuTopology.TriangleList, 1, ColorTargetState(GpuFormat.RGBA8Unorm), state); try {
 	GpuTexture color = rig.dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, DRAWN); try {
 	GpuTexture depth = rig.dev.createTexture(4, 4, state.format, DRAWN | TEXTURE_USAGE_SAMPLED); try {
-		drawOnce(rig, RenderPassDesc([cleared(color.id)], DepthStencilAttachmentDesc(depth.id)), pipe, vertices, (GpuCommandEncoder enc) => enc.setViewport(0.0, 0.0, 4.0, 4.0, near, far));
+		drawOnce(rig, RenderPassDesc([cleared(color.id)], DepthStencilAttachmentDesc(depth.id)), pipe, vertices, (GpuCommandEncoder enc) => enc.setViewport(Rect(0.0, 0.0, 4.0, 4.0), near, far));
 		printTexels(name, depth);
 		if (how != null && at != null) {
 			sampled(rig, f"{name}, compared", "compares", how, depth, at);
@@ -538,8 +539,8 @@ void views(Rig rig, MemoryRange<u8> cases) {
 			i64 here = at;
 			vertices.copyRange(0, cases, here + 32, 96);
 			drawOnce(rig, RenderPassDesc([cleared(tex.id)]), pipe, vertices, (GpuCommandEncoder enc) => {
-				enc.setViewport(Bytes.readF32LE(cases, here), Bytes.readF32LE(cases, here + 4), Bytes.readF32LE(cases, here + 8), Bytes.readF32LE(cases, here + 12));
-				enc.setScissor(Bytes.readI32LE(cases, here + 16), Bytes.readI32LE(cases, here + 20), Bytes.readI32LE(cases, here + 24), Bytes.readI32LE(cases, here + 28));
+				enc.setViewport(Rect(f64(Bytes.readF32LE(cases, here)), f64(Bytes.readF32LE(cases, here + 4)), f64(Bytes.readF32LE(cases, here + 8)), f64(Bytes.readF32LE(cases, here + 12))));
+				enc.setScissor(Rect(f64(Bytes.readI32LE(cases, here + 16)), f64(Bytes.readI32LE(cases, here + 20)), f64(Bytes.readI32LE(cases, here + 24)), f64(Bytes.readI32LE(cases, here + 28))));
 			});
 			MemoryRange<u8> got = tex.readMipBytes();
 			StringBuilder rows = StringBuilder();
@@ -567,10 +568,10 @@ void inBands(Rig rig, MemoryRange<u8> vertices) {
 		drawOnce(rig, RenderPassDesc([cleared(whole.id)]), pipe, vertices);
 		drawOnce(rig, RenderPassDesc([cleared(parts.id)]), pipe, vertices, (GpuCommandEncoder enc) => {
 			for (i32 y = 0; y < 504; y += 8) {
-				enc.setScissor(0, y, 1024, 8);
+				enc.setScissor(Rect(0.0, f64(y), 1024.0, 8.0));
 				enc.draw(i32(vertices.length / 32));
 			}
-			enc.setScissor(0, 504, 1024, 8);
+			enc.setScissor(Rect(0.0, 504.0, 1024.0, 8.0));
 		});
 		MemoryRange<u8> a = whole.readMipBytes();
 		MemoryRange<u8> b = parts.readMipBytes();
