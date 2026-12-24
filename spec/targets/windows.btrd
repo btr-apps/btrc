@@ -9,6 +9,10 @@
 	"-ffp-contract=off", replace)
 @flags("-lkernel32", "-lws2_32", "-municode", stage = link)
 @flags("-Wl,--gc-sections", stage = link, profile = release)
+@flags("-O2", stage = source, replace)
+@flags("-O2", profile = static, replace)
+@flags("-O2", profile = shared, replace)
+@flags("{name}.dll", stage = name, profile = shared, replace)
 @flags("-municode", stage = link, profile = live, replace)
 @predefined("_WIN32", "_WIN32_WINNT=0x0a00", "_WIN64", "__BIGGEST_ALIGNMENT__=16", "__BITINT_MAXWIDTH__=8388608",
 	"__FLT16_DECIMAL_DIG__=5", "__FLT16_DENORM_MIN__=5.9604644775390625e-8F16", "__FLT16_DIG__=3",
@@ -71,7 +75,7 @@ helper gpuShaders;
 helper freeObj;
 
 @emit("btrc__try_alloc__",
-	helpers = "static inline void *btrc__try_alloc__(size_t size__, size_t align__, const {helper.slot} *cls__) {{\n\tsize_t use_align__ = align__ > _Alignof(max_align_t) ? align__ : _Alignof(max_align_t);\n\tsize_t alloc_size__ = size__ > 0 ? size__ : use_align__;\n\t{helper.object} *obj__ = _aligned_malloc(alloc_size__, use_align__);\n\tif (obj__ == NULL) {{\n\t\treturn NULL;\n\t}}\n\t{helper.allocations} += 1;\n\tmemset(obj__, 0, alloc_size__);\n\tatomic_init(&obj__->references__, 1);\n\tobj__->class__ = cls__;\n\tatomic_init(&obj__->weak__, NULL);\n\tatomic_init(&obj__->gc_flags__, 0);\n\tobj__->gc_slot__ = -1;\n\treturn obj__;\n}}")
+	helpers = "static inline void *btrc__try_alloc__(size_t size__, size_t align__, const {helper.slot} *cls__) {{\n\tsize_t use_align__ = align__ > _Alignof(max_align_t) ? align__ : _Alignof(max_align_t);\n\tsize_t alloc_size__ = size__ > 0 ? size__ : use_align__;\n\t{helper.object} *obj__ = _aligned_malloc(alloc_size__, use_align__);\n\tif (obj__ == NULL) {{\n\t\treturn NULL;\n\t}}\n\t{helper.allocations} += 1;\n\tmemset(obj__, 0, alloc_size__);\n\tatomic_init(&obj__->references__, {helper.one});\n\tobj__->class__ = cls__;\n\treturn obj__;\n}}")
 @include("malloc.h", "stdatomic.h", "stddef.h", "stdlib.h", "string.h")
 helper tryAlloc;
 
@@ -104,6 +108,21 @@ helper wait;
 	helpers = "static inline void btrc__wake__(_Atomic int32_t *cell__, bool all__) {{\n	atomic_thread_fence(memory_order_seq_cst);\n	btrc__wake_call__ wake__ = atomic_load(all__ ? &{helper.waitCalls}.wake_all__ : &{helper.waitCalls}.wake_one__);\n	if (wake__ != NULL) {{\n		wake__((void *)cell__);\n	}}\n}}")
 @include("windows.h", "stdatomic.h", "stdbool.h", "stddef.h", "stdint.h")
 helper wake;
+
+// The counter's ticks are split into whole seconds and the rest, so that the product with 10^9 fits. The time of day is in
+// units of 100 ns since 1601.
+@emit("btrc__clock__",
+	helpers = "static inline int64_t btrc__clock__(bool since_1970__) {{\n	if (since_1970__) {{\n		FILETIME now__;\n		GetSystemTimePreciseAsFileTime(&now__);\n		return ((int64_t)((uint64_t)now__.dwHighDateTime << 32 | now__.dwLowDateTime) - 116444736000000000) * 100;\n	}}\n	LARGE_INTEGER ticks__;\n	LARGE_INTEGER rate__;\n	(void)QueryPerformanceCounter(&ticks__);\n	(void)QueryPerformanceFrequency(&rate__);\n	return ticks__.QuadPart / rate__.QuadPart * 1000000000 + ticks__.QuadPart % rate__.QuadPart * 1000000000 / rate__.QuadPart;\n}}")
+@include("windows.h", "stdbool.h", "stdint.h")
+helper clock;
+
+// A timer of high resolution ends within about half a millisecond of its time. Windows before version 1803 refuses that
+// kind, and its other timers end with a tick of the system, of which there are 64 in a second. A time below zero counts
+// from now, in units of 100 ns.
+@emit("btrc__pause__",
+	helpers = "static inline void btrc__pause__(int64_t nanos__) {{\n	DWORD access__ = TIMER_MODIFY_STATE | SYNCHRONIZE;\n	HANDLE timer__ = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, access__);\n	if (timer__ == NULL) {{\n		timer__ = CreateWaitableTimerExW(NULL, NULL, 0, access__);\n	}}\n	LARGE_INTEGER due__ = {{ .QuadPart = -((nanos__ - 1) / 100 + 1) }};\n	if (timer__ == NULL || !SetWaitableTimer(timer__, &due__, 0, NULL, NULL, FALSE)) {{\n		Sleep(1);\n	}} else {{\n		(void)WaitForSingleObject(timer__, INFINITE);\n	}}\n	if (timer__ != NULL) {{\n		(void)CloseHandle(timer__);\n	}}\n}}")
+@include("windows.h", "stddef.h", "stdint.h")
+helper pause;
 
 @emit("btrc__thread_run__",
 	helpers = "static DWORD WINAPI btrc__thread_main__(LPVOID raw__) {{\n\t{helper.threadWork}(raw__);\n\treturn 0;\n}}\n\nstatic inline bool btrc__thread_run__(btrc__thread__ *made__) {{\n\tHANDLE thread__ = CreateThread(NULL, 0, btrc__thread_main__, made__, 0, NULL);\n\tif (thread__ != NULL) {{\n\t\t(void)CloseHandle(thread__);\n\t}}\n\treturn thread__ != NULL;\n}}")

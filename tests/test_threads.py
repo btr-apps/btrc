@@ -9,7 +9,7 @@ from test_build import ROOT
 from test_soundness import Programs
 
 from btrc import effect_graph
-from manifests import declare, manifest
+from manifests import manifest
 
 COUNTER = """
 interface ICounts { void add(); }
@@ -151,7 +151,8 @@ class Threads(Programs):
         workspace.add("Bases", manifest("Bases", folders={"Library.Core": "../Core"}),
                       Base="public class Base { public Base() {} public f64 size() { return 1.0; } }",
                       User="import Bases.Base;\n@ui public f64 draw(Base base) { return base.size(); }")
-        declare(workspace.package, manifest("Gallery", folders={"Library.Core": "../Core", "Bases": "../Bases"}))
+        declared = workspace.package / "btrc.toml"
+        declared.write_text(declared.read_text() + 'Bases = { path = "../Bases" }\n')
         found = workspace.build().diagnostics
         self.assertEqual(2, len(found), found)
         self.assertTrue(any("'draw' forbids 'blocks'" in each for each in found), found)
@@ -170,7 +171,8 @@ class Threads(Programs):
         workspace.add("Bases", manifest("Bases", folders={"Library.Core": "../Core"}),
                       IAsked="public interface IAsked { i64 ask(); }",
                       User="import Bases.IAsked;\npublic i64 asked(IAsked each) { return each.ask(); }")
-        declare(workspace.package, manifest("Gallery", folders={"Library.Core": "../Core", "Bases": "../Bases"}))
+        declared = workspace.package / "btrc.toml"
+        declared.write_text(declared.read_text() + 'Bases = { path = "../Bases" }\n')
         found = workspace.build().diagnostics
         self.assertEqual(1, len(found), found)
         self.assertIn("reached 'sharedMut' via main > asked > IAsked.ask > Loud.ask", found[0])
@@ -312,7 +314,7 @@ class Threads(Programs):
     def test_a_job_can_read_a_picture_and_hand_it_over(self):
         """What an app does with the pictures of a folder: a job for each file, and a queue of what is ready."""
         workspace = self.program(("Console.print(pictures());",), """
-        import Library.Media.{ColorTables, Image, JpegCodec, PixelTables};
+        import Library.Image.{ColorTables, Image, JpegCodec, PixelTables};
         import Library.System.{File, Sync, WorkScheduler};
         void write(string path, i32 width) {
             MemoryRange<u8> bytes = MemoryRange.allocate<u8>(i64(width) * 8 * 4);
@@ -342,7 +344,8 @@ class Threads(Programs):
             return width + done.get();
         }
         """, "Gallery", {})
-        declare(workspace.package, manifest("Gallery", folders={f"Library.{each}": ROOT / "stdlib" / each for each in ("Core", "Media", "System")}))
+        workspace.write("btrc.toml", manifest("Gallery", folders={
+            f"Library.{name}": ROOT / "stdlib" / name for name in ("Core", "Image", "System")}))
         result = workspace.build(jobs=4)
         self.assertEqual([], result.diagnostics)
         shown = subprocess.run([str(result.executable)], cwd=workspace.package, capture_output=True, text=True, timeout=60)
@@ -589,7 +592,8 @@ class Threads(Programs):
         import Library.System.Sync;
         string text(i64 i) { return f"{i + 1}"; }
         """, "Gallery", {})
-        declare(workspace.package, manifest("Gallery", folders={f"Library.{each}": ROOT / "stdlib" / each for each in ("Core", "System")}))
+        workspace.write("btrc.toml", manifest("Gallery", folders={
+            f"Library.{each}": ROOT / "stdlib" / each for each in ("Core", "System")}))
         result = workspace.build()
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(workspace.output(result), ["3", "4", "ab3"])

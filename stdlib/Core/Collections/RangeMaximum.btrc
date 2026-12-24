@@ -15,8 +15,8 @@ public class RangeMaximum {
 	i64 count;
 
 	/// Creates a segment tree of `length` elements, each initialized to `initial`.
-	public RangeMaximum(i64 length, i64 initial = I64_MIN) {
-		if (length < 0 || length > RANGE_MAX_LIMIT) {
+	@requires(length >= 0) public RangeMaximum(i64 length, i64 initial = I64_MIN) {
+		if (length > RANGE_MAX_LIMIT) {
 			throw IndexError(length, 0);
 		}
 		self.count = length;

@@ -1,6 +1,6 @@
 //! Single-threaded Web fallback platform backend for `Library.Testing`.
 
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 /// Web fallback runtime services backing `Library.Testing.PlatformBridge`.
 class TestingPlatformBackend {
@@ -9,7 +9,7 @@ class TestingPlatformBackend {
 		return false;
 	}
 
-	/// Monotonic clock reading in nanoseconds via `Library.System.Clock`.
+	/// Monotonic clock reading in nanoseconds via `Library.Core.Time.Clock`.
 	static i64 monotonicNanos() {
 		return Clock.monotonicNanos();
 	}

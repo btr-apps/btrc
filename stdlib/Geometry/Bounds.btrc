@@ -155,6 +155,21 @@ public struct Bounds3D implements IFormattable {
 		return self.min.x <= other.max.x && self.max.x >= other.min.x && self.min.y <= other.max.y && self.max.y >= other.min.y && self.min.z <= other.max.z && self.max.z >= other.min.z;
 	}
 
+	/// The box around this one after `matrix` has moved, turned and scaled it. A matrix that isn't finite gives a box that isn't.
+	@inline @realtime public Bounds3D transformed(f32x4x4 matrix) {
+		f32x3 middle = self.center;
+		f32x3 half = self.extents;
+		f32x3 center = (matrix * f32x4(middle.x, middle.y, middle.z, 1.0)).xyz;
+		f32x3 x = matrix[0].xyz;
+		f32x3 y = matrix[1].xyz;
+		f32x3 z = matrix[2].xyz;
+		f32x3 reach = f32x3(Math.abs(x.x) * half.x + Math.abs(y.x) * half.y + Math.abs(z.x) * half.z, Math.abs(x.y) * half.x + Math.abs(y.y) * half.y + Math.abs(z.y) * half.z, Math.abs(x.z) * half.x + Math.abs(y.z) * half.y + Math.abs(z.z) * half.z);
+		Bounds3D moved = self;
+		moved.min = center - reach;
+		moved.max = center + reach;
+		return moved;
+	}
+
 	/// The point of the box that is next to `point`.
 	@inline @realtime public f32x3 closestPoint(f32x3 point) {
 		if (!isFiniteVec3(point)) {

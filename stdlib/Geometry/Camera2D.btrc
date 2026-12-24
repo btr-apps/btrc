@@ -99,6 +99,14 @@ public struct Camera2D {
 		self.stayInside();
 	} }
 
+	/// Whether two cameras show the same, and go on doing so when both are changed in the same way.
+	@inline @realtime public bool operator ==(Camera2D other) {
+		Bounds2D? mine = self.limits;
+		Bounds2D? theirs = other.limits;
+		bool sameLimits = mine == null || theirs == null ? mine == null && theirs == null : mine.min == theirs.min && mine.max == theirs.max;
+		return sameLimits && self.center == other.center && self.scale == other.scale && self.angle == other.angle && self.view == other.view && self.minZoom == other.minZoom && self.maxZoom == other.maxZoom;
+	}
+
 	@mut @realtime private void stayInside() {
 		Bounds2D? limits = self.limits;
 		if (limits == null) {

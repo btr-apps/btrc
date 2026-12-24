@@ -481,13 +481,17 @@ def build_shape(type_raw: dict, ctors: list, module: str, package: str, word: st
                 named: bool, own: bool, native: bool, priv_rc: list, full_fn, qual_fn) -> dict:
     """Builds a qualified type shape dictionary for `stages.shape`."""
     generic = {name: f"${name}" for name, _ in type_raw["generics"]}
+    consts, fixed = type_raw.get("consts", {}), type_raw.get("fixed", {})
+    if not own:  # who can't see a private field
+        consts = {name: consts[name] for name, _, access, *_ in type_raw["fields"] if name in consts and access != "private"}
+        fixed = {name: fixed[name] for name in consts if name in fixed}
     return {"module": module, "package": package, "word": word, "access": type_raw["access"],
             **{name: type_raw[name] for name in ("categories", "reference_counted", "feature", "abstract")},
             **{name: type_raw[name] for name in ("underlying", "variants", "spare", "traced", "immutable")
                if name in type_raw},
             **layout.shape_extras(type_raw, visible, generic, own, full_fn),
             **({"private_rc": priv_rc} if priv_rc else {}), **({"native": True} if native else {}),
-            **({"fixed": type_raw["fixed"]} if own and type_raw.get("fixed") else {}),
+            **({"consts": consts} if consts else {}), **({"fixed": fixed} if fixed else {}),
             "extends": full_fn(visible, type_raw["extends"], generic),
             "implements": [full_fn(visible, each, generic) for each in type_raw["implements"]],
             "constructors": [{**qual_fn(module, visible, each, named), "package": package} for each in ctors],
@@ -507,7 +511,7 @@ def build_own(module: str, package: str, label: str, n: int, types: tuple, decla
         "module": module, "package": package, "name": label, "n": n,
         "parameters": iface["parameters"], "generics": iface["generics"], "types": list(types),
         **{k: iface.get(k, []) for k in ("labels", "defaults", "closes_params", "constraints",
-                                         "param_ranges", "proven", "effects", "forbids")},
+                                         "param_ranges", "proven", "effects", "forbids", "consts")},
         **{k: bool(iface.get(k)) for k in ("inline", "constructor", "closes", "mutating", "memberwise")},
         "accessor": iface.get("accessor", ""), "result": iface.get("result"),
         "result_range": iface.get("result_range"),

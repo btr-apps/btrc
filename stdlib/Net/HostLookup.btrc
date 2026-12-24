@@ -4,7 +4,7 @@ import Library.Core.Bytes.Bytes;
 import Library.Net.HostResolver;
 import Library.Net.IpAddr;
 import Library.Net.Socket;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 const i64 HOST_IPV4_OFFSET = 4;
 const i64 HOST_IPV6_OFFSET = 8;

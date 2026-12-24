@@ -48,6 +48,9 @@ class MetalEncoder {
 	u64 pipelineId = 0;
 	MetalDrawFacts? pipeline = null;
 	MetalKernelFacts? kernel = null;
+	// The size of the render pass, for the scissor rectangle.
+	i32 passWidth = 0;
+	i32 passHeight = 0;
 	u64 cullMode = 0;
 	u64 winding = 0;
 	MetalDepthBias depthBias;
@@ -166,7 +169,8 @@ class MetalEncoder {
 			case GpuCommand.SetViewport(x, y, width, height, near, far):
 				MTLRenderCommandEncoder_setViewport(self.encoder(), MtlViewport(f64(x), f64(y), f64(width), f64(height), f64(near), f64(far)));
 			case GpuCommand.SetScissor(x, y, width, height):
-				MTLRenderCommandEncoder_setScissorRect(self.encoder(), MtlScissorRect(u64(x), u64(y), u64(width), u64(height)));
+				PassClip clip = PassClip(x, y, width, height, self.passWidth, self.passHeight);
+				MTLRenderCommandEncoder_setScissorRect(self.encoder(), MtlScissorRect(u64(clip.x), u64(clip.y), u64(clip.width), u64(clip.height)));
 			case GpuCommand.SetBlendColor(r, g, b, a):
 				MTLRenderCommandEncoder_setBlendColorRed_green_blue_alpha(self.encoder(), r, g, b, a);
 			case GpuCommand.SetStencilReference(front, back):
@@ -224,11 +228,21 @@ class MetalEncoder {
 	}
 
 	private void color(Handle<GpuTexture> id, i32 mipLevel, i32 layer, GpuLoadOp loadOp, GpuStoreOp storeOp, f32 r, f32 g, f32 b, f32 a) {
-		self.targets.color(self.objects.texture(id), mipLevel, layer, loadOp, storeOp, r, g, b, a);
+		MetalTextureEntry entry = self.objects.texture(id);
+		self.sizePass(entry, mipLevel);
+		self.targets.color(entry, mipLevel, layer, loadOp, storeOp, r, g, b, a);
 	}
 
 	private void depth(DepthStencilAttachmentDesc desc) {
-		self.targets.depthStencil(self.objects.texture(desc.textureId), desc);
+		MetalTextureEntry entry = self.objects.texture(desc.textureId);
+		self.sizePass(entry, desc.mipLevel);
+		self.targets.depthStencil(entry, desc);
+	}
+
+	/// All attachments of a pass have the same size.
+	private void sizePass(MetalTextureEntry entry, i32 mipLevel) {
+		self.passWidth = textureMipExtent(entry.desc.width, mipLevel);
+		self.passHeight = textureMipExtent(entry.desc.height, mipLevel);
 	}
 
 	private void startPass() {

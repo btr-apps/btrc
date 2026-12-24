@@ -7,6 +7,10 @@
 @flags("-Wl,-dead_strip", stage = link, profile = release)
 @flags("-O0", "-g", "-fPIC", "-bundle", "-bundle_loader", "{program}", "-undefined", "dynamic_lookup", profile = patch,
 	lines, replace)
+@flags("-Wl,-install_name,@rpath/{file}", stage = link, profile = shared)
+@flags("lib{name}.dylib", stage = name, profile = shared, replace)
+@flags("-framework", "{name}", stage = framework)
+@flags("-Wl,-rpath,@executable_path", stage = beside)
 @predefined("TARGET_IPHONE_SIMULATOR=0", "TARGET_OS_DRIVERKIT=0", "TARGET_OS_EMBEDDED=0", "TARGET_OS_IOS=0",
 	"TARGET_OS_IPHONE=0", "TARGET_OS_LINUX=0", "TARGET_OS_MAC", "TARGET_OS_MACCATALYST=0", "TARGET_OS_NANO=0",
 	"TARGET_OS_OSX", "TARGET_OS_SIMULATOR=0", "TARGET_OS_TV=0", "TARGET_OS_UIKITFORMAC=0", "TARGET_OS_UNIX=0",

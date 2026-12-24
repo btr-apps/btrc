@@ -1,0 +1,156 @@
+//! Pane: a part of a window beside other parts, such as a sidebar, with a divider that a person can drag.
+
+import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Drag;
+import Library.UI.Layout.GridTrack;
+import Library.UI.MaterialCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.NodeStorage;
+import Library.UI.View.Axis;
+import Library.UI.View.View;
+
+/// How wide the part of a divider is that a person can grab, and the empty part on each side of its line.
+const f64 DIVIDER_SIZE = 5.0;
+const f64 DIVIDER_MARGIN = 2.0;
+
+/// What a pane is for. The system gives a sidebar and an inspector their own look.
+public enum PaneRole : u8 { Content = 0, Sidebar = 1, Inspector = 2 }
+
+/// A part of a split. `UI.pane` makes one.
+public class Pane {
+	/// How large the pane is while it is open: its width, or its height in a split from top to bottom. An app that wants
+	/// to keep it for the next start reads it here. The pane that fills what the others leave ignores it.
+	public const State<f64> size;
+	/// Whether the pane is shown.
+	public const State<bool> open;
+	View view;
+	PaneRole role;
+	f64 least;
+	f64 most;
+	f64? sizeBefore = null;
+
+	Pane(View view, PaneRole role, f64 size, f64 min, f64 max, State<bool> open) {
+		if (!(min >= 0.0 && max >= min && size >= min && size <= max)) {
+			throw InvalidArgumentError(f"a pane of size {size} can't be between {min} and {max}");
+		}
+		self.view = view;
+		self.role = role;
+		self.size = State(size);
+		self.open = open;
+		self.least = min;
+		self.most = max;
+	}
+
+	/// Follows a drag of the pane's divider by `distance` from where it started. `room` is the largest size that leaves
+	/// the pane that fills the rest its own least size.
+	void drag(f64 distance, DragPhase phase, f64 room) {
+		f64 from = self.sizeBefore || self.size.peek();
+		if (phase == DragPhase.Move) {
+			self.sizeBefore = from;
+		} else {
+			self.sizeBefore = null;
+		}
+		f64 largest = Math.max(self.least, Math.min(self.most, room));
+		self.size.value = phase == DragPhase.Cancel ? from : Math.clamp(from + distance, self.least, largest);
+	}
+
+	/// The pane's content with the look of its role.
+	View framed() {
+		bool atSide = self.role != PaneRole.Content;
+		return View(atSide ? ControlKind.Surface : ControlKind.Grid, [self.view.grow()]).with((host, node) => {
+			host.tree.setAlign(node, LayoutAlign.Stretch);
+			if (atSide) {
+				host.tree.setMaterial(node, MaterialKind.Sidebar);
+				host.tree.setCornerRadius(node, 0.0);
+			}
+		}).visible(() => self.open.value);
+	}
+}
+
+/// How large `view` is on the axis, in the layout that is shown.
+f64 shownSize(ControlHost host, View view, bool across) {
+	Rect? place = host.tree.isValid(view.handle) ? host.layout.frame.rectOf(host.tree, view.handle) : null;
+	if (place == null) {
+		return 0.0;
+	}
+	return across ? place.width : place.height;
+}
+
+/// The divider of `pane`, which grows by a drag to the right or down, or with `isAfter` by one to the left or up.
+View divider(Pane pane, Pane filling, View fillingView, bool across, bool isAfter) {
+	View line = View(ControlKind.Grid).grow().background(Ink.Border);
+	return View(ControlKind.Grid, [line]).with((host, node) => {
+		host.tree.setAlign(node, LayoutAlign.Stretch);
+		if (across) {
+			host.tree.setPadding(node, DIVIDER_MARGIN, 0.0, DIVIDER_MARGIN, 0.0);
+		} else {
+			host.tree.setPadding(node, 0.0, DIVIDER_MARGIN, 0.0, DIVIDER_MARGIN);
+		}
+		host.onDragged(node, (_node, drag) => {
+			ControlHost? live = @weak(host);
+			if (live == null) {
+				return;
+			}
+			f64 distance = across ? drag.x : drag.y;
+			f64 spare = Math.max(0.0, shownSize(live, fillingView, across) - filling.least);
+			pane.drag(isAfter ? -distance : distance, drag.phase, pane.size.peek() + spare);
+		});
+	}).visible(() => pane.open.value).id(pane.view.tag.isEmpty ? "" : f"{pane.view.tag}.divider");
+}
+
+/// Places `panes` beside each other, or from top to bottom. The last one with the role `Content` fills what the others
+/// leave. A drag, and opening or closing a pane, change the tracks in place and allocate nothing.
+View splitView(Vector<Pane> panes, Axis axis) {
+	if (panes.isEmpty || axis == Axis.Both) {
+		throw InvalidArgumentError("a split needs a pane, and one direction");
+	}
+	i64 fill = -1;
+	for (i64 i = 0; i < panes.length; i += 1) {
+		fill = panes[i].role == PaneRole.Content ? i : fill;
+	}
+	if (fill < 0) {
+		throw InvalidArgumentError("a split needs a pane with the role Content, which fills what the others leave");
+	}
+	bool across = axis == Axis.Horizontal;
+	Pane filling = panes[fill];
+	View fillingView = filling.framed();
+	Vector<GridTrack> tracks = [];
+	Vector<View> children = [];
+	View split = View(ControlKind.Grid, children).with((host, node) => {
+		host.tree.setAlign(node, LayoutAlign.Stretch);
+		host.tree.setGridTrackColumns(node, across ? tracks : [GridTrack.fr()], 0.0);
+		host.tree.setGridTrackRows(node, across ? [GridTrack.fr()] : tracks, 0.0);
+	});
+	for (i64 i = 0; i < panes.length; i += 1) {
+		Pane pane = panes[i];
+		if (i == fill) {
+			children.push(onTrack(fillingView, tracks.length, across));
+			tracks.push(GridTrack.fr(1.0, pane.least));
+			continue;
+		}
+		bool isAfter = i > fill;
+		View line = divider(pane, filling, fillingView, across, isAfter);
+		i64 lineTrack = isAfter ? tracks.length : tracks.length + 1;
+		i64 paneTrack = isAfter ? tracks.length + 1 : tracks.length;
+		GridTrack sized = GridTrack.fixed(pane.size.peek(), 0.0, pane.most);
+		GridTrack grab = GridTrack.fixed(DIVIDER_SIZE);
+		tracks.push(isAfter ? grab : sized);
+		tracks.push(isAfter ? sized : grab);
+		children.push(onTrack(pane.framed(), paneTrack, across));
+		children.push(onTrack(line, lineTrack, across));
+		split.bind<f64>(() => pane.open.value ? pane.size.value : 0.0, (host, node, size) => {
+			host.tree.setTrackFraction(node, !across, paneTrack, size);
+			host.tree.setTrackFraction(node, !across, lineTrack, size > 0.0 ? DIVIDER_SIZE : 0.0);
+		});
+	}
+	return split;
+}
+
+View onTrack(View view, i64 track, bool across) {
+	return view.with((host, node) => {
+		host.tree.setGridPlacement(node, across ? track : 0, across ? 0 : track);
+	});
+}
