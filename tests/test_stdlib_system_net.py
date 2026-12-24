@@ -137,15 +137,15 @@ void main() {
 
 	// Typed Signal + SignalAction + TargetOS
 	Console.print(Process.signalNumber(Signal.SIGCHLD) == i32(SIGCHLD()) && Process.signalNumber(Signal.SIGSTOP) == i32(SIGSTOP()));
-	Console.print(Process.signalNumberForOs(TargetOS.MacOS, Signal.SIGCHLD) == 20 && Process.signalNumberForOs(TargetOS.MacOS, Signal.SIGTSTP) == 18 && Process.signalNumberForOs(TargetOS.MacOS, Signal.SIGBUS) == 10 && Process.signalNumberForOs(TargetOS.MacOS, Signal.SIGURG) == 16 && Process.signalNumberForOs(TargetOS.MacOS, Signal.SIGSTOP) == 17);
-	Console.print(Process.signalNumberForOs(TargetOS.Linux, Signal.SIGCHLD) == 17 && Process.signalNumberForOs(TargetOS.Linux, Signal.SIGTSTP) == 20 && Process.signalNumberForOs(TargetOS.Linux, Signal.SIGBUS) == 7 && Process.signalNumberForOs(TargetOS.Linux, Signal.SIGURG) == 23 && Process.signalNumberForOs(TargetOS.Linux, Signal.SIGSTOP) == 19);
+	Console.print(Process.signalNumberForOS(TargetOS.MacOS, Signal.SIGCHLD) == 20 && Process.signalNumberForOS(TargetOS.MacOS, Signal.SIGTSTP) == 18 && Process.signalNumberForOS(TargetOS.MacOS, Signal.SIGBUS) == 10 && Process.signalNumberForOS(TargetOS.MacOS, Signal.SIGURG) == 16 && Process.signalNumberForOS(TargetOS.MacOS, Signal.SIGSTOP) == 17);
+	Console.print(Process.signalNumberForOS(TargetOS.Linux, Signal.SIGCHLD) == 17 && Process.signalNumberForOS(TargetOS.Linux, Signal.SIGTSTP) == 20 && Process.signalNumberForOS(TargetOS.Linux, Signal.SIGBUS) == 7 && Process.signalNumberForOS(TargetOS.Linux, Signal.SIGURG) == 23 && Process.signalNumberForOS(TargetOS.Linux, Signal.SIGSTOP) == 19);
 	Console.print(!Process.signalIsCatchable(Signal.SIGKILL) && Process.signalIsCatchable(Signal.SIGTERM) && Process.signalDefaultAction(Signal.SIGTERM) == SignalAction.Terminate && Process.signalName(Signal.SIGTERM) == "SIGTERM");
 
-	PlatformInfo win = PlatformInfo.forOs(TargetOS.Windows);
+	PlatformInfo win = PlatformInfo.forOS(TargetOS.Windows);
 	Console.print(win.pathSep == "\\\\" && win.exeSuffix == ".exe" && win.lineEnding == "\\r\\n" && !win.isPosix);
-	PlatformInfo mac = PlatformInfo.forOs(TargetOS.MacOS);
+	PlatformInfo mac = PlatformInfo.forOS(TargetOS.MacOS);
 	Console.print(mac.dylibSuffix == ".dylib" && mac.isPosix && mac.isDesktop && !mac.isMobile);
-	PlatformInfo web = PlatformInfo.forOs(TargetOS.Web);
+	PlatformInfo web = PlatformInfo.forOS(TargetOS.Web);
 	Console.print(web.exeSuffix == ".wasm" && !web.isPosix);
 	PlatformInfo cur = PlatformInfo.current();
 	Console.print(cur.isPosix && !cur.os.isEmpty);
@@ -894,7 +894,7 @@ void main() {
                 "\tbool okCat = HTTPStatus.category(200) == HTTPStatusCategory.Success;\n"
                 "\tIPAddr ip = parseIPAddr(\"127.0.0.1\");\n"
                 "\tProcessSnapshot snap = ProcessMetrics.sample();\n"
-                "\tTargetOs osTag = TargetOS.Windows;\n"
+                "\tTargetOS osTag = TargetOS.Windows;\n"
                 "\tErrorPlatform ep = ErrorPlatform.Windows;\n"
                 "\tSignal sig = Signal.SIGTERM;\n"
                 "\tSgrStyle st = SgrStyle.Bold;\n"

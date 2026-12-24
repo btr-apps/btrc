@@ -19,13 +19,6 @@ public struct PowerState {
 		self.isSupported = isSupported;
 	}
 
-	@inline @realtime public bool operator ==(PowerState other) {
-		u8? a = self.percent;
-		u8? b = other.percent;
-		bool pctEq = (a == null && b == null) || (a != null && b != null && a == b);
-		return self.status == other.status && pctEq && self.isCharging == other.isCharging && self.lowPowerMode == other.lowPowerMode && self.isSupported == other.isSupported;
-	}
-
 	/// Queries live OS battery state (macOS IOKit + Low Power Mode, Linux/Android sysfs, Windows GetSystemPowerStatus, Web BatteryManager).
 	public static PowerState current() {
 		var (status, pct, charging, lowPower, supported) = platformPowerSnapshot();

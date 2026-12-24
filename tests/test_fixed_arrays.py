@@ -294,7 +294,7 @@ void o() { S x = S([1, 2]); x.v[-1] = 1; }
 void main() {}
 void q() { i32[2] n = [1, 2]; Console.print(n.push(4)); }
 const f16[2] HALVES = [1, 2.5];
-const string[1] NAMES = ["a"];
+const string?[1] NAMES = ["a"];
 """, ["Main.btrc:1:24: E0103: 6 elements given, 64 needed",
       f"Main.btrc:3:29: {STORED}",
       f"Main.btrc:5:26: {STORED}",
@@ -316,7 +316,7 @@ const string[1] NAMES = ["a"];
       f"Main.btrc:22:59: {UNPROVEN}",
       "Main.btrc:24:47: E0101: 'i32[2]' has no member 'push'",
       "Main.btrc:25:23: E0118: this value is stored in the program, and 'f16[2]' can't be",
-      "Main.btrc:26:25: E0118: this value is stored in the program, and 'string[1]' can't be"])
+      "Main.btrc:26:26: E0118: this value is stored in the program, and 'string?[1]' can't be"])
 
     def test_two_elements_in_one_expression_are_each_checked(self):
         """The first one is found in a statement of its own, since the check of the second can throw."""
@@ -487,7 +487,7 @@ void main() {
         self.reports("""i32 two() { return 2; }
 const i32[2] CALLED = [two(); 2];
 void main() {}
-""", ["Main.btrc:2:24: E0118: the value of a module's constant is made of numbers, operators and other constants"])
+""", ["Main.btrc:2:24: E0118: the value of a module's constant is made of numbers, texts, operators and other constants"])
 
     def test_a_loop_over_numbers_with_no_type_is_refused(self):
         self.reports("""void main() { for each in [3, 4] { } }
@@ -580,7 +580,7 @@ void main() {
 	Console.print(f"{Holder.PLACES[1].y} {Holder.GRID[1][0]} {Holder.PLACES == Holder.PLACES}");
 }
 """, ["3 3 7 0.5 2", "4 3 true"])
-        why = "E0118: the value of a module's constant is made of numbers, operators and other constants"
+        why = "E0118: the value of a module's constant is made of numbers, texts, operators and other constants"
         self.reports("""class Holder { public static const u8[4] KEYS = [1, 2, 3, 4]; }
 class Halves { public static const f16[2] HALVES = [1, 2]; }
 void main() { Holder.KEYS[0] = 1; }
@@ -724,6 +724,71 @@ const i32 MASK = HALF * 2 - 1;
 void main() { Console.print(at(100)); }
 """, ["18"])
         self.assertNotIn("checkedIndex", self.code(name))
+
+
+class Texts(Programs):
+    """A text that the program has written out is data, so a constant can have it."""
+
+    def test_a_constant_has_texts(self):
+        name = self.prints({"Names.btrc": """
+public const string NAME = "kick";
+public const string COPY = NAME;
+public struct Row { public string name = ""; public i32 code = 0; }
+public const Row[3] ROWS = [Row("a", 1), Row("b", 2), Row(NAME, 3)];
+public const Row ONE = Row("one", 7);
+""", "Main.btrc": """
+import Arrays1.Names;
+
+const string[2] WORDS = ["x", NAME];
+class Table {
+	public static const string TITLE = "title";
+	public static const Row[2] ROWS = [ONE, Row(Table.TITLE, 2)];
+	public static const Row LAST = Row("last", 9);
+	public static string shared = "shared";
+}
+
+string find(i32 code) { for each in ROWS { if (each.code == code) { return each.name; } } return "none"; }
+
+void main() {
+	Console.print(f"{NAME} {COPY} {ROWS[1].name} {find(3)} {find(4)} {WORDS[0]} {WORDS[1]} {ONE.name}");
+	Console.print(f"{Table.TITLE} {Table.ROWS[0].name} {Table.ROWS[1].name} {Table.LAST.name} {Table.shared}");
+	Row mine = ROWS[0];
+	mine.name = "changed" + NAME;
+	Row[3] all = ROWS;
+	all[1].name += "!";
+	Console.print(f"{mine.name} {ROWS[0].name} {all[1].name} {ROWS[1].name} {ROWS.length}");
+}
+"""}, ["kick kick b kick none x kick one", "title one title last shared", "changedkick a b! b 3"])
+        code = "".join(path.read_text() for path in (self.folder / name / "build").rglob("*.c"))
+        self.assertEqual(code.count("Names__ROWS = "), 1)  # defined once, in the module that has it
+
+    def test_what_is_no_text_of_the_program(self):
+        why = "E0118: the value of a module's constant is made of numbers, texts, operators and other constants"
+        self.reports("""string make() { return "a" + "b"; }
+struct Row { public string name = ""; public Vector<i32> all = []; }
+const string MADE = make();
+const string JOINED = "a" + "b";
+const Row[1] ROWS = [Row("a", [1])];
+void main() {}
+""", [f"Main.btrc:3:21: {why}", f"Main.btrc:4:27: {why}", f"Main.btrc:5:31: {why}"])
+
+    def test_a_static_text_keeps_its_value(self):
+        """Another thread could be reading the text while an assignment ends it."""
+        why = "is one value for all threads, so it can't be assigned: a field of an object can"
+        self.reports("""struct Row { public string name = ""; public i32 code = 0; }
+class Table {
+	public static string title = "a";
+	public static Row row = Row("b", 2);
+	public static Row[2] rows = [Row("c", 3), Row("d", 4)];
+	public static i64 count = 1;
+}
+void a() { Table.count = 2; }
+void b() { Table.title = "x"; }
+void c() { Table.row.code = 2; }
+void d() { Table.rows[1].name = "2"; }
+void main() {}
+""", [f"Main.btrc:9:17: E0108: 'title' {why}", f"Main.btrc:10:17: E0108: 'row' {why}",
+      f"Main.btrc:11:17: E0108: 'rows' {why}"])
 
 
 class Checks(Programs):

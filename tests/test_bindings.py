@@ -659,7 +659,7 @@ class BindingGeneratorTests(unittest.TestCase):
                     "\ti32 fl = PARTIAL_WAKE_LOCK();\n"
                     "\tbool on = FLAG_ON();\n"
                     "\tstring g = GREET();\n"
-                    "\tstring.printLine(f\"flag={fl} on={on} gl={g.length}\");\n"
+                    "\tConsole.print(f\"flag={fl} on={on} gl={g.length}\");\n"
                     "}\n"
                 ),
             })
@@ -701,7 +701,7 @@ class BindingGeneratorTests(unittest.TestCase):
                     "\tu16 m = MODE_FAST();\n"
                     "\tRequestMode r = RequestMode.same_origin;\n"
                     "\tbool ok = r != RequestMode.no_cors;\n"
-                    "\tstring.printLine(f\"mode={m} ok={ok}\");\n"
+                    "\tConsole.print(f\"mode={m} ok={ok}\");\n"
                     "}\n"
                 ),
             })
@@ -869,7 +869,7 @@ class BindingGeneratorTests(unittest.TestCase):
                     "\ti32 wfd = wd != null ? wl_flush(wd) : -1;\n"
                     "\tAnonRec? ar = anon_get();\n"
                     "\ti32 av = ar != null ? anon_read(ar) : -1;\n"
-                    "\tstring.printLine(f\"g1={got1} g2={got2} atrap={atrap} dtrap={dtrap} mtrap={mtrap} leaked={r_after - r_before} rel={rel_delta} cl={cl_delta} cid={cid} wfd={wfd} av={av}\");\n"
+                    "\tConsole.print(f\"g1={got1} g2={got2} atrap={atrap} dtrap={dtrap} mtrap={mtrap} leaked={r_after - r_before} rel={rel_delta} cl={cl_delta} cid={cid} wfd={wfd} av={av}\");\n"
                     "}\n"
                 ),
             })
@@ -933,7 +933,7 @@ class BindingGeneratorTests(unittest.TestCase):
                 'header = ["bad.h"]\nsymbols = ["ok_add"]\n'
             )
             (pkg / "Main.btrc").write_text(
-                "import ErrApp.Bad;\nvoid main() {\n\ti32 x = ok_add(2, 3);\n\tstring.printLine(f\"{x}\");\n}\n"
+                "import ErrApp.Bad;\nvoid main() {\n\ti32 x = ok_add(2, 3);\n\tConsole.print(f\"{x}\");\n}\n"
             )
             res2 = build.build(pkg, store, jobs=1)
             self.assertEqual(res2.diagnostics, [], res2.diagnostics)
