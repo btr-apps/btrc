@@ -53,7 +53,8 @@ public class TlsStream implements ITransport {
 		return self.engine.exportKeyingMaterial(label, context, length);
 	}
 
-	/// Initiates an RFC 8446 §4.6.3 `KeyUpdate`, rotating outbound traffic keys and optionally requesting peer rekey.
+	/// Changes the key for what this side sends from now on (RFC 8446 section 4.6.3), and with `updateRequested` asks the peer to do the same. When
+	/// the peer asks, that happens by itself with the next write or with the end of this side.
 	public void requestKeyUpdate(bool updateRequested = true) {
 		self.engine.requestKeyUpdate(updateRequested);
 	}
@@ -73,13 +74,17 @@ public class TlsStream implements ITransport {
 		self.engine.setCloseTimeout(timeoutMs);
 	}
 
-	/// Reads decrypted application data into `buffer`, handling post-handshake messages and `close_notify`. After a time-out the stream is
-	/// as it was, and the next read goes on with whatever part of a record had come.
+	/// Reads decrypted application data into `buffer`, and returns 0 once the peer has ended its side with `close_notify`; any other end is an
+	/// error. After a time-out the stream is as it was, and the next read goes on with whatever part of a record had come.
+	///
+	/// Reading never writes, so a peer that isn't reading doesn't hold it up. After a write has failed, whatever the peer sends can still be
+	/// read, but the end is an error then.
 	public i64 read(MemoryRange<u8> buffer) {
 		return self.engine.read(buffer);
 	}
 
-	/// Whether a `read` would return at once, with data or because the peer has ended its side, after waiting up to `timeoutMs` for that.
+	/// Whether a `read` would return at once, with data or because the peer has ended its side, after waiting up to `timeoutMs` for that. Throws
+	/// what the `read` would throw. Like `read`, it never writes.
 	public bool pollReadable(i32 timeoutMs) {
 		return self.engine.pollReadable(timeoutMs);
 	}
@@ -123,8 +128,8 @@ public class TlsStream implements ITransport {
 		return self.engine.writeDeadline();
 	}
 
-	/// Encrypts and writes all bytes in `data` before `deadlineNs`. A time-out ends the stream: every later write fails. It allocates as
-	/// `writeAll` does.
+	/// Encrypts and writes all bytes in `data` before `deadlineNs`. If that fails, by a time-out or otherwise, so does every later write. It
+	/// allocates as `writeAll` does.
 	public void writeAllBefore(MemoryRange<u8> data, i64? deadlineNs) {
 		self.engine.writeAllBefore(data, deadlineNs);
 	}

@@ -21,11 +21,16 @@ const i64 TLS_MAX_IDLE_RECORDS = 32;
 const i64 TLS_MAX_CONSEC_KEY_UPDATES = 8;
 const i64 TLS_MAX_USER_CANCELED_ALERTS = 4;
 const i64 TLS_HANDSHAKE_HDR_LEN = 4;
+const i64 TLS_KEY_UPDATE_BYTES = TLS_HANDSHAKE_HDR_LEN + 1;
 const i64 TLS_MAX_RECORD_BYTES = TLS_RECORD_HEADER_BYTES + TLS_MAX_CIPHERTEXT_BYTES;
 /// How much early data a server that takes none skips before it gives up, which is as much as servers commonly allow.
 const i64 TLS_MAX_EARLY_DATA_BYTES = 16384;
 
 /// Package-private RFC 8446 TLS 1.3 record-layer engine (`@closes`) owned by `TlsStream`.
+///
+/// Reading never writes: a peer that isn't reading would hold it up. What a read finds that the peer has to be told, that it asked for new
+/// keys or that the stream has failed, goes out with the next write or with `close`. Writing that has failed leaves reading as it was, but
+/// its end is an error then, even if the peer has ended its side well.
 class TlsRecordEngine {
 	private ITransport transport;
 	/// What has come in and isn't used yet lies at `rxStart..rxEnd`. There is room for two records, so that most reads bring a whole one.
@@ -61,8 +66,17 @@ class TlsRecordEngine {
 	private bool isServer;
 	private bool peerClosed = false;
 	private bool sentCloseNotify = false;
+	/// Whether reading has failed, or the handshake. Nothing can be read or written any more.
 	bool poisoned = false;
-	private bool writeFailed = false;
+	/// Whether the peer waits for a key update of our own (RFC 8446 section 4.6.3). One answers all its requests.
+	private bool owesKeyUpdate = false;
+	/// The alert that the peer has yet to get about why the stream has failed.
+	private TlsAlertDescription? owedAlert = null;
+	/// Why nothing can be written any more.
+	private IError? writeFailure = null;
+	/// What the next read says, because a failed write has already found it.
+	private IError? readFailure = null;
+	private bool established = false;
 	private i64? handshakeDeadlineNs = null;
 	private i32 readTimeoutMs = -1;
 	private i32 writeTimeoutMs = -1;
@@ -112,12 +126,24 @@ class TlsRecordEngine {
 		self.hsRxPos = 0;
 	}
 
+	/// Tells the peer how the stream ends, if there is room for that before the close time-out.
+	@noThrow private void sayGoodbye() {
+		if (self.sentCloseNotify || self.writeFailure != null) {
+			return;
+		}
+		try {
+			TlsAlertDescription? failure = self.owedAlert;
+			if (failure != null) {
+				self.sendAlert(failure, TLS_ALERT_LEVEL_FATAL, self.closeDeadline());
+			} else if (!self.poisoned && self.writeCipher != null) {
+				self.sendCloseNotify();
+			}
+		} catch (IError ignored) {}
+	}
+
 	@noThrow private void releaseResources() {
 		if (!self.closed) {
-			if (!self.sentCloseNotify && !self.poisoned && self.writeCipher != null) {
-				self.sendAlertBestEffort(TlsAlertDescription.CloseNotify, true);
-				self.sentCloseNotify = true;
-			}
+			self.sayGoodbye();
 			self.closed = true;
 			self.readCipher?.close();
 			self.writeCipher?.close();
@@ -237,7 +263,7 @@ class TlsRecordEngine {
 	/// Sends the first `wireLen` bytes of the record buffer. `continues` says that they are part of a write already under way, which
 	/// ends when its time is up. After a failure the peer may have half a record, so nothing can follow it, not even an alert.
 	private void sendWire(i64 wireLen, i64? deadlineNs, bool continues = false) {
-		if (self.writeFailed) {
+		if (self.writeFailure != null) {
 			throw StateError("cannot write to a TLS stream after a failed write");
 		}
 		try {
@@ -251,31 +277,54 @@ class TlsRecordEngine {
 			}
 			self.transport.writeAllBefore(self.txWire, deadlineNs);
 		} catch (IError e) {
-			self.writeFailed = true;
-			throw self.writeError(e);
+			IError reported = self.writeError(e);
+			self.writeFailure = reported;
+			throw reported;
+		}
+	}
+
+	/// Notes that a write failed with `cause`, wherever that was: the peer mustn't get what comes after a gap.
+	private void endWriting(IError cause) {
+		if (self.writeFailure == null) {
+			self.writeFailure = cause;
 		}
 	}
 
 	/// What to report for a write that failed with `cause`. A peer that refuses something says why in an alert and then closes, so the
-	/// alert is among what has already come even though nothing can be sent any more, and it says more than a broken pipe.
+	/// alert is among what has already come even though nothing can be sent any more, and it says more than a broken pipe. If data has come
+	/// before it, reading gives both, and the write says only `cause`.
 	private IError writeError(IError cause) {
-		self.dataStart = self.dataEnd;
 		try {
 			i64? nowNs = SocketDeadline.after(0);
-			for (i64 i = 0; i < TLS_MAX_IDLE_RECORDS; i += 1) {
-				var (recType, at, length) = self.nextRecord(nowNs);
-				if (recType == u8(TlsContentType.Alert)) {
-					self.handleAlert(at, length);
+			for (i64 i = 0; i < TLS_MAX_IDLE_RECORDS && !self.poisoned && !self.peerClosed && self.dataStart == self.dataEnd; i += 1) {
+				if (self.established) {
+					self.takeRecord(nowNs);
+				} else {
+					var (recType, at, length) = self.nextRecord(nowNs);
+					if (recType == u8(TlsContentType.Alert)) {
+						self.handleAlert(at, length);
+					}
 				}
 			}
 		} catch (TlsAlertError alert) {
+			self.readFailure = alert;
 			return alert;
-		} catch (IError ignored) {}
+		} catch (SystemError e) {
+			if (e.kind != SystemErrorKind.TimedOut) {
+				self.readFailure = e;
+			}
+		} catch (IError e) {
+			self.readFailure = e;
+		}
 		return cause;
 	}
 
-	private void sendAlert(TlsAlertDescription desc, u8 level) {
-		i64? deadlineNs = SocketDeadline.earlier(self.writeDeadline(), SocketDeadline.after(self.closeTimeoutMs));
+	/// When the last thing that this side says has to be out.
+	private i64? closeDeadline() {
+		return SocketDeadline.earlier(self.writeDeadline(), SocketDeadline.after(self.closeTimeoutMs));
+	}
+
+	private void sendAlert(TlsAlertDescription desc, u8 level, i64? deadlineNs) {
 		self.txRecordBuf[TLS_RECORD_HEADER_BYTES] = level;
 		self.txRecordBuf[TLS_RECORD_HEADER_BYTES + 1] = u8(desc);
 		TlsRecordCipher? wc = self.writeCipher;
@@ -286,11 +335,14 @@ class TlsRecordEngine {
 		}
 	}
 
-	/// Tells the peer why the stream ends, if there is room for that before the close time-out.
-	@noThrow private void sendAlertBestEffort(TlsAlertDescription desc, bool warning) {
-		try {
-			self.sendAlert(desc, warning ? TLS_ALERT_LEVEL_WARNING : TLS_ALERT_LEVEL_FATAL);
-		} catch (IError ignored) {}
+	/// Ends this side of the stream, after the key update that the peer waits for.
+	private void sendCloseNotify() {
+		i64? deadlineNs = self.closeDeadline();
+		if (self.owesKeyUpdate) {
+			self.sendKeyUpdate(false, deadlineNs);
+		}
+		self.sendAlert(TlsAlertDescription.CloseNotify, TLS_ALERT_LEVEL_WARNING, deadlineNs);
+		self.sentCloseNotify = true;
 	}
 
 	/// The alert that tells the peer about `cause` (RFC 8446 section 6.2).
@@ -310,22 +362,22 @@ class TlsRecordEngine {
 		}
 	}
 
-	/// Ends the stream after `cause`, and tells the peer about it unless the peer is the one that said so.
+	/// Ends the stream after `cause`. The peer hears of it when the stream is closed, unless it is the one that said so.
 	private void fail(IError cause) {
 		if (!self.poisoned) {
 			self.poisoned = true;
 			try {
 				throw cause;
 			} catch (TlsAlertError e) {} catch (IError e) {
-				self.sendAlertBestEffort(TlsRecordEngine.alertFor(cause), false);
+				self.owedAlert = TlsRecordEngine.alertFor(cause);
 			}
 		}
-		self.releaseResources();
 	}
 
 	/// Ends a handshake that failed with `cause`, and returns the error for the caller, which always says which alert belongs to it.
 	TlsError handshakeError(string side, IError cause) {
 		self.fail(cause);
+		self.releaseResources();
 		try {
 			throw cause;
 		} catch (TlsError e) {
@@ -369,22 +421,22 @@ class TlsRecordEngine {
 	}
 
 	private void sendProtectedBefore(TlsContentType contentType, MemoryRange<u8> payload, i64? deadlineNs) {
+		bool isData = contentType == TlsContentType.ApplicationData;
+		bool continues = false;
 		i64 off = 0;
 		while (true) {
 			TlsRecordCipher? wc = self.writeCipher;
 			if (wc == null) {
 				throw StateError("no active TLS write cipher");
 			}
-			if (contentType == TlsContentType.ApplicationData && wc.needsRekey) {
-				self.sendKeyUpdateInternal(false, deadlineNs);
-				wc = self.writeCipher;
-				if (wc == null) {
-					throw StateError("no active TLS write cipher after KeyUpdate");
-				}
+			if (isData && (self.owesKeyUpdate || wc.needsRekey)) {
+				self.sendKeyUpdate(false, deadlineNs, continues);
+				continues = true;
 			}
 			i64 chunk = Math.min(payload.length - off, TLS_MAX_PLAINTEXT_BYTES);
 			self.txRecordBuf.copyRange(TLS_RECORD_HEADER_BYTES, payload, off, chunk);
-			self.sendWire(wc.seal(contentType, self.txRecordBuf, chunk), deadlineNs, off > 0);
+			self.sendWire(wc.seal(contentType, self.txRecordBuf, chunk), deadlineNs, continues);
+			continues = true;
 			off += chunk;
 			if (off >= payload.length) {
 				break;
@@ -577,6 +629,7 @@ class TlsRecordEngine {
 		self.allowCcs = false;
 		self.earlyDataLeft = 0;
 		self.handshakeDeadlineNs = null;
+		self.established = true;
 	}
 
 	/// Notes who the peer is, by a certificate that was verified or by one that nobody checked.
@@ -637,9 +690,7 @@ class TlsRecordEngine {
 				}
 				self.readCipher?.rekey();
 				self.keyUpdateCount += 1;
-				if (req == TLS_KEY_UPDATE_REQUESTED && !self.sentCloseNotify) {
-					self.sendKeyUpdateInternal(false, self.writeDeadline());
-				}
+				self.owesKeyUpdate = self.owesKeyUpdate || req == TLS_KEY_UPDATE_REQUESTED;
 			} else {
 				throw TlsError(f"unexpected post-handshake message type {msgType}", TlsAlertDescription.UnexpectedMessage);
 			}
@@ -649,22 +700,33 @@ class TlsRecordEngine {
 		}
 	}
 
-	private void sendKeyUpdateInternal(bool updateRequested, i64? deadlineNs) {
-		MemoryRange<u8> body = MemoryRange.allocate<u8>(1);
-		body[0] = updateRequested ? TLS_KEY_UPDATE_REQUESTED : TLS_KEY_UPDATE_NOT_REQUESTED;
-		MemoryRange<u8> msg = TlsWireCodec.frameHandshake(TlsHandshakeType.KeyUpdate, body);
-		self.sendProtectedBefore(TlsContentType.Handshake, msg, deadlineNs);
-		self.writeCipher?.rekey();
+	/// Changes the key for what is sent from now on, and with `updateRequested` asks the peer to do the same.
+	private void sendKeyUpdate(bool updateRequested, i64? deadlineNs, bool continues = false) {
+		TlsRecordCipher? wc = self.writeCipher;
+		if (wc == null) {
+			throw StateError("no active TLS write cipher");
+		}
+		// A handshake message of one byte.
+		CodecOps.writeU32BE(self.txRecordBuf, TLS_RECORD_HEADER_BYTES, (u32(TlsHandshakeType.KeyUpdate) << 24) | 1);
+		self.txRecordBuf[TLS_RECORD_HEADER_BYTES + TLS_HANDSHAKE_HDR_LEN] = updateRequested ? TLS_KEY_UPDATE_REQUESTED : TLS_KEY_UPDATE_NOT_REQUESTED;
+		self.sendWire(wc.seal(TlsContentType.Handshake, self.txRecordBuf, TLS_KEY_UPDATE_BYTES), deadlineNs, continues);
+		wc.rekey();
 		self.keyUpdateCount += 1;
+		self.owesKeyUpdate = false;
 	}
 
 	/// Initiates an RFC 8446 §4.6.3 `KeyUpdate`, rotating outbound traffic keys and optionally requesting peer rekey.
 	public void requestKeyUpdate(bool updateRequested = true) {
 		self.requireWritable();
+		i64? deadlineNs = self.writeDeadline();
+		// Only a message that asks for nothing answers the peer's request.
 		try {
-			self.sendKeyUpdateInternal(updateRequested, self.writeDeadline());
+			if (self.owesKeyUpdate && updateRequested) {
+				self.sendKeyUpdate(false, deadlineNs);
+			}
+			self.sendKeyUpdate(updateRequested, deadlineNs);
 		} catch (IError e) {
-			self.fail(e);
+			self.endWriting(e);
 			throw e;
 		}
 	}
@@ -698,19 +760,26 @@ class TlsRecordEngine {
 		}
 	}
 
-	/// Waits for application data, and returns false if the peer has ended its side instead. A time-out leaves the stream as it was.
+	/// Waits for application data, and returns false if the peer has ended its side instead. A time-out leaves the stream as it was. If a write
+	/// has failed, the end is an error, and never a time-out, after which a reader would try again.
 	private bool awaitData(i64? deadlineNs) {
 		if (self.poisoned) {
 			throw StateError("TlsStream is closed after a fatal TLS error");
 		}
+		if (self.closed) {
+			throw StateError("TlsStream is closed");
+		}
 		if (self.dataStart < self.dataEnd) {
 			return true;
 		}
-		if (self.peerClosed || self.closed) {
-			return false;
-		}
 		try {
-			return self.readData(deadlineNs);
+			IError? found = self.readFailure;
+			if (found != null) {
+				throw found;
+			}
+			if (!self.peerClosed && self.readData(deadlineNs)) {
+				return true;
+			}
 		} catch (SystemError e) {
 			if (e.kind != SystemErrorKind.TimedOut) {
 				self.fail(e);
@@ -720,29 +789,25 @@ class TlsRecordEngine {
 			self.fail(e);
 			throw e;
 		}
+		IError? failure = self.writeFailure;
+		if (failure != null) {
+			throw TlsError(f"the peer has ended the stream after a write failed: {failure.message()}", TlsAlertDescription.InternalError, failure);
+		}
+		return false;
 	}
 
+	/// Reads records until one has data, or returns false if the peer ends its side first.
 	private bool readData(i64? deadlineNs) {
 		i64 emptyRecords = 0;
 		while (true) {
-			var (recType, at, length) = self.nextRecord(deadlineNs);
-			if (recType == u8(TlsContentType.Handshake)) {
-				self.handlePostHandshakeBytes(at, length);
-			} else if (self.hsRxPos < self.hsRxBuf.length) {
-				throw TlsError("non-handshake record interleaved during fragmented post-handshake message", TlsAlertDescription.UnexpectedMessage);
-			} else if (recType == u8(TlsContentType.Alert)) {
-				if (self.handleAlert(at, length)) {
-					return false;
-				}
-			} else if (recType != u8(TlsContentType.ApplicationData)) {
-				throw TlsError(f"unexpected TLS record content type {recType}", TlsAlertDescription.UnexpectedMessage);
-			} else if (length > 0) {
-				self.consecKeyUpdateCount = 0;
-				self.nstCount = 0;
-				self.dataStart = at;
-				self.dataEnd = at + length;
+			u8 recType = self.takeRecord(deadlineNs);
+			if (self.dataStart < self.dataEnd) {
 				return true;
-			} else {
+			}
+			if (self.peerClosed) {
+				return false;
+			}
+			if (recType == u8(TlsContentType.ApplicationData)) {
 				emptyRecords += 1;
 				if (emptyRecords > TLS_MAX_IDLE_RECORDS) {
 					throw TlsError("peer sent excessive consecutive empty ApplicationData records", TlsAlertDescription.UnexpectedMessage);
@@ -753,6 +818,26 @@ class TlsRecordEngine {
 			}
 		}
 		return false;
+	}
+
+	/// Reads one record after the handshake, and returns its type. Its data, if it has any, lies at `dataStart..dataEnd` then.
+	private u8 takeRecord(i64? deadlineNs) {
+		var (recType, at, length) = self.nextRecord(deadlineNs);
+		if (recType == u8(TlsContentType.Handshake)) {
+			self.handlePostHandshakeBytes(at, length);
+		} else if (self.hsRxPos < self.hsRxBuf.length) {
+			throw TlsError("non-handshake record interleaved during fragmented post-handshake message", TlsAlertDescription.UnexpectedMessage);
+		} else if (recType == u8(TlsContentType.Alert)) {
+			self.handleAlert(at, length);
+		} else if (recType != u8(TlsContentType.ApplicationData)) {
+			throw TlsError(f"unexpected TLS record content type {recType}", TlsAlertDescription.UnexpectedMessage);
+		} else if (length > 0) {
+			self.consecKeyUpdateCount = 0;
+			self.nstCount = 0;
+			self.dataStart = at;
+			self.dataEnd = at + length;
+		}
+		return recType;
 	}
 
 	/// Reads exactly `count` decrypted bytes, throwing `TlsError` on premature EOF. A time-out drops the bytes that had come.
@@ -797,7 +882,8 @@ class TlsRecordEngine {
 		self.writeAllBefore(data, self.writeDeadline());
 	}
 
-	/// Encrypts and writes all bytes in `data` before `deadlineNs`. A time-out ends the stream, because the peer may have half a record.
+	/// Encrypts and writes all bytes in `data` before `deadlineNs`. After a time-out nothing more can be written, because the peer may have
+	/// half a record.
 	void writeAllBefore(MemoryRange<u8> data, i64? deadlineNs) {
 		self.requireWritable();
 		if (data.length == 0) {
@@ -806,7 +892,7 @@ class TlsRecordEngine {
 		try {
 			self.sendProtectedBefore(TlsContentType.ApplicationData, data, deadlineNs);
 		} catch (IError e) {
-			self.fail(e);
+			self.endWriting(e);
 			throw e;
 		}
 	}
@@ -820,6 +906,9 @@ class TlsRecordEngine {
 		if (self.closed || self.poisoned) {
 			throw StateError("the TLS stream is closed or has failed");
 		}
+		if (self.writeFailure != null) {
+			throw StateError("cannot write to a TLS stream after a failed write");
+		}
 		if (self.sentCloseNotify) {
 			throw StateError("the TLS stream's writing side is closed");
 		}
@@ -831,8 +920,12 @@ class TlsRecordEngine {
 			return;
 		}
 		self.requireWritable();
-		self.sendAlert(TlsAlertDescription.CloseNotify, TLS_ALERT_LEVEL_WARNING);
-		self.sentCloseNotify = true;
+		try {
+			self.sendCloseNotify();
+		} catch (IError e) {
+			self.endWriting(e);
+			throw e;
+		}
 	}
 
 	/// Sends `close_notify`, wipes all session keys and record buffers, and closes the underlying transport.

@@ -200,7 +200,7 @@ string act(string what, TlsStream stream, TlsRecordEngine peer, Line wire) {
 	}
 	if (what.startsWith("alert")) {
 		peer.sendProtectedRecord(TlsContentType.Alert, Hex.decode("0230"));
-	} else if (what == "close_notify") {
+	} else if (what == "close_notify" || what == "half read") {
 		peer.closeWrite();
 	} else if (what == "cut off") {
 		wire.endWriting();
@@ -267,10 +267,10 @@ READING = {
 WRITING = {
     ("alert", 300): "timed out; nine bytes, told unknown_ca, refused; refused",
     ("alert alone", 300): "told unknown_ca; told unknown_ca, refused, refused; refused",
-    ("close_notify", 300): "timed out; nine bytes, timed out, timed out; refused",
+    ("close_notify", 300): "timed out; nine bytes, internal_error, internal_error; refused",
     ("cut off", 300): "timed out; nine bytes, unexpected_message, refused; refused",
-    ("half read", 300): "nine ; timed out; bytes, timed out, timed out; refused",
-    ("goes on", 300): "timed out; nine bytes, more, timed out, timed out; refused",
+    ("half read", 300): "nine ; timed out; bytes, internal_error, internal_error; refused",
+    ("goes on", 300): "timed out; nine bytes, more, internal_error, internal_error; refused",
 }
 ANSWERING = {
     ("one reply", -1): "a, b, c; x, y; d; z; 1 for 3",
@@ -298,18 +298,12 @@ class TestBlockedPeer(LimitsTestCase):
                 done = subprocess.run([self.program, what, buffer, str(limit)], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
                 self.assertEqual((done.returncode, done.stderr, done.stdout.strip()), (0, "", wanted))
 
-    # Today a read answers a request for new keys at once: it waits for a peer that isn't reading, or loses what had come and says "end".
-    @unittest.expectedFailure
     def test_reads_never_wait_for_the_peer_to_read(self) -> None:
         self.outcomes(READING, "full")
 
-    # Today what the peer sent before a write failed is gone.
-    @unittest.expectedFailure
     def test_what_came_before_a_failed_write_can_be_read(self) -> None:
         self.outcomes(WRITING, "full")
 
-    # Today every request gets a reply of its own.
-    @unittest.expectedFailure
     def test_requests_for_new_keys_are_answered_with_the_next_write(self) -> None:
         self.outcomes(ANSWERING, "empty")
 
