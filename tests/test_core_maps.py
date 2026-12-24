@@ -779,6 +779,148 @@ void run() {
 }
 """ + "\n".join(code))
 
+    THROWING = """
+/// Which call of `hashCode` throws, counted from 1.
+class Hash { public static i64 calls = 0; public static i64 throwsAt = 0; public static i64 thrown = 0; }
+class Key implements IHashable {
+	public i64 id;
+	public i64 salt = 0;
+	public Key(i64 id) { self.id = id; }
+	public u64 hashCode() {
+		Hash.calls += 1;
+		if (Hash.calls == Hash.throwsAt) { throw StateError("no hash"); }
+		return u64(self.id + self.salt);
+	}
+	public bool operator ==(Key other) { return self.id == other.id; }
+}
+"""
+
+    # Today the ninth key goes in although a hash threw, and another key can't be found any more.
+    @unittest.expectedFailure
+    def test_a_hash_that_throws_loses_no_key(self):
+        self.prints(["thrown true, wrong 0"], "Collections.WeightedCache", self.THROWING + """
+/// Adds a key to `count` others while the hash throws at each call in turn. Then all of them are there.
+i64 play(i64 count, Function<(Function<void(Key)>, Function<bool(Key)>)()> make) {
+	i64 wrong = 0;
+	for (i64 at = 1; at < 40; at += 1) {
+		var (add, has) = make();
+		for (i64 id = 0; id < count; id += 1) { add(Key(id)); }
+		Hash.calls = 0;
+		Hash.throwsAt = at;
+		bool hasThrown = false;
+		try {
+			add(Key(count));
+		} catch (StateError error) {
+			hasThrown = true;
+		}
+		Hash.throwsAt = 0;
+		for (i64 id = 0; id < count; id += 1) { if (!has(Key(id))) { wrong += 1; } }
+		if (has(Key(count)) == hasThrown) { wrong += 1; }
+		add(Key(count));
+		for (i64 id = 0; id <= count; id += 1) { if (!has(Key(id))) { wrong += 1; } }
+		if (!hasThrown) { break; }
+		Hash.thrown += 1;
+	}
+	return wrong;
+}
+void run() {
+	i64 wrong = 0;
+	for (i64 count = 0; count < 30; count += 1) {
+		wrong += play(count, () => {
+			Map<Key, i64> map = {};
+			return ((Key key) => { map[key] = key.id; }, (Key key) => map[key] == key.id);
+		});
+		wrong += play(count, () => {
+			Set<Key> set = Set<Key>();
+			return ((Key key) => { set.add(key); }, (Key key) => set.has(key));
+		});
+		wrong += play(count, () => {
+			WeightedCache<Key, i64> cache = WeightedCache<Key, i64>(100);
+			return ((Key key) => { cache.put(key, key.id); }, (Key key) => cache.peek(key) == key.id);
+		});
+	}
+	Console.print(f"thrown {Hash.thrown > 90}, wrong {wrong}");
+}
+""")
+
+    # Today a search in the cache doesn't end, or finds another key's value.
+    @unittest.expectedFailure
+    def test_a_key_whose_hash_changes_gets_lost_and_nothing_else(self):
+        self.prints(["wrong 0"], "Collections.WeightedCache", self.THROWING + """
+void run() {
+	i64 wrong = 0;
+	Vector<i64> salts = [1, -1, 7, 77, 1000, i64(1) << 40];
+	for (i64 size = 1; size <= 20; size += 1) {
+		for (i64 changed = 0; changed < size; changed += 1) {
+			for salt in salts {
+				WeightedCache<Key, i64> cache = WeightedCache<Key, i64>(size + 1);
+				Map<Key, i64> map = {};
+				Set<Key> set = Set<Key>();
+				Vector<Key> keys = [];
+				for (i64 id = 0; id < size; id += 1) {
+					keys.push(Key(id));
+					cache.put(keys[id], id);
+					map[keys[id]] = id;
+					set.add(keys[id]);
+				}
+				keys[changed].salt = salt;
+				// The table grows, and then the cache lets the first entries go, the changed one among them.
+				for (i64 id = size; id < size * 3 + 10; id += 1) {
+					keys.push(Key(id));
+					cache.put(keys[id], id);
+					map[keys[id]] = id;
+					set.add(keys[id]);
+					if (id == size + 1) { keys[changed].salt = salt * 3; }
+					for (i64 other = 0; other <= id; other += 1) {
+						i64? cached = cache.peek(keys[other]);
+						i64? mapped = map[keys[other]];
+						if (cached != null && cached != other || mapped != null && mapped != other) { wrong += 1; }
+						if (other != changed && (mapped == null || !set.has(keys[other]) || (cached != null) != (other >= id - size))) { wrong += 1; }
+					}
+				}
+				if (cache.length != size + 1 || cache.totalWeight != size + 1) { wrong += 1; }
+			}
+		}
+	}
+	Console.print(f"wrong {wrong}");
+}
+""")
+
+    # Today nobody hears of what a failed put evicted, and the cache keeps the values.
+    @unittest.expectedFailure
+    def test_every_evicted_entry_is_heard_of_when_a_hash_throws(self):
+        self.prints(["thrown true, wrong 0, 0 left"], "Collections.WeightedCache", self.THROWING + """
+class Value {
+	public static i64 live = 0;
+	public Value() { Value.live += 1; }
+	~Value() { Value.live -= 1; }
+}
+void run() {
+	i64 wrong = 0;
+	i64 thrown = 0;
+	for (i64 weight = 1; weight <= 5; weight += 1) {
+		for (i64 at = 1; at < 10; at += 1) {
+			i64 heard = 0;
+			i64 before = Value.live;
+			WeightedCache<Key, Value> cache = WeightedCache<Key, Value>(5, (Key key, Value value) => { heard += 1; });
+			for (i64 id = 0; id < 5; id += 1) { cache.put(Key(id), Value()); }
+			Hash.calls = 0;
+			Hash.throwsAt = at;
+			try {
+				cache.put(Key(9), Value(), weight);
+			} catch (StateError error) {
+				thrown += 1;
+			}
+			Hash.throwsAt = 0;
+			if (heard != cache.evictions || Value.live - before != cache.length) { wrong += 1; }
+			cache.clear();
+			if (Value.live != before) { wrong += 1; }
+		}
+	}
+	Console.print(f"thrown {thrown > 5}, wrong {wrong}, {Value.live} left");
+}
+""")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,337 @@
+"""Containers whose memory runs out: a call that throws OutOfMemory leaves the container as it was.
+
+The tests build with a copy of the runtime in which the program chooses the storage that there is no memory for: the
+first that a call makes, then the second, until the call makes no more.
+
+From the repository root:
+    nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest tests.test_out_of_memory
+"""
+
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+
+from btrc.build import build  # noqa: E402
+
+FAILING = """
+const i64 FAIL_AT = i64(1) << 40;
+/// From now on there is no memory for the storage with this number, counted from 1. With 0 there is memory for all. The
+/// runtime of these tests takes the number from a request for more room than there can be.
+void failAt(i64 number) {
+	try {
+		Vector<u8> asked = Vector<u8>(FAIL_AT + number);
+	} catch (OutOfMemory error) {}
+}
+/// Blocks of zeros beside whatever was made last. A container that writes behind its storage changes one.
+class Beside {
+	Vector<MemoryRange<u8>> blocks = [];
+	public Beside() {
+		for (i64 size = 16; size <= 2048; size *= 2) {
+			for (i64 index = 0; index < 4; index += 1) { self.blocks.push(MemoryRange.allocate<u8>(size + size / 4)); }
+		}
+	}
+	public bool isClean() {
+		for block in self.blocks { for value in block { if (value != 0) { return false; } } }
+		return true;
+	}
+}
+"""
+
+SUBJECTS = """
+/// A container as the test sees it: something that has numbers.
+class Subject {
+	public string name;
+	public Function<void(i64)> add;
+	public Function<bool(i64)> has;
+	public Function<void(i64)> remove;
+	public Function<void()> clear;
+	public Function<i64()> length;
+	public Subject(string name, Function<void(i64)> add, Function<bool(i64)> has, Function<void(i64)> remove, Function<void()> clear, Function<i64()> length) {
+		self.name = name;
+		self.add = add;
+		self.has = has;
+		self.remove = remove;
+		self.clear = clear;
+		self.length = length;
+	}
+}
+/// What the next value that ends does, if anything.
+class End { public Function<void()>? call = null; }
+class Item {
+	public i64 id;
+	End end;
+	public Item(i64 id, End end) {
+		self.id = id;
+		self.end = end;
+	}
+	~Item() {
+		Function<void()>? call = self.end.call;
+		if (call != null) {
+			self.end.call = null;
+			try { call(); } catch (IError error) {}
+		}
+	}
+}
+class Key implements IHashable {
+	public i64 id;
+	Item item;
+	public Key(i64 id, End end) {
+		self.id = id;
+		self.item = Item(id, end);
+	}
+	public u64 hashCode() { return u64(self.id); }
+	public bool operator ==(Key other) { return self.id == other.id; }
+}
+const i64 KINDS = 7;
+Subject make(i64 kind, End end) {
+	if (kind == 0) {
+		Map<i64, Item> map = {};
+		return Subject("Map", (id) => { map[id] = Item(id, end); }, (id) => {
+			Item? item = map[id];
+			return item != null && item.id == id;
+		}, (id) => { map.remove(id); }, () => { map.clear(); }, () => map.length);
+	}
+	if (kind == 1) {
+		Set<Key> set = Set<Key>();
+		return Subject("Set", (id) => { set.add(Key(id, end)); }, (id) => set.has(Key(id, end)), (id) => { set.remove(Key(id, end)); }, () => { set.clear(); }, () => set.length);
+	}
+	if (kind == 2) {
+		WeightedCache<i64, Item> cache = WeightedCache<i64, Item>(1000000);
+		return Subject("WeightedCache", (id) => { cache.put(id, Item(id, end)); }, (id) => {
+			Item? item = cache.peek(id);
+			return item != null && item.id == id;
+		}, (id) => { cache.remove(id); }, () => { cache.clear(); }, () => cache.length);
+	}
+	if (kind == 3) {
+		FlatIntMap flat = FlatIntMap(8);
+		return Subject("FlatIntMap", (id) => { flat.put(id, id * 3); }, (id) => flat.get(id) == id * 3, (id) => { flat.remove(id); }, () => { flat.clear(); }, () => flat.length);
+	}
+	if (kind == 4) {
+		HandleTable<Item> table = HandleTable<Item>();
+		MemoryRange<u64> handles = MemoryRange.allocate<u64>(1000);
+		return Subject("HandleTable", (id) => { handles[id] = table.insert(Item(id, end)); }, (id) => {
+			Item? item = table.get(handles[id]);
+			return item != null && item.id == id;
+		}, (id) => { table.remove(handles[id]); }, () => { table.clear(); }, () => table.length);
+	}
+	if (kind == 5) {
+		Vector<Item> list = [];
+		return Subject("Vector", (id) => { list.push(Item(id, end)); }, (id) => {
+			for item in list { if (item.id == id) { return true; } }
+			return false;
+		}, (id) => {
+			for (i64 index = list.length - 1; index >= 0; index -= 1) { if (list[index].id == id) { list.removeAt(index); } }
+		}, () => { list.clear(); }, () => list.length);
+	}
+	Deque<Item> deque = Deque<Item>();
+	return Subject("Deque", (id) => { deque.pushBack(Item(id, end)); }, (id) => {
+		for (i64 index = 0; index < deque.length; index += 1) { if (deque[index].id == id) { return true; } }
+		return false;
+	}, (id) => {
+		// The numbers go in order, so the one to remove is at the front.
+		deque.popFront();
+	}, () => { deque.clear(); }, () => deque.length);
+}
+"""
+
+
+class OutOfMemory(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory(prefix="btrc-test-")
+        cls.addClassCleanup(folder.cleanup)
+        cls.root = Path(folder.name)
+        shutil.copytree(ROOT / "spec", cls.root / "spec")
+        runtime = cls.root / "spec" / "targets" / "c" / "runtime.btrd"
+        text = runtime.read_text()
+        for old, new in (
+            ("_Thread_local int64_t btrc__allocations__ = 0;",
+             "_Thread_local int64_t btrc__allocations__ = 0;\\n_Thread_local int64_t btrc__fail_at__ = 0;"),
+            ("\\tsize_t room__ = (sizeof({O.symbol})",
+             "\\textern _Thread_local int64_t btrc__fail_at__;\\n"
+             "\\tif (slots__ >= INT64_C(1) << 40) {{\\n\\t\\tbtrc__fail_at__ = slots__ - (INT64_C(1) << 40);\\n\\t\\treturn NULL;\\n\\t}}\\n"
+             "\\tif (btrc__fail_at__ > 0) {{\\n\\t\\tbtrc__fail_at__ = btrc__fail_at__ - 1;\\n"
+             "\\t\\tif (btrc__fail_at__ == 0) {{\\n\\t\\t\\treturn NULL;\\n\\t\\t}}\\n\\t}}\\n"
+             "\\tsize_t room__ = (sizeof({O.symbol})"),
+        ):
+            assert text.count(old) == 1, old
+            text = text.replace(old, new)
+        runtime.write_text(text)
+
+    def prints(self, expected: list[str], packages: str, imports: str, code: str) -> None:
+        with tempfile.TemporaryDirectory(dir=self.root) as folder:
+            program = Path(folder) / "Failing"
+            program.mkdir()
+            declared = "".join(f"dependency Library.{name};\n" for name in ("Core", *packages.split()))
+            (program / "package.btrd").write_text(f"package Failing;\n{declared}")
+            names = "".join(f"import Library.{name};\n" for name in imports.split())
+            (program / "Main.btrc").write_text(f"{names}{FAILING}{code}")
+            result = build(program, self.root / "store", jobs=2, language=self.root / "spec")
+            self.assertEqual(result.diagnostics, [])
+            done = subprocess.run([result.executable], capture_output=True, text=True, timeout=120)
+        self.assertEqual((done.stdout.splitlines(), done.stderr, done.returncode), (expected, "", 0))
+
+    COLLECTIONS = "Core.Collections.WeightedCache Core.Collections.FlatIntMap Core.Collections.HandleTable Core.Collections.Deque"
+
+    # Today a cache writes behind its links after this, and a handle table loses the slot of a value that it removes.
+    @unittest.expectedFailure
+    def test_a_call_that_fails_changes_nothing(self):
+        self.prints(["failed true, wrong 0"], "", self.COLLECTIONS, SUBJECTS + """
+/// One call with `size` numbers in the container, and with no memory for the storage with number `at`. Returns whether
+/// the call failed.
+bool isFailing(i64 kind, i64 size, bool removes, i64 at, Vector<string> wrong) {
+	Subject subject = make(kind, End());
+	for (i64 id = 0; id < size; id += 1) { subject.add(id); }
+	bool hasFailed = false;
+	failAt(at);
+	try {
+		if (removes) { subject.remove(0); } else { subject.add(size); }
+	} catch (OutOfMemory error) {
+		hasFailed = true;
+	}
+	failAt(0);
+	i64 first = removes && !hasFailed ? 1 : 0;
+	i64 end = removes || hasFailed ? size : size + 1;
+	bool isRight = subject.length() == end - first;
+	for (i64 id = 0; id < end + 3; id += 1) { if (subject.has(id) != (id >= first && id < end)) { isRight = false; } }
+	Beside beside = Beside();
+	for (i64 id = end; id < 120; id += 1) { subject.add(id); }
+	for (i64 id = 0; id < 120; id += 1) { if (subject.has(id) != (id >= first)) { isRight = false; } }
+	if (!isRight || !beside.isClean() || subject.length() != 120 - first) {
+		wrong.push(f"{subject.name} with {size}, removes {removes}, no storage {at}");
+	}
+	return hasFailed;
+}
+void main() {
+	Vector<string> wrong = [];
+	i64 failed = 0;
+	for (i64 kind = 0; kind < KINDS; kind += 1) {
+		for (i64 size = 0; size < 100; size += 1) {
+			i64 at = 1;
+			while (isFailing(kind, size, false, at, wrong)) { at += 1; failed += 1; }
+			at = 1;
+			while (size > 0 && isFailing(kind, size, true, at, wrong)) { at += 1; failed += 1; }
+		}
+	}
+	if (wrong.length > 0) { Console.print(wrong[0]); }
+	Console.print(f"failed {failed > 50}, wrong {wrong.length}");
+}
+""")
+
+    # Today a map or a cache writes behind its new storage when the call of the destructor fails halfway.
+    @unittest.expectedFailure
+    def test_a_destructor_that_adds_while_clear_ends_the_entries(self):
+        self.prints(["failed true, wrong 0"], "", self.COLLECTIONS, SUBJECTS + """
+void main() {
+	Vector<string> wrong = [];
+	i64 failures = 0;
+	Vector<i64> sizes = [1, 3, 4, 8, 9, 16, 24, 40, 100];
+	for (i64 kind = 0; kind < KINDS; kind += 1) {
+		for size in sizes {
+			for (i64 at = 1; at < 12; at += 1) {
+				End end = End();
+				Subject subject = make(kind, end);
+				for (i64 id = 0; id < size; id += 1) { subject.add(id); }
+				MemoryRange<i64> added = MemoryRange.allocate<i64>(1);
+				end.call = () => {
+					failAt(at);
+					try {
+						for (i64 id = 200; id < 210; id += 1) {
+							subject.add(id);
+							added[0] += 1;
+						}
+					} catch (OutOfMemory error) {
+						failures += 1;
+					}
+					failAt(0);
+				};
+				subject.clear();
+				end.call = null;
+				Beside beside = Beside();
+				bool isRight = subject.length() == added[0];
+				for (i64 id = 0; id < 120; id += 1) { subject.add(id); }
+				for (i64 id = 0; id < 120; id += 1) { if (!subject.has(id)) { isRight = false; } }
+				for (i64 id = 200; id < 210; id += 1) { if (subject.has(id) != (id < 200 + added[0])) { isRight = false; } }
+				if (!isRight || !beside.isClean()) { wrong.push(f"{subject.name} with {size}, no storage {at}"); }
+			}
+		}
+	}
+	if (wrong.length > 0) { Console.print(wrong[0]); }
+	Console.print(f"failed {failures > 50}, wrong {wrong.length}");
+}
+""")
+
+    # Today nobody hears of what a failed put evicted.
+    @unittest.expectedFailure
+    def test_every_evicted_entry_is_heard_of(self):
+        self.prints(["failed true, wrong 0"], "", "Core.Collections.WeightedCache", """
+void main() {
+	i64 wrong = 0;
+	i64 failures = 0;
+	for (i64 weight = 1; weight <= 12; weight += 1) {
+		for (i64 at = 1; at < 8; at += 1) {
+			MemoryRange<i64> heard = MemoryRange.allocate<i64>(1);
+			WeightedCache<i64, i64> cache = WeightedCache<i64, i64>(12, (i64 key, i64 value) => { heard[0] += 1; });
+			for (i64 id = 0; id < 12; id += 1) { cache.put(id, id); }
+			failAt(at);
+			bool hasFailed = false;
+			try {
+				cache.put(100, 100, weight);
+			} catch (OutOfMemory error) {
+				hasFailed = true;
+				failures += 1;
+			}
+			failAt(0);
+			if (heard[0] != cache.evictions || cache.length != 12 - heard[0] + (hasFailed ? 0 : 1)) { wrong += 1; }
+			if (cache.has(100) == hasFailed) { wrong += 1; }
+		}
+	}
+	Console.print(f"failed {failures > 5}, wrong {wrong}");
+}
+""")
+
+    # Today a tree loses a slot when there is no memory for a node's tag.
+    @unittest.expectedFailure
+    def test_a_view_tree_that_cannot_grow(self):
+        self.prints(["failed true, wrong 0"], "UI", "UI.Tree.ViewTree UI.ControlCatalog", """
+void main() {
+	i64 wrong = 0;
+	i64 failures = 0;
+	for (i64 size = 0; size < 40; size += 1) {
+		for (i64 at = 1; at < 100; at += 1) {
+			ViewTree tree = ViewTree(4);
+			for (i64 index = 0; index < size; index += 1) { tree.createNode(ControlKind.Label, f"node {index}"); }
+			bool hasFailed = false;
+			failAt(at);
+			try {
+				tree.createNode(ControlKind.Label, "one more");
+			} catch (OutOfMemory error) {
+				hasFailed = true;
+			}
+			failAt(0);
+			if (tree.nodeCount != (hasFailed ? size : size + 1) || (tree.findByTag("one more") == null) != hasFailed) { wrong += 1; }
+			if (!hasFailed) { break; }
+			failures += 1;
+			for (i64 index = size; index < 40; index += 1) { tree.createNode(ControlKind.Label, f"node {index}"); }
+			// No slot is lost, so the nodes are in the first ones.
+			Set<i64> slots = Set<i64>();
+			for (i64 index = 0; index < 40; index += 1) {
+				u64? node = tree.findByTag(f"node {index}");
+				i64 slot = node == null ? -1 : tree.slotOf(node) || -1;
+				if (slot < 0 || slot >= 40 || !slots.add(slot) || tree.tagOf(node || 0) != f"node {index}") { wrong += 1; }
+			}
+		}
+	}
+	Console.print(f"failed {failures > 50}, wrong {wrong}");
+}
+""")
+
+
+if __name__ == "__main__":
+    unittest.main()
