@@ -12,6 +12,7 @@ from .changes import assigned_fields, call_parts, changes, ends_objects, field, 
 from .flow_analysis import every, variable
 from .inequalities import UNKNOWN, Env, Sum, join, number, only, plus, times
 from .inference import Core
+from .reader import PLACE
 from .symbol_table import CheckError, Local, UserType, Word
 
 FLIP = {"lt": "ge", "ge": "lt", "le": "gt", "gt": "le", "eq": "ne", "ne": "eq"}
@@ -122,8 +123,10 @@ def expr_key(node, checker):
 
 def steady(types, name: str) -> bool:
     """Whether a value of this type changes only where its variable or field is assigned. A @mut method can change
-    a structure in place."""
+    a structure in place, and any thread a cell."""
     type = types[name]
+    if PLACE in type.categories:
+        return False
     if isinstance(type, UserType) and not type.heap:
         return bool(type.shape.get("immutable")) and all(
             steady(types, type.of(each)) for _, each in type.shape.get("layout_fields", ()))
