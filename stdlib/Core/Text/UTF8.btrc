@@ -159,7 +159,7 @@ public class UTF8 {
 	}
 
 	/// Decodes `bytes` into valid UTF-8, replacing malformed maximal subparts with U+FFFD.
-	public static string decodeLossy(MemoryRange<u8> bytes) {
+	@send public static string decodeLossy(MemoryRange<u8> bytes) {
 		StringBuilder sb = StringBuilder(bytes.length);
 		i64 i = 0;
 		while (i < bytes.length) {

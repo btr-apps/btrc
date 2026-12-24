@@ -123,6 +123,17 @@ public class BlockingQueue<T> {
 		return self.take(guard);
 	}
 
+	/// Takes the oldest item, and waits up to `nanos` nanoseconds for one while there is none. Returns `null` when that time is
+	/// over, or once the queue is closed and empty: `isClosed` tells which.
+	@send @exclusive public T? popWithin(i64 nanos) {
+		MutexGuard<QueueItems<T>> guard = self.items.lock();
+		i64 left = nanos;
+		while (left > 0 && guard.value.count == 0 && !guard.value.isClosed) {
+			left = self.notEmpty.wait(guard, left);
+		}
+		return self.take(guard);
+	}
+
 	/// Takes the oldest item, or returns `null` if there is none. An empty queue costs one atomic read.
 	@send @exclusive public T? tryPop() {
 		return self.count.get() == 0 ? null : self.take(self.items.lock());
