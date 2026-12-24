@@ -155,7 +155,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 
 	public (i64, i64) createTextureWithDesc(GpuTextureDesc desc, i64 rowPitchAlignment, i64 maxMemoryBytes) {
 		self.ensureOpen();
-		var (mips, totalBytes) = buildVkMipChain(desc.width, desc.height, desc.depthOrArrayLayers, desc.mipLevels, desc.format, rowPitchAlignment, desc.dimension);
+		var (mips, totalBytes) = buildMipChain(desc.width, desc.height, desc.depthOrArrayLayers, desc.mipLevels, desc.format, rowPitchAlignment, desc.dimension);
 		if (totalBytes > maxMemoryBytes) {
 			throw InvalidArgumentError("Vulkan texture exceeds device maxMemoryBytes budget");
 		}

@@ -224,7 +224,7 @@ class VulkanSwapchainState {
 	private void buildOffscreen() {
 		u32 usage = GPU_TEXTURE_USAGE_RENDER_TARGET | GPU_TEXTURE_USAGE_SAMPLED | GPU_TEXTURE_USAGE_COPY_SRC | GPU_TEXTURE_USAGE_COPY_DST;
 		GpuTextureDesc desc = GpuTextureDesc(self.w, self.h, self.fmt, usage);
-		var (mips, _) = buildVkMipChain(self.w, self.h, 1, 1, self.fmt, self.gpu.limits.copyRowPitchAlignment, GpuTextureDimension.D2);
+		var (mips, _) = buildMipChain(self.w, self.h, 1, 1, self.fmt, self.gpu.limits.copyRowPitchAlignment, GpuTextureDimension.D2);
 		for s in self.ring {
 			self.table.textures[s.textureId] = createVkTexture(self.gpu.physical, self.gpu.device, self.gpu.memory, desc, mips);
 		}
@@ -286,7 +286,7 @@ class VulkanSwapchainState {
 		self.w = made.width;
 		self.h = made.height;
 		self.presentChain.set(0, handle);
-		var (mips, _) = buildVkMipChain(self.w, self.h, 1, 1, self.fmt, self.gpu.limits.copyRowPitchAlignment, GpuTextureDimension.D2);
+		var (mips, _) = buildMipChain(self.w, self.h, 1, 1, self.fmt, self.gpu.limits.copyRowPitchAlignment, GpuTextureDimension.D2);
 		GpuTextureDesc desc = GpuTextureDesc(self.w, self.h, self.fmt, GPU_TEXTURE_USAGE_RENDER_TARGET | GPU_TEXTURE_USAGE_COPY_SRC | GPU_TEXTURE_USAGE_COPY_DST);
 		for s in self.ring {
 			VkTextureEntry entry = VkTextureEntry(null, null, null, desc, mips);

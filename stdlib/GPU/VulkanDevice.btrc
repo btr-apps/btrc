@@ -2,6 +2,7 @@
 //! device with the features btrc's shaders and render passes need, together with that GPU's limits.
 
 import Library.Core.Bytes.CodecOps;
+import Library.GPU.Backend;
 import Library.GPU.RawVulkan;
 import Library.GPU.VulkanHelpers;
 
@@ -83,18 +84,6 @@ class VkOpenDevice {
 		self.unified = unified;
 		self.canPresent = canPresent;
 	}
-}
-
-/// The name of a vendor by its PCI number, or by the number that Khronos gave a driver without one.
-string vkVendorName(u32 vendorId) {
-	Vector<u32> ids = [0x10DE, 0x1002, 0x8086, 0x5143, 0x13B5, 0x1010, 0x144D, 0x106B, 0x10005];
-	Vector<string> names = ["NVIDIA", "AMD", "Intel", "Qualcomm", "ARM", "Imagination", "Samsung", "Apple", "Mesa"];
-	for (i64 i = 0; i < names.length; i += 1) {
-		if (ids[i] == vendorId) {
-			return names[i];
-		}
-	}
-	return f"vendor {vendorId}";
 }
 
 /// The surface extensions among `wanted` that this Vulkan loader has.
@@ -311,7 +300,7 @@ VkOpenDevice openVkDevice() {
 		}
 		VkDeviceLimits limits = VkDeviceLimits(chosenProps, chosenProps13, enabled.core.samplerAnisotropy() != 0, enabled.core.depthBiasClamp() != 0);
 		bool unified = chosenProps.deviceType() == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-		return VkOpenDevice(inst, chosen, dev, queue, u32(chosenFamily), chosenTimestampBits, memory, limits, chosenProps.deviceName(), vkVendorName(chosenProps.vendorID()), unified, canPresent);
+		return VkOpenDevice(inst, chosen, dev, queue, u32(chosenFamily), chosenTimestampBits, memory, limits, chosenProps.deviceName(), gpuVendorName(chosenProps.vendorID()), unified, canPresent);
 	} catch (IError err) {
 		if (dev != null) {
 			vkDestroyDevice(dev, null);

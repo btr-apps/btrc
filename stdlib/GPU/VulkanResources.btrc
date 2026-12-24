@@ -56,34 +56,6 @@ i32 findVkMemoryType(VkPhysicalDeviceMemoryProperties memProps, u32 typeBits, u3
 	return (mem, false);
 }
 
-/// Computes the aligned mip layouts and the total bytes across `mipLevels` and `depthOrArrayLayers`.
-(Vector<MipLevelLayout>, i64) buildVkMipChain(i32 width, i32 height, i32 depthOrArrayLayers, i32 mipLevels, GpuFormat format, i64 rowPitchAlignment, GpuTextureDimension dimension) {
-	i32 maxMips = calculateTextureMipLevels(width, height, dimension == GpuTextureDimension.D3 ? depthOrArrayLayers : 1);
-	if (mipLevels > maxMips) {
-		throw InvalidArgumentError("Vulkan texture mipLevels exceeds maximum mip chain for dimensions");
-	}
-	Vector<MipLevelLayout> mips = Vector<MipLevelLayout>(i64(mipLevels));
-	i64 total = 0;
-	for (i32 m = 0; m < mipLevels; m += 1) {
-		i32 mw = textureMipExtent(width, m);
-		i32 mh = textureMipExtent(height, m);
-		i32 slices = dimension == GpuTextureDimension.D3 ? textureMipExtent(depthOrArrayLayers, m) : depthOrArrayLayers;
-		i64? pitchOpt = rowPitch(format, i64(mw), rowPitchAlignment);
-		if (pitchOpt == null) {
-			throw InvalidArgumentError("Vulkan texture rowPitch overflow");
-		}
-		i64 pitch = pitchOpt;
-		i64 sliceBytes = checkedMulPositive(pitch, i64(mh), "Vulkan texture mip slice");
-		mips.push(MipLevelLayout(total, pitch, sliceBytes));
-		i64 mipTotal = checkedMulPositive(sliceBytes, i64(slices), "Vulkan texture mip total");
-		if (total > I64_MAX - mipTotal) {
-			throw InvalidArgumentError("Vulkan texture total bytes overflows i64");
-		}
-		total += mipTotal;
-	}
-	return (mips, total);
-}
-
 /// Live Vulkan buffer, mapped for the CPU for as long as it exists.
 class VkBufferEntry {
 	VkBuffer buffer;

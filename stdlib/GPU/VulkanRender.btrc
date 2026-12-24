@@ -289,19 +289,19 @@ class VkEncoder {
 					self.copy.bufferToBuffer(cb, srcId, srcOffset, dstId, dstOffset, count);
 					self.counts.copies += 1;
 				case GpuCommand.CopyBufferToTexture(bufId, offset, rowPitch, texId, mip, x, y, width, height):
-					self.copy.bufferToTexture(cb, bufId, offset, rowPitch, texId, VkRegion(mip, 0, x, y), width, height);
+					self.copy.bufferToTexture(cb, bufId, offset, rowPitch, texId, TextureRegion(mip, 0, x, y), width, height);
 					self.counts.copies += 1;
 				case GpuCommand.CopyBufferToTextureLayer(bufId, offset, rowPitch, texId, mip, layer, x, y, width, height):
-					self.copy.bufferToTexture(cb, bufId, offset, rowPitch, texId, VkRegion(mip, layer, x, y), width, height);
+					self.copy.bufferToTexture(cb, bufId, offset, rowPitch, texId, TextureRegion(mip, layer, x, y), width, height);
 					self.counts.copies += 1;
 				case GpuCommand.CopyTextureToBuffer(texId, mip, x, y, width, height, bufId, offset, rowPitch):
-					self.copy.textureToBuffer(cb, texId, VkRegion(mip, 0, x, y), width, height, bufId, offset, rowPitch);
+					self.copy.textureToBuffer(cb, texId, TextureRegion(mip, 0, x, y), width, height, bufId, offset, rowPitch);
 					self.counts.copies += 1;
 				case GpuCommand.CopyTextureToBufferLayer(texId, mip, layer, x, y, width, height, bufId, offset, rowPitch):
-					self.copy.textureToBuffer(cb, texId, VkRegion(mip, layer, x, y), width, height, bufId, offset, rowPitch);
+					self.copy.textureToBuffer(cb, texId, TextureRegion(mip, layer, x, y), width, height, bufId, offset, rowPitch);
 					self.counts.copies += 1;
 				case GpuCommand.CopyTextureToTexture(srcId, srcMip, srcLayer, srcX, srcY, dstId, dstMip, dstLayer, dstX, dstY, width, height):
-					self.copy.textureToTexture(cb, srcId, VkRegion(srcMip, srcLayer, srcX, srcY), dstId, VkRegion(dstMip, dstLayer, dstX, dstY), width, height);
+					self.copy.textureToTexture(cb, srcId, TextureRegion(srcMip, srcLayer, srcX, srcY), dstId, TextureRegion(dstMip, dstLayer, dstX, dstY), width, height);
 					self.counts.copies += 1;
 				case GpuCommand.GenerateMipmaps(textureId):
 					self.copy.generateMipmaps(cb, textureId);

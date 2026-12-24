@@ -9,21 +9,6 @@ import Library.GPU.VulkanHelpers;
 import Library.GPU.VulkanResources;
 import Library.GPU.VulkanSync;
 
-/// A rectangle of one mip level and one array layer or 3D slice.
-struct VkRegion {
-	i32 mipLevel;
-	i32 slice;
-	i32 x;
-	i32 y;
-
-	@inline @noThrow VkRegion(i32 mipLevel, i32 slice, i32 x, i32 y) {
-		self.mipLevel = mipLevel;
-		self.slice = slice;
-		self.x = x;
-		self.y = y;
-	}
-}
-
 /// Records copies into the command buffer being built, reusing one set of Vulkan records.
 class VkCopyEncoder {
 	VkResourceTable table;
@@ -67,8 +52,11 @@ class VkCopyEncoder {
 	}
 
 	/// Checks a copy between `buf` and `tex` and fills in its region.
-	private void placeBufferImage(VkBufferEntry buf, i64 offset, i64 rowPitch, VkTextureEntry tex, VkRegion at, i32 width, i32 height) {
+	private void placeBufferImage(VkBufferEntry buf, i64 offset, i64 rowPitch, VkTextureEntry tex, TextureRegion at, i32 width, i32 height) {
 		requireRegion(tex, at, width, height);
+		if (tex.sampleCount > 1) {
+			throw InvalidArgumentError("Vulkan can't copy a multisampled texture to or from a buffer: resolve it first");
+		}
 		i64 texel = vkCopyTexelBytes(tex.format);
 		if (rowPitch % texel != 0 || rowPitch < i64(width) * texel) {
 			throw InvalidArgumentError(f"Vulkan texture copy needs a row pitch that is a multiple of {texel} bytes and covers {width} texels, not {rowPitch}");
@@ -92,7 +80,7 @@ class VkCopyEncoder {
 		r.setExtH(u32(height));
 	}
 
-	void bufferToTexture(VkCommandBuffer cb, i64 bufId, i64 offset, i64 rowPitch, i64 texId, VkRegion at, i32 width, i32 height) {
+	void bufferToTexture(VkCommandBuffer cb, i64 bufId, i64 offset, i64 rowPitch, i64 texId, TextureRegion at, i32 width, i32 height) {
 		VkBufferEntry src = self.table.buffer(bufId, "copyBufferToTexture");
 		VkTextureEntry dst = self.table.texture(texId, "copyBufferToTexture");
 		self.placeBufferImage(src, offset, rowPitch, dst, at, width, height);
@@ -102,7 +90,7 @@ class VkCopyEncoder {
 		vkCmdCopyBufferToImage(cb, src.buffer, dst.requireImage("copyBufferToTexture"), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, self.bufferImage);
 	}
 
-	void textureToBuffer(VkCommandBuffer cb, i64 texId, VkRegion at, i32 width, i32 height, i64 bufId, i64 offset, i64 rowPitch) {
+	void textureToBuffer(VkCommandBuffer cb, i64 texId, TextureRegion at, i32 width, i32 height, i64 bufId, i64 offset, i64 rowPitch) {
 		VkTextureEntry src = self.table.texture(texId, "copyTextureToBuffer");
 		VkBufferEntry dst = self.table.buffer(bufId, "copyTextureToBuffer");
 		self.placeBufferImage(dst, offset, rowPitch, src, at, width, height);
@@ -112,7 +100,7 @@ class VkCopyEncoder {
 		vkCmdCopyImageToBuffer(cb, src.requireImage("copyTextureToBuffer"), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.buffer, 1, self.bufferImage);
 	}
 
-	void textureToTexture(VkCommandBuffer cb, i64 srcId, VkRegion from, i64 dstId, VkRegion to, i32 width, i32 height) {
+	void textureToTexture(VkCommandBuffer cb, i64 srcId, TextureRegion from, i64 dstId, TextureRegion to, i32 width, i32 height) {
 		VkTextureEntry src = self.table.texture(srcId, "copyTextureToTexture");
 		VkTextureEntry dst = self.table.texture(dstId, "copyTextureToTexture");
 		requireRegion(src, from, width, height);
@@ -187,19 +175,8 @@ class VkCopyEncoder {
 	}
 }
 
-/// Checks that `count` bytes from `offset` lie inside a buffer of `length` bytes.
-void requireByteRange(i64 offset, i64 count, i64 length) {
-	if (offset < 0 || count < 0 || offset > length || count > length - offset) {
-		throw IndexError(offset, length);
-	}
-}
-
 /// Checks that a copy region lies inside its mip level.
-void requireRegion(VkTextureEntry tex, VkRegion at, i32 width, i32 height) {
+void requireRegion(VkTextureEntry tex, TextureRegion at, i32 width, i32 height) {
 	tex.requireSubresource(at.mipLevel, at.slice);
-	i32 mw = textureMipExtent(tex.width, at.mipLevel);
-	i32 mh = textureMipExtent(tex.height, at.mipLevel);
-	if (at.x < 0 || at.y < 0 || width <= 0 || height <= 0 || at.x > mw - width || at.y > mh - height) {
-		throw InvalidArgumentError(f"Vulkan copy of {width}x{height} at ({at.x}, {at.y}) is outside the {mw}x{mh} mip level");
-	}
+	at.requireInside(tex.width, tex.height, width, height);
 }
