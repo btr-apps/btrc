@@ -20,7 +20,20 @@ SystemError notAProgram(string operation, i32 code, string program) {
 
 /// The error on a system that can't start a child in another folder.
 SystemError noChildFolder(i32 code, string cwd) {
-	return SystemError(SystemErrorKind.Unsupported, code, "Process.run", cwd, "this system can't start a program in another folder");
+	return SystemError(SystemErrorKind.Unsupported, code, "posix_spawn", cwd, "this system can't start a program in another folder");
+}
+
+/// Checks the folder that a caller of `operation` wants a child to start in.
+void checkChildFolder(string operation, string? cwd) {
+	if (cwd == null) {
+		return;
+	}
+	if (cwd.isEmpty) {
+		throw InvalidArgumentError(f"{operation} cwd must not be empty");
+	}
+	if (!File.info(cwd).isDirectory) {
+		throw SystemError(SystemErrorKind.NotDirectory, 0, operation, cwd, "working directory is not a directory");
+	}
 }
 
 /// Checks the variables that a caller wants for a child.
@@ -61,14 +74,7 @@ struct ProcessRun {
 		if (shareStdin && stdinData != null) {
 			throw InvalidArgumentError("Process.run takes either stdinData or shareStdin");
 		}
-		if (cwd != null) {
-			if (cwd.isEmpty) {
-				throw InvalidArgumentError("Process.run cwd must not be empty");
-			}
-			if (!File.info(cwd).isDirectory) {
-				throw SystemError(SystemErrorKind.NotDirectory, 0, "Process.run", cwd, "working directory is not a directory");
-			}
-		}
+		checkChildFolder("Process.run", cwd);
 		checkChildEnv(env);
 		self.program = program;
 		self.args = args;

@@ -198,6 +198,15 @@ public void checkProcesses(Checks check, string own, string top) {
 
 	string inner = Path.join(top, "a folder");
 	Directory.createAll(inner);
+	ChildProcess elsewhere = Process.spawn(own, ["mark", "marked", "0"], cwd = inner);
+	try {
+		check.that(elsewhere.wait() == 0 && File.exists(Path.join(inner, "marked")), "spawn starts in the folder that it's given");
+	} finally {
+		elsewhere.close();
+	}
+	check.kind(SystemErrorKind.NotFound, "spawn in a folder that isn't there", () => {
+		Process.spawn(own, ["folder"], cwd = Path.join(top, "none")).close();
+	});
 	string named = Process.run(own, ["folder"], cwd = inner).stdout.trim();
 	check.that(named == "a folder", f"folder: {named}");
 	check.kind(SystemErrorKind.NotFound, "missing folder", () => {

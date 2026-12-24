@@ -264,13 +264,18 @@ SystemError winStartError(PlatformError e, string program) {
 	return SystemError.fromPlatformError(e, program);
 }
 
-PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, Map<string, string>? env, bool inheritEnv) {
+/// The folder that a child starts in, as `CreateProcessW` takes it.
+MemoryRange<u16>? winChildFolder(string? cwd) {
+	return cwd != null ? utf8ToWideNullTerminated(fullPath(cwd)) : null;
+}
+
+PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, Map<string, string>? env, string? cwd, bool inheritEnv) {
 	string path = winProgramPath(program);
 	WinStartupInfo startup = WinStartupInfo();
 	startup.setCb(u32(WinStartupInfo.byteSize()));
 	WinProcessInfo started = WinProcessInfo();
 	try {
-		CreateProcessW(winStartedFile(path), utf8ToWideNullTerminated(buildWinCommandLine(path, args)), null, null, 0, winStartFlags(), winChildEnv(env, inheritEnv), null, startup, started);
+		CreateProcessW(winStartedFile(path), utf8ToWideNullTerminated(buildWinCommandLine(path, args)), null, null, 0, winStartFlags(), winChildEnv(env, inheritEnv), winChildFolder(cwd), startup, started);
 		ownedWinHandle(started.threadHandle()).close();
 		return PlatformChildProcess(ownedWinHandle(started.processHandle()), i32(started.processId()));
 	} catch (PlatformError e) {
@@ -383,7 +388,6 @@ class WinRun {
 
 	/// Starts the child with its three `ends`. Returns whether Windows let it into `job`.
 	private bool startIn(WinProcHandle? job, string path, WinProcHandleArray ends) {
-		string? cwd = self.run.cwd;
 		WinProcessInfo started = WinProcessInfo();
 		WinChildAttributes attributes = WinChildAttributes(ends, job);
 		try {
@@ -394,7 +398,7 @@ class WinRun {
 			startup.setStdOutput(ends.at(1));
 			startup.setStdError(ends.at(2));
 			startup.setAttributes(attributes.list());
-			CreateProcessW(winStartedFile(path), utf8ToWideNullTerminated(buildWinCommandLine(path, self.run.args)), null, null, 1, winStartFlags(), winChildEnv(self.run.env, self.run.inheritEnv), cwd != null ? utf8ToWideNullTerminated(fullPath(cwd)) : null, startup, started);
+			CreateProcessW(winStartedFile(path), utf8ToWideNullTerminated(buildWinCommandLine(path, self.run.args)), null, null, 1, winStartFlags(), winChildEnv(self.run.env, self.run.inheritEnv), winChildFolder(self.run.cwd), startup, started);
 		} catch (PlatformError e) {
 			if (job != null && e.code == i32(ERROR_ACCESS_DENIED())) {
 				return false;

@@ -57,7 +57,7 @@ string? platformFindExecutable(string name) {
 	return null;
 }
 
-PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, Map<string, string>? env, bool inheritEnv) {
+PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, Map<string, string>? env, string? cwd, bool inheritEnv) {
 	throw SystemError(SystemErrorKind.Unsupported, 0, "Process.spawn", program, "subprocesses are not supported on WebAssembly");
 }
 

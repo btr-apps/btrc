@@ -276,10 +276,11 @@ public class Process {
 	}
 
 	/// Starts `program`, which shares the three standard streams of this program, and doesn't wait for it. The program is looked up, and
-	/// `env` and `inheritEnv` are taken, as in `run`.
-	public static ChildProcess spawn(string program, Vector<string> args, Map<string, string>? env = null, bool inheritEnv = true) {
+	/// `env`, `cwd` and `inheritEnv` are taken, as in `run`. As there, the child gets nothing else that this program has open.
+	public static ChildProcess spawn(string program, Vector<string> args, Map<string, string>? env = null, string? cwd = null, bool inheritEnv = true) {
 		checkChildEnv(env);
-		return ChildProcess(platformSpawnProcess(program, args, env, inheritEnv));
+		checkChildFolder("Process.spawn", cwd);
+		return ChildProcess(platformSpawnProcess(program, args, env, cwd, inheritEnv));
 	}
 
 	/// Runs `program` in the folder `cwd` and returns what it wrote. It's looked up as `findExecutable` does. A relative path starts from

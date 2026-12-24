@@ -212,10 +212,10 @@ Vector<string> posixBuildArgv(string program, string path, Vector<string> args) 
 	return argv;
 }
 
-PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, Map<string, string>? env, bool inheritEnv) {
-	string path = posixProgramPath(program, null);
+PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, Map<string, string>? env, string? cwd, bool inheritEnv) {
+	string path = posixProgramPath(program, cwd);
 	ChildStreams streams = ChildStreams(SHARED_STREAM, SHARED_STREAM, SHARED_STREAM);
-	return PlatformChildProcess(startPosixChild(path, posixBuildArgv(program, path, args), posixChildEnv(env, inheritEnv), null, streams));
+	return PlatformChildProcess(startPosixChild(path, posixBuildArgv(program, path, args), posixChildEnv(env, inheritEnv), cwd, streams));
 }
 
 /// `fd` under a number that is none of the three standard streams, which this program may have closed, and that no other program inherits.
