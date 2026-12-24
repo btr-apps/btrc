@@ -206,6 +206,7 @@ class RawUnit:
     c_included_paths: set[Path] = field(default_factory=set)
     protocols: dict[str, dict[str, RawFunc]] = field(default_factory=dict)
     macro_aliases: dict[str, str] = field(default_factory=dict)
+    sized: dict[str, RawConst] = field(default_factory=dict)  # macros whose value only the C compiler knows
 
 
 @dataclass

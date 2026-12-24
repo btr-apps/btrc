@@ -191,6 +191,7 @@ class Macros:
     def clear(self, name: str) -> None:
         self.values.pop(name, None)
         self.unit.consts.pop(name, None)
+        self.unit.sized.pop(name, None)
 
     def invalidate(self, name: str, clear: bool = True) -> None:
         """Forgets what `name` is worth, and every value that was worked out from it."""

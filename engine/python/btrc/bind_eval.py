@@ -339,8 +339,12 @@ def eval_int_typed(expr: str | list[str], known: dict[str, int | tuple[int, int]
                    cast_ranges: dict[str, tuple[int, int]] | None = None,
                    drop_quals: frozenset[str] = frozenset(),
                    int_macros: frozenset[str] = frozenset(),
-                   size_ops: frozenset[str] = frozenset()) -> tuple[int, int] | None:
-    """Evaluates C integer constant expressions with C11 §6.3.1.8 conversions and returns `(val, kind)`."""
+                   size_ops: frozenset[str] = frozenset(), sized: list | None = None) -> tuple[int, int] | None:
+    """Evaluates C integer constant expressions with C11 §6.3.1.8 conversions and returns `(val, kind)`.
+
+    Only the C compiler knows the size of a record or a pointer. With `sized` such a size counts as 1 and goes on
+    that list, so the kind that comes back is right and the value isn't.
+    """
     toks = EVAL_TOKEN.findall(expr) if isinstance(expr, str) else expr
     if not toks or len(toks) > MAX_TOKENS:
         return None
@@ -412,7 +416,12 @@ def eval_int_typed(expr: str | list[str], known: dict[str, int | tuple[int, int]
             return v
         if t in size_ops and toks[pos + 1:pos + 2] == ["("]:
             start, pos = pos + 2, _skip_parens(toks, pos + 1)
-            return None if (rng := scalar(toks[start:pos - 1])) is None else ((rng[1] - rng[0]).bit_length() // 8, 3)
+            if (rng := scalar(toks[start:pos - 1])) is not None:
+                return (rng[1] - rng[0]).bit_length() // 8, 3
+            if sized is None:
+                return None
+            sized.append(start)
+            return 1, 3
         pos += 1
         if (lit := _parse_int_lit(t, ul_w)) is not None:
             return lit

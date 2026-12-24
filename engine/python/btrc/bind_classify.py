@@ -401,7 +401,7 @@ class Classifier:
                 if enforce_c_hdr and fn.kind == "c_fn" and self._not_c11(fn.header_path):
                     raise self._err(f"C symbol '{sym}' comes from non-C11 header '{fn.header}'")
                 funcs.append(self.classify_func(fn, sym))
-            elif (c := self.unit.consts.get(sym)) is not None:
+            elif (c := self.unit.consts.get(sym) or self.unit.sized.get(sym)) is not None:
                 inline = enforce_c_hdr and self._not_c11(c.header_path)
                 if inline and not (c.is_macro and parse_const_int(c.value) is not None):
                     raise self._err(f"C constant '{sym}' comes from non-C11 header '{c.header}'")

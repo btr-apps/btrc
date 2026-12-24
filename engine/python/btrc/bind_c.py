@@ -113,19 +113,22 @@ class CReader:
         if self._pending:
             self.defines.evaluate(tuple(self._pending))
 
-    def _eval_typed(self, expr: str, resolve: bool = True) -> tuple[int, int] | None:
+    def _eval_typed(self, expr: str, resolve: bool = True, sized: list | None = None) -> tuple[int, int] | None:
         toks = bind_scan.C_TOKEN.findall(expr)
         if resolve and self._pending:
             self.defines.evaluate([tk for tk in toks if tk.isidentifier()])
         return bind_eval.eval_int_typed(self.defines.expand(toks), self.enum_vals, self.cast_words, self.cast_ranges,
-                                        self.drop_quals, self.s_int_mac, self.s_size)
+                                        self.drop_quals, self.s_int_mac, self.s_size, sized)
 
     def _eval(self, expr: str) -> int | None:
         return None if (res := self._eval_typed(expr)) is None else res[0]
 
     def _record_macro(self, name: str, body: str, header: str, real: Path | None) -> None:
         self.defines.clear(name)
-        if (tv := self._eval_typed(body, False)) is not None:
+        if (tv := self._eval_typed(body, False, sized := [])) is not None and sized:
+            self.unit.sized[name] = RawConst(name, body, self.conv.syntax["wide_int"][tv[1] == 3], header, False, True,
+                                             header_path=real)
+        elif tv is not None:
             self.enum_vals[name] = tv
             self.unit.consts[name] = RawConst(name, str(tv[0]), "<int_lit>", header, False, True, header_path=real)
         elif (hit := bind_eval.match_str_macro(body, bind_scan.C_TOKEN, bind_scan.matched_close, self._c_macros)):

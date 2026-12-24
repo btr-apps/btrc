@@ -1,5 +1,5 @@
 """What a safe binding must never let C or btrc do: close a handle twice, call into freed memory,
-read past the end of memory that C owns, or take a size that isn't the C compiler's.
+read past the end of memory that C owns, or give a constant another value than the C compiler does.
 """
 
 from __future__ import annotations
@@ -133,11 +133,9 @@ class LateCallbacks(Interop):
             '\tConsole.print(f"{finish()} wrong");\n}\n')
 
 
-class RecordSizes(Interop):
+class Constants(Interop):
     SHOW = 'void main() {\n\tConsole.print(f"{CALL()} {PLAIN()} {CALL() == expected()}");\n}\n'
 
-    # Today: symbol 'CALL' not found in declared headers/sources.
-    @unittest.expectedFailure
     def test_constant_with_the_size_of_a_record(self):
         self.prints(
             [f"{0xC0005502 + (24 << 16)} 3 true"], 'symbols = ["CALL", "PLAIN", "expected"]\n', (
@@ -147,13 +145,11 @@ class RecordSizes(Interop):
                 "#define CALL BOTH('U', 2, struct transfer)\n#define PLAIN 3\n"
                 "static inline uint64_t expected(void) { return CALL; }\n"), self.SHOW)
 
-    # Today: symbol 'USBDEVFS_BULK' not found in declared headers/sources.
-    @unittest.expectedFailure
     @unittest.skipUnless(sys.platform == "linux", "Linux's own headers")
     def test_constants_of_the_linux_headers(self):
         self.prints(
             [f"{0xC0185502} {0x90044802}"],
-            'sdk-header = ["linux/usbdevice_fs.h", "linux/hidraw.h"]\nsymbols = ["USBDEVFS_BULK", "HIDIOCGRDESC"]\n',
+            'sdk-header = ["linux/ioctl.h", "linux/usbdevice_fs.h", "linux/hidraw.h"]\nsymbols = ["USBDEVFS_BULK", "HIDIOCGRDESC"]\n',
             "", 'void main() {\n\tConsole.print(f"{USBDEVFS_BULK()} {HIDIOCGRDESC()}");\n}\n')
 
 
