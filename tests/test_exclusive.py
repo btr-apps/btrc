@@ -13,7 +13,7 @@ class Page {
 }
 """
 # In each of these classes the methods whose names begin with `wrong` don't build, and the others do.
-HANDED = "import Library.Core.Pools.Slot;" + PAGE + """
+HANDED = "import Library.Core.Concurrency.Slot;" + PAGE + """
 class Shelf {
 	Page last = Page();
 	Slot<Page> slot = Slot<Page>();

@@ -9,19 +9,21 @@ public class Item<T> {
 	private State<T> shown;
 	private State<i64> place;
 	private State<bool> chosen;
-	/// The key of the item. A command changes the item with it: `photos.changeItem(photo.key, ...)`.
-	public Handle<T> key { get; private set; }
+	private State<Handle<T>> held;
 	private i64 revision;
 
 	Item(T value, Handle<T> key, i64 revision, i64 index) {
 		self.shown = State(value);
 		self.place = State(index);
 		self.chosen = State(false);
-		self.key = key;
+		self.held = State(key);
 		self.revision = revision;
 	}
 
 	public T value { get => self.shown.value; }
+
+	/// The key of the item. A command changes the item with it: `photos.changeItem(photo.key, ...)`.
+	public Handle<T> key { get => self.held.value; }
 
 	/// Its place among the items that the view shows, from 0.
 	public i64 index { get => self.place.value; }
@@ -29,14 +31,19 @@ public class Item<T> {
 	/// Whether it's in the selection of the view.
 	public bool isSelected { get => self.chosen.value; }
 
+	/// The key, without following it.
+	Handle<T> currentKey { get => self.held.peek(); }
+
 	/// Whether the slot has this item, as it is after its last change.
 	bool isCurrent(Handle<T> key, i64 revision) {
-		return self.key == key && self.revision == revision;
+		return self.held.peek() == key && self.revision == revision;
 	}
 
 	/// Gives the slot another item, or the same one after a change.
 	void show(T value, Handle<T> key, i64 revision) {
-		self.key = key;
+		if (self.held.peek() != key) {
+			self.held.value = key;
+		}
 		self.revision = revision;
 		self.shown.value = value;
 	}

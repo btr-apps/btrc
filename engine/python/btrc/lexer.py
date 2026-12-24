@@ -16,7 +16,8 @@ import re
 NAME, NUMBER, STRING, CHARACTER, SYMBOL, END = range(6)
 ALONE = "()[]{},;"  # each of these is a symbol of its own in every language, so brackets always pair up
 ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0", **{each: each for each in "\"'\\{}"}}
-ESCAPED = re.compile(r"\\(.)")
+ESCAPED = re.compile(r"\\(?:u\{([0-9A-Fa-f]{1,6})\}|(.))")
+LAST = chr(0x10FFFF)  # of all characters
 BRACKETS = {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}
 NAMED = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 NUMBERS = r"0[xX][0-9A-Fa-f]+|0[bB][01]+|0[oO][0-7]+|(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?"
@@ -58,10 +59,23 @@ class Tokens:
         return "the end of the file" if self.kinds[index] == END else f"'{self.text(index)}'"
 
 
-def check_escapes(source: str, start: int, end: int) -> None:
+def escaped(found: re.Match) -> str:
+    """The character that an escape stands for, or nothing if there's no such character."""
+    if found[1] is None:
+        return ESCAPES.get(found[2], "")
+    code = int(found[1], 16)  # half of a pair in UTF-16 is no character
+    return chr(code) if code < 0xD800 or 0xE000 <= code <= ord(LAST) else ""
+
+
+def check_escapes(source: str, start: int, end: int, last: str = LAST) -> None:
+    """Checks each escape between two places of a source text, none of which can be above `last`."""
     for found in ESCAPED.finditer(source, start, end):
-        if found[1] not in ESCAPES:
-            raise LexError(found.start(), f"'{found[0]}' isn't an escape: a backslash is written '\\\\'")
+        if not (made := escaped(found)):
+            why = "there's no character with this number" if found[1] else (
+                "a backslash is written '\\\\', and a character by its number '\\u{41}'")
+            raise LexError(found.start(), f"'{found[0]}' isn't an escape: {why}")
+        if made > last:
+            raise LexError(found.start(), "a character in single quotes is one byte, up to '\\u{7f}'")
 
 
 class Listed(Tokens):
@@ -120,8 +134,9 @@ def scan_text(source: str, offset: int, tokens: Tokens, braces: list[int]) -> in
         if character == "\\":
             if offset + 1 >= len(source) or source[offset + 1] == "\n":
                 raise LexError(offset, "a string is in double quotes on one line")
-            check_escapes(source, offset, offset + 2)
-            offset += 2
+            end = ESCAPED.match(source, offset).end()
+            check_escapes(source, offset, end)
+            offset = end
         elif character == '"':
             if offset > start:
                 tokens.add(STRING, start, offset)
@@ -151,7 +166,7 @@ def lex(source: str, symbols: tuple[str, ...]) -> Tokens:
         # A symbol that ends in a letter, as `@native` does, is a whole word.
         alternatives = "|".join(re.escape(symbol) + r"(?!\w)" * (symbol[-1].isalnum() or symbol[-1] == "_")
                                 for symbol in longest_first)
-        quoted = r'|("(?:[^"\\\n]|\\.)*")' r"|('(?:[ -&(-\[\]-~]|\\[ -~])')"
+        quoted = r'|("(?:[^"\\\n]|\\.)*")' r"|('(?:[ -&(-\[\]-~]|\\u\{[0-9A-Fa-f]+\}|\\[ -~])')"
         scanner = re.compile(r"(\s+|//[^\n]*)|(" + NAMED.pattern + r")|((?:" + NUMBERS + r")(?!\w))" + quoted
                              + "|(" + alternatives + ")", re.ASCII)
         lists = frozenset(symbol for symbol in symbols if len(symbol) > 1 and symbol.endswith("("))
@@ -166,7 +181,7 @@ def lex(source: str, symbols: tuple[str, ...]) -> Tokens:
         if found.lastindex > 1:
             kind = found.lastindex - 2
             if kind in (STRING, CHARACTER):
-                check_escapes(source, offset, end)
+                check_escapes(source, offset, end, "\x7f" if kind == CHARACTER else LAST)
             if (kind == NAME and name_openers and end < size and source[end] == '"'
                     and source[offset:end] in name_openers):
                 tokens.add(SYMBOL, offset, end + 1)
@@ -212,8 +227,9 @@ def location(source: str, offset: int) -> tuple[int, int]:
 
 def unescape(text: str, quote: str = '"') -> str:
     """The value of a string or a character as written, without its quotes: `\\n` is a new line, `\\t`
-    a tab, `\\r` a carriage return, `\\0` the zero byte, and `"`, `'`, `\\`, `{` and `}` themselves."""
-    return ESCAPED.sub(lambda found: ESCAPES[found[1]], text[1:-1] if text[:1] == quote else text)
+    a tab, `\\r` a carriage return, `\\0` the zero byte, `\\u{41}` the character with that number, which is `A`, and `"`,
+    `'`, `\\`, `{` and `}` themselves."""
+    return ESCAPED.sub(escaped, text[1:-1] if text[:1] == quote else text)
 
 
 def number(text: str) -> int | float:

@@ -181,7 +181,7 @@ irreducible structConstructor;
 @emit("(fn %fn_{name} ({parameters: }) (%r {result})\n\t{body:\n}){parameters.defaults+:\n}") irreducible function;
 @emit("(fn %fn_{name} ({parameters: }) (%r {result})\n\t{body:\n}){parameters.defaults+:\n}") irreducible staticMethod;
 
-@emit("{helper.ptx}(fn %fn_{name} () (%r {result})\n\t{body:\n})\n(entry {name} ({parameters.resource:\n})\n\t(expand %fn_{name})\n\t\"// {name}, written by btrc. Don't edit.\" \".version 6.0\" \".target sm_50\" \".address_size 64\"\n\t(each globals)\n\t\".visible .entry {name}({parameters.place:, })\" \".reqntid 64, 1, 1\" \"{{\" (each body) \"}}\")")
+@emit("{helper.ptx}(fn %fn_{name} () (%r {result})\n\t{body:\n})\n(entry {name} ({parameters.resource:\n})\n\t(expand %fn_{name})\n\t\"// {name}, written by btrc. Don't edit.\" \".version 6.0\" \".target sm_50\" \".address_size 64\"\n\t(each globals)\n\t\".visible .entry {name}({parameters.place:, })\" \".reqntid {x:|64}, {y:|1}, {z:|1}\" \"{{\" (each body) \"}}\")")
 irreducible gpuCompute;
 
 // Statements.
@@ -192,6 +192,7 @@ irreducible gpuCompute;
 @emit("(variable %v_{name} {type} {value})") irreducible declareConstant;
 @emit("(seq {statements:\n})") irreducible block;
 @emit("{block}") irreducible nested;
+@emit("{loop}") irreducible provenLoop;
 @emit("(sel {condition} ({then}) ())") irreducible ifThen;
 @emit("(sel {condition} ({then}) ({otherwise}))") irreducible ifElse;
 @emit("(rep () {condition} () ({body}))",

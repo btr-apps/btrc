@@ -178,7 +178,7 @@ public class SpatialHash2D {
 			for (i64 column = 0; column < cells.columns; column += 1) {
 				i64 bucket = self.bucketFor(cells.x + column, cells.y + row);
 				i64 link = bucket >= 0 && bucket < buckets.length ? i64(buckets[bucket]) : -1;
-				while (link >= 0 && link < links.length) {
+				for (i64 seen = 0; seen < links.length && link >= 0 && link < links.length; seen += 1) {
 					i64 at = i64(links[link].entry);
 					link = i64(links[link].next);
 					if (at < 0 || at >= entries.length) {

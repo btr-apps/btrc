@@ -75,7 +75,7 @@ void main() {
 \t\t);
 \t\trp = dev.createRenderPipelineFromDesc(rpd);
 \t\tcp = dev.createComputePipelineFromShader(cs, "vk-cs");
-\t\tsc = dev.createSwapchain(SwapchainDesc(64, 64, 120, GpuFormat.BGRA8Unorm, 3, GpuPresentMode.Fifo, GpuColorSpace.Srgb), 0);
+\t\tsc = dev.createSwapchain(SwapchainDesc(64, 64, 120, GpuFormat.BGRA8Unorm, 3, GpuPresentMode.Fifo, GpuColorSpace.Srgb));
 \t\tSwapchainFrame? frame = sc.acquireNextDrawable(0, 1000);
 \t\tGpuCommandEncoder enc = dev.createCommandEncoder("vk-frame");
 \t\tenc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(msaa.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0, 0, 0, color.id)], DepthStencilAttachmentDesc(depth.id)));
@@ -168,7 +168,7 @@ void main() {
 \t\t);
 \t\trp = d3d.createRenderPipelineFromDesc(rpd);
 \t\tcp = d3d.createComputePipelineFromShader(cs, "d3d-cs");
-\t\tsc = d3d.createSwapchain(SwapchainDesc(32, 32, 120, GpuFormat.BGRA8Unorm, 3, GpuPresentMode.Fifo, GpuColorSpace.Srgb), 0);
+\t\tsc = d3d.createSwapchain(SwapchainDesc(32, 32, 120, GpuFormat.BGRA8Unorm, 3, GpuPresentMode.Fifo, GpuColorSpace.Srgb));
 \t\tSwapchainFrame? frame = sc.acquireNextDrawable(0, 1000);
 \t\tGpuCommandEncoder enc = d3d.createCommandEncoder("d3d-frame");
 \t\tenc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(rt0.id), ColorAttachmentDesc(rt1.id)], DepthStencilAttachmentDesc(depth.id)));

@@ -97,10 +97,6 @@ public struct SymbolEntry {
 		self.isExported = isExported;
 	}
 
-	@inline @noThrow public bool operator ==(SymbolEntry other) {
-		return self.name == other.name && self.address == other.address && self.size == other.size && self.isExported == other.isExported;
-	}
-
 	@inline @realtime public bool operator <(SymbolEntry other) {
 		return self.address < other.address;
 	}
@@ -546,9 +542,9 @@ public class BinarySymbols {
 }
 
 /// Pure-btrc O(log N) address-to-symbol resolver backed by `BinarySymbols`.
-public class SymbolResolver {
-	private Vector<SymbolEntry> sorted;
-	private Vector<u64> prefixMaxEnd;
+public struct SymbolResolver {
+	private const Vector<SymbolEntry> sorted;
+	private const Vector<u64> prefixMaxEnd;
 
 	SymbolResolver(Vector<SymbolEntry> sorted, Vector<u64> prefixMaxEnd) {
 		self.sorted = sorted;

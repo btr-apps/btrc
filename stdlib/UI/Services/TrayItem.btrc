@@ -10,7 +10,7 @@ public class TrayItem {
 	private string curTooltip;
 	private string curIcon;
 	private Menu? curMenu = null;
-	private bool closedFlag = false;
+	public bool isClosed { get; private set; } = false;
 
 	/// Creates a system status bar item with optional `title`, `tooltip`, and SF Symbol `symbolIcon`.
 	public TrayItem(string title = "", string tooltip = "", string symbolIcon = "") {
@@ -20,7 +20,6 @@ public class TrayItem {
 		self.peer = PlatformTrayPeer(title, tooltip, symbolIcon);
 	}
 
-	@inline @realtime public bool isClosed { get => self.closedFlag; }
 	@inline @realtime public bool isNative { get => self.peer.isNative; }
 	public string nativeTitle { get => self.peer.nativeTitle; }
 	public string nativeTooltip { get => self.peer.nativeTooltip; }
@@ -67,20 +66,20 @@ public class TrayItem {
 			throw StateError("Menu is closed");
 		}
 		self.curMenu = value;
-		self.peer.setMenu(value != null ? value.platformPeer : null);
+		self.peer.setMenu(value != null ? value.peer : null);
 	}
 
 	private void ensureOpen() {
-		if (self.closedFlag) {
+		if (self.isClosed) {
 			throw StateError("TrayItem is closed");
 		}
 	}
 
 	@noThrow private void closeInternal() {
-		if (self.closedFlag) {
+		if (self.isClosed) {
 			return;
 		}
-		self.closedFlag = true;
+		self.isClosed = true;
 		self.curMenu = null;
 		self.peer.close();
 	}

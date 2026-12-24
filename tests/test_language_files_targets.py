@@ -110,7 +110,7 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
             self.assertTrue(templates.load(loaded, "part_parent").partial)
             self.assertFalse(templates.load(loaded, "part_child").partial)
 
-            pkg = self._make_pkg(td, {"Program.btrc": "void main() {\n\tConsole.print(Thread.cpuCount());\n}\n"})
+            pkg = self._make_pkg(td, {"Program.btrc": "import Library.Core.Concurrency.Thread;\n\nvoid main() {\n\tConsole.print(Thread.cpuCount());\n}\n"})
             res = build.build(str(pkg), str(td / "store"), 1, str(sp), target="grand_b")
             self.assertEqual(res.diagnostics, [])
             self.assertIsNotNone(res.executable)

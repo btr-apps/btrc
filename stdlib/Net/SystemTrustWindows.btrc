@@ -4,7 +4,7 @@ import Library.Core.Errors.ErrorCodes;
 import Library.Interop.Windows.WideString;
 import Library.Net.ChainVerifierWindows;
 import Library.Net.RawWinCrypt;
-import Library.Net.TlsKeySchedule;
+import Library.Net.TLSKeySchedule;
 
 const u32 WIN_CERT_CLOSE_STORE_FLAGS = 0;
 const i32 WIN_ERROR_NO_MORE_FILES = 18;
@@ -56,7 +56,7 @@ WinCertStoreGuard winOpenSystemStore(string storeName) {
 }
 
 /// Enumerates all DER-encoded certificates of the Windows CryptoAPI system store `storeName`, throwing when it cannot be read to its end.
-Vector<MemoryRange<u8>> winEnumSystemStoreDers(string storeName) {
+Vector<MemoryRange<u8>> winEnumSystemStoreDERs(string storeName) {
 	Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
 	WinCertStoreGuard guard = winOpenSystemStore(storeName);
 	try {
@@ -90,13 +90,13 @@ Vector<MemoryRange<u8>> winEnumSystemStoreDers(string storeName) {
 }
 
 /// DER-encoded trusted root CA certificates of the Windows `ROOT` system store.
-Vector<MemoryRange<u8>> osSystemAnchorDers() {
-	return winEnumSystemStoreDers("ROOT");
+Vector<MemoryRange<u8>> osSystemAnchorDERs() {
+	return winEnumSystemStoreDERs("ROOT");
 }
 
 /// DER-encoded certificates of the Windows `DISALLOWED` system store, which no chain may use.
-Vector<MemoryRange<u8>> osDistrustedDers() {
-	return winEnumSystemStoreDers("DISALLOWED");
+Vector<MemoryRange<u8>> osDistrustedDERs() {
+	return winEnumSystemStoreDERs("DISALLOWED");
 }
 
 /// The verifier that asks Windows whether it trusts a chain.

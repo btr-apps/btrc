@@ -47,16 +47,17 @@ public class CommandCall {
 /// `positional` is given by its place. A flag needs no value: `--hidden`, or `--hidden=no`. A list takes a value each time it's
 /// given. What is behind `--` is no option, even if it looks like one.
 public class CommandLine {
-	public string name;
-	public string summary;
-	public string version;
+	public const string name;
+	public const string summary;
+	public const string version;
 	/// The commands that it runs.
-	public Commands commands;
-	/// The program's own options, as the last call of `run` was given them. A command can keep this object and read them there.
-	public CommandArguments options = CommandArguments();
+	public const Commands commands;
+	/// The program's own options, as the last call of `run` was given them. A command can keep these and read
+	/// them there: each run fills the same map.
+	public const CommandArguments options = CommandArguments();
 	/// Holds the parameters of the program's own options.
-	private Command program;
-	private string standardName;
+	private const Command program;
+	private const string standardName;
 
 	/// Without a command's name, the words are arguments of the command `standard`, if there is one.
 	public CommandLine(string name, Commands commands, string summary = "", string version = "", Vector<CommandParameter>? options = null, string standard = "") {
@@ -71,8 +72,8 @@ public class CommandLine {
 	private Command? standard { get => self.commands.find(self.standardName); }
 
 	/// Runs what the words ask for, and returns the exit code: 0 when it's done, 1 when the command failed, and 2 when the words
-	/// were wrong, or the command refused one with an `InvalidArgumentError`. The program's name isn't one of the words. A text that the command answers is printed as it
-	/// is, and any other value as JSON.
+	/// were wrong, or the command refused one with an `InvalidArgumentError`. The program's name isn't one of the words. A text that the
+	/// command answers is printed as it is, and any other value as JSON.
 	public i32 run(Vector<string> words) {
 		CommandCall call = CommandCall();
 		try {
@@ -85,7 +86,11 @@ public class CommandLine {
 				Console.print(f"{self.name} {self.version}");
 				return 0;
 			}
-			self.options.values = CommandArguments.check(self.program, call.options).values;
+			CommandArguments given = CommandArguments.check(self.program, call.options);
+			self.options.values.clear();
+			for option in given.values.keys() {
+				self.options.values[option] = given.values[option] || JSONValue.Null;
+			}
 			Command? command = call.command;
 			if (command == null) {
 				throw CommandLineError(f"a command is missing: `{self.name} --help` lists them");
@@ -95,7 +100,7 @@ public class CommandLine {
 				throw CommandLineError(f"'{CommandLine.words(command)}' needs --yes");
 			}
 		} catch (IError error) {
-			string.printError(f"{self.name}: {error.message()}");
+			Console.printError(f"{self.name}: {error.message()}");
 			return 2;
 		}
 		try {
@@ -105,10 +110,10 @@ public class CommandLine {
 			}
 			return 0;
 		} catch (InvalidArgumentError error) {
-			string.printError(f"{self.name}: {error.message()}");
+			Console.printError(f"{self.name}: {error.message()}");
 			return 2;
 		} catch (IError error) {
-			string.printError(f"{self.name}: {error.message()}");
+			Console.printError(f"{self.name}: {error.message()}");
 			return 1;
 		}
 	}

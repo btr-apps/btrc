@@ -1,0 +1,53 @@
+//! Atomic: lock-free atomic scalars with acquire-release defaults and integer fetch-add/sub.
+
+import Library.Core.Memory.Memory;
+
+/// Memory ordering for atomic operations. Defaults to `AcquireRelease`; pass another only to weaken or strengthen it.
+public enum MemoryOrder : i32 { Relaxed = 0, Acquire = 1, Release = 2, AcquireRelease = 3, SequentiallyConsistent = 4 }
+
+/// Lock-free atomic wrapper around a scalar value (`bool`, integers, or floats).
+public class Atomic<T : scalar> {
+	AtomicCell<T> value;
+
+	/// Creates an atomic initialized to `initial`.
+	public Atomic(T initial) {
+		self.value = @cell(initial);
+	}
+
+	/// Atomically reads the current value.
+	@inline @realtime @send public T get(MemoryOrder order = MemoryOrder.AcquireRelease) {
+		return Memory.atomicLoad(self.value, i32(order));
+	}
+
+	/// Atomically writes `value`.
+	@inline @realtime @send public void set(T value, MemoryOrder order = MemoryOrder.AcquireRelease) {
+		Memory.atomicStore(self.value, value, i32(order));
+	}
+
+	/// Atomically stores `desired` if the current value equals `expected`, returning whether it swapped.
+	@inline @realtime @send public bool trySet(T expected, T desired, MemoryOrder order = MemoryOrder.AcquireRelease) {
+		return Memory.atomicCompareExchange(self.value, expected, desired, i32(order));
+	}
+
+	/// Atomically applies `transform` in a compare-and-swap loop until the swap lands, returning the new value.
+	@inline @send public T update(@send Function<T(T)> transform, MemoryOrder order = MemoryOrder.AcquireRelease) {
+		i32 code = i32(order);
+		T current = Memory.atomicLoad(self.value, code);
+		T desired = transform(current);
+		while (!Memory.atomicCompareExchange(self.value, current, desired, code)) {
+			current = Memory.atomicLoad(self.value, code);
+			desired = transform(current);
+		}
+		return desired;
+	}
+
+	/// Atomically adds `delta` and returns the previous value (integers only).
+	@when(T : integer) @inline @dsp public T add(T delta, MemoryOrder order = MemoryOrder.AcquireRelease) {
+		return Memory.atomicFetchAdd(self.value, delta, i32(order));
+	}
+
+	/// Atomically subtracts `delta` and returns the previous value (integers only).
+	@when(T : integer) @inline @dsp public T sub(T delta, MemoryOrder order = MemoryOrder.AcquireRelease) {
+		return Memory.atomicFetchAdd(self.value, 0 - delta, i32(order));
+	}
+}

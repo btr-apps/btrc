@@ -30,6 +30,47 @@ public struct OpenedBackend {
 	}
 }
 
+/// What `GpuWindow.address` is: the address of a `CAMetalLayer`, an `HWND`, the address of a `wl_surface`, the number of an
+/// X11 window, or the address of an `ANativeWindow`.
+public enum GpuWindowKind : u8 { MetalLayer = 0, Win32 = 1, Wayland = 2, Xlib = 3, Android = 4 }
+
+/// A window that a swapchain shows its frames in. The program keeps the window open until it has closed the swapchain.
+public struct GpuWindow {
+	public const GpuWindowKind kind;
+	public const u64 address;
+	/// The `wl_display` or Xlib `Display` that the window belongs to. Other systems have none.
+	public const u64 display = 0;
+}
+
+string windowNoun(GpuWindowKind kind) {
+	switch (kind) {
+		case GpuWindowKind.MetalLayer:
+			return "a CAMetalLayer";
+		case GpuWindowKind.Win32:
+			return "an HWND";
+		case GpuWindowKind.Wayland:
+			return "a wl_surface";
+		case GpuWindowKind.Xlib:
+			return "an X11 window";
+		case GpuWindowKind.Android:
+			return "an ANativeWindow";
+	}
+}
+
+/// The address of `window` for a device that can only use one of `kind`, or 0 for offscreen frames.
+u64 windowAddress(GpuWindow? window, GpuWindowKind kind) {
+	if (window == null) {
+		return 0;
+	}
+	if (window.kind != kind) {
+		throw InvalidArgumentError(f"this device shows frames in {windowNoun(kind)}, and the window is {windowNoun(window.kind)}");
+	}
+	if (window.address == 0) {
+		throw InvalidArgumentError("the window for a swapchain has no address");
+	}
+	return window.address;
+}
+
 /// Polymorphic backend interface executed behind `GpuDevice`, `GpuBuffer`, `GpuTexture`,
 /// `GpuSampler`, `GpuRenderPipeline`, `GpuComputePipeline`, `IGpuSwapchain`, and `GpuQueue`.
 public interface IGpuBackend {
@@ -58,7 +99,8 @@ public interface IGpuBackend {
 	/// allows on no device, such as storing to an sRGB format.
 	GpuFormatSupport formatSupport(GpuFormat format);
 
-	/// The open resources. Every `create` adds to it, and every `destroy` takes out.
+	/// The open resources. Every `create` adds to it, and every `destroy` takes out. Only this package can fill a table, so a
+	/// backend of another package is made of one of btrc's: it extends that one, or passes its calls and its table on.
 	GpuResourceTable resources { get; }
 
 	/// Makes a buffer of `byteLength` bytes, for which `alignedByteLength` are allocated.
@@ -67,6 +109,14 @@ public interface IGpuBackend {
 	/// Copies `src[srcOffset .. srcOffset + byteCount)` into the buffer at `dstOffset` without waiting: the
 	/// caller makes sure that the GPU isn't using those bytes.
 	void writeBufferBytes(Handle<GpuBuffer> bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount);
+
+	/// The memory of a buffer with `BUFFER_USAGE_MAP_WRITE`, for the CPU to write into, or null if it can't reach it. Every
+	/// later submission sees what was written. The caller makes sure that none in flight reads those bytes.
+	///
+	/// The CPU reads this memory very slowly on some devices, so a decoder that needs the row above keeps a copy of it.
+	/// The range is good until the buffer is destroyed. Whoever hands it to another thread counts that in
+	/// `GpuResourceTable.writers`, and destroys the buffer only after that thread is done.
+	MemoryRange<u8>? mappedBytes(Handle<GpuBuffer> bufferId);
 
 	/// Copies `byteCount` bytes from the buffer at `srcOffset` into `dst` at `dstOffset`.
 	void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount);
@@ -110,8 +160,8 @@ public interface IGpuBackend {
 	/// Releases a compute pipeline.
 	@noThrow void destroyComputePipeline(Handle<GpuComputePipeline> pipelineId);
 
-	/// Creates a display-paced `IGpuSwapchain` bound to optional `nativeSurfaceHandle` (`0` for offscreen/self-managed).
-	IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle);
+	/// Creates a swapchain that shows its frames in `window`, or one with offscreen frames.
+	IGpuSwapchain createSwapchain(SwapchainDesc desc, GpuWindow? window);
 
 	/// Records and submits `cmdBuf`, which `GpuCommandCheck` has let through. The device has finished it when it
 	/// reaches `fenceTicket`. If it throws, nothing was submitted, and the ticket is free for the next one.

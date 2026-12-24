@@ -41,7 +41,7 @@ BOX = (
 ONE = "static inline int one(void) { return 1; }\n"
 IN_ORDER = (
     'void main() {\n\tConsole.print(one());\n\tConsole.print("zwei é");\n\tConsole.print(one() + 2);\n'
-    '\tstring.printError("fehler ü");\n\tConsole.print(one() == 1);\n}\n')
+    '\tConsole.printError("fehler ü");\n\tConsole.print(one() == 1);\n}\n')
 PRINTED = "1\nzwei é\n3\nfehler ü\ntrue\n"
 
 
@@ -1023,7 +1023,7 @@ class OnWindows(Interop):
         self.addCleanup(subprocess.run, ["wineserver", "-k"], env=self.wine, timeout=60, check=False)
         with mock.patch.dict(os.environ, {"BTRC_CC": str(compiler)}):
             result = self.package('symbols = ["one"]\n', ONE, (
-                IN_ORDER[:-2] + "\tfor (i64 i = one(); i < Runtime.args().length; i++) {\n"
+                "import Library.Core.Memory.Runtime;\n\n" + IN_ORDER[:-2] + "\tfor (i64 i = one(); i < Runtime.args().length; i++) {\n"
                 "\t\tstring text = Runtime.arg(i);\n\t\tConsole.print(f\"{text.length} {text}\");\n\t}\n}\n"),
                 target="windows")
         self.assertEqual([], result.diagnostics)

@@ -123,11 +123,9 @@ class Graph:
         return said
 
     def write_lock(self) -> None:
-        rows = ["# btrc-build writes the packages. Keep this file with the sources: a build takes what it says."]
-        tables = [("[bindings]", self.lock["bindings"])] if "bindings" in self.lock else []
-        for name, table in (*tables, *(("[[packages]]", self.used[name]) for name in sorted(self.used))):
-            rows += ["", name, *(f"{each if each.isalnum() else json.dumps(each)} = {json.dumps(text)}"
-                                 for each, text in table.items())]
+        rows = ["# btrc-build writes this file. Keep it with the sources: a build takes what it says."]
+        for name in sorted(self.used):
+            rows += ["", "[[packages]]", *(f"{each} = {json.dumps(text)}" for each, text in self.used[name].items())]
         self.run.store.write(os.path.join(self.run.package, LOCK), ("\n".join(rows) + "\n").encode(), replace=True)
 
 
@@ -248,8 +246,8 @@ def add(run, address: str, version: str = "") -> list[str]:
 
 
 def update(run, name: str = "", version: str = "") -> list[str]:
-    """Gives a dependency from a repository another version: this one, or else the newest. Without a name it's the newest
-    for each that has a version with numbers, and what wants another tag or a commit stays."""
+    """Gives a dependency from a repository another version: this one, or else the newest. Without a name it's the
+    newest for each that has a version with numbers, and what wants another tag or a commit stays."""
     text, wants = run.read(os.path.join(run.package, MANIFEST)), {}
     said = {each: said for each, said in tomllib.loads(text).get("dependencies", {}).items() if "git" in said}
     if name and name not in said:

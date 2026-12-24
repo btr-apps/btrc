@@ -147,7 +147,7 @@ class PlatformFileHandle {
 			u32 got = ReadFile(h, buffer.slice(0, cap), null);
 			return i64(got);
 		} catch (PlatformError e) {
-			if (e.code == i32(ERROR_BROKEN_PIPE())) {
+			if (e.kind == ErrorKind.BrokenPipe) {
 				return 0;
 			}
 			throw e.at(self.filePath);
@@ -435,7 +435,7 @@ FileInfo winDeviceInfo(string path) {
 	try {
 		winOpenToAsk(path, true).close();
 	} catch (PlatformError e) {
-		if (winIsMissing(e)) {
+		if (e.kind == ErrorKind.NotFound) {
 			throw e.at(path);
 		}
 	}

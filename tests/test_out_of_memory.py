@@ -427,42 +427,49 @@ void main() {
 """)
 
     def test_a_history_that_has_no_room(self):
-        self.prints(["failed true, wrong 0"], "", "Core.Commands.Commands", """
+        self.prints(["failed true, wrong 0"], "Commands", "Commands.{Command,Commands} Core.Data.JSON", """
 class Value { public i64 now = 0; }
-void edit(CommandHistory history, Value value) {
-	history.push(CommandRecord(history.allocateId(), "edit", () => { value.now -= 1; }, () => { value.now += 1; }));
-	value.now += 1;
+/// Commands of which "edit" can be undone.
+Commands editing(Value value) {
+	Commands commands = Commands();
+	commands.register(Command("edit"), (args) => {
+		Commands? all = @weak(commands);
+		if (all != null) { all.record(() => { value.now -= 1; }, () => { value.now += 1; }); }
+		value.now += 1;
+		return JSONValue.Null;
+	});
+	return commands;
 }
 /// One call for a history with `size` steps, of which `undone` are undone.
 bool isFailing(i64 call, i64 size, i64 undone, i64 at, i64 again, Value wrong) {
-	CommandHistory history = CommandHistory();
 	Value value = Value();
-	for (i64 index = 0; index < size; index += 1) { edit(history, value); }
-	for (i64 index = 0; index < undone; index += 1) { history.undo(); }
+	Commands commands = editing(value);
+	for (i64 index = 0; index < size; index += 1) { commands.execute("edit"); }
+	for (i64 index = 0; index < undone; index += 1) { commands.undo(); }
 	i64 before = value.now;
 	bool hasFailed = false;
 	failAt(at, again);
 	try {
-		if (call == 0) { edit(history, value); }
-		if (call == 1) { history.transaction("many", () => { for (i64 index = 0; index < size; index += 1) { edit(history, value); } }); }
-		if (call == 2) { history.undo(); }
-		if (call == 3) { history.redo(); }
+		if (call == 0) { commands.execute("edit"); }
+		if (call == 1) { commands.transaction("many", () => { for (i64 index = 0; index < size; index += 1) { commands.execute("edit"); } }); }
+		if (call == 2) { commands.undo(); }
+		if (call == 3) { commands.redo(); }
 	} catch (OutOfMemory error) {
 		hasFailed = true;
 	}
 	failAt(0);
 	i64 steps = size - undone;
-	bool isRight = !history.isInTransaction;
+	bool isRight = !commands.isRunning;
 	if (hasFailed || (call == 2 && steps == 0) || (call == 3 && undone == 0) || (call == 1 && size == 0)) {
-		isRight = isRight && value.now == before && history.undoCount == steps && history.redoCount == undone;
+		isRight = isRight && value.now == before && commands.undoCount == steps && commands.redoCount == undone;
 	} else if (call < 2) {
-		isRight = isRight && value.now == before + (call == 0 ? 1 : size) && history.undoCount == steps + 1 && history.redoCount == 0;
+		isRight = isRight && value.now == before + (call == 0 ? 1 : size) && commands.undoCount == steps + 1 && commands.redoCount == 0;
 	} else {
 		i64 more = call == 2 ? -1 : 1;
-		isRight = isRight && value.now == before + more && history.undoCount == steps + more && history.redoCount == undone - more;
+		isRight = isRight && value.now == before + more && commands.undoCount == steps + more && commands.redoCount == undone - more;
 	}
-	while (history.redo()) {}
-	while (history.undo()) {}
+	while (commands.redo()) {}
+	while (commands.undo()) {}
 	wrong.now += isRight && value.now == 0 ? 0 : 1;
 	return hasFailed;
 }
@@ -485,6 +492,7 @@ void main() {
 
     def test_a_tile_that_has_no_room(self):
         self.prints(["failed true, wrong 0"], "GPU System", "GPU.TilePyramid", """
+import Library.Core.Concurrency.JobQueue;
 class Count { public i64 count = 0; }
 class Tiles {
 	public TilePyramidCache cache;

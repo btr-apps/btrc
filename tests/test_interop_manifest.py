@@ -215,6 +215,95 @@ class RecordsOfObjectiveC(Interop):
             "\tConsole.print(MTLTextureDescriptor_pixelFormat(flat));\n}\n"))
 
 
+    @live_macos
+    def test_a_function_and_a_variable_of_an_objective_c_header(self):
+        self.prints(["true", "true", "true"], (
+            'symbols = []\n[[native.bindings]]\nmodule = "App.Metal"\n'
+            'sdk-header = ["objc/runtime.h", "Foundation/NSString.h", "Metal/MTLDevice.h", "Metal/MTLCommandBuffer.h"]\n'
+            'symbols = ["MTLCreateSystemDefaultDevice", "MTLDevice.hasUnifiedMemory", "MTLCommandBufferErrorDomain", '
+            '"NSString.length"]\n[native.bindings.resources]\nMtlObject = { types = ["id"], prefixes = ["MTL"] }\n'), "", (
+            "import App.Metal;\n\nvoid main() {\n\tMtlObject? device = MTLCreateSystemDefaultDevice();\n"
+            "\tConsole.print(device != null);\n\tif (device != null) {\n"
+            "\t\tConsole.print(MTLDevice_hasUnifiedMemory(device));\n\t}\n"
+            "\tNSString domain = MTLCommandBufferErrorDomain();\n\tConsole.print(NSString_length(domain) > 5);\n}\n"))
+
+
+class MethodsOfObjectiveC(Interop):
+    """A method is named by the class that gets the message, wherever the headers declare it."""
+
+    @staticmethod
+    def entry(symbols: str, tables: str = "") -> str:
+        listed = ", ".join(f'"{name}"' for name in symbols.split())
+        return ('symbols = []\n[[native.bindings]]\nmodule = "App.Kit"\nsdk-header = ["objc/runtime.h", '
+                '"Foundation/Foundation.h", "AppKit/NSMenuItem.h"]\n'
+                f"symbols = [{listed}]\n[native.bindings.resources]\nText = {{ types = [\"NSString\"] }}\n"
+                f'Any = {{ types = ["id"], prefixes = ["NS"] }}\n{tables}')
+
+    def runs(self, lines: list[str], entry: str, program: str) -> None:
+        self.prints(lines, entry, "", f"import App.Kit;\n\nvoid main() {{\n{program}}}\n")
+
+    @live_macos
+    def test_a_class_gets_the_methods_of_its_superclass_and_protocols(self):
+        self.runs(["1", "true"], self.entry(
+            "NSMutableArray.new NSMutableArray.addObject: NSMutableArray.count NSMutableArray.isEqual:"), (
+            "\tAny? list = NSMutableArray_new();\n\tif (list != null) {\n\t\tNSMutableArray_addObject(list, list);\n"
+            "\t\tConsole.print(NSMutableArray_count(list));\n"
+            "\t\tConsole.print(NSMutableArray_isEqual(list, list));\n\t}\n"))
+
+    @live_macos
+    def test_a_property_with_a_getter_leaves_its_name_to_a_method(self):
+        self.runs(["true"], self.entry("NSMenuItem.separatorItem NSMenuItem.isSeparatorItem"), (
+            "\tConsole.print(NSMenuItem_isSeparatorItem(NSMenuItem_separatorItem()));\n"))
+
+    @live_macos
+    def test_a_name_of_a_class_method_and_of_another_says_which(self):
+        self.refuses("bind '+NSThread.isMainThread' or '-NSThread.isMainThread'", self.entry("NSThread.isMainThread"), "")
+        self.runs(["true", "true"], self.entry("+NSThread.isMainThread -NSThread.isMainThread NSThread.currentThread"), (
+            "\tConsole.print(NSThread_isMainThread());\n"
+            "\tConsole.print(NSThread_isMainThread_1(NSThread_currentThread()));\n"))
+
+    @live_macos
+    def test_an_override_names_the_class_of_an_id(self):
+        self.runs(["5", "true", "true"], self.entry(
+            "NSString.stringWithUTF8String: NSString.length NSArray.arrayWithObject: NSArray.objectAtIndex: "
+            "NSMenuItem.new NSMenuItem.target NSMenuItem.setTarget:", (
+                '[native.bindings.overrides]\n"NSArray.arrayWithObject:" = { parameters = { anObject = "handle:Text" } }\n'
+                '"NSArray.objectAtIndex:" = { result = "nullable_handle:Text" }\n'
+                '"NSMenuItem.setTarget:" = { parameters = { target = "nullable_handle:Clicked" } }\n'
+                '[[native.bindings.delegates]]\nname = "Clicked"\nobjc-name = "BtrcTestClicked"\nsuper = "NSObject"\n'
+                'methods = [{ name = "onClick", selector = "onClick:", c-result = "void", result = "void", params = '
+                '[{ name = "sender", c-type = "uintptr_t", type = "u64" }] }]\n')), (
+            '\tText? five = NSString_stringWithUTF8String("fünf!");\n\tif (five == null) {\n\t\treturn;\n\t}\n'
+            "\tText? first = NSArray_objectAtIndex(NSArray_arrayWithObject(five), 0);\n"
+            "\tif (first != null) {\n\t\tConsole.print(NSString_length(first));\n\t}\n"
+            "\tAny? item = NSMenuItem_new();\n\tif (item == null) {\n\t\treturn;\n\t}\n"
+            "\tClicked clicked = Clicked((u64 sender) => {});\n\ttry {\n\t\tNSMenuItem_setTarget(item, clicked);\n"
+            "\t\tConsole.print(NSMenuItem_target(item) != null);\n\t\tNSMenuItem_setTarget(item, null);\n"
+            "\t\tConsole.print(NSMenuItem_target(item) == null);\n\t} finally {\n\t\tclicked.close();\n\t}\n"))
+
+    @live_macos
+    def test_a_header_says_who_owns_an_object(self):
+        header = (
+            "#include <CoreFoundation/CoreFoundation.h>\n"
+            "static inline CFArrayRef made(void) { return CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks); }\n"
+            "CF_RETURNS_RETAINED static inline CFArrayRef box_get(void) { return made(); }\n"
+            "static inline CFArrayRef box_all(void) CF_RETURNS_RETAINED;\n"
+            "static inline CFArrayRef box_all(void) { return made(); }\n"
+            "static CFArrayRef kept;\n"
+            "static inline CFArrayRef box_copy(void) CF_RETURNS_NOT_RETAINED;\n"
+            "static inline CFArrayRef box_copy(void) { if (!kept) kept = made(); return kept; }\n"
+            "static inline int64_t box_owners(CFArrayRef box) { return CFGetRetainCount(box); }\n")
+        for name, owners in (("box_get", 1), ("box_all", 1), ("box_copy", 2)):
+            with self.subTest(name=name):
+                self.prints([str(owners)], (
+                    'symbols = []\n[[native.bindings]]\nmodule = "App.Box"\nheader = ["box.h"]\n'
+                    f'symbols = ["{name}", "box_owners"]\n[native.bindings.resources]\nBox = {{ types = ["CFArrayRef"] }}\n'
+                    '[[native.libraries]]\nframework = "CoreFoundation"\n'),
+                    header, (
+                    f"import App.Box;\n\nvoid main() {{\n\tBox? box = {name}();\n\tif (box != null) {{\n"
+                    "\t\tConsole.print(box_owners(box));\n\t}\n}\n"))
+
+
 class Resources(Interop):
     """`[native.bindings.resources]` says which class holds a library's objects, and which function ends one."""
 
@@ -250,8 +339,9 @@ class Resources(Interop):
         self.runs(["4", "4", "close 4"], "lib_open lib_number lib_first lib_row_number", (
             '[native.bindings.resources]\nDatabase = { types = ["lib_db"], release = "lib_close" }\n'
             'Row = { types = ["lib_row"], ownership = "borrowed" }\n'), (
-            "\tDatabase database = lib_open(4);\n\tConsole.print(lib_number(database));\n"
-            "\tConsole.print(lib_row_number(lib_first(database)));\n"))
+            "\tDatabase? database = lib_open(4);\n\tif (database != null) {\n\t\tConsole.print(lib_number(database));\n"
+            "\t\tRow? row = lib_first(database);\n\t\tif (row != null) {\n"
+            "\t\t\tConsole.print(lib_row_number(row));\n\t\t}\n\t}\n"))
 
     def test_without_types_a_class_has_the_name_of_its_type(self):
         self.runs(["true", "close 5"], "lib_open", (
@@ -262,7 +352,8 @@ class Resources(Interop):
         self.runs(["6", "release 6, 1 left", "release 6, 0 left"], "lib_open lib_first", (
             '[native.bindings.resources]\nDatabase = { types = ["lib_db", "lib_row"], retain = "lib_retain", '
             'release = "lib_release" }\n[native.bindings.overrides.lib_first]\nresult = "borrowed"\n'), (
-            "\tDatabase database = lib_open(6);\n\tDatabase? again = lib_first(database);\n\tConsole.print(6);\n"))
+            "\tDatabase? database = lib_open(6);\n\tif (database != null) {\n"
+            "\t\tDatabase? again = lib_first(database);\n\t\tConsole.print(\"6\");\n\t}\n"))
 
     def test_an_object_can_be_a_number(self):
         self.runs(["leave 9"], "lib_connect", (
@@ -296,12 +387,15 @@ class Resources(Interop):
             'symbols = []\n[[native.bindings]]\nmodule = "App.Lists"\n'
             'sdk-header = ["objc/runtime.h", "CoreFoundation/CFBase.h", '
             '"Foundation/NSString.h", "Foundation/NSError.h"]\n'
-            'symbols = ["NSString.stringWithContentsOfFile:encoding:error:", "CFCopyDescription"]\n'
+            'symbols = ["NSString.stringWithUTF8String:", "NSString.stringWithContentsOfFile:encoding:error:", '
+            '"CFCopyDescription"]\n'
             '[native.bindings.resources]\nAny = { types = ["CFTypeRef", "id"], prefixes = ["CF", "NS"] }\n'), "", (
             "import App.Lists;\n\nvoid main() {\n\tfor (i64 i = 0; i < 2; i += 1) {\n"
-            '\t\tvar (text, error) = NSString_stringWithContentsOfFile_encoding_error("/no such file", 4);\n'
+            '\t\tAny? path = NSString_stringWithUTF8String("/no such file");\n\t\tif (path == null) {\n'
+            "\t\t\treturn;\n\t\t}\n"
+            "\t\tvar (text, error) = NSString_stringWithContentsOfFile_encoding_error(path, 4);\n"
             "\t\tConsole.print(text == null && error != null);\n\t\tif (error != null) {\n"
-            "\t\t\tAny described = CFCopyDescription(error);\n\t\t}\n\t}\n}\n"))
+            "\t\t\tAny? described = CFCopyDescription(error);\n\t\t}\n\t}\n}\n"))
 
 
 class Statements(unittest.TestCase):

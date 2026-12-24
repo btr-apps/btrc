@@ -261,7 +261,8 @@ def expand(checker: types.Checker, core: Core) -> Core:
             if not repeatable(checker.types, checker.place(value)):
                 raise CheckError(value.word, "E0108", f"'{core.feature.label}' reads this more than once, so it must "
                                                       f"be a variable or a field of one")
-        elif ((var := variable(value)) is None or checker.is_closure_mutated(var)) and not constant(value):
+        elif ((var := variable(value)) is None or checker.is_closure_mutated(var)) and not (
+                constant(value) and not (value.type and checker.narrowing(value))):  # only a variable is narrowed
             if value.type is None:
                 raise CheckError(value.word, "E0104", "can't infer which type this is")
             local = Local(core.feature.parameters[index].name, value.type, False, True)
@@ -428,7 +429,7 @@ def subst_tree(language: Language, node: list, args: dict[int, list] | None, at:
         return [MANY, [item for each in node[1] for item in (
             [subst_tree(language, e, None) for e in args[each[1]][1]]
             if args is not None and each[0] == PARAMETER and args[each[1]][0] == MANY
-            else [subst_tree(language, each, args, at, first, rename, as_field)])]]
+            else [subst_tree(language, each, one, at, first, rename, as_field) for one in slots(each, args)])]]
     if node[0] != NODE:
         return list(node)
     overloads, orders = language.grammar.patterns[node[1]], language.grammar.orders[node[1]]
@@ -436,6 +437,17 @@ def subst_tree(language: Language, node: list, args: dict[int, list] | None, at:
             [subst_tree(language, c, args, at, first, rename, any(
                 f.parameters[o[pos]].kind == "Field" for f, (o, _) in zip(overloads, orders) if o[pos] is not None))
              for pos, c in enumerate(node[4])]]
+
+
+def slots(node: list, args: dict[int, list] | None) -> list[dict[int, list] | None]:
+    """The arguments for each time that an item of a list in a body is there: once, or once for each item of the
+    repeating parameters that it uses where only one node can go."""
+    def used(each: list) -> set[int]:
+        return ({each[1]} if each[0] == PARAMETER and args[each[1]][0] == MANY else
+                set().union(*map(used, each[4])) if each[0] == NODE else set())
+
+    repeats = used(node) if args is not None else ()
+    return [{**args, **dict(zip(repeats, n))} for n in zip(*(args[i][1] for i in repeats))] if repeats else [args]
 
 
 def expand_item(language: Language, node: list, owner: str | None) -> list[list]:

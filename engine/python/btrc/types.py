@@ -51,6 +51,7 @@ class Checker(Flow):
         self.preconditions: list[Core] = []  # checked @contract(precondition) cores for constructor rules
         self.has_exhaustive = self.has_handles = self.has_lambdas = False  # fast-path flags for rules.py
         self.has_exclusive = bool(table.own.get("exclusive") or table.own.get("exclusive_params"))
+        self.bounded: set[Core] = set()  # the loops that end: see loop_ends.py
         self.mutated, self.relied = set(), {}  # by token: variables that closures assign, and the names of those that
         # it relied on as ones that no closure assigns
         self.lasting: list = []  # the errors of lambdas that keep an object, unless another function clears a field
@@ -115,11 +116,9 @@ class Checker(Flow):
             tried, called = [r for f, o in over for r in self.fit(f, o, given, word, [])], []
             fits = [core for core in tried if isinstance(core, Core)]
         # Of those that fit: the ones that convert the fewest expressions, and of those the most specific.
-        best = min(((len(core.converted), core.feature.derived, len(core.feature.generics)) for core in fits),
-                   default=None)
+        ranks = [self.rank(core) for core in fits]
         makes = {core.feature: head for core in fits if (head := split(core.feature.result)[0]) in self.types.generic}
-        fits = [core for core in fits
-                if (len(core.converted), core.feature.derived, len(core.feature.generics)) == best]
+        fits = [core for core, rank in zip(fits, ranks) if rank == min(ranks)]
         if len(fits) == 1:
             if self.types.has_native:
                 self.check_native(self.types.get(fits[0].type), word, expansion)
@@ -234,6 +233,7 @@ class Checker(Flow):
             while not hidden:
                 core = Core(feature, list(values), word)
                 core.types.update(wider)
+                core.widened = len(wider) > len(types)
                 try:
                     tried.append(self.fitted(core, function))
                     break
@@ -266,6 +266,9 @@ class Checker(Flow):
                         continue
                     if parameter.has("count"):
                         core.values[index] = lengths.count_of(core, parameter)
+                        continue
+                    if parameter.has("place"):
+                        core.values[index] = lengths.place_of(core, parameter, self.table.module)
                         continue
                     if parameter.has("context"):
                         core.values[index] = self.added(self.language.reads, [self.provided_for(core, parameter)],

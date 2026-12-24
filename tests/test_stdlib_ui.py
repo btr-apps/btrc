@@ -3,7 +3,7 @@
 Verifies zero `Library.Image` dependency, catalogs that miss nothing,
 hardware-rate agnosticism, `ElementPool` recycling & focus/pointer/IME pinning, unified Z-layered
 `Grid`, `Viewport(Camera2D)` at 1,000,000 rows + physical-pixel `LodRefinery`, `@realtime`
-`Animator`, nanosecond `GestureRecognizer` + `Keymap` + `CommandDispatcher`, bindings that show
+`Animator`, nanosecond `GestureRecognizer` + `Keymap` + `Commands`, bindings that show
 `State` and `Computed`, `GpuSdfBackend` `RgbaFrame` + `UiInspectNode` S2A<->S2B
 contract, live macOS `AppKitBackend` (zero Auto Layout), all thin composed scaffolds with
 distinct `tagPrefix`es, doc samples, and cross-target ISO C11 `-pedantic-errors` compilation.
@@ -28,7 +28,7 @@ from native_macos import live_macos  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 UI_STDLIB = ROOT / "stdlib" / "UI"
-UI_DEPS = ("Library.Core", "Library.Geometry", "Library.System", "Library.UI")
+UI_DEPS = ("Library.Core", "Library.Commands", "Library.Geometry", "Library.System", "Library.UI")
 
 
 class UiProgram(unittest.TestCase):
@@ -140,7 +140,8 @@ void main() {
 	ses.close();
 }
 """),
-            ("LodRefineryLeak", """import Library.UI.Virtual.LodRefinery;
+            ("LodRefineryLeak", """import Library.Core.Concurrency.JobQueue;
+import Library.UI.Virtual.LodRefinery;
 void main() {
 	LodRefinery<i64> r = LodRefinery<i64>(2, 2, 2, 2, JobGroup(1, 1), 0);
 }
@@ -343,7 +344,8 @@ void main() {
 
     def test_viewport_1m_rows_camera2d_and_physical_lod_refinery(self):
         """Verifies Viewport(Camera2D) at 1,000,000 rows (viewport-relative coords) and physical-pixel LodRefinery."""
-        lines = self._run_ui_prog("""import Library.UI.Backends.GpuSdfBackend;
+        lines = self._run_ui_prog("""import Library.Core.Concurrency.JobQueue;
+import Library.UI.Backends.GpuSdfBackend;
 import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
 import Library.Geometry.{PanZoom, Point, Rect};
@@ -421,8 +423,8 @@ void main() {
         self.assertEqual(lines, ["true:true:true"])
 
     def test_animator_gesture_keymap_and_command_dispatcher(self):
-        """Tests @realtime Animator (spring velocity interrupt, bezier, arbitrary VRR dt, Reduce Motion) and Gesture/Keymap/CommandDispatcher."""
-        lines = self._run_ui_prog("""import Library.Core.Commands.Commands;
+        """Tests @realtime Animator (spring velocity interrupt, bezier, arbitrary VRR dt, Reduce Motion) and Gesture/Keymap/Commands."""
+        lines = self._run_ui_prog("""import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.UI.ControlCatalog;
@@ -484,25 +486,22 @@ void main() {
 		Handle<View> sld = ses.host.createNode(ControlKind.Slider, "gain");
 		ses.tree.setRange(sld, 0.0, 100.0);
 		ses.tree.setValue(sld, modelVal);
-		CommandDispatcher cmds = ses.commands;
+		Commands cmds = ses.commands;
 		ViewTree sesTree = ses.tree;
-		cmds.register(
-			CommandSpec("param.setGain", "Set Gain"),
-			(JSONValue args) => {
-				f64 prev = modelVal;
-				Map<string, JSONValue>? obj = JSON.asObject(args);
-				f64 next = obj != null ? (JSON.asNumber(obj["v"] || JSONValue.Null) || prev) : prev;
+		cmds.register(Command("param.setGain", "Set Gain", parameters = [CommandParameter("v", ParameterKind.Number)]), (args) => {
+			f64 prev = modelVal;
+			f64 next = args.number("v");
+			modelVal = next;
+			sesTree.setValue(sld, next);
+			cmds.record(() => {
+				modelVal = prev;
+				sesTree.setValue(sld, prev);
+			}, () => {
 				modelVal = next;
 				sesTree.setValue(sld, next);
-				return CommandOutcome(JSONValue.Number(next), () => {
-					modelVal = prev;
-					sesTree.setValue(sld, prev);
-				}, () => {
-					modelVal = next;
-					sesTree.setValue(sld, next);
-				});
-			}
-		);
+			});
+			return JSONValue.Number(next);
+		});
 		GestureRecognizer g = ses.gestures;
 		// Live drag with Option fine 0.1x -> preview -> commit -> 1 undo entry!
 		g.pointerDown(sld, 10.0, 100.0, 1000000000, 50.0, 0.0, 100.0, 1.0);
@@ -511,9 +510,8 @@ void main() {
 		GestureActionKind a2 = g.pointerMove(10.0, 60.0, 1020000000, true);
 		f64 v2 = g.previewValue;
 		GestureActionKind aUp = g.pointerUp(10.0, 60.0, 1030000000);
-		Map<string, JSONValue> pMap = {"v": JSONValue.Number(g.previewValue)};
-		ses.commands.execute("param.setGain", JSONValue.Object(pMap));
-		bool dragCommitOk = a1 == GestureActionKind.DragPreview && a2 == GestureActionKind.DragPreview && aUp == GestureActionKind.DragCommit && Math.absFloat(v1 - 80.0) < 0.01 && Math.absFloat((v2 - v1) - 1.0) < 0.01 && ses.commands.history.undoCount == 1;
+		ses.commands.execute("param.setGain", {"v": JSONValue.Number(g.previewValue)});
+		bool dragCommitOk = a1 == GestureActionKind.DragPreview && a2 == GestureActionKind.DragPreview && aUp == GestureActionKind.DragCommit && Math.absFloat(v1 - 80.0) < 0.01 && Math.absFloat((v2 - v1) - 1.0) < 0.01 && ses.commands.undoCount == 1;
 		// Keymap built-in Primary+Z (Cmd+Z on Apple) undoes the coalesced gesture!
 		bool undoKey = ses.dispatchEvent(UiSyntheticEvent.KeyPress("Primary+Z"));
 		bool undoRestored = undoKey && Math.absFloat(modelVal - 50.0) < 1e-6;
@@ -531,7 +529,7 @@ void main() {
 
     def test_gpu_sdf_rgba_frame_scaling_and_inspection_contract(self):
         """Tests GpuSdfBackend RgbaFrame at 1x & 2x backingScale, Light vs Dark tints, undo pixel restore, and UiInspectNode.parentHandle."""
-        lines = self._run_ui_prog("""import Library.Core.Commands.Commands;
+        lines = self._run_ui_prog("""import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.UI.ControlCatalog;
@@ -566,13 +564,13 @@ void main() {
 		ses.host.appendChild(win, sw);
 		ses.host.appendChild(win, hiddenChild);
 
-		CommandDispatcher sesCmds = ses.commands;
-		sesCmds.register(CommandSpec("demo.toggle", "Toggle"), (JSONValue _a) => {
+		Commands sesCmds = ses.commands;
+		sesCmds.action("demo.toggle", "Toggle", () => {
 			bool prev = tree.isChecked(sw);
 			tree.setChecked(sw, !prev);
-			return CommandOutcome(JSONValue.Bool(!prev), () => { tree.setChecked(sw, prev); }, () => { tree.setChecked(sw, !prev); });
+			sesCmds.record(() => { tree.setChecked(sw, prev); }, () => { tree.setChecked(sw, !prev); });
 		});
-		ses.host.onClick(btn, (Handle<View> _h) => { sesCmds.execute("demo.toggle", JSONValue.Object(Map<string, JSONValue>())); });
+		ses.host.onClick(btn, (Handle<View> _h) => { sesCmds.execute("demo.toggle"); });
 		ses.sync();
 
 		// 1. Focus button and capture 1x Dark baseline + verify clone isolation.
@@ -583,11 +581,11 @@ void main() {
 		RgbaFrame dark1xClean = shot(ses);
 		bool isoOk = dark1xClean.bytes[0] == orig0 && dark1xClean.width == 240 && dark1xClean.height == 160 && dark1xClean.backingScale == 1.0;
 
-		// 2. Click button -> pixels change; MCP undo -> exact byte-for-byte restore!
+		// 2. Click button -> pixels change; undo -> exact byte-for-byte restore!
 		ses.dispatchEvent(UiSyntheticEvent.Click(btn));
 		RgbaFrame afterClick = shot(ses);
 		i64 clickDiff = dark1xClean.diffPixelCount(afterClick);
-		ses.invokeMcpJson("{\\"method\\":\\"history/undo\\"}");
+		ses.commands.undo();
 		RgbaFrame afterUndo = shot(ses);
 		bool undoOk = clickDiff > 50 && dark1xClean.diffPixelCount(afterUndo) == 0;
 
@@ -616,7 +614,7 @@ void main() {
 
     def test_all_composed_scaffolds_with_distinct_tag_prefixes(self):
         """Mounts all Layouts/Widgets with distinct tagPrefixes proving zero tag collisions and real child primitive mounts."""
-        lines = self._run_ui_prog("""import Library.Core.Commands.Commands;
+        lines = self._run_ui_prog("""import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.UI.Backends.GpuSdfBackend;
@@ -651,15 +649,14 @@ Handle<View> part(ControlHost host, Handle<View> parent, string tag) {
 void main() {
 	GpuSdfBackend be = GpuSdfBackend(1280, 800, ThemeMode.Light);
 	ControlHost host = ControlHost(be, 256);
-	CommandDispatcher cmds = CommandDispatcher();
+	Commands cmds = Commands();
 	i64 cmdRuns = 0;
-	cmds.register(CommandSpec("app.export", "Export project"), (JSONValue _a) => {
+	cmds.action("app.export", "Export project", () => { cmdRuns += 1; });
+	cmds.register(Command("app.gain", "Update gain", parameters = [
+		CommandParameter("v", ParameterKind.Number, required = false), CommandParameter("b", ParameterKind.Flag, required = false)
+	]), (_args) => {
 		cmdRuns += 1;
-		return CommandOutcome(JSONValue.Int(cmdRuns));
-	});
-	cmds.register(CommandSpec("app.gain", "Update gain"), (JSONValue _a) => {
-		cmdRuns += 1;
-		return CommandOutcome(JSONValue.Int(cmdRuns));
+		return JSONValue.Int(cmdRuns);
 	});
 
 	Handle<View> root = host.createNode(ControlKind.Window, "app");

@@ -1,0 +1,46 @@
+//! LineCells: numbers that several threads write, each alone in its cache line.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Memory.Memory;
+import Library.Core.Memory.Storage;
+
+/// Cells that different threads write are this many words of 8 bytes apart, so that a write to one never takes another one
+/// out of a processor's cache. That is 128 bytes: the line of Apple's processors, and the pair of lines that Intel's load.
+const i64 LINE_WORDS = 16;
+
+/// A view of cells of `i64` in somebody's storage, so using it counts no reference.
+struct LineCells {
+	Address<AtomicCell<i64>> start;
+
+	LineCells(Address<AtomicCell<i64>> start) {
+		self.start = start;
+	}
+
+	/// How many words `count` cells need. A line is left free at both ends, because the neighbours in memory belong to
+	/// somebody else.
+	static i64 words(i64 count) {
+		return (count + 2) * LINE_WORDS;
+	}
+
+	/// Storage for `count` cells of 0.
+	static Storage<AtomicCell<i64>> room(i64 count) {
+		return Storage.zeroed<AtomicCell<i64>>(LineCells.words(count));
+	}
+
+	@inline @dsp @noThrow @send i64 get(i64 cell, MemoryOrder order) {
+		return Memory.atomicLoad(Memory.read(self.start, (cell + 1) * LINE_WORDS), i32(order));
+	}
+
+	@inline @dsp @noThrow @send void set(i64 cell, i64 value, MemoryOrder order) {
+		Memory.atomicStore(Memory.read(self.start, (cell + 1) * LINE_WORDS), value, i32(order));
+	}
+
+	@inline @dsp @noThrow @send bool trySet(i64 cell, i64 expected, i64 desired, MemoryOrder order) {
+		return Memory.atomicCompareExchange(Memory.read(self.start, (cell + 1) * LINE_WORDS), expected, desired, i32(order));
+	}
+
+	/// Adds to a cell and returns what was there before.
+	@inline @dsp @noThrow @send i64 add(i64 cell, i64 delta, MemoryOrder order) {
+		return Memory.atomicFetchAdd(Memory.read(self.start, (cell + 1) * LINE_WORDS), delta, i32(order));
+	}
+}

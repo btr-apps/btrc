@@ -26,17 +26,17 @@ What runs no other code, so that everything stays as it is:
   has no object, or a structure of numbers, and names nothing else of the program's than that one's fields, and it
   forbids allocation or can make no object: fields.py. A @mut one changes the fields of those names, in every structure.
 - A function of the target without an effect, whose types have no objects: its template is all of it.
-- A structure or a case of an enum that is made from its parts.
+- A structure or a case of an enum that is made from its parts, and a function value, a shared variable or a weak
+  reference that is made: memory is all that they need.
 
 So all of these change everything, and a proof ends there:
 - A call of any other function, method, operator, getter, interface or function value. A function that is
   given nothing, and that forbids every effect, can still call a library that runs a closure it has kept.
-- Where an object, a function value, a shared variable or a weak reference is made: the collector can
-  start there and run the destructor of any object. It starts nowhere else (btrc__make__).
 - The end of a statement, of an operand and of a condition that lets go of an object whose destructor the
   program can have: a new one that nothing keeps, one in a variable of a block, one that is overwritten,
   and one that the statement kept for a call, since the call can have taken it out of its field.
-- A default argument, and an earlier or later condition of a contract that calls something.
+- A default argument, unless it is a number, a text or a case of an enum that is stored as a number, and an earlier
+  or later condition of a contract that calls something.
 - For an operand, those written after it in the same expression: C can run them first.
 - An error that is caught: all that the guarded code can have done has happened.
 
@@ -49,7 +49,7 @@ again after an edit that these rules rest on.
 """
 
 from . import layout, releases
-from .flow_analysis import declared, every, variable
+from .flow_analysis import every, variable
 from .inference import Core
 from .symbol_table import Local, Types, UserType, Word, value_parts
 
@@ -83,10 +83,10 @@ def runs_other_code(types: Types, node: Core) -> bool:
     """Whether a node can run code of the program's that isn't in it, by the rules above."""
     feature, language = node.feature, node.feature.language
     makes = {*language.cell.effects} if language.cell else set()
-    if (feature.callable == "apply" or feature.default_argument or {*feature.effects} - {language.error_effect}
-            or feature.callable == "statements" and (node.closure or {}).get("captures")
-            or any(each.boxed for each in declared(node)) or releases.methods(types, node)
-            or any(releases.is_weak_expr(types, node.values[place]) for place, _ in feature.assigns)):
+    if feature.default_argument:
+        return int(node.values[1].text) not in node.values[0].get("settled", ())
+    if (feature.callable == "apply" or {*feature.effects} - {language.error_effect} - makes
+            or releases.methods(types, node)):
         return True
     if feature.callable in ("reference", "bound", "statements") or (parts := call_parts(node)) is None:
         return False
@@ -102,7 +102,7 @@ def runs_other_code(types: Types, node: Core) -> bool:
                 for functions in kind.functions.values() for each in functions for proof in each.get("proven", ()))):
         return False
     if "tag" in fn or fn.get("memberwise"):
-        return bool(node.type) and types[node.type].heap
+        return False
     if "names" in fn:
         return bool(fn.get("effects")) or any(
             releases.counted(types, each) for each in (*given, *releases.flat(node.types.values())))
@@ -118,7 +118,8 @@ def number(types: Types, name: str) -> bool:
     stored as a number has none."""
     type = types[name]
     return not (type.reference_counted or type.heap or type.native or type.abstract or isinstance(
-        type, UserType) and not type.shape.get("underlying")) and all(number(types, each) for each in releases.inside(type))
+        type, UserType) and not type.shape.get("underlying")) and all(
+            number(types, each) for each in releases.inside(type))
 
 
 def replaces(types: Types, code: Core | list) -> bool:
@@ -225,14 +226,19 @@ def assigned_fields(types: Types, node: Core) -> set[str] | None:
 
 
 def confirm(checker, declaration: Core) -> None:
-    """Asks these rules about a function that fields.py found alone by its text, so that a mistake there ends the
-    build. What it assigns is its caller's to know: `assigned_fields`. So is the default value of a parameter, which
-    the caller works out."""
+    """Asks these rules about a function that fields.py found alone by its text, and about the default values that it
+    found to run no code, so that a mistake there ends the build. What a function assigns is its caller's to know:
+    `assigned_fields`. So is the default value of a parameter, which the caller works out."""
     own, owner, nodes = checker.table.own, checker.table.owner, every(declaration)
     found = (checker.types[owner] if owner else checker.table).functions.get(own["name"].rpartition(".")[2], ())
-    if any(each.get("alone") is not None and (each["module"], each["n"]) == (own["module"], own["n"])
-           for each in found):
-        given = {id(each) for node in nodes if node.feature.default_value for each in every(node)}
+    known = next((each for each in found if (each["module"], each["n"]) == (own["module"], own["n"])), {})
+    values = [node for node in nodes if node.feature.default_value]
+    if known.get("settled") and any(runs_other_code(checker.types, each) for node in values for each in every(
+            node.values) if {int(word.text) for word in node.values if isinstance(word, Word)
+                             and word.text.isdecimal()} <= {*known["settled"]}):
+        raise RuntimeError(f"a default value of '{own['name']}' runs code, and it was found to run none")
+    if known.get("alone") is not None:
+        given = {id(each) for node in values for each in every(node)}
         if any(id(node) not in given and (runs_other_code(checker.types, node) or ends_one(
                 checker.types, node, node is declaration)) for node in nodes):
             raise RuntimeError(f"'{own['name']}' runs other code, and it was found to run none")

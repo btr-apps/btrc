@@ -2,7 +2,7 @@
 
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.CRC32Tables;
-import Library.Core.Memory;
+import Library.Core.Memory.Memory;
 import Library.Core.MemoryRange;
 import Library.Core.String;
 

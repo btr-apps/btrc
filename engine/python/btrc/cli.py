@@ -21,10 +21,12 @@ Commands:
   build <pkg>       Build a package's program, or with --as KIND a library for C
   run <pkg>         Build and run a package
   check <pkg>       Type-check a package without C compilation or linking
-  test <pkg> [arg]  Run the package's program with the arguments, then its fenced doc samples
+  test <pkg> [arg]  Run the package's program with the arguments, then its fenced doc samples. It fails if objects of the
+                    program are left that keep each other, which a debug build lists when it ends
   fmt <path...>     Format source files in place (or verify with --check)
   docs <path...>    Generate Markdown documentation into --out DIR
   docs-test <path>  Compile and run fenced doc samples
+  bind <pkg>        Write the C declarations that its bindings keep, from the library's headers
   lsp <pkg>         Run the stdio language server
   add <pkg> <where> [version]     Depend on the package in a folder, or in a git repository: the version is a tag or
                     a whole commit, and without one the newest tag like v1.2.3
@@ -124,9 +126,10 @@ def run_samples(paths: list, vals: dict, deps: dict[str, str | Path]) -> list[di
 
 
 def cmd_test(pkg: str, words: list[str], vals: dict, deps: dict[str, str]) -> int:
-    """Runs a package's program with `words`, its output shown as it comes, and then its doc samples."""
+    """Runs a package's program with `words`, its output shown as it comes, and then its doc samples. It is a debug
+    build, and one that leaves objects of its own that keep each other fails: see `report` in targets/c/runtime.btrd."""
     root = Path(pkg).resolve()
-    res = built(root, vals)
+    res = built(root, vals, vals["--profile"] or "debug")
     if res.diagnostics:
         return 1
     workspace = ide.IdeWorkspace(root, vals["--store"], vals["--language"], vals["--target"])
@@ -135,7 +138,8 @@ def cmd_test(pkg: str, words: list[str], vals: dict, deps: dict[str, str]) -> in
     if res.executable is None:
         uses[name] = root
     else:
-        code = subprocess.run([res.executable, *words], timeout=TEST_SECONDS).returncode
+        code = subprocess.run([res.executable, *words], timeout=TEST_SECONDS,
+                              env={**os.environ, "BTRC_REPORT": "fail"}).returncode
         if code:
             print(f"btrc-build: {name} failed: exit code {code}", file=sys.stderr)
             return 1
@@ -167,6 +171,22 @@ def cmd_bundle(pkg: str, vals: dict) -> int:
                 "profile": profile, "outputs": artifacts}
     (out_dir / "bundle.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     return 0
+
+
+def cmd_bind(pkg: str, vals: dict) -> int:
+    from . import declarations
+    workspace = ide.IdeWorkspace(pkg, vals["--store"], vals["--language"], vals["--target"])
+    try:
+        files = declarations.bind(workspace)
+    finally:
+        workspace.shutdown()
+    inside = [(name, path) for path, (_, rows) in files.items() for name, text in rows.items() if not text]
+    for name, path in inside:
+        print(f"{path}: the headers have no '{name}' that a library could have", file=sys.stderr)
+    for path, (comment, rows) in files.items() if not inside else ():
+        Path(path).write_text(declarations.written(comment, rows))
+        print(f"{path}: {len(rows)} declarations")
+    return int(bool(inside))
 
 
 def cmd_debug(pkg: str, vals: dict, batches: list[str]) -> int:
@@ -269,6 +289,8 @@ def dispatch_cmd(cmd: str, rest: list[str], vals: dict, deps: list[str], batches
         return 0
     if cmd == "docs-test" and rest:
         return int(not all(each["ok"] for each in run_samples(rest, vals, named)))
+    if cmd == "bind" and len(rest) == 1:
+        return cmd_bind(rest[0], vals)
     if cmd == "lsp" and len(rest) == 1:
         ws = ide.IdeWorkspace(rest[0], vals["--store"], vals["--language"], vals["--target"])
         try:

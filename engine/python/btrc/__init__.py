@@ -45,4 +45,5 @@ The build, which knows no language either:
     toolchain.py       runs the C compiler and linker directly, once a probe shows that gives the same bytes
     packages.py        the packages that a package uses, from folders, the stdlib and git repositories
     libraries.py       the libraries that a program is linked with, and a package built as one
+    declarations.py    the C declarations that a binding uses, written into the package
 """

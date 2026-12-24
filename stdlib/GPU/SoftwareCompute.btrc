@@ -1,11 +1,12 @@
 //! SoftwareCompute: what shaders on the software device can reach, and how it runs compute shaders.
 //!
-//! A dispatch runs its workgroups one after the other, x before y before z, and the invocations of each in the same
-//! order. A GPU gives no order, so a kernel can't rely on this one. They don't run on several cores, because a kernel
-//! here has no atomic operations: two workgroups that write the same word would be a data race.
+//! A dispatch of a `@gpu(compute)` function runs its workgroups on all cores. One of a kernel that the app registers runs
+//! them one after the other, x before y before z, and the invocations of each in the same order. A GPU gives no order, so
+//! a kernel can't rely on this one. It has one thread because it can use anything that the app has.
 
 import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Handle;
+import Library.Core.Gpu.CpuShader;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
@@ -39,6 +40,11 @@ Vector<ShaderSpecConstant> mergeSoftwareSpecConstants(Vector<ShaderSpecConstant>
 		}
 	}
 	return merged;
+}
+
+/// `n`, or the largest `i32` if it's larger.
+@inline @realtime i32 nearestIndex(u32 n) {
+	return n > 2147483647 ? 2147483647 : i32(n);
 }
 
 /// Thrown when a shader of the software device uses something that isn't there, or as what it isn't. `#` in the text
@@ -78,7 +84,7 @@ const i64 SW_STAGE_ROWS = 2;
 /// A shader that reaches past the end of a buffer gets an `IndexError`, and nothing of a write that goes partly past
 /// it is written. Only a texture coordinate can be out of range: a load takes the nearest texel, and a store does
 /// nothing. What a slot stands for is looked up once, when it's bound.
-public class SoftwareResourceTable {
+public class SoftwareResourceTable implements ICpuTextures {
 	Map<Handle<GpuBuffer>, SoftwareBufferData> buffers;
 	Map<Handle<GpuTexture>, SoftwareTextureData> textures;
 	Map<Handle<GpuSampler>, SamplerDesc> samplers;
@@ -195,6 +201,12 @@ public class SoftwareResourceTable {
 			throw IndexError(byteOffset, length);
 		}
 		return (b.bytes, self.boundBufOffs[at] + byteOffset);
+	}
+
+	/// The bytes of what is bound at `slot`, from its offset on, which are at least `byteCount`.
+	MemoryRange<u8> requireBytes(i32 slot, i64 byteCount) {
+		var (bytes, first) = self.requireBufferMem(slot, 0, byteCount);
+		return bytes.slice(first, self.bufferByteLength(slot));
 	}
 
 	@send SoftwareTextureData requireTexture(i32 slot) {
@@ -322,6 +334,31 @@ public class SoftwareResourceTable {
 	@send public f32x4 loadTexel2D(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
 		SoftwareTextureData tex = self.requireTexture(slot);
 		return tex.read(tex.nearestTexel(x, y, mipLevel, layer));
+	}
+
+	@send public u32x4 texel(i32 slot, CpuTexel kind, u32x3 at, u32 level) {
+		SoftwareTextureData tex = self.requireTexture(slot);
+		if (tex.integers != (kind != CpuTexel.Float)) {
+			throw SoftwareShaderError("the texture at software shader slot # has other numbers than the function reads", slot);
+		}
+		if (kind != CpuTexel.Float) {
+			return self.loadBits(slot, kind == CpuTexel.Int, nearestIndex(at.x), nearestIndex(at.y), nearestIndex(level), nearestIndex(at.z));
+		}
+		f32x4 color = tex.read(tex.nearestTexel(nearestIndex(at.x), nearestIndex(at.y), nearestIndex(level), nearestIndex(at.z)));
+		return u32x4(Math.f32ToBits(color.x), Math.f32ToBits(color.y), Math.f32ToBits(color.z), Math.f32ToBits(color.w));
+	}
+
+	@send public f32x4 filtered(i32 slot, i32 sampler, f32x3 at, i32 layer, f32 level) {
+		if (self.requireTexture(slot).dimension == GpuTextureDimension.D3) {
+			return self.sampleTexture3D(slot, sampler, at.x, at.y, at.z, level);
+		}
+		return self.sampleTexture2DLevel(slot, sampler, at.x, at.y, level, layer);
+	}
+
+	@send public u32x3 size(i32 slot, u32 level) {
+		SoftwareTextureData tex = self.requireTexture(slot);
+		i32 mip = nearestIndex(level);
+		return u32x3(u32(textureMipExtent(tex.width, mip)), u32(textureMipExtent(tex.height, mip)), u32(tex.sliceCountForMip(mip)));
 	}
 
 	/// Stores floats. A texture of whole numbers takes them rounded towards zero.
@@ -531,44 +568,46 @@ public class SoftwareComputeContext {
 	}
 }
 
-/// Registered software compute pipeline metadata and optional CPU kernel callable.
-class SoftwareComputePipelineData {
-	string entryPoint;
-	i32 workgroupX;
-	i32 workgroupY;
-	i32 workgroupZ;
-	Vector<ShaderSpecConstant> specConstants;
+/// A compute pipeline, and what runs in it: a kernel that the app registered, or a `@gpu(compute)` function, or neither if
+/// there is none of that name.
+struct SoftwareComputePipelineData {
+	ShaderReflection shader;
 	Function<void(SoftwareComputeContext)>? kernel;
-
-	SoftwareComputePipelineData(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, Function<void(SoftwareComputeContext)>? kernel, Vector<ShaderSpecConstant>? specConstants = null) {
-		self.entryPoint = entryPoint;
-		self.workgroupX = workgroupX;
-		self.workgroupY = workgroupY;
-		self.workgroupZ = workgroupZ;
-		self.kernel = kernel;
-		self.specConstants = specConstants || Vector<ShaderSpecConstant>();
-	}
+	CpuShader? cpu;
+	Vector<ShaderSpecConstant> specConstants;
 }
 
 /// Executes software compute pipelines over `(groupsX, groupsY, groupsZ) x (wgX, wgY, wgZ)` with zero per-dispatch allocations.
 class SoftwareComputeRunner {
 	SoftwareComputeContext ctx;
+	private CpuRun cpuRun;
 
 	SoftwareComputeRunner(SoftwareResourceTable resources) {
+		self.cpuRun = CpuRun(resources);
 		self.ctx = SoftwareComputeContext(resources);
 	}
 
 	void dispatch(SoftwareComputePipelineData pipe, i32 groupsX, i32 groupsY, i32 groupsZ) {
-		Function<void(SoftwareComputeContext)>? fn = pipe.kernel;
-		if (fn == null) {
-			throw StateError(f"no software shader is registered as '{pipe.entryPoint}'");
-		}
 		SoftwareComputeContext c = self.ctx;
 		c.resources.setActiveStage(SHADER_STAGE_COMPUTE);
 		c.resources.setSpecConstants(pipe.specConstants);
-		c.wgSzX = pipe.workgroupX;
-		c.wgSzY = pipe.workgroupY;
-		c.wgSzZ = pipe.workgroupZ;
+		CpuShader? cpu = pipe.cpu;
+		if (cpu != null) {
+			for binding in pipe.shader.bindings {
+				if (binding.kind == ShaderBindingKind.StorageBuffer || binding.kind == ShaderBindingKind.Buffer) {
+					self.cpuRun.setMemory(binding.slot, c.resources.requireBytes(binding.slot, binding.byteSize));
+				}
+			}
+			self.cpuRun.dispatch(cpu, groupsX, groupsY, groupsZ);
+			return;
+		}
+		Function<void(SoftwareComputeContext)>? fn = pipe.kernel;
+		if (fn == null) {
+			throw StateError(f"no software shader is registered as '{pipe.shader.entryPoint}'");
+		}
+		c.wgSzX = pipe.shader.workgroupX;
+		c.wgSzY = pipe.shader.workgroupY;
+		c.wgSzZ = pipe.shader.workgroupZ;
 		c.numWgX = groupsX;
 		c.numWgY = groupsY;
 		c.numWgZ = groupsZ;
@@ -580,15 +619,15 @@ class SoftwareComputeRunner {
 					c.wgIdX = gx;
 					c.sharedFloatTile.fill(0.0);
 					c.sharedUintTile.fill(0);
-					for (i32 lz = 0; lz < pipe.workgroupZ; lz += 1) {
+					for (i32 lz = 0; lz < pipe.shader.workgroupZ; lz += 1) {
 						c.lIdZ = lz;
-						c.gIdZ = gz * pipe.workgroupZ + lz;
-						for (i32 ly = 0; ly < pipe.workgroupY; ly += 1) {
+						c.gIdZ = gz * pipe.shader.workgroupZ + lz;
+						for (i32 ly = 0; ly < pipe.shader.workgroupY; ly += 1) {
 							c.lIdY = ly;
-							c.gIdY = gy * pipe.workgroupY + ly;
-							for (i32 lx = 0; lx < pipe.workgroupX; lx += 1) {
+							c.gIdY = gy * pipe.shader.workgroupY + ly;
+							for (i32 lx = 0; lx < pipe.shader.workgroupX; lx += 1) {
 								c.lIdX = lx;
-								c.gIdX = gx * pipe.workgroupX + lx;
+								c.gIdX = gx * pipe.shader.workgroupX + lx;
 								fn(c);
 							}
 						}

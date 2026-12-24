@@ -11,16 +11,21 @@ type AtomicCell<T : scalar>;
 @native @irreducible("@cell(value)")
 AtomicCell<T> cell<T : scalar>(T value);
 
+/// The name of the function that this is in, such as `Shelf.fill`, as UTF-8 with a 0 behind it. In a shorthand's body it is
+/// the function that uses the shorthand, and in a closure the one that has it.
+@native @irreducible("@functionName")
+Address<u8> functionName();
+
 /// Background task producing a value of type `T`, supplied by the prelude.
-@prelude(Library.Core.Task.Task)
+@prelude(Library.Core.Concurrency.Task.Task)
 type Task<T>;
 
 /// Background task with no return value, supplied by the prelude.
-@prelude(Library.Core.Task.VoidTask)
+@prelude(Library.Core.Concurrency.Task.VoidTask)
 type VoidTask;
 
 /// Multi-threaded iteration helper, supplied by the prelude.
-@prelude(Library.Core.Parallel.Parallel)
+@prelude(Library.Core.Concurrency.Parallel.Parallel)
 type Parallel;
 
 /// Marks a closure or function that any thread can run. It can't use what another thread can change:
@@ -85,16 +90,18 @@ Member exclusiveWithSelf(Member member);
 @irreducible("@when(type : category) member") @constraint
 Member constrainedMember<T>(TypeName<T> type, OfType<T> category, Member member);
 
-/// Starts `entry` on a background thread and returns a `Task<T>` for its result.
+/// Starts `entry` on a background thread and returns a `Task<T>` for its result. When `main` returns, the program ends and
+/// a task that still runs stops wherever it is, with a file half written, so call `task.join()` for work that has to be
+/// complete.
 @reducible("spawn(entry)") @contextual("spawn")
 Task<T> spawnTask<T>(@forbids(sharedMut) Closure<T> entry) {
-	Task.start(entry)
+	Task.start(entry, @functionName)
 }
 
-/// Starts a void `entry` on a background thread and returns a `VoidTask`.
+/// Starts a void `entry` on a background thread and returns a `VoidTask`. The end of the program stops it too: see above.
 @reducible("spawn(entry)") @contextual("spawn") @overload
 VoidTask spawnVoid(@forbids(sharedMut) Closure<void> entry) {
-	VoidTask.start(entry)
+	VoidTask.start(entry, @functionName)
 }
 
 /// Runs `body` for every item in `items` across worker threads.

@@ -3,7 +3,7 @@
 import Library.Audio.Devices.AudioBlock;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.StreamProgress;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 
 /// How long a stream takes to fade in and out, so that starting, stopping and moving to another device don't click.
 const f64 FADE_SECONDS = 0.005;
@@ -67,8 +67,11 @@ class BlockRunner extends DeviceCallback {
 		self.progress.blocks.note(frames);
 		self.output.tryFillRange(0.0, 0, frames * self.outputStride);
 		i64 done = 0;
-		while (done < frames && longest > 0) {
-			i64 count = frames - done < longest ? frames - done : longest;
+		while (done < frames) {
+			i64 count = Math.min(frames - done, longest);
+			if (count <= 0) {
+				return;
+			}
 			i64 later = i64(f64(done) * self.frameNanoseconds);
 			block.begin(count, self.progress.frameCount, inputTime == 0 ? 0 : inputTime + later, outputTime == 0 ? 0 : outputTime + later);
 			self.unpack(done, count);

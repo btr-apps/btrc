@@ -236,7 +236,7 @@ def summarize(checker, declaration: Core) -> dict:
             if why := danger(item):
                 waiting.setdefault(why, set()).add((*key[:4], origin(item.word), *key[4:]))
 
-        def record(found: Iterable[str], word: Word, label: str, is_caught: bool) -> None:
+        def record(found: Iterable[str], word: Word, label: str, is_caught: bool, hint: str = "") -> None:
             for eff in found:
                 if is_caught and eff == err_eff:
                     continue
@@ -247,18 +247,20 @@ def summarize(checker, declaration: Core) -> dict:
                     if any(each.otherwise == check for each in checker.language.features if each.otherwise):
                         raise CheckError(word.expansion.word, "E0136", "this index isn't proven to be in range, and "
                                          f"its check {why}: compare it with the length")
-                    raise CheckError(word, "E0136", f"'{label}' {why}")
+                    raise CheckError(word, "E0136", hint or f"'{label}' {why}")
 
         def unsure(name: str, forbids: Iterable[str], item: Core, is_caught: bool,
                    checked: Iterable[str] = enforced) -> None:
+            alone = at(item) == "" and name[-1] in "'#"  # it can change only what this code has alone
             if checked is enforced:
-                vcalls.append([name, list(forbids), is_caught, origin(item.word) if tokens else 0])
+                vcalls.append([name, sorted({*forbids, *box_effs}) if alone else list(forbids), is_caught,
+                               origin(item.word) if tokens else 0])
             called = name.rstrip("'#")
             if (why := danger(item)) and not set(box_effs) <= set(forbids):
                 raise CheckError(item.word, "E0136", f"call to '{called}' isn't allowed here{why}")
             for forbid in checked:
                 if not covers(forbids, (forbid,)) and not (is_caught and forbid == err_eff) and not (
-                        at(item) == "" and name[-1] in "'#" and forbid in box_effs):
+                        alone and forbid in box_effs):
                     raise CheckError(item.word, "E0136",
                                      f"call to '{called}' can't guarantee avoiding '{plain(forbid)}'")
 
@@ -305,6 +307,10 @@ def summarize(checker, declaration: Core) -> dict:
                 walk(item.values[h_idx], is_caught)
                 walk(item.values[c_idx], is_caught)
                 return
+            if feat.endless and item not in checker.bounded:
+                proof = next(each.label for each in checker.language.features if each.proven == "loop")
+                record((feat.endless,), item.word, feat.label, is_caught, f"nothing shows that this '{feat.label}' ends: "
+                       f"compare a number that each round moves with a limit, or say why it ends with '{proof}(\"why\")'")
             if any(each.boxed for each in declared(item)):
                 record(cell_effs, item.word, feat.label, is_caught)
             if feat.kind not in effect_kinds and not {"Function", "TypeName"} & {*feat.declares} and (

@@ -7,9 +7,9 @@ import Library.Core.Error;
 import Library.Core.IFormattable;
 import Library.Core.IHashable;
 import Library.Core.Math;
-import Library.Core.Memory;
+import Library.Core.Memory.Memory;
 import Library.Core.MemoryRange;
-import Library.Core.Storage;
+import Library.Core.Memory.Storage;
 import Library.Core.StringBuilder;
 import Library.Core.Text.FloatFormat;
 import Library.Core.Text.NumberReader;
@@ -158,16 +158,6 @@ public class string implements IFormattable, IHashable {
 		string text = string.withRoom(1);
 		Memory.initialize(text.start, 0, byte);
 		return text;
-	}
-
-	/// Prints text on a line of its own.
-	public static void printLine(string value) {
-		Memory.writeLine(value.start, value.bytes, false);
-	}
-
-	/// Prints text to standard error on a line of its own.
-	public static void printError(string value) {
-		Memory.writeLine(value.start, value.bytes, true);
 	}
 
 	/// A string is already text.

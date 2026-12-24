@@ -125,6 +125,11 @@ public class D3d12GpuBackend implements IGpuBackend {
 		}
 	}
 
+	/// Upload memory stays mapped, but a binding's view of C's memory can't be made a range yet.
+	public MemoryRange<u8>? mappedBytes(Handle<GpuBuffer> bufferId) {
+		return null;
+	}
+
 	/// Memory of at least `byteCount` bytes that the CPU reads fast.
 	private D3d12BufferEntry readbackOf(D3d12Objects d3d, i64 byteCount) {
 		D3d12BufferEntry? have = self.readback;
@@ -356,9 +361,8 @@ public class D3d12GpuBackend implements IGpuBackend {
 		} catch (IError ignored) {}
 	}
 
-	/// Creates a swapchain for `nativeSurfaceHandle`, an `HWND`, or offscreen textures when it is zero.
-	public IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle) {
-		return D3d12Swapchain(D3d12SwapchainState.open(self.live(), self.table, desc, nativeSurfaceHandle));
+	public IGpuSwapchain createSwapchain(SwapchainDesc desc, GpuWindow? window) {
+		return D3d12Swapchain(D3d12SwapchainState.open(self.live(), self.table, desc, windowAddress(window, GpuWindowKind.Win32)));
 	}
 
 	/// The submission also puts the back buffer of `frame` in the state for presenting, so `present` has nothing left
