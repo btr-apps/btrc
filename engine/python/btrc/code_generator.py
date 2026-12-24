@@ -15,8 +15,6 @@ The code generator does three things itself, so that no template has to:
                   slots are all empty is left out
 """
 
-from __future__ import annotations
-
 from . import closure_emit, flow_analysis, layout, ownership
 from .effects import origin
 from .inference import Core

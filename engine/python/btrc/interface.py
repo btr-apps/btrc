@@ -5,8 +5,6 @@ which members of a type are checked by themselves, each declaration's interface,
 uses from other declarations.
 """
 
-from __future__ import annotations
-
 from collections.abc import Callable
 
 from .lexer import number, unescape
@@ -241,14 +239,9 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             if parameter.kind == "TypeName":  # each member says its own access, @inline, @accessor, @weak, @closes
                 if align > 0:
                     found["align"] = align
-                access = ""
-                inlined = False
-                accessor = ""
-                weak = False
-                closes = False
-                rng = None
-                mut = False
-                align = 0
+                access = accessor = ""
+                inlined = weak = closes = mut = False
+                rng, align = None, 0
                 for p in feature.parameters:
                     if p.has("variant"):
                         if "category" in p.annotation("variant").named:

@@ -10,8 +10,6 @@ get. A variable is found only by a name from the same expansion, so a variable d
 shorthand's body and a variable of the program never collide, whatever they are called.
 """
 
-from __future__ import annotations
-
 from collections.abc import Callable
 
 from .loader import TYPE_NAME, Language, Type, a, split

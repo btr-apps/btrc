@@ -4,8 +4,6 @@ Resolves fields, methods, properties, operators, named/default arguments, assign
 declaration bindings, and @assignTarget redirections on an object's type.
 """
 
-from __future__ import annotations
-
 from . import layout
 from .inference import Core, Inference
 from .loader import TYPE, a, split

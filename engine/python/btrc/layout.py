@@ -2,8 +2,6 @@
 lvalue root tracking, and constant-initializer emission helpers.
 """
 
-from __future__ import annotations
-
 from .inference import Core
 from .loader import ACCESS, HELPER, TYPE, VALUE, Language
 from .parser import LEAF, MANY, NODE
@@ -242,6 +240,15 @@ def root_value_local(types, expr) -> Local | None:
     return None
 
 
+def static_field(types, node: Core) -> list | None:
+    """The static field that a node names on its type, as [type, who can use it, whether it is constant]."""
+    parameters = node.feature.parameters
+    owner = next((types.get(node.types.get(each.of)) for each in parameters if each.takes == "TypeName"), None)
+    name = next((value.text for each, value in zip(parameters, node.values)
+                 if each.takes == "Field" and isinstance(value, Word)), None)
+    return owner.static_fields.get(name) if isinstance(owner, UserType) else None
+
+
 def check_assignable(checker, feature: Feature, target: Core, direct: bool = False) -> None:
     """Validates an assignment or `@mut` receiver target recursively through value-type projections."""
     ps = target.feature.parameters
@@ -249,14 +256,11 @@ def check_assignable(checker, feature: Feature, target: Core, direct: bool = Fal
             target.feature.name in checker.language.setters
             or any(p.takes == "Function" and not p.has("declares") for p in ps))):
         raise CheckError(target.word, "E0108", f"'{feature.label}' needs an expression that can be assigned to")
-    if (tn := next((p for p in ps if p.takes == "TypeName"), None)) is not None:
-        fp = next((i for i, p in enumerate(ps) if p.takes == "Field"), None)
-        t = checker.types.get(target.types.get(tn.of)) if fp is not None else None
-        fn = target.values[fp].text if fp is not None and isinstance(target.values[fp], Word) else ""
-        if t is None or fn not in t.static_fields:
+    if any(p.takes == "TypeName" for p in ps):
+        if (named := static_field(checker.types, target)) is None:
             raise CheckError(target.word, "E0108", f"'{feature.label}' needs an expression that can be assigned to")
-        if t.static_fields[fn][2]:
-            raise CheckError(target.word, "E0108", f"'{fn}' is a constant, so it can't be assigned")
+        if named[2]:
+            raise CheckError(target.word, "E0108", f"'{target.word.text}' is a constant, so it can't be assigned")
     elif any(p.has("memberOf") and p.takes == "Field" for p in ps):
         base = next((v for p, v in zip(ps, target.values) if p.takes == "value" and isinstance(v, Core)), None)
         if base is not None and base.type and (bt := checker.types.get(base.type)) and not bt.heap:

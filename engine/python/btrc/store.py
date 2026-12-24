@@ -17,8 +17,6 @@ the build graph (queries.py) does better still: a result whose inputs haven't ch
 looked up at all.
 """
 
-from __future__ import annotations
-
 import hashlib
 import json
 import marshal

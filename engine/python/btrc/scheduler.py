@@ -17,8 +17,6 @@ sooner, and the C compiler is the slowest part of a build. A probe of the toolch
 since nothing waits for it.
 """
 
-from __future__ import annotations
-
 import heapq
 import queue
 import sys

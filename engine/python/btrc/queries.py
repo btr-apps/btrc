@@ -21,8 +21,6 @@ Rules run on the main thread, one step at a time, so many can wait on jobs at on
 themselves run in the pool.
 """
 
-from __future__ import annotations
-
 from collections import deque
 from collections.abc import Callable, Generator
 

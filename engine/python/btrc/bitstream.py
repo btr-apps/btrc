@@ -4,8 +4,6 @@ Knows no container or bitcode specification: all bitstream widths, subblock/reco
 container fields, magic tags, and checksum modes come from the target's `.btrd` templates.
 """
 
-from __future__ import annotations
-
 import array
 import sys
 

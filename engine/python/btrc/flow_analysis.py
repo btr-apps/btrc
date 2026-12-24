@@ -13,7 +13,7 @@ the loop assigns anywhere isn't narrowed in it, and nothing that the loop narrow
 after it.
 """
 
-from __future__ import annotations
+from collections.abc import Iterable
 
 from . import layout
 from .inference import Core
@@ -135,9 +135,7 @@ class Flow(Members):
         its end, or None if nothing runs after it. A side with no code goes on from the condition."""
         for truth in (True, False):
             sides.setdefault(truth, self.narrowed | self.facts(condition, truth))
-        reached = [after for after in sides.values() if after is not None]
-        if reached:
-            self.narrowed = frozenset.intersection(*reached)
+        self.narrowed = meet(sides.values(), self.narrowed)
 
     def narrow(self, core):
         """A read of a narrowed variable, inside the @coercion(narrowed) feature that takes its type."""
@@ -251,21 +249,21 @@ class Flow(Members):
     def commit_matches(self, core: Core, index: int, value: tuple) -> None:
         """Checks @matches branch arms against the enclosing scrutinee and joins narrowing."""
         child, expansion = value
-        items = child[1] if child[0] == MANY else [child]
-        before, afters, made = self.narrowed, [], []
+        before, items = self.narrowed, child[1] if child[0] == MANY else [child]
+        made, afters = self.arms(items, expansion, before, "loop")
+        afters = [self.unassigned(before, each, expansion) if has_break(arm) else after
+                  for each, arm, after in zip(items, made, afters)]
+        core.values[index] = made if child[0] == MANY else made[0]
+        self.narrowed = meet(afters, before)
+
+    def arms(self, items: list, expansion: Expansion, before: frozenset, leaves: str) -> tuple[list[Core], list]:
+        """Checks arms of which one runs, and the variables narrowed after each, or None if it `leaves`."""
+        made, afters = [], []
         for each in items:
             self.narrowed = before
-            arm = self.node(each, expansion)
-            made.append(arm)
-            if has_break(arm):
-                afters.append(self.unassigned(before, each, expansion))
-            elif not ends(arm, "loop"):
-                afters.append(self.narrowed)
-        core.values[index] = made if child[0] == MANY else made[0]
-        if afters:
-            self.narrowed = frozenset.intersection(*afters)
-        else:
-            self.narrowed = before
+            made.append(self.node(each, expansion))
+            afters.append(None if ends(made[-1], leaves) else self.narrowed)
+        return made, afters
 
     def commit_handles(self, core: Core) -> None:
         """Checks @handles guarded body, handler clauses, and optional cleanup with sound narrowing."""
@@ -274,16 +272,10 @@ class Flow(Members):
         g_raw, h_raw, c_raw = core.values[g_idx], core.values[h_idx], core.values[c_idx]
         catch_entry = self.unassigned(before, *g_raw)
         core.values[g_idx] = self.checked(*g_raw)
-        afters = [] if ends(core.values[g_idx], "any") else [self.narrowed]
+        after = None if ends(core.values[g_idx], "any") else self.narrowed
         h_items, h_exp = ((h_raw[0][1] if h_raw[0][0] == MANY else [h_raw[0]], h_raw[1])
                           if isinstance(h_raw, tuple) else ([], None))
-        made_h = []
-        for each in h_items:
-            self.narrowed = catch_entry
-            made = self.node(each, h_exp)
-            made_h.append(made)
-            if not ends(made, "any"):
-                afters.append(self.narrowed)
+        made_h, afters = self.arms(h_items, h_exp, catch_entry, "any")
         core.values[h_idx] = made_h if not isinstance(h_raw, tuple) or h_raw[0][0] == MANY else made_h[0]
         if isinstance(c_raw, tuple) and (c_raw[0][0] != MANY or c_raw[0][1]):
             clean_entry = catch_entry
@@ -293,7 +285,7 @@ class Flow(Members):
             core.values[c_idx] = self.checked(*c_raw)
         else:
             core.values[c_idx] = []
-            self.narrowed = frozenset.intersection(*afters) if afters else before
+            self.narrowed = meet([after, *afters], before)
 
     def words(self, takes: str, child: list, expansion: Expansion) -> Word | list[Word]:
         """The type or the name that the program wrote for a parameter, as a word, or each of several."""
@@ -391,6 +383,12 @@ class Flow(Members):
         return (fast, rest) if fast and rest else (over,)
 
 
+def meet(afters: Iterable[frozenset | None], before: frozenset) -> frozenset:
+    """The variables that are narrowed after each of some paths. One that is None never gets there."""
+    reached = [each for each in afters if each is not None]
+    return frozenset.intersection(*reached) if reached else before
+
+
 def variable(core, include_weak: bool = False) -> Local | None:
     """The variable that an expression reads, if reading it is all the expression does."""
     if isinstance(core, Core) and core.values and core.feature.annotation("lvalue") is not None:
@@ -466,37 +464,26 @@ def analyze_captures(declaration: Core, types=None) -> None:
     """Computes bottom-up captures for every closure and marks mutated captured locals `boxed`."""
     assigned = layout.mutated_locals(types, declaration, every, variable)
 
-    def walk(node) -> tuple[set[Local], list[Local]]:
+    def walk(node, declared: set[Local], read: list[Local]) -> None:
         if isinstance(node, list):
-            decls, refs = set(), []
             for each in node:
-                d, r = walk(each)
-                decls |= d
-                refs += r
-            return decls, refs
+                walk(each, declared, read)
         if not isinstance(node, Core) or node.values is None:
-            return set(), []
+            return
         if node.feature.callable == "statements" and node.closure is not None:
-            own = set(node.closure["param_locals"])
-            body = next(v for p, v in zip(node.feature.parameters, node.values) if p.has("body"))
-            body_decls, body_refs = walk(body)
-            own |= body_decls
-            captures = list(dict.fromkeys(loc for loc in body_refs if loc not in own and loc.module is None))
-            node.closure["captures"] = captures
-            for loc in captures:
-                if loc in assigned:
-                    loc.boxed = True
-            return set(), captures
-        decls, refs = set(), []
-        for p, v in zip(node.feature.parameters, node.values):
-            if (p.has("declares") or node.feature.generated == "temporary") and isinstance(v, Local):
-                decls.add(v)
-            elif isinstance(v, Local) and v.module is None:
-                refs.append(v)
-            elif isinstance(v, (Core, list)):
-                d, r = walk(v)
-                decls |= d
-                refs += r
-        return decls, refs
+            own, inner = set(node.closure["param_locals"]), []
+            walk(next(v for p, v in zip(node.feature.parameters, node.values) if p.has("body")), own, inner)
+            node.closure["captures"] = [*dict.fromkeys(each for each in inner if each not in own)]
+            for each in node.closure["captures"]:
+                each.boxed = each.boxed or each in assigned
+            read += node.closure["captures"]
+            return
+        for parameter, value in zip(node.feature.parameters, node.values):
+            if not isinstance(value, Local):
+                walk(value, declared, read)
+            elif parameter.has("declares") or node.feature.generated == "temporary":
+                declared.add(value)
+            elif value.module is None:
+                read.append(value)
 
-    walk(declaration)
+    walk(declaration, set(), [])

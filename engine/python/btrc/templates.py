@@ -13,8 +13,6 @@ A core feature can have more than one template: one with @when is for some types
 floating-point addition differs from integer addition, and the one without is for the rest.
 """
 
-from __future__ import annotations
-
 import re
 from collections.abc import Callable
 

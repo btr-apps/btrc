@@ -4,8 +4,6 @@ Knows no target syntax and no btrc names. Works purely through `@callable` and l
 code generation for closures and capture cells lives in closure_emit.py.
 """
 
-from __future__ import annotations
-
 from . import flow_analysis, inference
 from .loader import TYPE, a, split
 from .parser import MANY, PARAMETER

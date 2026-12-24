@@ -5,8 +5,6 @@ Extracts `//!` module overviews, `///` symbol doc comments, and fenced code samp
 bare snippet samples are wrapped using the loaded language's `@entry` feature pattern.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import re

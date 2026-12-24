@@ -8,8 +8,6 @@ target's file has (@probe). A command is used only if it gives the same bytes as
 the build keeps calling `cc`.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import shlex

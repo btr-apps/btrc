@@ -4,8 +4,6 @@ loader.py reads the files into declarations and features, and calls `resolve` on
 once every kind and type is known. Splitting this out keeps both files small.
 """
 
-from __future__ import annotations
-
 from .meta import read_feature_meta
 from .reader import (GROUP, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, Bare, Feature, LanguageError, parse_pattern,
                      part_literals, part_parameters, qualify_type)
