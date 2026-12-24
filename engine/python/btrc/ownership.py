@@ -293,6 +293,19 @@ def moves(writer, core: Core, parameter: Parameter, source: Core) -> bool:
     return True
 
 
+def hold(writer, core: Core, name: str, owner: Core) -> tuple[str, int, str]:
+    """A node inside a temporary for the object that it writes to: that is found before anything else runs, and lasts
+    until the statement ends."""
+    feature, kept = writer.target.language.temporary, Core(owner.feature, owner.values, owner.word)
+    kept.become(owner)
+    local = writer.held[id(owner)] = Local(name, owner.type, False, True)
+    made = Core(feature, [local, kept, core], core.word)
+    made.type, made.types = core.type, {feature.result: core.type, feature.parameters[0].of: owner.type}
+    text = writer.emit_core(made)
+    del writer.held[id(owner)]
+    return text
+
+
 def fill_weak(writer, named: str, type_name: str = "", **vals: str) -> tuple[str, int, str]:
     """Fills a named template (`load`, `store`, `release`) on the language's `@weak` declaration."""
     feat = writer.target.language.weak_declare

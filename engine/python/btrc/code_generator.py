@@ -23,7 +23,7 @@ from .inference import Core
 from .lexer import unescape
 from .loader import HELPER, TYPE, VALUE, Type
 from .reader import LanguageError, Parameter
-from .releases import calls, is_weak_expr, owns, runs_functions
+from .releases import calls, holder, is_weak_expr, owns, runs_functions
 from .symbol_table import CheckError, Local, Types
 from .templates import Slot, Target
 from .unwind import Control
@@ -50,7 +50,7 @@ class Writer(Control):
         self.counts, self.includes, self.uses, self.scopes = {}, set(), set(), []
         self.statements, self.loops, self.needs, self.entries = [([], [])], [(0, 0, False)], {}, {}
         self.temporaries, self.released, self.item_number, self.return_type = 0, False, "", None
-        self.hoisted, self.handlers = {}, []
+        self.hoisted, self.handlers, self.held = {}, [], {}
         self.preconditions, self.postconditions, self.pre_done = [], [], False
         self.pending_locals, self.defer_locals, self.closures = [], False, []
         self.closure_count, self.env_map, self.boxed_active, self.raw_cell = 0, {}, set(), False
@@ -159,6 +159,8 @@ class Writer(Control):
             self.current_word = prev_word
 
     def emit_core(self, core: Core) -> tuple[str, int, str]:
+        if id(core) in self.held:
+            return self.local(self.held[id(core)]), 0, ""
         called = self.target.calls.get(core.feature.name)
         if called and "names" in (core.values[called[0]] or ()):
             # Only a function that the target supplies has the names of its parameters in its
@@ -184,6 +186,8 @@ class Writer(Control):
             return closure_emit.emit_callable(self, core, emit)
         if core.feature.kind != VALUE and (boxed := closure_emit.emit_boxed_stmt(self, core, emit)) is not None:
             return boxed
+        if (held := holder(self.types, core)) is not None and id(held[1]) not in self.held:
+            return ownership.hold(self, core, *held)
         if core.feature.assigns and is_weak_expr(self.types, core.values[core.feature.assigns[0][0]]):
             return ownership.emit_weak_assign(self, core)
         if core.feature.handles is not None:
@@ -396,7 +400,7 @@ class Writer(Control):
                 for p, v in zip(core.feature.parameters, core.values)))
             source, stored = self.source(value), (not self.in_weak and not borrow_decl) and (
                 parameter.has("retains") or parameter.has("result"))
-            hoisted = id(source) in self.hoisted
+            hoisted = id(source) in self.hoisted or id(value) in self.held
             static_fn = source.feature.callable == "statements" and not source.closure["captures"]
             new = False if (hoisted or static_fn) else (
                 owns(source.feature) or is_weak_expr(self.types, source))

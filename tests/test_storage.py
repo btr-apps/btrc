@@ -59,13 +59,14 @@ class Containers(Case):
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(workspace.output(result), ["released", "2", "made", "1", "4", "true", "3"])
 
-    @unittest.expectedFailure  # clang takes the address of `o.a.next` first, so the 5 goes to an object that has ended
     def test_a_store_goes_to_the_object_that_was_there_before_the_value(self):
         workspace = self.eager()
         workspace.main('Swap("next", (o) => { o.a.next = Point(5); });',
                        'Swap("run", (o) => { Point two = o.b; o.a.run = () => two.id; });',
                        'Swap("add", (o) => { o.a.id += Point(5).id; });',
                        'Swap("spot", (o) => { o.a.spot.x += Point(5).id; });',
+                       'Swap("property", (o) => { o.a.size += swapped(o).id; });',
+                       'Swap("item", (o) => { o.a.items[0] += swapped(o).id; });',
                        'Swap("call", (o) => { o.a.next = swapped(o); });',
                        'Swap("throws", (o) => { try { o.a.id += fails(o); } catch (Error e) { } });',
                        'Point one = Point(1);', 'Function<Point()> change = () => { one = Point(2); return Point(5); };',
@@ -76,9 +77,11 @@ class Containers(Case):
             public Spot spot = Spot();
             public Point? next = null;
             public Function<i64()>? run = null;
+            public Vector<i64> items = [0];
+            public i64 size { get => self.id; set { self.id = value; } }
             public Point(i64 id) { self.id = id; }
             public string text() {
-                return f"{self.id} {self.spot.x} {self.next != null} {self.run != null}";
+                return f"{self.id} {self.spot.x + self.items[0]} {self.next != null} {self.run != null}";
             }
             ~Point() { try { if (self.id != 5) { Console.print(f"ends {self.text()}"); } } catch (IError error) { } }
         }
@@ -106,10 +109,10 @@ class Containers(Case):
         self.assertEqual(workspace.output(result), [
             "next", "ends 1 0 true false", "ends 2 0 false false", "run", "ends 1 0 false true", "ends 2 0 false false",
             "add", "ends 6 0 false false", "ends 2 0 false false", "spot", "ends 1 5 false false", "ends 2 0 false false",
-            "call", "ends 1 0 true false", "ends 2 0 false false", "throws", "ends 1 0 false false",
+            "property", "ends 6 0 false false", "ends 2 0 false false", "item", "ends 1 0 false false",
+            "ends 2 0 false false", "call", "ends 1 0 true false", "ends 2 0 false false", "throws", "ends 1 0 false false",
             "ends 2 0 false false", "ends 1 0 true false", "variable: 2 0 false false", "ends 2 0 false false"])
 
-    @unittest.expectedFailure  # each object made after the first takes the collector's lock again
     def test_a_collection_that_finds_nothing_to_look_at_is_not_due_any_more(self):
         workspace = self.workspace("Gallery")
         runtime = workspace.own_language() / "targets" / "c" / "runtime.btrd"
@@ -275,7 +278,6 @@ class Containers(Case):
         Console.print(text);
         """)
 
-    @unittest.expectedFailure  # it prints `hello` twice
     def test_a_copy_of_a_writer_keeps_its_own_text_when_the_other_is_finished(self):
         self.prints(["hello", "helloXX", "hello", "helloXX!"], """
         TextWriter one = TextWriter(64);

@@ -59,6 +59,31 @@ def is_weak_expr(types: Types, core) -> bool:
     return recv_idx is not None and is_weak_field(types, core.values[recv_idx].type, core.values[field_idx].text)
 
 
+def owner(types: Types, core: Core, index: int, itself: bool = True) -> tuple[str, Core] | None:
+    """The expression for the object that one of a node's values is `itself`, or that it is a place in, with a name for
+    it. None if that is a variable, which keeps its object until the statement ends."""
+    parameter, place = core.feature.parameters[index], core.values[index]
+    while isinstance(place, Core) and place.values is not None:
+        feature = place.feature
+        if itself and types[place.type].heap:
+            found = source(types, place).values
+            local = found[0] if len(found) == 1 else None
+            kept = isinstance(local, Local) and not (local.weak or local.boxed or local.module)
+            return None if kept else (parameter.name, place)
+        parameter, place = next((each for each in zip(feature.parameters, place.values)
+                                 if each[0].takes == "value" and feature.annotation("lvalue")), (parameter, None))
+        itself = True
+    return None
+
+
+def holder(types: Types, core: Core) -> tuple[str, Core] | None:
+    """The object that an assignment writes to, if finding the value could end it."""
+    if core.feature.setter_for is not None:
+        return owner(types, core, 0) if may_end(core.values[1:]) else None
+    return next((owner(types, core, place, False) for place, value in core.feature.assigns
+                 if value is not None and may_end(core.values[value])), None)
+
+
 def called(core: Core) -> dict:
     """The function that a node calls, if it names one."""
     return next((value for parameter, value in zip(core.feature.parameters, core.values)
@@ -217,6 +242,12 @@ def runs_functions(node: Core) -> bool:
     """Whether a node calls a function that the program or a package has code for."""
     return node.feature.callable == "apply" or any(calls(parameter) and isinstance(value, dict) and "names" not in value
                                                    for parameter, value in zip(node.feature.parameters, node.values))
+
+
+def may_end(code: Core | list) -> bool:
+    """Whether finding a value can end an object that something else has: it calls a function, or it makes a function
+    value, where the cycle collector can start."""
+    return any(runs_functions(node) or taken(node) for node in every(code))
 
 
 def may_release(types: Types, borrowed: frozenset[Local], body) -> bool:
