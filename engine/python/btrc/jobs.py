@@ -437,7 +437,7 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
     try:
         checked = checker.declaration(tree)
         const_static = rules.check(checker, checked)
-        if checker.relied & checker.mutated - mutated:
+        if checker.relied.keys() & checker.mutated - mutated:
             return check(job, frozenset(checker.mutated))
         ownership.check(checker, checked)
         bounds.check(checker, checked)
@@ -459,6 +459,10 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
             forward["inline"] = True
         extra |= {"entries": runs} if runs else {}
     except symbol_table.CheckError as error:
+        found = {max((token for token, name in checker.relied.items() if name == each and token < start), default=None)
+                 for each, start in (checker.in_closures(tree) if checker.relied else ())}
+        if found := found - mutated - {None}:
+            return check(job, mutated | found)
         return encode({"diagnostics": [lowering.located(error)]})
     return encode({"definition": definition, "forward": forward, "includes": sorted(writer.includes),
                    "uses": sorted(writer.uses), "needs": needs, "diagnostics": [], **extra})

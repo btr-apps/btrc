@@ -32,8 +32,17 @@ class Flow(Members):
     def is_closure_mutated(self, local: Local) -> bool:
         """Whether a closure assigns a variable, so a test of it can stop holding at any call. Only checked code
         tells what closures assign: jobs.py checks a declaration again if a variable that it relied on is one."""
-        self.relied.add(local.token)
+        self.relied[local.token] = local.text
         return local.token in self.mutated
+
+    def in_closures(self, node: list) -> set[tuple[str, int]]:
+        """The names that closures in code assign, each with where its closure begins: the variable is the last one of
+        that name before it. This is for code with an error, which isn't checked to its end."""
+        found = set().union(*map(self.in_closures, node[1] if node[0] == MANY else node[4] if node[0] == NODE else ()))
+        if node[0] == NODE and self.language.grammar.patterns[node[1]][0].callable in ("expression", "statements"):
+            self.assigned(node, self.root_exp, False, names := set())
+            found |= {(name, node[3]) for name in names}
+        return found
 
     def facts(self, core, truth: bool) -> frozenset:
         """The variables that are narrowed where an expression is true, or where it is false."""
@@ -99,12 +108,15 @@ class Flow(Members):
         return frozenset(local for local in locals if local.text not in names)
 
     def assigned(self, node: list, expansion: Expansion, inside: bool, names: set[str]) -> None:
-        """The names of the variables that code may assign: every name in what it writes for an
-        @lvalue parameter. `inside` is whether the node is in one."""
+        """The names of the variables that code may assign, which are those that it writes for an @lvalue
+        parameter. A new value for a field of one or an element of one isn't a new value for the variable.
+        `inside` is whether the node is what the code has for such a parameter."""
         if node[0] == NODE:
             feature = self.language.grammar.patterns[node[1]][0]
             for index, child in zip(feature.order, node[4]):
-                self.assigned(child, expansion, inside or feature.parameters[index].has("lvalue"), names)
+                parameter = feature.parameters[index]
+                here = parameter.has("lvalue") or inside and parameter.takes == "Variable"
+                self.assigned(child, expansion, here, names)
         elif node[0] == MANY:
             for each in node[1]:
                 self.assigned(each, expansion, inside, names)
@@ -117,11 +129,8 @@ class Flow(Members):
             elif isinstance(argument, Word):
                 names.update([argument.text] if inside else [])
             else:  # checked already
-                for each in every(argument):
-                    targets = [value for parameter, value in zip(each.feature.parameters, each.values)
-                               if inside or parameter.has("lvalue")]
-                    names.update(value.text for target in targets for inner in every(target)
-                                 for value in inner.values if type(value) is Local)
+                itself = {variable(argument, True)} if inside else set()
+                names.update(each.text for each in reassigned(argument) | itself - {None})
 
     def fresh(self, argument, narrowed: frozenset) -> None:
         """Reports an expression that reads a variable as narrowed where the variable isn't
@@ -341,6 +350,13 @@ def every(code) -> list[Core]:
     return found
 
 
+def reassigned(code: Core | list) -> set[Local]:
+    """The variables that some code gives a new value."""
+    places = [value if isinstance(value, Local) else variable(value, True) for node in every(code)
+              for parameter, value in zip(node.feature.parameters, node.values) if parameter.has("lvalue")]
+    return {*places} - {None}
+
+
 def origin(word: Word) -> int:
     """Source token index in the program file, unwinding any shorthand expansions."""
     while word.expansion.feature is not None:
@@ -431,8 +447,7 @@ def analyze_captures(declaration: Core, types=None) -> set[int]:
             node.closure["captures"] = [*dict.fromkeys(each for each in inner if each not in own)]
             for each in node.closure["captures"]:
                 each.boxed = each.boxed or each in assigned
-            changed = layout.mutated_locals(types, node, every, variable)
-            inside.update(each.token for each in node.closure["captures"] if each in changed)
+            inside.update(each.token for each in reassigned(node.values) if each in node.closure["captures"])
             read += node.closure["captures"]
             return
         for parameter, value in zip(node.feature.parameters, node.values):

@@ -725,7 +725,6 @@ class Soundness(Programs):
     }
     """
 
-    @unittest.expectedFailure  # `t != null` is an error, because `t` can only have a value
     def test_code_before_a_closure_knows_that_it_assigns_a_variable(self):
         end = "Function<void()> f = () => { b = null; }; f(); Console.print(b == null);"
         for lines, printed in (
@@ -747,7 +746,6 @@ class Soundness(Programs):
             with self.subTest(lines):
                 self.prints(printed, "Agent? b = Agent(1);", lines, before=self.AGENT)
 
-    @unittest.expectedFailure  # the last one says that `t` can't be null, not what is wrong
     def test_a_test_of_a_variable_that_a_closure_assigns_tells_nothing(self):
         for lines in ("Function<void()> f = () => { b = null; }; if (b != null) { f(); b.ping(); }",
                       "if (b != null) { b.ping(); } Function<void()> f = () => { b = null; };",
@@ -756,7 +754,6 @@ class Soundness(Programs):
             with self.subTest(lines):
                 self.reports_code("E0121", "Agent? b = Agent(1);", lines, before=self.AGENT)
 
-    @unittest.expectedFailure  # `b.id = 6` is an error in the closure
     def test_a_closure_that_changes_a_field_leaves_what_is_known_about_its_variable(self):
         self.prints(["6"], "Agent? b = Agent(1);", "if (b != null) { Function<void()> f = () => { b.id = 6; }; f(); b.ping(); }",
                     before=self.AGENT)
