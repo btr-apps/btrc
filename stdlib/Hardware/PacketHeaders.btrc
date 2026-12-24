@@ -1,7 +1,5 @@
 //! PacketHeaders: the descriptors of USB, and the headers of HID reports and Bluetooth LE advertisements, as they are in the bytes.
 
-import Library.Core.Bytes.Bytes;
-
 /// A copy of `count` bytes of `source` from `offset` on, or of all of them, which stays the same when `source` changes.
 MemoryRange<u8> copyBytes(MemoryRange<u8> source, i64 offset = 0, i64? count = null) {
 	i64 length = count || source.length - offset;
@@ -81,20 +79,6 @@ MemoryRange<u8> copyBytes(MemoryRange<u8> source, i64 offset = 0, i64? count = n
 	/// The number of a `HidReportKind`.
 	public u8 reportType = 0;
 	public u16 payloadLength = 0;
-
-	/// Reads the header at `at`, or returns `null` when `buf` ends before it does.
-	@realtime public static HidReportHeader? tryDecode(MemoryRange<u8> buf, i64 at = 0) {
-		u32? bits = Bytes.tryReadU32LE(buf, at);
-		if (bits == null) {
-			return null;
-		}
-		return HidReportHeader(u8(bits & 0xFF), u8((bits >> 8) & 0xFF), u16(bits >> 16));
-	}
-
-	/// Writes the header at `at`, or returns `false` and writes nothing when `buf` has no room for it.
-	@realtime public bool tryEncodeInto(MemoryRange<u8> buf, i64 at = 0) {
-		return Bytes.tryWriteU32LE(buf, at, u32(self.reportId) | (u32(self.reportType) << 8) | (u32(self.payloadLength) << 16));
-	}
 }
 
 /// What a Bluetooth LE advertisement starts with (Core Specification, volume 6, part B, 2.3).

@@ -37,6 +37,13 @@ def passed(type: Type, function: dict) -> list[str]:
     return [each for at, each in enumerate(takes) if at not in alone] + ([] if function.get("exclusive") else [gives])
 
 
+def has_shared(types, node: Core, shares) -> bool:
+    """Whether what a function gives is new, but not all that is in it: a list and its clone have the same items. A `T`
+    or `T?` is all that there is."""
+    result, made = releases.called(node)["result"], types[node.type]
+    return made.heap and node.type != result and result[0] != "$" and any(map(shares, releases.arguments(made)))
+
+
 def handed(node: Core) -> list[Core]:
     """The arguments that a node hands over to the function that it calls."""
     places = releases.called(node).get("exclusive_params", ())

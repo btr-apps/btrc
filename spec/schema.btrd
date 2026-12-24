@@ -468,7 +468,7 @@ annotation declares;
 /// in a type that the object's type extends is read from the object as that type.
 ///
 /// With a second name, as in `@memberOf(values, length)` on a field, the feature is what that name
-/// means for a type of the language, which has no fields of its own.
+/// means for a type that has no such member itself.
 @on(Field, Function) @takes(1, 2)
 annotation memberOf;
 
@@ -564,6 +564,18 @@ annotation context;
 /// before the feature's exit.
 @on(code, feature)
 annotation scope;
+
+/// On a declaration: the threads of a workgroup run its body together. On a statement: it is one for the whole workgroup,
+/// so it stands in such a body itself. One with `wait`, where each thread waits for the others, can stand in a loop there
+/// too, and then no thread leaves the loop or the body early. Without it, the statement declares memory that the threads
+/// share, and `most` is how many bytes one function can have of that.
+///
+/// A template named `waiting` is for a node with either statement in it, and `sharing` for one with such memory in it. On a
+/// target that runs the threads of a workgroup in turn, `kept` is for a declaration of a variable that a thread keeps while
+/// the others run. `declared` declares such a variable, or a shared one, where the function has `{kept}`, and `at` is where
+/// a thread finds it.
+@on(feature) @takes(0, 1) @words(wait) @named(most)
+annotation workgroup;
 
 /// The code in this parameter is the declaration's body. No other declaration sees it, so a change
 /// to it rebuilds no other declaration.

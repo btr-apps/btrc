@@ -43,6 +43,11 @@ public struct Handle<T> implements IFormattable, IHashable {
 		self.bits = bits;
 	}
 
+	/// The handle of a slot in one of its uses. `table` is a number that `TableNumbers` gave.
+	@inline @noThrow @realtime @send static Handle<T> at(u64 table, i64 use, i64 slot) {
+		return Handle<T>(table | (u64(use) << USE_SHIFT) | u64(slot));
+	}
+
 	/// Whether this stands for nothing.
 	@inline @realtime public bool isNone { get => self.bits == 0; }
 

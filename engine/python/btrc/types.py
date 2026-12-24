@@ -49,7 +49,9 @@ class Checker(Flow):
         self.current_fn: dict | None = None  # active function dict for @defaultValue parameter ownership
         self.contracts: list[tuple[Core, int]] = []  # queued @contract wrappers checked right before parent/body
         self.preconditions: list[Core] = []  # checked @contract(precondition) cores for constructor rules
-        self.has_exhaustive = self.has_handles = self.has_lambdas = False  # fast-path flags for rules.py
+        # What a declaration has, so that rules.py can leave out what doesn't concern it.
+        self.has_exhaustive = self.has_handles = self.has_lambdas = self.has_statics = False
+        self.has_places = self.has_workgroup = False
         self.has_exclusive = bool(table.own.get("exclusive") or table.own.get("exclusive_params"))
         self.bounded: set[Core] = set()  # the loops that end: see loop_ends.py
         self.mutated, self.relied = set(), {}  # by token: variables that closures assign, and the names of those that
@@ -354,8 +356,10 @@ class Checker(Flow):
             self.compatible(core, deferred)
             core.deferred = deferred
         except CheckError as error:
-            passed = [each.takes for each in feature.parameters[:index] if not each.has("declares")]
-            error.reached, error.called = index, error.called or "Function" in passed
+            passed = [each for each in feature.parameters[:index] if not each.has("declares")]
+            error.reached, error.called = index, error.called or any(  # what the name means, or `memberOf` says so
+                each.takes == "Function" or each.has("memberOf") and len(each.annotation("memberOf").values) > 1
+                for each in passed)
             return error
         return core
 
@@ -404,6 +408,7 @@ class Checker(Flow):
         scrut = feature.scrutinee
         self.has_exhaustive |= scrut is not None
         self.has_handles |= feature.handles is not None
+        self.has_workgroup |= feature.annotation("workgroup") is not None
         saved_match = (self.matched, self.breaks) if scrut is not None else None
         if scrut is not None:
             self.matched, self.breaks = core.values[scrut].type, self.breaks + 1

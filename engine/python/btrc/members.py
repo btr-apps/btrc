@@ -92,8 +92,9 @@ class Members(Inference):
         # A generic class by its name has the functions that every instance of it has.
         type = self.types.get(bound) or self.types.generic.get(split(bound)[0])
         field, accessor = parameter.takes == "Field", core.feature.accessor
-        if word.text in known:
-            return parameter.of
+        if word.text in known and not any(word.text in (*each.static_fields, *each.functions)
+                                          for each in self.types.chain(bound)):  # one of its own comes first
+            return core.resolve(parameter.of)[1]
         if type is None or known:
             raise CheckError(word, "E0102", self.types.instance(bound)) if type is None else CheckError(
                 word, "E0101", f"'{type.word}' has no member '{word.text}'")
@@ -102,9 +103,10 @@ class Members(Inference):
         declaring, member = self.table.member(type, word, field, parameter.has("super"), accessor=accessor)
         conversion = (self.conversion(type.name, declaring.name, word)
                       if (field or accessor) and declaring is not type else None)
-        if conversion and other is not None and other.takes == "value":
+        if conversion and other is not None:
             index = core.feature.parameters.index(other)
-            core.values[index] = wrap_implicit(core.values[index], conversion)
+            if other.takes == "value":
+                core.values[index] = wrap_implicit(core.values[index], conversion)
             core.types[generic] = declaring.name
         if not field:  # a function of a generic class has the class's type parameters
             for g, cat in member.get("constraints", ()):
@@ -116,6 +118,7 @@ class Members(Inference):
                     raise err
             core.types.update(declaring.arguments)
         if field:
+            self.has_statics = self.has_statics or word.text in declaring.static_fields
             is_static = word.text in (declaring.shape.get("variants") or ()) or word.text in declaring.static_fields
             want_static = other is not None and other.takes == "TypeName"
             if is_static != want_static:

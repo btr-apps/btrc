@@ -7,7 +7,7 @@
 	"i32", "u32", "f32", "f16", "vec2", "vec3", "vec4", "mat2x2", "mat3x3", "mat4x4", "array",
 	"ptr", "storage", "uniform", "private", "function", "workgroup", "read", "read_write",
 	"dot", "cross", "sqrt", "length", "normalize", "transpose", "select", "all", "any",
-	"workgroupBarrier", "bitcast", "alias", "override", "enable", "self",
+	"workgroupBarrier", "storageBarrier", "bitcast", "alias", "override", "enable", "self",
 	"const_assert", "continuing", "diagnostic", "requires", "NULL", "Self", "abstract", "active", "alignas", "alignof", "as", "asm", "asm_fragment",
 	"async", "attribute", "auto", "await", "become", "cast", "catch", "class", "co_await", "co_return", "co_yield", "coherent", "column_major", "common",
 	"compile", "compile_fragment", "concept", "const_cast", "consteval", "constexpr", "constinit", "crate", "debugger", "decltype", "delete", "demote",
@@ -56,6 +56,7 @@ type Mat4;
 @emit("array<{T}, {N}>", eq = "btrc_qeq_{name}", fill = "btrc_qfill_{name}",
 	helpers = "fn btrc_qeq_{name}(a_qp: array<{T}, {N}>, b_qp: array<{T}, {N}>) -> bool {{\n\tvar a_q = a_qp;\n\tvar b_q = b_qp;\n\tfor (var i_q = 0; i_q < {N}; i_q++) {{\n\t\tif (!({T.equalItem})) {{\n\t\t\treturn false;\n\t\t}}\n\t}}\n\treturn true;\n}}")
 type FixedArray;
+@when(T, i32, u32) @emit("atomic<{T}>") type GpuAtomic;
 // ReadBuffer/ReadWriteBuffer omitted as standalone types: WGSL forbids passing storage pointers to helper functions.
 
 @emit("btrc_qgid", declarations = "var<private> btrc_qgid: vec3<u32>;") helper gid;
@@ -241,6 +242,7 @@ irreducible and;
 	hoistRef = "cond_q{n}")
 irreducible or;
 @when(T, gpuTexture) @emit("{enclosing}_qt_{name}") irreducible read;
+@when(T, place) @emit("{enclosing}_qs_{name}") irreducible read;
 @emit("{name}") irreducible read;
 @when(T, gpuBuffer, gpuTexture) @partial irreducible conditional;
 @emit("",
@@ -289,7 +291,23 @@ irreducible indexSet;
 @emit("{helper.vid}") irreducible gpuVertexIndex;
 @emit("{helper.iid}") irreducible gpuInstanceIndex;
 @emit("{helper.fpos}") irreducible gpuPixelPosition;
-@emit("workgroupBarrier()") irreducible workgroupBarrier;
+
+// Shared memory is zero when a workgroup starts, which WGSL promises.
+@emit("", declarations = "var<workgroup> {enclosing}_qs_{name}: array<{T}, {N}>;") irreducible sharedMemory;
+@emit("workgroupBarrier();\nstorageBarrier();") irreducible waitForWorkgroup;
+@emit("atomicLoad(&({place}))") irreducible atomicGet;
+@emit("atomicStore(&({place}), {value})") irreducible atomicSet;
+@emit("atomicExchange(&({place}), {value})") irreducible atomicExchange;
+@emit("atomicAdd(&({place}), {value})") irreducible atomicAdd;
+@emit("atomicMin(&({place}), {value})") irreducible atomicMin;
+@emit("atomicMax(&({place}), {value})") irreducible atomicMax;
+@emit("atomicAnd(&({place}), {value})") irreducible atomicAnd;
+@emit("atomicOr(&({place}), {value})") irreducible atomicOr;
+@emit("atomicXor(&({place}), {value})") irreducible atomicXor;
+// The one that WGSL has can fail though the value is the expected one, so it's tried again then.
+@emit("did_q{n}",
+	before = "let place_q{n} = &({place});\nlet values_q{n} = vec2<{T}>({values:, });\nvar did_q{n} = false;\nloop {{\n\tlet tried_q{n} = atomicCompareExchangeWeak(place_q{n}, values_q{n}.x, values_q{n}.y);\n\tdid_q{n} = tried_q{n}.exchanged;\n\tif (did_q{n} || tried_q{n}.old_value != values_q{n}.x) {{\n\t\tbreak;\n\t}}\n}}")
+irreducible atomicTrySet;
 @emit("discard") irreducible discardPixel;
 
 @emit("{FixedArray<T,N>}({items:, })") irreducible arrayLiteral;
