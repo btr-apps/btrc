@@ -1,29 +1,4 @@
-# Declarative hardware mapping tables, binary packet codecs, and 7-platform native OS Hardware I/O bindings for Library.Hardware.
-
-[[generate]]
-module = "Library.Hardware.GamepadTables"
-schema = ["tables/gamepad_layouts.btrd"]
-template = "tables/gamepad_layouts_emit.btrd"
-
-[[generate]]
-module = "Library.Hardware.HidTables"
-schema = ["tables/hid_tables.btrd"]
-template = "tables/hid_tables_emit.btrd"
-
-[[generate]]
-module = "Library.Hardware.UsbTables"
-schema = ["tables/usb_tables.btrd"]
-template = "tables/usb_tables_emit.btrd"
-
-[[generate]]
-module = "Library.Hardware.BluetoothTables"
-schema = ["tables/bluetooth_tables.btrd"]
-template = "tables/bluetooth_tables_emit.btrd"
-
-[[generate]]
-module = "Library.Hardware.PacketHeaders"
-schema = ["@Library.Core:tables/binary_codec.btrd", "tables/hw_packets.btrd"]
-template = "@Library.Core:tables/binary_codec_emit.btrd"
+# How each system's hardware libraries are bound, for Library.Hardware.
 
 [[platform.modules]]
 module = "Library.Hardware.Backends.PlatformHardware"

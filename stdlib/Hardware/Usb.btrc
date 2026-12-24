@@ -1,4 +1,4 @@
-//! USB 2.0/3.x speed/transfer enums, declarative descriptor parsing via `PacketHeaders`, `IUsbTransport`, and `@closes` `UsbDevice`.
+//! USB 2.0/3.x speed/transfer enums, descriptor parsing, `IUsbTransport`, and `@closes` `UsbDevice`.
 
 import Library.Core.Collections.Deque;
 import Library.Hardware.PacketHeaders;
@@ -69,7 +69,7 @@ public struct UsbEndpointInfo {
 	@inline @realtime public u16 maxPacketSize { get => self.maxPktVal; }
 	@inline @realtime public u8 interval { get => self.intervalVal; }
 
-	/// Decodes endpoint fields from a generated `UsbEndpointDescriptor`.
+	/// Decodes endpoint fields from a `UsbEndpointDescriptor`.
 	public static UsbEndpointInfo fromDescriptor(UsbEndpointDescriptor desc) {
 		u8 num = desc.endpointAddress & USB_ENDPOINT_NUM_MASK;
 		UsbDirection dir = (desc.endpointAddress & USB_ENDPOINT_DIR_IN) != 0 ? UsbDirection.In : UsbDirection.Out;
@@ -233,7 +233,7 @@ public class UsbDeviceInfo {
 	@inline @realtime public UsbClassCode? classKind { get => usbClassFromCode(self.devClassVal); }
 }
 
-/// Bounds-checked USB 2.0 descriptor parser backed by generated `Library.Hardware.PacketHeaders` codecs.
+/// Bounds-checked USB 2.0 descriptor parser.
 public class UsbDescriptorParser {
 	/// Decodes an 18-byte `UsbDeviceDescriptor` at `offset`.
 	public static UsbDeviceDescriptor parseDeviceDescriptor(MemoryRange<u8> bytes, i64 offset = 0) {
