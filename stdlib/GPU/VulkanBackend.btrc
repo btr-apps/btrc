@@ -43,10 +43,11 @@ public class VulkanGpuBackend implements IGpuBackend {
 		VkObjects objects = VkObjects();
 		VkSubmitQueue queue = VkSubmitQueue(gpu);
 		self.gpu = gpu;
-		self.table = GpuResourceTable();
+		GpuResourceTable table = GpuResourceTable();
+		self.table = table;
 		self.objects = objects;
 		self.submits = queue;
-		self.encoder = VkEncoder(gpu, objects, queue.sync);
+		self.encoder = VkEncoder(gpu, objects, queue.sync, table.uses);
 		self.layouts = VkLayoutCache();
 	}
 
@@ -268,7 +269,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 		self.requireOpen();
 		GpuPipelineFacts facts = GpuPipelineFacts();
 		facts.addNeeds(shader.reflection, STAGE_FIRST);
-		VkComputePipelineEntry entry = buildVkComputePipeline(self.gpu.device, self.layouts, shader, specializationConstants || Vector<ShaderSpecConstant>(), facts);
+		VkComputePipelineEntry entry = buildVkComputePipeline(self.gpu, self.layouts, shader, specializationConstants || Vector<ShaderSpecConstant>(), facts);
 		GpuComputePipelineId id = self.table.addComputePipeline(facts);
 		self.objects.computePipelines.put(id.bits, entry);
 		return id;

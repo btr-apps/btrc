@@ -24,6 +24,7 @@ const u32 SHADER_MODEL_5_1 = 0x51;
 const u32 OPCODE_CUSTOM_DATA = 53;
 const u32 OPCODE_DECLARE_RESOURCE = 88;
 const u32 OPCODE_DECLARE_CONSTANT_BUFFER = 89;
+const u32 DECLARED_AS_INDEXED = 0x800;
 const u32 OPCODE_DECLARE_SAMPLER = 90;
 const u32 OPCODE_DECLARE_UAV_TYPED = 156;
 const u32 OPCODE_DECLARE_UAV_RAW = 157;
@@ -47,13 +48,22 @@ struct DxilBinding {
 	u32 space;
 	ShaderBindingKind kind;
 	bool readOnly;
+	// The bytes that the shader declares for a constant buffer, or 0 if the container doesn't say.
+	i64 byteSize;
+	// Whether the shader computes where in a constant buffer it reads.
+	bool indexed;
 
-	@inline @noThrow DxilBinding(i32 slot, u32 space, ShaderBindingKind kind, bool readOnly) {
+	@inline @noThrow DxilBinding(i32 slot, u32 space, ShaderBindingKind kind, bool readOnly, i64 byteSize = 0, bool indexed = true) {
 		self.slot = slot;
 		self.space = space;
 		self.kind = kind;
 		self.readOnly = readOnly;
+		self.byteSize = byteSize;
+		self.indexed = indexed;
 	}
+
+	/// Whether everything that the shader reads through this binding lies in the bytes that it declares.
+	@inline @realtime bool hasFixedReads { get => self.byteSize > 0 && !self.indexed; }
 }
 
 /// What a compiled shader says of itself.
@@ -119,14 +129,14 @@ DxilShader reflectDxil(MemoryRange<u8> code, string entry) {
 	return shader;
 }
 
-void addDxilBinding(Vector<DxilBinding> found, string entry, ShaderBindingKind kind, bool readOnly, u32 space, u32 first, u32 count) {
+void addDxilBinding(Vector<DxilBinding> found, string entry, ShaderBindingKind kind, bool readOnly, u32 space, u32 first, u32 count, i64 byteSize = 0, bool indexed = true) {
 	if (count != 1) {
 		throw dxilError(entry, "uses an array of resources, which this backend can't bind");
 	}
 	if (first > 15) {
 		throw dxilError(entry, f"uses register {first}: slots go from 0 to 15");
 	}
-	found.push(DxilBinding(i32(first), space, kind, readOnly));
+	found.push(DxilBinding(i32(first), space, kind, readOnly, byteSize, indexed));
 }
 
 /// Reads the pipeline state validation part, which DXIL has.
@@ -170,7 +180,8 @@ Vector<DxilBinding> readPipelineState(MemoryRange<u8> code, i64 at, string entry
 ///
 /// Each instruction begins with a word that has its opcode in the low 11 bits and its length in words in
 /// bits 24 to 30. A declaration has its register in word 2. In shader model 5.1 that is an identifier, the
-/// first and the last register follow it, and the last word is the register space.
+/// first and the last register follow it, and the last word is the register space. After the registers a constant buffer
+/// has its size in units of 16 bytes, and bit 11 of its first word says that the shader computes an index into it.
 Vector<DxilBinding> readDeclarations(MemoryRange<u8> code, i64 at, string entry) {
 	Vector<DxilBinding> found = Vector<DxilBinding>();
 	bool ranges = (dxilWord(code, at, entry) & 0xFF) == SHADER_MODEL_5_1;
@@ -202,7 +213,8 @@ Vector<DxilBinding> readDeclarations(MemoryRange<u8> code, i64 at, string entry)
 		u32 first = dxilWord(code, r + (ranges ? 12 : 8), entry);
 		u32 last = ranges ? dxilWord(code, r + 16, entry) : first;
 		u32 space = ranges ? dxilWord(code, r + (length - 1) * 4, entry) : 0;
-		addDxilBinding(found, entry, kind, readOnly, space, first, last >= first ? last - first + 1 : 0);
+		i64 units = opcode == OPCODE_DECLARE_CONSTANT_BUFFER ? i64(dxilWord(code, r + (ranges ? 20 : 12), entry)) : 0;
+		addDxilBinding(found, entry, kind, readOnly, space, first, last >= first ? last - first + 1 : 0, units * 16, (token & DECLARED_AS_INDEXED) != 0);
 	}
 	return found;
 }

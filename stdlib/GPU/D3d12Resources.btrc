@@ -388,15 +388,17 @@ class D3d12Entries {
 	}
 }
 
-/// A resource or pipeline that the caller has closed. The GPU may still need it until `serial` has finished.
+/// A resource, pipeline or descriptor heap that is closed. The GPU may still need it until `serial` has finished.
 struct D3d12Retired {
 	i64 serial;
 	ID3D12Resource? resource;
 	ID3D12PipelineState? pipeline;
+	ID3D12DescriptorHeap? heap;
 
-	@inline @noThrow D3d12Retired(i64 serial, ID3D12Resource? resource, ID3D12PipelineState? pipeline) {
+	@inline @noThrow D3d12Retired(i64 serial, ID3D12Resource? resource, ID3D12PipelineState? pipeline, ID3D12DescriptorHeap? heap = null) {
 		self.serial = serial;
 		self.resource = resource;
 		self.pipeline = pipeline;
+		self.heap = heap;
 	}
 }

@@ -54,8 +54,9 @@ public class D3d12GpuBackend implements IGpuBackend {
 		self.adapterVendor = gpu.vendor;
 		self.unified = gpu.unified;
 		self.deviceLimits = gpu.limits;
-		self.table = GpuResourceTable();
-		D3d12Objects made = D3d12Objects(gpu);
+		GpuResourceTable table = GpuResourceTable();
+		self.table = table;
+		D3d12Objects made = D3d12Objects(gpu, table.uses);
 		self.finishTimes = made.submits.finishTimes;
 		self.objects = made;
 	}

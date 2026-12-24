@@ -1,0 +1,106 @@
+//! VulkanSets: descriptor sets that stay written from frame to frame, in pools that grow with the number in use.
+
+import Library.GPU.BindingSets;
+import Library.GPU.RawVulkan;
+import Library.GPU.VulkanHelpers;
+import Library.GPU.VulkanResources;
+
+// Descriptor sets allocated together from one pool.
+const i64 VK_SETS_PER_POOL = 16;
+
+/// The descriptor sets of one stage layout.
+class VkSetTable {
+	GpuSetTable table;
+	Vector<VkDescriptorPool> pools;
+	// By their number in `table`.
+	Vector<VkDescriptorSet> sets;
+
+	VkSetTable(i64 bindings) {
+		self.table = GpuSetTable(bindings);
+		self.pools = Vector<VkDescriptorPool>();
+		self.sets = Vector<VkDescriptorSet>();
+	}
+
+	/// The number of a set to write. The GPU has finished with submission `finished`.
+	i64 take(VkDevice dev, VkStageLayout layout, i64 finished) {
+		i64 at = self.table.take(finished);
+		if (at >= 0) {
+			return at;
+		}
+		self.grow(dev, layout);
+		return self.table.take(finished);
+	}
+
+	private void grow(VkDevice dev, VkStageLayout layout) {
+		VkDescriptorPoolSizeArray sizes = VkDescriptorPoolSizeArray(layout.bindings.length);
+		for (i64 i = 0; i < layout.bindings.length; i += 1) {
+			VkDescriptorPoolSize size = sizes.at(i);
+			size.setType(u32(layout.types[layout.bindings[i]]));
+			size.setDescriptorCount(u32(VK_SETS_PER_POOL));
+		}
+		VkDescriptorPoolCreateInfo pci = VkDescriptorPoolCreateInfo();
+		pci.setSType(VK_STYPE_DESCRIPTOR_POOL_CREATE_INFO);
+		pci.setMaxSets(u32(VK_SETS_PER_POOL));
+		pci.setPoolSizeCount(u32(layout.bindings.length));
+		pci.setPPoolSizes(sizes);
+		VkDescriptorPool? pool = vkCreateDescriptorPool(dev, pci, null);
+		if (pool == null) {
+			throw StateError("vkCreateDescriptorPool returned null");
+		}
+		self.pools.push(pool);
+		VkDescriptorSetLayoutArray layouts = VkDescriptorSetLayoutArray(VK_SETS_PER_POOL);
+		for (i64 i = 0; i < VK_SETS_PER_POOL; i += 1) {
+			layouts.set(i, layout.handle);
+		}
+		VkDescriptorSetAllocateInfo ai = VkDescriptorSetAllocateInfo();
+		ai.setSType(VK_STYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
+		ai.setDescriptorPool(pool);
+		ai.setDescriptorSetCount(u32(VK_SETS_PER_POOL));
+		ai.setPSetLayouts(layouts);
+		VkDescriptorSetArray made = VkDescriptorSetArray(VK_SETS_PER_POOL);
+		vkAllocateDescriptorSets(dev, ai, made);
+		Vector<VkDescriptorSet> added = Vector<VkDescriptorSet>(VK_SETS_PER_POOL);
+		for (i64 i = 0; i < VK_SETS_PER_POOL; i += 1) {
+			VkDescriptorSet? set = made.at(i);
+			if (set == null) {
+				throw StateError("vkAllocateDescriptorSets returned a null set");
+			}
+			added.push(set);
+		}
+		for s in added {
+			self.sets.push(s);
+		}
+		self.table.add(VK_SETS_PER_POOL);
+	}
+
+	void destroyAll(VkDevice dev) {
+		for p in self.pools {
+			vkDestroyDescriptorPool(dev, p, null);
+		}
+		self.pools.clear();
+		self.sets.clear();
+		self.table.clear();
+	}
+}
+
+/// What the draws of a pass have bound for one shader stage, and the descriptor set that they use for it.
+class VkStageSet {
+	GpuStageBinds binds;
+	// The layout of the set that is bound, and its number there.
+	VkStageLayout? layout = null;
+	i64 set = 0;
+
+	VkStageSet() {
+		self.binds = GpuStageBinds();
+	}
+
+	void reset() {
+		self.binds.reset();
+		self.layout = null;
+	}
+
+	/// Whether what is bound for `stage` differs from the set in more than dynamic offsets.
+	@inline bool needSet(VkStageLayout stage) {
+		return self.layout !== stage || ((self.binds.changed | (self.binds.moved & ~stage.dynamic)) & stage.reads) != 0;
+	}
+}

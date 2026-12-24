@@ -1,6 +1,7 @@
 //! D3d12Device: opens the system's default Direct3D 12 adapter and reads what it can do.
 
 import Library.Core.Text.UTF8;
+import Library.GPU.BindingSets;
 import Library.GPU.Backend;
 import Library.GPU.D3d12Helpers;
 import Library.GPU.Device;
@@ -45,7 +46,7 @@ class D3d12OpenDevice {
 		self.nanosPerTick = nanosPerTick;
 	}
 
-	GpuLimits limits { get => GpuLimits(self.maxBufferBytes, D3D12_MAX_TEXTURE_2D, D3D12_MAX_ARRAY_LAYERS, D3D12_CONSTANT_ALIGNMENT, D3D12_RAW_VIEW_ALIGNMENT, D3D12_ROW_PITCH_ALIGNMENT, i32(D3D12_BIND_SLOTS), MAX_VERTEX_BUFFER_SLOTS, D3D12_MAX_WORKGROUP_XY, D3D12_MAX_WORKGROUP_XY, D3D12_MAX_WORKGROUP_Z, D3D12_MAX_INVOCATIONS, D3D12_MAX_WORKGROUPS, MAX_COLOR_ATTACHMENTS, D3D12_MAX_TEXTURE_3D); }
+	GpuLimits limits { get => GpuLimits(self.maxBufferBytes, D3D12_MAX_TEXTURE_2D, D3D12_MAX_ARRAY_LAYERS, D3D12_CONSTANT_ALIGNMENT, D3D12_RAW_VIEW_ALIGNMENT, D3D12_ROW_PITCH_ALIGNMENT, i32(GPU_BIND_SLOTS), MAX_VERTEX_BUFFER_SLOTS, D3D12_MAX_WORKGROUP_XY, D3D12_MAX_WORKGROUP_XY, D3D12_MAX_WORKGROUP_Z, D3D12_MAX_INVOCATIONS, D3D12_MAX_WORKGROUPS, MAX_COLOR_ATTACHMENTS, D3D12_MAX_TEXTURE_3D); }
 
 	/// The `D3D12_FORMAT_SUPPORT1` flags of `format`, or none if the device doesn't know it.
 	private u32 supportOf(u32 format) {

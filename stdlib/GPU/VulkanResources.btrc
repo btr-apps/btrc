@@ -11,6 +11,7 @@ import Library.GPU.PipelineState;
 import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.VulkanHelpers;
+import Library.GPU.VulkanSets;
 import Library.GPU.VulkanSwapchain;
 import Library.GPU.VulkanSync;
 
@@ -326,17 +327,30 @@ class VkStageLayout {
 	VkDescriptorSetLayout handle;
 	// Descriptor type of each binding, or `-1` where the shader has none.
 	MemoryRange<i32> types;
-	MemoryRange<u8> readOnly;
+	// The bytes that the shader declares for each buffer with a dynamic offset, or 0.
+	MemoryRange<i64> sizes;
 	// The binding numbers in use, in order.
 	Vector<i64> bindings;
-	i64 index;
+	// The same as one bit for each, and those with a dynamic offset.
+	u64 reads = 0;
+	u64 dynamic = 0;
+	VkSetTable sets;
 
-	VkStageLayout(VkDescriptorSetLayout handle, MemoryRange<i32> types, MemoryRange<u8> readOnly, Vector<i64> bindings, i64 index) {
+	VkStageLayout(VkDescriptorSetLayout handle, MemoryRange<i32> types, MemoryRange<i64> sizes, Vector<i64> bindings) {
 		self.handle = handle;
 		self.types = types;
-		self.readOnly = readOnly;
+		self.sizes = sizes;
 		self.bindings = bindings;
-		self.index = index;
+		self.sets = VkSetTable(bindings.length);
+		for b in bindings {
+			self.reads |= u64(1) << u64(b);
+			self.dynamic |= sizes[b] > 0 ? u64(1) << u64(b) : 0;
+		}
+	}
+
+	/// Whether the offset of buffer `binding` goes with the call that binds a set, and isn't written into the set.
+	@inline bool isDynamic(i64 binding) {
+		return (self.dynamic & (u64(1) << u64(binding))) != 0;
 	}
 }
 

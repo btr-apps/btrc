@@ -2,8 +2,10 @@
 //! states, and sampler descriptions.
 
 import Library.Core.Bytes.CodecOps;
+import Library.GPU.BindingSets;
 import Library.GPU.D3d12Frames;
 import Library.GPU.D3d12Helpers;
+import Library.GPU.D3d12Tables;
 import Library.GPU.DxilReflect;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
@@ -21,6 +23,9 @@ const u32 D3D12_STRIP_CUT_NONE = 0;
 const u32 D3D12_STRIP_CUT_16_BITS = 1;
 const u32 D3D12_STRIP_CUT_32_BITS = 2;
 const i32 D3D12_MAX_DEPTH_BIAS = 1000000;
+// How many constant buffers of one stage are root parameters. Each takes 2 of the 64 words of a root signature, and the
+// four tables take one each.
+const i64 D3D12_ROOT_UNIFORMS = 14;
 
 /// A compiled shader and the registers it uses.
 class D3d12StageSource {
@@ -39,35 +44,61 @@ class D3d12StageSource {
 	/// Adds the stage's bindings to `found`.
 	void addNeeds(Vector<GpuBindingNeed> found, i32 stage) {
 		for b in self.shader.bindings {
-			found.push(GpuBindingNeed(stage, b.slot, b.kind, b.readOnly, 0));
+			found.push(GpuBindingNeed(stage, b.slot, b.kind, b.readOnly, b.byteSize));
 		}
 	}
 }
 
-/// What one shader stage binds, in the order of the descriptors in its tables.
+/// What one shader stage binds.
+///
+/// A constant buffer is a root parameter if the shader reads it at fixed places only, and says how large it is: a new
+/// offset is then one call. A root parameter has no end that the GPU checks, so a buffer into which the shader computes
+/// an index is in the table, which has the size.
 class D3d12StageLayout {
+	// The constant buffers that are root parameters, whose numbers follow each other from `firstRoot`.
+	Vector<DxilBinding> roots;
+	u32 firstRoot = 0;
+	u64 rootReads = 0;
+	// Everything else, in the order of the descriptors in the tables.
 	Vector<DxilBinding> views;
 	Vector<DxilBinding> samplers;
-	// Root parameters that hold the tables, or `-1` for a table that the stage doesn't need.
-	i32 viewTable = -1;
-	i32 samplerTable = -1;
+	D3d12TableSet viewTables;
+	D3d12TableSet samplerTables;
+	// All binding numbers, one bit for each.
+	u64 reads;
 
 	D3d12StageLayout(D3d12StageSource? source) {
-		self.views = Vector<DxilBinding>();
-		self.samplers = Vector<DxilBinding>();
+		Vector<DxilBinding> roots = Vector<DxilBinding>();
+		Vector<DxilBinding> views = Vector<DxilBinding>();
+		Vector<DxilBinding> samplers = Vector<DxilBinding>();
+		D3d12TableSet viewTables = D3d12TableSet();
+		D3d12TableSet samplerTables = D3d12TableSet();
+		u64 rootReads = 0;
 		if (source != null) {
 			for b in source.shader.bindings {
 				if (b.kind == ShaderBindingKind.Sampler) {
-					self.samplers.push(b);
+					samplers.push(b);
+					samplerTables.addBinding(GPU_BIND_SAMPLERS + i64(b.slot));
+				} else if (b.kind == ShaderBindingKind.UniformBuffer && b.hasFixedReads && roots.length < D3D12_ROOT_UNIFORMS) {
+					roots.push(b);
+					rootReads |= bindingBit(i64(b.slot));
 				} else {
-					self.views.push(b);
+					views.push(b);
+					viewTables.addBinding(bindingSpace(b.kind) == SPACE_TEXTURE ? GPU_BIND_TEXTURES + i64(b.slot) : i64(b.slot));
 				}
 			}
 		}
+		self.roots = roots;
+		self.rootReads = rootReads;
+		self.views = views;
+		self.samplers = samplers;
+		self.reads = rootReads | viewTables.reads | samplerTables.reads;
+		self.viewTables = viewTables;
+		self.samplerTables = samplerTables;
 	}
 
 	bool sameAs(D3d12StageLayout other) {
-		return sameDxilBindings(self.views, other.views) && sameDxilBindings(self.samplers, other.samplers);
+		return sameDxilBindings(self.roots, other.roots) && sameDxilBindings(self.views, other.views) && sameDxilBindings(self.samplers, other.samplers);
 	}
 }
 
@@ -137,31 +168,11 @@ u32 d3d12RangeType(DxilBinding b) {
 	}
 }
 
-/// Creates a root signature and notes in the stage layouts which root parameters hold their tables.
+/// Creates a root signature and notes in the stage layouts which root parameters are theirs.
 ID3D12RootSignature createD3d12RootSignature(ID3D12Device dev, D3d12StageLayout first, D3d12StageLayout pixel, bool compute) {
-	D3d12RootParameterArray params = D3d12RootParameterArray(4);
-	u32 firstStage = compute ? D3D12_SHADER_VISIBILITY_ALL : D3D12_SHADER_VISIBILITY_VERTEX;
-	i32 count = 0;
-	if (!first.views.isEmpty) {
-		first.viewTable = count;
-		describeD3d12Table(params.at(i64(count)), first.views, firstStage);
-		count += 1;
-	}
-	if (!first.samplers.isEmpty) {
-		first.samplerTable = count;
-		describeD3d12Table(params.at(i64(count)), first.samplers, firstStage);
-		count += 1;
-	}
-	if (!pixel.views.isEmpty) {
-		pixel.viewTable = count;
-		describeD3d12Table(params.at(i64(count)), pixel.views, D3D12_SHADER_VISIBILITY_PIXEL);
-		count += 1;
-	}
-	if (!pixel.samplers.isEmpty) {
-		pixel.samplerTable = count;
-		describeD3d12Table(params.at(i64(count)), pixel.samplers, D3D12_SHADER_VISIBILITY_PIXEL);
-		count += 1;
-	}
+	D3d12RootParameterArray params = D3d12RootParameterArray((D3D12_ROOT_UNIFORMS + 2) * 2);
+	i64 count = describeD3d12Stage(params, 0, first, compute ? D3D12_SHADER_VISIBILITY_ALL : D3D12_SHADER_VISIBILITY_VERTEX);
+	count = describeD3d12Stage(params, count, pixel, D3D12_SHADER_VISIBILITY_PIXEL);
 	D3d12RootSignatureDesc desc = D3d12RootSignatureDesc();
 	desc.setNumParameters(u32(count));
 	desc.setPParameters(params);
@@ -171,6 +182,31 @@ ID3D12RootSignature createD3d12RootSignature(ID3D12Device dev, D3d12StageLayout 
 		throw StateError("D3D12SerializeRootSignature returned no root signature");
 	}
 	return D3D12Device_createRootSignature(dev, 0, D3D10Blob_getBufferPointer(blob), D3D10Blob_getBufferSize(blob), iidID3D12RootSignature());
+}
+
+/// Fills in the root parameters of a stage, from number `count` on, and returns the number after them.
+i64 describeD3d12Stage(D3d12RootParameterArray params, i64 count, D3d12StageLayout stage, u32 visibility) {
+	i64 next = count;
+	stage.firstRoot = u32(next);
+	for b in stage.roots {
+		D3d12RootParameter param = params.at(next);
+		param.setParameterType(D3D12_ROOT_PARAMETER_TYPE_CBV);
+		param.setRootRegister(u32(b.slot));
+		param.setRootSpace(b.space);
+		param.setShaderVisibility(visibility);
+		next += 1;
+	}
+	if (!stage.views.isEmpty) {
+		stage.viewTables.parameter = u32(next);
+		describeD3d12Table(params.at(next), stage.views, visibility);
+		next += 1;
+	}
+	if (!stage.samplers.isEmpty) {
+		stage.samplerTables.parameter = u32(next);
+		describeD3d12Table(params.at(next), stage.samplers, visibility);
+		next += 1;
+	}
+	return next;
 }
 
 /// Fills in a root parameter for a table with one descriptor for each of `bindings`.

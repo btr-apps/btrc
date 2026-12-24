@@ -2,6 +2,7 @@
 //! device with the features btrc's shaders and render passes need, together with that GPU's limits.
 
 import Library.Core.Bytes.CodecOps;
+import Library.GPU.BindingSets;
 import Library.GPU.Backend;
 import Library.GPU.Device;
 import Library.GPU.RenderPassDesc;
@@ -18,6 +19,8 @@ class VkDeviceLimits {
 	i64 maxBufferBytes;
 	i64 maxUniformRange;
 	i64 maxStorageRange;
+	// How many uniform buffers of one stage can have a dynamic offset. A pipeline has two stages.
+	i32 dynamicUniforms;
 	i64 uniformAlignment;
 	i64 storageAlignment;
 	i64 copyRowPitchAlignment;
@@ -31,6 +34,7 @@ class VkDeviceLimits {
 		self.maxBufferBytes = clampVkLimit64(props13.maxBufferSize());
 		self.maxUniformRange = i64(props.maxUniformBufferRange());
 		self.maxStorageRange = i64(props.maxStorageBufferRange());
+		self.dynamicUniforms = clampVkLimit(props.maxDynamicUniformBuffers()) / 2;
 		self.uniformAlignment = clampVkLimit64(props.minUniformBufferOffsetAlignment());
 		self.storageAlignment = clampVkLimit64(props.minStorageBufferOffsetAlignment());
 		self.copyRowPitchAlignment = clampVkLimit64(props.optimalBufferCopyRowPitchAlignment());
@@ -44,7 +48,7 @@ class VkDeviceLimits {
 /// What the device promises to every program.
 GpuLimits describeVkLimits(VkPhysicalDeviceProperties2 props, VkDeviceLimits limits) {
 	i32 workgroups = Math.min(clampVkLimit(props.maxComputeWorkGroupCountX()), Math.min(clampVkLimit(props.maxComputeWorkGroupCountY()), clampVkLimit(props.maxComputeWorkGroupCountZ())));
-	return GpuLimits(limits.maxBufferBytes, clampVkLimit(props.maxImageDimension2D()), clampVkLimit(props.maxImageArrayLayers()), limits.uniformAlignment, limits.storageAlignment, limits.copyRowPitchAlignment, VK_MAX_BIND_SLOTS, Math.min(clampVkLimit(props.maxVertexInputBindings()), MAX_VERTEX_BUFFER_SLOTS), clampVkLimit(props.maxComputeWorkGroupSizeX()), clampVkLimit(props.maxComputeWorkGroupSizeY()), clampVkLimit(props.maxComputeWorkGroupSizeZ()), clampVkLimit(props.maxComputeWorkGroupInvocations()), workgroups, Math.min(clampVkLimit(props.maxColorAttachments()), MAX_COLOR_ATTACHMENTS), clampVkLimit(props.maxImageDimension3D()));
+	return GpuLimits(limits.maxBufferBytes, clampVkLimit(props.maxImageDimension2D()), clampVkLimit(props.maxImageArrayLayers()), limits.uniformAlignment, limits.storageAlignment, limits.copyRowPitchAlignment, i32(GPU_BIND_SLOTS), Math.min(clampVkLimit(props.maxVertexInputBindings()), MAX_VERTEX_BUFFER_SLOTS), clampVkLimit(props.maxComputeWorkGroupSizeX()), clampVkLimit(props.maxComputeWorkGroupSizeY()), clampVkLimit(props.maxComputeWorkGroupSizeZ()), clampVkLimit(props.maxComputeWorkGroupInvocations()), workgroups, Math.min(clampVkLimit(props.maxColorAttachments()), MAX_COLOR_ATTACHMENTS), clampVkLimit(props.maxImageDimension3D()));
 }
 
 /// A `u32` device limit as a positive `i32`: "no limit" values become the largest `i32`.
