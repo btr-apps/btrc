@@ -16,7 +16,7 @@ public struct BlurSize {
 
 /// Makes a mip level from the next larger one, each pixel from four. Where the larger one is a single pixel wide or high,
 /// that pixel counts twice.
-@gpu(compute ) public void mipDownsample2x2(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, MipLevels levels) {
+@gpu(compute) public void mipDownsample2x2(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, MipLevels levels) {
 	u32 x = Gpu.globalId().x;
 	u32 y = Gpu.globalId().y;
 	if (x >= levels.target.x || y >= levels.target.y) {
@@ -30,7 +30,7 @@ public struct BlurSize {
 }
 
 /// Applies the ACES film curve to `count` linear pixels.
-@gpu(compute ) public void acesToneMapCompute(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, u32 count, f32 exposure) {
+@gpu(compute) public void acesToneMapCompute(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, u32 count, f32 exposure) {
 	u32 idx = Gpu.globalId().x;
 	if (idx >= count) {
 		return;
@@ -39,7 +39,7 @@ public struct BlurSize {
 }
 
 /// Blurs each row of an image: a pixel becomes the average of those up to `radius` away from it that are in the image.
-@gpu(compute ) public void boxBlurHorizontal(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, BlurSize size) {
+@gpu(compute) public void boxBlurHorizontal(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, BlurSize size) {
 	u32 x = Gpu.globalId().x;
 	u32 y = Gpu.globalId().y;
 	if (x >= size.image.x || y >= size.image.y) {

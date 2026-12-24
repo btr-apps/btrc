@@ -151,13 +151,11 @@ class Types(dict):
         super().__init__(language.types)
         self.language, self.generic, self.starting = language, dict(language.generic), False
         self.has_native = any(type.native for type in language.types.values())
+        self.deriving: set[str] = set()  # the types whose categories are being worked out
         for name, shape in shapes.items():
             made = (self.generic if shape["generics"] else self)[name] = UserType(name, shape)
             made.categories |= language.prelude_is.get(name, set())
         users = [found for found in self.values() if isinstance(found, UserType)]
-        if language.operator_categories:
-            for found in users:
-                self.add_protocols(found)
         for found in users:
             if found.shape["reference_counted"] is None:
                 found.reference_counted = self.resolve_rc(found.name, set())
@@ -225,6 +223,8 @@ class Types(dict):
                 return no_length(each, inner) or self.instance(each)
             if argument is None:
                 return self.instance(each)
+            if category is not None and category not in argument.categories:
+                resolve_derived(self, argument, value_parts)
             if (argument.void and (argument.instance_of is not None or parameter != generic.allows_void)
                     and (written or parameter != generic.valueless)):
                 return f"'{spelled}' is no type: {inner} has no values"
@@ -239,8 +239,6 @@ class Types(dict):
         if generic.shape is not None:  # an instance of a generic class of the program
             made = self[name] = UserType(name, generic.shape, given, self.language.flat)
             made.described = self.language.spell(name)
-            if self.language.operator_categories:
-                self.add_protocols(made)
             if made.shape["reference_counted"] is None:
                 made.reference_counted = self.resolve_rc(name, set())
             resolve_derived(self, made, value_parts)
