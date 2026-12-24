@@ -334,6 +334,7 @@ void main() {
                     failures.append(f"{Path(c_path).name}:\n{cp.stderr[:2000]}")
             self.assertEqual(failures, [])
 
+    @unittest.skipUnless(sys.platform == "darwin" and bool(os.environ.get("SDKROOT")), "macOS SDK required")
     def test_apple_targets_check(self):
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)

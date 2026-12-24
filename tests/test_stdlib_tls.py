@@ -947,7 +947,8 @@ void main() {
             crypto_copy, net_copy = td / "CryptoCopy", td / "NetCopy"
             shutil.copytree(ROOT / "stdlib" / "Crypto", crypto_copy)
             shutil.copytree(ROOT / "stdlib" / "Net", net_copy)
-            for tgt in ("macos", "ios", "ipados", "web"):
+            apple = ("macos", "ios", "ipados") if sys.platform == "darwin" and os.environ.get("SDKROOT") else ()
+            for tgt in (*apple, "web"):
                 for label, pkg_dir in (("Crypto", crypto_copy), ("Net", net_copy)):
                     res = build(pkg_dir, td / f"s_{label}_{tgt}", target=tgt, jobs=4, check_only=True)
                     self.assertEqual(res.diagnostics, [], f"{label} target={tgt}: {res.diagnostics}")
