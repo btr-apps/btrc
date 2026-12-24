@@ -59,7 +59,7 @@ modules = ["LinuxAudioClock.btrc"]
 
 [[platform.modules]]
 os = ["windows"]
-modules = ["WasapiBackend.btrc", "WasapiDevices.btrc"]
+modules = ["WasapiBackend.btrc", "WasapiDevices.btrc", "WasapiFormat.btrc"]
 
 [[platform.modules]]
 os = ["android"]
@@ -613,10 +613,10 @@ conventions = "wasapi_audio"
 conventions-file = "wasapi_audio.btrd"
 sdk-header = ["windows.h", "wtypesbase.h", "wtypes.h", "objbase.h", "propidl.h", "mmreg.h", "mmdeviceapi.h", "audiosessiontypes.h", "audioclient.h"]
 symbols = [
-	"CreateEventW", "SetEvent", "WaitForSingleObject", "INFINITE", "CoInitializeEx", "CoUninitialize", "CoCreateInstance", "CoGetMalloc", "PropVariantClear",
-	"COINIT_MULTITHREADED", "COINIT_APARTMENTTHREADED", "MEMCTX_TASK", "STGM_READ", "VT_LPWSTR",
+	"CreateEventW", "SetEvent", "WaitForSingleObject", "WAIT_OBJECT_0", "INFINITE", "CoInitializeEx", "CoUninitialize", "CoCreateInstance", "CoGetMalloc", "PropVariantClear",
+	"COINIT_MULTITHREADED", "MEMCTX_TASK", "STGM_READ", "VT_LPWSTR",
 	"eRender", "eCapture", "eConsole", "DEVICE_STATE_ACTIVE", "WAVE_FORMAT_EXTENSIBLE", "SPEAKER_FRONT_CENTER",
-	"AUDCLNT_SHAREMODE_SHARED", "AUDCLNT_STREAMFLAGS_EVENTCALLBACK", "AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM",
+	"AUDCLNT_SHAREMODE_SHARED", "AUDCLNT_SHAREMODE_EXCLUSIVE", "AUDCLNT_STREAMFLAGS_EVENTCALLBACK", "AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM",
 	"AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY", "AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY",
 	"AUDCLNT_BUFFERFLAGS_SILENT", "AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR",
 ]
@@ -855,6 +855,78 @@ params = [
 ]
 
 [[native.bindings.com-calls]]
+name = "audioClientTryInitialize"
+handle = "IAudioClient"
+slot = 3
+c-result = "HRESULT"
+result = "i32"
+params = [
+	{ name = "shareMode", c-type = "UINT32", type = "u32" },
+	{ name = "streamFlags", c-type = "DWORD", type = "u32" },
+	{ name = "hnsBufferDuration", c-type = "REFERENCE_TIME", type = "i64" },
+	{ name = "hnsPeriodicity", c-type = "REFERENCE_TIME", type = "i64" },
+	{ name = "pFormat", role = "handle", handle = "WaveFormatExtensible", c-type = "const WAVEFORMATEXTENSIBLE *" },
+	{ name = "audioSessionGuid", role = "handle", handle = "ComGuid", c-type = "const GUID *", nullable = true },
+]
+
+# The next two are `IAudioClient3`'s: only for a client that was activated as one.
+[[native.bindings.com-calls]]
+name = "audioClientGetSharedModeEnginePeriod"
+handle = "IAudioClient"
+slot = 18
+c-result = "HRESULT"
+result = "i32"
+params = [
+	{ name = "pFormat", role = "handle", handle = "WaveFormatExtensible", c-type = "const WAVEFORMATEXTENSIBLE *" },
+	{ name = "pDefaultPeriodInFrames", role = "out_scalar", type = "u32", c-type = "UINT32 *" },
+	{ name = "pFundamentalPeriodInFrames", role = "out_scalar", type = "u32", c-type = "UINT32 *" },
+	{ name = "pMinPeriodInFrames", role = "out_scalar", type = "u32", c-type = "UINT32 *" },
+	{ name = "pMaxPeriodInFrames", role = "out_scalar", type = "u32", c-type = "UINT32 *" },
+]
+
+[[native.bindings.com-calls]]
+name = "audioClientInitializeShared"
+handle = "IAudioClient"
+slot = 20
+c-result = "HRESULT"
+result = "i32"
+params = [
+	{ name = "streamFlags", c-type = "DWORD", type = "u32" },
+	{ name = "periodInFrames", c-type = "UINT32", type = "u32" },
+	{ name = "pFormat", role = "handle", handle = "WaveFormatExtensible", c-type = "const WAVEFORMATEXTENSIBLE *" },
+	{ name = "audioSessionGuid", role = "handle", handle = "ComGuid", c-type = "const GUID *", nullable = true },
+]
+
+[[native.bindings.com-calls]]
+name = "audioClientIsFormatSupported"
+handle = "IAudioClient"
+slot = 7
+c-result = "HRESULT"
+result = "i32"
+params = [
+	{ name = "shareMode", c-type = "UINT32", type = "u32" },
+	{ name = "pFormat", role = "handle", handle = "WaveFormatExtensible", c-type = "const WAVEFORMATEXTENSIBLE *" },
+	{ name = "ppClosestMatch", role = "buffer", elem = "u8", c-type = "void *", nullable = true },
+]
+
+[[native.bindings.com-calls]]
+name = "audioClientGetStreamLatency"
+handle = "IAudioClient"
+slot = 5
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [{ name = "phnsLatency", role = "out_scalar", type = "i64", c-type = "REFERENCE_TIME *" }]
+
+[[native.bindings.com-calls]]
+name = "audioClientReset"
+handle = "IAudioClient"
+slot = 12
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+
+[[native.bindings.com-calls]]
 name = "audioClientGetBufferSize"
 handle = "IAudioClient"
 slot = 4
@@ -994,14 +1066,6 @@ params = [
 	{ name = "numFramesWritten", c-type = "UINT32", type = "u32" },
 	{ name = "dwFlags", c-type = "DWORD", type = "u32" },
 ]
-
-[[native.bindings.com-calls]]
-name = "captureClientGetNextPacketSize"
-handle = "IAudioCaptureClient"
-slot = 5
-c-result = "HRESULT"
-result = "i32"
-params = [{ name = "pNumFramesInNextPacket", role = "out_scalar", type = "u32", c-type = "UINT32 *" }]
 
 [[native.bindings.com-calls]]
 name = "captureClientGetBuffer"
