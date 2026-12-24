@@ -1,5 +1,7 @@
 //! Math: numeric limit constants, deterministic numeric utilities, and pure-btrc IEEE-754 transcendental functions.
 
+import Library.Core.Math.DoubleDouble;
+
 /// Maximum value of `i8` (`127`).
 public const i8 I8_MAX = 127;
 
@@ -35,6 +37,16 @@ public const i64 I64_MIN = -9223372036854775808;
 
 /// Maximum value of `u64` (`2^64 - 1`).
 public const u64 U64_MAX = 18446744073709551615;
+
+// The natural logarithm of 2 in two parts. The first has 33 bits, so that its product with an exponent is exact.
+const f64 LN2_HIGH = 0.6931471804855391;
+const f64 LN2_LOW = 7.440617110012397e-11;
+
+const f64 HALF_PI_HIGH = 1.5707963267948966;
+const f64 HALF_PI_LOW = 6.123233995736766e-17;
+
+/// Below this, about `2^-27`, a sine, tangent or arcsine is its argument.
+const f64 SMALL_ANGLE = 7.450580596923828e-9;
 
 /// Mathematical constants and functions.
 public class Math {
@@ -269,7 +281,7 @@ public class Math {
 		return (c - x) >= 0.5 ? (c - 1.0) : c;
 	}
 
-	/// Exact IEEE-754 power-of-two scaling `x * 2^exp` in O(1) `@realtime` steps.
+	/// `x * 2^exp`, rounded once.
 	@realtime public static f64 ldexp(f64 x, i64 exp) {
 		if (x == 0.0 || !Math.isFinite(x) || exp == 0) {
 			return x;
@@ -280,9 +292,10 @@ public class Math {
 			out *= @fromF64Bits(u64(2046) << 52);
 			e -= 1023;
 		}
+		// Steps of `2^-969` leave the last one at least 53 bits to take away, so that only it can round.
 		while (e < -1022) {
-			out *= @fromF64Bits(u64(1) << 52);
-			e += 1022;
+			out *= @fromF64Bits(u64(54) << 52);
+			e += 969;
 		}
 		return out * @fromF64Bits(u64(e + 1023) << 52);
 	}
@@ -292,7 +305,7 @@ public class Math {
 		return sqrt(x);
 	}
 
-	/// Sign-preserving IEEE-754 cube root using exponent reduction and Halley refinement (full double precision).
+	/// The cube root, with the sign of `x`, less than one unit in the last place off.
 	@realtime @send public static f64 cbrt(f64 x) {
 		if (Math.isNaN(x) || x == 0.0 || Math.isInfinite(x)) {
 			return x;
@@ -323,38 +336,44 @@ public class Math {
 			f64 y3 = y * y * y;
 			y = y * (y3 + 2.0 * m) / (2.0 * y3 + m);
 		}
+		// One more step, with the error of the cube taken exactly.
+		DoubleDouble cube = DoubleDouble.product(y, y).times(DoubleDouble(y));
+		y += ((m - cube.high) - cube.low) / (3.0 * y * y);
 		f64 res = Math.ldexp(y, q + shift);
 		return neg ? -res : res;
 	}
 
-	/// Exponential function `e^x`.
+	/// `e^x`, less than one unit in the last place off.
 	@realtime public static f64 exp(f64 x) {
-		if (Math.isNaN(x)) {
-			return x;
-		}
-		if (x > 709.782712893384) {
-			return Math.inf();
-		}
-		if (x < -745.1332191019412) {
-			return 0.0;
-		}
-		i64 k = i64(Math.floor(x / Math.ln2() + 0.5));
-		f64 r = x - f64(k) * 0.693147180369123816490 - f64(k) * 1.90821492927058770002e-10;
-		f64 p = 1.0 + r * (1.0 + r * (0.5 + r * (0.16666666666666666 + r * (0.041666666666666664 + r * (0.008333333333333333 + r * (0.001388888888888889 + r * (0.0001984126984126984 + r * (0.0000248015873015873 + r * (2.755731922398589e-6 + r * (2.755731922398589e-7 + r * (2.505210838544172e-8 + r * (2.08767569878681e-9 + r * 1.6059043836821613e-10))))))))))));
-		return Math.ldexp(p, k);
+		return Math.isNaN(x) ? x : Math.expOf(DoubleDouble(x));
 	}
 
-	/// Natural logarithm `ln(x)`.
-	@realtime public static f64 log(f64 x) {
-		if (Math.isNaN(x) || x < 0.0) {
-			return Math.nan();
-		}
-		if (x == 0.0) {
-			return -Math.inf();
-		}
-		if (Math.isInfinite(x)) {
+	@realtime private static f64 expOf(DoubleDouble x) {
+		if (x.high > 710.0) {
 			return Math.inf();
 		}
+		if (x.high < -746.0) {
+			return 0.0;
+		}
+		// e^x = 2^n * e^r. `LN2_HIGH` has 33 bits, so that n times it is exact.
+		f64 n = Math.floor(x.high / Math.ln2() + 0.5);
+		DoubleDouble r = DoubleDouble.sum(x.high - n * LN2_HIGH, x.low - n * LN2_LOW);
+		f64 t = r.high;
+		f64 series = t * t * (0.5 + t * (0.16666666666666666 + t * (0.041666666666666664 + t * (0.008333333333333333 + t * (0.001388888888888889 + t * (0.0001984126984126984 + t * (2.48015873015873e-05 + t * (2.7557319223985893e-06 + t * (2.755731922398589e-07 + t * (2.505210838544172e-08 + t * (2.08767569878681e-09 + t * (1.6059043836821613e-10 + t * 1.1470745597729725e-11))))))))))));
+		DoubleDouble start = DoubleDouble.sum(1.0, t);
+		return Math.ldexp(start.high + (start.low + (series + r.low * (1.0 + t))), i64(n));
+	}
+
+	/// The limit of a logarithm at `x` where there is no number to give, otherwise `null`.
+	@inline @realtime private static f64? logLimit(f64 x) {
+		if (x > 0.0 && !Math.isInfinite(x)) {
+			return null;
+		}
+		return x == 0.0 ? -Math.inf() : (x > 0.0 ? x : Math.nan());
+	}
+
+	/// `x` is `2^k * m` with `m` from `sqrt(1/2)` to `sqrt(2)`: `k` and the natural logarithm of `m`.
+	@realtime private static (i64, DoubleDouble) logParts(f64 x) {
 		f64 v = x;
 		i64 k = 0;
 		if (v < 2.2250738585072014e-308) {
@@ -362,27 +381,51 @@ public class Math {
 			k -= 54;
 		}
 		u64 bits = @f64Bits(v);
-		i64 exp = i64((bits >> 52) & 0x7FF) - 1023;
-		k += exp;
+		k += i64((bits >> 52) & 0x7FF) - 1023;
 		f64 m = @fromF64Bits((bits & 0x000FFFFFFFFFFFFF) | 0x3FF0000000000000);
 		if (m > Math.sqrt2()) {
 			m *= 0.5;
 			k += 1;
 		}
-		f64 s = (m - 1.0) / (m + 1.0);
-		f64 s2 = s * s;
-		f64 poly = 2.0 * s * (1.0 + s2 * (0.3333333333333333 + s2 * (0.2 + s2 * (0.14285714285714285 + s2 * (0.1111111111111111 + s2 * (0.09090909090909091 + s2 * (0.07692307692307693 + s2 * 0.06666666666666667)))))));
-		return f64(k) * Math.ln2() + poly;
+		// With s = (m - 1) / (m + 1), the logarithm is s * (2 + 2/3 s^2 + 2/5 s^4 + ...).
+		DoubleDouble s = DoubleDouble(m - 1.0).over(DoubleDouble.sum(m, 1.0));
+		DoubleDouble square = s.times(s);
+		f64 t = square.high;
+		f64 rest = t * t * (0.4 + t * (0.2857142857142857 + t * (0.2222222222222222 + t * (0.18181818181818182 + t * (0.15384615384615385 + t * (0.13333333333333333 + t * (0.11764705882352941 + t * (0.10526315789473684 + t * (0.09523809523809523 + t * (0.08695652173913043 + t * (0.08 + t * 0.07407407407407407)))))))))));
+		DoubleDouble series = square.times(DoubleDouble(0.6666666666666666, 3.700743415417188e-17)).plus(DoubleDouble(rest));
+		return (k, s.times(DoubleDouble(2.0).plus(series)));
 	}
 
-	/// Base-2 logarithm.
+	@realtime private static DoubleDouble logOf(f64 x) {
+		var (k, rest) = Math.logParts(x);
+		return DoubleDouble.sum(f64(k) * LN2_HIGH, rest.high).plus(DoubleDouble(f64(k) * LN2_LOW + rest.low));
+	}
+
+	/// The natural logarithm, less than one unit in the last place off.
+	@realtime public static f64 log(f64 x) {
+		return Math.logLimit(x) || Math.logOf(x).high;
+	}
+
+	/// The logarithm to base 2, less than one unit in the last place off, and exact for a power of two.
 	@realtime public static f64 log2(f64 x) {
-		return Math.log(x) / Math.ln2();
+		f64? limit = Math.logLimit(x);
+		if (limit != null) {
+			return limit;
+		}
+		var (k, rest) = Math.logParts(x);
+		return DoubleDouble(f64(k)).plus(rest.times(DoubleDouble(1.4426950408889634, 2.0355273740931033e-17))).high;
 	}
 
-	/// Base-10 logarithm.
+	/// The logarithm to base 10, less than one unit in the last place off, and exact for a power of ten.
 	@realtime public static f64 log10(f64 x) {
-		return Math.log(x) / Math.ln10();
+		f64? limit = Math.logLimit(x);
+		if (limit != null) {
+			return limit;
+		}
+		var (k, rest) = Math.logParts(x);
+		// The logarithm of 2 to base 10, in two parts of which the first has 33 bits.
+		DoubleDouble whole = DoubleDouble.sum(f64(k) * 0.30102999560767785, f64(k) * 5.630334806675098e-11);
+		return whole.plus(rest.times(DoubleDouble(0.4342944819032518, 1.098319650216765e-17))).high;
 	}
 
 	@realtime private static bool isOddInteger(f64 e) {
@@ -392,7 +435,7 @@ public class Math {
 		return (i64(e) & 1) != 0;
 	}
 
-	/// Raises `base` to the power `exponent` following IEEE-754 special-value rules.
+	/// `base` to the power `exponent`, less than one unit in the last place off, with the special values of IEEE 754.
 	@realtime public static f64 pow(f64 base, f64 exponent) {
 		if (exponent == 0.0 || base == 1.0) {
 			return 1.0;
@@ -429,20 +472,33 @@ public class Math {
 			if (Math.trunc(exponent) != exponent) {
 				return Math.nan();
 			}
-			f64 mag = Math.exp(exponent * Math.log(-base));
+			f64 mag = Math.powOf(-base, exponent);
 			return Math.isOddInteger(exponent) ? -mag : mag;
 		}
-		return Math.exp(exponent * Math.log(base));
+		return Math.powOf(base, exponent);
 	}
 
-	@realtime private static f64 sinKernel(f64 r) {
-		f64 r2 = r * r;
-		return r * (1.0 + r2 * (-0.16666666666666666 + r2 * (0.008333333333333333 + r2 * (-0.0001984126984126984 + r2 * (2.755731922398589e-6 + r2 * (-2.505210838544172e-8 + r2 * (1.6059043836821613e-10 + r2 * (-7.647163731819816e-13 + r2 * 2.8114572543455206e-15))))))));
+	/// `base` to the power `exponent`, for a finite `base` above zero.
+	@realtime private static f64 powOf(f64 base, f64 exponent) {
+		// Past this every base but 1 leaves the range of `f64`.
+		f64 limited = Math.clamp(exponent, -18446744073709551616.0, 18446744073709551616.0);
+		return Math.expOf(Math.logOf(base).times(DoubleDouble(limited)));
 	}
 
-	@realtime private static f64 cosKernel(f64 r) {
-		f64 r2 = r * r;
-		return 1.0 + r2 * (-0.5 + r2 * (0.041666666666666664 + r2 * (-0.001388888888888889 + r2 * (0.0000248015873015873 + r2 * (-2.755731922398589e-7 + r2 * (2.08767569878681e-9 + r2 * (-1.1470745597729725e-11 + r2 * 4.779477332387385e-14)))))));
+	/// The sine of a number from `-PI/4` to `PI/4`.
+	@realtime private static DoubleDouble sinOf(DoubleDouble r) {
+		f64 z = r.high * r.high;
+		f64 series = r.high * z * (-0.16666666666666666 + z * (0.008333333333333333 + z * (-0.0001984126984126984 + z * (2.7557319223985893e-06 + z * (-2.505210838544172e-08 + z * (1.6059043836821613e-10 + z * (-7.647163731819816e-13 + z * 2.8114572543455206e-15)))))));
+		return DoubleDouble.sum(r.high, series + r.low * (1.0 - 0.5 * z));
+	}
+
+	/// The cosine of a number from `-PI/4` to `PI/4`.
+	@realtime private static DoubleDouble cosOf(DoubleDouble r) {
+		DoubleDouble square = DoubleDouble.product(r.high, r.high);
+		f64 z = square.high;
+		f64 series = z * z * (0.041666666666666664 + z * (-0.001388888888888889 + z * (2.48015873015873e-05 + z * (-2.755731922398589e-07 + z * (2.08767569878681e-09 + z * (-1.1470745597729725e-11 + z * (4.779477332387385e-14 + z * -1.5619206968586225e-16)))))));
+		DoubleDouble start = DoubleDouble.sum(1.0, -0.5 * z);
+		return DoubleDouble.sum(start.high, start.low + (series - 0.5 * square.low - r.high * r.low));
 	}
 
 	@realtime private static u64 twoOverPiWord(i64 idx) {
@@ -525,13 +581,16 @@ public class Math {
 		return (hi, lo);
 	}
 
-	@realtime private static (i64, f64) reduceTrig(f64 x) {
-		f64 halfPi = 1.57079632679489661923;
+	/// `x` less the nearest multiple of `PI/2`, and that multiple modulo 4. The difference is good to 64 bits even
+	/// where `x` is as near to a multiple as an `f64` can be.
+	@realtime private static (i64, DoubleDouble) reduceTrig(f64 x) {
 		f64 ax = Math.absFloat(x);
-		if (ax < 32768.0) {
-			f64 qf = Math.floor(x / halfPi + 0.5);
-			f64 r = x - qf * 1.57079632673412561417 - qf * 6.07710050650619224932e-11;
-			return (i64(qf) & 3, r);
+		if (ax < 1048576.0) {
+			// `PI/2` in four parts. The first three have 33 bits, so that n times each of them is exact.
+			f64 n = Math.floor(x * 0.6366197723675814 + 0.5);
+			DoubleDouble first = DoubleDouble.sum(x - n * 1.5707963267341256, -n * 6.077100506303966e-11);
+			DoubleDouble second = DoubleDouble.sum(first.high, -n * 2.0222662487111665e-21);
+			return (i64(n) & 3, DoubleDouble.sum(second.high, second.low + (first.low - n * 8.4784276603689e-32)));
 		}
 		u64 bits = @f64Bits(ax);
 		i64 exp = i64((bits >> 52) & 0x7FF) - 1023 - 52;
@@ -548,150 +607,152 @@ public class Math {
 		u64 s0 = l0 + h1 + c1;
 		i64 q = i64((s0 >> 62) & 3);
 		u64 fhi = s0 & 0x3FFFFFFFFFFFFFFF;
-		f64 frac = 0.0;
-		if ((fhi & 0x2000000000000000) != 0) {
+		bool above = (fhi & 0x2000000000000000) != 0;
+		if (above) {
 			u64 negS1 = 0 - s1;
-			u64 borrow = negS1 != 0 ? 1 : 0;
-			u64 negFhi = (0x4000000000000000 - fhi - borrow) & 0x3FFFFFFFFFFFFFFF;
-			frac = -(f64(negFhi) * 2.1684043449710089e-19 + f64(negS1 >> 10) * 1.2037062152420224e-35);
-			q = (q + 1) & 3;
-		} else {
-			frac = f64(fhi) * 2.1684043449710089e-19 + f64(s1 >> 10) * 1.2037062152420224e-35;
+			fhi = (0x4000000000000000 - fhi - (negS1 != 0 ? 1 : 0)) & 0x3FFFFFFFFFFFFFFF;
+			s1 = negS1;
+			q += 1;
 		}
-		f64 r = frac * halfPi;
-		if (x < 0.0) {
-			q = (-q) & 3;
-			r = -r;
-		}
-		return (q, r);
+		// The fraction has 126 bits: 31, 31 and the 53 that follow, each of them exact as an `f64`.
+		DoubleDouble upper = DoubleDouble.sum(f64(fhi >> 31) * 4.656612873077393e-10, f64(fhi & 0x7FFFFFFF) * 2.168404344971009e-19);
+		DoubleDouble fraction = upper.plus(DoubleDouble(f64(s1 >> 11) * 2.407412430484045e-35));
+		DoubleDouble r = fraction.times(DoubleDouble(HALF_PI_HIGH, HALF_PI_LOW));
+		bool negative = x < 0.0;
+		return ((negative ? -q : q) & 3, above != negative ? r.negated() : r);
 	}
 
-	@realtime private static f64 evalQuadrant(i64 q, f64 r) {
-		switch (q & 3) {
-			case 0:
-				return Math.sinKernel(r);
-			case 1:
-				return Math.cosKernel(r);
-			case 2:
-				return -Math.sinKernel(r);
-			default:
-				return -Math.cosKernel(r);
-		}
+	/// The sine of `r` plus `q` right angles.
+	@realtime private static DoubleDouble sinOfTurn(i64 q, DoubleDouble r) {
+		DoubleDouble value = (q & 1) == 0 ? Math.sinOf(r) : Math.cosOf(r);
+		return (q & 2) == 0 ? value : value.negated();
 	}
 
-	/// Sine of `x` in radians (Payne-Hanek exact range reduction across the full `f64` range).
+	/// The sine of `x` radians, less than one unit in the last place off for every `f64`.
 	@realtime public static f64 sin(f64 x) {
 		if (!Math.isFinite(x)) {
 			return Math.nan();
 		}
+		if (Math.absFloat(x) < SMALL_ANGLE) {
+			return x;
+		}
 		var (q, r) = Math.reduceTrig(x);
-		return Math.evalQuadrant(q, r);
+		return Math.sinOfTurn(q, r).high;
 	}
 
-	/// Cosine of `x` in radians (Payne-Hanek exact range reduction across the full `f64` range).
+	/// The cosine of `x` radians, less than one unit in the last place off for every `f64`.
 	@realtime public static f64 cos(f64 x) {
 		if (!Math.isFinite(x)) {
 			return Math.nan();
 		}
 		var (q, r) = Math.reduceTrig(x);
-		return Math.evalQuadrant((q + 1) & 3, r);
+		return Math.sinOfTurn(q + 1, r).high;
 	}
 
-	/// Tangent of `x` in radians.
+	/// The tangent of `x` radians, less than one unit in the last place off for every `f64`.
 	@realtime public static f64 tan(f64 x) {
 		if (!Math.isFinite(x)) {
 			return Math.nan();
 		}
-		var (q, r) = Math.reduceTrig(x);
-		return Math.evalQuadrant(q, r) / Math.evalQuadrant((q + 1) & 3, r);
-	}
-
-	/// Arctangent of `x` in radians in `[-PI/2, PI/2]`.
-	@realtime public static f64 atan(f64 x) {
-		if (Math.isNaN(x)) {
+		if (Math.absFloat(x) < SMALL_ANGLE) {
 			return x;
 		}
-		bool neg = (@f64Bits(x) >> 63) != 0;
-		f64 a = Math.absFloat(x);
-		if (Math.isInfinite(a)) {
-			return neg ? -1.57079632679489661923 : 1.57079632679489661923;
-		}
-		// Range reduction to [0, tan(PI/12)] = [0, 0.26795] for fast full-precision series.
-		bool inv = a > 1.0;
-		if (inv) {
-			a = 1.0 / a;
-		}
-		bool shifted = a > 0.2679491924311227;
-		if (shifted) {
-			f64 sq3 = 1.73205080756887729353;
-			a = (sq3 * a - 1.0) / (sq3 + a);
-		}
-		f64 a2 = a * a;
-		f64 res = a * (1.0 + a2 * (-0.3333333333333333 + a2 * (0.2 + a2 * (-0.14285714285714285 + a2 * (0.1111111111111111 + a2 * (-0.09090909090909091 + a2 * (0.07692307692307693 + a2 * (-0.06666666666666667 + a2 * (0.058823529411764705 + a2 * (-0.05263157894736842 + a2 * (0.047619047619047616 + a2 * (-0.043478260869565216 + a2 * 0.04))))))))))));
-		if (shifted) {
-			res += 0.52359877559829887308;
-		}
-		if (inv) {
-			res = 1.57079632679489661923 - res;
-		}
-		return neg ? -res : res;
+		var (q, r) = Math.reduceTrig(x);
+		return Math.sinOfTurn(q, r).over(Math.sinOfTurn(q + 1, r)).high;
 	}
 
-	/// Two-argument arctangent `atan2(y, x)` in `[-PI, PI]` following IEEE-754 infinity and sign rules.
+	/// The arctangent of `quarters / 4`.
+	@realtime private static DoubleDouble arctanOfQuarters(i64 quarters) {
+		switch (quarters) {
+			case 0:
+				return DoubleDouble(0.0);
+			case 1:
+				return DoubleDouble(0.24497866312686414, 1.0698755618734451e-17);
+			case 2:
+				return DoubleDouble(0.4636476090008061, 2.2698777452961687e-17);
+			case 3:
+				return DoubleDouble(0.6435011087932844, 1.5834785051444286e-17);
+			default:
+				return DoubleDouble(0.7853981633974483, 3.061616997868383e-17);
+		}
+	}
+
+	/// The angle from 0 to `PI/2` of the point `(x, y)`. Neither is negative and one is not zero.
+	@realtime private static DoubleDouble angleOf(DoubleDouble y, DoubleDouble x) {
+		bool steep = y.high > x.high;
+		DoubleDouble slope = steep ? x.over(y) : y.over(x);
+		// What is left after the arctangent of the nearest quarter c is that of (slope - c) / (1 + c * slope).
+		f64 quarters = Math.floor(slope.high * 4.0 + 0.5);
+		DoubleDouble c = DoubleDouble(quarters * 0.25);
+		DoubleDouble r = slope.plus(c.negated()).over(DoubleDouble(1.0).plus(slope.times(c)));
+		f64 z = r.high * r.high;
+		f64 series = r.high * z * (-0.3333333333333333 + z * (0.2 + z * (-0.14285714285714285 + z * (0.1111111111111111 + z * (-0.09090909090909091 + z * (0.07692307692307693 + z * (-0.06666666666666667 + z * (0.058823529411764705 + z * (-0.05263157894736842 + z * 0.047619047619047616)))))))));
+		DoubleDouble angle = Math.arctanOfQuarters(i64(quarters)).plus(DoubleDouble(r.high, r.low + series));
+		return steep ? DoubleDouble(HALF_PI_HIGH, HALF_PI_LOW).plus(angle.negated()) : angle;
+	}
+
+	/// The arctangent of `x` in radians from `-PI/2` to `PI/2`, less than one unit in the last place off.
+	@realtime public static f64 atan(f64 x) {
+		return Math.atan2(x, 1.0);
+	}
+
+	/// The angle of the point `(x, y)` in radians from `-PI` to `PI`, less than one unit in the last place off,
+	/// with the infinities and signs of IEEE 754.
 	@realtime public static f64 atan2(f64 y, f64 x) {
 		if (Math.isNaN(y) || Math.isNaN(x)) {
 			return Math.nan();
 		}
-		bool yNeg = (@f64Bits(y) >> 63) != 0;
-		bool xNeg = (@f64Bits(x) >> 63) != 0;
-		if (Math.isInfinite(y)) {
-			if (Math.isInfinite(x)) {
-				f64 ang = xNeg ? 2.35619449019234492885 : 0.78539816339744830962;
-				return yNeg ? -ang : ang;
+		f64 ay = Math.absFloat(y);
+		f64 ax = Math.absFloat(x);
+		bool left = (@f64Bits(x) >> 63) != 0;
+		if (Math.isInfinite(ay) && Math.isInfinite(ax)) {
+			ay = 1.0;
+			ax = 1.0;
+		}
+		f64 slope = ay / ax;
+		DoubleDouble angle = DoubleDouble(HALF_PI_HIGH, HALF_PI_LOW);
+		if (ay == 0.0 || slope < 1e-18) {
+			if (!left) {
+				return ay == 0.0 ? y : y / ax;
 			}
-			return yNeg ? -1.57079632679489661923 : 1.57079632679489661923;
+			angle = DoubleDouble(0.0);
+		} else if (slope < 1e18) {
+			i64 exponent = i64((@f64Bits(ax) >> 52) & 0x7FF) - 1023;
+			angle = Math.angleOf(DoubleDouble(Math.ldexp(ay, -exponent)), DoubleDouble(Math.ldexp(ax, -exponent)));
 		}
-		if (Math.isInfinite(x)) {
-			if (xNeg) {
-				return yNeg ? -Math.pi() : Math.pi();
-			}
-			return yNeg ? -0.0 : 0.0;
+		if (left) {
+			angle = DoubleDouble(2.0 * HALF_PI_HIGH, 2.0 * HALF_PI_LOW).plus(angle.negated());
 		}
-		if (x > 0.0) {
-			return Math.atan(y / x);
-		}
-		if (x < 0.0) {
-			return yNeg ? (Math.atan(y / x) - Math.pi()) : (Math.atan(y / x) + Math.pi());
-		}
-		if (y > 0.0) {
-			return 1.57079632679489661923;
-		}
-		if (y < 0.0) {
-			return -1.57079632679489661923;
-		}
-		if (xNeg) {
-			return yNeg ? -Math.pi() : Math.pi();
-		}
-		return yNeg ? -0.0 : 0.0;
+		return (@f64Bits(y) >> 63) != 0 ? -angle.high : angle.high;
 	}
 
-	/// Arcsine of `x` in `[-PI/2, PI/2]`.
+	/// The cosine of the angle whose sine is `x`: `sqrt(1 - x * x)`.
+	@realtime private static DoubleDouble otherSide(f64 x) {
+		return DoubleDouble(1.0).plus(DoubleDouble.product(x, x).negated()).squareRoot();
+	}
+
+	/// The arcsine of `x` in radians from `-PI/2` to `PI/2`, less than one unit in the last place off.
 	@realtime public static f64 asin(f64 x) {
 		if (Math.isNaN(x) || x < -1.0 || x > 1.0) {
 			return Math.nan();
 		}
-		return Math.atan2(x, Math.sqrt(1.0 - x * x));
+		if (Math.absFloat(x) < SMALL_ANGLE) {
+			return x;
+		}
+		f64 angle = Math.angleOf(DoubleDouble(Math.absFloat(x)), Math.otherSide(x)).high;
+		return x < 0.0 ? -angle : angle;
 	}
 
-	/// Arccosine of `x` in `[0, PI]`.
+	/// The arccosine of `x` in radians from 0 to `PI`, less than one unit in the last place off.
 	@realtime public static f64 acos(f64 x) {
 		if (Math.isNaN(x) || x < -1.0 || x > 1.0) {
 			return Math.nan();
 		}
-		return Math.atan2(Math.sqrt(1.0 - x * x), x);
+		DoubleDouble angle = Math.angleOf(Math.otherSide(x), DoubleDouble(Math.absFloat(x)));
+		return x < 0.0 ? DoubleDouble(2.0 * HALF_PI_HIGH, 2.0 * HALF_PI_LOW).plus(angle.negated()).high : angle.high;
 	}
 
-	/// Overflow-safe Euclidean hypotenuse `sqrt(x*x + y*y)`.
+	/// `sqrt(x * x + y * y)`, less than one unit in the last place off. It overflows only if the result does.
 	@realtime public static f64 hypot(f64 x, f64 y) {
 		f64 ax = Math.absFloat(x);
 		f64 ay = Math.absFloat(y);
@@ -701,12 +762,15 @@ public class Math {
 		if (Math.isNaN(ax) || Math.isNaN(ay)) {
 			return Math.nan();
 		}
-		f64 hi = Math.max(ax, ay);
-		f64 lo = Math.min(ax, ay);
-		if (hi == 0.0) {
-			return 0.0;
+		f64 longer = Math.max(ax, ay);
+		f64 shorter = Math.min(ax, ay);
+		if (shorter <= longer * 1e-17) {
+			return longer;
 		}
-		f64 r = lo / hi;
-		return hi * Math.sqrt(1.0 + r * r);
+		i64 exponent = i64((@f64Bits(longer) >> 52) & 0x7FF) - 1023;
+		longer = Math.ldexp(longer, -exponent);
+		shorter = Math.ldexp(shorter, -exponent);
+		DoubleDouble squares = DoubleDouble.product(longer, longer).plus(DoubleDouble.product(shorter, shorter));
+		return Math.ldexp(squares.squareRoot().high, exponent);
 	}
 }

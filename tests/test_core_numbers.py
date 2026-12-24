@@ -391,7 +391,6 @@ class Elementary(unittest.TestCase):
     def signed(self, value: float) -> float:
         return value * self.source.choice((-1, 1))
 
-    @unittest.expectedFailure  # up to 303 units off near sqrt(2), and log10 of a power of ten isn't whole
     def test_logarithms(self):
         numbers = [5e-324, 2.2e-308, 1.7976931348623157e308, 1.413955153550519, 0.9999999999999999, 1.0000000000000002]
         for _ in range(150):
@@ -402,7 +401,6 @@ class Elementary(unittest.TestCase):
         self.assertEqual(self.call("log2", powers), [float(exponent) for exponent in range(-1074, 1024)])
         self.assertEqual(self.call("log10", [(float(10 ** e), 0.0) for e in range(23)]), [float(e) for e in range(23)])
 
-    @unittest.expectedFailure  # pow is up to 150,000 units off
     def test_powers(self):
         self.assert_close("exp", [(self.source.uniform(-745, 709.7), 0.0) for _ in range(200)]
                           + [(self.signed(self.anything() % 1), 0.0) for _ in range(100)])
@@ -414,7 +412,6 @@ class Elementary(unittest.TestCase):
                 pairs += [(x, y) for y in exponents if -745 < y * math.log(x) < 709.7]
         self.assert_close("pow", pairs)
 
-    @unittest.expectedFailure  # up to 6.6e8 units off near multiples of PI / 2
     def test_angles(self):
         numbers = [728.849495632832, 45.553093477052, 6381956970095103.0 * 2.0 ** 797, 1e-9, 1.7976931348623157e308]
         numbers += [float(Angles.HALF * turns) for turns in range(1, 200)]
@@ -424,7 +421,6 @@ class Elementary(unittest.TestCase):
         for name in ("sin", "cos", "tan"):
             self.assert_close(name, [(x, 0.0) for x in numbers])
 
-    @unittest.expectedFailure  # asin and acos are up to 1.6e7 units off near 1
     def test_angles_of_a_point(self):
         near = [math.copysign(1 - abs(self.near_one() - 1), self.signed(1.0)) for _ in range(150)]
         unit = [x for x in near + [self.source.uniform(-1, 1) for _ in range(150)] if abs(x) < 1]
@@ -442,7 +438,6 @@ class Elementary(unittest.TestCase):
             found += [(self.signed(x), self.signed(y)), (self.source.uniform(-9, 9), self.source.uniform(-9, 9))]
         return found
 
-    @unittest.expectedFailure  # cbrt is up to 2.6 units off, hypot 1.8, and ldexp rounds a subnormal result twice
     def test_roots_and_scaling(self):
         self.assert_close("cbrt", [(self.signed(self.anything()), 0.0) for _ in range(300)])
         fit = [(x, y) for x, y in self.pairs() if max(abs(x), abs(y)) < 1.2e308]
@@ -450,7 +445,6 @@ class Elementary(unittest.TestCase):
         scaled = [(self.source.random(), -float(self.source.randrange(1000, 1080))) for _ in range(500)]
         self.assertEqual(self.call("ldexp", scaled), [math.ldexp(x, int(y)) for x, y in scaled])
 
-    @unittest.expectedFailure  # pow(-2, 3) is -7.999999999999998
     def test_special_values_are_those_of_ieee_754(self):
         inf, nan, right = math.inf, math.nan, math.pi / 2
         for name, x, y, expected in [
