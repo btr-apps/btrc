@@ -2,7 +2,7 @@
 //! full or reduced size, and lossless ones (`SOF3`) to their samples.
 
 import Library.Core.Bytes.{Bytes, CodecOps};
-import Library.Media.{ColorProfile, ColorTables, Exif, ExifTables, Image, ImageHeaders, InkTable, JpegBands, JpegBits, JpegFrame, JpegLossless, JpegPixels, JpegReader, JpegScan, JpegTables, PixelTables};
+import Library.Media.{ColorProfile, ColorTables, DecodeLimit, DecodedRows, Exif, ExifTables, Image, ImageHeaders, InkTable, JpegBands, JpegBits, JpegFrame, JpegLossless, JpegPixels, JpegReader, JpegScan, JpegTables, PixelTables};
 import Library.System.WorkScheduler;
 
 const u8 JPEG_SOF1 = 0xC1;
@@ -37,9 +37,11 @@ class JpegDecoder {
 	string? iccDamage = null;
 	/// Why the profile of a CMYK image isn't used, or `null` if it is or there is none.
 	string? inkProblem = null;
-	/// What is wrong with the data after the first scan, or `null` if nothing is, and how many rows of MCUs are complete.
+	/// What is wrong with the data of several scans, or `null` if nothing is, the first row of MCUs that lacks any of its detail, and
+	/// the first that has none.
 	string? damage = null;
-	i64 completeRows = I64_MAX;
+	i64 damagedRow = I64_MAX;
+	i64 stopRow = I64_MAX;
 	bool isJfif = false;
 	i32 adobeTransform = -1;
 	bool isProgressive = false;
@@ -50,8 +52,9 @@ class JpegDecoder {
 	JpegScanHeader header = JpegScanHeader();
 	/// How many blocks the scans have gone over so far.
 	i64 visitedBlocks = 0;
-	/// The scan of several that is being read.
+	/// The scan of several that is being read, and whether any was read before it.
 	JpegScan? openScan = null;
+	bool hasReadScan = false;
 
 	JpegDecoder(MemoryRange<u8> bytes) {
 		if (bytes.length < 4 || bytes[0] != JPEG_MARKER_PREFIX || bytes[1] != JPEG_SOI) {
@@ -408,7 +411,7 @@ class JpegDecoder {
 	}
 
 	/// The colors of the inks of a CMYK image, or `null` if the file has no profile for them that can be read.
-	private InkTable? inks(JpegFrame frame) {
+	private InkTable? inks(JpegFrame frame, DecodeLimit limit) {
 		if (frame.components.length != 4) {
 			return null;
 		}
@@ -418,7 +421,7 @@ class JpegDecoder {
 			return null;
 		}
 		try {
-			return InkTable.fromIcc(icc);
+			return InkTable.fromIcc(icc, limit);
 		} catch (FormatError error) {
 			self.inkProblem = f"the profile can't be read: {error.message()}";
 			return null;
@@ -427,6 +430,7 @@ class JpegDecoder {
 
 	/// Decodes a lossless image to its samples, in at most `maxBytes` bytes.
 	JpegSamples decodeLossless(i64 maxBytes) {
+		DecodeLimit limit = DecodeLimit("JPEG", maxBytes);
 		JpegFrame? found = self.nextScan() ? self.frame : null;
 		if (found == null || !self.isLossless) {
 			throw FormatError("JPEG: not a lossless image (SOF3)");
@@ -436,9 +440,7 @@ class JpegDecoder {
 			throw FormatError("JPEG: lossless images with components of different sizes aren't supported");
 		}
 		i64 count = frame.components.length;
-		if (frame.width * frame.height > maxBytes / (2 * count)) {
-			throw OutOfMemory(frame.width * frame.height * 2 * count);
-		}
+		limit.requireBytes(frame.width * frame.height * 2 * count);
 		JpegSamples out = JpegSamples(frame.width, frame.height, count, self.precision);
 		Vector<u8> finished = Vector<u8>(count);
 		bool more = true;
@@ -499,58 +501,76 @@ class JpegDecoder {
 		return Math.max(frame.blockCount * JPEG_MAX_VISITS, JPEG_MIN_VISITED_BLOCKS);
 	}
 
-	/// Decodes the image, with at most `maxBytes` bytes for it and the coefficients of several scans, at the smallest of its full size, a half, a quarter and an eighth that is
+	/// Decodes the image into at most `maxBytes` bytes, at the smallest of its full size, a half, a quarter and an eighth that is
 	/// at least `minWidth` x `minHeight` pixels. The threads of `workers` help if there are any.
 	ImageBuffer decode(i64 minWidth, i64 minHeight, i64 maxBytes, WorkScheduler? workers, WorkPriority priority) {
+		DecodeLimit limit = DecodeLimit("JPEG", maxBytes);
 		JpegFrame frame = self.requireImage();
 		i64 dim = 1;
 		while (dim < JPEG_BLOCK_DIM && (jpegReducedSize(frame.width, dim) < minWidth || jpegReducedSize(frame.height, dim) < minHeight)) {
 			dim *= 2;
 		}
+		i64 width = jpegReducedSize(frame.width, dim);
+		i64 height = jpegReducedSize(frame.height, dim);
+		limit.requireImage(width, height, PixelFormat.RGBA8);
 		bool isOneScan = !self.isProgressive && self.header.parts.length == frame.components.length;
-		i64 forBlocks = isOneScan ? 0 : JpegBlocks.bytesFor(frame);
-		if (forBlocks > 0 && forBlocks >= maxBytes) {
-			throw OutOfMemory(forBlocks);
+		if (!isOneScan) {
+			limit.take(JpegBlocks.bytesFor(frame));
 		}
-		ImageBuffer image = ImageBuffer.allocateRGBA8(jpegReducedSize(frame.width, dim), jpegReducedSize(frame.height, dim), ColorSpace.SRGB, maxBytes - forBlocks);
-		JpegBands bands = JpegBands(frame, self.storedColors(frame), self.inks(frame), dim, image.bytes);
+		InkTable? inks = self.inks(frame, limit);
+		ImageBuffer image = ImageBuffer.allocateRGBA8(width, height, ColorSpace.SRGB, maxBytes);
+		JpegBands bands = JpegBands(frame, self.storedColors(frame), inks, dim, image.bytes);
 		if (isOneScan) {
 			bands.decode(self.startScan(frame), workers, priority);
-			if (bands.lines == 0) {
-				throw FormatError(bands.problem || "");
-			}
 		} else {
 			JpegBlocks blocks = JpegBlocks(frame, frame.mcuRows);
 			self.collect(frame, dim, blocks);
-			bands.draw(blocks, self.completeRows, workers, priority);
+			bands.draw(blocks, self.damagedRow, self.stopRow, workers, priority);
 		}
-		string? problem = bands.problem || self.damage || self.inkProblem;
+		DecodedRows known = DecodedRows(height);
+		string? problem = bands.problem || self.damage;
 		if (problem != null) {
-			image.damaged(problem, bands.lines);
+			known.noteDamage(problem);
 		}
+		string? around = self.inkProblem;
+		if (around != null) {
+			known.noteAround(around);
+		}
+		known.add(bands.wholeLines, RowCheck.Unchecked);
+		known.add(bands.shownLines - bands.wholeLines, RowCheck.Unchecked, false);
+		known.finish(image);
 		ColorProfile? colors = self.colors(frame);
 		image.oriented(ExifReader.orientationOf(self.exifPayload));
 		return colors == null ? image : image.tagged(colors);
 	}
 
-	/// Collects the coefficients of an image from all of its scans. What is wrong after the first one goes into `damage`.
+	/// Collects the coefficients of an image from all of its scans. What is wrong with them goes into `damage`, `damagedRow` and
+	/// `stopRow`. Throws only if not even the first scan has any.
 	private void collect(JpegFrame frame, i64 dim, JpegBlocks blocks) {
 		JpegProgress progress = JpegProgress(frame);
-		self.readScan(frame, dim, blocks, progress);
 		try {
+			self.readScan(frame, dim, blocks, progress);
 			while (self.goOn()) {
 				self.readScan(frame, dim, blocks, progress);
 			}
 			return;
 		} catch (FormatError error) {
-			if (self.visitedBlocks > JpegDecoder.mostVisits(frame)) {
+			JpegScan? open = self.openScan;
+			if (self.visitedBlocks > JpegDecoder.mostVisits(frame) || (!self.hasReadScan && (open == null || open.mcuRowsBegun == 0))) {
 				throw error;
 			}
-			self.damage = error.message();
+			self.goWithout(error.message(), frame, dim, progress);
 		}
+	}
+
+	/// Notes what the image lacks if nothing more of the file can be read because of `problem`.
+	private void goWithout(string problem, JpegFrame frame, i64 dim, JpegProgress progress) {
+		i64 complete = frame.mcuRows;
 		JpegScan? open = self.openScan;
-		self.completeRows = open == null ? frame.mcuRows : open.mcuRowsRead;
 		if (open != null) {
+			complete = open.mcuRowsRead;
+			self.noteDamage(open);
+			self.stopRow = self.hasReadScan ? I64_MAX : open.mcuRowsBegun;
 			self.note(open, progress);
 		}
 		for component in frame.components {
@@ -559,12 +579,21 @@ class JpegDecoder {
 				component.quant = MemoryRange.allocate<i32>(JPEG_BLOCK_SIZE);
 			}
 			if (!progress.isComplete(component, JpegPixels.needsOnlyFirst(frame, dim, component) ? 1 : JPEG_BLOCK_SIZE)) {
-				self.completeRows = 0;
+				complete = 0;
 			}
 		}
-		if (self.completeRows == frame.mcuRows) {
-			// Only what follows the image is damaged or missing.
-			self.damage = null;
+		// Otherwise only what follows the image is damaged or missing.
+		if (complete < Math.min(self.damagedRow, frame.mcuRows)) {
+			self.damagedRow = complete;
+			self.damage = problem;
+		}
+	}
+
+	/// Notes what a scan found damaged and went on after.
+	private void noteDamage(JpegScan scan) {
+		if (scan.damagedRow < self.damagedRow) {
+			self.damagedRow = scan.damagedRow;
+			self.damage = scan.problem;
 		}
 	}
 
@@ -580,32 +609,27 @@ class JpegDecoder {
 	private void readScan(JpegFrame frame, i64 dim, JpegBlocks blocks, JpegProgress progress) {
 		// An eighth of the size needs none of the detail in a scan of later coefficients.
 		if (self.isProgressive && self.header.first > 0 && self.header.parts.length == 1 && JpegPixels.needsOnlyFirst(frame, dim, self.header.parts[0].component)) {
-			self.skipScan();
+			self.pos = JpegBitReader.nextSegment(self.bytes, self.pos);
 			return;
 		}
 		JpegScan scan = self.startScan(frame);
+		scan.canEndEarly = true;
 		self.openScan = scan;
 		scan.readInto(blocks);
 		while (scan.nextRow < scan.rows) {
 			scan.readRow(scan.nextRow);
 		}
-		self.pos = scan.reader.end();
+		self.pos = JpegBitReader.nextSegment(self.bytes, scan.reader.window.pos);
 		self.note(scan, progress);
+		self.noteDamage(scan);
 		self.openScan = null;
+		self.hasReadScan = true;
 	}
 
 	/// Notes what a scan gives to the coefficients.
 	private void note(JpegScan scan, JpegProgress progress) {
 		for part in scan.parts {
 			progress.add(part.component, scan.header.first, scan.header.last, u8(scan.shift));
-		}
-	}
-
-	/// Goes past the data of the current scan without decoding it.
-	private void skipScan() {
-		self.pos = JpegBitReader.nextMarker(self.bytes, self.pos);
-		while (self.pos < self.bytes.length - 1 && self.bytes[self.pos + 1] >= JPEG_RST0 && self.bytes[self.pos + 1] <= JPEG_RST7) {
-			self.pos = JpegBitReader.nextMarker(self.bytes, self.pos + 2);
 		}
 	}
 }

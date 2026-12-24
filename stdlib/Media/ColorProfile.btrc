@@ -1,8 +1,8 @@
 //! ColorProfile: what an image's stored values mean, from an ICC profile or a file's own color tags, and ICC writing.
 //!
 //! A profile that says the same as a `ColorSpace`, to within half an 8-bit step, has that as its `colorSpace`. Of any
-//! other, `Color.convertColorSpace` applies the curves and the matrix, or the table if the profile has one. A profile that
-//! btrc can't apply says why in `problem`, and keeps its bytes, so that an image can still be written with it.
+//! other, `Color.convertColorSpace` applies the table, or the curves and the matrix if it has no table that can be used. A
+//! profile that btrc can't apply says why in `problem`, and keeps its bytes, so that an image can still be written with it.
 
 import Library.Core.Bytes.{Bytes, CodecOps};
 import Library.Core.Text.UTF8;
@@ -249,6 +249,8 @@ public class ColorProfile {
 	string nameText;
 	/// The profile's table, which gives XYZ. The matrix only goes to daylight then, and the curves aren't used.
 	IccTable? table = null;
+	/// Why the profile's table can't be used, if its matrix and curves are used instead, or `null`.
+	string? tableProblem = null;
 	ToneCurve red;
 	ToneCurve green;
 	ToneCurve blue;
@@ -399,13 +401,28 @@ public class ColorProfile {
 			return ColorProfile.unusable(f"the profile is for {icc.colorSpaceTag.trim()} values, not RGB or gray", icc.description, bytes);
 		}
 		bool isLab = icc.connectsThroughLab;
-		IccTable? table = IccTable.of(icc, isGray ? 1 : 3, icc.findTag(isGray ? ICC_TAG_GRAY_CURVE : ICC_TAG_RED_CURVE) != null);
-		if (table != null) {
-			ToneCurve none = ToneCurve.formula(1.0);
-			ColorProfile out = ColorProfile(icc.description, none, none, none, iccToDaylight(), bytes, isGray, null, null);
-			out.table = table;
+		bool hasCurves = icc.findTag(isGray ? ICC_TAG_GRAY_CURVE : ICC_TAG_RED_CURVE) != null;
+		try {
+			IccTable? table = IccTable.of(icc, isGray ? 1 : 3, hasCurves);
+			if (table != null) {
+				ToneCurve none = ToneCurve.formula(1.0);
+				ColorProfile out = ColorProfile(icc.description, none, none, none, iccToDaylight(), bytes, isGray, null, null);
+				out.table = table;
+				return out;
+			}
+		} catch (FormatError error) {
+			if (!hasCurves) {
+				throw error;
+			}
+			ColorProfile out = ColorProfile.fromCurves(icc, isGray, isLab, bytes);
+			out.tableProblem = f"the table of the profile can't be used: {error.message()}";
 			return out;
 		}
+		return ColorProfile.fromCurves(icc, isGray, isLab, bytes);
+	}
+
+	/// The profile as its curves and, unless it is for gray, its matrix say.
+	private static ColorProfile fromCurves(IccProfile icc, bool isGray, bool isLab, MemoryRange<u8> bytes) {
 		if (isGray) {
 			// A gray profile without a table only has a curve: every gray is a shade of white, which is the same with any primaries.
 			ToneCurve stated = ColorProfile.curve(icc, ICC_TAG_GRAY_CURVE);

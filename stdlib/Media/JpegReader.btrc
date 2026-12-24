@@ -14,6 +14,8 @@ const i32 JPEG_ENTRY_RUN = 12;
 const i32 JPEG_ENTRY_NUMBER = 16;
 /// A symbol and its number take at most this many bits.
 const i64 JPEG_SYMBOL_BITS = 32;
+/// A restart marker whose number is up to this many too high comes after a gap. One whose number is higher is an old one.
+const i64 JPEG_LONGEST_GAP = 5;
 /// The size of a lossless difference that stands for 32768 and has no more bits.
 const i32 JPEG_MAX_DIFFERENCE_SIZE = 16;
 
@@ -197,7 +199,10 @@ class JpegBitReader {
 		while (at < self.data.length && self.data[at] == JPEG_MARKER_PREFIX) {
 			at += 1;
 		}
-		if (at == self.window.pos || at >= self.data.length) {
+		if (at >= self.data.length) {
+			throw FormatError("JPEG: the data of a scan ends too early");
+		}
+		if (at == self.window.pos) {
 			throw FormatError("JPEG: expected restart marker");
 		}
 		if (i64(self.data[at]) != i64(JPEG_RST0) + self.restarts % 8) {
@@ -207,14 +212,70 @@ class JpegBitReader {
 		self.window = JpegBitWindow(at + 1);
 	}
 
-	/// The position of the first marker after the data, or the end of the file if there is none.
+	/// The number of the marker at `at`, 0 to 7, less that of the next one that should come, modulo 8. -1 if there is no restart
+	/// marker.
+	@send private i64 aheadAt(i64 at) {
+		if (at >= self.data.length - 1 || self.data[at + 1] < JPEG_RST0 || self.data[at + 1] > JPEG_RST7) {
+			return -1;
+		}
+		return (i64(self.data[at + 1]) - i64(JPEG_RST0) - self.restarts) & 7;
+	}
+
+	/// Goes on after a place where the data is damaged or the next restart marker is missing: past the first marker from here on
+	/// that fits. Its number says how many intervals before it have no data, at most `most`. Returns that, or -1 if no marker
+	/// fits.
+	@send i64 findRestart(i64 most) {
+		i64 at = JpegBitReader.nextMarker(self.data, self.window.pos);
+		while (at < self.data.length - 1) {
+			if (self.data[at + 1] == JPEG_MARKER_PREFIX || self.data[at + 1] < JPEG_SOF0) {
+				// A fill byte, or a marker that no JPEG has.
+				at = JpegBitReader.nextMarker(self.data, at + 1);
+				continue;
+			}
+			i64 ahead = self.aheadAt(at);
+			if (ahead < 0) {
+				return -1;
+			}
+			i64 after = JpegBitReader.nextMarker(self.data, at + 2);
+			i64 aheadAfter = self.aheadAt(after);
+			// Followed by the one after the next, this is the next one with a wrong number.
+			if (ahead > 0 && (aheadAfter == 1 || (ahead > most && ahead <= JPEG_LONGEST_GAP))) {
+				ahead = 0;
+			}
+			// If the next one only comes after it, this one is a part of the damage.
+			if (ahead == 0 || (ahead <= JPEG_LONGEST_GAP && aheadAfter != 0)) {
+				self.restarts += ahead + 1;
+				self.window = JpegBitWindow(at + 2);
+				return ahead;
+			}
+			at = after;
+		}
+		return -1;
+	}
+
+	/// Whether there is more data before the next marker than the bits that fill up the last byte.
+	@send bool hasDataLeft() {
+		self.window.refill(self.data);
+		return self.window.count >= 8;
+	}
+
+	/// The position of the first marker after the data that isn't a restart marker, or the end of the file if there is none.
 	i64 end() {
 		self.requireData();
-		return JpegBitReader.nextMarker(self.data, self.window.pos);
+		return JpegBitReader.nextSegment(self.data, self.window.pos);
+	}
+
+	/// The position of the first marker from `pos` on that isn't a restart marker, or the end of the file if there is none.
+	static i64 nextSegment(MemoryRange<u8> data, i64 pos) {
+		i64 at = JpegBitReader.nextMarker(data, pos);
+		while (at < data.length - 1 && data[at + 1] >= JPEG_RST0 && data[at + 1] <= JPEG_RST7) {
+			at = JpegBitReader.nextMarker(data, at + 2);
+		}
+		return at;
 	}
 
 	/// The position of the first marker from `pos` on, or the end of the file if there is none.
-	static i64 nextMarker(MemoryRange<u8> data, i64 pos) {
+	@send static i64 nextMarker(MemoryRange<u8> data, i64 pos) {
 		for (i64 at = pos; at < data.length - 1; at += 1) {
 			if (data[at] == JPEG_MARKER_PREFIX && data[at + 1] != JPEG_STUFF_ZERO) {
 				return at;

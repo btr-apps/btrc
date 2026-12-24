@@ -122,8 +122,6 @@ void main() {
                 far = max(abs(a - b) for a, b in zip(got, color))
                 self.assertLessEqual(far, {"mft1": 3, "ycck": 3}.get(name, 1), f"{name} {inks}: {got}, not {color}")
 
-    # Today the memory isn't counted, and the colors of this small image take 14 MB for a moment.
-    @unittest.expectedFailure
     def test_the_colors_of_inks_count_against_the_limit(self):
         profile = ink_profile(color_table("mAB ", (2, 2, 2, 200), lambda c, m, y, k: (1 - (c + m + y + k) / 4, 0.5, 0.5)), 4)
         self.path("inks.jpg", solid_jpeg((200, 100, 50, 220), adobe(0), jpeg_profile(profile), ids=(1, 2, 3, 4)))
@@ -131,7 +129,8 @@ void main() {
 void main() {
 	MemoryRange<u8> file = File.readBytes("DIR/inks.jpg");
 	i64 needed = 0;
-	for most in [8192, 600000, 1000000] {
+	Vector<i64> limits = [8192, 600000, 1000000];
+	for most in limits {
 		try {
 			ImageBuffer image = JpegCodec.decode(file, needed > 0 ? needed : most);
 			Console.print(f"{needed} {image.problem || "whole"}");
@@ -223,9 +222,7 @@ void main() {
         files["beside"] = png(1, 2, [bytes(COLOR)], png_profile(beside))
         files["measured"] = png(len(colors), 2, [bytes(v for color in colors for v in color)], png_profile(
             beside.replace(b"rTRC", b"none").replace(b"rXYZ", b"nada")))
-        files["cut"] = png(1, 2, [bytes(COLOR)], png_profile(icc("Cut", P3, 2.2, connection=b"Lab ", tables=[(b"A2B0", tables["mab"][2][:60])])))
         got = self.converted(files)
-        self.assertRegex(got.pop("cut"), "^the profile can't be read: .*(cut off|truncated)")
         want = {name: [srgb_of_lab(color, black) for color in expected] for name, (_, _, _, expected, black) in tables.items()}
         want["measured"] = want["mft2"]
         want["beside"] = [as_srgb(COLOR, P3, lambda v: v ** (round(2.2 * 256) / 256))]
@@ -235,8 +232,6 @@ void main() {
                 far = max(abs(a - b) for a, b in zip(map(int, pixel.split()), color))
                 self.assertLessEqual(far, {"mft1": 3}.get(name, 1), f"{name}: {line}, not {want[name]}")
 
-    # Today a table without a grid makes a profile useless, and so does a damaged table beside a good matrix.
-    @unittest.expectedFailure
     def test_a_profile_is_used_as_far_as_it_is_good(self):
         colors = [(0, 0, 0), (255, 255, 255), (204, 100, 50), (10, 200, 90)]
         table = color_table("mAB ", (2, 2, 2), lambda *v: v)
@@ -249,12 +244,12 @@ void main() {
         got = self.converted({
             "bare": file(profile(bare)), "cut": file(cut), "alone": file(cut.replace(b"rTRC", b"none").replace(b"rXYZ", b"nada")),
             "gray": png(len(shades), 0, [bytes(shades)], png_profile(profile(table[:60], kind=b"GRAY")))})
-        self.assertRegex(got.pop("alone"), "^the profile can't be read: .*cut off$")
+        self.assertRegex(got.pop("alone"), "^the profile can't be read: .*(cut off|truncated)")
         through = [tuple((0.8 * (v / 255) ** 1.5 + 0.1) ** 1.25 for v in color) for color in colors]
         gamma = round(2.2 * 256) / 256
         want = {
             "bare": ([srgb_of_lab((100 * v[0], 255 * v[1] - 128, 255 * v[2] - 128), 0.0034731) for v in through], None),
-            "cut": ([as_srgb(color, P3, lambda v: v ** gamma) for color in colors], "the table of the profile can't be used: .*cut off"),
+            "cut": ([as_srgb(color, P3, lambda v: v ** gamma) for color in colors], "the table of the profile can't be used: .*(cut off|truncated).*"),
             "gray": ([srgb_of_lab((100 * (v / 255) ** gamma, 0, 0)) for v in shades], "the table of the profile can't be used: .*"),
         }
         for name, (expected, problem) in want.items():

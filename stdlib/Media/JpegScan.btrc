@@ -64,6 +64,15 @@ class JpegScan {
 	JpegBitReader reader;
 	i64 restartInterval;
 	i64 untilRestart;
+	/// The place of the next MCU to read in its row, and, counted over all rows, the one where the data goes on. Those before that
+	/// which weren't read are lost: they have no coefficients.
+	i64 column = 0;
+	i64 resumeAt = 0;
+	/// Whether other scans can follow that need nothing of this one, so that it may end early if it has restart markers.
+	bool canEndEarly = false;
+	/// The first row of the frame's MCUs for which anything is damaged or lost, and why, unless an error ends the scan there.
+	i64 damagedRow = I64_MAX;
+	string? problem = null;
 	/// The first row of MCUs that there is room for.
 	i64 firstRow = 0;
 	/// How many blocks still have nothing more in this scan.
@@ -135,13 +144,12 @@ class JpegScan {
 		return self.columns * self.rows * perMcu;
 	} }
 
-	/// How many rows of the frame's MCUs the scan has read whole.
-	i64 mcuRowsRead { get {
-		if (self.nextRow >= self.rows) {
-			return self.frame.mcuRows;
-		}
-		return self.parts.length == 1 ? self.nextRow / self.parts[0].component.vSamp : self.nextRow;
-	} }
+	/// How many rows of the frame's MCUs the scan has read whole, and how many it has read any of.
+	i64 mcuRowsRead { get => self.nextRow >= self.rows ? self.frame.mcuRows : (self.nextRow / self.rowsPerMcu); }
+	i64 mcuRowsBegun { get => JpegFrame.unitsFor(self.nextRow + (self.nextRow < self.rows && self.column > 0 ? 1 : 0), self.rowsPerMcu); }
+
+	/// How many of the scan's rows are in one of the frame's rows of MCUs.
+	@send private i64 rowsPerMcu { get => self.parts.length == 1 ? self.parts[0].component.vSamp : 1; }
 
 	/// Finds the places for `readBand` in a scan that nothing was read of. Returns false if there are more than `mostRows` rows
 	/// from one to the next, or if the restart markers aren't those that the file should have.
@@ -200,13 +208,19 @@ class JpegScan {
 		self.readInto(blocks);
 		self.reader.window = JpegBitWindow(self.places[first / self.rowStep]);
 		self.reader.restarts = first * self.columns / self.restartInterval;
+		self.resumeAt = 0;
+		self.damagedRow = I64_MAX;
 		self.begin();
 		for (i64 row = first; row < end; row += 1) {
 			self.readRow(row);
 		}
-		if (end < self.rows) {
+		if (end < self.rows && self.untilRestart == 0) {
 			// The data must end where the marker is.
-			self.reader.restart();
+			try {
+				self.restart();
+			} catch (FormatError error) {
+				self.recover(error);
+			}
 		}
 	}
 
@@ -219,14 +233,32 @@ class JpegScan {
 		}
 	}
 
-	/// Reads the row `row` of the scan.
+	/// Reads the row `row` of the scan. Where data is damaged it goes on at the next restart marker, and throws if there is none.
 	@send void readRow(i64 row) {
+		self.column = 0;
+		while (self.column < self.columns) {
+			i64 lost = self.resumeAt - row * self.columns - self.column;
+			if (lost > 0) {
+				self.column = Math.min(self.column + lost, self.columns);
+				continue;
+			}
+			try {
+				self.readUnits(row);
+			} catch (FormatError error) {
+				self.recover(error);
+			}
+		}
+		self.nextRow = row + 1;
+	}
+
+	/// Reads the MCUs of the row `row` from `column` on.
+	@send private void readUnits(i64 row) {
 		bool isSingle = self.parts.length == 1;
-		i64 column = 0;
-		while (column < self.columns) {
+		while (self.column < self.columns) {
 			if (self.restartInterval > 0 && self.untilRestart == 0) {
 				self.restart();
 			}
+			i64 column = self.column;
 			i64 taken = 1;
 			if (isSingle) {
 				JpegScanPart part = self.parts[0];
@@ -245,10 +277,41 @@ class JpegScan {
 				self.readUnit(row, column);
 			}
 			self.untilRestart -= taken;
-			column += taken;
+			self.column = column + taken;
 		}
 		self.reader.requireData();
-		self.nextRow = row + 1;
+	}
+
+	/// Finds where the data goes on after `error`. Throws it if that is nowhere, so that the rest of the scan is missing.
+	@send private void recover(FormatError error) {
+		i64 interval = self.restartInterval;
+		if (interval == 0) {
+			throw error;
+		}
+		JpegBitReader reader = self.reader;
+		i64 total = self.rows * self.columns;
+		i64 current = reader.restarts;
+		// If all of the current interval was read and its data ends there, only what follows it is missing or damaged.
+		bool isRead = self.untilRestart == 0 && reader.window.count >= 0;
+		bool isAtEnd = isRead && !reader.hasDataLeft();
+		i64 left = JpegFrame.unitsFor(total, interval) - current - 2;
+		i64 gap = left < 0 ? -1 : reader.findRestart(left);
+		if (gap < 0) {
+			i64 next = JpegBitReader.nextMarker(reader.data, reader.window.pos);
+			if (!self.canEndEarly || next >= reader.data.length - 1) {
+				throw error;
+			}
+			self.resumeAt = total;
+		} else {
+			self.resumeAt = reader.restarts * interval;
+			self.begin();
+		}
+		i64 first = isRead && (isAtEnd || gap != 0) ? current + 1 : current;
+		i64 row = first * interval / self.columns / self.rowsPerMcu;
+		if (row < self.damagedRow) {
+			self.damagedRow = row;
+			self.problem = error.text;
+		}
 	}
 
 	/// Reads the blocks of all components in one MCU.
@@ -284,6 +347,9 @@ class JpegScan {
 	}
 
 	@send private void restart() {
+		if (self.reader.hasDataLeft()) {
+			throw FormatError("JPEG: expected restart marker");
+		}
 		self.reader.restart();
 		self.begin();
 	}

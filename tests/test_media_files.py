@@ -228,8 +228,6 @@ void main() {
 """.replace("COUNT", str(len(lines))).replace("DIR", self._tmp.name))
         self.assertEqual(got, wanted)
 
-    # Today the coefficients and the image share one limit, 0 is "out of memory" for a JPEG, and an error only says that.
-    @unittest.expectedFailure
     def test_an_error_names_the_limit_and_what_was_needed(self):
         flat = [[128] * 64 for _ in range(64)]
         self.path("one.jpg", dct_jpeg([flat] * 3, [(1, 1)] * 3))
@@ -392,11 +390,11 @@ void main() {
         self.assertEqual(got, {
             "gray.jpg": f"32 rows, then nothing: {ends(32)}",
             "color.jpg": f"47 rows, then nothing: {ends(47)}",
-            "swapped.jpg": "48 rows, then nothing: JPEG: mismatched restart marker sequence, so only 48 of 96 rows are whole",
+            "swapped.jpg": "48 rows, then 48 more: JPEG: mismatched restart marker sequence, so only 48 of 96 rows are whole",
             "start.jpg": "JPEG: the data of a scan ends too early",
             "end.jpg": "96 rows, then nothing: whole",
             "fine.jpg": f"40 rows, then less detail: {ends(40)}",
-            "fine-start.jpg": "JPEG: the data of a scan ends too early",
+            "fine-start.jpg": f"0 rows, then less detail: {ends(0)}",
             "fine-end.jpg": "96 rows, then nothing: whole",
             "fine-header.jpg": "0 rows, then less detail: JPEG: truncated SOS header, so only 0 of 96 rows are whole",
             "soft.jpg": f"0 rows, then less detail: {ends(0)}",
@@ -528,8 +526,6 @@ void main() {
             "more.png": "30 rows, then nothing: whole",
         })
 
-    # Today a JPEG that ends before a restart marker says that the marker is missing.
-    @unittest.expectedFailure
     def test_images_made_from_a_damaged_one_say_so(self):
         gray = dct_jpeg([[[100 + x + y for x in range(40)] for y in range(48)]], [(1, 1)], segment(0xE1, b"Exif\0\0" + oriented(6)), restart=5)
         self.path("cut.jpg", gray[:gray.index(b"\xff\xd3")])

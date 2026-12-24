@@ -67,8 +67,8 @@ void main() {
 
     def test_the_coefficients_count_against_the_limit(self):
         flat = [[128] * 64 for _ in range(64)]
-        self.path("one.jpg", dct_jpeg([flat], [(1, 1)]))
-        self.path("many.jpg", dct_jpeg([flat], [(1, 1)], progressive=True))
+        self.path("one.jpg", dct_jpeg([flat] * 3, [(1, 1)] * 3))
+        self.path("many.jpg", dct_jpeg([flat] * 3, [(1, 1)] * 3, progressive=True))
         lines = self.run_media("""
 void decode(string name, i64 most) {
 	try {
@@ -142,8 +142,6 @@ void main() {
         parts = [line.split("|") for line in lines]
         return {name: (said, [int(n) for n in blocks.split()]) for name, (said, blocks) in zip(files, parts)}
 
-    # Today everything after a missing marker is lost, and a picture whose first row has one is refused.
-    @unittest.expectedFailure
     def test_a_missing_restart_marker_costs_one_interval(self):
         light = [[round(128 + 40 * math.sin(x / 5) + 30 * math.cos(y / 7)) for x in range(self.WIDTH)] for y in range(self.HEIGHT)]
         files, wanted = {}, {}
@@ -174,7 +172,7 @@ void main() {
         # An interval whose own data is damaged costs no other one.
         whole = dct_jpeg([light], [(1, 1)], restart=6)
         markers = [i for i in range(len(whole)) if whole[i] == 0xFF and 0xD0 <= whole[i + 1] <= 0xD7]
-        for number, damage in enumerate((b"\xfe\xfe\xfe", b"", bytes(40))):
+        for number, damage in enumerate((b"\xfe\xfe\xfe", b"", bytes(40), b"\xff\xd7")):
             damaged = whole[:markers[2] + 8] + damage + whole[markers[3] - (6 if damage else 0):]
             said, blocks = self.wrong_blocks({f"inside{number}": (whole, damaged)})[f"inside{number}"]
             self.assertRegex(said, "^24 rows, JPEG: .*, so only 24 of 96 rows are whole$")

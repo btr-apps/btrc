@@ -3,7 +3,7 @@
 //! Such a profile has a table of measured colors with curves around it. `InkTable` works out its sRGB colors once for a grid of
 //! inks, and every pixel lies between five neighbors in that.
 
-import Library.Media.{Color, ColorProfile, ColorTables, IccProfile, IccTable, ImageHeaders};
+import Library.Media.{Color, ColorProfile, ColorTables, DecodeLimit, IccProfile, IccTable, ImageHeaders};
 
 const u32 ICC_SPACE_CMYK = 0x434D594B;
 
@@ -11,6 +11,7 @@ const i64 INK_COUNT = 4;
 /// Every 15th of the 256 values of an ink has a place in the grid.
 const i64 INK_STEP = 15;
 const i64 INK_NODES = 18;
+const i64 INK_COLORS = INK_NODES * INK_NODES * INK_NODES * INK_NODES;
 /// The numbers for a color in the grid are its 8 bits times this, so that 15 parts of them have 11 bits below the point.
 const f64 INK_SCALE = 2048.0 / 15.0;
 const i64 INK_CURVE_STEPS = 1024;
@@ -18,11 +19,10 @@ const i64 INK_CURVE_STEPS = 1024;
 /// The sRGB colors for a grid of the light that each ink lets through, which is how JPEGs store them: 255 is no ink.
 class InkTable {
 	/// The colors, those for the values of black next to each other.
-	MemoryRange<u16> colors = MemoryRange.allocate<u16>(INK_NODES * INK_NODES * INK_NODES * INK_NODES * 3);
+	MemoryRange<u16> colors = MemoryRange.allocate<u16>(INK_COLORS * 3);
 
 	private InkTable(IccTable table) {
 		f32x3x3 toLinear = Color.matrixFromXyzD65(ColorSpace.SRGB) * iccToDaylight();
-		MemoryRange<f32> values = table.valuesForNodes(INK_NODES);
 		// The curve of sRGB by the square root of the light, which makes it almost straight.
 		MemoryRange<f32> curve = MemoryRange.allocate<f32>(INK_CURVE_STEPS + 1);
 		for (i64 i = 0; i < curve.length; i += 1) {
@@ -30,12 +30,12 @@ class InkTable {
 			curve[i] = f32(Color.linearToSrgb(root * root) * 255.0 * INK_SCALE);
 		}
 		MemoryRange<u16> colors = self.colors;
-		for (i64 i = 0; i + 2 < values.length && i + 2 < colors.length; i += 3) {
-			f32x3 linear = toLinear * table.finish(f32x3(values[i], values[i + 1], values[i + 2]));
-			colors[i] = InkTable.stored(curve, linear.x);
-			colors[i + 1] = InkTable.stored(curve, linear.y);
-			colors[i + 2] = InkTable.stored(curve, linear.z);
-		}
+		table.eachColor(INK_NODES, (i, light) => {
+			f32x3 linear = toLinear * light;
+			colors[i * 3] = InkTable.stored(curve, linear.x);
+			colors[i * 3 + 1] = InkTable.stored(curve, linear.y);
+			colors[i * 3 + 2] = InkTable.stored(curve, linear.z);
+		});
 	}
 
 	private static u16 stored(MemoryRange<f32> curve, f32 linear) {
@@ -45,16 +45,18 @@ class InkTable {
 		return u16(curve[low] * (1.0 - share) + curve[low + 1] * share + 0.5);
 	}
 
-	/// The colors of a profile. Throws `FormatError` if it isn't one for CMYK or can't be read.
-	static InkTable fromIcc(MemoryRange<u8> bytes) {
+	/// The colors of a profile. Throws `FormatError` if it isn't one for CMYK or can't be read. The memory for this table and for
+	/// the profile's grid counts against `limit`.
+	static InkTable fromIcc(MemoryRange<u8> bytes, DecodeLimit limit) {
 		IccProfile icc = IccProfile.parse(bytes);
 		if (icc.header.colorSpace != ICC_SPACE_CMYK) {
 			throw FormatError(f"it is for {icc.colorSpaceTag.trim()} values, not CMYK");
 		}
-		IccTable? table = IccTable.of(icc, INK_COUNT, false);
+		IccTable? table = IccTable.of(icc, INK_COUNT, false, limit);
 		if (table == null) {
 			throw FormatError("it has no table for colors");
 		}
+		limit.take(INK_COLORS * 3 * 2);
 		return InkTable(table);
 	}
 

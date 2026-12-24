@@ -70,8 +70,12 @@ public class JpegCodec {
 	/// the image's `problem` says why the profile wasn't used.
 	///
 	/// A file that was cut off or damaged after its first scan began gives the picture as far as it goes: the image's `problem`
-	/// says so, and its first `completeRows` rows are whole. The rows after them are empty, or have less detail in a progressive
-	/// file. Without any whole row it is an error. At most `maxBytes` bytes are used, with those for a file of several scans.
+	/// says so, and its first `completeRows` rows are whole. If the file has restart markers, one that is missing or data that is
+	/// damaged costs the part up to the next marker, which is gray or has less detail. What the file has nothing for is empty.
+	/// Without any row it is an error.
+	///
+	/// The image has at most `maxBytes` bytes. A file of several scans and the ink colors of a profile need memory besides, and
+	/// may take as many bytes again. The error says which of the two was too much, and how many bytes it takes.
 	///
 	/// The pixels are as the file stores them, which can be sideways: `orientation` says how, and `upright` turns them.
 	///

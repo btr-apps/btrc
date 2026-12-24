@@ -209,7 +209,7 @@ public class ImageBuffer {
 	public string? problem { get {
 		string? found = self.fileProblem;
 		ColorProfile? profile = self.imgProfile;
-		return found != null || profile == null ? found : profile.problem;
+		return found != null || profile == null ? found : (profile.problem || profile.tableProblem);
 	} }
 
 	/// How many rows, from the top, are whole: they have all that the file should have for them, and if the format has checksums

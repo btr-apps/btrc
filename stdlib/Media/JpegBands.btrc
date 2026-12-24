@@ -55,13 +55,18 @@ class JpegBands {
 	/// Whether each band is done, and how many are before the first that isn't. `lock` guards them and the next two.
 	Vector<bool> isDone = Vector<bool>();
 	i64 doneCount = 0;
-	/// The first row of MCUs that could not be read, and why, or `BAND_BROKEN` if something else went wrong.
+	/// The first row of MCUs that could not be read, and why, or `BAND_BROKEN` if something else went wrong. No row after it is there.
 	i64 stopRow = I64_MAX;
 	IError? error = null;
+	/// The first row of MCUs that is damaged or lacks detail while others after it are there, and why, if that isn't known elsewhere.
+	i64 damagedRow = I64_MAX;
+	string? damage = null;
 	Mutex lock = Mutex();
 	CondVar changed = CondVar();
-	/// Once the image was drawn: how many of its lines are complete, and what was wrong with the data if not all are.
-	i64 lines = 0;
+	/// Once the image was drawn: how many of its lines are whole and how many are there, from the top, and what was wrong with the
+	/// data.
+	i64 wholeLines = 0;
+	i64 shownLines = 0;
 	string? problem = null;
 
 	/// For an image with `dim` pixels for every 8 of the file, into `out`.
@@ -95,9 +100,11 @@ class JpegBands {
 		}
 	}
 
-	/// Draws an image from the coefficients of all of its rows. Those from the row of MCUs `complete` on lack detail.
-	void draw(JpegBlocks all, i64 complete, WorkScheduler? workers, WorkPriority priority) {
-		self.stopRow = complete;
+	/// Draws an image from the coefficients of all of its rows. The row of MCUs `damaged` is the first that lacks any of its detail,
+	/// and `stop` the first without any.
+	void draw(JpegBlocks all, i64 damaged, i64 stop, WorkScheduler? workers, WorkPriority priority) {
+		self.damagedRow = damaged;
+		self.stopRow = stop;
 		if (workers == null || self.helpers(workers) == 0) {
 			JpegPixels pixels = JpegPixels(self.frame, self.colors, self.inks, self.dim, self.out);
 			for (i64 row = 0; row < self.frame.mcuRows; row += 1) {
@@ -126,6 +133,7 @@ class JpegBands {
 				}
 				pixels.add(blocks, row);
 			}
+			self.noteDamage(scan);
 			self.conclude(pixels);
 			return;
 		}
@@ -156,6 +164,7 @@ class JpegBands {
 				self.askForHelp(workers, priority);
 			}
 			self.waitFor(self.ready.get(MemoryOrder.Acquire));
+			self.noteDamage(scan);
 			self.conclude(self.tools[0].pixels);
 		} finally {
 			self.waitFor(self.ready.get(MemoryOrder.Acquire));
@@ -202,19 +211,16 @@ class JpegBands {
 		self.out = MemoryRange.allocate<u8>(0);
 	}
 
-	/// Says how much of the image is there after all bands are done, and makes the rest empty if the data was damaged: other
-	/// threads may have drawn what follows. Throws an error that isn't one of the file.
+	/// Says how much of the image is there after all bands are done. Other threads may have drawn what follows a row that could not be
+	/// read, so whoever has the image makes that empty. Throws an error that isn't one of the file.
 	private void conclude(JpegPixels pixels) {
 		IError? error = self.error;
 		if (error != null && self.stopRow == BAND_BROKEN) {
 			throw error;
 		}
-		self.lines = pixels.linesBefore(self.stopRow);
-		if (error == null) {
-			return;
-		}
-		self.problem = error.message();
-		self.out.sliceFrom(self.lines * pixels.width * 4).fill(0);
+		self.shownLines = pixels.linesBefore(self.stopRow);
+		self.wholeLines = pixels.linesBefore(Math.min(self.damagedRow, self.stopRow));
+		self.problem = error != null && self.stopRow < self.damagedRow ? error.message() : self.damage;
 	}
 
 	/// Waits until the first `count` bands are done. As long as a band is ready that no other thread has taken, this one does its
@@ -271,6 +277,19 @@ class JpegBands {
 		}
 	}
 
+	/// Notes the first row of MCUs that is damaged in what `scan` read. The first of these rows counts.
+	@send private void noteDamage(JpegScan scan) {
+		self.lock.lock();
+		try {
+			if (scan.damagedRow < self.damagedRow) {
+				self.damagedRow = scan.damagedRow;
+				self.damage = scan.problem;
+			}
+		} finally {
+			self.lock.unlock();
+		}
+	}
+
 	/// There are as many as there can be threads, so one is always free soon.
 	@send private JpegBandTools takeTools() {
 		i64 at = 0;
@@ -295,6 +314,7 @@ class JpegBands {
 					end = scan.nextRow;
 					self.stopAt(end, error);
 				}
+				self.noteDamage(scan);
 			}
 			for (i64 row = from; row < end; row += 1) {
 				tools.pixels.add(blocks, row);
