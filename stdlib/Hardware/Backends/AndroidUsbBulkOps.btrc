@@ -1,0 +1,12 @@
+//! Package-internal Android NDK `USBDEVFS_BULK` typed `ioctl` helper avoiding flat `ioctl` name collision.
+
+import Library.Hardware.Backends.RawAndroidUsbBulk;
+
+/// Submits one typed `struct usbdevfs_bulktransfer` `USBDEVFS_BULK` ioctl on Android `fd`.
+i32 androidUsbBulkIoctl(i32 fd, u8 endpointAddress, u32 timeoutMs, MemoryRange<u8> payload) {
+	UsbBulkTransfer req = UsbBulkTransfer();
+	req.setEp(u32(endpointAddress));
+	req.setTimeout(timeoutMs);
+	req.setData(payload);
+	return ioctl(fd, u32(USBDEVFS_BULK()), req);
+}

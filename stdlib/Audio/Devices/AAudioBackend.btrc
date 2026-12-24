@@ -4,21 +4,33 @@ import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.RawAAudio;
 import Library.Core.Atomic;
 
+const i64 AAUDIO_MAX_CHANNELS = 8;
+
 /// Preallocated real-time render state shared with `AAudioDataCallback` (zero allocations inside callback).
 class AAudioRenderState {
 	public IAudioRenderCallback callback;
+	public AudioStreamDirection direction;
 	public MemoryRange<f32> renderL;
 	public MemoryRange<f32> renderR;
+	public MemoryRange<f32> interleaved;
+	public MemoryRange<u8> interleavedBytes;
 	public i64 maxFrames;
+	public Atomic<i32> channels;
 	public Atomic<bool> active;
 	public Atomic<i64> callbackCounter;
 	public Atomic<i64> xrunCounter;
 
-	public AAudioRenderState(IAudioRenderCallback callback, i64 maxFrames) {
+	public AAudioRenderState(IAudioRenderCallback callback, AudioStreamDirection direction, i64 maxFrames, i32 initialChannels) {
 		self.callback = callback;
+		self.direction = direction;
 		self.maxFrames = maxFrames;
+		i32 ch = initialChannels > 0 ? initialChannels : 2;
 		self.renderL = MemoryRange.allocate<f32>(maxFrames);
 		self.renderR = MemoryRange.allocate<f32>(maxFrames);
+		MemoryRange<f32> inter = MemoryRange.allocate<f32>(maxFrames * AAUDIO_MAX_CHANNELS);
+		self.interleaved = inter;
+		self.interleavedBytes = inter.asBytes();
+		self.channels = Atomic<i32>(ch);
 		self.active = Atomic<bool>(true);
 		self.callbackCounter = Atomic<i64>(0);
 		self.xrunCounter = Atomic<i64>(0);
@@ -222,8 +234,8 @@ public class AAudioBackend implements IAudioDeviceBackend {
 		}
 
 		i64 maxCbFrames = config.bufferFrames > 0 ? Math.max(config.bufferFrames * 4, 4096) : 4096;
-		AAudioRenderState state = AAudioRenderState(callback, maxCbFrames);
-		AAudioDataCallback dataCb = AAudioDataCallback((u64 streamPtr, u64 audioDataPtr, i32 numFrames) => {
+		AAudioRenderState state = AAudioRenderState(callback, config.direction, maxCbFrames, reqCh > 0 ? reqCh : 2);
+		AAudioDataCallback dataCb = AAudioDataCallback((ForeignReadView streamView, ForeignWriteView audioData, i32 numFrames) => {
 			if (!state.active.get(MemoryOrder.Acquire)) {
 				return i32(1);
 			}
@@ -232,8 +244,66 @@ public class AAudioBackend implements IAudioDeviceBackend {
 				count = state.maxFrames;
 				state.xrunCounter.add(1, MemoryOrder.Relaxed);
 			}
-			if (count > 0) {
-				state.callback.render(state.renderL, state.renderR, count);
+			if (count > 0 && !audioData.isNull()) {
+				i64 ch = i64(state.channels.get(MemoryOrder.Acquire));
+				if (ch <= 0) {
+					ch = 2;
+				}
+				MemoryRange<f32> rl = state.renderL;
+				MemoryRange<f32> rr = state.renderR;
+				MemoryRange<f32> inter = state.interleaved;
+				if (state.direction == AudioStreamDirection.Input) {
+					for (i64 i = 0; i < count; i += 1) {
+						i64 base = i * ch * 4;
+						f32 l = audioData.readF32At(base);
+						f32 r = ch >= 2 ? audioData.readF32At(base + 4) : l;
+						if (i >= 0 && i < rl.length) {
+							rl[i] = l;
+						}
+						if (i >= 0 && i < rr.length) {
+							rr[i] = r;
+						}
+					}
+					state.callback.capture(rl, rr, count);
+				} else {
+					rl.tryFillRange(0.0, 0, count);
+					rr.tryFillRange(0.0, 0, count);
+					state.callback.render(rl, rr, count);
+					i64 totalSamples = count * ch;
+					i64 byteCount = totalSamples * 4;
+					if (totalSamples <= inter.length && byteCount <= state.interleavedBytes.length) {
+						for (i64 i = 0; i < count; i += 1) {
+							i64 base = i * ch;
+							i64 b1 = base + 1;
+							if (i >= 0 && i < rl.length && base >= 0 && base < inter.length) {
+								inter[base] = rl[i];
+							}
+							if (ch >= 2 && i >= 0 && i < rr.length && b1 >= 0 && b1 < inter.length) {
+								inter[b1] = rr[i];
+							}
+							for (i64 c = 2; c < ch; c += 1) {
+								i64 off = base + c;
+								if (off >= 0 && off < inter.length) {
+									inter[off] = f32(0.0);
+								}
+							}
+						}
+						audioData.writeBytesRangeAt(0, state.interleavedBytes, 0, byteCount);
+					} else {
+						for (i64 i = 0; i < count; i += 1) {
+							i64 base = i * ch * 4;
+							if (i >= 0 && i < rl.length) {
+								audioData.writeF32At(base, rl[i]);
+							}
+							if (ch >= 2 && i >= 0 && i < rr.length) {
+								audioData.writeF32At(base + 4, rr[i]);
+							}
+							for (i64 c = 2; c < ch; c += 1) {
+								audioData.writeF32At(base + c * 4, f32(0.0));
+							}
+						}
+					}
+				}
 			}
 			state.callbackCounter.add(1, MemoryOrder.Release);
 			return i32(0);
@@ -251,6 +321,9 @@ public class AAudioBackend implements IAudioDeviceBackend {
 			actualRate = AAudioStream_getSampleRate(stOpt);
 			actualBurst = AAudioStream_getFramesPerBurst(stOpt);
 			actualCh = AAudioStream_getChannelCount(stOpt);
+			if (actualCh > 0) {
+				state.channels.set(actualCh, MemoryOrder.Release);
+			}
 		} catch (IError e) {
 			if (stOpt != null) {
 				stOpt.close();

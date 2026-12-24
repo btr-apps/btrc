@@ -1,17 +1,16 @@
 //! Android NDK (`android`) USB & HID transport bridge over C11 `linux/usbdevice_fs.h` and `linux/hidraw.h`.
 //!
 //! Operates directly on the file descriptor granted by Android `UsbManager` / `UsbDeviceConnection.getFileDescriptor()`
-//! (passed via `fromFileDescriptor`), or opens accessible `/dev/hidraw*` / `/dev/bus/usb/*` nodes when permitted.
+//! (passed via `fromFileDescriptor`), or opens accessible `/dev/hidraw*` / `/dev/bus/usb/BBB/DDD` nodes when permitted.
 
 import Library.Core.Bytes.CodecOps;
+import Library.Hardware.Backends.AndroidUsbBulkOps;
 import Library.Hardware.Backends.HardwareTypes;
 import Library.Hardware.Backends.RawAndroidHw;
 import Library.Hardware.Hid;
 import Library.Hardware.Usb;
 
 const i64 ANDROID_HID_MAX_REPORT_BYTES = 4096;
-const i64 ANDROID_USB_BULK_STRUCT_BYTES = 24;
-const i64 ANDROID_PTR_STR_CAP = 32;
 const u32 ANDROID_USB_DEFAULT_TIMEOUT_MS = 1000;
 const u64 ANDROID_IOC_WRITE = 1;
 const u64 ANDROID_IOC_READ = 2;
@@ -21,38 +20,15 @@ u64 androidIoc(u64 dir, u64 iocType, u64 nr, u64 size) {
 	return (dir << 30) | (size << 16) | (iocType << 8) | nr;
 }
 
-u64 parseAndroidHexPtr(string text) {
-	MemoryRange<u8> bytes = text.toBytes();
-	u64 acc = 0;
-	i64 i = 0;
-	if (bytes.length >= 2 && bytes[0] == u8(48) && (bytes[1] == u8(120) || bytes[1] == u8(88))) {
-		i = 2;
+string formatAndroidUsbDigits(u8 value) {
+	i64 v = i64(value);
+	if (v < 10) {
+		return f"00{v}";
 	}
-	while (i < bytes.length) {
-		u8 c = bytes[i];
-		u64 digit = 0;
-		if (c >= u8(48) && c <= u8(57)) {
-			digit = u64(c - u8(48));
-		} else if (c >= u8(97) && c <= u8(102)) {
-			digit = u64(c - u8(87));
-		} else if (c >= u8(65) && c <= u8(70)) {
-			digit = u64(c - u8(55));
-		} else {
-			break;
-		}
-		acc = (acc << 4) | digit;
-		i += 1;
+	if (v < 100) {
+		return f"0{v}";
 	}
-	return acc;
-}
-
-u64 androidBufAddress(AndroidHwBuf ptr) {
-	MemoryRange<i8> buf = MemoryRange.allocate<i8>(ANDROID_PTR_STR_CAP);
-	i32 n = snprintf(buf, "%p", ptr);
-	if (n <= 0) {
-		return 0;
-	}
-	return parseAndroidHexPtr(string.fromBytes(buf.asBytes(), Math.min(i64(n), buf.length)));
+	return f"{v}";
 }
 
 /// Android NDK HID transport over an inherited/opened hidraw file descriptor (`IHidTransport`).
@@ -89,37 +65,21 @@ public class AndroidHidTransport implements IHidTransport {
 
 	public MemoryRange<u8> readDescriptor() {
 		i32 fd = self.requireFd();
-		AndroidHwBuf? sizePtr = null;
-		AndroidHwBuf? descPtr = null;
-		try {
-			AndroidHwBuf sp = calloc(1, 4);
-			sizePtr = sp;
-			ioctl(fd, u64(HIDIOCGRDESCSIZE()), sp);
-			MemoryRange<u32> szBuf = MemoryRange.allocate<u32>(1);
-			bcopy(sp, szBuf.asBytes());
-			u32 descSize = szBuf[0];
-			if (descSize == 0 || i64(descSize) > ANDROID_HID_MAX_REPORT_BYTES) {
-				return MemoryRange.allocate<u8>(0);
-			}
-			i64 totalBytes = 4 + ANDROID_HID_MAX_REPORT_BYTES;
-			AndroidHwBuf dp = calloc(totalBytes, 1);
-			descPtr = dp;
-			memcpy(dp, szBuf.asBytes());
-			ioctl(fd, u64(HIDIOCGRDESC()), dp);
-			MemoryRange<u8> rawDesc = MemoryRange.allocate<u8>(totalBytes);
-			bcopy(dp, rawDesc);
-			i64 take = Math.min(i64(descSize), ANDROID_HID_MAX_REPORT_BYTES);
-			MemoryRange<u8> out = MemoryRange.allocate<u8>(take);
-			out.copyRange(0, rawDesc, 4, take);
-			return out;
-		} finally {
-			if (descPtr != null) {
-				free(descPtr);
-			}
-			if (sizePtr != null) {
-				free(sizePtr);
-			}
+		MemoryRange<u8> szRaw = MemoryRange.allocate<u8>(4);
+		ioctl(fd, u32(HIDIOCGRDESCSIZE()), szRaw);
+		u32 descSize = CodecOps.readU32LE(szRaw, 0);
+		i64 descStructSize = HidrawReportDesc.byteSize();
+		i64 maxValBytes = descStructSize > 4 ? (descStructSize - 4) : ANDROID_HID_MAX_REPORT_BYTES;
+		if (descSize == 0 || i64(descSize) > maxValBytes) {
+			return MemoryRange.allocate<u8>(0);
 		}
+		MemoryRange<u8> rawDesc = MemoryRange.allocate<u8>(descStructSize);
+		CodecOps.writeU32LE(rawDesc, 0, descSize);
+		ioctl(fd, u32(HIDIOCGRDESC()), rawDesc);
+		i64 take = Math.min(i64(descSize), maxValBytes);
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(take);
+		out.copyRange(0, rawDesc, 4, take);
+		return out;
 	}
 
 	public MemoryRange<u8>? readReport() {
@@ -152,48 +112,33 @@ public class AndroidHidTransport implements IHidTransport {
 	public void sendFeatureReport(u8 reportId, MemoryRange<u8> payload) {
 		i32 fd = self.requireFd();
 		i64 total = payload.length + 1;
+		if (total > ANDROID_HID_MAX_REPORT_BYTES) {
+			throw InvalidArgumentError("AndroidHidTransport.sendFeatureReport: payload exceeds HID max report length");
+		}
 		MemoryRange<u8> framed = MemoryRange.allocate<u8>(total);
 		framed[0] = reportId;
 		if (!payload.isEmpty) {
 			framed.copyRange(1, payload, 0, payload.length);
 		}
-		AndroidHwBuf? raw = null;
-		try {
-			AndroidHwBuf rp = calloc(total, 1);
-			raw = rp;
-			memcpy(rp, framed);
-			ioctl(fd, androidIoc(ANDROID_IOC_WRITE | ANDROID_IOC_READ, ANDROID_HIDRAW_IOC_TYPE, 0x06, u64(total)), rp);
-		} finally {
-			if (raw != null) {
-				free(raw);
-			}
-		}
+		ioctl(fd, u32(androidIoc(ANDROID_IOC_WRITE | ANDROID_IOC_READ, ANDROID_HIDRAW_IOC_TYPE, 0x06, u64(total))), framed);
 	}
 
 	public MemoryRange<u8>? getFeatureReport(u8 reportId) {
 		i32 fd = self.requireFd();
 		i64 cap = ANDROID_HID_MAX_REPORT_BYTES;
-		MemoryRange<u8> req = MemoryRange.allocate<u8>(cap);
-		req[0] = reportId;
-		AndroidHwBuf? raw = null;
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(cap);
+		buf[0] = reportId;
 		try {
-			AndroidHwBuf rp = calloc(cap, 1);
-			raw = rp;
-			memcpy(rp, req);
-			i32 got = ioctl(fd, androidIoc(ANDROID_IOC_WRITE | ANDROID_IOC_READ, ANDROID_HIDRAW_IOC_TYPE, 0x07, u64(cap)), rp);
+			i32 got = ioctl(fd, u32(androidIoc(ANDROID_IOC_WRITE | ANDROID_IOC_READ, ANDROID_HIDRAW_IOC_TYPE, 0x07, u64(cap))), buf);
 			if (got <= 0) {
 				return null;
 			}
 			i64 take = Math.min(i64(got), cap);
 			MemoryRange<u8> out = MemoryRange.allocate<u8>(take);
-			bcopy(rp, out);
+			out.copyRange(0, buf, 0, take);
 			return out;
 		} catch (PlatformError ignored) {
 			return null;
-		} finally {
-			if (raw != null) {
-				free(raw);
-			}
 		}
 	}
 
@@ -228,7 +173,7 @@ public class AndroidUsbTransport implements IUsbTransport {
 		return AndroidUsbTransport(fd, takeOwnership);
 	}
 
-	/// Opens a `/dev/bus/usb/...` path directly when permitted.
+	/// Opens a `/dev/bus/usb/BBB/DDD` path directly when permitted.
 	public static AndroidUsbTransport openPath(string path) {
 		i32 fd = open(path, i32(O_RDWR()), 0);
 		return AndroidUsbTransport(fd, true);
@@ -241,33 +186,23 @@ public class AndroidUsbTransport implements IUsbTransport {
 		return self.fd;
 	}
 
-	private void ioctlU32(u64 request, u32 value) {
+	private void ioctlU32(u32 request, u32 value) {
 		i32 fd = self.requireFd();
-		MemoryRange<u32> scratch = MemoryRange.allocate<u32>(1);
-		scratch[0] = value;
-		AndroidHwBuf? ptr = null;
-		try {
-			AndroidHwBuf p = calloc(1, 4);
-			ptr = p;
-			memcpy(p, scratch.asBytes());
-			ioctl(fd, request, p);
-		} finally {
-			if (ptr != null) {
-				free(ptr);
-			}
-		}
+		MemoryRange<u8> raw = MemoryRange.allocate<u8>(4);
+		CodecOps.writeU32LE(raw, 0, value);
+		ioctl(fd, request, raw);
 	}
 
 	public void setConfiguration(u8 configValue) {
-		self.ioctlU32(u64(USBDEVFS_SETCONFIGURATION()), u32(configValue));
+		self.ioctlU32(u32(USBDEVFS_SETCONFIGURATION()), u32(configValue));
 	}
 
 	public void claimInterface(u8 interfaceNumber) {
-		self.ioctlU32(u64(USBDEVFS_CLAIMINTERFACE()), u32(interfaceNumber));
+		self.ioctlU32(u32(USBDEVFS_CLAIMINTERFACE()), u32(interfaceNumber));
 	}
 
 	public void releaseInterface(u8 interfaceNumber) {
-		self.ioctlU32(u64(USBDEVFS_RELEASEINTERFACE()), u32(interfaceNumber));
+		self.ioctlU32(u32(USBDEVFS_RELEASEINTERFACE()), u32(interfaceNumber));
 	}
 
 	public MemoryRange<u8>? bulkTransferIn(u8 endpointAddress, i64 maxLength) {
@@ -275,39 +210,21 @@ public class AndroidUsbTransport implements IUsbTransport {
 		if (maxLength <= 0) {
 			return null;
 		}
-		AndroidHwBuf? dataBuf = null;
-		AndroidHwBuf? reqBuf = null;
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(maxLength);
 		try {
-			AndroidHwBuf dp = calloc(maxLength, 1);
-			dataBuf = dp;
-			MemoryRange<u8> bulkStruct = MemoryRange.allocate<u8>(ANDROID_USB_BULK_STRUCT_BYTES);
-			CodecOps.writeU32LE(bulkStruct, 0, u32(endpointAddress));
-			CodecOps.writeU32LE(bulkStruct, 4, u32(maxLength));
-			CodecOps.writeU32LE(bulkStruct, 8, ANDROID_USB_DEFAULT_TIMEOUT_MS);
-			CodecOps.writeU64LE(bulkStruct, 16, androidBufAddress(dp));
-			AndroidHwBuf rp = calloc(ANDROID_USB_BULK_STRUCT_BYTES, 1);
-			reqBuf = rp;
-			memcpy(rp, bulkStruct);
-			i32 got = ioctl(fd, u64(USBDEVFS_BULK()), rp);
+			i32 got = androidUsbBulkIoctl(fd, endpointAddress, ANDROID_USB_DEFAULT_TIMEOUT_MS, buf);
 			if (got <= 0) {
 				return null;
 			}
 			i64 take = Math.min(i64(got), maxLength);
 			MemoryRange<u8> out = MemoryRange.allocate<u8>(take);
-			bcopy(dp, out);
+			out.copyRange(0, buf, 0, take);
 			return out;
 		} catch (PlatformError e) {
 			if (i64(e.code) == EAGAIN() || i64(e.code) == EWOULDBLOCK()) {
 				return null;
 			}
 			throw e;
-		} finally {
-			if (reqBuf != null) {
-				free(reqBuf);
-			}
-			if (dataBuf != null) {
-				free(dataBuf);
-			}
 		}
 	}
 
@@ -316,30 +233,8 @@ public class AndroidUsbTransport implements IUsbTransport {
 		if (payload.isEmpty) {
 			return 0;
 		}
-		AndroidHwBuf? dataBuf = null;
-		AndroidHwBuf? reqBuf = null;
-		try {
-			AndroidHwBuf dp = calloc(payload.length, 1);
-			dataBuf = dp;
-			memcpy(dp, payload);
-			MemoryRange<u8> bulkStruct = MemoryRange.allocate<u8>(ANDROID_USB_BULK_STRUCT_BYTES);
-			CodecOps.writeU32LE(bulkStruct, 0, u32(endpointAddress));
-			CodecOps.writeU32LE(bulkStruct, 4, u32(payload.length));
-			CodecOps.writeU32LE(bulkStruct, 8, ANDROID_USB_DEFAULT_TIMEOUT_MS);
-			CodecOps.writeU64LE(bulkStruct, 16, androidBufAddress(dp));
-			AndroidHwBuf rp = calloc(ANDROID_USB_BULK_STRUCT_BYTES, 1);
-			reqBuf = rp;
-			memcpy(rp, bulkStruct);
-			i32 written = ioctl(fd, u64(USBDEVFS_BULK()), rp);
-			return written > 0 ? i64(written) : 0;
-		} finally {
-			if (reqBuf != null) {
-				free(reqBuf);
-			}
-			if (dataBuf != null) {
-				free(dataBuf);
-			}
-		}
+		i32 written = androidUsbBulkIoctl(fd, endpointAddress, ANDROID_USB_DEFAULT_TIMEOUT_MS, payload);
+		return written > 0 ? i64(written) : 0;
 	}
 
 	@noThrow public void closeTransport() {
@@ -375,7 +270,7 @@ public class AndroidHidProvider implements IHidProvider {
 	}
 }
 
-/// Android NDK `IUsbProvider` (supports direct usbfs open or `AndroidUsbTransport.fromFileDescriptor`).
+/// Android NDK `IUsbProvider` (supports direct `/dev/bus/usb/BBB/DDD` open or `AndroidUsbTransport.fromFileDescriptor`).
 public class AndroidUsbProvider implements IUsbProvider {
 	public AndroidUsbProvider() {}
 
@@ -388,10 +283,11 @@ public class AndroidUsbProvider implements IUsbProvider {
 	}
 
 	public IUsbTransport openTransport(UsbDeviceInfo info) {
-		if (info.product.isEmpty) {
+		if (info.busNumber == 0 && info.deviceAddress == 0) {
 			throw HardwareUnsupportedError("AndroidUsbProvider: supply a UsbDeviceConnection fd via AndroidUsbTransport.fromFileDescriptor(fd)");
 		}
-		return AndroidUsbTransport.openPath(info.product);
+		string path = f"/dev/bus/usb/{formatAndroidUsbDigits(info.busNumber)}/{formatAndroidUsbDigits(info.deviceAddress)}";
+		return AndroidUsbTransport.openPath(path);
 	}
 
 	public UsbDevice openDevice(UsbDeviceInfo info) {

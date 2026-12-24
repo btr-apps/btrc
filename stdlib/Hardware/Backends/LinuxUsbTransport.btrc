@@ -2,47 +2,12 @@
 
 import Library.Core.Bytes.CodecOps;
 import Library.Hardware.Backends.HardwareTypes;
+import Library.Hardware.Backends.LinuxUsbBulkOps;
 import Library.Hardware.Backends.RawLinuxHw;
 import Library.Hardware.PacketHeaders;
 import Library.Hardware.Usb;
 
-const i64 LINUX_USB_BULK_STRUCT_BYTES = 24;
-const i64 LINUX_USB_PTR_STR_CAP = 32;
 const u32 LINUX_USB_DEFAULT_TIMEOUT_MS = 1000;
-
-u64 parseLinuxHexPtr(string text) {
-	MemoryRange<u8> bytes = text.toBytes();
-	u64 acc = 0;
-	i64 i = 0;
-	if (bytes.length >= 2 && bytes[0] == u8(48) && (bytes[1] == u8(120) || bytes[1] == u8(88))) {
-		i = 2;
-	}
-	while (i < bytes.length) {
-		u8 c = bytes[i];
-		u64 digit = 0;
-		if (c >= u8(48) && c <= u8(57)) {
-			digit = u64(c - u8(48));
-		} else if (c >= u8(97) && c <= u8(102)) {
-			digit = u64(c - u8(87));
-		} else if (c >= u8(65) && c <= u8(70)) {
-			digit = u64(c - u8(55));
-		} else {
-			break;
-		}
-		acc = (acc << 4) | digit;
-		i += 1;
-	}
-	return acc;
-}
-
-u64 linuxBufAddress(LinuxHwBuf ptr) {
-	MemoryRange<i8> buf = MemoryRange.allocate<i8>(LINUX_USB_PTR_STR_CAP);
-	i32 n = snprintf(buf, "%p", ptr);
-	if (n <= 0) {
-		return 0;
-	}
-	return parseLinuxHexPtr(string.fromBytes(buf.asBytes(), Math.min(i64(n), buf.length)));
-}
 
 string formatThreeDigits(u8 value) {
 	i64 v = i64(value);
@@ -55,7 +20,7 @@ string formatThreeDigits(u8 value) {
 	return f"{v}";
 }
 
-/// Live Linux `/dev/bus/usb/BBB/DDD` usbfs transport implementing `IUsbTransport`.
+/// Live Linux `/dev/bus/usb/BBB/DDD` usbfs transport implementing `IUsbTransport` with typed `UsbBulkTransfer`.
 public class LinuxUsbTransport implements IUsbTransport {
 	i32 fd;
 	bool closed = false;
@@ -73,19 +38,9 @@ public class LinuxUsbTransport implements IUsbTransport {
 
 	private void ioctlU32(u64 request, u32 value) {
 		i32 fd = self.requireFd();
-		MemoryRange<u32> scratch = MemoryRange.allocate<u32>(1);
-		scratch[0] = value;
-		LinuxHwBuf? ptr = null;
-		try {
-			LinuxHwBuf p = calloc(1, 4);
-			ptr = p;
-			memcpy(p, scratch.asBytes());
-			ioctl(fd, request, p);
-		} finally {
-			if (ptr != null) {
-				free(ptr);
-			}
-		}
+		MemoryRange<u8> raw = MemoryRange.allocate<u8>(4);
+		CodecOps.writeU32LE(raw, 0, value);
+		ioctl(fd, request, raw);
 	}
 
 	public void setConfiguration(u8 configValue) {
@@ -105,39 +60,21 @@ public class LinuxUsbTransport implements IUsbTransport {
 		if (maxLength <= 0) {
 			return null;
 		}
-		LinuxHwBuf? dataBuf = null;
-		LinuxHwBuf? reqBuf = null;
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(maxLength);
 		try {
-			LinuxHwBuf dp = calloc(maxLength, 1);
-			dataBuf = dp;
-			MemoryRange<u8> bulkStruct = MemoryRange.allocate<u8>(LINUX_USB_BULK_STRUCT_BYTES);
-			CodecOps.writeU32LE(bulkStruct, 0, u32(endpointAddress));
-			CodecOps.writeU32LE(bulkStruct, 4, u32(maxLength));
-			CodecOps.writeU32LE(bulkStruct, 8, LINUX_USB_DEFAULT_TIMEOUT_MS);
-			CodecOps.writeU64LE(bulkStruct, 16, linuxBufAddress(dp));
-			LinuxHwBuf rp = calloc(LINUX_USB_BULK_STRUCT_BYTES, 1);
-			reqBuf = rp;
-			memcpy(rp, bulkStruct);
-			i32 got = ioctl(fd, u64(USBDEVFS_BULK()), rp);
+			i32 got = linuxUsbBulkIoctl(fd, endpointAddress, LINUX_USB_DEFAULT_TIMEOUT_MS, buf);
 			if (got <= 0) {
 				return null;
 			}
 			i64 take = Math.min(i64(got), maxLength);
 			MemoryRange<u8> out = MemoryRange.allocate<u8>(take);
-			bcopy(dp, out);
+			out.copyRange(0, buf, 0, take);
 			return out;
 		} catch (PlatformError e) {
 			if (i64(e.code) == EAGAIN() || i64(e.code) == EWOULDBLOCK()) {
 				return null;
 			}
 			throw e;
-		} finally {
-			if (reqBuf != null) {
-				free(reqBuf);
-			}
-			if (dataBuf != null) {
-				free(dataBuf);
-			}
 		}
 	}
 
@@ -146,30 +83,8 @@ public class LinuxUsbTransport implements IUsbTransport {
 		if (payload.isEmpty) {
 			return 0;
 		}
-		LinuxHwBuf? dataBuf = null;
-		LinuxHwBuf? reqBuf = null;
-		try {
-			LinuxHwBuf dp = calloc(payload.length, 1);
-			dataBuf = dp;
-			memcpy(dp, payload);
-			MemoryRange<u8> bulkStruct = MemoryRange.allocate<u8>(LINUX_USB_BULK_STRUCT_BYTES);
-			CodecOps.writeU32LE(bulkStruct, 0, u32(endpointAddress));
-			CodecOps.writeU32LE(bulkStruct, 4, u32(payload.length));
-			CodecOps.writeU32LE(bulkStruct, 8, LINUX_USB_DEFAULT_TIMEOUT_MS);
-			CodecOps.writeU64LE(bulkStruct, 16, linuxBufAddress(dp));
-			LinuxHwBuf rp = calloc(LINUX_USB_BULK_STRUCT_BYTES, 1);
-			reqBuf = rp;
-			memcpy(rp, bulkStruct);
-			i32 written = ioctl(fd, u64(USBDEVFS_BULK()), rp);
-			return written > 0 ? i64(written) : 0;
-		} finally {
-			if (reqBuf != null) {
-				free(reqBuf);
-			}
-			if (dataBuf != null) {
-				free(dataBuf);
-			}
-		}
+		i32 written = linuxUsbBulkIoctl(fd, endpointAddress, LINUX_USB_DEFAULT_TIMEOUT_MS, payload);
+		return written > 0 ? i64(written) : 0;
 	}
 
 	@noThrow public void closeTransport() {

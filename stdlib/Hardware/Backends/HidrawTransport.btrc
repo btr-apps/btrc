@@ -47,37 +47,21 @@ public class HidrawTransport implements IHidTransport {
 
 	public MemoryRange<u8> readDescriptor() {
 		i32 fd = self.requireFd();
-		LinuxHwBuf? sizePtr = null;
-		LinuxHwBuf? descPtr = null;
-		try {
-			LinuxHwBuf sp = calloc(1, 4);
-			sizePtr = sp;
-			ioctl(fd, u64(HIDIOCGRDESCSIZE()), sp);
-			MemoryRange<u32> szBuf = MemoryRange.allocate<u32>(1);
-			bcopy(sp, szBuf.asBytes());
-			u32 descSize = szBuf[0];
-			if (descSize == 0 || i64(descSize) > LINUX_HID_MAX_REPORT_BYTES) {
-				return MemoryRange.allocate<u8>(0);
-			}
-			i64 totalBytes = 4 + LINUX_HID_MAX_REPORT_BYTES;
-			LinuxHwBuf dp = calloc(totalBytes, 1);
-			descPtr = dp;
-			memcpy(dp, szBuf.asBytes());
-			ioctl(fd, u64(HIDIOCGRDESC()), dp);
-			MemoryRange<u8> rawDesc = MemoryRange.allocate<u8>(totalBytes);
-			bcopy(dp, rawDesc);
-			i64 take = Math.min(i64(descSize), LINUX_HID_MAX_REPORT_BYTES);
-			MemoryRange<u8> out = MemoryRange.allocate<u8>(take);
-			out.copyRange(0, rawDesc, 4, take);
-			return out;
-		} finally {
-			if (descPtr != null) {
-				free(descPtr);
-			}
-			if (sizePtr != null) {
-				free(sizePtr);
-			}
+		MemoryRange<u8> szRaw = MemoryRange.allocate<u8>(4);
+		ioctl(fd, u64(HIDIOCGRDESCSIZE()), szRaw);
+		u32 descSize = CodecOps.readU32LE(szRaw, 0);
+		i64 descStructSize = HidrawReportDesc.byteSize();
+		i64 maxValBytes = descStructSize > 4 ? (descStructSize - 4) : LINUX_HID_MAX_REPORT_BYTES;
+		if (descSize == 0 || i64(descSize) > maxValBytes) {
+			return MemoryRange.allocate<u8>(0);
 		}
+		MemoryRange<u8> rawDesc = MemoryRange.allocate<u8>(descStructSize);
+		CodecOps.writeU32LE(rawDesc, 0, descSize);
+		ioctl(fd, u64(HIDIOCGRDESC()), rawDesc);
+		i64 take = Math.min(i64(descSize), maxValBytes);
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(take);
+		out.copyRange(0, rawDesc, 4, take);
+		return out;
 	}
 
 	public MemoryRange<u8>? readReport() {
@@ -118,43 +102,25 @@ public class HidrawTransport implements IHidTransport {
 		if (!payload.isEmpty) {
 			framed.copyRange(1, payload, 0, payload.length);
 		}
-		LinuxHwBuf? raw = null;
-		try {
-			LinuxHwBuf rp = calloc(total, 1);
-			raw = rp;
-			memcpy(rp, framed);
-			ioctl(fd, hidIocSFeature(u64(total)), rp);
-		} finally {
-			if (raw != null) {
-				free(raw);
-			}
-		}
+		ioctl(fd, hidIocSFeature(u64(total)), framed);
 	}
 
 	public MemoryRange<u8>? getFeatureReport(u8 reportId) {
 		i32 fd = self.requireFd();
 		i64 cap = LINUX_HID_MAX_REPORT_BYTES;
-		MemoryRange<u8> req = MemoryRange.allocate<u8>(cap);
-		req[0] = reportId;
-		LinuxHwBuf? raw = null;
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(cap);
+		buf[0] = reportId;
 		try {
-			LinuxHwBuf rp = calloc(cap, 1);
-			raw = rp;
-			memcpy(rp, req);
-			i32 got = ioctl(fd, hidIocGFeature(u64(cap)), rp);
+			i32 got = ioctl(fd, hidIocGFeature(u64(cap)), buf);
 			if (got <= 0) {
 				return null;
 			}
 			i64 take = Math.min(i64(got), cap);
 			MemoryRange<u8> out = MemoryRange.allocate<u8>(take);
-			bcopy(rp, out);
+			out.copyRange(0, buf, 0, take);
 			return out;
 		} catch (PlatformError ignored) {
 			return null;
-		} finally {
-			if (raw != null) {
-				free(raw);
-			}
 		}
 	}
 
@@ -179,24 +145,16 @@ public class HidrawProvider implements IHidProvider {
 
 	private static HidDeviceInfo? probeHidrawPath(string devPath) {
 		i32 fd = -1;
-		LinuxHwBuf? infoPtr = null;
-		LinuxHwBuf? namePtr = null;
 		try {
 			fd = open(devPath, i32(O_RDONLY() | O_NONBLOCK()), 0);
-			LinuxHwBuf ip = calloc(1, 8);
-			infoPtr = ip;
-			ioctl(fd, u64(HIDIOCGRAWINFO()), ip);
-			MemoryRange<u8> rawInfo = MemoryRange.allocate<u8>(8);
-			bcopy(ip, rawInfo);
+			MemoryRange<u8> rawInfo = MemoryRange.allocate<u8>(HidrawDevInfo.byteSize());
+			ioctl(fd, u64(HIDIOCGRAWINFO()), rawInfo);
 			u16 vid = CodecOps.readU16LE(rawInfo, 4);
 			u16 pid = CodecOps.readU16LE(rawInfo, 6);
 			string prod = devPath;
-			LinuxHwBuf np = calloc(LINUX_HID_NAME_BUF_BYTES, 1);
-			namePtr = np;
 			try {
-				ioctl(fd, hidIocGRawName(u64(LINUX_HID_NAME_BUF_BYTES)), np);
 				MemoryRange<u8> nameBytes = MemoryRange.allocate<u8>(LINUX_HID_NAME_BUF_BYTES);
-				bcopy(np, nameBytes);
+				ioctl(fd, hidIocGRawName(u64(LINUX_HID_NAME_BUF_BYTES)), nameBytes);
 				i64 nul = 0;
 				while (nul < LINUX_HID_NAME_BUF_BYTES && nameBytes[nul] != 0) {
 					nul += 1;
@@ -209,12 +167,6 @@ public class HidrawProvider implements IHidProvider {
 		} catch (IError ignored) {
 			return null;
 		} finally {
-			if (namePtr != null) {
-				free(namePtr);
-			}
-			if (infoPtr != null) {
-				free(infoPtr);
-			}
 			if (fd >= 0) {
 				close(fd);
 			}

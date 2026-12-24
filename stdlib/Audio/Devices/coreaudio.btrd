@@ -1,7 +1,6 @@
 //! Package-local Apple CoreAudio / AudioToolbox / AVFAudio binding convention extending `apple`.
 //!
-//! Unifies CoreAudio HAL scratch buffers (`CaBuf`), CoreFoundation / ObjC bridged objects (`CaRef`),
-//! `AudioComponent`, and `AudioComponentInstance` (`AudioUnit`) with zero hand-written C or ObjC shims.
+//! Binds CoreAudio HAL, AudioUnit, and AVAudioSession cleanly with typed handles and zero catch-all `void *` hacks.
 
 @extends(apple) @reader(c)
 convention coreaudio;
@@ -42,6 +41,9 @@ typeMap ca_au_scope;
 @map(foreign = "AudioUnitElement", to = "u32")
 typeMap ca_au_element;
 
+@map(foreign = "AudioUnitRenderActionFlags", to = "u32")
+typeMap ca_au_action_flags;
+
 @map(foreign = "AudioFormatID", to = "u32")
 typeMap ca_format_id;
 
@@ -66,13 +68,10 @@ handle ca_objc_ref;
 @map(pattern = "^(ObjectType|id)$", name = "CaRef", ownership = "rc", retain = "CFRetain", release = "CFRelease", outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
 handle ca_objc_id;
 
-@map(pattern = "^(?:const\\s+)?(?:void|char|UInt32|uint32_t|unsigned\\s+int|CFArrayCallBacks)\\s*\\*+$", name = "CaBuf", ownership = "borrowed", rawType = "Address<u8>", cType = "void *", recTag = "*", unify = "true")
-handle ca_raw_buf;
-
 @map(kind = "buffer_pair", lenNames = "inDataSize,len,length,size,count,nbyte,nbytes,n")
 rule ca_buffer_pair;
 
-@map(kind = "infallible", symbols = "AudioComponentFindNext,AudioObjectHasProperty,CFArrayCreate,CFGetTypeID,CFStringGetTypeID,CFRelease")
+@map(kind = "infallible", symbols = "AudioComponentFindNext,AudioObjectHasProperty,CFArrayCreate,CFGetTypeID,CFStringGetTypeID,CFRelease,bcopy,memcpy")
 rule ca_infallible;
 
 @map(kind = "link_flags", prefix = "AVFAudio/", flags = "-framework,AVFAudio,-framework,Foundation,-lobjc")

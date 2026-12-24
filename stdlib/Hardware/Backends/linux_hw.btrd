@@ -3,9 +3,5 @@
 @extends(posix) @reader(c)
 convention linux_hw;
 
-@map(pattern = "^(?:const\\s+)?(?:void|uint8_t|unsigned\\s+char|int|unsigned\\s+int)\\s*\\*$",
-	name = "LinuxHwBuf", ownership = "borrowed", rawType = "Address<u8>", cType = "void *", recTag = "*", unify = "true")
-handle lhw_raw_buf;
-
-@map(kind = "infallible", symbols = "free,close,closedir")
+@map(kind = "infallible", symbols = "close,closedir")
 rule lhw_infallible;

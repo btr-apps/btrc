@@ -3,6 +3,12 @@
 @extends(posix) @reader(c)
 convention aaudio;
 
+@syntax("__INTRODUCED_IN", "__INTRODUCED_IN_NO_GUARD_FOR_NDK", "__DEPRECATED_IN", "__REMOVED_IN", "__BIONIC_AVAILABILITY")
+syntax ignored;
+
+@syntax("AAUDIO_API")
+syntax bare_ignored;
+
 @map(foreign = "aaudio_result_t", to = "i32")
 typeMap aa_result;
 
@@ -29,9 +35,6 @@ handle aa_builder;
 
 @map(pattern = "^(?:AAudioStream|AAudioStreamStruct)\\s*\\*$", name = "AAudioStreamHandle", ownership = "unique", release = "AAudioStream_close", closes = "true", rawType = "Address<u8>", cType = "struct AAudioStreamStruct *", unify = "true")
 handle aa_stream;
-
-@map(pattern = "^(?:const\\s+)?void\\s*\\*$", name = "AAudioBuf", ownership = "borrowed", rawType = "Address<u8>", cType = "void *", recTag = "*", unify = "true")
-handle aa_raw_buf;
 
 @map(kind = "status", types = "aaudio_result_t", check = "negative", consumes = "true")
 rule aa_status_negative;

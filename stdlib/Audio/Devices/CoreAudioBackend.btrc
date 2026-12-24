@@ -3,19 +3,17 @@
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.CoreAudioConstants;
 import Library.Audio.Devices.CoreAudioPlatform;
-import Library.Audio.Devices.RawAudioCallback;
 import Library.Audio.Devices.RawAudioUnit;
 import Library.Core.Atomic;
-import Library.Core.Bytes.CodecOps;
-
-const i64 CA_RENDER_CB_STRUCT_BYTES = 16;
-const i64 CA_ASBD_BYTES = 40;
 
 /// Preallocated real-time render state shared with `AuRenderCallback` (zero allocations inside callback).
 class CoreAudioRenderState {
 	public IAudioRenderCallback callback;
 	public MemoryRange<f32> renderL;
 	public MemoryRange<f32> renderR;
+	public MemoryRange<u8> renderLBytes;
+	public MemoryRange<u8> renderRBytes;
+	public MemoryRange<u8> zeroBytes;
 	public i64 maxFrames;
 	public Atomic<i64> callbackCounter;
 	public Atomic<i64> xrunCounter;
@@ -23,8 +21,13 @@ class CoreAudioRenderState {
 	public CoreAudioRenderState(IAudioRenderCallback callback, i64 maxFrames) {
 		self.callback = callback;
 		self.maxFrames = maxFrames;
-		self.renderL = MemoryRange.allocate<f32>(maxFrames);
-		self.renderR = MemoryRange.allocate<f32>(maxFrames);
+		MemoryRange<f32> rl = MemoryRange.allocate<f32>(maxFrames);
+		MemoryRange<f32> rr = MemoryRange.allocate<f32>(maxFrames);
+		self.renderL = rl;
+		self.renderR = rr;
+		self.renderLBytes = rl.asBytes();
+		self.renderRBytes = rr.asBytes();
+		self.zeroBytes = MemoryRange.allocate<u8>(maxFrames * 4);
 		self.callbackCounter = Atomic<i64>(0);
 		self.xrunCounter = Atomic<i64>(0);
 	}
@@ -180,19 +183,20 @@ public class CoreAudioBackend implements IAudioDeviceBackend {
 	}
 
 	private static MemoryRange<u8> encodeLinearPcmAsbd(f64 sampleRate, i32 channels) {
-		MemoryRange<u8> raw = MemoryRange.allocate<u8>(CA_ASBD_BYTES);
-		u64 rateBits = Math.f64ToBits(sampleRate);
 		u32 ch = u32(channels > 0 ? channels : 2);
 		u32 flags = kAudioFormatFlagIsFloat() | kAudioFormatFlagIsNonInterleaved() | kAudioFormatFlagIsPacked();
-		CodecOps.writeU64LE(raw, 0, rateBits);
-		CodecOps.writeU32LE(raw, 8, kAudioFormatLinearPCM());
-		CodecOps.writeU32LE(raw, 12, flags);
-		CodecOps.writeU32LE(raw, 16, u32(4));
-		CodecOps.writeU32LE(raw, 20, u32(1));
-		CodecOps.writeU32LE(raw, 24, u32(4));
-		CodecOps.writeU32LE(raw, 28, ch);
-		CodecOps.writeU32LE(raw, 32, u32(32));
-		CodecOps.writeU32LE(raw, 36, u32(0));
+		AudioStreamBasicDesc asbd = AudioStreamBasicDesc();
+		asbd.setSampleRate(sampleRate);
+		asbd.setFormatId(kAudioFormatLinearPCM());
+		asbd.setFormatFlags(flags);
+		asbd.setBytesPerPacket(u32(4));
+		asbd.setFramesPerPacket(u32(1));
+		asbd.setBytesPerFrame(u32(4));
+		asbd.setChannelsPerFrame(ch);
+		asbd.setBitsPerChannel(u32(32));
+		asbd.setReserved(u32(0));
+		MemoryRange<u8> raw = MemoryRange.allocate<u8>(AudioStreamBasicDesc.byteSize());
+		ForeignWriteView ignored = memcpy(raw, asbd.asView());
 		return raw;
 	}
 
@@ -221,15 +225,69 @@ public class CoreAudioBackend implements IAudioDeviceBackend {
 			throw StateError("CoreAudioBackend.openStream: AudioComponentFindNext returned null");
 		}
 		AuRenderCallbackStruct cbStruct = AuRenderCallbackStruct();
-		CoreAudioRenderState state = CoreAudioRenderState(callback, frames);
-		AuRenderCallback cb = AuRenderCallback((u64 actionFlags, u64 timeStamp, u32 busNumber, u32 numberFrames, u64 ioData) => {
+		CoreAudioRenderState state = CoreAudioRenderState(callback, Math.max(frames * 4, 4096));
+		AuRenderCallback cb = AuRenderCallback((ForeignWriteView actionFlags, ForeignReadView timeStamp, u32 busNumber, u32 numberFrames, AudioBufferListRecView ioData) => {
 			i64 count = i64(numberFrames);
 			if (count > state.maxFrames) {
 				count = state.maxFrames;
 				state.xrunCounter.add(1, MemoryOrder.Relaxed);
 			}
-			if (count > 0) {
+			if (count > 0 && !ioData.isNull()) {
+				state.renderL.tryFillRange(0.0, 0, count);
+				state.renderR.tryFillRange(0.0, 0, count);
 				state.callback.render(state.renderL, state.renderR, count);
+				u32 numBufs = ioData.numBuffers();
+				AudioBufferRecView firstBuf = ioData.buffers();
+				i64 byteLen = count * 4;
+				if (numBufs >= 2) {
+					AudioBufferRecView b0 = firstBuf.atOffset(0);
+					ForeignWriteView d0 = b0.data();
+					if (!d0.isNull() && i64(b0.dataByteSize()) >= byteLen) {
+						d0.writeBytesRangeAt(0, state.renderLBytes, 0, byteLen);
+					}
+					AudioBufferRecView b1 = firstBuf.atOffset(1);
+					ForeignWriteView d1 = b1.data();
+					if (!d1.isNull() && i64(b1.dataByteSize()) >= byteLen) {
+						d1.writeBytesRangeAt(0, state.renderRBytes, 0, byteLen);
+					}
+					for (u32 chIdx = 2; chIdx < numBufs; chIdx += 1) {
+						AudioBufferRecView extra = firstBuf.atOffset(i64(chIdx));
+						ForeignWriteView dex = extra.data();
+						if (!dex.isNull() && i64(extra.dataByteSize()) >= byteLen) {
+							dex.writeBytesRangeAt(0, state.zeroBytes, 0, byteLen);
+						}
+					}
+				} else if (numBufs == 1) {
+					AudioBufferRecView b0 = firstBuf.atOffset(0);
+					ForeignWriteView d0 = b0.data();
+					i64 ch = i64(b0.channels() > 0 ? b0.channels() : u32(1));
+					i64 capBytes = i64(b0.dataByteSize());
+					if (!d0.isNull()) {
+						if (ch == 1) {
+							if (capBytes >= byteLen) {
+								d0.writeBytesRangeAt(0, state.renderLBytes, 0, byteLen);
+							}
+						} else {
+							MemoryRange<f32> rl = state.renderL;
+							MemoryRange<f32> rr = state.renderR;
+							for (i64 i = 0; i < count; i += 1) {
+								i64 base = i * ch * 4;
+								if (i >= 0 && i < rl.length && base + 4 <= capBytes) {
+									d0.writeF32At(base, rl[i]);
+								}
+								if (ch >= 2 && i >= 0 && i < rr.length && base + 8 <= capBytes) {
+									d0.writeF32At(base + 4, rr[i]);
+								}
+								for (i64 c = 2; c < ch; c += 1) {
+									i64 off = base + c * 4;
+									if (off + 4 <= capBytes) {
+										d0.writeF32At(off, f32(0.0));
+									}
+								}
+							}
+						}
+					}
+				}
 			}
 			state.callbackCounter.add(1, MemoryOrder.Release);
 			return i32(0);
@@ -248,8 +306,8 @@ public class CoreAudioBackend implements IAudioDeviceBackend {
 		AudioUnitHandle unit = unitOpt;
 		try {
 			cbStruct.setInputProc(cb);
-			MemoryRange<u8> cbBytes = MemoryRange.allocate<u8>(CA_RENDER_CB_STRUCT_BYTES);
-			bcopy(cbStruct, cbBytes);
+			MemoryRange<u8> cbBytes = MemoryRange.allocate<u8>(AuRenderCallbackStruct.byteSize());
+			bcopy(cbStruct.asView(), cbBytes);
 			MemoryRange<u8> asbd = CoreAudioBackend.encodeLinearPcmAsbd(rate, outCh);
 			AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat(), kAudioUnitScope_Input(), 0, asbd);
 			AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback(), kAudioUnitScope_Input(), 0, cbBytes);

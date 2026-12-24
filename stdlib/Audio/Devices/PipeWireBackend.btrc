@@ -1,39 +1,48 @@
 //! Linux PipeWire (`pipewire/pipewire.h`) audio backend with real-time `pw_thread_loop`,
-//! `@realtime` render callbacks, runtime graph rate/quantum queries, and ALSA fallback.
+//! `@realtime` dequeue/render/queue callbacks, SPA audio format pods, and ALSA fallback.
 
 import Library.Audio.Devices.AlsaBackend;
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.RawPipeWire;
 import Library.Core.Atomic;
 
-const i64 PW_TIME_BYTES = 48;
+const i64 PW_POD_SCRATCH_BYTES = 1024;
 
-/// Preallocated real-time render state shared with PipeWire's `@realtime` audio thread callbacks.
+/// Preallocated real-time render state shared with PipeWire's `@realtime` `process` callback.
 class PipeWireRenderState {
+	public PwStream? stream = null;
 	public IAudioRenderCallback callback;
+	public AudioStreamDirection direction;
+	public i32 channels;
 	public MemoryRange<f32> renderL;
 	public MemoryRange<f32> renderR;
+	public MemoryRange<f32> interleaved;
+	public MemoryRange<u8> interleavedBytes;
 	public i64 maxFrames;
 	public Atomic<i64> callbackCounter;
 	public Atomic<i64> xrunCounter;
 
-	public PipeWireRenderState(IAudioRenderCallback callback, i64 maxFrames) {
+	public PipeWireRenderState(IAudioRenderCallback callback, AudioStreamDirection direction, i64 maxFrames, i32 channels) {
 		self.callback = callback;
+		self.direction = direction;
+		i32 ch = channels > 0 ? channels : 2;
+		self.channels = ch;
 		self.maxFrames = maxFrames;
 		self.renderL = MemoryRange.allocate<f32>(maxFrames);
 		self.renderR = MemoryRange.allocate<f32>(maxFrames);
+		MemoryRange<f32> inter = MemoryRange.allocate<f32>(maxFrames * i64(ch));
+		self.interleaved = inter;
+		self.interleavedBytes = inter.asBytes();
 		self.callbackCounter = Atomic<i64>(0);
 		self.xrunCounter = Atomic<i64>(0);
 	}
 }
 
-/// Live Linux PipeWire `pw_stream` + `pw_thread_loop` stream (`@closes`, `@realtime` callback).
+/// Live Linux PipeWire `pw_stream` + `pw_thread_loop` stream (`@closes`, `@realtime` process callback).
 public class PipeWireStream implements IAudioStream {
 	PwThreadLoop? loop;
-	PwStream? stream;
 	PwStreamEvents? events;
 	PwProcessCallback? processCb;
-	PwInvokeCallback? invokeCb;
 	PipeWireRenderState renderState;
 	f64 activeRate;
 	i64 activeFrames;
@@ -41,12 +50,10 @@ public class PipeWireStream implements IAudioStream {
 	i32 outCh;
 	AudioStreamState curState = AudioStreamState.Stopped;
 
-	PipeWireStream(@closes PwThreadLoop loop, @closes PwStream stream, PwStreamEvents events, @closes PwProcessCallback processCb, @closes PwInvokeCallback invokeCb, PipeWireRenderState state, f64 sampleRate, i64 quantumFrames, i32 inputChannels, i32 outputChannels) {
+	PipeWireStream(@closes PwThreadLoop loop, PwStreamEvents events, @closes PwProcessCallback processCb, PipeWireRenderState state, f64 sampleRate, i64 quantumFrames, i32 inputChannels, i32 outputChannels) {
 		self.loop = loop;
-		self.stream = stream;
 		self.events = events;
 		self.processCb = processCb;
-		self.invokeCb = invokeCb;
 		self.renderState = state;
 		self.activeRate = sampleRate;
 		self.activeFrames = quantumFrames;
@@ -89,7 +96,7 @@ public class PipeWireStream implements IAudioStream {
 			return;
 		}
 		PwThreadLoop? lp = self.loop;
-		PwStream? st = self.stream;
+		PwStream? st = self.renderState.stream;
 		if (lp == null || st == null) {
 			throw StateError("PipeWireStream is not initialized");
 		}
@@ -111,7 +118,7 @@ public class PipeWireStream implements IAudioStream {
 			return;
 		}
 		PwThreadLoop? lp = self.loop;
-		PwStream? st = self.stream;
+		PwStream? st = self.renderState.stream;
 		if (lp != null && st != null) {
 			pw_thread_loop_lock(lp);
 			try {
@@ -129,14 +136,14 @@ public class PipeWireStream implements IAudioStream {
 			return;
 		}
 		PwThreadLoop? lp = self.loop;
-		PwStream? st = self.stream;
-		self.stream = null;
 		self.loop = null;
 		if (lp != null) {
 			try {
 				pw_thread_loop_stop(lp);
 			} catch (IError ignored) {}
 		}
+		PwStream? st = self.renderState.stream;
+		self.renderState.stream = null;
 		if (st != null) {
 			st.close();
 		}
@@ -144,15 +151,10 @@ public class PipeWireStream implements IAudioStream {
 			lp.close();
 		}
 		PwProcessCallback? pcb = self.processCb;
-		PwInvokeCallback? icb = self.invokeCb;
 		self.processCb = null;
-		self.invokeCb = null;
 		self.events = null;
 		if (pcb != null) {
 			pcb.close();
-		}
-		if (icb != null) {
-			icb.close();
 		}
 		self.curState = AudioStreamState.Closed;
 	}
@@ -194,7 +196,7 @@ public class PipeWireBackend implements IAudioDeviceBackend {
 				return (0.0, 0);
 			}
 			PwTime tm = PwTime();
-			pw_stream_get_time_n(st, tm, PW_TIME_BYTES);
+			pw_stream_get_time_n(st, tm, PwTime.byteSize());
 			u32 denom = tm.rateDenom();
 			u32 num = tm.rateNum();
 			f64 rate = (num > 0 && denom > 0) ? (f64(denom) / f64(num)) : 0.0;
@@ -257,9 +259,9 @@ public class PipeWireBackend implements IAudioDeviceBackend {
 			return self.alsaFallback.openStream(config, callback);
 		}
 		PwThreadLoop lp = lpOpt;
+		i32 activeCh = config.direction == AudioStreamDirection.Input ? (config.inputChannels > 0 ? config.inputChannels : 2) : (config.outputChannels > 0 ? config.outputChannels : 2);
 		PwStream? stOpt = null;
 		PwProcessCallback? pcbOpt = null;
-		PwInvokeCallback? icbOpt = null;
 		PwStreamEvents? evOpt = null;
 		PipeWireRenderState? stateOpt = null;
 		try {
@@ -270,30 +272,128 @@ public class PipeWireBackend implements IAudioDeviceBackend {
 			string propsStr = config.direction == AudioStreamDirection.Input ? "media.type=Audio media.category=Capture media.role=Production" : "media.type=Audio media.category=Playback media.role=Production";
 			PwProps? props = pw_properties_new_string(propsStr);
 
-			PipeWireRenderState state = PipeWireRenderState(callback, frames);
+			PipeWireRenderState state = PipeWireRenderState(callback, config.direction, Math.max(frames * 4, 4096), activeCh);
 			stateOpt = state;
-			PwInvokeCallback invokeCb = PwInvokeCallback((u64 loopPtr, bool isAsync, u32 seq, u64 dataPtr, i64 dataSize) => {
-				state.callback.render(state.renderL, state.renderR, state.maxFrames);
-				state.callbackCounter.add(1, MemoryOrder.Release);
-				return i32(0);
-			});
-			icbOpt = invokeCb;
 			PwStreamEvents events = PwStreamEvents();
 			events.setVersion(u32(PW_VERSION_STREAM_EVENTS()));
 			PwProcessCallback processCb = PwProcessCallback(() => {
-				state.callback.render(state.renderL, state.renderR, state.maxFrames);
+				PwStream? st = state.stream;
+				if (st == null) {
+					return;
+				}
+				PwBufferRecView pwb = pw_stream_dequeue_buffer(st);
+				if (pwb.isNull()) {
+					return;
+				}
+				SpaBufferRecView sb = pwb.buffer();
+				if (!sb.isNull() && sb.numDatas() > 0) {
+					SpaDataRecView d0 = sb.datas().atOffset(0);
+					ForeignWriteView dst = d0.data();
+					SpaChunkRecView chunk = d0.chunk();
+					i64 ch = i64(state.channels);
+					i64 stride = ch * 4;
+					if (!dst.isNull() && stride > 0) {
+						if (state.direction == AudioStreamDirection.Input) {
+							i64 chunkOff = !chunk.isNull() ? i64(chunk.offset()) : 0;
+							i64 chunkBytes = !chunk.isNull() ? i64(chunk.size()) : 0;
+							i64 n = chunkBytes / stride;
+							if (n > state.maxFrames) {
+								n = state.maxFrames;
+								state.xrunCounter.add(1, MemoryOrder.Relaxed);
+							}
+							if (n > 0) {
+								MemoryRange<f32> rl = state.renderL;
+								MemoryRange<f32> rr = state.renderR;
+								for (i64 i = 0; i < n; i += 1) {
+									i64 base = chunkOff + i * stride;
+									f32 l = dst.readF32At(base);
+									f32 r = ch >= 2 ? dst.readF32At(base + 4) : l;
+									if (i >= 0 && i < rl.length) {
+										rl[i] = l;
+									}
+									if (i >= 0 && i < rr.length) {
+										rr[i] = r;
+									}
+								}
+								state.callback.capture(rl, rr, n);
+							}
+						} else {
+							i64 maxFit = i64(d0.maxSize()) / stride;
+							i64 req = i64(pwb.requested());
+							i64 n = req > 0 ? Math.min(req, maxFit) : Math.min(state.maxFrames, maxFit);
+							if (n > state.maxFrames) {
+								n = state.maxFrames;
+								state.xrunCounter.add(1, MemoryOrder.Relaxed);
+							}
+							if (n > 0) {
+								MemoryRange<f32> rl = state.renderL;
+								MemoryRange<f32> rr = state.renderR;
+								MemoryRange<f32> inter = state.interleaved;
+								rl.tryFillRange(0.0, 0, n);
+								rr.tryFillRange(0.0, 0, n);
+								state.callback.render(rl, rr, n);
+								i64 byteCount = n * stride;
+								if (n * ch <= inter.length && byteCount <= state.interleavedBytes.length) {
+									for (i64 i = 0; i < n; i += 1) {
+										i64 base = i * ch;
+										i64 b1 = base + 1;
+										if (i >= 0 && i < rl.length && base >= 0 && base < inter.length) {
+											inter[base] = rl[i];
+										}
+										if (ch >= 2 && i >= 0 && i < rr.length && b1 >= 0 && b1 < inter.length) {
+											inter[b1] = rr[i];
+										}
+										for (i64 c = 2; c < ch; c += 1) {
+											i64 off = base + c;
+											if (off >= 0 && off < inter.length) {
+												inter[off] = f32(0.0);
+											}
+										}
+									}
+									dst.writeBytesRangeAt(0, state.interleavedBytes, 0, byteCount);
+								}
+								if (!chunk.isNull()) {
+									chunk.setOffset(u32(0));
+									chunk.setStride(i32(stride));
+									chunk.setSize(u32(byteCount));
+								}
+								pwb.setSize(u64(n));
+							}
+						}
+					}
+				}
+				i32 qrc = pw_stream_queue_buffer(st, pwb);
+				if (qrc < 0) {
+					state.xrunCounter.add(1, MemoryOrder.Relaxed);
+				}
 				state.callbackCounter.add(1, MemoryOrder.Release);
 			});
-			try {
-				events.setProcess(processCb);
-			} catch (IError e) {
-				processCb.close();
-				throw e;
-			}
 			pcbOpt = processCb;
-			evOpt = events;
-
-			stOpt = pw_stream_new_simple(rawLoop, "btrc-audio-stream", props, events, null);
+			if (pcbOpt != null) {
+				events.setProcess(pcbOpt);
+				evOpt = events;
+				stOpt = pw_stream_new_simple(rawLoop, "btrc-audio-stream", props, events, pcbOpt);
+			}
+			if (stOpt == null) {
+				throw StateError("PipeWireBackend.openStream: pw_stream_new_simple returned null");
+			}
+			MemoryRange<u8> podScratch = MemoryRange.allocate<u8>(PW_POD_SCRATCH_BYTES);
+			SpaPodBuilder podBuilder = SpaPodBuilder();
+			podBuilder.setData(podScratch);
+			SpaAudioInfoRaw audioInfo = SpaAudioInfoRaw();
+			audioInfo.setFormat(u32(SPA_AUDIO_FORMAT_F32()));
+			audioInfo.setChannels(u32(activeCh));
+			audioInfo.setRate(u32(Math.round(rate)));
+			SpaPod? fmtPod = spa_format_audio_raw_build(podBuilder, u32(SPA_PARAM_EnumFormat()), audioInfo);
+			i32 pwDir = config.direction == AudioStreamDirection.Input ? i32(SPA_DIRECTION_INPUT()) : i32(SPA_DIRECTION_OUTPUT());
+			u32 pwFlags = u32(PW_STREAM_FLAG_AUTOCONNECT() | PW_STREAM_FLAG_MAP_BUFFERS() | PW_STREAM_FLAG_RT_PROCESS());
+			if (fmtPod != null) {
+				SpaPodArray params = SpaPodArray(1);
+				params.set(0, fmtPod);
+				pw_stream_connect(stOpt, pwDir, u32(PW_ID_ANY()), pwFlags, params, u32(1));
+			} else {
+				pw_stream_connect(stOpt, pwDir, u32(PW_ID_ANY()), pwFlags, null, u32(0));
+			}
 		} catch (IError e) {
 			if (stOpt != null) {
 				stOpt.close();
@@ -301,27 +401,22 @@ public class PipeWireBackend implements IAudioDeviceBackend {
 			if (pcbOpt != null) {
 				pcbOpt.close();
 			}
-			if (icbOpt != null) {
-				icbOpt.close();
-			}
 			lp.close();
 			throw e;
 		}
-		if (stOpt == null || pcbOpt == null || icbOpt == null || evOpt == null || stateOpt == null) {
+		if (stOpt == null || pcbOpt == null || evOpt == null || stateOpt == null) {
 			if (stOpt != null) {
 				stOpt.close();
 			}
 			if (pcbOpt != null) {
 				pcbOpt.close();
 			}
-			if (icbOpt != null) {
-				icbOpt.close();
-			}
 			lp.close();
 			return self.alsaFallback.openStream(config, callback);
 		}
-		i32 outCh = config.outputChannels > 0 ? config.outputChannels : 2;
-		i32 inCh = config.inputChannels;
-		return PipeWireStream(lp, stOpt, evOpt, pcbOpt, icbOpt, stateOpt, rate, frames, inCh, outCh);
+		stateOpt.stream = stOpt;
+		i32 outCh = config.direction == AudioStreamDirection.Input ? 0 : activeCh;
+		i32 inCh = config.direction == AudioStreamDirection.Input ? activeCh : 0;
+		return PipeWireStream(lp, evOpt, pcbOpt, stateOpt, rate, frames, inCh, outCh);
 	}
 }

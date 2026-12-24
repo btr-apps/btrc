@@ -1,8 +1,7 @@
 //! Package-local macOS IOKit HID & USB binding convention extending `apple`.
 //!
 //! Unifies toll-free bridged CF/IOHID/Foundation objects onto RC `IoKitRef` (`CFRetain`/`CFRelease`),
-//! separates `io_connect_t` (`IOServiceClose`) from `io_object_t` (`IOObjectRelease`), and maps
-//! raw report/data buffers onto `IoKitBuf`.
+//! binds `IOHIDReportType` enum, `IOCFPlugInInterface`, and `IOUSBInterfaceInterface` with zero catch-all `void *` hacks.
 
 @extends(apple) @reader(c)
 convention iokit_hw;
@@ -16,6 +15,12 @@ syntax bare_ignored;
 @map(foreign = "IOOptionBits", to = "u32")
 typeMap io_option_bits;
 
+@map(foreign = "HRESULT", to = "i32")
+typeMap io_hresult;
+
+@map(foreign = "ULONG", to = "u32")
+typeMap io_ulong;
+
 @map(kind = "enum_scalar", foreign = "IOHIDReportType", to = "u32")
 rule io_hid_report_type;
 
@@ -25,7 +30,13 @@ handle io_service_conn;
 @map(pattern = "^(io_object_t|io_service_t|io_iterator_t|io_registry_entry_t)$", name = "IoObject", ownership = "unique", release = "IOObjectRelease", closes = "false", rawType = "u32", cType = "io_object_t", unify = "true")
 handle io_object_unified;
 
-@map(pattern = "^(CFTypeRef|CFArrayRef|CFSetRef|CFDictionaryRef|CFMutableDictionaryRef|CFStringRef|CFNumberRef|CFDataRef|IOHIDManagerRef|IOHIDDeviceRef)$",
+@map(pattern = "^IOCFPlugInInterface\\s*\\*\\*$", name = "IoPlugInHandle", ownership = "unique", release = "IODestroyPlugInInterface", closes = "true", rawType = "Address<u8>", cType = "IOCFPlugInInterface **")
+handle io_plugin_handle;
+
+@map(pattern = "^IOUSBInterfaceInterface(?:100)?\\s*\\*$", name = "IoUsbInterface", ownership = "borrowed", rawType = "Address<u8>", cType = "void *", unify = "true")
+handle io_usb_intf;
+
+@map(pattern = "^(CFTypeRef|CFArrayRef|CFSetRef|CFDictionaryRef|CFMutableDictionaryRef|CFStringRef|CFNumberRef|CFDataRef|CFUUIDRef|IOHIDManagerRef|IOHIDDeviceRef)$",
 	name = "IoKitRef", ownership = "rc", retain = "CFRetain", release = "CFRelease",
 	outRetain = "true", rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
 handle io_cf_ref;
@@ -40,12 +51,8 @@ handle io_objc_ref;
 	outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
 handle io_objc_id;
 
-@map(pattern = "^(?:const\\s+)?(?:void|uint8_t|UInt8|unsigned\\s+char|CFIndex|long)\\s*\\*$",
-	name = "IoKitBuf", ownership = "borrowed", rawType = "Address<u8>", cType = "void *", recTag = "*", unify = "true")
-handle io_raw_buf;
-
 @map(kind = "buffer_pair", lenNames = "reportLength,len,length,size,count,nbyte,nbytes,n")
 rule io_buffer_pair;
 
-@map(kind = "infallible", symbols = "IOHIDManagerCreate,IOHIDManagerSetDeviceMatching,IOHIDManagerCopyDevices,IOHIDDeviceGetProperty,IOServiceMatching,IOIteratorNext,IOObjectGetRetainCount,IORegistryEntryCreateCFProperty,CFGetTypeID,CFStringGetTypeID,CFNumberGetTypeID,CFDataGetTypeID,CFDataGetLength,CFDataGetBytePtr,CFStringCreateWithCString")
+@map(kind = "infallible", symbols = "IOHIDManagerCreate,IOHIDManagerSetDeviceMatching,IOHIDManagerCopyDevices,IOHIDDeviceGetProperty,IOServiceMatching,IOIteratorNext,IOObjectGetRetainCount,IORegistryEntryCreateCFProperty,CFGetTypeID,CFStringGetTypeID,CFNumberGetTypeID,CFDataGetTypeID,CFDataGetLength,CFDataGetBytePtr,CFStringCreateWithCString,CFUUIDGetConstantUUIDWithBytes,CFUUIDGetUUIDBytes,IODestroyPlugInInterface")
 rule io_infallible;

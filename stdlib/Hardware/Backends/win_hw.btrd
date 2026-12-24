@@ -1,7 +1,22 @@
 //! Package-local Windows WinHID & WinUSB (`windows.h`, `hidsdi.h`, `setupapi.h`, `winusb.h`) convention.
+//!
+//! Uses typed handles, records (`WinGuid`, `SpDeviceInterfaceData`, `HiddAttributes`, `HidpCaps`),
+//! and `ForeignWriteView` views for variable-size device-interface detail buffers.
 
 @extends(windows) @reader(c)
 convention win_hw;
+
+@syntax("WINSETUPAPI", "__MIDL_CONST")
+syntax bare_ignored;
+
+@map(foreign = "WINBOOL", to = "i32")
+typeMap whw_winbool;
+
+@map(kind = "wide_text", foreign = "PCWSTR", direction = "inp")
+rule whw_pcwstr_in;
+
+@map(kind = "status", types = "WINBOOL", check = "winBool", consumes = "true")
+rule whw_winbool_status;
 
 @map(pattern = "^HDEVINFO$", name = "SetupDevInfo", ownership = "unique", release = "SetupDiDestroyDeviceInfoList", closes = "true", rawType = "Address<u8>", cType = "HDEVINFO")
 handle whw_devinfo;
@@ -11,14 +26,6 @@ handle whw_winusb;
 
 @map(pattern = "^PHIDP_PREPARSED_DATA$", name = "HidPreparsedData", ownership = "unique", release = "HidD_FreePreparsedData", closes = "false", rawType = "Address<u8>", cType = "PHIDP_PREPARSED_DATA")
 handle whw_preparsed;
-
-@map(pattern = "^(?:const\\s+)?(?:void|PVOID|LPVOID|UCHAR|BYTE|DWORD|ULONG|SP_DEVICE_INTERFACE_DETAIL_DATA_W|SP_DEVINFO_DATA|GUID)\\s*\\*+$",
-	name = "WinHwBuf", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "void *", recTag = "*", unify = "true")
-handle whw_raw_buf;
-
-@map(pattern = "^(?:PVOID|LPVOID|LPGUID|LPCGUID)$",
-	name = "WinHwBuf", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "void *", recTag = "*", unify = "true")
-handle whw_raw_typedef;
 
 @map(kind = "buffer_pair", lenNames = "BufferLength,ReportBufferLength,dwSize,dwLen,cb,cbSize,cbInput,cbOutput,cbData,cbBuffer,nNumberOfBytesToRead,nNumberOfBytesToWrite,cchWideChar,cbMultiByte,dwBufferLength")
 rule whw_buffer_pair;

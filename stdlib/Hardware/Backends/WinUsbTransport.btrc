@@ -1,8 +1,7 @@
 //! Windows WinUSB (`windows.h`, `setupapi.h`, `winusb.h`) USB transport and device provider implementing
-//! `IUsbTransport` and `IUsbProvider`.
+//! `IUsbTransport` and `IUsbProvider` with `WinGuid`, real UTF-16LE encoding, and `ForeignWriteView`.
 
-import Library.Core.Bytes.Bytes;
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Text.UTF8;
 import Library.Hardware.Backends.HardwareTypes;
 import Library.Hardware.Backends.RawWinUsb;
 import Library.Hardware.PacketHeaders;
@@ -13,32 +12,6 @@ const u32 WINUSB_FILE_FLAG_OVERLAPPED = 0x40000000;
 const u32 WINUSB_DIGCF_PRESENT_INTERFACE = 0x12;
 const u8 WINUSB_DESC_TYPE_DEVICE = 1;
 
-MemoryRange<u16> winUsbEncodeWide(string text) {
-	MemoryRange<u8> utf8 = text.toBytes();
-	MemoryRange<u16> out = MemoryRange.allocate<u16>(utf8.length + 1);
-	for (i64 i = 0; i < utf8.length; i += 1) {
-		out[i] = u16(utf8[i]);
-	}
-	out[utf8.length] = u16(0);
-	return out;
-}
-
-string winUsbDecodeWide(MemoryRange<u8> raw, i64 byteOffset, i64 maxBytes) {
-	ByteBuffer utf8 = ByteBuffer(64);
-	i64 pos = byteOffset;
-	i64 end = Math.min(raw.length, byteOffset + maxBytes);
-	while (pos + 2 <= end) {
-		u16 code = CodecOps.readU16LE(raw, pos);
-		if (code == 0) {
-			break;
-		}
-		utf8.writeU8(code < 128 ? u8(code) : u8(63));
-		pos += 2;
-	}
-	MemoryRange<u8> b = utf8.toMemoryRange();
-	return string.fromBytes(b, b.length);
-}
-
 /// Live Windows `WinUsb_Initialize` + `WinUsb_ReadPipe`/`WinUsb_WritePipe` transport (`IUsbTransport`).
 public class WinUsbTransport implements IUsbTransport {
 	WinHandle? fileHandle;
@@ -47,7 +20,7 @@ public class WinUsbTransport implements IUsbTransport {
 	bool closed = false;
 
 	public WinUsbTransport(string devicePath) {
-		WinHandle fh = CreateFileW(winUsbEncodeWide(devicePath), u32(GENERIC_READ() | GENERIC_WRITE()), WINUSB_FILE_SHARE_RW, null, u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL()) | WINUSB_FILE_FLAG_OVERLAPPED, null);
+		WinHandle fh = CreateFileW(UTF8.encodeUTF16UnitsNullTerminated(devicePath), u32(GENERIC_READ() | GENERIC_WRITE()), WINUSB_FILE_SHARE_RW, null, u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL()) | WINUSB_FILE_FLAG_OVERLAPPED, null);
 		WinUsbHandle? uh = null;
 		Map<u8, WinUsbHandle>? assocMap = null;
 		try {
@@ -180,63 +153,63 @@ public class WinUsbProvider implements IUsbProvider {
 	public Vector<UsbDeviceInfo> enumerateDevices() {
 		Vector<UsbDeviceInfo> out = Vector<UsbDeviceInfo>();
 		// GUID_DEVINTERFACE_USB_DEVICE = {A5DCBF10-6530-11D2-901F-00C04FB951ED}
-		WinHwBuf? guidBuf = null;
+		WinGuid usbGuid = WinGuid();
+		usbGuid.setData1(0xA5DCBF10);
+		usbGuid.setData2(0x6530);
+		usbGuid.setData3(0x11D2);
+		MemoryRange<u8> d4 = MemoryRange.allocate<u8>(8);
+		d4[0] = 0x90;
+		d4[1] = 0x1F;
+		d4[2] = 0x00;
+		d4[3] = 0xC0;
+		d4[4] = 0x4F;
+		d4[5] = 0xB9;
+		d4[6] = 0x51;
+		d4[7] = 0xED;
+		usbGuid.setData4(d4);
+
 		SetupDevInfo? devSet = null;
 		try {
-			MemoryRange<u8> guidBytes = MemoryRange.allocate<u8>(16);
-			CodecOps.writeU32LE(guidBytes, 0, 0xA5DCBF10);
-			CodecOps.writeU16LE(guidBytes, 4, 0x6530);
-			CodecOps.writeU16LE(guidBytes, 6, 0x11D2);
-			guidBytes[8] = 0x90;
-			guidBytes[9] = 0x1F;
-			guidBytes[10] = 0x00;
-			guidBytes[11] = 0xC0;
-			guidBytes[12] = 0x4F;
-			guidBytes[13] = 0xB9;
-			guidBytes[14] = 0x51;
-			guidBytes[15] = 0xED;
-			WinHwBuf gp = calloc(1, 16);
-			guidBuf = gp;
-			memcpy(gp, guidBytes);
-
-			devSet = SetupDiGetClassDevsW(gp, null, null, WINUSB_DIGCF_PRESENT_INTERFACE);
+			devSet = SetupDiGetClassDevsW(usbGuid, null, null, WINUSB_DIGCF_PRESENT_INTERFACE);
 			if (devSet == null) {
 				return out;
 			}
+			Overlapped nullSrc = Overlapped();
+			ForeignWriteView nullView = nullSrc.nullView();
+			u32 ifDataSize = u32(SpDeviceInterfaceData.byteSize());
+			u32 detailHdrSize = u32(SpDeviceInterfaceDetail.byteSize());
 			u32 idx = 0;
 			while (idx < 1024) {
 				SpDeviceInterfaceData ifData = SpDeviceInterfaceData();
-				ifData.setCbSize(32);
+				ifData.setCbSize(ifDataSize);
 				try {
-					SetupDiEnumDeviceInterfaces(devSet, null, gp, idx, ifData);
+					SetupDiEnumDeviceInterfaces(devSet, null, usbGuid, idx, ifData);
 				} catch (IError ignored) {
 					break;
 				}
 				idx += 1;
-				u32 reqSize = 0;
-				try {
-					reqSize = SetupDiGetDeviceInterfaceDetailW(devSet, ifData, null, 0, null);
-				} catch (IError ignored) {}
+				var (_probeOk, reqSize) = SetupDiGetDeviceInterfaceDetailW(devSet, ifData, nullView, 0, null);
 				if (reqSize <= 4 || reqSize > 4096) {
 					continue;
 				}
-				WinHwBuf? detailBuf = null;
+				ForeignWriteView dv = calloc(i64(reqSize), 1);
+				if (dv.isNull()) {
+					continue;
+				}
 				WinHandle? fh = null;
 				WinUsbHandle? uh = null;
 				try {
-					WinHwBuf dp = calloc(i64(reqSize), 1);
-					detailBuf = dp;
-					MemoryRange<u32> hdr = MemoryRange.allocate<u32>(1);
-					hdr[0] = u32(8);
-					memcpy(dp, hdr.asBytes());
-					SetupDiGetDeviceInterfaceDetailW(devSet, ifData, dp, reqSize, null);
-					MemoryRange<u8> rawDetail = MemoryRange.allocate<u8>(i64(reqSize));
-					bcopy(dp, rawDetail);
-					string path = winUsbDecodeWide(rawDetail, 4, i64(reqSize) - 4);
+					dv.writeU32At(0, detailHdrSize);
+					var (detailOk, _written) = SetupDiGetDeviceInterfaceDetailW(devSet, ifData, dv, reqSize, null);
+					if (detailOk == 0) {
+						continue;
+					}
+					MemoryRange<u16> widePath = dv.readWideStringAt(2, (i64(reqSize) - 4) / 2);
+					string path = UTF8.decodeUTF16UnitsNullTerminated(widePath);
 					if (path.isEmpty) {
 						continue;
 					}
-					fh = CreateFileW(winUsbEncodeWide(path), u32(GENERIC_READ() | GENERIC_WRITE()), WINUSB_FILE_SHARE_RW, null, u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL()) | WINUSB_FILE_FLAG_OVERLAPPED, null);
+					fh = CreateFileW(UTF8.encodeUTF16UnitsNullTerminated(path), u32(GENERIC_READ() | GENERIC_WRITE()), WINUSB_FILE_SHARE_RW, null, u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL()) | WINUSB_FILE_FLAG_OVERLAPPED, null);
 					uh = WinUsb_Initialize(fh);
 					if (uh == null) {
 						continue;
@@ -256,9 +229,7 @@ public class WinUsbProvider implements IUsbProvider {
 					if (fh != null) {
 						fh.close();
 					}
-					if (detailBuf != null) {
-						free(detailBuf);
-					}
+					free(dv);
 				}
 			}
 		} catch (IError ignored) {
@@ -267,20 +238,16 @@ public class WinUsbProvider implements IUsbProvider {
 			if (devSet != null) {
 				devSet.close();
 			}
-			if (guidBuf != null) {
-				free(guidBuf);
-			}
 		}
 		return out;
 	}
 
 	public IUsbTransport openTransport(UsbDeviceInfo info) {
 		string? path = self.devicePaths[WinUsbProvider.deviceKey(info)];
-		string target = path != null && !path.isEmpty ? path : info.product;
-		if (target.isEmpty) {
+		if (path == null || path.isEmpty) {
 			throw HardwareNotFoundError(f"WinUsbProvider: no WinUSB device path recorded for {info.vendorId}:{info.productId}");
 		}
-		return WinUsbTransport(target);
+		return WinUsbTransport(path);
 	}
 
 	public UsbDevice openDevice(UsbDeviceInfo info) {

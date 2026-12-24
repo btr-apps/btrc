@@ -3,9 +3,11 @@
 @extends(posix) @reader(c)
 convention android_hw;
 
-@map(pattern = "^(?:const\\s+)?(?:void|uint8_t|unsigned\\s+char|int|unsigned\\s+int)\\s*\\*$",
-	name = "AndroidHwBuf", ownership = "borrowed", rawType = "Address<u8>", cType = "void *", recTag = "*", unify = "true")
-handle ahw_raw_buf;
+@syntax("__INTRODUCED_IN", "__INTRODUCED_IN_NO_GUARD_FOR_NDK", "__DEPRECATED_IN", "__REMOVED_IN", "__BIONIC_AVAILABILITY", "__enable_if", "__RENAME")
+syntax ignored;
 
-@map(kind = "infallible", symbols = "free,close")
+@syntax("__overloadable", "__BIONIC_FORTIFY_INLINE", "__pass_object_size", "__pass_object_size0", "__BIONIC_COMPLICATED_NULLNESS")
+syntax bare_ignored;
+
+@map(kind = "infallible", symbols = "close")
 rule ahw_infallible;

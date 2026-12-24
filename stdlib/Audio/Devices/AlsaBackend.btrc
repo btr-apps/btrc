@@ -1,5 +1,5 @@
 //! Linux ALSA (`alsa/asoundlib.h`) audio device backend with runtime hardware rate/period probing
-//! and background worker thread driving `snd_pcm_writei` / `snd_pcm_readi` with XRUN recovery.
+//! and a dedicated C11 `<threads.h>` audio thread driving `snd_pcm_writei` / `snd_pcm_readi` with XRUN recovery.
 
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.RawAlsa;
@@ -18,12 +18,13 @@ class AlsaPumpState {
 	public MemoryRange<f32> renderL;
 	public MemoryRange<f32> renderR;
 	public MemoryRange<f32> interleaved;
-	public LinuxAudioBuf rawPcmBuf;
+	public MemoryRange<u8> interleavedBytes;
 	public Atomic<bool> running;
+	public Atomic<bool> exited;
 	public Atomic<i64> callbacks;
 	public Atomic<i64> xruns;
 
-	public AlsaPumpState(@closes AlsaPcm pcm, IAudioRenderCallback cb, AudioStreamDirection dir, i64 periodFrames, i32 inCh, i32 outCh, MemoryRange<f32> renderL, MemoryRange<f32> renderR, MemoryRange<f32> interleaved, LinuxAudioBuf rawPcmBuf) {
+	public AlsaPumpState(@closes AlsaPcm pcm, IAudioRenderCallback cb, AudioStreamDirection dir, i64 periodFrames, i32 inCh, i32 outCh, MemoryRange<f32> renderL, MemoryRange<f32> renderR, MemoryRange<f32> interleaved) {
 		self.pcm = pcm;
 		self.cb = cb;
 		self.dir = dir;
@@ -33,24 +34,22 @@ class AlsaPumpState {
 		self.renderL = renderL;
 		self.renderR = renderR;
 		self.interleaved = interleaved;
-		self.rawPcmBuf = rawPcmBuf;
+		self.interleavedBytes = interleaved.asBytes();
 		self.running = Atomic<bool>(false);
+		self.exited = Atomic<bool>(true);
 		self.callbacks = Atomic<i64>(0);
 		self.xruns = Atomic<i64>(0);
 	}
 
 	@noThrow public void releaseNative() {
 		self.pcm.close();
-		try {
-			free(self.rawPcmBuf);
-		} catch (IError ignored) {}
 	}
 
-	public i64 pumpOnce() {
+	@realtime @noThrow public i64 pumpOnce() {
 		i64 frames = self.activeFrames;
 		if (self.dir == AudioStreamDirection.Input) {
 			i32 ch = self.inCh > 0 ? self.inCh : 2;
-			i64 got = snd_pcm_readi(self.pcm, self.rawPcmBuf, u64(frames));
+			i64 got = snd_pcm_readi(self.pcm, self.interleavedBytes, u64(frames));
 			if (got < 0) {
 				self.xruns.add(1, MemoryOrder.Relaxed);
 				i32 rec = snd_pcm_recover(self.pcm, i32(got), 1);
@@ -59,67 +58,83 @@ class AlsaPumpState {
 				}
 				return 0;
 			}
-			bcopy(self.rawPcmBuf, self.interleaved.asBytes());
 			i64 n = Math.min(got, frames);
+			MemoryRange<f32> rl = self.renderL;
+			MemoryRange<f32> rr = self.renderR;
+			MemoryRange<f32> inter = self.interleaved;
 			for (i64 i = 0; i < n; i += 1) {
 				i64 base = i * i64(ch);
-				self.renderL[i] = base < self.interleaved.length ? self.interleaved[base] : f32(0.0);
-				self.renderR[i] = (ch >= 2 && base + 1 < self.interleaved.length) ? self.interleaved[base + 1] : self.renderL[i];
+				i64 b1 = base + 1;
+				f32 sL = (base >= 0 && base < inter.length) ? inter[base] : f32(0.0);
+				f32 sR = (ch >= 2 && b1 >= 0 && b1 < inter.length) ? inter[b1] : sL;
+				if (i >= 0 && i < rl.length) {
+					rl[i] = sL;
+				}
+				if (i >= 0 && i < rr.length) {
+					rr[i] = sR;
+				}
 			}
-			self.cb.capture(self.renderL, self.renderR, n);
+			self.cb.capture(rl, rr, n);
 			self.callbacks.add(1, MemoryOrder.Release);
 			return n;
 		}
 		i32 ch = self.outCh > 0 ? self.outCh : 2;
-		self.renderL.tryFillRange(0.0, 0, frames);
-		self.renderR.tryFillRange(0.0, 0, frames);
-		self.cb.render(self.renderL, self.renderR, frames);
+		MemoryRange<f32> rl = self.renderL;
+		MemoryRange<f32> rr = self.renderR;
+		MemoryRange<f32> inter = self.interleaved;
+		rl.tryFillRange(0.0, 0, frames);
+		rr.tryFillRange(0.0, 0, frames);
+		self.cb.render(rl, rr, frames);
 		for (i64 i = 0; i < frames; i += 1) {
 			i64 base = i * i64(ch);
-			if (base < self.interleaved.length) {
-				self.interleaved[base] = self.renderL[i];
+			i64 b1 = base + 1;
+			if (i >= 0 && i < rl.length && base >= 0 && base < inter.length) {
+				inter[base] = rl[i];
 			}
-			if (ch >= 2 && base + 1 < self.interleaved.length) {
-				self.interleaved[base + 1] = self.renderR[i];
+			if (ch >= 2 && i >= 0 && i < rr.length && b1 >= 0 && b1 < inter.length) {
+				inter[b1] = rr[i];
 			}
 		}
-		memcpy(self.rawPcmBuf, self.interleaved.asBytes());
-		i64 written = snd_pcm_writei(self.pcm, self.rawPcmBuf, u64(frames));
+		i64 written = snd_pcm_writei(self.pcm, self.interleavedBytes, u64(frames));
 		if (written < 0) {
 			self.xruns.add(1, MemoryOrder.Relaxed);
 			i32 rec = snd_pcm_recover(self.pcm, i32(written), 1);
 			if (rec < 0) {
 				return 0;
 			}
-			written = snd_pcm_writei(self.pcm, self.rawPcmBuf, u64(frames));
+			written = snd_pcm_writei(self.pcm, self.interleavedBytes, u64(frames));
 		}
 		self.callbacks.add(1, MemoryOrder.Release);
 		return written > 0 ? written : 0;
 	}
 
-	public void runLoop() {
-		while (self.running.get(MemoryOrder.Acquire)) {
-			try {
+	@noThrow public void runLoop() {
+		try {
+			thrd_detach(thrd_current());
+		} catch (IError ignored) {}
+		try {
+			while (self.running.get(MemoryOrder.Acquire)) {
 				self.pumpOnce();
-			} catch (IError ignored) {
-				self.xruns.add(1, MemoryOrder.Relaxed);
 			}
+		} finally {
+			self.exited.set(true, MemoryOrder.Release);
 		}
 	}
 }
 
-/// Live Linux ALSA PCM stream (`@closes`, dedicated worker thread + preallocated interleaved buffer + XRUN recovery).
+/// Live Linux ALSA PCM stream (`@closes`, dedicated audio thread + preallocated interleaved buffer + XRUN recovery).
 public class AlsaStream implements IAudioStream {
 	AlsaPumpState? shared;
-	VoidTask? worker = null;
+	AlsaWorkerCb? workerCb = null;
+	AlsaThreadId? workerTid = null;
 	f64 activeRate;
 	i64 activeFrames;
 	i32 inCh;
 	i32 outCh;
 	AudioStreamState curState = AudioStreamState.Stopped;
 
-	AlsaStream(@closes AlsaPcm pcm, IAudioRenderCallback callback, AudioStreamDirection direction, f64 sampleRate, i64 periodFrames, i32 inputChannels, i32 outputChannels, MemoryRange<f32> renderL, MemoryRange<f32> renderR, MemoryRange<f32> interleaved, LinuxAudioBuf rawPcmBuf) {
-		self.shared = AlsaPumpState(pcm, callback, direction, periodFrames, inputChannels, outputChannels, renderL, renderR, interleaved, rawPcmBuf);
+	AlsaStream(@closes AlsaPcm pcm, IAudioRenderCallback callback, AudioStreamDirection direction, f64 sampleRate, i64 periodFrames, i32 inputChannels, i32 outputChannels, MemoryRange<f32> renderL, MemoryRange<f32> renderR, MemoryRange<f32> interleaved) {
+		self.shared = AlsaPumpState(pcm, callback, direction, periodFrames, inputChannels, outputChannels, renderL, renderR, interleaved);
 		self.activeRate = sampleRate;
 		self.activeFrames = periodFrames;
 		self.inCh = inputChannels;
@@ -162,13 +177,36 @@ public class AlsaStream implements IAudioStream {
 		if (self.curState == AudioStreamState.Running) {
 			return;
 		}
-		AlsaPumpState? st = self.shared;
-		if (st == null) {
+		AlsaPumpState? stOpt = self.shared;
+		if (stOpt == null) {
 			throw StateError("AlsaStream has no active PCM handle");
 		}
+		AlsaPumpState st = stOpt;
 		snd_pcm_prepare(st.pcm);
 		snd_pcm_start(st.pcm);
+		st.exited.set(false, MemoryOrder.Release);
 		st.running.set(true, MemoryOrder.Release);
+		AlsaThreadId tid = AlsaThreadId();
+		AlsaWorkerCb cb = AlsaWorkerCb(() => {
+			st.runLoop();
+			return i32(0);
+		});
+		try {
+			i32 rc = spawnAlsaThread(cb, tid);
+			if (rc != 0) {
+				throw PlatformError("thrd_create", rc);
+			}
+		} catch (IError e) {
+			st.running.set(false, MemoryOrder.SequentiallyConsistent);
+			st.exited.set(true, MemoryOrder.Release);
+			cb.close();
+			try {
+				snd_pcm_drop(st.pcm);
+			} catch (IError ignored) {}
+			throw e;
+		}
+		self.workerTid = tid;
+		self.workerCb = cb;
 		self.curState = AudioStreamState.Running;
 	}
 
@@ -197,12 +235,16 @@ public class AlsaStream implements IAudioStream {
 			try {
 				snd_pcm_drop(st.pcm);
 			} catch (IError ignored) {}
+			while (!st.exited.get(MemoryOrder.Acquire)) {
+				thrd_yield();
+			}
 		}
-		VoidTask? task = self.worker;
-		self.worker = null;
-		try {
-			task?.join();
-		} catch (IError ignored) {}
+		AlsaWorkerCb? wcb = self.workerCb;
+		self.workerCb = null;
+		self.workerTid = null;
+		if (wcb != null) {
+			wcb.close();
+		}
 		self.curState = AudioStreamState.Stopped;
 	}
 
@@ -217,12 +259,20 @@ public class AlsaStream implements IAudioStream {
 			try {
 				snd_pcm_drop(st.pcm);
 			} catch (IError ignored) {}
+			while (!st.exited.get(MemoryOrder.Acquire)) {
+				try {
+					thrd_yield();
+				} catch (IError ignored) {
+					break;
+				}
+			}
 		}
-		VoidTask? task = self.worker;
-		self.worker = null;
-		try {
-			task?.join();
-		} catch (IError ignored) {}
+		AlsaWorkerCb? wcb = self.workerCb;
+		self.workerCb = null;
+		self.workerTid = null;
+		if (wcb != null) {
+			wcb.close();
+		}
 		if (st != null) {
 			st.releaseNative();
 		}
@@ -277,23 +327,14 @@ public class AlsaBackend implements IAudioDeviceBackend {
 			devices.push(AudioDeviceInfo("default", "ALSA Default", AudioBackendKind.Alsa, true, defInCh > 0, defInCh, defOutCh, nominalRate, period));
 		}
 
-		MemoryRange<i32> cardBuf = MemoryRange.allocate<i32>(1);
-		cardBuf[0] = -1;
-		LinuxAudioBuf? cardPtr = null;
+		i32 card = -1;
 		try {
-			LinuxAudioBuf cp = calloc(1, 4);
-			cardPtr = cp;
-			memcpy(cp, cardBuf.asBytes());
 			while (true) {
-				i32 rc = snd_card_next(cp);
-				if (rc < 0) {
+				var (rc, nextCard) = snd_card_next(card);
+				if (rc < 0 || nextCard < 0) {
 					break;
 				}
-				bcopy(cp, cardBuf.asBytes());
-				i32 card = cardBuf[0];
-				if (card < 0) {
-					break;
-				}
+				card = nextCard;
 				string ctlName = f"hw:{card}";
 				string devName = f"ALSA Card {card}";
 				AlsaCtl? ctl = null;
@@ -321,11 +362,7 @@ public class AlsaBackend implements IAudioDeviceBackend {
 				i64 p = cPeriod > 0 ? cPeriod : ciPeriod;
 				devices.push(AudioDeviceInfo(pcmId, devName, AudioBackendKind.Alsa, devices.isEmpty, cIn > 0 && devices.isEmpty, cIn, cOut, r, p));
 			}
-		} catch (IError ignored) {} finally {
-			if (cardPtr != null) {
-				free(cardPtr);
-			}
-		}
+		} catch (IError ignored) {}
 		return devices;
 	}
 
@@ -357,16 +394,12 @@ public class AlsaBackend implements IAudioDeviceBackend {
 			throw StateError(f"AlsaBackend.openStream: snd_pcm_open returned null for '{pcmName}'");
 		}
 		AlsaPcm pcm = pcmOpt;
-		LinuxAudioBuf? ratePtr = null;
-		LinuxAudioBuf? chPtr = null;
-		LinuxAudioBuf? periodPtr = null;
 		u32 actualRate = 0;
 		u64 actualPeriod = 0;
 		i32 actualCh = 0;
 		MemoryRange<f32>? renderLOpt = null;
 		MemoryRange<f32>? renderROpt = null;
 		MemoryRange<f32>? interOpt = null;
-		LinuxAudioBuf? rawPcmOpt = null;
 		try {
 			AlsaHwParams? hwOpt = snd_pcm_hw_params_malloc();
 			if (hwOpt == null) {
@@ -379,34 +412,23 @@ public class AlsaBackend implements IAudioDeviceBackend {
 
 			i32 reqCh = config.direction == AudioStreamDirection.Input ? (config.inputChannels > 0 ? config.inputChannels : 2) : (config.outputChannels > 0 ? config.outputChannels : 2);
 			reqCh = i32(Math.min(i64(reqCh), ALSA_MAX_INTERLEAVED_CHANNELS));
-			MemoryRange<u32> chScratch = MemoryRange.allocate<u32>(1);
-			chScratch[0] = u32(reqCh);
-			LinuxAudioBuf cp = calloc(1, 4);
-			chPtr = cp;
-			memcpy(cp, chScratch.asBytes());
-			snd_pcm_hw_params_set_channels_near(pcm, hw, cp);
-			bcopy(cp, chScratch.asBytes());
-			actualCh = i32(chScratch[0]);
+			actualCh = i32(snd_pcm_hw_params_set_channels_near(pcm, hw, u32(reqCh)));
 
 			u32 reqRate = config.sampleRate > 0.0 ? u32(Math.round(config.sampleRate)) : snd_pcm_hw_params_get_rate_max(hw, null);
-			MemoryRange<u32> rateScratch = MemoryRange.allocate<u32>(1);
-			rateScratch[0] = reqRate;
-			LinuxAudioBuf rp = calloc(1, 4);
-			ratePtr = rp;
-			memcpy(rp, rateScratch.asBytes());
-			snd_pcm_hw_params_set_rate_near(pcm, hw, rp, null);
+			u32 negotiatedRate = snd_pcm_hw_params_set_rate_near(pcm, hw, reqRate, null);
 
 			u64 reqPeriod = config.bufferFrames > 0 ? u64(config.bufferFrames) : snd_pcm_hw_params_get_period_size_min(hw, null);
-			MemoryRange<u64> periodScratch = MemoryRange.allocate<u64>(1);
-			periodScratch[0] = reqPeriod;
-			LinuxAudioBuf pp = calloc(1, 8);
-			periodPtr = pp;
-			memcpy(pp, periodScratch.asBytes());
-			snd_pcm_hw_params_set_period_size_near(pcm, hw, pp, null);
+			u64 negotiatedPeriod = snd_pcm_hw_params_set_period_size_near(pcm, hw, reqPeriod, null);
 
 			snd_pcm_hw_params(pcm, hw);
 			actualRate = snd_pcm_hw_params_get_rate(hw, null);
+			if (actualRate == 0) {
+				actualRate = negotiatedRate;
+			}
 			actualPeriod = snd_pcm_hw_params_get_period_size(hw, null);
+			if (actualPeriod == 0) {
+				actualPeriod = negotiatedPeriod;
+			}
 			if (actualRate == 0 || actualPeriod == 0) {
 				throw StateError("AlsaBackend.openStream: ALSA hardware returned zero rate or period frames");
 			}
@@ -415,38 +437,16 @@ public class AlsaBackend implements IAudioDeviceBackend {
 			renderLOpt = MemoryRange.allocate<f32>(pf);
 			renderROpt = MemoryRange.allocate<f32>(pf);
 			interOpt = MemoryRange.allocate<f32>(pf * i64(bufCh));
-			rawPcmOpt = calloc(pf * i64(bufCh), 4);
 		} catch (IError e) {
-			if (rawPcmOpt != null) {
-				try {
-					free(rawPcmOpt);
-				} catch (IError ignored) {}
-			}
 			pcm.close();
 			throw e;
-		} finally {
-			if (periodPtr != null) {
-				try {
-					free(periodPtr);
-				} catch (IError ignored) {}
-			}
-			if (ratePtr != null) {
-				try {
-					free(ratePtr);
-				} catch (IError ignored) {}
-			}
-			if (chPtr != null) {
-				try {
-					free(chPtr);
-				} catch (IError ignored) {}
-			}
 		}
-		if (renderLOpt == null || renderROpt == null || interOpt == null || rawPcmOpt == null) {
+		if (renderLOpt == null || renderROpt == null || interOpt == null) {
 			pcm.close();
 			throw StateError("AlsaBackend.openStream: failed to preallocate audio buffers");
 		}
 		i32 inCh = config.direction == AudioStreamDirection.Input ? actualCh : 0;
 		i32 outCh = config.direction == AudioStreamDirection.Input ? 0 : actualCh;
-		return AlsaStream(pcm, callback, config.direction, f64(actualRate), i64(actualPeriod), inCh, outCh, renderLOpt, renderROpt, interOpt, rawPcmOpt);
+		return AlsaStream(pcm, callback, config.direction, f64(actualRate), i64(actualPeriod), inCh, outCh, renderLOpt, renderROpt, interOpt);
 	}
 }

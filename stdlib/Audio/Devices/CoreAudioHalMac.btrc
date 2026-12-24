@@ -8,7 +8,6 @@ import Library.Core.Bytes.CodecOps;
 const i64 CA_MAX_DEVICE_BYTES = 65536;
 const i64 CA_MAX_NAME_BYTES = 512;
 const i64 CA_MAX_STREAM_CFG_BYTES = 16384;
-const i64 CA_AUDIO_BUFFER_STRIDE = 16;
 
 u32 readHalU32Prop(u32 objId, u32 selector, u32 scope, u32 element, u32 fallback) {
 	AudioPropertyAddress addr = AudioPropertyAddress();
@@ -18,29 +17,15 @@ u32 readHalU32Prop(u32 objId, u32 selector, u32 scope, u32 element, u32 fallback
 	if (!AudioObjectHasProperty(objId, addr)) {
 		return fallback;
 	}
-	MemoryRange<u32> sizeBuf = MemoryRange.allocate<u32>(1);
-	MemoryRange<u32> valBuf = MemoryRange.allocate<u32>(1);
-	sizeBuf[0] = u32(4);
-	CaBuf? szPtr = null;
-	CaBuf? outPtr = null;
 	try {
-		CaBuf sp = calloc(1, 4);
-		szPtr = sp;
-		CaBuf op = calloc(1, 4);
-		outPtr = op;
-		memcpy(sp, sizeBuf.asBytes());
-		AudioObjectGetPropertyData(objId, addr, 0, null, sp, op);
-		bcopy(op, valBuf.asBytes());
-		return valBuf[0];
+		MemoryRange<u8> raw = MemoryRange.allocate<u8>(4);
+		u32 got = AudioObjectGetPropertyData(objId, addr, 0, null, raw);
+		if (got < 4) {
+			return fallback;
+		}
+		return CodecOps.readU32LE(raw, 0);
 	} catch (IError ignored) {
 		return fallback;
-	} finally {
-		if (outPtr != null) {
-			free(outPtr);
-		}
-		if (szPtr != null) {
-			free(szPtr);
-		}
 	}
 }
 
@@ -52,30 +37,16 @@ f64 readHalF64Prop(u32 objId, u32 selector, u32 scope, u32 element, f64 fallback
 	if (!AudioObjectHasProperty(objId, addr)) {
 		return fallback;
 	}
-	MemoryRange<u32> sizeBuf = MemoryRange.allocate<u32>(1);
-	MemoryRange<f64> valBuf = MemoryRange.allocate<f64>(1);
-	sizeBuf[0] = u32(8);
-	CaBuf? szPtr = null;
-	CaBuf? outPtr = null;
 	try {
-		CaBuf sp = calloc(1, 4);
-		szPtr = sp;
-		CaBuf op = calloc(1, 8);
-		outPtr = op;
-		memcpy(sp, sizeBuf.asBytes());
-		AudioObjectGetPropertyData(objId, addr, 0, null, sp, op);
-		bcopy(op, valBuf.asBytes());
-		f64 v = valBuf[0];
+		MemoryRange<u8> raw = MemoryRange.allocate<u8>(8);
+		u32 got = AudioObjectGetPropertyData(objId, addr, 0, null, raw);
+		if (got < 8) {
+			return fallback;
+		}
+		f64 v = Math.f64FromBits(CodecOps.readU64LE(raw, 0));
 		return (Math.isFinite(v) && v > 0.0) ? v : fallback;
 	} catch (IError ignored) {
 		return fallback;
-	} finally {
-		if (outPtr != null) {
-			free(outPtr);
-		}
-		if (szPtr != null) {
-			free(szPtr);
-		}
 	}
 }
 
@@ -97,21 +68,12 @@ string readHalCStringProp(u32 objId, u32 selector, u32 scope, u32 element, strin
 		return fallback;
 	}
 	i64 cap = Math.min(i64(byteLen), CA_MAX_NAME_BYTES);
-	MemoryRange<u32> sizeBuf = MemoryRange.allocate<u32>(1);
-	sizeBuf[0] = u32(cap);
-	CaBuf? szPtr = null;
-	CaBuf? outPtr = null;
 	try {
-		CaBuf sp = calloc(1, 4);
-		szPtr = sp;
-		CaBuf op = calloc(cap, 1);
-		outPtr = op;
-		memcpy(sp, sizeBuf.asBytes());
-		AudioObjectGetPropertyData(objId, addr, 0, null, sp, op);
 		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(cap);
-		bcopy(op, bytes);
+		u32 got = AudioObjectGetPropertyData(objId, addr, 0, null, bytes);
+		i64 lim = Math.min(i64(got), cap);
 		i64 nul = 0;
-		while (nul < cap && bytes[nul] != 0) {
+		while (nul < lim && bytes[nul] != 0) {
 			nul += 1;
 		}
 		if (nul <= 0) {
@@ -120,13 +82,6 @@ string readHalCStringProp(u32 objId, u32 selector, u32 scope, u32 element, strin
 		return string.fromBytes(bytes, nul);
 	} catch (IError ignored) {
 		return fallback;
-	} finally {
-		if (outPtr != null) {
-			free(outPtr);
-		}
-		if (szPtr != null) {
-			free(szPtr);
-		}
 	}
 }
 
@@ -148,26 +103,20 @@ i32 readHalChannelCount(u32 deviceId, u32 scope) {
 		return 0;
 	}
 	i64 cap = i64(byteLen);
-	MemoryRange<u32> sizeBuf = MemoryRange.allocate<u32>(1);
-	sizeBuf[0] = u32(cap);
-	CaBuf? szPtr = null;
-	CaBuf? outPtr = null;
 	try {
-		CaBuf sp = calloc(1, 4);
-		szPtr = sp;
-		CaBuf op = calloc(cap, 1);
-		outPtr = op;
-		memcpy(sp, sizeBuf.asBytes());
-		AudioObjectGetPropertyData(deviceId, addr, 0, null, sp, op);
 		MemoryRange<u8> raw = MemoryRange.allocate<u8>(cap);
-		bcopy(op, raw);
+		u32 got = AudioObjectGetPropertyData(deviceId, addr, 0, null, raw);
+		i64 lim = Math.min(i64(got), cap);
+		if (lim < 4) {
+			return 0;
+		}
 		u32 numBuffers = CodecOps.readU32LE(raw, 0);
 		i32 totalCh = 0;
-		// On 64-bit Darwin, `AudioBufferList` has 4-byte `mNumberBuffers` + 4-byte pad before `AudioBuffer[0]`.
-		i64 baseOffset = 8;
+		i64 bufStride = AudioBufferRec.byteSize();
+		i64 baseOffset = AudioBufferListRec.byteSize() - bufStride;
 		for (u32 b = 0; b < numBuffers; b += 1) {
-			i64 off = baseOffset + i64(b) * CA_AUDIO_BUFFER_STRIDE;
-			if (off + 4 > cap) {
+			i64 off = baseOffset + i64(b) * bufStride;
+			if (off + 4 > lim) {
 				break;
 			}
 			totalCh += i32(CodecOps.readU32LE(raw, off));
@@ -175,13 +124,6 @@ i32 readHalChannelCount(u32 deviceId, u32 scope) {
 		return totalCh;
 	} catch (IError ignored) {
 		return 0;
-	} finally {
-		if (outPtr != null) {
-			free(outPtr);
-		}
-		if (szPtr != null) {
-			free(szPtr);
-		}
 	}
 }
 
@@ -214,21 +156,12 @@ Vector<AudioDeviceInfo> coreAudioEnumerateDevices() {
 	}
 	i64 cap = Math.min(i64(bytesNeeded), CA_MAX_DEVICE_BYTES);
 	i64 count = cap / 4;
-	MemoryRange<u32> sizeBuf = MemoryRange.allocate<u32>(1);
-	sizeBuf[0] = u32(count * 4);
-	CaBuf? szPtr = null;
-	CaBuf? outPtr = null;
 	try {
-		CaBuf sp = calloc(1, 4);
-		szPtr = sp;
-		CaBuf op = calloc(count, 4);
-		outPtr = op;
-		memcpy(sp, sizeBuf.asBytes());
-		AudioObjectGetPropertyData(sysObj, addr, 0, null, sp, op);
-		MemoryRange<u32> ids = MemoryRange.allocate<u32>(count);
-		bcopy(op, ids.asBytes());
-		for (i64 i = 0; i < count; i += 1) {
-			u32 devId = ids[i];
+		MemoryRange<u8> rawIds = MemoryRange.allocate<u8>(count * 4);
+		u32 got = AudioObjectGetPropertyData(sysObj, addr, 0, null, rawIds);
+		i64 actualCount = Math.min(i64(got) / 4, count);
+		for (i64 i = 0; i < actualCount; i += 1) {
+			u32 devId = CodecOps.readU32LE(rawIds, i * 4);
 			if (devId == 0) {
 				continue;
 			}
@@ -241,13 +174,6 @@ Vector<AudioDeviceInfo> coreAudioEnumerateDevices() {
 		}
 	} catch (IError ignored) {
 		return result;
-	} finally {
-		if (outPtr != null) {
-			free(outPtr);
-		}
-		if (szPtr != null) {
-			free(szPtr);
-		}
 	}
 	return result;
 }

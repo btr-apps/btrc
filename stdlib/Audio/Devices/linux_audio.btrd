@@ -1,7 +1,7 @@
 //! Package-local Linux ALSA and PipeWire audio binding convention extending `posix`.
 //!
 //! Binds `alsa/asoundlib.h` (`-lasound`) and `pipewire/pipewire.h` (`-lpipewire`) declaratively
-//! with zero hand-written C shims.
+//! with zero hand-written C shims and zero catch-all `void *` hacks.
 
 @extends(posix) @reader(c)
 convention linux_audio;
@@ -21,11 +21,14 @@ rule la_enum_access;
 @map(kind = "enum_scalar", foreign = "snd_pcm_format_t", to = "i32")
 rule la_enum_format;
 
-@map(kind = "enum_scalar", foreign = "pw_direction", to = "i32")
-rule la_enum_pw_dir;
+@map(kind = "enum_scalar", foreign = "enum spa_direction", to = "i32")
+rule la_enum_spa_dir;
 
-@map(kind = "enum_scalar", foreign = "pw_stream_flags", to = "u32")
+@map(kind = "enum_scalar", foreign = "enum pw_stream_flags", to = "u32")
 rule la_enum_pw_flags;
+
+@map(kind = "enum_scalar", foreign = "enum spa_audio_format", to = "u32")
+rule la_enum_spa_audio_fmt;
 
 @map(pattern = "^snd_pcm_t\\s*\\*$", name = "AlsaPcm", ownership = "unique", release = "snd_pcm_close", closes = "true", rawType = "Address<u8>", cType = "snd_pcm_t *")
 handle la_alsa_pcm;
@@ -51,16 +54,19 @@ handle la_pw_stream;
 @map(pattern = "^pw_properties\\s*\\*$", name = "PwProps", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "struct pw_properties *")
 handle la_pw_props;
 
-@map(pattern = "^pw_buffer\\s*\\*$", name = "PwBuffer", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "struct pw_buffer *")
-handle la_pw_buffer;
+@map(pattern = "^(?:const\\s+)?spa_dict\\s*\\*$", name = "SpaDict", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "const struct spa_dict *")
+handle la_spa_dict;
 
-@map(pattern = "^(?:const\\s+)?(?:spa_dict|spa_pod)\\s*\\*+$", name = "PwOpaquePtr", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "const void *", unify = "true")
-handle la_pw_opaque;
+@map(pattern = "^(?:const\\s+)?spa_pod\\s*\\*$", name = "SpaPod", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "struct spa_pod *")
+handle la_spa_pod;
 
-@map(pattern = "^(?:(?:const\\s+)?(?:void|int|unsigned\\s+int|unsigned\\s+long|snd_pcm_uframes_t)\\s*\\*+|char\\s*\\*{2,})$", name = "LinuxAudioBuf", ownership = "borrowed", rawType = "Address<u8>", cType = "void *", recTag = "*", unify = "true")
-handle la_raw_buf;
+@map(pattern = "^thrd_t$", name = "C11Thread", ownership = "borrowed", rawType = "u64", cType = "thrd_t")
+handle la_c11_thread;
 
-@map(kind = "infallible", symbols = "pw_init,pw_thread_loop_stop,pw_thread_loop_lock,pw_thread_loop_unlock,pw_thread_loop_get_loop,pw_properties_new_string,pw_stream_dequeue_buffer,snd_ctl_card_info_get_name,snd_ctl_card_info_get_id")
+@map(pattern = "^char\\s*\\*{3}$", name = "PwArgv", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "char ***", recTag = "*")
+handle la_pw_argv;
+
+@map(kind = "infallible", symbols = "pw_init,pw_thread_loop_stop,pw_thread_loop_lock,pw_thread_loop_unlock,pw_thread_loop_get_loop,pw_properties_new_string,pw_stream_dequeue_buffer,spa_format_audio_raw_build,snd_ctl_card_info_get_name,snd_ctl_card_info_get_id,thrd_current,thrd_detach,thrd_yield")
 rule la_infallible;
 
 @map(kind = "link_flags", prefix = "alsa/", flags = "-lasound")

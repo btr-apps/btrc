@@ -1,4 +1,5 @@
-//! macOS IOKit USB (`IOKit/IOKitLib.h`) backend implementing `IUsbTransport` and `IUsbProvider`.
+//! macOS IOKit USB (`IOKit/IOKitLib.h`, `IOKit/IOCFPlugIn.h`, `IOKit/usb/IOUSBLib.h`) backend
+//! implementing `IUsbTransport` and `IUsbProvider` with `IOUSBInterfaceInterface` COM vtable bulk I/O.
 
 import Library.Hardware.Backends.HardwareTypes;
 import Library.Hardware.Backends.RawIoKitUsb;
@@ -46,24 +47,85 @@ UsbSpeed mapIoKitUsbSpeed(i64 rawSpeed) {
 	}
 }
 
-/// Live macOS IOKit USB service transport implementing `IUsbTransport`.
+/// Active claimed macOS `IOUSBInterfaceInterface` handle paired with its endpoint->pipeRef lookup table.
+class IoKitClaimedInterface {
+	public IoPlugInHandle? plugIn;
+	public IoUsbInterface? intf;
+	public Map<u8, u8> endpointToPipe;
+
+	public IoKitClaimedInterface(@closes IoPlugInHandle plugIn, IoUsbInterface intf, Map<u8, u8> endpointToPipe) {
+		self.plugIn = plugIn;
+		self.intf = intf;
+		self.endpointToPipe = endpointToPipe;
+	}
+
+	@noThrow public void release() {
+		IoUsbInterface? iface = self.intf;
+		self.intf = null;
+		if (iface != null) {
+			try {
+				usbIntfClose(iface);
+			} catch (IError ignored) {}
+			try {
+				usbIntfRelease(iface);
+			} catch (IError ignored) {}
+		}
+		IoPlugInHandle? plug = self.plugIn;
+		self.plugIn = null;
+		if (plug != null) {
+			plug.close();
+		}
+		try {
+			self.endpointToPipe.clear();
+		} catch (IError ignored) {}
+	}
+}
+
+/// Live macOS IOKit USB transport implementing `IUsbTransport` via `IOCreatePlugInInterfaceForService` + `IOUSBInterfaceInterface`.
 public class IoKitUsbTransport implements IUsbTransport {
 	IoObject? service;
 	u64 entryId;
+	i64 locationId;
 	u8 activeConfig = 0;
-	Map<u8, bool> claimed;
+	Map<u8, IoKitClaimedInterface> claimed;
 	bool closed = false;
 
-	public IoKitUsbTransport(IoObject service, u64 entryId) {
+	public IoKitUsbTransport(IoObject service, u64 entryId, i64 locationId) {
 		self.service = service;
 		self.entryId = entryId;
-		self.claimed = Map<u8, bool>();
+		self.locationId = locationId;
+		self.claimed = Map<u8, IoKitClaimedInterface>();
 	}
 
 	private void requireOpen() {
 		if (self.closed) {
 			throw StateError("IoKitUsbTransport is closed");
 		}
+	}
+
+	private IoObject? findInterfaceService(u8 interfaceNumber) {
+		IoKitRef? matching = IOServiceMatching("IOUSBHostInterface");
+		if (matching == null) {
+			return null;
+		}
+		IoObject? iter = IOServiceGetMatchingServices(kIOMainPortDefault(), matching);
+		if (iter == null) {
+			return null;
+		}
+		i64 guard = 0;
+		while (guard < 4096) {
+			IoObject entry = IOIteratorNext(iter);
+			if (IOObjectGetRetainCount(entry) == 0) {
+				break;
+			}
+			i64 loc = readUsbIntProp(entry, "locationID", -1);
+			i64 num = readUsbIntProp(entry, "bInterfaceNumber", -1);
+			if (loc == self.locationId && num == i64(interfaceNumber)) {
+				return entry;
+			}
+			guard += 1;
+		}
+		return null;
 	}
 
 	public void setConfiguration(u8 configValue) {
@@ -73,12 +135,84 @@ public class IoKitUsbTransport implements IUsbTransport {
 
 	public void claimInterface(u8 interfaceNumber) {
 		self.requireOpen();
-		self.claimed[interfaceNumber] = true;
+		if (self.claimed.has(interfaceNumber)) {
+			return;
+		}
+		IoObject? ifSvc = self.findInterfaceService(interfaceNumber);
+		if (ifSvc == null) {
+			throw HardwareNotFoundError(f"IoKitUsbTransport: USB interface {interfaceNumber} not found for entry {self.entryId}");
+		}
+		// kIOUSBInterfaceUserClientTypeID, kIOCFPlugInInterfaceID, kIOUSBInterfaceInterfaceID100
+		IoKitRef? userClientType = CFUUIDGetConstantUUIDWithBytes(null, 0x2D, 0x97, 0x86, 0xC6, 0x9E, 0xF3, 0x11, 0xD4, 0xAD, 0x51, 0x00, 0x0A, 0x27, 0x05, 0x28, 0x61);
+		IoKitRef? plugInType = CFUUIDGetConstantUUIDWithBytes(null, 0xC2, 0x44, 0xE8, 0x58, 0x10, 0x9C, 0x11, 0xD4, 0x91, 0xD4, 0x00, 0x50, 0xE4, 0xC6, 0x42, 0x6F);
+		IoKitRef? usbIntfType = CFUUIDGetConstantUUIDWithBytes(null, 0x73, 0xC9, 0x7A, 0xE8, 0x9E, 0xF3, 0x11, 0xD4, 0xB1, 0xD0, 0x00, 0x0A, 0x27, 0x05, 0x28, 0x61);
+		if (userClientType == null || plugInType == null || usbIntfType == null) {
+			throw StateError("IoKitUsbTransport.claimInterface: failed to resolve CoreFoundation USB UUIDs");
+		}
+		MemoryRange<i32> score = MemoryRange.allocate<i32>(1);
+		IoPlugInHandle? plugOpt = IOCreatePlugInInterfaceForService(ifSvc, userClientType, plugInType, score);
+		if (plugOpt == null) {
+			throw StateError(f"IoKitUsbTransport.claimInterface: IOCreatePlugInInterfaceForService failed for interface {interfaceNumber}");
+		}
+		IoPlugInHandle plug = plugOpt;
+		IoUsbInterface? usbIntf = null;
+		bool opened = false;
+		Map<u8, u8>? epMap = null;
+		try {
+			CfUuidBytes intfUuid = CFUUIDGetUUIDBytes(usbIntfType);
+			usbIntf = ioPlugInQueryUsbInterface(plug, intfUuid);
+			usbIntfOpen(usbIntf);
+			opened = true;
+			Map<u8, u8> map = Map<u8, u8>();
+			u8 numEps = usbIntfGetNumEndpoints(usbIntf);
+			for (u8 pipe = 1; pipe <= numEps; pipe += 1) {
+				try {
+					var (dir, num, xferType, maxPkt, interval) = usbIntfGetPipeProps(usbIntf, pipe);
+					u8 epAddr = u8((num & 0x0F) | (dir == 1 ? 0x80 : 0x00));
+					map[epAddr] = pipe;
+				} catch (IError ignored) {}
+			}
+			epMap = map;
+		} catch (IError e) {
+			if (usbIntf != null) {
+				if (opened) {
+					try {
+						usbIntfClose(usbIntf);
+					} catch (IError ignored) {}
+				}
+				try {
+					usbIntfRelease(usbIntf);
+				} catch (IError ignored) {}
+			}
+			plug.close();
+			throw e;
+		}
+		if (usbIntf == null || epMap == null) {
+			plug.close();
+			throw StateError("IoKitUsbTransport.claimInterface: failed to open IOUSBInterfaceInterface");
+		}
+		self.claimed[interfaceNumber] = IoKitClaimedInterface(plug, usbIntf, epMap);
 	}
 
 	public void releaseInterface(u8 interfaceNumber) {
 		self.requireOpen();
-		self.claimed.remove(interfaceNumber);
+		IoKitClaimedInterface? entry = self.claimed.remove(interfaceNumber);
+		if (entry != null) {
+			entry.release();
+		}
+	}
+
+	private (IoUsbInterface, u8)? resolveEndpointPipe(u8 endpointAddress) {
+		for _ifNum, entry in self.claimed {
+			IoUsbInterface? iface = entry.intf;
+			if (iface != null && entry.endpointToPipe.has(endpointAddress)) {
+				u8? pipe = entry.endpointToPipe[endpointAddress];
+				if (pipe != null) {
+					return (iface, pipe);
+				}
+			}
+		}
+		return null;
 	}
 
 	public MemoryRange<u8>? bulkTransferIn(u8 endpointAddress, i64 maxLength) {
@@ -86,12 +220,40 @@ public class IoKitUsbTransport implements IUsbTransport {
 		if (maxLength <= 0) {
 			return null;
 		}
-		throw HardwareUnsupportedError(f"IoKitUsbTransport: raw bulk IN transfer on endpoint {endpointAddress} requires exclusive IOUSBHostInterface entitlement (registry entry {self.entryId})");
+		var resolved = self.resolveEndpointPipe(endpointAddress);
+		if (resolved == null) {
+			throw StateError(f"IoKitUsbTransport.bulkTransferIn: endpoint {endpointAddress} is not on any claimed interface");
+		}
+		var (iface, pipeRef) = resolved;
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(maxLength);
+		MemoryRange<u32> ioSize = MemoryRange.allocate<u32>(1);
+		ioSize[0] = u32(maxLength);
+		try {
+			usbIntfReadPipe(iface, pipeRef, buf, ioSize);
+			i64 got = Math.min(i64(ioSize[0]), maxLength);
+			if (got <= 0) {
+				return null;
+			}
+			MemoryRange<u8> out = MemoryRange.allocate<u8>(got);
+			out.copyRange(0, buf, 0, got);
+			return out;
+		} catch (PlatformError ignored) {
+			return null;
+		}
 	}
 
 	public i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload) {
 		self.requireOpen();
-		throw HardwareUnsupportedError(f"IoKitUsbTransport: raw bulk OUT transfer on endpoint {endpointAddress} ({payload.length} bytes) requires exclusive IOUSBHostInterface entitlement (registry entry {self.entryId})");
+		if (payload.isEmpty) {
+			return 0;
+		}
+		var resolved = self.resolveEndpointPipe(endpointAddress);
+		if (resolved == null) {
+			throw StateError(f"IoKitUsbTransport.bulkTransferOut: endpoint {endpointAddress} is not on any claimed interface");
+		}
+		var (iface, pipeRef) = resolved;
+		usbIntfWritePipe(iface, pipeRef, payload, u32(payload.length));
+		return payload.length;
 	}
 
 	@noThrow public void closeTransport() {
@@ -99,6 +261,9 @@ public class IoKitUsbTransport implements IUsbTransport {
 			self.closed = true;
 			self.service = null;
 			try {
+				for _ifNum, entry in self.claimed {
+					entry.release();
+				}
 				self.claimed.clear();
 			} catch (IError ignored) {}
 		}
@@ -176,7 +341,8 @@ public class IoKitUsbProvider implements IUsbProvider {
 			UsbDeviceInfo cand = IoKitUsbProvider.describeUsbEntry(entry);
 			if (cand.vendorId == info.vendorId && cand.productId == info.productId && cand.busNumber == info.busNumber && cand.deviceAddress == info.deviceAddress) {
 				u64 eid = IORegistryEntryGetRegistryEntryID(entry);
-				return IoKitUsbTransport(entry, eid);
+				i64 loc = readUsbIntProp(entry, "locationID", 0);
+				return IoKitUsbTransport(entry, eid, loc);
 			}
 			guard += 1;
 		}

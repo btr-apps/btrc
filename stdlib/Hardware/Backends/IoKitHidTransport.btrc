@@ -1,5 +1,5 @@
 //! macOS IOKit HID (`IOKit/hid/IOHIDManager.h`, `IOKit/hid/IOHIDDevice.h`) backend implementing
-//! `IHidTransport` and `IHidProvider`.
+//! `IHidTransport` and `IHidProvider` with real `IOHIDDeviceSetReport`/`IOHIDDeviceGetReport` and `ForeignReadView`.
 
 import Library.Hardware.Backends.HardwareTypes;
 import Library.Hardware.Backends.RawIoKitHid;
@@ -68,39 +68,68 @@ public class IoKitHidTransport implements IHidTransport {
 		if (len <= 0) {
 			return MemoryRange.allocate<u8>(0);
 		}
-		IoKitBuf? ptr = CFDataGetBytePtr(prop);
-		if (ptr == null) {
+		ForeignReadView ptr = CFDataGetBytePtr(prop);
+		if (ptr.isNull()) {
 			return MemoryRange.allocate<u8>(0);
 		}
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(len);
-		bcopy(ptr, out);
+		ptr.copyBytesAt(0, out);
 		return out;
 	}
 
 	public MemoryRange<u8>? readReport() {
-		self.requireDevice();
-		return null;
+		IoKitRef dev = self.requireDevice();
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(IOKIT_HID_MAX_REPORT_BYTES);
+		try {
+			i64 got = IOHIDDeviceGetReport(dev, IOKIT_HID_REPORT_INPUT, 0, buf);
+			if (got <= 0) {
+				return null;
+			}
+			i64 take = Math.min(got, buf.length);
+			MemoryRange<u8> out = MemoryRange.allocate<u8>(take);
+			out.copyRange(0, buf, 0, take);
+			return out;
+		} catch (PlatformError ignored) {
+			return null;
+		}
 	}
 
 	public i64 writeReport(MemoryRange<u8> report) {
-		self.requireDevice();
+		IoKitRef dev = self.requireDevice();
 		if (report.isEmpty) {
 			throw InvalidArgumentError("IoKitHidTransport.writeReport: report must not be empty");
 		}
-		throw HardwareUnsupportedError("IoKitHidTransport.writeReport awaits IOHIDReportType C enum binding");
+		IOHIDDeviceSetReport(dev, IOKIT_HID_REPORT_OUTPUT, i64(report[0]), report);
+		return report.length;
 	}
 
 	public void sendFeatureReport(u8 reportId, MemoryRange<u8> payload) {
-		self.requireDevice();
-		if (payload.isEmpty) {
-			throw InvalidArgumentError("IoKitHidTransport.sendFeatureReport: payload must not be empty");
+		IoKitRef dev = self.requireDevice();
+		i64 total = payload.length + 1;
+		MemoryRange<u8> framed = MemoryRange.allocate<u8>(total);
+		framed[0] = reportId;
+		if (!payload.isEmpty) {
+			framed.copyRange(1, payload, 0, payload.length);
 		}
-		throw HardwareUnsupportedError(f"IoKitHidTransport.sendFeatureReport({reportId}) awaits IOHIDReportType C enum binding");
+		IOHIDDeviceSetReport(dev, IOKIT_HID_REPORT_FEATURE, i64(reportId), framed);
 	}
 
 	public MemoryRange<u8>? getFeatureReport(u8 reportId) {
-		self.requireDevice();
-		return null;
+		IoKitRef dev = self.requireDevice();
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(IOKIT_HID_MAX_REPORT_BYTES);
+		buf[0] = reportId;
+		try {
+			i64 got = IOHIDDeviceGetReport(dev, IOKIT_HID_REPORT_FEATURE, i64(reportId), buf);
+			if (got <= 0) {
+				return null;
+			}
+			i64 take = Math.min(got, buf.length);
+			MemoryRange<u8> out = MemoryRange.allocate<u8>(take);
+			out.copyRange(0, buf, 0, take);
+			return out;
+		} catch (PlatformError ignored) {
+			return null;
+		}
 	}
 
 	@noThrow public void closeTransport() {
