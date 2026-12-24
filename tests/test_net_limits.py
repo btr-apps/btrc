@@ -27,12 +27,17 @@ KILL_AFTER = 20
 CLIENT = """import Library.Net.{IpAddr, Socket, Tcp, Tls, TlsConfig, Transport};
 import Library.System.{Clock, Error, Process};
 
-/// Writes 16 MiB, more than any socket buffer holds, and says how it ended and whether it kept to one limit; then writes once more.
+/// Writes 16 MiB at a time until no more fits, and says how it ended and whether it kept to one limit; then writes once more. Windows takes
+/// the first of them into its buffers whole.
 void writeTooMuch(ITransport stream) {
 	i64 start = Clock.monotonicNanos();
 	string end = "written";
+	MemoryRange<u8> much = MemoryRange.allocate<u8>(16777216);
 	try {
-		stream.writeAll(MemoryRange.allocate<u8>(16777216));
+		for (i64 i = 0; i < 64; i += 1) {
+			start = Clock.monotonicNanos();
+			stream.writeAll(much);
+		}
 	} catch (SystemError e) {
 		end = e.kind == SystemErrorKind.TimedOut ? "timed out" : e.message();
 	}
@@ -496,6 +501,10 @@ class TestChannelStream(LimitsTestCase):
                     passed = len(wanted)
             with contextlib.suppress(OSError):
                 to_server.shutdown(socket.SHUT_WR)
+            # The client goes on sending, and where socket buffers are small it waits until somebody reads that.
+            with contextlib.suppress(OSError):
+                while to_client.recv(65536):
+                    pass
             said = []
             for process in (client, server):
                 out, err = process.communicate(timeout=KILL_AFTER)

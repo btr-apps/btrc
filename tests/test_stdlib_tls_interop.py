@@ -320,10 +320,8 @@ void main() {
 }
 """,
         )
-        srv_proc = subprocess.Popen(
-            [btrc_srv_exe, str(p["leaf_p384"]), str(p["leaf_p384_key"]), str(p["root_ec"]), str(port_file)],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        )
+        serving = [btrc_srv_exe, str(p["leaf_p384"]), str(p["leaf_p384_key"]), str(p["root_ec"]), str(port_file)]
+        srv_proc = subprocess.Popen(serving, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             btrc_port = int(self._wait_port(srv_proc, port_file, "btrc P384 mTLS server"))
             cli_ctx = ssl.create_default_context(cafile=str(p["root_p384"]))
@@ -341,6 +339,24 @@ void main() {
             out, err = srv_proc.communicate(timeout=10)
             self.assertEqual(srv_proc.returncode, 0, err)
             self.assertIn(":secp384r1:btrc-tls13:btrc-client", out)
+        finally:
+            if srv_proc.poll() is None:
+                srv_proc.terminate()
+            srv_proc.communicate(timeout=5)
+
+        # The same without a client certificate. The client is done with its handshake before the server can refuse, so the alert comes under
+        # the application keys: OpenSSL can read it only if both sides have changed keys at the same place.
+        port_file.unlink()
+        srv_proc = subprocess.Popen(serving, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            btrc_port = int(self._wait_port(srv_proc, port_file, "btrc P384 mTLS server"))
+            nobody = ssl.create_default_context(cafile=str(p["root_p384"]))
+            nobody.minimum_version = ssl.TLSVersion.TLSv1_3
+            nobody.set_alpn_protocols(["btrc-tls13"])
+            with socket.create_connection(("127.0.0.1", btrc_port), timeout=10) as raw_cli, nobody.wrap_socket(raw_cli, server_hostname="localhost") as tls_cli:
+                with self.assertRaises(ssl.SSLError) as refused:
+                    tls_cli.recv(128)
+            self.assertEqual(refused.exception.reason, "TLSV13_ALERT_CERTIFICATE_REQUIRED")
         finally:
             if srv_proc.poll() is None:
                 srv_proc.terminate()

@@ -87,8 +87,19 @@ public class TlsServer {
 		return self.listener.localAddr();
 	}
 
-	/// Waits for the next client and returns its connection before its handshake, which the caller runs where it can wait, such as in a
-	/// task of its own. A client that connects and then says nothing so holds up no other.
+	/// Waits for the next client and returns its connection before its handshake, so the server chooses when to wait for that:
+	///
+	/// ```
+	/// TlsPendingConnection pending = server.accept();
+	/// try {
+	/// 	serve(pending.handshake());
+	/// } finally {
+	/// 	pending.close();
+	/// }
+	/// ```
+	///
+	/// A client that says nothing holds the thread that runs its handshake for `handshakeTimeoutMs`. A task can't take over a connection
+	/// that another thread accepted, so that is the longest one client can keep the next waiting before it is served.
 	public TlsPendingConnection accept() {
 		return TlsPendingConnection(self.listener.accept(), self.config);
 	}
