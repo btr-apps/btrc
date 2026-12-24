@@ -303,7 +303,7 @@ void main() {
 				sc.resize(32, 24);
 				SwapchainFrame? f2 = sc.acquireNextDrawable(tk, 10000000);
 				if (f2 != null && f2.width == 32 && f2.height == 24) {
-					sc.present(f2, tk + 1, 14000000);
+					sc.present(f2, dev.queue.submit(dev.createCommandEncoder().finish()), 14000000);
 					scOk = badFenceKept && badTimeKept && badResizeKept && sc.width == 32 && sc.height == 24;
 				}
 			}

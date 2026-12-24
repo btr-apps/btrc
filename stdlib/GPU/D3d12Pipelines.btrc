@@ -9,6 +9,7 @@ import Library.GPU.D3d12Tables;
 import Library.GPU.DxilReflect;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
+import Library.GPU.PipelineCheck;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RawD3d12;
@@ -44,7 +45,10 @@ class D3d12StageSource {
 	/// Adds the stage's bindings to `found`.
 	void addNeeds(Vector<GpuBindingNeed> found, i32 stage) {
 		for b in self.shader.bindings {
-			found.push(GpuBindingNeed(stage, b.slot, b.kind, b.readOnly, b.byteSize));
+			// The size counts whole rows of 16 bytes, and the last one may be used only in part.
+			GpuBindingNeed need = GpuBindingNeed(stage, b.slot, b.kind, b.readOnly, Math.max(b.byteSize - 15, 0));
+			need.texture = b.texture;
+			found.push(need);
 		}
 	}
 }
@@ -343,13 +347,6 @@ class D3d12ComputePipelineEntry {
 	}
 }
 
-/// Direct3D compiles constants into the shader, so there is nothing to set when a pipeline is made.
-void requireNoSpecialization(Vector<ShaderSpecConstant> constants) {
-	if (!constants.isEmpty) {
-		throw InvalidArgumentError("Direct3D 12 shaders have no specialization constants: compile a variant of the shader or use a constant buffer");
-	}
-}
-
 /// The code of a blend factor for the alpha channel, which Direct3D 12 names by its alpha form only.
 u32 d3d12AlphaBlendFactor(GpuBlendFactor factor) {
 	if (factor == GpuBlendFactor.SrcColor) {
@@ -457,7 +454,6 @@ string d3d12FixedBase(string input) {
 /// Makes a graphics pipeline for the attachments and state that `desc` names, and adds to `facts` what its shaders
 /// tell.
 D3d12RenderPipelineEntry buildD3d12RenderPipeline(ID3D12Device dev, D3d12SubmitQueue submits, D3d12LayoutCache layouts, RenderPipelineDesc desc, GpuPipelineFacts facts) {
-	requireNoSpecialization(desc.specializationConstants);
 	ShaderModule? vMod = desc.vertexShader;
 	if (vMod == null) {
 		throw InvalidArgumentError("a Direct3D 12 render pipeline needs a vertex shader");
@@ -476,6 +472,7 @@ D3d12RenderPipelineEntry buildD3d12RenderPipeline(ID3D12Device dev, D3d12SubmitQ
 	vertex.addNeeds(found, STAGE_FIRST);
 	pixel?.addNeeds(found, STAGE_PIXEL);
 	facts.compiled(found);
+	requireInterfaces(desc, vertex.shader.inputs, null, null, pixel.shader.outputs);
 	facts.fixedVertexBase = vertex.shader.hasVertexId ? d3d12FixedBase("SV_VertexID") : null;
 	facts.fixedInstanceBase = vertex.shader.hasInstanceId ? d3d12FixedBase("SV_InstanceID") : null;
 	D3d12Layout layout = layouts.layoutFor(dev, vertex, pixel, false);
@@ -558,8 +555,7 @@ D3d12RenderPipelineEntry buildD3d12RenderPipeline(ID3D12Device dev, D3d12SubmitQ
 }
 
 /// Makes a compute pipeline, and adds to `facts` what its shader tells.
-D3d12ComputePipelineEntry buildD3d12ComputePipeline(ID3D12Device dev, D3d12LayoutCache layouts, ShaderModule shader, Vector<ShaderSpecConstant> constants, GpuPipelineFacts facts) {
-	requireNoSpecialization(constants);
+D3d12ComputePipelineEntry buildD3d12ComputePipeline(ID3D12Device dev, D3d12LayoutCache layouts, ShaderModule shader, GpuPipelineFacts facts) {
 	D3d12StageSource source = D3d12StageSource(shader, "compute shader");
 	Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
 	source.addNeeds(found, STAGE_FIRST);

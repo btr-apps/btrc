@@ -49,6 +49,16 @@ public const i32 MAX_COLOR_ATTACHMENTS = 8;
 /// Maximum vertex buffer slots isolated from uniform/storage bind slots.
 public const i32 MAX_VERTEX_BUFFER_SLOTS = 8;
 
+/// Largest stride of a vertex buffer, and the largest end of an attribute. Every device can do as much, and Direct3D 12 no more.
+public const i64 MAX_VERTEX_BUFFER_STRIDE = 2048;
+
+/// What the strides of vertex buffers and the offsets of their attributes are multiples of.
+const i64 VERTEX_ALIGNMENT = 4;
+
+/// Every `BUFFER_USAGE_` flag, and every `TEXTURE_USAGE_` flag.
+const u32 ALL_BUFFER_USAGES = 255;
+const u32 ALL_TEXTURE_USAGES = 31;
+
 /// Maximum inline push-constant payload size in bytes (Metal `setBytes` 4 KiB ceiling).
 public const i64 MAX_PUSH_CONSTANT_BYTES = 4096;
 
@@ -138,8 +148,8 @@ public struct DepthStencilAttachmentDesc {
 		if (textureId.isNone) {
 			throw InvalidArgumentError("DepthStencilAttachmentDesc requires a texture");
 		}
-		if (!Math.isFinite(f64(clearDepth))) {
-			throw InvalidArgumentError("DepthStencilAttachmentDesc clearDepth must be finite");
+		if (!isUnitDepth(clearDepth)) {
+			throw InvalidArgumentError("DepthStencilAttachmentDesc clearDepth must be from 0 to 1");
 		}
 		if (mipLevel < 0 || arrayLayer < 0) {
 			throw InvalidArgumentError("DepthStencilAttachmentDesc mipLevel and arrayLayer must be non-negative");
@@ -172,7 +182,13 @@ public struct DepthStencilAttachmentDesc {
 	} }
 }
 
-/// Complete render-pass descriptor supporting up to 8 MRT color targets and depth-only passes.
+/// Whether `depth` is a number from 0 to 1.
+@inline @realtime bool isUnitDepth(f32 depth) {
+	return depth >= 0.0 && depth <= 1.0;
+}
+
+/// Complete render-pass descriptor supporting up to 8 MRT color targets and depth-only passes. It copies the list of
+/// attachments. For a frame that allocates nothing, make it once for each texture and keep it.
 public struct RenderPassDesc {
 	DepthStencilAttachmentDesc? depthStencil;
 	Vector<ColorAttachmentDesc> colors;
@@ -184,7 +200,7 @@ public struct RenderPassDesc {
 		if (colorAttachments.isEmpty && depthStencilAttachment == null) {
 			throw InvalidArgumentError("RenderPassDesc requires at least one color or depth-stencil attachment");
 		}
-		self.colors = colorAttachments;
+		self.colors = colorAttachments.clone();
 		self.depthStencil = depthStencilAttachment;
 	}
 
@@ -209,6 +225,9 @@ public struct ColorTargetState {
 		if (isDepth(format)) {
 			throw InvalidArgumentError("ColorTargetState format must not be a depth format");
 		}
+		if (writeMask > COLOR_WRITE_ALL) {
+			throw InvalidArgumentError("ColorTargetState writeMask needs COLOR_WRITE_ flags");
+		}
 		self.fmt = format;
 		self.blendOn = blendEnabled;
 		self.srcC = srcColorBlend;
@@ -217,7 +236,7 @@ public struct ColorTargetState {
 		self.srcA = srcAlphaBlend;
 		self.dstA = dstAlphaBlend;
 		self.opA = alphaBlendOp;
-		self.mask = writeMask & COLOR_WRITE_ALL;
+		self.mask = writeMask;
 	}
 
 	@inline @realtime public GpuFormat format { get => self.fmt; }
@@ -229,6 +248,15 @@ public struct ColorTargetState {
 	@inline @realtime public GpuBlendFactor dstAlphaBlend { get => self.dstA; }
 	@inline @realtime public GpuBlendOp alphaBlendOp { get => self.opA; }
 	@inline @realtime public u8 writeMask { get => self.mask; }
+
+	/// Whether `other` has the same blending and the same write mask.
+	bool blendsLike(ColorTargetState other) {
+		if (self.blendOn != other.blendOn || self.mask != other.mask) {
+			return false;
+		}
+		bool sameColor = self.srcC == other.srcC && self.dstC == other.dstC && self.opC == other.opC;
+		return !self.blendOn || (sameColor && self.srcA == other.srcA && self.dstA == other.dstA && self.opA == other.opA);
+	}
 }
 
 /// Front or back face stencil comparison and update operations.
@@ -270,6 +298,9 @@ public struct DepthStencilState {
 		}
 		if (!Math.isFinite(f64(depthBias)) || !Math.isFinite(f64(depthBiasSlopeScale)) || !Math.isFinite(f64(depthBiasClamp))) {
 			throw InvalidArgumentError("DepthStencilState depth bias parameters must be finite");
+		}
+		if (!hasStencil(format) && (stencilFront != null || stencilBack != null)) {
+			throw InvalidArgumentError(f"DepthStencilState has a stencil test, and {webgpuFormatName(format)} no stencil");
 		}
 		self.fmt = format;
 		self.depthCmp = depthCompare;
@@ -314,6 +345,16 @@ public struct GpuTextureDesc {
 		if (!isValidSampleCount(sampleCount)) {
 			throw InvalidArgumentError("GpuTextureDesc sampleCount must be 1, 2, 4, or 8");
 		}
+		if (usage == 0 || (usage & ~ALL_TEXTURE_USAGES) != 0) {
+			throw InvalidArgumentError("GpuTextureDesc needs a usage of TEXTURE_USAGE_ flags");
+		}
+		bool flat = dimension != GpuTextureDimension.D1 && dimension != GpuTextureDimension.D3;
+		if (isDepth(format) && !flat) {
+			throw InvalidArgumentError("GpuTextureDesc depth formats need a 2D texture, one with layers, or a cube");
+		}
+		if (dimension == GpuTextureDimension.D1 && (usage & GPU_TEXTURE_USAGE_RENDER_TARGET) != 0) {
+			throw InvalidArgumentError("GpuTextureDesc D1 texture does not support TEXTURE_USAGE_RENDER_TARGET");
+		}
 		if (dimension == GpuTextureDimension.D1 && (height != 1 || depthOrArrayLayers != 1 || mipLevels != 1)) {
 			throw InvalidArgumentError("GpuTextureDesc D1 texture requires height == 1, depthOrArrayLayers == 1, and mipLevels == 1");
 		}
@@ -332,6 +373,9 @@ public struct GpuTextureDesc {
 			}
 			if (dimension != GpuTextureDimension.D2 && dimension != GpuTextureDimension.D2Array) {
 				throw InvalidArgumentError("GpuTextureDesc multisampled texture requires D2 or D2Array dimension");
+			}
+			if ((usage & GPU_TEXTURE_USAGE_RENDER_TARGET) == 0) {
+				throw InvalidArgumentError("GpuTextureDesc multisampled texture needs TEXTURE_USAGE_RENDER_TARGET: nothing else fills it");
 			}
 			if ((usage & GPU_TEXTURE_USAGE_STORAGE) != 0) {
 				throw InvalidArgumentError("GpuTextureDesc multisampled texture does not support TEXTURE_USAGE_STORAGE");

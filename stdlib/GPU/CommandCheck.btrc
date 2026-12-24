@@ -6,13 +6,18 @@
 //! - An ID is open and of this device, and its resource was made with the usage that the command needs.
 //! - Attachments have one size and one sample count. A resolve target has one sample, and otherwise the size and
 //!   the format of its color attachment.
-//! - Everything that a pipeline's shaders name is bound, with the right kind, alignment and size.
+//! - Everything that a pipeline's shaders name is bound, with the right kind, alignment and size. A texture has the
+//!   dimension, the kind of number and one or several samples, as the shader reads it.
 //! - Within one render pass or one dispatch a resource is written in one way, or it is only read.
 //! - Vertices, instances and indexes that a draw names itself lie inside their buffers. A strip starts again after
 //!   index 0xFFFF or 0xFFFFFFFF; a list has no such index.
+//! - The scissor lies inside the attachments, and the viewport within twice the largest texture around the origin.
 //! - A copy stays inside both resources, and doesn't overlap itself. Textures are copied between equal formats,
 //!   or between a format and its sRGB form.
 //! - `beforeState` is the tracked state or `Undefined`.
+//! - What the device lacks, as `GpuDevice.features` says, isn't asked for.
+//!
+//! `PipelineCheck` has the rules for making a pipeline.
 //!
 //! What only the shader knows, such as an index it computes, isn't checked here.
 
@@ -23,6 +28,7 @@ import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.Handles;
 import Library.GPU.PassUses;
+import Library.GPU.PipelineCheck;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
@@ -30,6 +36,8 @@ import Library.GPU.Resources;
 import Library.GPU.ShaderModule;
 
 const i64 VERTEX_FETCH_ALIGNMENT = 4;
+// Drivers count the bytes of a row in 32 bits.
+const i64 MAX_ROW_PITCH = 0xFFFFFFFF;
 // In place of a buffer's ID: the slot has push constants, and the offset is how many bytes.
 const i64 PUSHED = -1;
 // What a buffer passes to a kernel parameter: its address, which has 64 bits on every device.
@@ -72,6 +80,9 @@ class GpuCommandCheck {
 	i32 passSamples = 1;
 	Vector<GpuFormat> passColors;
 	GpuFormat? passDepth = null;
+	i64 passSampleBytes = 0;
+	// Whether a command gave the draws a depth bias.
+	bool biased = false;
 	// What the pass draws into: by texture, mip level and layer.
 	Vector<i64> drawnInto;
 	Vector<StateChange> journal;
@@ -186,22 +197,30 @@ class GpuCommandCheck {
 				self.setVertexBuffer(slot, id, offset);
 			case GpuCommand.SetIndexBuffer(id, offset, index32):
 				self.setIndexBuffer(id, offset, index32);
-			case GpuCommand.SetViewport(_, _, _, _, _, _):
-				{}
-			case GpuCommand.SetScissor(_, _, _, _):
-				{}
+			case GpuCommand.SetViewport(x, y, width, height, _, _):
+				self.checkViewport(x, y, width, height);
+			case GpuCommand.SetScissor(x, y, width, height):
+				if (x > self.passWidth - width || y > self.passHeight - height) {
+					throw InvalidArgumentError(f"a scissor of {width}x{height} at ({x}, {y}) is outside the render pass, which is {self.passWidth}x{self.passHeight}");
+				}
 			case GpuCommand.SetBlendColor(_, _, _, _):
 				{}
-			case GpuCommand.SetStencilReference(_, _):
-				{}
-			case GpuCommand.SetDepthBias(_, _, _):
-				{}
+			case GpuCommand.SetStencilReference(front, back):
+				if (front != back && !self.table.features.stencilReferencePerFace) {
+					throw InvalidArgumentError("this device has one stencil reference for both faces");
+				}
+			case GpuCommand.SetDepthBias(bias, slopeScale, clamp):
+				if (clamp != 0.0 && !self.table.features.depthBiasClamp) {
+					throw InvalidArgumentError("this device can't clamp the depth bias");
+				}
+				self.biased = bias != 0.0 || slopeScale != 0.0;
 			case GpuCommand.Draw(vertices, instances, firstVertex, firstInstance):
 				GpuPipelineFacts pipe = self.requirePipeline("Draw", "render");
 				self.requireBase(pipe.fixedVertexBase, firstVertex);
 				self.requireBase(pipe.fixedInstanceBase, firstInstance);
 				self.checkBindings(pipe);
 				self.checkVertices(pipe, i64(firstVertex) + i64(vertices) - 1, i64(firstInstance), i64(instances));
+				self.checkBias(pipe);
 			case GpuCommand.DrawIndexed(indexes, instances, firstIndex, baseVertex, firstInstance):
 				GpuPipelineFacts pipe = self.requirePipeline("DrawIndexed", "render");
 				self.requireBase(pipe.fixedVertexBase, baseVertex);
@@ -209,6 +228,7 @@ class GpuCommandCheck {
 				self.checkBindings(pipe);
 				self.checkIndexes(i64(firstIndex) + i64(indexes));
 				self.checkVertices(pipe, 0, i64(firstInstance), i64(instances));
+				self.checkBias(pipe);
 			case GpuCommand.Dispatch(x, y, z):
 				GpuPipelineFacts pipe = self.requirePipeline("Dispatch", "compute");
 				i32 most = self.limits.maxComputeWorkgroupsPerDimension;
@@ -253,6 +273,8 @@ class GpuCommandCheck {
 		self.passHeight = 0;
 		self.passSamples = 1;
 		self.passDepth = null;
+		self.passSampleBytes = 0;
+		self.biased = false;
 		self.passColors.clear();
 		self.drawnInto.clear();
 		self.indexBuffer = 0;
@@ -325,7 +347,24 @@ class GpuCommandCheck {
 			throw InvalidArgumentError(f"a render pass can have at most {self.limits.maxColorAttachments} color attachments on this device");
 		}
 		self.passColors.push(facts.format);
+		self.passSampleBytes = addSampleBytes(self.passSampleBytes, facts.format);
+		requireSampleBytes(self.passSampleBytes, self.limits);
 		return facts;
+	}
+
+	/// The bounds are WebGPU's, which every device can do.
+	private void checkViewport(f32 x, f32 y, f32 width, f32 height) {
+		f32 side = f32(self.limits.maxTextureDimension2D);
+		f32 far = side * 2.0;
+		if (width > side || height > side || x < -far || y < -far || x + width > far - 1.0 || y + height > far - 1.0) {
+			throw InvalidArgumentError(f"a viewport of {width}x{height} at ({x}, {y}) is larger than the device's {side}, or beyond {far}");
+		}
+	}
+
+	private void checkBias(GpuPipelineFacts pipe) {
+		if (self.biased && !pipe.isTriangles) {
+			throw InvalidArgumentError("points and lines can't have a depth bias");
+		}
 	}
 
 	private void depthAttachment(GpuTextureId id, i32 mip, i32 layer) {
@@ -505,7 +544,7 @@ class GpuCommandCheck {
 			return;
 		}
 		GpuBufferFacts facts = self.bufferFacts(GpuBufferId.of(bits), "the shader's buffer", need.slot);
-		if (offset + need.byteSize > facts.byteLength) {
+		if (!elementsFit(offset, 0, 0, need.byteSize, facts.byteLength)) {
 			throw InvalidArgumentError(f"the shader declares {need.byteSize} bytes for buffer {need.slot}, and it has {facts.byteLength - offset}");
 		}
 		// A buffer that could be a uniform one has to be bound like one.
@@ -514,6 +553,9 @@ class GpuCommandCheck {
 			requireBinding(facts.usage, GPU_BUFFER_USAGE_UNIFORM, "UNIFORM", need.slot, offset, self.limits.minUniformBufferOffsetAlignment);
 		} else {
 			requireBinding(facts.usage, GPU_BUFFER_USAGE_STORAGE, "STORAGE", need.slot, offset, self.limits.minStorageBufferOffsetAlignment);
+			if (facts.byteLength - offset > self.limits.maxStorageBufferBindingBytes) {
+				throw InvalidArgumentError(f"the shader's buffer {need.slot} has {facts.byteLength - offset} bytes from its offset on, and the device can bind {self.limits.maxStorageBufferBindingBytes}");
+			}
 		}
 		bool writes = need.kind == ShaderBindingKind.StorageBuffer && !need.readOnly;
 		u32 how = uniform ? USED_AS_UNIFORM : (writes ? USED_FOR_WRITING : USED_FOR_READING);
@@ -526,16 +568,21 @@ class GpuCommandCheck {
 			throw StateError(f"{named(what, need.slot)} isn't bound");
 		}
 		GpuTextureId id = GpuTextureId.of(self.textures[i64(need.slot)]);
+		u32 usage = GPU_TEXTURE_USAGE_STORAGE;
+		string usageName = "STORAGE";
 		if (need.kind == ShaderBindingKind.SampledTexture) {
-			self.usedTexture(id, what, GPU_TEXTURE_USAGE_SAMPLED, "SAMPLED", need.slot);
-			self.useTexture(id, USED_FOR_READING | stageUse(need.stage), what, need.slot);
+			usage = GPU_TEXTURE_USAGE_SAMPLED;
+			usageName = "SAMPLED";
 		} else if (need.kind == ShaderBindingKind.Texture) {
-			self.usedTexture(id, what, GPU_TEXTURE_USAGE_SAMPLED | GPU_TEXTURE_USAGE_STORAGE, "SAMPLED or TEXTURE_USAGE_STORAGE", need.slot);
-			self.useTexture(id, USED_FOR_READING | stageUse(need.stage), what, need.slot);
-		} else {
-			self.usedTexture(id, what, GPU_TEXTURE_USAGE_STORAGE, "STORAGE", need.slot);
-			self.useTexture(id, USED_FOR_WRITING | stageUse(need.stage), what, need.slot);
+			usage = GPU_TEXTURE_USAGE_SAMPLED | GPU_TEXTURE_USAGE_STORAGE;
+			usageName = "SAMPLED or TEXTURE_USAGE_STORAGE";
 		}
+		GpuTextureFacts facts = self.usedTexture(id, what, usage, usageName, need.slot);
+		ShaderTextureShape? shape = need.texture;
+		if (shape != null) {
+			requireShape(facts, shape, need.slot);
+		}
+		self.useTexture(id, (need.kind == ShaderBindingKind.StorageTexture ? USED_FOR_WRITING : USED_FOR_READING) | stageUse(need.stage), what, need.slot);
 	}
 
 	/// Notes a use of the buffer in the current pass or dispatch, which has to fit its other uses there.
@@ -588,9 +635,7 @@ class GpuCommandCheck {
 			throw StateError("DrawIndexed needs a bound index buffer");
 		}
 		i64 length = self.bufferFacts(GpuBufferId.of(self.indexBuffer), "the index buffer").byteLength;
-		if (self.indexOffset + end * self.indexSize > length) {
-			throw IndexError(self.indexOffset + end * self.indexSize, length);
-		}
+		requireElements(self.indexOffset, end - 1, self.indexSize, self.indexSize, length);
 	}
 
 	/// Checks that element `lastVertex` and the instances lie inside the vertex buffers. For an indexed draw
@@ -606,11 +651,8 @@ class GpuCommandCheck {
 				throw StateError(f"vertex buffer {need.slot} isn't bound");
 			}
 			i64 last = need.perInstance ? firstInstance + (instances - 1) / i64(need.stepRate) : lastVertex;
-			i64 end = self.vertexOffsets[i64(need.slot)] + last * need.stride + need.reach;
 			i64 length = self.bufferFacts(GpuBufferId.of(bits), "the vertex buffer").byteLength;
-			if (end > length) {
-				throw IndexError(end, length);
-			}
+			requireElements(self.vertexOffsets[i64(need.slot)], last, need.stride, need.reach, length);
 		}
 	}
 
@@ -645,11 +687,10 @@ class GpuCommandCheck {
 		if (pitch % texel != 0 || offset % texel != 0) {
 			throw InvalidArgumentError(f"the copy's row pitch and offset need multiples of the texel's {texel} bytes");
 		}
-		i64? rows = checkedProduct(i64(height) - 1, pitch);
-		if (rows == null || rows > I64_MAX - row) {
-			throw IndexError(offset, bytes.byteLength);
+		if (pitch > MAX_ROW_PITCH) {
+			throw InvalidArgumentError(f"the copy's row pitch is {pitch}, and can be up to {MAX_ROW_PITCH}");
 		}
-		requireByteRange(offset, rows + row, bytes.byteLength);
+		requireElements(offset, i64(height) - 1, pitch, row, bytes.byteLength);
 	}
 
 	private void copyTexture(GpuTextureId src, TextureRegion from, GpuTextureId dst, TextureRegion to, i32 width, i32 height) {
@@ -677,6 +718,9 @@ class GpuCommandCheck {
 
 	private void generateMipmaps(GpuTextureId id) {
 		string what = "the texture for mipmaps";
+		if (!self.table.features.mipmaps) {
+			throw InvalidArgumentError("this device can't generate mipmaps: upload every mip level instead");
+		}
 		GpuTextureFacts facts = self.textureFacts(id, what);
 		if (isDepth(facts.format) || !facts.canFilter || facts.sampleCount != 1 || facts.dimension == GpuTextureDimension.D1) {
 			throw InvalidArgumentError("mipmaps need a color format that the device can filter, one sample, and more than one dimension");
@@ -699,6 +743,25 @@ class GpuCommandCheck {
 		i64 slot = id.bits & ID_SLOT_MASK;
 		self.journal.push(StateChange(true, slot, facts.state));
 		self.setBufferState(slot, after);
+	}
+}
+
+/// Checks that a texture is what the shader takes it for. A shader can read depths as plain numbers.
+void requireShape(GpuTextureFacts facts, ShaderTextureShape shape, i32 slot) {
+	if (facts.dimension != shape.dimension) {
+		throw InvalidArgumentError(f"the shader reads texture {slot} as one of another dimension");
+	}
+	if ((facts.sampleCount > 1) != shape.multisampled) {
+		throw InvalidArgumentError(f"the shader's texture {slot} has {facts.sampleCount} samples, and the shader reads {shape.multisampled ? "several" : "one"}");
+	}
+	ShaderNumberKind has = formatNumbers(facts.format);
+	ShaderNumberKind? numbers = shape.numbers;
+	if (numbers != null && numbers != has && !(numbers == ShaderNumberKind.Float && has == ShaderNumberKind.Depth)) {
+		throw InvalidArgumentError(f"the shader's texture {slot} is {webgpuFormatName(facts.format)}, and the shader reads another kind of number");
+	}
+	GpuFormat? format = shape.format;
+	if (format != null && format != facts.format) {
+		throw InvalidArgumentError(f"the shader's storage texture {slot} is {webgpuFormatName(facts.format)}, and the shader names {webgpuFormatName(format)}");
 	}
 }
 
@@ -781,12 +844,4 @@ void setZero(Vector<i64> list) {
 	for (i64 i = 0; i < list.length; i += 1) {
 		list[i] = 0;
 	}
-}
-
-/// The product of two numbers of at least 0, or null if it doesn't fit.
-@inline @realtime i64? checkedProduct(i64 a, i64 b) {
-	if (a > 0 && b > I64_MAX / a) {
-		return null;
-	}
-	return a * b;
 }

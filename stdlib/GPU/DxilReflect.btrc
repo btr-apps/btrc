@@ -5,6 +5,7 @@
 //! textures the texture, and `sn` the sampler. The register space only tells same-numbered registers apart.
 
 import Library.Core.Bytes.CodecOps;
+import Library.GPU.PipelineState;
 import Library.GPU.ShaderModule;
 
 const u32 DXBC_MAGIC = 0x43425844;
@@ -12,11 +13,16 @@ const u32 DXBC_PART_PSV0 = 0x30565350;
 // The code of shader models 4 and 5, which begins with its declarations.
 const u32 DXBC_PART_SHDR = 0x52444853;
 const u32 DXBC_PART_SHEX = 0x58454853;
-// The inputs of a shader, in shader model 5 and in DXIL.
+// The outputs of a shader, in shader model 5 and in DXIL, and its inputs.
+const u32 DXBC_PART_OSGN = 0x4E47534F;
+const u32 DXBC_PART_OSG1 = 0x3147534F;
 const u32 DXBC_PART_ISGN = 0x4E475349;
 const u32 DXBC_PART_ISG1 = 0x31475349;
 const u32 INPUT_VERTEX_ID = 6;
 const u32 INPUT_INSTANCE_ID = 8;
+// Component types of an input or output.
+const u32 COMPONENT_UINT = 1;
+const u32 COMPONENT_INT = 2;
 // Byte offsets in the container's header.
 const i64 DXBC_PART_COUNT_AT = 28;
 const i64 DXBC_PART_OFFSETS_AT = 32;
@@ -31,6 +37,10 @@ const u32 OPCODE_DECLARE_UAV_RAW = 157;
 const u32 OPCODE_DECLARE_UAV_STRUCTURED = 158;
 const u32 OPCODE_DECLARE_RESOURCE_RAW = 161;
 const u32 OPCODE_DECLARE_RESOURCE_STRUCTURED = 162;
+// Kinds of number in a declaration.
+const u32 RETURNS_INT = 3;
+const u32 RETURNS_UINT = 4;
+const u32 RETURNS_MIXED = 6;
 // `Buffer<T>` in both forms, which isn't a texture.
 const u32 DECLARED_AS_BUFFER = 1;
 // Resource types in the pipeline state validation part.
@@ -48,16 +58,19 @@ struct DxilBinding {
 	u32 space;
 	ShaderBindingKind kind;
 	bool readOnly;
+	// What a texture has to be.
+	ShaderTextureShape? texture;
 	// The bytes that the shader declares for a constant buffer, or 0 if the container doesn't say.
 	i64 byteSize;
 	// Whether the shader computes where in a constant buffer it reads.
 	bool indexed;
 
-	@inline @noThrow DxilBinding(i32 slot, u32 space, ShaderBindingKind kind, bool readOnly, i64 byteSize = 0, bool indexed = true) {
+	@inline @noThrow DxilBinding(i32 slot, u32 space, ShaderBindingKind kind, bool readOnly, ShaderTextureShape? texture = null, i64 byteSize = 0, bool indexed = true) {
 		self.slot = slot;
 		self.space = space;
 		self.kind = kind;
 		self.readOnly = readOnly;
+		self.texture = texture;
 		self.byteSize = byteSize;
 		self.indexed = indexed;
 	}
@@ -72,9 +85,14 @@ class DxilShader {
 	// Whether its inputs include `SV_VertexID` and `SV_InstanceID`.
 	bool hasVertexId = false;
 	bool hasInstanceId = false;
+	// The inputs named `TEXCOORD`, which are the vertex attributes, and the outputs named `SV_Target`.
+	Vector<ShaderVariable> inputs;
+	Vector<ShaderVariable> outputs;
 
 	DxilShader() {
 		self.bindings = Vector<DxilBinding>();
+		self.inputs = Vector<ShaderVariable>();
+		self.outputs = Vector<ShaderVariable>();
 	}
 
 	/// Reads the inputs in the part at `at`. An element has its system value in the third word, after the word for the
@@ -83,11 +101,37 @@ class DxilShader {
 		i64 size = withStream ? 32 : 24;
 		i64 count = i64(dxilWord(code, at, entry));
 		for (i64 i = 0; i < count; i += 1) {
-			u32 value = dxilWord(code, at + 8 + i * size + (withStream ? 12 : 8), entry);
+			i64 element = at + 8 + i * size + (withStream ? 4 : 0);
+			u32 value = dxilWord(code, element + 8, entry);
 			self.hasVertexId = self.hasVertexId || value == INPUT_VERTEX_ID;
 			self.hasInstanceId = self.hasInstanceId || value == INPUT_INSTANCE_ID;
+			addDxilVariable(self.inputs, code, at, element, "TEXCOORD", entry);
 		}
 	}
+
+	/// Reads the outputs in the part at `at`.
+	void readOutputs(MemoryRange<u8> code, i64 at, bool withStream, string entry) {
+		i64 size = withStream ? 32 : 24;
+		i64 count = i64(dxilWord(code, at, entry));
+		for (i64 i = 0; i < count; i += 1) {
+			addDxilVariable(self.outputs, code, at, at + 8 + i * size + (withStream ? 4 : 0), "SV_TARGET", entry);
+		}
+	}
+}
+
+/// Adds the input or output at `element` to `found` if it's named `name`. Its first words are where in the part its name
+/// is, its number, its system value and the type of its components.
+void addDxilVariable(Vector<ShaderVariable> found, MemoryRange<u8> code, i64 part, i64 element, string name, string entry) {
+	i64 start = part + i64(dxilWord(code, element, entry));
+	if (start < 0 || start > code.length - name.length - 1 || code[start + name.length] != 0) {
+		return;
+	}
+	if (string.fromBytes(code.subrange(start, name.length), name.length).toUpperAscii() != name) {
+		return;
+	}
+	u32 type = dxilWord(code, element + 12, entry);
+	ShaderNumberKind numbers = type == COMPONENT_INT ? ShaderNumberKind.Int : (type == COMPONENT_UINT ? ShaderNumberKind.Uint : ShaderNumberKind.Float);
+	found.push(ShaderVariable(i32(dxilWord(code, element + 4, entry)), numbers));
 }
 
 InvalidArgumentError dxilError(string entry, string problem) {
@@ -121,6 +165,8 @@ DxilShader reflectDxil(MemoryRange<u8> code, string entry) {
 			found = true;
 		} else if (part == DXBC_PART_ISGN || part == DXBC_PART_ISG1) {
 			shader.readInputs(code, at + 8, part == DXBC_PART_ISG1, entry);
+		} else if (part == DXBC_PART_OSGN || part == DXBC_PART_OSG1) {
+			shader.readOutputs(code, at + 8, part == DXBC_PART_OSG1, entry);
 		}
 	}
 	if (!found) {
@@ -129,14 +175,27 @@ DxilShader reflectDxil(MemoryRange<u8> code, string entry) {
 	return shader;
 }
 
-void addDxilBinding(Vector<DxilBinding> found, string entry, ShaderBindingKind kind, bool readOnly, u32 space, u32 first, u32 count, i64 byteSize = 0, bool indexed = true) {
+void addDxilBinding(Vector<DxilBinding> found, string entry, ShaderBindingKind kind, bool readOnly, u32 space, u32 first, u32 count, ShaderTextureShape? texture = null, i64 byteSize = 0, bool indexed = true) {
 	if (count != 1) {
 		throw dxilError(entry, "uses an array of resources, which this backend can't bind");
 	}
 	if (first > 15) {
 		throw dxilError(entry, f"uses register {first}: slots go from 0 to 15");
 	}
-	found.push(DxilBinding(i32(first), space, kind, readOnly, byteSize, indexed));
+	found.push(DxilBinding(i32(first), space, kind, readOnly, texture, byteSize, indexed));
+}
+
+/// The shape of a texture from the number of its dimension, which the declarations of shader model 5 and the pipeline
+/// state part count differently: `kinds` has the numbers of 1D, 2D, several samples, 3D, cube, 2D layers, and layers of
+/// several samples. `numbers` is null where the shader doesn't tell.
+ShaderTextureShape dxilShape(string entry, u32 kind, Vector<u32> kinds, ShaderNumberKind? numbers) {
+	Vector<GpuTextureDimension> dimensions = [GpuTextureDimension.D1, GpuTextureDimension.D2, GpuTextureDimension.D2, GpuTextureDimension.D3, GpuTextureDimension.Cube, GpuTextureDimension.D2Array, GpuTextureDimension.D2Array];
+	for (i64 i = 0; i < kinds.length; i += 1) {
+		if (kinds[i] == kind) {
+			return ShaderTextureShape(dimensions[i], numbers, i == 2 || i == 6);
+		}
+	}
+	throw dxilError(entry, "uses a kind of texture that btrc doesn't have");
 }
 
 /// Reads the pipeline state validation part, which DXIL has.
@@ -157,7 +216,8 @@ Vector<DxilBinding> readPipelineState(MemoryRange<u8> code, i64 at, string entry
 		u32 first = dxilWord(code, r + 8, entry);
 		u32 last = dxilWord(code, r + 12, entry);
 		u32 many = last >= first ? last - first + 1 : 0;
-		bool typedBuffer = size >= 20 && dxilWord(code, r + 16, entry) == PSV_KIND_TYPED_BUFFER;
+		u32 resourceKind = size >= 20 ? dxilWord(code, r + 16, entry) : 0;
+		bool typedBuffer = resourceKind == PSV_KIND_TYPED_BUFFER;
 		u32 type = dxilWord(code, r, entry);
 		if (type == PSV_TYPE_SAMPLER) {
 			addDxilBinding(found, entry, ShaderBindingKind.Sampler, true, space, first, many);
@@ -166,7 +226,7 @@ Vector<DxilBinding> readPipelineState(MemoryRange<u8> code, i64 at, string entry
 		} else if (type == PSV_TYPE_RESOURCE || type == PSV_TYPE_UAV) {
 			requireDxilTexture(entry, typedBuffer);
 			bool sampled = type == PSV_TYPE_RESOURCE;
-			addDxilBinding(found, entry, sampled ? ShaderBindingKind.SampledTexture : ShaderBindingKind.StorageTexture, sampled, space, first, many);
+			addDxilBinding(found, entry, sampled ? ShaderBindingKind.SampledTexture : ShaderBindingKind.StorageTexture, sampled, space, first, many, size >= 20 ? dxilShape(entry, resourceKind, [1, 2, 3, 4, 5, 7, 8], null) : null);
 		} else if (type == PSV_TYPE_RESOURCE_RAW || type == PSV_TYPE_UAV_RAW) {
 			addDxilBinding(found, entry, ShaderBindingKind.StorageBuffer, type == PSV_TYPE_RESOURCE_RAW, space, first, many);
 		} else {
@@ -200,8 +260,14 @@ Vector<DxilBinding> readDeclarations(MemoryRange<u8> code, i64 at, string entry)
 		}
 		bool readOnly = opcode != OPCODE_DECLARE_UAV_TYPED && opcode != OPCODE_DECLARE_UAV_RAW;
 		ShaderBindingKind kind = ShaderBindingKind.StorageBuffer;
+		ShaderTextureShape? texture = null;
 		if (opcode == OPCODE_DECLARE_RESOURCE || opcode == OPCODE_DECLARE_UAV_TYPED) {
-			requireDxilTexture(entry, ((token >> 11) & 0x1F) == DECLARED_AS_BUFFER);
+			u32 dimension = (token >> 11) & 0x1F;
+			requireDxilTexture(entry, dimension == DECLARED_AS_BUFFER);
+			// The kinds of number of the four components, 4 bits each, follow the registers.
+			u32 returned = dxilWord(code, r + (ranges ? 20 : 12), entry) & 0xF;
+			ShaderNumberKind numbers = returned == RETURNS_INT ? ShaderNumberKind.Int : (returned == RETURNS_UINT ? ShaderNumberKind.Uint : ShaderNumberKind.Float);
+			texture = dxilShape(entry, dimension, [2, 3, 4, 5, 6, 8, 9], returned >= RETURNS_MIXED ? null : numbers);
 			kind = readOnly ? ShaderBindingKind.SampledTexture : ShaderBindingKind.StorageTexture;
 		} else if (opcode == OPCODE_DECLARE_CONSTANT_BUFFER) {
 			kind = ShaderBindingKind.UniformBuffer;
@@ -214,7 +280,7 @@ Vector<DxilBinding> readDeclarations(MemoryRange<u8> code, i64 at, string entry)
 		u32 last = ranges ? dxilWord(code, r + 16, entry) : first;
 		u32 space = ranges ? dxilWord(code, r + (length - 1) * 4, entry) : 0;
 		i64 units = opcode == OPCODE_DECLARE_CONSTANT_BUFFER ? i64(dxilWord(code, r + (ranges ? 20 : 12), entry)) : 0;
-		addDxilBinding(found, entry, kind, readOnly, space, first, last >= first ? last - first + 1 : 0, units * 16, (token & DECLARED_AS_INDEXED) != 0);
+		addDxilBinding(found, entry, kind, readOnly, space, first, last >= first ? last - first + 1 : 0, texture, units * 16, (token & DECLARED_AS_INDEXED) != 0);
 	}
 	return found;
 }

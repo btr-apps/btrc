@@ -3,14 +3,17 @@
 import Library.GPU.Backend;
 import Library.GPU.CommandCheck;
 import Library.GPU.CommandEncoder;
+import Library.GPU.Features;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
 import Library.GPU.Handles;
+import Library.GPU.PipelineCheck;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.Queue;
 import Library.GPU.RenderPassDesc;
+import Library.GPU.Resources;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
 
@@ -52,10 +55,18 @@ public struct GpuLimits {
 	i32 wgSizeZ;
 	i32 wgInvocations;
 	i32 wgCount;
+	i32 storageBuffersMax;
+	i32 storageTexturesMax;
+	i64 uniformBytesMax;
+	i64 sampleBytesMax;
+	i64 storageBytesMax;
 
-	public GpuLimits(i64 maxBufferBytes = 268435456, i32 maxTextureDimension2D = 16384, i32 maxTextureArrayLayers = 2048, i64 minUniformBufferOffsetAlignment = 256, i64 minStorageBufferOffsetAlignment = 256, i64 textureRowPitchAlignment = 256, i32 maxBindGroups = 16, i32 maxVertexBuffers = 8, i32 maxComputeWorkgroupSizeX = 256, i32 maxComputeWorkgroupSizeY = 256, i32 maxComputeWorkgroupSizeZ = 64, i32 maxComputeInvocationsPerWorkgroup = 1024, i32 maxComputeWorkgroupsPerDimension = 65535, i32 maxColorAttachments = 8, i32 maxTextureDimension3D = 2048) {
+	public GpuLimits(i64 maxBufferBytes = 268435456, i32 maxTextureDimension2D = 16384, i32 maxTextureArrayLayers = 2048, i64 minUniformBufferOffsetAlignment = 256, i64 minStorageBufferOffsetAlignment = 256, i64 textureRowPitchAlignment = 256, i32 maxBindGroups = 16, i32 maxVertexBuffers = 8, i32 maxComputeWorkgroupSizeX = 256, i32 maxComputeWorkgroupSizeY = 256, i32 maxComputeWorkgroupSizeZ = 64, i32 maxComputeInvocationsPerWorkgroup = 1024, i32 maxComputeWorkgroupsPerDimension = 65535, i32 maxColorAttachments = 8, i32 maxTextureDimension3D = 2048, i32 maxStorageBuffersPerStage = 16, i32 maxStorageTexturesPerStage = 16, i64 maxUniformBufferBindingBytes = 65536, i64 maxColorAttachmentBytesPerSample = 128, i64 maxStorageBufferBindingBytes = I64_MAX) {
 		if (maxBufferBytes <= 0 || maxTextureDimension2D <= 0 || maxTextureDimension3D <= 0 || maxTextureArrayLayers <= 0 || maxBindGroups <= 0 || maxVertexBuffers <= 0 || maxColorAttachments <= 0 || maxComputeWorkgroupSizeX <= 0 || maxComputeWorkgroupSizeY <= 0 || maxComputeWorkgroupSizeZ <= 0 || maxComputeInvocationsPerWorkgroup <= 0 || maxComputeWorkgroupsPerDimension <= 0) {
 			throw InvalidArgumentError("GpuLimits dimensions, capacities, and slot counts must be positive");
+		}
+		if (maxStorageBuffersPerStage <= 0 || maxStorageTexturesPerStage <= 0 || maxUniformBufferBindingBytes <= 0 || maxStorageBufferBindingBytes <= 0 || maxColorAttachmentBytesPerSample <= 0) {
+			throw InvalidArgumentError("GpuLimits storage counts, binding bytes, and attachment bytes must be positive");
 		}
 		if (!isPowerOfTwoI64(minUniformBufferOffsetAlignment) || !isPowerOfTwoI64(minStorageBufferOffsetAlignment) || !isPowerOfTwoI64(textureRowPitchAlignment)) {
 			throw InvalidArgumentError("GpuLimits alignments must be positive powers of two");
@@ -75,6 +86,11 @@ public struct GpuLimits {
 		self.wgSizeZ = maxComputeWorkgroupSizeZ;
 		self.wgInvocations = maxComputeInvocationsPerWorkgroup;
 		self.wgCount = maxComputeWorkgroupsPerDimension;
+		self.storageBuffersMax = maxStorageBuffersPerStage;
+		self.storageTexturesMax = maxStorageTexturesPerStage;
+		self.uniformBytesMax = maxUniformBufferBindingBytes;
+		self.sampleBytesMax = maxColorAttachmentBytesPerSample;
+		self.storageBytesMax = maxStorageBufferBindingBytes;
 	}
 
 	@inline @realtime @range(min = 1) public i64 maxBufferBytes { get => clampMin1I64(self.maxBufBytes); }
@@ -94,6 +110,15 @@ public struct GpuLimits {
 	/// How many invocations a workgroup can have: the product of its three sizes.
 	@inline @realtime @range(min = 1) public i32 maxComputeInvocationsPerWorkgroup { get => clampMin1I32(self.wgInvocations); }
 	@inline @realtime @range(min = 1) public i32 maxComputeWorkgroupsPerDimension { get => clampMin1I32(self.wgCount); }
+	/// How many storage buffers, and how many storage textures, one shader can use.
+	@inline @realtime @range(min = 1) public i32 maxStorageBuffersPerStage { get => clampMin1I32(self.storageBuffersMax); }
+	@inline @realtime @range(min = 1) public i32 maxStorageTexturesPerStage { get => clampMin1I32(self.storageTexturesMax); }
+	/// The largest uniform block of a shader.
+	@inline @realtime @range(min = 1) public i64 maxUniformBufferBindingBytes { get => clampMin1I64(self.uniformBytesMax); }
+	/// The most bytes that a storage buffer can have from its offset to its end when it's bound.
+	@inline @realtime @range(min = 1) public i64 maxStorageBufferBindingBytes { get => clampMin1I64(self.storageBytesMax); }
+	/// The bytes that all color attachments of a render pass can have together for one sample.
+	@inline @realtime @range(min = 1) public i64 maxColorAttachmentBytesPerSample { get => clampMin1I64(self.sampleBytesMax); }
 
 	/// These limits, lowered to what `device` can do: the smaller sizes and counts, and the larger alignments.
 	GpuLimits within(GpuLimits device) {
@@ -110,6 +135,11 @@ public struct GpuLimits {
 		both.wgSizeZ = Math.min(self.wgSizeZ, device.wgSizeZ);
 		both.wgInvocations = Math.min(self.wgInvocations, device.wgInvocations);
 		both.wgCount = Math.min(self.wgCount, device.wgCount);
+		both.storageBuffersMax = Math.min(self.storageBuffersMax, device.storageBuffersMax);
+		both.storageTexturesMax = Math.min(self.storageTexturesMax, device.storageTexturesMax);
+		both.uniformBytesMax = Math.min(self.uniformBytesMax, device.uniformBytesMax);
+		both.storageBytesMax = Math.min(self.storageBytesMax, device.storageBytesMax);
+		both.sampleBytesMax = Math.min(self.sampleBytesMax, device.sampleBytesMax);
 		both.minUniformAlign = Math.max(self.minUniformAlign, device.minUniformAlign);
 		both.minStorageAlign = Math.max(self.minStorageAlign, device.minStorageAlign);
 		both.texRowPitchAlign = Math.max(self.texRowPitchAlign, device.texRowPitchAlign);
@@ -549,6 +579,7 @@ public class GpuDevice {
 	GpuAdapterInfo adapter;
 	GpuBackend gpuBackend;
 	GpuLimits deviceLimits;
+	GpuFeatures deviceFeatures;
 	GpuQueue mainQueue;
 	// The backend's answers so far, by the code of the format.
 	Vector<GpuFormatSupport?> formats;
@@ -559,6 +590,7 @@ public class GpuDevice {
 		self.adapter = adapterInfo;
 		self.gpuBackend = backendDesc;
 		self.deviceLimits = limits;
+		self.deviceFeatures = backendImpl.resources.features;
 		self.mainQueue = queue;
 		self.formats = Vector<GpuFormatSupport?>();
 	}
@@ -567,6 +599,8 @@ public class GpuDevice {
 	@inline @realtime public GpuBackend backend { get => self.gpuBackend; }
 	@inline @realtime public GpuLimits limits { get => self.deviceLimits; }
 	@inline @realtime public GpuQueue queue { get => self.mainQueue; }
+	/// What this device can do that others can't.
+	@inline @realtime public GpuFeatures features { get => self.deviceFeatures; }
 
 	/// Creates a device over `backend`. It can do what `adapterInfo` asks for, or less if the backend can't.
 	public static GpuDevice create(IGpuBackend backend, GpuAdapterInfo adapterInfo) {
@@ -623,6 +657,16 @@ public class GpuDevice {
 		return asked;
 	}
 
+	/// Throws unless the device is open and does more than compute.
+	private void requireGraphics(string what) {
+		if (self.isClosed) {
+			throw StateError(f"cannot create {what} on closed GpuDevice");
+		}
+		if (!self.features.graphics) {
+			throw InvalidArgumentError(f"this device only computes: it has no {what}");
+		}
+	}
+
 	/// Checks that textures of `format` can have `usage` and `sampleCount`. `what` begins the error.
 	private GpuFormatSupport requireFormat(string what, GpuFormat format, u32 usage, i32 sampleCount) {
 		GpuFormatSupport can = self.formatSupport(format);
@@ -640,6 +684,9 @@ public class GpuDevice {
 		if (self.isClosed) {
 			throw StateError("cannot create buffer on closed GpuDevice");
 		}
+		if (usage == 0 || (usage & ~ALL_BUFFER_USAGES) != 0) {
+			throw InvalidArgumentError("a buffer needs a usage of BUFFER_USAGE_ flags");
+		}
 		i64 aligned = checkedAlignUp(byteLength, alignment);
 		if (aligned > self.limits.maxBufferBytes) {
 			throw InvalidArgumentError("buffer size exceeds device maxBufferBytes");
@@ -655,8 +702,9 @@ public class GpuDevice {
 	}
 
 	public GpuTexture createTextureWithDesc(GpuTextureDesc desc) {
-		if (self.isClosed) {
-			throw StateError("cannot create texture on closed GpuDevice");
+		self.requireGraphics("texture");
+		if (desc.sampleCount > 1 && desc.dimension != GpuTextureDimension.D2 && (desc.usage & GPU_TEXTURE_USAGE_SAMPLED) != 0 && !self.features.sampledMultisampledArrays) {
+			throw InvalidArgumentError("this device can't sample a texture with several samples and layers");
 		}
 		bool is3d = desc.dimension == GpuTextureDimension.D3;
 		i32 side = is3d ? self.limits.maxTextureDimension3D : self.limits.maxTextureDimension2D;
@@ -679,9 +727,7 @@ public class GpuDevice {
 	}
 
 	public GpuSampler createSamplerFromDesc(SamplerDesc desc) {
-		if (self.isClosed) {
-			throw StateError("cannot create sampler on closed GpuDevice");
-		}
+		self.requireGraphics("sampler");
 		self.gpuImpl.resources.samplerIds.reserve();
 		GpuSamplerId id = self.gpuImpl.createSampler(desc);
 		return GpuSampler(self.gpuImpl, id, desc);
@@ -692,17 +738,8 @@ public class GpuDevice {
 	}
 
 	public GpuRenderPipeline createRenderPipelineFromDesc(RenderPipelineDesc desc) {
-		if (self.isClosed) {
-			throw StateError("cannot create render pipeline on closed GpuDevice");
-		}
-		if (desc.colorTargets.length > i64(self.limits.maxColorAttachments)) {
-			throw InvalidArgumentError(f"the render pipeline has {desc.colorTargets.length} color targets, and the device allows {self.limits.maxColorAttachments}");
-		}
-		for layout in desc.vertexLayouts {
-			if (layout.bufferSlot >= self.limits.maxVertexBuffers) {
-				throw InvalidArgumentError(f"vertex buffer slot {layout.bufferSlot} is beyond the device's {self.limits.maxVertexBuffers}");
-			}
-		}
+		self.requireGraphics("render pipeline");
+		requirePipeline(desc, self.limits, self.features);
 		for target in desc.colorTargets {
 			GpuFormatSupport can = self.requireFormat("the pipeline's color target", target.format, GPU_TEXTURE_USAGE_RENDER_TARGET, desc.sampleCount);
 			if (target.blendEnabled && !can.canBlend) {
@@ -715,6 +752,13 @@ public class GpuDevice {
 		}
 		self.gpuImpl.resources.renderIds.reserve();
 		GpuRenderPipelineId id = self.gpuImpl.createRenderPipeline(desc);
+		GpuResourceTable open = self.gpuImpl.resources;
+		try {
+			requireStages(open.renderPipelines[open.renderIds.find(id.bits)], self.limits, self.features);
+		} catch (IError err) {
+			self.gpuImpl.destroyRenderPipeline(id);
+			throw err;
+		}
 		GpuPipelineDesc compat = GpuPipelineDesc(desc.label, desc.colorFormat, desc.depthFormat, desc.topology, desc.cullMode, desc.blendEnabled, desc.srcColorBlend, desc.dstColorBlend, desc.colorBlendOp, desc.depthCompare, desc.depthWrite, desc.vertexEntry, desc.pixelEntry);
 		return GpuRenderPipeline(self.gpuImpl, id, compat, desc);
 	}
@@ -753,24 +797,28 @@ public class GpuDevice {
 		if (shader.stage != GpuShaderStage.Compute) {
 			throw InvalidArgumentError("createComputePipeline requires a Compute stage ShaderModule");
 		}
+		requireConstants(specializationConstants, self.features);
 		ShaderReflection refl = shader.reflection;
 		self.requireWorkgroup(refl.workgroupX, refl.workgroupY, refl.workgroupZ);
 		string effLabel = !label.isEmpty ? label : shader.label;
 		self.gpuImpl.resources.computeIds.reserve();
 		GpuComputePipelineId id = self.gpuImpl.createComputePipelineFromShader(shader, effLabel, specializationConstants);
+		GpuResourceTable open = self.gpuImpl.resources;
+		try {
+			requireStages(open.computePipelines[open.computeIds.find(id.bits)], self.limits, self.features);
+		} catch (IError err) {
+			self.gpuImpl.destroyComputePipeline(id);
+			throw err;
+		}
 		return GpuComputePipeline(self.gpuImpl, id, effLabel, refl.entryPoint, refl.workgroupX, refl.workgroupY, refl.workgroupZ);
 	}
 
 	public IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle = 0) {
-		if (self.isClosed) {
-			throw StateError("cannot create swapchain on closed GpuDevice");
-		}
+		self.requireGraphics("swapchain");
 		if (desc.width > self.limits.maxTextureDimension2D || desc.height > self.limits.maxTextureDimension2D) {
 			throw InvalidArgumentError("swapchain dimensions exceed device maxTextureDimension2D");
 		}
-		if (self.gpuBackend.supportsGraphics) {
-			self.requireFormat("the swapchain", desc.format, GPU_TEXTURE_USAGE_RENDER_TARGET, 1);
-		}
+		self.requireFormat("the swapchain", desc.format, GPU_TEXTURE_USAGE_RENDER_TARGET, 1);
 		return self.gpuImpl.createSwapchain(desc, nativeSurfaceHandle);
 	}
 

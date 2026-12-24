@@ -78,7 +78,7 @@ public class SoftwareSwapchain implements IGpuSwapchain {
 		self.ring.required(frame);
 	}
 
-	public void present(SwapchainFrame frame, i64 submittedFence = 1, i64? nowNs = null) {
+	public void present(SwapchainFrame frame, i64 submittedFence, i64? nowNs = null) {
 		self.requireOpen();
 		self.ring.requirePresent(frame, submittedFence, nowNs);
 		self.ring.presented(frame, submittedFence, nowNs);

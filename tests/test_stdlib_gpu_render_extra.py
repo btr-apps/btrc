@@ -315,7 +315,7 @@ void main() {
 			} catch (InvalidArgumentError err) {
 				rejectedBadTime = fr.isAcquired;
 			}
-			sc.present(fr, 1, 1500);
+			sc.present(fr, dev.queue.submit(dev.createCommandEncoder().finish()), 1500);
 			bool rejectedNotAcq = false;
 			try {
 				dev.queue.submitAndPresent(mutCmd, sc, fr, 2000);
@@ -949,7 +949,7 @@ void main() {{
 			if (!mBadTime || mtl.executedCommandBuffers != cbs0) {{
 				throw StateError("Metal submitAndPresent executed GPU work on invalid timestamp");
 			}}
-			msc.present(mfr, 1, 1500);
+			msc.present(mfr, mtlDev.queue.submit(mtlDev.createCommandEncoder().finish()), 1500);
 			i64 cbs1 = mtl.executedCommandBuffers;
 			bool mNotAcq = false;
 			try {{

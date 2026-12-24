@@ -385,9 +385,6 @@ class VkEncoder {
 	}
 
 	private void setBias(VkCommandBuffer cb, f32 bias, f32 slopeScale, f32 clamp) {
-		if (clamp != 0.0 && !self.gpu.limits.depthBiasClamp) {
-			throw StateError("this Vulkan device can't clamp the depth bias");
-		}
 		vkCmdSetDepthBias(cb, bias, clamp, slopeScale);
 	}
 

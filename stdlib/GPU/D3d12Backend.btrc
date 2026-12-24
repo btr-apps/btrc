@@ -55,6 +55,12 @@ public class D3d12GpuBackend implements IGpuBackend {
 		self.unified = gpu.unified;
 		self.deviceLimits = gpu.limits;
 		GpuResourceTable table = GpuResourceTable();
+		// Filtering one mip level into the next takes a shader, and Direct3D compiles constants into a shader. A view of
+		// a multisampled array would need another kind of table.
+		table.features.mipmaps = false;
+		table.features.stencilReferencePerFace = false;
+		table.features.sampledMultisampledArrays = false;
+		table.features.specializationConstants = false;
 		self.table = table;
 		D3d12Objects made = D3d12Objects(gpu, table.uses);
 		self.finishTimes = made.submits.finishTimes;
@@ -328,7 +334,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 		D3d12Objects d3d = self.live();
 		GpuPipelineFacts facts = GpuPipelineFacts();
 		facts.addNeeds(shader.reflection, STAGE_FIRST);
-		D3d12ComputePipelineEntry entry = buildD3d12ComputePipeline(d3d.gpu.device, d3d.layouts, shader, specializationConstants || Vector<ShaderSpecConstant>(), facts);
+		D3d12ComputePipelineEntry entry = buildD3d12ComputePipeline(d3d.gpu.device, d3d.layouts, shader, facts);
 		GpuComputePipelineId id = self.table.addComputePipeline(facts);
 		d3d.entries.computePipelines.put(id.bits, entry);
 		return id;

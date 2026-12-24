@@ -3,6 +3,7 @@
 //! The backend keeps the native objects, in lists by the slot of an ID. This table has the facts that decide
 //! what a command may do with a resource, so that `GpuCommandCheck` can refuse it before a backend sees it.
 
+import Library.GPU.Features;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
@@ -76,6 +77,8 @@ struct GpuBindingNeed {
 	/// The size of the kernel parameter that the slot stands for, or 0 where a slot isn't a parameter. A bound buffer
 	/// passes its address there, and push constants pass their bytes.
 	i64 parameterBytes = 0;
+	/// What a texture has to be, or null if nobody knows.
+	ShaderTextureShape? texture = null;
 
 	@inline @noThrow GpuBindingNeed(i32 stage, i32 slot, ShaderBindingKind kind, bool readOnly, i64 byteSize) {
 		self.stage = stage;
@@ -110,7 +113,10 @@ class GpuPipelineFacts {
 	Vector<GpuFormat> colorFormats;
 	GpuFormat? depthFormat = null;
 	i32 sampleCount = 1;
+	/// Whether this is a render pipeline, and not a compute one.
+	bool draws = false;
 	bool isStrip = false;
+	bool isTriangles = true;
 	/// Why a draw can't start at another vertex or instance than 0, if the backend can't tell the shader.
 	string? fixedVertexBase = null;
 	string? fixedInstanceBase = null;
@@ -125,11 +131,13 @@ class GpuPipelineFacts {
 
 	static GpuPipelineFacts ofRender(RenderPipelineDesc desc) {
 		GpuPipelineFacts facts = GpuPipelineFacts();
+		facts.draws = true;
 		for target in desc.colorTargets {
 			facts.colorFormats.push(target.format);
 		}
 		facts.depthFormat = desc.depthFormat;
 		facts.sampleCount = desc.sampleCount;
+		facts.isTriangles = desc.topology == GpuTopology.TriangleList || desc.topology == GpuTopology.TriangleStrip;
 		facts.isStrip = desc.topology == GpuTopology.TriangleStrip || desc.topology == GpuTopology.LineStrip;
 		for layout in desc.vertexLayouts {
 			facts.vertexNeeds.push(GpuVertexNeed(layout.bufferSlot, layout.stride, layout.stepMode == VertexStepMode.PerInstance, layout.stepRate));
@@ -155,20 +163,17 @@ class GpuPipelineFacts {
 		throw InvalidArgumentError(f"vertex attribute {attribute.location} is in buffer slot {attribute.bufferSlot}, which has no VertexBufferLayoutDesc");
 	}
 
-	/// Adds the bindings that `shader` was declared with.
+	/// Adds the bindings that `shader` was declared with, once for each stage and slot.
 	void addNeeds(ShaderReflection? shader, i32 stage) {
 		if (shader == null) {
 			return;
 		}
 		for b in shader.bindings {
-			self.need(stage, b.slot, b.kind, b.readOnly, b.byteSize);
-		}
-	}
-
-	/// Adds a binding, once for each stage and slot.
-	private void need(i32 stage, i32 slot, ShaderBindingKind kind, bool readOnly, i64 byteSize) {
-		if (self.declared(stage, slot, bindingSpace(kind)) == null) {
-			self.needs.push(GpuBindingNeed(stage, slot, kind, readOnly, byteSize));
+			if (self.declared(stage, b.slot, bindingSpace(b.kind)) == null) {
+				GpuBindingNeed need = GpuBindingNeed(stage, b.slot, b.kind, b.readOnly, b.byteSize);
+				need.texture = b.texture;
+				self.needs.push(need);
+			}
 		}
 	}
 
@@ -182,7 +187,8 @@ class GpuPipelineFacts {
 	}
 
 	/// Puts the bindings that a backend found in the compiled shaders in place of the declared ones. Where the
-	/// compiled shader doesn't tell which kind of buffer or texture it reads, or how much of it, the declared one counts.
+	/// compiled shader doesn't tell which kind of buffer or texture it reads, how much of it, or its shape, the declared one
+	/// counts.
 	void compiled(Vector<GpuBindingNeed> found) {
 		for (i64 i = 0; i < found.length; i += 1) {
 			GpuBindingNeed need = found[i];
@@ -191,14 +197,28 @@ class GpuPipelineFacts {
 				if (need.kind == ShaderBindingKind.Buffer || need.kind == ShaderBindingKind.Texture) {
 					need.kind = have.kind;
 				}
-				if (need.byteSize == 0) {
-					need.byteSize = have.byteSize;
-				}
+				need.byteSize = Math.max(need.byteSize, have.byteSize);
+				need.texture = mergedShape(need.texture, have.texture);
 				found[i] = need;
 			}
 		}
 		self.needs = found;
 	}
+}
+
+/// The shape that a compiled shader has, with the declared one for what it doesn't tell.
+ShaderTextureShape? mergedShape(ShaderTextureShape? found, ShaderTextureShape? declared) {
+	if (found == null || declared == null) {
+		return found == null ? declared : found;
+	}
+	ShaderTextureShape both = found;
+	if (both.numbers == null) {
+		both.numbers = declared.numbers;
+	}
+	if (both.format == null) {
+		both.format = declared.format;
+	}
+	return both;
 }
 
 const i32 SPACE_BUFFER = 0;
@@ -225,8 +245,13 @@ const i32 SPACE_SAMPLER = 2;
 	}
 }
 
-/// The open resources of one device.
+/// The open resources of one device, what it can do, and how far it is.
 class GpuResourceTable {
+	/// A backend clears what its device lacks.
+	GpuFeatures features;
+	/// The last ticket that a submission got, and the last one that the device finished.
+	i64 submittedTicket = 0;
+	i64 completedTicket = 0;
 	IdSlots bufferIds;
 	IdSlots textureIds;
 	IdSlots samplerIds;
@@ -241,6 +266,7 @@ class GpuResourceTable {
 
 	GpuResourceTable() {
 		i64 device = IdDevices.next();
+		self.features = GpuFeatures();
 		self.bufferIds = IdSlots(device);
 		self.textureIds = IdSlots(device);
 		self.samplerIds = IdSlots(device);

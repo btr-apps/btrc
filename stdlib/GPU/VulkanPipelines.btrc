@@ -3,7 +3,10 @@
 
 import Library.Core.Bytes.CodecOps;
 import Library.GPU.BindingSets;
+import Library.GPU.Device;
+import Library.GPU.Features;
 import Library.GPU.Formats;
+import Library.GPU.PipelineCheck;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RawVulkan;
@@ -51,7 +54,9 @@ class VkStageSource {
 	/// Adds the stage's bindings to `found`, by the slot of their kind.
 	void addNeeds(Vector<GpuBindingNeed> found, i32 stage) {
 		for b in self.declared.bindings {
-			found.push(GpuBindingNeed(stage, i32(i64(b.slot) - vkFirstBinding(b.kind)), b.kind, b.readOnly, b.byteSize));
+			GpuBindingNeed need = GpuBindingNeed(stage, i32(i64(b.slot) - vkFirstBinding(b.kind)), b.kind, b.readOnly, b.byteSize);
+			need.texture = b.texture;
+			found.push(need);
 		}
 	}
 }
@@ -262,13 +267,10 @@ VkPipelineLayout createVkPipelineLayout(VkDevice dev, VkStageLayout first, VkSta
 }
 
 /// How many instances share an element of each vertex buffer, or null if each instance has its own.
-VkPipelineVertexInputDivisorStateCreateInfoEXT? buildVkDivisors(VkDeviceLimits limits, RenderPipelineDesc desc, GpuPipelineFacts facts) {
+VkPipelineVertexInputDivisorStateCreateInfoEXT? buildVkDivisors(RenderPipelineDesc desc, GpuPipelineFacts facts) {
 	Vector<VertexBufferLayoutDesc> shared = Vector<VertexBufferLayoutDesc>();
 	for lay in desc.vertexLayouts {
 		if (lay.stepMode == VertexStepMode.PerInstance && lay.stepRate != 1) {
-			if (lay.stepRate > limits.maxVertexDivisor) {
-				throw InvalidArgumentError(f"vertex buffer {lay.bufferSlot} has a stepRate of {lay.stepRate}, and this Vulkan device allows {limits.maxVertexDivisor}");
-			}
 			shared.push(lay);
 		}
 	}
@@ -289,7 +291,7 @@ VkPipelineVertexInputDivisorStateCreateInfoEXT? buildVkDivisors(VkDeviceLimits l
 }
 
 /// Compiles a `RenderPipelineDesc` into a Vulkan 1.3 dynamic-rendering `VkPipeline`. `facts` gets the shaders' bindings.
-VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layouts, RenderPipelineDesc desc, GpuPipelineFacts facts) {
+VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layouts, RenderPipelineDesc desc, GpuPipelineFacts facts, GpuFeatures features) {
 	VkDevice dev = gpu.device;
 	ShaderModule? vMod = desc.vertexShader;
 	if (vMod == null) {
@@ -305,7 +307,9 @@ VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layo
 	vertex.addNeeds(found, STAGE_FIRST);
 	pixel?.addNeeds(found, STAGE_PIXEL);
 	facts.compiled(found);
-	VkPipelineVertexInputDivisorStateCreateInfoEXT? divisors = buildVkDivisors(gpu.limits, desc, facts);
+	requireStages(facts, gpu.promised, features);
+	requireInterfaces(desc, vertex.declared.inputs, vertex.declared.outputs, pixel.declared.inputs, pixel.declared.outputs);
+	VkPipelineVertexInputDivisorStateCreateInfoEXT? divisors = buildVkDivisors(desc, facts);
 	VkLayoutEntry layout = layouts.layoutFor(gpu, vertex, pixel);
 	VkShaderModule vShader = vertex.compile(dev, 0);
 	VkShaderModule? pShader = null;
@@ -490,12 +494,13 @@ VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layo
 }
 
 /// Compiles a SPIR-V compute `ShaderModule` into a `VkPipeline`. `facts` gets the shader's bindings.
-VkComputePipelineEntry buildVkComputePipeline(VkOpenDevice gpu, VkLayoutCache layouts, ShaderModule shader, Vector<ShaderSpecConstant> specConstants, GpuPipelineFacts facts) {
+VkComputePipelineEntry buildVkComputePipeline(VkOpenDevice gpu, VkLayoutCache layouts, ShaderModule shader, Vector<ShaderSpecConstant> specConstants, GpuPipelineFacts facts, GpuLimits limits, GpuFeatures features) {
 	VkDevice dev = gpu.device;
 	VkStageSource source = VkStageSource(shader, "", "compute shader");
 	Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
 	source.addNeeds(found, STAGE_FIRST);
 	facts.compiled(found);
+	requireStages(facts, limits, features);
 	VkLayoutEntry layout = layouts.layoutFor(gpu, source, null);
 	VkShaderModule cShader = source.compile(dev, 0);
 	try {

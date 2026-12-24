@@ -54,6 +54,7 @@ class FrameRing {
 	/// which can take a while.
 	bool hasFree(i64 completedFence) {
 		self.requireOpen();
+		self.requireCompleted(completedFence);
 		self.stream.retireCompleted(completedFence);
 		if (self.stream.inFlightCount < i64(self.stream.bufferCount)) {
 			return true;
@@ -65,6 +66,7 @@ class FrameRing {
 	/// The next free frame, or null if the device still works on all of them.
 	SwapchainFrame? acquire(i64 completedFence, i64? nowNs) {
 		self.requireOpen();
+		self.requireCompleted(completedFence);
 		FrameSlot? slot = self.stream.acquireNextFrame(completedFence, nowNs);
 		if (slot == null) {
 			return null;
@@ -75,6 +77,13 @@ class FrameRing {
 		frame.beginAcquire(slot.frameIndex, frame.textureId, self.width, self.height, slot.acquireNs);
 		self.resources.setAcquired(frame.textureId, true);
 		return frame;
+	}
+
+	/// Throws unless the device finished everything up to `completedFence`. A frame that it still draws would be free else.
+	private void requireCompleted(i64 completedFence) {
+		if (completedFence > self.resources.completedTicket) {
+			throw InvalidArgumentError(f"the device finished everything up to ticket {self.resources.completedTicket}, and not {completedFence}");
+		}
 	}
 
 	/// Throws if the swapchain is closed.
@@ -101,8 +110,8 @@ class FrameRing {
 	/// Checks what `present` is called with, before the backend shows anything.
 	void requirePresent(SwapchainFrame frame, i64 submittedFence, i64? nowNs) {
 		self.required(frame);
-		if (submittedFence <= 0) {
-			throw InvalidArgumentError("submittedFence must be positive");
+		if (submittedFence <= 0 || submittedFence > self.resources.submittedTicket) {
+			throw InvalidArgumentError(f"no submission got the ticket {submittedFence}: the last one got {self.resources.submittedTicket}");
 		}
 		if (nowNs != null && nowNs < 0) {
 			throw InvalidArgumentError("present timestamp must be non-negative");

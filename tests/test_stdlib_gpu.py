@@ -317,16 +317,22 @@ void main() {
 				padCopy.copyBufferToBuffer(padBuf.id, 280, dstBuf.id, 0, 40);
 				try { dev.queue.submit(padCopy.finish()); guardsOk = false; } catch (IndexError e) {}
 
-				// Overlapping same-buffer copy (both forward and backward shift).
+				// A copy that overlaps itself is refused in both directions and writes nothing. One whose ranges only touch runs.
 				MemoryRange<u8> seq = MemoryRange.allocate<u8>(16);
 				for (i64 i = 0; i < 16; i += 1) { seq[i] = u8(i + 1); }
 				padBuf.writeBytes(0, seq);
-				GpuCommandEncoder ov = dev.createCommandEncoder("overlap");
-				ov.copyBufferToBuffer(padBuf.id, 0, padBuf.id, 4, 12);
-				ov.copyBufferToBuffer(padBuf.id, 4, padBuf.id, 2, 12);
-				dev.queue.submit(ov.finish());
+				for pair in [(0, 4), (4, 0)] {
+					var (from, to) = pair;
+					GpuCommandEncoder ov = dev.createCommandEncoder("overlap");
+					ov.copyBufferToBuffer(padBuf.id, from, padBuf.id, to, 12);
+					try { dev.queue.submit(ov.finish()); guardsOk = false; } catch (InvalidArgumentError e) {}
+				}
+				bool ovOk = padBuf.readBytes(0, 16)[4] == 5 && padBuf.readBytes(0, 16)[0] == 1;
+				GpuCommandEncoder beside = dev.createCommandEncoder("beside");
+				beside.copyBufferToBuffer(padBuf.id, 0, padBuf.id, 8, 8);
+				dev.queue.submit(beside.finish());
 				MemoryRange<u8> ovOut = padBuf.readBytes(0, 16);
-				bool ovOk = ovOut[0] == 1 && ovOut[1] == 2 && ovOut[2] == 1 && ovOut[3] == 2 && ovOut[13] == 12;
+				ovOk = ovOk && ovOut[0] == 1 && ovOut[7] == 8 && ovOut[8] == 1 && ovOut[15] == 8;
 
 				GpuTexture tex = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC, 3, 1, "rt");
 				try {
@@ -397,7 +403,7 @@ void main() {
 					MemoryRange<u8> back = dstBuf.readBytes(0, 16);
 					execOk = idOk && descDefaultsEmpty && ovOk && clearOk && dev.limits.maxBindGroups == 16 && fTick == 3 && dev.queue.completedFence == 3
 						&& dev.queue.fence.isSignaled(3) && !dev.queue.fence.isSignaled(4)
-						&& dev.queue.fence.waitFor(3, I64_MAX)
+						&& dev.queue.fence.waitFor(3)
 						&& !rp.isClosed && !cp.isClosed
 						&& built.drawCount == 2 && built.dispatchCount == 1 && built.copyCount == 2 && built.barrierCount == 4
 						&& dev.executedDraws == 2 && dev.executedDispatches == 1
@@ -432,7 +438,7 @@ void main() {
 
 					GpuCommandEncoder badPitch = dev.createCommandEncoder("badPitch");
 					badPitch.copyBufferToTexture(padBuf.id, 0, I64_MAX, tex.id, 0, 0, 0, 2, 2);
-					try { dev.queue.submit(badPitch.finish()); guardsOk = false; } catch (IndexError e) {}
+					try { dev.queue.submit(badPitch.finish()); guardsOk = false; } catch (InvalidArgumentError e) {}
 					} finally { cp.close(); }
 					} finally { rp.close(); }
 					// Closing pipelines unregisters them from backend state.
