@@ -1,4 +1,4 @@
-"""Edits of a playing `SignalGraph`, `AudioBusMixer` and `EffectChain`, and sound files of other programs.
+"""Edits of a playing `SignalGraph`, `AudioBusMixer` and `EffectChain`, sound files of other programs, and streams.
 
 From the repository root:
     nix develop -c python3 -B -m unittest tests/test_audio_graph.py
@@ -93,7 +93,7 @@ def _run(code: str, environment: dict[str, str] | None = None) -> list[str]:
         td = Path(raw)
         pkg = td / "AudioGraph"
         pkg.mkdir()
-        (pkg / "package.btrd").write_text("package AudioGraph;\ndependency Library.Core;\ndependency Library.Audio;\n")
+        (pkg / "package.btrd").write_text("package AudioGraph;\ndependency Library.Core;\ndependency Library.Audio;\ndependency Library.System;\n")
         (pkg / "Main.btrc").write_text(IMPORTS + code)
         res = build(pkg, td / "store", jobs=2)
         if res.diagnostics:
@@ -530,6 +530,108 @@ void main() {
 """ + calls + "}\n")
         self.assertEqual(lines, ["i24 1 3 0 -1 -1", "i32 1 3 0 -1 -1", "u8 1 3 0 -1 -1", "f32 1 3 0 -1 -1", "f64 1 3 0 -1 -1",
                                  "i16 3 1 0 -1 -1", "WAV format 2 is not PCM or floating point"])
+
+
+class DeviceStreamTest(unittest.TestCase):
+    # Today: streams have no latency, no time and no failed state, so the test's program doesn't compile.
+    @unittest.expectedFailure
+    def test_a_stream_reports_latency_time_and_the_loss_of_its_device(self):
+        lines = _run("""import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioHost;
+
+void main() {
+	VirtualAudioDeviceBackend backend = VirtualAudioDeviceBackend(48000.0, 480);
+	VirtualAudioStream inner = VirtualAudioStream(AudioStreamConfig(), SpscAudioRingBridge(1024), 48000.0, 480);
+	AudioDeviceStream stream = AudioDeviceStream(inner, AudioBackendKind.Virtual);
+	try {
+		stream.start();
+		Console.print(f"{stream.latencyFrames} {stream.time.nanoseconds}");
+		inner.pumpBlock(480);
+		inner.pumpBlock(480);
+		Console.print(f"{stream.callbackCount} {stream.time.frame} {stream.time.nanoseconds}");
+		inner.unplug();
+		Console.print(stream.state == AudioStreamState.Failed);
+		try { stream.start(); } catch (StateError e) { Console.print(e.message()); }
+	} finally {
+		stream.close();
+	}
+	Console.print(stream.state == AudioStreamState.Closed);
+
+	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+	bool first = host.takeDeviceChange();
+	bool idle = host.takeDeviceChange();
+	backend.setDevices([]);
+	bool changed = host.takeDeviceChange();
+	Console.print(f"{first} {idle} {changed} {host.takeDeviceChange()} {host.enumerateDevices().length}");
+
+	AudioDeviceHost none = AudioDeviceHost.withBackend(UnsupportedAudioBackend(AudioBackendKind.WebAudio, "no audio here"));
+	try { none.openDefaultOutput(SpscAudioRingBridge(64)).close(); } catch (AudioUnsupportedError e) { Console.print(e.message()); }
+}
+""")
+        self.assertEqual(lines, ["480 0", "2 480 20000000", "true", "the audio stream lost its device; open a new stream", "true",
+                                 "false false true false 0", "no audio here"])
+
+    # Today: nothing says what a stream's latency is, or when a frame is heard.
+    @unittest.expectedFailure
+    @unittest.skipUnless(sys.platform == "darwin", "opens this Mac's default output")
+    def test_the_default_output_of_this_mac_calls_back_in_step_with_the_clock(self):
+        lines = _run("""import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioHost;
+import Library.System.Clock;
+
+class Silence implements IAudioRenderCallback {
+	public Atomic<i64> frames = Atomic<i64>(0);
+
+	public Silence() {}
+
+	@dsp public void render(MemoryRange<f32> outLeft, MemoryRange<f32> outRight, i64 frames) {
+		self.frames.add(frames);
+	}
+
+	@dsp public void capture(MemoryRange<f32> inLeft, MemoryRange<f32> inRight, i64 frames) {}
+}
+
+void main() {
+	AudioDeviceHost host = AudioDeviceHost.system();
+	if (host.defaultOutputDevice() == null) {
+		Console.print("no output");
+		return;
+	}
+	Silence silence = Silence();
+	AudioDeviceStream stream = host.openDefaultOutput(silence);
+	try {
+		stream.start();
+		Clock.sleepMillis(400);
+		AudioStreamTime start = stream.time;
+		Clock.sleepMillis(400);
+		AudioStreamTime end = stream.time;
+		i64 now = Clock.monotonicNanos();
+		bool running = stream.state == AudioStreamState.Running;
+		stream.stop();
+		i64 calls = stream.callbackCount;
+		i64 frames = silence.frames.get();
+		Clock.sleepMillis(50);
+		bool stopped = stream.callbackCount == calls;
+		Console.print(f"{running} {stopped} {calls} {frames} {stream.sampleRate} {stream.bufferFrames} {stream.latencyFrames} {stream.xrunCount}");
+		Console.print(f"{end.frame - start.frame} {end.nanoseconds - start.nanoseconds} {end.nanoseconds - now}");
+	} finally {
+		stream.close();
+	}
+}
+""")
+        if lines == ["no output"]:
+            self.skipTest("this Mac has no audio output")
+        running, stopped, calls, frames, rate, buffer, latency, _ = lines[0].split()
+        self.assertEqual((running, stopped), ("true", "true"))
+        self.assertGreater(int(calls), 0)
+        self.assertGreaterEqual(int(frames), int(calls))
+        self.assertGreaterEqual(int(latency), int(buffer))
+        passed, elapsed, ahead = (int(n) for n in lines[1].split())
+        self.assertGreater(passed, 0)
+        # The device's own clock runs within one percent of the nominal rate.
+        self.assertAlmostEqual(passed / (elapsed / 1e9) / float(rate), 1.0, delta=0.01)
+        # The last block is heard about when it was asked for: not a second before or after.
+        self.assertLess(abs(ahead), 1e9)
 
 
 if __name__ == "__main__":
