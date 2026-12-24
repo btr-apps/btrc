@@ -548,6 +548,40 @@ class Threads(Programs):
                 self.assertIn(f"another thread still uses '{name}' when this function has ended", self.reports_code(
                     "E0136", "", before=before.replace("CODE", code)))
 
+    def test_an_object_can_keep_a_closure_for_another_thread(self):
+        before = self.SUM + """
+        class Pool { public Atomic<i64> n = Atomic<i64>(0); @send void runBest() { self.n.add(1); } }
+        class Queue {
+            Pool pool;
+            public Vector<i64> asked;
+            public @send Function<void()>? job;
+            Queue(i64 count) {
+                Pool requests = Pool();
+                Vector<i64> keys = [count];
+                self.pool = requests;
+                self.asked = keys;
+                self.job = () => { requests.runBest(); };
+            }
+            i64 run() { self.asked.push(1); @send Function<void()>? job = self.job; if (job != null) { job(); } return self.pool.n.get(); }
+        }
+        class Jobs { Vector<VoidTask> all = []; void keep(VoidTask task) { self.all.push(task); } }
+        void start(Jobs jobs, @send Function<void()> work) { jobs.keep(spawn(() => work())); }
+        void later(Jobs jobs, Queue queue) { start(jobs, queue.job || () => { sum([1]); }); }
+        """
+        self.prints(["1", "2"], "Queue queue = Queue(2);", "Console.print(queue.run());", "{ Jobs jobs = Jobs(); later(jobs, queue); }",
+                    "Console.print(queue.pool.n.get());", before=before)
+        made = "Jobs jobs = Jobs(); Vector<i64> v = [1]; Queue queue = Queue(1); "
+        for code, uses in (
+                ("queue.asked = v; queue.job = () => { sum(v); }; later(jobs, queue); v.push(1);", "'jobs', and no variable has its task"),
+                ("queue.job = () => { sum(v); }; later(jobs, queue); v.push(1);", "'v', and no variable has its task"),
+                ("@send Function<void()>? f = () => { sum(v); }; start(jobs, f || () => { sum([1]); }); v.push(1);",
+                 "'v', and no variable has its task"),
+                ("start(jobs, v.length > 0 ? () => { sum(v); } : () => { sum([1]); }); v.push(1);", "'v', and no variable has its task"),
+                ("@send Function<void()>? f = () => { sum(v); }; @send Function<void()>? g = f; VoidTask? t = null; "
+                 "if (g != null) { t = spawn(g); } v.push(1); t?.join();", "'v' until 't'")):
+            with self.subTest(code):
+                self.assertIn(f"another thread uses {uses}", self.reports_code("E0136", made + code, before=before))
+
     def test_a_thread_can_give_a_text_that_it_makes_to_a_queue(self):
         workspace = self.program((
             "BlockingQueue<string> q = BlockingQueue<string>(4);", "i64 i = 3;", 'spawn(() => { q.push(f"{i}"); }).join();',

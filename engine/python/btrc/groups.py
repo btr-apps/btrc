@@ -6,11 +6,17 @@ from . import layout
 from .closes import UNCLOSED, ClosesFlow
 from .flow_analysis import every, in_order, marked, variable
 from .inference import Core
-from .loader import split
+from .loader import Language, split
 from .releases import called, changed, source
 from .symbol_table import CheckError, Local, Word
 
 OUTSIDE = Local("", "", True)  # stands for all that a static field, or the caller, can lead to
+
+
+def present(language: Language, type: str | None) -> str:
+    """The type of an optional's value where there is one, or the type itself."""
+    head, arguments = split(type or "")
+    return arguments[0] if head in language.flattens else type or ""
 
 
 class Tasks(ClosesFlow):
@@ -24,8 +30,7 @@ class Tasks(ClosesFlow):
 
     def has(self, type: str | None) -> bool:
         """Whether a value of a type is a task, or can be one."""
-        head, arguments = split(type or "")
-        return head in self.names or head in self.checker.language.flattens and self.has(arguments[0])
+        return split(present(self.checker.language, type))[0] in self.names
 
     def refuse(self, word: Word, text: str) -> None:
         pass
@@ -95,12 +100,13 @@ class Groups:
         return set().union(*(self.groups.get(each, {each}) for each in locals))
 
     def sent(self, value: Core | Local) -> bool:
-        """Whether a value is a closure for another thread."""
-        return bool(value.type) and self.language.box_effects <= self.types[value.type].forbids
+        """Whether a value is a closure for another thread, or can be one."""
+        type = present(self.language, value.type)
+        return bool(type) and self.language.box_effects <= self.types[type].forbids
 
     def vouched(self, closure: Core) -> set[Local]:
         """The variables that a closure has only to call methods on them that any thread can call."""
-        nodes = every(closure) if closure.feature.callable in ("statements", "bound") else []
+        nodes = every(closure)
         sends = [each for each in nodes if called(each).get("object")
                  and self.language.box_effects <= set(called(each).get("forbids", ()))]
         fine = {each for node in sends for each in (node, node.values[0]) if isinstance(each, Core)}
@@ -145,7 +151,11 @@ class Groups:
             for each, matches in inner:
                 self.reach(each, reached if matches else ())
         if node.type is not None and self.sent(node):
-            return {each for each in reached - self.vouched(node) if self.unsafe(each.type)}
+            if node.feature.callable in ("statements", "bound"):
+                reached -= self.vouched(node)
+            else:  # an object gives only closures that were checked when it got them
+                reached = self.reach([each for each in (*values, *given) if not self.shares(each.type)])
+            return {each for each in reached if self.unsafe(each.type)}
         return reached if node.type is not None and self.shares(node.type) else set()
 
     def follow(self, node: Core, operands: list[tuple], reached: set[Local]) -> set[Local]:
