@@ -91,10 +91,10 @@ Closure<R, P...> arrowLambda<R, P...>(LambdaParameter parameters, @body R body);
 ///
 /// Any other argument is the body of a lambda without parameters, at the same place in the program. What holds for that
 /// lambda holds for the argument. It takes the variables that it names, and sees a later value of one that is assigned
-/// again. It keeps the objects that it names alive, so that an object that stores what it gives to such a parameter
-/// writes `@weak(self)?.name` in it (E0140). It is checked against the type that the function returns and against the
-/// effects that its type forbids, and an error is at the argument. Nothing in it runs at the call: not a function that
-/// it calls, and not the parts of an f-string. An argument that never changes, such as `"Reset"`, takes no memory.
+/// again. It keeps the objects that it names alive, so an object that keeps the label of its own name writes
+/// `Label(@weak(self).name || "")`, with the errors of `@weak` (E0140). It is checked against the type that the function
+/// returns and against the effects that its type forbids, and an error is at the argument. Nothing in it runs at the
+/// call: not a function that it calls, and not the parts of an f-string, which is put together at each read.
 ///
 /// The declaration that a call names decides. A function that is called through a variable takes a function there.
 @irreducible("@lazy parameter") @lazy
