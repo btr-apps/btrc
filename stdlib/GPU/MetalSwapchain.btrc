@@ -99,10 +99,7 @@ class MetalSwapchainState {
 		if (nowNs != null && nowNs < 0) {
 			throw InvalidArgumentError("acquireNextDrawable timestamp must be non-negative");
 		}
-		// The GPU can have finished more since the caller asked.
-		GpuResourceTable open = self.ring.resources;
-		open.completedTicket = Math.max(open.completedTicket, self.queueTracker.pollCompleted());
-		i64 done = Math.max(completedFence, open.completedTicket);
+		i64 done = self.ring.lastDone(completedFence, self.queueTracker.pollCompleted());
 		if (!self.ring.hasFree(done)) {
 			return null;
 		}
