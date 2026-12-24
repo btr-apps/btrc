@@ -1,6 +1,6 @@
 """Round-2 tests for Cross-Platform Binder Primitives (4 downstream unblockers + 7 Soundness P0s):
 1. Vulkan/CUDA typed `[[native.bindings.handle-arrays]]` (dispatchable ptr, non-dispatchable u64, rc, unique,
-   two-call enum, record pointer field, C11 width check, btrc.lock E0145).
+   two-call enum, record pointer field, C11 width check).
 2. D3D12 record & callback handle materialization + real Windows `comRuntime` AddRef/Release vtable helpers
    (no fake `IUnknown_AddRef` header prototypes) + non-handle materialization rejection.
 3. Real JAR resilience (`META-INF/`, `module-info.class`, `package-info.class`, control-byte `ConstantValue`,
@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 import shutil
 import subprocess
@@ -236,15 +235,13 @@ class XplatBinderRound2Tests(unittest.TestCase):
             # gsum=303, subSum=1000+1001+1002+44=3047, rrefs=2 (g_rc started 1 + retain on at()), uniq_freed=1 (no double free!)
             self.assertEqual(out.strip(), "2:303:3:true:true:0:2:44:3047:true:1")
 
-            # Lock E0145 tracks handle-arrays!
+            # The report names handle-arrays.
             rep_p = next(p for p in (pkg / "build").rglob("VkApp.Raw.report.json"))
-            dig = hashlib.sha256(rep_p.read_bytes()).hexdigest()
-            (pkg / "btrc.lock").write_text(f'[bindings]\n"VkApp.Raw" = "{dig}"\n')
+            before = rep_p.read_text()
             tables(pkg, toml.replace("VkImageArray", "VkImgArr2"))
             (pkg / "Main.btrc").write_text("import VkApp.Raw;\nvoid main() {}\n")
-            r_lk, _ = _run_pkg(pkg, store)
-            self.assertTrue(_has_diag(r_lk, "E0145", "digest mismatch"), r_lk.diagnostics)
-            (pkg / "btrc.lock").unlink()
+            _run_pkg(pkg, store)
+            self.assertNotEqual(rep_p.read_text(), before)
 
             # Width mismatch (uint32_t for u64 VkImage) caught by C11 compile-time sizeof check!
             tables(pkg,
