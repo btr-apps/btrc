@@ -5,9 +5,9 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest test_vectors
 """
 
-import subprocess
 import unittest
 
+from test_build import run_program
 from test_language import Case
 
 
@@ -215,7 +215,7 @@ class Vectors(Case):
                            "Console.print(bad.x);"), "", "Hello", {})
         res = ws.build()
         self.assertEqual(res.diagnostics, [])
-        proc = subprocess.run([res.executable], capture_output=True, text=True, timeout=10)
+        proc = run_program(res.executable)
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("matrix column index out of bounds", proc.stderr)
 
