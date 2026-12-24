@@ -92,6 +92,8 @@ def getter_key(types, fn: dict, base, name: str) -> tuple:
 
 def expr_key(node, checker):
     """The variable that an expression reads, or the field or getter that it reads through one."""
+    if isinstance(node, Local) and node.by_ref:  # a place of the caller's, which other code can assign
+        return "stored", node, ""
     if isinstance(node, Local):
         return node if node.module is None and not node.boxed and not node.weak else None
     if not isinstance(node, Core) or node.values is None:

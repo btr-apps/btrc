@@ -305,5 +305,89 @@ i32 use(MemoryRange<i32> r, Part p) {
             self.assertEqual("getUnchecked" in self.body(workspace, "use"), expected == "0")
 
 
+# A name that anything in a file assigns counts for all its types, so the two structures name their fields differently.
+SPANS = """
+struct Span {
+    private i64 size;
+    public Span(i64 size) { self.size = size; }
+    @inline @realtime public i64 length { get => self.size; }
+    public i64 getUnchecked(i64 index) { return index; }
+    @proven(index < length => getUnchecked) public i64 operator [](i64 index) {
+        if (index < 0 || index >= self.size) { throw IndexError(index, self.size); }
+        return index;
+    }
+    @mut public i64 field(Holder h) { if (self.size < 4) { return -1; } h.span = Span(1); return self[3]; }
+    @mut public i64 getter(Holder h) { if (self.length < 4) { return -1; } h.span = Span(1); return self[3]; }
+    @mut public i64 called(Holder h) { if (self.length < 4) { return -1; } h.cut(); return self[3]; }
+    @mut public i64 whole() { if (self.length < 4) { return -1; } self = Span(1); return self[3]; }
+}
+struct Shrinks {
+    private i64 left;
+    public Shrinks(i64 left) { self.left = left; }
+    @inline @realtime public i64 length { get => self.left; }
+    @mut public void shrink() { self.left = 0; }
+    public i64 getUnchecked(i64 index) { return index; }
+    @proven(index < length => getUnchecked) public i64 operator [](i64 index) {
+        if (index < 0 || index >= self.left) { throw IndexError(index, self.left); }
+        return index;
+    }
+}
+struct Pair { public Span a; public Span b; }
+class Holder {
+    public Span span;
+    public Vector<Span> all = [Span(4)];
+    public Holder(Span span) { self.span = span; }
+    public void cut() { self.span = Span(1); self.all[0] = Span(1); }
+}
+void other() { }
+"""
+KEPT = ("if (s.length < 4) { return -1; } other(); return s[3];",
+        "if (s.length < 4) { return -1; } Span t = less; t = s; return s[3];",
+        "i64 n = 0; for (i64 i = 0; i < s.length; i += 1) { other(); n = s[i]; } return n;",
+        "Span t = s; if (t.length < 4) { return -1; } h.cut(); return t[3];")
+ENDED = ("return less[3];",
+         "if (s.length < 4) { return -1; } return less[3];",
+         "if (s.length < 4) { return -1; } s = less; return s[3];",
+         "if (s.length < 4) { return -1; } if (less.length == 1) { s = less; } return s[3];",
+         "for (i64 i = 0; i < s.length; i += 1) { s = less; i64 n = s[i + 1]; } return -1;",
+         "i64 most = s.length; for (i64 i = 0; i < most; i += 1) { i64 n = s[i]; s = less; } return -1;",
+         "Span t = s; if (s.length < 4) { return -1; } t = less; return t[3];",
+         "Span t = s; s = less; if (t.length < 4) { return -1; } return s[3];",
+         "Pair p = Pair(s, less); if (p.a.length < 4) { return -1; } p.a = less; return p.a[3];",
+         "Pair p = Pair(s, less); if (p.a.length < 4) { return -1; } p = Pair(less, less); return p.a[3];",
+         "if (h.span.length < 4) { return -1; } h.span = less; return h.span[3];",
+         "if (h.span.length < 4) { return -1; } h.cut(); return h.span[3];",
+         "if (h.all[0].length < 4) { return -1; } h.cut(); return h.all[0][3];",
+         "Shrinks t = Shrinks(4); if (t.length < 4) { return -1; } t.shrink(); return t[3];",
+         "Shrinks t = Shrinks(4); if (t.length < 4) { return -1; } t.shrink(); other(); return t[3];",
+         "var cut = () => { s = less; }; if (s.length < 4) { return -1; } cut(); return s[3];",
+         "return h.span.field(h);", "return h.span.getter(h);", "return h.span.called(h);", "return s.whole();")
+
+
+class Structures(Bounds):
+    """A field that only a structure's constructor sets is as fixed as one of a class, until the variable or the
+    place of the structure gets another value. `self` of a @mut method is such a place."""
+
+    def results(self, bodies: tuple[str, ...]) -> tuple[list[str], list[bool]]:
+        """What a function with each of the bodies gives, and whether its C reads an item without a check."""
+        code = "".join(f"i64 read{n}(Span given, Span less, Holder h) {{ Span s = given; {body} }}\n"
+                       for n, body in enumerate(bodies))
+        calls = "".join(f'try {{ Console.print(read{n}(Span(4), Span(1), Holder(Span(4)))); }} '
+                        f'catch (IndexError e) {{ Console.print("caught"); }}\n' for n in range(len(bodies)))
+        workspace = self.program((calls,), SPANS + code, "Gallery", {})
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        text = workspace.c("Gallery.Program")
+        return workspace.output(result), ["getUnchecked" in re.search(
+            rf"Gallery__Program__read{n}\([^)]*\) \{{.*?\n\}}\n", text, re.S)[0] for n in range(len(bodies))]
+
+    def test_a_proof_lasts_while_nothing_can_change_the_structure(self):
+        self.assertEqual(self.results(KEPT), (["3"] * len(KEPT), [True] * len(KEPT)))
+
+    def test_a_proof_ends_where_the_structure_gets_another_value(self):
+        found, _ = self.results(ENDED)
+        self.assertEqual({body: each for body, each in zip(ENDED, found, strict=True) if each != "caught"}, {})
+
+
 if __name__ == "__main__":
     unittest.main()

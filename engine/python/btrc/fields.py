@@ -1,6 +1,6 @@
-"""The fields that can't change once their object is made, which this calls fixed.
+"""The fields that can't change once their object or structure is made, which this calls fixed.
 
-A private field is one where only its class's constructors assign it and they use `self` for nothing
+A private field is one where only its type's constructors assign it and they use `self` for nothing
 else, so that no other code sees the object before it is whole. A file has all the code that can name
 its private fields, so its parse says which these are. What is read from one stays the same whatever a
 program calls or stores: bounds.py keeps its proofs, and loop_reads.py has a loop read it once.
@@ -43,9 +43,9 @@ def uses(language: Language, tree: list, found: dict[str, set]) -> None:
 
 
 def mark(declared: list[dict], types: dict[str, dict]) -> None:
-    """Adds to each class of a file its fixed fields, each with whether its parts are fixed too. And to its
-    functions whether a getter gives nothing else, and whether an inline one reads nothing else of an object
-    that has no other fields. A function of a structure is alone if it calls nothing and names only its own
+    """Adds to each class and structure of a file its fixed fields, each with whether its parts are fixed too.
+    And to its functions whether a getter gives nothing else, and whether an inline one reads nothing else of an
+    object that has no other fields. A function of a structure is alone if it calls nothing and names only its own
     variables and the structure's fields."""
     assigned = {name for each in declared for name in each["mentions"].get("Assigned", ())}
     members: dict[str, list] = {}
@@ -58,7 +58,7 @@ def mark(declared: list[dict], types: dict[str, dict]) -> None:
                 if not type["reference_counted"] and function["n"] == each["n"] and used <= names and not each[
                         "mentions"].get("Function"):
                     function["alone"] = True
-        if type["reference_counted"] is not True or type["extends"] or any(
+        if type["reference_counted"] is False or type["extends"] or any(
                 each["declares"].get("constructor") and not used <= {".", *names} for each, used in own):
             continue
         fixed = type["fixed"] = {name: f"{name}[]" not in assigned for name, _, access, _, weak in type["fields"]
@@ -66,8 +66,9 @@ def mark(declared: list[dict], types: dict[str, dict]) -> None:
         whole = {name for name in fixed if fixed[name]}
         for each, used in own:
             alone = used == {*each["mentions"].get("Member", ())} <= whole
+            copied = type["reference_counted"] and used - {"."} <= whole == names  # an object, by loop_reads.py
             for function in type["functions"].get(each["declares"]["name"], ()):
                 if function["n"] == each["n"] and not function.get("virtual"):
                     function.update({key: True for key, holds in (
                         ("gives", alone and function.get("accessor") == "get"),
-                        ("fixed", function.get("inline") and used - {"."} <= whole == names)) if holds})
+                        ("fixed", copied and function.get("inline"))) if holds})
