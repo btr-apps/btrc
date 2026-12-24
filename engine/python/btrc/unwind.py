@@ -4,7 +4,7 @@ Base class for `code_generator.Writer`. Knows no target syntax: every emitted fr
 named templates on the language's `@handles`, `@contract`, and hoisted expression/loop core features.
 """
 
-from . import closure_emit, flow_analysis, ownership, releases
+from . import closure_emit, flow_analysis, layout, ownership, releases, workgroups
 from .inference import Core
 from .loader import COMPILED, HELPER, VALUE
 from .symbol_table import Local
@@ -44,7 +44,7 @@ class Control(TypeWriter):
     def body_return_type(self, core: Core, name: str | None = None) -> str | None:
         """Non-void return type for a declaration's body, default helper, or start helper."""
         feat = core.feature
-        if feat.default_value and name == "defaults":
+        if feat.default_value and name == "defaults" or feat.effects and name == "statics":
             return core.resolve(next(p for p in feat.parameters if p.has("declares") and p.takes == "Variable").of)[1]
         if name == "start" or not any(p.has("body") for p in feat.parameters):
             return None if name == "start" else self.return_type
@@ -138,7 +138,7 @@ class Control(TypeWriter):
         if core.type is None or self.types[core.type].void:
             return self.fill(emit.named["hoistEmpty"], types=types, **values), 0, ""
         ref = self.fill(emit.named["hoistRef"], types=types, **values)
-        if self.types[core.type].reference_counted:
+        if self.types[core.type].reference_counted and not layout.made_field(self.types, core):
             self.hoisted[core] = self.type(core.type, "release", ref)
             self.statements[-1][1].append(self.hoisted[core])
         return ref, 0, ""
@@ -330,11 +330,13 @@ class Control(TypeWriter):
             texts[p.name] = self.slot(core, slots[p.name])[0]
             if p in framed:
                 subs[(p.name, "before")], subs[(p.name, "after")] = self.statement()
-        if not any(subs.values()) and emit.template.slots:
+        waiting = "waiting" in emit.named and workgroups.marks(core)
+        if not waiting and not any(subs.values()) and emit.template.slots:
             return emit.template.fill(lambda s: texts[s.name]), emit.template.precedence, emit.template.operator
         self.temporaries += 1
         void = not value or core.type is None or self.types[core.type].void
-        named = emit.named["hoistedVoid" if value and void and "hoistedVoid" in emit.named else "hoisted"]
+        named = emit.named["waiting" if waiting else
+                           "hoistedVoid" if value and void and "hoistedVoid" in emit.named else "hoisted"]
         vals: dict = {"n": str(self.temporaries), **texts, "ret": "" if void else self.type(core.type, None)}
         text = self.fill(named, subs=subs, types=core.types, **vals)
         if not value:

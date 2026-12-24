@@ -20,11 +20,13 @@ import Library.GPU.Formats;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
+import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
 import Library.GPU.SoftwareRasterOps;
 import Library.GPU.SoftwareRasterShapes;
 import Library.GPU.SoftwareRasterVertices;
+import Library.GPU.SoftwareStages;
 import Library.GPU.SoftwareTexOps;
 
 const i64 SW_MAX_SAMPLES = 8;
@@ -195,6 +197,8 @@ class SoftwareDraw {
 	Vector<SoftwareColorSlot> colors;
 	SoftwareDepthSlot depth;
 	@send Function<void(SoftwareFragmentInput)>? pixel = null;
+	/// What a `@gpu(pixel)` function has in its slots. Null for any other shader.
+	Vector<ShaderBindingInfo>? pixelBound = null;
 	i64 colorCount = 0;
 	i32 width = 1;
 	i32 samples = 1;
@@ -270,7 +274,7 @@ class SoftwareRasterWorker {
 			self.blockLevels = MemoryRange.allocate<f32>(0);
 		}
 		self.usesLevels = false;
-		self.input.beginDraw(draw.colorCount, draw.integerTargets, draw.vertices.floatMask, draw.vertices.bitMask, draw.flat);
+		self.input.beginDraw(draw.pixelBound, draw.colorCount, draw.integerTargets, draw.vertices.floatMask, draw.vertices.bitMask, draw.flat);
 	}
 
 	/// Takes bands of rows from `next` until there is none left with a shape, and draws each of them. A band goes
@@ -440,7 +444,7 @@ class SoftwareRasterWorker {
 		self.place(shape, x, y, self.covers[i]);
 		input.beginPixel(0);
 		pixel(input);
-		if (input.levelCount > 0 && !self.usesLevels) {
+		if (input.textures.levelCount > 0 && !self.usesLevels) {
 			// The first pixel of the draw that needs a level of detail: it's drawn again once that is known.
 			self.usesLevels = true;
 			self.shade(pixel, shape, y, i);
@@ -467,11 +471,12 @@ class SoftwareRasterWorker {
 		i64 first = i64(blockX) * SW_MAX_LEVEL_SAMPLES;
 		i64 key = self.shapeNumber * 65536 + i64(blockY);
 		SoftwareFragmentInput input = self.input;
+		SoftwarePixelTextures textures = input.textures;
 		if (self.blockKeys[i64(blockX)] == key) {
-			input.levels.copyRange(0, self.blockLevels, first, SW_MAX_LEVEL_SAMPLES);
+			textures.levels.copyRange(0, self.blockLevels, first, SW_MAX_LEVEL_SAMPLES);
 			return;
 		}
-		input.levels.fill(0.0);
+		textures.levels.fill(0.0);
 		// The coordinates of a sample can depend on samples before it, and so on their levels. Each round makes at
 		// least one more sample right, and most shaders need one.
 		i64 count = SW_MAX_LEVEL_SAMPLES;
@@ -480,13 +485,13 @@ class SoftwareRasterWorker {
 				self.place(shape, blockX * 2 + (p & 1), blockY * 2 + (p >> 1), 1);
 				input.beginPixel(p);
 				pixel(input);
-				count = Math.min(count, input.levelCount);
+				count = Math.min(count, textures.levelCount);
 			}
-			if (!input.updateLevels(count)) {
+			if (!textures.updateLevels(count)) {
 				break;
 			}
 		}
-		self.blockLevels.copyRange(first, input.levels, 0, SW_MAX_LEVEL_SAMPLES);
+		self.blockLevels.copyRange(first, textures.levels, 0, SW_MAX_LEVEL_SAMPLES);
 		self.blockKeys[i64(blockX)] = key;
 	}
 }

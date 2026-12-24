@@ -11,7 +11,7 @@ public enum GpuArgument {
 Buffer(u64 handle, u64 offset, bool read, bool written), Texture(u64 handle), Sampler(u64 handle),
 /// A value of so many bytes, which `GpuArguments.copyValue` copies.
 Value(u32 size),
-/// The function has no such parameter.
+/// The function has no such parameter, or it is the output of the vertex function.
 None }
 
 /// `Gpu.call(brighten, input, output, 1.5)` is a `GpuCall`, which runs nothing. A GPU package reads here which function
@@ -47,7 +47,15 @@ public class GpuArguments {
 	/// The function for the CPU, from the same body, or null if it's one that only a GPU can run yet.
 	@noThrow public static CpuShader? onCpu(GpuCall call) {
 		u64 code = @gpuCode(call);
-		return code == 0 ? null : CpuShader(code);
+		if (code == 0) {
+			return null;
+		}
+		return GpuArguments.isCompute(call) ? CpuShader(code) : CpuShader(code, @gpuGroup(call, 0), @gpuGroup(call, 1), @gpuGroup(call, 2));
+	}
+
+	/// The fields between a vertex and a pixel function that aren't interpolated, as bits.
+	@inline @noThrow public static u32 flatFields(GpuCall call) {
+		return GpuArguments.isCompute(call) ? 0 : @gpuGroup(call, 2);
 	}
 
 	@inline @noThrow public static bool isCompute(GpuCall call) {
@@ -62,9 +70,9 @@ public class GpuArguments {
 		return @gpuStage(call) == 2;
 	}
 
-	/// The size of a group of a compute function, in columns, rows and layers.
+	/// The size of a group of a compute function, in columns, rows and layers. It's 1 by 1 by 1 for any other.
 	@inline @noThrow public static u32x3 workgroup(GpuCall call) {
-		return u32x3(@gpuGroup(call, 0), @gpuGroup(call, 1), @gpuGroup(call, 2));
+		return !GpuArguments.isCompute(call) ? u32x3(1) : u32x3(@gpuGroup(call, 0), @gpuGroup(call, 1), @gpuGroup(call, 2));
 	}
 
 	/// How many parameters the function has.
@@ -83,6 +91,9 @@ public class GpuArguments {
 		}
 		if (kind < 7) {
 			return GpuArgument.Texture(handle);
+		}
+		if (kind > 8) {
+			return GpuArgument.None;
 		}
 		return kind == 7 ? GpuArgument.Sampler(handle) : GpuArgument.Value(@gpuSize(call, parameter));
 	}

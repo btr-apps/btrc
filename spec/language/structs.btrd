@@ -23,6 +23,7 @@
 @irreducible("struct name[[<typeParameters, ...>]] [[implements interfaces, ...]] { members ... }")
 @referenceCounted(members) @is(struct, composite)
 @derives(plain, bitwise, staticInit) @derives(gpuElement, gpuParam, minFields = 1)
+@derives(gpuElement, grant = gpuStored, minFields = 1)
 @derives(structuralEq, grant = structuralEq)
 @derives(structuralEq, grant = plainStruct)
 @derives(structuralEq, grant = IEquatable)
@@ -61,12 +62,12 @@ Declaration alignDeclaration(Number<i64> alignment, Declaration declaration);
 ///
 /// In memory it is like any other struct, so its fields are read and changed at full speed.
 @irreducible("@layout(little) declaration") @contextual("little")
-@derives(packed) @derives(packed, grant = record, minFields = 1)
+@derives(packed, fields = "numbers, arrays of them and structs that have it too") @derives(packed, grant = record, minFields = 1)
 Declaration littleEndianLayout(Declaration declaration);
 
 /// The same with the highest byte of a number first, as the headers of networks have it: `@layout(big) struct UdpHeader`.
 @irreducible("@layout(big) declaration") @contextual("big")
-@derives(packed) @derives(packed, grant = record, minFields = 1) @derives(packed, grant = bigEndian)
+@derives(packed, fields = "numbers, arrays of them and structs that have it too") @derives(packed, grant = record, minFields = 1) @derives(packed, grant = bigEndian)
 Declaration bigEndianLayout(Declaration declaration);
 
 /// How many bytes a struct with a layout has in a file, which can be fewer than in memory.
@@ -88,6 +89,21 @@ Member staticConstant<T>(Type<T> type, @declares @immutable Variable<T> name, T 
 /// A mutable static field on a class or struct: `public static i64 count = 0;`.
 @irreducible("static type name = value;")
 Member staticField<T : staticInit>(Type<T> type, @declares Variable<T> name, T value);
+
+/// A static field that is made when the program first uses it, for a type whose values are no data:
+///
+///     private static Map<string, string> byExtension = {"html": "text/html", "css": "text/css"};
+///
+/// Nothing runs at the start of the program, so no field waits for a module that is loaded later. Of two threads that come at
+/// once, one makes the value and the other waits for it. Where making it throws an error, the read does, and the next read
+/// tries again. Every thread can have the value from then on, so nothing can change it: it can be read, but not assigned,
+/// stored in an object or returned. A field whose value needs the field itself, or another one that needs it, is an error.
+/// Where only a method that replaces another one shows that, the program ends with a message.
+///
+/// The first use allocates and can wait, so `@realtime` code can't read such a field. A constant array and a search in it do
+/// the same with no memory and no wait: `const Kind[2] KINDS = [Kind("html", "text/html"), Kind("css", "text/css")];`.
+@irreducible("static type name = value;") @effect(allocates, blocks)
+Member madeField<T>(Type<T> type, @declares Variable<T> name, T value);
 
 /// Boxes a value struct implementing an interface into a heap interface object when dynamic
 /// dispatch is required. Non-escaping uses (such as `for ... in` and `f"{s}"`) are devirtualized
@@ -131,6 +147,7 @@ i64 offsetOf<S : struct, T>(Type<S> type, @memberOf(type) Field<T> field);
 /// A thread's stack can be as small as 64 KB, so 16 KB is the most that a local variable can take.
 @is(array, value) @referenceCounted(T) @layout(N, most = 2147483647, local = 16384)
 @derives(plain, bitwise, packed, staticInit, gpuElement, gpuParam)
+@derives(gpuElement, grant = gpuStored)
 @derives(structuralEq, grant = structuralEq)
 @derives(structuralEq, grant = IEquatable)
 type FixedArray<T, N : Number>;
