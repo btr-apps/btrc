@@ -60,8 +60,9 @@ class ScriptExprCompiler {
 		return false;
 	}
 
-	/// Compiles a function or lambda body given its formal parameter names and `isBlockBody`.
-	static void compileLambdaBody(ScriptCompileState st, string name, Vector<string> params, bool isBlockBody, i64 line, i64 col) {
+	/// Compiles a function or lambda body given its formal parameter names and `isBlockBody`. A function that a variable of the
+	/// function around it is named after has that one's `ownSlot`, or -1.
+	static void compileLambdaBody(ScriptCompileState st, string name, Vector<string> params, bool isBlockBody, i64 line, i64 col, i64 ownSlot = -1) {
 		i64 fnIdx = st.pushFunction(name);
 		st.beginScope();
 		for p in params {
@@ -82,6 +83,11 @@ class ScriptExprCompiler {
 		}
 		st.endScope();
 		st.popFunction();
+		if (ownSlot >= 0 && st.isCaptured(ownSlot)) {
+			// The function calls itself, so its variable has to be a new one before the function captures it.
+			st.emit(ScriptOpcode.LoadNull, 0, 0, line);
+			st.emitFirstValue(ownSlot, line);
+		}
 		st.emit(ScriptOpcode.MakeClosure, fnIdx, 0, line);
 	}
 
@@ -126,8 +132,8 @@ class ScriptExprCompiler {
 			ScriptExprCompiler.compileLambdaBody(st, "<lambda>", ps, isBlock, tok.line, tok.column);
 			return;
 		}
-		i64 localSlot = ScriptCompileState.resolveLocal(st.current, tok.text);
-		i64 upSlot = localSlot < 0 ? ScriptCompileState.resolveUpvalue(st.current, tok.text) : -1;
+		i64 localSlot = st.resolveLocal(st.current, tok.text);
+		i64 upSlot = localSlot < 0 ? st.resolveUpvalue(st.current, tok.text) : -1;
 		i64 globalConst = (localSlot < 0 && upSlot < 0) ? st.addConst(ScriptValue.ofText(tok.text)) : -1;
 		if (allowAssign && isAssignToken(st.peek(0).kind)) {
 			ScriptToken opTok = st.advance();
@@ -263,6 +269,29 @@ class ScriptExprCompiler {
 		}
 	}
 
+	/// Compiles `? a : b` after a condition. A `b` that is a choice again belongs to the same chain and isn't nested.
+	private static void compileChoices(ScriptCompileState st, ScriptToken question, i64 prec) {
+		Vector<i64> endJumps = [];
+		ScriptToken tok = question;
+		bool goesOn = true;
+		while (goesOn) {
+			i64 elseJump = st.emit(ScriptOpcode.JumpIfFalse, 0, 0, tok.line);
+			ScriptExprCompiler.compileExpression(st);
+			endJumps.push(st.emit(ScriptOpcode.Jump, 0, 0, tok.line));
+			st.countBranch(endJumps.length, tok);
+			st.expect(ScriptTokenKind.Colon, "expected ':' in ternary expression");
+			st.current.fn.chunk.patchA(elseJump, st.current.fn.chunk.length);
+			ScriptExprCompiler.parsePrecedence(st, prec + 1);
+			goesOn = st.check(tok.kind);
+			if (goesOn) {
+				tok = st.advance();
+			}
+		}
+		for jump in endJumps {
+			st.current.fn.chunk.patchA(jump, st.current.fn.chunk.length);
+		}
+	}
+
 	/// Compiles an expression using Pratt precedence climbing driven by `TokenTable.infixPrecedence`.
 	static void parsePrecedence(ScriptCompileState st, i64 minPrec) {
 		ScriptToken head = st.peek(0);
@@ -314,13 +343,7 @@ class ScriptExprCompiler {
 						ScriptExprCompiler.parsePrecedence(st, nextPrec);
 						st.current.fn.chunk.patchA(endJump, st.current.fn.chunk.length);
 					case ScriptInfixKind.Ternary:
-						i64 elseJump = st.emit(ScriptOpcode.JumpIfFalse, 0, 0, opTok.line);
-						ScriptExprCompiler.compileExpression(st);
-						i64 endJump = st.emit(ScriptOpcode.Jump, 0, 0, opTok.line);
-						st.expect(ScriptTokenKind.Colon, "expected ':' in ternary expression");
-						st.current.fn.chunk.patchA(elseJump, st.current.fn.chunk.length);
-						ScriptExprCompiler.parsePrecedence(st, prec);
-						st.current.fn.chunk.patchA(endJump, st.current.fn.chunk.length);
+						ScriptExprCompiler.compileChoices(st, opTok, prec);
 					case ScriptInfixKind.Binary:
 						ScriptOpcode? binOp = tokenBinaryOpcode(opTok.kind);
 						if (binOp == null) {

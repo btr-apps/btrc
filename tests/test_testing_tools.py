@@ -496,6 +496,7 @@ class Idle implements IUiDriverTarget {
 	private void work() { for (i64 i = 0; i < self.waste; i += 1) { Waste(); } }
 	public Vector<UiInspectNode> inspectTree() { return Vector<UiInspectNode>(); }
 	public UiInspectNode? inspectNode(u64 handle) { return null; }
+	public u64? pressedNode { get => null; }
 	public bool dispatchEvent(UiSyntheticEvent ev) { self.work(); return true; }
 	public string invokeMcpJson(string requestJson) { return ""; }
 	public void captureFrame(FrameBuffer into) { self.work(); if (!self.blank) { into.resize(8, 8); into.frame.setPixelRgba(4, 4, 0xFFFFFFFF); } }
@@ -666,7 +667,7 @@ void main() {
 			session.dispatchEvent(UiSyntheticEvent.PointerDown(at.x + 4.0, at.y + 4.0, 1));
 			session.dispatchEvent(UiSyntheticEvent.PointerUp(at.x + 4.0, at.y + 4.0, 2));
 			session.sync();
-			u32 accent = themeColorRgba(ThemeMode.Dark, ColorToken.Accent);
+			u32 accent = themeColorRgba(ThemeMode.Dark, Ink.Accent);
 			UiInspectNode? picked = shown(session, "Song 5002");
 			UiInspectNode? other = shown(session, "Song 5003");
 			Console.print(f"{picked != null && picked.bgRgba == accent} {other != null && other.bgRgba == accent}");
@@ -802,7 +803,9 @@ void main() {
            "a button keeps its click, and so does a label with a handler", "title true", "false"])
 
 
-class Journeys(Programs):
+class Player(Programs):
+    """btrc-drive, and a player for it to drive."""
+
     PLAYER = WINDOW + """import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
@@ -859,6 +862,8 @@ void main() {
         return shown["passed"], [step.get("assertion_error") if isinstance(step, dict) else None
                                  for step in shown["results"]]
 
+
+class Journeys(Player):
     def test_input_that_nobody_took_fails(self):
         self.assertEqual(self.journey(
             {"op": "click", "tag": "play"},

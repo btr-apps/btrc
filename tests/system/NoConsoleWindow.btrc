@@ -1,0 +1,7 @@
+//! The other systems have no console windows.
+
+bool hasConsoleWindow() {
+	return false;
+}
+
+void leaveConsole() {}

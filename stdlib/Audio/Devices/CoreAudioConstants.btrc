@@ -1,0 +1,236 @@
+//! CoreAudioConstants: the numbers of CoreAudio and AudioToolbox, with the names that Apple's headers give them.
+//!
+//! Apple lists them in `CF_ENUM(type) { ... }`, a list without a name, which the binding generator can't read. They are
+//! functions, as it would write them, so that they can come from the headers once it does.
+
+// The unit that plays and records: on macOS any device, on iOS the one of the session.
+@inline @realtime u32 kAudioUnitType_Output() {
+	return 0x61756F75; // 'auou'
+}
+
+@inline @realtime u32 kAudioUnitManufacturer_Apple() {
+	return 0x6170706C; // 'appl'
+}
+
+@inline @realtime u32 kAudioUnitSubType_HALOutput() {
+	return 0x6168616C; // 'ahal'
+}
+
+@inline @realtime u32 kAudioUnitSubType_RemoteIO() {
+	return 0x72696F63; // 'rioc'
+}
+
+// Properties of a unit, and the side of it that they are for.
+@inline @realtime u32 kAudioUnitProperty_StreamFormat() {
+	return 8;
+}
+
+@inline @realtime u32 kAudioUnitProperty_MaximumFramesPerSlice() {
+	return 14;
+}
+
+@inline @realtime u32 kAudioUnitProperty_SetRenderCallback() {
+	return 23;
+}
+
+@inline @realtime u32 kAudioOutputUnitProperty_CurrentDevice() {
+	return 2000;
+}
+
+@inline @realtime u32 kAudioOutputUnitProperty_EnableIO() {
+	return 2003;
+}
+
+@inline @realtime u32 kAudioOutputUnitProperty_SetInputCallback() {
+	return 2005;
+}
+
+@inline @realtime u32 kAudioUnitScope_Global() {
+	return 0;
+}
+
+@inline @realtime u32 kAudioUnitScope_Input() {
+	return 1;
+}
+
+@inline @realtime u32 kAudioUnitScope_Output() {
+	return 2;
+}
+
+@inline @realtime u32 kAudioOutputUnitProperty_IsRunning() {
+	return 2001;
+}
+
+// How samples are laid out.
+@inline @realtime u32 kAudioFormatLinearPCM() {
+	return 0x6C70636D; // 'lpcm'
+}
+
+@inline @realtime u32 kAudioFormatFlagIsFloat() {
+	return 1;
+}
+
+@inline @realtime u32 kAudioFormatFlagIsPacked() {
+	return 8;
+}
+
+// Which times in an `AudioTimeStamp` are valid.
+@inline @realtime u32 kAudioTimeStampHostTimeValid() {
+	return 2;
+}
+
+@inline @realtime u32 kAudioTimeStampSampleTimeValid() {
+	return 1;
+}
+
+// Objects of the HAL, and the part of one that a property is for.
+@inline @realtime u32 kAudioObjectSystemObject() {
+	return 1;
+}
+
+@inline @realtime u32 kAudioObjectPropertyScopeGlobal() {
+	return 0x676C6F62; // 'glob'
+}
+
+@inline @realtime u32 kAudioObjectPropertyScopeInput() {
+	return 0x696E7074; // 'inpt'
+}
+
+@inline @realtime u32 kAudioObjectPropertyScopeOutput() {
+	return 0x6F757470; // 'outp'
+}
+
+@inline @realtime u32 kAudioObjectPropertyElementMain() {
+	return 0;
+}
+
+@inline @realtime u32 kAudioObjectPropertyName() {
+	return 0x6C6E616D; // 'lnam'
+}
+
+@inline @realtime u32 kAudioObjectPropertyElementName() {
+	return 0x6C63686E; // 'lchn'
+}
+
+// Properties of the whole system.
+@inline @realtime u32 kAudioHardwarePropertyDevices() {
+	return 0x64657623; // 'dev#'
+}
+
+@inline @realtime u32 kAudioHardwarePropertyDefaultOutputDevice() {
+	return 0x644F7574; // 'dOut'
+}
+
+@inline @realtime u32 kAudioHardwarePropertyDefaultInputDevice() {
+	return 0x64496E20; // 'dIn '
+}
+
+// Properties of a device.
+@inline @realtime u32 kAudioDevicePropertyNominalSampleRate() {
+	return 0x6E737274; // 'nsrt'
+}
+
+@inline @realtime u32 kAudioDevicePropertyBufferFrameSize() {
+	return 0x6673697A; // 'fsiz'
+}
+
+@inline @realtime u32 kAudioDevicePropertyStreamConfiguration() {
+	return 0x736C6179; // 'slay'
+}
+
+@inline @realtime u32 kAudioDevicePropertyDeviceIsAlive() {
+	return 0x6C69766E; // 'livn'
+}
+
+@inline @realtime u32 kAudioDevicePropertyLatency() {
+	return 0x6C746E63; // 'ltnc'
+}
+
+@inline @realtime u32 kAudioDevicePropertySafetyOffset() {
+	return 0x73616674; // 'saft'
+}
+
+@inline @realtime u32 kAudioDevicePropertyStreams() {
+	return 0x73746D23; // 'stm#'
+}
+
+@inline @realtime u32 kAudioDevicePropertyDeviceUID() {
+	return 0x75696420; // 'uid '
+}
+
+@inline @realtime u32 kAudioDevicePropertyAvailableNominalSampleRates() {
+	return 0x6E737223; // 'nsr#'
+}
+
+@inline @realtime u32 kAudioDevicePropertyBufferFrameSizeRange() {
+	return 0x66737A23; // 'fsz#'
+}
+
+@inline @realtime u32 kAudioDevicePropertyHogMode() {
+	return 0x6F696E6B; // 'oink'
+}
+
+@inline @realtime u32 kAudioDeviceProcessorOverload() {
+	return 0x6F766572; // 'over'
+}
+
+@inline @realtime u32 kAudioDevicePropertyPreferredChannelsForStereo() {
+	return 0x64636832; // 'dch2'
+}
+
+@inline @realtime u32 kAudioDevicePropertyPreferredChannelLayout() {
+	return 0x73726E64; // 'srnd'
+}
+
+// Where the channels of a layout play.
+@inline @realtime u32 kAudioChannelLayoutTag_UseChannelDescriptions() {
+	return 0;
+}
+
+@inline @realtime u32 kAudioChannelLayoutTag_UseChannelBitmap() {
+	return 65536;
+}
+
+@inline @realtime u32 kAudioChannelLabel_LeftSurround() {
+	return 5;
+}
+
+@inline @realtime u32 kAudioChannelLabel_RightSurround() {
+	return 6;
+}
+
+@inline @realtime u32 kAudioChannelLabel_TopBackRight() {
+	return 18;
+}
+
+@inline @realtime u32 kAudioChannelLabel_RearSurroundLeft() {
+	return 33;
+}
+
+@inline @realtime u32 kAudioChannelLabel_RearSurroundRight() {
+	return 34;
+}
+
+@inline @realtime u32 kAudioChannelLabel_LeftWide() {
+	return 35;
+}
+
+@inline @realtime u32 kAudioChannelLabel_RightWide() {
+	return 36;
+}
+
+@inline @realtime u32 kAudioChannelLabel_LFE2() {
+	return 37;
+}
+
+@inline @realtime u32 kAudioChannelLabel_Mono() {
+	return 42;
+}
+
+@inline @realtime u32 kAudioChannelLabel_LeftTopMiddle() {
+	return 49;
+}
+
+@inline @realtime u32 kAudioChannelLabel_RightTopMiddle() {
+	return 51;
+}

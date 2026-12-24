@@ -1,20 +1,26 @@
-//! Safe TCP stream client/connection and listening server handles (`@closes`).
+//! Safe TCP stream client/connection and listening server handles (`@closes`, IPv4 + IPv6, portable across all 6 native OS targets, `ITransport`).
 
 import Library.Core.Bytes.Bytes;
+import Library.Net.ConnectRace;
 import Library.Net.Dns;
 import Library.Net.IpAddr;
-import Library.Net.RawNet;
+import Library.Net.NetSocketBackend;
 import Library.Net.Socket;
-import Library.Net.UnixSocketHooks;
+import Library.Net.SocketDeadline;
+import Library.Net.Transport;
+import Library.System.Clock;
 import Library.System.Error;
 
 const i64 TCP_READ_CHUNK = 16384;
 
-/// Owned, deterministically closed TCP stream connection (`@closes`).
-public class TcpStream {
-	private RawSocket sock;
+/// Owned, deterministically closed TCP stream connection (`@closes`, IPv4 + IPv6, implements `ITransport`).
+public class TcpStream implements ITransport {
+	private PlatformRawSocket sock;
+	private i32 readTimeoutMs = -1;
+	private i32 writeTimeoutMs = -1;
+	private i64? deadlineNs = null;
 
-	TcpStream(@closes RawSocket sock) {
+	TcpStream(@closes PlatformRawSocket sock) {
 		self.sock = sock;
 	}
 
@@ -22,69 +28,65 @@ public class TcpStream {
 		self.sock.close();
 	}
 
-	/// Connects a new TCP stream to IPv4 `addr`.
-	public static TcpStream connect(SocketAddr addr) {
-		RawSocket? holder = RawSocket.open(i32(AF_INET()), i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
-		try {
-			if (holder == null) {
-				throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "socket open failed");
-			}
-			posixConfigureSocketNoSigpipe(holder.rawFd());
-			SockAddr sa = addr.toPosixSockAddr();
-			connect(holder.rawFd(), sa, SOCKADDR_IN_SIZE);
-			RawSocket sock = holder;
-			holder = null;
-			return TcpStream(sock);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, addr.toString());
-		} finally {
-			holder?.close();
-		}
+	/// Connects a new TCP stream to IPv4 or IPv6 `addr` within `connectTimeoutMs` (`< 0` for as long as the system tries).
+	public static TcpStream connect(SocketAddr addr, i32 connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
+		return TcpStream(ConnectRace.connect([addr], addr.toString(), SocketDeadline.after(connectTimeoutMs)));
 	}
 
-	/// Resolves `host` via `Dns.resolveIPv4` and connects to `port`.
-	public static TcpStream connectHost(string host, u16 port) {
-		Vector<IPv4Addr> addrs = Dns.resolveIPv4(host);
-		if (addrs.length == 0) {
-			throw SystemError(SystemErrorKind.NotFound, 0, "connectHost", host, "host resolution returned no IPv4 addresses");
-		}
-		return TcpStream.connect(SocketAddr.v4(addrs[0], port));
+	/// Resolves `host` and connects to `port` at whichever of its addresses answers first, all within one `connectTimeoutMs` (`< 0` for as long
+	/// as the system tries).
+	///
+	/// The addresses are tried in the resolver's order, IPv6 and IPv4 in turns (RFC 8305). Each has 250 ms for itself, or until it fails, and
+	/// then the next one is tried as well.
+	public static TcpStream connectHost(string host, u16 port, i32 connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
+		return TcpStream.connectHostBefore(host, port, SocketDeadline.after(connectTimeoutMs));
 	}
 
-	/// Reads up to `buffer.length` bytes, retrying on `EINTR`. Returns 0 when peer closes stream.
+	/// Like `connectHost`, but until `deadlineNs`, a time of `Clock.monotonicNanos()`.
+	static TcpStream connectHostBefore(string host, u16 port, i64? deadlineNs) {
+		return TcpStream(ConnectRace.connect(Dns.resolveBefore(host, port, deadlineNs), host, deadlineNs));
+	}
+
+	/// Limits how long one `read` waits for data, in milliseconds (`< 0` for no limit). `readExact` and `readAll` make many reads.
+	@noThrow public void setReadTimeout(i32 timeoutMs) {
+		self.readTimeoutMs = timeoutMs;
+	}
+
+	/// Limits how long one `write` or a whole `writeAll` takes, in milliseconds (`< 0` for no limit), however slowly the peer reads.
+	@noThrow public void setWriteTimeout(i32 timeoutMs) {
+		self.writeTimeoutMs = timeoutMs;
+	}
+
+	/// Ends every read and write from now on at `deadlineNs`, a time of `Clock.monotonicNanos()`, also where its own time-out is longer. Null
+	/// for no such limit.
+	@noThrow public void setDeadline(i64? deadlineNs) {
+		self.deadlineNs = deadlineNs;
+	}
+
+	/// Enables or disables `TCP_NODELAY` (disabling Nagle buffering when `true`).
+	public void setNoDelay(bool enabled) {
+		self.sock.setNoDelay(enabled);
+	}
+
+	/// Reads up to `buffer.length` bytes within the read time-out. Returns `0` on EOF.
 	public i64 read(MemoryRange<u8> buffer) {
-		if (buffer.length == 0) {
-			return 0;
-		}
-		while (true) {
-			try {
-				return recv(self.sock.rawFd(), buffer, 0);
-			} catch (PlatformError e) {
-				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-					continue;
-				}
-				throw SystemError.fromPlatformError(e);
-			}
-		}
-		return 0;
+		return self.sock.read(buffer, self.readDeadline());
 	}
 
-	/// Writes up to `data.length` bytes, retrying on `EINTR` without raising `SIGPIPE` on closed peers.
+	/// When a read that starts now has to have something, as a time of `Clock.monotonicNanos()`, or null for no limit.
+	public i64? readDeadline() {
+		return SocketDeadline.earlier(self.deadlineNs, SocketDeadline.after(self.readTimeoutMs));
+	}
+
+	/// Reads up to `buffer.length` bytes, waiting for the first until `deadlineNs`, a time of `Clock.monotonicNanos()`, instead of within
+	/// the read time-out. Returns `0` on EOF.
+	public i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
+		return self.sock.read(buffer, deadlineNs);
+	}
+
+	/// Writes as much of `data` as there is room for, and at least one byte, within the write time-out.
 	public i64 write(MemoryRange<u8> data) {
-		if (data.length == 0) {
-			return 0;
-		}
-		while (true) {
-			try {
-				return posixWriteSocketNoSigpipe(self.sock.rawFd(), data);
-			} catch (PlatformError e) {
-				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-					continue;
-				}
-				throw SystemError.fromPlatformError(e);
-			}
-		}
-		return 0;
+		return self.sock.write(data, self.writeDeadline());
 	}
 
 	/// Reads exactly `count` bytes, throwing `SystemError` if the peer closes early.
@@ -95,7 +97,7 @@ public class TcpStream {
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(count);
 		i64 offset = 0;
 		while (offset < count) {
-			i64 n = self.read(out.slice(offset, count - offset));
+			i64 n = self.read(offset == 0 ? out : out.sliceFrom(offset));
 			if (n == 0) {
 				throw SystemError(SystemErrorKind.BrokenPipe, 0, "readExact", "", "unexpected EOF on TCP stream");
 			}
@@ -118,16 +120,48 @@ public class TcpStream {
 		return acc.toMemoryRange();
 	}
 
-	/// Writes every byte in `data`, looping on short sends.
+	/// When a write that starts now has to be done, as a time of `Clock.monotonicNanos()`, or null for no limit.
+	public i64? writeDeadline() {
+		return SocketDeadline.earlier(self.deadlineNs, SocketDeadline.after(self.writeTimeoutMs));
+	}
+
+	/// Writes every byte in `data` within the write time-out. After a time-out the peer may have some of it.
+	///
+	/// Allocates nothing if the system takes all of it at once. Each time it takes only a part, the rest needs a new view.
 	public void writeAll(MemoryRange<u8> data) {
+		self.writeAllBefore(data, self.writeDeadline());
+	}
+
+	/// Writes every byte in `data` before `deadlineNs`, a time of `Clock.monotonicNanos()`. After a time-out the peer may have some of it.
+	/// It allocates as `writeAll` does.
+	public void writeAllBefore(MemoryRange<u8> data, i64? deadlineNs) {
+		self.writeParts(data, deadlineNs, false);
+	}
+
+	/// Like `writeAllBefore`, but ends as soon as there is something to read. Returns how many bytes it has written by then, and whether that is
+	/// all of `data`.
+	public (i64, bool) writeUntilReadable(MemoryRange<u8> data, i64? deadlineNs) {
+		i64 count = self.writeParts(data, deadlineNs, true);
+		return (count, count == data.length);
+	}
+
+	private i64 writeParts(MemoryRange<u8> data, i64? deadlineNs, bool watches) {
 		i64 offset = 0;
 		while (offset < data.length) {
-			i64 n = self.write(data.slice(offset, data.length - offset));
+			if (watches && self.sock.waitReadableOrWritable(deadlineNs)) {
+				break;
+			}
+			i64 n = self.sock.write(offset == 0 ? data : data.sliceFrom(offset), deadlineNs);
 			if (n <= 0) {
 				throw SystemError(SystemErrorKind.BrokenPipe, 0, "writeAll", "", "short zero write on TCP stream");
 			}
 			offset += n;
+			// The peer may make room for ever, a little at a time.
+			if (offset < data.length && SocketDeadline.isOver(deadlineNs)) {
+				throw SocketDeadline.timeOut("TcpStream.write");
+			}
 		}
+		return offset;
 	}
 
 	/// Writes UTF-8 `text` completely to the stream.
@@ -152,7 +186,7 @@ public class TcpStream {
 
 	/// Polls for readability up to `timeoutMs` milliseconds.
 	public bool pollReadable(i32 timeoutMs) {
-		return self.sock.pollEvent(i16(POLLIN()), timeoutMs);
+		return self.sock.pollReadable(timeoutMs);
 	}
 
 	/// Whether this TCP stream has been closed.
@@ -164,11 +198,11 @@ public class TcpStream {
 	}
 }
 
-/// Owned, deterministically closed TCP listening socket (`@closes`).
+/// Owned, deterministically closed TCP listening socket (`@closes`, IPv4 + IPv6).
 public class TcpListener {
-	private RawSocket sock;
+	private PlatformRawSocket sock;
 
-	TcpListener(@closes RawSocket sock) {
+	TcpListener(@closes PlatformRawSocket sock) {
 		self.sock = sock;
 	}
 
@@ -176,63 +210,24 @@ public class TcpListener {
 		self.sock.close();
 	}
 
-	/// Binds and listens on `addr` (enables `SO_REUSEADDR`; pass port `0` for an ephemeral OS port).
+	/// Binds and listens on IPv4 or IPv6 `addr` (pass port `0` for an ephemeral OS port). On POSIX a restarted server can rebind at once (`SO_REUSEADDR`); Windows gives that option another meaning, so it is not set there.
 	public static TcpListener bind(SocketAddr addr, i32 backlog = 128) {
-		RawSocket? holder = RawSocket.open(i32(AF_INET()), i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
-		try {
-			if (holder == null) {
-				throw SystemError(SystemErrorKind.Other, 0, "bind", addr.toString(), "socket open failed");
-			}
-			posixConfigureSocketNoSigpipe(holder.rawFd());
-			holder.setReuseAddr(true);
-			SockAddr sa = addr.toPosixSockAddr();
-			bind(holder.rawFd(), sa, SOCKADDR_IN_SIZE);
-			listen(holder.rawFd(), backlog);
-			RawSocket sock = holder;
-			holder = null;
-			return TcpListener(sock);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, addr.toString());
-		} finally {
-			holder?.close();
-		}
+		return TcpListener(PlatformRawSocket.bindTcpListener(addr, backlog));
 	}
 
-	/// Returns the actual bound local IPv4 address and assigned port.
+	/// Returns the actual bound local IPv4 or IPv6 address and assigned port.
 	public SocketAddr localAddr() {
 		return self.sock.localAddr();
 	}
 
 	/// Accepts the next incoming TCP connection and returns a connected `TcpStream`.
 	public TcpStream accept() {
-		while (true) {
-			try {
-				i32 clientFd = accept(self.sock.rawFd(), null, null);
-				RawSocket? holder = RawSocket.adopt(clientFd);
-				try {
-					if (holder == null) {
-						throw SystemError(SystemErrorKind.Other, 0, "accept", "", "socket adopt failed");
-					}
-					posixConfigureSocketNoSigpipe(holder.rawFd(), true);
-					RawSocket clientSock = holder;
-					holder = null;
-					return TcpStream(clientSock);
-				} finally {
-					holder?.close();
-				}
-			} catch (PlatformError e) {
-				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-					continue;
-				}
-				throw SystemError.fromPlatformError(e);
-			}
-		}
-		throw SystemError(SystemErrorKind.Other, 0, "accept", "", "unreachable");
+		return TcpStream(self.sock.accept());
 	}
 
 	/// Polls for an incoming pending connection up to `timeoutMs` milliseconds.
 	public bool pollAcceptable(i32 timeoutMs) {
-		return self.sock.pollEvent(i16(POLLIN()), timeoutMs);
+		return self.sock.pollReadable(timeoutMs);
 	}
 
 	/// Whether this TCP listener has been closed.

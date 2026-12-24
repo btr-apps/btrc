@@ -12,9 +12,10 @@ public class ScriptError extends Error {
 		self.column = column;
 	}
 
+	/// The text, after the line and the column where they are known.
 	public override string message() {
 		if (self.line > 0) {
-			return f"line {self.line}:{self.column}: {self.text}";
+			return self.column > 0 ? f"line {self.line}:{self.column}: {self.text}" : f"line {self.line}: {self.text}";
 		}
 		return self.text;
 	}
@@ -41,7 +42,14 @@ public class ScriptSandboxError extends ScriptError {
 	}
 }
 
-/// Thrown when a script exceeds instruction, call-depth, or memory budgets. NEVER catchable by script `try/catch`.
+/// Thrown when the host cancelled the script. NEVER catchable by script `try/catch`.
+public class ScriptCancelledError extends ScriptSandboxError {
+	public ScriptCancelledError(string text = "the script was cancelled", i64 line = 0, i64 column = 0) {
+		super(text, line, column);
+	}
+}
+
+/// Thrown when a script exceeds instruction, call-depth, memory, or time budgets. NEVER catchable by script `try/catch`.
 public class ScriptBudgetError extends ScriptSandboxError {
 	public ScriptBudgetError(string text = "script budget exceeded", i64 line = 0, i64 column = 0) {
 		super(text, line, column);

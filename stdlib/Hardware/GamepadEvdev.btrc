@@ -1,0 +1,284 @@
+//! Reads the events of a Linux game controller (`/dev/input/event*`) into a `GamepadState`.
+//!
+//! The kernel gives each pad its own codes and axis ranges, and its drivers disagree on both. `EvdevGamepad` takes what the
+//! device says about itself when it is opened and then follows its events. It does no I/O and runs on every system, so a
+//! recorded pad reads the same everywhere.
+//!
+//! - `xpad`, `hid-steam` and Microsoft's pads send the left and top face buttons as `BTN_X` and `BTN_Y`; other drivers send the
+//!   same two codes for the top and left ones.
+//! - Triggers are `ABS_BRAKE` and `ABS_GAS` when a pad has them, otherwise `ABS_Z` and `ABS_RZ`, unless those are its right
+//!   stick; then they are `ABS_HAT2Y` and `ABS_HAT2X`, or only keys.
+//! - The d-pad is a hat axis on most pads. On a Steam Deck the hat axes are the trackpads.
+
+import Library.Hardware.Gamepad;
+import Library.Hardware.GamepadTables;
+
+const u16 EVDEV_TYPE_SYNC = 0;
+const u16 EVDEV_TYPE_KEY = 1;
+const u16 EVDEV_TYPE_ABSOLUTE = 3;
+
+/// `SYN_REPORT` and `SYN_DROPPED`.
+const u16 EVDEV_SYNC_REPORT = 0;
+const u16 EVDEV_SYNC_DROPPED = 3;
+
+/// `BTN_TL2` and `BTN_TR2`, the triggers as keys.
+const u16 EVDEV_KEY_LEFT_TRIGGER = 0x138;
+const u16 EVDEV_KEY_RIGHT_TRIGGER = 0x139;
+
+/// `BTN_TRIGGER_HAPPY1` to `4`, the d-pad of an xpad device without a hat: left, right, up, down.
+const u16 EVDEV_KEY_XPAD_DPAD = 0x2C0;
+
+const u16 EVDEV_ABS_X = 0x00;
+const u16 EVDEV_ABS_Y = 0x01;
+const u16 EVDEV_ABS_Z = 0x02;
+const u16 EVDEV_ABS_RX = 0x03;
+const u16 EVDEV_ABS_RY = 0x04;
+const u16 EVDEV_ABS_RZ = 0x05;
+const u16 EVDEV_ABS_GAS = 0x09;
+const u16 EVDEV_ABS_BRAKE = 0x0A;
+const u16 EVDEV_ABS_HAT2X = 0x14;
+const u16 EVDEV_ABS_HAT2Y = 0x15;
+
+const u16 STEAM_DECK_PRODUCT = 0x1205;
+
+/// One absolute axis as the kernel describes it (`struct input_absinfo`, read with `EVIOCGABS`).
+public struct EvdevAxis {
+	u16 codeVal;
+	i32 low;
+	i32 high;
+	i32 flatVal;
+	i32 startVal;
+
+	/// Describes the axis `code`, which reports `minimum` to `maximum`, counts values within `flat` of the centre as rest, and
+	/// stood at `value` when the device was opened.
+	@inline @noThrow public EvdevAxis(u16 code, i32 minimum, i32 maximum, i32 flat, i32 value) {
+		self.codeVal = code;
+		self.low = minimum;
+		self.high = maximum;
+		self.flatVal = flat;
+		self.startVal = value;
+	}
+
+	@inline @realtime public u16 code { get => self.codeVal; }
+	@inline @realtime public i32 minimum { get => self.low; }
+	@inline @realtime public i32 maximum { get => self.high; }
+	@inline @realtime public i32 flat { get => self.flatVal; }
+	@inline @realtime public i32 value { get => self.startVal; }
+
+	/// `raw` as a position around the centre, from `-1` at the minimum to `1` at the maximum. The centre is the midpoint
+	/// rounded up: 128 for 0 to 255.
+	@realtime public f32 centred(i32 raw) {
+		i64 centre = (i64(self.low) + i64(self.high) + 1) >> 1;
+		i64 offset = i64(raw) - centre;
+		i64 reach = offset >= 0 ? i64(self.high) - centre : centre - i64(self.low);
+		i64 size = offset >= 0 ? offset : -offset;
+		i64 rest = self.flatVal > 0 ? i64(self.flatVal) : 0;
+		if (size <= rest || rest >= reach) {
+			return 0.0;
+		}
+		f32 amount = Math.min(f32(size - rest) / f32(reach - rest), f32(1.0));
+		return offset >= 0 ? amount : -amount;
+	}
+
+	/// `raw` as travel from the minimum, `0`, to the maximum, `1`.
+	@realtime public f32 travelled(i32 raw) {
+		if (self.high <= self.low) {
+			return 0.0;
+		}
+		return Math.clamp(f32(i64(raw) - i64(self.low)) / f32(i64(self.high) - i64(self.low)), f32(0.0), f32(1.0));
+	}
+}
+
+/// The part of the pad that an axis moves. A hat is two d-pad buttons.
+enum EvdevRole : u8 { None = 0, LeftX = 1, LeftY = 2, RightX = 3, RightY = 4, LeftTrigger = 5, RightTrigger = 6, Hat = 7 }
+
+/// The pair of axes a pad has its triggers on: `ABS_BRAKE` and `ABS_GAS`, `ABS_Z` and `ABS_RZ`, or `ABS_HAT2Y` and `ABS_HAT2X`.
+enum EvdevTriggers : u8 { Pedals = 0, Z = 1, Hat2 = 2 }
+
+/// An axis of the device and the part of the pad it moves.
+struct EvdevAxisUse {
+	EvdevAxis axis;
+	EvdevRole role;
+
+	@inline @noThrow EvdevAxisUse(EvdevAxis axis, EvdevRole role) {
+		self.axis = axis;
+		self.role = role;
+	}
+}
+
+/// A Linux game controller and its state, updated event by event.
+public class EvdevGamepad {
+	Vector<EvdevAxisUse> uses;
+	EvdevFaceOrder faceOrder;
+	bool xpadDpadKeys = false;
+	bool keyLeftTrigger = true;
+	bool keyRightTrigger = true;
+	bool dropping = false;
+	bool stale = false;
+	GamepadState current;
+
+	/// Works out the layout of a device from its identity (`EVIOCGID`), its kernel driver as sysfs names it, or an empty string,
+	/// and its axes (`EVIOCGABS`). The state starts at the values the axes had.
+	public EvdevGamepad(u16 vendorId, u16 productId, string driver, Vector<EvdevAxis> axes) {
+		bool isDeck = vendorId == EVDEV_VENDOR_VALVE && productId == STEAM_DECK_PRODUCT;
+		bool hasRotation = hasAxis(axes, EVDEV_ABS_RX) && hasAxis(axes, EVDEV_ABS_RY);
+		EvdevTriggers triggers = EvdevTriggers.Hat2;
+		if (!isDeck && hasAxis(axes, EVDEV_ABS_GAS) && hasAxis(axes, EVDEV_ABS_BRAKE)) {
+			triggers = EvdevTriggers.Pedals;
+		} else if (!isDeck && hasRotation && (hasAxis(axes, EVDEV_ABS_Z) || hasAxis(axes, EVDEV_ABS_RZ))) {
+			triggers = EvdevTriggers.Z;
+		}
+		self.uses = Vector<EvdevAxisUse>(axes.length);
+		self.faceOrder = evdevFaceOrder(vendorId, driver == "xpad", hasRotation);
+		self.current = GamepadState();
+		self.xpadDpadKeys = !isDeck && self.faceOrder == EvdevFaceOrder.XboxLetters && !hasAxis(axes, u16(EVDEV_HAT_X));
+		for axis in axes {
+			EvdevRole role = roleOf(axis.code, isDeck, hasRotation, triggers);
+			if (role == EvdevRole.None) {
+				continue;
+			}
+			self.uses.push(EvdevAxisUse(axis, role));
+			self.keyLeftTrigger = self.keyLeftTrigger && role != EvdevRole.LeftTrigger;
+			self.keyRightTrigger = self.keyRightTrigger && role != EvdevRole.RightTrigger;
+			self.moveAxis(axis.code, axis.value);
+		}
+	}
+
+	/// The state after the events fed so far.
+	@inline @realtime public GamepadState state { get => self.current; }
+
+	/// Whether the kernel dropped events, so the state may be wrong. Call `beginResync`, read the device's keys and axes again,
+	/// and feed each as an ordinary event.
+	@inline @realtime public bool needsResync { get => self.stale; }
+
+	/// Clears `needsResync` before the current values are fed.
+	@realtime public void beginResync() {
+		self.stale = false;
+		self.dropping = false;
+	}
+
+	/// Takes one `struct input_event`. After `SYN_DROPPED` it ignores everything up to the next `SYN_REPORT`, as the kernel asks.
+	@noThrow public void feed(u16 type, u16 code, i32 value, i64 timestampNanos = 0) {
+		if (type == EVDEV_TYPE_SYNC) {
+			if (code == EVDEV_SYNC_DROPPED) {
+				self.dropping = true;
+				self.stale = true;
+			} else if (code == EVDEV_SYNC_REPORT) {
+				self.dropping = false;
+			}
+			return;
+		}
+		if (self.dropping) {
+			return;
+		}
+		if (type == EVDEV_TYPE_KEY) {
+			self.pressKey(code, value != 0);
+		} else if (type == EVDEV_TYPE_ABSOLUTE) {
+			self.moveAxis(code, value);
+		}
+		self.current.timestampNanos = timestampNanos;
+	}
+
+	@noThrow private void pressKey(u16 code, bool down) {
+		if (code == EVDEV_KEY_LEFT_TRIGGER || code == EVDEV_KEY_RIGHT_TRIGGER) {
+			bool isLeft = code == EVDEV_KEY_LEFT_TRIGGER;
+			// A trigger with an axis of its own is read from that.
+			if (isLeft ? self.keyLeftTrigger : self.keyRightTrigger) {
+				self.current[isLeft ? GamepadAxis.LeftTrigger : GamepadAxis.RightTrigger] = down ? f32(1.0) : f32(0.0);
+			}
+			return;
+		}
+		GamepadButton? button = self.xpadDpadKeys ? xpadDpadButton(code) : null;
+		if (button == null) {
+			button = evdevButton(i32(code), self.faceOrder);
+		}
+		if (button != null) {
+			self.current.setButton(button, down);
+		}
+	}
+
+	@realtime private void moveAxis(u16 code, i32 raw) {
+		Vector<EvdevAxisUse> list = self.uses;
+		for (i64 i = 0; i < list.length; i += 1) {
+			EvdevAxisUse use = list[i];
+			if (use.axis.code == code) {
+				self.apply(use, raw);
+				return;
+			}
+		}
+	}
+
+	@realtime private void apply(EvdevAxisUse use, i32 raw) {
+		switch (use.role) {
+			case EvdevRole.LeftX:
+				self.current[GamepadAxis.LeftX] = use.axis.centred(raw);
+			case EvdevRole.LeftY:
+				// The kernel's Y grows downward.
+				self.current[GamepadAxis.LeftY] = -use.axis.centred(raw);
+			case EvdevRole.RightX:
+				self.current[GamepadAxis.RightX] = use.axis.centred(raw);
+			case EvdevRole.RightY:
+				self.current[GamepadAxis.RightY] = -use.axis.centred(raw);
+			case EvdevRole.LeftTrigger:
+				self.current[GamepadAxis.LeftTrigger] = use.axis.travelled(raw);
+			case EvdevRole.RightTrigger:
+				self.current[GamepadAxis.RightTrigger] = use.axis.travelled(raw);
+			case EvdevRole.Hat:
+				self.current.setHat(i32(use.axis.code), f32(raw));
+			case EvdevRole.None:
+		}
+	}
+}
+
+bool hasAxis(Vector<EvdevAxis> axes, u16 code) {
+	for axis in axes {
+		if (axis.code == code) {
+			return true;
+		}
+	}
+	return false;
+}
+
+@realtime GamepadButton? xpadDpadButton(u16 code) {
+	switch (code - EVDEV_KEY_XPAD_DPAD) {
+		case 0:
+			return GamepadButton.DpadLeft;
+		case 1:
+			return GamepadButton.DpadRight;
+		case 2:
+			return GamepadButton.DpadUp;
+		case 3:
+			return GamepadButton.DpadDown;
+		default:
+			return null;
+	}
+}
+
+/// What the axis `code` moves on a device with its triggers on `triggers`. Without `ABS_RX` and `ABS_RY` (`hasRotation`) the
+/// right stick is on `ABS_Z` and `ABS_RZ`.
+@realtime EvdevRole roleOf(u16 code, bool isDeck, bool hasRotation, EvdevTriggers triggers) {
+	switch (code) {
+		case EVDEV_ABS_X:
+			return EvdevRole.LeftX;
+		case EVDEV_ABS_Y:
+			return EvdevRole.LeftY;
+		case EVDEV_ABS_RX:
+			return hasRotation ? EvdevRole.RightX : EvdevRole.None;
+		case EVDEV_ABS_RY:
+			return hasRotation ? EvdevRole.RightY : EvdevRole.None;
+		case EVDEV_ABS_Z:
+			return !hasRotation ? EvdevRole.RightX : triggers == EvdevTriggers.Z ? EvdevRole.LeftTrigger : EvdevRole.None;
+		case EVDEV_ABS_RZ:
+			return !hasRotation ? EvdevRole.RightY : triggers == EvdevTriggers.Z ? EvdevRole.RightTrigger : EvdevRole.None;
+		case EVDEV_ABS_BRAKE:
+			return triggers == EvdevTriggers.Pedals ? EvdevRole.LeftTrigger : EvdevRole.None;
+		case EVDEV_ABS_GAS:
+			return triggers == EvdevTriggers.Pedals ? EvdevRole.RightTrigger : EvdevRole.None;
+		case EVDEV_ABS_HAT2Y:
+			return triggers == EvdevTriggers.Hat2 ? EvdevRole.LeftTrigger : EvdevRole.None;
+		case EVDEV_ABS_HAT2X:
+			return triggers == EvdevTriggers.Hat2 ? EvdevRole.RightTrigger : EvdevRole.None;
+		default:
+			return !isDeck && (i32(code) == EVDEV_HAT_X || i32(code) == EVDEV_HAT_Y) ? EvdevRole.Hat : EvdevRole.None;
+	}
+}

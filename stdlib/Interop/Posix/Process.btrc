@@ -1,7 +1,8 @@
 //! Safe POSIX process, environment, and monotonic/wall clock helpers.
 
-import Interop.Posix.Raw;
 import Library.Core.Time.Duration;
+import Library.Interop.Posix.Raw;
+import Library.Interop.Posix.UptimeClock;
 
 const i64 HOST_NAME_BUF_BYTES = 256;
 
@@ -32,13 +33,13 @@ public u32 gid() {
 
 /// Returns the system hostname.
 public string hostName() {
-	MemoryRange<i8> buf = MemoryRange.allocate<i8>(HOST_NAME_BUF_BYTES);
+	MemoryRange<u8> buf = MemoryRange.allocate<u8>(HOST_NAME_BUF_BYTES);
 	gethostname(buf);
 	i64 len = 0;
 	while (len < buf.length && buf[len] != 0) {
 		len += 1;
 	}
-	return string.fromBytes(buf.asBytes(), len);
+	return string.fromBytes(buf, len);
 }
 
 /// Reads an environment variable, returning `null` if unset.
@@ -76,40 +77,35 @@ public void sendSignal(i32 targetPid, i32 signal) {
 	kill(targetPid, signal);
 }
 
-/// Monotonic clock timestamp in nanoseconds.
-public i64 monotonicNanos() {
-	Timespec ts = Timespec();
-	clock_gettime(i32(CLOCK_MONOTONIC()), ts);
-	return ts.sec() * NANOS_PER_SECOND + ts.nsec();
+/// Nanoseconds on `clock`, which is one of the system's numbers for its clocks.
+@realtime public i64 clockNanos(i32 clock) {
+	var (_, now) = clock_gettime(clock);
+	return Math.satAdd(Math.satMul(now.sec, NANOS_PER_SECOND), now.nsec);
+}
+
+/// Nanoseconds on a clock that nobody can set, and that stands still while the machine sleeps.
+@realtime public i64 monotonicNanos() {
+	return clockNanos(uptimeClock());
 }
 
 /// Wall-clock timestamp in nanoseconds since the Unix epoch.
-public i64 wallNanos() {
-	Timespec ts = Timespec();
-	clock_gettime(i32(CLOCK_REALTIME()), ts);
-	return ts.sec() * NANOS_PER_SECOND + ts.nsec();
+@realtime public i64 wallNanos() {
+	return clockNanos(i32(CLOCK_REALTIME()));
 }
 
-/// Suspends the calling thread for at least `nanos` nanoseconds, retrying on `EINTR`.
+/// Suspends the calling thread for at least `nanos` nanoseconds. A signal that interrupts it doesn't end the wait.
 public void sleepNanos(i64 nanos) {
-	if (nanos <= 0) {
-		return;
-	}
-	Timespec req = Timespec();
-	Timespec rem = Timespec();
-	req.setSec(nanos / NANOS_PER_SECOND);
-	req.setNsec(nanos % NANOS_PER_SECOND);
-	while (true) {
+	i64 deadline = Math.satAdd(monotonicNanos(), nanos);
+	i64 left = nanos;
+	while (left > 0) {
 		try {
-			nanosleep(req, rem);
-			return;
+			nanosleep(Timespec(left / NANOS_PER_SECOND, left % NANOS_PER_SECOND));
 		} catch (PlatformError e) {
 			if (e.code != i32(EINTR())) {
 				throw e;
 			}
-			req.setSec(rem.sec());
-			req.setNsec(rem.nsec());
 		}
+		left = deadline - monotonicNanos();
 	}
 }
 

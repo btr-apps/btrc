@@ -1,5 +1,6 @@
 //! Inflater: reads Deflate (RFC 1951) and Zlib (RFC 1950) streams, all at once or a part at a time.
 
+import Library.Core.Bytes.CodecOps;
 import Library.Core.Compression.Adler32;
 import Library.Core.Compression.CodeRange;
 import Library.Core.Compression.CompressionError;
@@ -13,6 +14,14 @@ import Library.Core.Vector;
 const i64 INFLATE_WINDOW_BYTES = 32768;
 /// A length and its distance take at most this many bits.
 const i64 INFLATE_COPY_BITS = 48;
+/// A word has this many bytes.
+const i64 INFLATE_WORD_BYTES = 8;
+/// The entries of a prefix code's table below this one are literals, or 0.
+const i64 INFLATE_LITERAL_ENTRIES = 4096;
+/// How many of the next bits say which literals come next, up to three of them.
+const i64 INFLATE_RUN_BITS = 11;
+const i64 INFLATE_RUN_TABLE_SIZE = 2048;
+const i64 INFLATE_MAX_RUN = 3;
 const i64 INFLATE_MAX_LITERALS = 286;
 const i64 INFLATE_FIXED_LITERALS = 288;
 const i64 INFLATE_MAX_DISTANCES = 32;
@@ -76,8 +85,9 @@ public class Inflater {
 	bool isLastBlock = false;
 	/// Whether an error stopped it, after which there is nothing more to read.
 	bool isDamaged = false;
-	/// Whether a checksum follows the data.
+	/// Whether a checksum follows the data, and whether it was wrong.
 	bool isZlib;
+	bool hasWrongSum = false;
 	/// How many bytes of a stored block are left.
 	i64 storedLeft = 0;
 	/// A copy that didn't fit into what was asked for.
@@ -93,6 +103,9 @@ public class Inflater {
 	PrefixCode lengthCode = PrefixCode(CODE_LENGTH_ORDER.length);
 	MemoryRange<u8> lengths = MemoryRange.allocate<u8>(INFLATE_FIXED_LITERALS + INFLATE_MAX_DISTANCES);
 	bool hasFixedCodes = false;
+	/// For every value of the next `INFLATE_RUN_BITS` bits, the literals that they are the codes of, the first one lowest, then in 4
+	/// bits how long these codes are, and in the highest how many there are. It is 0 if something else comes first.
+	MemoryRange<u32> runs = MemoryRange.allocate<u32>(INFLATE_RUN_TABLE_SIZE);
 
 	Inflater(Vector<MemoryRange<u8>> parts, bool isZlib, i64 windowBytes) {
 		self.parts = parts;
@@ -122,14 +135,20 @@ public class Inflater {
 		return stream;
 	}
 
-	/// Whether the stream has ended, and its checksum was right if it has one.
+	/// Whether all data of the stream was read. If `read` threw then, only the checksum is wrong or missing.
 	public bool isFinished { get => self.next == InflateNext.End; }
+
+	/// Whether the checksum was there and is not that of the data, so that any of it can be damaged.
+	public bool isChecksumWrong { get => self.hasWrongSum; }
+
+	/// How many bytes `read` has given out. If it threw because of the checksum, those of that call are among them.
+	public i64 outputGiven { get => self.given; }
 
 	/// How many bytes of the input the stream has used.
 	public i64 inputUsed { get => self.takenBefore + self.pos - self.ready / 8; }
 
 	/// Decompresses the next `count` bytes into `into` from `offset` on. Returns how many there were, which is fewer only at the
-	/// end of the stream.
+	/// end of the stream. Those of the `count` bytes after it can have changed too.
 	public i64 read(MemoryRange<u8> into, i64 offset, i64 count) {
 		if (offset < 0 || count < 0 || offset > into.length - count) {
 			throw IndexError(offset, into.length);
@@ -198,6 +217,7 @@ public class Inflater {
 				expected = (expected << 8) | u32(self.take(8));
 			}
 			if (expected != self.checksum.finish()) {
+				self.hasWrongSum = true;
 				throw CompressionError("Zlib Adler-32 checksum mismatch");
 			}
 		}
@@ -224,9 +244,9 @@ public class Inflater {
 		}
 	}
 
-	/// Takes bytes of the input until at least 56 bits are ready or the input ends.
+	/// Takes bytes of the input until 56 to 63 bits are ready or the input ends.
 	private void refill() {
-		while (self.ready <= 56) {
+		while (self.ready < 56) {
 			while (self.pos == self.data.length) {
 				if (self.nextPart == self.parts.length) {
 					return;
@@ -324,6 +344,7 @@ public class Inflater {
 		self.lengths.fillRange(5, INFLATE_FIXED_LITERALS, INFLATE_MAX_DISTANCES);
 		self.literals.set(self.lengths, 0, INFLATE_FIXED_LITERALS);
 		self.distances.set(self.lengths, INFLATE_FIXED_LITERALS, INFLATE_MAX_DISTANCES);
+		self.findRuns();
 		self.hasFixedCodes = true;
 	}
 
@@ -384,8 +405,30 @@ public class Inflater {
 		self.hasFixedCodes = false;
 		self.literals.set(lengths, 0, literalCount);
 		self.distances.set(lengths, literalCount, distanceCount);
+		self.findRuns();
 		Inflater.requireWhole(self.literals);
 		Inflater.requireWhole(self.distances);
+	}
+
+	/// Fills `runs` from the code of the literals.
+	private void findRuns() {
+		MemoryRange<u16> table = self.literals.table;
+		MemoryRange<u32> runs = self.runs;
+		for (i64 next = 0; next < INFLATE_RUN_TABLE_SIZE; next += 1) {
+			u32 run = 0;
+			i64 used = 0;
+			i64 count = 0;
+			while (count < INFLATE_MAX_RUN) {
+				i64 found = i64(table[(next >> used) & (PREFIX_CODE_TABLE_SIZE - 1)]);
+				if (found == 0 || found >= INFLATE_LITERAL_ENTRIES || used + (found & 15) > INFLATE_RUN_BITS) {
+					break;
+				}
+				run |= u32(found >> 4) << u32(count * 8);
+				used += found & 15;
+				count += 1;
+			}
+			runs[next] = count == 0 ? 0 : (run | (u32(used) << 24) | (u32(count) << 28));
+		}
 	}
 
 	/// Refuses a code with gaps. As in zlib, a code of a single bit may have one, and a block without copies has no
@@ -432,14 +475,21 @@ public class Inflater {
 		i64 stop = Math.min(end, at + self.copyLeft);
 		self.copyLeft -= stop - at;
 		while (to < stop && to - distance < begin) {
-			out[to] = self.window[(self.given + to - begin - distance) & (INFLATE_WINDOW_BYTES - 1)];
-			to += 1;
+			// From the window, and from its start again where it ends.
+			i64 place = (self.given + to - begin - distance) & (INFLATE_WINDOW_BYTES - 1);
+			i64 count = Math.min(Math.min(stop - to, begin + distance - to), INFLATE_WINDOW_BYTES - place);
+			Inflater.copy(out, to, end, self.window, place, count);
+			to += count;
 		}
 		i64 count = stop - to;
-		i64 from = to - distance;
 		if (count <= 0) {
 			return to;
 		}
+		if (distance >= INFLATE_WORD_BYTES) {
+			Inflater.copy(out, to, end, out, to - distance, count);
+			return stop;
+		}
+		i64 from = to - distance;
 		if (from < 0 || from > out.length - count || to > out.length - count) {
 			throw IndexError(from, out.length);
 		}
@@ -449,11 +499,26 @@ public class Inflater {
 		return stop;
 	}
 
+	/// Copies `count` bytes from `from` on into `out` from `to` on, a word at a time. In the same memory they are at least a word
+	/// apart. Up to `end`, bytes after them can change too.
+	@inline private static void copy(MemoryRange<u8> out, i64 to, i64 end, MemoryRange<u8> source, i64 from, i64 count) {
+		i64 done = 0;
+		while (done < count && to + done <= end - INFLATE_WORD_BYTES && from + done <= source.length - INFLATE_WORD_BYTES) {
+			CodecOps.writeU64LE(out, to + done, CodecOps.readU64LE(source, from + done));
+			done += INFLATE_WORD_BYTES;
+		}
+		while (done < count) {
+			out[to + done] = source[from + done];
+			done += 1;
+		}
+	}
+
 	/// Decompresses the symbols of a block into `out` from `at` on, up to `end` or to the end of the block.
 	private i64 decodeSymbols(MemoryRange<u8> out, i64 begin, i64 at, i64 end) {
 		MemoryRange<u16> literals = self.literals.table;
 		MemoryRange<u16> distances = self.distances.table;
-		if (literals.length < PREFIX_CODE_TABLE_SIZE || distances.length < PREFIX_CODE_TABLE_SIZE || at < 0 || end > out.length) {
+		MemoryRange<u32> runs = self.runs;
+		if (runs.length < INFLATE_RUN_TABLE_SIZE || literals.length < PREFIX_CODE_TABLE_SIZE || distances.length < PREFIX_CODE_TABLE_SIZE || at < 0 || end > out.length) {
 			throw IndexError(end, out.length);
 		}
 		i64 history = self.given - begin;
@@ -463,20 +528,33 @@ public class Inflater {
 		i64 ready = self.ready;
 		i64 to = at;
 		while (true) {
-			while (ready <= 56 && pos >= 0 && pos < data.length) {
-				bits |= u64(data[pos]) << u64(ready);
-				pos += 1;
-				ready += 8;
-			}
-			if (ready < INFLATE_COPY_BITS) {
+			if (pos <= data.length - INFLATE_WORD_BYTES) {
+				// This fills all of `bits`, but only whole bytes count as taken: the rest comes again with the next word.
+				bits |= CodecOps.readU64LE(data, pos) << u64(ready);
+				pos += (63 - ready) >> 3;
+				ready |= 56;
+			} else if (ready < INFLATE_COPY_BITS) {
 				self.pos = pos;
-				self.bits = bits;
+				self.bits = bits & ((u64(1) << u64(ready)) - 1);
 				self.ready = ready;
 				self.refill();
 				data = self.data;
 				pos = self.pos;
 				bits = self.bits;
 				ready = self.ready;
+			}
+			i64 before = to;
+			u32 run = runs[i64(bits) & (INFLATE_RUN_TABLE_SIZE - 1)];
+			while (run != 0 && ready >= INFLATE_RUN_BITS && to <= end - 4) {
+				CodecOps.writeU32LE(out, to, run);
+				to += i64(run >> 28);
+				i64 used = i64((run >> 24) & 15);
+				bits >>= u64(used);
+				ready -= used;
+				run = runs[i64(bits) & (INFLATE_RUN_TABLE_SIZE - 1)];
+			}
+			if (to > before) {
+				continue;
 			}
 			i64 found = i64(literals[i64(bits) & (PREFIX_CODE_TABLE_SIZE - 1)]);
 			if (found == 0) {
@@ -535,7 +613,7 @@ public class Inflater {
 			to = self.copyBack(out, begin, to, end);
 		}
 		self.pos = pos;
-		self.bits = bits;
+		self.bits = bits & ((u64(1) << u64(ready)) - 1);
 		self.ready = ready;
 		return to;
 	}

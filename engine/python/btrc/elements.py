@@ -1,13 +1,16 @@
-"""A change to a part of an element, as in `items[0].x = 5` and `items[0].scale(2)`. Reading an element gives a copy, so
-the element is replaced by the place where it is stored. See @assignTarget."""
+"""What uses an array or an element where it is stored, though reading either gives a copy.
+
+A change to a part of an element, as in `items[0].x = 5` and `items[0].scale(2)`: the element is replaced by the place
+where it is stored. See @assignTarget. And a constant that is set to an array, which a loop over the array has: where
+nothing changes the array while the constant exists, the array itself is read.
+"""
 
 from . import layout
-from .flow_analysis import every, variable
+from .changes import changes, runs_other_code
+from .flow_analysis import declared, every, variable
 from .inference import Core
-from .intervals import may_mutate_props
 from .lowering import constant
-from .releases import called, runs_functions, taken
-from .symbol_table import CheckError, Local
+from .symbol_table import CheckError, Local, Word
 
 
 def change(checker, declaration: Core) -> None:
@@ -21,14 +24,6 @@ def change(checker, declaration: Core) -> None:
             setter = checker.language.setters.get(element.feature.name)
             if setter is not None and setter.part:
                 place(checker, core, element, setter)
-
-
-def moves(checker, node: Core) -> bool:
-    """Whether a node can run code that moves or ends an element: it is given an object, or it can make one, where the
-    cycle collector can start."""
-    forbidden = {*checker.table.own.get("forbids", ()), *called(node).get("forbids", ())}
-    return may_mutate_props(node, checker) or bool(taken(node)) or (
-        runs_functions(node) and not {*checker.language.cell.effects} <= forbidden)
 
 
 def place(checker, core: Core, element: Core, setter) -> None:
@@ -59,11 +54,11 @@ def place(checker, core: Core, element: Core, setter) -> None:
                 (found := variable(value)) is None or checker.is_closure_mutated(found)):
             keep(value)
 
-    def others() -> list[Core]:
-        inside = every(element)
-        return [each for each in every(core) if each not in inside]
+    def runs(*without) -> bool:
+        return any(runs_other_code(checker.types, each) for each in every(core) if each not in (
+            *without, *every(element)))
 
-    if any(moves(checker, each) for each in others() if each is not core):
+    if runs(core):
         settle(core)
     try:
         part = language.by_name[setter.part]
@@ -71,10 +66,51 @@ def place(checker, core: Core, element: Core, setter) -> None:
     except CheckError:
         raise CheckError(element.word, "E0108", f"'{language.spell(operands[0].type)}' gives a copy of an element: "
                                                 f"change a variable, and set the element to it") from None
-    if held := any(moves(checker, each) for each in others()):
+    if held := runs():
         settle(operands[0])
     keep(element.values[0])  # the address, which is found once
     if held:
         wrap(language.by_name[setter.part_call], operands[0])
     for local, value in reversed(kept):
         wrap(language.temporary, local, value)
+
+
+def read_in_place(checker, declaration: Core) -> None:
+    """Drops the constants of a function that are only another name for an array. Refuses a copy that is too large."""
+    types, nodes = checker.types, every(declaration)
+    captured = {each for node in nodes if node.closure for each in node.closure.get("captures") or ()}
+    for statements in [value for node in nodes for value in node.values if isinstance(value, list)]:
+        for node in [each for each in statements if isinstance(each, Core) and each.values]:
+            local, value = next(iter(declared(node)), None), node.values[-1]
+            if local is None or local.borrowed or not isinstance(value, Core):
+                continue
+            generic, rest = types.generic.get(types[local.type].instance_of), statements[statements.index(node) + 1:]
+            if generic is None or not generic.layout or not local.immutable or local in captured or (
+                    changed(checker, value, rest)):
+                layout.check_size(checker, value.word, local.type, False,
+                                  "it is copied here. Use an index, or a MemoryRange")
+                continue
+            for each in every(rest):
+                if variable(each) is local:
+                    each.become(value)
+            statements.remove(node)
+
+
+def changed(checker, value: Core, code: list) -> bool:
+    """Whether an array is more than a variable or a field, or running `code` can change it."""
+    types, inside = checker.types, every(value)
+    if any(node.feature.annotation("lvalue") is None or node.feature.otherwise
+           or any(isinstance(each, dict) for each in node.values) for node in inside):
+        return True
+    locals = {variable(node) for node in inside} - {None}
+    if not locals.isdisjoint(layout.mutated_locals(types, code, every, variable)):
+        return True
+    root = layout.root_value_local(types, value)
+    if root is not None and not (root.boxed or root.by_ref) or (
+            layout.static_field(types, value) or [None])[-1]:
+        return False
+    fields, setters = changes(types, code), checker.language.setters.values()
+    given = [types[node.values[0].type] for node in every(code) if node.feature in setters]
+    return fields is None or any(isinstance(each, Word) and each.text in fields for node in inside
+                                 for each in node.values) or any(
+        each.native or each.shape and each.shape.get("native") for each in given)  # it can be a range over the array

@@ -1,0 +1,61 @@
+//! DnsPackets: the parts of a DNS message that have a fixed size (RFC 1035, 4.1). Numbers are big-endian.
+
+import Library.Core.Bytes.{Bytes, CodecOps};
+
+/// The start of every message (RFC 1035, 4.1.1).
+public struct DnsHeader {
+	public u16 id;
+	public u16 flags;
+	public u16 qdCount;
+	public u16 anCount;
+	public u16 nsCount;
+	public u16 arCount;
+
+	/// Encoded size in bytes.
+	@inline @realtime public static i64 byteSize() {
+		return 12;
+	}
+
+	/// Reads the header at `at`, and throws a `FormatError` if it is cut off.
+	public static DnsHeader decode(MemoryRange<u8> packet, i64 at = 0) {
+		requireDnsBytes(packet, at, DnsHeader.byteSize());
+		return DnsHeader(CodecOps.readU16BE(packet, at), CodecOps.readU16BE(packet, at + 2), CodecOps.readU16BE(packet, at + 4), CodecOps.readU16BE(packet, at + 6), CodecOps.readU16BE(packet, at + 8), CodecOps.readU16BE(packet, at + 10));
+	}
+
+	/// The header's bytes.
+	public MemoryRange<u8> encode() {
+		ByteBuffer out = ByteBuffer(DnsHeader.byteSize());
+		out.writeU16BE(self.id);
+		out.writeU16BE(self.flags);
+		out.writeU16BE(self.qdCount);
+		out.writeU16BE(self.anCount);
+		out.writeU16BE(self.nsCount);
+		out.writeU16BE(self.arCount);
+		return out.take();
+	}
+}
+
+/// What comes between the name of a resource record and its data (RFC 1035, 4.1.3).
+public struct DnsRrFixed {
+	public u16 rtype;
+	public u16 rclass;
+	public u32 ttl;
+	public u16 rdLength;
+
+	/// Encoded size in bytes.
+	@inline @realtime public static i64 byteSize() {
+		return 10;
+	}
+
+	/// Reads the part at `at`, and throws a `FormatError` if it is cut off.
+	public static DnsRrFixed decode(MemoryRange<u8> packet, i64 at = 0) {
+		requireDnsBytes(packet, at, DnsRrFixed.byteSize());
+		return DnsRrFixed(CodecOps.readU16BE(packet, at), CodecOps.readU16BE(packet, at + 2), CodecOps.readU32BE(packet, at + 4), CodecOps.readU16BE(packet, at + 8));
+	}
+}
+
+void requireDnsBytes(MemoryRange<u8> packet, i64 at, i64 size) {
+	if (at < 0 || packet.length - at < size) {
+		throw FormatError("DNS: the message is cut off");
+	}
+}

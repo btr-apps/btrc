@@ -13,13 +13,13 @@ the loop assigns anywhere isn't narrowed in it, and nothing that the loop narrow
 after it.
 """
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
-from . import layout
 from .inference import Core
-from .loader import TYPE
+from .loader import TYPE, VALUE
 from .members import Members
 from .parser import LEAF, MANY, NODE, PARAMETER
+from .reader import Parameter
 from .symbol_table import CheckError, Expansion, Local, Word
 from .type_names import constant
 
@@ -419,6 +419,20 @@ def every(code) -> list[Core]:
     return found
 
 
+def within(core: Core, wanted: Callable[[Parameter], bool]) -> Core | None:
+    """The node that this node is, or wraps, which has a parameter that `wanted` holds for."""
+    if core.values is None or core.feature.kind == VALUE:
+        return None
+    if any(wanted(parameter) for parameter in core.feature.parameters):
+        return core
+    for value in core.values:
+        for each in value if isinstance(value, list) else [value]:
+            found = isinstance(each, Core) and within(each, wanted)
+            if found:
+                return found
+    return None
+
+
 def escapes(code: Core | list, breaks: bool = True, continues: bool = True) -> bool:
     """Whether `code` has an uncaptured @exits targeting outside `code` (`breaks` or `continues`)."""
     if not (breaks or continues):
@@ -469,32 +483,3 @@ def ends(code: Core | list, leaves: str = "") -> bool:
         inner = "loop" if leaves == "any" else leaves
         return bool(items) and all(ends(item, inner) for item in items)
     return all(ends(code.values[parameters.index(name)], leaves) for name in annotation.values)
-
-
-def analyze_captures(declaration: Core, types=None) -> None:
-    """Computes bottom-up captures for every closure and marks mutated captured locals `boxed`."""
-    assigned = layout.mutated_locals(types, declaration, every, variable)
-
-    def walk(node, declared: set[Local], read: list[Local]) -> None:
-        if isinstance(node, list):
-            for each in node:
-                walk(each, declared, read)
-        if not isinstance(node, Core) or node.values is None:
-            return
-        if node.feature.callable == "statements" and node.closure is not None:
-            own, inner = set(node.closure["param_locals"]), []
-            walk(next(v for p, v in zip(node.feature.parameters, node.values) if p.has("body")), own, inner)
-            node.closure["captures"] = [*dict.fromkeys(each for each in inner if each not in own)]
-            for each in node.closure["captures"]:
-                each.boxed = each.boxed or each in assigned
-            read += node.closure["captures"]
-            return
-        for parameter, value in zip(node.feature.parameters, node.values):
-            if not isinstance(value, Local):
-                walk(value, declared, read)
-            elif parameter.has("declares") or node.feature.generated == "temporary":
-                declared.add(value)
-            elif value.module is None:
-                read.append(value)
-
-    walk(declaration, set(), [])

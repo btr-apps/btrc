@@ -1,0 +1,50 @@
+//! DecodeLimit: how much memory it may take to decode an image.
+
+import Library.Media.{Image, PixelTables};
+
+/// An image, or what decoding it takes besides it, has more bytes than are allowed. The message says which of the two.
+class DecodeLimitError extends OutOfMemory {
+	DecodeLimitError(string message, i64 needed) {
+		super(needed);
+		self.text = message;
+	}
+}
+
+/// The `maxBytes` that a caller allows for one image. What its decoder needs besides may take as many bytes again: the
+/// coefficients of a JPEG with several scans, the colors of its inks, and a strip or tile of a TIFF. Tables of a fixed
+/// size and room for a few rows aren't counted.
+class DecodeLimit {
+	/// The name of the format, for the messages.
+	string format;
+	i64 maxBytes;
+	/// How many bytes were taken besides the image.
+	i64 taken = 0;
+
+	DecodeLimit(string format, i64 maxBytes) {
+		if (maxBytes <= 0) {
+			throw InvalidArgumentError("maxBytes must be positive");
+		}
+		self.format = format;
+		self.maxBytes = maxBytes;
+	}
+
+	/// Throws if an image of this size has more bytes than are allowed.
+	void requireImage(i64 width, i64 height, PixelFormat format) {
+		self.requireBytes(Math.satMul(Math.satMul(width, height), pixelFormatBytesPerPixel(format)));
+	}
+
+	/// The same for an image that takes `needed` bytes.
+	void requireBytes(i64 needed) {
+		if (needed > self.maxBytes) {
+			throw DecodeLimitError(f"{self.format}: the image takes {needed} bytes, and maxBytes allows {self.maxBytes}", needed);
+		}
+	}
+
+	/// Counts `bytes` that the decoder is about to allocate besides the image.
+	void take(i64 bytes) {
+		self.taken = Math.satAdd(self.taken, bytes);
+		if (self.taken > self.maxBytes) {
+			throw DecodeLimitError(f"{self.format}: decoding takes {self.taken} bytes besides the image, and maxBytes allows {self.maxBytes}", self.taken);
+		}
+	}
+}

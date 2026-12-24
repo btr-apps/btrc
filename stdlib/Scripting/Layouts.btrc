@@ -1,0 +1,205 @@
+//! Layouts: which keys a map has and where their values are. Maps with the same keys in the same order share one.
+
+import Library.Scripting.EntryTable;
+
+/// How many keys a layout can have. A map with more is a hash table.
+const i64 LAYOUT_MAX_KEYS = 64;
+
+/// How many layouts there may be when a map wants a new one.
+const i64 LAYOUT_MAX_COUNT = 65536;
+const i64 LAYOUT_SEEN = 256;
+
+/// The layout of a map without keys.
+const i64 LAYOUT_EMPTY = 0;
+
+/// A layout is another one, `parent`, and one key more. The layouts that add a key to the same one are a chain.
+struct Layout {
+	i32 parent;
+	i32 key;
+	i32 count;
+	i32 firstChild;
+	i32 nextChild;
+
+	@inline @noThrow Layout(i64 parent, i64 key, i64 count, i64 nextChild) {
+		self.parent = i32(parent);
+		self.key = i32(key);
+		self.count = i32(count);
+		self.firstChild = -1;
+		self.nextChild = i32(nextChild);
+	}
+}
+
+/// Where a layout has a key, or -1 if it doesn't have it.
+struct SeenKey {
+	i32 layout;
+	i32 key;
+	i32 place;
+
+	@inline @noThrow SeenKey(i64 layout, i64 key, i64 place) {
+		self.layout = i32(layout);
+		self.key = i32(key);
+		self.place = i32(place);
+	}
+}
+
+/// The layouts of one engine, and the names of their keys, which have numbers.
+class KeyLayouts {
+	EntryTable<Layout> layouts = EntryTable<Layout>(MovedFlag());
+	private Map<string, i64> numbers = {};
+	private Vector<string> names = [];
+	private Vector<i64> freeNumbers = [];
+	private MemoryRange<SeenKey> seen = MemoryRange.allocate<SeenKey>(LAYOUT_SEEN);
+
+	/// How many layouts there may be before a collection looks for those that no map has.
+	i64 cleanAt = 1024;
+
+	KeyLayouts() {
+		self.layouts.entries[self.layouts.take()] = Layout(-1, -1, 0, -1);
+		self.forgetSeen();
+	}
+
+	/// The number of the key `name`, which gets one if it is new.
+	i64 numberOf(string name) {
+		i64? known = self.numbers[name];
+		if (known != null) {
+			return known;
+		}
+		i64? free = self.freeNumbers.pop();
+		i64 number = free || self.names.length;
+		if (free == null) {
+			self.names.push(name);
+		} else {
+			self.names[number] = name;
+		}
+		self.numbers[name] = number;
+		return number;
+	}
+
+	/// The number of the key `name`, or -1 if no layout has it.
+	i64 knownNumber(string name) {
+		i64? known = self.numbers[name];
+		return known == null ? -1 : known;
+	}
+
+	/// How many keys `layout` has.
+	@inline i64 countOf(i64 layout) {
+		return i64(self.layouts.entries[layout].count);
+	}
+
+	/// Where `layout` has the key `number`, or -1.
+	i64 find(i64 layout, i64 number) {
+		if (number < 0) {
+			return -1;
+		}
+		i64 slot = (layout * 31 + number) & (LAYOUT_SEEN - 1);
+		SeenKey last = self.seen[slot];
+		if (i64(last.layout) == layout && i64(last.key) == number) {
+			return i64(last.place);
+		}
+		i64 place = -1;
+		i64 at = layout;
+		while (at > 0) {
+			Layout entry = self.layouts.entries[at];
+			if (i64(entry.key) == number) {
+				place = i64(entry.count) - 1;
+				break;
+			}
+			at = i64(entry.parent);
+		}
+		self.seen[slot] = SeenKey(layout, number, place);
+		return place;
+	}
+
+	/// The layout that has the key `number` after those of `layout`. Returns -1 if there is none yet and `mayMake` is false, or
+	/// if there would be too many.
+	i64 adding(i64 layout, i64 number, bool mayMake) {
+		Layout from = self.layouts.entries[layout];
+		i64 at = i64(from.firstChild);
+		while (at >= 0) {
+			Layout child = self.layouts.entries[at];
+			if (i64(child.key) == number) {
+				return at;
+			}
+			at = i64(child.nextChild);
+		}
+		if (!mayMake || i64(from.count) >= LAYOUT_MAX_KEYS || self.layouts.used >= LAYOUT_MAX_COUNT) {
+			return -1;
+		}
+		i64 made = self.layouts.take();
+		self.layouts.entries[made] = Layout(layout, number, i64(from.count) + 1, i64(from.firstChild));
+		from.firstChild = i32(made);
+		self.layouts.entries[layout] = from;
+		return made;
+	}
+
+	/// The name of the key at `place` of `layout`.
+	string nameAt(i64 layout, i64 place) {
+		i64 at = layout;
+		while (i64(self.layouts.entries[at].count) > place + 1) {
+			at = i64(self.layouts.entries[at].parent);
+		}
+		return self.names[i64(self.layouts.entries[at].key)];
+	}
+
+	/// The number of the key at `place` of `layout`.
+	i64 numberAt(i64 layout, i64 place) {
+		i64 at = layout;
+		while (i64(self.layouts.entries[at].count) > place + 1) {
+			at = i64(self.layouts.entries[at].parent);
+		}
+		return i64(self.layouts.entries[at].key);
+	}
+
+	/// Marks `layout` and those that it is made from.
+	void mark(i64 layout, i32 collection) {
+		i64 at = layout;
+		while (at >= 0 && self.layouts.mark(at, collection)) {
+			at = i64(self.layouts.entries[at].parent);
+		}
+	}
+
+	/// Frees the layouts that `collection` didn't find, and the keys that no layout has any more. All numbers of layouts and
+	/// keys outside of maps are wrong after that.
+	void sweep(i32 collection) {
+		self.mark(LAYOUT_EMPTY, collection);
+		MemoryRange<Layout> entries = self.layouts.entries;
+		Vector<bool> inUse = [];
+		inUse.resize(self.names.length, false);
+		for (i64 at = 0; at < self.layouts.end; at += 1) {
+			if (self.layouts.isLost(at, collection)) {
+				self.layouts.free(at);
+			} else if (self.layouts.has(at)) {
+				Layout entry = entries[at];
+				entry.firstChild = -1;
+				entries[at] = entry;
+			}
+		}
+		for (i64 at = 1; at < self.layouts.end; at += 1) {
+			if (self.layouts.has(at)) {
+				Layout entry = entries[at];
+				Layout parent = entries[i64(entry.parent)];
+				entry.nextChild = parent.firstChild;
+				parent.firstChild = i32(at);
+				entries[i64(entry.parent)] = parent;
+				entries[at] = entry;
+				inUse[i64(entry.key)] = true;
+			}
+		}
+		for free in self.freeNumbers {
+			inUse[free] = true;
+		}
+		for (i64 number = 0; number < inUse.length; number += 1) {
+			if (!inUse[number]) {
+				self.numbers.remove(self.names[number]);
+				self.names[number] = "";
+				self.freeNumbers.push(number);
+			}
+		}
+		self.forgetSeen();
+		self.cleanAt = Math.max(1024, self.layouts.used * 2);
+	}
+
+	private void forgetSeen() {
+		self.seen.fill(SeenKey(-1, -1, -1));
+	}
+}

@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from native_macos import live_macos, live_session  # noqa: E402
+from tests import real_headers  # noqa: E402
 
 UI_STDLIB = ROOT / "stdlib" / "UI"
 UI_DEPS = ("Library.Core", "Library.System", "Library.UI")
@@ -198,8 +199,8 @@ void main() {
 		fontSurf.clearRgba(0x000000FF);
 		BitmapFont.drawText5x7(fontSurf, 2, 2, "_=,?()[]%#|", 0xFFFFFFFF, 1, 0, 0, 80, 16);
 		bool fontOk = BitmapFont.glyph5x7(u8('#')) != 0 && BitmapFont.glyph5x7(u8('%')) != 0 && BitmapFont.glyph5x7(u8('|')) != 0 && rgbaR(fontSurf.pixelRgba(2, 8)) == 255;
-		ThemeColor tc = themeColor(ThemeMode.Dark, ColorToken.Accent);
-		bool themeNameOk = tc.packedRgba == themeColorRgba(ThemeMode.Dark, ColorToken.Accent) && ThemeColor(tc.r, tc.g, tc.b, tc.a).packedRgba == tc.packedRgba && themeModeName(ThemeMode.Dark) == "Dark" && themeModeWireName(ThemeMode.Light) == "light" && themeModeWireName(ThemeMode.Dark) == "dark" && themeModeWireName(ThemeMode.HighContrast) == "high_contrast" && parseThemeMode("high_contrast") == ThemeMode.HighContrast && parseThemeMode("light") == ThemeMode.Light && parseThemeMode("nope") == null;
+		ThemeColor tc = themeColor(ThemeMode.Dark, Ink.Accent);
+		bool themeNameOk = tc.packedRgba == themeColorRgba(ThemeMode.Dark, Ink.Accent) && ThemeColor(tc.r, tc.g, tc.b, tc.a).packedRgba == tc.packedRgba && themeModeName(ThemeMode.Dark) == "Dark" && themeModeWireName(ThemeMode.Light) == "light" && themeModeWireName(ThemeMode.Dark) == "dark" && themeModeWireName(ThemeMode.HighContrast) == "high_contrast" && parseThemeMode("high_contrast") == ThemeMode.HighContrast && parseThemeMode("light") == ThemeMode.Light && parseThemeMode("nope") == null;
 
 		u64 lvlRange = ses.host.createNode(ControlKind.LevelIndicator, "lvl_range");
 		ses.host.appendChild(root, lvlRange);
@@ -210,7 +211,7 @@ void main() {
 		ses.tree.setValue(lvlRange, 10.0);
 		ses.sync();
 		RgbaFrame lvlCap = shot(ses);
-		u32 lvlAcc = themeColorRgba(ThemeMode.Light, ColorToken.Accent);
+		u32 lvlAcc = themeColorRgba(ThemeMode.Light, Ink.Accent);
 		u32 lvlFilled = lvlCap.pixelRgba(60, 154);
 		u32 lvlEmpty = lvlCap.pixelRgba(95, 154);
 		bool lvlOk = rgbaR(lvlFilled) == rgbaR(lvlAcc) && rgbaG(lvlFilled) == rgbaG(lvlAcc) && rgbaB(lvlFilled) == rgbaB(lvlAcc) && lvlEmpty != lvlAcc;
@@ -666,7 +667,7 @@ void main() {
 				i64 sc = Math.max(1, i64(Math.round(cap.backingScale)));
 				u32 redPx = cap.pixelRgba(52 * sc, 52 * sc);
 				u32 bgPx = cap.pixelRgba(390 * sc, 290 * sc);
-				u32 expectedBg = themeColorRgba(ThemeMode.Dark, ColorToken.Canvas);
+				u32 expectedBg = themeColorRgba(ThemeMode.Dark, Ink.Canvas);
 				i64 nonBg = 0;
 				for (i64 y = 0; y < cap.height; y += 2) {
 					for (i64 x = 0; x < cap.width; x += 2) {
@@ -986,7 +987,7 @@ void main() {
 }
 """
         for target in ("windows", "web"):
-            with self.subTest(target=target):
+            with self.subTest(target=target), real_headers.for_target(target, self):
                 td, res = self._build_prog(cross_code, target=target, check_only=True)
                 try:
                     self.assertEqual(res.diagnostics, [], f"target={target}: {res.diagnostics}")

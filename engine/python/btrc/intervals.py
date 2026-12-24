@@ -8,10 +8,11 @@ and evaluate statically known branch conditions. inequalities.py keeps what is k
 from collections.abc import Callable
 
 from . import constant_rules, layout, releases
+from .changes import assigned_fields, call_parts, changes, ends_objects, field, owner, runs_other_code
 from .flow_analysis import every, variable
 from .inequalities import UNKNOWN, Env, Sum, join, number, only, plus, times
 from .inference import Core
-from .symbol_table import CheckError, Local, UserType, Word, value_parts
+from .symbol_table import CheckError, Local, UserType, Word
 
 FLIP = {"lt": "ge", "ge": "lt", "le": "gt", "gt": "le", "eq": "ne", "ne": "eq"}
 SWAP = {"lt": "gt", "gt": "lt", "le": "ge", "ge": "le", "eq": "eq", "ne": "ne"}
@@ -26,7 +27,10 @@ def const_int(checker, core: Core) -> int | None:
     p, v = core.feature.parameters[0], core.values[0]
     if p.takes in ("Number", "Character") and v.text.isdecimal():
         return -int(v.text) if p.has("negative") else int(v.text)
-    return v.const_value if isinstance(v, Local) else None
+    if not isinstance(v, Local):
+        return None
+    v.asked = True
+    return v.const_value
 
 
 def check_range_override(word: Word, own: dict, base: dict, base_word: str) -> None:
@@ -53,9 +57,8 @@ def type_iv(checker, ty_name: str | None) -> tuple[int, int] | None:
 
 
 def guards(feat) -> tuple[int | None, int | None]:
-    then_i = next((i for i, p in enumerate(feat.parameters) if p.guard is True), None)
-    else_i = next((i for i, p in enumerate(feat.parameters) if p.guard is False), None)
-    return then_i, else_i
+    """Which of its parameters a feature has where its condition is true, and which where it is false."""
+    return tuple(next((i for i, p in enumerate(feat.parameters) if p.guard is truth), None) for truth in (True, False))
 
 
 def converted(core: Core) -> Core | None:
@@ -76,41 +79,26 @@ def unwrap_expr(core: Core) -> Core:
     return core
 
 
-def call_parts(node: Core):
-    fn_idx = next((i for i, p in enumerate(node.feature.parameters)
-                   if p.takes == "Function" and not p.has("declares") and isinstance(node.values[i], dict)), None)
-    if fn_idx is None:
-        return None
-    fn = node.values[fn_idx]
-    arg_idx = next((i for i, p in enumerate(node.feature.parameters) if p.takes == "Arguments"), None)
-    vals = [v for i, (p, v) in enumerate(zip(node.feature.parameters, node.values))
-            if i != fn_idx and (p.takes == "value" or (p.takes == "Variable" and not p.has("declares")))]
-    recv = vals[0] if fn.get("object") and vals else None
-    args = node.values[arg_idx] if arg_idx is not None else (vals[1:] if fn.get("object") else vals)
-    return fn_idx, fn, recv, args
-
-
-def owner(types, fn: dict) -> UserType | None:
-    """The type that a function is a member of."""
-    name = f"{fn['module']}.{fn['name'].rpartition('.')[0]}" if fn.get("module") else ""
-    return types.generic.get(name) or types.get(name)
-
-
-def getter_key(types, fn: dict, base, name: str) -> tuple:
+def getter_key(types, fn: dict, base, name: str) -> tuple | None:
     """What a getter gives, read through `base`. Only code of a @native package changes the length that
     one of its types checks indexes against. A getter that gives nothing but fixed fields always gives the
-    same. Another one can give something else each time."""
+    same. Another one can give something else each time. One of a @native type that only reads fields has no key,
+    since another thread can change them between two reads that nothing is between, as in a ring."""
     found = owner(types, fn)
     if found is not None and not types.starting and any(
             each.get("gives") for each in found.functions.get(name, ()) if each.get("accessor") == "get"):
         return "fixed", base, name
-    kept = found is not None and found.shape and found.shape.get("native") and not fn.get("virtual") and any(
-        proof[1] == name for each in found.functions.values() for one in each for proof in one.get("proven", ()))
-    return "prop" if kept else "computed", base, name
+    native = found is not None and found.shape and found.shape.get("native")
+    if native and not fn.get("virtual") and any(
+            proof[1] == name for each in found.functions.values() for one in each for proof in one.get("proven", ())):
+        return "prop", base, name
+    return None if native and fn.get("result_range") else ("computed", base, name)
 
 
 def expr_key(node, checker):
     """The variable that an expression reads, or the field or getter that it reads through one."""
+    if isinstance(node, Local) and node.by_ref:  # a place of the caller's, which other code can assign
+        return "stored", node, ""
     if isinstance(node, Local):
         return node if node.module is None and not node.boxed and not node.weak else None
     if not isinstance(node, Core) or node.values is None:
@@ -127,24 +115,21 @@ def expr_key(node, checker):
     if found is None or releases.is_weak_expr(types, cur) or (base := expr_key(found, checker)) is None:
         return None
     whole = None if types.starting else (types[found.type].shape or {}).get("fixed", {}).get(name)
-    fixed = whole is not None and (types[cur.type].heap or whole and steady(types, cur.type))
+    kind = types[cur.type]  # an index writes to what an immutable structure looks at, not to the structure
+    fixed = whole is not None and (kind.heap or (whole or isinstance(kind, UserType)) and steady(types, cur.type))
     return "fixed" if fixed else "stored", base, name
 
 
 def steady(types, name: str) -> bool:
-    """Whether a value of this type changes only where its variable or field is assigned. A method can change
+    """Whether a value of this type changes only where its variable or field is assigned. A @mut method can change
     a structure in place."""
     type = types[name]
-    return type.heap or type.native or not (isinstance(type, UserType) or type.abstract) and all(
+    if isinstance(type, UserType) and not type.heap:
+        return bool(type.shape.get("immutable")) and all(
+            steady(types, type.of(each)) for _, each in type.shape.get("layout_fields", ()))
+    return type.heap or type.native or not type.abstract and all(
         steady(types, each) for given in type.arguments.values()
         for each in (given if isinstance(given, tuple) else (given,)))
-
-
-def field(node: Core) -> tuple[Core | None, str]:
-    """The object that a node reads a field of, and the field's name."""
-    parameters = node.feature.parameters
-    name = next((v.text for p, v in zip(parameters, node.values) if p.has("memberOf") and isinstance(v, Word)), "")
-    return next((v for p, v in zip(parameters, node.values) if name and p.takes == "value"), None), name
 
 
 def rooted(*bases) -> Callable[[object], bool]:
@@ -179,45 +164,6 @@ def assigned_locals(node, types=None) -> set[Local]:
     return out
 
 
-def may_mutate_props(node: Core, checker) -> bool:
-    """Whether what `node` calls may change what a field or a getter gives. An index read or written in a
-    type of a @native package changes neither, unless it can release an object. A method that only has
-    values without objects doesn't either."""
-    if node.feature.callable == "apply":
-        return True
-    if node.feature.callable in ("reference", "bound") or (parts := call_parts(node)) is None:
-        return False
-    _, fn, recv, args = parts
-    kind, name = owner(checker.types, fn), fn["name"].rpartition(".")[2]
-    counted = any(isinstance(each, Core) and each.type and checker.types[each.type].reference_counted for each in args)
-    if kind is not None and kind.shape and kind.shape.get("native") and not fn.get("virtual"):
-        if fn.get("accessor") == "get" and fn.get("result_range") or not counted and any(
-                proof[0] == "index" and name in (proof[2], each["name"].rpartition(".")[2])
-                for functions in kind.functions.values() for each in functions for proof in each.get("proven", ())):
-            return False
-    return counted or bool(fn.get("object")) and (fn.get("mutating") and not apart(recv, checker) or any(
-        reaches(checker.types, each.type) for each in (recv, *args) if isinstance(each, (Core, Local))))
-
-
-def apart(value, checker) -> bool:
-    """Whether a value is in an element of an array or a list, which nothing is known about here: it can only be
-    known by another name in a method of a structure, whose `self` can be that element."""
-    types, own = checker.types, checker.table.owner
-    while isinstance(value, Core) and value.values and (own is None or types[own].heap):
-        first = value.values[0]
-        if value.feature.otherwise or isinstance(first, Core) and first.type and types[first.type].native:
-            return True
-        value = layout.projected(types, value)
-    return False
-
-
-def reaches(types, name: str) -> bool:
-    """Whether a value of this type has an object or an address in it."""
-    type = types[name]
-    return type.reference_counted or type.heap or type.native or any(
-        reaches(types, each) for each in releases.inside(type))
-
-
 def form(node: Core, env: Env, checker) -> Sum | None:
     """The value of an integer expression as a sum. One that can wrap around, or that nothing is
     known about, is a number that can be any of its type."""
@@ -243,7 +189,7 @@ def form(node: Core, env: Env, checker) -> Sum | None:
     role = cur.feature.bounds
     if (inner := converted(cur)) is not None:
         made = form(inner, env, checker) or number(*t_iv)
-    elif role not in ("plus", "minus", "times", "bitAnd") or len(cur.values) != 2:
+    elif role not in ("plus", "minus", "times", "bitAnd", "rightShift") or len(cur.values) != 2:
         return number(*t_iv)
     else:
         a, b = (form(each, env, checker) for each in cur.values)
@@ -253,6 +199,9 @@ def form(node: Core, env: Env, checker) -> Sum | None:
             made = plus(a, b, 1 if role == "plus" else -1)
         elif role == "times":
             made = times(a, b) if a[1] == a[2] and b[1] == b[2] else number(min(prods), max(prods))
+        elif role == "rightShift":  # by a count that the type has, a value keeps its sign and never grows
+            count = lb[0] if 0 <= lb[0] == lb[1] < (t_iv[1] - t_iv[0]).bit_length() else 0
+            made = number(la[0] >> count, la[1] >> count) if count else number(min(la[0], 0), max(la[1], 0))
         else:
             made = (number(0, min(high for low, high in (la, lb) if low >= 0)) if la[0] >= 0 or lb[0] >= 0
                     else number(*t_iv))
@@ -283,43 +232,11 @@ def compared(node: Core, op: str, env: Env, checker) -> tuple[str, Sum] | None:
     return (SWAP[op], plus(b, a, -1)) if op in ("gt", "ge") else (op, plus(a, b, -1))
 
 
-def changes(code, checker) -> set[str] | None:
-    """The names of the fields that running `code`, or releasing what it leaves behind, may change,
-    or None where that may be any field."""
-    names: set[str] = set()
-    for node in every(code):
-        if may_mutate_props(node, checker) or (made := assigned_fields(node, checker)) is None:
-            return None
-        names |= made
-    return None if releases.runs_code(checker.types, code) else names
-
-
-def assigned_fields(node: Core, checker) -> set[str] | None:
-    """The names of the fields that a node assigns, or None where that may change more: what a getter of a
-    @native package gives, a structure, which a method can have by another name, or all that the
-    destructor of an object changes."""
-    types, names = checker.types, set()
-    for p_i, _ in node.feature.assigns:
-        if isinstance(place := node.values[p_i], Core):
-            root = variable(place, True) or layout.root_value_local(types, place)
-            if root is None or root.by_ref:
-                (found, name), kind = field(place), types[place.type]
-                known = not apart(place, checker)
-                if known and (found is None or not types[found.type].heap) or not kind.heap and (
-                        kind.instance_of is not None or value_parts(kind)) or known and any(
-                        each.shape.get("native") for each in types.chain(found.type)):
-                    return None
-                names |= {name} if known else set()
-            if not releases.quiet(types, place.type):
-                return None
-    return names
-
-
 def settled(env: Env, code, checker) -> Env:
     """`env` for an expression that has run. The target picks the order in which it works out operands, so
     where one of them can change a field, another can have read it before or after that. The value that a
     getter of the program's own gives is the last thing that it can have changed."""
-    moving = [n for n in every(code) if may_mutate_props(n, checker) or assigned_fields(n, checker) != set()]
+    moving = [n for n in every(code) if runs_other_code(checker.types, n) or assigned_fields(checker.types, n) != set()]
     own = expr_key(moving[0], checker) if len(moving) == 1 else None
     if not moving or own is not None and all(rooted(key)(own) for n in every(code) if isinstance(
             key := expr_key(n, checker), tuple)):
@@ -332,7 +249,7 @@ def settled(env: Env, code, checker) -> Env:
 def refine(env: Env, cond: Core, truth: bool, checker) -> Env:
     """What is known where `cond` is `truth`, once what it has made is released."""
     out = refined(env, cond, truth, checker)
-    if releases.runs_code(checker.types, cond):
+    if ends_objects(checker.types, cond):
         forget(out, None)
     return out
 
@@ -347,7 +264,7 @@ def refined(env: Env, cond: Core, truth: bool, checker) -> Env:
         last = cond.feature.logic == "conjunction"  # what the first has to be for the second to run
         out = refine(env, first, last, checker)
         out.drop(rooted(*assigned_locals(second, checker.types)))
-        forget(out, changes(second, checker))
+        forget(out, changes(checker.types, second))
         out = refine(out, second, truth, checker)
         return out if truth is last else join([refine(env, first, truth, checker), out])
     out, op = env.copy(), cond.feature.bounds
@@ -380,7 +297,8 @@ def constant(core: Core, code: str = "E0118", message: str = "", types=None, all
     if req_cat is not None and types is not None and core.type:
         ct = types.get(core.type)
         if ct is not None and req_cat not in ct.categories:
-            raise CheckError(core.word, code, msg)
+            raise CheckError(core.word, code, f"this value is stored in the program, and "
+                                              f"'{types.language.spell(core.type)}' can't be")
     has_type = any(p.takes == "TypeName" for p in core.feature.parameters)
     if has_type and types is not None and (named := layout.static_field(types, core)) and not named[2]:
         raise CheckError(core.word, code, msg)

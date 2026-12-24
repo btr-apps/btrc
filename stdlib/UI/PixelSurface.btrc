@@ -2,8 +2,70 @@
 
 const i64 MAX_SURFACE_DIM = 16384;
 const i64 BYTES_PER_PIXEL = 4;
+/// Less than this of a color can't be seen, so it isn't drawn.
+const f64 MIN_ALPHA = 0.001;
 /// A buffer that has to grow takes half as much again as the frame needs, so dragging a window wider seldom grows it.
 const i64 FRAME_BUFFER_ROOM = 2;
+
+/// Writes the packed `0xRRGGBBAA` pixel whose bytes start at `at`, if `pixels` has them.
+@inline @realtime void storePixel(MemoryRange<u8> pixels, i64 at, u32 rgba) {
+	i64 i1 = at + 1;
+	i64 i2 = at + 2;
+	i64 i3 = at + 3;
+	if (at >= 0 && at < pixels.length && i1 >= 0 && i1 < pixels.length && i2 >= 0 && i2 < pixels.length && i3 >= 0 && i3 < pixels.length) {
+		pixels[at] = u8((rgba >> 24) & 0xFF);
+		pixels[i1] = u8((rgba >> 16) & 0xFF);
+		pixels[i2] = u8((rgba >> 8) & 0xFF);
+		pixels[i3] = u8(rgba & 0xFF);
+	}
+}
+
+/// Makes the pixels in the `length` bytes from `at` on the packed `0xRRGGBBAA` color `rgba`.
+@realtime void repeatPixel(MemoryRange<u8> pixels, i64 at, i64 length, u32 rgba) {
+	storePixel(pixels, at, rgba);
+	// Each copy doubles what is done, so a run takes a handful of them.
+	i64 done = BYTES_PER_PIXEL;
+	while (done < length) {
+		i64 more = Math.min(done, length - done);
+		pixels.tryCopyRange(at + done, pixels, at, more);
+		done += more;
+	}
+}
+
+/// Draws the red, green and blue of `rgba` over `count` pixels of an opaque `RGBA8` picture, from the pixel `first` on.
+/// `alpha` is how much of the color shows, from 0 to 1. Pixels that the picture doesn't have are left out.
+@realtime public void blendRun(MemoryRange<u8> pixels, i64 first, i64 count, u32 rgba, f64 alpha) {
+	i64 from = Math.max(0, first * BYTES_PER_PIXEL);
+	i64 to = Math.min((first + count) * BYTES_PER_PIXEL, pixels.length);
+	if (from >= to || !(alpha > MIN_ALPHA)) {
+		return;
+	}
+	if (alpha >= 1.0) {
+		repeatPixel(pixels, from, to - from, rgba | 0xFF);
+		return;
+	}
+	f64 left = 1.0 - alpha;
+	f64 r = f64((rgba >> 24) & 0xFF) * alpha;
+	f64 g = f64((rgba >> 16) & 0xFF) * alpha;
+	f64 b = f64((rgba >> 8) & 0xFF) * alpha;
+	for (i64 i = from; i < to; i += BYTES_PER_PIXEL) {
+		i64 i1 = i + 1;
+		i64 i2 = i + 2;
+		i64 i3 = i + 3;
+		if (i >= 0 && i < pixels.length && i1 >= 0 && i1 < pixels.length && i2 >= 0 && i2 < pixels.length && i3 >= 0 && i3 < pixels.length) {
+			pixels[i] = channel(r + f64(pixels[i]) * left);
+			pixels[i1] = channel(g + f64(pixels[i1]) * left);
+			pixels[i2] = channel(b + f64(pixels[i2]) * left);
+			pixels[i3] = 255;
+		}
+	}
+}
+
+/// `value`, which is from 0 to 255, as a whole number. A half goes up.
+@inline @realtime u8 channel(f64 value) {
+	i32 whole = i32(value);
+	return u8(Math.min(value - f64(whole) >= 0.5 ? whole + 1 : whole, 255));
+}
 
 /// The `RGBA8` pixels of one frame. A frame refers to its memory: `clone` makes one that nothing else changes.
 public struct RgbaFrame {
@@ -94,38 +156,12 @@ public struct RgbaFrame {
 		if (x < 0 || x >= self.frameW || y < 0 || y >= self.frameH) {
 			return;
 		}
-		i64 i0 = (y * self.frameW + x) * BYTES_PER_PIXEL;
-		i64 i1 = i0 + 1;
-		i64 i2 = i0 + 2;
-		i64 i3 = i0 + 3;
-		MemoryRange<u8> b = self.memory;
-		if (i0 >= 0 && i0 < b.length && i1 >= 0 && i1 < b.length && i2 >= 0 && i2 < b.length && i3 >= 0 && i3 < b.length) {
-			b[i0] = u8((rgba >> 24) & 0xFF);
-			b[i1] = u8((rgba >> 16) & 0xFF);
-			b[i2] = u8((rgba >> 8) & 0xFF);
-			b[i3] = u8(rgba & 0xFF);
-		}
+		storePixel(self.memory, (y * self.frameW + x) * BYTES_PER_PIXEL, rgba);
 	}
 
 	/// Fills the entire surface with packed `0xRRGGBBAA` color (`@realtime`).
 	@realtime public void clearRgba(u32 rgba) {
-		u8 r = u8((rgba >> 24) & 0xFF);
-		u8 g = u8((rgba >> 16) & 0xFF);
-		u8 bl = u8((rgba >> 8) & 0xFF);
-		u8 a = u8(rgba & 0xFF);
-		MemoryRange<u8> buf = self.memory;
-		i64 length = Math.min(self.byteLength, buf.length);
-		for (i64 off = 0; off < length; off += BYTES_PER_PIXEL) {
-			i64 i1 = off + 1;
-			i64 i2 = off + 2;
-			i64 i3 = off + 3;
-			if (off >= 0 && off < buf.length && i1 >= 0 && i1 < buf.length && i2 >= 0 && i2 < buf.length && i3 >= 0 && i3 < buf.length) {
-				buf[off] = r;
-				buf[i1] = g;
-				buf[i2] = bl;
-				buf[i3] = a;
-			}
-		}
+		repeatPixel(self.memory, 0, self.byteLength, rgba);
 	}
 
 	/// Returns an independent deep copy of this frame.

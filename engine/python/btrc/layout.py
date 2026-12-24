@@ -164,7 +164,8 @@ def size_of(types, name: str, inside: tuple[str, ...] = ()) -> int:
         size_of(types, each, (*inside, name)) for each in case if not each.isdecimal()) for case in cases))
 
 
-def check_size(checker, word: Word, name: str, stored: bool) -> None:
+def check_size(checker, word: Word, name: str, stored: bool,
+               advice: str = "put it in an object's field, or use a MemoryRange") -> None:
     """Refuses a value that is too large: a type can have so many bytes, and a variable on a thread's stack far
     fewer. The numbers are in @layout of the type of an array. What an instance of a generic function has was
     written by someone who doesn't know its types, so it isn't refused there."""
@@ -174,7 +175,7 @@ def check_size(checker, word: Word, name: str, stored: bool) -> None:
     if size > limit and not checker.table.own.get("types"):
         what = f"'{word.text}'" if word.text.isidentifier() else "this"
         raise CheckError(word, "E0103", f"{what} takes {size} bytes, and {limit} is the most " + (
-            "a type can have" if stored else "on the stack: put it in an object's field, or use a MemoryRange"))
+            "a type can have" if stored else f"on the stack: {advice}"))
 
 
 def synthesize_memberwise_ctor(loaded: Language, whole: list, declared: dict) -> tuple[list, str]:
@@ -327,11 +328,10 @@ def check_mutating_call(checker, core: Core, function: dict, word: Word) -> None
 
 def is_mutating(core: Core) -> bool:
     """Whether `core` is a mutating member definition or a call to a mutating member."""
-    ps = list(zip(core.feature.parameters, core.values or ()))
     if "Function" in core.feature.declares:
-        return any(p.has("self") and isinstance(v, Local) and v.by_ref for p, v in ps)
-    return any(p.takes == "Function" and not p.has("declares") and isinstance(v, dict)
-               and v.get("mutating") for p, v in ps)
+        return any(p.has("self") and isinstance(v, Local) and v.by_ref
+                   for p, v in zip(core.feature.parameters, core.values or ()))
+    return core.values is not None and bool(releases.called(core).get("mutating"))
 
 
 def is_mut_receiver(core: Core, param) -> bool:

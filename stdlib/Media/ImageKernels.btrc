@@ -1,24 +1,10 @@
 //! ImageKernels: portable `@gpu(compute)` color conversion kernels targeting Metal, WGSL, SPIR-V, DXIL, and CUDA.
 
-@inline @realtime f32 clampZeroOne(f32 v) {
-	return v > 0.0 ? (v < 1.0 ? v : 1.0) : 0.0;
-}
-
-/// Fast full-f32-precision linear -> sRGB OETF using `sqrt` and 3 Newton steps on `y^3 = x * sqrt(sqrt(x))`.
+/// A linear channel, brought into its range from 0 to 1, as sRGB. It has the same bits on the CPU and on every target but
+/// WGSL.
 @inline @realtime f32 gpuLinearToSrgbScalar(f32 x) {
-	f32 c = clampZeroOne(x);
-	if (c <= 0.0031308) {
-		return c * 12.92;
-	}
-	f32 s1 = sqrt(c);
-	f32 s2 = sqrt(s1);
-	f32 s3 = sqrt(s2);
-	f32 rhs = c * s2;
-	f32 y = s2 * s3;
-	y = (2.0 * y + rhs / (y * y)) / 3.0;
-	y = (2.0 * y + rhs / (y * y)) / 3.0;
-	y = (2.0 * y + rhs / (y * y)) / 3.0;
-	return 1.055 * y - 0.055;
+	f32 c = clamp(x, 0.0, 1.0);
+	return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 0.41666666) - 0.055;
 }
 
 /// Multiplies each RGBA32F pixel's RGB channels by a 3x3 color transform matrix (preserving alpha).
@@ -39,8 +25,5 @@
 		return;
 	}
 	f32x4 px = src[idx];
-	f32 r = gpuLinearToSrgbScalar(px.x);
-	f32 g = gpuLinearToSrgbScalar(px.y);
-	f32 b = gpuLinearToSrgbScalar(px.z);
-	dst[idx] = f32x4(r, g, b, px.w);
+	dst[idx] = f32x4(gpuLinearToSrgbScalar(px.x), gpuLinearToSrgbScalar(px.y), gpuLinearToSrgbScalar(px.z), px.w);
 }

@@ -1,28 +1,20 @@
 //! POSIX monotonic/wall clock and EINTR-safe sleep provider for `Library.System.Clock`.
 
-import Interop.Posix.Process;
+import Library.Interop.Posix.Process;
 import Library.System.Error;
 
 /// Monotonic clock reading in nanoseconds.
-i64 clockMonotonicNanos() {
-	try {
-		return monotonicNanos();
-	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e);
-	}
+@realtime i64 platformMonotonicNanos() {
+	return monotonicNanos();
 }
 
 /// Real-time wall clock in nanoseconds since the Unix epoch.
-i64 clockRealtimeNanos() {
-	try {
-		return wallNanos();
-	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e);
-	}
+@realtime i64 platformRealtimeNanos() {
+	return wallNanos();
 }
 
 /// Suspends the calling thread for at least `nanos` nanoseconds, retrying on `EINTR`.
-void clockSleepNanos(i64 nanos) {
+void platformSleepNanos(i64 nanos) {
 	try {
 		sleepNanos(nanos);
 	} catch (PlatformError e) {
@@ -31,7 +23,7 @@ void clockSleepNanos(i64 nanos) {
 }
 
 /// Suspends the calling thread for up to `millis` milliseconds in the OS kernel (`@noThrow @send`).
-@noThrow @send void clockWaitMillisSend(i64 millis) {
+@noThrow @send void platformWaitMillisSend(i64 millis) {
 	if (millis <= 0) {
 		return;
 	}

@@ -1,25 +1,14 @@
-# The icon table, OS-dispatched services, platform module filtering, and macOS AppKit SDK bindings.
-
-[[generate]]
-module = "Library.UI.IconCatalog"
-schema = ["tables/icons.btrd"]
-template = "tables/icons_emit.btrd"
-
-[[generate]]
-module = "Library.UI.Services.PlatformServices"
-os = ["macos"]
-schema = ["tables/ui_backend_marker.btrd"]
-template = "tables/services_macos.btrd"
-
-[[generate]]
-module = "Library.UI.Services.PlatformServices"
-os = ["ios", "ipados", "linux", "windows", "android", "web"]
-schema = ["tables/ui_backend_marker.btrd"]
-template = "tables/services_fallback.btrd"
+# The services of each system, platform module filtering, and macOS AppKit SDK bindings.
 
 [[platform.modules]]
+module = "Library.UI.Services.PlatformServices"
+os = ["macos"]
+file = "Services/AppKitServices.btrc"
+
+[[platform.modules]]
+module = "Library.UI.Services.PlatformServices"
 os = ["ios", "ipados", "linux", "windows", "android", "web"]
-modules = ["Services/FallbackServices.btrc"]
+file = "Services/FallbackServices.btrc"
 
 [[platform.modules]]
 os = ["macos"]
@@ -27,14 +16,12 @@ modules = [
 	"Backends/AppKitControls.btrc",
 	"Backends/AppKitCapture.btrc",
 	"Backends/AppKitBackend.btrc",
-	"Services/AppKitServices.btrc",
 ]
 
 [[native.bindings]]
 module = "Library.UI.RawCoreAnimation"
 os = ["macos"]
-conventions = "ca_ui"
-conventions-file = "ca_ui.btrd"
+conventions = "apple"
 sdk-header = [
 	"QuartzCore/CATransaction.h",
 ]
@@ -58,7 +45,7 @@ sdk-header = [
 	"Foundation/NSGeometry.h", "Foundation/NSValue.h",
 	"AppKit/NSGraphics.h", "AppKit/NSAppearance.h", "AppKit/NSApplication.h",
 	"AppKit/NSWindow.h", "AppKit/NSResponder.h", "AppKit/NSViewController.h",
-	"AppKit/NSView.h", "AppKit/NSControl.h", "AppKit/NSButton.h",
+	"AppKit/NSAccessibilityProtocols.h", "AppKit/NSView.h", "AppKit/NSControl.h", "AppKit/NSButton.h",
 	"AppKit/NSTextField.h", "AppKit/NSSearchField.h", "AppKit/NSSlider.h",
 	"AppKit/NSSwitch.h", "AppKit/NSPopUpButton.h", "AppKit/NSSegmentedControl.h",
 	"AppKit/NSProgressIndicator.h", "AppKit/NSLevelIndicator.h",
@@ -90,6 +77,7 @@ symbols = [
 	"NSView.setHidden:",
 	"NSView.setAlphaValue:", "NSView.flipped", "NSView.setWantsLayer:", "NSView.layer",
 	"NSView.displayIfNeeded", "NSView.layoutSubtreeIfNeeded",
+	"NSAccessibility.setAccessibilityLabel:", "NSAccessibility.accessibilityLabel",
 	"NSControl.setEnabled:", "NSControl.setStringValue:", "NSControl.stringValue",
 	"NSControl.setDoubleValue:", "NSControl.doubleValue", "NSControl.setFont:",
 	"NSControl.setTarget:", "NSControl.setAction:", "NSControl.performClick:", "NSControl.sendAction:to:",
@@ -105,7 +93,7 @@ symbols = [
 	"NSProgressIndicator.setMinValue:", "NSProgressIndicator.setMaxValue:", "NSProgressIndicator.setDoubleValue:",
 	"NSProgressIndicator.doubleValue", "NSProgressIndicator.setIndeterminate:", "NSProgressIndicator.setStyle:",
 	"NSLevelIndicator.setMinValue:", "NSLevelIndicator.setMaxValue:", "NSLevelIndicator.setWarningValue:", "NSLevelIndicator.setCriticalValue:",
-	"NSImage.init", "NSImage.addRepresentation:", "NSImage.setSize:",
+	"NSImage.initWithSize:", "NSImage.addRepresentation:",
 	"NSImage.imageWithSystemSymbolName:accessibilityDescription:",
 	"NSBitmapImageRep.initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bitmapFormat:bytesPerRow:bitsPerPixel:",
 	"NSBitmapImageRep.initWithCGImage:", "NSBitmapImageRep.CGImage",

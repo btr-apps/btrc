@@ -39,7 +39,7 @@ const i32 DRIVER_MAX_POLL_TIMEOUT_MS = 1000;
 
 /// Validates an output file path against empty strings, trailing separators, `.`/`/`/`\` targets, control/DEL bytes, `..` or drive-relative traversal, and ancestor/leaf symlinks (supporting both `/` and `\` separators).
 public void validateDriverOutputPath(string path) {
-	if (path.isEmpty || path == "." || path == "/" || path == "\\" || Path.hasTrailingSeparator(path)) {
+	if (path.isEmpty || path == "." || path == "/" || path == "\\" || Path.hasTrailingSeparator(path, PathStyle.Windows)) {
 		throw InvalidArgumentError("output path must be a non-empty file path without trailing separator");
 	}
 	for (i64 i = 0; i < path.length; i += 1) {
@@ -55,7 +55,7 @@ public void validateDriverOutputPath(string path) {
 			throw InvalidArgumentError("output path must contain a filename component after drive prefix");
 		}
 	}
-	Vector<string> parts = Path.split(checkPath);
+	Vector<string> parts = Path.split(checkPath, PathStyle.Windows);
 	if (parts.isEmpty) {
 		throw InvalidArgumentError("output path must contain a filename component");
 	}
@@ -428,6 +428,18 @@ public class UiDriver {
 		return UiDriver.okResponse(JSONValue.Object(res), reqId);
 	}
 
+	/// Releases a press at `(x, y)`, and adds to `answer` whether the app took both, and if only the press, why.
+	private JSONValue release(bool pressed, f64 x, f64 y, i64 timestampNanos, Map<string, JSONValue> answer) {
+		bool held = self.target.pressedNode != null;
+		bool released = self.target.dispatchEvent(UiSyntheticEvent.PointerUp(x, y, timestampNanos));
+		answer["dispatched"] = JSONValue.Bool(released);
+		if (pressed && !released) {
+			string wentAway = "the target went away before the release: it was removed, disabled or hidden";
+			answer["reason"] = JSONValue.Text(held ? "the release was over something else than the press" : wentAway);
+		}
+		return JSONValue.Object(answer);
+	}
+
 	private JSONValue dispatchClickParams(Map<string, JSONValue> params) {
 		u64? named = self.namedNode(params);
 		if (named != null) {
@@ -437,9 +449,8 @@ public class UiDriver {
 		f64 x = UiDriver.requireFiniteParam(params, "x");
 		f64 y = UiDriver.requireFiniteParam(params, "y");
 		i64 ts = platformMonotonicNanos();
-		self.target.dispatchEvent(UiSyntheticEvent.PointerDown(x, y, ts));
-		bool ok = self.target.dispatchEvent(UiSyntheticEvent.PointerUp(x, y, ts + 1));
-		return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "x": JSONValue.Number(x), "y": JSONValue.Number(y)});
+		bool pressed = self.target.dispatchEvent(UiSyntheticEvent.PointerDown(x, y, ts));
+		return self.release(pressed, x, y, ts + 1, {"x": JSONValue.Number(x), "y": JSONValue.Number(y)});
 	}
 
 	private JSONValue dispatchDragParams(Map<string, JSONValue> params) {
@@ -457,14 +468,13 @@ public class UiDriver {
 			steps = parsedSteps;
 		}
 		i64 baseTs = platformMonotonicNanos();
-		self.target.dispatchEvent(UiSyntheticEvent.PointerDown(x0, y0, baseTs));
+		bool pressed = self.target.dispatchEvent(UiSyntheticEvent.PointerDown(x0, y0, baseTs));
 		for (i64 i = 1; i <= steps; i += 1) {
 			f64 t = f64(i) / f64(steps);
 			f64 inv = 1.0 - t;
 			self.target.dispatchEvent(UiSyntheticEvent.PointerMove(inv * x0 + t * x1, inv * y0 + t * y1, baseTs + i));
 		}
-		bool ok = self.target.dispatchEvent(UiSyntheticEvent.PointerUp(x1, y1, baseTs + steps + 1));
-		return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "steps": JSONValue.Int(steps)});
+		return self.release(pressed, x1, y1, baseTs + steps + 1, {"steps": JSONValue.Int(steps)});
 	}
 
 	private JSONValue dispatchSingleEvent(string kind, Map<string, JSONValue> params) {

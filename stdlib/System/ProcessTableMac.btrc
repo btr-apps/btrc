@@ -1,0 +1,91 @@
+//! The processes of macOS, from `libproc`.
+
+import Library.Interop.Posix.Process;
+import Library.System.ProcessFacts;
+import Library.System.RawLibproc;
+import Library.System.RawPosix;
+
+const i64 MICROS_PER_SECOND = 1000000;
+
+/// Room for processes that start while the list is made.
+const i64 SPARE_PROCESSES = 64;
+
+bool canSeeProcesses() {
+	return true;
+}
+
+/// Reads what there is to know about `pid`, or returns `null` if it's gone or belongs to another user.
+ProcessFacts? readProcessFacts(i32 pid) {
+	MacProcessInfo info = MacProcessInfo();
+	// With 1 it also finds a process that has ended and that nobody has waited for.
+	if (proc_pidinfo(pid, i32(PROC_PIDTBSDINFO()), 1, info.asView(), i32(MacProcessInfo.byteSize())) <= 0) {
+		return null;
+	}
+	i32 session = 0;
+	bool hasEnded = false;
+	try {
+		session = getsid(pid);
+	} catch (PlatformError ended) {
+		// macOS tells the session of no process that has ended.
+		hasEnded = true;
+	}
+	return ProcessFacts(pid, i32(info.parent()), i32(info.group()), session, info.startSec() * MICROS_PER_SECOND + info.startMicros(), hasEnded);
+}
+
+/// Whether the child `pid` of this program belongs to another run. All of them do, because macOS gives every process that has lost its
+/// parent to process 1.
+bool? belongsToAnotherRun(i32 pid) {
+	return true;
+}
+
+/// The number of every process, the newest first.
+Vector<i32> processNumbers() {
+	Vector<i32> found = [];
+	MemoryRange<i32> numbers = MemoryRange.allocate<i32>(i64(proc_listallpids(null, 0)) + SPARE_PROCESSES);
+	i32 count = proc_listallpids(numbers.asBytes(), i32(numbers.asBytes().length));
+	for (i64 i = 0; i < i64(count); i += 1) {
+		if (numbers[i] > 0) {
+			found.push(numbers[i]);
+		}
+	}
+	return found;
+}
+
+/// What a process that holds the writing end of the pipe of `reader` shows for it.
+string pipeName(i32 reader) {
+	MacPipeInfo info = MacPipeInfo();
+	proc_pidfdinfo(processId(), reader, i32(PROC_PIDFDPIPEINFO()), info.asView(), i32(MacPipeInfo.byteSize()));
+	return f"{info.otherEnd()}";
+}
+
+/// Whether `pid` holds the writing end of one of the pipes `names`, or `null` if it doesn't say, because it's ending or has ended.
+bool? holdsPipe(i32 pid, Vector<string> names) {
+	MacProcessInfo process = MacProcessInfo();
+	if (proc_pidinfo(pid, i32(PROC_PIDTBSDINFO()), 0, process.asView(), i32(MacProcessInfo.byteSize())) <= 0) {
+		return null;
+	}
+	MacPipeInfo info = MacPipeInfo();
+	for (i32 fd = 0; fd < i32(process.descriptors()); fd += 1) {
+		if (proc_pidfdinfo(pid, fd, i32(PROC_PIDFDPIPEINFO()), info.asView(), i32(MacPipeInfo.byteSize())) > 0 && names.contains(f"{info.end()}")) {
+			return true;
+		}
+	}
+	// If it has ended meanwhile, it had no pipe any more when it was asked.
+	return proc_pidinfo(pid, i32(PROC_PIDTBSDINFO()), 0, process.asView(), i32(MacProcessInfo.byteSize())) > 0 ? false : null;
+}
+
+/// Ends the process `seen` if it's still the same. Returns `false` if this program may not do that.
+bool endProcess(ProcessFacts seen) {
+	ProcessFacts? now = readProcessFacts(seen.pid);
+	if (now == null || !seen.isUnchanged(now)) {
+		return true;
+	}
+	// macOS has no descriptor for a process. If it ended between the last call and this one, and the system had given out all other
+	// numbers since, this would hit another process.
+	try {
+		sendSignal(seen.pid, i32(SIGKILL()));
+		return true;
+	} catch (PlatformError e) {
+		return e.code != i32(EPERM());
+	}
+}
