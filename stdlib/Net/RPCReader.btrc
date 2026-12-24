@@ -1,0 +1,163 @@
+//! RPCReader: finds the messages of JSON-RPC in a stream, one a line or with a `Content-Length:` header.
+
+import Library.Core.Bytes.{ASCII, ByteStream};
+import Library.Core.Data.{JSON, JSONRPC};
+import Library.Core.Text.UTF8;
+import Library.Net.ReceiveBuffer;
+
+const i64 RPC_READ_BYTES = 65536;
+const i64 RPC_MAX_HEADER_BYTES = 16384;
+const string RPC_LENGTH_HEADER = "content-length";
+
+/// Reads the messages of a client or a server. One thread at a time can read, and it can be another one than the thread that
+/// writes, if the stream allows that.
+///
+/// A message is a line, as MCP has it, or comes behind a header with its length, as in the language server protocol:
+/// `Content-Length: 52`, an empty line, then 52 bytes. A stream can have both.
+///
+/// ```btrc
+/// import Library.Core.Data.{JSON, JSONRPC};
+/// import Library.Net.RPCReader;
+/// import Library.System.{StdioStream, Terminal};
+///
+/// /// Answers each request on standard input with its method, until the input ends.
+/// void main() {
+/// 	StdioStream stream = Stdio.stream();
+/// 	try {
+/// 		RPCReader.serve(stream, (message) => JSONRPC.result(JSONValue.Int(1), JSONValue.Text(RPCRequest.parse(message).method)));
+/// 	} finally {
+/// 		stream.close();
+/// 	}
+/// }
+/// ```
+public class RPCReader {
+	private const IByteStream source;
+	private const i64 maxBytes;
+	private ReceiveBuffer incoming = ReceiveBuffer(RPC_READ_BYTES);
+	/// Whether the last message had a header. Its answer then has one too.
+	public bool hasHeader = false;
+
+	/// Reads from `source` messages of at most `maxBytes` bytes.
+	public RPCReader(IByteStream source, i64 maxBytes = 64 * 1024 * 1024) {
+		if (maxBytes < 1) {
+			throw InvalidArgumentError("a message has at least one byte");
+		}
+		self.source = source;
+		self.maxBytes = maxBytes;
+	}
+
+	/// The message as it goes into a stream: with a header, or as a line.
+	public static string framed(string message, bool hasHeader) {
+		return hasHeader ? f"Content-Length: {message.length}\r\n\r\n{message}" : f"{message}\n";
+	}
+
+	/// Answers each message of `stream` with what `answer` returns for it, in the form that it came in, until the stream ends.
+	/// Null is no answer. A message that is no UTF-8 is answered with an error. Returns how many others there were.
+	public static i64 serve(IByteStream stream, Function<string?(string)> answer) {
+		RPCReader reader = RPCReader(stream);
+		i64 count = 0;
+		string? message = reader.nextFor(stream);
+		while (message != null) {
+			string? said = answer(message);
+			if (said != null) {
+				stream.writeAll(RPCReader.framed(said, reader.hasHeader).toBytes());
+			}
+			count += 1;
+			message = reader.nextFor(stream);
+		}
+		return count;
+	}
+
+	private string? nextFor(IByteStream stream) {
+		while (true) {
+			try {
+				return self.next();
+			} catch (EncodingError wrong) {
+				stream.writeAll(RPCReader.framed(JSONRPC.error(JSONValue.Null, RPCError.Parse, wrong.message()), self.hasHeader).toBytes());
+			}
+		}
+		return null;
+	}
+
+	/// The next message, or null at the end of the stream. Throws a `FormatError` for a header that can't be read, and for a
+	/// message that is too long or cut off. Throws an `EncodingError` for a message that is no UTF-8, and then reads the next one.
+	@send public string? next() {
+		while (true) {
+			MemoryRange<u8>? line = self.line(self.maxBytes);
+			if (line == null) {
+				return null;
+			}
+			i64 start = 0;
+			while (start < line.length && ASCII.isSpace(line[start])) {
+				start += 1;
+			}
+			if (start < line.length) {
+				self.hasHeader = line[start] != '{' && line[start] != '[';
+				return self.hasHeader ? self.body(self.lengthFrom(line)) : string.fromBytes(line.sliceFrom(start)).trim();
+			}
+		}
+		return null;
+	}
+
+	/// The length that a header gives whose first line is `first`. This reads up to the empty line behind it.
+	@send private i64 lengthFrom(MemoryRange<u8> first) {
+		i64? length = null;
+		i64 size = 0;
+		MemoryRange<u8>? line = first;
+		while (line != null) {
+			string field = UTF8.decodeLossy(line).trim();
+			if (field.isEmpty) {
+				break;
+			}
+			i64 colon = field.indexOf(":");
+			size += field.length;
+			if (colon < 1 || size > RPC_MAX_HEADER_BYTES) {
+				throw FormatError(colon < 1 ? "a line of a message's header has no ':'" : "the header of a message is too long");
+			}
+			if (field.slice(0, colon).trim().toLowerASCII() == RPC_LENGTH_HEADER) {
+				string digits = field.slice(colon + 1, field.length).trim();
+				i64? given = digits.startsWith("+") ? null : digits.parseI64();
+				if (length != null || given == null || given < 1 || given > self.maxBytes) {
+					throw FormatError(length != null ? "a message has two Content-Length headers" : f"the length of a message can't be '{digits}'");
+				}
+				length = given;
+			}
+			line = self.line(RPC_MAX_HEADER_BYTES);
+		}
+		if (line == null || length == null) {
+			throw FormatError(line == null ? "the stream ended in the header of a message" : "a message has no Content-Length header");
+		}
+		return length;
+	}
+
+	@send private string body(i64 length) {
+		while (self.incoming.length < length) {
+			if (!self.fill(length - self.incoming.length)) {
+				throw FormatError(f"the stream ended after {self.incoming.length} of the {length} bytes of a message");
+			}
+		}
+		return string.fromBytes(self.incoming.take(length));
+	}
+
+	/// The next line without its end. What stands behind the last line end is a line too. It holds until the next one is read.
+	@send private MemoryRange<u8>? line(i64 most) {
+		i64 length = self.incoming.find("\n");
+		while (length < 0 && self.incoming.length <= most) {
+			if (!self.fill(1)) {
+				return self.incoming.length == 0 ? null : self.incoming.take(self.incoming.length);
+			}
+			length = self.incoming.find("\n");
+		}
+		if (length < 0 || length > most) {
+			throw FormatError(f"a line of a message has more than {most} bytes");
+		}
+		return self.incoming.take(length + 1).sliceTo(length);
+	}
+
+	/// Reads what is there, and makes room for `wanted` bytes at least. Returns false at the end.
+	@send private bool fill(i64 wanted) {
+		i64 count = self.source.read(self.incoming.room(Math.max(wanted, RPC_READ_BYTES / 2)));
+		self.incoming.add(count);
+		return count > 0;
+	}
+}

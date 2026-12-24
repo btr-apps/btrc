@@ -249,10 +249,10 @@ public class ChannelHandshake {
 			self.sender = SecretStreamPush.initWithHeader(own.slice(0, SECRETSTREAM_KEY_BYTES), own.slice(SECRETSTREAM_KEY_BYTES, SECRETSTREAM_HEADER_BYTES));
 			self.receiver = SecretStreamPull.init(theirs.slice(0, SECRETSTREAM_KEY_BYTES), theirs.slice(SECRETSTREAM_KEY_BYTES, SECRETSTREAM_HEADER_BYTES));
 		} finally {
-			ConstantTime.wipe(secret);
-			ConstantTime.wipe(shared);
-			ConstantTime.wipe(own);
-			ConstantTime.wipe(theirs);
+			secret.wipe();
+			shared.wipe();
+			own.wipe();
+			theirs.wipe();
 			self.exchange.wipe();
 		}
 	}

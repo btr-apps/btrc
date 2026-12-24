@@ -113,11 +113,7 @@ public class Path {
 				return f"\\\\{raw[0]}";
 			}
 			string root = f"\\\\{raw[0]}\\{raw[1]}";
-			Vector<string> rest = Vector<string>(raw.length - 2);
-			for (i64 i = 2; i < raw.length; i += 1) {
-				rest.push(raw[i]);
-			}
-			Vector<string> stack = Path.collapseSegments(rest, true);
+			Vector<string> stack = Path.collapseSegments(raw.slice(2, raw.length), true);
 			if (stack.isEmpty) {
 				return root;
 			}
@@ -331,12 +327,8 @@ public class Path {
 			if (rawP[0].toLowerASCII() != rawB[0].toLowerASCII() || rawP[1].toLowerASCII() != rawB[1].toLowerASCII()) {
 				return normP;
 			}
-			for (i64 i = 2; i < rawP.length; i += 1) {
-				pParts.push(rawP[i]);
-			}
-			for (i64 i = 2; i < rawB.length; i += 1) {
-				bParts.push(rawB[i]);
-			}
+			pParts = rawP.slice(2, rawP.length);
+			bParts = rawB.slice(2, rawB.length);
 		} else if (pDrv) {
 			string pRest = normP.slice(2, normP.length);
 			string bRest = normB.slice(2, normB.length);
@@ -356,9 +348,7 @@ public class Path {
 		}
 		Vector<string> out = Vector<string>();
 		out.resize(bParts.length - common, "..");
-		for (i64 i = common; i < pParts.length; i += 1) {
-			out.push(pParts[i]);
-		}
+		out.extend(pParts.slice(common, pParts.length));
 		if (out.isEmpty) {
 			return ".";
 		}

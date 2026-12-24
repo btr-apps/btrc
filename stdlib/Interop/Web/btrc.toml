@@ -12,7 +12,6 @@ conventions = "web"
 idl = ["tables/web_system.webidl"]
 symbols = [
 	"Performance.now",
-	"Performance.timeOrigin",
 	"Date.now",
 	"Navigator.hardwareConcurrency",
 	"Navigator.userAgent",

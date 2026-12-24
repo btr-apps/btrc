@@ -51,7 +51,7 @@ struct DTypeStorage {
 }
 
 /// Whether `dt` is a floating-point scalar type (`F32`, `F16`, `BF16`).
-@inline @realtime public bool dtypeIsFloat(DType dt) {
+@inline @realtime bool dtypeIsFloat(DType dt) {
 	return dtypeStorage(dt).isFloat;
 }
 
@@ -283,7 +283,7 @@ StoredType? ggufStoredType(u32 code) {
 }
 
 /// How many bytes a number of this type takes in a GGUF header, or 0 for a text or an array.
-@inline @realtime public i64 ggufValueTypeBytes(GgufValueType type) {
+@inline @realtime i64 ggufValueTypeBytes(GgufValueType type) {
 	switch (type) {
 		case GgufValueType.UInt8, GgufValueType.Int8, GgufValueType.Bool:
 			return 1;

@@ -601,7 +601,7 @@ import Library.Core.Math.Int128;
 import Library.Core.Text.Regex;
 import Library.Core.Time.DateTime;
 import Library.Core.Time.Duration;
-import Library.System.Sync;
+import Library.Core.Concurrency.BlockingQueue;
 import Library.Testing.Expect;
 import Library.Testing.FrameBudget;
 import Library.Testing.Goals;

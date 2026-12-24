@@ -434,7 +434,7 @@ MemoryRange<u8> runRender(GpuDevice dev, ShaderModule vs, ShaderModule fs) {
 \t\t}
 \t\tverts.writeBytes(0, v);
 \t\tGpuCommandEncoder enc = dev.createCommandEncoder("scene");
-\t\tenc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(color.id, clearR = 0.125, clearG = 0.25, clearB = 0.5)], DepthStencilAttachmentDesc(depth.id)));
+\t\tenc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(color.id, clearColor = f32x4(0.125, 0.25, 0.5, 1.0))], DepthStencilAttachmentDesc(depth.id)));
 \t\tenc.setRenderPipeline(pipe.id);
 \t\tfor (i32 t = 0; t < 2; t += 1) {
 \t\t\tenc.bindBuffer(0, verts.id, i64(t) * 48);
@@ -767,7 +767,7 @@ class GpuLinuxLiveTests(unittest.TestCase):
         self.assertEqual(lines, [
             "compute differs by 0",
             "submit returns early: true, kernel ran: true, later write: 77",
-            "the shader's buffer 0 isn't bound",
+            "the shader's buffer 0 isn't bound (command 4, dispatch)",
             "allocations in 20 frames: 0",
         ])
 
