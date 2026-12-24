@@ -45,16 +45,16 @@ public class Array<T> implements IIterable<T> {
 
 	/// Creates a fixed array copied from any `IIterable<T>`.
 	public static Array<T> fromIterable(IIterable<T> items) {
-		i64 n = items.length;
 		Array<T> out = Array<T>(0);
+		i64 n = items.length;
 		if (n == 0) {
 			return out;
 		}
 		Storage<T> buf = Storage.withRoom<T>(n);
 		for (i64 i = 0; i < n; i += 1) {
 			Memory.initialize(buf.start, i, items.get(i));
+			buf.count += 1;
 		}
-		buf.count = n;
 		out.storage = buf;
 		return out;
 	}

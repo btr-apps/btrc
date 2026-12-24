@@ -140,8 +140,12 @@ public class WeightedCache<K : IEquatable, V> {
 		if (weight > self.budget) {
 			return false;
 		}
+		CacheEntry<K, V> entry = CacheEntry<K, V>(key, value, weight);
+		if (self.keyToSlot.has(key)) {
+			return self.put(key, value, weight); // a destructor that ran where the entry was made has put the key
+		}
 		self.evictUntilFits(weight, -1);
-		i64 slot = self.allocSlot(key, value, weight);
+		i64 slot = self.takeSlot(entry);
 		self.keyToSlot[key] = slot;
 		self.linkFront(slot);
 		self.usedWeight += weight;
@@ -175,8 +179,7 @@ public class WeightedCache<K : IEquatable, V> {
 		self.entries.clear();
 	}
 
-	private i64 allocSlot(K key, V value, i64 weight) {
-		CacheEntry<K, V> entry = CacheEntry<K, V>(key, value, weight);
+	private i64 takeSlot(CacheEntry<K, V> entry) {
 		i64? recycled = self.freeSlots.pop();
 		if (recycled != null) {
 			i64 slot = recycled;

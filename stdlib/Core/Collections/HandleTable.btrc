@@ -138,8 +138,8 @@ public class HandleTable<T> {
 			nextGen = 1;
 		}
 		Memory.write(self.generations.start, slot, nextGen);
-		self.freeSlots.push(slot);
 		self.liveCount -= 1;
+		self.freeSlots.push(slot);
 		return old;
 	}
 

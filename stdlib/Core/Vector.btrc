@@ -1,5 +1,6 @@
 //! Vector: a growable contiguous list of values.
 
+import Library.Core.Atomic;
 import Library.Core.Error;
 import Library.Core.IIterable;
 import Library.Core.Math;
@@ -83,7 +84,7 @@ public class Vector<T> implements IIterable<T> {
 
 	/// Adds a value at the end, and moves to larger storage when this one is full.
 	@ui public void push(T value) {
-		if (self.storage.isPinned) {
+		if (self.isOpen) {
 			throw RangeOpenError();
 		}
 		if (self.storage.count == self.storage.capacity) {
@@ -95,7 +96,7 @@ public class Vector<T> implements IIterable<T> {
 
 	/// Removes and returns the last element, or `null` when empty.
 	public T? pop() {
-		if (self.storage.isPinned) {
+		if (self.isOpen) {
 			throw RangeOpenError();
 		}
 		if (self.storage.count == 0) {
@@ -107,7 +108,7 @@ public class Vector<T> implements IIterable<T> {
 
 	/// Inserts `value` at `index`, shifting trailing elements right.
 	public void insert(i64 index, T value) {
-		if (self.storage.isPinned) {
+		if (self.isOpen) {
 			throw RangeOpenError();
 		}
 		if (index < 0 || index > self.storage.count) {
@@ -126,7 +127,7 @@ public class Vector<T> implements IIterable<T> {
 
 	/// Removes and returns the element at `index`, preserving order of remaining elements.
 	public T removeAt(i64 index) {
-		if (self.storage.isPinned) {
+		if (self.isOpen) {
 			throw RangeOpenError();
 		}
 		if (index < 0 || index >= self.storage.count) {
@@ -143,7 +144,7 @@ public class Vector<T> implements IIterable<T> {
 
 	/// O(1) removal: replaces slot `index` with the last element and returns the removed value.
 	public T swapRemove(i64 index) {
-		if (self.storage.isPinned) {
+		if (self.isOpen) {
 			throw RangeOpenError();
 		}
 		if (index < 0 || index >= self.storage.count) {
@@ -159,7 +160,7 @@ public class Vector<T> implements IIterable<T> {
 
 	/// Destroys all elements while keeping allocated capacity.
 	public void clear() {
-		if (self.storage.isPinned) {
+		if (self.isOpen) {
 			throw RangeOpenError();
 		}
 		Storage<T> storage = self.storage;
@@ -171,7 +172,7 @@ public class Vector<T> implements IIterable<T> {
 		if (minCapacity <= self.storage.capacity) {
 			return;
 		}
-		if (self.storage.isPinned) {
+		if (self.isOpen) {
 			throw RangeOpenError();
 		}
 		self.storage = self.storage.moved(minCapacity);
@@ -182,7 +183,7 @@ public class Vector<T> implements IIterable<T> {
 		if (newLength < 0) {
 			throw IndexError(newLength, self.storage.count);
 		}
-		if (self.storage.isPinned) {
+		if (self.isOpen) {
 			throw RangeOpenError();
 		}
 		if (newLength > self.storage.count) {
@@ -219,7 +220,7 @@ public class Vector<T> implements IIterable<T> {
 		return copy;
 	}
 
-	/// Appends every element from `items` to the end of this vector.
+	/// Appends every element from `items`, which can be this vector itself, to the end of this vector.
 	public void extend(IIterable<T> items) {
 		i64 add = items.length;
 		if (add <= 0) {
@@ -229,17 +230,18 @@ public class Vector<T> implements IIterable<T> {
 			throw OutOfMemory(add);
 		}
 		self.reserve(self.storage.count + add);
-		for item in items {
-			self.push(item);
+		for (i64 i = 0; i < add; i += 1) {
+			self.push(items.get(i));
 		}
 	}
 
 	/// Returns a new vector containing elements in `[start, end)`.
 	public Vector<T> slice(i64 start, i64 end) {
+		Vector<T> out = Vector<T>();
 		if (start < 0 || end < start || end > self.storage.count) {
 			throw IndexError(start < 0 ? start : end, self.storage.count);
 		}
-		Vector<T> out = Vector<T>(end - start);
+		out.reserve(end - start);
 		for (i64 i = start; i < end; i += 1) {
 			out.push(Memory.read(self.storage.start, i));
 		}
@@ -272,7 +274,7 @@ public class Vector<T> implements IIterable<T> {
 		if (n <= 1) {
 			return;
 		}
-		if (self.storage.isPinned) {
+		if (self.isOpen) {
 			throw RangeOpenError();
 		}
 		self.storage.pin();
@@ -383,13 +385,15 @@ public class Vector<T> implements IIterable<T> {
 		return acc;
 	}
 
-	/// Returns a bounds-checked `MemoryRange<T>` over the elements currently in this vector.
+	/// Returns a bounds-checked `MemoryRange<T>` over the elements currently in this vector. The vector can't change its
+	/// length while the range is open, except when it has never had room for a value: then the range has nothing to read.
 	@send public MemoryRange<T> memoryRange() {
-		if (self.storage.isShared) {
-			self.storage = Storage.withRoom<T>(1); // an open range keeps this list from growing, and no other
-		}
 		return MemoryRange<T>(self.storage, self.storage.start, self.storage.count, 0);
 	}
+
+	/// Whether a range over the values is open. While one is, the values stay where they are, and none comes or goes. It
+	/// reads the field of the storage and calls no method on it, which would make the collector look at the list again.
+	@inline @realtime private bool isOpen { get => Memory.atomicLoad(self.storage.pins, i32(MemoryOrder.Acquire)) > 0; }
 
 	private void grow() {
 		self.reserve(Math.max(8, self.storage.capacity * 2));

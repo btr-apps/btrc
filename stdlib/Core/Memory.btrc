@@ -29,8 +29,7 @@ class Memory {
 		Memory.initialize(start, index, value);
 	}
 
-	/// Ends the values in the first `count` slots. In a destructor's own code they end after the destructor, one after
-	/// another, so a deep tree doesn't grow the stack.
+	/// Ends the values in the first `count` slots.
 	@native static void destroy<T>(Address<T> start, i64 count);
 
 	/// The address `count` slots further on.

@@ -59,7 +59,7 @@ class Native(Case):
                                 "notes.push(Note(1));", "notes.push(Note(2));", "Note first = notes.get(0);",
                                 "notes.set(0, Note(3));",
                                 "Console.print(first.pitch + notes.get(0).pitch + notes.get(1).pitch);",
-                                "notes = Vector<Note>(0);", "Console.print(100 + first.pitch);", before=NOTE,
+                                "notes.clear();", "Console.print(100 + first.pitch);", before=NOTE,
                                 corpus="Gallery")
         # What a call is has a reference of its own, so the template that reads an object retains it.
         vector = workspace.c("Library.Core.Vector", instances=True)
