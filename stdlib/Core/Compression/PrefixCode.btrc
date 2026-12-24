@@ -9,36 +9,62 @@ import Library.Core.Vector;
 const i64 PREFIX_CODE_MAX_LENGTH = 15;
 /// Codes up to this length take one look in a table, which almost all symbols of a stream do.
 const i64 PREFIX_CODE_TABLE_BITS = 9;
+const i64 PREFIX_CODE_TABLE_SIZE = 512;
 
 /// A canonical prefix code (RFC 1951, section 3.2.2): shorter codes first, and symbols in order among those of one length.
 class PrefixCode {
 	/// For every value of the next 9 bits, the symbol times 16 plus the length of its code, or 0 if the code is longer.
-	MemoryRange<u16> table;
+	MemoryRange<u16> table = MemoryRange.allocate<u16>(PREFIX_CODE_TABLE_SIZE);
 	/// How many codes there are of each length.
-	Vector<i64> counts;
-	/// The symbols in the order of their codes.
-	Vector<i64> symbols;
+	MemoryRange<i64> counts = MemoryRange.allocate<i64>(PREFIX_CODE_MAX_LENGTH + 1);
+	/// The symbols in the order of their codes, the first `symbolCount` of these.
+	MemoryRange<u16> symbols;
+	i64 symbolCount = 0;
+	/// The next code of each length, and its place among the symbols.
+	private MemoryRange<i64> codes = MemoryRange.allocate<i64>(PREFIX_CODE_MAX_LENGTH + 1);
+	private MemoryRange<i64> places = MemoryRange.allocate<i64>(PREFIX_CODE_MAX_LENGTH + 1);
 	/// The symbol of a code that has just one and takes no bits.
 	i64? only = null;
 	/// Whether some bits are no code of a symbol.
-	bool hasGaps;
+	bool hasGaps = true;
+
+	/// A code without symbols, and with room for `size` of them.
+	PrefixCode(i64 size) {
+		self.symbols = MemoryRange.allocate<u16>(size);
+	}
 
 	/// The code whose symbol `n` has the length `lengths[n]`, or no code if that is 0.
-	PrefixCode(Vector<i64> lengths) {
-		Vector<i64> counts = Vector<i64>(PREFIX_CODE_MAX_LENGTH + 1);
-		counts.resize(PREFIX_CODE_MAX_LENGTH + 1, 0);
-		for length in lengths {
+	static PrefixCode of(Vector<i64> lengths) {
+		MemoryRange<u8> narrow = MemoryRange.allocate<u8>(lengths.length);
+		for (i64 symbol = 0; symbol < lengths.length; symbol += 1) {
+			i64 length = lengths[symbol];
 			if (length < 0 || length > PREFIX_CODE_MAX_LENGTH) {
+				throw CompressionError("invalid length of a prefix code");
+			}
+			narrow[symbol] = u8(length);
+		}
+		PrefixCode code = PrefixCode(lengths.length);
+		code.set(narrow, 0, lengths.length);
+		return code;
+	}
+
+	/// Becomes the code whose symbol `n` has the length `lengths[start + n]`, for `count` symbols. It allocates nothing.
+	void set(MemoryRange<u8> lengths, i64 start, i64 count) {
+		MemoryRange<i64> counts = self.counts;
+		MemoryRange<i64> codes = self.codes;
+		MemoryRange<i64> places = self.places;
+		MemoryRange<u16> table = self.table;
+		counts.fill(0);
+		for (i64 symbol = 0; symbol < count; symbol += 1) {
+			i64 length = i64(lengths[start + symbol]);
+			if (length > PREFIX_CODE_MAX_LENGTH) {
 				throw CompressionError("invalid length of a prefix code");
 			}
 			counts[length] += 1;
 		}
 		counts[0] = 0;
-		// The next code of each length, and its place among the symbols.
-		Vector<i64> codes = Vector<i64>(PREFIX_CODE_MAX_LENGTH + 1);
-		Vector<i64> places = Vector<i64>(PREFIX_CODE_MAX_LENGTH + 1);
-		codes.resize(PREFIX_CODE_MAX_LENGTH + 1, 0);
-		places.resize(PREFIX_CODE_MAX_LENGTH + 1, 0);
+		codes[0] = 0;
+		places[0] = 0;
 		i64 free = 1;
 		for (i64 length = 1; length <= PREFIX_CODE_MAX_LENGTH; length += 1) {
 			codes[length] = (codes[length - 1] + counts[length - 1]) << 1;
@@ -49,36 +75,49 @@ class PrefixCode {
 			}
 		}
 		self.hasGaps = free > 0;
-		MemoryRange<u16> table = MemoryRange.allocate<u16>(1 << PREFIX_CODE_TABLE_BITS);
-		Vector<i64> symbols = Vector<i64>(lengths.length);
-		symbols.resize(places[PREFIX_CODE_MAX_LENGTH] + counts[PREFIX_CODE_MAX_LENGTH], 0);
-		for (i64 symbol = 0; symbol < lengths.length; symbol += 1) {
-			i64 length = lengths[symbol];
+		self.symbolCount = places[PREFIX_CODE_MAX_LENGTH] + counts[PREFIX_CODE_MAX_LENGTH];
+		table.fill(0);
+		for (i64 symbol = 0; symbol < count; symbol += 1) {
+			i64 length = i64(lengths[start + symbol]);
 			if (length == 0) {
 				continue;
 			}
-			symbols[places[length]] = symbol;
+			self.symbols[places[length]] = u16(symbol);
 			places[length] += 1;
 			if (length <= PREFIX_CODE_TABLE_BITS) {
 				// The stream has the first bit of a code lowest, and any bits may follow the code.
-				i64 start = i64(Bits.bitReverseLow(u32(codes[length]), length));
-				for (i64 at = start; at < table.length; at += 1 << length) {
+				i64 first = i64(Bits.bitReverseLow(u32(codes[length]), length));
+				for (i64 at = first; at < table.length; at += 1 << length) {
 					table[at] = u16((symbol << 4) | length);
 				}
 			}
 			codes[length] += 1;
 		}
-		self.table = table;
-		self.counts = counts;
-		self.symbols = symbols;
 	}
 
 	/// The code that is always `symbol` and takes no bits.
 	static PrefixCode always(i64 symbol) {
-		PrefixCode code = PrefixCode(Vector<i64>());
+		PrefixCode code = PrefixCode(0);
 		code.only = symbol;
 		code.hasGaps = false;
 		return code;
+	}
+
+	/// The symbol times 16 plus the length of its code, for the code that `next` starts with and `table` doesn't have.
+	i64 findLong(u64 next) {
+		i64 code = 0;
+		i64 first = 0;
+		i64 place = 0;
+		for (i64 length = 1; length <= PREFIX_CODE_MAX_LENGTH; length += 1) {
+			code = (code << 1) | (i64(next >> u64(length - 1)) & 1);
+			i64 count = self.counts[length];
+			if (code < first + count) {
+				return (i64(self.symbols[place + code - first]) << 4) | length;
+			}
+			place += count;
+			first = (first + count) << 1;
+		}
+		throw CompressionError("no symbol has this prefix code");
 	}
 
 	i64 decode(BitReader reader) {
@@ -87,24 +126,11 @@ class PrefixCode {
 			return only;
 		}
 		u64 next = reader.peekBitsLSB(PREFIX_CODE_MAX_LENGTH);
-		i64 found = i64(self.table[i64(next) & ((1 << PREFIX_CODE_TABLE_BITS) - 1)]);
-		if (found != 0) {
-			reader.dropBitsLSB(found & 15);
-			return found >> 4;
+		i64 found = i64(self.table[i64(next) & (PREFIX_CODE_TABLE_SIZE - 1)]);
+		if (found == 0) {
+			found = self.findLong(next);
 		}
-		i64 code = 0;
-		i64 first = 0;
-		i64 place = 0;
-		for (i64 length = 1; length <= PREFIX_CODE_MAX_LENGTH; length += 1) {
-			code = (code << 1) | (i64(next >> u64(length - 1)) & 1);
-			i64 count = self.counts[length];
-			if (code < first + count) {
-				reader.dropBitsLSB(length);
-				return self.symbols[place + code - first];
-			}
-			place += count;
-			first = (first + count) << 1;
-		}
-		throw CompressionError("no symbol has this prefix code");
+		reader.dropBitsLSB(found & 15);
+		return found >> 4;
 	}
 }
