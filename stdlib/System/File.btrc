@@ -17,23 +17,23 @@ const i64 ATOMIC_WRITE_MAX_ATTEMPTS = 64;
 public enum SeekFrom : i32 { Start = 0, Current = 1, End = 2 }
 
 /// Portable file metadata snapshot.
-public class FileInfo {
+public struct FileInfo {
 	public i64 size;
+	public i64 modifiedSec;
+	public u32 mode;
+	public u32 uid;
 	public bool isFile;
 	public bool isDirectory;
 	public bool isSymlink;
-	public u32 mode;
-	public i64 modifiedSec;
-	public u32 uid;
 
-	public FileInfo(i64 size, bool isFile, bool isDirectory, bool isSymlink, u32 mode, i64 modifiedSec, u32 uid = 0) {
+	@inline @noThrow public FileInfo(i64 size, bool isFile, bool isDirectory, bool isSymlink, u32 mode, i64 modifiedSec, u32 uid = 0) {
 		self.size = size;
+		self.modifiedSec = modifiedSec;
+		self.mode = mode;
+		self.uid = uid;
 		self.isFile = isFile;
 		self.isDirectory = isDirectory;
 		self.isSymlink = isSymlink;
-		self.mode = mode;
-		self.modifiedSec = modifiedSec;
-		self.uid = uid;
 	}
 
 	static FileInfo fromStatBuf(StatBuf buf) {

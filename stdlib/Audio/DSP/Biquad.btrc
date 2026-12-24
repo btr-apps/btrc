@@ -17,8 +17,10 @@ import Library.Audio.DSP.AudioMath;
 /// Audio EQ Cookbook biquad filter response shapes.
 public enum BiquadType : u8 { LowPass = 0, HighPass = 1, BandPass = 2, Notch = 3, Peak = 4, LowShelf = 5, HighShelf = 6 }
 
-/// Direct Form II Transposed biquad filter with finite/denormal sanitization and `f32x4` SIMD support.
-public class BiquadFilter {
+/// Direct Form II Transposed biquad filter with finite/denormal sanitization and `f32x4` SIMD support (64B cache-line aligned).
+@align(64) public struct BiquadFilter {
+	f32x4 vz1 = f32x4(0.0);
+	f32x4 vz2 = f32x4(0.0);
 	f32 b0 = 1.0;
 	f32 b1 = 0.0;
 	f32 b2 = 0.0;
@@ -26,21 +28,19 @@ public class BiquadFilter {
 	f32 a2 = 0.0;
 	f32 z1 = 0.0;
 	f32 z2 = 0.0;
-	f32x4 vz1 = f32x4(0.0);
-	f32x4 vz2 = f32x4(0.0);
 
 	/// Creates an identity (unity gain pass-through) biquad filter.
-	public BiquadFilter() {}
+	@inline @noThrow public BiquadFilter() {}
 
 	/// Resets scalar and SIMD filter delay states to zero.
-	@inline @dsp public void reset() {
+	@mut @inline @dsp public void reset() {
 		self.z1 = 0.0;
 		self.z2 = 0.0;
 		self.vz1 = f32x4(0.0);
 		self.vz2 = f32x4(0.0);
 	}
 
-	@inline @dsp private void setUnity() {
+	@mut @inline @dsp private void setUnity() {
 		self.b0 = 1.0;
 		self.b1 = 0.0;
 		self.b2 = 0.0;
@@ -50,7 +50,7 @@ public class BiquadFilter {
 
 	/// Configures coefficients using the RBJ Audio EQ Cookbook formulas (`@dsp`, zero allocations).
 	/// Non-finite or non-positive `sampleRate` inputs fall back cleanly to unity pass-through.
-	@dsp public void configure(BiquadType kind, f64 freqHz, f64 q, f64 gainDb, f64 sampleRate) {
+	@mut @dsp public void configure(BiquadType kind, f64 freqHz, f64 q, f64 gainDb, f64 sampleRate) {
 		if (!Math.isFinite(freqHz) || !Math.isFinite(q) || !Math.isFinite(gainDb) || !Math.isFinite(sampleRate) || sampleRate <= 0.0) {
 			self.setUnity();
 			return;
@@ -153,7 +153,7 @@ public class BiquadFilter {
 	}
 
 	/// Processes a single scalar sample in Direct Form II Transposed with finite/denormal protection (`@dsp`).
-	@inline @dsp public f32 processSample(f32 x) {
+	@mut @inline @dsp public f32 processSample(f32 x) {
 		f32 sx = sanitizeSample(x);
 		f32 y = sanitizeSample(self.b0 * sx + self.z1);
 		self.z1 = sanitizeSample(self.b1 * sx - self.a1 * y + self.z2);
@@ -162,7 +162,7 @@ public class BiquadFilter {
 	}
 
 	/// Processes `frames` samples in-place (`@dsp`, zero allocations).
-	@dsp public void processBlock(MemoryRange<f32> samples, i64 frames) {
+	@mut @dsp public void processBlock(MemoryRange<f32> samples, i64 frames) {
 		i64 n = frames < samples.length ? frames : samples.length;
 		if (n <= 0) {
 			return;
@@ -188,7 +188,7 @@ public class BiquadFilter {
 	}
 
 	/// Processes 4 parallel channels simultaneously using `f32x4` SIMD lanes (`@dsp`).
-	@inline @dsp public f32x4 processSimd4(f32x4 x) {
+	@mut @inline @dsp public f32x4 processSimd4(f32x4 x) {
 		f32x4 sx = sanitizeSample4(x);
 		f32x4 y = sanitizeSample4(sx * self.b0 + self.vz1);
 		self.vz1 = sanitizeSample4(sx * self.b1 - y * self.a1 + self.vz2);
@@ -197,7 +197,7 @@ public class BiquadFilter {
 	}
 
 	/// Processes `frames` 4-channel interleaved frames (`4 * frames` floats) in-place with `f32x4` SIMD (`@dsp`).
-	@dsp public void processInterleaved4(MemoryRange<f32> samples, i64 frames) {
+	@mut @dsp public void processInterleaved4(MemoryRange<f32> samples, i64 frames) {
 		if (frames <= 0) {
 			return;
 		}

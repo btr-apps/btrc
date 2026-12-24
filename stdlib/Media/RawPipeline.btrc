@@ -3,10 +3,10 @@
 import Library.Media.{Color, ColorTables, Image, RawTables};
 
 /// Data-driven sensor calibration profile mapping normalized camera RGB into CIE `XYZ_D65`.
-public class CameraColorProfile {
+public struct CameraColorProfile {
+	f32x3x3 camToXyzMat;
 	f32 blackVal;
 	f32 whiteVal;
-	f32x3x3 camToXyzMat;
 
 	/// Creates a validated sensor color profile (`whiteLevel > blackLevel`, finite `cameraToXyz` matrix).
 	public CameraColorProfile(f32 blackLevel, f32 whiteLevel, f32x3x3 cameraToXyz) {
@@ -19,9 +19,9 @@ public class CameraColorProfile {
 				throw InvalidArgumentError("CameraColorProfile requires finite cameraToXyz matrix entries");
 			}
 		}
+		self.camToXyzMat = cameraToXyz;
 		self.blackVal = blackLevel;
 		self.whiteVal = whiteLevel;
-		self.camToXyzMat = cameraToXyz;
 	}
 
 	/// Creates a profile whose camera RGB space coincides with Linear sRGB.

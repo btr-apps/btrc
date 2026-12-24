@@ -3,20 +3,27 @@
 import Library.System.PowerBackend;
 import Library.System.PowerTypes;
 
-/// Snapshot of system battery state; `isSupported` is `false` when no live battery telemetry backend is present.
-public class PowerState {
-	public BatteryStatus status;
+/// Snapshot of system battery state; `isSupported` is `false` when no live battery telemetry backend is present (packed 6B POD).
+public struct PowerState {
 	public u8? percent;
+	public BatteryStatus status;
 	public bool isCharging;
 	public bool lowPowerMode;
 	public bool isSupported;
 
-	public PowerState(BatteryStatus status, u8? percent, bool isCharging, bool lowPowerMode, bool isSupported = false) {
-		self.status = status;
+	@inline @noThrow public PowerState(BatteryStatus status, u8? percent, bool isCharging, bool lowPowerMode, bool isSupported = false) {
 		self.percent = percent;
+		self.status = status;
 		self.isCharging = isCharging;
 		self.lowPowerMode = lowPowerMode;
 		self.isSupported = isSupported;
+	}
+
+	@inline @realtime public bool operator ==(PowerState other) {
+		u8? a = self.percent;
+		u8? b = other.percent;
+		bool pctEq = (a == null && b == null) || (a != null && b != null && a == b);
+		return self.status == other.status && pctEq && self.isCharging == other.isCharging && self.lowPowerMode == other.lowPowerMode && self.isSupported == other.isSupported;
 	}
 
 	/// Queries live OS battery state (macOS IOKit + Low Power Mode, Linux/Android sysfs, honest fallback otherwise).

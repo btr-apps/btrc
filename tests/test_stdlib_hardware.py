@@ -333,10 +333,17 @@ void main() {
 	try { BleAddress.fromBytes(Bytes.hexDecode("AABB")); } catch (InvalidArgumentError e) { badAddrLen = true; }
 	BleAddress mac1 = BleAddress.parse("aa:bb:cc:dd:ee:ff", BleAddressType.Random);
 	BleAddress mac2 = BleAddress.parse("AA:BB:CC:DD:EE:FF", BleAddressType.Random);
-	Console.print(badAddrLen && f"{mac1}" == "AA:BB:CC:DD:EE:FF" && mac1 == mac2 && mac1.byteAt(0) == 0xAA);
+	BleAddress mac3 = BleAddress.parse("11:22:33:44:55:66", BleAddressType.Random);
+	Map<BleAddress, i64> addrMap = Map<BleAddress, i64>();
+	addrMap[mac1] = 10;
+	addrMap[mac3] = 20;
+	Console.print(badAddrLen && f"{mac1}" == "AA:BB:CC:DD:EE:FF" && mac1 == mac2 && mac1 != mac3 && mac1.byteAt(0) == 0xAA && (addrMap[mac2] || 0) == 10 && (addrMap[mac3] || 0) == 20);
 	BleUuid hidUuid = BleUuid.parse("1812");
 	BleUuid hidUuid2 = BleUuid.fromService(BleGattService.HidService);
-	Console.print(hidUuid == hidUuid2 && hidUuid.hashCode() == hidUuid2.hashCode() && hidUuid.knownServiceName == "Human Interface Device");
+	BleUuid midiUuid = BleUuid.fromService(BleGattService.MidiOverBle);
+	HidReportHeader tryHdr = HidReportHeader(1, 2, 16);
+	HidReportHeader? tryDec = HidReportHeader.tryDecode(tryHdr.encode(), 0);
+	Console.print(hidUuid == hidUuid2 && hidUuid.hashCode() == hidUuid2.hashCode() && hidUuid.shortId == 0x1812 && hidUuid.knownServiceName == "Human Interface Device" && midiUuid.shortId == 0 && midiUuid.knownServiceName == "MIDI over BLE" && tryDec != null && tryDec == tryHdr);
 
 	// BLE AD TLV decode, full PDU decode, and negative length rejection
 	Vector<BleAdStructure> ads = [

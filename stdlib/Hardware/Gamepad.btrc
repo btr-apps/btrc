@@ -13,7 +13,7 @@ public enum DeadzoneMode : u8 { Axial = 0, Radial = 1 }
 }
 
 /// Haptics rumble motor intensities and attack/sustain/decay envelope over time.
-public class RumbleCommand {
+public struct RumbleCommand {
 	f32 lowFreqVal;
 	f32 highFreqVal;
 	i64 durationVal;
@@ -127,7 +127,8 @@ public class RumbleCommand {
 }
 
 /// Snapshot of a standard gamepad's button bitmask and normalized analog axes.
-public class GamepadState {
+public struct GamepadState {
+	i64 tsNanos = 0;
 	u32 buttonMask = 0;
 	f32 lx = 0.0;
 	f32 ly = 0.0;
@@ -135,9 +136,8 @@ public class GamepadState {
 	f32 ry = 0.0;
 	f32 lt = 0.0;
 	f32 rt = 0.0;
-	i64 tsNanos = 0;
 
-	public GamepadState() {}
+	@inline @noThrow public GamepadState() {}
 
 	@inline @realtime public u32 buttons { get => self.buttonMask; }
 	@inline @realtime public f32 leftX { get => self.lx; }
@@ -157,7 +157,7 @@ public class GamepadState {
 	}
 
 	/// Sets or clears `button` in `buttons`.
-	@inline @realtime public void setButton(GamepadButton button, bool pressed) {
+	@mut @inline @realtime public void setButton(GamepadButton button, bool pressed) {
 		u32 mask = gamepadButtonBit(button);
 		if (pressed) {
 			self.buttonMask |= mask;
@@ -167,7 +167,7 @@ public class GamepadState {
 	}
 
 	/// Reads the current normalized value of `axis` (`[-1, 1]` for sticks, `[0, 1]` for triggers).
-	@realtime public f32 operator [](GamepadAxis axis) {
+	@inline @realtime public f32 operator [](GamepadAxis axis) {
 		switch (axis) {
 			case GamepadAxis.LeftX:
 				return self.lx;
@@ -185,7 +185,7 @@ public class GamepadState {
 	}
 
 	/// Sets `axis`, sanitizing NaN to `0.0` and clamping sticks to `[-1, 1]` and triggers to `[0, 1]`.
-	@realtime public void operator []=(GamepadAxis axis, f32 value) {
+	@mut @realtime public void operator []=(GamepadAxis axis, f32 value) {
 		switch (axis) {
 			case GamepadAxis.LeftX:
 				self.lx = sanitizeClamp(value, f32(-1.0), f32(1.0));
@@ -208,26 +208,17 @@ public class GamepadState {
 	}
 
 	/// Writes `axis` (equivalent to `state[axis] = value`).
-	@inline @realtime public void setAxis(GamepadAxis axis, f32 value) {
+	@mut @inline @realtime public void setAxis(GamepadAxis axis, f32 value) {
 		self[axis] = value;
 	}
 
 	/// Returns an independent copy of this state snapshot.
-	public GamepadState clone() {
-		GamepadState out = GamepadState();
-		out.buttonMask = self.buttonMask;
-		out.lx = self.lx;
-		out.ly = self.ly;
-		out.rx = self.rx;
-		out.ry = self.ry;
-		out.lt = self.lt;
-		out.rt = self.rt;
-		out.tsNanos = self.tsNanos;
-		return out;
+	@inline @realtime public GamepadState clone() {
+		return self;
 	}
 
 	/// Returns a new `GamepadState` with deadzone filtering applied to both sticks and both triggers.
-	public GamepadState withDeadzone(f32 stickDeadzone, DeadzoneMode mode = DeadzoneMode.Radial, f32 triggerDeadzone = 0.05) {
+	@realtime public GamepadState withDeadzone(f32 stickDeadzone, DeadzoneMode mode = DeadzoneMode.Radial, f32 triggerDeadzone = 0.05) {
 		GamepadState out = self.clone();
 		var (dlx, dly) = applyDeadzone(self.lx, self.ly, stickDeadzone, mode);
 		var (drx, dry) = applyDeadzone(self.rx, self.ry, stickDeadzone, mode);
@@ -270,7 +261,7 @@ public class GamepadDevice {
 	@inline @realtime public RumbleCommand? activeRumble { get => self.rumbleCmd; }
 
 	/// Returns a defensive copy of this device's current button and axis state.
-	public GamepadState copyState() {
+	@inline @realtime public GamepadState copyState() {
 		return self.liveState.clone();
 	}
 

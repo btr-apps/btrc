@@ -8,6 +8,37 @@ const i64 TRAVERSE_EQUALITY_BUDGET = 4096;
 const i64 MAX_FORMAT_DEPTH = 16;
 const i64 MAX_EQUALITY_DEPTH = 32;
 
+const i64 HASH_MAX_DEPTH = 3;
+const i64 HASH_MAX_LIST_ITEMS = 16;
+const i64 HASH_MAX_MAP_ENTRIES = 16;
+
+const u64 SPLITMIX64_MUL1 = u64(0xBF58476D1CE4E5B9);
+const u64 SPLITMIX64_MUL2 = u64(0x94D049BB133111EB);
+const u64 HASH_GOLDEN_GAMMA = u64(0x9E3779B97F4A7C15);
+const u64 HASH_SEED_NULL = u64(0x6C62272E07BB0142);
+const u64 HASH_SEED_BOOL_FALSE = u64(0x9E3779B97F4A7C16);
+const u64 HASH_SEED_BOOL_TRUE = u64(0x9E3779B97F4A7C17);
+const u64 HASH_SEED_NUMBER = u64(0x9E3779B97F4A7C15);
+const u64 HASH_SEED_FLOAT_NONINT = u64(0xD1B54A32D192ED03);
+const u64 HASH_SEED_TEXT = u64(0x517CC1B727220A95);
+const u64 HASH_SEED_LIST = u64(0x243F6A8885A308D3);
+const u64 HASH_SEED_MAP = u64(0x13198A2E03707344);
+const u64 HASH_SEED_FUNC = u64(0xA4093822299F31D0);
+const u64 HASH_SEED_NATIVE = u64(0x082EFA98EC4E6C89);
+const u64 CANONICAL_NAN_BITS = u64(0x7FF8000000000000);
+const f64 I64_MIN_EXACT_F64 = -9223372036854775808.0;
+const f64 I64_UPPER_BOUND_F64 = 9223372036854775808.0;
+
+const u8 SCRIPT_TAG_NULL = 0;
+const u8 SCRIPT_TAG_BOOL = 1;
+const u8 SCRIPT_TAG_INT = 2;
+const u8 SCRIPT_TAG_FLOAT = 3;
+const u8 SCRIPT_TAG_TEXT = 4;
+const u8 SCRIPT_TAG_LIST = 5;
+const u8 SCRIPT_TAG_MAP = 6;
+const u8 SCRIPT_TAG_FUNC = 7;
+const u8 SCRIPT_TAG_NATIVE = 8;
+
 /// Tagged-union payload backing every dynamic `ScriptValue`.
 public enum ScriptData { Null, Bool(bool b), Int(i64 i), Float(f64 f), Text(string s), List(Vector<ScriptValue> items), Map(Map<string, ScriptValue> entries), Func(i64 index), Native(string name) }
 
@@ -39,12 +70,12 @@ class TraverseBudget {
 	}
 }
 
-/// Reference-counted wrapper around `ScriptData` with predicates, coercions, equality, and formatting.
-public class ScriptValue implements IFormattable {
+/// Value wrapper around `ScriptData` with predicates, coercions, equality, hashing, and formatting.
+public struct ScriptValue implements IFormattable, IHashable {
 	private ScriptData payload;
 
 	/// Wraps a `ScriptData` variant.
-	public ScriptValue(ScriptData data) {
+	@inline @noThrow public ScriptValue(ScriptData data) {
 		self.payload = data;
 	}
 
@@ -52,53 +83,168 @@ public class ScriptValue implements IFormattable {
 	@inline @noThrow public ScriptData data { get => self.payload; }
 
 	/// Creates a `null` script value.
-	public static ScriptValue ofNull() {
+	@inline @noThrow public static ScriptValue ofNull() {
 		return ScriptValue(ScriptData.Null);
 	}
 
 	/// Creates a boolean script value.
-	public static ScriptValue ofBool(bool b) {
+	@inline @noThrow public static ScriptValue ofBool(bool b) {
 		return ScriptValue(ScriptData.Bool(b));
 	}
 
 	/// Creates a 64-bit integer script value.
-	public static ScriptValue ofInt(i64 i) {
+	@inline @noThrow public static ScriptValue ofInt(i64 i) {
 		return ScriptValue(ScriptData.Int(i));
 	}
 
 	/// Creates a 64-bit floating-point script value.
-	public static ScriptValue ofFloat(f64 f) {
+	@inline @noThrow public static ScriptValue ofFloat(f64 f) {
 		return ScriptValue(ScriptData.Float(f));
 	}
 
 	/// Creates a string script value.
-	public static ScriptValue ofText(string s) {
+	@inline @noThrow public static ScriptValue ofText(string s) {
 		return ScriptValue(ScriptData.Text(s));
 	}
 
 	/// Creates a list script value backed by `items`.
-	public static ScriptValue ofList(Vector<ScriptValue> items) {
+	@inline @noThrow public static ScriptValue ofList(Vector<ScriptValue> items) {
 		return ScriptValue(ScriptData.List(items));
 	}
 
 	/// Creates a map script value backed by `entries`.
-	public static ScriptValue ofMap(Map<string, ScriptValue> entries) {
+	@inline @noThrow public static ScriptValue ofMap(Map<string, ScriptValue> entries) {
 		return ScriptValue(ScriptData.Map(entries));
 	}
 
 	/// Creates a script function/closure handle referencing VM closure index `index`.
-	public static ScriptValue ofFunc(i64 index) {
+	@inline @noThrow public static ScriptValue ofFunc(i64 index) {
 		return ScriptValue(ScriptData.Func(index));
 	}
 
 	/// Creates a native/host callable reference named `name`.
-	public static ScriptValue ofNative(string name) {
+	@inline @noThrow public static ScriptValue ofNative(string name) {
 		return ScriptValue(ScriptData.Native(name));
+	}
+
+	@inline @noThrow private u8 kindTag() {
+		switch (self.payload) {
+			case ScriptData.Null:
+				return SCRIPT_TAG_NULL;
+			case ScriptData.Bool(_):
+				return SCRIPT_TAG_BOOL;
+			case ScriptData.Int(_):
+				return SCRIPT_TAG_INT;
+			case ScriptData.Float(_):
+				return SCRIPT_TAG_FLOAT;
+			case ScriptData.Text(_):
+				return SCRIPT_TAG_TEXT;
+			case ScriptData.List(_):
+				return SCRIPT_TAG_LIST;
+			case ScriptData.Map(_):
+				return SCRIPT_TAG_MAP;
+			case ScriptData.Func(_):
+				return SCRIPT_TAG_FUNC;
+			case ScriptData.Native(_):
+				return SCRIPT_TAG_NATIVE;
+		}
+	}
+
+	@inline @noThrow private bool? tryBool() {
+		switch (self.payload) {
+			case ScriptData.Bool(b):
+				return b;
+			case ScriptData.Null:
+				return null;
+			case ScriptData.Int(_):
+				return null;
+			case ScriptData.Float(_):
+				return null;
+			case ScriptData.Text(_):
+				return null;
+			case ScriptData.List(_):
+				return null;
+			case ScriptData.Map(_):
+				return null;
+			case ScriptData.Func(_):
+				return null;
+			case ScriptData.Native(_):
+				return null;
+		}
+	}
+
+	@inline @noThrow private i64? tryInt() {
+		switch (self.payload) {
+			case ScriptData.Int(i):
+				return i;
+			case ScriptData.Null:
+				return null;
+			case ScriptData.Bool(_):
+				return null;
+			case ScriptData.Float(_):
+				return null;
+			case ScriptData.Text(_):
+				return null;
+			case ScriptData.List(_):
+				return null;
+			case ScriptData.Map(_):
+				return null;
+			case ScriptData.Func(_):
+				return null;
+			case ScriptData.Native(_):
+				return null;
+		}
+	}
+
+	@inline @noThrow private f64? tryFloat() {
+		switch (self.payload) {
+			case ScriptData.Float(f):
+				return f;
+			case ScriptData.Null:
+				return null;
+			case ScriptData.Bool(_):
+				return null;
+			case ScriptData.Int(_):
+				return null;
+			case ScriptData.Text(_):
+				return null;
+			case ScriptData.List(_):
+				return null;
+			case ScriptData.Map(_):
+				return null;
+			case ScriptData.Func(_):
+				return null;
+			case ScriptData.Native(_):
+				return null;
+		}
+	}
+
+	@inline @noThrow private i64? tryFunc() {
+		switch (self.payload) {
+			case ScriptData.Func(idx):
+				return idx;
+			case ScriptData.Null:
+				return null;
+			case ScriptData.Bool(_):
+				return null;
+			case ScriptData.Int(_):
+				return null;
+			case ScriptData.Float(_):
+				return null;
+			case ScriptData.Text(_):
+				return null;
+			case ScriptData.List(_):
+				return null;
+			case ScriptData.Map(_):
+				return null;
+			case ScriptData.Native(_):
+				return null;
+		}
 	}
 
 	/// Returns the script-visible type name (`"null"`, `"bool"`, `"int"`, `"float"`, `"string"`, `"list"`, `"map"`, `"function"`).
 	@noThrow public string typeName { get {
-		switch (self.data) {
+		switch (self.payload) {
 			case ScriptData.Null:
 				return "null";
 			case ScriptData.Bool(_):
@@ -121,200 +267,144 @@ public class ScriptValue implements IFormattable {
 	} }
 
 	/// Whether this value is `null`.
-	@noThrow public bool isNull { get {
-		switch (self.data) {
-			case ScriptData.Null:
-				return true;
-			default:
-				return false;
-		}
-	} }
+	@inline @noThrow public bool isNull { get => self.kindTag() == SCRIPT_TAG_NULL; }
 
 	/// Whether this value is a boolean.
-	@noThrow public bool isBool { get {
-		switch (self.data) {
-			case ScriptData.Bool(_):
-				return true;
-			default:
-				return false;
-		}
-	} }
+	@inline @noThrow public bool isBool { get => self.kindTag() == SCRIPT_TAG_BOOL; }
 
 	/// Whether this value is an integer.
-	@noThrow public bool isInt { get {
-		switch (self.data) {
-			case ScriptData.Int(_):
-				return true;
-			default:
-				return false;
-		}
-	} }
+	@inline @noThrow public bool isInt { get => self.kindTag() == SCRIPT_TAG_INT; }
 
 	/// Whether this value is a float.
-	@noThrow public bool isFloat { get {
-		switch (self.data) {
-			case ScriptData.Float(_):
-				return true;
-			default:
-				return false;
-		}
-	} }
+	@inline @noThrow public bool isFloat { get => self.kindTag() == SCRIPT_TAG_FLOAT; }
 
 	/// Whether this value is an integer or float.
-	@noThrow public bool isNumber { get {
-		switch (self.data) {
-			case ScriptData.Int(_):
-				return true;
-			case ScriptData.Float(_):
-				return true;
-			case ScriptData.Null:
-				return false;
-			case ScriptData.Bool(_):
-				return false;
-			case ScriptData.Text(_):
-				return false;
-			case ScriptData.List(_):
-				return false;
-			case ScriptData.Map(_):
-				return false;
-			case ScriptData.Func(_):
-				return false;
-			case ScriptData.Native(_):
-				return false;
-		}
+	@inline @noThrow public bool isNumber { get {
+		u8 t = self.kindTag();
+		return t == SCRIPT_TAG_INT || t == SCRIPT_TAG_FLOAT;
 	} }
 
 	/// Whether this value is text.
-	@noThrow public bool isText { get {
-		switch (self.data) {
-			case ScriptData.Text(_):
-				return true;
-			default:
-				return false;
-		}
-	} }
+	@inline @noThrow public bool isText { get => self.kindTag() == SCRIPT_TAG_TEXT; }
 
 	/// Whether this value is a list.
-	@noThrow public bool isList { get {
-		switch (self.data) {
-			case ScriptData.List(_):
-				return true;
-			default:
-				return false;
-		}
-	} }
+	@inline @noThrow public bool isList { get => self.kindTag() == SCRIPT_TAG_LIST; }
 
 	/// Whether this value is a map.
-	@noThrow public bool isMap { get {
-		switch (self.data) {
-			case ScriptData.Map(_):
-				return true;
-			default:
-				return false;
-		}
-	} }
+	@inline @noThrow public bool isMap { get => self.kindTag() == SCRIPT_TAG_MAP; }
 
 	/// Whether this value is a script closure or host function.
-	@noThrow public bool isCallable { get {
-		switch (self.data) {
-			case ScriptData.Func(_):
-				return true;
-			case ScriptData.Native(_):
-				return true;
-			case ScriptData.Null:
-				return false;
-			case ScriptData.Bool(_):
-				return false;
-			case ScriptData.Int(_):
-				return false;
-			case ScriptData.Float(_):
-				return false;
-			case ScriptData.Text(_):
-				return false;
-			case ScriptData.List(_):
-				return false;
-			case ScriptData.Map(_):
-				return false;
-		}
+	@inline @noThrow public bool isCallable { get {
+		u8 t = self.kindTag();
+		return t == SCRIPT_TAG_FUNC || t == SCRIPT_TAG_NATIVE;
 	} }
 
 	/// Extracts `bool` or throws `ScriptRuntimeError`.
-	public bool asBool() {
-		switch (self.data) {
-			case ScriptData.Bool(b):
-				return b;
-			default:
-				throw ScriptRuntimeError(f"expected bool, got {self.typeName}");
+	@inline public bool asBool() {
+		bool? b = self.tryBool();
+		if (b != null) {
+			return b;
 		}
+		throw ScriptRuntimeError(f"expected bool, got {self.typeName}");
 	}
 
 	/// Extracts `i64` or throws `ScriptRuntimeError`.
-	public i64 asInt() {
-		switch (self.data) {
-			case ScriptData.Int(i):
-				return i;
-			default:
-				throw ScriptRuntimeError(f"expected int, got {self.typeName}");
+	@inline public i64 asInt() {
+		i64? i = self.tryInt();
+		if (i != null) {
+			return i;
 		}
+		throw ScriptRuntimeError(f"expected int, got {self.typeName}");
 	}
 
 	/// Extracts `f64` from either `Int` or `Float`, or throws `ScriptRuntimeError`.
-	public f64 asNumber() {
-		switch (self.data) {
-			case ScriptData.Int(i):
-				return f64(i);
-			case ScriptData.Float(f):
-				return f;
-			case ScriptData.Null:
-				throw ScriptRuntimeError(f"expected number, got {self.typeName}");
-			case ScriptData.Bool(_):
-				throw ScriptRuntimeError(f"expected number, got {self.typeName}");
-			case ScriptData.Text(_):
-				throw ScriptRuntimeError(f"expected number, got {self.typeName}");
-			case ScriptData.List(_):
-				throw ScriptRuntimeError(f"expected number, got {self.typeName}");
-			case ScriptData.Map(_):
-				throw ScriptRuntimeError(f"expected number, got {self.typeName}");
-			case ScriptData.Func(_):
-				throw ScriptRuntimeError(f"expected number, got {self.typeName}");
-			case ScriptData.Native(_):
-				throw ScriptRuntimeError(f"expected number, got {self.typeName}");
+	@inline public f64 asNumber() {
+		i64? i = self.tryInt();
+		if (i != null) {
+			return f64(i);
 		}
+		f64? f = self.tryFloat();
+		if (f != null) {
+			return f;
+		}
+		throw ScriptRuntimeError(f"expected number, got {self.typeName}");
 	}
 
 	/// Extracts `string` or throws `ScriptRuntimeError`.
-	public string asText() {
-		switch (self.data) {
+	@inline public string asText() {
+		switch (self.payload) {
 			case ScriptData.Text(s):
 				return s;
-			default:
+			case ScriptData.Null:
+				throw ScriptRuntimeError(f"expected string, got {self.typeName}");
+			case ScriptData.Bool(_):
+				throw ScriptRuntimeError(f"expected string, got {self.typeName}");
+			case ScriptData.Int(_):
+				throw ScriptRuntimeError(f"expected string, got {self.typeName}");
+			case ScriptData.Float(_):
+				throw ScriptRuntimeError(f"expected string, got {self.typeName}");
+			case ScriptData.List(_):
+				throw ScriptRuntimeError(f"expected string, got {self.typeName}");
+			case ScriptData.Map(_):
+				throw ScriptRuntimeError(f"expected string, got {self.typeName}");
+			case ScriptData.Func(_):
+				throw ScriptRuntimeError(f"expected string, got {self.typeName}");
+			case ScriptData.Native(_):
 				throw ScriptRuntimeError(f"expected string, got {self.typeName}");
 		}
 	}
 
 	/// Extracts `Vector<ScriptValue>` or throws `ScriptRuntimeError`.
-	public Vector<ScriptValue> asList() {
-		switch (self.data) {
+	@inline public Vector<ScriptValue> asList() {
+		switch (self.payload) {
 			case ScriptData.List(items):
 				return items;
-			default:
+			case ScriptData.Null:
+				throw ScriptRuntimeError(f"expected list, got {self.typeName}");
+			case ScriptData.Bool(_):
+				throw ScriptRuntimeError(f"expected list, got {self.typeName}");
+			case ScriptData.Int(_):
+				throw ScriptRuntimeError(f"expected list, got {self.typeName}");
+			case ScriptData.Float(_):
+				throw ScriptRuntimeError(f"expected list, got {self.typeName}");
+			case ScriptData.Text(_):
+				throw ScriptRuntimeError(f"expected list, got {self.typeName}");
+			case ScriptData.Map(_):
+				throw ScriptRuntimeError(f"expected list, got {self.typeName}");
+			case ScriptData.Func(_):
+				throw ScriptRuntimeError(f"expected list, got {self.typeName}");
+			case ScriptData.Native(_):
 				throw ScriptRuntimeError(f"expected list, got {self.typeName}");
 		}
 	}
 
 	/// Extracts `Map<string, ScriptValue>` or throws `ScriptRuntimeError`.
-	public Map<string, ScriptValue> asMap() {
-		switch (self.data) {
+	@inline public Map<string, ScriptValue> asMap() {
+		switch (self.payload) {
 			case ScriptData.Map(entries):
 				return entries;
-			default:
+			case ScriptData.Null:
+				throw ScriptRuntimeError(f"expected map, got {self.typeName}");
+			case ScriptData.Bool(_):
+				throw ScriptRuntimeError(f"expected map, got {self.typeName}");
+			case ScriptData.Int(_):
+				throw ScriptRuntimeError(f"expected map, got {self.typeName}");
+			case ScriptData.Float(_):
+				throw ScriptRuntimeError(f"expected map, got {self.typeName}");
+			case ScriptData.Text(_):
+				throw ScriptRuntimeError(f"expected map, got {self.typeName}");
+			case ScriptData.List(_):
+				throw ScriptRuntimeError(f"expected map, got {self.typeName}");
+			case ScriptData.Func(_):
+				throw ScriptRuntimeError(f"expected map, got {self.typeName}");
+			case ScriptData.Native(_):
 				throw ScriptRuntimeError(f"expected map, got {self.typeName}");
 		}
 	}
 
 	/// Script truthiness (`false`, `null`, `0`, `0.0`, `""`, empty list/map are falsy).
-	@noThrow public bool isTruthy { get {
-		switch (self.data) {
+	@inline @noThrow public bool isTruthy { get {
+		switch (self.payload) {
 			case ScriptData.Null:
 				return false;
 			case ScriptData.Bool(b):
@@ -336,26 +426,80 @@ public class ScriptValue implements IFormattable {
 		}
 	} }
 
-	/// Formats this script value as a human-readable string (bounded against cyclic graphs).
+	/// Formats this script value as a human-readable string (zero-budget-alloc fast path for scalars; bounded for cyclic graphs).
 	public string toString() {
-		TraverseBudget budget = TraverseBudget(TRAVERSE_FORMAT_BUDGET);
-		return self.toStringBounded(0, budget);
+		switch (self.payload) {
+			case ScriptData.Null:
+				return "null";
+			case ScriptData.Bool(b):
+				return b ? "true" : "false";
+			case ScriptData.Int(i):
+				return f"{i}";
+			case ScriptData.Float(f):
+				return f"{f}";
+			case ScriptData.Text(s):
+				return s;
+			case ScriptData.Func(idx):
+				return f"<fn#{idx}>";
+			case ScriptData.Native(name):
+				return f"<native:{name}>";
+			case ScriptData.List(_):
+				TraverseBudget budget = TraverseBudget(TRAVERSE_FORMAT_BUDGET);
+				return self.toStringBounded(0, budget);
+			case ScriptData.Map(_):
+				TraverseBudget budget = TraverseBudget(TRAVERSE_FORMAT_BUDGET);
+				return self.toStringBounded(0, budget);
+		}
 	}
 
-	/// Formats this value while incrementally charging memory units via `onUnits` before allocating large outputs.
+	/// Formats this value while incrementally charging memory units via `onUnits` (zero `TraverseBudget` alloc for scalars).
 	string toStringWithBudget(Function<void(i64)> onUnits) {
-		TraverseBudget budget = TraverseBudget(TRAVERSE_FORMAT_BUDGET, onUnits);
-		string out = self.toStringBounded(0, budget);
-		if (budget.chargedUnits == 0) {
-			onUnits(1);
+		switch (self.payload) {
+			case ScriptData.Null:
+				onUnits(1);
+				return "null";
+			case ScriptData.Bool(b):
+				onUnits(1);
+				return b ? "true" : "false";
+			case ScriptData.Int(i):
+				onUnits(1);
+				return f"{i}";
+			case ScriptData.Float(f):
+				onUnits(1);
+				return f"{f}";
+			case ScriptData.Text(s):
+				i64 units = s.length > 0 ? (Math.satAdd(s.length, TRAVERSE_BYTES_PER_UNIT - 1) / TRAVERSE_BYTES_PER_UNIT) : 1;
+				onUnits(units);
+				return s;
+			case ScriptData.Func(idx):
+				onUnits(1);
+				return f"<fn#{idx}>";
+			case ScriptData.Native(name):
+				string res = f"<native:{name}>";
+				i64 units = res.length > 0 ? (Math.satAdd(res.length, TRAVERSE_BYTES_PER_UNIT - 1) / TRAVERSE_BYTES_PER_UNIT) : 1;
+				onUnits(units);
+				return res;
+			case ScriptData.List(_):
+				TraverseBudget budget = TraverseBudget(TRAVERSE_FORMAT_BUDGET, onUnits);
+				string out = self.toStringBounded(0, budget);
+				if (budget.chargedUnits == 0) {
+					onUnits(1);
+				}
+				return out;
+			case ScriptData.Map(_):
+				TraverseBudget budget = TraverseBudget(TRAVERSE_FORMAT_BUDGET, onUnits);
+				string out = self.toStringBounded(0, budget);
+				if (budget.chargedUnits == 0) {
+					onUnits(1);
+				}
+				return out;
 		}
-		return out;
 	}
 
 	/// Formats this value with explicit recursion `depth` cap (`<= 16`) and node/byte `budget`.
 	string toStringBounded(i64 depth, TraverseBudget budget) {
 		budget.steps += 1;
-		switch (self.data) {
+		switch (self.payload) {
 			case ScriptData.Null:
 				budget.accountBytes(4);
 				return "null";
@@ -434,39 +578,18 @@ public class ScriptValue implements IFormattable {
 		}
 	}
 
-	/// Variant-exact constant identity for constant-pool interning (`Int(1) != Float(1.0)`, `-0.0 != 0.0`).
-	@noThrow bool sameConstant(ScriptValue other) {
-		switch (self.data) {
+	@inline @noThrow private bool textEquals(string s) {
+		switch (self.payload) {
+			case ScriptData.Text(s2):
+				return s == s2;
 			case ScriptData.Null:
-				return other.isNull;
-			case ScriptData.Bool(b):
-				switch (other.data) {
-					case ScriptData.Bool(b2):
-						return b == b2;
-					default:
-						return false;
-				}
-			case ScriptData.Int(i):
-				switch (other.data) {
-					case ScriptData.Int(i2):
-						return i == i2;
-					default:
-						return false;
-				}
-			case ScriptData.Float(f):
-				switch (other.data) {
-					case ScriptData.Float(f2):
-						return Math.f64ToBits(f) == Math.f64ToBits(f2);
-					default:
-						return false;
-				}
-			case ScriptData.Text(s):
-				switch (other.data) {
-					case ScriptData.Text(s2):
-						return s == s2;
-					default:
-						return false;
-				}
+				return false;
+			case ScriptData.Bool(_):
+				return false;
+			case ScriptData.Int(_):
+				return false;
+			case ScriptData.Float(_):
+				return false;
 			case ScriptData.List(_):
 				return false;
 			case ScriptData.Map(_):
@@ -478,122 +601,242 @@ public class ScriptValue implements IFormattable {
 		}
 	}
 
-	/// Value equality across primitives, lists, and maps with cycle/depth protection.
-	public bool operator ==(ScriptValue other) {
-		TraverseBudget budget = TraverseBudget(TRAVERSE_EQUALITY_BUDGET);
-		return self.equalsBounded(other, 0, budget);
+	@inline @noThrow private bool nativeEquals(string name) {
+		switch (self.payload) {
+			case ScriptData.Native(name2):
+				return name == name2;
+			case ScriptData.Null:
+				return false;
+			case ScriptData.Bool(_):
+				return false;
+			case ScriptData.Int(_):
+				return false;
+			case ScriptData.Float(_):
+				return false;
+			case ScriptData.Text(_):
+				return false;
+			case ScriptData.List(_):
+				return false;
+			case ScriptData.Map(_):
+				return false;
+			case ScriptData.Func(_):
+				return false;
+		}
 	}
 
-	/// Depth- and step-bounded structural equality (throws `ScriptRuntimeError` on cyclic structures).
-	bool equalsBounded(ScriptValue other, i64 depth, TraverseBudget budget) {
-		budget.steps += 1;
-		if (depth > MAX_EQUALITY_DEPTH || budget.steps > budget.limit) {
-			throw ScriptRuntimeError("maximum comparison depth exceeded");
-		}
-		switch (self.data) {
+	/// Variant-exact constant identity for constant-pool interning (`Int(1) != Float(1.0)`, `-0.0 != 0.0`).
+	@noThrow bool sameConstant(ScriptValue other) {
+		switch (self.payload) {
 			case ScriptData.Null:
 				return other.isNull;
 			case ScriptData.Bool(b):
-				switch (other.data) {
-					case ScriptData.Bool(b2):
-						return b == b2;
-					default:
-						return false;
-				}
+				bool? b2 = other.tryBool();
+				return b2 != null && b == b2;
 			case ScriptData.Int(i):
-				switch (other.data) {
-					case ScriptData.Int(i2):
-						return i == i2;
-					case ScriptData.Float(f2):
-						return f64(i) == f2;
-					case ScriptData.Null:
-						return false;
-					case ScriptData.Bool(_):
-						return false;
-					case ScriptData.Text(_):
-						return false;
-					case ScriptData.List(_):
-						return false;
-					case ScriptData.Map(_):
-						return false;
-					case ScriptData.Func(_):
-						return false;
-					case ScriptData.Native(_):
-						return false;
-				}
+				i64? i2 = other.tryInt();
+				return i2 != null && i == i2;
 			case ScriptData.Float(f):
-				switch (other.data) {
-					case ScriptData.Float(f2):
-						return f == f2;
-					case ScriptData.Int(i2):
-						return f == f64(i2);
-					case ScriptData.Null:
-						return false;
-					case ScriptData.Bool(_):
-						return false;
-					case ScriptData.Text(_):
-						return false;
-					case ScriptData.List(_):
-						return false;
-					case ScriptData.Map(_):
-						return false;
-					case ScriptData.Func(_):
-						return false;
-					case ScriptData.Native(_):
-						return false;
-				}
+				f64? f2 = other.tryFloat();
+				return f2 != null && Math.f64ToBits(f) == Math.f64ToBits(f2);
 			case ScriptData.Text(s):
-				switch (other.data) {
-					case ScriptData.Text(s2):
-						return s == s2;
-					default:
-						return false;
-				}
+				return other.textEquals(s);
+			case ScriptData.List(_):
+				return false;
+			case ScriptData.Map(_):
+				return false;
+			case ScriptData.Func(_):
+				return false;
+			case ScriptData.Native(_):
+				return false;
+		}
+	}
+
+	@inline @noThrow private static u64 splitMix64(u64 x) {
+		u64 z = x + HASH_GOLDEN_GAMMA;
+		z = (z ^ (z >> 30)) * SPLITMIX64_MUL1;
+		z = (z ^ (z >> 27)) * SPLITMIX64_MUL2;
+		return z ^ (z >> 31);
+	}
+
+	@inline @noThrow private static bool intEqualsFloat(i64 i, f64 f) {
+		return Math.isFinite(f) && Math.trunc(f) == f && f >= I64_MIN_EXACT_F64 && f < I64_UPPER_BOUND_F64 && i64(f) == i;
+	}
+
+	@inline @noThrow private static u64 hashInt(i64 i) {
+		return ScriptValue.splitMix64(HASH_SEED_NUMBER ^ u64(i));
+	}
+
+	@inline @noThrow private static u64 hashFloat(f64 f) {
+		if (Math.isFinite(f) && Math.trunc(f) == f && f >= I64_MIN_EXACT_F64 && f < I64_UPPER_BOUND_F64) {
+			return ScriptValue.hashInt(i64(f));
+		}
+		u64 bits = Math.isNaN(f) ? CANONICAL_NAN_BITS : Math.f64ToBits(f);
+		return ScriptValue.splitMix64(HASH_SEED_FLOAT_NONINT ^ bits);
+	}
+
+	@noThrow private u64 hashBounded(i64 depth) {
+		switch (self.payload) {
+			case ScriptData.Null:
+				return HASH_SEED_NULL;
+			case ScriptData.Bool(b):
+				return b ? HASH_SEED_BOOL_TRUE : HASH_SEED_BOOL_FALSE;
+			case ScriptData.Int(i):
+				return ScriptValue.hashInt(i);
+			case ScriptData.Float(f):
+				return ScriptValue.hashFloat(f);
+			case ScriptData.Text(s):
+				return ScriptValue.splitMix64(HASH_SEED_TEXT ^ s.hashCode());
 			case ScriptData.List(items):
-				switch (other.data) {
+				u64 h = ScriptValue.splitMix64(HASH_SEED_LIST ^ u64(items.length));
+				if (depth < HASH_MAX_DEPTH) {
+					i64 lim = items.length < HASH_MAX_LIST_ITEMS ? items.length : HASH_MAX_LIST_ITEMS;
+					for (i64 i = 0; i < lim; i += 1) {
+						if (i < items.length) {
+							u64 eh = items[i].hashBounded(depth + 1);
+							h = ScriptValue.splitMix64(h ^ (eh + HASH_GOLDEN_GAMMA + (h << 6) + (h >> 2)));
+						}
+					}
+				}
+				return h;
+			case ScriptData.Map(entries):
+				u64 h = ScriptValue.splitMix64(HASH_SEED_MAP ^ u64(entries.length));
+				if (depth < HASH_MAX_DEPTH && entries.length <= HASH_MAX_MAP_ENTRIES) {
+					try {
+						u64 acc = 0;
+						for k, v in entries {
+							u64 kh = k.hashCode();
+							u64 vh = v.hashBounded(depth + 1);
+							acc += ScriptValue.splitMix64(kh ^ (vh * HASH_GOLDEN_GAMMA));
+						}
+						h = ScriptValue.splitMix64(h ^ acc);
+					} catch (IError ignored) {}
+				}
+				return h;
+			case ScriptData.Func(idx):
+				return ScriptValue.splitMix64(HASH_SEED_FUNC ^ u64(idx));
+			case ScriptData.Native(name):
+				return ScriptValue.splitMix64(HASH_SEED_NATIVE ^ name.hashCode());
+		}
+	}
+
+	/// Cycle-safe SplitMix64 hash code consistent with `operator ==` (`Int(i) == Float(f)` for all exact integers in `i64` range, `-0.0 == 0.0`).
+	@noThrow public u64 hashCode() {
+		return self.hashBounded(0);
+	}
+
+	/// Value equality across primitives (zero heap allocation), lists, and maps with cycle/depth protection.
+	public bool operator ==(ScriptValue other) {
+		return self.equalsBounded(other, 0, null);
+	}
+
+	/// Depth- and step-bounded structural equality (allocates `TraverseBudget` lazily only when descending into non-empty lists or maps).
+	bool equalsBounded(ScriptValue other, i64 depth, TraverseBudget? budget) {
+		if (budget != null) {
+			budget.steps += 1;
+			if (depth > MAX_EQUALITY_DEPTH || budget.steps > budget.limit) {
+				throw ScriptRuntimeError("maximum comparison depth exceeded");
+			}
+		}
+		switch (self.payload) {
+			case ScriptData.Null:
+				return other.isNull;
+			case ScriptData.Bool(b):
+				bool? b2 = other.tryBool();
+				return b2 != null && b == b2;
+			case ScriptData.Int(i):
+				i64? i2 = other.tryInt();
+				if (i2 != null) {
+					return i == i2;
+				}
+				f64? f2 = other.tryFloat();
+				return f2 != null && ScriptValue.intEqualsFloat(i, f2);
+			case ScriptData.Float(f):
+				f64? f2 = other.tryFloat();
+				if (f2 != null) {
+					return f == f2;
+				}
+				i64? i2 = other.tryInt();
+				return i2 != null && ScriptValue.intEqualsFloat(i2, f);
+			case ScriptData.Text(s):
+				return other.textEquals(s);
+			case ScriptData.List(items):
+				switch (other.payload) {
 					case ScriptData.List(items2):
 						if (items.length != items2.length) {
 							return false;
 						}
+						if (items.length == 0) {
+							return true;
+						}
+						TraverseBudget active = budget || TraverseBudget(TRAVERSE_EQUALITY_BUDGET);
+						if (budget == null) {
+							active.steps = 1;
+						}
 						for (i64 i = 0; i < items.length; i += 1) {
-							if (!items[i].equalsBounded(items2[i], depth + 1, budget)) {
+							if (!items[i].equalsBounded(items2[i], depth + 1, active)) {
 								return false;
 							}
 						}
 						return true;
-					default:
+					case ScriptData.Null:
+						return false;
+					case ScriptData.Bool(_):
+						return false;
+					case ScriptData.Int(_):
+						return false;
+					case ScriptData.Float(_):
+						return false;
+					case ScriptData.Text(_):
+						return false;
+					case ScriptData.Map(_):
+						return false;
+					case ScriptData.Func(_):
+						return false;
+					case ScriptData.Native(_):
 						return false;
 				}
 			case ScriptData.Map(entries):
-				switch (other.data) {
+				switch (other.payload) {
 					case ScriptData.Map(entries2):
 						if (entries.length != entries2.length) {
 							return false;
 						}
+						if (entries.length == 0) {
+							return true;
+						}
+						TraverseBudget active = budget || TraverseBudget(TRAVERSE_EQUALITY_BUDGET);
+						if (budget == null) {
+							active.steps = 1;
+						}
 						for k, v in entries {
 							ScriptValue? v2 = entries2[k];
-							if (v2 == null || !v.equalsBounded(v2, depth + 1, budget)) {
+							if (v2 == null || !v.equalsBounded(v2, depth + 1, active)) {
 								return false;
 							}
 						}
 						return true;
-					default:
+					case ScriptData.Null:
+						return false;
+					case ScriptData.Bool(_):
+						return false;
+					case ScriptData.Int(_):
+						return false;
+					case ScriptData.Float(_):
+						return false;
+					case ScriptData.Text(_):
+						return false;
+					case ScriptData.List(_):
+						return false;
+					case ScriptData.Func(_):
+						return false;
+					case ScriptData.Native(_):
 						return false;
 				}
 			case ScriptData.Func(idx):
-				switch (other.data) {
-					case ScriptData.Func(idx2):
-						return idx == idx2;
-					default:
-						return false;
-				}
+				i64? idx2 = other.tryFunc();
+				return idx2 != null && idx == idx2;
 			case ScriptData.Native(name):
-				switch (other.data) {
-					case ScriptData.Native(name2):
-						return name == name2;
-					default:
-						return false;
-				}
+				return other.nativeEquals(name);
 		}
 	}
 }

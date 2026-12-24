@@ -23,12 +23,12 @@ import Library.Core.Collections.HandleTable;
 public enum SignalNodeKind : u8 { SineOsc = 0, BufferInput = 1, Processor = 2, Mixer = 3, Output = 4 }
 
 /// Immutable directed weighted connection from `fromNode` to `toNode`.
-public class SignalEdge {
+public struct SignalEdge {
 	u64 fromHandle;
 	u64 toHandle;
 	f32 edgeGain;
 
-	public SignalEdge(u64 fromNode, u64 toNode, f32 gain = 1.0) {
+	@inline @noThrow public SignalEdge(u64 fromNode, u64 toNode, f32 gain = 1.0) {
 		self.fromHandle = fromNode;
 		self.toHandle = toNode;
 		self.edgeGain = gain;
@@ -39,7 +39,7 @@ public class SignalEdge {
 	@inline @dsp public f32 gain { get => self.edgeGain; }
 }
 
-class ResolvedEdge {
+struct ResolvedEdge {
 	SignalNode source;
 	f32 gain;
 

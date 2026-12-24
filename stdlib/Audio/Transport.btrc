@@ -21,17 +21,17 @@ const f64 MAX_SAFE_SAMPLE_F64 = 9.0e18;
 /// Lifecycle state of an `AudioTransport`.
 public enum TransportState : u8 { Stopped = 0, Playing = 1, Recording = 2 }
 
-/// Sample-accurate DAW/sequencer transport clock and musical timeline converter.
-public class AudioTransport {
+/// Sample-accurate DAW/sequencer transport clock and musical timeline converter (packed 64B cache-line aligned).
+@align(64) public struct AudioTransport {
 	f64 rate;
 	f64 tempoBpm;
-	i32 sigNumerator;
-	i32 sigDenominator;
 	i64 ticksPerQuarter;
 	i64 position = 0;
-	bool looping = false;
 	i64 loopStart = 0;
 	i64 loopEnd = 0;
+	i32 sigNumerator;
+	i32 sigDenominator;
+	bool looping = false;
 	TransportState currentState = TransportState.Stopped;
 
 	/// Creates a transport clock at dynamic `sampleRate` Hz (`[1.0, 3072000.0]`) and `bpm` (`[1.0, 999.0]`).
@@ -110,7 +110,7 @@ public class AudioTransport {
 	@inline @dsp public f64 samplesPerBar { get => self.samplesPerBeat * f64(self.sigNumerator) * (4.0 / f64(self.sigDenominator)); }
 
 	/// Updates time signature (`@dsp`, ignored if invalid).
-	@inline @dsp public void setTimeSignature(i32 numerator, i32 denominator) {
+	@mut @inline @dsp public void setTimeSignature(i32 numerator, i32 denominator) {
 		if (numerator > 0 && denominator > 0 && (denominator & (denominator - 1)) == 0) {
 			self.sigNumerator = numerator;
 			self.sigDenominator = denominator;
@@ -118,7 +118,7 @@ public class AudioTransport {
 	}
 
 	/// Configures loop region `[startSample, endSample)` and enable flag (`@dsp`).
-	@inline @dsp public void setLoop(i64 startSample, i64 endSample, bool enabled) {
+	@mut @inline @dsp public void setLoop(i64 startSample, i64 endSample, bool enabled) {
 		i64 s = startSample < 0 ? 0 : startSample;
 		i64 e = endSample < s ? s : endSample;
 		self.loopStart = s;
@@ -127,27 +127,27 @@ public class AudioTransport {
 	}
 
 	/// Starts playback (`@dsp`).
-	@inline @dsp public void play() {
+	@mut @inline @dsp public void play() {
 		self.currentState = TransportState.Playing;
 	}
 
 	/// Starts recording (`@dsp`).
-	@inline @dsp public void record() {
+	@mut @inline @dsp public void record() {
 		self.currentState = TransportState.Recording;
 	}
 
 	/// Stops transport without changing playhead position (`@dsp`).
-	@inline @dsp public void stop() {
+	@mut @inline @dsp public void stop() {
 		self.currentState = TransportState.Stopped;
 	}
 
 	/// Moves playhead to `sample` (clamped `>= 0`, `@dsp`).
-	@inline @dsp public void seekSample(i64 sample) {
+	@mut @inline @dsp public void seekSample(i64 sample) {
 		self.position = sample < 0 ? 0 : sample;
 	}
 
 	/// Moves playhead to musical `beat` (0-based quarter-note beats, `@dsp`).
-	@inline @dsp public void seekBeat(f64 beat) {
+	@mut @inline @dsp public void seekBeat(f64 beat) {
 		self.position = self.beatToSample(beat);
 	}
 
@@ -232,7 +232,7 @@ public class AudioTransport {
 
 	/// Advances playhead by `frames` samples when playing or recording, wrapping inside the active loop region
 	/// without signed integer overflow. Returns `(newSamplePosition, loopWrapCount)` (`@dsp`, zero allocations).
-	@dsp public (i64, i64) advance(i64 frames) {
+	@mut @dsp public (i64, i64) advance(i64 frames) {
 		if (self.currentState == TransportState.Stopped || frames <= 0) {
 			return (self.position, 0);
 		}

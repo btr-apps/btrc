@@ -13,20 +13,20 @@ const i64 JPEG_PROG_ZRL_RUN = 16;
 const i64 JPEG_PROG_COEFF_BYTES = 4;
 
 /// SOF0/SOF2 + SOS component descriptor shared between baseline and progressive JPEG decoding.
-class JpegComponent {
-	u8 id;
+struct JpegComponent {
+	i64 dcPred = 0;
 	i32 hSamp;
 	i32 vSamp;
 	i32 quantId;
 	i32 dcTableId = 0;
 	i32 acTableId = 0;
-	i64 dcPred = 0;
+	u8 id;
 
-	JpegComponent(u8 id, i32 hSamp, i32 vSamp, i32 quantId) {
-		self.id = id;
+	@inline @noThrow JpegComponent(u8 id, i32 hSamp, i32 vSamp, i32 quantId) {
 		self.hSamp = hSamp;
 		self.vSamp = vSamp;
 		self.quantId = quantId;
+		self.id = id;
 	}
 }
 
@@ -180,6 +180,7 @@ class JpegProgressiveState {
 					blockIdx += 1;
 				}
 			}
+			self.comps[sIdx] = comp;
 			return;
 		}
 		i64 mcuIdx = 0;
@@ -189,7 +190,9 @@ class JpegProgressiveState {
 					br.consumeRestartMarker(expectedRst);
 					expectedRst = u8(JPEG_PROG_RST0 + ((expectedRst - JPEG_PROG_RST0 + 1) & JPEG_PROG_RST_MASK));
 					for sIdx in scanOrder {
-						self.comps[sIdx].dcPred = 0;
+						JpegComponent c = self.comps[sIdx];
+						c.dcPred = 0;
+						self.comps[sIdx] = c;
 					}
 				}
 				for sIdx in scanOrder {
@@ -213,6 +216,7 @@ class JpegProgressiveState {
 							coeffs[(by * strideX + bx) * JPEG_BLOCK_SIZE] = i32(comp.dcPred) * dcScale;
 						}
 					}
+					self.comps[sIdx] = comp;
 				}
 				mcuIdx += 1;
 			}
@@ -328,15 +332,6 @@ class JpegProgressiveState {
 		}
 	}
 
-	private static void refineCoeff(MemoryRange<i32> coeffs, i64 idx, JpegBitReader br, i32 p1) {
-		i32 cur = coeffs[idx];
-		if (cur != 0 && br.readBits(1) != 0) {
-			if ((u32(cur) & u32(p1)) == 0) {
-				coeffs[idx] = cur > 0 ? (cur + p1) : (cur - p1);
-			}
-		}
-	}
-
 	private void decodeAcRefine(JpegBitReader br, i64 restartInterval, i64 sIdx, i32 ss, i32 se, i32 al, JpegHuffDecTable acHuff) {
 		i32 p1 = i32(1) << al;
 		MemoryRange<i32> coeffs = self.compCoeffs[sIdx];
@@ -377,7 +372,7 @@ class JpegProgressiveState {
 						while (k <= se64) {
 							i64 idx = blockBase + k;
 							if (coeffs[idx] != 0) {
-								JpegProgressiveState.refineCoeff(coeffs, idx, br, p1);
+								br.refineCoeff(coeffs, idx, p1);
 							} else {
 								if (r == 0) {
 									break;
@@ -402,7 +397,7 @@ class JpegProgressiveState {
 				}
 				if (eobRun > 0) {
 					while (k <= se64) {
-						JpegProgressiveState.refineCoeff(coeffs, blockBase + k, br, p1);
+						br.refineCoeff(coeffs, blockBase + k, p1);
 						k += 1;
 					}
 					eobRun -= 1;
@@ -429,7 +424,9 @@ class JpegProgressiveState {
 			throw FormatError("JPEG: progressive AC scan must contain exactly 1 component");
 		}
 		for sIdx in scanOrder {
-			self.comps[sIdx].dcPred = 0;
+			JpegComponent c = self.comps[sIdx];
+			c.dcPred = 0;
+			self.comps[sIdx] = c;
 		}
 		JpegBitReader br = JpegBitReader(bytes, scanPos);
 		if (ss == 0) {

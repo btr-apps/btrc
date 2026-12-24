@@ -31,6 +31,26 @@ public enum ParamTaper : u8 { Linear = 0, Logarithmic = 1, Decibel = 2, Toggle =
 /// Nonlinear saturation transfer curve for `WaveshaperProcessor`.
 public enum WaveshaperCurve : u8 { SoftTanh = 0, HardClip = 1, Asymmetric = 2 }
 
+/// Compact 12B `plain` bounds record enabling zero-RC `@dsp` clamping in `AudioProcessorBase.setParam`.
+struct ParamBounds {
+	f32 minVal;
+	f32 maxVal;
+	f32 defVal;
+
+	@inline @noThrow ParamBounds(f32 minVal, f32 maxVal, f32 defVal) {
+		self.minVal = minVal;
+		self.maxVal = maxVal;
+		self.defVal = defVal;
+	}
+
+	@inline @dsp f32 clamp(f32 value) {
+		if (!Math.isFinite(f64(value))) {
+			return self.defVal;
+		}
+		return Math.clamp(value, self.minVal, self.maxVal);
+	}
+}
+
 /// Pure DSP parameter descriptor (validated bounds and taper, zero UI/JSON metadata).
 public class ParamSpec {
 	i64 paramId;
@@ -119,6 +139,7 @@ public interface IAudioProcessor {
 /// Reusable base class implementing validated parameter storage and lifecycle management for `IAudioProcessor`.
 public abstract class AudioProcessorBase implements IAudioProcessor {
 	Vector<ParamSpec> specs;
+	MemoryRange<ParamBounds> bounds;
 	MemoryRange<f32> paramVals;
 	f64 rate = 0.0;
 	i64 maxBlock = 0;
@@ -126,10 +147,14 @@ public abstract class AudioProcessorBase implements IAudioProcessor {
 	public AudioProcessorBase(Vector<ParamSpec> paramSpecs) {
 		i64 n = paramSpecs.length;
 		MemoryRange<f32> vals = MemoryRange.allocate<f32>(n);
+		MemoryRange<ParamBounds> bnds = MemoryRange.allocate<ParamBounds>(n);
 		for (i64 i = 0; i < n; i += 1) {
-			vals[i] = paramSpecs[i].defaultValue;
+			ParamSpec sp = paramSpecs[i];
+			vals[i] = sp.defaultValue;
+			bnds[i] = ParamBounds(sp.minValue, sp.maxValue, sp.defaultValue);
 		}
 		self.specs = paramSpecs.clone();
+		self.bounds = bnds;
 		self.paramVals = vals;
 	}
 
@@ -177,12 +202,12 @@ public abstract class AudioProcessorBase implements IAudioProcessor {
 	}
 
 	@dsp public void setParam(i64 index, f32 value) {
-		Vector<ParamSpec> list = self.specs;
+		MemoryRange<ParamBounds> bnds = self.bounds;
 		MemoryRange<f32> vals = self.paramVals;
-		if (index < 0 || index >= list.length || index >= vals.length) {
+		if (index < 0 || index >= bnds.length || index >= vals.length) {
 			return;
 		}
-		f32 clamped = list[index].clamp(value);
+		f32 clamped = bnds[index].clamp(value);
 		if (index >= 0 && index < vals.length) {
 			vals[index] = clamped;
 			self.onParamChanged(index);
@@ -339,11 +364,12 @@ public const i64 DELAY_PARAM_TIME_R_MS = 1;
 public const i64 DELAY_PARAM_FEEDBACK = 2;
 public const i64 DELAY_PARAM_MIX = 3;
 
-/// Stereo feedback delay processor wrapping `DelayLine`.
+/// Stereo feedback delay processor embedding inline `DelayLine` structs (zero per-block RC traffic).
 public class DelayProcessor extends AudioProcessorBase {
 	f32 maxDelayMsVal;
-	DelayLine? delayL = null;
-	DelayLine? delayR = null;
+	DelayLine delayL;
+	DelayLine delayR;
+	bool prepared = false;
 
 	public DelayProcessor(f32 maxDelayMs = 2000.0) {
 		super([ParamSpec(DELAY_PARAM_TIME_L_MS, "time_l_ms", "ms", 0.0, (Math.isFinite(f64(maxDelayMs)) && maxDelayMs > 0.0) ? maxDelayMs : 2000.0, 0.0, ParamTaper.Linear), ParamSpec(DELAY_PARAM_TIME_R_MS, "time_r_ms", "ms", 0.0, (Math.isFinite(f64(maxDelayMs)) && maxDelayMs > 0.0) ? maxDelayMs : 2000.0, 0.0, ParamTaper.Linear), ParamSpec(DELAY_PARAM_FEEDBACK, "feedback", "norm", -0.95, 0.95, 0.3, ParamTaper.Linear), ParamSpec(DELAY_PARAM_MIX, "mix", "norm", 0.0, 1.0, 0.5, ParamTaper.Linear)]);
@@ -351,6 +377,8 @@ public class DelayProcessor extends AudioProcessorBase {
 			throw InvalidArgumentError("DelayProcessor maxDelayMs must be finite and in (0.0, 10000.0]");
 		}
 		self.maxDelayMsVal = maxDelayMs;
+		self.delayL = DelayLine(4);
+		self.delayR = DelayLine(4);
 	}
 
 	@inline @dsp public f32 maxDelayMs { get => self.maxDelayMsVal; }
@@ -363,38 +391,27 @@ public class DelayProcessor extends AudioProcessorBase {
 		i64 cap = i64(neededF64);
 		self.delayL = DelayLine(cap);
 		self.delayR = DelayLine(cap);
+		self.prepared = true;
 	}
 
 	@dsp public override void reset() {
-		self.delayL?.reset();
-		self.delayR?.reset();
+		if (self.prepared) {
+			self.delayL.reset();
+			self.delayR.reset();
+		}
 	}
 
 	@dsp public override void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
 		i64 n = clampStereoFrames(left, right, frames);
-		DelayLine? dl = self.delayL;
-		DelayLine? dr = self.delayR;
-		if (n <= 0 || dl == null || dr == null || self.sampleRate <= 0.0) {
+		if (n <= 0 || !self.prepared || self.sampleRate <= 0.0) {
 			return;
 		}
 		f64 sampL = (f64(self.getParam(DELAY_PARAM_TIME_L_MS)) * 0.001) * self.sampleRate;
 		f64 sampR = (f64(self.getParam(DELAY_PARAM_TIME_R_MS)) * 0.001) * self.sampleRate;
 		f32 fb = self.getParam(DELAY_PARAM_FEEDBACK);
 		f32 mix = self.getParam(DELAY_PARAM_MIX);
-		for (i64 i = 0; i < n; i += 1) {
-			if (i < left.length && i < right.length) {
-				f32 xL = sanitizeSample(left[i]);
-				f32 xR = sanitizeSample(right[i]);
-				f32 dL = sampL >= 1.0 ? dl.readInterpolatedF64(sampL) : xL;
-				f32 dR = sampR >= 1.0 ? dr.readInterpolatedF64(sampR) : xR;
-				dl.write(xL + dL * fb);
-				dr.write(xR + dR * fb);
-				if (i < left.length && i < right.length) {
-					left[i] = sanitizeSample(xL * (1.0 - mix) + dL * mix);
-					right[i] = sanitizeSample(xR * (1.0 - mix) + dR * mix);
-				}
-			}
-		}
+		self.delayL.processFeedbackBlock(left, n, sampL, fb, mix);
+		self.delayR.processFeedbackBlock(right, n, sampR, fb, mix);
 	}
 }
 
@@ -437,17 +454,7 @@ public class ReverbProcessor extends AudioProcessorBase {
 		f32 preSamp = f32((f64(self.getParam(REVERB_PARAM_PRE_DELAY_MS)) * 0.001) * self.sampleRate);
 		f32 width = self.getParam(REVERB_PARAM_WIDTH);
 		f32 mix = self.getParam(REVERB_PARAM_MIX);
-		for (i64 i = 0; i < n; i += 1) {
-			if (i < left.length && i < right.length) {
-				f32 xL = sanitizeSample(left[i]);
-				f32 xR = sanitizeSample(right[i]);
-				var (wL, wR) = rv.processSample(xL, xR, feedback, damp, preSamp, width);
-				if (i < left.length && i < right.length) {
-					left[i] = sanitizeSample(xL * (1.0 - mix) + wL * mix);
-					right[i] = sanitizeSample(xR * (1.0 - mix) + wR * mix);
-				}
-			}
-		}
+		rv.processBlock(left, right, n, feedback, damp, preSamp, width, mix);
 	}
 }
 

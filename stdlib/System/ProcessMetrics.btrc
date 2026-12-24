@@ -6,14 +6,14 @@ import Library.System.MetricsBackend;
 const i64 BYTES_PER_KIB = 1024;
 
 /// Immutable snapshot of current process memory, CPU, wall-clock time, and optional allocation count.
-public class ProcessSnapshot {
+public struct ProcessSnapshot {
 	private i64 rssBytesVal;
 	private i64 cpuNanosVal;
 	private i64 wallNanosVal;
 	private i64 heapAllocsVal;
 
 	/// Creates a validated `ProcessSnapshot`, clamping negative counters to zero.
-	public ProcessSnapshot(i64 rssBytes, i64 cpuNanos, i64 wallNanos, i64 heapAllocs = 0) {
+	@inline @noThrow public ProcessSnapshot(i64 rssBytes, i64 cpuNanos, i64 wallNanos, i64 heapAllocs = 0) {
 		self.rssBytesVal = Math.max(0, rssBytes);
 		self.cpuNanosVal = Math.max(0, cpuNanos);
 		self.wallNanosVal = Math.max(0, wallNanos);
@@ -61,14 +61,14 @@ public class ProcessSnapshot {
 }
 
 /// Difference between two `ProcessSnapshot` samples.
-public class ProcessDelta {
+public struct ProcessDelta {
 	private i64 rssDeltaVal;
 	private i64 cpuDeltaVal;
 	private i64 wallDeltaVal;
 	private i64 allocDeltaVal;
 
 	/// Creates a `ProcessDelta`.
-	public ProcessDelta(i64 rssDeltaBytes, i64 cpuDeltaNanos, i64 wallDeltaNanos, i64 allocDelta) {
+	@inline @noThrow public ProcessDelta(i64 rssDeltaBytes, i64 cpuDeltaNanos, i64 wallDeltaNanos, i64 allocDelta) {
 		self.rssDeltaVal = rssDeltaBytes;
 		self.cpuDeltaVal = Math.max(0, cpuDeltaNanos);
 		self.wallDeltaVal = Math.max(0, wallDeltaNanos);

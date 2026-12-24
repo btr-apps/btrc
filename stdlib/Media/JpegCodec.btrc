@@ -46,7 +46,7 @@ const i64 JPEG_ICC_MAX_CHUNKS = 255;
 const i64 JPEG_MAX_ICC_BYTES = 16707345;
 
 /// Optional JPEG metadata segments extracted from `APP1` (`Exif\0\0`) and multi-chunk `APP2` (`ICC_PROFILE\0`).
-public class JpegMetadata {
+public struct JpegMetadata {
 	MemoryRange<u8>? exifBytes;
 	MemoryRange<u8>? iccBytes;
 
@@ -61,6 +61,20 @@ public class JpegMetadata {
 
 	/// Reassembled ICC color profile extracted from `APP2` (`ICC_PROFILE\0`) segments, or `null` if absent.
 	@inline @realtime public MemoryRange<u8>? iccProfile { get => self.iccBytes; }
+
+	@noThrow private static bool optionalBytesEqual(MemoryRange<u8>? a, MemoryRange<u8>? b) {
+		if (a == null && b == null) {
+			return true;
+		}
+		if (a == null || b == null) {
+			return false;
+		}
+		return a == b;
+	}
+
+	@noThrow public bool operator ==(JpegMetadata other) {
+		return JpegMetadata.optionalBytesEqual(self.exifBytes, other.exifBytes) && JpegMetadata.optionalBytesEqual(self.iccBytes, other.iccBytes);
+	}
 }
 
 /// Pure-btrc ISO/IEC 10918-1 Baseline (`SOF0`) and Progressive (`SOF2`) JPEG encoder and decoder.
@@ -658,8 +672,10 @@ public class JpegCodec {
 					comps.push(JpegComponent(cid, hSamp, vSamp, qId));
 				}
 				if (numComps == 1) {
-					comps[0].hSamp = 1;
-					comps[0].vSamp = 1;
+					JpegComponent c0 = comps[0];
+					c0.hSamp = 1;
+					c0.vSamp = 1;
+					comps[0] = c0;
 					maxH = 1;
 					maxV = 1;
 				} else if (totalBlocksPerMcu > JPEG_MAX_MCU_BLOCKS) {
@@ -710,8 +726,10 @@ public class JpegCodec {
 							throw FormatError("JPEG: duplicate component in SOS");
 						}
 					}
-					comps[foundIdx].dcTableId = td;
-					comps[foundIdx].acTableId = ta;
+					JpegComponent comp = comps[foundIdx];
+					comp.dcTableId = td;
+					comp.acTableId = ta;
+					comps[foundIdx] = comp;
 					scanOrder.push(foundIdx);
 				}
 				u8 ss = bytes[payloadStart + 1 + 2 * ns];
@@ -802,8 +820,10 @@ public class JpegCodec {
 				if (restartInterval > 0 && mcuIndex > 0 && (mcuIndex % restartInterval) == 0) {
 					br.consumeRestartMarker(expectedRst);
 					expectedRst = u8(JPEG_RST0 + ((expectedRst - JPEG_RST0 + 1) & JPEG_RST_MASK));
-					for c in comps {
+					for (i64 ci = 0; ci < comps.length; ci += 1) {
+						JpegComponent c = comps[ci];
 						c.dcPred = 0;
+						comps[ci] = c;
 					}
 				}
 				for sIdx in scanOrder {
@@ -826,6 +846,7 @@ public class JpegCodec {
 							}
 						}
 					}
+					comps[sIdx] = comp;
 				}
 
 				writeMcuToRgba8(outBytes, width, height, mx * mcuW, my * mcuH, mcuW, mcuH, maxH, maxV, comps, compPlanes);

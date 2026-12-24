@@ -864,9 +864,10 @@ void main() {
 	MpeVoice? vA = zone.voiceAt(chA);
 	f64 bentHz = zone.channelFrequencyHz(chA);
 	i32 chC = zone.allocateChannel(76);
+	MpeVoice? vC = zone.voiceAt(chC);
 	i32? found76 = zone.channelForNote(76);
 	i32? rel72 = zone.releaseNote(72);
-	Console.print(badMpe && vA != null && vA.bend == 0.0 && chA == 1 && chB == 2 && Math.absFloat(bentHz - 880.0) < 1.0e-5
+	Console.print(badMpe && vA != null && vA.bend == 12.0 && vC != null && vC.bend == 0.0 && chA == 1 && chB == 2 && Math.absFloat(bentHz - 880.0) < 1.0e-5
 		&& chC == 1 && found76 != null && found76 == 1 && rel72 != null && rel72 == 2 && zone.channelForNote(72) == null);
 
 	// 5. AudioTransport dynamic sample rates (48 kHz + 768 kHz) & loop wrapping.
@@ -913,7 +914,10 @@ import Library.Core.Pools.MpscRing;
 import Library.Core.Pools.SpscRing;
 
 @dsp (f32x4, bool) hotDspCallback(BiquadFilter f, SmoothParam s, EffectChain chain, SignalGraph g, AudioBusMixer mixer, SpscRing<i64> spsc, MpscRing<i64> mpsc, AudioBlockPool pool, BankSwitch<i64> sw, AudioTransport tr, MpeZone mpe, MidiEvent pbEv, MidiEvent tempoEv, MemoryRange<f32> l, MemoryRange<f32> r) {
-	f32x4 v = f.processSimd4(f32x4(s.nextSample()));
+	BiquadFilter flt = f;
+	SmoothParam sm = s;
+	AudioTransport clk = tr;
+	f32x4 v = flt.processSimd4(f32x4(sm.nextSample()));
 	chain.processBlock(l, r, 4);
 	chain.reset();
 	g.processBlock(l, r, 4);
@@ -925,11 +929,14 @@ import Library.Core.Pools.SpscRing;
 	if (blk != null) { pool.zeroBlock(blk); pool.tryRelease(blk); }
 	i64? b = sw.enter();
 	if (b != null) { sw.leave(b); }
-	var (pos, _) = tr.advance(4);
+	var (pos, _) = clk.advance(4);
 	i32 ch = mpe.allocateChannel(69);
 	f64 hz = mpe.channelFrequencyHz(ch);
 	mpe.releaseNote(69);
-	bool midiOk = pbEv.kind == MidiStatus.PitchBend && pbEv.channel == 2 && pbEv.pitchBendValue == 1024 && tempoEv.isTempoEvent && tempoEv.tempoMicros == 500000;
+	MidiEvent rtNote = MidiEvent.noteOn(0, 1, 60, 100);
+	MidiEvent rtPb = MidiEvent.pitchBend(1, 2, 1024);
+	bool midiOk = pbEv.kind == MidiStatus.PitchBend && pbEv.channel == 2 && pbEv.pitchBendValue == 1024 && tempoEv.isTempoEvent && tempoEv.tempoMicros == 500000
+		&& rtNote.kind == MidiStatus.NoteOn && rtNote.metaBytes == null && rtNote < rtPb && pbEv.pitchBendValue == rtPb.pitchBendValue;
 	return (v, ok && blk != null && b != null && pos == 4 && hz == 440.0 && midiOk);
 }
 

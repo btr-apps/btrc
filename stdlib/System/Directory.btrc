@@ -12,7 +12,7 @@ import Library.System.RawPosix;
 const i64 TEMP_DIR_MAX_ATTEMPTS = 128;
 
 /// Single entry returned by `Directory.list` or `Directory.walk`.
-public class DirEntry {
+public struct DirEntry {
 	public string name;
 	public string path;
 	public bool isDirectory;
@@ -25,6 +25,10 @@ public class DirEntry {
 		self.isDirectory = isDirectory;
 		self.isFile = isFile;
 		self.isSymlink = isSymlink;
+	}
+
+	@inline @noThrow public bool operator ==(DirEntry other) {
+		return self.name == other.name && self.path == other.path && self.isDirectory == other.isDirectory && self.isFile == other.isFile && self.isSymlink == other.isSymlink;
 	}
 }
 

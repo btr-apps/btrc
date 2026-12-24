@@ -169,6 +169,15 @@ class JpegBitReader {
 		return i32((self.bitBuf >> u32(self.bitCount)) & mask);
 	}
 
+	void refineCoeff(MemoryRange<i32> coeffs, i64 idx, i32 p1) {
+		i32 cur = coeffs[idx];
+		if (cur != 0 && self.readBits(1) != 0) {
+			if ((u32(cur) & u32(p1)) == 0) {
+				coeffs[idx] = cur > 0 ? (cur + p1) : (cur - p1);
+			}
+		}
+	}
+
 	void consumeRestartMarker(u8 expectedRst) {
 		self.bitBuf = 0;
 		self.bitCount = 0;

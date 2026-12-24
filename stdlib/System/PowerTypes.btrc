@@ -1,4 +1,4 @@
 //! Shared battery status enum for `Library.System.Power` and its OS power telemetry providers.
 
 /// Coarse battery charging status.
-public enum BatteryStatus : i32 { Unknown = 0, Charging = 1, Discharging = 2, Full = 3, NotPresent = 4 }
+public enum BatteryStatus : u8 { Unknown = 0, Charging = 1, Discharging = 2, Full = 3, NotPresent = 4 }

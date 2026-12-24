@@ -263,7 +263,7 @@ public class ScriptCompiler {
 		i64 errSlot = st.addLocal(errVar.text, errVar.line, errVar.column);
 		i64 catchIp = st.current.fn.chunk.length;
 		st.current.fn.chunk.patchA(tryInst, catchIp);
-		st.current.fn.chunk.code[tryInst].b = errSlot;
+		st.current.fn.chunk.patchB(tryInst, errSlot);
 		st.expect(ScriptTokenKind.LBrace, "expected '{' for catch body");
 		while (!st.check(ScriptTokenKind.RBrace) && !st.check(ScriptTokenKind.Eof)) {
 			ScriptCompiler.compileStatement(st, false);

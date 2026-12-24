@@ -73,7 +73,7 @@ const i64 HEX_U64_MAX_CHARS = 16;
 public enum BinaryFormat : i32 { Unknown = 0, Elf64 = 1, MachO64 = 2, PeCoff = 3 }
 
 /// One symbol decoded from an ELF64, Mach-O 64, or PE/COFF binary image.
-public class SymbolEntry {
+public struct SymbolEntry {
 	public string name;
 	public u64 address;
 	public u64 size;
@@ -85,15 +85,23 @@ public class SymbolEntry {
 		self.size = size;
 		self.isExported = isExported;
 	}
+
+	@inline @noThrow public bool operator ==(SymbolEntry other) {
+		return self.name == other.name && self.address == other.address && self.size == other.size && self.isExported == other.isExported;
+	}
+
+	@inline @realtime public bool operator <(SymbolEntry other) {
+		return self.address < other.address;
+	}
 }
 
-class PeSection {
+struct PeSection {
 	public u64 virtualAddress;
 	public u64 virtualSize;
 	public u64 rawSize;
 	public u64 rawOffset;
 
-	public PeSection(u64 virtualAddress, u64 virtualSize, u64 rawSize, u64 rawOffset) {
+	@inline @noThrow public PeSection(u64 virtualAddress, u64 virtualSize, u64 rawSize, u64 rawOffset) {
 		self.virtualAddress = virtualAddress;
 		self.virtualSize = virtualSize;
 		self.rawSize = rawSize;

@@ -10,18 +10,18 @@ const i64 MAX_FUNCTION_LOCALS = 1024;
 const i64 MAX_FUNCTION_CAPTURES = 256;
 const i64 MAX_COMPILER_NESTING = 64;
 
-/// One typed VM bytecode instruction with up to two operands and source line metadata.
-public class ScriptInstruction {
-	public ScriptOpcode op;
+/// One typed VM bytecode instruction with up to two operands and source line metadata (32B `plain` POD).
+public struct ScriptInstruction {
 	public i64 a;
 	public i64 b;
 	public i64 line;
+	public ScriptOpcode op;
 
-	public ScriptInstruction(ScriptOpcode op, i64 a = 0, i64 b = 0, i64 line = 0) {
-		self.op = op;
+	@inline @noThrow public ScriptInstruction(ScriptOpcode op, i64 a = 0, i64 b = 0, i64 line = 0) {
 		self.a = a;
 		self.b = b;
 		self.line = line;
+		self.op = op;
 	}
 }
 
@@ -57,7 +57,16 @@ public class ScriptChunk {
 
 	/// Patches operand `a` of instruction at `index` (used for jump backpatching).
 	public void patchA(i64 index, i64 value) {
-		self.code[index].a = value;
+		ScriptInstruction inst = self.code[index];
+		inst.a = value;
+		self.code[index] = inst;
+	}
+
+	/// Patches operand `b` of instruction at `index` (used for catch-slot backpatching).
+	public void patchB(i64 index, i64 value) {
+		ScriptInstruction inst = self.code[index];
+		inst.b = value;
+		self.code[index] = inst;
 	}
 
 	/// Current code length (next instruction IP).
@@ -319,7 +328,7 @@ public class CompiledScript {
 }
 
 /// Local variable binding inside a compiled function frame.
-class LocalBinding {
+struct LocalBinding {
 	string name;
 	i64 depth;
 	i64 slot;
@@ -328,6 +337,10 @@ class LocalBinding {
 		self.name = name;
 		self.depth = depth;
 		self.slot = slot;
+	}
+
+	@inline @noThrow bool operator ==(LocalBinding other) {
+		return self.name == other.name && self.depth == other.depth && self.slot == other.slot;
 	}
 }
 
@@ -599,13 +612,13 @@ class CallFrame {
 }
 
 /// Active script `try/catch` handler (catches ONLY `ScriptRuntimeError`, NEVER sandbox/budget errors).
-class TryHandler {
+struct TryHandler {
 	i64 frameDepth;
 	i64 stackDepth;
 	i64 catchIp;
 	i64 catchSlot;
 
-	TryHandler(i64 frameDepth, i64 stackDepth, i64 catchIp, i64 catchSlot) {
+	@inline @noThrow TryHandler(i64 frameDepth, i64 stackDepth, i64 catchIp, i64 catchSlot) {
 		self.frameDepth = frameDepth;
 		self.stackDepth = stackDepth;
 		self.catchIp = catchIp;

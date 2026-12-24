@@ -20,21 +20,21 @@ public enum HidReportKind : u8 { Input = 1, Output = 2, Feature = 3 }
 /// USB HID 1.11 Main item data-field flag bits.
 public enum HidMainFlag : u32 { Constant = 0x01, Variable = 0x02, Relative = 0x04, Wrap = 0x08, NonLinear = 0x10, NoPreferred = 0x20, NullState = 0x40, Volatile = 0x80 }
 
-/// One decoded item from a USB HID 1.11 report descriptor byte stream.
-public class HidReportItem {
+/// One decoded item from a USB HID 1.11 report descriptor byte stream (packed 12B POD).
+public struct HidReportItem {
+	u32 uVal;
+	i32 sVal;
 	HidItemType typeVal;
 	u8 tagVal;
 	u8 sizeVal;
-	u32 uVal;
-	i32 sVal;
 	bool longFlag;
 
-	public HidReportItem(HidItemType itemType, u8 tag, u8 dataSize, u32 unsignedValue, i32 signedValue, bool isLongItem = false) {
+	@inline @noThrow public HidReportItem(HidItemType itemType, u8 tag, u8 dataSize, u32 unsignedValue, i32 signedValue, bool isLongItem = false) {
+		self.uVal = unsignedValue;
+		self.sVal = signedValue;
 		self.typeVal = itemType;
 		self.tagVal = tag;
 		self.sizeVal = dataSize;
-		self.uVal = unsignedValue;
-		self.sVal = signedValue;
 		self.longFlag = isLongItem;
 	}
 
@@ -47,7 +47,7 @@ public class HidReportItem {
 }
 
 /// Decoded Input, Output, or Feature field combining Main item flags with active Global and Local state.
-public class HidReportField {
+public struct HidReportField {
 	HidReportKind kindVal;
 	u8 repIdVal;
 	u16 usagePageVal;
@@ -60,7 +60,7 @@ public class HidReportField {
 	u32 flagsVal;
 	i32 depthVal;
 
-	public HidReportField(HidReportKind kind, u8 reportId, u16 usagePage, u32 usageMin, u32 usageMax, i32 logicalMin, i32 logicalMax, u32 reportSize, u32 reportCount, u32 flags, i32 collectionDepth) {
+	@inline @noThrow public HidReportField(HidReportKind kind, u8 reportId, u16 usagePage, u32 usageMin, u32 usageMax, i32 logicalMin, i32 logicalMax, u32 reportSize, u32 reportCount, u32 flags, i32 collectionDepth) {
 		self.kindVal = kind;
 		self.repIdVal = reportId;
 		self.usagePageVal = usagePage;
@@ -160,25 +160,18 @@ public class HidParsedDescriptor {
 	@inline public u64 totalFeatureBits { get => self.totalBitsForKind(HidReportKind.Feature); }
 }
 
-class HidGlobalState {
-	public u16 usagePage = 0;
+struct HidGlobalState {
 	public i32 logicalMin = 0;
 	public i32 logicalMax = 0;
 	public u32 reportSize = 0;
 	public u32 reportCount = 0;
+	public u16 usagePage = 0;
 	public u8 reportId = 0;
 
-	public HidGlobalState() {}
+	@inline @noThrow public HidGlobalState() {}
 
-	public HidGlobalState clone() {
-		HidGlobalState copy = HidGlobalState();
-		copy.usagePage = self.usagePage;
-		copy.logicalMin = self.logicalMin;
-		copy.logicalMax = self.logicalMax;
-		copy.reportSize = self.reportSize;
-		copy.reportCount = self.reportCount;
-		copy.reportId = self.reportId;
-		return copy;
+	@inline @realtime public HidGlobalState clone() {
+		return self;
 	}
 }
 
@@ -268,49 +261,50 @@ public class HidReportDescriptorParser {
 		if (tag == null) {
 			throw FormatError("unknown HID global item tag");
 		}
+		HidGlobalState next = global;
 		switch (tag) {
 			case HidGlobalTag.UsagePage:
 				if (item.unsignedValue > 0xFFFF) {
 					throw FormatError("HID usage page exceeds 16 bits");
 				}
-				global.usagePage = u16(item.unsignedValue);
-				return global;
+				next.usagePage = u16(item.unsignedValue);
+				return next;
 			case HidGlobalTag.LogicalMinimum:
-				global.logicalMin = item.signedValue;
-				return global;
+				next.logicalMin = item.signedValue;
+				return next;
 			case HidGlobalTag.LogicalMaximum:
-				if (global.logicalMin >= 0 && item.signedValue < 0 && item.dataSize < 4) {
-					global.logicalMax = i32(item.unsignedValue);
+				if (next.logicalMin >= 0 && item.signedValue < 0 && item.dataSize < 4) {
+					next.logicalMax = i32(item.unsignedValue);
 				} else {
-					global.logicalMax = item.signedValue;
+					next.logicalMax = item.signedValue;
 				}
-				return global;
+				return next;
 			case HidGlobalTag.PhysicalMinimum:
-				return global;
+				return next;
 			case HidGlobalTag.PhysicalMaximum:
-				return global;
+				return next;
 			case HidGlobalTag.UnitExponent:
-				return global;
+				return next;
 			case HidGlobalTag.Unit:
-				return global;
+				return next;
 			case HidGlobalTag.ReportSize:
 				if (item.unsignedValue > 256) {
 					throw FormatError("HID report size exceeds limit");
 				}
-				global.reportSize = item.unsignedValue;
-				return global;
+				next.reportSize = item.unsignedValue;
+				return next;
 			case HidGlobalTag.ReportId:
 				if (item.unsignedValue == 0 || item.unsignedValue > 255) {
 					throw FormatError("invalid HID report ID");
 				}
-				global.reportId = u8(item.unsignedValue);
-				return global;
+				next.reportId = u8(item.unsignedValue);
+				return next;
 			case HidGlobalTag.ReportCount:
 				if (item.unsignedValue > 65535) {
 					throw FormatError("HID report count exceeds limit");
 				}
-				global.reportCount = item.unsignedValue;
-				return global;
+				next.reportCount = item.unsignedValue;
+				return next;
 			case HidGlobalTag.Push:
 				if (item.dataSize != 0) {
 					throw FormatError("HID Push item must have zero payload");
@@ -318,8 +312,8 @@ public class HidReportDescriptorParser {
 				if (stack.length >= HID_MAX_GLOBAL_STACK) {
 					throw FormatError("HID global stack overflow");
 				}
-				stack.push(global.clone());
-				return global;
+				stack.push(next.clone());
+				return next;
 			case HidGlobalTag.Pop:
 				if (item.dataSize != 0) {
 					throw FormatError("HID Pop item must have zero payload");

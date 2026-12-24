@@ -22,16 +22,16 @@ public enum SmoothingMode : u8 { Exponential = 0, Linear = 1 }
 /// Interpolation curve used between consecutive `AutomationPoint` breakpoints.
 public enum AutomationCurve : u8 { Step = 0, Linear = 1, Exponential = 2, SCurve = 3 }
 
-/// Sample-accurate `@dsp` parameter smoother (one-pole exponential or exact linear ramp in `f64` internal precision).
-public class SmoothParam {
+/// Sample-accurate `@dsp` parameter smoother (one-pole exponential or exact linear ramp in `f64` internal precision, 64B cache-line aligned).
+@align(64) public struct SmoothParam {
 	f64 current;
 	f64 target;
 	f64 stepDelta;
 	f64 expCoeff;
+	f64 sampleRate;
 	i64 remainingSteps;
 	i64 rampLength;
 	f32 timeMs;
-	f64 sampleRate;
 	SmoothingMode mode;
 
 	/// Creates a smoother initialized at `initialValue` with smoothing time `smoothMs` at dynamic `sampleRate`.
@@ -92,7 +92,7 @@ public class SmoothParam {
 
 	/// Updates smoothing time and sample rate without allocating (ignores non-finite/non-positive `sampleRate`).
 	/// Snaps immediately when `smoothMs <= 0.0` and recomputes active `Linear` ramp steps cleanly.
-	@dsp public void setTimeMs(f32 smoothMs, f64 sampleRate) {
+	@mut @dsp public void setTimeMs(f32 smoothMs, f64 sampleRate) {
 		self.timeMs = (Math.isFinite(f64(smoothMs)) && smoothMs > 0.0) ? Math.clamp(smoothMs, f32(0.0), f32(60000.0)) : 0.0;
 		if (Math.isFinite(sampleRate) && sampleRate >= AUDIO_MIN_SAMPLE_RATE && sampleRate <= AUDIO_MAX_SAMPLE_RATE) {
 			self.sampleRate = sampleRate;
@@ -123,7 +123,7 @@ public class SmoothParam {
 	}
 
 	/// Immediately snaps both current and target values to `value` (ignores non-finite inputs).
-	@inline @dsp public void reset(f32 value) {
+	@mut @inline @dsp public void reset(f32 value) {
 		if (!Math.isFinite(f64(value))) {
 			return;
 		}
@@ -135,7 +135,7 @@ public class SmoothParam {
 	}
 
 	/// Advances one sample and returns the smoothed value (`@dsp`, zero allocations).
-	@inline @dsp public f32 nextSample() {
+	@mut @inline @dsp public f32 nextSample() {
 		if (self.current == self.target) {
 			return f32(self.current);
 		}
@@ -164,7 +164,7 @@ public class SmoothParam {
 	}
 
 	/// Renders `frames` smoothed samples into `out[0..frames-1]` (`@dsp`, zero allocations).
-	@dsp public void processBlock(MemoryRange<f32> out, i64 frames) {
+	@mut @dsp public void processBlock(MemoryRange<f32> out, i64 frames) {
 		i64 n = frames < out.length ? frames : out.length;
 		if (n <= 0) {
 			return;
@@ -177,7 +177,7 @@ public class SmoothParam {
 		}
 	}
 
-	@dsp private void recomputeCoeff() {
+	@mut @dsp private void recomputeCoeff() {
 		if (self.timeMs <= 0.0 || !Math.isFinite(f64(self.timeMs)) || !Math.isFinite(self.sampleRate)) {
 			self.expCoeff = 1.0;
 			self.rampLength = 1;
@@ -196,7 +196,7 @@ public class SmoothParam {
 }
 
 /// Immutable automation breakpoint `(samplePos, value, curve)`.
-public class AutomationPoint {
+public struct AutomationPoint {
 	i64 posVal;
 	f32 pointVal;
 	AutomationCurve curveKind;
@@ -225,6 +225,10 @@ public class AutomationPoint {
 
 	/// Interpolation curve used after this breakpoint.
 	@inline @dsp public AutomationCurve curve { get => self.curveKind; }
+
+	@inline @dsp public bool operator <(AutomationPoint other) {
+		return self.posVal < other.posVal;
+	}
 }
 
 /// Sorted sample-accurate parameter automation lane with bit-identical live and offline evaluation.

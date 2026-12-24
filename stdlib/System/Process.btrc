@@ -164,7 +164,7 @@ public class ShellWords {
 }
 
 /// Captured exit status and standard output/error streams of a completed child process.
-public class ProcessOutput {
+public struct ProcessOutput {
 	public i32 exitCode;
 	public i32 signal;
 	public string stdout;
@@ -179,6 +179,10 @@ public class ProcessOutput {
 
 	/// True when the child exited normally with exit status 0.
 	@inline @realtime public bool isSuccess { get => self.exitCode == 0 && self.signal == 0; }
+
+	@inline @noThrow public bool operator ==(ProcessOutput other) {
+		return self.exitCode == other.exitCode && self.signal == other.signal && self.stdout == other.stdout && self.stderr == other.stderr;
+	}
 }
 
 @inline i32 hostSignalNumber(Signal sig) {

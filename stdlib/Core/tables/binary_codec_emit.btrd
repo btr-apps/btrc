@@ -1,20 +1,28 @@
-//! Reusable renderer generating safe bounds-checked binary packet/header classes from `binary_codec.btrd`.
+//! Reusable renderer generating safe bounds-checked binary packet/header value structs from `binary_codec.btrd`.
 
 @render("file",
 	body = "//! Generated binary packet and header codecs. Do not edit.\n\nimport Library.Core.Bytes.CodecOps;\nimport Library.Core.Error;\nimport Library.Core.MemoryRange;\n\n{@packets}\n")
 render file;
 
 @render("packets", each = "packet", sep = "\n\n",
-	body = "/// {doc|Binary packet codec.}\npublic class {name} {{\n{@field_decls}\n\n{@pkt_ctor}\n\n{@pkt_size}\n\n{@pkt_decode}\n\n{@pkt_encode_into}\n\n{@pkt_encode}\n}}")
+	body = "/// {doc|Binary packet codec.}\npublic struct {name} {{\n{@field_decls}\n\n{@pkt_ctor}\n\n{@pkt_size}\n\n{@pkt_try_decode}\n\n{@pkt_decode}\n\n{@pkt_try_encode_into}\n\n{@pkt_encode_into}\n\n{@pkt_encode}\n}}")
 render packets;
 
 @render("pkt_ctor",
-	body = "\tpublic {name}({@ctor_params}) {{\n{@ctor_assigns}\n\t}}")
+	body = "\t@inline @noThrow public {name}({@ctor_params}) {{\n{@ctor_assigns}\n\t}}")
 render pkt_ctor;
 
 @render("pkt_size",
 	body = "\t/// Encoded wire size of `{name}` in bytes.\n\t@inline @realtime public static i64 byteSize() {{\n\t\treturn {size};\n\t}}")
 render pkt_size;
+
+@render("pkt_try_decode",
+	body = "\t/// Decodes `{name}` from `buf` starting at `baseOffset` without throwing or allocating (`@realtime`), returning `null` on truncation or invariant mismatch.\n\t@realtime public static {name}? tryDecode(MemoryRange<u8> buf, i64 baseOffset = 0) {{\n{@pkt_try_decode_bounds}\n{@try_field_reads}{@try_field_checks}\t\treturn {name}({@ctor_args});\n\t}}")
+render pkt_try_decode;
+
+@render("pkt_try_decode_bounds",
+	body = "\t\tif (baseOffset < 0 || baseOffset > buf.length || buf.length - baseOffset < {size}) {{\n\t\t\treturn null;\n\t\t}}")
+render pkt_try_decode_bounds;
 
 @render("pkt_decode",
 	body = "\t/// Decodes `{name}` from `buf` starting at `baseOffset` with subtraction-safe bounds and invariant checks.\n\tpublic static {name} decode(MemoryRange<u8> buf, i64 baseOffset = 0) {{\n{@pkt_decode_bounds}\n{@field_reads}{@field_checks}\t\treturn {name}({@ctor_args});\n\t}}")
@@ -24,13 +32,17 @@ render pkt_decode;
 	body = "\t\tif (baseOffset < 0 || baseOffset > buf.length || buf.length - baseOffset < {size}) {{\n\t\t\tthrow FormatError(\"{name}: truncated buffer\");\n\t\t}}")
 render pkt_decode_bounds;
 
-@render("pkt_encode_into",
-	body = "\t/// Encodes `{name}` into `buf` starting at `baseOffset` with subtraction-safe bounds checking.\n\tpublic void encodeInto(MemoryRange<u8> buf, i64 baseOffset = 0) {{\n{@pkt_encode_bounds}\n{@field_writes}\t}}")
-render pkt_encode_into;
+@render("pkt_try_encode_into",
+	body = "\t/// Encodes `{name}` into `buf` starting at `baseOffset` without throwing or allocating (`@realtime`), returning `false` if `buf` is too small.\n\t@realtime public bool tryEncodeInto(MemoryRange<u8> buf, i64 baseOffset = 0) {{\n{@pkt_try_encode_bounds}\n{@try_field_writes}\t\treturn true;\n\t}}")
+render pkt_try_encode_into;
 
-@render("pkt_encode_bounds",
-	body = "\t\tif (baseOffset < 0 || baseOffset > buf.length || buf.length - baseOffset < {size}) {{\n\t\t\tthrow FormatError(\"{name}: output buffer too small\");\n\t\t}}")
-render pkt_encode_bounds;
+@render("pkt_try_encode_bounds",
+	body = "\t\tif (baseOffset < 0 || baseOffset > buf.length || buf.length - baseOffset < {size}) {{\n\t\t\treturn false;\n\t\t}}")
+render pkt_try_encode_bounds;
+
+@render("pkt_encode_into",
+	body = "\t/// Encodes `{name}` into `buf` starting at `baseOffset` with subtraction-safe bounds checking.\n\tpublic void encodeInto(MemoryRange<u8> buf, i64 baseOffset = 0) {{\n\t\tif (!self.tryEncodeInto(buf, baseOffset)) {{\n\t\t\tthrow FormatError(\"{name}: output buffer too small\");\n\t\t}}\n\t}}")
+render pkt_encode_into;
 
 @render("pkt_encode",
 	body = "\t/// Allocates a fresh `{size}`-byte buffer and encodes `{name}` into it.\n\tpublic MemoryRange<u8> encode() {{\n\t\tMemoryRange<u8> out = MemoryRange.allocate<u8>({size});\n\t\tself.encodeInto(out, 0);\n\t\treturn out;\n\t}}")
@@ -45,6 +57,12 @@ render ctor_params;
 @render("ctor_assigns", each = ".field", sort = "offset", sep = "\n", body = "\t\tself.{name} = {name};")
 render ctor_assigns;
 
+@render("try_field_reads", each = ".field", sort = "offset", sep = "", body = "\t\t{type}? r{name:pascal} = CodecOps.tryRead{type:pascal}{endian:upper|le}(buf, baseOffset + {offset});\n\t\tif (r{name:pascal} == null) {{\n\t\t\treturn null;\n\t\t}}\n\t\t{type} v{name:pascal} = r{name:pascal};\n")
+render try_field_reads;
+
+@render("try_field_checks", each = ".field", sort = "offset", filter = "check!=", sep = "", body = "\t\tif (v{name:pascal} != {type}({check})) {{\n\t\t\treturn null;\n\t\t}}\n")
+render try_field_checks;
+
 @render("field_reads", each = ".field", sort = "offset", sep = "", body = "\t\t{type} v{name:pascal} = CodecOps.read{type:pascal}{endian:upper|le}(buf, baseOffset + {offset});\n")
 render field_reads;
 
@@ -54,5 +72,5 @@ render field_checks;
 @render("ctor_args", each = ".field", sort = "offset", sep = ", ", body = "v{name:pascal}")
 render ctor_args;
 
-@render("field_writes", each = ".field", sort = "offset", sep = "", body = "\t\tCodecOps.write{type:pascal}{endian:upper|le}(buf, baseOffset + {offset}, self.{name});\n")
-render field_writes;
+@render("try_field_writes", each = ".field", sort = "offset", sep = "", body = "\t\tif (!CodecOps.tryWrite{type:pascal}{endian:upper|le}(buf, baseOffset + {offset}, self.{name})) {{\n\t\t\treturn false;\n\t\t}}\n")
+render try_field_writes;

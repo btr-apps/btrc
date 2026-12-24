@@ -59,7 +59,7 @@ class BusState {
 	}
 }
 
-class SidechainDuckRule {
+struct SidechainDuckRule {
 	u64 trigHandle;
 	u64 tgtHandle;
 	f32 threshLin;
@@ -68,7 +68,7 @@ class SidechainDuckRule {
 	f32 relMs;
 	f64 envMult = 1.0;
 
-	SidechainDuckRule(u64 triggerBus, u64 targetBus, f32 thresholdLinear, f32 duckLinear, f32 attackMs, f32 releaseMs) {
+	@inline @noThrow SidechainDuckRule(u64 triggerBus, u64 targetBus, f32 thresholdLinear, f32 duckLinear, f32 attackMs, f32 releaseMs) {
 		self.trigHandle = triggerBus;
 		self.tgtHandle = targetBus;
 		self.threshLin = thresholdLinear;
@@ -660,6 +660,9 @@ public class AudioBusMixer {
 				f64 coeff = active ? atk : rel;
 				f64 nextEnv = Math.clamp(rule.envMult + (target - rule.envMult) * coeff, 0.0, 1.0);
 				rule.envMult = nextEnv;
+				if (r < rules.length) {
+					rules[r] = rule;
+				}
 				tgt.duckMultVal = Math.min(tgt.duckMultVal, nextEnv);
 			}
 		}

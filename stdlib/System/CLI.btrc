@@ -40,7 +40,7 @@ public class OptionSpec {
 }
 
 /// Positional argument specification.
-public class ArgSpec {
+public struct ArgSpec {
 	public string name;
 	public string description;
 	public bool required;
@@ -51,6 +51,10 @@ public class ArgSpec {
 		self.description = description;
 		self.required = required;
 		self.variadic = variadic;
+	}
+
+	@inline @noThrow public bool operator ==(ArgSpec other) {
+		return self.name == other.name && self.description == other.description && self.required == other.required && self.variadic == other.variadic;
 	}
 }
 

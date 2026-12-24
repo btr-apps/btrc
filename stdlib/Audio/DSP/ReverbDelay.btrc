@@ -1,5 +1,6 @@
 //! ReverbDelay: preallocated `@dsp` circular delay lines, comb filters, all-pass diffusers,
-//! and Schroeder/Freeverb reverb tank primitives with zero audio-thread allocations and dynamic sample-rate scaling.
+//! and single-slab Schroeder/Freeverb reverb tank primitives with zero audio-thread allocations,
+//! zero per-sample atomic RC traffic, and dynamic sample-rate scaling.
 
 import Library.Audio.DSP.AudioMath;
 
@@ -24,7 +25,8 @@ const f64 AP_R0_SEC = 0.0131292517;
 const f64 AP_R1_SEC = 0.0105215420;
 
 /// Preallocated power-of-two circular delay line with linear fractional interpolation (`@dsp`).
-public class DelayLine {
+/// Value semantics: copying a `DelayLine` duplicates its cursor while sharing the underlying `MemoryRange<f32>` buffer.
+public struct DelayLine {
 	MemoryRange<f32> buf;
 	i64 mask;
 	i64 writeIdx = 0;
@@ -47,13 +49,13 @@ public class DelayLine {
 	} }
 
 	/// Clears the delay buffer and resets the write cursor (`@dsp`).
-	@dsp public void reset() {
+	@mut @dsp public void reset() {
 		self.buf.fill(0.0);
 		self.writeIdx = 0;
 	}
 
 	/// Writes sanitized `sample` at the current cursor and advances by one sample (`@dsp`).
-	@inline @dsp public void write(f32 sample) {
+	@mut @inline @dsp public void write(f32 sample) {
 		MemoryRange<f32> b = self.buf;
 		i64 idx = self.writeIdx & self.mask;
 		if (idx >= 0 && idx < b.length) {
@@ -88,10 +90,57 @@ public class DelayLine {
 	@inline @dsp public f32 readInterpolated(f32 delaySamples) {
 		return self.readInterpolatedF64(f64(delaySamples));
 	}
+
+	/// Processes `frames` samples of feedback delay in-place with the ring buffer hoisted once outside the loop (zero per-sample RC traffic, `@dsp`).
+	@mut @dsp public void processFeedbackBlock(MemoryRange<f32> io, i64 frames, f64 delaySamples, f32 feedback, f32 mix) {
+		i64 n = frames < io.length ? frames : io.length;
+		if (n <= 0) {
+			return;
+		}
+		MemoryRange<f32> b = self.buf;
+		i64 m = self.mask;
+		i64 w = self.writeIdx;
+		f64 maxDelay = f64(m - 1);
+		bool hasDelay = delaySamples >= 1.0;
+		f64 safe = Math.isFinite(delaySamples) ? delaySamples : 1.0;
+		f64 d = Math.clamp(safe, 1.0, maxDelay);
+		i64 dInt = i64(d);
+		f64 frac = d - f64(dInt);
+		f32 dry = 1.0 - mix;
+		for (i64 i = 0; i < n; i += 1) {
+			if (i < io.length) {
+				f32 x = sanitizeSample(io[i]);
+				f32 delayed = x;
+				if (hasDelay) {
+					i64 i0 = (w - dInt) & m;
+					i64 i1 = (i0 - 1) & m;
+					f64 s0 = 0.0;
+					f64 s1 = 0.0;
+					if (i0 >= 0 && i0 < b.length) {
+						s0 = f64(b[i0]);
+					}
+					if (i1 >= 0 && i1 < b.length) {
+						s1 = f64(b[i1]);
+					}
+					delayed = sanitizeSample(f32(s0 + frac * (s1 - s0)));
+				}
+				i64 wi = w & m;
+				if (wi >= 0 && wi < b.length) {
+					b[wi] = sanitizeSample(x + delayed * feedback);
+				}
+				w = (w + 1) & m;
+				if (i < io.length) {
+					io[i] = sanitizeSample(x * dry + delayed * mix);
+				}
+			}
+		}
+		self.writeIdx = w;
+	}
 }
 
 /// Lowpass-feedback comb filter (Freeverb building block, `@dsp`).
-public class CombFilter {
+/// Value semantics: copying a `CombFilter` duplicates its cursor/filter state while sharing its backing `MemoryRange<f32>` buffer.
+public struct CombFilter {
 	MemoryRange<f32> buf;
 	i64 idx = 0;
 	f32 filterStore = 0.0;
@@ -110,13 +159,13 @@ public class CombFilter {
 		return n >= 1 ? n : 1;
 	} }
 
-	@dsp public void reset() {
+	@mut @dsp public void reset() {
 		self.buf.fill(0.0);
 		self.idx = 0;
 		self.filterStore = 0.0;
 	}
 
-	@inline @dsp public f32 process(f32 input, f32 feedback, f32 damp) {
+	@mut @inline @dsp public f32 process(f32 input, f32 feedback, f32 damp) {
 		MemoryRange<f32> b = self.buf;
 		if (b.length <= 0) {
 			return 0.0;
@@ -147,7 +196,8 @@ public class CombFilter {
 }
 
 /// Schroeder all-pass diffuser filter (`@dsp`).
-public class AllPassDiffuser {
+/// Value semantics: copying an `AllPassDiffuser` duplicates its cursor while sharing its backing `MemoryRange<f32>` buffer.
+public struct AllPassDiffuser {
 	MemoryRange<f32> buf;
 	i64 idx = 0;
 
@@ -165,12 +215,12 @@ public class AllPassDiffuser {
 		return n >= 1 ? n : 1;
 	} }
 
-	@dsp public void reset() {
+	@mut @dsp public void reset() {
 		self.buf.fill(0.0);
 		self.idx = 0;
 	}
 
-	@inline @dsp public f32 process(f32 input) {
+	@mut @inline @dsp public f32 process(f32 input) {
 		MemoryRange<f32> b = self.buf;
 		if (b.length <= 0) {
 			return sanitizeSample(input);
@@ -198,22 +248,157 @@ public class AllPassDiffuser {
 	}
 }
 
-/// Preallocated stereo Schroeder/Freeverb tank (4 parallel combs + 2 series all-pass per channel + pre-delay).
+/// Zero-RC power-of-two delay slice indexing into a caller-hoisted shared `MemoryRange<f32>` slab (`@dsp`).
+struct SlabDelay {
+	i64 base;
+	i64 mask;
+	i64 writeIdx = 0;
+
+	@inline @noThrow SlabDelay(i64 base, i64 mask) {
+		self.base = base;
+		self.mask = mask;
+	}
+
+	@mut @inline @dsp void resetState() {
+		self.writeIdx = 0;
+	}
+
+	@mut @inline @dsp void write(MemoryRange<f32> slab, f32 sample) {
+		i64 idx = self.base + (self.writeIdx & self.mask);
+		if (idx >= 0 && idx < slab.length) {
+			slab[idx] = sanitizeSample(sample);
+		}
+		self.writeIdx = (self.writeIdx + 1) & self.mask;
+	}
+
+	@inline @dsp f32 readInterpolated(MemoryRange<f32> slab, f32 delaySamples) {
+		f64 maxDelay = f64(self.mask - 1);
+		f64 safe = Math.isFinite(f64(delaySamples)) ? f64(delaySamples) : 1.0;
+		f64 d = Math.clamp(safe, 1.0, maxDelay);
+		i64 dInt = i64(d);
+		f64 frac = d - f64(dInt);
+		i64 r0 = (self.writeIdx - dInt) & self.mask;
+		i64 r1 = (r0 - 1) & self.mask;
+		i64 i0 = self.base + r0;
+		i64 i1 = self.base + r1;
+		f64 s0 = 0.0;
+		f64 s1 = 0.0;
+		if (i0 >= 0 && i0 < slab.length) {
+			s0 = f64(slab[i0]);
+		}
+		if (i1 >= 0 && i1 < slab.length) {
+			s1 = f64(slab[i1]);
+		}
+		return sanitizeSample(f32(s0 + frac * (s1 - s0)));
+	}
+}
+
+/// Zero-RC lowpass-feedback comb slice indexing into a caller-hoisted shared `MemoryRange<f32>` slab (`@dsp`).
+struct SlabComb {
+	i64 base;
+	i64 len;
+	i64 idx = 0;
+	f32 filterStore = 0.0;
+
+	@inline @noThrow SlabComb(i64 base, i64 length) {
+		self.base = base;
+		self.len = length;
+	}
+
+	@mut @inline @dsp void resetState() {
+		self.idx = 0;
+		self.filterStore = 0.0;
+	}
+
+	@mut @inline @dsp f32 process(MemoryRange<f32> slab, f32 input, f32 feedback, f32 damp) {
+		if (self.len <= 0) {
+			return 0.0;
+		}
+		i64 i = self.idx;
+		if (i < 0 || i >= self.len) {
+			i = 0;
+		}
+		i64 pos = self.base + i;
+		if (pos < 0 || pos >= slab.length) {
+			return 0.0;
+		}
+		f32 x = sanitizeSample(input);
+		f32 out = sanitizeSample(slab[pos]);
+		self.filterStore = sanitizeSample(out * (1.0 - damp) + self.filterStore * damp);
+		f32 next = sanitizeSample(x + self.filterStore * feedback);
+		if (pos >= 0 && pos < slab.length) {
+			slab[pos] = next;
+		}
+		i += 1;
+		if (i >= self.len) {
+			i = 0;
+		}
+		self.idx = i;
+		return out;
+	}
+}
+
+/// Zero-RC Schroeder all-pass slice indexing into a caller-hoisted shared `MemoryRange<f32>` slab (`@dsp`).
+struct SlabAllPass {
+	i64 base;
+	i64 len;
+	i64 idx = 0;
+
+	@inline @noThrow SlabAllPass(i64 base, i64 length) {
+		self.base = base;
+		self.len = length;
+	}
+
+	@mut @inline @dsp void resetState() {
+		self.idx = 0;
+	}
+
+	@mut @inline @dsp f32 process(MemoryRange<f32> slab, f32 input) {
+		if (self.len <= 0) {
+			return sanitizeSample(input);
+		}
+		i64 i = self.idx;
+		if (i < 0 || i >= self.len) {
+			i = 0;
+		}
+		i64 pos = self.base + i;
+		if (pos < 0 || pos >= slab.length) {
+			return sanitizeSample(input);
+		}
+		f32 x = sanitizeSample(input);
+		f32 bufOut = sanitizeSample(slab[pos]);
+		f32 out = sanitizeSample(bufOut - x);
+		f32 next = sanitizeSample(x + bufOut * 0.5);
+		if (pos >= 0 && pos < slab.length) {
+			slab[pos] = next;
+		}
+		i += 1;
+		if (i >= self.len) {
+			i = 0;
+		}
+		self.idx = i;
+		return out;
+	}
+}
+
+/// Preallocated single-slab stereo Schroeder/Freeverb tank (4 parallel combs + 2 series all-pass per channel + pre-delay).
+/// All 14 buffers live in one contiguous `MemoryRange<f32>` slab for zero per-sample atomic RC traffic.
 public class ReverbTank {
-	DelayLine preDelayL;
-	DelayLine preDelayR;
-	CombFilter combL0;
-	CombFilter combL1;
-	CombFilter combL2;
-	CombFilter combL3;
-	CombFilter combR0;
-	CombFilter combR1;
-	CombFilter combR2;
-	CombFilter combR3;
-	AllPassDiffuser apL0;
-	AllPassDiffuser apL1;
-	AllPassDiffuser apR0;
-	AllPassDiffuser apR1;
+	MemoryRange<f32> slab;
+	SlabDelay preDelayL;
+	SlabDelay preDelayR;
+	SlabComb combL0;
+	SlabComb combL1;
+	SlabComb combL2;
+	SlabComb combL3;
+	SlabComb combR0;
+	SlabComb combR1;
+	SlabComb combR2;
+	SlabComb combR3;
+	SlabAllPass apL0;
+	SlabAllPass apL1;
+	SlabAllPass apR0;
+	SlabAllPass apR1;
 
 	private static i64 scaledDelaySamples(f64 delaySec, f64 sampleRate, f64 scaleFactor) {
 		i64 n = i64(Math.round(delaySec * sampleRate * scaleFactor));
@@ -227,58 +412,126 @@ public class ReverbTank {
 			throw InvalidArgumentError("ReverbTank scaleFactor must be finite and in (0.0, 4.0]");
 		}
 		i64 maxPre = Math.clamp(i64(Math.ceil(REVERB_MAX_PRE_DELAY_SEC * sampleRate)) + 16, i64(16), DELAY_LINE_MAX_CAPACITY);
-		self.preDelayL = DelayLine(maxPre);
-		self.preDelayR = DelayLine(maxPre);
-		self.combL0 = CombFilter(ReverbTank.scaledDelaySamples(COMB_L0_SEC, sampleRate, scaleFactor));
-		self.combL1 = CombFilter(ReverbTank.scaledDelaySamples(COMB_L1_SEC, sampleRate, scaleFactor));
-		self.combL2 = CombFilter(ReverbTank.scaledDelaySamples(COMB_L2_SEC, sampleRate, scaleFactor));
-		self.combL3 = CombFilter(ReverbTank.scaledDelaySamples(COMB_L3_SEC, sampleRate, scaleFactor));
-		self.combR0 = CombFilter(ReverbTank.scaledDelaySamples(COMB_R0_SEC, sampleRate, scaleFactor));
-		self.combR1 = CombFilter(ReverbTank.scaledDelaySamples(COMB_R1_SEC, sampleRate, scaleFactor));
-		self.combR2 = CombFilter(ReverbTank.scaledDelaySamples(COMB_R2_SEC, sampleRate, scaleFactor));
-		self.combR3 = CombFilter(ReverbTank.scaledDelaySamples(COMB_R3_SEC, sampleRate, scaleFactor));
-		self.apL0 = AllPassDiffuser(ReverbTank.scaledDelaySamples(AP_L0_SEC, sampleRate, scaleFactor));
-		self.apL1 = AllPassDiffuser(ReverbTank.scaledDelaySamples(AP_L1_SEC, sampleRate, scaleFactor));
-		self.apR0 = AllPassDiffuser(ReverbTank.scaledDelaySamples(AP_R0_SEC, sampleRate, scaleFactor));
-		self.apR1 = AllPassDiffuser(ReverbTank.scaledDelaySamples(AP_R1_SEC, sampleRate, scaleFactor));
+		i64 preCap = i64(Math.nextPow2(u64(maxPre)));
+		i64 preMask = preCap - 1;
+		i64 cL0 = ReverbTank.scaledDelaySamples(COMB_L0_SEC, sampleRate, scaleFactor);
+		i64 cL1 = ReverbTank.scaledDelaySamples(COMB_L1_SEC, sampleRate, scaleFactor);
+		i64 cL2 = ReverbTank.scaledDelaySamples(COMB_L2_SEC, sampleRate, scaleFactor);
+		i64 cL3 = ReverbTank.scaledDelaySamples(COMB_L3_SEC, sampleRate, scaleFactor);
+		i64 cR0 = ReverbTank.scaledDelaySamples(COMB_R0_SEC, sampleRate, scaleFactor);
+		i64 cR1 = ReverbTank.scaledDelaySamples(COMB_R1_SEC, sampleRate, scaleFactor);
+		i64 cR2 = ReverbTank.scaledDelaySamples(COMB_R2_SEC, sampleRate, scaleFactor);
+		i64 cR3 = ReverbTank.scaledDelaySamples(COMB_R3_SEC, sampleRate, scaleFactor);
+		i64 aL0 = ReverbTank.scaledDelaySamples(AP_L0_SEC, sampleRate, scaleFactor);
+		i64 aL1 = ReverbTank.scaledDelaySamples(AP_L1_SEC, sampleRate, scaleFactor);
+		i64 aR0 = ReverbTank.scaledDelaySamples(AP_R0_SEC, sampleRate, scaleFactor);
+		i64 aR1 = ReverbTank.scaledDelaySamples(AP_R1_SEC, sampleRate, scaleFactor);
+
+		i64 off = 0;
+		self.preDelayL = SlabDelay(off, preMask);
+		off += preCap;
+		self.preDelayR = SlabDelay(off, preMask);
+		off += preCap;
+		self.combL0 = SlabComb(off, cL0);
+		off += cL0;
+		self.combL1 = SlabComb(off, cL1);
+		off += cL1;
+		self.combL2 = SlabComb(off, cL2);
+		off += cL2;
+		self.combL3 = SlabComb(off, cL3);
+		off += cL3;
+		self.combR0 = SlabComb(off, cR0);
+		off += cR0;
+		self.combR1 = SlabComb(off, cR1);
+		off += cR1;
+		self.combR2 = SlabComb(off, cR2);
+		off += cR2;
+		self.combR3 = SlabComb(off, cR3);
+		off += cR3;
+		self.apL0 = SlabAllPass(off, aL0);
+		off += aL0;
+		self.apL1 = SlabAllPass(off, aL1);
+		off += aL1;
+		self.apR0 = SlabAllPass(off, aR0);
+		off += aR0;
+		self.apR1 = SlabAllPass(off, aR1);
+		off += aR1;
+		self.slab = MemoryRange.allocate<f32>(off);
 	}
 
 	@dsp public void reset() {
-		self.preDelayL.reset();
-		self.preDelayR.reset();
-		self.combL0.reset();
-		self.combL1.reset();
-		self.combL2.reset();
-		self.combL3.reset();
-		self.combR0.reset();
-		self.combR1.reset();
-		self.combR2.reset();
-		self.combR3.reset();
-		self.apL0.reset();
-		self.apL1.reset();
-		self.apR0.reset();
-		self.apR1.reset();
+		self.slab.fill(0.0);
+		self.preDelayL.resetState();
+		self.preDelayR.resetState();
+		self.combL0.resetState();
+		self.combL1.resetState();
+		self.combL2.resetState();
+		self.combL3.resetState();
+		self.combR0.resetState();
+		self.combR1.resetState();
+		self.combR2.resetState();
+		self.combR3.resetState();
+		self.apL0.resetState();
+		self.apL1.resetState();
+		self.apR0.resetState();
+		self.apR1.resetState();
 	}
 
-	/// Processes one stereo sample pair through the reverb tank (`@dsp`, zero allocations).
-	@dsp public (f32, f32) processSample(f32 inL, f32 inR, f32 feedback, f32 damp, f32 preDelaySamples, f32 width) {
+	@inline @dsp private (f32, f32) stepSample(MemoryRange<f32> s, f32 inL, f32 inR, f32 fb, f32 dp, f32 pre, f32 wet1, f32 wet2) {
 		f32 sInL = sanitizeSample(inL);
 		f32 sInR = sanitizeSample(inR);
+		f32 pdL = pre >= 1.0 ? self.preDelayL.readInterpolated(s, pre) : sInL;
+		f32 pdR = pre >= 1.0 ? self.preDelayR.readInterpolated(s, pre) : sInR;
+		self.preDelayL.write(s, sInL);
+		self.preDelayR.write(s, sInR);
+		f32 monoIn = (pdL + pdR) * 0.015;
+		f32 sumL = self.combL0.process(s, monoIn, fb, dp) + self.combL1.process(s, monoIn, fb, dp) + self.combL2.process(s, monoIn, fb, dp) + self.combL3.process(s, monoIn, fb, dp);
+		f32 sumR = self.combR0.process(s, monoIn, fb, dp) + self.combR1.process(s, monoIn, fb, dp) + self.combR2.process(s, monoIn, fb, dp) + self.combR3.process(s, monoIn, fb, dp);
+		f32 wetL = self.apL1.process(s, self.apL0.process(s, sumL));
+		f32 wetR = self.apR1.process(s, self.apR0.process(s, sumR));
+		return (sanitizeSample(wetL * wet1 + wetR * wet2), sanitizeSample(wetR * wet1 + wetL * wet2));
+	}
+
+	/// Processes one stereo sample pair through the reverb tank (`@dsp`, zero allocations, zero per-filter atomic RC ops; zero per-sample RC traffic in `processBlock`).
+	@dsp public (f32, f32) processSample(f32 inL, f32 inR, f32 feedback, f32 damp, f32 preDelaySamples, f32 width) {
 		f32 fb = Math.isFinite(f64(feedback)) ? Math.clamp(feedback, f32(-0.995), f32(0.995)) : 0.0;
 		f32 dp = Math.isFinite(f64(damp)) ? Math.clamp(damp, f32(0.0), f32(1.0)) : 0.0;
 		f32 pre = Math.isFinite(f64(preDelaySamples)) ? preDelaySamples : 0.0;
 		f32 w = Math.isFinite(f64(width)) ? Math.clamp(width, f32(0.0), f32(1.0)) : 1.0;
-		f32 pdL = pre >= 1.0 ? self.preDelayL.readInterpolated(pre) : sInL;
-		f32 pdR = pre >= 1.0 ? self.preDelayR.readInterpolated(pre) : sInR;
-		self.preDelayL.write(sInL);
-		self.preDelayR.write(sInR);
-		f32 monoIn = (pdL + pdR) * 0.015;
-		f32 sumL = self.combL0.process(monoIn, fb, dp) + self.combL1.process(monoIn, fb, dp) + self.combL2.process(monoIn, fb, dp) + self.combL3.process(monoIn, fb, dp);
-		f32 sumR = self.combR0.process(monoIn, fb, dp) + self.combR1.process(monoIn, fb, dp) + self.combR2.process(monoIn, fb, dp) + self.combR3.process(monoIn, fb, dp);
-		f32 wetL = self.apL1.process(self.apL0.process(sumL));
-		f32 wetR = self.apR1.process(self.apR0.process(sumR));
 		f32 wet1 = (w * 0.5) + 0.5;
 		f32 wet2 = (1.0 - w) * 0.5;
-		return (sanitizeSample(wetL * wet1 + wetR * wet2), sanitizeSample(wetR * wet1 + wetL * wet2));
+		MemoryRange<f32> s = self.slab;
+		return self.stepSample(s, inL, inR, fb, dp, pre, wet1, wet2);
+	}
+
+	/// Processes `frames` stereo samples in-place with dry/wet `mix`, hoisting the shared slab once per block (`@dsp`, zero per-sample RC traffic).
+	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames, f32 feedback, f32 damp, f32 preDelaySamples, f32 width, f32 mix) {
+		if (frames <= 0) {
+			return;
+		}
+		i64 n = frames < left.length ? frames : left.length;
+		n = n < right.length ? n : right.length;
+		if (n <= 0) {
+			return;
+		}
+		f32 fb = Math.isFinite(f64(feedback)) ? Math.clamp(feedback, f32(-0.995), f32(0.995)) : 0.0;
+		f32 dp = Math.isFinite(f64(damp)) ? Math.clamp(damp, f32(0.0), f32(1.0)) : 0.0;
+		f32 pre = Math.isFinite(f64(preDelaySamples)) ? preDelaySamples : 0.0;
+		f32 w = Math.isFinite(f64(width)) ? Math.clamp(width, f32(0.0), f32(1.0)) : 1.0;
+		f32 wet1 = (w * 0.5) + 0.5;
+		f32 wet2 = (1.0 - w) * 0.5;
+		f32 dry = 1.0 - mix;
+		MemoryRange<f32> s = self.slab;
+		for (i64 i = 0; i < n; i += 1) {
+			if (i < left.length && i < right.length) {
+				f32 xL = sanitizeSample(left[i]);
+				f32 xR = sanitizeSample(right[i]);
+				var (wL, wR) = self.stepSample(s, xL, xR, fb, dp, pre, wet1, wet2);
+				if (i < left.length && i < right.length) {
+					left[i] = sanitizeSample(xL * dry + wL * mix);
+					right[i] = sanitizeSample(xR * dry + wR * mix);
+				}
+			}
+		}
 	}
 }
