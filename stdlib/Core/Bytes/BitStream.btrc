@@ -1,6 +1,6 @@
 //! BitStream: LSB-first and MSB-first `BitReader` and `BitWriter` for compression codecs.
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
 import Library.Core.Error;
 import Library.Core.MemoryRange;
 
@@ -154,13 +154,13 @@ public class BitReader {
 
 /// Bit-level stream writer supporting LSB-first and MSB-first bit packing.
 public class BitWriter {
-	ByteBuffer out;
+	ByteWriter out;
 	u64 bitBuf = 0;
 	i64 bitCount = 0;
 
 	/// Creates an empty bit writer with optional initial byte capacity.
 	public BitWriter(i64 capacity = 64) {
-		self.out = ByteBuffer(capacity);
+		self.out = ByteWriter(capacity);
 	}
 
 	/// Number of whole bytes already flushed to the output buffer.

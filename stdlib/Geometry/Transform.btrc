@@ -1,0 +1,232 @@
+//! Transform: the position, rotation and scale of something in three dimensions, inside those of its parent.
+//! ```btrc
+//! import Library.Geometry.Transform;
+//!
+//! void main() {
+//! 	Transform ship = Transform();
+//! 	ship.position = f32x3(10.0, 0.0, 0.0);
+//! 	Transform turret = Transform(ship);
+//! 	turret.position = f32x3(0.0, 2.0, 0.0);
+//! 	Console.print(turret.worldPosition.x); // => 10
+//! }
+//! ```
+
+import Library.Geometry.{Quaternion, Vectors};
+
+/// A matrix whose determinant is less than this can't be turned around.
+const f64 TRANSFORM_EPSILON = 1.0e-12;
+
+/// How many transforms may be inside each other.
+const i64 TRANSFORM_MAX_DEPTH = 256;
+
+/// Where something is: its position, rotation and scale, inside those of its parent. The matrices are calculated when one is
+/// read after a change, also after a change of a parent, and nothing here allocates after the constructor.
+public class Transform {
+	Transform? parentRef = null;
+	f32x3 localPos = f32x3(0.0, 0.0, 0.0);
+	Quaternion localRot = Quaternion.identity();
+	f32x3 localScl = f32x3(1.0, 1.0, 1.0);
+	f32x4x4 cachedLocal = f32x4x4(1.0);
+	f32x4x4 cachedWorld = f32x4x4(1.0);
+	f32x3 cachedWorldPos = f32x3(0.0, 0.0, 0.0);
+	bool localDirty = true;
+	bool worldDirty = true;
+	u64 rev = 1;
+	u64 seenParentRev = 0;
+
+	/// A transform that changes nothing, inside of `parent` if there is one. More than 256 inside each other are a `StateError`.
+	public Transform(Transform? parent = null) {
+		Transform? cursor = parent;
+		i64 depth = 0;
+		while (cursor != null) {
+			depth += 1;
+			if (depth > TRANSFORM_MAX_DEPTH) {
+				throw StateError("Transform hierarchy exceeded maximum depth");
+			}
+			cursor = cursor.parentRef;
+		}
+		self.parentRef = parent;
+	}
+
+	/// The position inside of the parent. One that isn't finite is ignored.
+	@inline @realtime public f32x3 position { get => self.localPos; set {
+		if (!isFiniteVec3(value) || value == self.localPos) {
+			return;
+		}
+		self.localPos = value;
+		self.markLocalDirty();
+	} }
+
+	/// The scale. One that isn't finite is ignored.
+	@inline @realtime public f32x3 scale { get => self.localScl; set {
+		if (!isFiniteVec3(value) || value == self.localScl) {
+			return;
+		}
+		self.localScl = value;
+		self.markLocalDirty();
+	} }
+
+	/// The transform that this one is inside of. One that is inside of this one itself, or too deep, is a `StateError`.
+	@get @inline @realtime public Transform? parent() {
+		return self.parentRef;
+	}
+
+	@set public void parent(Transform? value) {
+		Transform? cursor = value;
+		i64 depth = 0;
+		while (cursor != null) {
+			if (cursor === self) {
+				throw StateError("Transform hierarchy cycle detected");
+			}
+			depth += 1;
+			if (depth > TRANSFORM_MAX_DEPTH) {
+				throw StateError("Transform hierarchy exceeded maximum depth");
+			}
+			cursor = cursor.parentRef;
+		}
+		self.parentRef = value;
+		self.seenParentRev = 0;
+		self.worldDirty = true;
+	}
+
+	/// Goes up whenever `refresh` calculates new matrices.
+	@inline @realtime public u64 revision { get => self.rev; }
+
+	/// Whether the next `refresh` has something to do.
+	@realtime public bool isDirty { get {
+		Transform? cur = self;
+		for (i64 depth = 0; depth <= TRANSFORM_MAX_DEPTH; depth += 1) {
+			if (cur == null) {
+				return false;
+			}
+			if (cur.localDirty || cur.worldDirty) {
+				return true;
+			}
+			Transform? p = cur.parentRef;
+			if (p == null) {
+				return false;
+			}
+			if (p.rev != cur.seenParentRev) {
+				return true;
+			}
+			cur = p;
+		}
+		return true;
+	} }
+
+	/// A copy without a parent.
+	public Transform cloneLocalDetached() {
+		Transform copy = Transform();
+		copy.localPos = self.localPos;
+		copy.localRot = self.localRot;
+		copy.localScl = self.localScl;
+		return copy;
+	}
+
+	@inline @realtime private void markLocalDirty() {
+		self.localDirty = true;
+		self.worldDirty = true;
+	}
+
+	/// The rotation inside of the parent.
+	@inline @realtime public Quaternion rotation { get => self.localRot; set {
+		if (value == self.localRot) {
+			return;
+		}
+		self.localRot = value;
+		self.markLocalDirty();
+	} }
+
+	/// Calculates the matrices of this one and its parents if something has changed, and returns `revision`.
+	@realtime public u64 refresh() {
+		Transform? p = self.parentRef;
+		if (p != null) {
+			u64 pRev = p.refresh();
+			if (pRev != self.seenParentRev) {
+				self.seenParentRev = pRev;
+				self.worldDirty = true;
+			}
+		}
+		if (!self.localDirty && !self.worldDirty) {
+			return self.rev;
+		}
+		if (self.localDirty) {
+			f32x4x4 rotMat = self.localRot.toMat4();
+			f32x4 c0 = rotMat[0] * self.localScl.x;
+			f32x4 c1 = rotMat[1] * self.localScl.y;
+			f32x4 c2 = rotMat[2] * self.localScl.z;
+			f32x4 c3 = f32x4(self.localPos.x, self.localPos.y, self.localPos.z, 1.0);
+			self.cachedLocal = f32x4x4(c0, c1, c2, c3);
+			self.localDirty = false;
+		}
+		if (p != null) {
+			self.cachedWorld = p.cachedWorld * self.cachedLocal;
+		} else {
+			self.cachedWorld = self.cachedLocal;
+		}
+		self.cachedWorldPos = self.cachedWorld[3].xyz;
+		self.worldDirty = false;
+		self.rev += 1;
+		return self.rev;
+	}
+
+	/// From here to the parent.
+	@realtime public f32x4x4 localMatrix { get {
+		self.refresh();
+		return self.cachedLocal;
+	} }
+
+	/// From here to the world.
+	@realtime public f32x4x4 worldMatrix { get {
+		self.refresh();
+		return self.cachedWorld;
+	} }
+
+	/// Where the origin of this transform is in the world.
+	@realtime public f32x3 worldPosition { get {
+		self.refresh();
+		return self.cachedWorldPos;
+	} }
+
+	/// Where a point of this transform is in the world. One that isn't finite gives 0.
+	@realtime public f32x3 transformPoint(f32x3 localPoint) {
+		if (!isFiniteVec3(localPoint)) {
+			return f32x3(0.0, 0.0, 0.0);
+		}
+		self.refresh();
+		f32x4 r = self.cachedWorld * f32x4(localPoint.x, localPoint.y, localPoint.z, 1.0);
+		return r.xyz;
+	}
+
+	/// What a direction here is in the world, which the position doesn't change. One that isn't finite gives 0.
+	@realtime public f32x3 transformDirection(f32x3 localDir) {
+		if (!isFiniteVec3(localDir)) {
+			return f32x3(0.0, 0.0, 0.0);
+		}
+		self.refresh();
+		f32x4 r = self.cachedWorld * f32x4(localDir.x, localDir.y, localDir.z, 0.0);
+		return r.xyz;
+	}
+
+	/// Where a point of the world is here. One that isn't finite, and a scale of 0, give 0.
+	@realtime public f32x3 inverseTransformPoint(f32x3 worldPoint) {
+		if (!isFiniteVec3(worldPoint)) {
+			return f32x3(0.0, 0.0, 0.0);
+		}
+		self.refresh();
+		f32x3 d = worldPoint - self.cachedWorldPos;
+		f32x3 c0 = self.cachedWorld[0].xyz;
+		f32x3 c1 = self.cachedWorld[1].xyz;
+		f32x3 c2 = self.cachedWorld[2].xyz;
+		// Cramer's rule on 3x3 upper-left basis handles arbitrary non-uniform scale and parent shear.
+		f32x3 r0 = cross(c1, c2);
+		f32 det = dot(c0, r0);
+		if (!Math.isFinite(f64(det)) || Math.absFloat(f64(det)) <= TRANSFORM_EPSILON) {
+			return f32x3(0.0, 0.0, 0.0);
+		}
+		f32 invDet = f32(1.0 / f64(det));
+		f32x3 r1 = cross(c2, c0);
+		f32x3 r2 = cross(c0, c1);
+		return f32x3(dot(r0, d) * invDet, dot(r1, d) * invDet, dot(r2, d) * invDet);
+	}
+}

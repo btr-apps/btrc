@@ -571,7 +571,7 @@ void main() {
             self.assertTrue(any("E0141" in d for d in res.diagnostics), res.diagnostics)
 
     def test_audit1_command_dispatcher_transaction_history_and_compression_polish(self):
-        lines = _run_prog("""import Library.Core.Bytes.{BitStream, Bytes};
+        lines = _run_prog("""import Library.Core.Bytes.{BitStream, Bytes, ByteWriter, Hex};
 import Library.Core.Commands.Commands;
 import Library.Core.Compression.{Brotli, CompressionError, Deflate, Gzip};
 import Library.Core.Data.JSON;
@@ -697,7 +697,7 @@ void main() {
 	}
 	bool brCompErr = false;
 	try {
-		Brotli.decompress(Bytes.hexDecode("00"));
+		Brotli.decompress(Hex.decode("00"));
 	} catch (CompressionError e) {
 		brCompErr = true;
 	}
@@ -952,13 +952,13 @@ void main() {
         self.assertEqual(lines, ["cellbox:true", "reactive:true", "schema:true", "wc_sound:true"])
 
     def test_step19_weakref_specs_json_opt_and_24bit_codecs(self):
-        lines = _run_prog("""import Library.Core.Bytes.{Bytes, CodecOps};
+        lines = _run_prog("""import Library.Core.Bytes.{Bytes, ByteWriter, Hex};
 import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 
 class BoxedItem { public string label; public BoxedItem(string label) { self.label = label; } }
 
-@dsp u32? readDspU24(MemoryRange<u8> buf, i64 off) { return CodecOps.tryReadU24BE(buf, off); }
+@dsp u32? readDspU24(MemoryRange<u8> buf, i64 off) { return Bytes.tryReadU24BE(buf, off); }
 
 void main() {
 	WeakRef<BoxedItem> wr = WeakRef<BoxedItem>();
@@ -981,14 +981,14 @@ void main() {
 		&& JSON.isNull(fs["n"]) && JSON.asString(fs["s"]) == "hi" && JSON.asInt(fs["i"]) == -7 && JSON.asNumber(fs["f"]) == 2.5
 		&& JSON.asBool(fs["b"]) == true && JSON.asArray(fs["a"]) != null && JSON.asObject(fs["o"]) != null && JSON.asString(fs["x"]) == null;
 	MemoryRange<u8> buf = MemoryRange.allocate<u8>(12);
-	CodecOps.writeU24LE(buf, 0, u32(0x123456)); CodecOps.writeU24BE(buf, 3, u32(0xABCDEF));
-	CodecOps.writeI24LE(buf, 6, -8388608); CodecOps.writeI24BE(buf, 9, -1);
-	ByteBuffer bb = ByteBuffer(); bb.writeI24LE(-12345); bb.writeI24BE(8388607); MemoryRange<u8> bbOut = bb.toMemoryRange();
-	bool c24Ok = CodecOps.readU24LE(buf, 0) == u32(0x123456) && CodecOps.readU24BE(buf, 3) == u32(0xABCDEF)
-		&& CodecOps.readI24LE(buf, 6) == -8388608 && CodecOps.readI24BE(buf, 9) == -1
+	Bytes.writeU24LE(buf, 0, u32(0x123456)); Bytes.writeU24BE(buf, 3, u32(0xABCDEF));
+	Bytes.writeI24LE(buf, 6, -8388608); Bytes.writeI24BE(buf, 9, -1);
+	ByteWriter bb = ByteWriter(); bb.writeI24LE(-12345); bb.writeI24BE(8388607); MemoryRange<u8> bbOut = bb.toMemoryRange();
+	bool c24Ok = Bytes.readU24LE(buf, 0) == u32(0x123456) && Bytes.readU24BE(buf, 3) == u32(0xABCDEF)
+		&& Bytes.readI24LE(buf, 6) == -8388608 && Bytes.readI24BE(buf, 9) == -1
 		&& readDspU24(buf.slice(3, 3), 0) == u32(0xABCDEF) && readDspU24(buf.slice(0, 2), 0) == null
 		&& readDspU24(buf, I64_MAX) == null && readDspU24(buf, I64_MAX - 1) == null && readDspU24(buf, -1) == null
-		&& CodecOps.readI24LE(bbOut, 0) == -12345 && CodecOps.readI24BE(bbOut, 3) == 8388607;
+		&& Bytes.readI24LE(bbOut, 0) == -12345 && Bytes.readI24BE(bbOut, 3) == 8388607;
 	Console.print(f"step19:{wrOk && specsOk && jsonOk && c24Ok}");
 }
 """)

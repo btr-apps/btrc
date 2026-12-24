@@ -10,6 +10,7 @@ import Library.Testing.QaSuite;
 import Library.Testing.QaTables;
 import Library.Testing.UiTelemetry;
 import Library.Testing.UiWatchdog;
+import Library.Testing.UI.DriverTools;
 import Library.Testing.UI.ImageDiff;
 import Library.Testing.UI.LayoutAudit;
 import Library.Testing.UI.UiDriver;

@@ -1,7 +1,9 @@
 """What the code of a type writes, from its tree: the type's name, with the types and the lengths in it."""
 
+import re
 from collections.abc import Callable
 
+from .annotations import settled
 from .lexer import number, unescape
 from .loader import TYPE, TYPE_NAME, Language, Type, renamed, split
 from .parser import LEAF, MANY, NODE, PARAMETER
@@ -25,13 +27,14 @@ def nodes(child: list) -> list:
 def collect_effects(language: Language, node: list, effects_out: list[str], forbids_out: list[str]) -> str:
     """Extracts @effect (specialized with child labels when nested) and @forbids tags from an effect node."""
     feat = language.grammar.patterns[node[1]][0]
-    forbids_out += [f for f in feat.forbids if f not in forbids_out]
+    named = [child[2] for param, child in children(language, node) if param.takes == "Annotation"]
+    forbids_out += [f for f in (*feat.forbids, *(f":{each}" for each in named)) if f not in forbids_out]
     if feat.effects:
         sub = [language.grammar.patterns[e[1]][0].label for p, c in children(language, node)
                if p.takes == "code" for e in nodes(c) if e[0] == NODE and language.grammar.patterns[e[1]][0].effects]
         for eff in feat.effects:
             effects_out += [t for t in ([f"{eff}:{lbl}" for lbl in sub] if sub else [eff]) if t not in effects_out]
-    return feat.label
+    return "".join([feat.label, *named])
 
 
 def name(leaf: list, context) -> str:
@@ -121,7 +124,8 @@ class TypeCode:
 
     def written(self, node: list, expansion: Expansion) -> Word:
         """The type that type code writes, as a word at its first token."""
-        return self.named(Word(written(self.language, node, self.leaf, expansion, self.length), node[2], expansion))
+        text = settled(written(self.language, node, self.leaf, expansion, self.length), self.table.annotations)
+        return self.named(Word(text, node[2], expansion))
 
     def length(self, child: list, expansion: Expansion) -> str:
         """The number of a constant in type code, or the name of a type parameter that stands for a number."""
@@ -157,6 +161,8 @@ class TypeCode:
 
     def named(self, word: Word) -> Word:
         """Checks that a word is a type that a program can write, and gives the word back."""
+        if unknown := re.search(r"@:(\w+)", word.text):
+            raise CheckError(word, "E0101", f"unknown annotation '@{unknown[1]}'", False)
         if "@!" in word.text:
             raise CheckError(word, "E0139", self.types.instance(word.text, True), False)
         found = self.types.get(word.text)

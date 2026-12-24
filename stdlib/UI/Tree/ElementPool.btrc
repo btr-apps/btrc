@@ -357,7 +357,7 @@ public class ElementPool {
 			host.clearNodeHandlers(node);
 		}
 		if (host.tree.isValid(node)) {
-			host.tree.clearSubscriptions(node);
+			host.tree.closeBindings(node);
 		}
 	}
 

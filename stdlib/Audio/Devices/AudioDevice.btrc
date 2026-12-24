@@ -31,7 +31,7 @@ Vector<AudioChannelPosition> speakerMaskPositions() {
 }
 
 /// The channels a device has in one direction, and how they can run.
-public class AudioDeviceChannels {
+public struct AudioDeviceChannels {
 	/// One name for each channel, as the device or the system calls it. A stream chooses channels by their index here.
 	public Vector<string> names;
 	/// One position for each channel, `Unknown` where the system doesn't tell. The order of the channels is the device's
@@ -78,7 +78,7 @@ public class AudioDeviceChannels {
 	}
 
 	/// Says which channels the user or the device chose for stereo sound. Channels that aren't there don't count.
-	void chooseStereo(i64 left, i64 right) {
+	@mut void chooseStereo(i64 left, i64 right) {
 		if (left >= 0 && right >= 0 && left < self.count && right < self.count && left != right) {
 			self.stereoLeft = left;
 			self.stereoRight = right;
@@ -157,7 +157,7 @@ public class AudioDeviceChannels {
 
 /// One audio device as it was when it was listed. A device that only plays has no inputs, and one that only records no
 /// outputs.
-public class AudioDevice {
+public struct AudioDevice {
 	/// Stays the same when the program or the computer starts again, so an app can store it.
 	public string id;
 	/// For people. Two devices can have the same name.

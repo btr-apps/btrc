@@ -76,7 +76,9 @@ void registerAll(Commands commands, CommandArguments options) {
 		string op = step.name;
 		commands.register(step, (args) => {
 			Map<string, JSONValue> asked = args.values;
-			if (op == "click" && (args.has("handle") ? 1 : 0) + (args.has("tag") ? 1 : 0) + (args.has("x") && args.has("y") ? 1 : 0) != 1) {
+			bool place = args.has("x") && args.has("y");
+			bool named = args.has("handle") != args.has("tag");
+			if (op == "click" && (place == named || args.has("x") != args.has("y") || args.has("handle") && args.has("tag"))) {
 				throw InvalidArgumentError("click takes <x> <y>, --handle <id> or --tag <tag>");
 			}
 			asked["op"] = JSONValue.Text(op);

@@ -85,11 +85,16 @@ def write_out(written: Tokens, lists: frozenset[str], symbols: tuple[str, ...]) 
         if opener and kind == END:
             raise LexError(offset, f"expected ')' to end the list that '{opener}' starts")
         if item:
-            symbol = opener[:-1] + text
-            if symbol not in symbols:
+            symbol, item = opener[:-1] + text, False
+            if symbol in symbols:
+                tokens.texts[len(tokens.kinds)] = symbol
+                kind, offset = SYMBOL, start or offset
+            elif kind == NAME and opener[:-1] in symbols:  # a name that the program declared, after the symbol
+                tokens.texts[len(tokens.kinds)] = opener[:-1]
+                tokens.places.append(place)
+                tokens.add(SYMBOL, start or offset, offset)
+            else:
                 raise LexError(offset, f"expected a name, found '{text}'" if kind != NAME else f"there's no '{symbol}'")
-            tokens.texts[len(tokens.kinds)] = symbol
-            kind, offset, item = SYMBOL, start or offset, False
         elif not opener and kind == SYMBOL and text in lists:
             opener, start, item = text, offset, True
             continue

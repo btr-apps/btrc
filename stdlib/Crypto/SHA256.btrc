@@ -1,7 +1,6 @@
 //! SHA256: FIPS 180-4 SHA-256 streaming and one-shot digest with zero-allocation `reset()`.
 
-import Library.Core.Bytes.{Bits, CodecOps, Hex};
-import Library.Crypto.ConstantTime;
+import Library.Core.Bytes.{Bits, Bytes, Hex};
 import Library.Crypto.Digest;
 
 const i64 SHA256_ROUNDS = 64;
@@ -25,36 +24,24 @@ const u32[64] SHA256_K = [
 
 /// Streaming FIPS 180-4 SHA-256 hasher with preallocated state and zero-allocation `reset()`.
 public class SHA256 implements IDigest {
-	private MemoryRange<u32> state;
-	private MemoryRange<u8> block;
-	/// The words of a block's schedule.
-	private MemoryRange<u32> schedule;
-	private Atomic<u64> wipeFence;
-	private i64 blockLen = 0;
+	private u32[8] state = SHA256_START;
+	/// The words of a block's schedule. The first sixteen are the block itself, and bytes go straight into them.
+	private u32[SHA256_ROUNDS] schedule = [0; SHA256_ROUNDS];
 	private u64 totalBytes = 0;
+	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	/// Creates a new SHA-256 hasher initialized to the FIPS 180-4 IV.
-	public SHA256() {
-		self.state = MemoryRange.allocate<u32>(8);
-		self.block = MemoryRange.allocate<u8>(64);
-		self.schedule = MemoryRange.allocate<u32>(SHA256_ROUNDS);
-		self.wipeFence = Atomic<u64>(0);
-		self.reset();
-	}
+	public SHA256() {}
 
 	~SHA256() {
-		ConstantTime.wipeU32WithFence(self.state, self.wipeFence);
-		ConstantTime.wipeWithFence(self.block, self.wipeFence);
-		ConstantTime.wipeU32WithFence(self.schedule, self.wipeFence);
+		self.state = [0; 8];
+		self.schedule = [0; SHA256_ROUNDS];
+		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
 	}
 
 	/// Resets this hasher to its initial state without heap allocation.
 	@realtime public void reset() {
-		MemoryRange<u32> st = self.state;
-		for (i64 i = 0; i < st.length && i < SHA256_START.length; i += 1) {
-			st[i] = SHA256_START[i];
-		}
-		self.blockLen = 0;
+		self.state = SHA256_START;
 		self.totalBytes = 0;
 	}
 
@@ -64,34 +51,27 @@ public class SHA256 implements IDigest {
 	/// SHA-256 compression block length in bytes (`64`).
 	@inline @realtime @range(min = 1) public i64 blockSize { get => 64; }
 
-	private void compress(MemoryRange<u8> src, i64 offset) {
-		MemoryRange<u32> w = self.schedule;
-		MemoryRange<u32> state = self.state;
-		if (w.length < SHA256_ROUNDS || state.length < 8) {
-			throw InvalidArgumentError("SHA256 needs 64 words to work in");
-		}
-		for (i64 i = 0; i < 16; i += 1) {
-			w[i] = CodecOps.readU32BE(src, offset + i * 4);
-		}
+	/// Works the block in the first sixteen words of the schedule into the state.
+	private void compress() {
 		for (i64 i = 16; i < SHA256_ROUNDS; i += 1) {
-			u32 early = w[i - 15];
-			u32 late = w[i - 2];
+			u32 early = self.schedule[i - 15];
+			u32 late = self.schedule[i - 2];
 			u32 s0 = Bits.rotr32(early, 7) ^ Bits.rotr32(early, 18) ^ (early >> 3);
 			u32 s1 = Bits.rotr32(late, 17) ^ Bits.rotr32(late, 19) ^ (late >> 10);
-			w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+			self.schedule[i] = self.schedule[i - 16] + s0 + self.schedule[i - 7] + s1;
 		}
-		u32 a = state[0];
-		u32 b = state[1];
-		u32 c = state[2];
-		u32 d = state[3];
-		u32 e = state[4];
-		u32 f = state[5];
-		u32 g = state[6];
-		u32 h = state[7];
+		u32 a = self.state[0];
+		u32 b = self.state[1];
+		u32 c = self.state[2];
+		u32 d = self.state[3];
+		u32 e = self.state[4];
+		u32 f = self.state[5];
+		u32 g = self.state[6];
+		u32 h = self.state[7];
 		for (i64 i = 0; i < SHA256_ROUNDS; i += 1) {
 			u32 bigS1 = Bits.rotr32(e, 6) ^ Bits.rotr32(e, 11) ^ Bits.rotr32(e, 25);
 			u32 ch = (e & f) ^ (~e & g);
-			u32 temp1 = h + bigS1 + ch + SHA256_K[i] + w[i];
+			u32 temp1 = h + bigS1 + ch + SHA256_K[i] + self.schedule[i];
 			u32 bigS0 = Bits.rotr32(a, 2) ^ Bits.rotr32(a, 13) ^ Bits.rotr32(a, 22);
 			u32 maj = (a & b) ^ (a & c) ^ (b & c);
 			u32 temp2 = bigS0 + maj;
@@ -104,42 +84,47 @@ public class SHA256 implements IDigest {
 			b = a;
 			a = temp1 + temp2;
 		}
-		state[0] += a;
-		state[1] += b;
-		state[2] += c;
-		state[3] += d;
-		state[4] += e;
-		state[5] += f;
-		state[6] += g;
-		state[7] += h;
+		self.state[0] += a;
+		self.state[1] += b;
+		self.state[2] += c;
+		self.state[3] += d;
+		self.state[4] += e;
+		self.state[5] += f;
+		self.state[6] += g;
+		self.state[7] += h;
+	}
+
+	/// Puts a byte in its place in the block. The first byte of a word clears what the last block left there.
+	@inline private void put(i64 at, u8 byte) {
+		i64 word = (at >> 2) & 15;
+		u32 before = (at & 3) == 0 ? 0 : self.schedule[word];
+		self.schedule[word] = before | (u32(byte) << u32((3 - (at & 3)) * 8));
 	}
 
 	/// Absorbs `data` into the SHA-256 digest state.
 	public void update(MemoryRange<u8> data) {
-		i64 len = data.length;
-		if (len == 0) {
-			return;
-		}
-		self.totalBytes += u64(len);
+		i64 at = i64(self.totalBytes & 63);
+		self.totalBytes += u64(data.length);
 		i64 pos = 0;
-		if (self.blockLen > 0) {
-			i64 take = Math.min(len, 64 - self.blockLen);
-			self.block.copyRange(self.blockLen, data, 0, take);
-			self.blockLen += take;
-			pos += take;
-			if (self.blockLen == 64) {
-				self.compress(self.block, 0);
-				self.blockLen = 0;
+		while (at > 0 && pos < data.length) {
+			self.put(at, data[pos]);
+			pos += 1;
+			at = (at + 1) & 63;
+			if (at == 0) {
+				self.compress();
 			}
 		}
-		while (len - pos >= 64) {
-			self.compress(data, pos);
+		while (pos <= data.length - 64) {
+			for (i64 i = 0; i < 16; i += 1) {
+				self.schedule[i] = Bytes.readU32BE(data, pos + i * 4);
+			}
+			self.compress();
 			pos += 64;
 		}
-		if (pos < len) {
-			i64 tail = len - pos;
-			self.block.copyRange(self.blockLen, data, pos, tail);
-			self.blockLen += tail;
+		while (pos < data.length) {
+			self.put(at, data[pos]);
+			pos += 1;
+			at += 1;
 		}
 	}
 
@@ -153,19 +138,22 @@ public class SHA256 implements IDigest {
 		if (out.length < 32) {
 			throw InvalidArgumentError("SHA256 output buffer must be at least 32 bytes");
 		}
-		u64 totalBits = self.totalBytes << 3;
-		self.block[self.blockLen] = 0x80;
-		self.blockLen += 1;
-		if (self.blockLen > 56) {
-			self.block.fillRange(0, self.blockLen, 64 - self.blockLen);
-			self.compress(self.block, 0);
-			self.blockLen = 0;
+		i64 at = i64(self.totalBytes & 63);
+		self.put(at, 0x80);
+		at += 1;
+		while (at != 56) {
+			if (at == 64) {
+				self.compress();
+				at = 0;
+			}
+			self.put(at, 0);
+			at += 1;
 		}
-		self.block.fillRange(0, self.blockLen, 56 - self.blockLen);
-		CodecOps.writeU64BE(self.block, 56, totalBits);
-		self.compress(self.block, 0);
+		self.schedule[14] = u32(self.totalBytes >> 29);
+		self.schedule[15] = u32((self.totalBytes << 3) & 0xFFFFFFFF);
+		self.compress();
 		for (i64 i = 0; i < 8; i += 1) {
-			CodecOps.writeU32BE(out, i * 4, self.state[i]);
+			Bytes.writeU32BE(out, i * 4, self.state[i]);
 		}
 		self.reset();
 	}

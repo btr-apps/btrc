@@ -1,9 +1,8 @@
 //! Session: backend-agnostic `UiSession` (`@closes`, `IUiDriverTarget`) uniting any `IUiBackend`,
-//! `ControlHost`, `Commands`, `Keymap`, `GestureRecognizer`, `Animator`, and `ReactiveGraph`.
+//! `ControlHost`, `Commands`, `Keymap`, `GestureRecognizer` and `Animator`.
 
-import Library.Core.Collections.Handle;
 import Library.Commands.Commands;
-import Library.Core.Reactive.Reactive;
+import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
@@ -22,7 +21,7 @@ const f64 DEFAULT_DRAG_SWEEP_PX = 200.0;
 const f64 DEFAULT_VALUE_PER_PIXEL = 0.005;
 
 /// Backend-agnostic UI session (`@closes`, `IUiDriverTarget`) wiring `ControlHost`, `Commands`,
-/// `Keymap`, `GestureRecognizer`, `Animator`, and `ReactiveGraph`.
+/// `Keymap`, `GestureRecognizer` and `Animator`.
 public class UiSession implements IUiDriverTarget, IFrameCapture {
 	IUiBackend uiBackend;
 	IFrameCapture? frameCapture;
@@ -31,7 +30,6 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 	Keymap keyMap;
 	GestureRecognizer gestureMachine;
 	Animator motionPool;
-	ReactiveGraph reactiveGraph;
 	f64 viewportW;
 	f64 viewportH;
 	f64 refreshHz;
@@ -58,7 +56,6 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		self.keyMap = Keymap();
 		self.gestureMachine = GestureRecognizer();
 		self.motionPool = Animator();
-		self.reactiveGraph = ReactiveGraph();
 		self.viewportW = width;
 		self.viewportH = height;
 		self.refreshHz = displayRefreshHz;
@@ -89,7 +86,6 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 	@inline @realtime public Keymap keymap { get => self.keyMap; }
 	@inline @realtime public GestureRecognizer gestures { get => self.gestureMachine; }
 	@inline @realtime public Animator animator { get => self.motionPool; }
-	@inline @realtime public ReactiveGraph reactive { get => self.reactiveGraph; }
 	@inline @realtime public f64 displayRefreshHz { get => self.refreshHz; }
 	@inline @realtime public f64 backingScale { get => self.scale; }
 	@inline @realtime public ThemeMode themeMode { get => self.mode; }
@@ -249,13 +245,16 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		return clicked || twice;
 	}
 
-	/// Clicks the node that has the focus, as Space and Return do. A field keeps them for its text.
+	/// Clicks the node that has the focus, as Space and Return do. In a field, Return ends the change of its text.
 	private bool activateFocused() {
 		Handle<View> focused = self.uiHost.focusedHandle;
 		if (focused.isNone) {
 			return false;
 		}
 		ControlKind kind = self.uiHost.tree.kindOf(focused);
+		if (kind == ControlKind.TextField || kind == ControlKind.SearchField) {
+			return self.uiHost.endTextEditing();
+		}
 		bool clicks = kind == ControlKind.Button || kind == ControlKind.Switch || kind == ControlKind.Canvas;
 		return clicks && self.uiHost.dispatchClick(focused);
 	}
@@ -400,7 +399,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 			}
 		} catch (IError ignored) {}
 		try {
-			self.uiHost.tree.clearAllSubscriptions();
+			self.uiHost.tree.closeAllBindings();
 		} catch (IError ignored) {}
 		try {
 			self.uiHost.clearAllHandlers();

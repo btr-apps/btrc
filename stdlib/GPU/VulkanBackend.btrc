@@ -1,6 +1,6 @@
 //! VulkanBackend: the Vulkan 1.3 `IGpuBackend` for Linux, Android and Windows.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Handle;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
@@ -213,7 +213,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 		out.fill(0);
 		for (i64 y = 0; y < i64(height); y += 1) {
 			for (i64 x = 0; x < i64(width); x += 1) {
-				writeDepthStencil(out, y * mip.rowPitch + x * i64(bytesPerPixel(tex.format)), tex.format, CodecOps.readU32LE(copied, y * pitch + x * 4), copied[firstBytes + y * i64(width) + x]);
+				writeDepthStencil(out, y * mip.rowPitch + x * i64(bytesPerPixel(tex.format)), tex.format, Bytes.readU32LE(copied, y * pitch + x * 4), copied[firstBytes + y * i64(width) + x]);
 			}
 		}
 		return out;

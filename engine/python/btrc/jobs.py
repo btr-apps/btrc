@@ -57,17 +57,16 @@ def language(job: dict) -> loader.Language:
             cache = store_dir / f"{raw_id}-{chosen}" if store_dir is not None else None
             tables = kept(cache)[0] if cache is not None else None
     if there := tables is not None:
-        meta_raw, files_raw, pruned = tables
+        meta_raw, files_raw = tables
         loaded = loader.load(directory, meta.Meta(reader.unpack(meta_raw)),
                              [(rel, reader.unpack(each)) for rel, each in files_raw])
     else:
         meta_decls = reader.read(meta.META, meta.META.name)
-        scan, pruned = meta.resolve_scan(directory, selected)
-        files = [(rel := str(p.relative_to(directory)), reader.read(p, rel)) for p in scan]
+        files = [(rel := str(p.relative_to(directory)), reader.read(p, rel))
+                 for p in selected or meta.files_of(directory)]
         if cache is not None:
-            tables = reader.pack(meta_decls), [(rel, reader.pack(each)) for rel, each in files], pruned
+            tables = reader.pack(meta_decls), [(rel, reader.pack(each)) for rel, each in files]
         loaded = loader.load(directory, meta.Meta(meta_decls), files)
-    loaded.pruned_targets = pruned
     loaded.grammar = Grammar(loaded)
     lowering.prepare(loaded)
     loaded.compiled_targets = {}
@@ -306,7 +305,7 @@ class Declarations:
             each["tree"] = written(each["tree"])
             each["hash"] = key(each["tree"])
         return {"declarations": self.declarations, "imports": self.imports, "diagnostics": self.diagnostics,
-                "has_forbids": any(d["declares"].get("forbids") or "Forbids" in d["mentions"]
+                "has_forbids": any(d["declares"].get("forbids") or {"Forbids", "Annotation"} & {*d["mentions"]}
                                    for d in self.declarations)}
 
     def add(self, outer: dict | None, tree: list, first: int, table: list | None, implicit: str = "") -> dict:
