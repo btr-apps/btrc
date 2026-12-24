@@ -1,10 +1,10 @@
 //! ControlHost: shared backend host coordinating `ViewTree`, `LayoutEngine`, any `IUiBackend`,
-//! mount-once `Reactive` bindings (`StateCell`/`ComputedCell`) under `quietDepth > 0`,
+//! the bindings that show states in its nodes,
 //! focus traversal, pointer capture, slider gestures, and full `UiInspectNode` snapshots.
 
 import Library.Core.Bytes.Fnv1a64;
 import Library.Core.Collections.Handle;
-import Library.Core.Reactive.Reactive;
+import Library.Core.Reactive.Bindings;
 import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
@@ -66,6 +66,16 @@ class HostReconcileSink implements IUiReconcileSink {
 	}
 }
 
+/// How far the drag of a slider is.
+public enum DragPhase {
+	/// The slider was moved, and the drag goes on.
+	Move,
+	/// The drag ended with this value.
+	End,
+	/// The drag was cancelled, and the slider has its old value again.
+	Cancel,
+}
+
 /// The packed colour that shows when `top` is painted over `below`, both `0xRRGGBBAA`.
 @realtime public u32 colorOver(u32 top, u32 below) {
 	u32 alpha = top & 0xFF;
@@ -109,6 +119,11 @@ public class ControlHost {
 	i64 arranged = 0;
 	i64 toArrange = 0;
 	i64 reconciledPropCount = 0;
+	Bindings shown = Bindings();
+	/// The field whose text was changed, until the change has ended.
+	Handle<View> editedNode = Handle();
+	/// Runs the command of a name. The window sets it, so the tree doesn't know the commands.
+	public Function<void(string)>? runCommand = null;
 
 	bool sliderActive = false;
 	Handle<View> sliderNode = Handle();
@@ -118,7 +133,8 @@ public class ControlHost {
 	Map<Handle<View>, Function<void(Handle<View>)>> clickHandlers;
 	Map<Handle<View>, Function<void(Handle<View>)>> doubleClickHandlers;
 	Map<Handle<View>, Function<void(Handle<View>, string)>> textHandlers;
-	Map<Handle<View>, Function<void(Handle<View>, f64, bool)>> sliderHandlers;
+	Map<Handle<View>, Function<void(Handle<View>, string)>> textEndHandlers = Map<Handle<View>, Function<void(Handle<View>, string)>>();
+	Map<Handle<View>, Function<void(Handle<View>, f64, DragPhase)>> sliderHandlers;
 	Map<Handle<View>, Function<void(Handle<View>, bool)>> toggleHandlers;
 	Map<Handle<View>, Function<void(Handle<View>, i64)>> selectHandlers;
 	Map<Handle<View>, Function<void(Handle<View>, f64, f64)>> scrollHandlers;
@@ -137,7 +153,7 @@ public class ControlHost {
 		self.clickHandlers = Map<Handle<View>, Function<void(Handle<View>)>>();
 		self.doubleClickHandlers = Map<Handle<View>, Function<void(Handle<View>)>>();
 		self.textHandlers = Map<Handle<View>, Function<void(Handle<View>, string)>>();
-		self.sliderHandlers = Map<Handle<View>, Function<void(Handle<View>, f64, bool)>>();
+		self.sliderHandlers = Map<Handle<View>, Function<void(Handle<View>, f64, DragPhase)>>();
 		self.toggleHandlers = Map<Handle<View>, Function<void(Handle<View>, bool)>>();
 		self.selectHandlers = Map<Handle<View>, Function<void(Handle<View>, i64)>>();
 		self.scrollHandlers = Map<Handle<View>, Function<void(Handle<View>, f64, f64)>>();
@@ -320,13 +336,15 @@ public class ControlHost {
 		self.clickHandlers.remove(handle);
 		self.doubleClickHandlers.remove(handle);
 		self.textHandlers.remove(handle);
+		self.textEndHandlers.remove(handle);
+		self.editedNode = self.editedNode == handle ? Handle() : self.editedNode;
 		self.sliderHandlers.remove(handle);
 		self.toggleHandlers.remove(handle);
 		self.selectHandlers.remove(handle);
 		self.scrollHandlers.remove(handle);
 	}
 
-	/// Destroys `subtreeRoot` and all descendants, automatically closing reactive subscriptions and backend peers. When the
+	/// Destroys `subtreeRoot` and all descendants, their bindings and their backend peers. When the
 	/// backend fails, the nodes and the other peers are gone all the same, and the first error is thrown at the end.
 	public void destroySubtree(Handle<View> subtreeRoot) {
 		Handle<View> oldParent = self.uiTree.parentOf(subtreeRoot);
@@ -361,101 +379,32 @@ public class ControlHost {
 		}
 	}
 
-	// --- Mount-once reactive bindings (`StateCell` / `ComputedCell` -> retained node under `quietDepth > 0`) ---
-
-	/// Binds `StateCell<string>` to `handle`'s text property under `quietDepth > 0`; auto-unsubscribes on destroy.
-	public void bindText(Handle<View> handle, StateCell<string> cell) {
-		self.bindState<string>(handle, cell, (ControlHost hst, Handle<View> target, string val) => {
-			hst.uiTree.setText(target, val);
+	/// Shows something in `node`: runs `show` now, and again before the next frame after a state that it read has changed.
+	/// `show` is given this host, so it needn't keep it. Handlers aren't called for what it sets. The binding ends with the
+	/// node, or before that with `close`.
+	public Binding bind(Handle<View> node, Function<void(ControlHost)> show) {
+		self.requireValidHandle(node);
+		Binding binding = self.shown.add(() => {
+			ControlHost? host = @weak(self);
+			if (host != null) {
+				host.showBound(show);
+			}
 		});
+		self.uiTree.attachBinding(node, binding);
+		return binding;
 	}
 
-	/// Binds `ComputedCell<string>` to `handle`'s text property under `quietDepth > 0`; auto-unsubscribes on destroy.
-	public void bindComputedText(Handle<View> handle, ComputedCell<string> cell) {
-		self.bindComputed<string>(handle, cell, (ControlHost hst, Handle<View> target, string val) => {
-			hst.uiTree.setText(target, val);
-		});
-	}
-
-	/// Binds `StateCell<string>` to `handle`'s title property under `quietDepth > 0`; auto-unsubscribes on destroy.
-	public void bindTitle(Handle<View> handle, StateCell<string> cell) {
-		self.bindState<string>(handle, cell, (ControlHost hst, Handle<View> target, string val) => {
-			hst.uiTree.setTitle(target, val);
-		});
-	}
-
-	/// Binds `StateCell<f64>` to `handle`'s numeric value property under `quietDepth > 0`; auto-unsubscribes on destroy.
-	public void bindValue(Handle<View> handle, StateCell<f64> cell) {
-		self.bindState<f64>(handle, cell, (ControlHost hst, Handle<View> target, f64 val) => {
-			hst.uiTree.setValue(target, val);
-		});
-	}
-
-	/// Binds `StateCell<bool>` to `handle`'s checked state under `quietDepth > 0`; auto-unsubscribes on destroy.
-	public void bindBool(Handle<View> handle, StateCell<bool> cell) {
-		self.bindState<bool>(handle, cell, (ControlHost hst, Handle<View> target, bool val) => {
-			hst.uiTree.setChecked(target, val);
-		});
-	}
-
-	/// Binds `StateCell<bool>` to `handle`'s visibility flag under `quietDepth > 0`; auto-unsubscribes on destroy.
-	public void bindVisible(Handle<View> handle, StateCell<bool> cell) {
-		self.bindState<bool>(handle, cell, (ControlHost hst, Handle<View> target, bool val) => {
-			hst.uiTree.setVisible(target, val);
-		});
-	}
-
-	/// Binds `StateCell<bool>` to `handle`'s enabled flag under `quietDepth > 0`; auto-unsubscribes on destroy.
-	public void bindEnabled(Handle<View> handle, StateCell<bool> cell) {
-		self.bindState<bool>(handle, cell, (ControlHost hst, Handle<View> target, bool val) => {
-			hst.uiTree.setEnabled(target, val);
-		});
-	}
-
-	private void bindState<T>(Handle<View> handle, StateCell<T> cell, Function<void(ControlHost, Handle<View>, T)> apply) {
-		self.requireValidHandle(handle);
-		Function<T()> read = () => cell.peek();
-		Subscription sub = cell.subscribeWeak<ControlHost>(self, (ControlHost hst, T val) => {
-			hst.showBound<T>(handle, val, apply);
-		});
-		self.attachBinding<T>(handle, sub, read, apply);
-	}
-
-	/// Binds any `ComputedCell<T>` to retained node `handle` via `apply(host, handle, val)` under `quietDepth > 0`
-	/// using a weak host reference (zero ARC cycle); auto-unsubscribes on destroy.
-	public void bindComputed<T>(Handle<View> handle, ComputedCell<T> cell, Function<void(ControlHost, Handle<View>, T)> apply) {
-		self.requireValidHandle(handle);
-		Function<T()> read = () => cell.peek();
-		Subscription sub = cell.subscribeWeak<ControlHost>(self, (ControlHost hst, T val) => {
-			hst.showBound<T>(handle, val, apply);
-		});
-		self.attachBinding<T>(handle, sub, read, apply);
-	}
-
-	/// Shows the value that a cell has once its listener is there, so no change of the cell is missed, and lets the node
-	/// keep the listener.
-	private void attachBinding<T>(Handle<View> handle, @closes Subscription sub, Function<T()> read, Function<void(ControlHost, Handle<View>, T)> apply) {
-		try {
-			// Computing the value can change what it is computed from; reading it again gives the newest one.
-			read();
-			self.showBound<T>(handle, read(), apply);
-		} catch (IError error) {
-			sub.close();
-			throw error;
-		}
-		self.uiTree.attachSubscription(handle, sub);
-	}
-
-	private void showBound<T>(Handle<View> handle, T value, Function<void(ControlHost, Handle<View>, T)> apply) {
+	private void showBound(Function<void(ControlHost)> show) {
 		self.beginQuiet();
 		try {
-			if (self.uiTree.isValid(handle)) {
-				apply(self, handle, value);
-			}
+			show(self);
 		} finally {
 			self.endQuiet();
 		}
 	}
+
+	/// The functions that show states in the nodes. `syncFrame` runs the ones that have to run again.
+	public Bindings bindings { get => self.shown; }
 
 	private void requireValidHandle(Handle<View> handle) {
 		if (!self.uiTree.isValid(handle)) {
@@ -522,7 +471,13 @@ public class ControlHost {
 		self.requireValidHandle(handle);
 		self.textHandlers[handle] = handler;
 	}
-	public void onSliderChanged(Handle<View> handle, Function<void(Handle<View>, f64, bool)> handler) {
+	/// Calls `handler` with the text of a field when a change of it has ended: after Return, or when the focus leaves.
+	public void onTextEnded(Handle<View> handle, Function<void(Handle<View>, string)> handler) {
+		self.requireValidHandle(handle);
+		self.textEndHandlers[handle] = handler;
+	}
+	/// Calls `handler` with the value of a slider for each move of a drag, and once more when the drag ends or is cancelled.
+	public void onSliderChanged(Handle<View> handle, Function<void(Handle<View>, f64, DragPhase)> handler) {
 		self.requireValidHandle(handle);
 		self.sliderHandlers[handle] = handler;
 	}
@@ -545,17 +500,30 @@ public class ControlHost {
 		self.clickHandlers.clear();
 		self.doubleClickHandlers.clear();
 		self.textHandlers.clear();
+		self.textEndHandlers.clear();
 		self.sliderHandlers.clear();
 		self.toggleHandlers.clear();
 		self.selectHandlers.clear();
 		self.scrollHandlers.clear();
 	}
 
-	/// Reconciles dirty props, runs the 6-pass layout solver at `backingScale`, and emits at most one `batchArrange` transaction.
+	/// Runs the bindings whose states have changed, reconciles dirty props, solves the layout at `backingScale`, and arranges
+	/// what has moved in one batch. Returns how many nodes that were.
 	public i64 syncFrame(f64 viewportW, f64 viewportH) {
 		if (!Math.isFinite(viewportW) || !Math.isFinite(viewportH) || viewportW < 0.0 || viewportH < 0.0) {
 			throw InvalidArgumentError("ControlHost viewport dimensions must be finite and non-negative");
 		}
+		i64 arranged = 0;
+		try {
+			self.shown.runChanged();
+		} finally {
+			// An error in a binding doesn't keep the window from its frame.
+			arranged = self.arrangeFrame(viewportW, viewportH);
+		}
+		return arranged;
+	}
+
+	private i64 arrangeFrame(f64 viewportW, f64 viewportH) {
 		if (!self.uiTree.isValid(self.rootNode)) {
 			if (!self.focusedNode.isNone) {
 				self.setFocus(Handle());
@@ -623,6 +591,9 @@ public class ControlHost {
 
 	public bool setFocus(Handle<View> handle) {
 		if (!handle.isNone && (!self.isInteractable(handle) || !controlIsFocusable(self.uiTree.kindOf(handle)))) {
+			return false;
+		}
+		if (self.editedNode != handle && self.endTextEditing() && !handle.isNone && !self.isInteractable(handle)) {
 			return false;
 		}
 		Handle<View> prev = self.focusedNode;
@@ -809,14 +780,31 @@ public class ControlHost {
 		if (kind != ControlKind.TextField && kind != ControlKind.SearchField && !self.textHandlers.has(target)) {
 			return false;
 		}
-		self.uiTree.setText(target, text);
 		if (self.quietLevel > 0) {
+			self.uiTree.setText(target, text);
 			return true;
 		}
+		// The change of another field ends first, and its handler can remove this one.
+		if (self.editedNode != target && self.endTextEditing() && !self.isInteractable(target)) {
+			return false;
+		}
+		self.uiTree.setText(target, text);
+		self.editedNode = target;
 		Function<void(Handle<View>, string)>? cb = self.textHandlers[target];
 		if (cb != null) {
 			cb(target, text);
 		}
+		return true;
+	}
+
+	/// Ends the change of a field's text, if there is one, and returns whether there was.
+	public bool endTextEditing() {
+		Handle<View> field = self.editedNode;
+		self.editedNode = Handle();
+		if (!self.uiTree.isValid(field)) {
+			return false;
+		}
+		self.textEndHandlers[field]?.(field, self.uiTree.textOf(field));
 		return true;
 	}
 
@@ -869,9 +857,9 @@ public class ControlHost {
 		if (self.quietLevel > 0) {
 			return true;
 		}
-		Function<void(Handle<View>, f64, bool)>? cb = self.sliderHandlers[target];
+		Function<void(Handle<View>, f64, DragPhase)>? cb = self.sliderHandlers[target];
 		if (cb != null) {
-			cb(target, self.sliderCurrentVal, commit);
+			cb(target, self.sliderCurrentVal, commit ? DragPhase.End : DragPhase.Move);
 		}
 		return true;
 	}
@@ -901,9 +889,9 @@ public class ControlHost {
 		self.uiTree.setValue(target, initial);
 		f64 restored = self.uiTree.valueOf(target);
 		if (self.quietLevel == 0) {
-			Function<void(Handle<View>, f64, bool)>? cb = self.sliderHandlers[target];
+			Function<void(Handle<View>, f64, DragPhase)>? cb = self.sliderHandlers[target];
 			if (cb != null) {
-				cb(target, restored, false);
+				cb(target, restored, DragPhase.Cancel);
 			}
 		}
 		return true;
