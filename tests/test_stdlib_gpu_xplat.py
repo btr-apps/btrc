@@ -327,7 +327,74 @@ void main() {
 """
 
 
+FRAME_TIMING_SRC = """import Library.GPU.FrameStream;
+import Library.GPU.PipelineDesc;
+
+void main() {
+\t// A frame of 16.7 ms fits the period of a 59.94 Hz display, and one of 16.8 ms doesn't.
+\tFrameStream stream = FrameStream(59.94);
+\tfor (i64 i = 0; i < 2; i += 1) {
+\t\tFrameSlot? slot = stream.acquireNextFrame(i, 1000);
+\t\tif (slot != null) {
+\t\t\tstream.present(slot, i + 1, 1000 + 16680000 + i * 10000);
+\t\t}
+\t}
+\tConsole.print(f"{stream.missedDeadlineCount} late, {i64(stream.refreshPeriodNs)} ns, {SwapchainDesc(8, 8, 59.94).refreshRateHz} Hz");
+\ttry { SwapchainDesc d = SwapchainDesc(8, 8, -1.0); Console.print(d.width); } catch (InvalidArgumentError e) { Console.print(e.message()); }
+}
+"""
+
+# A frame whose shader keeps the GPU busy far longer than a refresh period, though the CPU is done at once.
+METAL_LATE_FRAME_SRC = """import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.FrameStream;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.ShaderModule;
+
+void main() {
+\tstring spin = "#include <metal_stdlib>\\nusing namespace metal;\\nkernel void spin(device float *a [[buffer(0)]], uint i [[thread_position_in_grid]]) { float x = a[i]; for (uint k = 0; k < 20000000; k++) { x = fma(x, 0.999f, 0.5f); } a[i] = x; }";
+\tGpuDevice dev = GpuDevice.createNative(); try {
+\tGpuComputePipeline pipe = dev.createComputePipelineFromShader(ShaderModule.fromMsl("spin", GpuShaderStage.Compute, spin, 64), "spin"); try {
+\tGpuBuffer a = dev.createBuffer(1024, BUFFER_USAGE_STORAGE); try {
+\tIGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(16, 16, 120)); try {
+\t\tfor (i32 i = 0; i < 2; i += 1) {
+\t\t\tSwapchainFrame? frame = chain.acquireNextDrawable(dev.queue.completedFence);
+\t\t\tif (frame == null) {
+\t\t\t\tthrow StateError("no drawable");
+\t\t\t}
+\t\t\tGpuCommandEncoder enc = dev.createCommandEncoder("frame");
+\t\t\tif (i == 0) {
+\t\t\t\tenc.beginComputePass();
+\t\t\t\tenc.setComputePipeline(pipe.id);
+\t\t\t\tenc.bindBuffer(0, a.id);
+\t\t\t\tenc.dispatch(4);
+\t\t\t\tenc.endComputePass();
+\t\t\t}
+\t\t\tdev.queue.waitFor(dev.queue.submitAndPresent(enc.finish(), chain, frame));
+\t\t}
+\t\tFrameTiming slow = chain.frameStream.timingAt(0);
+\t\tConsole.print(f"late: {slow.overBudget}, longer than a period: {slow.frameDurationNs > 8333333}");
+\t} finally { chain.close(); } } finally { a.close(); } } finally { pipe.close(); } } finally { dev.close(); }
+}
+"""
+
+
 class GpuXplatTests(unittest.TestCase):
+    # Today a rate is a whole number, so the program doesn't compile.
+    @unittest.expectedFailure
+    def test_frames_are_timed_by_the_exact_rate_of_the_display(self):
+        self.assertEqual(run_gpu_app("FrameTimingApp", FRAME_TIMING_SRC), [
+            "1 late, 16683350 ns, 59.94 Hz",
+            "a display's refresh rate must be above 0 and at most 1000000000 Hz",
+        ])
+
+    # Today a frame's time ends at the present call, so a frame that the GPU finishes late counts as on time.
+    @unittest.expectedFailure
+    @unittest.skipUnless(sys.platform == "darwin" and os.path.isdir("/System/Library/Frameworks/Metal.framework"), "needs a Metal device")
+    def test_a_frame_that_the_gpu_finishes_late_is_late(self):
+        self.assertEqual(run_gpu_app("LateFrameApp", METAL_LATE_FRAME_SRC), ["late: true, longer than a period: true"])
+
     def test_software_device_refuses_a_shader_that_nobody_registered(self):
         self.assertEqual(run_gpu_app("Unregistered", UNREGISTERED_SHADER_SRC), [
             "no software shader is registered as 'nowhere'",
