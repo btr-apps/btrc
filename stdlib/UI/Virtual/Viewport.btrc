@@ -389,12 +389,18 @@ public class Viewport {
 	/// gets the content of the item that it has now once more.
 	private void bind(ControlHost host, ICellBinder cells, PoolSlot slot, Rect at) {
 		i64 show = self.shows;
-		cells.bindCell(host, slot, slot.boundItemKey, at);
-		while (self.shows != show && slot.inUse && slot.boundItemKey / self.columns < self.idx.itemCount) {
-			show = self.shows;
+		try {
+			cells.bindCell(host, slot, slot.boundItemKey, at);
+			while (self.shows != show && slot.inUse && slot.boundItemKey / self.columns < self.idx.itemCount) {
+				show = self.shows;
+				slot.unbound = true;
+				cells.bindCell(host, slot, slot.boundItemKey, self.cellViewportRect(slot.boundItemKey));
+				slot.unbound = !slot.inUse;
+			}
+		} catch (IError error) {
+			// It may have written over what the newer call showed, so the slot is hidden and gets its item the next time.
 			slot.unbound = true;
-			cells.bindCell(host, slot, slot.boundItemKey, self.cellViewportRect(slot.boundItemKey));
-			slot.unbound = !slot.inUse;
+			throw error;
 		}
 	}
 
