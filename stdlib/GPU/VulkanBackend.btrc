@@ -381,11 +381,10 @@ public class VulkanGpuBackend implements IGpuBackend {
 			// A lost device has no work left to wait for, and its objects still have to go.
 		}
 		try {
-			self.gpu.memory.startClosing(self.gpu.instance);
 			self.submits.destroyAll();
 			self.objects.destroyAll(self.gpu.memory);
 			self.layouts.destroyAll(self.gpu.device);
-			self.gpu.memory.finishClosing();
+			self.gpu.memory.close(self.gpu.instance);
 		} catch (IError ignored) {}
 	}
 }

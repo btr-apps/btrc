@@ -7,6 +7,7 @@ import Library.GPU.CommandEncoder;
 import Library.GPU.D3d12Device;
 import Library.GPU.D3d12Frames;
 import Library.GPU.D3d12Helpers;
+import Library.GPU.D3d12Memory;
 import Library.GPU.D3d12Objects;
 import Library.GPU.D3d12Pipelines;
 import Library.GPU.D3d12Render;
@@ -17,6 +18,7 @@ import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
 import Library.GPU.FrameClock;
+import Library.GPU.OpenRanges;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RawD3d12;
@@ -428,10 +430,13 @@ public class D3d12GpuBackend implements IGpuBackend {
 			// A removed device has no work left to wait for.
 		}
 		try {
-			d3d.submits.leaveOpen();
+			D3d12LeftBuffers? open = d3d.submits.leftBuffers();
 			for entry in d3d.entries.buffers.items {
-				entry?.ranges?.keep(entry.placed);
+				if (entry != null) {
+					open = D3d12LeftBuffers.add(open, entry.placed, entry.openRanges());
+				}
 			}
+			open?.keep();
 		} catch (IError ignored) {}
 		self.lastTicket = d3d.submits.finishedTicket;
 		self.readback = null;

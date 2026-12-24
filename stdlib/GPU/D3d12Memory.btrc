@@ -4,8 +4,10 @@
 //! have memory of their own. A large resource has that, and so does every render target and depth texture: in a heap
 //! they would have to be cleared before anything else, and there are few of them.
 
+import Library.Core.Memory.WeakRef;
 import Library.GPU.D3d12Helpers;
 import Library.GPU.MemoryAllocator;
+import Library.GPU.OpenRanges;
 import Library.GPU.RawD3d12;
 
 // The kinds of memory. A heap holds buffers or textures, which is all that every device can do.
@@ -99,19 +101,40 @@ class D3d12Placed {
 	}
 }
 
-/// What all ranges over the memory of one buffer hold. The backend has a weak reference to it, which is null once the last
-/// range has ended, on whatever thread that was. Then the device's own thread can give the memory to another buffer.
-class D3d12OpenRanges {
-	// Set when the backend closes before that: the buffer, and the heap that it lies in. The buffer goes first.
-	ID3D12Resource? resource = null;
-	ID3D12Heap? heap = null;
+/// The buffers over which a range is open when their device closes, the last one first. Nothing changes it, so that a task
+/// can keep it. They end with this object, and Direct3D counts who uses the device.
+class D3d12LeftBuffers {
+	// The buffer goes before the heap that it lies in.
+	private ID3D12Resource resource;
+	private ID3D12Heap? heap;
+	private D3d12LeftBuffers? before;
+	private LeftRanges ranges;
 
-	D3d12OpenRanges() {}
+	D3d12LeftBuffers(ID3D12Resource resource, ID3D12Heap? heap, OpenRanges ranges, D3d12LeftBuffers? before) {
+		self.resource = resource;
+		self.heap = heap;
+		self.before = before;
+		self.ranges = LeftRanges(ranges, before == null ? null : before.ranges);
+	}
 
-	/// Keeps the memory of a buffer, because the backend closes.
-	void keep(D3d12Placed placed) {
-		self.resource = placed.resource;
-		self.heap = placed.place.isAlone ? null : placed.memory.heaps.heaps[i64(placed.place.block)];
+	/// Keeps the buffers until the last range over them has ended.
+	void keep() {
+		D3d12LeftBuffers all = self;
+		freeAfter(self.ranges, () => all.end());
+	}
+
+	/// What the task calls at the end, so that it holds this until then.
+	@send private void end() {}
+
+	/// Adds a buffer to those `before`, if one of the `ranges` over it is open.
+	static D3d12LeftBuffers? add(D3d12LeftBuffers? before, D3d12Placed placed, WeakRef<OpenRanges>? ranges) {
+		ID3D12Resource? resource = placed.resource;
+		OpenRanges? open = ranges == null ? null : ranges.value;
+		if (open == null || resource == null) {
+			return before;
+		}
+		ID3D12Heap? heap = placed.place.isAlone ? null : placed.memory.heaps.heaps[i64(placed.place.block)];
+		return D3d12LeftBuffers(resource, heap, open, before);
 	}
 }
 

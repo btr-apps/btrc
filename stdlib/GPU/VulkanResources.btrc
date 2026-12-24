@@ -8,6 +8,7 @@ import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
+import Library.GPU.OpenRanges;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RawVulkan;
@@ -35,7 +36,7 @@ class VkBufferEntry {
 	bool cached;
 	VkSyncTrack sync;
 	// What the ranges over the memory hold, while there are any.
-	@weak VkOpenRanges? ranges = null;
+	@weak OpenRanges? ranges = null;
 
 	VkBufferEntry(VkBuffer buffer, VkPlace place, ForeignWriteView mapped, i64 byteLength, i64 alignedByteLength) {
 		self.buffer = buffer;
@@ -49,7 +50,7 @@ class VkBufferEntry {
 
 	/// The buffer's memory, for as long as somebody has the range.
 	MemoryRange<u8> bytes() {
-		VkOpenRanges owner = self.ranges || VkOpenRanges();
+		OpenRanges owner = self.ranges || OpenRanges();
 		self.ranges = owner;
 		return self.mapped.asRange(owner).slice(self.place.offset, self.byteLength);
 	}
@@ -477,7 +478,7 @@ class VkObjects {
 /// Handles of one closed resource, destroyed once submission `serial` has finished and no range over it is open.
 struct VkRetired {
 	i64 serial;
-	WeakRef<VkOpenRanges>? ranges = null;
+	WeakRef<OpenRanges>? ranges = null;
 	VkBuffer? buffer = null;
 	VkImage? image = null;
 	VkPlace? place = null;
@@ -492,7 +493,7 @@ struct VkRetired {
 
 	/// Whether the CPU may still write its memory. Nobody can make a new range over a closed buffer.
 	bool isMapped() {
-		WeakRef<VkOpenRanges>? open = self.ranges;
+		WeakRef<OpenRanges>? open = self.ranges;
 		return open != null && open.isAlive;
 	}
 
@@ -531,7 +532,8 @@ struct VkRetired {
 		if (at == null) {
 			return;
 		}
-		VkOpenRanges? open = self.ranges?.value;
+		WeakRef<OpenRanges>? ranges = self.ranges;
+		OpenRanges? open = ranges == null ? null : ranges.value;
 		if (open != null) {
 			// Only a backend that closes comes here with an open range.
 			memory.leaveTo(open, at);
@@ -544,9 +546,9 @@ struct VkRetired {
 		VkRetired r = VkRetired(serial);
 		r.buffer = entry.buffer;
 		r.place = entry.place;
-		VkOpenRanges? open = entry.ranges;
+		OpenRanges? open = entry.ranges;
 		if (open != null) {
-			r.ranges = WeakRef<VkOpenRanges>(open);
+			r.ranges = WeakRef<OpenRanges>(open);
 		}
 		return r;
 	}

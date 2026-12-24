@@ -8,6 +8,7 @@ import Library.GPU.D3d12Memory;
 import Library.GPU.D3d12Resources;
 import Library.GPU.D3d12Sync;
 import Library.GPU.FrameClock;
+import Library.GPU.OpenRanges;
 import Library.GPU.RawD3d12;
 import Library.GPU.RenderPassDesc;
 import Library.Core.Time.Clock;
@@ -451,7 +452,7 @@ class D3d12SubmitQueue {
 
 	/// Keeps a closed resource, pipeline or descriptor heap until submission `serial` has finished and none of the `ranges`
 	/// over it is open.
-	void retire(i64 serial, D3d12Placed? placed, ID3D12PipelineState? pipeline, ID3D12DescriptorHeap? heap = null, WeakRef<D3d12OpenRanges>? ranges = null) {
+	void retire(i64 serial, D3d12Placed? placed, ID3D12PipelineState? pipeline, ID3D12DescriptorHeap? heap = null, WeakRef<OpenRanges>? ranges = null) {
 		D3d12Retired item = D3d12Retired(serial, placed, pipeline, heap, ranges);
 		bool isMapped = item.isMapped();
 		if (serial > self.finishedSerial || isMapped) {
@@ -460,14 +461,16 @@ class D3d12SubmitQueue {
 		}
 	}
 
-	/// Leaves the memory of closed buffers to the ranges that are open over it, because the backend closes.
-	void leaveOpen() {
+	/// The closed buffers with an open range, for when the backend closes.
+	D3d12LeftBuffers? leftBuffers() {
+		D3d12LeftBuffers? left = null;
 		for item in self.retired {
 			D3d12Placed? placed = item.placed;
 			if (placed != null) {
-				item.ranges?.value?.keep(placed);
+				left = D3d12LeftBuffers.add(left, placed, item.ranges);
 			}
 		}
+		return left;
 	}
 
 	private void collect() {
