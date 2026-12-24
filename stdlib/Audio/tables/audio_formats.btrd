@@ -83,13 +83,13 @@ schema webaudio_status;
 @row("alsa_format", native_name = "SND_PCM_FORMAT_S32_LE", native_code = 10) row I32;
 @row("alsa_format", native_name = "SND_PCM_FORMAT_U8", native_code = 1) row U8;
 
-// PipeWire (spa_audio_format values)
-@row("pipewire_format", native_name = "SPA_AUDIO_FORMAT_F32_LE", native_code = 29) row F32;
-@row("pipewire_format", native_name = "SPA_AUDIO_FORMAT_F64_LE", native_code = 31) row F64;
-@row("pipewire_format", native_name = "SPA_AUDIO_FORMAT_S16_LE", native_code = 7) row I16;
-@row("pipewire_format", native_name = "SPA_AUDIO_FORMAT_S24_LE", native_code = 13) row I24;
-@row("pipewire_format", native_name = "SPA_AUDIO_FORMAT_S32_LE", native_code = 17) row I32;
-@row("pipewire_format", native_name = "SPA_AUDIO_FORMAT_U8", native_code = 3) row U8;
+// PipeWire (spa_audio_format values, whose interleaved formats start at 256)
+@row("pipewire_format", native_name = "SPA_AUDIO_FORMAT_F32_LE", native_code = 283) row F32;
+@row("pipewire_format", native_name = "SPA_AUDIO_FORMAT_F64_LE", native_code = 285) row F64;
+@row("pipewire_format", native_name = "SPA_AUDIO_FORMAT_S16_LE", native_code = 259) row I16;
+@row("pipewire_format", native_name = "SPA_AUDIO_FORMAT_S24_LE", native_code = 271) row I24;
+@row("pipewire_format", native_name = "SPA_AUDIO_FORMAT_S32_LE", native_code = 267) row I32;
+@row("pipewire_format", native_name = "SPA_AUDIO_FORMAT_U8", native_code = 258) row U8;
 
 // AAudio (aaudio_format_t values)
 @row("aaudio_format", native_name = "AAUDIO_FORMAT_PCM_FLOAT", native_code = 2) row F32;
@@ -121,32 +121,32 @@ schema webaudio_status;
 
 // CoreAudio status mappings
 @row("coreaudio_status", native_symbol = "kAudioHardwareNoError", native_code = 0) row Ok;
-@row("coreaudio_status", native_symbol = "kAudioHardwareNotRunningError", native_code = 1937010544) row BufferUnderrun;
-@row("coreaudio_status", native_symbol = "kAudioDeviceProcessorOverload", native_code = 1870030194) row BufferOverrun;
+@row("coreaudio_status", native_symbol = "kAudioQueueErr_BufferEmpty", native_code = -66686) row BufferUnderrun;
+@row("coreaudio_status", native_symbol = "kAudioUnitErr_TooManyFramesToProcess", native_code = -10874) row BufferOverrun;
 @row("coreaudio_status", native_symbol = "kAudioHardwareBadDeviceError", native_code = 560227702) row DeviceDisconnected;
-@row("coreaudio_status", native_symbol = "kAudioHardwareDeviceInUseError", native_code = 1651864441) row DeviceBusy;
+@row("coreaudio_status", native_symbol = "kAudioHardwareNotReadyError", native_code = 1852990585) row DeviceBusy;
 @row("coreaudio_status", native_symbol = "kAudioDeviceUnsupportedFormatError", native_code = 560226676) row UnsupportedFormat;
-@row("coreaudio_status", native_symbol = "kAudioHardwarePermissionsError", native_code = 1885696621) row PermissionDenied;
+@row("coreaudio_status", native_symbol = "kAudioDevicePermissionsError", native_code = 560492391) row PermissionDenied;
 @row("coreaudio_status", native_symbol = "kAudioHardwareIllegalOperationError", native_code = 1852797029) row InvalidState;
-@row("coreaudio_status", native_symbol = "kAudioHardwareTimedOutError", native_code = 1953066341) row Timeout;
+@row("coreaudio_status", native_symbol = "kAudioUnitErr_RenderTimeout", native_code = -66745) row Timeout;
 @row("coreaudio_status", native_symbol = "kAudioHardwareUnspecifiedError", native_code = 2003329396) row InternalError;
 
-// WASAPI HRESULT status mappings (low 16-bit codes)
+// WASAPI status mappings (whole HRESULT values, signed)
 @row("wasapi_status", native_symbol = "S_OK", native_code = 0) row Ok;
-@row("wasapi_status", native_symbol = "AUDCLNT_E_BUFFER_EMPTY", native_code = 1) row BufferUnderrun;
-@row("wasapi_status", native_symbol = "AUDCLNT_E_BUFFER_TOO_LARGE", native_code = 6) row BufferOverrun;
-@row("wasapi_status", native_symbol = "AUDCLNT_E_DEVICE_INVALIDATED", native_code = 4) row DeviceDisconnected;
-@row("wasapi_status", native_symbol = "AUDCLNT_E_DEVICE_IN_USE", native_code = 10) row DeviceBusy;
-@row("wasapi_status", native_symbol = "AUDCLNT_E_UNSUPPORTED_FORMAT", native_code = 8) row UnsupportedFormat;
-@row("wasapi_status", native_symbol = "E_ACCESSDENIED", native_code = 5) row PermissionDenied;
-@row("wasapi_status", native_symbol = "AUDCLNT_E_NOT_INITIALIZED", native_code = 2) row InvalidState;
+@row("wasapi_status", native_symbol = "AUDCLNT_S_BUFFER_EMPTY", native_code = 143196161) row BufferUnderrun;
+@row("wasapi_status", native_symbol = "AUDCLNT_E_BUFFER_TOO_LARGE", native_code = -2004287482) row BufferOverrun;
+@row("wasapi_status", native_symbol = "AUDCLNT_E_DEVICE_INVALIDATED", native_code = -2004287484) row DeviceDisconnected;
+@row("wasapi_status", native_symbol = "AUDCLNT_E_DEVICE_IN_USE", native_code = -2004287478) row DeviceBusy;
+@row("wasapi_status", native_symbol = "AUDCLNT_E_UNSUPPORTED_FORMAT", native_code = -2004287480) row UnsupportedFormat;
+@row("wasapi_status", native_symbol = "E_ACCESSDENIED", native_code = -2147024891) row PermissionDenied;
+@row("wasapi_status", native_symbol = "AUDCLNT_E_NOT_INITIALIZED", native_code = -2004287487) row InvalidState;
 @row("wasapi_status", native_symbol = "WAIT_TIMEOUT", native_code = 258) row Timeout;
-@row("wasapi_status", native_symbol = "E_FAIL", native_code = 16389) row InternalError;
+@row("wasapi_status", native_symbol = "E_FAIL", native_code = -2147467259) row InternalError;
 
-// ALSA status mappings
+// ALSA status mappings (negative errno values)
 @row("alsa_status", native_symbol = "SND_PCM_OK", native_code = 0) row Ok;
-@row("alsa_status", native_symbol = "EPIPE_UNDERRUN", native_code = -32) row BufferUnderrun;
-@row("alsa_status", native_symbol = "EPIPE_OVERRUN", native_code = -32) row BufferOverrun;
+@row("alsa_status", native_symbol = "EPIPE", native_code = -32) row BufferUnderrun;
+@row("alsa_status", native_symbol = "EPIPE", native_code = -32) row BufferOverrun;
 @row("alsa_status", native_symbol = "ENODEV", native_code = -19) row DeviceDisconnected;
 @row("alsa_status", native_symbol = "EBUSY", native_code = -16) row DeviceBusy;
 @row("alsa_status", native_symbol = "EINVAL", native_code = -22) row UnsupportedFormat;
@@ -169,15 +169,15 @@ schema webaudio_status;
 
 // AAudio status mappings (aaudio_result_t)
 @row("aaudio_status", native_symbol = "AAUDIO_OK", native_code = 0) row Ok;
-@row("aaudio_status", native_symbol = "AAUDIO_ERROR_WOULD_BLOCK", native_code = -894) row BufferUnderrun;
-@row("aaudio_status", native_symbol = "AAUDIO_ERROR_OUT_OF_RANGE", native_code = -898) row BufferOverrun;
+@row("aaudio_status", native_symbol = "AAUDIO_ERROR_WOULD_BLOCK", native_code = -884) row BufferUnderrun;
+@row("aaudio_status", native_symbol = "AAUDIO_ERROR_OUT_OF_RANGE", native_code = -882) row BufferOverrun;
 @row("aaudio_status", native_symbol = "AAUDIO_ERROR_DISCONNECTED", native_code = -899) row DeviceDisconnected;
-@row("aaudio_status", native_symbol = "AAUDIO_ERROR_UNAVAILABLE", native_code = -888) row DeviceBusy;
-@row("aaudio_status", native_symbol = "AAUDIO_ERROR_INVALID_FORMAT", native_code = -896) row UnsupportedFormat;
-@row("aaudio_status", native_symbol = "AAUDIO_ERROR_NO_SERVICE", native_code = -891) row PermissionDenied;
+@row("aaudio_status", native_symbol = "AAUDIO_ERROR_UNAVAILABLE", native_code = -889) row DeviceBusy;
+@row("aaudio_status", native_symbol = "AAUDIO_ERROR_INVALID_FORMAT", native_code = -883) row UnsupportedFormat;
+@row("aaudio_status", native_symbol = "AAUDIO_ERROR_NO_SERVICE", native_code = -881) row PermissionDenied;
 @row("aaudio_status", native_symbol = "AAUDIO_ERROR_INVALID_STATE", native_code = -895) row InvalidState;
-@row("aaudio_status", native_symbol = "AAUDIO_ERROR_TIMEOUT", native_code = -889) row Timeout;
-@row("aaudio_status", native_symbol = "AAUDIO_ERROR_INTERNAL", native_code = -897) row InternalError;
+@row("aaudio_status", native_symbol = "AAUDIO_ERROR_TIMEOUT", native_code = -885) row Timeout;
+@row("aaudio_status", native_symbol = "AAUDIO_ERROR_INTERNAL", native_code = -896) row InternalError;
 
 // WebAudio status mappings
 @row("webaudio_status", native_symbol = "OK", native_code = 0) row Ok;

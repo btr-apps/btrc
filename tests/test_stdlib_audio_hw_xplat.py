@@ -167,29 +167,21 @@ class CrossPlatformAudioHardwareTests(unittest.TestCase):
             f'_Static_assert((long long)({symbol}) == {code}LL, "{symbol} is not {code}");\n' for symbol, code in rows))
         self.assertEqual("\n".join(native_sdks.refused(sdk, [source], folder, folder)), "")
 
-    # Today the names of three CoreAudio statuses are in no header.
-    @unittest.expectedFailure
     def test_coreaudio_codes_are_the_ones_in_its_headers(self):
         with tempfile.TemporaryDirectory() as td:
             self._codes_are_real(native_sdks.apple(self, "macosx"), Path(td),
                                  "#include <CoreAudio/CoreAudio.h>\n#include <AudioToolbox/AudioToolbox.h>\n", ("coreaudio_status",))
 
-    # Today only the low sixteen bits are there, and AUDCLNT_E_NOT_INITIALIZED has those of another status.
-    @unittest.expectedFailure
     def test_wasapi_codes_are_the_ones_in_its_headers(self):
         with tempfile.TemporaryDirectory() as td:
             self._codes_are_real(native_sdks.windows(self), Path(td),
                                  "#include <windows.h>\n#include <mmreg.h>\n#include <audioclient.h>\n", ("wasapi_status",))
 
-    # Today seven of ten AAudio statuses have another status's code.
-    @unittest.expectedFailure
     def test_aaudio_codes_are_the_ones_in_its_headers(self):
         with tempfile.TemporaryDirectory() as td:
             self._codes_are_real(native_sdks.android(self), Path(td), "#include <aaudio/AAudio.h>\n",
                                  ("aaudio_status", "aaudio_format"))
 
-    # Today every PipeWire format has the code of an older numbering.
-    @unittest.expectedFailure
     def test_alsa_and_pipewire_codes_are_the_ones_in_their_headers(self):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
