@@ -4,7 +4,6 @@ import Library.Net.IpAddr;
 import Library.Net.NetSocketBackend;
 import Library.Net.Socket;
 import Library.Net.SocketDeadline;
-import Library.System.Error;
 
 /// How long an address has for itself before the next one is tried as well (RFC 8305, 5).
 const i32 CONNECT_ATTEMPT_DELAY_MS = 250;
@@ -69,7 +68,7 @@ class ConnectRace {
 		Vector<SocketAddr> order = ConnectRace.inTurns(addresses);
 		Vector<ConnectAttempt> running = Vector<ConnectAttempt>();
 		PlatformConnectPoll poll = PlatformConnectPoll(order.length);
-		SystemError? failure = null;
+		PlatformError? failure = null;
 		i64 started = 0;
 		// When the next address gets its turn; null for at once.
 		i64? turnNs = null;
@@ -79,7 +78,7 @@ class ConnectRace {
 				started += 1;
 				try {
 					running.push(ConnectAttempt(order[started - 1]));
-				} catch (SystemError e) {
+				} catch (PlatformError e) {
 					failure = e;
 					turnNs = null;
 				}
@@ -92,7 +91,7 @@ class ConnectRace {
 						return first;
 					}
 					i += 1;
-				} catch (SystemError e) {
+				} catch (PlatformError e) {
 					failure = e;
 					turnNs = null;
 					running.removeAt(i);
@@ -111,6 +110,6 @@ class ConnectRace {
 			}
 			poll.wait(waits ? SocketDeadline.earlier(turnNs, deadlineNs) : deadlineNs);
 		}
-		throw failure || SystemError(SystemErrorKind.NotFound, 0, "connect", target, "the name has no IPv4 or IPv6 address");
+		throw failure || PlatformError("connect", path = target, kind = ErrorKind.NotFound, detail = "the name has no IPv4 or IPv6 address");
 	}
 }

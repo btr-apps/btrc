@@ -660,7 +660,7 @@ void main() {
 			JobQueue<i64> other = JobQueue<i64>(jobs, 1, (i64 what, RunningJob job) => {
 				gate.pop();
 			});
-			other.add(0, 0, 1, jobs.generation(1));
+			other.add(0, JobPriority.Critical, 0, 1);
 			TileKey staleA = TileKey(1, 5, 5, 0);
 			TileKey staleB = TileKey(1, 5, 6, 0);
 			TileKey freshTile = TileKey(1, 6, 6, 0);

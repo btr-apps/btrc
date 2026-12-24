@@ -5,7 +5,6 @@ import Library.Interop.Posix.Process;
 import Library.Interop.Posix.RawStat;
 import Library.System.CurrentTarget;
 import Library.System.Directory;
-import Library.System.Error;
 import Library.System.FileBackend;
 import Library.System.FolderBackend;
 import Library.System.HostEnvBackend;
@@ -27,8 +26,8 @@ Vector<DirEntry> platformListDirectory(string path, bool followLink) {
 		try {
 			var info = platformFileLinkInfo(full);
 			entries.push(DirEntry(item.name, full, info.isDirectory, info.isFile, info.isSymlink));
-		} catch (SystemError e) {
-			if (e.kind != SystemErrorKind.NotFound) {
+		} catch (PlatformError e) {
+			if (e.kind != ErrorKind.NotFound) {
 				throw e;
 			}
 		}
@@ -40,7 +39,7 @@ void platformCreateDirectory(string path, u32 mode) {
 	try {
 		createDirectory(path, mode);
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 }
 
@@ -48,23 +47,19 @@ void platformRemoveDirectory(string path) {
 	try {
 		removeDirectory(path);
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 }
 
 string platformCurrentDirectory() {
-	try {
-		return currentDirectory();
-	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e);
-	}
+	return currentDirectory();
 }
 
 void platformSetCurrentDirectory(string path) {
 	try {
 		changeDirectory(path);
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 }
 
@@ -76,7 +71,7 @@ string platformTempDirectory() {
 		}
 	}
 	if (currentTargetOs() == TargetOs.Android) {
-		throw SystemError(SystemErrorKind.NotFound, 0, "Directory.tempDir", "", "Android has no folder for the temporary files of every program: set TMPDIR to the app's cache folder");
+		throw PlatformError("Directory.tempDir", kind = ErrorKind.NotFound, detail = "Android has no folder for the temporary files of every program: set TMPDIR to the app's cache folder");
 	}
 	return "/tmp";
 }
@@ -86,7 +81,7 @@ i64 platformFreeBytes(string path) {
 		VolumeStat info = statfs(path);
 		return Math.satMul(i64(info.freeBlocks), i64(info.blockSize));
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 }
 

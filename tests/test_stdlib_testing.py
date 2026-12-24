@@ -599,7 +599,6 @@ import Library.Core.Text.Regex;
 import Library.Core.Time.DateTime;
 import Library.Core.Time.Duration;
 import Library.System.Sync;
-import Library.System.WorkScheduler;
 import Library.Testing.Expect;
 import Library.Testing.Goals;
 import Library.Testing.QaSuite;
@@ -655,14 +654,7 @@ void main() {
 	} finally {
 		wd.close();
 	}
-	WorkScheduler ws = WorkScheduler(1, 1);
-	bool singleThreaded = false;
-	try {
-		singleThreaded = ws.workerCount == 0;
-	} finally {
-		ws.close();
-	}
-	if (singleThreaded) {
+	if (!Runtime.hasThreads()) {
 		MutexGuard<bool> guard = Mutex<bool>(false).lock();
 		CondVar cv = CondVar();
 		bool threw = false;

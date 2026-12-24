@@ -1,11 +1,11 @@
 //! Removing folders and replacing files on Windows through open handles, so that a name or a link that changes meanwhile can't lead anywhere else.
 
 import Library.Core.Bytes.Bytes;
+import Library.Core.Errors.ErrorCodes;
 import Library.Interop.Windows.WidePath;
 import Library.Interop.Windows.WideString;
 import Library.Interop.Windows.Win32;
 import Library.System.Clock;
-import Library.System.Error;
 import Library.System.File;
 import Library.System.FileBackend;
 import Library.System.Path;
@@ -192,7 +192,7 @@ Vector<WinEntry> winListFolder(string path, bool followLink) {
 		}
 		return folder.list();
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 }
 
@@ -210,7 +210,7 @@ u32 winRemoveAccess() {
 void winRemoveOpen(@closes WinHandle handle, FileId? id, string name) {
 	try {
 		if (id != null && winIdByHandle(GetFileInformationByHandle(handle)) != id) {
-			throw SystemError(SystemErrorKind.Other, 0, "Directory.removeAll", name, "something else took the folder's place while it was being removed");
+			throw PlatformError("Directory.removeAll", path = name, kind = ErrorKind.Other, detail = "something else took the folder's place while it was being removed");
 		}
 		winDelete(handle);
 	} finally {
@@ -277,7 +277,7 @@ void winMove(string from, string to) {
 }
 
 bool winIsMissing(PlatformError e) {
-	return SystemError.kindFromPlatform(ErrorPlatform.Win32, e.code) == SystemErrorKind.NotFound;
+	return errorFacts(ErrorPlatform.Windows, e.code).kind == ErrorKind.NotFound;
 }
 
 /// A folder that is being emptied, and what is left to remove in it.
@@ -301,7 +301,7 @@ void platformRemoveTree(string path) {
 	string root = Path.fileName(path);
 	// Windows drops dots and spaces at the end of a name, so a name of nothing else means the folder it's in.
 	if (Path.isRootOnly(root) || root.replace(".", "").trim().isEmpty) {
-		throw SystemError(SystemErrorKind.InvalidPath, 0, "Directory.removeAll", path, "the path must end with the name of what to remove");
+		throw PlatformError("Directory.removeAll", path = path, kind = ErrorKind.InvalidPath, detail = "the path must end with the name of what to remove");
 	}
 	try {
 		bool isFolder = (winAttributes(path) & u32(FILE_ATTRIBUTE_DIRECTORY())) != 0;
@@ -332,7 +332,7 @@ void platformRemoveTree(string path) {
 			levels[levels.length - 1].folder.remove(level.name, level.id);
 		}
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 }
 
@@ -344,15 +344,15 @@ string winFollowLinks(string path) {
 			if (!platformFileLinkInfo(at).isSymlink) {
 				return at;
 			}
-		} catch (SystemError e) {
-			if (e.kind == SystemErrorKind.NotFound) {
+		} catch (PlatformError e) {
+			if (e.kind == ErrorKind.NotFound) {
 				return at;
 			}
 			throw e;
 		}
 		at = winResolve(Path.parent(at), platformFileReadLink(at));
 	}
-	throw SystemError(SystemErrorKind.InvalidPath, 0, "File.replace", path, "too many links, or a link that leads to itself");
+	throw PlatformError("File.replace", path = path, kind = ErrorKind.InvalidPath, detail = "too many links, or a link that leads to itself");
 }
 
 /// The path that `target` in a link in `folder` names. `..` in it counts from the folder that the link is really in.
@@ -371,7 +371,7 @@ string winResolve(string folder, string target) {
 			h.close();
 		}
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, folder);
+		throw e.at(folder);
 	}
 	if (real.startsWith("\\\\?\\UNC\\")) {
 		real = f"\\\\{real.slice(8, real.length)}";
@@ -442,11 +442,11 @@ WinSecurityDescriptor? winOwnRightsOf(string path) {
 bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Function<MemoryRange<u8>?()> next, string? original = null) {
 	string target = winFollowLinks(path);
 	if (winIsDevice(target)) {
-		throw SystemError(SystemErrorKind.InvalidPath, 0, "File.replace", path, "only a regular file can be replaced");
+		throw PlatformError("File.replace", path = path, kind = ErrorKind.InvalidPath, detail = "only a regular file can be replaced");
 	}
 	bool isNew = !platformFileExists(target);
 	if (Path.hasTrailingSeparator(path) || (!isNew && platformFileInfo(target).isDirectory)) {
-		throw SystemError(SystemErrorKind.IsDirectory, 0, "File.replace", path);
+		throw PlatformError("File.replace", path = path, kind = ErrorKind.IsDirectory);
 	}
 	string temp = "";
 	try {
@@ -502,7 +502,7 @@ bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Func
 		temp = "";
 		return true;
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	} finally {
 		if (!temp.isEmpty) {
 			try {

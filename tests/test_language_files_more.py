@@ -795,7 +795,7 @@ class LanguageFilesMore(Case):
         )
         res_ok = build(ws_ok.package, ws_ok.store, language=ws_ok.language)
         self.assertEqual(res_ok.diagnostics, [])
-        self.assertEqual(ws_ok.output(res_ok), ["2", "7", "99", "3", "hi", "open", "2", "open failed (2)"])
+        self.assertEqual(ws_ok.output(res_ok), ["2", "7", "99", "3", "hi", "open", "2", "open: no such file or directory (code 2)"])
         # Schema misuse: @surface, @extern, @reader, @syntax, @map, @extends arity, and broken built-in conventions
         # are all rejected at load time (never silently ignored or deferred).
         for fname, snippet in (

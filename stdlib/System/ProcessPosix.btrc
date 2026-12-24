@@ -10,7 +10,6 @@ import Library.Interop.Posix.Raw;
 import Library.System.Clock;
 import Library.System.Directory;
 import Library.System.Env;
-import Library.System.Error;
 import Library.System.File;
 import Library.System.HostEnvBackend;
 import Library.System.InputBuffer;
@@ -88,14 +87,10 @@ class PlatformChildProcess {
 		if (self.waited) {
 			return self.cachedExit;
 		}
-		try {
-			var (code, sig) = PlatformChildProcess.decodeWaitStatus(waitPosixPid(self.childPid));
-			self.cachedExit = code;
-			self.cachedSignal = sig;
-			self.waited = true;
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
+		var (code, sig) = PlatformChildProcess.decodeWaitStatus(waitPosixPid(self.childPid));
+		self.cachedExit = code;
+		self.cachedSignal = sig;
+		self.waited = true;
 		return self.cachedExit;
 	}
 
@@ -103,30 +98,22 @@ class PlatformChildProcess {
 		if (self.waited) {
 			return self.cachedExit;
 		}
-		try {
-			var (wpid, rawStatus) = waitProcess(self.childPid, posixWaitNoHangFlag());
-			if (wpid == 0) {
-				return null;
-			}
-			var (code, sig) = PlatformChildProcess.decodeWaitStatus(rawStatus);
-			self.cachedExit = code;
-			self.cachedSignal = sig;
-			self.waited = true;
-			return code;
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
+		var (wpid, rawStatus) = waitProcess(self.childPid, posixWaitNoHangFlag());
+		if (wpid == 0) {
+			return null;
 		}
+		var (code, sig) = PlatformChildProcess.decodeWaitStatus(rawStatus);
+		self.cachedExit = code;
+		self.cachedSignal = sig;
+		self.waited = true;
+		return code;
 	}
 
 	void kill(Signal sig) {
 		if (self.waited) {
 			return;
 		}
-		try {
-			sendSignal(self.childPid, hostSignalNumber(sig));
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
+		sendSignal(self.childPid, hostSignalNumber(sig));
 	}
 
 	@closes @noThrow void close() {
@@ -196,7 +183,7 @@ Vector<string> posixChildEnv(Map<string, string>? changes, bool isInherited) {
 string posixProgramPath(string program, string? cwd) {
 	string? found = program.contains("/") ? program : platformFindExecutable(program);
 	if (found == null || found.isEmpty) {
-		throw SystemError.fromErrno("posix_spawn", i32(ENOENT()), program);
+		throw PlatformError("posix_spawn", i32(ENOENT()), program);
 	}
 	return cwd == null || Path.isAbsolute(found) ? found : Path.join(Directory.current(), found);
 }
@@ -282,11 +269,11 @@ class PosixOutputReader {
 				run.keep(self.kept, got);
 				self.isAtEnd = got == 0;
 			} catch (PlatformError e) {
-				SystemErrorKind kind = SystemError.kindFromErrno(e.code);
-				if (kind == SystemErrorKind.WouldBlock) {
+				ErrorKind kind = e.kind;
+				if (kind == ErrorKind.WouldBlock) {
 					return;
 				}
-				if (kind != SystemErrorKind.Interrupted) {
+				if (kind != ErrorKind.Interrupted) {
 					throw e;
 				}
 			}
@@ -342,9 +329,9 @@ class PosixInputWriter {
 			try {
 				self.sent += self.writer.write(self.data.slice(self.sent, Math.min(PIPE_CHUNK, self.data.length - self.sent)));
 			} catch (PlatformError e) {
-				SystemErrorKind kind = SystemError.kindFromErrno(e.code);
-				if (kind != SystemErrorKind.Interrupted) {
-					return kind == SystemErrorKind.WouldBlock;
+				ErrorKind kind = e.kind;
+				if (kind != ErrorKind.Interrupted) {
+					return kind == ErrorKind.WouldBlock;
 				}
 			}
 		}
@@ -474,6 +461,6 @@ class PosixRun {
 			child.close();
 		}
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, run.program);
+		throw e.at(run.program);
 	}
 }

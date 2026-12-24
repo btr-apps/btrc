@@ -551,6 +551,7 @@ surface module;
 	darwin = "macos",
 	linux = "linux",
 	win32 = "windows",
+	compilerChoice = "/var/db/xcode_select_link",
 	leftOut = "null",
 	blockingKinds = "io,gpuWait,threadWait,compute,spawn",
 	defaultBlocking = "io")

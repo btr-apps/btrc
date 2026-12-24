@@ -27,9 +27,9 @@ import time
 from pathlib import Path
 
 from . import reader, toolchain
-from .build import ROOT, Inputs, Result, Step, read_record, tagged, write_default_target, write_record
+from .build import ROOT, Inputs, Result, Step, kept, packed, stamp_of, state_path, stdlib_files, tagged
 from .queries import Engine, Peek
-from .scheduler import STAGES, Job, Pool
+from .scheduler import STAGES, Again, Job, Pool
 from .store import Store, digest, key
 
 
@@ -49,41 +49,50 @@ class Run:
         self.store, self.jobs, self.inputs = Store(Path(store)), jobs, inputs
         self.target_name, self.profile, self.check_only = inputs.target, inputs.profile, inputs.check_only
         self.emit_lines, self.compiles, self.keep_seconds = False, True, keep_seconds
-        self.last = last if last is not None and last.get("store") == str(self.store.root) else None
-        self.written, self.roots, self.others = set(), list(inputs.roots), {}
-        self.reads, self.loaded, self.generated, self.places = 0, {}, {}, {}
+        self.last, self.graph, self.tools, self.unsure = last, ({}, []), [{}], False
+        self.written, self.roots, self.watched = set(), list(inputs.roots), {p: stamp_of(p) for p in stdlib_files()}
+        self.reads, self.loaded, self.generated, self.asked, self.compiler = 0, {}, {}, None, ""
+        self.others = {}
 
-    def run(self, started: float) -> Result:
+    def run(self, started: float, turn: int = 0) -> Result:
         steps, in_workers, value, outputs = [], 0, None, ()
         try:
+            if not self.check_only and self.inputs.cc and (self.last is None or self.last["compiles"]):
+                self.asked = toolchain.Background(lambda: toolchain.ask(self.inputs.cc, self.store))
             self.identify()
             in_a_worker = self.setup()
             self.target_name = self.target.name
-            self.base["target"] = self.target_name
+            choice = str(self.language.surfaces["host"].all("surface")[0].named["compilerChoice"])
+            self.watched[choice] = stamp_of(choice)  # `cc` can be a program that runs what this link leads to
             chosen_flags = self.target.flags_for(self.profile)
             if chosen_flags is None:
                 raise BuildError("E0004", f"target '{self.target_name}' has no profile '{self.profile}'")
             self.flags, self.link_flags = chosen_flags, self.target.link_flags_for(self.profile)
             self.emit_lines = bool(self.target.line_template
-                                   and ((self.profile or "default") in self.target.line_profiles
-                                        or "*" in self.target.line_profiles))
-            if (self.last is None or self.last.get("target") != self.target_name
-                    or self.last.get("profile", "") != self.profile):
-                found = read_record(self.package, self.target_name, self.profile)
-                self.last = found if found is not None and found.get("store") == str(self.store.root) else None
-                self.record = self.last or {"inputs": {}, "outputs": {}, "saved": 0}
+                                   and {self.profile or "default", "*"} & self.target.line_profiles)
+            self.state = state_path(self.package, self.target_name, self.profile)
+            saved, self.graph = kept(self.state, True)
+            here = saved and [saved["roots"][-1], saved["store"]] == [self.package, str(self.store.root)]
+            self.last = saved if here else None
+            self.record = self.last or {"inputs": {}, "saved": 0, "outputs": {  # those it doesn't write now go
+                self.package + path[len(saved["roots"][-1]):]: [None] * 5
+                for path in saved["outputs"]} if saved else {}}
             self.compiles = bool(self.probe)
             if self.compiles and (self.inputs.cc or not self.check_only):
                 if self.inputs.cc is None:
                     raise BuildError("E0900", self.no_compiler())
-                self.stamp([self.inputs.cc])
-                self.compiler = key("cc", self.digests[self.inputs.cc], self.inputs.environment)
+                same = self.last and self.last["environment"] == self.inputs.environment and not turn
+                stamps = self.last["tools"][0] if same else {}
+                self.unsure = self.inputs.cc in stamps and all(stamp_of(path) == stamps[path] for path in stamps)
+                self.tools = self.last["tools"] if self.unsure else self.answer()
+                _, self.said, self.compiler = self.tools
             graph, stale = self.prepare()
             pool = Pool(self.store, self.jobs, in_a_worker)
             self.engine = Engine(self.rules(), graph, stale, pool, self.store)
             self.start()
             try:
                 value = self.engine.run(("build",))
+                self.settle()
                 pool.begin_stop()
                 steps = [Step(*step) for step in sorted(set(self.engine.steps), key=in_order)]
                 if not self.check_only:
@@ -92,6 +101,12 @@ class Run:
                 pool.stop()
                 in_workers = pool.in_workers
             diagnostics, executable, outputs = value["diagnostics"], value["executable"], value.get("outputs", ())
+        except Again as changed:
+            self.store.save()
+            if turn < 4:
+                return type(self)(self.package, str(self.store.root), self.jobs, self.inputs, self.keep_seconds,
+                                  self.last).run(started, turn + 1)
+            diagnostics, executable = [f"error E0900: {changed} changed each time the build read it"], None
         except RuntimeError as error:
             code = error.code if isinstance(error, self.failures) else "E0900"
             diagnostics, executable = [f"error {code}: {error}"], None
@@ -110,12 +125,11 @@ class Run:
         raise NotImplementedError
 
     def rules(self) -> dict:
-        return {"file": self.file, "files": self.files, "compiler": self.compiler_leaf, "sdkroot": self.sdkroot_leaf,
-                "places": self.places_leaf,
-                "toolchain": self.toolchain, "bindings": self.bindings_rule, "bind entry": self.bind_entry_rule,
-                "bind inc": self.bind_inc_rule, "link flags": self.link_flags_rule, "table": self.table,
-                "module": self.module, "imports": self.imports, "parsed ok": self.parsed_ok, "scope": self.scope,
-                "healthy": self.healthy}
+        return {"file": self.file, "files": self.files, "uses": self.uses_leaf, "compiler": self.compiler_leaf,
+                "sdkroot": self.sdkroot_leaf, "toolchain": self.toolchain, "bindings": self.bindings_rule,
+                "bind entry": self.bind_entry_rule, "bind inc": self.bind_inc_rule, "link flags": self.link_flags_rule,
+                "table": self.table, "module": self.module, "imports": self.imports, "parsed ok": self.parsed_ok,
+                "scope": self.scope, "healthy": self.healthy}
 
     # Before and after the queries
 
@@ -131,7 +145,6 @@ class Run:
         raw = key("btrd", marshal.version,
                   [[self.inputs.labels[p], self.digests[p]] for p in self.inputs.engine
                    if p in btrds or self.inputs.labels[p] in ("reader.py", "lexer.py", "meta.py")])
-        self.compiler = ""
         self.base = {"language": self.inputs.language, "identity": self.identity, "raw": raw,
                      "store": str(self.store.root), "target": self.target_name}
 
@@ -150,10 +163,7 @@ class Run:
                     and (not want_canon or len(old) >= 5)):
                 self.stamps[path] = old
             else:
-                with open(path, "rb") as file:
-                    self.loaded[path] = file.read()
-                self.reads += 1
-                raw_d = digest(self.loaded[path])
+                raw_d = self.load(path)
                 self.stamps[path] = stamp + ([raw_d, digest(reader.canonical(self.loaded[path]))] if want_canon
                                              else [raw_d])
             self.digests[path] = self.stamps[path][3]
@@ -165,28 +175,23 @@ class Run:
         language are the ones that made it."""
         self.listing = dict(self.inputs.packages)
         self.stamp([path for _, paths in self.inputs.packages for path in paths])
-        self.stamp([p for p in (*self.record.get("extra_inputs", ()), *self.record.get("absent_inputs", ()))
-                    if p not in self.digests])
+        self.stamp([*self.record.get("extra_inputs", ()), *self.record.get("absent_inputs", ())])
         self.outputs = dict(self.record["outputs"])  # path -> [size, mtime, inode, digest, the node that wrote it]
-        if self.last is None or self.last.get("identity") != self.identity:
-            return {}, []
-        try:
-            with open(os.path.join(self.output, tagged("graph", self.target_name, self.profile)), "rb") as file:
-                return marshal.loads(file.read())
-        except (OSError, EOFError, ValueError, TypeError):
-            return {}, []
+        return self.graph if self.last is not None and self.last.get("identity") == self.identity else ({}, [])
 
     def start(self) -> None:
         """Gives the leaves their values in this build, and reruns whatever wrote an output file that
         has since changed on disk."""
         engine = self.engine
-        for root in self.roots:
-            engine.change(("files", root), self.listing[root])
+        for root in {*self.roots, *self.record.get("roots", ())}:
+            engine.change(("files", root), self.listing.get(root, []))
+            engine.change(("uses", root), self.uses.get(root, []))
         for path in set(self.record["inputs"]) | set(self.record.get("absent_inputs", ())) | set(self.digests):
             engine.change(("file", path), self.digests.get(path))
         engine.change(("compiler",), self.compiler)
-        engine.change(("places",), self.places)
         engine.change(("sdkroot",), os.environ.get("SDKROOT", ""))
+        if (tools := engine.graph.get(("toolchain",))) and tools[0]["said"] != self.said:
+            engine.force(("toolchain",))
         for path, entry in self.outputs.items():
             if stamp_of(path) != entry[:3]:
                 engine.force(entry[4])
@@ -196,17 +201,9 @@ class Run:
         without writing them, like the target file of a module that now has errors."""
         self.engine.prune({("build",)})
         for path, entry in list(self.outputs.items()):
-            if path in self.written:
-                entry[:3] = stamp_of(path)
-            elif entry[4] not in self.engine.graph or entry[4] in self.engine.ran:
+            if path not in self.written and (entry[4] not in self.engine.graph or entry[4] in self.engine.ran):
                 del self.outputs[path]
-                if os.path.exists(path):
-                    os.unlink(path)
-        graph = os.path.join(self.output, tagged("graph", self.target_name, self.profile))
-        os.makedirs(self.output, exist_ok=True)
-        with open(graph + ".new", "wb") as file:
-            marshal.dump((self.engine.graph, self.engine.stale()), file)
-        os.replace(graph + ".new", graph)
+                Path(path).unlink(missing_ok=True)
         live_extra, live_absent = (
             sorted({p for node, entry in self.engine.graph.items()
                     if node[0] in ("bindings", "bind entry")
@@ -216,17 +213,19 @@ class Run:
         live_stamps = {p: s for p, s in self.stamps.items() if p in base_files}
         env = (self.inputs.environment if self.compiles else
                {"SDKROOT": os.environ.get("SDKROOT", "")} if ("sdkroot",) in self.engine.graph else {})
-        write_record(self.package, {
+        record = {
             "store": str(self.store.root), "identity": self.identity, "environment": env,
             "target": self.target_name, "profile": self.profile, "compiles": self.compiles,
             "outputs_list": list(value.get("outputs", ())), "suffixes": list(self.inputs.suffixes),
-            "roots": self.roots, "places": self.places, "list": self.inputs.files(self.compiles),
-            "inputs": live_stamps, "extra_inputs": live_extra, "absent_inputs": live_absent, "outputs": self.outputs,
+            "roots": self.roots, "list": self.inputs.files(self.compiles), "inputs": live_stamps,
+            "tools": self.tools, "watched": self.watched, "folders": self.folders,
+            "extra_inputs": live_extra, "absent_inputs": live_absent, "outputs": self.outputs,
             "saved": time.time_ns(), "steps": [(step.stage, step.name) for step in steps],
-            "diagnostics": value["diagnostics"], "executable": value["executable"]}, self.target_name, self.profile)
+            "diagnostics": value["diagnostics"], "executable": value["executable"]}
+        self.store.write(self.state, packed(record, (self.engine.graph, self.engine.stale())), replace=True)
         if not self.inputs.target:
-            write_default_target(self.package, self.target_name)
-        self.store.save_live(":".join(filter(None, (self.package, tagged(self.target_name, self.profile)))), graph)
+            self.store.write(os.path.join(self.output, "default-target"), packed(self.target_name), replace=True)
+        self.store.save_live(":".join(filter(None, (self.package, tagged(self.target_name, self.profile)))), self.state)
         self.store.sweep(self.keep_seconds, {action for node in self.engine.graph.values() for action in node[3]})
 
     # Helpers for rules
@@ -248,18 +247,26 @@ class Run:
         """Writes a build output unless the file already has those bytes, and records which node wrote it."""
         data_digest = digest(data)
         entry = self.outputs.get(path)
-        if entry is None or entry[3] != data_digest or stamp_of(path) != entry[:3]:
-            self.store.write(Path(path), data, replace=True)
+        stamp = entry and entry[:3]
+        if entry is None or entry[3] != data_digest or stamp_of(path) != stamp:
+            stamp = self.store.write(path, data, replace=True)
             if executable:
                 os.chmod(path, 0o755)
-        self.outputs[path] = [None, None, None, data_digest, self.engine.current]
+        self.outputs[path] = [*stamp, data_digest, self.engine.current]
         self.written.add(path)
 
+    def load(self, path: str) -> str:
+        """Reads a file, and returns the hash of what is in it now."""
+        with open(path, "rb") as file:
+            self.loaded[path] = file.read()
+        self.reads += 1
+        return digest(self.loaded[path])
+
     def read(self, path: str) -> str:
+        """The text of a source or of a file that btrc made. It's the one that has the hash which the build uses."""
         if path not in self.loaded:
-            with open(path, "rb") as file:
-                self.loaded[path] = file.read()
-            self.reads += 1
+            if self.digests.get(path, self.outputs.get(path, [None] * 4)[3]) not in (None, self.load(path)):
+                raise Again(path)
         return self.loaded[path].decode()
 
     # Leaves
@@ -309,14 +316,14 @@ class Run:
         return self.listing.get(root, [])
         yield
 
-    def compiler_leaf(self):
-        return self.compiler
+    def uses_leaf(self, root: str):
+        """The folders of the packages that a package depends on, with links resolved: another checkout of the compiler
+        has the standard library somewhere else."""
+        return self.uses.get(root, [])
         yield
 
-    def places_leaf(self):
-        """The folder that each package's dependencies are in, with links resolved: another checkout of the compiler
-        has the standard library somewhere else."""
-        return self.places
+    def compiler_leaf(self):
+        return self.compiler
         yield
 
     def sdkroot_leaf(self):
@@ -415,33 +422,49 @@ class Run:
 
     # The C toolchain
 
+    def answer(self) -> list:
+        """Which C compiler `cc` is by what it says now: the stamps of the files and folders that are part of it, a
+        key with their paths, for commands that name them, and one without, for what the commands make."""
+        asked = self.asked or toolchain.Background(lambda: toolchain.ask(self.inputs.cc, self.store))
+        names, paths = asked.result() or ([digest(Path(self.inputs.cc).read_bytes())], [self.inputs.cc])
+        compiler = key("cc", self.inputs.environment, names)
+        return [{path: stamp_of(path) for path in paths}, key("cc", paths, compiler), compiler]
+
+    def settle(self) -> None:
+        """Before a job that runs `cc` itself, and at the end: until then the compiler is the last build's, if that is
+        still as it was, so nothing waits for the answer."""
+        if self.unsure and self.answer() != self.tools:
+            raise Again(self.inputs.cc)
+        self.unsure = False
+
     def toolchain(self):
-        [compiler] = yield [("compiler",)]
+        self.settle()
         ext = self.target.probe_ext
         job = {"cc": self.inputs.cc, "flags": self.flags, "link_flags": self.link_flags,
                "program": self.probe, "ext": ext}
-        output = yield Job("probe", "cc", toolchain.probe, job,
-                           key("toolchain", self.identity, compiler, self.flags, self.link_flags, self.probe, ext),
-                           process=True)
-        return json.loads(output)
+        known = key("toolchain", self.identity, self.said, self.flags, self.link_flags, self.probe, ext)
+        return {**json.loads((yield Job("probe", "cc", toolchain.probe, job, known, process=True))), "said": self.said}
 
     def compile(self, source: tuple, directory: str):
         made, compiler = yield [source, ("compiler",)]
         if made is None or made.get("diagnostics") or not made.get("path"):
             return made if made and made.get("diagnostics") else None
-        inc_dirs, inc_digs = (), ()
+        inc_dirs, inc_digs, headers = (), (), ()
         if source[0] == "text" and (owner := self.owned_root(source[1], "bindings")) is not None:
-            [inc_dirs, inc_digs] = (yield [("bind inc", owner, source[1])])[0]
-        cflags = [*self.flags, *inc_dirs] if inc_dirs else self.flags
+            [inc_dirs, inc_digs, headers] = (yield [("bind inc", owner, source[1])])[0]
+        cflags = [*self.flags, *inc_dirs, f"-ffile-prefix-map={owner}=."] if inc_dirs else self.flags
         [tools] = yield ([("toolchain",)] if self.target.extends else Peek([("toolchain",)]))
         if self.target.extends and not tools.get("ok", True):
             return {"path": made["path"], "cross": True}
-        job = {"module": made["label"], "text": self.generated.get(made["path"]), "path": made["path"],
-               "cc": self.inputs.cc, "flags": cflags, "command": None if inc_dirs else (tools and tools["compile"])}
-        extra_k = (inc_digs,) if inc_digs else ()
+        job = {"module": made["label"], "text": self.generated.get(made["path"]), "cc": self.inputs.cc,
+               "digests": {made["path"]: made["digest"]}, "flags": cflags,
+               "command": None if inc_dirs else (tools and tools["compile"])}
+        if job["command"] is None:
+            self.settle()
+        reads = {path: self.outputs.get(path) or self.stamps.get(path) for path in (made["path"], *headers)}
         output = yield Job("compile", made["label"], toolchain.compile_c, job,
                            key("compile", self.identity, self.target_name, compiler, self.flags, made["digest"],
-                               *extra_k), process=True)
+                               [each.replace(owner, ".") for each in inc_dirs], inc_digs), process=True, reads=reads)
         tag = f"{self.target_name}-{self.profile}" if self.profile else self.target_name
         out = os.path.join(self.output, directory, tag, f"{made['label'].split()[0]}.o")
         self.write(out, output)
@@ -452,8 +475,10 @@ class Run:
         flags = list(link_flags) or list((yield [("link flags",)])[0])
         [tools] = yield Peek([("toolchain",)])
         ext = self.target.probe_ext
-        job = {"cc": self.inputs.cc, "objects": [f["path"] for f in objects], "command": tools and tools["link"],
-               "ext": ext, "link_flags": flags, "target_link_flags": self.link_flags}
+        job = {"cc": self.inputs.cc, "digests": {f["path"]: f["digest"] for f in objects}, "ext": ext,
+               "command": tools and tools["link"], "link_flags": flags, "target_link_flags": self.link_flags}
+        if flags or job["command"] is None:
+            self.settle()
         output = yield Job("link", name, toolchain.link, job,
                            key("link", self.identity, self.target_name, compiler, [f["digest"] for f in objects],
                                self.link_flags, flags, ext), process=True)
@@ -471,11 +496,3 @@ def in_order(step: tuple) -> tuple:
 def describe(file: str, line: int, column: int, code: str, message: str) -> str:
     where = file if not line else f"{file}:{line}:{column}"
     return f"{where}: error {code}: {message}" if where else f"error {code}: {message}"
-
-
-def stamp_of(path: str) -> list | None:
-    try:
-        status = os.stat(path)
-    except OSError:
-        return None
-    return [status.st_size, status.st_mtime_ns, status.st_ino]
