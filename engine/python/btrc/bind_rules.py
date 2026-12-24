@@ -141,28 +141,15 @@ def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, bad_toks: frozens
 
 
 def enum_scalar(ref: RawTypeRef, conv: Convention, unit: RawUnit) -> str:
-    """The integer that a convention gives a valid C `choice_set` (typedef or named tag, chasing simple macro
-    aliases), or else the one it is declared with or that holds its values."""
+    """The integer that a convention gives a valid C `choice_set` (typedef or named tag), or else the one it is
+    declared with or that holds its values."""
     ek = conv.first_token("enum_kw")
     if ref.pointers != 0 or ref.c_tag not in ("", ek):
         return ""
-    chain, cur = [ref.base], ref.base
-    for _ in range(8):
-        if (nxt := unit.macro_aliases.get(cur, "")) and nxt not in chain:
-            chain.append(nxt)
-            cur = nxt
-        else:
-            break
-    keys = {ref.raw}
-    for nm in chain:
-        keys.add(nm)
-        if ref.c_tag == ek and ek:
-            keys.add(f"{ek} {nm}")
+    tagged = ref.c_tag == ek and ek
+    keys = {ref.raw, ref.base, f"{ek} {ref.base}" if tagged else ref.base}
     hit = next((r.get("to", "") for r in conv.rules_of("enum_scalar") if r.get("foreign") in keys), "")
-    if ref.c_tag == ek and ek:
-        td = next((unit.tags[nm] for nm in chain if nm in unit.tags), None)
-    else:
-        td = next((unit.types[nm] for nm in chain if nm in unit.types), None)
+    td = (unit.tags if tagged else unit.types).get(ref.base)
     if td is None or td.kind != "choice_set" or td.eval_failed:
         return ""
     if hit or not td.variants or conv.reader != "c":
@@ -327,6 +314,13 @@ def is_callback_ref(ref: RawTypeRef, unit: RawUnit) -> bool:
                                       and unit.types[ref.base].kind == "callable_sig")
 
 
+def function_of(ref: RawTypeRef, unit: RawUnit) -> RawFunc | None:
+    """The function that `ref` points to, itself or through a typedef."""
+    known = None if ref.c_tag else unit.types.get(ref.base)
+    return ref.fn_ptr or (known.target.fn_ptr if known is not None and known.kind == "callable_sig" and known.target
+                          else None)
+
+
 def norm_handle_key(raw: str, const_tok: str) -> str:
     """Normalizes a foreign handle type spelling for collision detection across distinct foreign types."""
     s = " ".join(raw.split())
@@ -407,6 +401,12 @@ def is_ptr_union_val(base: str, c_tag: str, unit: RawUnit) -> bool:
     return False
 
 
+def argument_type(ref: RawTypeRef, unit: RawUnit, has_handle) -> RawTypeRef:
+    """What a call passes to a parameter of the type `ref`: for a transparent union, what its first member takes."""
+    known = None if ref.c_tag or ref.pointers or has_handle(ref.raw) else unit.types.get(ref.base)
+    return known.fields[0].type if known is not None and known.kind == "ptr_union" and known.fields else ref
+
+
 def validate_choice_set(td, sym: str, conv: Convention, raw_i32: str, int_types: frozenset[str],
                         type_ranges: dict[str, tuple[int, int]], alias_fn,
                         reserved: frozenset[str]) -> tuple[str, list[tuple[str, int]], str | None]:
@@ -454,9 +454,7 @@ def check_helper_headers(handles: dict[str, HandleSpec], conv: Convention, unit:
         for sym in (h.retain, h.release):
             if not sym or sym in preludes:
                 continue
-            hfn = unit.functions.get(sym)
-            if hfn is None or hfn.header_path is None or hfn.header_path in unit.objc_paths or (
-                    hfn.header_path not in unit.c_included_paths):
+            if unit.not_in_c(sym in unit.functions and unit.functions[sym].header_path or None):
                 return f"handle '{h.name}' helper '{sym}' is not declared in any C11-included header"
     return None
 

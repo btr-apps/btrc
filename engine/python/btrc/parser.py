@@ -85,7 +85,7 @@ def shape(feature: Feature, index: int) -> tuple:
         return (FUNCTION_NAME,)
     if parameter.kind == "Arguments" and feature.language.named_argument is not None:
         return (ARGUMENT,)
-    if parameter.kind in WORDS:
+    if parameter.kind in WORDS and not parameter.has("constant"):
         return WORD, WORDS[parameter.kind]
     if parameter.kind == "Module":
         return (PATH,)
@@ -132,6 +132,14 @@ class Grammar:
                 state.stop_kind = owner_kind
             else:
                 raise LanguageError(f"{where}: a keyword or a symbol follows `...`, to end it")
+        # The patterns that are a free word and values in parentheses, and the pattern of a call: a function that the
+        # program declares with the name of such a word is called instead (closures.own_call).
+        self.word_calls = {n: overloads[0].parts[0][1] for n, overloads in enumerate(self.patterns)
+                           if overloads[0].contextual and [part[1] for part in overloads[0].parts[1:2]] == ["("]
+                           and all(parameter.takes == "value" for parameter in overloads[0].parameters)}
+        self.call = next((n for n, overloads in enumerate(self.patterns) if self.absent[n] and [
+            parameter.takes for parameter in overloads[0].parameters] == ["Function", "TypeArguments", "Arguments"]),
+            None)
         self.type_first = [any(f.precedence is not None and f.order and f.parameters[f.order[0]].takes == "TypeName"
                                for f in ovs) for ovs in self.patterns]
         prod_kinds = {k for k in language.effect_kinds if not any(f.forbids for f in language.features if f.kind == k)}

@@ -5,12 +5,12 @@
 import Library.Core.Collections.HandleTable;
 import Library.Core.Reactive.Reactive;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.IconCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
 import Library.UI.PixelSurface;
 import Library.UI.Tree.NodeStorage;
+import Library.UI.Virtual.ViewportMode;
 
 const i64 MAX_GRID_COLUMNS = 128;
 /// Maximum explicit grid column/row index or span accepted by `ViewTree.setGridPlacement` and `LayoutEngine`.
@@ -107,7 +107,8 @@ public class ViewTree {
 		return self.handles[handle];
 	}
 
-	/// Returns the live handle stored in `slot`, or `0` if unoccupied.
+	/// Returns the live handle stored in `slot`, or `0` if unoccupied. While `destroySubtree` closes the subscriptions of
+	/// nodes, their slots still have the old handles, which aren't valid.
 	@inline @ui public u64 handleAtSlot(i64 slot) {
 		if (slot < 0 || slot >= self.store.cap) {
 			return 0;
@@ -276,52 +277,62 @@ public class ViewTree {
 	}
 
 	/// Destroys `root` and every descendant, closing all attached reactive subscriptions and invalidating handles. The
-	/// subscriptions close after all of these nodes are gone.
-	public Vector<u64> destroySubtree(u64 root) {
-		// Making a list can run a destructor that uses this tree, so they're made before the first node is read.
-		Vector<i64> stack = Vector<i64>();
-		Vector<i64> order = Vector<i64>();
-		Vector<u64> destroyed = Vector<u64>();
-		i64 rootSlot = self.requireSlot(root);
-		stack.push(rootSlot);
-		while (!stack.isEmpty) {
-			i64? popped = stack.pop();
-			if (popped == null) {
-				break;
+	/// subscriptions close after all of these nodes are gone. It needs no memory.
+	public void destroySubtree(u64 root) {
+		self.freeSlotsFrom(self.takeSubtree(root));
+	}
+
+	/// Does what `destroySubtree` does, except that the slots of the nodes aren't free yet and still have what was in them.
+	/// Returns the first of these slots, for `freeSlot`. A node comes after its children.
+	i64 takeSubtree(u64 root) {
+		i64 slot = self.requireSlot(root);
+		self.detachSlot(slot);
+		i64 taken = -1;
+		i64 last = slot;
+		BoundSubNode? subscriptions = null;
+		while (slot >= 0) {
+			// The children of a node are a list already, so they join the end of the list of nodes that is walked here.
+			i64 child = self.store.firstChildren[slot];
+			if (child >= 0) {
+				self.store.nextSiblings[last] = child;
+				last = self.store.lastChildren[slot];
 			}
-			i64 s = popped;
-			order.push(s);
-			i64 ch = self.store.firstChildren[s];
-			while (ch >= 0) {
-				stack.push(ch);
-				ch = self.store.nextSiblings[ch];
+			i64 next = self.store.nextSiblings[slot];
+			u64 handle = self.store.slotHandles[slot];
+			string tag = self.store.tags[slot];
+			if (!tag.isEmpty && self.tagIndex[tag] == handle) {
+				self.tagIndex.remove(tag);
 			}
-		}
-		destroyed.reserve(order.length);
-		// All the room is there. Nothing fails from here on, so either every node goes or none does.
-		self.detachSlot(rootSlot);
-		for (i64 i = order.length - 1; i >= 0; i -= 1) {
-			i64 s = order[i];
-			u64 h = self.store.slotHandles[s];
-			destroyed.push(h);
-			string t = self.store.tags[s];
-			if (!t.isEmpty) {
-				u64? mapped = self.tagIndex[t];
-				if (mapped == h) {
-					self.tagIndex.remove(t);
-				}
-			}
-			self.handles.remove(h);
-			self.store.clearDestroyedSlot(s);
-			self.freeSlots[self.freeTop] = s;
-			self.freeTop += 1;
+			self.handles.remove(handle);
+			subscriptions = self.nodeSubs.takeBefore(subscriptions, handle);
 			self.liveNodes -= 1;
+			self.store.nextSiblings[slot] = taken;
+			taken = slot;
+			slot = next;
 		}
 		// What a listener kept ends with its subscription, and its destructor can use this tree. So the nodes are gone by then.
-		for (i64 i = 0; i < destroyed.length; i += 1) {
-			self.clearSubscriptions(destroyed[i]);
+		if (subscriptions != null) {
+			subscriptions.closeAll();
 		}
-		return destroyed;
+		return taken;
+	}
+
+	/// Frees a slot that `takeSubtree` returned, and returns the next one, or -1, and the old handle of this one.
+	(i64, u64) freeSlot(i64 slot) {
+		i64 next = self.store.nextSiblings[slot];
+		u64 handle = self.store.slotHandles[slot];
+		self.store.clearDestroyedSlot(slot);
+		self.freeSlots[self.freeTop] = slot;
+		self.freeTop += 1;
+		return (next, handle);
+	}
+
+	/// Frees `slot` and all that come after it.
+	void freeSlotsFrom(i64 slot) {
+		while (slot >= 0) {
+			var (next, _) = self.freeSlot(slot);
+			slot = next;
+		}
 	}
 
 	/// Flushes only dirty nodes in `O(dirty_nodes)` with zero heap allocations, returning the flushed count.
@@ -703,8 +714,10 @@ public class ViewTree {
 
 	/// Replaces the selectable string options for a `Picker` or `SegmentedControl` node.
 	public void setOptions(u64 handle, Vector<string> options) {
+		// Making the copy can run a destructor that uses this tree, so the node is looked up after that.
+		Vector<string> own = options.clone();
 		i64 s = self.requireSlot(handle);
-		self.store.optionLists[s] = options.clone();
+		self.store.optionLists[s] = own;
 		bool resetSel = (!options.isEmpty && self.store.selectedIndices[s] >= options.length) || (options.isEmpty && self.store.selectedIndices[s] != 0);
 		if (resetSel) {
 			self.store.selectedIndices[s] = 0;
@@ -791,21 +804,24 @@ public class ViewTree {
 		}
 	}
 
-	private GridTrackConfig ensureGridConfig(i64 slot) {
-		GridTrackConfig? cfg = self.store.gridConfigs[slot];
-		if (cfg != null) {
-			return cfg;
+	/// The slot and the track configuration of a node. Making one can run a destructor that uses this tree, so what the
+	/// configuration gets is made before this call, and nothing after it.
+	private (i64, GridTrackConfig) gridConfigOf(u64 handle) {
+		GridTrackConfig? config = self.store.gridConfigs[self.requireSlot(handle)];
+		if (config == null) {
+			GridTrackConfig made = GridTrackConfig();
+			i64 slot = self.requireSlot(handle);
+			config = self.store.gridConfigs[slot] || made;
+			self.store.gridConfigs[slot] = config;
 		}
-		GridTrackConfig created = GridTrackConfig();
-		self.store.gridConfigs[slot] = created;
-		return created;
+		return (self.requireSlot(handle), config);
 	}
 
 	/// Configures explicit column tracks (`Fixed`, `Fr`, `Auto`, `Virtual`) on a `Grid` container.
 	public void setGridTrackColumns(u64 handle, Vector<GridTrack> tracks, f64 colGap = -1.0) {
-		i64 s = self.requireSlot(handle);
-		GridTrackConfig cfg = self.ensureGridConfig(s);
-		cfg.colTracks = tracks.clone();
+		Vector<GridTrack> own = tracks.clone();
+		var (s, cfg) = self.gridConfigOf(handle);
+		cfg.colTracks = own;
 		if (colGap >= 0.0 && Math.isFinite(colGap)) {
 			cfg.colGap = colGap;
 		}
@@ -814,9 +830,9 @@ public class ViewTree {
 
 	/// Configures explicit row tracks (`Fixed`, `Fr`, `Auto`, `Virtual`) on a `Grid` container.
 	public void setGridTrackRows(u64 handle, Vector<GridTrack> tracks, f64 rowGap = -1.0) {
-		i64 s = self.requireSlot(handle);
-		GridTrackConfig cfg = self.ensureGridConfig(s);
-		cfg.rowTracks = tracks.clone();
+		Vector<GridTrack> own = tracks.clone();
+		var (s, cfg) = self.gridConfigOf(handle);
+		cfg.rowTracks = own;
 		if (rowGap >= 0.0 && Math.isFinite(rowGap)) {
 			cfg.rowGap = rowGap;
 		}
@@ -825,9 +841,9 @@ public class ViewTree {
 
 	/// Configures responsive column breakpoints (e.g. 12-column responsive grids) on a `Grid` container.
 	public void setGridBreakpoints(u64 handle, Vector<GridBreakpoint> breakpoints) {
-		i64 s = self.requireSlot(handle);
-		GridTrackConfig cfg = self.ensureGridConfig(s);
-		cfg.breakpoints = breakpoints.clone();
+		Vector<GridBreakpoint> own = breakpoints.clone();
+		var (s, cfg) = self.gridConfigOf(handle);
+		cfg.breakpoints = own;
 		self.markDirtySlot(s, PROP_BIT_LAYOUT);
 	}
 

@@ -548,11 +548,17 @@ public class Animator {
 			self.reclaimedTotal += 1;
 			return;
 		}
-		f64 u = Math.clamp(nextElapsed / dur, 0.0, 1.0);
-		f64 eased = Animator.evaluateCubicBezier(rp0[s], rp1[s], rp2[s], rp3[s], u);
-		f64 val = start[s] + (tgt[s] - start[s]) * eased;
-		cur[s] = val;
-		vel[s] = dt > 0.0 ? ((val - prevVal) / dt) : 0.0;
+		f64 from = start[s];
+		f64 way = tgt[s] - from;
+		f64 x1 = rp0[s];
+		f64 y1 = rp1[s];
+		f64 x2 = rp2[s];
+		f64 y2 = rp3[s];
+		f64 val = from + way * Animator.evaluateCubicBezier(x1, y1, x2, y2, Math.clamp(nextElapsed / dur, 0.0, 1.0));
+		if (s < cur.length && s < vel.length) {
+			cur[s] = val;
+			vel[s] = dt > 0.0 ? ((val - prevVal) / dt) : 0.0;
+		}
 	}
 
 	/// Advances every active animation by live measured `dtSeconds` with zero heap allocations (`@realtime`).

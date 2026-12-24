@@ -1,7 +1,6 @@
-//! FlacCodec: pure-btrc RFC 9639 lossless FLAC encoder and decoder (16-bit and 24-bit PCM,
-//! constant and verbatim subframes, CRC-8/CRC-16 frame verification, and STREAMINFO MD5 verification)
-//! built on generated `Library.Audio.ContainerHeaders`.
-//! ```btrc ignore
+//! FlacCodec: reads FLAC files (RFC 9639) of any encoder with 4 to 32 bits per sample, and checks every checksum in them.
+//! It writes files that any decoder reads, but stores the samples without compressing them.
+//! ```btrc
 //! import Library.Audio.FlacCodec;
 //!
 //! void main() {
@@ -18,31 +17,26 @@
 //! ```
 
 import Library.Audio.ContainerHeaders;
+import Library.Audio.FlacFrameDecoder;
+import Library.Core.Bytes.BitStream;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.CodecOps;
 import Library.Crypto.Legacy;
 
+/// The first four bytes of a stream, `fLaC`, as a big-endian number.
 const u32 FLAC_MAGIC = 0x664C6143;
-const u8 FLAC_SYNC_HI = 0xFF;
-const u8 FLAC_SYNC_LO_FIXED = 0xF8;
-const u8 FLAC_SYNC_LO_MASK = 0xFE;
-const i64 FLAC_BS_CODE_8BIT = 6;
-const i64 FLAC_BS_CODE_16BIT = 7;
+const i64 FLAC_BLOCK_SIZE_16_BIT = 7;
 const i64 FLAC_MD5_SIZE = 16;
 const i64 FLAC_MAX_SAMPLE_RATE = 655350;
 const i64 FLAC_MAX_BLOCK_SAMPLES = 65536;
-const i32 FLAC_I16_MIN = -32768;
-const i32 FLAC_I16_MAX = 32767;
-const i32 FLAC_I24_MIN = -8388608;
-const i32 FLAC_I24_MAX = 8388607;
 
 /// Wire-level FLAC metadata block type codes (RFC 9639, package-private).
 enum FlacMetaBlockType : u8 { StreamInfo = 0 }
 
-/// Wire-level FLAC subframe coding types supported by `FlacCodec` (package-private).
+/// The FLAC subframe types that `FlacCodec.encode` writes.
 enum FlacSubframeType : u8 { Constant = 0, Verbatim = 1 }
 
-/// Lossless integer PCM container for FLAC encoding and decoding (`16` or `24` bits per sample).
+/// Whole-number samples of 4 to 32 bits, one buffer for each channel.
 public class FlacAudio {
 	private i64 sampleRateVal;
 	private i64 channelsVal;
@@ -54,21 +48,20 @@ public class FlacAudio {
 		if (sampleRate < 1 || sampleRate > FLAC_MAX_SAMPLE_RATE) {
 			throw InvalidArgumentError("FlacAudio sampleRate must be in [1, 655350]");
 		}
-		if (bitsPerSample != 16 && bitsPerSample != 24) {
-			throw InvalidArgumentError("FlacAudio bitsPerSample must be 16 or 24");
+		if (bitsPerSample < 4 || bitsPerSample > 32) {
+			throw InvalidArgumentError("FlacAudio bitsPerSample must be in [4, 32]");
 		}
 		if (channelPcm.length < 1 || channelPcm.length > 8) {
 			throw InvalidArgumentError("FlacAudio channels must be in [1, 8]");
 		}
 		i64 frames = channelPcm[0].length;
-		i32 minSample = bitsPerSample == 16 ? FLAC_I16_MIN : FLAC_I24_MIN;
-		i32 maxSample = bitsPerSample == 16 ? FLAC_I16_MAX : FLAC_I24_MAX;
+		i64 limit = 1 << (bitsPerSample - 1);
 		for chBuf in channelPcm {
 			if (chBuf.length != frames) {
 				throw InvalidArgumentError("FlacAudio channel lengths must match");
 			}
 			for v in chBuf {
-				if (v < minSample || v > maxSample) {
+				if (i64(v) < -limit || i64(v) >= limit) {
 					throw InvalidArgumentError("FlacAudio PCM sample exceeds bit depth range");
 				}
 			}
@@ -92,7 +85,7 @@ public class FlacAudio {
 		return v >= 1 ? v : 1;
 	} }
 
-	/// Bit depth (`16` or `24`).
+	/// Bit depth (`[4, 32]`).
 	@inline @realtime @range(min = 1) public i64 bitsPerSample { get {
 		i64 v = self.bitsPerSampleVal;
 		return v >= 1 ? v : 1;
@@ -113,52 +106,21 @@ public class FlacAudio {
 	}
 }
 
-/// Pure-btrc RFC 9639 lossless FLAC encoder and decoder with CRC-8, CRC-16, and MD5 verification.
+/// Reads and writes FLAC files in memory.
 public class FlacCodec {
-	private static u8 crc8(MemoryRange<u8> data, i64 start, i64 length) {
-		u32 crc = 0;
-		for (i64 i = 0; i < length; i += 1) {
-			crc ^= u32(data[start + i]);
-			for (i64 b = 0; b < 8; b += 1) {
-				if ((crc & 0x80) != u32(0)) {
-					crc = ((crc << 1) ^ 0x07) & 0xFF;
-				} else {
-					crc = (crc << 1) & 0xFF;
-				}
-			}
-		}
-		return u8(crc);
-	}
-
-	private static u16 crc16(MemoryRange<u8> data, i64 start, i64 length) {
-		u32 crc = 0;
-		for (i64 i = 0; i < length; i += 1) {
-			crc ^= u32(data[start + i]) << 8;
-			for (i64 b = 0; b < 8; b += 1) {
-				if ((crc & 0x8000) != u32(0)) {
-					crc = ((crc << 1) ^ 0x8005) & 0xFFFF;
-				} else {
-					crc = (crc << 1) & 0xFFFF;
-				}
-			}
-		}
-		return u16(crc);
-	}
-
+	/// The MD5 sum of the samples in whole little-endian bytes, channel by channel within each frame.
 	private static MemoryRange<u8> computePcmMd5(FlacAudio audio) {
-		i64 bpsBytes = audio.bitsPerSample / 8;
+		i64 bpsBytes = (audio.bitsPerSample + 7) / 8;
 		MemoryRange<u8> raw = MemoryRange.allocate<u8>(audio.frameCount * audio.channels * bpsBytes);
 		i64 pos = 0;
 		Vector<MemoryRange<i32>> channels = audio.pcmChannels;
 		for (i64 f = 0; f < audio.frameCount; f += 1) {
 			for chBuf in channels {
-				i32 v = chBuf[f];
-				if (bpsBytes == 2) {
-					CodecOps.writeI16LE(raw, pos, i16(v));
-				} else {
-					CodecOps.writeI24LE(raw, pos, v);
+				i64 v = i64(chBuf[f]);
+				for (i64 b = 0; b < bpsBytes; b += 1) {
+					raw[pos] = u8((v >> (8 * b)) & 0xFF);
+					pos += 1;
 				}
-				pos += bpsBytes;
 			}
 		}
 		return MD5.hash(raw);
@@ -198,56 +160,6 @@ public class FlacCodec {
 		}
 	}
 
-	private static (i64, i64) readUtf8Number(MemoryRange<u8> data, i64 pos) {
-		if (pos >= data.length) {
-			throw FormatError("FLAC truncated UTF-8 frame number");
-		}
-		u8 b0 = data[pos];
-		if ((b0 & 0x80) == u8(0)) {
-			return (i64(b0), pos + 1);
-		}
-		i64 extra = 0;
-		i64 val = 0;
-		i64 minVal = 0;
-		if ((b0 & 0xE0) == 0xC0) {
-			extra = 1;
-			val = i64(b0 & 0x1F);
-			minVal = 0x80;
-		} else if ((b0 & 0xF0) == 0xE0) {
-			extra = 2;
-			val = i64(b0 & 0x0F);
-			minVal = 0x800;
-		} else if ((b0 & 0xF8) == 0xF0) {
-			extra = 3;
-			val = i64(b0 & 0x07);
-			minVal = 0x10000;
-		} else if ((b0 & 0xFC) == 0xF8) {
-			extra = 4;
-			val = i64(b0 & 0x03);
-			minVal = 0x200000;
-		} else if ((b0 & 0xFE) == 0xFC) {
-			extra = 5;
-			val = i64(b0 & 0x01);
-			minVal = 0x4000000;
-		} else {
-			throw FormatError("FLAC invalid UTF-8 frame number prefix");
-		}
-		if (extra > data.length - (pos + 1)) {
-			throw FormatError("FLAC truncated multi-byte UTF-8 frame number");
-		}
-		for (i64 i = 1; i <= extra; i += 1) {
-			u8 bi = data[pos + i];
-			if ((bi & 0xC0) != 0x80) {
-				throw FormatError("FLAC invalid UTF-8 continuation byte");
-			}
-			val = (val << 6) | i64(bi & 0x3F);
-		}
-		if (val < minVal) {
-			throw FormatError("FLAC overlong UTF-8 frame number");
-		}
-		return (val, pos + 1 + extra);
-	}
-
 	private static bool isConstantSlice(MemoryRange<i32> ch, i64 start, i64 count) {
 		i32 first = ch[start];
 		for (i64 i = 1; i < count; i += 1) {
@@ -258,43 +170,28 @@ public class FlacCodec {
 		return true;
 	}
 
-	@inline private static void writeSampleBE(ByteBuffer out, i32 val, i64 bits) {
-		if (bits == 16) {
-			out.writeI16BE(i16(val));
-		} else {
-			out.writeI24BE(val);
-		}
-	}
-
-	@inline private static i32 readSampleBE(MemoryRange<u8> data, i64 pos, i64 bits) {
-		if (bits == 16) {
-			return i32(CodecOps.readI16BE(data, pos));
-		}
-		return CodecOps.readI24BE(data, pos);
-	}
-
-	/// Encodes `audio` into a lossless RFC 9639 FLAC bitstream with STREAMINFO, MD5, CRC-8, and CRC-16 in O(N) time.
+	/// Writes `audio` as a FLAC file with every checksum. A channel that is constant over a block takes one sample,
+	/// everything else is stored as it is.
 	public static MemoryRange<u8> encode(FlacAudio audio, i64 blockSize = 1024) {
 		i64 bs = Math.clamp(blockSize, 16, 65535);
 		i64 effBlock = audio.frameCount > 0 && audio.frameCount < bs ? audio.frameCount : bs;
 		if (effBlock < 16) {
 			effBlock = 16;
 		}
-		i64 bpsBytes = audio.bitsPerSample / 8;
+		i64 sampleBits = audio.bitsPerSample;
+		i64 bpsBytes = (sampleBits + 7) / 8;
 		i64 streamInfoLen = FlacStreamInfoHeader.byteSize() + FLAC_MD5_SIZE;
 		ByteBuffer out = ByteBuffer(64 + audio.frameCount * audio.channels * bpsBytes);
-		out.writeBytes(FlacMagicHeader(FLAC_MAGIC).encode());
+		out.writeU32BE(FLAC_MAGIC);
 
 		u32 metaPacked = u32(0x80000000) | (u32(u8(FlacMetaBlockType.StreamInfo)) << 24) | u32(streamInfoLen);
-		out.writeBytes(FlacMetaBlockHeader(metaPacked).encode());
+		out.writeU32BE(metaPacked);
 
 		u64 streamPacked = (u64(audio.sampleRate) << 44) | (u64(audio.channels - 1) << 41) | (u64(audio.bitsPerSample - 1) << 36) | (u64(audio.frameCount) & 0xFFFFFFFFF);
-		FlacStreamInfoHeader si = FlacStreamInfoHeader(u16(effBlock), u16(effBlock), u8(0), u16(0), u8(0), u16(0), streamPacked);
-		out.writeBytes(si.encode());
+		FlacStreamInfoHeader(u16(effBlock), u16(effBlock), streamPacked).write(out);
 		out.writeBytes(FlacCodec.computePcmMd5(audio));
 
-		u8 constHdr = u8(u8(FlacSubframeType.Constant) << 1);
-		u8 verbHdr = u8(u8(FlacSubframeType.Verbatim) << 1);
+		FlacChecksums checksums = FlacChecksums();
 		i64 frameIdx = 0;
 		i64 offset = 0;
 		Vector<MemoryRange<i32>> channels = audio.pcmChannels;
@@ -303,55 +200,53 @@ public class FlacCodec {
 			if (count > bs) {
 				count = bs;
 			}
-			ByteBuffer frameBuf = ByteBuffer(16 + count * audio.channels * bpsBytes);
-			// Sync 0xFFF8 (fixed blocksize strategy = 0)
-			frameBuf.writeU8(FLAC_SYNC_HI);
-			frameBuf.writeU8(FLAC_SYNC_LO_FIXED);
-			// Block size code = 7 (16-bit at header end), sample rate code = 0 (from STREAMINFO)
-			frameBuf.writeU8(u8(FLAC_BS_CODE_16BIT << 4));
-			// Channel assignment = (channels - 1), sample size = 0 (from STREAMINFO)
-			frameBuf.writeU8(u8((audio.channels - 1) << 4));
-			FlacCodec.writeUtf8Number(frameBuf, frameIdx);
-			frameBuf.writeU16BE(u16(count - 1));
-			MemoryRange<u8> hdrBytes = frameBuf.toMemoryRange();
-			frameBuf.writeU8(FlacCodec.crc8(hdrBytes, 0, hdrBytes.length));
+			// The sync code of a stream with fixed block sizes. Zero for the sample rate and the sample size: see STREAMINFO.
+			ByteBuffer header = ByteBuffer(16);
+			header.writeU16BE(u16(FLAC_SYNC << 2));
+			header.writeU8(u8(FLAC_BLOCK_SIZE_16_BIT << 4));
+			header.writeU8(u8((audio.channels - 1) << 4));
+			FlacCodec.writeUtf8Number(header, frameIdx);
+			header.writeU16BE(u16(count - 1));
+			MemoryRange<u8> headerBytes = header.toMemoryRange();
+			header.writeU8(checksums.ofHeader(headerBytes, 0, headerBytes.length));
 
+			BitWriter body = BitWriter(16 + count * audio.channels * bpsBytes);
+			body.writeAlignedBytes(header.toMemoryRange());
 			for src in channels {
-				if (FlacCodec.isConstantSlice(src, offset, count)) {
-					frameBuf.writeU8(constHdr);
-					FlacCodec.writeSampleBE(frameBuf, src[offset], audio.bitsPerSample);
-				} else {
-					frameBuf.writeU8(verbHdr);
-					for (i64 i = 0; i < count; i += 1) {
-						FlacCodec.writeSampleBE(frameBuf, src[offset + i], audio.bitsPerSample);
-					}
+				bool constant = FlacCodec.isConstantSlice(src, offset, count);
+				body.writeBitsMSB(u64(u8(constant ? FlacSubframeType.Constant : FlacSubframeType.Verbatim)) << 1, 8);
+				for (i64 i = 0; i < (constant ? 1 : count); i += 1) {
+					body.writeBitsMSB(u64(i64(src[offset + i])), sampleBits);
 				}
 			}
-			MemoryRange<u8> frameBody = frameBuf.toMemoryRange();
-			u16 fCrc = FlacCodec.crc16(frameBody, 0, frameBody.length);
-			out.writeBytes(frameBody);
-			out.writeU16BE(fCrc);
+			MemoryRange<u8> frame = body.finishMSB();
+			out.writeBytes(frame);
+			out.writeU16BE(checksums.ofFrame(frame, 0, frame.length));
 			offset += count;
 			frameIdx += 1;
 		}
 		return out.toMemoryRange();
 	}
 
-	/// Decodes a FLAC bitstream emitted by `FlacCodec.encode` (constant/verbatim subframes) and verifies CRCs and MD5.
+	/// Reads a FLAC file and checks every checksum in it. A stream that doesn't give its length or its MD5 sum,
+	/// as an encoder writes it into a pipe, is read to the end of `bytes`.
 	public static FlacAudio decode(MemoryRange<u8> bytes) {
-		i64 magicLen = FlacMagicHeader.byteSize();
-		i64 metaHdrLen = FlacMetaBlockHeader.byteSize();
+		i64 magicLen = 4;
+		i64 metaHdrLen = 4;
 		i64 siHdrLen = FlacStreamInfoHeader.byteSize();
 		i64 streamInfoLen = siHdrLen + FLAC_MD5_SIZE;
 		if (bytes.length < magicLen + metaHdrLen + streamInfoLen) {
 			throw FormatError("FLAC stream too short");
 		}
-		FlacMagicHeader.decode(bytes, 0);
+		if (CodecOps.readU32BE(bytes, 0) != FLAC_MAGIC) {
+			throw FormatError("FLAC stream doesn't start with fLaC");
+		}
 		i64 pos = magicLen;
 		bool gotInfo = false;
 		i64 sampleRate = 0;
 		i64 channels = 0;
 		i64 bits = 0;
+		i64 maxBlock = 0;
 		i64 totalSamples = 0;
 		MemoryRange<u8> expectedMd5 = MemoryRange.allocate<u8>(FLAC_MD5_SIZE);
 		bool lastBlock = false;
@@ -359,11 +254,12 @@ public class FlacCodec {
 			if (bytes.length - pos < metaHdrLen) {
 				throw FormatError("FLAC truncated metadata block header");
 			}
-			FlacMetaBlockHeader mh = FlacMetaBlockHeader.decode(bytes, pos);
+			// One bit that says whether this is the last block, 7 of its type, and 24 of its length.
+			u32 metaPacked = CodecOps.readU32BE(bytes, pos);
 			pos += metaHdrLen;
-			lastBlock = (mh.packedHeader & 0x80000000) != u32(0);
-			u32 blockType = (mh.packedHeader >> 24) & 0x7F;
-			i64 blockLen = i64(mh.packedHeader & 0xFFFFFF);
+			lastBlock = (metaPacked & 0x80000000) != u32(0);
+			u32 blockType = (metaPacked >> 24) & 0x7F;
+			i64 blockLen = i64(metaPacked & 0xFFFFFF);
 			if (blockLen > bytes.length - pos) {
 				throw FormatError("FLAC metadata block exceeds stream bounds");
 			}
@@ -376,6 +272,7 @@ public class FlacCodec {
 				channels = i64(((si.streamPacked >> 41) & 0x7) + 1);
 				bits = i64(((si.streamPacked >> 36) & 0x1F) + 1);
 				totalSamples = i64(si.streamPacked & 0xFFFFFFFFF);
+				maxBlock = i64(si.maxBlockSize);
 				expectedMd5 = bytes.slice(pos + siHdrLen, FLAC_MD5_SIZE);
 				gotInfo = true;
 			}
@@ -384,126 +281,58 @@ public class FlacCodec {
 		if (!gotInfo) {
 			throw FormatError("FLAC missing STREAMINFO metadata block");
 		}
-		if (sampleRate < 1 || sampleRate > FLAC_MAX_SAMPLE_RATE || channels < 1 || channels > 8 || (bits != 16 && bits != 24)) {
-			throw FormatError("FLAC unsupported stream parameters");
+		if (sampleRate < 1 || sampleRate > FLAC_MAX_SAMPLE_RATE || bits < 4 || maxBlock < 16) {
+			throw FormatError("FLAC STREAMINFO is not valid");
 		}
-		i64 bpsBytes = bits / 8;
-		i64 rem = bytes.length - pos;
-		i64 minFrameBytes = 7 + channels * (1 + bpsBytes);
-		i64 maxFrames = rem / minFrameBytes;
-		if (totalSamples > 0) {
-			if (maxFrames <= 0) {
-				throw FormatError("FLAC stream too short for declared totalSamples");
-			}
-			if (maxFrames <= I64_MAX / FLAC_MAX_BLOCK_SAMPLES && totalSamples > maxFrames * FLAC_MAX_BLOCK_SAMPLES) {
-				throw FormatError("FLAC STREAMINFO totalSamples exceeds remaining bitstream capacity");
-			}
+		// The shortest frame has eight bytes for itself and one constant sample for each channel.
+		i64 minFrameBytes = 8 + channels * (8 + bits) / 8;
+		if (totalSamples / maxBlock > (bytes.length - pos) / minFrameBytes) {
+			throw FormatError("FLAC STREAMINFO gives more samples than the file has room for");
 		}
 
-		Vector<MemoryRange<i32>> outCh = Vector<MemoryRange<i32>>(channels);
+		// Most files hold more bytes than samples for a channel. What a header promises beyond that is taken as frames arrive.
+		i64 capacity = totalSamples < bytes.length ? totalSamples : bytes.length;
+		Vector<MemoryRange<i32>> pcm = Vector<MemoryRange<i32>>(channels);
 		for (i64 ch = 0; ch < channels; ch += 1) {
-			outCh.push(MemoryRange.allocate<i32>(totalSamples));
+			pcm.push(MemoryRange.allocate<i32>(capacity));
 		}
+		FlacFrameDecoder frames = FlacFrameDecoder(bytes, pos, sampleRate, channels, bits, maxBlock);
 		i64 written = 0;
-		while (written < totalSamples) {
-			if (bytes.length - pos < 7) {
-				throw FormatError("FLAC truncated audio frame");
-			}
-			i64 frameStart = pos;
-			if (bytes[pos] != FLAC_SYNC_HI || (bytes[pos + 1] & FLAC_SYNC_LO_MASK) != FLAC_SYNC_LO_FIXED) {
-				throw FormatError("FLAC invalid frame sync code or reserved bit");
-			}
-			u8 b2 = bytes[pos + 2];
-			u8 b3 = bytes[pos + 3];
-			i64 bsCode = i64((b2 >> 4) & 0x0F);
-			i64 srCode = i64(b2 & 0x0F);
-			i64 chAssign = i64((b3 >> 4) & 0x0F);
-			i64 ssCode = i64((b3 >> 1) & 0x07);
-			if (srCode != 0) {
-				throw FormatError("FLAC unsupported frame sample rate override code");
-			}
-			if (ssCode != 0) {
-				throw FormatError("FLAC unsupported frame sample size override code");
-			}
-			if ((b3 & 0x01) != u8(0)) {
-				throw FormatError("FLAC non-zero frame header reserved bit");
-			}
-			if (chAssign != channels - 1) {
-				throw FormatError("FLAC frame channel assignment mismatch");
-			}
-			pos += 4;
-			var (_, nextPos) = FlacCodec.readUtf8Number(bytes, pos);
-			pos = nextPos;
-			i64 count = 0;
-			if (bsCode == FLAC_BS_CODE_8BIT) {
-				if (bytes.length - pos < 2) {
-					throw FormatError("FLAC truncated 8-bit block size");
-				}
-				count = i64(CodecOps.readU8BE(bytes, pos)) + 1;
-				pos += 1;
-			} else if (bsCode == FLAC_BS_CODE_16BIT) {
-				if (bytes.length - pos < 3) {
-					throw FormatError("FLAC truncated 16-bit block size");
-				}
-				count = i64(CodecOps.readU16BE(bytes, pos)) + 1;
-				pos += 2;
-			} else {
-				throw FormatError("FLAC unsupported block size code");
-			}
-			if (count <= 0 || count > totalSamples - written) {
+		while (totalSamples > 0 ? written < totalSamples : !frames.atEnd) {
+			i64 count = frames.decodeFrame();
+			if (totalSamples > 0 && count > totalSamples - written) {
 				throw FormatError("FLAC frame sample count exceeds STREAMINFO total");
 			}
-			u8 hdrCrc = FlacCodec.crc8(bytes, frameStart, pos - frameStart);
-			if (bytes[pos] != hdrCrc) {
-				throw FormatError("FLAC frame header CRC-8 mismatch");
+			if (count > capacity - written) {
+				capacity = 2 * (written + count);
+				capacity = totalSamples > 0 && capacity > totalSamples ? totalSamples : capacity;
+				FlacCodec.resize(pcm, written, capacity);
 			}
-			pos += 1;
-			for dst in outCh {
-				if (bytes.length - pos < 1) {
-					throw FormatError("FLAC truncated subframe header");
-				}
-				u8 sfHdr = bytes[pos];
-				pos += 1;
-				if ((sfHdr & 0x80) != u8(0) || (sfHdr & 0x01) != u8(0)) {
-					throw FormatError("FLAC invalid subframe header");
-				}
-				u8 sfType = (sfHdr >> 1) & 0x3F;
-				if (sfType == u8(FlacSubframeType.Constant)) {
-					if (bpsBytes > bytes.length - pos) {
-						throw FormatError("FLAC truncated constant subframe");
-					}
-					i32 v = FlacCodec.readSampleBE(bytes, pos, bits);
-					pos += bpsBytes;
-					dst.fillRange(v, written, count);
-				} else if (sfType == u8(FlacSubframeType.Verbatim)) {
-					i64 need = count * bpsBytes;
-					if (need > bytes.length - pos) {
-						throw FormatError("FLAC truncated verbatim subframe");
-					}
-					for (i64 i = 0; i < count; i += 1) {
-						dst[written + i] = FlacCodec.readSampleBE(bytes, pos, bits);
-						pos += bpsBytes;
-					}
-				} else {
-					throw FormatError("FLAC unsupported subframe coding type");
-				}
+			for (i64 ch = 0; ch < channels; ch += 1) {
+				frames.copyTo(pcm[ch], written, ch, count);
 			}
-			if (bytes.length - pos < 2) {
-				throw FormatError("FLAC truncated frame CRC-16");
-			}
-			u16 calcCrc = FlacCodec.crc16(bytes, frameStart, pos - frameStart);
-			u16 gotCrc = CodecOps.readU16BE(bytes, pos);
-			if (calcCrc != gotCrc) {
-				throw FormatError("FLAC frame footer CRC-16 mismatch");
-			}
-			pos += 2;
 			written += count;
 		}
-		FlacAudio decoded = FlacAudio(sampleRate, bits, outCh);
-		MemoryRange<u8> actualMd5 = FlacCodec.computePcmMd5(decoded);
-		if (actualMd5 != expectedMd5) {
+		if (written < capacity) {
+			FlacCodec.resize(pcm, written, written);
+		}
+		FlacAudio decoded = FlacAudio(sampleRate, bits, pcm);
+		bool hasMd5 = false;
+		for value in expectedMd5 {
+			hasMd5 = hasMd5 || value != u8(0);
+		}
+		if (hasMd5 && FlacCodec.computePcmMd5(decoded) != expectedMd5) {
 			throw FormatError("FLAC STREAMINFO MD5 checksum mismatch");
 		}
 		return decoded;
+	}
+
+	/// Moves the first `used` samples of each channel into a buffer of `capacity` samples.
+	private static void resize(Vector<MemoryRange<i32>> channels, i64 used, i64 capacity) {
+		for (i64 ch = 0; ch < channels.length; ch += 1) {
+			MemoryRange<i32> larger = MemoryRange.allocate<i32>(capacity);
+			larger.copyRange(0, channels[ch], 0, used);
+			channels[ch] = larger;
+		}
 	}
 }

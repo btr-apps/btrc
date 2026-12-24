@@ -1,25 +1,24 @@
-# The icon table, OS-dispatched services, platform module filtering, and macOS AppKit SDK bindings.
+# Mount-once reactive retained cross-platform native UI foundation:
+# catalogs of controls, materials, themes and icons (`ControlCatalog`, `MaterialCatalog`,
+# `ThemeCatalog`, `IconCatalog`), `ElementPool` subtree recycling with focus/pointer/IME pinning,
+# unified Z-layered `Grid`, `Viewport(PanZoom)` with native scroll bridge and physical-pixel
+# `LodRefinery`, framerate-independent `Animator`, nanosecond `GestureRecognizer` + `Keymap`,
+# 20 thin composed layouts & widgets, deterministic `GpuSdfBackend`, and live macOS `AppKitBackend`.
+[package]
+name = "Library.UI"
+stdlib = ["Library.Core", "Library.Geometry", "Library.System"]
 
-[[generate]]
-module = "Library.UI.IconCatalog"
-schema = ["tables/icons.btrd"]
-template = "tables/icons_emit.btrd"
-
-[[generate]]
-module = "Library.UI.Services.PlatformServices"
-os = ["macos"]
-schema = ["tables/ui_backend_marker.btrd"]
-template = "tables/services_macos.btrd"
-
-[[generate]]
-module = "Library.UI.Services.PlatformServices"
-os = ["ios", "ipados", "linux", "windows", "android", "web"]
-schema = ["tables/ui_backend_marker.btrd"]
-template = "tables/services_fallback.btrd"
+# The services of each system, platform module filtering, and macOS AppKit SDK bindings.
 
 [[platform.modules]]
+module = "Library.UI.Services.PlatformServices"
+os = ["macos"]
+file = "Services/AppKitServices.btrc"
+
+[[platform.modules]]
+module = "Library.UI.Services.PlatformServices"
 os = ["ios", "ipados", "linux", "windows", "android", "web"]
-modules = ["Services/FallbackServices.btrc"]
+file = "Services/FallbackServices.btrc"
 
 [[platform.modules]]
 os = ["macos"]
@@ -27,14 +26,12 @@ modules = [
 	"Backends/AppKitControls.btrc",
 	"Backends/AppKitCapture.btrc",
 	"Backends/AppKitBackend.btrc",
-	"Services/AppKitServices.btrc",
 ]
 
 [[native.bindings]]
 module = "Library.UI.RawCoreAnimation"
 os = ["macos"]
-conventions = "ca_ui"
-conventions-file = "ca_ui.btrd"
+conventions = "apple"
 sdk-header = [
 	"QuartzCore/CATransaction.h",
 ]
@@ -106,7 +103,7 @@ symbols = [
 	"NSProgressIndicator.setMinValue:", "NSProgressIndicator.setMaxValue:", "NSProgressIndicator.setDoubleValue:",
 	"NSProgressIndicator.doubleValue", "NSProgressIndicator.setIndeterminate:", "NSProgressIndicator.setStyle:",
 	"NSLevelIndicator.setMinValue:", "NSLevelIndicator.setMaxValue:", "NSLevelIndicator.setWarningValue:", "NSLevelIndicator.setCriticalValue:",
-	"NSImage.init", "NSImage.addRepresentation:", "NSImage.setSize:",
+	"NSImage.initWithSize:", "NSImage.addRepresentation:",
 	"NSImage.imageWithSystemSymbolName:accessibilityDescription:",
 	"NSBitmapImageRep.initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bitmapFormat:bytesPerRow:bitsPerPixel:",
 	"NSBitmapImageRep.initWithCGImage:", "NSBitmapImageRep.CGImage",

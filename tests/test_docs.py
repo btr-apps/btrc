@@ -1,5 +1,6 @@
 """Tests for Step 13.4: Markdown doc generator and doc-sample compile-and-run runner."""
 
+import re
 import sys
 import tempfile
 import unittest
@@ -148,6 +149,23 @@ class DocsTests(unittest.TestCase):
             self.assertEqual(len(results), 2)
             self.assertTrue(all(r["ok"] for r in results), results)
             self.assertEqual([r["output"] for r in results], [["5"], ["9"]])
+
+    def test_every_sample_of_the_standard_library_runs(self):
+        """Each sample is built with its own package and what that one depends on. UI's are in test_stdlib_ui."""
+        lib = ROOT / "stdlib"
+        samples = {}
+        for file in sorted(lib.rglob("*.btrc")):
+            package = file.relative_to(lib).parts[0]
+            if package != "UI" and "```btrc" in file.read_text():
+                samples.setdefault(package, []).append(file)
+        self.assertIn("Testing", samples)
+        with tempfile.TemporaryDirectory(prefix="btrc-docs-stdlib-") as store:
+            for package, files in samples.items():
+                needs = re.findall(r'"Library\.(\w+)"', (lib / package / "btrc.toml").read_text().partition("stdlib = ")[2].partition("\n")[0])
+                deps = [(f"Library.{name}", lib / name) for name in sorted({package, *needs})]
+                for item in docs.run_samples(files, store, deps=deps, parallel=4):
+                    with self.subTest(file=Path(item["file"]).name, line=item["line"]):
+                        self.assertEqual((item["mode"], item["message"]), ("run", ""))
 
 
 if __name__ == "__main__":

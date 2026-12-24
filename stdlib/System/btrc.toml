@@ -1,484 +1,185 @@
-# Declarative table packs, OS-dispatched backends, platform module filters, and POSIX bindings for Library.System.
+# Safe cross-platform OS, filesystem, process, terminal, CLI, synchronization, and binary symbol standard library.
+[package]
+name = "Library.System"
+stdlib = ["Library.Core", "Library.Interop.Posix", "Library.Interop.Apple", "Library.Interop.Windows", "Library.Interop.Web"]
 
-[[generate]]
-module = "Library.System.ErrorTable"
-schema = ["tables/platform_errors.btrd"]
-template = "tables/emit_errors.btrd"
-
-[[generate]]
-module = "Library.System.SignalTable"
-schema = ["tables/signals.btrd"]
-template = "tables/emit_signals.btrd"
-
-[[generate]]
-module = "Library.System.TerminalTable"
-schema = ["tables/terminal_vt.btrd"]
-template = "tables/emit_terminal_vt.btrd"
-
-[[generate]]
-module = "Library.System.PlatformTable"
-schema = ["tables/platform_dispatch.btrd"]
-template = "tables/emit_platform.btrd"
-
-[[generate]]
-module = "Library.System.CurrentTarget"
-os = ["macos"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/target_macos.btrd"
-
-[[generate]]
-module = "Library.System.CurrentTarget"
-os = ["ios"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/target_ios.btrd"
-
-[[generate]]
-module = "Library.System.CurrentTarget"
-os = ["ipados"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/target_ipados.btrd"
-
-[[generate]]
-module = "Library.System.CurrentTarget"
-os = ["linux"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/target_linux.btrd"
-
-[[generate]]
-module = "Library.System.CurrentTarget"
-os = ["windows"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/target_windows.btrd"
-
-[[generate]]
-module = "Library.System.CurrentTarget"
-os = ["android"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/target_android.btrd"
-
-[[generate]]
-module = "Library.System.CurrentTarget"
-os = ["web"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/target_web.btrd"
-
-[[generate]]
-module = "Library.System.PosixHostTables"
-os = ["macos", "ios", "ipados", "linux", "android"]
-schema = ["tables/platform_errors.btrd", "tables/signals.btrd"]
-template = "tables/emit_posix_host.btrd"
-
-[[generate]]
-module = "Library.System.PosixHostTables"
-os = ["windows", "web"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/emit_posix_host_fallback.btrd"
-
-[[generate]]
-module = "Library.System.ProcessOsHooks"
-os = ["macos"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/process_os_macos.btrd"
-
-[[generate]]
-module = "Library.System.ProcessOsHooks"
-os = ["ios", "ipados"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/process_os_ios.btrd"
-
-[[generate]]
-module = "Library.System.ProcessOsHooks"
-os = ["linux"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/process_os_linux.btrd"
-
-[[generate]]
-module = "Library.System.ProcessOsHooks"
-os = ["android"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/process_os_android.btrd"
-
-[[generate]]
-module = "Library.System.HostEnvBackend"
-os = ["macos", "ios", "ipados"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/host_env_apple.btrd"
-
-[[generate]]
-module = "Library.System.HostEnvBackend"
-os = ["linux", "android"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/host_env_linux.btrd"
-
-[[generate]]
-module = "Library.System.HostEnvBackend"
-os = ["windows", "web"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/host_env_fallback.btrd"
-
-[[generate]]
-module = "Library.System.MetricsBackend"
-os = ["macos", "ios", "ipados"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/metrics_apple.btrd"
-
-[[generate]]
-module = "Library.System.MetricsBackend"
-os = ["linux", "android"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/metrics_linux.btrd"
-
-[[generate]]
-module = "Library.System.MetricsBackend"
-os = ["windows", "web"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/metrics_fallback.btrd"
-
-[[generate]]
-module = "Library.System.ExecPathBackend"
-os = ["macos", "ios", "ipados"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/exec_path_apple.btrd"
-
-[[generate]]
-module = "Library.System.ExecPathBackend"
-os = ["linux", "android"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/exec_path_linux.btrd"
-
-[[generate]]
-module = "Library.System.ExecPathBackend"
-os = ["windows", "web"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/exec_path_fallback.btrd"
-
-[[generate]]
-module = "Library.System.ClockBackend"
-os = ["macos", "ios", "ipados", "linux", "android"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/clock_posix.btrd"
-
-[[generate]]
-module = "Library.System.ClockBackend"
-os = ["windows", "web"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/clock_fallback.btrd"
-
-[[generate]]
-module = "Library.System.SyncBackend"
-os = ["macos", "ios", "ipados", "linux", "android"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/sync_posix.btrd"
-
-[[generate]]
-module = "Library.System.SyncBackend"
-os = ["windows", "web"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/sync_fallback.btrd"
-
-[[generate]]
-module = "Library.System.PowerBackend"
-os = ["macos"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/power_mac.btrd"
-
-[[generate]]
-module = "Library.System.PowerBackend"
-os = ["ios", "ipados"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/power_apple_mobile.btrd"
-
-[[generate]]
-module = "Library.System.PowerBackend"
-os = ["linux", "android"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/power_linux.btrd"
-
-[[generate]]
-module = "Library.System.PowerBackend"
-os = ["windows", "web"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/power_fallback.btrd"
-
-[[generate]]
-module = "Library.System.MappedFileBackend"
-os = ["macos", "ios", "ipados", "linux", "android"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/mapped_file_posix.btrd"
-
-[[generate]]
-module = "Library.System.MappedFileBackend"
-os = ["windows", "web"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/mapped_file_fallback.btrd"
-
-[[generate]]
-module = "Library.System.SymbolHeaders"
-schema = ["@Library.Core:tables/binary_codec.btrd", "tables/symbol_headers.btrd"]
-template = "@Library.Core:tables/binary_codec_emit.btrd"
-
-[[platform.modules]]
-os = ["macos", "ios", "ipados", "linux", "android"]
+# One file per system for each module that differs between them.
+[platform]
 modules = [
-	"ClockPosix.btrc",
-	"SyncPosix.btrc",
-	"Env.btrc",
-	"File.btrc",
-	"Directory.btrc",
-	"Process.btrc",
-	"PosixMetrics.btrc",
-	"MappedFilePosix.btrc",
-	"Terminal.btrc",
+	{ os = ["macos", "ios", "ipados", "linux", "android"], modules = ["PosixMetrics.btrc"] },
+	{ module = "Library.System.ClockBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "ClockPosix.btrc" },
+	{ module = "Library.System.ClockBackend", os = ["windows"], file = "ClockWindows.btrc" },
+	{ module = "Library.System.ClockBackend", os = ["web"], file = "ClockWeb.btrc" },
+	{ module = "Library.System.FileBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "FilePosix.btrc" },
+	{ module = "Library.System.FileBackend", os = ["windows"], file = "FileWindows.btrc" },
+	{ module = "Library.System.FileBackend", os = ["web"], file = "FileWeb.btrc" },
+	{ module = "Library.System.DirectoryBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "DirectoryPosix.btrc" },
+	{ module = "Library.System.DirectoryBackend", os = ["windows"], file = "DirectoryWindows.btrc" },
+	{ module = "Library.System.DirectoryBackend", os = ["web"], file = "DirectoryWeb.btrc" },
+	{ module = "Library.System.FolderBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "FolderPosix.btrc" },
+	{ module = "Library.System.FolderBackend", os = ["windows"], file = "FolderWindows.btrc" },
+	{ module = "Library.System.FolderBackend", os = ["web"], file = "FolderWeb.btrc" },
+	{ module = "Library.System.ProcessBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "ProcessPosix.btrc" },
+	{ module = "Library.System.ProcessBackend", os = ["windows"], file = "ProcessWindows.btrc" },
+	{ module = "Library.System.ProcessBackend", os = ["web"], file = "ProcessWeb.btrc" },
+	{ module = "Library.System.WinChildPipe", os = ["windows"], file = "WinChildPipe.btrc" },
+	{ module = "Library.System.TerminalBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "TerminalPosix.btrc" },
+	{ module = "Library.System.TerminalBackend", os = ["windows"], file = "TerminalWindows.btrc" },
+	{ module = "Library.System.TerminalBackend", os = ["web"], file = "TerminalWeb.btrc" },
+	{ module = "Library.System.MappedFileBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "MappedFilePosix.btrc" },
+	{ module = "Library.System.MappedFileBackend", os = ["windows"], file = "MappedFileWindows.btrc" },
+	{ module = "Library.System.MappedFileBackend", os = ["web"], file = "MappedFileWeb.btrc" },
+	{ module = "Library.System.CurrentTarget", os = ["macos"], file = "TargetMacOS.btrc" },
+	{ module = "Library.System.CurrentTarget", os = ["ios"], file = "TargetIOS.btrc" },
+	{ module = "Library.System.CurrentTarget", os = ["ipados"], file = "TargetIPadOS.btrc" },
+	{ module = "Library.System.CurrentTarget", os = ["linux"], file = "TargetLinux.btrc" },
+	{ module = "Library.System.CurrentTarget", os = ["windows"], file = "TargetWindows.btrc" },
+	{ module = "Library.System.CurrentTarget", os = ["android"], file = "TargetAndroid.btrc" },
+	{ module = "Library.System.CurrentTarget", os = ["web"], file = "TargetWeb.btrc" },
+	{ module = "Library.System.HostEnvBackend", os = ["macos", "ios", "ipados"], file = "HostEnvApple.btrc" },
+	{ module = "Library.System.HostEnvBackend", os = ["linux", "android"], file = "HostEnvLinux.btrc" },
+	{ module = "Library.System.HostEnvBackend", os = ["windows"], file = "HostEnvWindows.btrc" },
+	{ module = "Library.System.HostEnvBackend", os = ["web"], file = "HostEnvWeb.btrc" },
+	{ module = "Library.System.MetricsBackend", os = ["macos", "ios", "ipados"], file = "MetricsApple.btrc" },
+	{ module = "Library.System.MetricsBackend", os = ["linux", "android"], file = "MetricsLinux.btrc" },
+	{ module = "Library.System.MetricsBackend", os = ["windows"], file = "MetricsWindows.btrc" },
+	{ module = "Library.System.MetricsBackend", os = ["web"], file = "MetricsWeb.btrc" },
+	{ module = "Library.System.ExecPathBackend", os = ["macos", "ios", "ipados"], file = "ProcessExecApple.btrc" },
+	{ module = "Library.System.ExecPathBackend", os = ["linux", "android"], file = "ProcessExecLinux.btrc" },
+	{ module = "Library.System.ExecPathBackend", os = ["windows"], file = "ProcessExecWindows.btrc" },
+	{ module = "Library.System.ExecPathBackend", os = ["web"], file = "ProcessExecWeb.btrc" },
+	{ module = "Library.System.PowerBackend", os = ["macos"], file = "PowerMac.btrc" },
+	{ module = "Library.System.PowerBackend", os = ["ios", "ipados"], file = "PowerAppleMobile.btrc" },
+	{ module = "Library.System.PowerBackend", os = ["linux", "android"], file = "PowerLinux.btrc" },
+	{ module = "Library.System.PowerBackend", os = ["windows"], file = "PowerWindows.btrc" },
+	{ module = "Library.System.PowerBackend", os = ["web"], file = "PowerWeb.btrc" },
+	{ module = "Library.System.FileSync", os = ["macos", "ios", "ipados"], file = "FileSyncApple.btrc" },
+	{ module = "Library.System.FileSync", os = ["linux", "android"], file = "FileSyncLinux.btrc" },
+	{ module = "Library.System.ProcessMux", os = ["macos", "ios", "ipados"], file = "ProcessKqueueMux.btrc" },
+	{ module = "Library.System.ProcessMux", os = ["linux", "android"], file = "ProcessEpollMux.btrc" },
+	{ module = "Library.System.SpawnTarget", os = ["macos"], file = "SpawnMac.btrc" },
+	{ module = "Library.System.SpawnTarget", os = ["ios", "ipados"], file = "SpawnAppleMobile.btrc" },
+	{ module = "Library.System.SpawnTarget", os = ["linux"], file = "SpawnLinux.btrc" },
+	{ module = "Library.System.SpawnTarget", os = ["android"], file = "SpawnAndroid.btrc" },
+	{ module = "Library.System.OpenDescriptors", os = ["linux", "android"], file = "OpenDescriptors.btrc" },
+	{ module = "Library.System.ProcFile", os = ["linux", "android"], file = "ProcFile.btrc" },
+	{ module = "Library.System.ProcessSpawn", os = ["macos", "ios", "ipados", "linux", "android"], file = "ProcessSpawn.btrc" },
+	{ module = "Library.System.ProcessTree", os = ["macos", "ios", "ipados", "linux", "android"], file = "ProcessTree.btrc" },
+	{ module = "Library.System.PidFd", os = ["linux"], file = "PidFdLinux.btrc" },
+	{ module = "Library.System.PidFd", os = ["android"], file = "PidFdAndroid.btrc" },
+	{ module = "Library.System.ProcessTable", os = ["macos"], file = "ProcessTableMac.btrc" },
+	{ module = "Library.System.ProcessTable", os = ["ios", "ipados"], file = "ProcessTableAppleMobile.btrc" },
+	{ module = "Library.System.ProcessTable", os = ["linux", "android"], file = "ProcessTableLinux.btrc" },
 ]
-
-[[platform.modules]]
-os = ["macos"]
-modules = ["PowerMac.btrc"]
-
-[[platform.modules]]
-os = ["ios", "ipados"]
-modules = ["PowerAppleMobile.btrc"]
-
-[[platform.modules]]
-os = ["macos", "ios", "ipados"]
-modules = ["HostEnvApple.btrc", "ProcessExecApple.btrc", "ProcessKqueueMux.btrc"]
-
-[[platform.modules]]
-os = ["linux", "android"]
-modules = ["HostEnvLinux.btrc", "ProcessExecLinux.btrc", "ProcessEpollMux.btrc", "PowerLinux.btrc"]
-
-[[platform.modules]]
-os = ["windows", "web"]
-modules = [
-	"ClockFallback.btrc",
-	"SyncFallback.btrc",
-	"PowerFallback.btrc",
-	"HostEnvFallback.btrc",
-	"ProcessExecFallback.btrc",
-	"MappedFileFallback.btrc",
-]
-
-[[platform.modules]]
-os = ["macos", "linux"]
-modules = ["ProcessSpawnChdir.btrc"]
-
-[[platform.modules]]
-os = ["ios", "ipados", "android"]
-modules = ["ProcessSpawnNoChdir.btrc"]
 
 [[native.bindings]]
 module = "Library.System.RawAppleEnv"
 os = ["macos", "ios", "ipados"]
 conventions = "apple_env"
 conventions-file = "apple_env.btrd"
-sdk-header = [
-	"Foundation/NSProcessInfo.h",
-	"Foundation/NSDictionary.h",
-	"Foundation/NSArray.h",
-	"Foundation/NSString.h",
-]
+sdk-header = ["Foundation/NSProcessInfo.h", "Foundation/NSDictionary.h", "Foundation/NSArray.h", "Foundation/NSString.h"]
 symbols = [
-	"NSProcessInfo.processInfo",
-	"NSProcessInfo.environment",
-	"NSDictionary.allKeys",
-	"NSDictionary.objectForKey:",
-	"NSArray.count",
-	"NSArray.objectAtIndex:",
-	"NSString.UTF8String",
+	"NSProcessInfo.processInfo", "NSProcessInfo.environment", "NSDictionary.allKeys",
+	"NSArray.count", "NSArray.objectAtIndex:", "NSString.UTF8String",
+]
+
+[[native.bindings]]
+module = "Library.System.RawMachTask"
+os = ["macos", "ios", "ipados"]
+conventions = "apple_mach"
+conventions-file = "apple_mach.btrd"
+sdk-header = ["mach/mach.h", "mach/mach_traps.h", "mach/task_info.h"]
+symbols = ["task_self_trap", "mach_port_deallocate", "task_info", "MACH_TASK_BASIC_INFO"]
+
+[native.bindings.overrides.task_info]
+status = "nonZero"
+[native.bindings.overrides.mach_port_deallocate]
+status = "none"
+[native.bindings.overrides.task_info.parameters]
+arg2 = "view:MachTaskInfoView"
+arg3 = "inout"
+
+[[native.bindings.records]]
+name = "MachTaskInfo"
+c-type = "struct mach_task_basic_info"
+view = true
+fields = [
+	{ name = "resident_size", btrc = "residentBytes", type = "i64" },
+	{ name = "resident_size_max", btrc = "peakResidentBytes", type = "i64" },
 ]
 
 [[native.bindings]]
 module = "Library.System.RawPosixMetrics"
 os = ["macos", "ios", "ipados", "linux", "android"]
 conventions = "posix"
-sdk-header = [
-	"sys/resource.h",
-	"time.h",
-]
-symbols = [
-	"getrusage",
-	"RUSAGE_SELF",
-	"CLOCK_PROCESS_CPUTIME_ID",
-]
-
-[[native.bindings.records]]
-name = "Rusage"
-c-type = "struct rusage"
-fields = [
-	{ name = "ru_maxrss", btrc = "maxRss", type = "i64", read-only = true },
-	{ name = "ru_utime.tv_sec", btrc = "userSec", type = "i64", read-only = true },
-	{ name = "ru_utime.tv_usec", btrc = "userUsec", type = "i64", read-only = true },
-	{ name = "ru_stime.tv_sec", btrc = "sysSec", type = "i64", read-only = true },
-	{ name = "ru_stime.tv_usec", btrc = "sysUsec", type = "i64", read-only = true },
-]
+sdk-header = ["time.h"]
+symbols = ["CLOCK_PROCESS_CPUTIME_ID"]
 
 [[native.bindings]]
 module = "Library.System.RawPosix"
 os = ["macos", "ios", "ipados", "linux", "android"]
 conventions = "posix"
-sdk-header = [
-	"stdio.h",
-	"unistd.h",
-	"fcntl.h",
-	"errno.h",
-	"signal.h",
-	"spawn.h",
-]
+sdk-header = ["stdio.h", "unistd.h", "fcntl.h", "errno.h", "signal.h", "poll.h"]
 symbols = [
-	"rename",
-	"fcntl",
-	"posix_spawn_file_actions_init",
-	"posix_spawn_file_actions_destroy",
-	"posix_spawn_file_actions_adddup2",
-	"posix_spawn_file_actions_addclose",
-	"posix_spawnattr_init",
-	"posix_spawnattr_destroy",
-	"posix_spawnattr_setflags",
-	"posix_spawnattr_setpgroup",
-	"POSIX_SPAWN_SETPGROUP",
-	"posix_spawnp",
-	"F_GETFL",
-	"F_SETFL",
-	"F_SETFD",
-	"FD_CLOEXEC",
-	"F_DUPFD_CLOEXEC",
-	"O_NONBLOCK",
-	"O_EXCL",
-	"_SC_PAGESIZE",
-	"EPERM",
-	"ENOENT",
-	"ESRCH",
-	"EIO",
-	"EBADF",
-	"EAGAIN",
-	"EWOULDBLOCK",
-	"ENOMEM",
-	"EACCES",
-	"EBUSY",
-	"EEXIST",
-	"EXDEV",
-	"ENOTDIR",
-	"EISDIR",
-	"EINVAL",
-	"EMFILE",
-	"ENOSPC",
-	"EROFS",
-	"EPIPE",
-	"EDEADLK",
-	"ENAMETOOLONG",
-	"ENOTEMPTY",
-	"ELOOP",
-	"EADDRINUSE",
-	"EADDRNOTAVAIL",
-	"ENETUNREACH",
-	"ECONNRESET",
-	"ENOTCONN",
-	"ETIMEDOUT",
-	"EOPNOTSUPP",
-	"ECONNREFUSED",
-	"EHOSTUNREACH",
-	"EINPROGRESS",
-	"SIGHUP",
-	"SIGINT",
-	"SIGQUIT",
-	"SIGILL",
-	"SIGTRAP",
-	"SIGABRT",
-	"SIGBUS",
-	"SIGFPE",
-	"SIGKILL",
-	"SIGUSR1",
-	"SIGSEGV",
-	"SIGUSR2",
-	"SIGPIPE",
-	"SIGALRM",
-	"SIGTERM",
-	"SIGCHLD",
-	"SIGCONT",
-	"SIGSTOP",
-	"SIGTSTP",
-	"SIGTTIN",
-	"SIGTTOU",
-	"SIGURG",
-	"SIGXCPU",
-	"SIGXFSZ",
-	"SIGVTALRM",
-	"SIGPROF",
-	"SIGWINCH",
+	"rename", "fcntl",
+	"F_GETFD", "F_GETFL", "F_SETFL", "F_SETFD", "FD_CLOEXEC", "F_DUPFD_CLOEXEC", "O_NONBLOCK", "O_EXCL", "O_CLOEXEC", "_SC_PAGESIZE",
+	"EPERM", "ENOENT", "EBADF", "ENOTDIR", "ENOEXEC", "ESRCH", "EIO", "EACCES", "EEXIST", "EISDIR", "EINVAL", "EROFS", "ETXTBSY", "EPIPE", "ELOOP",
+	"ETIMEDOUT", "EOPNOTSUPP", "EAGAIN", "ECONNREFUSED", "SIGKILL", "SIGPIPE", "SIGCHLD", "SIGSTOP", "POLLIN", "POLLHUP",
 ]
 
 [native.bindings.overrides.fcntl]
 variadic = ["int"]
 
-[native.bindings.overrides.posix_spawn_file_actions_init]
-status = "nonZero"
+# A question for every number that a descriptor can have, most of which are free.
+[[native.bindings]]
+module = "Library.System.RawDescriptors"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["fcntl.h", "unistd.h", "errno.h", "sys/syscall.h"]
+symbols = ["fcntl", "F_GETFD", "F_SETFD", "FD_CLOEXEC", "O_DIRECTORY", "O_CLOEXEC", "ENOENT", "syscall", "SYS_getdents64"]
 
-[native.bindings.overrides.posix_spawn_file_actions_destroy]
-status = "none"
-
-[native.bindings.overrides.posix_spawn_file_actions_adddup2]
-status = "nonZero"
-
-[native.bindings.overrides.posix_spawn_file_actions_addclose]
-status = "nonZero"
-
-[native.bindings.overrides.posix_spawnattr_init]
-status = "nonZero"
-
-[native.bindings.overrides.posix_spawnattr_destroy]
-status = "none"
-
-[native.bindings.overrides.posix_spawnattr_setflags]
-status = "nonZero"
-
-[native.bindings.overrides.posix_spawnattr_setpgroup]
-status = "nonZero"
-
-[native.bindings.overrides.posix_spawnp]
-status = "nonZero"
-[native.bindings.overrides.posix_spawnp.parameters]
-arg0 = "out"
-arg2 = "nullable"
-arg3 = "nullable"
-
-[[native.bindings.records]]
-name = "SpawnFileActions"
-c-type = "posix_spawn_file_actions_t"
-
-[[native.bindings.records]]
-name = "SpawnAttr"
-c-type = "posix_spawnattr_t"
+[native.bindings.overrides]
+fcntl = { status = "none", variadic = ["int"] }
+syscall = { status = "errno", variadic = ["int", "void *", "size_t"], parameters = { arg2 = "buffer:arg3" } }
 
 [[native.bindings]]
-module = "Library.System.RawApplePipe"
+module = "Library.System.RawAppleFcntl"
 os = ["macos", "ios", "ipados"]
 conventions = "posix"
-sdk-header = [
-	"fcntl.h",
-]
+sdk-header = ["fcntl.h", "errno.h", "sys/xattr.h"]
+symbols = ["F_SETNOSIGPIPE", "F_FULLFSYNC", "O_SEARCH", "getxattr", "fsetxattr", "ENOATTR", "ENOTSUP"]
+
+[[native.bindings]]
+module = "Library.System.RawLinuxFcntl"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["fcntl.h", "unistd.h"]
+symbols = ["O_PATH", "pipe2"]
+
+# Calls that look a name up in an open folder instead of following a whole path again.
+[[native.bindings]]
+module = "Library.System.RawFolder"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix"
+sdk-header = ["fcntl.h", "unistd.h", "stdio.h", "stdlib.h", "limits.h", "dirent.h", "sys/stat.h"]
 symbols = [
-	"F_SETNOSIGPIPE",
+	"openat", "faccessat", "X_OK", "unlinkat", "readlinkat", "renameat", "linkat", "realpath", "fchmod", "fchown",
+	"O_DIRECTORY", "O_NOFOLLOW", "AT_SYMLINK_NOFOLLOW", "AT_REMOVEDIR", "AT_FDCWD", "PATH_MAX", "DT_UNKNOWN", "DT_DIR", "DT_REG", "DT_LNK",
 ]
+
+[native.bindings.overrides.openat]
+variadic = ["mode_t"]
+[native.bindings.overrides.realpath]
+result = "text"
+status = "nullErrno"
+parameters = { arg1 = "raw_buffer" }
 
 [[native.bindings]]
 module = "Library.System.RawAppleKqueue"
 os = ["macos", "ios", "ipados"]
 conventions = "posix"
-sdk-header = [
-	"sys/types.h",
-	"sys/event.h",
-	"sys/time.h",
-]
-symbols = [
-	"kqueue",
-	"kevent",
-	"EVFILT_READ",
-	"EVFILT_WRITE",
-	"EV_ADD",
-	"EV_DELETE",
-	"EV_EOF",
-	"EV_ERROR",
-]
+sdk-header = ["sys/types.h", "sys/event.h", "sys/time.h"]
+symbols = ["kqueue", "kevent", "EVFILT_READ", "EVFILT_WRITE", "EVFILT_PROC", "EV_ADD", "EV_DELETE", "EV_ONESHOT", "EV_EOF", "EV_ERROR", "NOTE_EXIT"]
 
 [native.bindings.overrides.kevent.parameters]
 arg1 = "nullable"
@@ -504,101 +205,184 @@ fields = [
 	{ name = "tv_nsec", btrc = "nsec", type = "i64", c-type = "long" },
 ]
 
+# Each system has its own extra calls for starting a child.
 [[native.bindings]]
-module = "Library.System.RawChdirSpawn"
-os = ["macos", "linux"]
+module = "Library.System.RawSpawn"
+os = ["macos"]
 conventions = "posix"
-sdk-header = [
-	"spawn.h",
-]
+sdk-header = ["spawn.h", "fcntl.h"]
 symbols = [
-	"posix_spawn_file_actions_init",
-	"posix_spawn_file_actions_destroy",
-	"posix_spawn_file_actions_adddup2",
-	"posix_spawn_file_actions_addclose",
-	"posix_spawn_file_actions_addchdir_np",
-	"posix_spawnattr_init",
-	"posix_spawnattr_destroy",
-	"posix_spawnattr_setflags",
-	"posix_spawnattr_setpgroup",
-	"POSIX_SPAWN_SETPGROUP",
-	"posix_spawnp",
+	"posix_spawn", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
+	"posix_spawn_file_actions_addopen", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags", "AT_EACCESS",
+	"posix_spawn_file_actions_addchdir_np", "posix_spawn_file_actions_addinherit_np", "POSIX_SPAWN_CLOEXEC_DEFAULT",
 ]
+records = [{ name = "SpawnFileActions", c-type = "posix_spawn_file_actions_t" }, { name = "SpawnAttr", c-type = "posix_spawnattr_t" }]
 
-[native.bindings.overrides.posix_spawn_file_actions_init]
-status = "nonZero"
-
-[native.bindings.overrides.posix_spawn_file_actions_destroy]
-status = "none"
-
-[native.bindings.overrides.posix_spawn_file_actions_adddup2]
-status = "nonZero"
-
-[native.bindings.overrides.posix_spawn_file_actions_addclose]
-status = "nonZero"
-
-[native.bindings.overrides.posix_spawn_file_actions_addchdir_np]
-status = "nonZero"
-
-[native.bindings.overrides.posix_spawnattr_init]
-status = "nonZero"
-
-[native.bindings.overrides.posix_spawnattr_destroy]
-status = "none"
-
-[native.bindings.overrides.posix_spawnattr_setflags]
-status = "nonZero"
-
-[native.bindings.overrides.posix_spawnattr_setpgroup]
-status = "nonZero"
-
-[native.bindings.overrides.posix_spawnp]
-status = "nonZero"
-[native.bindings.overrides.posix_spawnp.parameters]
-arg0 = "out"
-arg2 = "nullable"
-arg3 = "nullable"
-
-[[native.bindings.records]]
-name = "ChdirSpawnFileActions"
-c-type = "posix_spawn_file_actions_t"
-
-[[native.bindings.records]]
-name = "ChdirSpawnAttr"
-c-type = "posix_spawnattr_t"
+[native.bindings.overrides]
+posix_spawn = { status = "nonZero", parameters = { arg0 = "out", arg2 = "nullable", arg3 = "nullable" } }
+posix_spawn_file_actions_init.status = "nonZero"
+posix_spawn_file_actions_adddup2.status = "nonZero"
+posix_spawn_file_actions_addopen.status = "nonZero"
+posix_spawnattr_init.status = "nonZero"
+posix_spawnattr_setflags.status = "nonZero"
+posix_spawn_file_actions_addchdir_np.status = "nonZero"
+posix_spawn_file_actions_addinherit_np.status = "nonZero"
+posix_spawn_file_actions_destroy.status = "none"
+posix_spawnattr_destroy.status = "none"
 
 [[native.bindings]]
-module = "Library.System.RawLinuxStdinSock"
+module = "Library.System.RawSpawn"
+os = ["ios", "ipados"]
+conventions = "posix"
+sdk-header = ["spawn.h", "fcntl.h"]
+symbols = [
+	"posix_spawn", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
+	"posix_spawn_file_actions_addopen", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags", "AT_EACCESS",
+	"posix_spawn_file_actions_addinherit_np", "POSIX_SPAWN_CLOEXEC_DEFAULT",
+]
+records = [{ name = "SpawnFileActions", c-type = "posix_spawn_file_actions_t" }, { name = "SpawnAttr", c-type = "posix_spawnattr_t" }]
+
+[native.bindings.overrides]
+posix_spawn = { status = "nonZero", parameters = { arg0 = "out", arg2 = "nullable", arg3 = "nullable" } }
+posix_spawn_file_actions_init.status = "nonZero"
+posix_spawn_file_actions_adddup2.status = "nonZero"
+posix_spawn_file_actions_addopen.status = "nonZero"
+posix_spawnattr_init.status = "nonZero"
+posix_spawnattr_setflags.status = "nonZero"
+posix_spawn_file_actions_addinherit_np.status = "nonZero"
+posix_spawn_file_actions_destroy.status = "none"
+posix_spawnattr_destroy.status = "none"
+
+[[native.bindings]]
+module = "Library.System.RawSpawn"
+os = ["linux"]
+conventions = "posix"
+sdk-header = ["spawn.h", "fcntl.h"]
+symbols = [
+	"posix_spawn", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
+	"posix_spawn_file_actions_addopen", "posix_spawn_file_actions_addclose", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags", "AT_EACCESS",
+	"posix_spawn_file_actions_addchdir_np",
+]
+records = [{ name = "SpawnFileActions", c-type = "posix_spawn_file_actions_t" }, { name = "SpawnAttr", c-type = "posix_spawnattr_t" }]
+
+[native.bindings.overrides]
+posix_spawn = { status = "nonZero", parameters = { arg0 = "out", arg2 = "nullable", arg3 = "nullable" } }
+posix_spawn_file_actions_init.status = "nonZero"
+posix_spawn_file_actions_adddup2.status = "nonZero"
+posix_spawn_file_actions_addopen.status = "nonZero"
+posix_spawn_file_actions_addclose.status = "nonZero"
+posix_spawnattr_init.status = "nonZero"
+posix_spawnattr_setflags.status = "nonZero"
+posix_spawn_file_actions_addchdir_np.status = "nonZero"
+posix_spawn_file_actions_destroy.status = "none"
+posix_spawnattr_destroy.status = "none"
+
+[[native.bindings]]
+module = "Library.System.RawSpawn"
+os = ["android"]
+conventions = "posix"
+sdk-header = ["spawn.h"]
+symbols = [
+	"posix_spawn", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
+	"posix_spawn_file_actions_addopen", "posix_spawn_file_actions_addclose", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags",
+]
+records = [{ name = "SpawnFileActions", c-type = "posix_spawn_file_actions_t" }, { name = "SpawnAttr", c-type = "posix_spawnattr_t" }]
+
+[native.bindings.overrides]
+posix_spawn = { status = "nonZero", parameters = { arg0 = "out", arg2 = "nullable", arg3 = "nullable" } }
+posix_spawn_file_actions_init.status = "nonZero"
+posix_spawn_file_actions_adddup2.status = "nonZero"
+posix_spawn_file_actions_addopen.status = "nonZero"
+posix_spawn_file_actions_addclose.status = "nonZero"
+posix_spawnattr_init.status = "nonZero"
+posix_spawnattr_setflags.status = "nonZero"
+posix_spawn_file_actions_destroy.status = "none"
+posix_spawnattr_destroy.status = "none"
+
+[[native.bindings]]
+module = "Library.System.RawPidFd"
 os = ["linux", "android"]
 conventions = "posix"
-sdk-header = [
-	"sys/socket.h",
+sdk-header = ["unistd.h", "sys/syscall.h"]
+symbols = ["syscall", "SYS_pidfd_open", "SYS_pidfd_send_signal"]
+
+[native.bindings.overrides.syscall]
+status = "errno"
+variadic = ["long", "long", "long", "long"]
+
+[[native.bindings]]
+module = "Library.System.RawPrctl"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["sys/prctl.h"]
+symbols = ["prctl", "PR_GET_CHILD_SUBREAPER"]
+
+[native.bindings.overrides.prctl]
+status = "errno"
+variadic = ["int *"]
+parameters = { arg1 = "out" }
+
+[[native.bindings]]
+module = "Library.System.RawAndroidLevel"
+os = ["android"]
+conventions = "posix"
+sdk-header = ["android/api-level.h"]
+symbols = ["android_get_device_api_level"]
+
+[native.bindings.overrides.android_get_device_api_level]
+status = "none"
+
+[[native.bindings]]
+module = "Library.System.RawSignalMask"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["signal.h", "pthread.h"]
+symbols = ["sigemptyset", "sigaddset", "sigismember", "sigpending", "pthread_sigmask", "sigtimedwait", "SIG_BLOCK", "SIG_SETMASK"]
+records = [{ name = "SignalSet", c-type = "sigset_t" }, { name = "NoTime", c-type = "struct timespec" }]
+
+[native.bindings.overrides]
+pthread_sigmask = { status = "nonZero", parameters = { arg2 = "nullable" } }
+sigtimedwait.parameters = { arg1 = "null" }
+
+[[native.bindings]]
+module = "Library.System.RawLibproc"
+os = ["macos"]
+conventions = "posix"
+sdk-header = ["libproc.h", "sys/proc_info.h", "unistd.h"]
+symbols = ["proc_listallpids", "proc_pidinfo", "proc_pidfdinfo", "getsid", "PROC_PIDTBSDINFO", "PROC_PIDFDPIPEINFO"]
+
+[native.bindings.overrides]
+proc_listallpids = { status = "none", parameters = { buffer = "nullable_raw_buffer" } }
+proc_pidinfo = { status = "none", parameters = { buffer = "view:MacProcessInfoView" } }
+proc_pidfdinfo = { status = "none", parameters = { buffer = "view:MacPipeInfoView" } }
+
+[[native.bindings.records]]
+name = "MacProcessInfo"
+c-type = "struct proc_bsdinfo"
+view = true
+fields = [
+	{ name = "pbi_ppid", btrc = "parent", type = "u32" },
+	{ name = "pbi_pgid", btrc = "group", type = "u32" },
+	{ name = "pbi_nfiles", btrc = "descriptors", type = "u32" },
+	{ name = "pbi_start_tvsec", btrc = "startSec", type = "i64" },
+	{ name = "pbi_start_tvusec", btrc = "startMicros", type = "i64" },
 ]
-symbols = [
-	"socketpair",
-	"send",
-	"AF_UNIX",
-	"SOCK_STREAM",
-	"MSG_NOSIGNAL",
+
+[[native.bindings.records]]
+name = "MacPipeInfo"
+c-type = "struct pipe_fdinfo"
+view = true
+fields = [
+	{ name = "pipeinfo.pipe_handle", btrc = "end", type = "u64" },
+	{ name = "pipeinfo.pipe_peerhandle", btrc = "otherEnd", type = "u64" },
 ]
 
 [[native.bindings]]
 module = "Library.System.RawLinuxEpoll"
 os = ["linux", "android"]
 conventions = "posix"
-sdk-header = [
-	"sys/epoll.h",
-]
-symbols = [
-	"epoll_ctl",
-	"epoll_wait",
-	"EPOLL_CTL_ADD",
-	"EPOLL_CTL_DEL",
-	"EPOLLIN",
-	"EPOLLOUT",
-	"EPOLLERR",
-	"EPOLLHUP",
-]
+sdk-header = ["sys/epoll.h"]
+symbols = ["epoll_ctl", "epoll_wait", "EPOLL_CTL_ADD", "EPOLL_CTL_DEL", "EPOLLIN", "EPOLLOUT", "EPOLLERR", "EPOLLHUP"]
 
 [native.bindings.overrides.epoll_ctl.parameters]
 arg3 = "nullable"
@@ -614,64 +398,588 @@ fields = [
 [[native.bindings]]
 module = "Library.System.RawAppleDyld"
 os = ["macos", "ios", "ipados"]
-conventions = "apple_dyld"
-conventions-file = "apple_dyld.btrd"
-sdk-header = [
-	"stdlib.h",
-	"string.h",
-	"strings.h",
-	"mach-o/dyld.h",
-]
-symbols = [
-	"calloc",
-	"free",
-	"memcpy",
-	"bcopy",
-	"_NSGetExecutablePath",
-]
-
-[native.bindings.overrides.calloc]
-status = "nullErrno"
+conventions = "posix"
+sdk-header = ["mach-o/dyld.h"]
+symbols = ["_NSGetExecutablePath"]
 
 [native.bindings.overrides._NSGetExecutablePath]
 status = "none"
-[native.bindings.overrides._NSGetExecutablePath.parameters]
-arg0 = "borrowed"
-arg1 = "borrowed"
+parameters = { buf = "inout_buffer:bufsize" }
 
 [[native.bindings]]
 module = "Library.System.RawPosixMmap"
 os = ["macos", "ios", "ipados", "linux", "android"]
 conventions = "posix_mmap"
 conventions-file = "posix_mmap.btrd"
-sdk-header = [
-	"sys/mman.h",
-	"stdio.h",
-]
-symbols = [
-	"mmap",
-	"munmap",
-	"PROT_READ",
-	"MAP_PRIVATE",
-	"fmemopen",
-	"fseeko",
-	"fread",
-	"snprintf",
-]
+sdk-header = ["sys/mman.h"]
+symbols = ["mmap", "munmap", "PROT_READ", "MAP_PRIVATE"]
 
 [native.bindings.overrides.mmap]
-status = "none"
+status = "invalidErrno"
+length = "arg1"
 [native.bindings.overrides.mmap.parameters]
 arg0 = "nullable"
-
 [native.bindings.overrides.munmap.parameters]
 arg0 = "borrowed"
 
-[native.bindings.overrides.fmemopen]
-status = "nullErrno"
-[native.bindings.overrides.fmemopen.parameters]
-arg0 = "borrowed"
+[[native.bindings]]
+module = "Library.System.RawWinFs"
+os = ["windows"]
+conventions = "win_fs"
+conventions-file = "win_fs.btrd"
+sdk-header = ["windows.h", "winioctl.h", "sddl.h", "aclapi.h", "winternl.h"]
+symbols = [
+	"CreateFileW", "CreateDirectoryW", "CreateHardLinkW", "GetFileType", "FILE_TYPE_DISK", "FILE_TYPE_PIPE", "ReadFile", "WriteFile", "GetFileSizeEx", "SetFilePointerEx", "FlushFileBuffers",
+	"SetEndOfFile", "GetFileInformationByHandle", "MoveFileExW", "SetFileAttributesW", "SetFileTime",
+	"ConvertStringSecurityDescriptorToSecurityDescriptorW", "SDDL_REVISION_1", "GetNamedSecurityInfoW", "SetFileSecurityW",
+	"GetSecurityDescriptorControl", "SE_DACL_PROTECTED", "SE_FILE_OBJECT", "DACL_SECURITY_INFORMATION",
+	"CreateSymbolicLinkW", "GetFinalPathNameByHandleW", "GetCurrentDirectoryW", "SetCurrentDirectoryW",
+	"GetFileInformationByHandleEx", "FileAttributeTagInfo", "FileFullDirectoryInfo", "GetFileAttributesExW", "GetFileExInfoStandard", "GetDiskFreeSpaceExW",
+	"DeviceIoControl", "FSCTL_GET_REPARSE_POINT", "MAXIMUM_REPARSE_DATA_BUFFER_SIZE", "ERROR_NOT_A_REPARSE_POINT",
+	"IO_REPARSE_TAG_SYMLINK", "IO_REPARSE_TAG_MOUNT_POINT",
+	"SetFileInformationByHandle", "FileRenameInfoEx", "FILE_RENAME_FLAG_REPLACE_IF_EXISTS", "FILE_RENAME_FLAG_POSIX_SEMANTICS",
+	"FileDispositionInfo", "FileDispositionInfoEx", "FILE_DISPOSITION_FLAG_DELETE",
+	"FILE_DISPOSITION_FLAG_POSIX_SEMANTICS", "FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE",
+	"DELETE", "FILE_LIST_DIRECTORY", "FILE_WRITE_DATA", "FILE_FLAG_OPEN_REPARSE_POINT",
+	"ERROR_ACCESS_DENIED", "ERROR_FILE_EXISTS", "ERROR_INVALID_FUNCTION", "ERROR_INVALID_PARAMETER", "ERROR_NOT_SUPPORTED", "ERROR_CALL_NOT_IMPLEMENTED", "ERROR_HANDLE_EOF",
+	"NtOpenFile", "RtlNtStatusToDosError", "FILE_OPEN_FOR_BACKUP_INTENT", "FILE_OPEN_REPARSE_POINT", "FILE_SYNCHRONOUS_IO_NONALERT",
+	"ERROR_NO_MORE_FILES", "ERROR_FILE_NOT_FOUND", "ERROR_DIRECTORY",
+	"GetSystemPowerStatus",
+	"GetSystemTimePreciseAsFileTime", "GetEnvironmentVariableW", "SetEnvironmentVariableW",
+	"GetEnvironmentStringsW", "GetComputerNameW", "GetSystemInfo", "GetModuleFileNameW",
+	"GetLastError", "SetLastError",
+	"GENERIC_READ", "GENERIC_WRITE", "FILE_SHARE_READ", "FILE_SHARE_WRITE", "FILE_SHARE_DELETE",
+	"CREATE_NEW", "OPEN_EXISTING", "OPEN_ALWAYS",
+	"FILE_APPEND_DATA", "FILE_READ_ATTRIBUTES", "SYNCHRONIZE",
+	"FILE_ATTRIBUTE_NORMAL", "FILE_ATTRIBUTE_READONLY", "FILE_ATTRIBUTE_DIRECTORY", "FILE_ATTRIBUTE_REPARSE_POINT",
+	"FILE_ATTRIBUTE_HIDDEN", "FILE_ATTRIBUTE_SYSTEM", "FILE_ATTRIBUTE_ENCRYPTED", "FILE_ATTRIBUTE_NOT_CONTENT_INDEXED",
+	"FILE_FLAG_BACKUP_SEMANTICS", "FILE_BEGIN", "FILE_CURRENT", "FILE_END",
+	"MOVEFILE_REPLACE_EXISTING", "MOVEFILE_WRITE_THROUGH",
+	"SYMBOLIC_LINK_FLAG_DIRECTORY", "SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE",
+	"VOLUME_NAME_DOS", "ERROR_BUFFER_OVERFLOW", "ERROR_ENVVAR_NOT_FOUND", "ERROR_BROKEN_PIPE",
+]
 
-[native.bindings.overrides.snprintf]
-variadic = ["void *"]
+[native.bindings.overrides.GetFileInformationByHandle.parameters]
+arg1 = "out"
+[native.bindings.overrides.GetSystemInfo.parameters]
+arg0 = "out"
+[native.bindings.overrides.GetFileAttributesExW.parameters]
+arg0 = "wide_text"
+arg2 = "view:WinFileAttrDataView"
+[native.bindings.overrides.CreateFileW]
+status = "invalidWin"
+[native.bindings.overrides.CreateFileW.parameters]
+arg0 = "wide_text"
+arg3 = "nullable"
+arg6 = "nullable"
+[native.bindings.overrides.ReadFile.parameters]
+arg3 = "out"
+arg4 = "nullable"
+[native.bindings.overrides.WriteFile.parameters]
+arg3 = "out"
+arg4 = "nullable"
+[native.bindings.overrides.GetFileSizeEx.parameters]
+arg1 = "out"
+[native.bindings.overrides.SetFilePointerEx.parameters]
+arg2 = "out"
+[native.bindings.overrides.MoveFileExW.parameters]
+arg0 = "wide_text"
+arg1 = "wide_text"
+[native.bindings.overrides.DeviceIoControl.parameters]
+arg2 = "nullable_raw_buffer"
+arg4 = "buffer:arg5"
+arg6 = "out"
+arg7 = "nullable"
+[native.bindings.overrides.CreateDirectoryW.parameters]
+arg0 = "wide_text"
+arg1 = "nullable"
+[native.bindings.overrides.CreateHardLinkW.parameters]
+arg0 = "wide_text"
+arg1 = "wide_text"
+arg2 = "nullable"
+[native.bindings.overrides.ConvertStringSecurityDescriptorToSecurityDescriptorW.parameters]
+arg0 = "wide_text"
+arg2 = "out"
+arg3 = "nullable_raw_buffer"
+[native.bindings.overrides.GetNamedSecurityInfoW]
+status = "nonZero"
+[native.bindings.overrides.GetNamedSecurityInfoW.parameters]
+arg0 = "wide_text"
+arg3 = "out"
+arg4 = "out"
+arg5 = "out"
+arg6 = "out"
+arg7 = "out"
+[native.bindings.overrides.SetFileSecurityW.parameters]
+arg0 = "wide_text"
+[native.bindings.overrides.GetSecurityDescriptorControl]
+parameters = { arg1 = "out", arg2 = "out" }
+[native.bindings.overrides.GetFileInformationByHandleEx.parameters]
+arg2 = "buffer:arg3"
+# The only call that opens a name in a folder that is open already.
+[native.bindings.overrides.NtOpenFile]
+status = "nonZero"
+parameters = { arg0 = "out", arg2 = "view:WinObjectView", arg3 = "view:WinIoStatusView" }
+[native.bindings.overrides.SetFileInformationByHandle.parameters]
+arg2 = "buffer:arg3"
+[native.bindings.overrides.GetDiskFreeSpaceExW.parameters]
+arg0 = "wide_text"
+arg1 = "out"
+arg2 = "out"
+arg3 = "out"
+[native.bindings.overrides.SetFileAttributesW.parameters]
+arg0 = "wide_text"
+[native.bindings.overrides.CreateSymbolicLinkW.parameters]
+arg0 = "wide_text"
+arg1 = "wide_text"
+[native.bindings.overrides.GetCurrentDirectoryW.parameters]
+arg1 = "buffer:arg0"
+[native.bindings.overrides.SetCurrentDirectoryW.parameters]
+arg0 = "wide_text"
+[native.bindings.overrides.GetSystemPowerStatus.parameters]
+arg0 = "out"
+[native.bindings.overrides.GetSystemTimePreciseAsFileTime]
+realtime = true
+parameters = { arg0 = "out" }
+[native.bindings.overrides.GetEnvironmentVariableW.parameters]
+arg0 = "wide_text"
+[native.bindings.overrides.SetEnvironmentVariableW.parameters]
+arg0 = "wide_text"
+arg1 = "nullable_wide_text"
+[native.bindings.overrides.GetEnvironmentStringsW]
+status = "nullWin"
+[native.bindings.overrides.GetComputerNameW.parameters]
+arg0 = "inout_buffer:arg1"
+[native.bindings.overrides.GetModuleFileNameW.parameters]
+arg0 = "nullable"
+
+[[native.bindings.records]]
+name = "WinLargeInteger"
+c-type = "LARGE_INTEGER"
+by-value = true
+fields = [{ name = "QuadPart", btrc = "quadPart", type = "i64", c-type = "LONGLONG" }]
+
+[[native.bindings.records]]
+name = "WinFileTime"
+c-type = "FILETIME"
+by-value = true
+fields = [
+	{ name = "dwLowDateTime", btrc = "low", type = "u32", c-type = "DWORD" },
+	{ name = "dwHighDateTime", btrc = "high", type = "u32", c-type = "DWORD" },
+]
+
+[[native.bindings.records]]
+name = "WinSystemPowerStatus"
+c-type = "SYSTEM_POWER_STATUS"
+by-value = true
+fields = [
+	{ name = "ACLineStatus", btrc = "acLineStatus", type = "u8", c-type = "BYTE" },
+	{ name = "BatteryFlag", btrc = "batteryFlag", type = "u8", c-type = "BYTE" },
+	{ name = "BatteryLifePercent", btrc = "batteryLifePercent", type = "u8", c-type = "BYTE" },
+	{ name = "SystemStatusFlag", btrc = "systemStatusFlag", type = "u8", c-type = "BYTE" },
+]
+
+[[native.bindings.records]]
+name = "WinSystemInfo"
+c-type = "SYSTEM_INFO"
+by-value = true
+fields = [
+	{ name = "dwPageSize", btrc = "pageSize", type = "u32" },
+	{ name = "dwNumberOfProcessors", btrc = "processorCount", type = "u32" },
+]
+
+[[native.bindings.records]]
+name = "WinOverlapped"
+c-type = "OVERLAPPED"
+fields = [
+	{ name = "Offset", btrc = "offsetLow", type = "u32", c-type = "DWORD" },
+	{ name = "OffsetHigh", btrc = "offsetHigh", type = "u32", c-type = "DWORD" },
+]
+
+[[native.bindings.records]]
+name = "WinByHandleFileInfo"
+c-type = "BY_HANDLE_FILE_INFORMATION"
+by-value = true
+fields = [
+	{ name = "dwFileAttributes", btrc = "fileAttributes", type = "u32" },
+	{ name = "ftCreationTime.dwLowDateTime", btrc = "createdLow", type = "u32" },
+	{ name = "ftCreationTime.dwHighDateTime", btrc = "createdHigh", type = "u32" },
+	{ name = "ftLastWriteTime.dwLowDateTime", btrc = "writeLow", type = "u32" },
+	{ name = "ftLastWriteTime.dwHighDateTime", btrc = "writeHigh", type = "u32" },
+	{ name = "nFileSizeHigh", btrc = "sizeHigh", type = "u32" },
+	{ name = "nFileSizeLow", btrc = "sizeLow", type = "u32" },
+	{ name = "dwVolumeSerialNumber", btrc = "volume", type = "u32" },
+	{ name = "nFileIndexHigh", btrc = "indexHigh", type = "u32" },
+	{ name = "nFileIndexLow", btrc = "indexLow", type = "u32" },
+]
+
+[[native.bindings.records]]
+name = "WinFileAttrData"
+c-type = "WIN32_FILE_ATTRIBUTE_DATA"
+view = true
+fields = [
+	{ name = "dwFileAttributes", btrc = "fileAttributes", type = "u32", c-type = "DWORD" },
+	{ name = "ftLastWriteTime.dwLowDateTime", btrc = "writeLow", type = "u32", c-type = "DWORD" },
+	{ name = "ftLastWriteTime.dwHighDateTime", btrc = "writeHigh", type = "u32", c-type = "DWORD" },
+	{ name = "nFileSizeHigh", btrc = "sizeHigh", type = "u32", c-type = "DWORD" },
+	{ name = "nFileSizeLow", btrc = "sizeLow", type = "u32", c-type = "DWORD" },
+]
+
+[[native.bindings.records]]
+name = "WinUnsignedLarge"
+c-type = "ULARGE_INTEGER"
+by-value = true
+fields = [{ name = "QuadPart", btrc = "quadPart", type = "u64", c-type = "ULONGLONG" }]
+
+[[native.bindings.records]]
+name = "WinIoStatus"
+c-type = "IO_STATUS_BLOCK"
+view = true
+fields = [{ name = "Information", btrc = "information", type = "u64", c-type = "ULONG_PTR" }]
+
+[[native.bindings.records]]
+name = "WinObjectName"
+c-type = "UNICODE_STRING"
+view = true
+fields = [
+	{ name = "Length", btrc = "nameBytes", type = "u16", c-type = "USHORT" },
+	{ name = "MaximumLength", btrc = "roomBytes", type = "u16", c-type = "USHORT" },
+	{ name = "Buffer", btrc = "name", kind = "wstr_ptr", c-type = "PWSTR" },
+]
+
+[[native.bindings.records]]
+name = "WinObject"
+c-type = "OBJECT_ATTRIBUTES"
+view = true
+fields = [
+	{ name = "Length", btrc = "size", type = "u32", c-type = "ULONG" },
+	{ name = "RootDirectory", btrc = "folder", kind = "handle", handle = "WinHandle", write-only = true, c-type = "HANDLE" },
+	{ name = "ObjectName", btrc = "name", kind = "view", view = "WinObjectNameView", write-only = true, c-type = "UNICODE_STRING *" },
+]
+
+[[native.bindings.records]]
+name = "WinRenameInfo"
+c-type = "FILE_RENAME_INFO"
+view = true
+fields = [{ name = "FileNameLength", btrc = "nameBytes", type = "u32", c-type = "DWORD" }]
+
+[[native.bindings.records]]
+name = "WinSecurityAttributes"
+c-type = "SECURITY_ATTRIBUTES"
+fields = [
+	{ name = "nLength", btrc = "length", type = "u32", c-type = "DWORD" },
+	{ name = "lpSecurityDescriptor", btrc = "descriptor", kind = "handle", handle = "WinSecurityDescriptor", c-type = "LPVOID", write-only = true },
+]
+
+[[native.bindings]]
+module = "Library.System.RawWinProc"
+os = ["windows"]
+conventions = "win_proc"
+conventions-file = "win_proc.btrd"
+sdk-header = ["windows.h", "tlhelp32.h"]
+symbols = [
+	"CreateFileW", "CreateNamedPipeW", "CreateEventW", "ReadFile", "WriteFile",
+	"GetOverlappedResult", "CancelIoEx", "SetHandleInformation",
+	"CreateProcessW", "GetConsoleCP", "WaitForSingleObject", "WaitForMultipleObjects",
+	"InitializeProcThreadAttributeList", "UpdateProcThreadAttribute", "DeleteProcThreadAttributeList",
+	"PROC_THREAD_ATTRIBUTE_HANDLE_LIST", "PROC_THREAD_ATTRIBUTE_JOB_LIST", "EXTENDED_STARTUPINFO_PRESENT",
+	"CreateJobObjectW", "SetInformationJobObject", "TerminateJobObject",
+	"JobObjectExtendedLimitInformation", "JOB_OBJECT_LIMIT_BREAKAWAY_OK", "JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE",
+	"CreateToolhelp32Snapshot", "Process32FirstW", "Process32NextW", "TH32CS_SNAPPROCESS",
+	"GetExitCodeProcess", "TerminateProcess", "CloseHandle", "GetLastError",
+	"GetStdHandle", "STD_INPUT_HANDLE", "GetCurrentProcess", "DuplicateHandle", "DUPLICATE_SAME_ACCESS",
+	"GENERIC_READ", "GENERIC_WRITE", "FILE_SHARE_READ", "FILE_SHARE_WRITE", "OPEN_EXISTING", "FILE_ATTRIBUTE_NORMAL",
+	"PIPE_ACCESS_INBOUND", "PIPE_ACCESS_OUTBOUND", "PIPE_TYPE_BYTE", "PIPE_WAIT", "PIPE_REJECT_REMOTE_CLIENTS",
+	"FILE_FLAG_OVERLAPPED", "FILE_FLAG_FIRST_PIPE_INSTANCE",
+	"HANDLE_FLAG_INHERIT", "STARTF_USESTDHANDLES", "CREATE_UNICODE_ENVIRONMENT", "CREATE_NO_WINDOW",
+	"INFINITE", "WAIT_OBJECT_0", "WAIT_TIMEOUT", "WAIT_FAILED",
+	"ERROR_FILE_NOT_FOUND", "ERROR_ACCESS_DENIED", "ERROR_BROKEN_PIPE", "ERROR_NO_DATA",
+	"ERROR_BAD_EXE_FORMAT", "ERROR_DIRECTORY", "ERROR_EXE_MACHINE_TYPE_MISMATCH", "ERROR_TIMEOUT", "ERROR_IO_PENDING", "STATUS_PENDING",
+]
+
+[native.bindings.overrides.CreateFileW]
+status = "invalidWin"
+[native.bindings.overrides.CreateFileW.parameters]
+arg0 = "wide_text"
+arg3 = "nullable"
+arg6 = "nullable"
+[native.bindings.overrides.CreateNamedPipeW]
+status = "invalidWin"
+[native.bindings.overrides.CreateNamedPipeW.parameters]
+arg0 = "wide_text"
+arg7 = "nullable"
+[native.bindings.overrides.CreateEventW]
+status = "nullWin"
+[native.bindings.overrides.CreateEventW.parameters]
+arg0 = "nullable"
+arg3 = "nullable_wide_text"
+[native.bindings.overrides.CreateJobObjectW]
+status = "nullWin"
+[native.bindings.overrides.CreateJobObjectW.parameters]
+arg0 = "nullable"
+arg1 = "nullable_wide_text"
+[native.bindings.overrides.SetInformationJobObject.parameters]
+arg2 = "view:WinJobLimitsView"
+[native.bindings.overrides.CreateToolhelp32Snapshot]
+status = "invalidWin"
+# How much an overlapped read or write moved is known only when it's finished.
+[native.bindings.overrides.ReadFile.parameters]
+arg3 = "null"
+[native.bindings.overrides.WriteFile.parameters]
+arg3 = "null"
+[native.bindings.overrides.GetOverlappedResult.parameters]
+arg2 = "out"
+[native.bindings.overrides.CancelIoEx.parameters]
+arg1 = "nullable"
+[native.bindings.overrides.CreateProcessW.parameters]
+arg0 = "nullable_wide_text"
+arg1 = "nullable_wide_text"
+arg2 = "nullable"
+arg3 = "nullable"
+arg6 = "nullable_raw_buffer"
+arg7 = "nullable_wide_text"
+[native.bindings.overrides.InitializeProcThreadAttributeList]
 status = "none"
+[native.bindings.overrides.InitializeProcThreadAttributeList.parameters]
+arg0 = "nullable"
+arg3 = "inout"
+[native.bindings.overrides.UpdateProcThreadAttribute.parameters]
+arg5 = "nullable"
+arg6 = "nullable_raw_buffer"
+[native.bindings.overrides.GetExitCodeProcess.parameters]
+arg1 = "out"
+[native.bindings.overrides.GetCurrentProcess]
+status = "none"
+[native.bindings.overrides.GetConsoleCP]
+status = "none"
+[native.bindings.overrides.GetStdHandle]
+status = "invalidWin"
+[native.bindings.overrides.DuplicateHandle.parameters]
+arg3 = "out"
+
+[[native.bindings.handle-arrays]]
+name = "WinProcHandleArray"
+handle = "WinProcHandle"
+c-type = "HANDLE"
+handle-pattern = '^PVOID$'
+
+[[native.bindings.records]]
+name = "WinPointer"
+c-type = "PVOID"
+
+# Windows says at run time how many bytes an attribute list takes. Slots for pointers give it that much, aligned.
+[[native.bindings.handle-arrays]]
+name = "WinAttributeList"
+handle = "WinProcHandle"
+handle-pattern = '^LPPROC_THREAD_ATTRIBUTE_LIST$'
+handle-c-type = "LPPROC_THREAD_ATTRIBUTE_LIST"
+
+[[native.bindings.records]]
+name = "WinProcSecAttr"
+c-type = "SECURITY_ATTRIBUTES"
+alloc = false
+
+[[native.bindings.records]]
+name = "WinJobLimits"
+c-type = "JOBOBJECT_EXTENDED_LIMIT_INFORMATION"
+view = true
+fields = [
+	{ name = "BasicLimitInformation.LimitFlags", btrc = "limitFlags", type = "u32", c-type = "DWORD" },
+]
+
+[[native.bindings.records]]
+name = "WinProcessEntry"
+c-type = "PROCESSENTRY32W"
+fields = [
+	{ name = "dwSize", btrc = "size", type = "u32", c-type = "DWORD" },
+	{ name = "th32ProcessID", btrc = "processId", type = "u32", read-only = true },
+	{ name = "th32ParentProcessID", btrc = "parentProcessId", type = "u32", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "WinProcOverlapped"
+c-type = "OVERLAPPED"
+fields = [
+	{ name = "hEvent", btrc = "eventHandle", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", write-only = true },
+	{ name = "Internal", btrc = "status", type = "u64", c-type = "ULONG_PTR", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "WinStartupInfo"
+c-type = "STARTUPINFOEXW"
+handle-pattern = '^LPSTARTUPINFOW$'
+handle-c-type = "LPSTARTUPINFOW"
+fields = [
+	{ name = "lpAttributeList", btrc = "attributes", kind = "handle", handle = "WinAttributeList", c-type = "LPPROC_THREAD_ATTRIBUTE_LIST", write-only = true },
+	{ name = "StartupInfo.cb", btrc = "cb", type = "u32", c-type = "DWORD" },
+	{ name = "StartupInfo.dwFlags", btrc = "flags", type = "u32", c-type = "DWORD" },
+	{ name = "StartupInfo.hStdInput", btrc = "stdInput", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", write-only = true },
+	{ name = "StartupInfo.hStdOutput", btrc = "stdOutput", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", write-only = true },
+	{ name = "StartupInfo.hStdError", btrc = "stdError", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", write-only = true },
+]
+
+[[native.bindings.records]]
+name = "WinProcessInfo"
+c-type = "PROCESS_INFORMATION"
+fields = [
+	{ name = "hProcess", btrc = "processHandle", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", read-only = true },
+	{ name = "hThread", btrc = "threadHandle", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", read-only = true },
+	{ name = "dwProcessId", btrc = "processId", type = "u32", read-only = true },
+	{ name = "dwThreadId", btrc = "threadId", type = "u32", read-only = true },
+]
+
+[[native.bindings]]
+module = "Library.System.RawWinMapping"
+os = ["windows"]
+conventions = "win_map"
+conventions-file = "win_map.btrd"
+sdk-header = ["windows.h"]
+symbols = [
+	"CreateFileW", "GetFileInformationByHandle", "CreateFileMappingW", "MapViewOfFile",
+	"GENERIC_READ", "FILE_SHARE_READ", "FILE_SHARE_WRITE", "FILE_SHARE_DELETE", "OPEN_EXISTING",
+	"FILE_ATTRIBUTE_DIRECTORY", "FILE_FLAG_BACKUP_SEMANTICS", "PAGE_READONLY", "FILE_MAP_READ",
+]
+
+[native.bindings.overrides.CreateFileW]
+status = "invalidWin"
+[native.bindings.overrides.CreateFileW.parameters]
+arg0 = "wide_text"
+arg3 = "nullable"
+arg6 = "nullable"
+[native.bindings.overrides.GetFileInformationByHandle.parameters]
+arg1 = "out"
+[native.bindings.overrides.CreateFileMappingW]
+status = "nullWin"
+[native.bindings.overrides.CreateFileMappingW.parameters]
+arg1 = "nullable"
+arg5 = "nullable_wide_text"
+[native.bindings.overrides.MapViewOfFile]
+status = "nullWin"
+length = "arg4"
+
+[[native.bindings.records]]
+name = "WinByHandleFileInfo"
+c-type = "BY_HANDLE_FILE_INFORMATION"
+by-value = true
+fields = [
+	{ name = "dwFileAttributes", btrc = "fileAttributes", type = "u32" },
+	{ name = "nFileSizeHigh", btrc = "sizeHigh", type = "u32" },
+	{ name = "nFileSizeLow", btrc = "sizeLow", type = "u32" },
+]
+
+[[native.bindings.records]]
+name = "WinSecurityAttributes"
+c-type = "SECURITY_ATTRIBUTES"
+alloc = false
+
+[[native.bindings]]
+module = "Library.System.RawEnviron"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["unistd.h"]
+symbols = ["environ"]
+
+[native.bindings.overrides.environ]
+result = "str_array"
+
+# What the C library still holds for its open files: Core's Console writes through it.
+[[native.bindings]]
+module = "Library.System.RawStdio"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix"
+sdk-header = ["stdio.h"]
+symbols = ["fflush"]
+
+[native.bindings.overrides.fflush.parameters]
+arg0 = "nullable"
+
+[[native.bindings]]
+module = "Library.System.RawStdio"
+os = ["windows"]
+conventions = "win_pseudo"
+conventions-file = "win_pseudo.btrd"
+sdk-header = ["stdio.h"]
+symbols = ["fflush"]
+
+[native.bindings.overrides.fflush]
+status = "nonZero"
+[native.bindings.overrides.fflush.parameters]
+arg0 = "nullable"
+
+[[native.bindings]]
+module = "Library.System.RawWinPseudo"
+os = ["windows"]
+conventions = "win_pseudo"
+conventions-file = "win_pseudo.btrd"
+sdk-header = ["windows.h", "processthreadsapi.h", "psapi.h"]
+symbols = [
+	"GetCurrentProcess", "GetProcessMemoryInfo", "GetProcessTimes",
+	"GetStdHandle", "GetFileType", "GetConsoleMode", "SetConsoleMode", "ReadConsoleW", "WriteConsoleW", "ReadFile", "WriteFile",
+	"STD_INPUT_HANDLE", "STD_OUTPUT_HANDLE", "STD_ERROR_HANDLE", "FILE_TYPE_CHAR",
+	"ENABLE_PROCESSED_OUTPUT", "ENABLE_VIRTUAL_TERMINAL_PROCESSING",
+	"CreateWaitableTimerExW", "SetWaitableTimer", "WaitForSingleObject", "CloseHandle",
+	"CREATE_WAITABLE_TIMER_HIGH_RESOLUTION", "TIMER_MODIFY_STATE", "INFINITE", "WAIT_OBJECT_0",
+]
+
+[native.bindings.overrides.CreateWaitableTimerExW]
+status = "none"
+parameters = { lpTimerAttributes = "null", lpTimerName = "null" }
+[native.bindings.overrides.SetWaitableTimer]
+parameters = { pfnCompletionRoutine = "null", lpArgToCompletionRoutine = "null" }
+[native.bindings.overrides.GetProcessTimes.parameters]
+arg1 = "out"
+arg2 = "out"
+arg3 = "out"
+arg4 = "out"
+[native.bindings.overrides.GetCurrentProcess]
+status = "none"
+[native.bindings.overrides.GetStdHandle]
+status = "none"
+[native.bindings.overrides.GetConsoleMode.parameters]
+arg1 = "out"
+# Both count UTF-16 units, and take the buffer as `void *`.
+[native.bindings.overrides.ReadConsoleW.parameters]
+arg1 = "raw_buffer"
+arg3 = "out"
+arg4 = "nullable"
+[native.bindings.overrides.WriteConsoleW.parameters]
+arg1 = "raw_buffer"
+arg3 = "out"
+arg4 = "nullable_raw_buffer"
+[native.bindings.overrides.ReadFile.parameters]
+arg3 = "out"
+arg4 = "nullable"
+[native.bindings.overrides.WriteFile.parameters]
+arg3 = "out"
+arg4 = "nullable"
+
+[[native.bindings.records]]
+name = "WinProcessMemoryCounters"
+c-type = "PROCESS_MEMORY_COUNTERS"
+handle-pattern = '^(?:PPROCESS_MEMORY_COUNTERS|_?PROCESS_MEMORY_COUNTERS\s*\*)$'
+handle-c-type = "PPROCESS_MEMORY_COUNTERS"
+fields = [
+	{ name = "cb", btrc = "cb", type = "u32", c-type = "DWORD" },
+	{ name = "WorkingSetSize", btrc = "workingSetSize", type = "i64", read-only = true },
+	{ name = "PeakWorkingSetSize", btrc = "peakWorkingSetSize", type = "i64", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "WinDueTime"
+c-type = "LARGE_INTEGER"
+by-value = true
+fields = [{ name = "QuadPart", btrc = "hundredNanos", type = "i64", c-type = "LONGLONG" }]
+
+[[native.bindings.records]]
+name = "WinProcFileTime"
+c-type = "FILETIME"
+by-value = true
+fields = [
+	{ name = "dwLowDateTime", btrc = "low", type = "u32" },
+	{ name = "dwHighDateTime", btrc = "high", type = "u32" },
+]
+
+[[native.bindings.records]]
+name = "WinPipeOverlapped"
+c-type = "OVERLAPPED"
+alloc = false

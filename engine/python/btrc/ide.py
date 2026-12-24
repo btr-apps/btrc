@@ -108,12 +108,6 @@ class IdeWorkspace:
         eng.change(("file", real), d)
         return real
 
-    def open(self, path: str | Path, text: str) -> None:
-        self.set_buffer(path, text)
-
-    def change(self, path: str | Path, text: str) -> None:
-        self.set_buffer(path, text)
-
     def close(self, path: str | Path) -> None:
         self.set_buffer(path, None)
 
@@ -188,7 +182,7 @@ class IdeWorkspace:
         visible, table, all_vars = self.query(("types", real)), self.query(("table",)), self.query(("variables", real))
         fns = {m: f for m in mentions["Function"] if (f := self.query(("names", real, m, *named_arg)))}
         vrs = {w: all_vars[w] for w in mentions["TypeName"] if w in all_vars}
-        if "Exhaustive" in mentions and vrs:
+        if vrs:
             vrs = {w: ({**vi, "const_value": cv} if (cv := self.query(("const value", table["names"][vi["module"]], w)))
                        is not None else vi) for w, vi in vrs.items()}
         if iface.get("static_fields") and vrs:

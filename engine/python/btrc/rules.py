@@ -15,11 +15,11 @@ since the same facts say what is in it: see @virtual and @synthesized(virtualTab
 
 from collections.abc import Callable
 
-from . import effects, layout, ownership
+from . import captures, constant_rules, effects, elements, layout, ownership
 from .intervals import check_range_override, const_int, constant
-from .flow_analysis import analyze_captures, ends, every
+from .flow_analysis import ends, every, within
 from .inference import Core
-from .loader import TYPE, VALUE
+from .loader import TYPE
 from .reader import Parameter
 from .symbol_table import CheckError, Local, Word
 from .types import Checker
@@ -34,7 +34,9 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
         if checker.table.owner is not None:
             replaces(checker, declaration)
     if checker.has_lambdas:
-        analyze_captures(declaration, checker.types)
+        checker.lasting = captures.Captures(checker, declaration).lasting(declaration)
+    elements.change(checker, declaration)
+    elements.read_in_place(checker, declaration)
     if checker.has_exhaustive:
         check_exhaustive(checker, declaration)
     if checker.has_handles:
@@ -51,12 +53,17 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
                 if isinstance(value, Core):
                     constant(value, types=checker.types, allow_ctor=True)
                     refs: list[str] = []
+                    stored = checker.target.emit(declared, checker.types).template.slots  # it is defined as data
+                    message = ("this constant is stored in the program, so its value is written out: numbers and other "
+                               "constants, or structs and arrays of them")
                     try:
-                        constant(value, types=checker.types, allow_ctor=True,
-                                 req_cat=layout.static_init_cat(checker.language, checker.target),
-                                 target=checker.target, refs=refs)
+                        constant(value, message=message, types=checker.types, allow_ctor=True,
+                                 req_cat=constant_rules.static_init_cat(checker.language, checker.target),
+                                 target=checker.target, refs=None if stored else refs)
                         return True, sorted(set(refs))
                     except CheckError:
+                        if stored:
+                            raise
                         return False, []
         return None
     parameters = function.feature.parameters
@@ -118,20 +125,6 @@ def outer_return(code: Core | list) -> Core | None:
 def field_label(name: str) -> str:
     """The user-facing name of a field (or of a synthetic backing field `Owner.prop.slot`)."""
     return name.split(".")[1] if "." in name else name
-
-
-def within(core: Core, wanted: Callable[[Parameter], bool]) -> Core | None:
-    """The node that this node is, or wraps, which has a parameter that `wanted` holds for."""
-    if core.values is None or core.feature.kind == VALUE:
-        return None
-    if any(wanted(parameter) for parameter in core.feature.parameters):
-        return core
-    for value in core.values:
-        for each in value if isinstance(value, list) else [value]:
-            found = isinstance(each, Core) and within(each, wanted)
-            if found:
-                return found
-    return None
 
 
 def assigned_field(nodes: list[Core], read: Core, own_type) -> str | None:
@@ -298,8 +291,7 @@ def check_override(checker: Checker, type, word: Word, own: dict, inherited, rep
         raise CheckError(word, "E0128", f"'{word.text}' must match '{word.text}' of '{inherited.word}': {detail}")
     if overrides and replaced is not None:
         checker.replaced.append(((inherited, replaced), (type, own)))
-        effects.check_override(word, own.get("forbids", ()), own.get("effects", ()),
-                               replaced.get("forbids", ()), replaced.get("effects", ()), inherited.word)
+        effects.check_override(checker.language, word, own, replaced, inherited.word)
         ownership.check_override(checker.language, word, own, replaced, inherited.word)
         check_range_override(word, own, replaced, inherited.word)
 
@@ -371,7 +363,7 @@ def inherits(checker: Checker, core: Core) -> None:
             raise CheckError(name, "E0129", f"'{type.word}' can't inherit from itself")
     layout.check_value_cycle(types, type, name)
     seen_vals, mem_kinds = {}, {p.kind for p in parameters if p.takes == "code"}
-    static_cat = layout.static_init_cat(language, checker.target)
+    static_cat = constant_rules.static_init_cat(language, checker.target)
     for node in every(core):
         if node.feature.kind in mem_kinds and "Variable" in node.feature.declares:
             vp = next((p for p in node.feature.parameters if p.has("declares") and p.takes == "Variable"), None)
@@ -380,6 +372,7 @@ def inherits(checker: Checker, core: Core) -> None:
                     vt = types.get(v.type) if v.type else None
                     strict = static_cat is not None and (
                         (vp is not None and not vp.has("immutable"))
+                        or (checker.target is not None and "statics" in checker.target.emit(node, types).named)
                         or (vt is not None and static_cat in vt.categories))
                     constant(v, types=types, allow_ctor=True,
                              req_cat=static_cat if strict else node.feature.generics.get(p.kind),
@@ -431,8 +424,7 @@ def inherits(checker: Checker, core: Core) -> None:
             if declaring not in chain:
                 checker.replaced.append(((declaring, function), used))
                 w = Word(word, name.token, name.expansion)
-                effects.check_override(w, used[1].get("forbids", ()), used[1].get("effects", ()),
-                                       function.get("forbids", ()), function.get("effects", ()), declaring.word)
+                effects.check_override(checker.language, w, used[1], function, declaring.word)
                 ownership.check_override(checker.language, w, used[1], function, declaring.word)
                 check_range_override(w, used[1], function, declaring.word)
             if slot is not None and emit_vt:

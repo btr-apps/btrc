@@ -44,7 +44,8 @@ public struct ZipEntry {
 		self.entryLocalHeaderOffset = localHeaderOffset;
 	}
 
-	/// Archive entry path.
+	/// Archive entry path, with the bytes that the archive has. Most are UTF-8, but older programs write the name as
+	/// their system had it: see `string.fromSystemBytes`.
 	@inline @realtime public string name { get => self.entryName; }
 
 	/// ZIP compression method (`ZIP_METHOD_STORE` or `ZIP_METHOD_DEFLATE`).
@@ -70,7 +71,7 @@ public struct ZipEntry {
 
 /// Pure-btrc ZIP archive reader supporting Store (0) and Deflate (8) entries with Zip-Slip and bounds protection.
 public class ZipReader {
-	MemoryRange<u8> data;
+	private MemoryRange<u8> data;
 	Vector<ZipEntry> list;
 	Map<string, i64> byName;
 
@@ -170,7 +171,7 @@ public class ZipReader {
 			if (file.compressedSize == 0xFFFFFFFF || file.uncompressedSize == 0xFFFFFFFF || entry.localFileOffset == 0xFFFFFFFF) {
 				throw CompressionError("ZIP64 entries are not supported");
 			}
-			string name = directory.readString(i64(file.nameLength));
+			string name = string.fromSystemBytes(directory.readBytes(i64(file.nameLength)));
 			directory.skip(i64(file.extraLength) + i64(entry.commentLength));
 			if (!allowUnsafePaths && !ZipReader.isSafeEntryName(name)) {
 				throw CompressionError(f"unsafe ZIP entry path: {name}");
@@ -251,7 +252,7 @@ public class ZipReader {
 		return self.readEntryData(e);
 	}
 
-	/// Extracts entry `name` as a UTF-8 string.
+	/// Extracts entry `name` as text. Throws `EncodingError` if it is no UTF-8.
 	public string readText(string name) {
 		MemoryRange<u8> bytes = self.readEntry(name);
 		return string.fromBytes(bytes);

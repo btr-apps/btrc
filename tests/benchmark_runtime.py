@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from manifests import manifest
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = """import Library.Core.Collections.Array;
@@ -128,6 +129,22 @@ i64 run(string name, i64 items, i64 rounds) {
 		} else if (name == "copy 64 bytes") {
 			others.tryCopyRange(0, bytes, 0, items * 64);
 			sum += i64(others[round % items]);
+		} else if (name == "slice a range") {
+			for (i64 i = 0; i < items; i += 1) {
+				MemoryRange<u8> part = others.slice(i * 64, 64);
+				sum += i64(part[round & 63]);
+			}
+		} else if (name == "multiply 128 bits") {
+			u64 mixed = u64(round);
+			for (i64 i = 0; i < items; i += 1) {
+				var (high, low) = Math.mulU64Wide(mixed + u64(i), 0x9E3779B97F4A7C15);
+				mixed = high ^ low;
+			}
+			sum += i64(mixed & 1);
+		} else if (name == "round to whole") {
+			f64 total = 0.0;
+			for (i64 i = 0; i < items; i += 1) { total += Math.round(f64(i) * 0.37 + f64(round)); }
+			sum += i64(total);
 		}
 	}
 	return sum;
@@ -140,7 +157,8 @@ void main() {
 """
 CASES = ("new object", "new chain", "new vector", "Vector push", "Vector set number", "Vector set object",
          "Vector set string", "Array set number", "Map set", "Map get", "new map", "f-string", "text + text", "find text",
-         "FlatIntMap set", "Deque turn", "sort", "xor 64 bytes", "add 16 u32 BE", "add 21 u24 LE", "copy 64 bytes")
+         "FlatIntMap set", "Deque turn", "sort", "xor 64 bytes", "add 16 u32 BE", "add 21 u24 LE", "copy 64 bytes",
+         "slice a range", "multiply 128 bits", "round to whole")
 BUILD = """import json, sys
 from btrc.build import build
 made = build(sys.argv[1], sys.argv[2], jobs=int(sys.argv[3]), profile="release")
@@ -152,8 +170,8 @@ def executable(tree: Path, folder: Path, jobs: int) -> str:
     """The benchmark program, built by a tree's own compiler with its own library."""
     package = folder / "Benchmark"
     package.mkdir(parents=True)
-    (package / "package.btrd").write_text(
-        f'package Benchmark;\n@path("{tree / "stdlib" / "Core"}")\ndependency Library.Core;\n')
+    (package / "btrc.toml").write_text(
+        manifest("Benchmark", folders={"Library.Core": tree / "stdlib" / "Core"}))
     (package / "Main.btrc").write_text(PROGRAM)
     ran = subprocess.run([sys.executable, "-B", "-c", BUILD, str(package), str(folder / "store"), str(jobs)],
                          capture_output=True, text=True, cwd=tree, env=os.environ | {"PYTHONPATH": "engine/python"})

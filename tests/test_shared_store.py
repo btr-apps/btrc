@@ -23,6 +23,7 @@ from test_build import ROOT, build
 from btrc import bind_gen
 from btrc.build import alone, executable_on_path
 from btrc.run import Run
+from manifests import manifest
 
 BUILD = ("import sys\nsys.path.insert(0, sys.argv[1])\nfrom btrc.build import build\n"
          "result = build(sys.argv[2], sys.argv[3])\nprint(*result.diagnostics, sep='\\n', end='')\n"
@@ -41,7 +42,7 @@ class SharedStore(unittest.TestCase):
         self.package = self.root / "Hello"
         self.waits = f"waiting for another build of {self.package}\n"
         self.package.mkdir()
-        (self.package / "package.btrd").write_text("package Hello;\n\ndependency Library.Core;\n")
+        (self.package / "btrc.toml").write_text(manifest("Hello", "Library.Core"))
         self.says("hello")
 
     def says(self, word: str, package: Path | None = None) -> None:
@@ -176,10 +177,10 @@ class SharedStore(unittest.TestCase):
         for name, value in (("first", 1), ("second", 2)):
             made = self.root / name
             made.mkdir()
-            (made / "package.btrd").write_text("package Shapes;\n")
+            (made / "btrc.toml").write_text(manifest("Shapes"))
             (made / "Sides.btrc").write_text(f"public i64 sides() {{\n\treturn {value};\n}}\n")
-        (self.package / "package.btrd").write_text(
-            'package Hello;\n\ndependency Library.Core;\n@path("../shapes")\ndependency Shapes;\n')
+        (self.package / "btrc.toml").write_text(
+            manifest("Hello", "Library.Core", folders={"Shapes": "../shapes"}))
         (self.package / "Program.btrc").write_text(
             "import Shapes.Sides;\n\nvoid main() {\n\tConsole.print(sides());\n}\n")
         link = self.root / "shapes"
@@ -192,15 +193,15 @@ class SharedStore(unittest.TestCase):
     # A package that was built before sees what a new one does.
     def test_another_folder_of_the_stdlib_takes_a_name(self):
         checkout = self.checkout("btrc")
-        (self.package / "package.btrd").write_text(
-            "package Hello;\n\ndependency Library.Core;\ndependency Library.Shapes;\n")
+        (self.package / "btrc.toml").write_text(
+            manifest("Hello", "Library.Core", "Library.Shapes"))
         (self.package / "Program.btrc").write_text(
             "import Library.Shapes.Sides;\n\nvoid main() {\n\tConsole.print(sides());\n}\n")
         said = []
         for folder, value in (("Shapes", 1), ("Shapes2", 2)):
             made = checkout / "stdlib" / folder
             made.mkdir()
-            (made / "package.btrd").write_text("package Library.Shapes;\n")
+            (made / "btrc.toml").write_text(manifest("Library.Shapes"))
             (made / "Sides.btrc").write_text(f"public i64 sides() {{\n\treturn {value};\n}}\n")
             said.append(subprocess.run([self.built_by(checkout)], capture_output=True, text=True, timeout=10).stdout)
         self.assertEqual(said, ["1\n", "2\n"])
@@ -439,9 +440,9 @@ class SharedStore(unittest.TestCase):
     def test_a_file_beside_the_sources_of_a_dependency(self):
         shapes = self.root / "Shapes"
         shapes.mkdir()
-        (shapes / "package.btrd").write_text("package Shapes;\n")
-        with (self.package / "package.btrd").open("a") as file:
-            file.write('\n@path("../Shapes")\ndependency Shapes;\n')
+        (shapes / "btrc.toml").write_text(manifest("Shapes"))
+        with (self.package / "btrc.toml").open("a") as file:
+            file.write('Shapes = { path = "../Shapes" }\n')
         self.assertEqual(self.prints(), "hello")
         (shapes / ".Sides.btrc.swp").write_text("")
         with mock.patch(WORK, side_effect=AssertionError("it isn't as it was")):

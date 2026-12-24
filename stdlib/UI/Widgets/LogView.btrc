@@ -5,14 +5,15 @@
 //! back keeps what they read in place until they scroll to the end again or turn the switch on.
 
 import Library.Core.Pools.RingWindow;
+import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layouts.Widget;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ElementPool;
 import Library.UI.Virtual.Viewport;
+import Library.UI.Virtual.ViewportMode;
 import Library.UI.Virtual.VirtualIndex;
 
 const u32 LOG_ROW_TEMPLATE_ID = 5;
@@ -44,11 +45,11 @@ public struct LogEntry {
 
 /// Virtualized streaming log viewer backed by a fixed-capacity `RingWindow` and follow-tail toggle.
 public class LogView implements IUiWidget, IVirtualView {
-	u64 rootH;
-	u64 searchH;
-	u64 followSwH;
-	u64 countLblH;
-	u64 vpH;
+	u64 rootH = 0;
+	u64 searchH = 0;
+	u64 followSwH = 0;
+	u64 countLblH = 0;
+	u64 vpH = 0;
 	Viewport viewport;
 	RingWindow<LogEntry> ring;
 	Vector<LogEntry> filtered;
@@ -70,56 +71,12 @@ public class LogView implements IUiWidget, IVirtualView {
 		self.ring = RingWindow<LogEntry>(ringCapacity);
 		self.filtered = Vector<LogEntry>();
 
-		u64 root = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "root"));
-		u64 bar = host.createNode(ControlKind.Toolbar, scopedTag(tagPrefix, "toolbar"));
-		u64 search = host.createNode(ControlKind.SearchField, scopedTag(tagPrefix, "filter"));
-		u64 follow = host.createNode(ControlKind.Switch, scopedTag(tagPrefix, "followTail"));
-		u64 countLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "count"));
-		u64 vpNode = host.createNode(ControlKind.Viewport, scopedTag(tagPrefix, "vp"));
-
-		self.rootH = root;
-		self.searchH = search;
-		self.followSwH = follow;
-		self.countLblH = countLbl;
-		self.vpH = vpNode;
-
-		host.tree.setFlexGrow(root, 1.0);
-		Vector<GridTrack> rCols = Vector<GridTrack>(1);
-		rCols.push(GridTrack.fr(1.0));
-		Vector<GridTrack> rRows = Vector<GridTrack>(2);
-		rRows.push(GridTrack.fixed(34.0));
-		rRows.push(GridTrack.fr(1.0));
-		host.tree.setGridTrackColumns(root, rCols, 0.0);
-		host.tree.setGridTrackRows(root, rRows, 4.0);
-
-		host.tree.setHorizontal(bar, true);
-		host.tree.setGap(bar, 8.0);
-		host.tree.setPadding(bar, 8.0, 4.0, 8.0, 4.0);
-		host.tree.setGridPlacement(bar, 0, 0, 1, 1);
-
-		host.tree.setPlaceholder(search, "Filter logs...");
-		host.tree.setFlexGrow(search, 1.0);
-		host.tree.setChecked(follow, true);
-		host.tree.setTitle(follow, "Follow");
-		host.tree.setText(countLbl, "0");
-		host.tree.setFontSize(countLbl, f64(typeScaleSize(TypeScale.Caption)));
-
-		host.tree.setViewportMode(vpNode, ViewportMode.ScrollY);
-		host.tree.setGridPlacement(vpNode, 0, 1, 1, 1);
-
-		host.appendChild(root, bar);
-		host.appendChild(bar, search);
-		host.appendChild(bar, follow);
-		host.appendChild(bar, countLbl);
-		host.appendChild(root, vpNode);
-
 		ElementPool pool = ElementPool();
-		string pfx = tagPrefix;
 		f64 rh = rowHeight;
-		pool.registerTemplate(LOG_ROW_TEMPLATE_ID, (ControlHost h, u64 container, i64 slotIdx) => {
-			u64 row = h.createNode(ControlKind.Grid, scopedTag(pfx, f"log_{slotIdx}"));
-			u64 lvl = h.createNode(ControlKind.Label, scopedTag(pfx, f"log_{slotIdx}_lvl"));
-			u64 msg = h.createNode(ControlKind.Label, scopedTag(pfx, f"log_{slotIdx}_msg"));
+		pool.registerTemplate(LOG_ROW_TEMPLATE_ID, ControlKind.Grid, scopedTag(tagPrefix, "log"), (ControlHost h, PoolSlot slot) => {
+			u64 row = slot.rootHandle;
+			u64 lvl = slot.addPart(h, ControlKind.Label, "lvl");
+			u64 msg = slot.addPart(h, ControlKind.Label, "msg");
 			h.tree.setPreferredSize(row, 0.0, rh);
 			Vector<GridTrack> cols = Vector<GridTrack>(2);
 			cols.push(GridTrack.fixed(56.0));
@@ -130,15 +87,8 @@ public class LogView implements IUiWidget, IVirtualView {
 			h.tree.setGridTrackRows(row, rows, 0.0);
 			h.tree.setGridPlacement(lvl, 0, 0, 1, 1);
 			h.tree.setGridPlacement(msg, 1, 0, 1, 1);
-			h.tree.setFontSize(lvl, f64(typeScaleSize(TypeScale.Caption)));
-			h.tree.setFontSize(msg, f64(typeScaleSize(TypeScale.Caption)));
-			h.appendChild(row, lvl);
-			h.appendChild(row, msg);
-			h.appendChild(container, row);
-			Vector<u64> parts = Vector<u64>(2);
-			parts.push(lvl);
-			parts.push(msg);
-			return PoolSlot(LOG_ROW_TEMPLATE_ID, slotIdx, row, parts);
+			h.tree.setFontSize(lvl, f64(typeScaleSize(Font.Caption)));
+			h.tree.setFontSize(msg, f64(typeScaleSize(Font.Caption)));
 		}, (ControlHost h, PoolSlot slot) => {
 			u64 lv = slot.partHandle(0);
 			if (h.tree.isValid(lv)) {
@@ -150,25 +100,47 @@ public class LogView implements IUiWidget, IVirtualView {
 			}
 		});
 		self.viewport = Viewport(ViewportMode.ScrollY, VirtualIndex.uniform(0, rowHeight), pool, LOG_ROW_TEMPLATE_ID, 480.0, 300.0, overscan, host.backingScale, 1, 0.0);
-		followScroll(host, vpNode, self);
+		self.rootH = host.createChild(parentHandle, ControlKind.Grid, scopedTag(tagPrefix, "root"), (root) => self.fillRoot(host, root));
+	}
 
-		WeakControlHostRef weakHost = WeakControlHostRef(host);
-		host.onToggled(follow, (u64 _h, bool checked) => {
-			ControlHost? liveHost = weakHost.value;
+	private void fillRoot(ControlHost host, u64 root) {
+		host.tree.setFlexGrow(root, 1.0);
+		host.tree.setGridTrackColumns(root, [GridTrack.fr(1.0)], 0.0);
+		host.tree.setGridTrackRows(root, [GridTrack.fixed(34.0), GridTrack.fr(1.0)], 4.0);
+
+		u64 bar = host.createChild(root, ControlKind.Toolbar, scopedTag(self.prefix, "toolbar"));
+		host.tree.setHorizontal(bar, true);
+		host.tree.setGap(bar, 8.0);
+		host.tree.setPadding(bar, 8.0, 4.0, 8.0, 4.0);
+		host.tree.setGridPlacement(bar, 0, 0, 1, 1);
+
+		self.searchH = host.createChild(bar, ControlKind.SearchField, scopedTag(self.prefix, "filter"));
+		host.tree.setPlaceholder(self.searchH, "Filter logs...");
+		host.tree.setFlexGrow(self.searchH, 1.0);
+		self.followSwH = host.createChild(bar, ControlKind.Switch, scopedTag(self.prefix, "followTail"));
+		host.tree.setChecked(self.followSwH, true);
+		host.tree.setTitle(self.followSwH, "Follow");
+		self.countLblH = host.createChild(bar, ControlKind.Label, scopedTag(self.prefix, "count"));
+		host.tree.setText(self.countLblH, "0");
+		host.tree.setFontSize(self.countLblH, f64(typeScaleSize(Font.Caption)));
+
+		self.vpH = host.createChild(root, ControlKind.Viewport, scopedTag(self.prefix, "vp"));
+		host.tree.setViewportMode(self.vpH, ViewportMode.ScrollY);
+		host.tree.setGridPlacement(self.vpH, 0, 1, 1, 1);
+		followScroll(host, self.vpH, self);
+
+		host.onToggled(self.followSwH, (u64 _h, bool checked) => {
+			ControlHost? liveHost = @weak(host);
 			if (liveHost != null) {
 				self.setFollowTail(liveHost, checked);
 			}
 		});
-		host.onTextChanged(search, (u64 _h, string text) => {
-			ControlHost? liveHost = weakHost.value;
+		host.onTextChanged(self.searchH, (u64 _h, string text) => {
+			ControlHost? liveHost = @weak(host);
 			if (liveHost != null) {
 				self.setFilter(liveHost, text);
 			}
 		});
-
-		if (parentHandle != null) {
-			host.appendChild(parentHandle, root);
-		}
 	}
 
 	@inline @realtime public u64 rootHandle { get => self.rootH; }
@@ -203,7 +175,6 @@ public class LogView implements IUiWidget, IVirtualView {
 		f64 reading = Math.max(0.0, self.viewport.camera.y - f64(gone) * self.rowH);
 		Rect? solved = host.layout.frame.rectOf(host.tree, self.vpH);
 		host.tree.setText(self.countLblH, f"{self.visibleEntryCount}");
-		self.viewport.index = VirtualIndex.uniform(self.visibleEntryCount, self.rowH);
 		if (solved != null && !solved.isEmpty) {
 			self.viewport.setViewportSize(solved.width, solved.height, host.backingScale);
 		} else {
@@ -213,53 +184,50 @@ public class LogView implements IUiWidget, IVirtualView {
 		self.showItems(host, false);
 	}
 
-	private void rebuildFiltered(ControlHost host, f64 viewportW = 480.0, f64 viewportH = 300.0) {
-		self.filtered.clear();
-		self.filteredHead = 0;
-		i64 n = self.ring.length;
-		for (i64 i = 0; i < n; i += 1) {
-			LogEntry e = self.ring[i];
-			if (self.filterQuery.isEmpty || e.message.contains(self.filterQuery)) {
-				self.filtered.push(e);
-			}
-		}
-		self.refreshViewportAfterFilter(host, viewportW, viewportH);
+	private static bool passes(string query, string message) {
+		return query.isEmpty || message.contains(query);
 	}
 
 	/// Appends a log entry into the bounded `RingWindow` in amortized O(1), updating filtered view incrementally.
 	/// `viewportW` and `viewportH` are the view's size until layout gives it one.
 	public void append(ControlHost host, LogLevel level, string message, i64 timestampNs = 0, f64 viewportW = 480.0, f64 viewportH = 300.0) {
-		i64 evictedSeq = -1;
-		i64 gone = 0;
-		if (self.ring.isFull && !self.ring.isEmpty) {
-			evictedSeq = self.ring[0].seq;
-		}
-		i64 seq = self.nextSeq;
-		self.nextSeq += 1;
-		LogEntry entry = LogEntry(level, message, timestampNs, seq);
-		self.ring.push(entry);
-		if (evictedSeq >= 0 && self.filteredHead < self.filtered.length && self.filtered[self.filteredHead].seq == evictedSeq) {
-			self.filteredHead += 1;
-			gone = 1;
-			if (self.filteredHead >= LOG_FILTER_COMPACT_THRESHOLD && self.filteredHead * 2 >= self.filtered.length) {
-				Vector<LogEntry> compacted = Vector<LogEntry>(self.filtered.length - self.filteredHead);
-				for (i64 i = self.filteredHead; i < self.filtered.length; i += 1) {
-					compacted.push(self.filtered[i]);
-				}
-				self.filtered = compacted;
-				self.filteredHead = 0;
-			}
-		}
-		if (self.filterQuery.isEmpty || message.contains(self.filterQuery)) {
+		i64 evictedSeq = self.ring.isFull ? self.ring[0].seq : -1;
+		LogEntry entry = LogEntry(level, message, timestampNs, self.nextSeq);
+		if (LogView.passes(self.filterQuery, message)) {
+			// This is all that needs memory, so an entry is everywhere or nowhere.
 			self.filtered.push(entry);
 		}
+		self.nextSeq += 1;
+		self.ring.push(entry);
+		i64 gone = self.filteredHead < self.filtered.length && self.filtered[self.filteredHead].seq == evictedSeq ? 1 : 0;
+		self.filteredHead += gone;
+		if (self.filteredHead >= LOG_FILTER_COMPACT_THRESHOLD && self.filteredHead * 2 >= self.filtered.length) {
+			i64 kept = self.filtered.length - self.filteredHead;
+			for (i64 i = 0; i < kept; i += 1) {
+				self.filtered[i] = self.filtered[self.filteredHead + i];
+			}
+			self.filtered.resize(kept, entry);
+			self.filteredHead = 0;
+		}
+		self.viewport.setItemCount(self.viewport.itemChange, self.visibleEntryCount, self.rowH);
 		self.refreshViewportAfterFilter(host, viewportW, viewportH, gone);
 	}
 
 	/// Updates the substring filter query and refreshes visible rows.
 	public void setFilter(ControlHost host, string query, f64 viewportW = 480.0, f64 viewportH = 300.0) {
+		// No other object is made here, so no other change of the entries comes in between.
+		Vector<LogEntry> found = Vector<LogEntry>();
+		for (i64 i = 0; i < self.ring.length; i += 1) {
+			LogEntry entry = self.ring[i];
+			if (LogView.passes(query, entry.message)) {
+				found.push(entry);
+			}
+		}
+		self.viewport.setItemCount(self.viewport.itemChange, found.length, self.rowH);
 		self.filterQuery = query;
-		self.rebuildFiltered(host, viewportW, viewportH);
+		self.filtered = found;
+		self.filteredHead = 0;
+		self.refreshViewportAfterFilter(host, viewportW, viewportH);
 	}
 
 	/// Turns following on, which goes to the end, or off. The switch in the toolbar does the same.

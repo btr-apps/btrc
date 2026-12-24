@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import jobs, loader, reader
 from .build import LANGUAGE, build
+from .manifest import MANIFEST
 from .lexer import LexError, lex, location
 from .parser import MANY, NODE, ParseError, Parser
 from .recovery import extract_doc, fmt_sig
@@ -184,7 +185,7 @@ def collect_docs(paths: list[str | Path], language: str | Path = LANGUAGE) -> li
         if p.is_dir():
             for child in sorted(p.rglob("*")):
                 if child.is_file() and child.suffix in (".btrd", suffix) and "build" not in child.relative_to(p).parts:
-                    if child.name != "package.btrd" and child.name != "schema.btrd":
+                    if child.name != "schema.btrd":
                         files.append(child)
         elif p.is_file():
             files.append(p)
@@ -243,13 +244,12 @@ def run_samples(paths: list[str | Path], store: str | Path, language: str | Path
     results: list[dict] = []
     if not samples:
         return results
-    dep_lines = [f'@path("{os.path.realpath(d)}")\ndependency {n};' for n, d in deps]
-    pkg_header = "package DocSample;\n" + ("\n".join(dep_lines) + "\n" if dep_lines else "")
+    uses = "".join(f"{json.dumps(name)} = {{ path = {json.dumps(os.path.realpath(path))} }}\n" for name, path in deps)
     suffix = f".{loaded.name}"
     with tempfile.TemporaryDirectory(prefix="btrc-docs-") as tmp:
         pkg = Path(tmp) / "DocSample"
         pkg.mkdir()
-        (pkg / "package.btrd").write_text(pkg_header)
+        (pkg / MANIFEST).write_text(f'[package]\nname = "DocSample"\n\n[dependencies]\n{uses}')
         src_file = pkg / f"Sample{suffix}"
         for sample in samples:
             if sample["mode"] == "ignore":

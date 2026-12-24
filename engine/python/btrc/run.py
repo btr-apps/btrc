@@ -52,6 +52,7 @@ class Run:
         self.last, self.graph, self.tools, self.unsure = last, ({}, []), [{}], False
         self.written, self.roots, self.watched = set(), list(inputs.roots), {p: stamp_of(p) for p in stdlib_files()}
         self.reads, self.loaded, self.generated, self.asked, self.compiler = 0, {}, {}, None, ""
+        self.others = {}
 
     def run(self, started: float, turn: int = 0) -> Result:
         steps, in_workers, value, outputs = [], 0, None, ()
@@ -77,11 +78,9 @@ class Run:
                 self.package + path[len(saved["roots"][-1]):]: [None] * 5
                 for path in saved["outputs"]} if saved else {}}
             self.compiles = bool(self.probe)
-            if self.compiles and not self.check_only:
+            if self.compiles and (self.inputs.cc or not self.check_only):
                 if self.inputs.cc is None:
-                    custom = os.environ.get("BTRC_CC", "").strip()
-                    raise BuildError("E0900", f"there's no executable C compiler '{custom}' (from BTRC_CC)" if custom
-                                     else "there's no C compiler named cc on the PATH")
+                    raise BuildError("E0900", self.no_compiler())
                 same = self.last and self.last["environment"] == self.inputs.environment and not turn
                 stamps = self.last["tools"][0] if same else {}
                 self.unsure = self.inputs.cc in stamps and all(stamp_of(path) == stamps[path] for path in stamps)
@@ -114,6 +113,12 @@ class Run:
         self.store.save()
         return Result(steps, diagnostics, executable, self.reads, self.store.lookups,
                       time.perf_counter() - started, in_workers, outputs)
+
+    @staticmethod
+    def no_compiler() -> str:
+        custom = os.environ.get("BTRC_CC", "").strip()
+        return (f"there's no executable C compiler '{custom}' (from BTRC_CC)" if custom
+                else "there's no C compiler named cc on the PATH")
 
     def setup(self) -> str:
         """Loads the language here, and returns the Python a worker runs first to load it there."""
@@ -328,6 +333,8 @@ class Run:
         yield
 
     def uses_leaf(self, root: str):
+        """The folders of the packages that a package depends on, with links resolved: another checkout of the compiler
+        has the standard library somewhere else."""
         return self.uses.get(root, [])
         yield
 

@@ -84,10 +84,7 @@ class Inputs:
         folders of the package and of the packages it depends on, with the package last."""
         self.suffixes, self.roots = tuple(suffixes), tuple(roots or self.roots)
         self.packages = [
-            (root, sorted(sources(root, root, self.suffixes)) + [
-                p for name in ("btrc.toml", "btrc.lock") if os.path.isfile(p := os.path.join(root, name))
-            ] if os.path.isdir(root) else [])
-            for root in self.roots
+            (root, sorted(sources(root, root, self.suffixes)) if os.path.isdir(root) else []) for root in self.roots
         ]
 
     def files(self, compiles: bool = True) -> list[str]:
@@ -254,12 +251,10 @@ def sources(directory: str, root: str, suffixes: tuple):
 
 
 def stdlib_files(folder: str = os.path.join(ROOT, "stdlib")) -> list[str]:
-    """Each package file under `stdlib/`, and each folder on the way there, where there can be more of them."""
-    file = os.path.join(folder, "package.btrd")
-    if os.path.isfile(file) or not os.path.isdir(folder):
-        return [file]
-    inside = sorted(each.path for each in os.scandir(folder) if each.is_dir(follow_symlinks=False))
-    return [folder, *(path for each in inside for path in stdlib_files(each) if os.path.basename(each) != "build")]
+    """The folders under `stdlib/`, each with the manifest that is in it or can come to be in it."""
+    inside = sorted(each.path for each in os.scandir(folder) if each.is_dir(follow_symlinks=False)
+                    and each.name != "build") if os.path.isdir(folder) else []
+    return [folder, os.path.join(folder, "btrc.toml"), *(path for each in inside for path in stdlib_files(each))]
 
 
 def executable_on_path(name: str) -> str | None:

@@ -61,7 +61,7 @@ public class ArithmeticError extends Error {
 
 	@proven(safeDiv => divideSignedUnchecked) @proven(nonzero => divideSignedNonZero) @inline public static T divideSigned<T : signed>(T a, T b) {
 		if (b == 0) {
-			throw ArithmeticError("division by zero");
+			return divisionByZero<T>();
 		}
 		if (b == -1) {
 			return -a;
@@ -71,14 +71,14 @@ public class ArithmeticError extends Error {
 
 	@proven(nonzero => divideUnsignedUnchecked) @inline public static T divideUnsigned<T : unsigned>(T a, T b) {
 		if (b == 0) {
-			throw ArithmeticError("division by zero");
+			return divisionByZero<T>();
 		}
 		return @divideUnchecked(a, b);
 	}
 
 	@proven(safeDiv => remainderSignedUnchecked) @proven(nonzero => remainderSignedNonZero) @inline public static T remainderSigned<T : signed>(T a, T b) {
 		if (b == 0) {
-			throw ArithmeticError("remainder by zero");
+			return remainderByZero<T>();
 		}
 		if (b == -1) {
 			return 0;
@@ -88,14 +88,26 @@ public class ArithmeticError extends Error {
 
 	@proven(nonzero => remainderUnsignedUnchecked) @inline public static T remainderUnsigned<T : unsigned>(T a, T b) {
 		if (b == 0) {
-			throw ArithmeticError("remainder by zero");
+			return remainderByZero<T>();
 		}
 		return @remainderUnchecked(a, b);
 	}
 }
 
+/// Throws an `ArithmeticError` and gives nothing, like `throwOutside`: a checked division has only the comparison and the
+/// division in its callers.
+@send T divisionByZero<T>() {
+	throw ArithmeticError("division by zero");
+}
+
+/// The same for a checked remainder.
+@send T remainderByZero<T>() {
+	throw ArithmeticError("remainder by zero");
+}
+
 /// Thrown when an index or capacity is out of range.
 public class IndexError extends Error {
+	/// The index. A `u64` from 2^63 up is negative here.
 	public i64 index;
 	public i64 length;
 
@@ -110,6 +122,12 @@ public class IndexError extends Error {
 	}
 }
 
+/// Throws an `IndexError` and gives nothing. An inline read or write returns this where its index is outside: its callers
+/// get only the comparison and the access from it, and nothing has to be read again after a call that can't come back.
+@send T throwOutside<T>(i64 index, i64 length) {
+	throw IndexError(index, length);
+}
+
 /// Thrown when heap allocation fails or requested size overflows.
 public class OutOfMemory extends Error {
 	public i64 requested;
@@ -118,6 +136,27 @@ public class OutOfMemory extends Error {
 		super("out of memory");
 		self.requested = requested;
 	}
+}
+
+/// Thrown when the `count` elements that start at `index` aren't all inside the length. Its message has both numbers,
+/// because either of them can be the wrong one.
+public class RangeError extends IndexError {
+	public i64 count;
+
+	public RangeError(i64 index, i64 count, i64 length) {
+		super(index, length);
+		self.count = count;
+	}
+
+	public override string message() {
+		return f"start {self.index} with count {self.count} is out of range for length {self.length}";
+	}
+}
+
+/// Throws a `RangeError` and gives nothing. A function returns this where the range it was asked for is outside, so that
+/// the code that makes the error is in one place.
+@send T throwOutsideRange<T>(i64 start, i64 count, i64 length) {
+	throw RangeError(start, count, length);
 }
 
 /// Thrown when a foreign OS or SDK call fails, carrying the operation name and status code.
@@ -172,9 +211,25 @@ public class FormatError extends Error {
 	}
 }
 
-/// Thrown when a collection cannot relocate while a `MemoryRange` pins its storage.
+/// Thrown when bytes that should become text are no UTF-8.
+public class EncodingError extends FormatError {
+	/// The byte where the first part starts that is no character.
+	public i64 index;
+
+	public EncodingError(i64 index) {
+		super("the bytes are no UTF-8");
+		self.index = index;
+	}
+
+	public override string message() {
+		return f"the bytes are no UTF-8 from byte {self.index} on";
+	}
+}
+
+/// Thrown where a list would grow or shrink while something has the address of its values: a `MemoryRange` that is open,
+/// or a method that changes one of them.
 public class RangeOpenError extends StateError {
-	public RangeOpenError(string text = "cannot relocate vector while a MemoryRange is open") {
+	public RangeOpenError(string text = "a list can't grow or shrink while a MemoryRange of it is open, or while a method changes one of its values") {
 		super(text);
 	}
 }

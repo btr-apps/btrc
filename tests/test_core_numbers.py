@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest, tables  # noqa: E402
 
 getcontext().prec = 60
 
@@ -97,6 +98,10 @@ f64 call(string name, f64 x, f64 y) {
 	if (name == "atan2") { return Math.atan2(x, y); }
 	if (name == "hypot") { return Math.hypot(x, y); }
 	if (name == "pow") { return Math.pow(x, y); }
+	if (name == "trunc") { return Math.trunc(x); }
+	if (name == "floor") { return Math.floor(x); }
+	if (name == "ceil") { return Math.ceil(x); }
+	if (name == "round") { return Math.round(x); }
 	return Math.ldexp(x, i64(y));
 }
 
@@ -119,8 +124,8 @@ class Program:
         case.addClassCleanup(folder.cleanup)
         package = Path(folder.name) / name
         package.mkdir()
-        (package / "package.btrd").write_text(f"package {name};\ndependency Library.Core;\n")
-        (package / "btrc.toml").write_text(toml)
+        (package / "btrc.toml").write_text(manifest(name, "Library.Core"))
+        tables(package, toml)
         (package / "Main.btrc").write_text(code)
         result = build(package, Path(folder.name) / "store", jobs=2, profile=profile)
         if result.diagnostics:
@@ -365,6 +370,29 @@ EXACT: dict[str, Callable[[float, float], Decimal]] = {
 }
 
 
+# Each pair of arguments is two numbers to multiply.
+PRODUCTS = """
+i32 main(Vector<string> args) {
+	for (i64 index = 1; index + 1 < args.length; index += 2) {
+		var (high, low) = Math.mulU64Wide(args[index].parseU64() || 0, args[index + 1].parseU64() || 0);
+		Console.print(f"{high} {low}");
+	}
+	return 0;
+}
+"""
+
+
+class Products(unittest.TestCase):
+    def test_all_128_bits_of_a_product(self):
+        edges = [0, 1, 2, 2**32 - 1, 2**32, 2**32 + 1, 2**63 - 1, 2**63, 2**64 - 2**32, 2**64 - 2, 2**64 - 1]
+        source = random.Random(11)
+        pairs = [*itertools.product(edges, repeat=2),
+                 *((source.getrandbits(64), source.getrandbits(64)) for _ in range(3000)),
+                 *((source.getrandbits(source.randrange(1, 65)), source.choice(edges)) for _ in range(1000))]
+        found = Program(self, "Products", PRODUCTS).lines(*(str(number) for pair in pairs for number in pair))
+        self.assertEqual(found, [f"{a * b >> 64} {a * b & 2**64 - 1}" for a, b in pairs])
+
+
 class Elementary(unittest.TestCase):
     """Every function is less than one unit in the last place off, wherever its argument is."""
 
@@ -444,6 +472,23 @@ class Elementary(unittest.TestCase):
         self.assert_close("hypot", fit)
         scaled = [(self.source.random(), -float(self.source.randrange(1000, 1080))) for _ in range(500)]
         self.assertEqual(self.call("ldexp", scaled), [math.ldexp(x, int(y)) for x, y in scaled])
+
+    def test_whole_numbers(self):
+        # A result has the sign of the argument, also where it is zero. `Fraction` is exact, where `x + 0.5` may round.
+        half = Fraction(1, 2)
+        exact = {"trunc": math.trunc, "floor": math.floor, "ceil": math.ceil,
+                 "round": lambda x: math.floor(Fraction(x) + half) if x >= 0 else math.ceil(Fraction(x) - half)}
+        middle = [0.0, 0.5, 1.0, 1.5, 2.5, 1e15 + 0.5, 2.0**51 + 0.5, 2.0**52 - 0.5, 2.0**52, 2.0**53, 2.0**63, 5e-324]
+        near = [each for one in middle for each in (math.nextafter(one, 0), one, math.nextafter(one, math.inf))]
+        numbers = [*near, *(self.anything() for _ in range(500)), *(self.source.uniform(0, 1e4) for _ in range(500)),
+                   *(self.source.randrange(10**6) / 2 for _ in range(500)), 1.7976931348623157e308]
+        numbers += [-each for each in numbers]
+        for name, function in exact.items():
+            found = self.call(name, [(each, 0.0) for each in numbers])
+            expected = [math.copysign(float(function(each)), each) for each in numbers]
+            self.assertEqual([*map(repr, found)], [*map(repr, expected)], name)
+            for each in (math.inf, -math.inf, math.nan):
+                self.assert_same(name, each, 0.0, each)
 
     def test_special_values_are_those_of_ieee_754(self):
         inf, nan, right = math.inf, math.nan, math.pi / 2

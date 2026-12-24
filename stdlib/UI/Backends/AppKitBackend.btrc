@@ -7,17 +7,18 @@
 //! positions views via direct by-value `CgRect`/`CgSize`/`CgPoint` messaging inside `CATransaction` (zero Auto
 //! Layout), and captures live `RgbaFrame` snapshots without Screen Recording permission.
 
+import Library.Geometry.{PanZoom, Rect};
 import Library.System.Env;
 import Library.UI.Backends.AppKitCapture;
 import Library.UI.Backends.AppKitControls;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.PixelSurface;
 import Library.UI.RawAppKit;
 import Library.UI.RawCoreAnimation;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ViewTree;
+import Library.UI.Virtual.ViewportMode;
 
 const f64 MAX_NATIVE_DOC_EXTENT = 1000000.0;
 const u64 APPKIT_EVENT_MASK_ANY = 0xFFFFFFFFFFFFFFFF;
@@ -44,14 +45,6 @@ public (f64, f64?) queryMainDisplayMetrics() {
 	f64 validScale = Math.isFinite(scale) && scale > 0.0 ? scale : 1.0;
 	f64? refreshHz = fps > 0 ? f64(fps) : null;
 	return (validScale, refreshHz);
-}
-
-class WeakAppKitBackendRef {
-	@weak AppKitBackend? target;
-
-	WeakAppKitBackendRef(AppKitBackend target) {
-		self.target = target;
-	}
 }
 
 /// Owned macOS `NSWindow` + `UiViewController` + flipped root `NSView` (`@closes`, idempotent destructor).
@@ -640,13 +633,9 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 			}
 			if (isInteractiveAppKitControl(kind)) {
 				u64 hCopy = handle;
-				WeakAppKitBackendRef weakSelf = WeakAppKitBackendRef(self);
 				UiActionTarget target = UiActionTarget((u64 _sender) => {
 					try {
-						AppKitBackend? b = weakSelf.target;
-						if (b != null) {
-							b.handleNativeAction(hCopy);
-						}
+						@weak(self)?.handleNativeAction(hCopy);
 					} catch (IError ignored) {}
 				});
 				NSView? targetObj = self.actionTargets.attach(handle, target);

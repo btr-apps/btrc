@@ -12,6 +12,9 @@ import Library.Core.Storage;
 public class Vector<T> implements IIterable<T> {
 	Storage<T> storage;
 
+	/// How many methods are changing one of the values: `items[0].scale(2)`. They have its address.
+	i64 changes = 0;
+
 	/// An empty list with room for `capacity` values.
 	public Vector(i64 capacity = 0) {
 		self.storage = Storage.withRoom<T>(capacity);
@@ -37,7 +40,7 @@ public class Vector<T> implements IIterable<T> {
 	/// The value at an index.
 	@proven(index < length => getUnchecked) @inline @ui public T get(i64 index) {
 		if (index < 0 || index >= self.storage.count) {
-			throw IndexError(index, self.storage.count);
+			return throwOutside<T>(index, self.storage.count);
 		}
 		return Memory.read(self.storage.start, index);
 	}
@@ -45,7 +48,8 @@ public class Vector<T> implements IIterable<T> {
 	/// Replaces the value at an index.
 	@proven(index < length => setUnchecked) @inline @ui public void set(i64 index, T value) {
 		if (index < 0 || index >= self.storage.count) {
-			throw IndexError(index, self.storage.count);
+			throwOutside<T>(index, self.storage.count);
+			return;
 		}
 		Memory.write(self.storage.start, index, value);
 	}
@@ -53,7 +57,7 @@ public class Vector<T> implements IIterable<T> {
 	/// Reads the value at an index: `items[0]`.
 	@proven(index < length => getUnchecked) @inline @ui public T operator [](i64 index) {
 		if (index < 0 || index >= self.storage.count) {
-			throw IndexError(index, self.storage.count);
+			return throwOutside<T>(index, self.storage.count);
 		}
 		return Memory.read(self.storage.start, index);
 	}
@@ -61,9 +65,23 @@ public class Vector<T> implements IIterable<T> {
 	/// Replaces the value at an index: `items[0] = value`.
 	@proven(index < length => setUnchecked) @inline @ui public void operator []=(i64 index, T value) {
 		if (index < 0 || index >= self.storage.count) {
-			throw IndexError(index, self.storage.count);
+			throwOutside<T>(index, self.storage.count);
+			return;
 		}
 		Memory.write(self.storage.start, index, value);
+	}
+
+	/// Where the value at an index is stored, for a change to a part of it: `items[0].x = 5`. What a
+	/// method changed before it threw stays changed.
+	@proven(index < length => placeUnchecked) @inline @ui Address<T> place(i64 index) {
+		if (index < 0 || index >= self.storage.count) {
+			throw IndexError(index, self.storage.count);
+		}
+		return Memory.offset(self.storage.start, index);
+	}
+
+	@inline @realtime Address<T> placeUnchecked(i64 index) {
+		return Memory.offset(self.storage.start, index);
 	}
 
 	/// Returns the first element, or `null` when empty.
@@ -388,14 +406,47 @@ public class Vector<T> implements IIterable<T> {
 	/// Returns a bounds-checked `MemoryRange<T>` over the elements currently in this vector. The vector can't change its
 	/// length while the range is open, except when it has never had room for a value: then the range has nothing to read.
 	@send public MemoryRange<T> memoryRange() {
-		return MemoryRange<T>(self.storage, self.storage.start, self.storage.count, 0);
+		if (self.storage.isShared) {
+			return MemoryRange<T>(self.storage, self.storage.start, 0);
+		}
+		VectorPin<T> pin = VectorPin<T>(self);
+		return MemoryRange<T>(pin, pin.storage.start, pin.storage.count);
 	}
 
-	/// Whether a range over the values is open. While one is, the values stay where they are, and none comes or goes. It
-	/// reads the field of the storage and calls no method on it, which would make the collector look at the list again.
-	@inline @realtime private bool isOpen { get => Memory.atomicLoad(self.storage.pins, i32(MemoryOrder.Acquire)) > 0; }
+	/// Whether a range over the values is open, or a method is changing one of them. While that is so, the values stay
+	/// where they are, and none comes or goes. It reads the fields of the storage and calls no method on it, which would
+	/// make the collector look at the list again.
+	@inline @realtime private bool isOpen { get => self.changes > 0 || Memory.atomicLoad(self.storage.pins, i32(MemoryOrder.Acquire)) > 0; }
 
 	private void grow() {
 		self.reserve(Math.max(8, self.storage.capacity * 2));
+	}
+}
+
+/// What a range over the values of a list keeps alive: until its last copy ends, the list can't change its length.
+class VectorPin<T> implements IStoragePin {
+	Storage<T> storage;
+
+	/// Making this object can start the cycle collector, whose destructors can use the list. That is over when this code
+	/// runs, so it takes the storage that the list has now, and nothing can come between that and the pin.
+	@noThrow VectorPin(Vector<T> list) {
+		self.storage = list.storage;
+		self.storage.pin();
+	}
+
+	~VectorPin() {
+		self.storage.unpin();
+	}
+
+	@realtime @send public void fence() {
+		self.storage.fence();
+	}
+
+	@realtime @send public u64 backingStartAddress() {
+		return self.storage.backingStartAddress();
+	}
+
+	@realtime @send public i64 backingByteCapacity() {
+		return self.storage.backingByteCapacity();
 	}
 }

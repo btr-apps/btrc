@@ -8,8 +8,6 @@ From the repository root:
     nix develop -c python3 -B -m unittest tests/test_stdlib_core_extra.py
 """
 
-from __future__ import annotations
-
 import base64
 import datetime
 import gzip
@@ -28,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 def _run_prog(code: str, args: list[str] | None = None) -> tuple[list[str], float]:
@@ -35,7 +34,7 @@ def _run_prog(code: str, args: list[str] | None = None) -> tuple[list[str], floa
         td = Path(raw)
         pkg = td / "CoreExtraTest"
         pkg.mkdir()
-        (pkg / "package.btrd").write_text("package CoreExtraTest;\ndependency Library.Core;\n")
+        (pkg / "btrc.toml").write_text(manifest("CoreExtraTest", "Library.Core"))
         (pkg / "Main.btrc").write_text(code)
         res = build(pkg, td / "store", jobs=4)
         if res.diagnostics:
@@ -968,7 +967,7 @@ void main() {
 	JSONValue j0 = JSON.parse("0e999");
 	bool j0Ok = JSON.stringify(j0) == "0.0";
 	bool jInfErr = false; try { JSON.parse("1e500"); } catch (FormatError e) { jInfErr = true; }
-	string badUtf8 = string.fromBytes(Bytes.hexDecode("22ff8022"), 4);
+	string badUtf8 = "\\"" + "é".slice(1, 2) + "\\"";
 	bool jUtf8Err = false; try { JSON.parse(badUtf8); } catch (FormatError e) { jUtf8Err = true; }
 	string badTomlUtf8 = "k = " + badUtf8;
 	bool tUtf8Err = false; try { TOML.parse(badTomlUtf8); } catch (FormatError e) { tUtf8Err = true; }

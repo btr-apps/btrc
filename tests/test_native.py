@@ -45,7 +45,7 @@ class Native(Case):
         vector = workspace.c("Library.Core.Vector", instances=True)
         self.assertIn("\treturn self->storage->start[index];\n", vector)
         storage = workspace.c("Library.Core.Storage", instances=True)
-        self.assertIn("\tmemmove(larger->start, self->start, (size_t)self->count * sizeof(int64_t));\n", storage)
+        self.assertIn("\tbtrc__copy__(larger->start, self->start, (size_t)self->count * sizeof(int64_t));\n", storage)
         # A template can put a helper function in the file, and name the headers it needs.
         self.assertIn("#include <stdlib.h>\n", storage)
         made = "Library__Core__Storage__Storage__1__i64__0__with_room__("
@@ -109,7 +109,7 @@ class Native(Case):
                                               f"'Library.Core.Clock.sum'"])
 
     def test_only_a_package_that_says_native_can_declare_one(self):
-        only = "error E0123: only a package that says @native can"
+        only = "error E0123: only a package with `native = true` can"
         self.reports(f"Program.btrc:1:1: {only} declare a function with '@native'", "Console.print(true);",
                      before="@native i64 ticks();\n\n", corpus="Gallery")
         self.reports(f"Program.btrc:2:2: {only} name 'Address'", "Address<i64>? start = null;", before="", corpus="Gallery")

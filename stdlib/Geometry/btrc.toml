@@ -1,0 +1,5 @@
+# Places and shapes in two dimensions: points, sizes, rectangles, Bezier curves, splines, and what part of a larger
+# content a view shows. All in `f64`, so a view of a million rows is still exact to the pixel.
+[package]
+name = "Library.Geometry"
+stdlib = ["Library.Core"]

@@ -1,0 +1,241 @@
+"""Secrets decide no branch in `Library.Crypto`: clang's counters say how often each branch of the generated C ran, for one secret and another.
+
+    nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_crypto_branches
+"""
+
+from __future__ import annotations
+
+import base64
+import os
+import random
+import re
+import shutil
+import subprocess
+import unittest
+from pathlib import Path
+
+from btrc.build import build
+from test_crypto_vectors import ECDH_GR, P384_G, RSA_P, RSA_Q, X25519_NON_CANONICAL
+from test_stdlib_crypto_scripting import _SharedStoreTestCase
+from manifests import manifest
+
+# One operation on a secret, named by the first argument; the secrets are the arguments after it.
+SECRET_OPERATIONS = """import Library.Core.Bytes.Hex;
+import Library.Crypto.{AESGCM, BigInt, ChaCha20, Digest, Ed25519, Errors, HKDF, HMAC, NistCurve, RSA, SecretStream, X25519, X509Key};
+
+/// Around the blocks of the ciphers and hashes, and more than one batch of blocks.
+Vector<i64> lengths() {
+	return [0, 1, 15, 16, 17, 63, 64, 65, 129, 1000, 3000];
+}
+
+MemoryRange<u8> secret(i64 index) {
+	return Hex.decode(Runtime.arg(index));
+}
+
+BigInt number(i64 index) {
+	return BigInt.fromHex(Runtime.arg(index));
+}
+
+MemoryRange<u8> seal(bool aes, MemoryRange<u8> key, MemoryRange<u8> text) {
+	MemoryRange<u8> nonce = MemoryRange.allocate<u8>(12);
+	return aes ? AESGCM.seal(key, nonce, text, nonce) : ChaCha20Poly1305.seal(key, nonce, text, nonce);
+}
+
+MemoryRange<u8> push(MemoryRange<u8> key, MemoryRange<u8> text) {
+	SecretStreamPush stream = SecretStreamPush.initWithHeader(key, MemoryRange.allocate<u8>(24));
+	try {
+		return stream.push(text, text.slice(0, 0));
+	} finally {
+		stream.close();
+	}
+}
+
+/// Opens what was sealed after changing one byte of its tag.
+MemoryRange<u8> refuse(bool aes, MemoryRange<u8> key, MemoryRange<u8> text, i64 changed) {
+	MemoryRange<u8> nonce = MemoryRange.allocate<u8>(12);
+	MemoryRange<u8> sealed = seal(aes, key, text);
+	i64 at = text.length + changed;
+	sealed[at] ^= 1;
+	try {
+		return aes ? AESGCM.open(key, nonce, sealed, nonce) : ChaCha20Poly1305.open(key, nonce, sealed, nonce);
+	} catch (AuthenticationError e) {
+		return "refused".toBytes();
+	}
+}
+
+MemoryRange<u8> run(string operation) {
+	MemoryRange<u8> message = "message".toBytes();
+	MemoryRange<u8> digest = MemoryRange.allocate<u8>(48);
+	digest.fill(0x5a);
+	if (operation == "x25519-key") {
+		return X25519.publicKey(secret(2));
+	}
+	if (operation == "x25519") {
+		return X25519.scalarMult(secret(2), secret(3));
+	}
+	if (operation == "ed25519-key") {
+		return Ed25519.publicKeyFromSeed(secret(2));
+	}
+	if (operation == "ed25519-sign") {
+		return Ed25519.sign(secret(2), message);
+	}
+	if (operation == "p256-key") {
+		return NistCurve.p256().publicKey(secret(2));
+	}
+	if (operation == "p256-ecdh") {
+		return NistCurve.p256().sharedSecret(secret(2), secret(3));
+	}
+	if (operation == "p256-sign") {
+		return NistCurve.p256().signHash(secret(2), digest.slice(0, 32));
+	}
+	if (operation == "p384-key") {
+		return NistCurve.p384().publicKey(secret(2));
+	}
+	if (operation == "p384-ecdh") {
+		return NistCurve.p384().sharedSecret(secret(2), secret(3));
+	}
+	if (operation == "p384-sign") {
+		return NistCurve.p384().signHash(secret(2), digest);
+	}
+	if (operation == "aes" || operation == "chacha" || operation == "stream") {
+		for length in lengths() {
+			Console.print(Hex.encode(operation == "stream" ? push(secret(2), secret(3).slice(0, length)) : seal(operation == "aes", secret(2), secret(3).slice(0, length))));
+		}
+		return message;
+	}
+	if (operation == "aes-refused" || operation == "chacha-refused") {
+		return refuse(operation == "aes-refused", secret(2), secret(3), Runtime.arg(4).parseI64() || 0);
+	}
+	if (operation == "macs") {
+		for algorithm in [HashAlgorithm.SHA256, HashAlgorithm.SHA384, HashAlgorithm.SHA512] {
+			for length in lengths() {
+				MemoryRange<u8> key = secret(2).slice(0, length);
+				Console.print(Hex.encode(hashWith(algorithm, key)));
+				Console.print(Hex.encode(HMAC.compute(algorithm, key, secret(3))));
+				Console.print(Hex.encode(HMAC.compute(algorithm, secret(2), secret(3).slice(0, length))));
+				Console.print(Hex.encode(HKDF.deriveKey(algorithm, key, digest, message, 100)));
+			}
+		}
+		return message;
+	}
+	if (operation == "pem") {
+		return X509PrivateKey.parsePemBytes(secret(2)).sign(X509SignatureAlgorithm.Ed25519, message);
+	}
+	if (operation == "rsa-d") {
+		return RSA.signPkcs1v15(RSAPrivateKey(number(2), number(3), number(4)), message);
+	}
+	if (operation == "rsa-crt") {
+		return RSA.signPkcs1v15(RSAPrivateKey.fromCrt(number(2), number(3), number(4), number(5), number(6), number(7), number(8), number(9)), message);
+	}
+	throw InvalidArgumentError(f"no operation {operation}");
+}
+
+void main() {
+	Console.print(Hex.encode(run(Runtime.arg(1))));
+}
+"""
+
+
+class TestNoBranchOnSecrets(_SharedStoreTestCase):
+    """Runs one operation with two secrets and compares how often each branch of the generated C ran, as clang's counters say."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        clang = shutil.which("clang")
+        version = clang and re.search(r"clang version ([0-9.]+)", subprocess.run([clang, "--version"], capture_output=True, text=True, check=True).stdout)
+        tools = sorted(Path("/nix/store").glob(f"*-llvm-{version[1]}/bin/llvm-profdata")) if version else []
+        if not clang or not tools:
+            cls.tearDownClass()
+            raise unittest.SkipTest("needs clang and the llvm-profdata of the same version")
+        cls._profdata, folder = str(tools[0]), Path(cls._tmp.name) / "SecretOperations"
+        folder.mkdir()
+        (folder / "btrc.toml").write_text(manifest("SecretOperations", "Library.Core", "Library.Crypto"))
+        (folder / "Main.btrc").write_text(SECRET_OPERATIONS)
+        made = build(folder, cls._store, jobs=4)
+        if made.diagnostics:
+            raise AssertionError("\n".join(made.diagnostics))
+        cls._counted = str(folder / "counted")
+        subprocess.run([clang, "-std=c11", "-O1", "-w", "-fprofile-instr-generate", *map(str, (folder / "build" / "c").rglob("*.c")),
+                        "-o", cls._counted, "-lm"], check=True, capture_output=True)
+
+    def counts(self, operation: str, secrets: tuple[str, ...]) -> tuple[str, dict[str, str]]:
+        """What the operation printed, and each function's counters."""
+        raw, merged = Path(self._tmp.name) / "run.profraw", Path(self._tmp.name) / "run.profdata"
+        done = subprocess.run([self._counted, operation, *secrets], env={**os.environ, "LLVM_PROFILE_FILE": str(raw)}, capture_output=True, text=True, check=True)
+        subprocess.run([self._profdata, "merge", raw, "-o", merged], check=True)
+        shown = subprocess.run([self._profdata, "show", "--all-functions", "--counts", merged], capture_output=True, text=True, check=True).stdout
+        found = dict(re.findall(r"^  (\S+):\n    Hash: .*\n    Counters: .*\n    Function count: (.*(?:\n    Block counts: .*)?)", shown, re.M))
+        self.assertGreater(len(found), 100)
+        # A copy picks its direction from the two addresses, which differ from run to run.
+        return done.stdout, {name: n for name, n in found.items() if "tryCopyRange" not in name}
+
+    def same_branches(self, operation: str, first: tuple[str, ...], second: tuple[str, ...], same_result: bool = False) -> None:
+        (out1, one), (out2, two) = self.counts(operation, first), self.counts(operation, second)
+        self.assertEqual(out1 == out2, same_result)
+        self.assertEqual({name: (n, two.get(name)) for name, n in one.items() if two.get(name) != n}, {}, operation)
+
+    # The first secret of each curve has many leading zero bytes, which arithmetic that drops them gives away.
+    def secrets(self, small: str) -> tuple[str, list[str]]:
+        """`small`, and others of its length to compare it with."""
+        pick = random.Random(small)
+        return small, ["7d" * (len(small) // 2), *("5" + pick.randbytes(len(small) // 2).hex()[1:] for _ in range(3))]
+
+    def test_x25519_and_ed25519(self) -> None:
+        small, others = self.secrets("00" * 8 + "11" * 16 + "00" * 8)
+        peer = X25519_NON_CANONICAL[0][0]
+        for other in others:
+            self.same_branches("x25519-key", (small,), (other,))
+            self.same_branches("x25519", (small, peer), (other, peer))
+            self.same_branches("ed25519-key", (small,), (other,))
+            self.same_branches("ed25519-sign", (small,), (other,))
+
+    def test_p256_and_p384(self) -> None:
+        for name, length, peer in (("p256", 32, ECDH_GR), ("p384", 48, P384_G)):
+            small, others = self.secrets("00" * (length - 1) + "03")
+            for other in others:
+                self.same_branches(f"{name}-key", (small,), (other,))
+                self.same_branches(f"{name}-ecdh", (small, peer), (other, peer))
+                self.same_branches(f"{name}-sign", (small,), (other,))
+
+    def test_ciphers_and_macs(self) -> None:
+        pick = random.Random(6)
+        for operation, key_bytes in (("aes", 16), ("aes", 32), ("chacha", 32), ("stream", 32), ("macs", 3000)):
+            one, two = [(pick.randbytes(key_bytes).hex(), pick.randbytes(3000).hex()) for _ in range(2)]
+            self.same_branches(operation, one, two)
+            self.same_branches(operation, one, ("00" * key_bytes, "00" * 3000))
+            if operation in ("aes", "chacha"):
+                for changed in ("01", "08", "15"):
+                    self.same_branches(f"{operation}-refused", (*one, "00"), (*two, changed), same_result=True)
+
+    def test_a_private_key_in_pem(self) -> None:
+        def pem(seed: bytes) -> str:
+            body = base64.b64encode(bytes.fromhex("302e020100300506032b657004220420") + seed).decode()
+            return f"-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n".encode().hex()
+        pick = random.Random(7)
+        for seed in (bytes(range(200, 232)), *(pick.randbytes(32) for _ in range(3))):
+            self.same_branches("pem", (pem(bytes(32)),), (pem(seed),))
+
+    def test_rsa(self) -> None:
+        pick = random.Random(8)
+
+        def prime(bits: int) -> int:
+            while True:
+                n = pick.getrandbits(bits) | 3 << bits - 2 | 1
+                if n % 65537 != 1 and all(pow(base, n - 1, n) == 1 for base in (2, 3, 5)):
+                    return n
+        for p, q in ((RSA_P, RSA_Q), (prime(1024), prime(1024))):
+            size = p.bit_length() // 4
+            order = (p - 1) * (q - 1) // 2
+            d = pow(65537, -1, order)
+            public = (f"{p * q:0{2 * size}x}", "010001")
+
+            def key(p: int, q: int, public: tuple[str, ...] = public, d: int = d, size: int = size) -> tuple[str, ...]:
+                return (*public, f"{d:0{2 * size}x}", *(f"{x:0{size}x}" for x in (p, q, d % (p - 1), d % (q - 1), pow(q, -1, p))))
+            with self.subTest(bits=4 * size):
+                self.same_branches("rsa-crt", key(p, q), key(q, p), same_result=True)
+                self.same_branches("rsa-d", (*public, f"{d:0{2 * size}x}"), (*public, f"{d + order:0{2 * size}x}"), same_result=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

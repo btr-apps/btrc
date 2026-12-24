@@ -13,7 +13,6 @@ import json
 import os
 import shlex
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -137,8 +136,9 @@ def compile_c(job: dict) -> bytes:
 
 
 def compile_shared(job: dict) -> str | None:
-    """Compiles a generated module source file into a reloadable shared library via `cc`."""
-    process = start([job["cc"], *job["flags"], job["source"], "-o", job["output"]])
+    """Compiles a generated module source file into a library that the program `program` can load while it runs."""
+    flags = [each.replace("{program}", job["program"]) for each in job["flags"]]
+    process = start([job["cc"], *flags, job["source"], "-o", job["output"]])
     return None if process.returncode == 0 else process.stderr.strip()
 
 

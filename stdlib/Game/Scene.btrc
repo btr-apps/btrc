@@ -1,7 +1,7 @@
 //! Scene: dense SoA entity-component-system backed by `HandleTable` generational handles,
 //! parent/child transform hierarchy with cycle detection, monotonic revision counters,
 //! and zero-allocation `@realtime` queries and physics integration.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Game.Scene;
 //!
 //! void main() {
@@ -12,6 +12,7 @@
 //! ```
 
 import Library.Core.Collections.HandleTable;
+import Library.GPU.Handles;
 import Library.Game.GameTables;
 import Library.Game.Math3D;
 
@@ -69,43 +70,43 @@ public struct EntityId implements IFormattable, IHashable {
 
 /// Immutable validated GPU renderable component attached to a `Scene` entity.
 public struct Renderable {
-	i64 pipeId;
-	i64 vbId;
-	i64 ibId;
-	i64 bgResId;
+	GpuRenderPipelineId pipeId;
+	GpuBufferId vbId;
+	GpuBufferId ibId;
+	GpuBufferId slotBufId;
 	i32 vertCount;
 	i32 idxCount;
 	i32 sortOrder;
 	u32 maskBits;
 
-	/// Creates a renderable referencing GPU pipeline and buffer resource IDs.
-	public Renderable(i64 pipelineId, i32 vertexCount, i64 vertexBufferId = 0, i64 indexBufferId = 0, i32 indexCount = 0, i64 bindGroupResourceId = 0, i32 sortKey = 0, u32 layerMask = 0xFFFFFFFF) {
-		if (pipelineId <= 0) {
-			throw InvalidArgumentError("Renderable pipelineId must be positive");
+	/// Creates a renderable that a pipeline draws, with `slotBufferId` in the shaders' buffer slot 0 if there is one.
+	public Renderable(GpuRenderPipelineId pipelineId, i32 vertexCount, GpuBufferId vertexBufferId = GpuBufferId(), GpuBufferId indexBufferId = GpuBufferId(), i32 indexCount = 0, GpuBufferId slotBufferId = GpuBufferId(), i32 sortKey = 0, u32 layerMask = 0xFFFFFFFF) {
+		if (pipelineId.isNone) {
+			throw InvalidArgumentError("Renderable needs a pipeline");
 		}
 		if (vertexCount <= 0 && indexCount <= 0) {
 			throw InvalidArgumentError("Renderable requires positive vertexCount or indexCount");
 		}
-		if (vertexCount < 0 || indexCount < 0 || vertexBufferId < 0 || indexBufferId < 0 || bindGroupResourceId < 0) {
-			throw InvalidArgumentError("Renderable counts and resource IDs must be non-negative");
+		if (vertexCount < 0 || indexCount < 0) {
+			throw InvalidArgumentError("Renderable counts must be non-negative");
 		}
-		if (indexCount > 0 && indexBufferId <= 0) {
-			throw InvalidArgumentError("Renderable with indexCount > 0 requires a positive indexBufferId");
+		if (indexCount > 0 && indexBufferId.isNone) {
+			throw InvalidArgumentError("Renderable with indexCount > 0 requires an index buffer");
 		}
 		self.pipeId = pipelineId;
 		self.vbId = vertexBufferId;
 		self.ibId = indexBufferId;
-		self.bgResId = bindGroupResourceId;
+		self.slotBufId = slotBufferId;
 		self.vertCount = vertexCount;
 		self.idxCount = indexCount;
 		self.sortOrder = sortKey;
 		self.maskBits = layerMask;
 	}
 
-	@inline @realtime public i64 pipelineId { get => self.pipeId; }
-	@inline @realtime public i64 vertexBufferId { get => self.vbId; }
-	@inline @realtime public i64 indexBufferId { get => self.ibId; }
-	@inline @realtime public i64 bindGroupResourceId { get => self.bgResId; }
+	@inline @realtime public GpuRenderPipelineId pipelineId { get => self.pipeId; }
+	@inline @realtime public GpuBufferId vertexBufferId { get => self.vbId; }
+	@inline @realtime public GpuBufferId indexBufferId { get => self.ibId; }
+	@inline @realtime public GpuBufferId slotBufferId { get => self.slotBufId; }
 	@inline @realtime @range(min = 0) public i32 vertexCount { get {
 		i32 v = self.vertCount;
 		return v >= 0 ? v : 0;
@@ -116,7 +117,7 @@ public struct Renderable {
 	} }
 	@inline @realtime public i32 sortKey { get => self.sortOrder; }
 	@inline @realtime public u32 layerMask { get => self.maskBits; }
-	@inline @realtime public bool isIndexed { get => self.idxCount > 0 && self.ibId > 0; }
+	@inline @realtime public bool isIndexed { get => self.idxCount > 0; }
 }
 
 /// Immutable validated collision component (32 B packed) attached to a `Scene` entity using user-defined 32-bit layer bitmasks.
@@ -165,7 +166,7 @@ public class Scene {
 	Vector<f32x3> localBoundsMin;
 	Vector<f32x3> localBoundsMax;
 	Vector<f32x3> velocities;
-	Vector<Renderable> renderables;
+	Vector<Renderable?> renderables;
 	Vector<ColliderComponent> colliders;
 	Vector<string> tags;
 	Vector<u32> layerMasks;
@@ -173,6 +174,7 @@ public class Scene {
 	Vector<u64> parentHandles;
 	Vector<u32> compMasks;
 	u64 compRev = 1;
+	u64 lookRev = 1;
 	u64 visRev = 1;
 	u64 xformRev = 1;
 
@@ -185,7 +187,7 @@ public class Scene {
 		self.localBoundsMin = Vector<f32x3>(cap);
 		self.localBoundsMax = Vector<f32x3>(cap);
 		self.velocities = Vector<f32x3>(cap);
-		self.renderables = Vector<Renderable>(cap);
+		self.renderables = Vector<Renderable?>(cap);
 		self.colliders = Vector<ColliderComponent>(cap);
 		self.tags = Vector<string>(cap);
 		self.layerMasks = Vector<u32>(cap);
@@ -202,6 +204,10 @@ public class Scene {
 
 	/// Monotonic revision bumped whenever entities or component memberships change.
 	@inline @realtime public u64 componentRevision { get => self.compRev; }
+
+	/// Goes up when a renderer has to read the entities again: with every `Renderable` or bounds that are set or taken away, and
+	/// with every entity that has a `Renderable` and goes or changes its row. Velocities, colliders, layers and flags don't count.
+	@inline @realtime public u64 renderRevision { get => self.lookRev; }
 
 	/// Monotonic revision bumped whenever local visibility or hierarchy ancestry changes.
 	@inline @realtime public u64 visibilityRevision { get => self.visRev; }
@@ -331,7 +337,7 @@ public class Scene {
 	/// Returns the `Renderable` at `denseIndex`, or `null` if absent or out of bounds (`@inline @realtime`).
 	@inline @realtime public Renderable? renderableAt(i64 denseIndex) {
 		Vector<u32> masks = self.compMasks;
-		Vector<Renderable> arr = self.renderables;
+		Vector<Renderable?> arr = self.renderables;
 		if (denseIndex < 0 || denseIndex >= masks.length || denseIndex >= arr.length) {
 			return null;
 		}
@@ -495,6 +501,28 @@ public class Scene {
 		return maxRelDepth;
 	}
 
+	/// Makes room for one more row in every list, so that none of the twelve can fail once the first of them has the row.
+	/// They start with the same room, none gives any back, and `compMasks` grows last: when it has room, all have.
+	private void makeRoom() {
+		i64 count = self.entities.length;
+		if (count < self.compMasks.capacity) {
+			return;
+		}
+		i64 room = Math.max(8, count * 2);
+		self.entities.reserve(room);
+		self.transforms.reserve(room);
+		self.localBoundsMin.reserve(room);
+		self.localBoundsMax.reserve(room);
+		self.velocities.reserve(room);
+		self.renderables.reserve(room);
+		self.colliders.reserve(room);
+		self.tags.reserve(room);
+		self.layerMasks.reserve(room);
+		self.localVisible.reserve(room);
+		self.parentHandles.reserve(room);
+		self.compMasks.reserve(room);
+	}
+
 	/// Spawns a new entity with optional `tag`, 32-bit `layerMask`, and `parent` in this scene.
 	public EntityId spawn(string tag = "", u32 layerMask = 1, EntityId? parent = null) {
 		Transform? parentXform = null;
@@ -508,6 +536,7 @@ public class Scene {
 			parentRaw = parent.raw;
 		}
 		Transform transform = Transform(parentXform);
+		self.makeRoom();
 		i64 row = self.entities.length;
 		u64 raw = self.handleToRow.insert(row);
 		EntityId eid = EntityId(raw);
@@ -516,7 +545,7 @@ public class Scene {
 		self.localBoundsMin.push(f32x3(0.0, 0.0, 0.0));
 		self.localBoundsMax.push(f32x3(0.0, 0.0, 0.0));
 		self.velocities.push(f32x3(0.0, 0.0, 0.0));
-		self.renderables.push(Renderable(1, 1));
+		self.renderables.push(null);
 		self.colliders.push(ColliderComponent(ColliderShape.Aabb3D));
 		self.tags.push(tag);
 		self.layerMasks.push(layerMask);
@@ -545,6 +574,9 @@ public class Scene {
 			}
 		}
 		i64 lastRow = self.entities.length - 1;
+		if (((self.compMasks[row] | self.compMasks[lastRow]) & COMP_RENDERABLE) != 0) {
+			self.lookRev += 1;
+		}
 		EntityId moved = self.entities[lastRow];
 		self.entities.swapRemove(row);
 		self.transforms.swapRemove(row);
@@ -643,6 +675,7 @@ public class Scene {
 		self.localBoundsMax[row] = localBounds.max;
 		self.compMasks[row] |= COMP_BOUNDS;
 		self.compRev += 1;
+		self.lookRev += 1;
 		self.xformRev += 1;
 	}
 
@@ -656,6 +689,7 @@ public class Scene {
 			self.compMasks[row] &= ~COMP_RENDERABLE;
 		}
 		self.compRev += 1;
+		self.lookRev += 1;
 	}
 
 	/// Attaches or detaches a `ColliderComponent` on `id`.

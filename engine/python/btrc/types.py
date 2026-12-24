@@ -16,14 +16,14 @@ inference.py infers the types: those of each overload's type parameters, and tho
 expressions that have none by themselves.
 """
 
-from . import closures, effects, layout, lowering
-from .flow_analysis import Flow, ends, variable
+from . import closures, effects, layout, lengths, lowering
+from .flow_analysis import Flow, variable
 from .inference import Core, Wider
 from .lexer import unescape
-from .loader import TYPE, VALUE, Language, split
-from .reader import Feature, Parameter
-from .parser import LEAF, MANY, MEMBER, NODE, PARAMETER
-from .symbol_table import CheckError, Expansion, Local, SymbolTable, Word, merge_generics
+from .loader import VALUE, Language, split
+from .reader import Feature
+from .parser import MEMBER, PARAMETER
+from .symbol_table import CheckError, Expansion, Local, SymbolTable, Word, merge_generics, shadows_callee
 
 
 class Checker(Flow):
@@ -50,9 +50,12 @@ class Checker(Flow):
         self.contracts: list[tuple[Core, int]] = []  # queued @contract wrappers checked right before parent/body
         self.preconditions: list[Core] = []  # checked @contract(precondition) cores for constructor rules
         self.has_exhaustive = self.has_handles = self.has_lambdas = False  # fast-path flags for rules.py
+        self.lasting: list = []  # the errors of lambdas that keep an object, unless another function clears a field
         self.root_tree: list = []  # declaration root tree for closure narrowing soundness
         self.root_exp: Expansion | None = None
         self.inferred_returns: list | None = None  # active return list while inferring a block lambda's return type
+
+    measure = lengths.measure
 
     def declaration(self, tree: list) -> Core:
         self.root_tree, self.root_exp = tree, Expansion(0, None, [], None, {})
@@ -62,6 +65,7 @@ class Checker(Flow):
         """Checks one node: picks the overload of its pattern that fits, or reports why none does."""
         if node[0] == PARAMETER:
             return self.substitute(node, expansion)
+        node = closures.own_call(self, node, expansion)
         overloads, orders = self.language.grammar.patterns[node[1]], self.language.grammar.orders[node[1]]
         first, word = overloads[0], Word("", node[2], expansion)
         if node[0] == MEMBER:  # checked by itself: here it is only a member of the type being declared
@@ -94,14 +98,11 @@ class Checker(Flow):
                     raise
                 error.called, error.reached = True, 1
                 tried.append(error)
+        over = list(zip(overloads, orders))
         if self.language.pattern_prelude[node[1]]:
-            missing = [self.missing_prelude(f, True) for f in overloads]
-            if all(missing):
-                miss = missing[0].rpartition(".")[2]
-                raise CheckError(word, "E0133", f"'{miss}' is needed here, and no prelude of this package declares it")
-            over = [(f, o) for f, o, m in zip(overloads, orders, missing) if m is None]
-        else:
-            over = list(zip(overloads, orders))
+            missing = [self.missing_prelude(f.sig_prelude, word) for f in overloads]
+            tried += filter(None, missing[:1])  # the first overload is what the pattern means where nothing fits
+            over = [each for each, m in zip(over, missing) if m is None]
         for group in self.filter_overloads(over, node[1], given):
             for feature, order in group:
                 tried += self.fit(feature, order, given, word, called)
@@ -113,24 +114,24 @@ class Checker(Flow):
         # Of those that fit: the ones that convert the fewest expressions, and of those the most specific.
         best = min(((len(core.converted), core.feature.derived, len(core.feature.generics)) for core in fits),
                    default=None)
+        makes = {core.feature: head for core in fits if (head := split(core.feature.result)[0]) in self.types.generic}
         fits = [core for core in fits
                 if (len(core.converted), core.feature.derived, len(core.feature.generics)) == best]
         if len(fits) == 1:
-            if absent := self.missing_prelude(fits[0].feature):
-                miss = absent.rpartition(".")[2]
-                raise CheckError(word, "E0133", f"'{miss}' is needed here, and no prelude of this package declares it")
-            if (self.types.has_native and not (self.table.native or self.table.generated)
-                    and expansion.feature is None and fits[0].type):
-                found = self.types.get(fits[0].type)
-                if found is not None and found.native:
-                    who = found.instance_of or found.name
-                    raise CheckError(word, "E0123", f"only a package that says @native can name '{who}'")
+            if self.types.has_native:
+                self.check_native(self.types.get(fits[0].type), word, expansion)
             made = self.commit(fits[0])
+            if (head := makes.get(fits[0].feature)) is not None:
+                made.others = [(f, o, given) for f, o in zip(overloads, orders) if (f, o) not in over
+                               or makes.get(f, head) != head]
+                if made.type and (first, orders[0]) not in over:  # only a context that expects this type gives it
+                    made.pending, made.category, made.type = made.type, self.types.generic[head].category, None
             return self.narrow(made) if self.narrowed else made
         if len(fits) > 1 and all(c.pending is not None and c.category is not None for c in fits):
             if (super_cat := self.supercategory([c.category for c in fits])) is not None:
                 holder = Core(fits[0].feature, list(fits[0].values), word)
-                holder.pending, holder.category, holder.choices = fits[0].pending, super_cat, tuple(fits)
+                holder.pending, holder.category = fits[0].pending, super_cat
+                holder.others = [(f, o, given) for f, o in over if f in makes or f in [core.feature for core in fits]]
                 return holder
         where, label = (called[0], called[0].text) if called else (word, first.label)
         if fits:
@@ -142,10 +143,11 @@ class Checker(Flow):
         precise, found = [miss for miss in real if miss.code != "E0103"], [
             each for value in given for each in (value if isinstance(value, list) else [value])]
         described = ", ".join(each.described(self.language.spell) for each in found if isinstance(each, Core))
-        alone = len(real) == 1 and (len(tried) > 1 or first.kind != VALUE or real[0].called)
+        alone = first.loops or len(real) == 1 and (len(tried) > 1 or first.kind != VALUE or real[0].called)
         has_named = not real[0].called and any(isinstance(each, Core) and each.feature.named_argument for each in found)
         if precise or not (described or called) or alone or has_named:
             raise max(precise or real, key=lambda miss: miss.reached)
+        self.no_member(first, given, found)
         raise CheckError(where, "E0106", f"no '{label}' takes ({described})")
 
     def given(self, feature: Feature, children: list, expansion: Expansion, type_first: bool = False) -> tuple:
@@ -191,7 +193,7 @@ class Checker(Flow):
             expansion.arguments[node[1]] = made
         return made
 
-    def fit(self, feature: Feature, order: tuple, given: list, word: Word, called: list) -> list:
+    def fit(self, feature: Feature, order: tuple, given: list, word: Word, called: list, types=()) -> list:
         """Tries one overload on a node's children, once for each function that the name it calls
         can mean. Each try gives a Core if the overload fits, and the error that says why if it
         doesn't. It fits when each name refers to what its parameter expects and its expressions
@@ -214,7 +216,7 @@ class Checker(Flow):
             prelude = self.language.prelude[callee.text]
             owner = self.types.generic.get(prelude) or self.types.get(prelude)
             functions = owner.shape["constructors"] if owner and owner.shape else []
-        elif callee is not None and closures.shadows_callee(self, callee):
+        elif callee is not None and shadows_callee(self, callee):
             functions = []
         else:
             functions = self.table.functions.get(callee.text, []) if callee is not None else [
@@ -223,7 +225,7 @@ class Checker(Flow):
             functions = [fn for fn in functions if fn is None or not fn.get("constructor")]
         tried = [] if functions else [CheckError(callee, "E0101", f"unknown name '{callee.text}'", False)]
         for function in functions:
-            wider: dict[str, str] = {}
+            wider: dict[str, str] = dict(types)
             hidden = function and self.table.hidden(callee or word, function["name"], function["access"],
                                                     function["package"], function["result"])
             while not hidden:
@@ -243,7 +245,7 @@ class Checker(Flow):
             self.setup_variadic(core)
         try:
             if feature.callable in ("expression", "statements", "reference", "bound"):
-                self.has_lambdas = self.has_lambdas or feature.callable in ("expression", "statements")
+                self.has_lambdas = self.has_lambdas or feature.callable != "reference"
                 return closures.fit(self, core, function)
             if feature.annotation("variant") is not None:
                 self.fit_variant(core)
@@ -260,7 +262,7 @@ class Checker(Flow):
                         self.bind(core, parameter.kind, owner, core.word)
                         continue
                     if parameter.has("count"):
-                        core.values[index] = self.count_of(core, parameter)
+                        core.values[index] = lengths.count_of(core, parameter)
                         continue
                     if parameter.has("context"):
                         core.values[index] = self.added(self.language.reads, [self.provided_for(core, parameter)],
@@ -355,6 +357,8 @@ class Checker(Flow):
         on it, expands a shorthand, declares what a core feature declares, and checks the code in
         its parameters, in the pattern's order."""
         feature, types, core.loose = core.feature, self.types, None
+        if absent := self.missing_prelude(feature.prelude, core.word):
+            raise absent
         self.table.check_feature_access(feature, core.word)
         if (lv := feature.annotation("exits")) is not None:
             if "loop" in lv.words() and not self.loops:

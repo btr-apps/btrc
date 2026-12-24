@@ -10,12 +10,11 @@ import Library.System.ProcessMetrics;
 import Library.Testing.Goals;
 import Library.Testing.Measure;
 import Library.Testing.PlatformBridge;
-import Library.Testing.UiTelemetry;
-import Library.Testing.UiWatchdog;
 import Library.Testing.UI.ImageDiff;
 import Library.Testing.UI.LayoutAudit;
+import Library.Testing.UiTelemetry;
+import Library.Testing.UiWatchdog;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.Inspection;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
@@ -39,7 +38,7 @@ const i32 DRIVER_MAX_POLL_TIMEOUT_MS = 1000;
 
 /// Validates an output file path against empty strings, trailing separators, `.`/`/`/`\` targets, control/DEL bytes, `..` or drive-relative traversal, and ancestor/leaf symlinks (supporting both `/` and `\` separators).
 public void validateDriverOutputPath(string path) {
-	if (path.isEmpty || path == "." || path == "/" || path == "\\" || Path.hasTrailingSeparator(path)) {
+	if (path.isEmpty || path == "." || path == "/" || path == "\\" || Path.hasTrailingSeparator(path, PathStyle.Windows)) {
 		throw InvalidArgumentError("output path must be a non-empty file path without trailing separator");
 	}
 	for (i64 i = 0; i < path.length; i += 1) {
@@ -55,7 +54,7 @@ public void validateDriverOutputPath(string path) {
 			throw InvalidArgumentError("output path must contain a filename component after drive prefix");
 		}
 	}
-	Vector<string> parts = Path.split(checkPath);
+	Vector<string> parts = Path.split(checkPath, PathStyle.Windows);
 	if (parts.isEmpty) {
 		throw InvalidArgumentError("output path must contain a filename component");
 	}

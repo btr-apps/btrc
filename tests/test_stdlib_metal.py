@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from native_macos import live_metal  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 class TestStdlibMetal(unittest.TestCase):
@@ -34,12 +35,7 @@ class TestStdlibMetal(unittest.TestCase):
             td = Path(raw)
             pkg = td / "MetalApp"
             pkg.mkdir()
-            (pkg / "package.btrd").write_text(
-                "package MetalApp;\n"
-                "dependency Library.Core;\n"
-                "dependency Library.System;\n"
-                "dependency Library.GPU;\n"
-            )
+            (pkg / "btrc.toml").write_text(manifest("MetalApp", "Library.Core", "Library.System", "Library.GPU"))
             (pkg / "Main.btrc").write_text(code)
             res = build(pkg, td / "store", jobs=4)
             if res.diagnostics:
@@ -63,11 +59,7 @@ class TestStdlibMetal(unittest.TestCase):
             shutil.copytree(ROOT / "stdlib" / "GPU", gpu_copy)
             app = td / "CrossGpuApp"
             app.mkdir()
-            (app / "package.btrd").write_text(
-                "package CrossGpuApp;\n"
-                "dependency Library.Core;\n"
-                "dependency Library.GPU;\n"
-            )
+            (app / "btrc.toml").write_text(manifest("CrossGpuApp", "Library.Core", "Library.GPU"))
             (app / "Main.btrc").write_text(
                 "import Library.GPU.Device;\n"
                 "import Library.GPU.Formats;\n"
@@ -81,8 +73,9 @@ class TestStdlibMetal(unittest.TestCase):
                 "\t}\n"
                 "}\n"
             )
+            from test_stdlib_gpu_xplat import cross_target_sdkroot
             for tgt in ("windows", "web"):
-                with self.subTest(target=tgt):
+                with self.subTest(target=tgt), cross_target_sdkroot(tgt, td):
                     r_gpu = build(gpu_copy, td / f"store_gpu_{tgt}", target=tgt, jobs=2, check_only=True)
                     self.assertEqual(r_gpu.diagnostics, [], r_gpu.diagnostics)
                     r_app = build(app, td / f"store_app_{tgt}", target=tgt, jobs=2, check_only=True)
@@ -96,7 +89,7 @@ class TestStdlibMetal(unittest.TestCase):
             td = Path(raw)
             sh_pkg = td / "LiveShader"
             sh_pkg.mkdir()
-            (sh_pkg / "package.btrd").write_text("package LiveShader;\n")
+            (sh_pkg / "btrc.toml").write_text(manifest("LiveShader"))
             (sh_pkg / "MathKernel.btrc").write_text(
                 "@gpu(compute)\n"
                 "public void fmaKernel(ReadBuffer<f32> a, ReadBuffer<f32> b, ReadWriteBuffer<f32> out) {\n"
@@ -137,6 +130,7 @@ import Library.Core.Bytes.CodecOps;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
+import Library.GPU.Handles;
 import Library.GPU.MetalBackend;
 import Library.GPU.PipelineState;
 
@@ -188,9 +182,9 @@ void main() {{
 			try {{
 				GpuBuffer bufB = dev.createBuffer(byteLen, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC, 256, "b");
 				try {{
-					GpuBuffer bufOut = dev.createBuffer(byteLen, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_READ, 256, "out");
+					GpuBuffer bufOut = dev.createBuffer(byteLen, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ, 256, "out");
 					try {{
-						GpuBuffer bufCopy = dev.createBuffer(byteLen, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ, 256, "copy");
+						GpuBuffer bufCopy = dev.createBuffer(byteLen, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ, 256, "copy");
 						try {{
 							MemoryRange<u8> aBytes = MemoryRange.allocate<u8>(byteLen);
 				MemoryRange<u8> bBytes = MemoryRange.allocate<u8>(byteLen);
@@ -209,14 +203,14 @@ void main() {{
 				GpuCommandEncoder enc = dev.createCommandEncoder("fma-batched-pass");
 				enc.beginComputePass();
 				enc.setComputePipeline(fmaPipe.id);
-				enc.setBindGroup(0, bufA.id);
-				enc.setBindGroup(1, bufB.id);
-				enc.setBindGroup(2, bufOut.id);
+				enc.bindBuffer(0, bufA.id);
+				enc.bindBuffer(1, bufB.id);
+				enc.bindBuffer(2, bufOut.id);
 				enc.dispatch(4, 1, 1);
 				// Second consecutive dispatch in same compute encoder: bufOut*3 + bufB + 1.5 -> bufCopy
-				enc.setBindGroup(0, bufOut.id);
-				enc.setBindGroup(1, bufB.id);
-				enc.setBindGroup(2, bufCopy.id);
+				enc.bindBuffer(0, bufOut.id);
+				enc.bindBuffer(1, bufB.id);
+				enc.bindBuffer(2, bufCopy.id);
 				enc.dispatch(4, 1, 1);
 				enc.endComputePass();
 				// GPU blit CopyBufferToBuffer from bufOut -> bufA and bufCopy -> bufOut (2 blits in 1 blit encoder)
@@ -252,15 +246,18 @@ void main() {{
 				i64 dispBeforeAbort = dev.executedDispatches;
 				i64 cbBeforeAbort = metal.executedCommandBuffers;
 				bool midBatchAbortOk = false;
+				GpuBuffer gone = dev.createBuffer(16, BUFFER_USAGE_COPY_DST);
+				GpuBufferId goneId = gone.id;
+				gone.close();
 				GpuCommandEncoder abortEnc = dev.createCommandEncoder("mid-batch-abort");
 				abortEnc.beginComputePass();
 				abortEnc.setComputePipeline(fmaPipe.id);
-				abortEnc.setBindGroup(0, bufA.id);
-				abortEnc.setBindGroup(1, bufB.id);
-				abortEnc.setBindGroup(2, bufOut.id);
+				abortEnc.bindBuffer(0, bufA.id);
+				abortEnc.bindBuffer(1, bufB.id);
+				abortEnc.bindBuffer(2, bufOut.id);
 				abortEnc.dispatch(1, 1, 1);
 				abortEnc.endComputePass();
-				abortEnc.copyBufferToBuffer(bufOut.id, 0, 999999, 0, 16);
+				abortEnc.copyBufferToBuffer(bufOut.id, 0, goneId, 0, 16);
 				try {{
 					dev.queue.submit(abortEnc.finish());
 				}} catch (StateError e) {{
@@ -268,7 +265,7 @@ void main() {{
 				}}
 
 				// 2. Direct dispatchComputeThreads with inline constant uniform bytes (non-multiple-of-16 grid = 37 threads)
-				i64 scalePid = metal.compileComputePipeline({scale_msl}, "scaleAdd", 32, 1, 1);
+				GpuComputePipelineId scalePid = metal.compileComputePipeline({scale_msl}, "scaleAdd", 32, 1, 1);
 				MemoryRange<u8> factorBytes = MemoryRange.allocate<u8>(4);
 				CodecOps.writeF32LE(factorBytes, 0, 4.0);
 				metal.dispatchComputeThreads(scalePid, [bufA.id, bufOut.id], 37, 1, 1, 16, 1, 1, factorBytes, 2);
@@ -341,10 +338,10 @@ void main() {{
 
 		// 4. Non-buffer-backed mipmapped MTLTexture (mipLevels = 2, arrayLayers = 1):
 		//    GPU compute write + blitTextureToBuffer readback AND CopyBufferToTexture sub-rect blitBufferToTexture on mip 1!
-		i64 fillPid = metal.compileComputePipeline({tex_fill_msl}, "fillTex", 4, 4, 1);
+		GpuComputePipelineId fillPid = metal.compileComputePipeline({tex_fill_msl}, "fillTex", 4, 4, 1);
 		GpuTexture mipTex = dev.createTexture(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_RENDER_TARGET, 2, 1, "mip2");
 		try {{
-			metal.dispatchComputeThreads(fillPid, [mipTex.id], 8, 8, 1, 4, 4, 1);
+			metal.dispatchComputeResources(fillPid, [], [mipTex.id], 8, 8, 1, 4, 4, 1);
 			MemoryRange<u8> mipBytes = mipTex.readMipBytes(0, 0);
 			// Expect R=255, G=0, B=128 (0.5f -> 128), A=255 written directly by GPU shader into non-buffer-backed MTLTexture!
 			bool mipSyncOk = mipBytes[0] == 255 && mipBytes[1] == 0 && (mipBytes[2] == 127 || mipBytes[2] == 128) && mipBytes[3] == 255;
@@ -472,6 +469,7 @@ import Library.Core.Bytes.CodecOps;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
+import Library.GPU.Handles;
 import Library.GPU.MetalBackend;
 import Library.GPU.PipelineState;
 
@@ -507,9 +505,9 @@ void main() {{
 						enc.endRenderPass();
 						enc.beginComputePass();
 						enc.setComputePipeline(pipe.id);
-						enc.setBindGroup(0, srcTex.id);
-						enc.setBindGroup(1, dstTex.id);
-						enc.setBindGroup(0, paramsBuf.id);
+						enc.bindTexture(0, srcTex.id);
+						enc.bindTexture(1, dstTex.id);
+						enc.bindBuffer(0, paramsBuf.id);
 						enc.dispatch(2, 2, 1);
 						enc.endComputePass();
 						dev.queue.submit(enc.finish());
@@ -538,13 +536,16 @@ void main() {{
 							&& out1[2] >= 190 && out1[2] <= 192
 							&& out1[3] == 255;
 
-						// 3. Passing a texture ID in bufferIds to dispatchComputeResources must throw StateError,
+						// 3. Passing a closed buffer's ID to dispatchComputeResources must throw StateError,
 						//    and invalid dimensions must report dispatchComputeResources in InvalidArgumentError
-						bool wrongKindRejected = false;
+						GpuBuffer gone = dev.createBuffer(16, BUFFER_USAGE_UNIFORM);
+						GpuBufferId goneId = gone.id;
+						gone.close();
+						bool closedRejected = false;
 						try {{
-							metal.dispatchComputeResources(pipe.id, [srcTex.id], [dstTex.id], 8, 8, 1);
+							metal.dispatchComputeResources(pipe.id, [goneId], [srcTex.id, dstTex.id], 8, 8, 1);
 						}} catch (StateError e) {{
-							wrongKindRejected = true;
+							closedRejected = true;
 						}}
 						bool opNameOk = false;
 						try {{
@@ -553,7 +554,7 @@ void main() {{
 							opNameOk = e.message().contains("dispatchComputeResources");
 						}}
 
-						Console.print(limitsOk && encOk && directOk && wrongKindRejected && opNameOk);
+						Console.print(limitsOk && encOk && directOk && closedRejected && opNameOk);
 					}} finally {{
 						paramsBuf.close();
 					}}
@@ -595,14 +596,15 @@ void main() {{
             "    texture2d<float, access::read> optTex1 [[texture(1)]],\n"
             "    uint gid [[thread_position_in_grid]]) {\n"
             "    bool t0Ok = !is_null_texture(tex0) && tex0.get_width() == 8u;\n"
-            "    bool t1Cleared = is_null_texture(optTex1);\n"
-            "    out0[gid] = (t0Ok && t1Cleared) ? 777u : (optTex1.get_width() + 100u);\n"
+            "    bool t1Ok = !is_null_texture(optTex1) && optTex1.get_width() == 8u;\n"
+            "    out0[gid] = (t0Ok && t1Ok) ? 777u : 100u;\n"
             "}\n"
         )
         lines = self._run_prog(f"""import Library.Core.Bytes.CodecOps;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
+import Library.GPU.Handles;
 import Library.GPU.MetalBackend;
 import Library.GPU.PipelineState;
 
@@ -634,28 +636,34 @@ void main() {{
 									i64 cmdBufsBefore = metal.executedCommandBuffers;
 									i64 dispatchesBefore = metal.executedDispatches;
 									GpuCommandEncoder enc = dev.createCommandEncoder("two-compute-passes");
+									bool staleRefused = false;
+									for (i32 round = 0; round < 2; round += 1) {{
+									enc.reset("two-compute-passes");
 									// Pass 1 binds buffer(0)=inBuf, buffer(1)=out1, texture(0)=tex0, texture(1)=tex1
 									enc.beginComputePass();
 									enc.setComputePipeline(p1.id);
-									enc.setBindGroup(0, inBuf.id);
-									enc.setBindGroup(1, out1.id);
-									enc.setBindGroup(0, tex0.id);
-									enc.setBindGroup(1, tex1.id);
+									enc.bindBuffer(0, inBuf.id);
+									enc.bindBuffer(1, out1.id);
+									enc.bindTexture(0, tex0.id);
+									enc.bindTexture(1, tex1.id);
 									enc.dispatch(1, 1, 1);
 									enc.endComputePass();
-									// Pass 2 binds ONLY buffer(0)=probeOut and texture(0)=tex0; texture(1) must be null, NOT stale tex1!
+									// Pass 2 binds buffer(0)=probeOut and texture(0)=tex0. In the first round nothing is at texture(1),
+									// and the stale tex1 of pass 1 must not stand in for it.
 									enc.beginComputePass();
 									enc.setComputePipeline(p2.id);
-									enc.setBindGroup(0, probeOut.id);
-									enc.setBindGroup(0, tex0.id);
+									enc.bindBuffer(0, probeOut.id);
+									enc.bindTexture(0, tex0.id);
+									if (round == 1) {{ enc.bindTexture(1, tex0.id); }}
 									enc.dispatch(1, 1, 1);
 									enc.endComputePass();
-									dev.queue.submit(enc.finish());
+									try {{ dev.queue.submit(enc.finish()); }} catch (StateError e) {{ staleRefused = round == 0; }}
+									}}
 
 									MemoryRange<u8> r1 = out1.readBytes(0, 16);
 									MemoryRange<u8> r2 = probeOut.readBytes(0, 16);
 									bool pass1Ok = CodecOps.readU32LE(r1, 0) == 19 && CodecOps.readU32LE(r1, 12) == 22;
-									bool pass2Isolated = CodecOps.readU32LE(r2, 0) == 777 && CodecOps.readU32LE(r2, 12) == 777;
+									bool pass2Isolated = staleRefused && CodecOps.readU32LE(r2, 0) == 777 && CodecOps.readU32LE(r2, 12) == 777;
 									bool singleCmdBuf = metal.executedCommandBuffers == cmdBufsBefore + 1
 										&& metal.executedDispatches == dispatchesBefore + 2;
 									Console.print(pass1Ok && pass2Isolated && singleCmdBuf);

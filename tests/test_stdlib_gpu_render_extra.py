@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from native_macos import live_metal  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 def _run_prog(code: str) -> list[str]:
@@ -28,12 +29,7 @@ def _run_prog(code: str) -> list[str]:
         root = Path(raw)
         pkg = root / "GpuRound2App"
         pkg.mkdir()
-        (pkg / "package.btrd").write_text(
-            "package GpuRound2App;\n"
-            "dependency Library.Core;\n"
-            "dependency Library.System;\n"
-            "dependency Library.GPU;\n"
-        )
+        (pkg / "btrc.toml").write_text(manifest("GpuRound2App", "Library.Core", "Library.System", "Library.GPU"))
         (pkg / "Main.btrc").write_text(code)
         res = build(pkg, root / "store", jobs=4)
         if res.diagnostics:
@@ -68,7 +64,7 @@ import Library.GPU.SoftwareRaster;
 
 void main() {
 	// 1. Cross-API color-space table verification.
-	if (vulkanColorSpace(GpuColorSpace.DisplayP3) != 1000104001 || d3d12ColorSpace(GpuColorSpace.DisplayP3) != 27) {
+	if (vulkanColorSpace(GpuColorSpace.DisplayP3) != 1000104001 || d3d12ColorSpace(GpuColorSpace.DisplayP3) != 0xFFFFFFFF) {
 		throw StateError("DisplayP3 Vulkan/D3D12 table mismatch");
 	}
 	if (vulkanColorSpace(GpuColorSpace.ExtendedLinearFloat16) != 1000104002) {
@@ -94,13 +90,13 @@ void main() {
 	}
 	bool badD1Mips = false;
 	try {
-		GpuTextureDesc ignored = GpuTextureDesc(8, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D1, 1, 2);
+		GpuTextureDesc ignored = GpuTextureDesc(8, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D1, 2, 1);
 	} catch (InvalidArgumentError err) {
 		badD1Mips = true;
 	}
 	bool badD2Layers = false;
 	try {
-		GpuTextureDesc ignored = GpuTextureDesc(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D2, 2, 1);
+		GpuTextureDesc ignored = GpuTextureDesc(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D2, 1, 2);
 	} catch (InvalidArgumentError err) {
 		badD2Layers = true;
 	}
@@ -118,7 +114,7 @@ void main() {
 	SoftwareGpuBackend sw = SoftwareGpuBackend();
 	GpuDevice dev = GpuDevice.create(sw, GpuAdapterInfo("sw-r2", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
 	try {
-		// 3. Overlapping downward self-copy (dstY > srcY) on 4x4 RGBA8 texture.
+		// 3. A copy within one mip level and layer is refused, and the frame with it. The rest of the frame then runs.
 		GpuTexture selfTex = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST);
 		try {
 			GpuBuffer upBuf = dev.createBuffer(4 * 16, BUFFER_USAGE_COPY_SRC);
@@ -137,11 +133,19 @@ void main() {
 				GpuCommandEncoder enc = dev.createCommandEncoder();
 				enc.copyBufferToTexture(upBuf.id, 0, 16, selfTex.id, 0, 0, 0, 4, 4);
 				enc.copyTextureToTexture(selfTex.id, 0, 0, 0, 0, selfTex.id, 0, 0, 0, 1, 4, 2);
-				dev.queue.submit(enc.finish());
+				bool refused = false;
+				try {
+					dev.queue.submit(enc.finish());
+				} catch (InvalidArgumentError err) {
+					refused = true;
+				}
+				GpuCommandEncoder alone = dev.createCommandEncoder();
+				alone.copyBufferToTexture(upBuf.id, 0, 16, selfTex.id, 0, 0, 0, 4, 4);
+				dev.queue.submit(alone.finish());
 				MemoryRange<u8> out = selfTex.readMipBytes(0, 0);
 				i64 rp = selfTex.mipRowPitch(0);
-				if (out[0] != 40 || out[rp] != 40 || out[rp * 2] != 80 || out[rp * 3] != 160) {
-					throw StateError(f"downward self-copy corrupted: {out[0]},{out[rp]},{out[rp * 2]},{out[rp * 3]}");
+				if (!refused || out[0] != 40 || out[rp] != 80 || out[rp * 2] != 120 || out[rp * 3] != 160) {
+					throw StateError(f"copy within one layer: {refused}, {out[0]},{out[rp]},{out[rp * 2]},{out[rp * 3]}");
 				}
 				Console.print("SELF_COPY_OK");
 			} finally {
@@ -154,11 +158,11 @@ void main() {
 		// 4. Software 1D / 3D / Cube / Compare ClampToBorder+LOD sampling + OOB shader IO throws.
 		GpuTexture t1d = dev.createTextureWithDesc(GpuTextureDesc(4, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D1, 1, 1));
 		try {
-		GpuTexture t3d = dev.createTextureWithDesc(GpuTextureDesc(2, 2, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D3, 2, 1));
+		GpuTexture t3d = dev.createTextureWithDesc(GpuTextureDesc(2, 2, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D3, 1, 2));
 		try {
-		GpuTexture tCube = dev.createTextureWithDesc(GpuTextureDesc(2, 2, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GpuTextureDimension.Cube, 6, 1));
+		GpuTexture tCube = dev.createTextureWithDesc(GpuTextureDesc(2, 2, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GpuTextureDimension.Cube, 1, 6));
 		try {
-		GpuTexture tCmp = dev.createTextureWithDesc(GpuTextureDesc(2, 2, GpuFormat.R32Float, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D2, 1, 2));
+		GpuTexture tCmp = dev.createTextureWithDesc(GpuTextureDesc(2, 2, GpuFormat.R32Float, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D2, 2, 1));
 		try {
 		GpuTexture outTex = dev.createTexture(4, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
 		try {
@@ -307,7 +311,7 @@ void main() {
 			} catch (InvalidArgumentError err) {
 				rejectedBadTime = fr.isAcquired;
 			}
-			sc.present(fr, 1, 1500);
+			sc.present(fr, dev.queue.submit(dev.createCommandEncoder().finish()), 1500);
 			bool rejectedNotAcq = false;
 			try {
 				dev.queue.submitAndPresent(mutCmd, sc, fr, 2000);
@@ -513,7 +517,7 @@ Vector<MemoryRange<u8>> runRound2Suite(GpuDevice dev, string msl, bool isMetal) 
 	}} finally {{ msaaTex.close(); }}
 
 	// B. 3D texture (4x4x4, 3 mips): upload slices 0..3, render into z=2 via depthPlane, copy z=1->z=3, generateMipmaps, readback mip0..mip2, reject mip1 z=2.
-	GpuTexture tex3d = dev.createTextureWithDesc(GpuTextureDesc(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D3, 4, 3));
+	GpuTexture tex3d = dev.createTextureWithDesc(GpuTextureDesc(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D3, 3, 4));
 	try {{
 	GpuBuffer up3d = dev.createBuffer(256, BUFFER_USAGE_COPY_SRC);
 	try {{
@@ -563,7 +567,7 @@ Vector<MemoryRange<u8>> runRound2Suite(GpuDevice dev, string msl, bool isMetal) 
 	}} finally {{ tex3d.close(); }}
 
 	// C. Cube (6 faces) + D1 (8x1) texture copy parity + depth-stencil buffer-copy rejection + bindBuffer offset validation.
-	GpuTexture cubeTex = dev.createTextureWithDesc(GpuTextureDesc(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GpuTextureDimension.Cube, 6, 1));
+	GpuTexture cubeTex = dev.createTextureWithDesc(GpuTextureDesc(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GpuTextureDimension.Cube, 1, 6));
 	try {{
 	GpuTexture d1Tex = dev.createTextureWithDesc(GpuTextureDesc(8, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D1, 1, 1));
 	try {{
@@ -941,7 +945,7 @@ void main() {{
 			if (!mBadTime || mtl.executedCommandBuffers != cbs0) {{
 				throw StateError("Metal submitAndPresent executed GPU work on invalid timestamp");
 			}}
-			msc.present(mfr, 1, 1500);
+			msc.present(mfr, mtlDev.queue.submit(mtlDev.createCommandEncoder().finish()), 1500);
 			i64 cbs1 = mtl.executedCommandBuffers;
 			bool mNotAcq = false;
 			try {{

@@ -13,6 +13,7 @@ from pathlib import Path
 from btrc import jobs
 from test_build import ROOT, Workspace
 from test_language import Case
+from manifests import manifest
 
 ADDED = len((ROOT / "spec" / "language" / "btrc.btrd").read_text().splitlines()) + 2
 
@@ -640,7 +641,8 @@ class LanguageFilesMore(Case):
         for expected, added in (
                 (f"language/btrc.btrd:{ADDED}: 'badWeakCat': @weak names a declared category",
                  '\n@irreducible("badw m") @weak(noSuchCat)\nMember badWeakCat(Member m);\n'),
-                (f"language/btrc.btrd:{ADDED}: 'badWeakExpr': @weak goes on a wrapper or a variable declaration",
+                (f"language/btrc.btrd:{ADDED}: 'badWeakExpr': @weak goes on a wrapper, a variable "
+                 "declaration or a read of a variable",
                  '\n@irreducible("badw2 x") @weak\ni64 badWeakExpr(i64 x);\n'),
                 (f"language/btrc.btrd:{ADDED}: 'badClosesExpr': @closes goes on a feature that wraps a member, signature or parameter",
                  '\n@irreducible("badc x") @closes\ni64 badClosesExpr(i64 x);\n'),
@@ -765,7 +767,7 @@ class LanguageFilesMore(Case):
         res = build(ws.package, ws.store, language=ws.language)
         self.assertTrue(any("E0123" in d for d in res.diagnostics), res.diagnostics)
         ws_nat = self.workspace()
-        (ws_nat.package / "package.btrd").write_text("@native\npackage Hello;\n")
+        (ws_nat.package / "btrc.toml").write_text(manifest("Hello", native=True))
         ws_nat.write("Bad.btrc", 'public i32 f() { return @externErrno; }\n')
         res_nat = build(ws_nat.package, ws_nat.store, language=ws_nat.language)
         self.assertTrue(any("E0123" in d for d in res_nat.diagnostics), res_nat.diagnostics)
@@ -984,7 +986,7 @@ class LanguageFilesMore(Case):
             )
             pkg = tmp / "MiniApp"
             pkg.mkdir()
-            (pkg / "package.btrd").write_text("package MiniApp;\n")
+            (pkg / "btrc.toml").write_text(manifest("MiniApp"))
             (pkg / "Main.mini").write_text(
                 "align(16) rec Box { int x; mut void bump() { self.x = self.x + 1; } }\n"
                 "fn main() { let Box b = Box(41); b.bump(); return b.x + alignof(Box); }\n"

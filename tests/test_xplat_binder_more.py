@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
+from manifests import manifest, tables  # noqa: E402
 
 LANGUAGE, CORE = ROOT / "spec", ROOT / "stdlib" / "Core"
 
@@ -38,7 +39,7 @@ def _make_pkg(tmp: Path, name: str, files: dict[str, str]) -> Path:
     pkg = (tmp / name).resolve()
     pkg.mkdir(parents=True, exist_ok=True)
     rel_core = os.path.relpath(CORE.resolve(), pkg)
-    (pkg / "package.btrd").write_text(f'package {name};\n@path("{rel_core}") dependency Library.Core;\n')
+    files = {**files, "btrc.toml": f"{files.get('btrc.toml', '')}\n" + manifest(name, folders={"Library.Core": rel_core})}
     for rel, text in files.items():
         p = pkg / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -147,7 +148,7 @@ class XplatBinderRound1Tests(unittest.TestCase):
                 '@extends(c) @reader(c)\nconvention sconv;\n'
                 '@map(kind = "enum_scalar", foreign = "enum RealE", to = "i32; abort()")\nrule inj;\n'
             )
-            (pkg / "btrc.toml").write_text(
+            tables(pkg,
                 '[[native.bindings]]\nmodule = "SecApp.Raw"\nconventions = "sconv"\n'
                 'conventions-file = "bad.btrd"\nheader = ["sec.h"]\nsymbols = ["id_re"]\n'
             )
@@ -161,7 +162,7 @@ class XplatBinderRound1Tests(unittest.TestCase):
                 '@map(kind = "enum_scalar", foreign = "enum TypedefOnly", to = "i32")\nrule bad_tag;\n'
             )
             for hname, sym in (("sec.h", "id_re"), ("bad_tag.h", "id_bad_tag")):
-                (pkg / "btrc.toml").write_text(
+                tables(pkg,
                     f'[[native.bindings]]\nmodule = "SecApp.Raw"\nconventions = "sconv"\n'
                     f'conventions-file = "bad.btrd"\nheader = ["{hname}"]\nsymbols = ["{sym}"]\n'
                 )
@@ -285,7 +286,7 @@ class XplatBinderRound1Tests(unittest.TestCase):
                  "duplicate C field"),
             ]
             for toml_s, expect in cases:
-                (pkg / "btrc.toml").write_text(toml_s)
+                tables(pkg, toml_s)
                 rb, _ = _run_pkg(pkg, store)
                 self.assertTrue(_has_diag(rb, "E0144", expect), f"{expect}: {rb.diagnostics}")
 
@@ -301,13 +302,13 @@ class XplatBinderRound1Tests(unittest.TestCase):
                 '{ name = "p", kind = "bytes_ptr", c-type = "void *", len-field = "n", len-c-type = "uint32_t" }, '
                 '{ name = "s", kind = "cstr_ptr", write-only = false }]\n'
             )
-            (pkg / "btrc.toml").write_text(ro_toml)
+            tables(pkg, ro_toml)
             r_ok, _ = _run_pkg(pkg, store)
             self.assertEqual(r_ok.diagnostics, [], r_ok.diagnostics)
             rep_p = next(p for p in (pkg / "build").rglob("SecApp.Raw.report.json"))
             dig = hashlib.sha256(rep_p.read_bytes()).hexdigest()
             (pkg / "btrc.lock").write_text(f'[bindings]\n"SecApp.Raw" = "{dig}"\n')
-            (pkg / "btrc.toml").write_text(ro_toml.replace("write-only = false", "write-only = true"))
+            tables(pkg, ro_toml.replace("write-only = false", "write-only = true"))
             r_lk, _ = _run_pkg(pkg, store)
             self.assertTrue(_has_diag(r_lk, "E0145", "digest mismatch"), r_lk.diagnostics)
 
@@ -519,7 +520,7 @@ class XplatBinderRound1Tests(unittest.TestCase):
             "\tu32 dn = fill_dirs(null);\n"
             "\tMemoryRange<i32> dbuf = MemoryRange.allocate<i32>(i64(dn));\n"
             "\tu32 dw = fill_dirs(dbuf);\n"
-            "\tMemoryRange<i8> ptx = MemoryRange.allocate<i8>(4);\n"
+            "\tMemoryRange<u8> ptx = MemoryRange.allocate<u8>(4);\n"
             "\twrite_ptx(ptx);\n"
             "\tMemoryRange<u8> rb = MemoryRange.allocate<u8>(1); rb[0] = u8(7);\n"
             "\ti32 k1 = opt_raw(rb);\n"
@@ -709,7 +710,7 @@ class XplatBinderRound1Tests(unittest.TestCase):
                     self.assertIn(needle, intent_c)
                 self.assertNotIn("jniRetain", intent_c)
                 # Audit #33: unmarshaled `[I` array descriptor is rejected (no broken raw MemoryRange map).
-                (pkg / "btrc.toml").write_text(
+                tables(pkg,
                     '[[native.bindings]]\nmodule = "JniApp.Intent"\nconventions = "android"\n'
                     'sdk-jar = ["android.jar"]\nsymbols = ["Intent.badInts"]\n'
                 )

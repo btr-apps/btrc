@@ -3,6 +3,6 @@
 import Library.System.File;
 
 /// Returns the current executable path on Linux and Android via `/proc/self/exe`.
-string linuxExecutablePath() {
+string currentExecutablePath() {
 	return File.readLink("/proc/self/exe");
 }

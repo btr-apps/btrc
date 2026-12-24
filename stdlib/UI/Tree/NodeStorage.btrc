@@ -2,11 +2,11 @@
 
 import Library.Core.Reactive.Reactive;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.IconCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
 import Library.UI.PixelSurface;
+import Library.UI.Virtual.ViewportMode;
 
 /// Cross-axis alignment inside container layouts.
 public enum LayoutAlign : u8 { Start = 0, Center = 1, End = 2, Stretch = 3 }
@@ -73,6 +73,22 @@ class NodeSubTable {
 			node.sub.close();
 			throw err;
 		}
+	}
+
+	/// Takes the subscriptions of `handle` out, and returns them with `rest` after them.
+	BoundSubNode? takeBefore(BoundSubNode? rest, u64 handle) {
+		BoundSubNode? head = self.byHandle.remove(handle);
+		if (head == null) {
+			return rest;
+		}
+		BoundSubNode last = head;
+		BoundSubNode? next = last.next;
+		while (next != null) {
+			last = next;
+			next = last.next;
+		}
+		last.next = rest;
+		return head;
 	}
 
 	i64 clearHandle(u64 handle) {

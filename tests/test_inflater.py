@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 PROGRAM = """
 import Library.Core.Bytes.{Bytes, CRC32};
@@ -130,6 +131,35 @@ def packed(data: bytes, level: int = 6, strategy: int = zlib.Z_DEFAULT_STRATEGY,
     return b"".join(parts) + maker.flush()
 
 
+def with_copies(start: bytes, copies: list[tuple[int, int]]) -> bytes:
+    """A raw stream of one block with the fixed codes: `start`, and after it copies, each as its length and distance."""
+    bits: list[int] = []
+
+    def code(value: int, count: int) -> None:
+        bits.extend(value >> n & 1 for n in reversed(range(count)))
+
+    def extra(value: int, count: int) -> None:
+        bits.extend(value >> n & 1 for n in range(count))
+
+    extra(0b011, 3)
+    for byte in start:
+        code(0x30 + byte, 8) if byte < 144 else code(0x190 + byte - 144, 9)
+    for length, distance in copies:
+        if length == 258:
+            code(0b11000101, 8)
+        else:
+            more = max((length - 3).bit_length() - 3, 0)
+            symbol = 257 + 4 * more + (length - 3 >> more)
+            code(symbol - 256, 7) if symbol < 280 else code(0b11000000 + symbol - 280, 8)
+            extra(length - 3 & (1 << more) - 1, more)
+        more = max((distance - 1).bit_length() - 2, 0)
+        code(2 * more + (distance - 1 >> more), 5)
+        extra(distance - 1 & (1 << more) - 1, more)
+    code(0, 7)
+    bits += [0] * (-len(bits) % 8)
+    return bytes(sum(bit << n for n, bit in enumerate(bits[at:at + 8])) for at in range(0, len(bits), 8))
+
+
 class Streams(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -138,7 +168,7 @@ class Streams(unittest.TestCase):
         cls.folder = Path(folder.name)
         package = cls.folder / "Streams"
         package.mkdir()
-        (package / "package.btrd").write_text("package Streams;\ndependency Library.Core;\ndependency Library.System;\n")
+        (package / "btrc.toml").write_text(manifest("Streams", "Library.Core", "Library.System"))
         (package / "Main.btrc").write_text(PROGRAM)
         result = build(package, cls.folder / "store", jobs=2)
         if result.diagnostics:
@@ -150,7 +180,8 @@ class Streams(unittest.TestCase):
         noise = source.randbytes(70000)
         # Copies of every distance up to 32768, over places where a read ends too.
         far = noise[:32768] + b"".join(noise[at:at + 300] for at in range(0, 32400, 50)) + noise[:32768] * 2
-        cls.plain = {"empty": b"", "one": b"x", "run": b"ab" * 100000, "text": text, "noise": noise, "far": far}
+        cls.plain = {"empty": b"", "one": b"x", "run": b"ab" * 100000, "text": text, "noise": noise, "far": far,
+                     "high": b"\xff" * 100000}
 
     def run_program(self, what: str, streams: list[bytes], kind: str = "zlib") -> list[str]:
         names = []
@@ -177,6 +208,20 @@ class Streams(unittest.TestCase):
                 wants += [line] * 4
             # What follows a raw stream isn't part of it.
             self.assertEqual(self.run_program("steps", [stream + b"\0rest" * (kind == "raw") for _, stream in made], kind), wants)
+
+    def test_copies_of_every_length_from_near_and_from_as_far_as_they_go(self):
+        source = random.Random(32768)
+        lengths = [3, 4, 5, 7, 8, 9, 10, 11, 15, 16, 17, 18, 100, 257, 258]
+        streams = [with_copies(source.randbytes(distance), [(length, distance) for length in lengths]) for distance in range(1, 21)]
+        streams.append(with_copies(source.randbytes(32768), [(length, distance) for length in lengths for distance in (32768, 32767, 32761, 1)]))
+        streams.append(with_copies(source.randbytes(40000), [(source.randrange(3, 259), source.randrange(1, 32769)) for _ in range(3000)]))
+        wants = []
+        for stream in streams:
+            data = zlib.decompress(stream, -15)
+            wants += [f"{len(data)} {zlib.crc32(data)} finished=true used={len(stream)} allocated=0"] * 4
+        self.assertEqual(self.run_program("steps", streams, "raw"), wants)
+        # One byte before the first is an error.
+        self.assertIn("error", self.run_program("whole", [with_copies(b"abc", [(3, 4)])], "raw")[0])
 
     def test_all_at_once(self):
         made = self.streams(15)

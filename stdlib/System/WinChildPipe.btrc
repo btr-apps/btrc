@@ -1,0 +1,277 @@
+//! Pipes between this program and a child on Windows, on which only the child's end waits.
+//!
+//! Windows uses the memory of a read or a write until it's finished. So the pipe, the memory and the `OVERLAPPED` are fields that live
+//! together, and closing takes back what is unfinished and waits until Windows has let go of them.
+
+import Library.Interop.Windows.WideString;
+import Library.Interop.Windows.Win32;
+import Library.System.Error;
+import Library.System.InputBuffer;
+import Library.System.ProcessRun;
+import Library.System.RawWinProc;
+
+const i64 WIN_PIPE_BYTES = 65536;
+/// Reading fewer bytes than this at once isn't worth a call.
+const i64 WIN_LEAST_ROOM = 4096;
+
+/// Generates a 128-bit cryptographic random lowercase hex token via `BCryptGenRandom`.
+string winRandomHexToken() {
+	string hexDigits = "0123456789abcdef";
+	MemoryRange<u8> raw = MemoryRange.allocate<u8>(16);
+	fillRandomBytes(raw);
+	StringBuilder sb = StringBuilder(32);
+	for (i64 i = 0; i < raw.length; i += 1) {
+		u8 b = raw[i];
+		sb.appendByte(hexDigits.byteAt(i64(b >> 4)));
+		sb.appendByte(hexDigits.byteAt(i64(b & 0x0F)));
+	}
+	return sb.toString();
+}
+
+/// Deterministically closed Win32 kernel handle wrapper (`@closes`) consuming `WinProcHandle` via `CloseHandle`.
+class WinOwnedHandle {
+	private WinProcHandle? rawHandle;
+
+	WinOwnedHandle(WinProcHandle handle) {
+		self.rawHandle = handle;
+	}
+
+	~WinOwnedHandle() {
+		self.closeInternal();
+	}
+
+	/// The handle, or `null` once it's closed.
+	@noThrow WinProcHandle? raw() {
+		return self.rawHandle;
+	}
+
+	@noThrow private void closeInternal() {
+		WinProcHandle? h = self.rawHandle;
+		self.rawHandle = null;
+		if (h != null) {
+			try {
+				CloseHandle(h);
+			} catch (IError ignored) {}
+		}
+	}
+
+	@closes @noThrow void close() {
+		self.closeInternal();
+	}
+}
+
+/// Takes over a handle from a call that worked, and so must have given one.
+WinOwnedHandle ownedWinHandle(WinProcHandle? handle) {
+	if (handle == null) {
+		throw StateError("Windows gave no handle");
+	}
+	return WinOwnedHandle(handle);
+}
+
+/// This program's end of a pipe, with at most one read or write under way.
+class WinChildPipe {
+	private bool isInput;
+	private WinOwnedHandle pipe;
+	private WinOwnedHandle other;
+	private WinOwnedHandle finished = WinOwnedHandle(CreateEventW(null, 1, 0, null));
+	private WinProcOverlapped request = WinProcOverlapped();
+	/// The memory of the read or write that is under way.
+	private MemoryRange<u8>? memory = null;
+
+	/// Makes the pipe, which must be a named one because Windows has no anonymous pipes that don't wait. `isInput` is for a pipe that
+	/// the child reads.
+	///
+	/// `FILE_FLAG_FIRST_PIPE_INSTANCE` fails if another process created the name first. The pipe has a single instance, so opening the
+	/// child's end fails if another process was faster, and later nobody can connect.
+	WinChildPipe(bool isInput) {
+		string name = f"\\\\.\\pipe\\btrc_child_{winRandomHexToken()}";
+		self.isInput = isInput;
+		u32 openMode = u32((isInput ? PIPE_ACCESS_OUTBOUND() : PIPE_ACCESS_INBOUND()) | FILE_FLAG_OVERLAPPED() | FILE_FLAG_FIRST_PIPE_INSTANCE());
+		u32 pipeMode = u32(PIPE_TYPE_BYTE() | PIPE_WAIT() | PIPE_REJECT_REMOTE_CLIENTS());
+		self.pipe = WinOwnedHandle(CreateNamedPipeW(utf8ToWideNullTerminated(name), openMode, pipeMode, 1, u32(WIN_PIPE_BYTES), u32(WIN_PIPE_BYTES), 0, null));
+		self.other = openWinFile(name, isInput ? u32(GENERIC_READ()) : u32(GENERIC_WRITE()));
+		self.request.setEventHandle(self.finished.raw());
+	}
+
+	~WinChildPipe() {
+		self.closeInternal();
+	}
+
+	/// The end for the child.
+	@noThrow WinProcHandle? childEnd() {
+		return self.other.raw();
+	}
+
+	/// To be called once the child has its own copy of `childEnd`, so that the pipe breaks when the child closes that.
+	@noThrow void closeChildEnd() {
+		self.other.close();
+	}
+
+	/// What Windows signals when the read or write is finished, or `null` if none is under way.
+	@noThrow WinProcHandle? event() {
+		return self.memory == null ? null : self.finished.raw();
+	}
+
+	/// Starts to read into `memory`, or to write it.
+	void start(MemoryRange<u8> memory) {
+		WinProcHandle? pipe = self.pipe.raw();
+		if (pipe == null) {
+			return;
+		}
+		self.memory = memory;
+		try {
+			if (self.isInput) {
+				WriteFile(pipe, memory, self.request);
+			} else {
+				ReadFile(pipe, memory, self.request);
+			}
+		} catch (PlatformError e) {
+			if (e.code != i32(ERROR_IO_PENDING())) {
+				self.memory = null;
+				throw e;
+			}
+		}
+	}
+
+	/// Whether `take` has something to return.
+	bool isReady { get => self.memory != null && self.request.status() != u64(STATUS_PENDING()); }
+
+	/// How many bytes the finished read or write moved.
+	i64 take() {
+		WinProcHandle? pipe = self.pipe.raw();
+		self.memory = null;
+		return pipe == null ? 0 : i64(GetOverlappedResult(pipe, self.request, 0));
+	}
+
+	@noThrow private void closeInternal() {
+		WinProcHandle? pipe = self.pipe.raw();
+		if (pipe != null && self.memory != null) {
+			// Both calls also fail if it was finished in the meantime, and then there is nothing left to wait for.
+			try {
+				CancelIoEx(pipe, self.request);
+			} catch (IError ignored) {}
+			try {
+				GetOverlappedResult(pipe, self.request, 1);
+			} catch (IError ignored) {}
+		}
+		self.memory = null;
+		self.pipe.close();
+		self.other.close();
+		self.finished.close();
+	}
+
+	@closes @noThrow void close() {
+		self.closeInternal();
+	}
+}
+
+/// Opens something that is there, for a child to use.
+WinOwnedHandle openWinFile(string name, u32 access) {
+	return WinOwnedHandle(CreateFileW(utf8ToWideNullTerminated(name), access, u32(FILE_SHARE_READ() | FILE_SHARE_WRITE()), null, u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL()), null));
+}
+
+/// Whether an error says that nobody holds the other end of a pipe any more.
+@inline bool isWinPipeEnd(PlatformError e) {
+	return e.code == i32(ERROR_BROKEN_PIPE()) || e.code == i32(ERROR_NO_DATA());
+}
+
+/// Reads one output stream of a child.
+class WinOutputReader {
+	private WinChildPipe pipe = WinChildPipe(isInput = false);
+	private InputBuffer kept = InputBuffer(WIN_PIPE_BYTES);
+	/// True once every copy of the child's end is closed, in other programs too.
+	bool isAtEnd = false;
+
+	~WinOutputReader() {
+		self.pipe.close();
+	}
+
+	@noThrow WinProcHandle? childEnd() {
+		return self.pipe.childEnd();
+	}
+
+	@noThrow void closeChildEnd() {
+		self.pipe.closeChildEnd();
+	}
+
+	/// What Windows signals when `step` has something to do, or `null`.
+	@noThrow WinProcHandle? event() {
+		return self.pipe.event();
+	}
+
+	/// Keeps what a finished read brought, and starts the next one. To be called first when the child has its end.
+	void step(ProcessRun run) {
+		try {
+			if (self.pipe.isReady) {
+				// A child can write nothing at all, which isn't the end.
+				run.keep(self.kept, self.pipe.take());
+			}
+			if (!self.isAtEnd && self.pipe.event() == null) {
+				MemoryRange<u8> room = self.kept.room(WIN_LEAST_ROOM);
+				self.pipe.start(room.sliceTo(Math.min(room.length, WIN_PIPE_BYTES)));
+			}
+		} catch (PlatformError e) {
+			if (!isWinPipeEnd(e)) {
+				throw e;
+			}
+			self.isAtEnd = true;
+		}
+	}
+
+	MemoryRange<u8> bytes() {
+		return self.kept.bytes();
+	}
+
+	@closes @noThrow void close() {
+		self.pipe.close();
+	}
+}
+
+/// Writes a child's input.
+class WinInputWriter {
+	private WinChildPipe pipe = WinChildPipe(isInput = true);
+	private MemoryRange<u8> data;
+	private i64 sent = 0;
+
+	WinInputWriter(MemoryRange<u8> data) {
+		self.data = data;
+	}
+
+	~WinInputWriter() {
+		self.pipe.close();
+	}
+
+	@noThrow WinProcHandle? childEnd() {
+		return self.pipe.childEnd();
+	}
+
+	@noThrow void closeChildEnd() {
+		self.pipe.closeChildEnd();
+	}
+
+	/// What Windows signals when `step` has something to do, or `null`.
+	@noThrow WinProcHandle? event() {
+		return self.pipe.event();
+	}
+
+	/// Counts what a finished write moved, and starts the next one or tells the child that nothing more comes. An error means that the
+	/// child no longer reads: its exit code then tells more than an error here.
+	void step() {
+		try {
+			if (self.pipe.isReady) {
+				self.sent += self.pipe.take();
+			}
+			if (self.sent >= self.data.length) {
+				self.pipe.close();
+			} else if (self.pipe.event() == null) {
+				self.pipe.start(self.data.slice(self.sent, Math.min(WIN_PIPE_BYTES, self.data.length - self.sent)));
+			}
+		} catch (PlatformError ignored) {
+			self.pipe.close();
+		}
+	}
+
+	@closes @noThrow void close() {
+		self.pipe.close();
+	}
+}

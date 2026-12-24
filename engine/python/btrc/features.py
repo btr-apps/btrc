@@ -5,7 +5,7 @@ once every kind and type is known. Splitting this out keeps both files small.
 """
 
 from .meta import read_feature_meta
-from .reader import (GROUP, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, Bare, Feature, LanguageError, parse_pattern,
+from .reader import (GROUP, LENGTH, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, Bare, Feature, LanguageError, parse_pattern,
                      part_literals, part_parameters, qualify_type)
 
 ACCESS = ("public", "private")  # the annotations of a feature that says who can use what its code declares
@@ -78,7 +78,8 @@ def resolve(language, feature: Feature, split, a) -> None:
         known = language.typed(feature.of, feature.generics) or (named and all(
             language.typed(each, feature.generics) for each in written))
         if not known or sorted(written) != sorted(
-                p.of for p in feature.parameters if p.kind == TYPE or (p.kind in language.kinds and p.of is not None)):
+                p.of for p in feature.parameters if p.kind == TYPE or (
+                    p.kind in (*language.kinds, LENGTH) and p.of is not None)):
             raise LanguageError(f"{where}: `Type<{feature.of}>` is a type parameter of the feature, or a generic "
                                 f"type of the types that its `Type` parameters write: one of the language's, or "
                                 f"the one that its `TypeName` parameter names")
@@ -170,7 +171,9 @@ def resolve(language, feature: Feature, split, a) -> None:
     if any(p.has("defaultValue") for p in feature.parameters) and not feature.default_value:
         raise LanguageError(f"{where}: @defaultValue on a parameter goes on a @defaultValue feature")
     feature.loops = any(p.has("loop") for p in feature.parameters)
-    feature.setter_for = str(setter.values[0]) if setter else None
+    if setter:
+        feature.setter_for = str(setter.values[0])
+        feature.part, feature.part_call = setter.named.get("part"), setter.named.get("around")
     if setter and feature.kind != VALUE:
         raise LanguageError(f"{where}: an @assignTarget feature is an expression")
     feature.unwritten = [index for index, p in enumerate(feature.parameters)
@@ -208,7 +211,8 @@ def resolve(language, feature: Feature, split, a) -> None:
         if parameter.has("count"):
             target = str(parameter.annotation("count").values[0])
             other = names.index(target) if target in names else -1
-            if other in (-1, index) or not (other in feature.repeats or feature.parameters[other].takes == "String"):
+            if other in (-1, index) or not (other in feature.repeats or feature.parameters[other].takes == "String"
+                                            or parameter.of in split(feature.parameters[other].kind)[1]):
                 raise LanguageError(f"{where}: @count names another parameter that repeats or is a `String`")
     positions = {index: position for position, index in enumerate(feature.order)}
     for index, parameter in enumerate(feature.parameters):
@@ -329,8 +333,8 @@ def resolve(language, feature: Feature, split, a) -> None:
     if (weak := ann("weak")) is not None:
         if weak.values and (len(weak.words()) != 1 or str(weak.values[0]) not in language.categories):
             raise LanguageError(f"{where}: @weak names a declared category")
-        if "Variable" not in declares and "code" not in takes:
-            raise LanguageError(f"{where}: @weak goes on a wrapper or a variable declaration")
+        if "Variable" not in declares and "code" not in takes and [p.takes for p in feature.parameters] != ["Variable"]:
+            raise LanguageError(f"{where}: @weak goes on a wrapper, a variable declaration or a read of a variable")
         feature.weak, feature.weak_category = True, str(weak.values[0]) if weak.values else None
     if ann("closes") is not None:
         if "code" not in takes:
@@ -347,12 +351,18 @@ def resolve(language, feature: Feature, split, a) -> None:
             if takes.count("Number") != need[0] or "code" not in takes:
                 msg = f"{where}: @bounds({feature.bounds}) wraps code with {need[0]} `Number` parameter(s)"
                 raise LanguageError(msg)
-        elif feature.kind != VALUE or takes != ["value", "value"]:
-            raise LanguageError(f"{where}: @bounds({feature.bounds}) goes on a two-operand expression")
+        elif feature.kind != VALUE or takes != ["value"] * (1 if feature.bounds == "same" else 2):
+            raise LanguageError(f"{where}: @bounds({feature.bounds}) goes on a "
+                                f"{'one' if feature.bounds == 'same' else 'two'}-operand expression")
     if (prv := ann("proven")) is not None:
         feature.proven = next(iter(prv.words()))
         need_n = 2 if feature.proven == "index" else 1
-        if "code" not in takes or takes.count("Name") != need_n:
+        feature.otherwise = prv.named.get("otherwise")
+        if feature.kind == VALUE:
+            if feature.otherwise is None or takes.count(LENGTH) != 1 or takes.count("value") != 2:
+                raise LanguageError(f"{where}: @proven({feature.proven}) goes on an expression with a value, its index "
+                                    f"and its length, and names the feature for any `otherwise`")
+        elif "code" not in takes or takes.count("Name") != need_n:
             raise LanguageError(f"{where}: @proven({feature.proven}) wraps a member with {need_n} `Name` parameter(s)")
     if (ar := ann("arity")) is not None:
         pname, count = ar.values

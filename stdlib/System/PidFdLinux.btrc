@@ -1,0 +1,13 @@
+//! A descriptor for a process, which never means another one, unlike its number.
+
+import Library.Interop.Posix.Fd;
+import Library.System.RawPidFd;
+
+/// Opens the process `pid`, or returns `null` where the kernel can't: before Linux 5.3, or if a sandbox forbids it.
+FileDescriptor? openProcess(i32 pid) {
+	try {
+		return FileDescriptor(i32(syscall(i64(SYS_pidfd_open()), i64(pid), 0, 0, 0)));
+	} catch (PlatformError ignored) {
+		return null;
+	}
+}

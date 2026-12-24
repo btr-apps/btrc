@@ -1,0 +1,7 @@
+//! The system this build is for.
+
+import Library.System.PlatformTable;
+
+@inline @realtime TargetOs currentTargetOs() {
+	return TargetOs.Web;
+}

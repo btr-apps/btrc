@@ -1,23 +1,45 @@
 //! CodecOps: bounds-checked, subtraction-safe little-endian and big-endian primitive readers and writers.
 //!
 //! Used by generated binary packet/header codecs (`@Library.Core:tables/binary_codec_emit.btrd`)
-//! across `Library.GPU`, `Library.Audio`, `Library.Media`, `Library.ML`, `Library.Hardware`, and `Library.System`.
+//! across `Library.GPU`, `Library.Audio`, `Library.Image`, `Library.ML`, `Library.Hardware`, and `Library.System`.
 
+import Library.Core.Bytes.Bits;
 import Library.Core.Error;
 import Library.Core.Math;
+import Library.Core.Memory;
 import Library.Core.MemoryRange;
 
 /// Subtraction-safe, overflow-proof LE/BE readers and writers over `MemoryRange<u8>`.
 public class CodecOps {
-	@inline private static void checkSpan(MemoryRange<u8> buf, i64 off, i64 need) {
-		if (off < 0 || off > buf.length || buf.length - off < need) {
-			throw FormatError("binary codec buffer out of bounds");
-		}
+	// These take numbers and addresses, not the range: a realtime function that calls another one, such as the range's
+	// `length`, says so to the runtime at its start and at its end, and that would cost more than the word.
+
+	/// Whether `need` bytes from `off` on are in a range of `length` bytes. The subtraction can't overflow, as an addition
+	/// could.
+	@inline @realtime private static bool isInside(i64 length, i64 off, i64 need) {
+		return off >= 0 && off <= length && length - off >= need;
+	}
+
+	/// The word at a byte offset that the caller has checked. The address needn't be aligned: an element is loaded byte
+	/// by byte as far as C knows, which is one instruction where the processor allows it. Every target is little-endian.
+	@inline @realtime static T load<T : bitwise>(Address<u8> start, i64 off) {
+		return @loadElement(@reinterpretAddress<T>(Memory.offset(start, off)), 0);
+	}
+
+	@inline @realtime private static void store<T : bitwise>(Address<u8> start, i64 off, T v) {
+		@storeElement(@reinterpretAddress<T>(Memory.offset(start, off)), 0, v);
+	}
+
+	/// Throws. A word inside the range costs nothing for this, since the check for an error follows only this call.
+	private static void outside() {
+		throw FormatError("binary codec buffer out of bounds");
 	}
 
 	@inline public static u8 readU8LE(MemoryRange<u8> buf, i64 off) {
-		CodecOps.checkSpan(buf, off, 1);
-		return buf[off];
+		if (!CodecOps.isInside(buf.length, off, 1)) {
+			CodecOps.outside();
+		}
+		return buf.getUnchecked(off);
 	}
 
 	@inline public static u8 readU8BE(MemoryRange<u8> buf, i64 off) {
@@ -33,13 +55,14 @@ public class CodecOps {
 	}
 
 	@inline public static u16 readU16LE(MemoryRange<u8> buf, i64 off) {
-		CodecOps.checkSpan(buf, off, 2);
-		return u16(buf[off]) | (u16(buf[off + 1]) << 8);
+		if (!CodecOps.isInside(buf.length, off, 2)) {
+			CodecOps.outside();
+		}
+		return CodecOps.load<u16>(buf.address, off);
 	}
 
 	@inline public static u16 readU16BE(MemoryRange<u8> buf, i64 off) {
-		CodecOps.checkSpan(buf, off, 2);
-		return (u16(buf[off]) << 8) | u16(buf[off + 1]);
+		return Bits.bswap16(CodecOps.readU16LE(buf, off));
 	}
 
 	@inline public static i16 readI16LE(MemoryRange<u8> buf, i64 off) {
@@ -52,14 +75,18 @@ public class CodecOps {
 
 	/// Reads an unsigned 24-bit little-endian integer into the low 24 bits of a `u32`.
 	@inline public static u32 readU24LE(MemoryRange<u8> buf, i64 off) {
-		CodecOps.checkSpan(buf, off, 3);
-		return u32(buf[off]) | (u32(buf[off + 1]) << 8) | (u32(buf[off + 2]) << 16);
+		if (!CodecOps.isInside(buf.length, off, 3)) {
+			CodecOps.outside();
+		}
+		return u32(CodecOps.load<u16>(buf.address, off)) | (u32(buf.getUnchecked(off + 2)) << 16);
 	}
 
 	/// Reads an unsigned 24-bit big-endian integer into the low 24 bits of a `u32`.
 	@inline public static u32 readU24BE(MemoryRange<u8> buf, i64 off) {
-		CodecOps.checkSpan(buf, off, 3);
-		return (u32(buf[off]) << 16) | (u32(buf[off + 1]) << 8) | u32(buf[off + 2]);
+		if (!CodecOps.isInside(buf.length, off, 3)) {
+			CodecOps.outside();
+		}
+		return (u32(Bits.bswap16(CodecOps.load<u16>(buf.address, off))) << 8) | u32(buf.getUnchecked(off + 2));
 	}
 
 	/// Reads a signed two's-complement 24-bit little-endian integer sign-extended to `i32`.
@@ -76,26 +103,21 @@ public class CodecOps {
 
 	/// Reads an unsigned 24-bit big-endian integer without throwing, returning `null` if out of bounds.
 	@inline @dsp public static u32? tryReadU24BE(MemoryRange<u8> buf, i64 off) {
-		if (off < 0 || off > buf.length || buf.length - off < 3) {
+		if (!CodecOps.isInside(buf.length, off, 3)) {
 			return null;
 		}
-		i64 i0 = off;
-		i64 i1 = off + 1;
-		i64 i2 = off + 2;
-		if (i0 >= 0 && i0 < buf.length && i1 >= 0 && i1 < buf.length && i2 >= 0 && i2 < buf.length) {
-			return (u32(buf[i0]) << 16) | (u32(buf[i1]) << 8) | u32(buf[i2]);
-		}
-		return null;
+		return (u32(Bits.bswap16(CodecOps.load<u16>(buf.address, off))) << 8) | u32(buf.getUnchecked(off + 2));
 	}
 
 	@inline public static u32 readU32LE(MemoryRange<u8> buf, i64 off) {
-		CodecOps.checkSpan(buf, off, 4);
-		return u32(buf[off]) | (u32(buf[off + 1]) << 8) | (u32(buf[off + 2]) << 16) | (u32(buf[off + 3]) << 24);
+		if (!CodecOps.isInside(buf.length, off, 4)) {
+			CodecOps.outside();
+		}
+		return CodecOps.load<u32>(buf.address, off);
 	}
 
 	@inline public static u32 readU32BE(MemoryRange<u8> buf, i64 off) {
-		CodecOps.checkSpan(buf, off, 4);
-		return (u32(buf[off]) << 24) | (u32(buf[off + 1]) << 16) | (u32(buf[off + 2]) << 8) | u32(buf[off + 3]);
+		return Bits.bswap32(CodecOps.readU32LE(buf, off));
 	}
 
 	@inline public static i32 readI32LE(MemoryRange<u8> buf, i64 off) {
@@ -107,17 +129,14 @@ public class CodecOps {
 	}
 
 	@inline public static u64 readU64LE(MemoryRange<u8> buf, i64 off) {
-		CodecOps.checkSpan(buf, off, 8);
-		u64 lo = u64(buf[off]) | (u64(buf[off + 1]) << 8) | (u64(buf[off + 2]) << 16) | (u64(buf[off + 3]) << 24);
-		u64 hi = u64(buf[off + 4]) | (u64(buf[off + 5]) << 8) | (u64(buf[off + 6]) << 16) | (u64(buf[off + 7]) << 24);
-		return lo | (hi << 32);
+		if (!CodecOps.isInside(buf.length, off, 8)) {
+			CodecOps.outside();
+		}
+		return CodecOps.load<u64>(buf.address, off);
 	}
 
 	@inline public static u64 readU64BE(MemoryRange<u8> buf, i64 off) {
-		CodecOps.checkSpan(buf, off, 8);
-		u64 hi = (u64(buf[off]) << 24) | (u64(buf[off + 1]) << 16) | (u64(buf[off + 2]) << 8) | u64(buf[off + 3]);
-		u64 lo = (u64(buf[off + 4]) << 24) | (u64(buf[off + 5]) << 16) | (u64(buf[off + 6]) << 8) | u64(buf[off + 7]);
-		return (hi << 32) | lo;
+		return Bits.bswap64(CodecOps.readU64LE(buf, off));
 	}
 
 	@inline public static i64 readI64LE(MemoryRange<u8> buf, i64 off) {
@@ -145,8 +164,10 @@ public class CodecOps {
 	}
 
 	@inline public static void writeU8LE(MemoryRange<u8> buf, i64 off, u8 v) {
-		CodecOps.checkSpan(buf, off, 1);
-		buf[off] = v;
+		if (!CodecOps.isInside(buf.length, off, 1)) {
+			CodecOps.outside();
+		}
+		buf.setUnchecked(off, v);
 	}
 
 	@inline public static void writeU8BE(MemoryRange<u8> buf, i64 off, u8 v) {
@@ -162,15 +183,14 @@ public class CodecOps {
 	}
 
 	@inline public static void writeU16LE(MemoryRange<u8> buf, i64 off, u16 v) {
-		CodecOps.checkSpan(buf, off, 2);
-		buf[off] = u8(v & 0xFF);
-		buf[off + 1] = u8((v >> 8) & 0xFF);
+		if (!CodecOps.isInside(buf.length, off, 2)) {
+			CodecOps.outside();
+		}
+		CodecOps.store<u16>(buf.address, off, v);
 	}
 
 	@inline public static void writeU16BE(MemoryRange<u8> buf, i64 off, u16 v) {
-		CodecOps.checkSpan(buf, off, 2);
-		buf[off] = u8((v >> 8) & 0xFF);
-		buf[off + 1] = u8(v & 0xFF);
+		CodecOps.writeU16LE(buf, off, Bits.bswap16(v));
 	}
 
 	@inline public static void writeI16LE(MemoryRange<u8> buf, i64 off, i16 v) {
@@ -183,18 +203,20 @@ public class CodecOps {
 
 	/// Writes the low 24 bits of `v` in little-endian byte order.
 	@inline public static void writeU24LE(MemoryRange<u8> buf, i64 off, u32 v) {
-		CodecOps.checkSpan(buf, off, 3);
-		buf[off] = u8(v & 0xFF);
-		buf[off + 1] = u8((v >> 8) & 0xFF);
-		buf[off + 2] = u8((v >> 16) & 0xFF);
+		if (!CodecOps.isInside(buf.length, off, 3)) {
+			CodecOps.outside();
+		}
+		CodecOps.store<u16>(buf.address, off, u16(v & 0xFFFF));
+		buf.setUnchecked(off + 2, u8((v >> 16) & 0xFF));
 	}
 
 	/// Writes the low 24 bits of `v` in big-endian byte order.
 	@inline public static void writeU24BE(MemoryRange<u8> buf, i64 off, u32 v) {
-		CodecOps.checkSpan(buf, off, 3);
-		buf[off] = u8((v >> 16) & 0xFF);
-		buf[off + 1] = u8((v >> 8) & 0xFF);
-		buf[off + 2] = u8(v & 0xFF);
+		if (!CodecOps.isInside(buf.length, off, 3)) {
+			CodecOps.outside();
+		}
+		CodecOps.store<u16>(buf.address, off, Bits.bswap16(u16((v >> 8) & 0xFFFF)));
+		buf.setUnchecked(off + 2, u8(v & 0xFF));
 	}
 
 	/// Writes the low 24 bits of signed `v` in little-endian byte order.
@@ -208,19 +230,14 @@ public class CodecOps {
 	}
 
 	@inline public static void writeU32LE(MemoryRange<u8> buf, i64 off, u32 v) {
-		CodecOps.checkSpan(buf, off, 4);
-		buf[off] = u8(v & 0xFF);
-		buf[off + 1] = u8((v >> 8) & 0xFF);
-		buf[off + 2] = u8((v >> 16) & 0xFF);
-		buf[off + 3] = u8((v >> 24) & 0xFF);
+		if (!CodecOps.isInside(buf.length, off, 4)) {
+			CodecOps.outside();
+		}
+		CodecOps.store<u32>(buf.address, off, v);
 	}
 
 	@inline public static void writeU32BE(MemoryRange<u8> buf, i64 off, u32 v) {
-		CodecOps.checkSpan(buf, off, 4);
-		buf[off] = u8((v >> 24) & 0xFF);
-		buf[off + 1] = u8((v >> 16) & 0xFF);
-		buf[off + 2] = u8((v >> 8) & 0xFF);
-		buf[off + 3] = u8(v & 0xFF);
+		CodecOps.writeU32LE(buf, off, Bits.bswap32(v));
 	}
 
 	@inline public static void writeI32LE(MemoryRange<u8> buf, i64 off, i32 v) {
@@ -232,27 +249,14 @@ public class CodecOps {
 	}
 
 	@inline public static void writeU64LE(MemoryRange<u8> buf, i64 off, u64 v) {
-		CodecOps.checkSpan(buf, off, 8);
-		buf[off] = u8(v & 0xFF);
-		buf[off + 1] = u8((v >> 8) & 0xFF);
-		buf[off + 2] = u8((v >> 16) & 0xFF);
-		buf[off + 3] = u8((v >> 24) & 0xFF);
-		buf[off + 4] = u8((v >> 32) & 0xFF);
-		buf[off + 5] = u8((v >> 40) & 0xFF);
-		buf[off + 6] = u8((v >> 48) & 0xFF);
-		buf[off + 7] = u8((v >> 56) & 0xFF);
+		if (!CodecOps.isInside(buf.length, off, 8)) {
+			CodecOps.outside();
+		}
+		CodecOps.store<u64>(buf.address, off, v);
 	}
 
 	@inline public static void writeU64BE(MemoryRange<u8> buf, i64 off, u64 v) {
-		CodecOps.checkSpan(buf, off, 8);
-		buf[off] = u8((v >> 56) & 0xFF);
-		buf[off + 1] = u8((v >> 48) & 0xFF);
-		buf[off + 2] = u8((v >> 40) & 0xFF);
-		buf[off + 3] = u8((v >> 32) & 0xFF);
-		buf[off + 4] = u8((v >> 24) & 0xFF);
-		buf[off + 5] = u8((v >> 16) & 0xFF);
-		buf[off + 6] = u8((v >> 8) & 0xFF);
-		buf[off + 7] = u8(v & 0xFF);
+		CodecOps.writeU64LE(buf, off, Bits.bswap64(v));
 	}
 
 	@inline public static void writeI64LE(MemoryRange<u8> buf, i64 off, i64 v) {
@@ -304,27 +308,18 @@ public class CodecOps {
 	}
 
 	@inline @realtime public static u16? tryReadU16LE(MemoryRange<u8> buf, i64 off) {
-		if (off < 0 || off > buf.length || buf.length - off < 2) {
+		if (!CodecOps.isInside(buf.length, off, 2)) {
 			return null;
 		}
-		i64 i0 = off;
-		i64 i1 = off + 1;
-		if (i0 >= 0 && i0 < buf.length && i1 >= 0 && i1 < buf.length) {
-			return u16(buf[i0]) | (u16(buf[i1]) << 8);
-		}
-		return null;
+		return CodecOps.load<u16>(buf.address, off);
 	}
 
 	@inline @realtime public static u16? tryReadU16BE(MemoryRange<u8> buf, i64 off) {
-		if (off < 0 || off > buf.length || buf.length - off < 2) {
+		u16? v = CodecOps.tryReadU16LE(buf, off);
+		if (v == null) {
 			return null;
 		}
-		i64 i0 = off;
-		i64 i1 = off + 1;
-		if (i0 >= 0 && i0 < buf.length && i1 >= 0 && i1 < buf.length) {
-			return (u16(buf[i0]) << 8) | u16(buf[i1]);
-		}
-		return null;
+		return Bits.bswap16(v);
 	}
 
 	@inline @realtime public static i16? tryReadI16LE(MemoryRange<u8> buf, i64 off) {
@@ -344,31 +339,18 @@ public class CodecOps {
 	}
 
 	@inline @realtime public static u32? tryReadU32LE(MemoryRange<u8> buf, i64 off) {
-		if (off < 0 || off > buf.length || buf.length - off < 4) {
+		if (!CodecOps.isInside(buf.length, off, 4)) {
 			return null;
 		}
-		i64 i0 = off;
-		i64 i1 = off + 1;
-		i64 i2 = off + 2;
-		i64 i3 = off + 3;
-		if (i0 >= 0 && i0 < buf.length && i1 >= 0 && i1 < buf.length && i2 >= 0 && i2 < buf.length && i3 >= 0 && i3 < buf.length) {
-			return u32(buf[i0]) | (u32(buf[i1]) << 8) | (u32(buf[i2]) << 16) | (u32(buf[i3]) << 24);
-		}
-		return null;
+		return CodecOps.load<u32>(buf.address, off);
 	}
 
 	@inline @realtime public static u32? tryReadU32BE(MemoryRange<u8> buf, i64 off) {
-		if (off < 0 || off > buf.length || buf.length - off < 4) {
+		u32? v = CodecOps.tryReadU32LE(buf, off);
+		if (v == null) {
 			return null;
 		}
-		i64 i0 = off;
-		i64 i1 = off + 1;
-		i64 i2 = off + 2;
-		i64 i3 = off + 3;
-		if (i0 >= 0 && i0 < buf.length && i1 >= 0 && i1 < buf.length && i2 >= 0 && i2 < buf.length && i3 >= 0 && i3 < buf.length) {
-			return (u32(buf[i0]) << 24) | (u32(buf[i1]) << 16) | (u32(buf[i2]) << 8) | u32(buf[i3]);
-		}
-		return null;
+		return Bits.bswap32(v);
 	}
 
 	@inline @realtime public static i32? tryReadI32LE(MemoryRange<u8> buf, i64 off) {
@@ -388,27 +370,18 @@ public class CodecOps {
 	}
 
 	@inline @realtime public static u64? tryReadU64LE(MemoryRange<u8> buf, i64 off) {
-		if (off < 0 || off > buf.length || buf.length - off < 8) {
+		if (!CodecOps.isInside(buf.length, off, 8)) {
 			return null;
 		}
-		u32? lo = CodecOps.tryReadU32LE(buf, off);
-		u32? hi = CodecOps.tryReadU32LE(buf, off + 4);
-		if (lo == null || hi == null) {
-			return null;
-		}
-		return u64(lo) | (u64(hi) << 32);
+		return CodecOps.load<u64>(buf.address, off);
 	}
 
 	@inline @realtime public static u64? tryReadU64BE(MemoryRange<u8> buf, i64 off) {
-		if (off < 0 || off > buf.length || buf.length - off < 8) {
+		u64? v = CodecOps.tryReadU64LE(buf, off);
+		if (v == null) {
 			return null;
 		}
-		u32? hi = CodecOps.tryReadU32BE(buf, off);
-		u32? lo = CodecOps.tryReadU32BE(buf, off + 4);
-		if (hi == null || lo == null) {
-			return null;
-		}
-		return (u64(hi) << 32) | u64(lo);
+		return Bits.bswap64(v);
 	}
 
 	@inline @realtime public static i64? tryReadI64LE(MemoryRange<u8> buf, i64 off) {
@@ -481,31 +454,15 @@ public class CodecOps {
 	}
 
 	@inline @realtime public static bool tryWriteU16LE(MemoryRange<u8> buf, i64 off, u16 v) {
-		if (off < 0 || off > buf.length || buf.length - off < 2) {
+		if (!CodecOps.isInside(buf.length, off, 2)) {
 			return false;
 		}
-		i64 i0 = off;
-		i64 i1 = off + 1;
-		if (i0 >= 0 && i0 < buf.length && i1 >= 0 && i1 < buf.length) {
-			buf[i0] = u8(v & 0xFF);
-			buf[i1] = u8((v >> 8) & 0xFF);
-			return true;
-		}
-		return false;
+		CodecOps.store<u16>(buf.address, off, v);
+		return true;
 	}
 
 	@inline @realtime public static bool tryWriteU16BE(MemoryRange<u8> buf, i64 off, u16 v) {
-		if (off < 0 || off > buf.length || buf.length - off < 2) {
-			return false;
-		}
-		i64 i0 = off;
-		i64 i1 = off + 1;
-		if (i0 >= 0 && i0 < buf.length && i1 >= 0 && i1 < buf.length) {
-			buf[i0] = u8((v >> 8) & 0xFF);
-			buf[i1] = u8(v & 0xFF);
-			return true;
-		}
-		return false;
+		return CodecOps.tryWriteU16LE(buf, off, Bits.bswap16(v));
 	}
 
 	@inline @realtime public static bool tryWriteI16LE(MemoryRange<u8> buf, i64 off, i16 v) {
@@ -517,39 +474,15 @@ public class CodecOps {
 	}
 
 	@inline @realtime public static bool tryWriteU32LE(MemoryRange<u8> buf, i64 off, u32 v) {
-		if (off < 0 || off > buf.length || buf.length - off < 4) {
+		if (!CodecOps.isInside(buf.length, off, 4)) {
 			return false;
 		}
-		i64 i0 = off;
-		i64 i1 = off + 1;
-		i64 i2 = off + 2;
-		i64 i3 = off + 3;
-		if (i0 >= 0 && i0 < buf.length && i1 >= 0 && i1 < buf.length && i2 >= 0 && i2 < buf.length && i3 >= 0 && i3 < buf.length) {
-			buf[i0] = u8(v & 0xFF);
-			buf[i1] = u8((v >> 8) & 0xFF);
-			buf[i2] = u8((v >> 16) & 0xFF);
-			buf[i3] = u8((v >> 24) & 0xFF);
-			return true;
-		}
-		return false;
+		CodecOps.store<u32>(buf.address, off, v);
+		return true;
 	}
 
 	@inline @realtime public static bool tryWriteU32BE(MemoryRange<u8> buf, i64 off, u32 v) {
-		if (off < 0 || off > buf.length || buf.length - off < 4) {
-			return false;
-		}
-		i64 i0 = off;
-		i64 i1 = off + 1;
-		i64 i2 = off + 2;
-		i64 i3 = off + 3;
-		if (i0 >= 0 && i0 < buf.length && i1 >= 0 && i1 < buf.length && i2 >= 0 && i2 < buf.length && i3 >= 0 && i3 < buf.length) {
-			buf[i0] = u8((v >> 24) & 0xFF);
-			buf[i1] = u8((v >> 16) & 0xFF);
-			buf[i2] = u8((v >> 8) & 0xFF);
-			buf[i3] = u8(v & 0xFF);
-			return true;
-		}
-		return false;
+		return CodecOps.tryWriteU32LE(buf, off, Bits.bswap32(v));
 	}
 
 	@inline @realtime public static bool tryWriteI32LE(MemoryRange<u8> buf, i64 off, i32 v) {
@@ -561,17 +494,15 @@ public class CodecOps {
 	}
 
 	@inline @realtime public static bool tryWriteU64LE(MemoryRange<u8> buf, i64 off, u64 v) {
-		if (off < 0 || off > buf.length || buf.length - off < 8) {
+		if (!CodecOps.isInside(buf.length, off, 8)) {
 			return false;
 		}
-		return CodecOps.tryWriteU32LE(buf, off, u32(v & u64(0xFFFFFFFF))) && CodecOps.tryWriteU32LE(buf, off + 4, u32((v >> 32) & u64(0xFFFFFFFF)));
+		CodecOps.store<u64>(buf.address, off, v);
+		return true;
 	}
 
 	@inline @realtime public static bool tryWriteU64BE(MemoryRange<u8> buf, i64 off, u64 v) {
-		if (off < 0 || off > buf.length || buf.length - off < 8) {
-			return false;
-		}
-		return CodecOps.tryWriteU32BE(buf, off, u32((v >> 32) & u64(0xFFFFFFFF))) && CodecOps.tryWriteU32BE(buf, off + 4, u32(v & u64(0xFFFFFFFF)));
+		return CodecOps.tryWriteU64LE(buf, off, Bits.bswap64(v));
 	}
 
 	@inline @realtime public static bool tryWriteI64LE(MemoryRange<u8> buf, i64 off, i64 v) {

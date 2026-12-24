@@ -1,0 +1,65 @@
+//! FormatSupport: what a device can do with textures of one format.
+//!
+//! Devices differ most in the formats that they can store to, blend, filter and draw on with several samples. A
+//! program asks `GpuDevice.formatSupport` and chooses. `GpuDevice` refuses a texture or a pipeline that its device
+//! can't have, before a driver sees it.
+
+import Library.GPU.Formats;
+import Library.GPU.RenderPassDesc;
+
+/// What a device can do with textures of one format.
+public struct GpuFormatSupport {
+	/// The `TEXTURE_USAGE_` flags that such a texture can have.
+	public u32 usages;
+	/// The sample counts that such a texture can have when it's drawn on, added up: 5 means 1 and 4.
+	public u32 sampleCounts;
+	/// Whether a sampler can mix neighboring texels. Linear filters and `generateMipmaps` need it.
+	public bool canFilter;
+	/// Whether a render pipeline can blend with what the texture has.
+	public bool canBlend;
+	/// Whether a pass can resolve several samples to one.
+	public bool canResolve;
+
+	@inline @noThrow GpuFormatSupport(u32 usages, u32 sampleCounts, bool canFilter, bool canBlend, bool canResolve) {
+		self.usages = usages;
+		self.sampleCounts = sampleCounts;
+		self.canFilter = canFilter;
+		self.canBlend = canBlend;
+		self.canResolve = canResolve;
+	}
+
+	/// Whether a texture of this format can have `count` samples.
+	@inline @realtime public bool hasSamples(i32 count) {
+		return count > 0 && (count & (count - 1)) == 0 && (self.sampleCounts & u32(count)) != 0;
+	}
+
+	/// What both this and `other` allow.
+	@inline GpuFormatSupport within(GpuFormatSupport other) {
+		return GpuFormatSupport(self.usages & other.usages, self.sampleCounts & other.sampleCounts, self.canFilter && other.canFilter, self.canBlend && other.canBlend, self.canResolve && other.canResolve);
+	}
+}
+
+const u32 COPY_USAGES = GPU_TEXTURE_USAGE_COPY_SRC | GPU_TEXTURE_USAGE_COPY_DST;
+// 1, 2, 4 and 8 samples.
+const u32 EVERY_SAMPLE_COUNT = 15;
+
+/// What btrc allows with `format` on any device. The software device can do all of it.
+GpuFormatSupport everyFormatSupport(GpuFormat format) {
+	u32 usages = COPY_USAGES | GPU_TEXTURE_USAGE_SAMPLED | GPU_TEXTURE_USAGE_RENDER_TARGET;
+	if (!isDepth(format) && !isSrgb(format)) {
+		usages |= GPU_TEXTURE_USAGE_STORAGE;
+	}
+	bool mixes = !isInteger(format);
+	return GpuFormatSupport(usages, EVERY_SAMPLE_COUNT, mixes, mixes && !isDepth(format), mixes && !isDepth(format));
+}
+
+/// The name of one of the `TEXTURE_USAGE_` flags in `usages`, for an error.
+string usageName(u32 usages) {
+	if ((usages & GPU_TEXTURE_USAGE_STORAGE) != 0) {
+		return "STORAGE";
+	}
+	if ((usages & GPU_TEXTURE_USAGE_RENDER_TARGET) != 0) {
+		return "RENDER_TARGET";
+	}
+	return (usages & GPU_TEXTURE_USAGE_SAMPLED) != 0 ? "SAMPLED" : "COPY";
+}
