@@ -16,7 +16,8 @@ public enum JSONValue { Null, Bool(bool b), Number(f64 n), Int(i64 i), Text(stri
 
 /// Strict RFC 8259 JSON parser and serializer with exact Python `json.dumps` formatting parity.
 public class JSON {
-	/// Parses a strict RFC 8259 JSON document, enforcing `maxDepth` nesting limit.
+	/// Parses a strict RFC 8259 JSON document, enforcing `maxDepth` nesting limit. Throws a `ParseError` with the line,
+	/// the column and the path of the value for the first mistake. A whole number past `i64` becomes an `f64`.
 	public static JSONValue parse(string text, i64 maxDepth = 128) {
 		return JSONTape.parseRaw(text, maxDepth).toValue();
 	}

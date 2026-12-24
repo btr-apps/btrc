@@ -281,7 +281,6 @@ i32 main(Vector<string> args) {{
 """)
         return self.run_again(texts)
 
-    @unittest.expectedFailure  # Every date is an "invalid digit" or a "leading zero" in a number.
     def test_toml_dates_and_times(self):
         right = {
             "1979-05-27T07:32:00Z": "1979-05-27T07:32:00Z", "1979-05-27t00:32:00.5-07:00": "1979-05-27T00:32:00.5-07:00",
@@ -294,7 +293,6 @@ i32 main(Vector<string> args) {{
         self.assertEqual(found, [f"a = {text or date}" for date, text in right.items()]
                          + [f"line 1, column 5 in a: '{date}' is no TOML date or time" for date in wrong])
 
-    @unittest.expectedFailure  # The messages name no place, and a lone carriage return ends a line.
     def test_a_mistake_in_toml_has_its_place(self):
         cases = {
             "[server]\nport = 80\nport = 81": "line 3, column 1 in server.port: duplicate TOML key 'port'",
@@ -307,7 +305,6 @@ i32 main(Vector<string> args) {{
         }
         self.assertEqual(dict(zip(cases, self.read("TOML", list(cases)), strict=True)), cases)
 
-    @unittest.expectedFailure  # The messages name no place.
     def test_a_mistake_in_json_has_its_place(self):
         cases = {
             '{"user": {"name": tru}}': "line 1, column 19 in user.name: expected JSON literal 'true'",

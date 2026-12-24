@@ -107,6 +107,8 @@ class TOMLFormat {
 				TOMLFormat.writeFloat(sb, n);
 			case TOMLValue.Text(s):
 				TOMLFormat.writeBasicString(sb, s);
+			case TOMLValue.Date(date):
+				sb.append(date.toString());
 			case TOMLValue.Array(items):
 				sb.appendByte('[');
 				for (i64 idx = 0; idx < items.length; idx += 1) {

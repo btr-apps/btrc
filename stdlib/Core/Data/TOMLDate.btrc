@@ -1,0 +1,148 @@
+//! TOMLDate: the dates and times of TOML.
+
+import Library.Core.Bytes.Ascii;
+import Library.Core.Error;
+import Library.Core.IFormattable;
+import Library.Core.String;
+import Library.Core.Time.DateTime;
+
+/// A date, a time of day or both from a TOML file, with its offset from UTC if it has one.
+public struct TOMLDate implements IFormattable {
+	/// What the file says, whatever the offset. Without a date it is on 1970-01-01, and without a time at midnight.
+	public DateTime local;
+	public bool hasDate;
+	public bool hasTime;
+	/// How many minutes `local` is ahead of UTC, or `null` for the local time of whoever reads the file.
+	public i64? offsetMinutes;
+
+	public TOMLDate(DateTime local, bool hasDate = true, bool hasTime = true, i64? offsetMinutes = null) {
+		if (!hasDate && !hasTime) {
+			throw InvalidArgumentError("a TOMLDate needs a date or a time");
+		}
+		i64 offset = offsetMinutes || 0;
+		if (offsetMinutes != null && (!hasDate || !hasTime || offset <= -1440 || offset >= 1440)) {
+			throw InvalidArgumentError("an offset needs a date and a time, and is less than a day");
+		}
+		self.local = local;
+		self.hasDate = hasDate;
+		self.hasTime = hasTime;
+		self.offsetMinutes = offsetMinutes;
+	}
+
+	/// The moment in UTC, or `null` without an offset.
+	public DateTime? utc { get {
+		i64? offset = self.offsetMinutes;
+		if (offset == null) {
+			return null;
+		}
+		return DateTime.fromUnixSeconds(self.local.toUnixSeconds() - offset * 60, self.local.nanosecond);
+	} }
+
+	/// As TOML writes it: `1979-05-27T07:32:00-07:00`, or the date or the time alone.
+	public string toString() {
+		string both = self.local.formatISO8601();
+		i64 middle = both.indexOf("T");
+		string date = both.slice(0, middle);
+		string time = both.slice(middle + 1, both.length - 1);
+		if (!self.hasTime) {
+			return date;
+		}
+		if (!self.hasDate) {
+			return time;
+		}
+		i64? offset = self.offsetMinutes;
+		if (offset == null) {
+			return f"{date}T{time}";
+		}
+		if (offset == 0) {
+			return f"{date}T{time}Z";
+		}
+		i64 minutes = offset < 0 ? -offset : offset;
+		return f"{date}T{time}{offset < 0 ? "-" : "+"}{TOMLDate.twoDigits(minutes / 60)}:{TOMLDate.twoDigits(minutes % 60)}";
+	}
+
+	private static string twoDigits(i64 number) {
+		return number < 10 ? f"0{number}" : f"{number}";
+	}
+
+	/// Whether `text` starts like a date or a time, so that it can be no number.
+	static bool startsLike(string text) {
+		return TOMLDate.matches(text, 0, "0000-") || TOMLDate.matches(text, 0, "00:");
+	}
+
+	/// The date or time that is all of `text`, or `null`.
+	static TOMLDate? read(string text) {
+		i64 at = 0;
+		bool hasDate = TOMLDate.matches(text, 0, "0000-00-00");
+		if (hasDate) {
+			at = 10;
+		}
+		bool hasTime = !hasDate || at < text.length;
+		i64 nanoseconds = 0;
+		i64? offset = null;
+		i64 clock = hasDate ? 11 : 0;
+		if (hasTime) {
+			if (hasDate && text.byteAt(10) != 'T' && text.byteAt(10) != 't' && text.byteAt(10) != ' ') {
+				return null;
+			}
+			if (!TOMLDate.matches(text, clock, "00:00:00")) {
+				return null;
+			}
+			at = clock + 8;
+			if (TOMLDate.matches(text, at, ".0")) {
+				at += 1;
+				// Digits after the ninth are less than a nanosecond.
+				for (i64 unit = 100000000; at < text.length && Ascii.isDigit(text.byteAt(at)); unit /= 10) {
+					nanoseconds += i64(text.byteAt(at) - '0') * unit;
+					at += 1;
+				}
+			}
+			if (hasDate && at < text.length) {
+				u8 sign = text.byteAt(at);
+				if (sign == 'Z' || sign == 'z') {
+					offset = 0;
+					at += 1;
+				} else if (TOMLDate.matches(text, at, "+00:00") || TOMLDate.matches(text, at, "-00:00")) {
+					i64 hours = TOMLDate.number(text, at + 1, 2);
+					i64 minutes = TOMLDate.number(text, at + 4, 2);
+					if (hours > 23 || minutes > 59) {
+						return null;
+					}
+					offset = (sign == '-' ? -1 : 1) * (hours * 60 + minutes);
+					at += 6;
+				}
+			}
+		}
+		if (at != text.length) {
+			return null;
+		}
+		try {
+			DateTime local = DateTime(hasDate ? TOMLDate.number(text, 0, 4) : 1970, hasDate ? TOMLDate.number(text, 5, 2) : 1, hasDate ? TOMLDate.number(text, 8, 2) : 1, hasTime ? TOMLDate.number(text, clock, 2) : 0, hasTime ? TOMLDate.number(text, clock + 3, 2) : 0, hasTime ? TOMLDate.number(text, clock + 6, 2) : 0, i32(nanoseconds));
+			return TOMLDate(local, hasDate, hasTime, offset);
+		} catch (InvalidArgumentError outside) {
+			return null;
+		}
+	}
+
+	/// Whether `text` has a digit at `at` for every `0` in `shape`, and the same sign for everything else.
+	private static bool matches(string text, i64 at, string shape) {
+		if (at + shape.length > text.length) {
+			return false;
+		}
+		for (i64 index = 0; index < shape.length; index += 1) {
+			u8 byte = text.byteAt(at + index);
+			if (shape.byteAt(index) == '0' ? !Ascii.isDigit(byte) : byte != shape.byteAt(index)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static i64 number(string text, i64 at, i64 count) {
+		i64 result = 0;
+		for (i64 index = at; index < at + count; index += 1) {
+			result = result * 10 + i64(text.byteAt(index) - '0');
+		}
+		return result;
+	}
+}
